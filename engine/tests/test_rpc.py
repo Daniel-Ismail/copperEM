@@ -114,6 +114,54 @@ def test_dc_result_via_currents():
         assert r["via_current_max_a"] == pytest.approx(max(abs(v["current_a"]) for v in r["vias"] if v["connected"]))
 
 
+def test_findings_failure_keeps_the_dc_result(monkeypatch):
+    import io
+
+    from emsolver import rpc
+    from emsolver.dc.run import run_dc
+
+    def boom(*a, **k):
+        raise ValueError("kaboom")
+
+    monkeypatch.setattr(rpc, "run_dc", lambda b, rail, **kw: run_dc(b, rail, h0=1e-3, **kw))
+    monkeypatch.setattr(rpc, "dc_findings", boom)
+    srv = rpc.Server(io.StringIO())
+    try:
+        bid = srv.m_board_open({"path": str(DEMO)})["board_id"]
+        r = srv.m_dc_result({"job_id": srv.m_dc_run({"board_id": bid, "rail": RAIL})["job_id"]})
+        assert r["max_drop_v"] > 0 and r["drop_mv"] and r["load_drops"] and r["vias"]
+        assert r["findings"] == []
+        assert {"text": "findings unavailable: ValueError: kaboom", "severity": "unvalidated"} in r["warnings"]
+        assert all(v["limit_a"] is not None for v in r["vias"])
+        monkeypatch.setattr(rpc, "segment_limits_a", boom)
+        r = srv.m_dc_result({"job_id": srv.m_dc_run({"board_id": bid, "rail": RAIL})["job_id"]})
+        assert r["max_drop_v"] > 0 and r["vias"] and all(v["limit_a"] is None for v in r["vias"])
+        assert {"text": "findings unavailable: ValueError: kaboom", "severity": "unvalidated"} in r["warnings"]
+    finally:
+        srv.pool.shutdown(wait=True)
+        srv.job_pool.shutdown(wait=True)
+
+
+def test_pdn_findings_failure_keeps_the_pdn_result(monkeypatch):
+    import io
+
+    from emsolver import rpc
+
+    def boom(*a, **k):
+        raise RuntimeError("nope")
+
+    monkeypatch.setattr(rpc, "pdn_findings", boom)
+    srv = rpc.Server(io.StringIO())
+    try:
+        bid = srv.m_board_open({"path": str(DEMO)})["board_id"]
+        r = srv.m_pdn_run({"board_id": bid, "rail": RAIL})
+        assert r["z"] and r["findings"] == []
+        assert {"text": "findings unavailable: RuntimeError: nope", "severity": "unvalidated"} in r["warnings"]
+    finally:
+        srv.pool.shutdown(wait=True)
+        srv.job_pool.shutdown(wait=True)
+
+
 def test_only_the_two_most_recent_dc_results_are_kept(monkeypatch):
     import io
 
