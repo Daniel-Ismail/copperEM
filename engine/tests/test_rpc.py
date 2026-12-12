@@ -145,3 +145,35 @@ def test_only_the_two_most_recent_dc_results_are_kept(monkeypatch):
     finally:
         srv.pool.shutdown(wait=True)
         srv.job_pool.shutdown(wait=True)
+
+
+def test_non_object_message_is_an_invalid_request():
+    with Server() as s:
+        for line in ("[1, 2]", '"dc.run"', "3", '{"jsonrpc": "2.0", "id": 7, "method": 5}'):
+            s.p.stdin.write(line + "\n")
+            s.p.stdin.flush()
+            msg = json.loads(s.p.stdout.readline())
+            assert msg["error"]["code"] == -32600 and msg["id"] == (7 if "method" in line else None)
+        assert s.call("engine.version")["version"]  # still serving
+
+
+def test_json_encoding_converts_numpy_and_refuses_anything_else(monkeypatch):
+    import io
+
+    from emsolver import rpc
+
+    out = io.StringIO()
+    srv = rpc.Server(out)
+    try:
+        srv.send({"f": np.float64(1.5), "i": np.int64(2), "b": np.bool_(True), "a": np.arange(3), "m": np.eye(2)})
+        assert json.loads(out.getvalue()) == {"f": 1.5, "i": 2, "b": True, "a": [0, 1, 2], "m": [[1, 0], [0, 1]]}
+        with pytest.raises(TypeError, match="not JSON serializable"):
+            srv.send({"x": object()})
+        monkeypatch.setattr(rpc.Server, "m_engine_version", lambda self, params: {"version": object()})
+        out.truncate(0), out.seek(0)
+        srv._handle({"jsonrpc": "2.0", "id": 1, "method": "engine.version"})
+        msg = json.loads(out.getvalue())
+        assert msg["id"] == 1 and msg["error"]["code"] == -32603  # not a result with "version": null
+    finally:
+        srv.pool.shutdown(wait=True)
+        srv.job_pool.shutdown(wait=True)

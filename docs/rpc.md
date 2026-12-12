@@ -58,6 +58,7 @@ all come from confirmed sources; `unconfirmed_fields` lists the rest.
 | Code | Meaning |
 |---|---|
 | -32700 | line is not JSON |
+| -32600 | invalid request: the line is JSON but not an object, or `method` is not a string (`id` is `null` when the request has none) |
 | -32601 | unknown method |
 | -32602 | missing or invalid parameter (including project-shape errors in `rail`) |
 | -32603 | internal error (a bug: message carries a short traceback) |
