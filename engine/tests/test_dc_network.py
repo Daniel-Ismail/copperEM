@@ -172,3 +172,12 @@ def test_fracture_slit_on_a_face_line_does_not_cut_the_plane():
     r_on = solve_dc_once(on_face, rail, 0.1e-3).max_drop
     r_off = solve_dc_once(off_face, rail, 0.1e-3).max_drop
     assert r_on == pytest.approx(r_off, rel=5e-3)
+
+
+def test_declared_scipy_floor_has_cg_rtol():  # _solve_spd calls cg(rtol=...), new in SciPy 1.12
+    import tomllib
+    from pathlib import Path
+
+    deps = tomllib.loads((Path(__file__).resolve().parents[1] / "pyproject.toml").read_text())["project"]["dependencies"]
+    floor = next(d for d in deps if d.replace(" ", "").startswith("scipy>="))
+    assert tuple(int(x) for x in floor.split(">=")[1].split(".")[:2]) >= (1, 12)
