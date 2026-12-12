@@ -29,7 +29,7 @@ from .arcs import arc_points
 from .geometry import copper, pad_polygon
 from .io.kicad import KicadFormatError, load_kicad_pcb
 from .model import Board, Pad
-from .notes import note_dict
+from .notes import UNVALIDATED, Note, note_dict
 from .pdn import detect_decaps, run_pdn
 from .pipeline import DEFAULT_VRM, apply_decap_overrides, check_spec, rail_of
 from .project import ProjectError, load_project, project_to_dict, rail_spec_from_dict, save_project
@@ -258,8 +258,19 @@ class Server:
             def progress(p):
                 self.notify("dc.progress", {"job_id": job_id, **p})
             r = run_dc(b, rail_of(spec), budget_v=spec.voltage * spec.budget_pct / 100, progress=progress)
-            limits = segment_limits_a(b, [v.name for v in r.solution.vias])
-            return r, [f.to_dict() for f in dc_findings(b, spec, r)], limits  # board and spec are not kept
+            # board and spec are not kept; a failure here must not lose the completed solve
+            notes = []
+            try:
+                limits = segment_limits_a(b, [v.name for v in r.solution.vias])
+            except Exception as e:
+                limits = [None] * len(r.solution.vias)
+                notes.append(_findings_unavailable(e))
+            try:
+                findings = [f.to_dict() for f in dc_findings(b, spec, r)]
+            except Exception as e:
+                findings = []
+                notes.append(_findings_unavailable(e))
+            return r, findings, limits, list(dict.fromkeys(notes))
 
         fut = self.job_pool.submit(work)
         with self.jobs_lock:
@@ -286,7 +297,7 @@ class Server:
                 raise RpcError(RESULT_GONE, f"job {job_id!r}: result no longer available; run again")
         if fut is None:
             raise RpcError(INVALID_PARAMS, f"unknown job_id {job_id!r}")
-        r, findings, limits = fut.result()
+        r, findings, limits, notes = fut.result()
         self._used(job_id)
         s = r.solution
         g = s.grids[0]
@@ -296,7 +307,8 @@ class Server:
                 "grid": {"x0_mm": g.x0 * MM, "y0_mm": g.y0 * MM, "h_mm": g.h * MM, "nx": g.nx, "ny": g.ny,
                          "layers": [x.layer for x in s.grids]},
                 "drop_mv": [_b64(s.drop_map(i) * 1e3) for i in range(len(s.grids))],
-                "j_a_per_mm": [_b64(j * 1e-3) for j in s.j], "warnings": [note_dict(w) for w in r.warnings],
+                "j_a_per_mm": [_b64(j * 1e-3) for j in s.j],
+                "warnings": [note_dict(w) for w in r.warnings] + [note_dict(w) for w in notes],
                 "via_current_max_a": s.via_current_max,
                 "vias": [{"name": v.name, "at_mm": [v.x * MM, v.y * MM], "net": v.net, "from_layer": v.from_layer,
                           "to_layer": v.to_layer, "current_a": v.current, "connected": v.connected, "limit_a": lim}
@@ -310,13 +322,21 @@ class Server:
         vrm = Vrm(*spec.vrm) if spec.vrm else DEFAULT_VRM
         r = run_pdn(b, spec.net, spec.ref_net, spec.port_ref, decaps, vrm, spec.voltage, spec.ripple_pct / 100,
                     spec.load_step_a, spec.fmax_hz)
+        try:
+            findings, notes = [f.to_dict() for f in pdn_findings(spec, r)], []
+        except Exception as e:  # keep the completed sweep
+            findings, notes = [], [_findings_unavailable(e)]
         return {"f": r.f.tolist(), "z": r.z.tolist(), "z_lo": r.z_lo.tolist(), "z_hi": r.z_hi.tolist(),
                 "z_target": r.z_target, "f_max": r.f_max, "markers": r.markers, "unconfirmed": r.unconfirmed,
-                "warnings": [note_dict(w) for w in r.warnings],
+                "warnings": [note_dict(w) for w in r.warnings] + [note_dict(w) for w in notes],
                 "decaps": [{"name": d.name, "n": d.n, "c": d.c, "esr": d.esr, "esl": d.esl, "derate": d.derate,
                             "source": d.source, "confirmed": d.confirmed, "unconfirmed_fields": list(d.unconfirmed_fields),
                             "refs": list(d.refs)} for d in decaps],
-                "findings": [f.to_dict() for f in pdn_findings(spec, r)]}
+                "findings": findings}
+
+
+def _findings_unavailable(e: Exception) -> Note:
+    return Note(f"findings unavailable: {type(e).__name__}: {e}", UNVALIDATED)
 
 
 def _classify_error(e: Exception) -> tuple[int, str]:

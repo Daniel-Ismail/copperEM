@@ -1,11 +1,14 @@
 import math
+import re
+from dataclasses import replace
 
 import numpy as np
 import pytest
 
 from emsolver.findings import dc_findings, eng, pdn_findings, via_current_limit
 from emsolver.pdn.elements import Decap, Vrm
-from emsolver.pdn.run import PdnResult
+from emsolver.pdn.cavity import CavityPlane, z_cavity
+from emsolver.pdn.run import PdnResult, _z_total
 from emsolver.project import RailSpec
 
 SEV = ["fail", "warn", "info"]
@@ -53,6 +56,18 @@ def test_demo_pdn_target_below_1mhz_points_at_bulk_and_vrm(demo_spec, demo_pdn):
     t = [x for x in pdn_findings(demo_spec, demo_pdn) if x.rule == "PDN-TARGET"]
     assert len(t) == 1 and t[0].f_hz < 1e6 and "bulk" in t[0].fix.lower() and t[0].limit == "8.50 mΩ"
     assert t[0].value == "13.9 mΩ"
+    assert "bandwidth" in t[0].fix.lower() and "resistance" not in t[0].fix.lower()
+
+
+def test_demo_pdn_fmax_says_no_capacitor_count_can_meet_it(demo_spec, demo_pdn):
+    t = [x for x in pdn_findings(demo_spec, demo_pdn) if x.rule == "PDN-FMAX"]
+    assert len(t) == 1
+    fix = t[0].fix
+    assert "more of" not in fix and "no capacitor count can meet it" in fix
+    assert "41.8 mΩ" in fix and "dielectric" in fix and "spreading" in fix
+    assert "41.8 mΩ" in t[0].why and "spreading" in t[0].why
+    assert "nothing lower" not in t[0].why
+    assert "unconfirmed" not in fix  # no count is given, so nothing rests on unconfirmed values
 
 
 def test_demo_pdn_other_findings(demo_spec, demo_pdn):
@@ -78,11 +93,54 @@ def _decap(name, n, srf_hz):
     return Decap(name, n, c, 0.01, esl, 1.0, "user", True, ("C1",))
 
 
-def test_mid_band_fix_counts_extra_parts():
+def _z_at(r, f, decaps):
+    return float(abs(_z_total(np.array([f]), decaps, r.vrm, r.plane)[0]))
+
+
+def _plane(d=1e-3):
+    return CavityPlane(0.05, 0.05, d, 4.3, 0.02, (0.025, 0.025), 1e-3)
+
+
+def _grown(decaps, name, k):
+    return [replace(d, n=d.n + k) if d.name == name else d for d in decaps]
+
+
+def test_mid_band_fix_is_model_checked_without_plane():
     spec = RailSpec("N", 1.0, "U1", [("U2", 1.0)])
-    r = _synthetic((1e7, 0.02), [_decap("LOW", 2, 1e6), _decap("MID", 4, 1.05e7), _decap("HI", 8, 3e8)])
+    decaps = [_decap("LOW", 2, 1e6), _decap("MID", 4, 1.05e7), _decap("HI", 8, 3e8)]
+    f = 1e7
+    r = _synthetic((f, 0.0), decaps)
+    z0 = _z_at(r, f, decaps)
+    r = replace(r, z_target=z0 / 2, markers={"M1": (f, z0), "M2": None, "M3": None})
     t = [x for x in pdn_findings(spec, r) if x.rule == "PDN-TARGET"][0]
-    assert "4 more" in t.fix and "MID" in t.fix
+    m = re.search(r"Add (\d+) more of MID", t.fix)
+    assert m, t.fix
+    k = int(m.group(1))
+    assert _z_at(r, f, _grown(decaps, "MID", k)) <= r.z_target < _z_at(r, f, _grown(decaps, "MID", k - 1))
+    assert eng(_z_at(r, f, _grown(decaps, "MID", k)), "Ω") in t.fix
+
+
+def test_mid_band_fix_names_unconfirmed_values():
+    spec = RailSpec("N", 1.0, "U1", [("U2", 1.0)])
+    d = replace(_decap("MID", 4, 1.05e7), confirmed=False, unconfirmed_fields=("esl",))
+    r = _synthetic((1e7, 0.0), [d])
+    z0 = _z_at(r, 1e7, [d])
+    r = replace(r, z_target=z0 / 2, markers={"M1": (1e7, z0), "M2": None, "M3": None})
+    t = [x for x in pdn_findings(spec, r) if x.rule == "PDN-TARGET"][0]
+    assert "more of MID" in t.fix and "unconfirmed" in t.fix and "esl" in t.fix
+
+
+def test_mid_band_with_plane_spreading_above_target_gets_no_count():
+    spec = RailSpec("N", 1.0, "U1", [("U2", 1.0)])
+    decaps = [_decap("MID", 4, 1.05e7)]
+    plane = _plane(d=2e-3)
+    f = 2e7
+    zc = float(abs(z_cavity(plane, np.array([f]))[0]))
+    r = _synthetic((f, 0.0), decaps)
+    r = replace(r, plane=plane, z_target=zc * 0.9, markers={"M1": (f, 3 * zc), "M2": None, "M3": None})
+    t = [x for x in pdn_findings(spec, r) if x.rule == "PDN-TARGET"][0]
+    assert "no capacitor count can meet it" in t.fix and "more of" not in t.fix
+    assert eng(zc, "Ω") in t.fix and "dielectric" in t.fix
 
 
 def test_high_band_fix_is_about_inductance():
@@ -97,6 +155,14 @@ def test_cavity_finding_when_mode_inside_band():
     r = _synthetic(None, [], {"M3": (5e7, 0.05)})
     c = [x for x in pdn_findings(spec, r) if x.rule == "PDN-CAVITY"]
     assert len(c) == 1 and c[0].severity == "warn" and c[0].f_hz == 5e7 and c[0].value == "50.0 mΩ"
+
+
+def test_cavity_fix_does_not_short_the_rail():
+    spec = RailSpec("N", 1.0, "U1", [("U2", 1.0)])
+    r = _synthetic(None, [], {"M3": (5e7, 0.05)})
+    c = [x for x in pdn_findings(spec, r) if x.rule == "PDN-CAVITY"][0]
+    assert "stitch N" not in c.fix and "N to" not in c.fix
+    assert "via pairs" in c.fix and "damped" in c.fix and "antinode" in c.fix
 
 
 def test_findings_sorted_fail_first(demo_board, demo_spec, demo_dc, demo_pdn):

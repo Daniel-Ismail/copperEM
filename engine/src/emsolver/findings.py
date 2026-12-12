@@ -16,7 +16,9 @@ from .constants import PLATING_DEFAULT_M
 from .dc.run import DcResult
 from .model import Board
 from .pdn.elements import Decap
-from .pdn.run import PdnResult
+from .pdn.cavity import z_cavity
+from .pdn.run import PdnResult, _z_total
+from .pipeline import DEFAULT_VRM
 from .project import RailSpec
 
 MM = 1e3
@@ -146,7 +148,7 @@ def dc_findings(board: Board, spec: RailSpec, r: DcResult) -> list[Finding]:
                    if amps is not None else
                    f"The copper between {spec.source_ref} and {ref} drops {eng(worst, 'V')} ")
             why += (f"({pct:.2f} % of {spec.voltage:g} V) against a budget of {eng(budget, 'V')} ({bpct:.2f} %); "
-                    "the load runs below its minimum supply voltage.")
+                    "the excess eats into the load's supply tolerance.")
             parts = []
             if hot:
                 parts.append(f"Current crowds on {hot[0]} near {_pt(hot[1], hot[2])} ({hot[3]:.2f} A/mm): widen or "
@@ -193,8 +195,81 @@ def _srf(d: Decap) -> float | None:
     return 1 / (2 * math.pi * math.sqrt(d.esl * ceff)) if ceff > 0 and d.esl > 0 else None
 
 
-def _extra(n: int, z: float, z_target: float) -> int:
-    return max(1, math.ceil(n * (z / z_target - 1)))
+def _unconfirmed_note(d: Decap) -> str:
+    if d.confirmed:
+        return ""
+    fields = ", ".join(d.unconfirmed_fields) or "model"
+    return f" This count rests on unconfirmed {fields} values for {d.name}."
+
+
+def _cavity_abs(r: PdnResult, f: float) -> float:
+    """|Z| of the plane spreading term, which sits in series with every lumped element."""
+    return float(abs(z_cavity(r.plane, np.array([f]))[0])) if r.plane is not None else 0.0
+
+
+def _no_count_text(r: PdnResult, spec: RailSpec, f: float) -> str:
+    """Spreading alone is at or over the target: say so with numbers, and what reduces spreading."""
+    port = spec.port_ref or spec.sinks[0][0]
+    zc, w = _cavity_abs(r, f), 2 * math.pi * f
+    return (f"Plane spreading between the capacitors and {port} gives {eng(zc, 'Ω')} ({eng(zc / w, 'H')}) by "
+            f"itself; the target needs ≤ {eng(r.z_target / w, 'H')} in total at {eng(f, 'Hz')}, so no capacitor "
+            "count can meet it. Reduce the spreading: use a thinner dielectric between the power and reference "
+            f"planes (L scales with its thickness), put that plane pair nearer {port}'s mounting surface, and add "
+            f"more power/ground via pairs at {port}. Package or die capacitance may be what holds the rail at "
+            f"{eng(f, 'Hz')}.")
+
+
+def _count_fix(r: PdnResult, spec: RailSpec, f: float, z: float, d: Decap) -> str:
+    """Smallest k more parts of group d that bring the modelled |Z| at f to the target (series plane
+    spreading included), or the no-count wording when spreading alone is at the target or no k in the
+    search range suffices."""
+    if _cavity_abs(r, f) >= r.z_target:
+        return _no_count_text(r, spec, f)
+    vrm = r.vrm or DEFAULT_VRM
+    cap = max(100, 10 * d.n)
+    reached = z
+    for k in range(1, cap + 1):
+        grown = [replace(x, n=x.n + k) if x is d else x for x in r.decaps]
+        reached = float(abs(_z_total(np.array([f]), grown, vrm, r.plane)[0]))
+        if reached <= r.z_target:
+            return (f"Add {k} more of {d.name} ({d.n} fitted, series resonance {eng(_srf(d), 'Hz')}, nearest to "
+                    f"{eng(f, 'Hz')}): the model gives {eng(reached, 'Ω')} there with {d.n + k} parts, under the "
+                    f"{eng(r.z_target, 'Ω')} target (from {eng(z, 'Ω')}).{_unconfirmed_note(d)}")
+    return (f"Adding up to {cap} more of {d.name} ({d.n} fitted) only brings |Z| to {eng(reached, 'Ω')} at "
+            f"{eng(f, 'Hz')}, over the {eng(r.z_target, 'Ω')} target: no capacitor count of this group can meet it. "
+            "What is left is the VRM, the other groups and the plane spreading, so change those: thinner "
+            "dielectric to the reference plane, more power/ground via pairs at the load, or capacitors with "
+            f"lower mounting inductance.{_unconfirmed_note(d)}")
+
+
+def _band_fix(r: PdnResult, spec: RailSpec, f: float, z: float, srfs: list[tuple[Decap, float]]) -> str:
+    """Fix text for |Z| over target at f, by frequency band: <1 MHz bulk capacitance and VRM loop,
+    1-50 MHz part count (model checked), >50 MHz mounting inductance and spreading."""
+    port = spec.port_ref or spec.sinks[0][0]
+    if f < F_BULK_MAX:
+        big = max(r.decaps, key=lambda d: d.n * d.c * d.derate, default=None)
+        have = (f" The largest group on the board is {big.name}: {big.n} parts, "
+                f"{eng(big.n * big.c * big.derate, 'F')} effective." if big else "")
+        l_vrm = f" (now {eng(r.vrm.l, 'H')})" if r.vrm else ""
+        return (f"Below 1 MHz the VRM loop and the bulk capacitance set |Z|, not the plane. Raise the VRM "
+                f"control-loop bandwidth, i.e. lower its effective output inductance{l_vrm}: the strongest lever. "
+                f"Then add bulk capacitance near {port}, damped (with some ESR), so the peak against the VRM "
+                f"inductance stays low.{have}")
+    if f <= F_MID_MAX:
+        if not srfs:
+            return (f"No decoupling group has a usable model near {eng(f, 'Hz')}: add ceramic capacitors in the "
+                    "1-50 MHz range close to the load.")
+        d, _ = min(srfs, key=lambda t: abs(math.log(t[1] / f)))
+        return _count_fix(r, spec, f, z, d)
+    if _cavity_abs(r, f) >= r.z_target:
+        return _no_count_text(r, spec, f)
+    text = (f"Above 50 MHz the mounting inductance and plane spreading set |Z|: place the small capacitors closer "
+            f"to {port}, use via-in-pad or shorter, wider capacitor vias, and thin the dielectric between the "
+            "power and reference planes.")
+    if srfs:
+        d = max(srfs, key=lambda t: t[1])[0]
+        text += " " + _count_fix(r, spec, f, z, d)
+    return text
 
 
 def pdn_findings(spec: RailSpec, r: PdnResult) -> list[Finding]:
@@ -206,44 +281,23 @@ def pdn_findings(spec: RailSpec, r: PdnResult) -> list[Finding]:
         f, z = m1
         why = (f"|Z| peaks at {eng(z, 'Ω')} at {eng(f, 'Hz')}, over the {eng(zt, 'Ω')} target "
                f"(ripple budget / load step), so a {spec.load_step_a:g} A load step produces more ripple than allowed.")
-        if f < F_BULK_MAX:
-            big = max(r.decaps, key=lambda d: d.n * d.c * d.derate, default=None)
-            have = (f" The largest group on the board is {big.name}: {big.n} parts, "
-                    f"{eng(big.n * big.c * big.derate, 'F')} effective." if big else "")
-            r_vrm = f" and lower the VRM output resistance (now {eng(r.vrm.r, 'Ω')})" if r.vrm else ""
-            fix = (f"Below 1 MHz the bulk capacitance and the VRM loop set |Z|, not the plane: add bulk capacitance "
-                   f"near {spec.port_ref or spec.sinks[0][0]}{r_vrm}, or raise the VRM control-loop bandwidth.{have}")
-        elif f <= F_MID_MAX and srfs:
-            d, s = min(srfs, key=lambda t: abs(math.log(t[1] / f)))
-            k = _extra(d.n, z, zt)
-            fix = (f"Add {k} more of {d.name} ({d.n} fitted, series resonance {eng(s, 'Hz')}, nearest to the peak): "
-                   f"|Z| scales as 1/n, so {d.n + k} parts bring {eng(z, 'Ω')} down to the {eng(zt, 'Ω')} target.")
-        elif f <= F_MID_MAX:
-            fix = (f"No decoupling group has a usable model near {eng(f, 'Hz')}: add ceramic capacitors in the "
-                   "1-50 MHz range close to the load.")
-        else:
-            fix = (f"Above 50 MHz the mounting inductance and plane spreading set |Z|: place the small capacitors "
-                   f"closer to {spec.port_ref or spec.sinks[0][0]}, use via-in-pad or shorter, wider capacitor "
-                   "vias, and thin the dielectric between the power and reference planes.")
-        items.append(_make("PDN-TARGET", "fail", f"|Z| exceeds target at {eng(f, 'Hz')}", why, fix, eng(z, "Ω"),
-                           eng(zt, "Ω"), net=spec.net, f_hz=f))
+        items.append(_make("PDN-TARGET", "fail", f"|Z| exceeds target at {eng(f, 'Hz')}", why,
+                           _band_fix(r, spec, f, z, srfs), eng(z, "Ω"), eng(zt, "Ω"), net=spec.net, f_hz=f))
     if m2 and m2[1] > zt:
         f, z = m2
-        hi = max(srfs, key=lambda t: t[1], default=None)
-        if hi:
-            d = hi[0]
-            k = _extra(d.n, z, zt)
-            fix = (f"At {eng(f, 'Hz')} the impedance is the parts' mounting inductance: add {k} more of {d.name} "
-                   f"(the highest-frequency group, {d.n} fitted) and keep them within a few mm of "
-                   f"{spec.port_ref or spec.sinks[0][0]}, with short wide vias.")
+        if r.plane is not None:
+            zc = _cavity_abs(r, f)
+            zl = float(abs(_z_total(np.array([f]), r.decaps, r.vrm or DEFAULT_VRM, r.plane)[0]
+                           - z_cavity(r.plane, np.array([f]))[0]))
+            split = (f"The lumped network (VRM, capacitors, plane capacitance) contributes {eng(zl, 'Ω')} and "
+                     f"the plane spreading between the capacitors and {spec.port_ref or spec.sinks[0][0]}, in "
+                     f"series with it, {eng(zc, 'Ω')} ({eng(zc / (2 * math.pi * f), 'H')}).")
         else:
-            fix = (f"Add small ceramic capacitors close to {spec.port_ref or spec.sinks[0][0]} and thin the "
-                   "plane dielectric.")
-        items.append(_make("PDN-FMAX", "fail", f"|Z| exceeds target at {eng(f, 'Hz')} (top of the band)",
-                           f"At the upper edge of the band, {eng(f, 'Hz')}, |Z| is {eng(z, 'Ω')} against the "
-                           f"{eng(zt, 'Ω')} target: capacitors have gone inductive and nothing lower than their "
-                           "mounting loop is left to hold the rail.", fix, eng(z, "Ω"), eng(zt, "Ω"), net=spec.net,
-                           f_hz=f))
+            split = "With no plane model, the lumped network (VRM and capacitors, past their resonances) sets it."
+        why = (f"At the upper edge of the band, {eng(f, 'Hz')}, |Z| is {eng(z, 'Ω')} against the {eng(zt, 'Ω')} "
+               f"target. {split}")
+        items.append(_make("PDN-FMAX", "fail", f"|Z| exceeds target at {eng(f, 'Hz')} (top of the band)", why,
+                           _band_fix(r, spec, f, z, srfs), eng(z, "Ω"), eng(zt, "Ω"), net=spec.net, f_hz=f))
     if m3 and m3[0] < r.f_max:
         f, z = m3
         size = f" ({r.plane.a * MM:.0f} x {r.plane.b * MM:.0f} mm plane)" if r.plane else ""
@@ -251,8 +305,10 @@ def pdn_findings(spec: RailSpec, r: PdnResult) -> list[Finding]:
             "PDN-CAVITY", "warn", f"Plane cavity resonance at {eng(f, 'Hz')}",
             f"The power/ground plane pair{size} resonates at {eng(f, 'Hz')} with |Z| {eng(z, 'Ω')}, inside the "
             f"{eng(r.f_max, 'Hz')} band; the plane stops acting as a capacitor there and amplifies noise.",
-            f"Damp the mode: put a capacitor near the plane's edge or corner antinode, stitch {spec.net} to the "
-            "reference plane with vias around the load, or move the load off the mode's voltage maximum.",
+            "Damp the mode: add power/ground via pairs (or stitch the reference planes together) and add damped "
+            "(ESR-controlled) capacitors at the mode's antinode, near the plane's edge or corner. If that is not "
+            f"enough, move the plane-pair resonance above {eng(r.f_max, 'Hz')} with a smaller or split plane or a "
+            "thinner dielectric.",
             eng(z, "Ω"), eng(zt, "Ω"), net=spec.net, f_hz=f))
     for d in r.decaps:
         if not d.confirmed:
