@@ -6,7 +6,7 @@ import pytest
 from cases import annulus_board, strip_board, two_layer_via_board
 
 from emsolver.constants import RHO_CU_20
-from emsolver.dc import run_dc, solve_dc_once
+from emsolver.dc import solve_dc_once
 
 
 def test_strip_resistance():  # tolerance 0.5 %
@@ -16,6 +16,8 @@ def test_strip_resistance():  # tolerance 0.5 %
 
 
 def test_annulus_spreading():  # tolerance 3 % after convergence
+    from emsolver.dc import run_dc  # noqa: PLC0415  (run_dc arrives with the convergence loop)
+
     b, rail = annulus_board(a=1e-3, b=10e-3, t=35e-6)
     res = run_dc(b, rail, h0=0.4e-3)
     assert res.converged
