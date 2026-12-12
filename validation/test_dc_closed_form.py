@@ -1,0 +1,34 @@
+"""DC solver against closed-form answers. Tolerances and their reasons: validation/README.md."""
+
+import math
+
+import pytest
+from cases import annulus_board, strip_board, two_layer_via_board
+
+from emsolver.constants import RHO_CU_20
+from emsolver.dc import run_dc, solve_dc_once
+
+
+def test_strip_resistance():  # tolerance 0.5 %
+    b, rail = strip_board(L=20e-3, w=1e-3, t=35e-6)
+    r = solve_dc_once(b, rail, h=0.1e-3).max_drop / 1.0
+    assert r == pytest.approx(RHO_CU_20 * 20e-3 / (1e-3 * 35e-6), rel=5e-3)
+
+
+def test_annulus_spreading():  # tolerance 3 % after convergence
+    b, rail = annulus_board(a=1e-3, b=10e-3, t=35e-6)
+    res = run_dc(b, rail, h0=0.4e-3)
+    assert res.converged
+    assert res.solution.max_drop / 1.0 == pytest.approx(math.log(10) / (2 * math.pi * 35e-6 / RHO_CU_20), rel=3e-2)
+
+
+def test_via_chain():  # 4 vias in parallel between an equipotential top plate and bottom plate
+    b, rail = two_layer_via_board(n_vias=4, drill=0.3e-3, h_between=1.5e-3)
+    r_via = RHO_CU_20 * 1.5e-3 / (math.pi * ((0.15e-3) ** 2 - (0.125e-3) ** 2))
+    assert solve_dc_once(b, rail, h=0.25e-3).max_drop == pytest.approx(r_via / 4, rel=2e-2)
+
+
+def test_determinism():
+    b, rail = strip_board(20e-3, 1e-3, 35e-6)
+    a1, a2 = solve_dc_once(b, rail, 0.1e-3), solve_dc_once(b, rail, 0.1e-3)
+    assert a1.v.tobytes() == a2.v.tobytes()
