@@ -1,3 +1,4 @@
+import os
 import shutil
 from pathlib import Path
 
@@ -35,3 +36,17 @@ def test_special_net_names_survive(tmp_path):
     save_project(tmp_path / "x.toml", "demo.kicad_pcb", [rail], {"Net-(U1-Pad3)": "analog"})
     q = load_project(tmp_path / "x.toml")
     assert q.rails[0].net == '/CPU/+0V85 "core"' and q.overrides == {"Net-(U1-Pad3)": "analog"}
+
+
+def test_board_path_falls_back_to_absolute_when_relpath_fails(tmp_path, monkeypatch):
+    # Windows raises ValueError from relpath when the board and the project are on different drives.
+    def other_drive(*args, **kwargs):
+        raise ValueError("path is on mount 'D:', start on mount 'C:'")
+
+    monkeypatch.setattr(os.path, "relpath", other_drive)
+    board = DEMO_BOARD.resolve()
+    d = project_to_dict(load_project(DEMO_PROJECT))
+    assert d["board"] == board.as_posix()
+    shutil.copy(DEMO_BOARD, tmp_path / "demo.kicad_pcb")
+    save_project(tmp_path / "x.toml", d["board"], d["rails"], d["overrides"])
+    assert load_project(tmp_path / "x.toml").board_path == board
