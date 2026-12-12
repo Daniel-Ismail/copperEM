@@ -33,6 +33,7 @@ from .project import ProjectError, rail_spec_from_dict
 from .dc.run import run_dc
 from .pdn import Vrm
 
+INVALID_REQUEST = -32600
 INVALID_PARAMS = -32602
 METHOD_NOT_FOUND = -32601
 PARSE_ERROR = -32700
@@ -49,6 +50,15 @@ class RpcError(Exception):
         super().__init__(message)
         self.code = code
         self.message = message
+
+
+def _json_default(o):
+    """numpy scalars and arrays become JSON numbers and lists; anything else is a bug, not null."""
+    if isinstance(o, np.generic):
+        return o.item()
+    if isinstance(o, np.ndarray):
+        return o.tolist()
+    raise TypeError(f"Object of type {type(o).__name__} is not JSON serializable")
 
 
 def _b64(a: np.ndarray) -> str:
@@ -87,7 +97,7 @@ class Server:
 
     # ---- transport ------------------------------------------------------------------
     def send(self, obj: dict) -> None:
-        text = json.dumps(obj, allow_nan=False, default=lambda o: None)
+        text = json.dumps(obj, allow_nan=False, default=_json_default)
         with self.lock:
             self.out.write(text + "\n")
             self.out.flush()
@@ -104,12 +114,19 @@ class Server:
         except json.JSONDecodeError as e:
             self.send({"jsonrpc": "2.0", "id": None, "error": {"code": PARSE_ERROR, "message": str(e)}})
             return
+        if not isinstance(msg, dict):
+            self.send({"jsonrpc": "2.0", "id": None,
+                       "error": {"code": INVALID_REQUEST, "message": "a request must be a JSON object"}})
+            return
         self.pool.submit(self._handle, msg)
 
     def _handle(self, msg: dict) -> None:
         rid = msg.get("id")
         try:
-            fn = getattr(self, "m_" + str(msg.get("method", "")).replace(".", "_"), None)
+            method = msg.get("method")
+            if not isinstance(method, str):
+                raise RpcError(INVALID_REQUEST, "'method' must be a string")
+            fn = getattr(self, "m_" + method.replace(".", "_"), None)
             if fn is None:
                 raise RpcError(METHOD_NOT_FOUND, f"unknown method {msg.get('method')!r}")
             params = msg.get("params") or {}
