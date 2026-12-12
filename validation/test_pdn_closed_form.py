@@ -26,3 +26,41 @@ def test_first_cavity_mode(a, eps):
     f10 = C0 / (2 * a * math.sqrt(eps))
     f = np.linspace(0.7 * f10, 1.3 * f10, 6001)
     assert f[np.argmax(np.abs(z_cavity(p, f)))] == pytest.approx(f10, rel=2e-2)
+
+
+def _direct_modal_sum(p: CavityPlane, f: np.ndarray, m_max: int, n_max: int, chunk: int = 200_000) -> np.ndarray:
+    """Brute-force reference: the cavity formula of pdn/cavity.py summed term by term over
+    (m, n) <= (m_max, n_max), with no acceleration (kept independent of the engine's summation)."""
+    from emsolver.constants import MU0, RHO_CU_20
+
+    w = 2 * np.pi * f
+    delta_s = np.minimum(np.sqrt(RHO_CU_20 / (np.pi * f * MU0)), p.t_cu)
+    k2 = w**2 * MU0 * EPS0 * p.eps_r * (1 - 1j * (p.tan_d + delta_s / p.d))
+    m, n = np.meshgrid(np.arange(m_max + 1), np.arange(n_max + 1), indexing="ij")
+    m, n = m.ravel()[1:], n.ravel()[1:]  # drop (0, 0)
+    s = np.zeros(len(f), complex)
+    for i in range(0, len(m), chunk):
+        mm, nn = m[i:i + chunk], n[i:i + chunk]
+        chi = np.where(mm > 0, 2.0, 1.0) * np.where(nn > 0, 2.0, 1.0)
+        N = (np.cos(mm * np.pi * p.port[0] / p.a) * np.cos(nn * np.pi * p.port[1] / p.b)
+             * np.sinc(mm * p.port_w / (2 * p.a)) * np.sinc(nn * p.port_w / (2 * p.b)))
+        kmn2 = (mm * np.pi / p.a) ** 2 + (nn * np.pi / p.b) ** 2
+        s += ((chi * N * N)[:, None] / (kmn2[:, None] - k2[None, :])).sum(axis=0)
+    return 1j * w * MU0 * p.d / (p.a * p.b) * s
+
+
+@pytest.mark.parametrize("port_w", [1e-3, 4e-3, 10e-3])
+def test_cavity_modal_sum_converged(port_w):  # tolerance 1 % vs 10x more modes per axis
+    from dataclasses import replace
+    from pathlib import Path
+
+    from emsolver.io.kicad import load_kicad_pcb
+    from emsolver.pdn.cavity import mode_counts
+    from emsolver.pdn.run import find_plane
+
+    board = load_kicad_pcb(Path(__file__).resolve().parents[1] / "examples" / "demo" / "demo.kicad_pcb")
+    p = replace(find_plane(board, "+0V85_CORE", "GND", "U1")[0], port_w=port_w)
+    f = np.array([10e6, 100e6])
+    m_max, n_max = mode_counts(p)
+    ref = _direct_modal_sum(p, f, 10 * m_max, 10 * n_max)
+    assert np.abs(z_cavity(p, f)) == pytest.approx(np.abs(ref), rel=1e-2)
