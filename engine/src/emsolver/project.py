@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -120,3 +121,90 @@ def rail_spec_from_dict(r: dict, i: int = 1) -> RailSpec:
         load_step_a=load_step, fmax_hz=_num(r, "fmax_hz", where, 100e6),
         temp_c=_num(r, "temp_c", where, 20.0), port_ref=_ref(r, "port", where, required=False) or sinks[0][0],
         vrm=vrm, decap_overrides=list(r.get("decap", [])))
+
+
+def project_to_dict(p: Project) -> dict:
+    """Plain-dict form of a project: the board path relative to the project file, rails in RPC shape, overrides."""
+    board = Path(os.path.relpath(p.board_path, p.path.parent)).as_posix()
+    return {"board": board, "rails": [_rail_to_dict(r) for r in p.rails], "overrides": dict(p.overrides)}
+
+
+def _rail_to_dict(r: RailSpec) -> dict:
+    d: dict = {"net": r.net, "ref_net": r.ref_net, "voltage": r.voltage, "ripple_pct": r.ripple_pct,
+               "budget_pct": r.budget_pct, "load_step_a": r.load_step_a, "fmax_hz": r.fmax_hz, "temp_c": r.temp_c,
+               "source": {"ref": r.source_ref}, "sinks": [{"ref": ref, "current_a": a} for ref, a in r.sinks],
+               "port": {"ref": r.port_ref}}
+    if r.vrm:
+        d["vrm"] = {"r_ohm": r.vrm[0], "l_h": r.vrm[1], "source": r.vrm[2]}
+    if r.decap_overrides:
+        d["decap"] = [dict(x) for x in r.decap_overrides]
+    return d
+
+
+_ESC = {'"': '\\"', "\\": "\\\\", "\b": "\\b", "\t": "\\t", "\n": "\\n", "\f": "\\f", "\r": "\\r"}
+
+
+def _toml_str(s: str) -> str:
+    out = []
+    for ch in s:
+        if ch in _ESC:
+            out.append(_ESC[ch])
+        elif ord(ch) < 0x20 or ord(ch) == 0x7F:
+            out.append(f"\\u{ord(ch):04X}")
+        else:
+            out.append(ch)
+    return '"' + "".join(out) + '"'
+
+
+def _toml_value(v) -> str:
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, int):
+        return str(v)
+    if isinstance(v, float):
+        if v != v:
+            return "nan"
+        if v in (float("inf"), float("-inf")):
+            return "inf" if v > 0 else "-inf"
+        return repr(v)
+    if isinstance(v, str):
+        return _toml_str(v)
+    if isinstance(v, dict):
+        return "{ " + ", ".join(f"{_toml_str(str(k))} = {_toml_value(x)}" for k, x in v.items()) + " }"
+    if isinstance(v, (list, tuple)):
+        return "[" + ", ".join(_toml_value(x) for x in v) + "]"
+    raise ProjectError(f"cannot write a {type(v).__name__} value to the project file: {v!r}")
+
+
+def _toml_table(lines: list[str], d: dict) -> None:
+    for k, v in d.items():
+        lines.append(f"{_toml_str(str(k))} = {_toml_value(v)}")
+
+
+def save_project(path: str | Path, board: str, rails: list[dict], overrides: dict[str, str]) -> str:
+    """Write a version-1 project file atomically and return its SHA-256. Bad rails raise ProjectError first."""
+    if not isinstance(board, str) or not board:
+        raise ProjectError("board: path to the .kicad_pcb file is required")
+    specs = [rail_spec_from_dict(r, i) for i, r in enumerate(rails, start=1)]
+    lines = [f"version = {SUPPORTED_VERSION}", f"board = {_toml_str(board)}", "", "[classify.overrides]"]
+    _toml_table(lines, overrides)
+    for r, spec in zip(rails, specs):
+        d = _rail_to_dict(spec)
+        vrm, decap = d.pop("vrm", None), d.pop("decap", [])
+        lines += ["", "[[rail]]"]
+        _toml_table(lines, d)
+        if vrm:
+            lines += ["", "[rail.vrm]"]
+            _toml_table(lines, vrm)
+        for dc in decap:
+            lines += ["", "[[rail.decap]]"]
+            _toml_table(lines, dc)
+    data = ("\n".join(lines) + "\n").encode("utf-8")
+    path = Path(path)
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        tmp.write_bytes(data)
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return hashlib.sha256(data).hexdigest()

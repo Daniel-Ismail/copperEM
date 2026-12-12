@@ -31,7 +31,7 @@ from .model import Board, Pad
 from .notes import note_dict
 from .pdn import detect_decaps, run_pdn
 from .pipeline import DEFAULT_VRM, apply_decap_overrides, check_spec, rail_of
-from .project import ProjectError, rail_spec_from_dict
+from .project import ProjectError, load_project, project_to_dict, rail_spec_from_dict, save_project
 from .dc.run import run_dc
 from .pdn import Vrm
 
@@ -199,7 +199,22 @@ class Server:
         return {"version": __version__}
 
     def m_board_open(self, params: dict) -> dict:
-        b = load_kicad_pcb(_need(params, "path"))
+        return self._open_board(_need(params, "path"))
+
+    def m_project_open(self, params: dict) -> dict:
+        path = _need(params, "path")
+        p = load_project(path)
+        d = project_to_dict(p)
+        return {"path": str(p.path), "board": self._open_board(str(p.board_path)), "rails": d["rails"],
+                "overrides": d["overrides"]}
+
+    def m_project_save(self, params: dict) -> dict:
+        path = _need(params, "path")
+        sha = save_project(path, _need(params, "board"), _need(params, "rails", list), params.get("overrides") or {})
+        return {"path": str(path), "sha256": sha}
+
+    def _open_board(self, path: str) -> dict:
+        b = load_kicad_pcb(path)
         bid = b.sha256[:12]
         self.boards[bid] = b
         return {"board_id": bid, "layers": [c.name for c in b.stackup.copper], "nets": b.nets,

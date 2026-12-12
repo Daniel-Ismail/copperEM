@@ -14,6 +14,8 @@ when the cell limit stopped refinement before any such step, and `converged` is 
 |---|---|---|
 | `engine.version` | — | `{version}` |
 | `board.open` | `{path}` | `{board_id, layers, nets, warnings, outline_mm, stackup, footprints: [{ref, value, lib_id, layer, at_mm, angle_deg, bbox_mm}]}` (`bbox_mm` = `[x0, y0, x1, y1]`, pad bounds + 0.25 mm; no pads: `at_mm` ± 0.5) |
+| `project.open` | `{path}` | `{path, board: <board.open result>, rails: [<rail>], overrides: {net: cls}}` (the board path in the project file is resolved relative to it; `rail` is the same shape `dc.run` takes: `net, ref_net, voltage, ripple_pct, budget_pct, load_step_a, fmax_hz, temp_c, source: {ref}, sinks: [{ref, current_a}], port: {ref}`, plus `vrm: {r_ohm, l_h, source}` and `decap: [...]` when present). Missing file: 1002; invalid project: -32602 |
+| `project.save` | `{path, board, rails, overrides}` | `{path, sha256}`. `board` is the path written into the file (relative to it). Every rail is validated first (-32602 on failure, an existing file is left untouched); the file is written atomically |
 | `board.geometry` | `{board_id, layer}` | `{layer, nets: {net: [{outer, holes}]}, tracks, vias, pads: [{ref, number, net, poly}], zones: [{net, rings}], arcs: [{net, points, width}]}` (mm; `pads` have copper on the layer, one entry per polygon part so a custom pad with disjoint parts appears once per part, `zones` are the filled rings, `arcs` are tessellated to 1 µm) |
 | `nets.classify` | `{board_id, overrides?}` | `[{net, cls, rule, reason, confirmed}]` |
 | `dc.run` | `{board_id, rail}` | `{job_id}`, then `dc.progress` notifications `{job_id, step, steps, h}` |
