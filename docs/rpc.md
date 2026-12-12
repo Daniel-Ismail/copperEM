@@ -24,6 +24,11 @@ The server keeps the results of the **2** most recently finished or fetched DC j
 job still running; older results are dropped (each holds full-resolution maps) and `dc.result`
 for them returns error 1004. Fetch a result before starting two more runs if it is still needed.
 
+`pdn.run.f` is the 80-per-decade grid from 100 kHz to 1 GHz plus points added around every local
+maximum of |Z| and of `z_hi` until the step there is 0.01 % in frequency, so its length varies.
+`markers.M1` is the worst point `[f, |Z|]` of the first band (up to `f_max`) where |Z| exceeds
+`z_target`, or `null`; `M2` is |Z| at `f_max`; `M3` is the first cavity mode (`null` with no plane).
+
 `dc.result.vias` has one entry per barrel segment of every via and plated hole of the net, between
 two consecutive layers it connects (`from_layer` is the upper one in the stackup). `name` is
 `via <k>` (k = index of the via in the board file) or `pad <ref>.<number>`. `current_a` is in

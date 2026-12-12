@@ -37,10 +37,14 @@ Every warning is printed to stderr.
 Demo output:
 
 ```
-+0V85_CORE  DC   worst drop 35.7 mV at U1 (band 32.5 mV to 39.7 mV), budget 25.5 mV: FAIL  [converged, delta 0.2 %]
-            PDN  FAIL: |Z| = 9.17 mOhm at 0.841 MHz exceeds Z_target 8.50 mOhm; first plane mode 786 MHz
-                 unconfirmed models: C30 group 100nF 0201
++0V85_CORE  DC   worst drop 35.5 mV at U1 (band 32.3 mV to 39.5 mV), budget 25.5 mV: FAIL  [converged, delta 1.7 %]
+            PDN  FAIL: |Z| = 13.90 mOhm at 0.99 MHz exceeds Z_target 8.50 mOhm; first plane mode 786 MHz
+                 unconfirmed models: C10 group 22uF 0603 (esl), C30 group 100nF 0201 (esr, esl, derate)
+warning [unvalidated]: zone GND/B.Cu has no fill: refill zones in KiCad (B) and save before solving
 ```
+
+The PDN line reports the worst point of the first frequency band (up to `fmax_hz`) where |Z|
+exceeds Z_target.
 
 ## Project file
 
@@ -69,7 +73,7 @@ sinks = [ { ref = "U1", current_a = 9.0 }, { ref = "U5", current_a = 2.5 } ]
 | KiCad import | `.kicad_pcb` from KiCad 6 to 10 (net numbers or KiCad 10 net names), stackup with sub-layers, rotated and flipped footprints (checked against KiCad's own pcbnew), arcs, zone fills. Warns when zones need refilling. |
 | DC IR drop | Copper rasterised per layer (exact area coverage and copper length on every cell face), cut-cell conductance network (link conductance from the copper on the shared face, so tracks at any angle carry their exact resistance), vias and plated holes as barrel resistances, pads as equipotential contacts, copper resistivity at the given temperature. Solved at h and h/2 (h/4 if needed): converged when the worst drop changes < 2 %. Band for ±10 % copper thickness. |
 | Net classes | Rules: switch node of a regulator, power, RF, high-speed, analog, low-speed. Every rule result is unconfirmed until accepted. |
-| PDN Z(f) | Decap banks (auto-detected, grouped by value and package) + VRM R/L + plane capacitance, in series with the plane pair's cavity modes (dielectric and conductor loss). Tolerance envelope over ESL, DC-bias derating and εr corners. |
+| PDN Z(f) | Decap banks (auto-detected, grouped by value and package) + VRM R/L + plane capacitance, in series with the plane pair's cavity modes (dielectric and conductor loss). Tolerance envelope over ESL, DC-bias derating and εr corners. 80 points per decade, plus points around every peak of \|Z\| and of the envelope until the step there is 0.01 % in frequency, so high-Q anti-resonances are not missed. |
 | Provenance | `manifest.json`: input and project hashes, engine version, settings, convergence, decap and VRM models with their sources, unconfirmed inputs, warnings with severity (`info`, `caution`, `unvalidated`), validation status. Identical inputs give byte-identical manifests. |
 
 ## Validation
