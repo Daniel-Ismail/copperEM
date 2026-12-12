@@ -110,7 +110,7 @@ def test_dc_result_via_currents():
         b = s.call("board.open", path=str(DEMO))
         r = s.call("dc.result", job_id=s.call("dc.run", board_id=b["board_id"], rail=RAIL)["job_id"])
         assert r["vias"] and set(r["vias"][0]) == {"name", "at_mm", "net", "from_layer", "to_layer", "current_a",
-                                                   "connected"}
+                                                   "connected", "limit_a"}
         assert r["via_current_max_a"] == pytest.approx(max(abs(v["current_a"]) for v in r["vias"] if v["connected"]))
 
 
@@ -248,3 +248,19 @@ def test_project_save_round_trips_over_rpc(tmp_path):
         assert r2["rails"] == r["rails"] and r2["overrides"] == {"SW_CORE": "switching"}
         assert s.call_err("project.save", path=str(tmp_path / "q.toml"), board="demo.kicad_pcb",
                           rails=[{"net": "N", "voltage": -1}], overrides={})["code"] == -32602
+
+
+FINDING_KEYS = {"id", "severity", "rule", "title", "why", "fix", "net", "layer", "at_mm", "f_hz", "value", "limit"}
+
+
+def test_results_carry_findings_and_via_limits():
+    with Server() as s:
+        b = s.call("board.open", path=str(DEMO))
+        r = s.call("dc.result", job_id=s.call("dc.run", board_id=b["board_id"], rail=RAIL)["job_id"])
+        p = s.call("pdn.run", board_id=b["board_id"], rail=RAIL)
+    assert r["findings"] and p["findings"]
+    for f in r["findings"] + p["findings"]:
+        assert set(f) == FINDING_KEYS and f["why"] and f["fix"] and f["severity"] in ("fail", "warn", "info")
+    assert r["findings"][0]["rule"] == "DC-DROP" and r["findings"][0]["at_mm"] and len(r["findings"][0]["at_mm"]) == 2
+    assert {f["rule"] for f in p["findings"]} >= {"PDN-TARGET", "PDN-FMAX", "MODEL-UNCONFIRMED"}
+    assert all(v["limit_a"] == pytest.approx(1.795, abs=0.01) for v in r["vias"])  # 0.3 mm drills, 25 um plating
