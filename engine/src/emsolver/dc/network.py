@@ -67,6 +67,7 @@ class DcSolution:
     v_source: float = 0.0
     pad_drops: dict[str, float] = field(default_factory=dict)  # "U1.A1" -> V
     iterations: int = 0  # CG iterations (0 = direct solve)
+    i_source: float = 0.0  # current delivered by the source, A (from the solved potentials)
 
     def drop_map(self, layer_index: int) -> np.ndarray:
         """(ny, nx) drop from the source voltage, V; NaN where there is no copper."""
@@ -227,6 +228,16 @@ def solve_dc_once(board: Board, rail: Rail, h: float, sigma_scale: float = 1.0,
         raise DcSetupError(f"source {rail.source.ref}: no pad touches copper of {net!r} on the solve grid")
     S = n
     group[src_cells] = S
+    owner: dict[int, str] = {S: f"source {rail.source.ref}"}  # terminal group id -> terminal name
+
+    # union-find over group ids >= n: pads of one terminal that share cells, and via discs
+    parent: dict[int, int] = {}
+
+    def find(x: int) -> int:
+        while parent.get(x, x) != x:
+            x = parent[x]
+        return x
+
     sink_groups: list[tuple[str, str, int, float]] = []  # (ref, pad number, group id, current)
     next_id = n + 1
     for t in rail.sinks:
@@ -238,29 +249,33 @@ def solve_dc_once(board: Board, rail: Rail, h: float, sigma_scale: float = 1.0,
             cells = _pad_cells(p, layers, grids, node_index)
             if len(cells) == 0:
                 raise DcSetupError(f"sink {t.ref} pad {p.number}: no copper of {net!r} under it on the solve grid")
-            if np.any(group[cells] != cells):
-                raise DcSetupError(f"sink {t.ref} pad {p.number} overlaps another terminal's copper")
-            group[cells] = next_id
-            _mark(p, cells)
-            sink_groups.append((t.ref, p.number, next_id, per_pad))
+            gid = next_id
             next_id += 1
+            owner[gid] = f"sink {t.ref}"
+            for other in sorted({find(int(g)) for g in group[cells] if g >= n}):
+                if owner[other] != owner[gid]:
+                    raise DcSetupError(
+                        f"sink {t.ref} pad {p.number} overlaps the copper of {owner[other]} on the solve grid "
+                        f"(h = {h * 1e3:.4g} mm): the two terminals cannot be told apart at this cell size")
+                parent[other] = gid  # pads of the same part that share cells: one equipotential group
+            group[cells] = gid
+            _mark(p, cells)
+            sink_groups.append((t.ref, p.number, gid, per_pad))
 
     # via discs: equipotential; a disc touching a terminal (via in pad) joins that terminal
-    parent: dict[int, int] = {}
-
-    def find(x: int) -> int:
-        while parent.get(x, x) != x:
-            x = parent[x]
-        return x
-
-    terminal_ids = set(range(n, next_id))
     for cells, circle in att.discs:
         gid = next_id
         next_id += 1
-        for other in {int(find(int(g))) for g in group[cells] if g >= n}:
-            keep, drop = (other, gid) if other in terminal_ids else (gid, other)
-            parent[drop] = keep
-            gid = keep
+        terms = sorted({r for r in (find(int(g)) for g in group[cells] if g >= n) if r in owner})
+        names = sorted({owner[r] for r in terms})
+        if len(names) > 1:
+            x, y = circle.centroid.x, circle.centroid.y
+            raise DcSetupError(f"via at ({x * 1e3:.3f}, {y * 1e3:.3f}) mm joins {names[0]} and {names[1]}: "
+                               "the barrel would short two terminals")
+        for other in {find(int(g)) for g in group[cells] if g >= n}:
+            parent[other] = gid
+        if terms:  # the disc becomes part of the terminal (keeps the terminal's name)
+            owner[gid] = names[0]
         fresh = cells[cell_pad[cells] < 0]
         group[cells] = gid
         if len(fresh):
@@ -268,6 +283,8 @@ def solve_dc_once(board: Board, rail: Rail, h: float, sigma_scale: float = 1.0,
             cell_pad[fresh] = len(term_polys) - 1
     if parent:
         group = np.array([find(int(g)) if g >= n else g for g in group], dtype=np.int64)
+        sink_groups = [(ref, num, find(gid), cur) for ref, num, gid, cur in sink_groups]
+    S = find(S)
 
     _terminal_edge_correction(a[:n_inplane], b[:n_inplane], gl, group, n, cell_pad, term_polys, grids, node_index, h,
                               n_cells)
@@ -286,10 +303,10 @@ def solve_dc_once(board: Board, rail: Rail, h: float, sigma_scale: float = 1.0,
     # connectivity to the source
     adj = sp.coo_matrix((np.ones(len(ra)), (ra, rb)), shape=(m_red, m_red))
     _, comp = connected_components(adj, directed=False)
-    s_red = int(np.searchsorted(uniq, S))
+    s_red = _reduced(uniq, S)
     live = comp == comp[s_red]
     for ref, num, gid, _ in sink_groups:
-        if not live[np.searchsorted(uniq, gid)]:
+        if not live[_reduced(uniq, gid)]:
             raise DcSetupError(f"sink {ref} pad {num} is on copper of {net!r} not connected to source {rail.source.ref}")
     if not live.all():
         dead_raw = ~live[inv]
@@ -303,7 +320,7 @@ def solve_dc_once(board: Board, rail: Rail, h: float, sigma_scale: float = 1.0,
     unk = np.flatnonzero(live & (np.arange(m_red) != s_red))
     rhs = np.zeros(m_red)
     for _, _, gid, cur in sink_groups:
-        rhs[np.searchsorted(uniq, gid)] -= cur
+        rhs[_reduced(uniq, gid)] -= cur
     u_red = np.full(m_red, np.nan)  # potential relative to the source (solved with source = 0 V)
     u_red[s_red] = 0.0
     iterations = 0
@@ -312,12 +329,14 @@ def solve_dc_once(board: Board, rail: Rail, h: float, sigma_scale: float = 1.0,
         u_red[unk], iterations = _solve_spd(L[unk][:, unk].tocsr(), rhs[unk], x0)
     v_red = v_s + u_red
     v = v_red[inv]
+    # current delivered by the source, from the solved potentials (a conservation check)
+    i_source = float(np.ravel(L[[s_red]] @ np.nan_to_num(u_red))[0])
 
     # drops
     pad_drops: dict[str, float] = {}
     load_drops: dict[str, float] = {}
     for ref, num, gid, _ in sink_groups:
-        d = float(-u_red[np.searchsorted(uniq, gid)])
+        d = float(-u_red[_reduced(uniq, gid)])
         pad_drops[f"{ref}.{num}"] = d
         load_drops[ref] = max(load_drops.get(ref, -math.inf), d)
     max_drop = max(load_drops.values()) if load_drops else 0.0
@@ -351,7 +370,15 @@ def solve_dc_once(board: Board, rail: Rail, h: float, sigma_scale: float = 1.0,
     via_currents = i_link[n_inplane + n_extra:]
 
     return DcSolution(grids, v, node_index, j_maps, via_currents, max_drop, load_drops, warnings, h, v_s, pad_drops,
-                      iterations)
+                      iterations, i_source)
+
+
+def _reduced(uniq: np.ndarray, gid: int) -> int:
+    """Position of group id `gid` in the sorted reduced-node list; it must be there exactly."""
+    k = int(np.searchsorted(uniq, gid))
+    if k >= len(uniq) or uniq[k] != gid:
+        raise RuntimeError(f"internal error: terminal group {gid} is missing from the reduced network")
+    return k
 
 
 def _terminal_edge_correction(a, b, g, group, n, cell_pad, term_polys, grids, node_index, h, n_cells) -> None:
