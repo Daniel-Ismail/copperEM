@@ -3,7 +3,7 @@
 import math
 
 import pytest
-from cases import annulus_board, strip_board, two_layer_via_board, via_in_plane_board
+from cases import angled_track_board, annulus_board, strip_board, two_layer_via_board, via_in_plane_board
 
 from emsolver.constants import RHO_CU_20
 from emsolver.dc import solve_dc_once
@@ -44,3 +44,21 @@ def test_via_spreading_into_plane(h):  # tolerance 3 % at every cell size: via a
     r_barrel = RHO_CU_20 * 1.5e-3 / (math.pi * ((0.15e-3) ** 2 - (0.125e-3) ** 2))
     expected = r_barrel + math.log(10e-3 / 0.15e-3) / (2 * math.pi * sigma_t)
     assert solve_dc_once(b, rail, h).max_drop == pytest.approx(expected, rel=3e-2)
+
+
+@pytest.mark.parametrize("angle", [45.0, 30.0])
+@pytest.mark.parametrize("h", [0.2e-3, 0.1e-3])
+def test_angled_track_resistance(angle, h):  # tolerance 3 %: a thin track off the grid axes
+    b, rail = angled_track_board(L=20e-3, w=0.3e-3, angle_deg=angle)
+    expected = RHO_CU_20 * (20e-3 - 0.1e-3) / (0.3e-3 * 35e-6)
+    assert solve_dc_once(b, rail, h).max_drop == pytest.approx(expected, rel=3e-2)
+
+
+@pytest.mark.parametrize("angle", [45.0, 30.0])
+def test_angled_track_converges(angle):  # tolerance 3 % after convergence
+    from emsolver.dc import run_dc  # noqa: PLC0415
+
+    b, rail = angled_track_board(L=20e-3, w=0.3e-3, angle_deg=angle)
+    res = run_dc(b, rail)
+    assert res.converged
+    assert res.solution.max_drop == pytest.approx(RHO_CU_20 * (20e-3 - 0.1e-3) / (0.3e-3 * 35e-6), rel=3e-2)

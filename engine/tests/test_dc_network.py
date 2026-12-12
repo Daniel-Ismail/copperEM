@@ -25,6 +25,16 @@ def test_coverage_partial_and_thin_horizontal_track():
     assert g2.coverage[0].tolist() == pytest.approx([0.1, 0.1], rel=0.05)
 
 
+def test_face_lengths():
+    # copper edge exactly on a face line: no copper on that face; a 45-degree band crossing a face
+    g = rasterize(box(0, 0, 1e-3, 0.5e-3), (0, 0, 1e-3, 1e-3), h=0.5e-3)
+    assert g.fx.tolist() == [[1.0], [0.0]] and g.fy.tolist() == [[0.0, 0.0]]
+    band = LineString([(0, 0), (1e-3, 1e-3)]).buffer(0.05e-3, cap_style="flat")
+    g2 = rasterize(band, (0, 0, 1e-3, 1e-3), h=0.5e-3)
+    # the band (0.1 mm wide) crosses the face x = 0.5 mm over 0.1 * sqrt(2) mm, split between two rows
+    assert g2.fx.sum() * 0.5e-3 == pytest.approx(0.1e-3 * math.sqrt(2), rel=1e-5)  # float32 storage
+
+
 def test_strip_drop_and_current_density():
     b, rail = strip_board(L=20e-3, w=1e-3, t=35e-6)
     sol = solve_dc_once(b, rail, h=0.1e-3)
@@ -134,3 +144,31 @@ def test_via_disc_joining_pads_of_one_terminal_merges_them():
     b, rail = _via_between("U1", "U1", [("U1", 2.0)])
     sol = solve_dc_once(b, rail, 0.25e-3)
     assert sol.pad_drops["U1.1"] == sol.pad_drops["U1.2"] and sol.i_source == pytest.approx(2.0, rel=1e-9)
+
+
+
+def _fractured_plate(slit_x):
+    """10 x 4 mm plate with a 2 x 1 mm hole, stored KiCad-style as one outline: the hole is
+    joined to the top edge by a 0.1 um wide slit at x = slit_x. Contacts at both ends."""
+    from shapely.geometry import box
+    from cases import board_with
+    from emsolver.model import Pad, Zone
+
+    slit = box(slit_x - 0.05e-6, 0, slit_x + 0.05e-6, 1.5e-3)
+    fill = box(0, 0, 10e-3, 4e-3).difference(box(4e-3, 1.5e-3, 6e-3, 2.5e-3)).difference(slit)
+    assert fill.geom_type == "Polygon" and not fill.interiors
+    pads = [Pad("J1", "1", "N", ("F.Cu",), "rect", (0.25e-3, 2e-3), (0.5e-3, 4e-3), 0.0),
+            Pad("J2", "1", "N", ("F.Cu",), "rect", (9.75e-3, 2e-3), (0.5e-3, 4e-3), 0.0)]
+    return board_with(pads=pads, zones=[Zone("N", "F.Cu", [list(fill.exterior.coords)[:-1]])])
+
+
+def test_fracture_slit_on_a_face_line_does_not_cut_the_plane():
+    from emsolver.geometry import copper
+
+    rail = strip_board(1e-3, 1e-3, 35e-6)[1]  # J1 -> J2, 1 A
+    on_face = _fractured_plate(5.0e-3)  # x = 5 mm is a face line at h = 0.1 mm
+    off_face = _fractured_plate(5.03e-3)
+    assert len(copper(on_face, "F.Cu", "N").geoms[0].interiors) == 1  # the slit is closed: a plain hole
+    r_on = solve_dc_once(on_face, rail, 0.1e-3).max_drop
+    r_off = solve_dc_once(off_face, rail, 0.1e-3).max_drop
+    assert r_on == pytest.approx(r_off, rel=5e-3)

@@ -2,8 +2,13 @@
 terminal handling and the sparse solve.
 
 Model (see docs/superpowers/specs/2026-12-12-em-solver-design.md):
-* one node per grid cell with copper coverage >= MIN_COVERAGE, on a grid shared by all layers;
-* link conductance between adjacent cells: sigma * t * 2 c1 c2 / (c1 + c2) (coverage-weighted);
+* one node per grid cell that has copper on one of its faces or coverage >= MIN_COVERAGE, on a
+  grid shared by all layers;
+* link conductance between adjacent cells from the copper on their shared face (cut-cell finite
+  volumes): G = sigma * t * L_face / h. For a straight track at any angle theta the x-links give
+  cos^2(theta) and the y-links sin^2(theta) of the track's conductance per length, so the
+  network carries the exact 1 / (sigma t w) per unit length; a coverage-weighted link (used
+  before) made 45-degree tracks up to 2.2x too resistive. Full cells give the usual sigma * t;
 * the source terminal's pad cells are held at the source voltage (Dirichlet);
 * every sink pad is one equipotential node (a soldered lead shorts its pad) and a sink's
   current is shared equally by its pads on the net;
@@ -29,7 +34,8 @@ from .grid import LayerGrid, grid_shape, rasterize
 from .vias import via_attachments
 
 MAX_CELLS_PER_LAYER = 2_000_000
-MIN_COVERAGE = 0.05
+MIN_COVERAGE = 0.05  # a cell with no copper face is a node only above this coverage (isolated copper)
+MIN_FACE = 1e-3  # face copper below this fraction of h is ignored (corner slivers; conditioning)
 DIRECT_SOLVE_MAX = 200_000
 ITERATIVE_RTOL = 1e-9  # relative residual; drops come out accurate to ~1e-8, far below model error
 
@@ -76,6 +82,10 @@ class DcSolution:
         m = idx >= 0
         out[m] = self.v_source - self.v[idx[m]]
         return out
+
+
+_X_LINKS = ((slice(None), slice(None, -1)), (slice(None), slice(1, None)))  # (j, i) - (j, i + 1)
+_Y_LINKS = ((slice(None, -1), slice(None)), (slice(1, None), slice(None)))  # (j, i) - (j + 1, i)
 
 
 def rho_at(temp_c: float) -> float:
@@ -168,6 +178,13 @@ def solve_dc_once(board: Board, rail: Rail, h: float, sigma_scale: float = 1.0,
     n = 0
     for li, g in enumerate(grids):
         m = g.coverage >= MIN_COVERAGE
+        # every cell with copper on a face is a node: a thin track crossing a cell corner leaves
+        # only a sliver in the corner cells, and dropping them would break the track
+        fx, fy = g.fx >= MIN_FACE, g.fy >= MIN_FACE
+        m[:, :-1] |= fx
+        m[:, 1:] |= fx
+        m[:-1, :] |= fy
+        m[1:, :] |= fy
         cnt = int(m.sum())
         node_index[li][m] = np.arange(n, n + cnt)
         n += cnt
@@ -178,19 +195,19 @@ def solve_dc_once(board: Board, rail: Rail, h: float, sigma_scale: float = 1.0,
         m = node_index[li] >= 0
         cov_flat[node_index[li][m]] = g.coverage[m]
 
-    # in-plane links
+    # in-plane links: G = sigma t L_face / h, per layer x-links then y-links (link_masks keeps the order)
     la, lb, lg = [], [], []
+    link_masks = []
     for li, g in enumerate(grids):
         t = board.stackup.layer(layers[li]).thickness
-        idx, c = node_index[li], g.coverage.astype(np.float64)
-        for a_sl, b_sl in (((slice(None), slice(None, -1)), (slice(None), slice(1, None))),
-                           ((slice(None, -1), slice(None)), (slice(1, None), slice(None)))):
+        idx = node_index[li]
+        for (a_sl, b_sl), face in ((_X_LINKS, g.fx), (_Y_LINKS, g.fy)):
             ia, ib = idx[a_sl], idx[b_sl]
-            m = (ia >= 0) & (ib >= 0)
-            c1, c2 = c[a_sl][m], c[b_sl][m]
+            m = (ia >= 0) & (ib >= 0) & (face >= MIN_FACE)
+            link_masks.append(m)
             la.append(ia[m])
             lb.append(ib[m])
-            lg.append(sigma * t * 2 * c1 * c2 / (c1 + c2))
+            lg.append(sigma * t * face[m].astype(np.float64))
     n_inplane = sum(len(x) for x in la)
     att = via_attachments(board, net, layers, grids, node_index, n, sigma, rho / sigma_scale)
     n_cells, n = n, n + att.n_aux  # aux nodes (Peaceman via attachments) follow the cells
@@ -341,31 +358,28 @@ def solve_dc_once(board: Board, rail: Rail, h: float, sigma_scale: float = 1.0,
         load_drops[ref] = max(load_drops.get(ref, -math.inf), d)
     max_drop = max(load_drops.values()) if load_drops else 0.0
 
-    # current per unit copper width on each layer (A/m), from in-plane link currents
+    # current per unit copper width on each layer (A/m): on every face the normal component is
+    # I_face / L_face; a cell takes the flux-weighted mean over its two x faces and two y faces
     u = u_red[inv]
     i_link = gl * (u[a] - u[b])
     j_maps = []
     off_l = 0
     for li, g in enumerate(grids):
-        kx = np.zeros((ny, nx))
-        ky = np.zeros((ny, nx))
-        idx = node_index[li]
-        for axis, acc in ((1, kx), (0, ky)):
-            if axis == 1:
-                a_sl, b_sl = (slice(None), slice(None, -1)), (slice(None), slice(1, None))
-            else:
-                a_sl, b_sl = (slice(None, -1), slice(None)), (slice(1, None), slice(None))
-            m = (idx[a_sl] >= 0) & (idx[b_sl] >= 0)
+        comp = []
+        for k, ((a_sl, b_sl), face) in enumerate(((_X_LINKS, g.fx), (_Y_LINKS, g.fy))):
+            m = link_masks[2 * li + k]
             cnt = int(m.sum())
             cur = np.zeros(m.shape)
-            cur[m] = i_link[off_l : off_l + cnt]
+            cur[m] = i_link[off_l:off_l + cnt]
             off_l += cnt
-            acc[a_sl] += 0.5 * cur
-            acc[b_sl] += 0.5 * cur
-        c = np.maximum(g.coverage.astype(np.float64), MIN_COVERAGE)
-        jm = np.hypot(kx, ky) / (h * c)
-        jm[idx < 0] = 0.0
-        jm[np.isnan(jm)] = 0.0
+            length = np.where(m, face.astype(np.float64) * h, 0.0)
+            i_sum, l_sum = np.zeros((ny, nx)), np.zeros((ny, nx))
+            for sl in (a_sl, b_sl):
+                i_sum[sl] += cur
+                l_sum[sl] += length
+            comp.append(np.divide(i_sum, l_sum, out=np.zeros_like(i_sum), where=l_sum > 0))
+        jm = np.hypot(*comp)
+        jm[node_index[li] < 0] = 0.0
         j_maps.append(jm)
     via_currents = i_link[n_inplane + n_extra:]
 

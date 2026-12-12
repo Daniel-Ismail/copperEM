@@ -59,7 +59,7 @@ sinks = [ { ref = "U1", current_a = 9.0 }, { ref = "U5", current_a = 2.5 } ]
 | Part | Model |
 |---|---|
 | KiCad import | `.kicad_pcb` from KiCad 6 to 10 (net numbers or KiCad 10 net names), stackup with sub-layers, rotated and flipped footprints (checked against KiCad's own pcbnew), arcs, zone fills. Warns when zones need refilling. |
-| DC IR drop | Copper rasterised per layer (exact area coverage), coverage-weighted conductance network, vias and plated holes as barrel resistances, pads as equipotential contacts, copper resistivity at the given temperature. Solved at h and h/2 (h/4 if needed): converged when the worst drop changes < 2 %. Band for ±10 % copper thickness. |
+| DC IR drop | Copper rasterised per layer (exact area coverage and copper length on every cell face), cut-cell conductance network (link conductance from the copper on the shared face, so tracks at any angle carry their exact resistance), vias and plated holes as barrel resistances, pads as equipotential contacts, copper resistivity at the given temperature. Solved at h and h/2 (h/4 if needed): converged when the worst drop changes < 2 %. Band for ±10 % copper thickness. |
 | Net classes | Rules: switch node of a regulator, power, RF, high-speed, analog, low-speed. Every rule result is unconfirmed until accepted. |
 | PDN Z(f) | Decap banks (auto-detected, grouped by value and package) + VRM R/L + plane capacitance, in series with the plane pair's cavity modes (dielectric and conductor loss). Tolerance envelope over ESL, DC-bias derating and εr corners. |
 | Provenance | `manifest.json`: input and project hashes, engine version, settings, convergence, unconfirmed inputs, validation status. Identical inputs give byte-identical manifests. |
@@ -72,6 +72,7 @@ Every case compares the engine with an answer that does not come from the engine
 | Case | Reference | Result |
 |---|---|---|
 | Strip resistance (aligned, unaligned, contact thinner than a cell) | ρ(L − contact)/(w·t) | within 0.5 % |
+| Angled track (45°, 30°, 0.3 mm wide) | ρ(L − contact)/(w·t) | within 0.5 % at h = 0.2 mm |
 | Annulus spreading | ln(b/a)/(2πσt) | 0.07 % to 0.5 % from h = 0.1 to 0.4 mm |
 | Via into a plane | R_barrel + ln(b/r_w)/(2πσt) | within 0.12 % from h = 0.06 to 1.2 mm |
 | Via chain | R_via / N | within 2 % |
