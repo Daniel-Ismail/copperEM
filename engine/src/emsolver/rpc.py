@@ -26,7 +26,7 @@ from .geometry import copper
 from .io.kicad import KicadFormatError, load_kicad_pcb
 from .model import Board
 from .pdn import detect_decaps, run_pdn
-from .pipeline import DEFAULT_VRM, apply_decap_overrides, rail_of
+from .pipeline import DEFAULT_VRM, apply_decap_overrides, check_spec, rail_of
 from .project import ProjectError, rail_spec_from_dict
 from .dc.run import run_dc
 from .pdn import Vrm
@@ -125,12 +125,16 @@ class Server:
         return self.boards[bid]
 
     def spec(self, board: Board, params: dict):
+        """The rail of `params`, checked against the board: setup errors (1001) come back on the
+        call itself, for dc.run as well as pdn.run."""
         rail = _need(params, "rail", dict)
         net = rail.get("net")
         if isinstance(net, str) and net not in board.nets:
             from .dc.run import _suggest
             raise DcSetupError(f"net '{net}' not found on the board{_suggest(net, board.nets)}")
-        return rail_spec_from_dict(rail)
+        spec = rail_spec_from_dict(rail)
+        check_spec(board, spec)
+        return spec
 
     # ---- methods ----------------------------------------------------------------------
     def m_engine_version(self, params: dict) -> dict:
@@ -165,9 +169,7 @@ class Server:
 
     def m_dc_run(self, params: dict) -> dict:
         b = self.board(params)
-        spec = self.spec(b, params)
-        from .dc.run import check_rail
-        check_rail(b, rail_of(spec))  # setup errors come back on this call, not later
+        spec = self.spec(b, params)  # setup errors come back on this call, not later
         job_id = uuid.uuid4().hex[:12]
 
         def work():
