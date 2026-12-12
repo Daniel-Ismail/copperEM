@@ -1,0 +1,38 @@
+# Engine JSON-RPC interface
+
+`emsolver serve` speaks JSON-RPC 2.0 over stdin/stdout, one JSON object per line. The desktop
+app starts it as a sidecar; the KiCad bridge talks to the app, not to the engine.
+
+Units: geometry in **mm**, drop maps in **mV**, current density in **A/mm**, everything else SI.
+Arrays of map data are base64-encoded little-endian float32, row-major `(ny, nx)`; NaN = no copper.
+
+## Methods
+
+| Method | Params | Result |
+|---|---|---|
+| `engine.version` | — | `{version}` |
+| `board.open` | `{path}` | `{board_id, layers, nets, warnings, outline_mm, stackup}` |
+| `board.geometry` | `{board_id, layer}` | `{layer, nets: {net: [{outer, holes}]}, tracks, vias}` |
+| `nets.classify` | `{board_id, overrides?}` | `[{net, cls, rule, reason, confirmed}]` |
+| `dc.run` | `{board_id, rail}` | `{job_id}`, then `dc.progress` notifications `{job_id, step, steps, h}` |
+| `dc.result` | `{job_id}` (waits for the job) | `{converged, delta, h_mm, max_drop_v, band_v, budget_v, passed, load_drops, pad_drops, grid: {x0_mm, y0_mm, h_mm, nx, ny, layers}, drop_mv: [b64 per layer], j_a_per_mm: [b64 per layer], warnings}` |
+| `pdn.run` | `{board_id, rail}` | `{f, z, z_lo, z_hi, z_target, f_max, markers: {M1, M2, M3}, unconfirmed, warnings, decaps}` |
+
+`rail` has the same shape as a `[[rail]]` table of the project file, for example:
+
+```json
+{"net": "+0V85_CORE", "voltage": 0.85, "source": {"ref": "U3"},
+ "sinks": [{"ref": "U1", "current_a": 9.0}], "budget_pct": 3.0, "load_step_a": 3.0,
+ "vrm": {"r_ohm": 0.0005, "l_h": 8e-10}}
+```
+
+## Errors
+
+| Code | Meaning |
+|---|---|
+| -32700 | line is not JSON |
+| -32601 | unknown method |
+| -32602 | missing or invalid parameter (including project-shape errors in `rail`) |
+| -32603 | internal error (a bug: message carries a short traceback) |
+| 1001 | setup error: the rail does not match the board (message names the problem and close matches) |
+| 1002 | file error: missing, unreadable or not a KiCad board |

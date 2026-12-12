@@ -1,0 +1,93 @@
+import base64
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+DEMO = ROOT / "examples" / "demo" / "demo.kicad_pcb"
+RAIL = {"net": "+0V85_CORE", "voltage": 0.85, "source": {"ref": "U3"},
+        "sinks": [{"ref": "U1", "current_a": 9.0}, {"ref": "U5", "current_a": 2.5}], "budget_pct": 3.0,
+        "load_step_a": 3.0, "vrm": {"r_ohm": 0.5e-3, "l_h": 0.8e-9}}
+
+
+class Server:
+    def __enter__(self):
+        self.p = subprocess.Popen([sys.executable, "-m", "emsolver", "serve"], stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, text=True, bufsize=1)
+        self.n = 0
+        self.notes = []
+        return self
+
+    def __exit__(self, *exc):
+        self.p.stdin.close()
+        self.p.wait(timeout=30)
+
+    def _req(self, method, params):
+        self.n += 1
+        self.p.stdin.write(json.dumps({"jsonrpc": "2.0", "id": self.n, "method": method, "params": params}) + "\n")
+        self.p.stdin.flush()
+        while True:
+            msg = json.loads(self.p.stdout.readline())
+            if msg.get("id") == self.n:
+                return msg
+            self.notes.append(msg)
+
+    def call(self, method, **params):
+        msg = self._req(method, params)
+        assert "error" not in msg, msg
+        return msg["result"]
+
+    def call_err(self, method, **params):
+        msg = self._req(method, params)
+        assert "error" in msg, msg
+        return msg["error"]
+
+
+def test_open_and_classify():
+    with Server() as s:
+        b = s.call("board.open", path=str(DEMO))
+        assert "+0V85_CORE" in b["nets"] and b["layers"] == ["F.Cu", "In1.Cu", "In2.Cu", "B.Cu"]
+        assert any("refill" in w for w in b["warnings"])
+        cls = {c["net"]: c["cls"] for c in s.call("nets.classify", board_id=b["board_id"])}
+        assert cls["+0V85_CORE"] == "power" and cls["SW_CORE"] == "switching"
+
+
+def test_setup_error_code():
+    with Server() as s:
+        b = s.call("board.open", path=str(DEMO))
+        err = s.call_err("dc.run", board_id=b["board_id"], rail={"net": "+0V85_COR"})
+        assert err["code"] == 1001 and "did you mean" in err["message"]
+
+
+def test_file_error_and_unknown_method():
+    with Server() as s:
+        assert s.call_err("board.open", path=str(ROOT / "nope.kicad_pcb"))["code"] == 1002
+        assert s.call_err("board.fly")["code"] == -32601
+        assert s.call_err("board.open")["code"] == -32602
+        assert s.call("engine.version")["version"]
+
+
+def test_dc_job_with_progress_and_maps():
+    with Server() as s:
+        b = s.call("board.open", path=str(DEMO))
+        job = s.call("dc.run", board_id=b["board_id"], rail=RAIL)["job_id"]
+        r = s.call("dc.result", job_id=job)
+        assert r["converged"] and r["max_drop_v"] == pytest.approx(r["load_drops"]["U1"])
+        g = r["grid"]
+        drop = np.frombuffer(base64.b64decode(r["drop_mv"][g["layers"].index("In2.Cu")]), dtype=np.float32)
+        assert drop.size == g["nx"] * g["ny"] and np.nanmax(drop) <= r["max_drop_v"] * 1e3 * 1.0001
+        assert any(n.get("method") == "dc.progress" for n in s.notes)
+
+
+def test_pdn_run_and_geometry():
+    with Server() as s:
+        b = s.call("board.open", path=str(DEMO))
+        p = s.call("pdn.run", board_id=b["board_id"], rail=RAIL)
+        assert len(p["f"]) == len(p["z"]) == 321 and p["z_target"] == pytest.approx(0.0085)
+        assert p["markers"]["M3"][0] == pytest.approx(786.5e6, rel=1e-3)
+        geo = s.call("board.geometry", board_id=b["board_id"], layer="In2.Cu")
+        assert "+0V85_CORE" in geo["nets"] and len(geo["vias"]) == 32

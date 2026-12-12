@@ -333,7 +333,10 @@ def load_kicad_pcb(path: str | Path) -> Board:
     """Load a .kicad_pcb file into a Board (SI units)."""
     path = Path(path)
     data = path.read_bytes()
-    tree = parse_sexpr(data.decode("utf-8"))
+    try:
+        tree = parse_sexpr(data.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError) as e:
+        raise KicadFormatError(f"{path.name} is not a readable KiCad board: {e}") from e
     if not tree or tree[0] != "kicad_pcb":
         raise KicadFormatError(f"{path.name} is not a KiCad board (root is {tree[0] if tree else 'empty'!r})")
     return _Loader(tree, path, hashlib.sha256(data).hexdigest()).load()

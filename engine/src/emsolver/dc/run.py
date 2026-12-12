@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import difflib
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from ..geometry import copper, net_layers
@@ -64,16 +65,22 @@ def auto_h(board: Board, net: str) -> float:
     return min(H_MAX, max(H_MIN, ext / CELLS_ACROSS))
 
 
-def run_dc(board: Board, rail: Rail, h0: float | None = None, budget_v: float | None = None) -> DcResult:
-    """Solve at h0 and h0/2 (and h0/4 if needed). Converged when the max drop changes < 2 %."""
+def run_dc(board: Board, rail: Rail, h0: float | None = None, budget_v: float | None = None,
+           progress: Callable[[dict], None] | None = None) -> DcResult:
+    """Solve at h0 and h0/2 (and h0/4 if needed). Converged when the max drop changes < 2 %.
+    progress, if given, is called before each solve with {"step", "steps", "h"}."""
     check_rail(board, rail)
     h = h0 if h0 is not None else auto_h(board, rail.net)
+    if progress:
+        progress({"step": 1, "steps": 3, "h": h})
     history: list[tuple[float, float]] = []
     warnings: list[str] = []
     sol = solve_dc_once(board, rail, h)
     history.append((sol.h, sol.max_drop))
     converged, delta = False, float("inf")
-    for _ in range(2):
+    for k in range(2):
+        if progress:
+            progress({"step": k + 2, "steps": 3, "h": sol.h / 2})
         finer = solve_dc_once(board, rail, sol.h / 2)
         capped = finer.h > sol.h / 2 * 1.0001
         history.append((finer.h, finer.max_drop))
