@@ -20,6 +20,10 @@ when the cell limit stopped refinement before any such step, and `converged` is 
 | `dc.result` | `{job_id}` (waits for the job) | `{converged, delta, h_mm, max_drop_v, band_v, budget_v, passed, load_drops, pad_drops, grid: {x0_mm, y0_mm, h_mm, nx, ny, layers}, drop_mv: [b64 per layer], j_a_per_mm: [b64 per layer], warnings, via_current_max_a, vias: [{name, at_mm, net, from_layer, to_layer, current_a, connected}]}` |
 | `pdn.run` | `{board_id, rail}` | `{f, z, z_lo, z_hi, z_target, f_max, markers: {M1, M2, M3}, unconfirmed, warnings, decaps: [{name, n, c, esr, esl, derate, source, confirmed, unconfirmed_fields, refs}]}` |
 
+The server keeps the results of the **2** most recently finished or fetched DC jobs, plus every
+job still running; older results are dropped (each holds full-resolution maps) and `dc.result`
+for them returns error 1004. Fetch a result before starting two more runs if it is still needed.
+
 `dc.result.vias` has one entry per barrel segment of every via and plated hole of the net, between
 two consecutive layers it connects (`from_layer` is the upper one in the stackup). `name` is
 `via <k>` (k = index of the via in the board file) or `pad <ref>.<number>`. `current_a` is in
@@ -54,3 +58,4 @@ all come from confirmed sources; `unconfirmed_fields` lists the rest.
 | -32603 | internal error (a bug: message carries a short traceback) |
 | 1001 | setup error: the rail does not match the board: net, `ref_net`, source, sink or port refdes not found, or a part with no pad on the net (message names the problem and close matches). `dc.run` and `pdn.run` check the whole rail on the call itself. |
 | 1002 | file error: missing, unreadable or not a KiCad board |
+| 1004 | `dc.result` for a job whose result is no longer kept: run `dc.run` again |
