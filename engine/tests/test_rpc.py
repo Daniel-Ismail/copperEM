@@ -88,7 +88,8 @@ def test_pdn_run_and_geometry():
     with Server() as s:
         b = s.call("board.open", path=str(DEMO))
         p = s.call("pdn.run", board_id=b["board_id"], rail=RAIL)
-        assert len(p["f"]) == len(p["z"]) == 321 and p["z_target"] == pytest.approx(0.0085)
+        assert len(p["f"]) == len(p["z"]) == len(p["z_hi"]) > 321 and p["z_target"] == pytest.approx(0.0085)
+        assert np.all(np.diff(p["f"]) > 0)  # 80/decade grid plus the points refined around each peak
         assert p["markers"]["M3"][0] == pytest.approx(786.5e6, rel=1e-3)
         geo = s.call("board.geometry", board_id=b["board_id"], layer="In2.Cu")
         assert "+0V85_CORE" in geo["nets"] and len(geo["vias"]) == 32

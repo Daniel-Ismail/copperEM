@@ -88,3 +88,16 @@ def test_port_without_pad_on_net_is_a_setup_error():
         run_pdn(DEMO_B, "SW_CORE", "GND", "U1", [], Vrm(1e-3, 10e-9, "user"), 0.85, 0.03, 1.0, 1e8)
     with pytest.raises(DcSetupError, match=r"net 'GDN' not found on the board; did you mean GND"):
         run_pdn(DEMO_B, "SW_CORE", "GDN", "U3", [], Vrm(1e-3, 10e-9, "user"), 0.85, 0.03, 1.0, 1e8)
+
+
+def test_m1_is_the_worst_point_of_the_first_band_over_target():
+    args = (DEMO_B, "+0V85_CORE", "GND", "U1", detect_decaps(DEMO_B, "+0V85_CORE"), Vrm(0.6e-3, 15e-9, "user"),
+            0.85, 0.03, 3.0, 1e8)
+    m1 = run_pdn(*args).markers["M1"]
+    dense = run_pdn(*args, f=np.logspace(5, 9, 40001))  # reference: 10000 points per decade
+    over = dense.z > dense.z_target
+    i0 = int(np.argmax(over))
+    i1 = i0 + int(np.argmin(over[i0:]))  # first point back under the target
+    k = i0 + int(np.argmax(dense.z[i0:i1]))
+    assert m1[0] == pytest.approx(dense.f[k], rel=1e-3) and m1[1] == pytest.approx(dense.z[k], rel=1e-4)
+    assert m1[1] < dense.z[(dense.f <= 1e8)].max()  # not the worst point overall: the first band's

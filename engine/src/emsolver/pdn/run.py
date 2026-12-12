@@ -23,6 +23,8 @@ ESL_CORNERS = (0.8, 1.2)
 DERATE_CORNERS = (0.8, 1.1)
 EPS_CORNERS = (0.95, 1.05)
 IRREGULAR_FILL = 0.90
+PEAK_RTOL = 1e-4  # every local maximum of |Z| and of the band's upper edge is refined to this frequency step
+MAX_REFINE_ROUNDS = 60  # each round halves the step around every maximum: 2.9 % -> 1e-4 takes 9
 
 
 @dataclass
@@ -33,7 +35,7 @@ class PdnResult:
     z_hi: np.ndarray
     z_target: float
     f_max: float
-    markers: dict[str, tuple[float, float] | None]  # M1 first violation, M2 at f_max, M3 first cavity mode
+    markers: dict[str, tuple[float, float] | None]  # M1 worst point of the first band over target, M2 at f_max, M3 first mode
     unconfirmed: list[str]
     warnings: list[str]
     z_complex: np.ndarray = field(default_factory=lambda: np.zeros(0, complex))
@@ -124,19 +126,68 @@ def _z_total(f, decaps, vrm, plane, esl_s=1.0, der_s=1.0, eps_s=1.0):
     return 1.0 / y
 
 
-def run_pdn(board: Board, net: str, ref_net: str, port_ref: str, decaps: list[Decap], vrm: Vrm, v_rail: float,
-            ripple: float, load_step: float, f_max: float, f: np.ndarray | None = None) -> PdnResult:
-    check_pdn(board, net, ref_net, port_ref)
-    f = np.logspace(5, 9, 321) if f is None else np.asarray(f, dtype=np.float64)
-    plane, warnings = find_plane(board, net, ref_net, port_ref)
-    z_target = v_rail * ripple / load_step
-    zc = _z_total(f, decaps, vrm, plane)
-    z = np.abs(zc)
+def _sweep(f, decaps, vrm, plane) -> tuple[np.ndarray, np.ndarray]:
+    """Nominal Z and |Z| at every tolerance corner (rows), at frequencies f."""
     corners = [np.abs(_z_total(f, decaps, vrm, plane, e, dr, ep))
                for e, dr, ep in itertools.product(ESL_CORNERS, DERATE_CORNERS, EPS_CORNERS)]
-    stack = np.vstack([z, *corners])
-    over = np.flatnonzero((z > z_target) & (f <= f_max))
-    m1 = (float(f[over[0]]), float(z[over[0]])) if len(over) else None
+    return _z_total(f, decaps, vrm, plane), np.vstack(corners)
+
+
+def _local_maxima(z: np.ndarray) -> np.ndarray:
+    """Interior indices where z is >= both neighbours and > at least one."""
+    c, lo, hi = z[1:-1], z[:-2], z[2:]
+    return np.flatnonzero((c >= lo) & (c >= hi) & ((c > lo) | (c > hi))) + 1
+
+
+def _refine_peaks(f, zc, corners, decaps, vrm, plane):
+    """Add points around every local maximum of |Z| and of the band's upper edge until the
+    frequency step there is below PEAK_RTOL. A grid of fixed density misses high-Q
+    anti-resonances (a Q = 50 peak midway between two 80/decade points reads 44 % low), which
+    would turn a violation into a pass. Each round puts a point midway (in log f) on each side of
+    every maximum, so a maximum is bracketed ever tighter; new maxima that appear (two peaks
+    closer than the grid step) are refined in turn."""
+    step = np.log1p(PEAK_RTOL)
+    lf = np.log(f)
+    for _ in range(MAX_REFINE_ROUNDS):
+        z = np.abs(zc)
+        peaks = np.union1d(_local_maxima(z), _local_maxima(np.maximum(z, corners.max(axis=0))))
+        new = [(lf[i] + lf[j]) / 2 for i in peaks for j in (i - 1, i + 1) if abs(lf[j] - lf[i]) > step]
+        if not new:
+            break
+        fn = np.exp(np.unique(new))
+        zc_n, corners_n = _sweep(fn, decaps, vrm, plane)
+        order = np.argsort(np.concatenate([f, fn]), kind="stable")
+        f = np.concatenate([f, fn])[order]
+        lf = np.log(f)
+        zc = np.concatenate([zc, zc_n])[order]
+        corners = np.concatenate([corners, corners_n], axis=1)[:, order]
+    return f, zc, corners
+
+
+def _first_violation(f, z, z_target, f_max) -> tuple[float, float] | None:
+    """Worst point of the first frequency band (up to f_max) where |Z| exceeds the target."""
+    over = (z > z_target) & (f <= f_max)
+    if not over.any():
+        return None
+    i0 = int(np.argmax(over))
+    end = np.flatnonzero(~over[i0:])
+    i1 = i0 + (int(end[0]) if len(end) else len(over) - i0)
+    k = i0 + int(np.argmax(z[i0:i1]))
+    return float(f[k]), float(z[k])
+
+
+def run_pdn(board: Board, net: str, ref_net: str, port_ref: str, decaps: list[Decap], vrm: Vrm, v_rail: float,
+            ripple: float, load_step: float, f_max: float, f: np.ndarray | None = None) -> PdnResult:
+    """|Z(f)| at the port on f (default 1e5..1e9 Hz, 80 points per decade) plus refined points
+    around every peak. M1 is the worst point of the first band over Z_target up to f_max."""
+    check_pdn(board, net, ref_net, port_ref)
+    f = np.logspace(5, 9, 321) if f is None else np.unique(np.asarray(f, dtype=np.float64))
+    plane, warnings = find_plane(board, net, ref_net, port_ref)
+    z_target = v_rail * ripple / load_step
+    f, zc, corners = _refine_peaks(f, *_sweep(f, decaps, vrm, plane), decaps, vrm, plane)
+    z = np.abs(zc)
+    stack = np.vstack([z, corners])
+    m1 = _first_violation(f, z, z_target, f_max)
     m2 = (float(f_max), float(np.abs(_z_total(np.array([f_max]), decaps, vrm, plane))[0]))
     m3 = None
     if plane is not None:
