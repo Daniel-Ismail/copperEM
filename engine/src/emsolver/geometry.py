@@ -10,6 +10,7 @@ from .arcs import arc_points
 from .model import Board, Pad
 
 QUAD_SEGS = 16  # 64 segments per full circle: <0.2 % area error on round caps and pads
+HAIRLINE = 0.5e-6  # copper gaps narrower than 2 x this (fracture slits of zone fills) are closed
 
 
 def _as_multi(g) -> MultiPolygon:
@@ -72,13 +73,19 @@ def _in_span(board: Board, layer: str, span: tuple[str, str]) -> bool:
 
 def copper(board: Board, layer: str, net: str) -> MultiPolygon:
     """Union of the net's copper on one layer: tracks (round caps), arcs, pads, zone fills,
-    plus via discs where the net already has copper on that layer."""
+    plus via discs where the net already has copper on that layer.
+
+    Gaps narrower than 1 um are closed (dilate then erode by HAIRLINE, mitred so corners keep
+    their shape): KiCad stores zone fills with holes "fractured" into one outline joined by
+    (near) zero-width slits. They are not cuts in the copper, but a solver that measures copper
+    on exact cell faces would see one wherever a face line runs along a slit."""
     base = _base_copper(board, layer, net)
     if base.is_empty:
         return MultiPolygon()
     discs = [Point(v.center).buffer(v.diameter / 2, quad_segs=QUAD_SEGS)
              for v in board.vias if v.net == net and _in_span(board, layer, v.layers)]
-    return _as_multi(unary_union([base, *discs]) if discs else base)
+    merged = unary_union([base, *discs]) if discs else base
+    return _as_multi(merged.buffer(HAIRLINE, join_style="mitre").buffer(-HAIRLINE, join_style="mitre"))
 
 
 def net_layers(board: Board, net: str) -> list[str]:

@@ -159,3 +159,18 @@ def via_in_plane_board(b: float = 10e-3, drill: float = 0.3e-3, t: float = 35e-6
                         (ring_w, seg), -math.degrees(th)))
     vias = [Via("N", (0.0, 0.0), drill + 0.3e-3, drill, ("F.Cu", "B.Cu"))]
     return board_with(pads=pads, zones=zones, vias=vias, stackup=st), _rail("N", "J1", ["U1"])
+
+
+def angled_track_board(L: float, w: float, angle_deg: float, t: float = 35e-6, contact: float = 0.1e-3):
+    """One straight track of length L and width w at angle_deg to the grid's x axis, with a
+    rectangular contact (contact along the track x w across it) centred on each end. As in
+    strip_board the contacts are equipotential, so R = rho * (L - contact) / (w * t)."""
+    from emsolver.model import Track
+
+    a = math.radians(angle_deg)
+    p0, p1 = (1e-3, 1e-3), (1e-3 + L * math.cos(a), 1e-3 + L * math.sin(a))
+    # KiCad pad angle: +deg turns CCW on screen (y down) == clockwise in these axes
+    pads = [Pad("J1", "1", "N", ("F.Cu",), "rect", p0, (contact, w), -angle_deg),
+            Pad("J2", "1", "N", ("F.Cu",), "rect", p1, (contact, w), -angle_deg)]
+    st = two_layer_stackup(t_top=t)
+    return board_with(pads=pads, tracks=[Track("F.Cu", "N", p0, p1, w)], stackup=st), _rail("N", "J1", ["J2"])
