@@ -55,6 +55,19 @@ def test_sink_on_island_is_error():
         solve_dc_once(*strip_board_sink_on_island(), 0.1e-3)
 
 
+def test_disconnected_sink_error_points_at_unfilled_zones():
+    from dataclasses import replace
+
+    from emsolver.notes import UNVALIDATED, Note
+
+    b, rail = strip_board_sink_on_island()
+    refill = "zone {}/In1.Cu has no fill: refill zones in KiCad (B) and save before solving"
+    b = replace(b, warnings=[Note(refill.format("GND"), UNVALIDATED, "GND"), Note(refill.format("N"), UNVALIDATED, "N")])
+    with pytest.raises(DcSetupError, match="not connected to source") as e:
+        solve_dc_once(b, rail, 0.1e-3)
+    assert refill.format("N") in str(e.value) and "GND" not in str(e.value)
+
+
 def test_cell_cap(monkeypatch):
     monkeypatch.setattr(network, "MAX_CELLS_PER_LAYER", 20_000)
     sol = solve_dc_once(*strip_board(1.0, 0.5, 35e-6), h=1e-6)  # would be 5e11 cells

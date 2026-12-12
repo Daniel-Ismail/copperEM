@@ -349,7 +349,10 @@ def solve_dc_once(board: Board, rail: Rail, h: float, sigma_scale: float = 1.0,
     live = comp == comp[s_red]
     for ref, num, gid, _ in sink_groups:
         if not live[_reduced(uniq, gid)]:
-            raise DcSetupError(f"sink {ref} pad {num} is on copper of {net!r} not connected to source {rail.source.ref}")
+            # an unfilled zone is the usual cause: say so (the importer's note carries the net)
+            unfilled = [str(w) for w in board.warnings if getattr(w, "net", None) == net and "has no fill" in w]
+            raise DcSetupError(f"sink {ref} pad {num} is on copper of {net!r} not connected to source {rail.source.ref}"
+                               + "".join(f"; {w}" for w in unfilled))
     if not live.all():
         dead_raw = ~live[inv]
         area = float(cov_flat[dead_raw].sum() * h * h)
