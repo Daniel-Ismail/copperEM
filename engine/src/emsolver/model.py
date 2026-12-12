@@ -65,6 +65,9 @@ class Pad:
     roundrect_ratio: float = 0.0
     drill: float = 0.0  # 0 for SMD
     pin_function: str = ""
+    # custom pads: the copper as polygons in the pad's own frame (unrotated, origin at the pad
+    # centre), anchor included; each polygon is (exterior ring, *hole rings). Empty otherwise.
+    custom: tuple[tuple[tuple[Pt, ...], ...], ...] = ()
 
 
 @dataclass(frozen=True)
