@@ -68,3 +68,69 @@ def test_initial_guess_does_not_change_the_answer(monkeypatch):
     seeded = solve_dc_once(b, rail, 0.05e-3, guess=coarse)
     assert seeded.max_drop == pytest.approx(plain.max_drop, rel=1e-7)
     assert seeded.iterations < plain.iterations
+
+
+def _bga_board(pitch, dia, off, n=6, size=20e-3):
+    """Plane with a source pad near one corner and an n x n BGA sink (U1) whose balls may be
+    smaller than a cell, so neighbouring balls of the same sink share cells."""
+    from cases import _rect_ring, board_with
+    from emsolver.dc import Rail, Terminal
+    from emsolver.model import Pad, Zone
+
+    pads = [Pad("U3", "1", "N", ("F.Cu",), "rect", (2e-3, 2e-3), (2e-3, 2e-3), 0.0)]
+    for i in range(n):
+        for j in range(n):
+            pads.append(Pad("U1", f"{i}_{j}", "N", ("F.Cu",), "circle",
+                            (12e-3 + off[0] + i * pitch, 12e-3 + off[1] + j * pitch), (dia, dia), 0.0))
+    b = board_with(pads=pads, zones=[Zone("N", "F.Cu", [_rect_ring(0, 0, size, size)])])
+    return b, Rail("N", Terminal("U3", voltage=1.0), [Terminal("U1", current=5.0)])
+
+
+@pytest.mark.parametrize("pitch,dia", [(0.4e-3, 0.2e-3), (0.5e-3, 0.25e-3)])
+@pytest.mark.parametrize("off", [(0.0, 0.0), (0.07e-3, 0.11e-3), (0.13e-3, 0.02e-3)])
+@pytest.mark.parametrize("h", [1e-3 / 3, 1e-3 / 6])
+def test_fine_pitch_bga_balls_sharing_cells(pitch, dia, off, h):
+    b, rail = _bga_board(pitch, dia, off)
+    sol = solve_dc_once(b, rail, h)
+    assert len(sol.pad_drops) == 36 and sol.max_drop > 0
+    assert sol.i_source == pytest.approx(5.0, rel=1e-9)  # every ball's current reaches the source
+
+
+def test_sink_overlapping_another_terminal_is_still_an_error():
+    from emsolver.dc import Rail, Terminal
+    from emsolver.model import Pad
+
+    b, _ = _bga_board(0.4e-3, 0.2e-3, (0.0, 0.0))
+    u2 = Pad("U2", "1", "N", ("F.Cu",), "circle", (12.2e-3, 12e-3), (0.2e-3, 0.2e-3), 0.0)  # between two U1 balls
+    from cases import board_with
+    b2 = board_with(pads=[*b.pads, u2], zones=b.zones, stackup=b.stackup)
+    rail = Rail("N", Terminal("U3", voltage=1.0), [Terminal("U1", current=5.0), Terminal("U2", current=1.0)])
+    with pytest.raises(DcSetupError, match=r"sink U2 pad 1 overlaps .*sink U1"):
+        solve_dc_once(b2, rail, 1e-3 / 3)
+
+
+def _via_between(left_ref, right_ref, rail_sinks):
+    """Plane with a 1 mm drill via at (5, 5) mm; pads `left_ref` and `right_ref` both reach into
+    its barrel circle, so the via's equipotential disc touches both."""
+    from cases import _rect_ring, board_with
+    from emsolver.dc import Rail, Terminal
+    from emsolver.model import Pad, Via, Zone
+
+    pads = [Pad("J1", "1", "N", ("F.Cu",), "rect", (1e-3, 1e-3), (1e-3, 1e-3), 0.0),
+            Pad(left_ref, "1", "N", ("F.Cu",), "rect", (4.6e-3, 5e-3), (0.6e-3, 0.6e-3), 0.0),
+            Pad(right_ref, "2", "N", ("F.Cu",), "rect", (5.4e-3, 5e-3), (0.6e-3, 0.6e-3), 0.0)]
+    vias = [Via("N", (5e-3, 5e-3), 1.4e-3, 1.0e-3, ("F.Cu", "B.Cu"))]
+    b = board_with(pads=pads, vias=vias, zones=[Zone("N", "F.Cu", [_rect_ring(0, 0, 10e-3, 10e-3)])])
+    return b, Rail("N", Terminal("J1", voltage=1.0), [Terminal(r, current=c) for r, c in rail_sinks])
+
+
+def test_via_disc_joining_two_terminals_is_an_error():
+    b, rail = _via_between("U1", "U2", [("U1", 1.0), ("U2", 1.0)])
+    with pytest.raises(DcSetupError, match=r"via at \(5\.000, 5\.000\) mm joins sink U1 and sink U2"):
+        solve_dc_once(b, rail, 0.25e-3)
+
+
+def test_via_disc_joining_pads_of_one_terminal_merges_them():
+    b, rail = _via_between("U1", "U1", [("U1", 2.0)])
+    sol = solve_dc_once(b, rail, 0.25e-3)
+    assert sol.pad_drops["U1.1"] == sol.pad_drops["U1.2"] and sol.i_source == pytest.approx(2.0, rel=1e-9)
