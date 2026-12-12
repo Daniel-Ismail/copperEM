@@ -27,7 +27,7 @@ from .dc import DcSetupError
 from .arcs import arc_points
 from .geometry import copper, pad_polygon
 from .io.kicad import KicadFormatError, load_kicad_pcb
-from .model import Board
+from .model import Board, Pad
 from .notes import note_dict
 from .pdn import detect_decaps, run_pdn
 from .pipeline import DEFAULT_VRM, apply_decap_overrides, check_spec, rail_of
@@ -82,6 +82,13 @@ def _ring_mm(pts) -> list[list[float]]:
     if len(out) > 1 and out[0] == out[-1]:
         out.pop()
     return out
+
+
+def _pad_rings_mm(p: Pad) -> list[list[list[float]]]:
+    """Outline ring of each polygon part of a pad, in mm. A custom pad whose copper is disjoint
+    has one ring per part; empty geometry gives none."""
+    g = pad_polygon(p)
+    return [_ring_mm(part.exterior.coords) for part in getattr(g, "geoms", [g]) if not part.is_empty]
 
 
 def _footprints_mm(b: Board) -> list[dict]:
@@ -212,9 +219,8 @@ class Server:
                            for t in b.tracks if t.layer == layer],
                 "vias": [{"net": v.net, "at": [v.center[0] * MM, v.center[1] * MM], "d": v.diameter * MM,
                           "drill": v.drill * MM, "layers": list(v.layers)} for v in b.vias],
-                "pads": [{"ref": p.ref, "number": p.number, "net": p.net,
-                          "poly": _ring_mm(pad_polygon(p).exterior.coords)}
-                         for p in b.pads if layer in p.layers],
+                "pads": [{"ref": p.ref, "number": p.number, "net": p.net, "poly": ring}
+                         for p in b.pads if layer in p.layers for ring in _pad_rings_mm(p)],
                 "zones": [{"net": z.net, "rings": [_ring_mm(r) for r in z.filled]}
                           for z in b.zones if z.layer == layer],
                 "arcs": [{"net": a.net, "points": [[x * MM, y * MM] for x, y in arc_points(a.start, a.mid, a.end, max_err=1e-6)],

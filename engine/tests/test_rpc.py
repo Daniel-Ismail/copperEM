@@ -199,3 +199,30 @@ def test_board_geometry_has_pads_zones_and_arcs():
                     for a in s.call("board.geometry", board_id=bid, layer=L)["arcs"]]
         assert len(all_arcs) == 1 and len(all_arcs[0]["points"]) >= 3 and all_arcs[0]["width"] > 0
         assert all(p["net"] is not None and len(p["poly"]) >= 4 for p in g2["pads"])
+
+
+def test_custom_pad_with_disjoint_parts_is_one_pads_entry_per_part():
+    import dataclasses
+    import io
+
+    import emsolver.rpc as rpc
+    from emsolver.io.kicad import load_kicad_pcb
+    from emsolver.model import Pad
+
+    def square(x0):  # a 0.5 mm square in the pad's own frame, metres
+        return ((x0, 0.0), (x0 + 0.5e-3, 0.0), (x0 + 0.5e-3, 0.5e-3), (x0, 0.5e-3))
+
+    # Two disjoint parts: custom = polygons, each polygon = (exterior, *holes), each ring = points.
+    pad = Pad(ref="J9", number="7", net="+0V85_CORE", layers=("F.Cu",), shape="custom",
+              center=(0.0, 0.0), size=(1.5e-3, 0.5e-3), angle_deg=0.0,
+              custom=((square(0.0),), (square(1.0e-3),)))
+    b = dataclasses.replace(load_kicad_pcb(str(DEMO)), pads=[pad])
+    s = rpc.Server(io.StringIO())
+    s.boards["t"] = b
+    g = s.m_board_geometry({"board_id": "t", "layer": "F.Cu"})
+
+    parts = [p for p in g["pads"] if p["ref"] == "J9"]
+    assert len(parts) == 2
+    assert all(p["number"] == "7" and p["net"] == "+0V85_CORE" for p in parts)
+    assert [min(x for x, _ in p["poly"]) for p in parts] == pytest.approx([0.0, 1.0])
+    assert all(len(p["poly"]) == 4 for p in parts)
