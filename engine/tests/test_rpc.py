@@ -102,3 +102,12 @@ def test_bad_ref_net_and_port_are_setup_errors():
             assert err["code"] == 1001 and "did you mean GND" in err["message"]
         err = s.call_err("pdn.run", board_id=b["board_id"], rail={**RAIL, "port": {"ref": "U11"}})
         assert err["code"] == 1001 and "port U11 not found" in err["message"]
+
+
+def test_dc_result_via_currents():
+    with Server() as s:
+        b = s.call("board.open", path=str(DEMO))
+        r = s.call("dc.result", job_id=s.call("dc.run", board_id=b["board_id"], rail=RAIL)["job_id"])
+        assert r["vias"] and set(r["vias"][0]) == {"name", "at_mm", "net", "from_layer", "to_layer", "current_a",
+                                                   "connected"}
+        assert r["via_current_max_a"] == pytest.approx(max(abs(v["current_a"]) for v in r["vias"] if v["connected"]))

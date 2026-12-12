@@ -60,13 +60,26 @@ class Rail:
     temp_c: float = 20.0
 
 
+@dataclass(frozen=True)
+class ViaSegment:
+    """Current in one barrel segment of a via or plated hole, between two layers it connects."""
+    name: str  # "via <k>" (index into board.vias) or "pad <ref>.<number>" (plated hole)
+    x: float  # m
+    y: float
+    net: str
+    from_layer: str  # upper layer (stackup order)
+    to_layer: str
+    current: float  # A, positive from from_layer to to_layer; 0 on copper not connected to the source
+    connected: bool  # False: the segment sits on a floating island (no current can flow)
+
+
 @dataclass
 class DcSolution:
     grids: list[LayerGrid]
     v: np.ndarray  # potential per raw node, V (NaN on dropped islands)
     node_index: np.ndarray  # (n_layers, ny, nx) raw node id or -1
     j: list[np.ndarray]  # per layer (ny, nx): current per unit copper width, A/m
-    via_currents: np.ndarray  # A, one entry per via link
+    via_currents: np.ndarray  # A, one entry per via barrel segment (same order as `vias`)
     max_drop: float  # worst sink-pad drop, V
     load_drops: dict[str, float]  # per sink ref: worst pad drop, V
     warnings: list[str]
@@ -75,6 +88,13 @@ class DcSolution:
     pad_drops: dict[str, float] = field(default_factory=dict)  # "U1.A1" -> V
     iterations: int = 0  # CG iterations (0 = direct solve)
     i_source: float = 0.0  # current delivered by the source, A (from the solved potentials)
+    vias: list[ViaSegment] = field(default_factory=list)
+
+    @property
+    def via_current_max(self) -> float:
+        """Largest |current| in any via segment connected to the source, A (0 if there is none)."""
+        cur = [abs(v.current) for v in self.vias if v.connected]
+        return max(cur) if cur else 0.0
 
     def drop_map(self, layer_index: int) -> np.ndarray:
         """(ny, nx) drop from the source voltage, V; NaN where there is no copper."""
@@ -382,10 +402,14 @@ def solve_dc_once(board: Board, rail: Rail, h: float, sigma_scale: float = 1.0,
         jm = np.hypot(*comp)
         jm[node_index[li] < 0] = 0.0
         j_maps.append(jm)
-    via_currents = i_link[n_inplane + n_extra:]
+    i_via = i_link[n_inplane + n_extra:]
+    via_live = np.isfinite(i_via)  # NaN: both ends on a dropped island
+    via_currents = np.where(via_live, i_via, 0.0)
+    vias = [ViaSegment(name, x, y, net, fl, tl, float(c), bool(ok))
+            for (name, x, y, fl, tl), c, ok in zip(att.barrel_info, via_currents, via_live)]
 
     return DcSolution(grids, v, node_index, j_maps, via_currents, max_drop, load_drops, warnings, h, v_s, pad_drops,
-                      iterations, i_source)
+                      iterations, i_source, vias)
 
 
 def _reduced(uniq: np.ndarray, gid: int) -> int:

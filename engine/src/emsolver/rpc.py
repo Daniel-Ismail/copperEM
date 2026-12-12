@@ -194,7 +194,10 @@ class Server:
                 "grid": {"x0_mm": g.x0 * MM, "y0_mm": g.y0 * MM, "h_mm": g.h * MM, "nx": g.nx, "ny": g.ny,
                          "layers": [x.layer for x in s.grids]},
                 "drop_mv": [_b64(s.drop_map(i) * 1e3) for i in range(len(s.grids))],
-                "j_a_per_mm": [_b64(j * 1e-3) for j in s.j], "warnings": [note_dict(w) for w in r.warnings]}
+                "j_a_per_mm": [_b64(j * 1e-3) for j in s.j], "warnings": [note_dict(w) for w in r.warnings],
+                "via_current_max_a": s.via_current_max,
+                "vias": [{"name": v.name, "at_mm": [v.x * MM, v.y * MM], "net": v.net, "from_layer": v.from_layer,
+                          "to_layer": v.to_layer, "current_a": v.current, "connected": v.connected} for v in s.vias]}
 
     def m_pdn_run(self, params: dict) -> dict:
         b = self.board(params)
