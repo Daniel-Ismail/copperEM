@@ -105,3 +105,9 @@ def strip_board_sink_on_island(L: float = 20e-3, w: float = 1e-3, t: float = 35e
     from emsolver.dc import Terminal
     rail = type(rail)(rail.net, rail.source, [*rail.sinks, Terminal("U9", current=0.5)])
     return board_with(pads=pads, zones=b.zones, stackup=b.stackup), rail
+
+
+def board_with_nets(nets: list[str]) -> Board:
+    """One small pad per net on footprint R<k>, nothing else."""
+    pads = [Pad(f"R{k + 1}", "1", n, ("F.Cu",), "rect", (k * 1e-3, 0.0), (0.5e-3, 0.5e-3), 0.0) for k, n in enumerate(nets)]
+    return board_with(pads=pads, nets=nets)
