@@ -1,0 +1,31 @@
+# EM Solver project file (version 1). Paths are relative to this file.
+version = 1
+board = "../../../examples/demo/demo.kicad_pcb"
+
+[classify.overrides]
+# "NET_NAME" = "high_speed"   # power | switching | high_speed | rf | analog | low_speed
+
+[[rail]]
+net = "+0V85_CORE"
+ref_net = "GND"
+voltage = 0.85          # V
+ripple_pct = 3.0        # allowed AC ripple, % of voltage (sets Z_target)
+budget_pct = 3.0        # allowed DC IR drop, % of voltage
+load_step_a = 3.0       # transient load step, A (sets Z_target)
+fmax_hz = 100e6         # Z_target must hold up to here
+temp_c = 45.0           # copper temperature for DC resistance
+source = { ref = "U3" }
+sinks = [ { ref = "U9", current_a = 9.0 } ]
+port = { ref = "U1" }
+
+[rail.vrm]              # closed-loop output model: R_flat + L (L = R_flat / (2 pi f_loop))
+r_ohm = 0.5e-3
+l_h = 0.8e-9
+source = "user"
+
+[[rail.decap]]          # override a detected group by name (values from the datasheet)
+name = "C10 group 22uF 0603"
+esr_ohm = 0.003
+derate = 0.45           # 22 uF X5R 0603 at 0.85 V bias, 45 degC
+source = "user"
+confirmed = true

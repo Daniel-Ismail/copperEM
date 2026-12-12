@@ -357,7 +357,14 @@ def _solve_spd(A: sp.csr_matrix, b: np.ndarray) -> np.ndarray:
     import pyamg
     from scipy.sparse.linalg import cg
 
-    ml = pyamg.smoothed_aggregation_solver(A, symmetry="symmetric")
+    # pyamg draws random start vectors from numpy's global RNG (spectral radius estimates);
+    # pin it so identical inputs give bit-identical results, then restore the caller's state.
+    state = np.random.get_state()
+    np.random.seed(0)
+    try:
+        ml = pyamg.smoothed_aggregation_solver(A, symmetry="symmetric")
+    finally:
+        np.random.set_state(state)
     x, info = cg(A, b, rtol=1e-10, maxiter=2000, M=ml.aspreconditioner())
     if info != 0:
         raise RuntimeError(f"DC solve did not converge (cg info={info})")
