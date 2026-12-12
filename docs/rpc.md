@@ -13,8 +13,8 @@ when the cell limit stopped refinement before any such step, and `converged` is 
 | Method | Params | Result |
 |---|---|---|
 | `engine.version` | — | `{version}` |
-| `board.open` | `{path}` | `{board_id, layers, nets, warnings, outline_mm, stackup}` |
-| `board.geometry` | `{board_id, layer}` | `{layer, nets: {net: [{outer, holes}]}, tracks, vias}` |
+| `board.open` | `{path}` | `{board_id, layers, nets, warnings, outline_mm, stackup, footprints: [{ref, value, lib_id, layer, at_mm, angle_deg, bbox_mm}]}` (`bbox_mm` = `[x0, y0, x1, y1]`, pad bounds + 0.25 mm; no pads: `at_mm` ± 0.5) |
+| `board.geometry` | `{board_id, layer}` | `{layer, nets: {net: [{outer, holes}]}, tracks, vias, pads: [{ref, number, net, poly}], zones: [{net, rings}], arcs: [{net, points, width}]}` (mm; `pads` have copper on the layer, `zones` are the filled rings, `arcs` are tessellated to 1 µm) |
 | `nets.classify` | `{board_id, overrides?}` | `[{net, cls, rule, reason, confirmed}]` |
 | `dc.run` | `{board_id, rail}` | `{job_id}`, then `dc.progress` notifications `{job_id, step, steps, h}` |
 | `dc.result` | `{job_id}` (waits for the job) | `{converged, delta, h_mm, max_drop_v, band_v, budget_v, passed, load_drops, pad_drops, grid: {x0_mm, y0_mm, h_mm, nx, ny, layers}, drop_mv: [b64 per layer], j_a_per_mm: [b64 per layer], warnings, via_current_max_a, vias: [{name, at_mm, net, from_layer, to_layer, current_a, connected}]}` |

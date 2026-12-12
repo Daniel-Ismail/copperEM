@@ -19,11 +19,13 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Any, TextIO
 
 import numpy as np
+from shapely.ops import unary_union
 
 from . import __version__
 from .classify import classify
 from .dc import DcSetupError
-from .geometry import copper
+from .arcs import arc_points
+from .geometry import copper, pad_polygon
 from .io.kicad import KicadFormatError, load_kicad_pcb
 from .model import Board
 from .notes import note_dict
@@ -72,6 +74,32 @@ def _need(params: dict, key: str, typ=str):
     if typ is not None and not isinstance(v, typ):
         raise RpcError(INVALID_PARAMS, f"parameter '{key}' has the wrong type")
     return v
+
+
+def _ring_mm(pts) -> list[list[float]]:
+    """A ring in metres as [[x, y], ...] in mm; a closing duplicate of the first point is dropped."""
+    out = [[x * MM, y * MM] for x, y in pts]
+    if len(out) > 1 and out[0] == out[-1]:
+        out.pop()
+    return out
+
+
+def _footprints_mm(b: Board) -> list[dict]:
+    """Footprints with a pick box: the pad polygons' bounds grown 0.25 mm (at +-0.5 mm without pads)."""
+    polys: dict[str, list] = {}
+    for p in b.pads:
+        polys.setdefault(p.ref, []).append(pad_polygon(p))
+    out = []
+    for f in b.footprints:
+        ax, ay = f.position[0] * MM, f.position[1] * MM
+        if f.ref in polys:
+            x0, y0, x1, y1 = unary_union(polys[f.ref]).bounds
+            bbox = [x0 * MM - 0.25, y0 * MM - 0.25, x1 * MM + 0.25, y1 * MM + 0.25]
+        else:
+            bbox = [ax - 0.5, ay - 0.5, ax + 0.5, ay + 0.5]
+        out.append({"ref": f.ref, "value": f.value, "lib_id": f.lib_id, "layer": f.layer,
+                    "at_mm": [ax, ay], "angle_deg": f.angle_deg, "bbox_mm": bbox})
+    return out
 
 
 def _rings_mm(geom) -> list[dict]:
@@ -169,7 +197,8 @@ class Server:
         self.boards[bid] = b
         return {"board_id": bid, "layers": [c.name for c in b.stackup.copper], "nets": b.nets,
                 "warnings": [note_dict(w) for w in b.warnings], "outline_mm": [[x * MM, y * MM] for x, y in b.outline],
-                "stackup": [{"name": c.name, "thickness_mm": c.thickness * MM} for c in b.stackup.copper]}
+                "stackup": [{"name": c.name, "thickness_mm": c.thickness * MM} for c in b.stackup.copper],
+                "footprints": _footprints_mm(b)}
 
     def m_board_geometry(self, params: dict) -> dict:
         b = self.board(params)
@@ -182,7 +211,15 @@ class Server:
                             "end": [t.end[0] * MM, t.end[1] * MM], "width": t.width * MM}
                            for t in b.tracks if t.layer == layer],
                 "vias": [{"net": v.net, "at": [v.center[0] * MM, v.center[1] * MM], "d": v.diameter * MM,
-                          "drill": v.drill * MM, "layers": list(v.layers)} for v in b.vias]}
+                          "drill": v.drill * MM, "layers": list(v.layers)} for v in b.vias],
+                "pads": [{"ref": p.ref, "number": p.number, "net": p.net,
+                          "poly": _ring_mm(pad_polygon(p).exterior.coords)}
+                         for p in b.pads if layer in p.layers],
+                "zones": [{"net": z.net, "rings": [_ring_mm(r) for r in z.filled]}
+                          for z in b.zones if z.layer == layer],
+                "arcs": [{"net": a.net, "points": [[x * MM, y * MM] for x, y in arc_points(a.start, a.mid, a.end, max_err=1e-6)],
+                          "width": a.width * MM}
+                         for a in b.arcs if a.layer == layer]}
 
     def m_nets_classify(self, params: dict) -> list[dict]:
         b = self.board(params)

@@ -177,3 +177,25 @@ def test_json_encoding_converts_numpy_and_refuses_anything_else(monkeypatch):
     finally:
         srv.pool.shutdown(wait=True)
         srv.job_pool.shutdown(wait=True)
+
+
+def test_board_open_lists_footprints_with_pad_bbox():
+    with Server() as s:
+        r = s.call("board.open", path=str(DEMO))
+        u1 = next(f for f in r["footprints"] if f["ref"] == "U1")
+        g = s.call("board.geometry", board_id=r["board_id"], layer="F.Cu")
+        pts = [p for pad in g["pads"] if pad["ref"] == "U1" for p in pad["poly"]]
+        x0, y0, x1, y1 = u1["bbox_mm"]
+        assert pts and all(x0 < x < x1 and y0 < y < y1 for x, y in pts)
+        assert {"ref", "value", "lib_id", "layer", "at_mm", "angle_deg", "bbox_mm"} <= u1.keys()
+
+
+def test_board_geometry_has_pads_zones_and_arcs():
+    with Server() as s:
+        bid = s.call("board.open", path=str(DEMO))["board_id"]
+        g2 = s.call("board.geometry", board_id=bid, layer="In2.Cu")
+        assert [z["net"] for z in g2["zones"]] == ["+0V85_CORE"] and len(g2["zones"][0]["rings"]) >= 1
+        all_arcs = [a for L in ("F.Cu", "In1.Cu", "In2.Cu", "B.Cu")
+                    for a in s.call("board.geometry", board_id=bid, layer=L)["arcs"]]
+        assert len(all_arcs) == 1 and len(all_arcs[0]["points"]) >= 3 and all_arcs[0]["width"] > 0
+        assert all(p["net"] is not None and len(p["poly"]) >= 4 for p in g2["pads"])
