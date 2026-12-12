@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import base64
 import json
+import math
 import threading
 import traceback
 import uuid
@@ -184,7 +185,7 @@ class Server:
         r = self.jobs[job_id].result()
         s = r.solution
         g = s.grids[0]
-        return {"converged": r.converged, "delta": r.delta, "h_mm": r.h_used * MM, "max_drop_v": s.max_drop,
+        return {"converged": r.converged, "delta": r.delta if math.isfinite(r.delta) else None, "h_mm": r.h_used * MM, "max_drop_v": s.max_drop,
                 "band_v": list(r.band), "budget_v": r.budget_v, "passed": r.passed, "load_drops": s.load_drops,
                 "pad_drops": s.pad_drops,
                 "grid": {"x0_mm": g.x0 * MM, "y0_mm": g.y0 * MM, "h_mm": g.h * MM, "nx": g.nx, "ny": g.ny,
