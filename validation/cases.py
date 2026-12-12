@@ -25,3 +25,66 @@ def board_with(*, pads=(), tracks=(), arcs=(), vias=(), zones=(), footprints=(),
         nets = list(seen)
     return Board("<synthetic>", "0" * 64, [], st, list(nets), list(pads), list(tracks), list(arcs), list(vias),
                  list(zones), list(footprints), [])
+
+
+# ---- closed-form DC cases -------------------------------------------------------------
+# Imported lazily so the builders above stay usable before the DC solver exists.
+
+import math  # noqa: E402
+
+from shapely.geometry import Point  # noqa: E402
+
+from emsolver.model import Pad, Via, Zone  # noqa: E402
+
+
+def _rail(net, source_ref, sink_refs, current=1.0, voltage=1.0):
+    from emsolver.dc import Rail, Terminal
+    return Rail(net, Terminal(source_ref, voltage=voltage), [Terminal(r, current=current / len(sink_refs)) for r in sink_refs])
+
+
+def _rect_ring(x0, y0, x1, y1):
+    return [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+
+
+def strip_board(L: float, w: float, t: float, contact: float = 0.1e-3):
+    """Uniform strip, contacts of width `contact` centred at x = 0 and x = L spanning the full width.
+    Closed form: R = rho * L / (w * t) between contact centres (exact when contact == h)."""
+    st = two_layer_stackup(t_top=t)
+    zone = Zone("N", "F.Cu", [_rect_ring(-contact / 2, 0, L + contact / 2, w)])
+    pads = [Pad("J1", "1", "N", ("F.Cu",), "rect", (0.0, w / 2), (contact, w), 0.0),
+            Pad("J2", "1", "N", ("F.Cu",), "rect", (L, w / 2), (contact, w), 0.0)]
+    return board_with(pads=pads, zones=[zone], stackup=st), _rail("N", "J1", ["J2"])
+
+
+def annulus_board(a: float, b: float, t: float, n_ring: int = 256, ring_w: float = 0.5e-3):
+    """Disc of radius b + ring_w. Sink: centre pad of radius a. Source: n_ring contiguous pads
+    forming a ring from radius b to b + ring_w (all at the source voltage, so the ring is an
+    equipotential). Closed form: R = ln(b / a) / (2 pi sigma t)."""
+    st = two_layer_stackup(t_top=t)
+    disc = Point(0, 0).buffer(b + ring_w, quad_segs=512)
+    zone = Zone("N", "F.Cu", [list(disc.exterior.coords)[:-1]])
+    pads = [Pad("U1", "1", "N", ("F.Cu",), "circle", (0.0, 0.0), (2 * a, 2 * a), 0.0)]
+    rc = b + ring_w / 2
+    seg = 2 * math.pi * rc / n_ring * 1.02  # slight overlap: no gaps between ring pads
+    for k in range(n_ring):
+        th = 2 * math.pi * k / n_ring
+        # KiCad angle: +deg turns CCW on screen (y down) == clockwise in math axes.
+        pads.append(Pad("J1", str(k + 1), "N", ("F.Cu",), "rect", (rc * math.cos(th), rc * math.sin(th)),
+                        (ring_w, seg), -math.degrees(th)))
+    return board_with(pads=pads, zones=[zone], stackup=st), _rail("N", "J1", ["U1"])
+
+
+def two_layer_via_board(n_vias: int, drill: float, h_between: float, plating: float = 25e-6, t: float = 35e-6,
+                        size: float = 4e-3):
+    """Two square plates (F.Cu, B.Cu), each entirely covered by one terminal pad, joined by n_vias
+    vias whose barrel length (mid-plane to mid-plane) is h_between. The source pad holds F.Cu at
+    the source voltage and the sink pad makes B.Cu one equipotential node, so
+    R = R_via / n_vias exactly, with R_via = rho * L / (pi * (r_o^2 - r_i^2))."""
+    st = two_layer_stackup(t_top=t, t_bot=t, gap=h_between - t)
+    ring = _rect_ring(0, 0, size, size)
+    zones = [Zone("N", "F.Cu", [ring]), Zone("N", "B.Cu", [ring])]
+    pads = [Pad("J1", "1", "N", ("F.Cu",), "rect", (size / 2, size / 2), (size, size), 0.0),
+            Pad("U1", "1", "N", ("B.Cu",), "rect", (size / 2, size / 2), (size, size), 0.0)]
+    pitch = size / (n_vias + 1)
+    vias = [Via("N", (pitch * (k + 1), size / 2), drill + 0.3e-3, drill, ("F.Cu", "B.Cu")) for k in range(n_vias)]
+    return board_with(pads=pads, zones=zones, vias=vias, stackup=st), _rail("N", "J1", ["U1"])
