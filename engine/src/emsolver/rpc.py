@@ -24,6 +24,7 @@ from shapely.ops import unary_union
 from . import __version__
 from .classify import classify
 from .dc import DcSetupError
+from .findings import dc_findings, pdn_findings, segment_limits_a
 from .arcs import arc_points
 from .geometry import copper, pad_polygon
 from .io.kicad import KicadFormatError, load_kicad_pcb
@@ -256,7 +257,9 @@ class Server:
         def work():
             def progress(p):
                 self.notify("dc.progress", {"job_id": job_id, **p})
-            return run_dc(b, rail_of(spec), budget_v=spec.voltage * spec.budget_pct / 100, progress=progress)
+            r = run_dc(b, rail_of(spec), budget_v=spec.voltage * spec.budget_pct / 100, progress=progress)
+            limits = segment_limits_a(b, [v.name for v in r.solution.vias])
+            return r, [f.to_dict() for f in dc_findings(b, spec, r)], limits  # board and spec are not kept
 
         fut = self.job_pool.submit(work)
         with self.jobs_lock:
@@ -283,7 +286,7 @@ class Server:
                 raise RpcError(RESULT_GONE, f"job {job_id!r}: result no longer available; run again")
         if fut is None:
             raise RpcError(INVALID_PARAMS, f"unknown job_id {job_id!r}")
-        r = fut.result()
+        r, findings, limits = fut.result()
         self._used(job_id)
         s = r.solution
         g = s.grids[0]
@@ -296,7 +299,9 @@ class Server:
                 "j_a_per_mm": [_b64(j * 1e-3) for j in s.j], "warnings": [note_dict(w) for w in r.warnings],
                 "via_current_max_a": s.via_current_max,
                 "vias": [{"name": v.name, "at_mm": [v.x * MM, v.y * MM], "net": v.net, "from_layer": v.from_layer,
-                          "to_layer": v.to_layer, "current_a": v.current, "connected": v.connected} for v in s.vias]}
+                          "to_layer": v.to_layer, "current_a": v.current, "connected": v.connected, "limit_a": lim}
+                         for v, lim in zip(s.vias, limits)],
+                "findings": findings}
 
     def m_pdn_run(self, params: dict) -> dict:
         b = self.board(params)
@@ -310,7 +315,8 @@ class Server:
                 "warnings": [note_dict(w) for w in r.warnings],
                 "decaps": [{"name": d.name, "n": d.n, "c": d.c, "esr": d.esr, "esl": d.esl, "derate": d.derate,
                             "source": d.source, "confirmed": d.confirmed, "unconfirmed_fields": list(d.unconfirmed_fields),
-                            "refs": list(d.refs)} for d in decaps]}
+                            "refs": list(d.refs)} for d in decaps],
+                "findings": [f.to_dict() for f in pdn_findings(spec, r)]}
 
 
 def _classify_error(e: Exception) -> tuple[int, str]:
