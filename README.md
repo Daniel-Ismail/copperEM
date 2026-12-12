@@ -89,10 +89,13 @@ Every case compares the engine with an answer that does not come from the engine
 | Via into a plane | R_barrel + ln(b/r_w)/(2πσt) | within 0.12 % from h = 0.06 to 1.2 mm |
 | Via chain | R_via / N | within 2 % |
 | Decap series resonance | \|Z(f₀)\| = ESR | exact |
+| Anti-resonance peak (Q ≈ 50, between grid points) | parallel tank, closed form | within 0.01 % in f and \|Z\| |
 | Plane capacitance, first cavity mode | ε₀εᵣA/d, c/(2a√εᵣ) | 1 %, 2 % |
 
-Performance gate: a 4-layer 100 × 100 mm board with two planes, 200 vias and two BGA loads
-converges in about 6 s (`pytest -m perf`).
+Performance gate (`pytest -m perf`, target under 10 s): a 4-layer 100 × 100 mm board with two
+planes, 200 vias and two BGA loads converges in about 4 s; a realistic one (power plane perforated
+by ~2300 antipads, ~900 vias, an 8 × 8 BGA) in 10.2 to 10.8 s on the development machine, just
+over the target.
 
 ## Known limits of M1
 
