@@ -12,6 +12,7 @@ ESL_BY_PKG = {"0201": 0.25e-9, "0402": 0.4e-9, "0603": 0.6e-9, "0805": 0.8e-9, "
 ESL_UNKNOWN_PKG = 1.0e-9
 MOUNTING_L = 0.3e-9  # pads + vias to the planes, typical
 ESR_DEFAULT = 0.020
+DEFAULT_FIELDS = ("esr", "esl", "derate")  # model fields a detected group takes from defaults
 
 
 def _natural(ref: str):
@@ -19,8 +20,9 @@ def _natural(ref: str):
 
 
 def detect_decaps(board: Board, net: str, ref_net: str = "GND") -> list[Decap]:
-    """Two-pad parts with one pad on `net` and one on `ref_net`. Model values are defaults
-    (source 'default', unconfirmed) until the user or a cited datasheet replaces them."""
+    """Two-pad parts with one pad on `net` and one on `ref_net`. C is the board's value field;
+    ESR, ESL and DC-bias derating are defaults (source 'default', unconfirmed) until the user or a
+    cited datasheet replaces them."""
     by_ref: dict[str, list] = {}
     for p in board.pads:
         by_ref.setdefault(p.ref, []).append(p)
@@ -46,5 +48,5 @@ def detect_decaps(board: Board, net: str, ref_net: str = "GND") -> list[Decap]:
         refs = sorted(refs, key=_natural)
         esl = ESL_BY_PKG.get(pkg, ESL_UNKNOWN_PKG) + MOUNTING_L
         out.append(Decap(f"{refs[0]} group {labels[(c, pkg)]} {pkg}", len(refs), c, ESR_DEFAULT, esl, 1.0, "default",
-                         False, tuple(refs)))
+                         False, tuple(refs), DEFAULT_FIELDS))
     return out

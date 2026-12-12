@@ -20,8 +20,9 @@ class Decap:
     esl: float  # H, per part including mounting
     derate: float  # effective C / nominal C (DC bias, temperature, ageing)
     source: ModelSource
-    confirmed: bool
+    confirmed: bool  # True only when c, esr, esl and derate all come from confirmed sources
     refs: tuple[str, ...] = ()
+    unconfirmed_fields: tuple[str, ...] = ()  # which of c, esr, esl, derate are defaults / unconfirmed
 
 
 @dataclass(frozen=True)

@@ -13,6 +13,7 @@ from .dc import DcSetupError
 from .io.kicad import KicadFormatError, load_kicad_pcb
 from .pipeline import run_rail
 from .project import ProjectError, load_project
+from .notes import severity_of
 from .results import save_results, validation_status
 
 SETUP_ERRORS = (DcSetupError, KicadFormatError, ProjectError, FileNotFoundError)
@@ -57,14 +58,16 @@ def cmd_run(args) -> int:
                   f"{p.z_target * 1e3:.2f} mOhm")
         print(f"{' ' * len(net)}  PDN  {pv}" + (f"; first plane mode {m3[0] / 1e6:.0f} MHz" if m3 else ""))
         if p.unconfirmed:
-            print(f"{' ' * len(net)}       unconfirmed models: {', '.join(p.unconfirmed)}")
+            fields = {d.name: d.unconfirmed_fields for d in p.decaps}
+            names = [f"{n} ({', '.join(fields[n])})" if fields.get(n) else n for n in p.unconfirmed]
+            print(f"{' ' * len(net)}       unconfirmed models: {', '.join(names)}")
     for w in board.warnings:
-        print(f"warning: {w}", file=sys.stderr)
+        print(f"warning [{severity_of(w)}]: {w}", file=sys.stderr)
     for net in dc:
         for kind, ws in (("DC", dc[net].warnings), ("PDN", pdn[net].warnings)):
             for w in ws:
-                print(f"warning: {net} {kind}: {w}", file=sys.stderr)
-    status = validation_status(dc, pdn)
+                print(f"warning [{severity_of(w)}]: {net} {kind}: {w}", file=sys.stderr)
+    status = validation_status(dc, pdn, board.warnings)
     print(f"results: {out}", file=sys.stderr)
     print(f"time: {time.perf_counter() - t0:.1f} s", file=sys.stderr)
     if failed:

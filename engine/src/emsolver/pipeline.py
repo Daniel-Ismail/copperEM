@@ -13,6 +13,7 @@ from .project import ProjectError, RailSpec
 
 DEFAULT_VRM = Vrm(1e-3, 1e-9, "default")
 _DECAP_FIELDS = {"esr_ohm": "esr", "esl_h": "esl", "c_f": "c", "derate": "derate", "n": "n"}
+_MODEL_FIELDS = ("c", "esr", "esl", "derate")
 
 
 def rail_of(spec: RailSpec) -> Rail:
@@ -21,7 +22,11 @@ def rail_of(spec: RailSpec) -> Rail:
 
 
 def apply_decap_overrides(detected: list[Decap], overrides: list[dict]) -> list[Decap]:
-    """Replace fields of detected groups by name, or add new banks (bulk, VRM output caps)."""
+    """Replace fields of detected groups by name, or add new banks (bulk, VRM output caps).
+
+    Confirmation is per field: an override confirms only the model fields it gives (c, esr, esl,
+    derate), and only when its source is confirmed. A group (or new bank) is confirmed when none
+    of the four is left unconfirmed; a new bank without a derate keeps the default 1.0 unconfirmed."""
     by_name = {d.name: d for d in detected}
     order = [d.name for d in detected]
     for o in overrides:
@@ -29,17 +34,20 @@ def apply_decap_overrides(detected: list[Decap], overrides: list[dict]) -> list[
         if not isinstance(name, str):
             raise ProjectError("each [[rail.decap]] needs a 'name'")
         src = str(o.get("source", "user"))
-        confirmed = bool(o.get("confirmed", src in ("user", "vendor", "datasheet")))
+        ok = bool(o.get("confirmed", src in ("user", "vendor", "datasheet")))
         changes = {attr: (int(o[k]) if attr == "n" else float(o[k])) for k, attr in _DECAP_FIELDS.items() if k in o}
+        given = {attr for attr in changes if attr in _MODEL_FIELDS}
         if name in by_name:
-            by_name[name] = replace(by_name[name], source=src, confirmed=confirmed, **changes)
+            old = set(by_name[name].unconfirmed_fields)
         else:
             missing = [k for k in ("c_f", "esr_ohm", "esl_h") if k not in o]
             if missing:
                 raise ProjectError(f"decap '{name}' is not on the board, so it needs {', '.join(missing)}")
-            by_name[name] = Decap(name, int(o.get("n", 1)), float(o["c_f"]), float(o["esr_ohm"]), float(o["esl_h"]),
-                                  float(o.get("derate", 1.0)), src, confirmed)
+            old = {"derate"}
+            by_name[name] = Decap(name, 1, 0.0, 0.0, 0.0, 1.0, src, False)
             order.append(name)
+        left = tuple(f for f in _MODEL_FIELDS if f in ((old - given) if ok else (old | given)))
+        by_name[name] = replace(by_name[name], source=src, confirmed=not left, unconfirmed_fields=left, **changes)
     return [by_name[n] for n in order]
 
 

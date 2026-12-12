@@ -51,7 +51,8 @@ def test_open_and_classify():
     with Server() as s:
         b = s.call("board.open", path=str(DEMO))
         assert "+0V85_CORE" in b["nets"] and b["layers"] == ["F.Cu", "In1.Cu", "In2.Cu", "B.Cu"]
-        assert any("refill" in w for w in b["warnings"])
+        assert {"text": "zone GND/B.Cu has no fill: refill zones in KiCad (B) and save before solving",
+                "severity": "unvalidated", "net": "GND"} in b["warnings"]
         cls = {c["net"]: c["cls"] for c in s.call("nets.classify", board_id=b["board_id"])}
         assert cls["+0V85_CORE"] == "power" and cls["SW_CORE"] == "switching"
 
