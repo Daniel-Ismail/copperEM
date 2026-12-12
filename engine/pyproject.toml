@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "emsolver"
+version = "0.1.0"
+description = "PCB-level DC IR-drop and PDN impedance engine for KiCad boards"
+requires-python = ">=3.11"
+dependencies = ["numpy>=1.26", "scipy>=1.11", "shapely>=2.0", "pyamg>=5.0"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[project.scripts]
+emsolver = "emsolver.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+markers = ["perf: performance gate (slow)"]
