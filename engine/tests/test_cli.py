@@ -59,3 +59,33 @@ def test_classify_command(capsys):
     assert main(["classify", str(DEMO)]) == 0
     out = capsys.readouterr().out
     assert "SW_CORE" in out and "switching" in out
+
+
+def _passing_project(tmp_path, **extra) -> Path:
+    """The demo rail with a loose DC budget and Z_target, so every design check passes."""
+    text = DEMO_PROJECT.read_text().replace('board = "demo.kicad_pcb"', f'board = "{DEMO.as_posix()}"')
+    text = (text.replace("budget_pct = 3.0", "budget_pct = 50.0").replace("ripple_pct = 3.0", "ripple_pct = 50.0")
+            .replace("load_step_a = 3.0", "load_step_a = 0.1").replace("fmax_hz = 100e6", "fmax_hz = 1e6"))
+    for k, v in extra.items():
+        text = text.replace(f"{k} = ", f"{k} = {v}  # was ", 1)
+    p = tmp_path / "pass.project.toml"
+    p.write_text(text)
+    return p
+
+
+def test_exit_3_when_checks_pass_but_result_is_not_validated(tmp_path, capsys):
+    rc = main(["run", str(_passing_project(tmp_path)), "-o", str(tmp_path / "out")])
+    out, err = capsys.readouterr()
+    assert "FAIL" not in out and rc == 3
+    assert "not validated" in err and "unconfirmed" in err
+
+
+def test_every_warning_is_printed(tmp_path, capsys):
+    main(["run", str(_passing_project(tmp_path)), "-o", str(tmp_path / "out")])
+    err = capsys.readouterr().err
+    assert "zone GND/B.Cu has no fill" in err  # board warning
+    assert "warning" in err
+
+
+def test_exit_1_wins_over_not_validated(tmp_path):
+    assert main(["run", str(DEMO_PROJECT), "-o", str(tmp_path)]) == 1

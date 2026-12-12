@@ -13,7 +13,7 @@ from .dc import DcSetupError
 from .io.kicad import KicadFormatError, load_kicad_pcb
 from .pipeline import run_rail
 from .project import ProjectError, load_project
-from .results import save_results
+from .results import save_results, validation_status
 
 SETUP_ERRORS = (DcSetupError, KicadFormatError, ProjectError, FileNotFoundError)
 
@@ -23,6 +23,9 @@ def _fmt_mv(v: float) -> str:
 
 
 def cmd_run(args) -> int:
+    """Exit codes: 0 every check passes and the result is validated; 1 a design check fails;
+    2 setup or input error; 3 every check passes but the result is not validated (mesh not
+    converged, unconfirmed models, cell cap, input assumptions: see validation_status)."""
     t0 = time.perf_counter()
     try:
         project = load_project(args.project)
@@ -55,9 +58,21 @@ def cmd_run(args) -> int:
         print(f"{' ' * len(net)}  PDN  {pv}" + (f"; first plane mode {m3[0] / 1e6:.0f} MHz" if m3 else ""))
         if p.unconfirmed:
             print(f"{' ' * len(net)}       unconfirmed models: {', '.join(p.unconfirmed)}")
+    for w in board.warnings:
+        print(f"warning: {w}", file=sys.stderr)
+    for net in dc:
+        for kind, ws in (("DC", dc[net].warnings), ("PDN", pdn[net].warnings)):
+            for w in ws:
+                print(f"warning: {net} {kind}: {w}", file=sys.stderr)
+    status = validation_status(dc, pdn)
     print(f"results: {out}", file=sys.stderr)
     print(f"time: {time.perf_counter() - t0:.1f} s", file=sys.stderr)
-    return 1 if failed else 0
+    if failed:
+        return 1
+    if status != "validated":
+        print(f"not validated ({status.removeprefix('unvalidated: ')}): not sign-off grade", file=sys.stderr)
+        return 3
+    return 0
 
 
 def cmd_classify(args) -> int:
