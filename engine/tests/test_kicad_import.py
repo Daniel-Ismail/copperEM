@@ -112,3 +112,11 @@ def test_kicad10_nets_by_name(tmp_path):
     p2 = next(p for p in b.pads if p.number == "2")
     assert p2.layers == ("F.Cu", "B.Cu") and p2.drill == pytest.approx(0.4e-3)
     assert next(f for f in b.footprints if f.ref == "R1").value == "0R"
+
+
+def test_truncated_file_is_a_format_error(tmp_path):
+    from emsolver.io.kicad import KicadFormatError
+    f = tmp_path / "cut.kicad_pcb"
+    f.write_text(DEMO.read_text()[:5000])
+    with pytest.raises(KicadFormatError, match="not a readable KiCad board"):
+        load_kicad_pcb(f)

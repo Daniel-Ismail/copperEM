@@ -82,31 +82,34 @@ def load_project(path: str | Path) -> Project:
     if not isinstance(data.get("board"), str):
         raise ProjectError(f"{path.name}: missing 'board' (path to the .kicad_pcb file)")
     board_path = (path.parent / data["board"]).resolve()
-    rails = []
-    for i, r in enumerate(data.get("rail", []), start=1):
-        where = f"rail {i} ({r.get('net', '?')})"
-        if not isinstance(r.get("net"), str):
-            raise ProjectError(f"{where}: missing 'net'")
-        voltage = _num(r, "voltage", where)
-        src = _ref(r, "source", where)
-        sinks_raw = r.get("sinks")
-        if not isinstance(sinks_raw, list) or not sinks_raw:
-            raise ProjectError(f"{where}: missing 'sinks' (a list like [{{ ref = \"U1\", current_a = 2.0 }}])")
-        sinks = []
-        for s in sinks_raw:
-            if not isinstance(s, dict) or not isinstance(s.get("ref"), str):
-                raise ProjectError(f"{where}: each sink needs a 'ref'")
-            sinks.append((s["ref"], _num(s, "current_a", f"{where} sink {s['ref']}")))
-        total = sum(c for _, c in sinks)
-        vrm = None
-        if "vrm" in r:
-            v = r["vrm"]
-            vrm = (_num(v, "r_ohm", f"{where} vrm"), _num(v, "l_h", f"{where} vrm"), str(v.get("source", "user")))
-        rails.append(RailSpec(
-            net=r["net"], voltage=voltage, source_ref=src, sinks=sinks, ref_net=str(r.get("ref_net", "GND")),
-            ripple_pct=_num(r, "ripple_pct", where, 3.0), budget_pct=_num(r, "budget_pct", where, 3.0),
-            load_step_a=_num(r, "load_step_a", where, 0.5 * total), fmax_hz=_num(r, "fmax_hz", where, 100e6),
-            temp_c=_num(r, "temp_c", where, 20.0), port_ref=_ref(r, "port", where, required=False) or sinks[0][0],
-            vrm=vrm, decap_overrides=list(r.get("decap", []))))
+    rails = [rail_spec_from_dict(r, i) for i, r in enumerate(data.get("rail", []), start=1)]
     overrides = dict(data.get("classify", {}).get("overrides", {}))
     return Project(path, hashlib.sha256(raw).hexdigest(), board_path, rails, overrides)
+
+
+def rail_spec_from_dict(r: dict, i: int = 1) -> RailSpec:
+    """One [[rail]] table (also the JSON shape the RPC server accepts)."""
+    where = f"rail {i} ({r.get('net', '?')})"
+    if not isinstance(r.get("net"), str):
+        raise ProjectError(f"{where}: missing 'net'")
+    voltage = _num(r, "voltage", where)
+    src = _ref(r, "source", where)
+    sinks_raw = r.get("sinks")
+    if not isinstance(sinks_raw, list) or not sinks_raw:
+        raise ProjectError(f"{where}: missing 'sinks' (a list like [{{ ref = \"U1\", current_a = 2.0 }}])")
+    sinks = []
+    for s in sinks_raw:
+        if not isinstance(s, dict) or not isinstance(s.get("ref"), str):
+            raise ProjectError(f"{where}: each sink needs a 'ref'")
+        sinks.append((s["ref"], _num(s, "current_a", f"{where} sink {s['ref']}")))
+    total = sum(c for _, c in sinks)
+    vrm = None
+    if "vrm" in r:
+        v = r["vrm"]
+        vrm = (_num(v, "r_ohm", f"{where} vrm"), _num(v, "l_h", f"{where} vrm"), str(v.get("source", "user")))
+    return RailSpec(
+        net=r["net"], voltage=voltage, source_ref=src, sinks=sinks, ref_net=str(r.get("ref_net", "GND")),
+        ripple_pct=_num(r, "ripple_pct", where, 3.0), budget_pct=_num(r, "budget_pct", where, 3.0),
+        load_step_a=_num(r, "load_step_a", where, 0.5 * total), fmax_hz=_num(r, "fmax_hz", where, 100e6),
+        temp_c=_num(r, "temp_c", where, 20.0), port_ref=_ref(r, "port", where, required=False) or sinks[0][0],
+        vrm=vrm, decap_overrides=list(r.get("decap", [])))
