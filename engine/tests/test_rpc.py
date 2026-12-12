@@ -226,3 +226,25 @@ def test_custom_pad_with_disjoint_parts_is_one_pads_entry_per_part():
     assert all(p["number"] == "7" and p["net"] == "+0V85_CORE" for p in parts)
     assert [min(x for x, _ in p["poly"]) for p in parts] == pytest.approx([0.0, 1.0])
     assert all(len(p["poly"]) == 4 for p in parts)
+
+
+def test_project_open_returns_board_and_rails():
+    with Server() as s:
+        r = s.call("project.open", path=str(ROOT / "examples/demo/demo.project.toml"))
+        assert r["board"]["layers"] == ["F.Cu", "In1.Cu", "In2.Cu", "B.Cu"]
+        assert r["rails"][0]["net"] == "+0V85_CORE" and r["rails"][0]["sinks"][0] == {"ref": "U1", "current_a": 9.0}
+        assert s.call_err("project.open", path="/nope.toml")["code"] == 1002
+
+
+def test_project_save_round_trips_over_rpc(tmp_path):
+    import shutil
+    shutil.copy(DEMO, tmp_path / "demo.kicad_pcb")
+    with Server() as s:
+        r = s.call("project.open", path=str(ROOT / "examples/demo/demo.project.toml"))
+        out = s.call("project.save", path=str(tmp_path / "p.toml"), board="demo.kicad_pcb", rails=r["rails"],
+                     overrides={"SW_CORE": "switching"})
+        assert len(out["sha256"]) == 64
+        r2 = s.call("project.open", path=str(tmp_path / "p.toml"))
+        assert r2["rails"] == r["rails"] and r2["overrides"] == {"SW_CORE": "switching"}
+        assert s.call_err("project.save", path=str(tmp_path / "q.toml"), board="demo.kicad_pcb",
+                          rails=[{"net": "N", "voltage": -1}], overrides={})["code"] == -32602
