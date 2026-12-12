@@ -5,7 +5,7 @@ with an answer that does not come from the engine. Run with `pytest validation -
 
 | Case | Reference | Tolerance | Why this tolerance |
 |---|---|---|---|
-| Strip resistance | R = ρL/(w·t) | 0.5 % | A uniform strip on an aligned grid is a 1-D exact discretisation; only round-off remains. |
+| Strip resistance | R = ρ(L − contact)/(w·t) | 0.5 % | Exact on an aligned grid; on unaligned grids the partial edge row is quantised to 1/16 of a row. |
 | Annulus spreading | R = ln(b/a)/(2πσt) | 3 % after convergence | Curved terminals on a square grid: the staircase boundary gives an O(h) error. Convergence (h → h/2 → h/4, Δ < 2 %) bounds it. |
 | Via chain | R = ρL/(π(r_o² − r_i²))/N | 2 % | Both plates are terminals (equipotential), so only the barrel conductance and the via-to-layer links are tested. |
 | Determinism | same input → bit-identical potentials | exact | Sign-off results must be reproducible. |

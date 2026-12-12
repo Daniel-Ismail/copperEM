@@ -19,6 +19,7 @@ import numpy as np
 import scipy.sparse as sp
 from scipy.sparse.csgraph import connected_components
 from scipy.sparse.linalg import spsolve
+import shapely
 from shapely import contains_xy
 
 from ..constants import ALPHA_CU, RHO_CU_20
@@ -78,11 +79,12 @@ def rho_at(temp_c: float) -> float:
 
 
 def choose_sub(board: Board, net: str, h: float) -> int:
-    """Scanline count per cell: line spacing at most half the thinnest track or pad on the net."""
+    """Scanlines per cell row: at most half the thinnest track or pad apart, and at least 16
+    (coverage of a partial row is quantised to 1/sub; 16 keeps that under 3 % of one row)."""
     widths = [t.width for t in board.tracks if t.net == net] + [a.width for a in board.arcs if a.net == net]
     widths += [min(p.size) for p in board.pads if p.net == net]
     w_min = min(widths) if widths else h
-    return int(min(32, max(4, math.ceil(2 * h / max(w_min, 1e-9)))))
+    return int(min(64, max(16, math.ceil(2 * h / max(w_min, 1e-9)))))
 
 
 def _terminal_pads(board: Board, rail: Rail, t: Terminal) -> list[Pad]:
@@ -112,7 +114,13 @@ def _pad_cells(pad: Pad, layers: list[str], grids: list[LayerGrid], node_index: 
         if inside.any():
             out.append(ids[inside])
             continue
-        # pad smaller than a cell: take the copper node nearest to the pad centre within reach
+        # pad thinner than a cell: take every copper cell the pad overlaps
+        boxes = shapely.box(g.x0 + ii * g.h, g.y0 + jj * g.h, g.x0 + (ii + 1) * g.h, g.y0 + (jj + 1) * g.h)
+        over = (ids >= 0) & (shapely.area(shapely.intersection(boxes, poly)) > 0.01 * g.h * g.h)
+        if over.any():
+            out.append(ids[over])
+            continue
+        # pad far smaller than a cell: the copper node nearest to the pad centre within reach
         jj, ii = np.mgrid[max(0, j0 - 1) : min(g.ny, j1 + 2), max(0, i0 - 1) : min(g.nx, i1 + 2)]
         ids = node_index[li, jj, ii]
         ok = ids >= 0
@@ -197,10 +205,22 @@ def solve_dc_once(board: Board, rail: Rail, h: float, sigma_scale: float = 1.0) 
 
     # terminals -> groups
     group = np.arange(n, dtype=np.int64)  # raw node -> group id (n + k for terminal groups)
+    cell_pad = np.full(n, -1, dtype=np.int64)  # raw node -> index into term_polys
+    term_polys: list = []
+
+    def _mark(pad: Pad, cells: np.ndarray) -> None:
+        term_polys.append(pad_polygon(pad))
+        cell_pad[cells] = len(term_polys) - 1
+
     src_pads = _terminal_pads(board, rail, rail.source)
     if not src_pads:
         raise DcSetupError(f"source {rail.source.ref} has no pad on net {net!r}")
-    src_cells = np.unique(np.concatenate([_pad_cells(p, layers, grids, node_index) for p in src_pads]))
+    src_lists = []
+    for p in src_pads:
+        cells = _pad_cells(p, layers, grids, node_index)
+        _mark(p, cells)
+        src_lists.append(cells)
+    src_cells = np.unique(np.concatenate(src_lists))
     if len(src_cells) == 0:
         raise DcSetupError(f"source {rail.source.ref}: no pad touches copper of {net!r} on the solve grid")
     S = n
@@ -219,8 +239,11 @@ def solve_dc_once(board: Board, rail: Rail, h: float, sigma_scale: float = 1.0) 
             if np.any(group[cells] != cells):
                 raise DcSetupError(f"sink {t.ref} pad {p.number} overlaps another terminal's copper")
             group[cells] = next_id
+            _mark(p, cells)
             sink_groups.append((t.ref, p.number, next_id, per_pad))
             next_id += 1
+
+    _terminal_edge_correction(a[:n_inplane], b[:n_inplane], gl, group, n, cell_pad, term_polys, grids, node_index, h)
 
     # reduce: Laplacian over groups
     uniq, inv = np.unique(group, return_inverse=True)
@@ -254,25 +277,25 @@ def solve_dc_once(board: Board, rail: Rail, h: float, sigma_scale: float = 1.0) 
     rhs = np.zeros(m_red)
     for _, _, gid, cur in sink_groups:
         rhs[np.searchsorted(uniq, gid)] -= cur
-    v_red = np.full(m_red, np.nan)
-    v_red[s_red] = v_s
+    u_red = np.full(m_red, np.nan)  # potential relative to the source (solved with source = 0 V)
+    u_red[s_red] = 0.0
     if len(unk):
-        A = L[unk][:, unk].tocsr()
-        bvec = rhs[unk] - L[unk][:, [s_red]].toarray().ravel() * v_s
-        v_red[unk] = _solve_spd(A, bvec)
+        u_red[unk] = _solve_spd(L[unk][:, unk].tocsr(), rhs[unk])
+    v_red = v_s + u_red
     v = v_red[inv]
 
     # drops
     pad_drops: dict[str, float] = {}
     load_drops: dict[str, float] = {}
     for ref, num, gid, _ in sink_groups:
-        d = float(v_s - v_red[np.searchsorted(uniq, gid)])
+        d = float(-u_red[np.searchsorted(uniq, gid)])
         pad_drops[f"{ref}.{num}"] = d
         load_drops[ref] = max(load_drops.get(ref, -math.inf), d)
     max_drop = max(load_drops.values()) if load_drops else 0.0
 
     # current per unit copper width on each layer (A/m), from in-plane link currents
-    i_link = gl * (v[a] - v[b])
+    u = u_red[inv]
+    i_link = gl * (u[a] - u[b])
     j_maps = []
     off_l = 0
     for li, g in enumerate(grids):
@@ -299,6 +322,33 @@ def solve_dc_once(board: Board, rail: Rail, h: float, sigma_scale: float = 1.0) 
     via_currents = i_link[n_inplane:] if len(i_link) > n_inplane else np.zeros(0)
 
     return DcSolution(grids, v, node_index, j_maps, via_currents, max_drop, load_drops, warnings, h, v_s, pad_drops)
+
+
+def _terminal_edge_correction(a, b, g, group, n, cell_pad, term_polys, grids, node_index, h) -> None:
+    """Boundary correction for links leaving a terminal (in place on g).
+
+    A terminal pad is an equipotential region, but its potential lives at the centres of the
+    cells inside it. The part of a link that still lies inside the pad carries no voltage drop,
+    so the resistive length is h - d, not h (d = length of the link inside the pad). Without
+    this, every terminal looks about half a cell smaller than it is: a first-order bias of a
+    few percent on spreading resistance (validation annulus case)."""
+    ta = group[a] >= n
+    tb = group[b] >= n
+    edge = np.flatnonzero(ta ^ tb)
+    if len(edge) == 0:
+        return
+    t_node = np.where(ta[edge], a[edge], b[edge])
+    o_node = np.where(ta[edge], b[edge], a[edge])
+    li, iy, ix = np.unravel_index(np.argsort(node_index.ravel())[-len(group):], node_index.shape)
+    # node ids are assigned densely in raw-major order, so sorting recovers (layer, iy, ix) per id
+    g0 = grids[0]
+    cx = g0.x0 + (ix + 0.5) * h
+    cy = g0.y0 + (iy + 0.5) * h
+    lines = shapely.linestrings(np.stack([np.stack([cx[t_node], cy[t_node]], 1),
+                                          np.stack([cx[o_node], cy[o_node]], 1)], 1))
+    polys = np.array(term_polys, dtype=object)[cell_pad[t_node]]
+    d = shapely.length(shapely.intersection(lines, polys))
+    g[edge] *= h / (h - np.minimum(d, 0.9 * h))
 
 
 def _solve_spd(A: sp.csr_matrix, b: np.ndarray) -> np.ndarray:
