@@ -73,23 +73,35 @@ def _in_span(board: Board, layer: str, span: tuple[str, str]) -> bool:
     return a <= i <= b
 
 
-def copper(board: Board, layer: str, net: str) -> MultiPolygon:
+def copper(board: Board, layer: str, net: str, base=None) -> MultiPolygon:
     """Union of the net's copper on one layer: tracks (round caps), arcs, pads, zone fills,
     plus via discs where the net already has copper on that layer.
 
     Gaps narrower than 1 um are closed (dilate then erode by HAIRLINE, mitred so corners keep
     their shape): KiCad stores zone fills with holes "fractured" into one outline joined by
     (near) zero-width slits. They are not cuts in the copper, but a solver that measures copper
-    on exact cell faces would see one wherever a face line runs along a slit."""
-    base = _base_copper(board, layer, net)
+    on exact cell faces would see one wherever a face line runs along a slit.
+    base: _base_copper(board, layer, net) if the caller already has it."""
+    base = _base_copper(board, layer, net) if base is None else base
     if base.is_empty:
         return MultiPolygon()
     discs = [Point(v.center).buffer(v.diameter / 2, quad_segs=QUAD_SEGS)
              for v in board.vias if v.net == net and _in_span(board, layer, v.layers)]
-    merged = unary_union([base, *discs]) if discs else base
+    merged = base.union(unary_union(discs)) if discs else base  # discs first: 4x faster on a perforated plane
     return _as_multi(merged.buffer(HAIRLINE, join_style="mitre").buffer(-HAIRLINE, join_style="mitre"))
 
 
 def net_layers(board: Board, net: str) -> list[str]:
     """Copper layers on which the net has tracks, arcs, pads or zone fill, in stackup order."""
     return [c.name for c in board.stackup.copper if not _base_copper(board, c.name, net).is_empty]
+
+
+def net_copper(board: Board, net: str) -> dict[str, MultiPolygon]:
+    """copper() of the net on every layer where it has copper, in stackup order: the geometry a
+    DC run needs, built once (each layer's union is the expensive part on real boards)."""
+    out = {}
+    for c in board.stackup.copper:
+        base = _base_copper(board, c.name, net)
+        if not base.is_empty:
+            out[c.name] = copper(board, c.name, net, base)
+    return out

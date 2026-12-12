@@ -174,3 +174,55 @@ def angled_track_board(L: float, w: float, angle_deg: float, t: float = 35e-6, c
             Pad("J2", "1", "N", ("F.Cu",), "rect", p1, (contact, w), -angle_deg)]
     st = two_layer_stackup(t_top=t)
     return board_with(pads=pads, tracks=[Track("F.Cu", "N", p0, p1, w)], stackup=st), _rail("N", "J1", ["J2"])
+
+
+def realistic_4layer_board(size: float = 100e-3, n_antipads: int = 3000, seed: int = 0):
+    """Performance case from the final review: a 100 x 100 mm 4-layer board whose power plane on
+    In2.Cu is perforated by ~2300 antipads (0.7 mm, random, merged where they overlap) and stored
+    KiCad-style as one fractured outline; 400 scattered vias with 1 mm F.Cu stubs, an 8 x 8 BGA
+    (0.8 mm pitch, 0.4 mm balls) with 45-degree dogbone vias, and a 20 x 20 via field under the
+    VRM pad. ~900 vias in all. Source U3 (VRM pad), sink U1 (BGA) drawing 10 A."""
+    import numpy as np
+    from shapely.geometry import box as _box
+    from shapely.ops import unary_union
+
+    from emsolver.dc import Rail, Terminal
+    from emsolver.model import Track
+
+    st = Stackup([CopperLayer("F.Cu", 0, 35e-6), CopperLayer("In1.Cu", 1, 17e-6), CopperLayer("In2.Cu", 2, 17e-6),
+                  CopperLayer("B.Cu", 3, 35e-6)],
+                 [Dielectric(100e-6, 3.9, 0.02), Dielectric(1.2e-3, 4.5, 0.02), Dielectric(100e-6, 3.9, 0.02)])
+    rng = np.random.default_rng(seed)
+    holes = [Point(x, y).buffer(0.35e-3, quad_segs=8) for x, y in rng.uniform(2e-3, size - 2e-3, size=(n_antipads, 2))]
+    plane = _box(1e-3, 1e-3, size - 1e-3, size - 1e-3).difference(unary_union(holes))
+    plane = max(getattr(plane, "geoms", [plane]), key=lambda g: g.area)
+
+    def fracture(poly):  # holes joined to the bottom edge by zero-width bridges, as KiCad stores fills
+        minx, miny, maxx, maxy = poly.bounds
+        ring = [(minx, miny)]
+        for hole in sorted(poly.interiors, key=lambda r: min(c[0] for c in r.coords)):
+            c = list(hole.coords)[:-1]
+            if hole.is_ccw:
+                c = c[::-1]
+            k = int(np.argmin([cc[1] for cc in c]))
+            c = c[k:] + c[:k]
+            ring += [(c[0][0], miny), c[0], *c[1:], c[0], (c[0][0], miny)]
+        return ring + [(maxx, miny), (maxx, maxy), (minx, maxy)]
+
+    zones = [Zone("N", "In2.Cu", [fracture(plane)])]
+    pads = [Pad("U3", "1", "N", ("F.Cu",), "rect", (8e-3, 8e-3), (6e-3, 6e-3), 0.0)]
+    vias, tracks = [], []
+    for _ in range(400):
+        x, y = rng.uniform(5e-3, size - 5e-3, 2)
+        tracks.append(Track("F.Cu", "N", (x, y), (x + 1e-3, y), 0.2e-3))
+        vias.append(Via("N", (x + 1e-3, y), 0.45e-3, 0.2e-3, ("F.Cu", "B.Cu")))
+    for i in range(8):
+        for j in range(8):
+            bx, by = 70e-3 + i * 0.8e-3, 60e-3 + j * 0.8e-3
+            pads.append(Pad("U1", f"{i}_{j}", "N", ("F.Cu",), "circle", (bx, by), (0.4e-3, 0.4e-3), 0.0))
+            vias.append(Via("N", (bx + 0.4e-3, by + 0.4e-3), 0.45e-3, 0.2e-3, ("F.Cu", "B.Cu")))
+            tracks.append(Track("F.Cu", "N", (bx, by), (bx + 0.4e-3, by + 0.4e-3), 0.15e-3))
+    for k in range(400):
+        vias.append(Via("N", (5e-3 + (k % 20) * 0.5e-3, 5e-3 + (k // 20) * 0.5e-3), 0.45e-3, 0.2e-3, ("F.Cu", "B.Cu")))
+    board = board_with(pads=pads, zones=zones, vias=vias, tracks=tracks, stackup=st)
+    return board, Rail("N", Terminal("U3", voltage=1.0), [Terminal("U1", current=10.0)])

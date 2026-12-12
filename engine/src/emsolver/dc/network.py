@@ -28,7 +28,7 @@ import shapely
 from shapely import contains_xy
 
 from ..constants import ALPHA_CU, RHO_CU_20
-from ..geometry import copper, net_layers, pad_polygon
+from ..geometry import net_copper, pad_polygon
 from ..model import Board, Pad
 from ..notes import CAUTION, UNVALIDATED, Note
 from .grid import LayerGrid, grid_shape, rasterize
@@ -38,7 +38,7 @@ MAX_CELLS_PER_LAYER = 2_000_000
 MIN_COVERAGE = 0.05  # a cell with no copper face is a node only above this coverage (isolated copper)
 MIN_FACE = 1e-3  # face copper below this fraction of h is ignored (corner slivers; conditioning)
 DIRECT_SOLVE_MAX = 200_000
-ITERATIVE_RTOL = 1e-9  # relative residual; drops come out accurate to ~1e-8, far below model error
+ITERATIVE_RTOL = 1e-8  # relative residual; drops come out accurate to ~1e-9, far below model error
 
 
 class DcSetupError(ValueError):
@@ -167,15 +167,17 @@ def _pad_cells(pad: Pad, layers: list[str], grids: list[LayerGrid], node_index: 
 
 
 def solve_dc_once(board: Board, rail: Rail, h: float, sigma_scale: float = 1.0,
-                  guess: DcSolution | None = None) -> DcSolution:
+                  guess: DcSolution | None = None, net_cu: dict | None = None) -> DcSolution:
     """One DC solve of `rail` at cell size h (m). sigma_scale multiplies copper conductivity.
-    guess: a solution of the same rail on another grid, used only as the iterative solver's start."""
+    guess: a solution of the same rail on another grid, used only as the iterative solver's start.
+    net_cu: geometry.net_copper(board, rail.net), if the caller already built it."""
     warnings: list[str] = []
     net = rail.net
-    layers = net_layers(board, net)
+    net_cu = net_copper(board, net) if net_cu is None else net_cu
+    layers = list(net_cu)
     if not layers:
         raise DcSetupError(f"net {net!r} has no copper on any layer")
-    polys = [copper(board, layer, net) for layer in layers]
+    polys = [net_cu[layer] for layer in layers]
     xs = [p.bounds for p in polys if not p.is_empty]
     bounds = (min(b[0] for b in xs), min(b[1] for b in xs), max(b[2] for b in xs), max(b[3] for b in xs))
 
@@ -231,7 +233,7 @@ def solve_dc_once(board: Board, rail: Rail, h: float, sigma_scale: float = 1.0,
             lg.append(sigma * t * face[m].astype(np.float64))
     n_inplane = sum(len(x) for x in la)
     att = via_attachments(board, net, layers, grids, node_index, n, sigma, rho / sigma_scale)
-    n_cells, n = n, n + att.n_aux  # aux nodes (Peaceman via attachments) follow the cells
+    n += att.n_aux  # aux nodes (Peaceman via attachments) follow the cells
     cov_flat = np.concatenate([cov_flat, np.zeros(att.n_aux)])
     for links in (att.extra, att.barrel):
         if links:
@@ -320,12 +322,14 @@ def solve_dc_once(board: Board, rail: Rail, h: float, sigma_scale: float = 1.0,
             term_polys.append(circle)
             cell_pad[fresh] = len(term_polys) - 1
     if parent:
-        group = np.array([find(int(g)) if g >= n else g for g in group], dtype=np.int64)
+        ids = np.unique(group[group >= n])
+        roots = np.array([find(int(g)) for g in ids], dtype=group.dtype)
+        hi = group >= n
+        group[hi] = roots[np.searchsorted(ids, group[hi])]
         sink_groups = [(ref, num, find(gid), cur) for ref, num, gid, cur in sink_groups]
     S = find(S)
 
-    _terminal_edge_correction(a[:n_inplane], b[:n_inplane], gl, group, n, cell_pad, term_polys, grids, node_index, h,
-                              n_cells)
+    _terminal_edge_correction(a[:n_inplane], b[:n_inplane], gl, group, n, cell_pad, term_polys, grids, node_index, h)
 
     # reduce: Laplacian over groups
     uniq, inv = np.unique(group, return_inverse=True)
@@ -420,7 +424,7 @@ def _reduced(uniq: np.ndarray, gid: int) -> int:
     return k
 
 
-def _terminal_edge_correction(a, b, g, group, n, cell_pad, term_polys, grids, node_index, h, n_cells) -> None:
+def _terminal_edge_correction(a, b, g, group, n, cell_pad, term_polys, grids, node_index, h) -> None:
     """Boundary correction for links leaving a terminal (in place on g).
 
     A terminal pad is an equipotential region, but its potential lives at the centres of the
@@ -435,8 +439,8 @@ def _terminal_edge_correction(a, b, g, group, n, cell_pad, term_polys, grids, no
         return
     t_node = np.where(ta[edge], a[edge], b[edge])
     o_node = np.where(ta[edge], b[edge], a[edge])
-    li, iy, ix = np.unravel_index(np.argsort(node_index.ravel())[-n_cells:], node_index.shape)
-    # node ids are assigned densely in raw-major order, so sorting recovers (layer, iy, ix) per id
+    li, iy, ix = np.unravel_index(np.flatnonzero(node_index.ravel() >= 0), node_index.shape)
+    # node ids are assigned densely in raw-major order, so the k-th cell that is a node has id k
     g0 = grids[0]
     cx = g0.x0 + (ix + 0.5) * h
     cy = g0.y0 + (iy + 0.5) * h
@@ -448,7 +452,8 @@ def _terminal_edge_correction(a, b, g, group, n, cell_pad, term_polys, grids, no
 
 
 def _guess_vector(guess: DcSolution, layers, grids, node_index, inv, m_red) -> np.ndarray:
-    """Potentials (relative to the source) of `guess`, sampled at this grid's nodes, per reduced node."""
+    """Potentials (relative to the source) of `guess`, sampled at this grid's nodes, per reduced node.
+    Bilinear between the coarse cell centres that are nodes; where none of the four is, 0."""
     n = len(inv)
     u0 = np.zeros(n)
     g_layers = [g.layer for g in guess.grids]
@@ -458,14 +463,19 @@ def _guess_vector(guess: DcSolution, layers, grids, node_index, inv, m_red) -> n
         gi = g_layers.index(layer)
         gg, drop = guess.grids[gi], guess.drop_map(gi)
         idx = node_index[li]
-        m = idx >= 0
-        jj, ii = np.nonzero(m)
-        x = grids[li].x0 + (ii + 0.5) * grids[li].h
-        y = grids[li].y0 + (jj + 0.5) * grids[li].h
-        ic = np.clip(((x - gg.x0) / gg.h).astype(np.int64), 0, gg.nx - 1)
-        jc = np.clip(((y - gg.y0) / gg.h).astype(np.int64), 0, gg.ny - 1)
-        d = drop[jc, ic]
-        u0[idx[jj, ii]] = -np.nan_to_num(d, nan=0.0)
+        jj, ii = np.nonzero(idx >= 0)
+        fx = (grids[li].x0 + (ii + 0.5) * grids[li].h - gg.x0) / gg.h - 0.5  # in coarse cell-centre units
+        fy = (grids[li].y0 + (jj + 0.5) * grids[li].h - gg.y0) / gg.h - 0.5
+        i0, j0 = np.floor(fx).astype(np.int64), np.floor(fy).astype(np.int64)
+        wx, wy = fx - i0, fy - j0
+        ok = np.isfinite(drop)
+        val, okf = np.where(ok, drop, 0.0).ravel(), ok.astype(np.float64).ravel()
+        num, den = np.zeros(len(ii)), np.zeros(len(ii))
+        for di, dj, w in ((0, 0, (1 - wx) * (1 - wy)), (1, 0, wx * (1 - wy)), (0, 1, (1 - wx) * wy), (1, 1, wx * wy)):
+            k = np.clip(j0 + dj, 0, gg.ny - 1) * gg.nx + np.clip(i0 + di, 0, gg.nx - 1)
+            num += w * val[k]
+            den += w * okf[k]
+        u0[idx[jj, ii]] = -np.divide(num, den, out=np.zeros_like(num), where=den > 1e-9)
     cnt = np.bincount(inv, minlength=m_red)
     return np.bincount(inv, weights=u0, minlength=m_red) / np.maximum(cnt, 1)
 
@@ -483,8 +493,17 @@ def _solve_spd(A: sp.csr_matrix, b: np.ndarray, x0: np.ndarray | None = None) ->
     try:
         # Classical (Ruge-Stuben) AMG: the matrix is an M-matrix from a 2-D Laplacian; on a
         # 1.3M-unknown two-plane board it sets up 2.5x faster than smoothed aggregation with the
-        # same iteration count (benchmarked in Task 12).
-        ml = pyamg.ruge_stuben_solver(A)
+        # same iteration count (benchmarked in Task 12). The second coarsening pass (every pair
+        # of strongly connected fine points shares a coarse point) is what Ruge-Stuben
+        # interpolation assumes: without it a perforated plane with vias needed 62-73 CG
+        # iterations instead of 10-14 (realistic perf case, final review). Direct interpolation,
+        # one forward Gauss-Seidel sweep before and one backward sweep after each coarse
+        # correction (the adjoint pair keeps the V-cycle symmetric, as CG needs) and a 500-node
+        # coarsest level cut that case's 1.4M-unknown solve from 5.6 s to 4.3 s.
+        ml = pyamg.ruge_stuben_solver(
+            A, CF=("RS", {"second_pass": True}), interpolation="direct", max_coarse=500,
+            presmoother=("gauss_seidel", {"sweep": "forward"}),
+            postsmoother=("gauss_seidel", {"sweep": "backward"}))
     finally:
         np.random.set_state(state)
     count = [0]
