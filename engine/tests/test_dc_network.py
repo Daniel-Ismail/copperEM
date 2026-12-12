@@ -50,3 +50,11 @@ def test_cell_cap(monkeypatch):
     sol = solve_dc_once(*strip_board(1.0, 0.5, 35e-6), h=1e-6)  # would be 5e11 cells
     assert sol.grids[0].nx * sol.grids[0].ny <= 20_000 and any("cell size raised" in w for w in sol.warnings)
     assert np.isfinite(sol.max_drop)
+
+
+def test_iterative_path_is_deterministic(monkeypatch):
+    monkeypatch.setattr(network, "DIRECT_SOLVE_MAX", 100)  # force the AMG-preconditioned CG path
+    b, rail = strip_board(20e-3, 1e-3, 35e-6)
+    s1, s2 = solve_dc_once(b, rail, 0.05e-3), solve_dc_once(b, rail, 0.05e-3)
+    assert s1.v.tobytes() == s2.v.tobytes()
+    assert s1.max_drop == pytest.approx(RHO_CU_20 * 19.9e-3 / (1e-3 * 35e-6), rel=1e-6)
