@@ -23,8 +23,16 @@ emsolver validate                                   # run the validation suite
 emsolver serve                                      # JSON-RPC on stdin/stdout (for the app)
 ```
 
-Exit codes for `run`: 0 every rail passes, 1 a rail fails its budget or Z_target, 2 setup error
-(the message names the problem and close matches, for example `U9 not found on the board; did you mean U5, U3, U1?`).
+Exit codes for `run`:
+
+| Code | Meaning |
+|---|---|
+| 0 | every rail passes its DC budget and Z_target, and the result is validated |
+| 1 | a rail fails its budget or Z_target |
+| 2 | setup or input error (the message names the problem and close matches, for example `U9 not found on the board; did you mean U5, U3, U1?`) |
+| 3 | every check passes, but the result is not validated: mesh not converged, unconfirmed decap or VRM models, cell cap, or an input assumption (see `validation_status` in the manifest). Not sign-off grade. |
+
+Every warning is printed to stderr.
 
 Demo output:
 
