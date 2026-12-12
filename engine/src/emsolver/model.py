@@ -1,0 +1,128 @@
+"""Format-neutral board model. All lengths in metres; x right, y down (KiCad screen axes)."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+Pt = tuple[float, float]
+
+
+@dataclass(frozen=True)
+class CopperLayer:
+    name: str  # canonical KiCad name, e.g. "In2.Cu"
+    index: int  # 0 = top
+    thickness: float
+
+
+@dataclass(frozen=True)
+class Dielectric:
+    thickness: float
+    eps_r: float
+    loss_tangent: float
+
+
+@dataclass(frozen=True)
+class Stackup:
+    copper: list[CopperLayer]
+    dielectrics: list[Dielectric]  # dielectrics[i] sits between copper[i] and copper[i + 1]
+
+    def index(self, name: str) -> int:
+        for c in self.copper:
+            if c.name == name:
+                return c.index
+        raise KeyError(f"copper layer {name!r} not in stackup")
+
+    def layer(self, name: str) -> CopperLayer:
+        return self.copper[self.index(name)]
+
+    def z_between(self, a: str, b: str) -> float:
+        """Insulation distance between the facing surfaces of copper layers a and b:
+        all dielectrics in between plus any intermediate copper layers."""
+        i, j = sorted((self.index(a), self.index(b)))
+        if i == j:
+            return 0.0
+        z = sum(d.thickness for d in self.dielectrics[i:j])
+        z += sum(c.thickness for c in self.copper[i + 1 : j])
+        return z
+
+    def z_center(self, a: str, b: str) -> float:
+        """Distance between the mid-planes of copper layers a and b (via barrel length)."""
+        if a == b:
+            return 0.0
+        return self.z_between(a, b) + 0.5 * (self.layer(a).thickness + self.layer(b).thickness)
+
+
+@dataclass(frozen=True)
+class Pad:
+    ref: str
+    number: str
+    net: str
+    layers: tuple[str, ...]  # copper layers only, stackup order
+    shape: str  # circle | rect | oval | roundrect | trapezoid | custom
+    center: Pt
+    size: Pt
+    angle_deg: float  # absolute pad orientation, KiCad convention
+    roundrect_ratio: float = 0.0
+    drill: float = 0.0  # 0 for SMD
+    pin_function: str = ""
+
+
+@dataclass(frozen=True)
+class Track:
+    layer: str
+    net: str
+    start: Pt
+    end: Pt
+    width: float
+
+
+@dataclass(frozen=True)
+class Arc:
+    layer: str
+    net: str
+    start: Pt
+    mid: Pt
+    end: Pt
+    width: float
+
+
+@dataclass(frozen=True)
+class Via:
+    net: str
+    center: Pt
+    diameter: float
+    drill: float
+    layers: tuple[str, str]  # span ends, top first
+
+
+@dataclass(frozen=True)
+class Zone:
+    net: str
+    layer: str
+    filled: list[list[Pt]]  # one ring per filled_polygon (KiCad fills are fractured: no holes)
+
+
+@dataclass(frozen=True)
+class Footprint:
+    ref: str
+    value: str
+    lib_id: str
+    layer: str
+    position: Pt
+    angle_deg: float
+
+
+@dataclass(frozen=True)
+class Board:
+    source_path: str
+    sha256: str
+    outline: list[Pt]
+    stackup: Stackup
+    nets: list[str]
+    pads: list[Pad]
+    tracks: list[Track]
+    arcs: list[Arc]
+    vias: list[Via]
+    zones: list[Zone]
+    footprints: list[Footprint]
+    warnings: list[str] = field(default_factory=list)

@@ -1,0 +1,114 @@
+import importlib.util
+import json
+import math
+from pathlib import Path
+
+import pytest
+
+from emsolver.io.kicad import load_kicad_pcb
+
+ROOT = Path(__file__).resolve().parents[2]
+DEMO = ROOT / "examples" / "demo" / "demo.kicad_pcb"
+DATA = Path(__file__).parent / "data"
+
+_spec = importlib.util.spec_from_file_location("make_demo", ROOT / "examples" / "demo" / "make_demo.py")
+make_demo = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(make_demo)
+
+B = load_kicad_pcb(DEMO)
+
+
+def pad(board, ref, num):
+    return next(p for p in board.pads if p.ref == ref and p.number == num)
+
+
+def shoelace(ring):
+    return 0.5 * abs(sum(x0 * y1 - x1 * y0 for (x0, y0), (x1, y1) in zip(ring, ring[1:] + ring[:1])))
+
+
+def test_stackup():
+    assert [c.name for c in B.stackup.copper] == ["F.Cu", "In1.Cu", "In2.Cu", "B.Cu"]
+    assert B.stackup.copper[2].thickness == pytest.approx(17e-6)
+    assert B.stackup.dielectrics[1].eps_r == pytest.approx(4.2)
+    assert B.stackup.z_between("In1.Cu", "In2.Cu") == pytest.approx(75e-6)
+    # F.Cu -> B.Cu: 100 + 75 + 100 um dielectric plus the 17 + 17 um inner copper it passes through
+    assert B.stackup.z_between("F.Cu", "B.Cu") == pytest.approx(275e-6 + 34e-6)
+
+
+def test_nets_and_zones():
+    assert "+0V85_CORE" in B.nets and "" not in B.nets
+    z = [z for z in B.zones if z.net == "+0V85_CORE" and z.layer == "In2.Cu"][0]
+    assert shoelace(z.filled[0]) == pytest.approx(make_demo.EXPECTED_PLANE_AREA_M2, rel=1e-9)
+
+
+def test_outline_is_board_rectangle():
+    xs = [p[0] for p in B.outline]
+    ys = [p[1] for p in B.outline]
+    assert (min(xs), max(xs), min(ys), max(ys)) == pytest.approx((0, 0.1, 0, 0.04))
+
+
+def test_unfilled_zone_warns():
+    assert any("refill" in w for w in B.warnings)
+
+
+def test_unknown_token_ignored():
+    assert not any("future_token" in w and "error" in w.lower() for w in B.warnings)
+
+
+def test_rotated_and_flipped_pad_positions():
+    p = pad(B, "U1", "A1")
+    assert p.center == pytest.approx(make_demo.U1_PAD1_EXPECTED, abs=1e-9)
+    q = pad(B, "U5", "1")
+    assert q.center == pytest.approx(make_demo.U5_PAD1_EXPECTED, abs=1e-9) and q.layers == ("B.Cu",)
+
+
+def test_vias_tracks_arcs_footprints():
+    assert len(B.vias) == make_demo.N_VIAS
+    assert all(v.layers == ("F.Cu", "B.Cu") for v in B.vias)
+    assert B.vias[0].drill == pytest.approx(0.3e-3)
+    assert len(B.arcs) == 1 and B.arcs[0].net == "USB_D_P"
+    fp = next(f for f in B.footprints if f.ref == "C30")
+    assert fp.value == "100nF" and "0201" in fp.lib_id
+    assert pad(B, "U3", "3").pin_function == "SW"
+
+
+def test_sha256_and_source():
+    import hashlib
+    assert B.sha256 == hashlib.sha256(DEMO.read_bytes()).hexdigest()
+
+
+def test_kicad7_footprint_transforms_match_pcbnew():
+    """Pad centres must match what KiCad's own pcbnew computed (Review Focus 4)."""
+    ref = json.loads((DATA / "xform_ref.expected.json").read_text())["pads"]
+    b = load_kicad_pcb(DATA / "xform_ref.kicad_pcb")
+    assert any("stackup" in w for w in b.warnings)  # KiCad 7 board without a stackup section
+    assert len(b.pads) == len(ref)
+    for p in b.pads:
+        e = ref[f"{p.ref}.{p.number}"]
+        assert p.center == pytest.approx((e["center_mm"][0] * 1e-3, e["center_mm"][1] * 1e-3), abs=1e-9)
+        assert math.cos(math.radians(p.angle_deg - e["angle_deg"])) == pytest.approx(1.0, abs=1e-12)
+        assert list(p.layers) == e["layers"]
+
+
+KICAD10_SNIPPET = """(kicad_pcb (version 20250901) (generator "pcbnew") (generator_version "10.0")
+  (general (thickness 1.6))
+  (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user))
+  (footprint "R:R_0402" (layer "F.Cu") (at 10 10)
+    (property "Reference" "R1" (at 0 0 0) (layer "F.SilkS"))
+    (property "Value" "0R" (at 0 0 0) (layer "F.Fab"))
+    (pad "1" smd rect (at -0.5 0) (size 0.5 0.5) (layers "F.Cu") (net "VIN"))
+    (pad "2" thru_hole circle (at 0.5 0) (size 0.8 0.8) (drill 0.4) (layers "*.Cu") (net "VOUT")))
+  (segment (start 0 0) (end 5 0) (width 0.2) (layer "F.Cu") (net "VIN"))
+  (via (at 5 0) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net "VIN"))
+)"""
+
+
+def test_kicad10_nets_by_name(tmp_path):
+    f = tmp_path / "k10.kicad_pcb"
+    f.write_text(KICAD10_SNIPPET)
+    b = load_kicad_pcb(f)
+    assert set(b.nets) == {"VIN", "VOUT"}
+    assert b.tracks[0].net == "VIN" and b.vias[0].net == "VIN"
+    p2 = next(p for p in b.pads if p.number == "2")
+    assert p2.layers == ("F.Cu", "B.Cu") and p2.drill == pytest.approx(0.4e-3)
+    assert next(f for f in b.footprints if f.ref == "R1").value == "0R"
