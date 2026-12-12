@@ -26,10 +26,12 @@ from ..constants import ALPHA_CU, RHO_CU_20
 from ..geometry import copper, net_layers, pad_polygon
 from ..model import Board, Pad
 from .grid import LayerGrid, grid_shape, rasterize
+from .vias import via_attachments
 
 MAX_CELLS_PER_LAYER = 2_000_000
 MIN_COVERAGE = 0.05
 DIRECT_SOLVE_MAX = 200_000
+ITERATIVE_RTOL = 1e-9  # relative residual; drops come out accurate to ~1e-8, far below model error
 
 
 class DcSetupError(ValueError):
@@ -64,6 +66,7 @@ class DcSolution:
     h: float
     v_source: float = 0.0
     pad_drops: dict[str, float] = field(default_factory=dict)  # "U1.A1" -> V
+    iterations: int = 0  # CG iterations (0 = direct solve)
 
     def drop_map(self, layer_index: int) -> np.ndarray:
         """(ny, nx) drop from the source voltage, V; NaN where there is no copper."""
@@ -131,17 +134,10 @@ def _pad_cells(pad: Pad, layers: list[str], grids: list[LayerGrid], node_index: 
     return np.unique(np.concatenate(out)) if out else np.zeros(0, dtype=np.int64)
 
 
-def _via_links(board: Board, net: str, layers: list[str], grids: list[LayerGrid], node_index: np.ndarray, rho: float):
-    """(a, b, G) arrays of via barrel links. Filled in by dc.vias (Task 6)."""
-    try:
-        from .vias import via_links_arrays
-    except ImportError:  # pragma: no cover
-        return np.zeros(0, np.int64), np.zeros(0, np.int64), np.zeros(0)
-    return via_links_arrays(board, net, layers, grids, node_index, rho)
-
-
-def solve_dc_once(board: Board, rail: Rail, h: float, sigma_scale: float = 1.0) -> DcSolution:
-    """One DC solve of `rail` at cell size h (m). sigma_scale multiplies copper conductivity."""
+def solve_dc_once(board: Board, rail: Rail, h: float, sigma_scale: float = 1.0,
+                  guess: DcSolution | None = None) -> DcSolution:
+    """One DC solve of `rail` at cell size h (m). sigma_scale multiplies copper conductivity.
+    guess: a solution of the same rail on another grid, used only as the iterative solver's start."""
     warnings: list[str] = []
     net = rail.net
     layers = net_layers(board, net)
@@ -194,17 +190,23 @@ def solve_dc_once(board: Board, rail: Rail, h: float, sigma_scale: float = 1.0) 
             la.append(ia[m])
             lb.append(ib[m])
             lg.append(sigma * t * 2 * c1 * c2 / (c1 + c2))
-    va, vb, vg = _via_links(board, net, layers, grids, node_index, rho / sigma_scale)
     n_inplane = sum(len(x) for x in la)
-    la.append(va)
-    lb.append(vb)
-    lg.append(vg)
+    att = via_attachments(board, net, layers, grids, node_index, n, sigma, rho / sigma_scale)
+    n_cells, n = n, n + att.n_aux  # aux nodes (Peaceman via attachments) follow the cells
+    cov_flat = np.concatenate([cov_flat, np.zeros(att.n_aux)])
+    for links in (att.extra, att.barrel):
+        if links:
+            ea, eb, eg = zip(*links)
+            la.append(np.array(ea, np.int64))
+            lb.append(np.array(eb, np.int64))
+            lg.append(np.array(eg, np.float64))
+    n_extra = len(att.extra)
     a = np.concatenate(la)
     b = np.concatenate(lb)
     gl = np.concatenate(lg)
 
     # terminals -> groups
-    group = np.arange(n, dtype=np.int64)  # raw node -> group id (n + k for terminal groups)
+    group = np.arange(n, dtype=np.int64)  # raw node -> group id (n + k for terminal and disc groups)
     cell_pad = np.full(n, -1, dtype=np.int64)  # raw node -> index into term_polys
     term_polys: list = []
 
@@ -243,7 +245,32 @@ def solve_dc_once(board: Board, rail: Rail, h: float, sigma_scale: float = 1.0) 
             sink_groups.append((t.ref, p.number, next_id, per_pad))
             next_id += 1
 
-    _terminal_edge_correction(a[:n_inplane], b[:n_inplane], gl, group, n, cell_pad, term_polys, grids, node_index, h)
+    # via discs: equipotential; a disc touching a terminal (via in pad) joins that terminal
+    parent: dict[int, int] = {}
+
+    def find(x: int) -> int:
+        while parent.get(x, x) != x:
+            x = parent[x]
+        return x
+
+    terminal_ids = set(range(n, next_id))
+    for cells, circle in att.discs:
+        gid = next_id
+        next_id += 1
+        for other in {int(find(int(g))) for g in group[cells] if g >= n}:
+            keep, drop = (other, gid) if other in terminal_ids else (gid, other)
+            parent[drop] = keep
+            gid = keep
+        fresh = cells[cell_pad[cells] < 0]
+        group[cells] = gid
+        if len(fresh):
+            term_polys.append(circle)
+            cell_pad[fresh] = len(term_polys) - 1
+    if parent:
+        group = np.array([find(int(g)) if g >= n else g for g in group], dtype=np.int64)
+
+    _terminal_edge_correction(a[:n_inplane], b[:n_inplane], gl, group, n, cell_pad, term_polys, grids, node_index, h,
+                              n_cells)
 
     # reduce: Laplacian over groups
     uniq, inv = np.unique(group, return_inverse=True)
@@ -279,8 +306,10 @@ def solve_dc_once(board: Board, rail: Rail, h: float, sigma_scale: float = 1.0) 
         rhs[np.searchsorted(uniq, gid)] -= cur
     u_red = np.full(m_red, np.nan)  # potential relative to the source (solved with source = 0 V)
     u_red[s_red] = 0.0
+    iterations = 0
     if len(unk):
-        u_red[unk] = _solve_spd(L[unk][:, unk].tocsr(), rhs[unk])
+        x0 = _guess_vector(guess, layers, grids, node_index, inv, m_red)[unk] if guess is not None else None
+        u_red[unk], iterations = _solve_spd(L[unk][:, unk].tocsr(), rhs[unk], x0)
     v_red = v_s + u_red
     v = v_red[inv]
 
@@ -319,12 +348,13 @@ def solve_dc_once(board: Board, rail: Rail, h: float, sigma_scale: float = 1.0) 
         jm[idx < 0] = 0.0
         jm[np.isnan(jm)] = 0.0
         j_maps.append(jm)
-    via_currents = i_link[n_inplane:] if len(i_link) > n_inplane else np.zeros(0)
+    via_currents = i_link[n_inplane + n_extra:]
 
-    return DcSolution(grids, v, node_index, j_maps, via_currents, max_drop, load_drops, warnings, h, v_s, pad_drops)
+    return DcSolution(grids, v, node_index, j_maps, via_currents, max_drop, load_drops, warnings, h, v_s, pad_drops,
+                      iterations)
 
 
-def _terminal_edge_correction(a, b, g, group, n, cell_pad, term_polys, grids, node_index, h) -> None:
+def _terminal_edge_correction(a, b, g, group, n, cell_pad, term_polys, grids, node_index, h, n_cells) -> None:
     """Boundary correction for links leaving a terminal (in place on g).
 
     A terminal pad is an equipotential region, but its potential lives at the centres of the
@@ -332,14 +362,14 @@ def _terminal_edge_correction(a, b, g, group, n, cell_pad, term_polys, grids, no
     so the resistive length is h - d, not h (d = length of the link inside the pad). Without
     this, every terminal looks about half a cell smaller than it is: a first-order bias of a
     few percent on spreading resistance (validation annulus case)."""
-    ta = group[a] >= n
-    tb = group[b] >= n
+    ta = (group[a] >= n) & (cell_pad[a] >= 0)
+    tb = (group[b] >= n) & (cell_pad[b] >= 0)
     edge = np.flatnonzero(ta ^ tb)
     if len(edge) == 0:
         return
     t_node = np.where(ta[edge], a[edge], b[edge])
     o_node = np.where(ta[edge], b[edge], a[edge])
-    li, iy, ix = np.unravel_index(np.argsort(node_index.ravel())[-len(group):], node_index.shape)
+    li, iy, ix = np.unravel_index(np.argsort(node_index.ravel())[-n_cells:], node_index.shape)
     # node ids are assigned densely in raw-major order, so sorting recovers (layer, iy, ix) per id
     g0 = grids[0]
     cx = g0.x0 + (ix + 0.5) * h
@@ -351,9 +381,32 @@ def _terminal_edge_correction(a, b, g, group, n, cell_pad, term_polys, grids, no
     g[edge] *= h / (h - np.minimum(d, 0.9 * h))
 
 
-def _solve_spd(A: sp.csr_matrix, b: np.ndarray) -> np.ndarray:
+def _guess_vector(guess: DcSolution, layers, grids, node_index, inv, m_red) -> np.ndarray:
+    """Potentials (relative to the source) of `guess`, sampled at this grid's nodes, per reduced node."""
+    n = len(inv)
+    u0 = np.zeros(n)
+    g_layers = [g.layer for g in guess.grids]
+    for li, layer in enumerate(layers):
+        if layer not in g_layers:
+            continue
+        gi = g_layers.index(layer)
+        gg, drop = guess.grids[gi], guess.drop_map(gi)
+        idx = node_index[li]
+        m = idx >= 0
+        jj, ii = np.nonzero(m)
+        x = grids[li].x0 + (ii + 0.5) * grids[li].h
+        y = grids[li].y0 + (jj + 0.5) * grids[li].h
+        ic = np.clip(((x - gg.x0) / gg.h).astype(np.int64), 0, gg.nx - 1)
+        jc = np.clip(((y - gg.y0) / gg.h).astype(np.int64), 0, gg.ny - 1)
+        d = drop[jc, ic]
+        u0[idx[jj, ii]] = -np.nan_to_num(d, nan=0.0)
+    cnt = np.bincount(inv, minlength=m_red)
+    return np.bincount(inv, weights=u0, minlength=m_red) / np.maximum(cnt, 1)
+
+
+def _solve_spd(A: sp.csr_matrix, b: np.ndarray, x0: np.ndarray | None = None) -> tuple[np.ndarray, int]:
     if A.shape[0] <= DIRECT_SOLVE_MAX:
-        return spsolve(A.tocsc(), b)
+        return spsolve(A.tocsc(), b), 0
     import pyamg
     from scipy.sparse.linalg import cg
 
@@ -362,10 +415,18 @@ def _solve_spd(A: sp.csr_matrix, b: np.ndarray) -> np.ndarray:
     state = np.random.get_state()
     np.random.seed(0)
     try:
-        ml = pyamg.smoothed_aggregation_solver(A, symmetry="symmetric")
+        # Classical (Ruge-Stuben) AMG: the matrix is an M-matrix from a 2-D Laplacian; on a
+        # 1.3M-unknown two-plane board it sets up 2.5x faster than smoothed aggregation with the
+        # same iteration count (benchmarked in Task 12).
+        ml = pyamg.ruge_stuben_solver(A)
     finally:
         np.random.set_state(state)
-    x, info = cg(A, b, rtol=1e-10, maxiter=2000, M=ml.aspreconditioner())
+    count = [0]
+
+    def _count(_):
+        count[0] += 1
+
+    x, info = cg(A, b, x0=x0, rtol=ITERATIVE_RTOL, maxiter=2000, M=ml.aspreconditioner(), callback=_count)
     if info != 0:
         raise RuntimeError(f"DC solve did not converge (cg info={info})")
-    return x
+    return x, count[0]

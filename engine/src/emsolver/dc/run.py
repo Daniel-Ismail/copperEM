@@ -11,7 +11,7 @@ from ..model import Board
 from .network import DcSetupError, DcSolution, Rail, solve_dc_once
 
 CONVERGENCE_TOL = 0.02
-CELLS_ACROSS = 400
+CELLS_ACROSS = 300
 H_MIN, H_MAX = 0.05e-3, 0.5e-3
 CU_THICKNESS_TOL = 0.10
 
@@ -55,7 +55,7 @@ def check_rail(board: Board, rail: Rail) -> None:
 
 
 def auto_h(board: Board, net: str) -> float:
-    """Starting cell size: the net's largest copper extent / 400, clamped to [0.05, 0.5] mm."""
+    """Starting cell size: the net's largest copper extent / 300, clamped to [0.05, 0.5] mm."""
     ext = 0.0
     for layer in net_layers(board, net):
         g = copper(board, layer, net)
@@ -81,7 +81,7 @@ def run_dc(board: Board, rail: Rail, h0: float | None = None, budget_v: float | 
     for k in range(2):
         if progress:
             progress({"step": k + 2, "steps": 3, "h": sol.h / 2})
-        finer = solve_dc_once(board, rail, sol.h / 2)
+        finer = solve_dc_once(board, rail, sol.h / 2, guess=sol)
         capped = finer.h > sol.h / 2 * 1.0001
         history.append((finer.h, finer.max_drop))
         delta = abs(finer.max_drop - sol.max_drop) / abs(finer.max_drop) if finer.max_drop else 0.0

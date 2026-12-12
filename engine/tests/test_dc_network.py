@@ -58,3 +58,13 @@ def test_iterative_path_is_deterministic(monkeypatch):
     s1, s2 = solve_dc_once(b, rail, 0.05e-3), solve_dc_once(b, rail, 0.05e-3)
     assert s1.v.tobytes() == s2.v.tobytes()
     assert s1.max_drop == pytest.approx(RHO_CU_20 * 19.9e-3 / (1e-3 * 35e-6), rel=1e-6)
+
+
+def test_initial_guess_does_not_change_the_answer(monkeypatch):
+    monkeypatch.setattr(network, "DIRECT_SOLVE_MAX", 100)
+    b, rail = strip_board(20e-3, 1e-3, 35e-6)
+    coarse = solve_dc_once(b, rail, 0.1e-3)
+    plain = solve_dc_once(b, rail, 0.05e-3)
+    seeded = solve_dc_once(b, rail, 0.05e-3, guess=coarse)
+    assert seeded.max_drop == pytest.approx(plain.max_drop, rel=1e-7)
+    assert seeded.iterations < plain.iterations
