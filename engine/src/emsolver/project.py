@@ -102,14 +102,21 @@ def rail_spec_from_dict(r: dict, i: int = 1) -> RailSpec:
         if not isinstance(s, dict) or not isinstance(s.get("ref"), str):
             raise ProjectError(f"{where}: each sink needs a 'ref'")
         sinks.append((s["ref"], _num(s, "current_a", f"{where} sink {s['ref']}")))
+        if sinks[-1][1] < 0:
+            raise ProjectError(f"{where} sink {s['ref']}: 'current_a' must be >= 0 (current drawn by the load, A)")
     total = sum(c for _, c in sinks)
+    if total <= 0:
+        raise ProjectError(f"{where}: every sink current is 0 A: give each load its current_a (A)")
     vrm = None
     if "vrm" in r:
         v = r["vrm"]
         vrm = (_num(v, "r_ohm", f"{where} vrm"), _num(v, "l_h", f"{where} vrm"), str(v.get("source", "user")))
+    load_step = _num(r, "load_step_a", where, 0.5 * total)
+    if load_step <= 0:
+        raise ProjectError(f"{where}: 'load_step_a' must be > 0 (it sets Z_target = voltage x ripple / step)")
     return RailSpec(
         net=r["net"], voltage=voltage, source_ref=src, sinks=sinks, ref_net=str(r.get("ref_net", "GND")),
         ripple_pct=_num(r, "ripple_pct", where, 3.0), budget_pct=_num(r, "budget_pct", where, 3.0),
-        load_step_a=_num(r, "load_step_a", where, 0.5 * total), fmax_hz=_num(r, "fmax_hz", where, 100e6),
+        load_step_a=load_step, fmax_hz=_num(r, "fmax_hz", where, 100e6),
         temp_c=_num(r, "temp_c", where, 20.0), port_ref=_ref(r, "port", where, required=False) or sinks[0][0],
         vrm=vrm, decap_overrides=list(r.get("decap", [])))

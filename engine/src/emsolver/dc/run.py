@@ -55,6 +55,8 @@ def check_rail(board: Board, rail: Rail) -> None:
     for t in rail.sinks:
         if t.current is None or t.current < 0:
             raise DcSetupError(f"sink {t.ref} needs a current >= 0 A")
+    if not any(t.current > 0 for t in rail.sinks):
+        raise DcSetupError("every sink current is 0 A: give each load its current (a zero drop would mean nothing)")
 
 
 def auto_h(board: Board, net: str, net_cu: dict | None = None) -> float:

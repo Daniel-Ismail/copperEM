@@ -69,3 +69,9 @@ def test_cell_cap_stops_refinement_without_claiming_convergence(monkeypatch, cap
     assert res.converged is False
     assert any(w.startswith("refinement stopped by the cell limit at h = ") and "mm" in w for w in res.warnings)
     assert not validation_status({"N": res}, {}).startswith("validated")
+
+
+def test_all_sink_currents_zero_is_a_setup_error():
+    b, rail = strip_board(10e-3, 1e-3, 35e-6)
+    with pytest.raises(DcSetupError, match="every sink current is 0 A"):
+        run_dc(b, Rail(rail.net, rail.source, [Terminal(t.ref, current=0.0) for t in rail.sinks]))

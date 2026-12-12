@@ -104,3 +104,21 @@ def test_bad_ref_net_or_port_is_a_setup_error(tmp_path, capsys, field, value, me
     p.write_text(text)
     assert main(["run", str(p), "-o", str(tmp_path / "out")]) == 2
     assert message in capsys.readouterr().err
+
+
+def test_all_sink_currents_zero_is_a_project_error(tmp_path, capsys):
+    text = DEMO_PROJECT.read_text().replace('board = "demo.kicad_pcb"', f'board = "{DEMO.as_posix()}"')
+    text = text.replace("current_a = 9.0", "current_a = 0.0").replace("current_a = 2.5", "current_a = 0")
+    text = text.replace("\nload_step_a = ", "\n# load_step_a = ")
+    p = tmp_path / "zero.project.toml"
+    p.write_text(text)
+    with pytest.raises(ProjectError, match=r"rail 1 \(\+0V85_CORE\): every sink current is 0 A"):
+        load_project(p)
+    assert main(["run", str(p), "-o", str(tmp_path / "out")]) == 2
+    assert "every sink current is 0 A" in capsys.readouterr().err
+    p.write_text(DEMO_PROJECT.read_text().replace("\nload_step_a = 3.0", "\nload_step_a = 0.0"))
+    with pytest.raises(ProjectError, match=r"rail 1 \(\+0V85_CORE\): 'load_step_a' must be > 0"):
+        load_project(p)
+    p.write_text(DEMO_PROJECT.read_text().replace("current_a = 2.5", "current_a = -2.5"))
+    with pytest.raises(ProjectError, match=r"sink U5: 'current_a' must be >= 0"):
+        load_project(p)
