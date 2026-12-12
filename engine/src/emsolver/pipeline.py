@@ -5,10 +5,10 @@ from __future__ import annotations
 from dataclasses import replace
 
 from .dc import Rail, Terminal, run_dc
-from .dc.run import DcResult
+from .dc.run import DcResult, check_rail
 from .model import Board
 from .pdn import Decap, Vrm, detect_decaps, run_pdn
-from .pdn.run import PdnResult
+from .pdn.run import PdnResult, check_pdn
 from .project import ProjectError, RailSpec
 
 DEFAULT_VRM = Vrm(1e-3, 1e-9, "default")
@@ -43,7 +43,14 @@ def apply_decap_overrides(detected: list[Decap], overrides: list[dict]) -> list[
     return [by_name[n] for n in order]
 
 
+def check_spec(board: Board, spec: RailSpec) -> None:
+    """Every name in the rail must match the board (raises DcSetupError naming close matches)."""
+    check_rail(board, rail_of(spec))
+    check_pdn(board, spec.net, spec.ref_net, spec.port_ref)
+
+
 def run_rail(board: Board, spec: RailSpec) -> tuple[DcResult, PdnResult]:
+    check_spec(board, spec)  # fail before the DC solve, not after it
     dc = run_dc(board, rail_of(spec), budget_v=spec.voltage * spec.budget_pct / 100)
     decaps = apply_decap_overrides(detect_decaps(board, spec.net, spec.ref_net), spec.decap_overrides)
     vrm = Vrm(*spec.vrm) if spec.vrm else DEFAULT_VRM

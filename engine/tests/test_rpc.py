@@ -91,3 +91,13 @@ def test_pdn_run_and_geometry():
         assert p["markers"]["M3"][0] == pytest.approx(786.5e6, rel=1e-3)
         geo = s.call("board.geometry", board_id=b["board_id"], layer="In2.Cu")
         assert "+0V85_CORE" in geo["nets"] and len(geo["vias"]) == 32
+
+
+def test_bad_ref_net_and_port_are_setup_errors():
+    with Server() as s:
+        b = s.call("board.open", path=str(DEMO))
+        for method in ("pdn.run", "dc.run"):
+            err = s.call_err(method, board_id=b["board_id"], rail={**RAIL, "ref_net": "GDN"})
+            assert err["code"] == 1001 and "did you mean GND" in err["message"]
+        err = s.call_err("pdn.run", board_id=b["board_id"], rail={**RAIL, "port": {"ref": "U11"}})
+        assert err["code"] == 1001 and "port U11 not found" in err["message"]

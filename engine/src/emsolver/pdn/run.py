@@ -87,6 +87,27 @@ def find_plane(board: Board, net: str, ref_net: str, port_ref: str) -> tuple[Cav
     return CavityPlane(float(a), float(b), float(d), float(eps), float(tan_d), port, ext, float(area), t_cu), warnings
 
 
+def check_pdn(board: Board, net: str, ref_net: str, port_ref: str) -> None:
+    """Raise DcSetupError (close matches suggested) if the reference net or the port does not
+    match the board. A wrong ref_net would otherwise find no decaps and no cavity and still
+    produce a curve."""
+    from ..dc.network import DcSetupError
+    from ..dc.run import _suggest
+
+    if ref_net not in board.nets:
+        raise DcSetupError(f"net '{ref_net}' not found on the board{_suggest(ref_net, board.nets)}")
+    if ref_net == net:
+        raise DcSetupError(f"ref_net '{ref_net}' is the rail's own net: give the return net (e.g. GND)")
+    refs = sorted({p.ref for p in board.pads} | {f.ref for f in board.footprints})
+    if port_ref not in refs:
+        on_net = sorted({p.ref for p in board.pads if p.net == net})
+        raise DcSetupError(f"port {port_ref} not found on the board"
+                           f"{_suggest(port_ref, on_net + [r for r in refs if r not in on_net])}")
+    if not any(p.ref == port_ref and p.net == net for p in board.pads):
+        nets = sorted({p.net for p in board.pads if p.ref == port_ref and p.net})
+        raise DcSetupError(f"port {port_ref} has no pad on net '{net}' (its nets: {', '.join(nets) or 'none'})")
+
+
 def _z_total(f, decaps, vrm, plane, esl_s=1.0, der_s=1.0, eps_s=1.0):
     w = 2 * np.pi * f
     y = 1.0 / z_vrm(vrm, f)
@@ -100,6 +121,7 @@ def _z_total(f, decaps, vrm, plane, esl_s=1.0, der_s=1.0, eps_s=1.0):
 
 def run_pdn(board: Board, net: str, ref_net: str, port_ref: str, decaps: list[Decap], vrm: Vrm, v_rail: float,
             ripple: float, load_step: float, f_max: float, f: np.ndarray | None = None) -> PdnResult:
+    check_pdn(board, net, ref_net, port_ref)
     f = np.logspace(5, 9, 321) if f is None else np.asarray(f, dtype=np.float64)
     plane, warnings = find_plane(board, net, ref_net, port_ref)
     z_target = v_rail * ripple / load_step

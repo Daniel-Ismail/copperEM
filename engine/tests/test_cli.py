@@ -89,3 +89,16 @@ def test_every_warning_is_printed(tmp_path, capsys):
 
 def test_exit_1_wins_over_not_validated(tmp_path):
     assert main(["run", str(DEMO_PROJECT), "-o", str(tmp_path)]) == 1
+
+
+@pytest.mark.parametrize("field,value,message", [
+    ("ref_net", '"GDN"', "net 'GDN' not found on the board; did you mean GND"),
+    ("port", '{ ref = "U11" }', "port U11 not found on the board; did you mean U1"),
+])
+def test_bad_ref_net_or_port_is_a_setup_error(tmp_path, capsys, field, value, message):
+    text = DEMO_PROJECT.read_text().replace('board = "demo.kicad_pcb"', f'board = "{DEMO.as_posix()}"')
+    text = text.replace(f"\n{field} = ", f"\n{field} = {value}\n# was ", 1)
+    p = tmp_path / "typo.project.toml"
+    p.write_text(text)
+    assert main(["run", str(p), "-o", str(tmp_path / "out")]) == 2
+    assert message in capsys.readouterr().err

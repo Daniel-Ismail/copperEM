@@ -36,5 +36,5 @@ when the cell limit stopped refinement before any such step, and `converged` is 
 | -32601 | unknown method |
 | -32602 | missing or invalid parameter (including project-shape errors in `rail`) |
 | -32603 | internal error (a bug: message carries a short traceback) |
-| 1001 | setup error: the rail does not match the board (message names the problem and close matches) |
+| 1001 | setup error: the rail does not match the board: net, `ref_net`, source, sink or port refdes not found, or a part with no pad on the net (message names the problem and close matches). `dc.run` and `pdn.run` check the whole rail on the call itself. |
 | 1002 | file error: missing, unreadable or not a KiCad board |

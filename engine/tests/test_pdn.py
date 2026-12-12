@@ -79,3 +79,12 @@ def test_no_plane_warns_and_still_solves():
     r = run_pdn(DEMO_B, "SW_CORE", "GND", "U3", [], Vrm(1e-3, 10e-9, "user"), 0.85, 0.03, 1.0, 1e8)
     assert any("no plane" in w for w in r.warnings) and r.markers["M3"] is None
     assert np.isfinite(r.z).all()
+
+
+def test_port_without_pad_on_net_is_a_setup_error():
+    from emsolver.dc import DcSetupError
+
+    with pytest.raises(DcSetupError, match=r"port U1 has no pad on net 'SW_CORE'"):
+        run_pdn(DEMO_B, "SW_CORE", "GND", "U1", [], Vrm(1e-3, 10e-9, "user"), 0.85, 0.03, 1.0, 1e8)
+    with pytest.raises(DcSetupError, match=r"net 'GDN' not found on the board; did you mean GND"):
+        run_pdn(DEMO_B, "SW_CORE", "GDN", "U3", [], Vrm(1e-3, 10e-9, "user"), 0.85, 0.03, 1.0, 1e8)
