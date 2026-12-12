@@ -393,7 +393,7 @@ def solve_dc_once(board: Board, rail: Rail, h: float, sigma_scale: float = 1.0,
     j_maps = []
     off_l = 0
     for li, g in enumerate(grids):
-        comp = []
+        jxy = []
         for k, ((a_sl, b_sl), face) in enumerate(((_X_LINKS, g.fx), (_Y_LINKS, g.fy))):
             m = link_masks[2 * li + k]
             cnt = int(m.sum())
@@ -405,8 +405,8 @@ def solve_dc_once(board: Board, rail: Rail, h: float, sigma_scale: float = 1.0,
             for sl in (a_sl, b_sl):
                 i_sum[sl] += cur
                 l_sum[sl] += length
-            comp.append(np.divide(i_sum, l_sum, out=np.zeros_like(i_sum), where=l_sum > 0))
-        jm = np.hypot(*comp)
+            jxy.append(np.divide(i_sum, l_sum, out=np.zeros_like(i_sum), where=l_sum > 0))
+        jm = np.hypot(*jxy)
         jm[node_index[li] < 0] = 0.0
         j_maps.append(jm)
     i_via = i_link[n_inplane + n_extra:]
