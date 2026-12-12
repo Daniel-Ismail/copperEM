@@ -28,7 +28,7 @@ def test_coverage_partial_and_thin_horizontal_track():
 def test_strip_drop_and_current_density():
     b, rail = strip_board(L=20e-3, w=1e-3, t=35e-6)
     sol = solve_dc_once(b, rail, h=0.1e-3)
-    assert sol.max_drop == pytest.approx(RHO_CU_20 * 20e-3 / (1e-3 * 35e-6), rel=1e-9)
+    assert sol.max_drop == pytest.approx(RHO_CU_20 * (20e-3 - 0.1e-3) / (1e-3 * 35e-6), rel=1e-9)
     assert sol.load_drops == {"J2": pytest.approx(sol.max_drop)}
     mid = sol.j[0][5, 100]  # A/m of width: 1 A over 1 mm
     assert mid == pytest.approx(1.0 / 1e-3, rel=1e-6)

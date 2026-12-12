@@ -48,7 +48,8 @@ def _rect_ring(x0, y0, x1, y1):
 
 def strip_board(L: float, w: float, t: float, contact: float = 0.1e-3):
     """Uniform strip, contacts of width `contact` centred at x = 0 and x = L spanning the full width.
-    Closed form: R = rho * L / (w * t) between contact centres (exact when contact == h)."""
+    A contact is an equipotential, so the closed form is R = rho * (L - contact) / (w * t): the
+    copper between the contacts' inner edges."""
     st = two_layer_stackup(t_top=t)
     zone = Zone("N", "F.Cu", [_rect_ring(-contact / 2, 0, L + contact / 2, w)])
     pads = [Pad("J1", "1", "N", ("F.Cu",), "rect", (0.0, w / 2), (contact, w), 0.0),

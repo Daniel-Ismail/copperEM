@@ -1,0 +1,101 @@
+"""run_dc: input checks, mesh convergence (h, h/2, h/4), copper-thickness band, budget."""
+
+from __future__ import annotations
+
+import difflib
+from dataclasses import dataclass, field
+
+from ..geometry import copper, net_layers
+from ..model import Board
+from .network import DcSetupError, DcSolution, Rail, solve_dc_once
+
+CONVERGENCE_TOL = 0.02
+CELLS_ACROSS = 400
+H_MIN, H_MAX = 0.05e-3, 0.5e-3
+CU_THICKNESS_TOL = 0.10
+
+
+@dataclass
+class DcResult:
+    solution: DcSolution  # finest solve
+    converged: bool
+    delta: float  # relative change of max drop between the last two refinements
+    h_used: float
+    history: list[tuple[float, float]]  # (h, max_drop) per solve
+    band: tuple[float, float]  # max drop at copper thickness +10 % / -10 %
+    budget_v: float | None = None
+    passed: bool | None = None
+    warnings: list[str] = field(default_factory=list)
+
+
+def _suggest(name: str, candidates: list[str]) -> str:
+    close = difflib.get_close_matches(name, candidates, n=3, cutoff=0.4)
+    return f"; did you mean {', '.join(close)}?" if close else ""
+
+
+def check_rail(board: Board, rail: Rail) -> None:
+    """Raise DcSetupError with a helpful message if the rail does not match the board."""
+    if rail.net not in board.nets:
+        raise DcSetupError(f"net '{rail.net}' not found on the board{_suggest(rail.net, board.nets)}")
+    refs = sorted({p.ref for p in board.pads} | {f.ref for f in board.footprints})
+    on_net = sorted({p.ref for p in board.pads if p.net == rail.net})
+    for t in [rail.source, *rail.sinks]:
+        if t.ref not in refs:
+            pool = on_net + [r for r in refs if r not in on_net]
+            raise DcSetupError(f"{t.ref} not found on the board{_suggest(t.ref, pool)}")
+        if t.ref not in on_net:
+            nets = sorted({p.net for p in board.pads if p.ref == t.ref and p.net})
+            raise DcSetupError(f"{t.ref} has no pad on net '{rail.net}' (its nets: {', '.join(nets) or 'none'})")
+    if rail.source.voltage is None:
+        raise DcSetupError(f"source {rail.source.ref} needs a voltage")
+    for t in rail.sinks:
+        if t.current is None or t.current < 0:
+            raise DcSetupError(f"sink {t.ref} needs a current >= 0 A")
+
+
+def auto_h(board: Board, net: str) -> float:
+    """Starting cell size: the net's largest copper extent / 400, clamped to [0.05, 0.5] mm."""
+    ext = 0.0
+    for layer in net_layers(board, net):
+        g = copper(board, layer, net)
+        if not g.is_empty:
+            x0, y0, x1, y1 = g.bounds
+            ext = max(ext, x1 - x0, y1 - y0)
+    return min(H_MAX, max(H_MIN, ext / CELLS_ACROSS))
+
+
+def run_dc(board: Board, rail: Rail, h0: float | None = None, budget_v: float | None = None) -> DcResult:
+    """Solve at h0 and h0/2 (and h0/4 if needed). Converged when the max drop changes < 2 %."""
+    check_rail(board, rail)
+    h = h0 if h0 is not None else auto_h(board, rail.net)
+    history: list[tuple[float, float]] = []
+    warnings: list[str] = []
+    sol = solve_dc_once(board, rail, h)
+    history.append((sol.h, sol.max_drop))
+    converged, delta = False, float("inf")
+    for _ in range(2):
+        finer = solve_dc_once(board, rail, sol.h / 2)
+        capped = finer.h > sol.h / 2 * 1.0001
+        history.append((finer.h, finer.max_drop))
+        delta = abs(finer.max_drop - sol.max_drop) / abs(finer.max_drop) if finer.max_drop else 0.0
+        sol = finer
+        if delta < CONVERGENCE_TOL:
+            converged = True
+            break
+        if capped:
+            warnings.append("refinement stopped by the cell limit")
+            break
+    if not converged:
+        warnings.append(f"mesh not converged: max drop changed {delta * 100:.1f} % at the last refinement "
+                        f"(limit {CONVERGENCE_TOL * 100:.0f} %); result is not sign-off grade")
+    for w in sol.warnings:
+        if w not in warnings:
+            warnings.append(w)
+    # Drop is proportional to 1/sigma*t for current-driven loads, so the copper thickness band
+    # (+/-10 %) is exact without re-solving.
+    d = sol.max_drop
+    band = (d / (1 + CU_THICKNESS_TOL), d / (1 - CU_THICKNESS_TOL))
+    passed = None if budget_v is None else bool(d <= budget_v)
+    if budget_v is not None and band[0] <= budget_v < band[1]:
+        warnings.append("the budget lies inside the copper-thickness tolerance band: pass depends on fab copper")
+    return DcResult(sol, converged, delta, sol.h, history, band, budget_v, passed, warnings)

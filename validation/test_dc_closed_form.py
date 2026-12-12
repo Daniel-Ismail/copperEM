@@ -9,10 +9,11 @@ from emsolver.constants import RHO_CU_20
 from emsolver.dc import solve_dc_once
 
 
-def test_strip_resistance():  # tolerance 0.5 %
+@pytest.mark.parametrize("h", [0.1e-3, 0.05025e-3, 0.2e-3])  # aligned, unaligned, contact narrower than a cell
+def test_strip_resistance(h):  # tolerance 0.5 %
     b, rail = strip_board(L=20e-3, w=1e-3, t=35e-6)
-    r = solve_dc_once(b, rail, h=0.1e-3).max_drop / 1.0
-    assert r == pytest.approx(RHO_CU_20 * 20e-3 / (1e-3 * 35e-6), rel=5e-3)
+    r = solve_dc_once(b, rail, h=h).max_drop / 1.0
+    assert r == pytest.approx(RHO_CU_20 * (20e-3 - 0.1e-3) / (1e-3 * 35e-6), rel=5e-3)
 
 
 def test_annulus_spreading():  # tolerance 3 % after convergence
