@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 
 from ..geometry import copper, net_layers
 from ..model import Board
+from ..notes import CAUTION, UNVALIDATED, Note
 from .network import DcSetupError, DcSolution, Rail, solve_dc_once
 
 CONVERGENCE_TOL = 0.02
@@ -97,11 +98,11 @@ def run_dc(board: Board, rail: Rail, h0: float | None = None, budget_v: float | 
             converged = True
             break
     if capped:
-        warnings.append(f"refinement stopped by the cell limit at h = {sol.h * 1e3:.4g} mm before convergence "
-                        "was shown; result is not sign-off grade")
+        warnings.append(Note(f"refinement stopped by the cell limit at h = {sol.h * 1e3:.4g} mm before "
+                             "convergence was shown; result is not sign-off grade", UNVALIDATED))
     elif not converged:
-        warnings.append(f"mesh not converged: max drop changed {delta * 100:.1f} % at the last refinement "
-                        f"(limit {CONVERGENCE_TOL * 100:.0f} %); result is not sign-off grade")
+        warnings.append(Note(f"mesh not converged: max drop changed {delta * 100:.1f} % at the last refinement "
+                             f"(limit {CONVERGENCE_TOL * 100:.0f} %); result is not sign-off grade", UNVALIDATED))
     for w in sol.warnings:
         if w not in warnings:
             warnings.append(w)
@@ -111,5 +112,6 @@ def run_dc(board: Board, rail: Rail, h0: float | None = None, budget_v: float | 
     band = (d / (1 + CU_THICKNESS_TOL), d / (1 - CU_THICKNESS_TOL))
     passed = None if budget_v is None else bool(d <= budget_v)
     if budget_v is not None and band[0] <= budget_v < band[1]:
-        warnings.append("the budget lies inside the copper-thickness tolerance band: pass depends on fab copper")
+        warnings.append(Note("the budget lies inside the copper-thickness tolerance band: pass depends on fab "
+                             "copper", CAUTION))
     return DcResult(sol, converged, delta, sol.h, history, band, budget_v, passed, warnings)

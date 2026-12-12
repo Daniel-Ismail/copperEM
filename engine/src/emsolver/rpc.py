@@ -25,6 +25,7 @@ from .dc import DcSetupError
 from .geometry import copper
 from .io.kicad import KicadFormatError, load_kicad_pcb
 from .model import Board
+from .notes import note_dict
 from .pdn import detect_decaps, run_pdn
 from .pipeline import DEFAULT_VRM, apply_decap_overrides, check_spec, rail_of
 from .project import ProjectError, rail_spec_from_dict
@@ -145,7 +146,7 @@ class Server:
         bid = b.sha256[:12]
         self.boards[bid] = b
         return {"board_id": bid, "layers": [c.name for c in b.stackup.copper], "nets": b.nets,
-                "warnings": b.warnings, "outline_mm": [[x * MM, y * MM] for x, y in b.outline],
+                "warnings": [note_dict(w) for w in b.warnings], "outline_mm": [[x * MM, y * MM] for x, y in b.outline],
                 "stackup": [{"name": c.name, "thickness_mm": c.thickness * MM} for c in b.stackup.copper]}
 
     def m_board_geometry(self, params: dict) -> dict:
@@ -193,7 +194,7 @@ class Server:
                 "grid": {"x0_mm": g.x0 * MM, "y0_mm": g.y0 * MM, "h_mm": g.h * MM, "nx": g.nx, "ny": g.ny,
                          "layers": [x.layer for x in s.grids]},
                 "drop_mv": [_b64(s.drop_map(i) * 1e3) for i in range(len(s.grids))],
-                "j_a_per_mm": [_b64(j * 1e-3) for j in s.j], "warnings": r.warnings}
+                "j_a_per_mm": [_b64(j * 1e-3) for j in s.j], "warnings": [note_dict(w) for w in r.warnings]}
 
     def m_pdn_run(self, params: dict) -> dict:
         b = self.board(params)
@@ -204,9 +205,10 @@ class Server:
                     spec.load_step_a, spec.fmax_hz)
         return {"f": r.f.tolist(), "z": r.z.tolist(), "z_lo": r.z_lo.tolist(), "z_hi": r.z_hi.tolist(),
                 "z_target": r.z_target, "f_max": r.f_max, "markers": r.markers, "unconfirmed": r.unconfirmed,
-                "warnings": r.warnings,
+                "warnings": [note_dict(w) for w in r.warnings],
                 "decaps": [{"name": d.name, "n": d.n, "c": d.c, "esr": d.esr, "esl": d.esl, "derate": d.derate,
-                            "source": d.source, "confirmed": d.confirmed, "refs": list(d.refs)} for d in decaps]}
+                            "source": d.source, "confirmed": d.confirmed, "unconfirmed_fields": list(d.unconfirmed_fields),
+                            "refs": list(d.refs)} for d in decaps]}
 
 
 def _classify_error(e: Exception) -> tuple[int, str]:

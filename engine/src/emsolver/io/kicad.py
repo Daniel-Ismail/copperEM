@@ -25,6 +25,7 @@ from shapely.ops import polygonize, unary_union
 
 from ..arcs import arc_points
 from ..model import Arc, Board, CopperLayer, Dielectric, Footprint, Pad, Stackup, Track, Via, Zone
+from ..notes import CAUTION, INFO, UNVALIDATED, Note
 from .sexpr import QStr, find, find_all, parse_sexpr
 
 MM = 1e-3
@@ -98,7 +99,7 @@ class _Loader:
                 return self._note_net(str(n[1]))
             code = int(n[1])
             if code not in self.net_by_code and code != 0:
-                self.warnings.append(f"net code {code} not in the net table: treated as unconnected")
+                self.warnings.append(Note(f"net code {code} not in the net table: treated as unconnected", CAUTION))
             return self._note_net(self.net_by_code.get(code, ""))
         return ""
 
@@ -127,7 +128,7 @@ class _Loader:
             if len(copper) >= 1:
                 dielectrics = [self._combine(g) for g in gaps]
                 if [c.name for c in copper] != file_cu and file_cu:
-                    self.warnings.append("stackup copper layers differ from the layer table: using the stackup")
+                    self.warnings.append(Note("stackup copper layers differ from the layer table: using the stackup", CAUTION))
                 return Stackup(copper, dielectrics)
         # No usable stackup: defaults.
         names = file_cu or ["F.Cu", "B.Cu"]
@@ -137,9 +138,10 @@ class _Loader:
                   for i, n in enumerate(names)]
         n_d = max(1, len(names) - 1)
         d_t = max(total - sum(c.thickness for c in copper), 1e-6) / n_d
-        self.warnings.append(
+        self.warnings.append(Note(
             f"no stackup in file: assuming {total * 1e3:.3g} mm FR-4, 35 um outer / 17.5 um inner copper, "
-            f"eps_r {DEFAULT_EPS_R}; enter the fab stackup in KiCad (Board Setup > Physical Stackup) for real results")
+            f"eps_r {DEFAULT_EPS_R}; enter the fab stackup in KiCad (Board Setup > Physical Stackup) for real results",
+            UNVALIDATED))
         return Stackup(copper, [Dielectric(d_t, DEFAULT_EPS_R, DEFAULT_TAN_D) for _ in range(n_d)])
 
     @staticmethod
@@ -158,7 +160,8 @@ class _Loader:
 
     def _combine(self, parts: list[tuple[float, float, float]]) -> Dielectric:
         if not parts:
-            self.warnings.append("stackup has two copper layers with no dielectric between them: using 0.1 mm FR-4")
+            self.warnings.append(Note("stackup has two copper layers with no dielectric between them: using 0.1 mm "
+                                      "FR-4", UNVALIDATED))
             return Dielectric(0.1 * MM, DEFAULT_EPS_R, DEFAULT_TAN_D)
         t = sum(p[0] for p in parts)
         eps = t / sum(p[0] / p[1] for p in parts)  # series capacitors
@@ -216,7 +219,8 @@ class _Loader:
             if len(span) < 2:
                 span = (cu[0], cu[-1])
             if find(v, "backdrill") is not None:
-                self.warnings.append("backdrilled vias found: backdrill is ignored in M1 (barrel modelled full span)")
+                self.warnings.append(Note("backdrilled vias found: backdrill is ignored in M1 (barrel modelled full "
+                                          "span)", UNVALIDATED))
             vias.append(Via(self.net_of(v), _xy(find(v, "at")), _f(find(v, "size")) * MM,
                             _f(find(v, "drill")) * MM, (span[0], span[-1])))
         zones = self.zones(cu)
@@ -263,7 +267,8 @@ class _Loader:
                 rr = find(p, "roundrect_rratio")
                 pf = find(p, "pinfunction")
                 if find(p, "padstack") is not None:
-                    self.warnings.append("pads with per-layer padstacks: M1 uses the default shape on every layer")
+                    self.warnings.append(Note("pads with per-layer padstacks: M1 uses the default shape on every "
+                                              "layer", UNVALIDATED))
                 pads.append(Pad(ref, str(p[1]), self.net_of(p), self.expand_layers(lay[1:] if lay else [], cu),
                                 str(p[3]), (pos[0] + dx, pos[1] + dy), (_f(size, 1) * MM, _f(size, 2) * MM), pang,
                                 float(rr[1]) if rr else 0.0, drill, str(pf[1]) if pf else ""))
@@ -291,8 +296,9 @@ class _Loader:
                     filled_layers.add(layer)
             for layer in zone_layers:
                 if net and layer not in filled_layers:
-                    self.warnings.append(
-                        f"zone {net}/{layer} has no fill: refill zones in KiCad (B) and save before solving")
+                    self.warnings.append(Note(
+                        f"zone {net}/{layer} has no fill: refill zones in KiCad (B) and save before solving",
+                        UNVALIDATED, net))
         return [Zone(net, layer, rings) for (net, layer), rings in out.items()]
 
     def outline(self) -> list[tuple[float, float]]:
@@ -319,11 +325,11 @@ class _Loader:
                     lines.append(LineString([(cx + r * math.cos(t * math.pi / 64), cy + r * math.sin(t * math.pi / 64))
                                              for t in range(129)]))
         if not lines:
-            self.warnings.append("no board outline on Edge.Cuts")
+            self.warnings.append(Note("no board outline on Edge.Cuts", INFO))
             return []
         polys = list(polygonize(unary_union(lines)))
         if not polys:
-            self.warnings.append("board outline on Edge.Cuts is not closed")
+            self.warnings.append(Note("board outline on Edge.Cuts is not closed", INFO))
             return []
         best = max(polys, key=lambda p: p.area)
         return [tuple(c) for c in list(best.exterior.coords)[:-1]]

@@ -30,6 +30,7 @@ from shapely import contains_xy
 from ..constants import ALPHA_CU, RHO_CU_20
 from ..geometry import copper, net_layers, pad_polygon
 from ..model import Board, Pad
+from ..notes import CAUTION, UNVALIDATED, Note
 from .grid import LayerGrid, grid_shape, rasterize
 from .vias import via_attachments
 
@@ -167,8 +168,8 @@ def solve_dc_once(board: Board, rail: Rail, h: float, sigma_scale: float = 1.0,
             if nx * ny <= MAX_CELLS_PER_LAYER:
                 break
             h *= 1.01
-        warnings.append(f"cell size raised from {h0 * 1e3:.4g} mm to {h * 1e3:.4g} mm to stay under "
-                        f"{MAX_CELLS_PER_LAYER:,} cells per layer")
+        warnings.append(Note(f"cell size raised from {h0 * 1e3:.4g} mm to {h * 1e3:.4g} mm to stay under "
+                             f"{MAX_CELLS_PER_LAYER:,} cells per layer", UNVALIDATED))
     sub = choose_sub(board, net, h)
     grids = [rasterize(p, bounds, h, sub, layer) for p, layer in zip(polys, layers)]
 
@@ -329,8 +330,8 @@ def solve_dc_once(board: Board, rail: Rail, h: float, sigma_scale: float = 1.0,
         dead_raw = ~live[inv]
         area = float(cov_flat[dead_raw].sum() * h * h)
         n_isl = len(np.unique(comp[~live]))
-        warnings.append(f"{n_isl} copper island(s) of {net} not connected to the source were ignored "
-                        f"({area * 1e6:.3g} mm^2)")
+        warnings.append(Note(f"{n_isl} copper island(s) of {net} not connected to the source were ignored "
+                             f"({area * 1e6:.3g} mm^2)", CAUTION))
 
     # solve for the live, non-source groups
     v_s = rail.source.voltage if rail.source.voltage is not None else 0.0

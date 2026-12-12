@@ -15,6 +15,7 @@ import numpy as np
 
 from ..constants import C0
 from ..model import Board
+from ..notes import UNVALIDATED, Note
 from .cavity import CavityPlane, plane_capacitance, z_cavity
 from .elements import Decap, Vrm, z_decap, z_vrm
 
@@ -37,6 +38,9 @@ class PdnResult:
     warnings: list[str]
     z_complex: np.ndarray = field(default_factory=lambda: np.zeros(0, complex))
     plane: CavityPlane | None = None
+    ref_net: str = ""
+    decaps: list[Decap] = field(default_factory=list)  # the models used, with their sources
+    vrm: Vrm | None = None
 
 
 def _shoelace(ring) -> float:
@@ -51,13 +55,14 @@ def find_plane(board: Board, net: str, ref_net: str, port_ref: str) -> tuple[Cav
     warnings: list[str] = []
     zones = [z for z in board.zones if z.net == net and z.filled]
     if not zones:
-        return None, [f"no plane found for {net}: cavity model skipped (lumped model only)"]
+        return None, [Note(f"no plane found for {net}: cavity model skipped (lumped model only)", UNVALIDATED)]
     plane_zone = max(zones, key=lambda z: sum(_shoelace(r) for r in z.filled))
     st = board.stackup
     li = st.index(plane_zone.layer)
     refs = [z for z in board.zones if z.net == ref_net and z.filled and z.layer != plane_zone.layer]
     if not refs:
-        return None, [f"no plane found for {ref_net} next to {net}: cavity model skipped (lumped model only)"]
+        return None, [Note(f"no plane found for {ref_net} next to {net}: cavity model skipped (lumped model only)",
+                           UNVALIDATED)]
     ref_zone = min(refs, key=lambda z: (abs(st.index(z.layer) - li), st.index(z.layer)))
     lj = st.index(ref_zone.layer)
     pts = np.array([p for r in plane_zone.filled for p in r])
@@ -66,8 +71,8 @@ def find_plane(board: Board, net: str, ref_net: str, port_ref: str) -> tuple[Cav
     a, b = x1 - x0, y1 - y0
     area = sum(_shoelace(r) for r in plane_zone.filled)
     if area < IRREGULAR_FILL * a * b:
-        warnings.append(f"cavity: rectangular approximation of irregular plane ({area / (a * b) * 100:.0f} % of its "
-                        "bounding box is copper)")
+        warnings.append(Note(f"cavity: rectangular approximation of irregular plane ({area / (a * b) * 100:.0f} % "
+                             "of its bounding box is copper)", UNVALIDATED))
     lo, hi = sorted((li, lj))
     diel = st.dielectrics[lo:hi]
     d = st.z_between(plane_zone.layer, ref_zone.layer)
@@ -80,7 +85,7 @@ def find_plane(board: Board, net: str, ref_net: str, port_ref: str) -> tuple[Cav
         cx, cy = px.mean(axis=0)
         ext = float(max(np.ptp(px[:, 0]), np.ptp(px[:, 1]), 1e-3))
     else:
-        warnings.append(f"port {port_ref} has no pad on {net}: port placed at the plane centre")
+        warnings.append(Note(f"port {port_ref} has no pad on {net}: port placed at the plane centre", UNVALIDATED))
         cx, cy, ext = (x0 + x1) / 2, (y0 + y1) / 2, 1e-3
     port = (float(np.clip(cx - x0, 0, a)), float(np.clip(cy - y0, 0, b)))
     t_cu = min(st.layer(plane_zone.layer).thickness, st.layer(ref_zone.layer).thickness)
@@ -141,4 +146,4 @@ def run_pdn(board: Board, net: str, ref_net: str, port_ref: str, decaps: list[De
     if vrm.source in ("default", "ai_extracted"):
         unconfirmed.append("VRM model")
     return PdnResult(f, z, stack.min(axis=0), stack.max(axis=0), z_target, f_max, {"M1": m1, "M2": m2, "M3": m3},
-                     unconfirmed, warnings, zc, plane)
+                     unconfirmed, warnings, zc, plane, ref_net, list(decaps), vrm)

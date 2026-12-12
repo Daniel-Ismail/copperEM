@@ -18,7 +18,15 @@ when the cell limit stopped refinement before any such step, and `converged` is 
 | `nets.classify` | `{board_id, overrides?}` | `[{net, cls, rule, reason, confirmed}]` |
 | `dc.run` | `{board_id, rail}` | `{job_id}`, then `dc.progress` notifications `{job_id, step, steps, h}` |
 | `dc.result` | `{job_id}` (waits for the job) | `{converged, delta, h_mm, max_drop_v, band_v, budget_v, passed, load_drops, pad_drops, grid: {x0_mm, y0_mm, h_mm, nx, ny, layers}, drop_mv: [b64 per layer], j_a_per_mm: [b64 per layer], warnings}` |
-| `pdn.run` | `{board_id, rail}` | `{f, z, z_lo, z_hi, z_target, f_max, markers: {M1, M2, M3}, unconfirmed, warnings, decaps}` |
+| `pdn.run` | `{board_id, rail}` | `{f, z, z_lo, z_hi, z_target, f_max, markers: {M1, M2, M3}, unconfirmed, warnings, decaps: [{name, n, c, esr, esl, derate, source, confirmed, unconfirmed_fields, refs}]}` |
+
+Every `warnings` list holds objects `{text, severity, net?}`. `severity` is `info` (no effect on
+the result), `caution` (the result holds; read it with this in mind, e.g. copper islands ignored)
+or `unvalidated` (the result rests on an assumption outside the validated range: default stackup,
+unfilled zones on a solved net, cell cap, mesh not converged, padstack / backdrill / custom-pad
+approximations, no plane cavity model). `net` is set when the warning concerns one net.
+A decap group is `confirmed` only when C (board value or user), ESR, ESL and DC-bias derating
+all come from confirmed sources; `unconfirmed_fields` lists the rest.
 
 `rail` has the same shape as a `[[rail]]` table of the project file, for example:
 

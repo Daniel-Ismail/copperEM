@@ -70,7 +70,7 @@ sinks = [ { ref = "U1", current_a = 9.0 }, { ref = "U5", current_a = 2.5 } ]
 | DC IR drop | Copper rasterised per layer (exact area coverage and copper length on every cell face), cut-cell conductance network (link conductance from the copper on the shared face, so tracks at any angle carry their exact resistance), vias and plated holes as barrel resistances, pads as equipotential contacts, copper resistivity at the given temperature. Solved at h and h/2 (h/4 if needed): converged when the worst drop changes < 2 %. Band for ±10 % copper thickness. |
 | Net classes | Rules: switch node of a regulator, power, RF, high-speed, analog, low-speed. Every rule result is unconfirmed until accepted. |
 | PDN Z(f) | Decap banks (auto-detected, grouped by value and package) + VRM R/L + plane capacitance, in series with the plane pair's cavity modes (dielectric and conductor loss). Tolerance envelope over ESL, DC-bias derating and εr corners. |
-| Provenance | `manifest.json`: input and project hashes, engine version, settings, convergence, unconfirmed inputs, validation status. Identical inputs give byte-identical manifests. |
+| Provenance | `manifest.json`: input and project hashes, engine version, settings, convergence, decap and VRM models with their sources, unconfirmed inputs, warnings with severity (`info`, `caution`, `unvalidated`), validation status. Identical inputs give byte-identical manifests. |
 
 ## Validation
 
@@ -95,8 +95,13 @@ converges in about 6 s (`pytest -m perf`).
 * PDN uses one lumped node for all decaps and a rectangular cavity for the plane (flagged in the
   results when the plane is irregular). A multi-port plane model is the next PDN step.
 * Backdrilled vias are modelled over their full span (warned).
-* Default decap models (ESR 20 mΩ, ESL by package + 0.3 nH mounting) are marked unconfirmed and
-  keep a result from being "validated" until replaced by datasheet or vendor values.
+* Default decap models (ESR 20 mΩ, ESL by package + 0.3 nH mounting, no DC-bias derating) are
+  marked unconfirmed and keep a result from being "validated" until replaced by datasheet or vendor
+  values. Confirmation is per field: a `[[rail.decap]]` override confirms only the fields it gives,
+  and a group counts as confirmed when C, ESR, ESL and derating all come from confirmed sources.
+* A result is "validated" only when no `unvalidated` warning applies: default stackup (none in the
+  file), unfilled zones on a solved net, cell cap, mesh not converged, padstack / backdrill /
+  custom-pad approximations, no plane cavity model, unconfirmed models.
 
 ## Licence
 
