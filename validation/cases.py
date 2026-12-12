@@ -88,3 +88,19 @@ def two_layer_via_board(n_vias: int, drill: float, h_between: float, plating: fl
     pitch = size / (n_vias + 1)
     vias = [Via("N", (pitch * (k + 1), size / 2), drill + 0.3e-3, drill, ("F.Cu", "B.Cu")) for k in range(n_vias)]
     return board_with(pads=pads, zones=zones, vias=vias, stackup=st), _rail("N", "J1", ["U1"])
+
+
+def strip_board_with_island(L: float = 20e-3, w: float = 1e-3, t: float = 35e-6):
+    """strip_board plus a separate 2 x 2 mm square of the same net that touches nothing."""
+    b, rail = strip_board(L, w, t)
+    island = Zone("N", "F.Cu", [_rect_ring(5e-3, 3e-3, 7e-3, 5e-3)])
+    return board_with(pads=b.pads, zones=[*b.zones, island], stackup=b.stackup), rail
+
+
+def strip_board_sink_on_island(L: float = 20e-3, w: float = 1e-3, t: float = 35e-6):
+    """Like strip_board_with_island, but the second sink (U9) sits on the island."""
+    b, rail = strip_board_with_island(L, w, t)
+    pads = [*b.pads, Pad("U9", "1", "N", ("F.Cu",), "rect", (6e-3, 4e-3), (0.5e-3, 0.5e-3), 0.0)]
+    from emsolver.dc import Terminal
+    rail = type(rail)(rail.net, rail.source, [*rail.sinks, Terminal("U9", current=0.5)])
+    return board_with(pads=pads, zones=b.zones, stackup=b.stackup), rail
