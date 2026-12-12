@@ -77,3 +77,27 @@ def test_pth_pad_acts_as_via():
     b2 = board_with(pads=[*b.pads, pth], zones=b.zones, vias=[], stackup=b.stackup)
     r_pth = RHO_CU_20 * 1.5e-3 / (math.pi * ((0.5e-3) ** 2 - (0.475e-3) ** 2))
     assert solve_dc_once(b2, rail, 0.25e-3).max_drop == pytest.approx(r_pth, rel=2e-2)
+
+
+def test_via_segment_records():
+    b, rail = two_layer_via_board(n_vias=4, drill=0.3e-3, h_between=1.5e-3)
+    sol = solve_dc_once(b, rail, 0.25e-3)
+    assert [(v.name, v.net, v.from_layer, v.to_layer, v.connected) for v in sol.vias] == \
+        [(f"via {k}", "N", "F.Cu", "B.Cu", True) for k in range(4)]
+    assert sum(v.current for v in sol.vias) == pytest.approx(1.0, rel=1e-9)  # all the current crosses the vias
+    assert (sol.vias[0].x, sol.vias[0].y) == pytest.approx(b.vias[0].center)
+    assert sol.via_current_max == pytest.approx(max(abs(v.current) for v in sol.vias))
+
+
+def test_via_on_floating_island_does_not_poison_the_max():
+    from cases import _rect_ring, strip_board_with_island
+    b0, rail = strip_board_with_island()  # 2 x 2 mm island at (5..7, 3..5) mm on F.Cu
+    zones = [*b0.zones, Zone("N", "B.Cu", [_rect_ring(5e-3, 3e-3, 7e-3, 5e-3)]),
+             Zone("N", "B.Cu", [_rect_ring(9e-3, 0, 11e-3, 1e-3)])]
+    vias = [Via("N", (6e-3, 4e-3), 0.6e-3, 0.3e-3, ("F.Cu", "B.Cu")),  # island on both layers
+            Via("N", (10e-3, 0.5e-3), 0.6e-3, 0.3e-3, ("F.Cu", "B.Cu"))]  # strip to a dead-end B.Cu pad
+    sol = solve_dc_once(board_with(pads=b0.pads, zones=zones, vias=vias, stackup=b0.stackup), rail, 0.1e-3)
+    island, stub = sol.vias
+    assert not island.connected and island.current == 0.0
+    assert stub.connected and math.isfinite(stub.current)
+    assert math.isfinite(sol.via_current_max)

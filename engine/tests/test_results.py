@@ -108,3 +108,17 @@ def test_manifest_warnings_carry_severity(tmp_path):
     m = json.loads((tmp_path / "manifest.json").read_text())
     assert {"text": DEMO_B.warnings[0], "severity": "unvalidated", "net": "GND"} in m["warnings"]
     assert all(set(w) >= {"text", "severity"} for w in m["rails"]["+0V85_CORE"]["dc"]["warnings"])
+
+
+def test_via_currents_saved_and_max_is_from_connected_vias(tmp_path):
+    import numpy as np
+    from emsolver.cli import main
+    main(["run", str(ROOT / "examples" / "demo" / "demo.project.toml"), "-o", str(tmp_path)])
+    m = json.loads((tmp_path / "manifest.json").read_text())
+    z = np.load(tmp_path / "results.npz")
+    key = "+0V85_CORE/dc/vias/"
+    cur = z[key + "current_a"]
+    assert len(cur) == len(z[key + "x_m"]) == len(z[key + "from_layer"]) == len(z[key + "name"]) > 0
+    assert set(z[key + "from_layer"]) <= {"F.Cu", "In2.Cu"} and z[key + "connected"].all()
+    assert m["rails"]["+0V85_CORE"]["dc"]["via_current_max_a"] == pytest.approx(float(np.abs(cur).max()))
+    assert np.abs(cur).max() > 1.0  # the VRM vias carry the 11.5 A load current between them

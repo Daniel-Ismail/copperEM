@@ -17,8 +17,16 @@ when the cell limit stopped refinement before any such step, and `converged` is 
 | `board.geometry` | `{board_id, layer}` | `{layer, nets: {net: [{outer, holes}]}, tracks, vias}` |
 | `nets.classify` | `{board_id, overrides?}` | `[{net, cls, rule, reason, confirmed}]` |
 | `dc.run` | `{board_id, rail}` | `{job_id}`, then `dc.progress` notifications `{job_id, step, steps, h}` |
-| `dc.result` | `{job_id}` (waits for the job) | `{converged, delta, h_mm, max_drop_v, band_v, budget_v, passed, load_drops, pad_drops, grid: {x0_mm, y0_mm, h_mm, nx, ny, layers}, drop_mv: [b64 per layer], j_a_per_mm: [b64 per layer], warnings}` |
+| `dc.result` | `{job_id}` (waits for the job) | `{converged, delta, h_mm, max_drop_v, band_v, budget_v, passed, load_drops, pad_drops, grid: {x0_mm, y0_mm, h_mm, nx, ny, layers}, drop_mv: [b64 per layer], j_a_per_mm: [b64 per layer], warnings, via_current_max_a, vias: [{name, at_mm, net, from_layer, to_layer, current_a, connected}]}` |
 | `pdn.run` | `{board_id, rail}` | `{f, z, z_lo, z_hi, z_target, f_max, markers: {M1, M2, M3}, unconfirmed, warnings, decaps: [{name, n, c, esr, esl, derate, source, confirmed, unconfirmed_fields, refs}]}` |
+
+`dc.result.vias` has one entry per barrel segment of every via and plated hole of the net, between
+two consecutive layers it connects (`from_layer` is the upper one in the stackup). `name` is
+`via <k>` (k = index of the via in the board file) or `pad <ref>.<number>`. `current_a` is in
+**A**, positive from `from_layer` to `to_layer`; a segment on copper not connected to the source
+has `connected: false` and `current_a: 0`. `via_current_max_a` is the largest |current| over the
+connected segments (0 when there are none). The same records are in `results.npz` as parallel
+arrays `<net>/dc/vias/{name, x_m, y_m, from_layer, to_layer, current_a, connected}`.
 
 Every `warnings` list holds objects `{text, severity, net?}`. `severity` is `info` (no effect on
 the result), `caution` (the result holds; read it with this in mind, e.g. copper islands ignored)

@@ -38,7 +38,7 @@ def _dc_entry(r: DcResult) -> dict:
     return {"converged": r.converged, "delta": r.delta, "h_used": r.h_used, "history": r.history,
             "max_drop_v": s.max_drop, "band_v": list(r.band), "budget_v": r.budget_v, "passed": r.passed,
             "load_drops_v": s.load_drops, "pad_drops_v": s.pad_drops,
-            "via_current_max_a": float(np.abs(s.via_currents).max()) if len(s.via_currents) else 0.0,
+            "via_current_max_a": s.via_current_max,
             "grid": {"x0": g.x0, "y0": g.y0, "h": g.h, "nx": g.nx, "ny": g.ny, "layers": [x.layer for x in s.grids]},
             "warnings": [note_dict(w) for w in r.warnings]}
 
@@ -91,6 +91,15 @@ def save_results(out_dir: str | Path, project, board, dc: dict[str, DcResult], p
         for li, g in enumerate(s.grids):
             arrays[f"{net}/dc/{g.layer}/drop_v"] = s.drop_map(li).astype(np.float32)
             arrays[f"{net}/dc/{g.layer}/j_a_per_m"] = s.j[li].astype(np.float32)
+        # one entry per via / plated-hole barrel segment (parallel arrays)
+        v = s.vias
+        arrays[f"{net}/dc/vias/name"] = np.array([x.name for x in v], dtype=str)
+        arrays[f"{net}/dc/vias/x_m"] = np.array([x.x for x in v], dtype=np.float64)
+        arrays[f"{net}/dc/vias/y_m"] = np.array([x.y for x in v], dtype=np.float64)
+        arrays[f"{net}/dc/vias/from_layer"] = np.array([x.from_layer for x in v], dtype=str)
+        arrays[f"{net}/dc/vias/to_layer"] = np.array([x.to_layer for x in v], dtype=str)
+        arrays[f"{net}/dc/vias/current_a"] = np.array([x.current for x in v], dtype=np.float64)
+        arrays[f"{net}/dc/vias/connected"] = np.array([x.connected for x in v], dtype=bool)
     for net, r in pdn.items():
         arrays[f"{net}/pdn/f"] = r.f
         arrays[f"{net}/pdn/z"] = r.z
