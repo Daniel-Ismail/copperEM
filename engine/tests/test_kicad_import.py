@@ -179,3 +179,44 @@ def test_unsupported_custom_primitive_warns_unvalidated(tmp_path):
     from emsolver.results import validation_status
     dc = run_dc(*strip_board(20e-3, 1e-3, 35e-6))
     assert "gr_curve" in validation_status({"VOUT": dc}, {}, b.warnings)
+
+
+ITEMS = """(kicad_pcb (version 20240108) (generator "pcbnew")
+  (general (thickness 1.6))
+  (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (44 "Edge.Cuts" user))
+  (net 0 "") (net 1 "VOUT")
+  (footprint "R:R_0603" (layer "F.Cu") (at 10 10)
+    (property "Reference" "R1" (at 0 0 0) (layer "F.SilkS"))
+    (pad "1" smd rect (at -0.8 0) {pad_size} (layers "F.Cu") (net 1 "VOUT")))
+  (segment (start 0 0) (end 5 0) {seg_width} {seg_layer} (net 1))
+  (via (at 5 0) (size 0.6) {via_drill} (layers "F.Cu" "B.Cu") (net 1))
+  (zone (net 1) (net_name "VOUT") (layer "F.Cu")
+    (filled_polygon (layer "F.Cu") {zone_pts})))
+"""
+_OK = {"pad_size": "(size 1 1)", "seg_width": "(width 0.25)", "seg_layer": '(layer "F.Cu")', "via_drill": "(drill 0.3)",
+       "zone_pts": "(pts (xy 0 0) (xy 4 0) (xy 4 4))"}
+
+
+@pytest.mark.parametrize("field,text,match", [
+    ("seg_layer", "", r"segment #1: missing \(layer"),
+    ("seg_width", "", r"segment #1: missing \(width"),
+    ("seg_width", "(width)", r"segment #1: missing \(width"),
+    ("pad_size", "", r"pad R1\.1: missing \(size"),
+    ("pad_size", "(size 1)", r"pad R1\.1: missing \(size"),
+    ("via_drill", "", r"via #1: missing \(drill"),
+    ("zone_pts", "", r"zone VOUT/F\.Cu: missing \(pts"),
+    ("zone_pts", "(pts (xy 0) (xy 4 0) (xy 4 4))", r"zone VOUT/F\.Cu: malformed"),
+])
+def test_missing_sub_token_is_a_format_error_naming_the_item(tmp_path, field, text, match):
+    from emsolver.io.kicad import KicadFormatError
+    f = tmp_path / "items.kicad_pcb"
+    f.write_text(ITEMS.format(**{**_OK, field: text}))
+    with pytest.raises(KicadFormatError, match=match):
+        load_kicad_pcb(f)
+
+
+def test_items_template_loads(tmp_path):
+    f = tmp_path / "items.kicad_pcb"
+    f.write_text(ITEMS.format(**_OK))
+    b = load_kicad_pcb(f)
+    assert len(b.tracks) == len(b.vias) == len(b.zones) == 1 and b.pads[0].size == pytest.approx((1e-3, 1e-3))

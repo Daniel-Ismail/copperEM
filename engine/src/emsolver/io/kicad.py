@@ -18,6 +18,7 @@ from __future__ import annotations
 import hashlib
 import math
 import re
+from contextlib import contextmanager
 from pathlib import Path
 
 from shapely.geometry import LineString, Point, Polygon, box
@@ -52,6 +53,26 @@ def _f(node: list | None, i: int = 1, default: float | None = None) -> float:
 
 def _xy(node: list) -> tuple[float, float]:
     return float(node[1]) * MM, float(node[2]) * MM
+
+
+def _req(node: list, key: str, what: str, n: int = 1) -> list:
+    """Sub-token (key v1 .. vn) of node, or a KicadFormatError naming the item."""
+    sub = find(node, key)
+    if sub is None or len(sub) <= n:
+        raise KicadFormatError(f"{what}: missing ({key} ...) or too few values in it")
+    return sub
+
+
+@contextmanager
+def _item(what: str):
+    """Turn a malformed item (a value missing or of the wrong kind deep inside it) into a
+    KicadFormatError that says which item, instead of a TypeError or IndexError."""
+    try:
+        yield
+    except KicadFormatError:
+        raise
+    except (TypeError, IndexError, ValueError, AttributeError) as e:
+        raise KicadFormatError(f"{what}: malformed ({type(e).__name__}: {e}); check it in KiCad and save again") from e
 
 
 def _cu_order(name: str) -> int:
@@ -204,26 +225,32 @@ class _Loader:
         cu = [c.name for c in stack.copper]
         pads, fps = self.footprints(cu)
         tracks, arcs, vias = [], [], []
-        for s in find_all(self.t, "segment"):
-            layer = str(find(s, "layer")[1])
-            if layer in cu:
-                tracks.append(Track(layer, self.net_of(s), _xy(find(s, "start")), _xy(find(s, "end")),
-                                    _f(find(s, "width")) * MM))
-        for a in find_all(self.t, "arc"):
-            layer = str(find(a, "layer")[1])
-            if layer in cu:
-                arcs.append(Arc(layer, self.net_of(a), _xy(find(a, "start")), _xy(find(a, "mid")),
-                                _xy(find(a, "end")), _f(find(a, "width")) * MM))
-        for v in find_all(self.t, "via"):
-            lay = find(v, "layers")
-            span = self.expand_layers(lay[1:], cu) if lay else (cu[0], cu[-1])
-            if len(span) < 2:
-                span = (cu[0], cu[-1])
-            if find(v, "backdrill") is not None:
-                self.warnings.append(Note("backdrilled vias found: backdrill is ignored in M1 (barrel modelled full "
-                                          "span)", UNVALIDATED))
-            vias.append(Via(self.net_of(v), _xy(find(v, "at")), _f(find(v, "size")) * MM,
-                            _f(find(v, "drill")) * MM, (span[0], span[-1])))
+        for k, s in enumerate(find_all(self.t, "segment")):
+            what = f"segment #{k + 1}"
+            with _item(what):
+                layer = str(_req(s, "layer", what)[1])
+                if layer in cu:
+                    tracks.append(Track(layer, self.net_of(s), _xy(_req(s, "start", what, 2)),
+                                        _xy(_req(s, "end", what, 2)), _f(_req(s, "width", what)) * MM))
+        for k, a in enumerate(find_all(self.t, "arc")):
+            what = f"arc #{k + 1}"
+            with _item(what):
+                layer = str(_req(a, "layer", what)[1])
+                if layer in cu:
+                    arcs.append(Arc(layer, self.net_of(a), _xy(_req(a, "start", what, 2)), _xy(_req(a, "mid", what, 2)),
+                                    _xy(_req(a, "end", what, 2)), _f(_req(a, "width", what)) * MM))
+        for k, v in enumerate(find_all(self.t, "via")):
+            what = f"via #{k + 1}"
+            with _item(what):
+                lay = find(v, "layers")
+                span = self.expand_layers(lay[1:], cu) if lay else (cu[0], cu[-1])
+                if len(span) < 2:
+                    span = (cu[0], cu[-1])
+                if find(v, "backdrill") is not None:
+                    self.warnings.append(Note("backdrilled vias found: backdrill is ignored in M1 (barrel modelled "
+                                              "full span)", UNVALIDATED))
+                vias.append(Via(self.net_of(v), _xy(_req(v, "at", what, 2)), _f(_req(v, "size", what)) * MM,
+                                _f(_req(v, "drill", what)) * MM, (span[0], span[-1])))
         zones = self.zones(cu)
         outline = self.outline()
         return Board(str(self.path), self.sha, outline, stack, list(self.net_names), pads, tracks, arcs, vias,
@@ -232,51 +259,60 @@ class _Loader:
     def footprints(self, cu: list[str]):
         pads: list[Pad] = []
         fps: list[Footprint] = []
-        for fp in find_all(self.t, "footprint") + find_all(self.t, "module"):
+        for k, fp in enumerate(find_all(self.t, "footprint") + find_all(self.t, "module")):
             lib = str(fp[1]) if len(fp) > 1 and not isinstance(fp[1], list) else ""
-            layer = str(find(fp, "layer")[1])
-            at = find(fp, "at")
-            pos = _xy(at)
-            ang = float(at[3]) if len(at) > 3 else 0.0
-            ref = value = ""
-            for prop in find_all(fp, "property"):
-                if str(prop[1]) == "Reference":
-                    ref = str(prop[2])
-                elif str(prop[1]) == "Value":
-                    value = str(prop[2])
-            for txt in find_all(fp, "fp_text"):
-                if txt[1] == "reference" and not ref:
-                    ref = str(txt[2])
-                elif txt[1] == "value" and not value:
-                    value = str(txt[2])
+            what = f"footprint {lib or f'#{k + 1}'}"
+            with _item(what):
+                layer = str(_req(fp, "layer", what)[1])
+                at = _req(fp, "at", what, 2)
+                pos = _xy(at)
+                ang = float(at[3]) if len(at) > 3 else 0.0
+                ref = value = ""
+                for prop in find_all(fp, "property"):
+                    if str(prop[1]) == "Reference":
+                        ref = str(prop[2])
+                    elif str(prop[1]) == "Value":
+                        value = str(prop[2])
+                for txt in find_all(fp, "fp_text"):
+                    if txt[1] == "reference" and not ref:
+                        ref = str(txt[2])
+                    elif txt[1] == "value" and not value:
+                        value = str(txt[2])
             fps.append(Footprint(ref, value, lib, layer, pos, ang))
             for p in find_all(fp, "pad"):
-                kind = str(p[2])
-                if kind == "np_thru_hole":
-                    continue
-                pat = find(p, "at")
-                lx, ly = float(pat[1]) * MM, float(pat[2]) * MM
-                dx, dy = kicad_rotate(lx, ly, ang)
-                pang = float(pat[3]) if len(pat) > 3 else 0.0
-                size = find(p, "size")
-                drill = 0.0
-                dn = find(p, "drill")
-                if dn is not None:
-                    nums = [float(x) for x in dn[1:] if not isinstance(x, list) and x != "oval"]
-                    drill = min(nums) * MM if nums else 0.0
-                lay = find(p, "layers")
-                rr = find(p, "roundrect_rratio")
-                pf = find(p, "pinfunction")
-                net = self.net_of(p)
-                custom = (self.custom_pad(p, ref, net, (_f(size, 1) * MM, _f(size, 2) * MM))
-                          if str(p[3]) == "custom" else ())
-                if find(p, "padstack") is not None:
-                    self.warnings.append(Note("pads with per-layer padstacks: M1 uses the default shape on every "
-                                              "layer", UNVALIDATED))
-                pads.append(Pad(ref, str(p[1]), net, self.expand_layers(lay[1:] if lay else [], cu),
-                                str(p[3]), (pos[0] + dx, pos[1] + dy), (_f(size, 1) * MM, _f(size, 2) * MM), pang,
-                                float(rr[1]) if rr else 0.0, drill, str(pf[1]) if pf else "", custom))
+                what = f"pad {ref or lib}.{p[1] if len(p) > 1 else '?'}"
+                with _item(what):
+                    pad = self._pad(p, what, ref, pos, ang, cu)
+                if pad is not None:
+                    pads.append(pad)
         return pads, fps
+
+    def _pad(self, p: list, what: str, ref: str, pos: tuple[float, float], ang: float, cu: list[str]) -> Pad | None:
+        kind = str(p[2])
+        if kind == "np_thru_hole":
+            return None
+        pat = _req(p, "at", what, 2)
+        lx, ly = float(pat[1]) * MM, float(pat[2]) * MM
+        dx, dy = kicad_rotate(lx, ly, ang)
+        pang = float(pat[3]) if len(pat) > 3 else 0.0
+        size = _req(p, "size", what, 2)
+        w, h = _f(size, 1) * MM, _f(size, 2) * MM
+        drill = 0.0
+        dn = find(p, "drill")
+        if dn is not None:
+            nums = [float(x) for x in dn[1:] if not isinstance(x, list) and x != "oval"]
+            drill = min(nums) * MM if nums else 0.0
+        lay = find(p, "layers")
+        rr = find(p, "roundrect_rratio")
+        pf = find(p, "pinfunction")
+        net = self.net_of(p)
+        custom = self.custom_pad(p, ref, net, (w, h)) if str(p[3]) == "custom" else ()
+        if find(p, "padstack") is not None:
+            self.warnings.append(Note("pads with per-layer padstacks: M1 uses the default shape on every "
+                                      "layer", UNVALIDATED))
+        return Pad(ref, str(p[1]), net, self.expand_layers(lay[1:] if lay else [], cu), str(p[3]),
+                   (pos[0] + dx, pos[1] + dy), (w, h), pang, float(rr[1]) if rr else 0.0, drill,
+                   str(pf[1]) if pf else "", custom)
 
     def custom_pad(self, p: list, ref: str, net: str, size: tuple[float, float]) -> tuple:
         """Copper of a custom pad in its own frame: the anchor (rect or circle of the pad size)
@@ -360,10 +396,12 @@ class _Loader:
             filled_layers = set()
             for fpoly in fills:
                 fl = find(fpoly, "layer")
-                layer = str(fl[1]) if fl else (zone_layers[0] if zone_layers else "")
+                layer = str(fl[1]) if fl and len(fl) > 1 else (zone_layers[0] if zone_layers else "")
                 if layer not in cu:
                     continue
-                ring = self.pts(find(fpoly, "pts"))
+                what = f"zone {net}/{layer}"
+                with _item(what):
+                    ring = self.pts(_req(fpoly, "pts", what, 0))
                 if len(ring) >= 3:
                     out.setdefault((net, layer), []).append(ring)
                     filled_layers.add(layer)
