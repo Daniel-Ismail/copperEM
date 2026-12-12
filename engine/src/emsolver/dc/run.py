@@ -7,7 +7,7 @@ import math
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from ..geometry import copper, net_layers
+from ..geometry import net_copper
 from ..model import Board
 from ..notes import CAUTION, UNVALIDATED, Note
 from .network import DcSetupError, DcSolution, Rail, solve_dc_once
@@ -57,11 +57,10 @@ def check_rail(board: Board, rail: Rail) -> None:
             raise DcSetupError(f"sink {t.ref} needs a current >= 0 A")
 
 
-def auto_h(board: Board, net: str) -> float:
+def auto_h(board: Board, net: str, net_cu: dict | None = None) -> float:
     """Starting cell size: the net's largest copper extent / 300, clamped to [0.05, 0.5] mm."""
     ext = 0.0
-    for layer in net_layers(board, net):
-        g = copper(board, layer, net)
+    for g in (net_copper(board, net) if net_cu is None else net_cu).values():
         if not g.is_empty:
             x0, y0, x1, y1 = g.bounds
             ext = max(ext, x1 - x0, y1 - y0)
@@ -73,18 +72,19 @@ def run_dc(board: Board, rail: Rail, h0: float | None = None, budget_v: float | 
     """Solve at h0 and h0/2 (and h0/4 if needed). Converged when the max drop changes < 2 %.
     progress, if given, is called before each solve with {"step", "steps", "h"}."""
     check_rail(board, rail)
-    h = h0 if h0 is not None else auto_h(board, rail.net)
+    net_cu = net_copper(board, rail.net)  # built once for every solve of this run
+    h = h0 if h0 is not None else auto_h(board, rail.net, net_cu)
     if progress:
         progress({"step": 1, "steps": 3, "h": h})
     history: list[tuple[float, float]] = []
     warnings: list[str] = []
-    sol = solve_dc_once(board, rail, h)
+    sol = solve_dc_once(board, rail, h, net_cu=net_cu)
     history.append((sol.h, sol.max_drop))
     converged, delta, capped = False, math.nan, False
     for k in range(2):
         if progress:
             progress({"step": k + 2, "steps": 3, "h": sol.h / 2})
-        finer = solve_dc_once(board, rail, sol.h / 2, guess=sol)
+        finer = solve_dc_once(board, rail, sol.h / 2, guess=sol, net_cu=net_cu)
         history.append((finer.h, finer.max_drop))
         if sol.h / finer.h < MIN_REFINEMENT:
             # The cell cap kept the grid (nearly) as coarse as before: comparing the two solves
