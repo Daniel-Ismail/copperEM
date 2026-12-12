@@ -20,10 +20,11 @@ import math
 import re
 from pathlib import Path
 
-from shapely.geometry import LineString
+from shapely.geometry import LineString, Point, Polygon, box
 from shapely.ops import polygonize, unary_union
 
 from ..arcs import arc_points
+from ..geometry import QUAD_SEGS
 from ..model import Arc, Board, CopperLayer, Dielectric, Footprint, Pad, Stackup, Track, Via, Zone
 from ..notes import CAUTION, INFO, UNVALIDATED, Note
 from .sexpr import QStr, find, find_all, parse_sexpr
@@ -266,13 +267,85 @@ class _Loader:
                 lay = find(p, "layers")
                 rr = find(p, "roundrect_rratio")
                 pf = find(p, "pinfunction")
+                net = self.net_of(p)
+                custom = (self.custom_pad(p, ref, net, (_f(size, 1) * MM, _f(size, 2) * MM))
+                          if str(p[3]) == "custom" else ())
                 if find(p, "padstack") is not None:
                     self.warnings.append(Note("pads with per-layer padstacks: M1 uses the default shape on every "
                                               "layer", UNVALIDATED))
-                pads.append(Pad(ref, str(p[1]), self.net_of(p), self.expand_layers(lay[1:] if lay else [], cu),
+                pads.append(Pad(ref, str(p[1]), net, self.expand_layers(lay[1:] if lay else [], cu),
                                 str(p[3]), (pos[0] + dx, pos[1] + dy), (_f(size, 1) * MM, _f(size, 2) * MM), pang,
-                                float(rr[1]) if rr else 0.0, drill, str(pf[1]) if pf else ""))
+                                float(rr[1]) if rr else 0.0, drill, str(pf[1]) if pf else "", custom))
         return pads, fps
+
+    def custom_pad(self, p: list, ref: str, net: str, size: tuple[float, float]) -> tuple:
+        """Copper of a custom pad in its own frame: the anchor (rect or circle of the pad size)
+        unioned with the filled or stroked primitives. Unsupported primitives are left out with an
+        unvalidated warning."""
+        opts = find(p, "options")
+        anchor = find(opts, "anchor") if opts else None
+        w, h = size
+        if anchor is not None and len(anchor) > 1 and str(anchor[1]) == "circle":
+            parts = [Point(0, 0).buffer(w / 2, quad_segs=QUAD_SEGS)]
+        else:
+            parts = [box(-w / 2, -h / 2, w / 2, h / 2)]
+        prims = find(p, "primitives")
+        skipped = []
+        for g in (prims or [])[1:]:
+            if not isinstance(g, list) or not g:
+                continue
+            shape = self._primitive(g)
+            if shape is None:
+                skipped.append(str(g[0]))
+            elif not shape.is_empty:
+                parts.append(shape)
+        if skipped:
+            self.warnings.append(Note(
+                f"custom pad {ref}.{p[1]}: primitive(s) {', '.join(sorted(set(skipped)))} not supported, pad modelled "
+                "without them", UNVALIDATED, net))
+        union = unary_union(parts)
+        polys = [union] if union.geom_type == "Polygon" else [g for g in getattr(union, "geoms", []) if g.geom_type == "Polygon"]
+        return tuple((tuple(q.exterior.coords), *(tuple(r.coords) for r in q.interiors)) for q in polys)
+
+    @staticmethod
+    def _primitive(g: list):
+        """One custom-pad primitive (pad-local mm) as a Shapely geometry in metres, or None if unsupported."""
+        kind = str(g[0])
+        width_node = find(g, "width") or find(find(g, "stroke") or [], "width")
+        half = _f(width_node, default=0.0) * MM / 2
+        fill = find(g, "fill")
+        filled = fill is not None and len(fill) > 1 and str(fill[1]) in ("yes", "solid")
+        stroke = (lambda line: line.buffer(half, quad_segs=QUAD_SEGS)) if half > 0 else (lambda line: Polygon())
+        if kind == "gr_poly":
+            ring = [_xy(c) for c in find(g, "pts")[1:] if isinstance(c, list) and c[0] == "xy"]
+            if len(ring) < 3:
+                return Polygon()
+            poly = Polygon(ring)
+            poly = poly if poly.is_valid else poly.buffer(0)
+            return poly.buffer(half, quad_segs=QUAD_SEGS) if half > 0 else poly  # pad polygons are always filled
+        if kind == "gr_rect":
+            (x0, y0), (x1, y1) = _xy(find(g, "start")), _xy(find(g, "end"))
+            r = box(min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
+            return unary_union([r, stroke(r.exterior)]) if filled else stroke(r.exterior)
+        if kind == "gr_circle":
+            (cx, cy), (ex, ey) = _xy(find(g, "center")), _xy(find(g, "end"))
+            c = Point(cx, cy).buffer(math.hypot(ex - cx, ey - cy), quad_segs=QUAD_SEGS)
+            return unary_union([c, stroke(c.exterior)]) if filled else stroke(c.exterior)
+        if kind == "gr_line":
+            a, b = _xy(find(g, "start")), _xy(find(g, "end"))
+            return stroke(LineString([a, b]) if a != b else Point(a))
+        if kind == "gr_arc":
+            if find(g, "mid") is not None:
+                pts = arc_points(_xy(find(g, "start")), _xy(find(g, "mid")), _xy(find(g, "end")))
+            else:  # KiCad 6: (start = centre) (end = arc start) (angle deg)
+                (cx, cy), (sx, sy) = _xy(find(g, "start")), _xy(find(g, "end"))
+                r, a0 = math.hypot(sx - cx, sy - cy), math.atan2(sy - cy, sx - cx)
+                sweep = math.radians(_f(find(g, "angle")))
+                n = max(2, int(abs(sweep) / (math.pi / 32)) + 1)
+                pts = [(cx + r * math.cos(a0 + sweep * k / (n - 1)), cy + r * math.sin(a0 + sweep * k / (n - 1)))
+                       for k in range(n)]
+            return stroke(LineString(pts))
+        return None
 
     def zones(self, cu: list[str]) -> list[Zone]:
         out: dict[tuple[str, str], list] = {}

@@ -27,7 +27,9 @@ def _as_multi(g) -> MultiPolygon:
 def pad_polygon(p: Pad) -> Polygon:
     """Pad outline in board coordinates, rotated with KiCad's convention (positive = CCW on screen)."""
     w, h = p.size
-    if p.shape == "circle" or (p.shape == "oval" and abs(w - h) < 1e-12):
+    if p.custom:
+        g = unary_union([Polygon(rings[0], rings[1:]) for rings in p.custom])
+    elif p.shape == "circle" or (p.shape == "oval" and abs(w - h) < 1e-12):
         g = Point(0, 0).buffer(w / 2, quad_segs=QUAD_SEGS)
     elif p.shape == "oval":
         if w > h:
@@ -37,7 +39,7 @@ def pad_polygon(p: Pad) -> Polygon:
     elif p.shape == "roundrect" and p.roundrect_ratio > 0:
         r = min(p.roundrect_ratio, 0.5) * min(w, h)
         g = box(-w / 2 + r, -h / 2 + r, w / 2 - r, h / 2 - r).buffer(r, quad_segs=QUAD_SEGS)
-    else:  # rect, trapezoid, custom anchor, chamfered: rectangle
+    else:  # rect, trapezoid, chamfered: rectangle
         g = box(-w / 2, -h / 2, w / 2, h / 2)
     if p.angle_deg:
         # KiCad RotatePoint(+a) == mathematical rotation by -a in these y-down coordinates.

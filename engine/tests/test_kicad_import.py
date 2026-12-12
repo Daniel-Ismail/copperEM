@@ -120,3 +120,62 @@ def test_truncated_file_is_a_format_error(tmp_path):
     f.write_text(DEMO.read_text()[:5000])
     with pytest.raises(KicadFormatError, match="not a readable KiCad board"):
         load_kicad_pcb(f)
+
+
+
+CUSTOM_PAD = """(kicad_pcb (version 20240108) (generator "pcbnew")
+  (general (thickness 1.6))
+  (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (44 "Edge.Cuts" user))
+  (net 0 "") (net 1 "VOUT")
+  (footprint "Pkg:PowerPAK" (layer "F.Cu") (at 10 10)
+    (property "Reference" "Q1" (at 0 0 0) (layer "F.SilkS"))
+    (property "Value" "MOS" (at 0 0 0) (layer "F.Fab"))
+    (pad "5" smd custom {at} (size 0.5 0.5) (layers "F.Cu" "F.Paste" "F.Mask") (net 1 "VOUT")
+      (options (clearance outline) (anchor {anchor}))
+      (primitives {prims}))))
+"""
+POWERPAK = "(gr_poly (pts (xy -2 -1.5) (xy 2 -1.5) (xy 2 1.5) (xy -2 1.5)) (width 0) (fill yes))"
+
+
+def _custom_board(tmp_path, prims=POWERPAK, at="(at 0 0)", anchor="rect"):
+    f = tmp_path / "custom.kicad_pcb"
+    f.write_text(CUSTOM_PAD.format(prims=prims, at=at, anchor=anchor))
+    return load_kicad_pcb(f)
+
+
+def test_custom_pad_polygon_primitive(tmp_path):
+    # /tmp/rev/custom.kicad_pcb from the review: a 4 x 3 mm pad stored as a 0.5 mm anchor + polygon
+    from emsolver.geometry import pad_polygon
+    b = _custom_board(tmp_path)
+    assert pad_polygon(b.pads[0]).area == pytest.approx(12e-6, rel=1e-9)
+    assert pad_polygon(b.pads[0]).bounds == pytest.approx((8e-3, 8.5e-3, 12e-3, 11.5e-3), abs=1e-12)
+    assert not any("custom pad" in w for w in b.warnings)
+
+
+def test_custom_pad_rotated_with_lines_circles_rects_and_arcs(tmp_path):
+    from emsolver.geometry import pad_polygon
+    prims = ("(gr_rect (start 0 0) (end 2 1) (width 0) (fill yes))"
+             " (gr_line (start -3 0) (end -1 0) (width 0.4))"
+             " (gr_circle (center 0 3) (end 0.5 3) (width 0) (fill yes))"
+             " (gr_arc (start 0 -2) (mid 1 -3) (end 2 -2) (width 0.2))")
+    p = _custom_board(tmp_path, prims, at="(at 0 0 90)", anchor="circle").pads[0]
+    poly = pad_polygon(p)
+    # rect 2 mm^2, line 2 x 0.4 + round caps, disc r 0.5, anchor disc r 0.25 (a quarter of it
+    # inside the rect), arc of radius 1 over a half turn stroked 0.2 wide plus caps
+    expected = 2 + (0.8 + math.pi * 0.04) + math.pi * 0.25 + 0.75 * math.pi * 0.0625 + (math.pi * 0.2 + math.pi * 0.01)
+    assert poly.area * 1e6 == pytest.approx(expected, rel=1e-2)
+    # KiCad +90 deg (y down) turns local +x into screen -y and local +y into screen +x
+    minx, miny, maxx, maxy = (v * 1e3 for v in poly.bounds)
+    assert (minx, maxx) == pytest.approx((6.9, 13.5), abs=1e-3)  # arc top (local y -3.1) .. disc (local y 3.5)
+    assert (miny, maxy) == pytest.approx((7.9, 13.2), abs=1e-3)  # arc end cap (local x 2.1) .. line end (local x -3.2)
+
+
+def test_unsupported_custom_primitive_warns_unvalidated(tmp_path):
+    b = _custom_board(tmp_path, POWERPAK + " (gr_curve (pts (xy 0 0) (xy 1 1) (xy 2 1) (xy 3 0)) (width 0.2))")
+    w = next(w for w in b.warnings if "custom pad" in w)
+    assert "Q1.5" in w and "gr_curve" in w and w.severity == "unvalidated" and w.net == "VOUT"
+    from cases import strip_board
+    from emsolver.dc import run_dc
+    from emsolver.results import validation_status
+    dc = run_dc(*strip_board(20e-3, 1e-3, 35e-6))
+    assert "gr_curve" in validation_status({"VOUT": dc}, {}, b.warnings)
