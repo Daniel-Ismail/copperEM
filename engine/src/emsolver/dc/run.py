@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import difflib
+import math
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
@@ -11,6 +12,7 @@ from ..model import Board
 from .network import DcSetupError, DcSolution, Rail, solve_dc_once
 
 CONVERGENCE_TOL = 0.02
+MIN_REFINEMENT = 1.9  # h_prev / h_new below this (cell cap) is not a convergence test
 CELLS_ACROSS = 300
 H_MIN, H_MAX = 0.05e-3, 0.5e-3
 CU_THICKNESS_TOL = 0.10
@@ -20,7 +22,7 @@ CU_THICKNESS_TOL = 0.10
 class DcResult:
     solution: DcSolution  # finest solve
     converged: bool
-    delta: float  # relative change of max drop between the last two refinements
+    delta: float  # relative change of max drop at the last genuine refinement (NaN if none)
     h_used: float
     history: list[tuple[float, float]]  # (h, max_drop) per solve
     band: tuple[float, float]  # max drop at copper thickness +10 % / -10 %
@@ -77,22 +79,27 @@ def run_dc(board: Board, rail: Rail, h0: float | None = None, budget_v: float | 
     warnings: list[str] = []
     sol = solve_dc_once(board, rail, h)
     history.append((sol.h, sol.max_drop))
-    converged, delta = False, float("inf")
+    converged, delta, capped = False, math.nan, False
     for k in range(2):
         if progress:
             progress({"step": k + 2, "steps": 3, "h": sol.h / 2})
         finer = solve_dc_once(board, rail, sol.h / 2, guess=sol)
-        capped = finer.h > sol.h / 2 * 1.0001
         history.append((finer.h, finer.max_drop))
+        if sol.h / finer.h < MIN_REFINEMENT:
+            # The cell cap kept the grid (nearly) as coarse as before: comparing the two solves
+            # says nothing about discretisation error, so it is not a convergence test.
+            capped = True
+            sol = finer
+            break
         delta = abs(finer.max_drop - sol.max_drop) / abs(finer.max_drop) if finer.max_drop else 0.0
         sol = finer
         if delta < CONVERGENCE_TOL:
             converged = True
             break
-        if capped:
-            warnings.append("refinement stopped by the cell limit")
-            break
-    if not converged:
+    if capped:
+        warnings.append(f"refinement stopped by the cell limit at h = {sol.h * 1e3:.4g} mm before convergence "
+                        "was shown; result is not sign-off grade")
+    elif not converged:
         warnings.append(f"mesh not converged: max drop changed {delta * 100:.1f} % at the last refinement "
                         f"(limit {CONVERGENCE_TOL * 100:.0f} %); result is not sign-off grade")
     for w in sol.warnings:

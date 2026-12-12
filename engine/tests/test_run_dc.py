@@ -55,3 +55,17 @@ def test_auto_h_scales_with_board():
     assert auto_h(DEMO_B, "+0V85_CORE") == pytest.approx(93e-3 / 300, rel=0.02)
     b, _ = strip_board(20e-3, 1e-3, 35e-6)
     assert auto_h(b, "N") == pytest.approx(20.1e-3 / 300, rel=0.01)
+
+
+@pytest.mark.parametrize("cap", [600, 800])
+def test_cell_cap_stops_refinement_without_claiming_convergence(monkeypatch, cap):
+    # 800: the h/2 solve is capped to h ~ 0.76 mm (barely finer than 0.8 mm); 600: the first
+    # solve is already capped, so the "finer" solve is the same grid (delta 0).
+    from emsolver.dc import network
+    from emsolver.results import validation_status
+
+    monkeypatch.setattr(network, "MAX_CELLS_PER_LAYER", cap)
+    res = run_dc(*annulus_board(1e-3, 10e-3, 35e-6), h0=0.8e-3)
+    assert res.converged is False
+    assert any(w.startswith("refinement stopped by the cell limit at h = ") and "mm" in w for w in res.warnings)
+    assert not validation_status({"N": res}, {}).startswith("validated")

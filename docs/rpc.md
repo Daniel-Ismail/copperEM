@@ -5,6 +5,8 @@ app starts it as a sidecar; the KiCad bridge talks to the app, not to the engine
 
 Units: geometry in **mm**, drop maps in **mV**, current density in **A/mm**, everything else SI.
 Arrays of map data are base64-encoded little-endian float32, row-major `(ny, nx)`; NaN = no copper.
+`dc.result.delta` is the change of the worst drop at the last genuine refinement (h → h/2); it is `null`
+when the cell limit stopped refinement before any such step, and `converged` is then `false`.
 
 ## Methods
 
