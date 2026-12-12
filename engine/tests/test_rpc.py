@@ -111,3 +111,36 @@ def test_dc_result_via_currents():
         assert r["vias"] and set(r["vias"][0]) == {"name", "at_mm", "net", "from_layer", "to_layer", "current_a",
                                                    "connected"}
         assert r["via_current_max_a"] == pytest.approx(max(abs(v["current_a"]) for v in r["vias"] if v["connected"]))
+
+
+def test_only_the_two_most_recent_dc_results_are_kept(monkeypatch):
+    import io
+
+    from emsolver import rpc
+    from emsolver.dc.run import run_dc
+
+    monkeypatch.setattr(rpc, "run_dc", lambda b, rail, **kw: run_dc(b, rail, h0=1e-3, **kw))  # coarse: fast
+    srv = rpc.Server(io.StringIO())
+    try:
+        bid = srv.m_board_open({"path": str(DEMO)})["board_id"]
+        jobs = []
+        for _ in range(3):
+            jobs.append(srv.m_dc_run({"board_id": bid, "rail": RAIL})["job_id"])
+            assert srv.m_dc_result({"job_id": jobs[-1]})["max_drop_v"] > 0
+        with pytest.raises(rpc.RpcError) as e:
+            srv.m_dc_result({"job_id": jobs[0]})
+        assert e.value.code == 1004 and "no longer available; run again" in e.value.message
+        assert srv.m_dc_result({"job_id": jobs[1]})["max_drop_v"] > 0  # touched: now the most recent
+        jobs.append(srv.m_dc_run({"board_id": bid, "rail": RAIL})["job_id"])
+        srv.m_dc_result({"job_id": jobs[3]})
+        with pytest.raises(rpc.RpcError) as e:
+            srv.m_dc_result({"job_id": jobs[2]})  # least recently used of the completed ones
+        assert e.value.code == 1004
+        assert srv.m_dc_result({"job_id": jobs[1]})
+        with pytest.raises(rpc.RpcError) as e:
+            srv.m_dc_result({"job_id": "nope"})
+        assert e.value.code == -32602
+        assert len(srv.jobs) == 2
+    finally:
+        srv.pool.shutdown(wait=True)
+        srv.job_pool.shutdown(wait=True)

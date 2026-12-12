@@ -14,6 +14,7 @@ import math
 import threading
 import traceback
 import uuid
+from collections import OrderedDict
 from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Any, TextIO
 
@@ -38,7 +39,9 @@ PARSE_ERROR = -32700
 INTERNAL = -32603
 SETUP_ERROR = 1001
 FILE_ERROR = 1002
+RESULT_GONE = 1004
 MM = 1e3
+KEEP_RESULTS = 2  # completed DC jobs kept, most recently finished or fetched; running jobs are always kept
 
 
 class RpcError(Exception):
@@ -76,7 +79,9 @@ class Server:
         self.out = out
         self.lock = threading.Lock()
         self.boards: dict[str, Board] = {}
-        self.jobs: dict[str, Future] = {}
+        self.jobs: OrderedDict[str, Future] = OrderedDict()  # least recently finished or fetched first
+        self.gone: set[str] = set()  # ids of evicted jobs (a few bytes each), to tell them from typos
+        self.jobs_lock = threading.Lock()
         self.pool = ThreadPoolExecutor(max_workers=4)  # requests
         self.job_pool = ThreadPoolExecutor(max_workers=2)  # long solves: separate, so waits cannot starve them
 
@@ -178,14 +183,33 @@ class Server:
                 self.notify("dc.progress", {"job_id": job_id, **p})
             return run_dc(b, rail_of(spec), budget_v=spec.voltage * spec.budget_pct / 100, progress=progress)
 
-        self.jobs[job_id] = self.job_pool.submit(work)
+        fut = self.job_pool.submit(work)
+        with self.jobs_lock:
+            self.jobs[job_id] = fut
+        fut.add_done_callback(lambda _: self._used(job_id))  # after registering: may run right here
         return {"job_id": job_id}
+
+    def _used(self, job_id: str) -> None:
+        """Mark a job as just finished or fetched and drop the least recently used completed jobs
+        beyond KEEP_RESULTS (each holds full-resolution grids and maps)."""
+        with self.jobs_lock:
+            if job_id in self.jobs:
+                self.jobs.move_to_end(job_id)
+            done = [j for j, f in self.jobs.items() if f.done()]
+            for j in done[:max(0, len(done) - KEEP_RESULTS)]:
+                del self.jobs[j]
+                self.gone.add(j)
 
     def m_dc_result(self, params: dict) -> dict:
         job_id = _need(params, "job_id")
-        if job_id not in self.jobs:
+        with self.jobs_lock:
+            fut = self.jobs.get(job_id)
+            if fut is None and job_id in self.gone:
+                raise RpcError(RESULT_GONE, f"job {job_id!r}: result no longer available; run again")
+        if fut is None:
             raise RpcError(INVALID_PARAMS, f"unknown job_id {job_id!r}")
-        r = self.jobs[job_id].result()
+        r = fut.result()
+        self._used(job_id)
         s = r.solution
         g = s.grids[0]
         return {"converged": r.converged, "delta": r.delta if math.isfinite(r.delta) else None, "h_mm": r.h_used * MM, "max_drop_v": s.max_drop,
