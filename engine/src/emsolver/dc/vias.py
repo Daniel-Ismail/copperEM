@@ -6,6 +6,10 @@ import math
 
 import numpy as np
 
+from dataclasses import dataclass, field
+
+from shapely.geometry import Point
+
 from ..constants import PLATING_DEFAULT_M, RHO_CU_20
 from ..model import Board
 from .grid import LayerGrid
@@ -34,33 +38,93 @@ def _node_at(g: LayerGrid, idx2d: np.ndarray, x: float, y: float) -> int:
     return best
 
 
-def via_links(board: Board, net: str, layers: list[str], grids: list[LayerGrid], node_index: np.ndarray,
-              rho: float = RHO_CU_20, plating: float = PLATING_DEFAULT_M) -> list[tuple[int, int, float]]:
-    """One link per pair of consecutive net layers inside each via's span (and each plated
-    through-hole pad's layers), between the nodes under the barrel centre."""
+PEACEMAN_R0 = 0.198  # equivalent radius of a 5-point-stencil cell node, in cells (Peaceman 1978)
+FULL = 0.95  # coverage above which a cell counts as solid plane
+
+
+@dataclass
+class ViaAttachments:
+    n_aux: int = 0
+    extra: list[tuple[int, int, float]] = field(default_factory=list)  # boost links and aux-to-cell links
+    barrel: list[tuple[int, int, float]] = field(default_factory=list)  # layer-to-layer barrel segments
+    discs: list[tuple[np.ndarray, object]] = field(default_factory=list)  # (cells, circle) equipotential discs
+
+
+def _barrels(board: Board, net: str, layers: list[str]):
     st = board.stackup
-    barrels: list[tuple[tuple[float, float], float, list[str]]] = []
+    out = []
     for v in board.vias:
         if v.net != net:
             continue
         lo, hi = sorted((st.index(v.layers[0]), st.index(v.layers[1])))
-        barrels.append((v.center, v.drill, [l for l in layers if lo <= st.index(l) <= hi]))
+        out.append((v.center, v.drill, [l for l in layers if lo <= st.index(l) <= hi]))
     for p in board.pads:
         if p.net == net and p.drill > 0 and len(p.layers) >= 2:
-            barrels.append((p.center, p.drill, [l for l in layers if l in p.layers]))
-    out: list[tuple[int, int, float]] = []
-    li_of = {l: i for i, l in enumerate(layers)}
-    for (x, y), drill, span in barrels:
-        nodes = [(l, _node_at(grids[li_of[l]], node_index[li_of[l]], x, y)) for l in span]
-        nodes = [(l, n) for l, n in nodes if n >= 0]
-        for (la, na), (lb, nb) in zip(nodes, nodes[1:]):
-            out.append((na, nb, via_segment_conductance(drill, plating, st.z_center(la, lb), rho)))
+            out.append((p.center, p.drill, [l for l in layers if l in p.layers]))
     return out
 
 
-def via_links_arrays(board, net, layers, grids, node_index, rho):
-    links = via_links(board, net, layers, grids, node_index, rho)
-    if not links:
-        return np.zeros(0, np.int64), np.zeros(0, np.int64), np.zeros(0)
-    a, b, g = zip(*links)
-    return np.array(a, np.int64), np.array(b, np.int64), np.array(g, np.float64)
+def via_attachments(board: Board, net: str, layers: list[str], grids: list[LayerGrid], node_index: np.ndarray,
+                    n_cells: int, sigma: float, rho: float = RHO_CU_20,
+                    plating: float = PLATING_DEFAULT_M) -> ViaAttachments:
+    """How each barrel meets each layer it crosses, such that the via's spreading resistance into a
+    plane does not depend on the cell size h (r_w = drill / 2, the barrel shorts its hole):
+
+    * not inside solid plane (tracks, plane edges): attach to the cell under the centre;
+    * r_w >= 0.95 h: the cells inside the barrel circle form one equipotential disc;
+    * 0.198 h < r_w < 0.95 h: the cell's four links get parallel boosts so the node behaves like
+      a disc of radius r_w: factor f = 1 / (1 - (2/pi) ln(r_w / r0)), r0 = 0.198 h;
+    * r_w <= 0.198 h: Peaceman well model, an extra node joined to the cell by ln(r0/r_w)/(2 pi sigma t).
+    """
+    st = board.stackup
+    out = ViaAttachments()
+    li_of = {l: i for i, l in enumerate(layers)}
+    for (x, y), drill, span in _barrels(board, net, layers):
+        r_w = drill / 2
+        attach: list[tuple[str, int]] = []
+        for layer in span:
+            li = li_of[layer]
+            g, idx = grids[li], node_index[li]
+            c = _node_at(g, idx, x, y)
+            if c < 0:
+                continue
+            i = int(math.floor((x - g.x0) / g.h))
+            j = int(math.floor((y - g.y0) / g.h))
+            nbs = [(j, i + 1), (j, i - 1), (j + 1, i), (j - 1, i)]
+            interior = (0 <= j < g.ny and 0 <= i < g.nx and idx[j, i] == c and g.coverage[j, i] >= FULL
+                        and all(0 <= jj < g.ny and 0 <= ii < g.nx and idx[jj, ii] >= 0 and g.coverage[jj, ii] >= FULL
+                                for jj, ii in nbs))
+            h = g.h
+            r0 = PEACEMAN_R0 * h
+            node = c
+            if interior:
+                t = st.layer(layer).thickness
+                g_link = sigma * t
+                if r_w >= FULL * h:
+                    jj, ii = np.mgrid[max(0, j - int(r_w / h) - 1): min(g.ny, j + int(r_w / h) + 2),
+                                      max(0, i - int(r_w / h) - 1): min(g.nx, i + int(r_w / h) + 2)]
+                    cx = g.x0 + (ii + 0.5) * h
+                    cy = g.y0 + (jj + 0.5) * h
+                    ids = idx[jj, ii]
+                    inside = ((cx - x) ** 2 + (cy - y) ** 2 <= r_w * r_w) & (ids >= 0)
+                    cells = np.unique(np.append(ids[inside], c))
+                    out.discs.append((cells, Point(x, y).buffer(r_w, quad_segs=16)))
+                elif r_w > r0:
+                    f = 1.0 / (1.0 - (2.0 / math.pi) * math.log(r_w / r0))
+                    for jj, ii in nbs:
+                        out.extra.append((c, int(idx[jj, ii]), (f - 1.0) * g_link))
+                else:
+                    node = n_cells + out.n_aux
+                    out.n_aux += 1
+                    out.extra.append((node, c, 2 * math.pi * g_link / math.log(r0 / r_w)))
+            attach.append((layer, node))
+        for (la, na), (lb, nb) in zip(attach, attach[1:]):
+            out.barrel.append((na, nb, via_segment_conductance(drill, plating, st.z_center(la, lb), rho)))
+    return out
+
+
+def via_links(board: Board, net: str, layers: list[str], grids: list[LayerGrid], node_index: np.ndarray,
+              rho: float = RHO_CU_20, plating: float = PLATING_DEFAULT_M) -> list[tuple[int, int, float]]:
+    """Barrel links only (layer-to-layer), for inspection and tests."""
+    n_cells = int(node_index.max()) + 1
+    return via_attachments(board, net, layers, grids, node_index, n_cells, 1.0 / rho, rho, plating).barrel

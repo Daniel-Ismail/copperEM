@@ -1,0 +1,95 @@
+# EM Solver
+
+PCB-level power-integrity analysis for KiCad boards: DC IR drop and PDN impedance, with
+results you can trust because every solver is checked against closed-form answers.
+
+This repository holds the **engine** (`engine/`, Python). The desktop app (Tauri + React) and the
+KiCad bridge add-on are separate milestones that talk to the engine over JSON-RPC
+(`docs/rpc.md`). Design: `docs/superpowers/specs/2026-12-12-em-solver-design.md`.
+
+## Install
+
+```bash
+python -m venv .venv && . .venv/bin/activate     # Python 3.11+
+pip install -e "engine[dev]"
+```
+
+## Use
+
+```bash
+emsolver run examples/demo/demo.project.toml        # solve every rail, write results/
+emsolver classify examples/demo/demo.kicad_pcb      # net classes with the rule that fired
+emsolver validate                                   # run the validation suite
+emsolver serve                                      # JSON-RPC on stdin/stdout (for the app)
+```
+
+Exit codes for `run`: 0 every rail passes, 1 a rail fails its budget or Z_target, 2 setup error
+(the message names the problem and close matches, for example `U9 not found on the board; did you mean U5, U3, U1?`).
+
+Demo output:
+
+```
++0V85_CORE  DC   worst drop 35.7 mV at U1 (band 32.5 mV to 39.7 mV), budget 25.5 mV: FAIL  [converged, delta 0.2 %]
+            PDN  FAIL: |Z| = 9.17 mOhm at 0.841 MHz exceeds Z_target 8.50 mOhm; first plane mode 786 MHz
+                 unconfirmed models: C30 group 100nF 0201
+```
+
+## Project file
+
+TOML, paths relative to the file. See `examples/demo/demo.project.toml` for every field.
+
+```toml
+version = 1
+board = "demo.kicad_pcb"
+
+[[rail]]
+net = "+0V85_CORE"
+voltage = 0.85
+budget_pct = 3.0          # DC drop budget
+ripple_pct = 3.0          # with load_step_a sets Z_target = V * ripple / step
+load_step_a = 3.0
+fmax_hz = 100e6
+temp_c = 45.0
+source = { ref = "U3" }
+sinks = [ { ref = "U1", current_a = 9.0 }, { ref = "U5", current_a = 2.5 } ]
+```
+
+## What the engine does (M1)
+
+| Part | Model |
+|---|---|
+| KiCad import | `.kicad_pcb` from KiCad 6 to 10 (net numbers or KiCad 10 net names), stackup with sub-layers, rotated and flipped footprints (checked against KiCad's own pcbnew), arcs, zone fills. Warns when zones need refilling. |
+| DC IR drop | Copper rasterised per layer (exact area coverage), coverage-weighted conductance network, vias and plated holes as barrel resistances, pads as equipotential contacts, copper resistivity at the given temperature. Solved at h and h/2 (h/4 if needed): converged when the worst drop changes < 2 %. Band for ±10 % copper thickness. |
+| Net classes | Rules: switch node of a regulator, power, RF, high-speed, analog, low-speed. Every rule result is unconfirmed until accepted. |
+| PDN Z(f) | Decap banks (auto-detected, grouped by value and package) + VRM R/L + plane capacitance, in series with the plane pair's cavity modes (dielectric and conductor loss). Tolerance envelope over ESL, DC-bias derating and εr corners. |
+| Provenance | `manifest.json`: input and project hashes, engine version, settings, convergence, unconfirmed inputs, validation status. Identical inputs give byte-identical manifests. |
+
+## Validation
+
+Every case compares the engine with an answer that does not come from the engine
+(`validation/README.md`):
+
+| Case | Reference | Result |
+|---|---|---|
+| Strip resistance (aligned, unaligned, contact thinner than a cell) | ρ(L − contact)/(w·t) | within 0.5 % |
+| Annulus spreading | ln(b/a)/(2πσt) | 0.07 % to 0.5 % from h = 0.1 to 0.4 mm |
+| Via into a plane | R_barrel + ln(b/r_w)/(2πσt) | within 0.12 % from h = 0.06 to 1.2 mm |
+| Via chain | R_via / N | within 2 % |
+| Decap series resonance | \|Z(f₀)\| = ESR | exact |
+| Plane capacitance, first cavity mode | ε₀εᵣA/d, c/(2a√εᵣ) | 1 %, 2 % |
+
+Performance gate: a 4-layer 100 × 100 mm board with two planes, 200 vias and two BGA loads
+converges in about 6 s (`pytest -m perf`).
+
+## Known limits of M1
+
+* PDN uses one lumped node for all decaps and a rectangular cavity for the plane (flagged in the
+  results when the plane is irregular). A multi-port plane model is the next PDN step.
+* Backdrilled vias are modelled over their full span (warned).
+* Default decap models (ESR 20 mΩ, ESL by package + 0.3 nH mounting) are marked unconfirmed and
+  keep a result from being "validated" until replaced by datasheet or vendor values.
+
+## Licence
+
+To be decided before release. The engine links only permissive libraries (NumPy, SciPy,
+Shapely, pyamg). GPL tools are never linked; they will only run as separate processes.

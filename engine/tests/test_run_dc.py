@@ -52,6 +52,6 @@ def test_net_typo_message():
 
 
 def test_auto_h_scales_with_board():
-    assert auto_h(DEMO_B, "+0V85_CORE") == pytest.approx(93e-3 / 400, rel=0.02)
+    assert auto_h(DEMO_B, "+0V85_CORE") == pytest.approx(93e-3 / 300, rel=0.02)
     b, _ = strip_board(20e-3, 1e-3, 35e-6)
-    assert auto_h(b, "N") == pytest.approx(0.05e-3, rel=0.01)
+    assert auto_h(b, "N") == pytest.approx(20.1e-3 / 300, rel=0.01)
