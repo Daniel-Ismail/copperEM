@@ -175,6 +175,34 @@ test('confirmClass keeps the current class as an override', async () => {
   expect(client.last('nets.classify').params.overrides.GND).toBe('low_speed')
 })
 
+test('overrideClasses makes one classify call for many nets', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  const before = client.count('nets.classify')
+  await s.getState().overrideClasses({ GND: 'power', VDD: 'power', DDR_DQ0: 'rf' })
+  expect(client.count('nets.classify') - before).toBe(1)
+  expect(client.last('nets.classify').params.overrides).toMatchObject({ GND: 'power', VDD: 'power', DDR_DQ0: 'rf' })
+  expect(s.getState().project!.dirty).toBe(true)
+  expect(s.getState().classifying).toBe(false)
+})
+
+test('confirmClasses makes one classify call', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  const before = client.count('nets.classify')
+  await s.getState().confirmClasses(['GND', 'VDD', 'DDR_DQ0'])
+  expect(client.count('nets.classify') - before).toBe(1)
+  expect(client.last('nets.classify').params.overrides).toMatchObject({ GND: 'low_speed', VDD: 'low_speed', DDR_DQ0: 'low_speed' })
+})
+
+test('classifying is true while a classify call is in flight; a failure is logged and rethrown', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  client.on('nets.classify', () => { throw new EngineError(-1, 'boom') })
+  const pr = s.getState().overrideClasses({ GND: 'power' })
+  expect(s.getState().classifying).toBe(true)
+  await expect(pr).rejects.toThrow('boom')
+  expect(s.getState().classifying).toBe(false)
+  expect(s.getState().log.some(l => l.level === 'error' && l.text.includes('boom'))).toBe(true)
+})
+
 test('updateRail marks the project dirty', async () => {
   await s.getState().openProject('/p/demo.project.toml')
   s.getState().updateRail(0, { voltage: 1.2 })
