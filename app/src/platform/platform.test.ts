@@ -91,3 +91,10 @@ test('printReport opens the report window through the shell command', async () =
   await tauriPlatform.printReport('/o/r.html')
   expect(invoke).toHaveBeenCalledWith('print_report', { path: '/o/r.html' })
 })
+
+test('the desktop platform reads the notices through the shell command and passes its error on', async () => {
+  invoke.mockResolvedValueOnce('NOTICES TEXT')
+  expect(await tauriPlatform.thirdPartyNotices!()).toBe('NOTICES TEXT')
+  invoke.mockRejectedValueOnce('no such file')
+  await expect(tauriPlatform.thirdPartyNotices!()).rejects.toThrow('no such file')
+})

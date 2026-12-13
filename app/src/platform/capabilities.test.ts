@@ -18,3 +18,11 @@ test('the fs plugin is not part of the app, and the shell plugin is Rust-only', 
   const pkg = JSON.parse(readFileSync(resolve(process.cwd(), 'package.json'), 'utf8')) as { dependencies: Record<string, string> }
   expect(Object.keys(pkg.dependencies).filter(d => /plugin-(fs|shell)$/.test(d))).toEqual([])
 })
+
+test('every bundle ships THIRD_PARTY_NOTICES as a resource (R53a)', () => {
+  const conf = JSON.parse(read('tauri.conf.json')) as { bundle: { resources: Record<string, string> | string[] } }
+  const res = conf.bundle.resources
+  const list = Array.isArray(res) ? res : Object.keys(res)
+  expect(list).toContain('resources/THIRD_PARTY_NOTICES.txt')
+  expect(read('resources/THIRD_PARTY_NOTICES.txt').length).toBeGreaterThan(0)
+})

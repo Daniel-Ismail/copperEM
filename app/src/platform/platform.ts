@@ -10,6 +10,8 @@ export interface Platform {
   saveFileDialog(kind: 'project' | 'report-html'): Promise<string | null>
   watchFile(path: string, cb: () => void): Promise<() => void>
   printReport(htmlPath: string): Promise<void>
+  /** The THIRD_PARTY_NOTICES text that ships with the app (a bundled resource); absent where there is none. */
+  thirdPartyNotices?(): Promise<string>
 }
 
 /** `?project=` of the page, if any (the browser/dev entry also opens it on start). */
@@ -73,5 +75,12 @@ export const tauriPlatform: Platform = {
   },
   async printReport(htmlPath) {
     await invoke('print_report', { path: htmlPath })
+  },
+  async thirdPartyNotices() {
+    try {
+      return await invoke<string>('third_party_notices')
+    } catch (e) {
+      throw new Error(typeof e === 'string' ? e : e instanceof Error ? e.message : String(e))
+    }
   },
 }
