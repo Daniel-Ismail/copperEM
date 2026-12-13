@@ -126,7 +126,7 @@ export interface PdnResult {
   z_hi: number[]
   z_target: number
   f_max: number
-  markers: { M1: [number, number] | null; M2: number; M3: [number, number] | null }
+  markers: { M1: [number, number] | null; M2: [number, number]; M3: [number, number] | null }
   unconfirmed: boolean
   warnings: Warning[]
   decaps: DecapGroup[]

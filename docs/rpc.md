@@ -33,7 +33,7 @@ for them returns error 1004. Fetch a result before starting two more runs if it 
 `pdn.run.f` is the 80-per-decade grid from 100 kHz to 1 GHz plus points added around every local
 maximum of |Z| and of `z_hi` until the step there is 0.01 % in frequency, so its length varies.
 `markers.M1` is the worst point `[f, |Z|]` of the first band (up to `f_max`) where |Z| exceeds
-`z_target`, or `null`; `M2` is |Z| at `f_max`; `M3` is the first cavity mode (`null` with no plane).
+`z_target`, or `null`; `M2` is the point `[f_max, |Z|]` at `f_max`; `M3` is the point `[f, |Z|]` of the first cavity mode (`null` with no plane).
 
 `pdn.run.share` and `z_elem` have one entry per element of the lumped network, in this order:
 `VRM`, each decap group by its `name` (as in `decaps`), and `Plane C` (the static plane capacitance;
