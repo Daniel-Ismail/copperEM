@@ -1,35 +1,35 @@
 import { beforeEach, expect, test, vi } from 'vitest'
 
-type Cb = (e: { payload: unknown }) => void
-const listeners = new Map<string, Set<Cb>>()
+// The engine's output reaches a transport through the tauri::ipc::Channel it passes to engine_start / engine_restart: JSON
+// messages {kind, gen, ...} and, for a stdout line of 64 KiB or more, the line's raw UTF-8 bytes (an ArrayBuffer).
+type Msg = ArrayBuffer | { kind: 'line' | 'log' | 'exit'; gen: number; line?: string; code?: number | null; reason?: string }
+const { channels, FakeChannel } = vi.hoisted(() => {
+  const channels: { onmessage: (m: unknown) => void }[] = []
+  class FakeChannel { onmessage: (m: unknown) => void; constructor(cb: (m: unknown) => void) { this.onmessage = cb; channels.push(this) } }
+  return { channels, FakeChannel }
+})
 const invoke = vi.fn(async (_cmd: string, _args?: unknown): Promise<unknown> => undefined)
-const unlisten = vi.fn()
-vi.mock('@tauri-apps/api/core', () => ({ invoke: (cmd: string, args?: unknown) => invoke(cmd, args) }))
-vi.mock('@tauri-apps/api/event', () => ({
-  listen: async (name: string, cb: Cb) => {
-    if (!listeners.has(name)) listeners.set(name, new Set())
-    listeners.get(name)!.add(cb)
-    return () => { unlisten(name); listeners.get(name)!.delete(cb) }
-  },
-}))
-const emit = (name: string, payload: unknown) => { for (const cb of [...(listeners.get(name) ?? [])]) cb({ payload }) }
+vi.mock('@tauri-apps/api/core', () => ({ invoke: (cmd: string, args?: unknown) => invoke(cmd, args), Channel: FakeChannel }))
 
 import { TauriTransport, createLogRelay, engineLogLevel } from './tauriTransport'
 import { EngineClient, EngineError } from './rpc'
 
 let gen = 0
 beforeEach(() => {
-  listeners.clear(); invoke.mockClear(); unlisten.mockClear()
+  channels.length = 0; invoke.mockClear()
   gen = 0
   invoke.mockImplementation(async (cmd: string) => (cmd === 'engine_start' || cmd === 'engine_restart' ? ++gen : undefined))
 })
 
-const line = (g: number, l: string) => emit('engine://line', { gen: g, line: l })
-const exit = (g: number, code: number | null) => emit('engine://exit', { gen: g, code })
+/** Delivers a message on channel `k` (0 = the first transport started in the test; default: the newest). */
+const msg = (m: Msg, k = channels.length - 1) => channels[k].onmessage(m)
+const line = (g: number, l: string, k?: number) => msg({ kind: 'line', gen: g, line: l }, k)
+const exit = (g: number, code: number | null, k?: number) => msg({ kind: 'exit', gen: g, code }, k)
+const raw = (s: string) => new TextEncoder().encode(s).buffer as ArrayBuffer
 
-test('start spawns through engine_start, binds the generation and sends through engine_send with it', async () => {
+test('start passes its own channel to engine_start, binds the generation and sends through engine_send with it', async () => {
   const t = await TauriTransport.start('engine_start')
-  expect(invoke).toHaveBeenCalledWith('engine_start', undefined)
+  expect(invoke).toHaveBeenCalledWith('engine_start', { channel: channels[0] })
   const got: string[] = []
   t.onLine(l => got.push(l))
   t.send('{"id":1}')
@@ -38,29 +38,41 @@ test('start spawns through engine_start, binds the generation and sends through 
   expect(got).toEqual(['{"jsonrpc":"2.0","id":1,"result":{}}'])
 })
 
-test('events of another generation are ignored, before and after the bind', async () => {
-  gen = 4 // the next engine is generation 5
-  const t = await TauriTransport.start('engine_restart')
-  const got: string[] = [], closed: string[] = [], logs: string[] = []
-  t.onLine(l => got.push(l)); t.onClose(r => closed.push(r)); t.onLog(l => logs.push(l))
-  line(4, 'from the old engine'); exit(4, 0)
-  emit('engine://log', { gen: 4, line: 'old stderr' })
-  line(6, 'from a newer one')
-  expect(got).toEqual([]); expect(closed).toEqual([]); expect(logs).toEqual([])
-  line(5, 'mine'); emit('engine://log', { gen: 5, line: 'my stderr' })
-  expect(got).toEqual(['mine']); expect(logs).toEqual(['my stderr'])
-  t.send('{}')
-  expect(invoke).toHaveBeenLastCalledWith('engine_send', { gen: 5, line: '{}' })
+test('a big line arrives as raw UTF-8 bytes and is delivered as text, in order with the JSON messages around it', async () => {
+  const t = await TauriTransport.start('engine_start')
+  const got: string[] = [], closed: string[] = []
+  t.onLine(l => got.push(l)); t.onClose(r => closed.push(r))
+  const big = JSON.stringify({ jsonrpc: '2.0', id: 2, result: { drop_mv: ['A'.repeat(70_000)], net: '/CPU/+0V85 µ "core"' } })
+  line(1, '{"jsonrpc":"2.0","method":"dc.progress","params":{}}')
+  msg(raw(big))
+  line(1, '{"jsonrpc":"2.0","id":3,"result":{}}')
+  exit(1, 0)
+  expect(got).toEqual(['{"jsonrpc":"2.0","method":"dc.progress","params":{}}', big, '{"jsonrpc":"2.0","id":3,"result":{}}'])
+  expect(closed).toEqual(['engine exited (code 0)'])
 })
 
-test('output that arrives before the generation is known is kept for the right generation', async () => {
+test('each engine generation has its own channel: the old engine output never reaches the new transport', async () => {
+  const a = await TauriTransport.start('engine_start')
+  const b = await TauriTransport.start('engine_restart')
+  const gotA: string[] = [], gotB: string[] = [], closedB: string[] = []
+  a.onLine(l => gotA.push(l)); b.onLine(l => gotB.push(l)); b.onClose(r => closedB.push(r))
+  a.close()
+  line(1, 'from the old engine', 0); exit(1, 0, 0); msg(raw('old big line'), 0)
+  expect(gotB).toEqual([]); expect(closedB).toEqual([]); expect(gotA).toEqual([])
+  line(2, 'mine', 1)
+  expect(gotB).toEqual(['mine'])
+  b.send('{}')
+  expect(invoke).toHaveBeenLastCalledWith('engine_send', { gen: 2, line: '{}' })
+})
+
+test('output that arrives before the generation is known is kept until the bind', async () => {
   let release: (g: number) => void = () => {}
   invoke.mockImplementationOnce(() => new Promise<number>(r => { release = r }))
   const lines: string[] = [], logs: string[] = []
   const p = TauriTransport.start('engine_start', { onLog: l => logs.push(l) })
-  await vi.waitFor(() => expect(listeners.get('engine://log')?.size).toBe(1)) // listening before the engine starts
-  emit('engine://log', { gen: 7, line: 'warming up' }); emit('engine://log', { gen: 6, line: 'stale' })
-  expect(logs).toEqual([]) // not yet known to be ours
+  await vi.waitFor(() => expect(channels).toHaveLength(1)) // the channel exists before the engine starts
+  msg({ kind: 'log', gen: 7, line: 'warming up' })
+  expect(logs).toEqual([]) // not dispatched before the bind
   release(7)
   const t = await p
   t.onLine(l => lines.push(l))
@@ -73,7 +85,7 @@ test('an exit before the generation is known closes the transport once it is bou
   let release: (g: number) => void = () => {}
   invoke.mockImplementationOnce(() => new Promise<number>(r => { release = r }))
   const p = TauriTransport.start('engine_start')
-  await vi.waitFor(() => expect(listeners.get('engine://exit')?.size).toBe(1))
+  await vi.waitFor(() => expect(channels).toHaveLength(1))
   exit(3, 2)
   release(3)
   const t = await p
@@ -82,7 +94,7 @@ test('an exit before the generation is known closes the transport once it is bou
   await vi.waitFor(() => expect(reasons).toEqual(['engine exited (code 2)']))
 })
 
-test('exit event closes the transport and a call in flight rejects promptly', async () => {
+test('exit message closes the transport and a call in flight rejects promptly', async () => {
   const t = await TauriTransport.start('engine_start')
   const client = new EngineClient(t)
   const reasons: string[] = []
@@ -101,12 +113,10 @@ test('exit event closes the transport and a call in flight rejects promptly', as
   expect(invoke).not.toHaveBeenCalledWith('engine_send', expect.objectContaining({ line: '{}' }))
 })
 
-test('a failed spawn is an error with the engine message, and leaves no listener behind', async () => {
+test('a failed spawn is an error with the engine message, and the channel is ignored from then on', async () => {
   invoke.mockRejectedValueOnce('Engine could not start: no such file')
   await expect(TauriTransport.start('engine_start')).rejects.toThrow('Engine could not start: no such file')
-  expect(listeners.get('engine://line')!.size).toBe(0)
-  expect(listeners.get('engine://exit')!.size).toBe(0)
-  expect(listeners.get('engine://log')!.size).toBe(0)
+  expect(() => line(1, 'late')).not.toThrow()
 })
 
 test('a failed or stale engine_send closes the transport with the reason', async () => {
@@ -118,14 +128,13 @@ test('a failed or stale engine_send closes the transport with the reason', async
   await vi.waitFor(() => expect(reasons).toEqual(['stale engine generation 1 (current 2)']))
 })
 
-test('close() removes every listener, so none is orphaned', async () => {
+test('close() detaches: nothing arriving afterwards is delivered', async () => {
   const t = await TauriTransport.start('engine_start')
-  const lines: string[] = []
-  t.onLine(l => lines.push(l))
+  const lines: string[] = [], logs: string[] = []
+  t.onLine(l => lines.push(l)); t.onLog(l => logs.push(l))
   t.close()
-  for (const n of ['engine://line', 'engine://exit', 'engine://log']) { expect(unlisten).toHaveBeenCalledWith(n); expect(listeners.get(n)!.size).toBe(0) }
-  line(1, 'late')
-  expect(lines).toEqual([])
+  line(1, 'late'); msg(raw('late big')); msg({ kind: 'log', gen: 1, line: 'late log' })
+  expect(lines).toEqual([]); expect(logs).toEqual([])
 })
 
 test('engineLogLevel: Traceback and ERROR lines are errors, the rest info', () => {
@@ -169,7 +178,7 @@ test('an exit event with a reason and no code (the plugin could not wait for the
   const client = new EngineClient(t, relay.pushLog)
   const p = client.call('engine.version', {})
   const rejected = expect(p).rejects.toMatchObject({ code: -1, message: 'engine stopped: engine process error: wait failed' })
-  emit('engine://exit', { gen: 1, code: null, reason: 'engine process error: wait failed' })
+  msg({ kind: 'exit', gen: 1, code: null, reason: 'engine process error: wait failed' })
   await rejected
   const errors = logLine.mock.calls.filter(c => c[0] === 'error')
   expect(errors).toEqual([['error', 'engine stopped: engine process error: wait failed']])

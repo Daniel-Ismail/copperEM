@@ -1,24 +1,27 @@
-// The engine sidecar as a Transport (Task 17). The Rust side (src-tauri/src/engine.rs) owns the process. Every spawn has a
-// generation number and every event carries it: `engine://line {gen, line}` (stdout), `engine://log {gen, line}` (stderr),
-// `engine://exit {gen, code, reason?}`. A transport belongs to ONE generation: it listens first, asks Rust to start the engine
-// (`engine_start` / `engine_restart` answer with the generation), binds to it, and ignores every other generation.
-import { invoke } from '@tauri-apps/api/core'
-import { listen, type UnlistenFn } from '@tauri-apps/api/event'
+// The engine sidecar as a Transport (Task 17, R66). The Rust side (src-tauri/src/engine.rs) owns the process. A transport
+// belongs to ONE engine generation: it creates a tauri::ipc::Channel, asks Rust to start the engine with it
+// (`engine_start` / `engine_restart` answer with the generation) and binds to that generation for `engine_send`. Everything
+// the engine says comes through that channel, in order: JSON messages `{kind: 'line' | 'log' | 'exit', gen, ...}` and, for a
+// stdout line of 64 KiB or more (a dc.result or board.geometry of a real board: tens of MB), the line's raw UTF-8 bytes as an
+// ArrayBuffer, which Tauri fetches over its IPC protocol instead of evaluating it as script.
+import { Channel, invoke } from '@tauri-apps/api/core'
 import type { LogLine } from './types'
 import type { Transport } from './transport'
 
 type Kind = 'line' | 'log' | 'exit'
-interface Ev { kind: Kind; gen: number; line?: string; code?: number | null; reason?: string }
-/** Events seen before the generation is known are held (bounded) and replayed for the right generation at the bind. */
-const EARLY_MAX = 2000
+interface Ev { kind: Kind; gen?: number; line?: string; code?: number | null; reason?: string }
+type Msg = ArrayBuffer | Ev
 
 const errText = (e: unknown) => (typeof e === 'string' ? e : e instanceof Error ? e.message : String(e))
+const utf8 = new TextDecoder('utf-8')
+/** stderr lines held by the log relay before the solver log exists. */
+const EARLY_MAX = 2000
 
 export class TauriTransport implements Transport {
   private lineCbs = new Set<(l: string) => void>()
   private closeCbs = new Set<(r: string) => void>()
   private logCbs = new Set<(l: string) => void>()
-  private unlisten: UnlistenFn[] = []
+  /** Messages that arrived before the generation was known: dispatched, in order, at the bind. */
   private early: Ev[] = []
   private gen: number | null = null
   private closed = false
@@ -28,22 +31,17 @@ export class TauriTransport implements Transport {
 
   /**
    * Starts (`engine_start`) or replaces (`engine_restart`) the engine and returns the transport bound to its generation.
-   * The listeners are attached before the command, so no output is missed; `onLog` receives its stderr from the first line.
+   * The channel exists before the command, so no output is missed; `onLog` receives its stderr from the first line.
    * A spawn failure rejects with Rust's message (`Engine could not start: …`).
    */
   static async start(cmd: 'engine_start' | 'engine_restart', o: { onLog?: (line: string) => void } = {}): Promise<TauriTransport> {
     const t = new TauriTransport()
     if (o.onLog) t.logCbs.add(o.onLog)
+    const channel = new Channel<Msg>((m) => t.handle(m))
     try {
-      const sub = (kind: Kind) => async (e: { payload: { gen: number; line?: string; code?: number | null; reason?: string } }) => { t.handle({ kind, ...e.payload }) }
-      t.unlisten.push(
-        await listen('engine://line', sub('line')),
-        await listen('engine://log', sub('log')),
-        await listen('engine://exit', sub('exit')),
-      )
-      t.bind(await invoke<number>(cmd))
+      t.bind(await invoke<number>(cmd, { channel }))
     } catch (e) {
-      t.dropListeners()
+      t.closed = true // nothing of a failed start is delivered
       throw new Error(errText(e))
     }
     return t
@@ -51,32 +49,28 @@ export class TauriTransport implements Transport {
 
   private bind(gen: number) {
     this.gen = gen
-    const early = this.early.splice(0)
-    for (const ev of early) if (ev.gen === gen) this.dispatch(ev)
+    for (const ev of this.early.splice(0)) this.dispatch(ev)
   }
 
-  private handle(ev: Ev) {
+  private handle(m: Msg) {
     if (this.closed) return
-    if (this.gen === null) { if (this.early.length < EARLY_MAX) this.early.push(ev); return }
-    if (ev.gen !== this.gen) return
+    // a JSON message has a kind; anything else is the bytes of a big stdout line (no instanceof: realms differ in tests)
+    const ev: Ev = typeof (m as Ev).kind === 'string' ? m as Ev : { kind: 'line', line: utf8.decode(m as ArrayBuffer) }
+    if (this.gen === null) { this.early.push(ev); return }
     this.dispatch(ev)
   }
 
   private dispatch(ev: Ev) {
+    if (this.closed) return
     if (ev.kind === 'line') for (const cb of [...this.lineCbs]) cb(ev.line ?? '')
     else if (ev.kind === 'log') for (const cb of [...this.logCbs]) cb(ev.line ?? '')
     else this.fireClose(ev.code === null || ev.code === undefined ? ev.reason ?? 'engine exited' : `engine exited (code ${ev.code})`)
-  }
-
-  private dropListeners() {
-    for (const u of this.unlisten.splice(0)) u()
   }
 
   private fireClose(reason: string) {
     if (this.closed) return
     this.closed = true
     this.closeReason = reason
-    this.dropListeners()
     for (const cb of [...this.closeCbs]) cb(reason)
   }
 
@@ -93,7 +87,7 @@ export class TauriTransport implements Transport {
     this.closeCbs.add(cb)
     return () => { this.closeCbs.delete(cb) }
   }
-  /** Detaches from the engine events and reports the close. It does not kill the process: `engine_restart` does that. */
+  /** Detaches from the engine's channel and reports the close. It does not kill the process: `engine_restart` does that. */
   close() { this.fireClose('closed by client') }
 }
 
