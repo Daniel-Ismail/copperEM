@@ -52,6 +52,8 @@ function script(c: FakeClient, board_id = 'b1') {
   c.on('dc.result', dcWire)
   c.on('pdn.run', pdnWire)
   c.on('report.export', (p: { path: string }) => ({ path: p.path, verdict: 'NOT SIGNED OFF' }))
+  c.on('board.close', { closed: true })
+  c.on('project.save', (p: { path: string }) => ({ path: p.path, sha256: 'x' }))
 }
 
 let clients: FakeClient[]
@@ -281,4 +283,57 @@ test('the menu Restart engine and the status bar Restart share one restart', asy
   release()
   await waitFor(() => expect(store.getState().engine.status).toBe('ready'))
   expect(createClient).toHaveBeenCalledTimes(2) // the first start and one restart
+})
+
+// ---- Final fix wave ----------------------------------------------------------------------------------------------------
+
+test('a disk change with no results shows Board changed on disk — Reload, and Reload re-opens the board (I17)', async () => {
+  let fire: () => void = () => {}
+  platform.watchFile = async (_p, cb) => { fire = cb; return () => {} }
+  await mount()
+  expect(screen.queryByRole('alert')).toBeNull()
+  clients[0].on('board.open', { ...board, board_id: 'b7' })
+  act(() => fire())
+  const banner = screen.getByRole('alert', { name: 'Board changed on disk' })
+  expect(banner.textContent).toContain('Board changed on disk — Reload')
+  fireEvent.click(within(banner).getByRole('button', { name: 'Reload' }))
+  await waitFor(() => expect(store.getState().project!.board.board_id).toBe('b7'))
+  expect(screen.queryByRole('alert')).toBeNull()
+  expect(clients[0].count('dc.run')).toBe(0)
+})
+
+test('Open project with unsaved changes asks Save / Discard / Cancel in the window (I7)', async () => {
+  await mount()
+  act(() => { store.getState().updateRail(0, { voltage: 0.9 }) })
+  fireEvent.click(screen.getByRole('menuitem', { name: 'File' }))
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Open project…' }))
+  let dlg = await screen.findByRole('dialog', { name: 'Unsaved changes' })
+  expect(dlg.textContent).toContain('demo.project.toml has unsaved changes')
+  fireEvent.click(within(dlg).getByRole('button', { name: 'Cancel' }))
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(platform.openFileDialog).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole('menuitem', { name: 'File' }))
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Open project…' }))
+  dlg = await screen.findByRole('dialog', { name: 'Unsaved changes' })
+  fireEvent.click(within(dlg).getByRole('button', { name: 'Save' }))
+  await waitFor(() => expect(clients[0].last('project.open').params.path).toBe('/p/other.project.toml'))
+  expect(clients[0].last('project.save').params.path).toBe('/p/demo.project.toml')
+})
+
+test('the window close is guarded through the platform: it asks only while there are unsaved changes (I7)', async () => {
+  let guard: Parameters<NonNullable<Platform['guardClose']>>[0] | undefined
+  const release = vi.fn()
+  platform.guardClose = (g) => { guard = g; return release }
+  await mount()
+  expect(guard!.dirty()).toBe(false)
+  expect(await guard!.confirm()).toBe(true)
+  const seen: boolean[] = []
+  const unsub = guard!.subscribe(() => seen.push(guard!.dirty()))
+  act(() => { store.getState().updateRail(0, { voltage: 0.9 }) })
+  expect(seen.at(-1)).toBe(true)
+  unsub()
+  const answer = guard!.confirm()
+  const dlg = await screen.findByRole('dialog', { name: 'Unsaved changes' })
+  fireEvent.click(within(dlg).getByRole('button', { name: 'Discard' }))
+  expect(await answer).toBe(true)
 })

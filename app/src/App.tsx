@@ -12,6 +12,7 @@ import { Tabs } from './shell/Tabs'
 import { StatusBar } from './shell/StatusBar'
 import { StaleBanner } from './shell/StaleBanner'
 import { AboutDialog } from './shell/AboutDialog'
+import { UnsavedDialog } from './shell/UnsavedDialog'
 import { buildMenus, makeCommands, menuState } from './shell/commands'
 import { LeftPanel } from './panels/LeftPanel'
 import { RightPanel } from './panels/RightPanel'
@@ -62,6 +63,7 @@ export default function App({ createClient, platform, onReady }: AppProps) {
         ? <StoreProvider store={store}><Workbench createClient={createClient} platform={platform} /></StoreProvider>
         : <Starting error={error} />}
       <PathDialog />
+      <UnsavedDialog />
     </>
   )
 }
@@ -80,6 +82,12 @@ function Workbench({ createClient, platform }: { createClient: () => Promise<Eng
   const m = useApp(useShallow(menuState))
   const [about, setAbout] = useState(false)
   const menus = useMemo(() => buildMenus(m, cmds, () => setAbout(true)), [m, cmds])
+  // I7: closing the window with unsaved changes asks Save / Discard / Cancel (desktop) or the browser's leave-page question
+  useEffect(() => platform.guardClose?.({
+    dirty: () => store.getState().project?.dirty === true,
+    subscribe: (cb) => store.subscribe((s, prev) => { if (s.project?.dirty !== prev.project?.dirty) cb() }),
+    confirm: cmds.confirmClose,
+  }), [store, platform, cmds])
   const { railNet, board, project, hasPdn } = useApp(useShallow((s) => ({
     railNet: s.project?.rails[s.activeRail]?.net || undefined,
     board: s.project ? `${basename(s.project.boardPath)} · ${s.project.board.layers.length} layers` : 'No board loaded',

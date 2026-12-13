@@ -3,18 +3,20 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 const invoke = vi.fn(async (_c: string, _a?: unknown): Promise<unknown> => undefined)
 const open = vi.fn(async (_o?: unknown): Promise<unknown> => null)
 const save = vi.fn(async (_o?: unknown): Promise<unknown> => null)
-const listeners = new Map<string, Set<() => void>>()
+const listeners = new Map<string, Set<(e?: unknown) => void>>()
 const unlisten = vi.fn()
 vi.mock('@tauri-apps/api/core', () => ({ invoke: (c: string, a?: unknown) => invoke(c, a) }))
 vi.mock('@tauri-apps/plugin-dialog', () => ({ open: (o?: unknown) => open(o), save: (o?: unknown) => save(o) }))
 vi.mock('@tauri-apps/api/event', () => ({
-  listen: async (name: string, cb: () => void) => {
+  listen: async (name: string, cb: (e?: unknown) => void) => {
     if (!listeners.has(name)) listeners.set(name, new Set())
     listeners.get(name)!.add(cb)
     return () => { unlisten(name); listeners.get(name)!.delete(cb) }
   },
 }))
-const emitChanged = () => { for (const cb of [...(listeners.get('board://changed') ?? [])]) cb() }
+/** A change seen by the shell's current watch: the event carries the generation the last `watch_board` was given. */
+const lastGen = () => (invoke.mock.calls.filter(c => c[0] === 'watch_board').at(-1)?.[1] as { gen: number } | undefined)?.gen
+const emitChanged = () => { for (const cb of [...(listeners.get('board://changed') ?? [])]) cb({ payload: { gen: lastGen() } }) }
 
 import { browserPlatform, tauriPlatform } from './platform'
 import { answerPath, currentPathRequest } from './pathPrompt'
@@ -47,7 +49,7 @@ test('tauri dialogs filter by kind and return the picked path or null', async ()
 test('watchFile is a thin wrapper: the shell watches, the board://changed event calls back, the unsubscribe stops the shell', async () => {
   const cb = vi.fn()
   const stop = await tauriPlatform.watchFile('/p/demo.kicad_pcb', cb)
-  expect(invoke).toHaveBeenCalledWith('watch_board', { path: '/p/demo.kicad_pcb' })
+  expect(invoke).toHaveBeenCalledWith('watch_board', { path: '/p/demo.kicad_pcb', gen: lastGen() })
   expect(cb).not.toHaveBeenCalled()
   emitChanged()
   expect(cb).toHaveBeenCalledTimes(1)
@@ -97,4 +99,76 @@ test('the desktop platform reads the notices through the shell command and passe
   expect(await tauriPlatform.thirdPartyNotices!()).toBe('NOTICES TEXT')
   invoke.mockRejectedValueOnce('no such file')
   await expect(tauriPlatform.thirdPartyNotices!()).rejects.toThrow('no such file')
+})
+
+// ---- Final fix wave ----------------------------------------------------------------------------------------------------
+
+test('a save path picked without its extension gets it (GTK does not add it) (I18)', async () => {
+  save.mockResolvedValueOnce('/o/report')
+  expect(await tauriPlatform.saveFileDialog('report-html')).toBe('/o/report.html')
+  save.mockResolvedValueOnce('/o/rev2')
+  expect(await tauriPlatform.saveFileDialog('project')).toBe('/o/rev2.toml')
+  save.mockResolvedValueOnce('/o/Report.HTML')
+  expect(await tauriPlatform.saveFileDialog('report-html')).toBe('/o/Report.HTML')
+  save.mockResolvedValueOnce('/o/demo.project.toml')
+  expect(await tauriPlatform.saveFileDialog('project')).toBe('/o/demo.project.toml')
+  save.mockResolvedValueOnce(null)
+  expect(await tauriPlatform.saveFileDialog('project')).toBeNull()
+  const p = browserPlatform.saveFileDialog('report-html')
+  answerPath(currentPathRequest()!.id, '/o/typed')
+  expect(await p).toBe('/o/typed.html')
+})
+
+test('board://changed carries the watch generation; a late event of an earlier watch is ignored (I15)', async () => {
+  const emit = (gen: number) => { for (const cb of [...(listeners.get('board://changed') ?? [])]) (cb as (e: unknown) => void)({ payload: { gen } }) }
+  const cbOld = vi.fn(), cbNew = vi.fn()
+  const stopOld = await tauriPlatform.watchFile('/p/a.kicad_pcb', cbOld)
+  const genOld = (invoke.mock.calls.at(-1)![1] as { gen: number }).gen
+  emit(genOld); expect(cbOld).toHaveBeenCalledTimes(1)
+  stopOld() // the store stops the old watch before it starts the new one
+  await tauriPlatform.watchFile('/p/b.kicad_pcb', cbNew)
+  const genNew = (invoke.mock.calls.at(-1)![1] as { gen: number }).gen
+  expect(invoke.mock.calls.at(-1)).toEqual(['watch_board', { path: '/p/b.kicad_pcb', gen: genNew }])
+  expect(genNew).toBeGreaterThan(genOld)
+  emit(genOld) // the previous watch's debounced event arrives after the switch
+  expect(cbNew).not.toHaveBeenCalled(); expect(cbOld).toHaveBeenCalledTimes(1)
+  emit(genNew)
+  expect(cbNew).toHaveBeenCalledTimes(1)
+})
+
+test('desktop close guard: the shell learns the dirty state; a close request runs the confirm step and closes on yes (I7)', async () => {
+  let dirty = false
+  const subs = new Set<() => void>()
+  const confirm = vi.fn(async () => true)
+  const release = tauriPlatform.guardClose!({ dirty: () => dirty, subscribe: (cb) => { subs.add(cb); return () => subs.delete(cb) }, confirm })
+  await vi.advanceTimersByTimeAsync(0)
+  expect(invoke).toHaveBeenCalledWith('set_dirty', { dirty: false })
+  dirty = true; for (const cb of subs) cb()
+  expect(invoke).toHaveBeenCalledWith('set_dirty', { dirty: true })
+  const n = invoke.mock.calls.length
+  for (const cb of subs) cb() // unchanged: not sent again
+  expect(invoke.mock.calls.length).toBe(n)
+  for (const cb of [...(listeners.get('app://close-requested') ?? [])]) cb()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(confirm).toHaveBeenCalledTimes(1)
+  expect(invoke).toHaveBeenCalledWith('close_window', undefined)
+  confirm.mockResolvedValueOnce(false)
+  const closes = invoke.mock.calls.filter(c => c[0] === 'close_window').length
+  for (const cb of [...(listeners.get('app://close-requested') ?? [])]) cb()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(invoke.mock.calls.filter(c => c[0] === 'close_window').length).toBe(closes)
+  release()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(subs.size).toBe(0); expect(unlisten).toHaveBeenCalledWith('app://close-requested')
+})
+
+test('browser close guard: beforeunload asks only while dirty (I7)', () => {
+  let dirty = false
+  const release = browserPlatform.guardClose!({ dirty: () => dirty, subscribe: () => () => {}, confirm: async () => true })
+  const fire = () => { const e = new Event('beforeunload', { cancelable: true }); window.dispatchEvent(e); return e.defaultPrevented }
+  expect(fire()).toBe(false)
+  dirty = true
+  expect(fire()).toBe(true)
+  release()
+  expect(fire()).toBe(false)
 })

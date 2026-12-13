@@ -1,5 +1,6 @@
 //! Board file watching (R45). The webview has no file system access: the shell watches the open project's board itself
-//! and emits `board://changed` (no payload) when its copper may have changed on disk.
+//! and emits `board://changed` when its copper may have changed on disk. The payload `{gen}` is the generation the
+//! webview gave `watch_board` (I15): a late, debounced event of an earlier watch is told from the current one.
 //!
 //! The board's parent folder is watched, non-recursively, and events are filtered by file name: KiCad and most editors
 //! save by writing a temporary file and renaming it over the board, which would end a watch on the file's own inode.
@@ -14,11 +15,18 @@ use std::time::Duration;
 
 use notify::event::{ModifyKind, RenameMode};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 
 /// Quiet time after the last change before `board://changed` is emitted.
 pub const DEBOUNCE: Duration = Duration::from_millis(500);
 pub const CHANGED_EVENT: &str = "board://changed";
+
+/// The `board://changed` payload: the generation of the watch that saw the change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Changed {
+    pub gen: u64,
+}
 
 /// Whether `event` means the content of the board file called `name` may have changed: create, modify of the data and
 /// rename-to (the last step of a rename-save). Access, metadata-only changes, removals and renames away are not changes,
@@ -97,13 +105,18 @@ pub fn start_watch(path: &str, window: Duration, on_change: impl Fn() + Send + '
 pub struct BoardWatcher(Mutex<Option<BoardWatch>>);
 
 impl BoardWatcher {
-    /// Replaces the active watch (the old one stops) with a watch on `path`.
-    pub fn watch(&self, app: &AppHandle, path: &str) -> Result<(), String> {
+    /// Replaces the active watch (the old one stops) with a watch on `path`; each change is passed to `emit` tagged `gen`.
+    pub fn watch_with(&self, path: &str, gen: u64, emit: impl Fn(Changed) + Send + 'static) -> Result<(), String> {
         self.stop(); // a failed switch must not leave the previous board watched
-        let handle = app.clone();
-        let w = start_watch(path, DEBOUNCE, move || { let _ = handle.emit(CHANGED_EVENT, ()); })?;
+        let w = start_watch(path, DEBOUNCE, move || emit(Changed { gen }))?;
         *self.0.lock().map_err(|e| e.to_string())? = Some(w);
         Ok(())
+    }
+
+    /// `watch_with`, emitting `board://changed` to the webview.
+    pub fn watch(&self, app: &AppHandle, path: &str, gen: u64) -> Result<(), String> {
+        let handle = app.clone();
+        self.watch_with(path, gen, move |c| { let _ = handle.emit(CHANGED_EVENT, c); })
     }
 
     /// Stops watching. Safe when nothing is watched.
@@ -113,8 +126,8 @@ impl BoardWatcher {
 }
 
 #[tauri::command]
-pub fn watch_board(app: AppHandle, state: tauri::State<'_, BoardWatcher>, path: String) -> Result<(), String> {
-    state.watch(&app, &path)
+pub fn watch_board(app: AppHandle, state: tauri::State<'_, BoardWatcher>, path: String, gen: u64) -> Result<(), String> {
+    state.watch(&app, &path, gen)
 }
 
 #[tauri::command]
@@ -276,6 +289,29 @@ mod tests {
         drop(w);
         std::fs::write(&board, "y").unwrap();
         assert!(!fired(&rx, 500));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn each_change_carries_the_generation_of_the_watch_that_saw_it() {
+        // I15: the webview ignores a late (debounced) event of an earlier watch by its generation
+        assert_eq!(serde_json::to_value(Changed { gen: 7 }).unwrap(), serde_json::json!({ "gen": 7 }));
+        let d = scratch("gen");
+        let (a, b) = (d.join("a.kicad_pcb"), d.join("b.kicad_pcb"));
+        std::fs::write(&a, "a").unwrap();
+        std::fs::write(&b, "b").unwrap();
+        let w = BoardWatcher::default();
+        let (tx, rx) = mpsc::channel::<Changed>();
+        let tx2 = tx.clone();
+        w.watch_with(a.to_str().unwrap(), 3, move |c| { let _ = tx.send(c); }).unwrap();
+        std::thread::sleep(Duration::from_millis(150));
+        std::fs::write(&a, "a2").unwrap();
+        assert_eq!(rx.recv_timeout(Duration::from_secs(3)).unwrap().gen, 3);
+        w.watch_with(b.to_str().unwrap(), 4, move |c| { let _ = tx2.send(c); }).unwrap();
+        std::thread::sleep(Duration::from_millis(150));
+        std::fs::write(&b, "b2").unwrap();
+        assert_eq!(rx.recv_timeout(Duration::from_secs(3)).unwrap().gen, 4);
+        w.stop();
         let _ = std::fs::remove_dir_all(&d);
     }
 
