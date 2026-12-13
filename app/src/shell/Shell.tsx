@@ -7,6 +7,8 @@ export const LEFT_PX = 264
 export const RIGHT_PX = 300
 export const DOCK_MIN_PX = 96
 export const DOCK_COLLAPSED_PX = 26
+export const DOCK_MAX_FRACTION = 0.4
+export const DOCK_MAX_PX = 4000
 
 const region = (extra: React.CSSProperties): React.CSSProperties => ({ minWidth: 0, minHeight: 0, overflow: 'hidden', ...extra })
 const panel = (side: 'left' | 'right', open: boolean): React.CSSProperties => region({
@@ -20,18 +22,19 @@ export function Shell({ menu, toolbar, left, right, tabs, center, dock, status, 
   center: ReactNode; dock: ReactNode; status: ReactNode
   layout: Layout; onLayout: (l: Layout) => void
 }) {
-  const dockPx = layout.dockOpen ? Math.max(DOCK_MIN_PX, layout.dockPx) : DOCK_COLLAPSED_PX
+  // Open dock: at least 96px, at most 40% of the centre, so the board row keeps the larger share at any window size.
+  const dockRow = layout.dockOpen ? `minmax(${DOCK_MIN_PX}px, min(${Math.max(DOCK_MIN_PX, layout.dockPx)}px, ${DOCK_MAX_FRACTION * 100}%))` : `${DOCK_COLLAPSED_PX}px`
   return (
     <div data-region="shell" style={{ display: 'grid', height: '100%', gridTemplateRows: '24px 30px minmax(0, 1fr) 22px', background: 'var(--bg)' }}>
       <div style={region({})}>{menu}</div>
       <div style={region({})}>{toolbar}</div>
       <div data-region="main" style={{ display: 'grid', minHeight: 0, gridTemplateColumns: `${layout.leftOpen ? LEFT_PX : 0}px minmax(0, 1fr) ${layout.rightOpen ? RIGHT_PX : 0}px` }}>
         <aside data-region="left" style={panel('left', layout.leftOpen)}>{left}</aside>
-        <section data-region="centre" style={region({ display: 'grid', background: '#131518', gridTemplateRows: `26px minmax(0, 1fr) ${layout.dockOpen ? 5 : 0}px ${dockPx}px` })}>
+        <section data-region="centre" style={region({ display: 'grid', background: '#131518', gridTemplateRows: `26px minmax(0, 1fr) ${layout.dockOpen ? 5 : 0}px ${dockRow}` })}>
           <div style={region({})}>{tabs}</div>
           <div style={region({ position: 'relative' })}>{center}</div>
           {layout.dockOpen
-            ? <Splitter valuePx={dockPx} onChange={(px) => onLayout({ ...layout, dockPx: Math.max(DOCK_MIN_PX, Math.round(px)) })} />
+            ? <Splitter valuePx={layout.dockPx} onChange={(px) => onLayout({ ...layout, dockPx: Math.min(DOCK_MAX_PX, Math.max(DOCK_MIN_PX, Math.round(px))) })} />
             : <div />}
           <div data-region="dock" style={region({ background: 'var(--panel)', display: 'flex', flexDirection: 'column' })}>{dock}</div>
         </section>

@@ -10,3 +10,6 @@ test('layerColor covers In3..In30', () => {
 test('unknown copper layers fall back to muted grey', () => {
   expect(layerColor('In31.Cu')).toBe('#8A929C')
 })
+test('In3..In6 are the KiCad default theme values (builtin_color_themes.h)', () => {
+  expect([3, 4, 5, 6].map((i) => layerColor(`In${i}.Cu`))).toEqual(['#4FCBCB', '#DB628B', '#A7A5C6', '#28CCD9'])
+})
