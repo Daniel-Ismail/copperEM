@@ -1,7 +1,8 @@
 //! The engine sidecar (`emsolver serve`, JSON-RPC over stdio) as a child process owned by the shell.
 //!
 //! Every spawn gets a generation number (1, 2, ...). Events carry it: `engine://line {gen, line}` for each stdout line,
-//! `engine://log {gen, line}` for each stderr line and `engine://exit {gen, code}` when the process ends. Line endings are
+//! `engine://log {gen, line}` for each stderr line and `engine://exit {gen, code}` when the process ends (`code` null and
+//! a `reason` when the plugin could not wait for it). Line endings are
 //! trimmed and empty lines dropped. Commands: `engine_start` and `engine_restart` (both replace any running engine and
 //! return the new generation; a spawn failure is an error reading `Engine could not start: <reason>`) and
 //! `engine_send(gen, line)`, which rejects any generation but the live one.
@@ -91,9 +92,16 @@ fn platform_signal() -> Signal {
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
+            use std::process::Stdio;
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            let _ = std::process::Command::new("taskkill")
+            // The absolute path: a bare "taskkill" would be searched for in the current directory and on PATH.
+            let root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+            let exe = std::path::Path::new(&root).join("System32").join("taskkill.exe");
+            let _ = std::process::Command::new(exe)
                 .args(["/PID", &pid.to_string(), "/T", "/F"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
                 .creation_flags(CREATE_NO_WINDOW)
                 .status();
         }
@@ -165,20 +173,35 @@ impl Default for Engine {
     fn default() -> Self { Self::with_signal(platform_signal()) }
 }
 
+/// One plugin event of generation `gen`. Returns true when the generation is over (nothing more is to be read).
+fn handle_event(event: CommandEvent, gen: u64, live: &Live, inner: &Inner, emit: &Emit) -> bool {
+    match event {
+        CommandEvent::Stdout(b) => if let Some(line) = clean_line(&b) { emit("engine://line", json!({ "gen": gen, "line": line })) },
+        CommandEvent::Stderr(b) => if let Some(line) = clean_line(&b) { emit("engine://log", json!({ "gen": gen, "line": line })) },
+        // The plugin sends Error and no Terminated when it could not wait for the process (or read its output). The process
+        // was not reaped, so its pid cannot have been reused: kill it once (only while Alive), mark it ended, and report
+        // the exit so the UI shows "Engine stopped" with Restart.
+        CommandEvent::Error(e) => {
+            live.kill();
+            live.ended();
+            inner.retire(gen);
+            emit("engine://exit", json!({ "gen": gen, "code": null, "reason": format!("engine process error: {e}") }));
+            return true;
+        }
+        CommandEvent::Terminated(p) => {
+            live.ended(); // first: from here on nothing signals this pid, whatever calls kill
+            inner.retire(gen); // before the event: by the time the UI hears of the exit, the slot is empty
+            emit("engine://exit", json!({ "gen": gen, "code": p.code }));
+            return true;
+        }
+        _ => {}
+    }
+    false
+}
+
 async fn pump(mut rx: Receiver<CommandEvent>, gen: u64, live: Arc<Live>, inner: Arc<Inner>, emit: Emit) {
     while let Some(event) = rx.recv().await {
-        match event {
-            CommandEvent::Stdout(b) => if let Some(line) = clean_line(&b) { emit("engine://line", json!({ "gen": gen, "line": line })) },
-            CommandEvent::Stderr(b) => if let Some(line) = clean_line(&b) { emit("engine://log", json!({ "gen": gen, "line": line })) },
-            CommandEvent::Error(e) => emit("engine://log", json!({ "gen": gen, "line": format!("ERROR engine process: {e}") })),
-            CommandEvent::Terminated(p) => {
-                live.ended(); // first: from here on nothing signals this pid, whatever calls kill
-                inner.retire(gen); // before the event: by the time the UI hears of the exit, the slot is empty
-                emit("engine://exit", json!({ "gen": gen, "code": p.code }));
-                break;
-            }
-            _ => {}
-        }
+        if handle_event(event, gen, &live, &inner, &emit) { break }
     }
 }
 
@@ -443,22 +466,32 @@ mod tests {
         assert_eq!(signals.load(Ordering::SeqCst), 0, "drop");
     }
 
+    /// The pid an `echo $$; exec sleep 30` test engine reports as its first line.
+    #[cfg(unix)]
+    fn spawn_sleeper(engine: &Engine) -> i32 {
+        let (emit, ev) = recorder();
+        engine.start_with(sh("echo $$; exec sleep 30"), emit).unwrap();
+        let (name, p) = ev.next();
+        assert_eq!(name, "engine://line");
+        p["line"].as_str().unwrap().parse().unwrap()
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_live_process_is_signalled_exactly_once() {
         let (engine, signals) = counting();
-        let (emit, _ev) = recorder();
-        engine.start_with(sh("sleep 30"), emit.clone()).unwrap();
+        let mut pids = vec![spawn_sleeper(&engine)];
         engine.kill();
         engine.kill();
         assert_eq!(signals.load(Ordering::SeqCst), 1);
-        engine.start_with(sh("sleep 30"), emit.clone()).unwrap();
-        engine.start_with(sh("sleep 30"), emit).unwrap(); // replaces: one signal for the first
+        pids.push(spawn_sleeper(&engine));
+        pids.push(spawn_sleeper(&engine)); // replaces: one signal for the first
         assert_eq!(signals.load(Ordering::SeqCst), 2);
         engine.kill(); // app exit: one for the second
         assert_eq!(signals.load(Ordering::SeqCst), 3);
-        // the counting signal killed nothing: clean up the real sleeps
-        let _ = std::process::Command::new("pkill").args(["-f", "^sleep 30$"]).status();
+        // the counting signal killed nothing: end exactly the sleepers this test started (never by name: other tests
+        // and the developer's own `sleep 30` look the same)
+        for pid in pids { unsafe { libc::kill(pid, libc::SIGKILL); } }
     }
 
     #[cfg(unix)]
@@ -473,8 +506,11 @@ mod tests {
         let pid: i32 = p["line"].as_str().unwrap().parse().unwrap();
         let big = "x".repeat(16 * 1024);
         let t_send = std::time::Instant::now();
-        for _ in 0..16 { let _ = engine.send(gen, &big); } // 256 KB: well past a pipe's capacity, the writer blocks
+        // well past the pipe's capacity and the queue's: the writer blocks, the queue fills, sending still never waits
+        let errors: Vec<String> = (0..WRITE_QUEUE + 64).filter_map(|_| engine.send(gen, &big).err()).collect();
         assert!(t_send.elapsed() < Duration::from_secs(2), "sending waited on the hung engine for {:?}", t_send.elapsed());
+        // the engine was alive and not reading: a child that died early would answer "engine is not running" instead
+        assert!(!errors.is_empty() && errors.iter().all(|e| e == "engine is not reading its input"), "{errors:?}");
         std::thread::sleep(Duration::from_millis(300));
         let t0 = std::time::Instant::now();
         let gen2 = engine.start_with(sh("cat"), emit).unwrap(); // restart
@@ -498,9 +534,34 @@ mod tests {
         let gen = engine.start_with(sh("exec sleep 30"), emit).unwrap();
         let big = "x".repeat(16 * 1024);
         let t0 = std::time::Instant::now();
-        let mut refused = false;
-        for _ in 0..(WRITE_QUEUE + 64) { refused |= engine.send(gen, &big).is_err(); }
-        assert!(refused && t0.elapsed() < Duration::from_secs(2));
+        let errors: Vec<String> = (0..WRITE_QUEUE + 64).filter_map(|_| engine.send(gen, &big).err()).collect();
+        assert!(t0.elapsed() < Duration::from_secs(2));
+        assert!(!errors.is_empty() && errors.iter().all(|e| e == "engine is not reading its input"), "{errors:?}");
         engine.kill();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_wait_kills_once_and_reports_the_exit_with_its_reason() {
+        let (engine, signals) = counting();
+        let pid = spawn_sleeper(&engine);
+        let gen = engine.live_gen().unwrap();
+        let live = engine.inner.slot.lock().unwrap().as_ref().unwrap().live.clone();
+        let (emit, ev) = recorder();
+        // the plugin could not wait for the process: it sends Error and never Terminated
+        let over = handle_event(CommandEvent::Error("wait failed".into()), gen, &live, &engine.inner, &emit);
+        assert!(over, "the generation is over");
+        let (name, payload) = ev.next();
+        assert_eq!(name, "engine://exit");
+        assert_eq!(payload["gen"], gen);
+        assert_eq!(payload["code"], serde_json::Value::Null);
+        assert!(payload["reason"].as_str().unwrap().contains("wait failed"), "{payload}");
+        assert_eq!(signals.load(Ordering::SeqCst), 1, "killed once");
+        assert_eq!(engine.live_gen(), None, "slot retired");
+        engine.kill();
+        engine.inner.retire(gen);
+        drop(live);
+        assert_eq!(signals.load(Ordering::SeqCst), 1, "never signalled again");
+        unsafe { libc::kill(pid, libc::SIGKILL); } // the counting signal killed nothing
     }
 }
