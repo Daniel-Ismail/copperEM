@@ -19,8 +19,6 @@
     "@fontsource/space-grotesk": "^5.3.1",
     "@tauri-apps/api": "^2.13.0",
     "@tauri-apps/plugin-dialog": "^2.9.0",
-    "@tauri-apps/plugin-fs": "^2.8.0",
-    "@tauri-apps/plugin-shell": "^2.6.0",
     "earcut": "^3.2.4",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",

@@ -1,5 +1,5 @@
 import type { DcProgress, LogLine, Methods } from './types'
-import type { Transport } from './transport'
+import { ClosedTransport, type Transport } from './transport'
 
 export class EngineError extends Error {
   code: number
@@ -22,10 +22,18 @@ export class EngineClient {
   private progressCbs = new Set<(p: DcProgress) => void>()
   private closeCbs = new Set<(reason: string) => void>()
   private _state: 'ready' | 'stopped' = 'ready'
+  private stopReason = ''
 
   constructor(private t: Transport, private log: (l: LogLine) => void = () => {}) {
     t.onLine(line => this.handleLine(line))
     t.onClose(reason => this.handleClose(reason))
+  }
+
+  /** A client for an engine that could not be started: already stopped, every call rejects with `reason`. */
+  static stopped(reason: string): EngineClient {
+    const c = new EngineClient(new ClosedTransport(reason))
+    c.close()
+    return c
   }
 
   get state() { return this._state }
@@ -33,7 +41,7 @@ export class EngineClient {
   call<M extends keyof Methods>(
     m: M, p: Methods[M]['params'], o?: { timeoutMs?: number },
   ): Promise<Methods[M]['result']> {
-    if (this._state === 'stopped') return Promise.reject(new EngineError(-1, 'engine stopped'))
+    if (this._state === 'stopped') return Promise.reject(new EngineError(-1, this.stopReason ? `engine stopped: ${this.stopReason}` : 'engine stopped'))
     const id = this.nextId++
     return new Promise((resolve, reject) => {
       const entry: Pending = { resolve: resolve as (v: unknown) => void, reject }
@@ -66,6 +74,7 @@ export class EngineClient {
   private warn(text: string) { this.log({ t: Date.now(), level: 'warn', text }) }
 
   private handleLine(line: string) {
+    if (line.trim() === '') return // blank lines carry nothing (a line ending of a previous message, a stray CR)
     let msg: any
     try { msg = JSON.parse(line) } catch { this.warn(`engine sent a non-JSON line: ${line.slice(0, 200)}`); return }
     if (msg === null || typeof msg !== 'object') { this.warn(`engine sent a non-object line: ${line.slice(0, 200)}`); return }
@@ -83,12 +92,13 @@ export class EngineClient {
 
   private handleClose(reason: string) {
     this._state = 'stopped'
+    this.stopReason = reason
     this.log({ t: Date.now(), level: 'error', text: `engine stopped: ${reason}` })
     const all = [...this.pending.values()]
     this.pending.clear()
     for (const e of all) {
       if (e.timer) clearTimeout(e.timer)
-      e.reject(new EngineError(-1, 'engine stopped'))
+      e.reject(new EngineError(-1, `engine stopped: ${reason}`))
     }
     const cbs = [...this.closeCbs]
     this.closeCbs.clear()

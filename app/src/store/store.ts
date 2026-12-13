@@ -132,6 +132,11 @@ export interface AppState {
   markBoardChanged(cause?: 'edit' | 'disk'): void
   exportReport(kind: 'html' | 'pdf'): Promise<void>
   restartEngine(newClient: EngineClient): Promise<void>
+  /**
+   * Single-flight engine restart from every entry point (status bar, menu): `create` builds the new client, then the
+   * project is re-opened on it and its version fetched. A call while one is in flight joins it and does not spawn again.
+   */
+  restart(create: () => Promise<EngineClient>): Promise<void>
   /** Append a line to the solver log (for callers outside the store, such as a failed engine start). */
   logLine(level: LogLine['level'], text: string): void
 }
@@ -204,6 +209,8 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
   let planeTimer: ReturnType<typeof setTimeout> | undefined
   let unwatch: (() => void) | null = null // the board file watch of the open project
   let watchSeq = 0
+  let reopenNeeded = false // the board file changed on disk: the engine's cached parse is of the old file
+  let restarting: Promise<void> | null = null
 
   const store = createStore<AppState>((set, get) => {
     const log = (level: LogLine['level'], text: string, severity?: Warning['severity']) =>
@@ -223,6 +230,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
     const subscribeClose = () => {
       unsubClose?.()
       unsubClose = client.onClose(reason => {
+        if (restarting) return // the engine being replaced ends as part of the restart, which reports its own outcome
         log('error', `engine stopped: ${reason}`)
         set(s => ({ engine: { ...s.engine, status: 'stopped' } }))
       })
@@ -246,6 +254,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
 
     const resetForOpen = () => {
       stopWatching()
+      reopenNeeded = false
       epoch++
       clearTimeout(planeTimer)
       set({
@@ -272,6 +281,60 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         },
       }))
       watchBoard(boardPath)
+    }
+
+    /**
+     * Re-opens the open project's board in the engine (`board.open` + geometry + classify) and swaps the result in, keeping
+     * rails, class overrides, unsaved edits and the camera. Board ids belong to an engine process and the engine caches
+     * parsed boards by id, so this is how a restarted engine, or a board file changed on disk, gets current copper.
+     * Selection and probes naming things the board no longer has are dropped; with `changed` (the file's content differs)
+     * so are zone and via selections (positional ids) and the layer state follows the new layer list. Every result is
+     * marked stale: none of them was solved on this copper.
+     */
+    const reopenBoard = async (changed: boolean): Promise<void> => {
+      const p = get().project, my = epoch
+      if (!p) return
+      const board = await call(() => client.call('board.open', { path: p.boardPath }))
+      const geoms = await Promise.all(board.layers.map(l => call(() => client.call('board.geometry', { board_id: board.board_id, layer: l }))))
+      const classes = await call(() => client.call('nets.classify', { board_id: board.board_id, overrides: get().project?.overrides ?? p.overrides }))
+      if (my !== epoch) return
+      const geometry: Record<string, LayerGeometry> = {}
+      board.layers.forEach((l, i) => { geometry[l] = geoms[i] })
+      set(s => {
+        const nets = new Set(board.nets), parts = new Set(board.footprints.map(f => f.ref)), layers = new Set(board.layers)
+        const view = !changed ? s.view : {
+          ...s.view,
+          activeLayer: layers.has(s.view.activeLayer) ? s.view.activeLayer : planeLayer(board.layers, geometry, s.project?.rails[s.activeRail]?.net ?? ''),
+          visible: Object.fromEntries(board.layers.map(l => [l, s.view.visible[l] ?? true])),
+        }
+        return {
+          project: s.project ? { ...s.project, board } : s.project,
+          geometry, classes, buses: groupBuses(board.nets), view,
+          selection: {
+            ...s.selection,
+            nets: s.selection.nets.filter(n => nets.has(n)),
+            parts: s.selection.parts.filter(r => parts.has(r)),
+            ...(changed ? { zones: [], vias: [] } : {}),
+          },
+          probes: changed ? s.probes.filter(pr => layers.has(pr.layer)) : s.probes,
+          dc: { ...s.dc, stale: true }, pdn: { ...s.pdn, stale: true }, staleBanner: true,
+        }
+      })
+    }
+
+    /** Before any run or export: a board changed on disk is re-opened first, so nothing is solved on the cached old copper. */
+    const refreshFromDisk = async (): Promise<boolean> => {
+      if (!reopenNeeded) return true
+      reopenNeeded = false // a change that lands while this runs sets it again and is not lost
+      try {
+        log('info', 'Board file changed on disk: re-opening it')
+        await reopenBoard(true)
+        return true
+      } catch (e) {
+        reopenNeeded = true
+        log('error', `cannot re-open the changed board: ${msg(e)}`)
+        return false
+      }
     }
 
     const opened = (what: string, p: Promise<void>) =>
@@ -352,7 +415,15 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       if (get().running) return
       const my = epoch
       set({ running: kind })
-      try { await f() } finally { if (my === epoch) set({ running: null, phase: null }) }
+      try {
+        if (!await refreshFromDisk()) return
+        await f()
+      } finally {
+        if (my === epoch) {
+          set({ running: null, phase: null })
+          if (reopenNeeded) get().markBoardChanged('disk') // the file changed again during the run: its result is not current
+        }
+      }
     }
 
     const toggle = (list: string[], id: string) => (list.includes(id) ? list.filter(x => x !== id) : [...list, id])
@@ -496,7 +567,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       removeProbe: id => set(s => ({ probes: s.probes.filter(p => p.id !== id) })),
       clearProbes: () => set({ probes: [] }),
 
-      markBoardChanged: (cause = 'edit') => set(s => ({ dc: { ...s.dc, stale: true }, pdn: { ...s.pdn, stale: true }, staleBanner: true, staleReason: cause })),
+      markBoardChanged: (cause = 'edit') => { if (cause === 'disk') reopenNeeded = true; set(s => ({ dc: { ...s.dc, stale: true }, pdn: { ...s.pdn, stale: true }, staleBanner: true, staleReason: cause })) },
 
       /** Exclusive like the runs (T14 minor): nothing else runs while the report (and its DC re-run) is produced. */
       exportReport: kind => exclusive('report', async () => {
@@ -548,27 +619,35 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         if (old !== newClient) { try { old.close() } catch (e) { log('warn', `closing the old engine client failed: ${msg(e)}`) } }
         client = newClient
         subscribeClose()
-        const p = get().project
-        if (!p) { set({ engine: { status: 'ready' } }); return }
-        const my = epoch
+        if (!get().project) { set({ engine: { status: 'ready' } }); return }
         try {
-          const board = await call(() => client.call('board.open', { path: p.boardPath }))
-          const geoms = await Promise.all(board.layers.map(l => call(() => client.call('board.geometry', { board_id: board.board_id, layer: l }))))
-          const classes = await call(() => client.call('nets.classify', { board_id: board.board_id, overrides: get().project?.overrides ?? p.overrides }))
-          if (my !== epoch) return
-          const geometry: Record<string, LayerGeometry> = {}
-          board.layers.forEach((l, i) => { geometry[l] = geoms[i] })
-          set(s => ({
-            project: s.project ? { ...s.project, board } : s.project,
-            geometry, classes, buses: groupBuses(board.nets),
-            dc: { ...s.dc, stale: true }, pdn: { ...s.pdn, stale: true }, staleBanner: true,
-            engine: { status: 'ready' }, // a new process: its version is asked for by fetchEngineVersion
-          }))
+          await reopenBoard(reopenNeeded)
+          reopenNeeded = false // the new engine parsed the file just now
+          set({ engine: { status: 'ready' } }) // a new process: its version is asked for by fetchEngineVersion
         } catch (e) {
           set(s => ({ engine: { ...s.engine, status: 'stopped' } }))
           log('error', `engine restart failed: ${msg(e)}`)
           throw e
         }
+      },
+
+      restart(create) {
+        if (restarting) return restarting
+        // started on a microtask so `restarting` is set before `create` runs (the old engine may close inside it)
+        const run = Promise.resolve().then(async () => {
+          try {
+            let c: EngineClient
+            try { c = await create() } catch (e) {
+              set(s => ({ engine: { ...s.engine, status: 'stopped' } }))
+              log('error', `engine restart failed: ${msg(e)}`)
+              throw e
+            }
+            await get().restartEngine(c)
+            await get().fetchEngineVersion()
+          } finally { restarting = null }
+        })
+        restarting = run
+        return run
       },
     }
   })

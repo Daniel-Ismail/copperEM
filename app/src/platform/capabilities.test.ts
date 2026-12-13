@@ -1,0 +1,20 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+import { expect, test } from 'vitest'
+
+// vitest runs from the app folder
+const read = (p: string) => readFileSync(resolve(process.cwd(), 'src-tauri', p), 'utf8')
+
+test('the main window capability grants no file system or shell access (R45)', () => {
+  const cap = JSON.parse(read('capabilities/default.json')) as { permissions: (string | { identifier: string })[] }
+  const ids = cap.permissions.map(p => (typeof p === 'string' ? p : p.identifier))
+  expect(ids.filter(i => /^(fs|shell):/.test(i))).toEqual([])
+  expect(ids.sort()).toEqual(['core:event:allow-listen', 'core:event:allow-unlisten', 'dialog:allow-open', 'dialog:allow-save'])
+})
+
+test('the fs plugin is not part of the app, and the shell plugin is Rust-only', () => {
+  expect(read('Cargo.toml')).not.toMatch(/tauri-plugin-fs/)
+  expect(read('src/lib.rs')).not.toMatch(/plugin_fs|allow_watch/)
+  const pkg = JSON.parse(readFileSync(resolve(process.cwd(), 'package.json'), 'utf8')) as { dependencies: Record<string, string> }
+  expect(Object.keys(pkg.dependencies).filter(d => /plugin-(fs|shell)$/.test(d))).toEqual([])
+})
