@@ -302,8 +302,10 @@ export function BoardView({ rendererFactory }: { rendererFactory?: (c: HTMLCanva
     const { camera: cam, view: v } = store.getState()
     if (!cam || !size) return null
     const [x, y] = screenToWorld(cam, size.w, size.h, sx, sy)
-    // A hidden layer is not pickable (its copper is not drawn).
-    const hit = v.visible[v.activeLayer] === false ? null : index?.hit(v.activeLayer, x, y, HIT_TOL_PX / cam.zoom) ?? null
+    // Parts are hittable on any active layer when their (outer) side is visible. A hidden active layer gives no copper hit.
+    const partSides = ['F.Cu', 'B.Cu'].filter((l) => v.visible[l] !== false)
+    const h = index?.hit(v.activeLayer, x, y, HIT_TOL_PX / cam.zoom, { partSides }) ?? null
+    const hit = v.visible[v.activeLayer] === false && h?.kind !== 'part' ? null : h
     return { x, y, layer: v.activeLayer, hit }
   }
 

@@ -27,6 +27,16 @@ describe('hit', () => {
     expect(idx.hit('F.Cu', 13, 2, 0.05)).toMatchObject({ kind: 'part', ref: 'U1' })
     expect(idx.hit('F.Cu', 50, 50, 0.05)).toBeNull()
   })
+  test('parts are hit on any layer when their side is listed', () => {
+    const idx = new HitIndex(
+      { 'F.Cu': geom('F.Cu'), 'In2.Cu': geom('In2.Cu', { zones: [{ net: 'B', rings: [sq(0, 0, 20, 10)] }] }) },
+      [fp('U1', 'F.Cu', [12, 0, 14, 4])],
+    )
+    expect(idx.hit('In2.Cu', 13, 2, 0.05, { partSides: ['F.Cu'] })).toMatchObject({ kind: 'part', ref: 'U1' })
+    expect(idx.hit('In2.Cu', 13, 2, 0.05)?.kind).toBe('zone')
+    expect(idx.hit('In2.Cu', 13, 2, 0.05, { partSides: ['B.Cu'] })?.kind).toBe('zone')
+    expect(idx.hit('In2.Cu', 5, 7, 0.05, { partSides: ['F.Cu'] })).toMatchObject({ kind: 'zone', net: 'B' })
+  })
   test('tolerance widens the track half-width', () => {
     const idx = basic()
     expect(idx.hit('F.Cu', 5, 5.3, 0.05)?.kind).toBe('zone')

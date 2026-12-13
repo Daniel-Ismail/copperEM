@@ -201,7 +201,7 @@ test('screen-to-world honours devicePixelRatio', () => {
   hitStub.hit.mockClear()
   click(root, 100, 80)
   const [wx, wy] = screenToWorld(cam(), W, H, 100, 80)
-  expect(hitStub.hit).toHaveBeenCalledWith('In2.Cu', wx, wy, expect.any(Number))
+  expect(hitStub.hit).toHaveBeenCalledWith('In2.Cu', wx, wy, expect.any(Number), expect.anything())
 })
 
 test('context menu is the app menu, not the browser one', () => {
@@ -607,6 +607,19 @@ test('a hidden active layer is not hit', () => {
   expect(screen.queryByRole('tooltip')).toBeNull()
   click(root, 300, 200)
   expect(store.getState().selection.nets).toEqual([])
+})
+
+test('clicking a part selects it while the plane layer is active', () => {
+  const { root } = mount()
+  // like the real index: a part hits when its side is listed, otherwise the pour underneath does
+  hitStub.hit.mockImplementation((_l: string, _x: number, _y: number, _t: number, o?: { partSides?: string[] }) =>
+    o?.partSides?.includes('F.Cu') ? { kind: 'part', ref: 'U1' } : { kind: 'zone', id: 'In2.Cu#0', net: 'GND', layer: 'In2.Cu' })
+  expect(store.getState().view.activeLayer).toBe('In2.Cu')
+  click(root, 300, 200)
+  expect(store.getState().selection.parts).toContain('U1')
+  act(() => { store.getState().clearSelection(); store.getState().setView({ visible: { ...store.getState().view.visible, 'F.Cu': false } }) })
+  click(root, 300, 200)
+  expect(store.getState().selection.parts).toEqual([])
 })
 
 test('Shift double-click adds the whole bus without toggling', () => {
