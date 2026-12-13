@@ -88,3 +88,6 @@ button, input, select { font: inherit; }
   color: #D4D8DE; font: 500 11.5px var(--font-ui); cursor: pointer; white-space: nowrap;
 }
 .btn:hover { background: #2F343B; }
+
+/* dense table row hover (classification tab) */
+.nrow:hover { background: #1F2328; }

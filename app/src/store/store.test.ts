@@ -43,7 +43,7 @@ function script(c: FakeClient) {
   c.on('project.open', { path: '/p/demo.project.toml', board_path: '/p/demo.kicad_pcb', board, rails: [rail], overrides: {} })
   c.on('board.open', board)
   c.on('board.geometry', (p: any) => geom(p.layer))
-  c.on('nets.classify', (p: any) => board.nets.map(n => ({ net: n, cls: p.overrides?.[n] ?? 'low_speed', rule: 'r', reason: 'x', confirmed: false })))
+  c.on('nets.classify', (p: any) => board.nets.map(n => ({ net: n, cls: p.overrides?.[n] ?? 'low_speed', rule: 6, reason: 'x', confirmed: false })))
   c.on('dc.run', (_p: any, n: number) => ({ job_id: `j${n}` }))
   c.on('dc.result', (p: any) => { c.emitProgress({ job_id: p.job_id, step: 1, steps: 3, h: 0.4 }); return dcWire })
   c.on('pdn.run', pdnWire)
