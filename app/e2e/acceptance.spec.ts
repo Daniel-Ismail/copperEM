@@ -2,7 +2,8 @@ import { test, expect, type Page } from '@playwright/test'
 import { copyFile, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { DEMO, areas, centrePixel, frames, hex, noPageScroll, openDemo, pagePoint, pixelAt, runAll, wrapped } from './helpers'
+import { MARGIN } from '../src/plots/axes'
+import { areas, copperPoint, frames, hex, noPageScroll, openDemo, openTab, pagePoint, pixelAt, runAll, settle, showOnly, wrapped } from './helpers'
 import { shot } from './shots'
 
 // Task 19: acceptance on the demo board. The whole app in the browser (browserPlatform, ?project=<demo>) on the real
@@ -43,8 +44,7 @@ test('no text is cut off in any toolbar, tab strip or status bar at 1280x720 (hi
   await openDemo(page)
   await runAll(page)
   for (const tab of [/^Board/, /PDN impedance/, 'Net classification']) {
-    await page.getByRole('tab', { name: tab }).first().click()
-    await page.waitForTimeout(250)
+    await openTab(page, tab)
     const cut = await page.evaluate(() => {
       const out: string[] = []
       for (const row of document.querySelectorAll('[data-nowrap]')) {
@@ -67,6 +67,28 @@ test('no text is cut off in any toolbar, tab strip or status bar at 1280x720 (hi
   }
 })
 
+for (const vp of [{ width: 1920, height: 1080 }, { width: 1280, height: 720 }]) {
+  test(`the rail caption of the board tab is whole when it is visible, and visible at 1920 (${vp.width}x${vp.height})`, async ({ page }) => {
+    await page.setViewportSize(vp)
+    await openDemo(page)
+    const cap = page.locator('[data-caption]')
+    const text = await cap.evaluate((e) => e.textContent ?? '')
+    expect(text.length).toBeGreaterThan(10)
+    const m = await cap.evaluate((e) => {
+      const t = e.firstElementChild as HTMLElement
+      return { vis: getComputedStyle(t).visibility, tw: t.scrollWidth, bw: (e as HTMLElement).clientWidth }
+    })
+    if (vp.width === 1920) {
+      expect(m.vis, 'the caption must be shown at 1920').toBe('visible')
+      await expect(cap.locator('span')).toBeVisible()
+      await expect(cap.locator('span')).toHaveText(text)
+    }
+    // whole means its text fits its box; hidden is the allowed alternative
+    if (m.vis === 'visible') expect(m.tw).toBeLessThanOrEqual(m.bw)
+    else expect(vp.width).toBeLessThan(1920)
+  })
+}
+
 test('run DC: converged, the FAIL IR-001 finding, the heatmap legend', async ({ page }) => {
   await page.setViewportSize({ width: 1920, height: 1080 })
   await openDemo(page)
@@ -79,10 +101,12 @@ test('run DC: converged, the FAIL IR-001 finding, the heatmap legend', async ({ 
   const row = page.locator('tr[data-finding="IR-001"]')
   await expect(row).toBeVisible()
   await expect(row).toContainText('FAIL')
-  await page.getByRole('radiogroup', { name: 'Overlay' }).getByRole('radio', { name: 'Voltage drop' }).click()
+  const drop = page.getByRole('radiogroup', { name: 'Overlay' }).getByRole('radio', { name: 'Voltage drop' })
+  await drop.click()
+  await expect(drop).toHaveAttribute('aria-checked', 'true')
   await expect(page.getByText('Drop [mV]')).toBeVisible()
   // the heat is on the board: copper canvas pixels over the plane differ from the layout-only colour
-  await page.waitForTimeout(300)
+  await settle(page)
   const px = await page.evaluate(() => {
     const c = document.querySelector('canvas[data-layer="copper"]') as HTMLCanvasElement
     const gl = c.getContext('webgl2') as WebGL2RenderingContext
@@ -154,7 +178,7 @@ for (const dpr of [1, 2]) {
         st.setView({ activeLayer: 'F.Cu' })
         st.setCamera({ cx: 76, cy: 15.5, zoom: 60 })
       })
-      await frames(page)
+      await settle(page)
       const [px, py] = await pagePoint(page, 76, 15.5)
       await page.mouse.click(px, py)
       expect((await store(page)).nets).toEqual(['DDR_DQ1'])
@@ -171,7 +195,7 @@ test('probe tool reads a drop value', async ({ page }) => {
   await page.getByRole('toolbar', { name: 'Main toolbar' }).getByRole('button', { name: /^Probe/ }).click()
   const u1 = await page.evaluate(() => (window as any).__emsolver.store.getState().project.board.footprints.find((p: any) => p.ref === 'U1').at_mm as number[])
   await page.evaluate(([x, y]) => (window as any).__emsolver.store.getState().setCamera({ cx: x, cy: y, zoom: 30 }), u1)
-  await frames(page)
+  await settle(page)
   const [px, py] = await pagePoint(page, u1[0], u1[1])
   await page.mouse.click(px, py)
   await expect.poll(async () => page.evaluate(() => (window as any).__emsolver.store.getState().probes.length)).toBe(1)
@@ -191,33 +215,45 @@ test('PDN: markers and a linked plane map', async ({ page }) => {
   const plot = page.getByRole('application', { name: 'Z(f) plot' })
   const box = (await plot.boundingBox())!
   const f = await page.evaluate(() => (window as any).__emsolver.store.getState().pdn.result.f as number[])
-  const x = 64 + ((Math.log10(12e6) - Math.log10(f[0])) / (Math.log10(f[f.length - 1]) - Math.log10(f[0]))) * (box.width - 80)
+  const x = MARGIN.l + ((Math.log10(12e6) - Math.log10(f[0])) / (Math.log10(f[f.length - 1]) - Math.log10(f[0]))) * (box.width - MARGIN.l - MARGIN.r)
   await page.mouse.move(box.x + x, box.y + box.height / 2)
   const card = page.getByRole('region', { name: 'Plane map at cursor' })
   await expect(card.locator('canvas')).toBeVisible({ timeout: 10_000 })
   await expect(card.getByText('rectangular approximation')).toBeVisible()
   const lit = await card.locator('canvas').evaluate((c: HTMLCanvasElement) => {
-    const d = c.getContext('2d')?.getImageData(0, 0, c.width, c.height).data
-    if (!d) return -1 // a WebGL canvas: its presence is the check
+    const ctx = c.getContext('2d')
+    if (!ctx) throw new Error('the plane map canvas has no 2D context')
+    if (!c.width || !c.height) throw new Error('the plane map canvas is empty (0 px)')
+    const d = ctx.getImageData(0, 0, c.width, c.height).data
     let n = 0
     for (let i = 0; i < d.length; i += 4) if (d[i + 3] > 0 && (d[i] | d[i + 1] | d[i + 2])) n++
-    return n
+    return { lit: n, total: d.length / 4 }
   })
-  expect(lit).not.toBe(0)
+  expect(lit.lit).toBeGreaterThan(lit.total / 2) // a coloured map over most of the canvas, not a few stray pixels
 })
 
-test('HTML report export', async ({ page }) => {
+test('HTML report export: the verdict word is FAIL and finding IR-001 is in the findings section', async ({ page, browser }) => {
   const dir = await mkdtemp(path.join(tmpdir(), 'copperem-report-'))
   try {
     await page.setViewportSize({ width: 1920, height: 1080 })
     await openDemo(page)
+    await runAll(page)
     await page.getByRole('menubar').getByRole('menuitem', { name: 'File' }).click()
     await page.getByRole('menuitem', { name: 'Export report (HTML)…' }).click()
     const out = path.join(dir, 'report.html')
     await page.getByRole('dialog').getByLabel('Path').fill(out)
     await page.getByRole('dialog').getByLabel('Path').press('Enter')
     await expect.poll(() => readFile(out, 'utf8').then((t) => t.length, () => 0), { timeout: 120_000 }).toBeGreaterThan(1000)
-    expect(await readFile(out, 'utf8')).toContain('FAIL')
+    const html = await readFile(out, 'utf8')
+    // The stylesheet names `.verdict.FAIL` in every report, so the words are read from the rendered elements.
+    const view = await browser.newPage()
+    try {
+      await view.setContent(html)
+      await expect(view.locator('.verdict .word')).toHaveText('FAIL')
+      const ir = view.locator('h2:text-is("Findings") ~ .finding', { has: view.locator('.n', { hasText: /^IR-001$/ }) })
+      await expect(ir).toHaveCount(1)
+      await expect(ir.locator('.badge')).toHaveText('FAIL')
+    } finally { await view.close() }
   } finally { await rm(dir, { recursive: true, force: true }) }
 })
 
@@ -241,11 +277,15 @@ test('selecting a bus highlights all its nets on the board and dims the rest', a
   await page.getByRole('searchbox', { name: 'Filter nets and buses' }).fill('DDR_DQ')
   await page.locator('[data-net-list] [data-row="DDR_DQ[0..3]"]').click()
   expect((await store(page)).nets).toEqual(t.bus.nets)
+  const lum = (h: string) => parseInt(h.slice(1, 3), 16) + parseInt(h.slice(3, 5), 16) + parseInt(h.slice(5, 7), 16)
+  const base = lum(before[0])
   const after: string[] = []
   for (const d of dq) after.push(hex(await pixelAt(page, d.at[0], d.at[1])))
-  const lum = (h: string) => parseInt(h.slice(1, 3), 16) + parseInt(h.slice(3, 5), 16) + parseInt(h.slice(5, 7), 16)
-  for (const a of after) expect(lum(a), 'selected bus nets are lifted above the F.Cu colour').toBeGreaterThan(lum('#C83434')) // highlighted ...
-  expect(lum(hex(await pixelAt(page, t.other.at[0], t.other.at[1]))), 'the other net is dimmed').toBeLessThan(0.8 * lum('#C83434')) // ... and the rest dimmed
+  const dimmed = lum(hex(await pixelAt(page, t.other.at[0], t.other.at[1])))
+  // the ordering selected > base > dimmed, each step by a clear margin (a quarter of the base brightness)
+  const margin = base / 4
+  for (const a of after) expect(lum(a), 'the selected bus nets are lifted above the unselected look').toBeGreaterThan(base + margin)
+  expect(dimmed, 'the other net is dimmed below the unselected look').toBeLessThan(base - margin)
 })
 
 test('double-clicking a track selects its whole bus', async ({ page }) => {
@@ -259,7 +299,7 @@ test('double-clicking a track selects its whole bus', async ({ page }) => {
     st.setView({ activeLayer: 'F.Cu' })
     st.setCamera({ cx: x, cy: y, zoom: 60 })
   }, d.at)
-  await frames(page)
+  await settle(page)
   const [px, py] = await pagePoint(page, d.at[0], d.at[1])
   await page.mouse.move(px, py)
   await page.mouse.dblclick(px, py)
@@ -285,31 +325,48 @@ test('isolate hides the other nets', async ({ page }) => {
   expect(hex(await pixelAt(page, d.at[0], d.at[1]))).not.toBe(bare) // the isolated bus is still drawn
 })
 
-test('a layer visibility toggle hides that layer', async ({ page }) => {
+test('a layer visibility toggle hides that layer: the pixel becomes the bare-board pixel', async ({ page }) => {
   await page.setViewportSize({ width: 1920, height: 1080 })
   await openDemo(page)
   const t = await tracks(page)
-  expect(hex(await pixelAt(page, t.other.at[0], t.other.at[1]))).toBe('#C83434')
+  const [x, y] = t.other.at
+  const layers = await page.evaluate(() => (window as any).__emsolver.store.getState().project.board.layers as string[])
+  await showOnly(page, [])
+  const bare = hex(await pixelAt(page, x, y)) // every layer hidden: the board background under that point
+  await showOnly(page, ['F.Cu'])
+  expect(hex(await pixelAt(page, x, y))).toBe('#C83434')
+  expect(bare).not.toBe('#C83434')
+  await showOnly(page, layers)
+  await page.getByRole('button', { name: 'Hide In1.Cu' }).click()
+  await page.getByRole('button', { name: 'Hide In2.Cu' }).click()
+  await page.getByRole('button', { name: 'Hide B.Cu' }).click()
+  expect(hex(await pixelAt(page, x, y))).toBe('#C83434')
   await page.getByRole('button', { name: 'Hide F.Cu' }).click()
-  const p = hex(await pixelAt(page, t.other.at[0], t.other.at[1]))
-  expect(p).not.toBe('#C83434')
+  expect(hex(await pixelAt(page, x, y)), 'F.Cu hidden: nothing is left but the bare board').toBe(bare)
   await page.getByRole('button', { name: 'Show F.Cu' }).click()
-  expect(hex(await pixelAt(page, t.other.at[0], t.other.at[1]))).toBe('#C83434')
+  expect(hex(await pixelAt(page, x, y))).toBe('#C83434')
 })
 
-test('the four copper layers carry their KiCad default colours', async ({ page }) => {
+test('the four copper layers carry their KiCad default colours: swatches and canvas pixels', async ({ page }) => {
   await page.setViewportSize({ width: 1920, height: 1080 })
   await openDemo(page)
   const want: Record<string, string> = { 'F.Cu': '#C83434', 'In1.Cu': '#7FC87F', 'In2.Cu': '#CE7D2C', 'B.Cu': '#4D7FC4' }
-  const got = await page.evaluate(() => Object.fromEntries([...document.querySelectorAll('[data-layer-row]')].map((r) => {
-    const sw = r.querySelector('span') as HTMLElement
+  const got = await page.evaluate(() => Object.fromEntries([...document.querySelectorAll('[data-swatch]')].map((sw) => {
     const [R, G, B] = getComputedStyle(sw).backgroundColor.match(/\d+/g)!.map(Number)
-    return [r.getAttribute('data-layer-row'), '#' + [R, G, B].map((v) => v.toString(16).padStart(2, '0')).join('').toUpperCase()]
+    return [sw.getAttribute('data-swatch'), '#' + [R, G, B].map((v) => v.toString(16).padStart(2, '0')).join('').toUpperCase()]
   })))
   expect(got).toMatchObject(want)
-  // and on the canvas: an F.Cu trace at full colour (above)
-  const t = await tracks(page)
-  expect(hex(await pixelAt(page, t.other.at[0], t.other.at[1]))).toBe(want['F.Cu'])
+  // and on the canvas: a point of known copper of each layer, that layer alone visible and active, against the bare board
+  const [bx, by] = await copperPoint(page, 'F.Cu')
+  await showOnly(page, [])
+  const bare = hex(await pixelAt(page, bx, by))
+  for (const [layer, colour] of Object.entries(want)) {
+    const [x, y] = await copperPoint(page, layer)
+    await showOnly(page, [layer])
+    const px = hex(await pixelAt(page, x, y, 80, layer))
+    expect(px, `${layer} copper at (${x}, ${y})`).toBe(colour)
+    expect(px).not.toBe(bare)
+  }
 })
 
 test('the CopperEM wordmark is in the menu bar', async ({ page }) => {
@@ -328,18 +385,19 @@ test('screenshots: board 1920 and 1280, PDN 1920, classification 1920', async ({
   await runAll(page)
   await page.getByRole('radiogroup', { name: 'Overlay' }).getByRole('radio', { name: 'Voltage drop' }).click()
   await expect(page.getByText('Drop [mV]')).toBeVisible()
-  await page.waitForTimeout(400)
+  await settle(page)
   await shot(page, 'task-19-board-1920')
-  await page.getByRole('tab', { name: /PDN impedance/ }).click()
+  await openTab(page, /PDN impedance/)
   await expect(page.getByRole('application', { name: 'Z(f) plot' })).toBeVisible()
-  await page.waitForTimeout(400)
+  await frames(page)
   await shot(page, 'task-19-pdn-1920')
-  await page.getByRole('tab', { name: 'Net classification' }).click()
+  await openTab(page, 'Net classification')
   await expect(page.locator('[data-row] [data-testid="status"]').first()).toBeVisible()
-  await page.waitForTimeout(300)
+  await frames(page)
   await shot(page, 'task-19-classification-1920')
-  await page.getByRole('tab', { name: /^Board/ }).click()
+  await openTab(page, /^Board/)
   await page.setViewportSize({ width: 1280, height: 720 })
-  await page.waitForTimeout(500)
+  await expect.poll(() => page.evaluate(() => innerWidth)).toBe(1280)
+  await settle(page)
   await shot(page, 'task-19-board-1280')
 })
