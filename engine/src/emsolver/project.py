@@ -123,7 +123,7 @@ def rail_spec_from_dict(r: dict, i: int = 1) -> RailSpec:
         vrm=vrm, decap_overrides=list(r.get("decap", [])))
 
 
-def _board_ref(board: Path, project_dir: Path) -> str:
+def board_ref(board: Path, project_dir: Path) -> str:
     try:
         return Path(os.path.relpath(board, project_dir)).as_posix()
     except ValueError:
@@ -133,7 +133,7 @@ def _board_ref(board: Path, project_dir: Path) -> str:
 
 def project_to_dict(p: Project) -> dict:
     """Plain-dict form of a project: the board path relative to the project file, rails in RPC shape, overrides."""
-    return {"board": _board_ref(p.board_path, p.path.parent), "rails": [_rail_to_dict(r) for r in p.rails],
+    return {"board": board_ref(p.board_path, p.path.parent), "rails": [_rail_to_dict(r) for r in p.rails],
             "overrides": dict(p.overrides)}
 
 

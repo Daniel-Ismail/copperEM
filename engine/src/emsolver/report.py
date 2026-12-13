@@ -19,6 +19,7 @@ import numpy as np
 
 from . import __version__
 from .dc.run import CELLS_ACROSS, CONVERGENCE_TOL, CU_THICKNESS_TOL, DcResult
+from .classify import Classification, classify
 from .findings import Finding, dc_findings, eng, pdn_findings
 from .model import Board
 from .notes import UNVALIDATED, severity_of
@@ -80,9 +81,11 @@ def _drop_png(drop_v: np.ndarray, vmax_mv: float) -> str:
 
 
 # ---- verdict ---------------------------------------------------------------------------------
-def verdict(findings: list[Finding], dc: DcResult, pdn: PdnResult, status: str) -> tuple[str, str]:
+def verdict(findings: list[Finding], dc: DcResult, pdn: PdnResult, status: str, *,
+            class_confirmed: bool) -> tuple[str, str]:
     """(PASS | FAIL | NOT SIGNED OFF, one-line reason). PASS needs a passed DC check, no PDN-TARGET or
-    PDN-FMAX finding, nothing pending confirmation and a validated result."""
+    PDN-FMAX finding, nothing pending confirmation, a validated result and the rail net's class confirmed by the user
+    (the app's rule, R27/R65: an automatic classification is not a sign-off)."""
     fails = [f for f in findings if f.severity == "fail"]
     pdn_fail = [f for f in findings if f.rule in ("PDN-TARGET", "PDN-FMAX")]
     if fails or dc.passed is False or pdn.markers.get("M1") is not None:
@@ -102,17 +105,34 @@ def verdict(findings: list[Finding], dc: DcResult, pdn: PdnResult, status: str) 
         reasons.append(f"{PENDING}: {', '.join(pdn.unconfirmed)}")
     if status != "validated":
         reasons.append(status if status.startswith("unvalidated") else f"unvalidated: {status}")
+    if not class_confirmed:
+        reasons.append("net class not confirmed (classified automatically)")
     if reasons:
         return "NOT SIGNED OFF", "Checks pass, but " + "; ".join(reasons) + "."
     return "PASS", (f"DC drop {eng(dc.solution.max_drop, 'V')} within the {eng(dc.budget_v, 'V')} budget, |Z| within "
                     f"{eng(pdn.z_target, 'Ω')} up to {eng(pdn.f_max, 'Hz')}, all models confirmed, result validated.")
 
 
-def assess(board: Board, spec: RailSpec, dc: DcResult, pdn: PdnResult) -> tuple[list[Finding], str, str, str]:
-    """(findings, validation status, verdict, reason) of one solved rail."""
+def verdict_label(word: str, findings: list[Finding]) -> str:
+    """The verdict as the report and the app show it: a PASS with warn findings (VIA-CURRENT, DC-BAND, ...) reads
+    `PASS · N warnings`, so a pass with something to look at never reads like a clean one."""
+    n = sum(1 for f in findings if f.severity == "warn")
+    return f"{word} · {n} warning{'s' if n != 1 else ''}" if word == "PASS" and n else word
+
+
+def rail_class(board: Board, spec: RailSpec, overrides: dict[str, str] | None) -> Classification | None:
+    """The rail net's classification with the project's overrides (an override is the user's confirmation)."""
+    return classify(board, overrides or {}).get(spec.net)
+
+
+def assess(board: Board, spec: RailSpec, dc: DcResult, pdn: PdnResult,
+           overrides: dict[str, str] | None = None) -> tuple[list[Finding], str, str, str]:
+    """(findings, validation status, verdict, reason) of one solved rail. `overrides`: the project's class overrides;
+    without one for the rail net its class is unconfirmed and the verdict is not PASS."""
     findings = dc_findings(board, spec, dc) + pdn_findings(spec, pdn)
     status = validation_status({spec.net: dc}, {spec.net: pdn}, board.warnings)
-    return (findings, status, *verdict(findings, dc, pdn, status))
+    cls = rail_class(board, spec, overrides)
+    return (findings, status, *verdict(findings, dc, pdn, status, class_confirmed=bool(cls and cls.confirmed)))
 
 
 # ---- Z(f) plot (inline SVG, log-log) ---------------------------------------------------------
@@ -207,11 +227,20 @@ def _kv(rows: list[tuple[str, str]]) -> str:
     return "<table class=\"kv\">" + "".join(f"<tr><th>{k}</th><td>{v}</td></tr>" for k, v in rows) + "</table>"
 
 
-def _assumptions(board: Board, spec: RailSpec) -> str:
+def _class_text(c: Classification | None) -> str:
+    if c is None:
+        return f'<span class="pending">{PENDING}</span>: not classified'
+    if c.confirmed:
+        return f"{_e(c.cls)}, confirmed by the user"
+    return f'{_e(c.cls)}, classified automatically ({_e(c.reason)}): <span class="pending">{PENDING}</span>'
+
+
+def _assumptions(board: Board, spec: RailSpec, cls: Classification | None) -> str:
     sinks = ", ".join(f"{_e(ref)} {eng(a, 'A')}" for ref, a in spec.sinks)
     step = eng(spec.load_step_a, "A") if spec.load_step_a else "not set (half the sink current is used)"
     rail = _kv([
         ("Rail net", f'<span class="n">{_e(spec.net)}</span> at {eng(spec.voltage, "V")}, reference net {_e(spec.ref_net)}'),
+        ("Net class", _class_text(cls)),
         ("Source / sinks", f"{_e(spec.source_ref)} / {sinks}"),
         ("PDN port", _e(spec.port_ref or spec.sinks[0][0])),
         ("DC budget", f"{spec.budget_pct:g} % of {eng(spec.voltage, 'V')} = {eng(spec.voltage * spec.budget_pct / 100, 'V')}"),
@@ -338,9 +367,10 @@ figure img { max-width: 86mm; height: auto; image-rendering: pixelated; border: 
 
 
 def render_report(board: Board, project_name: str, spec: RailSpec, dc: DcResult, pdn: PdnResult,
-                  generated_at: str) -> str:
-    """The sign-off report as one self-contained HTML page."""
-    findings, status, word, reason = assess(board, spec, dc, pdn)
+                  generated_at: str, overrides: dict[str, str] | None = None) -> str:
+    """The sign-off report as one self-contained HTML page. `overrides`: the project's class overrides (R65)."""
+    findings, status, word, reason = assess(board, spec, dc, pdn, overrides)
+    label = verdict_label(word, findings)
     unval = [w for w in [*board.warnings, *dc.warnings, *pdn.warnings] if severity_of(w) == UNVALIDATED]
     board_file = Path(board.source_path).name
     ok_status = status == "validated"
@@ -363,8 +393,8 @@ def render_report(board: Board, project_name: str, spec: RailSpec, dc: DcResult,
 {_kv([("Board file", _e(board_file)), ("Input SHA-256", f'<span class="n">{_e(board.sha256)}</span>'),
       ("Engine version", f'<span class="n">emsolver {_e(__version__)}</span>'), ("Generated at", _e(generated_at))])}
 <h2>Verdict</h2>
-<div class="verdict {cls}"><div class="word">{word}</div><div>{_e(reason)}</div></div>
-<h2>Assumptions</h2>{_assumptions(board, spec)}
+<div class="verdict {cls}"><div class="word">{label}</div><div>{_e(reason)}</div></div>
+<h2>Assumptions</h2>{_assumptions(board, spec, rail_class(board, spec, overrides))}
 <h2>Model sources</h2>{_model_sources(pdn)}
 <h2>Convergence</h2>{_convergence(dc, pdn)}
 <h2>Validation status</h2>{status_html}{unval_html}
@@ -375,4 +405,4 @@ def render_report(board: Board, project_name: str, spec: RailSpec, dc: DcResult,
 """
     return (f'<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8">'
             f'<meta http-equiv="Content-Security-Policy" content="{_CSP}"><title>Sign-off report: {_e(project_name)} '
-            f'{_e(spec.net)}: {word}</title><style>{_CSS}</style></head><body>{body}</body></html>\n')
+            f'{_e(spec.net)}: {label}</title><style>{_CSS}</style></head><body>{body}</body></html>\n')

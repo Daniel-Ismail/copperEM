@@ -299,6 +299,66 @@ def test_project_save_round_trips_over_rpc(tmp_path):
                           rails=[{"net": "N", "voltage": -1}], overrides={})["code"] == -32602
 
 
+def test_project_save_writes_the_board_relative_to_the_project_file_and_survives_a_move(tmp_path):
+    """The app passes the absolute board path it opened; the file must hold a path relative to itself, with forward
+    slashes, so the project can be moved, committed and shared between Windows and Linux."""
+    import shutil
+    work = tmp_path / "work"
+    (work / "boards").mkdir(parents=True)
+    shutil.copy(DEMO, work / "boards" / "demo.kicad_pcb")
+    with Server() as s:
+        for name, board in (("abs.toml", str((work / "boards" / "demo.kicad_pcb").resolve())),
+                            ("rel.toml", "boards/demo.kicad_pcb")):
+            s.call("project.save", path=str(work / name), board=board, rails=[RAIL], overrides={})
+            assert 'board = "boards/demo.kicad_pcb"' in (work / name).read_text(encoding="utf-8"), name
+        (work / "sub").mkdir()
+        s.call("project.save", path=str(work / "sub" / "up.toml"), board=str(work / "boards" / "demo.kicad_pcb"),
+               rails=[RAIL], overrides={})
+        assert 'board = "../boards/demo.kicad_pcb"' in (work / "sub" / "up.toml").read_text(encoding="utf-8")
+        moved = tmp_path / "moved"
+        shutil.move(work, moved)
+        for name in ("abs.toml", "rel.toml", "sub/up.toml"):
+            r = s.call("project.open", path=str(moved / name))
+            assert r["board_path"] == str((moved / "boards" / "demo.kicad_pcb").resolve()), name
+            assert r["rails"][0]["net"] == RAIL["net"]
+
+
+def test_board_close_drops_the_board_and_calls_on_it_say_so(tmp_path):
+    """A re-open (file changed on disk, or another project opened) closes the board it replaced once the new one is
+    loaded: the engine drops that parse, and a call on the old id gets an error that says it was closed."""
+    changed = tmp_path / "demo.kicad_pcb"
+    changed.write_bytes(DEMO.read_bytes() + b"\n")  # new content, new board_id
+    with Server() as s:
+        old = s.call("board.open", path=str(DEMO))["board_id"]
+        new = s.call("board.open", path=str(changed))["board_id"]
+        assert new != old and s.call("board.close", board_id=old) == {"closed": True}
+        assert s.call("nets.classify", board_id=new)
+        err = s.call_err("board.geometry", board_id=old, layer="F.Cu")
+        assert err["code"] == -32602 and "closed" in err["message"] and old in err["message"]
+        assert "unknown board_id" in s.call_err("nets.classify", board_id="nope")["message"]
+        assert s.call("board.close", board_id=old) == {"closed": False}  # already closed: nothing to do
+        assert s.call("board.close", board_id="nope") == {"closed": False}
+        # opening the same content again gives the id back, open
+        p = s.call("project.open", path=str(ROOT / "examples/demo/demo.project.toml"))
+        assert p["board"]["board_id"] == old and s.call("nets.classify", board_id=old)
+        assert s.call_err("board.close")["code"] == -32602
+
+
+def test_engine_keeps_one_parse_when_each_reopen_closes_the_last(tmp_path):
+    """Every disk change re-opens the board; closing the replaced one keeps one Board in the engine, not one per change."""
+    import io
+    from emsolver.rpc import Server as InProcess
+    s = InProcess(io.StringIO())
+    bid = s.m_board_open({"path": str(DEMO)})["board_id"]
+    for k in range(3):
+        f = tmp_path / f"v{k}.kicad_pcb"
+        f.write_bytes(DEMO.read_bytes() + b"\n" * (k + 1))
+        new = s.m_board_open({"path": str(f)})["board_id"]
+        s.m_board_close({"board_id": bid})
+        bid = new
+    assert list(s.boards) == [bid]
+
+
 FINDING_KEYS = {"id", "severity", "rule", "title", "why", "fix", "net", "layer", "at_mm", "f_hz", "value", "limit"}
 
 
@@ -355,7 +415,7 @@ def test_report_export_writes_the_report(tmp_path):
         job = s.call("dc.run", board_id=b["board_id"], rail=RAIL)["job_id"]
         s.call("dc.result", job_id=job)
         r = s.call("report.export", board_id=b["board_id"], rail=RAIL, dc_job_id=job, path=str(out))
-    assert r == {"path": str(out), "verdict": "FAIL"}
+    assert r == {"path": str(out), "verdict": "FAIL", "warn_findings": 10}
     assert "FAIL" in out.read_text(encoding="utf-8")
 
 
@@ -404,3 +464,20 @@ def test_report_export_creates_directories_and_maps_file_errors(tmp_path):
         err = s.call_err("report.export", board_id=b["board_id"], rail=RAIL, dc_job_id=job, path=str(blocker / "r.html"))
     assert r["path"] == str(out) and out.is_file() and not list(out.parent.glob("*.tmp"))
     assert err["code"] == 1002 and str(blocker / "r.html") in err["message"]
+
+
+def test_report_export_checks_the_rail_class_against_the_supplied_overrides(tmp_path):
+    """R65: report.export takes the project's class overrides; without one for the rail net the class is unconfirmed."""
+    with Server() as s:
+        b = s.call("board.open", path=str(DEMO))
+        job = s.call("dc.run", board_id=b["board_id"], rail=RAIL)["job_id"]
+        s.call("dc.result", job_id=job)
+        a, c = tmp_path / "a.html", tmp_path / "c.html"
+        r = s.call("report.export", board_id=b["board_id"], rail=RAIL, dc_job_id=job, path=str(a))
+        s.call("report.export", board_id=b["board_id"], rail=RAIL, dc_job_id=job, path=str(c),
+               overrides={"+0V85_CORE": "power"})
+        bad = s.call_err("report.export", board_id=b["board_id"], rail=RAIL, dc_job_id=job, path=str(c), overrides=[1])
+    assert r["verdict"] == "FAIL" and r["warn_findings"] >= 0
+    assert "classified automatically" in a.read_text(encoding="utf-8")
+    assert "confirmed by the user" in c.read_text(encoding="utf-8")
+    assert bad["code"] == -32602

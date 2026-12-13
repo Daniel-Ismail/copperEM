@@ -22,6 +22,8 @@ from pathlib import Path
 from typing import Any, TextIO
 
 import numpy as np
+import shapely
+from shapely import get_coordinates
 from shapely.ops import unary_union
 
 from . import __version__
@@ -29,7 +31,7 @@ from .classify import classify
 from .dc import DcSetupError
 from .findings import dc_findings, pdn_findings, segment_limits_a
 from .arcs import arc_points
-from .geometry import copper, pad_polygon
+from .geometry import layer_copper, pad_polygon
 from .io.kicad import KicadFormatError, load_kicad_pcb
 from .model import Board, Pad
 from .notes import UNVALIDATED, Note, note_dict
@@ -37,7 +39,8 @@ from .pdn import detect_decaps, run_pdn
 from .pdn.planemap import current_shares, element_impedances, plane_map
 from .pipeline import DEFAULT_VRM, apply_decap_overrides, check_spec, rail_of
 from .report import assess, render_report
-from .project import ProjectError, RailSpec, load_project, project_to_dict, rail_spec_from_dict, save_project
+from .project import (ProjectError, RailSpec, board_ref, load_project, project_to_dict, rail_spec_from_dict,
+                      save_project)
 from .dc.run import run_dc
 from .pdn import Decap, Vrm
 from .pdn.run import PdnResult
@@ -117,13 +120,31 @@ def _footprints_mm(b: Board) -> list[dict]:
     return out
 
 
-def _rings_mm(geom) -> list[dict]:
-    out = []
-    for g in getattr(geom, "geoms", [geom]):
-        if g.is_empty:
-            continue
-        out.append({"outer": [[x * MM, y * MM] for x, y in g.exterior.coords[:-1]],
-                    "holes": [[[x * MM, y * MM] for x, y in r.coords[:-1]] for r in g.interiors]})
+def _rings_mm(geoms: dict[str, Any]) -> dict[str, list[dict]]:
+    """Each net's polygons as {outer, holes} rings in mm without the closing duplicate point; nets with no copper are
+    left out. One vectorised coordinate fetch for the whole layer: numpy multiplies each float64 exactly as `x * MM`
+    does, so the numbers equal a Python loop over every point, which was most of board.geometry's time on large boards."""
+    nets = list(geoms)
+    if not nets:
+        return {}
+    arr = np.empty(len(nets), dtype=object)
+    arr[:] = [geoms[n] for n in nets]
+    parts, part_net = shapely.get_parts(arr, return_index=True)
+    keep = ~shapely.is_empty(parts)
+    parts, part_net = parts[keep], part_net[keep]
+    rings, ring_part = shapely.get_rings(parts, return_index=True)
+    xy = get_coordinates(rings) * MM
+    counts = shapely.get_num_coordinates(rings).tolist()
+    out: dict[str, list[dict]] = {}
+    start, poly = 0, None
+    for n, k, net_i in zip(counts, ring_part.tolist(), part_net[ring_part].tolist()):
+        pts = xy[start:start + n - 1].tolist()
+        start += n
+        if k != poly:  # a polygon's first ring is its exterior
+            poly = k
+            out.setdefault(nets[net_i], []).append({"outer": pts, "holes": []})
+        else:
+            out[nets[net_i]][-1]["holes"].append(pts)
     return out
 
 
@@ -132,6 +153,8 @@ class Server:
         self.out = out
         self.lock = threading.Lock()
         self.boards: dict[str, Board] = {}
+        self.closed: set[str] = set()  # ids dropped by board.close (a few bytes each), to tell them from typos
+        self.boards_lock = threading.Lock()
         self.jobs: OrderedDict[str, Future] = OrderedDict()  # least recently finished or fetched first
         self.job_meta: dict[str, tuple[str, dict]] = {}  # job_id -> (board_id, rail settings); lives and dies with the job
         self.gone: set[str] = set()  # ids of evicted jobs (a few bytes each), to tell them from typos
@@ -187,9 +210,12 @@ class Server:
     # ---- helpers ----------------------------------------------------------------------
     def board(self, params: dict) -> Board:
         bid = _need(params, "board_id")
-        if bid not in self.boards:
+        b = self.boards.get(bid)
+        if b is None:
+            if bid in self.closed:
+                raise RpcError(INVALID_PARAMS, f"board_id {bid!r} was closed (board.close): open the board again")
             raise RpcError(INVALID_PARAMS, f"unknown board_id {bid!r}: call board.open first")
-        return self.boards[bid]
+        return b
 
     def spec(self, board: Board, params: dict):
         """The rail of `params`, checked against the board: setup errors (1001) come back on the
@@ -210,6 +236,15 @@ class Server:
     def m_board_open(self, params: dict) -> dict:
         return self._open_board(_need(params, "path"))
 
+    def m_board_close(self, params: dict) -> dict:
+        """Drops a parsed board (the app closes the one it replaced once the new one is loaded)."""
+        bid = _need(params, "board_id")
+        with self.boards_lock:
+            closed = self.boards.pop(bid, None) is not None
+            if closed:
+                self.closed.add(bid)
+        return {"closed": closed}
+
     def m_project_open(self, params: dict) -> dict:
         path = _need(params, "path")
         p = load_project(path)
@@ -218,14 +253,21 @@ class Server:
                 "rails": d["rails"], "overrides": d["overrides"]}
 
     def m_project_save(self, params: dict) -> dict:
-        path = _need(params, "path")
-        sha = save_project(path, _need(params, "board"), _need(params, "rails", list), params.get("overrides") or {})
+        path = Path(_need(params, "path"))
+        board = _need(params, "board")
+        if isinstance(board, str) and board:
+            # The format: the board path is relative to the project file, with forward slashes (movable, shareable
+            # between Windows and Linux); absolute only when there is no relative path (another Windows drive).
+            board = board_ref(Path(board), path.resolve().parent) if Path(board).is_absolute() else Path(board).as_posix()
+        sha = save_project(path, board, _need(params, "rails", list), params.get("overrides") or {})
         return {"path": str(path), "sha256": sha}
 
     def _open_board(self, path: str) -> dict:
         b = load_kicad_pcb(path)
         bid = b.sha256[:12]
-        self.boards[bid] = b
+        with self.boards_lock:
+            self.boards[bid] = b
+            self.closed.discard(bid)
         return {"board_id": bid, "layers": [c.name for c in b.stackup.copper], "nets": b.nets,
                 "warnings": [note_dict(w) for w in b.warnings], "outline_mm": [[x * MM, y * MM] for x, y in b.outline],
                 "stackup": [{"name": c.name, "thickness_mm": c.thickness * MM} for c in b.stackup.copper],
@@ -236,8 +278,8 @@ class Server:
         layer = _need(params, "layer")
         if layer not in [c.name for c in b.stackup.copper]:
             raise RpcError(INVALID_PARAMS, f"no copper layer {layer!r}")
-        nets = {n: _rings_mm(copper(b, layer, n)) for n in b.nets}
-        return {"layer": layer, "nets": {n: r for n, r in nets.items() if r},
+        nets = _rings_mm(layer_copper(b, layer))
+        return {"layer": layer, "nets": nets,
                 "tracks": [{"net": t.net, "start": [t.start[0] * MM, t.start[1] * MM],
                             "end": [t.end[0] * MM, t.end[1] * MM], "width": t.width * MM}
                            for t in b.tracks if t.layer == layer],
@@ -375,8 +417,11 @@ class Server:
         pdn, _ = self._pdn(b, spec)
         name = params.get("project_name")
         name = name if isinstance(name, str) and name else Path(b.source_path).stem
-        html = render_report(b, name, spec, dc, pdn, datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
-        word = assess(b, spec, dc, pdn)[2]
+        overrides = params.get("overrides") or {}
+        if not isinstance(overrides, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in overrides.items()):
+            raise RpcError(INVALID_PARAMS, "parameter 'overrides' must map net names to class names")
+        html = render_report(b, name, spec, dc, pdn, datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), overrides)
+        findings, _, word, _ = assess(b, spec, dc, pdn, overrides)
         out = Path(path)
         tmp = out.with_name(out.name + ".tmp")
         try:
@@ -390,7 +435,7 @@ class Server:
                 tmp.unlink(missing_ok=True)
             except OSError:
                 pass  # e.g. the directory never existed; keep the original error
-        return {"path": str(path), "verdict": word}
+        return {"path": str(path), "verdict": word, "warn_findings": sum(1 for f in findings if f.severity == "warn")}
 
     def m_pdn_planemap(self, params: dict) -> dict:
         b = self.board(params)
