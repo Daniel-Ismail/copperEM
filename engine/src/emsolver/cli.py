@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 from . import __version__
@@ -13,6 +15,7 @@ from .dc import DcSetupError
 from .io.kicad import KicadFormatError, load_kicad_pcb
 from .pipeline import run_rail
 from .project import ProjectError, load_project
+from .report import render_report
 from .notes import severity_of
 from .results import save_results, validation_status
 
@@ -40,6 +43,11 @@ def cmd_run(args) -> int:
         return 2
     out = Path(args.output) if args.output else project.path.parent / "results"
     save_results(out, project, board, dc, pdn, cls)
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    for spec in project.rails:
+        name = re.sub(r"[^A-Za-z0-9_.-]", "_", spec.net)
+        html = render_report(board, project.path.name, spec, dc[spec.net], pdn[spec.net], now)
+        (out / f"report-{name}.html").write_text(html, encoding="utf-8")
     failed = False
     for net in dc:
         d, p = dc[net], pdn[net]

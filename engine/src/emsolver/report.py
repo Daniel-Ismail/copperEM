@@ -1,0 +1,372 @@
+"""Sign-off report: one self-contained HTML page for a rail's DC and PDN results.
+
+The page is what gets filed with a design review, so it states its assumptions, model sources,
+convergence, validation status and findings, and its verdict is never PASS while anything is
+pending confirmation or unvalidated (spec section 4). It has no scripts, no web fonts and no
+network references, prints on A4, and depends only on its inputs: `generated_at` is passed in.
+"""
+
+from __future__ import annotations
+
+import base64
+import math
+import struct
+import zlib
+from html import escape
+from pathlib import Path
+
+import numpy as np
+
+from . import __version__
+from .dc.run import CELLS_ACROSS, CONVERGENCE_TOL, CU_THICKNESS_TOL, DcResult
+from .findings import Finding, dc_findings, eng, pdn_findings
+from .model import Board
+from .notes import UNVALIDATED, severity_of
+from .pdn.run import PdnResult
+from .pipeline import DEFAULT_VRM
+from .project import RailSpec
+from .results import validation_status
+
+MM = 1e3
+PENDING = "pending confirmation"
+# Google's published polynomial approximation of the Turbo colormap (Anton Mikhailov, Apache-2.0).
+_TURBO_R4 = (0.13572138, 4.61539260, -42.66032258, 132.13108234)
+_TURBO_G4 = (0.09140261, 2.19418839, 4.84296658, -14.18503333)
+_TURBO_B4 = (0.10667330, 12.64194608, -60.58204836, 110.36276771)
+_TURBO_R2 = (-152.94239396, 59.28637943)
+_TURBO_G2 = (4.27729857, 2.82956604)
+_TURBO_B2 = (-89.90310912, 27.34824973)
+
+
+# ---- PNG and colormap ------------------------------------------------------------------------
+def png_rgba(a: np.ndarray) -> bytes:
+    """(h, w, 4) uint8 to PNG bytes, with zlib and struct only (fixed compression level: deterministic)."""
+    a = np.ascontiguousarray(a, dtype=np.uint8)
+    if a.ndim != 3 or a.shape[2] != 4:
+        raise ValueError("png_rgba needs an (h, w, 4) uint8 array")
+    h, w, _ = a.shape
+
+    def chunk(tag: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+
+    raw = b"".join(b"\x00" + a[y].tobytes() for y in range(h))  # filter type 0 on every row
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b""))
+
+
+def turbo(x: np.ndarray) -> np.ndarray:
+    """Turbo colormap at x in [0, 1] (clamped): (..., 3) uint8."""
+    x = np.clip(np.asarray(x, dtype=np.float64), 0.0, 1.0)
+    v4 = np.stack([np.ones_like(x), x, x * x, x * x * x], axis=-1)
+    v2 = v4[..., 2:] * v4[..., 2:3]
+    out = np.stack([v4 @ np.array(c4) + v2 @ np.array(c2)
+                    for c4, c2 in ((_TURBO_R4, _TURBO_R2), (_TURBO_G4, _TURBO_G2), (_TURBO_B4, _TURBO_B2))], axis=-1)
+    return np.rint(np.clip(out, 0.0, 1.0) * 255).astype(np.uint8)
+
+
+def _drop_png(drop_v: np.ndarray, vmax_mv: float) -> str:
+    """Data URI of a drop map in mV on the Turbo colormap from 0 to vmax; no copper (NaN) is transparent."""
+    mv = drop_v * 1e3
+    rgba = np.zeros(mv.shape + (4,), np.uint8)
+    ok = np.isfinite(mv)
+    rgba[..., :3] = turbo(np.where(ok, mv, 0.0) / vmax_mv)
+    rgba[..., 3] = np.where(ok, 255, 0)
+    return "data:image/png;base64," + base64.b64encode(png_rgba(rgba)).decode("ascii")
+
+
+# ---- verdict ---------------------------------------------------------------------------------
+def verdict(findings: list[Finding], dc: DcResult, pdn: PdnResult, status: str) -> tuple[str, str]:
+    """(PASS | FAIL | NOT SIGNED OFF, one-line reason). PASS needs a passed DC check, no PDN-TARGET or
+    PDN-FMAX finding, nothing pending confirmation and a validated result."""
+    fails = [f for f in findings if f.severity == "fail"]
+    pdn_fail = [f for f in findings if f.rule in ("PDN-TARGET", "PDN-FMAX")]
+    if fails or dc.passed is False or pdn.markers.get("M1") is not None:
+        parts = []
+        if dc.passed is False or any(f.rule == "DC-DROP" for f in fails):
+            parts.append(f"DC drop {eng(dc.solution.max_drop, 'V')} exceeds the budget"
+                         + (f" of {eng(dc.budget_v, 'V')}" if dc.budget_v is not None else ""))
+        if pdn_fail or pdn.markers.get("M1") is not None:
+            parts.append(f"|Z| exceeds the {eng(pdn.z_target, 'Ω')} target")
+        if not parts:
+            parts.append(f"{len(fails)} finding(s) of severity fail")
+        return "FAIL", "; ".join(parts) + "."
+    reasons = []
+    if dc.passed is not True:
+        reasons.append("the DC budget was not evaluated")
+    if pdn.unconfirmed:
+        reasons.append(f"{PENDING}: {', '.join(pdn.unconfirmed)}")
+    if status != "validated":
+        reasons.append(status if status.startswith("unvalidated") else f"unvalidated: {status}")
+    if reasons:
+        return "NOT SIGNED OFF", "Checks pass, but " + "; ".join(reasons) + "."
+    return "PASS", (f"DC drop {eng(dc.solution.max_drop, 'V')} within the {eng(dc.budget_v, 'V')} budget, |Z| within "
+                    f"{eng(pdn.z_target, 'Ω')} up to {eng(pdn.f_max, 'Hz')}, all models confirmed, result validated.")
+
+
+def assess(board: Board, spec: RailSpec, dc: DcResult, pdn: PdnResult) -> tuple[list[Finding], str, str, str]:
+    """(findings, validation status, verdict, reason) of one solved rail."""
+    findings = dc_findings(board, spec, dc) + pdn_findings(spec, pdn)
+    status = validation_status({spec.net: dc}, {spec.net: pdn}, board.warnings)
+    return (findings, status, *verdict(findings, dc, pdn, status))
+
+
+# ---- Z(f) plot (inline SVG, log-log) ---------------------------------------------------------
+_W, _H, _L, _R, _T, _B = 720, 340, 62, 14, 14, 40
+
+
+def _decade_ticks(lo: float, hi: float) -> list[float]:
+    return [10.0 ** k for k in range(math.ceil(math.log10(lo) - 1e-9), math.floor(math.log10(hi) + 1e-9) + 1)]
+
+
+def _n(x: float) -> str:
+    return f"{x:.2f}"
+
+
+def _anchor(x: float) -> str:
+    """Keep the label of a tick near an edge of the plot inside the drawing."""
+    return "start" if x < _L + 24 else "end" if x > _W - _R - 24 else "middle"
+
+
+def z_plot_svg(r: PdnResult) -> str:
+    """|Z| (line), the tolerance band z_lo..z_hi, Z_target (solid up to f_max, dashed beyond) and
+    markers M1-M3, on log-log axes."""
+    f = r.f
+    zs = np.concatenate([r.z_lo, r.z_hi, r.z, [r.z_target]])
+    f_lo, f_hi = float(f.min()), float(f.max())
+    z_lo = 10.0 ** math.floor(math.log10(float(zs[zs > 0].min())))
+    z_hi = 10.0 ** math.ceil(math.log10(float(zs.max())))
+    lf0, lf1, lz0, lz1 = math.log10(f_lo), math.log10(f_hi), math.log10(z_lo), math.log10(z_hi)
+
+    def X(v: float) -> float:
+        return _L + (math.log10(v) - lf0) / (lf1 - lf0) * (_W - _L - _R)
+
+    def Y(v: float) -> float:
+        return _T + (lz1 - math.log10(max(v, z_lo))) / (lz1 - lz0) * (_H - _T - _B)
+
+    def pts(fs, zv) -> str:
+        return " ".join(f"{_n(X(a))},{_n(Y(b))}" for a, b in zip(fs, zv))
+
+    o = [f'<svg class="zplot" viewBox="0 0 {_W} {_H}" xmlns="http://www.w3.org/2000/svg" role="img" '
+         f'aria-label="PDN impedance against frequency">']
+    for t in _decade_ticks(f_lo, f_hi):
+        o.append(f'<line class="grid" x1="{_n(X(t))}" y1="{_T}" x2="{_n(X(t))}" y2="{_H - _B}"/>'
+                 f'<text class="tick" x="{_n(X(t))}" y="{_H - _B + 14}" text-anchor="{_anchor(X(t))}">{escape(eng(t, "Hz"))}</text>')
+    for t in _decade_ticks(z_lo, z_hi):
+        o.append(f'<line class="grid" x1="{_L}" y1="{_n(Y(t))}" x2="{_W - _R}" y2="{_n(Y(t))}"/>'
+                 f'<text class="tick" x="{_L - 6}" y="{_n(Y(t) + 3.5)}" text-anchor="end">{escape(eng(t, "Ω"))}</text>')
+    o.append(f'<rect class="frame" x="{_L}" y="{_T}" width="{_W - _L - _R}" height="{_H - _T - _B}"/>')
+    o.append(f'<polygon class="band" points="{pts(f, r.z_hi)} {pts(f[::-1], r.z_lo[::-1])}"/>')
+    o.append(f'<polyline class="z" points="{pts(f, r.z)}"/>')
+    xe = X(min(max(r.f_max, f_lo), f_hi))
+    o.append(f'<line class="target" x1="{_L}" y1="{_n(Y(r.z_target))}" x2="{_n(xe)}" y2="{_n(Y(r.z_target))}"/>')
+    if xe < _W - _R - 0.5:
+        o.append(f'<line class="target dashed" x1="{_n(xe)}" y1="{_n(Y(r.z_target))}" x2="{_W - _R}" '
+                 f'y2="{_n(Y(r.z_target))}"/>')
+    for name in ("M1", "M2", "M3"):
+        m = r.markers.get(name)
+        if m is None or not (f_lo <= m[0] <= f_hi):
+            continue
+        x, y = X(m[0]), Y(m[1])
+        o.append(f'<circle class="marker {name}" cx="{_n(x)}" cy="{_n(y)}" r="4"/>'
+                 f'<text class="mlabel" x="{_n(x + 7)}" y="{_n(y - 6)}">{name}</text>')
+    o.append(f'<text class="axis" x="{(_L + _W - _R) / 2:.0f}" y="{_H - 6}" text-anchor="middle">frequency</text>')
+    o.append(f'<text class="axis" transform="translate(12 {(_T + _H - _B) / 2:.0f}) rotate(-90)" '
+             f'text-anchor="middle">|Z|</text></svg>')
+    return "".join(o)
+
+
+def _legend_svg(vmax_mv: float) -> str:
+    stops = "".join(f'<stop offset="{i / 10:.1f}" stop-color="#{"".join(f"{c:02x}" for c in turbo(i / 10))}"/>'
+                    for i in range(11))
+    return (f'<svg class="legend" viewBox="0 0 260 38" xmlns="http://www.w3.org/2000/svg" role="img" '
+            f'aria-label="Turbo colormap from 0 to {vmax_mv:.1f} mV">'
+            f'<defs><linearGradient id="turbo">{stops}</linearGradient></defs>'
+            f'<rect x="1" y="1" width="258" height="14" fill="url(#turbo)" stroke="#888"/>'
+            f'<text x="1" y="30" class="tick">0.0 mV (min)</text>'
+            f'<text x="259" y="30" class="tick" text-anchor="end">{vmax_mv:.1f} mV (max)</text></svg>')
+
+
+# ---- sections --------------------------------------------------------------------------------
+def _e(x) -> str:
+    return escape(str(x), quote=True)
+
+
+def _table(head: list[str], rows: list[list[str]], num: tuple[int, ...] = ()) -> str:
+    th = "".join(f"<th>{h}</th>" for h in head)
+    body = "".join("<tr>" + "".join(f'<td class="{"n" if i in num else ""}">{c}</td>' for i, c in enumerate(r)) + "</tr>"
+                   for r in rows)
+    return f"<table><thead><tr>{th}</tr></thead><tbody>{body}</tbody></table>"
+
+
+def _kv(rows: list[tuple[str, str]]) -> str:
+    return "<table class=\"kv\">" + "".join(f"<tr><th>{k}</th><td>{v}</td></tr>" for k, v in rows) + "</table>"
+
+
+def _assumptions(board: Board, spec: RailSpec) -> str:
+    sinks = ", ".join(f"{_e(ref)} {eng(a, 'A')}" for ref, a in spec.sinks)
+    step = eng(spec.load_step_a, "A") if spec.load_step_a else "not set (half the sink current is used)"
+    rail = _kv([
+        ("Rail net", f'<span class="n">{_e(spec.net)}</span> at {eng(spec.voltage, "V")}, reference net {_e(spec.ref_net)}'),
+        ("Source / sinks", f"{_e(spec.source_ref)} / {sinks}"),
+        ("PDN port", _e(spec.port_ref or spec.sinks[0][0])),
+        ("DC budget", f"{spec.budget_pct:g} % of {eng(spec.voltage, 'V')} = {eng(spec.voltage * spec.budget_pct / 100, 'V')}"),
+        ("Ripple allowed / load step", f"{spec.ripple_pct:g} % / {step}"),
+        ("Z target up to", eng(spec.fmax_hz, "Hz")),
+        ("Copper temperature", f"{spec.temp_c:g} °C; copper thickness tolerance ±{CU_THICKNESS_TOL * 100:g} % gives the DC band"),
+    ])
+    cu = [[_e(c.name), f"{c.thickness * 1e6:.1f} µm"] for c in board.stackup.copper]
+    di = [[f"{_e(board.stackup.copper[i].name)} / {_e(board.stackup.copper[i + 1].name)}", f"{d.thickness * 1e6:.1f} µm",
+           f"{d.eps_r:g}", f"{d.loss_tangent:g}"] for i, d in enumerate(board.stackup.dielectrics)]
+    return (rail + "<h3>Stackup</h3>" + _table(["Copper layer", "Thickness"], cu, (1,))
+            + _table(["Dielectric between", "Thickness", "εr", "tan δ"], di, (1, 2, 3)))
+
+
+def _model_sources(r: PdnResult) -> str:
+    rows = []
+    for d in r.decaps:
+        state = ("confirmed" if d.confirmed else
+                 f'<span class="pending">{PENDING}</span>: {_e(", ".join(d.unconfirmed_fields) or "model")}')
+        rows.append([_e(d.name), str(d.n), eng(d.c, "F"), eng(d.esr, "Ω"), eng(d.esl, "H"), f"{d.derate:.2f}",
+                     _e(d.source), state])
+    vrm = r.vrm or DEFAULT_VRM
+    vstate = f'<span class="pending">{PENDING}</span>' if "VRM model" in r.unconfirmed else "confirmed"
+    out = _table(["Decap group", "n", "C", "ESR", "ESL", "derate", "source", "status"], rows, (1, 2, 3, 4, 5))
+    out += _kv([("VRM model", f'<span class="n">{eng(vrm.r, "Ω")}, {eng(vrm.l, "H")}</span>, source {_e(vrm.source)}: {vstate}')])
+    return out
+
+
+def _convergence(dc: DcResult, pdn: PdnResult) -> str:
+    hist = " → ".join(f"{eng(h, 'm')}: {eng(v, 'V')}" for h, v in dc.history)
+    state = "converged" if dc.converged else '<span class="bad">NOT CONVERGED</span>'
+    delta = f"{dc.delta * 100:.2f} %" if math.isfinite(dc.delta) else "none (cell limit stopped refinement)"
+    grid = _kv([
+        ("DC mesh", f'<span class="n">h = {eng(dc.h_used, "m")}</span> (starting from the net extent / {CELLS_ACROSS}, refined by 2)'),
+        ("Change at the last refinement Δ", f'<span class="n">{delta}</span>, tolerance {CONVERGENCE_TOL * 100:g} %'),
+        ("DC state", state),
+        ("Solve history (h: max drop)", f'<span class="n">{_e(hist)}</span>'),
+        ("DC drop band (copper ±10 %)", f'<span class="n">{eng(dc.band[0], "V")} to {eng(dc.band[1], "V")}</span>'),
+        ("PDN sweep", f'<span class="n">{len(pdn.f)} points, {eng(float(pdn.f.min()), "Hz")} to {eng(float(pdn.f.max()), "Hz")}</span>, '
+                      "refined around every local maximum of |Z|"),
+    ])
+    return grid
+
+
+def _warning_list(ws) -> str:
+    if not ws:
+        return "<p>None.</p>"
+    return "<ul>" + "".join(f'<li class="sev-{_e(severity_of(w))}"><b>{_e(severity_of(w))}</b>: {_e(w)}</li>' for w in ws) + "</ul>"
+
+
+def _findings(fs: list[Finding]) -> str:
+    if not fs:
+        return "<p>No findings.</p>"
+    out = []
+    for f in fs:
+        where = []
+        if f.layer:
+            where.append(_e(f.layer))
+        if f.at_mm:
+            where.append(f"({f.at_mm[0]:.1f}, {f.at_mm[1]:.1f}) mm")
+        if f.f_hz:
+            where.append(eng(f.f_hz, "Hz"))
+        out.append(
+            f'<div class="finding sev-{_e(f.severity)}"><div class="fh"><span class="badge">{_e(f.severity.upper())}</span> '
+            f'<span class="n">{_e(f.id)}</span> {_e(f.title)}</div>'
+            f'<div class="fv n">{_e(f.value)} against {_e(f.limit)}' + (f" · {' · '.join(where)}" if where else "") + "</div>"
+            f"<p><b>Why.</b> {_e(f.why)}</p><p><b>Fix.</b> {_e(f.fix)}</p></div>")
+    return "".join(out)
+
+
+def _drop_maps(dc: DcResult, board: Board) -> str:
+    """One map per copper layer of the board, in stackup order; a layer with no copper of the net has an
+    empty (transparent) map, so every layer is visibly accounted for."""
+    s = dc.solution
+    by_layer = {g.layer: s.drop_map(i) for i, g in enumerate(s.grids)}
+    finite = np.concatenate([m[np.isfinite(m)] for m in by_layer.values()]) if by_layer else np.empty(0)
+    vmax = float(finite.max() * 1e3) if finite.size else 1.0
+    vmax = vmax if vmax > 0 else 1.0
+    shape = s.grids[0].ny, s.grids[0].nx
+    figs = []
+    for c in board.stackup.copper:
+        m = by_layer.get(c.name)
+        cap = (f"{m.shape[1]} × {m.shape[0]} cells of {eng(s.grids[0].h, 'm')}" if m is not None
+               else "no copper of this net")
+        m = np.full(shape, np.nan) if m is None else m
+        figs.append(f'<figure><img src="{_drop_png(m, vmax)}" width="{m.shape[1]}" height="{m.shape[0]}" '
+                    f'alt="IR drop map of {_e(c.name)}"/><figcaption>{_e(c.name)}: {cap}</figcaption></figure>')
+    return (f'<p>Drop from the source in mV, Turbo colormap, one scale for every layer; transparent where there is '
+            f'no copper.</p>{_legend_svg(vmax)}<div class="maps">{"".join(figs)}</div>')
+
+
+_CSS = """
+@page { size: A4; margin: 14mm }
+* { box-sizing: border-box }
+body { font: 10pt/1.4 system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; color: #111; margin: 0 auto; max-width: 182mm; padding: 6mm }
+.n, td.n, .fv, code { font-family: ui-monospace, "SF Mono", "Cascadia Mono", Consolas, "DejaVu Sans Mono", monospace; font-size: 9pt }
+h1 { font-size: 17pt; margin: 0 0 2mm } h2 { font-size: 12pt; margin: 6mm 0 2mm; border-bottom: 1px solid #999; padding-bottom: 1mm; break-after: avoid }
+h3 { font-size: 10pt; margin: 4mm 0 1mm; break-after: avoid }
+table { border-collapse: collapse; width: 100%; margin: 1mm 0 2mm; break-inside: avoid }
+th, td { border: 1px solid #bbb; padding: 1mm 2mm; text-align: left; vertical-align: top } th { background: #eee; font-weight: 600 }
+td.n { text-align: right } table.kv th { width: 42mm }
+.verdict { border: 3px solid #555; padding: 3mm 4mm; margin: 3mm 0; break-inside: avoid }
+.verdict .word { font-size: 24pt; font-weight: 700; letter-spacing: .04em }
+.verdict.FAIL { border-color: #b3261e; background: #fdecea } .verdict.FAIL .word { color: #b3261e }
+.verdict.PASS { border-color: #1e7b34; background: #e9f6ec } .verdict.PASS .word { color: #1e7b34 }
+.verdict.NOT-SIGNED-OFF { border-color: #9a6700; background: #fff4d6 } .verdict.NOT-SIGNED-OFF .word { color: #7a5200 }
+.pending { color: #7a5200; font-weight: 600 } .bad { color: #b3261e; font-weight: 700 }
+.badge { display: inline-block; border: 1px solid #555; padding: 0 1.5mm; font-size: 8pt; font-weight: 700 }
+.unvalidated-badge { display: inline-block; background: #7a5200; color: #fff; padding: 0 2mm; font-weight: 700; font-size: 8pt }
+.finding { border-left: 4px solid #888; padding: 1mm 3mm; margin: 2mm 0; break-inside: avoid }
+.finding.sev-fail { border-color: #b3261e } .finding.sev-warn { border-color: #9a6700 } .finding.sev-info { border-color: #4a6fa5 }
+.finding p { margin: 1mm 0 } .fh { font-weight: 600 } .fv { color: #333 }
+ul { margin: 1mm 0; padding-left: 5mm } li { margin: .5mm 0 } .sev-unvalidated b { color: #7a5200 }
+svg.zplot { width: 100%; height: auto; break-inside: avoid; font-family: system-ui, sans-serif }
+.zplot .grid { stroke: #ddd } .zplot .frame { fill: none; stroke: #666 } .zplot .band { fill: #4a6fa5; fill-opacity: .18; stroke: none }
+.zplot .z { fill: none; stroke: #1b4f9c; stroke-width: 1.6 } .zplot .target { stroke: #b3261e; stroke-width: 1.4 } .zplot .dashed { stroke-dasharray: 6 4 }
+.zplot .marker { fill: #fff; stroke: #111; stroke-width: 1.5 } .zplot .M1 { fill: #b3261e } .zplot .M2 { fill: #1b4f9c } .zplot .M3 { fill: #7a5200 }
+.zplot .tick { font-size: 10px; fill: #333 } .zplot .mlabel, .zplot .axis { font-size: 11px; fill: #111 }
+svg.legend { width: 70mm; height: auto; display: block; margin: 1mm 0 } svg.legend .tick { font: 9px ui-monospace, Consolas, monospace; fill: #333 }
+.maps { display: flex; flex-wrap: wrap; gap: 4mm } figure { margin: 0; break-inside: avoid; max-width: 86mm }
+figure img { max-width: 86mm; height: auto; image-rendering: pixelated; border: 1px solid #999; background: #001023 } figcaption { font-size: 8.5pt; color: #333 }
+.meta { color: #333 } .meta span { margin-right: 4mm }
+"""
+
+
+def render_report(board: Board, project_name: str, spec: RailSpec, dc: DcResult, pdn: PdnResult,
+                  generated_at: str) -> str:
+    """The sign-off report as one self-contained HTML page."""
+    findings, status, word, reason = assess(board, spec, dc, pdn)
+    unval = [w for w in [*board.warnings, *dc.warnings, *pdn.warnings] if severity_of(w) == UNVALIDATED]
+    board_file = Path(board.source_path).name
+    ok_status = status == "validated"
+    status_html = ('<p><b>validated</b>: no assumption outside the validated range applies.</p>' if ok_status else
+                   '<p><span class="unvalidated-badge">UNVALIDATED</span> '
+                   f'{_e(status.removeprefix("unvalidated: "))}</p>')
+    unval_html = ("<h3>Unvalidated warnings</h3>" + _warning_list(unval)) if unval else ""
+    dc_line = (f'<p class="n">Max drop {eng(dc.solution.max_drop, "V")} (band {eng(dc.band[0], "V")} to '
+               f'{eng(dc.band[1], "V")}) against a budget of {eng(dc.budget_v, "V")} at '
+               f'{_e(max(dc.solution.load_drops, key=dc.solution.load_drops.get)) if dc.solution.load_drops else "-"}: '
+               f'{"pass" if dc.passed else "fail" if dc.passed is False else "not evaluated"}'
+               f'{"" if dc.converged else "; NOT CONVERGED"}.</p>') if dc.budget_v is not None else ""
+    m1, m2, m3 = (pdn.markers.get(k) for k in ("M1", "M2", "M3"))
+    marks = [f"M1 worst over target: " + (f"{eng(m1[1], 'Ω')} at {eng(m1[0], 'Hz')}" if m1 else "none"),
+             f"M2 at {eng(pdn.f_max, 'Hz')}: {eng(m2[1], 'Ω')}" if m2 else "M2: none",
+             "M3 first plane mode: " + (f"{eng(m3[0], 'Hz')} ({eng(m3[1], 'Ω')})" if m3 else "no plane model")]
+    cls = word.replace(" ", "-")
+    body = f"""<h1>EM Solver sign-off report</h1>
+<div class="meta"><span>Project <b>{_e(project_name)}</b></span><span>Rail <b class="n">{_e(spec.net)}</b></span><span>Generated {_e(generated_at)}</span></div>
+{_kv([("Board file", _e(board_file)), ("Input SHA-256", f'<span class="n">{_e(board.sha256)}</span>'),
+      ("Engine version", f'<span class="n">emsolver {_e(__version__)}</span>'), ("Generated at", _e(generated_at))])}
+<h2>Verdict</h2>
+<div class="verdict {cls}"><div class="word">{word}</div><div>{_e(reason)}</div></div>
+<h2>Assumptions</h2>{_assumptions(board, spec)}
+<h2>Model sources</h2>{_model_sources(pdn)}
+<h2>Convergence</h2>{_convergence(dc, pdn)}
+<h2>Validation status</h2>{status_html}{unval_html}
+<h2>Results</h2><h3>DC IR drop</h3>{dc_line}{_drop_maps(dc, board)}
+<h3>PDN impedance</h3><p class="n">Z target {eng(pdn.z_target, 'Ω')}, solid up to {eng(pdn.f_max, 'Hz')} and dashed beyond; band = tolerance corners (ESL, derating, εr). {_e(' · '.join(marks))}.</p>{z_plot_svg(pdn)}
+<h2>Findings</h2>{_findings(findings)}
+<h2>Warnings</h2><h3>Board</h3>{_warning_list(board.warnings)}<h3>DC</h3>{_warning_list(dc.warnings)}<h3>PDN</h3>{_warning_list(pdn.warnings)}
+"""
+    return (f'<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8"><title>Sign-off report: {_e(project_name)} '
+            f'{_e(spec.net)}: {word}</title><style>{_CSS}</style></head><body>{body}</body></html>\n')

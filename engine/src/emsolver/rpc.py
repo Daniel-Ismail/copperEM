@@ -16,6 +16,8 @@ import traceback
 import uuid
 from collections import OrderedDict
 from concurrent.futures import Future, ThreadPoolExecutor
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, TextIO
 
 import numpy as np
@@ -33,9 +35,11 @@ from .notes import UNVALIDATED, Note, note_dict
 from .pdn import detect_decaps, run_pdn
 from .pdn.planemap import current_shares, element_impedances, plane_map
 from .pipeline import DEFAULT_VRM, apply_decap_overrides, check_spec, rail_of
+from .report import assess, render_report
 from .project import ProjectError, RailSpec, load_project, project_to_dict, rail_spec_from_dict, save_project
 from .dc.run import run_dc
 from .pdn import Decap, Vrm
+from .pdn.run import PdnResult
 
 INVALID_REQUEST = -32600
 INVALID_PARAMS = -32602
@@ -317,12 +321,16 @@ class Server:
                          for v, lim in zip(s.vias, limits)],
                 "findings": findings}
 
-    def m_pdn_run(self, params: dict) -> dict:
-        b = self.board(params)
-        spec = self.spec(b, params)
+    def _pdn(self, b: Board, spec: RailSpec) -> tuple[PdnResult, list[Decap]]:
         decaps, vrm = _pdn_models(b, spec)
         r = run_pdn(b, spec.net, spec.ref_net, spec.port_ref, decaps, vrm, spec.voltage, spec.ripple_pct / 100,
                     spec.load_step_a, spec.fmax_hz)
+        return r, decaps
+
+    def m_pdn_run(self, params: dict) -> dict:
+        b = self.board(params)
+        spec = self.spec(b, params)
+        r, decaps = self._pdn(b, spec)
         try:
             findings, notes = [f.to_dict() for f in pdn_findings(spec, r)], []
         except Exception as e:  # keep the completed sweep
@@ -336,6 +344,28 @@ class Server:
                 "share": {k: np.abs(v).tolist() for k, v in current_shares(r.f, r.decaps, r.vrm, r.plane).items()},
                 "z_elem": {k: np.abs(v).tolist() for k, v in element_impedances(r.f, r.decaps, r.vrm, r.plane).items()},
                 "findings": findings}
+
+    def m_report_export(self, params: dict) -> dict:
+        """Write the sign-off report of the rail: its kept DC result (1004 if evicted) and a fresh PDN run."""
+        b = self.board(params)
+        spec = self.spec(b, params)
+        path = _need(params, "path")
+        job_id = _need(params, "dc_job_id")
+        with self.jobs_lock:
+            fut = self.jobs.get(job_id)
+            if fut is None and job_id in self.gone:
+                raise RpcError(RESULT_GONE, f"job {job_id!r}: result no longer available; run again")
+        if fut is None:
+            raise RpcError(INVALID_PARAMS, f"unknown job_id {job_id!r}")
+        dc = fut.result()[0]
+        self._used(job_id)
+        pdn, _ = self._pdn(b, spec)
+        name = params.get("project_name")
+        name = name if isinstance(name, str) and name else Path(b.source_path).stem
+        html = render_report(b, name, spec, dc, pdn, datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+        word = assess(b, spec, dc, pdn)[2]
+        Path(path).write_text(html, encoding="utf-8")
+        return {"path": str(path), "verdict": word}
 
     def m_pdn_planemap(self, params: dict) -> dict:
         b = self.board(params)

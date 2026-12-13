@@ -122,3 +122,9 @@ def test_all_sink_currents_zero_is_a_project_error(tmp_path, capsys):
     p.write_text(DEMO_PROJECT.read_text().replace("current_a = 2.5", "current_a = -2.5"))
     with pytest.raises(ProjectError, match=r"sink U5: 'current_a' must be >= 0"):
         load_project(p)
+
+
+def test_run_writes_the_signoff_report(tmp_path):
+    main(["run", str(DEMO_PROJECT), "-o", str(tmp_path)])
+    html = (tmp_path / "report-_0V85_CORE.html").read_text(encoding="utf-8")
+    assert "FAIL" in html and "EM Solver sign-off report" in html
