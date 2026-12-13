@@ -6,7 +6,7 @@
 //   node scripts/notices.mjs --check    only the licence gate for the npm production dependencies
 //
 // The Rust gate is `cargo deny check licenses` (src-tauri/deny.toml, same allow-list); this script lists the crates for the
-// notices. The Python part comes from ../engine/packaging/py_notices.py (set EMSOLVER_PYTHON to pick the interpreter).
+// notices. The Python part comes from ../engine/packaging/py_notices.py (set EMSOLVER_PY to pick the interpreter).
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
@@ -108,7 +108,7 @@ export function rustCrates() {
 }
 
 export function pythonPackages() {
-  const python = process.env.EMSOLVER_PYTHON ?? (existsSync(join(repo, '.venv', 'bin', 'python')) ? join(repo, '.venv', 'bin', 'python')
+  const python = process.env.EMSOLVER_PY ?? (existsSync(join(repo, '.venv', 'bin', 'python')) ? join(repo, '.venv', 'bin', 'python')
     : existsSync(join(repo, '.venv', 'Scripts', 'python.exe')) ? join(repo, '.venv', 'Scripts', 'python.exe') : 'python')
   const d = JSON.parse(execFileSync(python, [join(repo, 'engine', 'packaging', 'py_notices.py')], { encoding: 'utf8', maxBuffer: 64 << 20 }))
   return [...d.packages.map((p) => ({ eco: 'python', ...p })), ...d.runtime.map((p) => ({ eco: 'runtime', ...p }))]

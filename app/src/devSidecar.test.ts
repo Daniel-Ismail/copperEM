@@ -1,9 +1,10 @@
 // @vitest-environment node
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { MARKER, constraintsHash, manifestPath, releaseCheck, sidecarPath, sourceHash, targetTriple } from '../scripts/dev-sidecar.mjs'
+import { MARKER, constraintPins, constraintsHash, manifestPath, releaseCheck, sidecarPath, sourceHash, targetTriple } from '../scripts/dev-sidecar.mjs'
 
 describe('dev sidecar release check (R53b)', () => {
   it('uses TAURI_ENV_TARGET_TRIPLE when set and the host triple otherwise', () => {
@@ -38,7 +39,13 @@ describe('dev sidecar release check (R53b)', () => {
   }
   const ELF = Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0, 0])
   const writeManifest = (dir: string, root: string, patch: Record<string, unknown> = {}) =>
-    writeFileSync(manifestPath(dir, T), JSON.stringify({ source_sha256: sourceHash(root), constraints_sha256: constraintsHash(root), ...patch }))
+    writeFileSync(manifestPath(dir, T), JSON.stringify({
+      source_sha256: sourceHash(root),
+      constraints_sha256: constraintsHash(root),
+      binary_sha256: createHash('sha256').update(readFileSync(sidecarPath(dir, T))).digest('hex'),
+      dependencies: { numpy: '1.0' },
+      ...patch,
+    }))
 
   it('hashes the tree exactly like build_sidecar.py', () => {
     const { root } = repo()
@@ -85,5 +92,34 @@ describe('dev sidecar release check (R53b)', () => {
     writeFileSync(sidecarPath(dir, T), ELF)
     writeManifest(dir, root, { binary_sha256: '0'.repeat(64) })
     expect(releaseCheck(dir, T, root)).toMatch(/binary does not match/)
+  })
+
+  it('refuses a manifest without binary_sha256', () => {
+    const { root, dir } = repo()
+    writeFileSync(sidecarPath(dir, T), ELF)
+    writeManifest(dir, root, { binary_sha256: undefined })
+    expect(releaseCheck(dir, T, root)).toMatch(/binary_sha256/)
+    writeManifest(dir, root, { binary_sha256: '' })
+    expect(releaseCheck(dir, T, root)).toMatch(/binary_sha256/)
+  })
+
+  it('refuses installed dependencies that differ from the pins, or a pinned package that is missing', () => {
+    const { root, dir } = repo()
+    writeFileSync(sidecarPath(dir, T), ELF)
+    writeManifest(dir, root, { dependencies: { numpy: '1.1' } })
+    expect(releaseCheck(dir, T, root)).toMatch(/numpy.*1\.1.*1\.0/)
+    writeManifest(dir, root, { dependencies: {} })
+    expect(releaseCheck(dir, T, root)).toMatch(/numpy.*not installed/)
+    writeManifest(dir, root, { dependencies: undefined })
+    expect(releaseCheck(dir, T, root)).toMatch(/dependencies/)
+    // extra packages (pip, wheel, ...) are not pinned and are fine; names compare normalised
+    writeManifest(dir, root, { dependencies: { NumPy: '1.0', pip: '99' } })
+    expect(releaseCheck(dir, T, root)).toBeNull()
+  })
+
+  it('reads the pins, applying win32-only markers to windows targets only', () => {
+    const text = '# c\nnumpy==1.0\nPyWin32_Ctypes==0.2.3; sys_platform == "win32"\n\n'
+    expect(constraintPins(text, false)).toEqual({ numpy: '1.0' })
+    expect(constraintPins(text, true)).toEqual({ numpy: '1.0', 'pywin32-ctypes': '0.2.3' })
   })
 })
