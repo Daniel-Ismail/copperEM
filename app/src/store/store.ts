@@ -3,8 +3,9 @@ import { EngineError, type EngineClient } from '../engine/rpc'
 import { decodeF32 } from '../engine/decode'
 import type {
   BoardInfo, ClassifiedNet, DcProgress, DcResultWire, LayerGeometry, LogLine, NetClass,
-  PdnResult, PlaneMapWire, Rail,
+  PdnResult, PlaneMapWire, Rail, Warning,
 } from '../engine/types'
+import { eng } from '../format'
 import type { Platform } from '../platform/platform'
 import type { Box, Camera } from '../board/camera'
 import { groupBuses, type Bus } from '../nets/buses'
@@ -35,13 +36,19 @@ export type PlaneMap = Omit<PlaneMapWire, 'z_ohm'> & { z: Float32Array }
 export interface Probe { id: number; layer: string; x: number; y: number }
 /** `vias` holds board-geometry via indices as strings (R29): the position in `LayerGeometry.vias` of the first layer that lists them. */
 export interface Selection { nets: string[]; parts: string[]; zones: string[]; vias: string[]; isolate: boolean }
-export type ZoomTarget = { kind: 'box'; box: Box } | { kind: 'fit' } | { kind: 'in' } | { kind: 'out' } | { kind: 'selection' }
+/** `center`: the world point (x, y) mm in the middle of the view area, which is `widthMm` wide (finding focus). */
+export type ZoomTarget =
+  | { kind: 'box'; box: Box } | { kind: 'center'; x: number; y: number; widthMm: number }
+  | { kind: 'fit' } | { kind: 'in' } | { kind: 'out' } | { kind: 'selection' }
 export interface DcState {
   jobId?: string; progress?: DcProgress; result?: DcResult; error?: string; stale: boolean
+  /** Wall time of the run that produced `result`, from dc.run to the decoded result (ms). */
+  durationMs?: number
   /** The `geometry` object the result was solved on; the board view never draws a result on other geometry. */
   forGeometry?: Record<string, LayerGeometry>
 }
-export interface PdnState { result?: PdnResult; error?: string; stale: boolean }
+export interface PdnState { result?: PdnResult; error?: string; stale: boolean; /** wall time of the pdn.run call (ms) */ durationMs?: number }
+export type Cursor = { x: number; y: number; layer: string; /** net of the copper under the pointer, if any */ net?: string }
 
 export interface AppState {
   engine: { status: 'starting' | 'ready' | 'stopped'; version?: string }
@@ -55,6 +62,8 @@ export interface AppState {
   layout: Layout
   view: ViewState
   camera: Camera | null
+  /** The board view's fit zoom (px/mm) for its current size, published for the status bar zoom %; null without a board. */
+  fitZoom: number | null
   /** A zoom asked for from outside the board view (R22); the view consumes each new `seq` once. */
   zoomRequest: { seq: number; target: ZoomTarget } | null
   tool: Tool
@@ -69,7 +78,7 @@ export interface AppState {
   probes: Probe[]
   log: LogLine[]
   staleBanner: boolean
-  cursor: { x: number; y: number; layer: string } | null
+  cursor: Cursor | null
   hint: string
 
   openProject(path: string): Promise<void>
@@ -84,19 +93,24 @@ export interface AppState {
   runDc(): Promise<void>
   runPdn(): Promise<void>
   runAll(): Promise<void>
-  /** The run in progress, if any; a run action called meanwhile does nothing. */
-  running: null | 'dc' | 'pdn' | 'all'
+  /** The run or export in progress, if any; a run or export action called meanwhile does nothing. */
+  running: null | 'dc' | 'pdn' | 'all' | 'report'
+  /** The step executing inside `running`: the DC solve, the PDN sweep or writing the report. */
+  phase: null | 'dc' | 'pdn' | 'report'
+  /** Ask the engine for its version (15 s timeout): ready with the version, or stopped. Once per client. */
+  fetchEngineVersion(): Promise<void>
   setCursorF(f: number): void
   setTab(t: Tab): void
   setLayout(l: Layout): void
   setView(patch: Partial<ViewState>): void
   setCamera(c: Camera | null): void
+  setFitZoom(z: number | null): void
   /** Ask the board view to zoom; a box or selection request also switches to the board tab, which applies it once sized. */
   requestZoom(target: ZoomTarget): void
   /** Mark request `seq` as applied (a newer request is kept). */
   consumeZoom(seq: number): void
   setTool(t: Tool): void
-  setCursor(c: { x: number; y: number; layer: string } | null): void
+  setCursor(c: Cursor | null): void
   setHint(h: string): void
   select(kind: 'net' | 'part' | 'zone' | 'via', id: string, opts?: { add?: boolean }): void
   selectBus(name: string, opts?: { add?: boolean }): void
@@ -116,6 +130,18 @@ const EMPTY_SELECTION: Selection = { nets: [], parts: [], zones: [], vias: [], i
 const EMPTY_RAIL: Rail = { net: '', voltage: 0, source: { ref: '' }, sinks: [] }
 const PLANE_MAP_DEBOUNCE_MS = 120
 const DC_EVICTED = 1004
+const VERSION_TIMEOUT_MS = 15_000
+const LOG_MAX = 2000
+
+/** `0.1` -> `0.10`, `0.155` -> `0.155`, `1` -> `1.00`: cell sizes in mm. */
+export function fmtMm(v: number): string {
+  return v.toFixed(3).replace(/0$/, '')
+}
+
+/** True when the stale banner has something to say: a DC or PDN result exists and is stale (Task 8 minor). */
+export function staleResultShown(s: Pick<AppState, 'staleBanner' | 'dc' | 'pdn'>): boolean {
+  return s.staleBanner && ((s.dc.result !== undefined && s.dc.stale) || (s.pdn.result !== undefined && s.pdn.stale))
+}
 
 function ringArea(r: [number, number][]): number {
   let a = 0
@@ -166,8 +192,11 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
   let planeTimer: ReturnType<typeof setTimeout> | undefined
 
   const store = createStore<AppState>((set, get) => {
-    const log = (level: LogLine['level'], text: string) =>
-      set(s => ({ log: [...s.log, { t: Date.now(), level, text }] }))
+    const log = (level: LogLine['level'], text: string, severity?: Warning['severity']) =>
+      set(s => ({ log: [...s.log.slice(-(LOG_MAX - 1)), { t: Date.now(), level, text, ...(severity ? { severity } : {}) }] }))
+    const logWarnings = (what: string, ws: Warning[]) => {
+      for (const w of ws) log(w.severity === 'info' ? 'info' : 'warn', `${what}: ${w.text}`, w.severity)
+    }
 
     /** Every engine call goes through here so a closed engine always flips the status. */
     const call = async <T>(f: () => Promise<T>): Promise<T> => {
@@ -224,12 +253,20 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
     const runDcInner = async (): Promise<boolean> => {
       const st = get(), p = st.project, r = rail(), my = epoch
       if (!p || !r) return false
-      set(s => ({ dc: { stale: s.dc.stale, jobId: undefined, progress: undefined, result: s.dc.result, forGeometry: s.dc.forGeometry, error: undefined } }))
+      set(s => ({
+        phase: 'dc',
+        dc: { stale: s.dc.stale, jobId: undefined, progress: undefined, result: s.dc.result, forGeometry: s.dc.forGeometry, error: undefined, durationMs: s.dc.durationMs },
+      }))
+      log('info', `DC solve started · ${r.net}`)
+      const t0 = performance.now()
       let off: (() => void) | undefined
       try {
         off = client.onNotify('dc.progress', pr => {
           const id = get().dc.jobId
-          if (my === epoch && (id === undefined || pr.job_id === id)) set(s => ({ dc: { ...s.dc, progress: pr } }))
+          if (my === epoch && (id === undefined || pr.job_id === id)) {
+            set(s => ({ dc: { ...s.dc, progress: pr } }))
+            log('info', `DC step ${pr.step}/${pr.steps} · h ${fmtMm(pr.h * 1e3)} mm`)
+          }
         })
         const { job_id } = await call(() => client.call('dc.run', { board_id: p.board.board_id, rail: r }))
         if (my !== epoch) return false
@@ -240,8 +277,11 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         const result: DcResult = {
           ...w, drop: w.drop_mv.map(b => decodeF32(b, n)), j: w.j_a_per_mm.map(b => decodeF32(b, n)),
         }
-        set(s => ({ dc: { ...s.dc, result, forGeometry: s.geometry, stale: false, error: undefined } }))
+        const durationMs = Math.round(performance.now() - t0)
+        set(s => ({ dc: { ...s.dc, result, forGeometry: s.geometry, stale: false, error: undefined, durationMs } }))
         set(s => ({ staleBanner: s.staleBanner && (s.dc.stale || s.pdn.stale) }))
+        log('info', `DC solve ${w.converged ? 'converged' : 'did not converge'} in ${durationMs} ms · max drop ${eng(w.max_drop_v, 'V')}`)
+        logWarnings('DC', w.warnings)
         return true
       } catch (e) {
         if (my === epoch) {
@@ -249,18 +289,26 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
           log('error', `DC run failed: ${msg(e)}`)
         }
         return false
-      } finally { off?.() }
+      } finally {
+        off?.()
+        if (my === epoch) set({ phase: null })
+      }
     }
 
     const runPdnInner = async (): Promise<boolean> => {
       const p = get().project, r = rail(), my = epoch
       if (!p || !r) return false
-      set(s => ({ pdn: { stale: s.pdn.stale, result: s.pdn.result } }))
+      set(s => ({ phase: 'pdn', pdn: { stale: s.pdn.stale, result: s.pdn.result, durationMs: s.pdn.durationMs } }))
+      log('info', `PDN sweep started · ${r.net}`)
+      const t0 = performance.now()
       try {
         const result = await call(() => client.call('pdn.run', { board_id: p.board.board_id, rail: r }))
         if (my !== epoch) return false
-        set(s => ({ pdn: { result, stale: false } }))
+        const durationMs = Math.round(performance.now() - t0)
+        set({ pdn: { result, stale: false, durationMs } })
         set(s => ({ staleBanner: s.staleBanner && (s.dc.stale || s.pdn.stale) }))
+        log('info', `PDN sweep done in ${durationMs} ms · ${result.f.length} points to ${eng(result.f_max, 'Hz')}`)
+        logWarnings('PDN', result.warnings)
         return true
       } catch (e) {
         if (my === epoch) {
@@ -268,14 +316,16 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
           log('error', `PDN run failed: ${msg(e)}`)
         }
         return false
+      } finally {
+        if (my === epoch) set({ phase: null })
       }
     }
 
-    const exclusive = async (kind: 'dc' | 'pdn' | 'all', f: () => Promise<void>) => {
+    const exclusive = async (kind: NonNullable<AppState['running']>, f: () => Promise<void>) => {
       if (get().running) return
       const my = epoch
       set({ running: kind })
-      try { await f() } finally { if (my === epoch) set({ running: null }) }
+      try { await f() } finally { if (my === epoch) set({ running: null, phase: null }) }
     }
 
     const toggle = (list: string[], id: string) => (list.includes(id) ? list.filter(x => x !== id) : [...list, id])
@@ -289,7 +339,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         activeLayer: '', visible: {}, overlay: 'none', colormap: 'turbo', scale: 'percentile',
         dimUnselected: true, traceColour: 'layer', silk: true,
       },
-      camera: null, zoomRequest: null, tool: 'select', selection: EMPTY_SELECTION, activeRail: 0,
+      camera: null, fitZoom: null, zoomRequest: null, tool: 'select', selection: EMPTY_SELECTION, activeRail: 0,
       dc: { stale: false }, pdn: { stale: false }, probes: [], log: [], staleBanner: false, cursor: null, hint: '',
 
       openProject: path => opened('open project', (async () => {
@@ -360,6 +410,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       confirmClass: (net) => get().confirmClasses([net]),
 
       running: null,
+      phase: null,
       runDc: () => exclusive('dc', async () => { await runDcInner() }),
       runPdn: () => exclusive('pdn', async () => { await runPdnInner() }),
       runAll: () => exclusive('all', async () => { await runDcInner(); await runPdnInner() }),
@@ -383,9 +434,10 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       setLayout: layout => set({ layout }),
       setView: patch => set(s => ({ view: { ...s.view, ...patch } })),
       setCamera: camera => set({ camera }),
+      setFitZoom: fitZoom => set({ fitZoom }),
       requestZoom: target => set(s => ({
         zoomRequest: { seq: (s.zoomRequest?.seq ?? 0) + 1, target },
-        ...(target.kind === 'box' || target.kind === 'selection' ? { tab: 'board' as const } : {}),
+        ...(target.kind === 'box' || target.kind === 'selection' || target.kind === 'center' ? { tab: 'board' as const } : {}),
       })),
       consumeZoom: seq => set(s => (s.zoomRequest?.seq === seq ? { zoomRequest: null } : {})),
       setTool: tool => set({ tool }),
@@ -419,7 +471,8 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
 
       markBoardChanged: () => set(s => ({ dc: { ...s.dc, stale: true }, pdn: { ...s.pdn, stale: true }, staleBanner: true })),
 
-      async exportReport(kind) {
+      /** Exclusive like the runs (T14 minor): nothing else runs while the report (and its DC re-run) is produced. */
+      exportReport: kind => exclusive('report', async () => {
         const p = get().project, r = rail()
         if (!p || !r) return
         const path = await platform.saveFileDialog('report-html')
@@ -427,9 +480,12 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         if (!get().dc.result || !get().dc.jobId || get().dc.stale) {
           if (!await runDcInner()) return
         }
-        const doExport = () => call(() => client.call('report.export', {
-          board_id: p.board.board_id, rail: r, dc_job_id: get().dc.jobId!, path,
-        }))
+        const doExport = async () => {
+          set({ phase: 'report' })
+          try {
+            await call(() => client.call('report.export', { board_id: p.board.board_id, rail: r, dc_job_id: get().dc.jobId!, path }))
+          } finally { set({ phase: null }) }
+        }
         try {
           try { await doExport() } catch (e) {
             if (!(e instanceof EngineError && e.code === DC_EVICTED)) throw e
@@ -440,6 +496,19 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
           log('info', `report written to ${path}`)
           if (kind === 'pdf') await platform.printReport(path)
         } catch (e) { log('error', `report export failed: ${msg(e)}`); throw e }
+      }),
+
+      async fetchEngineVersion() {
+        const c = client
+        set(s => (s.engine.status === 'stopped' ? {} : { engine: { ...s.engine, status: 'starting' } }))
+        try {
+          const { version } = await call(() => c.call('engine.version', {}, { timeoutMs: VERSION_TIMEOUT_MS }))
+          if (c === client) set({ engine: { status: 'ready', version } })
+        } catch (e) {
+          if (c !== client) return
+          set(s => ({ engine: { ...s.engine, status: 'stopped' } }))
+          log('error', `engine did not answer engine.version: ${msg(e)}`)
+        }
       },
 
       async restartEngine(newClient) {
@@ -447,7 +516,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         client = newClient
         subscribeClose()
         const p = get().project
-        if (!p) { set(s => ({ engine: { ...s.engine, status: 'ready' } })); return }
+        if (!p) { set({ engine: { status: 'ready' } }); return }
         const my = epoch
         try {
           const board = await call(() => client.call('board.open', { path: p.boardPath }))
@@ -460,7 +529,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
             project: s.project ? { ...s.project, board } : s.project,
             geometry, classes, buses: groupBuses(board.nets),
             dc: { ...s.dc, stale: true }, pdn: { ...s.pdn, stale: true }, staleBanner: true,
-            engine: { ...s.engine, status: 'ready' },
+            engine: { status: 'ready' }, // a new process: its version is asked for by fetchEngineVersion
           }))
         } catch (e) {
           set(s => ({ engine: { ...s.engine, status: 'stopped' } }))

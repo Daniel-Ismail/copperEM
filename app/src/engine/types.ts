@@ -86,8 +86,10 @@ export interface Rail {
 }
 
 export interface GridInfo { x0_mm: number; y0_mm: number; h_mm: number; nx: number; ny: number }
+/** `h` is the cell size of the solve about to start, in metres (the engine's own unit; every `_mm` field is millimetres). */
 export interface DcProgress { job_id: string; step: number; steps: number; h: number }
-export interface LogLine { t: number; level: 'info' | 'warn' | 'error'; text: string }
+/** A solver log line; `severity` is set on lines that carry a result warning. */
+export interface LogLine { t: number; level: 'info' | 'warn' | 'error'; text: string; severity?: Severity }
 
 export interface DcVia {
   name: string

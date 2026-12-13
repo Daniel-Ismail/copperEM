@@ -1,5 +1,5 @@
 import { FakeClient } from './fakeClient'
-import { createAppStore, zoneAreas } from './store'
+import { createAppStore, staleResultShown, zoneAreas } from './store'
 import type { Platform } from '../platform/platform'
 import { EngineError } from '../engine/rpc'
 import type { Rail } from '../engine/types'
@@ -438,4 +438,105 @@ test('a second run while running does nothing', async () => {
 test('zoneAreas sums every filled polygon of a zone', () => {
   const g = { zones: [{ net: 'VDD', rings: [sq(0, 0, 10, 10), sq(20, 0, 30, 10)] }] } as any
   expect(zoneAreas(g).get('VDD')).toBe(200)
+})
+
+// ---- Task 16 ---------------------------------------------------------------------------------------------------------
+
+test('exportReport goes through the exclusive running wrapper', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  await s.getState().runDc()
+  // while a run is in progress an export does nothing: no dialog, no call
+  let open: () => void = () => {}
+  client.on('dc.result', () => new Promise(res => { open = () => res(dcWire) }))
+  const dialog = vi.spyOn(platform, 'saveFileDialog')
+  s.getState().markBoardChanged()
+  const run = s.getState().runDc()
+  await Promise.resolve(); await Promise.resolve()
+  await s.getState().exportReport('html')
+  expect(dialog).not.toHaveBeenCalled(); expect(client.count('report.export')).toBe(0)
+  open(); await run
+  // during an export running is 'report' (its internal DC re-run included) and a run asked for meanwhile does nothing
+  client.on('dc.result', dcWire)
+  const seen: unknown[] = []
+  client.on('report.export', (p: any) => { seen.push(s.getState().running); return { path: p.path, verdict: 'PASS' } })
+  client.on('dc.run', (_p: any, n: number) => { seen.push(s.getState().running); return { job_id: `j${n}` } })
+  s.getState().markBoardChanged() // stale: the export re-runs DC first
+  const before = client.count('dc.run')
+  const exp = s.getState().exportReport('html')
+  expect(s.getState().running).toBe('report')
+  await s.getState().runPdn(); await s.getState().runAll(); await s.getState().runDc()
+  await exp
+  expect(seen).toEqual(['report', 'report']) // the export's own DC re-run, then report.export
+  expect(client.count('pdn.run')).toBe(0); expect(client.count('dc.run')).toBe(before + 1)
+  expect(s.getState().running).toBeNull()
+})
+
+test('the stale banner shows only when a stale result exists', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  s.getState().updateRail(0, { voltage: 0.9 }) // no result yet
+  expect(s.getState().staleBanner).toBe(true)
+  expect(staleResultShown(s.getState())).toBe(false)
+  await s.getState().runDc()
+  expect(staleResultShown(s.getState())).toBe(false)
+  s.getState().updateRail(0, { voltage: 0.85 })
+  expect(staleResultShown(s.getState())).toBe(true)
+  client.fail('dc.run', 1001, 'no') // a failed re-run clears the stale DC result (R12): nothing stale is shown
+  await s.getState().runDc()
+  expect(staleResultShown(s.getState())).toBe(false)
+})
+
+test('runs record their duration', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  expect(s.getState().dc.durationMs).toBeUndefined()
+  await s.getState().runAll()
+  expect(s.getState().dc.durationMs).toBeGreaterThanOrEqual(0)
+  expect(s.getState().pdn.durationMs).toBeGreaterThanOrEqual(0)
+  client.fail('dc.run', 1001, 'no')
+  await s.getState().runDc()
+  expect(s.getState().dc.durationMs).toBeUndefined()
+})
+
+test('phase names the step in progress', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  const seen: unknown[] = []
+  client.on('dc.run', (_p: any, n: number) => { seen.push(s.getState().phase); return { job_id: `j${n}` } })
+  client.on('pdn.run', () => { seen.push(s.getState().phase); return pdnWire })
+  client.on('report.export', (p: any) => { seen.push(s.getState().phase); return { path: p.path, verdict: 'PASS' } })
+  await s.getState().runAll()
+  await s.getState().exportReport('html')
+  expect(seen).toEqual(['dc', 'pdn', 'report'])
+  expect(s.getState().phase).toBeNull()
+})
+
+test('requestZoom center switches to the board tab', () => {
+  s.getState().setTab('pdn')
+  s.getState().requestZoom({ kind: 'center', x: 92.5, y: 33, widthMm: 4 })
+  expect(s.getState().tab).toBe('board')
+  expect(s.getState().zoomRequest?.target).toEqual({ kind: 'center', x: 92.5, y: 33, widthMm: 4 })
+})
+
+test('fetchEngineVersion records the version, or stops on failure', async () => {
+  client.on('engine.version', { version: '0.1.0' })
+  await s.getState().fetchEngineVersion()
+  expect(s.getState().engine).toEqual({ status: 'ready', version: '0.1.0' })
+  const c2 = new FakeClient(); script(c2); c2.fail('engine.version', -2, 'engine.version timed out after 15000 ms')
+  await s.getState().restartEngine(c2.asClient())
+  await s.getState().fetchEngineVersion()
+  expect(s.getState().engine.status).toBe('stopped')
+  expect(s.getState().log.some(l => /timed out/.test(l.text))).toBe(true)
+})
+
+test('DC progress, run summaries and result warnings go to the solver log', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  client.on('dc.result', (p: any) => {
+    client.emitProgress({ job_id: p.job_id, step: 1, steps: 3, h: 0.155e-3 }) // the engine sends the cell size in metres
+    return { ...dcWire, warnings: [{ text: 'unfilled zones', severity: 'unvalidated' }] }
+  })
+  await s.getState().runAll()
+  const lines = s.getState().log.map(l => l.text)
+  expect(lines).toContain('DC step 1/3 · h 0.155 mm')
+  expect(lines.some(t => /^DC solve converged in \d+ ms/.test(t))).toBe(true)
+  expect(lines.some(t => /^PDN sweep done in \d+ ms/.test(t))).toBe(true)
+  const w = s.getState().log.find(l => l.text.includes('unfilled zones'))!
+  expect(w.level).toBe('warn'); expect(w.severity).toBe('unvalidated')
 })

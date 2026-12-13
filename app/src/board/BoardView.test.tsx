@@ -328,6 +328,31 @@ test('requestZoom box fits the box', () => {
   expect(cam().zoom).toBeCloseTo(fit({ x0: 0, y0: 0, x1: 100, y1: 40 }, W - 34, H - 18).zoom, 9)
 })
 
+test('a center request centres the point in the view area, which is widthMm wide (finding focus)', () => {
+  mount()
+  act(() => { store.getState().requestZoom({ kind: 'center', x: 92.5, y: 33, widthMm: 4 }) })
+  const c = cam()
+  // the view area is right of the 34 px ruler and below the 18 px ruler (no legend without an overlay)
+  const [wx0] = screenToWorld(c, W, H, 34, 0)
+  const [wx1] = screenToWorld(c, W, H, W, 0)
+  expect(wx1 - wx0).toBeCloseTo(4, 6)
+  const [cx, cy] = screenToWorld(c, W, H, 34 + (W - 34) / 2, 18 + (H - 18) / 2)
+  expect(cx).toBeCloseTo(92.5, 6); expect(cy).toBeCloseTo(33, 6)
+  expect(store.getState().zoomRequest).toBeNull()
+})
+
+test('the view publishes its fit zoom for the status bar zoom %', () => {
+  mount()
+  expect(store.getState().fitZoom).toBeCloseTo(fit({ x0: 0, y0: 0, x1: 100, y1: 40 }, W - 34, H - 18).zoom, 9)
+})
+
+test('hovering copper reports its net with the cursor', () => {
+  hitStub.hit.mockReturnValue(track('VDD'))
+  const { root } = mount()
+  fireEvent.pointerMove(root, { clientX: 400, clientY: 250, pointerId: 1 })
+  expect(store.getState().cursor).toMatchObject({ layer: 'In2.Cu', net: 'VDD' })
+})
+
 test('a zoom request made before BoardView is sized is applied once it is', () => {
   store.getState().requestZoom({ kind: 'box', box: { x0: 10, y0: 10, x1: 20, y1: 15 } })
   mount()

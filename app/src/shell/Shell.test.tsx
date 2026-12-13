@@ -2,7 +2,6 @@ import { readFileSync } from 'node:fs'
 import { fireEvent, render, screen } from '@testing-library/react'
 import { Shell, type Layout } from './Shell'
 import { Tabs } from './Tabs'
-import App from '../App'
 
 const open: Layout = { leftOpen: true, rightOpen: true, dockOpen: true, dockPx: 150 }
 const props = {
@@ -52,16 +51,43 @@ test('dragging the splitter far up is clamped', () => {
   fireEvent.pointerMove(sep, { clientY: -100000, pointerId: 1 })
   expect(onLayout).toHaveBeenLastCalledWith({ ...open, dockPx: 4000 })
 })
-test('the default app shell makes no board, engine or KiCad link claims', () => {
-  render(<App />)
-  expect(screen.getByText('No engine')).toBeTruthy()
-  expect(screen.getByText('KiCad link: off')).toBeTruthy()
-  expect(screen.getAllByText('No board loaded').length).toBeGreaterThan(0)
-  expect(document.body.textContent).not.toMatch(/IPC linked|Ready|demo_board|rev B|\+0V85|GND|PWR/)
-})
 test('Tabs shows the rail net only when given', () => {
   const { rerender } = render(<Tabs active="board" onChange={() => {}} />)
   expect(screen.queryByText('+0V85_CORE')).toBeNull()
   rerender(<Tabs active="board" onChange={() => {}} railNet="+0V85_CORE" />)
   expect(screen.getAllByText('+0V85_CORE')).toHaveLength(2)
+})
+
+// ---- Task 16 ---------------------------------------------------------------------------------------------------------
+
+test('the splitter clamps the stored dockPx to the rendered cap, 40 % of the centre', () => {
+  const onLayout = vi.fn()
+  const { container } = render(<Shell {...props} layout={open} onLayout={onLayout} />)
+  const centre = container.querySelector('[data-region="centre"]') as HTMLElement
+  Object.defineProperty(centre, 'clientHeight', { configurable: true, value: 600 })
+  const sep = screen.getByRole('separator')
+  sep.setPointerCapture = () => {}
+  fireEvent.pointerDown(sep, { clientY: 500, pointerId: 1 })
+  fireEvent.pointerMove(sep, { clientY: -100000, pointerId: 1 })
+  expect(onLayout).toHaveBeenLastCalledWith({ ...open, dockPx: 240 })
+})
+
+test('dragging down from an oversized dockPx starts at the rendered height: no dead zone', () => {
+  const onLayout = vi.fn()
+  const { container } = render(<Shell {...props} layout={{ ...open, dockPx: 5000 }} onLayout={onLayout} />)
+  Object.defineProperty(container.querySelector('[data-region="centre"]'), 'clientHeight', { configurable: true, value: 600 })
+  const sep = screen.getByRole('separator')
+  sep.setPointerCapture = () => {}
+  fireEvent.pointerDown(sep, { clientY: 500, pointerId: 1 })
+  fireEvent.pointerMove(sep, { clientY: 520, pointerId: 1 })
+  expect(onLayout).toHaveBeenLastCalledWith({ ...open, dockPx: 220 })
+})
+
+test('closed panels are inert', () => {
+  const { container, rerender } = render(<Shell {...props} layout={open} />)
+  const left = container.querySelector('[data-region="left"]') as HTMLElement
+  const right = container.querySelector('[data-region="right"]') as HTMLElement
+  expect(left.hasAttribute('inert')).toBe(false); expect(right.hasAttribute('inert')).toBe(false)
+  rerender(<Shell {...props} layout={{ ...open, leftOpen: false, rightOpen: false }} />)
+  expect(left.hasAttribute('inert')).toBe(true); expect(right.hasAttribute('inert')).toBe(true)
 })

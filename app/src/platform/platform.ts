@@ -1,3 +1,7 @@
+import { askPath } from './pathPrompt'
+
+export { askPath }
+
 export interface Platform {
   openFileDialog(kind: 'project' | 'board'): Promise<string | null>
   saveFileDialog(kind: 'project' | 'report-html'): Promise<string | null>
@@ -5,23 +9,20 @@ export interface Platform {
   printReport(htmlPath: string): Promise<void>
 }
 
-/**
- * The browser's path prompt. A stub on window.prompt: Task 16 replaces this single
- * function with an in-app prompt that resolves when the user answers.
- */
-export function askPath(message: string, initial = ''): Promise<string | null> {
-  const v = typeof window !== 'undefined' && typeof window.prompt === 'function' ? window.prompt(message, initial) : null
-  return Promise.resolve(v && v.trim() ? v.trim() : null)
+/** `?project=` of the page, if any (the browser/dev entry also opens it on start). */
+function queryProject(): string {
+  return typeof location === 'undefined' ? '' : new URLSearchParams(location.search).get('project') ?? ''
 }
 
-/** Browser/dev platform: `?project=<abs path>` supplies the first project, otherwise ask for a path. */
+/**
+ * Browser/dev platform: paths are typed into the in-app path dialog (<PathDialog>, mounted by the app); opening a
+ * project is prefilled with `?project=`.
+ */
 export const browserPlatform: Platform = {
-  async openFileDialog(kind) {
-    if (typeof location !== 'undefined') {
-      const q = new URLSearchParams(location.search).get('project')
-      if (q && kind === 'project') return q
-    }
-    return askPath(`Path of the ${kind} file`)
+  openFileDialog(kind) {
+    return kind === 'project'
+      ? askPath('Open project (absolute path of the .project.toml)', queryProject())
+      : askPath('Open board (absolute path of the .kicad_pcb)')
   },
   saveFileDialog(kind) {
     return askPath(kind === 'project' ? 'Save project as (absolute path)' : 'Save report as (absolute path, .html)')
