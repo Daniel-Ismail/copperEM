@@ -158,7 +158,10 @@ export class HitIndex {
     }
   }
 
-  hit(layer: string, x: number, y: number, tolMm: number): Hit | null {
+  /**
+   * `opts.partSides`: footprint layers whose parts are hittable. Default: `[layer]` on F.Cu/B.Cu, none on inner layers.
+   */
+  hit(layer: string, x: number, y: number, tolMm: number, opts?: { partSides?: string[] }): Hit | null {
     const li = this.layers.get(layer)
     if (!li) return null
     const t = Math.max(0, tolMm)
@@ -188,10 +191,11 @@ export class HitIndex {
     })
     if (pad) return pad
 
-    if (layer === 'F.Cu' || layer === 'B.Cu') {
+    const sides = opts?.partSides ?? (layer === 'F.Cu' || layer === 'B.Cu' ? [layer] : [])
+    if (sides.length) {
       let part: { ref: string; area: number } | null = null
       for (const { fp, area } of this.parts) {
-        if (fp.layer !== layer) continue
+        if (!sides.includes(fp.layer)) continue
         const [x0, y0, x1, y1] = fp.bbox_mm
         if (x >= x0 && x <= x1 && y >= y0 && y <= y1 && (!part || area < part.area)) part = { ref: fp.ref, area }
       }
