@@ -1,0 +1,43 @@
+import type { ReactNode } from 'react'
+import { Splitter } from './Splitter'
+
+export interface Layout { leftOpen: boolean; rightOpen: boolean; dockOpen: boolean; dockPx: number }
+
+export const LEFT_PX = 264
+export const RIGHT_PX = 300
+export const DOCK_MIN_PX = 96
+export const DOCK_COLLAPSED_PX = 26
+
+const region = (extra: React.CSSProperties): React.CSSProperties => ({ minWidth: 0, minHeight: 0, overflow: 'hidden', ...extra })
+const panel = (side: 'left' | 'right', open: boolean): React.CSSProperties => region({
+  display: 'flex', flexDirection: 'column', background: 'var(--panel)',
+  [side === 'left' ? 'borderRight' : 'borderLeft']: open ? '1px solid var(--line)' : 0,
+})
+
+/** Fixed docked shell: slots for menu, toolbar, left, centre (tabs, view, dock), right and status. */
+export function Shell({ menu, toolbar, left, right, tabs, center, dock, status, layout, onLayout }: {
+  menu: ReactNode; toolbar: ReactNode; left: ReactNode; right: ReactNode; tabs?: ReactNode
+  center: ReactNode; dock: ReactNode; status: ReactNode
+  layout: Layout; onLayout: (l: Layout) => void
+}) {
+  const dockPx = layout.dockOpen ? Math.max(DOCK_MIN_PX, layout.dockPx) : DOCK_COLLAPSED_PX
+  return (
+    <div data-region="shell" style={{ display: 'grid', height: '100%', gridTemplateRows: '24px 30px minmax(0, 1fr) 22px', background: 'var(--bg)' }}>
+      <div style={region({})}>{menu}</div>
+      <div style={region({})}>{toolbar}</div>
+      <div data-region="main" style={{ display: 'grid', minHeight: 0, gridTemplateColumns: `${layout.leftOpen ? LEFT_PX : 0}px minmax(0, 1fr) ${layout.rightOpen ? RIGHT_PX : 0}px` }}>
+        <aside data-region="left" style={panel('left', layout.leftOpen)}>{left}</aside>
+        <section data-region="centre" style={region({ display: 'grid', background: '#131518', gridTemplateRows: `26px minmax(0, 1fr) ${layout.dockOpen ? 5 : 0}px ${dockPx}px` })}>
+          <div style={region({})}>{tabs}</div>
+          <div style={region({ position: 'relative' })}>{center}</div>
+          {layout.dockOpen
+            ? <Splitter valuePx={dockPx} onChange={(px) => onLayout({ ...layout, dockPx: Math.max(DOCK_MIN_PX, Math.round(px)) })} />
+            : <div />}
+          <div data-region="dock" style={region({ background: 'var(--panel)', display: 'flex', flexDirection: 'column' })}>{dock}</div>
+        </section>
+        <aside data-region="right" style={panel('right', layout.rightOpen)}>{right}</aside>
+      </div>
+      <div style={region({})}>{status}</div>
+    </div>
+  )
+}
