@@ -80,8 +80,7 @@ impl Drop for KillOnCloseJob {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{BufRead, BufReader};
-    use std::os::windows::io::AsRawHandle;
+        use std::os::windows::io::AsRawHandle;
     use std::os::windows::process::CommandExt;
     use std::process::{Child, Command, Stdio};
     use std::time::Duration;
@@ -146,6 +145,18 @@ mod tests {
         }
     }
 
+    /// Ends a process that is still running (it never signals one that has already ended: it waits on it first).
+    struct EndWhenDropped(u32);
+    impl Drop for EndWhenDropped {
+        fn drop(&mut self) {
+            use windows_sys::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE};
+            let h = unsafe { OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, 0, self.0) };
+            if h.is_null() { return }
+            if unsafe { WaitForSingleObject(h, 0) } == WAIT_TIMEOUT { unsafe { TerminateProcess(h, 1) }; }
+            unsafe { CloseHandle(h) };
+        }
+    }
+
     fn ping(seconds: u32) -> Command {
         let mut c = Command::new("ping");
         c.args(["-n", &(seconds + 1).to_string(), "127.0.0.1"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
@@ -192,7 +203,7 @@ mod tests {
             cmd.creation_flags(CREATE_BREAKAWAY_FROM_JOB);
         }
         let grandchild = cmd.spawn().expect("the helper starts ping");
-        println!("GRANDCHILD {}", grandchild.id());
+        println!("{}{}", crate::helper_line::MARKER, grandchild.id());
         std::thread::sleep(Duration::from_secs(120)); // only the test's TerminateProcess ends this earlier
     }
 
@@ -207,13 +218,14 @@ mod tests {
             .spawn()
             .expect("start the helper");
         let out = helper.stdout.take().unwrap();
-        let reap = Reap(helper);
-        let mut lines = BufReader::new(out).lines();
-        let pid = loop {
-            let line = lines.next().expect("the helper reported its grandchild").expect("read the helper's output");
-            if let Some(p) = line.strip_prefix("GRANDCHILD ") { break p.trim().parse().expect("a pid") }
+        let mut reap = Reap(helper); // ended on any failure below and when the test ends
+        let pid = match crate::helper_line::read_pid(out, Duration::from_secs(15)) {
+            Ok(pid) => pid,
+            Err(e) => {
+                let _ = reap.0.kill(); // never reported: still running (or already ended, then kill is a no-op error)
+                panic!("{e}");
+            }
         };
-        std::mem::forget(lines); // keep the pipe open: the helper must not get a broken pipe
         (reap, pid)
     }
 
@@ -232,6 +244,7 @@ mod tests {
     #[test]
     fn a_process_started_with_breakaway_outlives_the_crashed_app() {
         let (mut helper, pid) = start_helper("breakaway");
+        let _end_ping = EndWhenDropped(pid); // the ping outlives the helper by design: end it, whatever the outcome
         let grandchild = Watch::open(pid);
         assert!(grandchild.running());
 
@@ -239,11 +252,5 @@ mod tests {
         let _ = helper.0.wait();
 
         assert!(!grandchild.exits_within(Duration::from_secs(3)), "a breakaway process is not part of the job");
-        // clean up the ping, which is still running: it is ours to end (ping ends by itself within a minute too)
-        let h = unsafe { windows_sys::Win32::System::Threading::OpenProcess(windows_sys::Win32::System::Threading::PROCESS_TERMINATE, 0, pid) };
-        if !h.is_null() {
-            if grandchild.running() { unsafe { windows_sys::Win32::System::Threading::TerminateProcess(h, 1) }; }
-            unsafe { CloseHandle(h) };
-        }
     }
 }
