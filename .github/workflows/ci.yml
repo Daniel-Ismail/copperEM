@@ -4,6 +4,9 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   test:
     strategy:
@@ -35,3 +38,94 @@ jobs:
       - run: python -m pip install -e "engine[dev]"
       - name: 4-layer 100 x 100 mm DC solve under 10 s
         run: python -m pytest -m perf -v -s
+
+  # The desktop app: engine tests, UI tests, licence gate, the frozen engine and the installers.
+  app:
+    name: app (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      CI: "true"
+      CHROME_PATH: /usr/bin/google-chrome
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: engine/pyproject.toml
+      - name: Install the engine and PyInstaller
+        run: python -m pip install -e "engine[dev]" pyinstaller==6.22.3
+      - name: Engine and validation tests
+        run: python -m pytest -q
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - name: Install the UI dependencies
+        run: npm ci
+        working-directory: app
+      - name: Typecheck and unit tests
+        working-directory: app
+        run: |
+          npm run typecheck
+          npm test
+
+      - name: Linux system packages (Tauri, WebKitGTK)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential curl wget file patchelf libwebkit2gtk-4.1-dev libgtk-3-dev \
+            libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev xdg-utils libfuse2t64
+      - name: Browser end-to-end tests (Chrome stable on the runner)
+        if: runner.os == 'Linux'
+        working-directory: app
+        env:
+          EMSOLVER_PY: python
+        run: |
+          test -x "$CHROME_PATH" || sudo npx playwright install --with-deps chrome
+          npx playwright test
+
+      - uses: dtolnay/rust-toolchain@1.97.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app/src-tauri
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny@0.19.0
+      - name: Licence gate (Rust crates, npm production dependencies)
+        run: |
+          cargo deny --manifest-path app/src-tauri/Cargo.toml check licenses
+          npm --prefix app run notices -- --check
+
+      - name: Freeze the engine (PyInstaller) and test the frozen binary
+        run: |
+          python engine/packaging/build_sidecar.py
+          python -m pytest engine/tests/test_sidecar.py -m sidecar -q
+      - name: Third-party notices
+        run: npm --prefix app run notices
+        env:
+          EMSOLVER_PYTHON: python
+      - name: Shell tests (the Windows job also runs the Job object test)
+        run: cargo test --manifest-path app/src-tauri/Cargo.toml
+
+      - name: Build the installers (Linux)
+        if: runner.os == 'Linux'
+        working-directory: app
+        run: npm run tauri build -- --bundles deb,appimage
+      - name: Build the installers (Windows)
+        if: runner.os == 'Windows'
+        working-directory: app
+        run: npm run tauri build -- --bundles nsis,msi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: copperem-${{ runner.os }}
+          path: app/src-tauri/target/release/bundle/**
+          if-no-files-found: error
