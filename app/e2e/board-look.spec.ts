@@ -1,0 +1,106 @@
+import { test, expect, type Page } from '@playwright/test'
+import { fileURLToPath } from 'node:url'
+
+// The board harness (src/test-pages/board.tsx) on the real engine through the dev bridge, at 1600 x 900.
+// Screenshots go to the SDD workspace for a visual check against docs/mockup/board-fit.png and board-zoomed.png.
+const DEMO = fileURLToPath(new URL('../../examples/demo/demo.project.toml', import.meta.url))
+const OUT = fileURLToPath(new URL('../../.superpowers/sdd/2026-12-12-desktop-app/', import.meta.url))
+
+test.use({ viewport: { width: 1600, height: 900 } })
+
+async function open(page: Page, extra = '') {
+  await page.goto(`/src/test-pages/board.html?project=${encodeURIComponent(DEMO)}${extra}`)
+  await page.waitForFunction(() => (window as any).__board?.ready, null, { timeout: 60_000 })
+  expect(await page.evaluate(() => (window as any).__board.error)).toBe('')
+  await page.evaluate(() => document.fonts.ready)
+  await page.waitForTimeout(300) // a few animation frames
+}
+
+/** Count of copper-canvas pixels that differ from the board background #001023. */
+function nonBackground(page: Page) {
+  return page.evaluate(() => {
+    const c = document.querySelector('canvas[data-layer="copper"]') as HTMLCanvasElement
+    const gl = c.getContext('webgl2') as WebGL2RenderingContext
+    const px = new Uint8Array(c.width * c.height * 4)
+    gl.readPixels(0, 0, c.width, c.height, gl.RGBA, gl.UNSIGNED_BYTE, px)
+    let n = 0
+    for (let i = 0; i < px.length; i += 4) if (Math.abs(px[i]) + Math.abs(px[i + 1] - 0x10) + Math.abs(px[i + 2] - 0x23) > 6) n++
+    return { n, total: c.width * c.height }
+  })
+}
+
+/** Page coordinates of board point (x, y) mm. */
+function pagePoint(page: Page, x: number, y: number) {
+  return page.evaluate(([wx, wy]) => {
+    const st = (window as any).__board.store.getState()
+    const el = document.querySelector('[aria-label="Board view"]') as HTMLElement
+    const r = el.getBoundingClientRect()
+    const c = st.camera
+    return [r.left + (wx - c.cx) * c.zoom + r.width / 2, r.top + (wy - c.cy) * c.zoom + r.height / 2] as [number, number]
+  }, [x, y])
+}
+
+test('board look: layout only, fitted', async ({ page }) => {
+  await open(page)
+  const px = await nonBackground(page)
+  expect(px.n).toBeGreaterThan(0.05 * px.total)
+  await expect(page.getByText('100 %')).toBeVisible()
+  await page.screenshot({ path: `${OUT}task-11-board-fit.png` })
+})
+
+test('board look: voltage drop after a DC run, then zoomed with a probe and the tooltip', async ({ page }) => {
+  await open(page, '&run=dc')
+  await expect(page.getByText('Drop [mV]')).toBeVisible()
+  const px = await nonBackground(page)
+  expect(px.n).toBeGreaterThan(0.05 * px.total)
+  await page.screenshot({ path: `${OUT}task-11-board-drop.png` })
+
+  // like docs/mockup/board-zoomed.png: 260 % around the DDR via row, a probe, hovering the plane
+  await page.evaluate(() => {
+    const st = (window as any).__board.store.getState()
+    st.setCamera({ cx: 66, cy: 20, zoom: st.camera.zoom * 2.6 })
+  })
+  await page.waitForTimeout(100)
+  const board = page.getByRole('application', { name: 'Board view' })
+  await board.focus()
+  await page.keyboard.press('p')
+  const [px1, py1] = await pagePoint(page, 70, 22)
+  await page.mouse.click(px1, py1)
+  await page.keyboard.press('s')
+  const [hx, hy] = await pagePoint(page, 58.5, 24.2)
+  await page.mouse.move(hx, hy)
+  await expect(page.getByRole('tooltip')).toBeVisible()
+  await expect(page.getByRole('img', { name: /Navigator/ })).toBeVisible()
+  await page.waitForTimeout(200)
+  await page.screenshot({ path: `${OUT}task-11-board-zoomed.png` })
+})
+
+test('in the browser: wheel zooms about the cursor without scrolling the page, drag pans', async ({ page }) => {
+  const errors: string[] = []
+  page.on('pageerror', (e) => errors.push(String(e)))
+  page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()) })
+  await open(page)
+  /** Board point (mm) under page pixel (px, py). */
+  const worldAt = (px: number, py: number) => page.evaluate(([sx, sy]) => {
+    const c = (window as any).__board.store.getState().camera
+    const r = (document.querySelector('[aria-label="Board view"]') as HTMLElement).getBoundingClientRect()
+    return [(sx - r.left - r.width / 2) / c.zoom + c.cx, (sy - r.top - r.height / 2) / c.zoom + c.cy]
+  }, [px, py])
+  const [fx, fy] = await pagePoint(page, 40, 20)
+  const x = Math.round(fx), y = Math.round(fy)
+  const before = await worldAt(x, y)
+  await page.mouse.move(x, y)
+  await page.mouse.wheel(0, -300)
+  await expect(page.getByText('157 %')).toBeVisible() // 1.0015 ** 300 = 1.57
+  const after = await worldAt(x, y)
+  expect(after[0]).toBeCloseTo(before[0], 6)
+  expect(after[1]).toBeCloseTo(before[1], 6)
+  expect(await page.evaluate(() => document.scrollingElement!.scrollTop)).toBe(0)
+  await page.mouse.down()
+  await page.mouse.move(x + 100, y + 40, { steps: 5 })
+  await page.mouse.up()
+  const panned = await worldAt(x + 100, y + 40)
+  expect(panned[0]).toBeCloseTo(before[0], 6)
+  expect(panned[1]).toBeCloseTo(before[1], 6)
+  expect(errors).toEqual([])
+})

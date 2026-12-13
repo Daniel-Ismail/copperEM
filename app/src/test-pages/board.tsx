@@ -1,0 +1,42 @@
+// Dev harness for the board view (dev server only, not part of the production build): a real store on a real
+// engine through the dev bridge. ?project=<abs path> opens a project, ?bridge=<port> (default 8765),
+// ?run=dc also runs DC and shows the Voltage drop overlay. window.__board exposes the store for Playwright.
+import { createRoot } from 'react-dom/client'
+import '@fontsource/inter/400.css'
+import '@fontsource/inter/500.css'
+import '@fontsource/inter/600.css'
+import '@fontsource/jetbrains-mono/400.css'
+import '@fontsource/jetbrains-mono/500.css'
+import '../theme/tokens.css'
+import { EngineClient } from '../engine/rpc'
+import { WebSocketTransport } from '../engine/transport'
+import { browserPlatform } from '../platform/platform'
+import { StoreProvider } from '../store/context'
+import { createAppStore } from '../store/store'
+import { BoardTab } from '../views/BoardTab'
+
+const q = new URLSearchParams(location.search)
+const client = new EngineClient(new WebSocketTransport(`ws://127.0.0.1:${q.get('bridge') ?? '8765'}`))
+const store = createAppStore(client, browserPlatform)
+const h = { store, ready: false, error: '' }
+;(window as unknown as { __board: typeof h }).__board = h
+
+createRoot(document.getElementById('root')!).render(
+  <StoreProvider store={store}>
+    <div style={{ position: 'absolute', inset: 0, background: 'var(--bg)' }}><BoardTab /></div>
+  </StoreProvider>,
+)
+
+void (async () => {
+  try {
+    const project = q.get('project')
+    if (project) await store.getState().openProject(project)
+    if (q.get('run') === 'dc') {
+      await store.getState().runDc()
+      store.getState().setView({ overlay: 'drop' })
+    }
+  } catch (e) {
+    h.error = e instanceof Error ? e.message : String(e)
+  }
+  h.ready = true
+})()

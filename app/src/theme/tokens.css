@@ -61,3 +61,23 @@ button, input, select { font: inherit; }
 }
 .tab[aria-selected='true'] { color: var(--text); box-shadow: inset 0 2px 0 var(--accent); }
 .tab[aria-disabled='true'] { color: #6A717B; cursor: default; }
+
+/* segmented control button and compact select (mockup .seg / .sel, sized for 30 px toolbar rows) */
+.seg {
+  height: 20px; padding: 0 9px; border: 0; border-radius: 2px; background: transparent; color: #9AA2AD;
+  font: 500 11.5px var(--font-ui); cursor: pointer; white-space: nowrap;
+}
+.seg:hover:not([aria-checked='true']) { background: #22262C; }
+.seg[aria-checked='true'] { background: #2F4A66; color: #EAF4FF; }
+.sel {
+  height: 22px; padding: 0 6px; border: 1px solid #343941; border-radius: 3px; background: #141619;
+  color: #D4D8DE; font: 11.5px var(--font-ui);
+}
+
+/* board context menu item */
+.cm-item {
+  display: flex; align-items: center; width: 100%; height: 24px; padding: 0 12px; border: 0; background: transparent;
+  color: #D4D8DE; font: 11.5px var(--font-ui); text-align: left; cursor: pointer; white-space: nowrap;
+}
+.cm-item:hover:not(:disabled) { background: #2A3A4C; color: #EEF1F4; }
+.cm-item:disabled { color: #6A717B; cursor: default; }
