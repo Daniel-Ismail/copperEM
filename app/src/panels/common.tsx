@@ -2,7 +2,8 @@ import type { ReactNode } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { useApp } from '../store/context'
 import { Tag } from '../board/overlays/Tag'
-import type { Rail, Warning } from '../engine/types'
+import type { Rail } from '../engine/types'
+import { dcTags } from '../nets/status'
 import type { DcResult } from '../store/store'
 
 /** One right-column section: a sticky header over its body. The column scrolls, the headers stay visible. */
@@ -29,10 +30,6 @@ export function KV({ label, children, solved }: { label: string; children: React
     </div>
   )
 }
-
-import { dcTags } from '../nets/status'
-
-export const hasUnvalidated = (w: Warning[] | undefined) => (w ?? []).some((x) => x.severity === 'unvalidated')
 
 /** The current DC result for the loaded geometry: a result solved on other geometry is never shown as current (T11 rule). */
 export function useDcView(): { result: DcResult | undefined; stale: boolean; other: boolean; unvalidated: boolean } {

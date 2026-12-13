@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { FakeClient } from '../store/fakeClient'
 import { createAppStore, type AppStore } from '../store/store'
 import { StoreProvider } from '../store/context'
@@ -45,6 +45,9 @@ async function setup(nets = NETS, confirmedNets: string[] = []) {
   store = createAppStore(client.asClient(), platform)
   await store.getState().openProject('/p/x.project.toml')
 }
+/** jsdom has no layout: give the net list a width so the Worst cell can choose its full form (unknown width means compact). */
+const wide = (px = 1600) => vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(px)
+afterEach(() => { vi.restoreAllMocks() })
 const mount = () => render(<StoreProvider store={store}><ClassificationView /></StoreProvider>)
 const row = (name: string) => document.querySelector(`[data-row="${CSS.escape(name)}"]`) as HTMLElement
 const statusOf = (name: string) => within(row(name)).getByTestId('status')
@@ -206,6 +209,7 @@ test('rail whose class is unconfirmed is Not signed off', async () => {
 test('the rail net shows its spec and worst results with provenance; other nets show a dash', async () => {
   await setup(NETS, NETS)
   await solve({ converged: false }, { unconfirmed: ["VRM model"] }, true)
+  wide()
   mount()
   const r = row('+0V85_CORE')
   expect((r).textContent).toContain('±25.5 mV')
@@ -222,6 +226,7 @@ test('the rail net shows its spec and worst results with provenance; other nets 
 test('R34: the Spec and Worst result columns fit their values and tags; a tag shared by DC and PDN shows once, before the values', async () => {
   await setup(NETS, NETS)
   await solve({}, { unconfirmed: ['VRM model'] }, true) // both stale, a model pending
+  wide()
   mount()
   const r = row('+0V85_CORE')
   expect(within(r).getAllByText('STALE')).toHaveLength(1)
@@ -239,6 +244,27 @@ test('R34: the Spec and Worst result columns fit their values and tags; a tag sh
   expect(cols[5]).toMatch(/^\d+px$/)
   const header = screen.getAllByRole('columnheader')[0].parentElement!
   expect(header.style.gridTemplateColumns).toBe(r.style.gridTemplateColumns)
+})
+
+test('tags collapse into one compact pill listing every tag when they do not fit', async () => {
+  await setup(NETS, NETS)
+  const unv = { severity: 'unvalidated' as const, text: 'unvalidated' }
+  await solve({ warnings: [unv] }, { unconfirmed: ['VRM model'] }, true) // STALE, UNVALIDATED (shared) and pending confirmation
+  mount() // jsdom: the list width is unknown, so the compact form is used
+  const r = row('+0V85_CORE')
+  const pill = within(r).getByText('STALE +2')
+  expect(pill.getAttribute('aria-label')).toBe('STALE, UNVALIDATED, pending confirmation')
+  expect(pill.getAttribute('title')).toBe('STALE, UNVALIDATED, pending confirmation')
+  expect(pill.style.flexShrink).toBe('0')
+  expect(within(r).queryByText('UNVALIDATED')).toBeNull()
+  expect(within(r).queryByText('pending confirmation')).toBeNull()
+  expect(r.textContent).toContain('11.9 mΩ') // the numbers stay
+  cleanup()
+  wide() // room for everything: the full form
+  mount()
+  expect(within(row('+0V85_CORE')).queryByText('STALE +2')).toBeNull()
+  expect(within(row('+0V85_CORE')).getByText('UNVALIDATED')).toBeTruthy()
+  expect(within(row('+0V85_CORE')).getByText('pending confirmation')).toBeTruthy()
 })
 
 // ---- rules and sources --------------------------------------------------------------------------------------------------

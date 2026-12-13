@@ -4,7 +4,7 @@ import { Pending, Tag } from '../board/overlays/Tag'
 import type { ClassifiedNet, NetClass, Rail } from '../engine/types'
 import { eng } from '../format'
 import { buildRules, sourceCounts } from '../nets/rules'
-import { dcTags, netStatus, pdnTags, pdnUnconfirmed, worstStatus, type Status, type StatusResult } from '../nets/status'
+import { compactTags, dcTags, netStatus, pdnTags, pdnUnconfirmed, worstStatus, type Status, type StatusResult } from '../nets/status'
 import type { Bus } from '../nets/buses'
 import { useApp, useAppStore } from '../store/context'
 import type { DcState, PdnState } from '../store/store'
@@ -16,7 +16,8 @@ const OVERSCAN = 10
 const CLASS_ORDER: NetClass[] = ['power', 'switching', 'high_speed', 'rf', 'analog', 'low_speed']
 // R34: the Status and action columns are fixed at the right edge, so the verdict and the row actions are always on screen.
 // The Spec and Worst columns are sized from the rendered content (measured, see `useColumns`): the Worst column never
-// shrinks below its provenance tags and `pending confirmation`, so the numbers beside them ellipsise first, then the net name.
+// shrinks below its provenance, so the numbers beside them ellipsise first, then the net name. R37: when every tag in full
+// does not fit the list, the tags collapse into one compact pill (`STALE +2`, tooltip and aria-label list them all).
 const CELL_PAD = 20
 const NET_MIN = 70
 const CLASS_PX = 122
@@ -24,8 +25,9 @@ const SPEC_MIN = 50
 const TEXT_MIN = 24 // a number keeps at least this much (an ellipsis and a digit or two) before its tags
 const STATUS_PX = 108
 const ACTIONS_PX = 140
+const specMin = (spec: Measured) => Math.min(SPEC_MIN, Math.ceil(spec.natural))
 const columns = (spec: Measured, worst: Measured) =>
-  `minmax(${NET_MIN}px,1fr) ${CLASS_PX}px minmax(${Math.min(SPEC_MIN, Math.ceil(spec.natural))}px,${Math.ceil(spec.natural)}px) minmax(${Math.ceil(worst.min)}px,${Math.ceil(worst.natural)}px) ${STATUS_PX}px ${ACTIONS_PX}px`
+  `minmax(${NET_MIN}px,1fr) ${CLASS_PX}px minmax(${specMin(spec)}px,${Math.ceil(spec.natural)}px) minmax(${Math.ceil(worst.min)}px,${Math.ceil(worst.natural)}px) ${STATUS_PX}px ${ACTIONS_PX}px`
 const NO_CLASS = '#4A5059'
 const STATUS_STYLE: Record<Status, { color: string; weight: number }> = {
   Fail: { color: '#FF8F87', weight: 600 },
@@ -71,38 +73,46 @@ function specText(rail: Rail | undefined, pdn: PdnState): string {
  * The rail's worst results: `IR …` and `Z … (n×)` (n times the target in the Spec cell beside it; the tooltip says so), the
  * tags both share (shown once, first) and each one's own.
  */
-interface Worst { ir?: string; z?: string; title: string; shared: string[]; dcOnly: string[]; pdnOnly: string[]; pending: boolean }
+interface Worst { ir?: string; z?: string; title: string; shared: string[]; dcOnly: string[]; pdnOnly: string[]; pending: boolean; all: string[] }
+const PENDING = 'pending confirmation'
 
 function worstOf(dc: DcState, pdn: PdnState): Worst | null {
   const d = dc.result, z = worstZ(pdn), p = pdn.result
   if (!d && !z) return null
   const dcT = dcTags(dc), pdnT = z ? pdnTags(pdn) : []
   const shared = d && z ? dcT.filter((t) => pdnT.includes(t)) : []
+  const dcOnly = dcT.filter((t) => !shared.includes(t)), pdnOnly = pdnT.filter((t) => !shared.includes(t))
+  const pending = !!(z && p && pdnUnconfirmed(p))
   return {
     ir: d ? `IR ${eng(d.max_drop_v, 'V')}` : undefined,
     z: z ? `Z ${eng(z.z, 'Ω')} (${Number(z.ratio.toPrecision(2))}×)` : undefined,
     title: [d && `max IR drop ${eng(d.max_drop_v, 'V')}`, z && p && `worst |Z| up to f_max ${eng(z.z, 'Ω')} = ${Number(z.ratio.toPrecision(2))}× the ${eng(p.z_target, 'Ω')} target`].filter(Boolean).join('; '),
-    shared, dcOnly: dcT.filter((t) => !shared.includes(t)), pdnOnly: pdnT.filter((t) => !shared.includes(t)),
-    pending: !!(z && p && pdnUnconfirmed(p)),
+    shared, dcOnly, pdnOnly, pending, all: [...shared, ...dcOnly, ...pdnOnly, ...(pending ? [PENDING] : [])],
   }
 }
 
 const SHRINK: React.CSSProperties = { flex: '0 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }
 const KEEP: React.CSSProperties = { flex: '0 0 auto' }
 
-/** The Worst result cell. `tagsOnly` renders just the provenance (for measuring the least width the cell needs). */
-function WorstCell({ w, tagsOnly = false }: { w: Worst | null; tagsOnly?: boolean }) {
+/**
+ * The Worst result cell. `compact` collapses every tag into one pill (R37). `tagsOnly` renders just the provenance (for
+ * measuring the least width the cell needs).
+ */
+function WorstCell({ w, compact = false, tagsOnly = false }: { w: Worst | null; compact?: boolean; tagsOnly?: boolean }) {
   if (!w) return DASH
   const text = (s: string, ml: number) => (tagsOnly ? <span style={{ ...KEEP, width: ml }} /> : <span style={{ ...SHRINK, marginLeft: ml }}>{s}</span>)
+  const pill = compact && w.all.length > 0
+  const tags = (list: string[]) => (pill ? null : list.map((t) => <Tag key={t} text={t} />))
   return (
     <span className="mono" title={w.title} style={{ display: 'flex', alignItems: 'center', minWidth: 0 }}>
-      {w.shared.map((t) => <Tag key={t} text={t} />)}
-      {w.ir && text(w.ir, w.shared.length ? 6 : 0)}
-      {w.dcOnly.map((t) => <Tag key={t} text={t} />)}
+      {pill && <Tag text={compactTags(w.all)} title={w.all.join(', ')} ariaLabel={w.all.join(', ')} />}
+      {tags(w.shared)}
+      {w.ir && text(w.ir, w.shared.length || pill ? 6 : 0)}
+      {tags(w.dcOnly)}
       {w.ir && w.z && <span style={{ ...KEEP, color: 'var(--muted)', whiteSpace: 'pre' }}> · </span>}
-      {w.z && text(w.z, !w.ir && w.shared.length ? 6 : 0)}
-      {w.pdnOnly.map((t) => <Tag key={t} text={t} />)}
-      {w.pending && <Pending />}
+      {w.z && text(w.z, !w.ir && (w.shared.length || pill) ? 6 : 0)}
+      {tags(w.pdnOnly)}
+      {w.pending && !pill && <Pending />}
     </span>
   )
 }
@@ -112,35 +122,47 @@ interface Measured { min: number; natural: number }
 /**
  * Widths of the Spec and Worst cells as rendered (no font metrics assumed): `natural` shows everything, `min` is what the
  * provenance needs plus a stub for each number. Measured off-screen in the real fonts; jsdom has no layout, so it measures 0.
+ * The full tags are used only when the list is known to be wide enough for every column's minimum; otherwise (and when the
+ * list width is unknown) the Worst cell uses the compact pill.
  */
 function useColumns(spec: string, worst: Worst | null) {
-  const specRef = useRef<HTMLSpanElement>(null), fullRef = useRef<HTMLDivElement>(null), tagsRef = useRef<HTMLDivElement>(null)
-  const [m, setM] = useState<{ spec: Measured; worst: Measured }>({ spec: { min: 0, natural: 0 }, worst: { min: 0, natural: 0 } })
+  const probeRef = useRef<HTMLDivElement>(null), specRef = useRef<HTMLSpanElement>(null)
+  const fullRef = useRef<HTMLDivElement>(null), fullTagsRef = useRef<HTMLDivElement>(null)
+  const compactRef = useRef<HTMLDivElement>(null), compactTagsRef = useRef<HTMLDivElement>(null)
+  const zero = { min: 0, natural: 0 }
+  const [m, setM] = useState<{ spec: Measured; full: Measured; compact: Measured; listW: number }>({ spec: zero, full: zero, compact: zero, listW: 0 })
   useLayoutEffect(() => {
+    const list = probeRef.current?.parentElement
     const measure = () => {
-      const specW = specRef.current ? specRef.current.offsetWidth + CELL_PAD + 2 : 0
-      const full = fullRef.current ? fullRef.current.offsetWidth : 0
-      const tags = tagsRef.current ? tagsRef.current.offsetWidth : 0
+      const w = (r: React.RefObject<HTMLElement | null>) => r.current?.offsetWidth ?? 0
       const stubs = worst ? ([worst.ir, worst.z].filter(Boolean).length) * TEXT_MIN : 0
-      setM((o) => {
-        const next = {
-          spec: { min: 0, natural: Math.max(specW, spec ? 90 : 0) },
-          worst: { min: worst ? Math.max(110, CELL_PAD + tags + stubs) : 110, natural: worst ? Math.max(110, CELL_PAD + full + 2) : 110 },
-        }
-        return JSON.stringify(o) === JSON.stringify(next) ? o : next
-      })
+      const column = (full: React.RefObject<HTMLElement | null>, tags: React.RefObject<HTMLElement | null>): Measured =>
+        ({ min: worst ? Math.max(110, CELL_PAD + w(tags) + stubs) : 110, natural: worst ? Math.max(110, CELL_PAD + w(full) + 2) : 110 })
+      const next = {
+        spec: { min: 0, natural: Math.max(specRef.current ? w(specRef) + CELL_PAD + 2 : 0, spec ? 90 : 0) },
+        full: column(fullRef, fullTagsRef), compact: column(compactRef, compactTagsRef), listW: list?.clientWidth ?? 0,
+      }
+      setM((o) => (JSON.stringify(o) === JSON.stringify(next) ? o : next))
     }
     measure()
     void document.fonts?.ready.then(measure)
+    if (!list || typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(measure)
+    ro.observe(list)
+    return () => ro.disconnect()
   }, [spec, worst])
+  const fixed = NET_MIN + CLASS_PX + specMin(m.spec) + STATUS_PX + ACTIONS_PX
+  const compact = !(m.listW > 0 && m.listW - fixed >= m.full.min)
   const probe = (
-    <div aria-hidden style={{ position: 'absolute', visibility: 'hidden', pointerEvents: 'none', height: 0, overflow: 'hidden', whiteSpace: 'nowrap' }}>
+    <div ref={probeRef} aria-hidden style={{ position: 'absolute', visibility: 'hidden', pointerEvents: 'none', height: 0, overflow: 'hidden', whiteSpace: 'nowrap' }}>
       <span ref={specRef} className="mono" style={{ display: 'inline-block' }}>{spec}</span>
       <div ref={fullRef} style={{ display: 'inline-block' }}><WorstCell w={worst} /></div>
-      <div ref={tagsRef} style={{ display: 'inline-block' }}><WorstCell w={worst} tagsOnly /></div>
+      <div ref={fullTagsRef} style={{ display: 'inline-block' }}><WorstCell w={worst} tagsOnly /></div>
+      <div ref={compactRef} style={{ display: 'inline-block' }}><WorstCell w={worst} compact /></div>
+      <div ref={compactTagsRef} style={{ display: 'inline-block' }}><WorstCell w={worst} compact tagsOnly /></div>
     </div>
   )
-  return { m, probe }
+  return { spec: m.spec, worst: compact ? m.compact : m.full, compact, probe }
 }
 
 /** The Net classification tab: summary and sources strip, a windowed net table and the rules table below it. */
@@ -155,8 +177,9 @@ export function ClassificationView() {
   const rail = rails?.[activeRail]
   const spec = specText(rail, pdn)
   const worst = useMemo(() => worstOf(dc, pdn), [dc, pdn])
-  const { m, probe } = useColumns(spec, worst)
-  const COLUMNS = columns(m.spec, m.worst)
+  const cols = useColumns(spec, worst)
+  const { probe } = cols
+  const COLUMNS = columns(cols.spec, cols.worst)
 
   const byNet = useMemo(() => new Map(classes.map((c) => [c.net, c])), [classes])
   const statusOf = useMemo(() => {
@@ -266,7 +289,7 @@ export function ClassificationView() {
           </select>
         </div>
         <div style={CELL}>{isRail && spec ? <span className="mono">{spec}</span> : DASH}</div>
-        <div style={CELL}>{isRail ? <WorstCell w={worst} /> : DASH}</div>
+        <div style={CELL}>{isRail ? <WorstCell w={worst} compact={cols.compact} /> : DASH}</div>
         <div data-testid="status" title={c.status.reason} style={{ ...CELL, color: st.color, fontWeight: st.weight }}>{c.status.status}</div>
         <div style={{ ...CELL, display: 'flex', alignItems: 'center', gap: 4, justifyContent: 'flex-end' }}>
           {!c.confirmed && (

@@ -182,3 +182,45 @@ test('classification at 1280 x 720 after run all: Status, every tag and the row 
   await noPageScroll(page)
   await page.screenshot({ path: `${OUT}task-16-classification-1280.png` })
 })
+
+test('classification at 1280 x 720 with STALE + UNVALIDATED + pending: the compact pill, Status and the actions stay inside the net list', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 720 })
+  await openApp(page)
+  await runAll(page)
+  // The demo has no unvalidated warning: inject one (dev hook) and mark both results stale.
+  await page.evaluate(() => {
+    const st = (window as any).__emsolver.store
+    const { dc, pdn } = st.getState()
+    const unv = { severity: 'unvalidated', text: 'injected for the layout check' }
+    st.setState({
+      dc: { ...dc, stale: true, result: { ...dc.result, warnings: [...dc.result.warnings, unv] } },
+      pdn: { ...pdn, stale: true, result: { ...pdn.result, warnings: [...pdn.result.warnings, unv] } },
+    })
+  })
+  await page.getByRole('tab', { name: 'Net classification' }).click()
+  await expect(page.locator('[data-row] [data-testid="status"]').first()).toBeVisible()
+  await page.waitForTimeout(200)
+  const r = await page.evaluate(() => {
+    const list = document.querySelector('[data-net-list]:has([role="columnheader"])')!
+    const right = list.getBoundingClientRect().left + list.clientWidth
+    const left = list.getBoundingClientRect().left
+    const s = (window as any).__emsolver.store.getState()
+    const net = s.project.rails[s.activeRail].net
+    const rail = [...list.querySelectorAll('[data-row]')].find((row) => row.getAttribute('data-row') === net)
+    if (!rail) return { error: 'no rail row' }
+    const inside = (el: Element | null) => { if (!el) return false; const b = el.getBoundingClientRect(); return b.width > 1 && b.left >= left - 0.5 && b.right <= right + 0.5 }
+    const pill = rail.querySelector('[aria-label*="STALE"]')
+    return {
+      status: inside(rail.querySelector('[data-testid="status"]')),
+      confirm: inside(rail.querySelector('button[aria-label^="Confirm"]')),
+      highlight: inside(rail.querySelector('button[aria-label^="Highlight"]')),
+      pill: pill ? { text: pill.textContent, label: pill.getAttribute('aria-label'), inside: inside(pill) } : null,
+    }
+  })
+  expect(r).not.toHaveProperty('error')
+  expect(r).toMatchObject({ status: true, confirm: true, highlight: true })
+  // at this width the full tags cannot fit: one compact pill that lists them all
+  expect((r as any).pill).toMatchObject({ text: 'STALE +2', label: 'STALE, UNVALIDATED, pending confirmation', inside: true })
+  await noPageScroll(page)
+  await page.screenshot({ path: `${OUT}task-16-classification-1280-tags.png` })
+})
