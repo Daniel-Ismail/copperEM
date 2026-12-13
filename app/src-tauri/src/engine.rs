@@ -340,7 +340,8 @@ mod tests {
         assert_eq!(spawn_error("no such file"), "Engine could not start: no such file");
     }
 
-    /// Collects the events of one test engine.
+    /// Collects the events of one test engine. (Most engine tests spawn `sh`: Unix only.)
+    #[cfg_attr(windows, allow(dead_code))]
     struct Events(mpsc::Receiver<(String, serde_json::Value)>);
     fn recorder() -> (Emit, Events) {
         let (tx, rx) = mpsc::channel();
@@ -348,6 +349,7 @@ mod tests {
         let emit: Emit = Arc::new(move |name, payload| { let _ = tx.lock().unwrap().send((name.to_string(), payload)); });
         (emit, Events(rx))
     }
+    #[cfg_attr(windows, allow(dead_code))]
     impl Events {
         /// Everything up to and including the exit event: (lines, logs, exit payload).
         fn until_exit(&self) -> (Vec<serde_json::Value>, Vec<serde_json::Value>, serde_json::Value) {
@@ -364,6 +366,7 @@ mod tests {
         }
         fn next(&self) -> (String, serde_json::Value) { self.0.recv_timeout(Duration::from_secs(10)).expect("an engine event") }
     }
+    #[cfg(unix)]
     fn sh(script: &str) -> Command { command("sh").args(["-c", script]) }
 
     #[cfg(unix)]
@@ -438,6 +441,7 @@ mod tests {
     }
 
     /// Counts signals instead of sending them (the seam for "never signal an ended process").
+    #[cfg(unix)]
     fn counting() -> (Engine, Arc<std::sync::atomic::AtomicUsize>) {
         let n = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let n2 = n.clone();
