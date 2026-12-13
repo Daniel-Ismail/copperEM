@@ -1,4 +1,4 @@
-import type { ClassifiedNet, Rail } from '../engine/types'
+import type { ClassifiedNet, PdnResult, Rail } from '../engine/types'
 import type { DcState, PdnState } from '../store/store'
 
 export type Status = 'Fail' | 'Not signed off' | 'Review class' | 'Not run' | 'Confirm IBIS' | 'Planned' | 'Pass'
@@ -9,6 +9,11 @@ export function worstStatus(list: readonly Status[]): Status {
   let worst = STATUS_ORDER.length - 1
   for (const s of list) worst = Math.min(worst, STATUS_ORDER.indexOf(s))
   return STATUS_ORDER[worst]
+}
+
+/** True when the |Z| rests on an unconfirmed model: a pending name (decap group, `VRM model`) or an unconfirmed decap group. */
+export function pdnUnconfirmed(p: Pick<PdnResult, 'unconfirmed' | 'decaps'>): boolean {
+  return p.unconfirmed.length > 0 || p.decaps.some((g) => !g.confirmed)
 }
 
 export interface StatusResult { status: Status; reason?: string }
@@ -31,9 +36,7 @@ export function railStatus(cls: ClassifiedNet | undefined, dc: DcState, pdn: Pdn
   if (!p) why.push('PDN not run')
   else {
     if (p.warnings.some((w) => w.severity === 'unvalidated')) why.push('PDN result has unvalidated warnings')
-    const flag: unknown = p.unconfirmed // a flag on the wire (docs/rpc.md); tolerate a list of pending fields too
-    const pending = Array.isArray(flag) ? flag.length > 0 : Boolean(flag)
-    if (pending || p.decaps.some((g) => !g.confirmed)) why.push('model values pending confirmation')
+    if (pdnUnconfirmed(p)) why.push('model values pending confirmation')
   }
   if (dc.stale || pdn.stale) why.push('results are stale')
   if (!cls?.confirmed) why.push('net class not confirmed')

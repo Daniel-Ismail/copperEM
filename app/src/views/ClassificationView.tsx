@@ -4,7 +4,7 @@ import { Tag } from '../board/overlays/Tag'
 import type { ClassifiedNet, NetClass, Rail } from '../engine/types'
 import { eng } from '../format'
 import { buildRules, sourceCounts } from '../nets/rules'
-import { netStatus, worstStatus, type Status, type StatusResult } from '../nets/status'
+import { netStatus, pdnUnconfirmed, worstStatus, type Status, type StatusResult } from '../nets/status'
 import type { Bus } from '../nets/buses'
 import { useApp, useAppStore } from '../store/context'
 import type { DcState, PdnState } from '../store/store'
@@ -67,7 +67,7 @@ function WorstCell({ dc, pdn }: { dc: DcState; pdn: PdnState }) {
       {d && z && <span style={{ color: 'var(--muted)' }}> · </span>}
       {z && pdn.result && <>
         Z {eng(z.z, 'Ω')} ({Number(z.ratio.toPrecision(2))}× target){pdnTags.map((t) => <Tag key={t} text={t} />)}
-        {(pdn.result.unconfirmed || pdn.result.decaps.some((g) => !g.confirmed)) && <span style={{ color: 'var(--warn)', marginLeft: 6 }}>pending confirmation</span>}
+        {pdnUnconfirmed(pdn.result) && <span style={{ color: 'var(--warn)', marginLeft: 6 }}>pending confirmation</span>}
       </>}
     </span>
   )

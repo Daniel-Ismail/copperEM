@@ -78,7 +78,7 @@ const GROUP: DecapGroup = {
 const OKGROUP: DecapGroup = { ...GROUP, name: 'C20 group 100nF', source: 'user', confirmed: true, unconfirmed_fields: [] }
 const pdnWire = (decaps: DecapGroup[] = [GROUP, OKGROUP], over: Record<string, unknown> = {}) => ({
   f: [1e6], z: [0.005], z_lo: [0.004], z_hi: [0.006], z_target: 0.0085, f_max: 100e6,
-  markers: { M1: null, M2: [100e6, 0.005], M3: null }, unconfirmed: true, warnings: [], decaps, share: {}, z_elem: {}, findings: [], ...over,
+  markers: { M1: null, M2: [100e6, 0.005], M3: null }, unconfirmed: ['C10 group 22uF 0603'], warnings: [], decaps, share: {}, z_elem: {}, findings: [], ...over,
 })
 
 let client: FakeClient

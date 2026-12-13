@@ -32,7 +32,7 @@ const dcWire = {
 }
 const pdnWire = {
   f: [1], z: [1], z_lo: [1], z_hi: [1], z_target: 1, f_max: 1, markers: { M1: null, M2: [1, 1], M3: null },
-  unconfirmed: false, warnings: [], decaps: [], share: {}, z_elem: {}, findings: [],
+  unconfirmed: [], warnings: [], decaps: [], share: {}, z_elem: {}, findings: [],
 }
 
 let client: FakeClient

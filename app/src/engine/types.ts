@@ -143,8 +143,8 @@ export interface PdnResult {
   z_target: number
   f_max: number
   markers: { M1: [number, number] | null; M2: [number, number]; M3: [number, number] | null }
-  /** Names of the unconfirmed models: decap groups and `VRM model` (a flag in older results). */
-  unconfirmed: string[] | boolean
+  /** Names of the unconfirmed models: decap group names and `VRM model`. Empty when nothing is pending (an empty list is truthy: test `.length`). */
+  unconfirmed: string[]
   warnings: Warning[]
   decaps: DecapGroup[]
   share: Record<string, number[]>

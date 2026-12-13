@@ -308,3 +308,45 @@ test('a failed PDN run shows its error in the setup state', async () => {
   await act(async () => { await store.getState().runPdn() })
   expect(screen.getByText(/source U9 not found/)).toBeTruthy()
 })
+
+test('VRM row shows pending confirmation when unconfirmed includes VRM model', async () => {
+  await setup({ unconfirmed: ['VRM model'], decaps: [OKGROUP] }); mount()
+  fireEvent.click(screen.getByRole('tab', { name: 'Decap banks' }))
+  const rows = within(screen.getByRole('table', { name: 'Decap banks' })).getAllByRole('row')
+  expect(rows.find((r) => r.textContent!.includes('VRM'))!.textContent).toContain('pending confirmation')
+  expect(rows.find((r) => r.textContent!.includes('C20 group'))!.textContent).not.toContain('pending confirmation')
+})
+
+test('VRM row is confirmed when unconfirmed is an empty list', async () => {
+  await setup({ unconfirmed: [], decaps: [OKGROUP] }); mount()
+  fireEvent.click(screen.getByRole('tab', { name: 'Decap banks' }))
+  const rows = within(screen.getByRole('table', { name: 'Decap banks' })).getAllByRole('row')
+  expect(rows.find((r) => r.textContent!.includes('VRM'))!.textContent).not.toContain('pending confirmation')
+})
+
+test('cursor card and markers show pending confirmation when a model is unconfirmed', async () => {
+  await setup(); mount()
+  hover(1e6)
+  expect(within(region('Cursor')).getByText('pending confirmation')).toBeTruthy()
+  const t = screen.getByRole('table', { name: 'Markers' })
+  expect(within(t).getAllByText('pending confirmation')).toHaveLength(3)
+})
+
+test('cursor card and markers carry no pending confirmation when every model is confirmed', async () => {
+  await setup({ unconfirmed: [], decaps: [OKGROUP] }); mount()
+  hover(1e6)
+  expect(within(region('Cursor')).queryByText('pending confirmation')).toBeNull()
+  expect(within(screen.getByRole('table', { name: 'Markers' })).queryByText('pending confirmation')).toBeNull()
+})
+
+test('share card explains values above 100 % near anti-resonance', async () => {
+  await setup(); mount()
+  expect(within(region('Share of current at cursor')).getByText('|I element| / |I port|; above 100 % near anti-resonance, where current circulates between elements')).toBeTruthy()
+})
+
+test('Z target row shows its formula', async () => {
+  await setup(); mount()
+  const card = region('Target derivation')
+  expect(card.textContent).toContain('8.50 mΩ')
+  expect(within(card).getByText('V · ripple / ΔI')).toBeTruthy()
+})
