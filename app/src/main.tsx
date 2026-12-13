@@ -35,16 +35,16 @@ let engineStarted = false
 async function createTauriClient() {
   const transport = await TauriTransport.start(engineStarted ? 'engine_restart' : 'engine_start', { onLog: engineLog.push })
   engineStarted = true
-  return new EngineClient(transport)
+  return new EngineClient(transport, engineLog.pushLog)
 }
 
-const createClient = tauri ? createTauriClient : async () => new EngineClient(new WebSocketTransport(bridge))
+const createClient = tauri ? createTauriClient : async () => new EngineClient(new WebSocketTransport(bridge), engineLog.pushLog)
 const platform = tauri ? tauriPlatform : browserPlatform
 
 function onReady(store: AppStore) {
   if (import.meta.env.DEV) (window as unknown as { __emsolver: { store: AppStore } }).__emsolver = { store } // Playwright
-  // Engine stderr goes to the solver log for the life of the app (the store outlives every engine client).
-  if (tauri) engineLog.attach((level, text) => store.getState().logLine(level, text))
+  // Engine stderr and the clients' own warnings go to the solver log for the life of the app (the store outlives every client).
+  engineLog.attach((level, text) => store.getState().logLine(level, text))
   if (project) store.getState().openProject(project).catch(() => { /* logged in the solver log */ })
 }
 
