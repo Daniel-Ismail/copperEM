@@ -183,6 +183,35 @@ async function gtkDialog(path) {
   await waitFor(`the GTK file dialog (window ${win}) to close after typing ${path}`, () => !windowsNamed(DIALOG).includes(win), 15_000)
 }
 
+/**
+ * Ask window `win` to close as a window manager's close button does: a WM_PROTOCOLS / WM_DELETE_WINDOW client message
+ * (xdotool's windowclose destroys the window instead, and Xvfb runs no window manager). libX11 through python ctypes.
+ */
+function wmClose(win) {
+  const py = [
+    'import ctypes, sys',
+    'x = ctypes.CDLL("libX11.so.6")',
+    'x.XOpenDisplay.restype = ctypes.c_void_p; x.XInternAtom.restype = ctypes.c_ulong',
+    'x.XInternAtom.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]',
+    'x.XSendEvent.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_long, ctypes.c_void_p]',
+    'x.XFlush.argtypes = [ctypes.c_void_p]; x.XCloseDisplay.argtypes = [ctypes.c_void_p]',
+    'class CM(ctypes.Structure):',
+    '    _fields_ = [("type", ctypes.c_int), ("serial", ctypes.c_ulong), ("send_event", ctypes.c_int), ("display", ctypes.c_void_p),',
+    '                ("window", ctypes.c_ulong), ("message_type", ctypes.c_ulong), ("format", ctypes.c_int), ("l", ctypes.c_long * 5)]',
+    'class EV(ctypes.Union):',
+    '    _fields_ = [("xclient", CM), ("pad", ctypes.c_long * 24)]',
+    'd = x.XOpenDisplay(None)',
+    'assert d, "no display"',
+    'w = int(sys.argv[1]); e = EV()',
+    'e.xclient.type = 33; e.xclient.display = d; e.xclient.window = w; e.xclient.format = 32',
+    'e.xclient.message_type = x.XInternAtom(d, b"WM_PROTOCOLS", 0)',
+    'e.xclient.l[0] = x.XInternAtom(d, b"WM_DELETE_WINDOW", 0)',
+    'assert x.XSendEvent(d, w, 0, 0, ctypes.byref(e)), "XSendEvent failed"',
+    'x.XFlush(d); x.XCloseDisplay(d)',
+  ].join('\n')
+  execFileSync('python3', ['-c', py, String(win)], { env: { ...process.env, DISPLAY: display }, encoding: 'utf8' })
+}
+
 const spyLines = () => (existsSync(join(work, 'rpc.log')) ? readFileSync(join(work, 'rpc.log'), 'utf8').split('\n').filter(Boolean) : [])
 const methods = () => spyLines().map((l) => { try { return JSON.parse(l).method } catch { return null } }).filter(Boolean)
 
@@ -323,12 +352,39 @@ async function main() {
       check(methods().includes('report.export'), 'the spy saw no report.export')
     })
 
-    await step('6. close: no app and no engine process of this run is left', async () => {
+    await step('6. unsaved changes: the window close asks first, and Cancel keeps the window and the edit (I7)', async () => {
+      const sinks = () => driver.executeScript(() => document.querySelectorAll('section[aria-label="Analysis setup"] input[aria-label$=" ref"][aria-label^="Sink"]').length)
+      const n = await sinks()
+      await clickText('section[aria-label="Analysis setup"] button', /Add sink/)
+      await waitFor('a new sink row', async () => (await sinks()) === n + 1, 10_000)
+      await waitFor('the toolbar to say the project has unsaved changes', async () => /· unsaved changes/.test(await driver.executeScript(() => document.body.textContent ?? '')), 10_000)
+      const win = await waitFor('the main window on the private display', () => windowsNamed(/CopperEM/)[0])
+      wmClose(win)
+      await waitFor('the Unsaved changes dialog', async () => /Unsaved changes/.test(await text('[role=dialog][aria-modal=true]')), 15_000)
+      await shot('6-unsaved')
+      await clickText('[role=dialog][aria-modal=true] button', /^Cancel$/)
+      await sleep(1000)
+      check(windowsNamed(/CopperEM/).includes(win), 'the window closed after Cancel')
+      check(!(await exists('[role=dialog][aria-modal=true]')), 'the dialog is still up after Cancel')
+      check((await sinks()) === n + 1, 'the edit (the added sink) was lost after Cancel')
+      check(appPids().length > 0, 'the app exited after Cancel')
+    })
+
+    await step('7. close: Discard closes the window; no app and no engine process of this run is left', async () => {
       const apps = appPids(), engines = enginePids()
       check(apps.length > 0, 'no app process of this run was found before close')
       check(engines.length > 0, 'no engine process descends from the app before close')
-      await driver.close() // the last window: the app exits
-      driver = null
+      wmClose(windowsNamed(/CopperEM/)[0])
+      await waitFor('the Unsaved changes dialog', async () => /Unsaved changes/.test(await text('[role=dialog][aria-modal=true]')), 15_000)
+      // clicked a beat after the script returns: the window closes and the app exits under the click, which would leave a
+      // WebDriver click command without a reply
+      const found = await driver.executeScript(() => {
+        const b = [...document.querySelectorAll('[role=dialog][aria-modal=true] button')].find((e) => e.textContent === 'Discard')
+        if (b) setTimeout(() => b.click(), 200)
+        return !!b
+      })
+      check(found, 'the Unsaved changes dialog has no Discard button')
+      driver = null // the last window closes and the app exits: the session goes with it
       // only this run's own processes count: the app pids and the engine pids recorded above, not any emsolver on the host
       await waitFor('the app and its engine processes to be gone', () => [...apps, ...engines].every((p) => !alive(p)), 20_000)
     })
