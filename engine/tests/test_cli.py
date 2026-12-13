@@ -159,3 +159,26 @@ def test_selftest_is_hidden_from_help(capsys):
     with pytest.raises(SystemExit):
         main(["--help"])
     assert "selftest" not in capsys.readouterr().out
+
+
+def test_selftest_still_fails_a_wrong_result_under_python_dash_O(tmp_path):
+    """`assert` statements vanish under -O / PYTHONOPTIMIZE / PyInstaller --optimize: the checks must raise explicitly."""
+    import subprocess
+    import sys
+
+    code = (
+        "import sys, numpy as np, shapely\n"
+        "import scipy.sparse.linalg as la\n"
+        "from shapely.geometry.base import BaseGeometry\n"
+        "la.spsolve = lambda A, b: np.zeros(len(b))\n"           # a wrong solution
+        "BaseGeometry.union = lambda self, other: self\n"        # a wrong area
+        "from emsolver import selftest\n"
+        "if __debug__: sys.exit(99)\n"
+        "sys.exit(selftest.main())\n"
+    )
+    r = subprocess.run([sys.executable, "-O", "-c", code], capture_output=True, text=True, timeout=120)
+    assert r.returncode == 1, (r.stdout, r.stderr)
+    res = json.loads(r.stdout.strip().splitlines()[-1])
+    assert res["ok"] is False
+    assert res["checks"]["scipy"]["ok"] is False and res["checks"]["shapely"]["ok"] is False
+    assert res["checks"]["pyamg"]["ok"] is True
