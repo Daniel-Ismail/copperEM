@@ -1,0 +1,124 @@
+import { describe, expect, test } from 'vitest'
+import type { Footprint, LayerGeometry } from '../engine/types'
+import { HitIndex, hitIndexFor } from './hit'
+
+const sq = (x0: number, y0: number, x1: number, y1: number): [number, number][] => [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+const geom = (layer: string, over: Partial<LayerGeometry> = {}): LayerGeometry => ({
+  layer, nets: {}, tracks: [], vias: [], pads: [], zones: [], arcs: [], ...over,
+})
+const fp = (ref: string, layer: string, bbox: [number, number, number, number]): Footprint => ({
+  ref, value: '', lib_id: '', layer, at_mm: [bbox[0], bbox[1]], angle_deg: 0, bbox_mm: bbox,
+})
+const track = { net: 'A', start: [0, 5] as [number, number], end: [10, 5] as [number, number], width: 0.2 }
+const via = (l: [string, string]) => ({ net: 'A', at: [30, 30] as [number, number], d: 1, drill: 0.5, layers: l })
+
+function basic() {
+  return new HitIndex(
+    { 'F.Cu': geom('F.Cu', { tracks: [track], zones: [{ net: 'B', rings: [sq(0, 0, 20, 10)] }] }) },
+    [fp('U1', 'F.Cu', [12, 0, 14, 4])],
+  )
+}
+
+describe('hit', () => {
+  test('hit priority and tolerance', () => {
+    const idx = basic()
+    expect(idx.hit('F.Cu', 5, 5.05, 0.05)?.kind).toBe('track')
+    expect(idx.hit('F.Cu', 5, 7, 0.05)).toMatchObject({ kind: 'zone', net: 'B', id: 'F.Cu#0', layer: 'F.Cu' })
+    expect(idx.hit('F.Cu', 13, 2, 0.05)).toMatchObject({ kind: 'part', ref: 'U1' })
+    expect(idx.hit('F.Cu', 50, 50, 0.05)).toBeNull()
+  })
+  test('tolerance widens the track half-width', () => {
+    const idx = basic()
+    expect(idx.hit('F.Cu', 5, 5.3, 0.05)?.kind).toBe('zone')
+    expect(idx.hit('F.Cu', 5, 5.3, 0.25)).toMatchObject({ kind: 'track', net: 'A', layer: 'F.Cu', index: 0 })
+    expect(idx.hit('F.Cu', 10.1, 5, 0.05)?.kind).toBe('track')
+  })
+  test('arcs hit as tracks, indexed after the straight tracks', () => {
+    const idx = new HitIndex({ 'F.Cu': geom('F.Cu', { tracks: [track], arcs: [{ net: 'C', width: 0.2, points: [[0, 20], [5, 22], [10, 20]] }] }) }, [])
+    expect(idx.hit('F.Cu', 2.5, 21, 0.05)).toMatchObject({ kind: 'track', net: 'C', index: 1 })
+  })
+  test('pad beats part and zone; the part still hits beside the pad', () => {
+    const idx = new HitIndex(
+      { 'F.Cu': geom('F.Cu', {
+        pads: [{ ref: 'U1', number: '3', net: 'A', poly: sq(12, 0, 13, 1) }],
+        zones: [{ net: 'B', rings: [sq(0, 0, 20, 10)] }],
+      }) },
+      [fp('U1', 'F.Cu', [11, -1, 15, 4])],
+    )
+    expect(idx.hit('F.Cu', 12.5, 0.5, 0)).toEqual({ kind: 'pad', ref: 'U1', number: '3', net: 'A' })
+    expect(idx.hit('F.Cu', 14, 2, 0)).toMatchObject({ kind: 'part', ref: 'U1' })
+  })
+  test('zone uses even-odd, so a nested ring is a hole', () => {
+    const idx = new HitIndex({ 'F.Cu': geom('F.Cu', { zones: [{ net: 'B', rings: [sq(0, 0, 10, 10), sq(4, 4, 6, 6)] }] }) }, [])
+    expect(idx.hit('F.Cu', 1, 1, 0)?.kind).toBe('zone')
+    expect(idx.hit('F.Cu', 5, 5, 0)).toBeNull()
+  })
+  test('zone ids use the index in that layer array', () => {
+    const idx = new HitIndex({ 'In1.Cu': geom('In1.Cu', { zones: [
+      { net: 'P', rings: [sq(0, 0, 5, 5)] }, { net: 'Q', rings: [sq(10, 10, 15, 15)] },
+    ] }) }, [])
+    expect(idx.hit('In1.Cu', 12, 12, 0)).toMatchObject({ kind: 'zone', id: 'In1.Cu#1', net: 'Q' })
+    expect(idx.zoneBox('In1.Cu#1')).toEqual({ x0: 10, y0: 10, x1: 15, y1: 15 })
+    expect(idx.zoneBox('In1.Cu#5')).toBeNull()
+    expect(idx.zoneBox('nope')).toBeNull()
+  })
+  test('parts hit only on their own side, never on inner layers', () => {
+    const idx = new HitIndex(
+      { 'F.Cu': geom('F.Cu'), 'In1.Cu': geom('In1.Cu'), 'B.Cu': geom('B.Cu') },
+      [fp('U1', 'F.Cu', [0, 0, 5, 5]), fp('U2', 'B.Cu', [10, 0, 15, 5])],
+    )
+    expect(idx.hit('F.Cu', 2, 2, 0)).toMatchObject({ kind: 'part', ref: 'U1' })
+    expect(idx.hit('B.Cu', 2, 2, 0)).toBeNull()
+    expect(idx.hit('B.Cu', 12, 2, 0)).toMatchObject({ kind: 'part', ref: 'U2' })
+    expect(idx.hit('F.Cu', 12, 2, 0)).toBeNull()
+    expect(idx.hit('In1.Cu', 2, 2, 0)).toBeNull()
+  })
+  test('vias hit only on layers they span, tolerance widens the radius, via beats track', () => {
+    const g = (l: string, t = false) => geom(l, { vias: [via(['F.Cu', 'In2.Cu'])], tracks: t ? [{ ...track, start: [25, 30] as [number, number], end: [35, 30] as [number, number] }] : [] })
+    const idx = new HitIndex({ 'F.Cu': g('F.Cu', true), 'In1.Cu': g('In1.Cu'), 'In2.Cu': g('In2.Cu'), 'In3.Cu': g('In3.Cu'), 'B.Cu': g('B.Cu') }, [])
+    expect(idx.hit('F.Cu', 30, 30, 0)).toEqual({ kind: 'via', net: 'A', index: 0 })
+    expect(idx.hit('In1.Cu', 30.55, 30, 0.1)).toMatchObject({ kind: 'via' })
+    expect(idx.hit('In1.Cu', 30.7, 30, 0.1)).toBeNull()
+    expect(idx.hit('In2.Cu', 30, 30, 0)?.kind).toBe('via')
+    expect(idx.hit('In3.Cu', 30, 30, 0)).toBeNull()
+    expect(idx.hit('B.Cu', 30, 30, 0)).toBeNull()
+  })
+  test('through via spans every layer', () => {
+    const g = (l: string) => geom(l, { vias: [via(['F.Cu', 'B.Cu'])] })
+    const idx = new HitIndex({ 'F.Cu': g('F.Cu'), 'In1.Cu': g('In1.Cu'), 'B.Cu': g('B.Cu') }, [])
+    for (const l of ['F.Cu', 'In1.Cu', 'B.Cu']) expect(idx.hit(l, 30, 30, 0)?.kind).toBe('via')
+  })
+  test('unknown layer gives null', () => {
+    expect(basic().hit('X.Cu', 5, 5, 1)).toBeNull()
+  })
+  test('netBox covers copper, tracks, vias and pads of the net', () => {
+    const idx = new HitIndex({
+      'F.Cu': geom('F.Cu', {
+        nets: { A: [{ outer: sq(0, 0, 4, 2), holes: [] }] },
+        pads: [{ ref: 'U1', number: '1', net: 'A', poly: sq(8, 8, 9, 9) }],
+      }),
+    }, [])
+    expect(idx.netBox('A')).toEqual({ x0: 0, y0: 0, x1: 9, y1: 9 })
+    expect(idx.netBox('Z')).toBeNull()
+  })
+  test('hit query stays fast on 10k segments', () => {
+    let s = 12345
+    const rnd = () => ((s = (s * 1664525 + 1013904223) >>> 0) / 2 ** 32)
+    const tracks = Array.from({ length: 10_000 }, (_, i) => {
+      const x = rnd() * 200, y = rnd() * 150
+      return { net: `N${i % 50}`, start: [x, y] as [number, number], end: [x + rnd() * 3, y + rnd() * 3] as [number, number], width: 0.15 }
+    })
+    const idx = new HitIndex({ 'F.Cu': geom('F.Cu', { tracks }) }, [])
+    idx.hit('F.Cu', 1, 1, 0.05)
+    const t0 = performance.now()
+    for (let i = 0; i < 1000; i++) idx.hit('F.Cu', rnd() * 200, rnd() * 150, 0.05)
+    expect((performance.now() - t0) / 1000).toBeLessThan(1)
+  })
+  test('hitIndexFor memoises on the geometry object', () => {
+    const g = { 'F.Cu': geom('F.Cu') }
+    const a = hitIndexFor(g, [])
+    expect(hitIndexFor(g, [])).toBe(a)
+    expect(a).toBeInstanceOf(HitIndex)
+    expect(hitIndexFor({ 'F.Cu': geom('F.Cu') }, [])).not.toBe(a)
+  })
+})
