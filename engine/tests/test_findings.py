@@ -6,8 +6,8 @@ import numpy as np
 import pytest
 
 from emsolver.findings import dc_findings, eng, pdn_findings, via_current_limit
-from emsolver.pdn.elements import Decap, Vrm
-from emsolver.pdn.cavity import CavityPlane, z_cavity
+from emsolver.pdn.elements import Decap, Vrm, z_decap, z_vrm
+from emsolver.pdn.cavity import CavityPlane, plane_capacitance, z_cavity
 from emsolver.pdn.run import PdnResult, _first_violation, _refine_peaks, _sweep, _z_total
 from emsolver.project import RailSpec
 
@@ -52,11 +52,69 @@ def test_via_current_limit_ipc2221():
     assert via_current_limit(0.3e-3) == pytest.approx(1.79, abs=0.02)
 
 
+def _runs(f, over):
+    """(first, last) frequency of every run of consecutive True values in over."""
+    idx = np.flatnonzero(over)
+    if not idx.size:
+        return []
+    return [(float(f[g[0]]), float(f[g[-1]])) for g in np.split(idx, np.flatnonzero(np.diff(idx) != 1) + 1)]
+
+
+def _solved_intervals(r):
+    """(lo, hi, f_worst, z_worst) of every run over the target on the result's grid up to f_max, with
+    f_max itself (M2) as the last point."""
+    band = r.f <= r.f_max
+    f, z = np.append(r.f[band], r.f_max), np.append(r.z[band], r.markers["M2"][1])
+    out = []
+    for lo, hi in _runs(f, z > r.z_target):
+        m = (f >= lo) & (f <= hi)
+        i = int(np.argmax(z[m]))
+        out.append((lo, hi, float(f[m][i]), float(z[m][i])))
+    return out
+
+
+def test_demo_pdn_one_target_finding_per_interval(demo_spec, demo_pdn):
+    f = pdn_findings(demo_spec, demo_pdn)
+    t = [x for x in f if x.rule == "PDN-TARGET"]
+    ivs = _solved_intervals(demo_pdn)
+    # 0.841-1.12 MHz, 4.10-17.3 MHz, 20.5-100 MHz; the last one peaks at f_max itself, which PDN-FMAX reports
+    assert len(ivs) == 3 and ivs[-1][2] == demo_pdn.f_max
+    assert len(t) == 2 and [x.f_hz for x in t] == [iv[2] for iv in ivs[:2]]
+    low, mid = t
+    assert low.f_hz == pytest.approx(990e3, rel=0.02) and low.value == "13.9 mΩ"
+    assert low.title == "|Z| exceeds target from 841 kHz to 1.12 MHz"
+    assert mid.f_hz == pytest.approx(12.1e6, rel=0.02) and ivs[1][3] == pytest.approx(0.0886, rel=0.02)
+    assert mid.value == eng(ivs[1][3], "Ω") and mid.limit == "8.50 mΩ" and mid.severity == "fail"
+    assert ivs[1][0] == pytest.approx(4.10e6, rel=0.01) and ivs[1][1] == pytest.approx(17.3e6, rel=0.01)
+    assert mid.title == "|Z| exceeds target from 4.10 to 17.3 MHz"
+    assert "4.10 to 17.3 MHz" in mid.why and mid.value in mid.why and "12.1 MHz" in mid.why
+    # PDN-FMAX keeps reporting f_max, once, and names where its interval starts
+    fm = [x for x in f if x.rule == "PDN-FMAX"]
+    assert len(fm) == 1 and fm[0].f_hz == demo_pdn.f_max and "from 20.5 MHz" in fm[0].why
+    assert all(x.f_hz < demo_pdn.f_max for x in t)
+    # frequency order within PDN-TARGET, ids after the fail -> warn -> info sort
+    assert [(x.id, x.rule) for x in f if x.id.startswith("PDN")] == [
+        ("PDN-001", "PDN-TARGET"), ("PDN-002", "PDN-TARGET"), ("PDN-003", "PDN-FMAX")]
+    assert demo_pdn.markers["M1"] == (low.f_hz, pytest.approx(0.0139, rel=0.01))  # unchanged: the first band
+
+
 def test_demo_pdn_target_below_1mhz_points_at_bulk_and_vrm(demo_spec, demo_pdn):
-    t = [x for x in pdn_findings(demo_spec, demo_pdn) if x.rule == "PDN-TARGET"]
-    assert len(t) == 1 and t[0].f_hz < 1e6 and "bulk" in t[0].fix.lower() and t[0].limit == "8.50 mΩ"
+    t = [x for x in pdn_findings(demo_spec, demo_pdn) if x.rule == "PDN-TARGET" and x.f_hz < 1e6]
+    assert len(t) == 1 and "bulk" in t[0].fix.lower() and t[0].limit == "8.50 mΩ"
     assert t[0].value == "13.9 mΩ"
     assert "bandwidth" in t[0].fix.lower() and "resistance" not in t[0].fix.lower()
+
+
+def test_demo_pdn_mid_interval_gets_no_count(demo_spec, demo_pdn):
+    t = _target_at(demo_spec, demo_pdn, 12.1e6)
+    group = "C30 group 100nF 0201"  # series resonance 21.5 MHz, nearest to 12.1 MHz
+    clears, removes, _, _ = _counts(demo_pdn, group, t.f_hz)
+    assert clears == [] and removes == []  # every count moves the anti-resonance below 4.10 MHz
+    assert not re.search(r"Add \d+ more", t.fix), t.fix
+    assert f"Adding more of {group}" in t.fix and "does not remove this interval without creating new" in t.fix
+    assert "another value" in t.fix and "ESR" in t.fix  # 12.1 MHz is an anti-resonance
+    assert "This check rests on unconfirmed esr, esl, derate values for C30 group 100nF 0201" in t.fix
+    assert "lowest worst point" not in t.fix and "does not clear the band" not in t.fix
 
 
 def test_demo_pdn_fmax_names_mounting_and_spreading(demo_spec, demo_pdn):
@@ -90,18 +148,23 @@ def test_demo_pdn_other_findings(demo_spec, demo_pdn):
 
 
 def _synthetic(m1, decaps, markers_extra=None):
-    f = np.array([1e5, 1e9])
-    z = np.array([1.0, 1.0])
+    """PdnResult with a stub curve: under the 10 mΩ target everywhere except at m1 = (f, |Z|), if given."""
+    zt = 0.01
+    f = np.logspace(5, 9, 321)
+    z = np.full(f.size, zt / 2)
+    if m1:
+        f = np.union1d(f, [m1[0]])
+        z = np.where(f == m1[0], m1[1], zt / 2)
     markers = {"M1": m1, "M2": None, "M3": None, **(markers_extra or {})}
-    return PdnResult(f, z, z, z, 0.01, 1e8, markers, [], [], decaps=decaps, vrm=Vrm(1e-3, 1e-9, "user"))
+    return PdnResult(f, z, z, z, zt, 1e8, markers, [], [], decaps=decaps, vrm=Vrm(1e-3, 1e-9, "user"))
 
 
-def _run(decaps, vrm, plane, z_target, f_max, m1=None):
+def _run(decaps, vrm, plane, z_target, f_max):
     """PdnResult as run_pdn builds it (grid, peak refinement, markers), without a board."""
     f = np.logspace(5, 9, 321)
     f, zc, _ = _refine_peaks(f, *_sweep(f, decaps, vrm, plane), decaps, vrm, plane)
     z = np.abs(zc)
-    m1 = m1 or _first_violation(f, z, z_target, f_max)
+    m1 = _first_violation(f, z, z_target, f_max)
     m2 = (f_max, float(abs(_z_total(np.array([f_max]), decaps, vrm, plane)[0])))
     return PdnResult(f, z, z, z, z_target, f_max, {"M1": m1, "M2": m2, "M3": None}, [], [], zc, plane, "GND",
                      list(decaps), vrm)
@@ -143,6 +206,40 @@ def _target(spec, r):
     return [x for x in pdn_findings(spec, r) if x.rule == "PDN-TARGET"][0]
 
 
+def _target_at(spec, r, f):
+    """The PDN-TARGET finding whose worst point is f (within 2 %)."""
+    t = [x for x in pdn_findings(spec, r) if x.rule == "PDN-TARGET"]
+    near = [x for x in t if x.f_hz == pytest.approx(f, rel=0.02)]
+    assert len(near) == 1, [(x.f_hz, x.title) for x in t]
+    return near[0]
+
+
+def _sweep_k(r, name, ks, f):
+    """|Z| on f with k more parts of group `name`, one row per k: the lumped admittances plus k parts,
+    in series with the spreading term."""
+    y = 1 / z_vrm(r.vrm, f) + sum(1 / z_decap(d, f) for d in r.decaps)
+    zc = 0
+    if r.plane is not None:
+        y = y + 2j * np.pi * f * plane_capacitance(r.plane)
+        zc = z_cavity(r.plane, f)
+    one = replace(next(d for d in r.decaps if d.name == name), n=1)
+    return np.abs(1 / (y + np.asarray(ks, dtype=float)[:, None] / z_decap(one, f)) + zc)
+
+
+def _counts(r, name, f_worst, cap=100):
+    """On a dense grid (1000 points per decade, plus the result's grid and f_max): the counts k in
+    1..cap that meet the target over the whole band, and those whose violations are a subset of today's
+    and leave none in today's interval around f_worst."""
+    f = np.unique(np.concatenate([r.f, np.logspace(5, 9, 4001), [r.f_max]]))
+    f = f[f <= r.f_max]
+    over = _sweep_k(r, name, range(cap + 1), f) > r.z_target
+    lo, hi = next((a, b) for a, b in _runs(f, over[0]) if a <= f_worst <= b)
+    inside = (f >= lo) & (f <= hi)
+    clears = [k for k in range(1, cap + 1) if not over[k].any()]
+    removes = [k for k in range(1, cap + 1) if not (over[k] & (~over[0] | inside)).any()]
+    return clears, removes, f, over
+
+
 SPEC = RailSpec("N", 1.0, "U1", [("U2", 1.0)])
 # no plane: M1 = 4.62 MHz between the bulk and MID resonances; MID (7.96 MHz) is nearest
 MID_CASE = ([_part("BULK 100uF", 4, 100e-6, 1.0e-9, 5e-3), _part("MID 1uF", 3, 1e-6, 0.4e-9, 8e-3)],
@@ -176,38 +273,27 @@ def test_mid_band_fix_names_unconfirmed_values():
     assert "more of MID 1uF" in t.fix and "This count rests on unconfirmed esl values for MID 1uF" in t.fix
 
 
-def _anti_resonance_case(small_esl=0.30e-9, plane=DEMO_PLANE, confirmed=True):
-    """Reviewer's case: demo plane and VRM, 2 x 22 uF + 4 x 100 nF; M1 = the 13.1 MHz anti-resonance."""
+def _anti_resonance_case(small_esl=0.30e-9, plane=DEMO_PLANE, confirmed=True, f_max=1e8):
+    """Reviewer's case: demo plane and VRM, 2 x 22 uF + 4 x 100 nF; |Z| is over the target around the
+    13.1 MHz anti-resonance."""
     bulk = Decap("BULK 22uF", 2, 22e-6, 0.003, 0.9e-9, 0.45, "user", True, ("C10",))
     small = Decap("SMALL 100nF", 4, 100e-9, 0.02, small_esl, 1.0, "user", confirmed, ("C30",),
                   () if confirmed else ("esl",))
     decaps = [bulk, small]
-    r = _run(decaps, DEMO_VRM, plane, 0.0085, 1e8)
-    mid = (r.f > 1e6) & (r.f < 50e6)
-    i = int(np.argmax(r.z[mid]))
-    m1 = (float(r.f[mid][i]), float(r.z[mid][i]))
-    return replace(r, markers={**r.markers, "M1": m1}), decaps
+    return _run(decaps, DEMO_VRM, plane, 0.0085, f_max), decaps
 
 
 def test_anti_resonance_count_checked_over_the_whole_band():
     r, decaps = _anti_resonance_case()
-    f1, z1 = r.markers["M1"]
-    assert f1 == pytest.approx(13.1e6, rel=0.01) and z1 == pytest.approx(0.103, rel=0.01)
-    t = _target(SPEC, r)
+    t = _target_at(SPEC, r, 13.1e6)
+    assert float(t.value.split()[0]) * 1e-3 == pytest.approx(0.103, rel=0.01)
+    clears, removes, _, _ = _counts(r, "SMALL 100nF", t.f_hz)
+    assert clears == [] and removes == []
     assert not re.search(r"Add \d+ more", t.fix), t.fix  # 8 more met 13.1 MHz but moved the peak to 8.28 MHz
-    assert "Adding more of SMALL 100nF" in t.fix and "does not clear the band" in t.fix
-    for k in range(1, 101):  # no count clears: |Z| at f_max alone stays over the target
-        assert abs(_z_total(np.array([r.f_max]), _grown(decaps, "SMALL 100nF", k), r.vrm, r.plane)[0]) > r.z_target
-    m = re.search(r"With (\d+) more \((\d+) parts\).*?worst point is ([\d.]+ mΩ) at ([\d.]+ [kM]?Hz)", t.fix)
-    assert m, t.fix
-    k = int(m.group(1))
-    assert int(m.group(2)) == 4 + k
-    fw, zw = _band_worst(r, _grown(decaps, "SMALL 100nF", k))
-    assert m.group(3) == eng(zw, "Ω") and m.group(4) == eng(fw, "Hz")
-    f0, z0 = _band_worst(r, decaps)
-    assert f"(now {eng(z0, 'Ω')} at {eng(f0, 'Hz')})" in t.fix
-    # levers that remain: another value, damping, and spreading (|Z_cavity| at M1 is 64 % of the target)
-    zc = float(abs(z_cavity(r.plane, np.array([f1]))[0]))
+    assert "Adding more of SMALL 100nF" in t.fix and "does not remove this interval without creating new" in t.fix
+    assert "lowest worst point" not in t.fix and "(now " not in t.fix
+    # levers that remain: another value, damping, and spreading (|Z_cavity| there is 64 % of the target)
+    zc = float(abs(z_cavity(r.plane, np.array([t.f_hz]))[0]))
     assert "another value" in t.fix and "ESR" in t.fix
     assert eng(zc, "Ω") in t.fix and f"{zc / r.z_target * 100:.0f} % of the target" in t.fix
     assert "via pairs" in t.fix and "no capacitor count" not in t.fix and "rests on" not in t.fix
@@ -215,28 +301,94 @@ def test_anti_resonance_count_checked_over_the_whole_band():
 
 def test_check_without_count_names_unconfirmed_values_as_a_check():
     r, _ = _anti_resonance_case(confirmed=False)
-    t = _target(SPEC, r)
+    t = _target_at(SPEC, r, 13.1e6)
     assert "This check rests on unconfirmed esl values for SMALL 100nF" in t.fix and "This count" not in t.fix
 
 
-def test_spreading_floor_only_sets_wording():
-    plane = replace(DEMO_PLANE, d=1e-3)  # |Z_cavity| at M1 is over the target
-    r, _ = _anti_resonance_case(plane=plane)
-    f1 = r.markers["M1"][0]
-    zc = float(abs(z_cavity(plane, np.array([f1]))[0]))
+MID_PLANE_CASE = (MID_CASE[0], MID_CASE[1], DEMO_PLANE, MID_CASE[2], 1e8)  # MID_CASE on the demo plane up to 100 MHz
+
+
+def test_count_removes_the_interval_without_new_violations():
+    decaps, vrm, plane, zt, f_max = MID_PLANE_CASE
+    r = _run(decaps, vrm, plane, zt, f_max)
+    lo_iv = _solved_intervals(r)[0]  # 3.55-5.31 MHz; then 12.6-100 MHz, which spreading holds over the target
+    t = _target_at(SPEC, r, lo_iv[2])
+    assert t.title == "|Z| exceeds target from 3.55 to 5.31 MHz"
+    clears, removes, f, over = _counts(r, "MID 1uF", t.f_hz)
+    assert clears == [] and removes[0] == 9  # 1-8 more push |Z| over the target below 3.52 MHz
+    m = re.search(r"Add (\d+) more of MID 1uF \(3 fitted[^)]*\): with (\d+) parts the model removes the "
+                  r"3\.55 to 5\.31 MHz violation without creating new ones; (.+?) stays over the target "
+                  r"\(see its finding\)\.", t.fix)
+    assert m, t.fix
+    assert int(m.group(1)) == 9 and int(m.group(2)) == 12
+    # what is left is the upper interval's top, a subset of today's: 17.6-100 MHz on the dense grid
+    (left_lo, left_hi), = _runs(f, over[9])
+    assert left_lo == pytest.approx(17.6e6, rel=0.005) and left_hi == f_max
+    a, b = m.group(3).removesuffix(" MHz").split(" to ")
+    assert float(b) * 1e6 == f_max and left_lo <= float(a) * 1.0005e6 <= left_lo * 10 ** (1 / 80) * 1.0005
+    assert "rests on" not in t.fix
+
+
+def test_count_sees_a_new_violation_narrower_than_a_grid_step():
+    # 1 more of 1 uF removes 4.47-4.73 MHz on the result's grid, but widens the 891 kHz-1.03 MHz interval
+    # down to 869 kHz, less than one grid step (2.9 %) below its first point
+    bulk = Decap("BULK 22uF", 2, 22e-6, 0.003, 0.9e-9, 0.45, "user", True, ("C10",))
+    small = Decap("SMALL 1uF", 4, 1e-6, 0.02, 0.2e-9, 1.0, "user", True, ("C30",))
+    r = _run([bulk, small], Vrm(0.0005, 8e-10, "user"), replace(DEMO_PLANE, d=4e-5), 0.012, 1e8)
+    t = _target_at(SPEC, r, 4.56e6)
+    assert t.title == "|Z| exceeds target from 4.47 to 4.73 MHz"
+    clears, removes, f, over = _counts(r, "SMALL 1uF", t.f_hz)
+    (lo, hi), = _runs(f, over[1] & ~over[0])
+    assert 0.86e6 < lo < hi < 0.891e6 and hi / lo < 10 ** (1 / 80)
+    m = re.search(r"Add (\d+) more of SMALL 1uF .* removes the 4\.47 to 4\.73 MHz violation without creating new ones",
+                  t.fix)
+    assert m, t.fix
+    assert clears == [] and int(m.group(1)) == removes[0] == 62
+
+
+def test_no_count_when_every_count_creates_new_violations():
+    # 4 x 22 uF + 8 x 100 nF, VRM 200 pH: the counts of 100 nF that clear 7.29-18.3 MHz push |Z| over the
+    # target below it and below 24.4 MHz
+    bulk = Decap("BULK 22uF", 4, 22e-6, 0.003, 0.9e-9, 0.45, "user", True, ("C10",))
+    small = Decap("SMALL 100nF", 8, 100e-9, 0.02, 0.30e-9, 1.0, "user", True, ("C30",))
+    r = _run([bulk, small], Vrm(0.0005, 2e-10, "user"), DEMO_PLANE, 0.0085, 1e8)
+    t = _target_at(SPEC, r, 14.6e6)
+    assert t.title == "|Z| exceeds target from 7.29 to 18.3 MHz"
+    clears, removes, f, over = _counts(r, "SMALL 100nF", t.f_hz)
+    assert clears == [] and removes == []
+    gone = [k for k in range(1, 101) if not (over[k] & (f >= 7.1e6) & (f <= 18.8e6)).any()]
+    assert gone and all((over[k] & ~over[0] & (f > 20e6) & (f < 24.3e6)).any() for k in gone)
+    assert not re.search(r"Add \d+ more", t.fix) and not re.search(r"(?<!1 to )\b\d+ more", t.fix), t.fix
+    assert "with each count from 1 to 100 more" in t.fix  # the counts checked, not a suggestion
+    assert ("Adding more of SMALL 100nF (8 fitted, series resonance 29.1 MHz, nearest to 14.6 MHz) alone does not "
+            "remove this interval without creating new violations") in t.fix
+    assert "another value" in t.fix and "ESR" in t.fix and "Other levers" in t.fix
+
+
+def test_interval_up_to_fmax_with_an_inner_peak_points_to_fmax():
+    plane = replace(DEMO_PLANE, d=1e-3)  # |Z_cavity| around the 12.8 MHz peak is over the target
+    r, _ = _anti_resonance_case(plane=plane, f_max=2e7)
+    ivs = _solved_intervals(r)
+    assert ivs[-1][1] == r.f_max and ivs[-1][2] < r.f_max  # reaches f_max, worst point below it
+    t = _target_at(SPEC, r, ivs[-1][2])
+    assert t.title == f"|Z| exceeds target from {eng(ivs[-1][0], 'Hz').removesuffix(' MHz')} to 20.0 MHz"
+    assert "PDN-FMAX" in t.why and "20.0 MHz" in t.why
+    fm = [x for x in pdn_findings(SPEC, r) if x.rule == "PDN-FMAX"]
+    assert len(fm) == 1 and fm[0].f_hz == r.f_max
+    zc = float(abs(z_cavity(plane, np.array([t.f_hz]))[0]))
     assert zc >= r.z_target
-    t = _target(SPEC, r)
-    assert "no capacitor count" not in t.fix and "does not clear the band" in t.fix
+    assert "no capacitor count" not in t.fix and "does not remove this interval" in t.fix
     assert eng(zc, "Ω") in t.fix and "at or over the target" in t.fix and "thinner dielectric" in t.fix
+    assert "PDN-FMAX" in t.fix
 
 
 def test_count_fallback_names_only_what_exists():
     one = _part("MID 1uF", 2, 1e-6, 0.4e-9, 8e-3)
     r = _run([one], Vrm(1e-3, 20e-9, "user"), None, 5e-4, 4e7)  # f_max in the mid band
     t = [x for x in pdn_findings(SPEC, r) if x.rule == "PDN-FMAX"][0]
-    assert "does not clear the band" in t.fix and not re.search(r"Add \d+ more", t.fix)
+    assert "does not remove this interval without creating new" in t.fix and not re.search(r"Add \d+ more", t.fix)
     assert "spreading" not in t.fix and "other group" not in t.fix and "only brings" not in t.fix
-    assert "rests on" not in t.fix
+    assert "rests on" not in t.fix and "PDN-FMAX" not in t.fix
     assert "peak" not in t.fix  # f is the band edge f_max, where |Z| rises: nothing to damp there
     assert "mounting inductance" in t.fix  # the capacitors are inductive at 40 MHz
 
@@ -252,9 +404,8 @@ def test_high_band_fix_gives_both_parts_and_no_count():
     mid = _part("MID 100nF 0201", 10, 100e-9, 0.30e-9, 0.02)
     hi = _part("HI 1nF 0402", 2, 1e-9, 0.5e-9, 0.05)  # series resonance 225 MHz: still capacitive at 80 MHz
     plane = replace(DEMO_PLANE, d=3e-5)
-    z80 = float(abs(_z_total(np.array([8e7]), [mid, hi], DEMO_VRM, plane)[0]))
-    r = _run([mid, hi], DEMO_VRM, plane, 0.02, 2e8, m1=(8e7, z80))
-    t = _target(SPEC, r)
+    r = _run([mid, hi], DEMO_VRM, plane, 0.02, 8e7)  # |Z| rises through 80 MHz: PDN-FMAX there
+    t = [x for x in pdn_findings(SPEC, r) if x.rule == "PDN-FMAX"][0]
     assert not re.search(r"\d+ more", t.fix), t.fix
     zc = float(abs(z_cavity(plane, np.array([8e7]))[0]))
     assert eng(zc, "Ω") in t.fix and eng(r.z_target / (2 * math.pi * 8e7), "H") in t.fix

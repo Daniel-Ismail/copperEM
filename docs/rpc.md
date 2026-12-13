@@ -48,6 +48,12 @@ annulus, 10 °C rise, 25 µm plating; `pad <ref>.<number>` segments use the pad'
 and a running number per result (`IR-001`, `VIA-001`, `PDN-001`, `MODEL-001`). `rule` is one of
 `DC-DROP`, `DC-BAND`, `VIA-CURRENT` (one per via over its limit) from `dc.result`, and `PDN-TARGET`,
 `PDN-FMAX`, `PDN-CAVITY`, `MODEL-UNCONFIRMED` (one per unconfirmed decap group) from `pdn.run`.
+`findings` has one `PDN-TARGET` per over-target interval: each contiguous run of the result's
+frequency grid up to `f_max` (with `f_max` itself) where `|Z| > z_target`, in frequency order. Its
+`title` names the interval by its first and last grid point over the target (`|Z| exceeds target from
+4.10 to 17.3 MHz`); `f_hz` and `value` are the interval's worst point. An interval whose worst point is
+`f_max` itself is reported by `PDN-FMAX` alone (its `why` says where that interval starts), so the two
+never repeat a point. `markers.M1` is unchanged: the worst point of the first interval.
 If computing findings (or via limits) fails, the result is still returned with `findings: []` (`limit_a: null` for limits) and a warning `findings unavailable: <Type>: <message>` of severity `unvalidated`.
 `why` is the mechanism, `fix` a concrete change naming layers, positions and parts. `at_mm` is
 `[x, y]` in mm or `null`, `layer` and `f_hz` may be `null`; `value` and `limit` are display strings

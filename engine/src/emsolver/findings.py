@@ -17,7 +17,7 @@ from .dc.run import DcResult
 from .model import Board
 from .pdn.cavity import plane_capacitance, z_cavity
 from .pdn.elements import Decap, z_decap, z_vrm
-from .pdn.run import MAX_REFINE_ROUNDS, PEAK_RTOL, PdnResult, _first_violation, _local_maxima, _z_total
+from .pdn.run import MAX_REFINE_ROUNDS, PEAK_RTOL, PdnResult, _local_maxima, _z_total
 from .pipeline import DEFAULT_VRM
 from .project import RailSpec
 
@@ -236,9 +236,62 @@ def _inductive(z: complex, w: float) -> str:
     return f"≈ {eng(z.imag / w, 'H')}" if z.imag > 0 else "capacitive"
 
 
-def _named(groups: list[tuple[Decap, float]]) -> str:
-    names = [f"{d.name} (series resonance {eng(s, 'Hz')})" for d, s in groups]
+def _join(names: list[str]) -> str:
     return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+
+
+def _named(groups: list[tuple[Decap, float]]) -> str:
+    return _join([f"{d.name} (series resonance {eng(s, 'Hz')})" for d, s in groups])
+
+
+def _span(lo: float, hi: float) -> str:
+    """"4.10 to 17.3 MHz", "841 kHz to 1.12 MHz", or "990 kHz" for a single point."""
+    a, b = eng(lo, "Hz"), eng(hi, "Hz")
+    if a == b:
+        return a
+    return f"{a.split(' ')[0]} to {b}" if a.split(" ")[1] == b.split(" ")[1] else f"{a} to {b}"
+
+
+def _where(lo: float, hi: float) -> str:
+    return f"at {_span(lo, hi)}" if eng(lo, "Hz") == eng(hi, "Hz") else f"from {_span(lo, hi)}"
+
+
+def _runs(over: np.ndarray) -> list[tuple[int, int]]:
+    """(first, last) index of every run of consecutive True values."""
+    idx = np.flatnonzero(over)
+    if not idx.size:
+        return []
+    cut = np.flatnonzero(np.diff(idx) != 1)
+    return list(zip(idx[np.r_[0, cut + 1]].tolist(), idx[np.r_[cut, idx.size - 1]].tolist()))
+
+
+@dataclass(frozen=True)
+class _Interval:
+    """A run of consecutive grid points up to f_max where |Z| exceeds Z_target."""
+    lo: float  # first and last point over the target
+    hi: float
+    f: float  # worst point
+    z: float
+    below: float  # the grid points next to the run (under the target; 0 and inf past the ends of the grid):
+    above: float  # the interval's true edges lie between them and lo, hi
+    top: bool  # the run reaches f_max
+
+
+def _intervals(r: PdnResult) -> list[_Interval]:
+    """Every interval of the solved grid up to f_max (with f_max itself, where M2 is taken) over the
+    target, in frequency order."""
+    band = r.f <= r.f_max
+    f, z = r.f[band], r.z[band]
+    m2 = r.markers.get("M2")
+    if m2 is not None and (not f.size or f[-1] < r.f_max):
+        f, z = np.append(f, r.f_max), np.append(z, m2[1])
+    out = []
+    for i0, i1 in _runs(z > r.z_target):
+        k = i0 + int(np.argmax(z[i0:i1 + 1]))
+        out.append(_Interval(float(f[i0]), float(f[i1]), float(f[k]), float(z[k]),
+                             float(f[i0 - 1]) if i0 > 0 else 0.0, float(f[i1 + 1]) if i1 + 1 < f.size else math.inf,
+                             bool(f[i1] >= r.f_max)))
+    return out
 
 
 class _Grown:
@@ -250,9 +303,10 @@ class _Grown:
         self.r, self.d = r, d
         self.f = np.empty(0)
         self.y0 = self.y1 = self.zc = np.empty(0, complex)
-        self.add(np.append(r.f, r.f_max))  # f_max itself: M2 is taken there
+        self.base = np.empty(0, bool)  # a point of the result's grid (or f_max), not added by refining
+        self.add(np.append(r.f, r.f_max), base=True)  # f_max itself: M2 is taken there
 
-    def add(self, f: np.ndarray) -> None:
+    def add(self, f: np.ndarray, base: bool = False) -> None:
         f = np.setdiff1d(np.asarray(f, dtype=np.float64), self.f)
         if not f.size:
             return
@@ -269,6 +323,7 @@ class _Grown:
         self.f = np.concatenate([self.f, f])[order]
         self.y0, self.y1, self.zc = (np.concatenate([a, b])[order] for a, b in
                                      ((self.y0, y0), (self.y1, y1), (self.zc, zc)))
+        self.base = np.concatenate([self.base, np.full(f.size, base)])[order]
 
     def z(self, k) -> np.ndarray:
         """|Z| with k more parts: shape (F,) for a scalar k, (K, F) for K values of k."""
@@ -277,12 +332,18 @@ class _Grown:
 
     def refine(self, k: int) -> None:
         """Bracket every local maximum of the k curve to PEAK_RTOL, as run_pdn does for its curve (a
-        fixed grid reads a high-Q anti-resonance low); the new points join the grid."""
+        fixed grid reads a high-Q anti-resonance low), and every crossing of Z_target up to f_max (an
+        interval that widens by less than a grid step is a new violation the grid does not see); the
+        new points join the grid."""
         step = np.log1p(PEAK_RTOL)
         for _ in range(MAX_REFINE_ROUNDS):
-            lf = np.log(self.f)
-            new = [(lf[i] + lf[j]) / 2 for i in _local_maxima(self.z(k)) for j in (i - 1, i + 1)
+            lf, z = np.log(self.f), self.z(k)
+            band = self.f <= self.r.f_max
+            over = z > self.r.z_target
+            cross = np.flatnonzero((over[1:] != over[:-1]) & band[1:])  # between i and i + 1
+            new = [(lf[i] + lf[j]) / 2 for i in _local_maxima(z) for j in (i - 1, i + 1)
                    if abs(lf[j] - lf[i]) > step]
+            new += [(lf[i] + lf[i + 1]) / 2 for i in cross if lf[i + 1] - lf[i] > step]
             if not new:
                 return
             self.add(np.exp(np.unique(new)))
@@ -294,41 +355,68 @@ class _Grown:
         i = int(np.argmax(z))
         return float(self.f[band][i]), float(z[i])
 
-    def search(self, cap: int) -> tuple[int, bool]:
-        """(smallest k in 1..cap whose curve meets Z_target up to f_max, True), or, if none does, (the k
-        with the lowest worst point up to f_max, False). A grid point over the target is a real
-        violation, so only the chosen k needs its peaks refined; once refined it is re-checked with
-        every other k on the finer grid."""
+    def over_ranges(self, k: int) -> list[tuple[float, float]]:
+        """Every run over the target up to f_max with k more parts, as its first and last point of the
+        result's grid, like the interval titles (of the refined grid if it is narrower than a step)."""
+        band = self.f <= self.r.f_max
+        fb, base = self.f[band], self.base[band]
+        out = []
+        for a, b in _runs(self.z(k)[band] > self.r.z_target):
+            g = fb[a:b + 1][base[a:b + 1]]
+            out.append((float(g[0]), float(g[-1])) if g.size else (float(fb[a]), float(fb[b])))
+        return out
+
+    def search(self, cap: int, below: float, above: float) -> tuple[int | None, bool]:
+        """(k, True) for the smallest k in 1..cap whose curve meets Z_target over the whole band up to
+        f_max. If there is none, (k, False) for the smallest k whose grid points over the target are all
+        over it today too (no new violation) and none of them lies between below and above (the interval
+        is gone); (None, False) if no k does that either. A grid point over the target is a real
+        violation, so a k rejected on a grid stays rejected on a finer one: only the chosen k needs its
+        peaks and target crossings refined, and once refined it is re-checked with every other k on the
+        finer grid."""
         ks = np.arange(1, cap + 1)
         refined: set[int] = set()
         while True:
-            worst = self.z(ks)[:, self.f <= self.r.f_max].max(axis=1)
-            ok = np.flatnonzero(worst <= self.r.z_target)
-            k = int(ks[ok[0]] if ok.size else ks[np.argmin(worst)])
+            band = self.f <= self.r.f_max
+            fb = self.f[band]
+            over = self.z(ks)[:, band] > self.r.z_target
+            bad = (self.z(0)[band] <= self.r.z_target) | ((fb > below) & (fb < above))
+            for ok, whole in ((~over.any(axis=1), True), (~(over & bad).any(axis=1), False)):
+                if ok.any():
+                    k = int(ks[np.argmax(ok)])
+                    break
+            else:
+                return None, False
             if k in refined:
-                return k, _first_violation(self.f, self.z(k), self.r.z_target, self.r.f_max) is None
+                return k, whole
             self.refine(k)
             refined.add(k)
 
 
-def _count_fix(r: PdnResult, spec: RailSpec, f: float, d: Decap) -> str:
+def _count_fix(r: PdnResult, spec: RailSpec, f: float, d: Decap, iv: _Interval, points_to_fmax: bool) -> str:
     """1-50 MHz: the smallest count of group d (series resonance nearest f) for which the model meets
-    Z_target over the whole band up to f_max; if no count up to max(100, 10 n) does, where the band's
-    worst point goes at best, and the levers that remain."""
+    Z_target over the whole band up to f_max. If no count up to max(100, 10 n) does, the smallest count
+    that removes the interval iv without creating a violation anywhere else up to f_max; if none does,
+    the levers that remain."""
     zt, cap = r.z_target, max(100, 10 * d.n)
     g = _Grown(r, d)
-    k, clears = g.search(cap)
-    fw, zw = g.band_worst(k)
+    k, whole = g.search(cap, iv.below, iv.above)
     group = f"{d.name} ({d.n} fitted, series resonance {eng(_srf(d), 'Hz')}, nearest to {eng(f, 'Hz')})"
-    if clears:
+    if whole:
+        fw, zw = g.band_worst(k)
         return (f"Add {k} more of {group}: with {d.n + k} parts the model meets the {eng(zt, 'Ω')} target over "
                 f"the whole band up to {eng(r.f_max, 'Hz')} (worst {eng(zw, 'Ω')} at {eng(fw, 'Hz')})."
                 f"{_unconfirmed_note(d, 'This count')}")
-    f0, z0 = g.band_worst(0)
-    text = (f"Adding more of {group} alone does not clear the band: with any of 1 to {cap} more, |Z| still "
-            f"exceeds the {eng(zt, 'Ω')} target somewhere up to {eng(r.f_max, 'Hz')}. With {k} more ({d.n + k} "
-            f"parts), the count with the lowest worst point, the band's worst point is {eng(zw, 'Ω')} at "
-            f"{eng(fw, 'Hz')} (now {eng(z0, 'Ω')} at {eng(f0, 'Hz')}).")
+    if k is not None:
+        left = g.over_ranges(k)
+        rest = "stays over the target (see its finding)" if len(left) == 1 else \
+            "stay over the target (see their findings)"
+        return (f"Add {k} more of {group}: with {d.n + k} parts the model removes the {_span(iv.lo, iv.hi)} "
+                f"violation without creating new ones; {_join([_span(a, b) for a, b in left])} {rest}."
+                f"{_unconfirmed_note(d, 'This count')}")
+    text = (f"Adding more of {group} alone does not remove this interval without creating new violations: with "
+            f"each count from 1 to {cap} more, part of {_span(iv.lo, iv.hi)} stays over the {eng(zt, 'Ω')} target "
+            "or |Z| goes over it at frequencies where it is under it now.")
     levers = [f"add capacitors of another value with their series resonance near {eng(f, 'Hz')}"]
     if _is_peak(r, f):
         levers.append("damp the peak with controlled-ESR capacitors (more ESR lowers an anti-resonance peak and "
@@ -341,7 +429,9 @@ def _count_fix(r: PdnResult, spec: RailSpec, f: float, d: Decap) -> str:
         share = "at or over the target" if zc >= zt else f"{zc / zt * 100:.0f} % of the target"
         levers.append(f"reduce the plane spreading between the capacitors and {_port(spec)}, which alone gives "
                       f"{eng(zc, 'Ω')} at {eng(f, 'Hz')} ({share}): {_spreading_levers(_port(spec))}")
-    return f"{text} Other levers: {'; '.join(levers)}.{_unconfirmed_note(d, 'This check')}"
+    top = (f" This interval runs to the top of the band: PDN-FMAX gives what sets |Z| at {eng(r.f_max, 'Hz')}."
+           if iv.top and points_to_fmax else "")
+    return f"{text} Other levers: {'; '.join(levers)}.{top}{_unconfirmed_note(d, 'This check')}"
 
 
 def _hf_fix(r: PdnResult, spec: RailSpec, f: float) -> str:
@@ -388,9 +478,11 @@ def _hf_fix(r: PdnResult, spec: RailSpec, f: float) -> str:
     return text
 
 
-def _band_fix(r: PdnResult, spec: RailSpec, f: float, srfs: list[tuple[Decap, float]]) -> str:
-    """Fix text for |Z| over target at f, by frequency band: <1 MHz bulk capacitance and VRM loop,
-    1-50 MHz part count (model checked over the whole band), >50 MHz mounting inductance and spreading."""
+def _band_fix(r: PdnResult, spec: RailSpec, f: float, iv: _Interval, srfs: list[tuple[Decap, float]],
+              points_to_fmax: bool = False) -> str:
+    """Fix text for |Z| over target at f, the worst point of interval iv, by frequency band: <1 MHz bulk
+    capacitance and VRM loop, 1-50 MHz part count (model checked over the whole band), >50 MHz mounting
+    inductance and spreading."""
     port = _port(spec)
     if f < F_BULK_MAX:
         big = max(r.decaps, key=lambda d: d.n * d.c * d.derate, default=None)
@@ -406,7 +498,7 @@ def _band_fix(r: PdnResult, spec: RailSpec, f: float, srfs: list[tuple[Decap, fl
             return (f"No decoupling group has a usable model near {eng(f, 'Hz')}: add ceramic capacitors in the "
                     "1-50 MHz range close to the load.")
         d, _ = min(srfs, key=lambda t: abs(math.log(t[1] / f)))
-        return _count_fix(r, spec, f, d)
+        return _count_fix(r, spec, f, d, iv, points_to_fmax)
     return _hf_fix(r, spec, f)
 
 
@@ -427,16 +519,29 @@ def _lumped_state(srfs: list[tuple[Decap, float]], f: float) -> str:
 def pdn_findings(spec: RailSpec, r: PdnResult) -> list[Finding]:
     items: list[tuple[str, Finding]] = []
     zt = r.z_target
-    m1, m2, m3 = r.markers.get("M1"), r.markers.get("M2"), r.markers.get("M3")
+    m2, m3 = r.markers.get("M2"), r.markers.get("M3")
+    fmax_fails = m2 is not None and m2[1] > zt
     srfs = [(d, s) for d in r.decaps if (s := _srf(d)) is not None]
-    if m1:
-        f, z = m1
-        why = (f"|Z| peaks at {eng(z, 'Ω')} at {eng(f, 'Hz')}, over the {eng(zt, 'Ω')} target "
-               f"(ripple budget / load step), so a {spec.load_step_a:g} A load step produces more ripple than allowed.")
-        items.append(_make("PDN-TARGET", "fail", f"|Z| exceeds target at {eng(f, 'Hz')}", why,
-                           _band_fix(r, spec, f, srfs), eng(z, "Ω"), eng(zt, "Ω"), net=spec.net, f_hz=f))
-    if m2 and m2[1] > zt:
+    ivs = _intervals(r)
+    for iv in ivs:  # one per interval over the target, in frequency order
+        if iv.f >= r.f_max and fmax_fails:
+            continue  # its worst point is f_max itself, which PDN-FMAX reports
+        if eng(iv.lo, "Hz") == eng(iv.hi, "Hz"):
+            why = (f"|Z| is {eng(iv.z, 'Ω')} at {eng(iv.f, 'Hz')}, over the {eng(zt, 'Ω')} target "
+                   "(ripple budget / load step)")
+        else:
+            why = (f"|Z| is over the {eng(zt, 'Ω')} target (ripple budget / load step) from {_span(iv.lo, iv.hi)} and "
+                   f"peaks at {eng(iv.z, 'Ω')} at {eng(iv.f, 'Hz')}")
+        why += f", so a {spec.load_step_a:g} A load step produces more ripple than allowed."
+        if iv.top and fmax_fails:
+            why += f" The interval runs to the top of the band, {eng(r.f_max, 'Hz')}, where PDN-FMAX gives |Z|."
+        items.append(_make("PDN-TARGET", "fail", f"|Z| exceeds target {_where(iv.lo, iv.hi)}", why,
+                           _band_fix(r, spec, iv.f, iv, srfs, points_to_fmax=fmax_fails), eng(iv.z, "Ω"),
+                           eng(zt, "Ω"), net=spec.net, f_hz=iv.f))
+    if fmax_fails:
         f, z = m2
+        top = ivs[-1] if ivs and ivs[-1].top else _Interval(f, f, f, z, 0.0, math.inf, True)
+        since = f" (over it from {eng(top.lo, 'Hz')} up)" if eng(top.lo, "Hz") != eng(f, "Hz") else ""
         if r.plane is not None:
             zc, zl = _cavity_abs(r, f), abs(_lumped(r, f))
             split = (f"The lumped network (VRM, capacitors, plane capacitance) contributes {eng(zl, 'Ω')} and "
@@ -445,9 +550,9 @@ def pdn_findings(spec: RailSpec, r: PdnResult) -> list[Finding]:
         else:
             split = f"With no plane model, the lumped network (VRM and capacitors) sets it. {_lumped_state(srfs, f)}"
         why = (f"At the upper edge of the band, {eng(f, 'Hz')}, |Z| is {eng(z, 'Ω')} against the {eng(zt, 'Ω')} "
-               f"target. {split}")
+               f"target{since}. {split}")
         items.append(_make("PDN-FMAX", "fail", f"|Z| exceeds target at {eng(f, 'Hz')} (top of the band)", why,
-                           _band_fix(r, spec, f, srfs), eng(z, "Ω"), eng(zt, "Ω"), net=spec.net, f_hz=f))
+                           _band_fix(r, spec, f, top, srfs), eng(z, "Ω"), eng(zt, "Ω"), net=spec.net, f_hz=f))
     if m3 and m3[0] < r.f_max:
         f, z = m3
         size = f" ({r.plane.a * MM:.0f} x {r.plane.b * MM:.0f} mm plane)" if r.plane else ""
