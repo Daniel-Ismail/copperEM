@@ -122,6 +122,8 @@ export interface AppState {
   markBoardChanged(): void
   exportReport(kind: 'html' | 'pdf'): Promise<void>
   restartEngine(newClient: EngineClient): Promise<void>
+  /** Append a line to the solver log (for callers outside the store, such as a failed engine start). */
+  logLine(level: LogLine['level'], text: string): void
 }
 
 export type AppStore = StoreApi<AppState>
@@ -224,7 +226,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       clearTimeout(planeTimer)
       set({
         geometry: {}, classes: [], classifying: false, buses: [], selection: EMPTY_SELECTION, probes: [], camera: null, activeRail: 0,
-        running: null, dc: { stale: false }, pdn: { stale: false }, planemap: undefined, planemapError: undefined, cursorF: undefined, staleBanner: false,
+        running: null, phase: null, dc: { stale: false }, pdn: { stale: false }, planemap: undefined, planemapError: undefined, cursorF: undefined, staleBanner: false,
         cursor: null,
       })
     }
@@ -511,6 +513,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         }
       },
 
+      logLine: log,
       async restartEngine(newClient) {
         // R15: swap the client and re-open the board, keeping every unsaved in-memory edit.
         client = newClient

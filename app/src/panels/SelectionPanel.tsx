@@ -1,11 +1,12 @@
 import { useMemo } from 'react'
 import { useShallow } from 'zustand/react/shallow'
+import { dcTags } from '../nets/status'
 import { useApp } from '../store/context'
 import { eng } from '../format'
 import { CLASS_COLOURS, CLASS_LABELS } from '../theme/classes'
 import type { LayerGeometry, Rail } from '../engine/types'
 import type { DcResult } from '../store/store'
-import { KV, Provenance, Section, hasUnvalidated, muted, useDcView, useRail } from './common'
+import { KV, Provenance, Section, muted, useDcView, useRail } from './common'
 
 const MAX_ITEMS = 40
 const VIA_MATCH_MM = 1e-3 // R29: a DC via entry belongs to a board via when the positions agree within 1 µm
@@ -146,7 +147,7 @@ export function SelectionPanel() {
   const layers = useApp(useShallow((s) => s.project?.board.layers ?? []))
   const rail = useRail()
   const { result, stale } = useDcView()
-  const ctx: Ctx = { geometry, layers, rail, result, stale, unvalidated: result ? hasUnvalidated(result.warnings) : false }
+  const ctx: Ctx = { geometry, layers, rail, result, stale, unvalidated: dcTags({ stale, result }).includes('UNVALIDATED') }
   const total = sel.nets.length + sel.parts.length + sel.zones.length + sel.vias.length
   const more = (n: number) => (n > MAX_ITEMS ? <div style={{ ...muted, padding: '4px 12px' }}>{`+ ${n - MAX_ITEMS} more`}</div> : null)
   return (

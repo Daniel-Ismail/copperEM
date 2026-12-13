@@ -151,3 +151,34 @@ test('PDN tab at 1600 x 900 after run all; provenance never cut in the classific
   await page.waitForTimeout(200)
   await page.screenshot({ path: `${OUT}task-16-app-1600-pdn.png` })
 })
+
+test('classification at 1280 x 720 after run all: Status, every tag and the row actions stay inside the net list', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 720 })
+  await openApp(page)
+  await runAll(page)
+  await page.getByRole('tab', { name: 'Net classification' }).click()
+  await expect(page.locator('[data-row] [data-testid="status"]').first()).toBeVisible()
+  await page.waitForTimeout(200)
+  const outside = await page.evaluate(() => {
+    const list = document.querySelector('[data-net-list]:has([role="columnheader"])')!
+    const l = list.getBoundingClientRect()
+    const out: string[] = []
+    const check = (what: string, el: Element) => {
+      const r = el.getBoundingClientRect()
+      if (r.width < 1 || r.left < l.left - 0.5 || r.right > l.left + list.clientWidth + 0.5) out.push(`${what} [${Math.round(r.left)}..${Math.round(r.right)}] list [${Math.round(l.left)}..${Math.round(l.left + list.clientWidth)}]`)
+    }
+    const rows = list.querySelectorAll('[data-row]')
+    for (const row of rows) {
+      const name = row.getAttribute('data-row')!
+      check(`status of ${name}`, row.querySelector('[data-testid="status"]')!)
+      for (const b of row.querySelectorAll('button[aria-label^="Confirm"], button[aria-label^="Highlight"]')) check(`${b.getAttribute('aria-label')}`, b)
+      for (const el of row.querySelectorAll('span')) if (/^(STALE|NOT CONVERGED|UNVALIDATED|pending confirmation)$/.test(el.textContent ?? '')) check(`tag ${el.textContent} of ${name}`, el)
+    }
+    return { out, rows: rows.length, tags: [...list.querySelectorAll('[data-row] span')].filter((e) => /^(STALE|NOT CONVERGED|UNVALIDATED|pending confirmation)$/.test(e.textContent ?? '')).length }
+  })
+  expect(outside.rows).toBeGreaterThan(0)
+  expect(outside.out).toEqual([])
+  expect(await cutTags(page, '[data-net-list]')).toEqual([])
+  await noPageScroll(page)
+  await page.screenshot({ path: `${OUT}task-16-classification-1280.png` })
+})

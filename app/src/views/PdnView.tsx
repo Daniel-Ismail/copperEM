@@ -4,10 +4,10 @@ import { COLORMAPS, formatTick, scaleValues } from '../board/colormaps'
 import { Pending as PendingTag, Tag } from '../board/overlays/Tag'
 import type { DecapGroup, Finding, PdnResult } from '../engine/types'
 import { eng } from '../format'
-import { Section, hasUnvalidated, useRail } from '../panels/common'
+import { Section, useRail } from '../panels/common'
 import { fmtEng, nearestIndex } from '../plots/axes'
 import { ZPlot, bankColour } from '../plots/ZPlot'
-import { pdnUnconfirmed } from '../nets/status'
+import { pdnTags, pdnUnconfirmed } from '../nets/status'
 import { useApp, useAppStore } from '../store/context'
 import type { PlaneMap } from '../store/store'
 
@@ -16,10 +16,7 @@ const DASH = <span style={{ color: '#6A717B' }}>—</span>
 
 /** The provenance pills of every solved |Z| on this tab (R32): STALE when the result is stale, UNVALIDATED on an unvalidated warning. */
 function useProvenance(): string[] {
-  return useApp(useShallow((s) => {
-    const r = s.pdn.result
-    return [...(s.pdn.stale ? ['STALE'] : []), ...(r && hasUnvalidated(r.warnings) ? ['UNVALIDATED'] : [])]
-  }))
+  return useApp(useShallow((s) => pdnTags(s.pdn)))
 }
 const Pending = () => <PendingTag marginLeft={8} />
 const Tags = ({ tags }: { tags: string[] }) => <>{tags.map((t) => <Tag key={t} text={t} />)}</>

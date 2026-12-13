@@ -540,3 +540,16 @@ test('DC progress, run summaries and result warnings go to the solver log', asyn
   const w = s.getState().log.find(l => l.text.includes('unfilled zones'))!
   expect(w.level).toBe('warn'); expect(w.severity).toBe('unvalidated')
 })
+
+test('opening a project mid-run clears the run phase', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  let release!: () => void
+  client.on('dc.run', () => new Promise(res => { release = () => res({ job_id: 'j9' }) }))
+  const run = s.getState().runDc()
+  await vi.waitFor(() => expect(s.getState().phase).toBe('dc'))
+  await s.getState().openProject('/p/demo.project.toml')
+  expect(s.getState().running).toBeNull()
+  expect(s.getState().phase).toBeNull()
+  release(); await run
+  expect(s.getState().phase).toBeNull()
+})

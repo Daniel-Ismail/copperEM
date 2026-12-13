@@ -5,6 +5,7 @@ import { StoreProvider } from '../store/context'
 import type { Platform } from '../platform/platform'
 import type { Rail } from '../engine/types'
 import { StatusBar } from './StatusBar'
+import { makeCommands } from './commands'
 
 const sq = (x0: number, y0: number, x1: number, y1: number): [number, number][] => [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
 const LAYERS = ['F.Cu', 'In1.Cu', 'In2.Cu', 'B.Cu']
@@ -124,4 +125,14 @@ test('the PDN tab shows the cursor frequency instead of x and y', () => {
   mount()
   act(() => { store.getState().setTab('pdn'); store.setState({ cursorF: 1.21e7 }) })
   expect(bar().querySelector('[data-field="cursor"]')!.textContent).toBe('f 12.1 MHz')
+})
+
+test('a failed restart logs an error and keeps Restart available', async () => {
+  const cmds = makeCommands(store, platform, async () => { throw new Error('spawn failed') })
+  render(<StoreProvider store={store}><StatusBar onRestart={cmds.restart} /></StoreProvider>)
+  act(() => { store.setState({ engine: { status: 'stopped' } }) })
+  fireEvent.click(screen.getByRole('button', { name: 'Restart' }))
+  await screen.findByRole('button', { name: 'Restart' })
+  expect(store.getState().log.some((l) => l.level === 'error' && l.text === 'engine restart failed: spawn failed')).toBe(true)
+  expect(screen.getByText('Engine stopped')).toBeTruthy()
 })

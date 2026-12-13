@@ -30,6 +30,8 @@ export function KV({ label, children, solved }: { label: string; children: React
   )
 }
 
+import { dcTags } from '../nets/status'
+
 export const hasUnvalidated = (w: Warning[] | undefined) => (w ?? []).some((x) => x.severity === 'unvalidated')
 
 /** The current DC result for the loaded geometry: a result solved on other geometry is never shown as current (T11 rule). */
@@ -37,7 +39,7 @@ export function useDcView(): { result: DcResult | undefined; stale: boolean; oth
   return useApp(useShallow((s) => {
     const r = s.dc.result
     const current = r !== undefined && s.dc.forGeometry === s.geometry
-    return { result: current ? r : undefined, stale: s.dc.stale, other: r !== undefined && !current, unvalidated: current && hasUnvalidated(r.warnings) }
+    return { result: current ? r : undefined, stale: s.dc.stale, other: r !== undefined && !current, unvalidated: current && dcTags({ stale: s.dc.stale, result: r }).includes('UNVALIDATED') }
   }))
 }
 
