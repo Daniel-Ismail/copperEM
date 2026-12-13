@@ -282,7 +282,7 @@ export function ClassificationView() {
         </div>
         <div style={{ ...CELL, display: 'flex', alignItems: 'center', gap: 6 }}>
           <span style={{ width: 3, height: 12, flex: '0 0 3px', background: c.cls === 'mixed' ? NO_CLASS : CLASS_COLOURS[c.cls] }} />
-          <select className="sel" disabled={classifying} aria-label={`Class of ${name}`} value={c.cls} style={{ height: 20, flex: '1 1 auto', minWidth: 0, padding: '0 2px' }}
+          <select className="sel" disabled={classifying} aria-label={`Class of ${name}`} value={c.cls} style={{ height: 20, flex: '1 1 auto', minWidth: 0, paddingLeft: 2 }}
             onChange={(e) => { if (e.target.value !== 'mixed') void setClass(members, e.target.value as NetClass) }}>
             {c.cls === 'mixed' && <option value="mixed" disabled>Mixed</option>}
             {CLASS_ORDER.map((k) => <option key={k} value={k}>{CLASS_LABELS[k]}</option>)}

@@ -1,4 +1,5 @@
 :root {
+  color-scheme: dark; /* native scrollbars, form controls and select popups draw dark (WebKitGTK follows the GTK theme without it) */
   --bg: #0F1114;
   --bg-deep: #0B0C0E;
   --panel: #1B1D21;
@@ -30,6 +31,37 @@ body {
 }
 
 button, input, select { font: inherit; }
+
+/* Native form controls, styled explicitly: WebKitGTK paints a plain select, checkbox or number input with the GTK theme
+   (light, near-white text) whatever the page's colours say, unless `appearance: none` hands the drawing to the page. */
+:where(input:not([type='checkbox']):not([type='radio']), select) {
+  -webkit-appearance: none; appearance: none; box-sizing: border-box;
+  background-color: #141619; color: #D4D8DE; border: 1px solid #343941; border-radius: 3px;
+}
+:where(input[type='number']) { -moz-appearance: textfield; appearance: textfield; }
+input[type='number']::-webkit-inner-spin-button, input[type='number']::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+input::placeholder { color: #6A717B; opacity: 1; }
+input:disabled, select:disabled { color: #6A717B; }
+select {
+  padding-right: 18px; cursor: pointer;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='5' viewBox='0 0 8 5'%3E%3Cpath d='M0 0l4 5 4-5z' fill='%23AEB5BF'/%3E%3C/svg%3E");
+  background-repeat: no-repeat; background-position: right 6px center; background-size: 8px 5px;
+}
+select:disabled { cursor: default; opacity: .6; }
+option, optgroup { background-color: #141619; color: #D4D8DE; } /* honoured by WebKitGTK and Chrome */
+option:checked { background-color: #2F4A66; color: #EAF4FF; }
+input[type='checkbox'] {
+  -webkit-appearance: none; appearance: none; box-sizing: border-box; flex: 0 0 auto;
+  width: 13px; height: 13px; margin: 0 6px 0 0; padding: 0; vertical-align: middle; cursor: pointer;
+  background-color: #141619; border: 1px solid #4A5059; border-radius: 2px;
+  background-repeat: no-repeat; background-position: center; background-size: 9px 9px;
+}
+input[type='checkbox']:checked {
+  background-color: #2F4A66; border-color: var(--accent);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='9' height='9' viewBox='0 0 9 9'%3E%3Cpath d='M1.5 4.6l2 2L7.5 2.4' fill='none' stroke='%23EAF4FF' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+}
+input[type='checkbox']:disabled { opacity: .5; cursor: default; }
+select:focus-visible, input:focus-visible { outline: 1px solid var(--accent); outline-offset: 0; }
 .mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
 .nosb { scrollbar-width: none; }
 .nosb::-webkit-scrollbar { display: none; }
@@ -73,7 +105,7 @@ button, input, select { font: inherit; }
 .seg:hover:not([aria-checked='true']) { background: #22262C; }
 .seg[aria-checked='true'] { background: #2F4A66; color: #EAF4FF; }
 .sel {
-  height: 22px; padding: 0 6px; border: 1px solid #343941; border-radius: 3px; background: #141619;
+  height: 22px; padding: 0 18px 0 6px; border: 1px solid #343941; border-radius: 3px; background-color: #141619;
   color: #D4D8DE; font: 11.5px var(--font-ui);
 }
 
