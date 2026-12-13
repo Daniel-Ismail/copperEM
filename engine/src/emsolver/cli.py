@@ -113,10 +113,16 @@ def cmd_serve(args) -> int:
     return serve(sys.stdin, sys.stdout)
 
 
+def cmd_selftest(args) -> int:
+    from . import selftest
+
+    return selftest.main()
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="emsolver", description="PCB DC IR-drop and PDN impedance engine")
     ap.add_argument("--version", action="version", version=f"emsolver {__version__}")
-    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub = ap.add_subparsers(dest="cmd", required=True, metavar="{run,classify,validate,serve}")
     r = sub.add_parser("run", help="solve every rail in a project file")
     r.add_argument("project")
     r.add_argument("-o", "--output", help="output folder (default: results/ next to the project)")
@@ -128,6 +134,8 @@ def main(argv: list[str] | None = None) -> int:
     v.set_defaults(fn=cmd_validate)
     s = sub.add_parser("serve", help="JSON-RPC over stdio (for the desktop app and KiCad bridge)")
     s.set_defaults(fn=cmd_serve)
+    t = sub.add_parser("selftest")  # hidden: no help= entry; used by the frozen-binary test
+    t.set_defaults(fn=cmd_selftest)
     args = ap.parse_args(argv)
     return args.fn(args)
 

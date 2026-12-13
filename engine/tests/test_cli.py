@@ -128,3 +128,34 @@ def test_run_writes_the_signoff_report(tmp_path):
     main(["run", str(DEMO_PROJECT), "-o", str(tmp_path)])
     html = (tmp_path / "report-_0V85_CORE.html").read_text(encoding="utf-8")
     assert "FAIL" in html and "EM Solver sign-off report" in html
+
+
+def test_selftest_reports_versions_and_passes(capsys):
+    rc = main(["selftest"])
+    out = capsys.readouterr().out.strip().splitlines()
+    assert rc == 0 and len(out) == 1
+    r = json.loads(out[0])
+    assert r["ok"] is True
+    assert set(r["checks"]) == {"pyamg", "scipy", "shapely"} and all(c["ok"] for c in r["checks"].values())
+    assert set(r["versions"]) == {"python", "numpy", "scipy", "shapely", "pyamg"}
+    assert all(r["versions"].values())
+
+
+def test_selftest_exits_non_zero_when_a_check_fails(capsys, monkeypatch):
+    from emsolver import selftest
+
+    def broken():
+        raise RuntimeError("no amg")
+
+    monkeypatch.setitem(selftest.CHECKS, "pyamg", broken)
+    rc = main(["selftest"])
+    r = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert rc == 1 and r["ok"] is False
+    assert r["checks"]["pyamg"] == {"ok": False, "error": "RuntimeError: no amg"}
+    assert r["checks"]["scipy"]["ok"] is True
+
+
+def test_selftest_is_hidden_from_help(capsys):
+    with pytest.raises(SystemExit):
+        main(["--help"])
+    assert "selftest" not in capsys.readouterr().out
