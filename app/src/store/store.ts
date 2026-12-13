@@ -50,8 +50,16 @@ export interface DcState {
   durationMs?: number
   /** The `geometry` object the result was solved on; the board view never draws a result on other geometry. */
   forGeometry?: Record<string, LayerGeometry>
+  /** The rail settings the result was solved with (provenance: derived numbers use these, not later edits). */
+  forRail?: Rail
 }
-export interface PdnState { result?: PdnResult; error?: string; stale: boolean; /** wall time of the pdn.run call (ms) */ durationMs?: number }
+export interface PdnState {
+  result?: PdnResult; error?: string; stale: boolean; /** wall time of the pdn.run call (ms) */ durationMs?: number
+  /** The rail settings the result was solved with. */
+  forRail?: Rail
+}
+/** One rail's results while another rail is shown (I8). */
+export interface RailResults { dc: DcState; pdn: PdnState }
 /**
  * The board pointer. `layer`: the active layer, whose map the readouts sample. `net`: the net of the copper on top under
  * the pointer, if any; `netLayer`: that copper's layer when it is not `layer` (a trace drawn over the heatmap).
@@ -76,9 +84,12 @@ export interface AppState {
   zoomRequest: { seq: number; target: ZoomTarget } | null
   tool: Tool
   selection: Selection
+  /** The rail shown and edited in Analysis setup; `dc`, `pdn` and the plane map are always this rail's (I8). */
   activeRail: number
   dc: DcState
   pdn: PdnState
+  /** The results of the other rails, by rail index (the active rail's entry is unused: its results are `dc` / `pdn`). */
+  railResults: (RailResults | undefined)[]
   planemap?: PlaneMap
   /** The engine's message when the last `pdn.planemap` call failed (e.g. `no plane pair for VDD/GND`); cleared by the next success. */
   planemapError?: string
@@ -104,7 +115,14 @@ export interface AppState {
   /** Re-opens a board that changed on disk, solving nothing (the banner's Reload). Exclusive like a run. */
   reloadBoard(): Promise<void>
   saveProject(path?: string): Promise<void>
+  /** Edits rail `i`; its results (only its own) become stale (R16, per rail). */
   updateRail(i: number, patch: Partial<Rail>): void
+  /** Shows rail `i`: its setup and its own results (I8). Does nothing while a run is in progress. */
+  setActiveRail(i: number): void
+  /** Adds a rail for a power net no rail uses yet (none left: no net) and shows it. Not while a run is in progress. */
+  addRail(): void
+  /** Removes rail `i` and its results; the last rail stays. Not while a run is in progress. */
+  removeRail(i: number): void
   classify(): Promise<void>
   overrideClass(net: string, cls: NetClass): Promise<void>
   confirmClass(net: string): Promise<void>
@@ -303,6 +321,25 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
     subscribeClose()
 
     const rail = (): Rail | undefined => get().project?.rails[get().activeRail]
+    const FRESH: RailResults = { dc: { stale: false }, pdn: { stale: false } }
+    const staleOf = (e: RailResults | undefined): RailResults | undefined =>
+      e && { dc: { ...e.dc, stale: true }, pdn: { ...e.pdn, stale: true } }
+    /** Every rail's results stale (a board change: none was solved on this copper). */
+    const allStale = (s: AppState) => ({
+      dc: { ...s.dc, stale: true }, pdn: { ...s.pdn, stale: true }, railResults: s.railResults.map(staleOf), staleBanner: true,
+    })
+    /** Shows rail `i` with `results` as its own; the plane map and cursor frequency belonged to the rail shown before. */
+    const show = (i: number, results: RailResults, stash: (RailResults | undefined)[]) => {
+      clearTimeout(planeTimer)
+      stash[i] = undefined
+      set(s => ({
+        activeRail: i, railResults: stash, dc: results.dc, pdn: results.pdn,
+        staleBanner: results.dc.stale || results.pdn.stale,
+        planemap: undefined, planemapError: undefined, cursorF: undefined,
+        // the rail's plane, as on open; a rail without a net has none, and the layer stays
+        view: s.project?.rails[i]?.net ? { ...s.view, activeLayer: planeLayer(s.project.board.layers, s.geometry, s.project.rails[i].net) } : s.view,
+      }))
+    }
     const mutate = (fn: (p: ProjectState) => ProjectState) =>
       set(s => (s.project ? { project: { ...fn(s.project), dirty: true } } : {}))
 
@@ -323,7 +360,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       epoch++
       clearTimeout(planeTimer)
       set({
-        geometry: {}, classes: [], classifying: false, buses: [], selection: EMPTY_SELECTION, probes: [], camera: null, activeRail: 0,
+        geometry: {}, classes: [], classifying: false, buses: [], selection: EMPTY_SELECTION, probes: [], camera: null, activeRail: 0, railResults: [],
         running: null, phase: null, dc: { stale: false }, pdn: { stale: false }, planemap: undefined, planemapError: undefined, cursorF: undefined, staleBanner: false, staleReason: 'edit',
         cursor: null,
       })
@@ -389,7 +426,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
             ...(changed ? { zones: [], vias: [] } : {}),
           },
           probes: changed ? s.probes.filter(pr => layers.has(pr.layer)) : s.probes,
-          dc: { ...s.dc, stale: true }, pdn: { ...s.pdn, stale: true }, staleBanner: true,
+          ...allStale(s),
         }
       })
       if (closeReplaced && p.board.board_id !== board.board_id) closeBoard(p.board.board_id)
@@ -448,7 +485,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
           ...w, drop: w.drop_mv.map(b => decodeF32(b, n)), j: w.j_a_per_mm.map(b => decodeF32(b, n)),
         }
         const durationMs = Math.round(performance.now() - t0)
-        set(s => ({ dc: { ...s.dc, result, forGeometry: s.geometry, stale: false, error: undefined, durationMs } }))
+        set(s => ({ dc: { ...s.dc, result, forGeometry: s.geometry, forRail: r, stale: false, error: undefined, durationMs } }))
         set(s => ({ staleBanner: s.staleBanner && (s.dc.stale || s.pdn.stale) }))
         log('info', `DC solve ${w.converged ? 'converged' : 'did not converge'} in ${durationMs} ms · max drop ${eng(w.max_drop_v, 'V')}`)
         logWarnings('DC', w.warnings)
@@ -475,7 +512,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         const result = await call(() => c.call('pdn.run', { board_id: p.board.board_id, rail: r }))
         if (my !== epoch) return false
         const durationMs = Math.round(performance.now() - t0)
-        set({ pdn: { result, stale: false, durationMs } })
+        set({ pdn: { result, stale: false, durationMs, forRail: r } })
         set(s => ({ staleBanner: s.staleBanner && (s.dc.stale || s.pdn.stale) }))
         log('info', `PDN sweep done in ${durationMs} ms · ${result.f.length} points to ${eng(result.f_max, 'Hz')}`)
         logWarnings('PDN', result.warnings)
@@ -517,7 +554,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         activeLayer: '', visible: {}, overlay: 'none', colormap: 'turbo', scale: 'percentile',
         dimUnselected: true, traceColour: 'layer', silk: true, tracesOverHeat: true, contour: true,
       },
-      camera: null, fitZoom: null, zoomRequest: null, tool: 'select', selection: EMPTY_SELECTION, activeRail: 0,
+      camera: null, fitZoom: null, zoomRequest: null, tool: 'select', selection: EMPTY_SELECTION, activeRail: 0, railResults: [],
       dc: { stale: false }, pdn: { stale: false }, probes: [], log: [], staleBanner: false, staleReason: 'edit', cursor: null, hint: '',
       diskChange: false, opening: false,
 
@@ -548,7 +585,44 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
 
       updateRail(i, patch) {
         mutate(p => ({ ...p, rails: p.rails.map((r, k) => (k === i ? { ...r, ...patch } : r)) }))
-        get().markBoardChanged() // R16: results computed for other rail inputs must not read as current
+        // R16, per rail (I8): the results computed for this rail's earlier inputs must not read as current
+        if (i === get().activeRail) set(s => ({ dc: { ...s.dc, stale: true }, pdn: { ...s.pdn, stale: true }, staleBanner: true, staleReason: 'edit' }))
+        else set(s => ({ railResults: s.railResults.map((e, k) => (k === i ? staleOf(e) : e)) }))
+      },
+
+      setActiveRail(i) {
+        const st = get(), n = st.project?.rails.length ?? 0
+        if (st.running || i === st.activeRail || i < 0 || i >= n) return
+        const stash = [...st.railResults]
+        stash[st.activeRail] = { dc: st.dc, pdn: st.pdn }
+        show(i, stash[i] ?? FRESH, stash)
+      },
+
+      addRail() {
+        const st = get(), p = st.project
+        if (st.running || !p) return
+        const ref = p.rails[st.activeRail]?.ref_net ?? 'GND'
+        const used = new Set(p.rails.map(r => r.net))
+        const net = st.classes.find(c => c.cls === 'power' && !used.has(c.net) && c.net !== ref)?.net ?? ''
+        mutate(q => ({ ...q, rails: [...q.rails, { net, ref_net: ref, voltage: 0, source: { ref: '' }, sinks: [] }] }))
+        get().setActiveRail(p.rails.length)
+      },
+
+      removeRail(i) {
+        const st = get(), p = st.project
+        if (st.running || !p || p.rails.length <= 1 || i < 0 || i >= p.rails.length) return
+        const stash = [...st.railResults]
+        stash[st.activeRail] = { dc: st.dc, pdn: st.pdn }
+        stash.splice(i, 1)
+        mutate(q => ({ ...q, rails: q.rails.filter((_, k) => k !== i) }))
+        if (i === st.activeRail) {
+          const next = Math.min(i, p.rails.length - 2)
+          show(next, stash[next] ?? FRESH, stash)
+        } else {
+          const active = i < st.activeRail ? st.activeRail - 1 : st.activeRail
+          stash[active] = undefined
+          set({ activeRail: active, railResults: stash })
+        }
       },
 
       async classify() {
@@ -598,11 +672,11 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         set({ cursorF: f })
         clearTimeout(planeTimer)
         planeTimer = setTimeout(async () => {
-          const p = get().project, r = rail(), my = epoch
+          const p = get().project, r = rail(), my = epoch, ri = get().activeRail
           if (!p || !r) return
           try {
             const w = await call(() => client.call('pdn.planemap', { board_id: p.board.board_id, rail: r, f_hz: f }))
-            if (my !== epoch || get().cursorF !== f) return
+            if (my !== epoch || get().cursorF !== f || get().activeRail !== ri) return // a map of another rail is never shown
             const { z_ohm, ...rest } = w
             set({ planemap: { ...rest, z: decodeF32(z_ohm, rest.nx * rest.ny) }, planemapError: undefined })
           } catch (e) { log('warn', `plane map: ${msg(e)}`); set({ planemap: undefined, planemapError: msg(e) }) }
@@ -648,7 +722,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       removeProbe: id => set(s => ({ probes: s.probes.filter(p => p.id !== id) })),
       clearProbes: () => set({ probes: [] }),
 
-      markBoardChanged: (cause = 'edit') => { if (cause === 'disk') setReopen(true); set(s => ({ dc: { ...s.dc, stale: true }, pdn: { ...s.pdn, stale: true }, staleBanner: true, staleReason: cause })) },
+      markBoardChanged: (cause = 'edit') => { if (cause === 'disk') setReopen(true); set(s => ({ ...allStale(s), staleReason: cause })) },
 
       /** Exclusive like the runs (T14 minor): nothing else runs while the report (and its DC re-run) is produced. */
       exportReport: kind => exclusive('report', async () => {

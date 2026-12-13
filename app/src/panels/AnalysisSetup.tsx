@@ -16,7 +16,7 @@ const finite = (t: string): number | null => { const v = num(t); return v !== nu
 const str = (v: number) => String(Number(v.toPrecision(6)))
 
 const inputStyle = {
-  width: '100%', minWidth: 0, boxSizing: 'border-box', height: 20, padding: '0 6px', border: '1px solid #343941', borderRadius: 3,
+  width: '100%', minWidth: 0, boxSizing: 'border-box', height: 20, padding: '0 6px', borderWidth: 1, borderStyle: 'solid', borderColor: '#343941', borderRadius: 3,
   background: '#141619', color: 'var(--text)', font: '11.5px var(--font-mono)',
 } as const
 
@@ -71,8 +71,9 @@ function Row({ k, label, errors, children, unit }: { k: FieldKey; label: string;
 function AnalysisSetupBody() {
   const store = useAppStore()
   const rail = useRail()
-  const { activeRail, classes, dcError, pdnError, running } = useApp(useShallow((s) => ({
+  const { activeRail, rails, classes, dcError, pdnError, running } = useApp(useShallow((s) => ({
     activeRail: s.activeRail,
+    rails: s.project?.rails,
     classes: s.classes,
     dcError: s.dc.error, pdnError: s.pdn.error,
     running: s.running !== null,
@@ -98,6 +99,7 @@ function AnalysisSetupBody() {
     if (positive(sinkVal(i, 'current')) === null) add('sinks', `sink ${i + 1}: ${POSITIVE}`)
   })
   if (rail.sinks.length === 0) add('sinks', 'at least one sink is required')
+  if (rail.net === '') add('net', 'required')
   const invalid = Object.keys(errors).length > 0
 
   // ---- derived ----
@@ -153,9 +155,27 @@ function AnalysisSetupBody() {
   return (
     <Section title="Analysis setup">
       <div style={{ display: 'grid', gridTemplateColumns: 'auto minmax(0, 1fr)', gap: '4px 10px', padding: '8px 12px', fontSize: 11.5 }}>
+        {/* I8: the project's rails; switching shows that rail's setup and its own results. Fixed while a run is in progress. */}
+        <div data-field="rail" style={{ display: 'contents' }}>
+          <span style={{ color: 'var(--muted)', paddingTop: 3, whiteSpace: 'nowrap' }}>Rail</span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 4, minWidth: 0 }}>
+            <select className="sel" aria-label="Rail" value={String(activeRail)} disabled={running} style={{ flex: '1 1 0', minWidth: 0 }}
+              onChange={(e) => {
+                if (e.target.value === 'add') store.getState().addRail()
+                else store.getState().setActiveRail(Number(e.target.value))
+              }}>
+              {(rails ?? []).map((r, i) => <option key={i} value={String(i)}>{`${i + 1} · ${r.net || 'no net'}`}</option>)}
+              <option value="add">Add rail…</option>
+            </select>
+            <button type="button" className="ib" aria-label="Remove rail" title="Remove this rail and its results"
+              disabled={running || (rails?.length ?? 0) <= 1} style={{ width: 18, height: 18, flex: '0 0 18px', fontSize: 14 }}
+              onClick={() => store.getState().removeRail(activeRail)}>×</button>
+          </div>
+        </div>
         <Row k="net" label="Net" errors={errs('net')}>
           <select className="sel" aria-label="Net" value={rail.net} style={{ width: '100%', minWidth: 0 }}
             onChange={(e) => store.getState().updateRail(activeRail, { net: e.target.value })}>
+            {rail.net === '' && <option value="" disabled>Choose a power net</option>}
             {netOptions.map((n) => <option key={n} value={n}>{n}</option>)}
           </select>
         </Row>

@@ -952,3 +952,127 @@ test('a disk change with no results is not silent: the reload banner shows, and 
   await diskChange(w.fire)
   expect(staleResultShown(s.getState())).toBe(true); expect(diskReloadShown(s.getState())).toBe(false)
 })
+
+// ---- Final fix wave, I8: multi-rail projects ---------------------------------------------------------------------------
+
+const railB: Rail = { net: 'DDR_DQ1', voltage: 1.2, source: { ref: 'U3' }, sinks: [{ ref: 'U1', current_a: 2 }] }
+async function openTwoRails() {
+  client.on('project.open', { path: '/p/demo.project.toml', board_path: '/p/demo.kicad_pcb', board, rails: [rail, railB], overrides: {} })
+  await s.getState().openProject('/p/demo.project.toml')
+}
+
+test('switching rails switches the rail the runs use and the results shown; a result never shows for another rail (I8)', async () => {
+  await openTwoRails()
+  await s.getState().runAll()
+  const a = { dc: s.getState().dc.result, pdn: s.getState().pdn.result }
+  expect(client.last('dc.run').params.rail.net).toBe('VDD')
+  expect(s.getState().dc.forRail).toEqual(rail); expect(s.getState().pdn.forRail).toEqual(rail)
+  s.getState().setCursorF(1e6)
+  await vi.waitFor(() => expect(s.getState().planemap).toBeDefined())
+  s.getState().setActiveRail(1)
+  let st = s.getState()
+  expect(st.activeRail).toBe(1)
+  expect(st.dc.result).toBeUndefined(); expect(st.pdn.result).toBeUndefined() // rail A's results are not rail B's
+  expect(st.planemap).toBeUndefined(); expect(st.cursorF).toBeUndefined()
+  expect(st.staleBanner).toBe(false)
+  await s.getState().runDc()
+  expect(client.last('dc.run').params.rail.net).toBe('DDR_DQ1')
+  const b = s.getState().dc.result
+  expect(b).toBeDefined(); expect(b).not.toBe(a.dc); expect(s.getState().dc.forRail).toEqual(railB)
+  s.getState().setActiveRail(0)
+  st = s.getState()
+  expect(st.dc.result).toBe(a.dc); expect(st.pdn.result).toBe(a.pdn); expect(st.dc.forRail).toEqual(rail)
+  s.getState().setActiveRail(1)
+  expect(s.getState().dc.result).toBe(b); expect(s.getState().pdn.result).toBeUndefined()
+})
+
+test('stale is per rail: editing rail B leaves rail A current; a board change makes every rail stale (I8)', async () => {
+  await openTwoRails()
+  await s.getState().runDc()
+  s.getState().setActiveRail(1)
+  await s.getState().runDc()
+  s.getState().setActiveRail(0)
+  s.getState().updateRail(1, { voltage: 1.1 }) // an edit of the rail not shown
+  expect(s.getState().dc.stale).toBe(false); expect(s.getState().staleBanner).toBe(false)
+  s.getState().setActiveRail(1)
+  expect(s.getState().dc.stale).toBe(true); expect(staleResultShown(s.getState())).toBe(true)
+  s.getState().setActiveRail(0)
+  expect(staleResultShown(s.getState())).toBe(false)
+  s.getState().markBoardChanged('disk')
+  expect(s.getState().dc.stale).toBe(true)
+  s.getState().setActiveRail(1)
+  expect(s.getState().dc.stale).toBe(true)
+  // a re-solve on rail B clears rail B only
+  await s.getState().runDc()
+  expect(s.getState().dc.stale).toBe(false)
+  s.getState().setActiveRail(0)
+  expect(s.getState().dc.stale).toBe(true); expect(staleResultShown(s.getState())).toBe(true)
+})
+
+test('rails cannot be switched, added or removed while a run is in progress (I8)', async () => {
+  await openTwoRails()
+  let release!: () => void
+  client.on('dc.result', () => new Promise(res => { release = () => res(dcWire) }))
+  const run = s.getState().runDc()
+  await vi.waitFor(() => expect(s.getState().phase).toBe('dc'))
+  s.getState().setActiveRail(1); s.getState().addRail(); s.getState().removeRail(0)
+  expect(s.getState().activeRail).toBe(0); expect(s.getState().project!.rails).toHaveLength(2)
+  release(); await run
+  expect(s.getState().dc.forRail).toEqual(rail)
+})
+
+test('Add rail adds a rail for a power net no rail uses and shows it; Remove rail removes the shown rail (I8)', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  await s.getState().runDc()
+  const a = s.getState().dc.result
+  s.getState().removeRail(0) // the last rail stays
+  expect(s.getState().project!.rails).toHaveLength(1)
+  await s.getState().overrideClasses({ DDR_DQ0: 'power', GND: 'power' }) // GND is the return net: not offered
+  s.getState().addRail()
+  let st = s.getState()
+  expect(st.project!.rails).toHaveLength(2); expect(st.activeRail).toBe(1)
+  expect(st.project!.rails[1]).toEqual({ net: 'DDR_DQ0', ref_net: 'GND', voltage: 0, source: { ref: '' }, sinks: [] })
+  expect(st.dc.result).toBeUndefined(); expect(st.project!.dirty).toBe(true)
+  s.getState().setView({ activeLayer: 'B.Cu' })
+  s.getState().addRail() // no power net left: a rail without a net, which cannot run until one is chosen
+  expect(s.getState().project!.rails[2].net).toBe('')
+  expect(s.getState().view.activeLayer).toBe('B.Cu') // no net, no plane to show: the layer stays
+  s.getState().removeRail(2)
+  st = s.getState()
+  expect(st.project!.rails.map(r => r.net)).toEqual(['VDD', 'DDR_DQ0']); expect(st.activeRail).toBe(1)
+  s.getState().removeRail(1)
+  st = s.getState()
+  expect(st.project!.rails.map(r => r.net)).toEqual(['VDD']); expect(st.activeRail).toBe(0)
+  expect(st.dc.result).toBe(a) // rail A's own result again
+  // removing a rail before the shown one keeps the shown rail and its results
+  s.getState().addRail(); await s.getState().runDc()
+  const b = s.getState().dc.result
+  s.getState().removeRail(0)
+  expect(s.getState().activeRail).toBe(0); expect(s.getState().project!.rails[0].net).toBe('DDR_DQ0')
+  expect(s.getState().dc.result).toBe(b)
+})
+
+test('Save writes every rail, and re-opening the project lists them (I8)', async () => {
+  await openTwoRails()
+  s.getState().setActiveRail(1)
+  s.getState().updateRail(1, { voltage: 1.25 })
+  await s.getState().saveProject()
+  const saved = client.last('project.save').params
+  expect(saved.rails).toEqual([rail, { ...railB, voltage: 1.25 }])
+  client.on('project.open', { path: '/p/demo.project.toml', board_path: '/p/demo.kicad_pcb', board, rails: saved.rails, overrides: {} })
+  await s.getState().openProject('/p/demo.project.toml')
+  expect(s.getState().project!.rails.map(r => r.net)).toEqual(['VDD', 'DDR_DQ1'])
+  expect(s.getState().activeRail).toBe(0)
+})
+
+test('a plane map asked for on one rail is dropped when the rail changes before it lands (I8)', async () => {
+  await openTwoRails()
+  let answer!: () => void
+  client.on('pdn.planemap', (p: any) => new Promise(res => { answer = () => res({ f_hz: p.f_hz, x0_mm: 0, y0_mm: 0, h_mm: 1, nx: 2, ny: 2, z_ohm: b64([1, 2, 3, 4]), port_mm: [0, 0], z_port_ohm: 1 }) }))
+  s.getState().setCursorF(1e6)
+  await vi.waitFor(() => expect(client.count('pdn.planemap')).toBe(1))
+  s.getState().setActiveRail(1)
+  answer()
+  await new Promise(r => setTimeout(r, 0))
+  expect(s.getState().planemap).toBeUndefined()
+})
