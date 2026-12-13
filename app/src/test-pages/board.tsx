@@ -13,6 +13,7 @@ import { WebSocketTransport } from '../engine/transport'
 import { browserPlatform } from '../platform/platform'
 import { StoreProvider } from '../store/context'
 import { createAppStore } from '../store/store'
+import { LeftPanel } from '../panels/LeftPanel'
 import { BoardTab } from '../views/BoardTab'
 
 const q = new URLSearchParams(location.search)
@@ -23,7 +24,10 @@ const h = { store, ready: false, error: '' }
 
 createRoot(document.getElementById('root')!).render(
   <StoreProvider store={store}>
-    <div style={{ position: 'absolute', inset: 0, background: 'var(--bg)' }}><BoardTab /></div>
+    <div style={{ position: 'absolute', inset: 0, display: 'flex', background: 'var(--bg)' }}>
+      <div style={{ flex: '0 0 280px', minHeight: 0 }}><LeftPanel /></div>
+      <div style={{ flex: '1 1 auto', minWidth: 0, position: 'relative' }}><BoardTab /></div>
+    </div>
   </StoreProvider>,
 )
 

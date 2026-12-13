@@ -17,8 +17,8 @@ export const CLASS_COLOURS: Record<NetClass, string> = {
 export const CLASS_LABELS: Record<NetClass, string> = {
   power: 'Power',
   switching: 'Switching',
-  high_speed: 'High speed',
+  high_speed: 'High-speed',
   rf: 'RF',
   analog: 'Analog',
-  low_speed: 'Low speed',
+  low_speed: 'Low-speed',
 }

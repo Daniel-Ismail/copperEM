@@ -81,3 +81,10 @@ button, input, select { font: inherit; }
 }
 .cm-item:hover:not(:disabled) { background: #2A3A4C; color: #EEF1F4; }
 .cm-item:disabled { color: #6A717B; cursor: default; }
+
+/* flat button, as the mockup's .btn */
+.btn {
+  height: 26px; padding: 0 10px; border: 1px solid #3A3F47; border-radius: 3px; background: #262A30;
+  color: #D4D8DE; font: 500 11.5px var(--font-ui); cursor: pointer; white-space: nowrap;
+}
+.btn:hover { background: #2F343B; }

@@ -21,7 +21,8 @@ export interface BoardInfo {
   nets: string[]
   warnings: Warning[]
   outline_mm: [number, number][]
-  stackup: unknown
+  /** copper layers in stackup order, F.Cu first */
+  stackup: { name: string; thickness_mm: number }[]
   footprints: Footprint[]
 }
 
