@@ -32,6 +32,11 @@ export function pdnTags(pdn: Pick<PdnState, 'stale' | 'result'>): string[] {
   return [pdn.stale && 'STALE', unvalidated(r.warnings) && 'UNVALIDATED'].filter(Boolean) as string[]
 }
 
+/** The one compact pill for several tags: `STALE +2` (the first tag and how many more). A single tag is shown as it is. */
+export function compactTags(tags: readonly string[]): string {
+  return tags.length > 1 ? `${tags[0]} +${tags.length - 1}` : (tags[0] ?? '')
+}
+
 export interface StatusResult { status: Status; reason?: string }
 
 /** Ruling R27 for the active rail's net. */
