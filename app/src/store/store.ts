@@ -82,6 +82,8 @@ export interface AppState {
   runDc(): Promise<void>
   runPdn(): Promise<void>
   runAll(): Promise<void>
+  /** The run in progress, if any; a run action called meanwhile does nothing. */
+  running: null | 'dc' | 'pdn' | 'all'
   setCursorF(f: number): void
   setTab(t: Tab): void
   setLayout(l: Layout): void
@@ -122,18 +124,17 @@ function ringArea(r: [number, number][]): number {
   return Math.abs(a) / 2
 }
 
-/** Zone area per net on one layer (outer ring minus holes). */
+/** Zone area per net on one layer: every ring is a separate fractured filled polygon (no holes), so the areas add. */
 export function zoneAreas(g: LayerGeometry | undefined): Map<string, number> {
   const out = new Map<string, number>()
   for (const z of g?.zones ?? []) {
-    if (z.rings.length === 0) continue
-    const area = ringArea(z.rings[0]) - z.rings.slice(1).reduce((s, h) => s + ringArea(h), 0)
+    const area = z.rings.reduce((s, r) => s + ringArea(r), 0)
     out.set(z.net, (out.get(z.net) ?? 0) + area)
   }
   return out
 }
 
-/** The layer where `net` has the largest zone area (outer ring minus holes); the first layer if it has none. */
+/** The layer where `net` has the largest zone area (summed filled polygons); the first layer if it has none. */
 export function planeLayer(layers: string[], geometry: Record<string, LayerGeometry>, net: string): string {
   let best = layers[0] ?? '', bestArea = 0
   for (const l of layers) {
@@ -192,7 +193,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       clearTimeout(planeTimer)
       set({
         geometry: {}, classes: [], classifying: false, buses: [], selection: EMPTY_SELECTION, probes: [], camera: null, activeRail: 0,
-        dc: { stale: false }, pdn: { stale: false }, planemap: undefined, cursorF: undefined, staleBanner: false,
+        running: null, dc: { stale: false }, pdn: { stale: false }, planemap: undefined, cursorF: undefined, staleBanner: false,
         cursor: null,
       })
     }
@@ -266,6 +267,13 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         }
         return false
       }
+    }
+
+    const exclusive = async (kind: 'dc' | 'pdn' | 'all', f: () => Promise<void>) => {
+      if (get().running) return
+      const my = epoch
+      set({ running: kind })
+      try { await f() } finally { if (my === epoch) set({ running: null }) }
     }
 
     const toggle = (list: string[], id: string) => (list.includes(id) ? list.filter(x => x !== id) : [...list, id])
@@ -349,9 +357,10 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       overrideClass: (net, cls) => get().overrideClasses({ [net]: cls }),
       confirmClass: (net) => get().confirmClasses([net]),
 
-      runDc: async () => { await runDcInner() },
-      runPdn: async () => { await runPdnInner() },
-      async runAll() { await runDcInner(); await runPdnInner() },
+      running: null,
+      runDc: () => exclusive('dc', async () => { await runDcInner() }),
+      runPdn: () => exclusive('pdn', async () => { await runPdnInner() }),
+      runAll: () => exclusive('all', async () => { await runDcInner(); await runPdnInner() }),
 
       setCursorF(f) {
         set({ cursorF: f })

@@ -423,3 +423,57 @@ test('the column scrolls internally and every section header is sticky', async (
   ])
   expect(heads.every((h) => h.style.position === 'sticky')).toBe(true)
 })
+
+// ---- fix round 1 ----------------------------------------------------------------------------------------------------
+
+test('Run buttons are disabled while any run is in progress (re-run over an existing result)', async () => {
+  await setup()
+  mount()
+  await runDc()
+  expect(store.getState().dc.result).toBeDefined()
+  expect(runButtons().every((b) => !b.disabled)).toBe(true)
+  const gate: { open: () => void } = { open: () => {} }
+  client.on('dc.result', () => new Promise((res) => { gate.open = () => res(dcWire()) }))
+  let pending: Promise<void> = Promise.resolve()
+  act(() => { pending = store.getState().runDc() }) // started elsewhere (toolbar), result kept
+  await act(async () => { await Promise.resolve() })
+  expect(runButtons().every((b) => b.disabled)).toBe(true)
+  await act(async () => { gate.open(); await pending })
+  expect(runButtons().every((b) => !b.disabled)).toBe(true)
+})
+
+test('an invalid draft is discarded when another project is opened', async () => {
+  await setup()
+  mount()
+  fireEvent.change(screen.getByLabelText('Voltage'), { target: { value: '-1' } })
+  expect(runButtons().every((b) => b.disabled)).toBe(true)
+  client.on('project.open', { path: '/p/y.project.toml', board_path: '/p/y.kicad_pcb', board: { board_id: 'b2', layers: LAYERS, nets: NETS, warnings: [], outline_mm: [], stackup: [], footprints: [] }, rails: [rail], overrides: {} })
+  await act(async () => { await store.getState().openProject('/p/y.project.toml') })
+  expect((screen.getByLabelText('Voltage') as HTMLInputElement).value).toBe('0.85')
+  expect(runButtons().every((b) => !b.disabled)).toBe(true)
+})
+
+test('temperature accepts negative values and says "must be a number" for text', async () => {
+  await setup()
+  mount()
+  fireEvent.change(screen.getByLabelText('Temperature °C'), { target: { value: '-40' } })
+  expect(within(field('temp')).queryByRole('alert')).toBeNull()
+  fireEvent.change(screen.getByLabelText('Temperature °C'), { target: { value: 'warm' } })
+  expect(within(field('temp')).getByText('must be a number')).toBeTruthy()
+  fireEvent.change(screen.getByLabelText('Voltage'), { target: { value: 'x' } })
+  expect(within(field('voltage')).getByText('must be a positive number')).toBeTruthy()
+})
+
+test('committing an unchanged value does not mark results stale', async () => {
+  await setup()
+  mount()
+  await runDc()
+  expect(store.getState().dc.stale).toBe(false)
+  fireEvent.change(screen.getByLabelText('Voltage'), { target: { value: '0.850' } })
+  fireEvent.blur(screen.getByLabelText('Voltage'))
+  expect(store.getState().dc.stale).toBe(false)
+  expect(store.getState().project!.dirty).toBe(false)
+  fireEvent.change(screen.getByLabelText('Voltage'), { target: { value: '0.9' } })
+  fireEvent.blur(screen.getByLabelText('Voltage'))
+  expect(store.getState().dc.stale).toBe(true)
+})

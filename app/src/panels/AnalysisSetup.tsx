@@ -33,7 +33,7 @@ interface Spec {
 }
 const total = (r: Rail) => r.sinks.reduce((s, k) => s + (Number.isFinite(k.current_a) ? k.current_a : 0), 0)
 const numField = (key: FieldKey, label: string, aria: string, unit: string, read: (r: Rail) => number, patch: (v: number) => Partial<Rail>, ok = positive): Spec => ({
-  key, label, aria, unit, read: (r) => str(read(r)), check: (t) => (ok(t) === null ? POSITIVE : null), write: (t) => patch(ok(t)!),
+  key, label, aria, unit, read: (r) => str(read(r)), check: (t) => (ok(t) === null ? (ok === finite ? 'must be a number' : POSITIVE) : null), write: (t) => patch(ok(t)!),
 })
 const refField = (key: FieldKey, label: string, aria: string, read: (r: Rail) => string, patch: (t: string) => Partial<Rail>): Spec => ({
   key, label, aria, read, check: (t) => (t.trim() === '' ? 'required' : null), write: (t) => patch(t.trim()),
@@ -68,18 +68,17 @@ function Row({ k, label, errors, children, unit }: { k: FieldKey; label: string;
 }
 
 /** ANALYSIS SETUP: the active rail's fields, Z_target derived live from them, and the Run buttons. */
-export function AnalysisSetup() {
+function AnalysisSetupBody() {
   const store = useAppStore()
   const rail = useRail()
-  const { activeRail, classes, dcError, pdnError, noResultYet } = useApp(useShallow((s) => ({
+  const { activeRail, classes, dcError, pdnError, running } = useApp(useShallow((s) => ({
     activeRail: s.activeRail,
     classes: s.classes,
     dcError: s.dc.error, pdnError: s.pdn.error,
-    noResultYet: s.dc.progress !== undefined && s.dc.result === undefined,
+    running: s.running !== null,
   })))
   const powerNets = useMemo(() => classes.filter((c) => c.cls === 'power').map((c) => c.net), [classes])
   const [drafts, setDrafts] = useState<Drafts>({})
-  const [busy, setBusy] = useState(false)
 
   if (!rail) {
     return <Section title="Analysis setup"><div style={{ padding: '8px 12px', color: 'var(--muted)' }}>Open a project to set up a rail.</div></Section>
@@ -123,7 +122,10 @@ export function AnalysisSetup() {
   const commit = (s: Spec) => {
     const t = drafts[s.key]
     if (t === undefined) return
-    if (s.check(t) === null) { store.getState().updateRail(activeRail, s.write(t)); clearDraft(s.key) }
+    if (s.check(t) !== null) return
+    const patch = s.write(t)
+    if (s.read({ ...rail, ...patch }) !== s.read(rail)) store.getState().updateRail(activeRail, patch) // an unchanged value is not an edit
+    clearDraft(s.key)
   }
   const commitSinks = (sinks: Rail['sinks']) => { store.getState().updateRail(activeRail, { sinks }); setDrafts((d) => Object.fromEntries(Object.entries(d).filter(([k]) => !k.startsWith('sink.')))) }
   const commitSink = (i: number) => {
@@ -134,8 +136,7 @@ export function AnalysisSetup() {
   }
   const onKey = (blur: () => void) => (e: KeyboardEvent) => { if (e.key === 'Enter') blur() }
 
-  const run = async (f: () => Promise<void>) => { setBusy(true); try { await f() } finally { setBusy(false) } }
-  const running = busy || noResultYet
+  const run = (f: () => Promise<void>) => { void f() }
   const disabled = invalid || running
 
   const netOptions = powerNets.includes(rail.net) || rail.net === '' ? powerNets : [rail.net, ...powerNets]
@@ -197,4 +198,10 @@ export function AnalysisSetup() {
       </div>
     </Section>
   )
+}
+
+/** Field drafts belong to one rail of one project: a different rail or project starts with none. */
+export function AnalysisSetup() {
+  const { activeRail, path, boardId } = useApp(useShallow((s) => ({ activeRail: s.activeRail, path: s.project?.path, boardId: s.project?.board.board_id })))
+  return <AnalysisSetupBody key={`${activeRail}|${path ?? ''}|${boardId ?? ''}`} />
 }
