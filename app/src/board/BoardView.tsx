@@ -265,6 +265,13 @@ export function BoardView({ rendererFactory }: { rendererFactory?: (c: HTMLCanva
     const { size: sz, area: a, limits: lim } = live.current
     if (b && sz && a) setCam(fitInArea(b, sz.w, sz.h, a, lim))
   }, [setCam])
+  /** (x, y) mm in the middle of the view area, which is `widthMm` wide (clamped to the zoom limits). */
+  const centreAt = useCallback((x: number, y: number, widthMm: number) => {
+    const { size: sz, area: a, limits: lim } = live.current
+    if (!sz || !a || !(widthMm > 0)) return
+    const zoom = Math.min(lim.max, Math.max(lim.min, a.w / widthMm))
+    setCam({ zoom, cx: x - (a.x + a.w / 2 - sz.w / 2) / zoom, cy: y - (a.y + a.h / 2 - sz.h / 2) / zoom })
+  }, [setCam])
   const fitBoard = useCallback(() => {
     const { size: sz, area: a, bbox: b } = live.current
     if (!b || !sz || !a) return
@@ -282,12 +289,15 @@ export function BoardView({ rendererFactory }: { rendererFactory?: (c: HTMLCanva
     store.getState().consumeZoom(zoomRequest.seq)
     switch (t.kind) {
       case 'box': zoomToBox(t.box); break
+      case 'center': centreAt(t.x, t.y, t.widthMm); break
       case 'fit': fitBoard(); break
       case 'in': zoomBy(STEP_ZOOM); break
       case 'out': zoomBy(1 / STEP_ZOOM); break
       case 'selection': zoomToBox(selectionBox(store.getState().selection, index, footprints ?? [])); break
     }
-  }, [zoomRequest, size, camera, bbox, zoomToBox, fitBoard, zoomBy, store, index, footprints])
+  }, [zoomRequest, size, camera, bbox, zoomToBox, centreAt, fitBoard, zoomBy, store, index, footprints])
+  // The status bar shows the zoom relative to this fit.
+  useEffect(() => { store.getState().setFitZoom(fitZoom) }, [fitZoom, store])
   const centreOn = useCallback((x: number, y: number) => {
     const cam = store.getState().camera, { size: sz, area: a } = live.current
     if (cam && sz && a) setCam({ ...cam, cx: x - (a.x + a.w / 2 - sz.w / 2) / cam.zoom, cy: y - (a.y + a.h / 2 - sz.h / 2) / cam.zoom })
@@ -406,7 +416,8 @@ export function BoardView({ rendererFactory }: { rendererFactory?: (c: HTMLCanva
     const p = pick(sx, sy)
     if (!p) return
     setHover({ sx, sy, x: p.x, y: p.y, hit: p.hit })
-    store.getState().setCursor({ x: p.x, y: p.y, layer: p.layer })
+    const net = netOf(p.hit)
+    store.getState().setCursor({ x: p.x, y: p.y, layer: p.layer, ...(net ? { net } : {}) })
   }
 
   const endDrag = (e: React.PointerEvent) => {
