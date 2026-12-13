@@ -1,0 +1,63 @@
+:root {
+  --bg: #0F1114;
+  --bg-deep: #0B0C0E;
+  --panel: #1B1D21;
+  --panel-head: #181A1E;
+  --line: #2B2F36;
+  --line-soft: #24282E;
+  --text: #EEF1F4;
+  --text-2: #AEB5BF;
+  --muted: #8A929C;
+  --accent: #6CB6FF;
+  --ok: #7EC88A;
+  --warn: #E3B341;
+  --fail: #E5534B;
+  --fail-text: #FF8F87;
+  --violet: #A48BE0;
+  --font-ui: Inter, system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, Menlo, Consolas, monospace;
+}
+
+html, body, #root { height: 100%; overflow: hidden; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: #D4D8DE;
+  font: 11.5px var(--font-ui);
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+
+button, input, select { font: inherit; }
+.mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+.nosb { scrollbar-width: none; }
+.nosb::-webkit-scrollbar { display: none; }
+
+/* panel header strip, as the mockup's .ph */
+.ph {
+  display: flex; align-items: center; flex: 0 0 auto; height: 24px; padding: 0 10px;
+  background: var(--panel-head); border-bottom: 1px solid var(--line);
+  font: 600 10px var(--font-ui); letter-spacing: .08em; text-transform: uppercase; color: #9AA2AD;
+  white-space: nowrap; overflow: hidden;
+}
+.panel-body { padding: 8px 12px; color: var(--muted); font-size: 11px; }
+
+.ib {
+  width: 26px; height: 26px; flex: 0 0 26px; display: flex; align-items: center; justify-content: center;
+  border: 0; border-radius: 3px; background: transparent; color: #B8BEC7; cursor: pointer; padding: 0;
+}
+.ib:hover:not(:disabled), .mb:hover, .tab:hover:not([aria-disabled='true']) { background: #2A2E35; }
+.ib[aria-pressed='true'] { color: #CFE6FF; }
+.ib[aria-pressed='false'].toggle { color: #6A717B; }
+.mb {
+  height: 22px; padding: 0 8px; border: 0; border-radius: 3px; background: transparent;
+  color: #C5CAD1; font: 12px var(--font-ui); cursor: pointer;
+}
+.tab {
+  display: flex; align-items: center; gap: 8px; height: 100%; padding: 0 12px; border: 0;
+  border-right: 1px solid var(--line); background: transparent; color: #9AA2AD;
+  font: 12px var(--font-ui); cursor: pointer; white-space: nowrap;
+}
+.tab[aria-selected='true'] { color: var(--text); box-shadow: inset 0 2px 0 var(--accent); }
+.tab[aria-disabled='true'] { color: #6A717B; cursor: default; }
