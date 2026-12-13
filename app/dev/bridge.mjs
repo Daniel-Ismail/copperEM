@@ -9,6 +9,8 @@ const defaultPy = process.platform === 'win32'
   ? path.join(appDir, '..', '.venv', 'Scripts', 'python.exe')
   : path.join(appDir, '..', '.venv', 'bin', 'python')
 const py = process.env.EMSOLVER_PY || defaultPy
+// EMSOLVER_ARGS (a JSON array) replaces the engine's arguments: tests run a portable node fake as `node fake.js`.
+const pyArgs = process.env.EMSOLVER_ARGS ? JSON.parse(process.env.EMSOLVER_ARGS) : ['-m', 'emsolver', 'serve']
 
 const argv = process.argv.slice(2)
 const pi = argv.indexOf('--port')
@@ -43,7 +45,7 @@ wss.on('listening', () => {
 })
 
 wss.on('connection', ws => {
-  const eng = spawn(py, ['-m', 'emsolver', 'serve'], { stdio: ['pipe', 'pipe', 'pipe'] })
+  const eng = spawn(py, pyArgs, { stdio: ['pipe', 'pipe', 'pipe'] })
   eng.stdout.setEncoding('utf8')
   eng.stderr.setEncoding('utf8')
   eng.stdin.on('error', () => {})
