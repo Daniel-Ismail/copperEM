@@ -68,6 +68,24 @@ export function constraintsHash(root = repoRoot) {
   return sha256(readFileSync(join(root, 'engine', 'packaging', 'sidecar-constraints.txt')))
 }
 
+const normName = (n) => n.toLowerCase().replace(/[-_.]+/g, '-')
+
+/** The exact pins of sidecar-constraints.txt as { normalised name: version }. A `; sys_platform == "win32"` marker
+ *  keeps a pin for Windows targets only. */
+export function constraintPins(text, windows) {
+  const pins = {}
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.replace(/#.*/, '').trim()
+    if (!line) continue
+    const [req, marker] = line.split(';').map((x) => x.trim())
+    const m = /^([A-Za-z0-9._-]+)==(\S+)$/.exec(req)
+    if (!m) throw new Error(`unreadable line in sidecar-constraints.txt: ${raw}`)
+    if (marker !== undefined && !(windows && /^sys_platform\s*==\s*["']win32["']$/.test(marker))) continue
+    pins[normName(m[1])] = m[2]
+  }
+  return pins
+}
+
 /** A refusal message, or null when the sidecar for `triple` is a real binary built from this tree (R57). */
 export function releaseCheck(dir, triple, root = repoRoot) {
   const p = sidecarPath(dir, triple)
@@ -80,7 +98,16 @@ export function releaseCheck(dir, triple, root = repoRoot) {
   try { m = JSON.parse(readFileSync(mp, 'utf8')) } catch { return `release bundle refused: the manifest ${mp} is unreadable (${rebuild})` }
   if (m.source_sha256 !== sourceHash(root)) return `release bundle refused: the engine source changed since ${p} was built (${rebuild})`
   if (m.constraints_sha256 !== constraintsHash(root)) return `release bundle refused: the sidecar constraints (engine/packaging/sidecar-constraints.txt) changed since ${p} was built (${rebuild})`
-  if (m.binary_sha256 && m.binary_sha256 !== sha256(readFileSync(p))) return `release bundle refused: the binary does not match its manifest ${mp} (${rebuild})`
+  if (typeof m.binary_sha256 !== 'string' || !m.binary_sha256) return `release bundle refused: the manifest ${mp} has no binary_sha256 (${rebuild})`
+  if (m.binary_sha256 !== sha256(readFileSync(p))) return `release bundle refused: the binary does not match its manifest ${mp} (${rebuild})`
+  if (!m.dependencies || typeof m.dependencies !== 'object') return `release bundle refused: the manifest ${mp} lists no dependencies (${rebuild})`
+  const installed = {}
+  for (const [name, version] of Object.entries(m.dependencies)) installed[normName(name)] = version
+  const pins = constraintPins(readFileSync(join(root, 'engine', 'packaging', 'sidecar-constraints.txt'), 'utf8'), triple.includes('windows'))
+  for (const [name, pin] of Object.entries(pins)) {
+    if (!(name in installed)) return `release bundle refused: ${name}==${pin} is pinned but not installed in the build (${rebuild})`
+    if (installed[name] !== pin) return `release bundle refused: ${name} ${installed[name]} was frozen but sidecar-constraints.txt pins ${pin} (${rebuild})`
+  }
   return null
 }
 
