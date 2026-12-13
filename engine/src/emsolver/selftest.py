@@ -12,6 +12,15 @@ import sys
 from importlib import metadata
 
 
+class SelfTestError(Exception):
+    """A wrong result. Raised explicitly: `assert` statements are removed under -O, PYTHONOPTIMIZE and PyInstaller --optimize."""
+
+
+def _require(ok: bool, message: str) -> None:
+    if not ok:
+        raise SelfTestError(message)
+
+
 def _laplacian(n: int):
     import scipy.sparse as sp
 
@@ -28,10 +37,10 @@ def check_pyamg() -> None:
     A = _laplacian(30)  # 900 unknowns, several AMG levels
     b = np.ones(A.shape[0])
     ml = pyamg.ruge_stuben_solver(A, max_coarse=50)
-    assert len(ml.levels) > 1, "pyamg built no coarse levels"
+    _require(len(ml.levels) > 1, "pyamg built no coarse levels")
     x, info = cg(A, b, rtol=1e-10, maxiter=200, M=ml.aspreconditioner())
     res = float(np.linalg.norm(b - A @ x) / np.linalg.norm(b))
-    assert info == 0 and res < 1e-8, f"pyamg-preconditioned CG residual {res:.2e} (info={info})"
+    _require(info == 0 and res < 1e-8, f"pyamg-preconditioned CG residual {res:.2e} (info={info})")
 
 
 def check_scipy() -> None:
@@ -42,16 +51,16 @@ def check_scipy() -> None:
     b = np.arange(A.shape[0], dtype=float)
     x = spsolve(A.tocsc(), b)
     res = float(np.linalg.norm(b - A @ x) / np.linalg.norm(b))
-    assert res < 1e-10, f"spsolve residual {res:.2e}"
+    _require(res < 1e-10, f"spsolve residual {res:.2e}")
 
 
 def check_shapely() -> None:
     from shapely.geometry import box
 
     a, b = box(0, 0, 2, 2), box(1, 1, 3, 3)
-    assert abs(a.intersection(b).area - 1.0) < 1e-9 and abs(a.union(b).area - 7.0) < 1e-9
+    _require(abs(a.intersection(b).area - 1.0) < 1e-9 and abs(a.union(b).area - 7.0) < 1e-9, "shapely intersection/union area is wrong")
     # rounded offset of a 2 x 2 square by 0.5: 4 + perimeter 8 * 0.5 + pi * 0.5^2
-    assert abs(a.buffer(0.5).area - (4 + 4 + 3.141592653589793 * 0.25)) < 0.02
+    _require(abs(a.buffer(0.5).area - (4 + 4 + 3.141592653589793 * 0.25)) < 0.02, "shapely buffer area is wrong")
 
 
 CHECKS = {"pyamg": check_pyamg, "scipy": check_scipy, "shapely": check_shapely}
