@@ -1,10 +1,12 @@
 // @vitest-environment node
 import { spawn, type ChildProcess } from 'node:child_process'
+import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { createServer } from 'node:net'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import WebSocket from 'ws'
-import { EngineClient } from './rpc'
+import { EngineClient, EngineError } from './rpc'
 import { WebSocketTransport } from './transport'
 import { decodeF32 } from './decode'
 import type { Rail } from './types'
@@ -32,24 +34,25 @@ function freePort(): Promise<number> {
   })
 }
 
+function startBridge(env: Record<string, string> = {}): Promise<{ proc: ChildProcess; url: string }> {
+  return freePort().then(port => new Promise((resolve, reject) => {
+    const proc = spawn(process.execPath, [path.join(appDir, 'dev', 'bridge.mjs'), '--port', String(port)], {
+      cwd: appDir, stdio: ['ignore', 'pipe', 'inherit'], env: { ...process.env, ...env },
+    })
+    let buf = ''
+    proc.stdout!.on('data', d => {
+      buf += d
+      const m = /bridge listening on (ws:\/\/127\.0\.0\.1:\d+)/.exec(buf)
+      if (m) resolve({ proc, url: m[1] })
+    })
+    proc.on('exit', code => reject(new Error(`bridge exited early: ${code}`)))
+  }))
+}
+
 let bridge: ChildProcess
 let url: string
 
-beforeAll(async () => {
-  const port = await freePort()
-  bridge = spawn(process.execPath, [path.join(appDir, 'dev', 'bridge.mjs'), '--port', String(port)], {
-    cwd: appDir, stdio: ['ignore', 'pipe', 'inherit'],
-  })
-  url = await new Promise<string>((resolve, reject) => {
-    let buf = ''
-    bridge.stdout!.on('data', d => {
-      buf += d
-      const m = /bridge listening on (ws:\/\/127\.0\.0\.1:\d+)/.exec(buf)
-      if (m) resolve(m[1])
-    })
-    bridge.on('exit', code => reject(new Error(`bridge exited early: ${code}`)))
-  })
-}, 30_000)
+beforeAll(async () => { ({ proc: bridge, url } = await startBridge()) }, 30_000)
 
 afterAll(() => { bridge?.kill() })
 
@@ -71,4 +74,40 @@ test('real engine: open, run DC, decode a map', async () => {
 test('an engine error keeps its code over the bridge', async () => {
   const c = new EngineClient(new WebSocketTransport(url))
   await expect(c.call('board.open', { path: '/nonexistent.kicad_pcb' })).rejects.toMatchObject({ code: 1002 })
+}, 30_000)
+
+test('pdn.run markers match the wire: M2 is [f_max, |Z|]', async () => {
+  const c = new EngineClient(new WebSocketTransport(url))
+  const b = await c.call('board.open', { path: DEMO })
+  const r = await c.call('pdn.run', { board_id: b.board_id, rail: DEMO_RAIL })
+  const { M2, M3 } = r.markers
+  expect(Array.isArray(M2)).toBe(true)
+  expect(M2).toHaveLength(2)
+  expect(M2.every(Number.isFinite)).toBe(true)
+  expect(M2[0]).toBe(r.f_max)
+  if (M3 !== null) { expect(M3).toHaveLength(2); expect(M3.every(Number.isFinite)).toBe(true) }
+}, 60_000)
+
+test('a dying engine: last unterminated line is delivered, socket closes with the exit code, pending calls reject', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'fake-engine-'))
+  const fake = path.join(dir, 'fake-engine.sh')
+  // Answers request id 1 without a trailing newline, then dies with code 3 while id 2 is still pending.
+  writeFileSync(fake, '#!/bin/sh\nread a\nread b\nprintf \'{"jsonrpc":"2.0","id":1,"result":{"ok":true}}\'\nexit 3\n')
+  chmodSync(fake, 0o755)
+  const { proc, url: u } = await startBridge({ EMSOLVER_PY: fake })
+  try {
+    const t = new WebSocketTransport(u)
+    const lines: string[] = []
+    t.onLine(l => lines.push(l))
+    const closed = new Promise<string>(res => t.onClose(res))
+    const c = new EngineClient(t)
+    const first = c.call('engine.version', {})
+    const second = c.call('engine.version', {})
+    const err = await second.then(() => null, e => e)
+    expect(err).toBeInstanceOf(EngineError)
+    expect(err.code).toBe(-1)
+    expect(lines).toEqual(['{"jsonrpc":"2.0","id":1,"result":{"ok":true}}'])
+    await expect(first).resolves.toEqual({ ok: true })
+    expect(await closed).toContain('3')
+  } finally { proc.kill() }
 }, 30_000)

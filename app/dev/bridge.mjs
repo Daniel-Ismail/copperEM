@@ -27,6 +27,12 @@ function lineSplitter(onLine) {
         if (line.trim()) onLine(line)
       }
     },
+    /** Emit a buffered last line that has no newline. */
+    flush() {
+      const line = buf
+      buf = ''
+      if (line.trim()) onLine(line)
+    },
   }
 }
 
@@ -53,8 +59,11 @@ wss.on('connection', ws => {
     exited = true
     if (ws.readyState === ws.OPEN) ws.close(1011, `engine failed to start: ${e.message}`.slice(0, 120))
   })
-  eng.on('exit', (code, signal) => {
+  // 'close' (not 'exit') fires after stdout/stderr are drained, so the engine's last output is not lost.
+  eng.on('close', (code, signal) => {
     exited = true
+    out.flush()
+    err.flush()
     engines.delete(eng)
     if (ws.readyState === ws.OPEN) ws.close(1011, `engine exited with code ${code ?? signal}`)
   })
