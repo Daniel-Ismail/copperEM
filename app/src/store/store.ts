@@ -63,6 +63,8 @@ export interface AppState {
   dc: DcState
   pdn: PdnState
   planemap?: PlaneMap
+  /** The engine's message when the last `pdn.planemap` call failed (e.g. `no plane pair for VDD/GND`); cleared by the next success. */
+  planemapError?: string
   cursorF?: number
   probes: Probe[]
   log: LogLine[]
@@ -193,7 +195,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       clearTimeout(planeTimer)
       set({
         geometry: {}, classes: [], classifying: false, buses: [], selection: EMPTY_SELECTION, probes: [], camera: null, activeRail: 0,
-        running: null, dc: { stale: false }, pdn: { stale: false }, planemap: undefined, cursorF: undefined, staleBanner: false,
+        running: null, dc: { stale: false }, pdn: { stale: false }, planemap: undefined, planemapError: undefined, cursorF: undefined, staleBanner: false,
         cursor: null,
       })
     }
@@ -372,8 +374,8 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
             const w = await call(() => client.call('pdn.planemap', { board_id: p.board.board_id, rail: r, f_hz: f }))
             if (my !== epoch || get().cursorF !== f) return
             const { z_ohm, ...rest } = w
-            set({ planemap: { ...rest, z: decodeF32(z_ohm, rest.nx * rest.ny) } })
-          } catch (e) { log('warn', `plane map: ${msg(e)}`); set({ planemap: undefined }) }
+            set({ planemap: { ...rest, z: decodeF32(z_ohm, rest.nx * rest.ny) }, planemapError: undefined })
+          } catch (e) { log('warn', `plane map: ${msg(e)}`); set({ planemap: undefined, planemapError: msg(e) }) }
         }, PLANE_MAP_DEBOUNCE_MS)
       },
 

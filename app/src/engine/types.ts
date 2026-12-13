@@ -143,7 +143,8 @@ export interface PdnResult {
   z_target: number
   f_max: number
   markers: { M1: [number, number] | null; M2: [number, number]; M3: [number, number] | null }
-  unconfirmed: boolean
+  /** Names of the unconfirmed models: decap groups and `VRM model` (a flag in older results). */
+  unconfirmed: string[] | boolean
   warnings: Warning[]
   decaps: DecapGroup[]
   share: Record<string, number[]>

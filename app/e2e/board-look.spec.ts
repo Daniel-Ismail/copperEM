@@ -121,6 +121,29 @@ test('right panel look: cursor, selection, distribution, setup and run quality a
   await page.screenshot({ path: `${OUT}task-14-right-panel-bottom.png`, clip: { x: 1300, y: 0, width: 300, height: 900 } })
 })
 
+test('PDN look: Z(f) plot hovered at 12 MHz with the linked plane map, tables and target derivation', async ({ page }) => {
+  const errors: string[] = []
+  page.on('pageerror', (e) => errors.push(String(e)))
+  await open(page, '&run=dc&view=pdn')
+  const plot = page.getByLabel('Z(f) plot')
+  await expect(plot).toBeVisible()
+  const box = (await plot.boundingBox())!
+  const f = await page.evaluate(() => (window as any).__board.store.getState().pdn.result.f as number[])
+  // x of 12 MHz on the log axis (plot margins 64 / 16 px)
+  const x = 64 + ((Math.log10(12e6) - Math.log10(f[0])) / (Math.log10(f[f.length - 1]) - Math.log10(f[0]))) * (box.width - 80)
+  await page.mouse.move(box.x + x, box.y + box.height / 2)
+  const card = page.getByRole('region', { name: 'Plane map at cursor' })
+  await expect(card.locator('canvas')).toBeVisible({ timeout: 10_000 })
+  await expect(card.getByText('rectangular approximation')).toBeVisible()
+  const hz = await page.evaluate(() => (window as any).__board.store.getState().cursorF as number)
+  expect(hz).toBeGreaterThan(11e6); expect(hz).toBeLessThan(13e6)
+  await expect(page.getByRole('table', { name: 'Markers' })).toBeVisible()
+  expect(await page.evaluate(() => document.scrollingElement!.scrollHeight <= window.innerHeight)).toBe(true)
+  await page.waitForTimeout(200)
+  await page.screenshot({ path: `${OUT}task-15-pdn.png` })
+  expect(errors).toEqual([])
+})
+
 test('in the browser: wheel zooms about the cursor without scrolling the page, drag pans', async ({ page }) => {
   const errors: string[] = []
   page.on('pageerror', (e) => errors.push(String(e)))
