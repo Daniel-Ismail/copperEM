@@ -33,7 +33,8 @@ export interface ProjectState {
 export type DcResult = Omit<DcResultWire, 'drop_mv' | 'j_a_per_mm'> & { drop: Float32Array[]; j: Float32Array[] }
 export type PlaneMap = Omit<PlaneMapWire, 'z_ohm'> & { z: Float32Array }
 export interface Probe { id: number; layer: string; x: number; y: number }
-export interface Selection { nets: string[]; parts: string[]; zones: string[]; isolate: boolean }
+/** `vias` holds board-geometry via indices as strings (R29): the position in `LayerGeometry.vias` of the first layer that lists them. */
+export interface Selection { nets: string[]; parts: string[]; zones: string[]; vias: string[]; isolate: boolean }
 export type ZoomTarget = { kind: 'box'; box: Box } | { kind: 'fit' } | { kind: 'in' } | { kind: 'out' } | { kind: 'selection' }
 export interface DcState {
   jobId?: string; progress?: DcProgress; result?: DcResult; error?: string; stale: boolean
@@ -93,7 +94,7 @@ export interface AppState {
   setTool(t: Tool): void
   setCursor(c: { x: number; y: number; layer: string } | null): void
   setHint(h: string): void
-  select(kind: 'net' | 'part' | 'zone', id: string, opts?: { add?: boolean }): void
+  select(kind: 'net' | 'part' | 'zone' | 'via', id: string, opts?: { add?: boolean }): void
   selectBus(name: string, opts?: { add?: boolean }): void
   setIsolate(on: boolean): void
   clearSelection(): void
@@ -107,7 +108,7 @@ export interface AppState {
 
 export type AppStore = StoreApi<AppState>
 
-const EMPTY_SELECTION: Selection = { nets: [], parts: [], zones: [], isolate: false }
+const EMPTY_SELECTION: Selection = { nets: [], parts: [], zones: [], vias: [], isolate: false }
 const EMPTY_RAIL: Rail = { net: '', voltage: 0, source: { ref: '' }, sinks: [] }
 const PLANE_MAP_DEBOUNCE_MS = 120
 const DC_EVICTED = 1004
@@ -381,17 +382,17 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       setHint: hint => set({ hint }),
 
       select(kind, id, opts) {
-        const key = kind === 'net' ? 'nets' : kind === 'part' ? 'parts' : 'zones'
+        const key = kind === 'net' ? 'nets' : kind === 'part' ? 'parts' : kind === 'zone' ? 'zones' : 'vias'
         set(s => opts?.add
           ? { selection: { ...s.selection, [key]: toggle(s.selection[key], id) } }
-          : { selection: { nets: [], parts: [], zones: [], isolate: s.selection.isolate, [key]: [id] } })
+          : { selection: { ...EMPTY_SELECTION, isolate: s.selection.isolate, [key]: [id] } })
       },
       selectBus(name, opts) {
         const bus = get().buses.find(b => b.name === name)
         if (!bus) return
         set(s => ({
           selection: { ...s.selection, nets: opts?.add ? [...new Set([...s.selection.nets, ...bus.nets])] : [...bus.nets],
-            ...(opts?.add ? {} : { parts: [], zones: [] }) },
+            ...(opts?.add ? {} : { parts: [], zones: [], vias: [] }) },
         }))
       },
       setIsolate: isolate => set(s => ({ selection: { ...s.selection, isolate } })),

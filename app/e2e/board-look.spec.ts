@@ -95,6 +95,32 @@ test('classification look: net table, sources and rules after a DC and PDN run',
   await page.screenshot({ path: `${OUT}task-13-classification.png` })
 })
 
+test('right panel look: cursor, selection, distribution, setup and run quality after a DC and PDN run', async ({ page }) => {
+  await open(page, '&run=dc')
+  const panel = page.getByRole('complementary', { name: 'Right panel' })
+  await expect(panel).toBeVisible()
+  await page.evaluate(() => (window as any).__board.store.getState().select('part', 'U1'))
+  const [hx, hy] = await pagePoint(page, 58.5, 24.2)
+  await page.mouse.move(hx, hy)
+  await expect(panel.getByRole('region', { name: 'Cursor' }).getByText(/^\d+\.\d\d mV$/)).toBeVisible()
+  await expect(panel.getByRole('region', { name: 'Cursor' }).getByText(/converged/)).toBeVisible()
+  await expect(panel.getByRole('region', { name: 'Selection' }).getByText(/converged/)).toBeVisible()
+  await expect(panel.getByRole('button', { name: 'Run all' })).toBeEnabled()
+  await expect(panel.locator('canvas[data-histogram]')).toBeVisible()
+  // one internal scroller: the page itself never scrolls, no section header wraps
+  expect(await page.evaluate(() => document.scrollingElement!.scrollHeight <= window.innerHeight)).toBe(true)
+  expect(await panel.locator('.ph').evaluateAll((els) => els.every((e) => e.scrollWidth <= e.clientWidth))).toBe(true)
+  await page.screenshot({ path: `${OUT}task-14-right-panel.png` })
+  // the column scrolls on its own: 40 px into Selection its header is pinned to the top of the column
+  const setup = panel.getByRole('region', { name: 'Selection' })
+  const top = (await setup.boundingBox())!.y - (await panel.boundingBox())!.y
+  await panel.evaluate((el, y) => { el.scrollTop = y }, top + 40)
+  expect(await panel.evaluate((el) => el.scrollTop)).toBeGreaterThan(top)
+  expect((await setup.locator('.ph').boundingBox())!.y).toBeCloseTo((await panel.boundingBox())!.y, 0)
+  await panel.evaluate((el) => { el.scrollTop = el.scrollHeight })
+  await page.screenshot({ path: `${OUT}task-14-right-panel-bottom.png`, clip: { x: 1300, y: 0, width: 300, height: 900 } })
+})
+
 test('in the browser: wheel zooms about the cursor without scrolling the page, drag pans', async ({ page }) => {
   const errors: string[] = []
   page.on('pageerror', (e) => errors.push(String(e)))

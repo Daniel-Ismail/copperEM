@@ -4,7 +4,7 @@ import { buildNetColours, buildNetState, fitInView, LEGEND_W, RULER_L, RULER_T, 
 import { CLASS_COLOURS } from '../theme/classes'
 
 const nets = ['GND', 'VDD', 'SIG']
-const none = { nets: [], parts: [], zones: [], isolate: false }
+const none = { nets: [], parts: [], zones: [], vias: [], isolate: false }
 
 test('fitInView centres the box in the area right of and below the rulers, left of the legend when shown', () => {
   const b = { x0: 0, y0: 0, x1: 100, y1: 40 }
