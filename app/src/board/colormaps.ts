@@ -89,7 +89,8 @@ export const COLORMAPS: Record<ColormapName, Uint8Array> = {
 }
 
 export type ScaleMode = 'linear' | 'log' | 'percentile'
-export type ScaleResult = { t: Float32Array; lo: number; hi: number; ticks: { t: number; label: string }[] }
+/** `toT` maps any value the way the map's own values were mapped (the legend and the contour use it too). */
+export type ScaleResult = { t: Float32Array; lo: number; hi: number; ticks: { t: number; label: string }[]; toT: (x: number) => number }
 
 /** Compact number label, no units: 3 significant digits, exponent form outside 1e-3..1e6. */
 export function formatTick(v: number): string {
@@ -121,7 +122,7 @@ export function scaleValues(v: Float32Array, mode: ScaleMode, range?: [number, n
     if (x > max) max = x
     if (x > 0 && x < minPos) minPos = x
   }
-  if (min > max) return { t, lo: 0, hi: 1, ticks: [] }
+  if (min > max) return { t, lo: 0, hi: 1, ticks: [], toT: () => NaN }
 
   if (mode === 'percentile') {
     const sorted = Float32Array.from(v.filter(Number.isFinite)).sort()
@@ -137,9 +138,10 @@ export function scaleValues(v: Float32Array, mode: ScaleMode, range?: [number, n
       return a
     }
     const denom = Math.max(n - 1, 1)
-    for (let i = 0; i < v.length; i++) if (Number.isFinite(v[i])) t[i] = first(v[i]) / denom
+    const toT = (x: number) => Math.min(1, first(x) / denom)
+    for (let i = 0; i < v.length; i++) if (Number.isFinite(v[i])) t[i] = toT(v[i])
     const ticks = [0, 0.25, 0.5, 0.75, 1].map((q) => ({ t: q, label: formatTick(sorted[Math.round(q * (n - 1))]) }))
-    return { t, lo: min, hi: max, ticks }
+    return { t, lo: min, hi: max, ticks, toT }
   }
 
   if (mode === 'log') {
@@ -148,24 +150,23 @@ export function scaleValues(v: Float32Array, mode: ScaleMode, range?: [number, n
     const lo = range ? (range[0] > 0 ? range[0] : floor) : Math.max(Number.isFinite(minPos) ? minPos : floor, floor)
     const l0 = Math.log10(lo)
     const span = Math.log10(hi) - l0
-    for (let i = 0; i < v.length; i++) {
-      if (!Number.isFinite(v[i])) continue
-      t[i] = v[i] <= lo || !(span > 0) ? 0 : clamp01((Math.log10(v[i]) - l0) / span)
-    }
+    const toT = (x: number) => (x <= lo || !(span > 0) ? 0 : clamp01((Math.log10(x) - l0) / span))
+    for (let i = 0; i < v.length; i++) if (Number.isFinite(v[i])) t[i] = toT(v[i])
     const ticks: ScaleResult['ticks'] = []
     if (span > 0) {
       for (let k = Math.ceil(l0 - 1e-6); k <= Math.floor(Math.log10(hi) + 1e-6); k++) {
         ticks.push({ t: clamp01((k - l0) / span), label: formatTick(Math.pow(10, k)) })
       }
-      if (ticks.length < 2) return { t, lo, hi, ticks: [{ t: 0, label: formatTick(lo) }, { t: 1, label: formatTick(hi) }] }
+      if (ticks.length < 2) return { t, lo, hi, ticks: [{ t: 0, label: formatTick(lo) }, { t: 1, label: formatTick(hi) }], toT }
     }
-    return { t, lo, hi, ticks }
+    return { t, lo, hi, ticks, toT }
   }
 
   const lo = range ? range[0] : min
   const hi = range ? range[1] : max
   const span = hi - lo
-  for (let i = 0; i < v.length; i++) if (Number.isFinite(v[i])) t[i] = span > 0 ? clamp01((v[i] - lo) / span) : 0
+  const toT = (x: number) => (span > 0 ? clamp01((x - lo) / span) : 0)
+  for (let i = 0; i < v.length; i++) if (Number.isFinite(v[i])) t[i] = toT(v[i])
   const ticks: ScaleResult['ticks'] = []
   if (span > 0) {
     const rough = span / 5
@@ -178,5 +179,17 @@ export function scaleValues(v: Float32Array, mode: ScaleMode, range?: [number, n
   } else {
     ticks.push({ t: 0, label: formatTick(lo) })
   }
-  return { t, lo, hi, ticks }
+  return { t, lo, hi, ticks, toT }
+}
+
+/**
+ * The threshold (e.g. the DC drop budget, in the map's unit) in the map's t-space, through the same mapping as the map
+ * and its legend (`scale.toT`), so the contour also sits right on a percentile or log scale. null without a budget, or
+ * when the budget lies outside the map's values (nothing crosses it, and the legend has no place for it).
+ */
+export function budgetToT(budget: number | null | undefined, scale: ScaleResult): number | null {
+  if (budget === null || budget === undefined || !Number.isFinite(budget) || !(budget > 0)) return null
+  if (!(scale.hi >= scale.lo) || budget < scale.lo || budget > scale.hi || !scale.ticks.length) return null
+  const t = scale.toT(budget)
+  return Number.isFinite(t) ? t : null
 }

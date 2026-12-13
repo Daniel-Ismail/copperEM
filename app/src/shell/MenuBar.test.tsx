@@ -72,3 +72,14 @@ test('the menu bar never wraps', () => {
   expect(bar.hasAttribute('data-nowrap')).toBe(true)
   expect(screen.getByText('demo.kicad_pcb · 4 layers')).toBeTruthy()
 })
+
+test('the menu bar carries the CopperEM brand: the 16 px mark (C trace only) and "Copper" + "EM"', () => {
+  render(<MenuBar menus={menus()} />)
+  const bar = screen.getByRole('menubar')
+  expect(within(bar).getByText('Copper')).toBeTruthy()
+  expect(within(bar).getByText('EM')).toBeTruthy()
+  expect(within(bar).queryByText('EM Solver')).toBeNull()
+  const mark = bar.querySelector('svg[viewBox="0 0 64 64"]')!
+  expect(mark.getAttribute('width')).toBe('16')
+  expect(mark.querySelectorAll('path')).toHaveLength(1)
+})

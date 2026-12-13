@@ -24,7 +24,8 @@ class StubRenderer {
   setLayersCalls = 0
   netStates: Uint8Array[] = []
   netColors: (Uint8Array | null)[] = []
-  heat: { layer: string | null; t: Float32Array; opacity: number }[] = []
+  heat: { layer: string | null; t: Float32Array; opacity: number; contourT: number | null | undefined }[] = []
+  overlay: string[][] = []
   styles: Record<string, { visible?: boolean }> = {}
   active: string | null = null
   setLayers() { this.setLayersCalls++ }
@@ -32,7 +33,8 @@ class StubRenderer {
   setActiveLayer(l: string | null) { this.active = l }
   setNetState(s: Uint8Array) { this.netStates.push(s) }
   setNetColors(c: Uint8Array | null) { this.netColors.push(c) }
-  setHeatmap(layer: string | null, _g: unknown, t: Float32Array, _lut: unknown, opacity: number) { this.heat.push({ layer, t, opacity }) }
+  setHeatmap(layer: string | null, _g: unknown, t: Float32Array, _lut: unknown, opacity: number, contourT?: number | null) { this.heat.push({ layer, t, opacity, contourT }) }
+  setOverlayLayers(names: string[]) { this.overlay.push([...names]) }
   setOutline() {}
   render() { this.renders++ }
   stats() { return { drawCalls: 0, triangles: 0 } }
@@ -497,6 +499,40 @@ test('Voltage drop draws the active layer map at 0.85; Current density swaps the
   act(() => store.getState().setView({ overlay: 'none' }))
   expect(stub.heat.at(-1)!.layer).toBeNull()
   expect(screen.queryByText('|J| [A/mm]')).toBeNull()
+})
+
+test('traces over the heatmap: every other layer goes above it, back to front; none when the flag is off', async () => {
+  await store.getState().runDc()
+  mount()
+  act(() => store.getState().setView({ overlay: 'drop' }))
+  expect(stub.overlay.at(-1)).toEqual(['B.Cu', 'In1.Cu', 'F.Cu']) // the active In2.Cu stays under the map
+  act(() => store.getState().setView({ tracesOverHeat: false }))
+  expect(stub.overlay.at(-1)).toEqual([])
+  act(() => store.getState().setView({ tracesOverHeat: true, activeLayer: 'F.Cu' }))
+  expect(stub.overlay.at(-1)).toEqual(['B.Cu', 'In2.Cu', 'In1.Cu'])
+})
+
+test('threshold contour: the drop map passes the budget mapped through the legend scale, and the legend marks it', async () => {
+  client.on('dc.result', { ...dcWire, budget_v: 0.015 }) // 15 mV, inside the In2.Cu map (12.34 .. 20 mV)
+  await store.getState().runDc()
+  mount()
+  act(() => store.getState().setView({ overlay: 'drop', scale: 'linear' }))
+  expect(stub.heat.at(-1)!.contourT).toBeCloseTo((15 - 12.34) / (20 - 12.34), 5)
+  expect(screen.getByTestId('legend-mark').textContent).toBe('15 mV budget')
+  act(() => store.getState().setView({ contour: false }))
+  expect(stub.heat.at(-1)!.contourT).toBeNull()
+  expect(screen.queryByTestId('legend-mark')).toBeNull()
+  act(() => store.getState().setView({ contour: true, overlay: 'j' })) // current density: no budget to draw
+  expect(stub.heat.at(-1)!.contourT).toBeNull()
+  expect(screen.queryByTestId('legend-mark')).toBeNull()
+})
+
+test('threshold contour: a budget outside the map draws no contour and no legend mark', async () => {
+  await store.getState().runDc() // 30 mV budget over a 12.34 .. 20 mV map
+  mount()
+  act(() => store.getState().setView({ overlay: 'drop' }))
+  expect(stub.heat.at(-1)!.contourT).toBeNull()
+  expect(screen.queryByTestId('legend-mark')).toBeNull()
 })
 
 test('a colormap change keeps the same t array (LUT-only upload)', async () => {

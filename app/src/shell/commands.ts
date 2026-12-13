@@ -127,7 +127,7 @@ export function buildMenus(m: MenuState, c: Commands, about: () => void): Menu[]
       { label: 'Restart engine', onSelect: () => { void c.restart().catch(() => {}) }, disabled: m.running },
     ] },
     { label: 'Help', items: [
-      { label: 'About EM Solver', onSelect: about },
+      { label: 'About CopperEM', onSelect: about },
     ] },
   ]
 }

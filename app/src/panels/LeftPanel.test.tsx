@@ -159,6 +159,19 @@ test('display panel: silkscreen and trace colour', async () => {
   expect(screen.getByText('By layer (KiCad)')).toBeTruthy()
 })
 
+test('display panel: signal traces over the heatmap and the threshold contour', async () => {
+  await setup(NETS)
+  mount()
+  const traces = screen.getByRole('checkbox', { name: 'Signal traces over heatmap' }) as HTMLInputElement
+  const contour = screen.getByRole('checkbox', { name: 'Threshold contour' }) as HTMLInputElement
+  expect(traces.checked).toBe(true)
+  expect(contour.checked).toBe(true)
+  fireEvent.click(traces)
+  expect(store.getState().view.tracesOverHeat).toBe(false)
+  fireEvent.click(contour)
+  expect(store.getState().view.contour).toBe(false)
+})
+
 test('net hint shows the layer with the most copper', async () => {
   await setup(NETS)
   mount()

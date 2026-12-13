@@ -54,4 +54,29 @@ describe('mesh', () => {
     const i2 = buildLayerMesh(geom({ layer: 'In2.Cu', vias }), ids)
     expect(i2.vias.length).toBe(8)
   })
+  test('pour rings (those holding a zone fill) come after the rest; signalCount counts the indices before them', () => {
+    const ids = netIdsFor(['GND', 'SIG'])
+    // GND: a pour (0..10 x 0..10, unioned with a pad sticking out) and a separate pad island; SIG: one track
+    const pour = [[0, 0], [10, 0], [10, 10], [5, 10], [5, 12], [4, 12], [4, 10], [0, 10]] as [number, number][]
+    const m = buildLayerMesh(geom({
+      nets: {
+        GND: [{ outer: pour, holes: [sq(2, 2, 3, 3)] }, { outer: sq(20, 0, 21, 1), holes: [] }],
+        SIG: [{ outer: sq(12, 0, 13, 5), holes: [] }],
+      },
+      // fractured fill: the hole turned into a notch with a 0.1 um slit to the top edge
+      zones: [{ net: 'GND', rings: [[[0, 0], [2, 0], [2, 2], [3, 2], [3, 3], [2.00005, 3], [2.00005, 0], [10, 0], [10, 10], [0, 10]]] }],
+    }), ids)
+    expect(m.signalCount).toBe(12) // GND island (2 triangles) + SIG track (2 triangles)
+    const head = Array.from(m.indices.slice(0, m.signalCount)).map((i) => m.netId[i])
+    expect(new Set(head)).toEqual(new Set([1, 2]))
+    const tail = Array.from(m.indices.slice(m.signalCount)).map((i) => m.netId[i])
+    expect(tail.length).toBeGreaterThan(0)
+    expect(new Set(tail)).toEqual(new Set([1]))
+    // every pour index points into the pour ring's vertices (the island's x is 20..21, the track's 12..13)
+    for (const i of m.indices.slice(m.signalCount)) expect(m.positions[i * 2]).toBeLessThanOrEqual(10)
+  })
+  test('without zones every ring is signal copper', () => {
+    const m = buildLayerMesh(geom({ nets: { A: [{ outer: sq(0, 0, 1, 1), holes: [] }] } }), netIdsFor(['A']))
+    expect(m.signalCount).toBe(m.indices.length)
+  })
 })

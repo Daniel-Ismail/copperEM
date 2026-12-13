@@ -1,4 +1,4 @@
-import { COLORMAPS, scaleValues } from './colormaps'
+import { budgetToT, COLORMAPS, scaleValues } from './colormaps'
 
 const px = (m: Uint8Array, i: number) => [...m.slice(i * 4, i * 4 + 4)]
 
@@ -81,5 +81,35 @@ describe('scaleValues', () => {
   test('compact labels carry no units', () => {
     const r = scaleValues(new Float32Array([0, 0.00005, 1.5e7]), 'linear', [0, 2e7])
     for (const t of r.ticks) expect(t.label).toMatch(/^-?[0-9.]+(e-?[0-9]+)?$/)
+  })
+})
+
+describe('budgetToT', () => {
+  const v = Float32Array.from([10, 20, 30, 40, 50, NaN])
+  test('linear: the budget maps through the same scale as the map and the legend', () => {
+    const sc = scaleValues(v, 'linear')
+    expect(budgetToT(25, sc)).toBeCloseTo(0.375, 9) // (25 - 10) / (50 - 10)
+    expect(budgetToT(10, sc)).toBe(0)
+    expect(budgetToT(50, sc)).toBe(1)
+  })
+  test('percentile: the budget takes the rank fraction a map value of that size would get', () => {
+    const sc = scaleValues(v, 'percentile')
+    expect(budgetToT(30, sc)).toBeCloseTo(sc.t[2], 9) // exactly a map value: the same t
+    expect(budgetToT(25, sc)).toBeCloseTo(0.5, 9) // 2 of the 4 gaps lie below it
+    expect(budgetToT(25, sc)).not.toBeCloseTo(budgetToT(25, scaleValues(v, 'linear'))!, 3)
+  })
+  test('log: decades', () => {
+    const sc = scaleValues(Float32Array.from([1, 10, 100]), 'log')
+    expect(budgetToT(10, sc)).toBeCloseTo(0.5, 9)
+  })
+  test('null without a budget, or when the budget lies outside the map (no crossing to draw)', () => {
+    const sc = scaleValues(v, 'linear')
+    expect(budgetToT(undefined, sc)).toBeNull()
+    expect(budgetToT(null, sc)).toBeNull()
+    expect(budgetToT(NaN, sc)).toBeNull()
+    expect(budgetToT(0, sc)).toBeNull()
+    expect(budgetToT(5, sc)).toBeNull()
+    expect(budgetToT(60, sc)).toBeNull()
+    expect(budgetToT(25, scaleValues(Float32Array.from([NaN]), 'linear'))).toBeNull()
   })
 })

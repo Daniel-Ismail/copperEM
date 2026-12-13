@@ -553,3 +553,11 @@ test('opening a project mid-run clears the run phase', async () => {
   release(); await run
   expect(s.getState().phase).toBeNull()
 })
+
+test('board display flags: traces over the heatmap and the threshold contour default on; setView toggles them', () => {
+  expect(s.getState().view).toMatchObject({ tracesOverHeat: true, contour: true })
+  s.getState().setView({ tracesOverHeat: false })
+  expect(s.getState().view).toMatchObject({ tracesOverHeat: false, contour: true, dimUnselected: true })
+  s.getState().setView({ contour: false })
+  expect(s.getState().view).toMatchObject({ tracesOverHeat: false, contour: false })
+})

@@ -1,8 +1,9 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import type { PdnResult } from '../engine/types'
 import { useApp, useAppStore } from '../store/context'
-import { MARGIN, fmtEng, logScale, logTicks, nearestIndex } from './axes'
+import { MARGIN, fmtEng, logScale, logTicks, nearestIndex, yRange } from './axes'
+import { curvePoints, legendCorner, lineLabelBoxes, markerLabelBoxes, plotFrame, type Corner } from './placement'
 
 /** Muted, distinct colours of the per-bank curves and the matching swatches of the decap table (mockup bank colours). */
 const BANK_COLOURS = ['#FFB86B', '#6BE3D2', '#C9A7FF', '#FF9ECF', '#9AA2AD', '#8FBF7F', '#D9A441', '#7FB0E8']
@@ -22,12 +23,6 @@ export interface DrawArgs {
   tags: string[]
 }
 
-/** y axis range (Ω): min(z_lo, z_target) / 2 up to max(z_hi) × 2. */
-export function yRange(r: PdnResult): [number, number] {
-  const fin = (a: number[] | undefined) => (a ?? []).filter((v) => Number.isFinite(v) && v > 0)
-  const lo = fin(r.z_lo.length === r.f.length ? r.z_lo : r.z), hi = fin(r.z_hi.length === r.f.length ? r.z_hi : r.z)
-  return [Math.min(...lo, ...fin(r.z), r.z_target) / 2, Math.max(...hi, ...fin(r.z)) * 2]
-}
 
 export function drawZPlot(ctx: CanvasRenderingContext2D, a: DrawArgs) {
   const { w, h, result: r } = a
@@ -177,6 +172,8 @@ export function ZPlot({ result, tags }: { result: PdnResult; tags: string[] }) {
   const [size, setSize] = useState({ w: 0, h: 0 })
   const box = useRef<HTMLDivElement>(null)
   const canvas = useRef<HTMLCanvasElement>(null)
+  const legend = useRef<HTMLDivElement>(null)
+  const [legendSize, setLegendSize] = useState({ w: 0, h: 0 })
 
   useLayoutEffect(() => {
     const el = box.current
@@ -219,6 +216,24 @@ export function ZPlot({ result, tags }: { result: PdnResult; tags: string[] }) {
   }
 
   const names = Object.keys(result.z_elem)
+  const legendOn = showBanks && names.length > 0
+  const nameKey = names.join('\n')
+  useLayoutEffect(() => {
+    const el = legend.current
+    const next = el ? { w: el.offsetWidth, h: el.offsetHeight } : { w: 0, h: 0 }
+    setLegendSize((s) => (s.w === next.w && s.h === next.h ? s : next))
+  }, [legendOn, nameKey])
+  // The legend goes to the plot corner with the fewest curve points under it and never over a marker or line label.
+  const corner: Corner = useMemo(() => {
+    if (!legendOn || size.w <= 0 || size.h <= 0 || legendSize.w <= 0) return 'tr'
+    const yr = yRange(result)
+    const labels = [...markerLabelBoxes(result, size.w, size.h, yr), ...lineLabelBoxes(result, size.w, size.h, yr)]
+    return legendCorner(plotFrame(size.w, size.h), legendSize, curvePoints(result, size.w, size.h, yr, showBanks), labels)
+  }, [legendOn, size, legendSize, result, showBanks])
+  const at: React.CSSProperties = {
+    [corner[0] === 't' ? 'top' : 'bottom']: corner[0] === 't' ? MARGIN.t + 6 : MARGIN.b + 6,
+    [corner[1] === 'r' ? 'right' : 'left']: corner[1] === 'r' ? MARGIN.r + 8 : MARGIN.l + 8,
+  }
   return (
     <div style={{ display: 'flex', flexDirection: 'column', flex: '1 1 auto', minHeight: 0, minWidth: 0 }}>
       <div role="toolbar" aria-label="Plot options" className="nosb" style={{
@@ -237,9 +252,9 @@ export function ZPlot({ result, tags }: { result: PdnResult; tags: string[] }) {
           <canvas ref={canvas} role="application" aria-label="Z(f) plot" tabIndex={0}
             onMouseMove={onMove} onKeyDown={onKey}
             style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', display: 'block', cursor: 'crosshair', outline: 'none' }} />
-          {showBanks && names.length > 0 && (
-            <div data-legend style={{
-              position: 'absolute', top: MARGIN.t + 6, right: MARGIN.r + 8, display: 'flex', flexDirection: 'column', gap: 3, padding: '5px 8px',
+          {legendOn && (
+            <div ref={legend} data-legend data-corner={corner} style={{
+              position: 'absolute', ...at, display: 'flex', flexDirection: 'column', gap: 3, padding: '5px 8px',
               background: 'rgba(15,17,20,.82)', border: '1px solid var(--line-soft)', borderRadius: 2, pointerEvents: 'none', maxWidth: 200,
             }}>
               {names.map((n) => (

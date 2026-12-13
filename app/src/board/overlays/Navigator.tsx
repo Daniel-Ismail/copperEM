@@ -1,18 +1,59 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useMemo, useRef } from 'react'
 import type { GridInfo, Ring } from '../../engine/types'
 import { screenToWorld, type Box, type Camera } from '../camera'
 import { RULER_L, type Area } from '../view'
 
 const NAV_W = 156
 const MARGIN_MM = 2
+/** At most this many copper rings (the largest by area) are drawn into the thumbnail; the rest are below a pixel. */
+export const NAV_RING_CAP = 4000
 export type NavHeat = { grid: GridInfo; t: Float32Array; lut: Uint8Array; opacity: number }
 
-/** Mini-map at the bottom left (mockup): board thumbnail with the active layer and heatmap, viewport rectangle; click recentres. */
-export function Navigator({ box, outline, rings, colour, heat, cam, w, h, area, onCentre }: {
+function outerArea(r: Ring): number {
+  const o = r.outer
+  let a = 0
+  for (let i = 0, j = o.length - 1; i < o.length; j = i++) a += o[j][0] * o[i][1] - o[i][0] * o[j][1]
+  return Math.abs(a) / 2
+}
+
+/** The `cap` largest rings by outline area (all of them when there are no more than `cap`). */
+export function largestRings(rings: Ring[], cap = NAV_RING_CAP): Ring[] {
+  if (rings.length <= cap) return rings
+  const areas = rings.map(outerArea)
+  const idx = Array.from(rings.keys()).sort((a, b) => areas[b] - areas[a])
+  return idx.slice(0, cap).map((i) => rings[i])
+}
+
+/** The heatmap as a small canvas, one pixel per cell (NaN cells transparent). */
+function heatImage(heat: NavHeat): HTMLCanvasElement | null {
+  const { grid: g, t, lut } = heat
+  if (typeof ImageData === 'undefined') return null
+  const img = new ImageData(g.nx, g.ny)
+  const px = img.data
+  for (let i = 0; i < t.length && i < g.nx * g.ny; i++) {
+    const v = t[i]
+    if (Number.isNaN(v)) continue
+    const k = Math.round(Math.max(0, Math.min(1, v)) * 255) * 4
+    px[i * 4] = lut[k]; px[i * 4 + 1] = lut[k + 1]; px[i * 4 + 2] = lut[k + 2]; px[i * 4 + 3] = 255
+  }
+  const off = document.createElement('canvas')
+  off.width = g.nx; off.height = g.ny
+  off.getContext('2d')?.putImageData(img, 0, 0)
+  return off
+}
+
+/**
+ * Mini-map at the bottom left (mockup): board thumbnail with the active layer and heatmap, viewport rectangle; click
+ * recentres. The thumbnail canvas is drawn once per change of geometry, heat or layer visibility (at most NAV_RING_CAP
+ * rings); a camera move only moves the SVG viewport rectangle over it.
+ */
+export function Navigator({ box, outline, rings, colour, visible = true, heat, cam, w, h, area, onCentre }: {
   box: Box
   outline: [number, number][]
   rings: Ring[]
   colour: string
+  /** false when the active layer is hidden: the thumbnail shows no copper */
+  visible?: boolean
   heat: NavHeat | null
   cam: Camera
   w: number
@@ -29,6 +70,8 @@ export function Navigator({ box, outline, rings, colour, heat, cam, w, h, area, 
   const ny = (y: number) => oy + (y - nb.y0) * s
 
   const canvas = useRef<HTMLCanvasElement>(null)
+  const shown = useMemo(() => largestRings(rings), [rings])
+  const heatImg = useMemo(() => (heat ? heatImage(heat) : null), [heat])
   useEffect(() => {
     const c = canvas.current
     const ctx = c?.getContext('2d')
@@ -43,23 +86,15 @@ export function Navigator({ box, outline, rings, colour, heat, cam, w, h, area, 
       ctx.beginPath(); ring(outline); ctx.closePath()
       ctx.fillStyle = '#03182E'; ctx.fill()
     }
-    ctx.beginPath()
-    for (const r of rings) { ring(r.outer); ctx.closePath(); for (const hole of r.holes) { ring(hole); ctx.closePath() } }
-    ctx.globalAlpha = 0.35; ctx.fillStyle = colour; ctx.fill('evenodd'); ctx.globalAlpha = 1
-    if (heat) {
-      const { grid: g, t, lut } = heat
-      const img = new ImageData(g.nx, g.ny)
-      for (let i = 0; i < t.length; i++) {
-        const v = t[i]
-        if (Number.isNaN(v)) continue
-        const k = Math.round(Math.max(0, Math.min(1, v)) * 255) * 4
-        img.data.set([lut[k], lut[k + 1], lut[k + 2], 255], i * 4)
-      }
-      const off = document.createElement('canvas')
-      off.width = g.nx; off.height = g.ny
-      off.getContext('2d')?.putImageData(img, 0, 0)
+    if (visible) {
+      ctx.beginPath()
+      for (const r of shown) { ring(r.outer); ctx.closePath(); for (const hole of r.holes) { ring(hole); ctx.closePath() } }
+      ctx.globalAlpha = 0.35; ctx.fillStyle = colour; ctx.fill('evenodd'); ctx.globalAlpha = 1
+    }
+    if (heat && heatImg) {
+      const g = heat.grid
       ctx.globalAlpha = heat.opacity
-      ctx.drawImage(off, nx(g.x0_mm), ny(g.y0_mm), g.nx * g.h_mm * s, g.ny * g.h_mm * s)
+      ctx.drawImage(heatImg, nx(g.x0_mm), ny(g.y0_mm), g.nx * g.h_mm * s, g.ny * g.h_mm * s)
       ctx.globalAlpha = 1
     }
     if (outline.length > 2) {
@@ -67,7 +102,7 @@ export function Navigator({ box, outline, rings, colour, heat, cam, w, h, area, 
       ctx.strokeStyle = '#6A717B'; ctx.lineWidth = 1; ctx.stroke()
     }
     // nx / ny depend only on `box` and H: the thumbnail redraws on new data, not on camera moves.
-  }, [box, H, outline, rings, colour, heat])
+  }, [box, H, outline, shown, colour, visible, heat, heatImg])
 
   const [vx0, vy0] = screenToWorld(cam, w, h, area.x, area.y)
   const [vx1, vy1] = screenToWorld(cam, w, h, area.x + area.w, area.y + area.h)

@@ -1,5 +1,7 @@
 import { test, expect, type Page } from '@playwright/test'
 import { fileURLToPath } from 'node:url'
+import { yRange } from '../src/plots/axes'
+import { markerLabelBoxes } from '../src/plots/placement'
 
 // The real app (index.html, src/main.tsx) on the real engine through the dev bridge: the assembled window.
 // Screenshots go to the SDD workspace for the visual check against docs/mockup/board-zoomed.png.
@@ -81,6 +83,26 @@ for (const vp of [{ width: 1920, height: 1080 }, { width: 1280, height: 720 }]) 
   })
 }
 
+test('CopperEM branding: window title, menu bar mark and wordmark, Help > About CopperEM', async ({ page }) => {
+  await page.setViewportSize({ width: 1600, height: 900 })
+  await openApp(page)
+  await expect(page).toHaveTitle('CopperEM')
+  const bar = page.getByRole('menubar')
+  await expect(bar.getByText('Copper', { exact: true })).toBeVisible()
+  await expect(bar.getByText('EM', { exact: true })).toBeVisible()
+  // the wordmark font is bundled (no network fetch at run time): both weights load from the app's own origin
+  for (const w of ['500', '700']) {
+    const faces = await page.evaluate((wt) => document.fonts.load(`${wt} 12px 'Space Grotesk'`, 'CopperEM').then((f) => f.length), w)
+    expect(faces, `Space Grotesk ${w}`).toBeGreaterThan(0)
+  }
+  expect(await page.locator('link[rel="icon"]').getAttribute('href')).toBe('/copperem.svg')
+  expect((await page.request.get('/copperem.svg')).ok()).toBe(true)
+  await bar.getByRole('menuitem', { name: 'Help' }).click()
+  await page.getByRole('menuitem', { name: 'About CopperEM' }).click()
+  await expect(page.getByRole('dialog', { name: 'About CopperEM' })).toBeVisible()
+  await page.screenshot({ path: `${OUT}task-16b-about.png` })
+})
+
 test('run all from the toolbar, screenshots at 1920 and 1600, then a DC finding focuses the board', async ({ page }) => {
   const errors: string[] = []
   page.on('pageerror', (e) => errors.push(String(e)))
@@ -104,7 +126,7 @@ test('run all from the toolbar, screenshots at 1920 and 1600, then a DC finding 
   expect(await cutTags(page, 'table[aria-label="Findings"]')).toEqual([])
   // layer labels (`L3 In2.Cu · PWR` with its ACTIVE pill) fit the 264 px left panel
   expect(await page.locator('[data-layer-label]').evaluateAll((els) => els.filter((e) => e.scrollWidth > e.clientWidth).map((e) => e.textContent))).toEqual([])
-  await page.screenshot({ path: `${OUT}task-16-app-1600.png` })
+  await page.screenshot({ path: `${OUT}task-16b-app-1600.png` })
 
   // the first DC finding (the engine sorts fail first; DC findings precede PDN ones of the same severity)
   const first = await page.evaluate(() => (window as any).__emsolver.store.getState().dc.result.findings[0])
@@ -149,7 +171,17 @@ test('PDN tab at 1600 x 900 after run all; provenance never cut in the classific
   await noPageScroll(page)
   expect(await wrapped(page)).toEqual([])
   await page.waitForTimeout(200)
-  await page.screenshot({ path: `${OUT}task-16-app-1600-pdn.png` })
+  // the Z(f) legend never covers a marker label (Task 16b)
+  const legend = await page.locator('[data-legend]').boundingBox()
+  expect(legend).not.toBeNull()
+  const result = await page.evaluate(() => (window as any).__emsolver.store.getState().pdn.result)
+  const marks = markerLabelBoxes(result, box.width, box.height, yRange(result))
+  expect(marks.length).toBeGreaterThan(0)
+  for (const m of marks) {
+    const l = { x0: legend!.x - box.x, y0: legend!.y - box.y, x1: legend!.x - box.x + legend!.width, y1: legend!.y - box.y + legend!.height }
+    expect(l.x1 <= m.x0 || l.x0 >= m.x1 || l.y1 <= m.y0 || l.y0 >= m.y1, `legend ${JSON.stringify(l)} vs marker ${JSON.stringify(m)}`).toBe(true)
+  }
+  await page.screenshot({ path: `${OUT}task-16b-pdn.png` })
 })
 
 test('classification at 1280 x 720 after run all: Status, every tag and the row actions stay inside the net list', async ({ page }) => {

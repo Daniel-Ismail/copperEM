@@ -22,6 +22,10 @@ export interface ViewState {
   dimUnselected: boolean
   traceColour: 'layer' | 'class'
   silk: boolean
+  /** With a heatmap shown, the other layers' copper (not their pours) is drawn above it, so routing reads through. */
+  tracesOverHeat: boolean
+  /** With the Voltage drop map shown, a thin contour where the drop crosses the rail's DC budget. */
+  contour: boolean
 }
 export interface ProjectState {
   path?: string
@@ -339,7 +343,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       layout: { leftOpen: true, rightOpen: true, dockOpen: true, dockPx: 150 },
       view: {
         activeLayer: '', visible: {}, overlay: 'none', colormap: 'turbo', scale: 'percentile',
-        dimUnselected: true, traceColour: 'layer', silk: true,
+        dimUnselected: true, traceColour: 'layer', silk: true, tracesOverHeat: true, contour: true,
       },
       camera: null, fitZoom: null, zoomRequest: null, tool: 'select', selection: EMPTY_SELECTION, activeRail: 0,
       dc: { stale: false }, pdn: { stale: false }, probes: [], log: [], staleBanner: false, cursor: null, hint: '',

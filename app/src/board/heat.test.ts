@@ -1,0 +1,49 @@
+import { bilinearValid, heatCodes, NAN_CODE, T_MAX } from './heat'
+
+// The heat fragment shader's maths, mirrored in TypeScript (renderer.ts HEAT_FS): u, v are 0..1 across the grid,
+// texel (i, j) covers [i, i + 1) x [j, j + 1) in texel space; the result is the code (0..T_MAX) or NaN.
+const centre = (i: number, n: number) => (i + 0.5) / n
+
+test('heatCodes quantises t to 0..T_MAX (16 bit) and NaN to the NaN code', () => {
+  expect(Array.from(heatCodes(Float32Array.from([0, 0.5, 1, NaN, 2, -1])))).toEqual([0, 32767, 65534, NAN_CODE, 65534, 0])
+  expect([NAN_CODE, T_MAX]).toEqual([65535, 65534])
+  expect(Array.from(heatCodes(Float32Array.from([0.25]), 2))).toEqual([16384, NAN_CODE]) // a short array pads with NaN
+})
+
+test('the value at a texel centre equals that texel', () => {
+  const codes = Uint16Array.from([10, 200, 30, 90, 120, T_MAX])
+  for (let j = 0; j < 2; j++) {
+    for (let i = 0; i < 3; i++) expect(bilinearValid(codes, 3, 2, centre(i, 3), centre(j, 2))).toBe(codes[j * 3 + i])
+  }
+})
+
+test('between two valid texels the value interpolates linearly', () => {
+  const codes = Uint16Array.from([0, 200])
+  expect(bilinearValid(codes, 2, 1, 0.5, 0.5)).toBeCloseTo(100, 9) // the shared edge, halfway between the centres
+  expect(bilinearValid(codes, 2, 1, 0.375, 0.5)).toBeCloseTo(50, 9)
+})
+
+test('a fragment between a valid and a NaN texel takes the valid value (no bleed toward 0)', () => {
+  const codes = Uint16Array.from([100, NAN_CODE])
+  expect(bilinearValid(codes, 2, 1, 0.45, 0.5)).toBe(100)
+  expect(bilinearValid(codes, 2, 1, 0.4999, 0.5)).toBe(100)
+  // 2 x 2 with one NaN corner: the three valid ones renormalise
+  const quad = Uint16Array.from([60, 120, 180, NAN_CODE])
+  const v = bilinearValid(quad, 2, 2, 0.45, 0.45)
+  expect(v).toBeGreaterThan(60)
+  expect(v).toBeLessThan(180)
+  expect(Number.isNaN(v)).toBe(false)
+})
+
+test('a fragment inside a NaN texel returns NaN, even next to valid ones', () => {
+  const codes = Uint16Array.from([100, NAN_CODE])
+  expect(bilinearValid(codes, 2, 1, 0.51, 0.5)).toBeNaN()
+  expect(bilinearValid(codes, 2, 1, centre(1, 2), 0.5)).toBeNaN()
+})
+
+test('grid edges: neighbours outside the grid do not count', () => {
+  const codes = Uint16Array.from([40, 80])
+  expect(bilinearValid(codes, 2, 1, 0, 0.5)).toBe(40)
+  expect(bilinearValid(codes, 2, 1, 1, 0.5)).toBe(80)
+  expect(bilinearValid(codes, 2, 1, 0.1, 0)).toBe(40)
+})
