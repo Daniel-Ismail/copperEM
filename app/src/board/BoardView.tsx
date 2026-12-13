@@ -53,11 +53,16 @@ type Heat =
   | { kind: 'hint'; text: string }
   | {
     kind: 'map'; layer: string; grid: GridInfo; t: Float32Array; ticks: { t: number; label: string }[]
-    /** the DC budget in the map's t-space and its legend label (Voltage drop with the contour on), else null */
-    contour: { t: number; label: string } | null
+    /**
+     * Voltage drop with the contour on: the map's values and the DC budget in mV (the renderer's line), the budget's t
+     * on the legend's scale and its label (the legend mark); else null.
+     */
+    contour: { values: Float32Array; level: number; t: number; label: string } | null
   }
 
 const netOf = (h: Hit | null): string | null => (h && h.kind !== 'part' && h.net ? h.net : null)
+/** The copper layer of a track, pad or zone hit; null for vias and parts. */
+const layerOf = (h: Hit | null): string | null => (h && (h.kind === 'track' || h.kind === 'pad' || h.kind === 'zone') ? h.layer : null)
 const inside = (b: Box, x: number, y: number) => x >= b.x0 && x <= b.x1 && y >= b.y0 && y <= b.y1
 const isUi = (t: EventTarget | null) => t instanceof Element && t.closest('[data-ui]') !== null
 
@@ -126,16 +131,24 @@ export function BoardView({ rendererFactory }: { rendererFactory?: (c: HTMLCanva
     const map = mapOf(result, view.activeLayer, view.overlay === 'j')
     const sc = map ? scaleValues(map, view.scale) : null
     if (!sc || !sc.ticks.length) return { kind: 'hint', text: `No result on ${view.activeLayer}` }
-    // Threshold contour at the rail's DC budget (the drop map is in mV), through the legend's own scale.
+    // Threshold contour at the rail's DC budget (the drop map is in mV): the renderer draws it on the drop values, so it
+    // agrees with the cursor readout on any scale (R39); the legend marks it through its own scale.
     const budgetMv = result.budget_v * 1000
     const ct = view.overlay === 'drop' && view.contour ? budgetToT(budgetMv, sc) : null
-    const contour = ct === null ? null : { t: ct, label: `${formatTick(budgetMv)} mV budget` }
+    const contour = ct === null || !map ? null : { values: map, level: budgetMv, t: ct, label: `${formatTick(budgetMv)} mV budget` }
     return { kind: 'map', layer: view.activeLayer, grid: result.grid, t: sc.t, ticks: sc.ticks, contour }
   }, [view.overlay, view.activeLayer, view.scale, view.contour, dc.result, result])
   const navHeat = useMemo((): NavHeat | null => (heat.kind === 'map' ? { grid: heat.grid, t: heat.t, lut, opacity: HEAT_OPACITY } : null), [heat, lut])
+  // The layers whose tracks and pads are drawn above the shown heatmap, front to back (F.Cu first): hits take them
+  // first, in draw order (R35); none without a map or with traces over the heatmap off.
+  const heatShown = heat.kind === 'map' && view.visible[view.activeLayer] !== false
+  const above = useMemo(
+    () => (heatShown && view.tracesOverHeat ? layers.filter((l) => l !== view.activeLayer && view.visible[l] !== false) : EMPTY),
+    [heatShown, view.tracesOverHeat, view.activeLayer, view.visible, layers],
+  )
 
-  // Everything the rAF frame and native listeners read; refreshed after every commit.
-  const live = useRef({ size, area, limits, bbox, legendOn })
+  // Everything the rAF frame, native listeners and pointer handlers read; refreshed after every commit.
+  const live = useRef({ size, area, limits, bbox, legendOn, above })
   const decor = useRef<Omit<Parameters<typeof drawDecor>[1], 'cam' | 'w' | 'h' | 'dpr'> | null>(null)
 
   // ---- rendering: one frame per animation frame, only when something changed -------------------------------------
@@ -197,7 +210,7 @@ export function BoardView({ rendererFactory }: { rendererFactory?: (c: HTMLCanva
 
   const hoverPart = tool === 'select' && hover?.hit?.kind === 'part' ? footprints?.find((f) => f.ref === (hover.hit as { ref: string }).ref) : undefined
   useLayoutEffect(() => {
-    live.current = { size, area, limits, bbox, legendOn }
+    live.current = { size, area, limits, bbox, legendOn, above }
     decor.current = {
       outline: board?.outline_mm ?? [],
       footprints: footprints ?? [],
@@ -236,7 +249,8 @@ export function BoardView({ rendererFactory }: { rendererFactory?: (c: HTMLCanva
   useEffect(() => {
     const r = rendererRef.current
     if (!r) return
-    if (heat.kind === 'map') r.setHeatmap(heat.layer, heat.grid, heat.t, lut, HEAT_OPACITY, heat.contour?.t ?? null)
+    const c = heat.kind === 'map' ? heat.contour : null
+    if (heat.kind === 'map') r.setHeatmap(heat.layer, heat.grid, heat.t, lut, HEAT_OPACITY, c && { values: c.values, level: c.level })
     else r.setHeatmap(null, EMPTY_GRID, EMPTY_T, lut, 0, null)
     invalidate()
   }, [heat, lut, invalidate])
@@ -337,8 +351,9 @@ export function BoardView({ rendererFactory }: { rendererFactory?: (c: HTMLCanva
     if (!cam || !size) return null
     const [x, y] = screenToWorld(cam, size.w, size.h, sx, sy)
     // Parts are hittable on any active layer when their (outer) side is visible. A hidden active layer gives no copper hit.
+    // Over a heatmap, the layers drawn above it are hit first (traces over the heatmap).
     const partSides = ['F.Cu', 'B.Cu'].filter((l) => v.visible[l] !== false)
-    const h = index?.hit(v.activeLayer, x, y, HIT_TOL_PX / cam.zoom, { partSides }) ?? null
+    const h = index?.hit(v.activeLayer, x, y, HIT_TOL_PX / cam.zoom, { partSides, above: live.current.above }) ?? null
     const hit = v.visible[v.activeLayer] === false && h?.kind !== 'part' ? null : h
     return { x, y, layer: v.activeLayer, hit }
   }
@@ -424,7 +439,8 @@ export function BoardView({ rendererFactory }: { rendererFactory?: (c: HTMLCanva
     if (!p) return
     setHover({ sx, sy, x: p.x, y: p.y, hit: p.hit })
     const net = netOf(p.hit)
-    store.getState().setCursor({ x: p.x, y: p.y, layer: p.layer, ...(net ? { net } : {}) })
+    const on = layerOf(p.hit)
+    store.getState().setCursor({ x: p.x, y: p.y, layer: p.layer, ...(net ? { net } : {}), ...(net && on && on !== p.layer ? { netLayer: on } : {}) })
   }
 
   const endDrag = (e: React.PointerEvent) => {
@@ -522,17 +538,19 @@ export function BoardView({ rendererFactory }: { rendererFactory?: (c: HTMLCanva
         kind = 'Via'; layer = v ? `${v.layers[0]}–${v.layers[1]}` : view.activeLayer; colour = VIA_COLOUR
       } else {
         kind = h.kind === 'track' ? 'Track' : h.kind === 'zone' ? 'Zone' : `Pad ${h.ref}.${h.number}`
-        const l = h.kind === 'pad' ? view.activeLayer : h.layer
-        layer = layerLabel(l); colour = layerColor(l)
+        layer = layerLabel(h.layer); colour = layerColor(h.layer)
       }
       if (view.traceColour === 'class' && c) colour = CLASS_COLOURS[c]
     }
     const lines: TipLine[] = [[kind, layer, cls].filter(Boolean).join(' · ')]
     if (result) {
+      // the active layer's map under the pointer; over copper of another layer (drawn above the map) it names the layer
       const drop = mapOf(result, view.activeLayer, false), j = mapOf(result, view.activeLayer, true)
       const dv = drop ? sampleGrid(result.grid, drop, x, y) : null
       const jv = j ? sampleGrid(result.grid, j, x, y) : null
-      if (dv !== null) lines.push({ text: `${dv.toFixed(2)} mV drop${jv !== null ? ` · |J| ${jv.toFixed(2)} A/mm` : ''}`, tags })
+      const on = layerOf(h)
+      const where = on && on !== view.activeLayer ? `${layerLabel(view.activeLayer)} · ` : ''
+      if (dv !== null) lines.push({ text: `${where}${dv.toFixed(2)} mV drop${jv !== null ? ` · |J| ${jv.toFixed(2)} A/mm` : ''}`, tags })
     }
     return { title, colour, lines }
   }

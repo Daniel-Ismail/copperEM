@@ -1,6 +1,7 @@
 import earcut from 'earcut'
 import type { LayerGeometry, Ring } from '../engine/types'
 import { viaSpans } from './hit'
+import { pourRings } from './pours'
 
 export type LayerMesh = {
   /** x, y in mm per vertex */
@@ -16,44 +17,6 @@ export type LayerMesh = {
   signalCount: number
   /** x, y, r, netId per via */
   vias: Float32Array
-}
-
-function inRing(r: [number, number][], x: number, y: number): boolean {
-  let inside = false
-  for (let i = 0, j = r.length - 1; i < r.length; j = i++) {
-    const [xi, yi] = r[i], [xj, yj] = r[j]
-    if (yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside
-  }
-  return inside
-}
-
-/** A point strictly inside a polygon ring: the centroid of its largest triangle (fractured fills have slit slivers). */
-function interiorPoint(ring: [number, number][]): [number, number] | null {
-  const flat = ring.flatMap((p) => [p[0], p[1]])
-  const tri = earcut(flat)
-  let best = 0, at: [number, number] | null = null
-  for (let i = 0; i < tri.length; i += 3) {
-    const [a, b, c] = [tri[i] * 2, tri[i + 1] * 2, tri[i + 2] * 2]
-    const area = Math.abs((flat[b] - flat[a]) * (flat[c + 1] - flat[a + 1]) - (flat[c] - flat[a]) * (flat[b + 1] - flat[a + 1]))
-    if (area > best) { best = area; at = [(flat[a] + flat[b] + flat[c]) / 3, (flat[a + 1] + flat[b + 1] + flat[c + 1]) / 3] }
-  }
-  return at
-}
-
-/** The rings of each net that hold one of the layer's zone fills (the engine unions fills with the net's other copper). */
-function pourRings(g: LayerGeometry): Set<Ring> {
-  const out = new Set<Ring>()
-  for (const z of g.zones) {
-    const rings = g.nets[z.net]
-    if (!rings?.length) continue
-    for (const fill of z.rings) {
-      const p = interiorPoint(fill)
-      if (!p) continue
-      const r = rings.find((x) => inRing(x.outer, p[0], p[1]) && !x.holes.some((h) => inRing(h, p[0], p[1])))
-      if (r) out.add(r)
-    }
-  }
-  return out
 }
 
 /** Net ids numbered from 1; 0 means no net. */

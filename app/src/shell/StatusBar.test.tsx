@@ -88,6 +88,12 @@ test('fields left to right: state, last run, copper cells, net and layer, cursor
   expect(t.kicad).toBe('KiCad link: off')
 })
 
+test('over a trace drawn above the heatmap the net field names that trace and its own layer', () => {
+  act(() => store.getState().setCursor({ x: 66, y: 14, layer: 'In2.Cu', net: 'DDR_DQ0', netLayer: 'F.Cu' }))
+  mount()
+  expect(bar().querySelector('[data-field="net"]')!.textContent).toBe('DDR_DQ0 · L1 F.Cu')
+})
+
 test('while a DC run is solving the state reads Solving step/steps with the cell size', () => {
   mount()
   act(() => { store.setState({ running: 'dc', phase: 'dc', dc: { stale: false, progress: { job_id: 'j1', step: 2, steps: 3, h: 0.1e-3 } } }) }) // metres on the wire

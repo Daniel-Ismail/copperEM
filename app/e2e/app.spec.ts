@@ -1,12 +1,13 @@
 import { test, expect, type Page } from '@playwright/test'
 import { fileURLToPath } from 'node:url'
+import { shot } from './shots'
 import { yRange } from '../src/plots/axes'
 import { markerLabelBoxes } from '../src/plots/placement'
 
 // The real app (index.html, src/main.tsx) on the real engine through the dev bridge: the assembled window.
-// Screenshots go to the SDD workspace for the visual check against docs/mockup/board-zoomed.png.
+// Screenshots (shots.ts) are for the visual check against docs/mockup/board-zoomed.png; each is named for the task that
+// owns it and reaches the SDD workspace only when E2E_SHOTS names that task.
 const DEMO = fileURLToPath(new URL('../../examples/demo/demo.project.toml', import.meta.url))
-const OUT = fileURLToPath(new URL('../../.superpowers/sdd/2026-12-12-desktop-app/', import.meta.url))
 
 async function openApp(page: Page) {
   await page.goto(`/?project=${encodeURIComponent(DEMO)}`)
@@ -100,7 +101,7 @@ test('CopperEM branding: window title, menu bar mark and wordmark, Help > About 
   await bar.getByRole('menuitem', { name: 'Help' }).click()
   await page.getByRole('menuitem', { name: 'About CopperEM' }).click()
   await expect(page.getByRole('dialog', { name: 'About CopperEM' })).toBeVisible()
-  await page.screenshot({ path: `${OUT}task-16b-about.png` })
+  await shot(page, 'task-16b-about')
 })
 
 test('run all from the toolbar, screenshots at 1920 and 1600, then a DC finding focuses the board', async ({ page }) => {
@@ -117,7 +118,7 @@ test('run all from the toolbar, screenshots at 1920 and 1600, then a DC finding 
   await page.waitForTimeout(300)
   await noPageScroll(page)
   expect(await wrapped(page)).toEqual([])
-  await page.screenshot({ path: `${OUT}task-16-app-1920.png` })
+  await shot(page, 'task-16-app-1920')
 
   await page.setViewportSize({ width: 1600, height: 900 })
   await page.waitForTimeout(400)
@@ -126,7 +127,7 @@ test('run all from the toolbar, screenshots at 1920 and 1600, then a DC finding 
   expect(await cutTags(page, 'table[aria-label="Findings"]')).toEqual([])
   // layer labels (`L3 In2.Cu · PWR` with its ACTIVE pill) fit the 264 px left panel
   expect(await page.locator('[data-layer-label]').evaluateAll((els) => els.filter((e) => e.scrollWidth > e.clientWidth).map((e) => e.textContent))).toEqual([])
-  await page.screenshot({ path: `${OUT}task-16b-app-1600.png` })
+  await shot(page, 'task-16b-app-1600')
 
   // the first DC finding (the engine sorts fail first; DC findings precede PDN ones of the same severity)
   const first = await page.evaluate(() => (window as any).__emsolver.store.getState().dc.result.findings[0])
@@ -181,7 +182,7 @@ test('PDN tab at 1600 x 900 after run all; provenance never cut in the classific
     const l = { x0: legend!.x - box.x, y0: legend!.y - box.y, x1: legend!.x - box.x + legend!.width, y1: legend!.y - box.y + legend!.height }
     expect(l.x1 <= m.x0 || l.x0 >= m.x1 || l.y1 <= m.y0 || l.y0 >= m.y1, `legend ${JSON.stringify(l)} vs marker ${JSON.stringify(m)}`).toBe(true)
   }
-  await page.screenshot({ path: `${OUT}task-16b-pdn.png` })
+  await shot(page, 'task-16b-pdn')
 })
 
 test('classification at 1280 x 720 after run all: Status, every tag and the row actions stay inside the net list', async ({ page }) => {
@@ -212,7 +213,7 @@ test('classification at 1280 x 720 after run all: Status, every tag and the row 
   expect(outside.out).toEqual([])
   expect(await cutTags(page, '[data-net-list]')).toEqual([])
   await noPageScroll(page)
-  await page.screenshot({ path: `${OUT}task-16-classification-1280.png` })
+  await shot(page, 'task-16-classification-1280')
 })
 
 test('classification at 1280 x 720 with STALE + UNVALIDATED + pending: the compact pill, Status and the actions stay inside the net list', async ({ page }) => {
@@ -254,5 +255,5 @@ test('classification at 1280 x 720 with STALE + UNVALIDATED + pending: the compa
   // at this width the full tags cannot fit: one compact pill that lists them all
   expect((r as any).pill).toMatchObject({ text: 'STALE +2', label: 'STALE, UNVALIDATED, pending confirmation', inside: true })
   await noPageScroll(page)
-  await page.screenshot({ path: `${OUT}task-16-classification-1280-tags.png` })
+  await shot(page, 'task-16-classification-1280-tags')
 })

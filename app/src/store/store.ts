@@ -52,7 +52,11 @@ export interface DcState {
   forGeometry?: Record<string, LayerGeometry>
 }
 export interface PdnState { result?: PdnResult; error?: string; stale: boolean; /** wall time of the pdn.run call (ms) */ durationMs?: number }
-export type Cursor = { x: number; y: number; layer: string; /** net of the copper under the pointer, if any */ net?: string }
+/**
+ * The board pointer. `layer`: the active layer, whose map the readouts sample. `net`: the net of the copper on top under
+ * the pointer, if any; `netLayer`: that copper's layer when it is not `layer` (a trace drawn over the heatmap).
+ */
+export type Cursor = { x: number; y: number; layer: string; net?: string; netLayer?: string }
 
 export interface AppState {
   engine: { status: 'starting' | 'ready' | 'stopped'; version?: string }

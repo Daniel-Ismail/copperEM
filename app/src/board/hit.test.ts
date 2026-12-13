@@ -55,7 +55,7 @@ describe('hit', () => {
       }) },
       [fp('U1', 'F.Cu', [11, -1, 15, 4])],
     )
-    expect(idx.hit('F.Cu', 12.5, 0.5, 0)).toEqual({ kind: 'pad', ref: 'U1', number: '3', net: 'A' })
+    expect(idx.hit('F.Cu', 12.5, 0.5, 0)).toEqual({ kind: 'pad', ref: 'U1', number: '3', net: 'A', layer: 'F.Cu' })
     expect(idx.hit('F.Cu', 14, 2, 0)).toMatchObject({ kind: 'part', ref: 'U1' })
   })
   test('zone uses even-odd, so a nested ring is a hole', () => {
@@ -123,6 +123,70 @@ describe('hit', () => {
     const t0 = performance.now()
     for (let i = 0; i < 1000; i++) idx.hit('F.Cu', rnd() * 200, rnd() * 150, 0.05)
     expect((performance.now() - t0) / 1000).toBeLessThan(1)
+  })
+  // Traces over the heatmap (R35): other layers' tracks and pads are drawn above the active (heat) layer, so they are hit
+  // first, in draw order: vias, then the layers above (front to back), then the active layer itself.
+  describe('layers drawn above the active one', () => {
+    const at = (x: number, y: number): [number, number] => [x, y]
+    const stack = () => new HitIndex({
+      'F.Cu': geom('F.Cu', {
+        tracks: [{ net: 'DDR', start: at(0, 5), end: at(20, 5), width: 0.2 }],
+        pads: [{ ref: 'U1', number: '1', net: 'SIG', poly: sq(30, 4, 32, 6) }],
+        vias: [{ net: 'B', at: at(40, 5), d: 1, drill: 0.5, layers: ['F.Cu', 'In1.Cu'] }],
+      }),
+      'In1.Cu': geom('In1.Cu', {
+        tracks: [{ net: 'IN1', start: at(10, 0), end: at(10, 10), width: 0.2 }],
+        zones: [{ net: 'GND', rings: [sq(50, 0, 60, 10)] }],
+      }),
+      'In2.Cu': geom('In2.Cu', {
+        tracks: [{ net: 'PLANE_T', start: at(0, 5), end: at(20, 5), width: 0.2 }],
+        zones: [{ net: 'VDD', rings: [sq(0, 0, 70, 10)] }],
+      }),
+    }, [fp('U1', 'F.Cu', [29, 3, 33, 7])])
+    const above = ['F.Cu', 'In1.Cu']
+
+    test('a track of a layer above wins over the active layer copper under it', () => {
+      const idx = stack()
+      expect(idx.hit('In2.Cu', 5, 5, 0.05, { above })).toEqual({ kind: 'track', net: 'DDR', layer: 'F.Cu', index: 0 })
+      expect(idx.hit('In2.Cu', 5, 5.05, 0.05)).toMatchObject({ kind: 'track', net: 'PLANE_T', layer: 'In2.Cu' }) // none above: unchanged
+      expect(idx.hit('In2.Cu', 5, 8, 0.05, { above })).toMatchObject({ kind: 'zone', net: 'VDD', layer: 'In2.Cu' })
+    })
+    test('front to back: the first listed layer wins where two overlap', () => {
+      const idx = stack()
+      expect(idx.hit('In2.Cu', 10, 5, 0.05, { above })).toMatchObject({ kind: 'track', net: 'DDR', layer: 'F.Cu' })
+      expect(idx.hit('In2.Cu', 10, 5, 0.05, { above: ['In1.Cu', 'F.Cu'] })).toMatchObject({ kind: 'track', net: 'IN1', layer: 'In1.Cu' })
+    })
+    test('pads of a layer above are hit, with their layer, before parts and the active layer', () => {
+      const idx = stack()
+      expect(idx.hit('In2.Cu', 31, 5, 0, { above, partSides: ['F.Cu'] })).toEqual({ kind: 'pad', ref: 'U1', number: '1', net: 'SIG', layer: 'F.Cu' })
+      expect(idx.hit('In2.Cu', 31, 5, 0, { partSides: ['F.Cu'] })).toMatchObject({ kind: 'part', ref: 'U1' })
+    })
+    test('vias come first, and a via on the layers above counts though it does not reach the active layer', () => {
+      const idx = stack()
+      expect(idx.hit('In2.Cu', 40, 5, 0, { above })).toEqual({ kind: 'via', net: 'B', index: 0 })
+      expect(idx.hit('In2.Cu', 40, 5, 0)).toMatchObject({ kind: 'zone', net: 'VDD' }) // the blind via ends on In1.Cu
+    })
+    test('zones of the layers above are not hit: their pours are not drawn over the map', () => {
+      expect(stack().hit('In2.Cu', 55, 5, 0, { above })).toMatchObject({ kind: 'zone', net: 'VDD', layer: 'In2.Cu' })
+    })
+    test('a track or pad joined to a pour of its net on the layer above is part of that pour, so it is not hit', () => {
+      const idx = new HitIndex({
+        'F.Cu': geom('F.Cu', {
+          // the engine unions the GND fill with the GND track and pad that touch it into one ring
+          nets: { GND: [{ outer: sq(0, 0, 30, 10), holes: [sq(12, 2, 18, 8)] }], SIG: [{ outer: sq(13, 4.9, 17, 5.1), holes: [] }] },
+          zones: [{ net: 'GND', rings: [sq(0, 0, 10, 10)] }],
+          tracks: [{ net: 'GND', start: at(20, 5), end: at(28, 5), width: 0.4 }, { net: 'SIG', start: at(13, 5), end: at(17, 5), width: 0.2 }],
+          pads: [{ ref: 'C1', number: '2', net: 'GND', poly: sq(28, 4, 30, 6) }],
+        }),
+        'In2.Cu': geom('In2.Cu', { zones: [{ net: 'VDD', rings: [sq(0, 0, 40, 10)] }] }),
+      }, [])
+      expect(idx.hit('In2.Cu', 24, 5, 0.05, { above: ['F.Cu'] })).toMatchObject({ kind: 'zone', net: 'VDD' })
+      expect(idx.hit('In2.Cu', 29, 5, 0, { above: ['F.Cu'] })).toMatchObject({ kind: 'zone', net: 'VDD' })
+      // a track in a hole of the pour is its own copper, drawn over the map
+      expect(idx.hit('In2.Cu', 15, 5, 0.05, { above: ['F.Cu'] })).toMatchObject({ kind: 'track', net: 'SIG', layer: 'F.Cu' })
+      // on its own layer the pour's track is still a track
+      expect(idx.hit('F.Cu', 24, 5, 0.05)).toMatchObject({ kind: 'track', net: 'GND' })
+    })
   })
   test('hitIndexFor memoises on the geometry object', () => {
     const g = { 'F.Cu': geom('F.Cu') }

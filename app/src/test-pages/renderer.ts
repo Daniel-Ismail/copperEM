@@ -71,10 +71,18 @@ const h = {
   netState: (s: number[]) => r.setNetState(Uint8Array.from(s)),
   /** RGBA per net id (alpha 0 = keep the layer colour), or null for layer colours only. */
   netColors: (c: number[] | null) => r.setNetColors(c === null ? null : Uint8Array.from(c)),
-  /** `contour`: t of the threshold contour, or null / absent for none. */
-  heatmap(o: { layer: string; x0: number; y0: number; h: number; nx: number; ny: number; cells: (number | null)[]; cmap: ColormapName; opacity: number; contour?: number | null }) {
-    const t = Float32Array.from(o.cells, (v) => (v === null ? NaN : v))
-    r.setHeatmap(o.layer, { x0_mm: o.x0, y0_mm: o.y0, h_mm: o.h, nx: o.nx, ny: o.ny }, t, COLORMAPS[o.cmap], o.opacity, o.contour ?? null)
+  /**
+   * `contour`: the level of the threshold contour in the unit of `values` (the map's values; default: `cells`), or null /
+   * absent for none.
+   */
+  heatmap(o: {
+    layer: string; x0: number; y0: number; h: number; nx: number; ny: number; cells: (number | null)[]; cmap: ColormapName; opacity: number
+    contour?: number | null; values?: (number | null)[]
+  }) {
+    const arr = (a: (number | null)[]) => Float32Array.from(a, (v) => (v === null ? NaN : v))
+    const t = arr(o.cells)
+    const contour = o.contour === null || o.contour === undefined ? null : { values: arr(o.values ?? o.cells), level: o.contour }
+    r.setHeatmap(o.layer, { x0_mm: o.x0, y0_mm: o.y0, h_mm: o.h, nx: o.nx, ny: o.ny }, t, COLORMAPS[o.cmap], o.opacity, contour)
   },
   clearHeatmap: () => r.setHeatmap(null, { x0_mm: 0, y0_mm: 0, h_mm: 1, nx: 1, ny: 1 }, new Float32Array(1), COLORMAPS.turbo, 0),
   /** The layers drawn above the heatmap (traces over the heatmap). */
