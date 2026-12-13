@@ -746,14 +746,18 @@ test('a disk change that arrives while the restart re-opens the board is not los
 test('a failed restart re-open keeps a pending disk change armed', async () => {
   const w = watchable()
   await s.getState().openProject('/p/demo.project.toml')
+  s.getState().select('zone', 'F.Cu#0') // positional ids are dropped only by a re-open that knows the file changed
   w.fire()
   client.close()
   const c2 = new FakeClient(); script(c2)
   c2.on('board.open', () => { throw new Error('parse failed') })
   await expect(s.getState().restartEngine(c2.asClient())).rejects.toThrow('parse failed')
+  expect(s.getState().selection.zones).toEqual(['F.Cu#0']) // the failed re-open changed nothing
   const c3 = new FakeClient(); script(c3)
   await s.getState().restartEngine(c3.asClient())
   expect(c3.count('board.open')).toBe(1)
+  // the flag survived the failure, so this re-open was the "changed on disk" one: the zone id of the old file is gone
+  expect(s.getState().selection.zones).toEqual([])
   c3.on('board.open', boardV2)
   await s.getState().runDc()
   expect(c3.count('board.open')).toBe(1) // the successful restart parsed the file; nothing left pending

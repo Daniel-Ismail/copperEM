@@ -1,6 +1,6 @@
 // The engine sidecar as a Transport (Task 17). The Rust side (src-tauri/src/engine.rs) owns the process. Every spawn has a
 // generation number and every event carries it: `engine://line {gen, line}` (stdout), `engine://log {gen, line}` (stderr),
-// `engine://exit {gen, code}`. A transport belongs to ONE generation: it listens first, asks Rust to start the engine
+// `engine://exit {gen, code, reason?}`. A transport belongs to ONE generation: it listens first, asks Rust to start the engine
 // (`engine_start` / `engine_restart` answer with the generation), binds to it, and ignores every other generation.
 import { invoke } from '@tauri-apps/api/core'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
@@ -8,7 +8,7 @@ import type { LogLine } from './types'
 import type { Transport } from './transport'
 
 type Kind = 'line' | 'log' | 'exit'
-interface Ev { kind: Kind; gen: number; line?: string; code?: number | null }
+interface Ev { kind: Kind; gen: number; line?: string; code?: number | null; reason?: string }
 /** Events seen before the generation is known are held (bounded) and replayed for the right generation at the bind. */
 const EARLY_MAX = 2000
 
@@ -35,7 +35,7 @@ export class TauriTransport implements Transport {
     const t = new TauriTransport()
     if (o.onLog) t.logCbs.add(o.onLog)
     try {
-      const sub = (kind: Kind) => async (e: { payload: { gen: number; line?: string; code?: number | null } }) => { t.handle({ kind, ...e.payload }) }
+      const sub = (kind: Kind) => async (e: { payload: { gen: number; line?: string; code?: number | null; reason?: string } }) => { t.handle({ kind, ...e.payload }) }
       t.unlisten.push(
         await listen('engine://line', sub('line')),
         await listen('engine://log', sub('log')),
@@ -65,7 +65,7 @@ export class TauriTransport implements Transport {
   private dispatch(ev: Ev) {
     if (ev.kind === 'line') for (const cb of [...this.lineCbs]) cb(ev.line ?? '')
     else if (ev.kind === 'log') for (const cb of [...this.logCbs]) cb(ev.line ?? '')
-    else this.fireClose(ev.code === null || ev.code === undefined ? 'engine exited' : `engine exited (code ${ev.code})`)
+    else this.fireClose(ev.code === null || ev.code === undefined ? ev.reason ?? 'engine exited' : `engine exited (code ${ev.code})`)
   }
 
   private dropListeners() {

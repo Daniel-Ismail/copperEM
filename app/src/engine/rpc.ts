@@ -23,6 +23,7 @@ export class EngineClient {
   private closeCbs = new Set<(reason: string) => void>()
   private _state: 'ready' | 'stopped' = 'ready'
   private stopReason = ''
+  private deliberate = false // close() was called: the owner ended this client (restart, quit), not the engine
 
   constructor(private t: Transport, private log: (l: LogLine) => void = () => {}) {
     t.onLine(line => this.handleLine(line))
@@ -69,7 +70,7 @@ export class EngineClient {
   }
 
   /** Closes the transport (the engine process is the owner's to end). Pending calls reject and `onClose` listeners fire. */
-  close() { this.t.close() }
+  close() { this.deliberate = true; this.t.close() }
 
   private warn(text: string) { this.log({ t: Date.now(), level: 'warn', text }) }
 
@@ -91,9 +92,11 @@ export class EngineClient {
   }
 
   private handleClose(reason: string) {
+    if (this._state === 'stopped') return // a transport reports its close once; a second report adds nothing
     this._state = 'stopped'
     this.stopReason = reason
-    this.log({ t: Date.now(), level: 'error', text: `engine stopped: ${reason}` })
+    // The client owns the one "engine stopped" line, for a stop nobody asked for (the reason carries the exit code).
+    if (!this.deliberate) this.log({ t: Date.now(), level: 'error', text: `engine stopped: ${reason}` })
     const all = [...this.pending.values()]
     this.pending.clear()
     for (const e of all) {

@@ -74,3 +74,28 @@ test('EngineClient.stopped is a client that never started: stopped state, every 
   await expect(c.call('engine.version', {})).rejects.toMatchObject({ code: -1, message: 'engine stopped: Engine could not start: no such file' })
   c.close() // harmless
 })
+
+// ---- who logs "engine stopped" (the client, once, only for a stop nobody asked for) ----------------------------------------
+test('a deliberate close (restart, quit) logs nothing at error level, and still rejects pending calls', async () => {
+  const logs: LogLine[] = []
+  const t = new FakeTransport(); const c = new EngineClient(t, l => logs.push(l))
+  const p = c.call('engine.version', {})
+  const rejected = expect(p).rejects.toMatchObject({ code: -1 })
+  c.close()
+  await rejected
+  expect(c.state).toBe('stopped')
+  expect(logs.filter(l => l.level === 'error')).toEqual([])
+})
+test('a real engine stop logs exactly one error line with the reason and exit code, and rejects pending calls', async () => {
+  const logs: LogLine[] = []
+  const t = new FakeTransport(); const c = new EngineClient(t, l => logs.push(l))
+  const p = c.call('engine.version', {})
+  const rejected = expect(p).rejects.toMatchObject({ code: -1, message: 'engine stopped: engine exited (code 3)' })
+  t.close('engine exited (code 3)')
+  await rejected
+  const errors = logs.filter(l => l.level === 'error')
+  expect(errors).toHaveLength(1)
+  expect(errors[0].text).toBe('engine stopped: engine exited (code 3)')
+  c.close() // a later close of the stopped client adds nothing
+  expect(logs.filter(l => l.level === 'error')).toHaveLength(1)
+})

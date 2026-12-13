@@ -161,3 +161,27 @@ test('an engine client built on the relay logs its warnings and its stop line in
   expect(texts.some(([lv, tx]) => lv === 'error' && /engine stopped/.test(tx))).toBe(true)
   expect(client.state).toBe('stopped')
 })
+
+test('an exit event with a reason and no code (the plugin could not wait for the process) closes with that reason', async () => {
+  const t = await TauriTransport.start('engine_start')
+  const logLine = vi.fn()
+  const relay = createLogRelay(); relay.attach(logLine)
+  const client = new EngineClient(t, relay.pushLog)
+  const p = client.call('engine.version', {})
+  const rejected = expect(p).rejects.toMatchObject({ code: -1, message: 'engine stopped: engine process error: wait failed' })
+  emit('engine://exit', { gen: 1, code: null, reason: 'engine process error: wait failed' })
+  await rejected
+  const errors = logLine.mock.calls.filter(c => c[0] === 'error')
+  expect(errors).toEqual([['error', 'engine stopped: engine process error: wait failed']])
+})
+
+test('a restart (deliberate close) puts nothing at error level into the solver log; a real exit puts exactly one', async () => {
+  const relay = createLogRelay(); const logLine = vi.fn(); relay.attach(logLine)
+  const a = new EngineClient(await TauriTransport.start('engine_start'), relay.pushLog)
+  a.close()
+  expect(logLine.mock.calls.filter(c => c[0] === 'error')).toEqual([])
+  const b = new EngineClient(await TauriTransport.start('engine_restart'), relay.pushLog)
+  exit(2, 7)
+  expect(logLine.mock.calls.filter(c => c[0] === 'error')).toEqual([['error', 'engine stopped: engine exited (code 7)']])
+  expect(b.state).toBe('stopped')
+})

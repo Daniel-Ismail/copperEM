@@ -230,8 +230,8 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
     const subscribeClose = () => {
       unsubClose?.()
       unsubClose = client.onClose(reason => {
+        void reason // the client logs "engine stopped: <reason>" itself (once, and not for a deliberate close)
         if (restarting) return // the engine being replaced ends as part of the restart, which reports its own outcome
-        log('error', `engine stopped: ${reason}`)
         set(s => ({ engine: { ...s.engine, status: 'stopped' } }))
       })
     }
