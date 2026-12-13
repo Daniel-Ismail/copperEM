@@ -9,7 +9,7 @@ const TABS: { id: ViewId | 'fields'; label: string; withNet?: boolean; disabled?
 
 export function Tabs({ active, onChange, railNet }: { active: ViewId; onChange: (v: ViewId) => void; railNet?: string }) {
   return (
-    <div role="tablist" className="nosb" style={{ display: 'flex', height: '100%', background: 'var(--panel)', borderBottom: '1px solid var(--line)', overflow: 'hidden', whiteSpace: 'nowrap' }}>
+    <div role="tablist" aria-label="Views" data-nowrap className="nosb" style={{ display: 'flex', height: '100%', background: 'var(--panel)', borderBottom: '1px solid var(--line)', overflow: 'hidden', whiteSpace: 'nowrap' }}>
       {TABS.map((t) => (
         <button key={t.id} role="tab" className="tab" aria-selected={t.id === active}
           aria-disabled={t.disabled ? 'true' : undefined}

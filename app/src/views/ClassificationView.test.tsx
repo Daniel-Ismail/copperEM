@@ -211,11 +211,33 @@ test('the rail net shows its spec and worst results with provenance; other nets 
   expect((r).textContent).toContain('±25.5 mV')
   expect((r).textContent).toContain('Z ≤ 8.50 mΩ')
   expect((r).textContent).toContain('35.5 mV')
-  expect((r).textContent).toContain('11.9 mΩ (1.4× target)') // worst |Z| up to f_max: 11.9 mΩ at 10 MHz, not the 50 mΩ at 1 GHz
+  expect((r).textContent).toContain('11.9 mΩ (1.4×)') // worst |Z| up to f_max: 11.9 mΩ at 10 MHz, not the 50 mΩ at 1 GHz
+  expect(within(r).getByTitle(/1\.4× the 8\.50 mΩ target/)).toBeTruthy()
   expect(within(r).getAllByText('STALE').length).toBeGreaterThan(0)
   expect(within(r).getByText('NOT CONVERGED')).toBeTruthy()
   expect(within(r).getByText(/pending confirmation/)).toBeTruthy()
   expect(within(row('SW_BUCK1')).getAllByText('—').length).toBe(2)
+})
+
+test('R34: the Spec and Worst result columns fit their values and tags; a tag shared by DC and PDN shows once, before the values', async () => {
+  await setup(NETS, NETS)
+  await solve({}, { unconfirmed: ['VRM model'] }, true) // both stale, a model pending
+  mount()
+  const r = row('+0V85_CORE')
+  expect(within(r).getAllByText('STALE')).toHaveLength(1)
+  const worst = within(r).getByText('STALE').parentElement!
+  expect(worst.firstElementChild!.textContent).toBe('STALE') // before the numbers it qualifies
+  for (const el of [...worst.children] as HTMLElement[]) expect(el.style.flexShrink).toBe('0')
+  // columns: name absorbs the rest; Spec and Worst result are sized for their monospace text, tags and pending note
+  const cols = r.style.gridTemplateColumns.match(/minmax\([^)]*\)|\S+/g)!
+  expect(cols[0]).toMatch(/^minmax\(/)
+  const px = (c: string) => Number(c.replace('px', ''))
+  const specChars = '±25.5 mV · Z ≤ 8.50 mΩ'.length
+  const worstChars = 'IR 35.5 mV · Z 11.9 mΩ (1.4×)'.length
+  expect(px(cols[2])).toBeGreaterThanOrEqual(20 + specChars * 6.9)
+  expect(px(cols[3])).toBeGreaterThanOrEqual(20 + worstChars * 6.9 + 40 + 110) // + one STALE pill + pending confirmation
+  const header = screen.getAllByRole('columnheader')[0].parentElement!
+  expect(header.style.gridTemplateColumns).toBe(r.style.gridTemplateColumns)
 })
 
 // ---- rules and sources --------------------------------------------------------------------------------------------------

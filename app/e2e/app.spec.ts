@@ -1,0 +1,153 @@
+import { test, expect, type Page } from '@playwright/test'
+import { fileURLToPath } from 'node:url'
+
+// The real app (index.html, src/main.tsx) on the real engine through the dev bridge: the assembled window.
+// Screenshots go to the SDD workspace for the visual check against docs/mockup/board-zoomed.png.
+const DEMO = fileURLToPath(new URL('../../examples/demo/demo.project.toml', import.meta.url))
+const OUT = fileURLToPath(new URL('../../.superpowers/sdd/2026-12-12-desktop-app/', import.meta.url))
+
+async function openApp(page: Page) {
+  await page.goto(`/?project=${encodeURIComponent(DEMO)}`)
+  await page.waitForFunction(() => {
+    const s = (window as any).__emsolver?.store?.getState()
+    return !!s && s.engine.status === 'ready' && !!s.project && Object.keys(s.geometry).length > 0 && !!s.camera
+  }, null, { timeout: 60_000 })
+  await page.evaluate(() => document.fonts.ready)
+  await page.waitForTimeout(200)
+}
+
+/** No page scroll in either direction. */
+async function noPageScroll(page: Page) {
+  const s = await page.evaluate(() => ({
+    h: document.scrollingElement!.scrollHeight, ch: innerHeight, w: document.scrollingElement!.scrollWidth, cw: innerWidth,
+  }))
+  expect(s.h).toBeLessThanOrEqual(s.ch)
+  expect(s.w).toBeLessThanOrEqual(s.cw)
+}
+
+/** Areas of the board viewport and of every other panel of the shell. */
+function areas(page: Page) {
+  return page.evaluate(() => {
+    const a = (sel: string) => { const r = document.querySelector(sel)!.getBoundingClientRect(); return r.width * r.height }
+    return {
+      board: a('[aria-label="Board view"]'),
+      others: { left: a('[data-region="left"]'), right: a('[data-region="right"]'), dock: a('[data-region="dock"]') },
+    }
+  })
+}
+
+/** Every element that must not wrap or cut: its content fits on one line inside it. */
+function wrapped(page: Page) {
+  return page.evaluate(() => [...document.querySelectorAll('[data-nowrap]')]
+    .filter((e) => e.scrollHeight > e.clientHeight + 1)
+    .map((e) => e.getAttribute('aria-label') ?? e.getAttribute('role') ?? e.tagName))
+}
+
+/** Provenance tags (and `pending confirmation`) that are cut off or hidden by their cell (R34). */
+function cutTags(page: Page, scope: string) {
+  return page.evaluate((sel) => {
+    const out: string[] = []
+    for (const root of document.querySelectorAll(sel)) {
+      for (const el of root.querySelectorAll('span')) {
+        const t = el.textContent ?? ''
+        if (!/^(STALE|NOT CONVERGED|UNVALIDATED|pending confirmation)$/.test(t)) continue
+        const r = el.getBoundingClientRect()
+        const cell = el.closest('td, [role="cell"], [data-row] > div') as HTMLElement | null
+        const c = (cell ?? el.parentElement!).getBoundingClientRect()
+        if (r.width < 1 || r.right > c.right + 0.5 || r.left < c.left - 0.5) out.push(t)
+      }
+    }
+    return out
+  }, scope)
+}
+
+async function runAll(page: Page) {
+  await page.getByRole('toolbar', { name: 'Main toolbar' }).getByRole('button', { name: /Run all/ }).click()
+  await page.waitForFunction(() => {
+    const s = (window as any).__emsolver.store.getState()
+    return s.running === null && !!s.dc.result && !!s.pdn.result
+  }, null, { timeout: 120_000 })
+}
+
+for (const vp of [{ width: 1920, height: 1080 }, { width: 1280, height: 720 }]) {
+  test(`fixed shell at ${vp.width}x${vp.height}: no page scroll, nothing wraps, the board is the largest panel`, async ({ page }) => {
+    await page.setViewportSize(vp)
+    await openApp(page)
+    await noPageScroll(page)
+    expect(await wrapped(page)).toEqual([])
+    const { board, others } = await areas(page)
+    for (const [name, a] of Object.entries(others)) expect(board, `board vs ${name}`).toBeGreaterThan(a)
+    if (vp.width === 1920) expect(board).toBeGreaterThanOrEqual(0.5 * vp.width * vp.height)
+  })
+}
+
+test('run all from the toolbar, screenshots at 1920 and 1600, then a DC finding focuses the board', async ({ page }) => {
+  const errors: string[] = []
+  page.on('pageerror', (e) => errors.push(String(e)))
+  page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()) })
+  await page.setViewportSize({ width: 1920, height: 1080 })
+  await openApp(page)
+  await runAll(page)
+  await page.getByRole('radiogroup', { name: 'Overlay' }).getByRole('radio', { name: 'Voltage drop' }).click()
+  await expect(page.getByText('Drop [mV]')).toBeVisible()
+  await expect(page.getByRole('tab', { name: /^Findings \(\d+\)$/ })).toBeVisible()
+  await expect(page.locator('[data-field="run"]')).toHaveText(/DC solve converged in \d+ ms/)
+  await page.waitForTimeout(300)
+  await noPageScroll(page)
+  expect(await wrapped(page)).toEqual([])
+  await page.screenshot({ path: `${OUT}task-16-app-1920.png` })
+
+  await page.setViewportSize({ width: 1600, height: 900 })
+  await page.waitForTimeout(400)
+  await noPageScroll(page)
+  expect(await wrapped(page)).toEqual([])
+  expect(await cutTags(page, 'table[aria-label="Findings"]')).toEqual([])
+  // layer labels (`L3 In2.Cu · PWR` with its ACTIVE pill) fit the 264 px left panel
+  expect(await page.locator('[data-layer-label]').evaluateAll((els) => els.filter((e) => e.scrollWidth > e.clientWidth).map((e) => e.textContent))).toEqual([])
+  await page.screenshot({ path: `${OUT}task-16-app-1600.png` })
+
+  // the first DC finding (the engine sorts fail first; DC findings precede PDN ones of the same severity)
+  const first = await page.evaluate(() => (window as any).__emsolver.store.getState().dc.result.findings[0])
+  await page.getByRole('tab', { name: 'Net classification' }).click()
+  await page.locator(`[data-finding="${first.id}"]`).click()
+  const st = await page.evaluate(() => {
+    const s = (window as any).__emsolver.store.getState()
+    return { tab: s.tab, nets: s.selection.nets, layer: s.view.activeLayer }
+  })
+  expect(st.tab).toBe('board')
+  expect(st.nets).toEqual([first.net])
+  expect(st.layer).toBe(first.layer)
+  // centred on at_mm with a 4 mm wide view area
+  const view = await page.evaluate(() => {
+    const s = (window as any).__emsolver.store.getState()
+    const el = document.querySelector('[aria-label="Board view"]') as HTMLElement
+    return { cam: s.camera, w: el.clientWidth }
+  })
+  expect(view.cam.zoom * 4).toBeLessThanOrEqual(view.w)
+  expect(view.cam.zoom * 4).toBeGreaterThan(0.85 * view.w)
+  expect(errors).toEqual([])
+})
+
+test('PDN tab at 1600 x 900 after run all; provenance never cut in the classification and PDN tables', async ({ page }) => {
+  await page.setViewportSize({ width: 1600, height: 900 })
+  await openApp(page)
+  await runAll(page)
+  await page.getByRole('tab', { name: 'Net classification' }).click()
+  await expect(page.locator('[data-row] [data-testid="status"]').first()).toBeVisible()
+  expect(await cutTags(page, '[data-net-list]')).toEqual([])
+
+  await page.getByRole('tab', { name: /PDN impedance/ }).click()
+  const plot = page.getByRole('application', { name: 'Z(f) plot' })
+  await expect(plot).toBeVisible()
+  const box = (await plot.boundingBox())!
+  const f = await page.evaluate(() => (window as any).__emsolver.store.getState().pdn.result.f as number[])
+  const x = 64 + ((Math.log10(12e6) - Math.log10(f[0])) / (Math.log10(f[f.length - 1]) - Math.log10(f[0]))) * (box.width - 80)
+  await page.mouse.move(box.x + x, box.y + box.height / 2)
+  await expect(page.getByRole('region', { name: 'Plane map at cursor' }).locator('canvas')).toBeVisible({ timeout: 10_000 })
+  await expect(page.locator('[data-field="cursor"]')).toHaveText(/^f \d/)
+  expect(await cutTags(page, 'table[aria-label="Markers"]')).toEqual([])
+  await noPageScroll(page)
+  expect(await wrapped(page)).toEqual([])
+  await page.waitForTimeout(200)
+  await page.screenshot({ path: `${OUT}task-16-app-1600-pdn.png` })
+})

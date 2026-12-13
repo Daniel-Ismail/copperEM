@@ -39,12 +39,12 @@ export function LayersPanel() {
           return (
             <div key={l} data-layer-row={l} aria-current={active || undefined} onClick={() => store.getState().setView({ activeLayer: l })}
               style={{
-                display: 'flex', alignItems: 'center', gap: 8, height: 22, padding: '0 8px 0 12px', whiteSpace: 'nowrap', overflow: 'hidden',
+                display: 'flex', alignItems: 'center', gap: 6, height: 22, padding: '0 6px 0 10px', whiteSpace: 'nowrap', overflow: 'hidden',
                 cursor: 'pointer', background: active ? '#23272D' : 'transparent', color: active ? '#FFFFFF' : shown ? '#D4D8DE' : '#6A717B',
                 fontWeight: active ? 600 : 400,
               }}>
-              <span style={{ width: 26, height: 6, flex: '0 0 26px', background: layerColor(l), opacity: shown ? 1 : 0.35 }} />
-              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{`L${i + 1} ${l} · ${roles[l] ?? 'signal'}`}</span>
+              <span style={{ width: 24, height: 6, flex: '0 0 24px', background: layerColor(l), opacity: shown ? 1 : 0.35 }} />
+              <span data-layer-label style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{`L${i + 1} ${l} · ${roles[l] ?? 'signal'}`}</span>
               {active && (
                 <span style={{ flex: '0 0 auto', fontSize: 9.5, fontWeight: 600, letterSpacing: '.04em', color: '#0E1620', background: 'var(--accent)', padding: '0 4px', borderRadius: 2 }}>ACTIVE</span>
               )}
