@@ -13,7 +13,8 @@
     "tauri": "tauri",
     "sidecar:dev": "node scripts/dev-sidecar.mjs",
     "build:sidecar": "node scripts/build-sidecar.mjs",
-    "notices": "node scripts/notices.mjs"
+    "notices": "node scripts/notices.mjs",
+    "e2e:desktop": "node e2e-desktop/run.mjs"
   },
   "dependencies": {
     "@fontsource/inter": "^5.3.2",
@@ -34,9 +35,11 @@
     "@types/node": "^26.6.12",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
+    "@types/selenium-webdriver": "^4.35.7",
     "@types/ws": "^8.18.2",
     "@vitejs/plugin-react": "^6.3.1",
     "jsdom": "^31.2.0",
+    "selenium-webdriver": "^4.55.0",
     "typescript": "^7.0.2",
     "vite": "^8.4.2",
     "vitest": "^5.1.2",

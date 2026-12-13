@@ -115,6 +115,26 @@ Playwright (Linux), licence gate, frozen-engine test, `cargo test` (on Windows t
 upload of `app/src-tauri/target/release/bundle/**`. On Windows the app puts itself in a kill-on-close Job object, so the
 engine and the PyInstaller bootloader's child die with the app even after a crash.
 
+**Desktop acceptance (Linux, not in CI).** `npm --prefix app run e2e:desktop` drives the real window: `tauri-driver` ->
+`WebKitWebDriver` -> the debug app with the frozen sidecar, under a private Xvfb display (the first free number from :140; no
+existing display is touched, and only processes the script started are stopped, by pid). It covers launch (Ready, engine 0.1.0),
+open the demo project from a temp copy and Run DC, a write-temp-then-rename of the board (one stale banner, Re-solve re-opens
+the board before `dc.run`, no banner from the app's own open), Window > Restart engine (project re-opened, no error line in
+the solver log), Export report (the report window is a second window handle; the OS print dialog is not driven) and close (no
+app or `emsolver` process left). Prerequisites:
+
+```bash
+cargo install tauri-driver --locked
+sudo apt install webkit2gtk-driver xvfb xdotool
+.venv/bin/python engine/packaging/build_sidecar.py          # the frozen engine in app/src-tauri/binaries
+cd app && npm ci && npx tauri build --debug --no-bundle     # app/src-tauri/target/debug/em-solver-app
+npm run e2e:desktop                                         # screenshots in app/test-results/desktop/
+```
+
+It is not a CI job: it needs `cargo install tauri-driver` (minutes on a cold cache) and a debug app build next to the release
+build, and it has only been run on a developer machine. `DESKTOP_VERBOSE=1` echoes the driver output and `DESKTOP_KEEP=1`
+keeps the temp copy and the request log.
+
 ## Project file
 
 TOML, paths relative to the file. See `examples/demo/demo.project.toml` for every field.
