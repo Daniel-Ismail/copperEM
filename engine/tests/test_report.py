@@ -68,7 +68,7 @@ def test_report_carries_a_restrictive_csp_and_uses_nothing_it_forbids(demo_board
 
 def _verdict(board, spec, dc, pdn, status):
     from emsolver.findings import dc_findings, pdn_findings
-    return verdict(dc_findings(board, spec, dc) + pdn_findings(spec, pdn), dc, pdn, status)
+    return verdict(dc_findings(board, spec, dc) + pdn_findings(spec, pdn), dc, pdn, status, class_confirmed=True)
 
 
 def test_demo_verdict_is_fail(demo_board, demo_spec, demo_dc, demo_pdn):
@@ -82,12 +82,69 @@ def test_verdict_never_passes_with_anything_unconfirmed_or_unvalidated(demo_boar
                   z_hi=np.full_like(demo_pdn.z, 1e-4), markers={"M1": None, "M2": (demo_pdn.f_max, 1e-4), "M3": None},
                   unconfirmed=[], decaps=[replace(d, confirmed=True, unconfirmed_fields=()) for d in demo_pdn.decaps])
     dc = replace(demo_dc, passed=True)
-    assert verdict([], dc, pdn, "validated") == ("PASS", verdict([], dc, pdn, "validated")[1])
-    w, why = verdict([], dc, pdn, "unvalidated: input: default stackup")
+    assert verdict([], dc, pdn, "validated", class_confirmed=True) == ("PASS", verdict([], dc, pdn, "validated", class_confirmed=True)[1])
+    w, why = verdict([], dc, pdn, "unvalidated: input: default stackup", class_confirmed=True)
     assert w == "NOT SIGNED OFF" and "unvalidated" in why.lower()
-    w, why = verdict([], dc, replace(pdn, unconfirmed=["C30 group"]), "validated")
+    w, why = verdict([], dc, replace(pdn, unconfirmed=["C30 group"]), "validated", class_confirmed=True)
     assert w == "NOT SIGNED OFF" and "pending confirmation" in why.lower()
-    w, why = verdict([], replace(dc, passed=None), pdn, "validated")
+    w, why = verdict([], replace(dc, passed=None), pdn, "validated", class_confirmed=True)
     assert w == "NOT SIGNED OFF"
-    w, _ = verdict([], replace(dc, passed=False), pdn, "validated")
+    w, _ = verdict([], replace(dc, passed=False), pdn, "validated", class_confirmed=True)
     assert w == "FAIL"
+
+
+def _clean(demo_board, demo_dc, demo_pdn):
+    """The demo with every check passing and nothing pending or unvalidated: only what a test changes can block PASS."""
+    pdn = replace(demo_pdn, z=np.full_like(demo_pdn.z, 1e-4), z_lo=np.full_like(demo_pdn.z, 1e-4),
+                  z_hi=np.full_like(demo_pdn.z, 1e-4), markers={"M1": None, "M2": (demo_pdn.f_max, 1e-4), "M3": None},
+                  unconfirmed=[], decaps=[replace(d, confirmed=True, unconfirmed_fields=()) for d in demo_pdn.decaps],
+                  warnings=[])
+    return replace(demo_board, warnings=[]), replace(demo_dc, passed=True, warnings=[]), pdn
+
+
+def _warn(rule="VIA-CURRENT"):
+    from emsolver.findings import Finding
+    return Finding("VIA-001", "warn", rule, "t", "w", "f", "N", None, None, None, "2.00 A", "1.80 A")
+
+
+def test_verdict_is_not_signed_off_while_the_rail_net_class_is_unconfirmed(demo_board, demo_dc, demo_pdn):
+    """R65: the report applies the app's rule (R27): an automatically classified rail net blocks PASS."""
+    _, dc, pdn = _clean(demo_board, demo_dc, demo_pdn)
+    w, why = verdict([], dc, pdn, "validated", class_confirmed=False)
+    assert w == "NOT SIGNED OFF" and "net class not confirmed" in why
+    assert verdict([], dc, pdn, "validated", class_confirmed=True)[0] == "PASS"
+
+
+def test_report_checks_the_rail_net_class_against_the_project_overrides(demo_board, demo_spec, demo_dc, demo_pdn,
+                                                                       monkeypatch):
+    import emsolver.report as rep
+    board, dc, pdn = _clean(demo_board, demo_dc, demo_pdn)
+    monkeypatch.setattr(rep, "dc_findings", lambda *a: [])
+    monkeypatch.setattr(rep, "pdn_findings", lambda *a: [])
+    monkeypatch.setattr(rep, "validation_status", lambda *a: "validated")
+    assert rep.assess(board, demo_spec, dc, pdn, {})[2] == "NOT SIGNED OFF"
+    assert rep.assess(board, demo_spec, dc, pdn, {demo_spec.net: "power"})[2] == "PASS"
+    html = render_report(board, "demo", demo_spec, dc, pdn, NOW, {})
+    assert "NOT SIGNED OFF" in html and "net class not confirmed" in html
+    assert "classified automatically" in html and "pending confirmation" in html
+    html = render_report(board, "demo", demo_spec, dc, pdn, NOW, {demo_spec.net: "power"})
+    assert '<div class="word">PASS</div>' in html and "confirmed by the user" in html
+
+
+def test_a_pass_with_warn_findings_reads_pass_and_the_warning_count(demo_board, demo_spec, demo_dc, demo_pdn,
+                                                                    monkeypatch):
+    """R65: PASS next to VIA-CURRENT / DC-BAND warnings reads `PASS · N warnings` (as the app's status does)."""
+    import emsolver.report as rep
+    from emsolver.report import verdict_label
+    info = replace(_warn(), severity="info")
+    assert verdict_label("PASS", [_warn(), _warn("DC-BAND"), info]) == "PASS · 2 warnings"
+    assert verdict_label("PASS", [_warn()]) == "PASS · 1 warning"
+    assert verdict_label("PASS", [info]) == "PASS"
+    assert verdict_label("NOT SIGNED OFF", [_warn()]) == "NOT SIGNED OFF" and verdict_label("FAIL", [_warn()]) == "FAIL"
+    board, dc, pdn = _clean(demo_board, demo_dc, demo_pdn)
+    monkeypatch.setattr(rep, "dc_findings", lambda *a: [_warn(), _warn("DC-BAND")])
+    monkeypatch.setattr(rep, "pdn_findings", lambda *a: [])
+    monkeypatch.setattr(rep, "validation_status", lambda *a: "validated")
+    html = render_report(board, "demo", demo_spec, dc, pdn, NOW, {demo_spec.net: "power"})
+    assert '<div class="verdict PASS"><div class="word">PASS · 2 warnings</div>' in html
+    assert ": PASS · 2 warnings</title>" in html

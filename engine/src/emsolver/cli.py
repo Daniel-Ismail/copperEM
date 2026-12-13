@@ -46,7 +46,7 @@ def cmd_run(args) -> int:
     now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     for spec in project.rails:
         name = re.sub(r"[^A-Za-z0-9_.-]", "_", spec.net)
-        html = render_report(board, project.path.name, spec, dc[spec.net], pdn[spec.net], now)
+        html = render_report(board, project.path.name, spec, dc[spec.net], pdn[spec.net], now, project.overrides)
         (out / f"report-{name}.html").write_text(html, encoding="utf-8")
     failed = False
     for net in dc:

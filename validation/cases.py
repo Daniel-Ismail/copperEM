@@ -226,3 +226,42 @@ def realistic_4layer_board(size: float = 100e-3, n_antipads: int = 3000, seed: i
         vias.append(Via("N", (5e-3 + (k % 20) * 0.5e-3, 5e-3 + (k // 20) * 0.5e-3), 0.45e-3, 0.2e-3, ("F.Cu", "B.Cu")))
     board = board_with(pads=pads, zones=zones, vias=vias, tracks=tracks, stackup=st)
     return board, Rail("N", Terminal("U3", voltage=1.0), [Terminal("U1", current=10.0)])
+
+
+def large_8layer_board(n_nets: int = 4000, n_tracks: int = 50_000, n_vias: int = 10_000, size: float = 100e-3,
+                       seed: int = 0) -> Board:
+    """Performance case for opening a real-size board: 8 copper layers, `n_nets` nets with short random tracks spread
+    over every layer, `n_vias` through vias, a two-pad part per net on F.Cu, GND planes on In1.Cu and In6.Cu and a
+    power fill on In3.Cu. Deterministic for a given seed. The shapes are scattered, not routed: only the counts matter."""
+    import numpy as np
+
+    from emsolver.model import Footprint, Track
+
+    names = ["F.Cu", *[f"In{k}.Cu" for k in range(1, 7)], "B.Cu"]
+    st = Stackup([CopperLayer(n, i, 35e-6 if i in (0, 7) else 17e-6) for i, n in enumerate(names)],
+                 [Dielectric(100e-6 if i in (0, 6) else 200e-6, 4.2, 0.02) for i in range(7)])
+    rng = np.random.default_rng(seed)
+    nets = ["GND", "+1V0", *[f"/sig/N{k}" for k in range(n_nets - 2)]]
+    xy = rng.uniform(2e-3, size - 2e-3, size=(n_tracks, 2))
+    ang = rng.uniform(0, 2 * math.pi, n_tracks)
+    ln = rng.uniform(0.5e-3, 3e-3, n_tracks)
+    tnet = rng.integers(0, n_nets, n_tracks)
+    tlay = rng.integers(0, 8, n_tracks)
+    tracks = [Track(names[tlay[k]], nets[tnet[k]], (float(xy[k, 0]), float(xy[k, 1])),
+                    (float(xy[k, 0] + ln[k] * math.cos(ang[k])), float(xy[k, 1] + ln[k] * math.sin(ang[k]))), 0.15e-3)
+              for k in range(n_tracks)]
+    vxy = rng.uniform(2e-3, size - 2e-3, size=(n_vias, 2))
+    vnet = rng.integers(0, n_nets, n_vias)
+    vias = [Via(nets[vnet[k]], (float(vxy[k, 0]), float(vxy[k, 1])), 0.45e-3, 0.2e-3, ("F.Cu", "B.Cu"))
+            for k in range(n_vias)]
+    pads, fps = [], []
+    for k, n in enumerate(nets):
+        x, y = 3e-3 + (k % 60) * 1.55e-3, 3e-3 + (k // 60) * 1.4e-3
+        for j in (0, 1):
+            pads.append(Pad(f"R{k + 1}", str(j + 1), n, ("F.Cu",), "rect", (x + j * 0.8e-3, y), (0.5e-3, 0.5e-3), 0.0))
+        fps.append(Footprint(f"R{k + 1}", "10k", "R_0402", "F.Cu", (x + 0.4e-3, y), 0.0))
+    ring = _rect_ring(1e-3, 1e-3, size - 1e-3, size - 1e-3)
+    zones = [Zone("GND", "In1.Cu", [ring]), Zone("GND", "In6.Cu", [ring]),
+             Zone("+1V0", "In3.Cu", [_rect_ring(10e-3, 10e-3, size - 10e-3, size - 10e-3)])]
+    return Board("<synthetic-8layer>", "1" * 64, _rect_ring(0, 0, size, size), st, nets, pads, tracks, [], vias, zones,
+                 fps, [])
