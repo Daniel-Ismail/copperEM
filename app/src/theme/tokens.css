@@ -87,7 +87,8 @@ button, input, select { font: inherit; }
   height: 26px; padding: 0 10px; border: 1px solid #3A3F47; border-radius: 3px; background: #262A30;
   color: #D4D8DE; font: 500 11.5px var(--font-ui); cursor: pointer; white-space: nowrap;
 }
-.btn:hover { background: #2F343B; }
+.btn:hover:not(:disabled) { background: #2F343B; }
+.btn:disabled { opacity: .45; cursor: default; }
 
 /* dense table row hover (classification tab) */
 .nrow:hover { background: #1F2328; }

@@ -15,6 +15,7 @@ import { browserPlatform } from '../platform/platform'
 import { StoreProvider } from '../store/context'
 import { createAppStore } from '../store/store'
 import { LeftPanel } from '../panels/LeftPanel'
+import { RightPanel } from '../panels/RightPanel'
 import { BoardTab } from '../views/BoardTab'
 import { ClassificationView } from '../views/ClassificationView'
 
@@ -29,6 +30,7 @@ createRoot(document.getElementById('root')!).render(
     <div style={{ position: 'absolute', inset: 0, display: 'flex', background: 'var(--bg)' }}>
       <div style={{ flex: '0 0 280px', minHeight: 0 }}><LeftPanel /></div>
       <div style={{ flex: '1 1 auto', minWidth: 0, position: 'relative' }}>{q.get('view') === 'classification' ? <ClassificationView /> : <BoardTab />}</div>
+      <div style={{ flex: '0 0 300px', minWidth: 0, minHeight: 0 }}><RightPanel /></div>
     </div>
   </StoreProvider>,
 )

@@ -105,7 +105,8 @@ export interface DcResultWire {
   delta: number | null
   h_mm: number
   max_drop_v: number
-  band_v: number
+  /** max drop at copper thickness +10 % and -10 % (V): [low, high] */
+  band_v: [number, number]
   budget_v: number
   passed: boolean
   load_drops: Record<string, number>

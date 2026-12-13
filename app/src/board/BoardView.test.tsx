@@ -172,6 +172,20 @@ test('click selects the hit; Shift adds; empty clears', () => {
   expect(store.getState().selection.nets).toEqual([])
 })
 
+test('clicking a via selects the via and its net', () => {
+  const { root } = mount()
+  hitStub.hit.mockReturnValueOnce({ kind: 'via', net: 'VDD', index: 3 })
+  click(root, 300, 200)
+  expect(store.getState().selection).toMatchObject({ vias: ['3'], nets: ['VDD'], parts: [], zones: [] })
+  // Shift adds the via and keeps the net selected once, never toggling it off
+  hitStub.hit.mockReturnValueOnce({ kind: 'via', net: 'VDD', index: 4 })
+  click(root, 320, 210, { shiftKey: true })
+  expect(store.getState().selection).toMatchObject({ vias: ['3', '4'], nets: ['VDD'] })
+  hitStub.hit.mockReturnValueOnce(track('A'))
+  click(root, 330, 210)
+  expect(store.getState().selection).toMatchObject({ vias: [], nets: ['A'] })
+})
+
 test('double-click on a bus member selects the whole bus', () => {
   const { root } = mount()
   expect(store.getState().buses.map(b => b.name)).toContain('DDR_DQ[0..1]')

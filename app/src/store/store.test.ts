@@ -158,6 +158,19 @@ test('Shift adds, plain click replaces, bus selects all members', async () => {
   st().clearSelection(); expect(st().selection.nets).toEqual([])
 })
 
+test('vias are selected by index; plain selects, bus selects, clear and reopen drop them (R29)', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  const st = () => s.getState()
+  st().select('via', '2', { add: false }); st().select('via', '5', { add: true })
+  expect(st().selection.vias).toEqual(['2', '5'])
+  st().select('via', '2', { add: true }); expect(st().selection.vias).toEqual(['5'])
+  st().select('net', 'A', { add: true }); expect(st().selection).toMatchObject({ nets: ['A'], vias: ['5'] })
+  st().select('net', 'B', { add: false }); expect(st().selection.vias).toEqual([])
+  st().select('via', '1', { add: false }); st().selectBus('DDR_DQ[0..1]', { add: false }); expect(st().selection.vias).toEqual([])
+  st().select('via', '1', { add: false }); st().clearSelection(); expect(st().selection.vias).toEqual([])
+  st().select('via', '1', { add: false }); await st().openProject('/p/demo.project.toml'); expect(st().selection.vias).toEqual([])
+})
+
 test('special-character net names round-trip', async () => {
   await s.getState().openProject('/p/demo.project.toml')
   await s.getState().overrideClass(SPECIAL, 'power')

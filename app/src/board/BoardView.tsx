@@ -342,7 +342,11 @@ export function BoardView({ rendererFactory }: { rendererFactory?: (c: HTMLCanva
     if (!h) { if (!add) st.clearSelection(); return }
     if (h.kind === 'part') st.select('part', h.ref, { add })
     else if (h.kind === 'zone') st.select('zone', h.id, { add })
-    else if (h.net) st.select('net', h.net, { add })
+    else if (h.kind === 'via') {
+      // R29: a via selects itself and its net; Shift adds both, and never toggles an already selected net off
+      st.select('via', String(h.index), { add })
+      if (!store.getState().selection.nets.includes(h.net)) st.select('net', h.net, { add: true })
+    } else if (h.net) st.select('net', h.net, { add })
     else if (h.kind === 'pad') st.select('part', h.ref, { add })
   }
 
