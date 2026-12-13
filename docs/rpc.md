@@ -20,7 +20,8 @@ when the cell limit stopped refinement before any such step, and `converged` is 
 | `nets.classify` | `{board_id, overrides?}` | `[{net, cls, rule, reason, confirmed}]` |
 | `dc.run` | `{board_id, rail}` | `{job_id}`, then `dc.progress` notifications `{job_id, step, steps, h}` |
 | `dc.result` | `{job_id}` (waits for the job) | `{converged, delta, h_mm, max_drop_v, band_v, budget_v, passed, load_drops, pad_drops, grid: {x0_mm, y0_mm, h_mm, nx, ny, layers}, drop_mv: [b64 per layer], j_a_per_mm: [b64 per layer], warnings, via_current_max_a, vias: [{name, at_mm, net, from_layer, to_layer, current_a, connected, limit_a}], findings: [<finding>]}` |
-| `pdn.run` | `{board_id, rail}` | `{f, z, z_lo, z_hi, z_target, f_max, markers: {M1, M2, M3}, unconfirmed, warnings, decaps: [{name, n, c, esr, esl, derate, source, confirmed, unconfirmed_fields, refs}], findings: [<finding>]}` |
+| `pdn.run` | `{board_id, rail}` | `{f, z, z_lo, z_hi, z_target, f_max, markers: {M1, M2, M3}, unconfirmed, warnings, decaps: [{name, n, c, esr, esl, derate, source, confirmed, unconfirmed_fields, refs}], share: {name: [\|share\| per f]}, z_elem: {name: [\|Z\| per f]}, findings: [<finding>]}` |
+| `pdn.planemap` | `{board_id, rail, f_hz, n?}` | `{f_hz, x0_mm, y0_mm, h_mm, nx, ny, z_ohm: <b64 float32 (ny, nx)>, port_mm, z_port_ohm}`: \|V\| over the plane per 1 A into the port at `f_hz` (`n` cells across the longer side, default 96, 1 to 1024). No plane pair: 1001 `no plane pair for <net>/<ref_net>` |
 
 The server keeps the results of the **2** most recently finished or fetched DC jobs, plus every
 job still running; older results are dropped (each holds full-resolution maps) and `dc.result`
@@ -30,6 +31,27 @@ for them returns error 1004. Fetch a result before starting two more runs if it 
 maximum of |Z| and of `z_hi` until the step there is 0.01 % in frequency, so its length varies.
 `markers.M1` is the worst point `[f, |Z|]` of the first band (up to `f_max`) where |Z| exceeds
 `z_target`, or `null`; `M2` is |Z| at `f_max`; `M3` is the first cavity mode (`null` with no plane).
+
+`pdn.run.share` and `z_elem` have one entry per element of the lumped network, in this order:
+`VRM`, each decap group by its `name` (as in `decaps`), and `Plane C` (the static plane capacitance;
+absent when the rail has no plane model). `z_elem[name]` is |Z| of that element alone (a decap group
+with its `n` parts in parallel), in Ω. `share[name]` is |I_element / I_port|: the port current
+passes the plane spreading term in series and then divides between the elements in proportion to
+their admittances. The complex shares sum to 1, their magnitudes do not: near an anti-resonance
+current circulates between capacitive and inductive elements and a share can far exceed 1 (on the
+demo, `Plane C` carries 92 × the port current at 427 MHz). Both are aligned with `f`.
+
+`pdn.planemap` evaluates the `pdn.run` model at one frequency on a square grid over the plane:
+the value of a cell is |V| at its centre per 1 A into the port (Ω), i.e. the lumped network's
+impedance plus the cavity transfer impedance from the port to the cell (averaged over the cell's
+width). It is the **rectangular approximation** of the plane: the cavity is the bounding box of the
+rail's largest fill (`x0_mm`, `y0_mm` is its min corner, also the grid's), so the map is qualitative
+where the fill is irregular. Cells whose centre is not in the rail net's zone fill on the plane
+layer are NaN. `h_mm` = longer side / `n`; `nx`, `ny` cover the box (centres at
+`x0_mm + (i + 0.5) h_mm`, as in `dc.result.grid`). `port_mm` is the port (the mean of the port
+part's pads on the net) and `z_port_ohm` is |V| there over the port's own width: it equals |Z| of
+`pdn.run` at `f_hz`. Nothing is cached between calls; one takes a few ms on the demo, so the app can
+call it as the cursor moves.
 
 `dc.result.vias` has one entry per barrel segment of every via and plated hole of the net, between
 two consecutive layers it connects (`from_layer` is the upper one in the stackup). `name` is
@@ -85,6 +107,6 @@ all come from confirmed sources; `unconfirmed_fields` lists the rest.
 | -32601 | unknown method |
 | -32602 | missing or invalid parameter (including project-shape errors in `rail`) |
 | -32603 | internal error (a bug: message carries a short traceback) |
-| 1001 | setup error: the rail does not match the board: net, `ref_net`, source, sink or port refdes not found, or a part with no pad on the net (message names the problem and close matches). `dc.run` and `pdn.run` check the whole rail on the call itself. |
+| 1001 | setup error: the rail does not match the board: net, `ref_net`, source, sink or port refdes not found, or a part with no pad on the net (message names the problem and close matches). `dc.run`, `pdn.run` and `pdn.planemap` check the whole rail on the call itself; `pdn.planemap` also returns `no plane pair for <net>/<ref_net>` when the rail net or its reference net has no zone fill to form a plane pair. |
 | 1002 | file error: missing, unreadable or not a KiCad board |
 | 1004 | `dc.result` for a job whose result is no longer kept: run `dc.run` again |

@@ -31,10 +31,11 @@ from .io.kicad import KicadFormatError, load_kicad_pcb
 from .model import Board, Pad
 from .notes import UNVALIDATED, Note, note_dict
 from .pdn import detect_decaps, run_pdn
+from .pdn.planemap import current_shares, element_impedances, plane_map
 from .pipeline import DEFAULT_VRM, apply_decap_overrides, check_spec, rail_of
-from .project import ProjectError, load_project, project_to_dict, rail_spec_from_dict, save_project
+from .project import ProjectError, RailSpec, load_project, project_to_dict, rail_spec_from_dict, save_project
 from .dc.run import run_dc
-from .pdn import Vrm
+from .pdn import Decap, Vrm
 
 INVALID_REQUEST = -32600
 INVALID_PARAMS = -32602
@@ -46,6 +47,7 @@ FILE_ERROR = 1002
 RESULT_GONE = 1004
 MM = 1e3
 KEEP_RESULTS = 2  # completed DC jobs kept, most recently finished or fetched; running jobs are always kept
+PLANEMAP_N, PLANEMAP_N_MAX = 96, 1024  # pdn.planemap cells across the plane's longer side: default, largest
 
 
 class RpcError(Exception):
@@ -318,8 +320,7 @@ class Server:
     def m_pdn_run(self, params: dict) -> dict:
         b = self.board(params)
         spec = self.spec(b, params)
-        decaps = apply_decap_overrides(detect_decaps(b, spec.net, spec.ref_net), spec.decap_overrides)
-        vrm = Vrm(*spec.vrm) if spec.vrm else DEFAULT_VRM
+        decaps, vrm = _pdn_models(b, spec)
         r = run_pdn(b, spec.net, spec.ref_net, spec.port_ref, decaps, vrm, spec.voltage, spec.ripple_pct / 100,
                     spec.load_step_a, spec.fmax_hz)
         try:
@@ -332,7 +333,29 @@ class Server:
                 "decaps": [{"name": d.name, "n": d.n, "c": d.c, "esr": d.esr, "esl": d.esl, "derate": d.derate,
                             "source": d.source, "confirmed": d.confirmed, "unconfirmed_fields": list(d.unconfirmed_fields),
                             "refs": list(d.refs)} for d in decaps],
+                "share": {k: np.abs(v).tolist() for k, v in current_shares(r.f, r.decaps, r.vrm, r.plane).items()},
+                "z_elem": {k: np.abs(v).tolist() for k, v in element_impedances(r.f, r.decaps, r.vrm, r.plane).items()},
                 "findings": findings}
+
+    def m_pdn_planemap(self, params: dict) -> dict:
+        b = self.board(params)
+        f = _need(params, "f_hz", (int, float))
+        if isinstance(f, bool) or not (math.isfinite(f) and f > 0):
+            raise RpcError(INVALID_PARAMS, "parameter 'f_hz' must be a frequency > 0")
+        n = PLANEMAP_N if params.get("n") is None else params["n"]
+        if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= PLANEMAP_N_MAX:
+            raise RpcError(INVALID_PARAMS, f"parameter 'n' must be an integer from 1 to {PLANEMAP_N_MAX}")
+        spec = self.spec(b, params)
+        decaps, vrm = _pdn_models(b, spec)
+        m = plane_map(b, spec, decaps, vrm, float(f), n)
+        return {"f_hz": float(f), "x0_mm": m.x0_mm, "y0_mm": m.y0_mm, "h_mm": m.h_mm, "nx": m.nx, "ny": m.ny,
+                "z_ohm": _b64(m.z_ohm), "port_mm": list(m.port_mm), "z_port_ohm": m.z_port_ohm}
+
+
+def _pdn_models(b: Board, spec: RailSpec) -> tuple[list[Decap], Vrm]:
+    """The rail's decap groups (detected, with the project's overrides) and VRM model."""
+    decaps = apply_decap_overrides(detect_decaps(b, spec.net, spec.ref_net), spec.decap_overrides)
+    return decaps, (Vrm(*spec.vrm) if spec.vrm else DEFAULT_VRM)
 
 
 def _findings_unavailable(e: Exception) -> Note:

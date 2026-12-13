@@ -312,3 +312,36 @@ def test_results_carry_findings_and_via_limits():
     assert r["findings"][0]["rule"] == "DC-DROP" and r["findings"][0]["at_mm"] and len(r["findings"][0]["at_mm"]) == 2
     assert {f["rule"] for f in p["findings"]} >= {"PDN-TARGET", "PDN-FMAX", "MODEL-UNCONFIRMED"}
     assert all(v["limit_a"] == pytest.approx(1.795, abs=0.01) for v in r["vias"])  # 0.3 mm drills, 25 um plating
+
+
+def test_pdn_run_has_share_and_element_impedance_per_element():
+    with Server() as s:
+        b = s.call("board.open", path=str(DEMO))
+        p = s.call("pdn.run", board_id=b["board_id"], rail=RAIL)
+    names = ["VRM", *[d["name"] for d in p["decaps"]], "Plane C"]
+    assert list(p["share"]) == list(p["z_elem"]) == names
+    assert all(len(p["share"][k]) == len(p["z_elem"][k]) == len(p["f"]) for k in names)
+    i = int(np.argmin(np.abs(np.log(np.array(p["f"]) / 1e5))))  # 100 kHz: the VRM carries most
+    assert max(names, key=lambda k: p["share"][k][i]) == "VRM"
+    assert all(z > 0 for k in names for z in p["z_elem"][k])
+
+
+def test_pdn_planemap_returns_the_map_and_names_a_missing_plane_pair():
+    with Server() as s:
+        bid = s.call("board.open", path=str(DEMO))["board_id"]
+        p = s.call("pdn.run", board_id=bid, rail=RAIL)
+        m = s.call("pdn.planemap", board_id=bid, rail=RAIL, f_hz=2e7)
+        z = np.frombuffer(base64.b64decode(m["z_ohm"]), dtype=np.float32)
+        assert z.size == m["nx"] * m["ny"] and m["f_hz"] == 2e7 and len(m["port_mm"]) == 2
+        assert {"x0_mm", "y0_mm", "h_mm"} <= m.keys() and np.isnan(z).any()
+        assert m["z_port_ohm"] == pytest.approx(np.interp(2e7, p["f"], p["z"]), rel=0.02)
+        assert s.call("pdn.planemap", board_id=bid, rail=RAIL, f_hz=2e7, n=48)["nx"] == 48
+        dq = {"net": "DDR_DQ0", "voltage": 1.2, "source": {"ref": "U1"}, "sinks": [{"ref": "U1", "current_a": 0.1}],
+              "port": {"ref": "U1"}}
+        err = s.call_err("pdn.planemap", board_id=bid, rail=dq, f_hz=2e7)
+        assert err == {"code": 1001, "message": "no plane pair for DDR_DQ0/GND"}
+        err = s.call_err("pdn.planemap", board_id=bid, rail={**RAIL, "ref_net": "SW_CORE"}, f_hz=2e7)
+        assert err == {"code": 1001, "message": "no plane pair for +0V85_CORE/SW_CORE"}
+        for bad in ({"f_hz": 0}, {"f_hz": -1e6}, {"f_hz": "1e6"}, {"f_hz": True}, {"f_hz": 1e6, "n": 0},
+                    {"f_hz": 1e6, "n": 2.5}, {"f_hz": 1e6, "n": 5000}):
+            assert s.call_err("pdn.planemap", board_id=bid, rail=RAIL, **bad)["code"] == -32602, bad
