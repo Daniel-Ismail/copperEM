@@ -101,7 +101,7 @@ function Workbench({ createClient, platform }: { createClient: () => Promise<Eng
         center={<Centre tab={m.tab} />}
         dock={<Dock />}
         status={<StatusBar onRestart={cmds.restart} />} />
-      {about && <AboutDialog onClose={() => setAbout(false)} />}
+      {about && <AboutDialog onClose={() => setAbout(false)} loadNotices={platform.thirdPartyNotices} />}
     </>
   )
 }

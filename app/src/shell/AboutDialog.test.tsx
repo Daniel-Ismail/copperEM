@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react'
+import { fireEvent, render, screen, within } from '@testing-library/react'
 import { FakeClient } from '../store/fakeClient'
 import { createAppStore } from '../store/store'
 import { StoreProvider } from '../store/context'
@@ -28,4 +28,25 @@ test('the Help menu entry is "About CopperEM"', () => {
   const menus = buildMenus(menuState(store.getState()), makeCommands(store, platform, async () => new FakeClient().asClient()), about)
   const help = menus.find((m) => m.label === 'Help')!
   expect(help.items).toEqual([expect.objectContaining({ label: 'About CopperEM' })])
+})
+
+test('About shows the third-party notices from the platform on demand', async () => {
+  const store = createAppStore(new FakeClient().asClient(), platform)
+  const load = vi.fn(async () => 'numpy 2.5.5 (BSD-3-Clause)\nLicense text')
+  render(<StoreProvider store={store}><AboutDialog onClose={() => {}} loadNotices={load} /></StoreProvider>)
+  expect(load).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole('button', { name: 'Third-party notices' }))
+  const box = await screen.findByRole('region', { name: 'Third-party notices' })
+  expect(box.textContent).toContain('numpy 2.5.5 (BSD-3-Clause)')
+  expect(load).toHaveBeenCalledTimes(1)
+})
+
+test('About says so when the notices cannot be read, and has no button without a loader', async () => {
+  const store = createAppStore(new FakeClient().asClient(), platform)
+  const { unmount } = render(<StoreProvider store={store}><AboutDialog onClose={() => {}} loadNotices={async () => { throw new Error('missing') }} /></StoreProvider>)
+  fireEvent.click(screen.getByRole('button', { name: 'Third-party notices' }))
+  expect((await screen.findByRole('alert')).textContent).toContain('missing')
+  unmount()
+  render(<StoreProvider store={store}><AboutDialog onClose={() => {}} /></StoreProvider>)
+  expect(screen.queryByRole('button', { name: 'Third-party notices' })).toBeNull()
 })
