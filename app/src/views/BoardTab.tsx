@@ -1,3 +1,4 @@
+import { useLayoutEffect, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import type { Rail } from '../engine/types'
 import { BoardView } from '../board/BoardView'
@@ -31,6 +32,31 @@ export function railCaption(r: Rail | undefined): string {
   return [r.net, r.source.ref ? `${r.source.ref} → ${sinks}` : sinks].filter(Boolean).join(' · ')
 }
 
+/**
+ * The rail caption fills the rest of the overlay row, right-aligned. It shows whole or not at all: a caption cut to a stub
+ * (`+…`) at narrow widths is worse than none, and the same facts are in the Analysis setup panel.
+ */
+function RailCaption({ text }: { text: string }) {
+  const box = useRef<HTMLDivElement>(null)
+  const span = useRef<HTMLSpanElement>(null)
+  const [fits, setFits] = useState(true)
+  useLayoutEffect(() => {
+    const b = box.current, t = span.current
+    if (!b || !t) return
+    const measure = () => setFits(t.scrollWidth <= b.clientWidth)
+    measure()
+    if (typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(measure)
+    ro.observe(b)
+    return () => ro.disconnect()
+  }, [text])
+  return (
+    <div ref={box} data-caption style={{ flex: '1 1 0', minWidth: 8, overflow: 'hidden', textAlign: 'right' }}>
+      <span ref={span} className="mono" style={{ display: 'inline-block', fontSize: 11, color: 'var(--muted)', visibility: fits ? 'visible' : 'hidden' }}>{text}</span>
+    </div>
+  )
+}
+
 /** The board tab: a 30 px overlay toolbar row above the board view. */
 export function BoardTab({ rendererFactory }: { rendererFactory?: (c: HTMLCanvasElement) => BoardRenderer }) {
   const store = useAppStore()
@@ -61,8 +87,7 @@ export function BoardTab({ rendererFactory }: { rendererFactory?: (c: HTMLCanvas
             {SCALE_OPTIONS.map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}
           </select>
         </label>
-        <div style={{ flex: '1 1 auto', minWidth: 8 }} />
-        <span className="mono" style={{ fontSize: 11, color: 'var(--muted)', overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0 }}>{caption}</span>
+        <RailCaption text={caption} />
       </div>
       <div style={{ position: 'relative', flex: '1 1 auto', minHeight: 0 }}>
         <BoardView rendererFactory={rendererFactory} />
