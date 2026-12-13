@@ -28,7 +28,9 @@ access (its capability is event listening and the open/save dialogs).
   one-file binary to `binaries/emsolver-<triple>[.exe]`; `dev-sidecar.mjs` never overwrites a real binary.
   `tauri.conf.json` runs `node scripts/dev-sidecar.mjs --check-release` as `beforeBundleCommand`: it fails while the sidecar
   for the target being built is missing or is the shim. The target is `TAURI_ENV_TARGET_TRIPLE` (set by the Tauri CLI, also
-  for `--target` cross builds) and the host triple when that is unset.
+  for `--target` cross builds) and the host triple when that is unset. It also refuses a real sidecar whose
+  `emsolver-<triple>.manifest.json` (written by the build, never bundled) is missing or whose engine source / constraints
+  hashes differ from the working tree (R57).
 
 ## Windows process job
 

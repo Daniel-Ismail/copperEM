@@ -10,17 +10,22 @@ PyInstaller is a build tool (GPL with the bootloader exception); it is not linke
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
+import platform
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+from importlib import metadata
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 SRC = ROOT / "engine" / "src"
 DEFAULT_OUT = ROOT / "app" / "src-tauri" / "binaries"
+CONSTRAINTS = Path("engine") / "packaging" / "sidecar-constraints.txt"
 
 HIDDEN = ["scipy.sparse.csgraph._validation", "scipy.special._cdflib", "scipy._lib.messagestream"]
 COLLECT_ALL = ["pyamg"]
@@ -34,6 +39,51 @@ def host_triple() -> str:
     if not m:
         raise SystemExit("cannot read the host target triple from `rustc -vV`")
     return m.group(1)
+
+
+def _sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def source_hash(root: Path = ROOT) -> str:
+    """sha256 over engine/src: every file (no bytecode, no egg-info) in sorted POSIX path order, each fed as
+    `<path relative to engine/src>\0<bytes>\0`. app/scripts/dev-sidecar.mjs computes the same digest."""
+    src = root / "engine" / "src"
+    files = sorted(
+        (p for p in src.rglob("*")
+         if p.is_file() and "__pycache__" not in p.parts and p.suffix != ".pyc"
+         and not any(part.endswith(".egg-info") for part in p.relative_to(src).parts)),
+        key=lambda p: p.relative_to(src).as_posix())
+    h = hashlib.sha256()
+    for p in files:
+        h.update(p.relative_to(src).as_posix().encode() + b"\0" + p.read_bytes() + b"\0")
+    return h.hexdigest()
+
+
+def constraints_hash(root: Path = ROOT) -> str:
+    return _sha256((root / CONSTRAINTS).read_bytes())
+
+
+def manifest_path(binary: Path, triple: str) -> Path:
+    return binary.with_name(f"emsolver-{triple}.manifest.json")
+
+
+def write_manifest(binary: Path, triple: str, root: Path = ROOT) -> Path:
+    """`<out>/emsolver-<triple>.manifest.json`: what this binary was built from. Not a bundle resource (Tauri bundles
+    only the externalBin file); the release check reads it from the build tree."""
+    deps = {d.metadata["Name"]: d.version for d in metadata.distributions()}
+    manifest = {
+        "schema": 1,
+        "triple": triple,
+        "python": platform.python_version(),
+        "source_sha256": source_hash(root),
+        "constraints_sha256": constraints_hash(root),
+        "binary_sha256": _sha256(binary.read_bytes()),
+        "dependencies": dict(sorted(deps.items(), key=lambda kv: kv[0].lower())),
+    }
+    path = manifest_path(binary, triple)
+    path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    return path
 
 
 def pyinstaller_args(work: Path) -> list[str]:
@@ -63,6 +113,7 @@ def main(argv: list[str] | None = None) -> int:
         a.out.mkdir(parents=True, exist_ok=True)
         dest = a.out / f"emsolver-{triple}{exe}"
         shutil.copy2(built, dest)
+    write_manifest(dest, triple)
     print(dest)
     return 0
 

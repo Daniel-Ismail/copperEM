@@ -12,7 +12,7 @@
     "bridge": "node dev/bridge.mjs",
     "tauri": "tauri",
     "sidecar:dev": "node scripts/dev-sidecar.mjs",
-    "build:sidecar": "python ../engine/packaging/build_sidecar.py",
+    "build:sidecar": "node scripts/build-sidecar.mjs",
     "notices": "node scripts/notices.mjs"
   },
   "dependencies": {

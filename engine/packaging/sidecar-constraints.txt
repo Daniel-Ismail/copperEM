@@ -1,0 +1,17 @@
+# Exact versions of everything frozen into the sidecar (R57), PyInstaller included.
+# Install:  python -m pip install -c engine/packaging/sidecar-constraints.txt -e engine pyinstaller
+# Plain pins, no hashes: pip's --require-hashes mode refuses an editable install (-e engine) and demands a hash for
+# every transitive dependency, so hashes would force a non-editable, non-reproducible-by-path install.
+# build_sidecar.py records this file's sha256 and the installed versions in the manifest next to the binary.
+numpy==2.5.5
+scipy==1.18.1
+shapely==2.2.0
+pyamg==5.4.1
+pyinstaller==6.22.3
+pyinstaller-hooks-contrib==2026.11
+altgraph==0.17.5
+packaging==26.4
+setuptools==84.2.1
+# Windows only (PyInstaller dependencies)
+pefile==2024.8.26
+pywin32-ctypes==0.2.3
