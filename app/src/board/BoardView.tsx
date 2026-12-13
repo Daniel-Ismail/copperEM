@@ -271,14 +271,15 @@ export function BoardView({ rendererFactory }: { rendererFactory?: (c: HTMLCanva
     fitted.current = fitInArea(b, sz.w, sz.h, a)
     setCam(fitted.current)
   }, [setCam])
-  // Zoom requests from outside the view (net tree, R22) take the same paths as Home, + / - and Z. The sequence
-  // number current at mount is already consumed.
+  // Zoom requests from outside the view (net tree, R22) take the same paths as Home, + / - and Z. A request stays
+  // pending in the store until this view is mounted and sized (R25), then is applied once and consumed.
   const zoomRequest = useApp((s) => s.zoomRequest)
-  const seenZoom = useRef(store.getState().zoomRequest?.seq ?? 0)
   useEffect(() => {
-    if (!zoomRequest || zoomRequest.seq === seenZoom.current) return
-    seenZoom.current = zoomRequest.seq
+    if (!zoomRequest || !size || size.w <= 0 || size.h <= 0) return
     const t = zoomRequest.target
+    if ((t.kind === 'in' || t.kind === 'out') && !camera) return
+    if (t.kind === 'fit' && !bbox) return
+    store.getState().consumeZoom(zoomRequest.seq)
     switch (t.kind) {
       case 'box': zoomToBox(t.box); break
       case 'fit': fitBoard(); break
@@ -286,7 +287,7 @@ export function BoardView({ rendererFactory }: { rendererFactory?: (c: HTMLCanva
       case 'out': zoomBy(1 / STEP_ZOOM); break
       case 'selection': zoomToBox(selectionBox(store.getState().selection, index, footprints ?? [])); break
     }
-  }, [zoomRequest, zoomToBox, fitBoard, zoomBy, store, index, footprints])
+  }, [zoomRequest, size, camera, bbox, zoomToBox, fitBoard, zoomBy, store, index, footprints])
   const centreOn = useCallback((x: number, y: number) => {
     const cam = store.getState().camera, { size: sz, area: a } = live.current
     if (cam && sz && a) setCam({ ...cam, cx: x - (a.x + a.w / 2 - sz.w / 2) / cam.zoom, cy: y - (a.y + a.h / 2 - sz.h / 2) / cam.zoom })

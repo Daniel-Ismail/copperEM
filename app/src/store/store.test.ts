@@ -347,3 +347,15 @@ test('requestZoom increments seq', () => {
   s.getState().requestZoom({ kind: 'box', box })
   expect(s.getState().zoomRequest).toEqual({ seq: 2, target: { kind: 'box', box } })
 })
+
+test('requestZoom box switches to the board tab', () => {
+  s.getState().setTab('pdn')
+  s.getState().requestZoom({ kind: 'box', box: { x0: 1, y0: 2, x1: 3, y1: 4 } })
+  expect(s.getState().tab).toBe('board')
+  s.getState().setTab('pdn')
+  s.getState().requestZoom({ kind: 'selection' })
+  expect(s.getState().tab).toBe('board')
+  s.getState().setTab('pdn')
+  s.getState().requestZoom({ kind: 'fit' })
+  expect(s.getState().tab).toBe('pdn')
+})
