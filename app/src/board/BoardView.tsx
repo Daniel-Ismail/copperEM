@@ -21,7 +21,7 @@ import { Measure } from './overlays/Measure'
 import { Navigator, type NavHeat } from './overlays/Navigator'
 import { Probes, type ProbeMark } from './overlays/Probes'
 import { Crosshair, Rulers } from './overlays/Rulers'
-import { Tooltip } from './overlays/Tooltip'
+import { Tooltip, type TipLine } from './overlays/Tooltip'
 import { ZoomControl } from './overlays/ZoomControl'
 
 const HEAT_OPACITY = 0.85
@@ -99,6 +99,14 @@ export function BoardView({ rendererFactory }: { rendererFactory?: (c: HTMLCanva
   const limits = bbox && area ? zoomLimits(bbox, area.w, area.h) : NO_LIMITS
   // Review Focus 2: a result is drawn only on the geometry it was solved on.
   const result = dc.result && dc.forGeometry === geometry ? dc.result : undefined
+
+  // Provenance (Global Constraint): every solved number on screen sits next to its convergence state.
+  const tags: string[] = []
+  if (result) {
+    if (dc.stale) tags.push('STALE')
+    if (!result.converged) tags.push('NOT CONVERGED')
+    if (result.warnings.some((w) => w.severity === 'unvalidated')) tags.push('UNVALIDATED')
+  }
 
   const meshes = useMemo(() => {
     const ids = netIdsFor(nets)
@@ -294,7 +302,8 @@ export function BoardView({ rendererFactory }: { rendererFactory?: (c: HTMLCanva
     const { camera: cam, view: v } = store.getState()
     if (!cam || !size) return null
     const [x, y] = screenToWorld(cam, size.w, size.h, sx, sy)
-    const hit = index?.hit(v.activeLayer, x, y, HIT_TOL_PX / cam.zoom) ?? null
+    // A hidden layer is not pickable (its copper is not drawn).
+    const hit = v.visible[v.activeLayer] === false ? null : index?.hit(v.activeLayer, x, y, HIT_TOL_PX / cam.zoom) ?? null
     return { x, y, layer: v.activeLayer, hit }
   }
 
@@ -407,8 +416,11 @@ export function BoardView({ rendererFactory }: { rendererFactory?: (c: HTMLCanva
     if (p.hit?.kind === 'track' && p.hit.net) {
       const net = p.hit.net
       const bus = buses.find((b) => b.nets.includes(net))
+      // The clicks before a dblclick already ran select(), and `add` toggles: so never toggle here. Shift unions the bus
+      // (selectBus's add is a union); a plain double-click replaces the selection.
       if (bus) st.selectBus(bus.name, { add: e.shiftKey })
-      else st.select('net', net, { add: e.shiftKey })
+      else if (!e.shiftKey) st.select('net', net)
+      else if (!st.selection.nets.includes(net)) st.select('net', net, { add: true })
       return
     }
     zoomBy(2, sx, sy)
@@ -441,12 +453,14 @@ export function BoardView({ rendererFactory }: { rendererFactory?: (c: HTMLCanva
 
   const probeMarks: ProbeMark[] = probes.map((p, i) => {
     let val = ''
+    let solved = false
     if (result) {
       const map = mapOf(result, p.layer, view.overlay === 'j')
       const v = map ? sampleGrid(result.grid, map, p.x, p.y) : null
+      solved = !!map && v !== null
       val = !map ? 'no result' : v === null ? 'off Cu' : view.overlay === 'j' ? `${v.toFixed(2)} A/mm` : `${v.toFixed(1)} mV`
     }
-    return { id: p.id, x: p.x, y: p.y, label: val ? `P${i + 1} ${val}` : `P${i + 1}` }
+    return { id: p.id, x: p.x, y: p.y, label: val ? `P${i + 1} ${val}` : `P${i + 1}`, tags: solved ? tags : [] }
   })
 
   const tip = hover?.hit && !dragging && !menu ? describe(hover.hit, hover.x, hover.y) : null
@@ -472,12 +486,12 @@ export function BoardView({ rendererFactory }: { rendererFactory?: (c: HTMLCanva
       }
       if (view.traceColour === 'class' && c) colour = CLASS_COLOURS[c]
     }
-    const lines = [[kind, layer, cls].filter(Boolean).join(' · ')]
+    const lines: TipLine[] = [[kind, layer, cls].filter(Boolean).join(' · ')]
     if (result) {
       const drop = mapOf(result, view.activeLayer, false), j = mapOf(result, view.activeLayer, true)
       const dv = drop ? sampleGrid(result.grid, drop, x, y) : null
       const jv = j ? sampleGrid(result.grid, j, x, y) : null
-      if (dv !== null) lines.push(`${dv.toFixed(2)} mV drop${jv !== null ? ` · |J| ${jv.toFixed(2)} A/mm` : ''}`)
+      if (dv !== null) lines.push({ text: `${dv.toFixed(2)} mV drop${jv !== null ? ` · |J| ${jv.toFixed(2)} A/mm` : ''}`, tags })
     }
     return { title, colour, lines }
   }
