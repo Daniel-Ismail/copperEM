@@ -118,3 +118,31 @@ bool heatAt(vec2 uv, out float t, out float c, out vec2 g) {
   return !off && wsum > 0.0;
 }
 `
+
+/** The smallest whole factor k with max(nx, ny) / k within `maxTex`, the GPU's texture size limit (I13). */
+export function heatFactor(nx: number, ny: number, maxTex: number): number {
+  return Math.max(1, Math.ceil(Math.max(nx, ny) / Math.max(1, maxTex)))
+}
+
+/**
+ * An nx x ny row-major grid reduced by k: each k x k block (the last ones may be narrower) becomes the mean of its cells
+ * with data, or NaN where none has any. Used only for the picture of a map too large for one texture; readouts keep
+ * the full grid.
+ */
+export function downsampleGrid(v: ArrayLike<number>, nx: number, ny: number, k: number): Float32Array {
+  const mx = Math.ceil(nx / k), my = Math.ceil(ny / k)
+  const sum = new Float64Array(mx * my), cnt = new Uint32Array(mx * my)
+  for (let j = 0; j < ny; j++) {
+    const row = ((j / k) | 0) * mx
+    for (let i = 0; i < nx; i++) {
+      const x = v[j * nx + i]
+      if (x === undefined || Number.isNaN(x)) continue
+      const b = row + ((i / k) | 0)
+      sum[b] += x
+      cnt[b]++
+    }
+  }
+  const out = new Float32Array(mx * my)
+  for (let b = 0; b < out.length; b++) out[b] = cnt[b] ? sum[b] / cnt[b] : NaN
+  return out
+}

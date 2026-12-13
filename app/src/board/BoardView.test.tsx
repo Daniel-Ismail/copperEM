@@ -13,7 +13,7 @@ import type { Hit } from './hit'
 // ---- stubs ---------------------------------------------------------------------------------------------------
 
 const hitStub = vi.hoisted(() => ({
-  hit: vi.fn((_layer: string, _x: number, _y: number, _tol: number, _opts?: { partSides?: string[]; above?: string[] }): unknown => null),
+  hit: vi.fn((_layer: string, _x: number, _y: number, _tol: number, _opts?: { partSides?: string[]; above?: string[]; hidden?: (net: string) => boolean }): unknown => null),
   netBox: vi.fn((_net: string): unknown => null),
   zoneBox: vi.fn((_id: string): unknown => null),
 }))
@@ -36,8 +36,10 @@ class StubRenderer {
   setHeatmap(layer: string | null, _g: unknown, t: Float32Array, _lut: unknown, opacity: number, contour?: { values: Float32Array; level: number } | null) { this.heat.push({ layer, t, opacity, contour }) }
   setOverlayLayers(names: string[]) { this.overlay.push([...names]) }
   setOutline() {}
+  downsample = 1
+  heatDownsample() { return this.downsample }
   render() { this.renders++ }
-  stats() { return { drawCalls: 0, triangles: 0 } }
+  stats() { return { drawCalls: 0, triangles: 0, passes: [], passTriangles: {}, lines: 0 } }
   dispose() {}
 }
 
@@ -805,4 +807,29 @@ test('Shift double-click adds the whole bus without toggling', () => {
   // plain double-click replaces
   fireEvent.doubleClick(root, { clientX: 300, clientY: 200 })
   expect([...store.getState().selection.nets].sort()).toEqual(['DDR_DQ0', 'DDR_DQ1'])
+})
+
+test('under Isolate the hidden nets take no click or tooltip: the hit test skips what the view hides (I9)', () => {
+  const { root } = mount()
+  act(() => { store.getState().select('net', 'SIG'); store.getState().setIsolate(true) })
+  // the hit index honours `hidden`: here a hidden GND track lies over visible SIG copper
+  hitStub.hit.mockImplementation((_l, _x, _y, _t, o) => (o?.hidden?.('GND') ? track('SIG') : track('GND')))
+  click(root, 300, 200)
+  expect(store.getState().selection).toMatchObject({ nets: ['SIG'], isolate: true }) // the click did not swap the isolated net
+  const opts = hitStub.hit.mock.calls.at(-1)![4]!
+  expect(['GND', 'VDD', 'DDR_DQ0', 'DDR_DQ1'].every((n) => opts.hidden!(n))).toBe(true)
+  expect(opts.hidden!('SIG')).toBe(false)
+  act(() => store.getState().setIsolate(false))
+  click(root, 300, 200)
+  expect(hitStub.hit.mock.calls.at(-1)![4]!.hidden!('GND')).toBe(false) // dimmed nets stay hittable
+})
+
+test('a heat map drawn downsampled (longer than the GPU texture limit) says so on the board, with the readouts exact (I13)', async () => {
+  stub.downsample = 3
+  mount()
+  expect(screen.queryByRole('note', { name: 'Heat map resolution' })).toBeNull() // no map yet
+  await act(async () => { await store.getState().runDc() })
+  act(() => store.getState().setView({ overlay: 'drop', activeLayer: 'In2.Cu' }))
+  const note = await screen.findByRole('note', { name: 'Heat map resolution' })
+  expect(note.textContent).toBe('Map drawn at 1/3 resolution (GPU texture limit) · readouts use the full map')
 })

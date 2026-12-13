@@ -2,15 +2,21 @@ import earcut from 'earcut'
 import type { GridInfo } from '../engine/types'
 import { BOARD_BACKGROUND, layerColor } from '../theme/layers'
 import type { Camera } from './camera'
-import { HEAT_FILTER_GLSL, heatTexels, type HeatContour } from './heat'
-import type { LayerMesh } from './mesh'
+import { downsampleGrid, HEAT_FILTER_GLSL, heatFactor, heatTexels, type HeatContour } from './heat'
+import { ringsAtLeast, type LayerMesh } from './mesh'
 
 export type LayerStyle = { visible: boolean; color: string; alpha: number }
 /**
  * `passes`: what the last frame drew, in order: `outline`, `layer:<name>` (under the heatmap, or the plain layout),
  * `heat`, `over:<name>` (copper drawn above the heatmap) and its `edge:<name>`, `vias`.
  */
-export type RenderStats = { drawCalls: number; triangles: number; passes: string[] }
+export type RenderStats = {
+  drawCalls: number; triangles: number; passes: string[]
+  /** Triangles per pass of the last frame. */
+  passTriangles: Record<string, number>
+  /** Line segments drawn (copper under 1 px over the heatmap, drawn as its outline). */
+  lines: number
+}
 
 /** Net states for setNetState. */
 export const NET_NORMAL = 0
@@ -31,6 +37,12 @@ export const OVER_HEAT_LIFT = 0.25
 const EDGE_PX = 1
 /** The edge pass draws the copper this many times, offset EDGE_PX in directions 45 degrees apart. */
 const EDGE_DIRS = 8
+/**
+ * I10: over the heatmap, copper thinner than EDGE_MIN_PX on screen gets no edge (it would be all casing and costs 8 more
+ * draws of it), and copper thinner than BODY_MIN_PX is also drawn as its 1 px outline, so it never vanishes.
+ */
+const EDGE_MIN_PX = 1.5
+const BODY_MIN_PX = 1
 /** Threshold contour: width in CSS px (constant on screen at any zoom) and colour. */
 const CONTOUR_PX = 1.5
 const NET_TEX_W = 4096
@@ -178,7 +190,14 @@ function hexRgb(hex: string): [number, number, number] {
 }
 
 type Prog = { p: WebGLProgram; u: Record<string, WebGLUniformLocation | null> }
-type GlLayer = { vao: WebGLVertexArrayObject; count: number; signalCount: number }
+const emptyStats = (): RenderStats => ({ drawCalls: 0, triangles: 0, passes: [], passTriangles: {}, lines: 0 })
+type GlLayer = {
+  vao: WebGLVertexArrayObject; count: number; signalCount: number
+  /** The signal rings' outlines (same vertices, line indices); null when the mesh has none. */
+  lineVao: WebGLVertexArrayObject | null
+  /** Thickest-first ring thickness (mm), triangle ends and outline ends (see LayerMesh). */
+  widths: Float32Array; ends: Uint32Array; outlineEnds: Uint32Array
+}
 type Heat = { layer: string; grid: GridInfo; t: Float32Array; lut: Uint8Array; opacity: number; contour: HeatContour | null }
 
 /**
@@ -197,7 +216,7 @@ export class BoardRenderer {
   /** The context has a stencil buffer: the over-heat edge pass needs it (without one, no edge is drawn). */
   private stencil = false
   private live = new Set<object>()
-  private frame: RenderStats = { drawCalls: 0, triangles: 0, passes: [] }
+  private frame: RenderStats = emptyStats()
 
   // CPU-side copies of everything the caller gave us, so a restored context can be rebuilt.
   private meshes: Record<string, LayerMesh> = {}
@@ -227,8 +246,11 @@ export class BoardRenderer {
   private colorTex!: WebGLTexture
   private colorW = 1
   private heatTex: WebGLTexture | null = null
-  /** What the heat texture holds; lo..hi: the contour values' range, mapped to its g codes 0..T_MAX. */
-  private heatUploaded: { t: Float32Array; values: ArrayLike<number> | null; nx: number; ny: number; lo: number; hi: number } | null = null
+  /**
+   * What the heat texture holds; lo..hi: the contour values' range, mapped to its g codes 0..T_MAX. `grid` is the grid
+   * drawn: the map's own, or (I13) the map reduced by `k` to fit MAX_TEXTURE_SIZE.
+   */
+  private heatUploaded: { t: Float32Array; values: ArrayLike<number> | null; nx: number; ny: number; lo: number; hi: number; grid: GridInfo; k: number } | null = null
   private lutTex: WebGLTexture | null = null
   private lutUploaded: Uint8Array | null = null
 
@@ -306,7 +328,7 @@ export class BoardRenderer {
   }
 
   render(cam: Camera, cssW: number, cssH: number, dpr: number): void {
-    this.frame = { drawCalls: 0, triangles: 0, passes: [] }
+    this.frame = emptyStats()
     if (!this.usable()) return
     const gl = this.gl
     const w = Math.max(1, Math.round(cssW * dpr))
@@ -358,10 +380,10 @@ export class BoardRenderer {
      * Draws one layer's copper (only its non-pour part when `signalOnly`), `instances` times (the edge pass); false when
      * there was nothing to draw.
      */
-    const drawLayer = (name: string, alphaMul: number, pass: string, signalOnly = false, instances = 1): boolean => {
+    const drawLayer = (name: string, alphaMul: number, pass: string, signalOnly = false, instances = 1, limit = Infinity): boolean => {
       const st = this.styles.get(name)
       const gll = this.glLayers.get(name)
-      const n = signalOnly ? gll?.signalCount ?? 0 : gll?.count ?? 0
+      const n = Math.min(limit, signalOnly ? gll?.signalCount ?? 0 : gll?.count ?? 0)
       if (!st || !st.visible || !gll || !n) return false
       const [r, g, b] = hexRgb(st.color)
       gl.uniform4f(cp.u.u_color, r, g, b, st.alpha * alphaMul)
@@ -382,8 +404,9 @@ export class BoardRenderer {
     if (heatOn && ht) {
       const hp = this.progHeat
       view(hp, false)
-      gl.uniform3f(hp.u.u_grid, ht.grid.x0_mm, ht.grid.y0_mm, ht.grid.h_mm)
-      gl.uniform2f(hp.u.u_n, ht.grid.nx, ht.grid.ny)
+      const hg = this.heatUploaded?.grid ?? ht.grid
+      gl.uniform3f(hp.u.u_grid, hg.x0_mm, hg.y0_mm, hg.h_mm)
+      gl.uniform2f(hp.u.u_n, hg.nx, hg.ny)
       gl.uniform1f(hp.u.u_opacity, ht.opacity)
       gl.uniform1f(hp.u.u_contour, this.contourLevel(ht))
       gl.uniform1f(hp.u.u_lineW, CONTOUR_PX * dpr)
@@ -412,12 +435,22 @@ export class BoardRenderer {
           gl.uniform1f(cp.u.u_lift, OVER_HEAT_LIFT)
           gl.uniform1i(cp.u.u_edge, 0)
           gl.uniform1f(cp.u.u_edgePx, 0)
-          if (!drawLayer(n, OVER_HEAT_ALPHA, 'over', true) || !this.stencil) continue
-          gl.stencilFunc(gl.EQUAL, 0, 0xff)
-          gl.stencilOp(gl.KEEP, gl.KEEP, gl.INCR)
+          if (!drawLayer(n, OVER_HEAT_ALPHA, 'over', true)) continue
+          const gll = this.glLayers.get(n)!
+          // I10: rings thinner than BODY_MIN_PX also draw their outline (1 px lines, where the body left the stencil
+          // unmarked, so nothing blends twice); only rings at least EDGE_MIN_PX thick get the edge
+          if (this.stencil) {
+            gl.stencilFunc(gl.EQUAL, 0, 0xff)
+            gl.stencilOp(gl.KEEP, gl.KEEP, gl.INCR)
+          }
+          this.drawThin(n, gll, ringsAtLeast(gll.widths, BODY_MIN_PX / cam.zoom), OVER_HEAT_ALPHA)
+          if (!this.stencil) continue
+          // a mesh without thickness data is one ring of unknown thickness: edged whole
+          const edged = gll.widths.length ? ringsAtLeast(gll.widths, EDGE_MIN_PX / cam.zoom) : 1
+          if (!edged) continue
           gl.uniform1i(cp.u.u_edge, 1)
           gl.uniform1f(cp.u.u_edgePx, EDGE_PX)
-          drawLayer(n, 1, 'edge', true, EDGE_DIRS)
+          drawLayer(n, 1, 'edge', true, EDGE_DIRS, gll.ends.length ? gll.ends[edged - 1] : Infinity)
         }
         gl.disable(gl.STENCIL_TEST)
         gl.uniform1f(cp.u.u_lift, 0)
@@ -446,9 +479,31 @@ export class BoardRenderer {
     return f >= 0 && f <= 1 ? f : -1
   }
 
+  /** By how much the heat map shown is reduced to fit the GPU's texture size (I13): 1 when it is drawn whole. */
+  heatDownsample(): number {
+    return this.heat ? this.heatUploaded?.k ?? 1 : 1
+  }
+
   /** Counts of the last render call. */
   stats(): RenderStats {
-    return { ...this.frame, passes: [...this.frame.passes] }
+    return { ...this.frame, passes: [...this.frame.passes], passTriangles: { ...this.frame.passTriangles } }
+  }
+
+  /** The outlines of `layer`'s signal rings from ring `from` on (the thin ones), as 1 px lines in the current program. */
+  private drawThin(name: string, gll: GlLayer, from: number, alphaMul: number): void {
+    const st = this.styles.get(name)
+    if (!st || !gll.lineVao || from >= gll.outlineEnds.length) return
+    const start = from > 0 ? gll.outlineEnds[from - 1] : 0
+    const n = gll.outlineEnds[gll.outlineEnds.length - 1] - start
+    if (n <= 0) return
+    const gl = this.gl
+    const [r, g, b] = hexRgb(st.color)
+    gl.uniform4f(this.progCopper.u.u_color, r, g, b, st.alpha * alphaMul)
+    gl.bindVertexArray(gll.lineVao)
+    gl.drawElements(gl.LINES, n, gl.UNSIGNED_INT, start * 4)
+    this.frame.drawCalls++
+    this.frame.lines += n / 2
+    this.frame.passes.push(`thin:${name}`)
   }
 
   /** Number of live GL objects this renderer owns (0 after dispose). */
@@ -474,12 +529,13 @@ export class BoardRenderer {
     this.frame.drawCalls++
     this.frame.triangles += tris
     this.frame.passes.push(pass)
+    this.frame.passTriangles[pass] = (this.frame.passTriangles[pass] ?? 0) + tris
   }
 
   private onLost = (e: Event): void => {
     e.preventDefault()
     this.lost = true
-    this.frame = { drawCalls: 0, triangles: 0, passes: [] }
+    this.frame = emptyStats()
     // Every GL object died with the context; forget them without calling delete*.
     this.live.clear()
     this.owned.clear()
@@ -571,7 +627,7 @@ export class BoardRenderer {
 
   private uploadLayers(): void {
     const gl = this.gl
-    for (const l of this.glLayers.values()) this.freeVao(l.vao)
+    for (const l of this.glLayers.values()) { this.freeVao(l.vao); this.freeVao(l.lineVao) }
     this.glLayers.clear()
     for (const name of this.order) {
       const m = this.meshes[name]
@@ -587,7 +643,26 @@ export class BoardRenderer {
       const idx = this.buffer(gl.ELEMENT_ARRAY_BUFFER, m.indices)
       gl.bindVertexArray(null)
       this.owned.set(vao, [pos, net, idx])
-      this.glLayers.set(name, { vao, count: m.indices.length, signalCount: Math.min(m.signalCount, m.indices.length) })
+      // the outlines share the vertex buffers (owned by the triangle VAO); only their index buffer is the line VAO's
+      let lineVao: WebGLVertexArrayObject | null = null
+      if (m.outline?.length) {
+        lineVao = this.track(gl.createVertexArray())
+        gl.bindVertexArray(lineVao)
+        gl.bindBuffer(gl.ARRAY_BUFFER, pos)
+        gl.enableVertexAttribArray(0)
+        gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0)
+        gl.bindBuffer(gl.ARRAY_BUFFER, net)
+        gl.enableVertexAttribArray(1)
+        gl.vertexAttribPointer(1, 1, gl.FLOAT, false, 0, 0)
+        const lines = this.buffer(gl.ELEMENT_ARRAY_BUFFER, m.outline)
+        gl.bindVertexArray(null)
+        this.owned.set(lineVao, [lines])
+      }
+      const empty = new Float32Array(0)
+      this.glLayers.set(name, {
+        vao, count: m.indices.length, signalCount: Math.min(m.signalCount, m.indices.length), lineVao,
+        widths: m.signalWidths ?? empty, ends: m.signalEnds ?? new Uint32Array(0), outlineEnds: m.outlineEnds ?? new Uint32Array(0),
+      })
     }
     this.viaDirty = true
     this.uploadVias()
@@ -695,14 +770,19 @@ export class BoardRenderer {
     const prev = this.heatUploaded
     const values = ht.contour?.values ?? null
     if (!this.heatTex || !prev || prev.t !== ht.t || prev.values !== values || prev.nx !== nx || prev.ny !== ny) {
-      const { texels, lo, hi } = heatTexels(ht.t, nx * ny, ht.contour)
+      // I13: a map longer than the texture limit would fail to upload silently; it is reduced to fit (the picture only)
+      const k = heatFactor(nx, ny, gl.getParameter(gl.MAX_TEXTURE_SIZE) as number)
+      const grid: GridInfo = k === 1 ? ht.grid : { ...ht.grid, h_mm: ht.grid.h_mm * k, nx: Math.ceil(nx / k), ny: Math.ceil(ny / k) }
+      const t = k === 1 ? ht.t : downsampleGrid(ht.t, nx, ny, k)
+      const contour = ht.contour && (k === 1 ? ht.contour : { ...ht.contour, values: downsampleGrid(ht.contour.values, nx, ny, k) })
+      const { texels, lo, hi } = heatTexels(t, grid.nx * grid.ny, contour)
       this.heatTex ??= this.track(gl.createTexture())
       gl.activeTexture(gl.TEXTURE1)
       gl.bindTexture(gl.TEXTURE_2D, this.heatTex)
       this.nearest() // an integer texture: read with texelFetch only, filtered in the shader
       gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1)
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG16UI, nx, ny, 0, gl.RG_INTEGER, gl.UNSIGNED_SHORT, texels)
-      this.heatUploaded = { t: ht.t, values, nx, ny, lo, hi }
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG16UI, grid.nx, grid.ny, 0, gl.RG_INTEGER, gl.UNSIGNED_SHORT, texels)
+      this.heatUploaded = { t: ht.t, values, nx, ny, lo, hi, grid, k }
     }
     if (!this.lutTex || this.lutUploaded !== ht.lut) {
       this.lutTex ??= this.track(gl.createTexture())

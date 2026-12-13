@@ -11,7 +11,7 @@ import { budgetToT, COLORMAPS, formatTick, scaleValues } from './colormaps'
 import { drawDecor } from './decor'
 import { hitIndexFor, type Hit } from './hit'
 import { buildLayerMesh, netIdsFor, type LayerMesh } from './mesh'
-import { BoardRenderer } from './renderer'
+import { BoardRenderer, NET_HIDDEN } from './renderer'
 import { sampleGrid } from './sample'
 import {
   boardBox, buildNetColours, buildNetState, fitInArea, fpBox, selectionBox, viewArea, zoneNets, type Area,
@@ -99,6 +99,8 @@ export function BoardView({ rendererFactory }: { rendererFactory?: (c: HTMLCanva
   const rendererRef = useRef<BoardRenderer | null>(null)
   const drag = useRef<Drag | null>(null)
   const [glError, setGlError] = useState<string | null>(null)
+  /** I13: the heat map is drawn reduced by this factor (longer than the GPU's texture limit); 1 when drawn whole. */
+  const [heatScale, setHeatScale] = useState(1)
   const [size, setSize] = useState<Size | null>(null)
   const [hover, setHover] = useState<Hover | null>(null)
   const [measure, setMeasure] = useState<[number, number][]>([])
@@ -119,12 +121,12 @@ export function BoardView({ rendererFactory }: { rendererFactory?: (c: HTMLCanva
   // Provenance (Global Constraint): every solved number on screen sits next to its convergence state.
   const tags = dcTags({ stale: dc.stale, result })
 
+  const netIds = useMemo(() => netIdsFor(nets), [nets])
   const meshes = useMemo(() => {
-    const ids = netIdsFor(nets)
     const out: Record<string, LayerMesh> = {}
-    for (const l of layers) if (geometry[l]) out[l] = buildLayerMesh(geometry[l], ids)
+    for (const l of layers) if (geometry[l]) out[l] = buildLayerMesh(geometry[l], netIds)
     return out
-  }, [geometry, nets, layers])
+  }, [geometry, netIds, layers])
   const zoneNet = useMemo(() => zoneNets(geometry), [geometry])
   const netState = useMemo(() => buildNetState(nets, selection, zoneNet, view.dimUnselected), [nets, selection, zoneNet, view.dimUnselected])
   const netColours = useMemo(() => (view.traceColour === 'class' ? buildNetColours(nets, classes) : null), [view.traceColour, nets, classes])
@@ -266,6 +268,7 @@ export function BoardView({ rendererFactory }: { rendererFactory?: (c: HTMLCanva
     const c = heat.kind === 'map' ? heat.contour : null
     if (heat.kind === 'map') r.setHeatmap(heat.layer, heat.grid, heat.t, lut, HEAT_OPACITY, c && { values: c.values, level: c.level })
     else r.setHeatmap(null, EMPTY_GRID, EMPTY_T, lut, 0, null)
+    setHeatScale(heat.kind === 'map' ? r.heatDownsample() : 1)
     invalidate()
   }, [heat, lut, invalidate])
 
@@ -367,7 +370,9 @@ export function BoardView({ rendererFactory }: { rendererFactory?: (c: HTMLCanva
     // Parts are hittable on any active layer when their (outer) side is visible. A hidden active layer gives no copper hit.
     // Over a heatmap, the layers drawn above it are hit first (traces over the heatmap).
     const partSides = ['F.Cu', 'B.Cu'].filter((l) => v.visible[l] !== false)
-    const h = index?.hit(v.activeLayer, x, y, HIT_TOL_PX / cam.zoom, { partSides, above: live.current.above }) ?? null
+    // I9: nets the state texture hides (Isolate) take no hit; the hit goes to the visible copper under them
+    const hidden = (net: string) => netState[netIds.get(net) ?? 0] === NET_HIDDEN
+    const h = index?.hit(v.activeLayer, x, y, HIT_TOL_PX / cam.zoom, { partSides, above: live.current.above, hidden }) ?? null
     const hit = v.visible[v.activeLayer] === false && h?.kind !== 'part' ? null : h
     return { x, y, layer: v.activeLayer, hit }
   }
@@ -590,6 +595,13 @@ export function BoardView({ rendererFactory }: { rendererFactory?: (c: HTMLCanva
       {heat.kind === 'map' && size && (
         <Legend title={view.overlay === 'j' ? '|J| [A/mm]' : 'Drop [mV]'} lut={lut} ticks={heat.ticks}
           caption={view.scale} stale={dc.stale} height={Math.max(130, Math.min(260, size.h - 90))} mark={heat.contour} />
+      )}
+      {heat.kind === 'map' && heatScale > 1 && size && (
+        // under the legend (the navigator and zoom control hold the bottom corners)
+        <div role="note" aria-label="Heat map resolution" style={{
+          position: 'absolute', right: 10, top: 28 + Math.max(130, Math.min(260, size.h - 90)) + 6, padding: '3px 8px', whiteSpace: 'nowrap', background: 'rgba(19,21,24,.86)',
+          border: '1px solid #2B2F36', borderRadius: 4, color: '#E3B341', fontSize: 11, pointerEvents: 'none',
+        }}>{`Map drawn at 1/${heatScale} resolution (GPU texture limit) · readouts use the full map`}</div>
       )}
       {glError ? <Pill text={`WebGL2 is not available: ${glError}`} />
         : !project ? <Pill text="No board loaded" />

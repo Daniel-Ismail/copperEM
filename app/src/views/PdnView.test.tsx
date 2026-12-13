@@ -350,3 +350,33 @@ test('Z target row shows its formula', async () => {
   expect(card.textContent).toContain('8.50 mΩ')
   expect(within(card).getByText('V · ripple / ΔI')).toBeTruthy()
 })
+
+test('target derivation shows the rail as solved, with STALE, after the rail is edited (I11)', async () => {
+  await setup(); mount()
+  act(() => { store.getState().updateRail(0, { voltage: 0.9 }) })
+  const card = region('Target derivation')
+  expect(card.textContent).toContain('0.850 V')
+  expect(card.textContent).not.toContain('0.900 V')
+  expect(card.textContent).toContain('3 % = 25.5 mV')
+  for (const k of ['Rail', 'Ripple budget', 'Load step', 'Z target', 'Valid to']) {
+    const row = within(card).getByText(k).parentElement!
+    expect(within(row).getByText('STALE')).toBeTruthy()
+  }
+})
+
+test('target derivation rows carry UNVALIDATED from the result (I11)', async () => {
+  await setup({ warnings: [{ severity: 'unvalidated', text: 'VRM model is the default' }] }); mount()
+  const row = within(region('Target derivation')).getByText('Z target').parentElement!
+  expect(within(row).getByText('UNVALIDATED')).toBeTruthy()
+})
+
+test('plane map lo/hi scale labels carry the provenance tags (I11)', async () => {
+  await setup(); mount()
+  hover(1e7)
+  await act(async () => { await vi.waitFor(() => expect(store.getState().planemap?.f_hz).toBe(1e7)) })
+  act(() => { store.getState().markBoardChanged() })
+  const lo = screen.getByTestId('planemap-lo'), hi = screen.getByTestId('planemap-hi')
+  expect(lo.textContent).toContain('STALE')
+  expect(hi.textContent).toContain('STALE')
+  expect(lo.textContent).toMatch(/Ω/)
+})

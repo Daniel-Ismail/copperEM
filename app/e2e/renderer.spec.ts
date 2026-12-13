@@ -393,3 +393,58 @@ test('vias take their net class colour; dim still applies', async ({ page }) => 
   await page.evaluate((c) => { (window as any).__h.netState([0, 0, 0, 0]); (window as any).__h.netColors(null); return (window as any).__h.render(c) }, CAM)
   near(await pixel(page, 156, 100), [0xd2, 0xd2, 0xd2], 3)
 })
+
+// ---- Final review fix wave, I10: the over-heat edge pass costs nothing where it cannot be seen --------------------------
+
+test('over the heatmap, copper under 1.5 px gets no edge and is drawn at least 1 px wide; the triangle count stays bounded (I10)', async ({ page }) => {
+  // F.Cu over the In2.Cu map: a 6 mm square (an edge at any zoom here) and a 0.05 mm trace (0.5 px at zoom 10)
+  const scene: Scene = {
+    nNets: 3, active: 'In2.Cu',
+    layers: [{ name: 'In2.Cu', rects: [rect(0, 0, 20, 20, 1)] }, { name: 'F.Cu', rects: [rect(2, 2, 8, 8, 2), rect(2, 12, 18, 12.05, 2)] }],
+  }
+  await open(page, scene, CAM_C)
+  await flatHeat(page)
+  await page.evaluate(() => (window as any).__h.overlay(['F.Cu']))
+  const s = await page.evaluate((c) => (window as any).__h.render(c), CAM_C)
+  expect(s.passes).toEqual(['outline', 'layer:In2.Cu', 'heat', 'over:F.Cu', 'thin:F.Cu', 'edge:F.Cu'])
+  expect(s.passTriangles['edge:F.Cu']).toBe(2 * 8) // the square's edge only, not the trace's
+  // the trace shows as a 1 px line of its body colour, never as a dark casing alone
+  const row = Math.floor(((12.025 - CAM_C.cy) * CAM_C.zoom) + CAM_C.h / 2)
+  const onTrace: number[][] = await page.evaluate(([y]) => [80, 100, 120].map((x) => (window as any).__h.pixel(x, y)), [row] as const)
+  for (const p of onTrace) near(p, mix(lift(FCU), VIRIDIS0, 0.55), 4)
+  for (const dy of [-2, 2]) near(await pixel(page, 100, row + dy), VIRIDIS0, 2) // no casing around it
+
+  // a dense layer: 400 squares of 0.6 mm (0.3 mm thick). Zoomed in, each gets its edge (9x the body); at a zoom where
+  // they are under 1.5 px the edge pass is skipped and the frame costs about what it costs without the overlay
+  const dense: Scene = {
+    nNets: 3, active: 'In2.Cu',
+    layers: [{ name: 'In2.Cu', rects: [rect(0, 0, 20, 20, 1)] }, { name: 'F.Cu', fill: { n: 400, net: 2 } }],
+  }
+  await open(page, dense, CAM)
+  await flatHeat(page)
+  const tris = async (zoom: number, over: string[]) => {
+    await page.evaluate((o) => (window as any).__h.overlay(o), over)
+    return page.evaluate((c) => (window as any).__h.render(c), { ...CAM, zoom })
+  }
+  const near10 = await tris(10, ['F.Cu'])
+  expect(near10.passTriangles['edge:F.Cu']).toBe(8 * near10.passTriangles['over:F.Cu'])
+  const far = await tris(4, ['F.Cu']), plain = await tris(4, [])
+  expect(far.passes).not.toContain('edge:F.Cu')
+  expect(far.triangles).toBeLessThanOrEqual(plain.triangles)
+})
+
+// ---- I13: a heat map longer than MAX_TEXTURE_SIZE is drawn downsampled, never silently missing --------------------------
+
+test('a heat map wider than the GPU texture limit is downsampled to fit and drawn; the renderer says by how much (I13)', async ({ page }) => {
+  await open(page, HEAT_SCENE)
+  const max: number = await page.evaluate(() => (document.createElement('canvas').getContext('webgl2') as WebGL2RenderingContext).getParameter(0x0D33))
+  const nx = max + 10 // one row of cells across the board, every one at t = 1 (the red end of Turbo)
+  const lut: number[] = await page.evaluate(() => (window as any).__h.lut('turbo'))
+  const hot = lut.slice(255 * 4, 255 * 4 + 3)
+  // 1 mm cells from x = 0 far past the board; the camera looks at the row's start (y 0..1 mm is screen rows 95..105)
+  await page.evaluate(([n]) => (window as any).__h.heatmap({ layer: 'In2.Cu', x0: 0, y0: 0, h: 1, nx: n, ny: 1, cells: new Array(n).fill(1), cmap: 'turbo', opacity: 1 }), [nx] as const)
+  const s = await page.evaluate((c) => (window as any).__h.render(c), { ...CAM, cy: 0.5 })
+  expect(s.passes).toContain('heat')
+  expect(await page.evaluate(() => (window as any).__h.heatDownsample())).toBe(2)
+  near(await pixel(page, 100, 100), hot, 3) // the map is drawn, not silently missing
+})

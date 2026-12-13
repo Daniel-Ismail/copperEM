@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest'
 import type { LayerGeometry } from '../engine/types'
-import { buildLayerMesh, netIdsFor } from './mesh'
+import { buildLayerMesh, netIdsFor, ringsAtLeast } from './mesh'
 
 const sq = (x0: number, y0: number, x1: number, y1: number): [number, number][] => [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
 const geom = (over: Partial<LayerGeometry>): LayerGeometry => ({
@@ -78,5 +78,33 @@ describe('mesh', () => {
   test('without zones every ring is signal copper', () => {
     const m = buildLayerMesh(geom({ nets: { A: [{ outer: sq(0, 0, 1, 1), holes: [] }] } }), netIdsFor(['A']))
     expect(m.signalCount).toBe(m.indices.length)
+  })
+  test('signal rings come thickest first, with their thickness, triangle ends and outline segments (I10)', () => {
+    const ids = netIdsFor(['T', 'P'])
+    const m = buildLayerMesh(geom({ nets: {
+      T: [{ outer: sq(0, 0, 10, 0.1), holes: [] }, { outer: sq(0, 5, 10, 5.4), holes: [] }], // 0.1 and 0.4 mm traces
+      P: [{ outer: sq(20, 20, 22, 22), holes: [] }], // a 2 mm square pad
+    } }), ids)
+    // 2 area / perimeter: a trace's width, half a square's side
+    const w = Array.from(m.signalWidths!)
+    expect(w).toHaveLength(3)
+    expect(w[0]).toBeCloseTo(1, 5); expect(w[1]).toBeCloseTo(8 / 20.8, 5); expect(w[2]).toBeCloseTo(2 / 20.2, 5)
+    expect(Array.from(m.signalEnds!)).toEqual([6, 12, 18]); expect(m.signalCount).toBe(18)
+    expect(m.netId[m.indices[0]]).toBe(ids.get('P')) // the pad is drawn first
+    // one segment per ring edge (index pairs), in the same ring order
+    expect(Array.from(m.outlineEnds!)).toEqual([8, 16, 24])
+    const seg = (k: number) => [m.outline![2 * k], m.outline![2 * k + 1]].map((i) => [m.positions[2 * i], m.positions[2 * i + 1]])
+    expect(seg(0)).toEqual([[20, 20], [22, 20]])
+    expect(seg(11)).toEqual([[0, 0.10000000149011612], [0, 0]].map(([x, y]) => [x, Math.fround(y)]))
+  })
+  test('pour rings have no thickness entry: they are never drawn over the heatmap', () => {
+    const ids = netIdsFor(['N'])
+    const m = buildLayerMesh(geom({ nets: { N: [{ outer: sq(0, 0, 10, 10), holes: [] }] }, zones: [{ net: 'N', rings: [sq(0, 0, 10, 10)] }] }), ids)
+    expect(m.signalCount).toBe(0); expect(m.signalWidths!.length).toBe(0); expect(m.outline!.length).toBe(0)
+  })
+  test('ringsAtLeast counts the rings at least w thick in a thickest-first list', () => {
+    const w = Float32Array.of(1, 0.5, 0.5, 0.1)
+    expect([2, 1, 0.75, 0.5, 0.3, 0.1, 0].map((x) => ringsAtLeast(w, x))).toEqual([0, 1, 1, 3, 3, 4, 4])
+    expect(ringsAtLeast(new Float32Array(0), 1)).toBe(0)
   })
 })

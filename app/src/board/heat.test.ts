@@ -1,4 +1,4 @@
-import { bilinearValid, heatCodes, heatTexels, NAN_CODE, T_MAX } from './heat'
+import { bilinearValid, heatCodes, heatTexels, NAN_CODE, T_MAX, downsampleGrid, heatFactor } from './heat'
 
 // The heat fragment shader's maths, mirrored in TypeScript (renderer.ts HEAT_FS): u, v are 0..1 across the grid,
 // texel (i, j) covers [i, i + 1) x [j, j + 1) in texel space; the result is the code (0..T_MAX) or NaN.
@@ -54,4 +54,24 @@ test('heatTexels: r is the colour code, g the contour values mapped linearly ove
   expect(Array.from(texels)).toEqual([0, 0, Math.round(0.9 * T_MAX), T_MAX, NAN_CODE, NAN_CODE])
   // no contour: g carries no data
   expect(Array.from(heatTexels(Float32Array.from([1]), 1, null).texels)).toEqual([T_MAX, NAN_CODE])
+})
+
+// ---- Final review fix wave, I13: a map larger than the GPU's texture limit ---------------------------------------------
+
+test('heatFactor: the smallest whole factor that fits the longer side into the texture limit', () => {
+  expect(heatFactor(100, 50, 4096)).toBe(1)
+  expect(heatFactor(4096, 10, 4096)).toBe(1)
+  expect(heatFactor(4097, 10, 4096)).toBe(2)
+  expect(heatFactor(10, 20000, 4096)).toBe(5)
+})
+
+test('downsampleGrid averages the cells with data in each k x k block; a block without any stays without data', () => {
+  // 5 x 2, row-major; k = 2 gives 3 x 1 blocks, the last one 1 cell wide
+  const v = [1, 3, NaN, NaN, 10, 5, 7, NaN, NaN, 20]
+  const d = Array.from(downsampleGrid(v, 5, 2, 2))
+  expect(d).toHaveLength(3)
+  expect(d[0]).toBe(4) // (1 + 3 + 5 + 7) / 4
+  expect(Number.isNaN(d[1])).toBe(true)
+  expect(d[2]).toBe(15)
+  expect(Array.from(downsampleGrid([1, 2, 3, 4], 2, 2, 1))).toEqual([1, 2, 3, 4])
 })

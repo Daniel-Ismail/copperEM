@@ -1,6 +1,6 @@
 // Playwright harness for BoardRenderer (dev server only, not part of the production build).
 import { COLORMAPS, type ColormapName } from '../board/colormaps'
-import type { LayerMesh } from '../board/mesh'
+import { meshOfRings, type LayerMesh } from '../board/mesh'
 import { BoardRenderer } from '../board/renderer'
 
 type Rect = { x0: number; y0: number; x1: number; y1: number; net: number }
@@ -14,16 +14,8 @@ type Scene = {
 type Cam = { cx: number; cy: number; zoom: number; w: number; h: number; dpr: number }
 
 function meshOf(rects: Rect[], zones: Rect[], vias: number[]): LayerMesh {
-  const all = [...rects, ...zones]
-  const positions = new Float32Array(all.length * 8)
-  const netId = new Float32Array(all.length * 4)
-  const indices = new Uint32Array(all.length * 6)
-  all.forEach((r, i) => {
-    positions.set([r.x0, r.y0, r.x1, r.y0, r.x1, r.y1, r.x0, r.y1], i * 8)
-    netId.fill(r.net, i * 4, i * 4 + 4)
-    indices.set([0, 1, 2, 0, 2, 3].map((k) => i * 4 + k), i * 6)
-  })
-  return { positions, netId, indices, signalCount: rects.length * 6, vias: new Float32Array(vias) }
+  const ring = (r: Rect) => ({ id: r.net, ring: { outer: [[r.x0, r.y0], [r.x1, r.y0], [r.x1, r.y1], [r.x0, r.y1]] as [number, number][], holes: [] } })
+  return meshOfRings(rects.map(ring), zones.map(ring), vias)
 }
 
 const canvas = document.getElementById('c') as HTMLCanvasElement
@@ -87,6 +79,7 @@ const h = {
   clearHeatmap: () => r.setHeatmap(null, { x0_mm: 0, y0_mm: 0, h_mm: 1, nx: 1, ny: 1 }, new Float32Array(1), COLORMAPS.turbo, 0),
   /** The layers drawn above the heatmap (traces over the heatmap). */
   overlay: (names: string[]) => r.setOverlayLayers(names),
+  heatDownsample: () => r.heatDownsample(),
   lut: (cmap: ColormapName) => Array.from(COLORMAPS[cmap]),
   /** RGBA at device pixel (x, y) from the top-left of the canvas. */
   pixel(x: number, y: number): number[] {
