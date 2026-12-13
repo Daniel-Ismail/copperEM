@@ -261,3 +261,55 @@ test('renders a 5000-net table with at most 60 rows', async () => {
   expect(n).toBeGreaterThan(15)
   expect(n).toBeLessThanOrEqual(60)
 })
+
+// ---- fix round 1 ----------------------------------------------------------------------------------------------------------
+
+test('the rail row offers Confirm and reaches Pass after it', async () => {
+  await setup(NETS, NETS.filter((n) => n !== '+0V85_CORE'))
+  await solve()
+  mount()
+  expect((statusOf('+0V85_CORE')).textContent).toContain('Not signed off')
+  fireEvent.click(within(row('+0V85_CORE')).getByRole('button', { name: 'Confirm +0V85_CORE' }))
+  await waitFor(() => expect((statusOf('+0V85_CORE')).textContent).toContain('Pass'))
+})
+
+test('a failing bus with an unconfirmed member still offers Confirm', async () => {
+  await setup(NETS, ['DDR_DQ0'])
+  mount()
+  expect(within(row('DDR_DQ[0..1]')).getByRole('button', { name: 'Confirm DDR_DQ[0..1]' })).toBeTruthy()
+})
+
+test('bus class change makes one call for all members', async () => {
+  await setup()
+  mount()
+  const before = client.count('nets.classify')
+  fireEvent.change(within(row('DDR_DQ[0..1]')).getByLabelText('Class of DDR_DQ[0..1]'), { target: { value: 'rf' } })
+  await waitFor(() => expect(store.getState().classes.filter((c) => c.net.startsWith('DDR_DQ') && c.cls === 'rf').length).toBe(2))
+  expect(client.count('nets.classify') - before).toBe(1)
+})
+
+test('Confirm all shown confirms every unconfirmed visible net in one call', async () => {
+  await setup(NETS, ['DDR_DQ0'])
+  mount()
+  fireEvent.change(screen.getByLabelText('Filter nets and buses'), { target: { value: 'ddr_dq' } })
+  const before = client.count('nets.classify')
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm all shown' }))
+  await waitFor(() => expect(client.count('nets.classify') - before).toBe(1))
+  const o = client.last('nets.classify').params.overrides
+  expect(Object.keys(o).sort()).toEqual(['DDR_DQ1', 'DDR_DQS_N', 'DDR_DQS_P'])
+  await waitFor(() => expect(store.getState().classes.find((c) => c.net === 'DDR_DQ1')!.confirmed).toBe(true))
+  expect(store.getState().classes.find((c) => c.net === 'GND')!.confirmed).toBe(false)
+})
+
+test('Confirm all shown is disabled when nothing needs confirmation', async () => {
+  await setup(NETS, NETS)
+  mount()
+  expect((screen.getByRole('button', { name: 'Confirm all shown' }) as HTMLButtonElement).disabled).toBe(true)
+})
+
+test('worst result shows pending confirmation for an unconfirmed decap group', async () => {
+  await setup(NETS, NETS)
+  await solve({}, { decaps: [{ confirmed: false }] as never })
+  mount()
+  expect(within(row('+0V85_CORE')).getByText(/pending confirmation/)).toBeTruthy()
+})

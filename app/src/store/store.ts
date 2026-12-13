@@ -47,6 +47,8 @@ export interface AppState {
   project: ProjectState | null
   geometry: Record<string, LayerGeometry>
   classes: ClassifiedNet[]
+  /** True while a nets.classify call is in flight. */
+  classifying: boolean
   buses: Bus[]
   tab: Tab
   layout: Layout
@@ -74,6 +76,8 @@ export interface AppState {
   classify(): Promise<void>
   overrideClass(net: string, cls: NetClass): Promise<void>
   confirmClass(net: string): Promise<void>
+  overrideClasses(map: Record<string, NetClass>): Promise<void>
+  confirmClasses(nets: string[]): Promise<void>
   runDc(): Promise<void>
   runPdn(): Promise<void>
   runAll(): Promise<void>
@@ -186,7 +190,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       epoch++
       clearTimeout(planeTimer)
       set({
-        geometry: {}, classes: [], buses: [], selection: EMPTY_SELECTION, probes: [], camera: null, activeRail: 0,
+        geometry: {}, classes: [], classifying: false, buses: [], selection: EMPTY_SELECTION, probes: [], camera: null, activeRail: 0,
         dc: { stale: false }, pdn: { stale: false }, planemap: undefined, cursorF: undefined, staleBanner: false,
         cursor: null,
       })
@@ -267,7 +271,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
 
     return {
       engine: { status: client.state === 'ready' ? 'ready' : client.state === 'stopped' ? 'stopped' : 'starting' },
-      project: null, geometry: {}, classes: [], buses: [],
+      project: null, geometry: {}, classes: [], classifying: false, buses: [],
       tab: 'board',
       layout: { leftOpen: true, rightOpen: true, dockOpen: true, dockPx: 150 },
       view: {
@@ -316,16 +320,33 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         } catch (e) { log('error', `classify failed: ${msg(e)}`) }
       },
 
-      async overrideClass(net, cls) {
-        mutate(p => ({ ...p, overrides: { ...p.overrides, [net]: cls } }))
-        await get().classify()
+      /** One mutation and one whole-board classify for any number of nets. Logs and rethrows a failure. */
+      async overrideClasses(map) {
+        if (Object.keys(map).length === 0) return
+        mutate(p => ({ ...p, overrides: { ...p.overrides, ...map } }))
+        const p = get().project, my = epoch
+        if (!p) return
+        set({ classifying: true })
+        try {
+          const classes = await call(() => client.call('nets.classify', { board_id: p.board.board_id, overrides: p.overrides }))
+          if (my === epoch) set({ classes })
+        } catch (e) {
+          log('error', `classify failed: ${msg(e)}`)
+          throw e
+        } finally {
+          if (my === epoch) set({ classifying: false })
+        }
       },
 
-      async confirmClass(net) {
-        const cur = get().classes.find(c => c.net === net)
-        if (!cur) return
-        await get().overrideClass(net, cur.cls)
+      async confirmClasses(nets) {
+        const byNet = new Map(get().classes.map(c => [c.net, c.cls]))
+        const map: Record<string, NetClass> = {}
+        for (const n of nets) { const cls = byNet.get(n); if (cls) map[n] = cls }
+        await get().overrideClasses(map)
       },
+
+      overrideClass: (net, cls) => get().overrideClasses({ [net]: cls }),
+      confirmClass: (net) => get().confirmClasses([net]),
 
       runDc: async () => { await runDcInner() },
       runPdn: async () => { await runPdnInner() },

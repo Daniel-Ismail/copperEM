@@ -67,7 +67,7 @@ function WorstCell({ dc, pdn }: { dc: DcState; pdn: PdnState }) {
       {d && z && <span style={{ color: 'var(--muted)' }}> · </span>}
       {z && pdn.result && <>
         Z {eng(z.z, 'Ω')} ({Number(z.ratio.toPrecision(2))}× target){pdnTags.map((t) => <Tag key={t} text={t} />)}
-        {pdn.result.unconfirmed && <span style={{ color: 'var(--warn)', marginLeft: 6 }}>pending confirmation</span>}
+        {(pdn.result.unconfirmed || pdn.result.decaps.some((g) => !g.confirmed)) && <span style={{ color: 'var(--warn)', marginLeft: 6 }}>pending confirmation</span>}
       </>}
     </span>
   )
@@ -76,10 +76,11 @@ function WorstCell({ dc, pdn }: { dc: DcState; pdn: PdnState }) {
 /** The Net classification tab: summary and sources strip, a windowed net table and the rules table below it. */
 export function ClassificationView() {
   const store = useAppStore()
-  const { classes, buses, rails, activeRail, dc, pdn } = useApp(useShallow((s) => ({
-    classes: s.classes, buses: s.buses, rails: s.project?.rails, activeRail: s.activeRail, dc: s.dc, pdn: s.pdn,
+  const { classes, classifying, buses, rails, activeRail, dc, pdn } = useApp(useShallow((s) => ({
+    classes: s.classes, classifying: s.classifying, buses: s.buses, rails: s.project?.rails, activeRail: s.activeRail, dc: s.dc, pdn: s.pdn,
   })))
   const [filter, setFilter] = useState('')
+  const [error, setError] = useState<string | null>(null)
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set())
   const rail = rails?.[activeRail]
 
@@ -107,11 +108,25 @@ export function ClassificationView() {
     for (const c of classes) if (!busOf.has(c.net) && (!q || matches(c.net, q))) out.push({ kind: 'net', net: c.net, member: false })
     return out
   }, [buses, classes, busOf, filter, expanded])
+  /** Every net the current filter shows, including members of collapsed buses. */
+  const shownNets = useMemo(() => {
+    const q = filter.trim().toLowerCase()
+    const out: string[] = []
+    for (const bus of buses) {
+      if (!q) { out.push(...bus.nets); continue }
+      const hits = bus.nets.filter((n) => matches(n, q))
+      if (hits.length > 0) out.push(...hits)
+      else if (matches(bus.name, q)) out.push(...bus.nets)
+    }
+    for (const c of classes) if (!busOf.has(c.net) && (!q || matches(c.net, q))) out.push(c.net)
+    return out
+  }, [buses, classes, busOf, filter])
 
   const { listRef, onScroll, scrollToTop, first, last, totalHeight } = useWindowedRows(rows.length, ROW_H, OVERSCAN)
   const rules = useMemo(() => buildRules(classes), [classes])
   const sources = useMemo(() => sourceCounts(classes), [classes])
   const pending = useMemo(() => classes.reduce((n, c) => n + (c.confirmed ? 0 : 1), 0), [classes])
+  const shownPending = useMemo(() => shownNets.filter((n) => byNet.get(n)?.confirmed === false), [shownNets, byNet])
 
   const compute = (members: string[]): Computed => {
     const cs = members.map((n) => byNet.get(n)).filter((c): c is ClassifiedNet => !!c)
@@ -129,12 +144,13 @@ export function ClassificationView() {
     else st.select('net', name, { add: false })
     st.setTab('board')
   }
-  const setClass = async (members: string[], cls: NetClass) => {
-    try { for (const n of members) await store.getState().overrideClass(n, cls) } catch { /* the store logs a failed classify */ }
+  const run = async (f: () => Promise<void>) => {
+    setError(null)
+    try { await f() } catch (e) { setError(e instanceof Error ? e.message : String(e)) } // the store has already logged it
   }
-  const confirm = async (nets: string[]) => {
-    try { for (const n of nets) await store.getState().confirmClass(n) } catch { /* the store logs a failed classify */ }
-  }
+  const setClass = (members: string[], cls: NetClass) =>
+    run(() => store.getState().overrideClasses(Object.fromEntries(members.map((n) => [n, cls]))))
+  const confirm = (nets: string[]) => run(() => store.getState().confirmClasses(nets))
 
   const renderRow = (r: Row, i: number) => {
     const bus = r.kind === 'bus'
@@ -162,7 +178,7 @@ export function ClassificationView() {
         </div>
         <div style={{ ...CELL, display: 'flex', alignItems: 'center', gap: 6 }}>
           <span style={{ width: 3, height: 12, flex: '0 0 3px', background: c.cls === 'mixed' ? NO_CLASS : CLASS_COLOURS[c.cls] }} />
-          <select className="sel" aria-label={`Class of ${name}`} value={c.cls} style={{ height: 20, flex: '1 1 auto', minWidth: 0, padding: '0 2px' }}
+          <select className="sel" disabled={classifying} aria-label={`Class of ${name}`} value={c.cls} style={{ height: 20, flex: '1 1 auto', minWidth: 0, padding: '0 2px' }}
             onChange={(e) => { if (e.target.value !== 'mixed') void setClass(members, e.target.value as NetClass) }}>
             {c.cls === 'mixed' && <option value="mixed" disabled>Mixed</option>}
             {CLASS_ORDER.map((k) => <option key={k} value={k}>{CLASS_LABELS[k]}</option>)}
@@ -172,8 +188,8 @@ export function ClassificationView() {
         <div style={CELL}>{isRail ? <WorstCell dc={dc} pdn={pdn} /> : DASH}</div>
         <div data-testid="status" title={c.status.reason} style={{ ...CELL, color: st.color, fontWeight: st.weight }}>{c.status.status}</div>
         <div style={{ ...CELL, display: 'flex', alignItems: 'center', gap: 4, justifyContent: 'flex-end' }}>
-          {!c.confirmed && c.status.status === 'Review class' && (
-            <button className="btn" style={{ height: 20, padding: '0 6px' }} aria-label={`Confirm ${name}`} onClick={() => void confirm(c.unconfirmedNets)}>Confirm</button>
+          {!c.confirmed && (
+            <button className="btn" disabled={classifying} style={{ height: 20, padding: '0 6px' }} aria-label={`Confirm ${name}`} onClick={() => void confirm(c.unconfirmedNets)}>Confirm</button>
           )}
           <button className="btn" style={{ height: 20, padding: '0 6px' }} aria-label={`Highlight ${name}`} onClick={() => highlight(bus ? 'bus' : 'net', name)}>Highlight</button>
         </div>
@@ -188,7 +204,10 @@ export function ClassificationView() {
           <span style={{ color: '#EEF1F4', fontWeight: 600 }}>{count(rows.length, 'net and bus', 'nets and buses')}</span>
           <span style={{ color: 'var(--muted)' }}>auto-classified from net names and KiCad pin types</span>
           <div style={{ flex: '1 1 auto' }} />
-          {pending > 0 && <span style={{ color: 'var(--warn)' }}>{pending} need confirmation</span>}
+          {error && <span role="alert" style={{ color: '#FF8F87' }}>Classify failed: {error}</span>}
+          <span style={{ color: pending > 0 ? 'var(--warn)' : 'var(--muted)' }}>{pending} need confirmation</span>
+          <button className="btn" style={{ height: 20, padding: '0 6px' }} disabled={classifying || shownPending.length === 0}
+            onClick={() => void confirm(shownPending)}>Confirm all shown</button>
           <input type="search" placeholder="Filter nets and buses" aria-label="Filter nets and buses" value={filter}
             onChange={(e) => { setFilter(e.target.value); scrollToTop() }}
             style={{ flex: '0 0 220px', height: 22, padding: '0 8px', boxSizing: 'border-box', border: '1px solid #343941', borderRadius: 3, background: '#141619', color: '#D4D8DE', font: '12px var(--font-ui)' }} />
