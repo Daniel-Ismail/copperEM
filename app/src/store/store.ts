@@ -34,7 +34,11 @@ export type DcResult = Omit<DcResultWire, 'drop_mv' | 'j_a_per_mm'> & { drop: Fl
 export type PlaneMap = Omit<PlaneMapWire, 'z_ohm'> & { z: Float32Array }
 export interface Probe { id: number; layer: string; x: number; y: number }
 export interface Selection { nets: string[]; parts: string[]; zones: string[]; isolate: boolean }
-export interface DcState { jobId?: string; progress?: DcProgress; result?: DcResult; error?: string; stale: boolean }
+export interface DcState {
+  jobId?: string; progress?: DcProgress; result?: DcResult; error?: string; stale: boolean
+  /** The `geometry` object the result was solved on; the board view never draws a result on other geometry. */
+  forGeometry?: Record<string, LayerGeometry>
+}
 export interface PdnState { result?: PdnResult; error?: string; stale: boolean }
 
 export interface AppState {
@@ -188,7 +192,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
     const runDcInner = async (): Promise<boolean> => {
       const st = get(), p = st.project, r = rail(), my = epoch
       if (!p || !r) return false
-      set(s => ({ dc: { stale: s.dc.stale, jobId: undefined, progress: undefined, result: s.dc.result, error: undefined } }))
+      set(s => ({ dc: { stale: s.dc.stale, jobId: undefined, progress: undefined, result: s.dc.result, forGeometry: s.dc.forGeometry, error: undefined } }))
       let off: (() => void) | undefined
       try {
         off = client.onNotify('dc.progress', pr => {
@@ -204,7 +208,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         const result: DcResult = {
           ...w, drop: w.drop_mv.map(b => decodeF32(b, n)), j: w.j_a_per_mm.map(b => decodeF32(b, n)),
         }
-        set(s => ({ dc: { ...s.dc, result, stale: false, error: undefined } }))
+        set(s => ({ dc: { ...s.dc, result, forGeometry: s.geometry, stale: false, error: undefined } }))
         set(s => ({ staleBanner: s.staleBanner && (s.dc.stale || s.pdn.stale) }))
         return true
       } catch (e) {

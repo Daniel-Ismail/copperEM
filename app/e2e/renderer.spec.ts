@@ -170,3 +170,28 @@ test('dispose frees every GL object', async ({ page }) => {
   const left = await page.evaluate(() => (window as any).__h.disposeAndCount())
   expect(left).toBe(0)
 })
+
+test('per-net colours replace the layer colour (alpha 0 keeps it); null restores layer colours', async ({ page }) => {
+  const sc: Scene = { nNets: 2, active: 'F.Cu', layers: [{ name: 'F.Cu', rects: [rect(1, 1, 5, 5, 1), rect(7, 1, 11, 5, 2)] }] }
+  await open(page, sc)
+  const at = (wx: number) => pixel(page, (wx - 10) * 10 + 100, (3 - 10) * 10 + 100)
+  // [none, net1 = green, net2 = alpha 0]
+  await page.evaluate((c) => { (window as any).__h.netColors([0, 0, 0, 0, 0, 255, 0, 255, 255, 0, 0, 0]); return (window as any).__h.render(c) }, CAM)
+  near(await at(3), [0, 255, 0])
+  near(await at(9), [0xc8, 0x34, 0x34])
+  // net state still applies on top of the net colour: dimmed net 1 is 25 % of green
+  await page.evaluate((c) => { (window as any).__h.netState([0, 2, 0]); return (window as any).__h.render(c) }, CAM)
+  near(await at(3), [0, 0.25 * 255, 0], 4)
+  await page.evaluate((c) => { (window as any).__h.netState([0, 0, 0]); (window as any).__h.netColors(null); return (window as any).__h.render(c) }, CAM)
+  near(await at(3), [0xc8, 0x34, 0x34])
+})
+
+test('per-net colours survive a context loss', async ({ page }) => {
+  const sc: Scene = { nNets: 1, active: 'F.Cu', layers: [{ name: 'F.Cu', rects: [rect(1, 1, 5, 5, 1)] }] }
+  await open(page, sc)
+  await page.evaluate(() => (window as any).__h.netColors([0, 0, 0, 0, 0, 0, 255, 255]))
+  await page.evaluate(() => (window as any).__h.loseContext())
+  await page.evaluate(() => (window as any).__h.restoreContext())
+  await page.evaluate((c) => (window as any).__h.render(c), CAM)
+  near(await pixel(page, (3 - 10) * 10 + 100, (3 - 10) * 10 + 100), [0, 0, 255])
+})

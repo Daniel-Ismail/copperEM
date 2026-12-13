@@ -65,6 +65,8 @@ const h = {
   render,
   style: (layer: string, s: { visible: boolean; color: string; alpha: number }) => r.setLayerStyle(layer, s),
   netState: (s: number[]) => r.setNetState(Uint8Array.from(s)),
+  /** RGBA per net id (alpha 0 = keep the layer colour), or null for layer colours only. */
+  netColors: (c: number[] | null) => r.setNetColors(c === null ? null : Uint8Array.from(c)),
   heatmap(o: { layer: string; x0: number; y0: number; h: number; nx: number; ny: number; cells: (number | null)[]; cmap: ColormapName; opacity: number }) {
     const t = Float32Array.from(o.cells, (v) => (v === null ? NaN : v))
     r.setHeatmap(o.layer, { x0_mm: o.x0, y0_mm: o.y0, h_mm: o.h, nx: o.nx, ny: o.ny }, t, COLORMAPS[o.cmap], o.opacity)

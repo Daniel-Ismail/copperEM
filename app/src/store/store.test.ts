@@ -252,6 +252,24 @@ test('restartEngine keeps unsaved edits and marks results stale', async () => {
   expect(st.engine.status).toBe('ready')
 })
 
+test('a DC result records the geometry it was solved on; newer geometry no longer matches', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  await s.getState().runDc()
+  const g1 = s.getState().geometry
+  expect(s.getState().dc.forGeometry).toBe(g1)
+  client.close()
+  const c2 = new FakeClient(); script(c2)
+  await s.getState().restartEngine(c2.asClient())
+  expect(s.getState().dc.result).toBeDefined()
+  expect(s.getState().geometry).not.toBe(g1)
+  expect(s.getState().dc.forGeometry).toBe(g1)
+  await s.getState().runDc()
+  expect(s.getState().dc.forGeometry).toBe(s.getState().geometry)
+  c2.fail('dc.run', 1001, 'no')
+  await s.getState().runDc()
+  expect(s.getState().dc.forGeometry).toBeUndefined()
+})
+
 test('restartEngine failure leaves status stopped', async () => {
   await s.getState().openProject('/p/demo.project.toml')
   client.close()
