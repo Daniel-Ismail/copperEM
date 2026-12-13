@@ -50,3 +50,10 @@ test('timeout option rejects only that call', async () => {
     await vi.advanceTimersByTimeAsync(60); await assertion
   } finally { vi.useRealTimers() }
 })
+test('onClose fires once with the reason and can be unsubscribed', () => {
+  const t = new FakeTransport(); const c = new EngineClient(t)
+  const cb = vi.fn(); const off = c.onClose(cb); const gone = vi.fn(); c.onClose(gone)()
+  t.close('exit 1'); t.close('again')
+  expect(cb).toHaveBeenCalledTimes(1); expect(cb).toHaveBeenCalledWith('exit 1')
+  expect(gone).not.toHaveBeenCalled(); off()
+})

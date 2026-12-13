@@ -214,8 +214,8 @@ class Server:
         path = _need(params, "path")
         p = load_project(path)
         d = project_to_dict(p)
-        return {"path": str(p.path), "board": self._open_board(str(p.board_path)), "rails": d["rails"],
-                "overrides": d["overrides"]}
+        return {"path": str(p.path), "board": self._open_board(str(p.board_path)), "board_path": str(p.board_path),
+                "rails": d["rails"], "overrides": d["overrides"]}
 
     def m_project_save(self, params: dict) -> dict:
         path = _need(params, "path")

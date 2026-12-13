@@ -279,6 +279,7 @@ def test_custom_pad_with_disjoint_parts_is_one_pads_entry_per_part():
 def test_project_open_returns_board_and_rails():
     with Server() as s:
         r = s.call("project.open", path=str(ROOT / "examples/demo/demo.project.toml"))
+        assert r["board_path"].endswith(".kicad_pcb")
         assert r["board"]["layers"] == ["F.Cu", "In1.Cu", "In2.Cu", "B.Cu"]
         assert r["rails"][0]["net"] == "+0V85_CORE" and r["rails"][0]["sinks"][0] == {"ref": "U1", "current_a": 9.0}
         assert s.call_err("project.open", path="/nope.toml")["code"] == 1002
