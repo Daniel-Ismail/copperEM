@@ -1,5 +1,6 @@
 import { FakeClient } from './fakeClient'
 import { createAppStore, staleResultShown, zoneAreas } from './store'
+import { vi } from 'vitest'
 import type { Platform } from '../platform/platform'
 import { EngineError } from '../engine/rpc'
 import type { Rail } from '../engine/types'
@@ -560,4 +561,47 @@ test('board display flags: traces over the heatmap and the threshold contour def
   expect(s.getState().view).toMatchObject({ tracesOverHeat: false, contour: true, dimUnselected: true })
   s.getState().setView({ contour: false })
   expect(s.getState().view).toMatchObject({ tracesOverHeat: false, contour: false })
+})
+
+// Task 17: restart ordering, board-file watching
+test('restart re-opens the project', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  client.close()
+  const c2 = new FakeClient(); script(c2)
+  await s.getState().restartEngine(c2.asClient())
+  expect(c2.last('board.open').params).toEqual({ path: '/p/demo.kicad_pcb' })
+  expect(s.getState().project!.boardPath).toBe('/p/demo.kicad_pcb')
+})
+
+test('restart closes the old client before the new one is used (R43)', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  const order: string[] = []
+  const close = client.close.bind(client)
+  client.close = (r?: string) => { order.push('old closed'); close(r) }
+  const c2 = new FakeClient(); script(c2)
+  const orig = c2.call.bind(c2)
+  c2.call = (async (m: string, p: unknown) => { order.push(`new ${m}`); return orig(m, p) }) as typeof c2.call
+  await s.getState().restartEngine(c2.asClient())
+  expect(order[0]).toBe('old closed')
+  expect(order).toContain('new board.open')
+  // closing the old client during a restart is not reported as the engine stopping
+  expect(s.getState().engine.status).toBe('ready')
+  expect(s.getState().log.some(l => /engine stopped/.test(l.text))).toBe(false)
+})
+
+test('opening a project watches its board file; a change marks results stale with the on-disk cause', async () => {
+  let fire: () => void = () => {}
+  const stop = vi.fn()
+  platform.watchFile = async (path, cb) => { watched.push(path); fire = cb; return stop }
+  const watched: string[] = []
+  await s.getState().openProject('/p/demo.project.toml')
+  await s.getState().runDc()
+  expect(watched).toEqual(['/p/demo.kicad_pcb'])
+  fire()
+  expect(s.getState().dc.stale).toBe(true)
+  expect(s.getState().staleBanner).toBe(true)
+  expect(s.getState().staleReason).toBe('disk')
+  await s.getState().openBoard('/p/other.kicad_pcb')
+  expect(stop).toHaveBeenCalled() // the previous watch is released
+  expect(watched).toEqual(['/p/demo.kicad_pcb', '/p/other.kicad_pcb'])
 })

@@ -228,6 +228,17 @@ test('status bar Restart builds a new client, re-opens the board and fetches its
   expect(store.getState().project!.board.board_id).toBe('b2')
 })
 
+test('a board file change on disk shows the on-disk banner with Re-solve above the board', async () => {
+  let fire: () => void = () => {}
+  platform.watchFile = async (_p, cb) => { fire = cb; return () => {} }
+  await mount()
+  await act(() => store.getState().runDc())
+  act(() => fire())
+  const banner = screen.getByRole('alert', { name: 'Stale results' })
+  expect(banner.textContent).toContain('Board file changed on disk — results are stale.')
+  expect(within(banner).getByRole('button', { name: 'Re-solve' })).toBeTruthy()
+})
+
 test('the stale banner shows only when a stale result exists, and Re-solve runs everything', async () => {
   await mount()
   act(() => { store.getState().updateRail(0, { voltage: 0.9 }) })

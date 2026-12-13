@@ -10,7 +10,8 @@
     "test": "vitest run",
     "e2e": "playwright test",
     "bridge": "node dev/bridge.mjs",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "sidecar:dev": "node scripts/dev-sidecar.mjs"
   },
   "dependencies": {
     "@fontsource/inter": "^5.3.2",

@@ -86,6 +86,8 @@ export interface AppState {
   probes: Probe[]
   log: LogLine[]
   staleBanner: boolean
+  /** What made the results stale, for the banner text: the board file changed on disk, or an in-app edit. */
+  staleReason: 'edit' | 'disk'
   cursor: Cursor | null
   hint: string
 
@@ -127,7 +129,7 @@ export interface AppState {
   addProbe(layer: string, x: number, y: number): number
   removeProbe(id: number): void
   clearProbes(): void
-  markBoardChanged(): void
+  markBoardChanged(cause?: 'edit' | 'disk'): void
   exportReport(kind: 'html' | 'pdf'): Promise<void>
   restartEngine(newClient: EngineClient): Promise<void>
   /** Append a line to the solver log (for callers outside the store, such as a failed engine start). */
@@ -200,6 +202,8 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
   let epoch = 0 // bumped on open; async results of older opens are dropped
   let probeId = 0
   let planeTimer: ReturnType<typeof setTimeout> | undefined
+  let unwatch: (() => void) | null = null // the board file watch of the open project
+  let watchSeq = 0
 
   const store = createStore<AppState>((set, get) => {
     const log = (level: LogLine['level'], text: string, severity?: Warning['severity']) =>
@@ -229,12 +233,24 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
     const mutate = (fn: (p: ProjectState) => ProjectState) =>
       set(s => (s.project ? { project: { ...fn(s.project), dirty: true } } : {}))
 
+    const stopWatching = () => { watchSeq++; unwatch?.(); unwatch = null }
+    /** Watches the board file of the open project (Task 17): a change on disk marks every result stale. */
+    const watchBoard = (boardPath: string) => {
+      stopWatching()
+      const seq = watchSeq
+      platform.watchFile(boardPath, () => { if (seq === watchSeq) get().markBoardChanged('disk') }).then(
+        stop => { if (seq === watchSeq) unwatch = stop; else stop() },
+        e => log('warn', `cannot watch ${boardPath}: ${msg(e)}`),
+      )
+    }
+
     const resetForOpen = () => {
+      stopWatching()
       epoch++
       clearTimeout(planeTimer)
       set({
         geometry: {}, classes: [], classifying: false, buses: [], selection: EMPTY_SELECTION, probes: [], camera: null, activeRail: 0,
-        running: null, phase: null, dc: { stale: false }, pdn: { stale: false }, planemap: undefined, planemapError: undefined, cursorF: undefined, staleBanner: false,
+        running: null, phase: null, dc: { stale: false }, pdn: { stale: false }, planemap: undefined, planemapError: undefined, cursorF: undefined, staleBanner: false, staleReason: 'edit',
         cursor: null,
       })
     }
@@ -255,6 +271,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
           visible: Object.fromEntries(board.layers.map(l => [l, true])),
         },
       }))
+      watchBoard(boardPath)
     }
 
     const opened = (what: string, p: Promise<void>) =>
@@ -350,7 +367,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         dimUnselected: true, traceColour: 'layer', silk: true, tracesOverHeat: true, contour: true,
       },
       camera: null, fitZoom: null, zoomRequest: null, tool: 'select', selection: EMPTY_SELECTION, activeRail: 0,
-      dc: { stale: false }, pdn: { stale: false }, probes: [], log: [], staleBanner: false, cursor: null, hint: '',
+      dc: { stale: false }, pdn: { stale: false }, probes: [], log: [], staleBanner: false, staleReason: 'edit', cursor: null, hint: '',
 
       openProject: path => opened('open project', (async () => {
         resetForOpen(); const my = epoch
@@ -479,7 +496,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       removeProbe: id => set(s => ({ probes: s.probes.filter(p => p.id !== id) })),
       clearProbes: () => set({ probes: [] }),
 
-      markBoardChanged: () => set(s => ({ dc: { ...s.dc, stale: true }, pdn: { ...s.pdn, stale: true }, staleBanner: true })),
+      markBoardChanged: (cause = 'edit') => set(s => ({ dc: { ...s.dc, stale: true }, pdn: { ...s.pdn, stale: true }, staleBanner: true, staleReason: cause })),
 
       /** Exclusive like the runs (T14 minor): nothing else runs while the report (and its DC re-run) is produced. */
       exportReport: kind => exclusive('report', async () => {
@@ -524,6 +541,11 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       logLine: log,
       async restartEngine(newClient) {
         // R15: swap the client and re-open the board, keeping every unsaved in-memory edit.
+        // R43: the old client is closed first (its listeners dropped, its transport released), so nothing is orphaned
+        // and its closing is not reported as the engine stopping.
+        unsubClose?.(); unsubClose = null
+        const old = client
+        if (old !== newClient) { try { old.close() } catch (e) { log('warn', `closing the old engine client failed: ${msg(e)}`) } }
         client = newClient
         subscribeClose()
         const p = get().project
