@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { spawn, type ChildProcess } from 'node:child_process'
-import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { createServer } from 'node:net'
 import path from 'node:path'
@@ -90,11 +90,19 @@ test('pdn.run markers match the wire: M2 is [f_max, |Z|]', async () => {
 
 test('a dying engine: last unterminated line is delivered, socket closes with the exit code, pending calls reject', async () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'fake-engine-'))
-  const fake = path.join(dir, 'fake-engine.sh')
+  const fake = path.join(dir, 'fake-engine.cjs')
   // Answers request id 1 without a trailing newline, then dies with code 3 while id 2 is still pending.
-  writeFileSync(fake, '#!/bin/sh\nread a\nread b\nprintf \'{"jsonrpc":"2.0","id":1,"result":{"ok":true}}\'\nexit 3\n')
-  chmodSync(fake, 0o755)
-  const { proc, url: u } = await startBridge({ EMSOLVER_PY: fake })
+  // A node script, so the test is the same on every platform.
+  writeFileSync(fake, [
+    "let n = 0, buf = ''",
+    "process.stdin.setEncoding('utf8')",
+    "process.stdin.on('data', (d) => {",
+    "  buf += d",
+    "  n = buf.split('\\n').length - 1",
+    "  if (n >= 2) { process.stdout.write('{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"ok\":true}}', () => process.exit(3)) }",
+    "})",
+  ].join('\n'))
+  const { proc, url: u } = await startBridge({ EMSOLVER_PY: process.execPath, EMSOLVER_ARGS: JSON.stringify([fake]) })
   try {
     const t = new WebSocketTransport(u)
     const lines: string[] = []
