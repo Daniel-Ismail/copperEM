@@ -1,4 +1,7 @@
 mod engine;
+#[cfg(windows)]
+mod job;
+mod notices;
 mod report;
 mod watch;
 
@@ -9,6 +12,14 @@ use tauri::{Manager, RunEvent, WindowEvent};
 use watch::BoardWatcher;
 
 pub fn run() {
+    // Windows: the app and everything it starts (the engine and the PyInstaller bootloader's child) die with the app, even
+    // after a crash. The job lives until the process ends; the OS closes the handle then.
+    #[cfg(windows)]
+    let _job = match job::KillOnCloseJob::for_current_process() {
+        Ok(job) => Some(job),
+        Err(e) => { eprintln!("CopperEM: could not create the process job: {e}"); None }
+    };
+
     let app = tauri::Builder::default()
         // The shell plugin is used from Rust only (it spawns the sidecar): no webview permission refers to it.
         .plugin(tauri_plugin_shell::init())
@@ -22,7 +33,8 @@ pub fn run() {
             engine::engine_restart,
             watch::watch_board,
             watch::unwatch_board,
-            report::print_report
+            report::print_report,
+            notices::third_party_notices
         ])
         // The engine is not started here: the frontend starts it (`engine_start`) once its listeners are attached, so a
         // spawn error and the engine's first output reach the solver log instead of being lost.
