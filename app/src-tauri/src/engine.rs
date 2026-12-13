@@ -8,17 +8,22 @@
 //!
 //! The frontend starts the engine only after its listeners are attached, so no startup output is lost.
 //!
-//! The running child lives in a slot. The slot is cleared when the live generation's process terminates, before the exit
-//! event is emitted, so nothing is ever signalled after an exit: a stale process-group id could have been reused. At
-//! that one moment the group is killed once, because a PyInstaller one-file engine is a bootloader plus a child and the
-//! child can outlive the bootloader (the plugin only reports the exit after the pipes drained, so this is rare).
+//! The running child lives in a slot. Signals go only to a live process: spawned and no `Terminated` seen for its
+//! generation. `Live` is the one place that decides (explicit kill, replacement, drop and app exit all end there), and
+//! once `Terminated` has arrived it never signals again, because the pid / process group id may have been reused. The
+//! plugin reports `Terminated` only after the output pipes drained, so a surviving member of a PyInstaller bootloader's
+//! group (which inherits those pipes) cannot exist at that point.
+//!
+//! Writes go through a writer thread fed by a bounded channel, and the kill path uses its own handle (the pid captured at
+//! spawn), so killing never waits on a write blocked on a hung engine with a full stdin pipe.
 
+use std::sync::mpsc::{sync_channel, SyncSender, TrySendError};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde_json::json;
 use tauri::{AppHandle, Emitter};
-use tauri_plugin_shell::process::{Command, CommandChild, CommandEvent};
+use tauri_plugin_shell::process::{Command, CommandEvent};
 use tauri_plugin_shell::ShellExt;
 use tauri::async_runtime::Receiver;
 
@@ -74,58 +79,101 @@ pub fn clean_line(bytes: &[u8]) -> Option<String> {
     (!s.is_empty()).then(|| s.to_string())
 }
 
-/// The running child. Its writer is shared so a write blocked on a hung engine never holds the slot.
-struct Slot {
-    gen: u64,
-    child: Arc<Mutex<Option<CommandChild>>>,
+/// Sends the kill signal to a pid / process group id.
+pub type Signal = Arc<dyn Fn(u32) + Send + Sync>;
+
+/// The platform's kill: SIGKILL to the engine's process group (a PyInstaller one-file engine is a bootloader plus a
+/// child), or the whole process tree on Windows.
+fn platform_signal() -> Signal {
+    Arc::new(|pid| {
+        #[cfg(unix)]
+        unsafe { libc::killpg(pid as libc::pid_t, libc::SIGKILL); }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            let _ = std::process::Command::new("taskkill")
+                .args(["/PID", &pid.to_string(), "/T", "/F"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .status();
+        }
+    })
 }
 
-impl Slot {
-    /// Kills the process group, once. Never blocks the caller on a stuck write: that case is finished on a thread.
-    fn kill(self) {
-        match self.child.try_lock() {
-            Ok(mut g) => { if let Some(c) = g.take() { let _ = c.kill(); } }
-            Err(_) => {
-                let child = self.child.clone();
-                std::thread::spawn(move || {
-                    if let Some(c) = child.lock().ok().and_then(|mut g| g.take()) { let _ = c.kill(); }
-                });
-            }
+#[derive(PartialEq)]
+enum Phase { Alive, Killed, Ended }
+
+/// The kill handle of one spawned process. Independent of the stdin writer, so it never waits on a write.
+struct Live {
+    pid: u32,
+    phase: Mutex<Phase>,
+    signal: Signal,
+}
+
+impl Live {
+    /// Signals the process if it is still live; at most once, never after `ended`.
+    fn kill(&self) {
+        let Ok(mut phase) = self.phase.lock() else { return };
+        if *phase == Phase::Alive {
+            *phase = Phase::Killed;
+            (self.signal)(self.pid);
         }
+    }
+
+    /// `Terminated` was received: no signal is sent from here on.
+    fn ended(&self) {
+        if let Ok(mut phase) = self.phase.lock() { *phase = Phase::Ended }
     }
 }
 
-#[derive(Default)]
+/// The running child: its kill handle and the queue to its writer thread.
+struct Slot {
+    gen: u64,
+    live: Arc<Live>,
+    stdin: SyncSender<Vec<u8>>,
+}
+
+impl Drop for Slot {
+    /// Leaving the slot (replaced, killed, retired, app exit) kills a live process and does nothing for an ended one.
+    fn drop(&mut self) { self.live.kill() }
+}
+
+/// Lines waiting for the engine's stdin. A full queue means the engine has stopped reading.
+const WRITE_QUEUE: usize = 1024;
+
 struct Inner {
     slot: Mutex<Option<Slot>>,
     last_gen: AtomicU64,
+    signal: Signal,
 }
 
 impl Inner {
-    /// The live generation's process ended: empties the slot and kills any survivor of its group, once.
+    /// The live generation's process ended: empties its slot (a superseded generation's end leaves the slot alone).
     fn retire(&self, gen: u64) {
-        let mine = {
-            let Ok(mut slot) = self.slot.lock() else { return };
-            if slot.as_ref().is_some_and(|s| s.gen == gen) { slot.take() } else { None }
-        };
-        if let Some(s) = mine { s.kill() }
+        let Ok(mut slot) = self.slot.lock() else { return };
+        if slot.as_ref().is_some_and(|s| s.gen == gen) { slot.take(); }
     }
 }
 
 /// Managed state: the current engine, if any.
-#[derive(Default, Clone)]
+#[derive(Clone)]
 pub struct Engine {
     inner: Arc<Inner>,
 }
 
-async fn pump(mut rx: Receiver<CommandEvent>, gen: u64, inner: Arc<Inner>, emit: Emit) {
+impl Default for Engine {
+    fn default() -> Self { Self::with_signal(platform_signal()) }
+}
+
+async fn pump(mut rx: Receiver<CommandEvent>, gen: u64, live: Arc<Live>, inner: Arc<Inner>, emit: Emit) {
     while let Some(event) = rx.recv().await {
         match event {
             CommandEvent::Stdout(b) => if let Some(line) = clean_line(&b) { emit("engine://line", json!({ "gen": gen, "line": line })) },
             CommandEvent::Stderr(b) => if let Some(line) = clean_line(&b) { emit("engine://log", json!({ "gen": gen, "line": line })) },
             CommandEvent::Error(e) => emit("engine://log", json!({ "gen": gen, "line": format!("ERROR engine process: {e}") })),
             CommandEvent::Terminated(p) => {
-                inner.retire(gen); // before the event: by the time the UI hears of the exit, nothing is left to signal
+                live.ended(); // first: from here on nothing signals this pid, whatever calls kill
+                inner.retire(gen); // before the event: by the time the UI hears of the exit, the slot is empty
                 emit("engine://exit", json!({ "gen": gen, "code": p.code }));
                 break;
             }
@@ -135,17 +183,33 @@ async fn pump(mut rx: Receiver<CommandEvent>, gen: u64, inner: Arc<Inner>, emit:
 }
 
 impl Engine {
+    pub fn with_signal(signal: Signal) -> Self {
+        Engine { inner: Arc::new(Inner { slot: Mutex::new(None), last_gen: AtomicU64::new(0), signal }) }
+    }
+
     /// Replaces the running engine (if any) with `command`, spawned in its own process group. Returns the new generation.
     pub fn start_with(&self, command: Command, emit: Emit) -> Result<u64, String> {
         // The lock is held across the spawn so the exit of a very short-lived process cannot be processed before its slot exists.
         let mut slot = self.inner.slot.lock().map_err(|e| spawn_error(e))?;
-        if let Some(old) = slot.take() { old.kill() }
-        // The whole process group is killed with the engine: a one-file PyInstaller binary runs the engine as a child
-        // of its bootloader, which would otherwise be left behind.
-        let (rx, child) = command.set_process_group(true).kill_on_drop(true).spawn().map_err(|e| spawn_error(e))?;
+        drop(slot.take()); // kills the old engine if it is still live
+        // No kill_on_drop: the plugin would signal the group on drop even after the process ended. `Live` decides instead.
+        let (rx, mut child) = command.set_process_group(true).spawn().map_err(|e| spawn_error(e))?;
         let gen = self.inner.last_gen.fetch_add(1, Ordering::SeqCst) + 1;
-        *slot = Some(Slot { gen, child: Arc::new(Mutex::new(Some(child))) });
-        tauri::async_runtime::spawn(pump(rx, gen, self.inner.clone(), emit));
+        let live = Arc::new(Live { pid: child.pid(), phase: Mutex::new(Phase::Alive), signal: self.inner.signal.clone() });
+        let (stdin, queue) = sync_channel::<Vec<u8>>(WRITE_QUEUE);
+        let log = emit.clone();
+        // The writer owns the child's stdin. It may block on a hung engine; nothing else waits for it. Killing the
+        // process breaks the pipe and ends it; a retired slot closes the queue.
+        std::thread::spawn(move || {
+            while let Ok(bytes) = queue.recv() {
+                if let Err(e) = child.write(&bytes) {
+                    log("engine://log", json!({ "gen": gen, "line": format!("ERROR engine write failed: {e}") }));
+                    break;
+                }
+            }
+        });
+        *slot = Some(Slot { gen, live: live.clone(), stdin });
+        tauri::async_runtime::spawn(pump(rx, gen, live, self.inner.clone(), emit));
         Ok(gen)
     }
 
@@ -160,25 +224,23 @@ impl Engine {
         self.start_with(command, Arc::new(move |name, payload| { let _ = handle.emit(name, payload); }))
     }
 
-    /// Kills the engine. Safe to call when none is running.
+    /// Kills the engine without waiting for anything. Safe to call when none is running or after it ended.
     pub fn kill(&self) {
         let old = self.inner.slot.lock().ok().and_then(|mut s| s.take());
-        if let Some(s) = old { s.kill() }
+        drop(old);
     }
 
-    /// One line to the live engine's stdin. Any generation but the live one is rejected.
+    /// Queues one line for the live engine's stdin. Never blocks. Any generation but the live one is rejected.
     pub fn send(&self, gen: u64, line: &str) -> Result<(), String> {
-        let child = {
-            let slot = self.inner.slot.lock().map_err(|e| e.to_string())?;
-            match slot.as_ref() {
-                None => return Err("engine is not running".to_string()),
-                Some(s) if s.gen != gen => return Err(format!("stale engine generation {gen} (current {})", s.gen)),
-                Some(s) => s.child.clone(),
-            }
-        };
-        let mut guard = child.lock().map_err(|e| e.to_string())?;
-        let c = guard.as_mut().ok_or_else(|| "engine is not running".to_string())?;
-        c.write(format!("{line}\n").as_bytes()).map_err(|e| format!("engine write failed: {e}"))
+        let slot = self.inner.slot.lock().map_err(|e| e.to_string())?;
+        match slot.as_ref() {
+            None => Err("engine is not running".to_string()),
+            Some(s) if s.gen != gen => Err(format!("stale engine generation {gen} (current {})", s.gen)),
+            Some(s) => s.stdin.try_send(format!("{line}\n").into_bytes()).map_err(|e| match e {
+                TrySendError::Full(_) => "engine is not reading its input".to_string(),
+                TrySendError::Disconnected(_) => "engine is not running".to_string(),
+            }),
+        }
     }
 
     #[cfg(test)]
@@ -197,11 +259,9 @@ pub async fn engine_restart(app: AppHandle, state: tauri::State<'_, Engine>) -> 
     state.start(&app)
 }
 
-/// Async, and the write on a blocking thread: a hung engine with a full pipe must not freeze the main thread.
 #[tauri::command]
-pub async fn engine_send(state: tauri::State<'_, Engine>, gen: u64, line: String) -> Result<(), String> {
-    let engine = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || engine.send(gen, &line)).await.map_err(|e| e.to_string())?
+pub fn engine_send(state: tauri::State<'_, Engine>, gen: u64, line: String) -> Result<(), String> {
+    state.send(gen, &line)
 }
 
 #[cfg(test)]
@@ -321,22 +381,6 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_group_member_that_outlives_its_leader_is_reaped_once_at_exit() {
-        let engine = Engine::default();
-        let (emit, ev) = recorder();
-        // the leader prints the pid of a detached-stdio background child and exits at once
-        engine.start_with(sh("sleep 60 >/dev/null 2>&1 </dev/null & echo $!"), emit).unwrap();
-        let (lines, _, _) = ev.until_exit();
-        let pid: i32 = lines[0]["line"].as_str().unwrap().parse().unwrap();
-        let t0 = std::time::Instant::now();
-        while !gone(pid) {
-            assert!(t0.elapsed() < Duration::from_secs(5), "the surviving group member was not killed");
-            std::thread::sleep(Duration::from_millis(20));
-        }
-    }
-
-    #[cfg(unix)]
-    #[test]
     fn send_checks_the_generation_and_restart_supersedes_the_old_engine() {
         let engine = Engine::default();
         let (emit, ev) = recorder();
@@ -368,5 +412,95 @@ mod tests {
         let err = engine.start_with(command("/definitely/not/an/engine"), emit).unwrap_err();
         assert!(err.starts_with("Engine could not start: "), "{err}");
         assert_eq!(engine.live_gen(), None);
+    }
+
+    /// Counts signals instead of sending them (the seam for "never signal an ended process").
+    fn counting() -> (Engine, Arc<std::sync::atomic::AtomicUsize>) {
+        let n = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let n2 = n.clone();
+        (Engine::with_signal(Arc::new(move |_pid| { n2.fetch_add(1, Ordering::SeqCst); })), n)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn nothing_signals_a_process_that_already_ended() {
+        let (engine, signals) = counting();
+        let (emit, ev) = recorder();
+        let gen = engine.start_with(sh("exit 0"), emit.clone()).unwrap();
+        ev.until_exit(); // Terminated received for this generation, the process is reaped
+        engine.kill();
+        engine.inner.retire(gen);
+        assert_eq!(signals.load(Ordering::SeqCst), 0, "kill after the exit");
+        // restart over the ended engine
+        let gen2 = engine.start_with(sh("exit 0"), emit.clone()).unwrap();
+        ev.until_exit();
+        let gen3 = engine.start_with(sh("exit 0"), emit).unwrap();
+        ev.until_exit();
+        assert!(gen3 > gen2);
+        assert_eq!(signals.load(Ordering::SeqCst), 0, "restart over ended engines");
+        // dropping the engine (app exit) with only ended engines
+        drop(engine);
+        assert_eq!(signals.load(Ordering::SeqCst), 0, "drop");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_live_process_is_signalled_exactly_once() {
+        let (engine, signals) = counting();
+        let (emit, _ev) = recorder();
+        engine.start_with(sh("sleep 30"), emit.clone()).unwrap();
+        engine.kill();
+        engine.kill();
+        assert_eq!(signals.load(Ordering::SeqCst), 1);
+        engine.start_with(sh("sleep 30"), emit.clone()).unwrap();
+        engine.start_with(sh("sleep 30"), emit).unwrap(); // replaces: one signal for the first
+        assert_eq!(signals.load(Ordering::SeqCst), 2);
+        engine.kill(); // app exit: one for the second
+        assert_eq!(signals.load(Ordering::SeqCst), 3);
+        // the counting signal killed nothing: clean up the real sleeps
+        let _ = std::process::Command::new("pkill").args(["-f", "^sleep 30$"]).status();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn killing_never_waits_on_a_write_blocked_by_a_hung_engine() {
+        let engine = Engine::default();
+        let (emit, ev) = recorder();
+        // never reads its stdin
+        let gen = engine.start_with(sh("echo $$; exec sleep 30"), emit.clone()).unwrap();
+        let (name, p) = ev.next();
+        assert_eq!(name, "engine://line");
+        let pid: i32 = p["line"].as_str().unwrap().parse().unwrap();
+        let big = "x".repeat(16 * 1024);
+        let t_send = std::time::Instant::now();
+        for _ in 0..16 { let _ = engine.send(gen, &big); } // 256 KB: well past a pipe's capacity, the writer blocks
+        assert!(t_send.elapsed() < Duration::from_secs(2), "sending waited on the hung engine for {:?}", t_send.elapsed());
+        std::thread::sleep(Duration::from_millis(300));
+        let t0 = std::time::Instant::now();
+        let gen2 = engine.start_with(sh("cat"), emit).unwrap(); // restart
+        assert!(t0.elapsed() < Duration::from_secs(2), "restart waited {:?}", t0.elapsed());
+        let t1 = std::time::Instant::now();
+        while !gone(pid) {
+            assert!(t1.elapsed() < Duration::from_secs(2), "the hung engine is still running");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        engine.send(gen2, "ok").unwrap();
+        let t0 = std::time::Instant::now();
+        engine.kill(); // window close
+        assert!(t0.elapsed() < Duration::from_secs(2));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_full_queue_is_an_error_not_a_wait() {
+        let engine = Engine::default();
+        let (emit, _ev) = recorder();
+        let gen = engine.start_with(sh("exec sleep 30"), emit).unwrap();
+        let big = "x".repeat(16 * 1024);
+        let t0 = std::time::Instant::now();
+        let mut refused = false;
+        for _ in 0..(WRITE_QUEUE + 64) { refused |= engine.send(gen, &big).is_err(); }
+        assert!(refused && t0.elapsed() < Duration::from_secs(2));
+        engine.kill();
     }
 }
