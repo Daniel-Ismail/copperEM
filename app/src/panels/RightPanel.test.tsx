@@ -488,3 +488,59 @@ test('committing an unchanged value does not mark results stale', async () => {
   fireEvent.blur(screen.getByLabelText('Voltage'))
   expect(store.getState().dc.stale).toBe(true)
 })
+
+// ---- Final fix wave, I8: the Rail selector ------------------------------------------------------------------------------
+
+test('the Rail selector lists the rails, switches the setup and the results, adds and removes rails (I8)', async () => {
+  await setup()
+  mount()
+  const sel = () => screen.getByLabelText('Rail') as HTMLSelectElement
+  expect([...sel().options].map((o) => o.textContent)).toEqual(['1 · VDD', 'Add rail…'])
+  expect((screen.getByRole('button', { name: 'Remove rail' }) as HTMLButtonElement).disabled).toBe(true) // the last rail stays
+  await runDc()
+  fireEvent.change(sel(), { target: { value: 'add' } })
+  expect(rails()).toHaveLength(2); expect(store.getState().activeRail).toBe(1)
+  expect(rails()[1].net).toBe('VDD2') // a power net no rail uses; GND is the return net
+  expect([...sel().options].map((o) => o.textContent)).toEqual(['1 · VDD', '2 · VDD2', 'Add rail…'])
+  expect(sel().value).toBe('1')
+  expect((screen.getByLabelText('Net') as HTMLSelectElement).value).toBe('VDD2')
+  expect((screen.getByLabelText('Voltage') as HTMLInputElement).value).toBe('0')
+  expect(runButtons().every((b) => b.disabled)).toBe(true) // the new rail is not set up yet
+  expect(store.getState().dc.result).toBeUndefined() // rail 1's result is not shown for rail 2
+  expect(within(section('Run quality')).queryByText(/converged/)).toBeNull()
+  fireEvent.change(sel(), { target: { value: '0' } })
+  expect((screen.getByLabelText('Voltage') as HTMLInputElement).value).toBe('0.85')
+  expect(store.getState().dc.result).toBeDefined()
+  fireEvent.change(sel(), { target: { value: '1' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Remove rail' }))
+  expect(rails().map((r) => r.net)).toEqual(['VDD']); expect(sel().value).toBe('0')
+  expect(store.getState().dc.result).toBeDefined()
+})
+
+test('the Rail selector and Remove rail are disabled while a run is in progress (I8)', async () => {
+  await setup()
+  mount()
+  act(() => { store.getState().addRail() })
+  const gate: { open: () => void } = { open: () => {} }
+  client.on('dc.result', () => new Promise((res) => { gate.open = () => res(dcWire()) }))
+  let pending: Promise<void> = Promise.resolve()
+  act(() => { pending = store.getState().runDc() })
+  await act(async () => { await Promise.resolve() })
+  expect((screen.getByLabelText('Rail') as HTMLSelectElement).disabled).toBe(true)
+  expect((screen.getByRole('button', { name: 'Remove rail' }) as HTMLButtonElement).disabled).toBe(true)
+  await act(async () => { gate.open(); await pending })
+  expect((screen.getByLabelText('Rail') as HTMLSelectElement).disabled).toBe(false)
+})
+
+test('a rail without a net says so in the Net field instead of showing another net (I8)', async () => {
+  await setup()
+  mount()
+  act(() => { store.getState().addRail(); store.getState().addRail() }) // VDD2, then no power net left
+  expect(rails()[2].net).toBe('')
+  const net = screen.getByLabelText('Net') as HTMLSelectElement
+  expect(net.value).toBe('')
+  expect(net.selectedOptions[0].textContent).toBe('Choose a power net')
+  expect(runButtons().every((b) => b.disabled)).toBe(true)
+  fireEvent.change(net, { target: { value: 'VDD' } })
+  expect(rails()[2].net).toBe('VDD')
+})
