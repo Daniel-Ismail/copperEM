@@ -250,3 +250,35 @@ test('the stale banner shows only when a stale result exists, and Re-solve runs 
   await waitFor(() => expect(screen.queryByRole('alert', { name: 'Stale results' })).toBeNull())
   expect(clients[0].count('pdn.run')).toBe(1)
 })
+
+// ---- start-up failure (R48) ------------------------------------------------------------------------------------------
+test('an engine that cannot start shows in the status bar and the solver log, and Restart then works', async () => {
+  let attempt = 0
+  createClient = vi.fn(async () => {
+    if (++attempt === 1) throw new Error('Engine could not start: no such file or directory')
+    const c = new FakeClient(); script(c, 'b1'); clients.push(c); return c.asClient()
+  })
+  await mount(false)
+  expect(await screen.findByText('Engine stopped')).toBeTruthy()
+  expect(screen.queryByText('Starting engine…')).toBeNull()
+  expect(store.getState().log.some(l => l.level === 'error' && l.text === 'Engine could not start: no such file or directory')).toBe(true)
+  fireEvent.click(screen.getByRole('button', { name: 'Restart' }))
+  await waitFor(() => expect(store.getState().engine.status).toBe('ready'))
+  await waitFor(() => expect(clients[0].count('engine.version')).toBe(1))
+  expect(createClient).toHaveBeenCalledTimes(2)
+})
+
+test('the menu Restart engine and the status bar Restart share one restart', async () => {
+  await mount()
+  act(() => { clients[0].close('exit 1') })
+  let release: () => void = () => {}
+  const gate = new Promise<void>(r => { release = r })
+  const base = createClient.getMockImplementation()!
+  createClient.mockImplementation(async () => { await gate; return base() })
+  fireEvent.click(screen.getByRole('button', { name: 'Restart' }))
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Window' }))
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Restart engine' }))
+  release()
+  await waitFor(() => expect(store.getState().engine.status).toBe('ready'))
+  expect(createClient).toHaveBeenCalledTimes(2) // the first start and one restart
+})

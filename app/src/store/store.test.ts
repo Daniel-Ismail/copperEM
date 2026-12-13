@@ -605,3 +605,167 @@ test('opening a project watches its board file; a change marks results stale wit
   expect(stop).toHaveBeenCalled() // the previous watch is released
   expect(watched).toEqual(['/p/demo.kicad_pcb', '/p/other.kicad_pcb'])
 })
+
+// ---- Fix round 1: a changed board file is re-opened before anything runs on it ----------------------------------------
+const boardV2 = {
+  ...board, board_id: 'b2', nets: ['GND', 'VDD', 'NEW_NET'],
+  footprints: [{ ref: 'U1', value: '', lib_id: '', layer: 'F.Cu', at_mm: [0, 0], angle_deg: 0, bbox_mm: [0, 0, 1, 1] }],
+}
+/** The board file changes on disk: the engine caches parsed boards by id, so a second `board.open` returns a new id. */
+async function diskChange(fire: () => void) {
+  client.on('board.open', boardV2)
+  fire()
+}
+function watchable() {
+  const w = { fire: () => {} }
+  platform.watchFile = async (_p, cb) => { w.fire = cb; return () => {} }
+  return w
+}
+const order = (c: FakeClient) => c.calls.map(x => x.method)
+
+test('Re-solve after a disk change re-opens the board first and solves the new copper, not the cached old board', async () => {
+  const w = watchable()
+  await s.getState().openProject('/p/demo.project.toml')
+  await s.getState().runAll()
+  expect(client.last('dc.run').params.board_id).toBe('b1')
+  const before = s.getState().geometry
+  await diskChange(w.fire)
+  expect(s.getState().staleReason).toBe('disk'); expect(s.getState().dc.stale).toBe(true)
+  await s.getState().runAll()
+  const o = order(client)
+  const reopen = o.lastIndexOf('board.open')
+  expect(reopen).toBeGreaterThan(o.indexOf('dc.run')) // after the first solve ...
+  expect(reopen).toBeLessThan(o.lastIndexOf('dc.run')) // ... and before the second
+  expect(client.last('dc.run').params.board_id).toBe('b2')
+  expect(client.last('pdn.run').params.board_id).toBe('b2')
+  expect(client.last('nets.classify').params.board_id).toBe('b2')
+  const st = s.getState()
+  expect(st.project!.board.board_id).toBe('b2')
+  expect(st.geometry).not.toBe(before)
+  expect(st.dc.stale).toBe(false); expect(st.pdn.stale).toBe(false); expect(st.staleBanner).toBe(false)
+  expect(st.dc.forGeometry).toBe(st.geometry) // the result is for the geometry on screen
+  // one re-open per change, not one per run
+  await s.getState().runAll()
+  expect(client.count('board.open')).toBe(1)
+})
+
+test('a single DC or PDN run after a disk change re-opens first too', async () => {
+  const w = watchable()
+  await s.getState().openProject('/p/demo.project.toml')
+  await diskChange(w.fire)
+  await s.getState().runPdn()
+  expect(order(client).lastIndexOf('board.open')).toBeLessThan(order(client).lastIndexOf('pdn.run'))
+  expect(client.last('pdn.run').params.board_id).toBe('b2')
+  await diskChange(w.fire)
+  client.on('board.open', { ...boardV2, board_id: 'b3' })
+  await s.getState().runDc()
+  expect(client.last('dc.run').params.board_id).toBe('b3')
+})
+
+test('export after a disk change re-opens the board before the DC re-run and the export', async () => {
+  const w = watchable()
+  await s.getState().openProject('/p/demo.project.toml')
+  await s.getState().runDc()
+  await diskChange(w.fire)
+  await s.getState().exportReport('html')
+  const o = order(client)
+  const reopen = o.lastIndexOf('board.open')
+  expect(reopen).toBeGreaterThan(o.indexOf('dc.run'))
+  expect(reopen).toBeLessThan(o.lastIndexOf('dc.run'))
+  expect(reopen).toBeLessThan(o.lastIndexOf('report.export'))
+  expect(client.last('report.export').params.board_id).toBe('b2')
+  expect(s.getState().dc.stale).toBe(false)
+})
+
+test('re-opening after a disk change keeps rails, overrides and unsaved edits and drops what the new board lacks', async () => {
+  const w = watchable()
+  await s.getState().openProject('/p/demo.project.toml')
+  s.getState().updateRail(0, { voltage: 0.9 })
+  await s.getState().overrideClass('GND', 'power')
+  s.getState().select('net', SPECIAL); s.getState().select('net', 'VDD', { add: true })
+  s.getState().select('part', 'U9', { add: true }); s.getState().select('part', 'U1', { add: true })
+  s.getState().select('zone', 'In2.Cu:0', { add: true }); s.getState().select('via', '3', { add: true })
+  s.getState().addProbe('In2.Cu', 1, 1); s.getState().addProbe('In7.Cu', 2, 2)
+  await diskChange(w.fire)
+  await s.getState().runDc()
+  const st = s.getState()
+  expect(st.project!.rails[0].voltage).toBe(0.9)
+  expect(st.project!.overrides).toEqual({ GND: 'power' })
+  expect(st.project!.dirty).toBe(true)
+  expect(client.last('board.open').params).toEqual({ path: '/p/demo.kicad_pcb' })
+  expect(client.last('nets.classify').params).toMatchObject({ board_id: 'b2', overrides: { GND: 'power' } })
+  expect(client.count('project.open')).toBe(1) // not re-read: unsaved edits stay
+  expect(st.selection.nets).toEqual(['VDD']) // the special-character net is gone from the new board
+  expect(st.selection.parts).toEqual(['U1'])
+  expect(st.selection.zones).toEqual([]); expect(st.selection.vias).toEqual([]) // positional ids mean nothing on new geometry
+  expect(st.probes.map(p => p.layer)).toEqual(['In2.Cu'])
+})
+
+test('a board that cannot be re-opened runs nothing, says so, and stays stale', async () => {
+  const w = watchable()
+  await s.getState().openProject('/p/demo.project.toml')
+  await s.getState().runDc()
+  client.fail('board.open', 1001, 'cannot read board')
+  w.fire()
+  const runs = client.count('dc.run')
+  await s.getState().runAll()
+  expect(client.count('dc.run')).toBe(runs)
+  expect(s.getState().dc.stale).toBe(true); expect(s.getState().staleBanner).toBe(true)
+  expect(s.getState().running).toBeNull()
+  expect(s.getState().log.some(l => l.level === 'error' && /cannot read board/.test(l.text))).toBe(true)
+  // the next attempt tries again
+  client.on('board.open', boardV2)
+  await s.getState().runDc()
+  expect(client.last('dc.run').params.board_id).toBe('b2')
+})
+
+test('a second disk change while a run is in progress leaves the result stale', async () => {
+  const w = watchable()
+  await s.getState().openProject('/p/demo.project.toml')
+  client.on('dc.result', () => { w.fire(); return dcWire })
+  await s.getState().runDc()
+  expect(s.getState().dc.stale).toBe(true)
+  expect(s.getState().staleBanner).toBe(true)
+})
+
+// ---- restart is single-flight ------------------------------------------------------------------------------------------
+test('two concurrent restarts spawn one engine', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  client.close()
+  const c2 = new FakeClient(); script(c2); c2.on('engine.version', { version: '0.2.0' })
+  let release: () => void = () => {}
+  const gate = new Promise<void>(r => { release = r })
+  const create = vi.fn(async () => { await gate; return c2.asClient() })
+  const a = s.getState().restart(create)
+  const b = s.getState().restart(create)
+  release()
+  await Promise.all([a, b])
+  expect(create).toHaveBeenCalledTimes(1)
+  expect(c2.count('board.open')).toBe(1)
+  expect(s.getState().engine).toEqual({ status: 'ready', version: '0.2.0' })
+  // after it has finished, a later restart is a new one
+  const c3 = new FakeClient(); script(c3)
+  await s.getState().restart(async () => c3.asClient())
+  expect(c3.count('board.open')).toBe(1)
+})
+
+test('a failed restart is logged, leaves the status stopped, and allows the next attempt', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  client.close()
+  const create = vi.fn(async () => { throw new Error('Engine could not start: no such file') })
+  await expect(s.getState().restart(create)).rejects.toThrow('Engine could not start')
+  expect(s.getState().engine.status).toBe('stopped')
+  expect(s.getState().log.some(l => l.level === 'error' && /Engine could not start: no such file/.test(l.text))).toBe(true)
+  const c2 = new FakeClient(); script(c2); c2.on('engine.version', { version: '0.1.0' })
+  await s.getState().restart(async () => c2.asClient())
+  expect(s.getState().engine.status).toBe('ready')
+})
+
+test('the old engine closing during a restart is not reported as a stop of the new engine', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  const c2 = new FakeClient(); script(c2); c2.on('engine.version', { version: '0.1.0' })
+  const create = async () => { client.close('engine exited (code 0)'); return c2.asClient() } // the old exit arrives mid-restart
+  await s.getState().restart(create)
+  expect(s.getState().engine.status).toBe('ready')
+  expect(s.getState().log.some(l => /engine stopped/.test(l.text))).toBe(false)
+})

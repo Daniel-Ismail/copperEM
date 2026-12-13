@@ -1,40 +1,34 @@
 //! The engine sidecar (`emsolver serve`, JSON-RPC over stdio) as a child process owned by the shell.
 //!
-//! Events to the UI: every stdout line is `engine://line` (String), every stderr line `engine://log` (String), the exit
-//! `engine://exit {code}`. Commands: `engine_send` (one line to stdin) and `engine_restart`.
+//! Every spawn gets a generation number (1, 2, ...). Events carry it: `engine://line {gen, line}` for each stdout line,
+//! `engine://log {gen, line}` for each stderr line and `engine://exit {gen, code}` when the process ends. Line endings are
+//! trimmed and empty lines dropped. Commands: `engine_start` and `engine_restart` (both replace any running engine and
+//! return the new generation; a spawn failure is an error reading `Engine could not start: <reason>`) and
+//! `engine_send(gen, line)`, which rejects any generation but the live one.
 //!
-//! Each spawn gets a generation number. Events of a process that has been superseded (killed by a restart or at shutdown)
-//! are dropped, so the late exit of an old engine can never close the new engine's transport.
+//! The frontend starts the engine only after its listeners are attached, so no startup output is lost.
+//!
+//! The running child lives in a slot. The slot is cleared when the live generation's process terminates, before the exit
+//! event is emitted, so nothing is ever signalled after an exit: a stale process-group id could have been reused. At
+//! that one moment the group is killed once, because a PyInstaller one-file engine is a bootloader plus a child and the
+//! child can outlive the bootloader (the plugin only reports the exit after the pipes drained, so this is rare).
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager};
-use tauri_plugin_shell::process::{CommandChild, CommandEvent};
+use serde_json::json;
+use tauri::{AppHandle, Emitter};
+use tauri_plugin_shell::process::{Command, CommandChild, CommandEvent};
 use tauri_plugin_shell::ShellExt;
+use tauri::async_runtime::Receiver;
 
 /// Name of the bundled sidecar: `bundle.externalBin` is `binaries/emsolver`, the bundler installs it next to the app binary.
 const SIDECAR: &str = "emsolver";
 /// Environment variable that replaces the sidecar with another command line (debug builds only).
 pub const DEV_CMD_VAR: &str = "EMSOLVER_DEV_CMD";
 
-#[derive(Serialize, Clone)]
-struct ExitPayload {
-    code: Option<i32>,
-}
-
-/// A running engine: the child and the generation its events carry.
-pub struct EngineProcess {
-    child: CommandChild,
-}
-
-/// Managed state: the current engine (if any) and the generation counter shared with the event tasks.
-#[derive(Default)]
-pub struct Engine {
-    process: Mutex<Option<EngineProcess>>,
-    generation: Arc<AtomicU64>,
-}
+/// Where events go: the app handle in the shell, a recorder in tests.
+pub type Emit = Arc<dyn Fn(&str, serde_json::Value) + Send + Sync>;
 
 /// Splits the `EMSOLVER_DEV_CMD` line into program and arguments. Single and double quotes group words; backslashes are
 /// literal (Windows paths). `None` when the variable is unset or blank.
@@ -69,81 +63,162 @@ fn dev_override() -> Option<(String, Vec<String>)> {
     }
 }
 
-impl EngineProcess {
-    /// Starts the engine and the task that turns its output into events.
-    pub fn spawn(app: &AppHandle) -> Result<EngineProcess, String> {
-        let shell = app.shell();
-        let command = match dev_override() {
-            Some((program, args)) => shell.command(program).args(args),
-            None => shell.sidecar(SIDECAR).map_err(|e| format!("engine sidecar not found: {e}"))?.arg("serve"),
-        };
-        // The whole process group is killed with the engine: a one-file PyInstaller binary runs the engine as a child
-        // of its bootloader, which would otherwise be left behind.
-        let (mut rx, child) = command
-            .set_process_group(true)
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(|e| format!("cannot start the engine: {e}"))?;
+pub fn spawn_error(reason: impl std::fmt::Display) -> String {
+    format!("Engine could not start: {reason}")
+}
 
-        let state = app.state::<Engine>();
-        let generation = state.generation.fetch_add(1, Ordering::SeqCst) + 1;
-        let current = state.generation.clone();
-        let handle = app.clone();
-        tauri::async_runtime::spawn(async move {
-            let live = || current.load(Ordering::SeqCst) == generation;
-            while let Some(event) = rx.recv().await {
-                if !live() { break }
-                let _ = match event {
-                    CommandEvent::Stdout(b) => handle.emit("engine://line", String::from_utf8_lossy(&b).into_owned()),
-                    CommandEvent::Stderr(b) => handle.emit("engine://log", String::from_utf8_lossy(&b).into_owned()),
-                    CommandEvent::Error(e) => handle.emit("engine://log", format!("ERROR engine process: {e}")),
-                    CommandEvent::Terminated(p) => handle.emit("engine://exit", ExitPayload { code: p.code }),
-                    _ => Ok(()),
-                };
+/// One output line without its line ending (`\n`, `\r\n` or a lone `\r`); `None` for an empty line.
+pub fn clean_line(bytes: &[u8]) -> Option<String> {
+    let s = String::from_utf8_lossy(bytes);
+    let s = s.trim_end_matches(['\r', '\n']);
+    (!s.is_empty()).then(|| s.to_string())
+}
+
+/// The running child. Its writer is shared so a write blocked on a hung engine never holds the slot.
+struct Slot {
+    gen: u64,
+    child: Arc<Mutex<Option<CommandChild>>>,
+}
+
+impl Slot {
+    /// Kills the process group, once. Never blocks the caller on a stuck write: that case is finished on a thread.
+    fn kill(self) {
+        match self.child.try_lock() {
+            Ok(mut g) => { if let Some(c) = g.take() { let _ = c.kill(); } }
+            Err(_) => {
+                let child = self.child.clone();
+                std::thread::spawn(move || {
+                    if let Some(c) = child.lock().ok().and_then(|mut g| g.take()) { let _ = c.kill(); }
+                });
             }
-        });
-        Ok(EngineProcess { child })
+        }
+    }
+}
+
+#[derive(Default)]
+struct Inner {
+    slot: Mutex<Option<Slot>>,
+    last_gen: AtomicU64,
+}
+
+impl Inner {
+    /// The live generation's process ended: empties the slot and kills any survivor of its group, once.
+    fn retire(&self, gen: u64) {
+        let mine = {
+            let Ok(mut slot) = self.slot.lock() else { return };
+            if slot.as_ref().is_some_and(|s| s.gen == gen) { slot.take() } else { None }
+        };
+        if let Some(s) = mine { s.kill() }
+    }
+}
+
+/// Managed state: the current engine, if any.
+#[derive(Default, Clone)]
+pub struct Engine {
+    inner: Arc<Inner>,
+}
+
+async fn pump(mut rx: Receiver<CommandEvent>, gen: u64, inner: Arc<Inner>, emit: Emit) {
+    while let Some(event) = rx.recv().await {
+        match event {
+            CommandEvent::Stdout(b) => if let Some(line) = clean_line(&b) { emit("engine://line", json!({ "gen": gen, "line": line })) },
+            CommandEvent::Stderr(b) => if let Some(line) = clean_line(&b) { emit("engine://log", json!({ "gen": gen, "line": line })) },
+            CommandEvent::Error(e) => emit("engine://log", json!({ "gen": gen, "line": format!("ERROR engine process: {e}") })),
+            CommandEvent::Terminated(p) => {
+                inner.retire(gen); // before the event: by the time the UI hears of the exit, nothing is left to signal
+                emit("engine://exit", json!({ "gen": gen, "code": p.code }));
+                break;
+            }
+            _ => {}
+        }
     }
 }
 
 impl Engine {
-    /// Replaces the running engine (if any) with a freshly spawned one.
-    pub fn restart(&self, app: &AppHandle) -> Result<(), String> {
-        self.kill();
-        let process = EngineProcess::spawn(app)?;
-        *self.process.lock().map_err(|e| e.to_string())? = Some(process);
-        Ok(())
+    /// Replaces the running engine (if any) with `command`, spawned in its own process group. Returns the new generation.
+    pub fn start_with(&self, command: Command, emit: Emit) -> Result<u64, String> {
+        // The lock is held across the spawn so the exit of a very short-lived process cannot be processed before its slot exists.
+        let mut slot = self.inner.slot.lock().map_err(|e| spawn_error(e))?;
+        if let Some(old) = slot.take() { old.kill() }
+        // The whole process group is killed with the engine: a one-file PyInstaller binary runs the engine as a child
+        // of its bootloader, which would otherwise be left behind.
+        let (rx, child) = command.set_process_group(true).kill_on_drop(true).spawn().map_err(|e| spawn_error(e))?;
+        let gen = self.inner.last_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        *slot = Some(Slot { gen, child: Arc::new(Mutex::new(Some(child))) });
+        tauri::async_runtime::spawn(pump(rx, gen, self.inner.clone(), emit));
+        Ok(gen)
     }
 
-    /// Kills the engine and silences its events. Safe to call when none is running.
+    /// Starts the bundled sidecar (or the debug override) as the new engine.
+    pub fn start(&self, app: &AppHandle) -> Result<u64, String> {
+        let shell = app.shell();
+        let command = match dev_override() {
+            Some((program, args)) => shell.command(program).args(args),
+            None => shell.sidecar(SIDECAR).map_err(|e| spawn_error(format!("sidecar not found: {e}")))?.arg("serve"),
+        };
+        let handle = app.clone();
+        self.start_with(command, Arc::new(move |name, payload| { let _ = handle.emit(name, payload); }))
+    }
+
+    /// Kills the engine. Safe to call when none is running.
     pub fn kill(&self) {
-        self.generation.fetch_add(1, Ordering::SeqCst);
-        let old = self.process.lock().ok().and_then(|mut p| p.take());
-        if let Some(p) = old {
-            let _ = p.child.kill();
-        }
+        let old = self.inner.slot.lock().ok().and_then(|mut s| s.take());
+        if let Some(s) = old { s.kill() }
     }
 
-    pub fn send(&self, line: &str) -> Result<(), String> {
-        let mut guard = self.process.lock().map_err(|e| e.to_string())?;
-        let p = guard.as_mut().ok_or_else(|| "engine is not running".to_string())?;
-        p.child.write(format!("{line}\n").as_bytes()).map_err(|e| format!("engine write failed: {e}"))
+    /// One line to the live engine's stdin. Any generation but the live one is rejected.
+    pub fn send(&self, gen: u64, line: &str) -> Result<(), String> {
+        let child = {
+            let slot = self.inner.slot.lock().map_err(|e| e.to_string())?;
+            match slot.as_ref() {
+                None => return Err("engine is not running".to_string()),
+                Some(s) if s.gen != gen => return Err(format!("stale engine generation {gen} (current {})", s.gen)),
+                Some(s) => s.child.clone(),
+            }
+        };
+        let mut guard = child.lock().map_err(|e| e.to_string())?;
+        let c = guard.as_mut().ok_or_else(|| "engine is not running".to_string())?;
+        c.write(format!("{line}\n").as_bytes()).map_err(|e| format!("engine write failed: {e}"))
+    }
+
+    #[cfg(test)]
+    fn live_gen(&self) -> Option<u64> {
+        self.inner.slot.lock().ok().and_then(|s| s.as_ref().map(|s| s.gen))
     }
 }
 
 #[tauri::command]
-pub fn engine_send(state: tauri::State<'_, Engine>, line: String) -> Result<(), String> {
-    state.send(&line)
+pub async fn engine_start(app: AppHandle, state: tauri::State<'_, Engine>) -> Result<u64, String> {
+    state.start(&app)
 }
 
 #[tauri::command]
-pub fn engine_restart(app: AppHandle, state: tauri::State<'_, Engine>) -> Result<(), String> {
-    state.restart(&app)
+pub async fn engine_restart(app: AppHandle, state: tauri::State<'_, Engine>) -> Result<u64, String> {
+    state.start(&app)
+}
+
+/// Async, and the write on a blocking thread: a hung engine with a full pipe must not freeze the main thread.
+#[tauri::command]
+pub async fn engine_send(state: tauri::State<'_, Engine>, gen: u64, line: String) -> Result<(), String> {
+    let engine = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || engine.send(gen, &line)).await.map_err(|e| e.to_string())?
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::mpsc;
+    use std::time::Duration;
+    use tauri_plugin_shell::process::Command;
+
+    /// A command built the way the app builds one (through the shell plugin), in a headless mock app.
+    fn command(program: &str) -> Command {
+        let app = tauri::test::mock_builder()
+            .plugin(tauri_plugin_shell::init())
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        app.shell().command(program)
+    }
 
     #[test]
     fn dev_command_splits_quoted_args() {
@@ -165,14 +240,133 @@ mod tests {
     }
 
     #[test]
-    fn send_without_an_engine_is_an_error() {
-        assert_eq!(Engine::default().send("{}"), Err("engine is not running".to_string()));
+    fn clean_line_trims_line_endings_and_skips_empty_lines() {
+        assert_eq!(clean_line(b"{\"id\":1}\n"), Some("{\"id\":1}".to_string()));
+        assert_eq!(clean_line(b"{\"id\":1}\r\n"), Some("{\"id\":1}".to_string()));
+        assert_eq!(clean_line(b"a\r"), Some("a".to_string()));
+        assert_eq!(clean_line(b"\n"), None);
+        assert_eq!(clean_line(b"\r\n"), None);
+        assert_eq!(clean_line(b"\r"), None);
+        assert_eq!(clean_line(b""), None);
+        assert_eq!(clean_line(b"  keep leading\n"), Some("  keep leading".to_string()));
+        assert_eq!(clean_line(&[0xff, b'x', b'\n']), Some("\u{fffd}x".to_string()));
     }
 
     #[test]
-    fn kill_without_an_engine_is_harmless_and_silences_old_events() {
-        let e = Engine::default();
-        e.kill();
-        assert_eq!(e.generation.load(Ordering::SeqCst), 1);
+    fn spawn_errors_read_as_a_sentence() {
+        assert_eq!(spawn_error("no such file"), "Engine could not start: no such file");
+    }
+
+    /// Collects the events of one test engine.
+    struct Events(mpsc::Receiver<(String, serde_json::Value)>);
+    fn recorder() -> (Emit, Events) {
+        let (tx, rx) = mpsc::channel();
+        let tx = Mutex::new(tx);
+        let emit: Emit = Arc::new(move |name, payload| { let _ = tx.lock().unwrap().send((name.to_string(), payload)); });
+        (emit, Events(rx))
+    }
+    impl Events {
+        /// Everything up to and including the exit event: (lines, logs, exit payload).
+        fn until_exit(&self) -> (Vec<serde_json::Value>, Vec<serde_json::Value>, serde_json::Value) {
+            let (mut lines, mut logs) = (vec![], vec![]);
+            loop {
+                let (name, p) = self.0.recv_timeout(Duration::from_secs(10)).expect("an engine event");
+                match name.as_str() {
+                    "engine://line" => lines.push(p),
+                    "engine://log" => logs.push(p),
+                    "engine://exit" => return (lines, logs, p),
+                    other => panic!("unexpected event {other}"),
+                }
+            }
+        }
+        fn next(&self) -> (String, serde_json::Value) { self.0.recv_timeout(Duration::from_secs(10)).expect("an engine event") }
+    }
+    fn sh(script: &str) -> Command { command("sh").args(["-c", script]) }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_process_that_exits_clears_the_slot_and_reports_its_code() {
+        let engine = Engine::default();
+        let (emit, ev) = recorder();
+        let gen = engine.start_with(sh("exit 3"), emit).unwrap();
+        let (_, _, exit) = ev.until_exit();
+        assert_eq!(exit, serde_json::json!({ "gen": gen, "code": 3 }));
+        // the event is emitted after the slot is cleared: nothing is left to signal, ever
+        assert_eq!(engine.live_gen(), None);
+        assert_eq!(engine.send(gen, "{}"), Err("engine is not running".to_string()));
+        engine.kill(); // harmless: no process, no signal
+        assert_eq!(engine.live_gen(), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn output_lines_carry_the_generation_and_lose_their_line_endings() {
+        let engine = Engine::default();
+        let (emit, ev) = recorder();
+        let gen = engine.start_with(sh(r#"printf 'a\r\n\r\nb\n\n'; echo err >&2"#), emit).unwrap();
+        let (lines, logs, exit) = ev.until_exit();
+        assert_eq!(lines, vec![serde_json::json!({ "gen": gen, "line": "a" }), serde_json::json!({ "gen": gen, "line": "b" })]);
+        assert_eq!(logs, vec![serde_json::json!({ "gen": gen, "line": "err" })]);
+        assert_eq!(exit["code"], 0);
+    }
+
+    #[cfg(unix)]
+    fn gone(pid: i32) -> bool {
+        // a killed orphan can linger as a zombie when nothing reaps it (containers): treat Z as gone
+        match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+            Err(_) => true,
+            Ok(s) => s.rsplit(')').next().is_some_and(|t| t.trim_start().starts_with('Z')),
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_group_member_that_outlives_its_leader_is_reaped_once_at_exit() {
+        let engine = Engine::default();
+        let (emit, ev) = recorder();
+        // the leader prints the pid of a detached-stdio background child and exits at once
+        engine.start_with(sh("sleep 60 >/dev/null 2>&1 </dev/null & echo $!"), emit).unwrap();
+        let (lines, _, _) = ev.until_exit();
+        let pid: i32 = lines[0]["line"].as_str().unwrap().parse().unwrap();
+        let t0 = std::time::Instant::now();
+        while !gone(pid) {
+            assert!(t0.elapsed() < Duration::from_secs(5), "the surviving group member was not killed");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn send_checks_the_generation_and_restart_supersedes_the_old_engine() {
+        let engine = Engine::default();
+        let (emit, ev) = recorder();
+        let g1 = engine.start_with(sh("cat"), emit.clone()).unwrap();
+        assert_eq!(engine.live_gen(), Some(g1));
+        engine.send(g1, "hello").unwrap();
+        assert_eq!(ev.next(), ("engine://line".to_string(), serde_json::json!({ "gen": g1, "line": "hello" })));
+        assert!(engine.send(g1 + 1, "x").unwrap_err().contains("stale"));
+
+        let g2 = engine.start_with(sh("cat"), emit).unwrap();
+        assert_eq!(g2, g1 + 1);
+        assert!(engine.send(g1, "late").unwrap_err().contains("stale"), "the old generation is rejected");
+        engine.send(g2, "again").unwrap();
+        // the old engine's exit is reported with its own generation, never as the new one's (order against the echo is free)
+        let both = [ev.next(), ev.next()];
+        assert!(both.contains(&("engine://exit".to_string(), serde_json::json!({ "gen": g1, "code": null }))), "{both:?}");
+        assert!(both.contains(&("engine://line".to_string(), serde_json::json!({ "gen": g2, "line": "again" }))), "{both:?}");
+        assert_eq!(engine.live_gen(), Some(g2), "the old exit did not clear the new slot");
+
+        engine.kill();
+        assert_eq!(engine.live_gen(), None);
+        assert!(engine.send(g2, "x").is_err());
+    }
+
+    #[test]
+    fn a_failed_spawn_is_an_error_and_leaves_no_engine() {
+        let engine = Engine::default();
+        let (emit, _ev) = recorder();
+        let err = engine.start_with(command("/definitely/not/an/engine"), emit).unwrap_err();
+        assert!(err.starts_with("Engine could not start: "), "{err}");
+        assert_eq!(engine.live_gen(), None);
     }
 }

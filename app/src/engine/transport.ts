@@ -45,3 +45,17 @@ export class WebSocketTransport implements Transport {
     this.fireClose('closed by client')
   }
 }
+
+/** A transport that never opened: the engine could not be started. It reports `reason` as its close as soon as it is closed. */
+export class ClosedTransport implements Transport {
+  private closeCbs = new Set<(r: string) => void>()
+  constructor(private reason: string) {}
+  send() { /* nobody to hear it */ }
+  onLine() { return () => {} }
+  onClose(cb: (r: string) => void) { this.closeCbs.add(cb); return () => { this.closeCbs.delete(cb) } }
+  close() {
+    const cbs = [...this.closeCbs]
+    this.closeCbs.clear()
+    for (const cb of cbs) cb(this.reason)
+  }
+}

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
-import type { EngineClient } from './engine/rpc'
+import { EngineClient } from './engine/rpc'
 import type { Platform } from './platform/platform'
 import { PathDialog } from './platform/PathDialog'
 import { createAppStore, type AppStore, type Tab } from './store/store'
@@ -43,7 +43,17 @@ export default function App({ createClient, platform, onReady }: AppProps) {
       setStore(s)
       void s.getState().fetchEngineVersion()
       onReady?.(s)
-    }, (e: unknown) => setError(e instanceof Error ? e.message : String(e)))
+    }, (e: unknown) => {
+      // The engine could not start (R48): still show the workbench, with `Engine stopped` and Restart in the status bar and
+      // the reason in the solver log, rather than a dead page.
+      const reason = e instanceof Error ? e.message : String(e)
+      try {
+        const s = createAppStore(EngineClient.stopped(reason), platform)
+        s.getState().logLine('error', reason)
+        setStore(s)
+        onReady?.(s)
+      } catch (e2) { setError(`${reason} (${e2 instanceof Error ? e2.message : String(e2)})`) }
+    })
     // createClient, platform and onReady are fixed for the lifetime of the app
   }, [])
   return (

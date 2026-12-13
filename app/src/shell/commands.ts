@@ -31,16 +31,11 @@ export function makeCommands(store: AppStore, platform: Platform, createClient: 
     resetLayout: () => st().setLayout(DEFAULT_LAYOUT),
     clearSelection: () => st().clearSelection(),
     clearProbes: () => st().clearProbes(),
-    /** Status bar Restart (R36): a new engine, the project re-opened with every unsaved edit kept, then its version. */
-    async restart() {
-      let client: EngineClient
-      try { client = await createClient() } catch (e) {
-        st().logLine('error', `engine restart failed: ${e instanceof Error ? e.message : String(e)}`)
-        throw e
-      }
-      await st().restartEngine(client)
-      await st().fetchEngineVersion()
-    },
+    /**
+     * Status bar and menu Restart (R36, R48): a new engine, the project re-opened with every unsaved edit kept, then its
+     * version. Single-flight in the store, so every entry point shares one restart.
+     */
+    restart: () => st().restart(createClient),
   }
 }
 export type Commands = ReturnType<typeof makeCommands>

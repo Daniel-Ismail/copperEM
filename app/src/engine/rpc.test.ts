@@ -57,3 +57,20 @@ test('onClose fires once with the reason and can be unsubscribed', () => {
   expect(cb).toHaveBeenCalledTimes(1); expect(cb).toHaveBeenCalledWith('exit 1')
   expect(gone).not.toHaveBeenCalled(); off()
 })
+
+test('blank lines from the engine are skipped without a warning', async () => {
+  const t = new FakeTransport()
+  const logs: string[] = []
+  new EngineClient(t, l => logs.push(l.text))
+  t.emitRaw('')
+  t.emitRaw('\r')
+  t.emitRaw('   ')
+  expect(logs).toEqual([])
+})
+
+test('EngineClient.stopped is a client that never started: stopped state, every call rejects with the reason', async () => {
+  const c = EngineClient.stopped('Engine could not start: no such file')
+  expect(c.state).toBe('stopped')
+  await expect(c.call('engine.version', {})).rejects.toMatchObject({ code: -1, message: 'engine stopped: Engine could not start: no such file' })
+  c.close() // harmless
+})
