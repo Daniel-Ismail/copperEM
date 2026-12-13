@@ -6,6 +6,7 @@ import { unionBox } from '../board/view'
 import type { NetClass } from '../engine/types'
 import type { Bus } from '../nets/buses'
 import { useApp, useAppStore } from '../store/context'
+import { copperAreas } from '../store/store'
 import { CLASS_COLOURS, CLASS_LABELS } from '../theme/classes'
 import { Popover, type PopItem } from './Popover'
 
@@ -44,20 +45,13 @@ export function NetTree() {
   const busOf = useMemo(() => new Set(buses.flatMap((b) => b.nets)), [buses])
   const selected = useMemo(() => new Set(selection.nets), [selection.nets])
 
-  /** Net -> 1-based stackup position of its first copper layer (vias are on every layer and do not count). */
-  const firstLayer = useMemo(() => {
-    const m = new Map<string, number>()
+  /** Net -> 1-based stackup position of the copper layer where it has the largest copper area. */
+  const mainLayer = useMemo(() => {
+    const best = new Map<string, { pos: number; area: number }>()
     layers?.forEach((l, i) => {
-      const g = geometry[l]
-      if (!g) return
-      const see = (n: string) => { if (!m.has(n)) m.set(n, i + 1) }
-      for (const [n, rings] of Object.entries(g.nets)) if (rings.length) see(n)
-      for (const t of g.tracks) see(t.net)
-      for (const p of g.pads) if (p.net) see(p.net)
-      for (const z of g.zones) see(z.net)
-      for (const a of g.arcs) see(a.net)
+      for (const [n, a] of copperAreas(geometry[l])) if (a > (best.get(n)?.area ?? 0)) best.set(n, { pos: i + 1, area: a })
     })
-    return m
+    return best
   }, [layers, geometry])
 
   const rows = useMemo(() => {
@@ -109,10 +103,8 @@ export function NetTree() {
     if (box) store.getState().requestZoom({ kind: 'box', box })
   }
   const membersOf = (t: Target): string[] => (t.kind === 'net' ? [t.name] : store.getState().buses.find((b) => b.name === t.name)?.nets ?? [])
-  const highlight = (t: Target) => {
-    const st = store.getState()
-    for (const n of membersOf(t)) if (!st.selection.nets.includes(n)) st.select('net', n, { add: true })
-  }
+  /** Menu Highlight / Isolate replace the selection with the target (KiCad highlight-net); checkbox and Shift add. */
+  const highlight = (t: Target) => choose(t, false)
   const toggleHighlight = (t: Target) => {
     const st = store.getState()
     const on = membersOf(t).every((n) => st.selection.nets.includes(n))
@@ -145,7 +137,7 @@ export function NetTree() {
     const count = members.filter((n) => selected.has(n)).length
     const all = count === members.length && count > 0
     const cls = clsOf.get(members[0])
-    const hint = bus ? `${members.length} nets` : [firstLayer.has(r.net) ? `L${firstLayer.get(r.net)}` : null, cls ? CLASS_LABELS[cls] : null].filter(Boolean).join(' · ')
+    const hint = bus ? `${members.length} nets` : [mainLayer.has(r.net) ? `L${mainLayer.get(r.net)!.pos}` : null, cls ? CLASS_LABELS[cls] : null].filter(Boolean).join(' · ')
     return (
       <div key={`${bus ? 'b' : 'n'}:${name}`} data-row={name} data-selected={all || undefined}
         onClick={(e) => choose(target, e.shiftKey)} onDoubleClick={() => zoomTo(target)}

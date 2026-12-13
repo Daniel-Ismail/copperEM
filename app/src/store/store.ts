@@ -82,7 +82,10 @@ export interface AppState {
   setLayout(l: Layout): void
   setView(patch: Partial<ViewState>): void
   setCamera(c: Camera | null): void
+  /** Ask the board view to zoom; a box or selection request also switches to the board tab, which applies it once sized. */
   requestZoom(target: ZoomTarget): void
+  /** Mark request `seq` as applied (a newer request is kept). */
+  consumeZoom(seq: number): void
   setTool(t: Tool): void
   setCursor(c: { x: number; y: number; layer: string } | null): void
   setHint(h: string): void
@@ -133,6 +136,16 @@ export function planeLayer(layers: string[], geometry: Record<string, LayerGeome
     if (area > bestArea) { best = l; bestArea = area }
   }
   return best
+}
+
+/** Copper area per net on one layer: the unioned rings, outer minus holes. */
+export function copperAreas(g: LayerGeometry | undefined): Map<string, number> {
+  const out = new Map<string, number>()
+  for (const [net, rings] of Object.entries(g?.nets ?? {})) {
+    const area = rings.reduce((s, r) => s + ringArea(r.outer) - r.holes.reduce((h, x) => h + ringArea(x), 0), 0)
+    out.set(net, area)
+  }
+  return out
 }
 
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e))
@@ -337,7 +350,11 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       setLayout: layout => set({ layout }),
       setView: patch => set(s => ({ view: { ...s.view, ...patch } })),
       setCamera: camera => set({ camera }),
-      requestZoom: target => set(s => ({ zoomRequest: { seq: (s.zoomRequest?.seq ?? 0) + 1, target } })),
+      requestZoom: target => set(s => ({
+        zoomRequest: { seq: (s.zoomRequest?.seq ?? 0) + 1, target },
+        ...(target.kind === 'box' || target.kind === 'selection' ? { tab: 'board' as const } : {}),
+      })),
+      consumeZoom: seq => set(s => (s.zoomRequest?.seq === seq ? { zoomRequest: null } : {})),
       setTool: tool => set({ tool }),
       setCursor: cursor => set({ cursor }),
       setHint: hint => set({ hint }),

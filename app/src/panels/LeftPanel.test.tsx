@@ -28,8 +28,14 @@ const sq = (x0: number, y0: number, x1: number, y1: number): [number, number][] 
 const LAYERS = ['F.Cu', 'In1.Cu', 'In2.Cu', 'B.Cu']
 const THICK = [0.035, 0.0175, 0.0175, 0.035]
 const rail: Rail = { net: 'VDD', ref_net: 'GND', voltage: 0.85, source: { ref: 'U3' }, sinks: [{ ref: 'U1', current_a: 9 }] }
+const ringsOf = (r: [number, number][]) => [{ outer: r, holes: [] }]
 const geom = (layer: string) => ({
-  layer, nets: {}, vias: [], pads: [], arcs: [],
+  layer, nets: ({
+    'F.Cu': { DDR_DQ0: ringsOf(sq(0, 0, 1, 1)), SIG: ringsOf(sq(0, 0, 1, 1)), VDD: ringsOf(sq(0, 0, 2, 2)) },
+    'In1.Cu': { GND: ringsOf(sq(0, 0, 100, 40)), VDD: ringsOf(sq(0, 0, 5, 5)) },
+    'In2.Cu': { VDD: ringsOf(sq(0, 0, 100, 40)) },
+    'B.Cu': { DDR_DQ1: ringsOf(sq(0, 0, 1, 1)) },
+  } as Record<string, Record<string, ReturnType<typeof ringsOf>>>)[layer] ?? {}, vias: [], pads: [], arcs: [],
   tracks: layer === 'F.Cu' ? [{ net: 'DDR_DQ0', start: [0, 0], end: [1, 1], width: 0.1 }, { net: 'SIG', start: [0, 0], end: [1, 1], width: 0.1 }]
     : layer === 'B.Cu' ? [{ net: 'DDR_DQ1', start: [0, 0], end: [1, 1], width: 0.1 }] : [],
   zones: layer === 'In2.Cu' ? [{ net: 'VDD', rings: [sq(0, 0, 100, 40)] }]
@@ -153,10 +159,11 @@ test('display panel: silkscreen and trace colour', async () => {
   expect(screen.getByText('By layer (KiCad)')).toBeTruthy()
 })
 
-test('net row shows the first copper layer and the class; bus rows show the net count', async () => {
+test('net hint shows the layer with the most copper', async () => {
   await setup(NETS)
   mount()
-  expect(within(rowOf('VDD')).getByText('L2 · Power')).toBeTruthy() // zone on In1.Cu (stackup position 2)
+  expect(within(rowOf('VDD')).getByText('L3 · Power')).toBeTruthy() // pad on F.Cu, small pour on In1.Cu, large pour on In2.Cu (position 3)
+  expect(within(rowOf('GND')).queryByText('L1 · Power')).toBeNull()
   fireEvent.click(screen.getByRole('button', { name: 'Expand DDR_DQ[0..1]' }))
   expect(within(rowOf('DDR_DQ0')).getByText('L1 · High-speed')).toBeTruthy()
   expect(within(rowOf('DDR_DQ1')).getByText('L4 · High-speed')).toBeTruthy()
@@ -240,4 +247,20 @@ test('special-character net names display intact and select by their exact id', 
   fireEvent.change(screen.getByPlaceholderText('Filter, e.g. DDR or USB'), { target: { value: '+0v85' } })
   expect(rows().map((r) => r.getAttribute('data-row'))).toEqual(['/CPU/+0V85'])
   expect(new Set(rows().map((r) => r.getAttribute('data-row'))).size).toBe(rows().length)
+})
+
+test('context menu Highlight replaces the selection', async () => {
+  await setup(NETS)
+  mount()
+  fireEvent.click(within(rowOf('GND')).getByText('GND'))
+  fireEvent.click(within(rowOf('VDD')).getByText('VDD'), { shiftKey: true })
+  expect(sel().nets).toEqual(['GND', 'VDD'])
+  fireEvent.contextMenu(within(rowOf('SIG')).getByText('SIG'))
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Highlight' }))
+  expect(sel().nets).toEqual(['SIG'])
+  fireEvent.click(within(rowOf('GND')).getByRole('checkbox'))
+  expect(sel().nets).toEqual(['SIG', 'GND']) // the checkbox still adds
+  fireEvent.contextMenu(within(rowOf('VDD')).getByText('VDD'))
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Isolate' }))
+  expect(sel()).toMatchObject({ nets: ['VDD'], isolate: true })
 })

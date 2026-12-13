@@ -314,6 +314,14 @@ test('requestZoom box fits the box', () => {
   expect(cam().zoom).toBeCloseTo(fit({ x0: 0, y0: 0, x1: 100, y1: 40 }, W - 34, H - 18).zoom, 9)
 })
 
+test('a zoom request made before BoardView is sized is applied once it is', () => {
+  store.getState().requestZoom({ kind: 'box', box: { x0: 10, y0: 10, x1: 20, y1: 15 } })
+  mount()
+  const [x0] = worldToScreen(cam(), W, H, 10, 10)
+  const [x1] = worldToScreen(cam(), W, H, 20, 15)
+  expect(x1 - x0).toBeGreaterThan(0.8 * (W - 34)) // the 10 mm box, not the whole board
+})
+
 test('keys typed in the overlay toolbar do not reach the board', () => {
   mount('tab')
   const select = screen.getByRole('combobox', { name: 'Colormap' })
