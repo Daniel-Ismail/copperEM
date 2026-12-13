@@ -1,5 +1,5 @@
 import { FakeClient } from './fakeClient'
-import { createAppStore } from './store'
+import { createAppStore, zoneAreas } from './store'
 import type { Platform } from '../platform/platform'
 import { EngineError } from '../engine/rpc'
 import type { Rail } from '../engine/types'
@@ -399,4 +399,43 @@ test('requestZoom box switches to the board tab', () => {
   s.getState().setTab('pdn')
   s.getState().requestZoom({ kind: 'fit' })
   expect(s.getState().tab).toBe('pdn')
+})
+
+test('running is set for the whole run and cleared on failure', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  expect(s.getState().running).toBeNull()
+  const seen: unknown[] = []
+  client.on('pdn.run', () => { seen.push(s.getState().running); return pdnWire })
+  client.on('dc.run', () => { seen.push(s.getState().running); return { job_id: 'jr' } })
+  await s.getState().runAll()
+  expect(seen).toEqual(['all', 'all']) // the inner DC and PDN steps keep 'all'
+  expect(s.getState().running).toBeNull()
+  let during: unknown = 'unset'
+  client.on('dc.run', () => { during = s.getState().running; return { job_id: 'jd' } })
+  await s.getState().runDc()
+  expect(during).toBe('dc'); expect(s.getState().running).toBeNull()
+  client.on('pdn.run', () => { during = s.getState().running; throw new EngineError(1001, 'boom') })
+  await s.getState().runPdn()
+  expect(during).toBe('pdn'); expect(s.getState().running).toBeNull()
+  client.close('exit 1') // engine dies: the call rejects and running is still cleared
+  await s.getState().runDc()
+  expect(s.getState().running).toBeNull()
+})
+
+test('a second run while running does nothing', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  let open: () => void = () => {}
+  client.on('dc.result', () => new Promise(res => { open = () => res(dcWire) }))
+  const first = s.getState().runDc()
+  await Promise.resolve(); await Promise.resolve()
+  expect(s.getState().running).toBe('dc')
+  await s.getState().runPdn(); await s.getState().runDc(); await s.getState().runAll()
+  expect(client.count('dc.run')).toBe(1); expect(client.count('pdn.run')).toBe(0)
+  open(); await first
+  expect(s.getState().running).toBeNull()
+})
+
+test('zoneAreas sums every filled polygon of a zone', () => {
+  const g = { zones: [{ net: 'VDD', rings: [sq(0, 0, 10, 10), sq(20, 0, 30, 10)] }] } as any
+  expect(zoneAreas(g).get('VDD')).toBe(200)
 })
