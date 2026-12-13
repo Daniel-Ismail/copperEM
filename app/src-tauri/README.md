@@ -36,8 +36,12 @@ access (its capability is event listening and the open/save dialogs).
 
 `job.rs` (Windows only) puts the app process into a Job object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` at start-up. The
 engine, the PyInstaller bootloader's child and anything else the app starts inherit the membership, so a crashed app never
-orphans them. The plugin's own job (from `set_process_group`) is private and has no such limit. The module's test starts a
-child plus grandchild, drops the job and checks both are gone (it runs in the windows-latest CI job).
+orphans them. The plugin's own job (from `set_process_group`) is private and has no such limit. The job also allows breakaway
+(`JOB_OBJECT_LIMIT_BREAKAWAY_OK`): a process started later with `CREATE_BREAKAWAY_FROM_JOB` (a browser, KiCad) outlives the
+app. A job that cannot be created is reported to the solver log with the first engine's output. Tests (they run only in the
+windows-latest CI job; here they are compile-checked with `cargo check --target x86_64-pc-windows-gnu --tests`): drop the
+job and wait for the ping grandchild to exit; the crash case, where a helper (this test executable run again) joins a job
+through `for_current_process`, starts a ping, and is ended with `TerminateProcess`; and a breakaway child that survives.
 
 ## Third-party notices
 
