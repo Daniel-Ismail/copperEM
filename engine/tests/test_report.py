@@ -51,6 +51,21 @@ def test_report_escapes_board_strings(demo_board, demo_spec, demo_dc, demo_pdn):
     assert "<script>" not in html and "&lt;script&gt;" in html
 
 
+def test_report_carries_a_restrictive_csp_and_uses_nothing_it_forbids(demo_board, demo_spec, demo_dc, demo_pdn):
+    html = render_report(demo_board, "demo", demo_spec, demo_dc, demo_pdn, NOW)
+    m = re.search(r'<meta http-equiv="Content-Security-Policy" content="([^"]*)">', html)
+    assert m, "the report needs a CSP meta tag"
+    policy = {d.split()[0]: d.split()[1:] for d in m.group(1).split(";") if d.strip()}
+    assert policy["default-src"] == ["'none'"]
+    assert policy["style-src"] == ["'unsafe-inline'"] and policy["img-src"] == ["data:"]
+    assert "script-src" not in policy  # so default-src 'none' blocks every script
+    assert m.start() < html.index("<style>")  # the policy precedes any content it governs
+    # what the report loads: inline styles, data: images, same-document fragments; no scripts, links or remote URLs
+    assert not re.search(r"<script|<link|<iframe|<object|<embed|@import", html)
+    assert not re.search(r'(?:src|href)="(?!data:image/png;base64,|#)', html)
+    assert "url(http" not in html
+
+
 def _verdict(board, spec, dc, pdn, status):
     from emsolver.findings import dc_findings, pdn_findings
     return verdict(dc_findings(board, spec, dc) + pdn_findings(spec, pdn), dc, pdn, status)

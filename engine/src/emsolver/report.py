@@ -39,6 +39,11 @@ _TURBO_B2 = (-89.90310912, 27.34824973)
 
 
 # ---- PNG and colormap ------------------------------------------------------------------------
+# The report is opened in the desktop app's print window (file://): it may use inline styles and data: images and nothing
+# else, so a board string that slipped past escaping still cannot run a script or fetch anything.
+_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'"
+
+
 def png_rgba(a: np.ndarray) -> bytes:
     """(h, w, 4) uint8 to PNG bytes, with zlib and struct only (fixed compression level: deterministic)."""
     a = np.ascontiguousarray(a, dtype=np.uint8)
@@ -368,5 +373,6 @@ def render_report(board: Board, project_name: str, spec: RailSpec, dc: DcResult,
 <h2>Findings</h2>{_findings(findings)}
 <h2>Warnings</h2><h3>Board</h3>{_warning_list(board.warnings)}<h3>DC</h3>{_warning_list(dc.warnings)}<h3>PDN</h3>{_warning_list(pdn.warnings)}
 """
-    return (f'<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8"><title>Sign-off report: {_e(project_name)} '
+    return (f'<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8">'
+            f'<meta http-equiv="Content-Security-Policy" content="{_CSP}"><title>Sign-off report: {_e(project_name)} '
             f'{_e(spec.net)}: {word}</title><style>{_CSS}</style></head><body>{body}</body></html>\n')
