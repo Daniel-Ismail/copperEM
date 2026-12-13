@@ -51,7 +51,7 @@ export interface LayerGeometry {
   arcs: { net: string; points: [number, number][]; width: number }[]
 }
 
-export interface ClassifiedNet { net: string; cls: NetClass; rule: string; reason: string; confirmed: boolean }
+export interface ClassifiedNet { net: string; cls: NetClass; rule: number; reason: string; confirmed: boolean }
 
 export interface Finding {
   id: string

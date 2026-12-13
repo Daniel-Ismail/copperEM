@@ -58,7 +58,7 @@ async function setup(nets: string[], layers = LAYERS) {
   client.on('project.open', { path: '/p/x.project.toml', board_path: '/p/x.kicad_pcb', board, rails: [rail], overrides: {} })
   client.on('board.geometry', (p: { layer: string }) => geom(p.layer))
   client.on('nets.classify', (p: { overrides?: Record<string, string> }) =>
-    nets.map((n) => ({ net: n, cls: p.overrides?.[n] ?? classOf(n), rule: 'r', reason: 'x', confirmed: false })))
+    nets.map((n) => ({ net: n, cls: p.overrides?.[n] ?? classOf(n), rule: 6, reason: 'x', confirmed: false })))
   store = createAppStore(client.asClient(), platform)
   await store.getState().openProject('/p/x.project.toml')
 }

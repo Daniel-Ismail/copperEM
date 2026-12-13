@@ -110,7 +110,7 @@ beforeEach(async () => {
   client.on('project.open', { path: '/p/demo.project.toml', board_path: '/p/demo.kicad_pcb', board, rails: [rail], overrides: {} })
   client.on('board.open', board)
   client.on('board.geometry', (p: { layer: string }) => geom(p.layer))
-  client.on('nets.classify', () => NETS.map(n => ({ net: n, cls: n === 'VDD' ? 'power' : n.startsWith('DDR') ? 'high_speed' : 'low_speed', rule: 'r', reason: 'x', confirmed: false })))
+  client.on('nets.classify', () => NETS.map(n => ({ net: n, cls: n === 'VDD' ? 'power' : n.startsWith('DDR') ? 'high_speed' : 'low_speed', rule: 6, reason: 'x', confirmed: false })))
   client.on('dc.run', { job_id: 'j1' })
   client.on('dc.result', dcWire)
   store = createAppStore(client.asClient(), platform)

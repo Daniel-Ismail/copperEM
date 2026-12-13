@@ -37,7 +37,7 @@ test('buildNetState: a selected zone keeps its net at normal while the rest dims
 })
 
 test('buildNetColours: RGBA per net id from the engine class names; unclassified nets have alpha 0', () => {
-  const c = buildNetColours(nets, [{ net: 'VDD', cls: 'power', rule: 'r', reason: '', confirmed: false }, { net: 'SIG', cls: 'switching', rule: 'r', reason: '', confirmed: false }])
+  const c = buildNetColours(nets, [{ net: 'VDD', cls: 'power', rule: 6, reason: '', confirmed: false }, { net: 'SIG', cls: 'switching', rule: 6, reason: '', confirmed: false }])
   expect(c).toHaveLength(4 * 4)
   expect(Array.from(c.slice(4, 8))).toEqual([0, 0, 0, 0]) // GND: no class
   expect(Array.from(c.slice(8, 12))).toEqual([0xE3, 0xB3, 0x41, 255])

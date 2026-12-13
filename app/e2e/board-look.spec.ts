@@ -85,6 +85,16 @@ test('left panel look: layers, nets and buses, display', async ({ page }) => {
   await page.screenshot({ path: `${OUT}task-12-left-panel.png` })
 })
 
+test('classification look: net table, sources and rules after a DC and PDN run', async ({ page }) => {
+  await open(page, '&run=dc&view=classification')
+  await expect(page.getByRole('group', { name: 'Classification sources' })).toBeVisible()
+  await expect(page.getByRole('table', { name: 'Classification rules' })).toBeVisible()
+  expect(await page.locator('[data-row]').count()).toBeGreaterThan(5)
+  await expect(page.locator('[data-row] [data-testid="status"]').filter({ hasText: /^(Fail|Pass|Not signed off)$/ }).first()).toBeVisible()
+  expect(await page.evaluate(() => document.scrollingElement!.scrollHeight <= window.innerHeight)).toBe(true)
+  await page.screenshot({ path: `${OUT}task-13-classification.png` })
+})
+
 test('in the browser: wheel zooms about the cursor without scrolling the page, drag pans', async ({ page }) => {
   const errors: string[] = []
   page.on('pageerror', (e) => errors.push(String(e)))

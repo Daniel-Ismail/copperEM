@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import type { Box } from '../board/camera'
 import { hitIndexFor } from '../board/hit'
@@ -8,6 +8,7 @@ import type { Bus } from '../nets/buses'
 import { useApp, useAppStore } from '../store/context'
 import { copperAreas } from '../store/store'
 import { CLASS_COLOURS, CLASS_LABELS } from '../theme/classes'
+import { useWindowedRows } from '../ui/useWindowedRows'
 import { Popover, type PopItem } from './Popover'
 
 const ROW_H = 22
@@ -33,9 +34,6 @@ export function NetTree() {
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set())
   const [menu, setMenu] = useState<Menu | null>(null)
   const [override, setOverride] = useState<Menu | null>(null)
-  const [scrollTop, setScrollTop] = useState(0)
-  const [height, setHeight] = useState(0)
-  const listRef = useRef<HTMLDivElement>(null)
 
   const nets = board?.nets
   const layers = board?.layers
@@ -78,18 +76,7 @@ export function NetTree() {
     return out
   }, [buses, nets, busOf, filter, expanded])
 
-  // The visible height of the list, kept by a ResizeObserver (rows outside it are not in the DOM).
-  useLayoutEffect(() => {
-    const el = listRef.current
-    if (!el) return
-    setHeight(el.clientHeight)
-    const ro = new ResizeObserver((entries) => setHeight(entries[entries.length - 1].contentRect.height))
-    ro.observe(el)
-    return () => ro.disconnect()
-  }, [])
-
-  const first = Math.max(0, Math.floor(scrollTop / ROW_H) - OVERSCAN)
-  const last = Math.min(rows.length, Math.ceil((scrollTop + height) / ROW_H) + OVERSCAN)
+  const { listRef, onScroll, scrollToTop, first, last, totalHeight } = useWindowedRows(rows.length, ROW_H, OVERSCAN)
 
   const netBox = useCallback((t: Target): Box | null => {
     if (!index) return null
@@ -125,8 +112,6 @@ export function NetTree() {
     { label: 'Zoom to', disabled: !netBox(m.target), onSelect: () => zoomTo(m.target) },
     { label: 'Override class…', disabled: m.target.kind !== 'net', onSelect: () => setOverride(m) },
   ]
-
-  useEffect(() => { if (listRef.current && scrollTop > rows.length * ROW_H) listRef.current.scrollTop = 0 }, [rows.length, scrollTop])
 
   const selCount = selection.nets.length
   const renderRow = (r: Row, i: number) => {
@@ -181,13 +166,13 @@ export function NetTree() {
       </div>
       <div style={{ flex: '0 0 auto', display: 'flex', gap: 6, padding: '8px 10px 6px' }}>
         <input type="search" placeholder="Filter, e.g. DDR or USB" aria-label="Filter nets and buses" value={filter}
-          onChange={(e) => { setFilter(e.target.value); setScrollTop(0); if (listRef.current) listRef.current.scrollTop = 0 }}
+          onChange={(e) => { setFilter(e.target.value); scrollToTop() }}
           style={{ flex: '1 1 auto', minWidth: 0, height: 26, padding: '0 8px', boxSizing: 'border-box', border: '1px solid #343941', borderRadius: 3, background: '#141619', color: '#D4D8DE', font: '12px var(--font-ui)' }} />
         <button className="btn" onClick={() => { setFilter(''); store.getState().clearSelection() }}>Clear</button>
       </div>
-      <div ref={listRef} data-net-list className="nets-scroll" onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
+      <div ref={listRef} data-net-list className="nets-scroll" onScroll={onScroll}
         style={{ flex: '1 1 0', minHeight: 0, overflowY: 'auto', overflowX: 'hidden', position: 'relative' }}>
-        <div style={{ position: 'relative', height: rows.length * ROW_H }}>
+        <div style={{ position: 'relative', height: totalHeight }}>
           {rows.slice(first, last).map((r, k) => renderRow(r, first + k))}
         </div>
       </div>
