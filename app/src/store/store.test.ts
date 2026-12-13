@@ -216,14 +216,67 @@ test('a call rejecting with code -1 sets status stopped', async () => {
   expect(s.getState().engine.status).toBe('stopped'); expect(s.getState().dc.result).toBeUndefined()
 })
 
-test('restartEngine re-subscribes and re-opens the current project', async () => {
+test('restartEngine re-subscribes and re-opens the board for a fresh id', async () => {
   await s.getState().openProject('/p/demo.project.toml')
   client.close()
   const c2 = new FakeClient(); script(c2)
   await s.getState().restartEngine(c2.asClient())
   expect(s.getState().engine.status).toBe('ready')
-  expect(c2.calls.find(c => c.method === 'project.open')!.params.path).toBe('/p/demo.project.toml')
+  expect(c2.calls.find(c => c.method === 'board.open')!.params.path).toBe('/p/demo.kicad_pcb')
   c2.close(); expect(s.getState().engine.status).toBe('stopped')
+})
+
+test('restartEngine keeps unsaved edits and marks results stale', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  await s.getState().runDc()
+  s.getState().updateRail(0, { voltage: 0.9 })
+  await s.getState().overrideClass('GND', 'power')
+  s.getState().select('net', 'VDD')
+  expect(s.getState().project!.dirty).toBe(true)
+  const before = s.getState().project!
+  client.close()
+  const c2 = new FakeClient(); script(c2)
+  c2.on('board.open', { ...board, board_id: 'b2' })
+  await s.getState().restartEngine(c2.asClient())
+  const st = s.getState()
+  expect(st.project!.rails).toEqual(before.rails)
+  expect(st.project!.overrides).toEqual({ GND: 'power' })
+  expect(st.project!.dirty).toBe(true)
+  expect(st.project!.board.board_id).toBe('b2')
+  expect(st.selection.nets).toEqual(['VDD'])
+  expect(c2.count('board.open')).toBe(1); expect(c2.count('board.geometry')).toBe(4)
+  expect(c2.last('nets.classify').params).toMatchObject({ board_id: 'b2', overrides: { GND: 'power' } })
+  expect(c2.count('project.open')).toBe(0)
+  expect(st.dc.result).toBeDefined(); expect(st.dc.stale).toBe(true)
+  expect(st.pdn.stale).toBe(true); expect(st.staleBanner).toBe(true)
+  expect(st.engine.status).toBe('ready')
+})
+
+test('restartEngine failure leaves status stopped', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  client.close()
+  const c2 = new FakeClient(); script(c2); c2.fail('board.open', 1001, 'cannot read board')
+  await expect(s.getState().restartEngine(c2.asClient())).rejects.toThrow()
+  expect(s.getState().engine.status).toBe('stopped')
+  expect(s.getState().log.some(l => /cannot read board/.test(l.text))).toBe(true)
+})
+
+test('editing a rail marks results stale; class overrides do not', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  await s.getState().runAll()
+  await s.getState().overrideClass('GND', 'power')
+  expect(s.getState().dc.stale).toBe(false); expect(s.getState().staleBanner).toBe(false)
+  s.getState().updateRail(0, { voltage: 0.9 })
+  expect(s.getState().dc.stale).toBe(true); expect(s.getState().pdn.stale).toBe(true); expect(s.getState().staleBanner).toBe(true)
+})
+
+test('exportReport re-runs a stale DC result first', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  await s.getState().runDc()
+  s.getState().updateRail(0, { voltage: 0.9 })
+  await s.getState().exportReport('html')
+  expect(client.count('dc.run')).toBe(2)
+  expect(client.last('report.export').params.dc_job_id).toBe('j2')
 })
 
 test('exportReport asks for a path and writes HTML', async () => {
