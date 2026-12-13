@@ -26,13 +26,27 @@ export interface BoardInfo {
 }
 
 export interface Ring { outer: [number, number][]; holes: [number, number][][] }
+export interface Track { net: string; start: [number, number]; end: [number, number]; width: number }
+/** Every via on the board appears in every layer's geometry; `layers` are its two end layers. */
+export interface Via {
+  net: string
+  at: [number, number]
+  d: number
+  drill: number
+  layers: [string, string]
+}
+export interface Zone {
+  net: string
+  /** one ring per filled polygon of the zone (KiCad fills are fractured, so no holes of their own) */
+  rings: [number, number][][]
+}
 export interface LayerGeometry {
   layer: string
   nets: Record<string, Ring[]>
-  tracks: unknown[]
-  vias: unknown[]
+  tracks: Track[]
+  vias: Via[]
   pads: { ref: string; number: string; net: string; poly: [number, number][] }[]
-  zones: { net: string; rings: [number, number][][] }[]
+  zones: Zone[]
   arcs: { net: string; points: [number, number][]; width: number }[]
 }
 
