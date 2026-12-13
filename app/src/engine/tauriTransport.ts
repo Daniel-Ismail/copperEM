@@ -109,14 +109,21 @@ export function engineLogLevel(line: string): LogLine['level'] {
 export function createLogRelay() {
   let sink: ((level: LogLine['level'], text: string) => void) | null = null
   const held: string[] = []
+  const heldLogs: LogLine[] = []
   return {
     push(line: string) {
       if (sink) sink(engineLogLevel(line), line)
       else if (held.length < EARLY_MAX) held.push(line)
     },
+    /** The sink for an `EngineClient`'s own log lines (non-JSON line, unknown id, "engine stopped"): same destination. */
+    pushLog: (l: LogLine) => {
+      if (sink) sink(l.level, l.text)
+      else if (heldLogs.length < EARLY_MAX) heldLogs.push(l)
+    },
     attach(logLine: (level: LogLine['level'], text: string) => void) {
       sink = logLine
       for (const l of held.splice(0)) logLine(engineLogLevel(l), l)
+      for (const l of heldLogs.splice(0)) logLine(l.level, l.text)
     },
   }
 }

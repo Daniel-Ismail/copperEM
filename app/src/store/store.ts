@@ -620,11 +620,15 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         client = newClient
         subscribeClose()
         if (!get().project) { set({ engine: { status: 'ready' } }); return }
+        // The flag is cleared before the re-open: a change that lands while the new engine parses is not lost (it sets the
+        // flag again). A failure restores it, as refreshFromDisk does.
+        const changed = reopenNeeded
+        reopenNeeded = false
         try {
-          await reopenBoard(reopenNeeded)
-          reopenNeeded = false // the new engine parsed the file just now
+          await reopenBoard(changed)
           set({ engine: { status: 'ready' } }) // a new process: its version is asked for by fetchEngineVersion
         } catch (e) {
+          reopenNeeded = reopenNeeded || changed
           set(s => ({ engine: { ...s.engine, status: 'stopped' } }))
           log('error', `engine restart failed: ${msg(e)}`)
           throw e

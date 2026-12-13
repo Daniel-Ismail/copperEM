@@ -145,3 +145,19 @@ test('the log relay holds stderr until the solver log exists, then forwards it w
   relay.push('ERROR boom')
   expect(logLine).toHaveBeenLastCalledWith('error', 'ERROR boom')
 })
+
+test('an engine client built on the relay logs its warnings and its stop line into the solver log', async () => {
+  const relay = createLogRelay()
+  const t = await TauriTransport.start('engine_start')
+  const client = new EngineClient(t, relay.pushLog)
+  const logLine = vi.fn()
+  relay.attach(logLine) // the store came up after the client
+  line(1, 'not json at all')
+  line(1, JSON.stringify({ jsonrpc: '2.0', id: 99, result: {} }))
+  exit(1, 3)
+  const texts = logLine.mock.calls.map(c => [c[0], c[1]])
+  expect(texts.some(([lv, tx]) => lv === 'warn' && /non-JSON/i.test(tx))).toBe(true)
+  expect(texts.some(([lv, tx]) => lv === 'warn' && /99/.test(tx))).toBe(true)
+  expect(texts.some(([lv, tx]) => lv === 'error' && /engine stopped/.test(tx))).toBe(true)
+  expect(client.state).toBe('stopped')
+})

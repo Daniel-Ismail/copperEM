@@ -728,6 +728,37 @@ test('a second disk change while a run is in progress leaves the result stale', 
   expect(s.getState().staleBanner).toBe(true)
 })
 
+test('a disk change that arrives while the restart re-opens the board is not lost: the next Re-solve re-opens again', async () => {
+  const w = watchable()
+  await s.getState().openProject('/p/demo.project.toml')
+  client.close()
+  const c2 = new FakeClient(); script(c2)
+  c2.on('board.open', () => { w.fire(); return board }) // the file changes while the new engine parses it
+  await s.getState().restartEngine(c2.asClient())
+  expect(s.getState().staleReason).toBe('disk')
+  c2.on('board.open', boardV2)
+  const before = c2.count('board.open')
+  await s.getState().runDc()
+  expect(c2.count('board.open')).toBe(before + 1) // re-opened before the solve
+  expect(order(c2).indexOf('dc.run', before)).toBeGreaterThan(order(c2).lastIndexOf('board.open'))
+})
+
+test('a failed restart re-open keeps a pending disk change armed', async () => {
+  const w = watchable()
+  await s.getState().openProject('/p/demo.project.toml')
+  w.fire()
+  client.close()
+  const c2 = new FakeClient(); script(c2)
+  c2.on('board.open', () => { throw new Error('parse failed') })
+  await expect(s.getState().restartEngine(c2.asClient())).rejects.toThrow('parse failed')
+  const c3 = new FakeClient(); script(c3)
+  await s.getState().restartEngine(c3.asClient())
+  expect(c3.count('board.open')).toBe(1)
+  c3.on('board.open', boardV2)
+  await s.getState().runDc()
+  expect(c3.count('board.open')).toBe(1) // the successful restart parsed the file; nothing left pending
+})
+
 // ---- restart is single-flight ------------------------------------------------------------------------------------------
 test('two concurrent restarts spawn one engine', async () => {
   await s.getState().openProject('/p/demo.project.toml')
