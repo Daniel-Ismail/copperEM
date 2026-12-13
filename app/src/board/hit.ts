@@ -106,6 +106,8 @@ export type HitOptions = {
    * pours (zone fills and the tracks and pads joined to them) are not drawn above, so they are not hit.
    */
   above?: string[]
+  /** Nets the view does not draw (Isolate hides the others): none of their copper, vias or zones is hit (I9). */
+  hidden?: (net: string) => boolean
 }
 
 /**
@@ -179,21 +181,22 @@ export class HitIndex {
     if (!li) return null
     const t = Math.max(0, tolMm)
     const above = (opts?.above ?? []).filter((l) => l !== layer && this.layers.has(l))
+    const hidden = opts?.hidden ?? (() => false)
 
     let via: Hit | null = null
     let best = Infinity
     this.vias.query(x - t, y - t, x + t, y + t, ({ v, index }) => {
-      if (!viaSpans(v.layers, layer) && !above.some((l) => viaSpans(v.layers, l))) return
+      if (hidden(v.net) || (!viaSpans(v.layers, layer) && !above.some((l) => viaSpans(v.layers, l)))) return
       const d = Math.hypot(x - v.at[0], y - v.at[1]) - v.d / 2
       if (d <= t && d < best) { best = d; via = { kind: 'via', net: v.net, index } }
     })
     if (via) return via
 
     for (const l of above) {
-      const h = this.copperHit(l, x, y, t, true)
+      const h = this.copperHit(l, x, y, t, true, hidden)
       if (h) return h
     }
-    const own = this.copperHit(layer, x, y, t, false)
+    const own = this.copperHit(layer, x, y, t, false, hidden)
     if (own) return own
 
     const sides = opts?.partSides ?? (layer === 'F.Cu' || layer === 'B.Cu' ? [layer] : [])
@@ -209,7 +212,7 @@ export class HitIndex {
 
     let zone: ZoneItem | null = null
     li.zones.query(x, y, x, y, (z) => {
-      if (x >= z.box.x0 && x <= z.box.x1 && y >= z.box.y0 && y <= z.box.y1 && insideEvenOdd(z.rings, x, y)) {
+      if (!hidden(z.net) && x >= z.box.x0 && x <= z.box.x1 && y >= z.box.y0 && y <= z.box.y1 && insideEvenOdd(z.rings, x, y)) {
         if (!zone || z.id < zone.id) zone = z
       }
     })
@@ -220,15 +223,18 @@ export class HitIndex {
     return null
   }
 
-  /** The nearest track within `t`, else the pad under (x, y), on `layer`; `noPours`: skip copper that is part of a pour. */
-  private copperHit(layer: string, x: number, y: number, t: number, noPours: boolean): Hit | null {
+  /**
+   * The nearest track within `t`, else the pad under (x, y), on `layer`; `noPours`: skip copper that is part of a pour;
+   * `hidden` nets are skipped.
+   */
+  private copperHit(layer: string, x: number, y: number, t: number, noPours: boolean, hidden: (net: string) => boolean): Hit | null {
     const li = this.layers.get(layer)!
     let track: Hit | null = null
     let best = Infinity
     li.segs.query(x - t, y - t, x + t, y + t, (s) => {
       const c = closestOnSeg(x, y, s.a, s.b)
       const d = Math.hypot(x - c[0], y - c[1]) - s.hw
-      if (d <= t && d < best && !(noPours && this.inPour(layer, s.net, c[0], c[1]))) {
+      if (d <= t && d < best && !hidden(s.net) && !(noPours && this.inPour(layer, s.net, c[0], c[1]))) {
         best = d
         track = { kind: 'track', net: s.net, layer, index: s.index }
       }
@@ -237,7 +243,7 @@ export class HitIndex {
 
     let pad: Hit | null = null
     li.pads.query(x, y, x, y, (p) => {
-      if (!pad && x >= p.box.x0 && x <= p.box.x1 && y >= p.box.y0 && y <= p.box.y1 && insideEvenOdd([p.poly], x, y)
+      if (!pad && !hidden(p.net) && x >= p.box.x0 && x <= p.box.x1 && y >= p.box.y0 && y <= p.box.y1 && insideEvenOdd([p.poly], x, y)
         && !(noPours && this.inPour(layer, p.net, x, y))) {
         pad = { kind: 'pad', ref: p.ref, number: p.number, net: p.net, layer }
       }

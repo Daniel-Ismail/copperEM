@@ -127,3 +127,33 @@ test('screenshot: board at 1600 x 900 after Run all', async ({ page }) => {
   await settle(page)
   await shot(page, 'final-board-1600')
 })
+
+test('PDN column at 1280x720 with a stale result: the derivation keeps the solved rail and every pill stays inside the column (I11)', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 720 })
+  await openDemo(page)
+  await runAll(page)
+  await page.getByRole('tab', { name: /PDN impedance/ }).click()
+  const plot = page.getByRole('application', { name: 'Z(f) plot' })
+  await expect(plot).toBeVisible()
+  const box = (await plot.boundingBox())!
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+  await expect(page.getByRole('region', { name: 'Plane map at cursor' }).locator('canvas')).toBeVisible({ timeout: 10_000 })
+  const solved = (await state(page)).rails[0].voltage
+  // the PDN tab shows its own column in place of Analysis setup: edit the rail through the store, as the field would
+  await page.evaluate((v) => (window as any).__emsolver.store.getState().updateRail(0, { voltage: v }), solved + 0.05)
+  const panel = page.getByRole('complementary', { name: 'PDN panel' })
+  await expect(panel.getByRole('region', { name: 'Target derivation' })).toContainText(`${solved.toFixed(3)} V`)
+  await expect(panel.getByTestId('planemap-lo')).toContainText('STALE')
+  await settle(page)
+  const out = await page.evaluate(() => {
+    const aside = document.querySelector('aside[aria-label="PDN panel"]') as HTMLElement
+    const a = aside.getBoundingClientRect(), right = a.left + aside.clientWidth
+    const pills = [...aside.querySelectorAll('span')].filter((e) => /^(STALE|NOT CONVERGED|UNVALIDATED)( \+\d)?$/.test(e.textContent ?? ''))
+    return { n: pills.length, cut: pills.map((e) => e.getBoundingClientRect()).filter((r) => r.width < 1 || r.right > right + 0.5).length }
+  })
+  expect(out.n).toBeGreaterThanOrEqual(7) // 5 derivation rows + plane-map lo and hi
+  expect(out.cut).toBe(0)
+  await noPageScroll(page)
+  expect(await wrapped(page)).toEqual([])
+  await shot(page, 'final-pdn-stale')
+})

@@ -195,4 +195,24 @@ describe('hit', () => {
     expect(a).toBeInstanceOf(HitIndex)
     expect(hitIndexFor({ 'F.Cu': geom('F.Cu') }, [])).not.toBe(a)
   })
+  test('nets the view hides (Isolate) are never hit: the hit goes to the visible copper below (I9)', () => {
+    const idx = new HitIndex(
+      {
+        'F.Cu': geom('F.Cu', {
+          tracks: [track], pads: [{ ref: 'U1', number: '1', net: 'A', poly: sq(12, 0, 13, 1) }],
+          zones: [{ net: 'B', rings: [sq(0, 0, 20, 10)] }], vias: [via(['F.Cu', 'B.Cu'])],
+        }),
+        'In1.Cu': geom('In1.Cu', { tracks: [{ ...track, net: 'A' }] }),
+      },
+      [fp('U1', 'F.Cu', [11, -1, 15, 4])],
+    )
+    const hideA = { hidden: (n: string) => n === 'A' }
+    expect(idx.hit('F.Cu', 5, 5, 0.05)).toMatchObject({ kind: 'track', net: 'A' })
+    expect(idx.hit('F.Cu', 5, 5, 0.05, hideA)).toMatchObject({ kind: 'zone', net: 'B' }) // the hidden track is skipped
+    expect(idx.hit('F.Cu', 30, 30, 0.05, hideA)).toBeNull() // its via too
+    expect(idx.hit('F.Cu', 12.5, 0.5, 0, hideA)).toMatchObject({ kind: 'part', ref: 'U1' }) // its pad too: the part remains
+    expect(idx.hit('F.Cu', 5, 5, 0.05, { hidden: (n) => n === 'A' || n === 'B' })).toBeNull() // and the hidden zone
+    // a layer drawn above the heatmap is hit-tested with the same rule
+    expect(idx.hit('F.Cu', 5, 5, 0.05, { above: ['In1.Cu'], ...hideA })).toMatchObject({ kind: 'zone', net: 'B' })
+  })
 })

@@ -7,7 +7,7 @@ import { eng } from '../format'
 import { Section, useRail } from '../panels/common'
 import { fmtEng, nearestIndex } from '../plots/axes'
 import { ZPlot, bankColour } from '../plots/ZPlot'
-import { pdnTags, pdnUnconfirmed } from '../nets/status'
+import { compactTags, pdnTags, pdnUnconfirmed } from '../nets/status'
 import { useApp, useAppStore } from '../store/context'
 import type { PlaneMap } from '../store/store'
 
@@ -20,6 +20,8 @@ function useProvenance(): string[] {
 }
 const Pending = () => <PendingTag marginLeft={8} />
 const Tags = ({ tags }: { tags: string[] }) => <>{tags.map((t) => <Tag key={t} text={t} />)}</>
+/** One pill for all tags where room is short (`STALE +1`); the full list is its tooltip and accessible name. */
+const CompactTags = ({ tags }: { tags: string[] }) => (tags.length ? <Tag text={compactTags(tags)} title={tags.join(', ')} /> : null)
 
 /** Marker interpretation: the engine finding of the matching rule at the marker's frequency, else a fixed text. */
 const FIXED = { M1: 'worst point of the first band over target', M2: '|Z| at f_max', M3: 'first plane cavity mode' } as const
@@ -184,8 +186,10 @@ function PlaneMapCard({ tags }: { tags: string[] }) {
             }}>{placeholder}</div>
           )}
         </div>
-        <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 10.5, color: 'var(--muted)', marginTop: 4, whiteSpace: 'nowrap' }} className="mono">
-          <span>{range ? fmtEng(range.lo, 'Ω') : 'low'}</span><span>per 1 A at the port</span><span>{range ? fmtEng(range.hi, 'Ω') : 'high'}</span>
+        <div style={{ display: 'flex', justifyContent: 'space-between', gap: 6, fontSize: 10.5, color: 'var(--muted)', marginTop: 4, whiteSpace: 'nowrap' }} className="mono">
+          <span data-testid="planemap-lo" style={{ flexShrink: 0 }}>{range ? fmtEng(range.lo, 'Ω') : 'low'}{range && <CompactTags tags={tags} />}</span>
+          <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}>per 1 A at the port</span>
+          <span data-testid="planemap-hi" style={{ flexShrink: 0 }}>{range ? fmtEng(range.hi, 'Ω') : 'high'}{range && <CompactTags tags={tags} />}</span>
         </div>
         <div style={{ margin: '6px 0 0', color: '#9AA2AD', lineHeight: 1.5, whiteSpace: 'nowrap', overflow: 'hidden' }}>
           <div>rectangular approximation{pm && <span className="mono"> · {fmtEng(pm.f_hz, 'Hz')}</span>}</div>
@@ -219,13 +223,17 @@ function ShareCard({ r, idx }: { r: PdnResult; idx: number | undefined }) {
   )
 }
 
-function DerivationCard({ r }: { r: PdnResult }) {
-  const rail = useRail()
+function DerivationCard({ r, tags }: { r: PdnResult; tags: string[] }) {
+  // The rail as it was solved (I11): an edit after the run must not mix the new V with the old result's Z target.
+  const current = useRail()
+  const solved = useApp((s) => s.pdn.forRail)
+  const rail = solved ?? current
   const v = rail?.voltage ?? 0, pct = rail?.ripple_pct ?? 0
   const row = (k: string, val: string, note?: string) => (
     <div style={{ display: 'flex', gap: 12, minHeight: 20, alignItems: 'baseline', whiteSpace: 'nowrap' }}>
-      <span style={{ color: 'var(--muted)', flex: '0 0 96px' }}>{k}</span><span className="mono" style={{ color: '#D4D8DE' }}>{val}</span>
-      {note && <span className="mono" style={{ color: 'var(--muted)', fontSize: 10.5 }}>{note}</span>}
+      <span style={{ color: 'var(--muted)', flex: '0 0 96px' }}>{k}</span>
+      <span className="mono" style={{ color: '#D4D8DE', flexShrink: 0 }}>{val}<CompactTags tags={tags} /></span>
+      {note && <span className="mono" style={{ color: 'var(--muted)', fontSize: 10.5, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}>{note}</span>}
     </div>
   )
   return (
@@ -235,7 +243,7 @@ function DerivationCard({ r }: { r: PdnResult }) {
         {row('Ripple budget', `${Number(pct.toPrecision(3))} % = ${eng(v * pct / 100, 'V')}`)}
         {row('Load step', eng(rail?.load_step_a ?? 0, 'A'))}
         {row('Z target', fmtEng(r.z_target, 'Ω'), 'V · ripple / ΔI')}
-        {row('Valid to', `${fmtEng(r.f_max, 'Hz')} (rail f_max)`)}
+        {row('Valid to', fmtEng(r.f_max, 'Hz'), '(rail f_max)')}
       </div>
     </Section>
   )
@@ -276,7 +284,7 @@ export function PdnSide({ embedded }: { embedded?: boolean }) {
       <CursorCard r={result} idx={idx} tags={tags} />
       <PlaneMapCard tags={tags} />
       <ShareCard r={result} idx={idx} />
-      <DerivationCard r={result} />
+      <DerivationCard r={result} tags={tags} />
     </aside>
   )
 }
