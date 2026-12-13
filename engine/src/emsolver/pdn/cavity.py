@@ -15,6 +15,11 @@ mode_counts() (4 modes per port width along each axis: truncation < 0.05 %, vali
 The second part falls off as k^2 / k_mn^4, so it is summed only over modes with
 k_mn^2 <= K^2 = k_ref^2 / DYNAMIC_TOL, where k_ref is the largest wavenumber asked for (at
 least that of 1 GHz); the modes left out change Z by less than DYNAMIC_TOL relative.
+
+transfer_map() is the same sum from the port to other points, each observation point averaged
+over a square of side obs_w (a sinc factor per axis, like the port's). It sums every mode up to
+mode_counts() directly at one frequency: that equals the split sum above to DYNAMIC_TOL, and the
+modes are separable, so a whole grid of points is two small matrix products.
 """
 
 from __future__ import annotations
@@ -43,6 +48,7 @@ class CavityPlane:
     port_w: float  # port width, m
     area: float | None = None  # actual fill area if not a full rectangle, m^2
     t_cu: float = 35e-6  # plate thickness: caps the skin depth at low frequency
+    origin: tuple[float, float] = (0.0, 0.0)  # board coordinates of the plane's (min x, min y) corner, m
 
 
 def plane_capacitance(p: CavityPlane, eps_scale: float = 1.0) -> float:
@@ -74,12 +80,17 @@ def _static_sum(wm, km, wn, kn, rows: int = 512) -> float:
     return s
 
 
+def _k2(p: CavityPlane, f: np.ndarray, eps: float) -> np.ndarray:
+    """Lossy wavenumber squared: dielectric loss plus conductor loss of the two plates."""
+    delta_s = np.minimum(np.sqrt(RHO_CU_20 / (np.pi * np.maximum(f, 1.0) * MU0)), p.t_cu)
+    return (2 * np.pi * f) ** 2 * MU0 * eps * (1 - 1j * (p.tan_d + delta_s / p.d))
+
+
 def z_cavity(p: CavityPlane, f: np.ndarray, eps_scale: float = 1.0) -> np.ndarray:
     f = np.asarray(f, dtype=np.float64)
     w = 2 * np.pi * f
     eps = EPS0 * p.eps_r * eps_scale
-    delta_s = np.minimum(np.sqrt(RHO_CU_20 / (np.pi * np.maximum(f, 1.0) * MU0)), p.t_cu)
-    k2 = w**2 * MU0 * eps * (1 - 1j * (p.tan_d + delta_s / p.d))
+    k2 = _k2(p, f, eps)
     m_max, n_max = mode_counts(p)
     wm, km = _axis(p, m_max, p.a, p.port[0])
     wn, kn = _axis(p, n_max, p.b, p.port[1])
@@ -96,3 +107,34 @@ def z_cavity(p: CavityPlane, f: np.ndarray, eps_scale: float = 1.0) -> np.ndarra
     kk = kmn2[sel]
     s1 = ((wt / kk)[:, None] / (kk[:, None] - k2[None, :])).sum(axis=0)
     return 1j * w * MU0 * p.d / (p.a * p.b) * (s0 + k2 * s1)
+
+
+def _cos_sinc(count: int, length: float, pos: np.ndarray, width: float) -> np.ndarray:
+    """cos(i pi pos / length) sinc(i width / 2 length), i = 0..count: one row per position."""
+    i = np.arange(count + 1)
+    return np.cos(np.outer(pos, i) * (np.pi / length)) * np.sinc(i * width / (2 * length))
+
+
+def transfer_map(p: CavityPlane, f: float, xs: np.ndarray, ys: np.ndarray, obs_w: float,
+                 eps_scale: float = 1.0) -> np.ndarray:
+    """Cavity transfer impedance (V at each point per 1 A into the port), shape (len(ys), len(xs)):
+    xs and ys in m from the plane's min corner. The (0, 0) term is left out as in z_cavity; the
+    port keeps its sinc factors, each observation point gets one of width obs_w, so at the port
+    with obs_w = port_w this is z_cavity. Evaluated as Cy . C^T . Cx^T over every mode up to
+    mode_counts(p), with C[m, n] = chi_m^2 chi_n^2 N_m(port) N_n(port) / (k_mn^2 - k^2)."""
+    eps = EPS0 * p.eps_r * eps_scale
+    k2 = complex(_k2(p, np.array([f], dtype=np.float64), eps)[0])
+    m_max, n_max = mode_counts(p)
+    chi_m = np.where(np.arange(m_max + 1) > 0, 2.0, 1.0)
+    chi_n = np.where(np.arange(n_max + 1) > 0, 2.0, 1.0)
+    px = chi_m * _cos_sinc(m_max, p.a, np.array([p.port[0]]), p.port_w)[0]
+    py = chi_n * _cos_sinc(n_max, p.b, np.array([p.port[1]]), p.port_w)[0]
+    km = np.arange(m_max + 1) * np.pi / p.a
+    kn = np.arange(n_max + 1) * np.pi / p.b
+    den = km[:, None] ** 2 + kn[None, :] ** 2 - k2
+    den[0, 0] = 1.0
+    c = px[:, None] * py[None, :] / den
+    c[0, 0] = 0.0  # no (0, 0) term: the plane capacitance is lumped by the caller
+    cx = _cos_sinc(m_max, p.a, np.asarray(xs, dtype=np.float64), obs_w)
+    cy = _cos_sinc(n_max, p.b, np.asarray(ys, dtype=np.float64), obs_w)
+    return 1j * 2 * np.pi * f * MU0 * p.d / (p.a * p.b) * ((cy @ c.T) @ cx.T)

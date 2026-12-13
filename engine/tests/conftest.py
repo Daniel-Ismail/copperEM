@@ -38,3 +38,8 @@ def demo_dc(_demo_run):
 @pytest.fixture(scope="session")
 def demo_pdn(_demo_run):
     return _demo_run[3]
+
+
+@pytest.fixture(scope="session")
+def demo_plane(demo_pdn):
+    return demo_pdn.plane

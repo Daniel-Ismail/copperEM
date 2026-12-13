@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from ..constants import C0
-from ..model import Board
+from ..model import Board, Zone
 from ..notes import UNVALIDATED, Note
 from .cavity import CavityPlane, plane_capacitance, z_cavity
 from .elements import Decap, Vrm, z_decap, z_vrm
@@ -52,13 +52,18 @@ def _shoelace(ring) -> float:
     return abs(s) / 2
 
 
+def find_plane_zone(board: Board, net: str) -> Zone | None:
+    """The net's largest filled zone: its layer is the plane layer, its bounding box the cavity."""
+    zones = [z for z in board.zones if z.net == net and z.filled]
+    return max(zones, key=lambda z: sum(_shoelace(r) for r in z.filled)) if zones else None
+
+
 def find_plane(board: Board, net: str, ref_net: str, port_ref: str) -> tuple[CavityPlane | None, list[str]]:
     """Rectangular cavity for the rail's largest fill and the nearest reference-net fill."""
     warnings: list[str] = []
-    zones = [z for z in board.zones if z.net == net and z.filled]
-    if not zones:
+    plane_zone = find_plane_zone(board, net)
+    if plane_zone is None:
         return None, [Note(f"no plane found for {net}: cavity model skipped (lumped model only)", UNVALIDATED)]
-    plane_zone = max(zones, key=lambda z: sum(_shoelace(r) for r in z.filled))
     st = board.stackup
     li = st.index(plane_zone.layer)
     refs = [z for z in board.zones if z.net == ref_net and z.filled and z.layer != plane_zone.layer]
@@ -91,7 +96,8 @@ def find_plane(board: Board, net: str, ref_net: str, port_ref: str) -> tuple[Cav
         cx, cy, ext = (x0 + x1) / 2, (y0 + y1) / 2, 1e-3
     port = (float(np.clip(cx - x0, 0, a)), float(np.clip(cy - y0, 0, b)))
     t_cu = min(st.layer(plane_zone.layer).thickness, st.layer(ref_zone.layer).thickness)
-    return CavityPlane(float(a), float(b), float(d), float(eps), float(tan_d), port, ext, float(area), t_cu), warnings
+    return CavityPlane(float(a), float(b), float(d), float(eps), float(tan_d), port, ext, float(area), t_cu,
+                       (float(x0), float(y0))), warnings
 
 
 def check_pdn(board: Board, net: str, ref_net: str, port_ref: str) -> None:
@@ -115,15 +121,20 @@ def check_pdn(board: Board, net: str, ref_net: str, port_ref: str) -> None:
         raise DcSetupError(f"port {port_ref} has no pad on net '{net}' (its nets: {', '.join(nets) or 'none'})")
 
 
-def _z_total(f, decaps, vrm, plane, esl_s=1.0, der_s=1.0, eps_s=1.0):
+def _y_lumped(f, decaps, vrm, plane, esl_s=1.0, der_s=1.0, eps_s=1.0):
+    """Admittance of the lumped node: VRM, decaps and plane capacitance in parallel."""
     w = 2 * np.pi * f
     y = 1.0 / z_vrm(vrm, f)
     for d in decaps:
         y = y + 1.0 / z_decap(d, f, esl_s, der_s)
     if plane is not None:
         y = y + 1j * w * plane_capacitance(plane, eps_s)
-        return 1.0 / y + z_cavity(plane, f, eps_scale=eps_s)
-    return 1.0 / y
+    return y
+
+
+def _z_total(f, decaps, vrm, plane, esl_s=1.0, der_s=1.0, eps_s=1.0):
+    z = 1.0 / _y_lumped(f, decaps, vrm, plane, esl_s, der_s, eps_s)
+    return z + z_cavity(plane, f, eps_scale=eps_s) if plane is not None else z
 
 
 def _sweep(f, decaps, vrm, plane) -> tuple[np.ndarray, np.ndarray]:
