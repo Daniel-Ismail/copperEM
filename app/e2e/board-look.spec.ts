@@ -75,6 +75,16 @@ test('board look: voltage drop after a DC run, then zoomed with a probe and the 
   await page.screenshot({ path: `${OUT}task-11-board-zoomed.png` })
 })
 
+test('left panel look: layers, nets and buses, display', async ({ page }) => {
+  await open(page)
+  const panel = page.getByRole('complementary', { name: 'Left panel' })
+  await expect(panel).toBeVisible()
+  await expect(panel.getByText('L3 In2.Cu · PWR')).toBeVisible()
+  await expect(panel.getByText('ACTIVE')).toBeVisible()
+  expect(await page.locator('[data-row]').count()).toBeGreaterThan(0)
+  await page.screenshot({ path: `${OUT}task-12-left-panel.png` })
+})
+
 test('in the browser: wheel zooms about the cursor without scrolling the page, drag pans', async ({ page }) => {
   const errors: string[] = []
   page.on('pageerror', (e) => errors.push(String(e)))

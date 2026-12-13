@@ -6,7 +6,7 @@ import type {
   PdnResult, PlaneMapWire, Rail,
 } from '../engine/types'
 import type { Platform } from '../platform/platform'
-import type { Camera } from '../board/camera'
+import type { Box, Camera } from '../board/camera'
 import { groupBuses, type Bus } from '../nets/buses'
 
 export type Tab = 'classification' | 'board' | 'pdn'
@@ -34,6 +34,7 @@ export type DcResult = Omit<DcResultWire, 'drop_mv' | 'j_a_per_mm'> & { drop: Fl
 export type PlaneMap = Omit<PlaneMapWire, 'z_ohm'> & { z: Float32Array }
 export interface Probe { id: number; layer: string; x: number; y: number }
 export interface Selection { nets: string[]; parts: string[]; zones: string[]; isolate: boolean }
+export type ZoomTarget = { kind: 'box'; box: Box } | { kind: 'fit' } | { kind: 'in' } | { kind: 'out' } | { kind: 'selection' }
 export interface DcState {
   jobId?: string; progress?: DcProgress; result?: DcResult; error?: string; stale: boolean
   /** The `geometry` object the result was solved on; the board view never draws a result on other geometry. */
@@ -51,6 +52,8 @@ export interface AppState {
   layout: Layout
   view: ViewState
   camera: Camera | null
+  /** A zoom asked for from outside the board view (R22); the view consumes each new `seq` once. */
+  zoomRequest: { seq: number; target: ZoomTarget } | null
   tool: Tool
   selection: Selection
   activeRail: number
@@ -79,6 +82,7 @@ export interface AppState {
   setLayout(l: Layout): void
   setView(patch: Partial<ViewState>): void
   setCamera(c: Camera | null): void
+  requestZoom(target: ZoomTarget): void
   setTool(t: Tool): void
   setCursor(c: { x: number; y: number; layer: string } | null): void
   setHint(h: string): void
@@ -110,15 +114,22 @@ function ringArea(r: [number, number][]): number {
   return Math.abs(a) / 2
 }
 
+/** Zone area per net on one layer (outer ring minus holes). */
+export function zoneAreas(g: LayerGeometry | undefined): Map<string, number> {
+  const out = new Map<string, number>()
+  for (const z of g?.zones ?? []) {
+    if (z.rings.length === 0) continue
+    const area = ringArea(z.rings[0]) - z.rings.slice(1).reduce((s, h) => s + ringArea(h), 0)
+    out.set(z.net, (out.get(z.net) ?? 0) + area)
+  }
+  return out
+}
+
 /** The layer where `net` has the largest zone area (outer ring minus holes); the first layer if it has none. */
 export function planeLayer(layers: string[], geometry: Record<string, LayerGeometry>, net: string): string {
   let best = layers[0] ?? '', bestArea = 0
   for (const l of layers) {
-    let area = 0
-    for (const z of geometry[l]?.zones ?? []) {
-      if (z.net !== net || z.rings.length === 0) continue
-      area += ringArea(z.rings[0]) - z.rings.slice(1).reduce((s, h) => s + ringArea(h), 0)
-    }
+    const area = zoneAreas(geometry[l]).get(net) ?? 0
     if (area > bestArea) { best = l; bestArea = area }
   }
   return best
@@ -250,7 +261,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         activeLayer: '', visible: {}, overlay: 'none', colormap: 'turbo', scale: 'percentile',
         dimUnselected: true, traceColour: 'layer', silk: true,
       },
-      camera: null, tool: 'select', selection: EMPTY_SELECTION, activeRail: 0,
+      camera: null, zoomRequest: null, tool: 'select', selection: EMPTY_SELECTION, activeRail: 0,
       dc: { stale: false }, pdn: { stale: false }, probes: [], log: [], staleBanner: false, cursor: null, hint: '',
 
       openProject: path => opened('open project', (async () => {
@@ -326,6 +337,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       setLayout: layout => set({ layout }),
       setView: patch => set(s => ({ view: { ...s.view, ...patch } })),
       setCamera: camera => set({ camera }),
+      requestZoom: target => set(s => ({ zoomRequest: { seq: (s.zoomRequest?.seq ?? 0) + 1, target } })),
       setTool: tool => set({ tool }),
       setCursor: cursor => set({ cursor }),
       setHint: hint => set({ hint }),

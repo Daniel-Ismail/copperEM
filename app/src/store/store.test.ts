@@ -15,7 +15,7 @@ function b64(a: number[]) {
 }
 const board = {
   board_id: 'b1', layers: ['F.Cu', 'In1.Cu', 'In2.Cu', 'B.Cu'],
-  nets: ['GND', 'VDD', 'DDR_DQ0', 'DDR_DQ1', SPECIAL], warnings: [], outline_mm: [], stackup: null, footprints: [],
+  nets: ['GND', 'VDD', 'DDR_DQ0', 'DDR_DQ1', SPECIAL], warnings: [], outline_mm: [], stackup: [], footprints: [],
 }
 const geom = (layer: string) => ({
   layer, nets: {}, tracks: [], vias: [], pads: [], arcs: [],
@@ -337,4 +337,13 @@ test('probes add, remove, clear', () => {
   expect(s.getState().probes).toHaveLength(2)
   s.getState().removeProbe(a); expect(s.getState().probes).toHaveLength(1)
   s.getState().clearProbes(); expect(s.getState().probes).toEqual([])
+})
+
+test('requestZoom increments seq', () => {
+  expect(s.getState().zoomRequest).toBeNull()
+  s.getState().requestZoom({ kind: 'fit' })
+  expect(s.getState().zoomRequest).toEqual({ seq: 1, target: { kind: 'fit' } })
+  const box = { x0: 1, y0: 2, x1: 3, y1: 4 }
+  s.getState().requestZoom({ kind: 'box', box })
+  expect(s.getState().zoomRequest).toEqual({ seq: 2, target: { kind: 'box', box } })
 })

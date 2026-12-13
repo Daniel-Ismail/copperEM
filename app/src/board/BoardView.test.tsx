@@ -75,7 +75,7 @@ const sq = (x0: number, y0: number, x1: number, y1: number): [number, number][] 
 const LAYERS = ['F.Cu', 'In1.Cu', 'In2.Cu', 'B.Cu']
 const NETS = ['GND', 'VDD', 'DDR_DQ0', 'DDR_DQ1', 'SIG']
 const board = {
-  board_id: 'b1', layers: LAYERS, nets: NETS, warnings: [], outline_mm: sq(0, 0, 100, 40), stackup: null,
+  board_id: 'b1', layers: LAYERS, nets: NETS, warnings: [], outline_mm: sq(0, 0, 100, 40), stackup: [],
   footprints: [{ ref: 'U1', value: 'SoC', lib_id: 'x:y', layer: 'F.Cu', at_mm: [65, 15], angle_deg: 0, bbox_mm: [60, 10, 70, 20] }],
 }
 const geom = (layer: string) => ({
@@ -298,6 +298,20 @@ test('Z zooms to the selection bounds', () => {
   const [x1, y1] = worldToScreen(cam(), W, H, 20, 15)
   expect(x0).toBeGreaterThanOrEqual(34); expect(x1).toBeLessThanOrEqual(W); expect(y0).toBeGreaterThanOrEqual(18); expect(y1).toBeLessThanOrEqual(H)
   expect(x1 - x0).toBeGreaterThan(0.8 * (W - 34)) // the 10 mm box spans most of the width
+})
+
+test('requestZoom box fits the box', () => {
+  mount()
+  act(() => { store.getState().requestZoom({ kind: 'box', box: { x0: 10, y0: 10, x1: 20, y1: 15 } }) })
+  const [x0, y0] = worldToScreen(cam(), W, H, 10, 10)
+  const [x1, y1] = worldToScreen(cam(), W, H, 20, 15)
+  expect(x0).toBeGreaterThanOrEqual(34); expect(x1).toBeLessThanOrEqual(W); expect(y0).toBeGreaterThanOrEqual(18); expect(y1).toBeLessThanOrEqual(H)
+  expect(x1 - x0).toBeGreaterThan(0.8 * (W - 34))
+  const z = cam().zoom
+  act(() => { store.getState().requestZoom({ kind: 'in' }) })
+  expect(cam().zoom / z).toBeCloseTo(1.5, 6)
+  act(() => { store.getState().requestZoom({ kind: 'fit' }) })
+  expect(cam().zoom).toBeCloseTo(fit({ x0: 0, y0: 0, x1: 100, y1: 40 }, W - 34, H - 18).zoom, 9)
 })
 
 test('keys typed in the overlay toolbar do not reach the board', () => {
