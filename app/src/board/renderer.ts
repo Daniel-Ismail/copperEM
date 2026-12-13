@@ -28,11 +28,19 @@ uniform vec2 u_view;
 uniform sampler2D u_state;
 uniform int u_stateW;
 uniform bool u_useState;
+uniform sampler2D u_netColor;
+uniform int u_colorW;
+uniform bool u_useColor;
 vec4 toClip(vec2 w) { return vec4((w.x - u_center.x) * u_zoom / (u_view.x * 0.5), -(w.y - u_center.y) * u_zoom / (u_view.y * 0.5), 0.0, 1.0); }
 float netState(float id) {
   if (!u_useState) return 0.0;
   int i = int(id + 0.5);
   return floor(texelFetch(u_state, ivec2(i % u_stateW, i / u_stateW), 0).r * 255.0 + 0.5);
+}
+vec4 netColor(float id) {
+  if (!u_useColor) return vec4(0.0);
+  int i = int(id + 0.5);
+  return texelFetch(u_netColor, ivec2(i % u_colorW, i / u_colorW), 0);
 }
 `
 
@@ -49,15 +57,17 @@ const COPPER_VS = `${COMMON_VS}
 layout(location = 0) in vec2 a_pos;
 layout(location = 1) in float a_net;
 flat out float v_state;
-void main() { v_state = netState(a_net); gl_Position = toClip(a_pos); }
+flat out vec4 v_color;
+void main() { v_state = netState(a_net); v_color = netColor(a_net); gl_Position = toClip(a_pos); }
 `
 const COPPER_FS = `#version 300 es
 precision highp float;
 uniform vec4 u_color;
 flat in float v_state;
+flat in vec4 v_color;
 out vec4 o;
 ${SHADE_FS}
-void main() { o = vec4(shade(u_color.rgb, v_state), u_color.a); }
+void main() { o = vec4(shade(v_color.a > 0.5 ? v_color.rgb : u_color.rgb, v_state), u_color.a); }
 `
 
 const VIA_VS = `${COMMON_VS}
@@ -132,6 +142,7 @@ export class BoardRenderer {
   private styles = new Map<string, LayerStyle>()
   private active: string | null = null
   private netStates: Uint8Array = new Uint8Array(1)
+  private netColors: Uint8Array | null = null
   private heat: Heat | null = null
   private outlineRing: [number, number][] = []
 
@@ -149,6 +160,8 @@ export class BoardRenderer {
   private cornerBuf!: WebGLBuffer
   private stateTex!: WebGLTexture
   private stateW = 1
+  private colorTex!: WebGLTexture
+  private colorW = 1
   private heatTex: WebGLTexture | null = null
   private heatUploaded: { t: Float32Array; nx: number; ny: number } | null = null
   private lutTex: WebGLTexture | null = null
@@ -202,6 +215,15 @@ export class BoardRenderer {
     if (this.usable()) this.uploadHeat()
   }
 
+  /**
+   * RGBA per net id (4 bytes each, id 0 = no net): a net whose alpha is above half draws in its own RGB instead of
+   * the layer colour; the net state still shades it. null: layer colours only. Uploads only the colour texture.
+   */
+  setNetColors(rgba: Uint8Array | null): void {
+    this.netColors = rgba
+    if (this.usable()) this.uploadNetColors()
+  }
+
   setOutline(ring: [number, number][]): void {
     this.outlineRing = ring
     if (this.usable()) this.uploadOutline()
@@ -246,6 +268,12 @@ export class BoardRenderer {
       this.count(this.outlineCount / 3)
     }
     gl.uniform1i(cp.u.u_useState, 1)
+    gl.activeTexture(gl.TEXTURE3)
+    gl.bindTexture(gl.TEXTURE_2D, this.colorTex)
+    gl.activeTexture(gl.TEXTURE0)
+    gl.uniform1i(cp.u.u_netColor, 3)
+    gl.uniform1i(cp.u.u_colorW, this.colorW)
+    gl.uniform1i(cp.u.u_useColor, this.netColors ? 1 : 0)
     const drawLayer = (name: string, alphaMul: number) => {
       const st = this.styles.get(name)
       const gll = this.glLayers.get(name)
@@ -338,6 +366,7 @@ export class BoardRenderer {
     this.initGl()
     this.uploadLayers()
     this.uploadNetState()
+    this.uploadNetColors()
     this.uploadOutline()
     this.uploadHeat()
   }
@@ -390,7 +419,7 @@ export class BoardRenderer {
   private initGl(): void {
     const gl = this.gl
     const common = ['u_center', 'u_zoom', 'u_view', 'u_state', 'u_stateW', 'u_useState']
-    this.progCopper = this.compile(COPPER_VS, COPPER_FS, [...common, 'u_color'])
+    this.progCopper = this.compile(COPPER_VS, COPPER_FS, [...common, 'u_color', 'u_netColor', 'u_colorW', 'u_useColor'])
     this.progVia = this.compile(VIA_VS, VIA_FS, [...common, 'u_color'])
     this.progHeat = this.compile(HEAT_VS, HEAT_FS, [...common, 'u_grid', 'u_n', 'u_heat', 'u_lut', 'u_opacity'])
     this.emptyVao = this.track(gl.createVertexArray())
@@ -398,6 +427,8 @@ export class BoardRenderer {
     gl.bindBuffer(gl.ARRAY_BUFFER, this.cornerBuf)
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW)
     this.stateTex = this.track(gl.createTexture())
+    this.colorTex = this.track(gl.createTexture())
+    this.uploadNetColors()
     this.viaDirty = true
   }
 
@@ -492,6 +523,25 @@ export class BoardRenderer {
     this.nearest()
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1)
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, w, h, 0, gl.RED, gl.UNSIGNED_BYTE, data)
+  }
+
+  private uploadNetColors(): void {
+    const gl = this.gl
+    const src = this.netColors
+    const n = src ? Math.max(1, Math.floor(src.length / 4)) : 1
+    const maxTex = gl.getParameter(gl.MAX_TEXTURE_SIZE) as number
+    const w = Math.min(n, NET_TEX_W, maxTex)
+    const h = Math.min(Math.ceil(n / w), maxTex)
+    const data = new Uint8Array(w * h * 4)
+    if (src) data.set(src.length > data.length ? src.subarray(0, data.length) : src.subarray(0, n * 4))
+    data.fill(0, 0, 4) // id 0 = no net keeps the layer colour
+    this.colorW = w
+    gl.activeTexture(gl.TEXTURE3)
+    gl.bindTexture(gl.TEXTURE_2D, this.colorTex)
+    this.nearest()
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1)
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, data)
+    gl.activeTexture(gl.TEXTURE0)
   }
 
   private nearest(): void {
