@@ -3,12 +3,15 @@ import { test, expect, type Page } from '@playwright/test'
 // The harness (src/test-pages/renderer.ts) exposes window.__h.
 type Rect = { x0: number; y0: number; x1: number; y1: number; net: number }
 type Scene = {
-  layers: { name: string; rects?: Rect[]; fill?: { n: number; net: number } }[]
+  /** `zones`: pour copper of the layer (drawn after `rects`, and never above the heatmap) */
+  layers: { name: string; rects?: Rect[]; zones?: Rect[]; fill?: { n: number; net: number } }[]
   nNets: number
   active?: string | null
   vias?: { layer: string; x: number; y: number; r: number; net: number }[]
 }
 const CAM = { cx: 10, cy: 10, zoom: 10, w: 200, h: 200, dpr: 1 }
+/** CAM shifted half a pixel: the centre of device pixel (x, y) is world (x / 10, y / 10), so pixel 50 is a texel centre. */
+const CAM_C = { ...CAM, cx: 9.95, cy: 9.95 }
 const rect = (x0: number, y0: number, x1: number, y1: number, net = 1): Rect => ({ x0, y0, x1, y1, net })
 const SCENE: Scene = {
   nNets: 3,
@@ -57,21 +60,21 @@ test('inactive layers draw at 35 % alpha, the active layer is opaque', async ({ 
 test('NaN heatmap cells show the copper beneath', async ({ page }) => {
   await open(page, { ...SCENE, active: 'In2.Cu' })
   await page.evaluate(() => (window as any).__h.heatmap({ layer: 'In2.Cu', x0: 0, y0: 0, h: 10, nx: 2, ny: 1, cells: [null, 1], cmap: 'viridis', opacity: 1 }))
-  await page.evaluate((c) => (window as any).__h.render(c), CAM)
+  await page.evaluate((c) => (window as any).__h.render(c), CAM_C)
   near(await pixel(page, 50, 50), [0xce, 0x7d, 0x2c]) // left cell NaN (grid covers world 0..20 x 0..10): copper beneath
-  near(await pixel(page, 150, 50), [253, 231, 37], 1) // right cell: viridis[255]
+  near(await pixel(page, 150, 50), [253, 231, 37], 1) // right cell centre: viridis[255]
 })
 
 test('heatmap rows run in +y (row j at y0 + (j + 0.5) h) with no flip', async ({ page }) => {
   await open(page, { ...SCENE, active: 'In2.Cu' })
   // 1 column x 2 rows: row 0 (y 0..10, top of screen) t=0, row 1 (y 10..20) t=1
   await page.evaluate(() => (window as any).__h.heatmap({ layer: 'In2.Cu', x0: 0, y0: 0, h: 10, nx: 1, ny: 2, cells: [0, 1], cmap: 'viridis', opacity: 1 }))
-  await page.evaluate((c) => (window as any).__h.render(c), CAM)
+  await page.evaluate((c) => (window as any).__h.render(c), CAM_C) // texel centres: the filtered value is the cell's own
   near(await pixel(page, 50, 50), [68, 1, 84], 1)
   near(await pixel(page, 50, 150), [253, 231, 37], 1)
   // swap the colormap: LUT-only change
   await page.evaluate(() => (window as any).__h.heatmap({ layer: 'In2.Cu', x0: 0, y0: 0, h: 10, nx: 1, ny: 2, cells: [0, 1], cmap: 'cividis', opacity: 1 }))
-  await page.evaluate((c) => (window as any).__h.render(c), CAM)
+  await page.evaluate((c) => (window as any).__h.render(c), CAM_C)
   near(await pixel(page, 50, 50), [0, 34, 78], 1)
 })
 
@@ -194,4 +197,124 @@ test('per-net colours survive a context loss', async ({ page }) => {
   await page.evaluate(() => (window as any).__h.restoreContext())
   await page.evaluate((c) => (window as any).__h.render(c), CAM)
   near(await pixel(page, (3 - 10) * 10 + 100, (3 - 10) * 10 + 100), [0, 0, 255])
+})
+
+// ---- Task 16b: traces over the heatmap, filtered heat, threshold contour, via class colours ----------------------------
+
+const mix = (top: number[], bottom: number[], a: number) => top.map((v, i) => a * v + (1 - a) * bottom[i])
+const FCU = [0xc8, 0x34, 0x34], IN1 = [0x7f, 0xc8, 0x7f], BCU = [0x4d, 0x7f, 0xc4], IN2 = [0xce, 0x7d, 0x2c]
+const VIRIDIS0 = [68, 1, 84]
+/** In2.Cu is the active (heat) layer; In1.Cu has a pour on the left half and a signal square; one via. */
+const HEAT_SCENE: Scene = {
+  nNets: 3,
+  active: 'In2.Cu',
+  layers: [
+    { name: 'B.Cu', rects: [rect(12, 2, 18, 8, 1)] },
+    { name: 'In2.Cu', rects: [rect(0, 0, 20, 20, 1)] },
+    { name: 'In1.Cu', rects: [rect(12, 12, 18, 18, 1)], zones: [rect(0, 10, 10, 20, 3)] },
+    { name: 'F.Cu', rects: [rect(2, 2, 8, 8, 2)] },
+  ],
+  vias: [{ layer: 'F.Cu', x: 15, y: 10, r: 1, net: 1 }, { layer: 'In2.Cu', x: 15, y: 10, r: 1, net: 1 }],
+}
+/** A uniform t = 0 map over the whole board (viridis[0], opaque), so a blend over it is easy to predict. */
+async function flatHeat(page: Page) {
+  await page.evaluate(() => (window as any).__h.heatmap({ layer: 'In2.Cu', x0: 0, y0: 0, h: 10, nx: 2, ny: 2, cells: [0, 0, 0, 0], cmap: 'viridis', opacity: 1 }))
+}
+const passes = (page: Page, cam = CAM): Promise<string[]> => page.evaluate((c) => (window as any).__h.render(c).passes, cam)
+
+test('draws other visible layers above the heatmap when tracesOverHeat is on', async ({ page }) => {
+  await open(page, HEAT_SCENE)
+  await flatHeat(page)
+  await page.evaluate(() => (window as any).__h.overlay(['B.Cu', 'In1.Cu', 'F.Cu']))
+  expect(await passes(page)).toEqual(['outline', 'layer:In2.Cu', 'heat', 'over:B.Cu', 'over:In1.Cu', 'over:F.Cu', 'vias'])
+  near(await pixel(page, 50, 50), mix(FCU, VIRIDIS0, 0.55), 3) // F.Cu square over the map, KiCad colour at 0.55
+  near(await pixel(page, 150, 150), mix(IN1, VIRIDIS0, 0.55), 3) // In1.Cu signal copper
+  near(await pixel(page, 150, 50), mix(BCU, VIRIDIS0, 0.55), 3) // B.Cu
+  near(await pixel(page, 50, 150), VIRIDIS0, 2) // the In1.Cu pour is not drawn over the map
+  // a hidden layer stays hidden over the map
+  await page.evaluate(() => (window as any).__h.style('F.Cu', { visible: false, color: '#C83434', alpha: 1 }))
+  expect(await passes(page)).toEqual(['outline', 'layer:In2.Cu', 'heat', 'over:B.Cu', 'over:In1.Cu', 'vias'])
+  near(await pixel(page, 50, 50), VIRIDIS0, 2)
+})
+
+test('draws nothing above the heatmap but vias when tracesOverHeat is off', async ({ page }) => {
+  await open(page, HEAT_SCENE)
+  await flatHeat(page)
+  await page.evaluate(() => (window as any).__h.overlay([]))
+  expect(await passes(page)).toEqual(['outline', 'layer:B.Cu', 'layer:In1.Cu', 'layer:F.Cu', 'layer:In2.Cu', 'heat', 'vias'])
+  near(await pixel(page, 50, 50), VIRIDIS0, 2) // pure heat over the F.Cu square
+  const via = await pixel(page, 150, 100)
+  expect(via[0] + via[1] + via[2]).toBeGreaterThan(450) // the via is drawn above the map
+  // no map: the layout order is unchanged (inactive layers, then the active one, then vias)
+  await page.evaluate(() => (window as any).__h.clearHeatmap())
+  expect(await passes(page)).toEqual(['outline', 'layer:B.Cu', 'layer:In1.Cu', 'layer:F.Cu', 'layer:In2.Cu', 'vias'])
+})
+
+test('over the heatmap the net state still applies: isolating a net hides the others, dim darkens them', async ({ page }) => {
+  await open(page, HEAT_SCENE)
+  await flatHeat(page)
+  await page.evaluate(() => (window as any).__h.overlay(['B.Cu', 'In1.Cu', 'F.Cu']))
+  await page.evaluate((c) => { (window as any).__h.netState([0, 1, 3, 0]); return (window as any).__h.render(c) }, CAM)
+  near(await pixel(page, 50, 50), VIRIDIS0, 2) // net 2 (F.Cu square) hidden
+  near(await pixel(page, 150, 150), mix(IN1.map((v) => v + (255 - v) * 0.45), VIRIDIS0, 0.55), 4) // net 1 highlighted
+  await page.evaluate((c) => { (window as any).__h.netState([0, 0, 2, 0]); return (window as any).__h.render(c) }, CAM)
+  near(await pixel(page, 50, 50), mix(FCU.map((v) => v * 0.25), VIRIDIS0, 0.55), 4) // dimmed
+})
+
+test('heat is filtered bilinearly: smooth between valid cells, no bleed into or out of NaN cells', async ({ page }) => {
+  await open(page, { ...SCENE, active: 'In2.Cu' })
+  const lut: number[] = await page.evaluate(() => (window as any).__h.lut('viridis'))
+  const at = (k: number) => lut.slice(k * 4, k * 4 + 3)
+  // 2 x 1 cells of 10 mm over world x 0..20, y 0..10
+  await page.evaluate(() => (window as any).__h.heatmap({ layer: 'In2.Cu', x0: 0, y0: 0, h: 10, nx: 2, ny: 1, cells: [0, 1], cmap: 'viridis', opacity: 1 }))
+  await page.evaluate((c) => (window as any).__h.render(c), CAM_C)
+  near(await pixel(page, 50, 50), at(0), 1) // texel centres keep their own value
+  near(await pixel(page, 150, 50), at(255), 1)
+  near(await pixel(page, 75, 50), at(64), 2) // a quarter of the way: t = 0.25 (63.75 of 255)
+  near(await pixel(page, 100, 50), at(128), 2) // the shared edge: halfway
+  // a valid cell next to a NaN one keeps its own value right up to the edge; the NaN cell shows the copper beneath
+  await page.evaluate(() => (window as any).__h.heatmap({ layer: 'In2.Cu', x0: 0, y0: 0, h: 10, nx: 2, ny: 1, cells: [0.25, null], cmap: 'viridis', opacity: 1 }))
+  await page.evaluate((c) => (window as any).__h.render(c), CAM_C)
+  const own = await pixel(page, 50, 50)
+  near(own, at(64), 1)
+  near(await pixel(page, 99, 50), own, 1)
+  near(await pixel(page, 101, 50), IN2, 1)
+})
+
+test('the threshold contour is a light line where t crosses contourT, about 1.5 CSS px wide at any zoom and dpr', async ({ page }) => {
+  await open(page, { ...SCENE, active: 'In2.Cu' })
+  // a ramp of 10 cells over x 0..20 mm: t = i / 9; t = 0.5 lies at x = 10 mm
+  const cells = Array.from({ length: 10 }, (_, i) => i / 9)
+  const width = async (cam: typeof CAM, cx: number) => {
+    await page.evaluate(([c, cl]) => (window as any).__h.heatmap({ layer: 'In2.Cu', x0: 0, y0: 0, h: 2, nx: 10, ny: 1, cells: cl, cmap: 'viridis', opacity: 1, contour: 0.5 }), [cam, cells] as const)
+    await page.evaluate((c) => (window as any).__h.render(c), cam)
+    const y = Math.round(cam.h * cam.dpr * 0.5) // world y = 1 mm: inside the 2 mm tall grid
+    const row: number[][] = await page.evaluate(([w, yy]) => Array.from({ length: w }, (_, x) => (window as any).__h.pixel(x, yy)), [cam.w * cam.dpr, y] as const)
+    // near-white: every channel high (viridis itself never has all three above 170)
+    const bright = row.map((p, x) => [Math.min(p[0], p[1], p[2]), x]).filter(([m]) => m > 170).map(([, x]) => x)
+    expect(bright.length).toBeGreaterThan(0)
+    expect(Math.max(...bright) - Math.min(...bright)).toBeLessThan(4 * cam.dpr) // one line, not a band
+    const mid = (Math.min(...bright) + Math.max(...bright) + 1) / 2
+    expect(Math.abs(mid - cx * cam.dpr)).toBeLessThan(1.5 * cam.dpr)
+    return bright.length / cam.dpr
+  }
+  const w1 = await width({ ...CAM, cy: 1 }, 100)
+  const w4 = await width({ cx: 10, cy: 1, zoom: 40, w: 200, h: 200, dpr: 1 }, 100)
+  const w2 = await width({ ...CAM, cy: 1, dpr: 2 }, 100)
+  for (const w of [w1, w4, w2]) { expect(w).toBeGreaterThanOrEqual(1); expect(w).toBeLessThanOrEqual(3) }
+  // no contour: nothing bright
+  await page.evaluate((cl) => (window as any).__h.heatmap({ layer: 'In2.Cu', x0: 0, y0: 0, h: 2, nx: 10, ny: 1, cells: cl, cmap: 'viridis', opacity: 1, contour: null }), cells)
+  await page.evaluate((c) => (window as any).__h.render(c), { ...CAM, cy: 1 })
+  expect(Math.min(...(await pixel(page, 100, 100)).slice(0, 3))).toBeLessThan(170)
+})
+
+test('vias take their net class colour; dim still applies', async ({ page }) => {
+  await open(page, { ...SCENE, vias: [{ layer: 'F.Cu', x: 15, y: 10, r: 1, net: 1 }] })
+  // [none, net1 = green]
+  await page.evaluate((c) => { (window as any).__h.netColors([0, 0, 0, 0, 0, 255, 0, 255, 0, 0, 0, 0, 0, 0, 0, 0]); return (window as any).__h.render(c) }, CAM)
+  near(await pixel(page, 156, 100), [0, 255, 0], 3) // the via annulus, 0.65 r from its centre
+  await page.evaluate((c) => { (window as any).__h.netState([0, 2, 0, 0]); return (window as any).__h.render(c) }, CAM)
+  near(await pixel(page, 156, 100), [0, 0.25 * 255, 0], 4)
+  await page.evaluate((c) => { (window as any).__h.netState([0, 0, 0, 0]); (window as any).__h.netColors(null); return (window as any).__h.render(c) }, CAM)
+  near(await pixel(page, 156, 100), [0xd2, 0xd2, 0xd2], 3)
 })

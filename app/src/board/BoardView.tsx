@@ -7,7 +7,7 @@ import type { DcResult, Tool } from '../store/store'
 import { CLASS_COLOURS, CLASS_LABELS } from '../theme/classes'
 import { layerColor, SILKSCREEN } from '../theme/layers'
 import { fit, screenToWorld, worldToScreen, zoomAt, zoomLimits, type Box, type Camera } from './camera'
-import { COLORMAPS, scaleValues } from './colormaps'
+import { budgetToT, COLORMAPS, formatTick, scaleValues } from './colormaps'
 import { drawDecor } from './decor'
 import { hitIndexFor, type Hit } from './hit'
 import { buildLayerMesh, netIdsFor, type LayerMesh } from './mesh'
@@ -51,7 +51,11 @@ type Drag = { id: number; button: number; sx: number; sy: number; cam: Camera; p
 type Heat =
   | { kind: 'none' }
   | { kind: 'hint'; text: string }
-  | { kind: 'map'; layer: string; grid: GridInfo; t: Float32Array; ticks: { t: number; label: string }[] }
+  | {
+    kind: 'map'; layer: string; grid: GridInfo; t: Float32Array; ticks: { t: number; label: string }[]
+    /** the DC budget in the map's t-space and its legend label (Voltage drop with the contour on), else null */
+    contour: { t: number; label: string } | null
+  }
 
 const netOf = (h: Hit | null): string | null => (h && h.kind !== 'part' && h.net ? h.net : null)
 const inside = (b: Box, x: number, y: number) => x >= b.x0 && x <= b.x1 && y >= b.y0 && y <= b.y1
@@ -122,8 +126,12 @@ export function BoardView({ rendererFactory }: { rendererFactory?: (c: HTMLCanva
     const map = mapOf(result, view.activeLayer, view.overlay === 'j')
     const sc = map ? scaleValues(map, view.scale) : null
     if (!sc || !sc.ticks.length) return { kind: 'hint', text: `No result on ${view.activeLayer}` }
-    return { kind: 'map', layer: view.activeLayer, grid: result.grid, t: sc.t, ticks: sc.ticks }
-  }, [view.overlay, view.activeLayer, view.scale, dc.result, result])
+    // Threshold contour at the rail's DC budget (the drop map is in mV), through the legend's own scale.
+    const budgetMv = result.budget_v * 1000
+    const ct = view.overlay === 'drop' && view.contour ? budgetToT(budgetMv, sc) : null
+    const contour = ct === null ? null : { t: ct, label: `${formatTick(budgetMv)} mV budget` }
+    return { kind: 'map', layer: view.activeLayer, grid: result.grid, t: sc.t, ticks: sc.ticks, contour }
+  }, [view.overlay, view.activeLayer, view.scale, view.contour, dc.result, result])
   const navHeat = useMemo((): NavHeat | null => (heat.kind === 'map' ? { grid: heat.grid, t: heat.t, lut, opacity: HEAT_OPACITY } : null), [heat, lut])
 
   // Everything the rAF frame and native listeners read; refreshed after every commit.
@@ -196,6 +204,7 @@ export function BoardView({ rendererFactory }: { rendererFactory?: (c: HTMLCanva
       silk: view.silk,
       dim: view.dimUnselected && (selection.nets.length > 0 || selection.zones.length > 0),
       selParts: selection.parts.flatMap((r) => { const f = footprints?.find((x) => x.ref === r); return f ? [fpBox(f)] : [] }),
+      priorityRefs: hoverPart ? [...selection.parts, hoverPart.ref] : selection.parts,
       selZones: selection.zones.flatMap((id) => { const r = zoneRings(geometry, id); return r ? [r] : [] }),
       hoverBox: hoverPart && !selection.parts.includes(hoverPart.ref) ? fpBox(hoverPart) : null,
       hoverRings: tool === 'select' && hover?.hit?.kind === 'zone' && !selection.zones.includes(hover.hit.id) ? zoneRings(geometry, hover.hit.id) : null,
@@ -216,8 +225,10 @@ export function BoardView({ rendererFactory }: { rendererFactory?: (c: HTMLCanva
     if (!r) return
     for (const l of layers) r.setLayerStyle(l, { visible: view.visible[l] ?? true })
     r.setActiveLayer(view.activeLayer || null)
+    // Traces over the heatmap: every other layer, back to front, goes above the map (R35); none keeps them under it.
+    r.setOverlayLayers(view.tracesOverHeat ? [...layers].reverse().filter((l) => l !== view.activeLayer) : [])
     invalidate()
-  }, [layers, view.visible, view.activeLayer, invalidate])
+  }, [layers, view.visible, view.activeLayer, view.tracesOverHeat, invalidate])
 
   useEffect(() => { rendererRef.current?.setNetState(netState); invalidate() }, [netState, invalidate])
   useEffect(() => { rendererRef.current?.setNetColors(netColours); invalidate() }, [netColours, invalidate])
@@ -225,8 +236,8 @@ export function BoardView({ rendererFactory }: { rendererFactory?: (c: HTMLCanva
   useEffect(() => {
     const r = rendererRef.current
     if (!r) return
-    if (heat.kind === 'map') r.setHeatmap(heat.layer, heat.grid, heat.t, lut, HEAT_OPACITY)
-    else r.setHeatmap(null, EMPTY_GRID, EMPTY_T, lut, 0)
+    if (heat.kind === 'map') r.setHeatmap(heat.layer, heat.grid, heat.t, lut, HEAT_OPACITY, heat.contour?.t ?? null)
+    else r.setHeatmap(null, EMPTY_GRID, EMPTY_T, lut, 0, null)
     invalidate()
   }, [heat, lut, invalidate])
 
@@ -546,13 +557,13 @@ export function BoardView({ rendererFactory }: { rendererFactory?: (c: HTMLCanva
       {ready && <Rulers cam={camera} w={size.w} h={size.h} cursor={hover && !dragging ? hover : null} />}
       {heat.kind === 'map' && size && (
         <Legend title={view.overlay === 'j' ? '|J| [A/mm]' : 'Drop [mV]'} lut={lut} ticks={heat.ticks}
-          caption={view.scale} stale={dc.stale} height={Math.max(130, Math.min(260, size.h - 90))} />
+          caption={view.scale} stale={dc.stale} height={Math.max(130, Math.min(260, size.h - 90))} mark={heat.contour} />
       )}
       {glError ? <Pill text={`WebGL2 is not available: ${glError}`} />
         : !project ? <Pill text="No board loaded" />
           : heat.kind === 'hint' && <Pill text={heat.text} />}
       {ready && bbox && area && pct > NAV_MIN_REL * 100 && (
-        <Navigator box={bbox} outline={board?.outline_mm ?? []} rings={activeRings} colour={layerColor(view.activeLayer)}
+        <Navigator box={bbox} outline={board?.outline_mm ?? []} rings={activeRings} colour={layerColor(view.activeLayer)} visible={view.visible[view.activeLayer] !== false}
           heat={navHeat} cam={camera} w={size.w} h={size.h} area={area} onCentre={centreOn} />
       )}
       {ready && <ZoomControl pct={pct} onOut={() => zoomBy(1 / STEP_ZOOM)} onIn={() => zoomBy(STEP_ZOOM)} onFit={fitBoard} />}

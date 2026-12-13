@@ -173,3 +173,60 @@ test('in the browser: wheel zooms about the cursor without scrolling the page, d
   expect(panned[1]).toBeCloseTo(before[1], 6)
   expect(errors).toEqual([])
 })
+
+// ---- Task 16b: the board visual pass ------------------------------------------------------------------------------
+
+/** RGBA of the copper canvas at page point (px, py) (dpr 1: one device pixel per CSS pixel). */
+function copperPixel(page: Page, px: number, py: number) {
+  return page.evaluate(([x, y]) => {
+    const c = document.querySelector('canvas[data-layer="copper"]') as HTMLCanvasElement
+    const r = c.getBoundingClientRect()
+    const gl = c.getContext('webgl2') as WebGL2RenderingContext
+    const out = new Uint8Array(4)
+    gl.readPixels(Math.floor(x - r.left), c.height - 1 - Math.floor(y - r.top), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, out)
+    return [...out]
+  }, [px, py])
+}
+const frames = (page: Page) => page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))
+
+test('board look 16b: an F.Cu trace reads through the DC map with traces over the heatmap on, and not with it off', async ({ page }) => {
+  await open(page, '&run=dc')
+  await expect(page.getByText('Drop [mV]')).toBeVisible()
+  await expect(page.getByTestId('legend-mark')).toHaveText('25.5 mV budget') // 3 % of 0.85 V
+  // the 1 mm SW_CORE trace on F.Cu from U3 (12, 17.4) to (18, 17.4), over the +0V85_CORE plane on In2.Cu
+  const [x, y] = await pagePoint(page, 15.5, 17.4)
+  const on = await copperPixel(page, x, y)
+  await page.getByRole('checkbox', { name: 'Signal traces over heatmap' }).click()
+  await frames(page)
+  const off = await copperPixel(page, x, y)
+  await page.evaluate(() => {
+    const st = (window as any).__board.store.getState()
+    st.setView({ visible: { ...st.view.visible, 'F.Cu': false } })
+  })
+  await frames(page)
+  const heat = await copperPixel(page, x, y)
+  // off: the pixel is the heat colour alone (identical with F.Cu hidden altogether)
+  for (let i = 0; i < 3; i++) expect(Math.abs(off[i] - heat[i])).toBeLessThanOrEqual(1)
+  // on: the F.Cu colour #C83434 at 0.55 over that heat colour
+  const fcu = [0xc8, 0x34, 0x34]
+  for (let i = 0; i < 3; i++) expect(Math.abs(on[i] - (0.55 * fcu[i] + 0.45 * heat[i]))).toBeLessThanOrEqual(4)
+  expect(Math.abs(on[0] - off[0]) + Math.abs(on[1] - off[1]) + Math.abs(on[2] - off[2])).toBeGreaterThan(40)
+})
+
+test('board look 16b: screenshots at fit and at 260 % over C30–C33', async ({ page }) => {
+  await open(page, '&run=dc')
+  await expect(page.getByText('Drop [mV]')).toBeVisible()
+  await page.waitForTimeout(200)
+  await page.screenshot({ path: `${OUT}task-16b-board-fit.png` })
+  await page.evaluate(() => {
+    const st = (window as any).__board.store.getState()
+    st.setCamera({ cx: 68, cy: 14, zoom: st.camera.zoom * 2.6 })
+  })
+  await page.waitForTimeout(100)
+  await expect(page.getByText('260 %')).toBeVisible()
+  const [hx, hy] = await pagePoint(page, 60, 22)
+  await page.mouse.move(hx, hy)
+  await expect(page.getByRole('tooltip')).toBeVisible()
+  await page.waitForTimeout(200)
+  await page.screenshot({ path: `${OUT}task-16b-board-zoomed.png` })
+})

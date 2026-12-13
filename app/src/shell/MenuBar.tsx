@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { Logo } from '../brand/Logo'
 
 /**
  * One menu entry. An item with no M1 feature behind it carries `hint` (`M2` / `M3`) and is disabled, never inert; an M1
@@ -11,15 +12,6 @@ export type MenuEntry = MenuItem | 'separator'
 export interface Menu { label: string; items: MenuEntry[] }
 
 const isOff = (it: MenuItem) => !!it.disabled || !!it.hint || !it.onSelect
-
-function Logo() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 26 26" aria-hidden="true" style={{ marginRight: 6, flex: '0 0 14px' }}>
-      <rect x="1" y="1" width="24" height="24" rx="4" fill="#1C2A38" stroke="#3B6E99" />
-      <path d="M5 17 C9 6, 13 6, 13 13 S17 20, 21 9" fill="none" stroke="#6CB6FF" strokeWidth="2.2" strokeLinecap="round" />
-    </svg>
-  )
-}
 
 /** The menu bar: desktop-style menus (click opens, hover switches while one is open, Esc or a click outside closes). */
 export function MenuBar({ caption, menus = [] }: { caption?: string; menus?: Menu[] }) {
@@ -50,8 +42,7 @@ export function MenuBar({ caption, menus = [] }: { caption?: string; menus?: Men
       display: 'flex', alignItems: 'center', gap: 2, height: '100%', padding: '0 8px', background: 'var(--panel)',
       borderBottom: '1px solid var(--line)', overflow: 'hidden', whiteSpace: 'nowrap', boxSizing: 'border-box',
     }}>
-      <Logo />
-      <span style={{ fontWeight: 600, color: '#E3E6EA', marginRight: 10, fontSize: 12, flex: '0 0 auto' }}>EM Solver</span>
+      <span style={{ display: 'flex', alignItems: 'center', marginRight: 10, flex: '0 0 auto' }}><Logo size={16} wordmark /></span>
       {menus.map((m) => (
         <button key={m.label} role="menuitem" aria-haspopup="menu" aria-expanded={open?.label === m.label} className="mb"
           style={{ flex: '0 0 auto', ...(open?.label === m.label ? { background: '#2A2E35' } : {}) }}

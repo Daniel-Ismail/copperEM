@@ -1,3 +1,4 @@
+import type { PdnResult } from '../engine/types'
 import { eng } from '../format'
 
 /** Plot margins in CSS px: room for the y labels on the left and the x labels below. */
@@ -45,4 +46,11 @@ export function logScale(lo: number, hi: number, p0: number, p1: number): LogSca
     toPx: (v) => p0 + ((Math.log10(v) - a) / (b - a)) * (p1 - p0),
     fromPx: (px) => Math.pow(10, a + ((px - p0) / (p1 - p0)) * (b - a)),
   }
+}
+
+/** y axis range (Ω) of the Z(f) plot: min(z_lo, z_target) / 2 up to max(z_hi) × 2. */
+export function yRange(r: PdnResult): [number, number] {
+  const fin = (a: number[] | undefined) => (a ?? []).filter((v) => Number.isFinite(v) && v > 0)
+  const lo = fin(r.z_lo?.length === r.f.length ? r.z_lo : r.z), hi = fin(r.z_hi?.length === r.f.length ? r.z_hi : r.z)
+  return [Math.min(...lo, ...fin(r.z), r.z_target) / 2, Math.max(...hi, ...fin(r.z)) * 2]
 }

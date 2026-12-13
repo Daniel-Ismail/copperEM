@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react'
+import { BRAND, Logo } from '../brand/Logo'
 import { useApp } from '../store/context'
 
 const KEYS: [string, string][] = [
@@ -7,7 +8,7 @@ const KEYS: [string, string][] = [
   ['Double-click', 'select a track’s bus'], ['Esc', 'clear the selection'],
 ]
 
-/** Help > About: engine version, KiCad link state and the board view keys. */
+/** Help > About: the CopperEM mark and wordmark, engine version, KiCad link state and the board view keys. */
 export function AboutDialog({ onClose }: { onClose: () => void }) {
   const version = useApp((s) => s.engine.version)
   const close = useRef<HTMLButtonElement>(null)
@@ -15,9 +16,12 @@ export function AboutDialog({ onClose }: { onClose: () => void }) {
   return (
     <div style={{ position: 'fixed', inset: 0, zIndex: 2000, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'rgba(8,9,11,.55)' }}
       onPointerDown={(e) => { if (e.target === e.currentTarget) onClose() }}>
-      <div role="dialog" aria-modal="true" aria-label="About EM Solver" onKeyDown={(e) => { if (e.key === 'Escape') onClose() }}
+      <div role="dialog" aria-modal="true" aria-label={`About ${BRAND}`} onKeyDown={(e) => { if (e.key === 'Escape') onClose() }}
         style={{ width: 420, background: 'var(--panel)', border: '1px solid var(--line)', borderRadius: 4, boxShadow: '0 12px 32px rgba(0,0,0,.5)' }}>
-        <div className="ph" style={{ height: 30 }}>About EM Solver</div>
+        <div className="ph" style={{ height: 30 }}>{`About ${BRAND}`}</div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 14, padding: '16px 14px 6px' }}>
+          <Logo size={64} wordmark />
+        </div>
         <div style={{ padding: '10px 14px', display: 'grid', gridTemplateColumns: '110px 1fr', gap: '5px 12px' }}>
           <span style={{ color: 'var(--muted)' }}>Engine</span><span className="mono">{version ?? '—'}</span>
           <span style={{ color: 'var(--muted)' }}>KiCad link</span><span>off</span>
