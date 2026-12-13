@@ -1,0 +1,69 @@
+// Dev and test only, never bundled: relays one WebSocket connection to one `emsolver serve` process.
+import { spawn } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
+import path from 'node:path'
+import { WebSocketServer } from 'ws'
+
+const appDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const defaultPy = process.platform === 'win32'
+  ? path.join(appDir, '..', '.venv', 'Scripts', 'python.exe')
+  : path.join(appDir, '..', '.venv', 'bin', 'python')
+const py = process.env.EMSOLVER_PY || defaultPy
+
+const argv = process.argv.slice(2)
+const pi = argv.indexOf('--port')
+const port = pi >= 0 ? Number(argv[pi + 1]) : 8765
+
+/** Split a byte stream into lines; chunks may hold part of a line or several lines. */
+function lineSplitter(onLine) {
+  let buf = ''
+  return {
+    push(chunk) {
+      buf += chunk
+      let i
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, i)
+        buf = buf.slice(i + 1)
+        if (line.trim()) onLine(line)
+      }
+    },
+  }
+}
+
+const engines = new Set()
+const wss = new WebSocketServer({ host: '127.0.0.1', port })
+wss.on('listening', () => {
+  console.log(`bridge listening on ws://127.0.0.1:${wss.address().port}`)
+})
+
+wss.on('connection', ws => {
+  const eng = spawn(py, ['-m', 'emsolver', 'serve'], { stdio: ['pipe', 'pipe', 'pipe'] })
+  eng.stdout.setEncoding('utf8')
+  eng.stderr.setEncoding('utf8')
+  eng.stdin.on('error', () => {})
+  let exited = false
+  engines.add(eng)
+
+  const out = lineSplitter(line => { if (ws.readyState === ws.OPEN) ws.send(line) })
+  eng.stdout.on('data', c => out.push(c))
+  const err = lineSplitter(line => console.error(`[engine] ${line}`))
+  eng.stderr.on('data', c => err.push(c))
+
+  eng.on('error', e => {
+    exited = true
+    if (ws.readyState === ws.OPEN) ws.close(1011, `engine failed to start: ${e.message}`.slice(0, 120))
+  })
+  eng.on('exit', (code, signal) => {
+    exited = true
+    engines.delete(eng)
+    if (ws.readyState === ws.OPEN) ws.close(1011, `engine exited with code ${code ?? signal}`)
+  })
+
+  const inn = lineSplitter(line => { if (!exited) eng.stdin.write(line + '\n') })
+  ws.on('message', data => inn.push(data.toString('utf8') + '\n'))
+  ws.on('close', () => { if (!exited) eng.kill() })
+})
+
+const shutdown = () => { for (const e of engines) e.kill(); for (const c of wss.clients) c.close(); wss.close(); process.exit(0) }
+process.on('SIGTERM', shutdown)
+process.on('SIGINT', shutdown)

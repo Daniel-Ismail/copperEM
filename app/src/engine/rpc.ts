@@ -1,0 +1,84 @@
+import type { DcProgress, LogLine, Methods } from './types'
+import type { Transport } from './transport'
+
+export class EngineError extends Error {
+  code: number
+  constructor(code: number, message: string) {
+    super(message)
+    this.name = 'EngineError'
+    this.code = code
+  }
+}
+
+interface Pending {
+  resolve: (v: unknown) => void
+  reject: (e: unknown) => void
+  timer?: ReturnType<typeof setTimeout>
+}
+
+export class EngineClient {
+  private nextId = 1
+  private pending = new Map<number, Pending>()
+  private progressCbs = new Set<(p: DcProgress) => void>()
+  private _state: 'ready' | 'stopped' = 'ready'
+
+  constructor(private t: Transport, private log: (l: LogLine) => void = () => {}) {
+    t.onLine(line => this.handleLine(line))
+    t.onClose(reason => this.handleClose(reason))
+  }
+
+  get state() { return this._state }
+
+  call<M extends keyof Methods>(
+    m: M, p: Methods[M]['params'], o?: { timeoutMs?: number },
+  ): Promise<Methods[M]['result']> {
+    if (this._state === 'stopped') return Promise.reject(new EngineError(-1, 'engine stopped'))
+    const id = this.nextId++
+    return new Promise((resolve, reject) => {
+      const entry: Pending = { resolve: resolve as (v: unknown) => void, reject }
+      if (o?.timeoutMs !== undefined) {
+        entry.timer = setTimeout(() => {
+          this.pending.delete(id)
+          reject(new EngineError(-2, `${m} timed out after ${o.timeoutMs} ms`))
+        }, o.timeoutMs)
+      }
+      this.pending.set(id, entry)
+      this.t.send(JSON.stringify({ jsonrpc: '2.0', id, method: m, params: p }))
+    })
+  }
+
+  onNotify(m: 'dc.progress', cb: (p: DcProgress) => void): () => void {
+    void m
+    this.progressCbs.add(cb)
+    return () => { this.progressCbs.delete(cb) }
+  }
+
+  private warn(text: string) { this.log({ t: Date.now(), level: 'warn', text }) }
+
+  private handleLine(line: string) {
+    let msg: any
+    try { msg = JSON.parse(line) } catch { this.warn(`engine sent a non-JSON line: ${line.slice(0, 200)}`); return }
+    if (msg === null || typeof msg !== 'object') { this.warn(`engine sent a non-object line: ${line.slice(0, 200)}`); return }
+    if (typeof msg.method === 'string' && msg.id === undefined) {
+      if (msg.method === 'dc.progress') for (const cb of [...this.progressCbs]) cb(msg.params)
+      return
+    }
+    const entry = this.pending.get(msg.id)
+    if (!entry) { this.warn(`response to unknown id ${String(msg.id)}`); return }
+    this.pending.delete(msg.id)
+    if (entry.timer) clearTimeout(entry.timer)
+    if (msg.error) entry.reject(new EngineError(msg.error.code, msg.error.message))
+    else entry.resolve(msg.result)
+  }
+
+  private handleClose(reason: string) {
+    this._state = 'stopped'
+    this.log({ t: Date.now(), level: 'error', text: `engine stopped: ${reason}` })
+    const all = [...this.pending.values()]
+    this.pending.clear()
+    for (const e of all) {
+      if (e.timer) clearTimeout(e.timer)
+      e.reject(new EngineError(-1, 'engine stopped'))
+    }
+  }
+}
