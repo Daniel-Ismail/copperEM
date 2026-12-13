@@ -1,0 +1,19 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Main window: the engine sidecar (serve only), file dialogs, and file watching on user-picked paths.",
+  "windows": ["main"],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    {
+      "identifier": "shell:allow-spawn",
+      "allow": [{ "name": "binaries/emsolver", "sidecar": true, "args": ["serve"] }]
+    },
+    "dialog:allow-open",
+    "dialog:allow-save",
+    "fs:allow-watch",
+    "fs:allow-unwatch",
+    "fs:allow-read-file"
+  ]
+}

@@ -6,6 +6,7 @@ import { staleResultShown } from '../store/store'
 export function StaleBanner() {
   const store = useAppStore()
   const show = useApp(staleResultShown)
+  const onDisk = useApp((s) => s.staleReason === 'disk')
   const disabled = useApp((s) => s.running !== null || !s.project?.rails[s.activeRail]?.net)
   if (!show) return null
   return (
@@ -15,7 +16,9 @@ export function StaleBanner() {
     }}>
       <Tag text="STALE" />
       <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0 }}>
-        Results are stale: the board or the analysis setup changed after they were solved.
+        {onDisk
+          ? 'Board file changed on disk — results are stale.'
+          : 'Results are stale: the board or the analysis setup changed after they were solved.'}
       </span>
       <div style={{ flex: '1 1 auto' }} />
       <button type="button" className="btn" style={{ height: 20, padding: '0 8px', flex: '0 0 auto' }} disabled={disabled}

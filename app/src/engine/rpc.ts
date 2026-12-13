@@ -60,6 +60,9 @@ export class EngineClient {
     return () => { this.closeCbs.delete(cb) }
   }
 
+  /** Closes the transport (the engine process is the owner's to end). Pending calls reject and `onClose` listeners fire. */
+  close() { this.t.close() }
+
   private warn(text: string) { this.log({ t: Date.now(), level: 'warn', text }) }
 
   private handleLine(line: string) {
