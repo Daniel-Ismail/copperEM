@@ -160,6 +160,16 @@ test('rail with everything solved, confirmed and valid is Pass', async () => {
   expect((statusOf('+0V85_CORE')).textContent).toContain('Pass')
 })
 
+test('a Pass with warn findings reads "Pass · N warnings", as the report verdict (R65)', async () => {
+  await setup(NETS, NETS)
+  const warn = { id: 'VIA-001', severity: 'warn', rule: 'VIA-CURRENT', title: 't', why: 'w', fix: 'f', layer: 'F.Cu', at_mm: null, f_hz: null, net: null, value: '2 A', limit: '1.8 A' }
+  await solve({ findings: [warn, { ...warn, rule: 'DC-BAND' }] })
+  mount()
+  const st = statusOf('+0V85_CORE')
+  expect(st.textContent).toBe('Pass · 2 warnings')
+  expect(st.getAttribute('title')).toMatch(/2 warn findings/)
+})
+
 test('failing rail shows Fail', async () => {
   await setup(NETS, NETS)
   await solve({ passed: false })

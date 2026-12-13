@@ -119,3 +119,31 @@ test('a dying engine: last unterminated line is delivered, socket closes with th
     expect(await closed).toContain('3')
   } finally { proc.kill() }
 }, 30_000)
+
+/** 'open', or `rejected <status>` when the bridge refuses the upgrade. */
+function tryConnect(u: string, origin?: string): Promise<string> {
+  return new Promise((resolve) => {
+    const ws = new WebSocket(u, origin === undefined ? {} : { origin })
+    ws.on('open', () => { ws.close(); resolve('open') })
+    ws.on('unexpected-response', (_req, res) => { resolve(`rejected ${res.statusCode}`); ws.terminate() })
+    ws.on('error', () => resolve('error'))
+  })
+}
+
+test('the bridge refuses a web page from another origin (I5): only the local Vite and e2e servers, or no Origin', async () => {
+  // a node fake engine: an accepted connection spawns one, so this test does not start Python per probe
+  const dir = mkdtempSync(path.join(tmpdir(), 'bridge-origin-'))
+  const fake = path.join(dir, 'fake.cjs')
+  writeFileSync(fake, "process.stdin.on('data', () => {}); process.stdin.on('end', () => process.exit(0))\n")
+  const { proc, url: u } = await startBridge({ EMSOLVER_PY: process.execPath, EMSOLVER_ARGS: JSON.stringify([fake]), BRIDGE_ORIGINS: 'http://localhost:4000' })
+  try {
+    expect(await tryConnect(u, 'https://evil.example')).toBe('rejected 403')
+    expect(await tryConnect(u, 'http://localhost:5179.evil.example')).toBe('rejected 403')
+    expect(await tryConnect(u, 'http://192.168.1.10:5173')).toBe('rejected 403')
+    expect(await tryConnect(u, 'null')).toBe('rejected 403')
+    expect(await tryConnect(u, 'http://localhost:5179')).toBe('open')
+    expect(await tryConnect(u, 'http://127.0.0.1:5173')).toBe('open')
+    expect(await tryConnect(u, 'http://localhost:4000')).toBe('open') // BRIDGE_ORIGINS
+    expect(await tryConnect(u)).toBe('open') // node test clients send no Origin
+  } finally { proc.kill() }
+}, 30_000)

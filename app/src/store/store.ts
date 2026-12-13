@@ -733,10 +733,13 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         if (!get().dc.result || !get().dc.jobId || get().dc.stale) {
           if (!await runDcInner()) return
         }
+        let verdict: string | undefined
         const doExport = async () => {
           set({ phase: 'report' })
           try {
-            await call(() => c.call('report.export', { board_id: p.board.board_id, rail: r, dc_job_id: get().dc.jobId!, path }))
+            // the project's class overrides: the report signs off only a rail whose net class is confirmed, as the app (R65)
+            const out = await call(() => c.call('report.export', { board_id: p.board.board_id, rail: r, dc_job_id: get().dc.jobId!, path, overrides: get().project?.overrides ?? p.overrides }))
+            verdict = out.verdict === 'PASS' && out.warn_findings ? `PASS · ${out.warn_findings} warning${out.warn_findings === 1 ? '' : 's'}` : out.verdict
           } finally { set({ phase: null }) }
         }
         try {
@@ -746,7 +749,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
             if (!await runDcInner()) return
             await doExport()
           }
-          log('info', `report written to ${path}`)
+          log('info', `report written to ${path}${verdict ? `: ${verdict}` : ''}`)
           if (kind === 'pdf') await platform.printReport(path)
         } catch (e) {
           if (retired.has(c)) { log('info', 'Report export stopped by the engine restart'); return }

@@ -157,3 +157,30 @@ test('PDN column at 1280x720 with a stale result: the derivation keeps the solve
   expect(await wrapped(page)).toEqual([])
   await shot(page, 'final-pdn-stale')
 })
+
+test('a Pass with warn findings reads "Pass · N warnings" in full in the Status column at 1280x720 (R65)', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 720 })
+  await openDemo(page)
+  await runAll(page)
+  // the demo fails its IR budget: make the solved results a clean pass with two warn findings, as a passing board would be
+  await page.evaluate(() => {
+    const st = (window as any).__emsolver.store
+    const s = st.getState(), d = s.dc.result, p = s.pdn.result
+    const warn = d.findings.find((f: any) => f.severity !== 'fail') ?? d.findings[0]
+    st.setState({
+      dc: { ...s.dc, result: { ...d, passed: true, converged: true, warnings: [], findings: [{ ...warn, severity: 'warn', rule: 'VIA-CURRENT' }, { ...warn, severity: 'warn', rule: 'DC-BAND' }] } },
+      pdn: { ...s.pdn, result: { ...p, findings: [], warnings: [], unconfirmed: [], markers: { ...p.markers, M1: null }, decaps: p.decaps.map((g: any) => ({ ...g, confirmed: true })) } },
+    })
+  })
+  await page.getByRole('tab', { name: 'Net classification' }).click()
+  const net = await page.evaluate(() => (window as any).__emsolver.store.getState().project.rails[0].net as string)
+  const row = page.locator(`[data-row="${net}"]:has([data-testid="status"])`)
+  const confirm = row.getByRole('button', { name: `Confirm ${net}` })
+  if (await confirm.count()) await confirm.click()
+  const status = row.getByTestId('status')
+  await expect(status).toHaveText('Pass · 2 warnings')
+  await settle(page)
+  expect(await status.evaluate((e) => e.scrollWidth <= e.clientWidth)).toBe(true)
+  await noPageScroll(page)
+  expect(await wrapped(page)).toEqual([])
+})

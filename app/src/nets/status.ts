@@ -37,7 +37,16 @@ export function compactTags(tags: readonly string[]): string {
   return tags.length > 1 ? `${tags[0]} +${tags.length - 1}` : (tags[0] ?? '')
 }
 
-export interface StatusResult { status: Status; reason?: string }
+/**
+ * `label` is set where the status reads more than its word: a Pass with warn findings reads `Pass · N warnings`, as the
+ * report's verdict does (R65).
+ */
+export interface StatusResult { status: Status; reason?: string; label?: string }
+
+/** `Pass · 2 warnings` / `Pass · 1 warning`: the words the report uses for a PASS with warn findings (R65). */
+export function passLabel(warnFindings: number): string | undefined {
+  return warnFindings > 0 ? `Pass · ${warnFindings} warning${warnFindings === 1 ? '' : 's'}` : undefined
+}
 
 /** Ruling R27 for the active rail's net. */
 export function railStatus(cls: ClassifiedNet | undefined, dc: DcState, pdn: PdnState): StatusResult {
@@ -61,7 +70,10 @@ export function railStatus(cls: ClassifiedNet | undefined, dc: DcState, pdn: Pdn
   }
   if (dc.stale || pdn.stale) why.push('results are stale')
   if (!cls?.confirmed) why.push('net class not confirmed')
-  return why.length ? { status: 'Not signed off', reason: why.join('; ') } : { status: 'Pass' }
+  if (why.length) return { status: 'Not signed off', reason: why.join('; ') }
+  const warns = [...d!.findings, ...p!.findings].filter((f) => f.severity === 'warn').length
+  const label = passLabel(warns)
+  return label ? { status: 'Pass', label, reason: `${warns} warn finding${warns === 1 ? '' : 's'}: see Findings` } : { status: 'Pass' }
 }
 
 /** Status of one net (R27): the active rail's net by its results, every other net by its class. */

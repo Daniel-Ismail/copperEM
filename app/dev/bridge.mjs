@@ -38,8 +38,27 @@ function lineSplitter(onLine) {
   }
 }
 
+// Any web page open in the developer's browser can open a WebSocket to 127.0.0.1, and through the engine write files
+// (project.save) anywhere. Accept only the local Vite dev server (5173) and the e2e server (5179), extra origins named in
+// BRIDGE_ORIGINS (comma separated, exact `scheme://host:port`), and clients that send no Origin (node test clients;
+// a browser always sends one).
+const ALLOWED = new Set([
+  ...['localhost', '127.0.0.1'].flatMap((h) => [5173, 5179].map((p) => `http://${h}:${p}`)),
+  ...(process.env.BRIDGE_ORIGINS ?? '').split(',').map((o) => o.trim()).filter(Boolean),
+])
+function originAllowed(origin) {
+  return origin === undefined || ALLOWED.has(origin)
+}
+
 const engines = new Set()
-const wss = new WebSocketServer({ host: '127.0.0.1', port })
+const wss = new WebSocketServer({
+  host: '127.0.0.1', port,
+  verifyClient: ({ origin }, done) => {
+    if (originAllowed(origin)) return done(true)
+    console.error(`[bridge] refused a connection from origin ${JSON.stringify(origin)}`)
+    done(false, 403, 'Forbidden origin')
+  },
+})
 wss.on('listening', () => {
   console.log(`bridge listening on ws://127.0.0.1:${wss.address().port}`)
 })
