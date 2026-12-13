@@ -17,7 +17,7 @@ pip install -e "engine[dev]"
 ## Use
 
 ```bash
-emsolver run examples/demo/demo.project.toml        # solve every rail, write results/
+emsolver run examples/demo/demo.project.toml        # solve every rail, write results/ (incl. report-<net>.html)
 emsolver classify examples/demo/demo.kicad_pcb      # net classes with the rule that fired
 emsolver validate                                   # run the validation suite
 emsolver serve                                      # JSON-RPC on stdin/stdout (for the app)
@@ -33,6 +33,13 @@ Exit codes for `run`:
 | 3 | every check passes, but the result is not validated: mesh not converged, unconfirmed decap or VRM models, cell cap, or an input assumption (see `validation_status` in the manifest). Not sign-off grade. |
 
 Every warning is printed to stderr.
+
+`run` also writes a sign-off report per rail next to `results.npz`, `report-<net>.html` (characters of the net
+name outside `A-Za-z0-9_.-` become `_`): one self-contained page (no scripts, fonts or network) that prints on A4 and
+holds the verdict, assumptions, model sources, convergence, validation status, findings with why and fix, the
+Z(f) plot and the IR drop maps. The verdict is `PASS` only when the DC budget passes, |Z| meets its target up to
+`fmax_hz`, no model is pending confirmation and the result is validated; `FAIL` when a check fails; otherwise
+`NOT SIGNED OFF`, with the reason.
 
 Demo output:
 

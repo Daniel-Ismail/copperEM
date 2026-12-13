@@ -345,3 +345,25 @@ def test_pdn_planemap_returns_the_map_and_names_a_missing_plane_pair():
         for bad in ({"f_hz": 0}, {"f_hz": -1e6}, {"f_hz": "1e6"}, {"f_hz": True}, {"f_hz": 1e6, "n": 0},
                     {"f_hz": 1e6, "n": 2.5}, {"f_hz": 1e6, "n": 5000}):
             assert s.call_err("pdn.planemap", board_id=bid, rail=RAIL, **bad)["code"] == -32602, bad
+
+
+def test_report_export_writes_the_report(tmp_path):
+    out = tmp_path / "r.html"
+    with Server() as s:
+        b = s.call("board.open", path=str(DEMO))
+        job = s.call("dc.run", board_id=b["board_id"], rail=RAIL)["job_id"]
+        s.call("dc.result", job_id=job)
+        r = s.call("report.export", board_id=b["board_id"], rail=RAIL, dc_job_id=job, path=str(out))
+    assert r == {"path": str(out), "verdict": "FAIL"}
+    assert "FAIL" in out.read_text(encoding="utf-8")
+
+
+def test_report_export_with_an_evicted_dc_result_is_1004(tmp_path):
+    with Server() as s:
+        b = s.call("board.open", path=str(DEMO))
+        jobs = [s.call("dc.run", board_id=b["board_id"], rail=RAIL)["job_id"] for _ in range(3)]
+        for j in jobs:
+            s.call("dc.result", job_id=j)
+        err = s.call_err("report.export", board_id=b["board_id"], rail=RAIL, dc_job_id=jobs[0],
+                         path=str(tmp_path / "r.html"))
+    assert err["code"] == 1004 and not (tmp_path / "r.html").exists()
