@@ -1,77 +1,117 @@
-import { useState } from 'react'
-import { Shell, type Layout } from './shell/Shell'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { useShallow } from 'zustand/react/shallow'
+import type { EngineClient } from './engine/rpc'
+import type { Platform } from './platform/platform'
+import { PathDialog } from './platform/PathDialog'
+import { createAppStore, type AppStore, type Tab } from './store/store'
+import { StoreProvider, useApp, useAppStore } from './store/context'
+import { Shell } from './shell/Shell'
 import { MenuBar } from './shell/MenuBar'
-import { Toolbar, type Tool } from './shell/Toolbar'
-import { Tabs, type ViewId } from './shell/Tabs'
+import { Toolbar } from './shell/Toolbar'
+import { Tabs } from './shell/Tabs'
 import { StatusBar } from './shell/StatusBar'
-import { Icon } from './shell/Icon'
+import { StaleBanner } from './shell/StaleBanner'
+import { AboutDialog } from './shell/AboutDialog'
+import { buildMenus, makeCommands, menuState } from './shell/commands'
+import { LeftPanel } from './panels/LeftPanel'
+import { RightPanel } from './panels/RightPanel'
+import { BoardTab } from './views/BoardTab'
+import { ClassificationView } from './views/ClassificationView'
+import { PdnSide, PdnView } from './views/PdnView'
+import { Dock } from './dock/Dock'
 
-const DOCK_TABS = ['Findings', 'Probes', 'Solver log']
-const SCROLL: React.CSSProperties = { flex: '1 1 auto', minHeight: 0, overflowY: 'auto', overflowX: 'hidden' }
-
-// Placeholders: later tasks replace each section's body.
-function Section({ title, children }: { title: string; children?: React.ReactNode }) {
-  return <><div className="ph" style={{ borderTop: '1px solid var(--line)' }}>{title}</div>{children}</>
+export interface AppProps {
+  /** A new engine client: once at start, again for every Restart (R36). Browser: WebSocket bridge; Tauri (Task 17): sidecar. */
+  createClient: () => Promise<EngineClient>
+  platform: Platform
+  /** Called once with the store when the first client exists (the browser entry opens `?project=` here). */
+  onReady?: (store: AppStore) => void
 }
 
-function LeftPanel() {
-  return (
-    <div style={SCROLL}>
-      <div className="ph">Board</div>
-      <div style={{ padding: '8px 12px', color: 'var(--muted)' }}>No board loaded</div>
-      <Section title="Nets & buses" />
-      <Section title="Display" />
-    </div>
-  )
-}
+const basename = (p: string) => p.split(/[\\/]/).pop() ?? p
 
-function RightPanel() {
-  return (
-    <div style={SCROLL}>
-      <div className="ph">Cursor</div>
-      <div style={{ padding: '10px 12px' }}>
-        <div className="mono" style={{ fontSize: 20, fontWeight: 500, color: 'var(--text)' }}>Hover the board</div>
-      </div>
-      <Section title="Selection" />
-      <Section title="Distribution over plane area" />
-      <Section title="Analysis setup" />
-      <Section title="Run quality" />
-    </div>
-  )
-}
-
-function Dock({ layout, onLayout }: { layout: Layout; onLayout: (l: Layout) => void }) {
-  const [tab, setTab] = useState(DOCK_TABS[0])
+/** The application window: one store, created once the first engine client exists, around the docked workbench. */
+export default function App({ createClient, platform, onReady }: AppProps) {
+  const [store, setStore] = useState<AppStore | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const started = useRef(false)
+  useEffect(() => {
+    if (started.current) return // StrictMode runs effects twice in development: still one client and one store
+    started.current = true
+    createClient().then((client) => {
+      const s = createAppStore(client, platform)
+      setStore(s)
+      void s.getState().fetchEngineVersion()
+      onReady?.(s)
+    }, (e: unknown) => setError(e instanceof Error ? e.message : String(e)))
+    // createClient, platform and onReady are fixed for the lifetime of the app
+  }, [])
   return (
     <>
-      <div role="tablist" style={{ display: 'flex', flex: '0 0 26px', borderBottom: '1px solid var(--line)', overflow: 'hidden', whiteSpace: 'nowrap' }}>
-        {DOCK_TABS.map((t) => (
-          <button key={t} role="tab" className="tab" aria-selected={t === tab} onClick={() => setTab(t)}
-            style={t === tab ? { background: '#16181C' } : undefined}>{t}</button>
-        ))}
-        <div style={{ flex: '1 1 auto' }} />
-        <button className="ib" style={{ height: 26, borderRadius: 0 }} aria-label={layout.dockOpen ? 'Collapse the dock' : 'Expand the dock'}
-          onClick={() => onLayout({ ...layout, dockOpen: !layout.dockOpen })}>
-          <Icon name={layout.dockOpen ? 'chevDown' : 'chevUp'} size={14} />
-        </button>
-      </div>
-      <div style={SCROLL} />
+      {store
+        ? <StoreProvider store={store}><Workbench createClient={createClient} platform={platform} /></StoreProvider>
+        : <Starting error={error} />}
+      <PathDialog />
     </>
   )
 }
 
-export default function App() {
-  const [layout, onLayout] = useState<Layout>({ leftOpen: true, rightOpen: true, dockOpen: true, dockPx: 150 })
-  const [view, setView] = useState<ViewId>('board')
-  const [tool, setTool] = useState<Tool>('select')
+function Starting({ error }: { error: string | null }) {
   return (
-    <Shell layout={layout} onLayout={onLayout}
-      menu={<MenuBar caption="No board loaded" />}
-      toolbar={<Toolbar layout={layout} onLayout={onLayout} tool={tool} onTool={setTool} caption="No board loaded" />}
-      left={<LeftPanel />} right={<RightPanel />}
-      tabs={<Tabs active={view} onChange={setView} />}
-      center={<div style={{ position: 'absolute', inset: 0, background: '#001023' }} />}
-      dock={<Dock layout={layout} onLayout={onLayout} />}
-      status={<StatusBar left={<span>No engine</span>} right={<span>KiCad link: off</span>} />} />
+    <div role="status" style={{ height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'var(--bg)', color: error ? 'var(--fail-text)' : 'var(--muted)' }}>
+      {error ? `The engine could not be started: ${error}` : 'Starting engine…'}
+    </div>
+  )
+}
+
+function Workbench({ createClient, platform }: { createClient: () => Promise<EngineClient>; platform: Platform }) {
+  const store = useAppStore()
+  const cmds = useMemo(() => makeCommands(store, platform, createClient), [store, platform, createClient])
+  const m = useApp(useShallow(menuState))
+  const [about, setAbout] = useState(false)
+  const menus = useMemo(() => buildMenus(m, cmds, () => setAbout(true)), [m, cmds])
+  const { railNet, board, project, hasPdn } = useApp(useShallow((s) => ({
+    railNet: s.project?.rails[s.activeRail]?.net || undefined,
+    board: s.project ? `${basename(s.project.boardPath)} · ${s.project.board.layers.length} layers` : 'No board loaded',
+    project: !s.project ? 'No board loaded' : `${s.project.path ? basename(s.project.path) : 'No project file'}${s.project.dirty ? ' · unsaved changes' : ''}`,
+    hasPdn: s.pdn.result !== undefined,
+  })))
+  return (
+    <>
+      <Shell layout={m.layout} onLayout={(l) => store.getState().setLayout(l)}
+        menu={<MenuBar menus={menus} caption={board} />}
+        toolbar={(
+          <Toolbar layout={m.layout} onLayout={(l) => store.getState().setLayout(l)} tool={m.tool} onTool={cmds.tool}
+            onOpenBoard={cmds.openBoard} onZoom={cmds.zoom} onExport={() => cmds.exportReport('html')} onRun={cmds.runAll}
+            running={m.running} canRun={m.canRun} hasBoard={m.hasProject} caption={project} />
+        )}
+        left={<LeftPanel />}
+        right={m.tab === 'pdn' && hasPdn ? <PdnSide /> : <RightPanel />}
+        tabs={<Tabs active={m.tab} onChange={cmds.tab} railNet={railNet} />}
+        center={<Centre tab={m.tab} />}
+        dock={<Dock />}
+        status={<StatusBar onRestart={cmds.restart} />} />
+      {about && <AboutDialog onClose={() => setAbout(false)} />}
+    </>
+  )
+}
+
+/**
+ * The centre: the stale banner over the active view. The board tab stays mounted (hidden) on the other tabs so its WebGL
+ * meshes and camera survive a tab switch; the other views mount when shown.
+ */
+function Centre({ tab }: { tab: Tab }) {
+  const board = tab === 'board'
+  return (
+    <div style={{ position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column' }}>
+      <StaleBanner />
+      <div style={{ position: 'relative', flex: '1 1 auto', minHeight: 0 }}>
+        <div inert={!board} aria-hidden={board ? undefined : true} style={{ position: 'absolute', inset: 0, visibility: board ? 'visible' : 'hidden' }}>
+          <BoardTab />
+        </div>
+        {tab === 'classification' && <ClassificationView />}
+        {tab === 'pdn' && <PdnView side={false} />}
+      </div>
+    </div>
   )
 }

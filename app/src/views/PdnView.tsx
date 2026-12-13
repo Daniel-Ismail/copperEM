@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { COLORMAPS, formatTick, scaleValues } from '../board/colormaps'
-import { Tag } from '../board/overlays/Tag'
+import { Pending as PendingTag, Tag } from '../board/overlays/Tag'
 import type { DecapGroup, Finding, PdnResult } from '../engine/types'
 import { eng } from '../format'
 import { Section, hasUnvalidated, useRail } from '../panels/common'
@@ -21,7 +21,7 @@ function useProvenance(): string[] {
     return [...(s.pdn.stale ? ['STALE'] : []), ...(r && hasUnvalidated(r.warnings) ? ['UNVALIDATED'] : [])]
   }))
 }
-const Pending = () => <span style={{ color: 'var(--warn)', marginLeft: 8, font: '11px var(--font-ui)' }}>pending confirmation</span>
+const Pending = () => <PendingTag marginLeft={8} />
 const Tags = ({ tags }: { tags: string[] }) => <>{tags.map((t) => <Tag key={t} text={t} />)}</>
 
 /** Marker interpretation: the engine finding of the matching rule at the marker's frequency, else a fixed text. */
@@ -265,24 +265,40 @@ function SetupState() {
   )
 }
 
-/** The PDN impedance tab: Z(f) plot linked to the plane map, markers and decap tables, target derivation. */
-export function PdnView() {
+/** The PDN right column (mockup): cursor, plane map at the cursor, share of current, target derivation. Needs a result. */
+export function PdnSide({ embedded }: { embedded?: boolean }) {
   const { result, cursorF } = useApp(useShallow((s) => ({ result: s.pdn.result, cursorF: s.cursorF })))
   const tags = useProvenance()
-  if (!result) return <SetupState />
+  if (!result) return null
   const idx = cursorF === undefined ? undefined : nearestIndex(result.f, cursorF)
+  return (
+    <aside aria-label="PDN panel" className="nosb" style={{
+      ...(embedded ? { flex: '0 0 300px' } : { height: '100%' }), minHeight: 0, overflowY: 'auto', overflowX: 'hidden',
+      background: 'var(--panel)', borderLeft: '1px solid var(--line)', whiteSpace: 'nowrap',
+    }}>
+      <CursorCard r={result} idx={idx} tags={tags} />
+      <PlaneMapCard tags={tags} />
+      <ShareCard r={result} idx={idx} />
+      <DerivationCard r={result} />
+    </aside>
+  )
+}
+
+/**
+ * The PDN impedance tab: Z(f) plot linked to the plane map, markers and decap tables, and (with `side`, the default) its
+ * own right column. The app puts <PdnSide> into the shell's right column instead (side={false}).
+ */
+export function PdnView({ side = true }: { side?: boolean }) {
+  const result = useApp((s) => s.pdn.result)
+  const tags = useProvenance()
+  if (!result) return <SetupState />
   return (
     <div style={{ position: 'absolute', inset: 0, display: 'flex', background: 'var(--bg)', whiteSpace: 'nowrap' }}>
       <div style={{ flex: '1 1 0', minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
         <ZPlot result={result} tags={tags} />
         <TableStrip r={result} tags={tags} />
       </div>
-      <aside aria-label="PDN panel" className="nosb" style={{ flex: '0 0 300px', minHeight: 0, overflowY: 'auto', overflowX: 'hidden', background: 'var(--panel)', borderLeft: '1px solid var(--line)' }}>
-        <CursorCard r={result} idx={idx} tags={tags} />
-        <PlaneMapCard tags={tags} />
-        <ShareCard r={result} idx={idx} />
-        <DerivationCard r={result} />
-      </aside>
+      {side && <PdnSide embedded />}
     </div>
   )
 }

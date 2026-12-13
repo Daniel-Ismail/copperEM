@@ -50,6 +50,9 @@ button, input, select { font: inherit; }
 .ib:hover:not(:disabled), .mb:hover, .tab:hover:not([aria-disabled='true']) { background: #2A2E35; }
 .ib[aria-pressed='true'] { color: #CFE6FF; }
 .ib[aria-pressed='false'].toggle { color: #6A717B; }
+.ib:disabled { color: #4E555E; cursor: default; }
+.run:hover:not(:disabled) { background: #245A8E !important; }
+.run:disabled { opacity: .55; cursor: default !important; }
 .mb {
   height: 22px; padding: 0 8px; border: 0; border-radius: 3px; background: transparent;
   color: #C5CAD1; font: 12px var(--font-ui); cursor: pointer;

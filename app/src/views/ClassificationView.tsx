@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
-import { Tag } from '../board/overlays/Tag'
+import { Pending, Tag } from '../board/overlays/Tag'
 import type { ClassifiedNet, NetClass, Rail } from '../engine/types'
 import { eng } from '../format'
 import { buildRules, sourceCounts } from '../nets/rules'
@@ -14,7 +14,14 @@ import { useWindowedRows } from '../ui/useWindowedRows'
 const ROW_H = 24
 const OVERSCAN = 10
 const CLASS_ORDER: NetClass[] = ['power', 'switching', 'high_speed', 'rf', 'analog', 'low_speed']
-const COLUMNS = 'minmax(0,1.5fr) 128px minmax(0,1.2fr) minmax(0,2fr) 100px 150px'
+// R34: Spec and Worst result are sized from their content (monospace: exact per character), so values and provenance
+// tags are never cut; the net name absorbs the rest and truncates first.
+const MONO_CH = 6.9 // JetBrains Mono at 11.5 px advances 0.6 em per character
+const CELL_PAD = 20
+const tagPx = (t: string) => 14 + t.length * 6.6 // Tag: 9.5 px caps, 4 px padding each side, 6 px margin
+const PENDING_PX = 118 // `pending confirmation` at 11 px Inter plus its margin
+const columns = (specPx: number, worstPx: number) =>
+  `minmax(110px,1fr) 128px ${Math.ceil(Math.max(90, specPx))}px ${Math.ceil(Math.max(110, worstPx))}px 92px 140px`
 const NO_CLASS = '#4A5059'
 const STATUS_STYLE: Record<Status, { color: string; weight: number }> = {
   Fail: { color: '#FF8F87', weight: 600 },
@@ -50,25 +57,51 @@ function worstZ(pdn: PdnState): { z: number; ratio: number } | null {
   return z > 0 ? { z, ratio: r.z_target > 0 ? z / r.z_target : NaN } : null
 }
 
-function SpecCell({ rail, pdn }: { rail: Rail; pdn: PdnState }) {
+function specText(rail: Rail | undefined, pdn: PdnState): string {
+  if (!rail) return ''
   const budget = rail.budget_pct !== undefined ? (rail.voltage * rail.budget_pct) / 100 : undefined
-  const parts = [budget !== undefined ? `±${eng(budget, 'V')}` : null, pdn.result ? `Z ≤ ${eng(pdn.result.z_target, 'Ω')}` : null].filter(Boolean)
-  return parts.length ? <span className="mono">{parts.join(' · ')}</span> : DASH
+  return [budget !== undefined ? `±${eng(budget, 'V')}` : null, pdn.result ? `Z ≤ ${eng(pdn.result.z_target, 'Ω')}` : null].filter(Boolean).join(' · ')
 }
 
-function WorstCell({ dc, pdn }: { dc: DcState; pdn: PdnState }) {
-  const d = dc.result, z = worstZ(pdn)
-  if (!d && !z) return DASH
+/**
+ * The rail's worst results: `IR …` and `Z … (n×)` (n times the target in the Spec cell beside it; the tooltip says so), the
+ * tags both share (shown once, first) and each one's own.
+ */
+interface Worst { ir?: string; z?: string; title: string; shared: string[]; dcOnly: string[]; pdnOnly: string[]; pending: boolean }
+
+function worstOf(dc: DcState, pdn: PdnState): Worst | null {
+  const d = dc.result, z = worstZ(pdn), p = pdn.result
+  if (!d && !z) return null
   const dcTags = d ? [dc.stale && 'STALE', !d.converged && 'NOT CONVERGED', d.warnings.some((w) => w.severity === 'unvalidated') && 'UNVALIDATED'].filter(Boolean) as string[] : []
-  const pdnTags = pdn.result ? [pdn.stale && 'STALE', pdn.result.warnings.some((w) => w.severity === 'unvalidated') && 'UNVALIDATED'].filter(Boolean) as string[] : []
+  const pdnTags = z && p ? [pdn.stale && 'STALE', p.warnings.some((w) => w.severity === 'unvalidated') && 'UNVALIDATED'].filter(Boolean) as string[] : []
+  const shared = d && z ? dcTags.filter((t) => pdnTags.includes(t)) : []
+  return {
+    ir: d ? `IR ${eng(d.max_drop_v, 'V')}` : undefined,
+    z: z ? `Z ${eng(z.z, 'Ω')} (${Number(z.ratio.toPrecision(2))}×)` : undefined,
+    title: [d && `max IR drop ${eng(d.max_drop_v, 'V')}`, z && p && `worst |Z| up to f_max ${eng(z.z, 'Ω')} = ${Number(z.ratio.toPrecision(2))}× the ${eng(p.z_target, 'Ω')} target`].filter(Boolean).join('; '),
+    shared, dcOnly: dcTags.filter((t) => !shared.includes(t)), pdnOnly: pdnTags.filter((t) => !shared.includes(t)),
+    pending: !!(z && p && pdnUnconfirmed(p)),
+  }
+}
+
+function worstPx(w: Worst | null): number {
+  if (!w) return 0
+  const text = [w.ir, w.z].filter(Boolean).join(' · ')
+  return CELL_PAD + text.length * MONO_CH + [...w.shared, ...w.dcOnly, ...w.pdnOnly].reduce((n, t) => n + tagPx(t), 0) + (w.pending ? PENDING_PX : 0) + 4
+}
+
+function WorstCell({ w }: { w: Worst | null }) {
+  if (!w) return DASH
+  const keep: React.CSSProperties = { flexShrink: 0 }
   return (
-    <span className="mono">
-      {d && <>IR {eng(d.max_drop_v, 'V')}{dcTags.map((t) => <Tag key={t} text={t} />)}</>}
-      {d && z && <span style={{ color: 'var(--muted)' }}> · </span>}
-      {z && pdn.result && <>
-        Z {eng(z.z, 'Ω')} ({Number(z.ratio.toPrecision(2))}× target){pdnTags.map((t) => <Tag key={t} text={t} />)}
-        {pdnUnconfirmed(pdn.result) && <span style={{ color: 'var(--warn)', marginLeft: 6 }}>pending confirmation</span>}
-      </>}
+    <span className="mono" title={w.title} style={{ display: 'flex', alignItems: 'center' }}>
+      {w.shared.map((t) => <Tag key={t} text={t} />)}
+      {w.ir && <span style={{ ...keep, marginLeft: w.shared.length ? 6 : 0 }}>{w.ir}</span>}
+      {w.dcOnly.map((t) => <Tag key={t} text={t} />)}
+      {w.ir && w.z && <span style={{ ...keep, color: 'var(--muted)', whiteSpace: 'pre' }}> · </span>}
+      {w.z && <span style={{ ...keep, marginLeft: !w.ir && w.shared.length ? 6 : 0 }}>{w.z}</span>}
+      {w.pdnOnly.map((t) => <Tag key={t} text={t} />)}
+      {w.pending && <Pending />}
     </span>
   )
 }
@@ -83,6 +116,9 @@ export function ClassificationView() {
   const [error, setError] = useState<string | null>(null)
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set())
   const rail = rails?.[activeRail]
+  const spec = specText(rail, pdn)
+  const worst = useMemo(() => worstOf(dc, pdn), [dc, pdn])
+  const COLUMNS = columns(CELL_PAD + spec.length * MONO_CH + 4, worstPx(worst))
 
   const byNet = useMemo(() => new Map(classes.map((c) => [c.net, c])), [classes])
   const statusOf = useMemo(() => {
@@ -173,8 +209,15 @@ export function ClassificationView() {
               </svg>
             </button>
           ) : <span style={{ width: 18, flex: '0 0 18px' }} />}
-          <span className="mono" title={name} style={{ color: r.kind === 'net' && r.member ? '#B8BEC7' : '#EEF1F4', overflow: 'hidden', textOverflow: 'ellipsis', marginLeft: 2 }}>{name}</span>
-          {bus && <span style={{ color: 'var(--muted)', marginLeft: 8, flex: '0 0 auto' }}>{members.length} nets</span>}
+          <span className="mono" title={name} style={{ color: r.kind === 'net' && r.member ? '#B8BEC7' : '#EEF1F4', overflow: 'hidden', textOverflow: 'ellipsis', marginLeft: 2, flex: '0 1 auto' }}>{name}</span>
+          {bus && (
+            // The member count shows whole or not at all: when the name leaves no room it wraps onto a hidden second line
+            // (the empty first item gives it something to wrap after), so neither the name nor the number is cut.
+            <span style={{ flex: '1 1 0', minWidth: 0, height: 16, display: 'flex', flexWrap: 'wrap', overflow: 'hidden' }}>
+              <span style={{ width: 0 }} />
+              <span style={{ color: 'var(--muted)', marginLeft: 8, lineHeight: '16px' }}>{members.length} nets</span>
+            </span>
+          )}
         </div>
         <div style={{ ...CELL, display: 'flex', alignItems: 'center', gap: 6 }}>
           <span style={{ width: 3, height: 12, flex: '0 0 3px', background: c.cls === 'mixed' ? NO_CLASS : CLASS_COLOURS[c.cls] }} />
@@ -184,8 +227,8 @@ export function ClassificationView() {
             {CLASS_ORDER.map((k) => <option key={k} value={k}>{CLASS_LABELS[k]}</option>)}
           </select>
         </div>
-        <div style={CELL}>{isRail && rail ? <SpecCell rail={rail} pdn={pdn} /> : DASH}</div>
-        <div style={CELL}>{isRail ? <WorstCell dc={dc} pdn={pdn} /> : DASH}</div>
+        <div style={CELL}>{isRail && spec ? <span className="mono">{spec}</span> : DASH}</div>
+        <div style={CELL}>{isRail ? <WorstCell w={worst} /> : DASH}</div>
         <div data-testid="status" title={c.status.reason} style={{ ...CELL, color: st.color, fontWeight: st.weight }}>{c.status.status}</div>
         <div style={{ ...CELL, display: 'flex', alignItems: 'center', gap: 4, justifyContent: 'flex-end' }}>
           {!c.confirmed && (
