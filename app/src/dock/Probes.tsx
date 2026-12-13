@@ -1,5 +1,6 @@
 import { Tag } from '../board/overlays/Tag'
 import { sampleGrid } from '../board/sample'
+import { dcTags } from '../nets/status'
 import { useDcView } from '../panels/common'
 import { useApp, useAppStore } from '../store/context'
 import type { DcResult } from '../store/store'
@@ -29,8 +30,8 @@ function sample(r: DcResult | undefined, layer: string, x: number, y: number): [
 export function Probes() {
   const store = useAppStore()
   const probes = useApp((s) => s.probes)
-  const { result, stale, unvalidated } = useDcView()
-  const tags = result ? [stale && 'STALE', !result.converged && 'NOT CONVERGED', unvalidated && 'UNVALIDATED'].filter(Boolean) as string[] : []
+  const { result, stale } = useDcView()
+  const tags = dcTags({ stale, result })
   const value = (c: Cell) => (
     <div style={{ display: 'flex', alignItems: 'center' }}>
       <span className="mono" style={{ color: c.solved ? '#EEF1F4' : 'var(--muted)', flexShrink: 0 }}>{c.text}</span>

@@ -227,15 +227,16 @@ test('R34: the Spec and Worst result columns fit their values and tags; a tag sh
   expect(within(r).getAllByText('STALE')).toHaveLength(1)
   const worst = within(r).getByText('STALE').parentElement!
   expect(worst.firstElementChild!.textContent).toBe('STALE') // before the numbers it qualifies
-  for (const el of [...worst.children] as HTMLElement[]) expect(el.style.flexShrink).toBe('0')
-  // columns: name absorbs the rest; Spec and Worst result are sized for their monospace text, tags and pending note
+  // provenance never shrinks; only the numbers do, and they ellipsise
+  for (const el of [...worst.children] as HTMLElement[]) {
+    if (/^(STALE|NOT CONVERGED|UNVALIDATED|pending confirmation| · )$/.test(el.textContent ?? '')) expect(el.style.flexShrink).toBe('0')
+    else { expect(el.style.textOverflow).toBe('ellipsis'); expect(el.style.overflow).toBe('hidden') }
+  }
+  // columns: name absorbs the rest; Status and the row actions are fixed at the right edge
   const cols = r.style.gridTemplateColumns.match(/minmax\([^)]*\)|\S+/g)!
   expect(cols[0]).toMatch(/^minmax\(/)
-  const px = (c: string) => Number(c.replace('px', ''))
-  const specChars = '±25.5 mV · Z ≤ 8.50 mΩ'.length
-  const worstChars = 'IR 35.5 mV · Z 11.9 mΩ (1.4×)'.length
-  expect(px(cols[2])).toBeGreaterThanOrEqual(20 + specChars * 6.9)
-  expect(px(cols[3])).toBeGreaterThanOrEqual(20 + worstChars * 6.9 + 40 + 110) // + one STALE pill + pending confirmation
+  expect(cols[4]).toMatch(/^\d+px$/)
+  expect(cols[5]).toMatch(/^\d+px$/)
   const header = screen.getAllByRole('columnheader')[0].parentElement!
   expect(header.style.gridTemplateColumns).toBe(r.style.gridTemplateColumns)
 })

@@ -16,6 +16,22 @@ export function pdnUnconfirmed(p: Pick<PdnResult, 'unconfirmed' | 'decaps'>): bo
   return p.unconfirmed.length > 0 || p.decaps.some((g) => !g.confirmed)
 }
 
+const unvalidated = (w: readonly { severity: string }[] | undefined) => (w ?? []).some((x) => x.severity === 'unvalidated')
+
+/** The provenance tags of the DC result, in display order: the one rule every view uses (spec §4). */
+export function dcTags(dc: Pick<DcState, 'stale' | 'result'>): string[] {
+  const r = dc.result
+  if (!r) return []
+  return [dc.stale && 'STALE', !r.converged && 'NOT CONVERGED', unvalidated(r.warnings) && 'UNVALIDATED'].filter(Boolean) as string[]
+}
+
+/** The provenance tags of the PDN result, in display order. */
+export function pdnTags(pdn: Pick<PdnState, 'stale' | 'result'>): string[] {
+  const r = pdn.result
+  if (!r) return []
+  return [pdn.stale && 'STALE', unvalidated(r.warnings) && 'UNVALIDATED'].filter(Boolean) as string[]
+}
+
 export interface StatusResult { status: Status; reason?: string }
 
 /** Ruling R27 for the active rail's net. */

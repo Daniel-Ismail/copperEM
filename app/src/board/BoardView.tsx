@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import type { GridInfo, LayerGeometry } from '../engine/types'
+import { dcTags } from '../nets/status'
 import { useApp, useAppStore } from '../store/context'
 import type { DcResult, Tool } from '../store/store'
 import { CLASS_COLOURS, CLASS_LABELS } from '../theme/classes'
@@ -101,12 +102,7 @@ export function BoardView({ rendererFactory }: { rendererFactory?: (c: HTMLCanva
   const result = dc.result && dc.forGeometry === geometry ? dc.result : undefined
 
   // Provenance (Global Constraint): every solved number on screen sits next to its convergence state.
-  const tags: string[] = []
-  if (result) {
-    if (dc.stale) tags.push('STALE')
-    if (!result.converged) tags.push('NOT CONVERGED')
-    if (result.warnings.some((w) => w.severity === 'unvalidated')) tags.push('UNVALIDATED')
-  }
+  const tags = dcTags({ stale: dc.stale, result })
 
   const meshes = useMemo(() => {
     const ids = netIdsFor(nets)

@@ -3,8 +3,7 @@ import { useShallow } from 'zustand/react/shallow'
 import { Pending, Tag } from '../board/overlays/Tag'
 import type { Finding } from '../engine/types'
 import { eng } from '../format'
-import { pdnUnconfirmed } from '../nets/status'
-import { hasUnvalidated } from '../panels/common'
+import { dcTags, pdnTags, pdnUnconfirmed } from '../nets/status'
 import { useApp, useAppStore } from '../store/context'
 import type { AppState } from '../store/store'
 
@@ -32,11 +31,11 @@ function rowsOf(dc: AppState['dc'], pdn: AppState['pdn']): Row[] {
   const out: Row[] = []
   const d = dc.result, p = pdn.result
   if (d) {
-    const tags = [dc.stale && 'STALE', !d.converged && 'NOT CONVERGED', hasUnvalidated(d.warnings) && 'UNVALIDATED'].filter(Boolean) as string[]
+    const tags = dcTags(dc)
     for (const f of d.findings) out.push({ f, tags, pending: false })
   }
   if (p) {
-    const tags = [pdn.stale && 'STALE', hasUnvalidated(p.warnings) && 'UNVALIDATED'].filter(Boolean) as string[]
+    const tags = pdnTags(pdn)
     const pending = pdnUnconfirmed(p)
     // a MODEL-UNCONFIRMED finding is itself about the confirmation
     for (const f of p.findings) out.push({ f, tags, pending: pending && f.rule !== 'MODEL-UNCONFIRMED' })

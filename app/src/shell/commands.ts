@@ -33,7 +33,12 @@ export function makeCommands(store: AppStore, platform: Platform, createClient: 
     clearProbes: () => st().clearProbes(),
     /** Status bar Restart (R36): a new engine, the project re-opened with every unsaved edit kept, then its version. */
     async restart() {
-      await st().restartEngine(await createClient())
+      let client: EngineClient
+      try { client = await createClient() } catch (e) {
+        st().logLine('error', `engine restart failed: ${e instanceof Error ? e.message : String(e)}`)
+        throw e
+      }
+      await st().restartEngine(client)
       await st().fetchEngineVersion()
     },
   }
