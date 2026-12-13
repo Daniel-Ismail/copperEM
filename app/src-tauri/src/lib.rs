@@ -14,17 +14,23 @@ use watch::BoardWatcher;
 pub fn run() {
     // Windows: the app and everything it starts (the engine and the PyInstaller bootloader's child) die with the app, even
     // after a crash. The job lives until the process ends; the OS closes the handle then.
+    // A failure is reported to the solver log (through the engine's log relay) as well as stderr.
+    let engine = Engine::default();
     #[cfg(windows)]
     let _job = match job::KillOnCloseJob::for_current_process() {
         Ok(job) => Some(job),
-        Err(e) => { eprintln!("CopperEM: could not create the process job: {e}"); None }
+        Err(e) => {
+            eprintln!("CopperEM: could not create the process job: {e}");
+            engine.note(format!("WARN could not create the process job, so a crash of the app can leave the engine running: {e}"));
+            None
+        }
     };
 
     let app = tauri::Builder::default()
         // The shell plugin is used from Rust only (it spawns the sidecar): no webview permission refers to it.
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_dialog::init())
-        .manage(Engine::default())
+        .manage(engine)
         .manage(BoardWatcher::default())
         .manage(Arc::new(report::ReportGuard::default()))
         .invoke_handler(tauri::generate_handler![

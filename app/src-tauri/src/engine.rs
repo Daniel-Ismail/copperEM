@@ -153,6 +153,8 @@ struct Inner {
     slot: Mutex<Option<Slot>>,
     last_gen: AtomicU64,
     signal: Signal,
+    /// Lines produced before any engine exists (the process job failing at start-up): logged with the next generation.
+    notes: Mutex<Vec<String>>,
 }
 
 impl Inner {
@@ -207,7 +209,13 @@ async fn pump(mut rx: Receiver<CommandEvent>, gen: u64, live: Arc<Live>, inner: 
 
 impl Engine {
     pub fn with_signal(signal: Signal) -> Self {
-        Engine { inner: Arc::new(Inner { slot: Mutex::new(None), last_gen: AtomicU64::new(0), signal }) }
+        Engine { inner: Arc::new(Inner { slot: Mutex::new(None), last_gen: AtomicU64::new(0), signal, notes: Mutex::new(Vec::new()) }) }
+    }
+
+    /// Queues a line for the solver log. It is emitted as `engine://log` when the next engine starts, because the log
+    /// events carry a generation and the UI listens only once it has asked for an engine.
+    pub fn note(&self, line: impl Into<String>) {
+        if let Ok(mut notes) = self.inner.notes.lock() { notes.push(line.into()) }
     }
 
     /// Replaces the running engine (if any) with `command`, spawned in its own process group. Returns the new generation.
@@ -232,6 +240,8 @@ impl Engine {
             }
         });
         *slot = Some(Slot { gen, live: live.clone(), stdin });
+        let notes = self.inner.notes.lock().map(|mut n| std::mem::take(&mut *n)).unwrap_or_default();
+        for line in notes { emit("engine://log", json!({ "gen": gen, "line": line })) }
         tauri::async_runtime::spawn(pump(rx, gen, live, self.inner.clone(), emit));
         Ok(gen)
     }
@@ -429,6 +439,20 @@ mod tests {
         engine.kill();
         assert_eq!(engine.live_gen(), None);
         assert!(engine.send(g2, "x").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn startup_notes_reach_the_solver_log_once_with_the_first_generation() {
+        let engine = Engine::default();
+        engine.note("WARN could not create the process job: access denied");
+        let (emit, ev) = recorder();
+        let gen = engine.start_with(sh("exit 0"), emit.clone()).unwrap();
+        let (_, logs, _) = ev.until_exit();
+        assert_eq!(logs, vec![serde_json::json!({ "gen": gen, "line": "WARN could not create the process job: access denied" })]);
+        let _ = engine.start_with(sh("exit 0"), emit).unwrap();
+        let (_, logs, _) = ev.until_exit();
+        assert!(logs.is_empty(), "a note is delivered once: {logs:?}");
     }
 
     #[test]
