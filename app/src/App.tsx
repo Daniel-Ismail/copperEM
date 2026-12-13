@@ -5,7 +5,6 @@ import { Toolbar, type Tool } from './shell/Toolbar'
 import { Tabs, type ViewId } from './shell/Tabs'
 import { StatusBar } from './shell/StatusBar'
 import { Icon } from './shell/Icon'
-import { layerColor } from './theme/layers'
 
 const DOCK_TABS = ['Findings', 'Probes', 'Solver log']
 const SCROLL: React.CSSProperties = { flex: '1 1 auto', minHeight: 0, overflowY: 'auto', overflowX: 'hidden' }
@@ -15,19 +14,11 @@ function Section({ title, children }: { title: string; children?: React.ReactNod
   return <><div className="ph" style={{ borderTop: '1px solid var(--line)' }}>{title}</div>{children}</>
 }
 
-const LAYERS: [string, string][] = [['L1 F.Cu · signal', 'F.Cu'], ['L2 In1.Cu · GND', 'In1.Cu'], ['L3 In2.Cu · PWR', 'In2.Cu'], ['L4 B.Cu · signal', 'B.Cu']]
-
 function LeftPanel() {
   return (
     <div style={SCROLL}>
       <div className="ph">Board</div>
-      <div style={{ padding: '8px 12px', display: 'flex', flexDirection: 'column', gap: 4 }}>
-        {LAYERS.map(([label, cu]) => (
-          <div key={cu} style={{ display: 'flex', alignItems: 'center', gap: 8, whiteSpace: 'nowrap' }}>
-            <span style={{ width: 26, height: 6, background: layerColor(cu) }} />{label}
-          </div>
-        ))}
-      </div>
+      <div style={{ padding: '8px 12px', color: 'var(--muted)' }}>No board loaded</div>
       <Section title="Nets & buses" />
       <Section title="Display" />
     </div>
@@ -75,12 +66,12 @@ export default function App() {
   const [tool, setTool] = useState<Tool>('select')
   return (
     <Shell layout={layout} onLayout={onLayout}
-      menu={<MenuBar caption="demo_board_revB.kicad_pcb · rev B · 4 layers" />}
-      toolbar={<Toolbar layout={layout} onLayout={onLayout} tool={tool} onTool={setTool} caption="Demo board" />}
+      menu={<MenuBar caption="No board loaded" />}
+      toolbar={<Toolbar layout={layout} onLayout={onLayout} tool={tool} onTool={setTool} caption="No board loaded" />}
       left={<LeftPanel />} right={<RightPanel />}
       tabs={<Tabs active={view} onChange={setView} />}
       center={<div style={{ position: 'absolute', inset: 0, background: '#001023' }} />}
       dock={<Dock layout={layout} onLayout={onLayout} />}
-      status={<StatusBar left={<span>Ready</span>} right={<span>KiCad 10 · IPC linked</span>} />} />
+      status={<StatusBar left={<span>No engine</span>} right={<span>KiCad link: off</span>} />} />
   )
 }
