@@ -1,13 +1,14 @@
 //! The engine sidecar (`emsolver serve`, JSON-RPC over stdio) as a child process owned by the shell.
 //!
-//! Every spawn gets a generation number (1, 2, ...). Events carry it: `engine://line {gen, line}` for each stdout line,
-//! `engine://log {gen, line}` for each stderr line and `engine://exit {gen, code}` when the process ends (`code` null and
-//! a `reason` when the plugin could not wait for it). Line endings are
-//! trimmed and empty lines dropped. Commands: `engine_start` and `engine_restart` (both replace any running engine and
-//! return the new generation; a spawn failure is an error reading `Engine could not start: <reason>`) and
-//! `engine_send(gen, line)`, which rejects any generation but the live one.
+//! Every spawn gets a generation number (1, 2, ...) and the `tauri::ipc::Channel` its transport passed in: every event of
+//! that generation goes through it, in order: `{kind: "line", gen, line}` for each stdout line (a line of RAW_LINE_MIN bytes
+//! or more is sent as its raw UTF-8 bytes instead), `{kind: "log", gen, line}` for each stderr line and
+//! `{kind: "exit", gen, code}` when the process ends (`code` null and a `reason` when the plugin could not wait for it).
+//! Line endings are trimmed and empty lines dropped. Commands: `engine_start(channel)` and `engine_restart(channel)` (both
+//! replace any running engine and return the new generation; a spawn failure is an error reading
+//! `Engine could not start: <reason>`) and `engine_send(gen, line)`, which rejects any generation but the live one.
 //!
-//! The frontend starts the engine only after its listeners are attached, so no startup output is lost.
+//! The channel exists before the engine starts, so no startup output is lost.
 //!
 //! The running child lives in a slot. Signals go only to a live process: spawned and no `Terminated` seen for its
 //! generation. `Live` is the one place that decides (explicit kill, replacement, drop and app exit all end there), and
@@ -22,8 +23,9 @@ use std::sync::mpsc::{sync_channel, SyncSender, TrySendError};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use serde_json::json;
-use tauri::{AppHandle, Emitter};
+use serde_json::{json, Value};
+use tauri::ipc::{Channel, InvokeResponseBody};
+use tauri::AppHandle;
 use tauri_plugin_shell::process::{Command, CommandEvent};
 use tauri_plugin_shell::ShellExt;
 use tauri::async_runtime::Receiver;
@@ -78,6 +80,35 @@ pub fn clean_line(bytes: &[u8]) -> Option<String> {
     let s = String::from_utf8_lossy(bytes);
     let s = s.trim_end_matches(['\r', '\n']);
     (!s.is_empty()).then(|| s.to_string())
+}
+
+/// Stdout lines this long or longer reach the webview as their own UTF-8 bytes (a raw channel message, fetched over the
+/// IPC protocol) instead of a JSON message evaluated as a script. A dc.result of an 8-layer 100 x 100 mm board is ~31 MB and
+/// a board.geometry layer of a large board ~40 MB: as script source they stalled the webview and doubled the app's memory
+/// (R66 measurements in the final fix report). Every message of a generation goes through its one channel, so a big line
+/// and the small messages around it (progress, exit) arrive in order.
+pub const RAW_LINE_MIN: usize = 64 * 1024;
+
+/// One engine event as a channel message: `{kind, gen, ...}` JSON (`kind` = line | log | exit), or the raw bytes of a stdout
+/// line of at least RAW_LINE_MIN bytes.
+pub fn to_body(name: &str, payload: Value) -> InvokeResponseBody {
+    let kind = name.strip_prefix("engine://").unwrap_or(name);
+    let Value::Object(mut m) = payload else { return InvokeResponseBody::Json(payload.to_string()) };
+    if kind == "line" {
+        if let Some(Value::String(line)) = m.remove("line") {
+            if line.len() >= RAW_LINE_MIN {
+                return InvokeResponseBody::Raw(line.into_bytes());
+            }
+            m.insert("line".into(), Value::String(line));
+        }
+    }
+    m.insert("kind".into(), Value::String(kind.into()));
+    InvokeResponseBody::Json(Value::Object(m).to_string())
+}
+
+/// The events of one engine generation, sent through the channel its transport passed to `engine_start` / `engine_restart`.
+fn channel_emit(channel: Channel<InvokeResponseBody>) -> Emit {
+    Arc::new(move |name, payload| { let _ = channel.send(to_body(name, payload)); })
 }
 
 /// Sends the kill signal to a pid / process group id.
@@ -247,15 +278,14 @@ impl Engine {
         Ok(gen)
     }
 
-    /// Starts the bundled sidecar (or the debug override) as the new engine.
-    pub fn start(&self, app: &AppHandle) -> Result<u64, String> {
+    /// Starts the bundled sidecar (or the debug override) as the new engine; its output goes to `channel`.
+    pub fn start(&self, app: &AppHandle, channel: Channel<InvokeResponseBody>) -> Result<u64, String> {
         let shell = app.shell();
         let command = match dev_override() {
             Some((program, args)) => shell.command(program).args(args),
             None => shell.sidecar(SIDECAR).map_err(|e| spawn_error(format!("sidecar not found: {e}")))?.arg("serve"),
         };
-        let handle = app.clone();
-        self.start_with(command, Arc::new(move |name, payload| { let _ = handle.emit(name, payload); }))
+        self.start_with(command, channel_emit(channel))
     }
 
     /// Kills the engine without waiting for anything. Safe to call when none is running or after it ended.
@@ -284,13 +314,13 @@ impl Engine {
 }
 
 #[tauri::command]
-pub async fn engine_start(app: AppHandle, state: tauri::State<'_, Engine>) -> Result<u64, String> {
-    state.start(&app)
+pub async fn engine_start(app: AppHandle, state: tauri::State<'_, Engine>, channel: Channel<InvokeResponseBody>) -> Result<u64, String> {
+    state.start(&app, channel)
 }
 
 #[tauri::command]
-pub async fn engine_restart(app: AppHandle, state: tauri::State<'_, Engine>) -> Result<u64, String> {
-    state.start(&app)
+pub async fn engine_restart(app: AppHandle, state: tauri::State<'_, Engine>, channel: Channel<InvokeResponseBody>) -> Result<u64, String> {
+    state.start(&app, channel)
 }
 
 #[tauri::command]
@@ -344,6 +374,27 @@ mod tests {
         assert_eq!(clean_line(b""), None);
         assert_eq!(clean_line(b"  keep leading\n"), Some("  keep leading".to_string()));
         assert_eq!(clean_line(&[0xff, b'x', b'\n']), Some("\u{fffd}x".to_string()));
+    }
+
+    #[test]
+    fn channel_messages_are_json_for_small_output_and_raw_bytes_for_big_lines() {
+        let json_of = |b: InvokeResponseBody| match b {
+            InvokeResponseBody::Json(s) => serde_json::from_str::<serde_json::Value>(&s).unwrap(),
+            InvokeResponseBody::Raw(_) => panic!("expected a JSON message"),
+        };
+        assert_eq!(json_of(to_body("engine://line", json!({ "gen": 3, "line": "{\"id\":1}" }))),
+                   json!({ "kind": "line", "gen": 3, "line": "{\"id\":1}" }));
+        assert_eq!(json_of(to_body("engine://log", json!({ "gen": 3, "line": "err" }))), json!({ "kind": "log", "gen": 3, "line": "err" }));
+        assert_eq!(json_of(to_body("engine://exit", json!({ "gen": 3, "code": null, "reason": "r" }))),
+                   json!({ "kind": "exit", "gen": 3, "code": null, "reason": "r" }));
+        // a line just under the threshold is still a JSON message; at the threshold it is the line's own bytes
+        let under = "y".repeat(RAW_LINE_MIN - 1);
+        assert_eq!(json_of(to_body("engine://line", json!({ "gen": 3, "line": under.clone() })))["line"], json!(under));
+        let big = format!("{{\"id\":7,\"result\":\"{}\"}}", "z".repeat(RAW_LINE_MIN));
+        match to_body("engine://line", json!({ "gen": 3, "line": big.clone() })) {
+            InvokeResponseBody::Raw(bytes) => assert_eq!(bytes, big.into_bytes()),
+            InvokeResponseBody::Json(_) => panic!("a big line must not go through JSON (and the webview's script eval)"),
+        }
     }
 
     #[test]
