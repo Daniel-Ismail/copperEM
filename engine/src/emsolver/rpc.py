@@ -11,6 +11,7 @@ from __future__ import annotations
 import base64
 import json
 import math
+import os
 import threading
 import traceback
 import uuid
@@ -132,6 +133,7 @@ class Server:
         self.lock = threading.Lock()
         self.boards: dict[str, Board] = {}
         self.jobs: OrderedDict[str, Future] = OrderedDict()  # least recently finished or fetched first
+        self.job_meta: dict[str, tuple[str, dict]] = {}  # job_id -> (board_id, rail settings); lives and dies with the job
         self.gone: set[str] = set()  # ids of evicted jobs (a few bytes each), to tell them from typos
         self.jobs_lock = threading.Lock()
         self.pool = ThreadPoolExecutor(max_workers=4)  # requests
@@ -281,6 +283,7 @@ class Server:
         fut = self.job_pool.submit(work)
         with self.jobs_lock:
             self.jobs[job_id] = fut
+            self.job_meta[job_id] = (params["board_id"], spec.settings())
         fut.add_done_callback(lambda _: self._used(job_id))  # after registering: may run right here
         return {"job_id": job_id}
 
@@ -293,6 +296,7 @@ class Server:
             done = [j for j, f in self.jobs.items() if f.done()]
             for j in done[:max(0, len(done) - KEEP_RESULTS)]:
                 del self.jobs[j]
+                self.job_meta.pop(j, None)
                 self.gone.add(j)
 
     def m_dc_result(self, params: dict) -> dict:
@@ -353,10 +357,19 @@ class Server:
         job_id = _need(params, "dc_job_id")
         with self.jobs_lock:
             fut = self.jobs.get(job_id)
+            meta = self.job_meta.get(job_id)
             if fut is None and job_id in self.gone:
                 raise RpcError(RESULT_GONE, f"job {job_id!r}: result no longer available; run again")
-        if fut is None:
+        if fut is None or meta is None:
             raise RpcError(INVALID_PARAMS, f"unknown job_id {job_id!r}")
+        job_board, job_settings = meta
+        mine = spec.settings()
+        if job_board != params["board_id"]:
+            raise RpcError(INVALID_PARAMS, f"dc_job_id {job_id!r} was solved on board {job_board!r}, not {params['board_id']!r}")
+        diff = sorted(k for k in mine if mine[k] != job_settings.get(k))
+        if diff:
+            raise RpcError(INVALID_PARAMS, f"dc_job_id {job_id!r} was solved for a different rail: "
+                                           f"{', '.join(diff)} differ; pass the rail that produced the job")
         dc = fut.result()[0]
         self._used(job_id)
         pdn, _ = self._pdn(b, spec)
@@ -364,7 +377,19 @@ class Server:
         name = name if isinstance(name, str) and name else Path(b.source_path).stem
         html = render_report(b, name, spec, dc, pdn, datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
         word = assess(b, spec, dc, pdn)[2]
-        Path(path).write_text(html, encoding="utf-8")
+        out = Path(path)
+        tmp = out.with_name(out.name + ".tmp")
+        try:
+            out.parent.mkdir(parents=True, exist_ok=True)
+            tmp.write_text(html, encoding="utf-8")
+            os.replace(tmp, out)
+        except OSError as e:
+            raise RpcError(FILE_ERROR, f"cannot write {str(path)!r}: {e.strerror or e}") from e
+        finally:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass  # e.g. the directory never existed; keep the original error
         return {"path": str(path), "verdict": word}
 
     def m_pdn_planemap(self, params: dict) -> dict:

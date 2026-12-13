@@ -367,3 +367,39 @@ def test_report_export_with_an_evicted_dc_result_is_1004(tmp_path):
         err = s.call_err("report.export", board_id=b["board_id"], rail=RAIL, dc_job_id=jobs[0],
                          path=str(tmp_path / "r.html"))
     assert err["code"] == 1004 and not (tmp_path / "r.html").exists()
+
+
+def test_report_export_rejects_a_dc_job_of_another_rail(tmp_path):
+    with Server() as s:
+        b = s.call("board.open", path=str(DEMO))
+        job = s.call("dc.run", board_id=b["board_id"], rail=RAIL)["job_id"]
+        s.call("dc.result", job_id=job)
+        err = s.call_err("report.export", board_id=b["board_id"], rail={**RAIL, "budget_pct": 5.0}, dc_job_id=job,
+                         path=str(tmp_path / "r.html"))
+    assert err["code"] == -32602 and "budget_pct" in err["message"] and not (tmp_path / "r.html").exists()
+
+
+def test_report_export_rejects_a_dc_job_of_another_board(tmp_path):
+    with Server() as s:
+        b1 = s.call("board.open", path=str(DEMO))
+        other = tmp_path / "other.kicad_pcb"  # board_id is the content hash: change one byte
+        other.write_bytes(Path(DEMO).read_bytes() + b"\n")
+        b2 = s.call("board.open", path=str(other))
+        job = s.call("dc.run", board_id=b1["board_id"], rail=RAIL)["job_id"]
+        s.call("dc.result", job_id=job)
+        err = s.call_err("report.export", board_id=b2["board_id"], rail=RAIL, dc_job_id=job, path=str(tmp_path / "r.html"))
+    assert b1["board_id"] != b2["board_id"] and err["code"] == -32602 and "board" in err["message"]
+
+
+def test_report_export_creates_directories_and_maps_file_errors(tmp_path):
+    blocker = tmp_path / "file"
+    blocker.write_text("x")
+    with Server() as s:
+        b = s.call("board.open", path=str(DEMO))
+        job = s.call("dc.run", board_id=b["board_id"], rail=RAIL)["job_id"]
+        s.call("dc.result", job_id=job)
+        out = tmp_path / "new" / "sub" / "r.html"
+        r = s.call("report.export", board_id=b["board_id"], rail=RAIL, dc_job_id=job, path=str(out))
+        err = s.call_err("report.export", board_id=b["board_id"], rail=RAIL, dc_job_id=job, path=str(blocker / "r.html"))
+    assert r["path"] == str(out) and out.is_file() and not list(out.parent.glob("*.tmp"))
+    assert err["code"] == 1002 and str(blocker / "r.html") in err["message"]
