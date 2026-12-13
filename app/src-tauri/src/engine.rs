@@ -214,6 +214,7 @@ impl Engine {
 
     /// Queues a line for the solver log. It is emitted as `engine://log` when the next engine starts, because the log
     /// events carry a generation and the UI listens only once it has asked for an engine.
+    #[cfg(any(windows, test))] // only the Windows job set-up queues notes
     pub fn note(&self, line: impl Into<String>) {
         if let Ok(mut notes) = self.inner.notes.lock() { notes.push(line.into()) }
     }

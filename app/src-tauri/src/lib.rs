@@ -1,4 +1,6 @@
 mod engine;
+#[cfg(test)]
+mod helper_line;
 #[cfg(windows)]
 mod job;
 mod notices;
