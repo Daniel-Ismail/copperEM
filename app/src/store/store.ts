@@ -1,0 +1,388 @@
+import { createStore, type StoreApi } from 'zustand/vanilla'
+import { EngineError, type EngineClient } from '../engine/rpc'
+import { decodeF32 } from '../engine/decode'
+import type {
+  BoardInfo, ClassifiedNet, DcProgress, DcResultWire, LayerGeometry, LogLine, NetClass,
+  PdnResult, PlaneMapWire, Rail,
+} from '../engine/types'
+import type { Platform } from '../platform/platform'
+import type { Camera } from '../board/camera'
+import { groupBuses, type Bus } from '../nets/buses'
+
+export type Tab = 'classification' | 'board' | 'pdn'
+export type Tool = 'select' | 'probe' | 'measure'
+export interface Layout { leftOpen: boolean; rightOpen: boolean; dockOpen: boolean; dockPx: number }
+export interface ViewState {
+  activeLayer: string
+  visible: Record<string, boolean>
+  overlay: 'none' | 'drop' | 'j'
+  colormap: 'turbo' | 'jet' | 'viridis' | 'cividis'
+  scale: 'percentile' | 'log' | 'linear'
+  dimUnselected: boolean
+  traceColour: 'layer' | 'class'
+  silk: boolean
+}
+export interface ProjectState {
+  path?: string
+  boardPath: string
+  board: BoardInfo
+  rails: Rail[]
+  overrides: Record<string, NetClass>
+  dirty: boolean
+}
+export type DcResult = Omit<DcResultWire, 'drop_mv' | 'j_a_per_mm'> & { drop: Float32Array[]; j: Float32Array[] }
+export type PlaneMap = Omit<PlaneMapWire, 'z_ohm'> & { z: Float32Array }
+export interface Probe { id: number; layer: string; x: number; y: number }
+export interface Selection { nets: string[]; parts: string[]; zones: string[]; isolate: boolean }
+export interface DcState { jobId?: string; progress?: DcProgress; result?: DcResult; error?: string; stale: boolean }
+export interface PdnState { result?: PdnResult; error?: string; stale: boolean }
+
+export interface AppState {
+  engine: { status: 'starting' | 'ready' | 'stopped'; version?: string }
+  project: ProjectState | null
+  geometry: Record<string, LayerGeometry>
+  classes: ClassifiedNet[]
+  buses: Bus[]
+  tab: Tab
+  layout: Layout
+  view: ViewState
+  camera: Camera | null
+  tool: Tool
+  selection: Selection
+  activeRail: number
+  dc: DcState
+  pdn: PdnState
+  planemap?: PlaneMap
+  cursorF?: number
+  probes: Probe[]
+  log: LogLine[]
+  staleBanner: boolean
+  cursor: { x: number; y: number; layer: string } | null
+  hint: string
+
+  openProject(path: string): Promise<void>
+  openBoard(path: string): Promise<void>
+  saveProject(path?: string): Promise<void>
+  updateRail(i: number, patch: Partial<Rail>): void
+  classify(): Promise<void>
+  overrideClass(net: string, cls: NetClass): Promise<void>
+  confirmClass(net: string): Promise<void>
+  runDc(): Promise<void>
+  runPdn(): Promise<void>
+  runAll(): Promise<void>
+  setCursorF(f: number): void
+  setTab(t: Tab): void
+  setLayout(l: Layout): void
+  setView(patch: Partial<ViewState>): void
+  setCamera(c: Camera | null): void
+  setTool(t: Tool): void
+  setCursor(c: { x: number; y: number; layer: string } | null): void
+  setHint(h: string): void
+  select(kind: 'net' | 'part' | 'zone', id: string, opts?: { add?: boolean }): void
+  selectBus(name: string, opts?: { add?: boolean }): void
+  setIsolate(on: boolean): void
+  clearSelection(): void
+  addProbe(layer: string, x: number, y: number): number
+  removeProbe(id: number): void
+  clearProbes(): void
+  markBoardChanged(): void
+  exportReport(kind: 'html' | 'pdf'): Promise<void>
+  restartEngine(newClient: EngineClient): Promise<void>
+}
+
+export type AppStore = StoreApi<AppState>
+
+const EMPTY_SELECTION: Selection = { nets: [], parts: [], zones: [], isolate: false }
+const EMPTY_RAIL: Rail = { net: '', voltage: 0, source: { ref: '' }, sinks: [] }
+const PLANE_MAP_DEBOUNCE_MS = 120
+const DC_EVICTED = 1004
+
+function ringArea(r: [number, number][]): number {
+  let a = 0
+  for (let i = 0; i < r.length; i++) {
+    const [x0, y0] = r[i], [x1, y1] = r[(i + 1) % r.length]
+    a += x0 * y1 - x1 * y0
+  }
+  return Math.abs(a) / 2
+}
+
+/** The layer where `net` has the largest zone area (outer ring minus holes); the first layer if it has none. */
+export function planeLayer(layers: string[], geometry: Record<string, LayerGeometry>, net: string): string {
+  let best = layers[0] ?? '', bestArea = 0
+  for (const l of layers) {
+    let area = 0
+    for (const z of geometry[l]?.zones ?? []) {
+      if (z.net !== net || z.rings.length === 0) continue
+      area += ringArea(z.rings[0]) - z.rings.slice(1).reduce((s, h) => s + ringArea(h), 0)
+    }
+    if (area > bestArea) { best = l; bestArea = area }
+  }
+  return best
+}
+
+const msg = (e: unknown) => (e instanceof Error ? e.message : String(e))
+
+export function createAppStore(initialClient: EngineClient, platform: Platform): AppStore {
+  let client = initialClient
+  let unsubClose: (() => void) | null = null
+  let epoch = 0 // bumped on open; async results of older opens are dropped
+  let probeId = 0
+  let planeTimer: ReturnType<typeof setTimeout> | undefined
+
+  const store = createStore<AppState>((set, get) => {
+    const log = (level: LogLine['level'], text: string) =>
+      set(s => ({ log: [...s.log, { t: Date.now(), level, text }] }))
+
+    /** Every engine call goes through here so a closed engine always flips the status. */
+    const call = async <T>(f: () => Promise<T>): Promise<T> => {
+      try { return await f() } catch (e) {
+        if (e instanceof EngineError && e.code === -1) set(s => ({ engine: { ...s.engine, status: 'stopped' } }))
+        throw e
+      }
+    }
+
+    const subscribeClose = () => {
+      unsubClose?.()
+      unsubClose = client.onClose(reason => {
+        log('error', `engine stopped: ${reason}`)
+        set(s => ({ engine: { ...s.engine, status: 'stopped' } }))
+      })
+    }
+    subscribeClose()
+
+    const rail = (): Rail | undefined => get().project?.rails[get().activeRail]
+    const mutate = (fn: (p: ProjectState) => ProjectState) =>
+      set(s => (s.project ? { project: { ...fn(s.project), dirty: true } } : {}))
+
+    const resetForOpen = () => {
+      epoch++
+      clearTimeout(planeTimer)
+      set({
+        geometry: {}, classes: [], buses: [], selection: EMPTY_SELECTION, probes: [], camera: null, activeRail: 0,
+        dc: { stale: false }, pdn: { stale: false }, planemap: undefined, cursorF: undefined, staleBanner: false,
+        cursor: null,
+      })
+    }
+
+    const load = async (board: BoardInfo, boardPath: string, path: string | undefined, rails: Rail[],
+      overrides: Record<string, NetClass>, my: number) => {
+      const geoms = await Promise.all(board.layers.map(l => call(() => client.call('board.geometry', { board_id: board.board_id, layer: l }))))
+      const classes = await call(() => client.call('nets.classify', { board_id: board.board_id, overrides }))
+      if (my !== epoch) return
+      const geometry: Record<string, LayerGeometry> = {}
+      board.layers.forEach((l, i) => { geometry[l] = geoms[i] })
+      set(s => ({
+        project: { path, boardPath, board, rails, overrides, dirty: false },
+        geometry, classes, buses: groupBuses(board.nets),
+        view: {
+          ...s.view,
+          activeLayer: planeLayer(board.layers, geometry, rails[0]?.net ?? ''),
+          visible: Object.fromEntries(board.layers.map(l => [l, true])),
+        },
+      }))
+    }
+
+    const opened = (what: string, p: Promise<void>) =>
+      p.catch(e => { log('error', `${what}: ${msg(e)}`); throw e })
+
+    const runDcInner = async (): Promise<boolean> => {
+      const st = get(), p = st.project, r = rail(), my = epoch
+      if (!p || !r) return false
+      set(s => ({ dc: { stale: s.dc.stale, jobId: undefined, progress: undefined, result: s.dc.result, error: undefined } }))
+      let off: (() => void) | undefined
+      try {
+        off = client.onNotify('dc.progress', pr => {
+          const id = get().dc.jobId
+          if (my === epoch && (id === undefined || pr.job_id === id)) set(s => ({ dc: { ...s.dc, progress: pr } }))
+        })
+        const { job_id } = await call(() => client.call('dc.run', { board_id: p.board.board_id, rail: r }))
+        if (my !== epoch) return false
+        set(s => ({ dc: { ...s.dc, jobId: job_id } }))
+        const w = await call(() => client.call('dc.result', { job_id }))
+        if (my !== epoch) return false
+        const n = w.grid.nx * w.grid.ny
+        const result: DcResult = {
+          ...w, drop: w.drop_mv.map(b => decodeF32(b, n)), j: w.j_a_per_mm.map(b => decodeF32(b, n)),
+        }
+        set(s => ({ dc: { ...s.dc, result, stale: false, error: undefined } }))
+        set(s => ({ staleBanner: s.staleBanner && (s.dc.stale || s.pdn.stale) }))
+        return true
+      } catch (e) {
+        if (my === epoch) {
+          set(s => ({ dc: { stale: s.dc.stale, jobId: s.dc.jobId, result: undefined, error: msg(e) } }))
+          log('error', `DC run failed: ${msg(e)}`)
+        }
+        return false
+      } finally { off?.() }
+    }
+
+    const runPdnInner = async (): Promise<boolean> => {
+      const p = get().project, r = rail(), my = epoch
+      if (!p || !r) return false
+      set(s => ({ pdn: { stale: s.pdn.stale, result: s.pdn.result } }))
+      try {
+        const result = await call(() => client.call('pdn.run', { board_id: p.board.board_id, rail: r }))
+        if (my !== epoch) return false
+        set(s => ({ pdn: { result, stale: false } }))
+        set(s => ({ staleBanner: s.staleBanner && (s.dc.stale || s.pdn.stale) }))
+        return true
+      } catch (e) {
+        if (my === epoch) {
+          set({ pdn: { stale: get().pdn.stale, result: undefined, error: msg(e) } })
+          log('error', `PDN run failed: ${msg(e)}`)
+        }
+        return false
+      }
+    }
+
+    const toggle = (list: string[], id: string) => (list.includes(id) ? list.filter(x => x !== id) : [...list, id])
+
+    return {
+      engine: { status: client.state === 'ready' ? 'ready' : client.state === 'stopped' ? 'stopped' : 'starting' },
+      project: null, geometry: {}, classes: [], buses: [],
+      tab: 'board',
+      layout: { leftOpen: true, rightOpen: true, dockOpen: true, dockPx: 150 },
+      view: {
+        activeLayer: '', visible: {}, overlay: 'none', colormap: 'turbo', scale: 'percentile',
+        dimUnselected: true, traceColour: 'layer', silk: true,
+      },
+      camera: null, tool: 'select', selection: EMPTY_SELECTION, activeRail: 0,
+      dc: { stale: false }, pdn: { stale: false }, probes: [], log: [], staleBanner: false, cursor: null, hint: '',
+
+      openProject: path => opened('open project', (async () => {
+        resetForOpen(); const my = epoch
+        const info = await call(() => client.call('project.open', { path }))
+        await load(info.board, info.board_path, info.path ?? path, info.rails, info.overrides, my)
+      })()),
+
+      openBoard: path => opened('open board', (async () => {
+        resetForOpen(); const my = epoch
+        const board = await call(() => client.call('board.open', { path }))
+        await load(board, path, undefined, [{ ...EMPTY_RAIL }], {}, my)
+      })()),
+
+      async saveProject(path) {
+        const p = get().project
+        if (!p) return
+        const target = path ?? p.path ?? await platform.saveFileDialog('project')
+        if (!target) return
+        try {
+          const r = await call(() => client.call('project.save', {
+            path: target, board: p.boardPath, rails: p.rails, overrides: p.overrides,
+          }))
+          set(s => (s.project ? { project: { ...s.project, path: r.path, dirty: false } } : {}))
+        } catch (e) { log('error', `save failed: ${msg(e)}`); throw e }
+      },
+
+      updateRail: (i, patch) => mutate(p => ({ ...p, rails: p.rails.map((r, k) => (k === i ? { ...r, ...patch } : r)) })),
+
+      async classify() {
+        const p = get().project, my = epoch
+        if (!p) return
+        try {
+          const classes = await call(() => client.call('nets.classify', { board_id: p.board.board_id, overrides: p.overrides }))
+          if (my === epoch) set({ classes })
+        } catch (e) { log('error', `classify failed: ${msg(e)}`) }
+      },
+
+      async overrideClass(net, cls) {
+        mutate(p => ({ ...p, overrides: { ...p.overrides, [net]: cls } }))
+        await get().classify()
+      },
+
+      async confirmClass(net) {
+        const cur = get().classes.find(c => c.net === net)
+        if (!cur) return
+        await get().overrideClass(net, cur.cls)
+      },
+
+      runDc: async () => { await runDcInner() },
+      runPdn: async () => { await runPdnInner() },
+      async runAll() { await runDcInner(); await runPdnInner() },
+
+      setCursorF(f) {
+        set({ cursorF: f })
+        clearTimeout(planeTimer)
+        planeTimer = setTimeout(async () => {
+          const p = get().project, r = rail(), my = epoch
+          if (!p || !r) return
+          try {
+            const w = await call(() => client.call('pdn.planemap', { board_id: p.board.board_id, rail: r, f_hz: f }))
+            if (my !== epoch || get().cursorF !== f) return
+            const { z_ohm, ...rest } = w
+            set({ planemap: { ...rest, z: decodeF32(z_ohm, rest.nx * rest.ny) } })
+          } catch (e) { log('warn', `plane map: ${msg(e)}`); set({ planemap: undefined }) }
+        }, PLANE_MAP_DEBOUNCE_MS)
+      },
+
+      setTab: tab => set({ tab }),
+      setLayout: layout => set({ layout }),
+      setView: patch => set(s => ({ view: { ...s.view, ...patch } })),
+      setCamera: camera => set({ camera }),
+      setTool: tool => set({ tool }),
+      setCursor: cursor => set({ cursor }),
+      setHint: hint => set({ hint }),
+
+      select(kind, id, opts) {
+        const key = kind === 'net' ? 'nets' : kind === 'part' ? 'parts' : 'zones'
+        set(s => opts?.add
+          ? { selection: { ...s.selection, [key]: toggle(s.selection[key], id) } }
+          : { selection: { nets: [], parts: [], zones: [], isolate: s.selection.isolate, [key]: [id] } })
+      },
+      selectBus(name, opts) {
+        const bus = get().buses.find(b => b.name === name)
+        if (!bus) return
+        set(s => ({
+          selection: { ...s.selection, nets: opts?.add ? [...new Set([...s.selection.nets, ...bus.nets])] : [...bus.nets],
+            ...(opts?.add ? {} : { parts: [], zones: [] }) },
+        }))
+      },
+      setIsolate: isolate => set(s => ({ selection: { ...s.selection, isolate } })),
+      clearSelection: () => set({ selection: EMPTY_SELECTION }),
+
+      addProbe(layer, x, y) {
+        const id = ++probeId
+        set(s => ({ probes: [...s.probes, { id, layer, x, y }] }))
+        return id
+      },
+      removeProbe: id => set(s => ({ probes: s.probes.filter(p => p.id !== id) })),
+      clearProbes: () => set({ probes: [] }),
+
+      markBoardChanged: () => set(s => ({ dc: { ...s.dc, stale: true }, pdn: { ...s.pdn, stale: true }, staleBanner: true })),
+
+      async exportReport(kind) {
+        const p = get().project, r = rail()
+        if (!p || !r) return
+        const path = await platform.saveFileDialog('report-html')
+        if (!path) return
+        if (!get().dc.result || !get().dc.jobId) {
+          if (!await runDcInner()) return
+        }
+        const doExport = () => call(() => client.call('report.export', {
+          board_id: p.board.board_id, rail: r, dc_job_id: get().dc.jobId!, path,
+        }))
+        try {
+          try { await doExport() } catch (e) {
+            if (!(e instanceof EngineError && e.code === DC_EVICTED)) throw e
+            log('info', 'DC result was evicted by the engine; re-running DC and retrying the export')
+            if (!await runDcInner()) return
+            await doExport()
+          }
+          log('info', `report written to ${path}`)
+          if (kind === 'pdf') await platform.printReport(path)
+        } catch (e) { log('error', `report export failed: ${msg(e)}`); throw e }
+      },
+
+      async restartEngine(newClient) {
+        client = newClient
+        subscribeClose()
+        set({ engine: { status: 'ready' } })
+        const path = get().project?.path
+        const p = get().project
+        if (path) await get().openProject(path)
+        else if (p) await get().openBoard(p.boardPath)
+      },
+    }
+  })
+  return store
+}

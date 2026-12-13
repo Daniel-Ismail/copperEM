@@ -1,0 +1,269 @@
+import { FakeClient } from './fakeClient'
+import { createAppStore } from './store'
+import type { Platform } from '../platform/platform'
+import { EngineError } from '../engine/rpc'
+import type { Rail } from '../engine/types'
+
+const rail: Rail = { net: 'VDD', voltage: 0.85, source: { ref: 'U3' }, sinks: [{ ref: 'U1', current_a: 9 }] }
+const SPECIAL = '/CPU/+0V85 "core" µ'
+const sq = (x0: number, y0: number, x1: number, y1: number): [number, number][] => [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+
+function b64(a: number[]) {
+  const f = new Float32Array(a); let s = ''
+  for (const b of new Uint8Array(f.buffer)) s += String.fromCharCode(b)
+  return btoa(s)
+}
+const board = {
+  board_id: 'b1', layers: ['F.Cu', 'In1.Cu', 'In2.Cu', 'B.Cu'],
+  nets: ['GND', 'VDD', 'DDR_DQ0', 'DDR_DQ1', SPECIAL], warnings: [], outline_mm: [], stackup: null, footprints: [],
+}
+const geom = (layer: string) => ({
+  layer, nets: {}, tracks: [], vias: [], pads: [], arcs: [],
+  zones: layer === 'F.Cu' ? [{ net: 'VDD', rings: [sq(0, 0, 1, 1)] }]
+    : layer === 'In2.Cu' ? [{ net: 'VDD', rings: [sq(0, 0, 10, 10), sq(2, 2, 4, 4)] }, { net: 'GND', rings: [sq(0, 0, 50, 50)] }]
+    : [],
+})
+const dcWire = {
+  converged: true, delta: 0.001, h_mm: 0.2, max_drop_v: 0.02, band_v: 0.03, budget_v: 0.03, passed: true,
+  load_drops: {}, pad_drops: {}, grid: { x0_mm: 0, y0_mm: 0, h_mm: 1, nx: 2, ny: 2, layers: ['F.Cu', 'In1.Cu', 'In2.Cu', 'B.Cu'] },
+  drop_mv: ['F.Cu', 'In1.Cu', 'In2.Cu', 'B.Cu'].map(() => b64([1, 2, 3, 4])),
+  j_a_per_mm: ['F.Cu', 'In1.Cu', 'In2.Cu', 'B.Cu'].map(() => b64([4, 3, 2, 1])),
+  warnings: [], via_current_max_a: 0, vias: [], findings: [],
+}
+const pdnWire = {
+  f: [1], z: [1], z_lo: [1], z_hi: [1], z_target: 1, f_max: 1, markers: { M1: null, M2: [1, 1], M3: null },
+  unconfirmed: false, warnings: [], decaps: [], share: {}, z_elem: {}, findings: [],
+}
+
+let client: FakeClient
+let platform: Platform & { saveAnswer: string | null; printed: string[] }
+let s: ReturnType<typeof createAppStore>
+
+function script(c: FakeClient) {
+  c.on('project.open', { path: '/p/demo.project.toml', board_path: '/p/demo.kicad_pcb', board, rails: [rail], overrides: {} })
+  c.on('board.open', board)
+  c.on('board.geometry', (p: any) => geom(p.layer))
+  c.on('nets.classify', (p: any) => board.nets.map(n => ({ net: n, cls: p.overrides?.[n] ?? 'low_speed', rule: 'r', reason: 'x', confirmed: false })))
+  c.on('dc.run', (_p: any, n: number) => ({ job_id: `j${n}` }))
+  c.on('dc.result', (p: any) => { c.emitProgress({ job_id: p.job_id, step: 1, steps: 3, h: 0.4 }); return dcWire })
+  c.on('pdn.run', pdnWire)
+  c.on('pdn.planemap', (p: any) => ({ f_hz: p.f_hz, x0_mm: 0, y0_mm: 0, h_mm: 1, nx: 2, ny: 2, z_ohm: b64([1, 2, 3, 4]), port_mm: [0, 0], z_port_ohm: 1 }))
+  c.on('project.save', (p: any) => ({ path: p.path, sha256: 'x' }))
+  c.on('report.export', (p: any) => ({ path: p.path, verdict: 'PASS' }))
+}
+
+beforeEach(() => {
+  client = new FakeClient(); script(client)
+  platform = {
+    saveAnswer: '/out/x', printed: [],
+    openFileDialog: async () => null,
+    saveFileDialog: async function () { return platform.saveAnswer },
+    watchFile: async () => () => {},
+    printReport: async function (p: string) { platform.printed.push(p) },
+  }
+  s = createAppStore(client.asClient(), platform)
+})
+
+test('defaults', () => {
+  const st = s.getState()
+  expect(st.tab).toBe('board'); expect(st.engine.status).toBe('ready')
+  expect(st.layout).toEqual({ leftOpen: true, rightOpen: true, dockOpen: true, dockPx: 150 })
+  expect(st.project).toBeNull()
+})
+
+test('openProject loads board, every layer and classes', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  expect(client.calls.filter(c => c.method === 'board.geometry').map(c => c.params.layer)).toEqual(['F.Cu', 'In1.Cu', 'In2.Cu', 'B.Cu'])
+  expect(s.getState().view.activeLayer).toBe('In2.Cu')
+  expect(s.getState().classes.length).toBeGreaterThan(0)
+  expect(s.getState().buses.map(b => b.name)).toEqual(['DDR_DQ[0..1]'])
+  expect(s.getState().project?.boardPath).toBe('/p/demo.kicad_pcb')
+})
+
+test('active layer is the first layer when the rail net has no zones', async () => {
+  client.on('project.open', { path: '/p', board_path: '/b', board, rails: [{ ...rail, net: 'GND2' }], overrides: {} })
+  await s.getState().openProject('/p')
+  expect(s.getState().view.activeLayer).toBe('F.Cu')
+})
+
+test('openBoard gives one empty rail template', async () => {
+  await s.getState().openBoard('/p/b.kicad_pcb')
+  const p = s.getState().project!
+  expect(p.rails).toHaveLength(1); expect(p.rails[0].net).toBe(''); expect(p.path).toBeUndefined()
+  expect(p.boardPath).toBe('/p/b.kicad_pcb')
+})
+
+test('runDc records progress then a decoded result', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  await s.getState().runDc()
+  const dc = s.getState().dc
+  expect(dc.progress?.step).toBe(1)
+  expect(dc.result!.drop[2]).toBeInstanceOf(Float32Array)
+  expect(dc.result!.drop[2]).toHaveLength(4); expect(Array.from(dc.result!.j[0])).toEqual([4, 3, 2, 1])
+  expect(dc.jobId).toBe('j1'); expect(dc.stale).toBe(false); expect(dc.error).toBeUndefined()
+})
+
+test('a failed DC run leaves no current result', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  await s.getState().runDc()
+  expect(s.getState().dc.result).toBeDefined()
+  client.fail('dc.run', 1001, 'source U9 not found (close: U3)')
+  await s.getState().runDc()
+  expect(s.getState().dc.result).toBeUndefined(); expect(s.getState().dc.error).toContain('U9')
+  client.on('dc.run', { job_id: 'jx' })
+  await s.getState().runDc()
+  expect(s.getState().dc.error).toBeUndefined(); expect(s.getState().dc.result).toBeDefined()
+})
+
+test('a failed PDN run clears the result and sets error', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  await s.getState().runPdn()
+  expect(s.getState().pdn.result).toBeDefined()
+  client.fail('pdn.run', 1001, 'bad')
+  await s.getState().runPdn()
+  expect(s.getState().pdn.result).toBeUndefined(); expect(s.getState().pdn.error).toBe('bad')
+})
+
+test('board change marks results stale', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  await s.getState().runDc(); await s.getState().runPdn()
+  s.getState().markBoardChanged()
+  expect(s.getState().dc.stale).toBe(true); expect(s.getState().pdn.stale).toBe(true); expect(s.getState().staleBanner).toBe(true)
+  await s.getState().runDc()
+  expect(s.getState().dc.stale).toBe(false); expect(s.getState().staleBanner).toBe(true)
+  await s.getState().runPdn()
+  expect(s.getState().staleBanner).toBe(false)
+  s.getState().markBoardChanged()
+  await s.getState().openProject('/p/other.toml')
+  expect(s.getState().dc.result).toBeUndefined(); expect(s.getState().staleBanner).toBe(false)
+  expect(s.getState().dc.stale).toBe(false)
+})
+
+test('runAll runs DC and PDN', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  await s.getState().runAll()
+  expect(s.getState().dc.result).toBeDefined(); expect(s.getState().pdn.result).toBeDefined()
+})
+
+test('Shift adds, plain click replaces, bus selects all members', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  const st = () => s.getState()
+  st().select('net', 'A', { add: false }); st().select('net', 'B', { add: true })
+  expect(st().selection.nets).toEqual(['A', 'B'])
+  st().select('net', 'B', { add: true }); expect(st().selection.nets).toEqual(['A'])
+  st().select('part', 'U1', { add: false }); st().select('zone', 'In2.Cu#0', { add: true })
+  expect(st().selection).toMatchObject({ nets: [], parts: ['U1'], zones: ['In2.Cu#0'] })
+  st().select('net', 'C', { add: false }); expect(st().selection).toMatchObject({ nets: ['C'], parts: [], zones: [] })
+  st().selectBus('DDR_DQ[0..1]', { add: false }); expect(st().selection.nets).toEqual(['DDR_DQ0', 'DDR_DQ1'])
+  st().clearSelection(); expect(st().selection.nets).toEqual([])
+})
+
+test('special-character net names round-trip', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  await s.getState().overrideClass(SPECIAL, 'power')
+  expect(client.last('nets.classify').params.overrides[SPECIAL]).toBe('power')
+  expect(s.getState().project!.dirty).toBe(true)
+  await s.getState().saveProject()
+  expect(client.last('project.save').params.overrides[SPECIAL]).toBe('power')
+  expect(client.last('project.save').params.path).toBe('/p/demo.project.toml')
+  expect(s.getState().project!.dirty).toBe(false)
+})
+
+test('confirmClass keeps the current class as an override', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  await s.getState().confirmClass('GND')
+  expect(client.last('nets.classify').params.overrides.GND).toBe('low_speed')
+})
+
+test('updateRail marks the project dirty', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  s.getState().updateRail(0, { voltage: 1.2 })
+  expect(s.getState().project!.rails[0].voltage).toBe(1.2); expect(s.getState().project!.dirty).toBe(true)
+})
+
+test('saveProject on a bare board asks for a path, and a cancelled dialog aborts quietly', async () => {
+  await s.getState().openBoard('/p/b.kicad_pcb')
+  platform.saveAnswer = null
+  await s.getState().saveProject()
+  expect(client.count('project.save')).toBe(0)
+  platform.saveAnswer = '/out/new.project.toml'
+  await s.getState().saveProject()
+  expect(client.last('project.save').params).toMatchObject({ path: '/out/new.project.toml', board: '/p/b.kicad_pcb' })
+  expect(s.getState().project!.path).toBe('/out/new.project.toml')
+})
+
+test('setCursorF debounces plane-map requests', async () => {
+  vi.useFakeTimers()
+  try {
+    await s.getState().openProject('/p/demo.project.toml')
+    s.getState().setCursorF(1e6); s.getState().setCursorF(2e6); s.getState().setCursorF(3e6)
+    await vi.advanceTimersByTimeAsync(130)
+    expect(client.calls.filter(c => c.method === 'pdn.planemap').map(c => c.params.f_hz)).toEqual([3e6])
+    expect(s.getState().planemap!.z).toBeInstanceOf(Float32Array)
+    expect(s.getState().cursorF).toBe(3e6)
+  } finally { vi.useRealTimers() }
+})
+
+test('engine close sets status stopped', async () => {
+  client.close('exit 1')
+  expect(s.getState().engine.status).toBe('stopped')
+})
+
+test('a call rejecting with code -1 sets status stopped', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  client.fail('dc.run', -1, 'engine stopped')
+  await s.getState().runDc()
+  expect(s.getState().engine.status).toBe('stopped'); expect(s.getState().dc.result).toBeUndefined()
+})
+
+test('restartEngine re-subscribes and re-opens the current project', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  client.close()
+  const c2 = new FakeClient(); script(c2)
+  await s.getState().restartEngine(c2.asClient())
+  expect(s.getState().engine.status).toBe('ready')
+  expect(c2.calls.find(c => c.method === 'project.open')!.params.path).toBe('/p/demo.project.toml')
+  c2.close(); expect(s.getState().engine.status).toBe('stopped')
+})
+
+test('exportReport asks for a path and writes HTML', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  await s.getState().runDc()
+  await s.getState().exportReport('html')
+  expect(client.last('report.export').params).toMatchObject({ board_id: 'b1', dc_job_id: 'j1', path: '/out/x' })
+  expect(platform.printed).toEqual([])
+})
+
+test('exportReport runs DC first when there is no result, and prints for pdf', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  await s.getState().exportReport('pdf')
+  expect(client.count('dc.run')).toBe(1); expect(platform.printed).toEqual(['/out/x'])
+})
+
+test('exportReport re-runs DC once when the result was evicted (1004)', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  await s.getState().runDc()
+  let n = 0
+  client.on('report.export', (p: any) => {
+    if (++n === 1) throw new EngineError(1004, 'result evicted')
+    return { path: p.path, verdict: 'PASS' }
+  })
+  await s.getState().exportReport('html')
+  expect(client.count('report.export')).toBe(2); expect(client.count('dc.run')).toBe(2)
+  expect(client.last('report.export').params.dc_job_id).toBe('j2')
+  expect(s.getState().log.some(l => /evicted|re-ran|re-running/i.test(l.text))).toBe(true)
+})
+
+test('exportReport aborts quietly when the dialog is cancelled', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  platform.saveAnswer = null
+  await s.getState().exportReport('html')
+  expect(client.count('report.export')).toBe(0); expect(client.count('dc.run')).toBe(0)
+})
+
+test('probes add, remove, clear', () => {
+  const a = s.getState().addProbe('F.Cu', 1, 2); s.getState().addProbe('B.Cu', 3, 4)
+  expect(s.getState().probes).toHaveLength(2)
+  s.getState().removeProbe(a); expect(s.getState().probes).toHaveLength(1)
+  s.getState().clearProbes(); expect(s.getState().probes).toEqual([])
+})

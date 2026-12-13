@@ -20,6 +20,7 @@ export class EngineClient {
   private nextId = 1
   private pending = new Map<number, Pending>()
   private progressCbs = new Set<(p: DcProgress) => void>()
+  private closeCbs = new Set<(reason: string) => void>()
   private _state: 'ready' | 'stopped' = 'ready'
 
   constructor(private t: Transport, private log: (l: LogLine) => void = () => {}) {
@@ -53,6 +54,12 @@ export class EngineClient {
     return () => { this.progressCbs.delete(cb) }
   }
 
+  /** Fires once when the transport closes. Returns an unsubscribe function. */
+  onClose(cb: (reason: string) => void): () => void {
+    this.closeCbs.add(cb)
+    return () => { this.closeCbs.delete(cb) }
+  }
+
   private warn(text: string) { this.log({ t: Date.now(), level: 'warn', text }) }
 
   private handleLine(line: string) {
@@ -80,5 +87,8 @@ export class EngineClient {
       if (e.timer) clearTimeout(e.timer)
       e.reject(new EngineError(-1, 'engine stopped'))
     }
+    const cbs = [...this.closeCbs]
+    this.closeCbs.clear()
+    for (const cb of cbs) cb(reason)
   }
 }

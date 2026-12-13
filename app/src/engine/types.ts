@@ -145,6 +145,8 @@ export interface PlaneMapWire extends GridInfo {
 
 export interface ProjectInfo {
   path: string
+  /** absolute board path; the value project.save takes as `board` */
+  board_path: string
   board: BoardInfo
   rails: Rail[]
   overrides: Record<string, NetClass>
