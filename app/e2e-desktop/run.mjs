@@ -9,6 +9,11 @@
 // Prerequisites: `cargo install tauri-driver --locked`, apt `webkit2gtk-driver xvfb xdotool`, a debug app built with
 // `npx tauri build --debug --no-bundle` (src-tauri/binaries/ holds the frozen sidecar from engine/packaging/build_sidecar.py).
 // Only processes started here are stopped, by pid; the display number is a free one, never an existing display.
+// Process hygiene: the app (and through it the engine) and WebKitWebDriver are grandchildren of the processes spawned
+// here, so the descendants of tauri-driver are recorded as they appear (/proc ppid links, pid + start time) and, with
+// anything else that runs on this run's private display, are stopped by pid at the end: SIGTERM, SIGKILL after 3 s.
+// SIGINT, SIGTERM and uncaught exceptions run the same cleanup once.
+// Test hooks: DESKTOP_STOP_AFTER=<n> fails the run after step n; DESKTOP_FAIL_QUIT=1 makes driver.quit() throw.
 import { spawn, spawnSync, execFileSync } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync, chmodSync, cpSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -35,11 +40,83 @@ function freeDisplay() {
   for (let n = 140; n < 200; n++) if (!existsSync(`/tmp/.X11-unix/X${n}`) && !existsSync(`/tmp/.X${n}-lock`)) return n
   throw new Error('no free X display number')
 }
-const pgrepEmsolver = () => {
-  const r = spawnSync('pgrep', ['-f', 'emsolver'], { encoding: 'utf8' })
-  return r.stdout.split('\n').filter(Boolean).map(Number).filter((p) => p !== process.pid)
-}
 const procInfo = (pid) => { try { return readFileSync(`/proc/${pid}/cmdline`, 'latin1').replaceAll('\0', ' ').trim() } catch { return '(gone)' } }
+
+// ---- process tree bookkeeping (Linux /proc) -------------------------------------------------------------------------
+/** pid -> { ppid, state, start } for every process, from /proc/<pid>/stat (comm may hold spaces and parens: parse after the last ')'). */
+function procTable() {
+  const t = new Map()
+  for (const d of readdirSync('/proc')) {
+    if (!/^\d+$/.test(d)) continue
+    try {
+      const st = readFileSync(`/proc/${d}/stat`, 'latin1')
+      const f = st.slice(st.lastIndexOf(')') + 2).split(' ')
+      t.set(Number(d), { ppid: Number(f[1]), state: f[0], start: f[19] })
+    } catch { /* gone */ }
+  }
+  return t
+}
+/** Every descendant (any depth) of the given root pids, roots excluded. */
+function descendants(roots, table = procTable()) {
+  const kids = new Map()
+  for (const [pid, p] of table) { if (!kids.has(p.ppid)) kids.set(p.ppid, []); kids.get(p.ppid).push(pid) }
+  const out = [], todo = [...roots]
+  while (todo.length) for (const k of kids.get(todo.pop()) ?? []) { out.push(k); todo.push(k) }
+  return out
+}
+/** pids whose environment says they run on this run's private display (catches orphans that left the tree). */
+function onMyDisplay(table) {
+  const out = []
+  for (const pid of table.keys()) {
+    if (pid === process.pid) continue
+    try { if (readFileSync(`/proc/${pid}/environ`, 'latin1').split('\0').includes(`DISPLAY=${display}`)) out.push(pid) } catch { /* not ours to read */ }
+  }
+  return out
+}
+/** Everything this run owns, remembered by pid and start time so a reused pid is never mistaken for ours. */
+const tracked = new Map()
+function track(pids, table = procTable()) {
+  for (const pid of pids) { const p = table.get(pid); if (p && pid !== process.pid) tracked.set(pid, p.start) }
+}
+function snapshot() {
+  const table = procTable()
+  track(descendants(started.map(([, c]) => c.pid), table), table)
+  if (display) track(onMyDisplay(table), table)
+  track(started.map(([, c]) => c.pid), table)
+}
+const alive = (pid, table = procTable()) => { const p = table.get(pid); return !!p && p.state !== 'Z' && p.start === tracked.get(pid) }
+const sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+const pidsMatching = (pids, re) => pids.filter((p) => re.test(procInfo(p)))
+/** The app: a tracked descendant that runs APP_BIN. The engine processes: its descendants that run the spy wrapper or the frozen sidecar. */
+const esc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+const appPids = () => pidsMatching([...tracked.keys()].filter((p) => alive(p)), new RegExp(esc(APP_BIN)))
+const engineRe = () => new RegExp(`${esc(work)}|${esc(SIDECAR)}`)
+const enginePids = () => {
+  snapshot()
+  const apps = appPids()
+  return pidsMatching(descendants(apps).filter((p) => alive(p)), engineRe())
+}
+
+let cleaned = false
+/** Stop everything this run started, by pid: SIGTERM, then SIGKILL after 3 s. Runs once; synchronous so signal handlers can use it. */
+function cleanup() {
+  if (cleaned) return
+  cleaned = true
+  try { snapshot() } catch { /* best effort */ }
+  const live = () => { const t = procTable(); return [...tracked.keys()].filter((p) => alive(p, t)) }
+  let pids = live()
+  const order = (a) => a.sort((x, y) => y - x) // newest first: children before parents
+  for (const p of order(pids)) { try { process.kill(p, 'SIGTERM') } catch { /* gone */ } }
+  for (let i = 0; i < 30 && (pids = live()).length; i++) sleepSync(100)
+  for (const p of order(pids)) { log(`SIGKILL pid ${p}: ${procInfo(p).slice(0, 80)}`); try { process.kill(p, 'SIGKILL') } catch { /* gone */ } }
+  for (let i = 0; i < 20 && live().length; i++) sleepSync(100)
+  const left = live()
+  log(left.length ? `STILL ALIVE: ${left.join(' ')}` : `stopped ${tracked.size} process(es) started by this run`)
+  if (work && !process.env.DESKTOP_KEEP) rmSync(work, { recursive: true, force: true })
+  else if (work) log(`kept ${work}`)
+}
+for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { log(`${sig}: cleaning up`); cleanup(); process.exit(130) })
+process.on('uncaughtException', (e) => { log(`uncaught: ${e?.stack ?? e}`); cleanup(); process.exit(1) })
 
 function start(name, cmd, args, env) {
   const child = spawn(cmd, args, { env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] })
@@ -84,23 +161,26 @@ async function menu(top, item) {
 }
 const statusText = () => text('[role=status][aria-label="Status bar"]')
 
-/** Type `path` into the native GTK file chooser that is open on the private display, then confirm. */
+/** ids of the visible windows on the private display whose title matches `re`. */
+function windowsNamed(re) {
+  const env = { ...process.env, DISPLAY: display }
+  const r = spawnSync('xdotool', ['search', '--onlyvisible', '--class', '.'], { env, encoding: 'utf8' })
+  return r.stdout.split('\n').filter(Boolean).filter((id) => re.test(spawnSync('xdotool', ['getwindowname', id], { env, encoding: 'utf8' }).stdout.trim()))
+}
+const DIALOG = /^(Open|Save|Select)/i
+
+/** Type `path` into the native GTK file chooser that is open on the private display, then confirm and wait until it is gone. */
 async function gtkDialog(path) {
-  const win = await waitFor('the GTK file dialog', () => {
-    const r = spawnSync('xdotool', ['search', '--onlyvisible', '--class', '.'], { env: { ...process.env, DISPLAY: display }, encoding: 'utf8' })
-    for (const id of r.stdout.split('\n').filter(Boolean)) {
-      const name = spawnSync('xdotool', ['getwindowname', id], { env: { ...process.env, DISPLAY: display }, encoding: 'utf8' }).stdout.trim()
-      if (/^(Open|Save|Select)/i.test(name)) return id
-    }
-    return null
-  })
+  const win = await waitFor('the GTK file dialog to appear (a visible window titled Open/Save/Select on the private display)', () => windowsNamed(DIALOG)[0])
   xdo('windowfocus', '--sync', win)
-  await sleep(400)
-  xdo('key', '--clearmodifiers', 'ctrl+l')
   await sleep(200)
-  xdo('type', '--clearmodifiers', '--delay', '15', path)
+  xdo('key', '--clearmodifiers', 'ctrl+l')
+  // the location entry has the focus once the typed text shows up in the dialog; give GTK a beat to build it, then type
   await sleep(300)
+  xdo('type', '--clearmodifiers', '--delay', '15', path)
+  await sleep(200)
   xdo('key', '--clearmodifiers', 'Return')
+  await waitFor(`the GTK file dialog (window ${win}) to close after typing ${path}`, () => !windowsNamed(DIALOG).includes(win), 15_000)
 }
 
 const spyLines = () => (existsSync(join(work, 'rpc.log')) ? readFileSync(join(work, 'rpc.log'), 'utf8').split('\n').filter(Boolean) : [])
@@ -112,6 +192,8 @@ async function step(name, fn) {
     await fn()
     results.push([name, 'ok', Date.now() - t0])
     log(`ok   ${name} (${Date.now() - t0} ms)`)
+    snapshot()
+    if (process.env.DESKTOP_STOP_AFTER && name.startsWith(`${process.env.DESKTOP_STOP_AFTER}.`)) throw new Error(`stopped after step ${process.env.DESKTOP_STOP_AFTER} (DESKTOP_STOP_AFTER test hook)`)
   } catch (e) {
     results.push([name, 'FAIL', Date.now() - t0, e.message])
     log(`FAIL ${name}: ${e.message}`)
@@ -122,7 +204,6 @@ async function step(name, fn) {
 
 async function main() {
   for (const p of [APP_BIN, SIDECAR]) check(existsSync(p), `${p} is missing: build it first (see the header of this file)`)
-  const baseline = pgrepEmsolver()
   work = mkdtempSync(join(tmpdir(), 'copperem-desktop-'))
   // the demo project on a copy: the repo's demo files stay byte-identical
   const demo = join(work, 'demo')
@@ -147,11 +228,13 @@ async function main() {
   }
   start('tauri-driver', process.env.TAURI_DRIVER || 'tauri-driver', ['--port', String(port), '--native-port', String(port + 1000), '--native-driver', process.env.WEBKIT_DRIVER || '/usr/bin/WebKitWebDriver'], env)
   await waitFor('tauri-driver', async () => (await fetch(`http://127.0.0.1:${port}/status`)).ok)
+  snapshot()
 
   driver = await new Builder().usingServer(`http://127.0.0.1:${port}/`).withCapabilities({
     browserName: 'wry', 'tauri:options': { application: APP_BIN },
   }).build()
   await driver.manage().setTimeouts({ implicit: 0, pageLoad: 60_000, script: 30_000 })
+  snapshot()
 
   try {
     await step('1. launch: status bar Ready with engine 0.1.0', async () => {
@@ -195,13 +278,15 @@ async function main() {
     })
 
     await step('4. Window > Restart engine re-opens the project, the solver log has no error line', async () => {
-      const pidsBefore = pgrepEmsolver()
+      const pidsBefore = enginePids()
+      check(pidsBefore.length > 0, 'no engine process descends from the app before the restart')
       const mark = methods().length
       await menu('Window', /^Restart engine/)
       await waitFor('the restart to re-open the board', () => methods().slice(mark).includes('board.open'), 60_000)
       await waitFor('Ready after the restart', async () => /Ready · engine 0\.1\.0/.test(await statusText()), 60_000)
-      const pidsAfter = pgrepEmsolver()
-      check(pidsAfter.some((p) => !pidsBefore.includes(p)), 'no new engine process after the restart')
+      const pidsAfter = enginePids()
+      check(pidsAfter.some((p) => !pidsBefore.includes(p)), `no new engine process after the restart (before ${pidsBefore}, after ${pidsAfter})`)
+      check(pidsBefore.every((p) => !alive(p)), `the old engine is still running: ${pidsBefore.filter((p) => alive(p))}`)
       await clickText('[role=tablist][aria-label="Dock"] [role=tab]', /^Solver log/)
       await sleep(400)
       const logText = await driver.executeScript(() => [...document.querySelectorAll('[data-dock-body] *')].map((e) => e.children.length ? '' : e.textContent).join('\n'))
@@ -218,40 +303,47 @@ async function main() {
       const handles = await driver.getAllWindowHandles()
       const other = handles.find((h) => h !== main)
       await driver.switchTo().window(other)
-      const html = await driver.executeScript(() => document.documentElement.outerHTML)
-      check(/FAIL/.test(html), 'the report window does not show the report')
+      // The stylesheet of every report names `.verdict.FAIL`, so the page source proves nothing: read the verdict word and
+      // the finding ids from the rendered elements of the report window.
+      const dom = await waitFor('the report to render in its window', () => driver.executeScript(() => {
+        const w = document.querySelector('.verdict .word')
+        return w ? { verdict: w.textContent, findings: [...document.querySelectorAll('.finding .n')].map((e) => e.textContent) } : null
+      }), 30_000)
+      check(dom.verdict === 'FAIL', `the report window's verdict word is ${JSON.stringify(dom.verdict)}, not FAIL`)
+      check(dom.findings.includes('IR-001'), `the report window lists no finding IR-001: ${JSON.stringify(dom.findings)}`)
       await shot('5-report')
       await driver.close() // the report window only
       await driver.switchTo().window(main)
       check(existsSync(join(work, 'report.html')), 'the report file was not written')
+      // and the file itself: verdict word element, and IR-001 inside the Findings section (not the stylesheet)
+      const html = readFileSync(join(work, 'report.html'), 'utf8')
+      check(/<div class="word">FAIL<\/div>/.test(html), 'report.html: the verdict word is not FAIL')
+      const findings = html.slice(html.indexOf('<h2>Findings</h2>'), html.indexOf('<h2>Warnings</h2>'))
+      check(/<span class="n">IR-001<\/span>/.test(findings), 'report.html: no finding IR-001 in the Findings section')
+      check(methods().includes('report.export'), 'the spy saw no report.export')
     })
 
-    await step('6. close: no app and no emsolver process is left', async () => {
-      const mine = pgrepEmsolver().filter((p) => !baseline.includes(p))
-      check(mine.length > 0, 'no engine process was running before close')
+    await step('6. close: no app and no engine process of this run is left', async () => {
+      const apps = appPids(), engines = enginePids()
+      check(apps.length > 0, 'no app process of this run was found before close')
+      check(engines.length > 0, 'no engine process descends from the app before close')
       await driver.close() // the last window: the app exits
       driver = null
-      await waitFor('the engine processes to be gone', () => pgrepEmsolver().filter((p) => !baseline.includes(p)).length === 0, 20_000)
-      const app = spawnSync('pgrep', ['-f', APP_BIN], { encoding: 'utf8' }).stdout.split('\n').filter(Boolean)
-      check(app.length === 0, `the app is still running: ${app.map((p) => procInfo(p)).join('; ')}`)
+      // only this run's own processes count: the app pids and the engine pids recorded above, not any emsolver on the host
+      await waitFor('the app and its engine processes to be gone', () => [...apps, ...engines].every((p) => !alive(p)), 20_000)
     })
   } finally {
-    if (driver) { try { await driver.quit() } catch { /* the session is already gone */ } }
+    if (driver) {
+      try {
+        if (process.env.DESKTOP_FAIL_QUIT) throw new Error('driver.quit() failed (DESKTOP_FAIL_QUIT test hook)')
+        await driver.quit()
+      } catch (e) { log(`driver.quit(): ${e.message}`) }
+    }
   }
-  return baseline
 }
 
 let failed = false
-try { await main() } catch (e) { failed = true; log(`stopped: ${e.message}`) } finally {
-  // stop exactly what this script started, by pid; then check nothing of ours is left
-  for (const [name, child] of started.reverse()) {
-    if (child.exitCode === null && child.signalCode === null) { try { process.kill(child.pid, 'SIGTERM') } catch { /* gone */ } }
-    log(`stopped ${name} (pid ${child.pid})`)
-  }
-  await sleep(500)
-  if (work && !process.env.DESKTOP_KEEP) rmSync(work, { recursive: true, force: true })
-  else if (work) log(`kept ${work}`)
-}
+try { await main() } catch (e) { failed = true; log(`stopped: ${e.message}`) } finally { cleanup() }
 console.log('\n' + results.map(([n, s, ms, e]) => `${s.padEnd(4)} ${n} (${ms} ms)${e ? `\n     ${e}` : ''}`).join('\n'))
 console.log(failed || results.some((r) => r[1] !== 'ok') ? '\nDESKTOP E2E: FAILED' : `\nDESKTOP E2E: ${results.length} steps passed`)
 process.exit(failed ? 1 : 0)

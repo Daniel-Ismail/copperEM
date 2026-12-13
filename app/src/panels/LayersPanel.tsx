@@ -43,7 +43,7 @@ export function LayersPanel() {
                 cursor: 'pointer', background: active ? '#23272D' : 'transparent', color: active ? '#FFFFFF' : shown ? '#D4D8DE' : '#6A717B',
                 fontWeight: active ? 600 : 400,
               }}>
-              <span style={{ width: 24, height: 6, flex: '0 0 24px', background: layerColor(l), opacity: shown ? 1 : 0.35 }} />
+              <span data-swatch={l} style={{ width: 24, height: 6, flex: '0 0 24px', background: layerColor(l), opacity: shown ? 1 : 0.35 }} />
               <span data-layer-label style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{`L${i + 1} ${l} · ${roles[l] ?? 'signal'}`}</span>
               {active && (
                 <span style={{ flex: '0 0 auto', fontSize: 9.5, fontWeight: 600, letterSpacing: '.04em', color: '#0E1620', background: 'var(--accent)', padding: '0 4px', borderRadius: 2 }}>ACTIVE</span>

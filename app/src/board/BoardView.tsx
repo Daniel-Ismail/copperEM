@@ -76,6 +76,12 @@ function mapOf(r: DcResult, layer: string, j: boolean): Float32Array | undefined
  * The board canvas: WebGL copper and heatmap, a 2-D layer for edge / silkscreen / outlines, and the DOM overlays.
  * KiCad-like interaction; camera, selection, tool, probes, cursor and hint live in the store.
  */
+/** DEV only: count one rendered frame for the e2e tests' "frame rendered" wait. */
+function devFrameDone() {
+  const b = (window as unknown as { __emsolverBoard?: { frames: number } }).__emsolverBoard
+  if (b) b.frames++
+}
+
 export function BoardView({ rendererFactory }: { rendererFactory?: (c: HTMLCanvasElement) => BoardRenderer }) {
   const store = useAppStore()
   const { project, geometry, classes, buses, view, camera, tool, selection, probes, dc } = useApp(useShallow((s) => ({
@@ -162,9 +168,17 @@ export function BoardView({ rendererFactory }: { rendererFactory?: (c: HTMLCanva
     const sz = live.current.size
     if (!cam || !sz || sz.w <= 0 || sz.h <= 0) return
     rendererRef.current?.render(cam, sz.w, sz.h, sz.dpr)
+    if (import.meta.env.DEV) devFrameDone()
     const ctx = decorRef.current?.getContext('2d')
     if (ctx && decor.current) drawDecor(ctx, { ...decor.current, cam, w: sz.w, h: sz.h, dpr: sz.dpr })
   }, [store])
+  // DEV only (Playwright): `frames` counts rendered frames, `idle()` is true when no frame is pending.
+  useEffect(() => {
+    if (!import.meta.env.DEV) return
+    const w = window as unknown as { __emsolverBoard?: { frames: number; idle: () => boolean } }
+    w.__emsolverBoard = { frames: 0, idle: () => !dirty.current && !raf.current }
+    return () => { delete w.__emsolverBoard }
+  }, [])
   const invalidate = useCallback(() => {
     dirty.current = true
     if (!raf.current) raf.current = requestAnimationFrame(frame)
