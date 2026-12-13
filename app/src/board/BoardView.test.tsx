@@ -547,3 +547,85 @@ test('rulers: 18 px top and 34 px left, labelled in mm with a cursor mark', () =
   expect(screen.getByTestId('ruler-top-mark')).toBeTruthy()
   expect(screen.getByTestId('ruler-left-mark')).toBeTruthy()
 })
+
+// ---- fix round 1 (R20): provenance, hidden layers, shift double-click ---------------------------------------------
+
+function hover(root: Element, x: number, y: number) {
+  fireEvent.pointerMove(root, { clientX: x, clientY: y, pointerId: 1 })
+}
+async function probeAt(root: Element, x: number, y: number) {
+  fireEvent.keyDown(root, { key: 'p' })
+  const [sx, sy] = worldToScreen(cam(), W, H, x, y)
+  click(root, sx, sy)
+}
+
+test('probe and tooltip values carry STALE when results are stale', async () => {
+  await store.getState().runDc()
+  const { root } = mount()
+  await probeAt(root, 25, 20)
+  expect(within(screen.getByTestId('probes')).queryByText('STALE')).toBeNull()
+  act(() => store.getState().markBoardChanged())
+  // overlay is 'none': no legend, so the tags must sit on the numbers themselves
+  expect(store.getState().view.overlay).toBe('none')
+  expect(screen.queryByTestId('legend')).toBeNull()
+  expect(within(screen.getByTestId('probes')).getByText('STALE')).toBeTruthy()
+  fireEvent.keyDown(root, { key: 's' })
+  hitStub.hit.mockReturnValue(track('VDD'))
+  const [sx, sy] = worldToScreen(cam(), W, H, 25, 20)
+  hover(root, sx, sy)
+  expect(within(screen.getByRole('tooltip')).getByText('STALE')).toBeTruthy()
+})
+
+test('tooltip shows NOT CONVERGED for an unconverged result', async () => {
+  client.on('dc.result', { ...dcWire, converged: false })
+  await store.getState().runDc()
+  const { root } = mount()
+  hitStub.hit.mockReturnValue(track('VDD'))
+  const [sx, sy] = worldToScreen(cam(), W, H, 25, 20)
+  hover(root, sx, sy)
+  expect(within(screen.getByRole('tooltip')).getByText('NOT CONVERGED')).toBeTruthy()
+  expect(within(screen.getByRole('tooltip')).queryByText('STALE')).toBeNull()
+})
+
+test('an unvalidated warning tags the tooltip UNVALIDATED', async () => {
+  client.on('dc.result', { ...dcWire, warnings: [{ text: 'x', severity: 'unvalidated' }] })
+  await store.getState().runDc()
+  const { root } = mount()
+  hitStub.hit.mockReturnValue(track('VDD'))
+  const [sx, sy] = worldToScreen(cam(), W, H, 25, 20)
+  hover(root, sx, sy)
+  expect(within(screen.getByRole('tooltip')).getByText('UNVALIDATED')).toBeTruthy()
+})
+
+test('a hidden active layer is not hit', () => {
+  const { root } = mount()
+  hitStub.hit.mockReturnValue(track('SIG'))
+  click(root, 300, 200)
+  expect(store.getState().selection.nets).toEqual(['SIG'])
+  act(() => { store.getState().clearSelection(); store.getState().setView({ visible: { ...store.getState().view.visible, 'In2.Cu': false } }) })
+  hover(root, 300, 200)
+  expect(screen.queryByRole('tooltip')).toBeNull()
+  click(root, 300, 200)
+  expect(store.getState().selection.nets).toEqual([])
+})
+
+test('Shift double-click adds the whole bus without toggling', () => {
+  const { root } = mount()
+  // a net outside a bus, already selected: the two clicks and the dblclick must leave it selected
+  act(() => store.getState().select('net', 'SIG'))
+  hitStub.hit.mockReturnValue(track('SIG'))
+  click(root, 300, 200, { shiftKey: true })
+  click(root, 300, 200, { shiftKey: true })
+  fireEvent.doubleClick(root, { clientX: 300, clientY: 200, shiftKey: true })
+  expect(store.getState().selection.nets).toEqual(['SIG'])
+  // a bus: partly selected first
+  act(() => store.getState().select('net', 'DDR_DQ0'))
+  hitStub.hit.mockReturnValue(track('DDR_DQ1'))
+  click(root, 300, 200, { shiftKey: true })
+  click(root, 300, 200, { shiftKey: true })
+  fireEvent.doubleClick(root, { clientX: 300, clientY: 200, shiftKey: true })
+  expect([...store.getState().selection.nets].sort()).toEqual(['DDR_DQ0', 'DDR_DQ1'])
+  // plain double-click replaces
+  fireEvent.doubleClick(root, { clientX: 300, clientY: 200 })
+  expect([...store.getState().selection.nets].sort()).toEqual(['DDR_DQ0', 'DDR_DQ1'])
+})

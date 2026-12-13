@@ -1,5 +1,7 @@
+import { Tag } from './Tag'
+
 type ToScreen = (x: number, y: number) => [number, number]
-export type ProbeMark = { id: number; x: number; y: number; label: string }
+export type ProbeMark = { id: number; x: number; y: number; label: string; tags?: string[] }
 
 const CHAR_PX = 6.7
 const FULL: React.CSSProperties = { position: 'absolute', inset: 0, display: 'block', pointerEvents: 'none' }
@@ -18,14 +20,14 @@ export function Probes({ probes, toScreen, w, h }: { probes: ProbeMark[]; toScre
           </g>
         ))}
       </svg>
-      {marks.map(({ id, label, s: [sx, sy] }) => {
-        const flip = sx + 10 + label.length * CHAR_PX + 9 > w - 12
+      {marks.map(({ id, label, tags = [], s: [sx, sy] }) => {
+        const flip = sx + 10 + (label.length + tags.reduce((n, t) => n + t.length + 1, 0)) * CHAR_PX + 9 > w - 12
         return (
           <div key={id} className="mono" style={{
             position: 'absolute', top: sy - 9, ...(flip ? { right: w - (sx - 10) } : { left: sx + 10 }), height: 18,
             boxSizing: 'border-box', padding: '0 4px', lineHeight: '16px', fontSize: 11, color: '#FFFFFF', whiteSpace: 'nowrap',
             background: 'rgba(11,12,14,.88)', border: '1px solid rgba(255,255,255,.45)',
-          }}>{label}</div>
+          }}>{label}{tags.map((t) => <Tag key={t} text={t} />)}</div>
         )
       })}
     </div>
