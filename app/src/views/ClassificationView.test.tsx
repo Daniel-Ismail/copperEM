@@ -51,7 +51,7 @@ const statusOf = (name: string) => within(row(name)).getByTestId('status')
 
 const pdn = (over: Partial<PdnResult> = {}): PdnResult => ({
   f: [1e5, 1e6, 1e7, 1e8, 1e9], z: [0.002, 0.004, 0.0119, 0.006, 0.05], z_lo: [], z_hi: [], z_target: 0.0085, f_max: 1e8,
-  markers: { M1: null, M2: [1e8, 0.006], M3: null }, unconfirmed: false, warnings: [], decaps: [], share: {}, z_elem: {}, findings: [], ...over,
+  markers: { M1: null, M2: [1e8, 0.006], M3: null }, unconfirmed: [], warnings: [], decaps: [], share: {}, z_elem: {}, findings: [], ...over,
 })
 const dcResult = (over: Record<string, unknown> = {}) => ({ converged: true, delta: 0, h_mm: 0.5, max_drop_v: 0.0355, band_v: 0.0255, budget_v: 0.0255, passed: true, warnings: [], findings: [], ...over })
 const solve = (dc: Record<string, unknown> = {}, p: Partial<PdnResult> = {}, stale = false) =>
@@ -173,7 +173,7 @@ test('a PDN target violation shows Fail', async () => {
 
 test('rail with unconfirmed models is Not signed off, never Pass', async () => {
   await setup(NETS, NETS)
-  await solve({}, { unconfirmed: true })
+  await solve({}, { unconfirmed: ["VRM model"] })
   mount()
   expect((statusOf('+0V85_CORE')).textContent).toContain('Not signed off')
   expect((statusOf('+0V85_CORE')).textContent).not.toContain('Pass')
@@ -205,7 +205,7 @@ test('rail whose class is unconfirmed is Not signed off', async () => {
 
 test('the rail net shows its spec and worst results with provenance; other nets show a dash', async () => {
   await setup(NETS, NETS)
-  await solve({ converged: false }, { unconfirmed: true }, true)
+  await solve({ converged: false }, { unconfirmed: ["VRM model"] }, true)
   mount()
   const r = row('+0V85_CORE')
   expect((r).textContent).toContain('±25.5 mV')
@@ -312,4 +312,11 @@ test('worst result shows pending confirmation for an unconfirmed decap group', a
   await solve({}, { decaps: [{ confirmed: false }] as never })
   mount()
   expect(within(row('+0V85_CORE')).getByText(/pending confirmation/)).toBeTruthy()
+})
+
+test('classification worst result shows no pending confirmation when unconfirmed is empty and decaps are confirmed', async () => {
+  await setup(NETS, NETS)
+  await solve({}, { unconfirmed: [], decaps: [{ confirmed: true }] as never })
+  mount()
+  expect(within(row('+0V85_CORE')).queryByText(/pending confirmation/)).toBeNull()
 })

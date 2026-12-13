@@ -7,6 +7,7 @@ import { eng } from '../format'
 import { Section, hasUnvalidated, useRail } from '../panels/common'
 import { fmtEng, nearestIndex } from '../plots/axes'
 import { ZPlot, bankColour } from '../plots/ZPlot'
+import { pdnUnconfirmed } from '../nets/status'
 import { useApp, useAppStore } from '../store/context'
 import type { PlaneMap } from '../store/store'
 
@@ -20,6 +21,7 @@ function useProvenance(): string[] {
     return [...(s.pdn.stale ? ['STALE'] : []), ...(r && hasUnvalidated(r.warnings) ? ['UNVALIDATED'] : [])]
   }))
 }
+const Pending = () => <span style={{ color: 'var(--warn)', marginLeft: 8, font: '11px var(--font-ui)' }}>pending confirmation</span>
 const Tags = ({ tags }: { tags: string[] }) => <>{tags.map((t) => <Tag key={t} text={t} />)}</>
 
 /** Marker interpretation: the engine finding of the matching rule at the marker's frequency, else a fixed text. */
@@ -41,6 +43,7 @@ const TD: React.CSSProperties = {
 }
 
 function MarkersTable({ r, tags }: { r: PdnResult; tags: string[] }) {
+  const pending = pdnUnconfirmed(r)
   const rows = (['M1', 'M2', 'M3'] as const).map((id) => {
     const m = r.markers[id]
     const none = id === 'M1' ? 'not reached' : 'no plane'
@@ -48,14 +51,14 @@ function MarkersTable({ r, tags }: { r: PdnResult; tags: string[] }) {
   })
   return (
     <table aria-label="Markers" style={{ width: '100%', borderCollapse: 'collapse', tableLayout: 'fixed' }}>
-      <colgroup><col style={{ width: 64 }} /><col style={{ width: 170 }} /><col /></colgroup>
+      <colgroup><col style={{ width: 64 }} /><col style={{ width: 320 }} /><col /></colgroup>
       <thead><tr><th style={TH} scope="col">Marker</th><th style={TH} scope="col">Frequency</th><th style={TH} scope="col">Interpretation</th></tr></thead>
       <tbody>
         {rows.map(({ id, m, text }) => (
           <tr key={id}>
             <td className="mono" style={TD}>{id}</td>
             <td className="mono" style={{ ...TD, maxWidth: 'none', overflow: 'visible' }}>
-              {m ? <>{fmtEng(m[0], 'Hz')}<span style={{ color: 'var(--muted)', marginLeft: 10 }}>{fmtEng(m[1], 'Ω')}</span><Tags tags={tags} /></> : DASH}
+              {m ? <>{fmtEng(m[0], 'Hz')}<span style={{ color: 'var(--muted)', marginLeft: 10 }}>{fmtEng(m[1], 'Ω')}</span><Tags tags={tags} />{pending && <Pending />}</> : DASH}
             </td>
             <td style={{ ...TD, color: 'var(--text-2)' }} title={text}>{text}</td>
           </tr>
@@ -67,7 +70,7 @@ function MarkersTable({ r, tags }: { r: PdnResult; tags: string[] }) {
 
 function DecapTable({ r }: { r: PdnResult }) {
   const names = Object.keys(r.z_elem)
-  const vrmPending = Array.isArray(r.unconfirmed) && r.unconfirmed.includes('VRM model')
+  const vrmPending = r.unconfirmed.includes('VRM model')
   const source = (confirmed: boolean, text: string) => (
     <span style={{ color: confirmed ? 'var(--ok)' : 'var(--warn)' }}>{text} · {confirmed ? 'confirmed' : 'pending confirmation'}</span>
   )
@@ -129,7 +132,7 @@ function CursorCard({ r, idx, tags }: { r: PdnResult; idx: number | undefined; t
         <div style={{ color: 'var(--muted)' }}>{fmtEng(f, 'Hz')}</div>
         <div style={{ display: 'flex', alignItems: 'baseline', whiteSpace: 'nowrap' }}>
           <span className="mono" style={{ font: '500 20px var(--font-mono)', color: inBand && d > 0 ? 'var(--fail-text)' : 'var(--text)' }}>{fmtEng(z, 'Ω')}</span>
-          <Tags tags={tags} />
+          <Tags tags={tags} />{pdnUnconfirmed(r) && <Pending />}
         </div>
         <Sub>{inBand ? `${fmtEng(Math.abs(d), 'Ω')} ${d > 0 ? 'over' : 'under'} target` : `above f_max ${fmtEng(r.f_max, 'Hz')}`}</Sub>
       </>
@@ -203,6 +206,7 @@ function ShareCard({ r, idx }: { r: PdnResult; idx: number | undefined }) {
   return (
     <Section title="Share of current at cursor">
       <div style={{ padding: '8px 12px', display: 'flex', flexDirection: 'column', gap: 7 }}>
+        <div style={{ color: 'var(--muted)', fontSize: 10.5, lineHeight: 1.4, whiteSpace: 'normal' }}>|I element| / |I port|; above 100 % near anti-resonance, where current circulates between elements</div>
         {idx === undefined && <span style={{ color: 'var(--muted)' }}>Hover the plot.</span>}
         {rows.map(({ name, v }) => (
           <div key={name} data-testid="share-row" data-name={name} style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
@@ -221,9 +225,10 @@ function ShareCard({ r, idx }: { r: PdnResult; idx: number | undefined }) {
 function DerivationCard({ r }: { r: PdnResult }) {
   const rail = useRail()
   const v = rail?.voltage ?? 0, pct = rail?.ripple_pct ?? 0
-  const row = (k: string, val: string) => (
+  const row = (k: string, val: string, note?: string) => (
     <div style={{ display: 'flex', gap: 12, minHeight: 20, alignItems: 'baseline', whiteSpace: 'nowrap' }}>
       <span style={{ color: 'var(--muted)', flex: '0 0 96px' }}>{k}</span><span className="mono" style={{ color: '#D4D8DE' }}>{val}</span>
+      {note && <span className="mono" style={{ color: 'var(--muted)', fontSize: 10.5 }}>{note}</span>}
     </div>
   )
   return (
@@ -232,7 +237,7 @@ function DerivationCard({ r }: { r: PdnResult }) {
         {row('Rail', `${v.toFixed(3)} V`)}
         {row('Ripple budget', `${Number(pct.toPrecision(3))} % = ${eng(v * pct / 100, 'V')}`)}
         {row('Load step', eng(rail?.load_step_a ?? 0, 'A'))}
-        {row('Z target', fmtEng(r.z_target, 'Ω'))}
+        {row('Z target', fmtEng(r.z_target, 'Ω'), 'V · ripple / ΔI')}
         {row('Valid to', `${fmtEng(r.f_max, 'Hz')} (rail f_max)`)}
       </div>
     </Section>
