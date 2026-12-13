@@ -176,6 +176,7 @@ export type Verdict = 'PASS' | 'FAIL' | 'NOT SIGNED OFF'
 export interface Methods {
   'engine.version': { params: Record<string, never>; result: { version: string } }
   'board.open': { params: { path: string }; result: BoardInfo }
+  'board.close': { params: { board_id: string }; result: { closed: boolean } }
   'project.open': { params: { path: string }; result: ProjectInfo }
   'project.save': {
     params: { path: string; board: string; rails: Rail[]; overrides: Record<string, NetClass> }
@@ -194,7 +195,7 @@ export interface Methods {
     result: PlaneMapWire
   }
   'report.export': {
-    params: { board_id: string; rail: Rail; dc_job_id: string; path: string; project_name?: string }
-    result: { path: string; verdict: Verdict }
+    params: { board_id: string; rail: Rail; dc_job_id: string; path: string; project_name?: string; overrides?: Record<string, NetClass> }
+    result: { path: string; verdict: Verdict; warn_findings?: number }
   }
 }

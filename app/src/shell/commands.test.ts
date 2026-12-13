@@ -1,0 +1,116 @@
+import { FakeClient } from '../store/fakeClient'
+import { createAppStore, type AppStore } from '../store/store'
+import type { Platform } from '../platform/platform'
+import type { Rail } from '../engine/types'
+import { buildMenus, makeCommands, menuState, type UnsavedAnswer } from './commands'
+import type { Menu, MenuItem } from './MenuBar'
+
+const rail: Rail = { net: 'VDD', voltage: 0.85, source: { ref: 'U3' }, sinks: [{ ref: 'U1', current_a: 9 }] }
+const board = { board_id: 'b1', layers: ['F.Cu'], nets: ['GND', 'VDD'], warnings: [], outline_mm: [], stackup: [], footprints: [] }
+
+let client: FakeClient
+let store: AppStore
+let platform: Platform & { open: string | null; save: string | null }
+let answers: UnsavedAnswer[]
+let asked: number
+
+function script(c: FakeClient) {
+  c.on('project.open', (p: { path: string }) => ({ path: p.path, board_path: '/p/demo.kicad_pcb', board, rails: [rail], overrides: {} }))
+  c.on('board.open', board)
+  c.on('board.geometry', (p: { layer: string }) => ({ layer: p.layer, nets: {}, tracks: [], vias: [], pads: [], arcs: [], zones: [] }))
+  c.on('nets.classify', [])
+  c.on('board.close', { closed: true })
+  c.on('project.save', (p: { path: string }) => ({ path: p.path, sha256: 'x' }))
+  c.on('dc.run', { job_id: 'j1' })
+  c.on('dc.result', () => new Promise(() => {}))
+}
+
+beforeEach(async () => {
+  client = new FakeClient(); script(client)
+  platform = {
+    open: '/p/other.project.toml', save: '/p/saved.project.toml',
+    openFileDialog: vi.fn(async () => platform.open),
+    saveFileDialog: vi.fn(async () => platform.save),
+    watchFile: async () => () => {},
+    printReport: async () => {},
+  }
+  store = createAppStore(client.asClient(), platform)
+  answers = []; asked = 0
+  await store.getState().openProject('/p/demo.project.toml')
+})
+
+const cmds = () => makeCommands(store, platform, async () => client.asClient(), async () => { asked++; return answers.shift() ?? 'cancel' })
+const dirty = () => store.getState().updateRail(0, { voltage: 0.9 })
+
+test('a clean project opens another without asking', async () => {
+  await cmds().openProject()
+  expect(asked).toBe(0)
+  expect(client.last('project.open').params.path).toBe('/p/other.project.toml')
+})
+
+test('unsaved changes: Cancel opens nothing and keeps the edits (I7)', async () => {
+  dirty()
+  answers = ['cancel']
+  await cmds().openProject()
+  await cmds().openBoard()
+  expect(asked).toBe(2)
+  expect(platform.openFileDialog).not.toHaveBeenCalled()
+  expect(client.count('project.open')).toBe(1); expect(client.count('board.open')).toBe(0)
+  expect(store.getState().project!.dirty).toBe(true); expect(store.getState().project!.rails[0].voltage).toBe(0.9)
+})
+
+test('unsaved changes: Discard opens without saving (I7)', async () => {
+  dirty()
+  answers = ['discard']
+  await cmds().openBoard()
+  expect(client.count('project.save')).toBe(0)
+  expect(client.count('board.open')).toBe(1)
+  expect(store.getState().project!.dirty).toBe(false)
+})
+
+test('unsaved changes: Save saves first, then opens; a cancelled save opens nothing (I7)', async () => {
+  dirty()
+  answers = ['save']
+  await cmds().openProject()
+  expect(client.last('project.save').params).toMatchObject({ path: '/p/demo.project.toml', rails: [{ voltage: 0.9 }] })
+  expect(client.last('project.open').params.path).toBe('/p/other.project.toml')
+  // a board without a project file: Save asks where; cancelling that dialog cancels the open
+  platform.open = '/p/b.kicad_pcb'
+  await cmds().openBoard()
+  dirty()
+  platform.save = null
+  answers = ['save']
+  await cmds().openBoard()
+  expect(client.count('board.open')).toBe(1)
+  expect(store.getState().project!.dirty).toBe(true)
+})
+
+test('confirmClose: closes at once when clean, asks when dirty, and a failed save keeps the window (I7)', async () => {
+  const c = cmds()
+  expect(await c.confirmClose()).toBe(true); expect(asked).toBe(0)
+  dirty()
+  answers = ['cancel']; expect(await c.confirmClose()).toBe(false)
+  answers = ['discard']; expect(await c.confirmClose()).toBe(true)
+  client.fail('project.save', 1002, 'read-only')
+  answers = ['save']; expect(await c.confirmClose()).toBe(false)
+  client.on('project.save', (p: { path: string }) => ({ path: p.path, sha256: 'x' }))
+  answers = ['save']; expect(await c.confirmClose()).toBe(true)
+  expect(store.getState().project!.dirty).toBe(false)
+})
+
+const item = (menus: Menu[], top: string, label: RegExp): MenuItem => {
+  const m = menus.find(x => x.label === top)!
+  return m.items.find((i): i is MenuItem => i !== 'separator' && label.test(i.label))!
+}
+
+test('Window > Restart engine stays enabled while a run is in progress and says it stops the run (I6)', async () => {
+  const c = cmds()
+  const idle = buildMenus(menuState(store.getState()), c, () => {})
+  expect(item(idle, 'Window', /Restart/)).toMatchObject({ label: 'Restart engine' })
+  expect(item(idle, 'Window', /Restart/).disabled).toBeFalsy()
+  void store.getState().runDc()
+  await vi.waitFor(() => expect(store.getState().running).toBe('dc'))
+  const busy = buildMenus(menuState(store.getState()), c, () => {})
+  expect(item(busy, 'Window', /restart/i)).toMatchObject({ label: 'Stop run and restart engine' })
+  expect(item(busy, 'Window', /restart/i).disabled).toBeFalsy()
+})

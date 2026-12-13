@@ -3,17 +3,46 @@ import type { Platform } from '../platform/platform'
 import type { AppState, AppStore, Layout, Tab, Tool } from '../store/store'
 import type { Menu } from './MenuBar'
 import type { ZoomKind } from './Toolbar'
+import { askUnsaved, type UnsavedAnswer } from './unsavedPrompt'
+
+export type { UnsavedAnswer }
 
 export const DEFAULT_LAYOUT: Layout = { leftOpen: true, rightOpen: true, dockOpen: true, dockPx: 150 }
 
-/** Every toolbar and menu action, on the store. Failures are already in the solver log, so they are not rethrown. */
-export function makeCommands(store: AppStore, platform: Platform, createClient: () => Promise<EngineClient>) {
+const basename = (p: string) => p.split(/[\\/]/).pop() ?? p
+
+/**
+ * Every toolbar and menu action, on the store. Failures are already in the solver log, so they are not rethrown.
+ * `ask` is the Save / Discard / Cancel question for unsaved changes (I7); the in-app dialog by default.
+ */
+export function makeCommands(store: AppStore, platform: Platform, createClient: () => Promise<EngineClient>,
+  ask: (what: string) => Promise<UnsavedAnswer> = askUnsaved) {
   const st = () => store.getState()
   const quiet = (p: Promise<unknown>) => p.then(() => {}, () => {})
   const layout = (patch: Partial<Layout>) => st().setLayout({ ...st().layout, ...patch })
+  /**
+   * I7: before unsaved changes would be lost, Save / Discard / Cancel. True to go on: nothing unsaved, Discard, or a Save
+   * that wrote the file (a cancelled save dialog or a failed save keeps the changes and stops).
+   */
+  const confirmClose = async (): Promise<boolean> => {
+    const p = st().project
+    if (!p?.dirty) return true
+    const a = await ask(p.path ? basename(p.path) : basename(p.boardPath))
+    if (a === 'cancel') return false
+    if (a === 'discard') return true
+    try { await st().saveProject() } catch { return false }
+    return !st().project?.dirty
+  }
   return {
-    openProject: () => quiet((async () => { const p = await platform.openFileDialog('project'); if (p) await st().openProject(p) })()),
-    openBoard: () => quiet((async () => { const p = await platform.openFileDialog('board'); if (p) await st().openBoard(p) })()),
+    openProject: () => quiet((async () => {
+      if (!await confirmClose()) return
+      const p = await platform.openFileDialog('project'); if (p) await st().openProject(p)
+    })()),
+    openBoard: () => quiet((async () => {
+      if (!await confirmClose()) return
+      const p = await platform.openFileDialog('board'); if (p) await st().openBoard(p)
+    })()),
+    confirmClose,
     save: () => quiet(st().saveProject()),
     saveAs: () => quiet((async () => { const p = await platform.saveFileDialog('project'); if (p) await st().saveProject(p) })()),
     exportReport: (kind: 'html' | 'pdf') => quiet(st().exportReport(kind)),
@@ -119,7 +148,8 @@ export function buildMenus(m: MenuState, c: Commands, about: () => void): Menu[]
     ] },
     { label: 'Window', items: [
       { label: 'Reset layout', onSelect: c.resetLayout },
-      { label: 'Restart engine', onSelect: () => { void c.restart().catch(() => {}) }, disabled: m.running },
+      // I6: also while a run is in progress, which it stops (a hung or very long run has no other way out)
+      { label: m.running ? 'Stop run and restart engine' : 'Restart engine', onSelect: () => { void c.restart().catch(() => {}) } },
     ] },
     { label: 'Help', items: [
       { label: 'About CopperEM', onSelect: about },

@@ -25,12 +25,13 @@ function copperCells(r: DcResult): number {
 }
 
 /**
- * The status bar, left to right, never wrapping: engine state (or `Engine stopped` with Restart), last run summary,
+ * The status bar, left to right, never wrapping: engine state (`Engine stopped` with Restart; Stop & restart while a run
+ * is in progress), last run summary,
  * copper cells, net · layer, cursor, hint, zoom, grid step and `KiCad link: off`.
  */
 export function StatusBar({ onRestart }: { onRestart: () => void | Promise<void> }) {
   const s = useApp(useShallow((st) => ({
-    engine: st.engine, phase: st.phase, progress: st.dc.progress, dc: st.dc, pdn: st.pdn, cursor: st.cursor, cursorF: st.cursorF,
+    engine: st.engine, phase: st.phase, running: st.running, opening: st.opening, progress: st.dc.progress, dc: st.dc, pdn: st.pdn, cursor: st.cursor, cursorF: st.cursorF,
     tab: st.tab, hint: st.hint, zoom: st.camera?.zoom, fitZoom: st.fitZoom, layers: st.project?.board.layers,
     selNet: st.selection.nets[0], activeLayer: st.view.activeLayer,
   })))
@@ -44,6 +45,7 @@ export function StatusBar({ onRestart }: { onRestart: () => void | Promise<void>
 
   let state: string, dot: string
   if (s.engine.status === 'stopped') { state = 'Engine stopped'; dot = DOT.stopped }
+  else if (s.opening) { state = 'Opening board…'; dot = DOT.busy }
   else if (s.phase === 'dc') { state = s.progress ? `Solving ${s.progress.step}/${s.progress.steps} · h ${fmtMm(s.progress.h * 1e3)} mm` : 'Solving DC…'; dot = DOT.busy }
   else if (s.phase === 'pdn') { state = 'Solving PDN…'; dot = DOT.busy }
   else if (s.phase === 'report') { state = 'Exporting report…'; dot = DOT.busy }
@@ -72,14 +74,18 @@ export function StatusBar({ onRestart }: { onRestart: () => void | Promise<void>
       display: 'flex', alignItems: 'center', gap: 16, height: '100%', padding: '0 10px', boxSizing: 'border-box', background: '#1F4D7A',
       color: '#EAF4FF', fontSize: 11.5, whiteSpace: 'nowrap', overflow: 'hidden',
     }}>
-      <span data-field="engine" style={{ ...FIXED, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-        <span aria-hidden="true" style={{ width: 7, height: 7, borderRadius: '50%', background: dot, flex: '0 0 7px' }} />
-        <span>{state}</span>
-        {s.engine.status === 'stopped' && (
-          <button type="button" disabled={restarting} onClick={() => void restart()} style={{
-            height: 16, padding: '0 8px', border: '1px solid rgba(234,244,255,.55)', borderRadius: 2, background: 'rgba(0,0,0,.18)',
-            color: '#FFFFFF', font: '600 10.5px var(--font-ui)', cursor: restarting ? 'default' : 'pointer',
-          }}>{restarting ? 'Restarting…' : 'Restart'}</button>
+      <span style={{ ...FIXED, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+        <span data-field="engine" style={{ ...FIXED, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+          <span aria-hidden="true" style={{ width: 7, height: 7, borderRadius: '50%', background: dot, flex: '0 0 7px' }} />
+          <span>{state}</span>
+        </span>
+        {(s.engine.status === 'stopped' || s.running !== null) && (
+          // I6: while a run is in progress the restart also stops it (a hung or very long run has no other way out)
+          <button type="button" disabled={restarting} onClick={() => void restart()}
+            title={s.engine.status === 'stopped' ? undefined : 'Stop the run in progress and restart the engine'} style={{
+              height: 16, padding: '0 8px', border: '1px solid rgba(234,244,255,.55)', borderRadius: 2, background: 'rgba(0,0,0,.18)',
+              color: '#FFFFFF', font: '600 10.5px var(--font-ui)', cursor: restarting ? 'default' : 'pointer', flex: '0 0 auto',
+            }}>{restarting ? 'Restarting…' : s.engine.status === 'stopped' ? 'Restart' : 'Stop & restart'}</button>
         )}
       </span>
       <span data-field="run" style={TEXT(1)}>{runTags.map((t) => <Tag key={t} text={t} />)}{runTags.length ? ' ' : ''}{runText}</span>

@@ -1,3 +1,4 @@
+mod close;
 mod engine;
 #[cfg(test)]
 mod helper_line;
@@ -9,6 +10,7 @@ mod watch;
 
 use std::sync::Arc;
 
+use close::CloseGuard;
 use engine::Engine;
 use tauri::{Manager, RunEvent, WindowEvent};
 use watch::BoardWatcher;
@@ -34,6 +36,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(engine)
         .manage(BoardWatcher::default())
+        .manage(CloseGuard::default())
         .manage(Arc::new(report::ReportGuard::default()))
         .invoke_handler(tauri::generate_handler![
             engine::engine_start,
@@ -41,6 +44,8 @@ pub fn run() {
             engine::engine_restart,
             watch::watch_board,
             watch::unwatch_board,
+            close::set_dirty,
+            close::close_window,
             report::print_report,
             notices::third_party_notices
         ])
@@ -48,6 +53,13 @@ pub fn run() {
         // spawn error and the engine's first output reach the solver log instead of being lost.
         .on_window_event(|window, event| {
             if window.label() == "main" {
+                // I7: with unsaved changes the close is held back and the webview asks Save / Discard / Cancel first
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    if close::intercept(window) {
+                        api.prevent_close();
+                        return;
+                    }
+                }
                 if let WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed = event {
                     window.state::<Engine>().kill();
                     window.state::<BoardWatcher>().stop();

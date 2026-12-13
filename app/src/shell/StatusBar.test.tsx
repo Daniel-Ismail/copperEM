@@ -142,3 +142,24 @@ test('a failed restart logs an error and keeps Restart available', async () => {
   expect(store.getState().log.some((l) => l.level === 'error' && l.text === 'engine restart failed: spawn failed')).toBe(true)
   expect(screen.getByText('Engine stopped')).toBeTruthy()
 })
+
+// ---- Final fix wave ----------------------------------------------------------------------------------------------------
+
+test('while a board opens the state reads Opening board… (I3)', () => {
+  mount()
+  act(() => { store.setState({ opening: true }) })
+  expect(bar().querySelector('[data-field="engine"]')!.textContent).toBe('Opening board…')
+  act(() => { store.setState({ opening: false }) })
+  expect(bar().querySelector('[data-field="engine"]')!.textContent).toBe('Ready')
+})
+
+test('while a run is in progress the status bar offers Stop & restart (I6)', () => {
+  const onRestart = vi.fn()
+  mount(onRestart)
+  expect(screen.queryByRole('button', { name: /Restart|Stop/ })).toBeNull()
+  act(() => { store.setState({ running: 'dc', phase: 'dc' }) })
+  const b = screen.getByRole('button', { name: 'Stop & restart' })
+  expect(b.getAttribute('title')).toBe('Stop the run in progress and restart the engine')
+  fireEvent.click(b)
+  expect(onRestart).toHaveBeenCalledTimes(1)
+})
