@@ -2,6 +2,9 @@ export interface Bus { name: string; nets: string[] }
 
 const AUTO = /^(Net-\(|unconnected-\()/
 const INDEXED = /^(.*?)(?:\[(\d+)\]|(\d+))$/
+/** Voltage-rail notation (`+1V2`, `3V3`, `0V85`, `P3V3`) as the last path/underscore token. */
+const VOLTAGE_TOKEN = /^[A-Z]?[+-]?\d+V\d+$/i
+const isVoltageName = (n: string) => VOLTAGE_TOKEN.test(n.split(/[/_]/).pop() ?? '')
 const PAIR_SUFFIXES: [string, string][] = [['_P', '_N'], ['P', 'N'], ['+', '-']]
 
 /** Differential pairs (`_P/_N`, `P/N`, `+/-`) become `<stem>±`; indexed nets sharing a stem become `<stem>[lo..hi]`. */
@@ -28,7 +31,7 @@ export function groupBuses(nets: string[]): Bus[] {
   names.forEach((n, order) => {
     if (used.has(n)) return
     const m = INDEXED.exec(n)
-    if (!m || m[1] === '') return
+    if (!m || m[1] === '' || isVoltageName(n)) return
     const key = `${m[2] !== undefined ? 'b' : 'p'}|${m[1]}`
     let g = groups.get(key)
     if (!g) { g = { order, stem: m[1], members: [] }; groups.set(key, g) }

@@ -18,3 +18,7 @@ test('special characters stay intact', () => {
   const b = groupBuses(['/CPU/+0V85 µ1', '/CPU/+0V85 µ2'])
   expect(b).toEqual([{ name: '/CPU/+0V85 µ[1..2]', nets: ['/CPU/+0V85 µ1', '/CPU/+0V85 µ2'] }])
 })
+test('never groups voltage-rail names', () => {
+  expect(groupBuses(['+1V2', '+1V8', '+3V3', '+5V0', '/CPU/+0V85', '/CPU/+0V9', 'VCC_1V8', 'VCC_3V3', 'P3V3', 'P1V8'])).toEqual([])
+  expect(groupBuses(['DDR_DQ0', 'DDR_DQ1', '+1V2', '+1V8']).map(b => b.name)).toEqual(['DDR_DQ[0..1]'])
+})

@@ -274,7 +274,10 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         } catch (e) { log('error', `save failed: ${msg(e)}`); throw e }
       },
 
-      updateRail: (i, patch) => mutate(p => ({ ...p, rails: p.rails.map((r, k) => (k === i ? { ...r, ...patch } : r)) })),
+      updateRail(i, patch) {
+        mutate(p => ({ ...p, rails: p.rails.map((r, k) => (k === i ? { ...r, ...patch } : r)) }))
+        get().markBoardChanged() // R16: results computed for other rail inputs must not read as current
+      },
 
       async classify() {
         const p = get().project, my = epoch
@@ -355,7 +358,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         if (!p || !r) return
         const path = await platform.saveFileDialog('report-html')
         if (!path) return
-        if (!get().dc.result || !get().dc.jobId) {
+        if (!get().dc.result || !get().dc.jobId || get().dc.stale) {
           if (!await runDcInner()) return
         }
         const doExport = () => call(() => client.call('report.export', {
@@ -374,13 +377,30 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       },
 
       async restartEngine(newClient) {
+        // R15: swap the client and re-open the board, keeping every unsaved in-memory edit.
         client = newClient
         subscribeClose()
-        set({ engine: { status: 'ready' } })
-        const path = get().project?.path
         const p = get().project
-        if (path) await get().openProject(path)
-        else if (p) await get().openBoard(p.boardPath)
+        if (!p) { set(s => ({ engine: { ...s.engine, status: 'ready' } })); return }
+        const my = epoch
+        try {
+          const board = await call(() => client.call('board.open', { path: p.boardPath }))
+          const geoms = await Promise.all(board.layers.map(l => call(() => client.call('board.geometry', { board_id: board.board_id, layer: l }))))
+          const classes = await call(() => client.call('nets.classify', { board_id: board.board_id, overrides: get().project?.overrides ?? p.overrides }))
+          if (my !== epoch) return
+          const geometry: Record<string, LayerGeometry> = {}
+          board.layers.forEach((l, i) => { geometry[l] = geoms[i] })
+          set(s => ({
+            project: s.project ? { ...s.project, board } : s.project,
+            geometry, classes, buses: groupBuses(board.nets),
+            dc: { ...s.dc, stale: true }, pdn: { ...s.pdn, stale: true }, staleBanner: true,
+            engine: { ...s.engine, status: 'ready' },
+          }))
+        } catch (e) {
+          set(s => ({ engine: { ...s.engine, status: 'stopped' } }))
+          log('error', `engine restart failed: ${msg(e)}`)
+          throw e
+        }
       },
     }
   })
