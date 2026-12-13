@@ -215,7 +215,7 @@ test('probes table: layer, position, off copper, no map, delete and clear', asyn
   expect(within(rows[0]).getByText('In2.Cu')).toBeTruthy()
   expect(within(rows[0]).getByText('25.25')).toBeTruthy()
   expect(within(rows[0]).getByText('10.50')).toBeTruthy()
-  expect(within(rows[0]).getByText('12.3')).toBeTruthy()
+  expect(within(rows[0]).getByText('12.4')).toBeTruthy() // interpolated like the map colour (R39): 12.34 + 0.005 x (20 - 12.34)
   expect(within(rows[1]).getAllByText('no map')).toHaveLength(2) // B.Cu has no map in this result
   fireEvent.click(within(rows[0]).getByRole('button', { name: 'Delete probe P1' }))
   expect(store.getState().probes).toHaveLength(1)

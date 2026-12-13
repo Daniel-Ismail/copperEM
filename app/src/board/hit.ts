@@ -1,10 +1,11 @@
-import type { Footprint, LayerGeometry, Via } from '../engine/types'
+import type { Footprint, LayerGeometry, Ring, Via } from '../engine/types'
 import type { Box } from './camera'
+import { inCopper, pourRings } from './pours'
 
 export type Hit =
   | { kind: 'track'; net: string; layer: string; index: number }
   | { kind: 'via'; net: string; index: number }
-  | { kind: 'pad'; ref: string; number: string; net: string }
+  | { kind: 'pad'; ref: string; number: string; net: string; layer: string }
   | { kind: 'zone'; id: string; net: string; layer: string }
   | { kind: 'part'; ref: string }
 
@@ -51,12 +52,13 @@ class Grid<T> {
   }
 }
 
-function distSeg(px: number, py: number, a: Pt, b: Pt): number {
+/** The point of segment a-b closest to (px, py). */
+function closestOnSeg(px: number, py: number, a: Pt, b: Pt): Pt {
   const dx = b[0] - a[0]
   const dy = b[1] - a[1]
   const l2 = dx * dx + dy * dy
   const t = l2 === 0 ? 0 : Math.max(0, Math.min(1, ((px - a[0]) * dx + (py - a[1]) * dy) / l2))
-  return Math.hypot(px - (a[0] + t * dx), py - (a[1] + t * dy))
+  return [a[0] + t * dx, a[1] + t * dy]
 }
 
 /** Even-odd crossing test over any number of rings: a ring nested in another is a hole. */
@@ -95,6 +97,17 @@ type ZoneItem = { id: string; net: string; rings: Pt[][]; box: Box }
 type ViaItem = { v: Via; index: number }
 type LayerIndex = { segs: Grid<Seg>; pads: Grid<PadItem>; zones: Grid<ZoneItem>; zoneList: ZoneItem[] }
 
+export type HitOptions = {
+  /** Footprint layers whose parts are hittable. Default: `[layer]` on F.Cu/B.Cu, none on inner layers. */
+  partSides?: string[]
+  /**
+   * Layers drawn above `layer` (traces over the heatmap, R35), front to back. Hits follow the draw order: vias (on
+   * `layer` or on any of these), then these layers' tracks and pads, then `layer`'s own copper, parts and zones. Their
+   * pours (zone fills and the tracks and pads joined to them) are not drawn above, so they are not hit.
+   */
+  above?: string[]
+}
+
 /**
  * Click-hit index over a board's per-layer geometry (uniform 2 mm bucket grid over bounding boxes).
  * Track hits carry the index into the layer's `tracks`; arcs follow after them (index = tracks.length + arc).
@@ -107,8 +120,10 @@ export class HitIndex {
   private viaList: ViaItem[] = []
   private parts: { fp: Footprint; area: number }[] = []
   private nets = new Map<string, Box>()
+  /** Per layer, the pour rings of each net (built on first use by a hit with `above`). */
+  private pours = new Map<string, Map<string, Ring[]>>()
 
-  constructor(geom: Record<string, LayerGeometry>, footprints: Footprint[]) {
+  constructor(private geom: Record<string, LayerGeometry>, footprints: Footprint[]) {
     const addNet = (net: string, b: Box) => this.nets.set(net, grow(this.nets.get(net) ?? b, b))
     let viasDone = false
     for (const [layer, g] of Object.entries(geom)) {
@@ -158,38 +173,28 @@ export class HitIndex {
     }
   }
 
-  /**
-   * `opts.partSides`: footprint layers whose parts are hittable. Default: `[layer]` on F.Cu/B.Cu, none on inner layers.
-   */
-  hit(layer: string, x: number, y: number, tolMm: number, opts?: { partSides?: string[] }): Hit | null {
+  /** What is on top at (x, y) with `layer` active: via, track (within `tolMm`), pad, part, zone; see HitOptions. */
+  hit(layer: string, x: number, y: number, tolMm: number, opts?: HitOptions): Hit | null {
     const li = this.layers.get(layer)
     if (!li) return null
     const t = Math.max(0, tolMm)
+    const above = (opts?.above ?? []).filter((l) => l !== layer && this.layers.has(l))
 
     let via: Hit | null = null
     let best = Infinity
     this.vias.query(x - t, y - t, x + t, y + t, ({ v, index }) => {
-      if (!viaSpans(v.layers, layer)) return
+      if (!viaSpans(v.layers, layer) && !above.some((l) => viaSpans(v.layers, l))) return
       const d = Math.hypot(x - v.at[0], y - v.at[1]) - v.d / 2
       if (d <= t && d < best) { best = d; via = { kind: 'via', net: v.net, index } }
     })
     if (via) return via
 
-    let track: Hit | null = null
-    best = Infinity
-    li.segs.query(x - t, y - t, x + t, y + t, (s) => {
-      const d = distSeg(x, y, s.a, s.b) - s.hw
-      if (d <= t && d < best) { best = d; track = { kind: 'track', net: s.net, layer, index: s.index } }
-    })
-    if (track) return track
-
-    let pad: Hit | null = null
-    li.pads.query(x, y, x, y, (p) => {
-      if (!pad && x >= p.box.x0 && x <= p.box.x1 && y >= p.box.y0 && y <= p.box.y1 && insideEvenOdd([p.poly], x, y)) {
-        pad = { kind: 'pad', ref: p.ref, number: p.number, net: p.net }
-      }
-    })
-    if (pad) return pad
+    for (const l of above) {
+      const h = this.copperHit(l, x, y, t, true)
+      if (h) return h
+    }
+    const own = this.copperHit(layer, x, y, t, false)
+    if (own) return own
 
     const sides = opts?.partSides ?? (layer === 'F.Cu' || layer === 'B.Cu' ? [layer] : [])
     if (sides.length) {
@@ -213,6 +218,47 @@ export class HitIndex {
       return { kind: 'zone', id: z.id, net: z.net, layer }
     }
     return null
+  }
+
+  /** The nearest track within `t`, else the pad under (x, y), on `layer`; `noPours`: skip copper that is part of a pour. */
+  private copperHit(layer: string, x: number, y: number, t: number, noPours: boolean): Hit | null {
+    const li = this.layers.get(layer)!
+    let track: Hit | null = null
+    let best = Infinity
+    li.segs.query(x - t, y - t, x + t, y + t, (s) => {
+      const c = closestOnSeg(x, y, s.a, s.b)
+      const d = Math.hypot(x - c[0], y - c[1]) - s.hw
+      if (d <= t && d < best && !(noPours && this.inPour(layer, s.net, c[0], c[1]))) {
+        best = d
+        track = { kind: 'track', net: s.net, layer, index: s.index }
+      }
+    })
+    if (track) return track
+
+    let pad: Hit | null = null
+    li.pads.query(x, y, x, y, (p) => {
+      if (!pad && x >= p.box.x0 && x <= p.box.x1 && y >= p.box.y0 && y <= p.box.y1 && insideEvenOdd([p.poly], x, y)
+        && !(noPours && this.inPour(layer, p.net, x, y))) {
+        pad = { kind: 'pad', ref: p.ref, number: p.number, net: p.net, layer }
+      }
+    })
+    return pad
+  }
+
+  /** (x, y) lies in a pour of `net` on `layer`. */
+  private inPour(layer: string, net: string, x: number, y: number): boolean {
+    let byNet = this.pours.get(layer)
+    if (!byNet) {
+      byNet = new Map()
+      const g = this.geom[layer]
+      const pours = pourRings(g)
+      for (const [n, rings] of Object.entries(g.nets)) {
+        const p = pours.size ? rings.filter((r) => pours.has(r)) : []
+        if (p.length) byNet.set(n, p)
+      }
+      this.pours.set(layer, byNet)
+    }
+    return (byNet.get(net) ?? []).some((r) => inCopper(r, x, y))
   }
 
   /** Bounding box of everything on `net` (copper, tracks, pads, zones, vias), or null. */

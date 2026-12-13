@@ -202,6 +202,8 @@ test('per-net colours survive a context loss', async ({ page }) => {
 // ---- Task 16b: traces over the heatmap, filtered heat, threshold contour, via class colours ----------------------------
 
 const mix = (top: number[], bottom: number[], a: number) => top.map((v, i) => a * v + (1 - a) * bottom[i])
+/** The over-heat body colour: the layer colour lifted 25 % toward white (R38). */
+const lift = (c: number[]) => c.map((v) => v + (255 - v) * 0.25)
 const FCU = [0xc8, 0x34, 0x34], IN1 = [0x7f, 0xc8, 0x7f], BCU = [0x4d, 0x7f, 0xc4], IN2 = [0xce, 0x7d, 0x2c]
 const VIRIDIS0 = [68, 1, 84]
 /** In2.Cu is the active (heat) layer; In1.Cu has a pour on the left half and a signal square; one via. */
@@ -226,14 +228,14 @@ test('draws other visible layers above the heatmap when tracesOverHeat is on', a
   await open(page, HEAT_SCENE)
   await flatHeat(page)
   await page.evaluate(() => (window as any).__h.overlay(['B.Cu', 'In1.Cu', 'F.Cu']))
-  expect(await passes(page)).toEqual(['outline', 'layer:In2.Cu', 'heat', 'over:B.Cu', 'over:In1.Cu', 'over:F.Cu', 'vias'])
-  near(await pixel(page, 50, 50), mix(FCU, VIRIDIS0, 0.55), 3) // F.Cu square over the map, KiCad colour at 0.55
-  near(await pixel(page, 150, 150), mix(IN1, VIRIDIS0, 0.55), 3) // In1.Cu signal copper
-  near(await pixel(page, 150, 50), mix(BCU, VIRIDIS0, 0.55), 3) // B.Cu
+  expect(await passes(page)).toEqual(['outline', 'layer:In2.Cu', 'heat', 'over:B.Cu', 'edge:B.Cu', 'over:In1.Cu', 'edge:In1.Cu', 'over:F.Cu', 'edge:F.Cu', 'vias'])
+  near(await pixel(page, 50, 50), mix(lift(FCU), VIRIDIS0, 0.55), 3) // F.Cu square over the map, lifted KiCad colour at 0.55
+  near(await pixel(page, 150, 150), mix(lift(IN1), VIRIDIS0, 0.55), 3) // In1.Cu signal copper
+  near(await pixel(page, 150, 50), mix(lift(BCU), VIRIDIS0, 0.55), 3) // B.Cu
   near(await pixel(page, 50, 150), VIRIDIS0, 2) // the In1.Cu pour is not drawn over the map
   // a hidden layer stays hidden over the map
   await page.evaluate(() => (window as any).__h.style('F.Cu', { visible: false, color: '#C83434', alpha: 1 }))
-  expect(await passes(page)).toEqual(['outline', 'layer:In2.Cu', 'heat', 'over:B.Cu', 'over:In1.Cu', 'vias'])
+  expect(await passes(page)).toEqual(['outline', 'layer:In2.Cu', 'heat', 'over:B.Cu', 'edge:B.Cu', 'over:In1.Cu', 'edge:In1.Cu', 'vias'])
   near(await pixel(page, 50, 50), VIRIDIS0, 2)
 })
 
@@ -256,9 +258,9 @@ test('over the heatmap the net state still applies: isolating a net hides the ot
   await page.evaluate(() => (window as any).__h.overlay(['B.Cu', 'In1.Cu', 'F.Cu']))
   await page.evaluate((c) => { (window as any).__h.netState([0, 1, 3, 0]); return (window as any).__h.render(c) }, CAM)
   near(await pixel(page, 50, 50), VIRIDIS0, 2) // net 2 (F.Cu square) hidden
-  near(await pixel(page, 150, 150), mix(IN1.map((v) => v + (255 - v) * 0.45), VIRIDIS0, 0.55), 4) // net 1 highlighted
+  near(await pixel(page, 150, 150), mix(lift(IN1).map((v) => v + (255 - v) * 0.45), VIRIDIS0, 0.55), 4) // net 1 highlighted
   await page.evaluate((c) => { (window as any).__h.netState([0, 0, 2, 0]); return (window as any).__h.render(c) }, CAM)
-  near(await pixel(page, 50, 50), mix(FCU.map((v) => v * 0.25), VIRIDIS0, 0.55), 4) // dimmed
+  near(await pixel(page, 50, 50), mix(lift(FCU).map((v) => v * 0.25), VIRIDIS0, 0.55), 4) // dimmed
 })
 
 test('heat is filtered bilinearly: smooth between valid cells, no bleed into or out of NaN cells', async ({ page }) => {
@@ -281,7 +283,7 @@ test('heat is filtered bilinearly: smooth between valid cells, no bleed into or 
   near(await pixel(page, 101, 50), IN2, 1)
 })
 
-test('the threshold contour is a light line where t crosses contourT, about 1.5 CSS px wide at any zoom and dpr', async ({ page }) => {
+test('the threshold contour is a light line where the map crosses the level, about 1.5 CSS px wide at any zoom and dpr', async ({ page }) => {
   await open(page, { ...SCENE, active: 'In2.Cu' })
   // a ramp of 10 cells over x 0..20 mm: t = i / 9; t = 0.5 lies at x = 10 mm
   const cells = Array.from({ length: 10 }, (_, i) => i / 9)
@@ -306,6 +308,79 @@ test('the threshold contour is a light line where t crosses contourT, about 1.5 
   await page.evaluate((cl) => (window as any).__h.heatmap({ layer: 'In2.Cu', x0: 0, y0: 0, h: 2, nx: 10, ny: 1, cells: cl, cmap: 'viridis', opacity: 1, contour: null }), cells)
   await page.evaluate((c) => (window as any).__h.render(c), { ...CAM, cy: 1 })
   expect(Math.min(...(await pixel(page, 100, 100)).slice(0, 3))).toBeLessThan(170)
+})
+
+// ---- fix round 1: legible copper over the heatmap (R38), context loss with a heatmap (R40) ------------------------------
+
+test('copper over the heatmap is lifted toward white and cased by a dark edge 1 CSS px wide, at any zoom and dpr', async ({ page }) => {
+  await open(page, HEAT_SCENE)
+  const lut: number[] = await page.evaluate(() => (window as any).__h.lut('turbo'))
+  const hot = lut.slice(255 * 4, 255 * 4 + 3) // the red end of Turbo under the whole board
+  await page.evaluate(() => (window as any).__h.heatmap({ layer: 'In2.Cu', x0: 0, y0: 0, h: 10, nx: 2, ny: 2, cells: [1, 1, 1, 1], cmap: 'turbo', opacity: 1 }))
+  await page.evaluate(() => (window as any).__h.overlay(['B.Cu', 'In1.Cu', 'F.Cu']))
+  // a row of device pixels across the left edge of the F.Cu square (world x = 2 mm, y = 5 mm)
+  const across = async (cam: typeof CAM) => {
+    await page.evaluate((c) => (window as any).__h.render(c), cam)
+    const ex = ((2 - cam.cx) * cam.zoom + cam.w / 2) * cam.dpr
+    const y = Math.floor(((5 - cam.cy) * cam.zoom + cam.h / 2) * cam.dpr)
+    const xs = Array.from({ length: Math.round(8 * cam.dpr) }, (_, i) => Math.round(ex - 4 * cam.dpr) + i)
+    const row: number[][] = await page.evaluate(([xx, yy]) => xx.map((x) => (window as any).__h.pixel(x, yy)), [xs, y] as const)
+    return { row, xs, ex }
+  }
+  for (const cam of [CAM, { cx: 3, cy: 5, zoom: 40, w: 200, h: 200, dpr: 1 }, { ...CAM, dpr: 2 }]) {
+    const { row, xs, ex } = await across(cam)
+    near(row[row.length - 1], mix(lift(FCU), hot, 0.55), 3) // inside: the lifted F.Cu colour at 0.55 over the heat
+    near(row[0], hot, 2) // 4 CSS px outside: the heat alone
+    const dark = xs.filter((_, i) => lum(row[i]) < 0.5 * lum(hot))
+    expect(dark.length / cam.dpr, `dark edge at zoom ${cam.zoom}, dpr ${cam.dpr}`).toBeGreaterThanOrEqual(0.5)
+    expect(dark.length / cam.dpr).toBeLessThanOrEqual(1.5)
+    for (const x of dark) expect(x).toBeLessThan(ex) // outside the copper, right against it
+    expect(Math.max(...dark)).toBeGreaterThanOrEqual(Math.floor(ex) - 1)
+  }
+  // the edge follows the net state: an isolated-away (hidden) net has neither body nor edge
+  await page.evaluate((c) => { (window as any).__h.netState([0, 0, 3, 0]); return (window as any).__h.render(c) }, CAM)
+  const { row } = await across(CAM)
+  for (const p of row) near(p, hot, 2)
+})
+
+test('context loss with a heatmap, overlay layers and a contour: restore brings all three back', async ({ page }) => {
+  await open(page, HEAT_SCENE)
+  const errors: string[] = []
+  page.on('pageerror', (e) => errors.push(String(e)))
+  const lut: number[] = await page.evaluate(() => (window as any).__h.lut('viridis'))
+  // 2 x 2 cells of 10 mm: row 0 (y 0..10) t 0, 0; row 1 (y 10..20) t 0.25, 1. The 0.5 level crosses row 1 a third of the
+  // way from the centre of cell (0, 1) (x 5) to that of cell (1, 1) (x 15): x 8.33 mm.
+  await page.evaluate(() => (window as any).__h.heatmap({ layer: 'In2.Cu', x0: 0, y0: 0, h: 10, nx: 2, ny: 2, cells: [0, 0, 0.25, 1], cmap: 'viridis', opacity: 1, contour: 0.5 }))
+  await page.evaluate(() => (window as any).__h.overlay(['B.Cu', 'In1.Cu', 'F.Cu']))
+  const check = async () => {
+    expect(await passes(page, CAM_C)).toEqual(['outline', 'layer:In2.Cu', 'heat', 'over:B.Cu', 'edge:B.Cu', 'over:In1.Cu', 'edge:In1.Cu', 'over:F.Cu', 'edge:F.Cu', 'vias'])
+    near(await pixel(page, 50, 150), lut.slice(64 * 4, 64 * 4 + 3), 1) // the texel centre of cell (0, 1): t 0.25
+    near(await pixel(page, 50, 50), mix(lift(FCU), VIRIDIS0, 0.55), 3) // the F.Cu square over the map
+    const row: number[][] = await page.evaluate(() => Array.from({ length: 60 }, (_, i) => (window as any).__h.pixel(60 + i, 150)))
+    const bright = row.map((p, i) => [Math.min(p[0], p[1], p[2]), 60 + i]).filter(([m]) => m > 170).map(([, x]) => x)
+    expect(bright.length).toBeGreaterThan(0) // the contour
+    expect(Math.abs((Math.min(...bright) + Math.max(...bright) + 1) / 2 - 83.3)).toBeLessThan(1.5)
+  }
+  await check()
+  await page.evaluate(() => (window as any).__h.loseContext())
+  expect(await passes(page, CAM_C)).toEqual([]) // lost: nothing drawn
+  await page.evaluate(() => (window as any).__h.restoreContext())
+  await check()
+  expect(errors).toEqual([])
+})
+
+test('the contour is drawn where the interpolated value crosses the level, as the cursor readout reads it, on any colour scale', async ({ page }) => {
+  await open(page, { ...SCENE, active: 'In2.Cu' })
+  // 2 cells of 10 mm over x 0..20 (centres x 5 and 15): 20 and 30 mV, coloured t 0 and 1, then t 0 and 0.2 (a strongly
+  // non-linear scale). The 25.5 mV level is crossed 55 % of the way between the centres: x 10.5 mm, device px 105.
+  for (const cells of [[0, 1], [0, 0.2]]) {
+    await page.evaluate((cl) => (window as any).__h.heatmap({ layer: 'In2.Cu', x0: 0, y0: 0, h: 10, nx: 2, ny: 1, cells: cl, cmap: 'viridis', opacity: 1, contour: 25.5, values: [20, 30] }), cells)
+    await page.evaluate((c) => (window as any).__h.render(c), CAM)
+    const row: number[][] = await page.evaluate(() => Array.from({ length: 200 }, (_, x) => (window as any).__h.pixel(x, 50)))
+    const bright = row.map((p, x) => [Math.min(p[0], p[1], p[2]), x]).filter(([m]) => m > 170).map(([, x]) => x)
+    expect(bright.length, `t ${cells}`).toBeGreaterThan(0)
+    expect(Math.abs((Math.min(...bright) + Math.max(...bright) + 1) / 2 - 105), `t ${cells}: line at ${bright}`).toBeLessThan(1.5)
+  }
 })
 
 test('vias take their net class colour; dim still applies', async ({ page }) => {

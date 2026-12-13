@@ -229,6 +229,17 @@ test('every solved number sits next to its convergence state', async () => {
   expect(within(section('Cursor')).queryByText('✓ converged')).toBeNull()
 })
 
+test('the cursor value is interpolated like the map colour, so the over-budget flag changes where the contour is (R39)', async () => {
+  await setup()
+  mount()
+  await runDc()
+  // In2.Cu column 9: 59 mV (row 5, centre y 5.5) and 69 mV (row 6, centre y 6.5); the 59.5 mV budget is crossed at y 5.55
+  act(() => { store.getState().setCursor({ x: 9.5, y: 5.58, layer: 'In2.Cu' }) })
+  expect(within(section('Cursor')).getByText('59.80 mV').style.color).toBe('var(--fail-text)')
+  act(() => { store.getState().setCursor({ x: 9.5, y: 5.52, layer: 'In2.Cu' }) })
+  expect(within(section('Cursor')).getByText('59.20 mV').style.color).toBe('var(--text)')
+})
+
 test('stale results carry the STALE pill; a result on other geometry is not shown as current', async () => {
   await setup()
   mount()

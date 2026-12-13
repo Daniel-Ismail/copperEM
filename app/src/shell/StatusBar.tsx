@@ -57,7 +57,7 @@ export function StatusBar({ onRestart }: { onRestart: () => void | Promise<void>
     p ? `PDN sweep${s.pdn.durationMs !== undefined ? ` in ${s.pdn.durationMs} ms` : ''}` : s.pdn.error ? 'PDN run failed' : null,
   ].filter(Boolean).join(' · ') || 'No results yet'
 
-  const layer = s.cursor?.layer ?? s.activeLayer
+  const layer = s.cursor?.netLayer ?? s.cursor?.layer ?? s.activeLayer
   const li = s.layers ? s.layers.indexOf(layer) : -1
   const net = s.cursor?.net ?? s.selNet
   const netText = s.layers ? [net, li >= 0 ? `L${li + 1} ${layer}` : layer].filter(Boolean).join(' · ') : ''

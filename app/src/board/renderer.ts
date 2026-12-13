@@ -2,13 +2,13 @@ import earcut from 'earcut'
 import type { GridInfo } from '../engine/types'
 import { BOARD_BACKGROUND, layerColor } from '../theme/layers'
 import type { Camera } from './camera'
-import { HEAT_FILTER_GLSL, heatCodes } from './heat'
+import { HEAT_FILTER_GLSL, heatTexels, type HeatContour } from './heat'
 import type { LayerMesh } from './mesh'
 
 export type LayerStyle = { visible: boolean; color: string; alpha: number }
 /**
  * `passes`: what the last frame drew, in order: `outline`, `layer:<name>` (under the heatmap, or the plain layout),
- * `heat`, `over:<name>` (copper drawn above the heatmap), `vias`.
+ * `heat`, `over:<name>` (copper drawn above the heatmap) and its `edge:<name>`, `vias`.
  */
 export type RenderStats = { drawCalls: number; triangles: number; passes: string[] }
 
@@ -21,8 +21,16 @@ export const NET_HIDDEN = 3
 const OUTLINE_FILL = '#06182E'
 const VIA_COLOR = '#D2D2D2'
 const INACTIVE_ALPHA = 0.35
-/** Other layers' copper drawn above the heatmap: their KiCad colour at this alpha, so the map reads through. */
+/**
+ * Other layers' copper drawn above the heatmap: their KiCad colour lifted OVER_HEAT_LIFT toward white, at
+ * OVER_HEAT_ALPHA so the map reads through, cased by a dark edge EDGE_PX CSS px wide (constant on screen) so the routing
+ * stays legible at both ends of every colormap (R38).
+ */
 export const OVER_HEAT_ALPHA = 0.55
+export const OVER_HEAT_LIFT = 0.25
+const EDGE_PX = 1
+/** The edge pass draws the copper this many times, offset EDGE_PX in directions 45 degrees apart. */
+const EDGE_DIRS = 8
 /** Threshold contour: width in CSS px (constant on screen at any zoom) and colour. */
 const CONTOUR_PX = 1.5
 const NET_TEX_W = 4096
@@ -61,21 +69,38 @@ vec3 shade(vec3 c, float s) {
 }
 `
 
+// u_edgePx > 0: the edge pass, instance i offset u_edgePx CSS px in direction i x 45 degrees.
 const COPPER_VS = `${COMMON_VS}
+uniform float u_edgePx;
 layout(location = 0) in vec2 a_pos;
 layout(location = 1) in float a_net;
 flat out float v_state;
 flat out vec4 v_color;
-void main() { v_state = netState(a_net); v_color = netColor(a_net); gl_Position = toClip(a_pos); }
+void main() {
+  v_state = netState(a_net);
+  v_color = netColor(a_net);
+  gl_Position = toClip(a_pos);
+  if (u_edgePx > 0.0) {
+    float a = float(gl_InstanceID) * ${(2 * Math.PI / EDGE_DIRS).toFixed(9)};
+    gl_Position.xy += vec2(cos(a), sin(a)) * u_edgePx * 2.0 / u_view;
+  }
+}
 `
+// u_lift: mix toward white before the net state shading; u_edge: the dark edge (outside the copper, by the stencil).
 const COPPER_FS = `#version 300 es
 precision highp float;
 uniform vec4 u_color;
+uniform float u_lift;
+uniform bool u_edge;
 flat in float v_state;
 flat in vec4 v_color;
 out vec4 o;
 ${SHADE_FS}
-void main() { o = vec4(shade(v_color.a > 0.5 ? v_color.rgb : u_color.rgb, v_state), u_color.a); }
+void main() {
+  vec3 base = v_color.a > 0.5 ? v_color.rgb : u_color.rgb;
+  vec3 c = shade(base + (1.0 - base) * u_lift, v_state);
+  o = u_edge ? vec4(0.0, 0.0, 0.0, v_state > 1.5 ? 0.3 : 0.75) : vec4(c, u_color.a);
+}
 `
 
 const VIA_VS = `${COMMON_VS}
@@ -116,7 +141,7 @@ void main() {
 }
 `
 // NaN-aware bilinear heat (heat.ts: bilinearValid), the LUT applied after interpolation, and the threshold contour
-// where t crosses u_contour (< 0: none), u_lineW device px wide.
+// where the contour field crosses u_contour (< 0: none), u_lineW device px wide.
 const HEAT_FS = `#version 300 es
 precision highp float;
 precision highp int;
@@ -132,13 +157,13 @@ ${HEAT_FILTER_GLSL}
 void main() {
   vec2 sx = dFdx(v_uv) * u_n;
   vec2 sy = dFdy(v_uv) * u_n;
-  float t;
+  float t, f;
   vec2 g;
-  if (!heatAt(v_uv, t, g)) discard;
+  if (!heatAt(v_uv, t, f, g)) discard;
   vec3 c = texture(u_lut, vec2((t * 255.0 + 0.5) / 256.0, 0.5)).rgb;
-  if (u_contour >= 0.0) {
+  if (u_contour >= 0.0 && f >= 0.0) {
     float perPx = length(vec2(dot(g, sx), dot(g, sy)));
-    float d = abs(t - u_contour) / max(perPx, 1e-7);
+    float d = abs(f - u_contour) / max(perPx, 1e-7);
     float a = 1.0 - smoothstep(0.5 * u_lineW - 0.5, 0.5 * u_lineW + 0.5, d);
     c = mix(c, vec3(0.96, 0.97, 0.98), 0.9 * a);
   }
@@ -154,20 +179,23 @@ function hexRgb(hex: string): [number, number, number] {
 
 type Prog = { p: WebGLProgram; u: Record<string, WebGLUniformLocation | null> }
 type GlLayer = { vao: WebGLVertexArrayObject; count: number; signalCount: number }
-type Heat = { layer: string; grid: GridInfo; t: Float32Array; lut: Uint8Array; opacity: number; contourT: number | null }
+type Heat = { layer: string; grid: GridInfo; t: Float32Array; lut: Uint8Array; opacity: number; contour: HeatContour | null }
 
 /**
  * WebGL2 board renderer: one draw call per visible layer, one instanced draw for all vias, one for the heatmap.
  * Camera maths stays in CSS px; `render` sizes the backing store to round(css x dpr).
  *
  * Draw order with a heatmap shown: the active (heat) layer's copper, the heatmap, then the overlay layers
- * (`setOverlayLayers`: other layers' copper without their pours, at OVER_HEAT_ALPHA), then vias. Without overlay layers
- * every other layer stays under the map as in the plain layout, and only vias are drawn above it.
+ * (`setOverlayLayers`: other layers' copper without their pours, lifted and at OVER_HEAT_ALPHA, each followed by its dark
+ * edge), then vias. Without overlay layers every other layer stays under the map as in the plain layout, and only vias
+ * are drawn above it.
  */
 export class BoardRenderer {
   private gl!: WebGL2RenderingContext
   private lost = false
   private disposed = false
+  /** The context has a stencil buffer: the over-heat edge pass needs it (without one, no edge is drawn). */
+  private stencil = false
   private live = new Set<object>()
   private frame: RenderStats = { drawCalls: 0, triangles: 0, passes: [] }
 
@@ -199,12 +227,13 @@ export class BoardRenderer {
   private colorTex!: WebGLTexture
   private colorW = 1
   private heatTex: WebGLTexture | null = null
-  private heatUploaded: { t: Float32Array; nx: number; ny: number } | null = null
+  /** What the heat texture holds; lo..hi: the contour values' range, mapped to its g codes 0..T_MAX. */
+  private heatUploaded: { t: Float32Array; values: ArrayLike<number> | null; nx: number; ny: number; lo: number; hi: number } | null = null
   private lutTex: WebGLTexture | null = null
   private lutUploaded: Uint8Array | null = null
 
   constructor(private canvas: HTMLCanvasElement) {
-    const gl = canvas.getContext('webgl2', { alpha: false, antialias: false, preserveDrawingBuffer: true })
+    const gl = canvas.getContext('webgl2', { alpha: false, antialias: false, preserveDrawingBuffer: true, stencil: true })
     if (!gl) throw new Error('WebGL2 is not available')
     this.gl = gl
     canvas.addEventListener('webglcontextlost', this.onLost)
@@ -245,10 +274,12 @@ export class BoardRenderer {
    * t is row-major (ny, nx), 0..1 with NaN = no data; grid.x0_mm/y0_mm is the min corner, cell (i, j) covers
    * x0 + i h .. x0 + (i + 1) h, row j runs in +y (no flip). lut is 256 x RGBA. Pass a new `t` array when its contents
    * change: an unchanged `t` reference skips the texture upload, so a colormap change re-uploads the LUT only.
-   * `contourT`: a threshold in the same t-space (colormaps.budgetToT), drawn as a thin light line; null for none.
+   * `contour`: the map's values (same layout as t; pass the same array to skip the upload) and a level in their unit,
+   * drawn as a thin light line where the bilinear value crosses it, the way sampleGrid reads the values (R39); null for
+   * none.
    */
-  setHeatmap(layer: string | null, grid: GridInfo, t: Float32Array, lut: Uint8Array, opacity: number, contourT: number | null = null): void {
-    this.heat = layer === null ? null : { layer, grid, t, lut, opacity, contourT }
+  setHeatmap(layer: string | null, grid: GridInfo, t: Float32Array, lut: Uint8Array, opacity: number, contour: HeatContour | null = null): void {
+    this.heat = layer === null ? null : { layer, grid, t, lut, opacity, contour }
     if (this.usable()) this.uploadHeat()
   }
 
@@ -286,6 +317,7 @@ export class BoardRenderer {
     const [br, bg, bb] = hexRgb(BOARD_BACKGROUND)
     gl.clearColor(br, bg, bb, 1)
     gl.clear(gl.COLOR_BUFFER_BIT)
+    gl.disable(gl.STENCIL_TEST)
     gl.enable(gl.BLEND)
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA)
 
@@ -310,6 +342,9 @@ export class BoardRenderer {
 
     const cp = this.progCopper
     view(cp, false)
+    gl.uniform1f(cp.u.u_lift, 0)
+    gl.uniform1i(cp.u.u_edge, 0)
+    gl.uniform1f(cp.u.u_edgePx, 0)
     if (this.outlineVao && this.outlineCount) {
       const [r, g, b] = hexRgb(OUTLINE_FILL)
       gl.uniform4f(cp.u.u_color, r, g, b, 1)
@@ -319,17 +354,22 @@ export class BoardRenderer {
     }
     gl.uniform1i(cp.u.u_useState, 1)
     gl.uniform1i(cp.u.u_useColor, this.netColors ? 1 : 0)
-    /** Draws one layer's copper (only its non-pour part when `signalOnly`); false when there was nothing to draw. */
-    const drawLayer = (name: string, alphaMul: number, pass: string, signalOnly = false) => {
+    /**
+     * Draws one layer's copper (only its non-pour part when `signalOnly`), `instances` times (the edge pass); false when
+     * there was nothing to draw.
+     */
+    const drawLayer = (name: string, alphaMul: number, pass: string, signalOnly = false, instances = 1): boolean => {
       const st = this.styles.get(name)
       const gll = this.glLayers.get(name)
       const n = signalOnly ? gll?.signalCount ?? 0 : gll?.count ?? 0
-      if (!st || !st.visible || !gll || !n) return
+      if (!st || !st.visible || !gll || !n) return false
       const [r, g, b] = hexRgb(st.color)
       gl.uniform4f(cp.u.u_color, r, g, b, st.alpha * alphaMul)
       gl.bindVertexArray(gll.vao)
-      gl.drawElements(gl.TRIANGLES, n, gl.UNSIGNED_INT, 0)
-      this.count(n / 3, `${pass}:${name}`)
+      if (instances > 1) gl.drawElementsInstanced(gl.TRIANGLES, n, gl.UNSIGNED_INT, 0, instances)
+      else gl.drawElements(gl.TRIANGLES, n, gl.UNSIGNED_INT, 0)
+      this.count((n / 3) * instances, `${pass}:${name}`)
+      return true
     }
 
     const ht = this.heat
@@ -345,7 +385,7 @@ export class BoardRenderer {
       gl.uniform3f(hp.u.u_grid, ht.grid.x0_mm, ht.grid.y0_mm, ht.grid.h_mm)
       gl.uniform2f(hp.u.u_n, ht.grid.nx, ht.grid.ny)
       gl.uniform1f(hp.u.u_opacity, ht.opacity)
-      gl.uniform1f(hp.u.u_contour, ht.contourT ?? -1)
+      gl.uniform1f(hp.u.u_contour, this.contourLevel(ht))
       gl.uniform1f(hp.u.u_lineW, CONTOUR_PX * dpr)
       gl.activeTexture(gl.TEXTURE1)
       gl.bindTexture(gl.TEXTURE_2D, this.heatTex)
@@ -360,7 +400,29 @@ export class BoardRenderer {
 
       if (over.length) {
         view(cp, true)
-        for (const n of over) drawLayer(n, OVER_HEAT_ALPHA, 'over', true)
+        if (this.stencil) gl.enable(gl.STENCIL_TEST)
+        for (const n of over) {
+          // the body marks its pixels in the stencil; the edge (the body offset 1 px all round) fills only unmarked
+          // pixels, once each, so it never darkens the copper and never stacks
+          if (this.stencil) {
+            gl.clear(gl.STENCIL_BUFFER_BIT)
+            gl.stencilFunc(gl.ALWAYS, 1, 0xff)
+            gl.stencilOp(gl.KEEP, gl.KEEP, gl.REPLACE)
+          }
+          gl.uniform1f(cp.u.u_lift, OVER_HEAT_LIFT)
+          gl.uniform1i(cp.u.u_edge, 0)
+          gl.uniform1f(cp.u.u_edgePx, 0)
+          if (!drawLayer(n, OVER_HEAT_ALPHA, 'over', true) || !this.stencil) continue
+          gl.stencilFunc(gl.EQUAL, 0, 0xff)
+          gl.stencilOp(gl.KEEP, gl.KEEP, gl.INCR)
+          gl.uniform1i(cp.u.u_edge, 1)
+          gl.uniform1f(cp.u.u_edgePx, EDGE_PX)
+          drawLayer(n, 1, 'edge', true, EDGE_DIRS)
+        }
+        gl.disable(gl.STENCIL_TEST)
+        gl.uniform1f(cp.u.u_lift, 0)
+        gl.uniform1i(cp.u.u_edge, 0)
+        gl.uniform1f(cp.u.u_edgePx, 0)
       }
     }
 
@@ -374,6 +436,14 @@ export class BoardRenderer {
       this.count(2 * this.viaCount, 'vias')
     }
     gl.bindVertexArray(null)
+  }
+
+  /** The contour level in the g codes' 0..1 space, or -1 for no line (none asked, or the level outside the values). */
+  private contourLevel(ht: Heat): number {
+    const up = this.heatUploaded
+    if (!ht.contour || !up || !(up.hi > up.lo)) return -1
+    const f = (ht.contour.level - up.lo) / (up.hi - up.lo)
+    return f >= 0 && f <= 1 ? f : -1
   }
 
   /** Counts of the last render call. */
@@ -477,7 +547,8 @@ export class BoardRenderer {
   private initGl(): void {
     const gl = this.gl
     const common = ['u_center', 'u_zoom', 'u_view', 'u_state', 'u_stateW', 'u_useState', 'u_netColor', 'u_colorW', 'u_useColor']
-    this.progCopper = this.compile(COPPER_VS, COPPER_FS, [...common, 'u_color'])
+    this.progCopper = this.compile(COPPER_VS, COPPER_FS, [...common, 'u_color', 'u_lift', 'u_edge', 'u_edgePx'])
+    this.stencil = !!gl.getContextAttributes()?.stencil
     this.progVia = this.compile(VIA_VS, VIA_FS, [...common, 'u_color'])
     this.progHeat = this.compile(HEAT_VS, HEAT_FS, [...common, 'u_grid', 'u_n', 'u_heat', 'u_lut', 'u_opacity', 'u_contour', 'u_lineW'])
     this.emptyVao = this.track(gl.createVertexArray())
@@ -622,15 +693,16 @@ export class BoardRenderer {
     }
     const { nx, ny } = ht.grid
     const prev = this.heatUploaded
-    if (!this.heatTex || !prev || prev.t !== ht.t || prev.nx !== nx || prev.ny !== ny) {
-      const codes = heatCodes(ht.t, nx * ny)
+    const values = ht.contour?.values ?? null
+    if (!this.heatTex || !prev || prev.t !== ht.t || prev.values !== values || prev.nx !== nx || prev.ny !== ny) {
+      const { texels, lo, hi } = heatTexels(ht.t, nx * ny, ht.contour)
       this.heatTex ??= this.track(gl.createTexture())
       gl.activeTexture(gl.TEXTURE1)
       gl.bindTexture(gl.TEXTURE_2D, this.heatTex)
       this.nearest() // an integer texture: read with texelFetch only, filtered in the shader
       gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1)
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.R16UI, nx, ny, 0, gl.RED_INTEGER, gl.UNSIGNED_SHORT, codes)
-      this.heatUploaded = { t: ht.t, nx, ny }
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG16UI, nx, ny, 0, gl.RG_INTEGER, gl.UNSIGNED_SHORT, texels)
+      this.heatUploaded = { t: ht.t, values, nx, ny, lo, hi }
     }
     if (!this.lutTex || this.lutUploaded !== ht.lut) {
       this.lutTex ??= this.track(gl.createTexture())

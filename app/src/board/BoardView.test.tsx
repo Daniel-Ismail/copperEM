@@ -3,7 +3,7 @@ import { FakeClient } from '../store/fakeClient'
 import { createAppStore, type AppStore } from '../store/store'
 import { StoreProvider } from '../store/context'
 import type { Platform } from '../platform/platform'
-import type { Rail } from '../engine/types'
+import type { Footprint, Rail } from '../engine/types'
 import { BoardView } from './BoardView'
 import { BoardTab } from '../views/BoardTab'
 import { fit, screenToWorld, worldToScreen } from './camera'
@@ -13,7 +13,7 @@ import type { Hit } from './hit'
 // ---- stubs ---------------------------------------------------------------------------------------------------
 
 const hitStub = vi.hoisted(() => ({
-  hit: vi.fn((_layer: string, _x: number, _y: number, _tol: number): unknown => null),
+  hit: vi.fn((_layer: string, _x: number, _y: number, _tol: number, _opts?: { partSides?: string[]; above?: string[] }): unknown => null),
   netBox: vi.fn((_net: string): unknown => null),
   zoneBox: vi.fn((_id: string): unknown => null),
 }))
@@ -24,7 +24,7 @@ class StubRenderer {
   setLayersCalls = 0
   netStates: Uint8Array[] = []
   netColors: (Uint8Array | null)[] = []
-  heat: { layer: string | null; t: Float32Array; opacity: number; contourT: number | null | undefined }[] = []
+  heat: { layer: string | null; t: Float32Array; opacity: number; contour: { values: Float32Array; level: number } | null | undefined }[] = []
   overlay: string[][] = []
   styles: Record<string, { visible?: boolean }> = {}
   active: string | null = null
@@ -33,7 +33,7 @@ class StubRenderer {
   setActiveLayer(l: string | null) { this.active = l }
   setNetState(s: Uint8Array) { this.netStates.push(s) }
   setNetColors(c: Uint8Array | null) { this.netColors.push(c) }
-  setHeatmap(layer: string | null, _g: unknown, t: Float32Array, _lut: unknown, opacity: number, contourT?: number | null) { this.heat.push({ layer, t, opacity, contourT }) }
+  setHeatmap(layer: string | null, _g: unknown, t: Float32Array, _lut: unknown, opacity: number, contour?: { values: Float32Array; level: number } | null) { this.heat.push({ layer, t, opacity, contour }) }
   setOverlayLayers(names: string[]) { this.overlay.push([...names]) }
   setOutline() {}
   render() { this.renders++ }
@@ -512,18 +512,85 @@ test('traces over the heatmap: every other layer goes above it, back to front; n
   expect(stub.overlay.at(-1)).toEqual(['B.Cu', 'In2.Cu', 'In1.Cu'])
 })
 
-test('threshold contour: the drop map passes the budget mapped through the legend scale, and the legend marks it', async () => {
+// ---- hits in draw order with traces over the heatmap (fix round 1) ------------------------------------------------
+
+/** DDR_DQ0 on F.Cu across the In2.Cu VDD plane (y = 20, x 10..40), solved; hits go through the real HitIndex. */
+async function ddrOverPlane() {
+  const g = store.getState().geometry
+  store.setState({ geometry: { ...g, 'F.Cu': { ...g['F.Cu'], tracks: [{ net: 'DDR_DQ0', start: [10, 20], end: [40, 20], width: 0.5 }] } } })
+  await store.getState().runDc()
+  const { HitIndex } = await vi.importActual<typeof import('./hit')>('./hit')
+  const idx = new HitIndex(store.getState().geometry, board.footprints as Footprint[])
+  hitStub.hit.mockImplementation((l, x, y, t, o) => idx.hit(l, x, y, t, o))
+}
+
+test('with traces over the heatmap a click on an F.Cu track over the plane selects its net, a double-click its bus', async () => {
+  await ddrOverPlane()
+  const { root } = mount()
+  act(() => store.getState().setView({ overlay: 'drop' })) // the active layer is the In2.Cu plane
+  const [sx, sy] = worldToScreen(cam(), W, H, 25, 20)
+  click(root, sx, sy)
+  expect(store.getState().selection).toMatchObject({ nets: ['DDR_DQ0'], zones: [] })
+  fireEvent.doubleClick(root, { clientX: sx, clientY: sy })
+  expect(store.getState().selection.nets).toEqual(['DDR_DQ0', 'DDR_DQ1'])
+  // beside the track: the plane
+  const [px, py] = worldToScreen(cam(), W, H, 25, 30)
+  click(root, px, py)
+  expect(store.getState().selection).toMatchObject({ nets: [], zones: ['In2.Cu#0'] })
+})
+
+test('with traces over the heatmap off, or no heatmap, the same click selects the plane', async () => {
+  await ddrOverPlane()
+  const { root } = mount()
+  act(() => store.getState().setView({ overlay: 'drop', tracesOverHeat: false }))
+  const [sx, sy] = worldToScreen(cam(), W, H, 25, 20)
+  click(root, sx, sy)
+  expect(store.getState().selection).toMatchObject({ nets: [], zones: ['In2.Cu#0'] })
+  act(() => store.getState().setView({ overlay: 'none', tracesOverHeat: true }))
+  click(root, sx, sy)
+  expect(store.getState().selection).toMatchObject({ nets: [], zones: ['In2.Cu#0'] })
+  // a hidden F.Cu is not drawn over the map, so it is not hit either
+  act(() => store.getState().setView({ overlay: 'drop', visible: { ...store.getState().view.visible, 'F.Cu': false } }))
+  click(root, sx, sy)
+  expect(store.getState().selection).toMatchObject({ nets: [], zones: ['In2.Cu#0'] })
+})
+
+test('hovering a trace over the heatmap: the tooltip names it and its layer, with the plane value labelled by the plane layer', async () => {
+  await ddrOverPlane()
+  const { root } = mount()
+  act(() => store.getState().setView({ overlay: 'drop' }))
+  const [sx, sy] = worldToScreen(cam(), W, H, 25, 20)
+  fireEvent.pointerMove(root, { clientX: sx, clientY: sy, pointerId: 1 })
+  const tip = screen.getByRole('tooltip')
+  expect(tip.textContent).toContain('DDR_DQ0')
+  expect(tip.textContent).toContain('Track · L1 F.Cu · High-speed')
+  expect(tip.textContent).toContain('L3 In2.Cu · 12.34 mV drop · |J| 0.42 A/mm')
+  // the cursor readout follows the same hit: the net under the pointer and its layer; the map value stays the plane's
+  expect(store.getState().cursor).toMatchObject({ layer: 'In2.Cu', net: 'DDR_DQ0', netLayer: 'F.Cu' })
+  // over the plane itself: unchanged
+  const [px, py] = worldToScreen(cam(), W, H, 25, 30)
+  fireEvent.pointerMove(root, { clientX: px, clientY: py, pointerId: 1 })
+  expect(screen.getByRole('tooltip').textContent).toContain('Zone · L3 In2.Cu · Power12.34 mV drop')
+  expect(store.getState().cursor).toEqual({ x: expect.any(Number), y: expect.any(Number), layer: 'In2.Cu', net: 'VDD' })
+})
+
+test('threshold contour: the drop map passes its values and the budget in mV (R39); the legend marks it through its scale', async () => {
   client.on('dc.result', { ...dcWire, budget_v: 0.015 }) // 15 mV, inside the In2.Cu map (12.34 .. 20 mV)
   await store.getState().runDc()
   mount()
   act(() => store.getState().setView({ overlay: 'drop', scale: 'linear' }))
-  expect(stub.heat.at(-1)!.contourT).toBeCloseTo((15 - 12.34) / (20 - 12.34), 5)
+  // the line follows the drop values themselves, so it sits where the cursor readout crosses the budget on any scale
+  const c = stub.heat.at(-1)!.contour!
+  expect(c.level).toBeCloseTo(15, 9)
+  expect(c.values).toBe(store.getState().dc.result!.drop[1])
   expect(screen.getByTestId('legend-mark').textContent).toBe('15 mV budget')
+  act(() => store.getState().setView({ scale: 'percentile' }))
+  expect(stub.heat.at(-1)!.contour).toEqual(c)
   act(() => store.getState().setView({ contour: false }))
-  expect(stub.heat.at(-1)!.contourT).toBeNull()
+  expect(stub.heat.at(-1)!.contour).toBeNull()
   expect(screen.queryByTestId('legend-mark')).toBeNull()
   act(() => store.getState().setView({ contour: true, overlay: 'j' })) // current density: no budget to draw
-  expect(stub.heat.at(-1)!.contourT).toBeNull()
+  expect(stub.heat.at(-1)!.contour).toBeNull()
   expect(screen.queryByTestId('legend-mark')).toBeNull()
 })
 
@@ -531,7 +598,7 @@ test('threshold contour: a budget outside the map draws no contour and no legend
   await store.getState().runDc() // 30 mV budget over a 12.34 .. 20 mV map
   mount()
   act(() => store.getState().setView({ overlay: 'drop' }))
-  expect(stub.heat.at(-1)!.contourT).toBeNull()
+  expect(stub.heat.at(-1)!.contour).toBeNull()
   expect(screen.queryByTestId('legend-mark')).toBeNull()
 })
 

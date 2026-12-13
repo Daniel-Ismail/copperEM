@@ -1,4 +1,4 @@
-import { bilinearValid, heatCodes, NAN_CODE, T_MAX } from './heat'
+import { bilinearValid, heatCodes, heatTexels, NAN_CODE, T_MAX } from './heat'
 
 // The heat fragment shader's maths, mirrored in TypeScript (renderer.ts HEAT_FS): u, v are 0..1 across the grid,
 // texel (i, j) covers [i, i + 1) x [j, j + 1) in texel space; the result is the code (0..T_MAX) or NaN.
@@ -46,4 +46,12 @@ test('grid edges: neighbours outside the grid do not count', () => {
   expect(bilinearValid(codes, 2, 1, 0, 0.5)).toBe(40)
   expect(bilinearValid(codes, 2, 1, 1, 0.5)).toBe(80)
   expect(bilinearValid(codes, 2, 1, 0.1, 0)).toBe(40)
+})
+
+test('heatTexels: r is the colour code, g the contour values mapped linearly over their finite range', () => {
+  const { texels, lo, hi } = heatTexels(Float32Array.from([0, 0.9, NaN]), 3, { values: Float32Array.from([20, 30, NaN]), level: 25.5 })
+  expect([lo, hi]).toEqual([20, 30])
+  expect(Array.from(texels)).toEqual([0, 0, Math.round(0.9 * T_MAX), T_MAX, NAN_CODE, NAN_CODE])
+  // no contour: g carries no data
+  expect(Array.from(heatTexels(Float32Array.from([1]), 1, null).texels)).toEqual([T_MAX, NAN_CODE])
 })
