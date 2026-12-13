@@ -348,6 +348,16 @@ test('exportReport asks for a path and writes HTML', async () => {
   expect(platform.printed).toEqual([])
 })
 
+test('exportReport sends the project class overrides (R65) and logs the verdict as the report reads it', async () => {
+  client.on('report.export', (p: any) => ({ path: p.path, verdict: 'PASS', warn_findings: 2 }))
+  await s.getState().openProject('/p/demo.project.toml')
+  await s.getState().confirmClasses(['VDD'])
+  await s.getState().runDc()
+  await s.getState().exportReport('html')
+  expect(client.last('report.export').params.overrides).toEqual({ VDD: 'low_speed' })
+  expect(s.getState().log.at(-1)!.text).toBe('report written to /out/x: PASS · 2 warnings')
+})
+
 test('exportReport runs DC first when there is no result, and prints for pdf', async () => {
   await s.getState().openProject('/p/demo.project.toml')
   await s.getState().exportReport('pdf')

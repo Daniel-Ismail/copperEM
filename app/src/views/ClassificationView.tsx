@@ -24,10 +24,11 @@ const CLASS_PX = 122
 const SPEC_MIN = 50
 const TEXT_MIN = 24 // a number keeps at least this much (an ellipsis and a digit or two) before its tags
 const STATUS_PX = 108
+const STATUS_LABEL_PX = 124 // `Pass · 12 warnings` (R65) is 103 px in Inter 600 11.5 px; the column widens only while one shows
 const ACTIONS_PX = 140
 const specMin = (spec: Measured) => Math.min(SPEC_MIN, Math.ceil(spec.natural))
-const columns = (spec: Measured, worst: Measured) =>
-  `minmax(${NET_MIN}px,1fr) ${CLASS_PX}px minmax(${specMin(spec)}px,${Math.ceil(spec.natural)}px) minmax(${Math.ceil(worst.min)}px,${Math.ceil(worst.natural)}px) ${STATUS_PX}px ${ACTIONS_PX}px`
+const columns = (spec: Measured, worst: Measured, statusPx = STATUS_PX) =>
+  `minmax(${NET_MIN}px,1fr) ${CLASS_PX}px minmax(${specMin(spec)}px,${Math.ceil(spec.natural)}px) minmax(${Math.ceil(worst.min)}px,${Math.ceil(worst.natural)}px) ${statusPx}px ${ACTIONS_PX}px`
 const NO_CLASS = '#4A5059'
 const STATUS_STYLE: Record<Status, { color: string; weight: number }> = {
   Fail: { color: '#FF8F87', weight: 600 },
@@ -125,7 +126,7 @@ interface Measured { min: number; natural: number }
  * The full tags are used only when the list is known to be wide enough for every column's minimum; otherwise (and when the
  * list width is unknown) the Worst cell uses the compact pill.
  */
-function useColumns(spec: string, worst: Worst | null) {
+function useColumns(spec: string, worst: Worst | null, statusPx = STATUS_PX) {
   const probeRef = useRef<HTMLDivElement>(null), specRef = useRef<HTMLSpanElement>(null)
   const fullRef = useRef<HTMLDivElement>(null), fullTagsRef = useRef<HTMLDivElement>(null)
   const compactRef = useRef<HTMLDivElement>(null), compactTagsRef = useRef<HTMLDivElement>(null)
@@ -151,7 +152,7 @@ function useColumns(spec: string, worst: Worst | null) {
     ro.observe(list)
     return () => ro.disconnect()
   }, [spec, worst])
-  const fixed = NET_MIN + CLASS_PX + specMin(m.spec) + STATUS_PX + ACTIONS_PX
+  const fixed = NET_MIN + CLASS_PX + specMin(m.spec) + statusPx + ACTIONS_PX
   const compact = !(m.listW > 0 && m.listW - fixed >= m.full.min)
   const probe = (
     <div ref={probeRef} aria-hidden style={{ position: 'absolute', visibility: 'hidden', pointerEvents: 'none', height: 0, overflow: 'hidden', whiteSpace: 'nowrap' }}>
@@ -177,9 +178,6 @@ export function ClassificationView() {
   const rail = rails?.[activeRail]
   const spec = specText(rail, pdn)
   const worst = useMemo(() => worstOf(dc, pdn), [dc, pdn])
-  const cols = useColumns(spec, worst)
-  const { probe } = cols
-  const COLUMNS = columns(cols.spec, cols.worst)
 
   const byNet = useMemo(() => new Map(classes.map((c) => [c.net, c])), [classes])
   const statusOf = useMemo(() => {
@@ -187,6 +185,10 @@ export function ClassificationView() {
     for (const c of classes) m.set(c.net, netStatus(c.net, c, rail, dc, pdn))
     return m
   }, [classes, rail, dc, pdn])
+  const statusPx = useMemo(() => ([...statusOf.values()].some((x) => x.label) ? STATUS_LABEL_PX : STATUS_PX), [statusOf])
+  const cols = useColumns(spec, worst, statusPx)
+  const { probe } = cols
+  const COLUMNS = columns(cols.spec, cols.worst, statusPx)
   const busOf = useMemo(() => new Set(buses.flatMap((b) => b.nets)), [buses])
 
   const rows = useMemo(() => {
@@ -290,7 +292,7 @@ export function ClassificationView() {
         </div>
         <div style={CELL}>{isRail && spec ? <span className="mono">{spec}</span> : DASH}</div>
         <div style={CELL}>{isRail ? <WorstCell w={worst} compact={cols.compact} /> : DASH}</div>
-        <div data-testid="status" title={c.status.reason} style={{ ...CELL, color: st.color, fontWeight: st.weight }}>{c.status.status}</div>
+        <div data-testid="status" title={c.status.reason} style={{ ...CELL, color: st.color, fontWeight: st.weight }}>{c.status.label ?? c.status.status}</div>
         <div style={{ ...CELL, display: 'flex', alignItems: 'center', gap: 4, justifyContent: 'flex-end' }}>
           {!c.confirmed && (
             <button className="btn" disabled={classifying} style={{ height: 20, padding: '0 6px' }} aria-label={`Confirm ${name}`} onClick={() => void confirm(c.unconfirmedNets)}>Confirm</button>

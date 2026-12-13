@@ -35,3 +35,25 @@ describe('provenance tags', () => {
     expect(pdnTags({ stale: true } as never)).toEqual([])
   })
 })
+
+describe('R65: the app status and the report verdict agree', () => {
+  const f = (severity: string, rule: string) => ({ id: 'x', severity, rule, title: '', why: '', fix: '', layer: '', at_mm: null, f_hz: null, net: null, value: '', limit: '' })
+  const dcWith = (findings: unknown[]) => ({ stale: false, result: { converged: true, passed: true, warnings: [], findings } }) as never
+  const pdnWith = (findings: unknown[]) => ({ stale: false, result: { findings, markers: { M1: null }, warnings: [], decaps: [], unconfirmed: [] } }) as never
+
+  test('a Pass with warn findings in DC or PDN reads "Pass · N warnings"; info findings do not count', () => {
+    const r = railStatus(cls, dcWith([f('warn', 'VIA-CURRENT'), f('info', 'DC-NOTE')]), pdnWith([f('warn', 'DC-BAND')]))
+    expect(r.status).toBe('Pass')
+    expect(r.label).toBe('Pass · 2 warnings')
+    expect(r.reason).toMatch(/2 warn findings/)
+    expect(railStatus(cls, dcWith([f('warn', 'VIA-CURRENT')]), pdnWith([])).label).toBe('Pass · 1 warning')
+    expect(railStatus(cls, dcWith([]), pdnWith([])).label).toBeUndefined()
+  })
+
+  test('an unconfirmed rail net class keeps a clean result Not signed off, as the report does', () => {
+    const r = railStatus({ ...(cls as object), confirmed: false } as never, dcWith([f('warn', 'VIA-CURRENT')]), pdnWith([]))
+    expect(r.status).toBe('Not signed off')
+    expect(r.reason).toMatch(/net class not confirmed/)
+    expect(r.label).toBeUndefined()
+  })
+})
