@@ -81,10 +81,17 @@ EMSOLVER_DEV_CMD="../.venv/bin/python -m emsolver serve" npm run tauri dev
 (numpy, scipy, shapely and pyamg inside, about 60 MB):
 
 ```bash
-.venv/bin/pip install pyinstaller
-.venv/bin/python engine/packaging/build_sidecar.py          # or: npm --prefix app run build:sidecar
-.venv/bin/python -m pytest engine/tests/test_sidecar.py -m sidecar -q   # builds it again and solves the demo through it
+.venv/bin/pip install -c engine/packaging/sidecar-constraints.txt -e engine pyinstaller   # exact versions, PyInstaller included
+npm --prefix app run build:sidecar                          # = .venv/bin/python engine/packaging/build_sidecar.py
+.venv/bin/python -m pytest engine/tests/test_sidecar.py -m sidecar -q   # builds it again; selftest + the demo through it
 ```
+
+`build:sidecar` uses the repo's `.venv` python; set `EMSOLVER_PY=<python>` to use another interpreter (CI uses `python`).
+`engine/packaging/sidecar-constraints.txt` pins every package frozen into the binary (plain `==` pins: pip's hash mode
+refuses `-e engine`). Next to the binary the build writes `emsolver-<triple>.manifest.json` (engine source hash, constraints
+hash, binary hash, installed versions, Python). The manifest is not bundled; `tauri build` refuses a sidecar whose manifest
+is missing or no longer matches `engine/src` and the constraints file. `emsolver selftest` (hidden) runs a pyamg solve, a scipy
+solve and a shapely operation and prints one JSON line with the versions; it exits non-zero on any failure.
 
 **Installers.** With the real sidecar in place:
 
