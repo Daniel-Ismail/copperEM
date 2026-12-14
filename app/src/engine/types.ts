@@ -1,7 +1,8 @@
 // Mirrors docs/rpc.md. Field names are as on the wire (snake_case).
 
 export type Severity = 'info' | 'caution' | 'unvalidated'
-export interface Warning { text: string; severity: Severity; net?: string; code?: string }
+/** A warning; `layer` and `at_mm` ([x, y] mm) are set on the board's zone-fill warnings that dc.result and pdn.run carry for the rail. */
+export interface Warning { text: string; severity: Severity; net?: string; code?: string; layer?: string; at_mm?: [number, number] }
 
 export type NetClass = 'power' | 'switching' | 'high_speed' | 'rf' | 'analog' | 'low_speed'
 

@@ -430,3 +430,102 @@ describe('plugin status', () => {
     expect(removePlugin).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('final review: markers, stuck link calls', () => {
+  beforeEach(() => mk())
+
+  test('place markers sends nothing when the shown result is for other geometry', async () => {
+    client.on('dc.result', dcWire({ findings: [finding({ id: 'IR-001' })] }))
+    await linked()
+    await s.getState().runDc()
+    s.setState({ geometry: { ...s.getState().geometry } }) // the geometry the result was solved on is gone
+    expect(s.getState().dc.forGeometry).not.toBe(s.getState().geometry)
+    await s.getState().placeMarkers()
+    expect(link.count('link.markers.place')).toBe(0)
+    expect(has('info', 'No findings with a board position to mark in KiCad')).toBe(true)
+  })
+
+  test('a stuck snapshot does not block Run all', async () => {
+    await linked()
+    vi.useFakeTimers()
+    try {
+      link.hang('link.snapshot')
+      const p = s.getState().solveLive()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(s.getState().running).toBe('live')
+      await vi.advanceTimersByTimeAsync(90_000)
+      await p
+      expect(s.getState().running).toBeNull()
+      expect(logs().filter(l => l.level === 'warn' && l.text === 'Solve live board: the KiCad link did not answer within 90 s')).toHaveLength(1)
+      expect(logs().filter(l => l.level === 'error')).toHaveLength(0)
+      const runs = client.count('dc.run')
+      await s.getState().runAll()
+      expect(client.count('dc.run')).toBe(runs + 1)
+      link.on('link.snapshot', () => ({ path: SNAP, sha256: SHA, bytes: 10, ms: 1 }))
+      await s.getState().solveLive() // Solve live works again
+      expect(s.getState().project!.board.board_id).toBe('live-aaaaaaaaaaaa')
+    } finally { vi.useRealTimers() }
+  })
+
+  test('a stuck refill stops showing busy after 75 s', async () => {
+    await linked()
+    vi.useFakeTimers()
+    try {
+      link.hang('link.refill')
+      const p = s.getState().refillZones()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(s.getState().refilling).toBe(true)
+      await vi.advanceTimersByTimeAsync(75_000)
+      await p
+      expect(s.getState().refilling).toBe(false)
+      expect(logs().filter(l => l.level === 'warn' && l.text === 'Refill zones in KiCad: the KiCad link did not answer within 75 s')).toHaveLength(1)
+      link.on('link.refill', { ms: 5 })
+      await s.getState().refillZones()
+      expect(link.count('link.refill')).toBe(2)
+    } finally { vi.useRealTimers() }
+  })
+
+  test('an engine restart clears a stuck Solve live and a stuck refill', async () => {
+    await linked()
+    link.hang('link.snapshot')
+    void s.getState().solveLive()
+    await flush()
+    expect(s.getState().running).toBe('live')
+    const c2 = new FakeClient()
+    for (const m of ['board.open', 'board.geometry', 'nets.classify', 'dc.run', 'dc.result', 'pdn.run', 'board.close', 'engine.version'])
+      c2.on(m, m === 'engine.version' ? { version: '0.1.0' } : (client as any).handlers.get(m))
+    await s.getState().restart(async () => c2.asClient())
+    expect(s.getState().running).toBeNull()
+    const runs = c2.count('dc.run')
+    await s.getState().runAll()
+    expect(c2.count('dc.run')).toBe(runs + 1)
+    link.hang('link.refill')
+    void s.getState().refillZones()
+    await flush()
+    expect(s.getState().refilling).toBe(true)
+    const c3 = new FakeClient()
+    for (const m of ['board.open', 'board.geometry', 'nets.classify', 'board.close', 'engine.version'])
+      c3.on(m, m === 'engine.version' ? { version: '0.1.0' } : (client as any).handlers.get(m))
+    await s.getState().restart(async () => c3.asClient())
+    expect(s.getState().refilling).toBe(false)
+    link.on('link.refill', { ms: 5 })
+    await s.getState().refillZones()
+    expect(link.count('link.refill')).toBe(2)
+  })
+
+  test('a replaced link clears a stuck Solve live', async () => {
+    await linked()
+    link.hang('link.snapshot')
+    const stuck = s.getState().solveLive()
+    await flush()
+    expect(s.getState().running).toBe('live')
+    const old = link
+    link = old.fork()
+    link.on('link.snapshot', () => ({ path: SNAP, sha256: SHA, bytes: 10, ms: 1 }))
+    await s.getState().linkConnect('ipc:///tmp/kicad/other.sock')
+    await flush()
+    expect(s.getState().running).toBeNull()
+    await stuck
+    expect(s.getState().running).toBeNull()
+  })
+})

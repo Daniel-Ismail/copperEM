@@ -112,7 +112,7 @@ function Workbench({ createClient, platform }: { createClient: () => Promise<Eng
           <Toolbar layout={m.layout} onLayout={(l) => store.getState().setLayout(l)} tool={m.tool} onTool={cmds.tool}
             onOpenBoard={cmds.openBoard} onZoom={cmds.zoom} onExport={() => cmds.exportReport('html')} onRun={cmds.runAll}
             running={m.running} canRun={m.canRun} hasBoard={m.hasProject} caption={project}
-            solveLive={linkState === 'off' ? undefined : { disabled: m.running || !(linkState === 'linked' || linkState === 'other-board'), onClick: cmds.solveLive }}
+            solveLive={linkState === 'off' ? undefined : { disabled: m.running || m.refilling || !(linkState === 'linked' || linkState === 'other-board'), onClick: cmds.solveLive }}
             crossProbe={linkState === 'linked' || linkState === 'other-board' ? { on: crossProbe, onChange: (on) => store.getState().setCrossProbe(on) } : undefined} />
         )}
         left={<LeftPanel />}

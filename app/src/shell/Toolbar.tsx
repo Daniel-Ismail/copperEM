@@ -35,7 +35,7 @@ export function Toolbar({ layout, onLayout, tool, onTool, onOpenBoard, onZoom, o
   caption?: string
   /** The KiCad cross-probe toggle: given only while the link is `linked` or `other-board`. */
   crossProbe?: { on: boolean; onChange: (on: boolean) => void }
-  /** Solve live board: given while the link is not off; `disabled` unless linked (or another board is open) and no run is in progress. */
+  /** Solve live board: given while the link is not off; `disabled` unless linked (or another board is open) and no run or zone refill is in progress. */
   solveLive?: { disabled: boolean; onClick: () => void }
 }) {
   const focus = !layout.leftOpen && !layout.rightOpen && !layout.dockOpen

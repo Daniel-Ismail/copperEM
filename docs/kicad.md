@@ -75,15 +75,18 @@ CopperEM asks about unsaved changes first, and you then choose the rail net and 
   board). When the board changes in KiCad, or the link is lost, the result turns **`STALE`**. Press Solve live board
   again for a current result.
 - A `LIVE` result is never signed off (see the safety rules).
+- If the link process does not hand over KiCad's board within 90 s, CopperEM stops waiting, says so in the Solver log,
+  and Run all, Export and Solve live board are available again (Stop run and restart engine also clears it).
 - Saving the project after Solve live board writes KiCad's board file into the project, never the snapshot. If
   KiCad's board was never saved, CopperEM refuses to save the project: "Save the board in KiCad first: a project
   cannot point at an unsaved KiCad board".
 
 **Refill zones in KiCad** (next to a `ZONE-FILL` finding, and next to the `ZONE-STALE` and `ZONE-UNFILLED` lines of the
-Solver log). KiCad refills every zone of the board, as its own Fill All Zones does. On a live board CopperEM then
+Solver log: the board's own warnings, logged each time the board is opened, and the rail's DC and PDN warnings). KiCad refills every zone of the board, as its own Fill All Zones does. On a live board CopperEM then
 solves the live board again. On a file board the refill is in KiCad only: save the board in KiCad,
 then press Reload on the banner CopperEM shows when the board file changes, and solve again. A refill that takes
-longer than 60 s is reported as not finished (KiCad may still finish it). The refill is one undo step in KiCad.
+longer than 60 s is reported as not finished (KiCad may still finish it); if the link process itself does not answer
+within 75 s, CopperEM stops waiting and says so. The refill is one undo step in KiCad.
 
 **Place markers in KiCad** (Tools menu, while linked). For every finding with a position, KiCad gets a circle and a
 text `CopperEM <finding> <value>` on the **User.Comments** layer, grouped as `CopperEM markers`. Placing again replaces
