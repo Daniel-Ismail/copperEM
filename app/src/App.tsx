@@ -92,11 +92,13 @@ function Workbench({ createClient, platform }: { createClient: () => Promise<Eng
   useEffect(() => { store.getState().setCloseGuard(cmds.confirmClose); return () => store.getState().setCloseGuard(null) }, [store, cmds])
   // KiCad's "Open in CopperEM" button: the platform attaches its listener first, then takes a hand-off that came earlier.
   useEffect(() => platform.kicad?.onHandoff((socket) => { void store.getState().handoff(socket) }), [store, platform])
-  const { railNet, board, project, hasPdn } = useApp(useShallow((s) => ({
+  const { railNet, board, project, hasPdn, linkState, crossProbe } = useApp(useShallow((s) => ({
     railNet: s.project?.rails[s.activeRail]?.net || undefined,
     board: s.project ? `${basename(s.project.boardPath)} · ${s.project.board.layers.length} layers` : 'No board loaded',
     project: !s.project ? 'No board loaded' : `${s.project.path ? basename(s.project.path) : 'No project file'}${s.project.dirty ? ' · unsaved changes' : ''}`,
     hasPdn: s.pdn.result !== undefined,
+    linkState: s.link.state,
+    crossProbe: s.crossProbe,
   })))
   return (
     <>
@@ -105,7 +107,8 @@ function Workbench({ createClient, platform }: { createClient: () => Promise<Eng
         toolbar={(
           <Toolbar layout={m.layout} onLayout={(l) => store.getState().setLayout(l)} tool={m.tool} onTool={cmds.tool}
             onOpenBoard={cmds.openBoard} onZoom={cmds.zoom} onExport={() => cmds.exportReport('html')} onRun={cmds.runAll}
-            running={m.running} canRun={m.canRun} hasBoard={m.hasProject} caption={project} />
+            running={m.running} canRun={m.canRun} hasBoard={m.hasProject} caption={project}
+            crossProbe={linkState === 'linked' || linkState === 'other-board' ? { on: crossProbe, onChange: (on) => store.getState().setCrossProbe(on) } : undefined} />
         )}
         left={<LeftPanel />}
         right={m.tab === 'pdn' && hasPdn ? <PdnSide /> : <RightPanel />}

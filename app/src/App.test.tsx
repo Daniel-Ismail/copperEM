@@ -337,3 +337,15 @@ test('the window close is guarded through the platform: it asks only while there
   fireEvent.click(within(dlg).getByRole('button', { name: 'Discard' }))
   expect(await answer).toBe(true)
 })
+
+test('the Cross-probe toggle shows only while linked or on another board, and drives the store', async () => {
+  await mount()
+  expect(screen.queryByRole('checkbox', { name: 'Cross-probe' })).toBeNull()
+  act(() => store.setState({ link: { state: 'lost', unsupported: [] } }))
+  expect(screen.queryByRole('checkbox', { name: 'Cross-probe' })).toBeNull()
+  act(() => store.setState({ link: { state: 'other-board', unsupported: [] } }))
+  const box = within(toolbar()).getByRole('checkbox', { name: 'Cross-probe' }) as HTMLInputElement
+  expect(box.checked).toBe(true)
+  fireEvent.click(box)
+  expect(store.getState().crossProbe).toBe(false)
+})

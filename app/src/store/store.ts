@@ -11,7 +11,8 @@ import type { Box, Camera } from '../board/camera'
 import { groupBuses, type Bus } from '../nets/buses'
 import { LinkClient, LinkError } from '../link/client'
 import { samePath } from '../link/paths'
-import type { LinkSlice } from '../link/types'
+import type { LinkSlice, LinkSelectionNote } from '../link/types'
+import { emptyRequest, emptySelection, fromKicad, indexFor, sameSelection, toKicad } from '../link/crossprobe'
 
 export type Tab = 'classification' | 'board' | 'pdn'
 export type Tool = 'select' | 'probe' | 'measure'
@@ -112,6 +113,9 @@ export interface AppState {
   hint: string
   /** The KiCad link: always present, `off` until a hand-off or `linkConnect`. Solving never depends on it. */
   link: LinkSlice
+  /** Cross-probing with KiCad (selections both ways while the link is `linked`). On by default; kept for the session. */
+  crossProbe: boolean
+  setCrossProbe(on: boolean): void
 
   /** Starts the link process for KiCad's API `socket` and connects. A failure only sets the link state; it never throws. */
   linkConnect(socket: string): Promise<void>
@@ -270,6 +274,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
   const retired = new WeakSet<EngineClient>() // clients the store closed itself (restart): their failures are not stops
   let closeGuard: (() => Promise<boolean>) | null = null
   let republishLink = () => {}
+  let crossProbeHook: (s: AppState, prev: AppState) => void = () => {}
 
   const store = createStore<AppState>((set, get) => {
     const log = (level: LogLine['level'], text: string, severity?: Warning['severity']) =>
@@ -588,6 +593,42 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
     }
     republishLink = publishLink
     const setRaw = (r: RawLink) => { raw = r; publishLink() }
+    // ---- cross-probe: app selection -> KiCad (debounced), KiCad selection -> app --------------------------------------
+    const CROSSPROBE_DEBOUNCE_MS = 100
+    let cpTimer: ReturnType<typeof setTimeout> | undefined
+    let cpLastSent: Selection | null = null // the app's own last sent selection: the echo of it is ignored
+    let cpApplying = false // an incoming KiCad selection is being applied: it is not sent back
+    const cpActive = () => get().crossProbe && get().link.state === 'linked' && linkClient !== null
+    const cpCancel = () => { if (cpTimer !== undefined) { clearTimeout(cpTimer); cpTimer = undefined } }
+    const cpIndex = () => { const s = get(); return indexFor(s.geometry, s.project?.board.footprints ?? []) }
+    const cpSend = () => {
+      cpTimer = undefined
+      const c = linkClient
+      if (!c || !cpActive()) return
+      const sel = get().selection
+      const req = toKicad(sel, cpIndex())
+      if (emptyRequest(req)) return // an empty selection (or nothing mappable) never clears KiCad's
+      cpLastSent = sel
+      c.select({ ...req, zoom: true }).catch(e => log('info', `KiCad link: select in KiCad failed: ${msg(e)}`))
+    }
+    crossProbeHook = (s, prev) => {
+      if (!s.crossProbe || s.link.state !== 'linked') { if (s.crossProbe !== prev.crossProbe || s.link.state !== prev.link.state) cpCancel(); return }
+      if (s.selection === prev.selection || cpApplying || sameSelection(s.selection, prev.selection)) return
+      cpCancel()
+      cpTimer = setTimeout(cpSend, CROSSPROBE_DEBOUNCE_MS)
+    }
+    const onKicadSelection = (c: LinkClient, n: LinkSelectionNote) => {
+      if (linkClient !== c || !cpActive() || !n.items.length) return
+      const sel = fromKicad(n.items, cpIndex())
+      if (emptySelection(sel)) return // nothing the app knows
+      if (cpLastSent && sameSelection(sel, cpLastSent)) return // KiCad showing what the app sent
+      cpCancel() // a pending send is of a selection that is replaced now
+      cpLastSent = sel
+      cpApplying = true
+      try { set(s => ({ selection: { ...sel, isolate: s.selection.isolate } })) } finally { cpApplying = false }
+      get().requestZoom({ kind: 'selection' })
+    }
+
     const wireBoard = (b: { name: string; path: string | null } | null | undefined) => (b ? { name: b.name, path: b.path } : undefined)
 
     const dropLink = () => {
@@ -620,6 +661,8 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         const mine = c
         linkClient = mine
         linkOff = [
+          mine.onSelection(n => onKicadSelection(mine, n)),
+          () => cpCancel(),
           mine.onState(n => {
             if (linkClient !== mine) return
             if (n.state === 'linked') setRaw({ state: 'linked', kicadVersion: n.kicad_version ?? raw.kicadVersion, board: wireBoard(n.board), unsupported: raw.unsupported })
@@ -668,7 +711,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         dimUnselected: true, traceColour: 'layer', silk: true, tracesOverHeat: true, contour: true,
       },
       camera: null, fitZoom: null, zoomRequest: null, tool: 'select', selection: EMPTY_SELECTION, activeRail: 0, railResults: [],
-      dc: { stale: false }, pdn: { stale: false }, probes: [], log: [], staleBanner: false, staleReason: 'edit', cursor: null, hint: '', link: { state: 'off', unsupported: [] },
+      dc: { stale: false }, pdn: { stale: false }, probes: [], log: [], staleBanner: false, staleReason: 'edit', cursor: null, hint: '', link: { state: 'off', unsupported: [] }, crossProbe: true,
       diskChange: false, opening: false,
 
       openProject: path => opened('open project', openWith(async () => {
@@ -899,6 +942,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
 
       logLine: log,
       linkConnect,
+      setCrossProbe: on => { cpCancel(); set({ crossProbe: on }) },
       async linkDisconnect() {
         // Invalidate first: a connect still in flight must not end `linked`, and a start still pending stops its own process.
         const c = linkClient
@@ -975,6 +1019,9 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       },
     }
   })
-  store.subscribe((s, prev) => { if (s.project !== prev.project) republishLink() })
+  store.subscribe((s, prev) => {
+    if (s.project !== prev.project) republishLink()
+    crossProbeHook(s, prev)
+  })
   return store
 }
