@@ -134,3 +134,4 @@ class Board:
     zones: list[Zone]
     footprints: list[Footprint]
     warnings: list[str] = field(default_factory=list)
+    live: bool = False  # read from a running KiCad (maybe unsaved): never signed off

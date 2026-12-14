@@ -16,6 +16,7 @@ pcbnew in tests/test_kicad_import.py:
 from __future__ import annotations
 
 import hashlib
+import io
 import math
 import re
 from contextlib import contextmanager
@@ -458,16 +459,42 @@ class _Loader:
         return [tuple(c) for c in list(best.exterior.coords)[:-1]]
 
 
-def load_kicad_pcb(path: str | Path) -> Board:
-    """Load a .kicad_pcb file into a Board (SI units)."""
-    path = Path(path)
+MAX_BOARD_BYTES = 512 * 1024 * 1024  # decompressed size cap: a hostile or corrupt .zst cannot exhaust memory
+
+
+def _read_board_text(path: Path) -> str:
+    """The board text of a .kicad_pcb or .kicad_pcb.zst (zstd-compressed text, e.g. a snapshot of a live KiCad board)."""
     data = path.read_bytes()
+    if path.name.lower().endswith(".zst"):
+        import zstandard
+        out, size = [], 0
+        try:
+            with zstandard.ZstdDecompressor().stream_reader(io.BytesIO(data)) as r:
+                while chunk := r.read(1 << 20):
+                    size += len(chunk)
+                    if size > MAX_BOARD_BYTES:
+                        raise KicadFormatError(f"{path.name} is too large: it decompresses to more than "
+                                               f"{MAX_BOARD_BYTES >> 20} MiB")
+                    out.append(chunk)
+        except zstandard.ZstdError as e:
+            raise KicadFormatError(f"{path.name} is not a readable compressed KiCad board: {e}") from e
+        data = b"".join(out)
     try:
-        tree = parse_sexpr(data.decode("utf-8"))
-    except (ValueError, UnicodeDecodeError) as e:
+        return data.decode("utf-8")
+    except UnicodeDecodeError as e:
+        raise KicadFormatError(f"{path.name} is not a readable KiCad board: {e}") from e
+
+
+def load_kicad_pcb(path: str | Path) -> Board:
+    """Load a .kicad_pcb (or .kicad_pcb.zst) file into a Board (SI units). `sha256` is the hash of the board text."""
+    path = Path(path)
+    text = _read_board_text(path)
+    try:
+        tree = parse_sexpr(text)
+    except ValueError as e:
         raise KicadFormatError(f"{path.name} is not a readable KiCad board: {e}") from e
     if not tree or tree[0] != "kicad_pcb":
         raise KicadFormatError(f"{path.name} is not a KiCad board (root is {tree[0] if tree else 'empty'!r})")
-    board = _Loader(tree, path, hashlib.sha256(data).hexdigest()).load()
+    board = _Loader(tree, path, hashlib.sha256(text.encode("utf-8")).hexdigest()).load()
     board.warnings.extend(fill_notes(board))  # after hashing and loading: cannot change board_id
     return board

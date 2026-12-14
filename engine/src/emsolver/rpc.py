@@ -9,6 +9,7 @@ Method reference: docs/rpc.md.
 from __future__ import annotations
 
 import base64
+from dataclasses import replace
 import json
 import math
 import os
@@ -234,7 +235,10 @@ class Server:
         return {"version": __version__}
 
     def m_board_open(self, params: dict) -> dict:
-        return self._open_board(_need(params, "path"))
+        live = params.get("live", False)
+        if not isinstance(live, bool):
+            raise RpcError(INVALID_PARAMS, "live must be a boolean")
+        return self._open_board(_need(params, "path"), live)
 
     def m_board_close(self, params: dict) -> dict:
         """Drops a parsed board (the app closes the one it replaced once the new one is loaded)."""
@@ -262,13 +266,15 @@ class Server:
         sha = save_project(path, board, _need(params, "rails", list), params.get("overrides") or {})
         return {"path": str(path), "sha256": sha}
 
-    def _open_board(self, path: str) -> dict:
+    def _open_board(self, path: str, live: bool = False) -> dict:
         b = load_kicad_pcb(path)
-        bid = b.sha256[:12]
+        if live:
+            b = replace(b, live=True)
+        bid = ("live-" if live else "") + b.sha256[:12]
         with self.boards_lock:
             self.boards[bid] = b
             self.closed.discard(bid)
-        return {"board_id": bid, "layers": [c.name for c in b.stackup.copper], "nets": b.nets,
+        return {"board_id": bid, "live": live, "sha256": b.sha256, "layers": [c.name for c in b.stackup.copper], "nets": b.nets,
                 "warnings": [note_dict(w) for w in b.warnings], "outline_mm": [[x * MM, y * MM] for x, y in b.outline],
                 "stackup": [{"name": c.name, "thickness_mm": c.thickness * MM} for c in b.stackup.copper],
                 "footprints": _footprints_mm(b)}

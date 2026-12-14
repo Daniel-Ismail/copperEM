@@ -81,9 +81,13 @@ def _drop_png(drop_v: np.ndarray, vmax_mv: float) -> str:
 
 
 # ---- verdict ---------------------------------------------------------------------------------
+LIVE_REASON = "solved live from KiCad (board not saved)"
+
+
 def verdict(findings: list[Finding], dc: DcResult, pdn: PdnResult, status: str, *,
-            class_confirmed: bool) -> tuple[str, str]:
-    """(PASS | FAIL | NOT SIGNED OFF, one-line reason). PASS needs a passed DC check, no PDN-TARGET or
+            class_confirmed: bool, live: bool = False) -> tuple[str, str]:
+    """(PASS | FAIL | NOT SIGNED OFF, one-line reason). A live board (read from a running KiCad, maybe unsaved)
+    is never signed off: NOT SIGNED OFF unless FAIL. PASS needs a passed DC check, no PDN-TARGET or
     PDN-FMAX finding, nothing pending confirmation, a validated result and the rail net's class confirmed by the user
     (the app's rule, R27/R65: an automatic classification is not a sign-off)."""
     fails = [f for f in findings if f.severity == "fail"]
@@ -98,7 +102,7 @@ def verdict(findings: list[Finding], dc: DcResult, pdn: PdnResult, status: str, 
         if not parts:
             parts.append(f"{len(fails)} finding(s) of severity fail")
         return "FAIL", "; ".join(parts) + "."
-    reasons = []
+    reasons = [LIVE_REASON] if live else []
     if dc.passed is not True:
         reasons.append("the DC budget was not evaluated")
     if pdn.unconfirmed:
@@ -132,7 +136,8 @@ def assess(board: Board, spec: RailSpec, dc: DcResult, pdn: PdnResult,
     findings = dc_findings(board, spec, dc) + pdn_findings(spec, pdn)
     status = validation_status({spec.net: dc}, {spec.net: pdn}, board.warnings)
     cls = rail_class(board, spec, overrides)
-    return (findings, status, *verdict(findings, dc, pdn, status, class_confirmed=bool(cls and cls.confirmed)))
+    return (findings, status, *verdict(findings, dc, pdn, status, class_confirmed=bool(cls and cls.confirmed),
+                                          live=board.live))
 
 
 # ---- Z(f) plot (inline SVG, log-log) ---------------------------------------------------------
@@ -373,6 +378,7 @@ def render_report(board: Board, project_name: str, spec: RailSpec, dc: DcResult,
     label = verdict_label(word, findings)
     unval = [w for w in [*board.warnings, *dc.warnings, *pdn.warnings] if severity_of(w) == UNVALIDATED]
     board_file = Path(board.source_path).name
+    source = (f"LIVE from KiCad (unsaved edits possible), snapshot {board_file}" if board.live else "KiCad board file")
     ok_status = status == "validated"
     status_html = ('<p><b>validated</b>: no assumption outside the validated range applies.</p>' if ok_status else
                    '<p><span class="unvalidated-badge">UNVALIDATED</span> '
@@ -390,7 +396,7 @@ def render_report(board: Board, project_name: str, spec: RailSpec, dc: DcResult,
     cls = word.replace(" ", "-")
     body = f"""<h1>EM Solver sign-off report</h1>
 <div class="meta"><span>Project <b>{_e(project_name)}</b></span><span>Rail <b class="n">{_e(spec.net)}</b></span><span>Generated {_e(generated_at)}</span></div>
-{_kv([("Board file", _e(board_file)), ("Input SHA-256", f'<span class="n">{_e(board.sha256)}</span>'),
+{_kv([("Source", _e(source)), ("Board file", _e(board_file)), ("Input SHA-256", f'<span class="n">{_e(board.sha256)}</span>'),
       ("Engine version", f'<span class="n">emsolver {_e(__version__)}</span>'), ("Generated at", _e(generated_at))])}
 <h2>Verdict</h2>
 <div class="verdict {cls}"><div class="word">{label}</div><div>{_e(reason)}</div></div>
