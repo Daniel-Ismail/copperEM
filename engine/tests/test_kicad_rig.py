@@ -147,3 +147,37 @@ def test_host_dirs_are_writable_by_uid_1000_whatever_the_host_umask(monkeypatch,
     for f in (rig.board, rig.home / ".config" / "kicad" / "10.0" / "kicad_common.json"):
         assert stat.S_IMODE(f.stat().st_mode) & 0o666 == 0o666, f
     rig.stop()
+
+
+def test_restart_does_not_chmod_what_kicad_rewrote_as_another_user(monkeypatch, tmp_path):
+    """CI runs the rig as uid 1001 and KiCad as uid 1000. KiCad replaces kicad_common.json while it runs, so on a restart
+    that file is not the runner's, and chmod on it is EPERM (root never sees this). The restart must not need it."""
+    import errno
+    import json
+    import os
+    import stat
+
+    rig, _ = _start_with_fake_docker(monkeypatch, tmp_path, documents=True)
+    cfg = rig.home / ".config" / "kicad" / "10.0" / "kicad_common.json"
+    # KiCad (umask 000) writes its settings to a new file and renames it over the old one, and leaves a board lock
+    new = cfg.with_name("kicad_common.json.kicad")
+    new.write_text('{"api": {"enable_server": true}, "window": {"x": 10}}')
+    new.chmod(0o666)
+    os.replace(new, cfg)
+    lock = rig.board.parent / f"~{rig.board.name}.lck"
+    lock.write_text("pcbnew")
+    lock.chmod(0o666)
+    foreign = {(str(p), p.stat().st_ino) for p in (cfg, lock)}  # owned by uid 1000: path + inode, as the kernel sees it
+    real_chmod = os.chmod
+
+    def chmod(path, mode, *a, **kw):
+        if (str(path), os.stat(path).st_ino) in foreign:
+            raise PermissionError(errno.EPERM, "Operation not permitted", str(path))
+        return real_chmod(path, mode, *a, **kw)
+
+    monkeypatch.setattr(os, "chmod", chmod)
+    rig.restart()
+    assert json.loads(cfg.read_text()) == {"api": {"enable_server": True}}
+    assert stat.S_IMODE(cfg.stat().st_mode) & 0o666 == 0o666
+    assert not lock.exists()
+    rig.stop()

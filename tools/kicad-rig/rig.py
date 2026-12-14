@@ -26,6 +26,13 @@ CONTAINER_HOME = "/home/kicad"
 _UUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 
 
+def _share(path: Path, mode: int) -> None:
+    """Give `path` at least `mode`, so KiCad (uid 1000) can use it whatever the host umask. chmod only when bits are
+    missing: a path KiCad created runs under umask 000 and has them, and is not the runner's to chmod (EPERM)."""
+    if path.stat().st_mode & mode != mode:
+        path.chmod(mode)
+
+
 def _free_display() -> int:
     for n in range(200, 400):
         if not Path(f"/tmp/.X11-unix/X{n}").exists() and not Path(f"/tmp/.X{n}-lock").exists():
@@ -111,14 +118,18 @@ class KicadRig:
         self._started = False
         cfg = self.home / ".config" / "kicad" / "10.0"
         cfg.mkdir(parents=True, exist_ok=True)
-        (cfg / "kicad_common.json").write_text(json.dumps({"api": {"enable_server": True}}))
         self._ipc.mkdir(exist_ok=True)
         for d in (self.home, self.home / ".config", self.home / ".config" / "kicad", cfg, self._ipc):
-            d.chmod(0o777)
-        (cfg / "kicad_common.json").chmod(0o666)
+            _share(d, 0o777)
+        # A new file renamed over the old one: after a run, KiCad (uid 1000) has replaced kicad_common.json with its own,
+        # which a non-root runner can neither chmod nor be sure to write; the folder is the rig's, so the rename is allowed.
+        fresh = cfg / ".kicad_common.json.rig"
+        fresh.write_text(json.dumps({"api": {"enable_server": True}}))
+        fresh.chmod(0o666)
+        os.replace(fresh, cfg / "kicad_common.json")
         board_dir = self.board.parent
-        board_dir.chmod(0o777)
-        self.board.chmod(0o666)
+        _share(board_dir, 0o777)
+        _share(self.board, 0o666)
         for lock in board_dir.glob("~*.lck"):
             lock.unlink()
         (self._ipc / "api.sock").unlink(missing_ok=True)
@@ -128,7 +139,7 @@ class KicadRig:
             self.plugins_dir.mkdir(parents=True, exist_ok=True)
             for d in (self.home / ".local", self.home / ".local" / "share", self.documents_dir, self.documents_dir / "10.0",
                       self.plugins_dir):
-                d.chmod(0o777)
+                _share(d, 0o777)
             extra += ["-v", f"{self.documents_dir}:{CONTAINER_HOME}/.local/share/kicad"]
         for host, inside in self._mounts:
             extra += ["-v", f"{host}:{inside}"]
