@@ -158,14 +158,18 @@ class KipyPort:
         self._secrets: list[str] = []  # every token given to connect, kept out of log lines and messages
         self._timeout_ms = 0
         self._version: tuple[int, int, int, str] | None = None
-        self._closing = False  # set by close() before it closes the socket: our own close is not a peer loss
-        self._lost: list[threading.Thread] = []  # the link-peer-lost threads started for this connection
+        # The connection whose pipe loss is a peer loss (None once close() has run), and the link-peer-lost threads
+        # started for it. Both change only under _lock, which is held for those few lines and never across a call
+        # into nng (conn.close(), join): the pipe-remove callback may fire inside conn.close() on this very thread,
+        # or on nng's thread while close() waits, and must be able to take _lock then.
+        self._lock = threading.Lock()
+        self._watched = None
+        self._lost: list[threading.Thread] = []
 
     # ---- KicadPort ----------------------------------------------------------------------
     def connect(self, socket: str, token: str, timeout_ms: int) -> None:
         k = _kipy()
         self.close()
-        self._closing = False  # a new connection: a loss of its pipe is a peer loss again
         self._timeout_ms = timeout_ms
         if token and token not in self._secrets:
             self._secrets.append(token)
@@ -186,27 +190,33 @@ class KipyPort:
             raise PortError(NOT_REACHABLE, "KiCad not reachable: this kicad-python has no connection object the link "
                                            "can watch (expected kicad-python 0.9.3)")
         try:
+            with self._lock:
+                self._watched = conn  # the callback is bound to this conn: a late one of an older connection is not ours
             add(lambda _pipe: self._peer_lost(conn))
         except Exception as e:  # noqa: BLE001
             raise PortError(NOT_REACHABLE, f"KiCad not reachable: cannot watch the KiCad connection "
                                            f"({type(e).__name__})") from None
 
     def _peer_lost(self, conn) -> None:
-        """The pipe-remove callback (runs on an nng thread, so the close is handed to a thread of ours). Our own
-        close() removes the pipe too: that is not a peer loss and starts nothing."""
-        if self._closing:
-            return
-        th = threading.Thread(target=conn.close, daemon=True, name="link-peer-lost")
-        self._lost.append(th)
-        th.start()
+        """The pipe-remove callback (runs on an nng thread, so the close is handed to a thread of ours). It is a peer
+        loss only while `conn` is the watched connection: our own close() (and a reconnect) un-watch it first, and the
+        removal of its pipe then starts nothing. The check, the append and the start are one step under _lock, so
+        close() sees either no thread or a started one in its list."""
+        with self._lock:
+            if conn is not self._watched:
+                return
+            th = threading.Thread(target=conn.close, daemon=True, name="link-peer-lost")
+            self._lost.append(th)
+            th.start()
 
     def close(self) -> None:
-        self._closing = True  # before conn.close(): its pipe removal must not start another close
+        with self._lock:  # before conn.close(): its pipe removal must not start another close
+            self._watched = None
+            lost, self._lost = self._lost, []
         conn = getattr(getattr(self._kicad, "_client", None), "_conn", None)
         if conn is not None:
-            with contextlib.suppress(Exception):  # closing must not fail
+            with contextlib.suppress(Exception):  # closing must not fail; no lock is held here
                 conn.close()
-        lost, self._lost = self._lost, []
         deadline = time.monotonic() + 1.0  # no thread may still be inside nng when the process exits
         for th in lost:
             with contextlib.suppress(Exception):

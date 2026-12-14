@@ -806,6 +806,117 @@ def test_our_own_close_starts_no_peer_lost_thread(tmp_path, monkeypatch):
         close()
 
 
+def _conn_of(kp):
+    return kp._kicad._client._conn
+
+
+def _record_thread_starts(monkeypatch) -> list[threading.Thread]:
+    started: list[threading.Thread] = []
+    real_start = threading.Thread.start
+
+    def recording_start(self, *a, **kw):
+        started.append(self)
+        return real_start(self, *a, **kw)
+
+    monkeypatch.setattr(threading.Thread, "start", recording_start)
+    return started
+
+
+def test_a_late_callback_of_the_old_connection_after_a_reconnect_starts_no_thread(tmp_path, monkeypatch):
+    """The pipe-remove callback is bound to its connection: one nng delivers late, after connect() made a new
+    connection, is not a peer loss of the new one and must not close the old (already closed) socket on a thread.
+    Driven by hand (the late delivery cannot be timed): the internal method is called with the OLD conn."""
+    from emsolver.link.kipy_port import KipyPort
+
+    path, close = _rep0(tmp_path, lambda s, n, m: s.send(_version_reply()))
+    kp = KipyPort()
+    try:
+        kp.connect(path, "", 1000)
+        old = _conn_of(kp)
+        kp.connect(path, "", 1000)  # close, then a new connection
+        assert _conn_of(kp) is not old
+        started = _record_thread_starts(monkeypatch)
+        kp._peer_lost(old)
+        time.sleep(0.1)
+        assert [t.name for t in started if t.name == "link-peer-lost"] == []
+        assert not [t for t in threading.enumerate() if t.name == "link-peer-lost"]
+    finally:
+        monkeypatch.undo()
+        kp.close()
+        close()
+
+
+def test_a_callback_while_close_is_closing_the_socket_starts_no_thread_and_does_not_deadlock(tmp_path, monkeypatch):
+    """nng may fire the callback synchronously inside conn.close() (same thread). close() holds no lock there."""
+    from emsolver.link.kipy_port import KipyPort
+
+    path, close = _rep0(tmp_path, lambda s, n, m: s.send(_version_reply()))
+    kp = KipyPort()
+    try:
+        kp.connect(path, "", 1000)
+        conn = _conn_of(kp)
+        real_close = conn.close
+
+        def close_with_callback():
+            kp._peer_lost(conn)  # as nng's pipe-remove callback does, on this thread
+            real_close()
+
+        conn.close = close_with_callback
+        started = _record_thread_starts(monkeypatch)
+        t = time.monotonic()
+        kp.close()
+        assert time.monotonic() - t < 1.0
+        assert [t.name for t in started if t.name == "link-peer-lost"] == []
+    finally:
+        monkeypatch.undo()
+        close()
+
+
+def test_a_peer_lost_thread_started_before_close_is_joined_by_close(tmp_path):
+    from emsolver.link.kipy_port import KipyPort
+
+    path, close = _rep0(tmp_path, lambda s, n, m: s.send(_version_reply()))
+    kp = KipyPort()
+    try:
+        kp.connect(path, "", 1000)
+        kp._peer_lost(_conn_of(kp))  # a real peer loss, by hand
+        kp.close()
+        assert not [t for t in threading.enumerate() if t.name == "link-peer-lost"]
+    finally:
+        close()
+
+
+def test_a_reconnect_still_sees_the_new_peer_go_away_within_a_second(tmp_path):
+    from emsolver.link.kipy_port import KipyPort
+
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    path1, close1 = _rep0(tmp_path / "a", lambda s, n, m: s.send(_version_reply()))
+    kp = KipyPort()
+    try:
+        kp.connect(path1, "", 3000)
+        kp.close()
+        close1()
+
+        def handler(sock, n, msg):
+            if n == 1:
+                sock.send(_version_reply())
+            else:  # the request is received, then KiCad dies before it answers
+                threading.Timer(0.1, sock.close).start()
+
+        path2, close2 = _rep0(tmp_path / "b", handler)
+        try:
+            kp.connect(path2, "", 3000)
+            t = time.monotonic()
+            with pytest.raises(PortError) as e:
+                kp._call("poll", kp._kicad.get_version)
+            assert e.value.code == 2001 and time.monotonic() - t < 1.0
+        finally:
+            close2()
+    finally:
+        kp.close()
+
+
 def test_loss_during_a_call_in_flight_is_seen_within_a_second(tmp_path):
     from emsolver.link.kipy_port import KipyPort
 
