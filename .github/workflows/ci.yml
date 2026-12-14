@@ -200,9 +200,13 @@ jobs:
         working-directory: app
         run: npm run tauri build -- --bundles nsis,msi
 
+      # Pushes to main only: one run's installers (~340 MB) fill most of the 500 MB of Actions storage a free account has,
+      # so pull requests build and test them without keeping them, and main keeps its own for 2 days.
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: github.event_name == 'push'
         with:
           name: copperem-${{ runner.os }}
+          retention-days: 2
           # installers only, not the AppDir or other staging trees under bundle/
           path: |
             app/src-tauri/target/release/bundle/deb/*.deb
