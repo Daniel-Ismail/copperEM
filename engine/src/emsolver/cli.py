@@ -1,4 +1,4 @@
-"""Command line: emsolver run | classify | validate | serve."""
+"""Command line: emsolver run | classify | validate | serve | link."""
 
 from __future__ import annotations
 
@@ -113,6 +113,13 @@ def cmd_serve(args) -> int:
     return serve(sys.stdin, sys.stdout)
 
 
+def cmd_link(args) -> int:
+    from .link.kipy_port import KipyPort
+    from .link.server import run
+
+    return run(sys.stdin, sys.stdout, KipyPort())
+
+
 def cmd_selftest(args) -> int:
     from . import selftest
 
@@ -122,7 +129,7 @@ def cmd_selftest(args) -> int:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="emsolver", description="PCB DC IR-drop and PDN impedance engine")
     ap.add_argument("--version", action="version", version=f"emsolver {__version__}")
-    sub = ap.add_subparsers(dest="cmd", required=True, metavar="{run,classify,validate,serve}")
+    sub = ap.add_subparsers(dest="cmd", required=True, metavar="{run,classify,validate,serve,link}")
     r = sub.add_parser("run", help="solve every rail in a project file")
     r.add_argument("project")
     r.add_argument("-o", "--output", help="output folder (default: results/ next to the project)")
@@ -134,6 +141,8 @@ def main(argv: list[str] | None = None) -> int:
     v.set_defaults(fn=cmd_validate)
     s = sub.add_parser("serve", help="JSON-RPC over stdio (for the desktop app and KiCad bridge)")
     s.set_defaults(fn=cmd_serve)
+    k = sub.add_parser("link", help="JSON-RPC over stdio to a running KiCad 10 (for the desktop app)")
+    k.set_defaults(fn=cmd_link)
     t = sub.add_parser("selftest")  # hidden: no help= entry; used by the frozen-binary test
     t.set_defaults(fn=cmd_selftest)
     args = ap.parse_args(argv)

@@ -1,7 +1,8 @@
 # Engine JSON-RPC interface
 
 `emsolver serve` speaks JSON-RPC 2.0 over stdin/stdout, one JSON object per line. The desktop
-app starts it as a sidecar; the KiCad bridge talks to the app, not to the engine.
+app starts it as a sidecar; the KiCad bridge talks to the app, not to the engine. The link to a
+running KiCad is a separate process, `emsolver link` (see [Link process](#link-process)).
 
 Units: geometry in **mm**, drop maps in **mV**, current density in **A/mm**, everything else SI.
 Arrays of map data are base64-encoded little-endian float32, row-major `(ny, nx)`; NaN = no copper.
@@ -125,3 +126,59 @@ all come from confirmed sources; `unconfirmed_fields` lists the rest.
 | 1001 | setup error: the rail does not match the board: net, `ref_net`, source, sink or port refdes not found, or a part with no pad on the net (message names the problem and close matches). `dc.run`, `pdn.run` and `pdn.planemap` check the whole rail on the call itself; `pdn.planemap` also returns `no plane pair for <net>/<ref_net>` when the rail net or its reference net has no zone fill to form a plane pair. |
 | 1002 | file error: missing, unreadable or not a KiCad board |
 | 1004 | `dc.result` for a job whose result is no longer kept: run `dc.run` again |
+
+## Link process
+
+`emsolver link` (the same binary, its own process, so a hung or crashed KiCad never blocks solving) connects to a
+running KiCad 10 PCB Editor and speaks JSON-RPC 2.0 on stdin/stdout with the same framing and error shape as
+`emsolver serve`. Requests run one at a time in the order they arrive, so of several `link.select` the last one wins.
+stdout carries only the protocol; log lines go to stderr. When stdin ends (the app went away) the link disconnects and
+exits within about a second (a KiCad call already under way finishes first, at most its 3 s timeout). It connects only
+to KiCad's local API socket (`ipc://…`, a named pipe on Windows) and only reads and selects: it never changes the board.
+
+The KiCad token comes from the environment, `EMSOLVER_KICAD_TOKEN`, or from `token` in `link.connect` (which wins).
+It never appears in a result, error, notification or log line: everything the link writes is scrubbed of it. A
+reconnect sends no token, because a KiCad restarted at the same socket is a new instance with a new token.
+
+| Method | Params | Result |
+|---|---|---|
+| `link.connect` | `{socket, token?}` | `{kicad_version, api_version, board: {name, path, project_dir} \| null}`. `socket` must start with `ipc://` (else -32602). `kicad_version` is KiCad's `major.minor.patch` (`10.0.9`); `api_version` is the KiCad API version kicad-python 0.9.3 was built for (`10.0.8`). `board` is the board open in the PCB Editor: `name` its file name, `path` the full path, `project_dir` its project folder; a board never saved has `name` `""`, `path` and `project_dir` `null`; `board` is `null` when none is open. KiCad older than 10.0: 2002 `KiCad 9.0.4 found: the KiCad link needs KiCad 10.0 or later; file-based solving still works`, and the link stays `off`. Nothing answering at the socket, or another KiCad instance there (its token differs): 2001. Connecting while linked replaces the connection. KiCad's selection at connect is the baseline and is not sent as `link.selection` |
+| `link.status` | — | `{state: "off" \| "linked" \| "lost", kicad_version?, board?, unsupported: [feature]}` (`kicad_version` and `board` only while linked) |
+| `link.select` | `{uuids?, zones?: [{net, layer}], nets?, zoom?}` | `{selected}`: replaces KiCad's selection, in one ClearSelection and one AddToSelection call, with the items of `uuids` (KiCad skips unknown ones), every copper zone of `net` that has `layer` among its layers, and every track, arc and via of each net in `nets`; `selected` counts what KiCad selected. An empty request clears the selection (0). `zoom: true` then frames KiCad's view on the selection (`common.Control.zoomFitSelection`); when this KiCad cannot zoom the selection still stands and `zoom` is listed as unsupported. Bad shapes are -32602 |
+| `link.clear_selection` | — | `{selected: 0}`: the same as `link.select {}` |
+| `link.disconnect` | — | `{}`: drops the connection; the state is `off` and the link does not reconnect. Fine when already off |
+
+Notifications:
+
+- `link.state {state, kicad_version?, board?, reason?}` on every change: connected, disconnected, lost (`reason` is the
+  2001 message), linked again, and a change of KiCad's board seen by the document poll (another board opened, a new
+  board saved for the first time, the board closed: `board: null`). `kicad_version` and `board` are there while linked.
+- `link.selection {items: [{kind, uuid, net, ref, layer}]}` when KiCad's selection changes. `kind` is one of
+  `footprint pad track arc via zone other`; `ref` is set for footprints (pads carry `""`); `net` for pads, tracks,
+  arcs, vias and zones; `layer` for footprints, tracks, arcs and zones (a zone on several layers comes once per
+  layer). A selection whose set of uuids equals the one the link itself set within the last 1 s is not sent: that is
+  KiCad showing `link.select`'s result. The selection KiCad has when the link connects, reconnects or first sees a
+  board is that board's baseline and is not sent either.
+
+States: `off` until `link.connect` and after `link.disconnect`. `linked`: KiCad's selection is read every 250 ms and
+its open board every 1 s (a call that finds the board closed or replaced reads it at once). `lost` once a KiCad call
+fails with 2001 (KiCad closed, crashed, or its API was turned off; found at the next poll, so within 250 ms): every
+call then fails with 2001 and that reason, and the link tries to connect again every 2 s; when KiCad answers, it sends
+`link.state` `linked`. One lock serialises every KiCad call, the poller's and the requests'. A KiCad call that gets
+no answer within 3 s is 2006 and changes nothing.
+
+A KiCad call answered "not supported" (2003) turns off just its feature until the next connect, and
+`link.status.unsupported` lists it: `select` (`link.select` and `link.clear_selection` then fail at once with 2003),
+`zoom` (`link.select` still selects), `selection` (KiCad's selection is no longer read), `board` (KiCad's open board).
+
+| Code | Meaning |
+|---|---|
+| 2001 | KiCad not reachable: closed, crashed, its API turned off, nothing at the socket, or another KiCad instance there; while `lost` every KiCad call fails with it |
+| 2002 | KiCad version not supported (older than 10.0) |
+| 2003 | not supported by this KiCad (the feature is turned off and listed in `link.status.unsupported`) |
+| 2004 | no board open in KiCad (or the board was closed or replaced since the link read it) |
+| 2005 | User.Comments layer is off |
+| 2006 | KiCad busy: no answer within 3 s, or KiCad not ready yet; try again |
+| 2007 | not connected: call `link.connect` first |
+
+Bad parameters are -32602 and a bug is -32603, as in the engine.
