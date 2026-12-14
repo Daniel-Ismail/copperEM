@@ -34,6 +34,7 @@ fn run() -> Result<(), String> {
 }
 
 fn spawn_app(launch: &copperem_kicad::Launch, handoff: &std::path::Path) -> Result<(), String> {
+    copperem_kicad::keep_std_handles_from_children();
     let mut cmd = app_command(launch, handoff);
     let first = cmd.spawn();
     #[cfg(windows)]

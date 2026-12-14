@@ -345,6 +345,37 @@ pub fn app_command_with(launch: &Launch, handoff: &Path, breakaway: bool) -> Com
     c
 }
 
+/// Windows: the launcher's own stdin/stdout/stderr came from KiCad and are inheritable, and CreateProcess hands every
+/// inheritable handle to the child even when its stdio is NUL, so CopperEM would hold KiCad's plugin pipes open for as
+/// long as it runs (KiCad, or any caller reading them, never sees them close). Clearing the inherit flag keeps them in the
+/// launcher, which exits right after the spawn; it can still write its own errors. Elsewhere this does nothing: on Unix
+/// the child's 0-2 are replaced by /dev/null and every other descriptor Rust opens is close-on-exec.
+pub fn keep_std_handles_from_children() {
+    #[cfg(windows)]
+    {
+        use std::ffi::c_void;
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetStdHandle(which: u32) -> *mut c_void;
+            fn SetHandleInformation(handle: *mut c_void, mask: u32, flags: u32) -> i32;
+        }
+        const STD_INPUT_HANDLE: u32 = -10i32 as u32;
+        const STD_OUTPUT_HANDLE: u32 = -11i32 as u32;
+        const STD_ERROR_HANDLE: u32 = -12i32 as u32;
+        const HANDLE_FLAG_INHERIT: u32 = 0x1;
+        for which in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+            // SAFETY: GetStdHandle takes a constant and returns a handle, null or INVALID_HANDLE_VALUE (-1);
+            // SetHandleInformation only changes the handle's flags and is skipped for the other two.
+            unsafe {
+                let h = GetStdHandle(which);
+                if !h.is_null() && h as isize != -1 {
+                    SetHandleInformation(h, HANDLE_FLAG_INHERIT, 0);
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
