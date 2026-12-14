@@ -1553,6 +1553,15 @@ describe('cross-probe', () => {
     expect(st().zoomRequest?.seq ?? 0).toBe(seq)
   })
 
+  test('kicad re-selection of an earlier sent via after another kicad selection is applied', async () => {
+    await setup()
+    st().select('via', '0'); await sleep(150)
+    live.notify('link.selection', { items: [kitem('footprint', U(1), { ref: 'U1' })] })
+    expect(st().selection.parts).toEqual(['U1'])
+    live.notify('link.selection', { items: [kitem('via', U(10), { net: 'VDD' })] })
+    expect(st().selection).toMatchObject({ vias: ['0'], nets: [], parts: [] })
+  })
+
   test('a repeated select error logs once', async () => {
     await setup()
     link.fail('link.select', 2006, 'KiCad busy')
