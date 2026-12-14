@@ -1952,3 +1952,25 @@ describe('Solve live board', () => {
     expect(vi.getTimerCount()).toBe(0)
   })
 })
+
+test('board warnings are logged with their codes on open', async () => {
+  const stale = { text: 'zone VDD/In2.Cu fill reaches past its outline by 3.00 mm²: the outline changed after the last fill', severity: 'unvalidated', net: 'VDD', code: 'ZONE-STALE', layer: 'In2.Cu', at_mm: [5, 5] }
+  const unfilled = { text: 'zone GND/B.Cu has no fill: refill zones in KiCad (B) and save before solving', severity: 'unvalidated', net: 'GND', code: 'ZONE-UNFILLED', layer: 'B.Cu' }
+  const outline = { text: 'no board outline on Edge.Cuts', severity: 'info' }
+  const warned = { ...board, warnings: [stale, unfilled, outline] }
+  client.on('project.open', { path: '/p/demo.project.toml', board_path: '/p/demo.kicad_pcb', board: warned, rails: [rail], overrides: {} })
+  client.on('board.open', warned)
+  const lines = () => s.getState().log.filter(l => l.text.startsWith('Board: '))
+  await s.getState().openProject('/p/demo.project.toml')
+  expect(lines().map(l => [l.level, l.text, l.severity, l.code])).toEqual([
+    ['warn', `Board: ${stale.text}`, 'unvalidated', 'ZONE-STALE'],
+    ['warn', `Board: ${unfilled.text}`, 'unvalidated', 'ZONE-UNFILLED'],
+    ['info', `Board: ${outline.text}`, 'info', undefined],
+  ])
+  const c2 = new FakeClient(); script(c2)
+  c2.on('board.open', warned); c2.on('engine.version', { version: '0.1.0' })
+  await s.getState().restart(async () => c2.asClient()) // a re-open (here after a restart) logs them again
+  expect(lines()).toHaveLength(6)
+  await s.getState().openBoard('/p/demo.kicad_pcb')
+  expect(lines()).toHaveLength(9)
+})

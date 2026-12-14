@@ -349,3 +349,13 @@ test('the Cross-probe toggle shows only while linked or on another board, and dr
   fireEvent.click(box)
   expect(store.getState().crossProbe).toBe(false)
 })
+
+test('the toolbar Solve live board is disabled while zones are being refilled, as the menu item is (M9)', async () => {
+  await mount()
+  act(() => store.setState({ link: { state: 'linked', unsupported: [] } }))
+  expect((tb('Solve live board') as HTMLButtonElement).disabled).toBe(false)
+  act(() => store.setState({ refilling: true }))
+  expect((tb('Solve live board') as HTMLButtonElement).disabled).toBe(true)
+  act(() => store.setState({ refilling: false }))
+  expect((tb('Solve live board') as HTMLButtonElement).disabled).toBe(false)
+})

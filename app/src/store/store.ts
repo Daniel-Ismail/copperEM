@@ -9,7 +9,7 @@ import { eng } from '../format'
 import type { Platform } from '../platform/platform'
 import type { Box, Camera } from '../board/camera'
 import { groupBuses, type Bus } from '../nets/buses'
-import { LinkClient, LinkError } from '../link/client'
+import { LinkClient, LinkError, REFILL_TIMEOUT_MS, SNAPSHOT_TIMEOUT_MS } from '../link/client'
 import { samePath } from '../link/paths'
 import type { LinkSlice, LinkSelectionNote } from '../link/types'
 import { markersOf, topVias } from '../link/kicadItems'
@@ -66,6 +66,8 @@ export interface PdnState {
   result?: PdnResult; error?: string; stale: boolean; /** wall time of the pdn.run call (ms) */ durationMs?: number
   /** The rail settings the result was solved with. */
   forRail?: Rail
+  /** The `geometry` object the result was solved on: its findings' positions belong to that board. */
+  forGeometry?: Record<string, LayerGeometry>
   live?: LiveProvenance
 }
 /** One rail's results while another rail is shown (I8). */
@@ -317,6 +319,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
   let refillBusy = false
   let syncHook: (s: AppState, prev: AppState) => void = () => {}
   let solvingLive = false // Solve live board is between its guard and its run
+  let liveGen = 0 // bumped by an engine restart or a link replaced: a Solve live or refill waiting on the old link is dropped
   let liveStaleFlag = false // KiCad's board is known to differ from the live board shown: its next results are stale at once
   let hashTimer: ReturnType<typeof setInterval> | undefined
   let hashFor: LinkClient | null = null // the link client with a link.board_hash request in flight (at most one, across re-solves too)
@@ -470,6 +473,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         }))
         if (!o.board.live) watchBoard(o.boardPath) // a live board is a snapshot of KiCad's, not a file that changes on disk
         closeBoard(replaced)
+        logWarnings('Board', o.board.warnings) // with their codes: a stale or missing zone fill gets its Refill button
       })
     }
 
@@ -515,6 +519,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       })
       if (to) liveStaleFlag = false
       if (closeReplaced && p.board.board_id !== board.board_id) closeBoard(p.board.board_id)
+      logWarnings('Board', board.warnings)
     })
 
     /** Before any run or export: a board changed on disk is re-opened first, so nothing is solved on the cached old copper. */
@@ -594,14 +599,14 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
     const runPdnInner = async (): Promise<boolean> => {
       const p = get().project, r = rail(), my = epoch, c = client
       if (!p || !r) return false
-      set(s => ({ phase: 'pdn', pdn: { stale: s.pdn.stale, result: s.pdn.result, durationMs: s.pdn.durationMs, live: s.pdn.live } }))
+      set(s => ({ phase: 'pdn', pdn: { stale: s.pdn.stale, result: s.pdn.result, durationMs: s.pdn.durationMs, forGeometry: s.pdn.forGeometry, live: s.pdn.live } }))
       log('info', `PDN sweep started · ${r.net}`)
       const t0 = performance.now()
       try {
         const result = await call(() => c.call('pdn.run', { board_id: p.board.board_id, rail: r }))
         if (my !== epoch) return false
         const durationMs = Math.round(performance.now() - t0)
-        set({ pdn: { result, stale: false, durationMs, forRail: r, live: liveOf(p) } })
+        set(s => ({ pdn: { result, stale: false, durationMs, forRail: r, forGeometry: s.geometry, live: liveOf(p) } }))
         set(s => ({ staleBanner: s.staleBanner && (s.dc.stale || s.pdn.stale) }))
         log('info', `PDN sweep done in ${durationMs} ms · ${result.f.length} points to ${eng(result.f_max, 'Hz')}`)
         logWarnings('PDN', result.warnings)
@@ -809,7 +814,17 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
 
     const wireBoard = (b: { name: string; path: string | null } | null | undefined) => (b ? { name: b.name, path: b.path } : undefined)
 
+    /** An engine restart or a link replaced: a Solve live or refill still waiting on the link is dropped, and Run all, Export,
+     * Solve live and Refill are available again at once (a link failure never blocks solving). */
+    const dropLiveWork = () => {
+      liveGen++
+      solvingLive = false
+      refillBusy = false
+      set(s => ({ refilling: false, ...(s.running === 'live' ? { running: null, phase: null } : {}) }))
+    }
+
     const dropLink = () => {
+      dropLiveWork()
       linkSeq++
       kicadClasses.clear()
       for (const f of linkOff) f()
@@ -1144,12 +1159,15 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         const c = kicadReady(), st = get()
         if (!c || refillBusy || st.running || st.opening || opens > 0) return
         refillBusy = true; set({ refilling: true })
+        const gen = liveGen
         let ok = false
         try { await c.refill(); ok = true } catch (e) {
-          if (e instanceof LinkError && e.code === 2006) log('warn', 'Refill zones in KiCad did not finish within 60 s: KiCad may still be filling')
+          if (gen !== liveGen) { /* dropped by a restart or a new link: nothing to report */ }
+          else if (e instanceof LinkError && e.code === -2) log('warn', `Refill zones in KiCad: the KiCad link did not answer within ${REFILL_TIMEOUT_MS / 1000} s`)
+          else if (e instanceof LinkError && e.code === 2006) log('warn', 'Refill zones in KiCad did not finish within 60 s: KiCad may still be filling')
           else log('error', `Refill zones in KiCad failed: ${msg(e)}`)
-        } finally { refillBusy = false; set({ refilling: false }) }
-        if (!ok) return
+        } finally { if (gen === liveGen) { refillBusy = false; set({ refilling: false }) } }
+        if (!ok || gen !== liveGen) return
         if (get().project?.board.board_id.startsWith('live-')) {
           log('info', 'Zones refilled in KiCad: solving the live board again')
           const now = get()
@@ -1163,7 +1181,10 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       async placeMarkers() {
         const c = kicadReady()
         if (!c) return
-        const markers = markersOf([...(get().dc.result?.findings ?? []), ...(get().pdn.result?.findings ?? [])])
+        const { dc, pdn, geometry } = get()
+        // never the findings of a result drawn for other geometry: their positions are not on this board
+        const findings = (x: DcState | PdnState) => (x.result && x.forGeometry === geometry ? x.result.findings : [])
+        const markers = markersOf([...findings(dc), ...findings(pdn)])
         if (markers.length === 0) { log('info', 'No findings with a board position to mark in KiCad'); return }
         try {
           const r = await c.placeMarkers(markers)
@@ -1195,6 +1216,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         if (!kicad || !c || solvingLive || refillBusy || st.running || st.opening || opens > 0) return
         if (st.link.state !== 'linked' && st.link.state !== 'other-board') return
         solvingLive = true
+        const gen = liveGen
         set({ running: 'live' }) // Run all, Export and Solve live are unavailable until the live board is open
         try {
           // KiCad's board as a live board of the open board keeps the rails, overrides and edits (as on a re-open)
@@ -1213,6 +1235,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
           try {
             const dir = await kicad.snapshotDir(get().project?.path ?? null)
             snap = await c.snapshot(dir)
+            if (gen !== liveGen) return // an engine restart or a new link dropped this Solve live meanwhile
             const same = sameBoard()
             if (!same && !asked && !await ask()) return // KiCad's board changed while the snapshot was taken
             const source = raw.board?.path ?? undefined
@@ -1225,7 +1248,9 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
               set({ running: 'live' }) // the open reset the run state
             }
           } catch (e) {
-            log('error', `Solve live board failed: ${msg(e)}`)
+            if (gen !== liveGen) return
+            if (e instanceof LinkError && e.code === -2) log('warn', `Solve live board: the KiCad link did not answer within ${SNAPSHOT_TIMEOUT_MS / 1000} s`)
+            else log('error', `Solve live board failed: ${msg(e)}`)
             return
           }
           const p = get().project
@@ -1235,8 +1260,10 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
           set({ running: null, phase: null })
           await get().runAll()
         } finally {
-          solvingLive = false
-          if (get().running === 'live') set({ running: null, phase: null })
+          if (gen === liveGen) {
+            solvingLive = false
+            if (get().running === 'live') set({ running: null, phase: null })
+          }
         }
       },
 
@@ -1303,6 +1330,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
             // I16: the old client is closed before the new engine is created (the shell's engine_restart ends the old
             // process), so its exit can never be taken for a stop. I6: a run in progress rejects and R12 clears its result.
             if (get().running) log('info', 'Stopping the run in progress and restarting the engine')
+            dropLiveWork()
             retire()
             let c: EngineClient
             try { c = await create() } catch (e) {

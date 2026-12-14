@@ -18,6 +18,10 @@ export class LinkError extends Error {
 }
 
 const NONE = {} as Record<string, never>
+/** Client-side bounds above the link's own (30 s for the board text, 60 s for a refill): a link process that is alive but
+ * stuck must not leave Solve live board or Refill busy for good (a link failure never blocks solving). */
+export const SNAPSHOT_TIMEOUT_MS = 90_000
+export const REFILL_TIMEOUT_MS = 75_000
 
 export class LinkClient {
   private core: RpcCore
@@ -46,9 +50,9 @@ export class LinkClient {
   select(req: SelectRequest) { return this.call('link.select', req) }
   clearSelection() { return this.call('link.clear_selection', NONE) }
   disconnect() { return this.call('link.disconnect', NONE) }
-  snapshot(dir: string): Promise<LinkSnapshot> { return this.call('link.snapshot', { dir }) }
+  snapshot(dir: string): Promise<LinkSnapshot> { return this.call('link.snapshot', { dir }, { timeoutMs: SNAPSHOT_TIMEOUT_MS }) }
   boardHash() { return this.call('link.board_hash', NONE) }
-  refill() { return this.call('link.refill', NONE) }
+  refill() { return this.call('link.refill', NONE, { timeoutMs: REFILL_TIMEOUT_MS }) }
   netclasses() { return this.call('link.netclasses', NONE) }
   stackup(): Promise<{ layers: LinkStackupLayer[] }> { return this.call('link.stackup', NONE) }
   placeMarkers(markers: Marker[]) { return this.call('link.markers.place', { markers }) }
