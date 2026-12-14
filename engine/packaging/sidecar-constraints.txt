@@ -20,6 +20,9 @@ jsonschema-specifications==2025.9.1
 referencing==0.37.0
 rpds-py==2026.9.1
 attrs==26.1.0
+# Only below Python 3.13 (kicad-python and referencing require it there); the sidecar is frozen on 3.13, so the
+# release check (dev-sidecar.mjs) does not demand it, but 3.11/3.12 installs are pinned too
+typing-extensions==4.16.0; python_version < "3.13"
 pyinstaller==6.22.3
 pyinstaller-hooks-contrib==2026.11
 altgraph==0.17.5
