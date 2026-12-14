@@ -1,14 +1,19 @@
-//! The engine sidecar (`emsolver serve`, JSON-RPC over stdio) as a child process owned by the shell.
+//! Child processes owned by the shell that speak JSON-RPC over stdio: the engine sidecar (`emsolver serve`) and the KiCad
+//! link (`emsolver link`, the same sidecar binary). Each is a `ChildProc` with its own name, slot and generations, so a
+//! link that fails to start, crashes or hangs never touches the engine.
 //!
 //! Every spawn gets a generation number (1, 2, ...) and the `tauri::ipc::Channel` its transport passed in: every event of
 //! that generation goes through it, in order: `{kind: "line", gen, line}` for each stdout line (a line of RAW_LINE_MIN bytes
 //! or more is sent as its raw UTF-8 bytes instead), `{kind: "log", gen, line}` for each stderr line and
 //! `{kind: "exit", gen, code}` when the process ends (`code` null and a `reason` when the plugin could not wait for it).
-//! Line endings are trimmed and empty lines dropped. Commands: `engine_start(channel)` and `engine_restart(channel)` (both
-//! replace any running engine and return the new generation; a spawn failure is an error reading
-//! `Engine could not start: <reason>`) and `engine_send(gen, line)`, which rejects any generation but the live one.
+//! Line endings are trimmed and empty lines dropped. Engine commands: `engine_start(channel)` and `engine_restart(channel)`
+//! (both replace any running engine and return the new generation; a spawn failure is an error reading
+//! `Engine could not start: <reason>`) and `engine_send(gen, line)`, which rejects any generation but the live one. The
+//! link's commands (`link_start`, `link_send`, `link_stop`, in `kicad.rs`) work the same way; its spawn error reads
+//! `KiCad link could not start: <reason>`.
 //!
-//! The channel exists before the engine starts, so no startup output is lost.
+//! The channel exists before the process starts, so no startup output is lost. (The events are named `engine://line`,
+//! `engine://log` and `engine://exit` inside the shell for every process; `to_body` turns the name into `kind`.)
 //!
 //! The running child lives in a slot. Signals go only to a live process: spawned and no `Terminated` seen for its
 //! generation. `Live` is the one place that decides (explicit kill, replacement, drop and app exit all end there), and
@@ -17,7 +22,10 @@
 //! group (which inherits those pipes) cannot exist at that point.
 //!
 //! Writes go through a writer thread fed by a bounded channel, and the kill path uses its own handle (the pid captured at
-//! spawn), so killing never waits on a write blocked on a hung engine with a full stdin pipe.
+//! spawn), so killing never waits on a write blocked on a hung process with a full stdin pipe.
+//!
+//! Both processes die with the app: the window close and app exit kill them (`lib.rs`), and on Windows they are members
+//! of the app's kill-on-close job (`job.rs`) from their creation.
 
 use std::sync::mpsc::{sync_channel, SyncSender, TrySendError};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -31,9 +39,22 @@ use tauri_plugin_shell::ShellExt;
 use tauri::async_runtime::Receiver;
 
 /// Name of the bundled sidecar: `bundle.externalBin` is `binaries/emsolver`, the bundler installs it next to the app binary.
-const SIDECAR: &str = "emsolver";
+pub const SIDECAR: &str = "emsolver";
 /// Environment variable that replaces the sidecar with another command line (debug builds only).
 pub const DEV_CMD_VAR: &str = "EMSOLVER_DEV_CMD";
+
+/// What a process is called: `name` starts a sentence (`Engine could not start: …`), `noun` stands inside one
+/// (`engine is not running`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ProcName {
+    pub name: &'static str,
+    pub noun: &'static str,
+}
+
+/// The engine sidecar, `emsolver serve`.
+pub const ENGINE: ProcName = ProcName { name: "Engine", noun: "engine" };
+/// The KiCad link, `emsolver link`.
+pub const LINK: ProcName = ProcName { name: "KiCad link", noun: "KiCad link" };
 
 /// Where events go: the app handle in the shell, a recorder in tests.
 pub type Emit = Arc<dyn Fn(&str, serde_json::Value) + Send + Sync>;
@@ -71,8 +92,9 @@ fn dev_override() -> Option<(String, Vec<String>)> {
     }
 }
 
-pub fn spawn_error(reason: impl std::fmt::Display) -> String {
-    format!("Engine could not start: {reason}")
+/// `<name> could not start: <reason>`.
+pub fn spawn_error(name: &str, reason: impl std::fmt::Display) -> String {
+    format!("{name} could not start: {reason}")
 }
 
 /// One output line without its line ending (`\n`, `\r\n` or a lone `\r`); `None` for an empty line.
@@ -89,8 +111,8 @@ pub fn clean_line(bytes: &[u8]) -> Option<String> {
 /// and the small messages around it (progress, exit) arrive in order.
 pub const RAW_LINE_MIN: usize = 64 * 1024;
 
-/// One engine event as a channel message: `{kind, gen, ...}` JSON (`kind` = line | log | exit), or the raw bytes of a stdout
-/// line of at least RAW_LINE_MIN bytes.
+/// One process event as a channel message: `{kind, gen, ...}` JSON (`kind` = line | log | exit), or the raw bytes of a
+/// stdout line of at least RAW_LINE_MIN bytes.
 pub fn to_body(name: &str, payload: Value) -> InvokeResponseBody {
     let kind = name.strip_prefix("engine://").unwrap_or(name);
     let Value::Object(mut m) = payload else { return InvokeResponseBody::Json(payload.to_string()) };
@@ -106,16 +128,16 @@ pub fn to_body(name: &str, payload: Value) -> InvokeResponseBody {
     InvokeResponseBody::Json(Value::Object(m).to_string())
 }
 
-/// The events of one engine generation, sent through the channel its transport passed to `engine_start` / `engine_restart`.
-fn channel_emit(channel: Channel<InvokeResponseBody>) -> Emit {
+/// The events of one generation, sent through the channel its transport passed to the start command.
+pub fn channel_emit(channel: Channel<InvokeResponseBody>) -> Emit {
     Arc::new(move |name, payload| { let _ = channel.send(to_body(name, payload)); })
 }
 
 /// Sends the kill signal to a pid / process group id.
 pub type Signal = Arc<dyn Fn(u32) + Send + Sync>;
 
-/// The platform's kill: SIGKILL to the engine's process group (a PyInstaller one-file engine is a bootloader plus a
-/// child), or the whole process tree on Windows.
+/// The platform's kill: SIGKILL to the process group (a PyInstaller one-file sidecar is a bootloader plus a child), or
+/// the whole process tree on Windows.
 fn platform_signal() -> Signal {
     Arc::new(|pid| {
         #[cfg(unix)]
@@ -177,14 +199,15 @@ impl Drop for Slot {
     fn drop(&mut self) { self.live.kill() }
 }
 
-/// Lines waiting for the engine's stdin. A full queue means the engine has stopped reading.
+/// Lines waiting for the process's stdin. A full queue means the process has stopped reading.
 const WRITE_QUEUE: usize = 1024;
 
 struct Inner {
+    who: ProcName,
     slot: Mutex<Option<Slot>>,
     last_gen: AtomicU64,
     signal: Signal,
-    /// Lines produced before any engine exists (the process job failing at start-up): logged with the next generation.
+    /// Lines produced before any process exists (the process job failing at start-up): logged with the next generation.
     notes: Mutex<Vec<String>>,
 }
 
@@ -196,14 +219,18 @@ impl Inner {
     }
 }
 
-/// Managed state: the current engine, if any.
+/// One managed child process (the engine or the link), if running.
 #[derive(Clone)]
-pub struct Engine {
+pub struct ChildProc {
     inner: Arc<Inner>,
 }
 
+/// Managed state: the engine.
+#[derive(Clone)]
+pub struct Engine(pub ChildProc);
+
 impl Default for Engine {
-    fn default() -> Self { Self::with_signal(platform_signal()) }
+    fn default() -> Self { Engine(ChildProc::new(ENGINE)) }
 }
 
 /// One plugin event of generation `gen`. Returns true when the generation is over (nothing more is to be read).
@@ -218,7 +245,8 @@ fn handle_event(event: CommandEvent, gen: u64, live: &Live, inner: &Inner, emit:
             live.kill();
             live.ended();
             inner.retire(gen);
-            emit("engine://exit", json!({ "gen": gen, "code": null, "reason": format!("engine process error: {e}") }));
+            let reason = format!("{} process error: {e}", inner.who.noun);
+            emit("engine://exit", json!({ "gen": gen, "code": null, "reason": reason }));
             return true;
         }
         CommandEvent::Terminated(p) => {
@@ -238,35 +266,39 @@ async fn pump(mut rx: Receiver<CommandEvent>, gen: u64, live: Arc<Live>, inner: 
     }
 }
 
-impl Engine {
-    pub fn with_signal(signal: Signal) -> Self {
-        Engine { inner: Arc::new(Inner { slot: Mutex::new(None), last_gen: AtomicU64::new(0), signal, notes: Mutex::new(Vec::new()) }) }
+impl ChildProc {
+    pub fn new(who: ProcName) -> Self { Self::with_signal(who, platform_signal()) }
+
+    pub fn with_signal(who: ProcName, signal: Signal) -> Self {
+        let inner = Inner { who, slot: Mutex::new(None), last_gen: AtomicU64::new(0), signal, notes: Mutex::new(Vec::new()) };
+        ChildProc { inner: Arc::new(inner) }
     }
 
-    /// Queues a line for the solver log. It is emitted as `engine://log` when the next engine starts, because the log
-    /// events carry a generation and the UI listens only once it has asked for an engine.
+    /// Queues a line for the solver log. It is emitted as `engine://log` when the next process starts, because the log
+    /// events carry a generation and the UI listens only once it has asked for a process.
     #[cfg(any(windows, test))] // only the Windows job set-up queues notes
     pub fn note(&self, line: impl Into<String>) {
         if let Ok(mut notes) = self.inner.notes.lock() { notes.push(line.into()) }
     }
 
-    /// Replaces the running engine (if any) with `command`, spawned in its own process group. Returns the new generation.
+    /// Replaces the running process (if any) with `command`, spawned in its own process group. Returns the new generation.
     pub fn start_with(&self, command: Command, emit: Emit) -> Result<u64, String> {
+        let who = self.inner.who;
         // The lock is held across the spawn so the exit of a very short-lived process cannot be processed before its slot exists.
-        let mut slot = self.inner.slot.lock().map_err(|e| spawn_error(e))?;
-        drop(slot.take()); // kills the old engine if it is still live
+        let mut slot = self.inner.slot.lock().map_err(|e| spawn_error(who.name, e))?;
+        drop(slot.take()); // kills the old process if it is still live
         // No kill_on_drop: the plugin would signal the group on drop even after the process ended. `Live` decides instead.
-        let (rx, mut child) = command.set_process_group(true).spawn().map_err(|e| spawn_error(e))?;
+        let (rx, mut child) = command.set_process_group(true).spawn().map_err(|e| spawn_error(who.name, e))?;
         let gen = self.inner.last_gen.fetch_add(1, Ordering::SeqCst) + 1;
         let live = Arc::new(Live { pid: child.pid(), phase: Mutex::new(Phase::Alive), signal: self.inner.signal.clone() });
         let (stdin, queue) = sync_channel::<Vec<u8>>(WRITE_QUEUE);
         let log = emit.clone();
-        // The writer owns the child's stdin. It may block on a hung engine; nothing else waits for it. Killing the
+        // The writer owns the child's stdin. It may block on a hung process; nothing else waits for it. Killing the
         // process breaks the pipe and ends it; a retired slot closes the queue.
         std::thread::spawn(move || {
             while let Ok(bytes) = queue.recv() {
                 if let Err(e) = child.write(&bytes) {
-                    log("engine://log", json!({ "gen": gen, "line": format!("ERROR engine write failed: {e}") }));
+                    log("engine://log", json!({ "gen": gen, "line": format!("ERROR {} write failed: {e}", who.noun) }));
                     break;
                 }
             }
@@ -278,38 +310,46 @@ impl Engine {
         Ok(gen)
     }
 
-    /// Starts the bundled sidecar (or the debug override) as the new engine; its output goes to `channel`.
-    pub fn start(&self, app: &AppHandle, channel: Channel<InvokeResponseBody>) -> Result<u64, String> {
-        let shell = app.shell();
-        let command = match dev_override() {
-            Some((program, args)) => shell.command(program).args(args),
-            None => shell.sidecar(SIDECAR).map_err(|e| spawn_error(format!("sidecar not found: {e}")))?.arg("serve"),
-        };
-        self.start_with(command, channel_emit(channel))
-    }
-
-    /// Kills the engine without waiting for anything. Safe to call when none is running or after it ended.
+    /// Kills the process without waiting for anything. Safe to call when none is running or after it ended.
     pub fn kill(&self) {
         let old = self.inner.slot.lock().ok().and_then(|mut s| s.take());
         drop(old);
     }
 
-    /// Queues one line for the live engine's stdin. Never blocks. Any generation but the live one is rejected.
+    /// Queues one line for the live process's stdin. Never blocks. Any generation but the live one is rejected.
     pub fn send(&self, gen: u64, line: &str) -> Result<(), String> {
+        let noun = self.inner.who.noun;
         let slot = self.inner.slot.lock().map_err(|e| e.to_string())?;
         match slot.as_ref() {
-            None => Err("engine is not running".to_string()),
-            Some(s) if s.gen != gen => Err(format!("stale engine generation {gen} (current {})", s.gen)),
+            None => Err(format!("{noun} is not running")),
+            Some(s) if s.gen != gen => Err(format!("stale {noun} generation {gen} (current {})", s.gen)),
             Some(s) => s.stdin.try_send(format!("{line}\n").into_bytes()).map_err(|e| match e {
-                TrySendError::Full(_) => "engine is not reading its input".to_string(),
-                TrySendError::Disconnected(_) => "engine is not running".to_string(),
+                TrySendError::Full(_) => format!("{noun} is not reading its input"),
+                TrySendError::Disconnected(_) => format!("{noun} is not running"),
             }),
         }
     }
 
     #[cfg(test)]
-    fn live_gen(&self) -> Option<u64> {
+    pub(crate) fn live_gen(&self) -> Option<u64> {
         self.inner.slot.lock().ok().and_then(|s| s.as_ref().map(|s| s.gen))
+    }
+}
+
+/// The sidecar (or, in debug builds, the `EMSOLVER_DEV_CMD` override) with `subcommand`; spawn errors name `who`.
+pub fn sidecar_command(app: &AppHandle, who: ProcName, subcommand: &str) -> Result<Command, String> {
+    let shell = app.shell();
+    Ok(match dev_override() {
+        // The override replaces the whole command line of the engine only: the link always runs the sidecar.
+        Some((program, args)) if who == ENGINE => shell.command(program).args(args),
+        _ => shell.sidecar(SIDECAR).map_err(|e| spawn_error(who.name, format!("sidecar not found: {e}")))?.arg(subcommand),
+    })
+}
+
+impl Engine {
+    /// Starts the bundled sidecar (or the debug override) as the new engine; its output goes to `channel`.
+    pub fn start(&self, app: &AppHandle, channel: Channel<InvokeResponseBody>) -> Result<u64, String> {
+        self.0.start_with(sidecar_command(app, ENGINE, "serve")?, channel_emit(channel))
     }
 }
 
@@ -325,7 +365,7 @@ pub async fn engine_restart(app: AppHandle, state: tauri::State<'_, Engine>, cha
 
 #[tauri::command]
 pub fn engine_send(state: tauri::State<'_, Engine>, gen: u64, line: String) -> Result<(), String> {
-    state.send(gen, &line)
+    state.0.send(gen, &line)
 }
 
 #[cfg(test)]
@@ -399,7 +439,7 @@ mod tests {
 
     #[test]
     fn spawn_errors_read_as_a_sentence() {
-        assert_eq!(spawn_error("no such file"), "Engine could not start: no such file");
+        assert_eq!(spawn_error("Engine", "no such file"), "Engine could not start: no such file");
     }
 
     /// Collects the events of one test engine. (Most engine tests spawn `sh`: Unix only.)
@@ -434,7 +474,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_process_that_exits_clears_the_slot_and_reports_its_code() {
-        let engine = Engine::default();
+        let engine = ChildProc::new(ENGINE);
         let (emit, ev) = recorder();
         let gen = engine.start_with(sh("exit 3"), emit).unwrap();
         let (_, _, exit) = ev.until_exit();
@@ -449,7 +489,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn output_lines_carry_the_generation_and_lose_their_line_endings() {
-        let engine = Engine::default();
+        let engine = ChildProc::new(ENGINE);
         let (emit, ev) = recorder();
         let gen = engine.start_with(sh(r#"printf 'a\r\n\r\nb\n\n'; echo err >&2"#), emit).unwrap();
         let (lines, logs, exit) = ev.until_exit();
@@ -470,7 +510,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn send_checks_the_generation_and_restart_supersedes_the_old_engine() {
-        let engine = Engine::default();
+        let engine = ChildProc::new(ENGINE);
         let (emit, ev) = recorder();
         let g1 = engine.start_with(sh("cat"), emit.clone()).unwrap();
         assert_eq!(engine.live_gen(), Some(g1));
@@ -496,7 +536,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn startup_notes_reach_the_solver_log_once_with_the_first_generation() {
-        let engine = Engine::default();
+        let engine = ChildProc::new(ENGINE);
         engine.note("WARN could not create the process job: access denied");
         let (emit, ev) = recorder();
         let gen = engine.start_with(sh("exit 0"), emit.clone()).unwrap();
@@ -509,7 +549,7 @@ mod tests {
 
     #[test]
     fn a_failed_spawn_is_an_error_and_leaves_no_engine() {
-        let engine = Engine::default();
+        let engine = ChildProc::new(ENGINE);
         let (emit, _ev) = recorder();
         let err = engine.start_with(command("/definitely/not/an/engine"), emit).unwrap_err();
         assert!(err.starts_with("Engine could not start: "), "{err}");
@@ -518,10 +558,10 @@ mod tests {
 
     /// Counts signals instead of sending them (the seam for "never signal an ended process").
     #[cfg(unix)]
-    fn counting() -> (Engine, Arc<std::sync::atomic::AtomicUsize>) {
+    fn counting() -> (ChildProc, Arc<std::sync::atomic::AtomicUsize>) {
         let n = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let n2 = n.clone();
-        (Engine::with_signal(Arc::new(move |_pid| { n2.fetch_add(1, Ordering::SeqCst); })), n)
+        (ChildProc::with_signal(ENGINE, Arc::new(move |_pid| { n2.fetch_add(1, Ordering::SeqCst); })), n)
     }
 
     #[cfg(unix)]
@@ -548,7 +588,7 @@ mod tests {
 
     /// The pid an `echo $$; exec sleep 30` test engine reports as its first line.
     #[cfg(unix)]
-    fn spawn_sleeper(engine: &Engine) -> i32 {
+    fn spawn_sleeper(engine: &ChildProc) -> i32 {
         let (emit, ev) = recorder();
         engine.start_with(sh("echo $$; exec sleep 30"), emit).unwrap();
         let (name, p) = ev.next();
@@ -577,7 +617,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn killing_never_waits_on_a_write_blocked_by_a_hung_engine() {
-        let engine = Engine::default();
+        let engine = ChildProc::new(ENGINE);
         let (emit, ev) = recorder();
         // never reads its stdin
         let gen = engine.start_with(sh("echo $$; exec sleep 30"), emit.clone()).unwrap();
@@ -609,7 +649,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_full_queue_is_an_error_not_a_wait() {
-        let engine = Engine::default();
+        let engine = ChildProc::new(ENGINE);
         let (emit, _ev) = recorder();
         let gen = engine.start_with(sh("exec sleep 30"), emit).unwrap();
         let big = "x".repeat(16 * 1024);
@@ -643,5 +683,38 @@ mod tests {
         drop(live);
         assert_eq!(signals.load(Ordering::SeqCst), 1, "never signalled again");
         unsafe { libc::kill(pid, libc::SIGKILL); } // the counting signal killed nothing
+    }
+    #[test]
+    fn a_link_named_process_reports_its_spawn_error_and_send_errors_by_name() {
+        let link = ChildProc::new(LINK);
+        let (emit, _ev) = recorder();
+        let err = link.start_with(command("/definitely/not/a/link"), emit).unwrap_err();
+        assert!(err.starts_with("KiCad link could not start: "), "{err}");
+        assert_eq!(spawn_error(LINK.name, "x"), "KiCad link could not start: x");
+        assert_eq!(link.live_gen(), None);
+        assert_eq!(link.send(1, "{}"), Err("KiCad link is not running".to_string()));
+    }
+
+    /// The link is its own process with its own slot: its crash, its failure to start and its kill leave the engine alone.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_crash_or_failed_start_never_touches_the_engine() {
+        let engine = ChildProc::new(ENGINE);
+        let link = ChildProc::new(LINK);
+        let (emit, ev) = recorder();
+        let (lemit, lev) = recorder();
+        let g = engine.start_with(sh("cat"), emit).unwrap();
+        let lg = link.start_with(sh("exit 7"), lemit.clone()).unwrap();
+        let (_, _, exit) = lev.until_exit();
+        assert_eq!(exit, serde_json::json!({ "gen": lg, "code": 7 }), "the link's crash is its own exit event");
+        assert!(link.start_with(command("/definitely/not/a/link"), lemit.clone()).is_err());
+        let lg2 = link.start_with(sh("exec sleep 30"), lemit).unwrap();
+        link.kill();
+        let (_, _, exit) = lev.until_exit();
+        assert_eq!(exit["gen"], lg2);
+        assert_eq!(engine.live_gen(), Some(g), "the engine still runs");
+        engine.send(g, "still here").unwrap();
+        assert_eq!(ev.next(), ("engine://line".to_string(), serde_json::json!({ "gen": g, "line": "still here" })));
+        engine.kill();
     }
 }
