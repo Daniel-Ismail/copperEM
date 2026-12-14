@@ -1,4 +1,4 @@
-// The engine sidecar as a Transport (Task 17, R66). The Rust side (src-tauri/src/engine.rs) owns the process. A transport
+// The engine sidecar as a Transport (Task 17, R66). The Rust side (src-tauri/src/proc.rs) owns the process. A transport
 // belongs to ONE engine generation: it creates a tauri::ipc::Channel, asks Rust to start the engine with it
 // (`engine_start` / `engine_restart` answer with the generation) and binds to that generation for `engine_send`. Everything
 // the engine says comes through that channel, in order: JSON messages `{kind: 'line' | 'log' | 'exit', gen, ...}` and, for a
