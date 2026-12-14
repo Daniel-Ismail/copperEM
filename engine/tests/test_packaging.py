@@ -76,8 +76,17 @@ def test_constraints_pin_kicad_python_closure():
     assert {"kicad-python", "protobuf", "pynng", "cffi", "pycparser", "sniffio", "zstandard", "jsonschema"} <= set(closure)
     missing = {n for n in closure if n not in pins}
     assert not missing, f"unpinned: {sorted(missing)}"
+    # Every pin satisfies what the closure requires of it (markers evaluated as `closure` does). The test jobs install
+    # without the constraints, so comparing pins with installed versions would go red on any upstream release; exact
+    # versions are enforced where they matter: pip -c in the build jobs, and the release check against the manifest.
+    from packaging.requirements import Requirement
     for n, dist in closure.items():
-        assert pins[n] == dist.version, f"{n}: pinned {pins[n]}, installed {dist.version}"
+        for text in dist.requires or []:
+            req = Requirement(text)
+            if req.marker is not None and not req.marker.evaluate({"extra": ""}):
+                continue
+            dep = req.name.lower().replace("_", "-")
+            assert req.specifier.contains(pins[dep], prereleases=True), f"{dep}=={pins[dep]} breaks {n}: {text}"
     assert pins["kicad-python"] == "0.9.3"
 
 
