@@ -669,7 +669,7 @@ def test_kipy_port_maps_kicad_errors():
     class Board:
         document = doc
 
-        def get_selection(self):
+        def get_selection(self, types=None):
             raise ApiError("no handler available", code=ApiStatusCode.AS_UNHANDLED)
 
     class KiCad:
@@ -1566,3 +1566,200 @@ def test_marker_items_have_explicit_attributes():
     assert (a.size.x, a.size.y, a.stroke_width, a.line_spacing) == (1_000_000, 1_000_000, 150_000, 1.0)
     assert (a.horizontal_alignment, a.vertical_alignment) == (HorizontalAlignment.HA_LEFT, VerticalAlignment.VA_CENTER)
     assert (text.position.x, text.position.y) == (12_500_000, 20_000_000)  # 0.5 mm right of the circle
+
+
+# ---- final review: selection types filter, tolerant mapping, net selection timeout, client name ---------------------
+
+def _sel_items():
+    """Real kipy 0.9.3 items of each kind the link maps."""
+    from kipy.board_types import ArcTrack, FootprintInstance, Net, Pad, Track, Via, Zone
+    from kipy.proto.board.board_types_pb2 import BoardLayer, ZoneType
+
+    def item(cls, uid, net=None, **kw):
+        it = cls()
+        it.proto.id.value = uid
+        if net is not None:
+            it.net = Net(name=net)
+        for key, v in kw.items():
+            setattr(it, key, v)
+        return it
+
+    fp = item(FootprintInstance, "fp-u1", layer=BoardLayer.BL_F_Cu)
+    fp.reference_field.text.value = "U1"
+    return [fp, item(Pad, "pad-1", "GND"), item(Track, "trk-1", "+3V3", layer=BoardLayer.BL_F_Cu),
+            item(ArcTrack, "arc-1", "+3V3", layer=BoardLayer.BL_B_Cu), item(Via, "via-1", "GND"),
+            item(Zone, "zone-1", "GND", layers=[BoardLayer.BL_In1_Cu], type=ZoneType.ZT_COPPER)]
+
+
+SEL_KINDS = [("footprint", "fp-u1"), ("pad", "pad-1"), ("track", "trk-1"), ("arc", "arc-1"), ("via", "via-1"),
+             ("zone", "zone-1")]
+
+
+class _Unmappable:
+    """A selected item the link cannot map (what kipy gives for a type it half knows): reading it raises."""
+
+    @property
+    def id(self):
+        raise AttributeError("no id on this item")
+
+
+def test_kipy_selection_asks_kicad_only_for_the_types_the_link_maps():
+    from emsolver.link.kipy_port import KipyPort
+    from kipy.proto.common.types import KiCadObjectType as T
+
+    asked = []
+
+    class Board:
+        document = "doc"
+
+        def get_selection(self, types=None):
+            asked.append(list(types))
+            return _sel_items()
+
+    kp = KipyPort(log=lambda line: None)
+    kp._kicad, kp._board = object(), Board()
+    assert [(i.kind, i.uuid) for i in kp.selection()] == SEL_KINDS
+    assert asked == [[T.KOT_PCB_FOOTPRINT, T.KOT_PCB_PAD, T.KOT_PCB_TRACE, T.KOT_PCB_ARC, T.KOT_PCB_VIA,
+                      T.KOT_PCB_ZONE]]
+
+
+def test_selection_with_an_unmappable_item_stays_linked_and_reports_the_rest(link):
+    """M3: an item the link cannot map is skipped (logged once, by its type name only), never a lost link."""
+    from emsolver.link.kipy_port import KipyPort
+
+    logs: list[str] = []
+
+    class Board:
+        document = "doc"
+
+        def get_selection(self, types=None):
+            return [_Unmappable(), *_sel_items()]
+
+    kp = KipyPort(log=logs.append)
+    kp._kicad, kp._board = object(), Board()
+    assert [(i.kind, i.uuid) for i in kp.selection()] == SEL_KINDS
+    assert [(i.kind, i.uuid) for i in kp.selection()] == SEL_KINDS
+    assert logs == ["link: a selected _Unmappable was skipped: the link cannot read it"]  # once, the type name only
+
+    # the same through the link server: still linked, and the mappable items are the selection it reports
+    class Port(FakePort):
+        def selection(self):
+            self.calls.append("selection")
+            return kp.selection()
+
+    k = link(Port())
+    k.connect()
+    k.tick()
+    assert k.call("link.status")["state"] == "linked"
+    assert k.take("link.state") == []
+
+
+def test_kipy_selection_reads_items_one_by_one_when_kipy_cannot_unwrap_one():
+    """KiCad ignoring the types filter (an item type kipy 0.9.3 has no wrapper for): kipy's get_selection raises while
+    unwrapping; the link then reads the same selection itself and unwraps item by item, skipping what it cannot."""
+    from emsolver.link.kipy_port import KipyPort
+    from kipy.proto.common.commands import editor_commands_pb2 as editor
+    from kipy.proto.common.types import KiCadObjectType as T
+
+    logs: list[str] = []
+    sent = []
+    items = _sel_items()
+
+    class Client:
+        def send(self, cmd, response_type):
+            sent.append(cmd)
+            assert response_type is editor.SelectionResponse
+            r = editor.SelectionResponse()
+            r.items.add().Pack(items[2].proto)
+            odd = r.items.add()
+            odd.type_url = "type.googleapis.com/kiapi.board.types.Mystery"
+            r.items.add().Pack(items[4].proto)
+            return r
+
+    class Board:
+        document = editor.GetOpenDocumentsResponse().documents.add()
+
+        def get_selection(self, types=None):
+            raise NotImplementedError("Missing type mapping for type.googleapis.com/kiapi.board.types.Mystery, "
+                                      "can't unpack it")
+
+    class KiCad:
+        _client = Client()
+
+    kp = KipyPort(log=logs.append)
+    kp._kicad, kp._board = KiCad(), Board()
+    for _ in range(2):
+        assert [(i.kind, i.uuid) for i in kp.selection()] == [("track", "trk-1"), ("via", "via-1")]
+    assert list(sent[0].types) == [T.KOT_PCB_FOOTPRINT, T.KOT_PCB_PAD, T.KOT_PCB_TRACE, T.KOT_PCB_ARC, T.KOT_PCB_VIA,
+                                   T.KOT_PCB_ZONE]
+    assert logs == ["link: a selected Mystery was skipped: the link cannot read it"]
+
+
+def test_selecting_a_net_uses_the_long_timeout_for_its_fetch_and_the_selection():
+    """M4: a net of thousands of items (GND) is fetched and selected under SELECT_TIMEOUT_MS, not the 3 s default."""
+    from types import SimpleNamespace
+
+    from emsolver.link import kipy_port
+
+    conn = SimpleNamespace(recv_timeout=3000, send_timeout=3000, pipes=[object()])
+    seen: list[tuple[str, int, int]] = []
+    copper = [it for it in _sel_items() if it.proto.id.value in ("trk-1", "arc-1", "via-1")]
+
+    class Board:
+        document = "doc"
+
+        def get_items(self, types):
+            seen.append(("get_items", conn.recv_timeout, conn.send_timeout))
+            return copper
+
+        def get_zones(self):
+            seen.append(("get_zones", conn.recv_timeout, conn.send_timeout))
+            return []
+
+        def clear_selection(self):
+            seen.append(("clear_selection", conn.recv_timeout, conn.send_timeout))
+
+        def add_to_selection(self, items):
+            seen.append(("add_to_selection", conn.recv_timeout, conn.send_timeout))
+            return items
+
+    class KiCad:
+        _client = SimpleNamespace(_conn=conn, connected=True)
+
+    kp = kipy_port.KipyPort()
+    kp._kicad, kp._board, kp._timeout_ms = KiCad(), Board(), 3000
+    assert kipy_port.SELECT_TIMEOUT_MS == 30000
+    assert kp.select(["fp-u1"], [], ["+3V3"]) == 3
+    long = kipy_port.SELECT_TIMEOUT_MS
+    assert seen == [("get_items", long, long), ("clear_selection", long, long), ("add_to_selection", long, long)]
+    assert (conn.recv_timeout, conn.send_timeout) == (3000, 3000)  # restored afterwards
+    seen.clear()
+    assert kp.select(["fp-u1"], [], []) == 1  # uuids only: no net fetch, the default timeout
+    assert seen == [("clear_selection", 3000, 3000), ("add_to_selection", 3000, 3000)]
+
+
+def test_each_connection_has_its_own_client_name(monkeypatch):
+    """A commit KiCad still holds for a lost connection belongs to that connection's client name, so the next
+    connection (a new name) can open its own: markers work again without restarting KiCad."""
+    from emsolver.link import kipy_port
+
+    names: list[str] = []
+
+    class KiCad:
+        def __init__(self, socket_path, client_name, kicad_token, timeout_ms):
+            names.append(client_name)
+
+        def get_version(self):
+            raise kipy_port._kipy().KipyConnectionError("Failed to connect to KiCad: Connection refused")
+
+    monkeypatch.setattr(kipy_port._kipy(), "KiCad", KiCad)
+    kp = kipy_port.KipyPort(log=lambda line: None)
+    for _ in range(3):
+        with pytest.raises(PortError):
+            kp.connect(SOCK, "", 1000)
+    other = kipy_port.KipyPort(log=lambda line: None)
+    with pytest.raises(PortError):
+        other.connect(SOCK, "", 1000)
+    pid = os.getpid()
+    assert all(n.startswith(f"CopperEM-{pid}-") for n in names), names
+    assert len(set(names)) == 4
