@@ -272,7 +272,7 @@ def _zst(tmp_path, text, name="snap.kicad_pcb.zst"):
 
 def test_zst_board_loads_with_text_hash(tmp_path):
     import hashlib
-    text = DEMO.read_text(encoding="utf-8")
+    text = DEMO.read_bytes().decode("utf-8")  # as stored: read_text would turn a CRLF checkout (Windows) into LF
     b = load_kicad_pcb(_zst(tmp_path, text))
     assert b.sha256 == hashlib.sha256(text.encode("utf-8")).hexdigest() == B.sha256
     assert b.nets == B.nets and len(b.pads) == len(B.pads) and b.live is False
