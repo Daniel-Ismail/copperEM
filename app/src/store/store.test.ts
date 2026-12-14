@@ -1386,7 +1386,7 @@ describe('cross-probe', () => {
   const kitem = (kind: string, uuid: string, o: object = {}) => ({ kind, uuid, net: '', ref: '', layer: '', ...o })
   const st = () => s.getState()
 
-  async function setup(boardPath = '/p/demo.kicad_pcb') {
+  async function setup(boardPath = '/p/demo.kicad_pcb', bd: typeof xboard = xboard) {
     link = new FakeLink()
     link.on('link.select', { selected: 1 })
     link.on('link.connect', () => ({ kicad_version: '10.0.9', api_version: '10.0.8', board: { name: 'demo.kicad_pcb', path: boardPath, project_dir: null } }))
@@ -1395,8 +1395,8 @@ describe('cross-probe', () => {
       pluginStatus: async () => ({ installed: [], targets: [] }), installPlugin: async () => ({ installed: [] }), removePlugin: async () => ({ removed: [] }),
       snapshotDir: async () => '/tmp/snap',
     } }
-    client.on('project.open', { path: '/p/demo.project.toml', board_path: '/p/demo.kicad_pcb', board: xboard, rails: [rail], overrides: {} })
-    client.on('board.open', xboard)
+    client.on('project.open', { path: '/p/demo.project.toml', board_path: '/p/demo.kicad_pcb', board: bd, rails: [rail], overrides: {} })
+    client.on('board.open', bd)
     client.on('board.geometry', (q: any) => xgeom(q.layer))
     s = createAppStore(client.asClient(), p)
     await st().openProject('/p/demo.project.toml')
@@ -1500,9 +1500,66 @@ describe('cross-probe', () => {
   })
 
   test('a part without a footprint uuid sends nothing', async () => {
-    await setup()
-    client.on('board.open', { ...xboard, footprints: [{ ...fpU1, uuid: '' }] })
-    st().select('part', 'U9'); await sleep(150)
+    const nb = { ...board, footprints: [{ ...fpU1, uuid: '' }] }
+    await setup('/p/demo.kicad_pcb', nb)
+    expect(st().project?.board.footprints[0].uuid).toBe('')
+    st().select('part', 'U1'); await sleep(150)
+    expect(st().selection.parts).toEqual(['U1'])
     expect(sent()).toHaveLength(0)
+  })
+
+  test('kicad selection after the app cleared its own is applied', async () => {
+    await setup()
+    st().select('part', 'U1'); await sleep(150)
+    expect(sent()).toHaveLength(1)
+    st().clearSelection(); await sleep(150)
+    live.notify('link.selection', { items: [kitem('footprint', U(1), { ref: 'U1' })] })
+    expect(st().selection.parts).toEqual(['U1'])
+  })
+
+  test('kicad selection after the link was lost and restored is applied', async () => {
+    await setup()
+    st().select('part', 'U1'); await sleep(150)
+    live.notify('link.state', { state: 'lost', reason: 'x' })
+    st().select('part', 'C5'); await sleep(150)
+    live.notify('link.state', { state: 'linked', kicad_version: '10.0.9', board: { name: 'demo.kicad_pcb', path: '/p/demo.kicad_pcb' } })
+    expect(st().link.state).toBe('linked')
+    live.notify('link.selection', { items: [kitem('footprint', U(1), { ref: 'U1' })] })
+    expect(st().selection.parts).toEqual(['U1'])
+  })
+
+  test('via click sends only the via, not its net', async () => {
+    await setup()
+    st().select('via', '0'); st().select('net', 'VDD', { add: true }) // what a click on the via does
+    await sleep(150)
+    expect(sent().map(m => m.params)).toEqual([{ uuids: [U(10)], zones: [], nets: [], zoom: true }])
+    expect(st().selection).toMatchObject({ vias: ['0'], nets: ['VDD'] })
+  })
+
+  test('explicit net without a selected via is still sent', async () => {
+    await setup()
+    st().select('via', '0'); st().select('net', 'VDD', { add: true })
+    st().select('net', 'GND', { add: true })
+    await sleep(150)
+    expect(sent().map(m => m.params)).toEqual([{ uuids: [U(10)], zones: [], nets: ['GND'], zoom: true }])
+  })
+
+  test('echo of a via-only send is ignored', async () => {
+    await setup()
+    st().select('via', '0'); st().select('net', 'VDD', { add: true }); await sleep(150)
+    const seq = st().zoomRequest?.seq ?? 0
+    live.notify('link.selection', { items: [kitem('via', U(10), { net: 'VDD' })] })
+    expect(st().selection).toMatchObject({ vias: ['0'], nets: ['VDD'] })
+    expect(st().zoomRequest?.seq ?? 0).toBe(seq)
+  })
+
+  test('a repeated select error logs once', async () => {
+    await setup()
+    link.fail('link.select', 2006, 'KiCad busy')
+    st().select('part', 'U1'); await sleep(150)
+    st().select('part', 'C5'); await sleep(150)
+    st().select('part', 'U1'); await sleep(150)
+    expect(sent()).toHaveLength(3)
+    expect(st().log.filter(l => l.text.includes('KiCad busy'))).toHaveLength(1)
   })
 })

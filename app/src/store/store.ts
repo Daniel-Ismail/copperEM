@@ -597,6 +597,9 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
     const CROSSPROBE_DEBOUNCE_MS = 100
     let cpTimer: ReturnType<typeof setTimeout> | undefined
     let cpLastSent: Selection | null = null // the app's own last sent selection: the echo of it is ignored
+    let cpLastReq: Set<string> | null = null // the uuids of the last request sent: KiCad reporting just those is an echo too
+    let cpLastErr: string | null = null // the select error already logged: repeats stay quiet until a send succeeds or the link state changes
+    const cpResetBaseline = () => { cpLastSent = null; cpLastReq = null }
     let cpApplying = false // an incoming KiCad selection is being applied: it is not sent back
     const cpActive = () => get().crossProbe && get().link.state === 'linked' && linkClient !== null
     const cpCancel = () => { if (cpTimer !== undefined) { clearTimeout(cpTimer); cpTimer = undefined } }
@@ -607,11 +610,20 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       if (!c || !cpActive()) return
       const sel = get().selection
       const req = toKicad(sel, cpIndex())
-      if (emptyRequest(req)) return // an empty selection (or nothing mappable) never clears KiCad's
+      if (emptyRequest(req)) { cpResetBaseline(); return } // an empty selection (or nothing mappable) never clears KiCad's
       cpLastSent = sel
-      c.select({ ...req, zoom: true }).catch(e => log('info', `KiCad link: select in KiCad failed: ${msg(e)}`))
+      cpLastReq = new Set(req.uuids)
+      c.select({ ...req, zoom: true }).then(() => { if (linkClient === c) cpLastErr = null }, e => {
+        const text = `KiCad link: select in KiCad failed: ${msg(e)}`
+        if (text === cpLastErr) return
+        cpLastErr = text
+        log('info', text)
+      })
     }
     crossProbeHook = (s, prev) => {
+      if (s.crossProbe !== prev.crossProbe || s.link.state !== prev.link.state) { cpResetBaseline(); cpLastErr = null }
+      if (s.project !== prev.project || s.geometry !== prev.geometry) cpResetBaseline()
+      if (s.selection !== prev.selection && !cpApplying && (emptySelection(s.selection) || emptyRequest(toKicad(s.selection, cpIndex())))) cpResetBaseline()
       if (!s.crossProbe || s.link.state !== 'linked') { if (s.crossProbe !== prev.crossProbe || s.link.state !== prev.link.state) cpCancel(); return }
       if (s.selection === prev.selection || cpApplying || sameSelection(s.selection, prev.selection)) return
       cpCancel()
@@ -622,6 +634,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       const sel = fromKicad(n.items, cpIndex())
       if (emptySelection(sel)) return // nothing the app knows
       if (cpLastSent && sameSelection(sel, cpLastSent)) return // KiCad showing what the app sent
+      if (cpLastReq?.size && n.items.length === cpLastReq.size && n.items.every(i => cpLastReq!.has(i.uuid))) return // the same items, as sent
       cpCancel() // a pending send is of a selection that is replaced now
       cpLastSent = sel
       cpApplying = true
@@ -637,6 +650,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       linkOff = []
       const c = linkClient
       linkClient = null; linkSocket = null
+      cpResetBaseline(); cpLastErr = null
       if (c) { try { c.close() } catch (e) { log('warn', `closing the link failed: ${msg(e)}`) } }
       return c
     }
