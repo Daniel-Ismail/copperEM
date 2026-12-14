@@ -8,6 +8,7 @@ import importlib.util
 import os
 
 import pytest
+from board_text import IN1_GND_ZONE, strip_zone_fill
 
 
 @pytest.fixture(scope="session")
@@ -78,9 +79,11 @@ def kicad_rig(tmp_path_factory):
 
 @pytest.fixture(scope="session")
 def kicad_rig_cmts(tmp_path_factory):
-    """A second KiCad 10 with the same board but User.Comments enabled (tests/data/kicad10_cmts.kicad_pcb)."""
+    """A second KiCad 10 with the same board but User.Comments enabled (tests/data/kicad10_cmts.kicad_pcb), and the
+    In1.Cu GND zone's stored fill stripped (a zone with a GND via of its own inside; `test_refill_runs` refills it)."""
     work = tmp_path_factory.mktemp("rigboard_cmts")
     board = work / "demo.kicad_pcb"
-    board.write_bytes((ROOT / "engine" / "tests" / "data" / "kicad10_cmts.kicad_pcb").read_bytes())
+    text = (ROOT / "engine" / "tests" / "data" / "kicad10_cmts.kicad_pcb").read_text(encoding="utf-8")
+    board.write_text(strip_zone_fill(text, IN1_GND_ZONE), encoding="utf-8")
     with _rig_module().KicadRig(board) as rig:
         yield rig
