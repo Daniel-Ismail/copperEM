@@ -146,6 +146,15 @@ def test_env_token_goes_only_to_the_env_socket(link):
     assert k2.port.connects[-1][1] == ""
 
 
+def test_env_token_never_goes_to_a_whitespace_variant_of_the_env_socket(link):
+    """The socket compared with the env socket is the socket dialled: a request for the env socket plus whitespace
+    dials the stripped env socket (with its token), never a different path that merely strips to it."""
+    k = link(env={"EMSOLVER_KICAD_TOKEN": TOKEN, "EMSOLVER_KICAD_SOCKET": SOCK})
+    for padded in (SOCK + " ", " " + SOCK, f"\t{SOCK}\n"):
+        k.call("link.connect", socket=padded)
+        assert k.port.connects[-1] == (SOCK, TOKEN, 3000), repr(padded)
+
+
 def test_kicad_9_is_refused_with_2002(link):
     k = link(FakePort(version=(9, 0, 4, "9.0.4")))
     assert k.call_err("link.connect", socket=SOCK) == {
