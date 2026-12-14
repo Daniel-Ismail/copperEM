@@ -57,15 +57,30 @@ def pytest_collection_modifyitems(config, items):
             item.add_marker(skip)
 
 
+def _rig_module():
+    if "kicad_rig_mod" not in sys.modules:
+        spec = importlib.util.spec_from_file_location("kicad_rig_mod", ROOT / "tools" / "kicad-rig" / "rig.py")
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules["kicad_rig_mod"] = mod
+        spec.loader.exec_module(mod)
+    return sys.modules["kicad_rig_mod"]
+
+
 @pytest.fixture(scope="session")
 def kicad_rig(tmp_path_factory):
     """KiCad 10 pcbnew in Docker with the demo KiCad-10 board open (tools/kicad-rig/rig.py)."""
-    spec = importlib.util.spec_from_file_location("kicad_rig_mod", ROOT / "tools" / "kicad-rig" / "rig.py")
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules["kicad_rig_mod"] = mod
-    spec.loader.exec_module(mod)
     work = tmp_path_factory.mktemp("rigboard")
     board = work / "demo.kicad_pcb"
     board.write_bytes((ROOT / "examples" / "demo-kicad10" / "demo.kicad_pcb").read_bytes())
-    with mod.KicadRig(board) as rig:
+    with _rig_module().KicadRig(board) as rig:
+        yield rig
+
+
+@pytest.fixture(scope="session")
+def kicad_rig_cmts(tmp_path_factory):
+    """A second KiCad 10 with the same board but User.Comments enabled (tests/data/kicad10_cmts.kicad_pcb)."""
+    work = tmp_path_factory.mktemp("rigboard_cmts")
+    board = work / "demo.kicad_pcb"
+    board.write_bytes((ROOT / "engine" / "tests" / "data" / "kicad10_cmts.kicad_pcb").read_bytes())
+    with _rig_module().KicadRig(board) as rig:
         yield rig

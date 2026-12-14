@@ -134,7 +134,9 @@ running KiCad 10 PCB Editor and speaks JSON-RPC 2.0 on stdin/stdout with the sam
 `emsolver serve`. Requests run one at a time in the order they arrive, so of several `link.select` the last one wins.
 stdout carries only the protocol; log lines go to stderr. When stdin ends (the app went away) the link disconnects and
 exits within about a second (a KiCad call already under way finishes first, at most its 3 s timeout). It connects only
-to KiCad's local API socket (`ipc://…`, a named pipe on Windows) and only reads and selects: it never changes the board.
+to KiCad's local API socket (`ipc://…`, a named pipe on Windows). It reads and selects; it changes the board only in two
+ways, each only when the app asks from a user's button press: `link.refill` and the marker items on User.Comments
+(`link.markers.place`, `link.markers.clear`). It never enables a layer, saves, reverts or edits any other item.
 
 The KiCad token comes from the environment, `EMSOLVER_KICAD_TOKEN`, or from `token` in `link.connect` (which wins).
 It never appears in a result, error, notification or log line: everything the link writes is scrubbed of it. A
@@ -147,6 +149,13 @@ reconnect sends no token, because a KiCad restarted at the same socket is a new 
 | `link.select` | `{uuids?, zones?: [{net, layer}], nets?, zoom?}` | `{selected}`: replaces KiCad's selection, in one ClearSelection and one AddToSelection call, with the items of `uuids` (KiCad skips unknown ones), every copper zone of `net` that has `layer` among its layers, and every track, arc and via of each net in `nets`; `selected` counts what KiCad selected. An empty request clears the selection (0). `zoom: true` then frames KiCad's view on the selection (`common.Control.zoomFitSelection`); when this KiCad cannot zoom the selection still stands and `zoom` is listed as unsupported. Bad shapes are -32602 |
 | `link.clear_selection` | — | `{selected: 0}`: the same as `link.select {}` |
 | `link.disconnect` | — | `{}`: drops the connection; the state is `off` and the link does not reconnect. Fine when already off |
+| `link.snapshot` | `{dir}` | `{path, sha256, bytes, ms}`: reads the open board's text from KiCad (with its unsaved edits) and writes it zstd-compressed to `<dir>/<sha256[:16]>.kicad_pcb.zst`. `dir` must be an absolute path (else -32602) and is created if missing; the file name comes from the hash only; the file is written to a temporary file in `dir` and renamed, and a file of that name already there is reused, not rewritten (a folder that cannot be written is 1002 naming it). `sha256` is the full hex of the board text encoded as UTF-8, equal to the engine's `Board.sha256` of that file; `bytes` is the compressed size. The text itself never appears in a result, log line or notification. Open it with `board.open {path, live: true}`. A snapshot also refreshes the cached hash of `link.board_hash`. The board text call has 30 s instead of 3 s (2006 after that) |
+| `link.board_hash` | — | `{sha256, ms, fresh}`: the hash of the board text as `link.snapshot` computes it (`ms` is how long computing it took). It is recomputed only when the last computation is older than `max(2 s, 10 × its duration)`; otherwise the cached hash comes back with `fresh: false`. The cache is dropped when the board changes, the link is lost or disconnected, and by `link.refill` and the marker methods. For the app to notice edits while a LIVE result is shown |
+| `link.refill` | — | `{ms}`: refills every zone of the open board and waits (60 s at most, then 2006). Changes the board (a user's button press only) |
+| `link.netclasses` | — | `{classes: {net: KiCad net class name}}`: for every net of the board; feed it to `nets.classify` as `netclasses` |
+| `link.stackup` | — | `{layers: [{name, type: "copper"\|"dielectric"\|"other", thickness_mm, parts: [{thickness_mm, epsilon_r, loss_tangent}]}]}` in KiCad's order (top to bottom): the shape `board.compare_stackup` takes. `name` of a copper layer is its canonical name (`F.Cu`); dielectrics are `dielectric 1`, …; `parts` is filled for dielectrics only |
+| `link.markers.place` | `{markers: [{label, at_mm: [x, y], r_mm?}]}` | `{placed}`: puts a circle (radius `r_mm`, default 1.5 mm, 0.15 mm line) and a text (`label`, 1.0 mm high, beside the circle) per marker on User.Comments (`Cmts.User`), as one undo step (`CopperEM: markers`), then groups them in a group named `CopperEM markers`; the items of an earlier `CopperEM markers` group are removed in the same step, so a second call replaces the first (an empty list just removes them: `placed: 0`). A `label` not starting with `CopperEM ` gets that prefix. At most 500 markers; `label` a string of at most 200 characters; `at_mm` two finite numbers; `r_mm` finite, above 0 and at most 50 (else -32602). When User.Comments is not enabled on the board: 2005 `User.Comments is off on this board: enable it in Board Setup > Board Editor Layers, then place the markers again`; the link never enables it |
+| `link.markers.clear` | — | `{removed}`: removes every `CopperEM markers` group and the items it holds (on User.Comments only; any other member of a group is left alone) in one undo step; `removed` counts the items (a marker is two), not the groups. No group: `{removed: 0}` and KiCad is not touched |
 
 Notifications:
 
@@ -165,11 +174,11 @@ its open board every 1 s (a call that finds the board closed or replaced reads i
 fails with 2001 (KiCad closed, crashed, or its API was turned off; found at the next poll, or at once when a call is in flight: the socket is closed when its connection drops): every
 call then fails with 2001 and that reason, and the link tries to connect again every 2 s; when KiCad answers, it sends
 `link.state` `linked`. One lock serialises every KiCad call, the poller's and the requests'. A KiCad call that gets
-no answer within 3 s is 2006 and changes nothing.
+no answer within 3 s is 2006 and changes nothing (the board text has 30 s, a refill 60 s). A commit that was opened for the markers and then failed is dropped, so KiCad is never left with one open.
 
 A KiCad call answered "not supported" (2003) turns off just its feature until the next connect, and
 `link.status.unsupported` lists it: `select` (`link.select` and `link.clear_selection` then fail at once with 2003),
-`zoom` (`link.select` still selects), `selection` (KiCad's selection is no longer read), `board` (KiCad's open board).
+`zoom` (`link.select` still selects), `selection` (KiCad's selection is no longer read), `board` (KiCad's open board), `board_text` (`link.snapshot`, `link.board_hash`), `refill`, `netclasses`, `stackup`, `markers` (both marker methods).
 
 | Code | Meaning |
 |---|---|

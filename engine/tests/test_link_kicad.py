@@ -32,16 +32,29 @@ def _kicad_board(rig):
     return KiCad(socket_path=rig.socket, timeout_ms=10000).get_board()
 
 
-@pytest.fixture
-def link(kicad_rig):
-    """A started link (KipyPort) connected to the rig's KiCad, with KiCad's selection cleared first."""
-    _kicad_board(kicad_rig).clear_selection()
+def _started_link(rig):
+    _kicad_board(rig).clear_selection()
     out, err = io.StringIO(), io.StringIO()
     srv = LinkServer(KipyPort(), out, err=err, env={}, selection_interval=0.1, document_interval=0.5,
                      reconnect_interval=0.5, echo_window=1.0)
     srv.start()
-    d = LinkDriver(srv, out, timeout=5.0)
-    d.connected = d.call("link.connect", socket=kicad_rig.socket)
+    d = LinkDriver(srv, out, timeout=60.0)  # refill and board text may take long on a loaded machine
+    d.connected = d.call("link.connect", socket=rig.socket)
+    return srv, d
+
+
+@pytest.fixture
+def link(kicad_rig):
+    """A started link (KipyPort) connected to the rig's KiCad, with KiCad's selection cleared first."""
+    srv, d = _started_link(kicad_rig)
+    yield d
+    srv.close()
+
+
+@pytest.fixture
+def link_cmts(kicad_rig_cmts):
+    """The same, on the rig whose board has User.Comments enabled."""
+    srv, d = _started_link(kicad_rig_cmts)
     yield d
     srv.close()
 
@@ -87,6 +100,73 @@ def test_link_resolves_nets_and_zones_in_kicad(link, kicad_rig, demo10):
     assert link.call("link.select", uuids=unknown + vias) == {"selected": len(vias)}  # one call, unknown ids skipped
     assert link.call("link.clear_selection") == {"selected": 0}
     assert _kicad_board(kicad_rig).get_selection() == []
+
+
+def test_snapshot_hash_matches_engine(link, tmp_path):
+    snap = link.call("link.snapshot", dir=str(tmp_path / "snaps"))
+    assert Path(snap["path"]).name == f"{snap['sha256'][:16]}.kicad_pcb.zst" and snap["bytes"] > 0
+    assert load_kicad_pcb(Path(snap["path"])).sha256 == snap["sha256"]  # the engine's hash of the same text
+    h = link.call("link.board_hash")
+    assert h["sha256"] == snap["sha256"] and h["fresh"] is False  # the snapshot refreshed the cache
+
+
+def test_netclasses_and_stackup_read(link):
+    classes = link.call("link.netclasses")["classes"]
+    assert len(classes) == 10 and set(classes.values()) == {"Default"}
+    layers = link.call("link.stackup")["layers"]
+    assert [la["name"] for la in layers if la["type"] == "copper"] == ["F.Cu", "In1.Cu", "In2.Cu", "B.Cu"]
+    eps = [la["parts"][0]["epsilon_r"] for la in layers if la["type"] == "dielectric"]
+    assert eps == pytest.approx([3.9, 4.2, 3.9])
+    assert all(isinstance(la["thickness_mm"], float) for la in layers)
+
+
+def _cmts_items(board):
+    from kipy.proto.board.board_types_pb2 import BoardLayer
+
+    return ([s for s in board.get_shapes() if s.layer == BoardLayer.BL_Cmts_User],
+            [t for t in board.get_text() if t.layer == BoardLayer.BL_Cmts_User])
+
+
+def _copper_count(board):
+    return len(board.get_tracks()) + len(board.get_vias()) + len(board.get_zones())
+
+
+def test_markers_on_cmts_board(link_cmts, kicad_rig_cmts):
+    board = _kicad_board(kicad_rig_cmts)
+    copper = _copper_count(board)
+    shapes0, texts0 = _cmts_items(board)
+    r = link_cmts.call("link.markers.place", markers=[{"label": "hotspot 1", "at_mm": [110, 80]},
+                                                      {"label": "CopperEM hotspot 2", "at_mm": [120, 85], "r_mm": 2.0}])
+    assert r == {"placed": 2}
+    shapes, texts = _cmts_items(board)  # both on Cmts.User
+    assert len(shapes) - len(shapes0) == 2 and len(texts) - len(texts0) == 2
+    assert sorted(t.value for t in texts if t.value.startswith("CopperEM ")) == ["CopperEM hotspot 1", "CopperEM hotspot 2"]
+    groups = [g for g in board.get_groups() if g.name == "CopperEM markers"]
+    assert len(groups) == 1 and len(groups[0].items) == 4
+    assert link_cmts.call("link.markers.place", markers=[{"label": "again", "at_mm": [100, 70]}]) == {"placed": 1}  # replaces
+    groups = [g for g in board.get_groups() if g.name == "CopperEM markers"]
+    assert len(groups) == 1 and len(groups[0].items) == 2
+    assert link_cmts.call("link.markers.clear") == {"removed": 2}
+    assert [g for g in board.get_groups() if g.name == "CopperEM markers"] == []
+    shapes, texts = _cmts_items(board)
+    assert (len(shapes), len(texts)) == (len(shapes0), len(texts0))
+    assert _copper_count(board) == copper  # no copper item touched
+    assert link_cmts.call("link.markers.clear") == {"removed": 0}
+
+
+def test_markers_refused_on_demo(link, kicad_rig):
+    from kipy.proto.board.board_types_pb2 import BoardLayer
+
+    board = _kicad_board(kicad_rig)
+    err = link.call_err("link.markers.place", markers=[{"label": "x", "at_mm": [1, 1]}])
+    assert err["code"] == 2005 and err["message"].startswith("User.Comments is off on this board")
+    assert BoardLayer.BL_Cmts_User not in board.get_enabled_layers()  # the link never turns the layer on
+
+
+def test_refill_runs(link, kicad_rig):
+    r = link.call("link.refill")
+    assert isinstance(r["ms"], int) and r["ms"] >= 0
+    assert any(z.filled for z in _kicad_board(kicad_rig).get_zones())
 
 
 def test_link_reports_lost_and_relinks_after_kicad_restarts(link, kicad_rig, demo10):

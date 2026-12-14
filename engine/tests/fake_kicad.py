@@ -12,7 +12,17 @@ import json
 import threading
 import time
 
-from emsolver.link.port import NO_BOARD, NOT_CONNECTED, NOT_REACHABLE, BoardDoc, PortError, SelItem
+from emsolver.link.port import (
+    COMMENTS_OFF,
+    MARKER_GROUP,
+    NO_BOARD,
+    NOT_CONNECTED,
+    NOT_REACHABLE,
+    BoardDoc,
+    Marker,
+    PortError,
+    SelItem,
+)
 
 DEMO_DOC = BoardDoc(name="demo.kicad_pcb", path="/work/demo.kicad_pcb", project_dir="/work")
 
@@ -36,6 +46,16 @@ def demo_items() -> list[SelItem]:
     ]
 
 
+DEMO_TEXT = '(kicad_pcb (version 20241229) (generator "pcbnew")\n  (net 0 "")\n  (gr_text "caf\u00e9 \u00b5m" (at 1 2))\n)\n'
+DEMO_NETCLASSES = {"GND": "Default", "+3V3": "Power"}
+DEMO_STACKUP = [
+    {"name": "F.Cu", "type": "copper", "thickness_mm": 0.035, "parts": []},
+    {"name": "dielectric 1", "type": "dielectric", "thickness_mm": 0.2,
+     "parts": [{"thickness_mm": 0.2, "epsilon_r": 3.9, "loss_tangent": 0.02}]},
+    {"name": "B.Cu", "type": "copper", "thickness_mm": 0.035, "parts": []},
+]
+
+
 class FakePort:
     def __init__(self, version=(10, 0, 9, "10.0.9"), api_version="10.0.8", board: BoardDoc | None = DEMO_DOC,
                  items: list[SelItem] | None = None):
@@ -52,6 +72,17 @@ class FakePort:
         self.kicad_calls: list[tuple[str, int]] = []  # the KiCad API calls select made: (name, item count)
         self.zooms = 0
         self._fail: list[tuple[int, str, str | None]] = []
+        self.text = DEMO_TEXT  # the board as KiCad would save it
+        self.text_hook = None  # called inside board_text (a test advances its clock there)
+        self.cmts_on = True  # the User.Comments layer is enabled
+        self.netclass_map = dict(DEMO_NETCLASSES)
+        self.stackup_layers = [dict(layer) for layer in DEMO_STACKUP]
+        self.refills = 0
+        self.refill_hook = None
+        self.copper_edits = 0  # never changed by the fake: markers touch only `marker_items`
+        self.marker_items: list[tuple[str, str]] = []  # (layer, what) of every marker item on the board
+        self.groups: list[dict] = []  # {name, items: [(layer, what)]}
+        self.commits: list[str] = []  # "begin" / "push" / "drop" of every commit, in order
 
     # ---- test controls ------------------------------------------------------------------
     def fail_next(self, code: int, message: str | None = None, method: str | None = None) -> None:
@@ -146,6 +177,75 @@ class FakePort:
         with self.lock:
             self._enter("zoom_to_selection")
             self.zooms += 1
+
+    # ---- board text, refill, net classes, stackup, markers --------------------------------
+    def board_text(self) -> str:
+        with self.lock:
+            self._enter("board_text")
+            if self.board is None:
+                raise PortError(NO_BOARD, "no board open in KiCad")
+            if self.text_hook:
+                self.text_hook()
+            return self.text
+
+    def refill(self) -> None:
+        with self.lock:
+            self._enter("refill")
+            if self.board is None:
+                raise PortError(NO_BOARD, "no board open in KiCad")
+            self.refills += 1
+            if self.refill_hook:
+                self.refill_hook()
+
+    def netclasses(self) -> dict[str, str]:
+        with self.lock:
+            self._enter("netclasses")
+            return dict(self.netclass_map)
+
+    def stackup(self) -> list[dict]:
+        with self.lock:
+            self._enter("stackup")
+            return [dict(layer) for layer in self.stackup_layers]
+
+    def layer_enabled(self, name: str) -> bool:
+        with self.lock:
+            self._enter("layer_enabled")
+            return name != "Cmts.User" or self.cmts_on
+
+    def _drop_groups(self) -> int:
+        n = 0
+        for g in self.groups:
+            for it in g["items"]:
+                self.marker_items.remove(it)
+                n += 1
+        self.groups = []
+        return n
+
+    def place_markers(self, markers: list[Marker]) -> int:
+        with self.lock:
+            self._enter("place_markers")
+            if not self.cmts_on:
+                raise PortError(COMMENTS_OFF, "User.Comments is off")
+            self.commits.append("begin")
+            self._drop_groups()
+            items = []
+            for m in markers:
+                items += [("Cmts.User", f"circle r={m.r_mm} at=({m.x_mm}, {m.y_mm})"), ("Cmts.User", f"text {m.label}")]
+            self.marker_items += items
+            self.commits.append("push")
+            if items:
+                self.groups.append({"name": MARKER_GROUP, "items": list(items)})
+            return len(markers)
+
+    def clear_markers(self) -> int:
+        with self.lock:
+            self._enter("clear_markers")
+            if not self.groups:
+                return 0
+            self.commits.append("begin")
+            n = self._drop_groups()
+            self.commits.append("push")
+            return n
 
 
 class LinkDriver:
