@@ -26,7 +26,7 @@ export interface Platform {
 
 export interface KicadPlatform {
   /** Starts the link process for KiCad's API `socket` and returns its transport. The webview never passes or sees a token. */
-  startLink(socket: string): Promise<Transport>
+  startLink(socket: string, onLog?: (line: string) => void): Promise<Transport>
   /** Ends the link process started by `startLink` (the transport only detaches from it). */
   stopLink?(): Promise<void>
   /** Calls `cb` with the socket of each hand-off from KiCad's button (at start-up: the listener first, then one take). */
@@ -125,13 +125,14 @@ const FILTERS = {
 let watchToken = 0 // the shell keeps one watch: only the newest subscription may stop it; its events carry it as `gen`
 
 const tauriKicad: KicadPlatform = {
-  async startLink(socket) { return TauriTransport.startLink(socket) },
+  async startLink(socket, onLog) { return TauriTransport.startLink(socket, { onLog }) },
   async stopLink() { await invoke('link_stop').catch(() => { /* already gone */ }) },
   onHandoff(cb) {
     // A hand-off can arrive before the webview listens: attach the listener first, then take the one that waited.
     let live = true
     const un = listen<{ socket: string }>('kicad://handoff', (e) => { if (live && typeof e.payload?.socket === 'string') cb(e.payload.socket) })
     void un.then(async () => {
+      if (!live) return // unsubscribed (StrictMode's first mount): the take is destructive, leave the hand-off for the next subscriber
       try {
         const h = await invoke<{ socket: string } | null>('kicad_handoff_take')
         if (live && h && typeof h.socket === 'string') cb(h.socket)

@@ -570,6 +570,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
     let linkOff: (() => void)[] = []
     let linkSocket: string | null = null
     let linkSeq = 0
+    const LINK_CONNECT_TIMEOUT_MS = 30_000
 
     /** Linked to a KiCad board that is a file other than the open board (and not a live board of it). */
     const otherBoard = (): boolean => {
@@ -602,15 +603,19 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
     const linkConnect = async (socket: string) => {
       const kicad = platform.kicad
       if (!kicad) return
-      void dropLink()
-      void kicad.stopLink?.().catch(() => { /* nothing running */ })
+      void dropLink() // link_start replaces a running link itself: no stop here (it could reorder and kill the new link)
       const seq = linkSeq
       linkSocket = socket
       setRaw({ state: 'connecting', unsupported: [] })
       let c: LinkClient | null = null
       try {
-        const transport = await kicad.startLink(socket)
-        if (seq !== linkSeq) { transport.close(); return }
+        const transport = await kicad.startLink(socket, line => log('info', `KiCad link: ${line}`))
+        if (seq !== linkSeq) {
+          // ended (disconnect) or replaced while starting: detach, and stop the process unless a newer link owns it now
+          transport.close()
+          if (linkSocket === null) void kicad.stopLink?.().catch(() => {})
+          return
+        }
         c = new LinkClient(transport, l => log(l.level, l.text))
         const mine = c
         linkClient = mine
@@ -623,22 +628,25 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
           }),
           mine.onClose(reason => {
             if (linkClient !== mine) return
-            linkClient = null; linkSocket = null
-            log('warn', `KiCad link process ended: ${reason}`)
+            linkClient = null; linkSocket = null // the one log line of this exit is the client's own `link stopped: …`
             setRaw({ state: 'lost', kicadVersion: raw.kicadVersion, unsupported: raw.unsupported, error: reason })
           }),
         ]
-        const r = await mine.connect(socket)
+        const r = await mine.connect(socket, { timeoutMs: LINK_CONNECT_TIMEOUT_MS })
         if (seq !== linkSeq) return
         setRaw({ state: 'linked', kicadVersion: r.kicad_version, board: wireBoard(r.board), unsupported: [] })
         log('info', `KiCad link: KiCad ${r.kicad_version}${r.board ? ` · ${r.board.name || 'unsaved board'}` : ''}`)
         mine.status().then(st => { if (linkClient === mine && raw.state !== 'off') setRaw({ ...raw, unsupported: st.unsupported }) }, () => { /* the link reports its own loss */ })
       } catch (e) {
         if (seq !== linkSeq) return
+        if (c && c.state === 'stopped') return // the link process ended: onClose set `lost` and the client logged it
         const m = msg(e)
         dropLink()
         void kicad.stopLink?.().catch(() => {})
-        if (e instanceof LinkError && e.code === 2002) {
+        if (e instanceof LinkError && e.code === -2) {
+          log('warn', `KiCad link: the link did not answer within ${LINK_CONNECT_TIMEOUT_MS / 1000} s`)
+          setRaw({ state: 'off', unsupported: [], error: 'KiCad link did not answer' })
+        } else if (e instanceof LinkError && e.code === 2002) {
           log('warn', m)
           setRaw({ state: 'unsupported', kicadVersion: /KiCad (\d+(?:\.\d+)*)/.exec(m)?.[1], unsupported: [], error: m })
         } else {
@@ -892,18 +900,26 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       logLine: log,
       linkConnect,
       async linkDisconnect() {
+        // Invalidate first: a connect still in flight must not end `linked`, and a start still pending stops its own process.
         const c = linkClient
-        if (c) await Promise.race([c.disconnect(), new Promise(r => setTimeout(r, 2000))]).catch(() => { /* the link is going away */ })
-        dropLink()
-        void platform.kicad?.stopLink?.().catch(() => {})
+        linkSeq++
+        for (const f of linkOff) f()
+        linkOff = []
+        linkClient = null; linkSocket = null
         setRaw({ state: 'off', unsupported: [] })
+        if (c) {
+          await Promise.race([c.disconnect(), new Promise(r => setTimeout(r, 2000))]).catch(() => { /* the link is going away */ })
+          try { c.close() } catch (e) { log('warn', `closing the link failed: ${msg(e)}`) }
+        }
+        void platform.kicad?.stopLink?.().catch(() => {})
       },
       setCloseGuard(g) { closeGuard = g },
       async handoff(socket) {
         // The hand-off listener and the start-up take can deliver one hand-off twice: the same socket as a link that is
-        // connecting or linked changes nothing. Off, lost, unsupported or another socket start or replace the link.
-        if (linkSocket === socket && (raw.state === 'connecting' || raw.state === 'linked')) return
-        await linkConnect(socket)
+        // connecting changes nothing. Linked to it already skips the connect but still opens KiCad's board (the user may press
+        // "Open in CopperEM" again after opening another board). Off, lost, unsupported or another socket start or replace the link.
+        if (linkSocket === socket && raw.state === 'connecting') return
+        if (!(linkSocket === socket && raw.state === 'linked')) await linkConnect(socket) // linked to it already: only the open step runs
         const kb = raw.state === 'linked' ? raw.board : undefined
         if (!kb) return
         if (kb.path === null) { log('info', 'KiCad board is not saved yet: use Solve live board'); return }

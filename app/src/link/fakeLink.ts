@@ -1,6 +1,7 @@
 import type { Transport } from '../engine/transport'
 
 type Handler = (params: any) => unknown
+const HANG = Symbol('hang')
 
 /** An in-memory link process: speaks the link protocol (docs/rpc.md "Link process") as a Transport, for tests. */
 export class FakeLink implements Transport {
@@ -18,6 +19,8 @@ export class FakeLink implements Transport {
 
   /** Scripts a method: a function of the params, or a value. A thrown `{code, message}` becomes the error response. */
   on(method: string, h: unknown | Handler) { this.handlers.set(method, typeof h === 'function' ? h as Handler : () => h) }
+  /** The method never answers (a frozen link). */
+  hang(method: string) { this.on(method, () => HANG) }
   fail(method: string, code: number, message: string) { this.on(method, () => { throw { code, message } }) }
   /** A new link process with the same scripts (a restarted link). */
   fork() { const l = new FakeLink(); l.handlers = new Map(this.handlers); return l }
@@ -31,7 +34,9 @@ export class FakeLink implements Transport {
       const h = this.handlers.get(req.method)
       try {
         if (!h) throw { code: -32601, message: `unknown method ${req.method}` }
-        this.emit({ jsonrpc: '2.0', id: req.id, result: h(req.params) })
+        const r = h(req.params)
+        if (r === HANG) return
+        this.emit({ jsonrpc: '2.0', id: req.id, result: r })
       } catch (e: any) {
         this.emit({ jsonrpc: '2.0', id: req.id, error: { code: e.code ?? -32603, message: e.message ?? String(e) } })
       }

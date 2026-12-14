@@ -26,7 +26,7 @@ export class LinkClient {
 
   constructor(t: Transport, log: (l: LogLine) => void = () => {}) {
     this.core = new RpcCore(t, {
-      label: 'link', log,
+      label: 'link', log, stopLevel: 'warn', // a link failure never blocks solving: a warning, not an error
       makeError: (code, message) => new LinkError(code, message),
       onNotification: (m, params) => {
         if (m === 'link.state') for (const cb of [...this.stateCbs]) cb(params)
@@ -41,7 +41,7 @@ export class LinkClient {
 
   get state() { return this.core.state }
 
-  connect(socket: string): Promise<LinkConnect> { return this.call('link.connect', { socket }) }
+  connect(socket: string, o?: { timeoutMs?: number }): Promise<LinkConnect> { return this.call('link.connect', { socket }, o) }
   status(): Promise<LinkStatus> { return this.call('link.status', NONE) }
   select(req: SelectRequest) { return this.call('link.select', req) }
   clearSelection() { return this.call('link.clear_selection', NONE) }
