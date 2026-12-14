@@ -13,6 +13,7 @@
     "tauri": "tauri",
     "sidecar:dev": "node scripts/dev-sidecar.mjs",
     "build:sidecar": "node scripts/build-sidecar.mjs",
+    "build:launcher": "node scripts/build-launcher.mjs",
     "notices": "node scripts/notices.mjs",
     "e2e:desktop": "node e2e-desktop/run.mjs"
   },

@@ -111,7 +111,9 @@ jobs:
           toolchain: 1.97.0
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          workspaces: app/src-tauri
+          workspaces: |
+            app/src-tauri
+            app/kicad-launcher
       - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: cargo-deny@0.19.0
@@ -119,6 +121,13 @@ jobs:
         run: |
           cargo deny --manifest-path app/src-tauri/Cargo.toml check licenses
           npm --prefix app run notices -- --check
+
+      # The launcher is a Tauri externalBin: build it before anything that builds or checks app/src-tauri. The tests also
+      # compile and run the Windows code path on the Windows job.
+      - name: KiCad launcher tests and build
+        run: |
+          cargo test --manifest-path app/kicad-launcher/Cargo.toml
+          npm --prefix app run build:launcher
 
       - name: Freeze the engine (PyInstaller) and test the frozen binary
         run: |
