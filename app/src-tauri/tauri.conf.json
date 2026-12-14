@@ -30,7 +30,11 @@
     "active": true,
     "targets": ["deb", "appimage", "nsis", "msi"],
     "externalBin": ["binaries/emsolver", "binaries/copperem-kicad"],
-    "resources": { "resources/THIRD_PARTY_NOTICES.txt": "THIRD_PARTY_NOTICES.txt" },
+    "resources": {
+      "resources/THIRD_PARTY_NOTICES.txt": "THIRD_PARTY_NOTICES.txt",
+      "../kicad-plugin/plugin.json": "kicad-plugin/plugin.json",
+      "../kicad-plugin/icons/*.png": "kicad-plugin/icons"
+    },
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
