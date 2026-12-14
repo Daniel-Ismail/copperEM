@@ -110,8 +110,8 @@ def _ids(note: dict) -> list[str]:
 # ---- connect and version handshake ----------------------------------------------------------------------------------
 
 def test_connect_reports_versions_and_board(link):
-    k = link()
-    r = k.call("link.connect", socket=SOCK, token="t0k")
+    k = link(env={"EMSOLVER_KICAD_TOKEN": "t0k", "EMSOLVER_KICAD_SOCKET": SOCK})
+    r = k.call("link.connect", socket=SOCK)
     assert r == {"kicad_version": "10.0.9", "api_version": "10.0.8", "board": DEMO}
     assert k.port.connects == [(SOCK, "t0k", 3000)]
     assert k.take("link.state") == [{"state": "linked", "kicad_version": "10.0.9", "board": DEMO}]
@@ -120,10 +120,30 @@ def test_connect_reports_versions_and_board(link):
 
 def test_connect_takes_only_a_local_kicad_socket(link):
     k = link()
-    for params in ({"socket": "tcp://10.0.0.7:5555"}, {"socket": ""}, {}, {"socket": 5}, {"socket": SOCK, "token": 7}):
+    for params in ({"socket": "tcp://10.0.0.7:5555"}, {"socket": ""}, {}, {"socket": 5}):
         assert k.call_err("link.connect", **params)["code"] == -32602
     assert k.port.connects == []  # nothing was dialled
     assert k.call("link.status") == {"state": "off", "unsupported": []}
+
+
+def test_env_token_goes_only_to_the_env_socket(link):
+    """The token is bound to the socket the hand-off named (EMSOLVER_KICAD_SOCKET): a link.connect to any other socket,
+    which the webview chooses, gets no token; nor does a token passed in params get through."""
+    other = "ipc:///tmp/evil.sock"
+    env = {"EMSOLVER_KICAD_TOKEN": TOKEN, "EMSOLVER_KICAD_SOCKET": f"  {SOCK}\n"}
+    k = link(env=env)
+    k.call("link.connect", socket=other)
+    assert k.port.connects[-1] == (other, "", 3000)
+    k.call("link.connect", socket=other, token="smuggled")
+    assert k.port.connects[-1] == (other, "", 3000), "a token in params is not used"
+    k.call("link.connect", socket=SOCK)
+    assert k.port.connects[-1] == (SOCK, TOKEN, 3000), "the env socket (whitespace stripped) gets the token"
+    k.call("link.connect", socket=SOCK + "x")
+    assert k.port.connects[-1][1] == "", "an exact comparison, not a prefix"
+    # a token without a socket in the environment is bound to nothing
+    k2 = link(env={"EMSOLVER_KICAD_TOKEN": TOKEN})
+    k2.call("link.connect", socket=SOCK)
+    assert k2.port.connects[-1][1] == ""
 
 
 def test_kicad_9_is_refused_with_2002(link):
@@ -164,8 +184,8 @@ def test_token_from_env_never_echoed(capsys):
     token2 = "tok-param-77c1e0a4-5b2d-4c8e-9f13-a6b0d4e2c911"
     port = FakePort()
     out, err = io.StringIO(), io.StringIO()
-    srv = LinkServer(port, out, err=err, env={"EMSOLVER_KICAD_TOKEN": TOKEN}, selection_interval=0.01,
-                     document_interval=0.02, reconnect_interval=0.05, echo_window=0.05)
+    srv = LinkServer(port, out, err=err, env={"EMSOLVER_KICAD_TOKEN": TOKEN, "EMSOLVER_KICAD_SOCKET": SOCK},
+                     selection_interval=0.01, document_interval=0.02, reconnect_interval=0.05, echo_window=0.05)
     srv.start()
     d = LinkDriver(srv, out)
     try:
@@ -204,10 +224,10 @@ def test_token_from_env_never_echoed(capsys):
         d.request("link.select", uuids=TOKEN)
         srv.submit('{"jsonrpc": "2.0", "id": 99, "method": "link.status", "params": {"x": "' + TOKEN + '"')
         assert d.call("link.disconnect") == {}
-        port.fail_next(2001, f"no KiCad {token2}", method="connect")
+        port.fail_next(2001, f"no KiCad {TOKEN}", method="connect")
         assert d.call_err("link.connect", socket=SOCK, token=token2)["code"] == 2001
         assert d.call("link.connect", socket=SOCK, token=token2)["kicad_version"] == "10.0.9"
-        assert port.connects[-1][1] == token2  # a token in params wins over the environment
+        assert port.connects[-1][1] == TOKEN  # a token in params is ignored: only the environment's counts
         assert d.call("link.disconnect") == {}
         assert d.call_err("link.clear_selection")["code"] == 2007
     finally:
@@ -410,8 +430,9 @@ def test_unsaved_board_has_null_path(link):
 # ---- lost and found -------------------------------------------------------------------------------------------------
 
 def test_lost_kicad_reports_lost_and_reconnects(link):
-    k = link()
-    k.connect(token="t0k")
+    k = link(env={"EMSOLVER_KICAD_TOKEN": "t0k", "EMSOLVER_KICAD_SOCKET": SOCK})
+    k.connect()
+    assert k.port.connects[-1][1] == "t0k"
     k.port.go_away()  # KiCad closes
     k.tick()  # the next selection poll, 250 ms later
     assert k.take("link.state") == [{"state": "lost", "reason": "KiCad not reachable: connection refused"}]

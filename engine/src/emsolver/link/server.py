@@ -41,6 +41,7 @@ from .port import (
 
 OFF, LINKED, LOST = "off", "linked", "lost"
 TOKEN_ENV = "EMSOLVER_KICAD_TOKEN"
+SOCKET_ENV = "EMSOLVER_KICAD_SOCKET"  # the one socket the token is for (the hand-off's)
 MIN_MAJOR = 10
 IO_ERROR = 1002  # the engine's code for a file that cannot be written
 HASH_FLOOR_S = 2.0  # the board hash is recomputed at most once per max(this, HASH_DUTY x its duration)
@@ -328,11 +329,10 @@ class LinkServer(Endpoint):
         socket = need(params, "socket")
         if not socket.startswith("ipc://") or socket == "ipc://":
             raise RpcError(INVALID_PARAMS, "socket must be KiCad's local API socket (ipc://...)")
-        token = params.get("token")
-        if token is None:
-            token = self.env.get(TOKEN_ENV, "")
-        elif not isinstance(token, str):
-            raise RpcError(INVALID_PARAMS, "parameter 'token' has the wrong type")
+        # The token is KiCad's for the one socket the hand-off named; the socket asked for here comes from the webview,
+        # so any other gets none (a KiCad started by hand accepts an empty token). Never a token from params.
+        env_socket = self.env.get(SOCKET_ENV, "").strip()
+        token = self.env.get(TOKEN_ENV, "") if env_socket and socket.strip() == env_socket else ""
         self._add_secret(token)
         with self._lock:
             if self._state != OFF:
