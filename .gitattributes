@@ -1,0 +1,2 @@
+# A vendored copy must stay byte-identical to its upstream file on every checkout (no CRLF on Windows).
+app/kicad-plugin/schema/api.v1.schema.json -text
