@@ -28,7 +28,13 @@ DEFAULT_OUT = ROOT / "app" / "src-tauri" / "binaries"
 CONSTRAINTS = Path("engine") / "packaging" / "sidecar-constraints.txt"
 
 HIDDEN = ["scipy.sparse.csgraph._validation", "scipy.special._cdflib", "scipy._lib.messagestream"]
-COLLECT_ALL = ["pyamg"]
+# kipy: the generated *_pb2 modules and packaging/schemas/*.json (import-time data); pynng: the compiled `_nng` CFFI
+# extension (nng is built into it); zstandard: its C extension. All three are imported by the link, lazily, so
+# PyInstaller's static analysis would not see them.
+COLLECT_ALL = ["pyamg", "kipy", "pynng", "zstandard"]
+HIDDEN += ["pynng._nng", "_cffi_backend"]
+# dist-info so `importlib.metadata` reports versions inside the frozen binary (selftest, manifest checks)
+COPY_METADATA = ["kicad-python", "pynng", "zstandard", "protobuf"]
 # Never imported by the engine; keeps the one-file binary smaller.
 EXCLUDE = ["tkinter", "matplotlib", "PIL", "IPython", "pytest", "setuptools", "pandas"]
 
@@ -94,6 +100,8 @@ def pyinstaller_args(work: Path) -> list[str]:
         args += ["--hidden-import", h]
     for c in COLLECT_ALL:
         args += ["--collect-all", c]
+    for m in COPY_METADATA:
+        args += ["--copy-metadata", m]
     for e in EXCLUDE:
         args += ["--exclude-module", e]
     return args + [str(HERE / "entry.py")]

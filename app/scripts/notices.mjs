@@ -14,8 +14,8 @@ import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-export const ALLOWED = ['MIT', 'Apache-2.0', 'Apache-2.0 WITH LLVM-exception', 'BSD-2-Clause', 'BSD-3-Clause', 'ISC', 'Zlib',
-  'Unicode-3.0', 'BSL-1.0', 'CC0-1.0', 'OFL-1.1']
+// The allow-list lives in licence-allow.json, shared with engine/packaging/py_notices.py --check.
+export const ALLOWED = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'licence-allow.json'), 'utf8')).allowed
 
 /** Whether an SPDX expression (OR / AND / WITH / parentheses) is satisfied by the allow-list. */
 export function spdxAllowed(expr, allowed = ALLOWED) {
