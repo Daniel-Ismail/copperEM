@@ -780,6 +780,32 @@ def test_missing_kipy_internal_is_2001_at_connect():
         assert e.value.code == 2001 and "kicad-python" in e.value.message
 
 
+def test_our_own_close_starts_no_peer_lost_thread(tmp_path, monkeypatch):
+    """close() removes the pipe, which fires the pipe-remove callback: that must not start a second close() on a
+    daemon thread (it can still be inside nng_socket_close when the interpreter exits: nng panics)."""
+    from emsolver.link.kipy_port import KipyPort
+
+    started: list[threading.Thread] = []
+    real_start = threading.Thread.start
+
+    def recording_start(self, *a, **kw):
+        started.append(self)
+        return real_start(self, *a, **kw)
+
+    path, close = _rep0(tmp_path, lambda s, n, m: s.send(_version_reply()))
+    kp = KipyPort()
+    try:
+        kp.connect(path, "", 1000)
+        monkeypatch.setattr(threading.Thread, "start", recording_start)
+        kp.close()
+        time.sleep(0.2)
+        assert [t.name for t in started if t.name == "link-peer-lost"] == []
+        assert not [t for t in threading.enumerate() if t.name == "link-peer-lost"]
+    finally:
+        monkeypatch.undo()
+        close()
+
+
 def test_loss_during_a_call_in_flight_is_seen_within_a_second(tmp_path):
     from emsolver.link.kipy_port import KipyPort
 
