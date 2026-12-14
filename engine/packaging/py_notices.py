@@ -53,15 +53,21 @@ def closure(roots: list[str]) -> dict[str, metadata.Distribution]:
 
 
 def _declared_license(dist: metadata.Distribution) -> str:
+    """The package's License-Expression when it has one (its own SPDX statement). Otherwise its short License field and
+    every `License ::` classifier, `; `-joined: each one is a statement about the package, so `licence_ok` needs all of
+    them allowed (MIT and GPL classifiers together are not an MIT package). Otherwise the License text's first line, or
+    `unknown`."""
     md = dist.metadata
     expr = md.get("License-Expression")
     if expr:
         return expr
     lic = (md.get("License") or "").strip()
-    if lic and len(lic) < 80 and "\n" not in lic:
-        return lic
-    classifiers = [c.split("::")[-1].strip() for c in md.get_all("Classifier") or [] if c.startswith("License ::")]
-    return "; ".join(classifiers) or (lic.splitlines()[0] if lic else "unknown")
+    parts = [lic] if lic and len(lic) < 80 and "\n" not in lic else []
+    for c in md.get_all("Classifier") or []:
+        name = c.split("::")[-1].strip()
+        if c.startswith("License ::") and name not in parts:
+            parts.append(name)
+    return "; ".join(parts) or (lic.splitlines()[0] if lic else "unknown")
 
 
 def _texts(dist: metadata.Distribution) -> list[dict]:
@@ -183,17 +189,11 @@ def spdx_ok(expr: str, allowed: list[str]) -> bool:
 
 
 def licence_ok(declared: str, allowed: list[str]) -> bool:
-    """`declared` is `_declared_license`: an SPDX expression, a legacy name, or `; `-joined classifier names (treated
-    as alternatives, as for a dual-licensed package)."""
-    for alt in declared.split(";"):
-        alt = alt.strip()
-        mapped = LEGACY.get(alt.lower())
-        if mapped is not None:
-            if spdx_ok(mapped, allowed):
-                return True
-        elif spdx_ok(alt, allowed):
-            return True
-    return False
+    """`declared` is `_declared_license`: an SPDX expression, or `; `-joined License field and classifier names (each a
+    legacy name or an SPDX expression). Every `; ` part must be satisfied: they are not alternatives (a dual licence is
+    an SPDX `OR`, in a License-Expression or the License field)."""
+    parts = [p.strip() for p in declared.split(";")]
+    return all(spdx_ok(LEGACY.get(p.lower(), p), allowed) for p in parts)
 
 
 def check(roots: list[str] | None = None) -> list[tuple[str, str, str]]:
