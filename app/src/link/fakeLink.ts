@@ -17,7 +17,7 @@ export class FakeLink implements Transport {
     this.on('link.disconnect', () => ({}))
   }
 
-  /** Scripts a method: a function of the params, or a value. A thrown `{code, message}` becomes the error response. */
+  /** Scripts a method: a function of the params (it may return a promise), or a value. A thrown `{code, message}` becomes the error response. */
   on(method: string, h: unknown | Handler) { this.handlers.set(method, typeof h === 'function' ? h as Handler : () => h) }
   /** The method never answers (a frozen link). */
   hang(method: string) { this.on(method, () => HANG) }
@@ -29,12 +29,14 @@ export class FakeLink implements Transport {
   send(line: string) {
     const req = JSON.parse(line)
     this.sent.push({ id: req.id, method: req.method, params: req.params })
-    queueMicrotask(() => {
+    queueMicrotask(async () => {
       if (this.closed) return
       const h = this.handlers.get(req.method)
       try {
         if (!h) throw { code: -32601, message: `unknown method ${req.method}` }
-        const r = h(req.params)
+        let r = h(req.params)
+        if (r instanceof Promise) r = await r // a handler may answer later (a slow KiCad call)
+        if (this.closed) return
         if (r === HANG) return
         this.emit({ jsonrpc: '2.0', id: req.id, result: r })
       } catch (e: any) {

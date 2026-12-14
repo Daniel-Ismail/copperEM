@@ -84,6 +84,7 @@ export interface Finding {
   items: string[]
 }
 
+import type { LinkStackupLayer } from '../link/types'
 export interface StackupCompare { same: boolean; differences: string[] }
 
 export interface RailPart { ref: string }
@@ -107,7 +108,7 @@ export interface GridInfo { x0_mm: number; y0_mm: number; h_mm: number; nx: numb
 /** `h` is the cell size of the solve about to start, in metres (the engine's own unit; every `_mm` field is millimetres). */
 export interface DcProgress { job_id: string; step: number; steps: number; h: number }
 /** A solver log line; `severity` is set on lines that carry a result warning. */
-export interface LogLine { t: number; level: 'info' | 'warn' | 'error'; text: string; severity?: Severity }
+export interface LogLine { t: number; level: 'info' | 'warn' | 'error'; text: string; severity?: Severity; /** the result warning's stable code (`ZONE-STALE`, `ZONE-UNFILLED`, ...) */ code?: string }
 
 export interface DcVia {
   name: string
@@ -204,9 +205,10 @@ export interface Methods {
   }
   'board.geometry': { params: { board_id: string; layer: string }; result: LayerGeometry }
   'nets.classify': {
-    params: { board_id: string; overrides?: Record<string, NetClass> }
+    params: { board_id: string; overrides?: Record<string, NetClass>; /** KiCad net class name by net (`link.netclasses`) */ netclasses?: Record<string, string> }
     result: ClassifiedNet[]
   }
+  'board.compare_stackup': { params: { board_id: string; stackup: LinkStackupLayer[] }; result: StackupCompare }
   'dc.run': { params: { board_id: string; rail: Rail }; result: { job_id: string } }
   'dc.result': { params: { job_id: string }; result: DcResultWire }
   'pdn.run': { params: { board_id: string; rail: Rail }; result: PdnResult }

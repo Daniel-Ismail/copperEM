@@ -13,6 +13,8 @@ import { StatusBar } from './shell/StatusBar'
 import { StaleBanner } from './shell/StaleBanner'
 import { AboutDialog } from './shell/AboutDialog'
 import { UnsavedDialog } from './shell/UnsavedDialog'
+import { NoticeDialog } from './shell/NoticeDialog'
+import { KicadPluginDialog } from './shell/KicadPluginDialog'
 import { buildMenus, makeCommands, menuState } from './shell/commands'
 import { LeftPanel } from './panels/LeftPanel'
 import { RightPanel } from './panels/RightPanel'
@@ -81,7 +83,9 @@ function Workbench({ createClient, platform }: { createClient: () => Promise<Eng
   const cmds = useMemo(() => makeCommands(store, platform, createClient), [store, platform, createClient])
   const m = useApp(useShallow(menuState))
   const [about, setAbout] = useState(false)
-  const menus = useMemo(() => buildMenus(m, cmds, () => setAbout(true)), [m, cmds])
+  const [pluginDialog, setPluginDialog] = useState(false)
+  const menus = useMemo(() => buildMenus(m, cmds, () => setAbout(true), () => setPluginDialog(true)), [m, cmds])
+  useEffect(() => { void store.getState().refreshPlugin() }, [store, platform])
   // I7: closing the window with unsaved changes asks Save / Discard / Cancel (desktop) or the browser's leave-page question
   useEffect(() => platform.guardClose?.({
     dirty: () => store.getState().project?.dirty === true,
@@ -117,6 +121,8 @@ function Workbench({ createClient, platform }: { createClient: () => Promise<Eng
         center={<Centre tab={m.tab} />}
         dock={<Dock />}
         status={<StatusBar onRestart={cmds.restart} />} />
+      <NoticeDialog />
+      {pluginDialog && platform.kicad && <KicadPluginDialog kicad={platform.kicad} onClose={() => setPluginDialog(false)} onChanged={() => { void store.getState().refreshPlugin() }} />}
       {about && <AboutDialog onClose={() => setAbout(false)} loadNotices={platform.thirdPartyNotices} />}
     </>
   )

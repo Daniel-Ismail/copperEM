@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef } from 'react'
 import type { LogLine } from '../engine/types'
 import { useApp } from '../store/context'
+import { RefillButton } from './RefillButton'
 
 const pad = (n: number) => String(n).padStart(2, '0')
 const stamp = (t: number) => { const d = new Date(t); return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}` }
@@ -32,6 +33,7 @@ export function SolverLog() {
           <span data-time style={{ color: '#6A717B', marginRight: 10 }}>{stamp(l.t)}</span>
           {l.severity && <span style={{ marginRight: 6 }}>[{l.severity}]</span>}
           <span>{l.text}</span>
+          {(l.code === 'ZONE-STALE' || l.code === 'ZONE-UNFILLED') && <RefillButton style={{ marginLeft: 10, height: 18 }} />}
         </div>
       ))}
     </div>
