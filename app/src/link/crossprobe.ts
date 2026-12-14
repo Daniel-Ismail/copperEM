@@ -12,6 +12,8 @@ export interface GeometryIndex {
   /** via uuid -> via id (position in the first layer that lists vias, as the board view numbers them), and the reverse */
   viaByUuid: Map<string, string>
   uuidByVia: Map<string, string>
+  /** via id -> its net */
+  netByVia: Map<string, string>
   /** pad, track and arc uuid -> net */
   netByUuid: Map<string, string>
   /** `net\0layer` -> zone ids `<layer>#<index>`, and zone id -> {net, layer} */
@@ -23,7 +25,7 @@ export interface KicadRequest { uuids: string[]; zones: { net: string; layer: st
 
 export function buildIndex(geometry: Record<string, LayerGeometry>, footprints: Footprint[]): GeometryIndex {
   const idx: GeometryIndex = {
-    partByUuid: new Map(), uuidByPart: new Map(), viaByUuid: new Map(), uuidByVia: new Map(),
+    partByUuid: new Map(), uuidByPart: new Map(), viaByUuid: new Map(), uuidByVia: new Map(), netByVia: new Map(),
     netByUuid: new Map(), zonesByNetLayer: new Map(), zoneById: new Map(),
   }
   for (const f of footprints) if (f.uuid) { idx.partByUuid.set(f.uuid, f.ref); idx.uuidByPart.set(f.ref, f.uuid) }
@@ -34,7 +36,7 @@ export function buildIndex(geometry: Record<string, LayerGeometry>, footprints: 
     for (const a of g.arcs) if (a.uuid) idx.netByUuid.set(a.uuid, a.net)
     if (!viasDone && g.vias.length) {
       viasDone = true
-      g.vias.forEach((v, i) => { if (v.uuid) { idx.viaByUuid.set(v.uuid, String(i)); idx.uuidByVia.set(String(i), v.uuid) } })
+      g.vias.forEach((v, i) => { if (v.uuid) { idx.viaByUuid.set(v.uuid, String(i)); idx.uuidByVia.set(String(i), v.uuid); idx.netByVia.set(String(i), v.net) } })
     }
     g.zones.forEach((z, i) => {
       const id = `${layer}#${i}`, key = `${z.net}\0${layer}`
@@ -52,9 +54,12 @@ export function indexFor(geometry: Record<string, LayerGeometry>, footprints: Fo
   return cached.idx
 }
 
-/** The `link.select` content for an app selection: parts and vias as uuids, zones as (net, layer), nets as nets. Unmapped items are dropped. */
+/** The `link.select` content for an app selection: parts and vias as uuids, zones as (net, layer), nets as nets (except the net of a selected via). Unmapped items are dropped. */
 export function toKicad(sel: Selection, idx: GeometryIndex): KicadRequest {
   const uuids: string[] = []
+  // a via click selects the via and its net: KiCad gets just the via, or it would select and frame the whole net
+  const viaNets = new Set<string>()
+  for (const v of sel.vias) { const n = idx.netByVia.get(v); if (n !== undefined) viaNets.add(n) }
   for (const p of sel.parts) { const u = idx.uuidByPart.get(p); if (u) uuids.push(u) }
   for (const v of sel.vias) { const u = idx.uuidByVia.get(v); if (u) uuids.push(u) }
   const seen = new Set<string>(), zones: { net: string; layer: string }[] = []
@@ -63,7 +68,7 @@ export function toKicad(sel: Selection, idx: GeometryIndex): KicadRequest {
     if (!z || !z.net || seen.has(`${z.net}\0${z.layer}`)) continue
     seen.add(`${z.net}\0${z.layer}`); zones.push({ net: z.net, layer: z.layer })
   }
-  return { uuids: [...new Set(uuids)], zones, nets: [...sel.nets] }
+  return { uuids: [...new Set(uuids)], zones, nets: viaNets.size ? sel.nets.filter(n => !viaNets.has(n)) : [...sel.nets] }
 }
 
 /** The app selection for KiCad's items; unknown uuids are dropped. `isolate` is a view setting and comes back false. */
