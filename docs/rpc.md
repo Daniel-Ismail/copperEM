@@ -133,7 +133,8 @@ all come from confirmed sources; `unconfirmed_fields` lists the rest.
 running KiCad 10 PCB Editor and speaks JSON-RPC 2.0 on stdin/stdout with the same framing and error shape as
 `emsolver serve`. Requests run one at a time in the order they arrive, so of several `link.select` the last one wins.
 stdout carries only the protocol; log lines go to stderr. When stdin ends (the app went away) the link disconnects and
-exits within about a second (a KiCad call already under way finishes first, at most its 3 s timeout). It connects only
+exits within about a second (a request's KiCad call already under way finishes first, at most its timeout: 3 s, 30 s
+for the board text, about 60 s for a refill). It connects only
 to KiCad's local API socket (`ipc://…`, a named pipe on Windows). It reads and selects; it changes the board only in two
 ways, each only when the app asks from a user's button press: `link.refill` and the marker items on User.Comments
 (`link.markers.place`, `link.markers.clear`). It never enables a layer, saves, reverts or edits any other item.
@@ -187,7 +188,7 @@ A KiCad call answered "not supported" (2003) turns off just its feature until th
 | 2003 | not supported by this KiCad (the feature is turned off and listed in `link.status.unsupported`) |
 | 2004 | no board open in KiCad (or the board was closed or replaced since the link read it) |
 | 2005 | User.Comments layer is off |
-| 2006 | KiCad busy: no answer within 3 s, or KiCad not ready yet; try again |
+| 2006 | KiCad busy: no answer within 3 s (30 s for the board text of `link.snapshot` and `link.board_hash`, 60 s in all for `link.refill`), or KiCad not ready yet; try again |
 | 2007 | not connected: call `link.connect` first |
 
 Bad parameters are -32602 and a bug is -32603, as in the engine.
