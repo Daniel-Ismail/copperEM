@@ -1,7 +1,10 @@
 name: ci
 
+# Pushes to main and every pull request. A push to a PR branch is covered by its pull_request run, so it does not
+# run twice (Windows minutes count double on private repositories).
 on:
   push:
+    branches: [main]
   pull_request:
 
 permissions:
