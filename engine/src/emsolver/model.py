@@ -68,6 +68,7 @@ class Pad:
     # custom pads: the copper as polygons in the pad's own frame (unrotated, origin at the pad
     # centre), anchor included; each polygon is (exterior ring, *hole rings). Empty otherwise.
     custom: tuple[tuple[tuple[Pt, ...], ...], ...] = ()
+    uuid: str = ""  # KiCad item uuid ("" when the file has none)
 
 
 @dataclass(frozen=True)
@@ -77,6 +78,7 @@ class Track:
     start: Pt
     end: Pt
     width: float
+    uuid: str = ""
 
 
 @dataclass(frozen=True)
@@ -87,6 +89,7 @@ class Arc:
     mid: Pt
     end: Pt
     width: float
+    uuid: str = ""
 
 
 @dataclass(frozen=True)
@@ -96,6 +99,7 @@ class Via:
     diameter: float
     drill: float
     layers: tuple[str, str]  # span ends, top first
+    uuid: str = ""
 
 
 @dataclass(frozen=True)
@@ -113,6 +117,7 @@ class Footprint:
     layer: str
     position: Pt
     angle_deg: float
+    uuid: str = ""
 
 
 @dataclass(frozen=True)

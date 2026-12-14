@@ -51,6 +51,15 @@ def _f(node: list | None, i: int = 1, default: float | None = None) -> float:
     return float(node[i])
 
 
+def _uuid(node: list) -> str:
+    """The item's own `(uuid "...")` child, else the `(tstamp ...)` of older files, else ""."""
+    for key in ("uuid", "tstamp"):
+        u = find(node, key)
+        if u is not None and len(u) > 1:
+            return str(u[1])
+    return ""
+
+
 def _xy(node: list) -> tuple[float, float]:
     return float(node[1]) * MM, float(node[2]) * MM
 
@@ -231,14 +240,16 @@ class _Loader:
                 layer = str(_req(s, "layer", what)[1])
                 if layer in cu:
                     tracks.append(Track(layer, self.net_of(s), _xy(_req(s, "start", what, 2)),
-                                        _xy(_req(s, "end", what, 2)), _f(_req(s, "width", what)) * MM))
+                                        _xy(_req(s, "end", what, 2)), _f(_req(s, "width", what)) * MM,
+                                        _uuid(s)))
         for k, a in enumerate(find_all(self.t, "arc")):
             what = f"arc #{k + 1}"
             with _item(what):
                 layer = str(_req(a, "layer", what)[1])
                 if layer in cu:
                     arcs.append(Arc(layer, self.net_of(a), _xy(_req(a, "start", what, 2)), _xy(_req(a, "mid", what, 2)),
-                                    _xy(_req(a, "end", what, 2)), _f(_req(a, "width", what)) * MM))
+                                    _xy(_req(a, "end", what, 2)), _f(_req(a, "width", what)) * MM,
+                                    _uuid(a)))
         for k, v in enumerate(find_all(self.t, "via")):
             what = f"via #{k + 1}"
             with _item(what):
@@ -250,7 +261,7 @@ class _Loader:
                     self.warnings.append(Note("backdrilled vias found: backdrill is ignored in M1 (barrel modelled "
                                               "full span)", UNVALIDATED))
                 vias.append(Via(self.net_of(v), _xy(_req(v, "at", what, 2)), _f(_req(v, "size", what)) * MM,
-                                _f(_req(v, "drill", what)) * MM, (span[0], span[-1])))
+                                _f(_req(v, "drill", what)) * MM, (span[0], span[-1]), _uuid(v)))
         zones = self.zones(cu)
         outline = self.outline()
         return Board(str(self.path), self.sha, outline, stack, list(self.net_names), pads, tracks, arcs, vias,
@@ -278,7 +289,7 @@ class _Loader:
                         ref = str(txt[2])
                     elif txt[1] == "value" and not value:
                         value = str(txt[2])
-            fps.append(Footprint(ref, value, lib, layer, pos, ang))
+            fps.append(Footprint(ref, value, lib, layer, pos, ang, _uuid(fp)))
             for p in find_all(fp, "pad"):
                 what = f"pad {ref or lib}.{p[1] if len(p) > 1 else '?'}"
                 with _item(what):
@@ -312,7 +323,7 @@ class _Loader:
                                       "layer", UNVALIDATED))
         return Pad(ref, str(p[1]), net, self.expand_layers(lay[1:] if lay else [], cu), str(p[3]),
                    (pos[0] + dx, pos[1] + dy), (w, h), pang, float(rr[1]) if rr else 0.0, drill,
-                   str(pf[1]) if pf else "", custom)
+                   str(pf[1]) if pf else "", custom, _uuid(p))
 
     def custom_pad(self, p: list, ref: str, net: str, size: tuple[float, float]) -> tuple:
         """Copper of a custom pad in its own frame: the anchor (rect or circle of the pad size)

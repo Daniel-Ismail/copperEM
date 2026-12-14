@@ -116,7 +116,7 @@ def _footprints_mm(b: Board) -> list[dict]:
         else:
             bbox = [ax - 0.5, ay - 0.5, ax + 0.5, ay + 0.5]
         out.append({"ref": f.ref, "value": f.value, "lib_id": f.lib_id, "layer": f.layer,
-                    "at_mm": [ax, ay], "angle_deg": f.angle_deg, "bbox_mm": bbox})
+                    "at_mm": [ax, ay], "angle_deg": f.angle_deg, "bbox_mm": bbox, "uuid": f.uuid})
     return out
 
 
@@ -281,16 +281,16 @@ class Server:
         nets = _rings_mm(layer_copper(b, layer))
         return {"layer": layer, "nets": nets,
                 "tracks": [{"net": t.net, "start": [t.start[0] * MM, t.start[1] * MM],
-                            "end": [t.end[0] * MM, t.end[1] * MM], "width": t.width * MM}
+                            "end": [t.end[0] * MM, t.end[1] * MM], "width": t.width * MM, "uuid": t.uuid}
                            for t in b.tracks if t.layer == layer],
                 "vias": [{"net": v.net, "at": [v.center[0] * MM, v.center[1] * MM], "d": v.diameter * MM,
-                          "drill": v.drill * MM, "layers": list(v.layers)} for v in b.vias],
-                "pads": [{"ref": p.ref, "number": p.number, "net": p.net, "poly": ring}
+                          "drill": v.drill * MM, "layers": list(v.layers), "uuid": v.uuid} for v in b.vias],
+                "pads": [{"ref": p.ref, "number": p.number, "net": p.net, "poly": ring, "uuid": p.uuid}
                          for p in b.pads if layer in p.layers for ring in _pad_rings_mm(p)],
                 "zones": [{"net": z.net, "rings": [_ring_mm(r) for r in z.filled]}
                           for z in b.zones if z.layer == layer],
                 "arcs": [{"net": a.net, "points": [[x * MM, y * MM] for x, y in arc_points(a.start, a.mid, a.end, max_err=1e-6)],
-                          "width": a.width * MM}
+                          "width": a.width * MM, "uuid": a.uuid}
                          for a in b.arcs if a.layer == layer]}
 
     def m_nets_classify(self, params: dict) -> list[dict]:
@@ -363,7 +363,7 @@ class Server:
                 "warnings": [note_dict(w) for w in r.warnings] + [note_dict(w) for w in notes],
                 "via_current_max_a": s.via_current_max,
                 "vias": [{"name": v.name, "at_mm": [v.x * MM, v.y * MM], "net": v.net, "from_layer": v.from_layer,
-                          "to_layer": v.to_layer, "current_a": v.current, "connected": v.connected, "limit_a": lim}
+                          "to_layer": v.to_layer, "current_a": v.current, "connected": v.connected, "limit_a": lim, "uuid": v.uuid}
                          for v, lim in zip(s.vias, limits)],
                 "findings": findings}
 

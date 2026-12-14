@@ -71,6 +71,7 @@ class ViaSegment:
     to_layer: str
     current: float  # A, positive from from_layer to to_layer; 0 on copper not connected to the source
     connected: bool  # False: the segment sits on a floating island (no current can flow)
+    uuid: str = ""  # KiCad uuid of the via or pad this segment belongs to
 
 
 @dataclass
@@ -412,8 +413,8 @@ def solve_dc_once(board: Board, rail: Rail, h: float, sigma_scale: float = 1.0,
     i_via = i_link[n_inplane + n_extra:]
     via_live = np.isfinite(i_via)  # NaN: both ends on a dropped island
     via_currents = np.where(via_live, i_via, 0.0)
-    vias = [ViaSegment(name, x, y, net, fl, tl, float(c), bool(ok))
-            for (name, x, y, fl, tl), c, ok in zip(att.barrel_info, via_currents, via_live)]
+    vias = [ViaSegment(name, x, y, net, fl, tl, float(c), bool(ok), uid)
+            for (name, x, y, fl, tl, uid), c, ok in zip(att.barrel_info, via_currents, via_live)]
 
     return DcSolution(grids, v, node_index, j_maps, via_currents, max_drop, load_drops, warnings, h, v_s, pad_drops,
                       iterations, i_source, vias)

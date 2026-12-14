@@ -13,6 +13,8 @@ export interface Footprint {
   at_mm: [number, number]
   angle_deg: number
   bbox_mm: [number, number, number, number]
+  /** KiCad item uuid, '' when the file has none */
+  uuid: string
 }
 
 export interface BoardInfo {
@@ -27,7 +29,7 @@ export interface BoardInfo {
 }
 
 export interface Ring { outer: [number, number][]; holes: [number, number][][] }
-export interface Track { net: string; start: [number, number]; end: [number, number]; width: number }
+export interface Track { net: string; start: [number, number]; end: [number, number]; width: number; uuid: string }
 /** Every via on the board appears in every layer's geometry; `layers` are its two end layers. */
 export interface Via {
   net: string
@@ -35,6 +37,7 @@ export interface Via {
   d: number
   drill: number
   layers: [string, string]
+  uuid: string
 }
 export interface Zone {
   net: string
@@ -46,9 +49,9 @@ export interface LayerGeometry {
   nets: Record<string, Ring[]>
   tracks: Track[]
   vias: Via[]
-  pads: { ref: string; number: string; net: string; poly: [number, number][] }[]
+  pads: { ref: string; number: string; net: string; poly: [number, number][]; uuid: string }[]
   zones: Zone[]
-  arcs: { net: string; points: [number, number][]; width: number }[]
+  arcs: { net: string; points: [number, number][]; width: number; uuid: string }[]
 }
 
 export interface ClassifiedNet { net: string; cls: NetClass; rule: number; reason: string; confirmed: boolean }
@@ -100,6 +103,8 @@ export interface DcVia {
   current_a: number
   connected: boolean
   limit_a: number | null
+  /** KiCad uuid of the via, or of the plated pad for a `pad <ref>.<number>` entry */
+  uuid: string
 }
 
 export interface DcResultWire {

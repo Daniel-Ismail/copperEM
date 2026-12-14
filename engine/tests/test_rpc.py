@@ -111,7 +111,7 @@ def test_dc_result_via_currents():
         b = s.call("board.open", path=str(DEMO))
         r = s.call("dc.result", job_id=s.call("dc.run", board_id=b["board_id"], rail=RAIL)["job_id"])
         assert r["vias"] and set(r["vias"][0]) == {"name", "at_mm", "net", "from_layer", "to_layer", "current_a",
-                                                   "connected", "limit_a"}
+                                                   "connected", "limit_a", "uuid"}
         assert r["via_current_max_a"] == pytest.approx(max(abs(v["current_a"]) for v in r["vias"] if v["connected"]))
 
 
@@ -484,3 +484,28 @@ def test_report_export_checks_the_rail_class_against_the_supplied_overrides(tmp_
     assert "classified automatically" in a.read_text(encoding="utf-8")
     assert "confirmed by the user" in c.read_text(encoding="utf-8")
     assert bad["code"] == -32602
+
+
+def test_geometry_and_dc_result_carry_uuids():
+    from emsolver.io.kicad import load_kicad_pcb
+    k10 = ROOT / "examples" / "demo-kicad10" / "demo.kicad_pcb"
+    m = load_kicad_pcb(k10)
+    with Server() as s:
+        b = s.call("board.open", path=str(k10))
+        assert {f["uuid"] for f in b["footprints"]} == {f.uuid for f in m.footprints}
+        g = s.call("board.geometry", board_id=b["board_id"], layer="F.Cu")
+        assert g["tracks"] and g["pads"]
+        assert {t["uuid"] for t in g["tracks"]} <= {t.uuid for t in m.tracks if t.layer == "F.Cu"}
+        assert {v["uuid"] for v in g["vias"]} == {v.uuid for v in m.vias}
+        assert {p["uuid"] for p in g["pads"]} <= {p.uuid for p in m.pads} and all(p["uuid"] for p in g["pads"])
+        assert all("uuid" in a for a in g["arcs"])
+        r = s.call("dc.result", job_id=s.call("dc.run", board_id=b["board_id"], rail=RAIL)["job_id"])
+        via_uuids = {v.uuid for v in m.vias}
+        pad_uuids = {p.uuid for p in m.pads}
+        for v in r["vias"]:
+            assert len(v["uuid"]) == 36
+            if v["name"].startswith("via "):
+                assert v["uuid"] == m.vias[int(v["name"][4:])].uuid
+            else:
+                assert v["uuid"] in pad_uuids and v["uuid"] not in via_uuids
+        assert any(v["name"].startswith("via ") for v in r["vias"])
