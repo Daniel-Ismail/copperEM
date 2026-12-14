@@ -833,3 +833,37 @@ test('a heat map drawn downsampled (longer than the GPU texture limit) says so o
   const note = await screen.findByRole('note', { name: 'Heat map resolution' })
   expect(note.textContent).toBe('Map drawn at 1/3 resolution (GPU texture limit) · readouts use the full map')
 })
+
+// ---- Task 13 fix round 1: LIVE and STALE on every surface -------------------------------------------------------------
+
+const LIVE_PROV = { sha256: 'a'.repeat(64), snapshotPath: '/s/x.kicad_pcb.zst', stale: false }
+const setLive = (stale: boolean) => act(() => store.setState((s) => ({ dc: { ...s.dc, live: { ...LIVE_PROV, stale } } })))
+
+test('the legend shows LIVE for a live result and STALE (not LIVE) once the live board is stale', async () => {
+  await store.getState().runDc()
+  mount()
+  act(() => store.getState().setView({ overlay: 'drop' }))
+  setLive(false)
+  expect(within(screen.getByTestId('legend')).getByText('LIVE')).toBeTruthy()
+  setLive(true)
+  expect(within(screen.getByTestId('legend')).getByText('STALE')).toBeTruthy()
+  expect(within(screen.getByTestId('legend')).queryByText('LIVE')).toBeNull()
+})
+
+test('probe labels and the hover readout show LIVE, and STALE when the live board is stale', async () => {
+  await store.getState().runDc()
+  setLive(false)
+  const { root } = mount()
+  await probeAt(root, 25, 20)
+  expect(within(screen.getByTestId('probes')).getByText('LIVE')).toBeTruthy()
+  fireEvent.keyDown(root, { key: 's' })
+  hitStub.hit.mockReturnValue(track('VDD'))
+  const [sx, sy] = worldToScreen(cam(), W, H, 25, 20)
+  hover(root, sx, sy)
+  expect(within(screen.getByRole('tooltip')).getByText('LIVE')).toBeTruthy()
+  setLive(true)
+  expect(within(screen.getByTestId('probes')).getByText('STALE')).toBeTruthy()
+  expect(within(screen.getByTestId('probes')).queryByText('LIVE')).toBeNull()
+  hover(root, sx + 1, sy)
+  expect(within(screen.getByRole('tooltip')).getByText('STALE')).toBeTruthy()
+})

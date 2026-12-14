@@ -162,7 +162,7 @@ export interface AppState {
    */
   solveLive(): Promise<void>
   /** The run, export or reload in progress, if any; a run, export or reload asked for meanwhile does nothing. */
-  running: null | 'dc' | 'pdn' | 'all' | 'report' | 'reload'
+  running: null | 'dc' | 'pdn' | 'all' | 'report' | 'reload' | 'live'
   /** The step executing inside `running`: the DC solve, the PDN sweep or writing the report. */
   phase: null | 'dc' | 'pdn' | 'report'
   /**
@@ -217,6 +217,7 @@ const DC_EVICTED = 1004
 const VERSION_TIMEOUT_MS = 60_000
 const LOG_MAX = 2000
 const HASH_POLL_MS = 2000
+const SNAPSHOT_PATH = /\.kicad_pcb\.zst$/i
 
 /** `0.1` -> `0.10`, `0.155` -> `0.155`, `1` -> `1.00`: cell sizes in mm. */
 export function fmtMm(v: number): string {
@@ -292,7 +293,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
   let solvingLive = false // Solve live board is between its guard and its run
   let liveStaleFlag = false // KiCad's board is known to differ from the live board shown: its next results are stale at once
   let hashTimer: ReturnType<typeof setInterval> | undefined
-  let hashBusy = false // a link.board_hash request is in flight
+  let hashFor: LinkClient | null = null // the link client with a link.board_hash request in flight (at most one, across re-solves too)
   let syncHash = () => {}
   let liveHook: (s: AppState, prev: AppState) => void = () => {}
   let crossProbeHook: (s: AppState, prev: AppState) => void = () => {}
@@ -441,7 +442,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
             visible: Object.fromEntries(o.board.layers.map(l => [l, true])),
           },
         }))
-        watchBoard(o.boardPath)
+        if (!o.board.live) watchBoard(o.boardPath) // a live board is a snapshot of KiCad's, not a file that changes on disk
         closeBoard(replaced)
       })
     }
@@ -463,6 +464,9 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       const board = await call(() => client.call('board.open', { path: to?.path ?? p.boardPath, ...(live ? { live: true } : {}) }))
       const { geometry, classes } = await fetchBoard(board, get().project?.overrides ?? p.overrides)
       if (my !== epoch) return
+      // a live re-open replaces the results' board: whatever was in flight for the old one (a run, a hash answer) is dropped,
+      // and the snapshot is not a file that changes on disk (a change seen on the KiCad file before is no longer pending)
+      if (to) { epoch++; setReopen(false); stopWatching() }
       set(s => {
         const nets = new Set(board.nets), parts = new Set(board.footprints.map(f => f.ref)), layers = new Set(board.layers)
         const view = !changed ? s.view : {
@@ -483,7 +487,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
           ...(to ? liveAllStale(s, allStale(s)) : allStale(s)),
         }
       })
-      if (to) { liveStaleFlag = false; watchBoard(to.path) }
+      if (to) liveStaleFlag = false
       if (closeReplaced && p.board.board_id !== board.board_id) closeBoard(p.board.board_id)
     })
 
@@ -588,7 +592,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
     }
 
     const exclusive = async (kind: NonNullable<AppState['running']>, f: () => Promise<void>) => {
-      if (get().running) return
+      if (get().running || get().opening || opens > 0) return
       const my = epoch
       set({ running: kind })
       try {
@@ -629,27 +633,29 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
     const setRaw = (r: RawLink) => { raw = r; publishLink() }
     // ---- live boards: staleness by hash polling and by link state ---------------------------------------------------------
     const allResults = (s: AppState) => [s.dc, s.pdn, ...s.railResults.flatMap(e => (e ? [e.dc, e.pdn] : []))]
-    const currentLive = (s: AppState) => allResults(s).flatMap(x => (x.live && !x.live.stale ? [x.live] : []))
+    const unstaleLive = (s: AppState) => allResults(s).flatMap(x => (x.live && !x.live.stale ? [x.live] : []))
+    /** The live results worth polling for: not stale for any reason (an edit or the board file makes them STALE, which is final too). */
+    const currentLive = (s: AppState) => allResults(s).flatMap(x => (x.live && !x.live.stale && !x.stale ? [x.live] : []))
     /** Every live result is stale until the next Solve live board: it was not solved on KiCad's board as it is now. */
     const markLiveStale = () => {
       liveStaleFlag = true
-      if (currentLive(get()).length === 0) return
+      if (unstaleLive(get()).length === 0) return
       set(s => ({ dc: liveStale(s.dc), pdn: liveStale(s.pdn), railResults: s.railResults.map(e => e && { dc: liveStale(e.dc), pdn: liveStale(e.pdn) }) }))
     }
     const hashTick = () => {
       const c = linkClient
-      if (!c || hashBusy) return
-      hashBusy = true
+      if (!c || hashFor === c) return
+      hashFor = c
       const my = epoch
       c.boardHash().then(r => {
         if (my !== epoch || linkClient !== c || !r.fresh) return
         if (currentLive(get()).some(l => l.sha256 !== r.sha256)) markLiveStale()
-      }, () => { /* a failed hash is ignored: a lost link reports itself through the link state */ }).finally(() => { if (linkClient === c) hashBusy = false })
+      }, () => { /* a failed hash is ignored: a lost link reports itself through the link state */ }).finally(() => { if (hashFor === c) hashFor = null })
     }
     syncHash = () => {
       const want = get().link.state === 'linked' && linkClient !== null && currentLive(get()).length > 0
       if (want && hashTimer === undefined) hashTimer = setInterval(hashTick, HASH_POLL_MS)
-      else if (!want && hashTimer !== undefined) { clearInterval(hashTimer); hashTimer = undefined; hashBusy = false }
+      else if (!want && hashTimer !== undefined) { clearInterval(hashTimer); hashTimer = undefined } // an open request stays counted until it answers
     }
     liveHook = (s, prev) => {
       if (s.link.state !== prev.link.state && s.link.state !== 'linked') markLiveStale()
@@ -807,6 +813,11 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       async saveProject(path) {
         const p = get().project
         if (!p) return
+        // A project points at a board file, never at a snapshot: an unsaved KiCad board has no file to point at.
+        if ((p.board.live && p.liveSourcePath === undefined) || SNAPSHOT_PATH.test(p.liveSourcePath ?? p.boardPath)) {
+          log('error', 'Save the board in KiCad first: a project cannot point at an unsaved KiCad board')
+          return
+        }
         const target = path ?? p.path ?? await platform.saveFileDialog('project')
         if (!target) return
         try {
@@ -1026,27 +1037,34 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         if (!kicad || !c || solvingLive || st.running || st.opening || opens > 0) return
         if (st.link.state !== 'linked' && st.link.state !== 'other-board') return
         solvingLive = true
+        set({ running: 'live' }) // Run all, Export and Solve live are unavailable until the live board is open
         try {
-          // Unsaved changes are asked about first; Cancel (or a failed Save) changes nothing.
-          if (!(closeGuard ? await closeGuard() : !get().project?.dirty)) return
+          // KiCad's board as a live board of the open board keeps the rails, overrides and edits (as on a re-open)
+          const sameBoard = () => {
+            const kp = raw.board?.path ?? null, cur = get().project
+            return !!cur && (kp !== null
+              ? samePath(cur.boardPath, kp) || (cur.liveSourcePath !== undefined && samePath(cur.liveSourcePath, kp))
+              : cur.board.live && cur.liveSourcePath === undefined)
+          }
+          // Another board replaces the open one, so unsaved changes are asked about first (before the snapshot, so it is not
+          // older than the dialog); Cancel (or a failed Save) changes nothing. The same board keeps its edits: nothing to ask.
+          let asked = false
+          const ask = async () => { asked = true; return closeGuard ? await closeGuard() : !get().project?.dirty }
+          if (!sameBoard() && !await ask()) return
           let snap: Awaited<ReturnType<LinkClient['snapshot']>>
-          let kp: string | null
           try {
             const dir = await kicad.snapshotDir(get().project?.path ?? null)
             snap = await c.snapshot(dir)
-            kp = raw.board?.path ?? null
-            const cur = get().project
-            // KiCad's board as a live board behaves as that board: the rails, overrides and edits stay (as on a re-open)
-            const same = !!cur && (kp !== null
-              ? samePath(cur.boardPath, kp) || (cur.liveSourcePath !== undefined && samePath(cur.liveSourcePath, kp))
-              : cur.board.live && cur.liveSourcePath === undefined)
-            const source = kp ?? undefined
+            const same = sameBoard()
+            if (!same && !asked && !await ask()) return // KiCad's board changed while the snapshot was taken
+            const source = raw.board?.path ?? undefined
             if (same) await reopenBoard(true, true, { path: snap.path, liveSourcePath: source })
             else {
               await openWith(async () => {
                 const board = await call(() => client.call('board.open', { path: snap.path, live: true }))
                 return { board, boardPath: snap.path, path: undefined, rails: [{ ...EMPTY_RAIL }], overrides: {}, liveSourcePath: source }
               })
+              set({ running: 'live' }) // the open reset the run state
             }
           } catch (e) {
             log('error', `Solve live board failed: ${msg(e)}`)
@@ -1056,8 +1074,12 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
           if (!p || p.boardPath !== snap.path) return // overtaken by another open
           log('info', `Solving live board ${snap.sha256.slice(0, 12)} (snapshot ${snap.path})`)
           if (!rail()?.net) { log('info', 'Live board open: choose the rail net, then Run all'); return }
+          set({ running: null, phase: null })
           await get().runAll()
-        } finally { solvingLive = false }
+        } finally {
+          solvingLive = false
+          if (get().running === 'live') set({ running: null, phase: null })
+        }
       },
 
       async linkDisconnect() {

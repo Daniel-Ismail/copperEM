@@ -21,12 +21,14 @@ export function lutGradient(lut: Uint8Array): string {
  * threshold contour's value (t in the same scale, and its label, e.g. `25.5 mV budget`), drawn as a light line across
  * the bar with the label beside it in two lines (value, then the word after it).
  */
-export function Legend({ title, lut, ticks, caption, stale, height, mark }: {
+export function Legend({ title, lut, ticks, caption, stale, live, height, mark }: {
   title: string
   lut: Uint8Array
   ticks: { t: number; label: string }[]
   caption: string
   stale: boolean
+  /** The result was solved on a live board (KiCad's open board): LIVE, replaced by STALE once stale. */
+  live?: boolean
   height: number
   mark?: { t: number; label: string } | null
 }) {
@@ -53,6 +55,12 @@ export function Legend({ title, lut, ticks, caption, stale, height, mark }: {
           <span title="The board or the rail changed since this result was solved"
             style={{ font: '600 9.5px var(--font-ui)', letterSpacing: '.04em', color: '#0E1620', background: 'var(--warn)', padding: '0 4px', borderRadius: 2 }}>
             STALE
+          </span>
+        )}
+        {!stale && live && (
+          <span title="Solved live from KiCad's open board (not saved)"
+            style={{ font: '600 9.5px var(--font-ui)', letterSpacing: '.04em', color: '#0E1620', background: 'var(--warn)', padding: '0 4px', borderRadius: 2 }}>
+            LIVE
           </span>
         )}
       </div>

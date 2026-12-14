@@ -3,7 +3,7 @@ import { useShallow } from 'zustand/react/shallow'
 import { useApp } from '../store/context'
 import { Tag } from '../board/overlays/Tag'
 import type { Rail } from '../engine/types'
-import { dcTags } from '../nets/status'
+import { dcTags, isLive, isStale } from '../nets/status'
 import type { DcResult } from '../store/store'
 
 /** One right-column section: a sticky header over its body. The column scrolls, the headers stay visible. */
@@ -31,12 +31,17 @@ export function KV({ label, children, solved }: { label: string; children: React
   )
 }
 
+/** The provenance tags of what `useDcView` returns (its `stale` already folds in a stale live board). */
+export function dcViewTags(v: { result: DcResult | undefined; stale: boolean; live: boolean }): string[] {
+  return dcTags({ stale: v.stale, live: v.live ? { stale: v.stale } : undefined, result: v.result })
+}
+
 /** The current DC result for the loaded geometry: a result solved on other geometry is never shown as current (T11 rule). */
 export function useDcView(): { result: DcResult | undefined; stale: boolean; live: boolean; other: boolean; unvalidated: boolean } {
   return useApp(useShallow((s) => {
     const r = s.dc.result
     const current = r !== undefined && s.dc.forGeometry === s.geometry
-    return { result: current ? r : undefined, stale: s.dc.stale || !!s.dc.live?.stale, live: current && !!s.dc.live, other: r !== undefined && !current, unvalidated: current && dcTags({ stale: s.dc.stale, result: r }).includes('UNVALIDATED') }
+    return { result: current ? r : undefined, stale: isStale(s.dc), live: current && isLive(s.dc), other: r !== undefined && !current, unvalidated: current && dcTags({ stale: s.dc.stale, live: s.dc.live, result: r }).includes('UNVALIDATED') }
   }))
 }
 

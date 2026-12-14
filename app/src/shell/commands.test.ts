@@ -115,7 +115,7 @@ test('Window > Restart engine stays enabled while a run is in progress and says 
   expect(item(busy, 'Window', /restart/i).disabled).toBeFalsy()
 })
 
-test('Solve live board: hidden with the link off, disabled unless linked or other-board, and not while running', () => {
+test('Solve live board is disabled when the link is off', () => {
   const c = cmds()
   const analysis = (): MenuItem | undefined => {
     const m = buildMenus(menuState(store.getState()), c, () => {}).find(x => x.label === 'Analysis')!
@@ -127,4 +127,21 @@ test('Solve live board: hidden with the link off, disabled unless linked or othe
   for (const st of ['linked', 'other-board']) { link(st); expect(analysis()!.disabled).toBeFalsy() }
   store.setState({ running: 'dc' })
   expect(analysis()!.disabled).toBe(true)
+})
+
+test('Run all, Export and Solve live are disabled while solve live is in progress', () => {
+  const c = cmds()
+  store.setState({ link: { state: 'linked', unsupported: [] }, running: 'live' })
+  const menus = buildMenus(menuState(store.getState()), c, () => {})
+  const item = (top: string, label: string) => menus.find(x => x.label === top)!.items.find((i): i is MenuItem => i !== 'separator' && i.label === label)!
+  for (const [top, label] of [['Analysis', 'Run all'], ['Analysis', 'Solve live board'], ['File', 'Export report (HTML)…']]) expect(item(top, label).disabled).toBe(true)
+})
+
+test('the unsaved prompt Save on an unsaved KiCad board writes nothing and counts as Cancel', async () => {
+  const live = { ...board, board_id: 'live-x', live: true, sha256: 'a'.repeat(64) }
+  store.setState(st => ({ project: { ...st.project!, board: live as never, boardPath: '/s/live-x.kicad_pcb.zst', liveSourcePath: undefined, dirty: true } }))
+  answers = ['save']
+  expect(await cmds().confirmClose()).toBe(false)
+  expect(client.count('project.save')).toBe(0)
+  expect(store.getState().project!.dirty).toBe(true)
 })

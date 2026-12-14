@@ -4,6 +4,7 @@ import { Tag } from '../board/overlays/Tag'
 import { eng } from '../format'
 import { useApp } from '../store/context'
 import { linkText } from '../link/format'
+import { liveTag } from '../nets/status'
 import { fmtMm, type DcResult, type Tab } from '../store/store'
 
 const TAB_HINTS: Record<Exclude<Tab, 'board'>, string> = {
@@ -54,7 +55,7 @@ export function StatusBar({ onRestart }: { onRestart: () => void | Promise<void>
   else { state = `Ready${s.engine.version ? ` · engine ${s.engine.version}` : ''}`; dot = DOT.ready }
 
   const d = s.dc.result, p = s.pdn.result
-  const runTags = [...new Set([...(d && s.dc.stale ? ['STALE'] : []), ...(p && s.pdn.stale ? ['STALE'] : [])])]
+  const runTags = [...new Set([...(d ? [liveTag(s.dc)] : []), ...(p ? [liveTag(s.pdn)] : [])].filter(Boolean) as string[])]
   const runText = [
     d ? `DC solve ${d.converged ? 'converged' : 'did not converge'}${s.dc.durationMs !== undefined ? ` in ${s.dc.durationMs} ms` : ''}` : s.dc.error ? 'DC run failed' : null,
     p ? `PDN sweep${s.pdn.durationMs !== undefined ? ` in ${s.pdn.durationMs} ms` : ''}` : s.pdn.error ? 'PDN run failed' : null,
