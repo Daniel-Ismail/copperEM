@@ -326,13 +326,13 @@ class LinkServer(Endpoint):
 
     # ---- methods -------------------------------------------------------------------------
     def m_link_connect(self, params: dict) -> dict:
-        socket = need(params, "socket")
+        socket = need(params, "socket").strip()
         if not socket.startswith("ipc://") or socket == "ipc://":
             raise RpcError(INVALID_PARAMS, "socket must be KiCad's local API socket (ipc://...)")
         # The token is KiCad's for the one socket the hand-off named; the socket asked for here comes from the webview,
         # so any other gets none (a KiCad started by hand accepts an empty token). Never a token from params.
         env_socket = self.env.get(SOCKET_ENV, "").strip()
-        token = self.env.get(TOKEN_ENV, "") if env_socket and socket.strip() == env_socket else ""
+        token = self.env.get(TOKEN_ENV, "") if env_socket and socket == env_socket else ""
         self._add_secret(token)
         with self._lock:
             if self._state != OFF:
