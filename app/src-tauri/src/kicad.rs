@@ -1569,26 +1569,47 @@ mod tests {
         f.src.handoff_dir = handoff_folder(&f.t);
         let targets = vec![target(&f.t.path().join("kicad"), "10.0")];
         install(&targets, &f.src, Os::Linux).unwrap();
-        let status = std::process::Command::new(targets[0].join(Os::Linux.launcher_name()))
-            .current_dir(&targets[0])
-            .env("KICAD_API_SOCKET", SOCKET)
-            .env("KICAD_API_TOKEN", TOKEN)
-            .status()
-            .unwrap();
-        assert!(status.success());
-        let args_file = app.parent().unwrap().join("args.txt");
-        let t0 = std::time::Instant::now();
-        while !args_file.exists() {
-            assert!(t0.elapsed() < Duration::from_secs(10), "the launcher did not start the app");
-            std::thread::sleep(Duration::from_millis(20));
+        // A desktop session has XDG_RUNTIME_DIR (the launcher uses <runtime>/<app id>/kicad-handoff), some sessions do
+        // not (the local data folder). The launcher's environment is set here, never inherited: a runner or developer
+        // session has its own XDG_RUNTIME_DIR, which would decide the case and receive the file.
+        let runtime = f.t.path().join("runtime");
+        fs::create_dir_all(&runtime).unwrap();
+        fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
+        let local_data = f.src.handoff_dir.parent().unwrap().to_path_buf();
+        for runtime_dir in [Some(runtime.clone()), None] {
+            let args_file = app.parent().unwrap().join("args.txt");
+            let _ = fs::remove_file(&args_file);
+            let mut cmd = std::process::Command::new(targets[0].join(Os::Linux.launcher_name()));
+            cmd.current_dir(&targets[0]).env("KICAD_API_SOCKET", SOCKET).env("KICAD_API_TOKEN", TOKEN);
+            match &runtime_dir {
+                Some(r) => cmd.env("XDG_RUNTIME_DIR", r),
+                None => cmd.env_remove("XDG_RUNTIME_DIR"),
+            };
+            assert!(cmd.status().unwrap().success(), "{runtime_dir:?}");
+            let t0 = std::time::Instant::now();
+            while !args_file.exists() {
+                assert!(t0.elapsed() < Duration::from_secs(10), "the launcher did not start the app ({runtime_dir:?})");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let args: Vec<String> = fs::read_to_string(&args_file).unwrap().lines().map(str::to_string).collect();
+            assert_eq!(args.len(), 2, "{args:?}");
+            assert!(args.iter().all(|a| !a.contains(TOKEN)), "{args:?}");
+            let path = parse_handoff_arg(&args).unwrap();
+            // the folders the app reads from (handoff_dirs), with the environment the launcher shares with the app
+            let env = |k: &str| (k == "XDG_RUNTIME_DIR").then(|| runtime_dir.as_ref().map(|r| r.display().to_string())).flatten();
+            let mine = handoff_dir_for(Os::Linux, &env, &f.src.app_id, &local_data);
+            let expected = match &runtime_dir {
+                Some(r) => r.join(&f.src.app_id).join(HANDOFF_DIR),
+                None => f.src.handoff_dir.clone(),
+            };
+            assert_eq!(mine, expected);
+            let dirs = [mine, f.src.handoff_dir.clone()];
+            let dir = handoff_dir_of(&path, &dirs);
+            assert_eq!(dir, expected.as_path(), "{path:?}");
+            let h = read_handoff(&path, dir, now()).unwrap();
+            assert_eq!((h.socket.as_str(), h.token()), (SOCKET, TOKEN));
+            assert!(!path.exists());
         }
-        let args: Vec<String> = fs::read_to_string(&args_file).unwrap().lines().map(str::to_string).collect();
-        assert_eq!(args.len(), 2, "{args:?}");
-        assert!(args.iter().all(|a| !a.contains(TOKEN)), "{args:?}");
-        let path = parse_handoff_arg(&args).unwrap();
-        let h = read_handoff(&path, &f.src.handoff_dir, now()).unwrap();
-        assert_eq!((h.socket.as_str(), h.token()), (SOCKET, TOKEN));
-        assert!(!path.exists());
     }
 
     #[allow(non_snake_case)]
