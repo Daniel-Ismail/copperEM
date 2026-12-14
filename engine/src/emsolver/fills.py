@@ -56,9 +56,13 @@ def _other_copper(board: Board, layer: str) -> tuple[list[str], list]:
 
 
 def _failure_note(what: str, exc: Exception, zone_net: str = "", layer: str = "") -> Note:
-    """An unvalidated ZONE-STALE note for a fill check that could not run: the fill is not shown fresh."""
-    msg = " ".join(f"{type(exc).__name__}: {exc}".split())[:200]
-    return Note(f"zone fill check failed{what}: {msg}", UNVALIDATED, zone_net, "ZONE-STALE", layer)
+    """An unvalidated ZONE-STALE note for a fill check that could not run: the fill is not shown fresh.
+
+    The note stays within 200 characters. The exception type is kept whole; only the message is cut.
+    """
+    head = f"zone fill check failed{what}: {type(exc).__name__}: "
+    msg = " ".join(str(exc).split())[: max(200 - len(head), 0)]
+    return Note((head + msg)[:200].rstrip(), UNVALIDATED, zone_net, "ZONE-STALE", layer)
 
 
 def _zone_note(zone_net: str, layer: str, idx, nets: list[str], geoms: list, tree, tol_mm2: float) -> Note | None:
@@ -98,7 +102,8 @@ def fill_notes(board: Board, tol_mm2: float = 0.01) -> list[Note]:
     centroid of the overlap with that net. Several zones of one net on one layer count together.
 
     The check is advisory and never breaks loading: a failure in the shared setup gives one unvalidated note with no
-    net; a failure for one (zone net, layer) gives an unvalidated note for that pair and the others are still checked.
+    net; a failure building one layer's copper gives an unvalidated note per zone net on that layer; a failure for one
+    (zone net, layer) gives an unvalidated note for that pair. The other layers and zones are still checked.
     """
     try:
         idx = _shapes(board)
@@ -106,15 +111,17 @@ def fill_notes(board: Board, tol_mm2: float = 0.01) -> list[Note]:
         for (net, layer) in {(z.net, z.layer) for z in board.zones}:
             if net:
                 by_layer.setdefault(layer, []).append(net)
-        index = {}
-        for layer in sorted(by_layer):
-            nets, geoms = _other_copper(board, layer)
-            index[layer] = (nets, geoms, STRtree(geoms) if geoms else None)
     except Exception as exc:  # noqa: BLE001 - advisory check: report, never fail the load
         return [_failure_note("", exc)]
     out: list[Note] = []
     for layer in sorted(by_layer):
-        nets, geoms, tree = index[layer]
+        try:
+            nets, geoms = _other_copper(board, layer)
+            tree = STRtree(geoms) if geoms else None
+        except Exception as exc:  # noqa: BLE001 - one bad layer must not stop the others
+            out.extend(_failure_note(f" for {zone_net}/{layer}", exc, zone_net, layer)
+                       for zone_net in sorted(by_layer[layer]))
+            continue
         if not geoms:
             continue
         for zone_net in sorted(by_layer[layer]):
