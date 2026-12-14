@@ -14,7 +14,7 @@ export interface Menu { label: string; items: MenuEntry[] }
 const isOff = (it: MenuItem) => !!it.disabled || !!it.hint || !it.onSelect
 
 /** The menu bar: desktop-style menus (click opens, hover switches while one is open, Esc or a click outside closes). */
-export function MenuBar({ caption, menus = [] }: { caption?: string; menus?: Menu[] }) {
+export function MenuBar({ caption, menus = [], onOpen }: { caption?: string; menus?: Menu[]; onOpen?: (label: string) => void }) {
   const [open, setOpen] = useState<{ label: string; x: number; y: number } | null>(null)
   const bar = useRef<HTMLDivElement>(null)
   const drop = useRef<HTMLDivElement>(null)
@@ -34,6 +34,7 @@ export function MenuBar({ caption, menus = [] }: { caption?: string; menus?: Men
   const show = (label: string, el: HTMLElement) => {
     const r = el.getBoundingClientRect()
     setOpen({ label, x: r.left, y: r.bottom })
+    onOpen?.(label)
   }
   const menu = open ? menus.find((m) => m.label === open.label) : undefined
 

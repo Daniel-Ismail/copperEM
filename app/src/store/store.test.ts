@@ -1185,8 +1185,32 @@ describe('KiCad link', () => {
     await s.getState().openBoard('/p/demo.kicad_pcb')
     await s.getState().handoff(SOCK)
     expect(client.count('board.open')).toBe(1) // nothing opened
-    expect(s.getState().link.state).toBe('linked')
+    expect(s.getState().link.state).toBe('other-board')
     expect(s.getState().log.map(l => l.text)).toContain('KiCad board is not saved yet: use Solve live board')
+  })
+
+  test('an unsaved KiCad board is another board when a file board is open', async () => {
+    link.on('link.connect', () => boardAt(null, ''))
+    await s.getState().linkConnect(SOCK)
+    expect(s.getState().link.state).toBe('linked') // no board open in the app
+    await s.getState().openBoard('/p/demo.kicad_pcb')
+    expect(s.getState().link.state).toBe('other-board')
+    await s.getState().handoff(SOCK)
+    expect(s.getState().log.map(l => l.text)).toContain('KiCad board is not saved yet: use Solve live board')
+    await flush()
+    expect(link.count('link.netclasses')).toBe(0) // nothing synced onto the file board
+  })
+
+  test('a live board of an unsaved KiCad board stays linked', async () => {
+    link.on('link.connect', () => boardAt(null, ''))
+    link.on('link.snapshot', () => ({ path: '/tmp/snap/live-aaaaaaaaaaaa.kicad_pcb.zst', sha256: 'a'.repeat(64), bytes: 1, ms: 1 }))
+    client.on('board.open', (p: any) => (p.live ? { ...board, board_id: 'live-aaaaaaaaaaaa', live: true, sha256: 'a'.repeat(64) } : board))
+    await s.getState().openBoard('/p/demo.kicad_pcb')
+    await s.getState().linkConnect(SOCK)
+    expect(s.getState().link.state).toBe('other-board')
+    await s.getState().solveLive()
+    expect(s.getState().project!.board.live).toBe(true)
+    expect(s.getState().link.state).toBe('linked')
   })
 
   test('other-board compares normalised paths, case-insensitive only for Windows paths', async () => {
@@ -1652,10 +1676,11 @@ describe('Solve live board', () => {
     link.on('link.connect', () => ({ kicad_version: '10.0.9', api_version: '10.0.8', board: { name: '', path: null, project_dir: null } }))
     await s.getState().openProject('/p/demo.project.toml')
     await s.getState().handoff(SOCK)
-    expect(s.getState().link.state).toBe('linked')
+    expect(s.getState().link.state).toBe('other-board') // a file board is open
     await s.getState().solveLive()
     expect(client.last('board.open').params.live).toBe(true)
     expect(s.getState().project!.liveSourcePath).toBeUndefined()
+    expect(s.getState().link.state).toBe('linked') // the live board of KiCad's unsaved board
   })
 
   test('live results carry the LIVE badge', async () => {

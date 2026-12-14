@@ -27,13 +27,16 @@ export function KicadPluginDialog({ kicad, onClose, onChanged }: { kicad: KicadP
       if (!alive.current) return
       setDone(true)
       await read()
-      onChanged?.()
-    } catch (e) { if (alive.current) setError(errText(e)) } finally { if (alive.current) setBusy(false) }
+    } catch (e) { if (alive.current) setError(errText(e)) } finally {
+      if (alive.current) setBusy(false)
+      onChanged?.() // whatever the outcome (also after the dialog is closed): the plugin status is read again
+    }
   }
+  const finish = () => { onClose(); onChanged?.() }
   return (
     <div style={{ position: 'fixed', inset: 0, zIndex: 2000, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'rgba(8,9,11,.55)' }}
-      onPointerDown={(e) => { if (e.target === e.currentTarget) onClose() }}>
-      <div role="dialog" aria-modal="true" aria-labelledby={titleId} onKeyDown={(e) => { if (e.key === 'Escape') onClose() }}
+      onPointerDown={(e) => { if (e.target === e.currentTarget) finish() }}>
+      <div role="dialog" aria-modal="true" aria-labelledby={titleId} onKeyDown={(e) => { if (e.key === 'Escape') finish() }}
         style={{ width: 560, maxWidth: 'calc(100vw - 40px)', background: 'var(--panel)', border: '1px solid var(--line)', borderRadius: 4, boxShadow: '0 12px 32px rgba(0,0,0,.5)' }}>
         <div id={titleId} className="ph" style={{ height: 30 }}>Install KiCad plugin</div>
         <div style={{ padding: '10px 14px', fontSize: 12, lineHeight: 1.5, color: 'var(--text)' }}>
@@ -52,7 +55,7 @@ export function KicadPluginDialog({ kicad, onClose, onChanged }: { kicad: KicadP
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, padding: '6px 14px 12px' }}>
           <button type="button" className="btn" disabled={busy || status === null || status.targets.length === 0} onClick={() => void install()}
             style={{ background: '#1F4D7A', borderColor: '#2F6FAE', color: '#EAF4FF', fontWeight: 600 }}>{busy ? 'Installing…' : 'Install'}</button>
-          <button ref={close} type="button" className="btn" onClick={onClose}>Close</button>
+          <button ref={close} type="button" className="btn" onClick={finish}>Close</button>
         </div>
       </div>
     </div>

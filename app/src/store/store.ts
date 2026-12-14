@@ -124,7 +124,7 @@ export interface AppState {
   /** A message the user must see in a dialog (a refused KiCad action); `dismissNotice` closes it. */
   notice: { title: string; text: string } | null
   /** The KiCad add-on install state: `desktop` false where the platform cannot install it (the browser). `null` until read. */
-  plugin: { desktop: boolean; installed: string[] } | null
+  plugin: { desktop: boolean; installed: string[] | null } | null
   /** Cross-probing with KiCad (selections both ways while the link is `linked`). On by default; kept for the session. */
   crossProbe: boolean
   setCrossProbe(on: boolean): void
@@ -311,8 +311,9 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
   const retired = new WeakSet<EngineClient>() // clients the store closed itself (restart): their failures are not stops
   let closeGuard: (() => Promise<boolean>) | null = null
   let republishLink = () => {}
-  let kicadClasses: { boardId: string; classes: Record<string, string> } | null = null // the KiCad net classes of the open board
-  const ncArg = (boardId: string) => (kicadClasses && kicadClasses.boardId === boardId ? { netclasses: kicadClasses.classes } : {})
+  const kicadClasses = new Map<string, Record<string, string>>() // the KiCad net classes by board id, of the current link connection
+  const ncArg = (boardId: string) => { const c = kicadClasses.get(boardId); return c ? { netclasses: c } : {} }
+  let classifySeq = 0 // the newest nets.classify of the user or the KiCad sync: an older one that lands later is dropped
   let refillBusy = false
   let syncHook: (s: AppState, prev: AppState) => void = () => {}
   let solvingLive = false // Solve live board is between its guard and its run
@@ -640,10 +641,12 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
     let linkSeq = 0
     const LINK_CONNECT_TIMEOUT_MS = 30_000
 
-    /** Linked to a KiCad board that is a file other than the open board (and not a live board of it). */
+    /** Linked to a KiCad board other than the open board: a file with another path, or an unsaved board while a file board is open. */
     const otherBoard = (): boolean => {
       const kp = raw.board?.path, p = get().project
-      if (raw.state !== 'linked' || !kp || !p) return false
+      if (raw.state !== 'linked' || !p || !raw.board) return false
+      // KiCad's board has no file yet: only a live board of an unsaved board is that board
+      if (!kp) return !(p.board.live && p.liveSourcePath === undefined)
       if (samePath(p.boardPath, kp)) return false
       return !(p.board.board_id.startsWith('live-') && p.liveSourcePath !== undefined && samePath(p.liveSourcePath, kp))
     }
@@ -739,36 +742,45 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
 
 
     // ---- KiCad net classes and stackup: read once per (board, link connection), never blocking -------------------------
-    const syncDone = new Set<string>()
-    const syncKicad = async (c: LinkClient, boardId: string) => {
+    const syncDone = new Set<string>() // keys of syncs that completed
+    const syncing = new Set<string>() // keys of syncs in flight
+    const syncKicad = async (c: LinkClient, boardId: string): Promise<boolean> => {
       const my = epoch
-      const current = () => linkClient === c && my === epoch && get().project?.board.board_id === boardId
+      const current = () => linkClient === c && my === epoch && get().link.state === 'linked' && get().project?.board.board_id === boardId
       const failed = (what: string, e: unknown) => log('info', `KiCad link: ${what} not read from KiCad: ${msg(e)}`)
       try {
         const { classes } = await c.netclasses()
         if (current() && Object.keys(classes).length > 0) {
-          kicadClasses = { boardId, classes }
-          const p = get().project!
-          const res = await call(() => client.call('nets.classify', { board_id: boardId, overrides: p.overrides, netclasses: classes }))
-          if (current()) set({ classes: res })
+          kicadClasses.set(boardId, classes)
+          const seq = ++classifySeq
+          set({ classifying: true })
+          try {
+            // the overrides of the moment it is sent; a classify started after this one wins
+            const res = await call(() => client.call('nets.classify', { board_id: boardId, overrides: get().project!.overrides, netclasses: classes }))
+            if (current() && seq === classifySeq) set({ classes: res })
+          } finally { if (my === epoch && seq === classifySeq) set({ classifying: false }) }
         }
       } catch (e) { if (current()) failed('net classes', e) }
       try {
         const { layers } = await c.stackup()
-        if (!current()) return
+        if (!current()) return false
         const r = await call(() => client.call('board.compare_stackup', { board_id: boardId, stackup: layers }))
-        if (!current() || r.same) return
-        for (const d of r.differences) log('warn', `Stackup differs from KiCad: ${d}`)
-        set({ stackupDiffers: true })
-      } catch (e) { if (current()) failed('stackup', e) }
+        if (!current()) return false
+        if (!r.same) {
+          for (const d of r.differences) log('warn', `Stackup differs from KiCad: ${d}`)
+          set({ stackupDiffers: true })
+        }
+        return true
+      } catch (e) { if (!current()) return false; failed('stackup', e) }
+      return current()
     }
-    syncHook = (s) => {
-      const c = linkClient, id = s.project?.board.board_id
-      if (!c || !id || s.link.state !== 'linked') return
+    syncHook = () => {
+      const st = get(), c = linkClient, id = st.project?.board.board_id
+      if (!c || !id || st.link.state !== 'linked') return
       const key = `${id}|${linkSeq}`
-      if (syncDone.has(key)) return
-      syncDone.add(key)
-      void syncKicad(c, id)
+      if (syncDone.has(key) || syncing.has(key)) return
+      syncing.add(key)
+      void syncKicad(c, id).then(done => { if (done) syncDone.add(key) }, () => {}).finally(() => { syncing.delete(key) })
     }
 
     // ---- actions on KiCad: each only from a user's button or menu item ------------------------------------------------
@@ -779,17 +791,27 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       cpLastSent = null; cpLastReq = new Set(uuids) // KiCad showing this back is not a selection to apply
       try { await c.select({ uuids, zoom: true }) } catch (e) { log('error', `Select in KiCad failed: ${msg(e)}`) }
     }
+    let pluginErr = ''
     const refreshPlugin = async () => {
+      const k = platform.kicad!
+      if (k.desktop === false) { set({ plugin: { desktop: false, installed: [] } }); return }
       try {
-        const r = await platform.kicad!.pluginStatus()
+        const r = await k.pluginStatus()
+        pluginErr = ''
         set({ plugin: { desktop: true, installed: r.installed } })
-      } catch { set({ plugin: { desktop: false, installed: [] } }) }
+      } catch (e) {
+        // still the desktop app: the status is unknown (Remove stays enabled and reports what it finds)
+        if (msg(e) !== pluginErr) log('info', `KiCad plugin status not read: ${msg(e)}`)
+        pluginErr = msg(e)
+        set({ plugin: { desktop: true, installed: null } })
+      }
     }
 
     const wireBoard = (b: { name: string; path: string | null } | null | undefined) => (b ? { name: b.name, path: b.path } : undefined)
 
     const dropLink = () => {
       linkSeq++
+      kicadClasses.clear()
       for (const f of linkOff) f()
       linkOff = []
       const c = linkClient
@@ -870,7 +892,8 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       },
       camera: null, fitZoom: null, zoomRequest: null, tool: 'select', selection: EMPTY_SELECTION, activeRail: 0, railResults: [],
       dc: { stale: false }, pdn: { stale: false }, probes: [], log: [], staleBanner: false, staleReason: 'edit', cursor: null, hint: '', link: { state: 'off', unsupported: [] }, crossProbe: true,
-      refilling: false, stackupDiffers: false, notice: null, plugin: null,
+      refilling: false, stackupDiffers: false, notice: null,
+      plugin: platform.kicad && platform.kicad.desktop !== false ? null : { desktop: false, installed: [] }, // the platform is known at once
       diskChange: false, opening: false,
 
       openProject: path => opened('open project', openWith(async () => {
@@ -948,9 +971,10 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       async classify() {
         const p = get().project, my = epoch
         if (!p) return
+        const seq = ++classifySeq
         try {
           const classes = await call(() => client.call('nets.classify', { board_id: p.board.board_id, overrides: p.overrides, ...ncArg(p.board.board_id) }))
-          if (my === epoch) set({ classes })
+          if (my === epoch && seq === classifySeq) set({ classes })
         } catch (e) { log('error', `classify failed: ${msg(e)}`) }
       },
 
@@ -960,15 +984,16 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         mutate(p => ({ ...p, overrides: { ...p.overrides, ...map } }))
         const p = get().project, my = epoch
         if (!p) return
+        const seq = ++classifySeq
         set({ classifying: true })
         try {
           const classes = await call(() => client.call('nets.classify', { board_id: p.board.board_id, overrides: p.overrides, ...ncArg(p.board.board_id) }))
-          if (my === epoch) set({ classes })
+          if (my === epoch && seq === classifySeq) set({ classes })
         } catch (e) {
           log('error', `classify failed: ${msg(e)}`)
           throw e
         } finally {
-          if (my === epoch) set({ classifying: false })
+          if (my === epoch && seq === classifySeq) set({ classifying: false })
         }
       },
 
@@ -1110,7 +1135,8 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       selectInKicad: selectIn,
       async selectTopVias() {
         if (!kicadReady()) return
-        const vias = topVias(get().dc.result?.vias ?? [])
+        const { dc, geometry } = get()
+        const vias = topVias(dc.result && dc.forGeometry === geometry ? dc.result.vias : []) // never the vias of a result drawn for other geometry
         if (vias.length === 0) { log('info', 'No vias with a KiCad item to select in the DC result'); return }
         await selectIn(vias.map(v => v.uuid))
       },
@@ -1124,7 +1150,14 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
           else log('error', `Refill zones in KiCad failed: ${msg(e)}`)
         } finally { refillBusy = false; set({ refilling: false }) }
         if (!ok) return
-        if (get().project?.board.board_id.startsWith('live-')) { log('info', 'Zones refilled in KiCad: solving the live board again'); await get().solveLive() }
+        if (get().project?.board.board_id.startsWith('live-')) {
+          log('info', 'Zones refilled in KiCad: solving the live board again')
+          const now = get()
+          const why = !linkClient || (now.link.state !== 'linked' && now.link.state !== 'other-board') ? 'KiCad is no longer linked'
+            : solvingLive || now.running || now.opening || opens > 0 ? 'another run or open is in progress' : null
+          if (why) log('info', `Solve live board skipped: ${why}`)
+          else await get().solveLive()
+        }
         else log('info', 'Zones refilled in KiCad: save the board in KiCad to update the file')
       },
       async placeMarkers() {
@@ -1150,7 +1183,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       refreshPlugin: () => (platform.kicad ? refreshPlugin() : Promise.resolve(void set({ plugin: { desktop: false, installed: [] } }))),
       async removePlugin() {
         const k = platform.kicad
-        if (!k || (get().plugin?.installed.length ?? 0) === 0) return
+        if (!k || get().plugin?.installed?.length === 0) return
         try {
           const r = await k.removePlugin()
           log('info', r.removed.length ? `Removed KiCad plugin: ${r.removed.join(', ')}` : 'KiCad plugin: nothing to remove')
@@ -1159,7 +1192,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       },
       async solveLive() {
         const kicad = platform.kicad, c = linkClient, st = get()
-        if (!kicad || !c || solvingLive || st.running || st.opening || opens > 0) return
+        if (!kicad || !c || solvingLive || refillBusy || st.running || st.opening || opens > 0) return
         if (st.link.state !== 'linked' && st.link.state !== 'other-board') return
         solvingLive = true
         set({ running: 'live' }) // Run all, Export and Solve live are unavailable until the live board is open
@@ -1211,6 +1244,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         // Invalidate first: a connect still in flight must not end `linked`, and a start still pending stops its own process.
         const c = linkClient
         linkSeq++
+        kicadClasses.clear()
         for (const f of linkOff) f()
         linkOff = []
         linkClient = null; linkSocket = null

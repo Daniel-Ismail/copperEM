@@ -76,7 +76,7 @@ const selects = () => link.sent.filter(m => m.method === 'link.select').map(m =>
 describe('findings to KiCad', () => {
   beforeEach(() => mk())
 
-  test('select in KiCad sends the finding items', async () => {
+  test('select in KiCad sends the finding\'s items', async () => {
     await linked()
     await s.getState().selectInKicad(['u1', 'u2'])
     expect(selects().at(-1)).toEqual({ uuids: ['u1', 'u2'], zoom: true })
@@ -111,6 +111,19 @@ describe('findings to KiCad', () => {
     const n = link.count('link.select')
     await s.getState().selectTopVias()
     expect(link.count('link.select')).toBe(n)
+  })
+})
+
+describe('top vias and geometry', () => {
+  beforeEach(() => mk())
+  test('top vias is disabled or sends nothing when the shown result is for other geometry', async () => {
+    client.on('dc.result', dcWire({ vias: [via(1, 1), via(2, 3)] }))
+    await linked()
+    await s.getState().runDc()
+    s.setState({ geometry: { ...s.getState().geometry } }) // the geometry the result was solved on is gone
+    expect(s.getState().dc.forGeometry).not.toBe(s.getState().geometry)
+    await s.getState().selectTopVias()
+    expect(link.count('link.select')).toBe(0)
   })
 })
 
@@ -161,6 +174,34 @@ describe('refill', () => {
     expect(s.getState().running).toBe('dc')
     await s.getState().refillZones()
     expect(link.count('link.refill')).toBe(0)
+  })
+
+  test('refill then a Solve live that cannot run says why', async () => {
+    await linked()
+    await s.getState().solveLive()
+    let done!: () => void
+    link.on('link.refill', () => new Promise(res => { done = () => res({ ms: 1 }) }) as any)
+    const a = s.getState().refillZones()
+    await flush()
+    client.on('dc.result', () => new Promise(() => {}))
+    void s.getState().runDc()
+    await flush()
+    expect(s.getState().running).toBe('dc')
+    const snaps = link.count('link.snapshot')
+    done(); await a
+    expect(link.count('link.snapshot')).toBe(snaps)
+    expect(logs().filter(l => l.level === 'info' && l.text.startsWith('Solve live board skipped: ')).length).toBe(1)
+  })
+
+  test('Solve live board does nothing while a refill runs', async () => {
+    await linked()
+    let done!: () => void
+    link.on('link.refill', () => new Promise(res => { done = () => res({ ms: 1 }) }) as any)
+    const a = s.getState().refillZones()
+    await flush()
+    await s.getState().solveLive()
+    expect(link.count('link.snapshot')).toBe(0)
+    done(); await a
   })
 
   test('refill timeout and failure are logged', async () => {
@@ -288,6 +329,57 @@ describe('net classes and stackup', () => {
     expect(link.count('link.stackup')).toBe(2)
   })
 
+  test('opening another board while linked does not sync KiCad\'s data onto it', async () => {
+    link.on('link.netclasses', { classes: { VDD: 'Power' } })
+    client.on('board.compare_stackup', { same: false, differences: ['x'] })
+    await linked()
+    await vi.waitFor(() => expect(s.getState().stackupDiffers).toBe(true))
+    expect(link.count('link.netclasses')).toBe(1)
+    client.on('board.open', { ...board, board_id: 'b2' })
+    await s.getState().openBoard('/q/other.kicad_pcb')
+    await flush(); await flush()
+    expect(s.getState().link.state).toBe('other-board')
+    expect(link.count('link.netclasses')).toBe(1)
+    expect(link.count('link.stackup')).toBe(1)
+    expect(client.calls.filter(m => m.method === 'nets.classify' && (m.params as any).board_id === 'b2' && (m.params as any).netclasses).length).toBe(0)
+    expect(s.getState().stackupDiffers).toBe(false)
+  })
+
+  test('re-opening a synced board keeps its KiCad net classes', async () => {
+    link.on('link.netclasses', { classes: { VDD: 'Power' } })
+    await linked()
+    await vi.waitFor(() => expect(client.count('nets.classify')).toBe(2))
+    await s.getState().solveLive() // a live board: another board id
+    await flush()
+    expect(s.getState().project!.board.board_id).toBe('live-aaaaaaaaaaaa')
+    await s.getState().openBoard('/p/demo.kicad_pcb') // board b1 again: its key was synced already
+    await flush()
+    expect(s.getState().project!.board.board_id).toBe('b1')
+    expect(client.last('nets.classify').params.board_id).toBe('b1')
+    expect(client.last('nets.classify').params.netclasses).toEqual({ VDD: 'Power' })
+    await s.getState().classify()
+    expect(client.last('nets.classify').params.netclasses).toEqual({ VDD: 'Power' })
+  })
+
+  test('a sync classify never overwrites a newer override classify', async () => {
+    link.on('link.netclasses', { classes: { VDD: 'Power' } })
+    const row = (cls: string) => board.nets.map(n => ({ net: n, cls, rule: 6, reason: 'x', confirmed: false }))
+    let n = 0, release!: () => void
+    client.on('nets.classify', () => {
+      n++
+      if (n === 2) return new Promise(res => { release = () => res(row('old')) }) // the sync's classify
+      return row(n === 1 ? 'initial' : 'new')
+    })
+    await linked()
+    await vi.waitFor(() => expect(n).toBe(2))
+    expect(s.getState().classifying).toBe(true)
+    await s.getState().overrideClasses({ VDD: 'power' as never })
+    expect(s.getState().classes[0].cls).toBe('new')
+    release(); await flush(); await flush()
+    expect(s.getState().classes[0].cls).toBe('new')
+    expect(s.getState().classifying).toBe(false)
+  })
+
   test('an unsupported call is logged once at info and solving goes on', async () => {
     link.fail('link.netclasses', 2003, 'not supported by this KiCad')
     link.fail('link.stackup', 2003, 'not supported by this KiCad')
@@ -313,9 +405,28 @@ describe('plugin status', () => {
     expect(has('info', 'Removed KiCad plugin: /k/10.0/3rdparty/plugins/dev.copperem.kicad')).toBe(true)
   })
 
-  test('a platform without the plugin calls is not desktop', async () => {
-    mk({ pluginStatus: async () => { throw new Error('desktop app only') } })
+  test('a platform without KiCad support is not desktop from the start', () => {
+    mk()
+    const bare = createAppStore(client.asClient(), { openFileDialog: async () => null, saveFileDialog: async () => null, watchFile: async () => () => {}, printReport: async () => {} })
+    expect(bare.getState().plugin).toEqual({ desktop: false, installed: [] })
+  })
+
+  test('a status error does not show the desktop hint on desktop', async () => {
+    mk({ pluginStatus: async () => { throw new Error('config folder not readable') } })
     await s.getState().refreshPlugin()
-    expect(s.getState().plugin).toEqual({ desktop: false, installed: [] })
+    const pl = s.getState().plugin!
+    expect(pl.desktop).toBe(true)
+    expect(pl.installed).toBeNull() // unknown: Remove stays enabled and reports what it finds
+    expect(logs().filter(l => l.level === 'info' && l.text.includes('config folder not readable')).length).toBe(1)
+    await s.getState().refreshPlugin()
+    expect(logs().filter(l => l.text.includes('config folder not readable')).length).toBe(1)
+  })
+
+  test('Remove runs when the status is unknown', async () => {
+    const removePlugin = vi.fn(async () => ({ removed: [] as string[] }))
+    mk({ pluginStatus: async () => { throw new Error('boom') }, removePlugin })
+    await s.getState().refreshPlugin()
+    await s.getState().removePlugin()
+    expect(removePlugin).toHaveBeenCalledTimes(1)
   })
 })

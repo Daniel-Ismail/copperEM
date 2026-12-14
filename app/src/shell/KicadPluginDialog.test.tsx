@@ -42,3 +42,28 @@ test('a platform without plugin support shows the reason and Install is disabled
   await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('desktop app only'))
   expect((screen.getByRole('button', { name: 'Install' }) as HTMLButtonElement).disabled).toBe(true)
 })
+
+test('closing the dialog mid-install refreshes the status', async () => {
+  let finish!: () => void
+  const k = mk({ installPlugin: vi.fn(() => new Promise<{ installed: string[] }>(res => { finish = () => res({ installed: [T1] }) })) })
+  const changed = vi.fn(), closed = vi.fn()
+  render(<KicadPluginDialog kicad={k} onClose={closed} onChanged={changed} />)
+  await screen.findByText(T1)
+  fireEvent.click(screen.getByRole('button', { name: 'Install' }))
+  await screen.findByRole('button', { name: 'Installing…' })
+  expect(changed).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+  expect(closed).toHaveBeenCalledTimes(1)
+  expect(changed).toHaveBeenCalledTimes(1)
+  finish()
+})
+
+test('a failed install refreshes the status too', async () => {
+  const k = mk({ installPlugin: async () => { throw new Error('permission denied') } })
+  const changed = vi.fn()
+  render(<KicadPluginDialog kicad={k} onClose={() => {}} onChanged={changed} />)
+  await screen.findByText(T1)
+  fireEvent.click(screen.getByRole('button', { name: 'Install' }))
+  await screen.findByRole('alert')
+  expect(changed).toHaveBeenCalled()
+})
