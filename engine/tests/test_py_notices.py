@@ -74,11 +74,36 @@ def test_spdx_or_needs_one_branch_and_needs_all(tmp_path, monkeypatch):
     assert mod.spdx_ok("PSF-2.0", mod.load_allowlist()["allowed"] + mod.load_allowlist()["python_extra"])
 
 
-def test_legacy_licence_names_map_and_classifier_lists_are_alternatives(tmp_path, monkeypatch):
+def test_legacy_licence_names_map(tmp_path, monkeypatch):
     mod, bad = _check_fake(tmp_path, monkeypatch, "legacy", Classifier=["License :: OSI Approved :: MIT License"])
     assert bad == []
     mod, bad = _check_fake(tmp_path, monkeypatch, "legacy2", Classifier=["License :: OSI Approved :: GNU General Public License v3 (GPLv3)"])
     assert [b[0] for b in bad] == ["legacy2"]
+
+
+MIT_C = "License :: OSI Approved :: MIT License"
+APACHE_C = "License :: OSI Approved :: Apache Software License"
+GPL_C = "License :: OSI Approved :: GNU General Public License v3 (GPLv3)"
+
+
+def test_without_a_licence_expression_every_licence_classifier_must_be_allowed(tmp_path, monkeypatch):
+    # classifiers are not alternatives: MIT next to GPL does not make the package MIT
+    mod, bad = _check_fake(tmp_path, monkeypatch, "mitgpl", Classifier=[MIT_C, GPL_C])
+    assert [b[0] for b in bad] == ["mitgpl"] and "GNU General Public License" in bad[0][2]
+    mod, bad = _check_fake(tmp_path, monkeypatch, "gplmit", Classifier=[GPL_C, MIT_C])
+    assert [b[0] for b in bad] == ["gplmit"]
+    mod, bad = _check_fake(tmp_path, monkeypatch, "mitapache", Classifier=[MIT_C, APACHE_C, "Programming Language :: Python"])
+    assert bad == []
+
+
+def test_a_short_licence_field_does_not_hide_a_disallowed_classifier(tmp_path, monkeypatch):
+    mod, bad = _check_fake(tmp_path, monkeypatch, "fieldmit", License="MIT", Classifier=[MIT_C, GPL_C])
+    assert [b[0] for b in bad] == ["fieldmit"]
+    mod, bad = _check_fake(tmp_path, monkeypatch, "fieldor", License="MIT OR Apache-2.0", Classifier=[MIT_C, APACHE_C])
+    assert bad == []
+    # a License-Expression is the package's own SPDX statement: its OR is honoured and classifiers are not consulted
+    mod, bad = _check_fake(tmp_path, monkeypatch, "exprdual", **{"License-Expression": "MIT OR GPL-3.0-only", "Classifier": [MIT_C, GPL_C]})
+    assert bad == []
 
 
 def test_known_exception_is_listed_with_its_reason():
