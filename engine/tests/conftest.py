@@ -58,6 +58,15 @@ def pytest_collection_modifyitems(config, items):
             item.add_marker(skip)
 
 
+# Screenshots and (masked) KiCad logs of the rig runs, for debugging a CI run: never a file that holds KiCad's token.
+RIG_ARTIFACTS = Path(os.environ.get("KICAD_RIG_ARTIFACTS") or ROOT / "app" / "test-results" / "kicad-rig")
+
+
+@pytest.fixture(scope="session")
+def rig_artifacts() -> Path:
+    return RIG_ARTIFACTS
+
+
 def _rig_module():
     if "kicad_rig_mod" not in sys.modules:
         spec = importlib.util.spec_from_file_location("kicad_rig_mod", ROOT / "tools" / "kicad-rig" / "rig.py")
@@ -75,6 +84,7 @@ def kicad_rig(tmp_path_factory):
     board.write_bytes((ROOT / "examples" / "demo-kicad10" / "demo.kicad_pcb").read_bytes())
     with _rig_module().KicadRig(board) as rig:
         yield rig
+        rig.dump(RIG_ARTIFACTS, "kicad-rig")
 
 
 @pytest.fixture(scope="session")
@@ -87,3 +97,4 @@ def kicad_rig_cmts(tmp_path_factory):
     board.write_text(strip_zone_fill(text, IN1_GND_ZONE), encoding="utf-8")
     with _rig_module().KicadRig(board) as rig:
         yield rig
+        rig.dump(RIG_ARTIFACTS, "kicad-rig-cmts")
