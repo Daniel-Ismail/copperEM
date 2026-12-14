@@ -429,7 +429,7 @@ class Server:
             tmp.write_text(html, encoding="utf-8")
             os.replace(tmp, out)
         except OSError as e:
-            raise RpcError(FILE_ERROR, f"cannot write {str(path)!r}: {e.strerror or e}") from e
+            raise RpcError(FILE_ERROR, f"cannot write '{path}': {e.strerror or e}") from e
         finally:
             try:
                 tmp.unlink(missing_ok=True)

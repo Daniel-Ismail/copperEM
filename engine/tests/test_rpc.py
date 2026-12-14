@@ -1,5 +1,6 @@
 import base64
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -453,7 +454,9 @@ def test_report_export_rejects_a_dc_job_of_another_board(tmp_path):
 
 
 def test_report_export_creates_directories_and_maps_file_errors(tmp_path):
-    blocker = tmp_path / "file"
+    # The message must quote the path as the user typed it. On POSIX a backslash in the name exercises the same
+    # escaping a Windows path meets (a repr() would double it); on Windows the separators already do.
+    blocker = tmp_path / ("file" if os.sep == "\\" else "fi\\le")
     blocker.write_text("x")
     with Server() as s:
         b = s.call("board.open", path=str(DEMO))
