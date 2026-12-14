@@ -18,6 +18,8 @@ export interface RpcOptions {
   makeError: (code: number, message: string) => Error
   onNotification: (method: string, params: any) => void
   log?: (l: LogLine) => void
+  /** The level of the "<label> stopped" line for a stop nobody asked for (default `error`: the engine). */
+  stopLevel?: LogLine['level']
 }
 
 export class RpcCore {
@@ -83,7 +85,7 @@ export class RpcCore {
     this.stopReason = reason
     const label = this.o.label
     // The client owns the one "<label> stopped" line, for a stop nobody asked for (the reason carries the exit code).
-    if (!this.deliberate) this.o.log?.({ t: Date.now(), level: 'error', text: `${label} stopped: ${reason}` })
+    if (!this.deliberate) this.o.log?.({ t: Date.now(), level: this.o.stopLevel ?? 'error', text: `${label} stopped: ${reason}` })
     const all = [...this.pending.values()]
     this.pending.clear()
     for (const e of all) {

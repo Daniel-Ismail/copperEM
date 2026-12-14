@@ -1095,10 +1095,12 @@ describe('KiCad link', () => {
   let starts: string[]
   let live: FakeLink // the newest link process started
   let guard: ReturnType<typeof vi.fn<() => Promise<boolean>>>
+  let events: string[] // `start` / `stop` in the order the platform was asked
   const mk = () => {
-    link = new FakeLink(); starts = []
+    link = new FakeLink(); starts = []; events = []
     const p: Platform = { ...platform, kicad: {
-      startLink: async (sock: string) => { starts.push(sock); live = starts.length === 1 ? link : link.fork(); return live },
+      startLink: async (sock: string) => { events.push('start'); starts.push(sock); live = starts.length === 1 ? link : link.fork(); return live },
+      stopLink: async () => { events.push('stop') },
       onHandoff: () => () => {},
       pluginStatus: async () => ({ installed: [], targets: [] }), installPlugin: async () => ({ installed: [] }), removePlugin: async () => ({ removed: [] }),
       snapshotDir: async () => '/tmp/snap',
@@ -1260,6 +1262,94 @@ describe('KiCad link', () => {
     live.notify('link.state', { state: 'lost' })
     await s.getState().handoff('ipc:///tmp/kicad/other.sock')
     expect(starts).toHaveLength(3)
+  })
+
+  test('same-socket handoff while other-board opens KiCad\'s board', async () => {
+    await s.getState().openBoard('/p/demo.kicad_pcb')
+    await s.getState().handoff(SOCK)
+    live.notify('link.state', { state: 'linked', kicad_version: '10.0.9', board: { name: 'b.kicad_pcb', path: '/p/b.kicad_pcb', project_dir: '/p' } })
+    expect(s.getState().link.state).toBe('other-board')
+    await s.getState().handoff(SOCK) // the same socket: no reconnect, but KiCad's board opens
+    expect(starts).toEqual([SOCK])
+    expect(client.last('board.open').params.path).toBe('/p/b.kicad_pcb')
+    expect(s.getState().link.state).toBe('linked')
+  })
+
+  test('same-socket handoff after a cancelled unsaved-changes prompt asks again', async () => {
+    await s.getState().openProject('/p/demo.project.toml')
+    s.getState().updateRail(0, { voltage: 0.9 })
+    await s.getState().handoff(SOCK)
+    live.notify('link.state', { state: 'linked', kicad_version: '10.0.9', board: { name: 'b.kicad_pcb', path: '/p/b.kicad_pcb', project_dir: '/p' } })
+    guard.mockResolvedValueOnce(false)
+    await s.getState().handoff(SOCK)
+    expect(client.count('board.open')).toBe(0)
+    await s.getState().handoff(SOCK)
+    expect(guard).toHaveBeenCalledTimes(2)
+    expect(client.last('board.open').params.path).toBe('/p/b.kicad_pcb')
+    expect(starts).toEqual([SOCK])
+  })
+
+  test('a hand-off does not stop the link before starting it', async () => {
+    await s.getState().handoff(SOCK)
+    await s.getState().handoff('ipc:///tmp/kicad/other.sock')
+    expect(events).toEqual(['start', 'start'])
+  })
+
+  test('link crash while connecting ends lost with one log line', async () => {
+    link.hang('link.connect')
+    const p = s.getState().linkConnect(SOCK)
+    await flush()
+    live.exit('link exited (code 1)')
+    await p
+    expect(s.getState().link).toMatchObject({ state: 'lost', error: 'link exited (code 1)' })
+    const lines = s.getState().log.filter(l => /link/i.test(l.text))
+    expect(lines).toHaveLength(1)
+    expect(lines[0].level).toBe('warn')
+    expect(s.getState().engine.status).toBe('ready')
+  })
+
+  test('connect timeout ends off and a later handoff connects', async () => {
+    vi.useFakeTimers()
+    try {
+      link.hang('link.connect')
+      const p = s.getState().linkConnect(SOCK)
+      await vi.advanceTimersByTimeAsync(30_000)
+      await p
+      expect(s.getState().link).toMatchObject({ state: 'off', error: 'KiCad link did not answer' })
+      expect(events).toContain('stop')
+      expect(s.getState().log.filter(l => l.text === 'KiCad link: the link did not answer within 30 s' && l.level === 'warn')).toHaveLength(1)
+      link.on('link.connect', () => boardAt('/p/demo.kicad_pcb', 'demo.kicad_pcb'))
+      await s.getState().handoff(SOCK)
+      expect(starts).toEqual([SOCK, SOCK])
+      expect(s.getState().link.state).toBe('linked')
+    } finally { vi.useRealTimers() }
+  })
+
+  test('disconnect while connecting ends off and stops the late link', async () => {
+    let release!: () => void
+    const late = new Promise<void>(r => { release = r })
+    const base = (platform as any).kicad
+    const k: Platform['kicad'] = { ...base, startLink: async (sock: string) => { events.push('start'); starts.push(sock); await late; live = link; return link }, stopLink: async () => { events.push('stop') } }
+    s = createAppStore(client.asClient(), { ...platform, kicad: k } as Platform)
+    const p = s.getState().linkConnect(SOCK)
+    await flush()
+    expect(s.getState().link.state).toBe('connecting')
+    await s.getState().linkDisconnect()
+    expect(s.getState().link.state).toBe('off')
+    release()
+    await p
+    await flush()
+    expect(s.getState().link.state).toBe('off')
+    expect(link.count('link.connect')).toBe(0)
+    expect(events.at(-1)).toBe('stop') // the process started after the disconnect is stopped
+  })
+
+  test('link stderr lines reach the solver log at info level', async () => {
+    const base = (platform as any).kicad
+    const k: Platform['kicad'] = { ...base, startLink: async (_s: string, onLog?: (l: string) => void) => { onLog?.('connecting to ipc:///x'); return link } }
+    s = createAppStore(client.asClient(), { ...platform, kicad: k } as Platform)
+    await s.getState().linkConnect(SOCK)
+    expect(s.getState().log.find(l => l.text === 'KiCad link: connecting to ipc:///x')?.level).toBe('info')
   })
 
   test('linkDisconnect drops the link and returns to off', async () => {
