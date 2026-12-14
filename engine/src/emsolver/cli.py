@@ -1,0 +1,128 @@
+"""Command line: emsolver run | classify | validate | serve."""
+
+from __future__ import annotations
+
+import argparse
+import sys
+import time
+from pathlib import Path
+
+from . import __version__
+from .classify import classify
+from .dc import DcSetupError
+from .io.kicad import KicadFormatError, load_kicad_pcb
+from .pipeline import run_rail
+from .project import ProjectError, load_project
+from .notes import severity_of
+from .results import save_results, validation_status
+
+SETUP_ERRORS = (DcSetupError, KicadFormatError, ProjectError, FileNotFoundError)
+
+
+def _fmt_mv(v: float) -> str:
+    return f"{v * 1e3:.1f} mV"
+
+
+def cmd_run(args) -> int:
+    """Exit codes: 0 every check passes and the result is validated; 1 a design check fails;
+    2 setup or input error; 3 every check passes but the result is not validated (mesh not
+    converged, unconfirmed models, cell cap, input assumptions: see validation_status)."""
+    t0 = time.perf_counter()
+    try:
+        project = load_project(args.project)
+        board = load_kicad_pcb(project.board_path)
+        cls = classify(board, project.overrides)
+        dc, pdn = {}, {}
+        for spec in project.rails:
+            dc[spec.net], pdn[spec.net] = run_rail(board, spec)
+    except SETUP_ERRORS as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    out = Path(args.output) if args.output else project.path.parent / "results"
+    save_results(out, project, board, dc, pdn, cls)
+    failed = False
+    for net in dc:
+        d, p = dc[net], pdn[net]
+        worst = max(d.solution.load_drops, key=d.solution.load_drops.get) if d.solution.load_drops else "-"
+        verdict = "PASS" if d.passed else "FAIL"
+        failed |= d.passed is False
+        conv = f"converged, delta {d.delta * 100:.1f} %" if d.converged else "NOT CONVERGED"
+        print(f"{net}  DC   worst drop {_fmt_mv(d.solution.max_drop)} at {worst} "
+              f"(band {_fmt_mv(d.band[0])} to {_fmt_mv(d.band[1])}), budget {_fmt_mv(d.budget_v)}: {verdict}  [{conv}]")
+        m1, m3 = p.markers["M1"], p.markers["M3"]
+        if m1 is None:
+            pv = f"PASS: |Z| <= {p.z_target * 1e3:.2f} mOhm up to {p.f_max / 1e6:.0f} MHz"
+        else:
+            failed = True
+            pv = (f"FAIL: |Z| = {m1[1] * 1e3:.2f} mOhm at {m1[0] / 1e6:.3g} MHz exceeds Z_target "
+                  f"{p.z_target * 1e3:.2f} mOhm")
+        print(f"{' ' * len(net)}  PDN  {pv}" + (f"; first plane mode {m3[0] / 1e6:.0f} MHz" if m3 else ""))
+        if p.unconfirmed:
+            fields = {d.name: d.unconfirmed_fields for d in p.decaps}
+            names = [f"{n} ({', '.join(fields[n])})" if fields.get(n) else n for n in p.unconfirmed]
+            print(f"{' ' * len(net)}       unconfirmed models: {', '.join(names)}")
+    for w in board.warnings:
+        print(f"warning [{severity_of(w)}]: {w}", file=sys.stderr)
+    for net in dc:
+        for kind, ws in (("DC", dc[net].warnings), ("PDN", pdn[net].warnings)):
+            for w in ws:
+                print(f"warning [{severity_of(w)}]: {net} {kind}: {w}", file=sys.stderr)
+    status = validation_status(dc, pdn, board.warnings)
+    print(f"results: {out}", file=sys.stderr)
+    print(f"time: {time.perf_counter() - t0:.1f} s", file=sys.stderr)
+    if failed:
+        return 1
+    if status != "validated":
+        print(f"not validated ({status.removeprefix('unvalidated: ')}): not sign-off grade", file=sys.stderr)
+        return 3
+    return 0
+
+
+def cmd_classify(args) -> int:
+    try:
+        board = load_kicad_pcb(args.board)
+    except SETUP_ERRORS as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    for net, c in sorted(classify(board).items()):
+        print(f"{net:24s} {c.cls:11s} rule {c.rule}  {c.reason}")
+    return 0
+
+
+def cmd_validate(args) -> int:
+    root = Path(__file__).resolve().parents[3] / "validation"
+    if not root.is_dir():
+        print("error: validation suite not found (run from a source checkout)", file=sys.stderr)
+        return 2
+    import pytest
+
+    return int(pytest.main([str(root), "-q"]))
+
+
+def cmd_serve(args) -> int:
+    from .rpc import serve
+
+    return serve(sys.stdin, sys.stdout)
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="emsolver", description="PCB DC IR-drop and PDN impedance engine")
+    ap.add_argument("--version", action="version", version=f"emsolver {__version__}")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    r = sub.add_parser("run", help="solve every rail in a project file")
+    r.add_argument("project")
+    r.add_argument("-o", "--output", help="output folder (default: results/ next to the project)")
+    r.set_defaults(fn=cmd_run)
+    c = sub.add_parser("classify", help="classify the nets of a board")
+    c.add_argument("board")
+    c.set_defaults(fn=cmd_classify)
+    v = sub.add_parser("validate", help="run the validation suite")
+    v.set_defaults(fn=cmd_validate)
+    s = sub.add_parser("serve", help="JSON-RPC over stdio (for the desktop app and KiCad bridge)")
+    s.set_defaults(fn=cmd_serve)
+    args = ap.parse_args(argv)
+    return args.fn(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

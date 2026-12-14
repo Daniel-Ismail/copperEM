@@ -1,0 +1,228 @@
+"""Synthetic boards with closed-form answers, shared by the validation suite and unit tests.
+
+All dimensions in metres. Boards are built directly as emsolver.model objects, so these
+cases test the solvers, not the KiCad importer.
+"""
+
+from __future__ import annotations
+
+from emsolver.model import Board, CopperLayer, Dielectric, Stackup
+
+
+def two_layer_stackup(t_top: float = 35e-6, t_bot: float = 35e-6, gap: float = 1.5e-3, eps_r: float = 4.5) -> Stackup:
+    return Stackup([CopperLayer("F.Cu", 0, t_top), CopperLayer("B.Cu", 1, t_bot)], [Dielectric(gap, eps_r, 0.02)])
+
+
+def board_with(*, pads=(), tracks=(), arcs=(), vias=(), zones=(), footprints=(), stackup: Stackup | None = None,
+               nets=None) -> Board:
+    """Assemble a Board from parts; nets default to every net used by the parts."""
+    st = stackup or two_layer_stackup()
+    if nets is None:
+        seen: dict[str, None] = {}
+        for item in (*pads, *tracks, *arcs, *vias, *zones):
+            if item.net:
+                seen[item.net] = None
+        nets = list(seen)
+    return Board("<synthetic>", "0" * 64, [], st, list(nets), list(pads), list(tracks), list(arcs), list(vias),
+                 list(zones), list(footprints), [])
+
+
+# ---- closed-form DC cases -------------------------------------------------------------
+# Imported lazily so the builders above stay usable before the DC solver exists.
+
+import math  # noqa: E402
+
+from shapely.geometry import Point  # noqa: E402
+
+from emsolver.model import Pad, Via, Zone  # noqa: E402
+
+
+def _rail(net, source_ref, sink_refs, current=1.0, voltage=1.0):
+    from emsolver.dc import Rail, Terminal
+    return Rail(net, Terminal(source_ref, voltage=voltage), [Terminal(r, current=current / len(sink_refs)) for r in sink_refs])
+
+
+def _rect_ring(x0, y0, x1, y1):
+    return [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+
+
+def strip_board(L: float, w: float, t: float, contact: float = 0.1e-3):
+    """Uniform strip, contacts of width `contact` centred at x = 0 and x = L spanning the full width.
+    A contact is an equipotential, so the closed form is R = rho * (L - contact) / (w * t): the
+    copper between the contacts' inner edges."""
+    st = two_layer_stackup(t_top=t)
+    zone = Zone("N", "F.Cu", [_rect_ring(-contact / 2, 0, L + contact / 2, w)])
+    pads = [Pad("J1", "1", "N", ("F.Cu",), "rect", (0.0, w / 2), (contact, w), 0.0),
+            Pad("J2", "1", "N", ("F.Cu",), "rect", (L, w / 2), (contact, w), 0.0)]
+    return board_with(pads=pads, zones=[zone], stackup=st), _rail("N", "J1", ["J2"])
+
+
+def annulus_board(a: float, b: float, t: float, n_ring: int = 256, ring_w: float = 0.5e-3):
+    """Disc of radius b + ring_w. Sink: centre pad of radius a. Source: n_ring contiguous pads
+    forming a ring from radius b to b + ring_w (all at the source voltage, so the ring is an
+    equipotential). Closed form: R = ln(b / a) / (2 pi sigma t)."""
+    st = two_layer_stackup(t_top=t)
+    disc = Point(0, 0).buffer(b + ring_w, quad_segs=512)
+    zone = Zone("N", "F.Cu", [list(disc.exterior.coords)[:-1]])
+    pads = [Pad("U1", "1", "N", ("F.Cu",), "circle", (0.0, 0.0), (2 * a, 2 * a), 0.0)]
+    rc = b + ring_w / 2
+    seg = 2 * math.pi * rc / n_ring * 1.02  # slight overlap: no gaps between ring pads
+    for k in range(n_ring):
+        th = 2 * math.pi * k / n_ring
+        # KiCad angle: +deg turns CCW on screen (y down) == clockwise in math axes.
+        pads.append(Pad("J1", str(k + 1), "N", ("F.Cu",), "rect", (rc * math.cos(th), rc * math.sin(th)),
+                        (ring_w, seg), -math.degrees(th)))
+    return board_with(pads=pads, zones=[zone], stackup=st), _rail("N", "J1", ["U1"])
+
+
+def two_layer_via_board(n_vias: int, drill: float, h_between: float, plating: float = 25e-6, t: float = 35e-6,
+                        size: float = 4e-3):
+    """Two square plates (F.Cu, B.Cu), each entirely covered by one terminal pad, joined by n_vias
+    vias whose barrel length (mid-plane to mid-plane) is h_between. The source pad holds F.Cu at
+    the source voltage and the sink pad makes B.Cu one equipotential node, so
+    R = R_via / n_vias exactly, with R_via = rho * L / (pi * (r_o^2 - r_i^2))."""
+    st = two_layer_stackup(t_top=t, t_bot=t, gap=h_between - t)
+    ring = _rect_ring(0, 0, size, size)
+    zones = [Zone("N", "F.Cu", [ring]), Zone("N", "B.Cu", [ring])]
+    pads = [Pad("J1", "1", "N", ("F.Cu",), "rect", (size / 2, size / 2), (size, size), 0.0),
+            Pad("U1", "1", "N", ("B.Cu",), "rect", (size / 2, size / 2), (size, size), 0.0)]
+    pitch = size / (n_vias + 1)
+    vias = [Via("N", (pitch * (k + 1), size / 2), drill + 0.3e-3, drill, ("F.Cu", "B.Cu")) for k in range(n_vias)]
+    return board_with(pads=pads, zones=zones, vias=vias, stackup=st), _rail("N", "J1", ["U1"])
+
+
+def strip_board_with_island(L: float = 20e-3, w: float = 1e-3, t: float = 35e-6):
+    """strip_board plus a separate 2 x 2 mm square of the same net that touches nothing."""
+    b, rail = strip_board(L, w, t)
+    island = Zone("N", "F.Cu", [_rect_ring(5e-3, 3e-3, 7e-3, 5e-3)])
+    return board_with(pads=b.pads, zones=[*b.zones, island], stackup=b.stackup), rail
+
+
+def strip_board_sink_on_island(L: float = 20e-3, w: float = 1e-3, t: float = 35e-6):
+    """Like strip_board_with_island, but the second sink (U9) sits on the island."""
+    b, rail = strip_board_with_island(L, w, t)
+    pads = [*b.pads, Pad("U9", "1", "N", ("F.Cu",), "rect", (6e-3, 4e-3), (0.5e-3, 0.5e-3), 0.0)]
+    from emsolver.dc import Terminal
+    rail = type(rail)(rail.net, rail.source, [*rail.sinks, Terminal("U9", current=0.5)])
+    return board_with(pads=pads, zones=b.zones, stackup=b.stackup), rail
+
+
+def board_with_nets(nets: list[str]) -> Board:
+    """One small pad per net on footprint R<k>, nothing else."""
+    pads = [Pad(f"R{k + 1}", "1", n, ("F.Cu",), "rect", (k * 1e-3, 0.0), (0.5e-3, 0.5e-3), 0.0) for k, n in enumerate(nets)]
+    return board_with(pads=pads, nets=nets)
+
+
+def synthetic_4layer_board(a: float = 100e-3, b: float = 100e-3, n_vias: int = 200):
+    """Performance case: net N has full planes on In1.Cu and In2.Cu, a VRM pad (U3) and two
+    BGA-like loads (U1, U2: 6 x 6 balls each) on F.Cu, and n_vias through vias stitching F.Cu
+    pads to both planes."""
+    st = Stackup([CopperLayer("F.Cu", 0, 35e-6), CopperLayer("In1.Cu", 1, 35e-6), CopperLayer("In2.Cu", 2, 35e-6),
+                  CopperLayer("B.Cu", 3, 35e-6)],
+                 [Dielectric(100e-6, 3.9, 0.02), Dielectric(1.2e-3, 4.5, 0.02), Dielectric(100e-6, 3.9, 0.02)])
+    ring = _rect_ring(1e-3, 1e-3, a - 1e-3, b - 1e-3)
+    zones = [Zone("N", "In1.Cu", [ring]), Zone("N", "In2.Cu", [ring])]
+    from emsolver.model import Track
+    pads, vias, tracks = [], [], []
+    src = (8e-3, 8e-3)
+    pads.append(Pad("U3", "1", "N", ("F.Cu",), "rect", src, (12e-3, 12e-3), 0.0))
+    for ref, (cx, cy) in (("U1", (70e-3, 30e-3)), ("U2", (40e-3, 80e-3))):
+        for i in range(6):
+            for j in range(6):  # one dogbone via per ball, in the gap below-right of it
+                bx, by = cx + i * 1e-3, cy + j * 1e-3
+                pads.append(Pad(ref, f"{i}{j}", "N", ("F.Cu",), "circle", (bx, by), (0.5e-3, 0.5e-3), 0.0))
+                vias.append(Via("N", (bx + 0.5e-3, by + 0.5e-3), 0.45e-3, 0.2e-3, ("F.Cu", "B.Cu")))
+                tracks.append(Track("F.Cu", "N", (bx, by), (bx + 0.5e-3, by + 0.5e-3), 0.2e-3))
+    for k in range(n_vias - len(vias)):  # the rest under the VRM output pad, 1 mm grid
+        vias.append(Via("N", (src[0] - 5.5e-3 + (k % 12) * 1e-3, src[1] - 5.5e-3 + (k // 12 % 12) * 1e-3), 0.6e-3,
+                        0.3e-3, ("F.Cu", "B.Cu")))
+    board = board_with(pads=pads, tracks=tracks, vias=vias, zones=zones, stackup=st)
+    from emsolver.dc import Rail, Terminal
+    return board, Rail("N", Terminal("U3", voltage=1.0), [Terminal("U1", current=10.0), Terminal("U2", current=5.0)])
+
+
+def via_in_plane_board(b: float = 10e-3, drill: float = 0.3e-3, t: float = 35e-6, barrel: float = 1.5e-3,
+                       ring_w: float = 0.5e-3, n_ring: int = 256):
+    """One via at the centre of a B.Cu disc. The sink pad on F.Cu covers all F.Cu copper; the source
+    is a ring of pads around the disc edge (equipotential). Closed form:
+    R = R_barrel + ln(b / r_w) / (2 pi sigma t), r_w = drill / 2 (the barrel shorts its hole)."""
+    st = two_layer_stackup(t_top=t, t_bot=t, gap=barrel - t)
+    disc = Point(0, 0).buffer(b + ring_w, quad_segs=512)
+    zones = [Zone("N", "B.Cu", [list(disc.exterior.coords)[:-1]]),
+             Zone("N", "F.Cu", [_rect_ring(-0.5e-3, -0.5e-3, 0.5e-3, 0.5e-3)])]
+    pads = [Pad("U1", "1", "N", ("F.Cu",), "rect", (0.0, 0.0), (1e-3, 1e-3), 0.0)]
+    rc = b + ring_w / 2
+    seg = 2 * math.pi * rc / n_ring * 1.02
+    for k in range(n_ring):
+        th = 2 * math.pi * k / n_ring
+        pads.append(Pad("J1", str(k + 1), "N", ("B.Cu",), "rect", (rc * math.cos(th), rc * math.sin(th)),
+                        (ring_w, seg), -math.degrees(th)))
+    vias = [Via("N", (0.0, 0.0), drill + 0.3e-3, drill, ("F.Cu", "B.Cu"))]
+    return board_with(pads=pads, zones=zones, vias=vias, stackup=st), _rail("N", "J1", ["U1"])
+
+
+def angled_track_board(L: float, w: float, angle_deg: float, t: float = 35e-6, contact: float = 0.1e-3):
+    """One straight track of length L and width w at angle_deg to the grid's x axis, with a
+    rectangular contact (contact along the track x w across it) centred on each end. As in
+    strip_board the contacts are equipotential, so R = rho * (L - contact) / (w * t)."""
+    from emsolver.model import Track
+
+    a = math.radians(angle_deg)
+    p0, p1 = (1e-3, 1e-3), (1e-3 + L * math.cos(a), 1e-3 + L * math.sin(a))
+    # KiCad pad angle: +deg turns CCW on screen (y down) == clockwise in these axes
+    pads = [Pad("J1", "1", "N", ("F.Cu",), "rect", p0, (contact, w), -angle_deg),
+            Pad("J2", "1", "N", ("F.Cu",), "rect", p1, (contact, w), -angle_deg)]
+    st = two_layer_stackup(t_top=t)
+    return board_with(pads=pads, tracks=[Track("F.Cu", "N", p0, p1, w)], stackup=st), _rail("N", "J1", ["J2"])
+
+
+def realistic_4layer_board(size: float = 100e-3, n_antipads: int = 3000, seed: int = 0):
+    """Performance case from the final review: a 100 x 100 mm 4-layer board whose power plane on
+    In2.Cu is perforated by ~2300 antipads (0.7 mm, random, merged where they overlap) and stored
+    KiCad-style as one fractured outline; 400 scattered vias with 1 mm F.Cu stubs, an 8 x 8 BGA
+    (0.8 mm pitch, 0.4 mm balls) with 45-degree dogbone vias, and a 20 x 20 via field under the
+    VRM pad. ~900 vias in all. Source U3 (VRM pad), sink U1 (BGA) drawing 10 A."""
+    import numpy as np
+    from shapely.geometry import box as _box
+    from shapely.ops import unary_union
+
+    from emsolver.dc import Rail, Terminal
+    from emsolver.model import Track
+
+    st = Stackup([CopperLayer("F.Cu", 0, 35e-6), CopperLayer("In1.Cu", 1, 17e-6), CopperLayer("In2.Cu", 2, 17e-6),
+                  CopperLayer("B.Cu", 3, 35e-6)],
+                 [Dielectric(100e-6, 3.9, 0.02), Dielectric(1.2e-3, 4.5, 0.02), Dielectric(100e-6, 3.9, 0.02)])
+    rng = np.random.default_rng(seed)
+    holes = [Point(x, y).buffer(0.35e-3, quad_segs=8) for x, y in rng.uniform(2e-3, size - 2e-3, size=(n_antipads, 2))]
+    plane = _box(1e-3, 1e-3, size - 1e-3, size - 1e-3).difference(unary_union(holes))
+    plane = max(getattr(plane, "geoms", [plane]), key=lambda g: g.area)
+
+    def fracture(poly):  # holes joined to the bottom edge by zero-width bridges, as KiCad stores fills
+        minx, miny, maxx, maxy = poly.bounds
+        ring = [(minx, miny)]
+        for hole in sorted(poly.interiors, key=lambda r: min(c[0] for c in r.coords)):
+            c = list(hole.coords)[:-1]
+            if hole.is_ccw:
+                c = c[::-1]
+            k = int(np.argmin([cc[1] for cc in c]))
+            c = c[k:] + c[:k]
+            ring += [(c[0][0], miny), c[0], *c[1:], c[0], (c[0][0], miny)]
+        return ring + [(maxx, miny), (maxx, maxy), (minx, maxy)]
+
+    zones = [Zone("N", "In2.Cu", [fracture(plane)])]
+    pads = [Pad("U3", "1", "N", ("F.Cu",), "rect", (8e-3, 8e-3), (6e-3, 6e-3), 0.0)]
+    vias, tracks = [], []
+    for _ in range(400):
+        x, y = rng.uniform(5e-3, size - 5e-3, 2)
+        tracks.append(Track("F.Cu", "N", (x, y), (x + 1e-3, y), 0.2e-3))
+        vias.append(Via("N", (x + 1e-3, y), 0.45e-3, 0.2e-3, ("F.Cu", "B.Cu")))
+    for i in range(8):
+        for j in range(8):
+            bx, by = 70e-3 + i * 0.8e-3, 60e-3 + j * 0.8e-3
+            pads.append(Pad("U1", f"{i}_{j}", "N", ("F.Cu",), "circle", (bx, by), (0.4e-3, 0.4e-3), 0.0))
+            vias.append(Via("N", (bx + 0.4e-3, by + 0.4e-3), 0.45e-3, 0.2e-3, ("F.Cu", "B.Cu")))
+            tracks.append(Track("F.Cu", "N", (bx, by), (bx + 0.4e-3, by + 0.4e-3), 0.15e-3))
+    for k in range(400):
+        vias.append(Via("N", (5e-3 + (k % 20) * 0.5e-3, 5e-3 + (k // 20) * 0.5e-3), 0.45e-3, 0.2e-3, ("F.Cu", "B.Cu")))
+    board = board_with(pads=pads, zones=zones, vias=vias, tracks=tracks, stackup=st)
+    return board, Rail("N", Terminal("U3", voltage=1.0), [Terminal("U1", current=10.0)])

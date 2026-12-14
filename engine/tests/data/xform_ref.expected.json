@@ -1,0 +1,185 @@
+{
+ "kicad_version": "7.0.11",
+ "pads": {
+  "U1.1": {
+   "angle_deg": 0.0,
+   "center_mm": [
+    18.5,
+    9.25
+   ],
+   "layers": [
+    "F.Cu"
+   ]
+  },
+  "U1.2": {
+   "angle_deg": 0.0,
+   "center_mm": [
+    21.5,
+    9.25
+   ],
+   "layers": [
+    "F.Cu"
+   ]
+  },
+  "U1.3": {
+   "angle_deg": 30.0,
+   "center_mm": [
+    20.0,
+    11.25
+   ],
+   "layers": [
+    "F.Cu"
+   ]
+  },
+  "U2.1": {
+   "angle_deg": 90.0,
+   "center_mm": [
+    39.25,
+    11.5
+   ],
+   "layers": [
+    "F.Cu"
+   ]
+  },
+  "U2.2": {
+   "angle_deg": 90.0,
+   "center_mm": [
+    39.25,
+    8.5
+   ],
+   "layers": [
+    "F.Cu"
+   ]
+  },
+  "U2.3": {
+   "angle_deg": 120.0,
+   "center_mm": [
+    41.25,
+    10.0
+   ],
+   "layers": [
+    "F.Cu"
+   ]
+  },
+  "U3.1": {
+   "angle_deg": 37.5,
+   "center_mm": [
+    58.353399,
+    10.318127
+   ],
+   "layers": [
+    "F.Cu"
+   ]
+  },
+  "U3.2": {
+   "angle_deg": 37.5,
+   "center_mm": [
+    60.733459,
+    8.491843
+   ],
+   "layers": [
+    "F.Cu"
+   ]
+  },
+  "U3.3": {
+   "angle_deg": 67.5,
+   "center_mm": [
+    60.760952,
+    10.991692
+   ],
+   "layers": [
+    "F.Cu"
+   ]
+  },
+  "U4.1": {
+   "angle_deg": -0.0,
+   "center_mm": [
+    18.5,
+    30.75
+   ],
+   "layers": [
+    "B.Cu"
+   ]
+  },
+  "U4.2": {
+   "angle_deg": -0.0,
+   "center_mm": [
+    21.5,
+    30.75
+   ],
+   "layers": [
+    "B.Cu"
+   ]
+  },
+  "U4.3": {
+   "angle_deg": 330.0,
+   "center_mm": [
+    20.0,
+    28.75
+   ],
+   "layers": [
+    "B.Cu"
+   ]
+  },
+  "U5.1": {
+   "angle_deg": 270.0,
+   "center_mm": [
+    39.25,
+    28.5
+   ],
+   "layers": [
+    "B.Cu"
+   ]
+  },
+  "U5.2": {
+   "angle_deg": 270.0,
+   "center_mm": [
+    39.25,
+    31.5
+   ],
+   "layers": [
+    "B.Cu"
+   ]
+  },
+  "U5.3": {
+   "angle_deg": 240.0,
+   "center_mm": [
+    41.25,
+    30.0
+   ],
+   "layers": [
+    "B.Cu"
+   ]
+  },
+  "U6.1": {
+   "angle_deg": 120.0,
+   "center_mm": [
+    61.399519,
+    30.924038
+   ],
+   "layers": [
+    "B.Cu"
+   ]
+  },
+  "U6.2": {
+   "angle_deg": 120.0,
+   "center_mm": [
+    59.899519,
+    28.325962
+   ],
+   "layers": [
+    "B.Cu"
+   ]
+  },
+  "U6.3": {
+   "angle_deg": 90.0,
+   "center_mm": [
+    58.917468,
+    30.625
+   ],
+   "layers": [
+    "B.Cu"
+   ]
+  }
+ }
+}

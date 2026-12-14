@@ -1,0 +1,133 @@
+"""Results on disk: results.npz (arrays) + manifest.json (numbers, provenance, validation status).
+
+The manifest is deterministic: no timestamps, sorted keys, shortest-repr floats, and a hash of
+the array contents instead of the zip file (zip entries carry times)."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+from pathlib import Path
+
+import numpy as np
+
+from . import __version__
+from .notes import UNVALIDATED, note_dict, severity_of
+from .dc.run import CELLS_ACROSS, CONVERGENCE_TOL, CU_THICKNESS_TOL, DcResult
+from .pdn.run import DERATE_CORNERS, EPS_CORNERS, ESL_CORNERS, PdnResult
+
+
+def _clean(x):
+    if isinstance(x, float):
+        return None if not math.isfinite(x) else x
+    if isinstance(x, (np.floating,)):
+        return _clean(float(x))
+    if isinstance(x, (np.integer,)):
+        return int(x)
+    if isinstance(x, dict):
+        return {str(k): _clean(v) for k, v in x.items()}
+    if isinstance(x, (list, tuple)):
+        return [_clean(v) for v in x]
+    return x
+
+
+def _dc_entry(r: DcResult) -> dict:
+    s = r.solution
+    g = s.grids[0]
+    return {"converged": r.converged, "delta": r.delta, "h_used": r.h_used, "history": r.history,
+            "max_drop_v": s.max_drop, "band_v": list(r.band), "budget_v": r.budget_v, "passed": r.passed,
+            "load_drops_v": s.load_drops, "pad_drops_v": s.pad_drops,
+            "via_current_max_a": s.via_current_max,
+            "grid": {"x0": g.x0, "y0": g.y0, "h": g.h, "nx": g.nx, "ny": g.ny, "layers": [x.layer for x in s.grids]},
+            "warnings": [note_dict(w) for w in r.warnings]}
+
+
+def _pdn_entry(r: PdnResult) -> dict:
+    over = r.markers["M1"]
+    p = r.plane
+    return {"z_target": r.z_target, "f_max": r.f_max, "markers": r.markers, "passed": over is None,
+            "unconfirmed": r.unconfirmed, "warnings": [note_dict(w) for w in r.warnings], "ref_net": r.ref_net,
+            "decaps": [{"name": d.name, "n": d.n, "c": d.c, "esr": d.esr, "esl": d.esl, "derate": d.derate,
+                        "source": d.source, "confirmed": d.confirmed, "unconfirmed_fields": list(d.unconfirmed_fields),
+                        "refs": list(d.refs)} for d in r.decaps],
+            "vrm": None if r.vrm is None else {"r": r.vrm.r, "l": r.vrm.l, "source": r.vrm.source},
+            "plane": None if p is None else {"a": p.a, "b": p.b, "d": p.d, "eps_r": p.eps_r, "tan_d": p.tan_d,
+                                             "port": list(p.port), "area": p.area}}
+
+
+def validation_status(dc: dict[str, DcResult], pdn: dict[str, PdnResult], board_warnings=()) -> str:
+    """"validated" only when no unvalidated-level condition applies; otherwise "unvalidated: "
+    and every reason. Board warnings that concern one net (unfilled zones) count when that net is
+    solved: a rail's net or its PDN reference net."""
+    reasons = []
+    solved = set(dc) | set(pdn) | {r.ref_net for r in pdn.values() if r.ref_net}
+    for w in board_warnings:
+        if severity_of(w) == UNVALIDATED and (not getattr(w, "net", "") or w.net in solved):
+            reasons.append(f"input: {w}")
+    for net, r in dc.items():
+        flagged = [w for w in r.warnings if severity_of(w) == UNVALIDATED]
+        if not r.converged and not any("converge" in w for w in flagged):
+            reasons.append(f"DC {net} not converged")
+        reasons += [f"DC {net}: {w}" for w in flagged]
+    for net, r in pdn.items():
+        if r.unconfirmed:
+            reasons.append(f"PDN {net}: {len(r.unconfirmed)} unconfirmed model input(s) ({', '.join(r.unconfirmed)})")
+        flagged = [w for w in r.warnings if severity_of(w) == UNVALIDATED]
+        if r.plane is None and not flagged:
+            reasons.append(f"PDN {net}: no plane cavity model")
+        reasons += [f"PDN {net}: {w}" for w in flagged]
+    reasons = list(dict.fromkeys(reasons))
+    return "validated" if not reasons else "unvalidated: " + "; ".join(reasons)
+
+
+def save_results(out_dir: str | Path, project, board, dc: dict[str, DcResult], pdn: dict[str, PdnResult],
+                 classification: dict | None = None) -> Path:
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    arrays: dict[str, np.ndarray] = {}
+    for net, r in dc.items():
+        s = r.solution
+        for li, g in enumerate(s.grids):
+            arrays[f"{net}/dc/{g.layer}/drop_v"] = s.drop_map(li).astype(np.float32)
+            arrays[f"{net}/dc/{g.layer}/j_a_per_m"] = s.j[li].astype(np.float32)
+        # one entry per via / plated-hole barrel segment (parallel arrays)
+        v = s.vias
+        arrays[f"{net}/dc/vias/name"] = np.array([x.name for x in v], dtype=str)
+        arrays[f"{net}/dc/vias/x_m"] = np.array([x.x for x in v], dtype=np.float64)
+        arrays[f"{net}/dc/vias/y_m"] = np.array([x.y for x in v], dtype=np.float64)
+        arrays[f"{net}/dc/vias/from_layer"] = np.array([x.from_layer for x in v], dtype=str)
+        arrays[f"{net}/dc/vias/to_layer"] = np.array([x.to_layer for x in v], dtype=str)
+        arrays[f"{net}/dc/vias/current_a"] = np.array([x.current for x in v], dtype=np.float64)
+        arrays[f"{net}/dc/vias/connected"] = np.array([x.connected for x in v], dtype=bool)
+    for net, r in pdn.items():
+        arrays[f"{net}/pdn/f"] = r.f
+        arrays[f"{net}/pdn/z"] = r.z
+        arrays[f"{net}/pdn/z_lo"] = r.z_lo
+        arrays[f"{net}/pdn/z_hi"] = r.z_hi
+    np.savez_compressed(out / "results.npz", **arrays)
+    h = hashlib.sha256()
+    for k in sorted(arrays):
+        h.update(k.encode())
+        h.update(np.ascontiguousarray(arrays[k]).tobytes())
+    warnings = list(board.warnings)
+    manifest = {
+        "engine_version": __version__,
+        "input_sha256": board.sha256,
+        "project_sha256": project.sha256,
+        "results_sha256": h.hexdigest(),
+        "settings": {"rails": [r.settings() for r in project.rails],
+                     "dc": {"convergence_tol": CONVERGENCE_TOL, "cells_across": CELLS_ACROSS,
+                            "cu_thickness_tol": CU_THICKNESS_TOL},
+                     "pdn": {"esl_corners": ESL_CORNERS, "derate_corners": DERATE_CORNERS,
+                             "eps_corners": EPS_CORNERS}},
+        "rails": {net: {"dc": _dc_entry(dc[net]) if net in dc else None,
+                        "pdn": _pdn_entry(pdn[net]) if net in pdn else None} for net in sorted({*dc, *pdn})},
+        "classification": {n: {"class": c.cls, "rule": c.rule, "reason": c.reason, "confirmed": c.confirmed}
+                           for n, c in (classification or {}).items()},
+        "validation_status": validation_status(dc, pdn, board.warnings),
+        "warnings": [note_dict(w) for w in warnings],
+    }
+    text = json.dumps(_clean(manifest), sort_keys=True, indent=1, ensure_ascii=False, allow_nan=False)
+    (out / "manifest.json").write_text(text + "\n", encoding="utf-8")
+    return out / "manifest.json"

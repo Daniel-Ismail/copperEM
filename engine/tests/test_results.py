@@ -1,0 +1,124 @@
+"""validation_status: "validated" only when no unvalidated-level condition applies (I5)."""
+
+import json
+from pathlib import Path
+
+import pytest
+from cases import strip_board
+
+from emsolver.dc import network, run_dc
+from emsolver.io.kicad import load_kicad_pcb
+from emsolver.pdn import Decap, Vrm, detect_decaps, run_pdn
+from emsolver.pipeline import apply_decap_overrides
+from emsolver.project import load_project
+from emsolver.results import validation_status
+
+ROOT = Path(__file__).resolve().parents[2]
+DEMO_B = load_kicad_pcb(ROOT / "examples" / "demo" / "demo.kicad_pcb")
+DATA = Path(__file__).parent / "data"
+
+
+def _severity(warnings, fragment):
+    return next(w for w in warnings if fragment in w).severity
+
+
+@pytest.fixture(scope="module")
+def strip_dc():
+    return run_dc(*strip_board(20e-3, 1e-3, 35e-6))
+
+
+def test_clean_converged_run_is_validated(strip_dc):
+    assert strip_dc.converged and not strip_dc.warnings
+    assert validation_status({"N": strip_dc}, {}) == "validated"
+
+
+def test_default_stackup_is_unvalidated(strip_dc):
+    b = load_kicad_pcb(DATA / "xform_ref.kicad_pcb")  # KiCad 7 board without a stackup section
+    assert _severity(b.warnings, "no stackup") == "unvalidated"
+    assert "no stackup in file" in validation_status({"N": strip_dc}, {}, b.warnings)
+
+
+def test_unfilled_zone_counts_only_on_a_solved_net(strip_dc):
+    assert _severity(DEMO_B.warnings, "has no fill") == "unvalidated"  # zone GND/B.Cu
+    assert validation_status({"N": strip_dc}, {}, DEMO_B.warnings) == "validated"
+    # the PDN of +0V85_CORE uses GND (its ref_net) for the cavity: GND is a solved net there
+    decaps = [Decap("C", 4, 100e-9, 0.02, 0.5e-9, 1.0, "user", True)]
+    pdn = run_pdn(DEMO_B, "+0V85_CORE", "GND", "U1", decaps, Vrm(1e-3, 1e-9, "user"), 0.85, 0.5, 0.1, 1e6)
+    assert "zone GND/B.Cu has no fill" in validation_status({}, {"+0V85_CORE": pdn}, DEMO_B.warnings)
+
+
+def test_cell_cap_is_unvalidated(monkeypatch):
+    monkeypatch.setattr(network, "MAX_CELLS_PER_LAYER", 1500)
+    res = run_dc(*strip_board(20e-3, 1e-3, 35e-6))
+    assert _severity(res.warnings, "cell size raised") == "unvalidated"
+    assert "cell size raised" in validation_status({"N": res}, {})
+
+
+def test_not_converged_is_unvalidated(strip_dc):
+    from dataclasses import replace
+    bad = replace(strip_dc, converged=False, warnings=[])  # even with its warning lost
+    assert "DC N not converged" in validation_status({"N": bad}, {})
+
+
+KICAD_APPROX = """(kicad_pcb (version 20240108) (generator "pcbnew")
+  (general (thickness 1.6))
+  (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (44 "Edge.Cuts" user))
+  (setup (stackup (layer "F.Cu" (type "copper") (thickness 0.035))
+    (layer "dielectric 1" (type "core") (thickness 1.5) (material "FR4") (epsilon_r 4.5) (loss_tangent 0.02))
+    (layer "B.Cu" (type "copper") (thickness 0.035))))
+  (net 0 "") (net 1 "VIN")
+  (footprint "R:R_0402" (layer "F.Cu") (at 10 10)
+    (property "Reference" "R1" (at 0 0 0) (layer "F.SilkS"))
+    (pad "1" thru_hole circle (at 0 0) (size 0.8 0.8) (drill 0.4) (layers "*.Cu") (net 1 "VIN")
+      (padstack (mode front_inner_back) (layer "Inner" (shape circle) (size 0.6 0.6)))))
+  (via (at 5 0) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (backdrill (size 0.4) (layers "B.Cu" "F.Cu")) (net 1))
+)"""
+
+
+def test_padstack_and_backdrill_approximations_are_unvalidated(tmp_path, strip_dc):
+    f = tmp_path / "approx.kicad_pcb"
+    f.write_text(KICAD_APPROX)
+    b = load_kicad_pcb(f)
+    assert not any("stackup" in w for w in b.warnings)
+    for fragment in ("padstack", "backdrill"):
+        assert _severity(b.warnings, fragment) == "unvalidated"
+        assert fragment in validation_status({"N": strip_dc}, {}, b.warnings)
+
+
+def test_island_and_budget_band_warnings_are_cautions():
+    from cases import strip_board_with_island
+    res = run_dc(*strip_board_with_island(), budget_v=0.0103)
+    assert _severity(res.warnings, "island") == "caution"
+    assert _severity(res.warnings, "tolerance band") == "caution"
+
+
+def test_partial_decap_override_confirms_only_given_fields():
+    spec = load_project(ROOT / "examples" / "demo" / "demo.project.toml").rails[0]
+    detected = detect_decaps(DEMO_B, "+0V85_CORE")
+    c10 = {d.name: d for d in apply_decap_overrides(detected, spec.decap_overrides)}["C10 group 22uF 0603"]
+    assert c10.esr == 0.003 and c10.derate == 0.45  # the user's fields ...
+    assert not c10.confirmed and c10.unconfirmed_fields == ("esl",)  # ... but the ESL is still the default
+    full = apply_decap_overrides(detected, [{**spec.decap_overrides[0], "esl_h": 0.7e-9}])
+    assert {d.name: d for d in full}["C10 group 22uF 0603"].confirmed
+
+
+def test_manifest_warnings_carry_severity(tmp_path):
+    from emsolver.cli import main
+    main(["run", str(ROOT / "examples" / "demo" / "demo.project.toml"), "-o", str(tmp_path)])
+    m = json.loads((tmp_path / "manifest.json").read_text())
+    assert {"text": DEMO_B.warnings[0], "severity": "unvalidated", "net": "GND"} in m["warnings"]
+    assert all(set(w) >= {"text", "severity"} for w in m["rails"]["+0V85_CORE"]["dc"]["warnings"])
+
+
+def test_via_currents_saved_and_max_is_from_connected_vias(tmp_path):
+    import numpy as np
+    from emsolver.cli import main
+    main(["run", str(ROOT / "examples" / "demo" / "demo.project.toml"), "-o", str(tmp_path)])
+    m = json.loads((tmp_path / "manifest.json").read_text())
+    z = np.load(tmp_path / "results.npz")
+    key = "+0V85_CORE/dc/vias/"
+    cur = z[key + "current_a"]
+    assert len(cur) == len(z[key + "x_m"]) == len(z[key + "from_layer"]) == len(z[key + "name"]) > 0
+    assert set(z[key + "from_layer"]) <= {"F.Cu", "In2.Cu"} and z[key + "connected"].all()
+    assert m["rails"]["+0V85_CORE"]["dc"]["via_current_max_a"] == pytest.approx(float(np.abs(cur).max()))
+    assert np.abs(cur).max() > 1.0  # the VRM vias carry the 11.5 A load current between them

@@ -1,1 +1,116 @@
-# copperEM
+# EM Solver
+
+PCB-level power-integrity analysis for KiCad boards: DC IR drop and PDN impedance, with
+results you can trust because every solver is checked against closed-form answers.
+
+This repository holds the **engine** (`engine/`, Python). The desktop app (Tauri + React) and the
+KiCad bridge add-on are separate milestones that talk to the engine over JSON-RPC
+(`docs/rpc.md`). Design: `docs/superpowers/specs/2026-12-12-em-solver-design.md`.
+
+## Install
+
+```bash
+python -m venv .venv && . .venv/bin/activate     # Python 3.11+
+pip install -e "engine[dev]"
+```
+
+## Use
+
+```bash
+emsolver run examples/demo/demo.project.toml        # solve every rail, write results/
+emsolver classify examples/demo/demo.kicad_pcb      # net classes with the rule that fired
+emsolver validate                                   # run the validation suite
+emsolver serve                                      # JSON-RPC on stdin/stdout (for the app)
+```
+
+Exit codes for `run`:
+
+| Code | Meaning |
+|---|---|
+| 0 | every rail passes its DC budget and Z_target, and the result is validated |
+| 1 | a rail fails its budget or Z_target |
+| 2 | setup or input error (the message names the problem and close matches, for example `U9 not found on the board; did you mean U5, U3, U1?`) |
+| 3 | every check passes, but the result is not validated: mesh not converged, unconfirmed decap or VRM models, cell cap, or an input assumption (see `validation_status` in the manifest). Not sign-off grade. |
+
+Every warning is printed to stderr.
+
+Demo output:
+
+```
++0V85_CORE  DC   worst drop 35.5 mV at U1 (band 32.3 mV to 39.5 mV), budget 25.5 mV: FAIL  [converged, delta 1.7 %]
+            PDN  FAIL: |Z| = 13.90 mOhm at 0.99 MHz exceeds Z_target 8.50 mOhm; first plane mode 786 MHz
+                 unconfirmed models: C10 group 22uF 0603 (esl), C30 group 100nF 0201 (esr, esl, derate)
+warning [unvalidated]: zone GND/B.Cu has no fill: refill zones in KiCad (B) and save before solving
+```
+
+The PDN line reports the worst point of the first frequency band (up to `fmax_hz`) where |Z|
+exceeds Z_target.
+
+## Project file
+
+TOML, paths relative to the file. See `examples/demo/demo.project.toml` for every field.
+
+```toml
+version = 1
+board = "demo.kicad_pcb"
+
+[[rail]]
+net = "+0V85_CORE"
+voltage = 0.85
+budget_pct = 3.0          # DC drop budget
+ripple_pct = 3.0          # with load_step_a sets Z_target = V * ripple / step
+load_step_a = 3.0
+fmax_hz = 100e6
+temp_c = 45.0
+source = { ref = "U3" }
+sinks = [ { ref = "U1", current_a = 9.0 }, { ref = "U5", current_a = 2.5 } ]
+```
+
+## What the engine does (M1)
+
+| Part | Model |
+|---|---|
+| KiCad import | `.kicad_pcb` from KiCad 6 to 10 (net numbers or KiCad 10 net names), stackup with sub-layers, rotated and flipped footprints (checked against KiCad's own pcbnew), arcs, zone fills. Warns when zones need refilling. |
+| DC IR drop | Copper rasterised per layer (exact area coverage and copper length on every cell face), cut-cell conductance network (link conductance from the copper on the shared face, so tracks at any angle carry their exact resistance), vias and plated holes as barrel resistances, pads as equipotential contacts, copper resistivity at the given temperature. Solved at h and h/2 (h/4 if needed): converged when the worst drop changes < 2 %. Band for ±10 % copper thickness. |
+| Net classes | Rules: switch node of a regulator, power, RF, high-speed, analog, low-speed. Every rule result is unconfirmed until accepted. |
+| PDN Z(f) | Decap banks (auto-detected, grouped by value and package) + VRM R/L + plane capacitance, in series with the plane pair's cavity modes (dielectric and conductor loss). Tolerance envelope over ESL, DC-bias derating and εr corners. 80 points per decade, plus points around every peak of \|Z\| and of the envelope until the step there is 0.01 % in frequency, so high-Q anti-resonances are not missed. |
+| Provenance | `manifest.json`: input and project hashes, engine version, settings, convergence, decap and VRM models with their sources, unconfirmed inputs, warnings with severity (`info`, `caution`, `unvalidated`), validation status. Identical inputs give byte-identical manifests. |
+
+## Validation
+
+Every case compares the engine with an answer that does not come from the engine
+(`validation/README.md`):
+
+| Case | Reference | Result |
+|---|---|---|
+| Strip resistance (aligned, unaligned, contact thinner than a cell) | ρ(L − contact)/(w·t) | within 0.5 % |
+| Angled track (45°, 30°, 0.3 mm wide) | ρ(L − contact)/(w·t) | within 0.5 % at h = 0.2 mm |
+| Annulus spreading | ln(b/a)/(2πσt) | 0.07 % to 0.5 % from h = 0.1 to 0.4 mm |
+| Via into a plane | R_barrel + ln(b/r_w)/(2πσt) | within 0.12 % from h = 0.06 to 1.2 mm |
+| Via chain | R_via / N | within 2 % |
+| Decap series resonance | \|Z(f₀)\| = ESR | exact |
+| Anti-resonance peak (Q ≈ 50, between grid points) | parallel tank, closed form | within 0.01 % in f and \|Z\| |
+| Plane capacitance, first cavity mode | ε₀εᵣA/d, c/(2a√εᵣ) | 1 %, 2 % |
+
+Performance gate (`pytest -m perf`, target under 10 s): a 4-layer 100 × 100 mm board with two
+planes, 200 vias and two BGA loads converges in about 4 s; a realistic one (power plane perforated
+by ~2300 antipads, ~900 vias, an 8 × 8 BGA) in 10.2 to 10.8 s on the development machine, just
+over the target.
+
+## Known limits of M1
+
+* PDN uses one lumped node for all decaps and a rectangular cavity for the plane (flagged in the
+  results when the plane is irregular). A multi-port plane model is the next PDN step.
+* Backdrilled vias are modelled over their full span (warned).
+* Default decap models (ESR 20 mΩ, ESL by package + 0.3 nH mounting, no DC-bias derating) are
+  marked unconfirmed and keep a result from being "validated" until replaced by datasheet or vendor
+  values. Confirmation is per field: a `[[rail.decap]]` override confirms only the fields it gives,
+  and a group counts as confirmed when C, ESR, ESL and derating all come from confirmed sources.
+* A result is "validated" only when no `unvalidated` warning applies: default stackup (none in the
+  file), unfilled zones on a solved net, cell cap, mesh not converged, padstack / backdrill /
+  custom-pad approximations, no plane cavity model, unconfirmed models.
+
+## Licence
+
+To be decided before release. The engine links only permissive libraries (NumPy, SciPy,
+Shapely, pyamg). GPL tools are never linked; they will only run as separate processes.
