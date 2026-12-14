@@ -588,3 +588,66 @@ def test_compare_stackup_rpc():
             e = s.call_err("board.compare_stackup", board_id=b["board_id"], stackup=bad)
             assert e["code"] == -32602 and e["message"]
         assert s.call_err("board.compare_stackup", board_id=b["board_id"])["code"] == -32602
+
+
+def _stale_k10(tmp_path):
+    """The KiCad 10 demo with a GND track through the +0V85_CORE fill on In2.Cu (a stale fill of the rail net); the
+    demo's own GND zone on B.Cu has no fill (ZONE-UNFILLED on the reference net)."""
+    text = (ROOT / "examples" / "demo-kicad10" / "demo.kicad_pcb").read_text()
+    seg = ('\t(segment (start 20 20) (end 25 20) (width 0.5) (layer "In2.Cu") (net "GND") '
+           '(uuid "00000000-0000-0000-0000-000000000001"))\n')
+    i = text.rstrip().rfind(")")
+    p = tmp_path / "stale.kicad_pcb"
+    p.write_text(text[:i] + seg + text[i:])
+    return p
+
+
+def test_dc_and_pdn_results_carry_the_rails_board_notes_and_not_other_nets(tmp_path):
+    """C1: a stale or missing fill of the rail net or its ref_net (or an unvalidated note with no net) is in the
+    dc.result and pdn.run warnings with its code, net, layer and at_mm, as the report counts it; other nets' notes
+    and notes below unvalidated are not."""
+    import io
+    from emsolver.notes import CAUTION, UNVALIDATED, Note
+    from emsolver.rpc import Server as InProcess
+    s = InProcess(io.StringIO())
+    bid = s.m_board_open({"path": str(_stale_k10(tmp_path))})["board_id"]
+    s.boards[bid].warnings.extend([
+        Note("zone DDR_DQ0/F.Cu overlaps GND copper by 1.00 mm²", UNVALIDATED, "DDR_DQ0", "ZONE-STALE", "F.Cu", (1.0, 2.0)),
+        Note("a board-wide input note", UNVALIDATED), Note("copper islands ignored", CAUTION)])
+    rail = {**RAIL, "ref_net": "GND"}
+    dc = s.m_dc_result({"job_id": s.m_dc_run({"board_id": bid, "rail": rail})["job_id"]})
+    pdn = s.m_pdn_run({"board_id": bid, "rail": rail})
+    for ws in (dc["warnings"], pdn["warnings"]):
+        stale = [w for w in ws if w.get("code") == "ZONE-STALE"]
+        assert len(stale) == 1, ws
+        assert stale[0]["net"] == "+0V85_CORE" and stale[0]["layer"] == "In2.Cu" and stale[0]["severity"] == "unvalidated"
+        assert 20 <= stale[0]["at_mm"][0] <= 25 and abs(stale[0]["at_mm"][1] - 20) < 0.3
+        assert stale[0]["text"].startswith("zone +0V85_CORE/In2.Cu overlaps GND copper")
+        assert [w for w in ws if w.get("code") == "ZONE-UNFILLED"] == [
+            {"text": "zone GND/B.Cu has no fill: refill zones in KiCad (B) and save before solving",
+             "severity": "unvalidated", "net": "GND", "code": "ZONE-UNFILLED", "layer": "B.Cu"}]
+        assert {"text": "a board-wide input note", "severity": "unvalidated"} in ws
+        assert not any("DDR_DQ0" in w["text"] or w["text"] == "copper islands ignored" for w in ws)
+
+
+def test_a_zst_board_is_always_live_whatever_the_flag_and_the_call(tmp_path):
+    """M2: snapshots are the only .zst boards this tool makes, so every .kicad_pcb.zst opens live (never signed off)."""
+    import io
+    import zstandard
+    from emsolver.rpc import Server as InProcess
+    snap = tmp_path / "abcd.kicad_pcb.zst"
+    snap.write_bytes(zstandard.ZstdCompressor().compress(DEMO.read_bytes()))
+    upper = tmp_path / "EFGH.KICAD_PCB.ZST"
+    upper.write_bytes(snap.read_bytes())
+    s = InProcess(io.StringIO())
+    for params in ({"path": str(snap)}, {"path": str(snap), "live": False}, {"path": str(upper)}):
+        b = s.m_board_open(params)
+        assert b["live"] is True and b["board_id"] == "live-" + b["sha256"][:12], params
+        assert s.boards[b["board_id"]].live
+    proj = tmp_path / "snap.project.toml"
+    proj.write_text('version = 1\nboard = "abcd.kicad_pcb.zst"\n')
+    pj = s.m_project_open({"path": str(proj)})
+    assert pj["board"]["live"] is True and pj["board"]["board_id"].startswith("live-")
+    assert s.boards[pj["board"]["board_id"]].live
+    assert s.m_board_open({"path": str(DEMO)})["live"] is False  # a plain file stays a file board
+

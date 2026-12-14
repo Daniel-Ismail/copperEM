@@ -111,10 +111,17 @@ Solver log as `Stackup differs from KiCad: …` and the status bar shows `Stacku
 - **A `LIVE` result is never signed off.** Unless it fails, its verdict is Not signed off (`NOT SIGNED OFF` in the
   report) with the reason "solved live from KiCad (board not saved)", and the report's source reads "LIVE from KiCad
   (unsaved edits possible)". Sign off from the saved board file.
-- **Stale or unfilled zones are never signed off.** A zone whose saved fill no longer fits the copper around it
-  (`ZONE-STALE`) or that has no fill (`ZONE-UNFILLED`) gives an `unvalidated` warning, so the result is Not signed off
-  until you refill the zones in KiCad and solve again (save in KiCad first for a file board; Solve live board after a
-  refill does it for you).
+- **Zone fills that are detected as stale or missing are never signed off.** CopperEM checks the fill stored in the
+  board on every open and flags a zone (`ZONE-STALE`) whose fill overlaps another net's pads, tracks, arcs or vias,
+  reaches past the zone's own outline (the outline was shrunk or moved, or a cutout added, after the last fill), or lies
+  inside a keepout area that forbids zone fills on that layer; and a zone with no fill at all (`ZONE-UNFILLED`). Each
+  gives an `unvalidated` warning on the rail's DC and PDN results (the result is tagged `UNVALIDATED`, the rail is Not
+  signed off and the report says NOT SIGNED OFF) until you refill the zones in KiCad and solve again (save in KiCad
+  first for a file board; Solve live board after a refill does it for you). Small differences at an edge are allowed:
+  up to 0.01 mm² per zone and layer, and 5 µm at an outline or keepout edge.
+- **Not every stale fill can be seen in the file.** A fill that is stale only because a clearance grew (a larger
+  clearance rule or net class) or because copper of the zone's own net changed is not detected. Before you sign off,
+  press **Refill zones in KiCad** (or KiCad's Fill All Zones, B), save, and solve again.
 - **KiCad's API token stays out of logs.** KiCad gives the button's program a token for its API. It reaches CopperEM
   through a file only your user can read, which CopperEM deletes as soon as it has read it (and ignores if it is older
   than 60 s). The token never appears on a command line, in a log, a report or CopperEM's window.

@@ -227,7 +227,8 @@ def _zone_fill_findings(board: Board, spec: RailSpec) -> list[tuple[str, Finding
         out.append(_make(
             "ZONE-FILL", "warn", f"Zone fill of {w.net} on {w.layer} is {state}",
             "The solver uses the fill stored in the board file, which no longer matches the copper: "
-            + ("it overlaps another net's copper, so it is older than the last edit."
+            + ("it overlaps another net's copper, reaches past its zone outline or lies inside a keepout area, so it "
+               "is older than the last edit."
                if code == "ZONE-STALE" else "the zone has no stored fill, so it contributes no copper."),
             "Refill zones in KiCad (B), save, and solve again.", "", "", net=w.net, layer=w.layer or None,
             at_mm=w.at_mm))

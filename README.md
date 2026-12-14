@@ -182,7 +182,7 @@ sinks = [ { ref = "U1", current_a = 9.0 }, { ref = "U5", current_a = 2.5 } ]
 
 | Part | Model |
 |---|---|
-| KiCad import | `.kicad_pcb` from KiCad 6 to 10 (net numbers or KiCad 10 net names), stackup with sub-layers, rotated and flipped footprints (checked against KiCad's own pcbnew), arcs, zone fills. Warns when zones need refilling. |
+| KiCad import | `.kicad_pcb` from KiCad 6 to 10 (net numbers or KiCad 10 net names), stackup with sub-layers, rotated and flipped footprints (checked against KiCad's own pcbnew), arcs, zone fills. Warns when a stored fill is missing or detectably stale (it overlaps another net's copper, reaches past its outline or lies in a keepout); a fill stale only from a larger clearance is not detected, so refill zones in KiCad before sign-off. |
 | DC IR drop | Copper rasterised per layer (exact area coverage and copper length on every cell face), cut-cell conductance network (link conductance from the copper on the shared face, so tracks at any angle carry their exact resistance), vias and plated holes as barrel resistances, pads as equipotential contacts, copper resistivity at the given temperature. Solved at h and h/2 (h/4 if needed): converged when the worst drop changes < 2 %. Band for ±10 % copper thickness. |
 | Net classes | Rules: switch node of a regulator, power, RF, high-speed, analog, low-speed. Every rule result is unconfirmed until accepted. |
 | PDN Z(f) | Decap banks (auto-detected, grouped by value and package) + VRM R/L + plane capacitance, in series with the plane pair's cavity modes (dielectric and conductor loss). Tolerance envelope over ESL, DC-bias derating and εr corners. 80 points per decade, plus points around every peak of \|Z\| and of the envelope until the step there is 0.01 % in frequency, so high-Q anti-resonances are not missed. |
@@ -219,7 +219,7 @@ over the target.
   values. Confirmation is per field: a `[[rail.decap]]` override confirms only the fields it gives,
   and a group counts as confirmed when C, ESR, ESL and derating all come from confirmed sources.
 * A result is "validated" only when no `unvalidated` warning applies: default stackup (none in the
-  file), unfilled zones on a solved net, cell cap, mesh not converged, padstack / backdrill /
+  file), unfilled or stale zone fills on a solved net, cell cap, mesh not converged, padstack / backdrill /
   custom-pad approximations, no plane cavity model, unconfirmed models.
 
 ## Licence

@@ -484,6 +484,8 @@ def test_zone_fill_finding_for_the_rail_net_only(demo_board, demo_spec, demo_dc)
     assert f.id.startswith("FILL-") and f.severity == "warn" and f.at_mm == (20.0, 20.0)
     assert f.title == "Zone fill of +0V85_CORE on In2.Cu is stale"
     assert f.fix == "Refill zones in KiCad (B), save, and solve again." and "fill stored in the board file" in f.why
+    # I1: a stale fill is one a refill would change in any of the three detected ways
+    assert ("overlaps another net's copper, reaches past its zone outline or lies inside a keepout area" in f.why)
     # the reference net counts too; an unfilled zone has no position
     gnd = Note("zone GND/B.Cu has no fill", UNVALIDATED, demo_spec.ref_net, "ZONE-UNFILLED", "B.Cu")
     g = [f for f in fills([gnd]) if f.layer == "B.Cu"]
