@@ -25,6 +25,7 @@ from shapely.geometry import LineString, Point, Polygon, box
 from shapely.ops import polygonize, unary_union
 
 from ..arcs import arc_points
+from ..fills import fill_notes
 from ..geometry import QUAD_SEGS
 from ..model import Arc, Board, CopperLayer, Dielectric, Footprint, Pad, Stackup, Track, Via, Zone
 from ..notes import CAUTION, INFO, UNVALIDATED, Note
@@ -420,7 +421,7 @@ class _Loader:
                 if net and layer not in filled_layers:
                     self.warnings.append(Note(
                         f"zone {net}/{layer} has no fill: refill zones in KiCad (B) and save before solving",
-                        UNVALIDATED, net))
+                        UNVALIDATED, net, "ZONE-UNFILLED", layer))
         return [Zone(net, layer, rings) for (net, layer), rings in out.items()]
 
     def outline(self) -> list[tuple[float, float]]:
@@ -467,4 +468,6 @@ def load_kicad_pcb(path: str | Path) -> Board:
         raise KicadFormatError(f"{path.name} is not a readable KiCad board: {e}") from e
     if not tree or tree[0] != "kicad_pcb":
         raise KicadFormatError(f"{path.name} is not a KiCad board (root is {tree[0] if tree else 'empty'!r})")
-    return _Loader(tree, path, hashlib.sha256(data).hexdigest()).load()
+    board = _Loader(tree, path, hashlib.sha256(data).hexdigest()).load()
+    board.warnings.extend(fill_notes(board))  # after hashing and loading: cannot change board_id
+    return board

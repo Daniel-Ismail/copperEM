@@ -1,7 +1,7 @@
 // Mirrors docs/rpc.md. Field names are as on the wire (snake_case).
 
 export type Severity = 'info' | 'caution' | 'unvalidated'
-export interface Warning { text: string; severity: Severity; net?: string }
+export interface Warning { text: string; severity: Severity; net?: string; code?: string }
 
 export type NetClass = 'power' | 'switching' | 'high_speed' | 'rf' | 'analog' | 'low_speed'
 

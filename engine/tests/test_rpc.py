@@ -53,7 +53,7 @@ def test_open_and_classify():
         b = s.call("board.open", path=str(DEMO))
         assert "+0V85_CORE" in b["nets"] and b["layers"] == ["F.Cu", "In1.Cu", "In2.Cu", "B.Cu"]
         assert {"text": "zone GND/B.Cu has no fill: refill zones in KiCad (B) and save before solving",
-                "severity": "unvalidated", "net": "GND"} in b["warnings"]
+                "severity": "unvalidated", "net": "GND", "code": "ZONE-UNFILLED"} in b["warnings"]
         cls = {c["net"]: c["cls"] for c in s.call("nets.classify", board_id=b["board_id"])}
         assert cls["+0V85_CORE"] == "power" and cls["SW_CORE"] == "switching"
 
@@ -416,7 +416,7 @@ def test_report_export_writes_the_report(tmp_path):
         job = s.call("dc.run", board_id=b["board_id"], rail=RAIL)["job_id"]
         s.call("dc.result", job_id=job)
         r = s.call("report.export", board_id=b["board_id"], rail=RAIL, dc_job_id=job, path=str(out))
-    assert r == {"path": str(out), "verdict": "FAIL", "warn_findings": 10}
+    assert r == {"path": str(out), "verdict": "FAIL", "warn_findings": 11}
     assert "FAIL" in out.read_text(encoding="utf-8")
 
 

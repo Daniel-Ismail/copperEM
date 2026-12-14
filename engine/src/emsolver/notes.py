@@ -19,17 +19,27 @@ SEVERITIES = (INFO, CAUTION, UNVALIDATED)
 
 
 class Note(str):
-    """A warning message with a severity and, for an input problem that concerns one net, that net."""
+    """A warning message with a severity and, for an input problem that concerns one net, that net.
+
+    code: a stable identifier for a class of warning (e.g. ZONE-STALE), on the wire. layer and at_mm (x, y in mm) are
+    internal, for callers that turn a note into a finding; they are not sent."""
 
     severity: str
     net: str
+    code: str
+    layer: str
+    at_mm: tuple[float, float] | None
 
-    def __new__(cls, text: str, severity: str, net: str = "") -> Note:
+    def __new__(cls, text: str, severity: str, net: str = "", code: str = "", layer: str = "",
+                at_mm: tuple[float, float] | None = None) -> Note:
         if severity not in SEVERITIES:
             raise ValueError(f"unknown severity {severity!r}")
         obj = super().__new__(cls, text)
         obj.severity = severity
         obj.net = net
+        obj.code = code
+        obj.layer = layer
+        obj.at_mm = at_mm
         return obj
 
 
@@ -38,8 +48,10 @@ def severity_of(w: str) -> str:
 
 
 def note_dict(w: str) -> dict:
-    """JSON shape of a warning: {text, severity} plus net when it concerns one net."""
+    """JSON shape of a warning: {text, severity} plus net when it concerns one net, and code when it has one."""
     d = {"text": str(w), "severity": severity_of(w)}
     if getattr(w, "net", ""):
         d["net"] = w.net
+    if getattr(w, "code", ""):
+        d["code"] = w.code
     return d

@@ -462,3 +462,29 @@ def test_findings_sorted_fail_first(demo_board, demo_spec, demo_dc, demo_pdn):
         assert sev == sorted(sev, key=SEV.index)
         assert len({x.id for x in f}) == len(f)
     assert dc_findings(demo_board, demo_spec, demo_dc)[0].id == "IR-001"
+
+
+def test_zone_fill_finding_for_the_rail_net_only(demo_board, demo_spec, demo_dc):
+    from emsolver.notes import UNVALIDATED, Note
+
+    def fills(warnings):
+        b = replace(demo_board, warnings=list(demo_board.warnings) + warnings)
+        return [f for f in dc_findings(b, demo_spec, demo_dc) if f.rule == "ZONE-FILL"]
+
+    own = [f for f in fills([]) if f.net == demo_spec.net]
+    assert own == []
+    stale = Note("zone +0V85_CORE/In2.Cu overlaps GND copper by 2.70 mm²", UNVALIDATED, demo_spec.net, "ZONE-STALE",
+                 "In2.Cu", (20.0, 20.0))
+    other = Note("zone DDR_DQ0/F.Cu overlaps GND copper by 1.00 mm²", UNVALIDATED, "DDR_DQ0", "ZONE-STALE", "F.Cu",
+                 (1.0, 2.0))
+    got = fills([stale, other])
+    ours = [f for f in got if f.net == demo_spec.net and f.layer == "In2.Cu"]
+    assert len(ours) == 1 and not [f for f in got if f.net == "DDR_DQ0"]
+    f = ours[0]
+    assert f.id.startswith("FILL-") and f.severity == "warn" and f.at_mm == (20.0, 20.0)
+    assert f.title == "Zone fill of +0V85_CORE on In2.Cu is stale"
+    assert f.fix == "Refill zones in KiCad (B), save, and solve again." and "fill stored in the board file" in f.why
+    # the reference net counts too; an unfilled zone has no position
+    gnd = Note("zone GND/B.Cu has no fill", UNVALIDATED, demo_spec.ref_net, "ZONE-UNFILLED", "B.Cu")
+    g = [f for f in fills([gnd]) if f.layer == "B.Cu"]
+    assert g[0].title == "Zone fill of GND on B.Cu is missing" and g[0].at_mm is None
