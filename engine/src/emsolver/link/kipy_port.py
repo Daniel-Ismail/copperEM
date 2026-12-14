@@ -14,13 +14,20 @@ Behaviour of KiCad 10.0.9 it relies on (checked on the rig):
 - Items created inside an open commit come back with empty ids, and a group made in that commit fails silently: the
   group is created after push_commit (a second undo step), from the items this call created, found on the board by
   what they are. A marker is only ever recognised by its text and the circle laid out for it (see the markers part).
-- Per-call timeouts: the board text 30 s, a refill 60 s in all (RefillZones and the wait for the fill), everything
-  else the connect timeout (3 s by default).
+- Per-call timeouts: the board text 30 s, a refill 60 s in all (RefillZones and the wait for the fill), selecting a
+  net 30 s (fetching every copper item and adding them to the selection), everything else the connect timeout (3 s by
+  default).
+- The selection is asked for only the item types the link maps (GetSelection's `types`: footprints, pads, tracks,
+  arcs, vias, zones). An item that cannot be read anyway is skipped (logged once per type name), never a lost link;
+  when kipy itself cannot unwrap one, the selection is read again and unwrapped item by item.
+- KiCad keeps an open commit per client name. Each connection has its own name (`CopperEM-<pid>-<n>`), so a commit
+  left open by a connection that was lost (its reply never came) cannot block markers on the next one.
 """
 
 from __future__ import annotations
 
 import contextlib
+import itertools
 import os
 import sys
 import threading
@@ -43,9 +50,11 @@ from .port import (
     SelItem,
 )
 
-CLIENT_NAME = "copperem"
+CLIENT_PREFIX = "CopperEM"
+_connections = itertools.count(1)  # numbers the connections of this process: a client name per connection
 ZOOM_ACTION = "common.Control.zoomFitSelection"
 TEXT_TIMEOUT_MS = 30000  # SaveDocumentToString on a big board
+SELECT_TIMEOUT_MS = 30000  # selecting a net: every copper item of the board fetched, thousands added to the selection
 REFILL_TIMEOUT_MS = 60000  # the whole refill: RefillZones and the wait for the fill, the KiCad lock held throughout
 REFILL_POLL_S = 0.25  # between pings while KiCad answers busy
 PING_FLOOR_MS = 100  # a ping's timeout when less than this is left of the refill budget
@@ -73,6 +82,7 @@ def _kipy() -> SimpleNamespace:
             Track,
             Via,
             Zone,
+            unwrap,
         )
         from kipy.errors import ApiError
         from kipy.errors import ConnectionError as KipyConnectionError
@@ -80,7 +90,7 @@ def _kipy() -> SimpleNamespace:
         from kipy.proto.board.board_pb2 import BoardStackupLayerType
         from kipy.proto.board.board_types_pb2 import BoardLayer, ZoneType
         from kipy.proto.common import ApiStatusCode
-        from kipy.proto.common.commands.editor_commands_pb2 import RunActionStatus
+        from kipy.proto.common.commands.editor_commands_pb2 import GetSelection, RunActionStatus, SelectionResponse
         from kipy.proto.common.types import (
             KIID,
             DocumentType,
@@ -102,7 +112,10 @@ def _kipy() -> SimpleNamespace:
             canonical_name=canonical_name, layer_from_canonical_name=layer_from_canonical_name, from_mm=from_mm,
             BoardCircle=BoardCircle, BoardText=BoardText, Group=Group, Vector2=Vector2, BoardLayer=BoardLayer,
             BSLT=BoardStackupLayerType, GROUP=KiCadObjectType.KOT_PCB_GROUP, SLS_SOLID=StrokeLineStyle.SLS_SOLID,
-            HA_LEFT=HorizontalAlignment.HA_LEFT, VA_CENTER=VerticalAlignment.VA_CENTER)
+            HA_LEFT=HorizontalAlignment.HA_LEFT, VA_CENTER=VerticalAlignment.VA_CENTER,
+            GetSelection=GetSelection, SelectionResponse=SelectionResponse, unwrap=unwrap,
+            SELECT_TYPES=[KiCadObjectType.KOT_PCB_FOOTPRINT, KiCadObjectType.KOT_PCB_PAD, KiCadObjectType.KOT_PCB_TRACE,
+                          KiCadObjectType.KOT_PCB_ARC, KiCadObjectType.KOT_PCB_VIA, KiCadObjectType.KOT_PCB_ZONE])
     return _K
 
 
@@ -165,6 +178,7 @@ class KipyPort:
         self._lock = threading.Lock()
         self._watched = None
         self._lost: list[threading.Thread] = []
+        self._skipped: set[str] = set()  # type names of selected items the link could not read (logged once each)
 
     # ---- KicadPort ----------------------------------------------------------------------
     def connect(self, socket: str, token: str, timeout_ms: int) -> None:
@@ -173,7 +187,8 @@ class KipyPort:
         self._timeout_ms = timeout_ms
         if token and token not in self._secrets:
             self._secrets.append(token)
-        self._kicad = k.KiCad(socket_path=socket, client_name=CLIENT_NAME, kicad_token=token, timeout_ms=timeout_ms)
+        name = f"{CLIENT_PREFIX}-{os.getpid()}-{next(_connections)}"  # KiCad keeps open commits per client name
+        self._kicad = k.KiCad(socket_path=socket, client_name=name, kicad_token=token, timeout_ms=timeout_ms)
         try:
             v = self._call("connect", self._kicad.get_version)  # kipy dials on its first call, so the socket exists now
             self._close_on_peer_loss()
@@ -249,25 +264,55 @@ class KipyPort:
                         project_dir=project or None)
 
     def selection(self) -> list[SelItem]:
-        k = _kipy()
         board = self._doc_board()
         out: list[SelItem] = []
-        for it in self._doc_call("selection", board.get_selection):
-            uid = it.id.value
-            if isinstance(it, k.FootprintInstance):
-                out.append(SelItem("footprint", uid, ref=it.reference_field.text.value, layer=k.canonical_name(it.layer)))
-            elif isinstance(it, k.Pad):
-                out.append(SelItem("pad", uid, net=it.net.name))
-            elif isinstance(it, (k.Track, k.ArcTrack)):
-                kind = "track" if isinstance(it, k.Track) else "arc"
-                out.append(SelItem(kind, uid, net=it.net.name, layer=k.canonical_name(it.layer)))
-            elif isinstance(it, k.Via):
-                out.append(SelItem("via", uid, net=it.net.name))
-            elif isinstance(it, k.Zone) and it.type == k.ZT_COPPER:
-                out += [SelItem("zone", uid, net=it.net.name, layer=k.canonical_name(layer)) for layer in it.layers]
-            else:
-                out.append(SelItem("other", uid))
+        for it in self._doc_call("selection", lambda: self._selected(board)):
+            try:
+                out += self._sel_items(it)
+            except Exception:  # noqa: BLE001 - an item the link cannot read is skipped, never a lost link
+                self._skip(type(it).__name__)
         return out
+
+    def _selected(self, board) -> list:
+        """KiCad's selection, only the types the link maps. If kipy cannot unwrap an item (KiCad sent a type kipy
+        has no wrapper for), the selection is read again and unwrapped item by item, skipping what it cannot."""
+        k = _kipy()
+        try:
+            return list(board.get_selection(types=k.SELECT_TYPES))
+        except (NotImplementedError, AssertionError, ValueError):  # kipy's unwrap: one item it cannot read
+            pass
+        cmd = k.GetSelection()
+        cmd.header.document.CopyFrom(board.document)
+        cmd.types.extend(k.SELECT_TYPES)
+        out = []
+        for raw in self._kicad._client.send(cmd, k.SelectionResponse).items:
+            try:
+                out.append(k.unwrap(raw))
+            except Exception:  # noqa: BLE001 - skipped, by its type name
+                self._skip(raw.type_url.rsplit(".", 1)[-1] or "item")
+        return out
+
+    def _sel_items(self, it) -> list[SelItem]:
+        k = _kipy()
+        uid = it.id.value
+        if isinstance(it, k.FootprintInstance):
+            return [SelItem("footprint", uid, ref=it.reference_field.text.value, layer=k.canonical_name(it.layer))]
+        if isinstance(it, k.Pad):
+            return [SelItem("pad", uid, net=it.net.name)]
+        if isinstance(it, (k.Track, k.ArcTrack)):
+            kind = "track" if isinstance(it, k.Track) else "arc"
+            return [SelItem(kind, uid, net=it.net.name, layer=k.canonical_name(it.layer))]
+        if isinstance(it, k.Via):
+            return [SelItem("via", uid, net=it.net.name)]
+        if isinstance(it, k.Zone) and it.type == k.ZT_COPPER:
+            return [SelItem("zone", uid, net=it.net.name, layer=k.canonical_name(layer)) for layer in it.layers]
+        return [SelItem("other", uid)]
+
+    def _skip(self, type_name: str) -> None:
+        """A selected item the link cannot read: logged once per type name (nothing of the item itself)."""
+        if type_name not in self._skipped:
+            self._skipped.add(type_name)
+            self._log(f"link: a selected {type_name} was skipped: the link cannot read it")
 
     def select(self, uuids: list[str], zones: list[tuple[str, str]], nets: list[str]) -> int:
         k = _kipy()
@@ -278,9 +323,11 @@ class KipyPort:
             for z in self._doc_call("select", board.get_zones):
                 if z.type == k.ZT_COPPER and any((z.net.name, k.canonical_name(layer)) in want for layer in z.layers):
                     ids.append(z.id.value)
-        if nets:
+        timeout = None
+        if nets:  # every copper item of the board, and maybe thousands selected (GND): the long timeout for both
+            timeout = SELECT_TIMEOUT_MS
             want_nets = set(nets)
-            items = self._doc_call("select", lambda: board.get_items(types=k.COPPER_ITEMS))
+            items = self._doc_call("select", lambda: board.get_items(types=k.COPPER_ITEMS), timeout_ms=timeout)
             ids += [it.id.value for it in items if it.net.name in want_nets]
         ids = list(dict.fromkeys(ids))
 
@@ -288,7 +335,7 @@ class KipyPort:
             board.clear_selection()
             return len(board.add_to_selection([_Ref(k.KIID(value=u)) for u in ids])) if ids else 0
 
-        return self._doc_call("select", replace)
+        return self._doc_call("select", replace, timeout_ms=timeout)
 
     def zoom_to_selection(self) -> None:
         k = _kipy()
