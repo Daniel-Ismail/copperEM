@@ -18,18 +18,39 @@ export function pdnUnconfirmed(p: Pick<PdnResult, 'unconfirmed' | 'decaps'>): bo
 
 const unvalidated = (w: readonly { severity: string }[] | undefined) => (w ?? []).some((x) => x.severity === 'unvalidated')
 
+/**
+ * `STALE` when the result is stale (an edit, the board file, or a live board that no longer matches KiCad's), else `LIVE`
+ * for a result solved on a live board. STALE replaces LIVE; neither hides the engine's own UNVALIDATED / NOT CONVERGED.
+ */
+export function liveTag(x: { stale: boolean; live?: { stale: boolean } }): string | false {
+  return isStale(x) ? 'STALE' : isLive(x) && 'LIVE'
+}
+
+/** The one stale rule every surface uses: stale by an edit or the board file (`stale`), or a live board that no longer matches KiCad's (`live.stale`). */
+export function isStale(x: { stale: boolean; live?: { stale: boolean } }): boolean {
+  return x.stale || !!x.live?.stale
+}
+
+/** The one live rule every surface uses: the result was solved on a live board. */
+export function isLive(x: { live?: unknown }): boolean {
+  return !!x.live
+}
+
+/** What a LIVE result is never signed off for (Global Constraint). */
+export const LIVE_REASON = 'solved live from KiCad (board not saved)'
+
 /** The provenance tags of the DC result, in display order: the one rule every view uses (spec §4). */
-export function dcTags(dc: Pick<DcState, 'stale' | 'result'>): string[] {
+export function dcTags(dc: Pick<DcState, 'stale' | 'result'> & { live?: { stale: boolean } }): string[] {
   const r = dc.result
   if (!r) return []
-  return [dc.stale && 'STALE', !r.converged && 'NOT CONVERGED', unvalidated(r.warnings) && 'UNVALIDATED'].filter(Boolean) as string[]
+  return [liveTag(dc), !r.converged && 'NOT CONVERGED', unvalidated(r.warnings) && 'UNVALIDATED'].filter(Boolean) as string[]
 }
 
 /** The provenance tags of the PDN result, in display order. */
-export function pdnTags(pdn: Pick<PdnState, 'stale' | 'result'>): string[] {
+export function pdnTags(pdn: Pick<PdnState, 'stale' | 'result'> & { live?: { stale: boolean } }): string[] {
   const r = pdn.result
   if (!r) return []
-  return [pdn.stale && 'STALE', unvalidated(r.warnings) && 'UNVALIDATED'].filter(Boolean) as string[]
+  return [liveTag(pdn), unvalidated(r.warnings) && 'UNVALIDATED'].filter(Boolean) as string[]
 }
 
 /** The one compact pill for several tags: `STALE +2` (the first tag and how many more). A single tag is shown as it is. */
@@ -68,7 +89,8 @@ export function railStatus(cls: ClassifiedNet | undefined, dc: DcState, pdn: Pdn
     if (p.warnings.some((w) => w.severity === 'unvalidated')) why.push('PDN result has unvalidated warnings')
     if (pdnUnconfirmed(p)) why.push('model values pending confirmation')
   }
-  if (dc.stale || pdn.stale) why.push('results are stale')
+  if (isStale(dc) || isStale(pdn)) why.push('results are stale')
+  if ((d && isLive(dc)) || (p && isLive(pdn))) why.push(LIVE_REASON)
   if (!cls?.confirmed) why.push('net class not confirmed')
   if (why.length) return { status: 'Not signed off', reason: why.join('; ') }
   const warns = [...d!.findings, ...p!.findings].filter((f) => f.severity === 'warn').length

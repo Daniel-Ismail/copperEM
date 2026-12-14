@@ -3,6 +3,8 @@ import { useShallow } from 'zustand/react/shallow'
 import { Tag } from '../board/overlays/Tag'
 import { eng } from '../format'
 import { useApp } from '../store/context'
+import { linkText } from '../link/format'
+import { liveTag } from '../nets/status'
 import { fmtMm, type DcResult, type Tab } from '../store/store'
 
 const TAB_HINTS: Record<Exclude<Tab, 'board'>, string> = {
@@ -33,7 +35,7 @@ export function StatusBar({ onRestart }: { onRestart: () => void | Promise<void>
   const s = useApp(useShallow((st) => ({
     engine: st.engine, phase: st.phase, running: st.running, opening: st.opening, progress: st.dc.progress, dc: st.dc, pdn: st.pdn, cursor: st.cursor, cursorF: st.cursorF,
     tab: st.tab, hint: st.hint, zoom: st.camera?.zoom, fitZoom: st.fitZoom, layers: st.project?.board.layers,
-    selNet: st.selection.nets[0], activeLayer: st.view.activeLayer,
+    selNet: st.selection.nets[0], activeLayer: st.view.activeLayer, link: st.link, stackupDiffers: st.stackupDiffers,
   })))
   const [restarting, setRestarting] = useState(false)
   const cells = useMemo(() => (s.dc.result ? copperCells(s.dc.result) : 0), [s.dc.result])
@@ -53,7 +55,7 @@ export function StatusBar({ onRestart }: { onRestart: () => void | Promise<void>
   else { state = `Ready${s.engine.version ? ` · engine ${s.engine.version}` : ''}`; dot = DOT.ready }
 
   const d = s.dc.result, p = s.pdn.result
-  const runTags = [...new Set([...(d && s.dc.stale ? ['STALE'] : []), ...(p && s.pdn.stale ? ['STALE'] : [])])]
+  const runTags = [...new Set([...(d ? [liveTag(s.dc)] : []), ...(p ? [liveTag(s.pdn)] : [])].filter(Boolean) as string[])]
   const runText = [
     d ? `DC solve ${d.converged ? 'converged' : 'did not converge'}${s.dc.durationMs !== undefined ? ` in ${s.dc.durationMs} ms` : ''}` : s.dc.error ? 'DC run failed' : null,
     p ? `PDN sweep${s.pdn.durationMs !== undefined ? ` in ${s.pdn.durationMs} ms` : ''}` : s.pdn.error ? 'PDN run failed' : null,
@@ -96,7 +98,8 @@ export function StatusBar({ onRestart }: { onRestart: () => void | Promise<void>
       <span data-field="hint" style={{ ...TEXT(1000), color: '#BFD9F2' }}>{hint}</span>
       <span data-field="zoom" className="mono" style={FIXED}>{pct === null ? 'zoom —' : `zoom ${pct} %`}</span>
       <span data-field="grid" className="mono" style={FIXED}>{d ? `grid ${fmtMm(d.h_mm)} mm` : 'grid —'}</span>
-      <span data-field="kicad" style={FIXED}>KiCad link: off</span>
+      {s.stackupDiffers && <span data-field="stackup" style={FIXED}>Stackup differs from KiCad</span>}
+      <span data-field="kicad" style={FIXED} title={s.link.error}>{`KiCad link: ${linkText(s.link)}`}</span>
     </div>
   )
 }

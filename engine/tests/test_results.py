@@ -106,7 +106,7 @@ def test_manifest_warnings_carry_severity(tmp_path):
     from emsolver.cli import main
     main(["run", str(ROOT / "examples" / "demo" / "demo.project.toml"), "-o", str(tmp_path)])
     m = json.loads((tmp_path / "manifest.json").read_text())
-    assert {"text": DEMO_B.warnings[0], "severity": "unvalidated", "net": "GND"} in m["warnings"]
+    assert {"text": DEMO_B.warnings[0], "severity": "unvalidated", "net": "GND", "code": "ZONE-UNFILLED"} in m["warnings"]
     assert all(set(w) >= {"text", "severity"} for w in m["rails"]["+0V85_CORE"]["dc"]["warnings"])
 
 

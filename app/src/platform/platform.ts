@@ -1,7 +1,10 @@
 import { invoke } from '@tauri-apps/api/core'
 import { open, save } from '@tauri-apps/plugin-dialog'
 import { listen } from '@tauri-apps/api/event'
+import { appCacheDir, dirname, join } from '@tauri-apps/api/path'
 import { askPath } from './pathPrompt'
+import { TauriTransport } from '../engine/tauriTransport'
+import { WebSocketTransport, type Transport } from '../engine/transport'
 
 export { askPath }
 
@@ -17,6 +20,24 @@ export interface Platform {
    * may have changed, `confirm` runs Save / Discard / Cancel and resolves true to close. Returns the release function.
    */
   guardClose?(g: CloseGuard): () => void
+  /** The KiCad link: the link process, the hand-off from KiCad's button and the add-on install. Absent where there is none. */
+  kicad?: KicadPlatform
+}
+
+export interface KicadPlatform {
+  /** False where the add-on install is not available (the browser): the install items are disabled from the start. */
+  desktop?: boolean
+  /** Starts the link process for KiCad's API `socket` and returns its transport. The webview never passes or sees a token. */
+  startLink(socket: string, onLog?: (line: string) => void): Promise<Transport>
+  /** Ends the link process started by `startLink` (the transport only detaches from it). */
+  stopLink?(): Promise<void>
+  /** Calls `cb` with the socket of each hand-off from KiCad's button (at start-up: the listener first, then one take). */
+  onHandoff(cb: (socket: string) => void): () => void
+  pluginStatus(): Promise<{ installed: string[]; targets: string[] }>
+  installPlugin(): Promise<{ installed: string[] }>
+  removePlugin(): Promise<{ removed: string[] }>
+  /** Where live-board snapshots go: `<project dir>/.copperem/snapshots` with a project, else `<app cache dir>/snapshots`. */
+  snapshotDir(projectPath: string | null): Promise<string>
 }
 
 export interface CloseGuard {
@@ -37,11 +58,35 @@ function queryProject(): string {
   return typeof location === 'undefined' ? '' : new URLSearchParams(location.search).get('project') ?? ''
 }
 
+const errText = (e: unknown) => (typeof e === 'string' ? e : e instanceof Error ? e.message : String(e))
+const DESKTOP_ONLY = () => Promise.reject(new Error('desktop app only'))
+
+/** Browser/dev KiCad link: the bridge's `/link` relays to `emsolver link` with the bridge's own KiCad environment. */
+const browserKicad: KicadPlatform = {
+  desktop: false,
+  async startLink() {
+    const u = new URL(bridgeBase())
+    u.pathname = '/link'
+    return new WebSocketTransport(u.toString())
+  },
+  onHandoff(cb) {
+    const socket = typeof location === 'undefined' ? null : new URLSearchParams(location.search).get('kicad')
+    let live = true
+    if (socket) queueMicrotask(() => { if (live) cb(socket) })
+    return () => { live = false }
+  },
+  pluginStatus: DESKTOP_ONLY, installPlugin: DESKTOP_ONLY, removePlugin: DESKTOP_ONLY,
+  async snapshotDir(projectPath) {
+    return projectPath ? `${projectPath.replace(/[\\/][^\\/]*$/, '')}/.copperem/snapshots` : '/tmp/copperem/snapshots'
+  },
+}
+
 /**
  * Browser/dev platform: paths are typed into the in-app path dialog (<PathDialog>, mounted by the app); opening a
  * project is prefilled with `?project=`.
  */
 export const browserPlatform: Platform = {
+  kicad: browserKicad,
   openFileDialog(kind) {
     return kind === 'project'
       ? askPath('Open project (absolute path of the .project.toml)', queryProject())
@@ -62,6 +107,13 @@ export const browserPlatform: Platform = {
   },
 }
 
+
+/** The dev bridge's WebSocket base (`?bridge=` URL or port, default ws://127.0.0.1:8765), as the browser entry resolves it. */
+function bridgeBase(): string {
+  const b = typeof location === 'undefined' ? null : new URLSearchParams(location.search).get('bridge')
+  return !b ? 'ws://127.0.0.1:8765' : /^\d+$/.test(b) ? `ws://127.0.0.1:${b}` : b
+}
+
 const FILTERS = {
   project: [{ name: 'CopperEM project', extensions: ['toml'] }],
   board: [{ name: 'KiCad board', extensions: ['kicad_pcb'] }],
@@ -75,7 +127,34 @@ const FILTERS = {
  */
 let watchToken = 0 // the shell keeps one watch: only the newest subscription may stop it; its events carry it as `gen`
 
+const tauriKicad: KicadPlatform = {
+  desktop: true,
+  async startLink(socket, onLog) { return TauriTransport.startLink(socket, { onLog }) },
+  async stopLink() { await invoke('link_stop').catch(() => { /* already gone */ }) },
+  onHandoff(cb) {
+    // A hand-off can arrive before the webview listens: attach the listener first, then take the one that waited.
+    let live = true
+    const un = listen<{ socket: string }>('kicad://handoff', (e) => { if (live && typeof e.payload?.socket === 'string') cb(e.payload.socket) })
+    void un.then(async () => {
+      if (!live) return // unsubscribed (StrictMode's first mount): the take is destructive, leave the hand-off for the next subscriber
+      try {
+        const h = await invoke<{ socket: string } | null>('kicad_handoff_take')
+        if (live && h && typeof h.socket === 'string') cb(h.socket)
+      } catch { /* nothing waiting, or the shell is gone */ }
+    }, () => { /* no event system: no hand-off */ })
+    return () => { live = false; void un.then(f => f(), () => {}) }
+  },
+  async pluginStatus() { try { return await invoke('kicad_plugin_status') } catch (e) { throw new Error(errText(e)) } },
+  async installPlugin() { try { return await invoke('kicad_plugin_install') } catch (e) { throw new Error(errText(e)) } },
+  async removePlugin() { try { return await invoke('kicad_plugin_remove') } catch (e) { throw new Error(errText(e)) } },
+  async snapshotDir(projectPath) {
+    const base = projectPath ? await dirname(projectPath) : await appCacheDir()
+    return projectPath ? join(base, '.copperem', 'snapshots') : join(base, 'snapshots')
+  },
+}
+
 export const tauriPlatform: Platform = {
+  kicad: tauriKicad,
   async openFileDialog(kind) {
     const r = await open({ multiple: false, directory: false, filters: FILTERS[kind] })
     return typeof r === 'string' ? r : null

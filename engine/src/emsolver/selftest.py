@@ -63,7 +63,35 @@ def check_shapely() -> None:
     _require(abs(a.buffer(0.5).area - (4 + 4 + 3.141592653589793 * 0.25)) < 0.02, "shapely buffer area is wrong")
 
 
-CHECKS = {"pyamg": check_pyamg, "scipy": check_scipy, "shapely": check_shapely}
+def check_kipy() -> None:
+    """kicad-python and the generated protobuf modules it needs at runtime (built, serialised and parsed back)."""
+    import kipy  # noqa: F401
+    from kipy.proto.common.commands.base_commands_pb2 import GetVersion
+    from kipy.proto.common.envelope_pb2 import ApiRequest
+
+    req = ApiRequest()
+    req.message.Pack(GetVersion())
+    back = ApiRequest.FromString(req.SerializeToString())
+    _require(back.message.Is(GetVersion.DESCRIPTOR), "kipy protobuf round trip failed")
+
+
+def check_pynng() -> None:
+    """pynng's compiled nng library: a Pair0 socket opens and closes, listening only on an in-process address."""
+    import pynng
+
+    with pynng.Pair0() as sock:
+        sock.listen("inproc://emsolver-selftest")
+
+
+def check_zstandard() -> None:
+    import zstandard
+
+    data = b"emsolver selftest " * 64
+    _require(zstandard.ZstdDecompressor().decompress(zstandard.ZstdCompressor().compress(data)) == data, "zstandard round trip failed")
+
+
+CHECKS = {"pyamg": check_pyamg, "scipy": check_scipy, "shapely": check_shapely, "kipy": check_kipy,
+          "pynng": check_pynng, "zstandard": check_zstandard}
 
 
 def _version(dist: str) -> str:
@@ -87,6 +115,8 @@ def run() -> dict:
             versions[mod] = __import__(mod).__version__
         except Exception:
             versions[mod] = _version(mod)
+    for dist in ("kicad-python", "pynng", "zstandard"):
+        versions[dist] = _version(dist)
     return {"ok": all(c["ok"] for c in checks.values()), "checks": checks, "versions": versions}
 
 

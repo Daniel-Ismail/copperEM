@@ -23,11 +23,12 @@ interface Ctx {
   rail: Rail | undefined
   result: DcResult | undefined
   stale: boolean
+  live: boolean
   unvalidated: boolean
 }
 
 function Prov({ ctx }: { ctx: Ctx }) {
-  return ctx.result ? <Provenance converged={ctx.result.converged} stale={ctx.stale} unvalidated={ctx.unvalidated} /> : null
+  return ctx.result ? <Provenance converged={ctx.result.converged} stale={ctx.stale} unvalidated={ctx.unvalidated} live={ctx.live} /> : null
 }
 
 function Title({ colour, name, right }: { colour?: string; name: string; right?: string }) {
@@ -146,8 +147,8 @@ export function SelectionPanel() {
   const geometry = useApp((s) => s.geometry)
   const layers = useApp(useShallow((s) => s.project?.board.layers ?? []))
   const rail = useRail()
-  const { result, stale } = useDcView()
-  const ctx: Ctx = { geometry, layers, rail, result, stale, unvalidated: dcTags({ stale, result }).includes('UNVALIDATED') }
+  const { result, stale, live } = useDcView()
+  const ctx: Ctx = { geometry, layers, rail, result, stale, live, unvalidated: dcTags({ stale, result }).includes('UNVALIDATED') }
   const total = sel.nets.length + sel.parts.length + sel.zones.length + sel.vias.length
   const more = (n: number) => (n > MAX_ITEMS ? <div style={{ ...muted, padding: '4px 12px' }}>{`+ ${n - MAX_ITEMS} more`}</div> : null)
   return (

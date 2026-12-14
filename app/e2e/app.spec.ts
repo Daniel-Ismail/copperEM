@@ -169,6 +169,8 @@ test('PDN tab at 1600 x 900 after run all; provenance never cut in the classific
   await expect(page.getByRole('region', { name: 'Plane map at cursor' }).locator('canvas')).toBeVisible({ timeout: 10_000 })
   await expect(page.locator('[data-field="cursor"]')).toHaveText(/^f \d/)
   expect(await cutTags(page, 'table[aria-label="Markers"]')).toEqual([])
+  // the demo's GND zone on B.Cu has no fill, so the rail's results are UNVALIDATED next to pending confirmation
+  expect(await cutTags(page, 'section[aria-label="Cursor"]')).toEqual([])
   await noPageScroll(page)
   expect(await wrapped(page)).toEqual([])
   await page.waitForTimeout(200)

@@ -40,8 +40,8 @@ def test_frozen_engine_selftest_passes(sidecar):
     assert done.returncode == 0, done.stdout + done.stderr[-2000:]
     r = json.loads(done.stdout.strip().splitlines()[-1])
     assert r["ok"] is True and all(c["ok"] for c in r["checks"].values()), r
-    assert set(r["checks"]) == {"pyamg", "scipy", "shapely"}
-    assert all(r["versions"][k] for k in ("python", "numpy", "scipy", "shapely", "pyamg"))
+    assert set(r["checks"]) == {"pyamg", "scipy", "shapely", "kipy", "pynng", "zstandard"}
+    assert all(r["versions"][k] for k in ("python", "numpy", "scipy", "shapely", "pyamg", "kicad-python", "pynng", "zstandard"))
 
 
 def test_build_wrote_a_manifest_that_matches_the_tree(sidecar):
@@ -102,3 +102,15 @@ def test_frozen_engine_solves_the_demo(sidecar):
     finally:
         code = rpc.close()  # a failure above is not masked: no assert in this block
     assert code == 0, "the frozen engine did not exit cleanly on stdin EOF"
+
+
+def test_frozen_link_answers_status_and_exits_on_eof(sidecar):
+    """`emsolver link` in the frozen binary: link.status reports state off with no KiCad, and stdin EOF ends it."""
+    p = subprocess.Popen([str(sidecar), "link"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        out, _ = p.communicate('{"jsonrpc":"2.0","id":1,"method":"link.status"}\n', timeout=60)
+    finally:
+        p.kill()
+    reply = json.loads(out.strip().splitlines()[0])
+    assert reply["result"]["state"] == "off", reply
+    assert p.returncode == 0

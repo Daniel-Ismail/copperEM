@@ -4,7 +4,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "validation"))  # synthetic board builders live in validation/cases.py
 
+import importlib.util
+import os
+
 import pytest
+from board_text import IN1_GND_ZONE, strip_zone_fill
 
 
 @pytest.fixture(scope="session")
@@ -43,3 +47,54 @@ def demo_pdn(_demo_run):
 @pytest.fixture(scope="session")
 def demo_plane(demo_pdn):
     return demo_pdn.plane
+
+
+def pytest_collection_modifyitems(config, items):
+    if os.environ.get("EMSOLVER_KICAD_RIG") == "1":
+        return
+    skip = pytest.mark.skip(reason="needs the real KiCad rig (set EMSOLVER_KICAD_RIG=1)")
+    for item in items:
+        if "kicad" in item.keywords:
+            item.add_marker(skip)
+
+
+# Screenshots and (masked) KiCad logs of the rig runs, for debugging a CI run: never a file that holds KiCad's token.
+RIG_ARTIFACTS = Path(os.environ.get("KICAD_RIG_ARTIFACTS") or ROOT / "app" / "test-results" / "kicad-rig")
+
+
+@pytest.fixture(scope="session")
+def rig_artifacts() -> Path:
+    return RIG_ARTIFACTS
+
+
+def _rig_module():
+    if "kicad_rig_mod" not in sys.modules:
+        spec = importlib.util.spec_from_file_location("kicad_rig_mod", ROOT / "tools" / "kicad-rig" / "rig.py")
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules["kicad_rig_mod"] = mod
+        spec.loader.exec_module(mod)
+    return sys.modules["kicad_rig_mod"]
+
+
+@pytest.fixture(scope="session")
+def kicad_rig(tmp_path_factory):
+    """KiCad 10 pcbnew in Docker with the demo KiCad-10 board open (tools/kicad-rig/rig.py)."""
+    work = tmp_path_factory.mktemp("rigboard")
+    board = work / "demo.kicad_pcb"
+    board.write_bytes((ROOT / "examples" / "demo-kicad10" / "demo.kicad_pcb").read_bytes())
+    with _rig_module().KicadRig(board) as rig:
+        yield rig
+        rig.dump(RIG_ARTIFACTS, "kicad-rig")
+
+
+@pytest.fixture(scope="session")
+def kicad_rig_cmts(tmp_path_factory):
+    """A second KiCad 10 with the same board but User.Comments enabled (tests/data/kicad10_cmts.kicad_pcb), and the
+    In1.Cu GND zone's stored fill stripped (a zone with a GND via of its own inside; `test_refill_runs` refills it)."""
+    work = tmp_path_factory.mktemp("rigboard_cmts")
+    board = work / "demo.kicad_pcb"
+    text = (ROOT / "engine" / "tests" / "data" / "kicad10_cmts.kicad_pcb").read_text(encoding="utf-8")
+    board.write_text(strip_zone_fill(text, IN1_GND_ZONE), encoding="utf-8")
+    with _rig_module().KicadRig(board) as rig:
+        yield rig
+        rig.dump(RIG_ARTIFACTS, "kicad-rig-cmts")

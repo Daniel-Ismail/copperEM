@@ -5,3 +5,4 @@ src-tauri/binaries
 test-results
 playwright-report
 src-tauri/gen
+kicad-launcher/target

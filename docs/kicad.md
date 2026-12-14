@@ -1,0 +1,170 @@
+# CopperEM and KiCad
+
+CopperEM links to a running KiCad PCB Editor. You press **Open in CopperEM** in KiCad and the board opens in CopperEM;
+from then on a selection in one shows in the other, you can solve the board as it is in KiCad right now (unsaved edits
+included), and CopperEM can refill KiCad's zones or mark its findings on the board when you ask it to.
+
+Everything here is optional. CopperEM solves saved `.kicad_pcb` files with KiCad closed, and nothing that goes wrong
+with KiCad or the link stops it from doing so: the link runs in its own process, and its problems show in the status
+bar and the Solver log only.
+
+**Supported:** KiCad 10.0 or later (tested with 10.0.9), on Windows and Linux. macOS is not supported yet.
+
+## Install
+
+1. In CopperEM: **Tools > Install KiCad plugin…**. The dialog lists the KiCad plugin folders it found (one per installed
+   KiCad 10 or later; on Linux `$XDG_DATA_HOME/kicad/10.0/plugins`, by default `~/.local/share/kicad/10.0/plugins`; on Windows
+   `Documents\KiCad\10.0\plugins`, where Documents is your known Documents folder, which may be redirected; or under
+   `KICAD_DOCUMENTS_HOME` when you set it). Press **Install**. It writes one folder, `dev.copperem.kicad`, into each.
+   Installing again replaces it.
+2. **Restart KiCad.** KiCad looks for plugins when it starts.
+3. In KiCad: **Preferences > Plugins > Enable KiCad API** must be on. The link talks to KiCad through this API.
+4. Open a board in the PCB Editor. The toolbar now has an **Open in CopperEM** button (a copper "C").
+
+**Tools > Remove KiCad plugin** deletes the `dev.copperem.kicad` folders and nothing else.
+
+The add-on folder holds `plugin.json`, the button's icons, a small launcher program (`copperem-kicad`,
+`copperem-kicad.exe` on Windows) and `launch.json`, which says which CopperEM to start. If you move, reinstall or
+update CopperEM, install the plugin again. A plugin installed by a CopperEM older than this version hands off through
+the roaming app data folder on Windows, which CopperEM no longer reads: install the plugin again after updating.
+
+## Open in CopperEM
+
+Press **Open in CopperEM** in KiCad's PCB Editor:
+
+- CopperEM starts, or the CopperEM window that is already open comes forward, and links to that KiCad. On Linux the
+  open window is reused only when the desktop has a D-Bus session bus (any normal desktop session does); without one a
+  second window opens.
+- If CopperEM has no board open, or a different board from KiCad's, it opens KiCad's board (the saved file). When you
+  have unsaved changes in CopperEM it asks Save, Discard or Cancel first; Cancel keeps your board (the status bar then
+  reads `other board open`).
+- If CopperEM already has KiCad's board open, it stays as it is (your rails, settings and results too).
+- If KiCad's board was never saved, there is no file to open: use **Solve live board**.
+
+The status bar shows the link:
+
+| Status bar | Meaning |
+|---|---|
+| `KiCad link: off` | Not linked. Press Open in CopperEM in KiCad. |
+| `KiCad link: connecting…` | The link is starting. |
+| `KiCad link: KiCad <version> · <board file name>` | Linked, and KiCad has the same board open as CopperEM. Every KiCad action works. |
+| `KiCad link: other board open (<board file name>)` | Linked, but KiCad shows a different board (or an unsaved one) than CopperEM. Cross-probing and the KiCad actions are off; Solve live board still works and solves KiCad's board. |
+| `KiCad link: lost` | KiCad closed, crashed or its API was turned off. CopperEM tries again every 2 s and links again by itself when KiCad is back. |
+| `KiCad link: KiCad <version> not supported` | KiCad older than 10.0. |
+
+## What each action does
+
+**Cross-probe** (the checkbox in the toolbar, on by default; shown while linked). Select a part, via, net or zone in
+CopperEM and KiCad selects the same items and zooms to them; select items in KiCad and CopperEM selects them (KiCad's
+selection is read every 250 ms). Only while both have the same board open. Clicking a via selects just that via in
+KiCad, not its whole net. Clearing the selection in CopperEM does not clear KiCad's.
+
+**Select in KiCad** (a finding's row in the Findings dock). Selects the finding's parts and vias in KiCad and zooms to
+them, for example the load and the vias on the worst IR-drop path.
+
+**Select top vias in KiCad** (the Vias section of the right panel, after a DC run). Selects the 10 vias that carry the
+most current in the shown result.
+
+**Solve live board** (toolbar button and Analysis menu, while linked or when another board is open). Takes KiCad's board
+exactly as it is now, unsaved edits included, keeps a compressed copy of it (`.copperem/snapshots` next to the project
+file, or CopperEM's cache folder without a project), opens that copy and runs Run all (DC and PDN for the active rail)
+on it. When it is the board you already have open, your rails and settings stay; when it replaces another board,
+CopperEM asks about unsaved changes first, and you then choose the rail net and press Run all. The results carry the
+**`LIVE`** badge.
+
+- While a `LIVE` result is shown, CopperEM checks KiCad's board for changes (at most every 2 s, less often for a big
+  board). When the board changes in KiCad, or the link is lost, the result turns **`STALE`**. Press Solve live board
+  again for a current result.
+- A `LIVE` result is never signed off (see the safety rules).
+- If the link process does not hand over KiCad's board within 90 s, CopperEM stops waiting, says so in the Solver log,
+  and Run all, Export and Solve live board are available again (Stop run and restart engine also clears it).
+- Saving the project after Solve live board writes KiCad's board file into the project, never the snapshot. If
+  KiCad's board was never saved, CopperEM refuses to save the project: "Save the board in KiCad first: a project
+  cannot point at an unsaved KiCad board".
+
+**Refill zones in KiCad** (next to a `ZONE-FILL` finding, and next to the `ZONE-STALE` and `ZONE-UNFILLED` lines of the
+Solver log: the board's own warnings, logged each time the board is opened, and the rail's DC and PDN warnings). KiCad refills every zone of the board, as its own Fill All Zones does. On a live board CopperEM then
+solves the live board again. On a file board the refill is in KiCad only: save the board in KiCad,
+then press Reload on the banner CopperEM shows when the board file changes, and solve again. A refill that takes
+longer than 60 s is reported as not finished (KiCad may still finish it); if the link process itself does not answer
+within 75 s, CopperEM stops waiting and says so. The refill is one undo step in KiCad.
+
+**Place markers in KiCad** (Tools menu, while linked). For every finding with a position, KiCad gets a circle and a
+text `CopperEM <finding> <value>` on the **User.Comments** layer, grouped as `CopperEM markers`. Placing again replaces
+the earlier markers. In KiCad, the first Ctrl+Z ungroups the new markers and the second removes them. User.Comments
+must be enabled on the board (Board Setup > Board Editor Layers); CopperEM never turns a layer on.
+
+**Clear markers in KiCad** (Tools menu). Removes CopperEM's markers: a User.Comments text starting with `CopperEM `
+together with the circle CopperEM drew for it. Your own items on User.Comments are never removed, even inside the
+`CopperEM markers` group.
+
+**KiCad net classes and stackup** (automatic, once per board while linked). CopperEM reads KiCad's net classes. When a
+class name says what its nets are (for example `Power`, `VCC`, `DDR`, `USB`, `Analog`), those nets are classified by
+it, with the reason `KiCad net class '<name>'`; your own class overrides still win, and `Default` or a name that says
+nothing changes nothing. CopperEM also compares KiCad's stackup with the board's; any difference is written to the
+Solver log as `Stackup differs from KiCad: …` and the status bar shows `Stackup differs from KiCad`.
+
+## Safety rules
+
+- **CopperEM never edits copper items or any other board item.** It never moves, adds or deletes a track, via, pad,
+  zone outline or footprint, never turns a layer on or off, never saves or reverts the board.
+- **Only two things change the board, and only when you press the button:** Refill zones in KiCad (KiCad's own zone
+  refill, which rewrites the copper fill of the zones), and Place markers in KiCad / Clear markers in KiCad (circles and
+  texts on User.Comments). Nothing happens on its own. Each is one undo step in KiCad, except Place markers, which takes
+  two (Ctrl+Z ungroups the markers, then removes them).
+- **A `LIVE` result is never signed off.** Unless it fails, its verdict is Not signed off (`NOT SIGNED OFF` in the
+  report) with the reason "solved live from KiCad (board not saved)", and the report's source reads "LIVE from KiCad
+  (unsaved edits possible)". Sign off from the saved board file.
+- **Zone fills that are detected as stale or missing are never signed off.** CopperEM checks the fill stored in the
+  board on every open and flags a zone (`ZONE-STALE`) whose fill overlaps another net's pads, tracks, arcs or vias,
+  reaches past the zone's own outline (the outline was shrunk or moved, or a cutout added, after the last fill), or lies
+  inside a keepout area that forbids zone fills on that layer; and a zone with no fill at all (`ZONE-UNFILLED`). Each
+  gives an `unvalidated` warning on the rail's DC and PDN results (the result is tagged `UNVALIDATED`, the rail is Not
+  signed off and the report says NOT SIGNED OFF) until you refill the zones in KiCad and solve again (save in KiCad
+  first for a file board; Solve live board after a refill does it for you). Small differences at an edge are allowed:
+  up to 0.01 mm² per zone and layer, and 5 µm at an outline or keepout edge.
+- **Not every stale fill can be seen in the file.** A fill that is stale only because a clearance grew (a larger
+  clearance rule or net class) or because copper of the zone's own net changed is not detected. Before you sign off,
+  press **Refill zones in KiCad** (or KiCad's Fill All Zones, B), save, and solve again.
+- **KiCad's API token stays out of logs.** KiCad gives the button's program a token for its API. It reaches CopperEM
+  through a file only your user can read, which CopperEM deletes as soon as it has read it (and ignores if it is older
+  than 60 s). The token never appears on a command line, in a log, a report or CopperEM's window. The file is written to
+  local storage that does not roam or sit on a network share: on Linux `$XDG_RUNTIME_DIR/dev.copperem.app/kicad-handoff`
+  (a per-user memory folder; `~/.local/share/dev.copperem.app/kicad-handoff` when that variable is not set), on Windows
+  `%LOCALAPPDATA%\dev.copperem.app\kicad-handoff`. When CopperEM starts it deletes any such file older than 60 s
+  that was never read (a launch that failed), and logs only how many it deleted.
+- **Local only.** The link talks to KiCad's API on this computer (a local socket or named pipe) and nothing else.
+
+## Troubleshooting
+
+**There is no Open in CopperEM button.** Restart KiCad after installing, check Preferences > Plugins > Enable KiCad API,
+and check that Tools > Install KiCad plugin… lists the folder of your KiCad version as `installed`. Reinstall after
+moving CopperEM.
+
+**The button does nothing.** The launcher writes a line starting with `CopperEM launcher:` to KiCad's error output when
+it fails (on Linux, start KiCad from a terminal to see it): usually CopperEM was moved or uninstalled (install the
+plugin again), or the hand-off folder (see "KiCad's API token stays out of logs") is not private to your user.
+
+**By link state:**
+
+- `off`: the Solver log says why, in a line starting with `KiCad link:` (with the error code, see below). Pressing
+  the button changes nothing: see above. "the link did not answer within 30 s": KiCad (or the link) hung while
+  connecting; close any open dialog in KiCad and press Open in CopperEM again.
+- `other board open (…)`: open that board in CopperEM (or press Open in CopperEM again with nothing unsaved), or keep
+  going and use Solve live board.
+- `lost`: KiCad closed, crashed or its API was turned off. Reopen KiCad or turn the API back on; the link comes back by
+  itself within a few seconds. If KiCad now runs as another instance, or the Solver log says `link stopped: …` (the
+  link process itself ended), press Open in CopperEM again.
+- `not supported`: update KiCad to 10.0 or later. File-based solving works meanwhile.
+
+**By error code** (in the Solver log, after the message):
+
+| Code | Meaning | What to do |
+|---|---|---|
+| 2001 | KiCad not reachable | KiCad closed or crashed, its API is off, or another KiCad instance answers. Start KiCad, turn on Preferences > Plugins > Enable KiCad API, press Open in CopperEM. |
+| 2002 | KiCad version not supported | KiCad older than 10.0: update KiCad. |
+| 2003 | Not supported by this KiCad | This KiCad lacks one feature (it stays off until the link connects again); the rest works. Update KiCad. |
+| 2004 | No board open in KiCad | Open the board in KiCad's PCB Editor (or the board was closed or replaced meanwhile). |
+| 2005 | User.Comments layer is off | Enable User.Comments in Board Setup > Board Editor Layers, then place the markers again. |
+| 2006 | KiCad busy (timeout) | KiCad did not answer in time (3 s; 30 s to read the board, 60 s for a refill) or is not ready: close open dialogs in KiCad and try again. |
+| 2007 | Not connected | The link is not connected to KiCad: press Open in CopperEM. |
