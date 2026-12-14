@@ -135,6 +135,29 @@ It is not a CI job: it needs `cargo install tauri-driver` (minutes on a cold cac
 build, and it has only been run on a developer machine. `DESKTOP_VERBOSE=1` echoes the driver output and `DESKTOP_KEEP=1`
 keeps the temp copy and the request log.
 
+## KiCad plugin
+
+CopperEM links to a running KiCad 10 PCB Editor (Windows and Linux; macOS is not supported yet): install the add-on with
+Tools > Install KiCad plugin…, restart KiCad, turn on Preferences > Plugins > Enable KiCad API, and press **Open in
+CopperEM** on KiCad's toolbar. Cross-probing, Solve live board (`LIVE` / `STALE`), Select in KiCad, Refill zones in
+KiCad and markers on User.Comments are described for users in [`docs/kicad.md`](docs/kicad.md), with the safety rules
+and troubleshooting. The link process (`emsolver link`) and its methods are in
+[`docs/rpc.md`](docs/rpc.md#link-process).
+
+The tests against a real KiCad 10.0.9 run it in Docker (`tools/kicad-rig/`, pinned image `kicad/kicad:10.0.9`) on an Xvfb
+display; without `EMSOLVER_KICAD_RIG=1` they are skipped. They need Docker, Xvfb, xdotool and ImageMagick, and the
+launcher built for musl (it runs inside the KiCad image whatever the host's glibc):
+
+```bash
+rustup target add x86_64-unknown-linux-musl
+cargo build --release --target x86_64-unknown-linux-musl --manifest-path app/kicad-launcher/Cargo.toml --bin copperem-kicad
+EMSOLVER_KICAD_RIG=1 .venv/bin/python -m pytest -m kicad -v          # link, refill, markers, the toolbar button
+EMSOLVER_KICAD_RIG=1 npm --prefix app run e2e -- kicad.spec.ts       # the app against KiCad: cross-probe, LIVE/STALE, refill
+```
+
+The CI job `kicad` runs the pytest part. On a failure, screenshots and KiCad's log (uuids masked, never the API token)
+are in the job's `kicad-rig` artifact, from `app/test-results/kicad-rig/` (or `KICAD_RIG_ARTIFACTS`) locally.
+
 ## Project file
 
 TOML, paths relative to the file. See `examples/demo/demo.project.toml` for every field.
