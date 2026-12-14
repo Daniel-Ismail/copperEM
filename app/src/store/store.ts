@@ -637,6 +637,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       if (cpLastReq?.size && n.items.length === cpLastReq.size && n.items.every(i => cpLastReq!.has(i.uuid))) return // the same items, as sent
       cpCancel() // a pending send is of a selection that is replaced now
       cpLastSent = sel
+      cpLastReq = null // the request sent earlier is no longer what KiCad shows
       cpApplying = true
       try { set(s => ({ selection: { ...sel, isolate: s.selection.isolate } })) } finally { cpApplying = false }
       get().requestZoom({ kind: 'selection' })
