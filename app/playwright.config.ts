@@ -2,6 +2,8 @@ import { defineConfig } from '@playwright/test'
 
 export default defineConfig({
   testDir: 'e2e',
+  // kicad.spec.ts drives real KiCad 10 in Docker (tools/kicad-rig): only with EMSOLVER_KICAD_RIG=1
+  testIgnore: process.env.EMSOLVER_KICAD_RIG === '1' ? [] : ['**/kicad.spec.ts'],
   fullyParallel: false,
   workers: 1,
   reporter: 'list',
