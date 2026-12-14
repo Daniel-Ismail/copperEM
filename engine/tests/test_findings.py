@@ -488,3 +488,44 @@ def test_zone_fill_finding_for_the_rail_net_only(demo_board, demo_spec, demo_dc)
     gnd = Note("zone GND/B.Cu has no fill", UNVALIDATED, demo_spec.ref_net, "ZONE-UNFILLED", "B.Cu")
     g = [f for f in fills([gnd]) if f.layer == "B.Cu"]
     assert g[0].title == "Zone fill of GND on B.Cu is missing" and g[0].at_mm is None
+
+
+def test_via_current_finding_names_its_via(demo_board, demo_spec, demo_dc):
+    vias = [x for x in dc_findings(demo_board, demo_spec, demo_dc) if x.rule == "VIA-CURRENT"]
+    assert vias and all(len(x.vias) == 1 and x.parts == () for x in vias)
+    assert all(x.title.startswith(x.vias[0] + " ") for x in vias)
+
+
+def test_dc_drop_finding_names_sink_and_nearby_vias(demo_board, demo_spec, demo_dc):
+    f = [x for x in dc_findings(demo_board, demo_spec, demo_dc) if x.rule == "DC-DROP"][0]
+    assert f.parts == ("U1",)
+    s = demo_dc.solution
+    conn = [v for v in s.vias if v.connected]
+    top = max(conn, key=lambda v: abs(v.current)).name
+    assert 1 <= len(f.vias) <= 9 and len(set(f.vias)) == len(f.vias) and top in f.vias
+    pos = {v.name: (v.x * 1e3, v.y * 1e3) for v in conn}
+    near = [n for n in f.vias if n != top or math.hypot(pos[n][0] - f.at_mm[0], pos[n][1] - f.at_mm[1]) <= 2.0]
+    assert near  # nearest first: distances from the finding's hotspot do not decrease
+    from emsolver.findings import _hotspot
+    h = _hotspot(demo_dc)
+    d = [math.hypot(pos[n][0] - h[1], pos[n][1] - h[2]) for n in f.vias[:-1] if n != top]
+    assert d == sorted(d) and all(x <= 2.0 for x in d)
+    assert all(n in pos for n in f.vias)
+
+
+def test_model_unconfirmed_names_group_refs(demo_pdn, demo_spec):
+    fs = [x for x in pdn_findings(demo_spec, demo_pdn) if x.rule == "MODEL-UNCONFIRMED"]
+    groups = [d for d in demo_pdn.decaps if not d.confirmed]
+    assert len(fs) == len(groups)
+    for f, d in zip(fs, groups):
+        assert f.parts == tuple(d.refs) and f.vias == ()
+
+
+def test_pdn_target_names_the_groups_its_fix_names(demo_pdn, demo_spec):
+    fs = [x for x in pdn_findings(demo_spec, demo_pdn) if x.rule in ("PDN-TARGET", "PDN-FMAX")]
+    assert fs
+    for f in fs:
+        want = tuple(dict.fromkeys(r for d in demo_pdn.decaps if d.name in f.fix for r in d.refs))
+        assert f.parts == want
+    assert any(f.parts for f in fs)
+    assert all(f.parts == () for f in pdn_findings(demo_spec, demo_pdn) if f.rule == "PDN-CAVITY")

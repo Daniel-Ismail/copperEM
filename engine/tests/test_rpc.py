@@ -360,7 +360,8 @@ def test_engine_keeps_one_parse_when_each_reopen_closes_the_last(tmp_path):
     assert list(s.boards) == [bid]
 
 
-FINDING_KEYS = {"id", "severity", "rule", "title", "why", "fix", "net", "layer", "at_mm", "f_hz", "value", "limit"}
+FINDING_KEYS = {"id", "severity", "rule", "title", "why", "fix", "net", "layer", "at_mm", "f_hz", "value", "limit",
+                "parts", "vias", "items"}
 
 
 def test_results_carry_findings_and_via_limits():
@@ -535,3 +536,40 @@ def test_board_open_live_must_be_boolean_and_corrupt_zst_is_a_file_error(tmp_pat
         assert s.call_err("board.open", path=str(DEMO), live="yes")["code"] == -32602
         assert s.call_err("board.open", path=str(DEMO), live=1)["code"] == -32602
         assert s.call_err("board.open", path=str(bad))["code"] == 1002
+
+
+def test_rpc_findings_carry_uuid_items():
+    from emsolver.io.kicad import load_kicad_pcb
+    k10 = ROOT / "examples" / "demo-kicad10" / "demo.kicad_pcb"
+    m = load_kicad_pcb(k10)
+    known = {x.uuid for x in [*m.footprints, *m.vias, *m.pads]}
+    fps = {f.ref: f.uuid for f in m.footprints}
+    with Server() as s:
+        b = s.call("board.open", path=str(k10))
+        r = s.call("dc.result", job_id=s.call("dc.run", board_id=b["board_id"], rail=RAIL)["job_id"])
+        p = s.call("pdn.run", board_id=b["board_id"], rail=RAIL)
+    for f in r["findings"] + p["findings"]:
+        assert isinstance(f["parts"], list) and isinstance(f["vias"], list)
+        assert len(set(f["items"])) == len(f["items"]) and set(f["items"]) <= known
+        assert f["items"][:len(f["parts"])] == [fps[x] for x in f["parts"]]
+    drop = [f for f in r["findings"] if f["rule"] == "DC-DROP"][0]
+    assert drop["parts"] and drop["vias"] and len(drop["items"]) >= len(drop["parts"]) + 1
+    zone = [f for f in r["findings"] if f["rule"] == "ZONE-FILL"]
+    assert all(f["items"] == [] for f in zone)
+
+
+def test_with_items_resolves_pad_barrels_and_skips_missing_uuids():
+    from emsolver import rpc
+    from emsolver.findings import Finding
+    from emsolver.model import Footprint, Pad
+    from cases import board_with
+    pads = [Pad("U1", "5", "GND", ("F.Cu", "B.Cu"), "circle", (0, 0), (1e-3, 1e-3), 0.0, drill=0.3e-3, uuid="p1"),
+            Pad("U1", "5", "GND", ("F.Cu", "B.Cu"), "circle", (1e-3, 0), (1e-3, 1e-3), 0.0, drill=0.3e-3, uuid="p2"),
+            Pad("U1", "5", "GND", ("F.Cu",), "rect", (2e-3, 0), (1e-3, 1e-3), 0.0, uuid="p3"),
+            Pad("U1", "6", "GND", ("F.Cu", "B.Cu"), "circle", (3e-3, 0), (1e-3, 1e-3), 0.0, drill=0.3e-3, uuid="p4")]
+    fps = [Footprint("U1", "X", "L:X", "F.Cu", (0, 0), 0.0, uuid="f1"),
+           Footprint("U2", "X", "L:X", "F.Cu", (0, 0), 0.0)]
+    b = board_with(pads=pads, footprints=fps)
+    f = Finding("", "warn", "DC-DROP", "t", "w", "f", None, None, None, None, "", "",
+                parts=("U1", "U2", "U9"), vias=("pad U1.5", "pad U1.5", "pad U7.1"))
+    assert rpc._with_items(b, f)["items"] == ["f1", "p1", "p2"]

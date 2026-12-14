@@ -103,6 +103,17 @@ def kicad_rotate(x: float, y: float, angle_deg: float) -> tuple[float, float]:
     return x * c + y * s, y * c - x * s
 
 
+def combine_dielectric(parts: list[tuple[float, float, float]]) -> Dielectric:
+    """One Dielectric from the (thickness, eps_r, tan_d) sub-layers between two copper layers: thicknesses add,
+    eps_r from series capacitors, tan_d thickness-weighted. No sub-layers: 0.1 mm FR-4."""
+    if not parts:
+        return Dielectric(0.1 * MM, DEFAULT_EPS_R, DEFAULT_TAN_D)
+    t = sum(p[0] for p in parts)
+    eps = t / sum(p[0] / p[1] for p in parts)  # series capacitors
+    tan_d = sum(p[0] * p[2] for p in parts) / t
+    return Dielectric(t, eps, tan_d)
+
+
 class _Loader:
     def __init__(self, tree: list, path: Path, sha: str):
         self.t = tree
@@ -195,11 +206,7 @@ class _Loader:
         if not parts:
             self.warnings.append(Note("stackup has two copper layers with no dielectric between them: using 0.1 mm "
                                       "FR-4", UNVALIDATED))
-            return Dielectric(0.1 * MM, DEFAULT_EPS_R, DEFAULT_TAN_D)
-        t = sum(p[0] for p in parts)
-        eps = t / sum(p[0] / p[1] for p in parts)  # series capacitors
-        tan_d = sum(p[0] * p[2] for p in parts) / t
-        return Dielectric(t, eps, tan_d)
+        return combine_dielectric(parts)
 
     # ---- helpers -----------------------------------------------------------------
     def expand_layers(self, names, copper_names: list[str]) -> tuple[str, ...]:
