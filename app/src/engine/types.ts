@@ -73,7 +73,15 @@ export interface Finding {
   f_hz: number | null
   value: string | null
   limit: string | null
+  /** reference designators the finding is about */
+  parts: string[]
+  /** barrel names as in DcVia.name */
+  vias: string[]
+  /** KiCad uuids of those parts' footprints and vias/pads */
+  items: string[]
 }
+
+export interface StackupCompare { same: boolean; differences: string[] }
 
 export interface RailPart { ref: string }
 export interface Rail {

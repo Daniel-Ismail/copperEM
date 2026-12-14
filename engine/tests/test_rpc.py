@@ -573,3 +573,18 @@ def test_with_items_resolves_pad_barrels_and_skips_missing_uuids():
     f = Finding("", "warn", "DC-DROP", "t", "w", "f", None, None, None, None, "", "",
                 parts=("U1", "U2", "U9"), vias=("pad U1.5", "pad U1.5", "pad U7.1"))
     assert rpc._with_items(b, f)["items"] == ["f1", "p1", "p2"]
+
+
+def test_compare_stackup_rpc():
+    layers = [{"name": n, "type": "copper", "thickness_mm": t, "parts": []}
+              for n, t in (("F.Cu", 0.035), ("In1.Cu", 0.0175), ("In2.Cu", 0.0175), ("B.Cu", 0.035))]
+    with Server() as s:
+        b = s.call("board.open", path=str(DEMO))
+        got = s.call("board.compare_stackup", board_id=b["board_id"], stackup=layers)
+        assert got["same"] is False and got["differences"]
+        assert s.call("board.compare_stackup", board_id=b["board_id"], stackup=layers[:2])["differences"][0].startswith(
+            "copper layers differ")
+        for bad in (None, "x", [3], [{"name": "F.Cu"}], {"layers": []}):
+            e = s.call_err("board.compare_stackup", board_id=b["board_id"], stackup=bad)
+            assert e["code"] == -32602 and e["message"]
+        assert s.call_err("board.compare_stackup", board_id=b["board_id"])["code"] == -32602

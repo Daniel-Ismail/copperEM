@@ -35,6 +35,7 @@ from .arcs import arc_points
 from .geometry import layer_copper, pad_polygon
 from .io.kicad import KicadFormatError, load_kicad_pcb
 from .model import Board, Pad
+from .stackup_compare import compare_stackup
 from .notes import UNVALIDATED, Note, note_dict
 from .pdn import detect_decaps, run_pdn
 from .pdn.planemap import current_shares, element_impedances, plane_map
@@ -298,6 +299,15 @@ class Server:
                 "arcs": [{"net": a.net, "points": [[x * MM, y * MM] for x, y in arc_points(a.start, a.mid, a.end, max_err=1e-6)],
                           "width": a.width * MM, "uuid": a.uuid}
                          for a in b.arcs if a.layer == layer]}
+
+    def m_board_compare_stackup(self, params: dict) -> dict:
+        b = self.board(params)
+        layers = _need(params, "stackup", list)
+        try:
+            diffs = compare_stackup(b, layers)
+        except ValueError as e:
+            raise RpcError(INVALID_PARAMS, f"stackup: {e}") from None
+        return {"same": not diffs, "differences": diffs}
 
     def m_nets_classify(self, params: dict) -> list[dict]:
         b = self.board(params)
