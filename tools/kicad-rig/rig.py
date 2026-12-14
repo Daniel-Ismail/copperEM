@@ -10,12 +10,14 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
 
 DEFAULT_IMAGE = "kicad/kicad:10.0.9@sha256:a76312572fee46b01e877c387935de542c5715d5c538ae7a6b3557663e92cc10"
 READY_TIMEOUT_S = 120.0
+CLEANUP_TIMEOUT_S = 30.0  # docker calls made during stop()/restart() cleanup
 
 
 def _free_display() -> int:
@@ -43,6 +45,7 @@ class KicadRig:
         self.home = self._tmp / "home"
         self.display = ""
         self.socket = f"ipc://{self._ipc}/api.sock"
+        self._started = False  # True only once `docker run` for self.name has succeeded
 
     # --- lifecycle -------------------------------------------------------------------------
     def __enter__(self):
@@ -72,6 +75,7 @@ class KicadRig:
             time.sleep(0.1)
 
     def _start_kicad(self) -> None:
+        self._started = False
         cfg = self.home / ".config" / "kicad" / "10.0"
         cfg.mkdir(parents=True, exist_ok=True)
         (cfg / "kicad_common.json").write_text(json.dumps({"api": {"enable_server": True}}))
@@ -94,6 +98,8 @@ class KicadRig:
             "-v", f"{self.home / '.config'}:/home/kicad/.config",
             self.image, "pcbnew", f"/work/{self.board.name}",
         )  # fmt: skip
+        # Only a container this rig created is ours to remove (a name clash or a stale container is not).
+        self._started = True
         self._wait_ready()
 
     def _x(self, *cmd: str) -> subprocess.CompletedProcess:
@@ -138,20 +144,50 @@ class KicadRig:
 
     def restart(self) -> None:
         """Stop KiCad and start it again on the same board (fresh process, wizard handled again)."""
-        _run("docker", "rm", "-f", self.name, check=False)
+        self._remove_container()
         self._start_kicad()
 
+    def _warn(self, step: str, exc: BaseException) -> None:
+        print(f"kicad-rig: cleanup step '{step}' failed: {exc!r}", file=sys.stderr)
+
+    def _remove_container(self) -> None:
+        if not self._started:
+            return
+        try:
+            _run("docker", "rm", "-f", self.name, check=False, timeout=CLEANUP_TIMEOUT_S)
+        except (OSError, subprocess.SubprocessError) as e:
+            self._warn("docker rm", e)
+        finally:
+            self._started = False
+
     def stop(self) -> None:
-        _run("docker", "rm", "-f", self.name, check=False)
+        """Release everything this rig started. Each step runs even if an earlier one fails;
+        cleanup failures are reported on stderr and never replace the caller's exception."""
+        self._remove_container()
         if self._xvfb is not None:
-            self._xvfb.terminate()
             try:
-                self._xvfb.wait(5)
-            except subprocess.TimeoutExpired:
-                self._xvfb.kill()
-            self._xvfb = None
-        _run("docker", "run", "--rm", "--user", "0", "-v", f"{self._tmp}:/t", "--entrypoint", "rm", self.image, "-rf", "/t/home", "/t/ipc", check=False)
-        shutil.rmtree(self._tmp, ignore_errors=True)
+                self._xvfb.terminate()
+                try:
+                    self._xvfb.wait(5)
+                except subprocess.TimeoutExpired:
+                    self._xvfb.kill()
+            except OSError as e:
+                self._warn("Xvfb", e)
+            finally:
+                self._xvfb = None
+        try:
+            # --pull never: cleanup must not fetch the image; a missing local image is only a warning.
+            _run(
+                "docker", "run", "--rm", "--pull", "never", "--user", "0",
+                "-v", f"{self._tmp}:/t", "--entrypoint", "rm", self.image, "-rf", "/t/home", "/t/ipc",
+                check=False, timeout=CLEANUP_TIMEOUT_S,
+            )
+        except (OSError, subprocess.SubprocessError) as e:
+            self._warn("root-owned cleanup", e)
+        try:
+            shutil.rmtree(self._tmp, ignore_errors=True)
+        except OSError as e:
+            self._warn("temp dir", e)
 
     # --- helpers ---------------------------------------------------------------------------
     def exec(self, *cmd: str) -> str:
