@@ -8,6 +8,7 @@ response or notification, is written whole under one lock, so lines from differe
 from __future__ import annotations
 
 import json
+import sys
 import threading
 import traceback
 from collections.abc import Callable
@@ -19,6 +20,16 @@ INVALID_REQUEST = -32600
 METHOD_NOT_FOUND = -32601
 INVALID_PARAMS = -32602
 INTERNAL = -32603
+
+
+def use_utf8_stdio() -> None:
+    """Read stdin and write stdout as UTF-8 whatever the locale (the app speaks UTF-8; Windows defaults to cp1252).
+
+    Line framing and flushing are unchanged. stderr keeps its encoding but never fails on a character it lacks.
+    """
+    sys.stdin.reconfigure(encoding="utf-8")
+    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stderr.reconfigure(errors="backslashreplace")
 
 
 class RpcError(Exception):

@@ -162,7 +162,7 @@ Notifications:
 
 States: `off` until `link.connect` and after `link.disconnect`. `linked`: KiCad's selection is read every 250 ms and
 its open board every 1 s (a call that finds the board closed or replaced reads it at once). `lost` once a KiCad call
-fails with 2001 (KiCad closed, crashed, or its API was turned off; found at the next poll, so within 250 ms): every
+fails with 2001 (KiCad closed, crashed, or its API was turned off; found at the next poll, or at once when a call is in flight: the socket is closed when its connection drops): every
 call then fails with 2001 and that reason, and the link tries to connect again every 2 s; when KiCad answers, it sends
 `link.state` `linked`. One lock serialises every KiCad call, the poller's and the requests'. A KiCad call that gets
 no answer within 3 s is 2006 and changes nothing.
