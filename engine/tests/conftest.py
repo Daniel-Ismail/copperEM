@@ -4,6 +4,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "validation"))  # synthetic board builders live in validation/cases.py
 
+import importlib.util
+import os
+
 import pytest
 
 
@@ -43,3 +46,26 @@ def demo_pdn(_demo_run):
 @pytest.fixture(scope="session")
 def demo_plane(demo_pdn):
     return demo_pdn.plane
+
+
+def pytest_collection_modifyitems(config, items):
+    if os.environ.get("EMSOLVER_KICAD_RIG") == "1":
+        return
+    skip = pytest.mark.skip(reason="needs the real KiCad rig (set EMSOLVER_KICAD_RIG=1)")
+    for item in items:
+        if "kicad" in item.keywords:
+            item.add_marker(skip)
+
+
+@pytest.fixture(scope="session")
+def kicad_rig(tmp_path_factory):
+    """KiCad 10 pcbnew in Docker with the demo KiCad-10 board open (tools/kicad-rig/rig.py)."""
+    spec = importlib.util.spec_from_file_location("kicad_rig_mod", ROOT / "tools" / "kicad-rig" / "rig.py")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["kicad_rig_mod"] = mod
+    spec.loader.exec_module(mod)
+    work = tmp_path_factory.mktemp("rigboard")
+    board = work / "demo.kicad_pcb"
+    board.write_bytes((ROOT / "examples" / "demo-kicad10" / "demo.kicad_pcb").read_bytes())
+    with mod.KicadRig(board) as rig:
+        yield rig
