@@ -3,6 +3,7 @@ import { useShallow } from 'zustand/react/shallow'
 import { Tag } from '../board/overlays/Tag'
 import { eng } from '../format'
 import { useApp } from '../store/context'
+import { linkText } from '../link/format'
 import { fmtMm, type DcResult, type Tab } from '../store/store'
 
 const TAB_HINTS: Record<Exclude<Tab, 'board'>, string> = {
@@ -33,7 +34,7 @@ export function StatusBar({ onRestart }: { onRestart: () => void | Promise<void>
   const s = useApp(useShallow((st) => ({
     engine: st.engine, phase: st.phase, running: st.running, opening: st.opening, progress: st.dc.progress, dc: st.dc, pdn: st.pdn, cursor: st.cursor, cursorF: st.cursorF,
     tab: st.tab, hint: st.hint, zoom: st.camera?.zoom, fitZoom: st.fitZoom, layers: st.project?.board.layers,
-    selNet: st.selection.nets[0], activeLayer: st.view.activeLayer,
+    selNet: st.selection.nets[0], activeLayer: st.view.activeLayer, link: st.link,
   })))
   const [restarting, setRestarting] = useState(false)
   const cells = useMemo(() => (s.dc.result ? copperCells(s.dc.result) : 0), [s.dc.result])
@@ -96,7 +97,7 @@ export function StatusBar({ onRestart }: { onRestart: () => void | Promise<void>
       <span data-field="hint" style={{ ...TEXT(1000), color: '#BFD9F2' }}>{hint}</span>
       <span data-field="zoom" className="mono" style={FIXED}>{pct === null ? 'zoom —' : `zoom ${pct} %`}</span>
       <span data-field="grid" className="mono" style={FIXED}>{d ? `grid ${fmtMm(d.h_mm)} mm` : 'grid —'}</span>
-      <span data-field="kicad" style={FIXED}>KiCad link: off</span>
+      <span data-field="kicad" style={FIXED} title={s.link.error}>{`KiCad link: ${linkText(s.link)}`}</span>
     </div>
   )
 }

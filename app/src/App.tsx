@@ -88,6 +88,10 @@ function Workbench({ createClient, platform }: { createClient: () => Promise<Eng
     subscribe: (cb) => store.subscribe((s, prev) => { if (s.project?.dirty !== prev.project?.dirty) cb() }),
     confirm: cmds.confirmClose,
   }), [store, platform, cmds])
+  // The question before unsaved changes would be lost, for a hand-off from KiCad that opens another board
+  useEffect(() => { store.getState().setCloseGuard(cmds.confirmClose); return () => store.getState().setCloseGuard(null) }, [store, cmds])
+  // KiCad's "Open in CopperEM" button: the platform attaches its listener first, then takes a hand-off that came earlier.
+  useEffect(() => platform.kicad?.onHandoff((socket) => { void store.getState().handoff(socket) }), [store, platform])
   const { railNet, board, project, hasPdn } = useApp(useShallow((s) => ({
     railNet: s.project?.rails[s.activeRail]?.net || undefined,
     board: s.project ? `${basename(s.project.boardPath)} · ${s.project.board.layers.length} layers` : 'No board loaded',

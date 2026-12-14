@@ -9,6 +9,9 @@ import { eng } from '../format'
 import type { Platform } from '../platform/platform'
 import type { Box, Camera } from '../board/camera'
 import { groupBuses, type Bus } from '../nets/buses'
+import { LinkClient, LinkError } from '../link/client'
+import { samePath } from '../link/paths'
+import type { LinkSlice } from '../link/types'
 
 export type Tab = 'classification' | 'board' | 'pdn'
 export type Tool = 'select' | 'probe' | 'measure'
@@ -34,6 +37,8 @@ export interface ProjectState {
   rails: Rail[]
   overrides: Record<string, NetClass>
   dirty: boolean
+  /** A live board (`board_id` starts with `live-`): the path of the KiCad board it was read from (set by Solve live board). */
+  liveSourcePath?: string
 }
 export type DcResult = Omit<DcResultWire, 'drop_mv' | 'j_a_per_mm'> & { drop: Float32Array[]; j: Float32Array[] }
 export type PlaneMap = Omit<PlaneMapWire, 'z_ohm'> & { z: Float32Array }
@@ -105,6 +110,19 @@ export interface AppState {
   opening: boolean
   cursor: Cursor | null
   hint: string
+  /** The KiCad link: always present, `off` until a hand-off or `linkConnect`. Solving never depends on it. */
+  link: LinkSlice
+
+  /** Starts the link process for KiCad's API `socket` and connects. A failure only sets the link state; it never throws. */
+  linkConnect(socket: string): Promise<void>
+  linkDisconnect(): Promise<void>
+  /**
+   * A hand-off from KiCad's button: connect, then open KiCad's board when it has a file the app does not have open. A
+   * hand-off for the socket of a link that is connecting or linked is a duplicate and does nothing.
+   */
+  handoff(socket: string): Promise<void>
+  /** The Save / Discard / Cancel question before unsaved changes would be lost (true: go on); set by the app shell. */
+  setCloseGuard(g: (() => Promise<boolean>) | null): void
 
   /**
    * Opens a project or a board. Everything is fetched first and swapped in only on success: a failed open leaves the open
@@ -250,6 +268,8 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
   let openSeq = 0 // the newest open; an older one that finishes later is dropped
   let opens = 0 // opens and re-opens in flight
   const retired = new WeakSet<EngineClient>() // clients the store closed itself (restart): their failures are not stops
+  let closeGuard: (() => Promise<boolean>) | null = null
+  let republishLink = () => {}
 
   const store = createStore<AppState>((set, get) => {
     const log = (level: LogLine['level'], text: string, severity?: Warning['severity']) =>
@@ -543,6 +563,91 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       }
     }
 
+    // ---- the KiCad link (its own process: nothing below touches the engine client) ---------------------------------
+    type RawLink = { state: 'off' | 'connecting' | 'linked' | 'lost' | 'unsupported'; kicadVersion?: string; board?: { name: string; path: string | null }; unsupported: string[]; error?: string }
+    let raw: RawLink = { state: 'off', unsupported: [] }
+    let linkClient: LinkClient | null = null
+    let linkOff: (() => void)[] = []
+    let linkSocket: string | null = null
+    let linkSeq = 0
+
+    /** Linked to a KiCad board that is a file other than the open board (and not a live board of it). */
+    const otherBoard = (): boolean => {
+      const kp = raw.board?.path, p = get().project
+      if (raw.state !== 'linked' || !kp || !p) return false
+      if (samePath(p.boardPath, kp)) return false
+      return !(p.board.board_id.startsWith('live-') && p.liveSourcePath !== undefined && samePath(p.liveSourcePath, kp))
+    }
+    const publishLink = () => {
+      const link: LinkSlice = { ...raw, state: otherBoard() ? 'other-board' : raw.state }
+      const cur = get().link
+      if (cur.state === link.state && cur.kicadVersion === link.kicadVersion && cur.board === link.board && cur.error === link.error
+        && cur.unsupported === link.unsupported) return
+      set({ link })
+    }
+    republishLink = publishLink
+    const setRaw = (r: RawLink) => { raw = r; publishLink() }
+    const wireBoard = (b: { name: string; path: string | null } | null | undefined) => (b ? { name: b.name, path: b.path } : undefined)
+
+    const dropLink = () => {
+      linkSeq++
+      for (const f of linkOff) f()
+      linkOff = []
+      const c = linkClient
+      linkClient = null; linkSocket = null
+      if (c) { try { c.close() } catch (e) { log('warn', `closing the link failed: ${msg(e)}`) } }
+      return c
+    }
+
+    const linkConnect = async (socket: string) => {
+      const kicad = platform.kicad
+      if (!kicad) return
+      void dropLink()
+      void kicad.stopLink?.().catch(() => { /* nothing running */ })
+      const seq = linkSeq
+      linkSocket = socket
+      setRaw({ state: 'connecting', unsupported: [] })
+      let c: LinkClient | null = null
+      try {
+        const transport = await kicad.startLink(socket)
+        if (seq !== linkSeq) { transport.close(); return }
+        c = new LinkClient(transport, l => log(l.level, l.text))
+        const mine = c
+        linkClient = mine
+        linkOff = [
+          mine.onState(n => {
+            if (linkClient !== mine) return
+            if (n.state === 'linked') setRaw({ state: 'linked', kicadVersion: n.kicad_version ?? raw.kicadVersion, board: wireBoard(n.board), unsupported: raw.unsupported })
+            else if (n.state === 'lost') { log('warn', `KiCad link lost${n.reason ? `: ${n.reason}` : ''}`); setRaw({ state: 'lost', kicadVersion: raw.kicadVersion, unsupported: raw.unsupported, error: n.reason }) }
+            else setRaw({ state: 'off', unsupported: [] })
+          }),
+          mine.onClose(reason => {
+            if (linkClient !== mine) return
+            linkClient = null; linkSocket = null
+            log('warn', `KiCad link process ended: ${reason}`)
+            setRaw({ state: 'lost', kicadVersion: raw.kicadVersion, unsupported: raw.unsupported, error: reason })
+          }),
+        ]
+        const r = await mine.connect(socket)
+        if (seq !== linkSeq) return
+        setRaw({ state: 'linked', kicadVersion: r.kicad_version, board: wireBoard(r.board), unsupported: [] })
+        log('info', `KiCad link: KiCad ${r.kicad_version}${r.board ? ` · ${r.board.name || 'unsaved board'}` : ''}`)
+        mine.status().then(st => { if (linkClient === mine && raw.state !== 'off') setRaw({ ...raw, unsupported: st.unsupported }) }, () => { /* the link reports its own loss */ })
+      } catch (e) {
+        if (seq !== linkSeq) return
+        const m = msg(e)
+        dropLink()
+        void kicad.stopLink?.().catch(() => {})
+        if (e instanceof LinkError && e.code === 2002) {
+          log('warn', m)
+          setRaw({ state: 'unsupported', kicadVersion: /KiCad (\d+(?:\.\d+)*)/.exec(m)?.[1], unsupported: [], error: m })
+        } else {
+          log('warn', `KiCad link: ${m}`)
+          setRaw({ state: 'off', unsupported: [], error: m })
+        }
+      }
+    }
+
     const toggle = (list: string[], id: string) => (list.includes(id) ? list.filter(x => x !== id) : [...list, id])
 
     return {
@@ -555,7 +660,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         dimUnselected: true, traceColour: 'layer', silk: true, tracesOverHeat: true, contour: true,
       },
       camera: null, fitZoom: null, zoomRequest: null, tool: 'select', selection: EMPTY_SELECTION, activeRail: 0, railResults: [],
-      dc: { stale: false }, pdn: { stale: false }, probes: [], log: [], staleBanner: false, staleReason: 'edit', cursor: null, hint: '',
+      dc: { stale: false }, pdn: { stale: false }, probes: [], log: [], staleBanner: false, staleReason: 'edit', cursor: null, hint: '', link: { state: 'off', unsupported: [] },
       diskChange: false, opening: false,
 
       openProject: path => opened('open project', openWith(async () => {
@@ -785,6 +890,28 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       },
 
       logLine: log,
+      linkConnect,
+      async linkDisconnect() {
+        const c = linkClient
+        if (c) await Promise.race([c.disconnect(), new Promise(r => setTimeout(r, 2000))]).catch(() => { /* the link is going away */ })
+        dropLink()
+        void platform.kicad?.stopLink?.().catch(() => {})
+        setRaw({ state: 'off', unsupported: [] })
+      },
+      setCloseGuard(g) { closeGuard = g },
+      async handoff(socket) {
+        // The hand-off listener and the start-up take can deliver one hand-off twice: the same socket as a link that is
+        // connecting or linked changes nothing. Off, lost, unsupported or another socket start or replace the link.
+        if (linkSocket === socket && (raw.state === 'connecting' || raw.state === 'linked')) return
+        await linkConnect(socket)
+        const kb = raw.state === 'linked' ? raw.board : undefined
+        if (!kb) return
+        if (kb.path === null) { log('info', 'KiCad board is not saved yet: use Solve live board'); return }
+        if (!otherBoard() && get().project) return
+        // Unsaved changes are asked about first; Cancel (or a failed Save) keeps this board, and so does having no way to ask.
+        if (!(closeGuard ? await closeGuard() : !get().project?.dirty)) return
+        try { await get().openBoard(kb.path) } catch { /* openBoard logged it; the link says another board is open */ }
+      },
       async restartEngine(newClient) {
         // R15: swap the client and re-open the board, keeping every unsaved in-memory edit.
         // R43: the old client is closed first (its listeners dropped, its transport released), so nothing is orphaned
@@ -832,5 +959,6 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       },
     }
   })
+  store.subscribe((s, prev) => { if (s.project !== prev.project) republishLink() })
   return store
 }
