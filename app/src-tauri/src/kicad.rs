@@ -1300,6 +1300,46 @@ mod tests {
         assert_eq!(entries(targets[0].parent().unwrap()), [PLUGIN_ID]);
     }
 
+    /// The whole chain with the real launcher (`binaries/copperem-kicad-<triple>`, which the build needs anyway): install,
+    /// then run the installed launcher as KiCad does (its folder as working directory, socket and token in its
+    /// environment); the app it starts gets `--kicad-handoff <file>` and `read_handoff` takes the token from that file.
+    #[cfg(unix)]
+    #[test]
+    fn the_installed_launcher_hands_off_to_the_app() {
+        use std::os::unix::fs::PermissionsExt;
+        let real = Path::new(env!("CARGO_MANIFEST_DIR")).join("binaries").join(format!("copperem-kicad-{}", env!("TAURI_ENV_TARGET_TRIPLE")));
+        let mut f = fixture("chain", Os::Linux);
+        f.src.launcher = real;
+        // the "app": records its arguments next to itself
+        let app = f.t.path().join("Copper EM").join("bin").join("copperem app");
+        fs::write(&app, "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$(dirname \"$0\")/args.txt.tmp\" && mv \"$(dirname \"$0\")/args.txt.tmp\" \"$(dirname \"$0\")/args.txt\"\n").unwrap();
+        fs::set_permissions(&app, fs::Permissions::from_mode(0o755)).unwrap();
+        f.src.app = app.clone();
+        f.src.handoff_dir = handoff_folder(&f.t);
+        let targets = vec![target(&f.t.path().join("kicad"), "10.0")];
+        install(&targets, &f.src, Os::Linux).unwrap();
+        let status = std::process::Command::new(targets[0].join(Os::Linux.launcher_name()))
+            .current_dir(&targets[0])
+            .env("KICAD_API_SOCKET", SOCKET)
+            .env("KICAD_API_TOKEN", TOKEN)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let args_file = app.parent().unwrap().join("args.txt");
+        let t0 = std::time::Instant::now();
+        while !args_file.exists() {
+            assert!(t0.elapsed() < Duration::from_secs(10), "the launcher did not start the app");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let args: Vec<String> = fs::read_to_string(&args_file).unwrap().lines().map(str::to_string).collect();
+        assert_eq!(args.len(), 2, "{args:?}");
+        assert!(args.iter().all(|a| !a.contains(TOKEN)), "{args:?}");
+        let path = parse_handoff_arg(&args).unwrap();
+        let h = read_handoff(&path, &f.src.handoff_dir, now()).unwrap();
+        assert_eq!((h.socket.as_str(), h.token()), (SOCKET, TOKEN));
+        assert!(!path.exists());
+    }
+
     #[allow(non_snake_case)]
     #[test]
     fn appimage_uses_APPIMAGE() {
