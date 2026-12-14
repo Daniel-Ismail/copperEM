@@ -7,10 +7,10 @@ const geom = (layer: string, over: Partial<LayerGeometry> = {}): LayerGeometry =
   layer, nets: {}, tracks: [], vias: [], pads: [], zones: [], arcs: [], ...over,
 })
 const fp = (ref: string, layer: string, bbox: [number, number, number, number]): Footprint => ({
-  ref, value: '', lib_id: '', layer, at_mm: [bbox[0], bbox[1]], angle_deg: 0, bbox_mm: bbox,
+  ref, value: '', lib_id: '', layer, at_mm: [bbox[0], bbox[1]], angle_deg: 0, bbox_mm: bbox, uuid: '',
 })
-const track = { net: 'A', start: [0, 5] as [number, number], end: [10, 5] as [number, number], width: 0.2 }
-const via = (l: [string, string]) => ({ net: 'A', at: [30, 30] as [number, number], d: 1, drill: 0.5, layers: l })
+const track = { net: 'A', start: [0, 5] as [number, number], end: [10, 5] as [number, number], width: 0.2, uuid: '' }
+const via = (l: [string, string]) => ({ net: 'A', at: [30, 30] as [number, number], d: 1, drill: 0.5, layers: l, uuid: '' })
 
 function basic() {
   return new HitIndex(
@@ -44,13 +44,13 @@ describe('hit', () => {
     expect(idx.hit('F.Cu', 10.1, 5, 0.05)?.kind).toBe('track')
   })
   test('arcs hit as tracks, indexed after the straight tracks', () => {
-    const idx = new HitIndex({ 'F.Cu': geom('F.Cu', { tracks: [track], arcs: [{ net: 'C', width: 0.2, points: [[0, 20], [5, 22], [10, 20]] }] }) }, [])
+    const idx = new HitIndex({ 'F.Cu': geom('F.Cu', { tracks: [track], arcs: [{ net: 'C', width: 0.2, points: [[0, 20], [5, 22], [10, 20]], uuid: '' }] }) }, [])
     expect(idx.hit('F.Cu', 2.5, 21, 0.05)).toMatchObject({ kind: 'track', net: 'C', index: 1 })
   })
   test('pad beats part and zone; the part still hits beside the pad', () => {
     const idx = new HitIndex(
       { 'F.Cu': geom('F.Cu', {
-        pads: [{ ref: 'U1', number: '3', net: 'A', poly: sq(12, 0, 13, 1) }],
+        pads: [{ ref: 'U1', number: '3', net: 'A', poly: sq(12, 0, 13, 1), uuid: '' }],
         zones: [{ net: 'B', rings: [sq(0, 0, 20, 10)] }],
       }) },
       [fp('U1', 'F.Cu', [11, -1, 15, 4])],
@@ -105,7 +105,7 @@ describe('hit', () => {
     const idx = new HitIndex({
       'F.Cu': geom('F.Cu', {
         nets: { A: [{ outer: sq(0, 0, 4, 2), holes: [] }] },
-        pads: [{ ref: 'U1', number: '1', net: 'A', poly: sq(8, 8, 9, 9) }],
+        pads: [{ ref: 'U1', number: '1', net: 'A', poly: sq(8, 8, 9, 9), uuid: '' }],
       }),
     }, [])
     expect(idx.netBox('A')).toEqual({ x0: 0, y0: 0, x1: 9, y1: 9 })
@@ -116,7 +116,7 @@ describe('hit', () => {
     const rnd = () => ((s = (s * 1664525 + 1013904223) >>> 0) / 2 ** 32)
     const tracks = Array.from({ length: 10_000 }, (_, i) => {
       const x = rnd() * 200, y = rnd() * 150
-      return { net: `N${i % 50}`, start: [x, y] as [number, number], end: [x + rnd() * 3, y + rnd() * 3] as [number, number], width: 0.15 }
+      return { net: `N${i % 50}`, start: [x, y] as [number, number], end: [x + rnd() * 3, y + rnd() * 3] as [number, number], width: 0.15, uuid: '' }
     })
     const idx = new HitIndex({ 'F.Cu': geom('F.Cu', { tracks }) }, [])
     idx.hit('F.Cu', 1, 1, 0.05)
@@ -130,16 +130,16 @@ describe('hit', () => {
     const at = (x: number, y: number): [number, number] => [x, y]
     const stack = () => new HitIndex({
       'F.Cu': geom('F.Cu', {
-        tracks: [{ net: 'DDR', start: at(0, 5), end: at(20, 5), width: 0.2 }],
-        pads: [{ ref: 'U1', number: '1', net: 'SIG', poly: sq(30, 4, 32, 6) }],
-        vias: [{ net: 'B', at: at(40, 5), d: 1, drill: 0.5, layers: ['F.Cu', 'In1.Cu'] }],
+        tracks: [{ net: 'DDR', start: at(0, 5), end: at(20, 5), width: 0.2, uuid: '' }],
+        pads: [{ ref: 'U1', number: '1', net: 'SIG', poly: sq(30, 4, 32, 6), uuid: '' }],
+        vias: [{ net: 'B', at: at(40, 5), d: 1, drill: 0.5, layers: ['F.Cu', 'In1.Cu'], uuid: '' }],
       }),
       'In1.Cu': geom('In1.Cu', {
-        tracks: [{ net: 'IN1', start: at(10, 0), end: at(10, 10), width: 0.2 }],
+        tracks: [{ net: 'IN1', start: at(10, 0), end: at(10, 10), width: 0.2, uuid: '' }],
         zones: [{ net: 'GND', rings: [sq(50, 0, 60, 10)] }],
       }),
       'In2.Cu': geom('In2.Cu', {
-        tracks: [{ net: 'PLANE_T', start: at(0, 5), end: at(20, 5), width: 0.2 }],
+        tracks: [{ net: 'PLANE_T', start: at(0, 5), end: at(20, 5), width: 0.2, uuid: '' }],
         zones: [{ net: 'VDD', rings: [sq(0, 0, 70, 10)] }],
       }),
     }, [fp('U1', 'F.Cu', [29, 3, 33, 7])])
@@ -175,8 +175,8 @@ describe('hit', () => {
           // the engine unions the GND fill with the GND track and pad that touch it into one ring
           nets: { GND: [{ outer: sq(0, 0, 30, 10), holes: [sq(12, 2, 18, 8)] }], SIG: [{ outer: sq(13, 4.9, 17, 5.1), holes: [] }] },
           zones: [{ net: 'GND', rings: [sq(0, 0, 10, 10)] }],
-          tracks: [{ net: 'GND', start: at(20, 5), end: at(28, 5), width: 0.4 }, { net: 'SIG', start: at(13, 5), end: at(17, 5), width: 0.2 }],
-          pads: [{ ref: 'C1', number: '2', net: 'GND', poly: sq(28, 4, 30, 6) }],
+          tracks: [{ net: 'GND', start: at(20, 5), end: at(28, 5), width: 0.4, uuid: '' }, { net: 'SIG', start: at(13, 5), end: at(17, 5), width: 0.2, uuid: '' }],
+          pads: [{ ref: 'C1', number: '2', net: 'GND', poly: sq(28, 4, 30, 6), uuid: '' }],
         }),
         'In2.Cu': geom('In2.Cu', { zones: [{ net: 'VDD', rings: [sq(0, 0, 40, 10)] }] }),
       }, [])
@@ -199,7 +199,7 @@ describe('hit', () => {
     const idx = new HitIndex(
       {
         'F.Cu': geom('F.Cu', {
-          tracks: [track], pads: [{ ref: 'U1', number: '1', net: 'A', poly: sq(12, 0, 13, 1) }],
+          tracks: [track], pads: [{ ref: 'U1', number: '1', net: 'A', poly: sq(12, 0, 13, 1), uuid: '' }],
           zones: [{ net: 'B', rings: [sq(0, 0, 20, 10)] }], vias: [via(['F.Cu', 'B.Cu'])],
         }),
         'In1.Cu': geom('In1.Cu', { tracks: [{ ...track, net: 'A' }] }),

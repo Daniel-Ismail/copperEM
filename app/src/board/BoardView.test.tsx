@@ -519,7 +519,7 @@ test('traces over the heatmap: every other layer goes above it, back to front; n
 /** DDR_DQ0 on F.Cu across the In2.Cu VDD plane (y = 20, x 10..40), solved; hits go through the real HitIndex. */
 async function ddrOverPlane() {
   const g = store.getState().geometry
-  store.setState({ geometry: { ...g, 'F.Cu': { ...g['F.Cu'], tracks: [{ net: 'DDR_DQ0', start: [10, 20], end: [40, 20], width: 0.5 }] } } })
+  store.setState({ geometry: { ...g, 'F.Cu': { ...g['F.Cu'], tracks: [{ net: 'DDR_DQ0', start: [10, 20], end: [40, 20], width: 0.5, uuid: '' }] } } })
   await store.getState().runDc()
   const { HitIndex } = await vi.importActual<typeof import('./hit')>('./hit')
   const idx = new HitIndex(store.getState().geometry, board.footprints as Footprint[])
