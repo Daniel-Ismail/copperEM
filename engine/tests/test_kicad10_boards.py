@@ -42,3 +42,25 @@ def test_rig_opens_demo(kicad_rig):
     kc = KiCad(socket_path=kicad_rig.socket, timeout_ms=10000)
     assert kc.get_version().major == 10
     assert kc.get_board().name == "demo.kicad_pcb"
+
+
+def test_strip_zone_fill_drops_one_zones_fill_only(tmp_path):
+    from board_text import IN1_GND_ZONE, strip_zone_fill
+
+    text = CMTS.read_text()
+    out = strip_zone_fill(text, IN1_GND_ZONE)
+    assert out != text and out.count("(filled_polygon") < text.count("(filled_polygon")
+    p = tmp_path / "stripped.kicad_pcb"
+    p.write_text(out)
+    b0, b1 = load_kicad_pcb(CMTS), load_kicad_pcb(p)  # still parses
+    layers = lambda b: {(z.net, z.layer) for z in b.zones}
+    assert layers(b0) - layers(b1) == {("GND", "In1.Cu")}  # that zone has no fill now
+    assert layers(b1) <= layers(b0) and ("+0V85_CORE", "In2.Cu") in layers(b1)  # the others keep theirs
+    assert {len(z.filled) for z in b1.zones if (z.net, z.layer) == ("+0V85_CORE", "In2.Cu")} == \
+        {len(z.filled) for z in b0.zones if (z.net, z.layer) == ("+0V85_CORE", "In2.Cu")}
+    new = [w for w in b1.warnings if getattr(w, "code", "") == "ZONE-UNFILLED"]
+    old = [w for w in b0.warnings if getattr(w, "code", "") == "ZONE-UNFILLED"]
+    assert [(w.net, w.layer) for w in new if (w.net, w.layer) not in {(o.net, o.layer) for o in old}] == [("GND", "In1.Cu")]
+    assert strip_zone_fill(out, IN1_GND_ZONE) == out  # idempotent
+    with pytest.raises(ValueError):
+        strip_zone_fill(text, "00000000-0000-0000-0000-000000000000")

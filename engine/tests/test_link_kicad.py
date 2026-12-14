@@ -191,20 +191,21 @@ def test_markers_refused_on_demo(link, kicad_rig):
     assert BoardLayer.BL_Cmts_User not in board.get_enabled_layers()  # the link never turns the layer on
 
 
-B_CU_GND_ZONE = "2cbc8161-13fb-4383-90a7-c66cfeafbe74"  # the demo's GND zone on B.Cu: the file stores no fill for it
-
-
-def test_refill_runs(link, kicad_rig):
+def test_refill_runs(link_cmts, kicad_rig_cmts):
+    """The cmts rig's board has the In1.Cu GND zone's stored fill stripped (conftest `strip_zone_fill`). That zone
+    (1..99 x 1..39 mm) has a GND via of its own inside (at 14.1, 20; through-hole F.Cu-B.Cu, net GND), so KiCad fills it.
+    (The demo's B.Cu GND zone would not do: nothing of GND touches it and its island mode removes the fill.)"""
+    from board_text import IN1_GND_ZONE
     from kipy.proto.board.board_types_pb2 import BoardLayer
 
-    def b_cu_fill():  # the fill polygons of that zone (the zone's `filled` flag may be set by the file's `fill yes`)
-        zone = next(z for z in _kicad_board(kicad_rig).get_zones() if z.id.value == B_CU_GND_ZONE)
-        return zone.filled_polygons.get(BoardLayer.BL_B_Cu, [])
+    def in1_fill():  # the fill polygons of that zone on In1.Cu
+        zone = next(z for z in _kicad_board(kicad_rig_cmts).get_zones() if z.id.value == IN1_GND_ZONE)
+        return zone.filled_polygons.get(BoardLayer.BL_In1_Cu, [])
 
-    assert b_cu_fill() == []  # unfilled before (the other two zones are filled in the file already)
-    r = link.call("link.refill")
+    assert in1_fill() == []  # unfilled before: the board file stores no fill for it
+    r = link_cmts.call("link.refill")
     assert isinstance(r["ms"], int) and r["ms"] >= 0
-    assert len(b_cu_fill()) > 0  # filled by the refill
+    assert len(in1_fill()) > 0  # filled by the refill
 
 
 def test_link_reports_lost_and_relinks_after_kicad_restarts(link, kicad_rig, demo10):
