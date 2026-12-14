@@ -29,7 +29,7 @@ F_MID_MAX = 50e6  # above: mounting inductance and plane spreading set |Z|
 SPREADING_SHARE = 0.5  # |Z_cavity| at the failing frequency from this share of Z_target on: name spreading as a lever
 _SEV = ["fail", "warn", "info"]
 _PREFIX = {"DC-DROP": "IR", "DC-BAND": "IR", "VIA-CURRENT": "VIA", "PDN-TARGET": "PDN", "PDN-FMAX": "PDN",
-           "PDN-CAVITY": "PDN", "MODEL-UNCONFIRMED": "MODEL"}
+           "PDN-CAVITY": "PDN", "MODEL-UNCONFIRMED": "MODEL", "ZONE-FILL": "FILL"}
 _PREFIXES = [(1e9, "G"), (1e6, "M"), (1e3, "k"), (1.0, ""), (1e-3, "m"), (1e-6, "µ"), (1e-9, "n"), (1e-12, "p")]
 
 
@@ -37,7 +37,7 @@ _PREFIXES = [(1e9, "G"), (1e6, "M"), (1e3, "k"), (1.0, ""), (1e-3, "m"), (1e-6, 
 class Finding:
     id: str  # "IR-001", "PDN-001", ...: rule prefix + running number per result
     severity: str  # "fail" | "warn" | "info"
-    rule: str  # "DC-DROP" | "DC-BAND" | "VIA-CURRENT" | "PDN-TARGET" | "PDN-FMAX" | "PDN-CAVITY" | "MODEL-UNCONFIRMED"
+    rule: str  # "DC-DROP" | "DC-BAND" | "VIA-CURRENT" | "PDN-TARGET" | "PDN-FMAX" | "PDN-CAVITY" | "MODEL-UNCONFIRMED" | "ZONE-FILL"
     title: str
     why: str
     fix: str
@@ -187,7 +187,26 @@ def dc_findings(board: Board, spec: RailSpec, r: DcResult) -> list[Finding]:
                 f"Share the current over at least {n} vias: add {n - 1} more within 1 mm of {v.name} at "
                 f"{_pt(*at)}, or use a larger drill.",
                 eng(i, "A"), eng(lim, "A"), net=v.net, layer=v.from_layer, at_mm=at))
+    items += _zone_fill_findings(board, spec)
     return _finish(items)
+
+
+def _zone_fill_findings(board: Board, spec: RailSpec) -> list[tuple[str, Finding]]:
+    """One ZONE-FILL finding per stale or missing fill note of the rail net or its reference net."""
+    out = []
+    for w in board.warnings:
+        code = getattr(w, "code", "")
+        if code not in ("ZONE-STALE", "ZONE-UNFILLED") or w.net not in (spec.net, spec.ref_net):
+            continue
+        state = "stale" if code == "ZONE-STALE" else "missing"
+        out.append(_make(
+            "ZONE-FILL", "warn", f"Zone fill of {w.net} on {w.layer} is {state}",
+            "The solver uses the fill stored in the board file, which no longer matches the copper: "
+            + ("it overlaps another net's copper, so it is older than the last edit."
+               if code == "ZONE-STALE" else "the zone has no stored fill, so it contributes no copper."),
+            "Refill zones in KiCad (B), save, and solve again.", "", "", net=w.net, layer=w.layer or None,
+            at_mm=w.at_mm))
+    return out
 
 
 # ---- PDN -------------------------------------------------------------------------------------

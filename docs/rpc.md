@@ -82,7 +82,7 @@ annulus, 10 °C rise, 25 µm plating; `pad <ref>.<number>` segments use the pad'
 `{id, severity, rule, title, why, fix, net, layer, at_mm, f_hz, value, limit}`. `id` is a rule prefix
 and a running number per result (`IR-001`, `VIA-001`, `PDN-001`, `MODEL-001`). `rule` is one of
 `DC-DROP`, `DC-BAND`, `VIA-CURRENT` (one per via over its limit) from `dc.result`, and `PDN-TARGET`,
-`PDN-FMAX`, `PDN-CAVITY`, `MODEL-UNCONFIRMED` (one per unconfirmed decap group) from `pdn.run`.
+`PDN-FMAX`, `PDN-CAVITY`, `MODEL-UNCONFIRMED` (one per unconfirmed decap group) from `pdn.run`. `dc.result` also carries `ZONE-FILL` (id prefix `FILL`, severity `warn`): one per `ZONE-STALE` / `ZONE-UNFILLED` warning whose net is the rail's `net` or `ref_net`; `title` `Zone fill of <net> on <layer> is stale` or `… is missing`, `layer` set, `at_mm` the centroid of the overlap with the other net's copper (stale) or `null` (missing), `value` and `limit` empty.
 `findings` has one `PDN-TARGET` per over-target interval: each contiguous run of the result's
 frequency grid up to `f_max` (with `f_max` itself) where `|Z| > z_target`, in frequency order. Its
 `title` names the interval by its first and last grid point over the target (`|Z| exceeds target from
@@ -95,7 +95,7 @@ If computing findings (or via limits) fails, the result is still returned with `
 with 3 significant digits (`35.5 mV`, `8.50 mΩ`, `990 kHz`; for `MODEL-UNCONFIRMED`: the unconfirmed
 fields and `confirmed`).
 
-Every `warnings` list holds objects `{text, severity, net?}`. `severity` is `info` (no effect on
+Every `warnings` list holds objects `{text, severity, net?, code?}`. `code` is a stable identifier when the warning has one: `ZONE-STALE` (a zone's stored fill overlaps another net's pads, tracks, arcs or vias by more than 0.01 mm² on a layer: the fill is older than the last edit) and `ZONE-UNFILLED` (a zone layer has no stored fill), both `unvalidated`. `severity` is `info` (no effect on
 the result), `caution` (the result holds; read it with this in mind, e.g. copper islands ignored)
 or `unvalidated` (the result rests on an assumption outside the validated range: default stackup,
 unfilled zones on a solved net, cell cap, mesh not converged, padstack / backdrill / custom-pad
