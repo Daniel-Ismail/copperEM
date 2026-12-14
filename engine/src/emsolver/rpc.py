@@ -1,7 +1,7 @@
-"""JSON-RPC 2.0 over stdio, one JSON object per line. Used by the desktop app and the KiCad bridge.
+"""The engine's JSON-RPC 2.0 server over stdio (`emsolver serve`), one JSON object per line, for the desktop app.
 
-Requests run on worker threads so a long DC job never blocks the reader; responses and
-notifications are written under one lock. Units on the wire: mm for geometry, SI elsewhere,
+The transport (jsonrpc.Endpoint) runs requests on worker threads so a long DC job never blocks the reader;
+responses and notifications are written under one lock. Units on the wire: mm for geometry, SI elsewhere,
 except drop maps (mV) and current density (A/mm), which are what the UI displays.
 Method reference: docs/rpc.md.
 """
@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import base64
 from dataclasses import replace
-import json
 import math
 import os
 import threading
@@ -34,6 +33,7 @@ from .findings import Finding, dc_findings, pdn_findings, segment_limits_a
 from .arcs import arc_points
 from .geometry import layer_copper, pad_polygon
 from .io.kicad import KicadFormatError, load_kicad_pcb
+from .jsonrpc import INTERNAL, INVALID_PARAMS, Endpoint, RpcError, need as _need
 from .model import Board, Pad
 from .stackup_compare import compare_stackup
 from .notes import UNVALIDATED, Note, note_dict
@@ -47,24 +47,12 @@ from .dc.run import run_dc
 from .pdn import Decap, Vrm
 from .pdn.run import PdnResult
 
-INVALID_REQUEST = -32600
-INVALID_PARAMS = -32602
-METHOD_NOT_FOUND = -32601
-PARSE_ERROR = -32700
-INTERNAL = -32603
 SETUP_ERROR = 1001
 FILE_ERROR = 1002
 RESULT_GONE = 1004
 MM = 1e3
 KEEP_RESULTS = 2  # completed DC jobs kept, most recently finished or fetched; running jobs are always kept
 PLANEMAP_N, PLANEMAP_N_MAX = 96, 1024  # pdn.planemap cells across the plane's longer side: default, largest
-
-
-class RpcError(Exception):
-    def __init__(self, code: int, message: str):
-        super().__init__(message)
-        self.code = code
-        self.message = message
 
 
 def _json_default(o):
@@ -78,15 +66,6 @@ def _json_default(o):
 
 def _b64(a: np.ndarray) -> str:
     return base64.b64encode(np.ascontiguousarray(a, dtype=np.float32).tobytes()).decode("ascii")
-
-
-def _need(params: dict, key: str, typ=str):
-    if key not in params:
-        raise RpcError(INVALID_PARAMS, f"missing parameter '{key}'")
-    v = params[key]
-    if typ is not None and not isinstance(v, typ):
-        raise RpcError(INVALID_PARAMS, f"parameter '{key}' has the wrong type")
-    return v
 
 
 def _ring_mm(pts) -> list[list[float]]:
@@ -150,10 +129,9 @@ def _rings_mm(geoms: dict[str, Any]) -> dict[str, list[dict]]:
     return out
 
 
-class Server:
+class Server(Endpoint):
     def __init__(self, out: TextIO):
-        self.out = out
-        self.lock = threading.Lock()
+        super().__init__(out, workers=4, json_default=_json_default)  # self.pool: requests
         self.boards: dict[str, Board] = {}
         self.closed: set[str] = set()  # ids dropped by board.close (a few bytes each), to tell them from typos
         self.boards_lock = threading.Lock()
@@ -161,53 +139,10 @@ class Server:
         self.job_meta: dict[str, tuple[str, dict]] = {}  # job_id -> (board_id, rail settings); lives and dies with the job
         self.gone: set[str] = set()  # ids of evicted jobs (a few bytes each), to tell them from typos
         self.jobs_lock = threading.Lock()
-        self.pool = ThreadPoolExecutor(max_workers=4)  # requests
         self.job_pool = ThreadPoolExecutor(max_workers=2)  # long solves: separate, so waits cannot starve them
 
-    # ---- transport ------------------------------------------------------------------
-    def send(self, obj: dict) -> None:
-        text = json.dumps(obj, allow_nan=False, default=_json_default)
-        with self.lock:
-            self.out.write(text + "\n")
-            self.out.flush()
-
-    def notify(self, method: str, params: dict) -> None:
-        self.send({"jsonrpc": "2.0", "method": method, "params": params})
-
-    def submit(self, line: str) -> None:
-        line = line.strip()
-        if not line:
-            return
-        try:
-            msg = json.loads(line)
-        except json.JSONDecodeError as e:
-            self.send({"jsonrpc": "2.0", "id": None, "error": {"code": PARSE_ERROR, "message": str(e)}})
-            return
-        if not isinstance(msg, dict):
-            self.send({"jsonrpc": "2.0", "id": None,
-                       "error": {"code": INVALID_REQUEST, "message": "a request must be a JSON object"}})
-            return
-        self.pool.submit(self._handle, msg)
-
-    def _handle(self, msg: dict) -> None:
-        rid = msg.get("id")
-        try:
-            method = msg.get("method")
-            if not isinstance(method, str):
-                raise RpcError(INVALID_REQUEST, "'method' must be a string")
-            fn = getattr(self, "m_" + method.replace(".", "_"), None)
-            if fn is None:
-                raise RpcError(METHOD_NOT_FOUND, f"unknown method {msg.get('method')!r}")
-            params = msg.get("params") or {}
-            if not isinstance(params, dict):
-                raise RpcError(INVALID_PARAMS, "params must be an object")
-            result = fn(params)
-            if rid is not None:
-                self.send({"jsonrpc": "2.0", "id": rid, "result": result})
-        except Exception as e:  # noqa: BLE001 - every failure must become an error response
-            code, text = _classify_error(e)
-            if rid is not None:
-                self.send({"jsonrpc": "2.0", "id": rid, "error": {"code": code, "message": text}})
+    def classify_error(self, e: Exception) -> tuple[int, str]:
+        return _classify_error(e)
 
     # ---- helpers ----------------------------------------------------------------------
     def board(self, params: dict) -> Board:
