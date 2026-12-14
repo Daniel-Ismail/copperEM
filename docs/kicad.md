@@ -13,7 +13,8 @@ bar and the Solver log only.
 ## Install
 
 1. In CopperEM: **Tools > Install KiCad plugin…**. The dialog lists the KiCad plugin folders it found (one per installed
-   KiCad 10 or later; on Linux `~/.local/share/kicad/10.0/plugins`, on Windows `Documents\KiCad\10.0\plugins`, or under
+   KiCad 10 or later; on Linux `$XDG_DATA_HOME/kicad/10.0/plugins`, by default `~/.local/share/kicad/10.0/plugins`; on Windows
+   `Documents\KiCad\10.0\plugins`, where Documents is your known Documents folder, which may be redirected; or under
    `KICAD_DOCUMENTS_HOME` when you set it). Press **Install**. It writes one folder, `dev.copperem.kicad`, into each.
    Installing again replaces it.
 2. **Restart KiCad.** KiCad looks for plugins when it starts.
@@ -101,11 +102,12 @@ Solver log as `Stackup differs from KiCad: …` and the status bar shows `Stacku
 
 ## Safety rules
 
-- **CopperEM never edits copper.** It never moves, adds or deletes a track, via, pad, zone outline or footprint, never
-  turns a layer on or off, never saves or reverts the board.
-- **Only two things change the board, and only when you press the button:** Refill zones in KiCad (KiCad's own fill),
-  and Place / Clear markers in KiCad (circles and texts on User.Comments). Nothing happens on its own. Both can be
-  undone in KiCad.
+- **CopperEM never edits copper items or any other board item.** It never moves, adds or deletes a track, via, pad,
+  zone outline or footprint, never turns a layer on or off, never saves or reverts the board.
+- **Only two things change the board, and only when you press the button:** Refill zones in KiCad (KiCad's own zone
+  refill, which rewrites the copper fill of the zones), and Place markers in KiCad / Clear markers in KiCad (circles and
+  texts on User.Comments). Nothing happens on its own. Each is one undo step in KiCad, except Place markers, which takes
+  two (Ctrl+Z ungroups the markers, then removes them).
 - **A `LIVE` result is never signed off.** Unless it fails, its verdict is Not signed off (`NOT SIGNED OFF` in the
   report) with the reason "solved live from KiCad (board not saved)", and the report's source reads "LIVE from KiCad
   (unsaved edits possible)". Sign off from the saved board file.

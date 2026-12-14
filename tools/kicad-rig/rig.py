@@ -140,7 +140,10 @@ class KicadRig:
             "-v", f"{board_dir}:{self.board_dir_in_kicad}",
             "-v", f"{self.home / '.config'}:{CONTAINER_HOME}/.config",
             *extra,
-            self.image, "pcbnew", self.board_in_kicad,
+            # KiCad runs as uid 1000 and the host user may be another (the CI runner is 1001): umask 000 makes the API socket,
+            # lock files, saved boards and anything else KiCad creates in a mounted folder writable by the host (connecting to a
+            # unix socket needs write permission on it, and nng does not chmod it).
+            "--entrypoint", "sh", self.image, "-c", 'umask 000; exec pcbnew "$0"', self.board_in_kicad,
         )  # fmt: skip
         # Only a container this rig created is ours to remove (a name clash or a stale container is not).
         self._started = True

@@ -207,6 +207,37 @@ def _png(rgba: np.ndarray, filters: list[int]) -> bytes:
             + chunk(b"IDAT", zlib.compress(bytes(raw))) + chunk(b"IEND", b""))
 
 
+def _imagemagick_convert() -> str | None:
+    """`convert` when it is ImageMagick's. Never on Windows: `convert` there is the FAT-to-NTFS tool in System32."""
+    if sys.platform == "win32":
+        return None
+    path = shutil.which("convert")
+    if not path:
+        return None
+    try:
+        out = subprocess.run([path, "-version"], capture_output=True, text=True, timeout=20).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return path if "ImageMagick" in out else None
+
+
+def test_convert_is_never_run_on_windows_or_unless_imagemagick(monkeypatch):
+    calls = []
+
+    def fake_run(cmd, **kw):
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, "Microsoft FAT to NTFS converter\n", "")
+
+    monkeypatch.setattr(shutil, "which", lambda name: r"C:\Windows\System32\convert.exe")
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert _imagemagick_convert() is None and calls == []  # the FAT-to-NTFS tool is not even started
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert _imagemagick_convert() is None and len(calls) == 1  # some other `convert`: asked, then skipped
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, "Version: ImageMagick 6.9\n", ""))
+    assert _imagemagick_convert() == r"C:\Windows\System32\convert.exe"
+
+
 def test_png_reader_undoes_every_filter():
     rng = np.random.default_rng(7)
     img = rng.integers(0, 256, (13, 11, 4), dtype=np.uint8)
@@ -220,7 +251,7 @@ def test_png_reader_reads_the_shipped_icons():
         size = int(icon.split("-")[1].split(".")[0])
         assert px.shape == (size, size, 4) and px.dtype == np.uint8
         assert (px[..., 3] == 0).any() and (px[..., 3] >= screen.OPAQUE).sum() >= 16  # a mark on a transparent ground
-    if shutil.which("convert"):  # ImageMagick decodes them the same way
+    if _imagemagick_convert():  # ImageMagick decodes them the same way
         for icon in ICONS:
             ref = subprocess.run(["convert", str(PLUGIN_SRC / "icons" / icon), "-depth", "8", "rgba:-"],
                                  capture_output=True, check=True).stdout

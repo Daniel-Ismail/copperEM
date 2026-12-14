@@ -3,8 +3,8 @@
 PCB-level power-integrity analysis for KiCad boards: DC IR drop and PDN impedance, with
 results you can trust because every solver is checked against closed-form answers.
 
-This repository holds the **engine** (`engine/`, Python). The desktop app (Tauri + React) and the
-KiCad bridge add-on are separate milestones that talk to the engine over JSON-RPC
+This repository holds the **engine** (`engine/`, Python), the desktop app (Tauri + React) and the KiCad plugin
+(see [KiCad plugin](#kicad-plugin) and `docs/kicad.md`); the app talks to the engine over JSON-RPC
 (`docs/rpc.md`). Design: `docs/superpowers/specs/2026-12-12-em-solver-design.md`.
 
 ## Install
