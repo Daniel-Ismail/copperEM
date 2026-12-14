@@ -301,7 +301,7 @@ describe('KiCad actions in the dock', () => {
   test('select in KiCad sends the finding items', async () => {
     await withKicad([finding({ items: ['fp-1', 'via-2'] })])
     mount()
-    const btn = within(row('IR-001')).getByRole('button', { name: 'Select in KiCad' })
+    const btn = within(row('IR-001')).getByRole('button', { name: 'Select IR-001 in KiCad' })
     expect((btn as HTMLButtonElement).disabled).toBe(false)
     fireEvent.click(btn)
     await act(async () => { await new Promise((r) => setTimeout(r, 0)) })
@@ -312,7 +312,7 @@ describe('KiCad actions in the dock', () => {
   test('select in KiCad disabled when not linked', async () => {
     await withKicad([finding({ items: ['fp-1'] })], false)
     mount()
-    const btn = within(row('IR-001')).getByRole('button', { name: 'Select in KiCad' }) as HTMLButtonElement
+    const btn = within(row('IR-001')).getByRole('button', { name: 'Select IR-001 in KiCad' }) as HTMLButtonElement
     expect(btn.disabled).toBe(true)
     fireEvent.click(btn)
     expect(sentSelects()).toEqual([])
@@ -321,7 +321,7 @@ describe('KiCad actions in the dock', () => {
   test('no Select in KiCad button on a finding without items', async () => {
     await withKicad([finding({ items: [] })])
     mount()
-    expect(within(row('IR-001')).queryByRole('button', { name: 'Select in KiCad' })).toBeNull()
+    expect(within(row('IR-001')).queryByRole('button', { name: 'Select IR-001 in KiCad' })).toBeNull()
   })
 
   test('a ZONE-FILL finding offers refill, and the button shows busy while it runs', async () => {

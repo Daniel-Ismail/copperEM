@@ -141,7 +141,7 @@ export function Findings() {
                       onClick={(e) => { e.stopPropagation(); focus(f) }}>Show</button>
                   )}
                   {f.items.length > 0 && (
-                    <button type="button" className="btn" disabled={!linked} style={{ height: 22, padding: '0 8px' }}
+                    <button type="button" className="btn" disabled={!linked} aria-label={`Select ${f.id} in KiCad`} style={{ height: 22, padding: '0 8px' }}
                       title={linked ? 'Select these items in KiCad and frame them' : 'Needs the KiCad link'}
                       onClick={(e) => { e.stopPropagation(); void store.getState().selectInKicad(f.items) }}>Select in KiCad</button>
                   )}

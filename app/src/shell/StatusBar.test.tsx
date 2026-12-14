@@ -173,6 +173,7 @@ test('status bar copy for every state', () => {
   set({ state: 'connecting' }); expect(text()).toBe('KiCad link: connecting…')
   set({ state: 'linked', kicadVersion: '10.0.9', board: { name: 'demo.kicad_pcb', path: '/p/demo.kicad_pcb' } }); expect(text()).toBe('KiCad link: KiCad 10.0.9 · demo.kicad_pcb')
   set({ state: 'other-board', kicadVersion: '10.0.9', board: { name: 'other.kicad_pcb', path: '/q/other.kicad_pcb' } }); expect(text()).toBe('KiCad link: other board open (other.kicad_pcb)')
+  set({ state: 'other-board', kicadVersion: '10.0.9', board: { name: '', path: null } }); expect(text()).toBe('KiCad link: other board open (unsaved board)')
   set({ state: 'lost' }); expect(text()).toBe('KiCad link: lost')
   set({ state: 'unsupported', kicadVersion: '9.0.4' }); expect(text()).toBe('KiCad link: KiCad 9.0.4 not supported')
 })

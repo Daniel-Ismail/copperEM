@@ -161,6 +161,23 @@ describe('KiCad menu items (Task 14)', () => {
     }
   })
 
+  test('install items disabled in the browser from the start', () => {
+    const menus = tools() // no refreshPlugin: the platform is known synchronously
+    for (const re of [/Install KiCad plugin/, /Remove KiCad plugin/]) expect(toolItem(menus, re).hint).toBe('desktop')
+  })
+
+  test('Solve live board is disabled while a refill runs', () => {
+    const base = menuState(store.getState())
+    const solve = (m: typeof base) => item(tools(m), 'Analysis', /Solve live board/)
+    expect(solve({ ...base, linkState: 'linked', refilling: false }).disabled).toBeFalsy()
+    expect(solve({ ...base, linkState: 'linked', refilling: true }).disabled).toBe(true)
+  })
+
+  test('Remove is enabled when the installed state is unknown', () => {
+    const base = menuState(store.getState())
+    expect(toolItem(tools({ ...base, plugin: { desktop: true, installed: null } }), /Remove KiCad plugin/).disabled).toBeFalsy()
+  })
+
   test('on the desktop Install is enabled and Remove only when something is installed', () => {
     const base = menuState(store.getState())
     const none = tools({ ...base, plugin: { desktop: true, installed: [] } })

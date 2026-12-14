@@ -107,7 +107,7 @@ function Workbench({ createClient, platform }: { createClient: () => Promise<Eng
   return (
     <>
       <Shell layout={m.layout} onLayout={(l) => store.getState().setLayout(l)}
-        menu={<MenuBar menus={menus} caption={board} />}
+        menu={<MenuBar menus={menus} caption={board} onOpen={(l) => { if (l === 'Tools') void store.getState().refreshPlugin() }} />}
         toolbar={(
           <Toolbar layout={m.layout} onLayout={(l) => store.getState().setLayout(l)} tool={m.tool} onTool={cmds.tool}
             onOpenBoard={cmds.openBoard} onZoom={cmds.zoom} onExport={() => cmds.exportReport('html')} onRun={cmds.runAll}

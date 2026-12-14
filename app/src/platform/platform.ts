@@ -25,6 +25,8 @@ export interface Platform {
 }
 
 export interface KicadPlatform {
+  /** False where the add-on install is not available (the browser): the install items are disabled from the start. */
+  desktop?: boolean
   /** Starts the link process for KiCad's API `socket` and returns its transport. The webview never passes or sees a token. */
   startLink(socket: string, onLog?: (line: string) => void): Promise<Transport>
   /** Ends the link process started by `startLink` (the transport only detaches from it). */
@@ -61,6 +63,7 @@ const DESKTOP_ONLY = () => Promise.reject(new Error('desktop app only'))
 
 /** Browser/dev KiCad link: the bridge's `/link` relays to `emsolver link` with the bridge's own KiCad environment. */
 const browserKicad: KicadPlatform = {
+  desktop: false,
   async startLink() {
     const u = new URL(bridgeBase())
     u.pathname = '/link'
@@ -125,6 +128,7 @@ const FILTERS = {
 let watchToken = 0 // the shell keeps one watch: only the newest subscription may stop it; its events carry it as `gen`
 
 const tauriKicad: KicadPlatform = {
+  desktop: true,
   async startLink(socket, onLog) { return TauriTransport.startLink(socket, { onLog }) },
   async stopLink() { await invoke('link_stop').catch(() => { /* already gone */ }) },
   onHandoff(cb) {
