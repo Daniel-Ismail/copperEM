@@ -32,11 +32,11 @@ export function KV({ label, children, solved }: { label: string; children: React
 }
 
 /** The current DC result for the loaded geometry: a result solved on other geometry is never shown as current (T11 rule). */
-export function useDcView(): { result: DcResult | undefined; stale: boolean; other: boolean; unvalidated: boolean } {
+export function useDcView(): { result: DcResult | undefined; stale: boolean; live: boolean; other: boolean; unvalidated: boolean } {
   return useApp(useShallow((s) => {
     const r = s.dc.result
     const current = r !== undefined && s.dc.forGeometry === s.geometry
-    return { result: current ? r : undefined, stale: s.dc.stale, other: r !== undefined && !current, unvalidated: current && dcTags({ stale: s.dc.stale, result: r }).includes('UNVALIDATED') }
+    return { result: current ? r : undefined, stale: s.dc.stale || !!s.dc.live?.stale, live: current && !!s.dc.live, other: r !== undefined && !current, unvalidated: current && dcTags({ stale: s.dc.stale, result: r }).includes('UNVALIDATED') }
   }))
 }
 
@@ -53,11 +53,11 @@ export function Converged({ converged }: { converged: boolean }) {
 }
 
 /** Convergence state, plus the STALE and UNVALIDATED pills when they apply: sits next to a solved number. */
-export function Provenance({ converged, stale, unvalidated }: { converged: boolean; stale: boolean; unvalidated: boolean }) {
+export function Provenance({ converged, stale, unvalidated, live }: { converged: boolean; stale: boolean; unvalidated: boolean; live?: boolean }) {
   return (
     <span style={{ display: 'inline-flex', alignItems: 'center', whiteSpace: 'nowrap', marginLeft: 8 }}>
       <Converged converged={converged} />
-      {stale && <Tag text="STALE" />}
+      {stale ? <Tag text="STALE" /> : live && <Tag text="LIVE" />}
       {unvalidated && <Tag text="UNVALIDATED" />}
     </span>
   )

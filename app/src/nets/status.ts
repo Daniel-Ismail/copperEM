@@ -18,18 +18,26 @@ export function pdnUnconfirmed(p: Pick<PdnResult, 'unconfirmed' | 'decaps'>): bo
 
 const unvalidated = (w: readonly { severity: string }[] | undefined) => (w ?? []).some((x) => x.severity === 'unvalidated')
 
+/**
+ * `STALE` when the result is stale (an edit, the board file, or a live board that no longer matches KiCad's), else `LIVE`
+ * for a result solved on a live board. STALE replaces LIVE; neither hides the engine's own UNVALIDATED / NOT CONVERGED.
+ */
+export function liveTag(x: { stale: boolean; live?: { stale: boolean } }): string | false {
+  return x.stale || !!x.live?.stale ? 'STALE' : !!x.live && 'LIVE'
+}
+
 /** The provenance tags of the DC result, in display order: the one rule every view uses (spec §4). */
 export function dcTags(dc: Pick<DcState, 'stale' | 'result'>): string[] {
   const r = dc.result
   if (!r) return []
-  return [dc.stale && 'STALE', !r.converged && 'NOT CONVERGED', unvalidated(r.warnings) && 'UNVALIDATED'].filter(Boolean) as string[]
+  return [liveTag(dc), !r.converged && 'NOT CONVERGED', unvalidated(r.warnings) && 'UNVALIDATED'].filter(Boolean) as string[]
 }
 
 /** The provenance tags of the PDN result, in display order. */
 export function pdnTags(pdn: Pick<PdnState, 'stale' | 'result'>): string[] {
   const r = pdn.result
   if (!r) return []
-  return [pdn.stale && 'STALE', unvalidated(r.warnings) && 'UNVALIDATED'].filter(Boolean) as string[]
+  return [liveTag(pdn), unvalidated(r.warnings) && 'UNVALIDATED'].filter(Boolean) as string[]
 }
 
 /** The one compact pill for several tags: `STALE +2` (the first tag and how many more). A single tag is shown as it is. */

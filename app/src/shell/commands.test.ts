@@ -114,3 +114,17 @@ test('Window > Restart engine stays enabled while a run is in progress and says 
   expect(item(busy, 'Window', /restart/i)).toMatchObject({ label: 'Stop run and restart engine' })
   expect(item(busy, 'Window', /restart/i).disabled).toBeFalsy()
 })
+
+test('Solve live board: hidden with the link off, disabled unless linked or other-board, and not while running', () => {
+  const c = cmds()
+  const analysis = (): MenuItem | undefined => {
+    const m = buildMenus(menuState(store.getState()), c, () => {}).find(x => x.label === 'Analysis')!
+    return m.items.find((i): i is MenuItem => i !== 'separator' && i.label === 'Solve live board')
+  }
+  expect(analysis()).toBeUndefined()
+  const link = (state: any) => store.setState({ link: { state, unsupported: [] } })
+  for (const st of ['connecting', 'lost', 'unsupported']) { link(st); expect(analysis()!.disabled).toBe(true) }
+  for (const st of ['linked', 'other-board']) { link(st); expect(analysis()!.disabled).toBeFalsy() }
+  store.setState({ running: 'dc' })
+  expect(analysis()!.disabled).toBe(true)
+})

@@ -14,6 +14,7 @@ const PATHS = {
   right: ['M15 4.5v15'],
   focus: ['M14 4h6v6M10 20H4v-6M20 4l-6.5 6.5M4 20l6.5-6.5'],
   report: ['M6 3h9l3 3v15H6z', 'M9 12h6M9 16h6'],
+  live: ['M3 12a9 9 0 0 1 18 0', 'M7 12a5 5 0 0 1 10 0', 'M12 12v8'],
   chevDown: ['M6 9l6 6 6-6'],
   chevUp: ['M6 15l6-6 6 6'],
 } as const

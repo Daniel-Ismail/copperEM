@@ -32,6 +32,9 @@ export interface BoardInfo {
   footprints: Footprint[]
 }
 
+/** Provenance of a result solved on a live board (a snapshot of KiCad's open board): `stale` once KiCad's board differs or the link is gone. */
+export interface LiveProvenance { sha256: string; snapshotPath: string; stale: boolean }
+
 export interface Ring { outer: [number, number][]; holes: [number, number][][] }
 export interface Track { net: string; start: [number, number]; end: [number, number]; width: number; uuid: string }
 /** Every via on the board appears in every layer's geometry; `layers` are its two end layers. */
