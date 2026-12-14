@@ -53,31 +53,23 @@ fn bad_launch_json_exits_2_without_token() {
     assert!(err.starts_with("CopperEM launcher: ") && err.lines().count() == 1 && !err.contains("sekrit"), "{err}");
 }
 
-#[cfg(unix)]
+const RECORDER: &str = env!("CARGO_BIN_EXE_argv-recorder");
+
 #[test]
 fn launches_app_path_with_spaces() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = temp("e2e");
     let exe = install(&dir);
-    let app = dir.join("stub app.sh");
+    let app = dir.join(if cfg!(windows) { "stub app.exe" } else { "stub app" });
+    std::fs::copy(RECORDER, &app).unwrap();
     let argv = dir.join("argv.txt");
     let envf = dir.join("env.txt");
     let done = dir.join("done.txt");
-    std::fs::write(
-        &app,
-        format!(
-            "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done > '{}.tmp'\nenv > '{}'\nmv '{}.tmp' '{}'\nsleep 1\necho x > '{}'\n",
-            argv.display(), envf.display(), argv.display(), argv.display(), done.display()
-        ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&app, std::fs::Permissions::from_mode(0o755)).unwrap();
     let hd = dir.join("hand off");
     std::fs::write(dir.join("launch.json"), format!("{{\"app\": \"{}\", \"handoff_dir\": \"{}\", \"future\": [1]}}", esc(&app), esc(&hd))).unwrap();
 
     let out = Command::new(&exe)
         .current_dir(&dir)
-        .env("KICAD_API_SOCKET", "ipc:///tmp/kicad/api.sock")
+        .env("KICAD_API_SOCKET", if cfg!(windows) { "\\\\.\\pipe\\kicad\\api" } else { "ipc:///tmp/kicad/api.sock" })
         .env("KICAD_API_TOKEN", "tok-\"abc\"")
         .output()
         .unwrap();
@@ -90,51 +82,39 @@ fn launches_app_path_with_spaces() {
     let files: Vec<_> = std::fs::read_dir(&hd).unwrap().map(|e| e.unwrap().path()).collect();
     assert_eq!(files.len(), 1);
     let h = std::fs::read_to_string(&files[0]).unwrap();
-    assert!(h.contains("\"socket\":\"ipc:///tmp/kicad/api.sock\""), "{h}");
+    if cfg!(windows) {
+        assert!(h.contains("\"socket\":\"\\\\\\\\.\\\\pipe\\\\kicad\\\\api\""), "{h}");
+    } else {
+        assert!(h.contains("\"socket\":\"ipc:///tmp/kicad/api.sock\""), "{h}");
+    }
     assert!(h.contains("\"token\":\"tok-\\\"abc\\\"\""), "{h}");
     assert!(h.contains("\"written_at_ms\":"));
     assert_eq!(std::fs::read_to_string(&argv).unwrap(), format!("--kicad-handoff\n{}\n", files[0].display()));
     let env = std::fs::read_to_string(&envf).unwrap();
-    assert!(!env.contains("KICAD_API") && !env.contains("tok-"), "token leaked into the child environment");
+    assert_eq!(env, "KICAD_API_TOKEN=absent\nKICAD_API_SOCKET=absent\n", "KiCad variables leaked into the child environment");
     wait_for(&done);
     let _ = std::fs::remove_dir_all(dir.parent().unwrap());
 }
 
-#[cfg(windows)]
+#[cfg(unix)]
 #[test]
-fn launches_app_path_with_spaces() {
-    let dir = temp("e2e");
+fn failed_spawn_removes_the_handoff_file() {
+    let dir = temp("spawnfail");
     let exe = install(&dir);
-    let app = dir.join("stub app.cmd");
-    let argv = dir.join("argv.txt");
-    let done = dir.join("done.txt");
-    std::fs::write(
-        &app,
-        format!(
-            "@echo off\r\necho %~1> \"{a}.tmp\"\r\necho %~2>> \"{a}.tmp\"\r\nmove /y \"{a}.tmp\" \"{a}\" >nul\r\nping -n 3 127.0.0.1 >nul\r\necho x> \"{d}\"\r\n",
-            a = argv.display(),
-            d = done.display()
-        ),
-    )
-    .unwrap();
+    let app = dir.join("not executable");
+    std::fs::write(&app, "#!/bin/sh\n").unwrap(); // mode 0644: exec fails with EACCES
     let hd = dir.join("hand off");
     std::fs::write(dir.join("launch.json"), format!("{{\"app\": \"{}\", \"handoff_dir\": \"{}\"}}", esc(&app), esc(&hd))).unwrap();
     let out = Command::new(&exe)
         .current_dir(&dir)
-        .env("KICAD_API_SOCKET", "\\\\.\\pipe\\kicad\\api")
-        .env("KICAD_API_TOKEN", "tok")
+        .env("KICAD_API_SOCKET", "ipc:///tmp/s")
+        .env("KICAD_API_TOKEN", "sekrit")
         .output()
         .unwrap();
-    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
-    assert!(!done.exists(), "launcher waited for the app");
-    wait_for(&argv);
-    let files: Vec<_> = std::fs::read_dir(&hd).unwrap().map(|e| e.unwrap().path()).collect();
-    assert_eq!(files.len(), 1);
-    let h = std::fs::read_to_string(&files[0]).unwrap();
-    assert!(h.contains("\"socket\":\"\\\\\\\\.\\\\pipe\\\\kicad\\\\api\"") && h.contains("\"token\":\"tok\""), "{h}");
-    let a = std::fs::read_to_string(&argv).unwrap();
-    let lines: Vec<_> = a.lines().map(|l| l.trim().to_string()).collect();
-    assert_eq!(lines, ["--kicad-handoff".to_string(), files[0].display().to_string()]);
-    wait_for(&done);
+    assert_eq!(out.status.code(), Some(2));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.starts_with("CopperEM launcher: ") && !err.contains("sekrit"), "{err}");
+    let left: Vec<_> = std::fs::read_dir(&hd).unwrap().map(|e| e.unwrap().path()).collect();
+    assert!(left.is_empty(), "hand-off file survived a failed launch: {left:?}");
     let _ = std::fs::remove_dir_all(dir.parent().unwrap());
 }
