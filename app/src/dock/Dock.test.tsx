@@ -28,7 +28,7 @@ function b64(a: number[]) {
 const finding = (over: Partial<Finding>): Finding => ({
   id: 'IR-001', severity: 'fail', rule: 'DC-DROP', title: 'IR drop at U1 exceeds budget',
   why: 'U1 draws 9 A through 0.5 oz copper.', fix: 'Add copper on In2.Cu between U3 and U1.',
-  net: '+0V85_CORE', layer: 'In2.Cu', at_mm: [92.5, 33], f_hz: null, value: '35.5 mV', limit: '25.5 mV', ...over,
+  net: '+0V85_CORE', layer: 'In2.Cu', at_mm: [92.5, 33], f_hz: null, value: '35.5 mV', limit: '25.5 mV', parts: [], vias: [], items: [], ...over,
 })
 const DC_FINDINGS: Finding[] = [
   finding({}),
