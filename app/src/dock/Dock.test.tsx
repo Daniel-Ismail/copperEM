@@ -253,3 +253,17 @@ test('solver log: time-stamped engine lines and progress, warnings coloured by s
   expect(unvalidated.dataset.severity).toBe('unvalidated')
   expect(caution.style.color).not.toBe(unvalidated.style.color)
 })
+
+test('probe values show LIVE for a live result and STALE once the live board is stale', async () => {
+  await act(() => store.getState().runDc())
+  act(() => { store.getState().addProbe('In2.Cu', 75, 20) })
+  mount()
+  fireEvent.click(screen.getByRole('tab', { name: /^Probes/ }))
+  const table = screen.getByRole('table', { name: 'Probes' })
+  const live = (stale: boolean) => act(() => { store.setState((s) => ({ dc: { ...s.dc, live: { sha256: 'a'.repeat(64), snapshotPath: '/s/x.zst', stale } } })) })
+  live(false)
+  expect(within(table).getAllByText('LIVE').length).toBe(2)
+  live(true)
+  expect(within(table).getAllByText('STALE').length).toBe(2)
+  expect(within(table).queryByText('LIVE')).toBeNull()
+})

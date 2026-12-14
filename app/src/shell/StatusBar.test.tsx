@@ -176,3 +176,15 @@ test('status bar copy for every state', () => {
   set({ state: 'lost' }); expect(text()).toBe('KiCad link: lost')
   set({ state: 'unsupported', kicadVersion: '9.0.4' }); expect(text()).toBe('KiCad link: KiCad 9.0.4 not supported')
 })
+
+test('the last run summary shows LIVE for a live result and STALE once the live board is stale', async () => {
+  await act(() => store.getState().runDc())
+  mount()
+  const run = () => (bar().querySelector('[data-field="run"]') as HTMLElement).textContent
+  const live = (stale: boolean) => act(() => { store.setState((s) => ({ dc: { ...s.dc, live: { sha256: 'a'.repeat(64), snapshotPath: '/s/x.zst', stale } } })) })
+  live(false)
+  expect(run()).toMatch(/LIVE/)
+  live(true)
+  expect(run()).toMatch(/STALE/)
+  expect(run()).not.toMatch(/LIVE/)
+})

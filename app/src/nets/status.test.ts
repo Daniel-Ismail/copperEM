@@ -57,3 +57,30 @@ describe('R65: the app status and the report verdict agree', () => {
     expect(r.label).toBeUndefined()
   })
 })
+
+describe('LIVE results (Task 13 fix round 1)', () => {
+  const live = { sha256: 'a'.repeat(64), snapshotPath: '/s/x.kicad_pcb.zst', stale: false }
+  const dcOk = { stale: false, result: { converged: true, passed: true, warnings: [], findings: [] } }
+  const pdnOk = { stale: false, result: { findings: [], markers: { M1: null }, warnings: [], decaps: [], unconfirmed: [] } }
+
+  test('a live result is not shown as Pass', () => {
+    expect(railStatus(cls, dcOk as never, pdnOk as never).status).toBe('Pass')
+    for (const [d, p] of [[{ ...dcOk, live }, pdnOk], [dcOk, { ...pdnOk, live }]]) {
+      const r = railStatus(cls, d as never, p as never)
+      expect(r.status).toBe('Not signed off')
+      expect(r.reason).toMatch(/solved live from KiCad \(board not saved\)/)
+    }
+    // a live FAIL stays a FAIL
+    const failed = { stale: false, live, result: { converged: true, passed: false, warnings: [], findings: [] } }
+    expect(railStatus(cls, failed as never, pdnOk as never).status).toBe('Fail')
+  })
+
+  test('tags: LIVE, STALE replaces it for edit-stale and live-stale alike', () => {
+    const r = { converged: true, warnings: [] }
+    expect(dcTags({ stale: false, live, result: r } as never)).toEqual(['LIVE'])
+    expect(dcTags({ stale: false, live: { ...live, stale: true }, result: r } as never)).toEqual(['STALE'])
+    expect(dcTags({ stale: true, live, result: r } as never)).toEqual(['STALE'])
+    expect(pdnTags({ stale: false, live, result: { warnings: [] } } as never)).toEqual(['LIVE'])
+    expect(pdnTags({ stale: false, live: { ...live, stale: true }, result: { warnings: [] } } as never)).toEqual(['STALE'])
+  })
+})
