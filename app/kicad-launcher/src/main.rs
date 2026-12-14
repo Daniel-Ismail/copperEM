@@ -1,4 +1,4 @@
-use copperem_kicad::{app_command, parse_launch_json, write_handoff, SPAWN_ERR_PREFIX};
+use copperem_kicad::{app_command, handoff_dir, parse_launch_json, write_handoff, SPAWN_ERR_PREFIX};
 use std::process::exit;
 
 fn fail(msg: &str) -> ! {
@@ -24,7 +24,8 @@ fn run() -> Result<(), String> {
     let text = std::fs::read_to_string(&launch_path)
         .map_err(|e| format!("cannot read {}: {e}", launch_path.display()))?;
     let launch = parse_launch_json(&text).map_err(|e| format!("{}: {e}", launch_path.display()))?;
-    let handoff = write_handoff(&launch.handoff_dir, &socket, &token, now_ms())?;
+    let folder = handoff_dir(&launch, &|k| std::env::var(k).ok(), cfg!(unix));
+    let handoff = write_handoff(&folder, &socket, &token, now_ms())?;
     let spawned = spawn_app(&launch, &handoff);
     if spawned.is_err() {
         let _ = std::fs::remove_file(&handoff); // the token must not outlive a failed launch

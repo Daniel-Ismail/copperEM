@@ -118,3 +118,40 @@ fn failed_spawn_removes_the_handoff_file() {
     assert!(left.is_empty(), "hand-off file survived a failed launch: {left:?}");
     let _ = std::fs::remove_dir_all(dir.parent().unwrap());
 }
+
+#[cfg(unix)]
+#[test]
+fn handoff_goes_to_the_runtime_dir_when_launch_json_names_the_app_id() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = temp("xdg");
+    let exe = install(&dir);
+    let app = dir.join("stub app");
+    std::fs::copy(RECORDER, &app).unwrap();
+    let argv = dir.join("argv.txt");
+    let local = dir.join("local data");
+    let run = dir.join("run user");
+    std::fs::create_dir_all(&run).unwrap();
+    std::fs::write(
+        dir.join("launch.json"),
+        format!("{{\"app\": \"{}\", \"handoff_dir\": \"{}\", \"app_id\": \"dev.copperem.app\"}}", esc(&app), esc(&local)),
+    )
+    .unwrap();
+    let out = Command::new(&exe)
+        .current_dir(&dir)
+        .env("XDG_RUNTIME_DIR", &run)
+        .env("KICAD_API_SOCKET", "ipc:///tmp/s")
+        .env("KICAD_API_TOKEN", "sekrit")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    wait_for(&argv);
+    let hd = run.join("dev.copperem.app").join("kicad-handoff");
+    let files: Vec<_> = std::fs::read_dir(&hd).unwrap().map(|e| e.unwrap().path()).collect();
+    assert_eq!(files.len(), 1, "{files:?}");
+    assert!(!local.exists(), "the hand-off went to the local data folder, not the runtime dir");
+    assert_eq!(std::fs::metadata(&hd).unwrap().permissions().mode() & 0o777, 0o700);
+    assert_eq!(std::fs::metadata(&files[0]).unwrap().permissions().mode() & 0o777, 0o600);
+    assert_eq!(std::fs::read_to_string(&argv).unwrap(), format!("--kicad-handoff\n{}\n", files[0].display()));
+    wait_for(&dir.join("done.txt"));
+    let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+}
