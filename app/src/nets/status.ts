@@ -1,0 +1,86 @@
+import type { ClassifiedNet, PdnResult, Rail } from '../engine/types'
+import type { DcState, PdnState } from '../store/store'
+
+export type Status = 'Fail' | 'Not signed off' | 'Review class' | 'Not run' | 'Confirm IBIS' | 'Planned' | 'Pass'
+/** Worst first (bus rows show their worst member). */
+export const STATUS_ORDER: Status[] = ['Fail', 'Not signed off', 'Review class', 'Not run', 'Confirm IBIS', 'Planned', 'Pass']
+
+export function worstStatus(list: readonly Status[]): Status {
+  let worst = STATUS_ORDER.length - 1
+  for (const s of list) worst = Math.min(worst, STATUS_ORDER.indexOf(s))
+  return STATUS_ORDER[worst]
+}
+
+/** True when the |Z| rests on an unconfirmed model: a pending name (decap group, `VRM model`) or an unconfirmed decap group. */
+export function pdnUnconfirmed(p: Pick<PdnResult, 'unconfirmed' | 'decaps'>): boolean {
+  return p.unconfirmed.length > 0 || p.decaps.some((g) => !g.confirmed)
+}
+
+const unvalidated = (w: readonly { severity: string }[] | undefined) => (w ?? []).some((x) => x.severity === 'unvalidated')
+
+/** The provenance tags of the DC result, in display order: the one rule every view uses (spec §4). */
+export function dcTags(dc: Pick<DcState, 'stale' | 'result'>): string[] {
+  const r = dc.result
+  if (!r) return []
+  return [dc.stale && 'STALE', !r.converged && 'NOT CONVERGED', unvalidated(r.warnings) && 'UNVALIDATED'].filter(Boolean) as string[]
+}
+
+/** The provenance tags of the PDN result, in display order. */
+export function pdnTags(pdn: Pick<PdnState, 'stale' | 'result'>): string[] {
+  const r = pdn.result
+  if (!r) return []
+  return [pdn.stale && 'STALE', unvalidated(r.warnings) && 'UNVALIDATED'].filter(Boolean) as string[]
+}
+
+/** The one compact pill for several tags: `STALE +2` (the first tag and how many more). A single tag is shown as it is. */
+export function compactTags(tags: readonly string[]): string {
+  return tags.length > 1 ? `${tags[0]} +${tags.length - 1}` : (tags[0] ?? '')
+}
+
+/**
+ * `label` is set where the status reads more than its word: a Pass with warn findings reads `Pass · N warnings`, as the
+ * report's verdict does (R65).
+ */
+export interface StatusResult { status: Status; reason?: string; label?: string }
+
+/** `Pass · 2 warnings` / `Pass · 1 warning`: the words the report uses for a PASS with warn findings (R65). */
+export function passLabel(warnFindings: number): string | undefined {
+  return warnFindings > 0 ? `Pass · ${warnFindings} warning${warnFindings === 1 ? '' : 's'}` : undefined
+}
+
+/** Ruling R27 for the active rail's net. */
+export function railStatus(cls: ClassifiedNet | undefined, dc: DcState, pdn: PdnState): StatusResult {
+  const d = dc.result, p = pdn.result
+  const fails: string[] = []
+  if (d && d.passed === false) fails.push('DC IR drop is over budget')
+  if (p && (p.findings.some((f) => f.severity === 'fail') || p.markers.M1 !== null)) fails.push('PDN impedance exceeds its target')
+  if (fails.length) return { status: 'Fail', reason: fails.join('; ') }
+  if (!d && !p) return { status: 'Not run', reason: 'no DC or PDN result yet' }
+
+  const why: string[] = []
+  if (!d) why.push('DC not run')
+  else {
+    if (!d.converged) why.push('DC did not converge')
+    if (d.warnings.some((w) => w.severity === 'unvalidated')) why.push('DC result has unvalidated warnings')
+  }
+  if (!p) why.push('PDN not run')
+  else {
+    if (p.warnings.some((w) => w.severity === 'unvalidated')) why.push('PDN result has unvalidated warnings')
+    if (pdnUnconfirmed(p)) why.push('model values pending confirmation')
+  }
+  if (dc.stale || pdn.stale) why.push('results are stale')
+  if (!cls?.confirmed) why.push('net class not confirmed')
+  if (why.length) return { status: 'Not signed off', reason: why.join('; ') }
+  const warns = [...d!.findings, ...p!.findings].filter((f) => f.severity === 'warn').length
+  const label = passLabel(warns)
+  return label ? { status: 'Pass', label, reason: `${warns} warn finding${warns === 1 ? '' : 's'}: see Findings` } : { status: 'Pass' }
+}
+
+/** Status of one net (R27): the active rail's net by its results, every other net by its class. */
+export function netStatus(net: string, cls: ClassifiedNet | undefined, rail: Rail | undefined, dc: DcState, pdn: PdnState): StatusResult {
+  if (rail?.net === net) return railStatus(cls, dc, pdn)
+  if (!cls?.confirmed) return { status: 'Review class', reason: 'classified automatically; confirm or override' }
+  if (cls.cls === 'power') return { status: 'Not run', reason: 'not the active rail' }
+  if (cls.cls === 'high_speed') return { status: 'Confirm IBIS', reason: 'IBIS models arrive in M2' }
+  return { status: 'Planned', reason: 'no M1 analysis for this class' }
+}

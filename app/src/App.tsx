@@ -1,0 +1,135 @@
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { useShallow } from 'zustand/react/shallow'
+import { EngineClient } from './engine/rpc'
+import type { Platform } from './platform/platform'
+import { PathDialog } from './platform/PathDialog'
+import { createAppStore, type AppStore, type Tab } from './store/store'
+import { StoreProvider, useApp, useAppStore } from './store/context'
+import { Shell } from './shell/Shell'
+import { MenuBar } from './shell/MenuBar'
+import { Toolbar } from './shell/Toolbar'
+import { Tabs } from './shell/Tabs'
+import { StatusBar } from './shell/StatusBar'
+import { StaleBanner } from './shell/StaleBanner'
+import { AboutDialog } from './shell/AboutDialog'
+import { UnsavedDialog } from './shell/UnsavedDialog'
+import { buildMenus, makeCommands, menuState } from './shell/commands'
+import { LeftPanel } from './panels/LeftPanel'
+import { RightPanel } from './panels/RightPanel'
+import { BoardTab } from './views/BoardTab'
+import { ClassificationView } from './views/ClassificationView'
+import { PdnSide, PdnView } from './views/PdnView'
+import { Dock } from './dock/Dock'
+
+export interface AppProps {
+  /** A new engine client: once at start, again for every Restart (R36). Browser: WebSocket bridge; Tauri (Task 17): sidecar. */
+  createClient: () => Promise<EngineClient>
+  platform: Platform
+  /** Called once with the store when the first client exists (the browser entry opens `?project=` here). */
+  onReady?: (store: AppStore) => void
+}
+
+const basename = (p: string) => p.split(/[\\/]/).pop() ?? p
+
+/** The application window: one store, created once the first engine client exists, around the docked workbench. */
+export default function App({ createClient, platform, onReady }: AppProps) {
+  const [store, setStore] = useState<AppStore | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const started = useRef(false)
+  useEffect(() => {
+    if (started.current) return // StrictMode runs effects twice in development: still one client and one store
+    started.current = true
+    createClient().then((client) => {
+      const s = createAppStore(client, platform)
+      setStore(s)
+      void s.getState().fetchEngineVersion()
+      onReady?.(s)
+    }, (e: unknown) => {
+      // The engine could not start (R48): still show the workbench, with `Engine stopped` and Restart in the status bar and
+      // the reason in the solver log, rather than a dead page.
+      const reason = e instanceof Error ? e.message : String(e)
+      try {
+        const s = createAppStore(EngineClient.stopped(reason), platform)
+        s.getState().logLine('error', reason)
+        setStore(s)
+        onReady?.(s)
+      } catch (e2) { setError(`${reason} (${e2 instanceof Error ? e2.message : String(e2)})`) }
+    })
+    // createClient, platform and onReady are fixed for the lifetime of the app
+  }, [])
+  return (
+    <>
+      {store
+        ? <StoreProvider store={store}><Workbench createClient={createClient} platform={platform} /></StoreProvider>
+        : <Starting error={error} />}
+      <PathDialog />
+      <UnsavedDialog />
+    </>
+  )
+}
+
+function Starting({ error }: { error: string | null }) {
+  return (
+    <div role="status" style={{ height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'var(--bg)', color: error ? 'var(--fail-text)' : 'var(--muted)' }}>
+      {error ? `The engine could not be started: ${error}` : 'Starting engine…'}
+    </div>
+  )
+}
+
+function Workbench({ createClient, platform }: { createClient: () => Promise<EngineClient>; platform: Platform }) {
+  const store = useAppStore()
+  const cmds = useMemo(() => makeCommands(store, platform, createClient), [store, platform, createClient])
+  const m = useApp(useShallow(menuState))
+  const [about, setAbout] = useState(false)
+  const menus = useMemo(() => buildMenus(m, cmds, () => setAbout(true)), [m, cmds])
+  // I7: closing the window with unsaved changes asks Save / Discard / Cancel (desktop) or the browser's leave-page question
+  useEffect(() => platform.guardClose?.({
+    dirty: () => store.getState().project?.dirty === true,
+    subscribe: (cb) => store.subscribe((s, prev) => { if (s.project?.dirty !== prev.project?.dirty) cb() }),
+    confirm: cmds.confirmClose,
+  }), [store, platform, cmds])
+  const { railNet, board, project, hasPdn } = useApp(useShallow((s) => ({
+    railNet: s.project?.rails[s.activeRail]?.net || undefined,
+    board: s.project ? `${basename(s.project.boardPath)} · ${s.project.board.layers.length} layers` : 'No board loaded',
+    project: !s.project ? 'No board loaded' : `${s.project.path ? basename(s.project.path) : 'No project file'}${s.project.dirty ? ' · unsaved changes' : ''}`,
+    hasPdn: s.pdn.result !== undefined,
+  })))
+  return (
+    <>
+      <Shell layout={m.layout} onLayout={(l) => store.getState().setLayout(l)}
+        menu={<MenuBar menus={menus} caption={board} />}
+        toolbar={(
+          <Toolbar layout={m.layout} onLayout={(l) => store.getState().setLayout(l)} tool={m.tool} onTool={cmds.tool}
+            onOpenBoard={cmds.openBoard} onZoom={cmds.zoom} onExport={() => cmds.exportReport('html')} onRun={cmds.runAll}
+            running={m.running} canRun={m.canRun} hasBoard={m.hasProject} caption={project} />
+        )}
+        left={<LeftPanel />}
+        right={m.tab === 'pdn' && hasPdn ? <PdnSide /> : <RightPanel />}
+        tabs={<Tabs active={m.tab} onChange={cmds.tab} railNet={railNet} />}
+        center={<Centre tab={m.tab} />}
+        dock={<Dock />}
+        status={<StatusBar onRestart={cmds.restart} />} />
+      {about && <AboutDialog onClose={() => setAbout(false)} loadNotices={platform.thirdPartyNotices} />}
+    </>
+  )
+}
+
+/**
+ * The centre: the stale banner over the active view. The board tab stays mounted (hidden) on the other tabs so its WebGL
+ * meshes and camera survive a tab switch; the other views mount when shown.
+ */
+function Centre({ tab }: { tab: Tab }) {
+  const board = tab === 'board'
+  return (
+    <div style={{ position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column' }}>
+      <StaleBanner />
+      <div style={{ position: 'relative', flex: '1 1 auto', minHeight: 0 }}>
+        <div inert={!board} aria-hidden={board ? undefined : true} style={{ position: 'absolute', inset: 0, visibility: board ? 'visible' : 'hidden' }}>
+          <BoardTab />
+        </div>
+        {tab === 'classification' && <ClassificationView />}
+        {tab === 'pdn' && <PdnView side={false} />}
+      </div>
+    </div>
+  )
+}

@@ -13,21 +13,58 @@ when the cell limit stopped refinement before any such step, and `converged` is 
 | Method | Params | Result |
 |---|---|---|
 | `engine.version` | — | `{version}` |
-| `board.open` | `{path}` | `{board_id, layers, nets, warnings, outline_mm, stackup}` |
-| `board.geometry` | `{board_id, layer}` | `{layer, nets: {net: [{outer, holes}]}, tracks, vias}` |
+| `board.open` | `{path}` | `{board_id, layers, nets, warnings, outline_mm, stackup: [{name, thickness_mm}] (copper layers, F.Cu first, same order as layers), footprints: [{ref, value, lib_id, layer, at_mm, angle_deg, bbox_mm}]}` (`bbox_mm` = `[x0, y0, x1, y1]`, pad bounds + 0.25 mm; no pads: `at_mm` ± 0.5) |
+| `board.close` | `{board_id}` | `{closed}`: drops the parsed board; `closed` is false when the id was not open (unknown or already closed) |
+| `project.open` | `{path}` | `{path, board: <board.open result>, board_path (absolute, the value `project.save` takes as `board`), rails: [<rail>], overrides: {net: cls}}` (the board path in the project file is resolved relative to it; `rail` is the same shape `dc.run` takes: `net, ref_net, voltage, ripple_pct, budget_pct, load_step_a, fmax_hz, temp_c, source: {ref}, sinks: [{ref, current_a}], port: {ref}`, plus `vrm: {r_ohm, l_h, source}` and `decap: [...]` when present). Missing file: 1002; invalid project: -32602 |
+| `project.save` | `{path, board, rails, overrides}` | `{path, sha256}`. `board` is the board file: an absolute path (as `project.open` returns it) is written relative to the project file with forward slashes (`boards/main.kicad_pcb`, `../main.kicad_pcb`), and stays absolute only when no relative path exists (another Windows drive); a relative path is taken as relative to the project file and written with forward slashes. Every rail is validated first (-32602 on failure, an existing file is left untouched); the file is written atomically |
+| `board.geometry` | `{board_id, layer}` | `{layer, nets: {net: [{outer, holes}]}, tracks: [{net, start: [x, y], end: [x, y], width}], vias: [{net, at: [x, y], d, drill, layers: [from, to]}], pads: [{ref, number, net, poly}], zones: [{net, rings}], arcs: [{net, points, width}]}` (mm; `tracks` are the ones on this layer, `vias` are every via on the board (not filtered by layer; `layers` are its two end layers), `pads` have copper on the layer, one entry per polygon part so a custom pad with disjoint parts appears once per part, `zones` are the filled rings, `arcs` are tessellated to 1 µm) |
 | `nets.classify` | `{board_id, overrides?}` | `[{net, cls, rule, reason, confirmed}]` |
-| `dc.run` | `{board_id, rail}` | `{job_id}`, then `dc.progress` notifications `{job_id, step, steps, h}` |
-| `dc.result` | `{job_id}` (waits for the job) | `{converged, delta, h_mm, max_drop_v, band_v, budget_v, passed, load_drops, pad_drops, grid: {x0_mm, y0_mm, h_mm, nx, ny, layers}, drop_mv: [b64 per layer], j_a_per_mm: [b64 per layer], warnings, via_current_max_a, vias: [{name, at_mm, net, from_layer, to_layer, current_a, connected}]}` |
-| `pdn.run` | `{board_id, rail}` | `{f, z, z_lo, z_hi, z_target, f_max, markers: {M1, M2, M3}, unconfirmed, warnings, decaps: [{name, n, c, esr, esl, derate, source, confirmed, unconfirmed_fields, refs}]}` |
+| `dc.run` | `{board_id, rail}` | `{job_id}`, then `dc.progress` notifications `{job_id, step, steps, h}` (`h`: the next solve's cell size, in metres) |
+| `dc.result` | `{job_id}` (waits for the job) | `{converged, delta, h_mm, max_drop_v, band_v, budget_v, passed, load_drops, pad_drops, grid: {x0_mm, y0_mm, h_mm, nx, ny, layers}, drop_mv: [b64 per layer], j_a_per_mm: [b64 per layer], warnings, via_current_max_a, vias: [{name, at_mm, net, from_layer, to_layer, current_a, connected, limit_a}], findings: [<finding>]}` |
+| `pdn.run` | `{board_id, rail}` | `{f, z, z_lo, z_hi, z_target, f_max, markers: {M1, M2, M3}, unconfirmed, warnings, decaps: [{name, n, c, esr, esl, derate, source, confirmed, unconfirmed_fields, refs}], share: {name: [\|share\| per f]}, z_elem: {name: [\|Z\| per f]}, findings: [<finding>]}` |
+| `pdn.planemap` | `{board_id, rail, f_hz, n?}` | `{f_hz, x0_mm, y0_mm, h_mm, nx, ny, z_ohm: <b64 float32 (ny, nx)>, port_mm, z_port_ohm}`: \|V\| over the plane per 1 A into the port at `f_hz` (`n` cells across the longer side, default 96, 1 to 1024). No plane pair: 1001 `no plane pair for <net>/<ref_net>` |
+| `report.export` | `{board_id, rail, dc_job_id, path, project_name?, overrides?}` | `{path, verdict, warn_findings}`: writes the sign-off report (one self-contained HTML page, A4 print layout) to `path`. Uses the kept DC result of `dc_job_id` (1004 if it was evicted, as `dc.result`) and re-runs `pdn.run` for `rail`. `verdict` is `PASS`, `FAIL` or `NOT SIGNED OFF`; `warn_findings` counts the findings of severity `warn`. `overrides` are the project's class overrides (`{net: cls}`, default none): the rail net's class is confirmed only by an override. `project_name` defaults to the board file's name without extension |
+
+Opened boards stay in the engine (each holds the parsed board and its geometry index) until `board.close`. The app
+closes the board it replaced once the new one is loaded (the same file re-opened after it changed on disk, or another
+project or board opened); a later call naming a closed board fails with -32602
+`board_id '<id>' was closed (board.close): open the board again`. Opening the same content again gives the id back.
+
+`board.geometry` builds each net's copper from that net's own shapes (indexed by layer and net once per board), so
+opening a board is linear in its size; on a 4000-net, 50 000-track, 8-layer board the geometry of all layers is about
+320 MB of JSON, so a transport must not assume small lines.
 
 The server keeps the results of the **2** most recently finished or fetched DC jobs, plus every
 job still running; older results are dropped (each holds full-resolution maps) and `dc.result`
 for them returns error 1004. Fetch a result before starting two more runs if it is still needed.
 
+`report.export.verdict`: `FAIL` if any finding has severity `fail`; `PASS` only if the DC budget passed, no `PDN-TARGET` or `PDN-FMAX` finding exists, no decap group or VRM model is pending confirmation, the validation status is `validated` and the rail net's class is confirmed (an entry in `overrides`, as the app's status rule); otherwise `NOT SIGNED OFF` (the report states why). A `PASS` with `warn` findings (`VIA-CURRENT`, `DC-BAND`, ...) reads `PASS · N warnings` in the report, as in the app. The report lists the assumptions, model sources, convergence, validation status with every unvalidated warning, findings with why and fix, and warnings. `report.export` rejects with -32602 a `dc_job_id` that was solved on another board, or for a rail whose settings differ from the supplied `rail` (the message names the differing keys, e.g. `budget_pct`): pass the same `rail` that produced the DC job. It creates missing parent directories of `path` and writes atomically (temporary file in the same directory, then rename); a path that cannot be created or written returns 1002 naming the path and the OS reason.
+
 `pdn.run.f` is the 80-per-decade grid from 100 kHz to 1 GHz plus points added around every local
 maximum of |Z| and of `z_hi` until the step there is 0.01 % in frequency, so its length varies.
 `markers.M1` is the worst point `[f, |Z|]` of the first band (up to `f_max`) where |Z| exceeds
-`z_target`, or `null`; `M2` is |Z| at `f_max`; `M3` is the first cavity mode (`null` with no plane).
+`z_target`, or `null`; `M2` is the point `[f_max, |Z|]` at `f_max`; `M3` is the point `[f, |Z|]` of the first cavity mode (`null` with no plane).
+
+`pdn.run.share` and `z_elem` have one entry per element of the lumped network, in this order:
+`VRM`, each decap group by its `name` (as in `decaps`), and `Plane C` (the static plane capacitance;
+absent when the rail has no plane model). `z_elem[name]` is |Z| of that element alone (a decap group
+with its `n` parts in parallel), in Ω. `share[name]` is |I_element / I_port|: the port current
+passes the plane spreading term in series and then divides between the elements in proportion to
+their admittances. The complex shares sum to 1, their magnitudes do not: near an anti-resonance
+current circulates between capacitive and inductive elements and a share can far exceed 1 (on the
+demo, `Plane C` carries 92 × the port current at 427 MHz). Both are aligned with `f`.
+
+`pdn.planemap` evaluates the `pdn.run` model at one frequency on a square grid over the plane:
+the value of a cell is |V| at its centre per 1 A into the port (Ω), i.e. the lumped network's
+impedance plus the cavity transfer impedance from the port to the cell (averaged over the cell's
+width). It is the **rectangular approximation** of the plane: the cavity is the bounding box of the
+rail's largest fill (`x0_mm`, `y0_mm` is its min corner, also the grid's), so the map is qualitative
+where the fill is irregular. Cells whose centre is not in the rail net's zone fill on the plane
+layer are NaN. `h_mm` = longer side / `n`; `nx`, `ny` cover the box (centres at
+`x0_mm + (i + 0.5) h_mm`, as in `dc.result.grid`). `port_mm` is the port (the mean of the port
+part's pads on the net) and `z_port_ohm` is |V| there over the port's own width: it equals |Z| of
+`pdn.run` at `f_hz`. Nothing is cached between calls; one takes a few ms on the demo, so the app can
+call it as the cursor moves.
 
 `dc.result.vias` has one entry per barrel segment of every via and plated hole of the net, between
 two consecutive layers it connects (`from_layer` is the upper one in the stackup). `name` is
@@ -36,6 +73,27 @@ two consecutive layers it connects (`from_layer` is the upper one in the stackup
 has `connected: false` and `current_a: 0`. `via_current_max_a` is the largest |current| over the
 connected segments (0 when there are none). The same records are in `results.npz` as parallel
 arrays `<net>/dc/vias/{name, x_m, y_m, from_layer, to_layer, current_a, connected}`.
+
+`limit_a` is the IPC-2221 current limit of that barrel (external-conductor formula on the plating
+annulus, 10 °C rise, 25 µm plating; `pad <ref>.<number>` segments use the pad's drill): 1.80 A for a
+0.3 mm drill. Show via current against it; do not recompute it client side.
+
+`findings` (in `dc.result` and `pdn.run`) is generated by the engine, sorted `fail`, `warn`, `info`:
+`{id, severity, rule, title, why, fix, net, layer, at_mm, f_hz, value, limit}`. `id` is a rule prefix
+and a running number per result (`IR-001`, `VIA-001`, `PDN-001`, `MODEL-001`). `rule` is one of
+`DC-DROP`, `DC-BAND`, `VIA-CURRENT` (one per via over its limit) from `dc.result`, and `PDN-TARGET`,
+`PDN-FMAX`, `PDN-CAVITY`, `MODEL-UNCONFIRMED` (one per unconfirmed decap group) from `pdn.run`.
+`findings` has one `PDN-TARGET` per over-target interval: each contiguous run of the result's
+frequency grid up to `f_max` (with `f_max` itself) where `|Z| > z_target`, in frequency order. Its
+`title` names the interval by its first and last grid point over the target (`|Z| exceeds target from
+4.10 to 17.3 MHz`); `f_hz` and `value` are the interval's worst point. An interval whose worst point is
+`f_max` itself is reported by `PDN-FMAX` alone (its `why` says where that interval starts), so the two
+never repeat a point. `markers.M1` is unchanged: the worst point of the first interval.
+If computing findings (or via limits) fails, the result is still returned with `findings: []` (`limit_a: null` for limits) and a warning `findings unavailable: <Type>: <message>` of severity `unvalidated`.
+`why` is the mechanism, `fix` a concrete change naming layers, positions and parts. `at_mm` is
+`[x, y]` in mm or `null`, `layer` and `f_hz` may be `null`; `value` and `limit` are display strings
+with 3 significant digits (`35.5 mV`, `8.50 mΩ`, `990 kHz`; for `MODEL-UNCONFIRMED`: the unconfirmed
+fields and `confirmed`).
 
 Every `warnings` list holds objects `{text, severity, net?}`. `severity` is `info` (no effect on
 the result), `caution` (the result holds; read it with this in mind, e.g. copper islands ignored)
@@ -62,6 +120,6 @@ all come from confirmed sources; `unconfirmed_fields` lists the rest.
 | -32601 | unknown method |
 | -32602 | missing or invalid parameter (including project-shape errors in `rail`) |
 | -32603 | internal error (a bug: message carries a short traceback) |
-| 1001 | setup error: the rail does not match the board: net, `ref_net`, source, sink or port refdes not found, or a part with no pad on the net (message names the problem and close matches). `dc.run` and `pdn.run` check the whole rail on the call itself. |
+| 1001 | setup error: the rail does not match the board: net, `ref_net`, source, sink or port refdes not found, or a part with no pad on the net (message names the problem and close matches). `dc.run`, `pdn.run` and `pdn.planemap` check the whole rail on the call itself; `pdn.planemap` also returns `no plane pair for <net>/<ref_net>` when the rail net or its reference net has no zone fill to form a plane pair. |
 | 1002 | file error: missing, unreadable or not a KiCad board |
 | 1004 | `dc.result` for a job whose result is no longer kept: run `dc.run` again |

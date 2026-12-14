@@ -1,5 +1,6 @@
 import base64
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -110,8 +111,56 @@ def test_dc_result_via_currents():
         b = s.call("board.open", path=str(DEMO))
         r = s.call("dc.result", job_id=s.call("dc.run", board_id=b["board_id"], rail=RAIL)["job_id"])
         assert r["vias"] and set(r["vias"][0]) == {"name", "at_mm", "net", "from_layer", "to_layer", "current_a",
-                                                   "connected"}
+                                                   "connected", "limit_a"}
         assert r["via_current_max_a"] == pytest.approx(max(abs(v["current_a"]) for v in r["vias"] if v["connected"]))
+
+
+def test_findings_failure_keeps_the_dc_result(monkeypatch):
+    import io
+
+    from emsolver import rpc
+    from emsolver.dc.run import run_dc
+
+    def boom(*a, **k):
+        raise ValueError("kaboom")
+
+    monkeypatch.setattr(rpc, "run_dc", lambda b, rail, **kw: run_dc(b, rail, h0=1e-3, **kw))
+    monkeypatch.setattr(rpc, "dc_findings", boom)
+    srv = rpc.Server(io.StringIO())
+    try:
+        bid = srv.m_board_open({"path": str(DEMO)})["board_id"]
+        r = srv.m_dc_result({"job_id": srv.m_dc_run({"board_id": bid, "rail": RAIL})["job_id"]})
+        assert r["max_drop_v"] > 0 and r["drop_mv"] and r["load_drops"] and r["vias"]
+        assert r["findings"] == []
+        assert {"text": "findings unavailable: ValueError: kaboom", "severity": "unvalidated"} in r["warnings"]
+        assert all(v["limit_a"] is not None for v in r["vias"])
+        monkeypatch.setattr(rpc, "segment_limits_a", boom)
+        r = srv.m_dc_result({"job_id": srv.m_dc_run({"board_id": bid, "rail": RAIL})["job_id"]})
+        assert r["max_drop_v"] > 0 and r["vias"] and all(v["limit_a"] is None for v in r["vias"])
+        assert {"text": "findings unavailable: ValueError: kaboom", "severity": "unvalidated"} in r["warnings"]
+    finally:
+        srv.pool.shutdown(wait=True)
+        srv.job_pool.shutdown(wait=True)
+
+
+def test_pdn_findings_failure_keeps_the_pdn_result(monkeypatch):
+    import io
+
+    from emsolver import rpc
+
+    def boom(*a, **k):
+        raise RuntimeError("nope")
+
+    monkeypatch.setattr(rpc, "pdn_findings", boom)
+    srv = rpc.Server(io.StringIO())
+    try:
+        bid = srv.m_board_open({"path": str(DEMO)})["board_id"]
+        r = srv.m_pdn_run({"board_id": bid, "rail": RAIL})
+        assert r["z"] and r["findings"] == []
+        assert {"text": "findings unavailable: RuntimeError: nope", "severity": "unvalidated"} in r["warnings"]
+    finally:
+        srv.pool.shutdown(wait=True)
+        srv.job_pool.shutdown(wait=True)
 
 
 def test_only_the_two_most_recent_dc_results_are_kept(monkeypatch):
@@ -177,3 +226,261 @@ def test_json_encoding_converts_numpy_and_refuses_anything_else(monkeypatch):
     finally:
         srv.pool.shutdown(wait=True)
         srv.job_pool.shutdown(wait=True)
+
+
+def test_board_open_lists_footprints_with_pad_bbox():
+    with Server() as s:
+        r = s.call("board.open", path=str(DEMO))
+        u1 = next(f for f in r["footprints"] if f["ref"] == "U1")
+        g = s.call("board.geometry", board_id=r["board_id"], layer="F.Cu")
+        pts = [p for pad in g["pads"] if pad["ref"] == "U1" for p in pad["poly"]]
+        x0, y0, x1, y1 = u1["bbox_mm"]
+        assert pts and all(x0 < x < x1 and y0 < y < y1 for x, y in pts)
+        assert {"ref", "value", "lib_id", "layer", "at_mm", "angle_deg", "bbox_mm"} <= u1.keys()
+
+
+def test_board_geometry_has_pads_zones_and_arcs():
+    with Server() as s:
+        bid = s.call("board.open", path=str(DEMO))["board_id"]
+        g2 = s.call("board.geometry", board_id=bid, layer="In2.Cu")
+        assert [z["net"] for z in g2["zones"]] == ["+0V85_CORE"] and len(g2["zones"][0]["rings"]) >= 1
+        all_arcs = [a for L in ("F.Cu", "In1.Cu", "In2.Cu", "B.Cu")
+                    for a in s.call("board.geometry", board_id=bid, layer=L)["arcs"]]
+        assert len(all_arcs) == 1 and len(all_arcs[0]["points"]) >= 3 and all_arcs[0]["width"] > 0
+        assert all(p["net"] is not None and len(p["poly"]) >= 4 for p in g2["pads"])
+
+
+def test_custom_pad_with_disjoint_parts_is_one_pads_entry_per_part():
+    import dataclasses
+    import io
+
+    import emsolver.rpc as rpc
+    from emsolver.io.kicad import load_kicad_pcb
+    from emsolver.model import Pad
+
+    def square(x0):  # a 0.5 mm square in the pad's own frame, metres
+        return ((x0, 0.0), (x0 + 0.5e-3, 0.0), (x0 + 0.5e-3, 0.5e-3), (x0, 0.5e-3))
+
+    # Two disjoint parts: custom = polygons, each polygon = (exterior, *holes), each ring = points.
+    pad = Pad(ref="J9", number="7", net="+0V85_CORE", layers=("F.Cu",), shape="custom",
+              center=(0.0, 0.0), size=(1.5e-3, 0.5e-3), angle_deg=0.0,
+              custom=((square(0.0),), (square(1.0e-3),)))
+    b = dataclasses.replace(load_kicad_pcb(str(DEMO)), pads=[pad])
+    s = rpc.Server(io.StringIO())
+    s.boards["t"] = b
+    g = s.m_board_geometry({"board_id": "t", "layer": "F.Cu"})
+
+    parts = [p for p in g["pads"] if p["ref"] == "J9"]
+    assert len(parts) == 2
+    assert all(p["number"] == "7" and p["net"] == "+0V85_CORE" for p in parts)
+    assert [min(x for x, _ in p["poly"]) for p in parts] == pytest.approx([0.0, 1.0])
+    assert all(len(p["poly"]) == 4 for p in parts)
+
+
+def test_project_open_returns_board_and_rails():
+    with Server() as s:
+        r = s.call("project.open", path=str(ROOT / "examples/demo/demo.project.toml"))
+        assert r["board_path"].endswith(".kicad_pcb")
+        assert r["board"]["layers"] == ["F.Cu", "In1.Cu", "In2.Cu", "B.Cu"]
+        assert r["rails"][0]["net"] == "+0V85_CORE" and r["rails"][0]["sinks"][0] == {"ref": "U1", "current_a": 9.0}
+        assert s.call_err("project.open", path="/nope.toml")["code"] == 1002
+
+
+def test_project_save_round_trips_over_rpc(tmp_path):
+    import shutil
+    shutil.copy(DEMO, tmp_path / "demo.kicad_pcb")
+    with Server() as s:
+        r = s.call("project.open", path=str(ROOT / "examples/demo/demo.project.toml"))
+        out = s.call("project.save", path=str(tmp_path / "p.toml"), board="demo.kicad_pcb", rails=r["rails"],
+                     overrides={"SW_CORE": "switching"})
+        assert len(out["sha256"]) == 64
+        r2 = s.call("project.open", path=str(tmp_path / "p.toml"))
+        assert r2["rails"] == r["rails"] and r2["overrides"] == {"SW_CORE": "switching"}
+        assert s.call_err("project.save", path=str(tmp_path / "q.toml"), board="demo.kicad_pcb",
+                          rails=[{"net": "N", "voltage": -1}], overrides={})["code"] == -32602
+
+
+def test_project_save_writes_the_board_relative_to_the_project_file_and_survives_a_move(tmp_path):
+    """The app passes the absolute board path it opened; the file must hold a path relative to itself, with forward
+    slashes, so the project can be moved, committed and shared between Windows and Linux."""
+    import shutil
+    work = tmp_path / "work"
+    (work / "boards").mkdir(parents=True)
+    shutil.copy(DEMO, work / "boards" / "demo.kicad_pcb")
+    with Server() as s:
+        for name, board in (("abs.toml", str((work / "boards" / "demo.kicad_pcb").resolve())),
+                            ("rel.toml", "boards/demo.kicad_pcb")):
+            s.call("project.save", path=str(work / name), board=board, rails=[RAIL], overrides={})
+            assert 'board = "boards/demo.kicad_pcb"' in (work / name).read_text(encoding="utf-8"), name
+        (work / "sub").mkdir()
+        s.call("project.save", path=str(work / "sub" / "up.toml"), board=str(work / "boards" / "demo.kicad_pcb"),
+               rails=[RAIL], overrides={})
+        assert 'board = "../boards/demo.kicad_pcb"' in (work / "sub" / "up.toml").read_text(encoding="utf-8")
+        moved = tmp_path / "moved"
+        shutil.move(work, moved)
+        for name in ("abs.toml", "rel.toml", "sub/up.toml"):
+            r = s.call("project.open", path=str(moved / name))
+            assert r["board_path"] == str((moved / "boards" / "demo.kicad_pcb").resolve()), name
+            assert r["rails"][0]["net"] == RAIL["net"]
+
+
+def test_board_close_drops_the_board_and_calls_on_it_say_so(tmp_path):
+    """A re-open (file changed on disk, or another project opened) closes the board it replaced once the new one is
+    loaded: the engine drops that parse, and a call on the old id gets an error that says it was closed."""
+    changed = tmp_path / "demo.kicad_pcb"
+    changed.write_bytes(DEMO.read_bytes() + b"\n")  # new content, new board_id
+    with Server() as s:
+        old = s.call("board.open", path=str(DEMO))["board_id"]
+        new = s.call("board.open", path=str(changed))["board_id"]
+        assert new != old and s.call("board.close", board_id=old) == {"closed": True}
+        assert s.call("nets.classify", board_id=new)
+        err = s.call_err("board.geometry", board_id=old, layer="F.Cu")
+        assert err["code"] == -32602 and "closed" in err["message"] and old in err["message"]
+        assert "unknown board_id" in s.call_err("nets.classify", board_id="nope")["message"]
+        assert s.call("board.close", board_id=old) == {"closed": False}  # already closed: nothing to do
+        assert s.call("board.close", board_id="nope") == {"closed": False}
+        # opening the same content again gives the id back, open
+        p = s.call("project.open", path=str(ROOT / "examples/demo/demo.project.toml"))
+        assert p["board"]["board_id"] == old and s.call("nets.classify", board_id=old)
+        assert s.call_err("board.close")["code"] == -32602
+
+
+def test_engine_keeps_one_parse_when_each_reopen_closes_the_last(tmp_path):
+    """Every disk change re-opens the board; closing the replaced one keeps one Board in the engine, not one per change."""
+    import io
+    from emsolver.rpc import Server as InProcess
+    s = InProcess(io.StringIO())
+    bid = s.m_board_open({"path": str(DEMO)})["board_id"]
+    for k in range(3):
+        f = tmp_path / f"v{k}.kicad_pcb"
+        f.write_bytes(DEMO.read_bytes() + b"\n" * (k + 1))
+        new = s.m_board_open({"path": str(f)})["board_id"]
+        s.m_board_close({"board_id": bid})
+        bid = new
+    assert list(s.boards) == [bid]
+
+
+FINDING_KEYS = {"id", "severity", "rule", "title", "why", "fix", "net", "layer", "at_mm", "f_hz", "value", "limit"}
+
+
+def test_results_carry_findings_and_via_limits():
+    with Server() as s:
+        b = s.call("board.open", path=str(DEMO))
+        r = s.call("dc.result", job_id=s.call("dc.run", board_id=b["board_id"], rail=RAIL)["job_id"])
+        p = s.call("pdn.run", board_id=b["board_id"], rail=RAIL)
+    assert r["findings"] and p["findings"]
+    for f in r["findings"] + p["findings"]:
+        assert set(f) == FINDING_KEYS and f["why"] and f["fix"] and f["severity"] in ("fail", "warn", "info")
+    assert r["findings"][0]["rule"] == "DC-DROP" and r["findings"][0]["at_mm"] and len(r["findings"][0]["at_mm"]) == 2
+    assert {f["rule"] for f in p["findings"]} >= {"PDN-TARGET", "PDN-FMAX", "MODEL-UNCONFIRMED"}
+    assert all(v["limit_a"] == pytest.approx(1.795, abs=0.01) for v in r["vias"])  # 0.3 mm drills, 25 um plating
+
+
+def test_pdn_run_has_share_and_element_impedance_per_element():
+    with Server() as s:
+        b = s.call("board.open", path=str(DEMO))
+        p = s.call("pdn.run", board_id=b["board_id"], rail=RAIL)
+    names = ["VRM", *[d["name"] for d in p["decaps"]], "Plane C"]
+    assert list(p["share"]) == list(p["z_elem"]) == names
+    assert all(len(p["share"][k]) == len(p["z_elem"][k]) == len(p["f"]) for k in names)
+    i = int(np.argmin(np.abs(np.log(np.array(p["f"]) / 1e5))))  # 100 kHz: the VRM carries most
+    assert max(names, key=lambda k: p["share"][k][i]) == "VRM"
+    assert all(z > 0 for k in names for z in p["z_elem"][k])
+
+
+def test_pdn_planemap_returns_the_map_and_names_a_missing_plane_pair():
+    with Server() as s:
+        bid = s.call("board.open", path=str(DEMO))["board_id"]
+        p = s.call("pdn.run", board_id=bid, rail=RAIL)
+        m = s.call("pdn.planemap", board_id=bid, rail=RAIL, f_hz=2e7)
+        z = np.frombuffer(base64.b64decode(m["z_ohm"]), dtype=np.float32)
+        assert z.size == m["nx"] * m["ny"] and m["f_hz"] == 2e7 and len(m["port_mm"]) == 2
+        assert {"x0_mm", "y0_mm", "h_mm"} <= m.keys() and np.isnan(z).any()
+        assert m["z_port_ohm"] == pytest.approx(np.interp(2e7, p["f"], p["z"]), rel=0.02)
+        assert s.call("pdn.planemap", board_id=bid, rail=RAIL, f_hz=2e7, n=48)["nx"] == 48
+        dq = {"net": "DDR_DQ0", "voltage": 1.2, "source": {"ref": "U1"}, "sinks": [{"ref": "U1", "current_a": 0.1}],
+              "port": {"ref": "U1"}}
+        err = s.call_err("pdn.planemap", board_id=bid, rail=dq, f_hz=2e7)
+        assert err == {"code": 1001, "message": "no plane pair for DDR_DQ0/GND"}
+        err = s.call_err("pdn.planemap", board_id=bid, rail={**RAIL, "ref_net": "SW_CORE"}, f_hz=2e7)
+        assert err == {"code": 1001, "message": "no plane pair for +0V85_CORE/SW_CORE"}
+        for bad in ({"f_hz": 0}, {"f_hz": -1e6}, {"f_hz": "1e6"}, {"f_hz": True}, {"f_hz": 1e6, "n": 0},
+                    {"f_hz": 1e6, "n": 2.5}, {"f_hz": 1e6, "n": 5000}):
+            assert s.call_err("pdn.planemap", board_id=bid, rail=RAIL, **bad)["code"] == -32602, bad
+
+
+def test_report_export_writes_the_report(tmp_path):
+    out = tmp_path / "r.html"
+    with Server() as s:
+        b = s.call("board.open", path=str(DEMO))
+        job = s.call("dc.run", board_id=b["board_id"], rail=RAIL)["job_id"]
+        s.call("dc.result", job_id=job)
+        r = s.call("report.export", board_id=b["board_id"], rail=RAIL, dc_job_id=job, path=str(out))
+    assert r == {"path": str(out), "verdict": "FAIL", "warn_findings": 10}
+    assert "FAIL" in out.read_text(encoding="utf-8")
+
+
+def test_report_export_with_an_evicted_dc_result_is_1004(tmp_path):
+    with Server() as s:
+        b = s.call("board.open", path=str(DEMO))
+        jobs = [s.call("dc.run", board_id=b["board_id"], rail=RAIL)["job_id"] for _ in range(3)]
+        for j in jobs:
+            s.call("dc.result", job_id=j)
+        err = s.call_err("report.export", board_id=b["board_id"], rail=RAIL, dc_job_id=jobs[0],
+                         path=str(tmp_path / "r.html"))
+    assert err["code"] == 1004 and not (tmp_path / "r.html").exists()
+
+
+def test_report_export_rejects_a_dc_job_of_another_rail(tmp_path):
+    with Server() as s:
+        b = s.call("board.open", path=str(DEMO))
+        job = s.call("dc.run", board_id=b["board_id"], rail=RAIL)["job_id"]
+        s.call("dc.result", job_id=job)
+        err = s.call_err("report.export", board_id=b["board_id"], rail={**RAIL, "budget_pct": 5.0}, dc_job_id=job,
+                         path=str(tmp_path / "r.html"))
+    assert err["code"] == -32602 and "budget_pct" in err["message"] and not (tmp_path / "r.html").exists()
+
+
+def test_report_export_rejects_a_dc_job_of_another_board(tmp_path):
+    with Server() as s:
+        b1 = s.call("board.open", path=str(DEMO))
+        other = tmp_path / "other.kicad_pcb"  # board_id is the content hash: change one byte
+        other.write_bytes(Path(DEMO).read_bytes() + b"\n")
+        b2 = s.call("board.open", path=str(other))
+        job = s.call("dc.run", board_id=b1["board_id"], rail=RAIL)["job_id"]
+        s.call("dc.result", job_id=job)
+        err = s.call_err("report.export", board_id=b2["board_id"], rail=RAIL, dc_job_id=job, path=str(tmp_path / "r.html"))
+    assert b1["board_id"] != b2["board_id"] and err["code"] == -32602 and "board" in err["message"]
+
+
+def test_report_export_creates_directories_and_maps_file_errors(tmp_path):
+    # The message must quote the path as the user typed it. On POSIX a backslash in the name exercises the same
+    # escaping a Windows path meets (a repr() would double it); on Windows the separators already do.
+    blocker = tmp_path / ("file" if os.sep == "\\" else "fi\\le")
+    blocker.write_text("x")
+    with Server() as s:
+        b = s.call("board.open", path=str(DEMO))
+        job = s.call("dc.run", board_id=b["board_id"], rail=RAIL)["job_id"]
+        s.call("dc.result", job_id=job)
+        out = tmp_path / "new" / "sub" / "r.html"
+        r = s.call("report.export", board_id=b["board_id"], rail=RAIL, dc_job_id=job, path=str(out))
+        err = s.call_err("report.export", board_id=b["board_id"], rail=RAIL, dc_job_id=job, path=str(blocker / "r.html"))
+    assert r["path"] == str(out) and out.is_file() and not list(out.parent.glob("*.tmp"))
+    assert err["code"] == 1002 and str(blocker / "r.html") in err["message"]
+
+
+def test_report_export_checks_the_rail_class_against_the_supplied_overrides(tmp_path):
+    """R65: report.export takes the project's class overrides; without one for the rail net the class is unconfirmed."""
+    with Server() as s:
+        b = s.call("board.open", path=str(DEMO))
+        job = s.call("dc.run", board_id=b["board_id"], rail=RAIL)["job_id"]
+        s.call("dc.result", job_id=job)
+        a, c = tmp_path / "a.html", tmp_path / "c.html"
+        r = s.call("report.export", board_id=b["board_id"], rail=RAIL, dc_job_id=job, path=str(a))
+        s.call("report.export", board_id=b["board_id"], rail=RAIL, dc_job_id=job, path=str(c),
+               overrides={"+0V85_CORE": "power"})
+        bad = s.call_err("report.export", board_id=b["board_id"], rail=RAIL, dc_job_id=job, path=str(c), overrides=[1])
+    assert r["verdict"] == "FAIL" and r["warn_findings"] >= 0
+    assert "classified automatically" in a.read_text(encoding="utf-8")
+    assert "confirmed by the user" in c.read_text(encoding="utf-8")
+    assert bad["code"] == -32602

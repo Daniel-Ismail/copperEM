@@ -1,0 +1,836 @@
+import { createStore, type StoreApi } from 'zustand/vanilla'
+import { EngineError, type EngineClient } from '../engine/rpc'
+import { decodeF32 } from '../engine/decode'
+import type {
+  BoardInfo, ClassifiedNet, DcProgress, DcResultWire, LayerGeometry, LogLine, NetClass,
+  PdnResult, PlaneMapWire, Rail, Warning,
+} from '../engine/types'
+import { eng } from '../format'
+import type { Platform } from '../platform/platform'
+import type { Box, Camera } from '../board/camera'
+import { groupBuses, type Bus } from '../nets/buses'
+
+export type Tab = 'classification' | 'board' | 'pdn'
+export type Tool = 'select' | 'probe' | 'measure'
+export interface Layout { leftOpen: boolean; rightOpen: boolean; dockOpen: boolean; dockPx: number }
+export interface ViewState {
+  activeLayer: string
+  visible: Record<string, boolean>
+  overlay: 'none' | 'drop' | 'j'
+  colormap: 'turbo' | 'jet' | 'viridis' | 'cividis'
+  scale: 'percentile' | 'log' | 'linear'
+  dimUnselected: boolean
+  traceColour: 'layer' | 'class'
+  silk: boolean
+  /** With a heatmap shown, the other layers' copper (not their pours) is drawn above it, so routing reads through. */
+  tracesOverHeat: boolean
+  /** With the Voltage drop map shown, a thin contour where the drop crosses the rail's DC budget. */
+  contour: boolean
+}
+export interface ProjectState {
+  path?: string
+  boardPath: string
+  board: BoardInfo
+  rails: Rail[]
+  overrides: Record<string, NetClass>
+  dirty: boolean
+}
+export type DcResult = Omit<DcResultWire, 'drop_mv' | 'j_a_per_mm'> & { drop: Float32Array[]; j: Float32Array[] }
+export type PlaneMap = Omit<PlaneMapWire, 'z_ohm'> & { z: Float32Array }
+export interface Probe { id: number; layer: string; x: number; y: number }
+/** `vias` holds board-geometry via indices as strings (R29): the position in `LayerGeometry.vias` of the first layer that lists them. */
+export interface Selection { nets: string[]; parts: string[]; zones: string[]; vias: string[]; isolate: boolean }
+/** `center`: the world point (x, y) mm in the middle of the view area, which is `widthMm` wide (finding focus). */
+export type ZoomTarget =
+  | { kind: 'box'; box: Box } | { kind: 'center'; x: number; y: number; widthMm: number }
+  | { kind: 'fit' } | { kind: 'in' } | { kind: 'out' } | { kind: 'selection' }
+export interface DcState {
+  jobId?: string; progress?: DcProgress; result?: DcResult; error?: string; stale: boolean
+  /** Wall time of the run that produced `result`, from dc.run to the decoded result (ms). */
+  durationMs?: number
+  /** The `geometry` object the result was solved on; the board view never draws a result on other geometry. */
+  forGeometry?: Record<string, LayerGeometry>
+  /** The rail settings the result was solved with (provenance: derived numbers use these, not later edits). */
+  forRail?: Rail
+}
+export interface PdnState {
+  result?: PdnResult; error?: string; stale: boolean; /** wall time of the pdn.run call (ms) */ durationMs?: number
+  /** The rail settings the result was solved with. */
+  forRail?: Rail
+}
+/** One rail's results while another rail is shown (I8). */
+export interface RailResults { dc: DcState; pdn: PdnState }
+/**
+ * The board pointer. `layer`: the active layer, whose map the readouts sample. `net`: the net of the copper on top under
+ * the pointer, if any; `netLayer`: that copper's layer when it is not `layer` (a trace drawn over the heatmap).
+ */
+export type Cursor = { x: number; y: number; layer: string; net?: string; netLayer?: string }
+
+export interface AppState {
+  engine: { status: 'starting' | 'ready' | 'stopped'; version?: string }
+  project: ProjectState | null
+  geometry: Record<string, LayerGeometry>
+  classes: ClassifiedNet[]
+  /** True while a nets.classify call is in flight. */
+  classifying: boolean
+  buses: Bus[]
+  tab: Tab
+  layout: Layout
+  view: ViewState
+  camera: Camera | null
+  /** The board view's fit zoom (px/mm) for its current size, published for the status bar zoom %; null without a board. */
+  fitZoom: number | null
+  /** A zoom asked for from outside the board view (R22); the view consumes each new `seq` once. */
+  zoomRequest: { seq: number; target: ZoomTarget } | null
+  tool: Tool
+  selection: Selection
+  /** The rail shown and edited in Analysis setup; `dc`, `pdn` and the plane map are always this rail's (I8). */
+  activeRail: number
+  dc: DcState
+  pdn: PdnState
+  /** The results of the other rails, by rail index (the active rail's entry is unused: its results are `dc` / `pdn`). */
+  railResults: (RailResults | undefined)[]
+  planemap?: PlaneMap
+  /** The engine's message when the last `pdn.planemap` call failed (e.g. `no plane pair for VDD/GND`); cleared by the next success. */
+  planemapError?: string
+  cursorF?: number
+  probes: Probe[]
+  log: LogLine[]
+  staleBanner: boolean
+  /** What made the results stale, for the banner text: the board file changed on disk, or an in-app edit. */
+  staleReason: 'edit' | 'disk'
+  /** The board file changed on disk and the board on screen is the old one: the next run, or Reload, re-opens it (I17). */
+  diskChange: boolean
+  /** True while a board is being opened or re-opened (board.open, every layer's geometry, classify): `Opening board…`. */
+  opening: boolean
+  cursor: Cursor | null
+  hint: string
+
+  /**
+   * Opens a project or a board. Everything is fetched first and swapped in only on success: a failed open leaves the open
+   * project, its results and its board watch as they were (I1). The board it replaced is closed in the engine.
+   */
+  openProject(path: string): Promise<void>
+  openBoard(path: string): Promise<void>
+  /** Re-opens a board that changed on disk, solving nothing (the banner's Reload). Exclusive like a run. */
+  reloadBoard(): Promise<void>
+  saveProject(path?: string): Promise<void>
+  /** Edits rail `i`; its results (only its own) become stale (R16, per rail). */
+  updateRail(i: number, patch: Partial<Rail>): void
+  /** Shows rail `i`: its setup and its own results (I8). Does nothing while a run is in progress. */
+  setActiveRail(i: number): void
+  /** Adds a rail for a power net no rail uses yet (none left: no net) and shows it. Not while a run is in progress. */
+  addRail(): void
+  /** Removes rail `i` and its results; the last rail stays. Not while a run is in progress. */
+  removeRail(i: number): void
+  classify(): Promise<void>
+  overrideClass(net: string, cls: NetClass): Promise<void>
+  confirmClass(net: string): Promise<void>
+  overrideClasses(map: Record<string, NetClass>): Promise<void>
+  confirmClasses(nets: string[]): Promise<void>
+  runDc(): Promise<void>
+  runPdn(): Promise<void>
+  runAll(): Promise<void>
+  /** The run, export or reload in progress, if any; a run, export or reload asked for meanwhile does nothing. */
+  running: null | 'dc' | 'pdn' | 'all' | 'report' | 'reload'
+  /** The step executing inside `running`: the DC solve, the PDN sweep or writing the report. */
+  phase: null | 'dc' | 'pdn' | 'report'
+  /**
+   * Ask the engine for its version: ready with the version. Without an answer in 60 s (a one-file engine unpacks itself
+   * on a cold start) the engine is marked stopped and the wait ends; a late answer still makes it ready (I12).
+   */
+  fetchEngineVersion(): Promise<void>
+  setCursorF(f: number): void
+  setTab(t: Tab): void
+  setLayout(l: Layout): void
+  setView(patch: Partial<ViewState>): void
+  setCamera(c: Camera | null): void
+  setFitZoom(z: number | null): void
+  /** Ask the board view to zoom; a box or selection request also switches to the board tab, which applies it once sized. */
+  requestZoom(target: ZoomTarget): void
+  /** Mark request `seq` as applied (a newer request is kept). */
+  consumeZoom(seq: number): void
+  setTool(t: Tool): void
+  setCursor(c: Cursor | null): void
+  setHint(h: string): void
+  select(kind: 'net' | 'part' | 'zone' | 'via', id: string, opts?: { add?: boolean }): void
+  selectBus(name: string, opts?: { add?: boolean }): void
+  setIsolate(on: boolean): void
+  clearSelection(): void
+  addProbe(layer: string, x: number, y: number): number
+  removeProbe(id: number): void
+  clearProbes(): void
+  markBoardChanged(cause?: 'edit' | 'disk'): void
+  exportReport(kind: 'html' | 'pdf'): Promise<void>
+  restartEngine(newClient: EngineClient): Promise<void>
+  /**
+   * Single-flight engine restart from every entry point (status bar, menu): `create` builds the new client, then the
+   * project is re-opened on it and its version fetched. A call while one is in flight joins it and does not spawn again.
+   */
+  restart(create: () => Promise<EngineClient>): Promise<void>
+  /** Append a line to the solver log (for callers outside the store, such as a failed engine start). */
+  logLine(level: LogLine['level'], text: string): void
+}
+
+export type AppStore = StoreApi<AppState>
+
+const EMPTY_SELECTION: Selection = { nets: [], parts: [], zones: [], vias: [], isolate: false }
+const EMPTY_RAIL: Rail = { net: '', voltage: 0, source: { ref: '' }, sinks: [] }
+const PLANE_MAP_DEBOUNCE_MS = 120
+const DC_EVICTED = 1004
+const VERSION_TIMEOUT_MS = 60_000
+const LOG_MAX = 2000
+
+/** `0.1` -> `0.10`, `0.155` -> `0.155`, `1` -> `1.00`: cell sizes in mm. */
+export function fmtMm(v: number): string {
+  return v.toFixed(3).replace(/0$/, '')
+}
+
+/** True when the stale banner has something to say: a DC or PDN result exists and is stale (Task 8 minor). */
+export function staleResultShown(s: Pick<AppState, 'staleBanner' | 'dc' | 'pdn'>): boolean {
+  return s.staleBanner && ((s.dc.result !== undefined && s.dc.stale) || (s.pdn.result !== undefined && s.pdn.stale))
+}
+
+/** True when the board changed on disk and no stale result speaks for it: the banner offers Reload (I17). */
+export function diskReloadShown(s: Pick<AppState, 'staleBanner' | 'dc' | 'pdn' | 'diskChange' | 'project'>): boolean {
+  return s.project !== null && s.diskChange && !staleResultShown(s)
+}
+
+function ringArea(r: [number, number][]): number {
+  let a = 0
+  for (let i = 0; i < r.length; i++) {
+    const [x0, y0] = r[i], [x1, y1] = r[(i + 1) % r.length]
+    a += x0 * y1 - x1 * y0
+  }
+  return Math.abs(a) / 2
+}
+
+/** Zone area per net on one layer: every ring is a separate fractured filled polygon (no holes), so the areas add. */
+export function zoneAreas(g: LayerGeometry | undefined): Map<string, number> {
+  const out = new Map<string, number>()
+  for (const z of g?.zones ?? []) {
+    const area = z.rings.reduce((s, r) => s + ringArea(r), 0)
+    out.set(z.net, (out.get(z.net) ?? 0) + area)
+  }
+  return out
+}
+
+/** The layer where `net` has the largest zone area (summed filled polygons); the first layer if it has none. */
+export function planeLayer(layers: string[], geometry: Record<string, LayerGeometry>, net: string): string {
+  let best = layers[0] ?? '', bestArea = 0
+  for (const l of layers) {
+    const area = zoneAreas(geometry[l]).get(net) ?? 0
+    if (area > bestArea) { best = l; bestArea = area }
+  }
+  return best
+}
+
+/** Copper area per net on one layer: the unioned rings, outer minus holes. */
+export function copperAreas(g: LayerGeometry | undefined): Map<string, number> {
+  const out = new Map<string, number>()
+  for (const [net, rings] of Object.entries(g?.nets ?? {})) {
+    const area = rings.reduce((s, r) => s + ringArea(r.outer) - r.holes.reduce((h, x) => h + ringArea(x), 0), 0)
+    out.set(net, area)
+  }
+  return out
+}
+
+const msg = (e: unknown) => (e instanceof Error ? e.message : String(e))
+
+export function createAppStore(initialClient: EngineClient, platform: Platform): AppStore {
+  let client = initialClient
+  let unsubClose: (() => void) | null = null
+  let epoch = 0 // bumped on open; async results of older opens are dropped
+  let probeId = 0
+  let planeTimer: ReturnType<typeof setTimeout> | undefined
+  let unwatch: (() => void) | null = null // the board file watch of the open project
+  let watchSeq = 0
+  let reopenNeeded = false // the board file changed on disk: the engine's cached parse is of the old file
+  let restarting: Promise<void> | null = null
+  let openSeq = 0 // the newest open; an older one that finishes later is dropped
+  let opens = 0 // opens and re-opens in flight
+  const retired = new WeakSet<EngineClient>() // clients the store closed itself (restart): their failures are not stops
+
+  const store = createStore<AppState>((set, get) => {
+    const log = (level: LogLine['level'], text: string, severity?: Warning['severity']) =>
+      set(s => ({ log: [...s.log.slice(-(LOG_MAX - 1)), { t: Date.now(), level, text, ...(severity ? { severity } : {}) }] }))
+    const logWarnings = (what: string, ws: Warning[]) => {
+      for (const w of ws) log(w.severity === 'info' ? 'info' : 'warn', `${what}: ${w.text}`, w.severity)
+    }
+
+    /**
+     * Every engine call goes through here so a closed engine always flips the status; a client the store retired itself
+     * (a restart) or one already replaced does not.
+     */
+    const call = async <T>(f: () => Promise<T>): Promise<T> => {
+      const c = client
+      try { return await f() } catch (e) {
+        if (e instanceof EngineError && e.code === -1 && c === client && !retired.has(c)) set(s => ({ engine: { ...s.engine, status: 'stopped' } }))
+        throw e
+      }
+    }
+
+    /** Closes the current client on purpose (a restart): its listeners go first, so its end is not reported as a stop. */
+    const retire = () => {
+      unsubClose?.(); unsubClose = null
+      const old = client
+      if (retired.has(old)) return
+      retired.add(old)
+      try { old.close() } catch (e) { log('warn', `closing the old engine client failed: ${msg(e)}`) }
+    }
+
+    const setReopen = (v: boolean) => { reopenNeeded = v; if (get().diskChange !== v) set({ diskChange: v }) }
+
+    /** Runs an open or re-open with `opening` set (the status bar's `Opening board…`). */
+    const whileOpening = async <T>(f: () => Promise<T>): Promise<T> => {
+      if (opens++ === 0) set({ opening: true })
+      try { return await f() } finally { if (--opens === 0) set({ opening: false }) }
+    }
+
+    /** Drops a parsed board in the engine (I14). Never the board on screen; a failure only means there was nothing to drop. */
+    const closeBoard = (id: string | undefined) => {
+      if (!id || id === get().project?.board.board_id) return
+      client.call('board.close', { board_id: id }).catch(() => { /* gone with its engine, or never opened */ })
+    }
+
+    /**
+     * Every layer's geometry and the classes of an opened board. On failure the half-opened board is dropped in the engine,
+     * unless another open is in flight (it may be loading the same content, which has the same id).
+     */
+    const fetchBoard = async (board: BoardInfo, overrides: Record<string, NetClass>) => {
+      try {
+        const geoms = await Promise.all(board.layers.map(l => call(() => client.call('board.geometry', { board_id: board.board_id, layer: l }))))
+        const classes = await call(() => client.call('nets.classify', { board_id: board.board_id, overrides }))
+        const geometry: Record<string, LayerGeometry> = {}
+        board.layers.forEach((l, i) => { geometry[l] = geoms[i] })
+        return { geometry, classes }
+      } catch (e) {
+        if (opens <= 1) closeBoard(board.board_id)
+        throw e
+      }
+    }
+
+    const subscribeClose = () => {
+      unsubClose?.()
+      unsubClose = client.onClose(reason => {
+        void reason // the client logs "engine stopped: <reason>" itself (once, and not for a deliberate close)
+        if (restarting) return // the engine being replaced ends as part of the restart, which reports its own outcome
+        set(s => ({ engine: { ...s.engine, status: 'stopped' } }))
+      })
+    }
+    subscribeClose()
+
+    const rail = (): Rail | undefined => get().project?.rails[get().activeRail]
+    const FRESH: RailResults = { dc: { stale: false }, pdn: { stale: false } }
+    const staleOf = (e: RailResults | undefined): RailResults | undefined =>
+      e && { dc: { ...e.dc, stale: true }, pdn: { ...e.pdn, stale: true } }
+    /** Every rail's results stale (a board change: none was solved on this copper). */
+    const allStale = (s: AppState) => ({
+      dc: { ...s.dc, stale: true }, pdn: { ...s.pdn, stale: true }, railResults: s.railResults.map(staleOf), staleBanner: true,
+    })
+    /** Shows rail `i` with `results` as its own; the plane map and cursor frequency belonged to the rail shown before. */
+    const show = (i: number, results: RailResults, stash: (RailResults | undefined)[]) => {
+      clearTimeout(planeTimer)
+      stash[i] = undefined
+      set(s => ({
+        activeRail: i, railResults: stash, dc: results.dc, pdn: results.pdn,
+        staleBanner: results.dc.stale || results.pdn.stale,
+        planemap: undefined, planemapError: undefined, cursorF: undefined,
+        // the rail's plane, as on open; a rail without a net has none, and the layer stays
+        view: s.project?.rails[i]?.net ? { ...s.view, activeLayer: planeLayer(s.project.board.layers, s.geometry, s.project.rails[i].net) } : s.view,
+      }))
+    }
+    const mutate = (fn: (p: ProjectState) => ProjectState) =>
+      set(s => (s.project ? { project: { ...fn(s.project), dirty: true } } : {}))
+
+    const stopWatching = () => { watchSeq++; unwatch?.(); unwatch = null }
+    /** Watches the board file of the open project (Task 17): a change on disk marks every result stale. */
+    const watchBoard = (boardPath: string) => {
+      stopWatching()
+      const seq = watchSeq
+      platform.watchFile(boardPath, () => { if (seq === watchSeq) get().markBoardChanged('disk') }).then(
+        stop => { if (seq === watchSeq) unwatch = stop; else stop() },
+        e => log('warn', `cannot watch ${boardPath}: ${msg(e)}`),
+      )
+    }
+
+    const resetForOpen = () => {
+      stopWatching()
+      setReopen(false)
+      epoch++
+      clearTimeout(planeTimer)
+      set({
+        geometry: {}, classes: [], classifying: false, buses: [], selection: EMPTY_SELECTION, probes: [], camera: null, activeRail: 0, railResults: [],
+        running: null, phase: null, dc: { stale: false }, pdn: { stale: false }, planemap: undefined, planemapError: undefined, cursorF: undefined, staleBanner: false, staleReason: 'edit',
+        cursor: null,
+      })
+    }
+
+    interface Opened { board: BoardInfo; boardPath: string; path: string | undefined; rails: Rail[]; overrides: Record<string, NetClass> }
+    /**
+     * I1: an open fetches everything first (`fetch` and then every layer and the classes) and swaps the state only on
+     * success; until then the open project, its results and its board watch are untouched, so a failed open changes
+     * nothing. The swap closes the board it replaced in the engine (I14). An open overtaken by a newer one is dropped.
+     */
+    const openWith = (fetch: () => Promise<Opened>) => {
+      const token = ++openSeq
+      return whileOpening(async () => {
+        const o = await fetch()
+        const { geometry, classes } = await fetchBoard(o.board, o.overrides)
+        if (token !== openSeq) return
+        const replaced = get().project?.board.board_id
+        resetForOpen()
+        set(s => ({
+          project: { path: o.path, boardPath: o.boardPath, board: o.board, rails: o.rails, overrides: o.overrides, dirty: false },
+          geometry, classes, buses: groupBuses(o.board.nets),
+          view: {
+            ...s.view,
+            activeLayer: planeLayer(o.board.layers, geometry, o.rails[0]?.net ?? ''),
+            visible: Object.fromEntries(o.board.layers.map(l => [l, true])),
+          },
+        }))
+        watchBoard(o.boardPath)
+        closeBoard(replaced)
+      })
+    }
+
+    /**
+     * Re-opens the open project's board in the engine (`board.open` + geometry + classify) and swaps the result in, keeping
+     * rails, class overrides, unsaved edits and the camera. Board ids belong to an engine process and the engine caches
+     * parsed boards by id, so this is how a restarted engine, or a board file changed on disk, gets current copper.
+     * Selection and probes naming things the board no longer has are dropped; with `changed` (the file's content differs)
+     * so are zone and via selections (positional ids) and the layer state follows the new layer list. Every result is
+     * marked stale: none of them was solved on this copper. With `closeReplaced` the board it replaced is closed in the
+     * engine (not after a restart: the new engine never had the old process's ids).
+     */
+    const reopenBoard = (changed: boolean, closeReplaced = true): Promise<void> => whileOpening(async () => {
+      const p = get().project, my = epoch
+      if (!p) return
+      const board = await call(() => client.call('board.open', { path: p.boardPath }))
+      const { geometry, classes } = await fetchBoard(board, get().project?.overrides ?? p.overrides)
+      if (my !== epoch) return
+      set(s => {
+        const nets = new Set(board.nets), parts = new Set(board.footprints.map(f => f.ref)), layers = new Set(board.layers)
+        const view = !changed ? s.view : {
+          ...s.view,
+          activeLayer: layers.has(s.view.activeLayer) ? s.view.activeLayer : planeLayer(board.layers, geometry, s.project?.rails[s.activeRail]?.net ?? ''),
+          visible: Object.fromEntries(board.layers.map(l => [l, s.view.visible[l] ?? true])),
+        }
+        return {
+          project: s.project ? { ...s.project, board } : s.project,
+          geometry, classes, buses: groupBuses(board.nets), view,
+          selection: {
+            ...s.selection,
+            nets: s.selection.nets.filter(n => nets.has(n)),
+            parts: s.selection.parts.filter(r => parts.has(r)),
+            ...(changed ? { zones: [], vias: [] } : {}),
+          },
+          probes: changed ? s.probes.filter(pr => layers.has(pr.layer)) : s.probes,
+          ...allStale(s),
+        }
+      })
+      if (closeReplaced && p.board.board_id !== board.board_id) closeBoard(p.board.board_id)
+    })
+
+    /** Before any run or export: a board changed on disk is re-opened first, so nothing is solved on the cached old copper. */
+    const refreshFromDisk = async (): Promise<boolean> => {
+      if (!reopenNeeded) return true
+      setReopen(false) // a change that lands while this runs sets it again and is not lost
+      try {
+        log('info', 'Board file changed on disk: re-opening it')
+        await reopenBoard(true)
+        return true
+      } catch (e) {
+        setReopen(true)
+        log('error', `cannot re-open the changed board: ${msg(e)}`)
+        return false
+      }
+    }
+
+    const opened = (what: string, p: Promise<void>) =>
+      p.catch(e => { log('error', `${what}: ${msg(e)}`); throw e })
+
+    /** A run's failure: R12 clears its result. A run stopped by a restart (I6) says so rather than reporting an error. */
+    const runFailed = (c: EngineClient, what: string, e: unknown) => {
+      const stopped = retired.has(c)
+      log(stopped ? 'info' : 'error', stopped ? `${what} stopped by the engine restart` : `${what} failed: ${msg(e)}`)
+      return stopped ? 'stopped by the engine restart' : msg(e)
+    }
+
+    const runDcInner = async (): Promise<boolean> => {
+      const st = get(), p = st.project, r = rail(), my = epoch, c = client
+      if (!p || !r) return false
+      set(s => ({
+        phase: 'dc',
+        dc: { stale: s.dc.stale, jobId: undefined, progress: undefined, result: s.dc.result, forGeometry: s.dc.forGeometry, error: undefined, durationMs: s.dc.durationMs },
+      }))
+      log('info', `DC solve started · ${r.net}`)
+      const t0 = performance.now()
+      let off: (() => void) | undefined
+      try {
+        off = c.onNotify('dc.progress', pr => {
+          const id = get().dc.jobId
+          if (my === epoch && (id === undefined || pr.job_id === id)) {
+            set(s => ({ dc: { ...s.dc, progress: pr } }))
+            log('info', `DC step ${pr.step}/${pr.steps} · h ${fmtMm(pr.h * 1e3)} mm`)
+          }
+        })
+        const { job_id } = await call(() => c.call('dc.run', { board_id: p.board.board_id, rail: r }))
+        if (my !== epoch) return false
+        set(s => ({ dc: { ...s.dc, jobId: job_id } }))
+        const w = await call(() => c.call('dc.result', { job_id }))
+        if (my !== epoch) return false
+        const n = w.grid.nx * w.grid.ny
+        const result: DcResult = {
+          ...w, drop: w.drop_mv.map(b => decodeF32(b, n)), j: w.j_a_per_mm.map(b => decodeF32(b, n)),
+        }
+        const durationMs = Math.round(performance.now() - t0)
+        set(s => ({ dc: { ...s.dc, result, forGeometry: s.geometry, forRail: r, stale: false, error: undefined, durationMs } }))
+        set(s => ({ staleBanner: s.staleBanner && (s.dc.stale || s.pdn.stale) }))
+        log('info', `DC solve ${w.converged ? 'converged' : 'did not converge'} in ${durationMs} ms · max drop ${eng(w.max_drop_v, 'V')}`)
+        logWarnings('DC', w.warnings)
+        return true
+      } catch (e) {
+        if (my === epoch) {
+          const error = runFailed(c, 'DC run', e)
+          set(s => ({ dc: { stale: s.dc.stale, jobId: s.dc.jobId, result: undefined, error } }))
+        }
+        return false
+      } finally {
+        off?.()
+        if (my === epoch) set({ phase: null })
+      }
+    }
+
+    const runPdnInner = async (): Promise<boolean> => {
+      const p = get().project, r = rail(), my = epoch, c = client
+      if (!p || !r) return false
+      set(s => ({ phase: 'pdn', pdn: { stale: s.pdn.stale, result: s.pdn.result, durationMs: s.pdn.durationMs } }))
+      log('info', `PDN sweep started · ${r.net}`)
+      const t0 = performance.now()
+      try {
+        const result = await call(() => c.call('pdn.run', { board_id: p.board.board_id, rail: r }))
+        if (my !== epoch) return false
+        const durationMs = Math.round(performance.now() - t0)
+        set({ pdn: { result, stale: false, durationMs, forRail: r } })
+        set(s => ({ staleBanner: s.staleBanner && (s.dc.stale || s.pdn.stale) }))
+        log('info', `PDN sweep done in ${durationMs} ms · ${result.f.length} points to ${eng(result.f_max, 'Hz')}`)
+        logWarnings('PDN', result.warnings)
+        return true
+      } catch (e) {
+        if (my === epoch) {
+          const error = runFailed(c, 'PDN run', e)
+          set({ pdn: { stale: get().pdn.stale, result: undefined, error } })
+        }
+        return false
+      } finally {
+        if (my === epoch) set({ phase: null })
+      }
+    }
+
+    const exclusive = async (kind: NonNullable<AppState['running']>, f: () => Promise<void>) => {
+      if (get().running) return
+      const my = epoch
+      set({ running: kind })
+      try {
+        if (!await refreshFromDisk()) return
+        await f()
+      } finally {
+        if (my === epoch) {
+          set({ running: null, phase: null })
+          if (reopenNeeded) get().markBoardChanged('disk') // the file changed again during the run: its result is not current
+        }
+      }
+    }
+
+    const toggle = (list: string[], id: string) => (list.includes(id) ? list.filter(x => x !== id) : [...list, id])
+
+    return {
+      engine: { status: client.state === 'ready' ? 'ready' : client.state === 'stopped' ? 'stopped' : 'starting' },
+      project: null, geometry: {}, classes: [], classifying: false, buses: [],
+      tab: 'board',
+      layout: { leftOpen: true, rightOpen: true, dockOpen: true, dockPx: 150 },
+      view: {
+        activeLayer: '', visible: {}, overlay: 'none', colormap: 'turbo', scale: 'percentile',
+        dimUnselected: true, traceColour: 'layer', silk: true, tracesOverHeat: true, contour: true,
+      },
+      camera: null, fitZoom: null, zoomRequest: null, tool: 'select', selection: EMPTY_SELECTION, activeRail: 0, railResults: [],
+      dc: { stale: false }, pdn: { stale: false }, probes: [], log: [], staleBanner: false, staleReason: 'edit', cursor: null, hint: '',
+      diskChange: false, opening: false,
+
+      openProject: path => opened('open project', openWith(async () => {
+        const info = await call(() => client.call('project.open', { path }))
+        return { board: info.board, boardPath: info.board_path, path: info.path ?? path, rails: info.rails, overrides: info.overrides }
+      })),
+
+      openBoard: path => opened('open board', openWith(async () => {
+        const board = await call(() => client.call('board.open', { path }))
+        return { board, boardPath: path, path: undefined, rails: [{ ...EMPTY_RAIL }], overrides: {} }
+      })),
+
+      reloadBoard: () => exclusive('reload', async () => { /* exclusive re-opens a board changed on disk first */ }),
+
+      async saveProject(path) {
+        const p = get().project
+        if (!p) return
+        const target = path ?? p.path ?? await platform.saveFileDialog('project')
+        if (!target) return
+        try {
+          const r = await call(() => client.call('project.save', {
+            path: target, board: p.boardPath, rails: p.rails, overrides: p.overrides,
+          }))
+          set(s => (s.project ? { project: { ...s.project, path: r.path, dirty: false } } : {}))
+        } catch (e) { log('error', `save failed: ${msg(e)}`); throw e }
+      },
+
+      updateRail(i, patch) {
+        mutate(p => ({ ...p, rails: p.rails.map((r, k) => (k === i ? { ...r, ...patch } : r)) }))
+        // R16, per rail (I8): the results computed for this rail's earlier inputs must not read as current
+        if (i === get().activeRail) set(s => ({ dc: { ...s.dc, stale: true }, pdn: { ...s.pdn, stale: true }, staleBanner: true, staleReason: 'edit' }))
+        else set(s => ({ railResults: s.railResults.map((e, k) => (k === i ? staleOf(e) : e)) }))
+      },
+
+      setActiveRail(i) {
+        const st = get(), n = st.project?.rails.length ?? 0
+        if (st.running || i === st.activeRail || i < 0 || i >= n) return
+        const stash = [...st.railResults]
+        stash[st.activeRail] = { dc: st.dc, pdn: st.pdn }
+        show(i, stash[i] ?? FRESH, stash)
+      },
+
+      addRail() {
+        const st = get(), p = st.project
+        if (st.running || !p) return
+        const ref = p.rails[st.activeRail]?.ref_net ?? 'GND'
+        const used = new Set(p.rails.map(r => r.net))
+        const net = st.classes.find(c => c.cls === 'power' && !used.has(c.net) && c.net !== ref)?.net ?? ''
+        mutate(q => ({ ...q, rails: [...q.rails, { net, ref_net: ref, voltage: 0, source: { ref: '' }, sinks: [] }] }))
+        get().setActiveRail(p.rails.length)
+      },
+
+      removeRail(i) {
+        const st = get(), p = st.project
+        if (st.running || !p || p.rails.length <= 1 || i < 0 || i >= p.rails.length) return
+        const stash = [...st.railResults]
+        stash[st.activeRail] = { dc: st.dc, pdn: st.pdn }
+        stash.splice(i, 1)
+        mutate(q => ({ ...q, rails: q.rails.filter((_, k) => k !== i) }))
+        if (i === st.activeRail) {
+          const next = Math.min(i, p.rails.length - 2)
+          show(next, stash[next] ?? FRESH, stash)
+        } else {
+          const active = i < st.activeRail ? st.activeRail - 1 : st.activeRail
+          stash[active] = undefined
+          set({ activeRail: active, railResults: stash })
+        }
+      },
+
+      async classify() {
+        const p = get().project, my = epoch
+        if (!p) return
+        try {
+          const classes = await call(() => client.call('nets.classify', { board_id: p.board.board_id, overrides: p.overrides }))
+          if (my === epoch) set({ classes })
+        } catch (e) { log('error', `classify failed: ${msg(e)}`) }
+      },
+
+      /** One mutation and one whole-board classify for any number of nets. Logs and rethrows a failure. */
+      async overrideClasses(map) {
+        if (Object.keys(map).length === 0) return
+        mutate(p => ({ ...p, overrides: { ...p.overrides, ...map } }))
+        const p = get().project, my = epoch
+        if (!p) return
+        set({ classifying: true })
+        try {
+          const classes = await call(() => client.call('nets.classify', { board_id: p.board.board_id, overrides: p.overrides }))
+          if (my === epoch) set({ classes })
+        } catch (e) {
+          log('error', `classify failed: ${msg(e)}`)
+          throw e
+        } finally {
+          if (my === epoch) set({ classifying: false })
+        }
+      },
+
+      async confirmClasses(nets) {
+        const byNet = new Map(get().classes.map(c => [c.net, c.cls]))
+        const map: Record<string, NetClass> = {}
+        for (const n of nets) { const cls = byNet.get(n); if (cls) map[n] = cls }
+        await get().overrideClasses(map)
+      },
+
+      overrideClass: (net, cls) => get().overrideClasses({ [net]: cls }),
+      confirmClass: (net) => get().confirmClasses([net]),
+
+      running: null,
+      phase: null,
+      runDc: () => exclusive('dc', async () => { await runDcInner() }),
+      runPdn: () => exclusive('pdn', async () => { await runPdnInner() }),
+      runAll: () => exclusive('all', async () => { await runDcInner(); await runPdnInner() }),
+
+      setCursorF(f) {
+        set({ cursorF: f })
+        clearTimeout(planeTimer)
+        planeTimer = setTimeout(async () => {
+          const p = get().project, r = rail(), my = epoch, ri = get().activeRail
+          if (!p || !r) return
+          try {
+            const w = await call(() => client.call('pdn.planemap', { board_id: p.board.board_id, rail: r, f_hz: f }))
+            if (my !== epoch || get().cursorF !== f || get().activeRail !== ri) return // a map of another rail is never shown
+            const { z_ohm, ...rest } = w
+            set({ planemap: { ...rest, z: decodeF32(z_ohm, rest.nx * rest.ny) }, planemapError: undefined })
+          } catch (e) { log('warn', `plane map: ${msg(e)}`); set({ planemap: undefined, planemapError: msg(e) }) }
+        }, PLANE_MAP_DEBOUNCE_MS)
+      },
+
+      setTab: tab => set({ tab }),
+      setLayout: layout => set({ layout }),
+      setView: patch => set(s => ({ view: { ...s.view, ...patch } })),
+      setCamera: camera => set({ camera }),
+      setFitZoom: fitZoom => set({ fitZoom }),
+      requestZoom: target => set(s => ({
+        zoomRequest: { seq: (s.zoomRequest?.seq ?? 0) + 1, target },
+        ...(target.kind === 'box' || target.kind === 'selection' || target.kind === 'center' ? { tab: 'board' as const } : {}),
+      })),
+      consumeZoom: seq => set(s => (s.zoomRequest?.seq === seq ? { zoomRequest: null } : {})),
+      setTool: tool => set({ tool }),
+      setCursor: cursor => set({ cursor }),
+      setHint: hint => set({ hint }),
+
+      select(kind, id, opts) {
+        const key = kind === 'net' ? 'nets' : kind === 'part' ? 'parts' : kind === 'zone' ? 'zones' : 'vias'
+        set(s => opts?.add
+          ? { selection: { ...s.selection, [key]: toggle(s.selection[key], id) } }
+          : { selection: { ...EMPTY_SELECTION, isolate: s.selection.isolate, [key]: [id] } })
+      },
+      selectBus(name, opts) {
+        const bus = get().buses.find(b => b.name === name)
+        if (!bus) return
+        set(s => ({
+          selection: { ...s.selection, nets: opts?.add ? [...new Set([...s.selection.nets, ...bus.nets])] : [...bus.nets],
+            ...(opts?.add ? {} : { parts: [], zones: [], vias: [] }) },
+        }))
+      },
+      setIsolate: isolate => set(s => ({ selection: { ...s.selection, isolate } })),
+      clearSelection: () => set({ selection: EMPTY_SELECTION }),
+
+      addProbe(layer, x, y) {
+        const id = ++probeId
+        set(s => ({ probes: [...s.probes, { id, layer, x, y }] }))
+        return id
+      },
+      removeProbe: id => set(s => ({ probes: s.probes.filter(p => p.id !== id) })),
+      clearProbes: () => set({ probes: [] }),
+
+      markBoardChanged: (cause = 'edit') => { if (cause === 'disk') setReopen(true); set(s => ({ ...allStale(s), staleReason: cause })) },
+
+      /** Exclusive like the runs (T14 minor): nothing else runs while the report (and its DC re-run) is produced. */
+      exportReport: kind => exclusive('report', async () => {
+        const p = get().project, r = rail(), c = client
+        if (!p || !r) return
+        const path = await platform.saveFileDialog('report-html')
+        if (!path) return
+        if (!get().dc.result || !get().dc.jobId || get().dc.stale) {
+          if (!await runDcInner()) return
+        }
+        let verdict: string | undefined
+        const doExport = async () => {
+          set({ phase: 'report' })
+          try {
+            // the project's class overrides: the report signs off only a rail whose net class is confirmed, as the app (R65)
+            const out = await call(() => c.call('report.export', { board_id: p.board.board_id, rail: r, dc_job_id: get().dc.jobId!, path, overrides: get().project?.overrides ?? p.overrides }))
+            verdict = out.verdict === 'PASS' && out.warn_findings ? `PASS · ${out.warn_findings} warning${out.warn_findings === 1 ? '' : 's'}` : out.verdict
+          } finally { set({ phase: null }) }
+        }
+        try {
+          try { await doExport() } catch (e) {
+            if (!(e instanceof EngineError && e.code === DC_EVICTED)) throw e
+            log('info', 'DC result was evicted by the engine; re-running DC and retrying the export')
+            if (!await runDcInner()) return
+            await doExport()
+          }
+          log('info', `report written to ${path}${verdict ? `: ${verdict}` : ''}`)
+          if (kind === 'pdf') await platform.printReport(path)
+        } catch (e) {
+          if (retired.has(c)) { log('info', 'Report export stopped by the engine restart'); return }
+          log('error', `report export failed: ${msg(e)}`); throw e
+        }
+      }),
+
+      async fetchEngineVersion() {
+        const c = client
+        set(s => (s.engine.status === 'stopped' ? {} : { engine: { ...s.engine, status: 'starting' } }))
+        let late = false, timer: ReturnType<typeof setTimeout> | undefined
+        const answer = call(() => c.call('engine.version', {})).then(({ version }) => {
+          if (c !== client) return
+          if (late) log('info', `engine answered late (engine.version ${version}): ready`)
+          set({ engine: { status: 'ready', version } })
+        }, e => {
+          if (c !== client || late) return // after the timeout the client's own close reports a stop
+          set(s => ({ engine: { ...s.engine, status: 'stopped' } }))
+          log('error', `engine did not answer engine.version: ${msg(e)}`)
+        })
+        const limit = new Promise<void>(res => {
+          timer = setTimeout(() => {
+            late = true
+            if (c === client && get().engine.status === 'starting') {
+              set(s => ({ engine: { ...s.engine, status: 'stopped' } }))
+              log('error', `engine did not answer engine.version within ${VERSION_TIMEOUT_MS / 1000} s: marked stopped until it answers`)
+            }
+            res()
+          }, VERSION_TIMEOUT_MS)
+        })
+        await Promise.race([answer, limit])
+        clearTimeout(timer)
+      },
+
+      logLine: log,
+      async restartEngine(newClient) {
+        // R15: swap the client and re-open the board, keeping every unsaved in-memory edit.
+        // R43: the old client is closed first (its listeners dropped, its transport released), so nothing is orphaned
+        // and its closing is not reported as the engine stopping (restart() has closed it already, before create: I16).
+        if (newClient !== client) retire()
+        client = newClient
+        subscribeClose()
+        if (!get().project) { set({ engine: { status: 'ready' } }); return }
+        // The flag is cleared before the re-open: a change that lands while the new engine parses is not lost (it sets the
+        // flag again). A failure restores it, as refreshFromDisk does.
+        const changed = reopenNeeded
+        setReopen(false)
+        try {
+          await reopenBoard(changed, false)
+          set({ engine: { status: 'ready' } }) // a new process: its version is asked for by fetchEngineVersion
+        } catch (e) {
+          setReopen(reopenNeeded || changed)
+          set(s => ({ engine: { ...s.engine, status: 'stopped' } }))
+          log('error', `engine restart failed: ${msg(e)}`)
+          throw e
+        }
+      },
+
+      restart(create) {
+        if (restarting) return restarting
+        // started on a microtask so `restarting` is set before `create` runs (the old engine may close inside it)
+        const run = Promise.resolve().then(async () => {
+          try {
+            // I16: the old client is closed before the new engine is created (the shell's engine_restart ends the old
+            // process), so its exit can never be taken for a stop. I6: a run in progress rejects and R12 clears its result.
+            if (get().running) log('info', 'Stopping the run in progress and restarting the engine')
+            retire()
+            let c: EngineClient
+            try { c = await create() } catch (e) {
+              set(s => ({ engine: { ...s.engine, status: 'stopped' } }))
+              log('error', `engine restart failed: ${msg(e)}`)
+              throw e
+            }
+            await get().restartEngine(c)
+            await get().fetchEngineVersion()
+          } finally { restarting = null }
+        })
+        restarting = run
+        return run
+      },
+    }
+  })
+  return store
+}

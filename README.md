@@ -17,7 +17,7 @@ pip install -e "engine[dev]"
 ## Use
 
 ```bash
-emsolver run examples/demo/demo.project.toml        # solve every rail, write results/
+emsolver run examples/demo/demo.project.toml        # solve every rail, write results/ (incl. report-<net>.html)
 emsolver classify examples/demo/demo.kicad_pcb      # net classes with the rule that fired
 emsolver validate                                   # run the validation suite
 emsolver serve                                      # JSON-RPC on stdin/stdout (for the app)
@@ -34,6 +34,13 @@ Exit codes for `run`:
 
 Every warning is printed to stderr.
 
+`run` also writes a sign-off report per rail next to `results.npz`, `report-<net>.html` (characters of the net
+name outside `A-Za-z0-9_.-` become `_`): one self-contained page (no scripts, fonts or network) that prints on A4 and
+holds the verdict, assumptions, model sources, convergence, validation status, findings with why and fix, the
+Z(f) plot and the IR drop maps. The verdict is `PASS` only when the DC budget passes, |Z| meets its target up to
+`fmax_hz`, no model is pending confirmation and the result is validated; `FAIL` when a check fails; otherwise
+`NOT SIGNED OFF`, with the reason.
+
 Demo output:
 
 ```
@@ -45,6 +52,88 @@ warning [unvalidated]: zone GND/B.Cu has no fill: refill zones in KiCad (B) and 
 
 The PDN line reports the worst point of the first frequency band (up to `fmax_hz`) where |Z|
 exceeds Z_target.
+
+## App
+
+CopperEM is a Tauri 2 + React desktop app (`app/`). It starts the engine (`emsolver serve`, JSON-RPC over stdio) as a
+sidecar process and never runs Python in-process.
+
+**Dev mode, browser.** The UI talks to the engine through a WebSocket relay:
+
+```bash
+cd app && npm ci
+npm run bridge        # terminal 1: ws://127.0.0.1:8765 <-> `.venv/bin/python -m emsolver serve`
+npm run dev           # terminal 2: http://localhost:5173/?project=/abs/path/to/demo.project.toml
+```
+
+**Dev mode, desktop shell.** `tauri dev` needs the sidecar file to exist; for fast loops use the dev shim, which runs the
+repo's `.venv` engine, and point the shell at it:
+
+```bash
+cd app
+npm run sidecar:dev                                   # writes src-tauri/binaries/emsolver-<triple> (unix only; never bundled)
+EMSOLVER_DEV_CMD="../.venv/bin/python -m emsolver serve" npm run tauri dev
+```
+
+`EMSOLVER_DEV_CMD` is honoured by debug builds only. Installers refuse to bundle the shim.
+
+**The real sidecar.** PyInstaller freezes the engine into one file, `app/src-tauri/binaries/emsolver-<target triple>[.exe]`
+(numpy, scipy, shapely and pyamg inside, about 60 MB):
+
+```bash
+.venv/bin/pip install -c engine/packaging/sidecar-constraints.txt -e engine pyinstaller   # exact versions, PyInstaller included
+npm --prefix app run build:sidecar                          # = .venv/bin/python engine/packaging/build_sidecar.py
+.venv/bin/python -m pytest engine/tests/test_sidecar.py -m sidecar -q   # builds it again; selftest + the demo through it
+```
+
+`build:sidecar` uses the repo's `.venv` python; set `EMSOLVER_PY=<python>` to use another interpreter (CI uses `python`).
+`engine/packaging/sidecar-constraints.txt` pins every package frozen into the binary (plain `==` pins: pip's hash mode
+refuses `-e engine`). Next to the binary the build writes `emsolver-<triple>.manifest.json` (engine source hash, constraints
+hash, binary hash, installed versions, Python). The manifest is not bundled; `tauri build` refuses a sidecar whose manifest
+is missing or no longer matches `engine/src` and the constraints file. `emsolver selftest` (hidden) runs a pyamg solve, a scipy
+solve and a shapely operation and prints one JSON line with the versions; it exits non-zero on any failure.
+
+**Installers.** With the real sidecar in place:
+
+```bash
+cd app
+npm run notices                                  # regenerates src-tauri/resources/THIRD_PARTY_NOTICES.txt
+npm run tauri build -- --bundles deb,appimage    # Linux: src-tauri/target/release/bundle/{deb,appimage}
+npm run tauri build -- --bundles nsis,msi        # Windows
+```
+
+Linux needs `libwebkit2gtk-4.1-dev libgtk-3-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf`
+(and FUSE 2 to run AppImages). Each bundle carries `THIRD_PARTY_NOTICES.txt` (shown in Help > About). Build outputs, the
+frozen binaries and `examples/demo/results/` are git-ignored.
+
+**Licence gate** (also in CI): `cargo deny --manifest-path app/src-tauri/Cargo.toml check licenses` (allow-list in
+`app/src-tauri/deny.toml`; MPL-2.0 only for cssparser, cssparser-macros, dtoa-short, selectors and option-ext) and
+`npm --prefix app run notices -- --check` for the npm production dependencies.
+
+**CI** (`.github/workflows/ci.yml`, job `app`, on ubuntu-24.04 and windows-latest): engine tests, typecheck, unit tests,
+Playwright (Linux), licence gate, frozen-engine test, `cargo test` (on Windows this includes the Job object test), installers,
+upload of `app/src-tauri/target/release/bundle/**`. On Windows the app puts itself in a kill-on-close Job object, so the
+engine and the PyInstaller bootloader's child die with the app even after a crash.
+
+**Desktop acceptance (Linux, not in CI).** `npm --prefix app run e2e:desktop` drives the real window: `tauri-driver` ->
+`WebKitWebDriver` -> the debug app with the frozen sidecar, under a private Xvfb display (the first free number from :140; no
+existing display is touched, and only processes the script started are stopped, by pid). It covers launch (Ready, engine 0.1.0),
+open the demo project from a temp copy and Run DC, a write-temp-then-rename of the board (one stale banner, Re-solve re-opens
+the board before `dc.run`, no banner from the app's own open), Window > Restart engine (project re-opened, no error line in
+the solver log), Export report (the report window is a second window handle; the OS print dialog is not driven) and close (no
+app or `emsolver` process left). Prerequisites:
+
+```bash
+cargo install tauri-driver --locked
+sudo apt install webkit2gtk-driver xvfb xdotool
+.venv/bin/python engine/packaging/build_sidecar.py          # the frozen engine in app/src-tauri/binaries
+cd app && npm ci && npx tauri build --debug --no-bundle     # app/src-tauri/target/debug/em-solver-app
+npm run e2e:desktop                                         # screenshots in app/test-results/desktop/
+```
+
+It is not a CI job: it needs `cargo install tauri-driver` (minutes on a cold cache) and a debug app build next to the release
+build, and it has only been run on a developer machine. `DESKTOP_VERBOSE=1` echoes the driver output and `DESKTOP_KEEP=1`
+keeps the temp copy and the request log.
 
 ## Project file
 

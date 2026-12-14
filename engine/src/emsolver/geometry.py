@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+import threading
+from dataclasses import dataclass, field
+
+import numpy as np
+import shapely
 from shapely import affinity
 from shapely.geometry import LineString, MultiPolygon, Point, Polygon, box
 from shapely.ops import unary_union
@@ -47,23 +52,83 @@ def pad_polygon(p: Pad) -> Polygon:
     return affinity.translate(g, p.center[0], p.center[1])
 
 
-def _base_copper(board: Board, layer: str, net: str):
+@dataclass
+class _Shapes:
+    """A board's shapes grouped by (layer, net), each list in board order; vias by net. Built once per board."""
+    tracks: dict[tuple[str, str], list] = field(default_factory=dict)
+    arcs: dict[tuple[str, str], list] = field(default_factory=dict)
+    pads: dict[tuple[str, str], list] = field(default_factory=dict)  # a pad is listed under each of its layers
+    zones: dict[tuple[str, str], list] = field(default_factory=dict)
+    vias: dict[str, list] = field(default_factory=dict)
+    # shapes every layer of a via or plated pad repeats, made once (shapely geometries are immutable: safe to share)
+    discs: dict = field(default_factory=dict)  # Via -> its disc
+    pad_polys: dict = field(default_factory=dict)  # Pad -> pad_polygon(pad)
+
+
+def _pad_poly(idx: _Shapes, p: Pad):
+    g = idx.pad_polys.get(p)
+    if g is None:
+        g = idx.pad_polys.setdefault(p, pad_polygon(p))
+    return g
+
+
+def _disc(idx: _Shapes, v):
+    g = idx.discs.get(v)
+    if g is None:
+        g = idx.discs.setdefault(v, Point(v.center).buffer(v.diameter / 2, quad_segs=QUAD_SEGS))
+    return g
+
+
+_SHAPES_KEY = "_emsolver_shapes"
+_shapes_lock = threading.Lock()
+
+
+def _shapes(board: Board) -> _Shapes:
+    """The shape index of `board`, cached on it (Board is frozen and never changed after it is built, so the index stays
+    valid; it lives in the instance's __dict__ and goes with the board). Without it every net's copper scanned every
+    shape of the board: quadratic in board size (minutes for 4000 nets and 50 000 tracks on 8 layers)."""
+    got = board.__dict__.get(_SHAPES_KEY)
+    if got is not None:
+        return got
+    with _shapes_lock:
+        got = board.__dict__.get(_SHAPES_KEY)
+        if got is None:
+            got = _Shapes()
+            for t in board.tracks:
+                got.tracks.setdefault((t.layer, t.net), []).append(t)
+            for a in board.arcs:
+                got.arcs.setdefault((a.layer, a.net), []).append(a)
+            for p in board.pads:
+                for layer in p.layers:
+                    got.pads.setdefault((layer, p.net), []).append(p)
+            for z in board.zones:
+                got.zones.setdefault((z.layer, z.net), []).append(z)
+            for v in board.vias:
+                got.vias.setdefault(v.net, []).append(v)
+            board.__dict__[_SHAPES_KEY] = got
+    return got
+
+
+def _base_copper(board: Board, layer: str, net: str, track_polys: dict | None = None):
+    """Tracks, arcs, pads and zone fills of the net on the layer, unioned. The parts are the ones a scan of the whole
+    board would find, in the same order, so the union is the same to the bit. track_polys: the buffered tracks of the
+    layer (Track -> polygon), when the caller made them in one vectorised call."""
+    idx, key = _shapes(board), (layer, net)
     parts = []
-    for t in board.tracks:
-        if t.layer == layer and t.net == net:
+    for t in idx.tracks.get(key, ()):
+        if track_polys is not None:
+            parts.append(track_polys[t])
+        else:
             line = LineString([t.start, t.end]) if t.start != t.end else Point(t.start)
             parts.append(line.buffer(t.width / 2, quad_segs=QUAD_SEGS))
-    for a in board.arcs:
-        if a.layer == layer and a.net == net:
-            parts.append(LineString(arc_points(a.start, a.mid, a.end)).buffer(a.width / 2, quad_segs=QUAD_SEGS))
-    for p in board.pads:
-        if p.net == net and layer in p.layers:
-            parts.append(pad_polygon(p))
-    for z in board.zones:
-        if z.net == net and z.layer == layer:
-            for ring in z.filled:
-                poly = Polygon(ring)
-                parts.append(poly if poly.is_valid else poly.buffer(0))
+    for a in idx.arcs.get(key, ()):
+        parts.append(LineString(arc_points(a.start, a.mid, a.end)).buffer(a.width / 2, quad_segs=QUAD_SEGS))
+    for p in idx.pads.get(key, ()):
+        parts.append(_pad_poly(idx, p))
+    for z in idx.zones.get(key, ()):
+        for ring in z.filled:
+            poly = Polygon(ring)
+            parts.append(poly if poly.is_valid else poly.buffer(0))
     return unary_union(parts) if parts else MultiPolygon()
 
 
@@ -71,6 +136,19 @@ def _in_span(board: Board, layer: str, span: tuple[str, str]) -> bool:
     i = board.stackup.index(layer)
     a, b = sorted((board.stackup.index(span[0]), board.stackup.index(span[1])))
     return a <= i <= b
+
+
+def _with_discs(board: Board, layer: str, net: str, base):
+    """`base` plus the discs of the net's vias whose span includes the layer."""
+    idx = _shapes(board)
+    discs = [_disc(idx, v) for v in idx.vias.get(net, ()) if _in_span(board, layer, v.layers)]
+    return base.union(unary_union(discs)) if discs else base  # discs first: 4x faster on a perforated plane
+
+
+def _close_hairlines(geoms: np.ndarray) -> np.ndarray:
+    """Dilate then erode by HAIRLINE (mitred), element-wise: the same GEOS call per geometry as geom.buffer(...), in one
+    vectorised call that releases the GIL."""
+    return shapely.buffer(shapely.buffer(geoms, HAIRLINE, join_style="mitre"), -HAIRLINE, join_style="mitre")
 
 
 def copper(board: Board, layer: str, net: str, base=None) -> MultiPolygon:
@@ -85,10 +163,30 @@ def copper(board: Board, layer: str, net: str, base=None) -> MultiPolygon:
     base = _base_copper(board, layer, net) if base is None else base
     if base.is_empty:
         return MultiPolygon()
-    discs = [Point(v.center).buffer(v.diameter / 2, quad_segs=QUAD_SEGS)
-             for v in board.vias if v.net == net and _in_span(board, layer, v.layers)]
-    merged = base.union(unary_union(discs)) if discs else base  # discs first: 4x faster on a perforated plane
+    merged = _with_discs(board, layer, net, base)
     return _as_multi(merged.buffer(HAIRLINE, join_style="mitre").buffer(-HAIRLINE, join_style="mitre"))
+
+
+def layer_copper(board: Board, layer: str) -> dict[str, MultiPolygon]:
+    """copper(board, layer, net) of every net with copper on the layer, in board.nets order: the board view's geometry.
+    The same operations on the same parts as copper(), so the same polygons to the bit, but the track buffers and the
+    hairline closing run as one vectorised call each per layer (GEOS releases the GIL: the layers of one open, asked
+    for at once, compute in parallel)."""
+    idx = _shapes(board)
+    tracks = [t for (lay, _), ts in idx.tracks.items() if lay == layer for t in ts]
+    lines = np.empty(len(tracks), dtype=object)
+    lines[:] = [LineString([t.start, t.end]) if t.start != t.end else Point(t.start) for t in tracks]
+    polys = shapely.buffer(lines, np.array([t.width / 2 for t in tracks]), quad_segs=QUAD_SEGS)
+    track_polys = dict(zip(tracks, polys))
+    names, merged = [], []
+    for net in board.nets:
+        base = _base_copper(board, layer, net, track_polys)
+        if not base.is_empty:
+            names.append(net)
+            merged.append(_with_discs(board, layer, net, base))
+    arr = np.empty(len(merged), dtype=object)
+    arr[:] = merged
+    return {n: _as_multi(g) for n, g in zip(names, _close_hairlines(arr))}
 
 
 def net_layers(board: Board, net: str) -> list[str]:

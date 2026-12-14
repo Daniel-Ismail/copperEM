@@ -1,0 +1,129 @@
+:root {
+  color-scheme: dark; /* native scrollbars, form controls and select popups draw dark (WebKitGTK follows the GTK theme without it) */
+  --bg: #0F1114;
+  --bg-deep: #0B0C0E;
+  --panel: #1B1D21;
+  --panel-head: #181A1E;
+  --line: #2B2F36;
+  --line-soft: #24282E;
+  --text: #EEF1F4;
+  --text-2: #AEB5BF;
+  --muted: #8A929C;
+  --accent: #6CB6FF;
+  --ok: #7EC88A;
+  --warn: #E3B341;
+  --fail: #E5534B;
+  --fail-text: #FF8F87;
+  --violet: #A48BE0;
+  --font-ui: Inter, system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, Menlo, Consolas, monospace;
+}
+
+html, body, #root { height: 100%; overflow: hidden; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: #D4D8DE;
+  font: 11.5px var(--font-ui);
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+
+button, input, select { font: inherit; }
+
+/* Native form controls, styled explicitly: WebKitGTK paints a plain select, checkbox or number input with the GTK theme
+   (light, near-white text) whatever the page's colours say, unless `appearance: none` hands the drawing to the page. */
+:where(input:not([type='checkbox']):not([type='radio']), select) {
+  -webkit-appearance: none; appearance: none; box-sizing: border-box;
+  background-color: #141619; color: #D4D8DE; border: 1px solid #343941; border-radius: 3px;
+}
+:where(input[type='number']) { -moz-appearance: textfield; appearance: textfield; }
+input[type='number']::-webkit-inner-spin-button, input[type='number']::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+input::placeholder { color: #6A717B; opacity: 1; }
+input:disabled, select:disabled { color: #6A717B; }
+select {
+  padding-right: 18px; cursor: pointer;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='5' viewBox='0 0 8 5'%3E%3Cpath d='M0 0l4 5 4-5z' fill='%23AEB5BF'/%3E%3C/svg%3E");
+  background-repeat: no-repeat; background-position: right 6px center; background-size: 8px 5px;
+}
+select:disabled { cursor: default; opacity: .6; }
+option, optgroup { background-color: #141619; color: #D4D8DE; } /* honoured by WebKitGTK and Chrome */
+option:checked { background-color: #2F4A66; color: #EAF4FF; }
+input[type='checkbox'] {
+  -webkit-appearance: none; appearance: none; box-sizing: border-box; flex: 0 0 auto;
+  width: 13px; height: 13px; margin: 0 6px 0 0; padding: 0; vertical-align: middle; cursor: pointer;
+  background-color: #141619; border: 1px solid #4A5059; border-radius: 2px;
+  background-repeat: no-repeat; background-position: center; background-size: 9px 9px;
+}
+input[type='checkbox']:checked {
+  background-color: #2F4A66; border-color: var(--accent);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='9' height='9' viewBox='0 0 9 9'%3E%3Cpath d='M1.5 4.6l2 2L7.5 2.4' fill='none' stroke='%23EAF4FF' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+}
+input[type='checkbox']:disabled { opacity: .5; cursor: default; }
+select:focus-visible, input:focus-visible { outline: 1px solid var(--accent); outline-offset: 0; }
+.mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+.nosb { scrollbar-width: none; }
+.nosb::-webkit-scrollbar { display: none; }
+
+/* panel header strip, as the mockup's .ph */
+.ph {
+  display: flex; align-items: center; flex: 0 0 auto; height: 24px; padding: 0 10px;
+  background: var(--panel-head); border-bottom: 1px solid var(--line);
+  font: 600 10px var(--font-ui); letter-spacing: .08em; text-transform: uppercase; color: #9AA2AD;
+  white-space: nowrap; overflow: hidden;
+}
+.panel-body { padding: 8px 12px; color: var(--muted); font-size: 11px; }
+
+.ib {
+  width: 26px; height: 26px; flex: 0 0 26px; display: flex; align-items: center; justify-content: center;
+  border: 0; border-radius: 3px; background: transparent; color: #B8BEC7; cursor: pointer; padding: 0;
+}
+.ib:hover:not(:disabled), .mb:hover, .tab:hover:not([aria-disabled='true']) { background: #2A2E35; }
+.ib[aria-pressed='true'] { color: #CFE6FF; }
+.ib[aria-pressed='false'].toggle { color: #6A717B; }
+.ib:disabled { color: #4E555E; cursor: default; }
+.run:hover:not(:disabled) { background: #245A8E !important; }
+.run:disabled { opacity: .55; cursor: default !important; }
+.mb {
+  height: 22px; padding: 0 8px; border: 0; border-radius: 3px; background: transparent;
+  color: #C5CAD1; font: 12px var(--font-ui); cursor: pointer;
+}
+.tab {
+  display: flex; align-items: center; gap: 8px; height: 100%; padding: 0 12px; border: 0;
+  border-right: 1px solid var(--line); background: transparent; color: #9AA2AD;
+  font: 12px var(--font-ui); cursor: pointer; white-space: nowrap;
+}
+.tab[aria-selected='true'] { color: var(--text); box-shadow: inset 0 2px 0 var(--accent); }
+.tab[aria-disabled='true'] { color: #6A717B; cursor: default; }
+
+/* segmented control button and compact select (mockup .seg / .sel, sized for 30 px toolbar rows) */
+.seg {
+  height: 20px; padding: 0 9px; border: 0; border-radius: 2px; background: transparent; color: #9AA2AD;
+  font: 500 11.5px var(--font-ui); cursor: pointer; white-space: nowrap;
+}
+.seg:hover:not([aria-checked='true']) { background: #22262C; }
+.seg[aria-checked='true'] { background: #2F4A66; color: #EAF4FF; }
+.sel {
+  height: 22px; padding: 0 18px 0 6px; border: 1px solid #343941; border-radius: 3px; background-color: #141619;
+  color: #D4D8DE; font: 11.5px var(--font-ui);
+}
+
+/* board context menu item */
+.cm-item {
+  display: flex; align-items: center; width: 100%; height: 24px; padding: 0 12px; border: 0; background: transparent;
+  color: #D4D8DE; font: 11.5px var(--font-ui); text-align: left; cursor: pointer; white-space: nowrap;
+}
+.cm-item:hover:not(:disabled) { background: #2A3A4C; color: #EEF1F4; }
+.cm-item:disabled { color: #6A717B; cursor: default; }
+
+/* flat button, as the mockup's .btn */
+.btn {
+  height: 26px; padding: 0 10px; border: 1px solid #3A3F47; border-radius: 3px; background: #262A30;
+  color: #D4D8DE; font: 500 11.5px var(--font-ui); cursor: pointer; white-space: nowrap;
+}
+.btn:hover:not(:disabled) { background: #2F343B; }
+.btn:disabled { opacity: .45; cursor: default; }
+
+/* dense table row hover (classification tab) */
+.nrow:hover { background: #1F2328; }

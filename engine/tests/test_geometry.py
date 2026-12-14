@@ -83,3 +83,50 @@ def test_via_disc_only_where_net_has_copper():
 def test_demo_plane_layers():
     assert net_layers(DEMO_B, "+0V85_CORE") == ["F.Cu", "In2.Cu", "B.Cu"]
     assert net_layers(DEMO_B, "GND") == ["F.Cu", "In1.Cu", "B.Cu"]
+
+
+def _scan_base_copper(board, layer, net):
+    """The per-call scan of every shape (the original implementation): the reference the index must reproduce."""
+    from shapely.geometry import LineString, MultiPolygon, Point, Polygon
+    from shapely.ops import unary_union
+
+    from emsolver.arcs import arc_points
+    from emsolver.geometry import QUAD_SEGS, pad_polygon
+    parts = []
+    for t in board.tracks:
+        if t.layer == layer and t.net == net:
+            line = LineString([t.start, t.end]) if t.start != t.end else Point(t.start)
+            parts.append(line.buffer(t.width / 2, quad_segs=QUAD_SEGS))
+    for a in board.arcs:
+        if a.layer == layer and a.net == net:
+            parts.append(LineString(arc_points(a.start, a.mid, a.end)).buffer(a.width / 2, quad_segs=QUAD_SEGS))
+    for p in board.pads:
+        if p.net == net and layer in p.layers:
+            parts.append(pad_polygon(p))
+    for z in board.zones:
+        if z.net == net and z.layer == layer:
+            for ring in z.filled:
+                poly = Polygon(ring)
+                parts.append(poly if poly.is_valid else poly.buffer(0))
+    return unary_union(parts) if parts else MultiPolygon()
+
+
+def test_copper_from_the_shape_index_is_bit_identical_to_a_full_scan(demo_board):
+    """copper() groups shapes by (layer, net) once per board; the union of each net's parts (same parts, same order)
+    must be the same geometry, to the bit, as the scan over every shape it replaces."""
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "validation"))
+    from cases import large_8layer_board
+
+    from emsolver.geometry import _base_copper, copper, layer_copper
+    for board in (demo_board, large_8layer_board(n_nets=60, n_tracks=1500, n_vias=300)):
+        for c in board.stackup.copper:
+            whole = layer_copper(board, c.name)  # board.geometry's vectorised path
+            for net in board.nets:
+                ref = _scan_base_copper(board, c.name, net)
+                assert _base_copper(board, c.name, net).wkb == ref.wkb, (c.name, net)
+                cu = copper(board, c.name, net, ref)
+                assert copper(board, c.name, net).wkb == cu.wkb, (c.name, net)
+                assert (whole[net].wkb if net in whole else None) == (None if cu.is_empty else cu.wkb), (c.name, net)
+            assert list(whole) == [n for n in board.nets if n in whole]  # board order

@@ -1,0 +1,149 @@
+// @vitest-environment node
+import { spawn, type ChildProcess } from 'node:child_process'
+import { mkdtempSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { createServer } from 'node:net'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import WebSocket from 'ws'
+import { EngineClient, EngineError } from './rpc'
+import { WebSocketTransport } from './transport'
+import { decodeF32 } from './decode'
+import type { Rail } from './types'
+
+const here = path.dirname(fileURLToPath(import.meta.url))
+const appDir = path.resolve(here, '..', '..')
+const DEMO = path.resolve(appDir, '..', 'examples', 'demo', 'demo.kicad_pcb')
+const DEMO_RAIL: Rail = {
+  net: '+0V85_CORE', ref_net: 'GND', voltage: 0.85, ripple_pct: 3.0, budget_pct: 3.0,
+  load_step_a: 3.0, fmax_hz: 100e6, temp_c: 45.0,
+  source: { ref: 'U3' },
+  sinks: [{ ref: 'U1', current_a: 9.0 }, { ref: 'U5', current_a: 2.5 }],
+  port: { ref: 'U1' },
+  vrm: { r_ohm: 0.5e-3, l_h: 0.8e-9, source: 'user' },
+}
+
+function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const s = createServer()
+    s.listen(0, '127.0.0.1', () => {
+      const { port } = s.address() as { port: number }
+      s.close(() => resolve(port))
+    })
+    s.on('error', reject)
+  })
+}
+
+function startBridge(env: Record<string, string> = {}): Promise<{ proc: ChildProcess; url: string }> {
+  return freePort().then(port => new Promise((resolve, reject) => {
+    const proc = spawn(process.execPath, [path.join(appDir, 'dev', 'bridge.mjs'), '--port', String(port)], {
+      cwd: appDir, stdio: ['ignore', 'pipe', 'inherit'], env: { ...process.env, ...env },
+    })
+    let buf = ''
+    proc.stdout!.on('data', d => {
+      buf += d
+      const m = /bridge listening on (ws:\/\/127\.0\.0\.1:\d+)/.exec(buf)
+      if (m) resolve({ proc, url: m[1] })
+    })
+    proc.on('exit', code => reject(new Error(`bridge exited early: ${code}`)))
+  }))
+}
+
+let bridge: ChildProcess
+let url: string
+
+beforeAll(async () => { ({ proc: bridge, url } = await startBridge()) }, 30_000)
+
+afterAll(() => { bridge?.kill() })
+
+// Node 22 has a global WebSocket, but the `ws` package is the one the bridge uses; make it the global here.
+beforeAll(() => { (globalThis as any).WebSocket = WebSocket })
+
+test('real engine: open, run DC, decode a map', async () => {
+  const c = new EngineClient(new WebSocketTransport(url))
+  expect((await c.call('engine.version', {})).version).toBe('0.1.0')
+  const b = await c.call('board.open', { path: DEMO })
+  expect(b.layers).toEqual(['F.Cu', 'In1.Cu', 'In2.Cu', 'B.Cu'])
+  const steps: number[] = []; c.onNotify('dc.progress', p => steps.push(p.step))
+  const { job_id } = await c.call('dc.run', { board_id: b.board_id, rail: DEMO_RAIL })
+  const r = await c.call('dc.result', { job_id })
+  expect(r.converged).toBe(true); expect(steps.length).toBeGreaterThan(0)
+  expect(decodeF32(r.drop_mv[2], r.grid.nx * r.grid.ny).length).toBe(r.grid.nx * r.grid.ny)
+}, 60_000)
+
+test('an engine error keeps its code over the bridge', async () => {
+  const c = new EngineClient(new WebSocketTransport(url))
+  await expect(c.call('board.open', { path: '/nonexistent.kicad_pcb' })).rejects.toMatchObject({ code: 1002 })
+}, 30_000)
+
+test('pdn.run markers match the wire: M2 is [f_max, |Z|]', async () => {
+  const c = new EngineClient(new WebSocketTransport(url))
+  const b = await c.call('board.open', { path: DEMO })
+  const r = await c.call('pdn.run', { board_id: b.board_id, rail: DEMO_RAIL })
+  const { M2, M3 } = r.markers
+  expect(Array.isArray(M2)).toBe(true)
+  expect(M2).toHaveLength(2)
+  expect(M2.every(Number.isFinite)).toBe(true)
+  expect(M2[0]).toBe(r.f_max)
+  if (M3 !== null) { expect(M3).toHaveLength(2); expect(M3.every(Number.isFinite)).toBe(true) }
+}, 60_000)
+
+test('a dying engine: last unterminated line is delivered, socket closes with the exit code, pending calls reject', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'fake-engine-'))
+  const fake = path.join(dir, 'fake-engine.cjs')
+  // Answers request id 1 without a trailing newline, then dies with code 3 while id 2 is still pending.
+  // A node script, so the test is the same on every platform.
+  writeFileSync(fake, [
+    "let n = 0, buf = ''",
+    "process.stdin.setEncoding('utf8')",
+    "process.stdin.on('data', (d) => {",
+    "  buf += d",
+    "  n = buf.split('\\n').length - 1",
+    "  if (n >= 2) { process.stdout.write('{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"ok\":true}}', () => process.exit(3)) }",
+    "})",
+  ].join('\n'))
+  const { proc, url: u } = await startBridge({ EMSOLVER_PY: process.execPath, EMSOLVER_ARGS: JSON.stringify([fake]) })
+  try {
+    const t = new WebSocketTransport(u)
+    const lines: string[] = []
+    t.onLine(l => lines.push(l))
+    const closed = new Promise<string>(res => t.onClose(res))
+    const c = new EngineClient(t)
+    const first = c.call('engine.version', {})
+    const second = c.call('engine.version', {})
+    const err = await second.then(() => null, e => e)
+    expect(err).toBeInstanceOf(EngineError)
+    expect(err.code).toBe(-1)
+    expect(lines).toEqual(['{"jsonrpc":"2.0","id":1,"result":{"ok":true}}'])
+    await expect(first).resolves.toEqual({ ok: true })
+    expect(await closed).toContain('3')
+  } finally { proc.kill() }
+}, 30_000)
+
+/** 'open', or `rejected <status>` when the bridge refuses the upgrade. */
+function tryConnect(u: string, origin?: string): Promise<string> {
+  return new Promise((resolve) => {
+    const ws = new WebSocket(u, origin === undefined ? {} : { origin })
+    ws.on('open', () => { ws.close(); resolve('open') })
+    ws.on('unexpected-response', (_req, res) => { resolve(`rejected ${res.statusCode}`); ws.terminate() })
+    ws.on('error', () => resolve('error'))
+  })
+}
+
+test('the bridge refuses a web page from another origin (I5): only the local Vite and e2e servers, or no Origin', async () => {
+  // a node fake engine: an accepted connection spawns one, so this test does not start Python per probe
+  const dir = mkdtempSync(path.join(tmpdir(), 'bridge-origin-'))
+  const fake = path.join(dir, 'fake.cjs')
+  writeFileSync(fake, "process.stdin.on('data', () => {}); process.stdin.on('end', () => process.exit(0))\n")
+  const { proc, url: u } = await startBridge({ EMSOLVER_PY: process.execPath, EMSOLVER_ARGS: JSON.stringify([fake]), BRIDGE_ORIGINS: 'http://localhost:4000' })
+  try {
+    expect(await tryConnect(u, 'https://evil.example')).toBe('rejected 403')
+    expect(await tryConnect(u, 'http://localhost:5179.evil.example')).toBe('rejected 403')
+    expect(await tryConnect(u, 'http://192.168.1.10:5173')).toBe('rejected 403')
+    expect(await tryConnect(u, 'null')).toBe('rejected 403')
+    expect(await tryConnect(u, 'http://localhost:5179')).toBe('open')
+    expect(await tryConnect(u, 'http://127.0.0.1:5173')).toBe('open')
+    expect(await tryConnect(u, 'http://localhost:4000')).toBe('open') // BRIDGE_ORIGINS
+    expect(await tryConnect(u)).toBe('open') // node test clients send no Origin
+  } finally { proc.kill() }
+}, 30_000)

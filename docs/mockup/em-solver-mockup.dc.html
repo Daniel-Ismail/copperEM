@@ -1,0 +1,1207 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>EM Solver workbench</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#16181C}
+a{color:#6CB6FF}a:hover{color:#9CCDFF}
+.mono{font-family:'JetBrains Mono',ui-monospace,Menlo,monospace;font-variant-numeric:tabular-nums}
+.ph{display:flex;align-items:center;height:28px;padding:0 10px;background:#202328;border-bottom:1px solid #2B2F36;font:600 10.5px Inter,system-ui,sans-serif;letter-spacing:.08em;text-transform:uppercase;color:#9AA2AD}
+.ib{width:28px;height:28px;display:flex;align-items:center;justify-content:center;border:0;border-radius:3px;background:transparent;color:#B8BEC7;cursor:pointer}
+.ib:hover,.mb:hover,.tab:hover{background:#2A2E35}
+.mb{height:24px;padding:0 8px;border:0;border-radius:3px;background:transparent;color:#C5CAD1;font:12px Inter,system-ui,sans-serif;cursor:pointer}
+.seg{height:24px;padding:0 9px;border:0;border-radius:2px;font:500 11.5px Inter,system-ui,sans-serif;cursor:pointer}
+.tab{display:flex;align-items:center;gap:8px;height:30px;padding:0 12px;border:0;border-right:1px solid #2B2F36;font:12px Inter,system-ui,sans-serif;cursor:pointer}
+.btn{height:24px;padding:0 10px;border:1px solid #3A3F47;border-radius:3px;background:#262A30;color:#D4D8DE;font:500 11.5px Inter,system-ui,sans-serif;cursor:pointer}
+.btn:hover{background:#2F343B}
+.t{width:100%;border-collapse:separate;border-spacing:0;overflow:clip;font-size:12px}
+.t thead th{font:600 10.5px Inter,system-ui,sans-serif;letter-spacing:.06em;text-transform:uppercase;color:#8A929C;text-align:left;padding:6px 10px;border-bottom:1px solid #2B2F36;background:#1D2025;position:sticky;top:0}
+.t td{padding:7px 10px;border-bottom:1px solid #24282E;vertical-align:top;color:#D4D8DE}
+.t tbody tr:last-child td{border-bottom:0}
+.t tbody tr:hover td{background:#1F2328}
+.sel{height:24px;padding:0 6px;border:1px solid #343941;border-radius:3px;background:#141619;color:#D4D8DE;font:11.5px Inter,system-ui,sans-serif}
+.nosb{scrollbar-width:none}.nosb::-webkit-scrollbar{display:none}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:5px 12px;padding:10px 12px;font-size:12px}
+</style>
+</helmet>
+<div style="height: 100vh; min-width: 1100px; overflow: hidden; background: #16181C; color: #D4D8DE; font-family: Inter, system-ui, -apple-system, sans-serif; font-size: 12px; display: flex; flex-direction: column">
+
+<div style="display: flex; align-items: center; gap: 2px; flex: 0 0 30px; padding: 0 8px; background: #1B1D21; border-bottom: 1px solid #2B2F36; overflow: hidden; white-space: nowrap">
+<svg width="16" height="16" viewBox="0 0 26 26" aria-hidden="true" style="margin-right: 6px"><rect x="1" y="1" width="24" height="24" rx="4" fill="#1C2A38" stroke="#3B6E99"></rect><path d="M5 17 C9 6, 13 6, 13 13 S17 20, 21 9" fill="none" stroke="#6CB6FF" stroke-width="2.2" stroke-linecap="round"></path></svg>
+<span style="font-weight: 600; color: #E3E6EA; margin-right: 10px">EM Solver</span>
+<button class="mb">File</button><button class="mb">Edit</button><button class="mb">View</button><button class="mb">Analysis</button><button class="mb">Models</button><button class="mb">Tools</button><button class="mb">Window</button><button class="mb">Help</button>
+<div style="flex: 1 1 auto"></div>
+<span class="mono" style="font-size: 11px; color: #8A929C">demo_board_revB.kicad_pcb · rev B · 4 layers</span>
+</div>
+
+<div style="display: flex; align-items: center; gap: 4px; flex: 0 0 38px; padding: 0 8px; background: #1D2025; border-bottom: 1px solid #2B2F36; overflow: hidden; white-space: nowrap">
+<button class="ib" aria-label="Import KiCad board"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5"></path><path d="M4 17v3h16v-3"></path></svg></button>
+<button class="ib" aria-label="Stackup editor"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 6h18M3 10h18M3 14h18M3 18h18"></path></svg></button>
+<button class="ib" aria-label="Model library"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="1"></rect><path d="M9 4v16M4 9h5M4 14h5"></path></svg></button>
+<div style="width: 1px; height: 20px; background: #2E333A; margin: 0 6px"></div>
+<button class="ib" aria-label="Select (S)" aria-pressed="{{ tbSel.on }}" onClick="{{ tbSel.pick }}" style="background: {{ tbSel.bg }}; color: {{ tbSel.fg }}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M5 3l14 8-6 2-2 6z"></path></svg></button>
+<button class="ib" aria-label="Probe (P)" aria-pressed="{{ tbProbe.on }}" onClick="{{ tbProbe.pick }}" style="background: {{ tbProbe.bg }}; color: {{ tbProbe.fg }}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M12 2v5M12 17v5M2 12h5M17 12h5"></path></svg></button>
+<button class="ib" aria-label="Measure distance (M)" aria-pressed="{{ tbMeas.on }}" onClick="{{ tbMeas.pick }}" style="background: {{ tbMeas.bg }}; color: {{ tbMeas.fg }}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 17L17 3l4 4L7 21z"></path><path d="M7 13l2 2M10 10l2 2M13 7l2 2"></path></svg></button>
+<button class="ib" aria-label="Zoom to fit (Home)" onClick="{{ zoomFit }}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"></path></svg></button>
+<button class="ib" aria-label="Zoom in (+)" onClick="{{ zoomIn }}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="11" cy="11" r="6.5"></circle><path d="M20.5 20.5l-4.9-4.9M8 11h6M11 8v6"></path></svg></button>
+<button class="ib" aria-label="Zoom out (−)" onClick="{{ zoomOut }}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="11" cy="11" r="6.5"></circle><path d="M20.5 20.5l-4.9-4.9M8 11h6"></path></svg></button>
+<button class="ib" aria-label="Zoom to selection (Z)" onClick="{{ zoomSel }}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4"></path><rect x="8.5" y="8.5" width="7" height="7" rx="1"></rect></svg></button>
+<div style="width: 1px; height: 20px; background: #2E333A; margin: 0 6px"></div>
+<button class="ib" aria-label="Show or hide the left panel" aria-pressed="{{ leftOpen }}" onClick="{{ toggleLeft }}" style="color: {{ tgL }}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="4.5" width="18" height="15" rx="1.5"></rect><path d="M9 4.5v15"></path></svg></button>
+<button class="ib" aria-label="Show or hide the bottom dock" aria-pressed="{{ dockOpen }}" onClick="{{ toggleDock }}" style="color: {{ tgB }}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="4.5" width="18" height="15" rx="1.5"></rect><path d="M3 14h18"></path></svg></button>
+<button class="ib" aria-label="Show or hide the right panel" aria-pressed="{{ rightOpen }}" onClick="{{ toggleRight }}" style="color: {{ tgR }}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="4.5" width="18" height="15" rx="1.5"></rect><path d="M15 4.5v15"></path></svg></button>
+<button class="ib" aria-label="Maximise the board view" aria-pressed="{{ focusOn }}" onClick="{{ toggleFocus }}" style="background: {{ tgFbg }}; color: {{ tgF }}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M14 4h6v6M10 20H4v-6M20 4l-6.5 6.5M4 20l6.5-6.5"></path></svg></button>
+<div style="width: 1px; height: 20px; background: #2E333A; margin: 0 6px"></div>
+<button class="ib" aria-label="Sign-off report"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M6 3h9l3 3v15H6z"></path><path d="M9 12h6M9 16h6"></path></svg></button>
+<div style="flex: 1 1 auto"></div>
+<span style="font-size: 11.5px; color: #8A929C; margin-right: 8px">Demo board · solved live in this page</span>
+<button onClick="{{ rerun }}" style="display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 12px; border: 1px solid #2F6FAE; border-radius: 3px; background: #1F4D7A; color: #EAF4FF; font: 600 12px Inter, system-ui, sans-serif; cursor: pointer"><svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6 4l14 8-14 8z"></path></svg>{{ rerunLabel }}</button>
+</div>
+
+<div style="display: grid; grid-template-columns: {{ gridCols }}; flex: 1 1 auto; min-height: 0">
+
+<aside style="grid-column: 1; grid-row: 1; min-width: 0; min-height: 0; overflow-x: hidden; overflow-y: auto; background: #1B1D21; border-right: 1px solid #2B2F36; display: {{ leftDisp }}; flex-direction: column">
+<div class="ph">Board</div>
+<div style="padding: 8px 12px; display: flex; flex-direction: column; gap: 4px">
+<div style="display: flex; align-items: center; gap: 8px"><span style="width: 26px; height: 6px; background: #C83434"></span><span>L1 F.Cu · signal</span><span class="mono" style="margin-left: auto; color: #8A929C; font-size: 11px">35 µm</span></div>
+<div style="display: flex; align-items: center; gap: 8px"><span style="width: 26px; height: 6px; background: #7FC87F"></span><span>L2 In1.Cu · GND</span><span class="mono" style="margin-left: auto; color: #8A929C; font-size: 11px">17 µm</span></div>
+<div style="display: flex; align-items: center; gap: 8px; color: #FFFFFF; font-weight: 600; background: #23272D; margin: 0 -12px; padding: 0 12px"><span style="width: 26px; height: 6px; background: #CE7D2C"></span><span style="white-space: nowrap">L3 In2.Cu · PWR</span><span style="font-size: 9.5px; font-weight: 600; letter-spacing: .04em; color: #0E1620; background: #6CB6FF; padding: 0 4px; border-radius: 2px">ACTIVE</span><span class="mono" style="margin-left: auto; color: #AEB5BF; font-size: 11px; font-weight: 400; white-space: nowrap">17 µm</span></div>
+<div style="display: flex; align-items: center; gap: 8px"><span style="width: 26px; height: 6px; background: #4D7FC4"></span><span>L4 B.Cu · signal</span><span class="mono" style="margin-left: auto; color: #8A929C; font-size: 11px">35 µm</span></div>
+</div>
+<div class="ph" style="border-top: 1px solid #2B2F36">Nets &amp; buses<span style="margin-left: auto; text-transform: none; letter-spacing: 0; font-weight: 500; color: #8A929C">{{ selCountTxt }}</span></div>
+<div style="padding: 8px 10px 6px; display: flex; gap: 6px">
+<input type="search" placeholder="Filter, e.g. DDR or USB" aria-label="Filter nets and buses" onInput="{{ onFilter }}" style="flex: 1 1 auto; min-width: 0; height: 26px; padding: 0 8px; border: 1px solid #343941; border-radius: 3px; background: #141619; color: #D4D8DE; font: 12px Inter, system-ui, sans-serif">
+<button class="btn" onClick="{{ clearSel }}" style="height: 26px">Clear</button>
+</div>
+<div style="flex: 1 1 auto; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; padding-bottom: 6px">
+<sc-for list="{{ treeRows }}" as="r" hint-placeholder-count="10">
+<div style="display: flex; align-items: center; gap: 2px; height: 24px; padding-left: {{ r.pad }}px; padding-right: 8px; background: {{ r.bg }}">
+<sc-if value="{{ r.isGroup }}" hint-placeholder-val="{{ false }}"><button aria-label="{{ r.expLabel }}" onClick="{{ r.toggleExp }}" style="width: 18px; height: 18px; border: 0; padding: 0; background: transparent; color: #8A929C; cursor: pointer; display: flex; align-items: center; justify-content: center"><svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="{{ r.chev }}" fill="none" stroke="currentColor" stroke-width="1.6"></path></svg></button></sc-if>
+<sc-if value="{{ r.isLeaf }}" hint-placeholder-val="{{ true }}"><span style="width: 18px; flex: 0 0 18px"></span></sc-if>
+<button onClick="{{ r.toggleSel }}" aria-pressed="{{ r.on }}" style="flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 7px; height: 22px; padding: 0 4px; border: 0; background: transparent; color: {{ r.fg }}; font: 12px Inter, system-ui, sans-serif; text-align: left; cursor: pointer">
+<span style="width: 11px; height: 11px; flex: 0 0 11px; border: 1px solid {{ r.boxBd }}; background: {{ r.boxBg }}; border-radius: 2px"></span>
+<span style="width: 3px; height: 12px; flex: 0 0 3px; background: {{ r.c }}"></span>
+<span class="mono" style="font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">{{ r.name }}</span>
+<span style="margin-left: auto; color: #7C848F; font-size: 11px; white-space: nowrap">{{ r.meta }}</span>
+</button>
+</div>
+</sc-for>
+</div>
+<div class="ph" style="border-top: 1px solid #2B2F36">Display</div>
+<div style="padding: 8px 12px; display: flex; flex-direction: column; gap: 6px">
+<label style="display: flex; align-items: center; gap: 8px; cursor: pointer"><input type="checkbox" checked="{{ ovIso }}" onChange="{{ toggleIso }}">Dim everything not selected</label>
+<label style="display: flex; align-items: center; gap: 8px; cursor: pointer"><input type="checkbox" checked="{{ ovTraces }}" onChange="{{ toggleTraces }}">Signal traces L1 / L4</label>
+<label style="display: flex; align-items: center; gap: 8px; cursor: pointer"><input type="checkbox" checked="{{ ovSilk }}" onChange="{{ toggleSilk }}">Silkscreen and refdes</label>
+<label style="display: flex; align-items: center; gap: 8px; color: #C5CAD1">Trace colour<select class="sel" value="{{ colorBy }}" onChange="{{ onColorBy }}" style="margin-left: auto"><option value="layer">By layer (KiCad)</option><option value="cls">By net class</option></select></label>
+<label style="display: flex; align-items: center; gap: 8px; cursor: pointer"><input type="checkbox" checked="{{ thr }}" onChange="{{ toggleThr }}">Threshold contour</label>
+</div>
+</aside>
+
+<section style="grid-column: 2; grid-row: 1; min-width: 0; min-height: 0; overflow: hidden; display: flex; flex-direction: column; background: #131518">
+<div role="tablist" class="nosb" style="display: flex; flex: 0 0 auto; background: #1B1D21; border-bottom: 1px solid #2B2F36; overflow-x: auto">
+<button class="tab" role="tab" aria-selected="{{ isNets }}" onClick="{{ goNets }}" style="background: {{ tabNets.bg }}; color: {{ tabNets.fg }}; box-shadow: inset 0 2px 0 {{ tabNets.line }}">Net classification</button>
+<button class="tab" role="tab" aria-selected="{{ isIr }}" onClick="{{ goIr }}" style="background: {{ tabIr.bg }}; color: {{ tabIr.fg }}; box-shadow: inset 0 2px 0 {{ tabIr.line }}">Board · DC IR drop<span class="mono" style="font-size: 11px; color: #8A929C">+0V85_CORE</span></button>
+<button class="tab" role="tab" aria-selected="{{ isZf }}" onClick="{{ goZf }}" style="background: {{ tabZf.bg }}; color: {{ tabZf.fg }}; box-shadow: inset 0 2px 0 {{ tabZf.line }}">PDN impedance<span class="mono" style="font-size: 11px; color: #8A929C">+0V85_CORE</span></button>
+<button class="tab" role="tab" aria-selected="{{ false }}" disabled="{{ true }}" style="background: transparent; color: #6A717B; cursor: default">3D fields · M3</button>
+</div>
+
+<sc-if value="{{ isIr }}" hint-placeholder-val="{{ true }}">
+<div class="nosb" style="display: flex; align-items: center; gap: 10px; flex: 0 0 auto; padding: 5px 10px; border-bottom: 1px solid #24282E; background: #181A1E; white-space: nowrap; overflow-x: auto">
+<span style="color: #8A929C">Overlay</span>
+<div style="display: flex; gap: 1px; padding: 2px; background: #111316; border: 1px solid #2B2F36; border-radius: 3px"><sc-for list="{{ qtyOpts }}" as="o" hint-placeholder-count="3"><button class="seg" onClick="{{ o.pick }}" style="background: {{ o.bg }}; color: {{ o.fg }}">{{ o.label }}</button></sc-for></div>
+<label style="display: flex; align-items: center; gap: 6px; color: #8A929C">Colormap<select class="sel" value="{{ cmVal }}" onChange="{{ onCm }}"><option value="turbo">Turbo</option><option value="jet">Jet</option><option value="viridis">Viridis</option><option value="cividis">Cividis (CVD-safe)</option></select></label>
+<label style="display: flex; align-items: center; gap: 6px; color: #8A929C">Scale<select class="sel" value="{{ scVal }}" onChange="{{ onSc }}"><option value="pct">Percentile</option><option value="log">Log</option><option value="lin">Linear</option></select></label>
+<div style="flex: 1 1 auto"></div>
+<span class="mono" style="font-size: 11px; color: #8A929C">{{ viewSub }}</span>
+</div>
+<div style="display: flex; flex: 1 1 auto; min-height: 0; align-items: stretch">
+<div ref="{{ vpRef }}" style="position: relative; flex: 1 1 auto; min-width: 0; min-height: 0; overflow: hidden; background: #001023; user-select: none; touch-action: none">
+<svg viewBox="{{ vbStr }}" style="position: absolute; inset: 0; display: block; width: 100%; height: 100%; cursor: {{ vpCursor }}" onMouseDown="{{ onVpDown }}" onMouseMove="{{ onHeatMove }}" onMouseUp="{{ onVpUp }}" onMouseLeave="{{ onHeatLeave }}" onClick="{{ onHeatClick }}" onDoubleClick="{{ onVpDbl }}" onContextMenu="{{ onVpCtx }}" role="img" aria-label="Board view of layer L3 with the selected overlay and highlighted nets">
+<defs>
+<clipPath id="cuClip"><path d="{{ planeD }}" clip-rule="evenodd"></path></clipPath>
+<pattern id="bga" width="1" height="1" patternUnits="userSpaceOnUse"><circle cx=".5" cy=".5" r=".2" fill="#D4D8DE" fill-opacity=".3"></circle></pattern>
+<pattern id="ws" width="5" height="5" patternUnits="userSpaceOnUse"><circle cx="0" cy="0" r=".13" fill="#2A4466"></circle></pattern>
+</defs>
+<path d="{{ wsD }}" fill="url(#ws)"></path>
+<rect x="0" y="0" width="100" height="40" rx="1.2" fill="#03182E" stroke="#D0D2CD" stroke-width="1.2" vector-effect="non-scaling-stroke"></rect>
+<path d="{{ gridD }}" stroke="#FFFFFF" stroke-opacity=".06" stroke-width="1" vector-effect="non-scaling-stroke"></path>
+<path d="{{ planeD }}" fill="#CE7D2C" fill-opacity="{{ planeOpacity }}" fill-rule="evenodd"></path>
+<image href="{{ heatUrl }}" x="0" y="0" width="100" height="40" preserveAspectRatio="none" clip-path="url(#cuClip)" opacity="{{ heatOpacity }}"></image>
+<path d="{{ contourD }}" fill="none" stroke="#000000" stroke-opacity=".5" stroke-width="3" vector-effect="non-scaling-stroke"></path>
+<path d="{{ contourD }}" fill="none" stroke="#FFFFFF" stroke-width="1.2" vector-effect="non-scaling-stroke"></path>
+<sc-if value="{{ ovSilk }}" hint-placeholder-val="{{ true }}">
+<g opacity="{{ silkOpacity }}">
+<g fill="none" stroke="#F2EDA1" stroke-opacity=".75" stroke-width=".16">
+<rect x="0.6" y="15" width="3.4" height="10" rx=".3"></rect><rect x="6.4" y="14.4" width="6" height="9.6" rx=".4"></rect><rect x="14.4" y="16" width="4" height="6" rx=".3"></rect>
+<rect x="64" y="9" width="16" height="18" rx=".5"></rect><rect x="47" y="8" width="10" height="12" rx=".4"></rect><rect x="86" y="27" width="8" height="8" rx=".4"></rect><rect x="52" y="28" width="6" height="4.4" rx=".3"></rect>
+<rect x="97" y="15.6" width="2.8" height="3.6" rx=".2"></rect><rect x="92" y="4.4" width="3.4" height="3.4" rx=".3"></rect><rect x="0.6" y="34.6" width="2.6" height="3.6" rx=".2"></rect>
+<rect x="21.4" y="4.6" width="1.2" height="1.8"></rect><rect x="23.9" y="3.9" width="1.2" height="1.8"></rect><rect x="26.4" y="3.2" width="1.2" height="1.8"></rect><rect x="28.9" y="2.5" width="1.2" height="1.8"></rect>
+</g>
+<rect x="64.4" y="9.4" width="15.2" height="17.2" fill="url(#bga)"></rect>
+<g font-family="Inter, sans-serif" font-size="1.35" font-weight="600" fill="#F2EDA1">
+<text x="6.6" y="13.6">U3</text><text x="0.7" y="14.4">J1</text><text x="66" y="29">U1</text><text x="47.2" y="7.3">U7 DDR</text><text x="86.2" y="26.4">U5</text><text x="52.2" y="27.4">U8</text><text x="96.6" y="14.8">J2</text><text x="92" y="3.8">J3</text><text x="0.6" y="33.9">J4</text><text x="21" y="2.2">D1–D4</text>
+</g>
+</g>
+</sc-if>
+<g fill="#0B0C0E" stroke="#3A4048" stroke-width=".2"><circle cx="2.6" cy="2.6" r="1.3"></circle><circle cx="97.4" cy="2.6" r="1.3"></circle><circle cx="2.6" cy="37.4" r="1.3"></circle><circle cx="97.4" cy="37.4" r="1.3"></circle></g>
+<sc-if value="{{ ovTraces }}" hint-placeholder-val="{{ true }}">
+<g fill="none" stroke-linecap="round" stroke-linejoin="round">
+<path d="{{ swD }}" fill="{{ swFill }}" fill-opacity="{{ swOpacity }}" stroke="none"></path>
+<sc-for list="{{ traces }}" as="tr" hint-placeholder-count="40">
+<g onMouseEnter="{{ tr.enter }}" onMouseLeave="{{ tr.leave }}" onClick="{{ tr.click }}" onDoubleClick="{{ tr.dbl }}" style="cursor: {{ trCursor }}">
+<path d="{{ tr.d }}" stroke="{{ tr.c }}" stroke-width="{{ tr.w }}" stroke-opacity="{{ tr.o }}" stroke-dasharray="{{ tr.dash }}"></path>
+<path d="{{ tr.d }}" stroke="#000000" stroke-opacity="0" stroke-width="0.9"></path>
+</g>
+</sc-for>
+</g>
+</sc-if>
+<g fill="none" stroke-linecap="round" stroke-linejoin="round" pointer-events="none">
+<sc-for list="{{ hiTraces }}" as="tr" hint-placeholder-count="0">
+<path d="{{ tr.d }}" stroke="#000000" stroke-opacity=".75" stroke-width="{{ tr.halo }}"></path>
+<path d="{{ tr.d }}" stroke="#FFFFFF" stroke-width="{{ tr.w }}"></path>
+</sc-for>
+<path d="{{ hiPlaneD }}" stroke="#000000" stroke-opacity=".7" stroke-width="4.5" fill-rule="evenodd" vector-effect="non-scaling-stroke"></path>
+<path d="{{ hiPlaneD }}" stroke="#FFFFFF" stroke-width="1.8" fill-rule="evenodd" vector-effect="non-scaling-stroke"></path>
+<path d="{{ hiSwD }}" stroke="#FFFFFF" stroke-width="1.8" vector-effect="non-scaling-stroke"></path>
+<path d="{{ hovD }}" fill="none" stroke="#6CB6FF" stroke-opacity=".95" stroke-width="1.3" stroke-dasharray="5 3" fill-rule="evenodd" vector-effect="non-scaling-stroke"></path>
+<path d="{{ hiFpD }}" fill="#FFFFFF" fill-opacity=".07" stroke="#000000" stroke-opacity=".7" stroke-width="4.5" vector-effect="non-scaling-stroke"></path>
+<path d="{{ hiFpD }}" fill="none" stroke="#FFFFFF" stroke-width="1.8" vector-effect="non-scaling-stroke"></path>
+</g>
+<sc-if value="{{ hiOn }}" hint-placeholder-val="{{ false }}">
+<rect x="42.8" y="2.8" width="5" height="28.6" fill="none" stroke="#FFD166" stroke-width="1.8" stroke-dasharray="7 4" vector-effect="non-scaling-stroke"></rect>
+</sc-if>
+<sc-for list="{{ probes }}" as="p" hint-placeholder-count="0">
+<g pointer-events="none">
+<path d="{{ p.cross }}" stroke="#FFFFFF" stroke-width="1.6" vector-effect="non-scaling-stroke"></path>
+<rect x="{{ p.lx }}" y="{{ p.ly }}" width="{{ p.lw }}" height="{{ p.lh }}" fill="#0B0C0E" fill-opacity=".88" stroke="#FFFFFF" stroke-opacity=".45" stroke-width="1" vector-effect="non-scaling-stroke"></rect>
+<text x="{{ p.tx }}" y="{{ p.ty }}" font-family="JetBrains Mono, monospace" font-size="{{ p.fs }}" fill="#FFFFFF">{{ p.label }}</text>
+</g>
+</sc-for>
+<sc-if value="{{ measOn }}" hint-placeholder-val="{{ false }}">
+<g pointer-events="none">
+<path d="{{ measD }}" stroke="#000000" stroke-opacity=".6" stroke-width="4" vector-effect="non-scaling-stroke"></path>
+<path d="{{ measD }}" stroke="#FFD166" stroke-width="1.6" vector-effect="non-scaling-stroke"></path>
+<rect x="{{ measLx }}" y="{{ measLy }}" width="{{ measLw }}" height="{{ measLh }}" fill="#0B0C0E" fill-opacity=".9" stroke="#FFD166" stroke-opacity=".6" stroke-width="1" vector-effect="non-scaling-stroke"></rect>
+<text x="{{ measTx }}" y="{{ measTy }}" font-family="JetBrains Mono, monospace" font-size="{{ measFs }}" fill="#FFE7A8">{{ measTxt }}</text>
+</g>
+</sc-if>
+<sc-if value="{{ hoverOn }}" hint-placeholder-val="{{ false }}">
+<path d="{{ crossD }}" stroke="#FFFFFF" stroke-opacity=".38" stroke-width="1" vector-effect="non-scaling-stroke" pointer-events="none"></path>
+</sc-if>
+</svg>
+<svg style="position: absolute; left: 0; top: 0; width: 100%; height: 18px; display: block; pointer-events: none" aria-hidden="true">
+<rect x="0" y="0" width="100%" height="18" fill="#1B1D21"></rect>
+<rect x="0" y="17" width="100%" height="1" fill="#2B2F36"></rect>
+<path d="{{ rtD }}" stroke="#6A717B" stroke-width="1"></path>
+<g font-family="JetBrains Mono, monospace" font-size="10" fill="#8A929C"><sc-for list="{{ rtL }}" as="l" hint-placeholder-count="10"><text x="{{ l.x }}" y="10">{{ l.t }}</text></sc-for></g>
+<path d="{{ rtMark }}" stroke="#6CB6FF" stroke-width="1.5"></path>
+</svg>
+<svg style="position: absolute; left: 0; top: 0; width: 34px; height: 100%; display: block; pointer-events: none" aria-hidden="true">
+<rect x="0" y="0" width="34" height="100%" fill="#1B1D21"></rect>
+<rect x="33" y="0" width="1" height="100%" fill="#2B2F36"></rect>
+<path d="{{ rlD }}" stroke="#6A717B" stroke-width="1"></path>
+<g font-family="JetBrains Mono, monospace" font-size="9" fill="#8A929C"><sc-for list="{{ rlL }}" as="l" hint-placeholder-count="5"><text x="23" y="{{ l.y }}" text-anchor="end">{{ l.t }}</text></sc-for></g>
+<path d="{{ rlMark }}" stroke="#6CB6FF" stroke-width="1.5"></path>
+</svg>
+<div style="position: absolute; left: 0; top: 0; width: 34px; height: 18px; box-sizing: border-box; border-right: 1px solid #2B2F36; border-bottom: 1px solid #2B2F36; background: #1B1D21; color: #6A717B; font: 10px 'JetBrains Mono', monospace; display: flex; align-items: center; justify-content: center; pointer-events: none">mm</div>
+<sc-if value="{{ showLegend }}" hint-placeholder-val="{{ true }}">
+<div style="position: absolute; right: 10px; top: 28px; height: {{ legH }}px; box-sizing: border-box; display: flex; flex-direction: column; padding: 8px 10px; background: rgba(19,21,24,.86); border: 1px solid #2B2F36; border-radius: 4px; pointer-events: none">
+<span style="font-size: 11px; color: #9AA2AD; margin-bottom: 6px; white-space: nowrap">{{ legendTitle }}</span>
+<div style="flex: 1 1 auto; display: flex; gap: 6px; min-height: 0">
+<div style="width: 12px; border: 1px solid #2B2F36; background: {{ legendGrad }}"></div>
+<div class="mono" style="display: flex; flex-direction: column; justify-content: space-between; font-size: 10.5px; color: #B8BEC7">
+<sc-for list="{{ ticksDesc }}" as="t" hint-placeholder-count="6"><span>{{ t }}</span></sc-for>
+</div>
+</div>
+<span style="font-size: 10.5px; color: #7C848F; margin-top: 6px">{{ scaleNote }}</span>
+</div>
+</sc-if>
+<sc-if value="{{ navOn }}" hint-placeholder-val="{{ false }}">
+<div style="position: absolute; left: 44px; bottom: 10px; padding: 4px; background: rgba(27,29,33,.92); border: 1px solid #2B2F36; border-radius: 4px">
+<svg viewBox="-2 -2 104 44" style="display: block; width: 156px; height: 66px; cursor: pointer" onClick="{{ onNavClick }}" role="img" aria-label="Navigator. Click to move the view there.">
+<rect x="0" y="0" width="100" height="40" rx="1.2" fill="#03182E" stroke="#6A717B" stroke-width="1" vector-effect="non-scaling-stroke"></rect>
+<path d="{{ planeD }}" fill="#CE7D2C" fill-opacity=".35" fill-rule="evenodd"></path>
+<image href="{{ heatUrl }}" x="0" y="0" width="100" height="40" preserveAspectRatio="none" clip-path="url(#cuClip)" opacity="{{ heatOpacity }}"></image>
+<path d="{{ navD }}" fill="#6CB6FF" fill-opacity=".14" stroke="#6CB6FF" stroke-width="1.5" vector-effect="non-scaling-stroke"></path>
+</svg>
+</div>
+</sc-if>
+<div style="position: absolute; right: 10px; bottom: 10px; display: flex; align-items: center; gap: 1px; padding: 2px; background: rgba(27,29,33,.92); border: 1px solid #2B2F36; border-radius: 4px">
+<button class="ib" aria-label="Zoom out" onClick="{{ zoomOut }}" style="width: 24px; height: 24px"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M6 12h12"></path></svg></button>
+<span class="mono" style="min-width: 50px; text-align: center; font-size: 11px; color: #C5CAD1">{{ zoomPct }}</span>
+<button class="ib" aria-label="Zoom in" onClick="{{ zoomIn }}" style="width: 24px; height: 24px"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M6 12h12M12 6v12"></path></svg></button>
+<div style="width: 1px; height: 16px; background: #2E333A; margin: 0 3px"></div>
+<button class="ib" aria-label="Zoom to fit" onClick="{{ zoomFit }}" style="width: 24px; height: 24px"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"></path></svg></button>
+</div>
+<sc-if value="{{ tipOn }}" hint-placeholder-val="{{ false }}">
+<div style="position: absolute; left: {{ tipX }}px; top: {{ tipY }}px; pointer-events: none; background: rgba(14,16,19,.95); border: 1px solid #3A4048; border-radius: 3px; padding: 5px 8px; box-shadow: 0 4px 14px rgba(0,0,0,.45); white-space: nowrap">
+<div style="display: flex; align-items: center; gap: 6px; color: #EEF1F4; font-weight: 600; font-size: 11.5px"><span style="width: 3px; height: 11px; background: {{ tipC }}"></span>{{ tipTitle }}</div>
+<div class="mono" style="color: #AEB5BF; font-size: 11px; margin-top: 2px; white-space: pre">{{ tipSub }}</div>
+</div>
+</sc-if>
+<sc-if value="{{ solving }}" hint-placeholder-val="{{ false }}">
+<div style="position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 8px; background: rgba(15,17,20,.75); color: #CFE6FF">Solving resistive network · 1.0 mm then 0.5 mm mesh</div>
+</sc-if>
+</div>
+</div>
+
+<div role="separator" aria-orientation="horizontal" aria-label="Drag to resize the dock" onMouseDown="{{ onSplitDown }}" style="flex: 0 0 5px; cursor: row-resize; background: #1B1D21; border-top: 1px solid #2B2F36"></div>
+<div style="background: #1B1D21; display: flex; flex-direction: column; flex: 0 0 {{ dockPx }}px; min-height: 0; overflow: hidden">
+<div role="tablist" style="display: flex; flex: 0 0 auto; border-bottom: 1px solid #2B2F36">
+<sc-for list="{{ dockTabs }}" as="d" hint-placeholder-count="3"><button class="tab" role="tab" aria-selected="{{ d.on }}" onClick="{{ d.pick }}" style="height: 28px; background: {{ d.bg }}; color: {{ d.fg }}">{{ d.label }}</button></sc-for>
+<div style="flex: 1 1 auto"></div>
+<button class="ib" aria-label="{{ dockBtnLabel }}" onClick="{{ toggleDock }}" style="height: 28px; border-radius: 0"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="{{ dockChev }}"></path></svg></button>
+</div>
+<div style="flex: 1 1 auto; min-height: 0; overflow: auto">
+<sc-if value="{{ dockFindings }}" hint-placeholder-val="{{ true }}">
+<div style="overflow-x: auto">
+<table class="t">
+<thead><tr><th scope="col" style="width: 7%">Sev</th><th scope="col" style="width: 9%">Rule</th><th scope="col" style="width: 44%">Finding</th><th scope="col" style="width: 14%">Location</th><th scope="col" style="width: 9%">Value</th><th scope="col" style="width: 8%">Limit</th><th scope="col" style="width: 9%"><br></th></tr></thead>
+<tbody>
+<tr>
+<td><span style="font-size: 10.5px; font-weight: 700; color: #1A0A08; background: #E5534B; padding: 1px 6px; border-radius: 2px">FAIL</span></td>
+<td class="mono" style="color: #9AA2AD">IR-001</td>
+<td><div style="display: flex; flex-direction: column; gap: 3px"><span style="color: #EEF1F4; font-weight: 500">Drop exceeds 3 % budget at U5</span><span style="color: #9AA2AD; line-height: 1.45">Most of it is the ≈ 60 mm path through 0.5 oz copper (0.98 mΩ/□); the DDR via row adds only {{ rowCostTxt }}. Via cleanup alone: {{ whatIfTxt }}. 1 oz L3: {{ oneOzTxt }}.</span></div></td>
+<td class="mono">U5 · (92.5, 33.0)</td>
+<td class="mono" style="color: #FF8F87">{{ dropTxt }}</td>
+<td class="mono">25.5 mV</td>
+<td><button class="btn" onClick="{{ toggleHi }}">{{ hiLabel }}</button></td>
+</tr>
+<tr>
+<td><span style="font-size: 10.5px; font-weight: 700; color: #1A1306; background: #D29922; padding: 1px 6px; border-radius: 2px">WARN</span></td>
+<td class="mono" style="color: #9AA2AD">IR-014</td>
+<td><div style="display: flex; flex-direction: column; gap: 3px"><span style="color: #EEF1F4; font-weight: 500">Current crowding between antipads</span><span style="color: #9AA2AD; line-height: 1.45">Above the 1 A/mm guideline for 17 µm copper. Local heating raises R, so the drop worsens under load. Switch overlay to current density to see it.</span></div></td>
+<td class="mono">x ≈ 45 mm</td>
+<td class="mono" style="color: #F0C060">{{ jPeakTxt }}/mm</td>
+<td class="mono">1.0 A/mm</td>
+<td><button class="btn" onClick="{{ showJ }}">Show J</button></td>
+</tr>
+</tbody>
+</table>
+</div>
+</sc-if>
+<sc-if value="{{ dockProbes }}" hint-placeholder-val="{{ false }}">
+<div style="padding: 10px 12px; display: flex; flex-direction: column; gap: 6px">
+<sc-if value="{{ noProbes }}" hint-placeholder-val="{{ true }}"><span style="color: #8A929C">Click on the board to place up to 4 probes. Probes are stored with the run for A/B compare.</span></sc-if>
+<sc-for list="{{ probes }}" as="p" hint-placeholder-count="0"><div class="mono" style="color: #D4D8DE">{{ p.row }}</div></sc-for>
+<sc-if value="{{ hasProbes }}" hint-placeholder-val="{{ false }}"><button class="btn" onClick="{{ clearProbes }}" style="align-self: flex-start">Clear probes</button></sc-if>
+</div>
+</sc-if>
+<sc-if value="{{ dockLog }}" hint-placeholder-val="{{ false }}">
+<div class="mono" style="padding: 10px 12px; font-size: 11.5px; color: #AEB5BF; white-space: pre-line; line-height: 1.6">{{ logTxt }}</div>
+</sc-if>
+</div>
+</div>
+</sc-if>
+
+<sc-if value="{{ isZf }}" hint-placeholder-val="{{ false }}">
+<div class="nosb" style="display: flex; align-items: center; gap: 10px; flex: 0 0 auto; height: 37px; box-sizing: border-box; padding: 0 10px; border-bottom: 1px solid #24282E; background: #181A1E; white-space: nowrap; overflow-x: auto">
+<span style="color: #8A929C">Port</span><span class="mono" style="color: #EEF1F4">U1 BGA centre</span>
+<span style="color: #8A929C; margin-left: 8px">Target</span><span class="mono" style="color: #EEF1F4">8.5 mΩ ≤ 100 MHz</span>
+<div style="flex: 1 1 auto"></div>
+<label style="display: flex; align-items: center; gap: 6px; cursor: pointer"><input type="checkbox" checked="{{ band }}" onChange="{{ toggleBand }}">Tolerance band</label>
+<label style="display: flex; align-items: center; gap: 6px; cursor: pointer"><input type="checkbox" checked="{{ banks }}" onChange="{{ toggleBanks }}">Per-bank curves</label>
+</div>
+<div style="flex: 1 1 auto; min-height: 0; padding: 8px; display: flex">
+<div ref="{{ plRef }}" style="position: relative; flex: 1 1 auto; min-width: 0; min-height: 0; overflow: hidden; background: #0F1114; border: 1px solid #24282E">
+<svg viewBox="{{ plVb }}" style="position: absolute; inset: 0; display: block; width: 100%; height: 100%; cursor: crosshair" onMouseMove="{{ onZMove }}" onMouseLeave="{{ onZLeave }}" onClick="{{ onZClick }}" role="img" aria-label="Impedance magnitude versus frequency at U1 with target line and markers">
+<path d="{{ gridMinorD }}" stroke="#1A1D22" stroke-width="1"></path>
+<path d="{{ zGridD }}" stroke="#262A31" stroke-width="1"></path>
+<rect x="64" y="16" width="{{ plFrameW }}" height="{{ plFrameH }}" fill="none" stroke="#343941"></rect>
+<path d="{{ failD }}" fill="#E5534B" fill-opacity=".16"></path>
+<sc-if value="{{ band }}" hint-placeholder-val="{{ true }}"><path d="{{ bandD }}" fill="#6CB6FF" fill-opacity=".14"></path></sc-if>
+<sc-if value="{{ banks }}" hint-placeholder-val="{{ true }}"><g fill="none" stroke-width="1" stroke-opacity=".6"><sc-for list="{{ bankPaths }}" as="b" hint-placeholder-count="5"><path d="{{ b.d }}" stroke="{{ b.c }}" stroke-dasharray="4 3"></path></sc-for></g></sc-if>
+<path d="M64 {{ tgtY }} L{{ x100 }} {{ tgtY }}" stroke="#E3B341" stroke-width="1.5" stroke-dasharray="7 4"></path>
+<path d="M{{ x100 }} {{ tgtY }} L{{ plX1 }} {{ tgtY }}" stroke="#E3B341" stroke-opacity=".3" stroke-width="1" stroke-dasharray="3 5"></path>
+<text x="70" y="{{ tgtLabelY }}" font-family="Inter, sans-serif" font-size="11.5" fill="#E3B341">Z target 8.5 mΩ</text>
+<path d="{{ zD }}" fill="none" stroke="#6CB6FF" stroke-width="2.2" stroke-linejoin="round"></path>
+<sc-for list="{{ markers }}" as="m" hint-placeholder-count="3">
+<g pointer-events="none"><path d="{{ m.tri }}" fill="#EEF1F4"></path><text x="{{ m.x }}" y="{{ m.ly }}" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11" fill="#EEF1F4">{{ m.id }}</text></g>
+</sc-for>
+<g font-family="JetBrains Mono, monospace" font-size="11" fill="#8A929C">
+<sc-for list="{{ xLabels }}" as="l" hint-placeholder-count="5"><text x="{{ l.x }}" y="{{ l.y }}" text-anchor="middle">{{ l.t }}</text></sc-for>
+<sc-for list="{{ yLabels }}" as="l" hint-placeholder-count="6"><text x="56" y="{{ l.y }}" text-anchor="end">{{ l.t }}</text></sc-for>
+</g>
+<text x="{{ plMidX }}" y="{{ plCapY }}" font-family="Inter, sans-serif" font-size="11" fill="#6A717B" text-anchor="middle">Frequency · |Z| at port</text>
+<path d="M{{ pinX }} 16 L{{ pinX }} {{ plY1 }}" stroke="#A48BE0" stroke-opacity=".8" stroke-width="1" stroke-dasharray="2 3"></path>
+<sc-if value="{{ zHoverOn }}" hint-placeholder-val="{{ false }}">
+<g pointer-events="none"><path d="M{{ zhx }} 16 L{{ zhx }} {{ plY1 }}" stroke="#FFFFFF" stroke-opacity=".4" stroke-width="1"></path><circle cx="{{ zhx }}" cy="{{ zhy }}" r="4" fill="#0F1114" stroke="#FFFFFF" stroke-width="1.8"></circle></g>
+</sc-if>
+</svg>
+</div>
+</div>
+<div style="border-top: 1px solid #2B2F36; background: #1B1D21; display: flex; flex-direction: column; flex: 0 0 210px; min-height: 0">
+<div role="tablist" style="display: flex; border-bottom: 1px solid #2B2F36">
+<sc-for list="{{ zDockTabs }}" as="d" hint-placeholder-count="3"><button class="tab" role="tab" aria-selected="{{ d.on }}" onClick="{{ d.pick }}" style="height: 28px; background: {{ d.bg }}; color: {{ d.fg }}">{{ d.label }}</button></sc-for>
+</div>
+<div style="flex: 1 1 auto; min-height: 0; overflow: auto">
+<sc-if value="{{ zDockMarkers }}" hint-placeholder-val="{{ true }}">
+<div style="overflow-x: auto">
+<table class="t">
+<thead><tr><th scope="col" style="width: 8%">Marker</th><th scope="col" style="width: 14%">Frequency</th><th scope="col" style="width: 13%">|Z|</th><th scope="col" style="width: 14%">vs target</th><th scope="col" style="width: 51%">Interpretation</th></tr></thead>
+<tbody>
+<tr><td class="mono">M1</td><td class="mono">{{ m1f }}</td><td class="mono">{{ m1z }}</td><td class="mono">crosses</td><td style="color: #AEB5BF">Curve leaves target here. Above it, the slope is inductive: plane spreading L between U1 and the decaps.</td></tr>
+<tr><td class="mono">M2</td><td class="mono">100 MHz</td><td class="mono">{{ m2z }}</td><td class="mono" style="color: #FF8F87">{{ m2m }}</td><td style="color: #AEB5BF">Edge of target band, {{ lTxt }}. Fix: thinner L2–L3 core, 0201s under the BGA, or confirm on-die C covers this range.</td></tr>
+<tr><td class="mono">M3</td><td class="mono">{{ m3f }}</td><td class="mono">{{ m3z }}</td><td class="mono" style="color: #8A929C">outside band</td><td style="color: #AEB5BF">Plane-pair cavity mode (1,0): f = c / (2a√εr). Not a PDN fail, but a radiator at this frequency; flagged for EMI review in M3.</td></tr>
+</tbody>
+</table>
+</div>
+</sc-if>
+<sc-if value="{{ zDockBanks }}" hint-placeholder-val="{{ false }}">
+<div style="overflow-x: auto">
+<table class="t">
+<thead><tr><th scope="col" style="width: 30%">Decap bank</th><th scope="col" style="width: 8%">Qty</th><th scope="col" style="width: 20%">C at 0.85 V bias</th><th scope="col" style="width: 16%">ESL incl. mounting</th><th scope="col" style="width: 26%">Model source</th></tr></thead>
+<tbody>
+<tr><td><span style="display: inline-flex; align-items: center; gap: 8px"><span style="width: 3px; height: 12px; background: #9AA2AD"></span>U3 VRM output</span></td><td class="mono">1</td><td class="mono">0.6 mΩ + 15 nH</td><td class="mono">—</td><td style="color: #7EC88A">Vendor model · confirmed</td></tr>
+<tr><td><span style="display: inline-flex; align-items: center; gap: 8px"><span style="width: 3px; height: 12px; background: #FFB86B"></span>C1–C2 330 µF polymer</span></td><td class="mono">2</td><td class="mono">330 µF</td><td class="mono">2.2 nH</td><td style="color: #7EC88A">Vendor S2P · confirmed</td></tr>
+<tr><td><span style="display: inline-flex; align-items: center; gap: 8px"><span style="width: 3px; height: 12px; background: #6BE3D2"></span>C10–C15 22 µF 0603 X5R</span></td><td class="mono">6</td><td class="mono">18.9 µF (−14 %)</td><td class="mono">0.90 nH</td><td style="color: #7EC88A">Vendor S2P + DC-bias curve · confirmed</td></tr>
+<tr><td><span style="display: inline-flex; align-items: center; gap: 8px"><span style="width: 3px; height: 12px; background: #C9A7FF"></span>C20–C29 1 µF 0201 X5R</span></td><td class="mono">10</td><td class="mono">0.90 µF (−10 %)</td><td class="mono">0.55 nH</td><td style="color: #E3B341">Datasheet p. 14 · AI-extracted · needs confirmation</td></tr>
+<tr><td><span style="display: inline-flex; align-items: center; gap: 8px"><span style="width: 3px; height: 12px; background: #FF9ECF"></span>C30–C41 100 nF 0201 X7R</span></td><td class="mono">12</td><td class="mono">95 nF (−5 %)</td><td class="mono">0.50 nH</td><td style="color: #7EC88A">Vendor S2P · confirmed</td></tr>
+</tbody>
+</table>
+</div>
+</sc-if>
+</div>
+</div>
+</sc-if>
+
+<sc-if value="{{ isNets }}" hint-placeholder-val="{{ false }}">
+<div class="nosb" style="display: flex; align-items: center; gap: 10px; flex: 0 0 auto; height: 37px; box-sizing: border-box; padding: 0 10px; border-bottom: 1px solid #24282E; background: #181A1E; white-space: nowrap; overflow-x: auto">
+<span style="color: #EEF1F4; font-weight: 600">10 nets and buses</span><span style="color: #8A929C">auto-classified from net names, KiCad pin types, IBIS models and datasheets</span>
+<div style="flex: 1 1 auto"></div>
+<span style="color: #E3B341">2 need confirmation</span>
+</div>
+<div style="flex: 1 1 auto; min-height: 0; overflow: auto">
+<table class="t">
+<thead><tr><th scope="col" style="width: 18%">Net / bus</th><th scope="col" style="width: 14%">Class</th><th scope="col" style="width: 18%">Spec</th><th scope="col" style="width: 26%">Worst result</th><th scope="col" style="width: 12%">Status</th><th scope="col" style="width: 12%"><br></th></tr></thead>
+<tbody>
+<tr><td class="mono" style="color: #EEF1F4">+0V85_CORE</td><td><span style="display: inline-flex; align-items: center; gap: 6px"><span style="width: 3px; height: 12px; background: #D9A441"></span>Power</span></td><td class="mono">0.85 V ±3 % · 11.5 A</td><td>IR drop {{ dropTxt }} · Z(f) over 24–100 MHz</td><td style="color: #FF8F87; font-weight: 600">Fail</td><td><button class="btn" onClick="{{ hl.core }}">Highlight</button></td></tr>
+<tr><td class="mono" style="color: #EEF1F4">SW_BUCK1</td><td><span style="display: inline-flex; align-items: center; gap: 6px"><span style="width: 3px; height: 12px; background: #E07B39"></span>Switching</span></td><td class="mono">12 → 0.85 V · 600 kHz</td><td style="color: #8A929C">Hot loop and dV/dt node · M3</td><td style="color: #8A929C">Planned</td><td><button class="btn" onClick="{{ hl.sw1 }}">Highlight</button></td></tr>
+<tr><td class="mono" style="color: #EEF1F4">DDR_DQ[0..15]</td><td><span style="display: inline-flex; align-items: center; gap: 6px"><span style="width: 3px; height: 12px; background: #A48BE0"></span>High speed</span></td><td class="mono">1600 MT/s · 40 Ω</td><td>{{ dqLenTxt }}</td><td style="color: #E3B341; font-weight: 600">Confirm IBIS</td><td><button class="btn" onClick="{{ hl.ddr_dq }}">Highlight</button></td></tr>
+<tr><td class="mono" style="color: #EEF1F4">DDR_DQS±</td><td><span style="display: inline-flex; align-items: center; gap: 6px"><span style="width: 3px; height: 12px; background: #A48BE0"></span>High speed</span></td><td class="mono">diff · 80 Ω</td><td style="color: #8A929C">SI · M2</td><td style="color: #8A929C">Planned</td><td><button class="btn" onClick="{{ hl.ddr_dqs }}">Highlight</button></td></tr>
+<tr><td class="mono" style="color: #EEF1F4">DDR_A[0..9]</td><td><span style="display: inline-flex; align-items: center; gap: 6px"><span style="width: 3px; height: 12px; background: #A48BE0"></span>High speed</span></td><td class="mono">800 MHz · 40 Ω</td><td>{{ adLenTxt }}</td><td style="color: #8A929C">Planned</td><td><button class="btn" onClick="{{ hl.ddr_addr }}">Highlight</button></td></tr>
+<tr><td class="mono" style="color: #EEF1F4">USB_D±</td><td><span style="display: inline-flex; align-items: center; gap: 6px"><span style="width: 3px; height: 12px; background: #A48BE0"></span>High speed</span></td><td class="mono">480 Mb/s · 90 Ω diff</td><td style="color: #8A929C">SI · M2</td><td style="color: #8A929C">Planned</td><td><button class="btn" onClick="{{ hl.usb }}">Highlight</button></td></tr>
+<tr><td class="mono" style="color: #EEF1F4">SPI0</td><td><span style="display: inline-flex; align-items: center; gap: 6px"><span style="width: 3px; height: 12px; background: #9AA2AD"></span>Low speed</span></td><td class="mono">50 MHz · t_r 1.2 ns</td><td style="color: #8A929C">Crosstalk · M2</td><td style="color: #8A929C">Planned</td><td><button class="btn" onClick="{{ hl.spi0 }}">Highlight</button></td></tr>
+<tr><td class="mono" style="color: #EEF1F4">GPIO_LED[0..3]</td><td><span style="display: inline-flex; align-items: center; gap: 6px"><span style="width: 3px; height: 12px; background: #9AA2AD"></span>Low speed</span></td><td class="mono">1 kHz · t_r 0.9 ns</td><td>Edge reaches ≈ 390 MHz: suggest slow drive</td><td style="color: #E3B341; font-weight: 600">Review class</td><td><button class="btn" onClick="{{ hl.gpio_led }}">Highlight</button></td></tr>
+<tr><td class="mono" style="color: #EEF1F4">RF_ANT</td><td><span style="display: inline-flex; align-items: center; gap: 6px"><span style="width: 3px; height: 12px; background: #E07BAA"></span>RF</span></td><td class="mono">2.4 GHz · 50 Ω CPWG</td><td style="color: #8A929C">Full-wave S11 · M2</td><td style="color: #8A929C">Planned</td><td><button class="btn" onClick="{{ hl.rf }}">Highlight</button></td></tr>
+<tr><td class="mono" style="color: #EEF1F4">ADC_IN0</td><td><span style="display: inline-flex; align-items: center; gap: 6px"><span style="width: 3px; height: 12px; background: #4FC1B0"></span>Analog</span></td><td class="mono">12-bit · 0.2 mV LSB</td><td style="color: #8A929C">Victim of SW_BUCK1 · M3</td><td style="color: #8A929C">Planned</td><td><button class="btn" onClick="{{ hl.adc }}">Highlight</button></td></tr>
+</tbody>
+</table>
+</div>
+<div style="border-top: 1px solid #2B2F36; background: #1B1D21; display: flex; flex-direction: column; flex: 0 0 210px; min-height: 0">
+<div role="tablist" style="display: flex; border-bottom: 1px solid #2B2F36">
+<sc-for list="{{ nDockTabs }}" as="d" hint-placeholder-count="2"><button class="tab" role="tab" aria-selected="{{ d.on }}" onClick="{{ d.pick }}" style="height: 28px; background: {{ d.bg }}; color: {{ d.fg }}">{{ d.label }}</button></sc-for>
+</div>
+<div style="flex: 1 1 auto; min-height: 0; overflow: auto">
+<sc-if value="{{ nDockRules }}" hint-placeholder-val="{{ true }}">
+<table class="t">
+<thead><tr><th scope="col" style="width: 6%">#</th><th scope="col" style="width: 50%">Rule</th><th scope="col" style="width: 18%">Class</th><th scope="col" style="width: 12%">Matches</th><th scope="col" style="width: 14%">Source</th></tr></thead>
+<tbody>
+<tr><td class="mono">1</td><td class="mono">connects to regulator SW pin</td><td>Switching</td><td class="mono">1</td><td style="color: #9AA2AD">schematic</td></tr>
+<tr><td class="mono">2</td><td class="mono">name ~ /^\+?\d+V\d*|VDD|VCC/ or plane pour</td><td>Power</td><td class="mono">3</td><td style="color: #9AA2AD">net name</td></tr>
+<tr><td class="mono">3</td><td class="mono">footprint is RF connector or name ~ /^RF_/</td><td>RF</td><td class="mono">1</td><td style="color: #9AA2AD">footprint</td></tr>
+<tr><td class="mono">4</td><td class="mono">diff-pair rule or IBIS edge &lt; 1 ns and length &gt; λ/10</td><td>High speed</td><td class="mono">30</td><td style="color: #9AA2AD">IBIS · DRC</td></tr>
+<tr><td class="mono">5</td><td class="mono">pin type analog or name ~ /ADC|VREF|SENSE/</td><td>Analog</td><td class="mono">1</td><td style="color: #9AA2AD">pin type</td></tr>
+<tr><td class="mono">6</td><td class="mono">everything else</td><td>Low speed</td><td class="mono">8</td><td style="color: #9AA2AD">default</td></tr>
+</tbody>
+</table>
+</sc-if>
+<sc-if value="{{ nDockFetch }}" hint-placeholder-val="{{ false }}">
+<div class="mono" style="padding: 10px 12px; font-size: 11.5px; color: #AEB5BF; white-space: pre-line; line-height: 1.6">[fetch]   U7 DDR · IBIS 5.1 from vendor site · checksum ok
+[extract] U7 datasheet p. 112 · t_r 0.45 ns, C_in 1.4 pF · AI · unconfirmed
+[fetch]   C30–C41 · vendor S2P + DC-bias curve · confirmed
+[extract] C20–C29 datasheet p. 14 · ESL 0.25 nH, ESR 18 mΩ · AI · unconfirmed
+[fetch]   U1 · IBIS 6.0 · 1 220 pins · drive strengths 4/8/12 mA
+[rule]    unconfirmed values are excluded from sign-off reports</div>
+</sc-if>
+</div>
+</div>
+</sc-if>
+</section>
+
+<aside style="grid-column: 3; grid-row: 1; min-width: 0; min-height: 0; overflow-x: hidden; overflow-y: auto; background: #1B1D21; border-left: 1px solid #2B2F36; display: {{ rightDisp }}; flex-direction: column">
+<sc-if value="{{ isZf }}" hint-placeholder-val="{{ false }}">
+<div class="ph">Cursor</div>
+<div style="padding: 10px 12px">
+<div style="color: #8A929C">{{ zfTxt }}</div>
+<div class="mono" style="font-size: 20px; font-weight: 500; margin-top: 2px; color: {{ zColor }}">{{ zValTxt }}</div>
+<div class="mono" style="font-size: 11.5px; color: #AEB5BF; margin-top: 3px; white-space: pre-line">{{ zSubTxt }}</div>
+</div>
+<div class="ph" style="border-top: 1px solid #2B2F36">Plane map at cursor</div>
+<div style="padding: 10px 12px">
+<div style="background: #0F1114; border: 1px solid #2B2F36">
+<svg viewBox="-1 -1 95 36" style="display: block; width: 100%; height: auto" role="img" aria-label="Plane transfer impedance map at the selected frequency">
+<image href="{{ mapUrl }}" x="0" y="0" width="93" height="34" preserveAspectRatio="none"></image>
+<rect x="0" y="0" width="93" height="34" fill="none" stroke="#3A4048" stroke-width=".3"></rect>
+<rect x="60" y="6" width="16" height="18" fill="none" stroke="#FFFFFF" stroke-opacity=".7" stroke-width=".3"></rect>
+<circle cx="68" cy="15" r="1" fill="#0B0C0E" stroke="#FFFFFF" stroke-width=".4"></circle>
+</svg>
+</div>
+<div style="display: flex; justify-content: space-between; font-size: 10.5px; color: #8A929C; margin-top: 4px"><span>low</span><span>{{ mapNote }}</span><span>high</span></div>
+<p style="margin: 8px 0 0; color: #9AA2AD; line-height: 1.45">Cavity-model transfer impedance from U1. Hover the plot to sweep; click to pin.</p>
+</div>
+<div class="ph" style="border-top: 1px solid #2B2F36">Share of current at cursor</div>
+<div style="flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 8px 12px; display: flex; flex-direction: column; gap: 7px">
+<sc-for list="{{ shares }}" as="b" hint-placeholder-count="6"><div style="display: flex; flex-direction: column; gap: 3px"><div style="display: flex; justify-content: space-between"><span>{{ b.name }}</span><span class="mono" style="color: #AEB5BF">{{ b.txt }}</span></div><div style="height: 5px; background: #24282E"><div style="height: 5px; width: {{ b.pct }}%; background: {{ b.c }}"></div></div></div></sc-for>
+</div>
+<div class="ph" style="border-top: 1px solid #2B2F36">Target derivation</div>
+<div class="kv">
+<span style="color: #8A929C">Rail</span><span class="mono">0.85 V</span>
+<span style="color: #8A929C">Ripple budget</span><span class="mono">3 % = 25.5 mV</span>
+<span style="color: #8A929C">Load step</span><span class="mono">3.0 A</span>
+<span style="color: #8A929C">Z target</span><span class="mono">8.5 mΩ</span>
+<span style="color: #8A929C">Valid to</span><span class="mono">100 MHz (package data)</span>
+</div>
+</sc-if>
+
+<sc-if value="{{ isIr }}" hint-placeholder-val="{{ true }}">
+<div class="ph">Cursor</div>
+<div style="padding: 10px 12px">
+<div class="mono" style="font-size: 20px; font-weight: 500; color: {{ roColor }}">{{ roMain }}</div>
+<div class="mono" style="font-size: 11.5px; color: #AEB5BF; margin-top: 3px; white-space: pre-line">{{ roSub }}</div>
+</div>
+<div class="ph" style="border-top: 1px solid #2B2F36">Selection<span style="margin-left: auto; text-transform: none; letter-spacing: 0; font-weight: 500; color: #8A929C">{{ selCountTxt }}</span></div>
+<div style="padding: 8px 12px; display: flex; flex-direction: column; gap: 3px; border-bottom: 1px solid #24282E">
+<span style="color: #EEF1F4; font-weight: 500">{{ selTitle }}</span>
+<span class="mono" style="font-size: 11.5px; color: #AEB5BF; white-space: pre-line">{{ selSub }}</span>
+</div>
+<div style="flex: 0 1 auto; max-height: 132px; min-height: 0; overflow-y: auto; padding: 4px 0">
+<sc-for list="{{ selList }}" as="n" hint-placeholder-count="0"><div style="display: flex; align-items: center; gap: 8px; height: 22px; padding: 0 12px"><span style="width: 3px; height: 12px; flex: 0 0 3px; background: {{ n.c }}"></span><span class="mono" style="font-size: 11.5px; color: #D4D8DE">{{ n.name }}</span><span class="mono" style="margin-left: auto; color: #8A929C; font-size: 11px">{{ n.meta }}</span></div></sc-for>
+</div>
+<div class="ph" style="border-top: 1px solid #2B2F36">Distribution over plane area</div>
+<div style="flex: 1 0 auto; min-height: 128px; display: flex; flex-direction: column; padding: 8px 12px; gap: 6px">
+<div style="position: relative; flex: 1 1 auto; min-height: 50px; border-bottom: 1px solid #343941">
+<svg viewBox="0 0 100 100" preserveAspectRatio="none" style="position: absolute; inset: 0; width: 100%; height: 100%" role="img" aria-label="Histogram of the overlay quantity over the plane area">
+<sc-for list="{{ hist }}" as="b" hint-placeholder-count="24"><rect x="{{ b.x }}" y="{{ b.y }}" width="{{ b.w }}" height="{{ b.h }}" fill="{{ b.c }}"></rect></sc-for>
+<path d="{{ histThrD }}" stroke="#FFFFFF" stroke-width=".6" stroke-dasharray="2 1.5" vector-effect="non-scaling-stroke"></path>
+</svg>
+</div>
+<div class="mono" style="display: flex; justify-content: space-between; font-size: 10.5px; color: #8A929C"><span>0</span><span>{{ histMax }}</span></div>
+<div class="mono" style="font-size: 11.5px; color: #AEB5BF; white-space: pre-line">{{ histTxt }}</div>
+</div>
+<div class="ph" style="border-top: 1px solid #2B2F36">Analysis setup</div>
+<div class="kv">
+<span style="color: #8A929C">Net</span><span class="mono">+0V85_CORE</span>
+<span style="color: #8A929C">Layer</span><span class="mono">L3 · 17 µm · 0.98 mΩ/□</span>
+<span style="color: #8A929C">Source</span><span class="mono">U3 · 0.850 V</span>
+<span style="color: #8A929C">Sinks</span><span class="mono">U1 9.0 A · U5 2.5 A</span>
+<span style="color: #8A929C">Budget</span><span class="mono">3 % · 25.5 mV</span>
+</div>
+<div class="ph" style="border-top: 1px solid #2B2F36">Run quality</div>
+<div class="kv">
+<span style="color: #8A929C">Mesh</span><span class="mono" style="color: #7EC88A">{{ meshTxt }}</span>
+<span style="color: #8A929C">Solver</span><span class="mono">{{ solverTxt }}</span>
+<span style="color: #8A929C">Cu ±10 %</span><span class="mono">{{ bandTxt }}</span>
+<span style="color: #8A929C">Cu +20 °C</span><span class="mono">{{ thermTxt }}</span>
+</div>
+</sc-if>
+
+<sc-if value="{{ isNets }}" hint-placeholder-val="{{ false }}">
+<div class="ph">Pending confirmation</div>
+<div style="padding: 10px 12px; display: flex; flex-direction: column; gap: 12px">
+<div style="display: flex; flex-direction: column; gap: 4px">
+<span class="mono" style="color: #EEF1F4">DDR_DQ[0..15] · U7 IBIS</span>
+<span style="color: #9AA2AD; line-height: 1.45">Edge rate 0.45 ns, Cin 1.4 pF. Source: datasheet p. 112, extracted by AI.</span>
+<button class="btn" onClick="{{ confirmDq }}" style="align-self: flex-start">{{ confirmDqLabel }}</button>
+</div>
+<div style="display: flex; flex-direction: column; gap: 4px">
+<span class="mono" style="color: #EEF1F4">GPIO_LED[0..3] · class</span>
+<span style="color: #9AA2AD; line-height: 1.45">Named low speed, but the IBIS edge (0.9 ns) puts energy up to ≈ 390 MHz.</span>
+<button class="btn" onClick="{{ confirmLed }}" style="align-self: flex-start">{{ confirmLedLabel }}</button>
+</div>
+</div>
+<div class="ph" style="border-top: 1px solid #2B2F36">Classification sources</div>
+<div class="kv">
+<span style="color: #8A929C">Net names</span><span>pattern rules</span>
+<span style="color: #8A929C">KiCad pins</span><span>electrical type</span>
+<span style="color: #8A929C">IBIS</span><span>edge rate, drive</span>
+<span style="color: #8A929C">Datasheets</span><span>AI-extracted, cited</span>
+</div>
+<div class="ph" style="border-top: 1px solid #2B2F36">Classes on this board</div>
+<div style="flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 8px 12px; display: flex; flex-direction: column; gap: 6px">
+<sc-for list="{{ classCounts }}" as="c" hint-placeholder-count="6"><div style="display: flex; align-items: center; gap: 8px"><span style="width: 3px; height: 12px; background: {{ c.c }}"></span><span>{{ c.name }}</span><span class="mono" style="margin-left: auto; color: #AEB5BF">{{ c.n }}</span></div></sc-for>
+</div>
+</sc-if>
+</aside>
+</div>
+
+<div style="display: flex; align-items: center; gap: 16px; height: 24px; padding: 0 10px; background: #1F4D7A; color: #EAF4FF; font-size: 11.5px; white-space: nowrap; overflow: hidden">
+<span>{{ statusTxt }}</span>
+<span class="mono">{{ nodesTxt }}</span>
+<div style="flex: 1 1 auto"></div>
+<span class="mono">{{ hoverNetTxt }}</span>
+<span class="mono">{{ cursorTxt }}</span>
+<span style="color: #BFD9F2">{{ hintTxt }}</span>
+<span class="mono">{{ zoomTxt }}</span>
+<span>KiCad 10 · IPC linked</span>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":860}}'>
+var BW = 100, BH = 40, V0 = 0.85, RS = 0.98e-3, THR_DROP = 25.5, THR_J = 1.0;
+var PLANE = [[4,6],[50,6],[50,3],[97,3],[97,37],[60,37],[60,31],[38,31],[38,22],[28,22],[28,33],[4,33]];
+var SRC = [6, 14, 12, 24];
+var LOADS = [{ box: [64, 9, 80, 27], I: 9.0 }, { box: [86, 27, 94, 35], I: 2.5 }];
+function buildAnti(withRow) {
+  var a = [];
+  if (withRow) {
+    for (var y = 4.5; y <= 30; y += 1.6) a.push([44.5, y, 0.55]);
+    for (var y2 = 5.3; y2 <= 30; y2 += 1.6) a.push([46.1, y2, 0.55]);
+  }
+  [[20,12],[22,12],[24,12],[20,26],[22,26],[56,34],[58,34],[84,8],[86,8],[88,8]].forEach(function (p) { a.push([p[0], p[1], 0.5]); });
+  return a;
+}
+var ANTI = buildAnti(true);
+function inPoly(x, y, p) {
+  var c = false;
+  for (var i = 0, j = p.length - 1; i < p.length; j = i++) {
+    var xi = p[i][0], yi = p[i][1], xj = p[j][0], yj = p[j][1];
+    if (((yi > y) !== (yj > y)) && (x < (xj - xi) * (y - yi) / (yj - yi) + xi)) c = !c;
+  }
+  return c;
+}
+function inBox(x, y, b) { return x >= b[0] && x <= b[2] && y >= b[1] && y <= b[3]; }
+function solveDC(H, anti) {
+  var NX = Math.round(BW / H), NY = Math.round(BH / H), N = NX * NY;
+  var mask = new Uint8Array(N), fixed = new Uint8Array(N), inj = new Float64Array(N), V = new Float64Array(N);
+  for (var j = 0; j < NY; j++) for (var i = 0; i < NX; i++) {
+    var x = (i + 0.5) * H, y = (j + 0.5) * H, k = j * NX + i, m = inPoly(x, y, PLANE);
+    if (m) for (var q = 0; q < anti.length; q++) { var dx = x - anti[q][0], dy = y - anti[q][1]; if (dx * dx + dy * dy < anti[q][2] * anti[q][2]) { m = false; break; } }
+    mask[k] = m ? 1 : 0; if (m && inBox(x, y, SRC)) fixed[k] = 1; V[k] = V0;
+  }
+  LOADS.forEach(function (L) {
+    var cells = [];
+    for (var k2 = 0; k2 < N; k2++) { var xx = (k2 % NX + 0.5) * H, yy = (Math.floor(k2 / NX) + 0.5) * H; if (mask[k2] && inBox(xx, yy, L.box)) cells.push(k2); }
+    cells.forEach(function (c) { inj[c] -= L.I / cells.length; });
+  });
+  var w = H >= 1 ? 1.94 : 1.975, it = 0, maxd = 1;
+  for (; it < 6000 && maxd > 2e-8; it++) {
+    maxd = 0;
+    for (var jj = 0; jj < NY; jj++) for (var ii = 0; ii < NX; ii++) {
+      var kk = jj * NX + ii; if (!mask[kk] || fixed[kk]) continue;
+      var s = 0, n = 0;
+      if (ii > 0 && mask[kk - 1]) { s += V[kk - 1]; n++; }
+      if (ii < NX - 1 && mask[kk + 1]) { s += V[kk + 1]; n++; }
+      if (jj > 0 && mask[kk - NX]) { s += V[kk - NX]; n++; }
+      if (jj < NY - 1 && mask[kk + NX]) { s += V[kk + NX]; n++; }
+      if (!n) continue;
+      var d = (s + inj[kk] * RS) / n - V[kk]; V[kk] += w * d; if (Math.abs(d) > maxd) maxd = Math.abs(d);
+    }
+  }
+  var Jm = new Float64Array(N), maxDrop = 0;
+  for (var j3 = 0; j3 < NY; j3++) for (var i3 = 0; i3 < NX; i3++) {
+    var k3 = j3 * NX + i3; if (!mask[k3]) continue;
+    var gx = (i3 > 0 && i3 < NX - 1 && mask[k3 - 1] && mask[k3 + 1]) ? (V[k3 + 1] - V[k3 - 1]) / (2 * H) : 0;
+    var gy = (j3 > 0 && j3 < NY - 1 && mask[k3 - NX] && mask[k3 + NX]) ? (V[k3 + NX] - V[k3 - NX]) / (2 * H) : 0;
+    Jm[k3] = Math.hypot(gx, gy) / RS; maxDrop = Math.max(maxDrop, V0 - V[k3]);
+  }
+  return { NX: NX, NY: NY, H: H, mask: mask, V: V, J: Jm, it: it, res: maxd, maxDrop: maxDrop * 1000 };
+}
+var CMAPS = {
+  turbo: [[48,18,59],[70,107,227],[40,170,250],[26,228,182],[113,254,95],[200,239,52],[250,186,57],[246,107,25],[203,42,4],[122,4,3]],
+  jet: [[0,0,140],[0,40,255],[0,200,255],[120,255,130],[255,230,0],[255,90,0],[200,0,0],[120,0,0]],
+  viridis: [[68,1,84],[72,40,120],[62,74,137],[49,104,142],[38,130,142],[31,158,137],[53,183,121],[109,205,89],[180,222,44],[253,231,37]],
+  cividis: [[0,34,78],[18,54,113],[64,77,107],[97,101,111],[124,123,120],[155,148,119],[188,175,111],[222,204,92],[254,232,56]]
+};
+function cmap(st, t) {
+  t = Math.min(1, Math.max(0, t)) * (st.length - 1);
+  var i = Math.min(Math.floor(t), st.length - 2), f = t - i, a = st[i], b = st[i + 1];
+  return [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f];
+}
+function gradCss(st) {
+  return 'linear-gradient(90deg, ' + st.map(function (c, i) { return 'rgb(' + c.join(',') + ') ' + (i / (st.length - 1) * 100).toFixed(1) + '%'; }).join(', ') + ')';
+}
+function toUrl(w, h, px) {
+  var cv = document.createElement('canvas'); cv.width = w; cv.height = h;
+  var ctx = cv.getContext('2d'), im = ctx.createImageData(w, h); im.data.set(px); ctx.putImageData(im, 0, 0);
+  return cv.toDataURL('image/png');
+}
+var Cx = function (re, im) { return { re: re, im: im || 0 }; };
+function cadd(a, b) { return Cx(a.re + b.re, a.im + b.im); }
+function cmul(a, b) { return Cx(a.re * b.re - a.im * b.im, a.re * b.im + a.im * b.re); }
+function cinv(a) { var d = a.re * a.re + a.im * a.im; return Cx(a.re / d, -a.im / d); }
+function cabs(a) { return Math.hypot(a.re, a.im); }
+var MU = 4e-7 * Math.PI, E0 = 8.854e-12, ZT = 8.5e-3;
+var PL = { a: 0.093, b: 0.034, d: 75e-6, er: 4.2, tand: 0.02, xp: 0.068, yp: 0.015, wp: 0.004 };
+var BANKS = [
+  { name: 'U3 VRM', n: 1, vrm: true, R: 0.6e-3, L: 15e-9, c: '#9AA5B5' },
+  { name: 'C1–C2 330 µF', n: 2, C: 330e-6, R: 6e-3, L: 2.2e-9, der: 1.0, c: '#FFB86B' },
+  { name: 'C10–C15 22 µF', n: 6, C: 22e-6, R: 3e-3, L: 0.9e-9, der: 0.86, c: '#6BE3D2' },
+  { name: 'C20–C29 1 µF', n: 10, C: 1e-6, R: 18e-3, L: 0.55e-9, der: 0.9, c: '#C9A7FF' },
+  { name: 'C30–C41 100 nF', n: 12, C: 100e-9, R: 35e-3, L: 0.5e-9, der: 0.95, c: '#FF9ECF' }
+];
+function bankZ(b, w, o) {
+  if (b.vrm) return Cx(b.R / b.n, w * b.L / b.n);
+  var Cc = b.C * Math.min(1, b.der * (o.der || 1));
+  return Cx(b.R / b.n, (w * b.L * (o.esl || 1) - 1 / (w * Cc)) / b.n);
+}
+function zParts(f, o) {
+  o = o || {};
+  var w = 2 * Math.PI * f, Y = Cx(0, 0), ys = [];
+  BANKS.forEach(function (b) { var y = cinv(bankZ(b, w, o)); ys.push(cabs(y)); Y = cadd(Y, y); });
+  var eps = E0 * PL.er * (o.er || 1), Cpl = eps * PL.a * PL.b / PL.d;
+  Y = cadd(Y, Cx(0, w * Cpl));
+  var zl = cinv(Y), k2r = w * w * MU * eps, k2i = -k2r * (PL.tand + 0.004), zm = Cx(0, 0);
+  for (var m = 0; m <= 14; m++) for (var n = 0; n <= 8; n++) {
+    if (!m && !n) continue;
+    var kx = m * Math.PI / PL.a, ky = n * Math.PI / PL.b, chi = (m ? 2 : 1) * (n ? 2 : 1);
+    var sx = m ? Math.sin(kx * PL.wp / 2) / (kx * PL.wp / 2) : 1, sy = n ? Math.sin(ky * PL.wp / 2) / (ky * PL.wp / 2) : 1;
+    var cs = Math.cos(kx * PL.xp) * Math.cos(ky * PL.yp);
+    zm = cadd(zm, cmul(Cx(0, w * MU * PL.d * chi * cs * cs * sx * sx * sy * sy / (PL.a * PL.b)), cinv(Cx(kx * kx + ky * ky - k2r, -k2i))));
+  }
+  return { z: cabs(cadd(zl, zm)), zl: zl, zlA: cabs(zl), zmA: cabs(zm), ys: ys };
+}
+function planeMap(f, st) {
+  var W = 47, Hh = 17, w = 2 * Math.PI * f, eps = E0 * PL.er, k2r = w * w * MU * eps, k2i = -k2r * (PL.tand + 0.004);
+  var zl = zParts(f).zl, modes = [];
+  for (var m = 0; m <= 16; m++) for (var n = 0; n <= 6; n++) {
+    if (!m && !n) continue;
+    var kx = m * Math.PI / PL.a, ky = n * Math.PI / PL.b, chi = (m ? 2 : 1) * (n ? 2 : 1);
+    var sx = m ? Math.sin(kx * PL.wp / 2) / (kx * PL.wp / 2) : 1, sy = n ? Math.sin(ky * PL.wp / 2) / (ky * PL.wp / 2) : 1;
+    var amp = cmul(Cx(0, w * MU * PL.d * chi * Math.cos(kx * PL.xp) * Math.cos(ky * PL.yp) * sx * sy / (PL.a * PL.b)), cinv(Cx(kx * kx + ky * ky - k2r, -k2i)));
+    modes.push([kx, ky, amp]);
+  }
+  var vals = new Float64Array(W * Hh), mn = 1e9, mx = 0;
+  for (var j = 0; j < Hh; j++) for (var i = 0; i < W; i++) {
+    var x = (i + 0.5) / W * PL.a, y = (j + 0.5) / Hh * PL.b, re = zl.re, im = zl.im;
+    for (var q = 0; q < modes.length; q++) { var c = Math.cos(modes[q][0] * x) * Math.cos(modes[q][1] * y); re += modes[q][2].re * c; im += modes[q][2].im * c; }
+    var v = Math.log10(Math.hypot(re, im) + 1e-12); vals[j * W + i] = v; mn = Math.min(mn, v); mx = Math.max(mx, v);
+  }
+  var px = new Uint8ClampedArray(W * Hh * 4);
+  for (var k = 0; k < W * Hh; k++) { var col = cmap(st, (vals[k] - mn) / Math.max(1e-9, mx - mn)); px[k * 4] = col[0]; px[k * 4 + 1] = col[1]; px[k * 4 + 2] = col[2]; px[k * 4 + 3] = 255; }
+  return { url: toUrl(W, Hh, px), ratio: Math.pow(10, mx - mn) };
+}
+var X0 = 64, X1 = 860, Y0 = 16, Y1 = 360;
+function fx(f) { return X0 + (Math.log10(f) - 5) / 4 * (X1 - X0); }
+function fy(z) { var t = (Math.log10(z) + 4) / 5; return Math.min(Y1, Math.max(Y0, Y0 + (1 - t) * (Y1 - Y0))); }
+function fmtF(f) { return f >= 1e9 ? (f / 1e9).toFixed(2) + ' GHz' : f >= 1e6 ? (f / 1e6).toFixed(f < 1e7 ? 2 : 1) + ' MHz' : (f / 1e3).toFixed(0) + ' kHz'; }
+function fmtZ(z) { return z >= 1 ? z.toFixed(2) + ' Ω' : z >= 0.1 ? (z * 1e3).toFixed(0) + ' mΩ' : (z * 1e3).toFixed(2) + ' mΩ'; }
+var CACHE = { dc: null, dc1: null, dcNoRow: null, dcRow1: null, imgs: {}, zf: null, map: {} };
+function computeZ() {
+  var F = [], Z = [], lo = [], hi = [];
+  for (var i = 0; i <= 320; i++) {
+    var f = Math.pow(10, 5 + i * 4 / 320); F.push(f); Z.push(zParts(f).z);
+    var mn = 1e9, mx = 0;
+    [0.8, 1.2].forEach(function (e) { [0.8, 1.1].forEach(function (d) { [0.95, 1.05].forEach(function (r) { var z = zParts(f, { esl: e, der: d, er: r }).z; mn = Math.min(mn, z); mx = Math.max(mx, z); }); }); });
+    lo.push(mn); hi.push(mx);
+  }
+  var cross = null;
+  for (var k = 0; k < F.length && F[k] <= 1e8; k++) if (Z[k] > ZT) { cross = F[k]; break; }
+  var bankZs = BANKS.map(function (b) { return F.map(function (f) { return cabs(bankZ(b, 2 * Math.PI * f, {})); }); });
+  CACHE.zf = { F: F, Z: Z, lo: lo, hi: hi, cross: cross, bankZs: bankZs, z100: zParts(1e8).z, key: '' };
+}
+function buildZ(w, h) {
+  var key = w + 'x' + h, D = CACHE.zf;
+  if (D.key === key) return D;
+  X1 = Math.max(X0 + 200, w - 16); Y1 = Math.max(Y0 + 120, h - 40);
+  var F = D.F, Z = D.Z;
+  var path = function (arr) { return arr.map(function (z, i) { return (i ? 'L' : 'M') + fx(F[i]).toFixed(1) + ' ' + fy(z).toFixed(1); }).join(' '); };
+  D.zD = path(Z);
+  D.bandD = path(D.hi) + ' ' + D.lo.map(function (z, i) { return 'L' + fx(F[i]).toFixed(1) + ' ' + fy(z).toFixed(1); }).reverse().join(' ') + ' Z';
+  var ty = fy(ZT), seg = [];
+  for (var q = 0; q < F.length && F[q] <= 1e8; q++) { if (Z[q] > ZT) seg.push(q); }
+  D.failD = 'M0 0';
+  if (seg.length) {
+    D.failD = 'M' + fx(F[seg[0]]).toFixed(1) + ' ' + ty.toFixed(1);
+    seg.forEach(function (s) { D.failD += ' L' + fx(F[s]).toFixed(1) + ' ' + fy(Z[s]).toFixed(1); });
+    D.failD += ' L' + fx(F[seg[seg.length - 1]]).toFixed(1) + ' ' + ty.toFixed(1) + ' Z';
+  }
+  D.bankPaths = BANKS.map(function (b, bi) { return { c: b.c, d: path(D.bankZs[bi]) }; });
+  var maj = '', min = '';
+  for (var d = 5; d <= 9; d++) { var x = fx(Math.pow(10, d)); maj += 'M' + x.toFixed(1) + ' ' + Y0 + ' L' + x.toFixed(1) + ' ' + Y1 + ' '; if (d < 9) for (var s2 = 2; s2 < 10; s2++) { var xm = fx(s2 * Math.pow(10, d)); min += 'M' + xm.toFixed(1) + ' ' + Y0 + ' L' + xm.toFixed(1) + ' ' + Y1 + ' '; } }
+  for (var e = -4; e <= 1; e++) { var y = fy(Math.pow(10, e)); maj += 'M' + X0 + ' ' + y.toFixed(1) + ' L' + X1 + ' ' + y.toFixed(1) + ' '; }
+  D.gridMaj = maj; D.gridMin = min; D.key = key;
+  return D;
+}
+function planeD() {
+  var d = 'M' + PLANE.map(function (p) { return p[0] + ' ' + p[1]; }).join(' L') + ' Z';
+  ANTI.forEach(function (a) { d += ' M' + (a[0] - a[2]) + ' ' + a[1] + ' a' + a[2] + ' ' + a[2] + ' 0 1 0 ' + (2 * a[2]) + ' 0 a' + a[2] + ' ' + a[2] + ' 0 1 0 ' + (-2 * a[2]) + ' 0 Z'; });
+  return d;
+}
+var PLANE_D = planeD();
+
+
+var CLS = { pwr: { name: 'Power', c: '#D9A441' }, sw: { name: 'Switching', c: '#E07B39' }, hs: { name: 'High speed', c: '#A48BE0' }, rf: { name: 'RF', c: '#E07BAA' }, an: { name: 'Analog', c: '#4FC1B0' }, ls: { name: 'Low speed', c: '#9AA2AD' } };
+function plD(p) { return 'M' + p.map(function (q) { return q[0].toFixed(2) + ' ' + q[1].toFixed(2); }).join(' L'); }
+function plLen(p) { var L = 0; for (var i = 1; i < p.length; i++) L += Math.hypot(p[i][0] - p[i - 1][0], p[i][1] - p[i - 1][1]); return L; }
+var NETS = [];
+function addNet(id, name, grp, cls, layer, w, pts) { NETS.push({ id: id, name: name, grp: grp, cls: cls, layer: layer, w: w, pts: pts, d: pts ? plD(pts) : '', len: pts ? plLen(pts) : 0 }); }
+addNet('core', '+0V85_CORE', null, 'pwr', 'L3', 0, null);
+addNet('sw1', 'SW_BUCK1', null, 'sw', 'L1', 0, null);
+for (var i = 0; i < 16; i++) addNet('dq' + i, 'DDR_DQ' + i, 'ddr_dq', 'hs', 'L1', 0.12, [[64, 9.6 + 0.5 * i], [61, 9.6 + 0.5 * i], [59.5, 9 + 0.55 * i], [57, 9 + 0.55 * i]]);
+addNet('dqsp', 'DDR_DQS_P', 'ddr_dqs', 'hs', 'L1', 0.12, [[64, 18], [57, 18]]);
+addNet('dqsn', 'DDR_DQS_N', 'ddr_dqs', 'hs', 'L1', 0.12, [[64, 18.4], [57, 18.4]]);
+for (var a = 0; a < 10; a++) addNet('ad' + a, 'DDR_A' + a, 'ddr_addr', 'hs', 'L1', 0.12, [[64, 21 + 0.5 * a], [56.5 - 0.9 * a, 21 + 0.5 * a], [56.5 - 0.9 * a, 20]]);
+addNet('usbp', 'USB_D_P', 'usb', 'hs', 'L1', 0.15, [[80, 18.6], [90, 18.6], [91.4, 17.2], [97, 17.2]]);
+addNet('usbn', 'USB_D_N', 'usb', 'hs', 'L1', 0.15, [[80, 19.0], [90.17, 19.0], [91.57, 17.6], [97, 17.6]]);
+['SCK', 'MOSI', 'MISO', 'CS_N'].forEach(function (n, k) { addNet('spi' + k, 'SPI0_' + n, 'spi0', 'ls', 'L1', 0.15, [[66 + 0.8 * k, 27], [66 + 0.8 * k, 29 + 0.6 * k], [58, 29 + 0.6 * k]]); });
+for (var g = 0; g < 4; g++) addNet('led' + g, 'GPIO_LED' + g, 'gpio_led', 'ls', 'L1', 0.15, [[66 + 1.2 * g, 9], [66 + 1.2 * g, 5.5 - 0.7 * g], [22 + 2.5 * g, 5.5 - 0.7 * g]]);
+addNet('rf', 'RF_ANT', null, 'rf', 'L1', 0.6, [[78, 9], [78, 6], [92, 6]]);
+addNet('adc', 'ADC_IN0', null, 'an', 'L4', 0.2, [[3, 36.5], [62.5, 36.5], [62.5, 27]]);
+var SW_D = 'M12.4 15.2 L14.2 15.2 L14.2 22.8 L12.4 22.8 Z';
+var GROUPS = [
+  { id: 'core', leaf: 'core' }, { id: 'sw1', leaf: 'sw1' },
+  { id: 'ddr_dq', name: 'DDR_DQ[0..15]', cls: 'hs', kind: 'bus' },
+  { id: 'ddr_dqs', name: 'DDR_DQS±', cls: 'hs', kind: 'pair' },
+  { id: 'ddr_addr', name: 'DDR_A[0..9]', cls: 'hs', kind: 'bus' },
+  { id: 'usb', name: 'USB_D±', cls: 'hs', kind: 'pair' },
+  { id: 'spi0', name: 'SPI0', cls: 'ls', kind: 'bus' },
+  { id: 'gpio_led', name: 'GPIO_LED[0..3]', cls: 'ls', kind: 'bus' },
+  { id: 'rf', leaf: 'rf' }, { id: 'adc', leaf: 'adc' }
+];
+function netById(id) { for (var i = 0; i < NETS.length; i++) if (NETS[i].id === id) return NETS[i]; return null; }
+function members(gid) { return NETS.filter(function (n) { return n.grp === gid; }); }
+
+var VB = [-8, -5.5, 110, 46.5];
+var LAYERC = { L1: '#C83434', L2: '#7FC87F', L3: '#CE7D2C', L4: '#4D7FC4' };
+var RULER = (function () {
+  var d = '', xs = [], ys = [];
+  for (var x = 0; x <= 100; x++) { var L = x % 10 === 0 ? 2.2 : x % 5 === 0 ? 1.3 : 0.6; d += 'M' + x + ' -1.5 v' + (-L) + ' '; if (x % 10 === 0) xs.push({ x: x, t: String(x) }); }
+  for (var y = 0; y <= 40; y++) { var L2 = y % 10 === 0 ? 2.2 : y % 5 === 0 ? 1.3 : 0.6; d += 'M-2 ' + y + ' h' + (-L2) + ' '; if (y % 10 === 0) ys.push({ y: (y + 0.45).toFixed(2), t: String(y) }); }
+  var g = '';
+  for (var gx = 10; gx < 100; gx += 10) g += 'M' + gx + ' 0 V40 ';
+  for (var gy = 10; gy < 40; gy += 10) g += 'M0 ' + gy + ' H100 ';
+  return { d: d, xs: xs, ys: ys, grid: g };
+})();
+var F10 = 3e8 / (2 * PL.a * Math.sqrt(PL.er));
+function lenStats(list) {
+  var ls = list.map(function (n) { return n.len; }), mn = Math.min.apply(null, ls), mx = Math.max.apply(null, ls);
+  return { mn: mn, mx: mx, txt: 'length ' + mn.toFixed(1) + '–' + mx.toFixed(1) + ' mm · skew ' + (mx - mn).toFixed(1) + ' mm' };
+}
+
+var FOOTPRINTS = [
+  { ref: 'U1', val: 'SoC', pkg: 'BGA-484 · 0.8 mm pitch', box: [64, 9, 80, 27], note: 'Sink 9.0 A on +0V85_CORE' },
+  { ref: 'U5', val: 'FPGA', pkg: 'BGA-121 · 0.8 mm pitch', box: [86, 27, 94, 35], note: 'Sink 2.5 A on +0V85_CORE' },
+  { ref: 'U3', val: 'TPS54620', pkg: 'VQFN-14', box: [6.4, 14.4, 12.4, 24], note: 'Buck regulator · source for +0V85_CORE' },
+  { ref: 'L1', val: '1.0 µH', pkg: 'IND 4.0 × 6.0 mm', box: [14.4, 16, 18.4, 22], note: 'Buck inductor on SW_BUCK1' },
+  { ref: 'U7', val: 'DDR4 x16', pkg: 'FBGA-96', box: [47, 8, 57, 20], note: 'DDR_DQ[0..15], DDR_A[0..9]' },
+  { ref: 'U8', val: 'QSPI flash', pkg: 'WSON-8', box: [52, 28, 58, 32.4], note: 'SPI0 bus' },
+  { ref: 'J1', val: '12 V input', pkg: 'Terminal block 2P', box: [0.6, 15, 4, 25], note: 'Board power input' },
+  { ref: 'J2', val: 'USB-C', pkg: 'USB-C receptacle', box: [97, 15.6, 99.8, 19.2], note: 'USB_D± pair' },
+  { ref: 'J3', val: 'RF out', pkg: 'U.FL', box: [92, 4.4, 95.4, 7.8], note: 'RF_ANT · 50 Ω' },
+  { ref: 'J4', val: 'ADC input', pkg: 'Header 1×2', box: [0.6, 34.6, 3.2, 38.2], note: 'ADC_IN0' },
+  { ref: 'D1', val: 'LED', pkg: '0603', box: [21.4, 4.6, 22.6, 6.4], note: 'GPIO_LED0' },
+  { ref: 'D2', val: 'LED', pkg: '0603', box: [23.9, 3.9, 25.1, 5.7], note: 'GPIO_LED1' },
+  { ref: 'D3', val: 'LED', pkg: '0603', box: [26.4, 3.2, 27.6, 5.0], note: 'GPIO_LED2' },
+  { ref: 'D4', val: 'LED', pkg: '0603', box: [28.9, 2.5, 30.1, 4.3], note: 'GPIO_LED3' }
+];
+var SW_BOX = [12.4, 15.2, 14.2, 22.8];
+function fpByRef(ref) { for (var i = 0; i < FOOTPRINTS.length; i++) if (FOOTPRINTS[i].ref === ref) return FOOTPRINTS[i]; return null; }
+function boxD(b) { return 'M' + b[0] + ' ' + b[1] + ' H' + b[2] + ' V' + b[3] + ' H' + b[0] + ' Z'; }
+function boxDrop(b) {
+  var r = CACHE.dc; if (!r) return null; var m = -1;
+  for (var j = Math.max(0, Math.floor(b[1] / r.H)); j < Math.min(r.NY, Math.ceil(b[3] / r.H)); j++)
+    for (var i = Math.max(0, Math.floor(b[0] / r.H)); i < Math.min(r.NX, Math.ceil(b[2] / r.H)); i++) { var k = j * r.NX + i; if (r.mask[k]) m = Math.max(m, (V0 - r.V[k]) * 1000); }
+  return m < 0 ? null : m;
+}
+var ZMIN = 0.5, ZMAX = 120, RUL_L = 34, RUL_T = 18;
+function niceStep(minMm) { var st = [0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50]; for (var i = 0; i < st.length; i++) if (st[i] >= minMm) return st[i]; return 50; }
+function fmtMm(v, step) { var d = step >= 1 ? 0 : step >= 0.1 ? 1 : 2; return (Math.abs(v) < 1e-9 ? 0 : v).toFixed(d); }
+
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    this.state = { view: 'ir', qty: 'drop', cm: 'turbo', sc: 'pct', thr: true, iso: true, traces: true, silk: true, sel: {}, exp: { ddr_dq: true }, filter: '', hn: null, hover: null, probes: [], solved: !!CACHE.dc, band: true, banks: true, hi: false, zh: null, fpin: 5e7, dock: 'findings', zdock: 'markers', ndock: 'rules', colorBy: 'layer', conf: {}, zoom: 1, cx: 50, cy: 20, tool: 'select', leftOpen: true, rightOpen: true, dockH: 150, dockMin: false, fp: null, hfp: null, pick: null, meas: [] };
+    this.raf = 0;
+    this.vpRef = this.attach('vp'); this.plRef = this.attach('pl');
+    var self = this;
+    this.onWheelNative = function (e) {
+      e.preventDefault(); e.stopPropagation();
+      var g = self.geom; if (!g || self.state.view !== 'ir') return;
+      var rc = e.currentTarget.getBoundingClientRect(), sx = e.clientX - rc.left, sy = e.clientY - rc.top;
+      var dy = e.deltaMode === 1 ? e.deltaY * 18 : e.deltaMode === 2 ? e.deltaY * 400 : e.deltaY;
+      if (e.ctrlKey) dy *= 3;
+      self.zoomAt(g.vbX + sx / g.sk, g.vbY + sy / g.sk, sx, sy, self.state.zoom * Math.exp(-dy * 0.0016));
+    };
+    this.onKeyNative = function (e) {
+      var t = e.target && e.target.tagName; if (t === 'INPUT' || t === 'SELECT' || t === 'TEXTAREA' || e.altKey || e.metaKey || e.ctrlKey) return;
+      if (self.state.view !== 'ir') return;
+      var k = e.key, s = self.state;
+      if (k === 'Home' || k === 'f' || k === 'F') self.fitView();
+      else if (k === '+' || k === '=') self.zoomBy(1.5);
+      else if (k === '-' || k === '_') self.zoomBy(1 / 1.5);
+      else if (k === 'z' || k === 'Z') self.zoomToSel();
+      else if (k === 'Escape') self.setState({ sel: {}, fp: null, pick: null, meas: [] });
+      else if (k === 's' || k === 'S') self.setState({ tool: 'select', meas: [] });
+      else if (k === 'p' || k === 'P') self.setState({ tool: 'probe', meas: [] });
+      else if (k === 'm' || k === 'M') self.setState({ tool: 'measure' });
+      else if (k === 'ArrowLeft' || k === 'ArrowRight' || k === 'ArrowUp' || k === 'ArrowDown') {
+        var g = self.geom; if (!g) return; var st = 80 / g.sk;
+        self.setState({ cx: self.clampX(s.cx + (k === 'ArrowLeft' ? -st : k === 'ArrowRight' ? st : 0)), cy: self.clampY(s.cy + (k === 'ArrowUp' ? -st : k === 'ArrowDown' ? st : 0)) });
+      } else return;
+      e.preventDefault();
+    };
+  }
+  attach(key) {
+    var self = this;
+    return function (el) {
+      if (self['ro_' + key]) { self['ro_' + key].disconnect(); self['ro_' + key] = null; }
+      if (key === 'vp' && self.wheelEl) { self.wheelEl.removeEventListener('wheel', self.onWheelNative); self.wheelEl = null; }
+      if (el && key === 'vp' && el.addEventListener) { el.addEventListener('wheel', self.onWheelNative, { passive: false }); self.wheelEl = el; }
+      if (!el || typeof ResizeObserver === 'undefined') return;
+      var ro = new ResizeObserver(function (ents) {
+        var rc = ents[0].contentRect, w = Math.round(rc.width), h = Math.round(rc.height), cur = self.state[key];
+        if (w > 20 && h > 20 && (!cur || cur.w !== w || cur.h !== h)) { var o = {}; o[key] = { w: w, h: h }; self.setState(o); }
+      });
+      ro.observe(el); self['ro_' + key] = ro;
+    };
+  }
+  componentDidMount() { if (!CACHE.dc) this.runSolve(); if (typeof window !== 'undefined' && window.addEventListener) window.addEventListener('keydown', this.onKeyNative); }
+  componentWillUnmount() { if (typeof window !== 'undefined' && window.removeEventListener) { window.removeEventListener('keydown', this.onKeyNative); if (this.splitMove) { window.removeEventListener('mousemove', this.splitMove); window.removeEventListener('mouseup', this.splitUp); } } if (this.wheelEl) this.wheelEl.removeEventListener('wheel', this.onWheelNative); if (this.raf) cancelAnimationFrame(this.raf); clearTimeout(this.tm); if (this.ro_vp) this.ro_vp.disconnect(); if (this.ro_pl) this.ro_pl.disconnect(); }
+  runSolve() {
+    var self = this;
+    this.tm = setTimeout(function () {
+      var t0 = Date.now(); CACHE.dc1 = solveDC(1, ANTI); var t1 = Date.now(); CACHE.dc = solveDC(0.5, ANTI); var t2 = Date.now();
+      CACHE.dcRow1 = CACHE.dc1; CACHE.dcNoRow = solveDC(1, buildAnti(false));
+      CACHE.ms = [t1 - t0, t2 - t1];
+      CACHE.imgs = {}; computeZ(); self.setState({ solved: true });
+    }, 60);
+  }
+  qkey() { return this.state.qty === 'j' ? 'j' : 'drop'; }
+  quantity() {
+    var r = CACHE.dc, q = new Float64Array(r.V.length), vals = [], isJ = this.qkey() === 'j';
+    for (var k = 0; k < q.length; k++) if (r.mask[k]) { q[k] = isJ ? r.J[k] : (V0 - r.V[k]) * 1000; vals.push(q[k]); }
+    vals.sort(function (a, b) { return a - b; });
+    return { q: q, sorted: vals, max: isJ ? vals[Math.floor(vals.length * 0.995)] : vals[vals.length - 1] };
+  }
+  tOf(v, Q) {
+    var x = Math.min(1, Math.max(0, v / Q.max)), sc = this.state.sc;
+    if (sc === 'lin') return x;
+    if (sc === 'log') return Math.log10(1 + 99 * x) / 2;
+    var a = Q.sorted, lo = 0, hi = a.length - 1;
+    while (lo < hi) { var mid = (lo + hi) >> 1; if (a[mid] < v) lo = mid + 1; else hi = mid; }
+    return lo / (a.length - 1);
+  }
+  vOf(t, Q) {
+    var sc = this.state.sc;
+    if (sc === 'lin') return t * Q.max;
+    if (sc === 'log') return (Math.pow(10, 2 * t) - 1) / 99 * Q.max;
+    return Q.sorted[Math.round(t * (Q.sorted.length - 1))];
+  }
+  heat() {
+    var qk = this.qkey(), key = qk + '|' + this.state.cm + '|' + this.state.sc;
+    if (CACHE.imgs[key]) return CACHE.imgs[key];
+    var r = CACHE.dc, Q = this.quantity(), st = CMAPS[this.state.cm], NX = r.NX, NY = r.NY, N = NX * NY, px = new Uint8ClampedArray(N * 4), self = this;
+    var tv = new Float64Array(N).fill(-1);
+    for (var k = 0; k < N; k++) if (r.mask[k]) tv[k] = self.tOf(Q.q[k], Q);
+    for (var k2 = 0; k2 < N; k2++) {
+      var t = tv[k2];
+      if (t < 0) { var i = k2 % NX, nb = [k2 - 1, k2 + 1, k2 - NX, k2 + NX]; for (var z = 0; z < 4; z++) { var nn = nb[z]; if (nn >= 0 && nn < N && Math.abs((nn % NX) - i) <= 1 && tv[nn] >= 0) { t = tv[nn]; break; } } }
+      if (t < 0) continue;
+      var c = cmap(st, t); px[k2 * 4] = c[0]; px[k2 * 4 + 1] = c[1]; px[k2 * 4 + 2] = c[2]; px[k2 * 4 + 3] = 255;
+    }
+    var thr = qk === 'drop' ? THR_DROP : THR_J, d = '', H = r.H;
+    for (var j = 0; j < NY; j++) for (var ii = 0; ii < NX; ii++) {
+      var kk = j * NX + ii; if (!r.mask[kk]) continue;
+      var a = Q.q[kk] >= thr;
+      if (ii < NX - 1 && r.mask[kk + 1] && (Q.q[kk + 1] >= thr) !== a) d += 'M' + ((ii + 1) * H) + ' ' + (j * H) + 'v' + H;
+      if (j < NY - 1 && r.mask[kk + NX] && (Q.q[kk + NX] >= thr) !== a) d += 'M' + (ii * H) + ' ' + ((j + 1) * H) + 'h' + H;
+    }
+    var ticks = [0, 0.2, 0.4, 0.6, 0.8, 1].map(function (t) { var v = self.vOf(t, Q); return qk === 'drop' ? v.toFixed(v < 10 ? 1 : 0) : v.toFixed(2); });
+    CACHE.imgs[key] = { url: toUrl(NX, NY, px), contour: d, ticks: ticks };
+    return CACHE.imgs[key];
+  }
+  histo() {
+    var key = 'h|' + this.qkey() + '|' + this.state.cm + '|' + this.state.sc;
+    if (CACHE.imgs[key]) return CACHE.imgs[key];
+    var Q = this.quantity(), NB = 24, cnt = new Array(NB).fill(0), a = Q.sorted, self = this, isJ = this.qkey() === 'j', thr = isJ ? THR_J : THR_DROP, over = 0;
+    a.forEach(function (v) { var b = Math.min(NB - 1, Math.floor(v / Q.max * NB)); cnt[b]++; if (v > thr) over++; });
+    var mx = Math.max.apply(null, cnt), st = CMAPS[this.state.cm];
+    var bars = cnt.map(function (n, i) { var h = n / mx * 96, col = cmap(st, self.tOf((i + 0.5) / NB * Q.max, Q)); return { x: (i * 100 / NB + 0.4).toFixed(2), w: (100 / NB - 0.8).toFixed(2), y: (100 - h).toFixed(2), h: h.toFixed(2), c: 'rgb(' + col.map(Math.round).join(',') + ')' }; });
+    var tx = Math.min(100, thr / Q.max * 100), u = isJ ? ' A/mm' : ' mV', f = function (v) { return isJ ? v.toFixed(2) : v.toFixed(1); };
+    var pq = function (q) { return a[Math.round(q * (a.length - 1))]; };
+    CACHE.imgs[key] = { bars: bars, thrD: tx < 100 ? 'M' + tx.toFixed(2) + ' 0 V100' : 'M0 0', max: f(Q.max) + u, txt: 'median ' + f(pq(0.5)) + u + ' · p95 ' + f(pq(0.95)) + u + '\n' + (over / a.length * 100).toFixed(0) + ' % of plane area above ' + f(thr) + u };
+    return CACHE.imgs[key];
+  }
+  clampX(x) { return Math.max(-8, Math.min(108, x)); }
+  clampY(y) { return Math.max(-8, Math.min(48, y)); }
+  zoomAt(px, py, sx, sy, z) {
+    var g = this.geom; if (!g) return; z = Math.max(ZMIN, Math.min(ZMAX, z));
+    var sk2 = g.skFit * z, vx = px - sx / sk2, vy = py - sy / sk2;
+    this.setState({ zoom: z, cx: this.clampX(vx + g.ocx / sk2), cy: this.clampY(vy + g.ocy / sk2) });
+  }
+  zoomBy(f) { var g = this.geom; if (!g) return; this.zoomAt(g.vbX + g.ocx / g.sk, g.vbY + g.ocy / g.sk, g.ocx, g.ocy, this.state.zoom * f); }
+  fitView() { this.setState({ zoom: 1, cx: 50, cy: 20 }); }
+  zoomToBox(b) {
+    var g = this.geom; if (!g || !b) return; var m = 1.5, bw = Math.max(2, b[2] - b[0] + 2 * m), bh = Math.max(2, b[3] - b[1] + 2 * m);
+    var z = Math.max(ZMIN, Math.min(ZMAX, Math.min(g.wEff / bw, g.hEff / bh) / g.skFit));
+    this.setState({ zoom: z, cx: (b[0] + b[2]) / 2, cy: (b[1] + b[3]) / 2 });
+  }
+  selBox() {
+    var s = this.state, b = null, add = function (x0, y0, x1, y1) { b = b ? [Math.min(b[0], x0), Math.min(b[1], y0), Math.max(b[2], x1), Math.max(b[3], y1)] : [x0, y0, x1, y1]; };
+    if (s.fp) { var F = fpByRef(s.fp); if (F) add(F.box[0], F.box[1], F.box[2], F.box[3]); }
+    NETS.forEach(function (n) {
+      if (!s.sel[n.id]) return;
+      if (n.pts) n.pts.forEach(function (q) { add(q[0] - n.w, q[1] - n.w, q[0] + n.w, q[1] + n.w); });
+      else if (n.id === 'core') PLANE.forEach(function (q) { add(q[0], q[1], q[0], q[1]); });
+      else if (n.id === 'sw1') add(SW_BOX[0], SW_BOX[1], SW_BOX[2], SW_BOX[3]);
+    });
+    return b;
+  }
+  zoomToSel() { var b = this.selBox(); if (b) this.zoomToBox(b); }
+  fpAt(x, y) {
+    var best = null, ba = 1e9;
+    FOOTPRINTS.forEach(function (f) { var b = f.box; if (x >= b[0] && x <= b[2] && y >= b[1] && y <= b[3]) { var a = (b[2] - b[0]) * (b[3] - b[1]); if (a < ba) { ba = a; best = f; } } });
+    return best;
+  }
+  hitAt(x, y) {
+    if (x < 0 || x > 100 || y < 0 || y > 40) return null;
+    var f = this.fpAt(x, y); if (f) return { kind: 'fp', ref: f.ref };
+    if (x >= SW_BOX[0] && x <= SW_BOX[2] && y >= SW_BOX[1] && y <= SW_BOX[3]) return { kind: 'shape', net: 'sw1' };
+    var sp = this.sample(x, y), on = sp ? !sp.off : inPoly(x, y, PLANE);
+    return on ? { kind: 'zone', net: 'core' } : null;
+  }
+  onBoardClick(e) {
+    if (this.justDragged) { this.justDragged = false; return; }
+    var s = this.state, p = this.svgPt(e, this.vbNow || VB), add = e.shiftKey || e.ctrlKey || e.metaKey;
+    if (s.tool === 'probe') { if (p.x < 0 || p.x > 100 || p.y < 0 || p.y > 40) return; this.setState({ probes: s.probes.concat([{ x: p.x, y: p.y }]).slice(-4), dock: 'probes', dockMin: false }); return; }
+    if (s.tool === 'measure') { this.setState({ meas: s.meas.length >= 2 ? [{ x: p.x, y: p.y }] : s.meas.concat([{ x: p.x, y: p.y }]) }); return; }
+    var h = this.hitAt(p.x, p.y);
+    if (!h) { if (!add) this.setState({ sel: {}, fp: null, pick: null }); return; }
+    if (h.kind === 'fp') { this.setState({ fp: add && s.fp === h.ref ? null : h.ref, pick: 'fp', sel: add ? s.sel : {} }); return; }
+    var sel = add ? Object.assign({}, s.sel) : {};
+    if (add && s.sel[h.net]) delete sel[h.net]; else sel[h.net] = true;
+    this.setState({ sel: sel, fp: add ? s.fp : null, pick: h.kind });
+  }
+  sample(x, y) {
+    var r = CACHE.dc; if (!r) return null;
+    var i = Math.floor(x / r.H), j = Math.floor(y / r.H);
+    if (i < 0 || j < 0 || i >= r.NX || j >= r.NY) return null;
+    var k = j * r.NX + i; if (!r.mask[k]) return { off: true };
+    return { drop: (V0 - r.V[k]) * 1000, v: r.V[k], j: r.J[k] };
+  }
+  svgPt(e, vb) {
+    var svg = e.currentTarget, m = svg.getScreenCTM ? svg.getScreenCTM() : null;
+    if (m && svg.createSVGPoint) { var pt = svg.createSVGPoint(); pt.x = e.clientX; pt.y = e.clientY; var q = pt.matrixTransform(m.inverse()); return { x: q.x, y: q.y }; }
+    var rc = svg.getBoundingClientRect();
+    return { x: vb[0] + (e.clientX - rc.left) / rc.width * vb[2], y: vb[1] + (e.clientY - rc.top) / rc.height * vb[3] };
+  }
+  idsOf(gid) { var g = GROUPS.filter(function (x) { return x.id === gid; })[0]; return g && g.leaf ? [g.leaf] : members(gid).map(function (n) { return n.id; }); }
+  renderVals() {
+    var s = this.state, self = this, solved = !!(s.solved && CACHE.dc), r = CACHE.dc;
+    var seg = function (cur, val, label, key) { var on = cur === val; return { label: label, bg: on ? '#2F4A66' : 'transparent', fg: on ? '#EAF4FF' : '#9AA2AD', pick: function () { var o = {}; o[key] = val; self.setState(o); } }; };
+    var tabSt = function (on) { return on ? { bg: '#131518', fg: '#EEF1F4', line: '#6CB6FF' } : { bg: 'transparent', fg: '#9AA2AD', line: 'transparent' }; };
+    var dockSt = function (cur, val, label, key) { var on = cur === val; return { label: label, on: on, bg: on ? '#16181C' : 'transparent', fg: on ? '#EEF1F4' : '#9AA2AD', pick: function () { var o = {}; o[key] = val; self.setState(o); } }; };
+    var sel = s.sel, anySel = Object.keys(sel).length > 0, dimOthers = s.iso && anySel;
+    var setSel = function (ids, only) { var n = only ? {} : Object.assign({}, sel); var all = ids.every(function (i) { return sel[i]; }); ids.forEach(function (i) { if (all && !only) delete n[i]; else n[i] = true; }); self.setState({ sel: n, fp: null, pick: null }); };
+    var fil = s.filter.trim().toUpperCase(), ncol = function (n) { return s.colorBy === 'layer' ? LAYERC[n.layer] : CLS[n.cls].c; };
+    var treeRows = [];
+    GROUPS.forEach(function (g) {
+      var hov = s.hn;
+      if (g.leaf) {
+        var n = netById(g.leaf); if (fil && n.name.toUpperCase().indexOf(fil) < 0) return;
+        var on = !!sel[n.id];
+        treeRows.push({ pad: 4, isGroup: false, isLeaf: true, name: n.name, meta: n.layer + ' · ' + CLS[n.cls].name, c: ncol(n), on: on, fg: on ? '#FFFFFF' : '#C5CAD1', boxBg: on ? '#6CB6FF' : 'transparent', boxBd: on ? '#6CB6FF' : '#4A5059', bg: hov === n.id ? '#24313F' : 'transparent', toggleSel: function () { setSel([n.id], false); }, toggleExp: null, chev: '', expLabel: '' });
+        return;
+      }
+      var ms = members(g.id), gm = fil ? ms.filter(function (m) { return m.name.toUpperCase().indexOf(fil) >= 0; }) : ms;
+      if (fil && g.name.toUpperCase().indexOf(fil) < 0 && !gm.length) return;
+      if (fil && g.name.toUpperCase().indexOf(fil) >= 0) gm = ms;
+      var cnt = ms.filter(function (m) { return sel[m.id]; }).length, all = cnt === ms.length, part = cnt > 0 && !all, open = !!s.exp[g.id] || (fil && gm.length && gm.length < ms.length);
+      treeRows.push({ pad: 4, isGroup: true, isLeaf: false, name: g.name, meta: (g.kind === 'pair' ? 'diff pair' : ms.length + ' nets') + (part ? ' · ' + cnt + ' sel' : ''), c: s.colorBy === 'layer' ? LAYERC.L1 : CLS[g.cls].c, on: all, fg: cnt ? '#FFFFFF' : '#C5CAD1', boxBg: all ? '#6CB6FF' : part ? '#2F5A85' : 'transparent', boxBd: cnt ? '#6CB6FF' : '#4A5059', bg: ms.some(function (m) { return m.id === hov; }) ? '#24313F' : 'transparent', toggleSel: function () { setSel(ms.map(function (m) { return m.id; }), false); }, toggleExp: function () { var e = Object.assign({}, s.exp); e[g.id] = !e[g.id]; self.setState({ exp: e }); }, chev: open ? 'M2 3.5 L5 6.5 L8 3.5' : 'M3.5 2 L6.5 5 L3.5 8', expLabel: (open ? 'Collapse ' : 'Expand ') + g.name });
+      if (open) gm.forEach(function (m) {
+        var on2 = !!sel[m.id];
+        treeRows.push({ pad: 26, isGroup: false, isLeaf: true, name: m.name, meta: m.len.toFixed(1) + ' mm', c: ncol(m), on: on2, fg: on2 ? '#FFFFFF' : '#B8BEC7', boxBg: on2 ? '#6CB6FF' : 'transparent', boxBd: on2 ? '#6CB6FF' : '#4A5059', bg: hov === m.id ? '#24313F' : 'transparent', toggleSel: function () { setSel([m.id], false); }, toggleExp: null, chev: '', expLabel: '' });
+      });
+    });
+    var traces = !s.traces ? [] : NETS.filter(function (n) { return n.pts; }).map(function (n) {
+      var base = n.layer === 'L4' ? 0.7 : 0.9, o = dimOthers && !sel[n.id] ? 0.12 : (s.hn === n.id ? 1 : base);
+      return { d: n.d, c: ncol(n), w: (n.w + (s.hn === n.id ? 0.08 : 0)).toFixed(2), o: o, dash: s.colorBy === 'cls' && n.layer === 'L4' ? '0.7 0.45' : 'none', enter: function () { if (!self.drag) self.setState({ hn: n.id }); }, leave: function () { self.setState({ hn: null }); }, click: function (e) { e.stopPropagation(); if (self.justDragged) { self.justDragged = false; return; } if (s.tool !== 'select') { self.onBoardClick(e); return; } setSel([n.id], !(e.shiftKey || e.ctrlKey || e.metaKey)); self.setState({ pick: 'track' }); }, dbl: function (e) { e.stopPropagation(); if (s.tool !== 'select') return; if (n.grp) { setSel(members(n.grp).map(function (m) { return m.id; }), true); self.setState({ pick: 'track' }); } } };
+    });
+    var vp = s.vp || { w: 880, h: 380 }, legW = s.qty === 'layout' ? 0 : 92, wEff = Math.max(60, vp.w - RUL_L - legW), hEff = Math.max(60, vp.h - RUL_T);
+    var skFit = Math.min(wEff / 106, hEff / 46), sk = skFit * s.zoom, u = 1 / sk, ocx = RUL_L + wEff / 2, ocy = RUL_T + hEff / 2;
+    var vbW = vp.w / sk, vbH = vp.h / sk, vbX = s.cx - ocx / sk, vbY = s.cy - ocy / sk;
+    this.geom = { skFit: skFit, sk: sk, ocx: ocx, ocy: ocy, vbX: vbX, vbY: vbY, vbW: vbW, vbH: vbH, wEff: wEff, hEff: hEff };
+    var hiTraces = NETS.filter(function (n) { return n.pts && sel[n.id]; }).map(function (n) { return { d: n.d, w: (n.w + 1.6 * u).toFixed(3), halo: (n.w + 6 * u).toFixed(3) }; });
+    var selNets = NETS.filter(function (n) { return sel[n.id]; }), selTitle = 'Nothing selected', selSub = 'Pick nets or buses on the left,\nor click a trace on the board.';
+    if (selNets.length) {
+      var grpHit = GROUPS.filter(function (g) { if (g.leaf) return false; var ids = members(g.id).map(function (m) { return m.id; }); return ids.length === selNets.length && ids.every(function (i) { return sel[i]; }); })[0];
+      var routed = selNets.filter(function (n) { return n.pts; });
+      if (selNets.length === 1 && selNets[0].id === 'core') { var cells = 0; if (r) for (var k = 0; k < r.mask.length; k++) cells += r.mask[k]; selTitle = '+0V85_CORE · copper pour'; selSub = 'Zone on L3 In2.Cu · Power' + (r ? '\narea ≈ ' + (cells * r.H * r.H).toFixed(0) + ' mm² · 11.5 A total\nworst drop ' + r.maxDrop.toFixed(1) + ' mV at U1' : ''); }
+      else if (grpHit) { selTitle = grpHit.name; selSub = selNets.length + ' nets · L1 · ' + CLS[grpHit.cls].name + '\n' + lenStats(selNets).txt; }
+      else if (selNets.length === 1) { var one = selNets[0]; selTitle = one.name; selSub = one.layer + ' · ' + CLS[one.cls].name + (one.pts ? '\nlength ' + one.len.toFixed(1) + ' mm · width ' + one.w.toFixed(2) + ' mm' : '\ncopper shape at U3 switch pin'); }
+      else { selTitle = selNets.length + ' nets selected'; selSub = selNets.slice(0, 3).map(function (n) { return n.name; }).join(', ') + (selNets.length > 3 ? ', …' : '') + (routed.length > 1 ? '\n' + lenStats(routed).txt : ''); }
+    }
+    var selFp = s.fp ? fpByRef(s.fp) : null;
+    if (selFp) { var fd = boxDrop(selFp.box); selTitle = selFp.ref + ' · ' + selFp.val; selSub = 'Footprint · F.Cu · ' + selFp.pkg + '\n' + selFp.note + (fd !== null && /0V85/.test(selFp.note) ? '\nworst plane drop under part ' + fd.toFixed(1) + ' mV' : ''); }
+    var VBn = [vbX, vbY, vbW, vbH]; this.vbNow = VBn;
+    var minor = niceStep(7 / sk), mant = Math.round(minor / Math.pow(10, Math.floor(Math.log10(minor) + 1e-9))), major = minor * (mant === 5 ? 2 : 5);
+    var rtD = '', rtL = [], rlD = '', rlL = [];
+    for (var ti = Math.ceil((vbX + RUL_L / sk) / minor); ti * minor <= vbX + vbW; ti++) { var xv = ti * minor, sxp = (xv - vbX) * sk, isM = Math.abs(xv / major - Math.round(xv / major)) < 1e-6, isH = !isM && major / minor === 10 && Math.abs(xv / (major / 2) - Math.round(xv / (major / 2))) < 1e-6; rtD += 'M' + sxp.toFixed(1) + ' 17 v' + (isM ? -9 : isH ? -6 : -3.5) + ' '; if (isM && sxp > RUL_L + 4) rtL.push({ x: (sxp + 3).toFixed(1), t: fmtMm(xv, major) }); }
+    for (var tj = Math.ceil((vbY + RUL_T / sk) / minor); tj * minor <= vbY + vbH; tj++) { var yv = tj * minor, syp = (yv - vbY) * sk, isM2 = Math.abs(yv / major - Math.round(yv / major)) < 1e-6, isH2 = !isM2 && major / minor === 10 && Math.abs(yv / (major / 2) - Math.round(yv / (major / 2))) < 1e-6; rlD += 'M33 ' + syp.toFixed(1) + ' h' + (isM2 ? -9 : isH2 ? -6 : -3.5) + ' '; if (isM2 && syp > RUL_T + 8) rlL.push({ y: (syp + 3.2).toFixed(1), t: fmtMm(yv, major) }); }
+    var Zd = CACHE.zf ? buildZ((s.pl || { w: 880, h: 400 }).w, (s.pl || { w: 880, h: 400 }).h) : null, plW = (s.pl || { w: 880 }).w, plH = (s.pl || { h: 400 }).h;
+    var hg = solved ? this.histo() : { bars: [], thrD: 'M0 0', max: '', txt: 'Solving…' };
+    var layout = s.qty === 'layout', H = solved && !layout ? this.heat() : { url: '', contour: '', ticks: ['', '', '', '', '', ''] };
+    var maxDrop = solved ? r.maxDrop : 0, hv = s.hover, smp = hv ? this.sample(hv.x, hv.y) : null, isJ = s.qty === 'j';
+    var roMain = 'Hover the board', roSub = s.tool === 'probe' ? 'Click on copper to place a probe (max 4).' : s.tool === 'measure' ? 'Click two points to measure.' : 'Click a trace, pour or part to select it.\nShift+click adds. Double-click a trace for its bus.', roColor = '#EEF1F4';
+    if (smp && !smp.off) { roMain = isJ ? smp.j.toFixed(2) + ' A/mm' : smp.drop.toFixed(2) + ' mV'; roColor = (isJ ? smp.j > THR_J : smp.drop > THR_DROP) ? '#FF8F87' : '#EEF1F4'; roSub = (smp.drop / (V0 * 10)).toFixed(2) + ' % of rail · V ' + smp.v.toFixed(4) + ' V\nJ ' + smp.j.toFixed(2) + ' A/mm · L3 +0V85_CORE'; }
+    else if (smp && smp.off) { roMain = 'Off copper'; roColor = '#8A929C'; roSub = 'Antipad, cutout or other net on L3.'; }
+    var probes = s.probes.map(function (p, i) {
+      var sp = self.sample(p.x, p.y), val = sp && !sp.off ? (isJ ? sp.j.toFixed(2) + ' A/mm' : sp.drop.toFixed(1) + ' mV') : 'off Cu';
+      var label = 'P' + (i + 1) + ' ' + val, lw = (label.length * 6.7 + 9) * u, lx = (p.x - vbX) * sk + 10 + lw * sk > vp.w - 12 ? p.x - 10 * u - lw : p.x + 10 * u;
+      return { cross: 'M' + (p.x - 7 * u) + ' ' + p.y + ' h' + (14 * u) + ' M' + p.x + ' ' + (p.y - 7 * u) + ' v' + (14 * u), label: label, lw: lw, lh: 18 * u, fs: 11 * u, lx: lx, ly: p.y - 9 * u, tx: lx + 4.5 * u, ty: p.y + 3.8 * u, row: 'P' + (i + 1) + '   x ' + p.x.toFixed(2) + '   y ' + p.y.toFixed(2) + ' mm   ' + val };
+    });
+    var conv = solved ? Math.abs(CACHE.dc1.maxDrop - r.maxDrop) / r.maxDrop * 100 : 0, rowCost = solved ? CACHE.dcRow1.maxDrop - CACHE.dcNoRow.maxDrop : 0;
+    var jPeak = 0; if (solved) for (var k3 = 0; k3 < r.J.length; k3++) if (r.mask[k3]) jPeak = Math.max(jPeak, r.J[k3]);
+    var nodes = function (rr) { var c = 0; for (var q = 0; q < rr.mask.length; q++) c += rr.mask[q]; return c; };
+    var n1 = solved ? nodes(CACHE.dc1) : 0, n2 = solved ? nodes(r) : 0, ms = CACHE.ms || [0, 0];
+    var Z = CACHE.zf, fsel = s.zh ? s.zh.f : s.fpin, zp = solved && Z ? zParts(fsel) : null, dom = '—';
+    if (zp) { if (zp.zmA > zp.zlA) dom = 'plane spreading L / cavity'; else { var bi = 0; zp.ys.forEach(function (y, i) { if (y > zp.ys[bi]) bi = i; }); dom = BANKS[bi].name; } }
+    var mapKey = fsel.toFixed(0) + s.cm, mp = zp ? (CACHE.map[mapKey] || (CACHE.map = {}, CACHE.map[mapKey] = planeMap(fsel, CMAPS[s.cm]))) : { url: '', ratio: 1 };
+    var margin = zp ? 20 * Math.log10(ZT / zp.z) : 0, shares = [];
+    if (zp) {
+      var cpl = E0 * PL.er * PL.a * PL.b / PL.d, yPl = 2 * Math.PI * fsel * cpl, tot = yPl + zp.ys.reduce(function (a, b) { return a + b; }, 0);
+      shares = BANKS.map(function (b, i) { return { name: b.name, c: b.c, v: zp.ys[i] / tot }; }).concat([{ name: 'Plane C ' + (cpl * 1e9).toFixed(2) + ' nF', c: '#6CB6FF', v: yPl / tot }]).map(function (x) { return { name: x.name, c: x.c, pct: (x.v * 100).toFixed(1), txt: '≈ ' + (x.v * 100).toFixed(0) + ' %' }; });
+    }
+    var mk = function (id, f) { var z = zParts(f).z, x = fx(f), y = fy(z); return { id: id, x: x.toFixed(1), ly: (y - 18).toFixed(1), tri: 'M' + x.toFixed(1) + ' ' + (y - 4).toFixed(1) + ' l-5 -9 h10 z', z: z }; };
+    var markers = Z ? [mk('M1', Z.cross), mk('M2', 1e8), mk('M3', F10)] : [];
+    var sw = function (key) { return function () { var o = {}; o[key] = !s[key]; self.setState(o); }; };
+    var hlFor = function (gid, qty) { return function () { var ids = self.idsOf(gid), n = {}; ids.forEach(function (i) { n[i] = true; }); self.setState({ sel: n, iso: true, view: 'ir', qty: qty, traces: true }); }; };
+    var hl = {}; GROUPS.forEach(function (g) { hl[g.id] = hlFor(g.id, g.id === 'core' ? 'drop' : 'layout'); });
+    var hn = s.hn ? netById(s.hn) : null;
+    var mA = s.meas[0], mB = s.meas[1] || (s.tool === 'measure' && hv ? hv : null), measTxt = '', mLx = 0, mLy = 0, mLw = 0;
+    if (mA && mB) { var mdx = mB.x - mA.x, mdy = mB.y - mA.y; measTxt = Math.hypot(mdx, mdy).toFixed(3) + ' mm  Δx ' + mdx.toFixed(2) + '  Δy ' + mdy.toFixed(2); mLw = (measTxt.length * 6.7 + 10) * u; mLx = (mA.x + mB.x) / 2 + 8 * u; mLy = (mA.y + mB.y) / 2 - 24 * u; }
+    var tip = null;
+    if (hv && !self.drag && s.view === 'ir' && hv.sx !== undefined) {
+      var vtxt = smp && !smp.off ? (isJ ? smp.j.toFixed(2) + ' A/mm' : smp.drop.toFixed(2) + ' mV drop') + ' · J ' + smp.j.toFixed(2) + ' A/mm' : '';
+      if (hn) tip = { t: hn.name, c: s.colorBy === 'layer' ? LAYERC[hn.layer] : CLS[hn.cls].c, sub: 'Track · ' + hn.layer + ' · ' + CLS[hn.cls].name + (hn.pts ? ' · w ' + hn.w.toFixed(2) + ' mm' : '') };
+      else if (s.hfp) { var HF = fpByRef(s.hfp); tip = { t: HF.ref + ' · ' + HF.val, c: '#F2EDA1', sub: HF.pkg + (vtxt ? '\n' + vtxt : '') }; }
+      else { var hh = self.hitAt(hv.x, hv.y); if (hh && hh.kind === 'shape') tip = { t: 'SW_BUCK1', c: s.colorBy === 'layer' ? LAYERC.L1 : CLS.sw.c, sub: 'Copper shape · L1 · Switching' }; else if (hh && hh.kind === 'zone') tip = { t: '+0V85_CORE', c: LAYERC.L3, sub: 'Zone · L3 In2.Cu' + (vtxt ? '\n' + vtxt : '') }; }
+    }
+    var tipX = hv && hv.sx !== undefined ? (hv.sx + 236 > vp.w ? hv.sx - 226 : hv.sx + 16) : 0, tipY = hv && hv.sy !== undefined ? (hv.sy + 70 > vp.h ? hv.sy - 54 : hv.sy + 18) : 0;
+    return {
+      measTxt: measTxt, measLx: mLx, measLy: mLy, measLw: mLw, measLh: 18 * u, measFs: 11 * u, measTx: mLx + 5 * u, measTy: mLy + 12.6 * u,
+      tipOn: !!tip, tipTitle: tip ? tip.t : '', tipSub: tip ? tip.sub : '', tipC: tip ? tip.c : 'transparent', tipX: Math.round(tipX), tipY: Math.round(tipY),
+      isNets: s.view === 'nets', isIr: s.view === 'ir', isZf: s.view === 'zf',
+      tabNets: tabSt(s.view === 'nets'), tabIr: tabSt(s.view === 'ir'), tabZf: tabSt(s.view === 'zf'),
+      goNets: function () { self.setState({ view: 'nets' }); }, goIr: function () { self.setState({ view: 'ir' }); }, goZf: function () { self.setState({ view: 'zf' }); },
+      rerun: function () { self.setState({ solved: false }); CACHE.dc = null; CACHE.map = {}; self.runSolve(); },
+      rerunLabel: solved ? 'Run' : 'Solving…', solving: !solved,
+      treeRows: treeRows, selCountTxt: selNets.length ? selNets.length + ' selected' : '',
+      onFilter: function (e) { self.setState({ filter: e.target.value || '' }); },
+      clearSel: function () { self.setState({ sel: {} }); },
+      ovIso: s.iso, ovTraces: s.traces, ovSilk: s.silk, thr: s.thr,
+      toggleIso: sw('iso'), toggleTraces: sw('traces'), toggleSilk: sw('silk'), toggleThr: sw('thr'),
+      cmVal: s.cm, scVal: s.sc,
+      hist: hg.bars, histThrD: hg.thrD, histMax: hg.max, histTxt: hg.txt,
+      onCm: function (e) { self.setState({ cm: e.target.value }); }, onSc: function (e) { self.setState({ sc: e.target.value }); },
+      selList: selNets.map(function (n) { return { name: n.name, c: ncol(n), meta: n.pts ? n.len.toFixed(1) + ' mm' : n.layer }; }),
+      shares: shares,
+      classCounts: [['Power', 'pwr', 3], ['Switching', 'sw', 1], ['High speed', 'hs', 30], ['RF', 'rf', 1], ['Analog', 'an', 1], ['Low speed', 'ls', 8]].map(function (a) { return { name: a[0], c: CLS[a[1]].c, n: a[2] + (a[2] === 1 ? ' net' : ' nets') }; }),
+      nDockTabs: [dockSt(s.ndock, 'rules', 'Classification rules', 'ndock'), dockSt(s.ndock, 'fetch', 'Model fetch log', 'ndock')],
+      nDockRules: s.ndock === 'rules', nDockFetch: s.ndock === 'fetch',
+      qtyOpts: [seg(s.qty, 'layout', 'Layout only', 'qty'), seg(s.qty, 'drop', 'Voltage drop', 'qty'), seg(s.qty, 'j', 'Current density', 'qty')],
+      cmOpts: [seg(s.cm, 'turbo', 'Turbo', 'cm'), seg(s.cm, 'jet', 'Jet', 'cm'), seg(s.cm, 'viridis', 'Viridis', 'cm'), seg(s.cm, 'cividis', 'Cividis', 'cm')],
+      scOpts: [seg(s.sc, 'lin', 'Linear', 'sc'), seg(s.sc, 'log', 'Log', 'sc'), seg(s.sc, 'pct', 'Percentile', 'sc')],
+      planeD: PLANE_D, gridD: RULER.grid, rtD: rtD, rtL: rtL, rlD: rlD, rlL: rlL,
+      vpRef: this.vpRef, plRef: this.plRef,
+      vbStr: vbX.toFixed(3) + ' ' + vbY.toFixed(3) + ' ' + vbW.toFixed(3) + ' ' + vbH.toFixed(3),
+      wsD: 'M' + vbX.toFixed(2) + ' ' + vbY.toFixed(2) + ' h' + vbW.toFixed(2) + ' v' + vbH.toFixed(2) + ' h' + (-vbW).toFixed(2) + ' Z',
+      rulerBgD: 'M' + vbX.toFixed(2) + ' ' + vbY.toFixed(2) + ' h' + vbW.toFixed(2) + ' v4 h' + (-vbW).toFixed(2) + ' Z M' + vbX.toFixed(2) + ' ' + (vbY + 4).toFixed(2) + ' h6 v' + (vbH - 4).toFixed(2) + ' h-6 Z',
+      mmX: (vbX + 0.5).toFixed(2), mmY: (vbY + 3).toFixed(2),
+      plVb: '0 0 ' + plW + ' ' + plH, plFrameW: (X1 - X0).toFixed(1), plFrameH: (Y1 - Y0).toFixed(1), plX1: X1.toFixed(1), plY1: Y1.toFixed(1), x100: fx(1e8).toFixed(1), plMidX: ((X0 + X1) / 2).toFixed(1), plCapY: (Y1 + 34).toFixed(1),
+      planeOpacity: layout ? (dimOthers && !sel.core ? 0.12 : 0.42) : 1,
+      heatUrl: H.url, heatOpacity: layout ? 0 : (dimOthers && !sel.core ? 0.32 : 1),
+      contourD: !layout && s.thr && H.contour ? H.contour : 'M0 0',
+      silkOpacity: dimOthers ? 0.45 : 1, swD: SW_D, swFill: s.colorBy === 'layer' ? LAYERC.L1 : CLS.sw.c,
+      colorBy: s.colorBy, onColorBy: function (e) { self.setState({ colorBy: e.target.value }); }, swOpacity: dimOthers && !sel.sw1 ? 0.12 : 0.8,
+      traces: traces, hiTraces: hiTraces, hiPlaneD: sel.core ? PLANE_D : 'M0 0', hiSwD: sel.sw1 ? SW_D : 'M0 0',
+      viewSub: '+0V85_CORE · U3 → U1 9 A, U5 2.5 A',
+      showLegend: !layout, legendGrad: gradCss(CMAPS[s.cm]).replace('90deg', '0deg'), ticksDesc: H.ticks.slice().reverse(),
+      legendTitle: isJ ? 'J  [A/mm]' : 'Drop  [mV]',
+      scaleNote: s.sc === 'pct' ? 'percentile' : s.sc === 'log' ? 'log' : 'linear',
+      onVpDown: function (e) { if (e.button > 2) return; self.drag = { x0: e.clientX, y0: e.clientY, cx0: s.cx, cy0: s.cy, moved: false, b: e.button }; if (e.button !== 0 && e.preventDefault) e.preventDefault(); },
+      onVpUp: function () { var d = self.drag; self.drag = null; if (d && d.moved) { self.justDragged = true; setTimeout(function () { self.justDragged = false; }, 0); self.setState({ panning: false }); } },
+      onVpCtx: function (e) { if (e.preventDefault) e.preventDefault(); },
+      onVpDbl: function (e) { var p = self.svgPt(e, self.vbNow || VB), g = self.geom, rc = e.currentTarget.getBoundingClientRect(); if (s.tool === 'select' && g) self.zoomAt(p.x, p.y, e.clientX - rc.left, e.clientY - rc.top, s.zoom * 2); },
+      onHeatMove: function (e) {
+        var d = self.drag, g = self.geom;
+        if (d && g) { var dx = e.clientX - d.x0, dy = e.clientY - d.y0; if (!d.moved && Math.abs(dx) + Math.abs(dy) > 4) d.moved = true; if (d.moved) { var ncx = self.clampX(d.cx0 - dx / g.sk), ncy = self.clampY(d.cy0 - dy / g.sk); if (self.raf) cancelAnimationFrame(self.raf); self.raf = requestAnimationFrame(function () { self.setState({ cx: ncx, cy: ncy, hover: null, panning: true }); }); return; } }
+        var p = self.svgPt(e, self.vbNow || VB), rc = e.currentTarget.getBoundingClientRect(); p.sx = e.clientX - rc.left; p.sy = e.clientY - rc.top;
+        var f = self.fpAt(p.x, p.y), hf = f ? f.ref : null;
+        if (self.raf) cancelAnimationFrame(self.raf); self.raf = requestAnimationFrame(function () { self.setState({ hover: p, hfp: hf }); });
+      },
+      onHeatLeave: function () { self.drag = null; if (self.raf) cancelAnimationFrame(self.raf); self.setState({ hover: null, hfp: null, panning: false }); },
+      onHeatClick: function (e) { self.onBoardClick(e); },
+      clearProbes: function () { self.setState({ probes: [] }); },
+      hoverOn: !!(hv && !self.drag),
+      crossD: hv ? 'M' + vbX.toFixed(3) + ' ' + hv.y.toFixed(3) + ' H' + (vbX + vbW).toFixed(3) + ' M' + hv.x.toFixed(3) + ' ' + vbY.toFixed(3) + ' V' + (vbY + vbH).toFixed(3) : 'M0 0',
+      rtMark: hv ? 'M' + ((hv.x - vbX) * sk).toFixed(1) + ' 0 v17' : 'M0 0', rlMark: hv ? 'M0 ' + ((hv.y - vbY) * sk).toFixed(1) + ' h33' : 'M0 0',
+      probes: probes, hasProbes: probes.length > 0, noProbes: probes.length === 0,
+      roMain: roMain, roSub: roSub, roColor: roColor, selTitle: selTitle, selSub: selSub,
+      dockTabs: [dockSt(s.dock, 'findings', 'Findings (2)', 'dock'), dockSt(s.dock, 'probes', 'Probes (' + probes.length + ')', 'dock'), dockSt(s.dock, 'log', 'Solver log', 'dock')].map(function (d, i) { var key = ['findings', 'probes', 'log'][i], pk = d.pick; d.pick = function () { if (s.dockMin) self.setState({ dockMin: false, dock: key }); else pk(); }; if (s.dockMin) { d.bg = 'transparent'; } return d; }),
+      dockFindings: s.dock === 'findings', dockProbes: s.dock === 'probes', dockLog: s.dock === 'log',
+      logTxt: solved ? ['[import]  KiCad IPC · 4 layers · 41 routed nets · plane +0V85_CORE on L3', '[mesh]    1.0 mm grid · ' + n1 + ' nodes', '[solve]   SOR ω 1.94 · ' + CACHE.dc1.it + ' it · residual ' + CACHE.dc1.res.toExponential(1) + ' V · ' + ms[0] + ' ms', '[mesh]    refine to 0.5 mm · ' + n2 + ' nodes', '[solve]   SOR ω 1.975 · ' + r.it + ' it · residual ' + r.res.toExponential(1) + ' V · ' + ms[1] + ' ms', '[check]   max drop ' + CACHE.dc1.maxDrop.toFixed(2) + ' → ' + r.maxDrop.toFixed(2) + ' mV · Δ ' + conv.toFixed(1) + ' % · converged', '[what-if] DDR via row removed · ' + CACHE.dcNoRow.maxDrop.toFixed(2) + ' mV (1.0 mm grid)'].join('\n') : 'Solving…',
+      dropTxt: solved ? maxDrop.toFixed(1) + ' mV' : '…',
+      rowCostTxt: solved ? rowCost.toFixed(1) + ' mV' : '…', whatIfTxt: solved ? (maxDrop - rowCost).toFixed(1) + ' mV, still failing' : '…', oneOzTxt: solved ? (maxDrop / 2).toFixed(1) + ' mV, a pass' : '…',
+      jPeakTxt: solved ? jPeak.toFixed(2) + ' A' : '…',
+      hiOn: s.hi, toggleHi: function () { self.setState({ hi: !s.hi }); }, hiLabel: s.hi ? 'Clear' : 'Show via row',
+      showJ: function () { self.setState({ qty: 'j' }); },
+      meshTxt: solved ? '1.0 → 0.5 mm · Δ ' + conv.toFixed(1) + ' % ✓' : '…',
+      solverTxt: solved ? 'SOR · res ' + r.res.toExponential(0) + ' V' : '…',
+      bandTxt: solved ? (maxDrop * 0.9).toFixed(1) + ' – ' + (maxDrop * 1.1).toFixed(1) + ' mV' : '…',
+      thermTxt: solved ? (maxDrop * (1 + 0.00393 * 20)).toFixed(1) + ' mV' : '…',
+      dqLenTxt: lenStats(members('ddr_dq')).txt, adLenTxt: lenStats(members('ddr_addr')).txt,
+      hl: hl,
+      confirmDq: function () { self.setState({ conf: Object.assign({}, s.conf, { dq: true }) }); }, confirmLed: function () { self.setState({ conf: Object.assign({}, s.conf, { led: true }) }); },
+      confirmDqLabel: s.conf.dq ? 'Confirmed' : 'Confirm values', confirmLedLabel: s.conf.led ? 'Reclassified' : 'Reclassify as high speed',
+      band: s.band, banks: s.banks, toggleBand: sw('band'), toggleBanks: sw('banks'),
+      zGridD: Zd ? Zd.gridMaj : '', gridMinorD: Zd ? Zd.gridMin : '', zD: Zd ? Zd.zD : '', bandD: Zd ? Zd.bandD : '', failD: Zd ? Zd.failD : 'M0 0', bankPaths: Zd ? Zd.bankPaths : [],
+      tgtY: fy(ZT).toFixed(1), tgtLabelY: (fy(ZT) - 7).toFixed(1), markers: markers,
+      xLabels: [[1e5, '100 kHz'], [1e6, '1 MHz'], [1e7, '10 MHz'], [1e8, '100 MHz'], [1e9, '1 GHz']].map(function (a) { return { x: fx(a[0]).toFixed(1), y: (Y1 + 18).toFixed(1), t: a[1] }; }),
+      xLabelsY: 0, yLabels: [[1e-4, '0.1 mΩ'], [1e-3, '1 mΩ'], [1e-2, '10 mΩ'], [1e-1, '100 mΩ'], [1, '1 Ω'], [10, '10 Ω']].map(function (a) { return { y: (fy(a[0]) + 4).toFixed(1), t: a[1] }; }),
+      onZMove: function (e) { var p = self.svgPt(e, [0, 0, 880, 400]); var x = Math.min(X1, Math.max(X0, p.x)), f = Math.pow(10, 5 + (x - X0) / (X1 - X0) * 4); if (self.raf) cancelAnimationFrame(self.raf); self.raf = requestAnimationFrame(function () { self.setState({ zh: { f: f } }); }); },
+      onZLeave: function () { if (self.raf) cancelAnimationFrame(self.raf); self.setState({ zh: null }); },
+      onZClick: function (e) { var p = self.svgPt(e, [0, 0, 880, 400]); var x = Math.min(X1, Math.max(X0, p.x)); self.setState({ fpin: Math.pow(10, 5 + (x - X0) / (X1 - X0) * 4) }); },
+      zHoverOn: !!(s.zh && zp), zhx: s.zh ? fx(s.zh.f).toFixed(1) : 0, zhy: zp ? fy(zp.z).toFixed(1) : 0, pinX: fx(s.fpin).toFixed(1),
+      zfTxt: fmtF(fsel) + (s.zh ? '' : ' · pinned'), zValTxt: zp ? fmtZ(zp.z) : '…', zColor: zp && zp.z > ZT && fsel <= 1e8 ? '#FF8F87' : '#EEF1F4',
+      zSubTxt: zp ? (margin >= 0 ? margin.toFixed(1) + ' dB under target' : (-margin).toFixed(1) + ' dB over target') + (fsel > 1e8 ? ' (outside band)' : '') + '\ndominated by ' + dom : '',
+      mapUrl: mp.url, mapNote: 'log · ' + mp.ratio.toFixed(0) + '× range',
+      zDockTabs: [dockSt(s.zdock, 'markers', 'Markers', 'zdock'), dockSt(s.zdock, 'banks', 'Decap banks', 'zdock')],
+      zDockMarkers: s.zdock === 'markers', zDockBanks: s.zdock === 'banks',
+      m1f: Z ? fmtF(Z.cross) : '', m1z: markers[0] ? fmtZ(markers[0].z) : '', m2z: markers[1] ? fmtZ(markers[1].z) : '', m2m: markers[1] ? '+' + (20 * Math.log10(markers[1].z / ZT)).toFixed(1) + ' dB' : '', m3f: fmtF(F10), m3z: markers[2] ? fmtZ(markers[2].z) : '',
+      lTxt: Z ? '≈ ' + (Z.z100 / (2 * Math.PI * 1e8) * 1e12).toFixed(0) + ' pH effective' : '…',
+      tbSel: (function () { var on = s.tool === 'select'; return { on: on, bg: on ? '#2A3A4C' : 'transparent', fg: on ? '#CFE6FF' : '#B8BEC7', pick: function () { self.setState({ tool: 'select', meas: [] }); } }; })(),
+      tbProbe: (function () { var on = s.tool === 'probe'; return { on: on, bg: on ? '#2A3A4C' : 'transparent', fg: on ? '#CFE6FF' : '#B8BEC7', pick: function () { self.setState({ tool: 'probe', meas: [] }); } }; })(),
+      tbMeas: (function () { var on = s.tool === 'measure'; return { on: on, bg: on ? '#2A3A4C' : 'transparent', fg: on ? '#CFE6FF' : '#B8BEC7', pick: function () { self.setState({ tool: 'measure', meas: [] }); } }; })(),
+      zoomFit: function () { self.setState({ view: 'ir' }); self.fitView(); }, zoomIn: function () { self.zoomBy(1.5); }, zoomOut: function () { self.zoomBy(1 / 1.5); }, zoomSel: function () { self.zoomToSel(); },
+      leftOpen: s.leftOpen, rightOpen: s.rightOpen, dockOpen: !s.dockMin, focusOn: !s.leftOpen && !s.rightOpen && s.dockMin,
+      tgL: s.leftOpen ? '#CFE6FF' : '#6A717B', tgR: s.rightOpen ? '#CFE6FF' : '#6A717B', tgB: !s.dockMin ? '#CFE6FF' : '#6A717B',
+      tgF: !s.leftOpen && !s.rightOpen && s.dockMin ? '#CFE6FF' : '#B8BEC7', tgFbg: !s.leftOpen && !s.rightOpen && s.dockMin ? '#2A3A4C' : 'transparent',
+      toggleLeft: function () { self.setState({ leftOpen: !s.leftOpen }); }, toggleRight: function () { self.setState({ rightOpen: !s.rightOpen }); }, toggleDock: function () { self.setState({ dockMin: !s.dockMin }); },
+      toggleFocus: function () { var f = !s.leftOpen && !s.rightOpen && s.dockMin; self.setState(f ? { leftOpen: true, rightOpen: true, dockMin: false } : { leftOpen: false, rightOpen: false, dockMin: true }); },
+      gridCols: (s.leftOpen ? '240px' : '0px') + ' minmax(0, 1fr) ' + (s.rightOpen ? '284px' : '0px'), leftDisp: s.leftOpen ? 'flex' : 'none', rightDisp: s.rightOpen ? 'flex' : 'none',
+      dockPx: s.dockMin ? 29 : s.dockH, dockBtnLabel: s.dockMin ? 'Expand the dock' : 'Collapse the dock', dockChev: s.dockMin ? 'M6 15l6-6 6 6' : 'M6 9l6 6 6-6',
+      onSplitDown: function (e) {
+        if (e.preventDefault) e.preventDefault(); var y0 = e.clientY, h0 = s.dockMin ? 29 : s.dockH;
+        self.splitMove = function (ev) { var h = Math.max(29, Math.min(460, h0 - (ev.clientY - y0))); self.setState(h < 60 ? { dockMin: true } : { dockMin: false, dockH: Math.round(h) }); };
+        self.splitUp = function () { window.removeEventListener('mousemove', self.splitMove); window.removeEventListener('mouseup', self.splitUp); self.splitMove = null; };
+        window.addEventListener('mousemove', self.splitMove); window.addEventListener('mouseup', self.splitUp);
+      },
+      vpCursor: s.panning ? 'grabbing' : s.tool === 'select' ? (s.hfp ? 'pointer' : 'default') : 'crosshair', trCursor: s.tool === 'select' ? 'pointer' : 'crosshair',
+      zoomPct: Math.round(s.zoom * 100) + ' %', zoomTxt: 'zoom ' + Math.round(s.zoom * 100) + ' % · grid ' + fmtMm(minor, minor) + ' mm',
+      hintTxt: 'Wheel zoom · drag pan · Home fit',
+      navOn: s.zoom > 1.05, navD: (function () { var x0 = Math.max(-2, vbX + RUL_L / sk), y0 = Math.max(-2, vbY + RUL_T / sk), x1 = Math.min(102, vbX + vbW), y1 = Math.min(42, vbY + vbH); return x1 > x0 && y1 > y0 ? 'M' + x0.toFixed(2) + ' ' + y0.toFixed(2) + ' H' + x1.toFixed(2) + ' V' + y1.toFixed(2) + ' H' + x0.toFixed(2) + ' Z' : 'M0 0'; })(),
+      onNavClick: function (e) { var p = self.svgPt(e, [-2, -2, 104, 44]); self.setState({ cx: self.clampX(p.x), cy: self.clampY(p.y) }); },
+      legH: Math.max(130, Math.min(260, vp.h - 90)),
+      hiFpD: selFp ? boxD(selFp.box) : 'M0 0',
+      hovD: (function () { if (!hv || self.drag || s.tool !== 'select') return 'M0 0'; if (s.hfp && s.hfp !== s.fp) return boxD(fpByRef(s.hfp).box); if (s.hn) return 'M0 0'; var h = self.hitAt(hv.x, hv.y); if (h && h.kind === 'shape' && !sel.sw1) return SW_D; if (h && h.kind === 'zone' && !sel.core) return PLANE_D; return 'M0 0'; })(),
+      measOn: s.meas.length > 0, measD: (function () { var m = s.meas; if (!m.length) return 'M0 0'; var a = m[0], b = m[1] || (hv && s.tool === 'measure' ? hv : a), t = 5 * u, L = Math.hypot(b.x - a.x, b.y - a.y) || 1, nx = -(b.y - a.y) / L * t, ny = (b.x - a.x) / L * t; return 'M' + a.x + ' ' + a.y + ' L' + b.x + ' ' + b.y + ' M' + (a.x + nx) + ' ' + (a.y + ny) + ' L' + (a.x - nx) + ' ' + (a.y - ny) + ' M' + (b.x + nx) + ' ' + (b.y + ny) + ' L' + (b.x - nx) + ' ' + (b.y - ny); })(),
+      statusTxt: solved ? 'Ready · DC solve converged in ' + (ms[0] + ms[1]) + ' ms' : 'Solving…',
+      nodesTxt: solved ? n2 + ' nodes · residual ' + r.res.toExponential(0) + ' V' : '',
+      hoverNetTxt: hn ? hn.name + ' · ' + hn.layer + ' · ' + CLS[hn.cls].name : (smp && !smp.off && s.view === 'ir' ? '+0V85_CORE · L3' : ''),
+      cursorTxt: s.view === 'zf' ? (s.zh ? 'f ' + fmtF(s.zh.f) : 'f —') : (hv ? 'x ' + hv.x.toFixed(2) + '  y ' + hv.y.toFixed(2) + ' mm' : 'x —  y — mm')
+    };
+  }
+}
+
+</script>
+</body>
+</html>

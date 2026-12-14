@@ -1,0 +1,546 @@
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { FakeClient } from '../store/fakeClient'
+import { createAppStore, type AppStore } from '../store/store'
+import { StoreProvider } from '../store/context'
+import type { Platform } from '../platform/platform'
+import type { DecapGroup, Rail } from '../engine/types'
+import { RightPanel } from './RightPanel'
+import { histogramBins } from './Distribution'
+
+// ---- stubs -----------------------------------------------------------------------------------------------------------
+
+const W = 240
+const saved: { [k: string]: PropertyDescriptor | undefined } = {}
+beforeAll(() => {
+  saved.cw = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth')
+  saved.ctx = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, 'getContext')
+  Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => W })
+  Object.defineProperty(HTMLCanvasElement.prototype, 'getContext', { configurable: true, value: () => null }) // jsdom has no canvas backend
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+})
+afterAll(() => {
+  if (saved.cw) Object.defineProperty(HTMLElement.prototype, 'clientWidth', saved.cw)
+  if (saved.ctx) Object.defineProperty(HTMLCanvasElement.prototype, 'getContext', saved.ctx)
+  vi.unstubAllGlobals()
+})
+afterEach(() => { Object.defineProperty(window, 'devicePixelRatio', { configurable: true, value: 1 }) })
+
+// ---- fixture ---------------------------------------------------------------------------------------------------------
+
+const sq = (x0: number, y0: number, x1: number, y1: number): [number, number][] => [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+const LAYERS = ['F.Cu', 'In1.Cu', 'In2.Cu', 'B.Cu']
+const NETS = ['GND', 'VDD', 'VDD2', 'SIG']
+const rail: Rail = {
+  net: 'VDD', ref_net: 'GND', voltage: 0.85, ripple_pct: 3, budget_pct: 3, load_step_a: 3, fmax_hz: 100e6, temp_c: 20,
+  source: { ref: 'U3' }, sinks: [{ ref: 'U1', current_a: 9 }], port: { ref: 'U1' },
+}
+const geom = (layer: string) => ({
+  layer, nets: layer === 'In2.Cu' ? { VDD: [{ outer: sq(0, 0, 10, 10), holes: [] }] } : layer === 'F.Cu' ? { VDD: [{ outer: sq(0, 0, 2, 2), holes: [] }] } : {},
+  tracks: [], arcs: [],
+  vias: [
+    { net: 'VDD', at: [10, 10], d: 0.6, drill: 0.3, layers: ['F.Cu', 'B.Cu'] },
+    { net: 'VDD', at: [50, 50], d: 0.6, drill: 0.3, layers: ['F.Cu', 'B.Cu'] },
+  ],
+  pads: layer === 'F.Cu' ? [
+    { ref: 'U1', number: 'A1', net: 'VDD', poly: sq(0, 0, 1, 1) }, { ref: 'U1', number: 'A2', net: 'VDD', poly: sq(1, 0, 2, 1) },
+    { ref: 'U1', number: 'B1', net: 'GND', poly: sq(0, 1, 1, 2) },
+  ] : [],
+  zones: layer === 'In2.Cu' ? [{ net: 'VDD', rings: [sq(0, 0, 10, 10)] }] : [],
+})
+const platform: Platform = {
+  openFileDialog: async () => null, saveFileDialog: async () => null, watchFile: async () => () => {}, printReport: async () => {},
+}
+function b64(a: ArrayLike<number>) {
+  const f = new Float32Array(a); let s = ''
+  for (const b of new Uint8Array(f.buffer)) s += String.fromCharCode(b)
+  return btoa(s)
+}
+// 10 x 10 cells of 1 mm. In2.Cu: cell i = i mV for i < 80, NaN for 80..99 (80 copper cells, 0..79 mV). F.Cu: constant 7 mV.
+const DROP = Array.from({ length: 100 }, (_, i) => (i < 80 ? i : NaN))
+const J = Array.from({ length: 100 }, (_, i) => (i < 80 ? i * 0.01 : NaN))
+const dcWire = (over: Record<string, unknown> = {}) => ({
+  converged: true, delta: 0.001, h_mm: 0.2, max_drop_v: 0.0795, band_v: [0.0322, 0.0395], budget_v: 0.0595, passed: false,
+  load_drops: { U1: 0.0355 }, pad_drops: {},
+  grid: { x0_mm: 0, y0_mm: 0, h_mm: 1, nx: 10, ny: 10, layers: ['F.Cu', 'In2.Cu'] },
+  drop_mv: [b64(new Array(100).fill(7)), b64(DROP)], j_a_per_mm: [b64(new Array(100).fill(0.07)), b64(J)],
+  warnings: [], via_current_max_a: 2.1,
+  vias: [
+    { name: 'via 0', at_mm: [10.0004, 10], net: 'VDD', from_layer: 'F.Cu', to_layer: 'In1.Cu', current_a: 1.2, connected: true, limit_a: 1.8 },
+    { name: 'via 0', at_mm: [10.0004, 10], net: 'VDD', from_layer: 'In1.Cu', to_layer: 'In2.Cu', current_a: -2.1, connected: true, limit_a: 1.8 },
+    { name: 'via 1', at_mm: [50, 50], net: 'VDD', from_layer: 'F.Cu', to_layer: 'B.Cu', current_a: 0.3, connected: true, limit_a: 1.8 },
+  ],
+  findings: [], ...over,
+})
+const GROUP: DecapGroup = {
+  name: 'C10 group 22uF 0603', n: 4, c: 22e-6, esr: 0.003, esl: 5e-10, derate: 0.45, source: 'default',
+  confirmed: false, unconfirmed_fields: ['esr', 'derate'], refs: ['C10', 'C11', 'C12', 'C13'],
+}
+const OKGROUP: DecapGroup = { ...GROUP, name: 'C20 group 100nF', source: 'user', confirmed: true, unconfirmed_fields: [] }
+const pdnWire = (decaps: DecapGroup[] = [GROUP, OKGROUP], over: Record<string, unknown> = {}) => ({
+  f: [1e6], z: [0.005], z_lo: [0.004], z_hi: [0.006], z_target: 0.0085, f_max: 100e6,
+  markers: { M1: null, M2: [100e6, 0.005], M3: null }, unconfirmed: ['C10 group 22uF 0603'], warnings: [], decaps, share: {}, z_elem: {}, findings: [], ...over,
+})
+
+let client: FakeClient
+let store: AppStore
+
+async function setup(r: Rail = rail) {
+  client = new FakeClient()
+  const board = {
+    board_id: 'b1', layers: LAYERS, nets: NETS, warnings: [], outline_mm: sq(0, 0, 100, 40),
+    stackup: LAYERS.map((name) => ({ name, thickness_mm: 0.035 })),
+    footprints: [
+      { ref: 'U1', value: 'SoC', lib_id: 'x:BGA', layer: 'F.Cu', at_mm: [5, 5], angle_deg: 0, bbox_mm: [0, 0, 10, 10] },
+      { ref: 'U3', value: 'Buck', lib_id: 'x:QFN', layer: 'B.Cu', at_mm: [50, 20], angle_deg: 0, bbox_mm: [45, 15, 55, 25] },
+    ],
+  }
+  client.on('project.open', { path: '/p/x.project.toml', board_path: '/p/x.kicad_pcb', board, rails: [r], overrides: {} })
+  client.on('board.geometry', (p: { layer: string }) => geom(p.layer))
+  client.on('nets.classify', () => NETS.map((n) => ({
+    net: n, cls: n.startsWith('VDD') || n === 'GND' ? 'power' : 'low_speed', rule: 6, reason: 'x', confirmed: false,
+  })))
+  client.on('dc.run', { job_id: 'j1' })
+  client.on('dc.result', dcWire())
+  client.on('pdn.run', pdnWire())
+  store = createAppStore(client.asClient(), platform)
+  await store.getState().openProject('/p/x.project.toml')
+}
+const mount = () => render(<StoreProvider store={store}><RightPanel /></StoreProvider>)
+const section = (name: string) => screen.getByRole('region', { name })
+const runDc = () => act(async () => { await store.getState().runDc() })
+const runPdn = () => act(async () => { await store.getState().runPdn() })
+const rails = () => store.getState().project!.rails
+const field = (key: string) => document.querySelector(`[data-field="${key}"]`) as HTMLElement
+const runButtons = () => ['Run DC', 'Run PDN', 'Run all'].map((n) => screen.getByRole('button', { name: n }) as HTMLButtonElement)
+
+// ---- the brief's tests ---------------------------------------------------------------------------------------------
+
+test('Z_target derives from V, ripple and load step', async () => {
+  await setup()
+  mount()
+  expect(within(section('Analysis setup')).getByText('8.50 mΩ')).toBeTruthy()
+  // live: no blur needed
+  fireEvent.change(screen.getByLabelText('Ripple %'), { target: { value: '6' } })
+  expect(within(section('Analysis setup')).getByText('17.0 mΩ')).toBeTruthy()
+})
+
+test('invalid input blocks Run', async () => {
+  await setup()
+  mount()
+  expect(runButtons().every((b) => !b.disabled)).toBe(true)
+  fireEvent.change(screen.getByLabelText('Voltage'), { target: { value: '-1' } })
+  expect(within(field('voltage')).getByText('must be a positive number')).toBeTruthy()
+  expect(runButtons().every((b) => b.disabled)).toBe(true)
+  fireEvent.blur(screen.getByLabelText('Voltage'))
+  expect(rails()[0].voltage).toBe(0.85) // an invalid edit is never committed
+  fireEvent.change(screen.getByLabelText('Voltage'), { target: { value: '0.9' } })
+  expect(runButtons().every((b) => !b.disabled)).toBe(true)
+  fireEvent.blur(screen.getByLabelText('Voltage'))
+  expect(rails()[0].voltage).toBe(0.9)
+})
+
+test('temperature may be zero or negative but not text', async () => {
+  await setup()
+  mount()
+  fireEvent.change(screen.getByLabelText('Temperature °C'), { target: { value: '-40' } })
+  expect(runButtons().every((b) => !b.disabled)).toBe(true)
+  fireEvent.blur(screen.getByLabelText('Temperature °C'))
+  expect(rails()[0].temp_c).toBe(-40)
+  fireEvent.change(screen.getByLabelText('Temperature °C'), { target: { value: 'warm' } })
+  expect(runButtons().every((b) => b.disabled)).toBe(true)
+})
+
+test('setup error shows under the named field', async () => {
+  await setup()
+  mount()
+  act(() => { store.setState((s) => ({ dc: { ...s.dc, error: 'source U9 not found (close: U3)' } })) })
+  const msg = screen.getByText('source U9 not found (close: U3)')
+  expect(msg.closest('[data-field]')?.getAttribute('data-field')).toBe('source')
+})
+
+test('setup errors map to their fields; a message naming no field shows above the Run buttons', async () => {
+  await setup()
+  mount()
+  const cases: [string, string][] = [
+    ["net 'VDX' not found on the board; did you mean VDD?", 'net'],
+    ['U1 not found on the board; did you mean U3?', 'sinks'],
+    ["U3 has no pad on net 'VDD' (its nets: GND)", 'source'],
+    ['sink U1 needs a current >= 0 A', 'sinks'],
+    ['every sink current is 0 A: give each load its current (a zero drop would mean nothing)', 'sinks'],
+    ['port U1 has no pad on net VDD', 'port'],
+    ["net 'GND' not found on the board", 'refNet'],
+  ]
+  for (const [text, key] of cases) {
+    act(() => { store.setState((s) => ({ dc: { ...s.dc, error: text } })) })
+    expect(screen.getByText(text).closest('[data-field]')?.getAttribute('data-field'), text).toBe(key)
+  }
+  const other = 'via at (1.000, 2.000) mm joins source U3 and sink U1: the barrel would short two terminals'
+  act(() => { store.setState((s) => ({ dc: { ...s.dc, error: other } })) })
+  const el = screen.getByText(other)
+  expect(el.closest('[data-field]')).toBeNull()
+  expect(el.closest('[data-run-error]')).not.toBeNull()
+})
+
+test('UNVALIDATED label whenever a warning is unvalidated', async () => {
+  await setup()
+  client.on('dc.result', dcWire({ warnings: [{ severity: 'unvalidated', text: 'default stackup' }, { severity: 'caution', text: 'copper islands ignored' }] }))
+  mount()
+  expect(within(section('Run quality')).queryByText('UNVALIDATED')).toBeNull()
+  await runDc()
+  const rq = within(section('Run quality'))
+  expect(rq.getByText('UNVALIDATED')).toBeTruthy()
+  expect(rq.getByText('default stackup')).toBeTruthy()
+  expect(rq.getByText('copper islands ignored')).toBeTruthy()
+  // cursor and selection carry the pill too
+  act(() => { store.getState().setCursor({ x: 5.5, y: 5.5, layer: 'In2.Cu' }) })
+  expect(within(section('Cursor')).getByText('UNVALIDATED')).toBeTruthy()
+})
+
+test('Run quality shows validated, mesh, convergence, band and the unvalidated pdn warnings', async () => {
+  await setup()
+  client.on('pdn.run', pdnWire([OKGROUP], { warnings: [{ severity: 'unvalidated', text: 'VRM model is the default' }] }))
+  mount()
+  await runDc()
+  let rq = within(section('Run quality'))
+  expect(rq.getByText('Validated')).toBeTruthy()
+  expect(rq.getByText('0.2 mm · Δ 0.10 %')).toBeTruthy()
+  expect(rq.getByText('✓ converged')).toBeTruthy()
+  expect(rq.getByText('32.2–39.5 mV')).toBeTruthy()
+  await runPdn()
+  rq = within(section('Run quality'))
+  expect(rq.getByText('UNVALIDATED')).toBeTruthy()
+  expect(rq.getByText('VRM model is the default')).toBeTruthy()
+})
+
+test('every solved number sits next to its convergence state', async () => {
+  await setup()
+  mount()
+  act(() => store.getState().select('net', 'VDD'))
+  await runDc()
+  act(() => { store.getState().setCursor({ x: 5.5, y: 5.5, layer: 'In2.Cu' }) })
+  expect(within(section('Cursor')).getByText('55.00 mV').parentElement!.textContent).toContain('✓ converged')
+  const worst = within(section('Selection')).getByText('79.5 mV')
+  expect(worst.closest('[data-solved]')!.textContent).toContain('✓ converged')
+  // not converged
+  client.on('dc.result', dcWire({ converged: false }))
+  await runDc()
+  expect(within(section('Cursor')).getByText('✗ not converged')).toBeTruthy()
+  expect(within(section('Selection')).getByText('✗ not converged')).toBeTruthy()
+  expect(within(section('Cursor')).queryByText('✓ converged')).toBeNull()
+})
+
+test('the cursor value is interpolated like the map colour, so the over-budget flag changes where the contour is (R39)', async () => {
+  await setup()
+  mount()
+  await runDc()
+  // In2.Cu column 9: 59 mV (row 5, centre y 5.5) and 69 mV (row 6, centre y 6.5); the 59.5 mV budget is crossed at y 5.55
+  act(() => { store.getState().setCursor({ x: 9.5, y: 5.58, layer: 'In2.Cu' }) })
+  expect(within(section('Cursor')).getByText('59.80 mV').style.color).toBe('var(--fail-text)')
+  act(() => { store.getState().setCursor({ x: 9.5, y: 5.52, layer: 'In2.Cu' }) })
+  expect(within(section('Cursor')).getByText('59.20 mV').style.color).toBe('var(--text)')
+})
+
+test('stale results carry the STALE pill; a result on other geometry is not shown as current', async () => {
+  await setup()
+  mount()
+  await runDc()
+  act(() => { store.getState().setCursor({ x: 5.5, y: 5.5, layer: 'In2.Cu' }) })
+  expect(within(section('Cursor')).queryByText('STALE')).toBeNull()
+  act(() => { store.getState().markBoardChanged() })
+  expect(within(section('Cursor')).getByText('STALE')).toBeTruthy()
+  expect(within(section('Run quality')).getByText('STALE')).toBeTruthy()
+  act(() => { store.setState((s) => ({ geometry: { ...s.geometry } })) }) // new geometry object, as after an engine restart
+  expect(within(section('Cursor')).getByText('Hover the board')).toBeTruthy()
+  expect(within(section('Cursor')).queryByText('55.00 mV')).toBeNull()
+  expect(within(section('Distribution over plane area')).queryByText(/of plane area above/)).toBeNull()
+})
+
+test('Confirm writes a confirmed decap override', async () => {
+  await setup()
+  mount()
+  expect(within(section('Run quality')).queryByText('Pending confirmation')).toBeNull()
+  await runPdn()
+  expect(within(section('Run quality')).getByText('1 pending confirmation')).toBeTruthy() // never read as signed off
+  const pending = screen.getByRole('group', { name: 'Pending confirmation' })
+  expect(within(pending).getByText('C10 group 22uF 0603')).toBeTruthy()
+  expect(within(pending).queryByText('C20 group 100nF')).toBeNull() // confirmed groups are not listed
+  expect(within(pending).getByText(/esr 3\.00 mΩ/)).toBeTruthy()
+  expect(within(pending).getByText(/derate 0\.45/)).toBeTruthy()
+  fireEvent.click(within(pending).getByRole('button', { name: 'Confirm' }))
+  // the engine confirms a model field only when the override gives it: both unconfirmed fields are written, with their values
+  expect(rails()[0].decap).toEqual([{ name: 'C10 group 22uF 0603', source: 'user', confirmed: true, esr_ohm: 0.003, derate: 0.45 }])
+  expect(store.getState().pdn.stale).toBe(true) // R16: the user re-runs
+  expect(store.getState().project!.dirty).toBe(true)
+})
+
+test('Confirm merges into an existing override of the same group', async () => {
+  await setup({ ...rail, decap: [{ name: 'C10 group 22uF 0603', c_f: 2e-5, source: 'datasheet' }, { name: 'other', c_f: 1e-6 }] })
+  mount()
+  await runPdn()
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm' }))
+  expect(rails()[0].decap).toEqual([
+    { name: 'C10 group 22uF 0603', c_f: 2e-5, source: 'user', confirmed: true, esr_ohm: 0.003, derate: 0.45 },
+    { name: 'other', c_f: 1e-6 },
+  ])
+})
+
+test('histogram has 24 bins and reports share above budget', async () => {
+  await setup()
+  const { container } = mount()
+  const dist = within(section('Distribution over plane area'))
+  expect(dist.getByText('No result')).toBeTruthy() // placeholder, no layout jump
+  await runDc()
+  const canvas = container.querySelector('canvas[data-histogram]') as HTMLCanvasElement
+  expect(canvas.getAttribute('data-bins')).toBe('24')
+  expect(dist.getByText('median 39.5 mV · p95 75.0 mV')).toBeTruthy()
+  // 80 copper cells 0..79 mV, budget 59.5 mV: 60..79 are above
+  expect(dist.getByText('25 % of plane area above 59.5 mV')).toBeTruthy()
+  // the active layer decides: F.Cu is a constant 7 mV
+  act(() => { store.getState().setView({ activeLayer: 'F.Cu' }) })
+  expect(dist.getByText('0 % of plane area above 59.5 mV')).toBeTruthy()
+})
+
+test('histogramBins counts finite cells into equal bins from min to max', () => {
+  const v = Float32Array.from([0, 1, 2, 3, NaN, 4, 10])
+  const { counts, min, max } = histogramBins(v, 24)
+  expect(counts).toHaveLength(24)
+  expect(counts.reduce((a, b) => a + b, 0)).toBe(6)
+  expect([min, max]).toEqual([0, 10])
+  expect(counts[23]).toBe(1) // the maximum lands in the last bin
+  expect(counts[0]).toBe(1)
+  expect(histogramBins(Float32Array.from([5, 5, 5]), 24).counts.reduce((a, b) => a + b, 0)).toBe(3) // flat data still bins
+})
+
+test('the histogram canvas is sized CSS x devicePixelRatio', async () => {
+  Object.defineProperty(window, 'devicePixelRatio', { configurable: true, value: 2 })
+  await setup()
+  const { container } = mount()
+  await runDc()
+  const canvas = container.querySelector('canvas[data-histogram]') as HTMLCanvasElement
+  expect(canvas.width).toBe(2 * W)
+  expect(canvas.height).toBe(2 * 56)
+})
+
+test('Run buttons call the store actions and are disabled while a run is in progress', async () => {
+  await setup()
+  mount()
+  const gate: { open: () => void } = { open: () => {} }
+  client.on('dc.result', () => new Promise((res) => { gate.open = () => res(dcWire()) }))
+  fireEvent.click(screen.getByRole('button', { name: 'Run DC' }))
+  await act(async () => { await Promise.resolve() })
+  expect(runButtons().every((b) => b.disabled)).toBe(true)
+  await act(async () => { gate.open(); await new Promise((r) => setTimeout(r, 0)) })
+  expect(runButtons().every((b) => !b.disabled)).toBe(true)
+  expect(client.count('dc.run')).toBe(1)
+  fireEvent.click(screen.getByRole('button', { name: 'Run PDN' }))
+  await act(async () => { await new Promise((r) => setTimeout(r, 0)) })
+  expect(client.count('pdn.run')).toBe(1)
+  client.on('dc.result', dcWire())
+  fireEvent.click(screen.getByRole('button', { name: 'Run all' }))
+  await act(async () => { await new Promise((r) => setTimeout(r, 0)) })
+  expect(client.count('dc.run')).toBe(2)
+  expect(client.count('pdn.run')).toBe(2)
+})
+
+// ---- the controller's rulings ---------------------------------------------------------------------------------------
+
+test('via selection shows current against the IPC-2221 limit', async () => {
+  await setup()
+  mount()
+  await runDc()
+  act(() => store.getState().select('via', '0'))
+  const sel = within(section('Selection'))
+  expect(sel.getByText('via 0')).toBeTruthy()
+  const ok = sel.getByText('1.20 A')
+  expect(ok.closest('[data-seg]')!.getAttribute('data-over-limit')).toBe('false')
+  const over = sel.getByText('2.10 A')
+  expect(over.closest('[data-seg]')!.getAttribute('data-over-limit')).toBe('true')
+  expect(over.closest('[data-seg]')!.textContent).toContain('limit 1.80 A')
+  expect(over.closest('[data-seg]')!.textContent).toContain('In1.Cu → In2.Cu')
+  expect(sel.queryByText('0.30 A')).toBeNull() // via 1 is another via
+  expect(sel.getAllByText('✓ converged').length).toBeGreaterThan(0)
+})
+
+test('selection details by kind: net, part, zone', async () => {
+  await setup()
+  mount()
+  await runDc()
+  act(() => store.getState().select('net', 'VDD'))
+  let sel = within(section('Selection'))
+  expect(sel.getByText('VDD')).toBeTruthy()
+  expect(sel.getByText('Power')).toBeTruthy()
+  expect(sel.getByText('F.Cu, In2.Cu')).toBeTruthy()
+  expect(sel.getByText('79.5 mV')).toBeTruthy()
+  act(() => store.getState().select('part', 'U1'))
+  sel = within(section('Selection'))
+  expect(sel.getByText('U1 · SoC')).toBeTruthy()
+  expect(sel.getByText('F.Cu')).toBeTruthy()
+  expect(sel.getByText('3')).toBeTruthy() // pads
+  expect(sel.getByText('GND, VDD')).toBeTruthy()
+  expect(sel.getByText('9.00 A')).toBeTruthy()
+  expect(sel.getByText('35.5 mV')).toBeTruthy()
+  // the load current is the user's input, so it carries no convergence tag; the solved drop does
+  expect(sel.getByText('9.00 A').closest('[data-solved]')).toBeNull()
+  expect(sel.getByText('35.5 mV').closest('[data-solved]')!.textContent).toContain('✓ converged')
+  act(() => store.getState().select('zone', 'In2.Cu#0'))
+  sel = within(section('Selection'))
+  expect(sel.getByText('100 mm²')).toBeTruthy()
+  expect(sel.getByText('In2.Cu')).toBeTruthy()
+})
+
+test('selection and cursor have helpful empty states', async () => {
+  await setup()
+  mount()
+  expect(within(section('Cursor')).getByText('Hover the board')).toBeTruthy()
+  expect(within(section('Cursor')).getByText(/Click a trace, pour or part to select it/)).toBeTruthy()
+  expect(within(section('Selection')).getByText('Nothing selected')).toBeTruthy()
+  await runDc()
+  act(() => { store.getState().setCursor({ x: 5.5, y: 5.5, layer: 'In2.Cu' }) })
+  const c = within(section('Cursor'))
+  expect(c.getByText('55.00 mV')).toBeTruthy()
+  expect(c.getByText('6.47 % of rail · V 0.7950 V')).toBeTruthy()
+  expect(c.getByText('J 0.55 A/mm · In2.Cu VDD')).toBeTruthy()
+  act(() => { store.getState().setCursor({ x: 9.5, y: 9.5, layer: 'In2.Cu' }) }) // a NaN cell
+  expect(within(section('Cursor')).getByText('Off copper')).toBeTruthy()
+})
+
+test('Net is a dropdown of power-class nets; sinks add and remove', async () => {
+  await setup()
+  mount()
+  const net = screen.getByLabelText('Net') as HTMLSelectElement
+  expect([...net.options].map((o) => o.value)).toEqual(['GND', 'VDD', 'VDD2'])
+  fireEvent.change(net, { target: { value: 'VDD2' } })
+  expect(rails()[0].net).toBe('VDD2')
+  fireEvent.click(screen.getByRole('button', { name: 'Add sink' }))
+  expect(rails()[0].sinks).toHaveLength(2)
+  expect(screen.getByText('sink 2: required')).toBeTruthy() // the new sink has no ref yet
+  expect(runButtons().every((b) => b.disabled)).toBe(true)
+  fireEvent.change(screen.getByLabelText('Sink 2 ref'), { target: { value: 'U5' } })
+  fireEvent.change(screen.getByLabelText('Sink 2 current A'), { target: { value: '2.5' } })
+  fireEvent.blur(screen.getByLabelText('Sink 2 current A'))
+  expect(rails()[0].sinks).toEqual([{ ref: 'U1', current_a: 9 }, { ref: 'U5', current_a: 2.5 }])
+  fireEvent.click(screen.getByRole('button', { name: 'Remove sink 1' }))
+  expect(rails()[0].sinks).toEqual([{ ref: 'U5', current_a: 2.5 }])
+})
+
+test('the column scrolls internally and every section header is sticky', async () => {
+  await setup()
+  mount()
+  const col = screen.getByRole('complementary', { name: 'Right panel' })
+  expect(col.style.overflowY).toBe('auto')
+  const heads = [...col.querySelectorAll<HTMLElement>('.ph')]
+  expect(heads.map((h) => h.textContent?.replace(/\s+/g, ' ').trim().toLowerCase())).toEqual([
+    'cursor', 'selection', 'distribution over plane area', 'analysis setup', 'run quality',
+  ])
+  expect(heads.every((h) => h.style.position === 'sticky')).toBe(true)
+})
+
+// ---- fix round 1 ----------------------------------------------------------------------------------------------------
+
+test('Run buttons are disabled while any run is in progress (re-run over an existing result)', async () => {
+  await setup()
+  mount()
+  await runDc()
+  expect(store.getState().dc.result).toBeDefined()
+  expect(runButtons().every((b) => !b.disabled)).toBe(true)
+  const gate: { open: () => void } = { open: () => {} }
+  client.on('dc.result', () => new Promise((res) => { gate.open = () => res(dcWire()) }))
+  let pending: Promise<void> = Promise.resolve()
+  act(() => { pending = store.getState().runDc() }) // started elsewhere (toolbar), result kept
+  await act(async () => { await Promise.resolve() })
+  expect(runButtons().every((b) => b.disabled)).toBe(true)
+  await act(async () => { gate.open(); await pending })
+  expect(runButtons().every((b) => !b.disabled)).toBe(true)
+})
+
+test('an invalid draft is discarded when another project is opened', async () => {
+  await setup()
+  mount()
+  fireEvent.change(screen.getByLabelText('Voltage'), { target: { value: '-1' } })
+  expect(runButtons().every((b) => b.disabled)).toBe(true)
+  client.on('project.open', { path: '/p/y.project.toml', board_path: '/p/y.kicad_pcb', board: { board_id: 'b2', layers: LAYERS, nets: NETS, warnings: [], outline_mm: [], stackup: [], footprints: [] }, rails: [rail], overrides: {} })
+  await act(async () => { await store.getState().openProject('/p/y.project.toml') })
+  expect((screen.getByLabelText('Voltage') as HTMLInputElement).value).toBe('0.85')
+  expect(runButtons().every((b) => !b.disabled)).toBe(true)
+})
+
+test('temperature accepts negative values and says "must be a number" for text', async () => {
+  await setup()
+  mount()
+  fireEvent.change(screen.getByLabelText('Temperature °C'), { target: { value: '-40' } })
+  expect(within(field('temp')).queryByRole('alert')).toBeNull()
+  fireEvent.change(screen.getByLabelText('Temperature °C'), { target: { value: 'warm' } })
+  expect(within(field('temp')).getByText('must be a number')).toBeTruthy()
+  fireEvent.change(screen.getByLabelText('Voltage'), { target: { value: 'x' } })
+  expect(within(field('voltage')).getByText('must be a positive number')).toBeTruthy()
+})
+
+test('committing an unchanged value does not mark results stale', async () => {
+  await setup()
+  mount()
+  await runDc()
+  expect(store.getState().dc.stale).toBe(false)
+  fireEvent.change(screen.getByLabelText('Voltage'), { target: { value: '0.850' } })
+  fireEvent.blur(screen.getByLabelText('Voltage'))
+  expect(store.getState().dc.stale).toBe(false)
+  expect(store.getState().project!.dirty).toBe(false)
+  fireEvent.change(screen.getByLabelText('Voltage'), { target: { value: '0.9' } })
+  fireEvent.blur(screen.getByLabelText('Voltage'))
+  expect(store.getState().dc.stale).toBe(true)
+})
+
+// ---- Final fix wave, I8: the Rail selector ------------------------------------------------------------------------------
+
+test('the Rail selector lists the rails, switches the setup and the results, adds and removes rails (I8)', async () => {
+  await setup()
+  mount()
+  const sel = () => screen.getByLabelText('Rail') as HTMLSelectElement
+  expect([...sel().options].map((o) => o.textContent)).toEqual(['1 · VDD', 'Add rail…'])
+  expect((screen.getByRole('button', { name: 'Remove rail' }) as HTMLButtonElement).disabled).toBe(true) // the last rail stays
+  await runDc()
+  fireEvent.change(sel(), { target: { value: 'add' } })
+  expect(rails()).toHaveLength(2); expect(store.getState().activeRail).toBe(1)
+  expect(rails()[1].net).toBe('VDD2') // a power net no rail uses; GND is the return net
+  expect([...sel().options].map((o) => o.textContent)).toEqual(['1 · VDD', '2 · VDD2', 'Add rail…'])
+  expect(sel().value).toBe('1')
+  expect((screen.getByLabelText('Net') as HTMLSelectElement).value).toBe('VDD2')
+  expect((screen.getByLabelText('Voltage') as HTMLInputElement).value).toBe('0')
+  expect(runButtons().every((b) => b.disabled)).toBe(true) // the new rail is not set up yet
+  expect(store.getState().dc.result).toBeUndefined() // rail 1's result is not shown for rail 2
+  expect(within(section('Run quality')).queryByText(/converged/)).toBeNull()
+  fireEvent.change(sel(), { target: { value: '0' } })
+  expect((screen.getByLabelText('Voltage') as HTMLInputElement).value).toBe('0.85')
+  expect(store.getState().dc.result).toBeDefined()
+  fireEvent.change(sel(), { target: { value: '1' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Remove rail' }))
+  expect(rails().map((r) => r.net)).toEqual(['VDD']); expect(sel().value).toBe('0')
+  expect(store.getState().dc.result).toBeDefined()
+})
+
+test('the Rail selector and Remove rail are disabled while a run is in progress (I8)', async () => {
+  await setup()
+  mount()
+  act(() => { store.getState().addRail() })
+  const gate: { open: () => void } = { open: () => {} }
+  client.on('dc.result', () => new Promise((res) => { gate.open = () => res(dcWire()) }))
+  let pending: Promise<void> = Promise.resolve()
+  act(() => { pending = store.getState().runDc() })
+  await act(async () => { await Promise.resolve() })
+  expect((screen.getByLabelText('Rail') as HTMLSelectElement).disabled).toBe(true)
+  expect((screen.getByRole('button', { name: 'Remove rail' }) as HTMLButtonElement).disabled).toBe(true)
+  await act(async () => { gate.open(); await pending })
+  expect((screen.getByLabelText('Rail') as HTMLSelectElement).disabled).toBe(false)
+})
+
+test('a rail without a net says so in the Net field instead of showing another net (I8)', async () => {
+  await setup()
+  mount()
+  act(() => { store.getState().addRail(); store.getState().addRail() }) // VDD2, then no power net left
+  expect(rails()[2].net).toBe('')
+  const net = screen.getByLabelText('Net') as HTMLSelectElement
+  expect(net.value).toBe('')
+  expect(net.selectedOptions[0].textContent).toBe('Choose a power net')
+  expect(runButtons().every((b) => b.disabled)).toBe(true)
+  fireEvent.change(net, { target: { value: 'VDD' } })
+  expect(rails()[2].net).toBe('VDD')
+})

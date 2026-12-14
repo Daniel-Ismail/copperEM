@@ -1,0 +1,1088 @@
+import { FakeClient } from './fakeClient'
+import { createAppStore, diskReloadShown, staleResultShown, zoneAreas } from './store'
+import { vi } from 'vitest'
+import type { Platform } from '../platform/platform'
+import { EngineError } from '../engine/rpc'
+import type { Rail } from '../engine/types'
+
+const rail: Rail = { net: 'VDD', voltage: 0.85, source: { ref: 'U3' }, sinks: [{ ref: 'U1', current_a: 9 }] }
+const SPECIAL = '/CPU/+0V85 "core" µ'
+const sq = (x0: number, y0: number, x1: number, y1: number): [number, number][] => [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+
+function b64(a: number[]) {
+  const f = new Float32Array(a); let s = ''
+  for (const b of new Uint8Array(f.buffer)) s += String.fromCharCode(b)
+  return btoa(s)
+}
+const board = {
+  board_id: 'b1', layers: ['F.Cu', 'In1.Cu', 'In2.Cu', 'B.Cu'],
+  nets: ['GND', 'VDD', 'DDR_DQ0', 'DDR_DQ1', SPECIAL], warnings: [], outline_mm: [], stackup: [], footprints: [],
+}
+const geom = (layer: string) => ({
+  layer, nets: {}, tracks: [], vias: [], pads: [], arcs: [],
+  zones: layer === 'F.Cu' ? [{ net: 'VDD', rings: [sq(0, 0, 1, 1)] }]
+    : layer === 'In2.Cu' ? [{ net: 'VDD', rings: [sq(0, 0, 10, 10), sq(2, 2, 4, 4)] }, { net: 'GND', rings: [sq(0, 0, 50, 50)] }]
+    : [],
+})
+const dcWire = {
+  converged: true, delta: 0.001, h_mm: 0.2, max_drop_v: 0.02, band_v: 0.03, budget_v: 0.03, passed: true,
+  load_drops: {}, pad_drops: {}, grid: { x0_mm: 0, y0_mm: 0, h_mm: 1, nx: 2, ny: 2, layers: ['F.Cu', 'In1.Cu', 'In2.Cu', 'B.Cu'] },
+  drop_mv: ['F.Cu', 'In1.Cu', 'In2.Cu', 'B.Cu'].map(() => b64([1, 2, 3, 4])),
+  j_a_per_mm: ['F.Cu', 'In1.Cu', 'In2.Cu', 'B.Cu'].map(() => b64([4, 3, 2, 1])),
+  warnings: [], via_current_max_a: 0, vias: [], findings: [],
+}
+const pdnWire = {
+  f: [1], z: [1], z_lo: [1], z_hi: [1], z_target: 1, f_max: 1, markers: { M1: null, M2: [1, 1], M3: null },
+  unconfirmed: [], warnings: [], decaps: [], share: {}, z_elem: {}, findings: [],
+}
+
+let client: FakeClient
+let platform: Platform & { saveAnswer: string | null; printed: string[] }
+let s: ReturnType<typeof createAppStore>
+
+function script(c: FakeClient) {
+  c.on('project.open', { path: '/p/demo.project.toml', board_path: '/p/demo.kicad_pcb', board, rails: [rail], overrides: {} })
+  c.on('board.open', board)
+  c.on('board.geometry', (p: any) => geom(p.layer))
+  c.on('nets.classify', (p: any) => board.nets.map(n => ({ net: n, cls: p.overrides?.[n] ?? 'low_speed', rule: 6, reason: 'x', confirmed: false })))
+  c.on('dc.run', (_p: any, n: number) => ({ job_id: `j${n}` }))
+  c.on('dc.result', (p: any) => { c.emitProgress({ job_id: p.job_id, step: 1, steps: 3, h: 0.4 }); return dcWire })
+  c.on('pdn.run', pdnWire)
+  c.on('pdn.planemap', (p: any) => ({ f_hz: p.f_hz, x0_mm: 0, y0_mm: 0, h_mm: 1, nx: 2, ny: 2, z_ohm: b64([1, 2, 3, 4]), port_mm: [0, 0], z_port_ohm: 1 }))
+  c.on('project.save', (p: any) => ({ path: p.path, sha256: 'x' }))
+  c.on('report.export', (p: any) => ({ path: p.path, verdict: 'PASS' }))
+  c.on('board.close', { closed: true })
+}
+
+beforeEach(() => {
+  client = new FakeClient(); script(client)
+  platform = {
+    saveAnswer: '/out/x', printed: [],
+    openFileDialog: async () => null,
+    saveFileDialog: async function () { return platform.saveAnswer },
+    watchFile: async () => () => {},
+    printReport: async function (p: string) { platform.printed.push(p) },
+  }
+  s = createAppStore(client.asClient(), platform)
+})
+
+test('defaults', () => {
+  const st = s.getState()
+  expect(st.tab).toBe('board'); expect(st.engine.status).toBe('ready')
+  expect(st.layout).toEqual({ leftOpen: true, rightOpen: true, dockOpen: true, dockPx: 150 })
+  expect(st.project).toBeNull()
+})
+
+test('openProject loads board, every layer and classes', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  expect(client.calls.filter(c => c.method === 'board.geometry').map(c => c.params.layer)).toEqual(['F.Cu', 'In1.Cu', 'In2.Cu', 'B.Cu'])
+  expect(s.getState().view.activeLayer).toBe('In2.Cu')
+  expect(s.getState().classes.length).toBeGreaterThan(0)
+  expect(s.getState().buses.map(b => b.name)).toEqual(['DDR_DQ[0..1]'])
+  expect(s.getState().project?.boardPath).toBe('/p/demo.kicad_pcb')
+})
+
+test('active layer is the first layer when the rail net has no zones', async () => {
+  client.on('project.open', { path: '/p', board_path: '/b', board, rails: [{ ...rail, net: 'GND2' }], overrides: {} })
+  await s.getState().openProject('/p')
+  expect(s.getState().view.activeLayer).toBe('F.Cu')
+})
+
+test('openBoard gives one empty rail template', async () => {
+  await s.getState().openBoard('/p/b.kicad_pcb')
+  const p = s.getState().project!
+  expect(p.rails).toHaveLength(1); expect(p.rails[0].net).toBe(''); expect(p.path).toBeUndefined()
+  expect(p.boardPath).toBe('/p/b.kicad_pcb')
+})
+
+test('runDc records progress then a decoded result', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  await s.getState().runDc()
+  const dc = s.getState().dc
+  expect(dc.progress?.step).toBe(1)
+  expect(dc.result!.drop[2]).toBeInstanceOf(Float32Array)
+  expect(dc.result!.drop[2]).toHaveLength(4); expect(Array.from(dc.result!.j[0])).toEqual([4, 3, 2, 1])
+  expect(dc.jobId).toBe('j1'); expect(dc.stale).toBe(false); expect(dc.error).toBeUndefined()
+})
+
+test('a failed DC run leaves no current result', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  await s.getState().runDc()
+  expect(s.getState().dc.result).toBeDefined()
+  client.fail('dc.run', 1001, 'source U9 not found (close: U3)')
+  await s.getState().runDc()
+  expect(s.getState().dc.result).toBeUndefined(); expect(s.getState().dc.error).toContain('U9')
+  client.on('dc.run', { job_id: 'jx' })
+  await s.getState().runDc()
+  expect(s.getState().dc.error).toBeUndefined(); expect(s.getState().dc.result).toBeDefined()
+})
+
+test('a failed PDN run clears the result and sets error', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  await s.getState().runPdn()
+  expect(s.getState().pdn.result).toBeDefined()
+  client.fail('pdn.run', 1001, 'bad')
+  await s.getState().runPdn()
+  expect(s.getState().pdn.result).toBeUndefined(); expect(s.getState().pdn.error).toBe('bad')
+})
+
+test('board change marks results stale', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  await s.getState().runDc(); await s.getState().runPdn()
+  s.getState().markBoardChanged()
+  expect(s.getState().dc.stale).toBe(true); expect(s.getState().pdn.stale).toBe(true); expect(s.getState().staleBanner).toBe(true)
+  await s.getState().runDc()
+  expect(s.getState().dc.stale).toBe(false); expect(s.getState().staleBanner).toBe(true)
+  await s.getState().runPdn()
+  expect(s.getState().staleBanner).toBe(false)
+  s.getState().markBoardChanged()
+  await s.getState().openProject('/p/other.toml')
+  expect(s.getState().dc.result).toBeUndefined(); expect(s.getState().staleBanner).toBe(false)
+  expect(s.getState().dc.stale).toBe(false)
+})
+
+test('runAll runs DC and PDN', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  await s.getState().runAll()
+  expect(s.getState().dc.result).toBeDefined(); expect(s.getState().pdn.result).toBeDefined()
+})
+
+test('Shift adds, plain click replaces, bus selects all members', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  const st = () => s.getState()
+  st().select('net', 'A', { add: false }); st().select('net', 'B', { add: true })
+  expect(st().selection.nets).toEqual(['A', 'B'])
+  st().select('net', 'B', { add: true }); expect(st().selection.nets).toEqual(['A'])
+  st().select('part', 'U1', { add: false }); st().select('zone', 'In2.Cu#0', { add: true })
+  expect(st().selection).toMatchObject({ nets: [], parts: ['U1'], zones: ['In2.Cu#0'] })
+  st().select('net', 'C', { add: false }); expect(st().selection).toMatchObject({ nets: ['C'], parts: [], zones: [] })
+  st().selectBus('DDR_DQ[0..1]', { add: false }); expect(st().selection.nets).toEqual(['DDR_DQ0', 'DDR_DQ1'])
+  st().clearSelection(); expect(st().selection.nets).toEqual([])
+})
+
+test('vias are selected by index; plain selects, bus selects, clear and reopen drop them (R29)', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  const st = () => s.getState()
+  st().select('via', '2', { add: false }); st().select('via', '5', { add: true })
+  expect(st().selection.vias).toEqual(['2', '5'])
+  st().select('via', '2', { add: true }); expect(st().selection.vias).toEqual(['5'])
+  st().select('net', 'A', { add: true }); expect(st().selection).toMatchObject({ nets: ['A'], vias: ['5'] })
+  st().select('net', 'B', { add: false }); expect(st().selection.vias).toEqual([])
+  st().select('via', '1', { add: false }); st().selectBus('DDR_DQ[0..1]', { add: false }); expect(st().selection.vias).toEqual([])
+  st().select('via', '1', { add: false }); st().clearSelection(); expect(st().selection.vias).toEqual([])
+  st().select('via', '1', { add: false }); await st().openProject('/p/demo.project.toml'); expect(st().selection.vias).toEqual([])
+})
+
+test('special-character net names round-trip', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  await s.getState().overrideClass(SPECIAL, 'power')
+  expect(client.last('nets.classify').params.overrides[SPECIAL]).toBe('power')
+  expect(s.getState().project!.dirty).toBe(true)
+  await s.getState().saveProject()
+  expect(client.last('project.save').params.overrides[SPECIAL]).toBe('power')
+  expect(client.last('project.save').params.path).toBe('/p/demo.project.toml')
+  expect(s.getState().project!.dirty).toBe(false)
+})
+
+test('confirmClass keeps the current class as an override', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  await s.getState().confirmClass('GND')
+  expect(client.last('nets.classify').params.overrides.GND).toBe('low_speed')
+})
+
+test('overrideClasses makes one classify call for many nets', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  const before = client.count('nets.classify')
+  await s.getState().overrideClasses({ GND: 'power', VDD: 'power', DDR_DQ0: 'rf' })
+  expect(client.count('nets.classify') - before).toBe(1)
+  expect(client.last('nets.classify').params.overrides).toMatchObject({ GND: 'power', VDD: 'power', DDR_DQ0: 'rf' })
+  expect(s.getState().project!.dirty).toBe(true)
+  expect(s.getState().classifying).toBe(false)
+})
+
+test('confirmClasses makes one classify call', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  const before = client.count('nets.classify')
+  await s.getState().confirmClasses(['GND', 'VDD', 'DDR_DQ0'])
+  expect(client.count('nets.classify') - before).toBe(1)
+  expect(client.last('nets.classify').params.overrides).toMatchObject({ GND: 'low_speed', VDD: 'low_speed', DDR_DQ0: 'low_speed' })
+})
+
+test('classifying is true while a classify call is in flight; a failure is logged and rethrown', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  client.on('nets.classify', () => { throw new EngineError(-1, 'boom') })
+  const pr = s.getState().overrideClasses({ GND: 'power' })
+  expect(s.getState().classifying).toBe(true)
+  await expect(pr).rejects.toThrow('boom')
+  expect(s.getState().classifying).toBe(false)
+  expect(s.getState().log.some(l => l.level === 'error' && l.text.includes('boom'))).toBe(true)
+})
+
+test('updateRail marks the project dirty', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  s.getState().updateRail(0, { voltage: 1.2 })
+  expect(s.getState().project!.rails[0].voltage).toBe(1.2); expect(s.getState().project!.dirty).toBe(true)
+})
+
+test('saveProject on a bare board asks for a path, and a cancelled dialog aborts quietly', async () => {
+  await s.getState().openBoard('/p/b.kicad_pcb')
+  platform.saveAnswer = null
+  await s.getState().saveProject()
+  expect(client.count('project.save')).toBe(0)
+  platform.saveAnswer = '/out/new.project.toml'
+  await s.getState().saveProject()
+  expect(client.last('project.save').params).toMatchObject({ path: '/out/new.project.toml', board: '/p/b.kicad_pcb' })
+  expect(s.getState().project!.path).toBe('/out/new.project.toml')
+})
+
+test('setCursorF debounces plane-map requests', async () => {
+  vi.useFakeTimers()
+  try {
+    await s.getState().openProject('/p/demo.project.toml')
+    s.getState().setCursorF(1e6); s.getState().setCursorF(2e6); s.getState().setCursorF(3e6)
+    await vi.advanceTimersByTimeAsync(130)
+    expect(client.calls.filter(c => c.method === 'pdn.planemap').map(c => c.params.f_hz)).toEqual([3e6])
+    expect(s.getState().planemap!.z).toBeInstanceOf(Float32Array)
+    expect(s.getState().cursorF).toBe(3e6)
+  } finally { vi.useRealTimers() }
+})
+
+test('engine close sets status stopped', async () => {
+  client.close('exit 1')
+  expect(s.getState().engine.status).toBe('stopped')
+})
+
+test('a call rejecting with code -1 sets status stopped', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  client.fail('dc.run', -1, 'engine stopped')
+  await s.getState().runDc()
+  expect(s.getState().engine.status).toBe('stopped'); expect(s.getState().dc.result).toBeUndefined()
+})
+
+test('restartEngine re-subscribes and re-opens the board for a fresh id', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  client.close()
+  const c2 = new FakeClient(); script(c2)
+  await s.getState().restartEngine(c2.asClient())
+  expect(s.getState().engine.status).toBe('ready')
+  expect(c2.calls.find(c => c.method === 'board.open')!.params.path).toBe('/p/demo.kicad_pcb')
+  c2.close(); expect(s.getState().engine.status).toBe('stopped')
+})
+
+test('restartEngine keeps unsaved edits and marks results stale', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  await s.getState().runDc()
+  s.getState().updateRail(0, { voltage: 0.9 })
+  await s.getState().overrideClass('GND', 'power')
+  s.getState().select('net', 'VDD')
+  expect(s.getState().project!.dirty).toBe(true)
+  const before = s.getState().project!
+  client.close()
+  const c2 = new FakeClient(); script(c2)
+  c2.on('board.open', { ...board, board_id: 'b2' })
+  await s.getState().restartEngine(c2.asClient())
+  const st = s.getState()
+  expect(st.project!.rails).toEqual(before.rails)
+  expect(st.project!.overrides).toEqual({ GND: 'power' })
+  expect(st.project!.dirty).toBe(true)
+  expect(st.project!.board.board_id).toBe('b2')
+  expect(st.selection.nets).toEqual(['VDD'])
+  expect(c2.count('board.open')).toBe(1); expect(c2.count('board.geometry')).toBe(4)
+  expect(c2.last('nets.classify').params).toMatchObject({ board_id: 'b2', overrides: { GND: 'power' } })
+  expect(c2.count('project.open')).toBe(0)
+  expect(st.dc.result).toBeDefined(); expect(st.dc.stale).toBe(true)
+  expect(st.pdn.stale).toBe(true); expect(st.staleBanner).toBe(true)
+  expect(st.engine.status).toBe('ready')
+})
+
+test('a DC result records the geometry it was solved on; newer geometry no longer matches', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  await s.getState().runDc()
+  const g1 = s.getState().geometry
+  expect(s.getState().dc.forGeometry).toBe(g1)
+  client.close()
+  const c2 = new FakeClient(); script(c2)
+  await s.getState().restartEngine(c2.asClient())
+  expect(s.getState().dc.result).toBeDefined()
+  expect(s.getState().geometry).not.toBe(g1)
+  expect(s.getState().dc.forGeometry).toBe(g1)
+  await s.getState().runDc()
+  expect(s.getState().dc.forGeometry).toBe(s.getState().geometry)
+  c2.fail('dc.run', 1001, 'no')
+  await s.getState().runDc()
+  expect(s.getState().dc.forGeometry).toBeUndefined()
+})
+
+test('restartEngine failure leaves status stopped', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  client.close()
+  const c2 = new FakeClient(); script(c2); c2.fail('board.open', 1001, 'cannot read board')
+  await expect(s.getState().restartEngine(c2.asClient())).rejects.toThrow()
+  expect(s.getState().engine.status).toBe('stopped')
+  expect(s.getState().log.some(l => /cannot read board/.test(l.text))).toBe(true)
+})
+
+test('editing a rail marks results stale; class overrides do not', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  await s.getState().runAll()
+  await s.getState().overrideClass('GND', 'power')
+  expect(s.getState().dc.stale).toBe(false); expect(s.getState().staleBanner).toBe(false)
+  s.getState().updateRail(0, { voltage: 0.9 })
+  expect(s.getState().dc.stale).toBe(true); expect(s.getState().pdn.stale).toBe(true); expect(s.getState().staleBanner).toBe(true)
+})
+
+test('exportReport re-runs a stale DC result first', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  await s.getState().runDc()
+  s.getState().updateRail(0, { voltage: 0.9 })
+  await s.getState().exportReport('html')
+  expect(client.count('dc.run')).toBe(2)
+  expect(client.last('report.export').params.dc_job_id).toBe('j2')
+})
+
+test('exportReport asks for a path and writes HTML', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  await s.getState().runDc()
+  await s.getState().exportReport('html')
+  expect(client.last('report.export').params).toMatchObject({ board_id: 'b1', dc_job_id: 'j1', path: '/out/x' })
+  expect(platform.printed).toEqual([])
+})
+
+test('exportReport sends the project class overrides (R65) and logs the verdict as the report reads it', async () => {
+  client.on('report.export', (p: any) => ({ path: p.path, verdict: 'PASS', warn_findings: 2 }))
+  await s.getState().openProject('/p/demo.project.toml')
+  await s.getState().confirmClasses(['VDD'])
+  await s.getState().runDc()
+  await s.getState().exportReport('html')
+  expect(client.last('report.export').params.overrides).toEqual({ VDD: 'low_speed' })
+  expect(s.getState().log.at(-1)!.text).toBe('report written to /out/x: PASS · 2 warnings')
+})
+
+test('exportReport runs DC first when there is no result, and prints for pdf', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  await s.getState().exportReport('pdf')
+  expect(client.count('dc.run')).toBe(1); expect(platform.printed).toEqual(['/out/x'])
+})
+
+test('exportReport re-runs DC once when the result was evicted (1004)', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  await s.getState().runDc()
+  let n = 0
+  client.on('report.export', (p: any) => {
+    if (++n === 1) throw new EngineError(1004, 'result evicted')
+    return { path: p.path, verdict: 'PASS' }
+  })
+  await s.getState().exportReport('html')
+  expect(client.count('report.export')).toBe(2); expect(client.count('dc.run')).toBe(2)
+  expect(client.last('report.export').params.dc_job_id).toBe('j2')
+  expect(s.getState().log.some(l => /evicted|re-ran|re-running/i.test(l.text))).toBe(true)
+})
+
+test('exportReport aborts quietly when the dialog is cancelled', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  platform.saveAnswer = null
+  await s.getState().exportReport('html')
+  expect(client.count('report.export')).toBe(0); expect(client.count('dc.run')).toBe(0)
+})
+
+test('probes add, remove, clear', () => {
+  const a = s.getState().addProbe('F.Cu', 1, 2); s.getState().addProbe('B.Cu', 3, 4)
+  expect(s.getState().probes).toHaveLength(2)
+  s.getState().removeProbe(a); expect(s.getState().probes).toHaveLength(1)
+  s.getState().clearProbes(); expect(s.getState().probes).toEqual([])
+})
+
+test('requestZoom increments seq', () => {
+  expect(s.getState().zoomRequest).toBeNull()
+  s.getState().requestZoom({ kind: 'fit' })
+  expect(s.getState().zoomRequest).toEqual({ seq: 1, target: { kind: 'fit' } })
+  const box = { x0: 1, y0: 2, x1: 3, y1: 4 }
+  s.getState().requestZoom({ kind: 'box', box })
+  expect(s.getState().zoomRequest).toEqual({ seq: 2, target: { kind: 'box', box } })
+})
+
+test('requestZoom box switches to the board tab', () => {
+  s.getState().setTab('pdn')
+  s.getState().requestZoom({ kind: 'box', box: { x0: 1, y0: 2, x1: 3, y1: 4 } })
+  expect(s.getState().tab).toBe('board')
+  s.getState().setTab('pdn')
+  s.getState().requestZoom({ kind: 'selection' })
+  expect(s.getState().tab).toBe('board')
+  s.getState().setTab('pdn')
+  s.getState().requestZoom({ kind: 'fit' })
+  expect(s.getState().tab).toBe('pdn')
+})
+
+test('running is set for the whole run and cleared on failure', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  expect(s.getState().running).toBeNull()
+  const seen: unknown[] = []
+  client.on('pdn.run', () => { seen.push(s.getState().running); return pdnWire })
+  client.on('dc.run', () => { seen.push(s.getState().running); return { job_id: 'jr' } })
+  await s.getState().runAll()
+  expect(seen).toEqual(['all', 'all']) // the inner DC and PDN steps keep 'all'
+  expect(s.getState().running).toBeNull()
+  let during: unknown = 'unset'
+  client.on('dc.run', () => { during = s.getState().running; return { job_id: 'jd' } })
+  await s.getState().runDc()
+  expect(during).toBe('dc'); expect(s.getState().running).toBeNull()
+  client.on('pdn.run', () => { during = s.getState().running; throw new EngineError(1001, 'boom') })
+  await s.getState().runPdn()
+  expect(during).toBe('pdn'); expect(s.getState().running).toBeNull()
+  client.close('exit 1') // engine dies: the call rejects and running is still cleared
+  await s.getState().runDc()
+  expect(s.getState().running).toBeNull()
+})
+
+test('a second run while running does nothing', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  let open: () => void = () => {}
+  client.on('dc.result', () => new Promise(res => { open = () => res(dcWire) }))
+  const first = s.getState().runDc()
+  await Promise.resolve(); await Promise.resolve()
+  expect(s.getState().running).toBe('dc')
+  await s.getState().runPdn(); await s.getState().runDc(); await s.getState().runAll()
+  expect(client.count('dc.run')).toBe(1); expect(client.count('pdn.run')).toBe(0)
+  open(); await first
+  expect(s.getState().running).toBeNull()
+})
+
+test('zoneAreas sums every filled polygon of a zone', () => {
+  const g = { zones: [{ net: 'VDD', rings: [sq(0, 0, 10, 10), sq(20, 0, 30, 10)] }] } as any
+  expect(zoneAreas(g).get('VDD')).toBe(200)
+})
+
+// ---- Task 16 ---------------------------------------------------------------------------------------------------------
+
+test('exportReport goes through the exclusive running wrapper', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  await s.getState().runDc()
+  // while a run is in progress an export does nothing: no dialog, no call
+  let open: () => void = () => {}
+  client.on('dc.result', () => new Promise(res => { open = () => res(dcWire) }))
+  const dialog = vi.spyOn(platform, 'saveFileDialog')
+  s.getState().markBoardChanged()
+  const run = s.getState().runDc()
+  await Promise.resolve(); await Promise.resolve()
+  await s.getState().exportReport('html')
+  expect(dialog).not.toHaveBeenCalled(); expect(client.count('report.export')).toBe(0)
+  open(); await run
+  // during an export running is 'report' (its internal DC re-run included) and a run asked for meanwhile does nothing
+  client.on('dc.result', dcWire)
+  const seen: unknown[] = []
+  client.on('report.export', (p: any) => { seen.push(s.getState().running); return { path: p.path, verdict: 'PASS' } })
+  client.on('dc.run', (_p: any, n: number) => { seen.push(s.getState().running); return { job_id: `j${n}` } })
+  s.getState().markBoardChanged() // stale: the export re-runs DC first
+  const before = client.count('dc.run')
+  const exp = s.getState().exportReport('html')
+  expect(s.getState().running).toBe('report')
+  await s.getState().runPdn(); await s.getState().runAll(); await s.getState().runDc()
+  await exp
+  expect(seen).toEqual(['report', 'report']) // the export's own DC re-run, then report.export
+  expect(client.count('pdn.run')).toBe(0); expect(client.count('dc.run')).toBe(before + 1)
+  expect(s.getState().running).toBeNull()
+})
+
+test('the stale banner shows only when a stale result exists', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  s.getState().updateRail(0, { voltage: 0.9 }) // no result yet
+  expect(s.getState().staleBanner).toBe(true)
+  expect(staleResultShown(s.getState())).toBe(false)
+  await s.getState().runDc()
+  expect(staleResultShown(s.getState())).toBe(false)
+  s.getState().updateRail(0, { voltage: 0.85 })
+  expect(staleResultShown(s.getState())).toBe(true)
+  client.fail('dc.run', 1001, 'no') // a failed re-run clears the stale DC result (R12): nothing stale is shown
+  await s.getState().runDc()
+  expect(staleResultShown(s.getState())).toBe(false)
+})
+
+test('runs record their duration', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  expect(s.getState().dc.durationMs).toBeUndefined()
+  await s.getState().runAll()
+  expect(s.getState().dc.durationMs).toBeGreaterThanOrEqual(0)
+  expect(s.getState().pdn.durationMs).toBeGreaterThanOrEqual(0)
+  client.fail('dc.run', 1001, 'no')
+  await s.getState().runDc()
+  expect(s.getState().dc.durationMs).toBeUndefined()
+})
+
+test('phase names the step in progress', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  const seen: unknown[] = []
+  client.on('dc.run', (_p: any, n: number) => { seen.push(s.getState().phase); return { job_id: `j${n}` } })
+  client.on('pdn.run', () => { seen.push(s.getState().phase); return pdnWire })
+  client.on('report.export', (p: any) => { seen.push(s.getState().phase); return { path: p.path, verdict: 'PASS' } })
+  await s.getState().runAll()
+  await s.getState().exportReport('html')
+  expect(seen).toEqual(['dc', 'pdn', 'report'])
+  expect(s.getState().phase).toBeNull()
+})
+
+test('requestZoom center switches to the board tab', () => {
+  s.getState().setTab('pdn')
+  s.getState().requestZoom({ kind: 'center', x: 92.5, y: 33, widthMm: 4 })
+  expect(s.getState().tab).toBe('board')
+  expect(s.getState().zoomRequest?.target).toEqual({ kind: 'center', x: 92.5, y: 33, widthMm: 4 })
+})
+
+test('fetchEngineVersion records the version, or stops on failure', async () => {
+  client.on('engine.version', { version: '0.1.0' })
+  await s.getState().fetchEngineVersion()
+  expect(s.getState().engine).toEqual({ status: 'ready', version: '0.1.0' })
+  const c2 = new FakeClient(); script(c2); c2.fail('engine.version', -2, 'engine.version timed out after 15000 ms')
+  await s.getState().restartEngine(c2.asClient())
+  await s.getState().fetchEngineVersion()
+  expect(s.getState().engine.status).toBe('stopped')
+  expect(s.getState().log.some(l => /timed out/.test(l.text))).toBe(true)
+})
+
+test('DC progress, run summaries and result warnings go to the solver log', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  client.on('dc.result', (p: any) => {
+    client.emitProgress({ job_id: p.job_id, step: 1, steps: 3, h: 0.155e-3 }) // the engine sends the cell size in metres
+    return { ...dcWire, warnings: [{ text: 'unfilled zones', severity: 'unvalidated' }] }
+  })
+  await s.getState().runAll()
+  const lines = s.getState().log.map(l => l.text)
+  expect(lines).toContain('DC step 1/3 · h 0.155 mm')
+  expect(lines.some(t => /^DC solve converged in \d+ ms/.test(t))).toBe(true)
+  expect(lines.some(t => /^PDN sweep done in \d+ ms/.test(t))).toBe(true)
+  const w = s.getState().log.find(l => l.text.includes('unfilled zones'))!
+  expect(w.level).toBe('warn'); expect(w.severity).toBe('unvalidated')
+})
+
+test('opening a project mid-run clears the run phase', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  let release!: () => void
+  client.on('dc.run', () => new Promise(res => { release = () => res({ job_id: 'j9' }) }))
+  const run = s.getState().runDc()
+  await vi.waitFor(() => expect(s.getState().phase).toBe('dc'))
+  await s.getState().openProject('/p/demo.project.toml')
+  expect(s.getState().running).toBeNull()
+  expect(s.getState().phase).toBeNull()
+  release(); await run
+  expect(s.getState().phase).toBeNull()
+})
+
+test('board display flags: traces over the heatmap and the threshold contour default on; setView toggles them', () => {
+  expect(s.getState().view).toMatchObject({ tracesOverHeat: true, contour: true })
+  s.getState().setView({ tracesOverHeat: false })
+  expect(s.getState().view).toMatchObject({ tracesOverHeat: false, contour: true, dimUnselected: true })
+  s.getState().setView({ contour: false })
+  expect(s.getState().view).toMatchObject({ tracesOverHeat: false, contour: false })
+})
+
+// Task 17: restart ordering, board-file watching
+test('restart re-opens the project', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  client.close()
+  const c2 = new FakeClient(); script(c2)
+  await s.getState().restartEngine(c2.asClient())
+  expect(c2.last('board.open').params).toEqual({ path: '/p/demo.kicad_pcb' })
+  expect(s.getState().project!.boardPath).toBe('/p/demo.kicad_pcb')
+})
+
+test('restart closes the old client before the new one is used (R43)', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  const order: string[] = []
+  const close = client.close.bind(client)
+  client.close = (r?: string) => { order.push('old closed'); close(r) }
+  const c2 = new FakeClient(); script(c2)
+  const orig = c2.call.bind(c2)
+  c2.call = (async (m: string, p: unknown) => { order.push(`new ${m}`); return orig(m, p) }) as typeof c2.call
+  await s.getState().restartEngine(c2.asClient())
+  expect(order[0]).toBe('old closed')
+  expect(order).toContain('new board.open')
+  // closing the old client during a restart is not reported as the engine stopping
+  expect(s.getState().engine.status).toBe('ready')
+  expect(s.getState().log.some(l => /engine stopped/.test(l.text))).toBe(false)
+})
+
+test('opening a project watches its board file; a change marks results stale with the on-disk cause', async () => {
+  let fire: () => void = () => {}
+  const stop = vi.fn()
+  platform.watchFile = async (path, cb) => { watched.push(path); fire = cb; return stop }
+  const watched: string[] = []
+  await s.getState().openProject('/p/demo.project.toml')
+  await s.getState().runDc()
+  expect(watched).toEqual(['/p/demo.kicad_pcb'])
+  fire()
+  expect(s.getState().dc.stale).toBe(true)
+  expect(s.getState().staleBanner).toBe(true)
+  expect(s.getState().staleReason).toBe('disk')
+  await s.getState().openBoard('/p/other.kicad_pcb')
+  expect(stop).toHaveBeenCalled() // the previous watch is released
+  expect(watched).toEqual(['/p/demo.kicad_pcb', '/p/other.kicad_pcb'])
+})
+
+// ---- Fix round 1: a changed board file is re-opened before anything runs on it ----------------------------------------
+const boardV2 = {
+  ...board, board_id: 'b2', nets: ['GND', 'VDD', 'NEW_NET'],
+  footprints: [{ ref: 'U1', value: '', lib_id: '', layer: 'F.Cu', at_mm: [0, 0], angle_deg: 0, bbox_mm: [0, 0, 1, 1] }],
+}
+/** The board file changes on disk: the engine caches parsed boards by id, so a second `board.open` returns a new id. */
+async function diskChange(fire: () => void) {
+  client.on('board.open', boardV2)
+  fire()
+}
+function watchable() {
+  const w = { fire: () => {} }
+  platform.watchFile = async (_p, cb) => { w.fire = cb; return () => {} }
+  return w
+}
+const order = (c: FakeClient) => c.calls.map(x => x.method)
+
+test('Re-solve after a disk change re-opens the board first and solves the new copper, not the cached old board', async () => {
+  const w = watchable()
+  await s.getState().openProject('/p/demo.project.toml')
+  await s.getState().runAll()
+  expect(client.last('dc.run').params.board_id).toBe('b1')
+  const before = s.getState().geometry
+  await diskChange(w.fire)
+  expect(s.getState().staleReason).toBe('disk'); expect(s.getState().dc.stale).toBe(true)
+  await s.getState().runAll()
+  const o = order(client)
+  const reopen = o.lastIndexOf('board.open')
+  expect(reopen).toBeGreaterThan(o.indexOf('dc.run')) // after the first solve ...
+  expect(reopen).toBeLessThan(o.lastIndexOf('dc.run')) // ... and before the second
+  expect(client.last('dc.run').params.board_id).toBe('b2')
+  expect(client.last('pdn.run').params.board_id).toBe('b2')
+  expect(client.last('nets.classify').params.board_id).toBe('b2')
+  const st = s.getState()
+  expect(st.project!.board.board_id).toBe('b2')
+  expect(st.geometry).not.toBe(before)
+  expect(st.dc.stale).toBe(false); expect(st.pdn.stale).toBe(false); expect(st.staleBanner).toBe(false)
+  expect(st.dc.forGeometry).toBe(st.geometry) // the result is for the geometry on screen
+  // one re-open per change, not one per run
+  await s.getState().runAll()
+  expect(client.count('board.open')).toBe(1)
+})
+
+test('a single DC or PDN run after a disk change re-opens first too', async () => {
+  const w = watchable()
+  await s.getState().openProject('/p/demo.project.toml')
+  await diskChange(w.fire)
+  await s.getState().runPdn()
+  expect(order(client).lastIndexOf('board.open')).toBeLessThan(order(client).lastIndexOf('pdn.run'))
+  expect(client.last('pdn.run').params.board_id).toBe('b2')
+  await diskChange(w.fire)
+  client.on('board.open', { ...boardV2, board_id: 'b3' })
+  await s.getState().runDc()
+  expect(client.last('dc.run').params.board_id).toBe('b3')
+})
+
+test('export after a disk change re-opens the board before the DC re-run and the export', async () => {
+  const w = watchable()
+  await s.getState().openProject('/p/demo.project.toml')
+  await s.getState().runDc()
+  await diskChange(w.fire)
+  await s.getState().exportReport('html')
+  const o = order(client)
+  const reopen = o.lastIndexOf('board.open')
+  expect(reopen).toBeGreaterThan(o.indexOf('dc.run'))
+  expect(reopen).toBeLessThan(o.lastIndexOf('dc.run'))
+  expect(reopen).toBeLessThan(o.lastIndexOf('report.export'))
+  expect(client.last('report.export').params.board_id).toBe('b2')
+  expect(s.getState().dc.stale).toBe(false)
+})
+
+test('re-opening after a disk change keeps rails, overrides and unsaved edits and drops what the new board lacks', async () => {
+  const w = watchable()
+  await s.getState().openProject('/p/demo.project.toml')
+  s.getState().updateRail(0, { voltage: 0.9 })
+  await s.getState().overrideClass('GND', 'power')
+  s.getState().select('net', SPECIAL); s.getState().select('net', 'VDD', { add: true })
+  s.getState().select('part', 'U9', { add: true }); s.getState().select('part', 'U1', { add: true })
+  s.getState().select('zone', 'In2.Cu:0', { add: true }); s.getState().select('via', '3', { add: true })
+  s.getState().addProbe('In2.Cu', 1, 1); s.getState().addProbe('In7.Cu', 2, 2)
+  await diskChange(w.fire)
+  await s.getState().runDc()
+  const st = s.getState()
+  expect(st.project!.rails[0].voltage).toBe(0.9)
+  expect(st.project!.overrides).toEqual({ GND: 'power' })
+  expect(st.project!.dirty).toBe(true)
+  expect(client.last('board.open').params).toEqual({ path: '/p/demo.kicad_pcb' })
+  expect(client.last('nets.classify').params).toMatchObject({ board_id: 'b2', overrides: { GND: 'power' } })
+  expect(client.count('project.open')).toBe(1) // not re-read: unsaved edits stay
+  expect(st.selection.nets).toEqual(['VDD']) // the special-character net is gone from the new board
+  expect(st.selection.parts).toEqual(['U1'])
+  expect(st.selection.zones).toEqual([]); expect(st.selection.vias).toEqual([]) // positional ids mean nothing on new geometry
+  expect(st.probes.map(p => p.layer)).toEqual(['In2.Cu'])
+})
+
+test('a board that cannot be re-opened runs nothing, says so, and stays stale', async () => {
+  const w = watchable()
+  await s.getState().openProject('/p/demo.project.toml')
+  await s.getState().runDc()
+  client.fail('board.open', 1001, 'cannot read board')
+  w.fire()
+  const runs = client.count('dc.run')
+  await s.getState().runAll()
+  expect(client.count('dc.run')).toBe(runs)
+  expect(s.getState().dc.stale).toBe(true); expect(s.getState().staleBanner).toBe(true)
+  expect(s.getState().running).toBeNull()
+  expect(s.getState().log.some(l => l.level === 'error' && /cannot read board/.test(l.text))).toBe(true)
+  // the next attempt tries again
+  client.on('board.open', boardV2)
+  await s.getState().runDc()
+  expect(client.last('dc.run').params.board_id).toBe('b2')
+})
+
+test('a second disk change while a run is in progress leaves the result stale', async () => {
+  const w = watchable()
+  await s.getState().openProject('/p/demo.project.toml')
+  client.on('dc.result', () => { w.fire(); return dcWire })
+  await s.getState().runDc()
+  expect(s.getState().dc.stale).toBe(true)
+  expect(s.getState().staleBanner).toBe(true)
+})
+
+test('a disk change that arrives while the restart re-opens the board is not lost: the next Re-solve re-opens again', async () => {
+  const w = watchable()
+  await s.getState().openProject('/p/demo.project.toml')
+  client.close()
+  const c2 = new FakeClient(); script(c2)
+  c2.on('board.open', () => { w.fire(); return board }) // the file changes while the new engine parses it
+  await s.getState().restartEngine(c2.asClient())
+  expect(s.getState().staleReason).toBe('disk')
+  c2.on('board.open', boardV2)
+  const before = c2.count('board.open')
+  await s.getState().runDc()
+  expect(c2.count('board.open')).toBe(before + 1) // re-opened before the solve
+  expect(order(c2).indexOf('dc.run', before)).toBeGreaterThan(order(c2).lastIndexOf('board.open'))
+})
+
+test('a failed restart re-open keeps a pending disk change armed', async () => {
+  const w = watchable()
+  await s.getState().openProject('/p/demo.project.toml')
+  s.getState().select('zone', 'F.Cu#0') // positional ids are dropped only by a re-open that knows the file changed
+  w.fire()
+  client.close()
+  const c2 = new FakeClient(); script(c2)
+  c2.on('board.open', () => { throw new Error('parse failed') })
+  await expect(s.getState().restartEngine(c2.asClient())).rejects.toThrow('parse failed')
+  expect(s.getState().selection.zones).toEqual(['F.Cu#0']) // the failed re-open changed nothing
+  const c3 = new FakeClient(); script(c3)
+  await s.getState().restartEngine(c3.asClient())
+  expect(c3.count('board.open')).toBe(1)
+  // the flag survived the failure, so this re-open was the "changed on disk" one: the zone id of the old file is gone
+  expect(s.getState().selection.zones).toEqual([])
+  c3.on('board.open', boardV2)
+  await s.getState().runDc()
+  expect(c3.count('board.open')).toBe(1) // the successful restart parsed the file; nothing left pending
+})
+
+// ---- restart is single-flight ------------------------------------------------------------------------------------------
+test('two concurrent restarts spawn one engine', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  client.close()
+  const c2 = new FakeClient(); script(c2); c2.on('engine.version', { version: '0.2.0' })
+  let release: () => void = () => {}
+  const gate = new Promise<void>(r => { release = r })
+  const create = vi.fn(async () => { await gate; return c2.asClient() })
+  const a = s.getState().restart(create)
+  const b = s.getState().restart(create)
+  release()
+  await Promise.all([a, b])
+  expect(create).toHaveBeenCalledTimes(1)
+  expect(c2.count('board.open')).toBe(1)
+  expect(s.getState().engine).toEqual({ status: 'ready', version: '0.2.0' })
+  // after it has finished, a later restart is a new one
+  const c3 = new FakeClient(); script(c3)
+  await s.getState().restart(async () => c3.asClient())
+  expect(c3.count('board.open')).toBe(1)
+})
+
+test('a failed restart is logged, leaves the status stopped, and allows the next attempt', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  client.close()
+  const create = vi.fn(async () => { throw new Error('Engine could not start: no such file') })
+  await expect(s.getState().restart(create)).rejects.toThrow('Engine could not start')
+  expect(s.getState().engine.status).toBe('stopped')
+  expect(s.getState().log.some(l => l.level === 'error' && /Engine could not start: no such file/.test(l.text))).toBe(true)
+  const c2 = new FakeClient(); script(c2); c2.on('engine.version', { version: '0.1.0' })
+  await s.getState().restart(async () => c2.asClient())
+  expect(s.getState().engine.status).toBe('ready')
+})
+
+test('the old engine closing during a restart is not reported as a stop of the new engine', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  const c2 = new FakeClient(); script(c2); c2.on('engine.version', { version: '0.1.0' })
+  const create = async () => { client.close('engine exited (code 0)'); return c2.asClient() } // the old exit arrives mid-restart
+  await s.getState().restart(create)
+  expect(s.getState().engine.status).toBe('ready')
+  expect(s.getState().log.some(l => /engine stopped/.test(l.text))).toBe(false)
+})
+
+// ---- Final fix wave: open, restart, version, disk change ---------------------------------------------------------------
+
+test('a failed open changes nothing: the open project, its geometry, results and board watch stay, and runs stay current (I1)', async () => {
+  const w = { fire: () => {} }
+  const stop = vi.fn()
+  platform.watchFile = async (_p, cb) => { w.fire = cb; return stop }
+  await s.getState().openProject('/p/demo.project.toml')
+  await s.getState().runDc()
+  const before = s.getState()
+  client.fail('project.open', 1002, 'no such file')
+  await expect(s.getState().openProject('/p/missing.project.toml')).rejects.toThrow('no such file')
+  let st = s.getState()
+  expect(st.project).toBe(before.project); expect(st.geometry).toBe(before.geometry); expect(st.classes).toBe(before.classes)
+  expect(st.dc.result).toBe(before.dc.result); expect(st.dc.stale).toBe(false); expect(st.staleBanner).toBe(false)
+  expect(stop).not.toHaveBeenCalled()
+  // a board that opens but whose layers fail to load: the same, and the engine drops the half-opened board
+  client.on('board.open', { ...board, board_id: 'b9' })
+  client.on('board.geometry', (p: any) => { if (p.board_id === 'b9') throw new EngineError(1001, 'bad layer'); return geom(p.layer) })
+  await expect(s.getState().openBoard('/p/broken.kicad_pcb')).rejects.toThrow('bad layer')
+  st = s.getState()
+  expect(st.project).toBe(before.project); expect(st.geometry).toBe(before.geometry); expect(st.dc.result).toBe(before.dc.result)
+  expect(client.last('board.close').params).toEqual({ board_id: 'b9' })
+  expect(stop).not.toHaveBeenCalled()
+  expect(st.log.filter(l => l.level === 'error').map(l => l.text)).toEqual(['open project: no such file', 'open board: bad layer'])
+  // the old project is still watched and still solves on its own board
+  w.fire()
+  expect(s.getState().dc.stale).toBe(true); expect(s.getState().staleReason).toBe('disk')
+})
+
+test('a successful open or re-open closes the board it replaced in the engine; the same id is kept (I14)', async () => {
+  const w = watchable()
+  await s.getState().openProject('/p/demo.project.toml')
+  expect(client.count('board.close')).toBe(0)
+  await diskChange(w.fire) // the file changed: re-opened as b2 before the solve
+  await s.getState().runDc()
+  expect(client.last('board.close').params).toEqual({ board_id: 'b1' })
+  const o = order(client)
+  expect(o.lastIndexOf('board.close')).toBeGreaterThan(o.lastIndexOf('nets.classify')) // only once the new board is loaded
+  expect(o.lastIndexOf('board.close')).toBeLessThan(o.lastIndexOf('dc.run'))
+  client.on('board.open', { ...board, board_id: 'b3' })
+  await s.getState().openBoard('/p/other.kicad_pcb')
+  expect(client.last('board.close').params).toEqual({ board_id: 'b2' })
+  await s.getState().openBoard('/p/other.kicad_pcb') // the same content: the same id, nothing to close
+  expect(client.count('board.close')).toBe(2)
+  // a restarted engine never had the old process's ids
+  client.close()
+  const c2 = new FakeClient(); script(c2)
+  await s.getState().restartEngine(c2.asClient())
+  expect(c2.count('board.close')).toBe(0)
+})
+
+test('opening shows the Opening phase until the board is loaded or the open fails, re-opens from disk included (I3)', async () => {
+  let release!: () => void
+  client.on('project.open', () => new Promise(res => {
+    release = () => res({ path: '/p/demo.project.toml', board_path: '/p/demo.kicad_pcb', board, rails: [rail], overrides: {} })
+  }))
+  expect(s.getState().opening).toBe(false)
+  const p = s.getState().openProject('/p/demo.project.toml')
+  await vi.waitFor(() => expect(client.count('project.open')).toBe(1))
+  expect(s.getState().opening).toBe(true)
+  release(); await p
+  expect(s.getState().opening).toBe(false)
+  client.fail('project.open', 1002, 'nope')
+  await expect(s.getState().openProject('/p/x.project.toml')).rejects.toThrow('nope')
+  expect(s.getState().opening).toBe(false)
+  const w = watchable()
+  script(client)
+  await s.getState().openProject('/p/demo.project.toml')
+  const seen: boolean[] = []
+  client.on('board.open', () => { seen.push(s.getState().opening); return boardV2 })
+  w.fire()
+  await s.getState().runDc()
+  expect(seen).toEqual([true]); expect(s.getState().opening).toBe(false)
+})
+
+test('a slow engine.version keeps Starting past the old 15 s; a late answer after the timeout restores Ready (I12)', async () => {
+  vi.useFakeTimers()
+  try {
+    let answer!: (v: unknown) => void
+    client.on('engine.version', () => new Promise(res => { answer = res }))
+    const f = s.getState().fetchEngineVersion()
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(s.getState().engine.status).toBe('starting')
+    await vi.advanceTimersByTimeAsync(45_000)
+    await f // the wait ends at the timeout: a restart that awaits it is not held forever
+    expect(s.getState().engine.status).toBe('stopped')
+    expect(s.getState().log.some(l => l.level === 'error' && /did not answer engine\.version/.test(l.text))).toBe(true)
+    answer({ version: '0.1.0' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(s.getState().engine).toEqual({ status: 'ready', version: '0.1.0' })
+    expect(s.getState().log.some(l => l.level === 'info' && /answered late/.test(l.text))).toBe(true)
+  } finally { vi.useRealTimers() }
+})
+
+test('restart closes the old client before it creates the new engine (I16)', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  const seq: string[] = []
+  const close = client.close.bind(client)
+  client.close = (r?: string) => { seq.push('old closed'); close(r) }
+  const c2 = new FakeClient(); script(c2); c2.on('engine.version', { version: '0.1.0' })
+  await s.getState().restart(async () => { seq.push('create'); return c2.asClient() })
+  expect(seq).toEqual(['old closed', 'create'])
+  expect(s.getState().engine).toEqual({ status: 'ready', version: '0.1.0' })
+  expect(s.getState().log.some(l => /engine stopped/.test(l.text))).toBe(false)
+})
+
+test('Restart while a run is in progress stops the run: its call rejects, R12 clears the result, the new engine re-opens (I6)', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  await s.getState().runDc()
+  expect(s.getState().dc.result).toBeDefined()
+  client.on('dc.result', () => new Promise(() => {})) // a run that never ends
+  const run = s.getState().runDc()
+  await vi.waitFor(() => expect(s.getState().phase).toBe('dc'))
+  const c2 = new FakeClient(); script(c2); c2.on('engine.version', { version: '0.1.0' })
+  await s.getState().restart(async () => c2.asClient())
+  await run
+  const st = s.getState()
+  expect(st.running).toBeNull(); expect(st.phase).toBeNull()
+  expect(st.dc.result).toBeUndefined(); expect(st.dc.error).toBe('stopped by the engine restart')
+  expect(st.engine).toEqual({ status: 'ready', version: '0.1.0' })
+  expect(c2.count('board.open')).toBe(1)
+  expect(st.log.some(l => l.level === 'info' && l.text === 'Stopping the run in progress and restarting the engine')).toBe(true)
+  expect(st.log.some(l => l.level === 'error')).toBe(false)
+  await s.getState().runDc() // the new engine runs
+  expect(c2.count('dc.run')).toBe(1); expect(s.getState().dc.result).toBeDefined()
+})
+
+test('a disk change with no results is not silent: the reload banner shows, and Reload re-opens the board (I17)', async () => {
+  const w = watchable()
+  await s.getState().openProject('/p/demo.project.toml')
+  const before = s.getState().geometry
+  expect(diskReloadShown(s.getState())).toBe(false)
+  await diskChange(w.fire)
+  expect(staleResultShown(s.getState())).toBe(false)
+  expect(diskReloadShown(s.getState())).toBe(true)
+  await s.getState().reloadBoard()
+  const st = s.getState()
+  expect(st.project!.board.board_id).toBe('b2'); expect(st.geometry).not.toBe(before)
+  expect(diskReloadShown(st)).toBe(false); expect(staleResultShown(st)).toBe(false)
+  expect(client.count('dc.run')).toBe(0) // a reload solves nothing
+  await s.getState().runDc()
+  expect(client.count('board.open')).toBe(1) // nothing left pending
+  // with a result, the stale banner (Re-solve) speaks for the change instead
+  await diskChange(w.fire)
+  expect(staleResultShown(s.getState())).toBe(true); expect(diskReloadShown(s.getState())).toBe(false)
+})
+
+// ---- Final fix wave, I8: multi-rail projects ---------------------------------------------------------------------------
+
+const railB: Rail = { net: 'DDR_DQ1', voltage: 1.2, source: { ref: 'U3' }, sinks: [{ ref: 'U1', current_a: 2 }] }
+async function openTwoRails() {
+  client.on('project.open', { path: '/p/demo.project.toml', board_path: '/p/demo.kicad_pcb', board, rails: [rail, railB], overrides: {} })
+  await s.getState().openProject('/p/demo.project.toml')
+}
+
+test('switching rails switches the rail the runs use and the results shown; a result never shows for another rail (I8)', async () => {
+  await openTwoRails()
+  await s.getState().runAll()
+  const a = { dc: s.getState().dc.result, pdn: s.getState().pdn.result }
+  expect(client.last('dc.run').params.rail.net).toBe('VDD')
+  expect(s.getState().dc.forRail).toEqual(rail); expect(s.getState().pdn.forRail).toEqual(rail)
+  s.getState().setCursorF(1e6)
+  await vi.waitFor(() => expect(s.getState().planemap).toBeDefined())
+  s.getState().setActiveRail(1)
+  let st = s.getState()
+  expect(st.activeRail).toBe(1)
+  expect(st.dc.result).toBeUndefined(); expect(st.pdn.result).toBeUndefined() // rail A's results are not rail B's
+  expect(st.planemap).toBeUndefined(); expect(st.cursorF).toBeUndefined()
+  expect(st.staleBanner).toBe(false)
+  await s.getState().runDc()
+  expect(client.last('dc.run').params.rail.net).toBe('DDR_DQ1')
+  const b = s.getState().dc.result
+  expect(b).toBeDefined(); expect(b).not.toBe(a.dc); expect(s.getState().dc.forRail).toEqual(railB)
+  s.getState().setActiveRail(0)
+  st = s.getState()
+  expect(st.dc.result).toBe(a.dc); expect(st.pdn.result).toBe(a.pdn); expect(st.dc.forRail).toEqual(rail)
+  s.getState().setActiveRail(1)
+  expect(s.getState().dc.result).toBe(b); expect(s.getState().pdn.result).toBeUndefined()
+})
+
+test('stale is per rail: editing rail B leaves rail A current; a board change makes every rail stale (I8)', async () => {
+  await openTwoRails()
+  await s.getState().runDc()
+  s.getState().setActiveRail(1)
+  await s.getState().runDc()
+  s.getState().setActiveRail(0)
+  s.getState().updateRail(1, { voltage: 1.1 }) // an edit of the rail not shown
+  expect(s.getState().dc.stale).toBe(false); expect(s.getState().staleBanner).toBe(false)
+  s.getState().setActiveRail(1)
+  expect(s.getState().dc.stale).toBe(true); expect(staleResultShown(s.getState())).toBe(true)
+  s.getState().setActiveRail(0)
+  expect(staleResultShown(s.getState())).toBe(false)
+  s.getState().markBoardChanged('disk')
+  expect(s.getState().dc.stale).toBe(true)
+  s.getState().setActiveRail(1)
+  expect(s.getState().dc.stale).toBe(true)
+  // a re-solve on rail B clears rail B only
+  await s.getState().runDc()
+  expect(s.getState().dc.stale).toBe(false)
+  s.getState().setActiveRail(0)
+  expect(s.getState().dc.stale).toBe(true); expect(staleResultShown(s.getState())).toBe(true)
+})
+
+test('rails cannot be switched, added or removed while a run is in progress (I8)', async () => {
+  await openTwoRails()
+  let release!: () => void
+  client.on('dc.result', () => new Promise(res => { release = () => res(dcWire) }))
+  const run = s.getState().runDc()
+  await vi.waitFor(() => expect(s.getState().phase).toBe('dc'))
+  s.getState().setActiveRail(1); s.getState().addRail(); s.getState().removeRail(0)
+  expect(s.getState().activeRail).toBe(0); expect(s.getState().project!.rails).toHaveLength(2)
+  release(); await run
+  expect(s.getState().dc.forRail).toEqual(rail)
+})
+
+test('Add rail adds a rail for a power net no rail uses and shows it; Remove rail removes the shown rail (I8)', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  await s.getState().runDc()
+  const a = s.getState().dc.result
+  s.getState().removeRail(0) // the last rail stays
+  expect(s.getState().project!.rails).toHaveLength(1)
+  await s.getState().overrideClasses({ DDR_DQ0: 'power', GND: 'power' }) // GND is the return net: not offered
+  s.getState().addRail()
+  let st = s.getState()
+  expect(st.project!.rails).toHaveLength(2); expect(st.activeRail).toBe(1)
+  expect(st.project!.rails[1]).toEqual({ net: 'DDR_DQ0', ref_net: 'GND', voltage: 0, source: { ref: '' }, sinks: [] })
+  expect(st.dc.result).toBeUndefined(); expect(st.project!.dirty).toBe(true)
+  s.getState().setView({ activeLayer: 'B.Cu' })
+  s.getState().addRail() // no power net left: a rail without a net, which cannot run until one is chosen
+  expect(s.getState().project!.rails[2].net).toBe('')
+  expect(s.getState().view.activeLayer).toBe('B.Cu') // no net, no plane to show: the layer stays
+  s.getState().removeRail(2)
+  st = s.getState()
+  expect(st.project!.rails.map(r => r.net)).toEqual(['VDD', 'DDR_DQ0']); expect(st.activeRail).toBe(1)
+  s.getState().removeRail(1)
+  st = s.getState()
+  expect(st.project!.rails.map(r => r.net)).toEqual(['VDD']); expect(st.activeRail).toBe(0)
+  expect(st.dc.result).toBe(a) // rail A's own result again
+  // removing a rail before the shown one keeps the shown rail and its results
+  s.getState().addRail(); await s.getState().runDc()
+  const b = s.getState().dc.result
+  s.getState().removeRail(0)
+  expect(s.getState().activeRail).toBe(0); expect(s.getState().project!.rails[0].net).toBe('DDR_DQ0')
+  expect(s.getState().dc.result).toBe(b)
+})
+
+test('Save writes every rail, and re-opening the project lists them (I8)', async () => {
+  await openTwoRails()
+  s.getState().setActiveRail(1)
+  s.getState().updateRail(1, { voltage: 1.25 })
+  await s.getState().saveProject()
+  const saved = client.last('project.save').params
+  expect(saved.rails).toEqual([rail, { ...railB, voltage: 1.25 }])
+  client.on('project.open', { path: '/p/demo.project.toml', board_path: '/p/demo.kicad_pcb', board, rails: saved.rails, overrides: {} })
+  await s.getState().openProject('/p/demo.project.toml')
+  expect(s.getState().project!.rails.map(r => r.net)).toEqual(['VDD', 'DDR_DQ1'])
+  expect(s.getState().activeRail).toBe(0)
+})
+
+test('a plane map asked for on one rail is dropped when the rail changes before it lands (I8)', async () => {
+  await openTwoRails()
+  let answer!: () => void
+  client.on('pdn.planemap', (p: any) => new Promise(res => { answer = () => res({ f_hz: p.f_hz, x0_mm: 0, y0_mm: 0, h_mm: 1, nx: 2, ny: 2, z_ohm: b64([1, 2, 3, 4]), port_mm: [0, 0], z_port_ohm: 1 }) }))
+  s.getState().setCursorF(1e6)
+  await vi.waitFor(() => expect(client.count('pdn.planemap')).toBe(1))
+  s.getState().setActiveRail(1)
+  answer()
+  await new Promise(r => setTimeout(r, 0))
+  expect(s.getState().planemap).toBeUndefined()
+})
