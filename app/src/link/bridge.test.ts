@@ -94,8 +94,11 @@ test('the bridge masks a token a link line carries', async () => {
   await new Promise<void>(resolve => proc.stdout!.on('data', d => { if (/bridge listening/.test(String(d))) resolve() }))
   const ws = new WebSocket(`ws://127.0.0.1:${port}/link`)
   const first = await new Promise<string>((resolve, reject) => { ws.on('message', d => resolve(String(d))); ws.on('error', reject) })
+  // The stderr line reaches the bridge log on its own schedule, and closing the socket kills the link, which can lose a
+  // line it has not flushed yet (Windows pipes): wait for the line, masked or not, before closing.
+  const t0 = Date.now()
+  while (!logs.includes('[link] err ') && Date.now() - t0 < 10_000) await new Promise(r => setTimeout(r, 20))
   ws.close()
-  await new Promise(r => setTimeout(r, 200))
   expect(first).toContain('oops ***'); expect(first).not.toContain(TOKEN)
   expect(logs).toContain('err ***'); expect(logs).not.toContain(TOKEN)
 })
