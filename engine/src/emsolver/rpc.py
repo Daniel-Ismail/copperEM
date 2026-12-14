@@ -30,7 +30,7 @@ from shapely.ops import unary_union
 from . import __version__
 from .classify import classify
 from .dc import DcSetupError
-from .findings import dc_findings, pdn_findings, segment_limits_a
+from .findings import Finding, dc_findings, pdn_findings, segment_limits_a
 from .arcs import arc_points
 from .geometry import layer_copper, pad_polygon
 from .io.kicad import KicadFormatError, load_kicad_pcb
@@ -301,7 +301,11 @@ class Server:
 
     def m_nets_classify(self, params: dict) -> list[dict]:
         b = self.board(params)
-        res = classify(b, params.get("overrides") or {})
+        netclasses = params.get("netclasses") or {}
+        if not isinstance(netclasses, dict) or not all(isinstance(k, str) and isinstance(v, str)
+                                                       for k, v in netclasses.items()):
+            raise RpcError(INVALID_PARAMS, "netclasses must be an object of net name to class name")
+        res = classify(b, params.get("overrides") or {}, netclasses)
         return [{"net": c.net, "cls": c.cls, "rule": c.rule, "reason": c.reason, "confirmed": c.confirmed}
                 for c in res.values()]
 
@@ -322,7 +326,7 @@ class Server:
                 limits = [None] * len(r.solution.vias)
                 notes.append(_findings_unavailable(e))
             try:
-                findings = [f.to_dict() for f in dc_findings(b, spec, r)]
+                findings = [_with_items(b, f) for f in dc_findings(b, spec, r)]
             except Exception as e:
                 findings = []
                 notes.append(_findings_unavailable(e))
@@ -384,7 +388,7 @@ class Server:
         spec = self.spec(b, params)
         r, decaps = self._pdn(b, spec)
         try:
-            findings, notes = [f.to_dict() for f in pdn_findings(spec, r)], []
+            findings, notes = [_with_items(b, f) for f in pdn_findings(spec, r)], []
         except Exception as e:  # keep the completed sweep
             findings, notes = [], [_findings_unavailable(e)]
         return {"f": r.f.tolist(), "z": r.z.tolist(), "z_lo": r.z_lo.tolist(), "z_hi": r.z_hi.tolist(),
@@ -462,6 +466,22 @@ def _pdn_models(b: Board, spec: RailSpec) -> tuple[list[Decap], Vrm]:
     """The rail's decap groups (detected, with the project's overrides) and VRM model."""
     decaps = apply_decap_overrides(detect_decaps(b, spec.net, spec.ref_net), spec.decap_overrides)
     return decaps, (Vrm(*spec.vrm) if spec.vrm else DEFAULT_VRM)
+
+
+def _with_items(b: Board, f: Finding) -> dict:
+    """The finding's wire form plus `items`: KiCad uuids of its parts' footprints and of its vias (for a pad
+    barrel every plated pad of that ref and number); empty uuids are skipped, no repeats, parts first."""
+    fps = {fp.ref: fp.uuid for fp in b.footprints}
+    items = [fps.get(ref, "") for ref in f.parts]
+    for name in f.vias:
+        if name.startswith("via "):
+            items.append(b.vias[int(name[4:])].uuid)
+        elif name.startswith("pad "):
+            ref, _, number = name[4:].rpartition(".")
+            items += [p.uuid for p in b.pads if p.ref == ref and p.number == number and p.drill > 0]
+    d = f.to_dict()
+    d["items"] = list(dict.fromkeys(u for u in items if u))
+    return d
 
 
 def _findings_unavailable(e: Exception) -> Note:
