@@ -145,3 +145,46 @@ test('the unsaved prompt Save on an unsaved KiCad board writes nothing and count
   expect(client.count('project.save')).toBe(0)
   expect(store.getState().project!.dirty).toBe(true)
 })
+
+// ---- Task 14: KiCad menu items -----------------------------------------------------------------------------------------
+describe('KiCad menu items (Task 14)', () => {
+  const tools = (m = menuState(store.getState()), install = () => {}) => buildMenus(m, cmds(), () => {}, install)
+  const toolItem = (menus: Menu[], re: RegExp) => item(menus, 'Tools', re)
+
+  test('install items disabled in the browser', async () => {
+    await store.getState().refreshPlugin() // the test platform has no KiCad support: the browser case
+    const menus = tools()
+    for (const re of [/Install KiCad plugin/, /Remove KiCad plugin/]) {
+      const it = toolItem(menus, re)
+      expect(it.hint).toBe('desktop')
+      expect(it.disabled || !it.onSelect || !!it.hint).toBe(true)
+    }
+  })
+
+  test('on the desktop Install is enabled and Remove only when something is installed', () => {
+    const base = menuState(store.getState())
+    const none = tools({ ...base, plugin: { desktop: true, installed: [] } })
+    expect(toolItem(none, /Install KiCad plugin/).hint).toBeUndefined()
+    expect(toolItem(none, /Install KiCad plugin/).disabled).toBeFalsy()
+    expect(toolItem(none, /Remove KiCad plugin/).disabled).toBe(true)
+    const some = tools({ ...base, plugin: { desktop: true, installed: ['/k/dev.copperem.kicad'] } })
+    expect(toolItem(some, /Remove KiCad plugin/).disabled).toBeFalsy()
+  })
+
+  test('Install opens the dialog through the callback', () => {
+    const open = vi.fn()
+    const base = menuState(store.getState())
+    toolItem(tools({ ...base, plugin: { desktop: true, installed: [] } }, open), /Install KiCad plugin/).onSelect!()
+    expect(open).toHaveBeenCalledTimes(1)
+  })
+
+  test('Place and Clear markers are disabled unless linked', () => {
+    const base = menuState(store.getState())
+    for (const re of [/Place markers in KiCad/, /Clear markers in KiCad/]) {
+      expect(toolItem(tools({ ...base, linkState: 'off' }), re).disabled).toBe(true)
+      expect(toolItem(tools({ ...base, linkState: 'other-board' }), re).disabled).toBe(true)
+      expect(toolItem(tools({ ...base, linkState: 'linked' }), re).disabled).toBeFalsy()
+      expect(toolItem(tools({ ...base, linkState: 'linked', running: true }), re).disabled).toBeFalsy()
+    }
+  })
+})

@@ -12,6 +12,7 @@ import { groupBuses, type Bus } from '../nets/buses'
 import { LinkClient, LinkError } from '../link/client'
 import { samePath } from '../link/paths'
 import type { LinkSlice, LinkSelectionNote } from '../link/types'
+import { markersOf, topVias } from '../link/kicadItems'
 import { emptyRequest, emptySelection, fromKicad, indexFor, sameSelection, toKicad } from '../link/crossprobe'
 
 export type Tab = 'classification' | 'board' | 'pdn'
@@ -116,9 +117,29 @@ export interface AppState {
   hint: string
   /** The KiCad link: always present, `off` until a hand-off or `linkConnect`. Solving never depends on it. */
   link: LinkSlice
+  /** True while `link.refill` is in flight (the Refill buttons show `Refilling…`; at most one refill at a time). */
+  refilling: boolean
+  /** The open board's stackup differs from KiCad's (until the next board open): the status bar says so. */
+  stackupDiffers: boolean
+  /** A message the user must see in a dialog (a refused KiCad action); `dismissNotice` closes it. */
+  notice: { title: string; text: string } | null
+  /** The KiCad add-on install state: `desktop` false where the platform cannot install it (the browser). `null` until read. */
+  plugin: { desktop: boolean; installed: string[] } | null
   /** Cross-probing with KiCad (selections both ways while the link is `linked`). On by default; kept for the session. */
   crossProbe: boolean
   setCrossProbe(on: boolean): void
+  /** Select these KiCad items in KiCad and frame them. Only while `linked`; a user's button press. */
+  selectInKicad(uuids: string[]): Promise<void>
+  /** Select the (up to 10) connected vias with the largest |current| of the shown DC result in KiCad. */
+  selectTopVias(): Promise<void>
+  /** Refill every zone in KiCad (a user's button press); on a live board then solves it again. One at a time. */
+  refillZones(): Promise<void>
+  /** Draw a marker per positioned finding of the active rail on User.Comments (a user's menu item). */
+  placeMarkers(): Promise<void>
+  clearMarkers(): Promise<void>
+  dismissNotice(): void
+  refreshPlugin(): Promise<void>
+  removePlugin(): Promise<void>
 
   /** Starts the link process for KiCad's API `socket` and connects. A failure only sets the link state; it never throws. */
   linkConnect(socket: string): Promise<void>
@@ -290,6 +311,10 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
   const retired = new WeakSet<EngineClient>() // clients the store closed itself (restart): their failures are not stops
   let closeGuard: (() => Promise<boolean>) | null = null
   let republishLink = () => {}
+  let kicadClasses: { boardId: string; classes: Record<string, string> } | null = null // the KiCad net classes of the open board
+  const ncArg = (boardId: string) => (kicadClasses && kicadClasses.boardId === boardId ? { netclasses: kicadClasses.classes } : {})
+  let refillBusy = false
+  let syncHook: (s: AppState, prev: AppState) => void = () => {}
   let solvingLive = false // Solve live board is between its guard and its run
   let liveStaleFlag = false // KiCad's board is known to differ from the live board shown: its next results are stale at once
   let hashTimer: ReturnType<typeof setInterval> | undefined
@@ -299,10 +324,10 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
   let crossProbeHook: (s: AppState, prev: AppState) => void = () => {}
 
   const store = createStore<AppState>((set, get) => {
-    const log = (level: LogLine['level'], text: string, severity?: Warning['severity']) =>
-      set(s => ({ log: [...s.log.slice(-(LOG_MAX - 1)), { t: Date.now(), level, text, ...(severity ? { severity } : {}) }] }))
+    const log = (level: LogLine['level'], text: string, severity?: Warning['severity'], code?: string) =>
+      set(s => ({ log: [...s.log.slice(-(LOG_MAX - 1)), { t: Date.now(), level, text, ...(severity ? { severity } : {}), ...(code ? { code } : {}) }] }))
     const logWarnings = (what: string, ws: Warning[]) => {
-      for (const w of ws) log(w.severity === 'info' ? 'info' : 'warn', `${what}: ${w.text}`, w.severity)
+      for (const w of ws) log(w.severity === 'info' ? 'info' : 'warn', `${what}: ${w.text}`, w.severity, w.code)
     }
 
     /**
@@ -347,7 +372,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
     const fetchBoard = async (board: BoardInfo, overrides: Record<string, NetClass>) => {
       try {
         const geoms = await Promise.all(board.layers.map(l => call(() => client.call('board.geometry', { board_id: board.board_id, layer: l }))))
-        const classes = await call(() => client.call('nets.classify', { board_id: board.board_id, overrides }))
+        const classes = await call(() => client.call('nets.classify', { board_id: board.board_id, overrides, ...ncArg(board.board_id) }))
         const geometry: Record<string, LayerGeometry> = {}
         board.layers.forEach((l, i) => { geometry[l] = geoms[i] })
         return { geometry, classes }
@@ -415,7 +440,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       set({
         geometry: {}, classes: [], classifying: false, buses: [], selection: EMPTY_SELECTION, probes: [], camera: null, activeRail: 0, railResults: [],
         running: null, phase: null, dc: { stale: false }, pdn: { stale: false }, planemap: undefined, planemapError: undefined, cursorF: undefined, staleBanner: false, staleReason: 'edit',
-        cursor: null,
+        cursor: null, stackupDiffers: false,
       })
     }
 
@@ -712,6 +737,55 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       get().requestZoom({ kind: 'selection' })
     }
 
+
+    // ---- KiCad net classes and stackup: read once per (board, link connection), never blocking -------------------------
+    const syncDone = new Set<string>()
+    const syncKicad = async (c: LinkClient, boardId: string) => {
+      const my = epoch
+      const current = () => linkClient === c && my === epoch && get().project?.board.board_id === boardId
+      const failed = (what: string, e: unknown) => log('info', `KiCad link: ${what} not read from KiCad: ${msg(e)}`)
+      try {
+        const { classes } = await c.netclasses()
+        if (current() && Object.keys(classes).length > 0) {
+          kicadClasses = { boardId, classes }
+          const p = get().project!
+          const res = await call(() => client.call('nets.classify', { board_id: boardId, overrides: p.overrides, netclasses: classes }))
+          if (current()) set({ classes: res })
+        }
+      } catch (e) { if (current()) failed('net classes', e) }
+      try {
+        const { layers } = await c.stackup()
+        if (!current()) return
+        const r = await call(() => client.call('board.compare_stackup', { board_id: boardId, stackup: layers }))
+        if (!current() || r.same) return
+        for (const d of r.differences) log('warn', `Stackup differs from KiCad: ${d}`)
+        set({ stackupDiffers: true })
+      } catch (e) { if (current()) failed('stackup', e) }
+    }
+    syncHook = (s) => {
+      const c = linkClient, id = s.project?.board.board_id
+      if (!c || !id || s.link.state !== 'linked') return
+      const key = `${id}|${linkSeq}`
+      if (syncDone.has(key)) return
+      syncDone.add(key)
+      void syncKicad(c, id)
+    }
+
+    // ---- actions on KiCad: each only from a user's button or menu item ------------------------------------------------
+    const kicadReady = (): LinkClient | null => (get().link.state === 'linked' ? linkClient : null)
+    const selectIn = async (uuids: string[]) => {
+      const c = kicadReady()
+      if (!c || uuids.length === 0) return
+      cpLastSent = null; cpLastReq = new Set(uuids) // KiCad showing this back is not a selection to apply
+      try { await c.select({ uuids, zoom: true }) } catch (e) { log('error', `Select in KiCad failed: ${msg(e)}`) }
+    }
+    const refreshPlugin = async () => {
+      try {
+        const r = await platform.kicad!.pluginStatus()
+        set({ plugin: { desktop: true, installed: r.installed } })
+      } catch { set({ plugin: { desktop: false, installed: [] } }) }
+    }
+
     const wireBoard = (b: { name: string; path: string | null } | null | undefined) => (b ? { name: b.name, path: b.path } : undefined)
 
     const dropLink = () => {
@@ -796,6 +870,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       },
       camera: null, fitZoom: null, zoomRequest: null, tool: 'select', selection: EMPTY_SELECTION, activeRail: 0, railResults: [],
       dc: { stale: false }, pdn: { stale: false }, probes: [], log: [], staleBanner: false, staleReason: 'edit', cursor: null, hint: '', link: { state: 'off', unsupported: [] }, crossProbe: true,
+      refilling: false, stackupDiffers: false, notice: null, plugin: null,
       diskChange: false, opening: false,
 
       openProject: path => opened('open project', openWith(async () => {
@@ -874,7 +949,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         const p = get().project, my = epoch
         if (!p) return
         try {
-          const classes = await call(() => client.call('nets.classify', { board_id: p.board.board_id, overrides: p.overrides }))
+          const classes = await call(() => client.call('nets.classify', { board_id: p.board.board_id, overrides: p.overrides, ...ncArg(p.board.board_id) }))
           if (my === epoch) set({ classes })
         } catch (e) { log('error', `classify failed: ${msg(e)}`) }
       },
@@ -887,7 +962,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         if (!p) return
         set({ classifying: true })
         try {
-          const classes = await call(() => client.call('nets.classify', { board_id: p.board.board_id, overrides: p.overrides }))
+          const classes = await call(() => client.call('nets.classify', { board_id: p.board.board_id, overrides: p.overrides, ...ncArg(p.board.board_id) }))
           if (my === epoch) set({ classes })
         } catch (e) {
           log('error', `classify failed: ${msg(e)}`)
@@ -1032,6 +1107,56 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       logLine: log,
       linkConnect,
       setCrossProbe: on => { cpCancel(); set({ crossProbe: on }) },
+      selectInKicad: selectIn,
+      async selectTopVias() {
+        if (!kicadReady()) return
+        const vias = topVias(get().dc.result?.vias ?? [])
+        if (vias.length === 0) { log('info', 'No vias with a KiCad item to select in the DC result'); return }
+        await selectIn(vias.map(v => v.uuid))
+      },
+      async refillZones() {
+        const c = kicadReady(), st = get()
+        if (!c || refillBusy || st.running || st.opening || opens > 0) return
+        refillBusy = true; set({ refilling: true })
+        let ok = false
+        try { await c.refill(); ok = true } catch (e) {
+          if (e instanceof LinkError && e.code === 2006) log('warn', 'Refill zones in KiCad did not finish within 60 s: KiCad may still be filling')
+          else log('error', `Refill zones in KiCad failed: ${msg(e)}`)
+        } finally { refillBusy = false; set({ refilling: false }) }
+        if (!ok) return
+        if (get().project?.board.board_id.startsWith('live-')) { log('info', 'Zones refilled in KiCad: solving the live board again'); await get().solveLive() }
+        else log('info', 'Zones refilled in KiCad: save the board in KiCad to update the file')
+      },
+      async placeMarkers() {
+        const c = kicadReady()
+        if (!c) return
+        const markers = markersOf([...(get().dc.result?.findings ?? []), ...(get().pdn.result?.findings ?? [])])
+        if (markers.length === 0) { log('info', 'No findings with a board position to mark in KiCad'); return }
+        try {
+          const r = await c.placeMarkers(markers)
+          log('info', `Placed ${r.placed} marker${r.placed === 1 ? '' : 's'} in KiCad (User.Comments)`)
+        } catch (e) {
+          log('error', `Place markers in KiCad failed: ${msg(e)}`)
+          if (e instanceof LinkError && e.code === 2005) set({ notice: { title: 'Place markers in KiCad', text: e.message } })
+        }
+      },
+      async clearMarkers() {
+        const c = kicadReady()
+        if (!c) return
+        try { const r = await c.clearMarkers(); log('info', `Removed ${r.removed} marker item${r.removed === 1 ? '' : 's'} from KiCad`) }
+        catch (e) { log('error', `Clear markers in KiCad failed: ${msg(e)}`) }
+      },
+      dismissNotice: () => set({ notice: null }),
+      refreshPlugin: () => (platform.kicad ? refreshPlugin() : Promise.resolve(void set({ plugin: { desktop: false, installed: [] } }))),
+      async removePlugin() {
+        const k = platform.kicad
+        if (!k || (get().plugin?.installed.length ?? 0) === 0) return
+        try {
+          const r = await k.removePlugin()
+          log('info', r.removed.length ? `Removed KiCad plugin: ${r.removed.join(', ')}` : 'KiCad plugin: nothing to remove')
+        } catch (e) { log('error', `Remove KiCad plugin failed: ${msg(e)}`) }
+        await refreshPlugin()
+      },
       async solveLive() {
         const kicad = platform.kicad, c = linkClient, st = get()
         if (!kicad || !c || solvingLive || st.running || st.opening || opens > 0) return
@@ -1164,6 +1289,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
     if (s.project !== prev.project) republishLink()
     crossProbeHook(s, prev)
     liveHook(s, prev)
+    syncHook(s, prev)
   })
   return store
 }

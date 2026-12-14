@@ -3,6 +3,7 @@ import { CursorPanel } from './CursorPanel'
 import { Distribution } from './Distribution'
 import { RunQuality } from './RunQuality'
 import { SelectionPanel } from './SelectionPanel'
+import { ViaTable } from './ViaTable'
 
 /**
  * The docked right column, top to bottom as the mockup: Cursor, Selection, Distribution over plane area, Analysis setup,
@@ -17,6 +18,7 @@ export function RightPanel() {
       <CursorPanel />
       <SelectionPanel />
       <Distribution />
+      <ViaTable />
       <AnalysisSetup />
       <RunQuality />
     </aside>
