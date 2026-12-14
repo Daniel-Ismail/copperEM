@@ -264,9 +264,11 @@ pub fn write_handoff(dir: &Path, socket: &str, token: &str, now_ms: u128) -> Res
         o.mode(0o600);
     }
     let mut f = o.open(&path).map_err(|e| format!("cannot create {}: {e}", path.display()))?;
-    f.write_all(handoff_json(socket, token, now_ms).as_bytes())
-        .and_then(|_| f.flush())
-        .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    if let Err(e) = f.write_all(handoff_json(socket, token, now_ms).as_bytes()).and_then(|_| f.flush()) {
+        drop(f);
+        let _ = std::fs::remove_file(&path); // the token must not outlive a failed launch
+        return Err(format!("cannot write {}: {e}", path.display()));
+    }
     Ok(path)
 }
 

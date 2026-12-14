@@ -25,12 +25,20 @@ fn run() -> Result<(), String> {
         .map_err(|e| format!("cannot read {}: {e}", launch_path.display()))?;
     let launch = parse_launch_json(&text).map_err(|e| format!("{}: {e}", launch_path.display()))?;
     let handoff = write_handoff(&launch.handoff_dir, &socket, &token, now_ms())?;
-    let mut cmd = app_command(&launch, &handoff);
+    let spawned = spawn_app(&launch, &handoff);
+    if spawned.is_err() {
+        let _ = std::fs::remove_file(&handoff); // the token must not outlive a failed launch
+    }
+    spawned
+}
+
+fn spawn_app(launch: &copperem_kicad::Launch, handoff: &std::path::Path) -> Result<(), String> {
+    let mut cmd = app_command(launch, handoff);
     let first = cmd.spawn();
     #[cfg(windows)]
     let first = match first {
         // Some job objects forbid breaking away: retry without it.
-        Err(_) => copperem_kicad::app_command_with(&launch, &handoff, false).spawn(),
+        Err(_) => copperem_kicad::app_command_with(launch, handoff, false).spawn(),
         ok => ok,
     };
     first.map_err(|e| format!("{SPAWN_ERR_PREFIX} {}: {e}", launch.app.display()))?;
