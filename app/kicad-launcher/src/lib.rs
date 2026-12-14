@@ -353,6 +353,11 @@ mod tests {
         std::env::current_exe().unwrap().to_string_lossy().into_owned()
     }
 
+    /// An absolute path on this platform: `/a/b` is not absolute on Windows, which needs a drive.
+    fn abs(rel: &str) -> PathBuf {
+        if cfg!(windows) { PathBuf::from(format!("C:\\{}", rel.replace('/', "\\"))) } else { PathBuf::from(format!("/{rel}")) }
+    }
+
     #[test]
     fn parses_launch_json_with_spaces_and_unicode() {
         let app = exe();
@@ -427,32 +432,36 @@ mod tests {
     #[test]
     fn launch_json_app_id_is_optional_and_a_plain_name() {
         let app = json_escape(&exe());
-        let l = parse_launch_json(&format!("{{\"app\": \"{app}\", \"handoff_dir\": \"/h\", \"app_id\": \"dev.copperem.app\"}}")).unwrap();
+        let h = json_escape(&abs("h").to_string_lossy());
+        let l = parse_launch_json(&format!("{{\"app\": \"{app}\", \"handoff_dir\": \"{h}\", \"app_id\": \"dev.copperem.app\"}}")).unwrap();
         assert_eq!(l.app_id.as_deref(), Some("dev.copperem.app"));
-        let l = parse_launch_json(&format!("{{\"app\": \"{app}\", \"handoff_dir\": \"/h\"}}")).unwrap();
+        let l = parse_launch_json(&format!("{{\"app\": \"{app}\", \"handoff_dir\": \"{h}\"}}")).unwrap();
         assert_eq!(l.app_id, None, "an older launch.json has none");
         for bad in ["", "..", ".", "a/b", "a\\\\b"] {
-            let e = parse_launch_json(&format!("{{\"app\": \"{app}\", \"handoff_dir\": \"/h\", \"app_id\": \"{bad}\"}}")).unwrap_err();
+            let e = parse_launch_json(&format!("{{\"app\": \"{app}\", \"handoff_dir\": \"{h}\", \"app_id\": \"{bad}\"}}")).unwrap_err();
             assert!(e.contains("app_id"), "{bad}: {e}");
         }
     }
 
     #[test]
     fn handoff_dir_is_the_runtime_dir_on_unix_when_set() {
+        // the rule itself, on any host: the paths are absolute for the platform the test runs on
         let l = Launch {
-            app: PathBuf::from("/opt/CopperEM/copperem"),
-            handoff_dir: PathBuf::from("/home/u/.local/share/dev.copperem.app/kicad-handoff"),
+            app: abs("opt/CopperEM/copperem"),
+            handoff_dir: abs("home/u/.local/share/dev.copperem.app/kicad-handoff"),
             app_id: Some("dev.copperem.app".into()),
         };
-        let xdg = |v: &'static str| move |k: &str| (k == "XDG_RUNTIME_DIR").then(|| v.to_string());
-        assert_eq!(handoff_dir(&l, &xdg("/run/user/1000"), true), PathBuf::from("/run/user/1000/dev.copperem.app/kicad-handoff"));
+        let rt = abs("run/user/1000");
+        let xdg = |v: String| move |k: &str| (k == "XDG_RUNTIME_DIR").then(|| v.clone());
+        let rt_env = || xdg(rt.to_string_lossy().into_owned());
+        assert_eq!(handoff_dir(&l, &rt_env(), true), rt.join("dev.copperem.app").join("kicad-handoff"));
         // as the app decides it (kicad.rs handoff_dir_for): launch.json's folder on Windows, without the variable or with a
         // relative one, and for an older launch.json without app_id
-        assert_eq!(handoff_dir(&l, &xdg("/run/user/1000"), false), l.handoff_dir);
+        assert_eq!(handoff_dir(&l, &rt_env(), false), l.handoff_dir);
         assert_eq!(handoff_dir(&l, &|_: &str| None, true), l.handoff_dir);
-        assert_eq!(handoff_dir(&l, &xdg(""), true), l.handoff_dir);
-        assert_eq!(handoff_dir(&l, &xdg("run/user/1000"), true), l.handoff_dir);
+        assert_eq!(handoff_dir(&l, &xdg(String::new()), true), l.handoff_dir);
+        assert_eq!(handoff_dir(&l, &xdg("run/user/1000".into()), true), l.handoff_dir);
         let old = Launch { app_id: None, ..l.clone() };
-        assert_eq!(handoff_dir(&old, &xdg("/run/user/1000"), true), old.handoff_dir);
+        assert_eq!(handoff_dir(&old, &rt_env(), true), old.handoff_dir);
     }
 }

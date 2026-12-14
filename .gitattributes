@@ -1,2 +1,4 @@
-# A vendored copy must stay byte-identical to its upstream file on every checkout (no CRLF on Windows).
+# Files compared byte for byte with an upstream copy or with what CopperEM generates must stay LF on every checkout
+# (Windows checks text out with CRLF).
+app/kicad-plugin/plugin.json -text
 app/kicad-plugin/schema/api.v1.schema.json -text
