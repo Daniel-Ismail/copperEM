@@ -115,11 +115,46 @@ def test_fill_check_failure_on_one_zone_degrades_to_a_note(tmp_path, monkeypatch
     assert others[0].startswith("zone GND/In1.Cu overlaps +0V85_CORE copper")
 
 
+def test_fill_check_failure_on_one_layer_keeps_the_other_layers(tmp_path, monkeypatch):
+    # GND fill on In1.Cu is crossed by a +0V85_CORE track; +0V85_CORE fill on In2.Cu by a GND track
+    b = _with_segments(tmp_path, [(20, 20, 25, 20, "GND", "In2.Cu"), (20, 30, 25, 30, "+0V85_CORE", "In1.Cu")])
+    real = fills._other_copper
+
+    def broken(board, layer):
+        if layer == "In2.Cu":
+            raise GEOSException("TopologyException: degenerate ring at 1.0 2.0")
+        return real(board, layer)
+
+    monkeypatch.setattr(fills, "_other_copper", broken)
+    notes = fill_notes(b)
+
+    # the failed layer gives one unvalidated note per zone net on it (here only +0V85_CORE)
+    failed = [n for n in notes if n.code == "ZONE-STALE" and n.severity == UNVALIDATED and n.layer == "In2.Cu"]
+    assert len(failed) == 1
+    n = failed[0]
+    assert n.net == "+0V85_CORE" and n.at_mm is None
+    assert n.startswith("zone fill check failed for +0V85_CORE/In2.Cu: GEOSException: TopologyException")
+    assert "\n" not in n and len(n) <= 200
+    # the other layer is still checked and reported as stale
+    others = [m for m in notes if m.net == "GND" and m.layer == "In1.Cu"]
+    assert len(others) == 1 and others[0].code == "ZONE-STALE"
+    assert others[0].startswith("zone GND/In1.Cu overlaps +0V85_CORE copper")
+    assert len(notes) == 2
+
+
+def test_failure_note_keeps_the_exception_type():
+    long_msg = GEOSException("degenerate ring " * 100)
+    n = fills._failure_note(" for +0V85_CORE/In2.Cu", long_msg, "+0V85_CORE", "In2.Cu")
+    assert len(n) <= 200
+    assert "GEOSException: " in n
+    assert n.startswith("zone fill check failed for +0V85_CORE/In2.Cu: GEOSException: degenerate ring")
+
+
 def test_board_still_loads_when_the_fill_check_fails(monkeypatch):
     def broken(*args, **kwargs):
         raise GEOSException("TopologyException: found non-noded intersection")
 
-    monkeypatch.setattr(fills, "STRtree", broken)
+    monkeypatch.setattr(fills, "_shapes", broken)
     b = load_kicad_pcb(DEMO)
     msgs = [w for w in b.warnings if w.startswith("zone fill check failed")]
     assert len(msgs) == 1
