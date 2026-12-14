@@ -1738,9 +1738,12 @@ mod tests {
 
     #[test]
     fn handoff_dir_on_linux_is_the_runtime_dir_when_set() {
-        let local = PathBuf::from("/home/u/.local/share").join(APP_ID);
-        let env = env_of(&[("XDG_RUNTIME_DIR", "/run/user/1000")]);
-        assert_eq!(handoff_dir_for(Os::Linux, &env, APP_ID, &local), PathBuf::from("/run/user/1000/dev.copperem.app/kicad-handoff"));
+        // paths absolute on the host running the test: "/run/user/1000" is not absolute on Windows (no drive)
+        let t = TempDir::new("rt");
+        let runtime = t.path().join("run").join("user").join("1000");
+        let local = t.path().join("home").join(APP_ID);
+        let env = env_of(&[("XDG_RUNTIME_DIR", runtime.to_str().unwrap())]);
+        assert_eq!(handoff_dir_for(Os::Linux, &env, APP_ID, &local), runtime.join(APP_ID).join(HANDOFF_DIR));
     }
 
     #[test]
