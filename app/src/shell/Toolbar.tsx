@@ -18,7 +18,7 @@ export type Tool = 'select' | 'probe' | 'measure'
 export type ZoomKind = 'fit' | 'in' | 'out' | 'selection'
 
 /** The main toolbar: board, tools, zoom, panel toggles and focus mode, sign-off report, Run. Never wraps. */
-export function Toolbar({ layout, onLayout, tool, onTool, onOpenBoard, onZoom, onExport, onRun, running, canRun, hasBoard, caption, crossProbe }: {
+export function Toolbar({ layout, onLayout, tool, onTool, onOpenBoard, onZoom, onExport, onRun, running, canRun, hasBoard, caption, crossProbe, solveLive }: {
   layout: Layout
   onLayout: (l: Layout) => void
   tool: Tool
@@ -35,6 +35,8 @@ export function Toolbar({ layout, onLayout, tool, onTool, onOpenBoard, onZoom, o
   caption?: string
   /** The KiCad cross-probe toggle: given only while the link is `linked` or `other-board`. */
   crossProbe?: { on: boolean; onChange: (on: boolean) => void }
+  /** Solve live board: given while the link is not off; `disabled` unless linked (or another board is open) and no run is in progress. */
+  solveLive?: { disabled: boolean; onClick: () => void }
 }) {
   const focus = !layout.leftOpen && !layout.rightOpen && !layout.dockOpen
   const set = (p: Partial<Layout>) => onLayout({ ...layout, ...p })
@@ -62,6 +64,7 @@ export function Toolbar({ layout, onLayout, tool, onTool, onOpenBoard, onZoom, o
         onClick={() => onLayout({ ...layout, leftOpen: focus, rightOpen: focus, dockOpen: focus })} />
       <Sep />
       <Btn icon="report" label="Sign-off report (HTML)" disabled={running || !canRun} onClick={onExport} />
+      {solveLive && <Btn icon="live" label="Solve live board" disabled={solveLive.disabled} onClick={solveLive.onClick} />}
       {crossProbe && (
         <label title="Select in KiCad what you select here, and the other way round" style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 11.5, color: 'var(--muted)', marginLeft: 6 }}>
           <input type="checkbox" checked={crossProbe.on} onChange={e => crossProbe.onChange(e.target.checked)} />Cross-probe

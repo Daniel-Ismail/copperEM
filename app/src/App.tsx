@@ -3,7 +3,7 @@ import { useShallow } from 'zustand/react/shallow'
 import { EngineClient } from './engine/rpc'
 import type { Platform } from './platform/platform'
 import { PathDialog } from './platform/PathDialog'
-import { createAppStore, type AppStore, type Tab } from './store/store'
+import { createAppStore, liveCaption, type AppStore, type Tab } from './store/store'
 import { StoreProvider, useApp, useAppStore } from './store/context'
 import { Shell } from './shell/Shell'
 import { MenuBar } from './shell/MenuBar'
@@ -94,7 +94,7 @@ function Workbench({ createClient, platform }: { createClient: () => Promise<Eng
   useEffect(() => platform.kicad?.onHandoff((socket) => { void store.getState().handoff(socket) }), [store, platform])
   const { railNet, board, project, hasPdn, linkState, crossProbe } = useApp(useShallow((s) => ({
     railNet: s.project?.rails[s.activeRail]?.net || undefined,
-    board: s.project ? `${basename(s.project.boardPath)} · ${s.project.board.layers.length} layers` : 'No board loaded',
+    board: s.project ? `${liveCaption(s.project)} · ${s.project.board.layers.length} layers` : 'No board loaded',
     project: !s.project ? 'No board loaded' : `${s.project.path ? basename(s.project.path) : 'No project file'}${s.project.dirty ? ' · unsaved changes' : ''}`,
     hasPdn: s.pdn.result !== undefined,
     linkState: s.link.state,
@@ -108,6 +108,7 @@ function Workbench({ createClient, platform }: { createClient: () => Promise<Eng
           <Toolbar layout={m.layout} onLayout={(l) => store.getState().setLayout(l)} tool={m.tool} onTool={cmds.tool}
             onOpenBoard={cmds.openBoard} onZoom={cmds.zoom} onExport={() => cmds.exportReport('html')} onRun={cmds.runAll}
             running={m.running} canRun={m.canRun} hasBoard={m.hasProject} caption={project}
+            solveLive={linkState === 'off' ? undefined : { disabled: m.running || !(linkState === 'linked' || linkState === 'other-board'), onClick: cmds.solveLive }}
             crossProbe={linkState === 'linked' || linkState === 'other-board' ? { on: crossProbe, onChange: (on) => store.getState().setCrossProbe(on) } : undefined} />
         )}
         left={<LeftPanel />}
