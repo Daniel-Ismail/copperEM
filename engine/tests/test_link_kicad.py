@@ -74,9 +74,14 @@ def test_link_resolves_nets_and_zones_in_kicad(link, kicad_rig, demo10):
     gnd = {t.uuid for t in demo10.tracks + demo10.arcs + demo10.vias if t.net == "GND"}
     assert link.call("link.select", nets=["GND"]) == {"selected": len(gnd)}
     assert {i.id.value for i in _kicad_board(kicad_rig).get_selection()} == gnd
-    zones = [z for z in _kicad_board(kicad_rig).get_zones() if z.net and z.net.name == "GND"]
+    from kipy.util.board_layer import canonical_name
+
+    # the demo has GND zones on In1.Cu and on B.Cu (that one unfilled)
+    b_cu = [z.id.value for z in _kicad_board(kicad_rig).get_zones()
+            if z.net and z.net.name == "GND" and "B.Cu" in [canonical_name(layer) for layer in z.layers]]
+    assert len(b_cu) == 1
     assert link.call("link.select", zones=[{"net": "GND", "layer": "B.Cu"}]) == {"selected": 1}
-    assert [i.id.value for i in _kicad_board(kicad_rig).get_selection()] == [zones[0].id.value]
+    assert [i.id.value for i in _kicad_board(kicad_rig).get_selection()] == b_cu
     unknown = [str(uuid.uuid4()) for _ in range(2000)]
     vias = [v.uuid for v in demo10.vias]
     assert link.call("link.select", uuids=unknown + vias) == {"selected": len(vias)}  # one call, unknown ids skipped
