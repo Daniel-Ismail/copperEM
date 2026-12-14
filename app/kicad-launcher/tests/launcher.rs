@@ -1,6 +1,27 @@
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output, Stdio};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
+
+/// Held while a test copies an executable and while it starts a process. Tests run on parallel threads: a process forked
+/// by one thread holds, until it execs, every fd the test process has open, including another thread's half-written copy
+/// of a binary, and executing that copy then fails with ETXTBSY ("Text file busy"). With copies and forks serialised, no
+/// fork sees a write handle. spawn() returns only after the child's exec, so the lock is not held while it runs.
+static EXEC: Mutex<()> = Mutex::new(());
+
+fn copy_exe(from: &str, to: &Path) {
+    let _g = EXEC.lock().unwrap_or_else(|e| e.into_inner());
+    std::fs::copy(from, to).unwrap();
+}
+
+/// `cmd.output()`, with the fork under EXEC.
+fn run_exe(cmd: &mut Command) -> Output {
+    let child = {
+        let _g = EXEC.lock().unwrap_or_else(|e| e.into_inner());
+        cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap()
+    };
+    child.wait_with_output().unwrap()
+}
 
 const BIN: &str = env!("CARGO_BIN_EXE_copperem-kicad");
 
@@ -17,7 +38,7 @@ fn temp(name: &str) -> PathBuf {
 
 fn install(dir: &Path) -> PathBuf {
     let exe = dir.join(if cfg!(windows) { "copperem-kicad.exe" } else { "copperem-kicad" });
-    std::fs::copy(BIN, &exe).unwrap();
+    copy_exe(BIN, &exe);
     exe
 }
 
@@ -33,7 +54,7 @@ fn wait_for(p: &Path) {
 fn missing_socket_env_exits_2_with_message() {
     let dir = temp("nosock");
     let exe = install(&dir);
-    let out = Command::new(&exe).env_remove("KICAD_API_SOCKET").env("KICAD_API_TOKEN", "sekrit").output().unwrap();
+    let out = run_exe(Command::new(&exe).env_remove("KICAD_API_SOCKET").env("KICAD_API_TOKEN", "sekrit"));
     assert_eq!(out.status.code(), Some(2));
     assert_eq!(
         String::from_utf8_lossy(&out.stderr),
@@ -47,7 +68,7 @@ fn bad_launch_json_exits_2_without_token() {
     let dir = temp("badjson");
     let exe = install(&dir);
     std::fs::write(dir.join("launch.json"), "{\"app\": \"rel\", \"handoff_dir\": \"/x\"}").unwrap();
-    let out = Command::new(&exe).env("KICAD_API_SOCKET", "ipc:///tmp/s").env("KICAD_API_TOKEN", "sekrit").output().unwrap();
+    let out = run_exe(Command::new(&exe).env("KICAD_API_SOCKET", "ipc:///tmp/s").env("KICAD_API_TOKEN", "sekrit"));
     assert_eq!(out.status.code(), Some(2));
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.starts_with("CopperEM launcher: ") && err.lines().count() == 1 && !err.contains("sekrit"), "{err}");
@@ -60,19 +81,19 @@ fn launches_app_path_with_spaces() {
     let dir = temp("e2e");
     let exe = install(&dir);
     let app = dir.join(if cfg!(windows) { "stub app.exe" } else { "stub app" });
-    std::fs::copy(RECORDER, &app).unwrap();
+    copy_exe(RECORDER, &app);
     let argv = dir.join("argv.txt");
     let envf = dir.join("env.txt");
     let done = dir.join("done.txt");
     let hd = dir.join("hand off");
     std::fs::write(dir.join("launch.json"), format!("{{\"app\": \"{}\", \"handoff_dir\": \"{}\", \"future\": [1]}}", esc(&app), esc(&hd))).unwrap();
 
-    let out = Command::new(&exe)
-        .current_dir(&dir)
-        .env("KICAD_API_SOCKET", if cfg!(windows) { "\\\\.\\pipe\\kicad\\api" } else { "ipc:///tmp/kicad/api.sock" })
-        .env("KICAD_API_TOKEN", "tok-\"abc\"")
-        .output()
-        .unwrap();
+    let out = run_exe(
+        Command::new(&exe)
+            .current_dir(&dir)
+            .env("KICAD_API_SOCKET", if cfg!(windows) { "\\\\.\\pipe\\kicad\\api" } else { "ipc:///tmp/kicad/api.sock" })
+            .env("KICAD_API_TOKEN", "tok-\"abc\"")
+    );
     assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
     assert!(out.stdout.is_empty() && out.stderr.is_empty());
     // the launcher returned while the stub is still sleeping
@@ -105,12 +126,12 @@ fn failed_spawn_removes_the_handoff_file() {
     std::fs::write(&app, "#!/bin/sh\n").unwrap(); // mode 0644: exec fails with EACCES
     let hd = dir.join("hand off");
     std::fs::write(dir.join("launch.json"), format!("{{\"app\": \"{}\", \"handoff_dir\": \"{}\"}}", esc(&app), esc(&hd))).unwrap();
-    let out = Command::new(&exe)
-        .current_dir(&dir)
-        .env("KICAD_API_SOCKET", "ipc:///tmp/s")
-        .env("KICAD_API_TOKEN", "sekrit")
-        .output()
-        .unwrap();
+    let out = run_exe(
+        Command::new(&exe)
+            .current_dir(&dir)
+            .env("KICAD_API_SOCKET", "ipc:///tmp/s")
+            .env("KICAD_API_TOKEN", "sekrit")
+    );
     assert_eq!(out.status.code(), Some(2));
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.starts_with("CopperEM launcher: ") && !err.contains("sekrit"), "{err}");
@@ -126,7 +147,7 @@ fn handoff_goes_to_the_runtime_dir_when_launch_json_names_the_app_id() {
     let dir = temp("xdg");
     let exe = install(&dir);
     let app = dir.join("stub app");
-    std::fs::copy(RECORDER, &app).unwrap();
+    copy_exe(RECORDER, &app);
     let argv = dir.join("argv.txt");
     let local = dir.join("local data");
     let run = dir.join("run user");
@@ -136,13 +157,13 @@ fn handoff_goes_to_the_runtime_dir_when_launch_json_names_the_app_id() {
         format!("{{\"app\": \"{}\", \"handoff_dir\": \"{}\", \"app_id\": \"dev.copperem.app\"}}", esc(&app), esc(&local)),
     )
     .unwrap();
-    let out = Command::new(&exe)
-        .current_dir(&dir)
-        .env("XDG_RUNTIME_DIR", &run)
-        .env("KICAD_API_SOCKET", "ipc:///tmp/s")
-        .env("KICAD_API_TOKEN", "sekrit")
-        .output()
-        .unwrap();
+    let out = run_exe(
+        Command::new(&exe)
+            .current_dir(&dir)
+            .env("XDG_RUNTIME_DIR", &run)
+            .env("KICAD_API_SOCKET", "ipc:///tmp/s")
+            .env("KICAD_API_TOKEN", "sekrit")
+    );
     assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
     wait_for(&argv);
     let hd = run.join("dev.copperem.app").join("kicad-handoff");

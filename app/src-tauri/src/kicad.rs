@@ -1585,7 +1585,19 @@ mod tests {
                 Some(r) => cmd.env("XDG_RUNTIME_DIR", r),
                 None => cmd.env_remove("XDG_RUNTIME_DIR"),
             };
-            assert!(cmd.status().unwrap().success(), "{runtime_dir:?}");
+            // The launcher was just copied: a process another test thread forked meanwhile holds the copy's write handle
+            // until it execs (milliseconds), and executing the copy then fails with ETXTBSY. Those forks are the code under
+            // test, so they cannot share a lock with this copy; only that error is retried, briefly.
+            let t0 = std::time::Instant::now();
+            let status = loop {
+                match cmd.status() {
+                    Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && t0.elapsed() < Duration::from_secs(5) => {
+                        std::thread::sleep(Duration::from_millis(20))
+                    }
+                    r => break r.unwrap(),
+                }
+            };
+            assert!(status.success(), "{runtime_dir:?}");
             let t0 = std::time::Instant::now();
             while !args_file.exists() {
                 assert!(t0.elapsed() < Duration::from_secs(10), "the launcher did not start the app ({runtime_dir:?})");
