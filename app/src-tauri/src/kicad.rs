@@ -43,6 +43,8 @@ pub const HANDOFF_EVENT: &str = "kicad://handoff";
 pub const HANDOFF_DIR: &str = "kicad-handoff";
 /// The link process reads KiCad's token from this variable.
 pub const TOKEN_ENV: &str = "EMSOLVER_KICAD_TOKEN";
+/// The one socket the token is for: the link sends the token to this socket and to no other.
+pub const SOCKET_ENV: &str = "EMSOLVER_KICAD_SOCKET";
 /// A hand-off file older than this is refused (the launcher starts the app at once).
 pub const MAX_AGE_MS: u128 = 60_000;
 /// A hand-off file dated this far ahead of the clock is refused.
@@ -52,7 +54,7 @@ const MAX_HANDOFF_BYTES: u64 = 64 * 1024;
 /// The add-on's icons, in `icons/`: 24 and 48 px, for light and for dark toolbars.
 pub const ICONS: [&str; 4] = ["light-24.png", "light-48.png", "dark-24.png", "dark-48.png"];
 /// Variables that may hold a KiCad token: never inherited by the link process.
-const TOKEN_VARS: [&str; 2] = [TOKEN_ENV, "KICAD_API_TOKEN"];
+const TOKEN_VARS: [&str; 3] = [TOKEN_ENV, SOCKET_ENV, "KICAD_API_TOKEN"];
 
 /// The platforms CopperEM supports (macOS is out of scope).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -131,10 +133,16 @@ impl HandoffState {
         }
     }
 
+    #[cfg(test)]
     /// The token for a link to `socket`: the hand-off's, and only when the hand-off was for that socket.
     pub fn token_for(&self, socket: &str) -> Option<String> {
+        self.grant_for(socket).map(|(_, token)| token)
+    }
+
+    /// `(socket, token)` for a link to `socket`: the hand-off's, and only when the hand-off was for that socket.
+    pub fn grant_for(&self, socket: &str) -> Option<(String, String)> {
         let cur = self.0.lock().ok()?;
-        cur.as_ref().filter(|h| h.socket == socket).map(|h| h.token.clone())
+        cur.as_ref().filter(|h| h.socket == socket).map(|h| (h.socket.clone(), h.token.clone()))
     }
 
     /// The socket of a hand-off the webview has not taken yet, once.
@@ -424,19 +432,21 @@ impl Default for Link {
 }
 
 /// The link's environment: `vars` (the app's own) without any variable that may hold a KiCad token, plus
-/// `EMSOLVER_KICAD_TOKEN` = `token` when given. (Names compare case-insensitively, as on Windows.)
-pub fn link_env<I: IntoIterator<Item = (OsString, OsString)>>(vars: I, token: Option<&str>) -> Vec<(OsString, OsString)> {
+/// `EMSOLVER_KICAD_TOKEN` and, next to it, `EMSOLVER_KICAD_SOCKET` (the one socket the link may send it to) when
+/// `grant` = `(socket, token)` is given. (Names compare case-insensitively, as on Windows.)
+pub fn link_env<I: IntoIterator<Item = (OsString, OsString)>>(vars: I, grant: Option<(&str, &str)>) -> Vec<(OsString, OsString)> {
     let secret = |k: &OsString| TOKEN_VARS.iter().any(|s| k.to_string_lossy().eq_ignore_ascii_case(s));
     let mut v: Vec<(OsString, OsString)> = vars.into_iter().filter(|(k, _)| !secret(k)).collect();
-    if let Some(t) = token {
-        v.push((TOKEN_ENV.into(), t.into()));
+    if let Some((socket, token)) = grant {
+        v.push((TOKEN_ENV.into(), token.into()));
+        v.push((SOCKET_ENV.into(), socket.into()));
     }
     v
 }
 
 /// `cmd` with the link's environment (`link_env` of the app's environment): the token travels there, never in argv.
-pub fn with_link_env(cmd: Command, token: Option<&str>) -> Command {
-    cmd.env_clear().envs(link_env(std::env::vars_os(), token))
+pub fn with_link_env(cmd: Command, grant: Option<(&str, &str)>) -> Command {
+    cmd.env_clear().envs(link_env(std::env::vars_os(), grant))
 }
 
 /// Starts (or replaces) the link process, `emsolver link`, and returns its generation. Its output, crash or exit goes
@@ -449,7 +459,8 @@ pub async fn link_start(
     channel: Channel<InvokeResponseBody>,
     socket: String,
 ) -> Result<u64, String> {
-    let command = with_link_env(sidecar_command(&app, LINK, "link")?, handoff.token_for(&socket).as_deref());
+    let grant = handoff.grant_for(&socket);
+    let command = with_link_env(sidecar_command(&app, LINK, "link")?, grant.as_ref().map(|(s, t)| (s.as_str(), t.as_str())));
     link.0.start_with(command, channel_emit(channel))
 }
 
@@ -548,9 +559,22 @@ pub fn launch_json(app: &Path, handoff_dir: &Path) -> Result<String, String> {
 }
 
 /// The CopperEM the launcher starts: the AppImage file when running from one (`current_exe` is then inside a temporary
-/// mount that is gone after exit), else this executable.
-pub fn app_path(env: &dyn Fn(&str) -> Option<String>, current_exe: &Path) -> PathBuf {
-    nonempty(env, "APPIMAGE").map(PathBuf::from).unwrap_or_else(|| current_exe.to_path_buf())
+/// mount that is gone after exit), else this executable. `APPIMAGE` is trusted only when `current_exe` is under
+/// `$APPDIR` or under a `.mount_*` folder of `temp_dir` (as tauri-utils checks): the variable is inherited by
+/// children, so a CopperEM started from another AppImage must not take that one's path.
+pub fn app_path(env: &dyn Fn(&str) -> Option<String>, current_exe: &Path, temp_dir: &Path) -> PathBuf {
+    let under_appdir = nonempty(env, "APPDIR")
+        .map(PathBuf::from)
+        .is_some_and(|d| d.parent().is_some() && current_exe.starts_with(&d));
+    let in_mount = current_exe
+        .strip_prefix(temp_dir)
+        .ok()
+        .and_then(|rel| rel.components().next())
+        .is_some_and(|c| c.as_os_str().to_string_lossy().starts_with(".mount_"));
+    match nonempty(env, "APPIMAGE") {
+        Some(image) if under_appdir || in_mount => PathBuf::from(image),
+        _ => current_exe.to_path_buf(),
+    }
 }
 
 /// What an install copies or writes.
@@ -576,12 +600,44 @@ fn remove_tree(p: &Path) -> std::io::Result<()> {
     }
 }
 
-/// Writes a complete add-on folder at `stage` (which must not exist).
+/// Prefix of the folders an install stages or parks in `<ver>/`, beside `plugins/`: KiCad does not scan there, and the
+/// name never carries the add-on's identifier.
+const STAGE_PREFIX: &str = ".copperem-plugin-";
+
+/// The stage (`kind` "new") or parked old folder (`kind` "old") of an install at `target`: in the parent of `plugins/`.
+fn staging(target: &Path, kind: &str, tag: &str) -> PathBuf {
+    let plugins = target.parent().unwrap_or(target);
+    plugins.parent().unwrap_or(plugins).join(format!("{STAGE_PREFIX}{kind}-{tag}"))
+}
+
+/// Removes what an interrupted install left, best effort and logged: `<ver>/.copperem-plugin-*` and the
+/// `plugins/.dev.copperem.kicad.new-*` / `.old-*` folders earlier versions staged inside `plugins/` (KiCad scans
+/// hidden folders there). Nothing else is touched.
+fn sweep(target: &Path) {
+    let Some(plugins) = target.parent() else { return };
+    let legacy = [format!(".{PLUGIN_ID}.new-"), format!(".{PLUGIN_ID}.old-")];
+    let mut dirs = vec![(plugins.to_path_buf(), Vec::from(legacy))];
+    if let Some(ver) = plugins.parent() {
+        dirs.push((ver.to_path_buf(), vec![STAGE_PREFIX.to_string()]));
+    }
+    for (dir, prefixes) in dirs {
+        let Ok(rd) = fs::read_dir(&dir) else { continue };
+        for entry in rd.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if prefixes.iter().any(|p| name.starts_with(p.as_str())) {
+                match remove_tree(&entry.path()) {
+                    Ok(()) => eprintln!("CopperEM: removed a leftover KiCad plugin folder {}", entry.path().display()),
+                    Err(e) => eprintln!("CopperEM: could not remove the leftover {}: {e}", entry.path().display()),
+                }
+            }
+        }
+    }
+}
+
+/// Writes a complete add-on folder at `stage` (which must not exist); plugin.json comes last.
 fn write_folder(stage: &Path, src: &PluginSource, os: Os, launch: &str) -> Result<(), String> {
     let err = |p: &Path, e: std::io::Error| format!("cannot write {}: {e}", p.display());
     fs::create_dir(stage).map_err(|e| err(stage, e))?;
-    let plugin = stage.join("plugin.json");
-    fs::write(&plugin, plugin_json(os)).map_err(|e| err(&plugin, e))?;
     let icons = stage.join("icons");
     fs::create_dir(&icons).map_err(|e| err(&icons, e))?;
     for icon in ICONS {
@@ -595,10 +651,12 @@ fn write_folder(stage: &Path, src: &PluginSource, os: Os, launch: &str) -> Resul
         fs::set_permissions(&launcher, fs::Permissions::from_mode(0o755)).map_err(|e| err(&launcher, e))?;
     }
     let launch_path = stage.join("launch.json");
-    fs::write(&launch_path, launch).map_err(|e| err(&launch_path, e))
+    fs::write(&launch_path, launch).map_err(|e| err(&launch_path, e))?;
+    let plugin = stage.join("plugin.json");
+    fs::write(&plugin, plugin_json(os)).map_err(|e| err(&plugin, e))
 }
 
-/// Installs at one target: the folder is staged next to it and renamed into place, so KiCad never sees half an add-on,
+/// Installs at one target: the folder is staged beside `plugins/` and renamed into place, so KiCad never sees half an add-on,
 /// and an older install is replaced only once the new folder is complete (and put back if the swap fails).
 fn install_one(target: &Path, src: &PluginSource, os: Os, launch: &str) -> Result<(), String> {
     if target.file_name() != Some(OsStr::new(PLUGIN_ID)) {
@@ -608,8 +666,9 @@ fn install_one(target: &Path, src: &PluginSource, os: Os, launch: &str) -> Resul
     fs::create_dir_all(plugins).map_err(|e| format!("cannot create {}: {e}", plugins.display()))?;
     static N: AtomicU64 = AtomicU64::new(0);
     let tag = format!("{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst));
-    let stage = plugins.join(format!(".{PLUGIN_ID}.new-{tag}"));
-    let old = plugins.join(format!(".{PLUGIN_ID}.old-{tag}"));
+    sweep(target);
+    let stage = staging(target, "new", &tag);
+    let old = staging(target, "old", &tag);
     let _ = remove_tree(&stage);
     if let Err(e) = write_folder(&stage, src, os, launch) {
         let _ = remove_tree(&stage);
@@ -686,6 +745,7 @@ pub fn remove(targets: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
         if t.file_name() != Some(OsStr::new(PLUGIN_ID)) {
             continue;
         }
+        sweep(t);
         let Ok(md) = fs::symlink_metadata(t) else { continue };
         if !(md.is_dir() || md.file_type().is_symlink()) {
             continue;
@@ -751,7 +811,7 @@ pub async fn kicad_plugin_install(app: AppHandle) -> Result<PluginInstalled, Str
         .path()
         .resolve("kicad-plugin/icons", BaseDirectory::Resource)
         .map_err(|e| format!("cannot find the KiCad plugin's icons: {e}"))?;
-    let src = PluginSource { icons_dir, launcher, app: app_path(&env_var, &exe), handoff_dir: handoff_dir(&app)? };
+    let src = PluginSource { icons_dir, launcher, app: app_path(&env_var, &exe, &std::env::temp_dir()), handoff_dir: handoff_dir(&app)? };
     let _one_at_a_time = PLUGIN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let done = install(&targets(&app)?, &src, os)?;
     Ok(PluginInstalled { installed: strings(&done) })
@@ -1072,11 +1132,14 @@ mod tests {
             ("HOME".into(), "/home/z".into()),
         ];
         let names = |v: &[(OsString, OsString)]| v.iter().map(|(k, _)| k.to_string_lossy().into_owned()).collect::<Vec<_>>();
+        let mut vars = vars;
+        vars.push(("EMSOLVER_KICAD_SOCKET".into(), "ipc:///tmp/inherited.sock".into()));
         let without = link_env(vars.clone(), None);
         assert_eq!(names(&without), ["PATH", "HOME"]);
-        let with = link_env(vars, Some(TOKEN));
-        assert_eq!(names(&with), ["PATH", "HOME", TOKEN_ENV]);
+        let with = link_env(vars, Some((SOCKET, TOKEN)));
+        assert_eq!(names(&with), ["PATH", "HOME", TOKEN_ENV, SOCKET_ENV]);
         assert_eq!(with[2].1, OsString::from(TOKEN));
+        assert_eq!(with[3].1, OsString::from(SOCKET), "the token's socket travels next to it");
     }
 
     /// The link process gets the token in its environment and nowhere else (not in its arguments), and only for the
@@ -1091,13 +1154,13 @@ mod tests {
             .unwrap();
         let state = HandoffState::default();
         state.set(Handoff::new(SOCKET.into(), TOKEN.into()));
-        let script = r#"printf '%s|%s|%s\n' "${EMSOLVER_KICAD_TOKEN-unset}" "$*" "${HOME:+home}""#;
+        let script = r#"printf '%s|%s|%s|%s\n' "${EMSOLVER_KICAD_TOKEN-unset}" "$*" "${HOME:+home}" "${EMSOLVER_KICAD_SOCKET-unset}""#;
         let run = |socket: &str| -> String {
             let cmd = app.shell().command("sh").args(["-c", script, "sh", "link"]);
-            let cmd = with_link_env(cmd, state.token_for(socket).as_deref());
+            let cmd = with_link_env(cmd, state.grant_for(socket).as_ref().map(|(s, t)| (s.as_str(), t.as_str())));
             let std_cmd: std::process::Command = with_link_env(
                 app.shell().command("sh").args(["-c", script, "sh", "link"]),
-                state.token_for(socket).as_deref(),
+                state.grant_for(socket).as_ref().map(|(s, t)| (s.as_str(), t.as_str())),
             )
             .into();
             assert!(std_cmd.get_args().all(|a| !a.to_string_lossy().contains(TOKEN)), "the token is not an argument");
@@ -1110,8 +1173,8 @@ mod tests {
             assert_eq!(name, "engine://line");
             p["line"].as_str().unwrap().to_string()
         };
-        assert_eq!(run(SOCKET), format!("{TOKEN}|link|home"), "the hand-off socket: token in the env, environment kept");
-        assert_eq!(run("ipc:///tmp/kicad/other.sock"), "unset|link|home", "another socket: no token at all");
+        assert_eq!(run(SOCKET), format!("{TOKEN}|link|home|{SOCKET}"), "the hand-off socket: token and its socket in the env, environment kept");
+        assert_eq!(run("ipc:///tmp/kicad/other.sock"), "unset|link|home|unset", "another socket: no token and no socket");
     }
 
     // ---- plugin folders ----------------------------------------------------------------------------------------------
@@ -1283,6 +1346,95 @@ mod tests {
         assert_eq!(entries(targets[0].parent().unwrap()), [PLUGIN_ID, "someone.else.plugin"]);
     }
 
+    /// Folders an interrupted install could leave, and near-misses that are not ours.
+    fn leftovers(plugins: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
+        let ver = plugins.parent().unwrap();
+        let ours = vec![
+            plugins.join(format!(".{PLUGIN_ID}.new-1-0")),
+            plugins.join(format!(".{PLUGIN_ID}.old-1-1")),
+            ver.join(".copperem-plugin-new-1-2"),
+            ver.join(".copperem-plugin-old-1-3"),
+        ];
+        let keep = vec![
+            plugins.join(format!(".{PLUGIN_ID}.bak")),
+            plugins.join(format!(".{PLUGIN_ID}-other")),
+            plugins.join(format!(".{PLUGIN_ID}.newer")),
+            plugins.join("other.plugin"),
+            ver.join(".copperem-plugin"),
+            ver.join(".copperem-plugins-x"),
+            ver.join("copperem-plugin-new-9"),
+            ver.join("3rdparty"),
+        ];
+        for d in ours.iter().chain(&keep) {
+            fs::create_dir_all(d).unwrap();
+            fs::write(d.join("plugin.json"), "{}").unwrap();
+        }
+        (ours, keep)
+    }
+
+    #[test]
+    fn install_sweeps_leftover_staging_folders_and_nothing_else() {
+        let f = fixture("sweep-install", Os::current());
+        let targets = vec![target(&f.t.path().join("kicad"), "10.0")];
+        let plugins = targets[0].parent().unwrap().to_path_buf();
+        fs::create_dir_all(&plugins).unwrap();
+        let (ours, keep) = leftovers(&plugins);
+        install(&targets, &f.src, Os::current()).unwrap();
+        for d in &ours {
+            assert!(!d.exists(), "swept: {}", d.display());
+        }
+        for d in &keep {
+            assert!(d.join("plugin.json").is_file() || d.is_dir(), "kept: {}", d.display());
+        }
+        assert_eq!(installed(&targets), targets);
+    }
+
+    #[test]
+    fn remove_sweeps_leftover_staging_folders_and_nothing_else() {
+        let f = fixture("sweep-remove", Os::current());
+        let targets = vec![target(&f.t.path().join("kicad"), "10.0")];
+        install(&targets, &f.src, Os::current()).unwrap();
+        let plugins = targets[0].parent().unwrap().to_path_buf();
+        let (ours, keep) = leftovers(&plugins);
+        assert_eq!(remove(&targets).unwrap(), targets);
+        for d in &ours {
+            assert!(!d.exists(), "swept: {}", d.display());
+        }
+        for d in &keep {
+            assert!(d.is_dir(), "kept: {}", d.display());
+        }
+        // with no add-on left, remove still sweeps what an interrupted install left
+        let (ours, keep) = leftovers(&plugins);
+        assert_eq!(remove(&targets).unwrap(), Vec::<PathBuf>::new());
+        assert!(ours.iter().all(|d| !d.exists()) && keep.iter().all(|d| d.is_dir()));
+    }
+
+    #[test]
+    fn a_stage_never_sits_inside_the_plugins_folder() {
+        let f = fixture("stage-outside", Os::current());
+        let tg = target(&f.t.path().join("kicad"), "10.0");
+        let ver = tg.parent().unwrap().parent().unwrap().to_path_buf();
+        // the stage and the parked old folder are beside `plugins/` (same filesystem, never scanned by KiCad)
+        for kind in ["new", "old"] {
+            let p = staging(&tg, kind, "7-1");
+            assert_eq!(p.parent().unwrap(), ver);
+            assert!(p.file_name().unwrap().to_string_lossy().starts_with(".copperem-plugin-"), "{}", p.display());
+            assert!(!p.file_name().unwrap().to_string_lossy().contains(PLUGIN_ID), "never carries our identifier");
+        }
+        // an install that dies half-way (the launcher vanishes after the checks) leaves nothing in `plugins/`...
+        let mut src = fixture("stage-outside-src", Os::current()).src;
+        src.launcher = f.t.path().join("gone");
+        let stage = staging(&tg, "new", "7-2");
+        fs::create_dir_all(&ver).unwrap();
+        write_folder(&stage, &src, Os::current(), "{}").unwrap_err();
+        // ...and its stage has no plugin.json yet: plugin.json is written last
+        assert!(stage.join("icons").is_dir() && !stage.join("plugin.json").exists(), "{:?}", entries(&stage));
+        assert_eq!(entries(&ver), [stage.file_name().unwrap().to_string_lossy().into_owned()]);
+        // the next install sweeps it
+        install(&[tg.clone()], &f.src, Os::current()).unwrap();
+        assert_eq!(entries(&ver), ["plugins"]);
+    }
+
     #[test]
     fn install_without_the_launcher_writes_nothing() {
         let mut f = fixture("nolauncher", Os::current());
@@ -1342,11 +1494,26 @@ mod tests {
 
     #[allow(non_snake_case)]
     #[test]
-    fn appimage_uses_APPIMAGE() {
+    fn appimage_uses_APPIMAGE_only_for_a_real_appimage() {
+        let tmp = Path::new("/tmp");
+        let image = "/home/z/Apps/CopperEM.AppImage";
         let exe = Path::new("/tmp/.mount_CopperXYZ/usr/bin/copperem");
-        assert_eq!(app_path(&env_of(&[("APPIMAGE", "/home/z/Apps/CopperEM.AppImage")]), exe), PathBuf::from("/home/z/Apps/CopperEM.AppImage"));
-        assert_eq!(app_path(&env_of(&[]), exe), exe.to_path_buf());
-        assert_eq!(app_path(&env_of(&[("APPIMAGE", "")]), exe), exe.to_path_buf());
+        // a real AppImage: mounted under the temp folder (APPDIR is the mount, as AppRun sets it)
+        assert_eq!(app_path(&env_of(&[("APPIMAGE", image)]), exe, tmp), PathBuf::from(image));
+        assert_eq!(app_path(&env_of(&[("APPIMAGE", image), ("APPDIR", "/tmp/.mount_CopperXYZ")]), exe, tmp), PathBuf::from(image));
+        // under APPDIR, wherever the mount is
+        let exe2 = Path::new("/run/user/1000/.mount_C1/usr/bin/copperem");
+        assert_eq!(app_path(&env_of(&[("APPIMAGE", image), ("APPDIR", "/run/user/1000/.mount_C1")]), exe2, tmp), PathBuf::from(image));
+        // inherited from another AppImage (KiCad's, say): an unrelated exe is this executable
+        let unrelated = Path::new("/opt/copperem/copperem");
+        let kicad = "/home/z/Apps/KiCad.AppImage";
+        assert_eq!(app_path(&env_of(&[("APPIMAGE", kicad)]), unrelated, tmp), unrelated.to_path_buf());
+        assert_eq!(app_path(&env_of(&[("APPIMAGE", kicad), ("APPDIR", "/tmp/.mount_KiCadAB")]), unrelated, tmp), unrelated.to_path_buf());
+        // a look-alike folder is no mount, and a root APPDIR covers nothing
+        assert_eq!(app_path(&env_of(&[("APPIMAGE", kicad)]), Path::new("/tmp/mount_x/copperem"), tmp), PathBuf::from("/tmp/mount_x/copperem"));
+        assert_eq!(app_path(&env_of(&[("APPIMAGE", kicad), ("APPDIR", "/")]), unrelated, tmp), unrelated.to_path_buf());
+        assert_eq!(app_path(&env_of(&[]), exe, tmp), exe.to_path_buf());
+        assert_eq!(app_path(&env_of(&[("APPIMAGE", "")]), exe, tmp), exe.to_path_buf());
     }
 
     #[test]
