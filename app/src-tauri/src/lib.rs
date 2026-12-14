@@ -53,6 +53,7 @@ pub fn run() {
         .manage(Arc::new(report::ReportGuard::default()))
         // KiCad's button started this app: take over the hand-off (the webview picks it up with kicad_handoff_take).
         .setup(|app| {
+            kicad::sweep_at_startup(app.handle());
             kicad::on_startup(app.handle());
             Ok(())
         })

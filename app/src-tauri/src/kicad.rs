@@ -1,12 +1,13 @@
 //! The KiCad bridge, shell side: the hand-off from KiCad, the link process and the KiCad plugin install.
 //!
 //! **Hand-off.** KiCad runs the add-on's launcher (`copperem-kicad`, app/kicad-launcher) with its API socket and token in
-//! the environment. The launcher writes them to a private file in `<app data dir>/kicad-handoff` and starts
-//! `CopperEM --kicad-handoff <file>`. The argument reaches this app at start-up (`on_startup`) or, when a window is already
+//! the environment. The launcher writes them to a private file in the hand-off folder (`handoff_dir_for`: local,
+//! non-roaming storage) and starts `CopperEM --kicad-handoff <file>`. The argument reaches this app at start-up (`on_startup`) or, when a window is already
 //! open, through the single-instance plugin (`on_second_instance`). `read_handoff` reads the file and deletes it; the
 //! token stays in `HandoffState` and goes nowhere but the link process's environment (`EMSOLVER_KICAD_TOKEN`). The webview
 //! hears `kicad://handoff {socket}`, or asks `kicad_handoff_take` for a hand-off that arrived before it listened (the one
 //! a start by KiCad carries). No command, event or log line carries the token, and `Handoff`'s `Debug` leaves it out.
+//! At start-up `sweep_handoffs` deletes hand-off files that were never read (older than 60 s).
 //!
 //! **Link.** `link_start(channel, socket)` runs `emsolver link` (the engine's sidecar binary) as a second `ChildProc`
 //! named `KiCad link`, with the generations, channel, kill and Windows-job semantics of the engine (`proc.rs`) and its own
@@ -39,7 +40,7 @@ pub const PLUGIN_ID: &str = "dev.copperem.kicad";
 pub const HANDOFF_ARG: &str = "--kicad-handoff";
 /// Emitted with `{socket}` when a hand-off was accepted.
 pub const HANDOFF_EVENT: &str = "kicad://handoff";
-/// The hand-off folder under the app data dir (the launcher creates it, 0700 on Unix).
+/// The hand-off folder's name, under the runtime dir or the local data dir (the launcher creates it, 0700 on Unix).
 pub const HANDOFF_DIR: &str = "kicad-handoff";
 /// The link process reads KiCad's token from this variable.
 pub const TOKEN_ENV: &str = "EMSOLVER_KICAD_TOKEN";
@@ -237,7 +238,7 @@ fn read_private(path: &Path) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-/// Reads and deletes a hand-off file written by the launcher in `dir` (the app's `<app data dir>/kicad-handoff`).
+/// Reads and deletes a hand-off file written by the launcher in `dir` (the hand-off folder, `handoff_dir_for`).
 ///
 /// Refused: a path that is not `<dir>/kicad-*.json` (not deleted either), a file that is not a regular file, on Unix one
 /// that is not the user's own or has any group/other permission bit, malformed JSON or fields, an empty socket, a file
@@ -264,10 +265,99 @@ pub fn read_handoff(path: &Path, dir: &Path, now_ms: u128) -> Result<Handoff, St
     Ok(Handoff { socket: file.socket, token: file.token })
 }
 
-/// `<app data dir>/kicad-handoff`: where the installed launcher writes (its `launch.json`) and the only folder hand-off
-/// files are read from.
+/// The hand-off folder: where the launcher writes and the only folder hand-off files are read from. It holds KiCad's
+/// token for a moment, so it is on local, per-user storage that does not roam or sit on a network share:
+/// - Linux: `$XDG_RUNTIME_DIR/<app id>/kicad-handoff` when that variable is an absolute path (a per-user tmpfs),
+///   otherwise `<local data dir>/kicad-handoff`;
+/// - Windows: `<local data dir>/kicad-handoff`, i.e. `%LOCALAPPDATA%\<app id>\kicad-handoff` (not Roaming).
+///
+/// The launcher decides it the same way (app/kicad-launcher `handoff_dir`) from `launch.json`'s `app_id` and
+/// `handoff_dir` (the local data fallback) and its own environment, which it shares with the CopperEM it starts.
+pub fn handoff_dir_for(os: Os, env: &dyn Fn(&str) -> Option<String>, app_id: &str, local_data_dir: &Path) -> PathBuf {
+    if os == Os::Linux {
+        if let Some(runtime) = nonempty(env, "XDG_RUNTIME_DIR").map(PathBuf::from).filter(|p| p.is_absolute()) {
+            return runtime.join(app_id).join(HANDOFF_DIR);
+        }
+    }
+    local_data_dir.join(HANDOFF_DIR)
+}
+
+/// `<app local data dir>/kicad-handoff`: `launch.json`'s `handoff_dir`, the folder used when there is no runtime dir.
+fn local_handoff_dir<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf, String> {
+    app.path().app_local_data_dir().map(|d| d.join(HANDOFF_DIR)).map_err(|e| format!("cannot find the local app data folder: {e}"))
+}
+
+/// This app's hand-off folder (`handoff_dir_for` with the real environment).
 pub fn handoff_dir<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf, String> {
-    app.path().app_data_dir().map(|d| d.join(HANDOFF_DIR)).map_err(|e| format!("cannot find the app data folder: {e}"))
+    let local = app.path().app_local_data_dir().map_err(|e| format!("cannot find the local app data folder: {e}"))?;
+    Ok(handoff_dir_for(Os::current(), &env_var, &app.config().identifier, &local))
+}
+
+/// The folders a hand-off is read from: this app's hand-off folder and, when it differs (Linux with a runtime dir), the
+/// local data fallback, where a launcher writes whose launch.json has no `app_id` (installed by an older CopperEM) or
+/// whose environment has no `XDG_RUNTIME_DIR`. Both are local and private.
+fn handoff_dirs<R: Runtime>(app: &AppHandle<R>) -> Result<Vec<PathBuf>, String> {
+    let mut dirs = vec![handoff_dir(app)?];
+    if let Ok(local) = local_handoff_dir(app) {
+        if local != dirs[0] {
+            dirs.push(local);
+        }
+    }
+    Ok(dirs)
+}
+
+/// The one of `dirs` that holds `path`, which `read_handoff` then confines it to; the first when none does, so that the
+/// refusal names the hand-off folder.
+pub fn handoff_dir_of<'a>(path: &Path, dirs: &'a [PathBuf]) -> &'a Path {
+    dirs.iter().find(|d| check_confined(path, d).is_ok()).unwrap_or(&dirs[0])
+}
+
+/// Hand-off files (`kicad-*.json`) older than this are swept at start-up: a valid one is never older than 60 s.
+const SWEEP_AGE: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Deletes the regular files named `kicad-*.json` in `dir` last modified more than 60 s before `now`: hand-offs a
+/// launch never read (CopperEM failed to start, or a second start lost its argument). Best effort: a file that cannot be
+/// inspected or deleted is left. Nothing is read. Returns the files deleted.
+pub fn sweep_handoffs(dir: &Path, now: std::time::SystemTime) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(dir) else { return Vec::new() };
+    let mut removed = Vec::new();
+    for e in entries.flatten() {
+        let name = e.file_name();
+        let name = name.to_string_lossy();
+        if !(name.starts_with("kicad-") && name.ends_with(".json")) {
+            continue;
+        }
+        let path = e.path();
+        let Ok(md) = fs::symlink_metadata(&path) else { continue };
+        let old = md.modified().ok().and_then(|m| now.duration_since(m).ok()).is_some_and(|age| age > SWEEP_AGE);
+        if (md.is_file() || md.file_type().is_symlink()) && old && fs::remove_file(&path).is_ok() {
+            removed.push(path);
+        }
+    }
+    removed.sort();
+    removed
+}
+
+/// The log line for a sweep: how many files and the folder, never a file's contents. None when nothing was swept.
+pub fn sweep_line(dir: &Path, removed: &[PathBuf]) -> Option<String> {
+    match removed.len() {
+        0 => None,
+        n => Some(format!(
+            "CopperEM: removed {n} unread KiCad hand-off file{} older than 60 s from {}",
+            if n == 1 { "" } else { "s" },
+            dir.display()
+        )),
+    }
+}
+
+/// At start-up, before a hand-off on the command line is read: sweeps unread hand-off files from this app's hand-off
+/// folder (and from the local data fallback, where an older install's launcher or a session without a runtime dir wrote).
+pub fn sweep_at_startup<R: Runtime>(app: &AppHandle<R>) {
+    for dir in handoff_dirs(app).unwrap_or_default() {
+        if let Some(line) = sweep_line(&dir, &sweep_handoffs(&dir, std::time::SystemTime::now())) {
+            eprintln!("{line}");
+        }
+    }
 }
 
 /// Shows, unminimises and focuses the main window.
@@ -301,12 +391,10 @@ pub fn on_handoff_args<R: Runtime>(app: &AppHandle<R>, args: &[String], dir: &Pa
 /// At start-up: a hand-off on the app's own command line (KiCad's button started CopperEM).
 pub fn on_startup<R: Runtime>(app: &AppHandle<R>) {
     let args: Vec<String> = std::env::args_os().map(|a| a.to_string_lossy().into_owned()).collect();
-    if parse_handoff_arg(&args).is_none() {
-        return;
-    }
+    let Some(path) = parse_handoff_arg(&args) else { return };
     show_main_window(app);
-    match handoff_dir(app) {
-        Ok(dir) => { on_handoff_args(app, &args, &dir); }
+    match handoff_dirs(app) {
+        Ok(dirs) => { on_handoff_args(app, &args, handoff_dir_of(&path, &dirs)); }
         Err(e) => eprintln!("CopperEM: KiCad hand-off ignored: {e}"),
     }
 }
@@ -315,9 +403,9 @@ pub fn on_startup<R: Runtime>(app: &AppHandle<R>) {
 /// and a hand-off among the arguments is taken over.
 pub fn on_second_instance<R: Runtime>(app: &AppHandle<R>, argv: &[String]) {
     show_main_window(app);
-    if parse_handoff_arg(argv).is_some() {
-        match handoff_dir(app) {
-            Ok(dir) => { on_handoff_args(app, argv, &dir); }
+    if let Some(path) = parse_handoff_arg(argv) {
+        match handoff_dirs(app) {
+            Ok(dirs) => { on_handoff_args(app, argv, handoff_dir_of(&path, &dirs)); }
             Err(e) => eprintln!("CopperEM: KiCad hand-off ignored: {e}"),
         }
     }
@@ -551,10 +639,11 @@ pub fn plugin_json(os: Os) -> String {
     )
 }
 
-/// The launcher's `launch.json`: which CopperEM to start and where to write the hand-off.
-pub fn launch_json(app: &Path, handoff_dir: &Path) -> Result<String, String> {
+/// The launcher's `launch.json`: which CopperEM to start and where to write the hand-off: `handoff_dir` is the local
+/// data fallback, and `app_id` lets the launcher pick `$XDG_RUNTIME_DIR/<app_id>/kicad-handoff` as `handoff_dir_for` does.
+pub fn launch_json(app: &Path, handoff_dir: &Path, app_id: &str) -> Result<String, String> {
     let utf8 = |p: &Path| p.to_str().map(str::to_string).ok_or_else(|| format!("{} is not a UTF-8 path", p.display()));
-    let doc = serde_json::json!({ "app": utf8(app)?, "handoff_dir": utf8(handoff_dir)? });
+    let doc = serde_json::json!({ "app": utf8(app)?, "handoff_dir": utf8(handoff_dir)?, "app_id": app_id });
     serde_json::to_string_pretty(&doc).map(|s| s + "\n").map_err(|e| e.to_string())
 }
 
@@ -585,8 +674,10 @@ pub struct PluginSource {
     pub launcher: PathBuf,
     /// `launch.json`'s `app`.
     pub app: PathBuf,
-    /// `launch.json`'s `handoff_dir`.
+    /// `launch.json`'s `handoff_dir`: the local data fallback (`<app local data dir>/kicad-handoff`).
     pub handoff_dir: PathBuf,
+    /// `launch.json`'s `app_id`: the app's identifier.
+    pub app_id: String,
 }
 
 /// Removes a file, a symlink (not its target) or a folder tree; a missing path is fine.
@@ -714,7 +805,7 @@ pub fn install(targets: &[PathBuf], src: &PluginSource, os: Os) -> Result<Vec<Pa
             return Err(format!("The KiCad plugin icon {} is missing, so the plugin was not installed. Reinstall CopperEM.", p.display()));
         }
     }
-    let launch = launch_json(&src.app, &src.handoff_dir)?;
+    let launch = launch_json(&src.app, &src.handoff_dir, &src.app_id)?;
     let (mut done, mut failed) = (Vec::new(), Vec::new());
     for t in targets {
         match install_one(t, src, os, &launch) {
@@ -811,7 +902,13 @@ pub async fn kicad_plugin_install(app: AppHandle) -> Result<PluginInstalled, Str
         .path()
         .resolve("kicad-plugin/icons", BaseDirectory::Resource)
         .map_err(|e| format!("cannot find the KiCad plugin's icons: {e}"))?;
-    let src = PluginSource { icons_dir, launcher, app: app_path(&env_var, &exe, &std::env::temp_dir()), handoff_dir: handoff_dir(&app)? };
+    let src = PluginSource {
+        icons_dir,
+        launcher,
+        app: app_path(&env_var, &exe, &std::env::temp_dir()),
+        handoff_dir: local_handoff_dir(&app)?,
+        app_id: app.config().identifier.clone(),
+    };
     let _one_at_a_time = PLUGIN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let done = install(&targets(&app)?, &src, os)?;
     Ok(PluginInstalled { installed: strings(&done) })
@@ -1287,6 +1384,7 @@ mod tests {
             launcher,
             app: bin.join("Zoë's CopperEM"),
             handoff_dir: t.path().join("app data").join(HANDOFF_DIR),
+            app_id: "dev.copperem.app".into(),
         };
         Fixture { t, src }
     }
@@ -1319,6 +1417,7 @@ mod tests {
                 assert_eq!(launch, serde_json::json!({
                     "app": f.src.app.to_string_lossy(),
                     "handoff_dir": f.src.handoff_dir.to_string_lossy(),
+                    "app_id": "dev.copperem.app",
                 }));
                 for icon in ICONS {
                     assert_eq!(fs::read(t.join("icons").join(icon)).unwrap(), fs::read(f.src.icons_dir.join(icon)).unwrap());
@@ -1603,5 +1702,110 @@ mod tests {
         let listener = UnixListener::bind_addr(&SocketAddr::from_abstract_name(&name).unwrap()).unwrap();
         assert!(bus_reachable(&BusSocket::Abstract(name)));
         drop(listener);
+    }
+
+    // ---- final review: the hand-off folder on local storage, the start-up sweep, exact pins ------------------------
+
+    const APP_ID: &str = "dev.copperem.app";
+
+    #[test]
+    fn handoff_dir_on_windows_is_local_app_data_not_roaming() {
+        let local = PathBuf::from("C:\\Users\\Zoë Müller\\AppData\\Local").join(APP_ID);
+        let env = env_of(&[("APPDATA", "C:\\Users\\Zoë Müller\\AppData\\Roaming"), ("XDG_RUNTIME_DIR", "/run/user/1000")]);
+        assert_eq!(handoff_dir_for(Os::Windows, &env, APP_ID, &local), local.join(HANDOFF_DIR));
+    }
+
+    #[test]
+    fn handoff_dir_on_linux_is_the_runtime_dir_when_set() {
+        let local = PathBuf::from("/home/u/.local/share").join(APP_ID);
+        let env = env_of(&[("XDG_RUNTIME_DIR", "/run/user/1000")]);
+        assert_eq!(handoff_dir_for(Os::Linux, &env, APP_ID, &local), PathBuf::from("/run/user/1000/dev.copperem.app/kicad-handoff"));
+    }
+
+    #[test]
+    fn handoff_dir_on_linux_without_a_runtime_dir_is_the_local_data_dir() {
+        let local = PathBuf::from("/home/u/.local/share").join(APP_ID);
+        for pairs in [vec![], vec![("XDG_RUNTIME_DIR", "")], vec![("XDG_RUNTIME_DIR", "run/user/1000")]] {
+            let env = env_of(&pairs);
+            assert_eq!(handoff_dir_for(Os::Linux, &env, APP_ID, &local), local.join(HANDOFF_DIR), "{pairs:?}");
+        }
+    }
+
+    #[test]
+    fn a_handoff_is_read_from_the_runtime_dir_or_the_local_fallback_and_nowhere_else() {
+        let t = TempDir::new("two-dirs");
+        let runtime = t.path().join("run").join(APP_ID).join(HANDOFF_DIR);
+        let local = handoff_folder(&t);
+        fs::create_dir_all(&runtime).unwrap();
+        let dirs = [runtime.clone(), local.clone()];
+        let in_run = write_file(&runtime, "kicad-1-1.json", "{}");
+        let in_local = write_file(&local, "kicad-2-2.json", "{}");
+        let elsewhere = t.path().join("roaming");
+        fs::create_dir_all(&elsewhere).unwrap();
+        let roaming = write_file(&elsewhere, "kicad-3-3.json", "{}");
+        assert_eq!(handoff_dir_of(&in_run, &dirs), runtime.as_path());
+        // a launch.json from an older install (no app_id), or a launcher without XDG_RUNTIME_DIR, wrote here
+        assert_eq!(handoff_dir_of(&in_local, &dirs), local.as_path());
+        // anywhere else is refused against the first folder (and the file is left alone)
+        assert_eq!(handoff_dir_of(&roaming, &dirs), runtime.as_path());
+        assert!(read_handoff(&roaming, handoff_dir_of(&roaming, &dirs), now()).unwrap_err().contains("not in the hand-off folder"));
+        assert!(roaming.exists());
+    }
+
+    #[test]
+    fn launch_json_names_the_app_id_and_the_local_fallback_folder() {
+        let doc: serde_json::Value =
+            serde_json::from_str(&launch_json(Path::new("/opt/CopperEM/copperem"), Path::new("/home/u/.local/share/dev.copperem.app/kicad-handoff"), APP_ID).unwrap()).unwrap();
+        assert_eq!(doc, serde_json::json!({
+            "app": "/opt/CopperEM/copperem",
+            "handoff_dir": "/home/u/.local/share/dev.copperem.app/kicad-handoff",
+            "app_id": APP_ID,
+        }));
+    }
+
+    fn age(p: &Path, secs: u64) {
+        let f = fs::File::options().write(true).open(p).unwrap();
+        f.set_modified(std::time::SystemTime::now() - Duration::from_secs(secs)).unwrap();
+    }
+
+    #[test]
+    fn sweep_removes_only_old_handoff_files() {
+        let t = TempDir::new("sweep");
+        let dir = handoff_folder(&t);
+        let old = write_file(&dir, "kicad-1-1.json", &handoff_text(SOCKET, TOKEN, 1));
+        let fresh = write_file(&dir, "kicad-2-2.json", &handoff_text(SOCKET, TOKEN, now()));
+        let other = write_file(&dir, "settings.json", "{}");
+        let text = write_file(&dir, "kicad-3-3.txt", "x");
+        for p in [&old, &other, &text] {
+            age(p, 120);
+        }
+        age(&fresh, 10);
+        assert_eq!(sweep_handoffs(&dir, std::time::SystemTime::now()), vec![old.clone()]);
+        assert!(!old.exists(), "an unread hand-off older than 60 s is swept");
+        assert!(fresh.exists() && other.exists() && text.exists(), "a fresh one, and names that are not hand-offs, stay");
+        assert!(sweep_handoffs(&t.path().join("no such folder"), std::time::SystemTime::now()).is_empty());
+    }
+
+    #[test]
+    fn sweep_logs_no_content() {
+        let t = TempDir::new("sweep-log");
+        let dir = handoff_folder(&t);
+        let old = write_file(&dir, "kicad-9-9.json", &handoff_text(SOCKET, TOKEN, 1));
+        age(&old, 3600);
+        let line = sweep_line(&dir, &sweep_handoffs(&dir, std::time::SystemTime::now())).unwrap();
+        assert!(line.contains("1 unread KiCad hand-off file") && line.contains(&dir.display().to_string()), "{line}");
+        assert!(!line.contains(TOKEN) && !line.contains(SOCKET), "{line}");
+        assert_eq!(sweep_line(&dir, &[]), None);
+    }
+
+    #[test]
+    fn tauri_crates_are_pinned_exactly() {
+        let manifest = include_str!("../Cargo.toml");
+        let deps: Vec<&str> = manifest.lines().filter(|l| l.starts_with("tauri")).collect();
+        assert!(deps.iter().any(|l| l.starts_with("tauri-plugin-single-instance")), "{deps:?}");
+        for l in deps {
+            let version = l.split('"').nth(1).unwrap_or("");
+            assert!(version.starts_with('='), "not pinned exactly: {l}");
+        }
     }
 }

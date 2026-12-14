@@ -24,8 +24,9 @@ bar and the Solver log only.
 **Tools > Remove KiCad plugin** deletes the `dev.copperem.kicad` folders and nothing else.
 
 The add-on folder holds `plugin.json`, the button's icons, a small launcher program (`copperem-kicad`,
-`copperem-kicad.exe` on Windows) and `launch.json`, which says which CopperEM to start. If you move or reinstall
-CopperEM, install the plugin again.
+`copperem-kicad.exe` on Windows) and `launch.json`, which says which CopperEM to start. If you move, reinstall or
+update CopperEM, install the plugin again. A plugin installed by a CopperEM older than this version hands off through
+the roaming app data folder on Windows, which CopperEM no longer reads: install the plugin again after updating.
 
 ## Open in CopperEM
 
@@ -127,7 +128,11 @@ Solver log as `Stackup differs from KiCad: …` and the status bar shows `Stacku
   press **Refill zones in KiCad** (or KiCad's Fill All Zones, B), save, and solve again.
 - **KiCad's API token stays out of logs.** KiCad gives the button's program a token for its API. It reaches CopperEM
   through a file only your user can read, which CopperEM deletes as soon as it has read it (and ignores if it is older
-  than 60 s). The token never appears on a command line, in a log, a report or CopperEM's window.
+  than 60 s). The token never appears on a command line, in a log, a report or CopperEM's window. The file is written to
+  local storage that does not roam or sit on a network share: on Linux `$XDG_RUNTIME_DIR/dev.copperem.app/kicad-handoff`
+  (a per-user memory folder; `~/.local/share/dev.copperem.app/kicad-handoff` when that variable is not set), on Windows
+  `%LOCALAPPDATA%\dev.copperem.app\kicad-handoff`. When CopperEM starts it deletes any such file older than 60 s
+  that was never read (a launch that failed), and logs only how many it deleted.
 - **Local only.** The link talks to KiCad's API on this computer (a local socket or named pipe) and nothing else.
 
 ## Troubleshooting
@@ -138,7 +143,7 @@ moving CopperEM.
 
 **The button does nothing.** The launcher writes a line starting with `CopperEM launcher:` to KiCad's error output when
 it fails (on Linux, start KiCad from a terminal to see it): usually CopperEM was moved or uninstalled (install the
-plugin again), or the hand-off folder in CopperEM's app data is not private to your user.
+plugin again), or the hand-off folder (see "KiCad's API token stays out of logs") is not private to your user.
 
 **By link state:**
 

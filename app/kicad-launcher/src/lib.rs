@@ -9,7 +9,10 @@ pub const SPAWN_ERR_PREFIX: &str = "cannot start";
 #[derive(Debug, Clone, PartialEq)]
 pub struct Launch {
     pub app: PathBuf,
+    /// The app's local (non-roaming) hand-off folder; used as is unless [`handoff_dir`] picks the runtime dir.
     pub handoff_dir: PathBuf,
+    /// The app's identifier (e.g. `dev.copperem.app`); absent in a launch.json written by an older install.
+    pub app_id: Option<String>,
 }
 
 // ---- minimal JSON reader (launch.json is our own file) ----
@@ -165,7 +168,8 @@ impl<'a> P<'a> {
     }
 }
 
-/// Parse `launch.json`: `app` must be an absolute path to an existing file, `handoff_dir` an absolute path.
+/// Parse `launch.json`: `app` must be an absolute path to an existing file, `handoff_dir` an absolute path,
+/// `app_id` (optional) a plain folder name.
 pub fn parse_launch_json(text: &str) -> Result<Launch, String> {
     let mut p = P { s: text.trim_start_matches('\u{feff}').as_bytes(), i: 0 };
     let root = p.value(0)?;
@@ -192,7 +196,32 @@ pub fn parse_launch_json(text: &str) -> Result<Launch, String> {
     if !handoff_dir.is_absolute() {
         return Err(format!("launch.json: \"handoff_dir\" is not an absolute path ({})", handoff_dir.display()));
     }
-    Ok(Launch { app, handoff_dir })
+    let app_id = match fields.iter().any(|(k, _)| k == "app_id") {
+        false => None,
+        true => {
+            let id = get("app_id")?;
+            if id.is_empty() || id == "." || id.contains("..") || id.contains(['/', '\\']) {
+                return Err(format!("launch.json: \"app_id\" is not a plain folder name ({id})"));
+            }
+            Some(id)
+        }
+    };
+    Ok(Launch { app, handoff_dir, app_id })
+}
+
+/// The hand-off folder, decided as the app decides it (`kicad.rs` `handoff_dir_for`): on Linux and other unix
+/// `$XDG_RUNTIME_DIR/<app id>/kicad-handoff` when that variable is an absolute path (local, per-user, tmpfs);
+/// otherwise the local data folder launch.json names (`%LOCALAPPDATA%\<app id>\kicad-handoff` on Windows).
+pub fn handoff_dir(launch: &Launch, env: &dyn Fn(&str) -> Option<String>, unix: bool) -> PathBuf {
+    if unix {
+        if let (Some(id), Some(xdg)) = (&launch.app_id, env("XDG_RUNTIME_DIR")) {
+            let xdg = PathBuf::from(xdg);
+            if xdg.is_absolute() {
+                return xdg.join(id).join("kicad-handoff");
+            }
+        }
+    }
+    launch.handoff_dir.clone()
 }
 
 /// JSON string escaping for the hand-off file (quotes, backslashes, control characters).
@@ -387,11 +416,43 @@ mod tests {
 
     #[test]
     fn app_command_has_two_args_and_no_token_env() {
-        let l = Launch { app: PathBuf::from("/a b/app"), handoff_dir: PathBuf::from("/h") };
+        let l = Launch { app: PathBuf::from("/a b/app"), handoff_dir: PathBuf::from("/h"), app_id: None };
         let c = app_command(&l, Path::new("/h/kicad-1-2.json"));
         let args: Vec<_> = c.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
         assert_eq!(args, ["--kicad-handoff", "/h/kicad-1-2.json"]);
         let removed: Vec<_> = c.get_envs().filter(|(_, v)| v.is_none()).map(|(k, _)| k.to_string_lossy().into_owned()).collect();
         assert!(removed.contains(&"KICAD_API_TOKEN".to_string()) && removed.contains(&"KICAD_API_SOCKET".to_string()));
+    }
+
+    #[test]
+    fn launch_json_app_id_is_optional_and_a_plain_name() {
+        let app = json_escape(&exe());
+        let l = parse_launch_json(&format!("{{\"app\": \"{app}\", \"handoff_dir\": \"/h\", \"app_id\": \"dev.copperem.app\"}}")).unwrap();
+        assert_eq!(l.app_id.as_deref(), Some("dev.copperem.app"));
+        let l = parse_launch_json(&format!("{{\"app\": \"{app}\", \"handoff_dir\": \"/h\"}}")).unwrap();
+        assert_eq!(l.app_id, None, "an older launch.json has none");
+        for bad in ["", "..", ".", "a/b", "a\\\\b"] {
+            let e = parse_launch_json(&format!("{{\"app\": \"{app}\", \"handoff_dir\": \"/h\", \"app_id\": \"{bad}\"}}")).unwrap_err();
+            assert!(e.contains("app_id"), "{bad}: {e}");
+        }
+    }
+
+    #[test]
+    fn handoff_dir_is_the_runtime_dir_on_unix_when_set() {
+        let l = Launch {
+            app: PathBuf::from("/opt/CopperEM/copperem"),
+            handoff_dir: PathBuf::from("/home/u/.local/share/dev.copperem.app/kicad-handoff"),
+            app_id: Some("dev.copperem.app".into()),
+        };
+        let xdg = |v: &'static str| move |k: &str| (k == "XDG_RUNTIME_DIR").then(|| v.to_string());
+        assert_eq!(handoff_dir(&l, &xdg("/run/user/1000"), true), PathBuf::from("/run/user/1000/dev.copperem.app/kicad-handoff"));
+        // as the app decides it (kicad.rs handoff_dir_for): launch.json's folder on Windows, without the variable or with a
+        // relative one, and for an older launch.json without app_id
+        assert_eq!(handoff_dir(&l, &xdg("/run/user/1000"), false), l.handoff_dir);
+        assert_eq!(handoff_dir(&l, &|_: &str| None, true), l.handoff_dir);
+        assert_eq!(handoff_dir(&l, &xdg(""), true), l.handoff_dir);
+        assert_eq!(handoff_dir(&l, &xdg("run/user/1000"), true), l.handoff_dir);
+        let old = Launch { app_id: None, ..l.clone() };
+        assert_eq!(handoff_dir(&old, &xdg("/run/user/1000"), true), old.handoff_dir);
     }
 }

@@ -13,10 +13,15 @@ access (its capability is event listening and the open/save dialogs).
   `KiCad link could not start: <reason>`. A link that fails to start, crashes or hangs never touches the engine.
 - `kicad.rs`, the KiCad bridge:
   - Hand-off: KiCad's `Open in CopperEM` button runs the add-on's launcher (`copperem-kicad`), which writes KiCad's API
-    socket and token to an owner-only file in `<app data dir>/kicad-handoff` and starts `CopperEM --kicad-handoff <file>`.
+    socket and token to an owner-only file in the hand-off folder and starts `CopperEM --kicad-handoff <file>`. The folder
+    is on local, non-roaming storage, decided alike by the app (`handoff_dir_for`) and the launcher (`handoff_dir`): on
+    Linux `$XDG_RUNTIME_DIR/<app id>/kicad-handoff` when that variable is an absolute path, else
+    `<app local data dir>/kicad-handoff`; on Windows `<app local data dir>/kicad-handoff` (`%LOCALAPPDATA%`, not Roaming).
     At start-up, or from a second start through `tauri-plugin-single-instance` (registered first), the app reads that file
-    (only `<that folder>/kicad-*.json`; refused when older than 60 s, more than 5 s in the future, malformed, or on Unix not
-    owned by the user or open to group/others) and deletes it whatever the outcome. The main window comes forward and
+    (only `<hand-off folder>/kicad-*.json`, or `<app local data dir>/kicad-handoff/kicad-*.json` for a launcher without the
+    runtime dir; refused when older than 60 s, more than 5 s in the future, malformed, or on Unix not owned by the user or
+    open to group/others) and deletes it whatever the outcome. Before that, start-up sweeps `kicad-*.json` files older than
+    60 s from both folders (`sweep_handoffs`; the log line gives only the count and the folder). The main window comes forward and
     `kicad://handoff {socket}` is emitted; `kicad_handoff_take()` returns a hand-off the webview has not seen yet (one that
     arrived at start-up, before it listened), once. The token stays in Rust: it goes only into the link process's
     environment (`EMSOLVER_KICAD_TOKEN`), and only for `link_start(channel, socket)` with the hand-off's socket. No command,
@@ -29,7 +34,8 @@ access (its capability is event listening and the open/save dialogs).
     Windows) when that is set, as KiCad's `PATHS::getUserDocumentPath`. The install stages the folder next to the target
     and renames it into place: `plugin.json` (relative entrypoint `copperem-kicad[.exe]`), the icons (the
     `kicad-plugin/icons` resource), the launcher copied from next to the app's executable (0755 on Unix) and `launch.json`
-    (`app`: `$APPIMAGE` when set, else the executable; `handoff_dir`). Without the launcher nothing is written. Remove
+    (`app`: `$APPIMAGE` when set, else the executable; `handoff_dir`: `<app local data dir>/kicad-handoff`; `app_id`).
+    Without the launcher nothing is written. Remove
     deletes only folders named `dev.copperem.kicad` at those targets.
 - `watch.rs`: `watch_board(path)` (an existing `.kicad_pcb` only) watches the canonical parent folder, non-recursively, with
   the `notify` crate, ignores access events and emits `board://changed` after a 500 ms debounce for create, modify (data)
