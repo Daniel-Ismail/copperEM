@@ -107,6 +107,16 @@ class Zone:
     net: str
     layer: str
     filled: list[list[Pt]]  # one ring per filled_polygon (KiCad fills are fractured: no holes)
+    # the outline of each zone of this net on this layer: [outer ring, cutout rings...] (KiCad's first `polygon` is the
+    # outline, the others are its holes); empty when unknown (a board built in code), which skips the outline check
+    outlines: list[list[list[Pt]]] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class Keepout:
+    """A rule area that forbids zone fills (`(keepout (copperpour not_allowed))`) on these copper layers."""
+    layers: tuple[str, ...]
+    rings: list[list[Pt]]  # [outer ring, cutout rings...]
 
 
 @dataclass(frozen=True)
@@ -135,3 +145,4 @@ class Board:
     footprints: list[Footprint]
     warnings: list[str] = field(default_factory=list)
     live: bool = False  # read from a running KiCad (maybe unsaved): never signed off
+    keepouts: list[Keepout] = field(default_factory=list)  # rule areas no zone fill may enter (the fill check)

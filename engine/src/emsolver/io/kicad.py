@@ -28,7 +28,7 @@ from shapely.ops import polygonize, unary_union
 from ..arcs import arc_points
 from ..fills import fill_notes
 from ..geometry import QUAD_SEGS
-from ..model import Arc, Board, CopperLayer, Dielectric, Footprint, Pad, Stackup, Track, Via, Zone
+from ..model import Arc, Board, CopperLayer, Dielectric, Footprint, Keepout, Pad, Stackup, Track, Via, Zone
 from ..notes import CAUTION, INFO, UNVALIDATED, Note
 from .sexpr import QStr, find, find_all, parse_sexpr
 
@@ -272,9 +272,10 @@ class _Loader:
                 vias.append(Via(self.net_of(v), _xy(_req(v, "at", what, 2)), _f(_req(v, "size", what)) * MM,
                                 _f(_req(v, "drill", what)) * MM, (span[0], span[-1]), _uuid(v)))
         zones = self.zones(cu)
+        keepouts = self.keepouts(cu)
         outline = self.outline()
         return Board(str(self.path), self.sha, outline, stack, list(self.net_names), pads, tracks, arcs, vias,
-                     zones, fps, list(dict.fromkeys(self.warnings)))
+                     zones, fps, list(dict.fromkeys(self.warnings)), keepouts=keepouts)
 
     def footprints(self, cu: list[str]):
         pads: list[Pad] = []
@@ -403,8 +404,36 @@ class _Loader:
             return stroke(LineString(pts))
         return None
 
+    def outline_rings(self, z: list, what: str) -> list[list[tuple[float, float]]]:
+        """A zone's outline as KiCad stores it: the first `polygon` is the outline, the others are its cutouts."""
+        rings = []
+        for poly in find_all(z, "polygon"):
+            with _item(what):
+                ring = self.pts(_req(poly, "pts", what, 0))
+            if len(ring) >= 3:
+                rings.append(ring)
+        return rings
+
+    def keepouts(self, cu: list[str]) -> list[Keepout]:
+        """Rule areas, the board's and its footprints' (stored in board coordinates), that forbid zone fills."""
+        out = []
+        areas = find_all(self.t, "zone") + [z for fp in find_all(self.t, "footprint") + find_all(self.t, "module")
+                                            for z in find_all(fp, "zone")]
+        for k, z in enumerate(areas):
+            ko = find(z, "keepout")
+            pour = find(ko, "copperpour") if ko is not None else None
+            if pour is None or len(pour) < 2 or str(pour[1]) != "not_allowed":
+                continue
+            lay = find(z, "layers") or find(z, "layer")
+            layers = self.expand_layers(lay[1:], cu) if lay else ()
+            rings = self.outline_rings(z, f"rule area #{k + 1}")
+            if layers and rings:
+                out.append(Keepout(layers, rings))
+        return out
+
     def zones(self, cu: list[str]) -> list[Zone]:
         out: dict[tuple[str, str], list] = {}
+        outlines: dict[tuple[str, str], list] = {}
         for z in find_all(self.t, "zone"):
             if find(z, "keepout") is not None:
                 continue
@@ -414,6 +443,10 @@ class _Loader:
             zone_layers = self.expand_layers(lay[1:], cu) if lay else ()
             fills = find_all(z, "filled_polygon")
             filled_layers = set()
+            outline = self.outline_rings(z, f"zone {net}")
+            if outline:
+                for layer in zone_layers:
+                    outlines.setdefault((net, layer), []).append(outline)
             for fpoly in fills:
                 fl = find(fpoly, "layer")
                 layer = str(fl[1]) if fl and len(fl) > 1 else (zone_layers[0] if zone_layers else "")
@@ -430,7 +463,7 @@ class _Loader:
                     self.warnings.append(Note(
                         f"zone {net}/{layer} has no fill: refill zones in KiCad (B) and save before solving",
                         UNVALIDATED, net, "ZONE-UNFILLED", layer))
-        return [Zone(net, layer, rings) for (net, layer), rings in out.items()]
+        return [Zone(net, layer, rings, outlines.get((net, layer), [])) for (net, layer), rings in out.items()]
 
     def outline(self) -> list[tuple[float, float]]:
         lines = []

@@ -36,7 +36,7 @@ from .io.kicad import KicadFormatError, load_kicad_pcb
 from .jsonrpc import INTERNAL, INVALID_PARAMS, Endpoint, RpcError, need as _need
 from .model import Board, Pad
 from .stackup_compare import compare_stackup
-from .notes import UNVALIDATED, Note, note_dict
+from .notes import UNVALIDATED, Note, concerns, note_dict
 from .pdn import detect_decaps, run_pdn
 from .pdn.planemap import current_shares, element_impedances, plane_map
 from .pipeline import DEFAULT_VRM, apply_decap_overrides, check_spec, rail_of
@@ -203,6 +203,10 @@ class Server(Endpoint):
         return {"path": str(path), "sha256": sha}
 
     def _open_board(self, path: str, live: bool = False) -> dict:
+        """Parses and keeps a board. A compressed board (`.zst`, as `.kicad_pcb.zst`) is always live, whatever `live`
+        says and whichever call opens it: snapshots of KiCad's board are the only compressed boards this tool writes,
+        and a snapshot is never signed off."""
+        live = live or _is_snapshot(path)
         b = load_kicad_pcb(path)
         if live:
             b = replace(b, live=True)
@@ -258,6 +262,7 @@ class Server(Endpoint):
         b = self.board(params)
         spec = self.spec(b, params)  # setup errors come back on this call, not later
         job_id = uuid.uuid4().hex[:12]
+        rail_notes = _rail_notes(b, spec)
 
         def work():
             def progress(p):
@@ -275,7 +280,7 @@ class Server(Endpoint):
             except Exception as e:
                 findings = []
                 notes.append(_findings_unavailable(e))
-            return r, findings, limits, list(dict.fromkeys(notes))
+            return r, findings, limits, list(dict.fromkeys(notes)), rail_notes
 
         fut = self.job_pool.submit(work)
         with self.jobs_lock:
@@ -304,7 +309,7 @@ class Server(Endpoint):
                 raise RpcError(RESULT_GONE, f"job {job_id!r}: result no longer available; run again")
         if fut is None:
             raise RpcError(INVALID_PARAMS, f"unknown job_id {job_id!r}")
-        r, findings, limits, notes = fut.result()
+        r, findings, limits, notes, rail_notes = fut.result()
         self._used(job_id)
         s = r.solution
         g = s.grids[0]
@@ -315,7 +320,7 @@ class Server(Endpoint):
                          "layers": [x.layer for x in s.grids]},
                 "drop_mv": [_b64(s.drop_map(i) * 1e3) for i in range(len(s.grids))],
                 "j_a_per_mm": [_b64(j * 1e-3) for j in s.j],
-                "warnings": [note_dict(w) for w in r.warnings] + [note_dict(w) for w in notes],
+                "warnings": rail_notes + [note_dict(w) for w in r.warnings] + [note_dict(w) for w in notes],
                 "via_current_max_a": s.via_current_max,
                 "vias": [{"name": v.name, "at_mm": [v.x * MM, v.y * MM], "net": v.net, "from_layer": v.from_layer,
                           "to_layer": v.to_layer, "current_a": v.current, "connected": v.connected, "limit_a": lim, "uuid": v.uuid}
@@ -338,7 +343,7 @@ class Server(Endpoint):
             findings, notes = [], [_findings_unavailable(e)]
         return {"f": r.f.tolist(), "z": r.z.tolist(), "z_lo": r.z_lo.tolist(), "z_hi": r.z_hi.tolist(),
                 "z_target": r.z_target, "f_max": r.f_max, "markers": r.markers, "unconfirmed": r.unconfirmed,
-                "warnings": [note_dict(w) for w in r.warnings] + [note_dict(w) for w in notes],
+                "warnings": _rail_notes(b, spec) + [note_dict(w) for w in r.warnings] + [note_dict(w) for w in notes],
                 "decaps": [{"name": d.name, "n": d.n, "c": d.c, "esr": d.esr, "esl": d.esl, "derate": d.derate,
                             "source": d.source, "confirmed": d.confirmed, "unconfirmed_fields": list(d.unconfirmed_fields),
                             "refs": list(d.refs)} for d in decaps],
@@ -411,6 +416,18 @@ def _pdn_models(b: Board, spec: RailSpec) -> tuple[list[Decap], Vrm]:
     """The rail's decap groups (detected, with the project's overrides) and VRM model."""
     decaps = apply_decap_overrides(detect_decaps(b, spec.net, spec.ref_net), spec.decap_overrides)
     return decaps, (Vrm(*spec.vrm) if spec.vrm else DEFAULT_VRM)
+
+
+def _is_snapshot(path: str) -> bool:
+    """A compressed board: the loader reads any `.zst` as zstd board text, and only snapshots are written that way."""
+    return Path(path).name.lower().endswith(".zst")
+
+
+def _rail_notes(b: Board, spec: RailSpec) -> list[dict]:
+    """The board's unvalidated input notes that count against this rail (a stale or missing fill of its net or its
+    ref_net, or a note with no net), in wire form with layer and at_mm: the report's rule (results.validation_status),
+    so the app's status and tags read the same verdict as the report."""
+    return [note_dict(w, where=True) for w in b.warnings if concerns(w, {spec.net, spec.ref_net} - {""})]
 
 
 def _with_items(b: Board, f: Finding) -> dict:
