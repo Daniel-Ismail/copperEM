@@ -4,8 +4,9 @@ A thin adapter: kipy calls, and their errors mapped to the link codes. It only r
 anything that changes the board. Behaviour of KiCad 10.0.9 it relies on (checked on the rig):
 - KiCad answers "no handler" (AS_UNHANDLED) both for a command it does not know and for a document that is no longer
   open, so an AS_UNHANDLED on a board call is checked against the open documents (2004 when the board is gone).
-- When KiCad dies, a request waits for the whole timeout; the client's socket has no pipe left by then, which is
-  checked before every call, so a closed KiCad is found at once.
+- When KiCad dies, a request already sent waits for the whole timeout (NNG Req0 keeps it for a resend). So the
+  socket is closed the moment its last pipe goes (a pipe-remove callback): the waiting call then fails at once with
+  "Closed", which is 2001, and a call made later finds no pipe left (checked before every call).
 - AddToSelection takes item ids, skips unknown ones and returns the resulting selection.
 - A board never saved has board_filename "" and project path "".
 """
@@ -15,6 +16,7 @@ from __future__ import annotations
 import contextlib
 import os
 import sys
+import threading
 import traceback
 from collections.abc import Callable
 from types import SimpleNamespace
@@ -85,11 +87,25 @@ class KipyPort:
             self._secrets.append(token)
         self._kicad = k.KiCad(socket_path=socket, client_name=CLIENT_NAME, kicad_token=token, timeout_ms=timeout_ms)
         try:
-            v = self._call("connect", self._kicad.get_version)
+            v = self._call("connect", self._kicad.get_version)  # kipy dials on its first call, so the socket exists now
+            self._close_on_peer_loss()
         except PortError:
             self.close()
             raise
         self._version = (v.major, v.minor, v.patch, v.full_version)
+
+    def _close_on_peer_loss(self) -> None:
+        """Close the socket when its pipe goes, so a call in flight fails at once instead of after the timeout."""
+        conn = getattr(getattr(self._kicad, "_client", None), "_conn", None)
+        add = getattr(conn, "add_post_pipe_remove_cb", None)
+        if conn is None or add is None or not hasattr(conn, "pipes") or not hasattr(conn, "close"):
+            raise PortError(NOT_REACHABLE, "KiCad not reachable: this kicad-python has no connection object the link "
+                                           "can watch (expected kicad-python 0.9.3)")
+        try:
+            add(lambda _pipe: threading.Thread(target=conn.close, daemon=True, name="link-peer-lost").start())
+        except Exception as e:  # noqa: BLE001
+            raise PortError(NOT_REACHABLE, f"KiCad not reachable: cannot watch the KiCad connection "
+                                           f"({type(e).__name__})") from None
 
     def close(self) -> None:
         conn = getattr(getattr(self._kicad, "_client", None), "_conn", None)

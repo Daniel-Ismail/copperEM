@@ -657,3 +657,146 @@ def test_kipy_port_maps_kicad_errors():
     with pytest.raises(PortError) as e:
         kp.selection()
     assert e.value.code == 2003
+
+
+# ---- the KiCad adapter against a local NNG Rep0 (the kipy internals it reads, and loss during a call) ---------------
+
+def _rep0(tmp_path, handler):
+    """A Rep0 on a local ipc socket; `handler(sock, n)` runs for each request received. Returns (path, close)."""
+    import pynng
+
+    path = f"ipc://{tmp_path}/api.sock"
+    sock = pynng.Rep0(listen=path, recv_timeout=5000)
+    stop = threading.Event()
+
+    def loop():
+        n = 0
+        while not stop.is_set():
+            try:
+                msg = sock.recv_msg()
+            except Exception:  # noqa: BLE001 - closed or timed out
+                return
+            n += 1
+            handler(sock, n, msg)
+
+    th = threading.Thread(target=loop, daemon=True)
+    th.start()
+
+    def close():
+        stop.set()
+        sock.close()
+
+    return path, close
+
+
+def _version_reply(request: bytes | None = None) -> bytes:
+    """KiCad's answer: its version, or no open documents when the request is GetOpenDocuments."""
+    from kipy.proto.common import ApiRequest, ApiResponse, ApiStatusCode
+    from kipy.proto.common.commands import base_commands_pb2 as commands
+    from kipy.proto.common.commands import editor_commands_pb2 as editor
+
+    r = ApiResponse()
+    r.status.status = ApiStatusCode.AS_OK
+    if request is not None and b"GetOpenDocuments" in ApiRequest.FromString(request).message.type_url.encode():
+        r.message.Pack(editor.GetOpenDocumentsResponse())
+        return r.SerializeToString()
+    v = commands.GetVersionResponse()
+    v.version.major, v.version.minor, v.version.patch, v.version.full_version = 10, 0, 9, "10.0.9"
+    r.message.Pack(v)
+    return r.SerializeToString()
+
+
+def test_kipy_internals_the_adapter_reads_exist(tmp_path):
+    from emsolver.link.kipy_port import KipyPort
+
+    path, close = _rep0(tmp_path, lambda s, n, m: s.send(_version_reply()))
+    kp = KipyPort()
+    try:
+        kp.connect(path, "", 1000)
+        conn = kp._kicad._client._conn
+        assert kp._kicad._client.connected is True
+        assert len(conn.pipes) == 1 and callable(conn.add_post_pipe_remove_cb) and callable(conn.close)
+        assert kp.version() == (10, 0, 9, "10.0.9")
+    finally:
+        kp.close()
+        close()
+
+
+def test_missing_kipy_internal_is_2001_at_connect():
+    from emsolver.link.kipy_port import KipyPort
+
+    kp = KipyPort()
+    for conn in (None, type("Conn", (), {"close": lambda self: None, "pipes": []})()):  # no connection / no callbacks
+        kp._kicad = type("K", (), {"_client": type("C", (), {"_conn": conn})()})()
+        with pytest.raises(PortError) as e:
+            kp._close_on_peer_loss()
+        assert e.value.code == 2001 and "kicad-python" in e.value.message
+
+
+def test_loss_during_a_call_in_flight_is_seen_within_a_second(tmp_path):
+    from emsolver.link.kipy_port import KipyPort
+
+    def handler(sock, n, msg):
+        if n == 1:
+            sock.send(_version_reply())
+        else:  # the request is received, then KiCad dies before it answers
+            threading.Timer(0.1, sock.close).start()
+
+    path, close = _rep0(tmp_path, handler)
+    kp = KipyPort()
+    try:
+        kp.connect(path, "", 3000)
+        t = time.monotonic()
+        with pytest.raises(PortError) as e:
+            kp._call("poll", kp._kicad.get_version)
+        took = time.monotonic() - t
+        print(f"loss seen after {took:.2f} s")
+        assert e.value.code == 2001 and took < 1.0
+    finally:
+        kp.close()
+        close()
+
+
+def test_a_call_that_is_never_answered_is_still_busy_2006(tmp_path):
+    from emsolver.link.kipy_port import KipyPort
+
+    path, close = _rep0(tmp_path, lambda s, n, m: s.send(_version_reply()) if n == 1 else None)
+    kp = KipyPort()
+    try:
+        kp.connect(path, "", 300)
+        with pytest.raises(PortError) as e:
+            kp._call("poll", kp._kicad.get_version)
+        assert e.value.code == 2006
+    finally:
+        kp.close()
+        close()
+
+
+# ---- UTF-8 stdio whatever the locale -----------------------------------------------------------------------------
+
+def _run_cli(cmd: str, req: dict):
+    env = {**os.environ, "PYTHONIOENCODING": "latin-1", "LC_ALL": "C", "LANG": "C", "PYTHONUTF8": "0"}
+    env.pop("EMSOLVER_KICAD_TOKEN", None)
+    r = subprocess.run([sys.executable, "-m", "emsolver", cmd], input=(json.dumps(req, ensure_ascii=False) + "\n").encode(),
+                       capture_output=True, env=env, timeout=30)
+    assert r.returncode == 0, r.stderr.decode("utf-8", "replace")
+    lines = [json.loads(line) for line in r.stdout.decode("utf-8").splitlines()]
+    return next(m for m in lines if m.get("id") == 1), r.stderr  # the wire is UTF-8 whatever the locale
+
+
+def test_serve_stdio_is_utf8_under_a_non_utf8_locale():
+    req = {"jsonrpc": "2.0", "id": 1, "method": "dc.run", "params": {"board_id": "Zoë日本", "rail": {}}}
+    reply, _ = _run_cli("serve", req)
+    assert "Zoë" in reply["error"]["message"] and "日本" in reply["error"]["message"]
+
+
+def test_link_stdio_is_utf8_under_a_non_utf8_locale(tmp_path):
+    d = tmp_path / "Zoë日本"
+    d.mkdir()
+    path, close = _rep0(d, lambda s, n, m: s.send(_version_reply(m.bytes)))
+    try:
+        req = {"jsonrpc": "2.0", "id": 1, "method": "link.connect", "params": {"socket": path}}
+        reply, _ = _run_cli("link", req)  # connects only if the socket path arrived undamaged
+        assert "result" in reply, reply
+    finally:
+        close()

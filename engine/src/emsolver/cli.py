@@ -108,15 +108,19 @@ def cmd_validate(args) -> int:
 
 
 def cmd_serve(args) -> int:
+    from .jsonrpc import use_utf8_stdio
     from .rpc import serve
 
+    use_utf8_stdio()
     return serve(sys.stdin, sys.stdout)
 
 
 def cmd_link(args) -> int:
     from .link.kipy_port import KipyPort
+    from .jsonrpc import use_utf8_stdio
     from .link.server import run
 
+    use_utf8_stdio()
     return run(sys.stdin, sys.stdout, KipyPort())
 
 
