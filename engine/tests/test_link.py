@@ -800,3 +800,280 @@ def test_link_stdio_is_utf8_under_a_non_utf8_locale(tmp_path):
         assert "result" in reply, reply
     finally:
         close()
+
+
+# ---- Task 7: snapshot, board hash, refill, net classes, stackup, markers --------------------------------------------
+
+import hashlib  # noqa: E402
+
+import zstandard  # noqa: E402
+from emsolver.io.kicad import load_kicad_pcb  # noqa: E402
+from fake_kicad import DEMO_NETCLASSES, DEMO_STACKUP, DEMO_TEXT  # noqa: E402
+
+COMMENTS_OFF_MSG = ("User.Comments is off on this board: enable it in Board Setup > Board Editor Layers, "
+                    "then place the markers again")
+
+
+def _sha(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def test_snapshot_writes_zst_not_rpc(link, tmp_path):
+    k = link()
+    k.connect()
+    d = tmp_path / "snaps" / "deeper"  # created
+    r = k.call("link.snapshot", dir=str(d))
+    sha = _sha(DEMO_TEXT)
+    assert set(r) == {"path", "sha256", "bytes", "ms"}
+    assert r["sha256"] == sha and r["path"] == str(d / f"{sha[:16]}.kicad_pcb.zst")
+    assert r["bytes"] == Path(r["path"]).stat().st_size
+    assert zstandard.ZstdDecompressor().stream_reader(Path(r["path"]).open("rb")).read().decode("utf-8") == DEMO_TEXT
+    assert "(kicad_pcb" not in k.out.getvalue() and "gr_text" not in k.out.getvalue()  # the text is not in the result
+    assert [p.name for p in d.iterdir()] == [f"{sha[:16]}.kicad_pcb.zst"]  # no temp file left
+    mtime = Path(r["path"]).stat().st_mtime_ns
+    again = k.call("link.snapshot", dir=str(d))  # the same board: the file is reused, not rewritten
+    assert again["path"] == r["path"] and again["sha256"] == sha and Path(r["path"]).stat().st_mtime_ns == mtime
+    assert [p.name for p in d.iterdir()] == [f"{sha[:16]}.kicad_pcb.zst"]
+
+
+def test_snapshot_loads_in_the_engine_with_the_same_hash(link, tmp_path):
+    board = (ROOT / "examples" / "demo-kicad10" / "demo.kicad_pcb").read_text(encoding="utf-8")
+    k = link()
+    k.port.text = board
+    k.connect()
+    r = k.call("link.snapshot", dir=str(tmp_path))
+    assert load_kicad_pcb(Path(r["path"])).sha256 == r["sha256"] == _sha(board)
+
+
+def test_snapshot_params_and_refusals(link, tmp_path):
+    k = link()
+    assert k.call_err("link.snapshot", dir=str(tmp_path))["code"] == 2007
+    k.connect()
+    for params in ({}, {"dir": 5}, {"dir": ""}, {"dir": "relative/dir"}, {"dir": "snaps"}):
+        assert k.call_err("link.snapshot", **params)["code"] == -32602
+    assert not (tmp_path / "relative").exists()
+    blocker = tmp_path / "file"
+    blocker.write_text("x")
+    err = k.call_err("link.snapshot", dir=str(blocker / "sub"))  # a dir that cannot be made
+    assert err["code"] == 1002 and str(blocker) in err["message"]
+    k.port.fail_next(2004, "no board open in KiCad", method="board_text")
+    assert k.call_err("link.snapshot", dir=str(tmp_path))["code"] == 2004
+
+
+def test_board_hash_respects_duty_cycle(link, tmp_path):
+    k = link()
+    k.port.text_hook = lambda: setattr(k.clock, "t", k.clock.t + 1.0)  # the hash takes 1 s
+    k.connect()
+    first = k.call("link.board_hash")
+    assert first == {"sha256": _sha(DEMO_TEXT), "ms": 1000, "fresh": True}
+    assert k.port.calls.count("board_text") == 1
+    for dt in (0.5, 4.0, 4.0):  # 8.5 s after: inside max(2 s, 10 x 1 s)
+        k.clock.t += dt
+        assert k.call("link.board_hash") == {**first, "fresh": False}
+    assert k.port.calls.count("board_text") == 1
+    k.port.text = DEMO_TEXT + "; edited\n"
+    k.clock.t += 2.0  # 10.5 s after the first
+    r = k.call("link.board_hash")
+    assert r["fresh"] is True and r["sha256"] == _sha(DEMO_TEXT + "; edited\n")
+    assert k.port.calls.count("board_text") == 2
+
+
+def test_board_hash_floor_is_two_seconds(link):
+    k = link()
+    k.connect()  # the fake hashes in no time: the floor of 2 s applies
+    assert k.call("link.board_hash")["fresh"] is True
+    k.clock.t += 1.9
+    assert k.call("link.board_hash")["fresh"] is False
+    k.clock.t += 0.2
+    assert k.call("link.board_hash")["fresh"] is True
+
+
+def test_snapshot_refreshes_the_cached_hash(link, tmp_path):
+    k = link()
+    k.connect()
+    snap = k.call("link.snapshot", dir=str(tmp_path))
+    n = k.port.calls.count("board_text")
+    r = k.call("link.board_hash")
+    assert r["sha256"] == snap["sha256"] and r["fresh"] is False and k.port.calls.count("board_text") == n
+
+
+def test_board_hash_is_dropped_when_the_link_or_board_changes(link):
+    k = link()
+    k.connect()
+    k.call("link.board_hash")
+    k.port.set_board(BoardDoc(name="other.kicad_pcb", path="/work/other.kicad_pcb", project_dir="/work"))
+    k.tick(1.0)  # the document poll sees another board
+    assert k.call("link.board_hash")["fresh"] is True
+
+
+def test_refill_reports_time(link):
+    k = link()
+    k.port.refill_hook = lambda: setattr(k.clock, "t", k.clock.t + 0.5)
+    k.connect()
+    assert k.call("link.refill") == {"ms": 500}
+    assert k.port.refills == 1
+    k.port.fail_next(2006, "KiCad busy: no answer within 60000 ms", method="refill")
+    assert k.call_err("link.refill") == {"code": 2006, "message": "KiCad busy: no answer within 60000 ms"}
+
+
+def test_netclasses_and_stackup_pass_through(link):
+    k = link()
+    assert k.call_err("link.netclasses")["code"] == 2007 and k.call_err("link.stackup")["code"] == 2007
+    k.connect()
+    assert k.call("link.netclasses") == {"classes": DEMO_NETCLASSES}
+    assert k.call("link.stackup") == {"layers": DEMO_STACKUP}
+
+
+def test_unsupported_new_features_are_2003_and_listed(link):
+    k = link()
+    k.connect()
+    k.port.fail_next(2003, "not supported by this KiCad: refill", method="refill")
+    assert k.call_err("link.refill")["code"] == 2003
+    assert k.call("link.status")["unsupported"] == ["refill"]
+    assert k.call_err("link.refill") == {"code": 2003, "message": "not supported by this KiCad: refill"}
+    n = k.port.calls.count("refill")
+    assert k.call_err("link.refill")["code"] == 2003 and k.port.calls.count("refill") == n  # refused without a call
+
+
+def _mk(label="CopperEM hotspot 1", at=(10.0, 20.0), **kw):
+    return {"label": label, "at_mm": list(at), **kw}
+
+
+def test_markers_refuse_when_comments_layer_off(link):
+    k = link()
+    k.port.cmts_on = False
+    k.connect()
+    assert k.call_err("link.markers.place", markers=[_mk()]) == {"code": 2005, "message": COMMENTS_OFF_MSG}
+    assert k.port.commits == [] and k.port.marker_items == []
+    assert "place_markers" not in k.port.calls  # nothing tried, and the layer is never enabled
+
+
+def test_markers_place_in_one_commit_and_replace_previous_group(link):
+    k = link()
+    k.connect()
+    assert k.call("link.markers.place", markers=[_mk(), _mk("CopperEM hotspot 2", (30, 5), r_mm=2.0)]) == {"placed": 2}
+    assert k.port.commits == ["begin", "push"]
+    assert len(k.port.marker_items) == 4 and len(k.port.groups) == 1
+    assert "circle r=1.5 at=(10.0, 20.0)" in k.port.marker_items[0][1]  # default radius
+    assert "circle r=2.0" in k.port.marker_items[2][1]
+    assert k.call("link.markers.place", markers=[_mk("CopperEM only", (1, 2))]) == {"placed": 1}
+    assert len(k.port.marker_items) == 2 and len(k.port.groups) == 1  # the earlier ones are gone
+    assert k.call("link.markers.place", markers=[]) == {"placed": 0}  # an empty list replaces with nothing
+    assert k.port.marker_items == [] and k.port.groups == []
+
+
+def test_marker_labels_are_prefixed(link):
+    k = link()
+    k.connect()
+    k.call("link.markers.place", markers=[_mk("IR hotspot"), _mk("CopperEM already"), _mk("CopperEMx not a prefix")])
+    texts = [w for _, w in k.port.marker_items if w.startswith("text ")]
+    assert texts == ["text CopperEM IR hotspot", "text CopperEM already", "text CopperEM CopperEMx not a prefix"]
+
+
+def test_marker_params_are_validated(link):
+    k = link()
+    k.connect()
+    bad = [
+        {}, {"markers": "x"}, {"markers": [5]}, {"markers": [_mk()] * 501},
+        {"markers": [{"at_mm": [1, 2]}]}, {"markers": [_mk(label=5)]}, {"markers": [_mk(label="x" * 201)]},
+        {"markers": [{"label": "a"}]}, {"markers": [_mk(at=(1,))]}, {"markers": [_mk(at=(1, 2, 3))]},
+        {"markers": [_mk(at=("1", 2))]}, {"markers": [_mk(at=(float("nan"), 2))]},
+        {"markers": [_mk(at=(1, float("inf")))]}, {"markers": [_mk(at=(True, 2))]}, {"markers": [{**_mk(), "at_mm": "ab"}]},
+        {"markers": [_mk(r_mm=0)]}, {"markers": [_mk(r_mm=-1)]}, {"markers": [_mk(r_mm=50.1)]},
+        {"markers": [_mk(r_mm="2")]}, {"markers": [_mk(r_mm=float("nan"))]}, {"markers": [_mk(r_mm=True)]},
+    ]
+    for params in bad:
+        assert k.call_err("link.markers.place", **params)["code"] == -32602, params
+    assert k.port.commits == [] and k.port.marker_items == []
+    assert k.call("link.markers.place", markers=[_mk("x" * 200, r_mm=50)] * 500) == {"placed": 500}  # the limits themselves
+
+
+def test_clear_markers_removes_group(link):
+    k = link()
+    k.connect()
+    assert k.call("link.markers.clear") == {"removed": 0}  # no group: no commit
+    assert k.port.commits == []
+    k.call("link.markers.place", markers=[_mk(), _mk("CopperEM b", (3, 4))])
+    k.port.commits.clear()
+    assert k.call("link.markers.clear") == {"removed": 4}
+    assert k.port.commits == ["begin", "push"] and k.port.marker_items == [] and k.port.groups == []
+    assert k.port.copper_edits == 0
+
+
+def test_marker_calls_need_a_link(link):
+    k = link()
+    assert k.call_err("link.markers.place", markers=[])["code"] == 2007
+    assert k.call_err("link.markers.clear")["code"] == 2007
+    assert k.call_err("link.refill")["code"] == 2007 and k.call_err("link.board_hash")["code"] == 2007
+
+
+def test_new_methods_share_the_kicad_lock(link):
+    k = link()
+    k.connect()
+    seen = []
+    k.port.refill_hook = lambda: seen.append(k.srv._lock.locked())
+    k.port.text_hook = lambda: seen.append(k.srv._lock.locked())
+    k.call("link.refill")
+    k.call("link.board_hash")
+    assert seen == [True, True]
+
+
+def test_no_text_in_logs_or_notifications(link, tmp_path):
+    k = link()
+    k.connect()
+    k.call("link.snapshot", dir=str(tmp_path))
+    k.call("link.board_hash")
+    assert "gr_text" not in k.out.getvalue() and "gr_text" not in k.err.getvalue()
+
+
+def test_kipy_port_gives_board_text_and_refill_longer_timeouts():
+    from emsolver.link.kipy_port import REFILL_TIMEOUT_MS, TEXT_TIMEOUT_MS, KipyPort
+
+    assert (TEXT_TIMEOUT_MS, REFILL_TIMEOUT_MS) == (30000, 60000)
+    seen = []
+
+    class Conn:
+        recv_timeout = send_timeout = 3000
+
+    conn = Conn()
+    kp = KipyPort()
+    kp._kicad = type("K", (), {"_client": type("C", (), {"_conn": conn, "connected": True})()})()
+    kp._timeout_ms = 3000
+    assert kp._call("x", lambda: seen.append((conn.recv_timeout, conn.send_timeout)) or 1, timeout_ms=30000) == 1
+    assert seen == [(30000, 30000)] and (conn.recv_timeout, conn.send_timeout) == (3000, 3000)  # restored
+
+    def boom():
+        raise ValueError("x")
+
+    with pytest.raises(PortError):
+        kp._call("x", boom, timeout_ms=60000)
+    assert conn.recv_timeout == 3000  # restored after a failure too
+
+
+def test_a_commit_that_fails_before_push_is_dropped():
+    from emsolver.link.kipy_port import KipyPort
+
+    class Board:
+        def __init__(self, fail_push=False):
+            self.log, self.fail_push = [], fail_push
+
+        def begin_commit(self):
+            self.log.append("begin")
+            return "c1"
+
+        def push_commit(self, commit, message):
+            self.log.append(f"push {message}")
+            if self.fail_push:
+                raise ValueError("push failed")
+
+        def drop_commit(self, commit):
+            self.log.append(f"drop {commit}")
+
+    kp = KipyPort()
+    ok = Board()
+    kp._in_commit(ok, lambda: ok.log.append("work"))
+    assert ok.log == ["begin", "work", "push CopperEM: markers"]
+    for b, work in ((Board(), lambda: (_ for _ in ()).throw(RuntimeError("boom"))), (Board(fail_push=True), lambda: None)):
+        with pytest.raises((RuntimeError, ValueError)):
+            kp._in_commit(b, work)
+        assert b.log[0] == "begin" and b.log[-1] == "drop c1"

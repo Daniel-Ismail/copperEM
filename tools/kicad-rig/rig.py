@@ -6,6 +6,7 @@ host, and `kicad-python` for the readiness check. Stops only what it started.
 
 from __future__ import annotations
 
+import itertools
 import json
 import os
 import shutil
@@ -15,6 +16,7 @@ import tempfile
 import time
 from pathlib import Path
 
+_COUNTER = itertools.count()  # two rigs in one test session need two container names
 DEFAULT_IMAGE = "kicad/kicad:10.0.9@sha256:a76312572fee46b01e877c387935de542c5715d5c538ae7a6b3557663e92cc10"
 READY_TIMEOUT_S = 120.0
 CLEANUP_TIMEOUT_S = 30.0  # docker calls made during stop()/restart() cleanup
@@ -37,7 +39,7 @@ class KicadRig:
     def __init__(self, board: Path, image: str | None = None):
         self.board = Path(board).resolve()
         self.image = image or os.environ.get("KICAD_IMAGE") or DEFAULT_IMAGE
-        self.name = f"copperem-rig-{os.getpid()}"
+        self.name = f"copperem-rig-{os.getpid()}-{next(_COUNTER)}"
         self._xvfb: subprocess.Popen | None = None
         self._tmp = Path(tempfile.mkdtemp(prefix="copperem-rig-"))
         self._tmp.chmod(0o777)

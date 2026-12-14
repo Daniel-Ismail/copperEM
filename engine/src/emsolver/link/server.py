@@ -10,17 +10,23 @@ Method reference: docs/rpc.md, "Link process".
 
 from __future__ import annotations
 
+import hashlib
 import json
+import math
 import os
 import sys
 import threading
 import time
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import asdict
+from pathlib import Path
 from typing import TextIO
+
+import zstandard
 
 from ..jsonrpc import INVALID_PARAMS, Endpoint, RpcError, need
 from .port import (
+    COMMENTS_OFF,
     NO_BOARD,
     NOT_CONNECTED,
     NOT_REACHABLE,
@@ -28,12 +34,21 @@ from .port import (
     VERSION_UNSUPPORTED,
     BoardDoc,
     KicadPort,
+    Marker,
     PortError,
 )
 
 OFF, LINKED, LOST = "off", "linked", "lost"
 TOKEN_ENV = "EMSOLVER_KICAD_TOKEN"
 MIN_MAJOR = 10
+IO_ERROR = 1002  # the engine's code for a file that cannot be written
+HASH_FLOOR_S = 2.0  # the board hash is recomputed at most once per max(this, HASH_DUTY x its duration)
+HASH_DUTY = 10
+MAX_MARKERS, MAX_LABEL = 500, 200
+DEFAULT_R_MM, MAX_R_MM = 1.5, 50.0
+LABEL_PREFIX = "CopperEM "
+COMMENTS_OFF_MSG = ("User.Comments is off on this board: enable it in Board Setup > Board Editor Layers, "
+                    "then place the markers again")
 
 
 def _board(b: BoardDoc | None) -> dict | None:
@@ -45,6 +60,34 @@ def _strings(params: dict, key: str) -> list[str]:
     if not isinstance(v, list) or not all(isinstance(s, str) for s in v):
         raise RpcError(INVALID_PARAMS, f"parameter '{key}' must be a list of strings")
     return v
+
+
+def _finite(v: object) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
+def _markers(params: dict) -> list[Marker]:
+    """The validated markers of link.markers.place (-32602 on anything off), labels prefixed with `CopperEM `."""
+    raw = params.get("markers")
+    if not isinstance(raw, list):
+        raise RpcError(INVALID_PARAMS, "parameter 'markers' must be a list")
+    if len(raw) > MAX_MARKERS:
+        raise RpcError(INVALID_PARAMS, f"at most {MAX_MARKERS} markers at a time, got {len(raw)}")
+    out: list[Marker] = []
+    for i, m in enumerate(raw):
+        what = f"markers[{i}]"
+        if not isinstance(m, dict):
+            raise RpcError(INVALID_PARAMS, f"{what} must be an object {{label, at_mm, r_mm?}}")
+        label, at, r = m.get("label"), m.get("at_mm"), m.get("r_mm", DEFAULT_R_MM)
+        if not isinstance(label, str) or len(label) > MAX_LABEL:
+            raise RpcError(INVALID_PARAMS, f"{what}.label must be a string of at most {MAX_LABEL} characters")
+        if not isinstance(at, (list, tuple)) or len(at) != 2 or not all(_finite(c) for c in at):
+            raise RpcError(INVALID_PARAMS, f"{what}.at_mm must be two finite numbers [x, y]")
+        if not _finite(r) or not 0 < r <= MAX_R_MM:
+            raise RpcError(INVALID_PARAMS, f"{what}.r_mm must be a finite number above 0 and at most {MAX_R_MM:g}")
+        out.append(Marker(label if label.startswith(LABEL_PREFIX) else LABEL_PREFIX + label,
+                          float(at[0]), float(at[1]), float(r)))
+    return out
 
 
 class LinkServer(Endpoint):
@@ -76,6 +119,7 @@ class LinkServer(Endpoint):
         self._next_sel = self._next_doc = self._next_retry = 0.0
         self._sent: dict = {"state": OFF}  # the last link.state sent
         self._said = ""  # the last repeated-failure log line, said once
+        self._hash: tuple[str, int, float] | None = None  # board text sha256, ms it took, clock when it was computed
 
     # ---- output: never the token ---------------------------------------------------------
     def _add_secret(self, token: str) -> None:
@@ -151,7 +195,7 @@ class LinkServer(Endpoint):
             self._failed(e, "board", now)
             return
         if board != self._board:
-            self._board = board
+            self._board, self._hash = board, None  # another board: the cached hash is not its
             self._last_sel = None  # the selection a board has when it appears is its baseline
             self._send_state()
 
@@ -211,20 +255,20 @@ class LinkServer(Endpoint):
         now = self.clock()
         self._state, self._reason, self._said = LINKED, "", ""
         self._kicad_version, self._api_version, self._board = f"{major}.{minor}.{patch}", api, board
-        self._unsupported, self._last_sel, self._own = unsupported, baseline, None
+        self._unsupported, self._last_sel, self._own, self._hash = unsupported, baseline, None, None
         self._next_sel, self._next_doc = now + self.selection_interval, now + self.document_interval
 
     def _lose(self, reason: str, now: float) -> None:
         self.port.close()
         self._state, self._reason, self._said = LOST, reason, ""
-        self._kicad_version, self._board, self._last_sel, self._own = "", None, None, None
+        self._kicad_version, self._board, self._last_sel, self._own, self._hash = "", None, None, None, None
         self._next_retry = now + self.reconnect_interval
         self.log(f"link: KiCad lost: {reason}")
         self._send_state(reason)
 
     def _off(self) -> None:
         self.port.close()
-        self._state, self._reason, self._kicad_version, self._board = OFF, "", "", None
+        self._state, self._reason, self._kicad_version, self._board, self._hash = OFF, "", "", None, None
         self._send_state()
 
     def _send_state(self, reason: str = "") -> None:
@@ -331,6 +375,88 @@ class LinkServer(Endpoint):
 
     def m_link_clear_selection(self, params: dict) -> dict:
         return self.m_link_select({})
+
+    # ---- the board's text, refill, net classes, stackup, markers ---------------------------
+    def _text_hash(self) -> tuple[str, str]:
+        """(board text, its sha256) read from KiCad: the lock is held by the caller. The hash is of the UTF-8 bytes, as
+        the engine's Board.sha256. Records it as the cached hash."""
+        t0 = self.clock()
+        text = self._kicad("board_text", self.port.board_text)
+        sha = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        now = self.clock()
+        self._hash = (sha, round((now - t0) * 1000), now)
+        return text, sha
+
+    def m_link_snapshot(self, params: dict) -> dict:
+        d = params.get("dir")
+        if not isinstance(d, str) or not d or not os.path.isabs(d):
+            raise RpcError(INVALID_PARAMS, "parameter 'dir' must be an absolute folder path")
+        t0 = self.clock()
+        with self._lock:
+            self._require_linked()
+            text, sha = self._text_hash()
+        folder = Path(d)  # the compressing and writing happen outside the KiCad lock
+        path = folder / f"{sha[:16]}.kicad_pcb.zst"
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            if not path.is_file():
+                data = zstandard.ZstdCompressor(level=3).compress(text.encode("utf-8"))
+                tmp = folder / f".{sha[:16]}.{os.getpid()}.{threading.get_ident()}.tmp"
+                try:
+                    tmp.write_bytes(data)
+                    os.replace(tmp, path)
+                finally:
+                    tmp.unlink(missing_ok=True)
+            size = path.stat().st_size
+        except OSError as e:
+            raise RpcError(IO_ERROR, f"cannot write the snapshot into {d}: {e.strerror or type(e).__name__}") from None
+        return {"path": str(path), "sha256": sha, "bytes": size, "ms": round((self.clock() - t0) * 1000)}
+
+    def m_link_board_hash(self, params: dict) -> dict:
+        with self._lock:
+            self._require_linked()
+            now = self.clock()
+            if self._hash is not None:
+                sha, ms, at = self._hash
+                if now - at < max(HASH_FLOOR_S, HASH_DUTY * ms / 1000):
+                    return {"sha256": sha, "ms": ms, "fresh": False}
+            _, sha = self._text_hash()
+            return {"sha256": sha, "ms": self._hash[1], "fresh": True}
+
+    def m_link_refill(self, params: dict) -> dict:
+        with self._lock:
+            self._require_linked()
+            t0 = self.clock()
+            self._kicad("refill", self.port.refill)
+            self._hash = None  # the zones changed
+            return {"ms": round((self.clock() - t0) * 1000)}
+
+    def m_link_netclasses(self, params: dict) -> dict:
+        with self._lock:
+            self._require_linked()
+            return {"classes": self._kicad("netclasses", self.port.netclasses)}
+
+    def m_link_stackup(self, params: dict) -> dict:
+        with self._lock:
+            self._require_linked()
+            return {"layers": self._kicad("stackup", self.port.stackup)}
+
+    def m_link_markers_place(self, params: dict) -> dict:
+        markers = _markers(params)
+        with self._lock:
+            self._require_linked()
+            if markers and not self._kicad("markers", lambda: self.port.layer_enabled("Cmts.User")):
+                raise RpcError(COMMENTS_OFF, COMMENTS_OFF_MSG)  # never enabled by the link
+            placed = self._kicad("markers", lambda: self.port.place_markers(markers))
+            self._hash = None  # the board text changed
+            return {"placed": placed}
+
+    def m_link_markers_clear(self, params: dict) -> dict:
+        with self._lock:
+            self._require_linked()
+            removed = self._kicad("markers", self.port.clear_markers)
+            self._hash = None
+            return {"removed": removed}
 
     def m_link_disconnect(self, params: dict) -> dict:
         with self._lock:

@@ -44,6 +44,18 @@ class SelItem:
     layer: str = ""
 
 
+@dataclass(frozen=True)
+class Marker:
+    """A marker for User.Comments: a circle of radius `r_mm` at (x_mm, y_mm) and a text `label` beside it."""
+    label: str
+    x_mm: float
+    y_mm: float
+    r_mm: float = 1.5
+
+
+MARKER_GROUP = "CopperEM markers"
+
+
 class KicadPort(Protocol):
     def connect(self, socket: str, token: str, timeout_ms: int) -> None:
         """Connect to the KiCad API at `socket` (an ipc:// address) and check that it answers."""
@@ -70,3 +82,30 @@ class KicadPort(Protocol):
 
     def zoom_to_selection(self) -> None:
         """Frame KiCad's view on its selection."""
+
+    def board_text(self) -> str:
+        """The open board as KiCad's board file text (SaveDocumentToString), with its unsaved edits. Large and slow
+        on a big board: the adapter gives this call 30 s instead of the default timeout."""
+
+    def refill(self) -> None:
+        """Refill every zone of the open board and wait for it (RefillZones, blocking); the adapter allows 60 s. One of
+        the two calls that change the board, only from the user's button."""
+
+    def netclasses(self) -> dict[str, str]:
+        """Net name -> KiCad net class name, for every net of the open board."""
+
+    def stackup(self) -> list[dict]:
+        """The board's stackup in KiCad's order: {name, type: copper|dielectric|other, thickness_mm,
+        parts: [{thickness_mm, epsilon_r, loss_tangent}]} (`parts` on dielectric layers only)."""
+
+    def layer_enabled(self, name: str) -> bool:
+        """Whether the board has the layer enabled; `name` is a KiCad canonical layer name, e.g. "Cmts.User"."""
+
+    def place_markers(self, markers: list[Marker]) -> int:
+        """Replace the items of every `CopperEM markers` group with these markers, on Cmts.User, as one undo step
+        (the group is made right after). Returns how many markers were placed. The second of the two calls that
+        change the board. Never enables a layer: the caller has checked that Cmts.User is on."""
+
+    def clear_markers(self) -> int:
+        """Remove every `CopperEM markers` group and the items it holds (Cmts.User items only), in one commit;
+        returns how many items were removed (groups not counted). No group: 0 and no commit."""
