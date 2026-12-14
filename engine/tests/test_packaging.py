@@ -37,7 +37,17 @@ def test_source_hash_changes_with_content_and_ignores_bytecode(tmp_path):
     assert bs.source_hash(tmp_path) != SRC_SHA
 
 
-def test_manifest_records_hashes_and_installed_versions(tmp_path):
+class _Dist:
+    def __init__(self, name: str, version: str):
+        self.metadata, self.version = {"Name": name}, version
+
+
+def test_manifest_records_hashes_and_installed_versions(tmp_path, monkeypatch):
+    # The build environment is faked: the engine-test CI job installs engine[dev] without PyInstaller, and the
+    # manifest must record whatever the build environment holds, sorted by name, not what this test host holds.
+    installed = [_Dist("scipy", "1.16.3"), _Dist("pyinstaller", "6.17.0"), _Dist("numpy", "2.3.5"),
+                 _Dist("Shapely", "2.1.2"), _Dist("pyamg", "5.3.0")]
+    monkeypatch.setattr(bs.metadata, "distributions", lambda: iter(installed))
     fixture(tmp_path)
     binary = tmp_path / "emsolver-x86_64-unknown-linux-gnu"
     binary.write_bytes(b"binary")
@@ -46,5 +56,6 @@ def test_manifest_records_hashes_and_installed_versions(tmp_path):
     d = json.loads(m.read_text())
     assert d["source_sha256"] == SRC_SHA and d["constraints_sha256"] == CONSTRAINTS_SHA
     assert d["triple"] == "x86_64-unknown-linux-gnu" and d["binary_sha256"]
-    assert {"numpy", "scipy", "shapely", "pyamg", "pyinstaller"} <= set(d["dependencies"])
+    assert list(d["dependencies"].items()) == [("numpy", "2.3.5"), ("pyamg", "5.3.0"), ("pyinstaller", "6.17.0"),
+                                               ("scipy", "1.16.3"), ("Shapely", "2.1.2")]
     assert d["python"].count(".") == 2
