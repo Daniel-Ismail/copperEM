@@ -3,6 +3,7 @@ import { createAppStore, diskReloadShown, staleResultShown, zoneAreas } from './
 import { vi } from 'vitest'
 import type { Platform } from '../platform/platform'
 import { EngineError } from '../engine/rpc'
+import { FakeLink } from '../link/fakeLink'
 import type { Rail } from '../engine/types'
 
 const rail: Rail = { net: 'VDD', voltage: 0.85, source: { ref: 'U3' }, sinks: [{ ref: 'U1', current_a: 9 }] }
@@ -1085,4 +1086,193 @@ test('a plane map asked for on one rail is dropped when the rail changes before 
   answer()
   await new Promise(r => setTimeout(r, 0))
   expect(s.getState().planemap).toBeUndefined()
+})
+
+// ---- KiCad link (Task 11) --------------------------------------------------------------------------------------------
+describe('KiCad link', () => {
+  const SOCK = 'ipc:///tmp/kicad/api.sock'
+  let link: FakeLink
+  let starts: string[]
+  let live: FakeLink // the newest link process started
+  let guard: ReturnType<typeof vi.fn<() => Promise<boolean>>>
+  const mk = () => {
+    link = new FakeLink(); starts = []
+    const p: Platform = { ...platform, kicad: {
+      startLink: async (sock: string) => { starts.push(sock); live = starts.length === 1 ? link : link.fork(); return live },
+      onHandoff: () => () => {},
+      pluginStatus: async () => ({ installed: [], targets: [] }), installPlugin: async () => ({ installed: [] }), removePlugin: async () => ({ removed: [] }),
+      snapshotDir: async () => '/tmp/snap',
+    } }
+    s = createAppStore(client.asClient(), p)
+    guard = vi.fn<() => Promise<boolean>>(async () => true)
+    s.getState().setCloseGuard(guard)
+  }
+  const boardAt = (path: string | null, name = 'x.kicad_pcb') => ({ kicad_version: '10.0.9', api_version: '10.0.8', board: { name, path, project_dir: null } })
+  const flush = () => new Promise(r => setTimeout(r, 0))
+  beforeEach(mk)
+
+  test('connect sets linked with version and board', async () => {
+    expect(s.getState().link.state).toBe('off')
+    const p = s.getState().linkConnect(SOCK)
+    expect(s.getState().link.state).toBe('connecting')
+    await p
+    expect(starts).toEqual([SOCK])
+    expect(link.sent.find(m => m.method === 'link.connect')!.params).toEqual({ socket: SOCK })
+    await s.getState().openBoard('/p/demo.kicad_pcb')
+    expect(s.getState().link).toMatchObject({ state: 'linked', kicadVersion: '10.0.9', board: { name: 'demo.kicad_pcb', path: '/p/demo.kicad_pcb' } })
+  })
+
+  test('kicad 9 shows not supported', async () => {
+    link.fail('link.connect', 2002, 'KiCad 9.0.4 found: the KiCad link needs KiCad 10.0 or later; file-based solving still works')
+    await s.getState().linkConnect(SOCK)
+    expect(s.getState().link).toMatchObject({ state: 'unsupported', kicadVersion: '9.0.4' })
+    expect(s.getState().link.error).toContain('file-based solving still works')
+  })
+
+  test('a connect failure leaves the link off with the reason, and solving unaffected', async () => {
+    link.fail('link.connect', 2001, 'KiCad not reachable')
+    await s.getState().linkConnect(SOCK)
+    expect(s.getState().link).toMatchObject({ state: 'off', error: 'KiCad not reachable' })
+    await s.getState().openBoard('/p/b.kicad_pcb')
+    expect(s.getState().project).not.toBeNull()
+  })
+
+  test('a link that cannot start leaves the link off', async () => {
+    const p: Platform = { ...platform, kicad: { ...(platform as any).kicad, startLink: async () => { throw new Error('link could not start') } } }
+    s = createAppStore(client.asClient(), p)
+    await s.getState().linkConnect(SOCK)
+    expect(s.getState().link).toMatchObject({ state: 'off', error: 'link could not start' })
+  })
+
+  test('handoff opens the KiCad board', async () => {
+    link.on('link.connect', () => boardAt('/p/demo.kicad_pcb', 'demo.kicad_pcb'))
+    await s.getState().handoff(SOCK)
+    expect(client.last('board.open').params.path).toBe('/p/demo.kicad_pcb')
+    expect(s.getState().project?.boardPath).toBe('/p/demo.kicad_pcb')
+    expect(s.getState().link.state).toBe('linked')
+  })
+
+  test('handoff of the board already open does not re-open it', async () => {
+    await s.getState().openBoard('/p/demo.kicad_pcb')
+    await s.getState().handoff(SOCK)
+    expect(client.count('board.open')).toBe(1)
+    expect(s.getState().link.state).toBe('linked')
+  })
+
+  test('handoff with unsaved changes asks first', async () => {
+    await s.getState().openProject('/p/demo.project.toml')
+    s.getState().updateRail(0, { voltage: 0.9 })
+    expect(s.getState().project!.dirty).toBe(true)
+    link.on('link.connect', () => boardAt('/q/other.kicad_pcb', 'other.kicad_pcb'))
+    guard.mockResolvedValueOnce(false)
+    await s.getState().handoff(SOCK)
+    expect(guard).toHaveBeenCalledTimes(1)
+    expect(client.count('board.open')).toBe(0)
+    expect(s.getState().project!.boardPath).toBe('/p/demo.kicad_pcb')
+    expect(s.getState().link.state).toBe('other-board')
+    guard.mockResolvedValueOnce(true)
+    await s.getState().handoff('ipc:///tmp/kicad/second.sock')
+    expect(guard).toHaveBeenCalledTimes(2)
+    expect(client.last('board.open').params.path).toBe('/q/other.kicad_pcb')
+    expect(s.getState().link.state).toBe('linked')
+  })
+
+  test('unsaved KiCad board offers Solve live', async () => {
+    link.on('link.connect', () => boardAt(null, ''))
+    await s.getState().openBoard('/p/demo.kicad_pcb')
+    await s.getState().handoff(SOCK)
+    expect(client.count('board.open')).toBe(1) // nothing opened
+    expect(s.getState().link.state).toBe('linked')
+    expect(s.getState().log.map(l => l.text)).toContain('KiCad board is not saved yet: use Solve live board')
+  })
+
+  test('other-board compares normalised paths, case-insensitive only for Windows paths', async () => {
+    link.on('link.connect', () => boardAt('C:\\Work\\Demo.kicad_pcb', 'Demo.kicad_pcb'))
+    await s.getState().openBoard('c:/work/demo.kicad_pcb')
+    await s.getState().linkConnect(SOCK)
+    expect(s.getState().link.state).toBe('linked')
+    mk()
+    link.on('link.connect', () => boardAt('/p/Demo.kicad_pcb'))
+    guard.mockResolvedValue(false)
+    await s.getState().openBoard('/p/demo.kicad_pcb')
+    await s.getState().handoff(SOCK)
+    expect(s.getState().link.state).toBe('other-board')
+  })
+
+  test('a live board of the KiCad board is not another board', async () => {
+    link.on('link.connect', () => boardAt('/p/demo.kicad_pcb', 'demo.kicad_pcb'))
+    await s.getState().openBoard('/p/snapshot.kicad_pcb')
+    s.setState(st => ({ project: { ...st.project!, board: { ...st.project!.board, board_id: 'live-abc' }, liveSourcePath: '/p/demo.kicad_pcb/' } }))
+    await s.getState().linkConnect(SOCK)
+    expect(s.getState().link.state).toBe('linked')
+    expect(client.count('board.open')).toBe(1)
+  })
+
+  test('the state follows the open board', async () => {
+    guard.mockResolvedValue(false)
+    link.on('link.connect', () => boardAt('/q/other.kicad_pcb', 'other.kicad_pcb'))
+    await s.getState().openBoard('/p/demo.kicad_pcb')
+    await s.getState().handoff(SOCK)
+    expect(s.getState().link.state).toBe('other-board')
+    await s.getState().openBoard('/q/other.kicad_pcb')
+    expect(s.getState().link.state).toBe('linked')
+  })
+
+  test('lost link leaves engine calls working', async () => {
+    await s.getState().handoff(SOCK)
+    live.notify('link.state', { state: 'lost', reason: 'KiCad not reachable' })
+    expect(s.getState().link.state).toBe('lost')
+    script(client)
+    await s.getState().openProject('/p/demo.project.toml')
+    await s.getState().runDc()
+    expect(s.getState().dc.result).toBeDefined()
+    expect(s.getState().engine.status).toBe('ready')
+    live.exit('link exited (code 1)') // the process itself dies: still lost, still solving
+    expect(s.getState().link.state).toBe('lost')
+    await s.getState().runDc()
+    expect(s.getState().dc.error).toBeUndefined()
+  })
+
+  test('link recovers from lost', async () => {
+    await s.getState().handoff(SOCK)
+    live.notify('link.state', { state: 'lost', reason: 'KiCad not reachable' })
+    expect(s.getState().link.state).toBe('lost')
+    live.notify('link.state', { state: 'linked', kicad_version: '10.0.9', board: { name: 'demo.kicad_pcb', path: '/p/demo.kicad_pcb', project_dir: '/p' } })
+    expect(s.getState().link).toMatchObject({ state: 'linked', kicadVersion: '10.0.9' })
+  })
+
+  test('a link.state board change updates the board and the other-board state', async () => {
+    await s.getState().openBoard('/p/demo.kicad_pcb')
+    await s.getState().handoff(SOCK)
+    live.notify('link.state', { state: 'linked', kicad_version: '10.0.9', board: { name: 'b.kicad_pcb', path: '/p/b.kicad_pcb', project_dir: '/p' } })
+    expect(s.getState().link).toMatchObject({ state: 'other-board', board: { name: 'b.kicad_pcb' } })
+    live.notify('link.state', { state: 'linked', kicad_version: '10.0.9', board: null })
+    expect(s.getState().link.state).toBe('linked'); expect(s.getState().link.board).toBeUndefined()
+  })
+
+  test('duplicate handoff connects once', async () => {
+    await Promise.all([s.getState().handoff(SOCK), s.getState().handoff(SOCK)])
+    await s.getState().handoff(SOCK)
+    expect(starts).toEqual([SOCK]); expect(link.count('link.connect')).toBe(1)
+    // a different socket replaces the link; the same socket after a loss restarts it
+    await s.getState().handoff('ipc:///tmp/kicad/other.sock')
+    expect(starts).toEqual([SOCK, 'ipc:///tmp/kicad/other.sock'])
+    live.notify('link.state', { state: 'lost' })
+    await s.getState().handoff('ipc:///tmp/kicad/other.sock')
+    expect(starts).toHaveLength(3)
+  })
+
+  test('linkDisconnect drops the link and returns to off', async () => {
+    await s.getState().handoff(SOCK)
+    await s.getState().linkDisconnect()
+    expect(s.getState().link.state).toBe('off')
+    expect(link.count('link.disconnect')).toBe(1)
+  })
+
+  test('without a KiCad platform the link stays off', async () => {
+    s = createAppStore(client.asClient(), platform)
+    await s.getState().handoff(SOCK)
+    expect(s.getState().link.state).toBe('off')
+    void flush
+  })
 })

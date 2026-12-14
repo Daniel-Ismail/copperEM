@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { FakeClient } from '../store/fakeClient'
-import { createAppStore, type AppStore } from '../store/store'
+import { createAppStore, type AppState, type AppStore } from '../store/store'
 import { StoreProvider } from '../store/context'
 import type { Platform } from '../platform/platform'
 import type { Rail } from '../engine/types'
@@ -162,4 +162,17 @@ test('while a run is in progress the status bar offers Stop & restart (I6)', () 
   expect(b.getAttribute('title')).toBe('Stop the run in progress and restart the engine')
   fireEvent.click(b)
   expect(onRestart).toHaveBeenCalledTimes(1)
+})
+
+// ---- KiCad link (Task 11) -------------------------------------------------------------------------------------------
+test('status bar copy for every state', () => {
+  mount()
+  const text = () => bar().querySelector('[data-field="kicad"]')!.textContent
+  const set = (link: Partial<AppState['link']>) => act(() => { store.setState({ link: { unsupported: [], ...link } as AppState['link'] }) })
+  set({ state: 'off' }); expect(text()).toBe('KiCad link: off')
+  set({ state: 'connecting' }); expect(text()).toBe('KiCad link: connecting…')
+  set({ state: 'linked', kicadVersion: '10.0.9', board: { name: 'demo.kicad_pcb', path: '/p/demo.kicad_pcb' } }); expect(text()).toBe('KiCad link: KiCad 10.0.9 · demo.kicad_pcb')
+  set({ state: 'other-board', kicadVersion: '10.0.9', board: { name: 'other.kicad_pcb', path: '/q/other.kicad_pcb' } }); expect(text()).toBe('KiCad link: other board open (other.kicad_pcb)')
+  set({ state: 'lost' }); expect(text()).toBe('KiCad link: lost')
+  set({ state: 'unsupported', kicadVersion: '9.0.4' }); expect(text()).toBe('KiCad link: KiCad 9.0.4 not supported')
 })

@@ -172,3 +172,42 @@ test('browser close guard: beforeunload asks only while dirty (I7)', () => {
   release()
   expect(fire()).toBe(false)
 })
+
+// ---- KiCad hand-off (Task 11) ---------------------------------------------------------------------------------------
+test('tauri hand-off: the listener is attached before the one take, and each hand-off is delivered', async () => {
+  vi.useRealTimers()
+  const order: string[] = []
+  invoke.mockImplementation(async (c: string) => { order.push(`invoke:${c}`); return c === 'kicad_handoff_take' ? { socket: 'ipc:///tmp/k.sock' } : undefined })
+  const got: string[] = []
+  const off = tauriPlatform.kicad!.onHandoff(s => got.push(s))
+  await new Promise(r => setTimeout(r, 10))
+  expect(listeners.get('kicad://handoff')?.size).toBe(1)
+  expect(order).toEqual(['invoke:kicad_handoff_take'])
+  expect(got).toEqual(['ipc:///tmp/k.sock'])
+  for (const cb of [...listeners.get('kicad://handoff')!]) cb({ payload: { socket: 'ipc:///tmp/second.sock' } })
+  expect(got).toEqual(['ipc:///tmp/k.sock', 'ipc:///tmp/second.sock'])
+  off()
+  await new Promise(r => setTimeout(r, 10))
+  expect(unlisten).toHaveBeenCalledWith('kicad://handoff')
+})
+
+test('tauri hand-off: nothing waiting delivers nothing', async () => {
+  vi.useRealTimers()
+  const got: string[] = []
+  tauriPlatform.kicad!.onHandoff(s => got.push(s))
+  await new Promise(r => setTimeout(r, 10))
+  expect(got).toEqual([])
+})
+
+test('browser hand-off fires once with ?kicad= and plugin calls say desktop app only', async () => {
+  vi.useRealTimers()
+  window.history.replaceState({}, '', '/?kicad=ipc:///tmp/k.sock')
+  const got: string[] = []
+  browserPlatform.kicad!.onHandoff(s => got.push(s))
+  await new Promise(r => setTimeout(r, 5))
+  expect(got).toEqual(['ipc:///tmp/k.sock'])
+  window.history.replaceState({}, '', '/')
+  await expect(browserPlatform.kicad!.installPlugin()).rejects.toThrow('desktop app only')
+  await expect(browserPlatform.kicad!.pluginStatus()).rejects.toThrow('desktop app only')
+  await expect(browserPlatform.kicad!.removePlugin()).rejects.toThrow('desktop app only')
+})

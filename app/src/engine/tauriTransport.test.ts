@@ -194,3 +194,15 @@ test('a restart (deliberate close) puts nothing at error level into the solver l
   expect(logLine.mock.calls.filter(c => c[0] === 'error')).toEqual([['error', 'engine stopped: engine exited (code 7)']])
   expect(b.state).toBe('stopped')
 })
+
+test('startLink passes its channel and the socket (never a token) to link_start and sends through link_send', async () => {
+  invoke.mockImplementation(async (cmd: string) => (cmd === 'link_start' ? 7 : undefined))
+  const t = await TauriTransport.startLink('ipc:///tmp/k.sock')
+  expect(invoke).toHaveBeenCalledWith('link_start', { channel: channels[0], socket: 'ipc:///tmp/k.sock' })
+  const closed: string[] = []
+  t.onClose(r => closed.push(r))
+  t.send('{"id":1}')
+  expect(invoke).toHaveBeenCalledWith('link_send', { gen: 7, line: '{"id":1}' })
+  exit(7, 2)
+  expect(closed).toEqual(['link exited (code 2)'])
+})

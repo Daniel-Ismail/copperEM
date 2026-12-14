@@ -26,6 +26,8 @@ export class TauriTransport implements Transport {
   private gen: number | null = null
   private closed = false
   private closeReason = ''
+  private sendCmd = 'engine_send'
+  private label = 'engine'
 
   private constructor() {}
 
@@ -35,11 +37,27 @@ export class TauriTransport implements Transport {
    * A spawn failure rejects with Rust's message (`Engine could not start: …`).
    */
   static async start(cmd: 'engine_start' | 'engine_restart', o: { onLog?: (line: string) => void } = {}): Promise<TauriTransport> {
+    return TauriTransport.startProcess(cmd, {}, { ...o, sendCmd: 'engine_send', label: 'engine' })
+  }
+
+  /**
+   * The link process (`link_start {channel, socket}`, `link_send`): same channel, generation and framing as the engine's.
+   * `socket` is KiCad's API socket; Rust decides whether the link gets the token (only for the hand-off socket).
+   */
+  static startLink(socket: string, o: { onLog?: (line: string) => void } = {}): Promise<TauriTransport> {
+    return TauriTransport.startProcess('link_start', { socket }, { ...o, sendCmd: 'link_send', label: 'link' })
+  }
+
+  private static async startProcess(
+    cmd: string, args: Record<string, unknown>, o: { onLog?: (line: string) => void; sendCmd: string; label: string },
+  ): Promise<TauriTransport> {
     const t = new TauriTransport()
+    t.sendCmd = o.sendCmd
+    t.label = o.label
     if (o.onLog) t.logCbs.add(o.onLog)
     const channel = new Channel<Msg>((m) => t.handle(m))
     try {
-      t.bind(await invoke<number>(cmd, { channel }))
+      t.bind(await invoke<number>(cmd, { channel, ...args }))
     } catch (e) {
       t.closed = true // nothing of a failed start is delivered
       throw new Error(errText(e))
@@ -64,7 +82,7 @@ export class TauriTransport implements Transport {
     if (this.closed) return
     if (ev.kind === 'line') for (const cb of [...this.lineCbs]) cb(ev.line ?? '')
     else if (ev.kind === 'log') for (const cb of [...this.logCbs]) cb(ev.line ?? '')
-    else this.fireClose(ev.code === null || ev.code === undefined ? ev.reason ?? 'engine exited' : `engine exited (code ${ev.code})`)
+    else this.fireClose(ev.code === null || ev.code === undefined ? ev.reason ?? `${this.label} exited` : `${this.label} exited (code ${ev.code})`)
   }
 
   private fireClose(reason: string) {
@@ -76,7 +94,7 @@ export class TauriTransport implements Transport {
 
   send(line: string) {
     if (this.closed || this.gen === null) return
-    invoke('engine_send', { gen: this.gen, line }).catch((e: unknown) => this.fireClose(errText(e)))
+    invoke(this.sendCmd, { gen: this.gen, line }).catch((e: unknown) => this.fireClose(errText(e)))
   }
   onLine(cb: (line: string) => void) { this.lineCbs.add(cb); return () => { this.lineCbs.delete(cb) } }
   /** stderr lines of this generation. */
