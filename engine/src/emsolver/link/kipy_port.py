@@ -12,8 +12,10 @@ Behaviour of KiCad 10.0.9 it relies on (checked on the rig):
 - AddToSelection takes item ids, skips unknown ones and returns the resulting selection.
 - A board never saved has board_filename "" and project path "".
 - Items created inside an open commit come back with empty ids, and a group made in that commit fails silently: the
-  group is created after push_commit, from the items that were not on Cmts.User before.
-- Per-call timeouts: the board text 30 s, a refill 60 s, everything else the connect timeout (3 s by default).
+  group is created after push_commit (a second undo step), from the items this call created, found on the board by
+  what they are. A marker is only ever recognised by its text and the circle laid out for it (see the markers part).
+- Per-call timeouts: the board text 30 s, a refill 60 s in all (RefillZones and the wait for the fill), everything
+  else the connect timeout (3 s by default).
 """
 
 from __future__ import annotations
@@ -30,6 +32,7 @@ from types import SimpleNamespace
 from .port import (
     BUSY,
     MARKER_GROUP,
+    MARKER_PREFIX,
     NO_BOARD,
     NOT_CONNECTED,
     NOT_REACHABLE,
@@ -43,8 +46,12 @@ from .port import (
 CLIENT_NAME = "copperem"
 ZOOM_ACTION = "common.Control.zoomFitSelection"
 TEXT_TIMEOUT_MS = 30000  # SaveDocumentToString on a big board
-REFILL_TIMEOUT_MS = 60000
-MARKER_LINE_MM, MARKER_TEXT_MM = 0.15, 1.0
+REFILL_TIMEOUT_MS = 60000  # the whole refill: RefillZones and the wait for the fill, the KiCad lock held throughout
+REFILL_POLL_S = 0.25  # between pings while KiCad answers busy
+PING_FLOOR_MS = 100  # a ping's timeout when less than this is left of the refill budget
+MARKER_LINE_MM, MARKER_TEXT_MM, MARKER_TEXT_LINE_MM = 0.15, 1.0, 0.15  # circle line, text height, text stroke
+MARKER_GAP_MM = 0.5  # the text starts this far right of the circle, on its centre line
+MATCH_NM = 1000  # 1 µm: how far an item may be from a marker's layout and still be recognised as that marker
 COMMIT_MESSAGE = "CopperEM: markers"
 _K: SimpleNamespace | None = None
 
@@ -74,7 +81,14 @@ def _kipy() -> SimpleNamespace:
         from kipy.proto.board.board_types_pb2 import BoardLayer, ZoneType
         from kipy.proto.common import ApiStatusCode
         from kipy.proto.common.commands.editor_commands_pb2 import RunActionStatus
-        from kipy.proto.common.types import KIID, DocumentType, KiCadObjectType
+        from kipy.proto.common.types import (
+            KIID,
+            DocumentType,
+            HorizontalAlignment,
+            KiCadObjectType,
+            StrokeLineStyle,
+            VerticalAlignment,
+        )
         from kipy.util.board_layer import canonical_name, layer_from_canonical_name
         from kipy.util.units import from_mm
 
@@ -87,7 +101,8 @@ def _kipy() -> SimpleNamespace:
                                                         KiCadObjectType.KOT_PCB_VIA],
             canonical_name=canonical_name, layer_from_canonical_name=layer_from_canonical_name, from_mm=from_mm,
             BoardCircle=BoardCircle, BoardText=BoardText, Group=Group, Vector2=Vector2, BoardLayer=BoardLayer,
-            BSLT=BoardStackupLayerType)
+            BSLT=BoardStackupLayerType, GROUP=KiCadObjectType.KOT_PCB_GROUP, SLS_SOLID=StrokeLineStyle.SLS_SOLID,
+            HA_LEFT=HorizontalAlignment.HA_LEFT, VA_CENTER=VerticalAlignment.VA_CENTER)
     return _K
 
 
@@ -102,6 +117,36 @@ class _Ref:
 
     def __init__(self, kiid):
         self.id = kiid
+
+
+def _match_key(it) -> tuple | None:
+    """What a marker item is, for matching: ("circle", x, y, radius) or ("text", value, x, y), in nm."""
+    k = _kipy()
+    if isinstance(it, k.BoardCircle):
+        return ("circle", it.center.x, it.center.y, round(it.radius()))
+    if isinstance(it, k.BoardText):
+        return ("text", it.value, it.position.x, it.position.y)
+    return None
+
+
+class _Near:
+    """Items under keys of numbers and strings; take(key) removes and returns one whose key has the same strings and
+    every number within MATCH_NM of the key's (the exact key first), or None."""
+
+    def __init__(self):
+        self._bins: dict[tuple, list] = {}
+
+    def put(self, key: tuple, item) -> None:
+        self._bins.setdefault(key, []).append(item)
+
+    def take(self, key: tuple):
+        def near(other: tuple) -> bool:
+            return len(other) == len(key) and all(
+                a == b if isinstance(a, str) or isinstance(b, str) else abs(a - b) <= MATCH_NM
+                for a, b in zip(other, key))
+
+        hits = self._bins.get(key) or next((v for k_, v in self._bins.items() if v and near(k_)), None)
+        return hits.pop(0) if hits else None
 
 
 class KipyPort:
@@ -232,14 +277,33 @@ class KipyPort:
         return self._doc_call("board text", board.get_as_string, timeout_ms=TEXT_TIMEOUT_MS)
 
     def refill(self) -> None:
-        board = self._doc_board()
+        """RefillZones, then Ping until KiCad no longer answers busy. The whole call, RefillZones included, holds KiCad
+        for REFILL_TIMEOUT_MS at most (plus one ping of PING_FLOOR_MS): every request gets only what is left of it."""
         deadline = time.monotonic() + REFILL_TIMEOUT_MS / 1000
+        board = self._doc_board()
+        conn = getattr(getattr(self._kicad, "_client", None), "_conn", None)
+
+        def left_ms() -> int:
+            return int((deadline - time.monotonic()) * 1000)
+
+        def give_up() -> PortError:
+            return PortError(BUSY, f"KiCad busy: the zone refill did not finish within {REFILL_TIMEOUT_MS // 1000} s")
+
+        def arm(ms: int) -> None:  # the next request may wait this long, never past the deadline
+            if conn is not None:
+                conn.recv_timeout = conn.send_timeout = max(PING_FLOOR_MS, ms)
 
         def run() -> None:
             k = _kipy()
+            arm(left_ms())
             board.refill_zones(block=False)  # kipy's own wait loop never ends while KiCad answers busy: wait here
             while True:
-                time.sleep(0.25)
+                if left_ms() <= 0:
+                    raise give_up()
+                time.sleep(min(REFILL_POLL_S, max(left_ms(), 0) / 1000))
+                if (left := left_ms()) <= 0:
+                    raise give_up()
+                arm(left)
                 try:
                     self._kicad.ping()
                     return
@@ -249,10 +313,8 @@ class KipyPort:
                 except k.KipyConnectionError as e:
                     if not isinstance(e.__context__, k.Timeout):
                         raise
-                if time.monotonic() > deadline:
-                    raise PortError(BUSY, f"KiCad busy: the zone refill did not finish within {REFILL_TIMEOUT_MS // 1000} s")
 
-        self._doc_call("refill", run, timeout_ms=REFILL_TIMEOUT_MS)
+        self._doc_call("refill", run, timeout_ms=REFILL_TIMEOUT_MS)  # restores the socket's own timeout afterwards
 
     def netclasses(self) -> dict[str, str]:
         board = self._doc_board()
@@ -291,23 +353,79 @@ class KipyPort:
         return layer in self._doc_call("layers", board.get_enabled_layers)
 
     # ---- markers (User.Comments) ---------------------------------------------------------
-    def _marker_items(self, board):
-        """(groups named `CopperEM markers`, their Cmts.User members); a member on another layer is skipped and logged."""
+    # A marker is a text on Cmts.User whose value starts with `CopperEM ` and the circle on Cmts.User drawn for it,
+    # recognised by where place_markers puts the text: MARKER_GAP_MM right of the circle, on its centre line (within
+    # MATCH_NM). Only such pairs are ever removed. A group named `CopperEM markers` goes with them only when it holds
+    # markers and nothing else; otherwise its markers go and the group, with everything else in it, stays.
+    def _marker_shapes(self, m: Marker) -> list:
+        """The circle and the text of a marker, every attribute set (no style left at a zero value for KiCad)."""
         k = _kipy()
-        groups = [g for g in self._call("markers", board.get_groups) if g.name == MARKER_GROUP]
-        members = []
-        for g in groups:
-            for it in g.items:
-                if getattr(it, "layer", None) == k.BoardLayer.BL_Cmts_User:
-                    members.append(it)
-                else:
-                    self._log(f"link: marker group member {it.id.value} is not on Cmts.User: left alone")
-        return groups, members
+        cmts = k.BoardLayer.BL_Cmts_User
+        c = k.BoardCircle()
+        c.layer = cmts
+        c.center = k.Vector2.from_xy(k.from_mm(m.x_mm), k.from_mm(m.y_mm))
+        c.radius_point = k.Vector2.from_xy(k.from_mm(m.x_mm + m.r_mm), k.from_mm(m.y_mm))
+        c.attributes.stroke.width = k.from_mm(MARKER_LINE_MM)
+        c.attributes.stroke.style = k.SLS_SOLID
+        c.attributes.fill.filled = False
+        t = k.BoardText()
+        t.layer = cmts
+        t.value = m.label
+        t.position = k.Vector2.from_xy(k.from_mm(m.x_mm + m.r_mm + MARKER_GAP_MM), k.from_mm(m.y_mm))
+        a = t.attributes
+        a.size = k.Vector2.from_xy(k.from_mm(MARKER_TEXT_MM), k.from_mm(MARKER_TEXT_MM))
+        a.stroke_width = k.from_mm(MARKER_TEXT_LINE_MM)
+        a.horizontal_alignment, a.vertical_alignment = k.HA_LEFT, k.VA_CENTER
+        a.line_spacing = 1.0
+        return [c, t]
 
-    def _cmts_ids(self, board) -> set[str]:
-        """Ids of the shapes and texts on Cmts.User."""
-        cmts = _kipy().BoardLayer.BL_Cmts_User
-        return {it.id.value for it in [*board.get_shapes(), *board.get_text()] if it.layer == cmts}
+    def _marker_groups(self, board) -> list:
+        """The groups named `CopperEM markers` (their member ids only: nothing else is read)."""
+        k = _kipy()
+        return [g for g in board.get_items(types=[k.GROUP]) if g.name == MARKER_GROUP]
+
+    def _scan(self, board) -> tuple[set[str], list, list]:
+        """(ids of every shape and text on Cmts.User, the markers there as [circle, text] pairs, the groups named
+        `CopperEM markers`)."""
+        k = _kipy()
+        cmts = k.BoardLayer.BL_Cmts_User
+        items = [it for it in [*board.get_shapes(), *board.get_text()] if it.layer == cmts]
+        gap = k.from_mm(MARKER_GAP_MM)
+        circles = _Near()
+        for c in items:
+            if isinstance(c, k.BoardCircle):  # keyed by where its text would start
+                circles.put((c.center.x + round(c.radius()) + gap, c.center.y), c)
+        pairs = []
+        for t in items:
+            if isinstance(t, k.BoardText) and t.value.startswith(MARKER_PREFIX):
+                c = circles.take((t.position.x, t.position.y))
+                if c is not None:
+                    pairs.append([c, t])
+        return {it.id.value for it in items}, pairs, self._marker_groups(board)
+
+    def _to_remove(self, pairs: list, groups: list) -> tuple[list, list]:
+        """(the marker items, the groups to remove with them: those that hold markers and nothing else; a group that
+        looks empty is left alone, as its members may just not have been reported)."""
+        items = [it for pair in pairs for it in pair]
+        ids = {it.id.value for it in items}
+        whole = []
+        for g in groups:
+            members = [i.value for i in g.proto.items]
+            others = [m for m in members if m not in ids]
+            if others:
+                self._log(f"link: group '{MARKER_GROUP}' {g.id.value} holds {len(others)} item(s) that are not "
+                          "CopperEM markers: the group and those items are left alone, only its markers are removed")
+            elif members:
+                whole.append(g)
+        return items, whole
+
+    def _create(self, board, items):
+        """create_items; KiCad refusing an item (kipy cannot unpack the empty result: ValueError) is 2003, not 2001."""
+        try:
+            return board.create_items(items)
+        except ValueError as e:
+            raise PortError(NOT_SUPPORTED, f"not supported by this KiCad: markers (KiCad did not create them: "
+                                           f"{self._scrub(str(e))})") from None
 
     def _in_commit(self, board, work) -> None:
         """Run `work` inside one commit; whatever fails before push_commit drops the commit (never left open)."""
@@ -321,61 +439,86 @@ class KipyPort:
             raise
 
     def place_markers(self, markers: list[Marker]) -> int:
-        k = _kipy()
         board = self._doc_board()
-        cmts = k.BoardLayer.BL_Cmts_User
-        groups, old = self._doc_call("markers", lambda: self._marker_items(board))
-        if not markers and not groups:
+        before, pairs, groups = self._doc_call("markers", lambda: self._scan(board))
+        old, whole = self._to_remove(pairs, groups)
+        if not markers and not old and not whole:
             return 0
-        before = self._doc_call("markers", lambda: self._cmts_ids(board))
-        new = []
-        for m in markers:
-            c = k.BoardCircle()
-            c.layer = cmts
-            c.center = k.Vector2.from_xy(k.from_mm(m.x_mm), k.from_mm(m.y_mm))
-            c.radius_point = k.Vector2.from_xy(k.from_mm(m.x_mm + m.r_mm), k.from_mm(m.y_mm))
-            c.attributes.stroke.width = k.from_mm(MARKER_LINE_MM)
-            t = k.BoardText()
-            t.layer = cmts
-            t.value = m.label
-            t.position = k.Vector2.from_xy(k.from_mm(m.x_mm + m.r_mm + 0.5), k.from_mm(m.y_mm))
-            t.attributes.size = k.Vector2.from_xy(k.from_mm(MARKER_TEXT_MM), k.from_mm(MARKER_TEXT_MM))
-            new += [c, t]
+        new = [it for m in markers for it in self._marker_shapes(m)]
 
         def work() -> None:
-            if groups:
-                board.remove_items([*old, *groups])
+            if old or whole:
+                board.remove_items([*old, *whole])
             if new:
-                board.create_items(new)
+                self._create(board, new)
 
         self._doc_call("markers", lambda: self._in_commit(board, work))
         if new:
-            self._doc_call("markers", lambda: self._group_new(board, before))
+            self._doc_call("markers", lambda: self._group_new(board, new, before, {g.id.value for g in groups}))
         return len(markers)
 
-    def _group_new(self, board, before: set[str]) -> None:
-        """Group the Cmts.User items that were not there before (a group can only hold items that exist, so this is
-        after push_commit). When KiCad does not make the group, the new items are removed again: an ungrouped marker
-        could never be cleared."""
+    def _group_new(self, board, new: list, before: set[str], groups_before: set[str]) -> None:
+        """Group the items this call created. A group holds only items that exist, so this comes after push_commit,
+        and their ids come from the board: each created item is matched there by what it is (a text by label and
+        position, a circle by centre and radius, within MATCH_NM) among the Cmts.User items not there `before`, so
+        nothing else drawn meanwhile is taken. The group is confirmed on the board. Any failure removes the created
+        items again (best effort, logged) and raises: what cannot be removed is an ungrouped marker, which
+        clear_markers still finds."""
+        k = _kipy()
+        fresh: list = []
+        try:
+            fresh = self._find_new(board, new, before)
+            if len(fresh) != len(new):
+                raise PortError(NOT_SUPPORTED, f"not supported by this KiCad: markers (KiCad created {len(fresh)} of "
+                                               f"{len(new)} marker items)")
+            g = k.Group()
+            g.proto.name = MARKER_GROUP
+            g.items = fresh
+            self._create(board, g)
+            ids = {it.id.value for it in fresh}
+            if not any({i.value for i in h.proto.items} == ids for h in self._marker_groups(board)):
+                raise PortError(NOT_SUPPORTED, "not supported by this KiCad: markers (KiCad made no group)")
+        except BaseException as e:
+            self._remove_new(board, fresh, groups_before, e)
+            raise
+
+    def _find_new(self, board, new: list, before: set[str]) -> list:
+        """The board's items that are the ones in `new` (created by this call), each matched once."""
         k = _kipy()
         cmts = k.BoardLayer.BL_Cmts_User
-        fresh = [it for it in [*board.get_shapes(), *board.get_text()] if it.layer == cmts and it.id.value not in before]
-        g = k.Group()
-        g._proto.name = MARKER_GROUP
-        g.items = fresh
-        made = board.create_items(g) if fresh else []
-        if not made:
-            with contextlib.suppress(Exception):
-                board.remove_items(fresh)
-            raise PortError(NOT_SUPPORTED, "not supported by this KiCad: markers (KiCad made no group)")
+        found = _Near()
+        for it in [*board.get_shapes(), *board.get_text()]:
+            if it.layer == cmts and it.id.value not in before and (key := _match_key(it)) is not None:
+                found.put(key, it)
+        return [it for it in (found.take(_match_key(want)) for want in new) if it is not None]
+
+    def _remove_new(self, board, fresh: list, groups_before: set[str], why: BaseException) -> None:
+        """After a failed group step: remove the items this call created, and a `CopperEM markers` group made
+        meanwhile holding only them. Best effort, logged."""
+        what = f"{type(why).__name__}: {self._scrub(str(why))}"
+        ids = {it.id.value for it in fresh}
+        made: list = []
+        with contextlib.suppress(Exception):
+            made = [g for g in self._marker_groups(board)
+                    if g.id.value not in groups_before and {i.value for i in g.proto.items} <= ids]
+        if not fresh and not made:
+            self._log(f"link: markers placed but not grouped ({what}): link.markers.clear removes them")
+            return
+        try:
+            board.remove_items([*fresh, *made])
+            self._log(f"link: markers not grouped ({what}): the {len(fresh)} new marker items were removed again")
+        except Exception as e:  # noqa: BLE001 - best effort
+            self._log(f"link: markers not grouped ({what}), and removing them again failed ({type(e).__name__}): "
+                      "link.markers.clear removes them")
 
     def clear_markers(self) -> int:
         board = self._doc_board()
-        groups, members = self._doc_call("markers", lambda: self._marker_items(board))
-        if not groups:
+        _, pairs, groups = self._doc_call("markers", lambda: self._scan(board))
+        old, whole = self._to_remove(pairs, groups)
+        if not old and not whole:
             return 0
-        self._doc_call("markers", lambda: self._in_commit(board, lambda: board.remove_items([*members, *groups])))
-        return len(members)
+        self._doc_call("markers", lambda: self._in_commit(board, lambda: board.remove_items([*old, *whole])))
+        return len(old)
 
     # ---- calls and their errors ---------------------------------------------------------
     def _doc_board(self):

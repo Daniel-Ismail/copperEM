@@ -661,12 +661,12 @@ def test_kipy_port_maps_kicad_errors():
 
 # ---- the KiCad adapter against a local NNG Rep0 (the kipy internals it reads, and loss during a call) ---------------
 
-def _rep0(tmp_path, handler):
+def _rep0(tmp_path, handler, recv_timeout: int = 5000):
     """A Rep0 on a local ipc socket; `handler(sock, n)` runs for each request received. Returns (path, close)."""
     import pynng
 
     path = f"ipc://{tmp_path}/api.sock"
-    sock = pynng.Rep0(listen=path, recv_timeout=5000)
+    sock = pynng.Rep0(listen=path, recv_timeout=recv_timeout)
     stop = threading.Event()
 
     def loop():
@@ -674,7 +674,9 @@ def _rep0(tmp_path, handler):
         while not stop.is_set():
             try:
                 msg = sock.recv_msg()
-            except Exception:  # noqa: BLE001 - closed or timed out
+            except pynng.exceptions.Timeout:  # no request yet (the client may still be starting): keep listening
+                continue
+            except pynng.exceptions.Closed:
                 return
             n += 1
             handler(sock, n, msg)
@@ -704,6 +706,21 @@ def _version_reply(request: bytes | None = None) -> bytes:
     v.version.major, v.version.minor, v.version.patch, v.version.full_version = 10, 0, 9, "10.0.9"
     r.message.Pack(v)
     return r.SerializeToString()
+
+
+def test_the_fake_kicad_still_answers_after_a_quiet_spell(tmp_path):
+    """A slow start (a cold CI runner importing numpy, scipy and kipy) must not make the fake KiCad stop answering."""
+    from emsolver.link.kipy_port import KipyPort
+
+    path, close = _rep0(tmp_path, lambda s, n, m: s.send(_version_reply()), recv_timeout=100)
+    time.sleep(0.3)  # longer than the Rep0's receive timeout, with no request
+    kp = KipyPort()
+    try:
+        kp.connect(path, "", 1000)
+        assert kp.version() == (10, 0, 9, "10.0.9")
+    finally:
+        kp.close()
+        close()
 
 
 def test_kipy_internals_the_adapter_reads_exist(tmp_path):
@@ -808,7 +825,7 @@ import hashlib  # noqa: E402
 
 import zstandard  # noqa: E402
 from emsolver.io.kicad import load_kicad_pcb  # noqa: E402
-from fake_kicad import DEMO_NETCLASSES, DEMO_STACKUP, DEMO_TEXT  # noqa: E402
+from fake_kicad import DEMO_NETCLASSES, DEMO_STACKUP, DEMO_TEXT, describe  # noqa: E402
 
 COMMENTS_OFF_MSG = ("User.Comments is off on this board: enable it in Board Setup > Board Editor Layers, "
                     "then place the markers again")
@@ -997,7 +1014,8 @@ def test_clear_markers_removes_group(link):
     k.port.commits.clear()
     assert k.call("link.markers.clear") == {"removed": 4}
     assert k.port.commits == ["begin", "push"] and k.port.marker_items == [] and k.port.groups == []
-    assert k.port.copper_edits == 0
+    assert k.port.foreign_edits == []  # the user's note on Cmts.User and the copper segment are untouched
+    assert [describe(it) for it in k.port.kipy_board.items.values()] == ["text my note: check C12", "BoardSegment"]
 
 
 def test_marker_calls_need_a_link(link):
@@ -1077,3 +1095,307 @@ def test_a_commit_that_fails_before_push_is_dropped():
         with pytest.raises((RuntimeError, ValueError)):
             kp._in_commit(b, work)
         assert b.log[0] == "begin" and b.log[-1] == "drop c1"
+
+
+# ---- fix round 1, I1: the refill wait holds the KiCad lock for the budget at most -------------------------------
+
+class _FakeTime:
+    """kipy_port's `time` on a fake clock: sleep advances it and nothing waits."""
+
+    def __init__(self):
+        self.t = 0.0
+
+    def monotonic(self) -> float:
+        return self.t
+
+    def sleep(self, s: float) -> None:
+        self.t += s
+
+
+def _kipy_timeout(clock, conn):
+    """What kipy raises when KiCad does not answer: the socket's recv timeout passes first."""
+    import pynng
+    from kipy.errors import ConnectionError as KipyConnectionError
+
+    clock.t += conn.recv_timeout / 1000
+    try:
+        raise pynng.exceptions.Timeout("Timed out", 5)
+    except pynng.exceptions.Timeout:
+        raise KipyConnectionError("Error receiving reply from KiCad: Timed out") from None
+
+
+def _kipy_busy():
+    from kipy.errors import ApiError
+    from kipy.proto.common import ApiStatusCode
+
+    raise ApiError("KiCad returned error: busy", raw_message="busy", code=ApiStatusCode.AS_BUSY)
+
+
+def _refill_port(monkeypatch, ping, refill="answers", refill_takes=0.0):
+    """A KipyPort on a fake KiCad and a fake clock. RefillZones answers after `refill_takes` s (or is never answered:
+    refill="hangs"); each Ping runs `ping(n, clock, conn)` (n counts from 1)."""
+    from types import SimpleNamespace
+
+    from emsolver.link import kipy_port
+
+    clock = _FakeTime()
+    monkeypatch.setattr(kipy_port, "time", clock)
+    conn = SimpleNamespace(recv_timeout=3000, send_timeout=3000, pipes=[object()], waits=[])
+
+    class Board:
+        document = "doc"
+
+        def __init__(self):
+            self.refills: list[bool] = []
+
+        def refill_zones(self, block=True):
+            self.refills.append(block)
+            if refill == "hangs":
+                _kipy_timeout(clock, conn)
+            clock.t += refill_takes
+
+    class KiCad:
+        _client = SimpleNamespace(_conn=conn, connected=True)
+
+        def __init__(self):
+            self.pings = 0
+
+        def ping(self):
+            self.pings += 1
+            conn.waits.append(conn.recv_timeout)
+            ping(self.pings, clock, conn)
+
+        def get_open_documents(self, doc_type):
+            return ["doc"]
+
+    kp = kipy_port.KipyPort()
+    kp._kicad, kp._board, kp._timeout_ms = KiCad(), Board(), 3000
+    return kp, clock, conn
+
+
+def test_kipy_refill_waits_while_kicad_answers_busy(monkeypatch):
+    kp, clock, conn = _refill_port(monkeypatch, lambda n, clock, conn: _kipy_busy() if n <= 3 else None)
+    kp.refill()
+    assert kp._board.refills == [False] and kp._kicad.pings == 4  # busy three times, then the fill is done
+    assert clock.t < 2.0
+    assert (conn.recv_timeout, conn.send_timeout) == (3000, 3000)  # the socket's own timeout is back
+
+
+def _busy_then_silent(n, clock, conn):
+    if clock.t < 59.7:
+        _kipy_busy()
+    _kipy_timeout(clock, conn)
+
+
+@pytest.mark.parametrize("refill, refill_takes, ping", [
+    ("answers", 0.0, lambda n, clock, conn: _kipy_busy()),  # busy for ever
+    ("answers", 0.0, _busy_then_silent),  # busy until just before the deadline, then no answer at all
+    ("answers", 59.9, lambda n, clock, conn: _kipy_timeout(clock, conn)),  # RefillZones itself took most of it
+    ("answers", 30.0, lambda n, clock, conn: _kipy_timeout(clock, conn)),
+    ("hangs", 0.0, lambda n, clock, conn: None),  # RefillZones is never answered
+], ids=["busy", "busy-then-silent", "slow-refill-then-silent", "half-then-silent", "refill-unanswered"])
+def test_kipy_refill_holds_kicad_for_the_budget_at_most(monkeypatch, refill, refill_takes, ping):
+    from emsolver.link.kipy_port import REFILL_TIMEOUT_MS
+
+    kp, clock, conn = _refill_port(monkeypatch, ping, refill, refill_takes)
+    with pytest.raises(PortError) as e:
+        kp.refill()
+    print(f"gave up after {clock.t:.2f} s (fake clock), ping timeouts {conn.waits[-3:]}")
+    assert e.value.code == 2006
+    assert clock.t <= REFILL_TIMEOUT_MS / 1000 + 1.0  # the budget, plus one short ping at most
+    assert (conn.recv_timeout, conn.send_timeout) == (3000, 3000)
+
+
+def test_kipy_refill_with_kicad_gone_is_2001(monkeypatch):
+    import pynng
+    from kipy.errors import ConnectionError as KipyConnectionError
+
+    def closed(n, clock, conn):
+        try:
+            raise pynng.exceptions.Closed("Object closed", 7)
+        except pynng.exceptions.Closed:
+            raise KipyConnectionError("Error receiving reply from KiCad: Object closed") from None
+
+    kp, _, _ = _refill_port(monkeypatch, lambda n, clock, conn: _kipy_busy() if n == 1 else closed(n, clock, conn))
+    with pytest.raises(PortError) as e:
+        kp.refill()
+    assert e.value.code == 2001 and kp._kicad.pings == 2
+
+
+# ---- fix round 1, I2 I3 I5: only identified markers are ever removed, and none is left that clear cannot find -----
+# KipyPort's marker code on FakeKipyBoard: real kipy items, every edit recorded, and deleting a group deletes its
+# members (the worst case), so a test fails when anything but a marker is removed.
+
+from emsolver.link.port import MARKER_GROUP, Marker  # noqa: E402
+from fake_kicad import (  # noqa: E402
+    FakeKipyBoard,
+    kipy_circle,
+    kipy_marker,
+    kipy_port_on,
+    kipy_segment,
+    kipy_text,
+    user_items,
+)
+
+
+def _groups(board) -> list:
+    return [g for g in board.items.values() if type(g).__name__ == "Group"]
+
+
+def _members(board, group) -> set[str]:
+    return {i.value for i in board.items[group.id.value].proto.items}
+
+
+def _mine(board) -> list:
+    """The items the link created that are still on the board, groups aside."""
+    ids = {it.id.value for it in board.created}
+    return [it for i, it in board.items.items() if i in ids and type(it).__name__ != "Group"]
+
+
+def _on(board, *items) -> bool:
+    return all(it.id.value in board.items for it in items)
+
+
+def test_a_user_text_drawn_into_the_marker_group_survives_place_and_clear():
+    board, logs = FakeKipyBoard(), []
+    kp = kipy_port_on(board, logs.append)
+    assert kp.place_markers([Marker("CopperEM a", 10, 20), Marker("CopperEM b", 30, 5)]) == 2
+    (group,) = _groups(board)
+    note = board.enter_group(group, kipy_text("check this", (11, 21)))  # drawn while the group was entered in KiCad
+    own = board.enter_group(group, kipy_text("CopperEM my own text", (40, 40)))  # the prefix, but no circle for it
+    assert kp.place_markers([Marker("CopperEM c", 1, 2)]) == 1
+    assert _on(board, note, own, group)  # the group holds items that are not markers: it stays, with them
+    assert _members(board, group) == {note.id.value, own.id.value}  # only its two markers went
+    assert any("left alone" in line and group.id.value in line for line in logs)
+    assert [describe(it) for it in _mine(board)] == ["circle r=1.5 at=(1.0, 2.0)", "text CopperEM c"]
+    assert kp.clear_markers() == 2
+    assert _on(board, note, own, group) and _mine(board) == []
+    assert board.foreign_edits() == []
+
+
+def test_other_layers_and_a_users_own_group_of_that_name_survive():
+    board = FakeKipyBoard()
+    kp = kipy_port_on(board)
+    kp.place_markers([Marker("CopperEM a", 10, 20)])
+    (group,) = _groups(board)
+    line = board.enter_group(group, kipy_segment((0, 0), (1, 1), "Dwgs.User"))
+    copper = board.enter_group(group, kipy_segment((0, 0), (1, 0), "F.Cu"))
+    users = [board.add(kipy_circle((70, 70), 3.0)), board.add(kipy_text("CopperEM keep-out", (80, 80)))]
+    theirs = board.add_group(MARKER_GROUP, users)  # the user's own group with that name
+    kp.place_markers([Marker("CopperEM b", 5, 5)])
+    assert _on(board, line, copper, group, theirs, *users)
+    assert kp.clear_markers() == 2
+    assert _on(board, line, copper, group, theirs, *users) and _mine(board) == []
+    assert _members(board, theirs) == {u.id.value for u in users}
+    empty = board.add_group(MARKER_GROUP, [])  # members not reported (or none): not known to hold only markers
+    kp.place_markers([Marker("CopperEM c", 6, 6)])
+    assert kp.clear_markers() == 2
+    assert _on(board, empty, line, copper, group, theirs, *users)
+    assert board.foreign_edits() == []
+
+
+def test_an_item_added_meanwhile_is_not_grouped_or_removed():
+    board = FakeKipyBoard()
+    kp = kipy_port_on(board)
+    meanwhile: list = []
+
+    def user_draws():  # between the commit and the group step, the user (or another client) adds to Cmts.User
+        board.after_push = None
+        meanwhile.extend([board.add(kipy_text("user note", (12, 20))), board.add(kipy_circle((50, 50), 2.0))])
+
+    board.after_push = user_draws
+    assert kp.place_markers([Marker("CopperEM a", 10, 20)]) == 1
+    (group,) = _groups(board)
+    assert _members(board, group) == {it.id.value for it in _mine(board)} and len(_mine(board)) == 2
+    assert kp.clear_markers() == 2
+    assert _on(board, *meanwhile) and _mine(board) == [] and board.foreign_edits() == []
+
+
+def test_clear_and_place_remove_ungrouped_markers_and_nothing_else():
+    board = FakeKipyBoard()
+    left_over = [board.add(it) for it in kipy_marker("CopperEM left over", (10, 10), 2.0)]  # its group was undone
+    keep = [
+        board.add(kipy_text("CopperEM text alone", (30, 30))),  # no circle drawn for it
+        board.add(kipy_circle((60, 60), 1.5)),  # no text for it
+        board.add(kipy_circle((90, 90), 1.5)),  # 10 µm off the layout of this text: not a marker
+        board.add(kipy_text("CopperEM near", (90 + 1.5 + 0.5 + 0.010, 90))),
+        board.add(kipy_circle((20, 40), 1.0)),  # a text without the prefix
+        board.add(kipy_text("note", (21.5, 40))),
+        *[board.add(kipy_circle((0, 0), 1.0, "Dwgs.User")), board.add(kipy_text("CopperEM x", (1.5, 0), "Dwgs.User"))],
+    ]
+    kp = kipy_port_on(board)
+    assert kp.clear_markers() == 2
+    assert not any(_on(board, it) for it in left_over) and _on(board, *keep)
+    again = [board.add(it) for it in kipy_marker("CopperEM again", (5, 5))]
+    kp.place_markers([Marker("CopperEM new", 0, 0)])  # replacing removes ungrouped markers too
+    assert not any(_on(board, it) for it in again) and _on(board, *keep)
+    assert [describe(it) for it in _mine(board)] == ["circle r=1.5 at=(0.0, 0.0)", "text CopperEM new"]
+    removed = {r.id.value for r in board.removed if type(r).__name__ != "Group"}
+    assert removed == {it.id.value for it in left_over + again}
+
+
+@pytest.mark.parametrize("result, code", [("failed", 2003), ("silent", 2003), ("phantom", 2003), ("busy", 2006)])
+def test_a_failed_group_step_removes_the_new_markers(result, code):
+    board, logs = FakeKipyBoard(user_items()), []
+    kp = kipy_port_on(board, logs.append)
+    old = [board.add(it) for it in kipy_marker("CopperEM old", (40, 40))]
+    before = set(board.items) - {it.id.value for it in old}
+    board.group_result = result
+    with pytest.raises(PortError) as e:
+        kp.place_markers([Marker("CopperEM a", 10, 20), Marker("CopperEM b", 3, 4)])
+    assert e.value.code == code, e.value.message  # a refused group is "not supported" (2003), never "lost" (2001)
+    assert set(board.items) == before  # the new markers went again (the old ones were replaced): nothing ungrouped
+    assert board.foreign_edits(markers=old) == [] and logs
+
+
+def test_markers_a_failed_cleanup_leaves_are_found_by_clear():
+    board = FakeKipyBoard()
+    kp = kipy_port_on(board)
+    board.group_result, board.fail_remove = "failed", 1  # no group, and removing the new markers again fails too
+    with pytest.raises(PortError) as e:
+        kp.place_markers([Marker("CopperEM a", 10, 20), Marker("CopperEM b", 3, 4)])
+    assert e.value.code == 2003
+    assert len(_mine(board)) == 4 and _groups(board) == []  # left on the board, ungrouped
+    assert kp.clear_markers() == 4
+    assert _mine(board) == []
+
+
+def test_items_kicad_refuses_inside_the_commit_are_2003_and_the_commit_dropped():
+    board = FakeKipyBoard(user_items())
+    board.fail_create_in_commit = True
+    kp = kipy_port_on(board)
+    with pytest.raises(PortError) as e:
+        kp.place_markers([Marker("CopperEM a", 10, 20)])
+    assert e.value.code == 2003
+    assert board.commits == ["begin", "drop"] and board.created == [] and board.removed == []
+
+
+def test_a_refused_marker_group_turns_markers_off_but_keeps_the_link(link):
+    k = link()
+    k.connect()
+    k.port.kipy_board.group_result = "failed"
+    assert k.call_err("link.markers.place", markers=[_mk()])["code"] == 2003
+    status = k.call("link.status")
+    assert status["state"] == "linked" and status["unsupported"] == ["markers"]
+    assert k.port.marker_items == [] and k.port.foreign_edits == []
+
+
+def test_marker_items_have_explicit_attributes():
+    from kipy.proto.common.types import (
+        GraphicFillType,
+        HorizontalAlignment,
+        StrokeLineStyle,
+        VerticalAlignment,
+    )
+
+    board = FakeKipyBoard()
+    kipy_port_on(board).place_markers([Marker("CopperEM a", 10, 20, 2.0)])
+    circle, text = _mine(board)
+    stroke = circle.attributes.stroke
+    assert (stroke.width, stroke.style) == (150_000, StrokeLineStyle.SLS_SOLID)
+    assert circle.attributes.fill.proto.fill_type == GraphicFillType.GFT_UNFILLED
+    assert (circle.center.x, circle.center.y, round(circle.radius())) == (10_000_000, 20_000_000, 2_000_000)
+    a = text.attributes
+    assert (a.size.x, a.size.y, a.stroke_width, a.line_spacing) == (1_000_000, 1_000_000, 150_000, 1.0)
+    assert (a.horizontal_alignment, a.vertical_alignment) == (HorizontalAlignment.HA_LEFT, VerticalAlignment.VA_CENTER)
+    assert (text.position.x, text.position.y) == (12_500_000, 20_000_000)  # 0.5 mm right of the circle

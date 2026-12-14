@@ -131,9 +131,34 @@ def _copper_count(board):
     return len(board.get_tracks()) + len(board.get_vias()) + len(board.get_zones())
 
 
+def _assert_marker_attributes(circles, texts):
+    """The styles the link sets explicitly (none left at a zero value), as KiCad stored them."""
+    from kipy.board_types import BoardCircle
+    from kipy.proto.common.types import (
+        GraphicFillType,
+        HorizontalAlignment,
+        StrokeLineStyle,
+        VerticalAlignment,
+    )
+
+    for c in circles:
+        assert isinstance(c, BoardCircle)
+        assert (c.attributes.stroke.width, c.attributes.stroke.style) == (150_000, StrokeLineStyle.SLS_SOLID)
+        assert c.attributes.fill.proto.fill_type == GraphicFillType.GFT_UNFILLED
+    for t in texts:
+        a = t.attributes
+        assert (a.size.x, a.size.y, a.stroke_width) == (1_000_000, 1_000_000, 150_000)
+        assert a.horizontal_alignment == HorizontalAlignment.HA_LEFT
+        assert a.vertical_alignment == VerticalAlignment.VA_CENTER
+        assert a.line_spacing == pytest.approx(1.0)
+
+
 def test_markers_on_cmts_board(link_cmts, kicad_rig_cmts):
+    from fake_kicad import kipy_text
+
     board = _kicad_board(kicad_rig_cmts)
     copper = _copper_count(board)
+    (note,) = board.create_items(kipy_text("user note near the markers", (111, 80)))  # the user's, not a marker
     shapes0, texts0 = _cmts_items(board)
     r = link_cmts.call("link.markers.place", markers=[{"label": "hotspot 1", "at_mm": [110, 80]},
                                                       {"label": "CopperEM hotspot 2", "at_mm": [120, 85], "r_mm": 2.0}])
@@ -141,6 +166,8 @@ def test_markers_on_cmts_board(link_cmts, kicad_rig_cmts):
     shapes, texts = _cmts_items(board)  # both on Cmts.User
     assert len(shapes) - len(shapes0) == 2 and len(texts) - len(texts0) == 2
     assert sorted(t.value for t in texts if t.value.startswith("CopperEM ")) == ["CopperEM hotspot 1", "CopperEM hotspot 2"]
+    old = {it.id.value for it in shapes0 + texts0}
+    _assert_marker_attributes([s for s in shapes if s.id.value not in old], [t for t in texts if t.id.value not in old])
     groups = [g for g in board.get_groups() if g.name == "CopperEM markers"]
     assert len(groups) == 1 and len(groups[0].items) == 4
     assert link_cmts.call("link.markers.place", markers=[{"label": "again", "at_mm": [100, 70]}]) == {"placed": 1}  # replaces
@@ -150,6 +177,7 @@ def test_markers_on_cmts_board(link_cmts, kicad_rig_cmts):
     assert [g for g in board.get_groups() if g.name == "CopperEM markers"] == []
     shapes, texts = _cmts_items(board)
     assert (len(shapes), len(texts)) == (len(shapes0), len(texts0))
+    assert note.id.value in {t.id.value for t in texts}  # the user's note survived place, replace and clear
     assert _copper_count(board) == copper  # no copper item touched
     assert link_cmts.call("link.markers.clear") == {"removed": 0}
 
@@ -163,10 +191,20 @@ def test_markers_refused_on_demo(link, kicad_rig):
     assert BoardLayer.BL_Cmts_User not in board.get_enabled_layers()  # the link never turns the layer on
 
 
+B_CU_GND_ZONE = "2cbc8161-13fb-4383-90a7-c66cfeafbe74"  # the demo's GND zone on B.Cu: the file stores no fill for it
+
+
 def test_refill_runs(link, kicad_rig):
+    from kipy.proto.board.board_types_pb2 import BoardLayer
+
+    def b_cu_fill():  # the fill polygons of that zone (the zone's `filled` flag may be set by the file's `fill yes`)
+        zone = next(z for z in _kicad_board(kicad_rig).get_zones() if z.id.value == B_CU_GND_ZONE)
+        return zone.filled_polygons.get(BoardLayer.BL_B_Cu, [])
+
+    assert b_cu_fill() == []  # unfilled before (the other two zones are filled in the file already)
     r = link.call("link.refill")
     assert isinstance(r["ms"], int) and r["ms"] >= 0
-    assert any(z.filled for z in _kicad_board(kicad_rig).get_zones())
+    assert len(b_cu_fill()) > 0  # filled by the refill
 
 
 def test_link_reports_lost_and_relinks_after_kicad_restarts(link, kicad_rig, demo10):

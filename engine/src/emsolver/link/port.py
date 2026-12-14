@@ -54,6 +54,7 @@ class Marker:
 
 
 MARKER_GROUP = "CopperEM markers"
+MARKER_PREFIX = "CopperEM "  # every marker label starts with it
 
 
 class KicadPort(Protocol):
@@ -88,8 +89,8 @@ class KicadPort(Protocol):
         on a big board: the adapter gives this call 30 s instead of the default timeout."""
 
     def refill(self) -> None:
-        """Refill every zone of the open board and wait for it (RefillZones, blocking); the adapter allows 60 s. One of
-        the two calls that change the board, only from the user's button."""
+        """Refill every zone of the open board and wait for it; the adapter allows 60 s in all, RefillZones and the
+        wait included (2006 after that). One of the two calls that change the board, only from the user's button."""
 
     def netclasses(self) -> dict[str, str]:
         """Net name -> KiCad net class name, for every net of the open board."""
@@ -102,10 +103,15 @@ class KicadPort(Protocol):
         """Whether the board has the layer enabled; `name` is a KiCad canonical layer name, e.g. "Cmts.User"."""
 
     def place_markers(self, markers: list[Marker]) -> int:
-        """Replace the items of every `CopperEM markers` group with these markers, on Cmts.User, as one undo step
-        (the group is made right after). Returns how many markers were placed. The second of the two calls that
-        change the board. Never enables a layer: the caller has checked that Cmts.User is on."""
+        """Replace the markers on the board with these, on Cmts.User. A marker is a Cmts.User text starting with
+        `CopperEM ` and the circle drawn for it (recognised by where its text sits), grouped or not; nothing else is
+        ever removed, and a `CopperEM markers` group goes only when it holds markers and nothing else. The removal
+        and the new items are one commit (one undo step); the new items are then grouped as `CopperEM markers` (a
+        second step). When that fails the new items are removed again and the error raised. Returns how many
+        markers were placed. The second of the two calls that change the board. Never enables a layer: the caller
+        has checked that Cmts.User is on."""
 
     def clear_markers(self) -> int:
-        """Remove every `CopperEM markers` group and the items it holds (Cmts.User items only), in one commit;
-        returns how many items were removed (groups not counted). No group: 0 and no commit."""
+        """Remove every marker (as place_markers recognises them, grouped or not) and every `CopperEM markers` group
+        that holds markers and nothing else, in one commit; returns how many items were removed (a marker is two,
+        groups not counted). Nothing to remove: 0 and no commit."""
