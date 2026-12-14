@@ -27,6 +27,7 @@ import zstandard
 from ..jsonrpc import INVALID_PARAMS, Endpoint, RpcError, need
 from .port import (
     COMMENTS_OFF,
+    MARKER_PREFIX,
     NO_BOARD,
     NOT_CONNECTED,
     NOT_REACHABLE,
@@ -46,7 +47,7 @@ HASH_FLOOR_S = 2.0  # the board hash is recomputed at most once per max(this, HA
 HASH_DUTY = 10
 MAX_MARKERS, MAX_LABEL = 500, 200
 DEFAULT_R_MM, MAX_R_MM = 1.5, 50.0
-LABEL_PREFIX = "CopperEM "
+LABEL_PREFIX = MARKER_PREFIX
 COMMENTS_OFF_MSG = ("User.Comments is off on this board: enable it in Board Setup > Board Editor Layers, "
                     "then place the markers again")
 
