@@ -55,47 +55,74 @@ def _other_copper(board: Board, layer: str) -> tuple[list[str], list]:
     return nets, geoms
 
 
+def _failure_note(what: str, exc: Exception, zone_net: str = "", layer: str = "") -> Note:
+    """An unvalidated ZONE-STALE note for a fill check that could not run: the fill is not shown fresh."""
+    msg = " ".join(f"{type(exc).__name__}: {exc}".split())[:200]
+    return Note(f"zone fill check failed{what}: {msg}", UNVALIDATED, zone_net, "ZONE-STALE", layer)
+
+
+def _zone_note(zone_net: str, layer: str, idx, nets: list[str], geoms: list, tree, tol_mm2: float) -> Note | None:
+    """The ZONE-STALE note for one (zone net, layer), or None when its stored fill is fresh enough."""
+    rings = []
+    for z in idx.zones.get((layer, zone_net), ()):
+        for ring in z.filled:
+            poly = Polygon(ring)
+            rings.append(poly if poly.is_valid else poly.buffer(0))
+    if not rings:
+        return None
+    fills = np.empty(len(rings), dtype=object)
+    fills[:] = rings
+    fi, gi = tree.query(fills, predicate="intersects")
+    pieces: dict[str, list] = {}
+    for i, j in zip(fi, gi):
+        if nets[j] == zone_net:
+            continue
+        hit = rings[i].intersection(geoms[j])
+        if not hit.is_empty and hit.area > 0:
+            pieces.setdefault(nets[j], []).append(hit)
+    area = {n: unary_union(p) for n, p in pieces.items()}
+    total = sum(g.area for g in area.values()) * M2_TO_MM2
+    if total <= tol_mm2:
+        return None
+    worst = max(area, key=lambda n: area[n].area)
+    c = area[worst].centroid
+    return Note(
+        f"zone {zone_net}/{layer} overlaps {worst} copper by {area[worst].area * M2_TO_MM2:.2f} mm²: the fill "
+        "is older than the last edit; refill zones in KiCad (B) and save before solving",
+        UNVALIDATED, zone_net, "ZONE-STALE", layer, (c.x * MM, c.y * MM))
+
+
 def fill_notes(board: Board, tol_mm2: float = 0.01) -> list[Note]:
     """One ZONE-STALE note (severity unvalidated) per (zone net, layer) whose stored fill overlaps other nets' copper
     by more than tol_mm2 in total. The text names the other net with the largest overlap; the note's at_mm is the
-    centroid of the overlap with that net. Several zones of one net on one layer count together."""
-    idx = _shapes(board)
-    by_layer: dict[str, list[str]] = {}
-    for (net, layer) in {(z.net, z.layer) for z in board.zones}:
-        if net:
-            by_layer.setdefault(layer, []).append(net)
+    centroid of the overlap with that net. Several zones of one net on one layer count together.
+
+    The check is advisory and never breaks loading: a failure in the shared setup gives one unvalidated note with no
+    net; a failure for one (zone net, layer) gives an unvalidated note for that pair and the others are still checked.
+    """
+    try:
+        idx = _shapes(board)
+        by_layer: dict[str, list[str]] = {}
+        for (net, layer) in {(z.net, z.layer) for z in board.zones}:
+            if net:
+                by_layer.setdefault(layer, []).append(net)
+        index = {}
+        for layer in sorted(by_layer):
+            nets, geoms = _other_copper(board, layer)
+            index[layer] = (nets, geoms, STRtree(geoms) if geoms else None)
+    except Exception as exc:  # noqa: BLE001 - advisory check: report, never fail the load
+        return [_failure_note("", exc)]
     out: list[Note] = []
     for layer in sorted(by_layer):
-        nets, geoms = _other_copper(board, layer)
+        nets, geoms, tree = index[layer]
         if not geoms:
             continue
-        tree = STRtree(geoms)
         for zone_net in sorted(by_layer[layer]):
-            rings = []
-            for z in idx.zones.get((layer, zone_net), ()):
-                for ring in z.filled:
-                    poly = Polygon(ring)
-                    rings.append(poly if poly.is_valid else poly.buffer(0))
-            if not rings:
+            try:
+                note = _zone_note(zone_net, layer, idx, nets, geoms, tree, tol_mm2)
+            except Exception as exc:  # noqa: BLE001 - one bad zone must not stop the others
+                out.append(_failure_note(f" for {zone_net}/{layer}", exc, zone_net, layer))
                 continue
-            fills = np.empty(len(rings), dtype=object)
-            fills[:] = rings
-            fi, gi = tree.query(fills, predicate="intersects")
-            pieces: dict[str, list] = {}
-            for i, j in zip(fi, gi):
-                if nets[j] == zone_net:
-                    continue
-                hit = rings[i].intersection(geoms[j])
-                if not hit.is_empty and hit.area > 0:
-                    pieces.setdefault(nets[j], []).append(hit)
-            area = {n: unary_union(p) for n, p in pieces.items()}
-            total = sum(g.area for g in area.values()) * M2_TO_MM2
-            if total <= tol_mm2:
-                continue
-            worst = max(area, key=lambda n: area[n].area)
-            c = area[worst].centroid
-            out.append(Note(
-                f"zone {zone_net}/{layer} overlaps {worst} copper by {area[worst].area * M2_TO_MM2:.2f} mm²: the fill "
-                "is older than the last edit; refill zones in KiCad (B) and save before solving",
-                UNVALIDATED, zone_net, "ZONE-STALE", layer, (c.x * MM, c.y * MM)))
+            if note is not None:
+                out.append(note)
     return out

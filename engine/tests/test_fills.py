@@ -2,10 +2,12 @@ import sys
 from pathlib import Path
 
 import pytest
+from shapely.errors import GEOSException
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "validation"))
 
+from emsolver import fills
 from emsolver.fills import fill_notes  # noqa: E402
 from emsolver.io.kicad import load_kicad_pcb  # noqa: E402
 from emsolver.notes import UNVALIDATED, note_dict  # noqa: E402
@@ -73,3 +75,53 @@ def test_fill_check_is_fast():
     dt = time.perf_counter() - t
     print(f"fill check on the perf board: {dt:.2f} s")
     assert dt < 1.0
+
+
+def _with_segments(tmp_path, segs):
+    """The demo with extra KiCad segments: segs = [(x0, y0, x1, y1, net, layer), ...]."""
+    text = DEMO.read_text()
+    body = "".join(
+        f'\t(segment (start {x0} {y0}) (end {x1} {y1}) (width 0.5) (layer "{layer}") (net "{net}") '
+        f'(uuid "00000000-0000-0000-0000-00000000000{k}"))\n'
+        for k, (x0, y0, x1, y1, net, layer) in enumerate(segs, 1))
+    i = text.rstrip().rfind(")")
+    p = tmp_path / "stale2.kicad_pcb"
+    p.write_text(text[:i] + body + text[i:])
+    return load_kicad_pcb(p)
+
+
+def test_fill_check_failure_on_one_zone_degrades_to_a_note(tmp_path, monkeypatch):
+    # GND fill on In1.Cu is crossed by a +0V85_CORE track; +0V85_CORE fill on In2.Cu by a GND track
+    b = _with_segments(tmp_path, [(20, 20, 25, 20, "GND", "In2.Cu"), (20, 30, 25, 30, "+0V85_CORE", "In1.Cu")])
+    real = fills._zone_note
+
+    def broken(zone_net, layer, *args, **kwargs):
+        if (zone_net, layer) == ("+0V85_CORE", "In2.Cu"):
+            raise GEOSException("TopologyException: side location conflict at 1.0 2.0")
+        return real(zone_net, layer, *args, **kwargs)
+
+    monkeypatch.setattr(fills, "_zone_note", broken)
+    notes = fill_notes(b)
+
+    failed = [n for n in notes if n.code == "ZONE-STALE" and n.severity == UNVALIDATED and n.net == "+0V85_CORE"]
+    assert len(failed) == 1
+    n = failed[0]
+    assert n.layer == "In2.Cu" and n.at_mm is None
+    assert n.startswith("zone fill check failed for +0V85_CORE/In2.Cu: GEOSException: TopologyException")
+    assert "\n" not in n and len(n) <= 200
+    # the other zone is still checked and reported as stale
+    others = [m for m in notes if m.net == "GND" and m.layer == "In1.Cu"]
+    assert len(others) == 1 and others[0].code == "ZONE-STALE"
+    assert others[0].startswith("zone GND/In1.Cu overlaps +0V85_CORE copper")
+
+
+def test_board_still_loads_when_the_fill_check_fails(monkeypatch):
+    def broken(*args, **kwargs):
+        raise GEOSException("TopologyException: found non-noded intersection")
+
+    monkeypatch.setattr(fills, "STRtree", broken)
+    b = load_kicad_pcb(DEMO)
+    msgs = [w for w in b.warnings if w.startswith("zone fill check failed")]
+    assert len(msgs) == 1
+    assert msgs[0] == "zone fill check failed: GEOSException: TopologyException: found non-noded intersection"
+    assert msgs[0].code == "ZONE-STALE" and msgs[0].severity == UNVALIDATED and not msgs[0].net
