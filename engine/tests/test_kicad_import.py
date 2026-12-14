@@ -261,3 +261,29 @@ def test_tstamp_is_the_uuid_of_older_files_and_only_direct_children_count(tmp_pa
     first = text.index("\t(footprint")
     direct = [ln for ln in text[first:].split("\n")[:400] if ln.startswith('\t\t(uuid "')][0]
     assert new.footprints[0].uuid == direct.split('"')[1]
+
+
+def _zst(tmp_path, text, name="snap.kicad_pcb.zst"):
+    import zstandard
+    f = tmp_path / name
+    f.write_bytes(zstandard.ZstdCompressor().compress(text.encode("utf-8")))
+    return f
+
+
+def test_zst_board_loads_with_text_hash(tmp_path):
+    import hashlib
+    text = DEMO.read_text(encoding="utf-8")
+    b = load_kicad_pcb(_zst(tmp_path, text))
+    assert b.sha256 == hashlib.sha256(text.encode("utf-8")).hexdigest() == B.sha256
+    assert b.nets == B.nets and len(b.pads) == len(B.pads) and b.live is False
+
+
+def test_corrupt_or_oversized_zst_is_a_format_error(tmp_path, monkeypatch):
+    from emsolver.io import kicad
+    bad = tmp_path / "bad.kicad_pcb.zst"
+    bad.write_bytes(b"\x28\xb5\x2f\xfd not really zstd")
+    with pytest.raises(kicad.KicadFormatError, match="bad.kicad_pcb.zst"):
+        load_kicad_pcb(bad)
+    monkeypatch.setattr(kicad, "MAX_BOARD_BYTES", 100)
+    with pytest.raises(kicad.KicadFormatError, match="too large"):
+        load_kicad_pcb(_zst(tmp_path, DEMO.read_text(encoding="utf-8")))

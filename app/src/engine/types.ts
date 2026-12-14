@@ -19,6 +19,10 @@ export interface Footprint {
 
 export interface BoardInfo {
   board_id: string
+  /** opened from a running KiCad (maybe unsaved): never signed off */
+  live: boolean
+  /** sha256 of the board text */
+  sha256: string
   layers: string[]
   nets: string[]
   warnings: Warning[]
@@ -180,7 +184,7 @@ export type Verdict = 'PASS' | 'FAIL' | 'NOT SIGNED OFF'
 
 export interface Methods {
   'engine.version': { params: Record<string, never>; result: { version: string } }
-  'board.open': { params: { path: string }; result: BoardInfo }
+  'board.open': { params: { path: string; live?: boolean }; result: BoardInfo }
   'board.close': { params: { board_id: string }; result: { closed: boolean } }
   'project.open': { params: { path: string }; result: ProjectInfo }
   'project.save': {

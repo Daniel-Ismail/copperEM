@@ -509,3 +509,29 @@ def test_geometry_and_dc_result_carry_uuids():
             else:
                 assert v["uuid"] in pad_uuids and v["uuid"] not in via_uuids
         assert any(v["name"].startswith("via ") for v in r["vias"])
+
+
+def test_live_board_id_differs_from_file_id(tmp_path):
+    import io
+    import zstandard
+    from emsolver.rpc import Server as InProcess
+    s = InProcess(io.StringIO())
+    f = s.m_board_open({"path": str(DEMO)})
+    snap = tmp_path / "abcd.kicad_pcb.zst"
+    snap.write_bytes(zstandard.ZstdCompressor().compress(DEMO.read_bytes()))
+    lv = s.m_board_open({"path": str(snap), "live": True})
+    assert f["live"] is False and lv["live"] is True and f["sha256"] == lv["sha256"] and len(f["sha256"]) == 64
+    assert f["board_id"] == f["sha256"][:12]  # unchanged for file boards
+    assert lv["board_id"] == "live-" + lv["sha256"][:12] != f["board_id"]
+    assert s.boards[lv["board_id"]].live and not s.boards[f["board_id"]].live
+    plain_live = s.m_board_open({"path": str(DEMO), "live": True})
+    assert plain_live["board_id"] == lv["board_id"]
+
+
+def test_board_open_live_must_be_boolean_and_corrupt_zst_is_a_file_error(tmp_path):
+    bad = tmp_path / "bad.kicad_pcb.zst"
+    bad.write_bytes(b"junk")
+    with Server() as s:
+        assert s.call_err("board.open", path=str(DEMO), live="yes")["code"] == -32602
+        assert s.call_err("board.open", path=str(DEMO), live=1)["code"] == -32602
+        assert s.call_err("board.open", path=str(bad))["code"] == 1002

@@ -16,7 +16,7 @@ from importlib import metadata
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-ROOTS = ["numpy", "scipy", "shapely", "pyamg"]
+ROOTS = ["numpy", "scipy", "shapely", "pyamg", "zstandard"]
 LICENSE_FILE = re.compile(r"(licen[cs]e|copying|notice)", re.I)
 # For a distribution whose wheel carries no licence file: the upstream text, kept in the repo.
 FALLBACK = {"pyamg": HERE / "licenses" / "pyamg-LICENSE.txt"}
