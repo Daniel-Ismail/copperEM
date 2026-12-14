@@ -86,3 +86,64 @@ def test_enter_failure_keeps_the_original_error(monkeypatch, tmp_path):
     monkeypatch.setattr(rig_mod, "_run", fake_run)
     with pytest.raises(RuntimeError, match="boom"), rig_mod.KicadRig(_board(tmp_path)):
         pass
+
+
+def _start_with_fake_docker(monkeypatch, tmp_path, **kw):
+    rig_mod = _load_rig()
+    calls: list[tuple] = []
+
+    def fake_run(*cmd, **k):
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(rig_mod, "_run", fake_run)
+    monkeypatch.setattr(rig_mod.KicadRig, "_wait_ready", lambda self: None)
+    rig = rig_mod.KicadRig(_board(tmp_path), **kw)
+    rig._start_kicad()
+    run = next(c for c in calls if c[:2] == ("docker", "run") and "--name" in c)
+    return rig, run
+
+
+def test_docker_command_umask_wrapper_and_mounts(monkeypatch, tmp_path):
+    """KiCad runs as uid 1000 and the host user may be another one (the CI runner is 1001): pcbnew starts with umask 000 so the
+    API socket, lock files and saved boards are writable by the host, and every mount is the one the tests rely on."""
+    rig, run = _start_with_fake_docker(monkeypatch, tmp_path)
+    img = run.index(rig.image)
+    assert run[img - 2:img] == ("--entrypoint", "sh")  # options come before the image
+    assert run[img + 1:] == ("-c", 'umask 000; exec pcbnew "$0"', rig.board_in_kicad)
+    assert run[run.index("--user") + 1] == "1000:1000"
+    vols = [run[i + 1] for i, a in enumerate(run) if a == "-v"]
+    assert f"{rig._ipc}:/tmp/kicad" in vols
+    assert f"{rig.board.parent}:/work" in vols
+    assert f"{rig.home / '.config'}:/home/kicad/.config" in vols
+    assert "/tmp/.X11-unix:/tmp/.X11-unix" in vols
+
+
+def test_docker_command_documents_and_extra_mounts(monkeypatch, tmp_path):
+    extra = tmp_path / "stub"
+    extra.mkdir()
+    rig, run = _start_with_fake_docker(monkeypatch, tmp_path, documents=True, mounts=((extra, "/stub"),))
+    vols = [run[i + 1] for i, a in enumerate(run) if a == "-v"]
+    assert f"{rig.documents_dir}:/home/kicad/.local/share/kicad" in vols
+    assert f"{extra}:/stub" in vols
+
+
+def test_host_dirs_are_writable_by_uid_1000_whatever_the_host_umask(monkeypatch, tmp_path):
+    import os
+    import stat
+
+    old = os.umask(0o077)  # a strict host umask must not leak into what the container user needs
+    try:
+        board = _board(tmp_path)
+        board.chmod(0o600)
+        rig, _ = _start_with_fake_docker(monkeypatch, tmp_path, documents=True)
+    finally:
+        os.umask(old)
+    dirs = [rig._tmp, rig._ipc, rig.home, rig.home / ".config", rig.home / ".config" / "kicad",
+            rig.home / ".config" / "kicad" / "10.0", rig.board.parent, rig.home / ".local", rig.home / ".local" / "share",
+            rig.documents_dir, rig.documents_dir / "10.0", rig.plugins_dir]
+    for d in dirs:
+        assert stat.S_IMODE(d.stat().st_mode) == 0o777, d
+    for f in (rig.board, rig.home / ".config" / "kicad" / "10.0" / "kicad_common.json"):
+        assert stat.S_IMODE(f.stat().st_mode) & 0o666 == 0o666, f
+    rig.stop()
