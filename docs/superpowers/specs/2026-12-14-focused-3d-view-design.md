@@ -1,6 +1,6 @@
 # Focused 3D net view: design
 
-Date: 2026-12-14. Status: draft for Daniel's review.
+Date: 2026-12-14. Status: for Daniel's approval. Sign-off rules decided by Daniel 2026-12-15 (6.2, 6.4).
 
 ## 1. Intent
 
@@ -177,17 +177,22 @@ For each rail with a DC setup, the engine also solves the reference net as a DC 
 - Results: GND potential rise at each load (`gnd_rise_v` per load, per pad), return J grids, return via segment
   currents and limits.
 
-### 6.2 Multiple rails sharing GND
+### 6.2 Multiple rails sharing GND (decided by Daniel 2026-12-15: own return only)
 
-The DC network is linear, so the GND rise from all rails together is the sum of each rail's return solution on the
-same GND grid. The engine solves each rail's return separately (that is what the 3D view of one rail shows) and
-reports the combined GND rise at each load as the sum, using one shared GND mesh size so the grids add cell by cell.
-The 3D view has a "Return: this rail / all rails" switch.
+A rail's sign-off uses **only its own return current**: each rail stays independent, so editing one rail never stales
+another, and one rail can be signed off without every rail being set up.
+
+The combined GND rise from all rails is still reported, as information and not as part of any rail's budget. The DC
+network is linear, so the combined rise is the sum of each rail's return solution (rails that have a current, not
+stale, return result; the finding lists which rails were included and which were missing or stale). Grids of
+different mesh sizes are summed after resampling to the finest. It appears as a board-level finding
+`GND_RISE_COMBINED` when the combined rise at a load exceeds 50 % of that rail's budget, and in the 3D view's
+"Return: this rail / all rails" switch.
 
 ### 6.3 Effect on IR-drop sign-off (changes existing numbers)
 
 The load's real supply is `V_rail(load) - V_gnd(load)`. With the return solve, the reported drop per load becomes
-`rail drop + GND rise (all rails)`, and the budget applies to that sum. The Setup tab gets a per-project switch
+`rail drop + GND rise from this rail's own return`, and the budget applies to that sum. The Setup tab gets a per-project switch
 "Include GND return in budget" that defaults to **on for new projects** and **off for projects saved before this
 version** (opening an old project shows a one-time note with both numbers). The report states which mode was used.
 Findings for loads that pass on rail drop alone but fail with GND rise get their own finding text that names the GND
@@ -230,8 +235,10 @@ inductance papers, Swaminathan & Engin "Power Integrity Modeling and Design"), a
 
 Use in the PDN model:
 
-- A decap's ESL becomes `ESL_body(pkg or datasheet) + L_mount(computed)`, with source `computed` for the mounting
-  part. A user-typed or datasheet-confirmed **total** ESL still wins (and the UI shows the computed mount for
+- A decap's ESL becomes `ESL_body(pkg or datasheet) + L_mount(computed)` (decided by Daniel 2026-12-15). The
+  body ESL is confirmed as today (datasheet or user); the package-table body ESL is a default and stays unconfirmed.
+  The computed mounting L counts as **confirmed** for the PASS verdict only while the mounting-L validation cases
+  pass (the validation table records it; if they fail, computed L is unconfirmed and the report says why). A user-typed or datasheet-confirmed **total** ESL still wins (and the UI shows the computed mount for
   comparison). The flat 0.3 nH default is used only when the geometry can't be computed, with a warning.
 - Groups: parts in a group may now have different L. The group keeps its identity in the UI; the engine evaluates it
   as `n` parts in parallel with their individual L (exact parallel sum), not one shared ESL.
