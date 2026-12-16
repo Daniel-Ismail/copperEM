@@ -191,11 +191,24 @@ def _vias(board: Board, spec: RailSpec, copper: dict, sols: dict, region_m):
     return out, solved[spec.net], solved[spec.ref_net]
 
 
+def group_best_h(mounts: list[dict]) -> dict[str, float | None]:
+    """The lowest mount_h of each group among its parts with no error (the whole rail's records), None for a group
+    with none: what the app grades each decap loop against (ruling R10)."""
+    best: dict[str, float | None] = {}
+    for m in mounts:
+        cur = best.setdefault(m["group"], None)
+        if m["error"] is None and m["mount_h"] is not None and (cur is None or m["mount_h"] < cur):
+            best[m["group"]] = m["mount_h"]
+    return best
+
+
 def _decaps(board: Board, spec: RailSpec, mounts: list[dict] | None, area) -> list[dict]:
     """The rail's decaps (detect_decaps) with a pad in the region, in natural ref order: pad outlines (mm) and the
-    part's mounting record (decap_detect.mount_dicts; null without records)."""
+    part's mounting record (decap_detect.mount_dicts; null without records) with `group_best_h` (group_best_h over
+    every record of the rail, not only the region's)."""
     nets = (spec.net, spec.ref_net)
     by_ref = {m["ref"]: m for m in mounts or []}
+    best = group_best_h(mounts or [])
     refs = sorted({r for d in detect_decaps(board, spec.net, spec.ref_net) for r in d.refs}, key=_natural)
     out = []
     for ref in refs:
@@ -207,7 +220,8 @@ def _decaps(board: Board, spec: RailSpec, mounts: list[dict] | None, area) -> li
                                           "rings": [[[_r(x * MM), _r(y * MM)] for x, y in part.exterior.coords[:-1]]
                                                     for part in getattr(g, "geoms", [g]) if not part.is_empty]}
                                          for p, g in zip(pads, polys)],
-                    "mount": dict(by_ref[ref]) if ref in by_ref else None})
+                    "mount": ({**by_ref[ref], "group_best_h": best[by_ref[ref]["group"]]}
+                              if ref in by_ref else None)})
     return out
 
 

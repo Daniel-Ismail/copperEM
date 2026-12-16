@@ -154,11 +154,16 @@ export function fakeScene(p: Methods['view3d.scene']['params']): SceneWire {
     { name: 'via 2', net, at_mm: [8, 8], drill_mm: 0.2, segments: [seg('F.Cu', 'In1.Cu', 2.0, 1.4), seg('In1.Cu', 'In2.Cu', 2.0, 1.4)] },
   ].filter(v => v.at_mm[0] >= x0 && v.at_mm[0] <= x1 && v.at_mm[1] >= y0 && v.at_mm[1] <= y1) as SceneVia[]
   const mounts = fakeMounts(p.rail)
+  // group_best_h as the engine gives it: the lowest mount_h of the group's error-free parts over the whole rail
+  const groupBest = (g: string) => {
+    const hs = mounts.filter(m => m.group === g && m.error === null && m.mount_h !== null).map(m => m.mount_h!)
+    return hs.length ? Math.min(...hs) : null
+  }
   const decaps: SceneWire['decaps'] = [
     { ref: 'C1', pads: [
       { number: '1', net, layers: ['F.Cu'], rings: [pad(1.75).outer] },
       { number: '2', net: ref, layers: ['F.Cu'], rings: [pad(2.75).outer] },
-    ], mount: mounts[0] },
+    ], mount: { ...mounts[0], group_best_h: groupBest(mounts[0].group) } },
   ].filter(() => x0 <= 2.75 && x1 >= 1.75 && y0 <= 2 && y1 >= 2)
   const findings = solved && vias.some(v => v.name === 'via 2')
     ? [finding('VIA-001', 'VIA-CURRENT', 'via 2 carries 2.00 A, over its 1.40 A limit', { net, layer: 'F.Cu', at_mm: [8, 8], value: '2.00 A', limit: '1.40 A' })]

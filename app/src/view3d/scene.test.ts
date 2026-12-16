@@ -1,6 +1,6 @@
 import earcut from 'earcut'
 import * as THREE from 'three'
-import { decodeGndCombined, decodeScene, type Scene3D } from '../engine/decode'
+import { decodeGndCombined, decodeScene, type GndCombined, type Scene3D } from '../engine/decode'
 import { fakeGndCombined, fakeScene, FAKE_RAIL } from '../engine/fakeTransport'
 import type { Ring } from '../engine/types'
 import { layerColor } from '../theme/layers'
@@ -167,7 +167,7 @@ test('a floating via segment is neutral, not 0 A green', () => {
   r.dispose()
 })
 
-test('translucent sheets do not write depth and are ordered top to bottom; vias and loops opaque', () => {
+test('translucent sheets do not write depth and are added to the group top to bottom (three sorts them by depth each frame); vias opaque', () => {
   const s = solved()
   const r = buildScene(s, opts(s))
   const sh = sheetsOf(r.pickables)
@@ -233,10 +233,16 @@ test('dispose frees every geometry, material and texture created', () => {
     if (m.geometry) seen.add(m.geometry)
     if (m.material) { seen.add(m.material as THREE.Material); const map = (m.material as THREE.MeshBasicMaterial).map; if (map) seen.add(map) }
   })
+  const instanced: THREE.InstancedMesh[] = []
+  r.root.traverse(o => { if ((o as THREE.InstancedMesh).isInstancedMesh) instanced.push(o as THREE.InstancedMesh) })
+  expect(instanced.map(i => i.name)).toEqual(['vias', 'via arrows'])
   let n = 0
   for (const d of seen) (d as unknown as THREE.EventDispatcher<{ dispose: object }>).addEventListener('dispose', () => n++)
+  const freed = new Set<THREE.InstancedMesh>()
+  for (const i of instanced) i.addEventListener('dispose', () => freed.add(i))
   r.dispose()
   expect(n).toBe(seen.size)
+  expect(freed.size).toBe(instanced.length) // the instance matrix / colour buffers too
 })
 
 test('defaultZScale: stack about a quarter of the region width, clamped to 1..50', () => {
@@ -246,4 +252,87 @@ test('defaultZScale: stack about a quarter of the region width, clamped to 1..50
   expect(defaultZScale({ ...s, region_mm: [0, 0, 1000, 1000] })).toBe(50)
   expect(defaultZScale({ ...s, region_mm: [0, 0, 0.1, 0.1] })).toBe(1)
   expect(defaultZScale({ ...s, region_mm: [0, 0, 0, 0] })).toBe(1)
+})
+
+test('loops are graded against the group best over the whole rail (group_best_h), else the best in the region', () => {
+  const s = solved()
+  const c1 = s.decaps[0].mount
+  expect(c1.group_best_h).toBe(c1.mount_h) // the fake rail: C1 is its group's best part (C2 has no mount L)
+  // the group's best part lies outside the region at 1/4 of C1's L: C1 is over 2x it
+  s.decaps[0] = { ...s.decaps[0], mount: { ...c1, group_best_h: c1.mount_h! / 4 } }
+  const r = buildScene(s, opts(s))
+  const loops = r.pickables.filter(p => p.kind === 'decap')
+  expect(loops.length).toBe(2)
+  for (const l of loops) expect((l.object.material as THREE.MeshBasicMaterial).color.getHex()).toBe(hex(THEME.fail))
+  // without group_best_h (an older engine): the best of the group in the region, C1 itself
+  const { group_best_h: _, ...old } = s.decaps[0].mount
+  s.decaps[0] = { ...s.decaps[0], mount: old }
+  const r2 = buildScene(s, opts(s))
+  for (const l of r2.pickables.filter(p => p.kind === 'decap')) expect((l.object.material as THREE.MeshBasicMaterial).color.getHex()).toBe(hex(THEME.ok))
+  r.dispose(); r2.dispose()
+})
+
+test('return mode "all": a layer the combined grid lacks keeps its own return J, and the source says "mixed"', () => {
+  const s = solved()
+  const w = fakeGndCombined({ board_id: 'b1', job_ids: ['j1'] })
+  const keep = w.grid!.layers.map((l, i) => [l, i] as const).filter(([l]) => l !== 'F.Cu')
+  const comb = decodeGndCombined({ ...w, grid: { ...w.grid!, layers: keep.map(([l]) => l) }, j_a_per_mm: keep.map(([, i]) => w.j_a_per_mm[i]), rise_mv: keep.map(([, i]) => w.rise_mv[i]) })
+  const r = buildScene(s, opts(s, { returnMode: 'all', combinedJ: comb }))
+  expect(r.returnSource).toBe('mixed')
+  const own = sheet(r.pickables, 'F.Cu', 'GND')
+  expect(own.coloured).toBe(true)
+  expect(own.j).toBe(s.layers[0].nets.GND.j) // the rail's own return on F.Cu
+  expect(Array.from(sheet(r.pickables, 'In1.Cu', 'GND').j!.a_per_mm)).toEqual(Array.from(comb.j[comb.grid!.layers.indexOf('In1.Cu')]))
+  // every layer present: 'all'
+  const full = buildScene(s, opts(s, { returnMode: 'all', combinedJ: decodeGndCombined(w) }))
+  expect(full.returnSource).toBe('all')
+  r.dispose(); full.dispose()
+})
+
+test('return mode "all": the combined crop is widened to whole blocks, so no block is partial', () => {
+  const s = solved()
+  // a 1100 x 1100 combined grid of 0.01 mm cells; the 10 mm region covers 1000 cells -> k = 2, but a region of
+  // 0..10.01 mm covers 1001 cells: widened to 1002 so the last block holds 2 x 2 cells
+  const n = 1100, h = 0.01
+  const v = new Float32Array(n * n)
+  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) v[j * n + i] = i
+  const comb: GndCombined = {
+    included: ['VDD'], skipped: [], load_rise_v: {}, ref_part: null, findings: [],
+    grid: { x0_mm: 0, y0_mm: 0, h_mm: h, nx: n, ny: n, layers: ['In1.Cu'] }, j: [v], rise: [new Float32Array(n * n)],
+  }
+  const reg: Scene3D = { ...s, region_mm: [0, 0, 10.005, 10.005] }
+  const r = buildScene(reg, opts(reg, { returnMode: 'all', combinedJ: comb }))
+  const g = sheet(r.pickables, 'In1.Cu', 'GND').j!
+  expect(g.grid).toEqual({ x0_mm: 0, y0_mm: 0, h_mm: 2 * h, nx: 501, ny: 501 })
+  // block i averages cells 2i and 2i + 1: the last block (500) holds cells 1000 and 1001, not cell 1000 alone
+  expect(g.a_per_mm[500]).toBeCloseTo(1000.5, 4)
+  expect(g.a_per_mm[0]).toBeCloseTo(0.5, 4)
+  r.dispose()
+})
+
+test('scaleMode: percentile by default, the Board tab\'s linear / log on request', () => {
+  const s = solved()
+  const def = buildScene(s, opts(s)), pct = buildScene(s, opts(s, { scaleMode: 'percentile' }))
+  const lin = buildScene(s, opts(s, { scaleMode: 'linear' }))
+  const x = s.layers[0].nets.VDD.j!.a_per_mm[1]
+  expect(def.scale!.toT(x)).toBe(pct.scale!.toT(x))
+  expect(lin.scale!.toT(x)).toBeCloseTo((x - lin.scale!.lo) / (lin.scale!.hi - lin.scale!.lo), 6)
+  expect(lin.scale!.toT(x)).not.toBeCloseTo(def.scale!.toT(x), 3)
+  def.dispose(); pct.dispose(); lin.dispose()
+})
+
+test('the J scale is reused across builds that differ only in zScale, peel or show toggles, and is the same', () => {
+  const s = solved()
+  const a = buildScene(s, opts(s))
+  const b = buildScene(s, opts(s, { zScale: 2, peeled: ['In1.Cu'], show: { current: true, return: false, loops: false } }))
+  expect(b.scale).toBe(a.scale)
+  const fresh = buildScene(solved(), opts(s))
+  expect(fresh.scale).not.toBe(a.scale)
+  expect(fresh.scale!.ticks).toEqual(a.scale!.ticks)
+  for (const x of [0.1, 0.3, 0.5, 0.8]) expect(fresh.scale!.toT(x)).toBe(a.scale!.toT(x))
+  // a different scale mode or return source is not the cached scale
+  expect(buildScene(s, opts(s, { scaleMode: 'linear' })).scale).not.toBe(a.scale)
+  const comb = decodeGndCombined(fakeGndCombined({ board_id: 'b1', job_ids: ['j1'] }))
+  expect(buildScene(s, opts(s, { returnMode: 'all', combinedJ: comb })).scale).not.toBe(a.scale)
+  a.dispose(); b.dispose(); fresh.dispose()
 })

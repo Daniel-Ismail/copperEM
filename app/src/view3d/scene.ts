@@ -5,7 +5,7 @@
 // are depths below the top of F.Cu, positive down). Only z is exaggerated.
 import earcut from 'earcut'
 import * as THREE from 'three'
-import { COLORMAPS, type ColormapName, type ScaleResult } from '../board/colormaps'
+import { COLORMAPS, type ColormapName, type ScaleMode, type ScaleResult } from '../board/colormaps'
 import { downsampleGrid } from '../board/heat'
 import type { GndCombined, Scene3D, SceneNet } from '../engine/decode'
 import type { MountRecord, Ring, SceneGrid, SceneVia, SceneViaSegment } from '../engine/types'
@@ -31,6 +31,8 @@ export interface BuildOptions {
   staleCurrents?: boolean
   combinedJ?: GndCombined | null
   colormap?: ColormapName
+  /** the Board tab's scale mode for |J|; default 'percentile' (the nonlinear % legend) */
+  scaleMode?: ScaleMode
   /** decap loop tube radius, mm */
   loopRadius?: number
 }
@@ -47,10 +49,13 @@ export interface BuiltScene {
   pickables: Pickable[]
   /** the shared |J| scale (legend ticks, `toT`); `null` when currents are not coloured */
   scale: ScaleResult | null
-  /** which return the GND sheets show: 'all' only when a combined map was given in that mode */
-  returnSource: 'rail' | 'all'
+  /** which return the GND sheets show: 'all' when every return layer comes from the combined map (mode 'all' with a
+   * map given), 'rail' when none does, 'mixed' when the combined grid lacks some layers (those show the rail's own) */
+  returnSource: ReturnSource
   dispose(): void
 }
+
+export type ReturnSource = 'rail' | 'all' | 'mixed'
 
 export const SHEET_OPACITY = 0.8
 const MAX_CELLS = 512
@@ -70,20 +75,37 @@ export function defaultZScale(s: Scene3D): number {
   return Math.min(50, Math.max(1, Math.round(width / 4 / stack)))
 }
 
-/** The combined return of one layer cropped to the region's cells and block-averaged to at most 512 per axis. */
-function combinedFor(c: GndCombined, layer: string, region: Scene3D['region_mm']): JMap | null {
+/**
+ * Cell range [lo, hi) of an axis of n cells widened to a whole number of k-cell blocks where the grid has the cells:
+ * first past hi, then before lo (as the engine's view3d._whole_blocks, docs/rpc.md "J grid"). Short only when the grid
+ * itself is narrower than the blocks.
+ */
+function wholeBlocks(lo: number, hi: number, n: number, k: number): [number, number] {
+  const d = (k - ((hi - lo) % k)) % k
+  const up = Math.min(d, n - hi)
+  const down = Math.min(d - up, lo)
+  return [lo - down, hi + up]
+}
+
+/**
+ * The combined return of one layer cropped to the region's cells, widened to whole blocks and block-averaged to at
+ * most 512 per axis; `undefined` when the combined grid has no such layer (the caller then shows the rail's own).
+ */
+function combinedFor(c: GndCombined, layer: string, region: Scene3D['region_mm']): JMap | null | undefined {
   const g = c.grid
   const li = g ? g.layers.indexOf(layer) : -1
-  if (!g || li < 0 || !c.j[li]) return null
+  if (!g || li < 0 || !c.j[li]) return undefined
   const [rx0, ry0, rx1, ry1] = region
-  const i0 = Math.max(0, Math.floor((rx0 - g.x0_mm) / g.h_mm)), i1 = Math.min(g.nx, Math.ceil((rx1 - g.x0_mm) / g.h_mm))
-  const j0 = Math.max(0, Math.floor((ry0 - g.y0_mm) / g.h_mm)), j1 = Math.min(g.ny, Math.ceil((ry1 - g.y0_mm) / g.h_mm))
+  let i0 = Math.max(0, Math.floor((rx0 - g.x0_mm) / g.h_mm + 1e-9)), i1 = Math.min(g.nx, Math.ceil((rx1 - g.x0_mm) / g.h_mm - 1e-9))
+  let j0 = Math.max(0, Math.floor((ry0 - g.y0_mm) / g.h_mm + 1e-9)), j1 = Math.min(g.ny, Math.ceil((ry1 - g.y0_mm) / g.h_mm - 1e-9))
+  if (i1 <= i0 || j1 <= j0) return null
+  const k = Math.max(1, Math.ceil(Math.max(i1 - i0, j1 - j0) / MAX_CELLS))
+  ;[i0, i1] = wholeBlocks(i0, i1, g.nx, k)
+  ;[j0, j1] = wholeBlocks(j0, j1, g.ny, k)
   const nx = i1 - i0, ny = j1 - j0
-  if (nx <= 0 || ny <= 0) return null
   const src = c.j[li]
   let v: Float32Array = new Float32Array(nx * ny)
   for (let j = 0; j < ny; j++) v.set(src.subarray((j0 + j) * g.nx + i0, (j0 + j) * g.nx + i1), j * nx)
-  const k = Math.max(1, Math.ceil(Math.max(nx, ny) / MAX_CELLS))
   if (k > 1) v = downsampleGrid(v, nx, ny, k)
   return {
     grid: { x0_mm: g.x0_mm + i0 * g.h_mm, y0_mm: g.y0_mm + j0 * g.h_mm, h_mm: g.h_mm * k, nx: Math.ceil(nx / k), ny: Math.ceil(ny / k) },
@@ -91,20 +113,44 @@ function combinedFor(c: GndCombined, layer: string, region: Scene3D['region_mm']
   }
 }
 
+type SheetMap = { layer: string; net: string; role: 'rail' | 'return'; rings: Ring[]; j: JMap | null }
+type Maps = { maps: SheetMap[]; source: ReturnSource; scales: Map<string, ScaleResult | null> }
+
+// Scenes and combined maps are never changed once decoded, so their sheet maps (with the combined crop) and J scales
+// are kept per (scene, combined map, rail) while both live: a rebuild for zScale, peel or a show toggle reuses them.
+const NO_COMBINED = {}
+const mapsCache = new WeakMap<Scene3D, WeakMap<object, Map<string, Maps>>>()
+
 /** Every sheet's |J| as drawn: the rail's from the scene, the return's from the scene or the combined map. */
-function sheetMaps(s: Scene3D, rail: string, combined: GndCombined | null | undefined) {
-  const useAll = !!combined?.grid
-  return s.layers.flatMap(l => Object.entries(l.nets).map(([net, n]: [string, SceneNet]) => {
+function sheetMaps(s: Scene3D, rail: string, combined: GndCombined | null | undefined): Maps {
+  const c = combined?.grid ? combined : null
+  let byComb = mapsCache.get(s)
+  if (!byComb) mapsCache.set(s, (byComb = new WeakMap()))
+  let byRail = byComb.get(c ?? NO_COMBINED)
+  if (!byRail) byComb.set(c ?? NO_COMBINED, (byRail = new Map()))
+  const hit = byRail.get(rail)
+  if (hit) return hit
+  let fromAll = 0, own = 0
+  const maps = s.layers.flatMap(l => Object.entries(l.nets).map(([net, n]: [string, SceneNet]): SheetMap => {
     const role: 'rail' | 'return' = net === rail ? 'rail' : 'return'
-    const j = role === 'return' && useAll ? combinedFor(combined!, l.name, s.region_mm) : n.j
+    let j = n.j
+    if (role === 'return' && c) {
+      const cj = combinedFor(c, l.name, s.region_mm)
+      if (cj === undefined) own++
+      else { j = cj; fromAll++ }
+    }
     return { layer: l.name, net, role, rings: n.rings, j }
   }))
+  const source: ReturnSource = !c ? 'rail' : own === 0 ? 'all' : fromAll === 0 ? 'rail' : 'mixed'
+  const out: Maps = { maps, source, scales: new Map() }
+  byRail.set(rail, out)
+  return out
 }
 
 /** The largest |J| (A/mm) of the rail and its return (the combined return when given) in the scene; 0 without any. */
 export function sceneJMax(s: Scene3D, rail: string, combined?: GndCombined | null): number {
   let m = 0
-  for (const { j } of sheetMaps(s, rail, combined)) {
+  for (const { j } of sheetMaps(s, rail, combined).maps) {
     if (!j) continue
     for (const x of j.a_per_mm) if (x > m) m = x
   }
@@ -191,11 +237,16 @@ export function buildScene(s: Scene3D, o: BuildOptions): BuiltScene {
   const z = (depth: number) => -depth * o.zScale
   const colourCurrents = o.show.current && !o.staleCurrents
   const lut = COLORMAPS[o.colormap ?? 'turbo']
-  const returnSource: 'rail' | 'all' = o.returnMode === 'all' && o.combinedJ?.grid ? 'all' : 'rail'
 
   // ---- sheets: translucent, rail and return on one scale, top to bottom ----------------------------------------------
-  const maps = sheetMaps(s, o.rail, returnSource === 'all' ? o.combinedJ : null)
-  const scale = colourCurrents ? jScale(maps.flatMap(m => (m.j ? [m.j.a_per_mm] : [])), o.jMax) : null
+  const cached = sheetMaps(s, o.rail, o.returnMode === 'all' ? o.combinedJ : null)
+  const { maps, source: returnSource } = cached
+  let scale: ScaleResult | null = null
+  if (colourCurrents) {
+    const mode = o.scaleMode ?? 'percentile', key = `${mode} ${o.jMax}`
+    if (!cached.scales.has(key)) cached.scales.set(key, jScale(maps.flatMap(m => (m.j ? [m.j.a_per_mm] : [])), o.jMax, mode))
+    scale = cached.scales.get(key)!
+  }
   const copper = new Map(s.stackup.copper.map(c => [c.name, c]))
   const drawn = maps
     .filter(m => !o.peeled.includes(m.layer) && (m.role === 'rail' || o.show.return) && copper.has(m.layer))
@@ -263,7 +314,7 @@ export function buildScene(s: Scene3D, o: BuildOptions): BuiltScene {
     inst.instanceMatrix.needsUpdate = true
     if (inst.instanceColor) inst.instanceColor.needsUpdate = true
     root.add(inst)
-    owned.push(geo, mat)
+    owned.push(geo, mat, inst)
     stats.viaInstances = segs.length
     stats.triangles += trianglesOf(geo) * segs.length
     pickables.push({ kind: 'via', object: inst, instances: segs })
@@ -275,13 +326,14 @@ export function buildScene(s: Scene3D, o: BuildOptions): BuiltScene {
       arrows.forEach((a, k) => ainst.setMatrixAt(k, a))
       ainst.instanceMatrix.needsUpdate = true
       root.add(ainst)
-      owned.push(ageo, amat)
+      owned.push(ageo, amat, ainst)
       stats.arrows = arrows.length
       stats.triangles += trianglesOf(ageo) * arrows.length
     }
   }
 
-  // ---- decap loops: a thin tube along each mount path, graded against the best decap of its group in the scene -------
+  // ---- decap loops: a thin tube along each mount path, graded against the best decap of its group over the whole rail
+  // (the engine's group_best_h); an engine without it: the best of the group among the scene's decaps ----------------
   if (o.show.loops) {
     const best = new Map<string, number>()
     for (const d of s.decaps) {
@@ -292,7 +344,7 @@ export function buildScene(s: Scene3D, o: BuildOptions): BuiltScene {
       const path = d.mount.path_mm
       if (!path) continue
       const l = d.mount.mount_h
-      const colour = l !== null && l > 0 ? LOOP_COLOURS[loopColor(l, best.get(d.mount.group)!)] : NEUTRAL
+      const colour = l !== null && l > 0 ? LOOP_COLOURS[loopColor(l, d.mount.group_best_h ?? best.get(d.mount.group)!)] : NEUTRAL
       for (const side of ['rail', 'ret'] as const) {
         const pts: THREE.Vector3[] = []
         for (const [x, y, dz] of path[side]) {

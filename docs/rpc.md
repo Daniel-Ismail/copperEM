@@ -164,7 +164,9 @@ the board or to the DC job: nothing is drawn that the engine did not compute.
   capacitors (as `pdn.run` detects them) with a pad in the region, in natural ref order (C2 before C10); `pads` are
   the part's pads on the rail and the reference (pad outlines in mm, one ring per polygon part); `mount` is the part's
   `<mount>` record (see "Split ESL" below), always computed for display whatever `computed_mount_l` is, with
-  `used_in_pdn` saying whether `pdn.run` uses it (false for every part with the switch off).
+  `used_in_pdn` saying whether `pdn.run` uses it (false for every part with the switch off), plus `group_best_h`
+  (scene only): the lowest `mount_h` among the parts of the record's `group` with no `error`, over the **whole rail**
+  (also the parts outside the region), `null` when the group has none; the app grades each loop against it.
 - `findings`: `VIA-CURRENT` for each via in the region over its limit, from the rail's and (title ending
   `(return)`) the return's solve, and `PLANE-NOT-ADJACENT` when the rail plane's nearest reference plane
   (`pdn.run`'s plane pair) is not the adjacent copper layer; numbered and sorted as in `dc.result`. Unlike `pdn.run`,

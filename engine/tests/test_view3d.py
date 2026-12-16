@@ -93,6 +93,34 @@ def test_scene_only_rail_and_ref_nets(srv):
     assert any(d["mount"]["used_in_pdn"] for d in on["decaps"])
 
 
+def test_group_best_h_is_over_the_whole_rail(srv):
+    """Ruling R10: a mount record's group_best_h is the lowest mount_h of its group over the whole rail (parts with an
+    error left out), not only among the decaps in the region."""
+    s, bid, _ = srv
+    whole = {d["ref"]: d["mount"] for d in _scene(s, bid)["decaps"]}
+    best = {}
+    for m in whole.values():
+        if m["error"] is None and m["mount_h"] is not None:
+            best[m["group"]] = min(best.get(m["group"], math.inf), m["mount_h"])
+    for m in whole.values():
+        assert m["group_best_h"] == best[m["group"]]
+    # a region holding only C11 and C33 (pads at y 24.5 and 17.8): their groups' best parts (C10, C30) lie outside it
+    sc = _scene(s, bid, region_mm=[17.0, 17.5, 67.0, 25.0])
+    refs = [d["ref"] for d in sc["decaps"]]
+    assert "C10" not in refs and "C30" not in refs and {"C11", "C33"} <= set(refs)
+    for d in sc["decaps"]:
+        assert d["mount"]["group_best_h"] == best[d["mount"]["group"]]
+    assert whole["C11"]["mount_h"] > best[whole["C11"]["group"]]
+
+
+def test_group_best_h_skips_errors():
+    ok = {"ref": "C1", "group": "a", "mount_h": 3e-10, "error": None}
+    worse = {"ref": "C2", "group": "a", "mount_h": 5e-10, "error": None}
+    bad = {"ref": "C3", "group": "a", "mount_h": 1e-10, "error": "not locally connected: ..."}
+    alone = {"ref": "C4", "group": "b", "mount_h": None, "error": "no plane pair for this rail"}
+    assert view3d.group_best_h([ok, worse, bad, alone]) == {"a": 3e-10, "b": None}
+
+
 def test_region_clips_rings(srv):
     s, bid, job = srv
     whole = _scene(s, bid)

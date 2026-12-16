@@ -88,7 +88,7 @@ test('real engine: DC progress carries both phases, the return decodes, the scen
   const sheets = s.layers.flatMap(l => Object.values(l.nets))
   expect(sheets.some(n => n.j && n.j.a_per_mm.length === n.j.grid.nx * n.j.grid.ny)).toBe(true)
   expect(s.vias.length).toBeGreaterThan(0); expect(s.vias[0].segments[0].current_a).not.toBeNull()
-  expect(s.decaps.every(d => d.mount.ref === d.ref)).toBe(true)
+  expect(s.decaps.every(d => d.mount.ref === d.ref && typeof d.mount.group_best_h === 'number')).toBe(true)
   const empty = await c.view3dScene({ board_id: b.board_id, rail, region_mm: { x0: -50, y0: -50, x1: -40, y1: -40 } })
   expect(empty.empty_reason).toBeTruthy(); expect(empty.layers).toEqual([])
   const g = await c.gndCombined(b.board_id, [job_id])

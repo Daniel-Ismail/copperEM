@@ -50,3 +50,11 @@ test('jTexels: colormap colour per cell, neutral grey where there is no data', (
   expect(Array.from(tex.slice(4, 8))).toEqual(Array.from(COLORMAPS.turbo.slice(255 * 4, 256 * 4)))
   expect(Array.from(tex.slice(8, 12))).toEqual([0x8a, 0x92, 0x9c, 255])
 })
+
+test('jScale: the scale mode is the Board tab\'s (percentile by default)', () => {
+  const v = Float32Array.from([1, 2, 3, 10])
+  expect(jScale([v], 10)!.toT(2)).toBe(jScale([v], 10, 'percentile')!.toT(2))
+  const lin = jScale([v], 10, 'linear')!
+  expect(lin.toT(2)).toBeCloseTo(1 / 9, 6) // (2 - 1) / (10 - 1)
+  expect(lin.toT(10)).toBe(1)
+})

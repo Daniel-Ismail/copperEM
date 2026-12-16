@@ -273,10 +273,16 @@ export interface SceneViaSegment {
   limit_a: number | null
 }
 export interface SceneVia { name: string; net: string; at_mm: [number, number]; drill_mm: number; segments: SceneViaSegment[] }
+/** A scene decap's mount record: the `pdn.run` record plus its group's best part over the whole rail. */
+export interface SceneMount extends MountRecord {
+  /** the lowest `mount_h` of the group's parts with no `error`, over the whole rail (not only the region); `null` for
+   * none. Absent from an older engine: the app then grades against the group's best in the region. */
+  group_best_h?: number | null
+}
 export interface SceneDecap {
   ref: string
   pads: { number: string; net: string; layers: string[]; rings: [number, number][][] }[]
-  mount: MountRecord
+  mount: SceneMount
 }
 export interface DcStatus {
   converged: boolean

@@ -1,6 +1,6 @@
 // Colours of the 3D view: existing theme tokens only (theme/tokens.css), the shared board colormaps and their
 // nonlinear (percentile) % mapping (board/colormaps.ts scaleValues, the Board tab's default scale).
-import { scaleValues, type ScaleResult } from '../board/colormaps'
+import { scaleValues, type ScaleMode, type ScaleResult } from '../board/colormaps'
 
 /** tokens.css values (three.js needs the colours themselves, not CSS variables); colors.test.ts checks they match. */
 export const THEME = {
@@ -38,11 +38,11 @@ export function loopColor(l: number, groupBest: number): LoopGrade {
 }
 
 /**
- * One |J| scale for every drawn map (rail and return together, so they compare directly): the percentile mapping of
- * the pooled finite values capped at `jMax` (A/mm), with `jMax` itself the top (t = 1, values above it too). `null`
- * when no map has a value.
+ * One |J| scale for every drawn map (rail and return together, so they compare directly): the Board tab's `mode`
+ * mapping (percentile by default) of the pooled finite values capped at `jMax` (A/mm), with `jMax` itself the top
+ * (t = 1, values above it too). `null` when no map has a value.
  */
-export function jScale(maps: ArrayLike<number>[], jMax: number): ScaleResult | null {
+export function jScale(maps: ArrayLike<number>[], jMax: number, mode: ScaleMode = 'percentile'): ScaleResult | null {
   if (!(jMax > 0) || !Number.isFinite(jMax)) return null
   let n = 0
   for (const m of maps) for (let i = 0; i < m.length; i++) if (Number.isFinite(m[i])) n++
@@ -51,7 +51,7 @@ export function jScale(maps: ArrayLike<number>[], jMax: number): ScaleResult | n
   let k = 0
   for (const m of maps) for (let i = 0; i < m.length; i++) if (Number.isFinite(m[i])) pooled[k++] = Math.min(m[i], jMax)
   pooled[k] = jMax
-  const base = scaleValues(pooled, 'percentile')
+  const base = scaleValues(pooled, mode)
   const toT = (x: number) => (!Number.isFinite(x) ? NaN : x >= jMax ? 1 : base.toT(x))
   return { ...base, hi: jMax, toT }
 }
