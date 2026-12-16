@@ -2,30 +2,54 @@
 
 The same code gives slightly different floats on another CPU/OS/numpy build: np.logspace differs in the
 last ulp, and the iterative DC solve (AMG-preconditioned CG) sums in a different order, which moved band_v
-by 1.3e-12 relative on GitHub's Windows runner. Floats are therefore compared to 1e-9 relative: 32 pV on
-a 32 mV drop, six orders below the displayed precision, while any real change of the physics or the
-switch-off path shows up far above it. Everything else (keys, lengths, strings, ints, None, bools) must
-match exactly.
+by 1.3e-12 relative and turned a via current of exactly 0 A into 2e-15 A on GitHub's Windows runner.
+
+So floats are compared to 1e-9 relative, with an absolute floor of 1e-9 times the largest value of the
+same field anywhere in the golden (e.g. the largest via current_a for any via current). That is 32 pV on
+a 32 mV drop and ~1 nA next to amp-level via currents: six or more orders below displayed precision,
+while a real change of the physics or of the switch-off path shows up far above it. Each field is scaled
+by itself, so a small quantity is never hidden behind a large one. Everything else (keys, lengths,
+strings, ints, None, bools) must match exactly.
 """
 import math
 
 RTOL = 1e-9
 
 
-def assert_same_numbers(got, want, path="$"):
-    if isinstance(want, float) or (isinstance(got, float) and isinstance(want, int) and not isinstance(want, bool)):
-        assert isinstance(got, (int, float)) and not isinstance(got, bool), f"{path}: {got!r} != {want!r}"
+def _is_num(x):
+    return isinstance(x, (int, float)) and not isinstance(x, bool)
+
+
+def _field_scales(want, field="$", out=None):
+    """Largest |float| per field name (the last dict key on the path; list indices don't count)."""
+    out = {} if out is None else out
+    if isinstance(want, dict):
+        for k, v in want.items():
+            _field_scales(v, k, out)
+    elif isinstance(want, list):
+        for v in want:
+            _field_scales(v, field, out)
+    elif isinstance(want, float) and math.isfinite(want):
+        out[field] = max(out.get(field, 0.0), abs(want))
+    return out
+
+
+def assert_same_numbers(got, want, path="$", _field="$", _scales=None):
+    scales = _field_scales(want, _field) if _scales is None else _scales
+    if isinstance(want, float) or (isinstance(got, float) and _is_num(want)):
+        assert _is_num(got), f"{path}: {got!r} != {want!r}"
         if math.isnan(want):
             assert math.isnan(got), f"{path}: {got!r} != nan"
         else:
-            assert math.isclose(got, want, rel_tol=RTOL, abs_tol=0.0), f"{path}: {got!r} != {want!r}"
+            floor = RTOL * scales.get(_field, 0.0)
+            assert math.isclose(got, want, rel_tol=RTOL, abs_tol=floor), f"{path}: {got!r} != {want!r}"
     elif isinstance(want, dict):
         assert isinstance(got, dict) and set(got) == set(want), f"{path}: keys {sorted(got)} != {sorted(want)}"
         for k in want:
-            assert_same_numbers(got[k], want[k], f"{path}.{k}")
+            assert_same_numbers(got[k], want[k], f"{path}.{k}", k, scales)
     elif isinstance(want, list):
         assert isinstance(got, list) and len(got) == len(want), f"{path}: length {len(got)} != {len(want)}"
         for i, (g, w) in enumerate(zip(got, want)):
-            assert_same_numbers(g, w, f"{path}[{i}]")
+            assert_same_numbers(g, w, f"{path}[{i}]", _field, scales)
     else:
         assert got == want and type(got) is type(want), f"{path}: {got!r} != {want!r}"
