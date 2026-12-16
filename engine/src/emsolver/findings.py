@@ -237,10 +237,16 @@ def _gnd_rise(board: Board, spec: RailSpec, r: DcResult, ret: ReturnResult,
 COMBINED_SHARE = 0.5  # GND-RISE-COMBINED from this share of the rail's budget
 
 
-def gnd_combined_findings(board: Board, ref_net: str, rails: list[dict], load_rise_v: dict[str, float]) -> list[Finding]:
+def gnd_combined_findings(board: Board, ref_net: str, rails: list[dict], load_rise_v: dict[str, float],
+                          included: list[str], skipped: list[dict]) -> list[Finding]:
     """GND-RISE-COMBINED (warn) for each load of each rail in `rails` ({"rail", "budget_v", "loads": [ref]}) whose
-    combined rise from all included rails is above COMBINED_SHARE of that rail's budget. Information only: it is
-    returned by dc.gnd_combined and is never part of a rail's findings or verdict."""
+    combined rise from all included rails is above COMBINED_SHARE of that rail's budget. The why names the rails
+    added together (`included`) and those left out (`skipped`: {"rail", "reason"}), spec 6.2. Information only: it
+    is returned by dc.gnd_combined and is never part of a rail's findings or verdict."""
+    which = f"the rails {', '.join(included)} drawing their currents at once" if len(included) > 1 else \
+        f"rail {', '.join(included)} alone"
+    left = (f" {', '.join(dict.fromkeys(s['rail'] for s in skipped))} left out (see the skipped reasons), so the "
+            "real combined rise may be higher.") if skipped else ""
     items = []
     for r in rails:
         budget = r["budget_v"]
@@ -249,8 +255,8 @@ def gnd_combined_findings(board: Board, ref_net: str, rails: list[dict], load_ri
             if rise is None or not math.isfinite(rise) or rise <= COMBINED_SHARE * budget:
                 continue
             pad = next((p for p in board.pads if p.ref == ref and p.net == ref_net), None)
-            why = (f"With every included rail drawing its current at once, {ref} sees {eng(rise, 'V')} of {ref_net} "
-                   f"rise, {rise / budget * 100:.0f} % of the {eng(budget, 'V')} budget of rail {r['rail']}. This is "
+            why = (f"With {which}, {ref} sees {eng(rise, 'V')} of {ref_net} rise above its own source, "
+                   f"{rise / budget * 100:.0f} % of the {eng(budget, 'V')} budget of rail {r['rail']}.{left} This is "
                    f"for information: the rail's own budget counts only its own return.")
             fix = (f"If these rails really load together, add {ref_net} vias near {ref} / widen the shared "
                    f"{ref_net} path.")

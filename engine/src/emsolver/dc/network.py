@@ -90,6 +90,10 @@ class DcSolution:
     iterations: int = 0  # CG iterations (0 = direct solve)
     i_source: float = 0.0  # current delivered by the source, A (from the solved potentials)
     vias: list[ViaSegment] = field(default_factory=list)
+    # per layer (ny, nx): the signed x / y components behind `j` (j = hypot(jx, jy)), A/m, in the direction of
+    # falling potential; superposition of several solves adds these, not `j`
+    jx: list[np.ndarray] = field(default_factory=list)
+    jy: list[np.ndarray] = field(default_factory=list)
 
     @property
     def via_current_max(self) -> float:
@@ -391,7 +395,7 @@ def solve_dc_once(board: Board, rail: Rail, h: float, sigma_scale: float = 1.0,
     # I_face / L_face; a cell takes the flux-weighted mean over its two x faces and two y faces
     u = u_red[inv]
     i_link = gl * (u[a] - u[b])
-    j_maps = []
+    j_maps, jx_maps, jy_maps = [], [], []
     off_l = 0
     for li, g in enumerate(grids):
         jxy = []
@@ -408,8 +412,13 @@ def solve_dc_once(board: Board, rail: Rail, h: float, sigma_scale: float = 1.0,
                 l_sum[sl] += length
             jxy.append(np.divide(i_sum, l_sum, out=np.zeros_like(i_sum), where=l_sum > 0))
         jm = np.hypot(*jxy)
-        jm[node_index[li] < 0] = 0.0
+        off_node = node_index[li] < 0
+        jm[off_node] = 0.0
+        for comp in jxy:
+            comp[off_node] = 0.0
         j_maps.append(jm)
+        jx_maps.append(jxy[0])
+        jy_maps.append(jxy[1])
     i_via = i_link[n_inplane + n_extra:]
     via_live = np.isfinite(i_via)  # NaN: both ends on a dropped island
     via_currents = np.where(via_live, i_via, 0.0)
@@ -417,7 +426,7 @@ def solve_dc_once(board: Board, rail: Rail, h: float, sigma_scale: float = 1.0,
             for (name, x, y, fl, tl), c, ok in zip(att.barrel_info, via_currents, via_live)]
 
     return DcSolution(grids, v, node_index, j_maps, via_currents, max_drop, load_drops, warnings, h, v_s, pad_drops,
-                      iterations, i_source, vias)
+                      iterations, i_source, vias, jx_maps, jy_maps)
 
 
 def _reduced(uniq: np.ndarray, gid: int) -> int:

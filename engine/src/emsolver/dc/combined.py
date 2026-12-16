@@ -1,44 +1,65 @@
 """Combined GND rise of several rails that return through the same reference net (information only).
 
-Every rail's return is a linear network, so the rise of all rails together is the sum of the rails' rises. The
-sum is taken on potentials (resampled by bilinear interpolation onto the finest grid among the inputs), and the
-current density is recomputed from the summed potential: summing |J| would ignore the direction of the currents.
-Nothing here enters a rail's budget or verdict (a rail's budget uses only its own return).
+Every rail's return is a linear network driven by current injections (its loads in, its source out), so the
+returns of all rails together are the sum of the rails' returns. Each solve, though, holds its own source's
+reference pads at 0 V: rises taken from different 0 V references do not add. The potentials are therefore summed in
+one common gauge, Phi = sum of the rails' rises (each resampled by bilinear interpolation onto the finest grid among
+the inputs), and a load of rail k reports Phi at its pads minus the mean Phi over rail k's own source pads. With one
+shared source that is the plain sum of the rises. Caveat: each solve ties its own source's pads together (one
+equipotential terminal), so the superposition is exact only while a source's reference pads are local (one part,
+close together); pads of one source spread far apart are shorted in every solve.
+
+The current density adds by its signed components (the solver's own face currents, terminal-edge correction
+included, DcSolution.jx / jy), resampled the same way; |J| is taken after the sum. Nothing here enters a rail's
+budget or verdict (a rail's budget uses only its own return).
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
 from ..model import Board
 from .grid import LayerGrid
-from .network import MIN_FACE, _pad_cells, rho_at
+from .network import _pad_cells
 from .return_net import ReturnResult
 
 
 @dataclass
 class Combined:
-    load_rise_v: dict[str, float]  # per load ref of every included rail: worst combined rise at its pads, V
+    load_rise_v: dict[str, float]  # per load ref of every included rail: worst combined rise above its own rail's source, V
     grids: list[LayerGrid]  # the finest grid among the inputs, one per layer
-    j: list[np.ndarray]  # per layer (ny, nx): current per unit copper width of the combined return, A/m
+    j: list[np.ndarray]  # per layer (ny, nx): |current per unit copper width| of the combined return, A/m
     included: list[str]  # the rails (keys of the input) that were combined, in input order
+    rise: list[np.ndarray]  # per layer (ny, nx): combined rise above `ref_part`'s source pads, V; NaN off copper
+    ref_part: str  # the first included rail's source: the 0 V of `rise`
 
     @property
     def grid(self) -> LayerGrid:
         return self.grids[0]
 
 
-def _rise_maps(res: ReturnResult) -> dict[str, np.ndarray]:
-    """Per layer (ny, nx) rise above the source's 0 V, V; NaN where there is no node or no live copper."""
+def compact(res: ReturnResult) -> ReturnResult:
+    """`res` with only what combine_returns reads: node potentials, node index, grid geometry, jx / jy, and the
+    terminals (net, source, loads). The |J| map, via results and cell coverage / face arrays are dropped; the kept
+    arrays are shared with `res`, not copied."""
     s = res.dc.solution
-    out = {}
-    for g, idx in zip(s.grids, s.node_index):
-        m = np.full(idx.shape, np.nan)
+    grids = [LayerGrid(g.layer, g.x0, g.y0, g.h, g.nx, g.ny, np.zeros((0, 0), np.float32)) for g in s.grids]
+    sol = replace(s, grids=grids, j=[], via_currents=np.zeros(0), vias=[], warnings=[])
+    return replace(res, dc=replace(res.dc, solution=sol, warnings=[], history=[]))
+
+
+def _maps(res: ReturnResult) -> list[tuple[np.ndarray, np.ndarray, np.ndarray]]:
+    """Per layer (rise above the solve's own source, jx, jy), each (ny, nx); NaN where there is no node."""
+    s = res.dc.solution
+    out = []
+    for li, idx in enumerate(s.node_index):
         ok = idx >= 0
-        m[ok] = s.v_source - s.v[idx[ok]]
-        out[g.layer] = m
+        rise = np.full(idx.shape, np.nan)
+        rise[ok] = s.v_source - s.v[idx[ok]]
+        jx, jy = (np.where(ok, c[li], np.nan) for c in (s.jx, s.jy))
+        out.append((rise, jx, jy))
     return out
 
 
@@ -65,32 +86,27 @@ def _resample(src: np.ndarray, sg: LayerGrid, dg: LayerGrid) -> np.ndarray:
     return np.divide(num, den, out=np.full(num.shape, np.nan), where=den > 0)
 
 
-def _current_density(g: LayerGrid, rise: np.ndarray, sigma_t: float) -> np.ndarray:
-    """|J| (A/m) per cell from the potential, as network.solve_dc_once does it: the link current is
-    sigma t L_face (u_a - u_b) / h, a cell takes the flux-weighted mean over its faces. (The solver's extra
-    conductance correction at terminal edges is not part of this: J next to a pad edge can differ slightly.)"""
-    ny, nx = rise.shape
-    jxy = []
-    for face, (a_sl, b_sl) in ((g.fx, ((slice(None), slice(None, -1)), (slice(None), slice(1, None)))),
-                               (g.fy, ((slice(None, -1), slice(None)), (slice(1, None), slice(None))))):
-        ua, ub = rise[a_sl], rise[b_sl]
-        m = np.isfinite(ua) & np.isfinite(ub) & (face >= MIN_FACE)
-        f = np.where(m, face.astype(np.float64), 0.0)
-        cur = np.where(m, sigma_t * f * (np.where(m, ua, 0.0) - np.where(m, ub, 0.0)), 0.0)
-        length = f * g.h
-        i_sum, l_sum = np.zeros((ny, nx)), np.zeros((ny, nx))
-        for sl in (a_sl, b_sl):
-            i_sum[sl] += cur
-            l_sum[sl] += length
-        jxy.append(np.divide(i_sum, l_sum, out=np.zeros_like(i_sum), where=l_sum > 0))
-    jm = np.hypot(*jxy)
-    jm[~np.isfinite(rise)] = 0.0
-    return jm
+def _pad_mean(board: Board, net: str, ref: str, layers: list[str], grids: list[LayerGrid], node_index: np.ndarray,
+              flat: np.ndarray, per_pad: bool) -> list[float]:
+    """Mean of `flat` over the cells of `ref`'s pads on `net`: one value per pad (per_pad) or one over all of them."""
+    cells = [_pad_cells(p, layers, grids, node_index) for p in board.pads if p.ref == ref and p.net == net]
+    groups = cells if per_pad else ([np.concatenate(cells)] if cells else [])
+    out = []
+    for ids in groups:
+        vals = flat[ids]
+        vals = vals[np.isfinite(vals)]
+        if len(vals):
+            out.append(float(vals.mean()))
+    return out
 
 
-def combine_returns(results: dict[str, ReturnResult], board: Board, temp_c: float = 20.0) -> Combined:
+def combine_returns(results: dict[str, ReturnResult], board: Board) -> Combined:
     """Combined rise of the returns in `results` (rail name -> its return; all on the same reference net).
-    Raises ValueError for no input or for returns on different nets."""
+
+    Reference convention: a load of rail k reports the summed potential at its pads minus the mean summed potential
+    over rail k's own source pads on the reference net (its own VRM's GND); `rise` is referred to the first rail's
+    source (`ref_part`). Raises ValueError for no input, returns on different nets, or a source without a pad on the
+    combined grid."""
     if not results:
         raise ValueError("no return results to combine")
     if len({r.net for r in results.values()}) != 1:
@@ -98,38 +114,34 @@ def combine_returns(results: dict[str, ReturnResult], board: Board, temp_c: floa
     net = next(iter(results.values())).net
     finest = min(results.values(), key=lambda r: r.dc.solution.h)
     fs = finest.dc.solution
-    rise = {g.layer: np.zeros((g.ny, g.nx)) for g in fs.grids}
-    maps = {name: _rise_maps(r) for name, r in results.items()}
-    for name, r in results.items():
-        for g in r.dc.solution.grids:
+    sums = {g.layer: [np.zeros((g.ny, g.nx)) for _ in range(3)] for g in fs.grids}  # phi, jx, jy
+    for r in results.values():
+        for g, maps in zip(r.dc.solution.grids, _maps(r)):
             dst = next((d for d in fs.grids if d.layer == g.layer), None)
             if dst is not None:
-                rise[g.layer] += np.nan_to_num(_resample(maps[name][g.layer], g, dst))
-    own = _rise_maps(finest)
-    for layer in rise:  # no node of the finest solve (or a dropped island) stays without a value
-        rise[layer][~np.isfinite(own[layer])] = np.nan
-    rho = rho_at(temp_c)
-    j = [_current_density(g, rise[g.layer], board.stackup.layer(g.layer).thickness / rho) for g in fs.grids]
+                for acc, m in zip(sums[g.layer], maps):
+                    acc += np.nan_to_num(_resample(m, g, dst))
+    off = [fs.node_index[li] < 0 for li in range(len(fs.grids))]  # no node of the finest solve: no value
+    phi = [np.where(o, np.nan, sums[g.layer][0]) for g, o in zip(fs.grids, off)]
+    j = [np.where(o, 0.0, np.hypot(sums[g.layer][1], sums[g.layer][2])) for g, o in zip(fs.grids, off)]
 
     flat = np.full(len(fs.v), np.nan)
-    for li, g in enumerate(fs.grids):
-        idx = fs.node_index[li]
-        ok = idx >= 0
-        flat[idx[ok]] = rise[g.layer][ok]
+    for li in range(len(fs.grids)):
+        ok = ~off[li]
+        flat[fs.node_index[li][ok]] = phi[li][ok]
     layers = [g.layer for g in fs.grids]
-    pad_rise: dict[tuple[str, str], float] = {}
-    for p in board.pads:
-        if p.net != net:
-            continue
-        ids = _pad_cells(p, layers, fs.grids, fs.node_index)
-        vals = flat[ids]
-        vals = vals[np.isfinite(vals)]
-        if len(vals):
-            pad_rise[(p.ref, p.number)] = float(vals.mean())
-    refs = dict.fromkeys(ref for r in results.values() for ref in r.load_rise_v)
-    loads = {}
-    for ref in refs:
-        rises = [v for (r, _), v in pad_rise.items() if r == ref]
-        if rises:  # a load with no pad on the net has no rise to report
-            loads[ref] = max(rises)
-    return Combined(loads, fs.grids, j, list(results))
+    src0: dict[str, float] = {}
+    for name, r in results.items():
+        m = _pad_mean(board, net, r.source_ref, layers, fs.grids, fs.node_index, flat, per_pad=False)
+        if not m:
+            raise ValueError(f"rail {name}: source {r.source_ref or '?'} has no pad on {net!r} on the combined grid")
+        src0[name] = m[0]
+    loads: dict[str, float] = {}
+    for name, r in results.items():
+        for ref in r.load_rise_v:
+            pads = _pad_mean(board, net, ref, layers, fs.grids, fs.node_index, flat, per_pad=True)
+            if pads:  # a load with no pad on the net has no rise to report
+                loads[ref] = max(loads.get(ref, -np.inf), max(pads) - src0[name])
+    first = next(iter(results))
+    rise = [p - src0[first] for p in phi]
+    return Combined(loads, fs.grids, j, list(results), rise, results[first].source_ref)

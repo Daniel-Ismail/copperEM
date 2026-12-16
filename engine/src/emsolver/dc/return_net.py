@@ -26,6 +26,7 @@ class ReturnResult:
     dc: DcResult  # solved as a rail on the reference net; via currents already in physical (return) direction
     load_rise_v: dict[str, float]  # per sink ref: worst GND rise at its reference pads, V (>= 0)
     pad_rise_v: dict[str, float]  # "U1.B2" -> V
+    source_ref: str = ""  # the part whose reference pads are this solve's 0 V
 
 
 def return_rail(board: Board, spec: RailSpec) -> tuple[Rail | None, str | None]:
@@ -53,7 +54,7 @@ def run_return(board: Board, spec: RailSpec, h0: float | None = None,
     vias = [replace(v, current=-v.current if v.current else 0.0) for v in sol.vias]
     sol = replace(sol, via_currents=-sol.via_currents + 0.0, vias=vias)
     dc = replace(dc, solution=sol, warnings=[_relabel(w, spec.ref_net) for w in dc.warnings])
-    return ReturnResult(spec.ref_net, dc, dict(sol.load_drops), dict(sol.pad_drops)), None
+    return ReturnResult(spec.ref_net, dc, dict(sol.load_drops), dict(sol.pad_drops), spec.source_ref), None
 
 
 def _relabel(w: str, ref_net: str) -> Note:

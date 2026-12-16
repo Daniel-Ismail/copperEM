@@ -9,6 +9,7 @@ Method reference: docs/rpc.md.
 from __future__ import annotations
 
 import base64
+import itertools
 import json
 import math
 import os
@@ -43,7 +44,7 @@ from .pipeline import DEFAULT_VRM, apply_decap_overrides, check_spec, rail_of
 from .report import assess, render_report
 from .project import (ProjectError, RailSpec, board_ref, load_project, project_to_dict, rail_spec_from_dict,
                       save_project)
-from .dc.combined import combine_returns
+from .dc.combined import combine_returns, compact
 from .dc.return_net import ReturnResult, run_return
 from .dc.run import DcResult, run_dc
 from .pdn import Decap, Vrm
@@ -172,6 +173,17 @@ class _DcJob:
     passed: bool | None  # the budget check of budget_mode
 
 
+@dataclass
+class _ReturnSnap:
+    """The latest DC job's return of one rail on one open board, kept outside the KEEP_RESULTS cache for
+    dc.gnd_combined (compact: see dc.combined.compact). Dropped by board.close."""
+    job_id: str
+    seq: int  # submission order of the job: a later job of the rail replaces this one
+    settings: dict
+    ret: ReturnResult | None
+    return_error: str | None
+
+
 class Server:
     def __init__(self, out: TextIO):
         self.out = out
@@ -181,7 +193,11 @@ class Server:
         self.boards_lock = threading.Lock()
         self.jobs: OrderedDict[str, Future] = OrderedDict()  # least recently finished or fetched first
         self.job_meta: dict[str, tuple[str, dict]] = {}  # job_id -> (board_id, rail settings); lives and dies with the job
-        self.gone: set[str] = set()  # ids of evicted jobs (a few bytes each), to tell them from typos
+        self.gone: dict[str, str] = {}  # evicted job id -> its rail net (a few bytes each), to tell them from typos
+        self.job_seq: dict[str, int] = {}  # job_id -> submission order; lives and dies with the job
+        self.seq = itertools.count()
+        # (board_id, rail net) -> the latest job's return, for dc.gnd_combined; only for open boards (boards_lock)
+        self.returns: dict[tuple[str, str], _ReturnSnap] = {}
         self.jobs_lock = threading.Lock()
         self.pool = ThreadPoolExecutor(max_workers=4)  # requests
         self.job_pool = ThreadPoolExecutor(max_workers=2)  # long solves: separate, so waits cannot starve them
@@ -268,6 +284,8 @@ class Server:
             closed = self.boards.pop(bid, None) is not None
             if closed:
                 self.closed.add(bid)
+            for key in [k for k in self.returns if k[0] == bid]:
+                del self.returns[key]
         return {"closed": closed}
 
     def m_project_open(self, params: dict) -> dict:
@@ -329,6 +347,7 @@ class Server:
         b = self.board(params)
         spec = self.spec(b, params)  # setup errors come back on this call, not later
         job_id = uuid.uuid4().hex[:12]
+        board_id, seq = params["board_id"], next(self.seq)
 
         def work():
             def progress(phase):
@@ -365,13 +384,16 @@ class Server:
                 findings = []
                 notes.append(_findings_unavailable(e))
             mode, totals = budget_mode(spec), load_totals(spec, r, ret)
+            self._keep_return(board_id, _ReturnSnap(job_id, seq, spec.settings(), compact(ret) if ret else None,
+                                                    return_error))
             return _DcJob(r, findings, limits, list(dict.fromkeys(notes)), ret, return_error, ret_limits, ret_notes,
                           mode, totals, budget_passed(r, mode, totals))
 
         fut = self.job_pool.submit(work)
         with self.jobs_lock:
             self.jobs[job_id] = fut
-            self.job_meta[job_id] = (params["board_id"], spec.settings())
+            self.job_meta[job_id] = (board_id, spec.settings())
+            self.job_seq[job_id] = seq
         fut.add_done_callback(lambda _: self._used(job_id))  # after registering: may run right here
         return {"job_id": job_id}
 
@@ -384,8 +406,9 @@ class Server:
             done = [j for j, f in self.jobs.items() if f.done()]
             for j in done[:max(0, len(done) - KEEP_RESULTS)]:
                 del self.jobs[j]
-                self.job_meta.pop(j, None)
-                self.gone.add(j)
+                meta = self.job_meta.pop(j, None)
+                self.job_seq.pop(j, None)
+                self.gone[j] = meta[1].get("net", "") if meta else ""
 
     def m_dc_result(self, params: dict) -> dict:
         job_id = _need(params, "job_id")
@@ -416,49 +439,79 @@ class Server:
                 "budget_mode": job.budget_mode,
                 "load_total_v": job.load_total_v}
 
+    def _keep_return(self, board_id: str, snap: _ReturnSnap) -> None:
+        """Keep `snap` as its rail's latest return on `board_id`, unless the board was closed or a later job of the
+        rail already finished."""
+        with self.boards_lock:
+            if board_id not in self.boards:
+                return
+            key = (board_id, snap.settings["net"])
+            cur = self.returns.get(key)
+            if cur is None or cur.seq < snap.seq:
+                self.returns[key] = snap
+
     def m_dc_gnd_combined(self, params: dict) -> dict:
-        """Combined GND rise of the returns of several kept DC jobs (information only, never in a verdict)."""
+        """Combined GND rise of the returns of several DC jobs (information only, never in a verdict). A job is read
+        from the kept results while it is there, else from its rail's latest return (kept per open board)."""
         b = self.board(params)
+        bid = params["board_id"]
         job_ids = _need(params, "job_ids", list)
-        picked: list[tuple[str, dict, _DcJob]] = []  # (job_id, rail settings, job) of the jobs that can be combined
+        if not all(isinstance(j, str) for j in job_ids):
+            raise RpcError(INVALID_PARAMS, "parameter 'job_ids' must hold strings")
+        cands: list[tuple[str, _ReturnSnap, str]] = []  # (job_id, its return, its board) in input order
         skipped: list[dict] = []
         for job_id in dict.fromkeys(job_ids):
-            if not isinstance(job_id, str):
-                raise RpcError(INVALID_PARAMS, "parameter 'job_ids' must hold strings")
             with self.jobs_lock:
-                fut, meta = self.jobs.get(job_id), self.job_meta.get(job_id)
-                if fut is None and job_id in self.gone:
-                    raise RpcError(RESULT_GONE, f"job {job_id!r}: result no longer available; run again")
-            if fut is None:
-                raise RpcError(INVALID_PARAMS, f"unknown job_id {job_id!r}")
-            job: _DcJob = fut.result()
-            self._used(job_id)
-            settings = meta[1] if meta else {}
-            rail = settings.get("net", job_id)
-            if meta and meta[0] != params["board_id"]:
-                skipped.append({"rail": rail, "reason": "the job belongs to another board"})
-            elif job.ret is None:
-                skipped.append({"rail": rail, "reason": f"no GND return result: {job.return_error or 'not solved'}"})
-            elif picked and job.ret.net != picked[0][2].ret.net:
-                skipped.append({"rail": rail, "reason": f"returns through '{job.ret.net}', not '{picked[0][2].ret.net}': "
-                                                        "rails on different reference nets are not combined"})
-            elif picked and settings.get("temp_c") != picked[0][1].get("temp_c"):
-                skipped.append({"rail": rail, "reason": "solved at a different copper temperature than the first job"})
-            elif any(p[1].get("net") == rail for p in picked):
-                skipped.append({"rail": rail, "reason": "the same rail is already included (one job per rail)"})
+                fut, meta, seq = self.jobs.get(job_id), self.job_meta.get(job_id), self.job_seq.get(job_id)
+                gone_rail = self.gone.get(job_id)
+            if fut is not None and meta is not None:
+                try:
+                    job: _DcJob = fut.result()
+                except Exception as e:  # noqa: BLE001 - a failed job is named, the others still combine
+                    skipped.append({"rail": meta[1].get("net", job_id), "reason": f"DC job failed: {e}"})
+                    continue
+                cands.append((job_id, _ReturnSnap(job_id, seq, meta[1], job.ret, job.return_error), meta[0]))
+                continue
+            with self.boards_lock:
+                hit = next(((k[0], v) for k, v in self.returns.items() if v.job_id == job_id), None)
+            if hit is not None:
+                cands.append((job_id, hit[1], hit[0]))
+            elif gone_rail is not None:
+                skipped.append({"rail": gone_rail or job_id, "reason": "result evicted: run DC again"})
             else:
-                picked.append((job_id, settings, job))
+                skipped.append({"rail": job_id, "reason": "unknown job id"})
+        latest: dict[str, int] = {}  # rail net -> seq of its most recent job given (this board)
+        for _, snap, board_id in cands:
+            if board_id == bid:
+                latest[snap.settings["net"]] = max(latest.get(snap.settings["net"], -1), snap.seq)
+        picked: list[_ReturnSnap] = []
+        for job_id, snap, board_id in cands:
+            st, rail = snap.settings, snap.settings["net"]
+            if board_id != bid:
+                skipped.append({"rail": rail, "reason": "the job belongs to another board"})
+            elif snap.seq != latest[rail]:
+                skipped.append({"rail": rail, "reason": "superseded by a more recent job of this rail"})
+            elif snap.ret is None:
+                skipped.append({"rail": rail, "reason": f"no GND return result: {snap.return_error or 'not solved'}"})
+            elif picked and snap.ret.net != picked[0].ret.net:
+                skipped.append({"rail": rail, "reason": f"returns through '{snap.ret.net}', not '{picked[0].ret.net}': "
+                                                        "rails on different reference nets are not combined"})
+            elif picked and st["temp_c"] != picked[0].settings["temp_c"]:
+                skipped.append({"rail": rail, "reason": "solved at a different copper temperature than the first job"})
+            else:
+                picked.append(snap)
         if not picked:
             return {"included": [], "skipped": skipped, "load_rise_v": {}, "grid": None, "j_a_per_mm": [],
-                    "findings": []}
-        rails = [p[1].get("net", p[0]) for p in picked]
-        comb = combine_returns({r: p[2].ret for r, p in zip(rails, picked)}, b, picked[0][1].get("temp_c", 20.0))
-        ref_net = picked[0][2].ret.net
-        budgets = [{"rail": r, "budget_v": p[1]["voltage"] * p[1]["budget_pct"] / 100, "loads": list(p[2].ret.load_rise_v)}
-                   for r, p in zip(rails, picked)] if all("voltage" in p[1] for p in picked) else []
-        findings = [f.to_dict() for f in gnd_combined_findings(b, ref_net, budgets, comb.load_rise_v)]
+                    "rise_mv": [], "ref_part": None, "findings": []}
+        comb = combine_returns({p.settings["net"]: p.ret for p in picked}, b)
+        budgets = [{"rail": p.settings["net"], "budget_v": p.settings["voltage"] * p.settings["budget_pct"] / 100,
+                    "loads": list(p.ret.load_rise_v)} for p in picked]
+        findings = [f.to_dict() for f in gnd_combined_findings(b, picked[0].ret.net, budgets, comb.load_rise_v,
+                                                               comb.included, skipped)]
         return {"included": comb.included, "skipped": skipped, "load_rise_v": comb.load_rise_v, "grid": _grid(comb),
-                "j_a_per_mm": [_b64(j * 1e-3) for j in comb.j], "findings": findings}
+                "j_a_per_mm": [_b64(j * 1e-3) for j in comb.j],
+                "rise_mv": [_b64(r * 1e3) for r in comb.rise], "ref_part": comb.ref_part,
+                "findings": findings}
 
     def _pdn(self, b: Board, spec: RailSpec) -> tuple[PdnResult, list[Decap]]:
         decaps, vrm = _pdn_models(b, spec)
