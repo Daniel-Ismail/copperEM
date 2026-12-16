@@ -1,0 +1,146 @@
+{
+ "schema": 1,
+ "note": "Decap mounting-inductance reference cases (spec 6.4). Written by tools/fasthenry/make_cases.py; do not edit by hand.",
+ "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 6 mm meshed at 0.05 mm",
+ "tolerance": 0.2,
+ "cases": [
+  {
+   "geometry": {
+    "pad_pitch_mm": 1.0,
+    "pad_len_mm": 0.6,
+    "pad_w_mm": 0.6,
+    "escape_w_mm": 0.25,
+    "via_drill_mm": 0.3,
+    "plating_mm": 0.025,
+    "antipad_mm": 0.8,
+    "top_t_mm": 0.035,
+    "plane_t_mm": 0.035,
+    "vias_per_pad": 1,
+    "via_pitch_mm": 0.0,
+    "near": "ret",
+    "name": "via_in_pad",
+    "escape_mm": 0.0,
+    "depth_mm": 0.1,
+    "cavity_mm": 0.075
+   },
+   "reference_h": 2.5977588121345344e-10,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/via_in_pad.inp"
+  },
+  {
+   "geometry": {
+    "pad_pitch_mm": 1.0,
+    "pad_len_mm": 0.6,
+    "pad_w_mm": 0.6,
+    "escape_w_mm": 0.25,
+    "via_drill_mm": 0.3,
+    "plating_mm": 0.025,
+    "antipad_mm": 0.8,
+    "top_t_mm": 0.035,
+    "plane_t_mm": 0.035,
+    "vias_per_pad": 1,
+    "via_pitch_mm": 0.0,
+    "near": "ret",
+    "name": "short_escape",
+    "escape_mm": 0.5,
+    "depth_mm": 0.1,
+    "cavity_mm": 0.075
+   },
+   "reference_h": 6.631906901167733e-10,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/short_escape.inp"
+  },
+  {
+   "geometry": {
+    "pad_pitch_mm": 1.0,
+    "pad_len_mm": 0.6,
+    "pad_w_mm": 0.6,
+    "escape_w_mm": 0.25,
+    "via_drill_mm": 0.3,
+    "plating_mm": 0.025,
+    "antipad_mm": 0.8,
+    "top_t_mm": 0.035,
+    "plane_t_mm": 0.035,
+    "vias_per_pad": 1,
+    "via_pitch_mm": 0.0,
+    "near": "ret",
+    "name": "long_escape",
+    "escape_mm": 2.0,
+    "depth_mm": 0.1,
+    "cavity_mm": 0.075
+   },
+   "reference_h": 1.4951047185041267e-09,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/long_escape.inp"
+  },
+  {
+   "geometry": {
+    "pad_pitch_mm": 1.0,
+    "pad_len_mm": 0.6,
+    "pad_w_mm": 0.6,
+    "escape_w_mm": 0.25,
+    "via_drill_mm": 0.3,
+    "plating_mm": 0.025,
+    "antipad_mm": 0.8,
+    "top_t_mm": 0.035,
+    "plane_t_mm": 0.035,
+    "vias_per_pad": 1,
+    "via_pitch_mm": 0.0,
+    "near": "ret",
+    "name": "via_in_pad_thick",
+    "escape_mm": 0.0,
+    "depth_mm": 0.2,
+    "cavity_mm": 1.0
+   },
+   "reference_h": 9.698090541810335e-10,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/via_in_pad_thick.inp"
+  },
+  {
+   "geometry": {
+    "pad_pitch_mm": 1.0,
+    "pad_len_mm": 0.6,
+    "pad_w_mm": 0.6,
+    "escape_w_mm": 0.25,
+    "via_drill_mm": 0.3,
+    "plating_mm": 0.025,
+    "antipad_mm": 0.8,
+    "top_t_mm": 0.035,
+    "plane_t_mm": 0.035,
+    "vias_per_pad": 1,
+    "via_pitch_mm": 0.0,
+    "near": "ret",
+    "name": "short_escape_thick",
+    "escape_mm": 0.5,
+    "depth_mm": 0.2,
+    "cavity_mm": 1.0
+   },
+   "reference_h": 1.9536587574416337e-09,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/short_escape_thick.inp"
+  },
+  {
+   "geometry": {
+    "pad_pitch_mm": 1.0,
+    "pad_len_mm": 0.6,
+    "pad_w_mm": 0.6,
+    "escape_w_mm": 0.25,
+    "via_drill_mm": 0.3,
+    "plating_mm": 0.025,
+    "antipad_mm": 0.8,
+    "top_t_mm": 0.035,
+    "plane_t_mm": 0.035,
+    "vias_per_pad": 2,
+    "via_pitch_mm": 0.7,
+    "near": "ret",
+    "name": "two_vias_short_escape",
+    "escape_mm": 0.5,
+    "depth_mm": 0.1,
+    "cavity_mm": 0.075
+   },
+   "reference_h": 5.660170480625857e-10,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/two_vias_short_escape.inp"
+  }
+ ]
+}

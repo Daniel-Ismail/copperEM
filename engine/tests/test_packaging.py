@@ -59,3 +59,15 @@ def test_manifest_records_hashes_and_installed_versions(tmp_path, monkeypatch):
     assert list(d["dependencies"].items()) == [("numpy", "2.3.5"), ("pyamg", "5.3.0"), ("pyinstaller", "6.17.0"),
                                                ("scipy", "1.16.3"), ("Shapely", "2.1.2")]
     assert d["python"].count(".") == 2
+
+
+def test_pyinstaller_ships_the_package_data_files():
+    """Files the engine reads with importlib.resources (mount_l_cases.json) go into the frozen sidecar."""
+    import os
+
+    args = bs.pyinstaller_args(Path("/tmp/work"))
+    added = [args[i + 1] for i, a in enumerate(args) if a == "--add-data"]
+    assert added == [f"{bs.SRC / src}{os.pathsep}{dest}" for src, dest in bs.DATA]
+    for src, dest in bs.DATA:
+        assert (bs.SRC / src).is_file()
+        assert Path(src).parent.as_posix() == dest  # same place inside the bundle as in the package

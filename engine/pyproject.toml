@@ -17,3 +17,6 @@ emsolver = "emsolver.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+"emsolver.pdn" = ["mount_l_cases.json"]

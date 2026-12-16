@@ -1,5 +1,15 @@
-"""Decap mounting geometry (spec 6.4): from each pad of a decap, the copper path to the vias that reach its plane,
-and the depths of the plane pair below the mounting layer. The closed-form loop inductance built on it is Task 6.
+"""Decap mounting geometry and inductance (spec 6.4): from each pad of a decap, the copper path to the vias that
+reach its plane, the depths of the plane pair below the mounting layer (mount_geometry), and the closed-form loop
+inductance built on it (mount_inductance), checked against FastHenry 3D solves (mount_l_validated).
+
+Inductance sources (details in mount_inductance and microstrip_l_per_m):
+- surface loop: air-microstrip inductance per length, E. O. Hammerstad, "Equations for Microstrip Circuit Design",
+  Proc. 5th European Microwave Conf., 1975 (after H. A. Wheeler, 1965);
+- via pairs: (mu0 h / pi) ln(s / r) and its multi-via form with mutual terms, as used for bypass-capacitor mounting
+  inductance by I. Novak (DesignCon papers; "Inductance of Bypass Capacitors", Quiet Power column) and
+  M. Swaminathan & A. E. Engin, Power Integrity Modeling and Design for Semiconductors and Systems, Prentice Hall,
+  2007 (decoupling-capacitor mounting); partial-inductance basis: C. R. Paul, Inductance: Loop and Partial, 2010.
+- references: tools/fasthenry (FastHenry 3.0.1), cases in mount_l_cases.json, table in validation/README.md.
 
 Search rule. From each pad, walk the tracks and arcs of the pad's net on the pad's layer that touch it, and stop at
 the first via or plated hole whose span includes both the pad's layer and the target plane layer (the rail plane for
@@ -23,16 +33,21 @@ down, Stackup.z_top / z_mid), each point at the mid-plane of its copper layer.
 
 from __future__ import annotations
 
+import functools
 import heapq
 import itertools
+import json
 import math
 from dataclasses import dataclass
+from importlib import resources
 
+import numpy as np
 import shapely
 from shapely import STRtree
 from shapely.geometry import LineString, Point, Polygon
 
 from ..arcs import arc_points
+from ..constants import MU0, PLATING_DEFAULT_M
 from ..geometry import _shapes, pad_polygon
 from ..model import Board, Pad, Stackup
 
@@ -52,6 +67,9 @@ class PadMount:
     holes: tuple[str, ...]  # plated pads ("REF.NUM") reaching the target plane layer, used as vias, nearest first
     path_mm: tuple[tuple[float, float, float], ...]  # pad centre -> via -> plane z (mm, z down from the board top)
     escapes_m: tuple[float, ...]  # per target, parallel to vias + holes in that order (vias first, then holes)
+    # per target, parallel to escapes_m: (x, y, barrel radius) in m, radius = drill / 2 + PLATING_DEFAULT_M
+    targets_m: tuple[tuple[float, float, float], ...] = ()
+    pad_w_m: float = 0.0  # pad width across the part's pad-to-pad axis (the width of the loop under the body)
 
 
 @dataclass(frozen=True)
@@ -278,11 +296,13 @@ def _pad_mount(board: Board, pad: Pad, other: Pad, layer: str, plane: str) -> tu
     st = board.stackup
     name = f"{pad.ref}.{pad.number}"
     z_side, z_plane = z_mid_mm(st, layer), z_mid_mm(st, plane)
+    axis = (pad.center[0] - other.center[0], pad.center[1] - other.center[1])
+    pad_w = _width_across(pad_polygon(pad), axis) if math.hypot(*axis) > 0 else min(pad.size)
     if layer == plane:  # mounted on the plane layer itself: connected if the pad touches a fill of its net
         poly = pad_polygon(pad)
         if any(fill.distance(poly) <= SNAP_M for fill in _fills(board, layer, pad.net)):
             x, y = pad.center[0] * 1e3, pad.center[1] * 1e3
-            return PadMount(name, pad.net, 0.0, min(pad.size), (), (), ((x, y, z_side),), ()), None
+            return PadMount(name, pad.net, 0.0, min(pad.size), (), (), ((x, y, z_side),), (), (), pad_w), None
         return None, f"not locally connected: no via to {plane} within 10 mm of {name}"
     found = _search(board, pad, other, layer, plane)
     if not found:
@@ -299,8 +319,12 @@ def _pad_mount(board: Board, pad: Pad, other: Pad, layer: str, plane: str) -> tu
             pts.append(p)
     path = [(x * 1e3, y * 1e3, z_side) for x, y in pts]
     path.append((path[-1][0], path[-1][1], z_plane))
+    holes = {f"{p.ref}.{p.number}": p for p in board.pads if p.drill > 0}
+    barrels = [(board.vias[k[1]].center, board.vias[k[1]].drill) for k in via_keys]
+    barrels += [(holes[k[1]].center, holes[k[1]].drill) for k in hole_keys]
     return PadMount(name, pad.net, esc, width, tuple(k[1] for k in via_keys), tuple(k[1] for k in hole_keys),
-                    tuple(path), tuple(found[k][0] for k in (*via_keys, *hole_keys))), None
+                    tuple(path), tuple(found[k][0] for k in (*via_keys, *hole_keys)),
+                    tuple((at[0], at[1], drill / 2 + PLATING_DEFAULT_M) for at, drill in barrels), pad_w), None
 
 
 def mount_geometry(board: Board, ref: str, net: str, ref_net: str,
@@ -329,3 +353,173 @@ def mount_geometry(board: Board, ref: str, net: str, ref_net: str,
         mounts.append(m)
     d0, d1 = sorted(st.z_between(side, p) for p in plane_layers)
     return MountGeometry(ref, side, mounts[0], mounts[1], tuple(plane_layers), d0, d1), None
+
+
+# ---- closed-form mounting inductance (Task 6) -----------------------------------------------------------------------
+
+CASES_FILE = "mount_l_cases.json"  # in this package; written by tools/fasthenry/make_cases.py
+FORMULA_SOURCES = ("surface: air-microstrip L' = Z0/c0 [Hammerstad 1975, after Wheeler]; vias: "
+                   "(mu0 h/pi) ln(s/r) per pair, parallel vias with mutuals [I. Novak, bypass-capacitor mounting "
+                   "inductance (DesignCon); Swaminathan & Engin, Power Integrity Modeling and Design, 2007]")
+
+
+@dataclass(frozen=True)
+class MountL:
+    total_h: float
+    surface_h: float  # loop above the nearer plane: pads + escapes + body
+    via_h: float  # via pair(s) down to the far plane, mutuals included
+    dominant: str  # "escape length" | "via count" | "depth" (largest contributor, for the fix text)
+    formula: str  # one-line formula + source citation, shown in "why"
+
+
+def microstrip_l_per_m(w: float, h: float) -> float:
+    """Inductance per metre of a strip of width w at height h over a plane (zero thickness, air): L' = Z0 / c0 with
+    Hammerstad's microstrip Z0 (E. O. Hammerstad, "Equations for Microstrip Circuit Design", Proc. 5th European
+    Microwave Conf., 1975, after H. A. Wheeler 1965); within 1 % of the exact conformal-map result for all w/h:
+    u = w/h <= 1: L' = (mu0/2pi) ln(8/u + u/4);  u >= 1: L' = mu0 / (u + 1.393 + 0.667 ln(u + 1.444))."""
+    u = w / h
+    if u <= 1:
+        return MU0 / (2 * math.pi) * math.log(8 / u + u / 4)
+    return MU0 / (u + 1.393 + 0.667 * math.log(u + 1.444))
+
+
+def _via_network(branches: list[tuple[float, float, float, float, int]], h: float) -> float:
+    """Loop inductance of parallel vertical branches of height h between the surface and a plane: rail branches
+    (sign +1) in parallel, return branches (sign -1) in parallel, every mutual included. Each branch is
+    (x, y, r, l_series, sign), l_series its own escape inductance in series. Two-dimensional partial inductances of
+    parallel conductors over a plane (images make the 2D form exact between plates): P_kj = -(mu0 h / 2pi) ln d_kj,
+    d_kk = r_k (C. R. Paul, Inductance: Loop and Partial, 2010, ch. 5). For one pair this is (mu0 h / pi) ln(s / r).
+    Solved for the branch currents with all rail tops at one potential and all return tops at another (Kirchhoff)."""
+    n = len(branches)
+    k_h = MU0 * h / (2 * math.pi)
+    a = np.zeros((n + 2, n + 2))
+    for i, (xi, yi, ri, li, si) in enumerate(branches):
+        for j, (xj, yj, rj, _, _) in enumerate(branches):
+            d = ri if i == j else max(math.hypot(xi - xj, yi - yj), ri, rj)
+            a[i, j] = -k_h * math.log(d)
+        a[i, i] += li
+        col = n if si > 0 else n + 1
+        a[i, col] = -1.0  # sum_j Z_ij i_j = V(rail) or V(return), currents positive down the rail branches
+        a[col, i] = 1.0
+    rhs = np.zeros(n + 2)
+    rhs[n], rhs[n + 1] = 1.0, -1.0  # 1 A down the rail branches, 1 A up the return branches
+    x = np.linalg.solve(a, rhs)
+    return float(x[n] - x[n + 1])
+
+
+def _in_pad_m(p: PadMount) -> float:
+    """Copper path from the pad centre to where the escape leaves the pad (pad centre -> nearest target, horizontal,
+    less the escape)."""
+    pts = [q for q in p.path_mm if abs(q[2] - p.path_mm[0][2]) < 1e-9]
+    run = sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(pts, pts[1:])) * 1e-3
+    return max(0.0, run - p.escape_m)
+
+
+def pad_pitch_m(g: MountGeometry) -> float:
+    """Pad-centre to pad-centre distance of the part (the body length mount_inductance expects)."""
+    a, b = g.rail.path_mm[0], g.ret.path_mm[0]
+    return math.hypot(a[0] - b[0], a[1] - b[1]) * 1e-3
+
+
+def mount_inductance(g: MountGeometry, body_len_m: float) -> MountL:
+    """Mounting inductance of one decap: the loop from the capacitor body down to the plane pair (spec 6.4).
+
+    Sum of two parts, each a closed form from PI practice (sources in FORMULA_SOURCES and in MountL.formula):
+
+    1. Surface loop (surface_h): the pads, the body and the escape traces as a strip over the nearer plane of the
+       pair, height h_s = depth_m (Stackup.z_between: at the decap's frequencies the currents flow on the facing
+       copper surfaces, so the loop height is surface to surface). When the part sits on a plane layer (depth_m ==
+       0) h_s = pair_h_m. Per-unit-length L' of a microstrip (microstrip_l_per_m) times length:
+       body_len_m (pad centre to pad centre, pad_pitch_m) and each pad's run from its centre to the pad edge at the
+       pad width (PadMount.pad_w_m), and each target's own escape (PadMount.escapes_m) at the escape width. The body
+       is taken at pad level: the part's internal loop above the pads is its body ESL.
+    2. Via pairs (via_h): every target of both pads as a vertical branch of height h_v = pair_h_m (mounting layer
+       to the far plane, Stackup.z_between; spec 6.4 "h = via length to the far plane of the pair"), radius r =
+       drill / 2 + plating (PadMount.targets_m), the rail and return targets in parallel with every mutual
+       (_via_network): (mu0 h / pi) ln(s / r) for one pair. A pad on the plane layer itself has no via: its branch is
+       the pad (r = half its width).
+
+    Each target's escape is in series with its own via, so the escape share of the parallel network is
+    total - (network without escapes); surface_h = pads + body + that share, via_h = the network without escapes,
+    total_h = surface_h + via_h. Not modelled: spreading inductance in the plane pair from the decap to the load
+    (the PDN lumps every decap at one node; spec 6.4 item 3). Validated against FastHenry: mount_l_validated."""
+    h_s = g.depth_m if g.depth_m > 0 else g.pair_h_m
+    h_v = g.pair_h_m
+    pads_h = 0.0
+    branches = []
+    for p, sign in ((g.rail, 1), (g.ret, -1)):
+        w_pad = p.pad_w_m or p.escape_width_m
+        pads_h += microstrip_l_per_m(w_pad, h_s) * _in_pad_m(p)
+        l_esc = microstrip_l_per_m(p.escape_width_m, h_s)
+        if p.targets_m:
+            branches += [(x, y, r, l_esc * e, sign) for (x, y, r), e in zip(p.targets_m, p.escapes_m)]
+        else:  # on the plane layer: the pad itself is the branch
+            c = p.path_mm[0]
+            branches.append((c[0] * 1e-3, c[1] * 1e-3, w_pad / 2, 0.0, sign))
+    w_body = min(g.rail.pad_w_m or g.rail.escape_width_m, g.ret.pad_w_m or g.ret.escape_width_m)
+    pads_h += microstrip_l_per_m(w_body, h_s) * body_len_m
+    via_h = _via_network([(*b[:3], 0.0, b[4]) for b in branches], h_v)
+    escape_h = _via_network(branches, h_v) - via_h
+    parts = {"escape length": escape_h, "via count": via_h, "depth": pads_h}
+    n_rail, n_ret = len(g.rail.targets_m) or 1, len(g.ret.targets_m) or 1
+    formula = (f"L = L'(w, h={h_s * 1e3:.3g} mm) x (body + pads + escapes) + (mu0 h/pi) ln(s/r) "
+               f"(h={h_v * 1e3:.3g} mm, {n_rail}+{n_ret} vias in parallel with mutuals); {FORMULA_SOURCES}")
+    return MountL(pads_h + escape_h + via_h, pads_h + escape_h, via_h, max(parts, key=parts.get), formula)
+
+
+def load_cases() -> dict:
+    """The mounting-L reference cases shipped with the engine (emsolver/pdn/mount_l_cases.json). Located with
+    importlib.resources so the same call works from a source checkout and in the frozen sidecar (PyInstaller
+    --add-data in engine/packaging/build_sidecar.py)."""
+    return json.loads(resources.files(__package__).joinpath(CASES_FILE).read_text(encoding="utf-8"))
+
+
+def reference_case(geo: dict) -> tuple[MountGeometry, float]:
+    """(MountGeometry, body length) of one canonical case of mount_l_cases.json, in the layout
+    tools/fasthenry/make_cases.py draws: pad 1 (rail) at x = -pitch/2, pad 2 (return) at +pitch/2, escapes outward
+    along x from the outer pad edge, vias_per_pad vias per pad spaced via_pitch_mm in y (each escape a straight
+    trace from the middle of the outer pad edge to its via)."""
+    mm = 1e-3
+    pitch, plen, pw = geo["pad_pitch_mm"] * mm, geo["pad_len_mm"] * mm, geo["pad_w_mm"] * mm
+    esc, ew = geo["escape_mm"] * mm, geo["escape_w_mm"] * mm
+    r = (geo["via_drill_mm"] / 2 + geo["plating_mm"]) * mm
+    n = geo["vias_per_pad"]
+    mounts = []
+    for sign, name, net in ((-1, "C1.1", "RAIL"), (1, "C1.2", "RET")):
+        cx = sign * pitch / 2
+        vx = sign * (pitch / 2 + (plen / 2 + esc if esc > 0 else 0.0))
+        targets = tuple((vx, (k - (n - 1) / 2) * geo["via_pitch_mm"] * mm, r) for k in range(n))
+        # escape traces run straight from the middle of the outer pad edge to each via
+        escapes = tuple(math.hypot(esc, y) if esc > 0 else 0.0 for _, y, _ in targets)
+        path = ((cx / mm, 0.0, 0.0), (vx / mm, targets[0][1] / mm, 0.0), (vx / mm, targets[0][1] / mm, 1.0))
+        mounts.append(PadMount(name, net, min(escapes), ew if esc > 0 else pw, tuple(range(n)), (), path, escapes,
+                               targets, pw))
+    depth = geo["depth_mm"] * mm
+    pair_h = depth + (geo["plane_t_mm"] + geo["cavity_mm"]) * mm
+    planes = ("far", "near") if geo["near"] == "ret" else ("near", "far")
+    return MountGeometry("C1", "top", mounts[0], mounts[1], planes, depth, pair_h), pitch
+
+
+@functools.lru_cache(maxsize=None)
+def mount_l_validated() -> tuple[bool, str]:
+    """(True, summary) while every reference case of mount_l_cases.json is within its tolerance (20 %) of the
+    current model, else (False, "case X: model 412 pH vs reference 310 pH (+33 %)") for the worst failing case.
+    Cached: the cases and the model do not change while the engine runs."""
+    try:
+        doc = load_cases()
+        tol = float(doc["tolerance"])
+        rows = []
+        for case in doc["cases"]:
+            g, body = reference_case(case["geometry"])
+            model, ref = mount_inductance(g, body).total_h, float(case["reference_h"])
+            rows.append((abs(model - ref) / ref, case["geometry"]["name"], model, ref))
+    except (OSError, KeyError, TypeError, ValueError) as e:
+        return False, f"mounting-L validation cases unreadable: {type(e).__name__}: {e}"
+    if not rows:
+        return False, "mounting-L validation cases: none"
+    err, name, model, ref = max(rows)
+    pct = 100 * (model - ref) / ref
+    msg = f"case {name}: model {model * 1e12:.0f} pH vs reference {ref * 1e12:.0f} pH ({pct:+.0f} %)"
+    if err > tol:
+        return False, msg
+    return True, f"{len(rows)} cases within {100 * tol:.0f} % of {doc.get('reference', 'the reference')}; worst {msg}"

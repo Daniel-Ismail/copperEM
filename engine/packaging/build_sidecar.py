@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import platform
 import re
 import shutil
@@ -29,6 +30,8 @@ CONSTRAINTS = Path("engine") / "packaging" / "sidecar-constraints.txt"
 
 HIDDEN = ["scipy.sparse.csgraph._validation", "scipy.special._cdflib", "scipy._lib.messagestream"]
 COLLECT_ALL = ["pyamg"]
+# Package data files the engine reads at run time with importlib.resources: (path under engine/src, package dir).
+DATA = [("emsolver/pdn/mount_l_cases.json", "emsolver/pdn")]  # mounting-L validation cases (pdn/mounting.py)
 # Never imported by the engine; keeps the one-file binary smaller.
 EXCLUDE = ["tkinter", "matplotlib", "PIL", "IPython", "pytest", "setuptools", "pandas"]
 
@@ -96,6 +99,8 @@ def pyinstaller_args(work: Path) -> list[str]:
         args += ["--collect-all", c]
     for e in EXCLUDE:
         args += ["--exclude-module", e]
+    for src, dest in DATA:
+        args += ["--add-data", f"{SRC / src}{os.pathsep}{dest}"]
     return args + [str(HERE / "entry.py")]
 
 
