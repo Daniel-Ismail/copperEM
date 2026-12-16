@@ -23,6 +23,7 @@ import { hoverTip, isClick, pick, rayFrom, toPick3d } from './pick'
 import { flashIndices, gapLabels, loopLabels, topViaLabels, type GapLabel, type LoopLabel, type ViaInstance, type ViaLabel } from './labels'
 import { applyMinThickness, buildScene, defaultZScale, sceneJMax, type BuiltScene, type ReturnSource } from './scene'
 import { Toolbar3D } from './Toolbar3D'
+import { mark3d } from './perf'
 
 const FOV = 35
 const MIN_THICK_PX = 2
@@ -108,6 +109,8 @@ export function Scene3D() {
   const labelSize = useRef(new Map<string, [number, number]>())
   const drawRef = useRef<(t: number) => void>(() => {})
   const dev = useRef<Dev | null>(null)
+  /** a scene was built and not drawn yet: its first frame sets the `view3d:first-frame` mark */
+  const firstFrame = useRef(false)
   const drag = useRef<{ mode: 'orbit' | 'pan'; x: number; y: number; x0: number; y0: number; id: number; moved: boolean } | null>(null)
   /** the last press moved past the click threshold (an orbit or pan): the double-click it ends selects nothing */
   const dragged = useRef(false)
@@ -171,6 +174,7 @@ export function Scene3D() {
         f.mesh.instanceColor.needsUpdate = true
       }
       g.renderer.render(g.scene, g.camera)
+      if (firstFrame.current) { firstFrame.current = false; mark3d('first-frame') }
       placeLabels(g.camera)
       if (dev.current) dev.current.frames++
       // the camera or the scene changed under a resting pointer: the tip follows what is under it now (hover draws nothing)
@@ -323,6 +327,8 @@ export function Scene3D() {
       returnColoured: b.pickables.some((p) => p.kind === 'sheet' && p.role === 'return' && p.coloured),
     })
     if (dev.current) { dev.current.builds++; dev.current.stats = b.stats }
+    mark3d('build', b.stats)
+    firstFrame.current = true
     g.loop.invalidate()
   }, [glReady, restores, scene, rail, zScale, v.show, v.returnMode, v.peeled, v.stale, combined, colormap, scaleMode])
 
@@ -523,7 +529,7 @@ export function Scene3D() {
         <div role="status" aria-label="3D view status" style={{
           ...BOX, position: 'absolute', top: 28, left: '50%', transform: 'translateX(-50%)', padding: '4px 10px', whiteSpace: 'nowrap',
           color: '#AEB5BF', fontSize: 11.5, display: 'flex', alignItems: 'center', gap: 10, maxWidth: 'calc(100% - 40px)',
-        }}>
+        }} onPointerDown={(e) => e.stopPropagation()}>{/* no orbit from here: its pointer capture would take the Run DC click */}
           <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0 }} title={note.text}>{note.text}</span>
           {note.run && <button type="button" className="btn" style={{ height: 20, padding: '0 8px', flex: '0 0 auto' }} disabled={running} onClick={runDc}>Run DC</button>}
         </div>

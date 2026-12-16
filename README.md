@@ -115,17 +115,27 @@ Playwright (Linux), licence gate, frozen-engine test, `cargo test` (on Windows t
 upload of `app/src-tauri/target/release/bundle/**`. On Windows the app puts itself in a kill-on-close Job object, so the
 engine and the PyInstaller bootloader's child die with the app even after a crash.
 
+**3D view.** The "3D view" tab shows one rail (the whole rail, or a box drawn with the Board tab's Region tool, R, then
+Open in 3D) as exploded copper sheets, via barrels (|I| / limit, over 100 % flashing) and decap mounting loops labelled with
+their computed inductance, coloured by the rail's DC result; GND return sheets of this rail or of all rails added together;
+Show toggles (Current, Return, Decap loops), Z exaggeration, a Layers panel with peel from top / bottom, hover values,
+double-click to select in the Board tab, Save PNG. Stale results are greyed with "re-run to update"; an evicted DC job asks
+to run DC again; a scene over 25 MB points to the Region tool. Analysis setup has the two per-rail switches (Include GND
+return in budget, Use computed mounting L), off for projects saved before them, on for new projects.
+
 **Desktop acceptance (Linux, not in CI).** `npm --prefix app run e2e:desktop` drives the real window: `tauri-driver` ->
 `WebKitWebDriver` -> the debug app with the frozen sidecar, under a private Xvfb display (the first free number from :140; no
 existing display is touched, and only processes the script started are stopped, by pid). It covers launch (Ready, engine 0.1.0),
-open the demo project from a temp copy and Run DC, a write-temp-then-rename of the board (one stale banner, Re-solve re-opens
+open the demo project from a temp copy and Run DC, the 3D view of the DC rail (canvas not blank, no console errors, and a
+performance record in `app/test-results/desktop/perf-view3d-desktop.json`: payload size, first frame, a scripted 60-frame
+360° orbit), a write-temp-then-rename of the board (one stale banner, Re-solve re-opens
 the board before `dc.run`, no banner from the app's own open), Window > Restart engine (project re-opened, no error line in
 the solver log), Export report (the report window is a second window handle; the OS print dialog is not driven) and close (no
 app or `emsolver` process left). Prerequisites:
 
 ```bash
 cargo install tauri-driver --locked
-sudo apt install webkit2gtk-driver xvfb xdotool
+sudo apt install webkit2gtk-driver xvfb xdotool libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev librsvg2-dev
 .venv/bin/python engine/packaging/build_sidecar.py          # the frozen engine in app/src-tauri/binaries
 cd app && npm ci && npx tauri build --debug --no-bundle     # app/src-tauri/target/debug/em-solver-app
 npm run e2e:desktop                                         # screenshots in app/test-results/desktop/
@@ -163,6 +173,9 @@ sinks = [ { ref = "U1", current_a = 9.0 }, { ref = "U5", current_a = 2.5 } ]
 | DC IR drop | Copper rasterised per layer (exact area coverage and copper length on every cell face), cut-cell conductance network (link conductance from the copper on the shared face, so tracks at any angle carry their exact resistance), vias and plated holes as barrel resistances, pads as equipotential contacts, copper resistivity at the given temperature. Solved at h and h/2 (h/4 if needed): converged when the worst drop changes < 2 %. Band for ±10 % copper thickness. |
 | Net classes | Rules: switch node of a regulator, power, RF, high-speed, analog, low-speed. Every rule result is unconfirmed until accepted. |
 | PDN Z(f) | Decap banks (auto-detected, grouped by value and package) + VRM R/L + plane capacitance, in series with the plane pair's cavity modes (dielectric and conductor loss). Tolerance envelope over ESL, DC-bias derating and εr corners. 80 points per decade, plus points around every peak of \|Z\| and of the envelope until the step there is 0.01 % in frequency, so high-Q anti-resonances are not missed. |
+| GND return | Every DC job also solves the rail's return net (`ref_net`, default GND) with the same mesh and convergence rule; the rail's budget can include the GND rise of its own return (per-rail switch `gnd_in_budget`). A return that cannot be solved is named, and with the switch on the rail is NOT SIGNED OFF. |
+| Decap mounting L | Per part: pads, escapes and vias to the plane pair, closed-form loop inductance (search stops at 10 mm: "not locally connected", flat default with a warning). Used in PDN as body ESL + mounting L with per-rail switch `computed_mount_l`; confirmed only while the mounting-L validation cases pass (within 20 % of the reference). |
+| Focused 3D scene | One rail and its return in a board region as exploded copper sheets, via barrels and decap loops, coloured by a kept DC job (`view3d.scene`, capped at 25 MB, J grids at most 512 × 512 per layer). |
 | Provenance | `manifest.json`: input and project hashes, engine version, settings, convergence, decap and VRM models with their sources, unconfirmed inputs, warnings with severity (`info`, `caution`, `unvalidated`), validation status. Identical inputs give byte-identical manifests. |
 
 ## Validation
@@ -191,7 +204,8 @@ over the target.
 * PDN uses one lumped node for all decaps and a rectangular cavity for the plane (flagged in the
   results when the plane is irregular). A multi-port plane model is the next PDN step.
 * Backdrilled vias are modelled over their full span (warned).
-* Default decap models (ESR 20 mΩ, ESL by package + 0.3 nH mounting, no DC-bias derating) are
+* Default decap models (ESR 20 mΩ, ESL by package + 0.3 nH mounting unless the rail uses the computed mounting L, no
+  DC-bias derating) are
   marked unconfirmed and keep a result from being "validated" until replaced by datasheet or vendor
   values. Confirmation is per field: a `[[rail.decap]]` override confirms only the fields it gives,
   and a group counts as confirmed when C, ESR, ESL and derating all come from confirmed sources.

@@ -9,6 +9,7 @@ import { eng } from '../format'
 import type { Platform } from '../platform/platform'
 import type { Box, Camera } from '../board/camera'
 import { groupBuses, type Bus } from '../nets/buses'
+import { mark3d } from '../view3d/perf'
 
 export type { DcResult, Scene3D }
 export type Tab = 'classification' | 'board' | 'pdn' | 'view3d'
@@ -1068,8 +1069,10 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
           set(s => ({ view3d: { ...s.view3d, scene: null, status: 'error', error: msg(e), errorCode: e instanceof EngineError ? e.code : undefined, forJob: undefined, forRail } }))
         }
         try {
+          mark3d('request')
           const scene = await fetch(job)
           if (my !== sceneSeq || ep !== epoch) return
+          mark3d('payload', { bytes: scene.bytes })
           ready(scene, job)
         } catch (e) {
           if (my !== sceneSeq || ep !== epoch) return
