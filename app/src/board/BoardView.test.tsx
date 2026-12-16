@@ -886,6 +886,30 @@ test('region: a click without a drag does nothing; Esc cancels the box', () => {
   expect(store.getState().view3d.region).toBeNull()
 })
 
+test('region: a cancelled pointer (pointercancel) mid-drag leaves no box', () => {
+  const { root } = mount()
+  store.getState().setTool('region')
+  fireEvent.pointerDown(root, { clientX: 300, clientY: 200, button: 0, pointerId: 1 })
+  fireEvent.pointerMove(root, { clientX: 400, clientY: 300, button: 0, pointerId: 1 })
+  expect(screen.getByTestId('region-box')).toBeTruthy()
+  fireEvent.pointerCancel(root, { clientX: 400, clientY: 300, button: 0, pointerId: 1 })
+  expect(screen.queryByTestId('region-box')).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Open in 3D' })).toBeNull()
+})
+
+test('region: Esc during a drag ends it: the next pointer move draws no box', () => {
+  const { root } = mount()
+  store.getState().setTool('region')
+  fireEvent.pointerDown(root, { clientX: 300, clientY: 200, button: 0, pointerId: 1 })
+  fireEvent.pointerMove(root, { clientX: 400, clientY: 300, button: 0, pointerId: 1 })
+  fireEvent.keyDown(root, { key: 'Escape' })
+  expect(screen.queryByTestId('region-box')).toBeNull()
+  fireEvent.pointerMove(root, { clientX: 450, clientY: 350, button: 0, pointerId: 1 })
+  expect(screen.queryByTestId('region-box')).toBeNull()
+  fireEvent.pointerUp(root, { clientX: 450, clientY: 350, button: 0, pointerId: 1 })
+  expect(screen.queryByTestId('region-box')).toBeNull()
+})
+
 test('region: a zero-area drag (a horizontal line) draws nothing', () => {
   const { root } = mount()
   store.getState().setTool('region')

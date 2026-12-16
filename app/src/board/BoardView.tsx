@@ -419,7 +419,15 @@ export function BoardView({ rendererFactory }: { rendererFactory?: (c: HTMLCanva
       case '+': case '=': zoomBy(STEP_ZOOM); break
       case '-': case '_': case '−': zoomBy(1 / STEP_ZOOM); break
       case 'z': case 'Z': zoomToBox(selectionBox(st.selection, index, footprints ?? [])); break
-      case 'Escape': st.clearSelection(); setMeasure([]); setMenu(null); setRegion(null); break
+      case 'Escape': {
+        st.clearSelection(); setMeasure([]); setMenu(null); setRegion(null)
+        const d = drag.current
+        if (d?.region) { // a region drag in progress ends here: the next pointer move must not draw the box again
+          drag.current = null
+          if (rootRef.current) capture(rootRef.current, d.id, false)
+        }
+        break
+      }
       case 's': case 'S': st.setTool('select'); setMeasure([]); break
       case 'p': case 'P': st.setTool('probe'); setMeasure([]); break
       case 'm': case 'M': st.setTool('measure'); break
@@ -607,7 +615,7 @@ export function BoardView({ rendererFactory }: { rendererFactory?: (c: HTMLCanva
   return (
     <div ref={rootRef} role="application" aria-label="Board view" tabIndex={0}
       style={{ position: 'absolute', inset: 0, overflow: 'hidden', background: '#001023', outline: 'none', touchAction: 'none', cursor: cursorStyle }}
-      onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={(e) => { endDrag(e) }}
+      onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={(e) => { if (endDrag(e)?.region) setRegion((r) => (r?.done ? r : null)) /* an unfinished box goes with the drag */ }}
       onPointerLeave={onPointerLeave} onDoubleClick={onDoubleClick} onContextMenu={onContextMenu} onKeyDown={onKeyDown}>
       <canvas ref={canvasRef} data-layer="copper" style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', display: 'block' }} />
       <canvas ref={decorRef} data-layer="decor" style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', display: 'block', pointerEvents: 'none' }} />
