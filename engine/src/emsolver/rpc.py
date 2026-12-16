@@ -426,7 +426,7 @@ class Server:
             raise RpcError(INVALID_PARAMS, f"unknown job_id {job_id!r}")
         job: _DcJob = fut.result()
         self._used(job_id)
-        r, findings, limits, notes = job.dc, job.findings, job.limits, job.notes
+        r, findings, limits = job.dc, job.findings, job.limits
         s = r.solution
         g = s.grids[0]
         return {"converged": r.converged, "delta": _finite(r.delta), "h_mm": r.h_used * MM, "max_drop_v": s.max_drop,
@@ -435,8 +435,7 @@ class Server:
                 "grid": _grid(s),
                 "drop_mv": [_b64(s.drop_map(i) * 1e3) for i in range(len(s.grids))],
                 "j_a_per_mm": [_b64(j * 1e-3) for j in s.j],
-                "warnings": [note_dict(w) for w in r.warnings] + [note_dict(w) for w in notes]
-                            + [note_dict(w) for w in _return_unvalidated(job)],
+                "warnings": _job_warnings(job),
                 "via_current_max_a": s.via_current_max,
                 "vias": _vias(s.vias, limits),
                 "findings": findings,
@@ -605,7 +604,7 @@ class Server:
         spec = self.spec(b, params)
         region = _region_m(params.get("region_mm"))
         job_id = params.get("dc_job_id")
-        dc = ret = None
+        dc = ret = status = None
         if job_id is not None:
             if not isinstance(job_id, str):
                 raise RpcError(INVALID_PARAMS, "parameter 'dc_job_id' has the wrong type")
@@ -619,15 +618,16 @@ class Server:
                                                f"{', '.join(diff)} differ")
             job: _DcJob = fut.result()
             self._used(job_id)
-            dc, ret = job.dc, job.ret
+            dc, ret, status = job.dc, job.ret, _dc_status(job)
         decaps, _, mounts, _ = pdn_models(b, spec)
         if mounts is None:  # switch off: the loops are still computed for display, none used by the PDN (ruling P3)
             mounts = mount_dicts(b, spec.net, spec.ref_net, decaps)
         scene = view3d.build_scene(b, spec, dc, ret, mounts, region)
+        scene["dc_status"] = status
         scene["stale_keys"] = {"dc_job_id": job_id}
         n, cap = view3d.encoded_size(scene), view3d.SCENE_CAP_BYTES
         if n > cap:
-            raise RpcError(SCENE_TOO_LARGE, f"scene is {n / 1e6:.1f} MB, over the {cap / 1e6:g} MB limit: pick a "
+            raise RpcError(SCENE_TOO_LARGE, f"scene is {math.ceil(n / 1e4) / 100:.2f} MB, over the {cap / 1e6:g} MB limit: pick a "
                                             "smaller region")
         return scene
 
@@ -647,15 +647,16 @@ class Server:
 
 
 def _region_m(v) -> tuple[float, float, float, float] | None:
-    """view3d.scene's region_mm ([x0, y0, x1, y1], mm, x0 < x1 and y0 < y1) in metres; None when not given."""
+    """view3d.scene's region_mm ([x0, y0, x1, y1], mm, x0 <= x1 and y0 <= y1: zero area is an empty region, not an
+    error) in metres; None when not given."""
     if v is None:
         return None
     if (not isinstance(v, list) or len(v) != 4
             or not all(isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x) for x in v)):
         raise RpcError(INVALID_PARAMS, "parameter 'region_mm' must be [x0, y0, x1, y1]: four finite numbers in mm")
     x0, y0, x1, y1 = (float(x) for x in v)
-    if not (x0 < x1 and y0 < y1):
-        raise RpcError(INVALID_PARAMS, f"parameter 'region_mm' must have x0 < x1 and y0 < y1 (got {v})")
+    if not (x0 <= x1 and y0 <= y1):
+        raise RpcError(INVALID_PARAMS, f"parameter 'region_mm' must have x0 <= x1 and y0 <= y1 (got {v})")
     return x0 / MM, y0 / MM, x1 / MM, y1 / MM
 
 
@@ -681,8 +682,26 @@ def _return(ret: ReturnResult, limits: list[float | None], notes: list[Note]) ->
     s = r.solution
     return {"net": ret.net, "converged": r.converged, "delta": _finite(r.delta), "h_mm": r.h_used * MM,
             "grid": _grid(s), "j_a_per_mm": [_b64(j * 1e-3) for j in s.j], "load_rise_v": ret.load_rise_v,
-            "pad_rise_v": ret.pad_rise_v, "vias": _vias(s.vias, limits),
-            "warnings": [note_dict(w) for w in r.warnings] + [note_dict(w) for w in notes]}
+            "pad_rise_v": ret.pad_rise_v, "vias": _vias(s.vias, limits), "warnings": _return_warnings(ret, notes)}
+
+
+def _job_warnings(job: _DcJob) -> list[dict]:
+    """dc.result's top-level warnings: the rail solve's, the job's notes, and the return's unvalidated ones."""
+    return ([note_dict(w) for w in job.dc.warnings] + [note_dict(w) for w in job.notes]
+            + [note_dict(w) for w in _return_unvalidated(job)])
+
+
+def _return_warnings(ret: ReturnResult, notes: list[Note]) -> list[dict]:
+    """dc.result.return's warnings: the return solve's and the return's own notes."""
+    return [note_dict(w) for w in ret.dc.warnings] + [note_dict(w) for w in notes]
+
+
+def _dc_status(job: _DcJob) -> dict:
+    """view3d.scene's dc_status: the job's run status, each part as dc.result gives it (ruling R8b)."""
+    return {"converged": job.dc.converged, "warnings": _job_warnings(job),
+            "return": ({"converged": job.ret.dc.converged, "warnings": _return_warnings(job.ret, job.ret_notes)}
+                       if job.ret else None),
+            "return_error": job.return_error, "budget_mode": job.budget_mode}
 
 
 def _return_unvalidated(job: _DcJob) -> list[Note]:

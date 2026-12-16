@@ -106,9 +106,21 @@ def _clip(g, area, tol: float) -> MultiPolygon:
     return c if c.is_empty else _as_multi(c.simplify(tol, preserve_topology=True))
 
 
+def _whole_blocks(lo: int, hi: int, n: int, k: int) -> tuple[int, int]:
+    """Cell range [lo, hi) of an axis of n cells widened to a whole number of k-cell blocks where the grid has the
+    cells: first past hi, then before lo. Short only when the grid itself is narrower than the blocks."""
+    d = -(hi - lo) % k
+    up = min(d, n - hi)
+    down = min(d - up, lo)
+    return lo - down, hi + up
+
+
 def _j_block(sol, layer: str, region_m) -> dict | None:
     """|J| of `layer` in the solution, cropped to the cells that overlap the region, cells without copper NaN, block-
-    averaged to at most J_CELLS_MAX cells per axis; A/mm, base64 float32 (ny, nx). None without a solve of the layer."""
+    averaged to at most J_CELLS_MAX cells per axis; A/mm, base64 float32 (ny, nx). A partial edge block takes the
+    neighbouring cells of the solve grid, so the coarse grid ends on cropped data; it runs past the solve grid's edge
+    only where that grid is not a whole number of blocks across (no copper there: the grid covers the net's copper).
+    None without a solve of the layer."""
     if sol is None:
         return None
     li = next((i for i, g in enumerate(sol.grids) if g.layer == layer), None)
@@ -122,8 +134,10 @@ def _j_block(sol, layer: str, region_m) -> dict | None:
     j1 = min(g.ny, math.ceil((y1 - g.y0) / g.h - 1e-9))
     if i0 >= i1 or j0 >= j1:
         return None
+    k = max(1, math.ceil(max(i1 - i0, j1 - j0) / J_CELLS_MAX))
+    i0, i1 = _whole_blocks(i0, i1, g.nx, k)  # same block count: still at most J_CELLS_MAX
+    j0, j1 = _whole_blocks(j0, j1, g.ny, k)
     a = np.where(sol.node_index[li][j0:j1, i0:i1] >= 0, sol.j[li][j0:j1, i0:i1], np.nan)
-    k = max(1, math.ceil(max(a.shape) / J_CELLS_MAX))
     out = block_mean(a, k)
     return {"grid": {"x0_mm": (g.x0 + i0 * g.h) * MM, "y0_mm": (g.y0 + j0 * g.h) * MM, "h_mm": g.h * k * MM,
                      "nx": int(out.shape[1]), "ny": int(out.shape[0])},
@@ -149,8 +163,8 @@ def _barrels(board: Board, nets: tuple[str, str]):
 def _vias(board: Board, spec: RailSpec, copper: dict, sols: dict, region_m):
     """The scene's vias in the region, and the rail's and the return's solved segments among them (for findings).
     With a solve of the via's net its segments are the solver's (current in A, the return's in the physical return
-    direction); otherwise one segment per pair of consecutive layers of its span where the net has copper, current
-    null. limit_a is the barrel's IPC-2221 limit (findings.segment_limits_a)."""
+    direction, connected as the solve has it); otherwise one segment per pair of consecutive layers of its span where
+    the net has copper, current and connected null. limit_a is the barrel's IPC-2221 limit (findings.segment_limits_a)."""
     st = board.stackup
     x0, y0, x1, y1 = region_m
     by_name: dict[str, dict[str, list]] = {}
@@ -166,13 +180,14 @@ def _vias(board: Board, spec: RailSpec, copper: dict, sols: dict, region_m):
         segs = by_name[net].get(name)
         if segs:
             solved[net] += segs
-            parts = [(s.from_layer, s.to_layer, float(s.current)) for s in segs]
+            parts = [(s.from_layer, s.to_layer, float(s.current), bool(s.connected)) for s in segs]
         else:
             layers = [layer for layer in span if layer in copper[net]]
-            parts = [(a, b, None) for a, b in pairwise(layers)]
+            parts = [(a, b, None, None) for a, b in pairwise(layers)]
         out.append({"name": name, "net": net, "at_mm": [_r(x * MM), _r(y * MM)], "drill_mm": _r(drill * MM),
                     "segments": [{"from": a, "to": b, "z0_mm": _r(st.z_mid(a) * MM), "z1_mm": _r(st.z_mid(b) * MM),
-                                  "current_a": cur, "limit_a": lim} for a, b, cur in parts]})
+                                  "current_a": cur, "connected": conn, "limit_a": lim}
+                                 for a, b, cur, conn in parts]})
     return out, solved[spec.net], solved[spec.ref_net]
 
 
@@ -200,8 +215,8 @@ def build_scene(board: Board, spec: RailSpec, dc, ret, mounts: list[dict] | None
                 region_m: tuple[float, float, float, float] | None) -> dict:
     """The view3d.scene payload (docs/rpc.md) of `spec`'s rail and reference net in `region_m` (x0, y0, x1, y1 in m;
     None: the bounding box of the rail's copper). dc / ret: the DcResult and ReturnResult of a kept DC job, or None
-    (currents null). mounts: the rail's mount records (decap_detect.mount_dicts), or None. stale_keys and bytes are
-    left for the caller (encoded_size sets bytes)."""
+    (currents null). mounts: the rail's mount records (decap_detect.mount_dicts), or None. dc_status, stale_keys
+    and bytes are left for the caller (encoded_size sets bytes)."""
     st = board.stackup
     nets = (spec.net, spec.ref_net)
     scene = {
@@ -210,7 +225,7 @@ def build_scene(board: Board, spec: RailSpec, dc, ret, mounts: list[dict] | None
                     "dielectrics": [{"thickness_mm": _r(d.thickness * MM), "material": d.material or None,
                                      "eps_r": d.eps_r} for d in st.dielectrics]},
         "region_mm": None, "layers": [], "vias": [], "decaps": [], "findings": [], "empty_reason": None,
-        "stale_keys": {"dc_job_id": None}, "bytes": 0}
+        "dc_status": None, "stale_keys": {"dc_job_id": None}, "bytes": 0}
     copper = dict(zip(nets, _POOL.map(lambda n: _net_copper(board, n), nets)))
     if region_m is None:
         region_m = _bounds(copper[spec.net].values())

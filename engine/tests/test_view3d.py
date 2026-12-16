@@ -16,10 +16,10 @@ from cases import (
     two_layer_stackup,
 )
 from emsolver import rpc, view3d
-from emsolver.geometry import _shapes
+from emsolver.geometry import _as_multi, _shapes
 from emsolver.model import Pad, Zone
 from emsolver.project import RailSpec
-from shapely.geometry import MultiPolygon, Point, Polygon
+from shapely.geometry import MultiPolygon, Point, Polygon, box
 
 ROOT = Path(__file__).resolve().parents[2]
 DEMO = ROOT / "examples" / "demo" / "demo.kicad_pcb"
@@ -186,6 +186,15 @@ def test_scene_cap_error_1006(srv, monkeypatch):
         " MB, over the 0.001 MB limit: pick a smaller region")
 
 
+def test_scene_cap_message_never_rounds_down_to_the_cap(srv, monkeypatch):
+    s, bid, job = srv
+    monkeypatch.setattr(view3d, "encoded_size", lambda scene: 25_000_001)
+    with pytest.raises(rpc.RpcError) as e:
+        _scene(s, bid, dc_job_id=job)
+    assert e.value.code == rpc.SCENE_TOO_LARGE
+    assert e.value.message == "scene is 25.01 MB, over the 25 MB limit: pick a smaller region"
+
+
 def test_scene_deterministic_bytes(srv):
     s, bid, job = srv
     a, b = _scene(s, bid, dc_job_id=job), _scene(s, bid, dc_job_id=job)
@@ -201,7 +210,14 @@ def test_empty_region_reason(srv):
     assert sc["empty_reason"] and RAIL_NET in sc["empty_reason"]
     assert sc["layers"] == [] and sc["vias"] == [] and sc["decaps"] == [] and sc["findings"] == []
     assert sc["region_mm"] == [500.0, 500.0, 510.0, 510.0] and sc["stackup"]["copper"]
-    for bad in ([0, 0, 1], [0, 0, 1, float("nan")], [1, 0, 0, 1], [0, 1, 1, 0], [0, 0, 0, 1], "x",
+    # zero area (a line or a point) is an empty region, not bad params; one through the middle of the rail copper too
+    x0, y0, x1, y1 = _scene(s, bid)["region_mm"]
+    cx = round((x0 + x1) / 2, 3)
+    for zero in ([0, 0, 0, 1], [0, 0, 0, 0], [cx, y0, cx, y1], [x0, (y0 + y1) / 2, x1, (y0 + y1) / 2]):
+        sc = _scene(s, bid, region_mm=zero)
+        assert sc["empty_reason"] and RAIL_NET in sc["empty_reason"], zero
+        assert sc["layers"] == [] and sc["vias"] == [] and sc["decaps"] == [] and sc["findings"] == []
+    for bad in ([0, 0, 1], [0, 0, 1, float("nan")], [1, 0, 0, 1], [0, 1, 1, 0], "x",
                 [0, 0, True, 1], [0, 0, 1, float("inf")]):
         with pytest.raises(rpc.RpcError) as e:
             _scene(s, bid, region_mm=bad)
@@ -217,7 +233,9 @@ def test_no_dc_job_geometry_only(srv):
     assert segs and all(g["current_a"] is None for g in segs)
     assert all(g["limit_a"] > 0 for g in segs)  # board geometry (drill), not a solve
     assert all(g["z0_mm"] < g["z1_mm"] for g in segs)
+    assert all(g["connected"] is None for g in segs)  # unknown without a solve
     assert not any(f["rule"] == "VIA-CURRENT" for f in sc["findings"])
+    assert sc["dc_status"] is None
 
 
 def test_scene_with_dc_job_has_rail_and_return_currents(srv):
@@ -233,13 +251,17 @@ def test_scene_with_dc_job_has_rail_and_return_currents(srv):
         if v["net"] == REF_NET:
             for g in v["segments"]:
                 assert g["current_a"] == want[(v["name"], g["from"])]  # physical return direction, as dc.result
+    # connected passed through from the solve, as dc.result has it (rail and return)
+    conn = {(v["name"], v["from_layer"]): v["connected"] for v in [*res["vias"], *res["return"]["vias"]]}
+    segs = [(v["name"], g) for v in sc["vias"] for g in v["segments"]]
+    assert segs and all(g["connected"] is conn[(name, g["from"])] for name, g in segs)
     names = [v["name"] for v in sc["vias"] if v["name"].startswith("via ")]
     assert names == sorted(names, key=lambda n: int(n[4:]))  # board order
 
 
-def test_dc_job_errors(srv):
+def test_dc_job_errors(srv, monkeypatch):
     s, bid, job = srv
-    s.gone["oldjob"] = RAIL_NET
+    monkeypatch.setitem(s.gone, "oldjob", RAIL_NET)  # removed again after the test: the fixture is shared
     with pytest.raises(rpc.RpcError) as e:
         _scene(s, bid, dc_job_id="oldjob")
     assert e.value.code == rpc.RESULT_GONE
@@ -284,3 +306,84 @@ def test_perforated_planes_scene_size():
     print(f"perforated 4-layer scene: {n / 1e6:.2f} MB in {dt:.2f} s, {len(sc['vias'])} vias; a 40 mm region of it "
           f"{dt2:.2f} s")
     assert len(sc["vias"]) > 1500 and n < 25e6 and dt < 10.0 and dt2 < 3.0
+
+
+def test_scene_dc_status_is_the_jobs(srv):
+    """Ruling R8b: the scene carries the job's run status (as dc.result gives it), so the tab shows unvalidated or
+    unconverged states exactly as the Board tab does without a second call."""
+    s, bid, job = srv
+    sc = _scene(s, bid, dc_job_id=job)
+    res = s.m_dc_result({"job_id": job})
+    assert list(sc["dc_status"]) == ["converged", "warnings", "return", "return_error", "budget_mode"]
+    assert sc["dc_status"] == {"converged": res["converged"], "warnings": res["warnings"],
+                               "return": {"converged": res["return"]["converged"],
+                                          "warnings": res["return"]["warnings"]},
+                               "return_error": res["return_error"], "budget_mode": res["budget_mode"]}
+    assert sc["dc_status"]["return"]["warnings"]  # the demo's U1 return has a warning: the comparison is not vacuous
+    empty = _scene(s, bid, region_mm=[500.0, 500.0, 510.0, 510.0], dc_job_id=job)
+    assert empty["empty_reason"] and empty["dc_status"] == sc["dc_status"]  # the status of the job, whatever the region
+
+
+def test_scene_dc_status_without_return(srv):
+    s, bid, _ = srv
+    rail = {**RAIL_U1, "sinks": [{"ref": "U1", "current_a": 9.0}, {"ref": "U5", "current_a": 1.0}],
+            "gnd_in_budget": True}  # U5's GND pad sits on an unfilled zone: the return cannot be solved (ruling R2)
+    job = s.m_dc_run({"board_id": bid, "rail": rail})["job_id"]
+    res = s.m_dc_result({"job_id": job})
+    assert res["return"] is None and res["return_error"]
+    sc = s.m_view3d_scene({"board_id": bid, "rail": rail, "dc_job_id": job})
+    assert sc["dc_status"] == {"converged": res["converged"], "warnings": res["warnings"], "return": None,
+                               "return_error": res["return_error"], "budget_mode": "rail+return"}
+
+
+@pytest.mark.parametrize("frac", [(0, 0, 1, 1), (0.37, 0.1, 1, 1), (0, 0.23, 0.71, 1), (0.05, 0.05, 0.97, 0.93)])
+def test_j_grid_extent_stays_on_the_solve_grid(srv, frac):
+    """A partial edge block is filled from the neighbouring fine cells, not padded past the cropped data: the coarse
+    grid ends on the solve grid (it reaches past it only where the solve grid itself is not a whole number of blocks
+    across, and there the solver has no copper: its grid covers the net's copper)."""
+    s, bid, job = srv
+    whole = _scene(s, bid)["region_mm"]
+    x0, y0, x1, y1 = whole
+    region = [x0 + (x1 - x0) * frac[0], y0 + (y1 - y0) * frac[1], x0 + (x1 - x0) * frac[2], y0 + (y1 - y0) * frac[3]]
+    sc = _scene(s, bid, region_mm=region, dc_job_id=job)
+    res = s.m_dc_result({"job_id": job})
+    grids = {REF_NET: res["return"]["grid"], RAIL_NET: res["grid"]}
+    checked = 0
+    for layer in sc["layers"]:
+        for net, entry in layer["nets"].items():
+            g, fine = entry["j"]["grid"], grids[net]
+            k = round(g["h_mm"] / fine["h_mm"])
+            assert g["h_mm"] == pytest.approx(k * fine["h_mm"])
+            for o, n, fo, fn, lo, hi in (("x0_mm", "nx", "x0_mm", "nx", region[0], region[2]),
+                                         ("y0_mm", "ny", "y0_mm", "ny", region[1], region[3])):
+                start, end = g[o], g[o] + g[n] * g["h_mm"]
+                f_start, f_end = fine[fo], fine[fo] + fine[fn] * fine["h_mm"]
+                assert start >= f_start - 1e-9
+                # the coarse cells start on fine cell edges
+                assert (start - f_start) / fine["h_mm"] == pytest.approx(round((start - f_start) / fine["h_mm"]))
+                if fine[fn] >= g[n] * k:  # room on the solve grid: never past it
+                    assert end <= f_end + 1e-9, (net, layer["name"], n)
+                else:  # the solve grid is narrower than whole blocks: it is all used, padding only past its end
+                    assert start == pytest.approx(f_start) and end - f_end < g["h_mm"]
+                # the region (where the solve grid has it) is covered
+                assert start <= max(lo, f_start) + 1e-9 and end >= min(hi, f_end) - 1e-9
+            checked += k > 1
+    assert checked  # at least one layer block-averaged with k > 1
+
+
+def test_region_keeps_plane_holes():
+    """Clipping and topology-preserving simplification keep the antipads of a perforated plane: the scene's holes
+    equal those of a direct shapely intersection of the same copper with the region."""
+    b, _ = realistic_4layer_board(n_antipads=600, with_gnd=True)
+    spec = RailSpec("N", 1.0, "U3", [("U1", 10.0)], ref_net="GND")
+    region_m = (20e-3, 20e-3, 60e-3, 60e-3)
+    sc = view3d.build_scene(b, spec, None, None, [], region_m)
+    total = 0
+    for layer in sc["layers"]:
+        for net, entry in layer["nets"].items():
+            got = sum(len(p["holes"]) for p in entry["rings"])
+            want = sum(len(p.interiors) for p in _as_multi(view3d._net_copper(b, net)[layer["name"]]
+                                                           .intersection(box(*region_m))).geoms)
+            assert got == want, (net, layer["name"])
+            total += got
+    assert total > 0

@@ -23,7 +23,7 @@ when the cell limit stopped refinement before any such step, and `converged` is 
 | `dc.result` | `{job_id}` (waits for the job) | `{converged, delta, h_mm, max_drop_v, band_v, budget_v, passed, load_drops, pad_drops, grid: {x0_mm, y0_mm, h_mm, nx, ny, layers}, drop_mv: [b64 per layer], j_a_per_mm: [b64 per layer], warnings, via_current_max_a, vias: [{name, at_mm, net, from_layer, to_layer, current_a, connected, limit_a}], findings: [<finding>], return, return_error, budget_mode, load_total_v}` (see "GND return" below) |
 | `dc.gnd_combined` | `{board_id, job_ids: [str]}` (waits for running jobs) | `{included: [rail net], skipped: [{rail, reason}], load_rise_v: {ref: V}, grid: {x0_mm, y0_mm, h_mm, nx, ny, layers} \| null, j_a_per_mm: [b64 per layer], rise_mv: [b64 per layer], ref_part: str \| null, findings: [<finding>]}`: the GND returns of the given DC jobs added together, for information only (see "Combined GND rise" below). Evicted, failed and unknown job ids are listed in `skipped`, never an error |
 | `pdn.run` | `{board_id, rail}` | `{f, z, z_lo, z_hi, z_target, f_max, markers: {M1, M2, M3}, unconfirmed, warnings, decaps: [{name, n, c, esr, esl, derate, source, confirmed, unconfirmed_fields, refs, esl_body, mounts}], mounts: [<mount>], mount_validated: [bool, reason], share: {name: [\|share\| per f]}, z_elem: {name: [\|Z\| per f]}, findings: [<finding>]}` |
-| `view3d.scene` | `{board_id, rail, region_mm?: [x0, y0, x1, y1], dc_job_id?}` (waits for a running job) | `{stackup, region_mm, layers, vias, decaps, findings, empty_reason, stale_keys: {dc_job_id}, bytes}`: the focused 3D scene of one rail and its `ref_net` in a board region, coloured by the kept DC job `dc_job_id` when given (see "Focused 3D scene" below). Bad `region_mm`: -32602; evicted job: 1004; over 25 MB: 1006 |
+| `view3d.scene` | `{board_id, rail, region_mm?: [x0, y0, x1, y1], dc_job_id?}` (waits for a running job) | `{stackup, region_mm, layers, vias, decaps, findings, empty_reason, dc_status, stale_keys: {dc_job_id}, bytes}`: the focused 3D scene of one rail and its `ref_net` in a board region, coloured by the kept DC job `dc_job_id` when given (see "Focused 3D scene" below). Bad `region_mm`: -32602; evicted job: 1004; over 25 MB: 1006 |
 | `pdn.planemap` | `{board_id, rail, f_hz, n?}` | `{f_hz, x0_mm, y0_mm, h_mm, nx, ny, z_ohm: <b64 float32 (ny, nx)>, port_mm, z_port_ohm}`: \|V\| over the plane per 1 A into the port at `f_hz` (`n` cells across the longer side, default 96, 1 to 1024). No plane pair: 1001 `no plane pair for <net>/<ref_net>` |
 | `report.export` | `{board_id, rail, dc_job_id, path, project_name?, overrides?}` | `{path, verdict, warn_findings}`: writes the sign-off report (one self-contained HTML page, A4 print layout) to `path`. Uses the kept DC result of `dc_job_id` (1004 if it was evicted, as `dc.result`) and re-runs `pdn.run` for `rail`. `verdict` is `PASS`, `FAIL` or `NOT SIGNED OFF`; `warn_findings` counts the findings of severity `warn`. `overrides` are the project's class overrides (`{net: cls}`, default none): the rail net's class is confirmed only by an override. `project_name` defaults to the board file's name without extension |
 
@@ -122,10 +122,10 @@ maximum of |Z| and of `z_hi` until the step there is 0.01 % in frequency, so its
 One call returns everything the 3D tab draws for one rail; the app combines no arrays itself. Every value traces to
 the board or to the DC job: nothing is drawn that the engine did not compute.
 
-- `region_mm`: `[x0, y0, x1, y1]` in board mm (KiCad axes, y down), four finite numbers with `x0 < x1` and `y0 < y1`,
-  else -32602. Absent or `null`: the bounding box of the rail net's copper on every layer. The result's `region_mm`
-  is the region used (rounded to 1 nm). A region that holds no rail copper (off the board, between pours) is not an
-  error: the result has `empty_reason` (a sentence naming the rail and the region), `stackup` and `region_mm`, and
+- `region_mm`: `[x0, y0, x1, y1]` in board mm (KiCad axes, y down), four finite numbers with `x0 <= x1` and
+  `y0 <= y1`, else -32602 (an inverted region). Absent or `null`: the bounding box of the rail net's copper on every layer. The result's `region_mm`
+  is the region used (rounded to 1 nm). A region that holds no rail copper (off the board, between pours, or of zero area: a line
+  or a point, `x0 == x1` or `y0 == y1`) is not an error: the result has `empty_reason` (a sentence naming the rail and the region), `stackup` and `region_mm`, and
   empty `layers`, `vias`, `decaps` and `findings`. Otherwise `empty_reason` is `null`.
 - `dc_job_id` (optional): a kept DC job (`dc.run`) of this board and of a rail with the same `net` and `ref_net`
   (-32602 otherwise, naming what differs; other settings may differ: the app greys a stale result as in the Board
@@ -145,15 +145,20 @@ the board or to the DC job: nothing is drawn that the engine did not compute.
   `{grid: {x0_mm, y0_mm, h_mm, nx, ny}, a_per_mm: <b64 float32 (ny, nx)>}`: the solver's |J| (A/mm; the rail's from
   the job's rail solve, the reference's from its return solve, on that solve's own grid) cropped to the cells that
   overlap the region and block-averaged (k x k cells, k the smallest that leaves at most 512 cells per axis; the mean
-  is over the cells with copper) so `nx, ny <= 512`; NaN = no copper. Cell (j, i) has its centre at
+  is over the cells with copper) so `nx, ny <= 512`; NaN = no copper. When the cropped cells are not a whole number
+  of blocks across, the crop is widened on the solve grid (first past its far edge, then before its near edge) so
+  every block holds k x k solved cells and the coarse grid ends on solved data. Only where the solve grid itself is
+  narrower than the blocks (a crop that spans the whole grid) does the last block reach past the solve grid's edge,
+  by less than one block; the solve grid covers all of the net's copper, so there is no copper there and that block
+  averages the cells it has. Cell (j, i) has its centre at
   `x0_mm + (i + 0.5) h_mm`, as in `dc.result.grid`.
-- `vias`: `[{name, net, at_mm, drill_mm, segments: [{from, to, z0_mm, z1_mm, current_a, limit_a}]}]`: every via
+- `vias`: `[{name, net, at_mm, drill_mm, segments: [{from, to, z0_mm, z1_mm, current_a, connected, limit_a}]}]`: every via
   (board order, `name` `via <k>`) and then every plated hole (pad order, `pad <ref>.<number>`) of the rail or its
   reference whose centre lies in the region (edges included). With a solve of the via's net, `segments` are that
   solve's barrel segments (as `dc.result.vias`: `from` is the upper layer, `current_a` in A positive from `from` to
-  `to`; the reference's are the return's, already in the physical return direction, as `dc.result.return.vias`);
-  otherwise one segment per pair of consecutive layers of the via's span on which the net has copper, with
-  `current_a: null`. `z0_mm` / `z1_mm` are the mid-planes of `from` and `to` (the barrel length the solver uses);
+  `to`; the reference's are the return's, already in the physical return direction, as `dc.result.return.vias`;
+  `connected` as there: false for a barrel on a floating island); otherwise one segment per pair of consecutive
+  layers of the via's span on which the net has copper, with `current_a: null` and `connected: null`. `z0_mm` / `z1_mm` are the mid-planes of `from` and `to` (the barrel length the solver uses);
   `limit_a` is the barrel's IPC-2221 limit, as `dc.result.vias.limit_a` (board geometry, so also without a job).
 - `decaps`: `[{ref, pads: [{number, net, layers, rings: [[[x, y], ...]]}], mount}]`: the rail's decoupling
   capacitors (as `pdn.run` detects them) with a pad in the region, in natural ref order (C2 before C10); `pads` are
@@ -164,9 +169,16 @@ the board or to the DC job: nothing is drawn that the engine did not compute.
   `(return)`) the return's solve, and `PLANE-NOT-ADJACENT` when the rail plane's nearest reference plane
   (`pdn.run`'s plane pair) is not the adjacent copper layer; numbered and sorted as in `dc.result`. Unlike `pdn.run`,
   the scene reports `PLANE-NOT-ADJACENT` with either switch setting (the 3D view draws the gap).
+- `dc_status`: `null` without `dc_job_id`; else the job's run status, each value exactly as `dc.result` gives it,
+  so the tab shows unvalidated, unconverged or return-less states as the Board tab does without a second call:
+  `{converged, warnings, return: {converged, warnings} | null, return_error, budget_mode}` (`warnings` are
+  `dc.result`'s top-level `warnings`, `return.warnings` are `dc.result.return.warnings`; `return` is `null` when the
+  job has no return solve, with `return_error` saying why). It is the job's whatever the region, also with
+  `empty_reason`.
 - `stale_keys`: `{dc_job_id}`: the job the currents come from (`null` for none), for the app's staleness check.
 - `bytes`: the length of the result's UTF-8 JSON encoding (as sent, with `bytes` itself). Above 25 MB the call fails
-  with 1006 `scene is <n> MB, over the 25 MB limit: pick a smaller region`.
+  with 1006 `scene is <n> MB, over the 25 MB limit: pick a smaller region` (`<n>` rounded up to 0.01 MB, so it is
+  always above the limit as printed).
 
 Deterministic: the same board, rail, region and job give the same bytes (stable order everywhere: layers in stackup
 order, the rail before the reference, vias by board index, decaps by natural ref). Both nets' copper is built on the
