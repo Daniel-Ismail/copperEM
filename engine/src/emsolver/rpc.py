@@ -250,7 +250,7 @@ class Server:
         p = load_project(path)
         d = project_to_dict(p)
         return {"path": str(p.path), "board": self._open_board(str(p.board_path)), "board_path": str(p.board_path),
-                "rails": d["rails"], "overrides": d["overrides"]}
+                "rails": d["rails"], "overrides": d["overrides"], "view3d": d["view3d"]}
 
     def m_project_save(self, params: dict) -> dict:
         path = Path(_need(params, "path"))
@@ -259,7 +259,8 @@ class Server:
             # The format: the board path is relative to the project file, with forward slashes (movable, shareable
             # between Windows and Linux); absolute only when there is no relative path (another Windows drive).
             board = board_ref(Path(board), path.resolve().parent) if Path(board).is_absolute() else Path(board).as_posix()
-        sha = save_project(path, board, _need(params, "rails", list), params.get("overrides") or {})
+        sha = save_project(path, board, _need(params, "rails", list), params.get("overrides") or {},
+                           params.get("view3d"))
         return {"path": str(path), "sha256": sha}
 
     def _open_board(self, path: str) -> dict:

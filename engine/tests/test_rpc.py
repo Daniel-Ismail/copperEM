@@ -484,3 +484,19 @@ def test_report_export_checks_the_rail_class_against_the_supplied_overrides(tmp_
     assert "classified automatically" in a.read_text(encoding="utf-8")
     assert "confirmed by the user" in c.read_text(encoding="utf-8")
     assert bad["code"] == -32602
+
+
+def test_project_view3d_and_rail_switches_round_trip_over_rpc(tmp_path):
+    import shutil
+    shutil.copy(DEMO, tmp_path / "demo.kicad_pcb")
+    v3 = {"rail": "+0V85_CORE", "z_scale": 3.0, "show": {"current": True}, "notes_dismissed": ["X"]}
+    with Server() as s:
+        r = s.call("project.open", path=str(ROOT / "examples/demo/demo.project.toml"))
+        assert r["view3d"] is None and "gnd_in_budget" not in r["rails"][0]
+        rails = [dict(r["rails"][0], gnd_in_budget=True, computed_mount_l=True)]
+        s.call("project.save", path=str(tmp_path / "p.toml"), board="demo.kicad_pcb", rails=rails, overrides={},
+               view3d=v3)
+        r2 = s.call("project.open", path=str(tmp_path / "p.toml"))
+        assert r2["view3d"] == v3 and r2["rails"] == rails
+        assert s.call_err("project.save", path=str(tmp_path / "q.toml"), board="demo.kicad_pcb", rails=rails,
+                          overrides={}, view3d={"z_scale": "x"})["code"] == -32602
