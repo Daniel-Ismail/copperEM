@@ -5,6 +5,7 @@ const PATHS = {
   select: ['M5 3l14 8-6 2-2 6z'],
   probe: ['M12 2v5M12 17v5M2 12h5M17 12h5'],
   measure: ['M3 17L17 3l4 4L7 21z', 'M7 13l2 2M10 10l2 2M13 7l2 2'],
+  region: ['M20 14v6h-6M10 4H4v6'],
   fit: ['M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5'],
   zoomIn: ['M20.5 20.5l-4.9-4.9M8 11h6M11 8v6'],
   zoomOut: ['M20.5 20.5l-4.9-4.9M8 11h6'],
@@ -24,6 +25,7 @@ export type IconName = keyof typeof PATHS
 function Extra({ name }: { name: IconName }) {
   switch (name) {
     case 'library': return <rect x="4" y="4" width="16" height="16" rx="1" />
+    case 'region': return <rect x="4" y="4" width="16" height="16" rx="1" strokeDasharray="3 3" />
     case 'probe': return <circle cx="12" cy="12" r="3" />
     case 'zoomIn': case 'zoomOut': return <circle cx="11" cy="11" r="6.5" />
     case 'zoomSel': return <rect x="8.5" y="8.5" width="7" height="7" rx="1" />

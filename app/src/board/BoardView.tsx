@@ -14,12 +14,13 @@ import { buildLayerMesh, netIdsFor, type LayerMesh } from './mesh'
 import { BoardRenderer, NET_HIDDEN } from './renderer'
 import { sampleGrid } from './sample'
 import {
-  boardBox, buildNetColours, buildNetState, fitInArea, fpBox, selectionBox, viewArea, zoneNets, type Area,
+  boardBox, buildNetColours, buildNetState, fitInArea, fpBox, normalisedBox, regionOfSelection, selectionBox, viewArea, zoneNets, type Area,
 } from './view'
 import { ContextMenu } from './overlays/ContextMenu'
 import { Legend } from './overlays/Legend'
 import { Measure } from './overlays/Measure'
 import { Navigator, type NavHeat } from './overlays/Navigator'
+import { RegionBox } from './overlays/RegionBox'
 import { Probes, type ProbeMark } from './overlays/Probes'
 import { Crosshair, Rulers } from './overlays/Rulers'
 import { Tooltip, type TipLine } from './overlays/Tooltip'
@@ -46,7 +47,9 @@ export const HINTS: Record<Tool, string> = {
 type Size = { w: number; h: number; dpr: number }
 type Hover = { sx: number; sy: number; x: number; y: number; hit: Hit | null }
 type Menu = { sx: number; sy: number; x: number; y: number; net: string | null }
-type Drag = { id: number; button: number; sx: number; sy: number; cam: Camera; pan: boolean; moved: boolean }
+type Drag = { id: number; button: number; sx: number; sy: number; cam: Camera; pan: boolean; moved: boolean; region?: [number, number] }
+/** The Region tool's box in board mm, corners as dragged; `done` once released (the Open in 3D tag shows). */
+type Region = { a: [number, number]; b: [number, number]; done: boolean }
 type Heat =
   | { kind: 'none' }
   | { kind: 'hint'; text: string }
@@ -104,6 +107,7 @@ export function BoardView({ rendererFactory }: { rendererFactory?: (c: HTMLCanva
   const [hover, setHover] = useState<Hover | null>(null)
   const [measure, setMeasure] = useState<[number, number][]>([])
   const [menu, setMenu] = useState<Menu | null>(null)
+  const [region, setRegion] = useState<Region | null>(null)
   const [dragging, setDragging] = useState(false)
 
   // ---- derived data ---------------------------------------------------------------------------------------------
@@ -288,6 +292,7 @@ export function BoardView({ rendererFactory }: { rendererFactory?: (c: HTMLCanva
 
   useEffect(() => {
     store.getState().setHint(HINTS[tool])
+    if (tool !== 'region') setRegion(null)
   }, [tool, store])
   useEffect(() => () => { store.getState().setHint(''); store.getState().setCursor(null) }, [store])
 
@@ -411,10 +416,11 @@ export function BoardView({ rendererFactory }: { rendererFactory?: (c: HTMLCanva
       case '+': case '=': zoomBy(STEP_ZOOM); break
       case '-': case '_': case '−': zoomBy(1 / STEP_ZOOM); break
       case 'z': case 'Z': zoomToBox(selectionBox(st.selection, index, footprints ?? [])); break
-      case 'Escape': st.clearSelection(); setMeasure([]); setMenu(null); break
+      case 'Escape': st.clearSelection(); setMeasure([]); setMenu(null); setRegion(null); break
       case 's': case 'S': st.setTool('select'); setMeasure([]); break
       case 'p': case 'P': st.setTool('probe'); setMeasure([]); break
       case 'm': case 'M': st.setTool('measure'); break
+      case 'r': case 'R': st.setTool('region'); setMeasure([]); break
       case 'ArrowLeft': case 'ArrowRight': case 'ArrowUp': case 'ArrowDown': {
         if (!cam || !sz) return
         const dx = e.key === 'ArrowLeft' ? -1 : e.key === 'ArrowRight' ? 1 : 0
@@ -434,7 +440,12 @@ export function BoardView({ rendererFactory }: { rendererFactory?: (c: HTMLCanva
     const cam = store.getState().camera
     if ((e.button !== 0 && e.button !== 1) || !cam) return
     const [sx, sy] = local(e)
-    drag.current = { id: e.pointerId, button: e.button, sx, sy, cam, pan: e.button === 1 || store.getState().tool === 'select', moved: false }
+    const regionTool = e.button === 0 && store.getState().tool === 'region'
+    const start = regionTool && size ? screenToWorld(cam, size.w, size.h, sx, sy) : null
+    drag.current = {
+      id: e.pointerId, button: e.button, sx, sy, cam, pan: e.button === 1 || store.getState().tool === 'select', moved: false,
+      ...(start ? { region: start } : {}),
+    }
     if (e.button === 1) e.preventDefault() // no autoscroll
     capture(e.currentTarget as HTMLElement, e.pointerId, true)
   }
@@ -447,6 +458,7 @@ export function BoardView({ rendererFactory }: { rendererFactory?: (c: HTMLCanva
         d.moved = true
         if (d.pan) { setDragging(true); setHover(null) }
       }
+      if (d.moved && d.region && size) setRegion({ a: d.region, b: screenToWorld(d.cam, size.w, size.h, sx, sy), done: false })
       if (d.moved && d.pan) {
         setCam({ ...d.cam, cx: d.cam.cx - (sx - d.sx) / d.cam.zoom, cy: d.cam.cy - (sy - d.sy) / d.cam.zoom })
         return
@@ -471,6 +483,11 @@ export function BoardView({ rendererFactory }: { rendererFactory?: (c: HTMLCanva
   }
   const onPointerUp = (e: React.PointerEvent) => {
     const d = endDrag(e)
+    if (d?.region) {
+      // a release with no area (a click, or a drag along one axis) leaves no box
+      setRegion((r) => (r && d.moved && normalisedBox(r.a, r.b) ? { ...r, done: true } : null))
+      return
+    }
     if (!d || d.moved || d.button !== 0) return
     const [sx, sy] = local(e)
     click(sx, sy, e.shiftKey)
@@ -509,10 +526,16 @@ export function BoardView({ rendererFactory }: { rendererFactory?: (c: HTMLCanva
     if (p) setMenu({ sx, sy, x: p.x, y: p.y, net: netOf(p.hit) })
   }
 
+  const selRegion = menu ? regionOfSelection(selection, index, footprints ?? [], geometry) : null
   const menuItems = menu ? [
     { label: 'Highlight net', disabled: !menu.net, onSelect: () => { const st = store.getState(); st.select('net', menu.net!); st.setIsolate(false) } },
     { label: 'Isolate net', disabled: !menu.net, onSelect: () => { const st = store.getState(); st.select('net', menu.net!); st.setIsolate(true) } },
     { label: 'Zoom to net', disabled: !menu.net || !index?.netBox(menu.net), onSelect: () => zoomToBox(index?.netBox(menu.net!) ?? null) },
+    {
+      label: '3D view of selection',
+      disabled: !selRegion,
+      onSelect: () => { if (selRegion) store.getState().openRegionIn3d(selRegion) },
+    },
     {
       label: 'Copy coordinates',
       onSelect: () => {
@@ -589,6 +612,10 @@ export function BoardView({ rendererFactory }: { rendererFactory?: (c: HTMLCanva
       {ready && <Probes probes={probeMarks} toScreen={toScreen} w={size.w} h={size.h} />}
       {ready && measure.length > 0 && (
         <Measure a={measure[0]} b={measure[1] ?? (tool === 'measure' && hover ? [hover.x, hover.y] : null)} toScreen={toScreen} w={size.w} h={size.h} />
+      )}
+      {ready && region && normalisedBox(region.a, region.b) && (
+        <RegionBox a={region.a} b={region.b} toScreen={toScreen} w={size.w} h={size.h}
+          onOpen={region.done ? () => { const b = normalisedBox(region.a, region.b); setRegion(null); if (b) store.getState().openRegionIn3d(b) } : undefined} />
       )}
       {ready && <Rulers cam={camera} w={size.w} h={size.h} cursor={hover && !dragging ? hover : null} />}
       {heat.kind === 'map' && size && (

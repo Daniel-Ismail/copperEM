@@ -141,6 +141,7 @@ export function buildMenus(m: MenuState, c: Commands, about: () => void): Menu[]
       { label: 'Select', shortcut: 'S', radio: true, checked: m.tool === 'select', onSelect: () => c.tool('select') },
       { label: 'Probe', shortcut: 'P', radio: true, checked: m.tool === 'probe', onSelect: () => c.tool('probe') },
       { label: 'Measure distance', shortcut: 'M', radio: true, checked: m.tool === 'measure', onSelect: () => c.tool('measure') },
+      { label: 'Region for 3D view', shortcut: 'R', radio: true, checked: m.tool === 'region', onSelect: () => c.tool('region') },
       'separator',
       { label: 'Stackup editor', hint: 'M2' },
       { label: 'A/B compare', hint: 'M3' },
