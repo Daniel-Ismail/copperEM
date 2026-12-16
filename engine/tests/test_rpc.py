@@ -753,3 +753,18 @@ def test_rail_failure_stops_the_return_solve(monkeypatch):
         assert stopped.is_set()
         t = time.perf_counter()
     assert time.perf_counter() - t < 1.0  # shutting the pools down did not wait for a still running return
+
+
+def test_pdn_run_with_computed_mount_l_reports_mounts():
+    with Server() as s:
+        p = s.call("project.open", path=str(ROOT / "examples" / "demo" / "demo.project.toml"))
+        rail = dict(p["rails"][0], computed_mount_l=True)
+        r = s.call("pdn.run", board_id=p["board"]["board_id"], rail=rail)
+    assert r["mount_validated"][0] is True and "FastHenry" in r["mount_validated"][1]
+    assert {m["ref"] for m in r["mounts"]} == {"C10", "C11", "C30", "C31", "C32", "C33"}
+    m = r["mounts"][0]
+    assert set(m) == {"ref", "group", "mount_h", "surface_h", "via_h", "dominant", "formula", "path_mm", "error",
+                      "used_in_pdn"}
+    assert m["used_in_pdn"] and m["error"] is None and set(m["path_mm"]) == {"rail", "ret"}
+    for d in r["decaps"]:
+        assert d["esl_body"] > 0 and len(d["mounts"]) == d["n"] and "esl" not in d["unconfirmed_fields"]

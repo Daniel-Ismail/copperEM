@@ -233,3 +233,17 @@ def test_switch_on_unconverged_return_is_not_signed_off(demo_board, demo_spec, d
     bad = ReturnResult(spec.ref_net, replace(dc, converged=False, delta=0.05, warnings=[]), zero, {})
     _, _, word, why = rep.assess(board, spec, dc, pdn, {spec.net: "power"}, ret=bad)
     assert word == "NOT SIGNED OFF" and f"DC {spec.ref_net} return not converged" in why
+
+
+def test_report_shows_body_and_mount_l_with_the_switch_on(demo_board, demo_spec, demo_dc, demo_pdn):
+    from emsolver.pipeline import run_rail
+
+    spec = replace(demo_spec, computed_mount_l=True)
+    _, pdn = run_rail(demo_board, spec)
+    html = render_report(demo_board, "demo", spec, demo_dc, pdn, NOW)
+    assert "body ESL" in html and "mount L" in html and "Computed mounting L" in html
+    assert "confirmed (validation cases pass)" in html and "Novak" in html and "spreading" in html
+    g = {d.name: d for d in pdn.decaps}["C30 group 100nF 0201"]
+    assert eng(g.esl_body, "H") in html and eng(g.mounts[0], "H") in html
+    off = render_report(demo_board, "demo", demo_spec, demo_dc, demo_pdn, NOW)
+    assert "body ESL" not in off and "Computed mounting L" not in off

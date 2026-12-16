@@ -30,7 +30,8 @@ F_MID_MAX = 50e6  # above: mounting inductance and plane spreading set |Z|
 SPREADING_SHARE = 0.5  # |Z_cavity| at the failing frequency from this share of Z_target on: name spreading as a lever
 _SEV = ["fail", "warn", "info"]
 _PREFIX = {"DC-DROP": "IR", "DC-BAND": "IR", "GND-RISE": "IR", "VIA-CURRENT": "VIA", "PDN-TARGET": "PDN", "PDN-FMAX": "PDN",
-           "PDN-CAVITY": "PDN", "MODEL-UNCONFIRMED": "MODEL", "GND-RISE-COMBINED": "GND"}
+           "PDN-CAVITY": "PDN", "MODEL-UNCONFIRMED": "MODEL", "GND-RISE-COMBINED": "GND", "DECAP-LOOP-HIGH": "PDN",
+           "PLANE-NOT-ADJACENT": "PDN"}
 _PREFIXES = [(1e9, "G"), (1e6, "M"), (1e3, "k"), (1.0, ""), (1e-3, "m"), (1e-6, "µ"), (1e-9, "n"), (1e-12, "p")]
 
 
@@ -38,7 +39,7 @@ _PREFIXES = [(1e9, "G"), (1e6, "M"), (1e3, "k"), (1.0, ""), (1e-3, "m"), (1e-6, 
 class Finding:
     id: str  # "IR-001", "PDN-001", ...: rule prefix + running number per result
     severity: str  # "fail" | "warn" | "info"
-    rule: str  # "DC-DROP" | "DC-BAND" | "GND-RISE" | "GND-RISE-COMBINED" | "VIA-CURRENT" | "PDN-TARGET" | "PDN-FMAX" | "PDN-CAVITY" | "MODEL-UNCONFIRMED"
+    rule: str  # "DC-DROP" | "DC-BAND" | "GND-RISE" | "GND-RISE-COMBINED" | "VIA-CURRENT" | "PDN-TARGET" | "PDN-FMAX" | "PDN-CAVITY" | "MODEL-UNCONFIRMED" | "DECAP-LOOP-HIGH" | "PLANE-NOT-ADJACENT"
     title: str
     why: str
     fix: str
@@ -417,7 +418,7 @@ class _Grown:
         if r.plane is not None:
             y0 = y0 + 2j * np.pi * f * plane_capacitance(r.plane)
             zc = z_cavity(r.plane, f)
-        y1 = 1.0 / z_decap(replace(self.d, n=1), f)  # one part
+        y1 = 1.0 / z_decap(replace(self.d, n=1, mounts=()), f)  # one part (split ESL: the group's effective ESL)
         order = np.argsort(np.concatenate([self.f, f]))
         self.f = np.concatenate([self.f, f])[order]
         self.y0, self.y1, self.zc = (np.concatenate([a, b])[order] for a, b in
@@ -548,10 +549,12 @@ def _hf_fix(r: PdnResult, spec: RailSpec, f: float) -> str:
         srf = _srf(top)
         below = (f"; below its series resonance ({eng(srf, 'Hz')}), so capacitive here"
                  if srf is not None and srf > f else "")
-        unconf = " (unconfirmed)" if not top.confirmed and "esl" in (top.unconfirmed_fields or ("esl",)) else ""
+        esl_fields = ("esl", "esl_body", "mount")
+        unconf = (" (unconfirmed)" if not top.confirmed and any(f in (top.unconfirmed_fields or ("esl",))
+                                                                for f in esl_fields) else "")
         text += (f" Capacitor mounting inductance: the lumped network (VRM, capacitors, plane capacitance) gives "
                  f"{eng(abs(zl), 'Ω')} ({_inductive(zl, w)}); of the capacitors {top.name} carries the largest "
-                 f"share ({top.n} × {eng(top.esl, 'H')} ESL including mounting{unconf}, "
+                 f"share ({top.n} × {eng(top.esl, 'H')} ESL including mounting{_split_note(top)}{unconf}, "
                  f"{eng(top.esl / top.n, 'H')} in parallel{below}). Lower it: place the capacitors closer to "
                  f"{port}, use via-in-pad and shorter, wider capacitor vias, or lower-ESL packages (reverse-geometry "
                  "or 3-terminal).")
@@ -599,6 +602,67 @@ def _band_fix(r: PdnResult, spec: RailSpec, f: float, iv: _Interval, srfs: list[
         d, _ = min(srfs, key=lambda t: abs(math.log(t[1] / f)))
         return _count_fix(r, spec, f, d, iv, points_to_fmax)
     return _hf_fix(r, spec, f)
+
+
+def _split_note(d: Decap) -> str:
+    """" (body 250 pH + mounting 296 to 412 pH)" for a group with split ESL, else ""."""
+    if not d.mounts:
+        return ""
+    lo, hi = min(d.mounts), max(d.mounts)
+    mount = eng(lo, "H") if eng(lo, "H") == eng(hi, "H") else f"{eng(lo, 'H')} to {eng(hi, 'H')}"
+    return f" (body {eng(d.esl_body, 'H')} + mounting {mount})"
+
+
+_LOOP_PART = {"escape length": "the escape traces (escape length)", "via count": "the via pairs (via count)",
+              "depth": "the pads and body over the nearer plane (depth to the plane pair)"}
+_LOOP_FIX = {"escape length": "move the via into or next to the pad (via-in-pad, or a shorter, wider escape)",
+             "via count": "add a second via on each pad, close to the pad and to the other pad's via",
+             "depth": "mount on the side nearer the plane pair (or move the plane pair nearer this side)"}
+
+
+def _loop_findings(spec: RailSpec, r: PdnResult) -> list[tuple[str, Finding]]:
+    """DECAP-LOOP-HIGH: a part whose computed mounting L is over 2x the best (lowest) computed part of its group.
+    Parts that fell back to the flat default have no computed L and are neither judged nor the best."""
+    groups: dict[str, list[dict]] = {}
+    for m in r.mounts:
+        if m.get("mount_h") is not None:
+            groups.setdefault(m["group"], []).append(m)
+    items = []
+    for group, ms in groups.items():
+        best = min(ms, key=lambda m: m["mount_h"])
+        for m in ms:
+            if m["mount_h"] <= 2 * best["mount_h"]:
+                continue
+            l, dom = m["mount_h"], m["dominant"]
+            why = (f"{m['ref']}'s mounting loop is {eng(l, 'H')}, {l / best['mount_h']:.1f} × the best part of {group} "
+                   f"({best['ref']}, {eng(best['mount_h'], 'H')}). The loop above the plane pair (pads, escapes, body) "
+                   f"gives {eng(m['surface_h'], 'H')} and the via pairs {eng(m['via_h'], 'H')}; the largest "
+                   f"contribution is {_LOOP_PART.get(dom, dom)}. The mounting L adds to the part's body ESL, so this "
+                   f"part decouples less above its series resonance than the rest of its group. "
+                   f"Spreading from the part to the load is not modelled (the PDN lumps every decap at one node). "
+                   f"Formula: {m['formula']}")
+            rail = (m.get("path_mm") or {}).get("rail") or []
+            at = (float(rail[0][0]), float(rail[0][1])) if rail else None
+            items.append(_make("DECAP-LOOP-HIGH", "warn", f"{m['ref']} mounting inductance high", why,
+                               f"For {m['ref']}: {_LOOP_FIX.get(dom, 'shorten the loop from the pads to the planes')}.",
+                               eng(l, "H"), f"2 × {eng(best['mount_h'], 'H')}", net=spec.net, at_mm=at))
+    return items
+
+
+def _plane_finding(spec: RailSpec, r: PdnResult) -> list[tuple[str, Finding]]:
+    """PLANE-NOT-ADJACENT: another copper layer lies between the rail plane and its reference plane."""
+    if r.plane is None or r.plane_layers is None or r.plane_adjacent is not False:
+        return []
+    rail, ref = r.plane_layers
+    t = r.plane.d
+    why = (f"The {spec.net} plane on {rail} closes its loop through the nearest {spec.ref_net} plane, on {ref}, "
+           f"{eng(t, 'm')} away with another copper layer in between. Plane-pair and mounting inductance grow with "
+           f"that distance and the plane capacitance falls with it, so every decap's loop is larger than with an "
+           f"adjacent reference.")
+    fix = (f"Put a {spec.ref_net} plane on the copper layer next to {rail} (or move the {spec.net} plane next to the "
+           f"{spec.ref_net} plane), with a thin dielectric between them.")
+    return [_make("PLANE-NOT-ADJACENT", "warn", f"{spec.net} plane not next to its {spec.ref_net} plane", why, fix,
+                  eng(t, "m"), "adjacent layers", net=spec.net, layer=rail)]
 
 
 def _lumped_state(srfs: list[tuple[Decap, float]], f: float) -> str:
@@ -676,4 +740,6 @@ def pdn_findings(spec: RailSpec, r: PdnResult) -> list[Finding]:
                 "so impedance near its resonance is not trustworthy.",
                 f"Confirm {fields} for {d.name} from the datasheet or vendor model (project decap table); the group "
                 "is excluded from sign-off until then.", fields, "confirmed", net=spec.net))
+    if spec.computed_mount_l:  # switch off: findings exactly as before
+        items += _loop_findings(spec, r) + _plane_finding(spec, r)
     return _finish(items)

@@ -516,3 +516,66 @@ def test_budget_helpers():
     assert budget_passed(dc, "rail+return", None) is None
     assert budget_passed(replace(dc, passed=False), "rail+return", None) is False  # the rise only adds
     assert load_totals(replace(spec, gnd_in_budget=False), dc, ret) is None and load_totals(spec, dc, None) is None
+
+
+# ---- split ESL findings: DECAP-LOOP-HIGH, PLANE-NOT-ADJACENT (switch computed_mount_l) -------------------------
+def _mount(ref, group, l, dominant="escape length", error=None):
+    return {"ref": ref, "group": group, "mount_h": None if error else l, "surface_h": None if error else 0.7 * l,
+            "via_h": None if error else 0.3 * l, "dominant": None if error else dominant, "formula": "L = ...; Novak",
+            "path_mm": {"rail": [[10.0, 20.0, 0.0], [11.0, 20.0, 0.0]], "ret": [[12.0, 20.0, 0.0]]}, "error": error,
+            "used_in_pdn": error is None}
+
+
+def test_decap_loop_high_finding(demo_spec, demo_pdn):
+    spec = replace(demo_spec, computed_mount_l=True)
+    g = "C30 group 100nF 0201"
+    mounts = [_mount("C30", g, 0.3e-9), _mount("C31", g, 0.5e-9), _mount("C32", g, 0.7e-9, "via count"),
+              _mount("C33", g, 0.1e-9, error="not locally connected: no via"),  # a fallback is not the best
+              _mount("C10", "C10 group 22uF 0603", 0.9e-9)]  # a group of 1 never triggers
+    r = replace(demo_pdn, mounts=mounts)
+    f = [x for x in pdn_findings(spec, r) if x.rule == "DECAP-LOOP-HIGH"]
+    assert len(f) == 1
+    f = f[0]
+    assert f.severity == "warn" and "C32" in f.title and f.id.startswith("PDN-")
+    assert "via count" in f.why and "C30" in f.why and eng(0.7e-9, "H") in f.why and eng(0.3e-9, "H") in f.why
+    assert "add a second via" in f.fix
+    assert f.value == eng(0.7e-9, "H") and f.limit == f"2 × {eng(0.3e-9, 'H')}"
+    assert f.at_mm == (10.0, 20.0) and f.net == spec.net
+    # the other dominant parts get their own fix
+    for dom, text in (("escape length", "move the via into or next to the pad"),
+                      ("depth", "mount on the side nearer the plane pair")):
+        mounts[2] = _mount("C32", g, 0.7e-9, dom)
+        f = [x for x in pdn_findings(spec, replace(demo_pdn, mounts=mounts)) if x.rule == "DECAP-LOOP-HIGH"]
+        assert text in f[0].fix
+    # with the switch off there are no mounts and no such finding
+    assert not [x for x in pdn_findings(demo_spec, r) if x.rule == "DECAP-LOOP-HIGH"]
+
+
+def test_plane_not_adjacent_finding(demo_spec, demo_pdn):
+    spec = replace(demo_spec, computed_mount_l=True)
+    assert not [x for x in pdn_findings(spec, demo_pdn) if x.rule == "PLANE-NOT-ADJACENT"]  # In2/In1: adjacent
+    r = replace(demo_pdn, plane_layers=("In2.Cu", "F.Cu"), plane_adjacent=False)
+    f = [x for x in pdn_findings(spec, r) if x.rule == "PLANE-NOT-ADJACENT"]
+    assert len(f) == 1
+    f = f[0]
+    assert f.severity == "warn" and f.id.startswith("PDN-") and f.net == spec.net
+    assert "In2.Cu" in f.why and "F.Cu" in f.why and eng(r.plane.d, "m") in f.why
+    assert f.fix and f.value == eng(r.plane.d, "m")
+    assert not [x for x in pdn_findings(demo_spec, r) if x.rule == "PLANE-NOT-ADJACENT"]  # switch off: as today
+
+
+def test_plane_not_adjacent_on_a_board_with_the_reference_two_layers_away():
+    from emsolver.pdn import detect_decaps, run_pdn
+    from emsolver.pdn.run import plane_layers
+
+    from pathlib import Path
+
+    from emsolver.io.kicad import load_kicad_pcb
+
+    b = load_kicad_pcb(Path(__file__).resolve().parents[2] / "examples" / "demo" / "demo.kicad_pcb")
+    zones = [replace(z, layer="F.Cu") if z.net == "GND" and z.layer == "In1.Cu" else z for z in b.zones]
+    b = replace(b, zones=zones)
+    assert plane_layers(b, "+0V85_CORE", "GND") == ("In2.Cu", "F.Cu")
+    r = run_pdn(b, "+0V85_CORE", "GND", "U1", detect_decaps(b, "+0V85_CORE"), Vrm(1e-3, 1e-9, "user"), 0.85, 0.03,
+                3.0, 1e8)
+    assert r.plane_adjacent is False and r.plane.d == pytest.approx(b.stackup.z_between("In2.Cu", "F.Cu"))

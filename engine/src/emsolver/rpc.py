@@ -38,16 +38,17 @@ from .geometry import layer_copper, pad_polygon
 from .io.kicad import KicadFormatError, load_kicad_pcb
 from .model import Board, Pad
 from .notes import UNVALIDATED, Note, note_dict, severity_of
-from .pdn import detect_decaps, run_pdn
+from .pdn import run_pdn
+from .pdn.mounting import mount_l_validated
 from .pdn.planemap import current_shares, element_impedances, plane_map
-from .pipeline import DEFAULT_VRM, apply_decap_overrides, check_spec, rail_of
+from .pipeline import check_spec, pdn_models, rail_of
 from .report import assess, render_report
 from .project import (ProjectError, RailSpec, board_ref, load_project, project_to_dict, rail_spec_from_dict,
                       save_project)
 from .dc.combined import combine_returns, compact
 from .dc.return_net import ReturnResult, run_return
 from .dc.run import DcResult, run_dc
-from .pdn import Decap, Vrm
+from .pdn import Decap
 from .pdn.run import PdnResult
 
 INVALID_REQUEST = -32600
@@ -514,9 +515,9 @@ class Server:
                 "findings": findings}
 
     def _pdn(self, b: Board, spec: RailSpec) -> tuple[PdnResult, list[Decap]]:
-        decaps, vrm = _pdn_models(b, spec)
+        decaps, vrm, mounts, mount_warnings = pdn_models(b, spec)
         r = run_pdn(b, spec.net, spec.ref_net, spec.port_ref, decaps, vrm, spec.voltage, spec.ripple_pct / 100,
-                    spec.load_step_a, spec.fmax_hz)
+                    spec.load_step_a, spec.fmax_hz, mounts=mounts, mount_warnings=mount_warnings)
         return r, decaps
 
     def m_pdn_run(self, params: dict) -> dict:
@@ -532,7 +533,8 @@ class Server:
                 "warnings": [note_dict(w) for w in r.warnings] + [note_dict(w) for w in notes],
                 "decaps": [{"name": d.name, "n": d.n, "c": d.c, "esr": d.esr, "esl": d.esl, "derate": d.derate,
                             "source": d.source, "confirmed": d.confirmed, "unconfirmed_fields": list(d.unconfirmed_fields),
-                            "refs": list(d.refs)} for d in decaps],
+                            "refs": list(d.refs), "esl_body": d.esl_body, "mounts": list(d.mounts)} for d in decaps],
+                "mounts": r.mounts, "mount_validated": list(r.mount_validated or mount_l_validated()),
                 "share": {k: np.abs(v).tolist() for k, v in current_shares(r.f, r.decaps, r.vrm, r.plane).items()},
                 "z_elem": {k: np.abs(v).tolist() for k, v in element_impedances(r.f, r.decaps, r.vrm, r.plane).items()},
                 "findings": findings}
@@ -594,7 +596,7 @@ class Server:
         if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= PLANEMAP_N_MAX:
             raise RpcError(INVALID_PARAMS, f"parameter 'n' must be an integer from 1 to {PLANEMAP_N_MAX}")
         spec = self.spec(b, params)
-        decaps, vrm = _pdn_models(b, spec)
+        decaps, vrm, _, _ = pdn_models(b, spec)
         m = plane_map(b, spec, decaps, vrm, float(f), n)
         return {"f_hz": float(f), "x0_mm": m.x0_mm, "y0_mm": m.y0_mm, "h_mm": m.h_mm, "nx": m.nx, "ny": m.ny,
                 "z_ohm": _b64(m.z_ohm), "port_mm": list(m.port_mm), "z_port_ohm": m.z_port_ohm}
@@ -647,12 +649,6 @@ def _limits(b: Board, vias, notes: list[Note], prefix: str = "") -> list[float |
         n = _findings_unavailable(e)
         notes.append(Note(prefix + str(n), severity_of(n)))
         return [None] * len(vias)
-
-
-def _pdn_models(b: Board, spec: RailSpec) -> tuple[list[Decap], Vrm]:
-    """The rail's decap groups (detected, with the project's overrides) and VRM model."""
-    decaps = apply_decap_overrides(detect_decaps(b, spec.net, spec.ref_net), spec.decap_overrides)
-    return decaps, (Vrm(*spec.vrm) if spec.vrm else DEFAULT_VRM)
 
 
 def _findings_unavailable(e: Exception) -> Note:

@@ -22,7 +22,7 @@ when the cell limit stopped refinement before any such step, and `converged` is 
 | `dc.run` | `{board_id, rail}` | `{job_id}`, then `dc.progress` notifications `{job_id, phase, step, steps, h}` (`h`: the next solve's cell size, in metres). Every job solves the rail and, beside it in the same job, the rail's GND return (`phase`: `"rail"` or `"return"`; each phase counts its own `step` of `steps`, and the two phases' notifications interleave) |
 | `dc.result` | `{job_id}` (waits for the job) | `{converged, delta, h_mm, max_drop_v, band_v, budget_v, passed, load_drops, pad_drops, grid: {x0_mm, y0_mm, h_mm, nx, ny, layers}, drop_mv: [b64 per layer], j_a_per_mm: [b64 per layer], warnings, via_current_max_a, vias: [{name, at_mm, net, from_layer, to_layer, current_a, connected, limit_a}], findings: [<finding>], return, return_error, budget_mode, load_total_v}` (see "GND return" below) |
 | `dc.gnd_combined` | `{board_id, job_ids: [str]}` (waits for running jobs) | `{included: [rail net], skipped: [{rail, reason}], load_rise_v: {ref: V}, grid: {x0_mm, y0_mm, h_mm, nx, ny, layers} \| null, j_a_per_mm: [b64 per layer], rise_mv: [b64 per layer], ref_part: str \| null, findings: [<finding>]}`: the GND returns of the given DC jobs added together, for information only (see "Combined GND rise" below). Evicted, failed and unknown job ids are listed in `skipped`, never an error |
-| `pdn.run` | `{board_id, rail}` | `{f, z, z_lo, z_hi, z_target, f_max, markers: {M1, M2, M3}, unconfirmed, warnings, decaps: [{name, n, c, esr, esl, derate, source, confirmed, unconfirmed_fields, refs}], share: {name: [\|share\| per f]}, z_elem: {name: [\|Z\| per f]}, findings: [<finding>]}` |
+| `pdn.run` | `{board_id, rail}` | `{f, z, z_lo, z_hi, z_target, f_max, markers: {M1, M2, M3}, unconfirmed, warnings, decaps: [{name, n, c, esr, esl, derate, source, confirmed, unconfirmed_fields, refs, esl_body, mounts}], mounts: [<mount>], mount_validated: [bool, reason], share: {name: [\|share\| per f]}, z_elem: {name: [\|Z\| per f]}, findings: [<finding>]}` |
 | `pdn.planemap` | `{board_id, rail, f_hz, n?}` | `{f_hz, x0_mm, y0_mm, h_mm, nx, ny, z_ohm: <b64 float32 (ny, nx)>, port_mm, z_port_ohm}`: \|V\| over the plane per 1 A into the port at `f_hz` (`n` cells across the longer side, default 96, 1 to 1024). No plane pair: 1001 `no plane pair for <net>/<ref_net>` |
 | `report.export` | `{board_id, rail, dc_job_id, path, project_name?, overrides?}` | `{path, verdict, warn_findings}`: writes the sign-off report (one self-contained HTML page, A4 print layout) to `path`. Uses the kept DC result of `dc_job_id` (1004 if it was evicted, as `dc.result`) and re-runs `pdn.run` for `rail`. `verdict` is `PASS`, `FAIL` or `NOT SIGNED OFF`; `warn_findings` counts the findings of severity `warn`. `overrides` are the project's class overrides (`{net: cls}`, default none): the rail net's class is confirmed only by an override. `project_name` defaults to the board file's name without extension |
 
@@ -115,6 +115,42 @@ key).
 maximum of |Z| and of `z_hi` until the step there is 0.01 % in frequency, so its length varies.
 `markers.M1` is the worst point `[f, |Z|]` of the first band (up to `f_max`) where |Z| exceeds
 `z_target`, or `null`; `M2` is the point `[f_max, |Z|]` at `f_max`; `M3` is the point `[f, |Z|]` of the first cavity mode (`null` with no plane).
+
+### Split ESL (`pdn.run`, rail switch `computed_mount_l`)
+
+With `computed_mount_l` off or absent (projects saved before it) every number, warning and finding of `pdn.run` is
+exactly as before: each decap's `esl_body` is `null`, `mounts` is `[]` and the top-level `mounts` is `[]`. With it on,
+a detected group's ESL is split: `esl_body` is the package-table body ESL of one part (an unconfirmed default),
+`mounts` the mounting inductance (H) of each part in `refs` order, computed from its pads, escapes and vias to the
+plane pair (spec 6.4), and the group is evaluated as its `n` parts exactly in parallel, each
+`ESR + jw(esl_body + mounts[i]) + 1/(jwC derate)`. `esl` is then the effective per-part value,
+`n / sum(1 / (esl_body + mounts[i]))`. `unconfirmed_fields` lists `esl_body` and `mount` in place of `esl`: `mount` is
+unconfirmed while the mounting-L validation cases fail (`mount_validated[0]` false) or when any part of the group fell
+back to the flat 0.3 nH default. A project override with a total `esl_h` wins: that group keeps its total ESL and
+`mounts: []`, and its parts' records stay in `mounts` with `used_in_pdn: false` for comparison. An override of only
+C, ESR, derate or n keeps the computed mounts (an `n` other than the parts on the board gives every part the mean).
+Banks added by the project (no `refs`) are unchanged.
+
+`<mount>`: `{ref, group, mount_h, surface_h, via_h, dominant, formula, path_mm: {rail: [[x, y, z]...], ret: [...]},
+error, used_in_pdn}`. Inductances in H (`mount_h = surface_h + via_h`), `dominant` is `"escape length"`, `"via count"`
+or `"depth"`, `formula` the closed form with its sources; `path_mm` the pad centre -> via -> plane polyline of each pad
+(mm, z down from the board top; `null` when no geometry was found). With `error` (`no plane pair for this rail`,
+`not locally connected: ...`, `rail and return vias coincide (short?)`, ...) the inductances are `null`, the part uses
+the flat 0.3 nH default and a `caution` warning names it (one warning for the rail when it has no plane pair).
+`mount_validated` is `[ok, reason]` from the mounting-L self-check (it is reported with the switch off as well).
+
+New findings, only with `computed_mount_l` on (severity `warn`, prefix `PDN`):
+- `DECAP-LOOP-HIGH`: a part's computed mounting L is over 2 x the lowest computed part of its group (parts with an
+  `error` are neither judged nor the best; a group of one never triggers). `why` gives both values, the surface and
+  via parts and the dominant one; `fix` by the dominant part: move the via into or next to the pad, add a second via,
+  or mount on the side nearer the plane pair. `at_mm` is the rail pad's centre.
+- `PLANE-NOT-ADJACENT`: another copper layer lies between the rail plane and its reference plane (`layer` is the rail
+  plane's); `why` gives the insulation distance between them (`Stackup.z_between`), which is also `value`.
+
+`pdn.planemap` uses the same decap models as `pdn.run` (split with the switch on). With the switch on, the report's
+model-sources table adds `body ESL` and `mount L` per group (a group with a total ESL given shows the computed mount it
+does not use), the mounting-L validation state, the formula sources, the spreading limit and the parts on the flat
+default.
 
 `pdn.run.share` and `z_elem` have one entry per element of the lumped network, in this order:
 `VRM`, each decap group by its `name` (as in `decaps`), and `Plane C` (the static plane capacitance;

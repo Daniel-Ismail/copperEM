@@ -18,6 +18,7 @@ from ..model import Board, Zone
 from ..notes import UNVALIDATED, Note
 from .cavity import CavityPlane, plane_capacitance, z_cavity
 from .elements import Decap, Vrm, z_decap, z_vrm
+from .mounting import mount_l_validated
 
 ESL_CORNERS = (0.8, 1.2)
 DERATE_CORNERS = (0.8, 1.1)
@@ -43,6 +44,10 @@ class PdnResult:
     ref_net: str = ""
     decaps: list[Decap] = field(default_factory=list)  # the models used, with their sources
     vrm: Vrm | None = None
+    plane_layers: tuple[str, str] | None = None  # (rail plane, reference plane) of the cavity, None without one
+    plane_adjacent: bool | None = None  # no other copper layer between the two plane layers in the stackup
+    mounts: list[dict] = field(default_factory=list)  # per-ref mounting L records (decap_detect.mount_dicts)
+    mount_validated: tuple[bool, str] | None = None  # mounting.mount_l_validated() when the ESL is split
 
 
 def _shoelace(ring) -> float:
@@ -208,9 +213,12 @@ def _first_violation(f, z, z_target, f_max) -> tuple[float, float] | None:
 
 
 def run_pdn(board: Board, net: str, ref_net: str, port_ref: str, decaps: list[Decap], vrm: Vrm, v_rail: float,
-            ripple: float, load_step: float, f_max: float, f: np.ndarray | None = None) -> PdnResult:
+            ripple: float, load_step: float, f_max: float, f: np.ndarray | None = None, *,
+            mounts: list[dict] | None = None, mount_warnings: list[str] = ()) -> PdnResult:
     """|Z(f)| at the port on f (default 1e5..1e9 Hz, 80 points per decade) plus refined points
-    around every peak. M1 is the worst point of the first band over Z_target up to f_max."""
+    around every peak. M1 is the worst point of the first band over Z_target up to f_max.
+    `mounts` / `mount_warnings`: from decap_detect.decaps_with_mounting when the rail's ESL is split (switch
+    computed_mount_l); None (switch off) leaves the result as before."""
     check_pdn(board, net, ref_net, port_ref)
     f = np.logspace(5, 9, 321) if f is None else np.unique(np.asarray(f, dtype=np.float64))
     plane, warnings = find_plane(board, net, ref_net, port_ref)
@@ -227,5 +235,12 @@ def run_pdn(board: Board, net: str, ref_net: str, port_ref: str, decaps: list[De
     unconfirmed = [d.name for d in decaps if not d.confirmed]
     if vrm.source in ("default", "ai_extracted"):
         unconfirmed.append("VRM model")
+    layers = plane_layers(board, net, ref_net) if plane is not None else None
+    adjacent = None if layers is None else abs(board.stackup.index(layers[0]) - board.stackup.index(layers[1])) == 1
+    validated = None
+    if mounts is not None:
+        validated = mount_l_validated()
+        warnings = warnings + list(mount_warnings)
     return PdnResult(f, z, stack.min(axis=0), stack.max(axis=0), z_target, f_max, {"M1": m1, "M2": m2, "M3": m3},
-                     unconfirmed, warnings, zc, plane, ref_net, list(decaps), vrm)
+                     unconfirmed, warnings, zc, plane, ref_net, list(decaps), vrm, layers, adjacent,
+                     list(mounts or []), validated)

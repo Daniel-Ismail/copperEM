@@ -24,6 +24,8 @@ from .dc.return_net import ReturnResult
 from .findings import RAIL, RAIL_RETURN, Finding, budget_mode, budget_passed, dc_findings, eng, load_totals, pdn_findings
 from .model import Board
 from .notes import UNVALIDATED, severity_of
+from .pdn.decap_detect import MOUNTING_L
+from .pdn.mounting import FORMULA_SOURCES
 from .pdn.run import PdnResult
 from .pipeline import DEFAULT_VRM
 from .project import RailSpec
@@ -283,16 +285,50 @@ def _assumptions(board: Board, spec: RailSpec, cls: Classification | None) -> st
             + _table(["Dielectric between", "Thickness", "εr", "tan δ"], di, (1, 2, 3)))
 
 
+def _mount_range(ls: list[float]) -> str:
+    lo, hi = min(ls), max(ls)
+    return eng(lo, "H") if eng(lo, "H") == eng(hi, "H") else f"{eng(lo, 'H')} to {eng(hi, 'H')}"
+
+
+def _split_cells(r: PdnResult, d) -> list[str]:
+    """body ESL and mount L cells of group d: the split values, or for a group whose total ESL is given (or a bank
+    added in the project) the computed mounting L it does not use, for comparison."""
+    if d.mounts:
+        return [eng(d.esl_body, "H"), _mount_range(list(d.mounts))]
+    computed = [m["mount_h"] for m in r.mounts if m["group"] == d.name and m["mount_h"] is not None]
+    return ["total given", f"not used (computed {_mount_range(computed)})" if computed else "not used"]
+
+
 def _model_sources(r: PdnResult) -> str:
+    split = r.mount_validated is not None  # switch computed_mount_l: ESL = body + computed mounting L
     rows = []
     for d in r.decaps:
         state = ("confirmed" if d.confirmed else
                  f'<span class="pending">{PENDING}</span>: {_e(", ".join(d.unconfirmed_fields) or "model")}')
-        rows.append([_e(d.name), str(d.n), eng(d.c, "F"), eng(d.esr, "Ω"), eng(d.esl, "H"), f"{d.derate:.2f}",
-                     _e(d.source), state])
+        row = [_e(d.name), str(d.n), eng(d.c, "F"), eng(d.esr, "Ω"), eng(d.esl, "H")]
+        if split:
+            row += _split_cells(r, d)
+        rows.append(row + [f"{d.derate:.2f}", _e(d.source), state])
     vrm = r.vrm or DEFAULT_VRM
     vstate = f'<span class="pending">{PENDING}</span>' if "VRM model" in r.unconfirmed else "confirmed"
-    out = _table(["Decap group", "n", "C", "ESR", "ESL", "derate", "source", "status"], rows, (1, 2, 3, 4, 5))
+    if split:
+        out = _table(["Decap group", "n", "C", "ESR", "ESL", "body ESL", "mount L", "derate", "source", "status"],
+                     rows, (1, 2, 3, 4, 5, 6, 7))
+        ok, why = r.mount_validated
+        state = "confirmed (validation cases pass)" if ok else f'<span class="pending">{PENDING}</span>: validation fails'
+        fell = [m["ref"] for m in r.mounts if m["error"] is not None and m["group"] in
+                {d.name for d in r.decaps if d.mounts}]
+        out += _kv([
+            ("Computed mounting L", f"{state}: {_e(why)}"),
+            ("Mounting L model", "ESL = body ESL (package table: an unconfirmed default) + mounting L computed per part "
+                                 "from the pads, escapes and vias to the plane pair; the parts of a group in parallel, each "
+                                 f"with its own L. Not modelled: plane spreading from each decap to the load (every decap "
+                                 f"is lumped at one node). Formula sources: {_e(FORMULA_SOURCES)}"),
+            ("Flat default mounting L", ("none" if not fell else
+                                         f"{_e(', '.join(fell))}: {eng(MOUNTING_L, 'H')} (see warnings)")),
+        ])
+    else:
+        out = _table(["Decap group", "n", "C", "ESR", "ESL", "derate", "source", "status"], rows, (1, 2, 3, 4, 5))
     out += _kv([("VRM model", f'<span class="n">{eng(vrm.r, "Ω")}, {eng(vrm.l, "H")}</span>, source {_e(vrm.source)}: {vstate}')])
     return out
 

@@ -50,7 +50,10 @@ def _pdn_entry(r: PdnResult) -> dict:
             "unconfirmed": r.unconfirmed, "warnings": [note_dict(w) for w in r.warnings], "ref_net": r.ref_net,
             "decaps": [{"name": d.name, "n": d.n, "c": d.c, "esr": d.esr, "esl": d.esl, "derate": d.derate,
                         "source": d.source, "confirmed": d.confirmed, "unconfirmed_fields": list(d.unconfirmed_fields),
-                        "refs": list(d.refs)} for d in r.decaps],
+                        "refs": list(d.refs), **({"esl_body": d.esl_body, "mounts": list(d.mounts)} if d.mounts else {})}
+                       for d in r.decaps],
+            **({"mounts": r.mounts, "mount_validated": list(r.mount_validated)} if r.mount_validated is not None
+               else {}),
             "vrm": None if r.vrm is None else {"r": r.vrm.r, "l": r.vrm.l, "source": r.vrm.source},
             "plane": None if p is None else {"a": p.a, "b": p.b, "d": p.d, "eps_r": p.eps_r, "tan_d": p.tan_d,
                                              "port": list(p.port), "area": p.area}}
