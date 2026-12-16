@@ -18,6 +18,7 @@ Model (see docs/superpowers/specs/2026-12-12-em-solver-design.md):
 from __future__ import annotations
 
 import math
+import threading
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -483,6 +484,9 @@ def _guess_vector(guess: DcSolution, layers, grids, node_index, inv, m_red) -> n
     return np.bincount(inv, weights=u0, minlength=m_red) / np.maximum(cnt, 1)
 
 
+_RNG_LOCK = threading.Lock()  # guards numpy's global RNG around the AMG setup in _solve_spd
+
+
 def _solve_spd(A: sp.csr_matrix, b: np.ndarray, x0: np.ndarray | None = None) -> tuple[np.ndarray, int]:
     if A.shape[0] <= DIRECT_SOLVE_MAX:
         return spsolve(A.tocsc(), b), 0
@@ -491,24 +495,27 @@ def _solve_spd(A: sp.csr_matrix, b: np.ndarray, x0: np.ndarray | None = None) ->
 
     # pyamg draws random start vectors from numpy's global RNG (spectral radius estimates);
     # pin it so identical inputs give bit-identical results, then restore the caller's state.
-    state = np.random.get_state()
-    np.random.seed(0)
-    try:
-        # Classical (Ruge-Stuben) AMG: the matrix is an M-matrix from a 2-D Laplacian; on a
-        # 1.3M-unknown two-plane board it sets up 2.5x faster than smoothed aggregation with the
-        # same iteration count (benchmarked in Task 12). The second coarsening pass (every pair
-        # of strongly connected fine points shares a coarse point) is what Ruge-Stuben
-        # interpolation assumes: without it a perforated plane with vias needed 62-73 CG
-        # iterations instead of 10-14 (realistic perf case, final review). Direct interpolation,
-        # one forward Gauss-Seidel sweep before and one backward sweep after each coarse
-        # correction (the adjoint pair keeps the V-cycle symmetric, as CG needs) and a 500-node
-        # coarsest level cut that case's 1.4M-unknown solve from 5.6 s to 4.3 s.
-        ml = pyamg.ruge_stuben_solver(
-            A, CF=("RS", {"second_pass": True}), interpolation="direct", max_coarse=500,
-            presmoother=("gauss_seidel", {"sweep": "forward"}),
-            postsmoother=("gauss_seidel", {"sweep": "backward"}))
-    finally:
-        np.random.set_state(state)
+    # The RNG is process-global and a DC job solves its rail and its return in two threads at
+    # once: the lock keeps one thread's seed/restore from interleaving with the other's setup.
+    with _RNG_LOCK:
+        state = np.random.get_state()
+        np.random.seed(0)
+        try:
+            # Classical (Ruge-Stuben) AMG: the matrix is an M-matrix from a 2-D Laplacian; on a
+            # 1.3M-unknown two-plane board it sets up 2.5x faster than smoothed aggregation with the
+            # same iteration count (benchmarked in Task 12). The second coarsening pass (every pair
+            # of strongly connected fine points shares a coarse point) is what Ruge-Stuben
+            # interpolation assumes: without it a perforated plane with vias needed 62-73 CG
+            # iterations instead of 10-14 (realistic perf case, final review). Direct interpolation,
+            # one forward Gauss-Seidel sweep before and one backward sweep after each coarse
+            # correction (the adjoint pair keeps the V-cycle symmetric, as CG needs) and a 500-node
+            # coarsest level cut that case's 1.4M-unknown solve from 5.6 s to 4.3 s.
+            ml = pyamg.ruge_stuben_solver(
+                A, CF=("RS", {"second_pass": True}), interpolation="direct", max_coarse=500,
+                presmoother=("gauss_seidel", {"sweep": "forward"}),
+                postsmoother=("gauss_seidel", {"sweep": "backward"}))
+        finally:
+            np.random.set_state(state)
     count = [0]
 
     def _count(_):

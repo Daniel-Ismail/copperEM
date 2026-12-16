@@ -17,7 +17,7 @@ import traceback
 import uuid
 from collections import OrderedDict
 from dataclasses import dataclass
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, TextIO
@@ -30,12 +30,12 @@ from shapely.ops import unary_union
 from . import __version__
 from .classify import classify
 from .dc import DcSetupError
-from .findings import budget_mode, budget_passed, dc_findings, load_totals, pdn_findings, segment_limits_a
+from .findings import RAIL_RETURN, budget_mode, budget_passed, dc_findings, load_totals, pdn_findings, segment_limits_a
 from .arcs import arc_points
 from .geometry import layer_copper, pad_polygon
 from .io.kicad import KicadFormatError, load_kicad_pcb
 from .model import Board, Pad
-from .notes import UNVALIDATED, Note, note_dict
+from .notes import UNVALIDATED, Note, note_dict, severity_of
 from .pdn import detect_decaps, run_pdn
 from .pdn.planemap import current_shares, element_impedances, plane_map
 from .pipeline import DEFAULT_VRM, apply_decap_overrides, check_spec, rail_of
@@ -150,6 +150,10 @@ def _rings_mm(geoms: dict[str, Any]) -> dict[str, list[dict]]:
     return out
 
 
+class _ReturnAborted(Exception):
+    """Raised in the return's progress callback once the rail solve of its job has failed."""
+
+
 @dataclass
 class _DcJob:
     """A finished DC job: the rail result and its GND return, solved beside it in the same job."""
@@ -160,6 +164,7 @@ class _DcJob:
     ret: ReturnResult | None
     return_error: str | None  # why the return was not solved (None when it was)
     ret_limits: list[float | None]  # per return via segment
+    ret_notes: list[Note]  # the return's own notes beyond its solve's warnings (e.g. via limits unavailable)
     budget_mode: str  # "rail" | "rail+return"
     load_total_v: dict[str, float] | None  # rail drop + own GND rise per load (switch on, return solved)
     passed: bool | None  # the budget check of budget_mode
@@ -329,24 +334,37 @@ class Server:
             # The return is always solved (the 3D view shows it; it is in the budget only with gnd_in_budget), in its
             # own thread beside the rail: the solvers spend most of their time outside the GIL, so the job takes about
             # the longer of the two solves instead of their sum (spec 6.1: at most 2x the rail alone).
-            ret_fut = self.return_pool.submit(run_return, b, spec, None, progress("return"))
-            r = run_dc(b, rail_of(spec), budget_v=spec.voltage * spec.budget_pct / 100, progress=progress("rail"))
+            abort = threading.Event()
+            report_return = progress("return")
+
+            def return_progress(p):
+                if abort.is_set():  # the rail failed: stop the return at its next step instead of orphaning it
+                    raise _ReturnAborted()
+                report_return(p)
+            ret_fut = self.return_pool.submit(run_return, b, spec, None, return_progress)
+            try:
+                r = run_dc(b, rail_of(spec), budget_v=spec.voltage * spec.budget_pct / 100, progress=progress("rail"))
+            except BaseException:
+                abort.set()
+                ret_fut.cancel()
+                wait([ret_fut])  # the job ends only once its return thread has stopped
+                raise
             # board and spec are not kept; a failure from here on must not lose the completed solve
             try:
                 ret, return_error = ret_fut.result()
             except Exception as e:
                 ret, return_error = None, f"{type(e).__name__}: {e}"
-            notes = []
+            notes, ret_notes = [], []
             limits = _limits(b, r.solution.vias, notes)
-            ret_limits = _limits(b, ret.dc.solution.vias, notes) if ret else []
+            ret_limits = _limits(b, ret.dc.solution.vias, ret_notes, f"{ret.net} return: ") if ret else []
             try:
                 findings = [f.to_dict() for f in dc_findings(b, spec, r, ret)]
             except Exception as e:
                 findings = []
                 notes.append(_findings_unavailable(e))
             mode, totals = budget_mode(spec), load_totals(spec, r, ret)
-            return _DcJob(r, findings, limits, list(dict.fromkeys(notes)), ret, return_error, ret_limits, mode, totals,
-                          budget_passed(r, mode, totals))
+            return _DcJob(r, findings, limits, list(dict.fromkeys(notes)), ret, return_error, ret_limits, ret_notes,
+                          mode, totals, budget_passed(r, mode, totals))
 
         fut = self.job_pool.submit(work)
         with self.jobs_lock:
@@ -386,11 +404,12 @@ class Server:
                 "grid": _grid(s),
                 "drop_mv": [_b64(s.drop_map(i) * 1e3) for i in range(len(s.grids))],
                 "j_a_per_mm": [_b64(j * 1e-3) for j in s.j],
-                "warnings": [note_dict(w) for w in r.warnings] + [note_dict(w) for w in notes],
+                "warnings": [note_dict(w) for w in r.warnings] + [note_dict(w) for w in notes]
+                            + [note_dict(w) for w in _return_unvalidated(job)],
                 "via_current_max_a": s.via_current_max,
                 "vias": _vias(s.vias, limits),
                 "findings": findings,
-                "return": _return(job.ret, job.ret_limits) if job.ret else None,
+                "return": _return(job.ret, job.ret_limits, job.ret_notes) if job.ret else None,
                 "return_error": job.return_error,
                 "budget_mode": job.budget_mode,
                 "load_total_v": job.load_total_v}
@@ -498,22 +517,36 @@ def _vias(vias, limits) -> list[dict]:
             for v, lim in zip(vias, limits)]
 
 
-def _return(ret: ReturnResult, limits: list[float | None]) -> dict:
+def _return(ret: ReturnResult, limits: list[float | None], notes: list[Note]) -> dict:
     """dc.result's "return" block: the return net's solve, via currents in the physical return direction."""
     r = ret.dc
     s = r.solution
     return {"net": ret.net, "converged": r.converged, "delta": _finite(r.delta), "h_mm": r.h_used * MM,
             "grid": _grid(s), "j_a_per_mm": [_b64(j * 1e-3) for j in s.j], "load_rise_v": ret.load_rise_v,
             "pad_rise_v": ret.pad_rise_v, "vias": _vias(s.vias, limits),
-            "warnings": [note_dict(w) for w in r.warnings]}
+            "warnings": [note_dict(w) for w in r.warnings] + [note_dict(w) for w in notes]}
 
 
-def _limits(b: Board, vias, notes: list[Note]) -> list[float | None]:
-    """segment_limits_a of `vias`; on failure None each, and a findings-unavailable note."""
+def _return_unvalidated(job: _DcJob) -> list[Note]:
+    """With the return in the budget ("rail+return") and solved: its unvalidated notes, worded "GND return: ...", for
+    dc.result's top-level warnings (the app's run status reads only those). Nothing otherwise."""
+    if job.budget_mode != RAIL_RETURN or job.ret is None:
+        return []
+    r = job.ret.dc
+    out = [w for w in [*r.warnings, *job.ret_notes] if severity_of(w) == UNVALIDATED]
+    if not r.converged and not any("converge" in str(w) for w in out):
+        out.append(Note(f"{job.ret.net} return: mesh not converged (delta {r.delta * 100:.1f} %)", UNVALIDATED,
+                        job.ret.net))
+    return out
+
+
+def _limits(b: Board, vias, notes: list[Note], prefix: str = "") -> list[float | None]:
+    """segment_limits_a of `vias`; on failure None each, and a findings-unavailable note (text after `prefix`)."""
     try:
         return segment_limits_a(b, [v.name for v in vias])
     except Exception as e:
-        notes.append(_findings_unavailable(e))
+        n = _findings_unavailable(e)
+        notes.append(Note(prefix + str(n), severity_of(n)))
         return [None] * len(vias)
 
 

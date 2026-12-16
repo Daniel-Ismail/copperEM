@@ -59,15 +59,23 @@ def test_board_geometry_of_a_large_8layer_board_is_linear_in_board_size():
 @pytest.mark.perf
 def test_dc_job_with_return_time():
     """The DC job with the GND return solve takes at most 2x the rail solve alone (spec 6.1). No 8-layer example
-    board exists; this is the realistic 4-layer board with a GND return built the same way as its rail."""
+    board exists; this is the realistic 4-layer board with a GND return built the same way as its rail.
+    Fair baseline: one throwaway solve first warms the board's shape index and the solver imports for both sides;
+    the rail alone is timed before and after the job and the faster of the two is the baseline (conservative)."""
     import io
+    import os
 
     from emsolver.rpc import Server
 
     b, rail = realistic_4layer_board(with_gnd=True)
-    t = time.perf_counter()
-    alone = run_dc(b, rail)
-    t_rail = time.perf_counter() - t
+    run_dc(b, rail)  # warm-up, not timed
+
+    def rail_alone():
+        t = time.perf_counter()
+        res = run_dc(b, rail)
+        return res, time.perf_counter() - t
+
+    alone, t_before = rail_alone()
     s = Server(io.StringIO())
     try:
         s.boards["x"] = b
@@ -80,8 +88,10 @@ def test_dc_job_with_return_time():
         s.pool.shutdown(wait=True)
         s.job_pool.shutdown(wait=True)
         s.return_pool.shutdown(wait=True)
-    print(f"realistic 4-layer: rail alone {t_rail:.1f} s, DC job with return {t_job:.1f} s ({t_job / t_rail:.2f}x), "
-          f"return converged {r['return'] and r['return']['converged']}, rise {r['return'] and r['return']['load_rise_v']}, "
-          f"error {r['return_error']}")
+    _, t_after = rail_alone()
+    t_rail = min(t_before, t_after)
+    print(f"realistic 4-layer, {os.cpu_count()} cores: rail alone {t_before:.1f} s / {t_after:.1f} s, DC job with "
+          f"return {t_job:.1f} s ({t_job / t_rail:.2f}x), return converged {r['return'] and r['return']['converged']}, "
+          f"rise {r['return'] and r['return']['load_rise_v']}, error {r['return_error']}")
     assert alone.converged and r["return"] is not None and r["return_error"] is None
     assert t_job <= 2 * t_rail

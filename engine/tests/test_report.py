@@ -216,3 +216,20 @@ def test_report_verdict_uses_the_total(demo_board, demo_pdn, u1_on):
     spec, dc, ret = u1_on
     findings, _, word, why = assess(demo_board, spec, dc, demo_pdn, {}, ret=ret)
     assert word == "FAIL" and "GND rise" in why
+
+
+def test_switch_on_unconverged_return_is_not_signed_off(demo_board, demo_spec, demo_dc, demo_pdn, monkeypatch):
+    """Return solved within budget but its mesh not converged: the report verdict is NOT SIGNED OFF, naming it."""
+    import emsolver.report as rep
+    from emsolver.dc.return_net import ReturnResult
+    board, dc, pdn = _clean(demo_board, demo_dc, demo_pdn)
+    dc = replace(dc, budget_v=1.0)  # rail drop + rise well within the budget
+    monkeypatch.setattr(rep, "dc_findings", lambda *a: [])
+    monkeypatch.setattr(rep, "pdn_findings", lambda *a: [])
+    spec = replace(demo_spec, gnd_in_budget=True)
+    zero = {ref: 0.0 for ref, _ in spec.sinks}
+    ok = ReturnResult(spec.ref_net, replace(dc, converged=True, warnings=[]), zero, {})
+    assert rep.assess(board, spec, dc, pdn, {spec.net: "power"}, ret=ok)[2] == "PASS"
+    bad = ReturnResult(spec.ref_net, replace(dc, converged=False, delta=0.05, warnings=[]), zero, {})
+    _, _, word, why = rep.assess(board, spec, dc, pdn, {spec.net: "power"}, ret=bad)
+    assert word == "NOT SIGNED OFF" and f"DC {spec.ref_net} return not converged" in why

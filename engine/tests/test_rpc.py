@@ -667,3 +667,89 @@ def test_return_vias_get_via_current_findings_marked_return():
     over = {v["name"] for v in r["return"]["vias"] if v["connected"] and abs(v["current_a"]) > v["limit_a"]}
     ret = [f for f in r["findings"] if f["rule"] == "VIA-CURRENT" and "(return)" in f["title"]]
     assert len(ret) == len(over) and all(f["net"] == "GND" for f in ret)
+
+
+def _unconverged_return(monkeypatch):
+    """rpc.run_return solving the real return, then marked not converged with its unvalidated warning."""
+    from dataclasses import replace
+
+    from emsolver import rpc
+    from emsolver.notes import UNVALIDATED, Note
+    real = rpc.run_return
+
+    def run(board, spec, *a, **k):
+        ret, err = real(board, spec, *a, **k)
+        note = Note("GND return: mesh not converged: max GND rise changed 5.0 % at the last refinement", UNVALIDATED)
+        return replace(ret, dc=replace(ret.dc, converged=False, delta=0.05, warnings=[note])), err
+    monkeypatch.setattr(rpc, "run_return", run)
+
+
+def test_switch_on_unconverged_return_shows_in_top_level_warnings(monkeypatch):
+    """The app reads top-level converged/warnings: with the return in the budget, its unvalidated notes are there
+    ("GND return: ..."); with the switch off the top level is the rail's alone."""
+    _unconverged_return(monkeypatch)
+    with InProc() as srv:
+        bid = srv.m_board_open({"path": str(DEMO)})["board_id"]
+        on = srv.m_dc_result({"job_id": srv.m_dc_run({"board_id": bid, "rail": {**RAIL_U1, "gnd_in_budget": True}})
+                              ["job_id"]})
+        off = srv.m_dc_result({"job_id": srv.m_dc_run({"board_id": bid, "rail": RAIL_U1})["job_id"]})
+    assert on["budget_mode"] == "rail+return" and on["return"]["converged"] is False
+    top = [w for w in on["warnings"] if w["text"].startswith("GND return: ")]
+    assert [w["severity"] for w in top] == ["unvalidated"] and "not converged" in top[0]["text"]
+    assert on["warnings"][:len(off["warnings"])] == off["warnings"]
+    assert not any(w["text"].startswith("GND return") for w in off["warnings"])
+    assert off["return"]["warnings"] == on["return"]["warnings"]
+
+
+def test_return_limit_failure_stays_in_the_return_block(monkeypatch):
+    """A via-limit failure on the return's vias is a return note: switch off, the rail's top level is untouched."""
+    from emsolver import rpc
+    real, calls = rpc.segment_limits_a, []
+
+    def limits(b, names):
+        calls.append(names)
+        if len(calls) % 2 == 0:  # the job asks for the rail's limits first, then the return's
+            raise ValueError("no stackup for return")
+        return real(b, names)
+    monkeypatch.setattr(rpc, "segment_limits_a", limits)
+    with InProc() as srv:
+        bid = srv.m_board_open({"path": str(DEMO)})["board_id"]
+        r = srv.m_dc_result({"job_id": srv.m_dc_run({"board_id": bid, "rail": RAIL_U1})["job_id"]})
+    assert not any("findings unavailable" in w["text"] for w in r["warnings"])
+    assert any(w["text"] == "GND return: findings unavailable: ValueError: no stackup for return"
+               for w in r["return"]["warnings"])
+    assert all(v["limit_a"] is None for v in r["return"]["vias"]) and any(v["limit_a"] for v in r["vias"])
+
+
+def test_rail_failure_stops_the_return_solve(monkeypatch):
+    """If the rail solve raises, the job does not leave its return solve running orphaned: it is stopped (at its next
+    progress step) and waited for before the error is reported."""
+    import threading
+    import time
+
+    from emsolver import rpc
+    started, stopped = threading.Event(), threading.Event()
+
+    def slow_return(board, spec, h0, progress):
+        started.set()
+        try:
+            for i in range(300):  # 3 s at most, so a missing abort fails the test instead of hanging it
+                progress({"step": i, "steps": 300, "h": 1e-3})
+                time.sleep(0.01)
+            return None, "ran to the end"
+        finally:
+            stopped.set()
+
+    def bad_rail(*a, **k):
+        started.wait(5)
+        raise RuntimeError("rail exploded")
+    monkeypatch.setattr(rpc, "run_return", slow_return)
+    monkeypatch.setattr(rpc, "run_dc", bad_rail)
+    with InProc() as srv:
+        bid = srv.m_board_open({"path": str(DEMO)})["board_id"]
+        job = srv.m_dc_run({"board_id": bid, "rail": RAIL_U1})["job_id"]
+        with pytest.raises(RuntimeError, match="rail exploded"):
+            srv.m_dc_result({"job_id": job})
+        assert stopped.is_set()
+        t = time.perf_counter()
+    assert time.perf_counter() - t < 1.0  # shutting the pools down did not wait for a still running return

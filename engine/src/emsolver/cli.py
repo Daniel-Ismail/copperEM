@@ -41,7 +41,7 @@ def cmd_run(args) -> int:
         for spec in project.rails:
             dc[spec.net], pdn[spec.net] = run_rail(board, spec)
             if spec.gnd_in_budget:  # the rail's own GND return is in its budget
-                ret[spec.net] = run_return(board, spec)
+                ret[spec.net] = _run_return(board, spec)
     except SETUP_ERRORS as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
@@ -90,7 +90,15 @@ def cmd_run(args) -> int:
         for kind, ws in (("DC", dc[net].warnings), ("PDN", pdn[net].warnings)):
             for w in ws:
                 print(f"warning [{severity_of(w)}]: {net} {kind}: {w}", file=sys.stderr)
-    status = validation_status(dc, pdn, board.warnings)
+    # A solved return in the budget counts for validation like the rail: its mesh convergence and its
+    # unvalidated warnings (keyed per rail: two rails may share one reference net).
+    returns = {}
+    for net, (r, _) in ret.items():
+        if r is not None:
+            returns[f"{r.net} return ({net})"] = r.dc
+            for w in r.dc.warnings:  # already worded "GND return: ..."
+                print(f"warning [{severity_of(w)}]: {net} DC: {w}", file=sys.stderr)
+    status = validation_status({**dc, **returns}, pdn, board.warnings)
     print(f"results: {out}", file=sys.stderr)
     print(f"time: {time.perf_counter() - t0:.1f} s", file=sys.stderr)
     if failed:
@@ -102,6 +110,15 @@ def cmd_run(args) -> int:
         print(f"not validated ({status.removeprefix('unvalidated: ')}): not sign-off grade", file=sys.stderr)
         return 3
     return 0
+
+
+def _run_return(board, spec) -> tuple:
+    """run_return as the RPC DC job runs it: any failure is the reason the return was not solved, never a crash
+    that loses the rails already solved."""
+    try:
+        return run_return(board, spec)
+    except Exception as e:
+        return None, f"{type(e).__name__}: {e}"
 
 
 def cmd_classify(args) -> int:

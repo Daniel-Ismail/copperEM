@@ -47,7 +47,13 @@ source's pads on the reference net held at 0 V, each load's pads on the referenc
   j_a_per_mm: [b64 per layer], load_rise_v: {ref: V}, pad_rise_v: {"U1.B2": V}, vias: [same shape as the rail's
   vias], warnings}`. Rises are magnitudes (>= 0). Via `current_a` is signed in the **physical return direction**
   (positive from `from_layer` to `to_layer`). Its warnings are the solver's, worded for the return
-  (`GND return: mesh not converged: max GND rise changed ...`).
+  (`GND return: mesh not converged: max GND rise changed ...`), then the return's own notes (e.g.
+  `GND return: findings unavailable: ...` when its via limits cannot be computed; such a note never goes into the
+  rail's top-level `warnings`).
+- Top-level `warnings` with `"rail+return"` and a solved return: after the rail's own warnings, the return's
+  `unvalidated` notes (worded `GND return: ...`; a non-converged return always has one), so a client reading only the
+  top-level `converged`/`warnings` sees that the budget rests on an unvalidated return. With `"rail"` the top level
+  is the rail's alone.
 - `return_error`: `null`, or why the return was not solved (a source or load with no pad on the reference net, naming
   the part; reference copper not connected; an internal error as `<Type>: <message>`). The rail result is always
   returned whole.
