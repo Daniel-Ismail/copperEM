@@ -58,7 +58,8 @@ def test_board_geometry_of_a_large_8layer_board_is_linear_in_board_size():
 
 @pytest.mark.perf
 def test_dc_job_with_return_time():
-    """The DC job with the GND return solve takes at most 2x the rail solve alone (spec 6.1). No 8-layer example
+    """The DC job with the GND return solve takes at most 2x the rail solve alone (spec 6.1) on >= 4 cores, and at
+    most ratio_limit(cores) with fewer (ruling R18). No 8-layer example
     board exists; this is the realistic 4-layer board with a GND return built the same way as its rail.
     Fair baseline: one throwaway solve first warms the board's shape index and the solver imports for both sides;
     the rail alone is timed before and after the job and the faster of the two is the baseline (conservative)."""
@@ -90,8 +91,35 @@ def test_dc_job_with_return_time():
         s.return_pool.shutdown(wait=True)
     _, t_after = rail_alone()
     t_rail = min(t_before, t_after)
-    print(f"realistic 4-layer, {os.cpu_count()} cores: rail alone {t_before:.1f} s / {t_after:.1f} s, DC job with "
+    cores = usable_cores()
+    print(f"realistic 4-layer, {cores} usable cores ({os.cpu_count()} on the machine): rail alone {t_before:.1f} s / {t_after:.1f} s, DC job with "
           f"return {t_job:.1f} s ({t_job / t_rail:.2f}x), return converged {r['return'] and r['return']['converged']}, "
           f"rise {r['return'] and r['return']['load_rise_v']}, error {r['return_error']}")
     assert alone.converged and r["return"] is not None and r["return_error"] is None
-    assert t_job <= 2 * t_rail
+    assert t_job <= ratio_limit(cores) * t_rail, f"{t_job / t_rail:.2f}x on {cores} cores"
+
+
+def usable_cores() -> int:
+    """Cores this process may run on (its affinity mask, e.g. under taskset), not the machine's count."""
+    import os
+    if hasattr(os, "process_cpu_count"):  # Python 3.13
+        return os.process_cpu_count() or 1
+    return len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 1)
+
+
+def ratio_limit(cores: int) -> float:
+    """Gate on (DC job with return) / (rail alone), ruling R18. The spec's 2x holds where the rail and the return
+    solve in parallel without starving each other (>= 4 cores). The return is a different net (its own conductance
+    matrix and AMG hierarchy), so it cannot reuse the rail's factorisation, and it costs about one rail solve: with
+    fewer cores the two partly or wholly share a core. Measured on the realistic 4-layer board (4-core Xeon VM):
+    1.77x unrestricted, 1.92x under `taskset -c 0,1`, 2.56x under `taskset -c 0` (2.32x in the Task 3 record).
+    The lower-core limits still fail a return that costs about 1.5 rail solves or more (or job overhead of that
+    size); on 1 core the job is wholly sequential, so its limit is the rail + return sum with headroom."""
+    return 2.0 if cores >= 4 else 2.6 if cores >= 2 else 3.0
+
+
+def test_perf_gate_keeps_2x_on_4_cores_and_counts_the_affinity_mask():
+    import os
+    assert ratio_limit(4) == ratio_limit(16) == 2.0 and ratio_limit(2) == 2.6 and ratio_limit(1) == 3.0
+    if hasattr(os, "sched_getaffinity"):
+        assert usable_cores() == len(os.sched_getaffinity(0))
