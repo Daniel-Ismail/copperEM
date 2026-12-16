@@ -80,3 +80,36 @@ for (const vp of [{ width: 1920, height: 1080 }, { width: 1280, height: 720 }]) 
     if (vp.width === 1920) await shot(page, 'view3d-task11')
   })
 }
+
+test('3D picking: hover shows the value, a double-clicked via becomes the Board tab selection (Task 12)', async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 })
+  await openDemo(page)
+  await runAll(page)
+  await open3d(page)
+  await page.getByRole('toolbar', { name: '3D camera' }).getByRole('button', { name: 'Top' }).click()
+  // the via drawn first (top-down: its barrel end-on), and where it is on the page
+  const target = await page.evaluate(() => {
+    const s = (window as any).__emsolver.store.getState()
+    const d = (window as any).__emsolver3d
+    const rail = s.view3d.forRail.net
+    const v = s.view3d.scene.vias.find((x: any) => x.net === rail && x.segments.some((g: any) => g.current_a !== null))
+    const seg = v.segments[0]
+    const [sx, sy] = d.screenOf(v.at_mm[0], v.at_mm[1], Math.min(seg.z0_mm, seg.z1_mm))
+    const r = document.querySelector('[aria-label="3D view"][role="application"]')!.getBoundingClientRect()
+    return { name: v.name as string, net: v.net as string, x: r.left + sx, y: r.top + sy }
+  })
+  await page.mouse.move(target.x, target.y)
+  await expect(page.getByRole('tooltip')).toContainText(target.name)
+  await expect(page.getByRole('tooltip')).toContainText(/limit|not connected/)
+  await page.mouse.dblclick(target.x, target.y)
+  const sel = await page.evaluate(() => (window as any).__emsolver.store.getState().selection)
+  expect(sel.pick3d).toMatchObject({ kind: 'via', name: target.name })
+  expect(sel.nets).toEqual([target.net])
+  expect(sel.vias).toHaveLength(1) // the board via at the same place (R29)
+  await expect(page.getByRole('group', { name: `3D ${target.name}` })).toBeVisible()
+  // the Board tab shows the same selection
+  await page.getByRole('tab', { name: /Board/ }).click()
+  const after = await page.evaluate(() => (window as any).__emsolver.store.getState().selection)
+  expect(after.vias).toEqual(sel.vias)
+  await expect(page.getByRole('region', { name: 'Selection' })).toContainText(target.net)
+})

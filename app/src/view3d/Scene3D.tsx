@@ -10,6 +10,7 @@ import { useShallow } from 'zustand/react/shallow'
 import { COLORMAPS, type ScaleResult } from '../board/colormaps'
 import { Legend } from '../board/overlays/Legend'
 import { Tag } from '../board/overlays/Tag'
+import { Tooltip, type TipLine } from '../board/overlays/Tooltip'
 import type { GndCombined, Scene3D as SceneData } from '../engine/decode'
 import { dcTags } from '../nets/status'
 import { useApp, useAppStore } from '../store/context'
@@ -18,6 +19,7 @@ import { BOARD_BACKGROUND } from '../theme/layers'
 import { THEME, viaColor } from './colors'
 import { applyTo, fit, orbit, pan, preset, STEP_ZOOM, wheelFactor, zoomAt, type Bbox3, type OrbitCamera, type PresetName } from './controls'
 import { createFrameLoop, flashLevel, type FrameLoop } from './frame'
+import { hoverTip, isClick, pick, rayFrom, toPick3d } from './pick'
 import { flashIndices, gapLabels, loopLabels, topViaLabels, type GapLabel, type LoopLabel, type ViaInstance, type ViaLabel } from './labels'
 import { applyMinThickness, buildScene, defaultZScale, sceneJMax, type BuiltScene, type ReturnSource } from './scene'
 import { Toolbar3D } from './Toolbar3D'
@@ -56,7 +58,12 @@ type Overlay = {
   returnColoured: boolean
 }
 const NO_OVERLAY: Overlay = { scale: null, gaps: [], vias: [], loops: [], solvedVias: false, returnSource: 'rail', returnColoured: false }
-type Dev = { frames: number; builds: number; readonly flashing: boolean; idle: () => boolean; stats: BuiltScene['stats'] | null; camera: () => OrbitCamera }
+type Dev = {
+  frames: number; builds: number; readonly flashing: boolean; idle: () => boolean; stats: BuiltScene['stats'] | null; camera: () => OrbitCamera
+  /** where a board point (mm, depth below the top of F.Cu) is on screen now, px from the view's top left (e2e picking) */
+  screenOf: (x: number, y: number, depthMm: number) => [number, number]
+}
+type Tip = { sx: number; sy: number; title: string; colour: string; lines: TipLine[] }
 
 /** The camera of each store as the tab left it: a tab switch (unmount, mount) keeps the view. */
 type Pose = { cam: OrbitCamera; homeDist: number; fitKey: string }
@@ -101,7 +108,15 @@ export function Scene3D() {
   const labelSize = useRef(new Map<string, [number, number]>())
   const drawRef = useRef<(t: number) => void>(() => {})
   const dev = useRef<Dev | null>(null)
-  const drag = useRef<{ mode: 'orbit' | 'pan'; x: number; y: number; id: number } | null>(null)
+  const drag = useRef<{ mode: 'orbit' | 'pan'; x: number; y: number; x0: number; y0: number; id: number; moved: boolean } | null>(null)
+  /** the last press moved past the click threshold (an orbit or pan): the double-click it ends selects nothing */
+  const dragged = useRef(false)
+  /** the view's place on the page, read on pointer enter and resize (no layout read per pointer move) */
+  const rect = useRef<{ left: number; top: number }>({ left: 0, top: 0 })
+  const hoverAt = useRef<{ x: number; y: number } | null>(null)
+  const hoverRaf = useRef(0)
+  const setTip = useRef<(t: Tip | null) => void>(() => {})
+  const staleRef = useRef(false)
   const [glError, setGlError] = useState<string | null>(null)
   const [contextLost, setContextLost] = useState(false)
   const [restores, setRestores] = useState(0)
@@ -113,7 +128,10 @@ export function Scene3D() {
   const rail = v.forRail?.net ?? v.rail ?? activeNet
   const combined = v.returnMode === 'all' ? v.combined : null
   const zScale = v.zScale ?? (scene ? defaultZScale(scene) : 1)
+  const zScaleRef = useRef(zScale)
+  zScaleRef.current = zScale
   const invalidate = () => gfx.current?.loop.invalidate()
+  staleRef.current = v.stale
 
   // ---- the renderer: once per mount; WebGL may be missing (message) or lost and restored (rebuild) --------------------
   useLayoutEffect(() => {
@@ -164,6 +182,7 @@ export function Scene3D() {
       const el = rootRef.current
       if (!el) return
       const w = el.clientWidth, h = el.clientHeight
+      readRect()
       if (w === sizeRef.current.w && h === sizeRef.current.h) return
       sizeRef.current = { w, h }
       renderer.setPixelRatio(window.devicePixelRatio || 1)
@@ -180,11 +199,17 @@ export function Scene3D() {
       const w = window as unknown as { __emsolver3d?: Dev }
       dev.current = w.__emsolver3d = {
         frames: 0, builds: 0, get flashing() { return loop.flashing }, idle: () => loop.idle(), stats: null, camera: () => cam.current,
+        screenOf: (x, y, depthMm) => {
+          applyTo(cam.current, camera)
+          const p = new THREE.Vector3(x, -y, -depthMm * zScaleRef.current).project(camera)
+          return [((p.x + 1) / 2) * sizeRef.current.w, ((1 - p.y) / 2) * sizeRef.current.h]
+        },
       }
     }
     setGlReady(true)
     return () => {
       loop.dispose()
+      cancelAnimationFrame(hoverRaf.current)
       if (built.current) { scene3.remove(built.current.root); built.current.dispose(); built.current = null }
       flash.current = null
       canvas.removeEventListener('webglcontextlost', onLost)
@@ -247,6 +272,7 @@ export function Scene3D() {
     flash.current = null
     g.loop.setFlashing(false)
     labelWorld.current.clear()
+    setTip.current(null)
     if (!scene || lost.current || scene.empty_reason) {
       box.current = null
       setOverlay(NO_OVERLAY)
@@ -320,12 +346,15 @@ export function Scene3D() {
     const mode = e.button === 0 && !e.shiftKey ? 'orbit' : e.button === 1 || (e.button === 0 && e.shiftKey) ? 'pan' : null
     if (!mode || !box.current) return
     e.preventDefault()
-    drag.current = { mode, x: e.clientX, y: e.clientY, id: e.pointerId }
+    drag.current = { mode, x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY, id: e.pointerId, moved: false }
+    hover(null)
     try { rootRef.current?.setPointerCapture?.(e.pointerId) } catch { /* not capturable */ }
   }
   const onPointerMove = (e: React.PointerEvent) => {
     const d = drag.current
-    if (!d || d.id !== e.pointerId) return
+    if (!d) { hover(onControls(e.target) ? null : { x: e.clientX, y: e.clientY }); return }
+    if (d.id !== e.pointerId) return
+    if (!d.moved && !isClick({ x: d.x0, y: d.y0 }, { x: e.clientX, y: e.clientY })) d.moved = true
     const dx = e.clientX - d.x, dy = e.clientY - d.y
     d.x = e.clientX; d.y = e.clientY
     cam.current = d.mode === 'orbit' ? orbit(cam.current, dx, dy) : pan(cam.current, dx, dy, sizeRef.current.h)
@@ -333,9 +362,45 @@ export function Scene3D() {
   }
   const endDrag = (e: React.PointerEvent) => {
     if (drag.current?.id !== e.pointerId) return
+    dragged.current = drag.current.moved
     drag.current = null
     try { if (rootRef.current?.hasPointerCapture?.(e.pointerId)) rootRef.current.releasePointerCapture(e.pointerId) } catch { /* gone */ }
   }
+
+  // ---- picking: hover shows the value under the cursor, a double-click (not ending a drag) selects ---------------------
+  function readRect() {
+    const r = rootRef.current?.getBoundingClientRect()
+    if (r) rect.current = { left: r.left, top: r.top }
+  }
+  /** What is under client point (x, y), with the view-relative point; draws nothing (no frame for a hover). */
+  function pickAt(x: number, y: number) {
+    const g = gfx.current, b = built.current
+    const { w, h } = sizeRef.current
+    if (!g || !b || lost.current || !w || !h) return null
+    const sx = x - rect.current.left, sy = y - rect.current.top
+    applyTo(cam.current, g.camera)
+    const hit = pick(rayFrom(g.camera, [(sx / w) * 2 - 1, 1 - (sy / h) * 2]), b.pickables)
+    return { hit, sx, sy }
+  }
+  /** Hover at client point `at` (`null`: none): one ray cast per animation frame at most, however fast the pointer moves. */
+  function hover(at: { x: number; y: number } | null) {
+    hoverAt.current = at
+    if (!at) { cancelAnimationFrame(hoverRaf.current); hoverRaf.current = 0; setTip.current(null); return }
+    if (hoverRaf.current) return
+    hoverRaf.current = requestAnimationFrame(() => {
+      hoverRaf.current = 0
+      const p = hoverAt.current && pickAt(hoverAt.current.x, hoverAt.current.y)
+      setTip.current(p?.hit ? { sx: p.sx, sy: p.sy, ...hoverTip(p.hit, { stale: staleRef.current }) } : null)
+    })
+  }
+  const onDoubleClick = (e: React.MouseEvent) => {
+    if (onControls(e.target)) return
+    if (dragged.current) { dragged.current = false; return }
+    const p = pickAt(e.clientX, e.clientY)
+    if (!p) return
+    store.getState().select3d(p.hit ? toPick3d(p.hit) : null)
+  }
+
   const view = (name: PresetName | 'home') => {
     if (!box.current) return
     cam.current = fit(name === 'home' ? cam.current : { ...cam.current, ...preset(name) }, box.current)
@@ -402,6 +467,7 @@ export function Scene3D() {
     <div ref={rootRef} role="application" aria-label="3D view" tabIndex={0}
       style={{ position: 'absolute', inset: 0, overflow: 'hidden', background: BOARD_BACKGROUND, outline: 'none', touchAction: 'none', cursor: 'grab' }}
       onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={endDrag} onPointerCancel={endDrag} onKeyDown={onKeyDown}
+      onPointerEnter={readRect} onPointerLeave={() => hover(null)} onDoubleClick={onDoubleClick}
       onAuxClick={(e) => e.preventDefault()}>
       <div ref={canvasHost} style={{ position: 'absolute', inset: 0 }} />
       {!contextLost && overlay.gaps.map((g) => (
@@ -448,6 +514,7 @@ export function Scene3D() {
           {v.show.return && v.returnMode === 'all' && <CombinedNote combined={v.combined} error={v.combinedError} stale={v.combinedStale ?? []} source={overlay.returnSource} />}
         </div>
       )}
+      {size && !contextLost && <HoverTip setter={setTip} w={size.w} h={size.h} />}
       {note && (
         <div role="status" aria-label="3D view status" style={{
           ...BOX, position: 'absolute', top: 28, left: '50%', transform: 'translateX(-50%)', padding: '4px 10px', whiteSpace: 'nowrap',
@@ -470,6 +537,20 @@ export function Scene3D() {
       )}
     </div>
   )
+}
+
+/** The camera toolbar, notes and their buttons over the canvas: no hover or pick through them. With pointer capture the
+ * target may be the view itself, never one of these. */
+const onControls = (t: EventTarget) => !!(t as HTMLElement).closest?.('button, input, [role=toolbar], [role=status], [role=note]')
+
+/** The hover tooltip: its own state, so a pointer move re-renders only it (not the tab, not the canvas). */
+function HoverTip({ setter, w, h }: { setter: React.MutableRefObject<(t: Tip | null) => void>; w: number; h: number }) {
+  const [tip, set] = useState<Tip | null>(null)
+  useLayoutEffect(() => {
+    setter.current = set
+    return () => { setter.current = () => {} }
+  }, [setter])
+  return tip && <Tooltip sx={tip.sx} sy={tip.sy} w={w} h={h} title={tip.title} colour={tip.colour} lines={tip.lines} />
 }
 
 /** Return "all rails": which rails' returns are added, which are left out and why. */

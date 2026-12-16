@@ -93,7 +93,9 @@ function setup(rails: Rail[] = [rail]) {
 }
 const mount = () => render(<StoreProvider store={store}><View3dTab /></StoreProvider>)
 type Cam = { target: number[]; dist: number; az: number; el: number }
-const dev = () => (window as unknown as { __emsolver3d: { frames: number; builds: number; flashing: boolean; idle: () => boolean; camera: () => Cam } }).__emsolver3d
+const dev = () => (window as unknown as { __emsolver3d: {
+  frames: number; builds: number; flashing: boolean; idle: () => boolean; camera: () => Cam; screenOf: (x: number, y: number, d: number) => [number, number]
+} }).__emsolver3d
 const open = async () => { await act(async () => { await store.getState().openProject('/p/demo.project.toml') }) }
 const ready = () => waitFor(() => expect(store.getState().view3d.status).toBe('ready'))
 
@@ -469,4 +471,79 @@ test('StrictMode (mount, unmount, mount): the second renderer gets a fresh canva
   expect(gl.renderers[1].canvas).not.toBe(gl.renderers[0].canvas)
   expect(gl.renderers[0].canvas.isConnected).toBe(false)
   expect(document.querySelectorAll('canvas[data-layer="view3d"]').length).toBe(1)
+})
+
+// ---- picking (Task 12) -----------------------------------------------------------------------------------------------
+
+/** Board via 1 at (8, 8): the scene's `via 2` (R29 index by position). */
+const withBoardVias = () => client.on('board.geometry', (p: { layer: string }) => ({
+  layer: p.layer, nets: {}, tracks: [], pads: [], arcs: [], zones: [],
+  vias: [{ net: 'GND', at: [2, 3], d: 0.6, drill: 0.3, layers: ['F.Cu', 'B.Cu'] }, { net: 'VDD', at: [8, 8], d: 0.5, drill: 0.2, layers: ['F.Cu', 'In2.Cu'] }],
+}))
+/** Screen point of the middle of `via 2`'s first barrel. */
+const via2 = () => {
+  const seg = store.getState().view3d.scene!.vias.find(v => v.name === 'via 2')!.segments[0]
+  const [x, y] = dev().screenOf(8, 8, (seg.z0_mm + seg.z1_mm) / 2)
+  return { clientX: x, clientY: y }
+}
+const view = () => screen.getByRole('application', { name: '3D view' })
+const nextFrame = () => act(() => new Promise<void>(r => requestAnimationFrame(() => r())))
+
+test('double-click a via: it becomes the shared selection (board via and its net) the Board tab shows', async () => {
+  withBoardVias()
+  await open()
+  await act(async () => { await store.getState().runDc() })
+  mount()
+  await ready()
+  await waitFor(() => expect(dev().builds).toBeGreaterThan(0))
+  const at = via2()
+  fireEvent.pointerDown(view(), { button: 0, pointerId: 1, ...at })
+  fireEvent.pointerUp(view(), { button: 0, pointerId: 1, ...at })
+  fireEvent.doubleClick(view(), at)
+  expect(store.getState().selection).toMatchObject({ vias: ['1'], nets: ['VDD'], pick3d: { kind: 'via', name: 'via 2' } })
+  // double-click on nothing clears it
+  fireEvent.doubleClick(view(), { clientX: 2, clientY: 2 })
+  expect(store.getState().selection).toMatchObject({ vias: [], nets: [], parts: [] })
+})
+
+test('a drag (orbit) that ends in a double-click selects nothing; a double-click on the camera toolbar neither', async () => {
+  await open()
+  mount()
+  await ready()
+  await waitFor(() => expect(dev().builds).toBeGreaterThan(0))
+  const at = via2()
+  fireEvent.pointerDown(view(), { button: 0, pointerId: 1, ...at })
+  fireEvent.pointerMove(view(), { pointerId: 1, clientX: at.clientX + 30, clientY: at.clientY })
+  fireEvent.pointerUp(view(), { pointerId: 1, clientX: at.clientX + 30, clientY: at.clientY })
+  fireEvent.doubleClick(view(), at)
+  expect(store.getState().selection.pick3d ?? null).toBeNull()
+  fireEvent.doubleClick(screen.getByRole('button', { name: 'Top' }))
+  expect(store.getState().selection.pick3d ?? null).toBeNull()
+})
+
+test('hover: a tooltip with the value under the cursor, and no frame drawn for it', async () => {
+  await open()
+  mount()
+  await ready()
+  await waitFor(() => expect(dev().builds).toBeGreaterThan(0))
+  await waitFor(() => expect(dev().idle()).toBe(true))
+  const frames = dev().frames, renders = gl.renderers[0].renders
+  fireEvent.pointerMove(view(), via2())
+  await nextFrame()
+  const tip = await screen.findByRole('tooltip')
+  expect(tip.textContent).toContain('via 2')
+  expect(tip.textContent).toContain('not solved') // before a DC run
+  fireEvent.pointerMove(view(), { clientX: 2, clientY: 2 })
+  await nextFrame()
+  await waitFor(() => expect(screen.queryByRole('tooltip')).toBeNull())
+  expect([dev().frames, gl.renderers[0].renders]).toEqual([frames, renders]) // hover draws nothing
+  // solved: the current against the limit
+  await act(async () => { await store.getState().runDc() })
+  await waitFor(() => expect(store.getState().view3d.forJob).toBeTruthy())
+  await waitFor(() => expect(dev().builds).toBeGreaterThan(1))
+  fireEvent.pointerMove(view(), via2())
+  await nextFrame()
+  await waitFor(() => expect(screen.getByRole('tooltip').textContent).toContain('limit 1.40 A (143 %)'))
+  fireEvent.pointerLeave(view())
+  await waitFor(() => expect(screen.queryByRole('tooltip')).toBeNull())
 })

@@ -39,7 +39,27 @@ export interface ProjectState {
 export type PlaneMap = Omit<PlaneMapWire, 'z_ohm'> & { z: Float32Array }
 export interface Probe { id: number; layer: string; x: number; y: number }
 /** `vias` holds board-geometry via indices as strings (R29): the position in `LayerGeometry.vias` of the first layer that lists them. */
-export interface Selection { nets: string[]; parts: string[]; zones: string[]; vias: string[]; isolate: boolean }
+export interface Selection {
+  nets: string[]; parts: string[]; zones: string[]; vias: string[]; isolate: boolean
+  /** what was double-clicked in the 3D view (`select3d`): the right panel shows its 3D details; any other selection drops it */
+  pick3d?: Pick3d | null
+}
+/** A 3D view selection: a via (scene name, net, board position), a decap (ref) or a copper sheet (layer, net). */
+export type Pick3d =
+  | { kind: 'via'; name: string; net: string; at: [number, number] }
+  | { kind: 'decap'; ref: string }
+  | { kind: 'sheet'; layer: string; net: string }
+/** R29: a via of the engine (DC result, 3D scene) is a board via when the positions agree within 1 µm. */
+export const VIA_MATCH_MM = 1e-3
+
+/** The board via index (R29: position in the first layer that lists vias) of the via at `at`, or -1. */
+export function boardViaIndex(geometry: Record<string, LayerGeometry>, layers: string[], at: [number, number]): number {
+  for (const l of layers) {
+    const v = geometry[l]?.vias
+    if (v?.length) return v.findIndex(b => Math.abs(b.at[0] - at[0]) < VIA_MATCH_MM && Math.abs(b.at[1] - at[1]) < VIA_MATCH_MM)
+  }
+  return -1
+}
 /** `center`: the world point (x, y) mm in the middle of the view area, which is `widthMm` wide (finding focus). */
 export type ZoomTarget =
   | { kind: 'box'; box: Box } | { kind: 'center'; x: number; y: number; widthMm: number }
@@ -206,6 +226,12 @@ export interface AppState {
   selectBus(name: string, opts?: { add?: boolean }): void
   setIsolate(on: boolean): void
   clearSelection(): void
+  /**
+   * Selects what was double-clicked in the 3D view as the Board tab's selection (so the Board tab shows it): a via as its
+   * board via (R29, by position) and its net, a decap as its part, a sheet as its net; `pick3d` keeps the 3D details.
+   * `null` clears the selection.
+   */
+  select3d(p: Pick3d | null): void
   addProbe(layer: string, x: number, y: number): number
   removeProbe(id: number): void
   clearProbes(): void
@@ -534,7 +560,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
             ...s.selection,
             nets: s.selection.nets.filter(n => nets.has(n)),
             parts: s.selection.parts.filter(r => parts.has(r)),
-            ...(changed ? { zones: [], vias: [] } : {}),
+            ...(changed ? { zones: [], vias: [], pick3d: null } : {}),
           },
           probes: changed ? s.probes.filter(pr => layers.has(pr.layer)) : s.probes,
           ...allStale(s),
@@ -837,7 +863,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       select(kind, id, opts) {
         const key = kind === 'net' ? 'nets' : kind === 'part' ? 'parts' : kind === 'zone' ? 'zones' : 'vias'
         set(s => opts?.add
-          ? { selection: { ...s.selection, [key]: toggle(s.selection[key], id) } }
+          ? { selection: { ...s.selection, [key]: toggle(s.selection[key], id), pick3d: null } }
           : { selection: { ...EMPTY_SELECTION, isolate: s.selection.isolate, [key]: [id] } })
       },
       selectBus(name, opts) {
@@ -845,11 +871,24 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         if (!bus) return
         set(s => ({
           selection: { ...s.selection, nets: opts?.add ? [...new Set([...s.selection.nets, ...bus.nets])] : [...bus.nets],
-            ...(opts?.add ? {} : { parts: [], zones: [], vias: [] }) },
+            ...(opts?.add ? {} : { parts: [], zones: [], vias: [], pick3d: null }) },
         }))
       },
       setIsolate: isolate => set(s => ({ selection: { ...s.selection, isolate } })),
       clearSelection: () => set({ selection: EMPTY_SELECTION }),
+      select3d(p) {
+        if (!p) { set({ selection: EMPTY_SELECTION }); return }
+        set(s => {
+          const sel: Selection = { ...EMPTY_SELECTION, isolate: s.selection.isolate, pick3d: p }
+          if (p.kind === 'decap') sel.parts = [p.ref]
+          else sel.nets = [p.net]
+          if (p.kind === 'via') {
+            const i = boardViaIndex(s.geometry, s.project?.board.layers ?? Object.keys(s.geometry), p.at)
+            if (i >= 0) sel.vias = [String(i)]
+          }
+          return { selection: sel }
+        })
+      },
 
       addProbe(layer, x, y) {
         const id = ++probeId

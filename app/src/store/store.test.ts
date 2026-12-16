@@ -174,6 +174,29 @@ test('vias are selected by index; plain selects, bus selects, clear and reopen d
   st().select('via', '1', { add: false }); await st().openProject('/p/demo.project.toml'); expect(st().selection.vias).toEqual([])
 })
 
+test('select3d sets the shared selection the Board tab reads: via by position (R29 index) and its net, decap part, sheet net', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  const st = () => s.getState()
+  const v = (net: string, at: [number, number]) => ({ net, at, d: 0.6, drill: 0.3, layers: ['F.Cu', 'B.Cu'] as [string, string] })
+  const g = st().geometry
+  s.setState({ geometry: { ...g, 'F.Cu': { ...g['F.Cu'], vias: [v('GND', [2, 3]), v('VDD', [8.0004, 8])] } } })
+  st().select3d({ kind: 'via', name: 'via 2', net: 'VDD', at: [8, 8] })
+  expect(st().selection).toMatchObject({ vias: ['1'], nets: ['VDD'], parts: [], zones: [], pick3d: { kind: 'via', name: 'via 2' } })
+  // a 3D via with no board via at its place (another board revision): its net only
+  st().select3d({ kind: 'via', name: 'via 9', net: 'VDD', at: [40, 40] })
+  expect(st().selection).toMatchObject({ vias: [], nets: ['VDD'] })
+  st().select3d({ kind: 'decap', ref: 'C1' })
+  expect(st().selection).toMatchObject({ parts: ['C1'], nets: [], vias: [], pick3d: { kind: 'decap', ref: 'C1' } })
+  st().select3d({ kind: 'sheet', layer: 'In1.Cu', net: 'GND' })
+  expect(st().selection).toMatchObject({ nets: ['GND'], parts: [], pick3d: { kind: 'sheet', layer: 'In1.Cu', net: 'GND' } })
+  // a selection made on the Board tab replaces the 3D one
+  st().select('part', 'U1')
+  expect(st().selection.pick3d ?? null).toBeNull()
+  st().select3d({ kind: 'decap', ref: 'C1' }); st().select3d(null)
+  expect(st().selection).toMatchObject({ parts: [], nets: [], vias: [] })
+  expect(st().selection.pick3d ?? null).toBeNull()
+})
+
 test('special-character net names round-trip', async () => {
   await s.getState().openProject('/p/demo.project.toml')
   await s.getState().overrideClass(SPECIAL, 'power')
