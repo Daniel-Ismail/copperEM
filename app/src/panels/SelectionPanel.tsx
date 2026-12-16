@@ -199,7 +199,8 @@ function Decap3dBlock({ p, c }: { p: Extract<Pick3d, { kind: 'decap' }>; c: Ctx3
   // body, and any mounting L it includes), and the computed mount L below is not part of it
   const body = group ? group.esl_body : null
   const total = group && group.esl_body === null ? group.esl : null
-  const overridden = !!pdn?.forRail?.computed_mount_l
+  // a total override exists in the rail's project overrides; with the switch on, a null body can only come from one
+  const overridden = !!pdn?.forRail?.decap?.some((o) => o.name === group?.name && 'esl_h' in o) || !!pdn?.forRail?.computed_mount_l
   const ph = (h: number | null) => (h === null ? '—' : eng(h, 'H'))
   return (
     <Group3d name={d.ref}>

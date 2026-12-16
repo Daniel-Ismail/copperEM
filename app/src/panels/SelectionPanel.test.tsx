@@ -76,6 +76,14 @@ test('decap with no body ESL and the switch on: a total ESL override won', () =>
   expect(t).toMatch(/Mount L\s*320 pH.*computed \(not used in PDN\)/)
 })
 
+test('decap with no body ESL, switch off, but a user total esl_h override: "user total override"', () => {
+  setup({ kind: 'decap', ref: 'C1' }, { pdn: true, group: { esl_body: null }, rail: { decap: [{ name: '100n 0402', esl_h: 9e-10 }] } })
+  const t = text()
+  expect(t).toMatch(/ESL \(PDN, total\)\s*900 pH/)
+  expect(t).toContain('user total override')
+  expect(t).not.toContain('flat 300 pH')
+})
+
 test('via: each segment with current, limit, % and connected state; over the limit marked', () => {
   setup({ kind: 'via', name: 'via 2', net: 'VDD', at: [8, 8] })
   const rows = within(block()).getAllByRole('row')
