@@ -531,12 +531,12 @@ def test_no_dc_band_when_the_total_already_fails():
 
 def test_band_note_on_the_total_with_the_return_in_the_budget():
     from emsolver.findings import band_note, load_totals
-    b, spec, dc, ret = _strips(0.020, 0.008)
+    _, spec, dc, ret = _strips(0.020, 0.008)
     assert not any("tolerance band" in str(w) for w in dc.warnings)
     n = band_note(spec, dc, load_totals(spec, dc, ret))
     assert n is not None and "rail drop + GND rise" in str(n) and "fab copper" in str(n)
     assert band_note(spec, dc, None) is None
-    b, spec, dc, ret = _strips(0.010, 0.004)  # 1.4 %: far from the band
+    _, spec, dc, ret = _strips(0.010, 0.004)  # 1.4 %: far from the band
     assert band_note(spec, dc, load_totals(spec, dc, ret)) is None
 
 
