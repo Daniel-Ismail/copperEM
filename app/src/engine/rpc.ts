@@ -1,4 +1,6 @@
-import type { DcProgress, LogLine, Methods } from './types'
+import type { DcProgress, LogLine, Methods, Rail } from './types'
+import type { Box } from '../board/camera'
+import { decodeGndCombined, decodeScene, type GndCombined, type Scene3D } from './decode'
 import { ClosedTransport, type Transport } from './transport'
 
 export class EngineError extends Error {
@@ -7,6 +9,19 @@ export class EngineError extends Error {
     super(message)
     this.name = 'EngineError'
     this.code = code
+  }
+}
+
+/** What the app asks `view3d.scene` for: the region as a board-mm box (sent as `[x0, y0, x1, y1]`). */
+export interface SceneRequest { board_id: string; rail: Rail; region_mm?: Box; dc_job_id?: string }
+
+/** The wire params of `view3d.scene`: absent keys stay absent (the engine reads absent as whole rail / no job). */
+export function sceneParams(p: SceneRequest): Methods['view3d.scene']['params'] {
+  const r = p.region_mm
+  return {
+    board_id: p.board_id, rail: p.rail,
+    ...(r ? { region_mm: [r.x0, r.y0, r.x1, r.y1] as [number, number, number, number] } : {}),
+    ...(p.dc_job_id !== undefined ? { dc_job_id: p.dc_job_id } : {}),
   }
 }
 
@@ -55,6 +70,16 @@ export class EngineClient {
       this.pending.set(id, entry)
       this.t.send(JSON.stringify({ jsonrpc: '2.0', id, method: m, params: p }))
     })
+  }
+
+  /** The focused 3D scene of one rail, its J maps decoded. Rejects with the engine's code (1004 evicted job, 1006 over 25 MB). */
+  async view3dScene(p: SceneRequest): Promise<Scene3D> {
+    return decodeScene(await this.call('view3d.scene', sceneParams(p)))
+  }
+
+  /** The GND returns of `job_ids` added together (information only), maps decoded. */
+  async gndCombined(board_id: string, job_ids: string[]): Promise<GndCombined> {
+    return decodeGndCombined(await this.call('dc.gnd_combined', { board_id, job_ids }))
   }
 
   onNotify(m: 'dc.progress', cb: (p: DcProgress) => void): () => void {

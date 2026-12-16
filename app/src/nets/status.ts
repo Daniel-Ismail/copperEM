@@ -60,6 +60,8 @@ export function railStatus(cls: ClassifiedNet | undefined, dc: DcState, pdn: Pdn
   const why: string[] = []
   if (!d) why.push('DC not run')
   else {
+    // the budget includes the GND return but it was not solved: `passed` is null (not evaluated), never the rail drop alone
+    if (d.passed === null) why.push(d.return_error ? `GND return not solved: ${d.return_error}` : 'DC budget not evaluated')
     if (!d.converged) why.push('DC did not converge')
     if (d.warnings.some((w) => w.severity === 'unvalidated')) why.push('DC result has unvalidated warnings')
   }

@@ -14,7 +14,7 @@ function Btn({ icon, label, pressed, toggle, disabled, onClick }: {
   )
 }
 
-export type Tool = 'select' | 'probe' | 'measure'
+export type Tool = 'select' | 'probe' | 'measure' | 'region'
 export type ZoomKind = 'fit' | 'in' | 'out' | 'selection'
 
 /** The main toolbar: board, tools, zoom, panel toggles and focus mode, sign-off report, Run. Never wraps. */

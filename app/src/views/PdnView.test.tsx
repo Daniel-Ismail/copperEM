@@ -50,7 +50,7 @@ const rail: Rail = {
 }
 const GROUP: DecapGroup = {
   name: 'C10 group 22uF 0603', n: 4, c: 22e-6, esr: 0.003, esl: 5e-10, derate: 0.45, source: 'default',
-  confirmed: false, unconfirmed_fields: ['esr', 'derate'], refs: ['C10', 'C11', 'C12', 'C13'],
+  confirmed: false, unconfirmed_fields: ['esr', 'derate'], refs: ['C10', 'C11', 'C12', 'C13'], esl_body: null, mounts: [],
 }
 const OKGROUP: DecapGroup = { ...GROUP, name: 'C20 group 100nF', c: 1e-7, source: 'user', confirmed: true, unconfirmed_fields: [] }
 const F = [1e5, 1e6, 1e7, 1e8, 1e9]

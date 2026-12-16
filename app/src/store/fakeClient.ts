@@ -1,13 +1,15 @@
-import { EngineError, type EngineClient } from '../engine/rpc'
+import { EngineError, sceneParams, type EngineClient, type SceneRequest } from '../engine/rpc'
+import { decodeGndCombined, decodeScene } from '../engine/decode'
+import { FAKE_ANSWERS } from '../engine/fakeTransport'
 import type { DcProgress } from '../engine/types'
 
 type Handler = (params: any, n: number) => unknown
 
-/** Scripted EngineClient stand-in for store tests. */
+/** Scripted EngineClient stand-in for store tests. The 3D-view calls answer from the fake transport's fixtures until scripted. */
 export class FakeClient {
   calls: { method: string; params: any }[] = []
   state: 'ready' | 'stopped' = 'ready'
-  private handlers = new Map<string, Handler>()
+  private handlers = new Map<string, Handler>(Object.entries(FAKE_ANSWERS))
   private progressCbs = new Set<(p: DcProgress) => void>()
   private closeCbs = new Set<(r: string) => void>()
   private counts = new Map<string, number>()
@@ -43,6 +45,8 @@ export class FakeClient {
       r.then(v => { this.pending.delete(reject); resolve(v) }, e => { this.pending.delete(reject); reject(e) })
     })
   }
+  async view3dScene(p: SceneRequest) { return decodeScene(await this.call('view3d.scene', sceneParams(p)) as any) }
+  async gndCombined(board_id: string, job_ids: string[]) { return decodeGndCombined(await this.call('dc.gnd_combined', { board_id, job_ids }) as any) }
   onNotify(_m: 'dc.progress', cb: (p: DcProgress) => void) { this.progressCbs.add(cb); return () => { this.progressCbs.delete(cb) } }
   onClose(cb: (r: string) => void) { this.closeCbs.add(cb); return () => { this.closeCbs.delete(cb) } }
   asClient() { return this as unknown as EngineClient }

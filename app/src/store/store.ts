@@ -1,17 +1,18 @@
 import { createStore, type StoreApi } from 'zustand/vanilla'
 import { EngineError, type EngineClient } from '../engine/rpc'
-import { decodeF32 } from '../engine/decode'
+import { decodeDcResult, decodeF32, type DcResult, type Scene3D } from '../engine/decode'
 import type {
-  BoardInfo, ClassifiedNet, DcProgress, DcResultWire, LayerGeometry, LogLine, NetClass,
-  PdnResult, PlaneMapWire, Rail, Warning,
+  BoardInfo, ClassifiedNet, DcProgress, LayerGeometry, LogLine, NetClass,
+  PdnResult, PlaneMapWire, Rail, View3dWire, Warning,
 } from '../engine/types'
 import { eng } from '../format'
 import type { Platform } from '../platform/platform'
 import type { Box, Camera } from '../board/camera'
 import { groupBuses, type Bus } from '../nets/buses'
 
-export type Tab = 'classification' | 'board' | 'pdn'
-export type Tool = 'select' | 'probe' | 'measure'
+export type { DcResult, Scene3D }
+export type Tab = 'classification' | 'board' | 'pdn' | 'view3d'
+export type Tool = 'select' | 'probe' | 'measure' | 'region'
 export interface Layout { leftOpen: boolean; rightOpen: boolean; dockOpen: boolean; dockPx: number }
 export interface ViewState {
   activeLayer: string
@@ -35,7 +36,6 @@ export interface ProjectState {
   overrides: Record<string, NetClass>
   dirty: boolean
 }
-export type DcResult = Omit<DcResultWire, 'drop_mv' | 'j_a_per_mm'> & { drop: Float32Array[]; j: Float32Array[] }
 export type PlaneMap = Omit<PlaneMapWire, 'z_ohm'> & { z: Float32Array }
 export interface Probe { id: number; layer: string; x: number; y: number }
 /** `vias` holds board-geometry via indices as strings (R29): the position in `LayerGeometry.vias` of the first layer that lists them. */
@@ -45,7 +45,8 @@ export type ZoomTarget =
   | { kind: 'box'; box: Box } | { kind: 'center'; x: number; y: number; widthMm: number }
   | { kind: 'fit' } | { kind: 'in' } | { kind: 'out' } | { kind: 'selection' }
 export interface DcState {
-  jobId?: string; progress?: DcProgress; result?: DcResult; error?: string; stale: boolean
+  /** `progress`: the rail solve's latest step; `returnProgress`: the GND return solve's (the two interleave, R3c). */
+  jobId?: string; progress?: DcProgress; returnProgress?: DcProgress; result?: DcResult; error?: string; stale: boolean
   /** Wall time of the run that produced `result`, from dc.run to the decoded result (ms). */
   durationMs?: number
   /** The `geometry` object the result was solved on; the board view never draws a result on other geometry. */
@@ -58,6 +59,34 @@ export interface PdnState {
   /** The rail settings the result was solved with. */
   forRail?: Rail
 }
+export interface View3dShow { current: boolean; return: boolean; loops: boolean }
+/** The 3D view's settings: saved with the project in its `[view3d]` table. */
+export interface View3dSettings {
+  /** the rail net shown; `null`: the active rail */
+  rail: string | null
+  /** board mm; `null`: the whole rail */
+  region: Box | null
+  zScale: number
+  show: View3dShow
+  /** the return drawn: this rail's own, or every rail's combined (`dc.gnd_combined`) */
+  returnMode: 'rail' | 'all'
+  /** layers hidden by the peel */
+  peeled: string[]
+  /** the rest of the project's `[view3d]` table as loaded (keys the app does not model, e.g. `notes_dismissed`): saved back unchanged */
+  extra: Record<string, unknown>
+}
+/** The 3D view: its settings and the scene last loaded (`scene`, `status` and the error are never saved). */
+export interface View3dState extends View3dSettings {
+  scene: Scene3D | null
+  status: 'idle' | 'loading' | 'ready' | 'error'
+  /** the engine's message when the last load failed */
+  error?: string
+  /** the engine's error code with `error` (1004: the DC job was evicted; 1006: the scene is over 25 MB) */
+  errorCode?: number
+  /** the board changed since `scene` was loaded (as `dc.stale` for a board change) */
+  stale: boolean
+}
+
 /** One rail's results while another rail is shown (I8). */
 export interface RailResults { dc: DcState; pdn: PdnState }
 /**
@@ -105,6 +134,7 @@ export interface AppState {
   opening: boolean
   cursor: Cursor | null
   hint: string
+  view3d: View3dState
 
   /**
    * Opens a project or a board. Everything is fetched first and swapped in only on success: a failed open leaves the open
@@ -168,6 +198,12 @@ export interface AppState {
    * project is re-opened on it and its version fetched. A call while one is in flight joins it and does not spawn again.
    */
   restart(create: () => Promise<EngineClient>): Promise<void>
+  /** Changes 3D view settings (the project becomes dirty); a new `rail` or `region` reloads the scene. */
+  setView3d(patch: Partial<View3dSettings>): void
+  /** Loads the 3D scene of the view's rail and region, coloured by that rail's DC result when it has one. */
+  loadScene(): Promise<void>
+  /** Shows `box` (board mm) in the 3D view: stores it as the region, switches to the 3D tab and loads the scene. */
+  openRegionIn3d(box: Box): void
   /** Append a line to the solver log (for callers outside the store, such as a failed engine start). */
   logLine(level: LogLine['level'], text: string): void
 }
@@ -175,7 +211,8 @@ export interface AppState {
 export type AppStore = StoreApi<AppState>
 
 const EMPTY_SELECTION: Selection = { nets: [], parts: [], zones: [], vias: [], isolate: false }
-const EMPTY_RAIL: Rail = { net: '', voltage: 0, source: { ref: '' }, sinks: [] }
+/** A rail created in the app: both new switches on (a loaded project without them keeps them off). */
+const EMPTY_RAIL: Rail = { net: '', voltage: 0, source: { ref: '' }, sinks: [], gnd_in_budget: true, computed_mount_l: true }
 const PLANE_MAP_DEBOUNCE_MS = 120
 const DC_EVICTED = 1004
 const VERSION_TIMEOUT_MS = 60_000
@@ -237,6 +274,36 @@ export function copperAreas(g: LayerGeometry | undefined): Map<string, number> {
 
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
+const DEFAULT_Z_SCALE = 8
+const VIEW3D_KEYS = ['rail', 'region_mm', 'z_scale', 'show', 'return_mode', 'peeled']
+const boxEq = (a: Box | null, b: Box | null) =>
+  a === b || (!!a && !!b && a.x0 === b.x0 && a.y0 === b.y0 && a.x1 === b.x1 && a.y1 === b.y1)
+
+/** The 3D view state of a project's `[view3d]` table (`null`: defaults); unknown keys go to `extra` (and unknown `show` keys stay in `show`). */
+export function view3dFromWire(w: View3dWire | null | undefined): View3dState {
+  const r = w?.region_mm
+  return {
+    rail: w?.rail ?? null,
+    region: r ? { x0: r[0], y0: r[1], x1: r[2], y1: r[3] } : null,
+    zScale: w?.z_scale ?? DEFAULT_Z_SCALE,
+    show: { current: true, return: true, loops: true, ...w?.show },
+    returnMode: w?.return_mode ?? 'rail',
+    peeled: [...(w?.peeled ?? [])],
+    extra: Object.fromEntries(Object.entries(w ?? {}).filter(([k]) => !VIEW3D_KEYS.includes(k))),
+    scene: null, status: 'idle', stale: false,
+  }
+}
+
+/** The `[view3d]` table to save: the settings only, no `null` (TOML has none: a whole-rail view has no `region_mm`). */
+export function view3dToWire(v: View3dSettings): View3dWire {
+  return {
+    ...(v.rail !== null ? { rail: v.rail } : {}),
+    ...(v.region ? { region_mm: [v.region.x0, v.region.y0, v.region.x1, v.region.y1] as [number, number, number, number] } : {}),
+    z_scale: v.zScale, show: { ...v.show }, return_mode: v.returnMode, peeled: [...v.peeled],
+    ...v.extra,
+  }
+}
+
 export function createAppStore(initialClient: EngineClient, platform: Platform): AppStore {
   let client = initialClient
   let unsubClose: (() => void) | null = null
@@ -249,6 +316,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
   let restarting: Promise<void> | null = null
   let openSeq = 0 // the newest open; an older one that finishes later is dropped
   let opens = 0 // opens and re-opens in flight
+  let sceneSeq = 0 // the newest view3d.scene call; an older answer is dropped
   const retired = new WeakSet<EngineClient>() // clients the store closed itself (restart): their failures are not stops
 
   const store = createStore<AppState>((set, get) => {
@@ -327,6 +395,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
     /** Every rail's results stale (a board change: none was solved on this copper). */
     const allStale = (s: AppState) => ({
       dc: { ...s.dc, stale: true }, pdn: { ...s.pdn, stale: true }, railResults: s.railResults.map(staleOf), staleBanner: true,
+      view3d: { ...s.view3d, stale: true },
     })
     /** Shows rail `i` with `results` as its own; the plane map and cursor frequency belonged to the rail shown before. */
     const show = (i: number, results: RailResults, stash: (RailResults | undefined)[]) => {
@@ -339,6 +408,9 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         // the rail's plane, as on open; a rail without a net has none, and the layer stays
         view: s.project?.rails[i]?.net ? { ...s.view, activeLayer: planeLayer(s.project.board.layers, s.geometry, s.project.rails[i].net) } : s.view,
       }))
+      // a 3D view that follows the active rail now shows another rail
+      const v = get().view3d
+      if (v.rail === null && v.status !== 'idle') void get().loadScene()
     }
     const mutate = (fn: (p: ProjectState) => ProjectState) =>
       set(s => (s.project ? { project: { ...fn(s.project), dirty: true } } : {}))
@@ -366,7 +438,10 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       })
     }
 
-    interface Opened { board: BoardInfo; boardPath: string; path: string | undefined; rails: Rail[]; overrides: Record<string, NetClass> }
+    interface Opened {
+      board: BoardInfo; boardPath: string; path: string | undefined; rails: Rail[]; overrides: Record<string, NetClass>
+      view3d: View3dWire | null
+    }
     /**
      * I1: an open fetches everything first (`fetch` and then every layer and the classes) and swaps the state only on
      * success; until then the open project, its results and its board watch are untouched, so a failed open changes
@@ -382,7 +457,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         resetForOpen()
         set(s => ({
           project: { path: o.path, boardPath: o.boardPath, board: o.board, rails: o.rails, overrides: o.overrides, dirty: false },
-          geometry, classes, buses: groupBuses(o.board.nets),
+          geometry, classes, buses: groupBuses(o.board.nets), view3d: view3dFromWire(o.view3d),
           view: {
             ...s.view,
             activeLayer: planeLayer(o.board.layers, geometry, o.rails[0]?.net ?? ''),
@@ -462,7 +537,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       if (!p || !r) return false
       set(s => ({
         phase: 'dc',
-        dc: { stale: s.dc.stale, jobId: undefined, progress: undefined, result: s.dc.result, forGeometry: s.dc.forGeometry, error: undefined, durationMs: s.dc.durationMs },
+        dc: { stale: s.dc.stale, jobId: undefined, progress: undefined, returnProgress: undefined, result: s.dc.result, forGeometry: s.dc.forGeometry, error: undefined, durationMs: s.dc.durationMs },
       }))
       log('info', `DC solve started · ${r.net}`)
       const t0 = performance.now()
@@ -471,8 +546,10 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         off = c.onNotify('dc.progress', pr => {
           const id = get().dc.jobId
           if (my === epoch && (id === undefined || pr.job_id === id)) {
-            set(s => ({ dc: { ...s.dc, progress: pr } }))
-            log('info', `DC step ${pr.step}/${pr.steps} · h ${fmtMm(pr.h * 1e3)} mm`)
+            // R3c: the rail and its GND return count their own steps and interleave; each keeps its own progress
+            const ret = pr.phase === 'return'
+            set(s => ({ dc: { ...s.dc, ...(ret ? { returnProgress: pr } : { progress: pr }) } }))
+            log('info', `DC ${ret ? 'GND return step' : 'step'} ${pr.step}/${pr.steps} · h ${fmtMm(pr.h * 1e3)} mm`)
           }
         })
         const { job_id } = await call(() => c.call('dc.run', { board_id: p.board.board_id, rail: r }))
@@ -480,15 +557,15 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         set(s => ({ dc: { ...s.dc, jobId: job_id } }))
         const w = await call(() => c.call('dc.result', { job_id }))
         if (my !== epoch) return false
-        const n = w.grid.nx * w.grid.ny
-        const result: DcResult = {
-          ...w, drop: w.drop_mv.map(b => decodeF32(b, n)), j: w.j_a_per_mm.map(b => decodeF32(b, n)),
-        }
+        const result = decodeDcResult(w)
         const durationMs = Math.round(performance.now() - t0)
         set(s => ({ dc: { ...s.dc, result, forGeometry: s.geometry, forRail: r, stale: false, error: undefined, durationMs } }))
         set(s => ({ staleBanner: s.staleBanner && (s.dc.stale || s.pdn.stale) }))
         log('info', `DC solve ${w.converged ? 'converged' : 'did not converge'} in ${durationMs} ms · max drop ${eng(w.max_drop_v, 'V')}`)
         logWarnings('DC', w.warnings)
+        // a 3D scene of this rail now has a newer job to colour it
+        const v = get().view3d
+        if (v.status !== 'idle' && (v.rail ?? rail()?.net) === r.net) void get().loadScene()
         return true
       } catch (e) {
         if (my === epoch) {
@@ -543,6 +620,13 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       }
     }
 
+    /** Applies 3D view settings; true when the scene shown no longer matches them (another rail or region). */
+    const applyView3d = (patch: Partial<View3dSettings>): boolean => {
+      const before = get().view3d
+      set(s => ({ view3d: { ...s.view3d, ...patch }, ...(s.project ? { project: { ...s.project, dirty: true } } : {}) }))
+      return ('rail' in patch && patch.rail !== before.rail) || ('region' in patch && !boxEq(patch.region ?? null, before.region))
+    }
+
     const toggle = (list: string[], id: string) => (list.includes(id) ? list.filter(x => x !== id) : [...list, id])
 
     return {
@@ -556,16 +640,16 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       },
       camera: null, fitZoom: null, zoomRequest: null, tool: 'select', selection: EMPTY_SELECTION, activeRail: 0, railResults: [],
       dc: { stale: false }, pdn: { stale: false }, probes: [], log: [], staleBanner: false, staleReason: 'edit', cursor: null, hint: '',
-      diskChange: false, opening: false,
+      diskChange: false, opening: false, view3d: view3dFromWire(null),
 
       openProject: path => opened('open project', openWith(async () => {
         const info = await call(() => client.call('project.open', { path }))
-        return { board: info.board, boardPath: info.board_path, path: info.path ?? path, rails: info.rails, overrides: info.overrides }
+        return { board: info.board, boardPath: info.board_path, path: info.path ?? path, rails: info.rails, overrides: info.overrides, view3d: info.view3d ?? null }
       })),
 
       openBoard: path => opened('open board', openWith(async () => {
         const board = await call(() => client.call('board.open', { path }))
-        return { board, boardPath: path, path: undefined, rails: [{ ...EMPTY_RAIL }], overrides: {} }
+        return { board, boardPath: path, path: undefined, rails: [{ ...EMPTY_RAIL }], overrides: {}, view3d: null }
       })),
 
       reloadBoard: () => exclusive('reload', async () => { /* exclusive re-opens a board changed on disk first */ }),
@@ -577,7 +661,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         if (!target) return
         try {
           const r = await call(() => client.call('project.save', {
-            path: target, board: p.boardPath, rails: p.rails, overrides: p.overrides,
+            path: target, board: p.boardPath, rails: p.rails, overrides: p.overrides, view3d: view3dToWire(get().view3d),
           }))
           set(s => (s.project ? { project: { ...s.project, path: r.path, dirty: false } } : {}))
         } catch (e) { log('error', `save failed: ${msg(e)}`); throw e }
@@ -604,7 +688,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         const ref = p.rails[st.activeRail]?.ref_net ?? 'GND'
         const used = new Set(p.rails.map(r => r.net))
         const net = st.classes.find(c => c.cls === 'power' && !used.has(c.net) && c.net !== ref)?.net ?? ''
-        mutate(q => ({ ...q, rails: [...q.rails, { net, ref_net: ref, voltage: 0, source: { ref: '' }, sinks: [] }] }))
+        mutate(q => ({ ...q, rails: [...q.rails, { ...EMPTY_RAIL, net, ref_net: ref }] }))
         get().setActiveRail(p.rails.length)
       },
 
@@ -782,6 +866,44 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         })
         await Promise.race([answer, limit])
         clearTimeout(timer)
+      },
+
+      setView3d(patch) {
+        if (applyView3d(patch) && get().project) void get().loadScene()
+      },
+
+      openRegionIn3d(box) {
+        applyView3d({ region: box })
+        set({ tab: 'view3d' })
+        void get().loadScene()
+      },
+
+      async loadScene() {
+        const st = get(), p = st.project, v = st.view3d
+        if (!p) return
+        const my = ++sceneSeq, ep = epoch
+        const idx = v.rail === null ? st.activeRail : p.rails.findIndex(r => r.net === v.rail)
+        const r = p.rails[idx]
+        if (!r?.net) {
+          set(s => ({ view3d: { ...s.view3d, scene: null, status: 'error', error: v.rail === null ? 'No rail is set up: pick a rail net in Analysis setup' : `Rail ${v.rail} is not in the project`, errorCode: undefined } }))
+          return
+        }
+        // the rail's kept DC job colours the scene; a result solved for another net or reference cannot (the engine refuses it)
+        const dc = idx === st.activeRail ? st.dc : st.railResults[idx]?.dc
+        const job = dc?.result && dc.jobId && dc.forRail?.net === r.net && dc.forRail.ref_net === r.ref_net ? dc.jobId : undefined
+        set(s => ({ view3d: { ...s.view3d, status: 'loading', error: undefined, errorCode: undefined } }))
+        try {
+          const scene = await call(() => client.view3dScene({
+            board_id: p.board.board_id, rail: r, ...(v.region ? { region_mm: v.region } : {}), ...(job ? { dc_job_id: job } : {}),
+          }))
+          if (my !== sceneSeq || ep !== epoch) return
+          // a board changed on disk and not re-opened yet: the engine still holds the old copper
+          set(s => ({ view3d: { ...s.view3d, scene, status: 'ready', stale: reopenNeeded } }))
+        } catch (e) {
+          if (my !== sceneSeq || ep !== epoch) return
+          log('warn', `3D view: ${msg(e)}`)
+          set(s => ({ view3d: { ...s.view3d, scene: null, status: 'error', error: msg(e), errorCode: e instanceof EngineError ? e.code : undefined } }))
+        }
       },
 
       logLine: log,

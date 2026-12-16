@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url'
 import WebSocket from 'ws'
 import { EngineClient, EngineError } from './rpc'
 import { WebSocketTransport } from './transport'
-import { decodeF32 } from './decode'
+import { decodeDcResult, decodeF32 } from './decode'
 import type { Rail } from './types'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
@@ -70,6 +70,32 @@ test('real engine: open, run DC, decode a map', async () => {
   expect(r.converged).toBe(true); expect(steps.length).toBeGreaterThan(0)
   expect(decodeF32(r.drop_mv[2], r.grid.nx * r.grid.ny).length).toBe(r.grid.nx * r.grid.ny)
 }, 60_000)
+
+test('real engine: DC progress carries both phases, the return decodes, the scene decodes with the job\'s J', async () => {
+  const c = new EngineClient(new WebSocketTransport(url))
+  const b = await c.call('board.open', { path: DEMO })
+  // on the demo U5's GND pad 3 is on copper not connected to U3's GND (return_error names it): U1 only, so the return solves
+  const rail: Rail = { ...DEMO_RAIL, sinks: [{ ref: 'U1', current_a: 9.0 }], gnd_in_budget: true, computed_mount_l: true }
+  const phases = new Set<string | undefined>(); c.onNotify('dc.progress', p => phases.add(p.phase))
+  const { job_id } = await c.call('dc.run', { board_id: b.board_id, rail })
+  const r = decodeDcResult(await c.call('dc.result', { job_id }))
+  expect([...phases].sort()).toEqual(['rail', 'return'])
+  expect(r.budget_mode).toBe('rail+return'); expect(r.return_error).toBeNull()
+  expect(r.return!.net).toBe('GND'); expect(r.return!.j).toHaveLength(r.return!.grid.layers.length)
+  expect(Object.keys(r.load_total_v!)).toEqual(['U1'])
+  const s = await c.view3dScene({ board_id: b.board_id, rail, dc_job_id: job_id })
+  expect(s.empty_reason).toBeNull(); expect(s.stale_keys).toEqual({ dc_job_id: job_id }); expect(s.dc_status!.budget_mode).toBe('rail+return')
+  const sheets = s.layers.flatMap(l => Object.values(l.nets))
+  expect(sheets.some(n => n.j && n.j.a_per_mm.length === n.j.grid.nx * n.j.grid.ny)).toBe(true)
+  expect(s.vias.length).toBeGreaterThan(0); expect(s.vias[0].segments[0].current_a).not.toBeNull()
+  expect(s.decaps.every(d => d.mount.ref === d.ref)).toBe(true)
+  const empty = await c.view3dScene({ board_id: b.board_id, rail, region_mm: { x0: -50, y0: -50, x1: -40, y1: -40 } })
+  expect(empty.empty_reason).toBeTruthy(); expect(empty.layers).toEqual([])
+  const g = await c.gndCombined(b.board_id, [job_id])
+  expect(g.included).toEqual([rail.net]); expect(g.rise).toHaveLength(g.grid!.layers.length)
+  const pdn = await c.call('pdn.run', { board_id: b.board_id, rail })
+  expect(pdn.mount_validated).toHaveLength(2); expect(Array.isArray(pdn.mounts)).toBe(true)
+}, 120_000)
 
 test('an engine error keeps its code over the bridge', async () => {
   const c = new EngineClient(new WebSocketTransport(url))

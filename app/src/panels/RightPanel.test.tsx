@@ -73,7 +73,7 @@ const dcWire = (over: Record<string, unknown> = {}) => ({
 })
 const GROUP: DecapGroup = {
   name: 'C10 group 22uF 0603', n: 4, c: 22e-6, esr: 0.003, esl: 5e-10, derate: 0.45, source: 'default',
-  confirmed: false, unconfirmed_fields: ['esr', 'derate'], refs: ['C10', 'C11', 'C12', 'C13'],
+  confirmed: false, unconfirmed_fields: ['esr', 'derate'], refs: ['C10', 'C11', 'C12', 'C13'], esl_body: null, mounts: [],
 }
 const OKGROUP: DecapGroup = { ...GROUP, name: 'C20 group 100nF', source: 'user', confirmed: true, unconfirmed_fields: [] }
 const pdnWire = (decaps: DecapGroup[] = [GROUP, OKGROUP], over: Record<string, unknown> = {}) => ({

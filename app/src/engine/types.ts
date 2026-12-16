@@ -82,12 +82,23 @@ export interface Rail {
   sinks: { ref: string; current_a: number }[]
   port?: { ref: string }
   vrm?: { r_ohm: number; l_h: number; source?: string }
+  /** project overrides per decap group (`esl_body_h` among them: the body ESL used with `computed_mount_l`) */
   decap?: Record<string, unknown>[]
+  /** budget = rail drop + GND rise from this rail's own return; absent = off (projects saved before the switch) */
+  gnd_in_budget?: boolean
+  /** decap mounting inductance from the board geometry instead of the flat default; absent = off */
+  computed_mount_l?: boolean
 }
 
 export interface GridInfo { x0_mm: number; y0_mm: number; h_mm: number; nx: number; ny: number }
-/** `h` is the cell size of the solve about to start, in metres (the engine's own unit; every `_mm` field is millimetres). */
-export interface DcProgress { job_id: string; step: number; steps: number; h: number }
+/** The two solves of one DC job: the rail and, beside it, its GND return. */
+export type DcPhase = 'rail' | 'return'
+/**
+ * `h` is the cell size of the solve about to start, in metres (the engine's own unit; every `_mm` field is millimetres).
+ * Each `phase` counts its own `step` of `steps`, and the two phases' notifications interleave (absent: an engine that
+ * solved the rail only).
+ */
+export interface DcProgress { job_id: string; phase?: DcPhase; step: number; steps: number; h: number }
 /** A solver log line; `severity` is set on lines that carry a result warning. */
 export interface LogLine { t: number; level: 'info' | 'warn' | 'error'; text: string; severity?: Severity }
 
@@ -102,6 +113,24 @@ export interface DcVia {
   limit_a: number | null
 }
 
+export type BudgetMode = 'rail' | 'rail+return'
+
+/** `dc.result.return`: the rail's GND return solve. Rises are magnitudes (V); via currents in the physical return direction. */
+export interface ReturnBlockWire {
+  net: string
+  converged: boolean
+  delta: number | null
+  h_mm: number
+  grid: GridInfo & { layers: string[] }
+  /** base64 float32 (ny, nx) per layer, A/mm */
+  j_a_per_mm: string[]
+  load_rise_v: Record<string, number>
+  /** per pad (`U1.B2`), V */
+  pad_rise_v: Record<string, number>
+  vias: DcVia[]
+  warnings: Warning[]
+}
+
 export interface DcResultWire {
   converged: boolean
   delta: number | null
@@ -110,7 +139,8 @@ export interface DcResultWire {
   /** max drop at copper thickness +10 % and -10 % (V): [low, high] */
   band_v: [number, number]
   budget_v: number
-  passed: boolean
+  /** `null` with `"rail+return"` and no solved return (not evaluated) */
+  passed: boolean | null
   load_drops: Record<string, number>
   pad_drops: Record<string, number>
   grid: GridInfo & { layers: string[] }
@@ -122,6 +152,45 @@ export interface DcResultWire {
   via_current_max_a: number
   vias: DcVia[]
   findings: Finding[]
+  /** the GND return solve; `null` when not solved (`return_error` says why) */
+  return: ReturnBlockWire | null
+  return_error: string | null
+  budget_mode: BudgetMode
+  /** per load: rail drop + GND rise from this rail's own return (V); only with `"rail+return"` and a solved return */
+  load_total_v: Record<string, number> | null
+}
+
+/** `dc.gnd_combined`: the GND returns of several DC jobs added together, for information only. */
+export interface GndCombinedWire {
+  included: string[]
+  skipped: { rail: string; reason: string }[]
+  load_rise_v: Record<string, number>
+  grid: (GridInfo & { layers: string[] }) | null
+  /** base64 float32 (ny, nx) per layer, A/mm */
+  j_a_per_mm: string[]
+  /** base64 float32 (ny, nx) per layer, mV above `ref_part`'s source pads */
+  rise_mv: string[]
+  ref_part: string | null
+  findings: Finding[]
+}
+
+/** Polyline points in mm, z = depth below the top surface of F.Cu (positive down). */
+export type PointZ = [number, number, number]
+/** The computed mounting inductance of one decap (H), `pdn.run.mounts` and `view3d.scene` decaps. */
+export interface MountRecord {
+  ref: string
+  group: string
+  mount_h: number | null
+  surface_h: number | null
+  via_h: number | null
+  dominant: 'escape length' | 'via count' | 'depth' | null
+  formula: string | null
+  /** pad centre -> via -> plane polyline of each pad; `null` when no geometry was found */
+  path_mm: { rail: PointZ[]; ret: PointZ[] } | null
+  /** `no plane pair for this rail`, `not locally connected: ...`, ...: the part uses the flat 0.3 nH default */
+  error: string | null
+  used_in_pdn: boolean
+  mean_of_group?: boolean
 }
 
 export interface DecapGroup {
@@ -135,6 +204,10 @@ export interface DecapGroup {
   confirmed: boolean
   unconfirmed_fields: string[]
   refs: string[]
+  /** body ESL of one part (H) with `computed_mount_l` on, else `null` */
+  esl_body: number | null
+  /** mounting inductance of each part in `refs` order (H); `[]` with the switch off */
+  mounts: number[]
 }
 
 export interface PdnResult {
@@ -152,6 +225,10 @@ export interface PdnResult {
   share: Record<string, number[]>
   z_elem: Record<string, number[]>
   findings: Finding[]
+  /** every detected part's mount record; `[]` with `computed_mount_l` off */
+  mounts: MountRecord[]
+  /** the mounting-L self-check: [ok, reason] */
+  mount_validated: [boolean, string]
 }
 
 export interface PlaneMapWire extends GridInfo {
@@ -162,6 +239,68 @@ export interface PlaneMapWire extends GridInfo {
   z_port_ohm: number
 }
 
+/** The project's `[view3d]` table as on the wire; keys the engine does not know are kept as they are. */
+export interface View3dWire {
+  rail?: string
+  region_mm?: [number, number, number, number]
+  z_scale?: number
+  show?: { current?: boolean; return?: boolean; loops?: boolean }
+  return_mode?: 'rail' | 'all'
+  peeled?: string[]
+  [key: string]: unknown
+}
+
+/** `view3d.scene` (docs/rpc.md "Focused 3D scene"). z values are depths below the top of F.Cu, positive down. */
+export interface SceneStackup {
+  copper: { name: string; z_top_mm: number; thickness_mm: number }[]
+  /** `dielectrics[i]` lies between `copper[i]` and `copper[i + 1]` */
+  dielectrics: { thickness_mm: number; material: string | null; eps_r: number }[]
+}
+export interface SceneGrid { x0_mm: number; y0_mm: number; h_mm: number; nx: number; ny: number }
+export interface SceneNetWire {
+  rings: Ring[]
+  /** |J| of the net's solve cropped to the region, base64 float32 (ny, nx) A/mm; `null` without a solve */
+  j: { grid: SceneGrid; a_per_mm: string } | null
+}
+export interface SceneViaSegment {
+  from: string
+  to: string
+  z0_mm: number
+  z1_mm: number
+  /** A, positive from `from` to `to`; `null` without a solve of the via's net */
+  current_a: number | null
+  connected: boolean | null
+  limit_a: number | null
+}
+export interface SceneVia { name: string; net: string; at_mm: [number, number]; drill_mm: number; segments: SceneViaSegment[] }
+export interface SceneDecap {
+  ref: string
+  pads: { number: string; net: string; layers: string[]; rings: [number, number][][] }[]
+  mount: MountRecord
+}
+export interface DcStatus {
+  converged: boolean
+  warnings: Warning[]
+  return: { converged: boolean; warnings: Warning[] } | null
+  return_error: string | null
+  budget_mode: BudgetMode
+}
+export interface SceneWire {
+  stackup: SceneStackup
+  region_mm: [number, number, number, number]
+  /** rail first, then its reference net, per layer that has either in the region, stackup order */
+  layers: { name: string; nets: Record<string, SceneNetWire> }[]
+  vias: SceneVia[]
+  decaps: SceneDecap[]
+  findings: Finding[]
+  /** a region with no rail copper: why the scene is empty */
+  empty_reason: string | null
+  /** the DC job's run status; `null` without `dc_job_id` */
+  dc_status: DcStatus | null
+  stale_keys: { dc_job_id: string | null }
+  bytes: number
+}
+
 export interface ProjectInfo {
   path: string
   /** absolute board path; the value project.save takes as `board` */
@@ -169,6 +308,8 @@ export interface ProjectInfo {
   board: BoardInfo
   rails: Rail[]
   overrides: Record<string, NetClass>
+  /** the project's `[view3d]` table, `null` without one */
+  view3d?: View3dWire | null
 }
 
 export type Verdict = 'PASS' | 'FAIL' | 'NOT SIGNED OFF'
@@ -179,7 +320,7 @@ export interface Methods {
   'board.close': { params: { board_id: string }; result: { closed: boolean } }
   'project.open': { params: { path: string }; result: ProjectInfo }
   'project.save': {
-    params: { path: string; board: string; rails: Rail[]; overrides: Record<string, NetClass> }
+    params: { path: string; board: string; rails: Rail[]; overrides: Record<string, NetClass>; view3d?: View3dWire | null }
     result: { path: string; sha256: string }
   }
   'board.geometry': { params: { board_id: string; layer: string }; result: LayerGeometry }
@@ -189,6 +330,11 @@ export interface Methods {
   }
   'dc.run': { params: { board_id: string; rail: Rail }; result: { job_id: string } }
   'dc.result': { params: { job_id: string }; result: DcResultWire }
+  'dc.gnd_combined': { params: { board_id: string; job_ids: string[] }; result: GndCombinedWire }
+  'view3d.scene': {
+    params: { board_id: string; rail: Rail; region_mm?: [number, number, number, number]; dc_job_id?: string }
+    result: SceneWire
+  }
   'pdn.run': { params: { board_id: string; rail: Rail }; result: PdnResult }
   'pdn.planemap': {
     params: { board_id: string; rail: Rail; f_hz: number; n?: number }

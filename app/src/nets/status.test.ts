@@ -19,6 +19,12 @@ test('rail reaches Pass when unconfirmed is an empty list', () => {
   expect(railStatus(cls, dcState, pdnState(['VRM model'])).status).toBe('Not signed off')
 })
 
+test('with the GND return in the budget and no solved return the rail is not signed off, naming why (never a silent pass)', () => {
+  const dc = { stale: false, result: { converged: true, passed: null, warnings: [], findings: [], budget_mode: 'rail+return', return_error: "return net 'GND': sink U5 pad 3 is on copper of 'GND' not connected to source U3" } } as never
+  const r = railStatus(cls, dc, pdnState([]))
+  expect(r.status).toBe('Not signed off'); expect(r.reason).toContain('GND return not solved: return net')
+})
+
 import { dcTags, pdnTags } from './status'
 
 const w = (severity: string) => [{ severity, text: 'x' }]

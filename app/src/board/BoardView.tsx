@@ -42,6 +42,7 @@ export const HINTS: Record<Tool, string> = {
   select: 'Wheel zoom · drag pan · click select · Shift add · double-click bus',
   probe: 'Click to place a probe · wheel zoom · middle-drag pan · S select',
   measure: 'Click two points to measure · wheel zoom · middle-drag pan · Esc cancel',
+  region: 'Drag a box to view in 3D · wheel zoom · middle-drag pan · Esc cancel',
 }
 
 type Size = { w: number; h: number; dpr: number }

@@ -6,6 +6,7 @@ const HELP = {
   select: 'Click a trace, pour or part to select it.\nShift+click adds. Double-click a trace for its bus.',
   probe: 'Click on copper to place a probe (max 4).',
   measure: 'Click two points to measure.',
+  region: 'Drag a box, then Open in 3D on its tag.',
 } as const
 
 /** CURSOR: the drop under the pointer in the active map layer, its share of the rail and the convergence state. */

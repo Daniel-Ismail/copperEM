@@ -8,6 +8,7 @@ import { fmtMm, type DcResult, type Tab } from '../store/store'
 const TAB_HINTS: Record<Exclude<Tab, 'board'>, string> = {
   classification: 'Filter, confirm or override classes · Highlight shows a net on the board',
   pdn: 'Hover the plot to read |Z| and map the plane · ← → step one sample',
+  view3d: 'Drag to orbit · Shift-drag pan · wheel zoom · double-click selects',
 }
 const DOT = { ready: '#7EC88A', busy: '#E3B341', stopped: '#FF8F87' } as const
 
@@ -46,7 +47,13 @@ export function StatusBar({ onRestart }: { onRestart: () => void | Promise<void>
   let state: string, dot: string
   if (s.engine.status === 'stopped') { state = 'Engine stopped'; dot = DOT.stopped }
   else if (s.opening) { state = 'Opening board…'; dot = DOT.busy }
-  else if (s.phase === 'dc') { state = s.progress ? `Solving ${s.progress.step}/${s.progress.steps} · h ${fmtMm(s.progress.h * 1e3)} mm` : 'Solving DC…'; dot = DOT.busy }
+  else if (s.phase === 'dc') {
+    // R3c: the GND return solve counts its own steps beside the rail's, so the rail count never jumps back
+    const rp = s.dc.returnProgress
+    state = (s.progress ? `Solving ${s.progress.step}/${s.progress.steps} · h ${fmtMm(s.progress.h * 1e3)} mm` : 'Solving DC…')
+      + (rp ? ` · GND return ${rp.step}/${rp.steps}` : '')
+    dot = DOT.busy
+  }
   else if (s.phase === 'pdn') { state = 'Solving PDN…'; dot = DOT.busy }
   else if (s.phase === 'report') { state = 'Exporting report…'; dot = DOT.busy }
   else if (s.engine.status === 'starting') { state = 'Starting engine…'; dot = DOT.busy }

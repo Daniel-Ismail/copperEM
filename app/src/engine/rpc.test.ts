@@ -99,3 +99,41 @@ test('a real engine stop logs exactly one error line with the reason and exit co
   c.close() // a later close of the stopped client adds nothing
   expect(logs.filter(l => l.level === 'error')).toHaveLength(1)
 })
+
+test('view3dScene sends the region as [x0, y0, x1, y1] and resolves the decoded scene', async () => {
+  const t = new FakeTransport(); const c = new EngineClient(t)
+  const p = c.view3dScene({ board_id: 'b1', rail, region_mm: { x0: 1, y0: 2, x1: 3, y1: 4 }, dc_job_id: 'j1' })
+  await Promise.resolve()
+  expect(t.sent[0]).toMatchObject({ method: 'view3d.scene', params: { board_id: 'b1', rail, region_mm: [1, 2, 3, 4], dc_job_id: 'j1' } })
+  const s = await p
+  expect(s.region_mm).toEqual([1, 2, 3, 4])
+  const j = s.layers.flatMap(l => Object.values(l.nets)).find(n => n.j)!.j!
+  expect(j.a_per_mm).toBeInstanceOf(Float32Array)
+})
+
+test('view3dScene without a region or job sends neither key', async () => {
+  const t = new FakeTransport(); const c = new EngineClient(t)
+  await c.view3dScene({ board_id: 'b1', rail })
+  expect(Object.keys(t.sent[0].params).sort()).toEqual(['board_id', 'rail'])
+})
+
+test('view3dScene rejects with the engine code (1006 over the cap)', async () => {
+  const t = new FakeTransport(); const c = new EngineClient(t)
+  t.answer('view3d.scene', () => { throw { code: 1006, message: 'scene is 31.20 MB, over the 25 MB limit: pick a smaller region' } })
+  await expect(c.view3dScene({ board_id: 'b1', rail })).rejects.toMatchObject({ code: 1006, message: expect.stringContaining('25 MB') })
+})
+
+test('gndCombined sends the job ids and decodes the maps', async () => {
+  const t = new FakeTransport(); const c = new EngineClient(t)
+  const g = await c.gndCombined('b1', ['j1', 'j2'])
+  expect(t.sent[0]).toMatchObject({ method: 'dc.gnd_combined', params: { board_id: 'b1', job_ids: ['j1', 'j2'] } })
+  expect(g.included.length).toBeGreaterThan(0); expect(g.rise[0]).toBeInstanceOf(Float32Array)
+})
+
+test('the fake transport answers only the calls it has an answer for', async () => {
+  const t = new FakeTransport(); const c = new EngineClient(t)
+  const v = c.call('engine.version', {})
+  await Promise.resolve(); await Promise.resolve()
+  t.reply({ id: 1, result: { version: 'x' } }) // not auto-answered: the test replies itself, as before
+  expect(await v).toEqual({ version: 'x' })
+})

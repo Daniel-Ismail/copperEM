@@ -104,6 +104,17 @@ test('while a DC run is solving the state reads Solving step/steps with the cell
   expect(bar().querySelector('[data-field="engine"]')!.textContent).toBe('Exporting report…')
 })
 
+test('the GND return solve has its own label beside the rail\'s count, so the count never jumps back (R3c)', () => {
+  mount()
+  const rail = { job_id: 'j1', phase: 'rail' as const, step: 2, steps: 3, h: 0.1e-3 }
+  act(() => { store.setState({ running: 'dc', phase: 'dc', dc: { stale: false, progress: rail } }) })
+  expect(bar().querySelector('[data-field="engine"]')!.textContent).toBe('Solving 2/3 · h 0.10 mm')
+  act(() => { store.setState({ dc: { stale: false, progress: rail, returnProgress: { job_id: 'j1', phase: 'return', step: 1, steps: 2, h: 0.2e-3 } } }) })
+  expect(bar().querySelector('[data-field="engine"]')!.textContent).toBe('Solving 2/3 · h 0.10 mm · GND return 1/2')
+  act(() => { store.setState({ dc: { stale: false, returnProgress: { job_id: 'j1', phase: 'return', step: 1, steps: 2, h: 0.2e-3 } } }) })
+  expect(bar().querySelector('[data-field="engine"]')!.textContent).toBe('Solving DC… · GND return 1/2')
+})
+
 test('a stale or failed result says so in the last run summary', async () => {
   await act(() => store.getState().runDc())
   mount()
