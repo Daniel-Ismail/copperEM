@@ -19,6 +19,7 @@ class Dielectric:
     thickness: float
     eps_r: float
     loss_tangent: float
+    material: str = ""  # the stackup's material name(s), "" when the file gives none
 
 
 @dataclass(frozen=True)

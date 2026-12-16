@@ -134,8 +134,8 @@ class _Loader:
         su = find(setup, "stackup") if setup else None
         if su is not None:
             copper: list[CopperLayer] = []
-            gaps: list[list[tuple[float, float, float]]] = []
-            pending: list[tuple[float, float, float]] = []
+            gaps: list[list[tuple[float, float, float, str]]] = []
+            pending: list[tuple[float, float, float, str]] = []
             for item in find_all(su, "layer"):
                 typ = find(item, "type")
                 typ = str(typ[1]).lower() if typ else ""
@@ -167,8 +167,8 @@ class _Loader:
         return Stackup(copper, [Dielectric(d_t, DEFAULT_EPS_R, DEFAULT_TAN_D) for _ in range(n_d)])
 
     @staticmethod
-    def _dielectric_parts(item: list) -> list[tuple[float, float, float]]:
-        """(thickness, eps_r, tan_d) per sub-layer; KiCad separates sub-layers with `addsublayer`."""
+    def _dielectric_parts(item: list) -> list[tuple[float, float, float, str]]:
+        """(thickness, eps_r, tan_d, material) per sub-layer; KiCad separates sub-layers with `addsublayer`."""
         parts, cur = [], {}
         for child in item[2:]:
             if child == "addsublayer":
@@ -176,11 +176,13 @@ class _Loader:
                 cur = {}
             elif isinstance(child, list) and child and child[0] in ("thickness", "epsilon_r", "loss_tangent"):
                 cur[child[0]] = float(child[1])
+            elif isinstance(child, list) and len(child) > 1 and child[0] == "material":
+                cur["material"] = str(child[1])
         parts.append(cur)
-        return [(p.get("thickness", 0.0) * MM, p.get("epsilon_r", DEFAULT_EPS_R), p.get("loss_tangent", DEFAULT_TAN_D))
-                for p in parts if p.get("thickness", 0.0) > 0]
+        return [(p.get("thickness", 0.0) * MM, p.get("epsilon_r", DEFAULT_EPS_R), p.get("loss_tangent", DEFAULT_TAN_D),
+                 p.get("material", "")) for p in parts if p.get("thickness", 0.0) > 0]
 
-    def _combine(self, parts: list[tuple[float, float, float]]) -> Dielectric:
+    def _combine(self, parts: list[tuple[float, float, float, str]]) -> Dielectric:
         if not parts:
             self.warnings.append(Note("stackup has two copper layers with no dielectric between them: using 0.1 mm "
                                       "FR-4", UNVALIDATED))
@@ -188,7 +190,8 @@ class _Loader:
         t = sum(p[0] for p in parts)
         eps = t / sum(p[0] / p[1] for p in parts)  # series capacitors
         tan_d = sum(p[0] * p[2] for p in parts) / t
-        return Dielectric(t, eps, tan_d)
+        material = " / ".join(dict.fromkeys(p[3] for p in parts if p[3]))  # each distinct name once, in order
+        return Dielectric(t, eps, tan_d, material)
 
     # ---- helpers -----------------------------------------------------------------
     def expand_layers(self, names, copper_names: list[str]) -> tuple[str, ...]:

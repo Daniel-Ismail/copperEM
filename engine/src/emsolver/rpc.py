@@ -39,6 +39,7 @@ from .io.kicad import KicadFormatError, load_kicad_pcb
 from .model import Board, Pad
 from .notes import UNVALIDATED, Note, note_dict, severity_of
 from .pdn import run_pdn
+from .pdn.decap_detect import mount_dicts
 from .pdn.mounting import mount_l_validated
 from .pdn.planemap import current_shares, element_impedances, plane_map
 from .pipeline import check_spec, pdn_models, rail_of
@@ -59,6 +60,7 @@ INTERNAL = -32603
 SETUP_ERROR = 1001
 FILE_ERROR = 1002
 RESULT_GONE = 1004
+SCENE_TOO_LARGE = 1006
 MM = 1e3
 KEEP_RESULTS = 2  # completed DC jobs kept, most recently finished or fetched; running jobs are always kept
 PLANEMAP_N, PLANEMAP_N_MAX = 96, 1024  # pdn.planemap cells across the plane's longer side: default, largest
@@ -126,10 +128,11 @@ def _footprints_mm(b: Board) -> list[dict]:
     return out
 
 
-def _rings_mm(geoms: dict[str, Any]) -> dict[str, list[dict]]:
+def _rings_mm(geoms: dict[str, Any], decimals: int | None = None) -> dict[str, list[dict]]:
     """Each net's polygons as {outer, holes} rings in mm without the closing duplicate point; nets with no copper are
     left out. One vectorised coordinate fetch for the whole layer: numpy multiplies each float64 exactly as `x * MM`
-    does, so the numbers equal a Python loop over every point, which was most of board.geometry's time on large boards."""
+    does, so the numbers equal a Python loop over every point, which was most of board.geometry's time on large boards.
+    decimals: round the mm values to this many decimals (view3d.scene: 6, i.e. 1 nm); None keeps them as they are."""
     nets = list(geoms)
     if not nets:
         return {}
@@ -140,6 +143,8 @@ def _rings_mm(geoms: dict[str, Any]) -> dict[str, list[dict]]:
     parts, part_net = parts[keep], part_net[keep]
     rings, ring_part = shapely.get_rings(parts, return_index=True)
     xy = get_coordinates(rings) * MM
+    if decimals is not None:
+        xy = np.round(xy, decimals)
     counts = shapely.get_num_coordinates(rings).tolist()
     out: dict[str, list[dict]] = {}
     start, poly = 0, None
@@ -440,6 +445,17 @@ class Server:
                 "budget_mode": job.budget_mode,
                 "load_total_v": job.load_total_v}
 
+    def _kept_job(self, job_id: str) -> tuple[Future, tuple[str, dict]]:
+        """The future and (board_id, rail settings) of a kept DC job: 1004 if it was evicted, -32602 if unknown."""
+        with self.jobs_lock:
+            fut = self.jobs.get(job_id)
+            meta = self.job_meta.get(job_id)
+            if fut is None and job_id in self.gone:
+                raise RpcError(RESULT_GONE, f"job {job_id!r}: result no longer available; run again")
+        if fut is None or meta is None:
+            raise RpcError(INVALID_PARAMS, f"unknown job_id {job_id!r}")
+        return fut, meta
+
     def _keep_return(self, board_id: str, snap: _ReturnSnap) -> None:
         """Keep `snap` as its rail's latest return on `board_id`, unless the board was closed or a later job of the
         rail already finished."""
@@ -545,14 +561,7 @@ class Server:
         spec = self.spec(b, params)
         path = _need(params, "path")
         job_id = _need(params, "dc_job_id")
-        with self.jobs_lock:
-            fut = self.jobs.get(job_id)
-            meta = self.job_meta.get(job_id)
-            if fut is None and job_id in self.gone:
-                raise RpcError(RESULT_GONE, f"job {job_id!r}: result no longer available; run again")
-        if fut is None or meta is None:
-            raise RpcError(INVALID_PARAMS, f"unknown job_id {job_id!r}")
-        job_board, job_settings = meta
+        fut, (job_board, job_settings) = self._kept_job(job_id)
         mine = spec.settings()
         if job_board != params["board_id"]:
             raise RpcError(INVALID_PARAMS, f"dc_job_id {job_id!r} was solved on board {job_board!r}, not {params['board_id']!r}")
@@ -587,6 +596,41 @@ class Server:
                 pass  # e.g. the directory never existed; keep the original error
         return {"path": str(path), "verdict": word, "warn_findings": sum(1 for f in findings if f.severity == "warn")}
 
+    def m_view3d_scene(self, params: dict) -> dict:
+        """The focused 3D scene of a rail (docs/rpc.md, view3d.scene): its and its reference net's copper, vias and
+        decaps in a region, coloured by the kept DC job `dc_job_id` when given."""
+        from . import view3d  # view3d uses this module's encoders
+
+        b = self.board(params)
+        spec = self.spec(b, params)
+        region = _region_m(params.get("region_mm"))
+        job_id = params.get("dc_job_id")
+        dc = ret = None
+        if job_id is not None:
+            if not isinstance(job_id, str):
+                raise RpcError(INVALID_PARAMS, "parameter 'dc_job_id' has the wrong type")
+            fut, (job_board, job_settings) = self._kept_job(job_id)
+            if job_board != params["board_id"]:
+                raise RpcError(INVALID_PARAMS, f"dc_job_id {job_id!r} was solved on board {job_board!r}, "
+                                               f"not {params['board_id']!r}")
+            diff = [k for k in ("net", "ref_net") if job_settings.get(k) != getattr(spec, k)]
+            if diff:
+                raise RpcError(INVALID_PARAMS, f"dc_job_id {job_id!r} was solved for a different rail: "
+                                               f"{', '.join(diff)} differ")
+            job: _DcJob = fut.result()
+            self._used(job_id)
+            dc, ret = job.dc, job.ret
+        decaps, _, mounts, _ = pdn_models(b, spec)
+        if mounts is None:  # switch off: the loops are still computed for display, none used by the PDN (ruling P3)
+            mounts = mount_dicts(b, spec.net, spec.ref_net, decaps)
+        scene = view3d.build_scene(b, spec, dc, ret, mounts, region)
+        scene["stale_keys"] = {"dc_job_id": job_id}
+        n, cap = view3d.encoded_size(scene), view3d.SCENE_CAP_BYTES
+        if n > cap:
+            raise RpcError(SCENE_TOO_LARGE, f"scene is {n / 1e6:.1f} MB, over the {cap / 1e6:g} MB limit: pick a "
+                                            "smaller region")
+        return scene
+
     def m_pdn_planemap(self, params: dict) -> dict:
         b = self.board(params)
         f = _need(params, "f_hz", (int, float))
@@ -600,6 +644,19 @@ class Server:
         m = plane_map(b, spec, decaps, vrm, float(f), n)
         return {"f_hz": float(f), "x0_mm": m.x0_mm, "y0_mm": m.y0_mm, "h_mm": m.h_mm, "nx": m.nx, "ny": m.ny,
                 "z_ohm": _b64(m.z_ohm), "port_mm": list(m.port_mm), "z_port_ohm": m.z_port_ohm}
+
+
+def _region_m(v) -> tuple[float, float, float, float] | None:
+    """view3d.scene's region_mm ([x0, y0, x1, y1], mm, x0 < x1 and y0 < y1) in metres; None when not given."""
+    if v is None:
+        return None
+    if (not isinstance(v, list) or len(v) != 4
+            or not all(isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x) for x in v)):
+        raise RpcError(INVALID_PARAMS, "parameter 'region_mm' must be [x0, y0, x1, y1]: four finite numbers in mm")
+    x0, y0, x1, y1 = (float(x) for x in v)
+    if not (x0 < x1 and y0 < y1):
+        raise RpcError(INVALID_PARAMS, f"parameter 'region_mm' must have x0 < x1 and y0 < y1 (got {v})")
+    return x0 / MM, y0 / MM, x1 / MM, y1 / MM
 
 
 def _finite(x: float) -> float | None:

@@ -18,7 +18,7 @@ from .dc.run import DcResult
 from .model import Board
 from .pdn.cavity import plane_capacitance, z_cavity
 from .pdn.elements import Decap, z_decap, z_vrm
-from .pdn.run import MAX_REFINE_ROUNDS, PEAK_RTOL, PdnResult, _local_maxima, _z_total
+from .pdn.run import MAX_REFINE_ROUNDS, PEAK_RTOL, PdnResult, _local_maxima, _z_total, plane_layers
 from .pipeline import DEFAULT_VRM
 from .project import RailSpec
 
@@ -654,16 +654,31 @@ def _plane_finding(spec: RailSpec, r: PdnResult) -> list[tuple[str, Finding]]:
     """PLANE-NOT-ADJACENT: another copper layer lies between the rail plane and its reference plane."""
     if r.plane is None or r.plane_layers is None or r.plane_adjacent is not False:
         return []
-    rail, ref = r.plane_layers
-    t = r.plane.d
+    return [_plane_not_adjacent(spec, *r.plane_layers, r.plane.d)]
+
+
+def _plane_not_adjacent(spec: RailSpec, rail: str, ref: str, t: float) -> tuple[str, Finding]:
+    """The PLANE-NOT-ADJACENT finding of the plane pair (rail, ref), `t` the insulation between them (m)."""
     why = (f"The {spec.net} plane on {rail} closes its loop through the nearest {spec.ref_net} plane, on {ref}, "
            f"{eng(t, 'm')} away with another copper layer in between. Plane-pair and mounting inductance grow with "
            f"that distance and the plane capacitance falls with it, so every decap's loop is larger than with an "
            f"adjacent reference.")
     fix = (f"Put a {spec.ref_net} plane on the copper layer next to {rail} (or move the {spec.net} plane next to the "
            f"{spec.ref_net} plane), with a thin dielectric between them.")
-    return [_make("PLANE-NOT-ADJACENT", "warn", f"{spec.net} plane not next to its {spec.ref_net} plane", why, fix,
-                  eng(t, "m"), "adjacent layers", net=spec.net, layer=rail)]
+    return _make("PLANE-NOT-ADJACENT", "warn", f"{spec.net} plane not next to its {spec.ref_net} plane", why, fix,
+                 eng(t, "m"), "adjacent layers", net=spec.net, layer=rail)
+
+
+def scene_findings(board: Board, spec: RailSpec, rail_vias, ret_vias) -> list[Finding]:
+    """Findings of a view3d.scene: VIA-CURRENT on the given rail and return via segments (the caller picks the ones in
+    its region), and PLANE-NOT-ADJACENT for the rail's plane pair (pdn.run.plane_layers). Both are drawn by the 3D view,
+    so they do not depend on the switches."""
+    items = _via_current(board, rail_vias) + _via_current(board, ret_vias, " (return)")
+    layers = plane_layers(board, spec.net, spec.ref_net)
+    st = board.stackup
+    if layers is not None and abs(st.index(layers[0]) - st.index(layers[1])) != 1:
+        items.append(_plane_not_adjacent(spec, *layers, st.z_between(*layers)))
+    return _finish(items)
 
 
 def _lumped_state(srfs: list[tuple[Decap, float]], f: float) -> str:
