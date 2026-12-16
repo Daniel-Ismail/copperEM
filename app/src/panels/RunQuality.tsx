@@ -2,45 +2,15 @@ import { useShallow } from 'zustand/react/shallow'
 import { useApp, useAppStore } from '../store/context'
 import { Tag } from '../board/overlays/Tag'
 import { eng } from '../format'
-import type { DecapGroup, PdnResult, Rail, Warning } from '../engine/types'
+import type { DecapGroup, Warning } from '../engine/types'
+import { confirmEntry, isField, mountPendingWhy, withDecapOverride, type ModelField } from '../nets/decap'
 import { Converged, KV, Section, muted, useDcView, useRail } from './common'
 
 // engine/src/emsolver/dc/run.py CONVERGENCE_TOL: refinement stops when the max drop moves by less than this.
 const TOLERANCE = 'Δ < 2 %'
-// Decap model field (as in DecapGroup.unconfirmed_fields) -> key of the project file's [[rail.decap]] entry (pipeline._DECAP_FIELDS).
-// `esl_body` (computed mounting L on): the body ESL of one part, confirmed by an `esl_body_h` override. `mount` (the
-// computed mounting L) is not a value the user confirms: it counts as confirmed only while its validation passes and no
-// part fell back to the flat default, so it has no key here.
-export const OVERRIDE_KEY = { c: 'c_f', esr: 'esr_ohm', esl: 'esl_h', esl_body: 'esl_body_h', derate: 'derate' } as const
-type ModelField = keyof typeof OVERRIDE_KEY
 const FIELD_TEXT: Record<ModelField, (g: DecapGroup) => string> = {
   c: (g) => `C ${eng(g.c, 'F')}`, esr: (g) => `esr ${eng(g.esr, 'Ω')}`, esl: (g) => `esl ${eng(g.esl, 'H')}`,
   esl_body: (g) => `body esl ${g.esl_body === null ? '—' : eng(g.esl_body, 'H')}`, derate: (g) => `derate ${g.derate.toFixed(2)}`,
-}
-const isField = (f: string): f is ModelField => f in OVERRIDE_KEY
-/** The value an unconfirmed field is confirmed with: the one the result shows (`esl_body` only when it has one). */
-const fieldValue = (g: DecapGroup, f: ModelField): number | null => (f === 'esl_body' ? g.esl_body : g[f])
-
-/**
- * Writes `entry` (a confirmed user override of group `name`) into the rail's `[[rail.decap]]` list, merged into an
- * existing entry of that group: the one mechanism the Run quality Confirm and the PDN decap table share.
- */
-export function withDecapOverride(decap: Rail['decap'], name: string, entry: Record<string, unknown>): Record<string, unknown>[] {
-  const list = [...(decap ?? [])]
-  const i = list.findIndex((o) => o.name === name)
-  const e = { name, source: 'user', confirmed: true, ...entry }
-  if (i >= 0) list[i] = { ...list[i], ...e }
-  else list.push(e)
-  return list
-}
-
-/** Why a group's computed mounting L is pending: the validation failed, or a part fell back to the flat default. */
-export function mountPendingWhy(r: Pick<PdnResult, 'mount_validated' | 'mounts'>, g: DecapGroup): string {
-  const why: string[] = []
-  if (r.mount_validated && !r.mount_validated[0]) why.push(`its validation cases fail (${r.mount_validated[1]})`)
-  const fell = (r.mounts ?? []).filter((m) => m.group === g.name && m.error !== null)
-  if (fell.length) why.push(`${fell.map((m) => m.ref).join(', ')} on the flat 0.3 nH fallback`)
-  return why.join('; ') || 'computed mounting L unconfirmed'
 }
 
 function WarningList({ items, colour }: { items: { from: string; w: Warning }[]; colour: string }) {
@@ -80,14 +50,8 @@ export function RunQuality() {
   const band = result && Array.isArray(result.band_v) ? result.band_v : null
 
   const confirm = (g: DecapGroup) => {
-    if (!rail) return
-    // The engine confirms a model field only when the override names it, so write every unconfirmed field with the value shown.
-    const entry: Record<string, unknown> = {}
-    for (const f of g.unconfirmed_fields) {
-      if (!isField(f)) continue
-      const v = fieldValue(g, f)
-      if (v !== null) entry[OVERRIDE_KEY[f]] = v
-    }
+    const entry = confirmEntry(g)
+    if (!rail || !entry) return // nothing confirmable (only the computed mount): never an empty override
     // R16: this marks results stale; the user re-runs
     store.getState().updateRail(activeRail, { decap: withDecapOverride(rail.decap, g.name, entry) })
   }
@@ -141,7 +105,9 @@ export function RunQuality() {
                 </span>
               )}
               <span style={{ color: 'var(--muted)', fontSize: 10.5, whiteSpace: 'nowrap' }}>{`${g.n} × · model source ${g.source}`}</span>
-              <button type="button" className="btn" style={{ alignSelf: 'flex-start', height: 22 }} onClick={() => confirm(g)}>Confirm</button>
+              {confirmEntry(g) && (
+                <button type="button" className="btn" style={{ alignSelf: 'flex-start', height: 22 }} onClick={() => confirm(g)}>Confirm</button>
+              )}
             </div>
           ))}
         </div>

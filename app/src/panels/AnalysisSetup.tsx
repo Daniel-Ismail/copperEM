@@ -43,7 +43,7 @@ function CompareLines({ net, c, rail }: { net: string; c: SwitchCompare | undefi
     const d = c?.dc
     lines.push(!d ? { text: `${net}: worst drop rail only vs with GND return: not compared yet` }
       : 'error' in d ? { text: `${net}: worst drop with GND return: ${d.error}`, error: true }
-        : { text: `${net}: worst drop ${eng(d.railOnlyV, 'V')} (rail only) vs ${eng(d.withReturnV, 'V')} (with GND return)` })
+        : { text: `${net}: worst drop ${d.railOnlyLoad} ${eng(d.railOnlyV, 'V')} (rail only) vs ${d.withReturnLoad} ${eng(d.withReturnV, 'V')} (with GND return)` })
   }
   if (!rail.computed_mount_l) {
     const p = c?.pdn

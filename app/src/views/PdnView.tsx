@@ -9,7 +9,7 @@ import { fmtEng, nearestIndex } from '../plots/axes'
 import { ZPlot, bankColour } from '../plots/ZPlot'
 import { compactTags, pdnTags, pdnUnconfirmed } from '../nets/status'
 import { useApp, useAppStore } from '../store/context'
-import { withDecapOverride } from '../panels/RunQuality'
+import { withDecapOverride } from '../nets/decap'
 import type { PlaneMap } from '../store/store'
 
 const PLANE_H = 128
@@ -94,7 +94,10 @@ function mountCell(g: DecapGroup, r: PdnResult, totalOverride: boolean, switchOn
   }
   const fell = recs.filter((m) => m.error !== null)
   const all = fell.length > 0 && fell.length === recs.length
-  const text = all ? `${eng(0.3e-9, 'H')} fallback` : `${hRange(g.mounts)}${fell.length ? ` · ${fell.length} fallback` : ' computed'}`
+  // the range is of the computed mounts only: a fallback's flat 0.3 nH is counted, not ranged in
+  const computed = recs.length ? recs.flatMap((m) => (m.error === null && m.mount_h !== null ? [m.mount_h] : [])) : g.mounts
+  const text = all || !computed.length ? `${eng(0.3e-9, 'H')} fallback`
+    : `${hRange(computed)}${fell.length ? ` · ${fell.length} fallback` : ' computed'}`
   return { text, title: [...parts, ...valid].join('\n') }
 }
 

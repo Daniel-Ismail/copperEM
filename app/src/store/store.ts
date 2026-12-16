@@ -128,12 +128,13 @@ export interface View3dState extends View3dSettings {
 
 /**
  * What the two rail switches change for one rail (the one-time note of a project saved before them), each pair from
- * engine results only: `dc` from one DC job with `gnd_in_budget` on (the worst load's rail drop alone and the worst
+ * engine results only: `dc` from one transient DC job (kept nowhere in the engine) with `gnd_in_budget` on (the worst load's rail drop alone and the worst
  * `load_total_v`), `pdn` from |Z| peaks up to f_max with the flat default mount and with `computed_mount_l` on. A pair
  * that could not be computed carries why. Only the pairs of the switches that are off are computed.
  */
 export interface SwitchCompare {
-  dc?: { railOnlyV: number; withReturnV: number } | { error: string }
+  /** each value with the load it is at: the worst rail drop and the worst total may be different loads */
+  dc?: { railOnlyV: number; railOnlyLoad: string; withReturnV: number; withReturnLoad: string } | { error: string }
   pdn?: { flatOhm: number; computedOhm: number } | { error: string }
 }
 
@@ -399,11 +400,18 @@ export function switchNoteRails(rails: Rail[], v: View3dWire | null | undefined)
   return rails.filter(r => r.net && !(r.gnd_in_budget && r.computed_mount_l) && !dismissed.has(r.net)).map(r => r.net)
 }
 
-/** The highest |Z| up to f_max (the band the target applies to), ohm. */
-export function zPeak(r: Pick<PdnResult, 'f' | 'z' | 'f_max'>): number {
-  let peak = -Infinity
-  r.f.forEach((f, k) => { if (f <= r.f_max && r.z[k] > peak) peak = r.z[k] })
+/** The highest |Z| up to f_max (the band the target applies to), ohm; null when no sweep frequency is in that band. */
+export function zPeak(r: Pick<PdnResult, 'f' | 'z' | 'f_max'>): number | null {
+  let peak: number | null = null
+  r.f.forEach((f, k) => { if (f <= r.f_max && (peak === null || r.z[k] > peak)) peak = r.z[k] })
   return peak
+}
+
+/** The load with the highest value, or null when there is none. */
+function worstLoad(v: Record<string, number>): { load: string; v: number } | null {
+  let w: { load: string; v: number } | null = null
+  for (const [load, x] of Object.entries(v)) if (w === null || x > w.v) w = { load, v: x }
+  return w
 }
 
 export function createAppStore(initialClient: EngineClient, platform: Platform): AppStore {
@@ -1133,12 +1141,13 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         const fail = (what: string, e: unknown) => { log('error', `${what} failed: ${msg(e)}`); return { error: msg(e) } }
         if (!r.gnd_in_budget) {
           try {
-            // the engine's own per-load totals: a DC job with the GND return in the budget
-            const { job_id } = await call(() => c.call('dc.run', { board_id: p.board.board_id, rail: { ...r, gnd_in_budget: true } }))
+            // the engine's own per-load totals: a DC job with the GND return in the budget, transient so that it takes
+            // neither a kept-result slot nor the rail's kept return (the rail's own results stay served)
+            const { job_id } = await call(() => c.call('dc.run', { board_id: p.board.board_id, rail: { ...r, gnd_in_budget: true }, transient: true }))
             const w = await call(() => c.call('dc.result', { job_id }))
-            const drops = Object.values(w.load_drops), totals = Object.values(w.load_total_v ?? {})
+            const drop = worstLoad(w.load_drops), total = worstLoad(w.load_total_v ?? {})
             out.dc = !w.load_total_v ? { error: `GND return not solved${w.return_error ? `: ${w.return_error}` : ''}` }
-              : drops.length && totals.length ? { railOnlyV: Math.max(...drops), withReturnV: Math.max(...totals) }
+              : drop && total ? { railOnlyV: drop.v, railOnlyLoad: drop.load, withReturnV: total.v, withReturnLoad: total.load }
                 : { error: 'no load drops in the result' }
           } catch (e) { out.dc = fail('compare DC', e) }
         }
@@ -1149,7 +1158,9 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
             const flat = own?.result && !own.stale && same(own.forRail, r) ? own.result
               : await call(() => c.call('pdn.run', { board_id: p.board.board_id, rail: r }))
             const computed = await call(() => c.call('pdn.run', { board_id: p.board.board_id, rail: { ...r, computed_mount_l: true } }))
-            out.pdn = { flatOhm: zPeak(flat), computedOhm: zPeak(computed) }
+            const flatOhm = zPeak(flat), computedOhm = zPeak(computed)
+            out.pdn = flatOhm !== null && computedOhm !== null ? { flatOhm, computedOhm }
+              : { error: `no sweep frequency at or below f_max (${eng((flatOhm === null ? flat : computed).f_max, 'Hz')})` }
           } catch (e) { out.pdn = fail('compare PDN', e) }
         }
         if (my !== epoch) return

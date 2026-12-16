@@ -41,7 +41,7 @@ export class FakeTransport implements Transport {
   reply(obj: unknown) {
     const o = obj as { id?: number; result?: { job_id?: unknown } }
     const req = o.id !== undefined ? this.sent.find(m => m.id === o.id) : undefined
-    if (req?.method === 'dc.run' && typeof o.result?.job_id === 'string') this.jobRails[o.result.job_id] = req.params.rail.net
+    if (req?.method === 'dc.run' && !req.params.transient && typeof o.result?.job_id === 'string') this.jobRails[o.result.job_id] = req.params.rail.net
     this.emit({ jsonrpc: '2.0', ...(obj as object) })
   }
 }
@@ -211,7 +211,7 @@ export function fakeDcResult(): DcResultWire {
 
 /**
  * `dc.gnd_combined`: `jobRails` maps each known job id to its rail net, in the order the jobs were started (default: `j1`
- * is the demo rail VDD). Every rail's return is the demo return, so `k` rails included give `k` times its J and rise. An
+ * is the demo rail VDD; a transient `dc.run` is never added, as the engine keeps it nowhere). Every rail's return is the demo return, so `k` rails included give `k` times its J and rise. An
  * id not in the map is `unknown job id`; of two jobs of one rail the later started wins (the other is `superseded`).
  */
 export function fakeGndCombined(p: Methods['dc.gnd_combined']['params'], jobRails: Record<string, string> = { j1: 'VDD' }): GndCombinedWire {

@@ -1592,9 +1592,9 @@ describe('one-time note for a project saved before the rail switches', () => {
     client.on('dc.result', { ...fakeDcResult(), load_drops: { U1: 0.041, U5: 0.03 }, load_total_v: { U1: 0.058, U5: 0.05 } })
     client.on('pdn.run', (p: any) => zWire(p.rail.computed_mount_l ? 0.096 : 0.082))
     await s.getState().compareSwitches(0)
-    expect(client.calls.filter(c => c.method === 'dc.run').map(c => c.params.rail)).toEqual([{ ...rail, gnd_in_budget: true }])
+    expect(client.calls.filter(c => c.method === 'dc.run').map(c => c.params)).toEqual([{ board_id: expect.any(String), rail: { ...rail, gnd_in_budget: true }, transient: true }])
     expect(client.calls.filter(c => c.method === 'pdn.run').map(c => c.params.rail)).toEqual([rail, { ...rail, computed_mount_l: true }])
-    expect(s.getState().switchCompare.VDD).toEqual({ dc: { railOnlyV: 0.041, withReturnV: 0.058 }, pdn: { flatOhm: 0.082, computedOhm: 0.096 } })
+    expect(s.getState().switchCompare.VDD).toEqual({ dc: { railOnlyV: 0.041, railOnlyLoad: 'U1', withReturnV: 0.058, withReturnLoad: 'U1' }, pdn: { flatOhm: 0.082, computedOhm: 0.096 } })
     // the rail and its own results are untouched
     expect(s.getState().project!.rails[0]).toEqual(rail)
     expect(s.getState().dc.result).toBeUndefined(); expect(s.getState().pdn.result).toBeUndefined()
@@ -1610,6 +1610,22 @@ describe('one-time note for a project saved before the rail switches', () => {
     expect(client.count('dc.run')).toBe(0)
     expect(client.calls.filter(c => c.method === 'pdn.run').map(c => !!c.params.rail.computed_mount_l)).toEqual([false, true])
     expect(s.getState().switchCompare.VDD).toEqual({ pdn: { flatOhm: 0.082, computedOhm: 0.096 } })
+  })
+
+  test('the DC pair names its load(s): the worst rail drop and the worst total may be different loads', async () => {
+    await s.getState().openProject('/p/demo.project.toml')
+    client.on('dc.result', { ...fakeDcResult(), load_drops: { U1: 0.03, U5: 0.041 }, load_total_v: { U1: 0.058, U5: 0.05 } })
+    client.on('pdn.run', () => zWire(0.08))
+    await s.getState().compareSwitches(0)
+    expect(s.getState().switchCompare.VDD.dc).toEqual({ railOnlyV: 0.041, railOnlyLoad: 'U5', withReturnV: 0.058, withReturnLoad: 'U1' })
+  })
+
+  test('a sweep with no frequency up to f_max gives a reason for the Z peak, never a number', async () => {
+    await s.getState().openProject('/p/demo.project.toml')
+    client.on('dc.result', fakeDcResult())
+    client.on('pdn.run', () => ({ ...pdnWire, f: [1e9, 2e9], z: [1, 2], f_max: 1e8 }))
+    await s.getState().compareSwitches(0)
+    expect(s.getState().switchCompare.VDD.pdn).toEqual({ error: 'no sweep frequency at or below f_max (100 MHz)' })
   })
 
   test('a return that could not be solved gives its reason, never a number', async () => {

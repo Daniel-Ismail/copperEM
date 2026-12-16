@@ -405,7 +405,7 @@ test('a part on the flat default reads "fallback" with its reason as the tooltip
   expect((within(cell(r, 5)).getByRole('textbox') as HTMLInputElement).value).toBe('200')
   expect(cell(r, 5).textContent).toContain('pH')
   const m = cell(r, 6)
-  expect(m.textContent).toMatch(/fallback/)
+  expect(m.textContent).toBe('320 pH · 1 fallback') // the range covers the computed mounts only, not C13's 300 pH fallback
   expect(m.title).toContain('C13: not locally connected: nearest via 11.0 mm away (limit 10 mm)')
   expect(cell(r, 5).dataset.pending).toBe('true') // esl_body
   expect(m.dataset.pending).toBe('true') // mount
@@ -413,7 +413,7 @@ test('a part on the flat default reads "fallback" with its reason as the tooltip
 })
 
 test('computed mounts with no fallback read "computed"; a failed validation says so in the tooltip', async () => {
-  await setup({ decaps: [{ ...SPLIT, mounts: [3e-10, 3.2e-10, 3.2e-10, 3.2e-10] }], mounts: ['C10', 'C11', 'C12', 'C13'].map((x) => mountRec(x)), mount_validated: [false, 'case via-in-pad 31 % off'] }, { rail: onRail }); mount()
+  await setup({ decaps: [{ ...SPLIT, mounts: [3e-10, 3.2e-10, 3.2e-10, 3.2e-10] }], mounts: [mountRec('C10', { mount_h: 3e-10 }), ...['C11', 'C12', 'C13'].map((x) => mountRec(x))], mount_validated: [false, 'case via-in-pad 31 % off'] }, { rail: onRail }); mount()
   const m = cell(bankRow(), 6)
   expect(m.textContent).toBe('300–320 pH computed')
   expect(m.title).toContain('validation cases fail: case via-in-pad 31 % off')

@@ -44,7 +44,7 @@ export class FakeClient {
     const h = this.handlers.get(method)
     if (!h) throw new Error(`FakeClient: no script for ${method}`)
     const r = h(params, n)
-    if (method === 'dc.run' && typeof (r as any)?.job_id === 'string') this.jobRails[(r as any).job_id] = params.rail.net
+    if (method === 'dc.run' && !params.transient && typeof (r as any)?.job_id === 'string') this.jobRails[(r as any).job_id] = params.rail.net
     if (!(r instanceof Promise)) return r
     return new Promise((resolve, reject) => {
       this.pending.add(reject)

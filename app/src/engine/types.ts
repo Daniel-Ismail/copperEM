@@ -334,7 +334,8 @@ export interface Methods {
     params: { board_id: string; overrides?: Record<string, NetClass> }
     result: ClassifiedNet[]
   }
-  'dc.run': { params: { board_id: string; rail: Rail }; result: { job_id: string } }
+  /** `transient`: the result is for one `dc.result` only and is kept nowhere (docs/rpc.md) */
+  'dc.run': { params: { board_id: string; rail: Rail; transient?: boolean }; result: { job_id: string } }
   'dc.result': { params: { job_id: string }; result: DcResultWire }
   'dc.gnd_combined': { params: { board_id: string; job_ids: string[] }; result: GndCombinedWire }
   'view3d.scene': {

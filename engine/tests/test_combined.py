@@ -266,3 +266,26 @@ def test_rpc_evicted_failed_and_superseded_jobs_listed_in_skipped(monkeypatch):
         assert out["skipped"][2]["rail"] == "V3" and "solver blew up" in out["skipped"][2]["reason"]
         srv.m_board_close({"board_id": "x"})
         assert not srv.returns  # kept returns die with their board
+
+
+def test_rpc_transient_run_keeps_results_and_returns():
+    """dc.run transient: true (Compare): the result comes back once and takes neither a KEEP_RESULTS slot nor the
+    rail's kept return; the two kept results and the return snapshot stay as they were."""
+    with _InProc() as srv:
+        j1 = _run(srv, _rail(1))
+        j2 = _run(srv, _rail(2))
+        snaps = dict(srv.returns)
+        tmp = srv.m_dc_run({"board_id": "x", "rail": _rail(1, 0.5), "transient": True})["job_id"]
+        res = srv.m_dc_result({"job_id": tmp})
+        assert res["load_drops"]["U1"] > 0 and res["return"] is not None
+        assert list(srv.jobs) == [j1, j2]  # both kept results still served
+        assert srv.m_dc_result({"job_id": j1})["load_drops"]["U1"] == pytest.approx(2 * res["load_drops"]["U1"], rel=0.02)
+        assert srv.returns == snaps and srv.returns[("x", "V1")].job_id == j1
+        with pytest.raises(Exception) as e:  # served once
+            srv.m_dc_result({"job_id": tmp})
+        assert getattr(e.value, "code", None) == 1004
+        out = srv.m_dc_gnd_combined({"board_id": "x", "job_ids": [j1, j2]})
+        assert out["included"] == ["V1", "V2"] and out["skipped"] == []
+        with pytest.raises(Exception) as bad:
+            srv.m_dc_run({"board_id": "x", "rail": _rail(1), "transient": "yes"})
+        assert getattr(bad.value, "code", None) == -32602

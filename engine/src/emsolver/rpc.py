@@ -204,6 +204,9 @@ class Server:
         self.seq = itertools.count()
         # (board_id, rail net) -> the latest job's return, for dc.gnd_combined; only for open boards (boards_lock)
         self.returns: dict[tuple[str, str], _ReturnSnap] = {}
+        # transient DC jobs (dc.run transient: true): served once by dc.result, never kept (no KEEP_RESULTS slot, no
+        # kept return), so a read-only comparison cannot evict the results the app holds
+        self.transient: dict[str, Future] = {}
         self.jobs_lock = threading.Lock()
         self.pool = ThreadPoolExecutor(max_workers=4)  # requests
         self.job_pool = ThreadPoolExecutor(max_workers=2)  # long solves: separate, so waits cannot starve them
@@ -352,6 +355,9 @@ class Server:
     def m_dc_run(self, params: dict) -> dict:
         b = self.board(params)
         spec = self.spec(b, params)  # setup errors come back on this call, not later
+        transient = params.get("transient", False)
+        if not isinstance(transient, bool):
+            raise RpcError(INVALID_PARAMS, "parameter 'transient' must be a boolean")
         job_id = uuid.uuid4().hex[:12]
         board_id, seq = params["board_id"], next(self.seq)
 
@@ -390,12 +396,17 @@ class Server:
                 findings = []
                 notes.append(_findings_unavailable(e))
             mode, totals = budget_mode(spec), load_totals(spec, r, ret)
-            self._keep_return(board_id, _ReturnSnap(job_id, seq, spec.settings(), compact(ret) if ret else None,
-                                                    return_error))
+            if not transient:  # a transient job never replaces the rail's kept return
+                self._keep_return(board_id, _ReturnSnap(job_id, seq, spec.settings(), compact(ret) if ret else None,
+                                                        return_error))
             return _DcJob(r, findings, limits, list(dict.fromkeys(notes)), ret, return_error, ret_limits, ret_notes,
                           mode, totals, budget_passed(r, mode, totals))
 
         fut = self.job_pool.submit(work)
+        if transient:
+            with self.jobs_lock:
+                self.transient[job_id] = fut
+            return {"job_id": job_id}
         with self.jobs_lock:
             self.jobs[job_id] = fut
             self.job_meta[job_id] = (board_id, spec.settings())
@@ -420,12 +431,23 @@ class Server:
         job_id = _need(params, "job_id")
         with self.jobs_lock:
             fut = self.jobs.get(job_id)
+            one_shot = fut is None and job_id in self.transient
+            if one_shot:
+                fut = self.transient[job_id]
             if fut is None and job_id in self.gone:
                 raise RpcError(RESULT_GONE, f"job {job_id!r}: result no longer available; run again")
         if fut is None:
             raise RpcError(INVALID_PARAMS, f"unknown job_id {job_id!r}")
-        job: _DcJob = fut.result()
-        self._used(job_id)
+        if one_shot:
+            try:
+                job: _DcJob = fut.result()
+            finally:  # served once (or failed): dropped, later fetches answer 1004
+                with self.jobs_lock:
+                    if self.transient.pop(job_id, None) is not None:
+                        self.gone[job_id] = ""
+        else:
+            job = fut.result()
+            self._used(job_id)
         r, findings, limits = job.dc, job.findings, job.limits
         s = r.solution
         g = s.grids[0]

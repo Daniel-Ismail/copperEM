@@ -579,10 +579,10 @@ test('an old project shows the switches note once: no numbers until Compare, the
   expect(note()).toBeTruthy()
   expect(note()!.textContent).toContain('VDD')
   expect(note()!.textContent).not.toMatch(/mV|mΩ/) // nothing shown that was not computed
-  client.on('dc.result', dcWire({ load_drops: { U1: 0.041 }, return: RETURN, budget_mode: 'rail+return', load_total_v: { U1: 0.058 } }))
+  client.on('dc.result', dcWire({ load_drops: { U1: 0.03, U5: 0.041 }, return: RETURN, budget_mode: 'rail+return', load_total_v: { U1: 0.058, U5: 0.05 } }))
   client.on('pdn.run', (p: { rail: Rail }) => pdnWire([OKGROUP], { f: [1e6, 1e7], z: [0.01, p.rail.computed_mount_l ? 0.096 : 0.082], z_lo: [0, 0], z_hi: [0, 0] }))
   await act(async () => { fireEvent.click(within(note()!).getByRole('button', { name: 'Compare VDD' })) })
-  expect(note()!.textContent).toContain('VDD: worst drop 41.0 mV (rail only) vs 58.0 mV (with GND return)')
+  expect(note()!.textContent).toContain('VDD: worst drop U5 41.0 mV (rail only) vs U1 58.0 mV (with GND return)')
   expect(note()!.textContent).toContain('Z peak 82.0 mΩ (flat 0.3 nH) vs 96.0 mΩ (computed mounts)')
   // the comparison changed neither the rail nor its results
   expect(rails()[0].gnd_in_budget).toBeUndefined()
@@ -685,4 +685,16 @@ test('Confirm writes the body ESL as esl_body_h; a pending computed mount says w
   expect(within(pending).getByText(/mount L: C13 on the flat 0\.3 nH fallback/)).toBeTruthy()
   fireEvent.click(within(pending).getByRole('button', { name: 'Confirm' }))
   expect(rails()[0].decap).toEqual([{ name: GROUP.name, source: 'user', confirmed: true, esr_ohm: 0.003, esl_body_h: 2e-10 }])
+})
+
+test('a group whose only pending field is the computed mount has no Confirm and writes nothing', async () => {
+  await setup({ ...rail, computed_mount_l: true })
+  const onlyMount: DecapGroup = { ...GROUP, esl_body: 2e-10, mounts: [3e-10, 3e-10, 3e-10, 3e-10], unconfirmed_fields: ['mount'] }
+  client.on('pdn.run', pdnWire([onlyMount], { mount_validated: [false, 'case 2 off by 30 %'] }))
+  mount()
+  await runPdn()
+  const pending = screen.getByRole('group', { name: 'Pending confirmation' })
+  expect(within(pending).getByText(/mount L: its validation cases fail/)).toBeTruthy()
+  expect(within(pending).queryByRole('button', { name: 'Confirm' })).toBeNull()
+  expect(rails()[0].decap ?? []).toEqual([])
 })
