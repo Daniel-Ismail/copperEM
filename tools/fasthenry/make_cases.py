@@ -2,6 +2,7 @@
 
     python tools/fasthenry/make_cases.py            # write cases/<name>.inp only
     python tools/fasthenry/make_cases.py --run      # also run FastHenry and record the solved L in the JSON
+    python tools/fasthenry/make_cases.py --run --closure rail-via   # comparison closure: prints L only
 
 The case geometry is defined here once (CASES) and written, with the solved reference L, to
 engine/src/emsolver/pdn/mount_l_cases.json, which the engine re-reads to check its closed-form model
@@ -62,8 +63,19 @@ def via_xy(c: dict, sign: int) -> list[tuple[float, float]]:
     return [(x, (k - (n - 1) / 2) * c["via_pitch_mm"]) for k in range(n)]
 
 
-def inp(c: dict, mesh_mm: float, plane_mm: tuple[float, float]) -> str:
-    """The FastHenry input for case c, planes meshed uniformly at mesh_mm over plane_mm (x, y), centred at 0."""
+CLOSURES = ("far", "rail-via")
+
+
+def inp(c: dict, mesh_mm: float, plane_mm: tuple[float, float], closure: str = "far") -> str:
+    """The FastHenry input for case c, planes meshed uniformly at mesh_mm over plane_mm (x, y), centred at 0.
+
+    closure "far" (the reference, spec 6.4): the loop closes in the far plane of the pair (comment below).
+    closure "rail-via" (comparison only, never written to the JSON): the near-plane net's vias stop at the near plane
+    and the port spans the cavity at the rail via, between the far plane and the near plane at the edge of the rail
+    via's antipad, so the rail via in the cavity is paired with the port, not with a return via (README: closure)."""
+    if closure not in CLOSURES:
+        raise ValueError(f"closure {closure!r} not in {CLOSURES}")
+    far_closure = closure == "far"
     t, tp = c["top_t_mm"], c["plane_t_mm"]
     z_top = t / 2  # centre line of the top copper
     z_near = -c["depth_mm"] - tp / 2
@@ -87,13 +99,14 @@ def inp(c: dict, mesh_mm: float, plane_mm: tuple[float, float]) -> str:
     # via passes through the other net's plane in an antipad (hole circle).
     nets = [(p, rail_plane) for p in rail_xy] + [(p, ret_plane) for p in ret_xy]
     for xy, own in nets:
-        holes["far" if own == "near" else "near"].append(xy)
+        if own == "far" or far_closure:  # rail-via closure: near-plane vias stop at the near plane, no far antipad
+            holes["far" if own == "near" else "near"].append(xy)
     body = []
     port, port_xy = None, None
     for vid, (xy, own) in enumerate(nets, start=1):
         x0, y0 = xy
         body.append(f"* via {vid} at ({x0:g}, {y0:g}) to the {own} plane"
-                    + (", continued to the far plane (closure)" if own == "near" else ""))
+                    + (", continued to the far plane (closure)" if own == "near" and far_closure else ""))
         body.append(f"Nv{vid} x={x0:g} y={y0:g} z={z_top:g}")
         for k in range(nstrip):
             a = 2 * math.pi * (k + 0.5) / nstrip
@@ -106,7 +119,7 @@ def inp(c: dict, mesh_mm: float, plane_mm: tuple[float, float]) -> str:
             body.append(f".equiv Nv{vid} Nv{vid}t{k}")
             plane_nodes[own].append((f"Ngv{vid}b{k}", xs, ys, z_plane[own]))
             body.append(f".equiv Nv{vid}b{k} Ngv{vid}b{k}")
-            if own == "near":
+            if own == "near" and far_closure:
                 body.append(f"Nv{vid}x{k} x={xs:.5f} y={ys:.5f} z={z_far:g}")
                 body.append(f"Ev{vid}x{k} Nv{vid}b{k} Nv{vid}x{k} {seg}")
                 port = port or f"Nv{vid}x{k}"
@@ -115,6 +128,12 @@ def inp(c: dict, mesh_mm: float, plane_mm: tuple[float, float]) -> str:
                     toward = -1.0 if x0 > 0 else 1.0  # the antipad edge facing the other pad
                     port_xy = (x0 + toward * (c["antipad_mm"] / 2 + mesh_mm), y0)
                     plane_nodes["far"].append(("Ngport", *port_xy, z_far))
+            if own == "far" and not far_closure and port_xy is None:  # port across the cavity at the rail via
+                toward = -1.0 if x0 > 0 else 1.0
+                port_xy = (x0 + toward * (c["antipad_mm"] / 2 + mesh_mm), y0)
+                port = "Ngportf"
+                plane_nodes["far"].append(("Ngportf", *port_xy, z_far))
+                plane_nodes["near"].append(("Ngport", *port_xy, z_near))
     # top copper: rail via(s) -> escape -> pad -> body -> pad -> escape -> return via(s), all on z_top
     xe = c["pad_pitch_mm"] / 2 + c["pad_len_mm"] / 2  # outer pad edge
     xp = c["pad_pitch_mm"] / 2
@@ -165,21 +184,25 @@ def main(argv=None) -> int:
     ap.add_argument("--only", help="one case name")
     ap.add_argument("--binary", type=Path, default=BINARY)
     ap.add_argument("--jobs", type=int, default=1, help="FastHenry runs in parallel")
+    ap.add_argument("--closure", choices=CLOSURES, default="far",
+                    help="loop closure; 'rail-via' is for comparison only: prints L, writes no JSON and no cases/")
     a = ap.parse_args(argv)
     CASES_DIR.mkdir(exist_ok=True)
     todo = [full(case) for case in CASES if not a.only or case["name"] == a.only]
-    texts = [inp(c, a.mesh, tuple(a.plane)) for c in todo]
+    texts = [inp(c, a.mesh, tuple(a.plane), a.closure) for c in todo]
+    reference = a.closure == "far"
     for c, text in zip(todo, texts):
-        (CASES_DIR / f"{c['name']}.inp").write_text(text)
+        if reference:
+            (CASES_DIR / f"{c['name']}.inp").write_text(text)
     out = []
     if a.run:
         with ThreadPoolExecutor(max_workers=a.jobs) as pool:
             solved = list(pool.map(lambda t: solve(t, a.binary), texts))
         for c, l_h in zip(todo, solved):
-            print(f"{c['name']:24s} {l_h * 1e12:8.1f} pH", flush=True)
+            print(f"{c['name']:24s} {l_h * 1e12:8.1f} pH ({a.closure} closure)", flush=True)
             out.append({"geometry": c, "reference_h": l_h, "source": "FastHenry",
                         "inp": f"tools/fasthenry/cases/{c['name']}.inp"})
-    if a.run and not a.only:
+    if a.run and not a.only and reference:
         doc = {"schema": 1,
                "note": "Decap mounting-inductance reference cases (spec 6.4). Written by "
                        "tools/fasthenry/make_cases.py; do not edit by hand.",

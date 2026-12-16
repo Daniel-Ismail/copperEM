@@ -5,12 +5,17 @@ geometry -> inductance chain. Stackup: F.Cu | depth | In1.Cu (GND plane) | 0.1 m
 B.Cu, copper 35 um. Decap C1 on F.Cu at the origin: pad 1 (VDD) at x = -pitch/2, pad 2 (GND) at x = +pitch/2.
 """
 
+import copy
+import dataclasses
+import json
 import math
 
+import numpy as np
 import pytest
 from cases import board_with
 from emsolver.constants import MU0
 from emsolver.model import CopperLayer, Dielectric, Footprint, Pad, Stackup, Track, Via, Zone
+from emsolver.pdn import mounting
 from emsolver.pdn.mounting import MountL, mount_geometry, mount_inductance, mount_l_validated, pad_pitch_m
 
 MM = 1e-3
@@ -135,8 +140,6 @@ def test_mounted_on_plane_layer_uses_pair_height():
 
 
 def test_validated_message_names_the_failing_case(monkeypatch):
-    from emsolver.pdn import mounting
-
     doc = mounting.load_cases()
     doc["cases"][1]["reference_h"] *= 0.5
     monkeypatch.setattr(mounting, "load_cases", lambda: doc)
@@ -150,3 +153,162 @@ def test_validated_message_names_the_failing_case(monkeypatch):
     assert why.startswith(f"case {doc['cases'][1]['geometry']['name']}: model ")
     assert " pH vs reference " in why and why.endswith("%)")
     assert mount_l_validated()[0]
+
+
+# ---- fix round 1: fail-closed validation, coincident targets, inconsistent PadMount, via spacing -----------------
+
+
+def _validated_with(monkeypatch, doc_or_exc):
+    """mount_l_validated() with load_cases() returning `doc_or_exc` (or raising it), cache cleared around."""
+
+    def fake():
+        if isinstance(doc_or_exc, BaseException):
+            raise doc_or_exc
+        return doc_or_exc
+
+    monkeypatch.setattr(mounting, "load_cases", fake)
+    mounting.mount_l_validated.cache_clear()
+    try:
+        return mounting.mount_l_validated()
+    finally:
+        monkeypatch.undo()
+        mounting.mount_l_validated.cache_clear()
+
+
+def _doc():
+    return copy.deepcopy(mounting.load_cases())
+
+
+def _case(doc, name):
+    return next(c for c in doc["cases"] if c["geometry"]["name"] == name)
+
+
+def test_validated_missing_file(monkeypatch):
+    monkeypatch.setattr(mounting, "CASES_FILE", "no_such_mount_l_cases.json")
+    mounting.mount_l_validated.cache_clear()
+    try:
+        ok, why = mounting.mount_l_validated()
+    finally:
+        monkeypatch.undo()
+        mounting.mount_l_validated.cache_clear()
+    assert not ok and "unreadable" in why
+
+
+def test_validated_corrupt_json(monkeypatch):
+    ok, why = _validated_with(monkeypatch, json.JSONDecodeError("Expecting value", '{"cases": [', 11))
+    assert not ok and "unreadable" in why
+
+
+@pytest.mark.parametrize("bad", [float("nan"), 0.0, -2.6e-10, float("inf"), "x", None])
+def test_validated_bad_reference(monkeypatch, bad):
+    doc = _doc()
+    _case(doc, "short_escape")["reference_h"] = bad
+    ok, why = _validated_with(monkeypatch, doc)
+    assert not ok
+    assert why.startswith("case short_escape: "), why
+
+
+def test_validated_zero_escape_width(monkeypatch):
+    doc = _doc()
+    _case(doc, "long_escape")["geometry"]["escape_w_mm"] = 0.0
+    ok, why = _validated_with(monkeypatch, doc)
+    assert not ok
+    assert why.startswith("case long_escape: "), why
+
+
+@pytest.mark.parametrize("tol", [5, 0.21, "0.2x", None])
+def test_validated_rejects_loose_or_bad_tolerance(monkeypatch, tol):
+    doc = _doc()
+    for c in doc["cases"]:
+        c["reference_h"] *= 1.5  # every case now ~ -30 %: only a loosened tolerance would pass it
+    doc["tolerance"] = tol
+    ok, why = _validated_with(monkeypatch, doc)
+    assert not ok, why
+
+
+def test_validated_tolerance_is_hard_coded(monkeypatch):
+    """A JSON tolerance tighter than 0.20 is fine; the check still uses 0.20 (TOL in code)."""
+    doc = _doc()
+    doc["tolerance"] = 0.20
+    assert _validated_with(monkeypatch, doc)[0]
+    assert mounting.TOL == 0.20
+
+
+def test_validated_single_case(monkeypatch):
+    doc = _doc()
+    doc["cases"] = [_case(doc, "short_escape")]
+    ok, why = _validated_with(monkeypatch, doc)
+    assert not ok
+    assert "via_in_pad" in why and "long_escape" in why, why
+
+
+@pytest.mark.parametrize("cases", [[], None, "x"])
+def test_validated_no_cases(monkeypatch, cases):
+    doc = _doc()
+    doc["cases"] = cases
+    assert not _validated_with(monkeypatch, doc)[0]
+
+
+def test_validated_unexpected_error_is_caught(monkeypatch):
+    def boom(g, body):
+        raise np.linalg.LinAlgError("Singular matrix")
+
+    monkeypatch.setattr(mounting, "mount_inductance", boom)
+    mounting.mount_l_validated.cache_clear()
+    try:
+        ok, why = mounting.mount_l_validated()
+    finally:
+        monkeypatch.undo()
+        mounting.mount_l_validated.cache_clear()
+    assert not ok and why.startswith("case "), why
+    assert "LinAlgError" in why
+
+
+def test_via_stacked_on_via_in_pad_does_not_crash():
+    """Two same-net vias at the same spot (a via stacked on a via-in-pad): one branch, same L as one via."""
+    one = _l(_mount())
+    g = _mount(extra_vias=[("VDD", -0.5, 0.0), ("GND", 0.5, 0.0)])
+    assert len(g.rail.vias) == 2 and len(g.ret.vias) == 2
+    two = _l(g)
+    assert math.isfinite(two.total_h) and two.total_h > 0
+    assert two.total_h == pytest.approx(one.total_h, rel=1e-9)
+
+
+def test_via_on_plated_hole_does_not_crash():
+    """A via on a same-net plated hole (same centre, same barrel): merged into one branch, finite L."""
+    g = _mount()
+    rail = dataclasses.replace(g.rail, holes=("J1.1",), escapes_m=(*g.rail.escapes_m, 0.0),
+                               targets_m=(*g.rail.targets_m, g.rail.targets_m[0]))
+    m = _l(dataclasses.replace(g, rail=rail))
+    assert math.isfinite(m.total_h) and m.total_h == pytest.approx(_l(g).total_h, rel=1e-9)
+
+
+def test_coincident_targets_keep_shortest_escape():
+    """Same-net targets within one barrel radius merge into one branch with the shortest escape."""
+    g = _mount(escape_mm=1.0)
+    t, e = g.rail.targets_m[0], g.rail.escapes_m[0]
+    rail = dataclasses.replace(g.rail, vias=(*g.rail.vias, 99), escapes_m=(e, e + 3e-3),
+                               targets_m=(t, (t[0], t[1] + 0.5 * t[2], t[2])))
+    assert _l(dataclasses.replace(g, rail=rail)).total_h == pytest.approx(_l(g).total_h, rel=1e-9)
+
+
+def test_pad_with_vias_but_no_targets_is_rejected():
+    """targets_m must be parallel to escapes_m: a PadMount with vias but no targets is not 'on the plane layer'."""
+    g = _mount(escape_mm=0.5)
+    bad = dataclasses.replace(g, rail=dataclasses.replace(g.rail, targets_m=()))
+    with pytest.raises(ValueError, match="targets_m"):
+        _l(bad)
+
+
+def test_wider_via_spacing_raises_l():
+    """Only the via positions move (escapes, pads, depth unchanged): rail and return vias further apart -> more L."""
+    g = _mount(escape_mm=1.0)
+    base = _l(g)
+
+    def shifted(p, dx):
+        return dataclasses.replace(p, targets_m=tuple((x + dx, y, r) for x, y, r in p.targets_m))
+
+    wide = _l(dataclasses.replace(g, rail=shifted(g.rail, -0.5e-3), ret=shifted(g.ret, 0.5e-3)))
+    assert wide.via_h > base.via_h
+    assert wide.total_h > base.total_h
+    assert wide.surface_h == pytest.approx(base.surface_h, rel=0.05)

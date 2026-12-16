@@ -6,9 +6,10 @@ Inductance sources (details in mount_inductance and microstrip_l_per_m):
 - surface loop: air-microstrip inductance per length, E. O. Hammerstad, "Equations for Microstrip Circuit Design",
   Proc. 5th European Microwave Conf., 1975 (after H. A. Wheeler, 1965);
 - via pairs: (mu0 h / pi) ln(s / r) and its multi-via form with mutual terms, as used for bypass-capacitor mounting
-  inductance by I. Novak (DesignCon papers; "Inductance of Bypass Capacitors", Quiet Power column) and
-  M. Swaminathan & A. E. Engin, Power Integrity Modeling and Design for Semiconductors and Systems, Prentice Hall,
-  2007 (decoupling-capacitor mounting); partial-inductance basis: C. R. Paul, Inductance: Loop and Partial, 2010.
+  inductance by I. Novak, "Quiet Power: Inductance of Bypass Capacitors" (I-Connect007 column; Parts II and III:
+  iconnect007.com/article/53089, iconnect007.com/article/53759) and M. Swaminathan & A. E. Engin, Power Integrity
+  Modeling and Design for Semiconductors and Systems, Prentice Hall, 2007 (decoupling-capacitor mounting);
+  partial-inductance basis: C. R. Paul, Inductance: Loop and Partial, 2010.
 - references: tools/fasthenry (FastHenry 3.0.1), cases in mount_l_cases.json, table in validation/README.md.
 
 Search rule. From each pad, walk the tracks and arcs of the pad's net on the pad's layer that touch it, and stop at
@@ -359,8 +360,9 @@ def mount_geometry(board: Board, ref: str, net: str, ref_net: str,
 
 CASES_FILE = "mount_l_cases.json"  # in this package; written by tools/fasthenry/make_cases.py
 FORMULA_SOURCES = ("surface: air-microstrip L' = Z0/c0 [Hammerstad 1975, after Wheeler]; vias: "
-                   "(mu0 h/pi) ln(s/r) per pair, parallel vias with mutuals [I. Novak, bypass-capacitor mounting "
-                   "inductance (DesignCon); Swaminathan & Engin, Power Integrity Modeling and Design, 2007]")
+                   "(mu0 h/pi) ln(s/r) per pair, parallel vias with mutuals [I. Novak, \"Quiet Power: Inductance of "
+                   "Bypass Capacitors\" (I-Connect007 column); Swaminathan & Engin, Power Integrity Modeling and "
+                   "Design, 2007]")
 
 
 @dataclass(frozen=True)
@@ -407,6 +409,18 @@ def _via_network(branches: list[tuple[float, float, float, float, int]], h: floa
     return float(x[n] - x[n + 1])
 
 
+def _merge_coincident(targets, escapes) -> list[tuple[float, float, float, float]]:
+    """Same-net targets as (x, y, r, escape), merging any target whose centre lies within one barrel radius of a
+    kept one (a via stacked on a via-in-pad, a via drilled on a plated hole): they are one conductor, and as two
+    branches their partial-inductance rows would be equal (singular network). Shortest escape first, so the merged
+    branch keeps the shortest escape (and its barrel)."""
+    kept: list[tuple[float, float, float, float]] = []
+    for (x, y, r), e in sorted(zip(targets, escapes), key=lambda te: te[1]):
+        if all(math.hypot(x - kx, y - ky) > max(r, kr) for kx, ky, kr, _ in kept):
+            kept.append((x, y, r, e))
+    return kept
+
+
 def _in_pad_m(p: PadMount) -> float:
     """Copper path from the pad centre to where the escape leaves the pad (pad centre -> nearest target, horizontal,
     less the escape)."""
@@ -436,8 +450,9 @@ def mount_inductance(g: MountGeometry, body_len_m: float) -> MountL:
     2. Via pairs (via_h): every target of both pads as a vertical branch of height h_v = pair_h_m (mounting layer
        to the far plane, Stackup.z_between; spec 6.4 "h = via length to the far plane of the pair"), radius r =
        drill / 2 + plating (PadMount.targets_m), the rail and return targets in parallel with every mutual
-       (_via_network): (mu0 h / pi) ln(s / r) for one pair. A pad on the plane layer itself has no via: its branch is
-       the pad (r = half its width).
+       (_via_network): (mu0 h / pi) ln(s / r) for one pair. Same-net targets within one barrel radius of each
+       other (a via stacked on a via-in-pad, a via on a plated hole) are one branch (_merge_coincident). A pad on
+       the plane layer itself (no via, no hole) has no via: its branch is the pad (r = half its width).
 
     Each target's escape is in series with its own via, so the escape share of the parallel network is
     total - (network without escapes); surface_h = pads + body + that share, via_h = the network without escapes,
@@ -451,9 +466,14 @@ def mount_inductance(g: MountGeometry, body_len_m: float) -> MountL:
         w_pad = p.pad_w_m or p.escape_width_m
         pads_h += microstrip_l_per_m(w_pad, h_s) * _in_pad_m(p)
         l_esc = microstrip_l_per_m(p.escape_width_m, h_s)
-        if p.targets_m:
-            branches += [(x, y, r, l_esc * e, sign) for (x, y, r), e in zip(p.targets_m, p.escapes_m)]
-        else:  # on the plane layer: the pad itself is the branch
+        if p.vias or p.holes:
+            n_t = len(p.vias) + len(p.holes)
+            if not (len(p.targets_m) == len(p.escapes_m) == n_t):
+                raise ValueError(f"{p.pad}: {n_t} vias/holes but {len(p.targets_m)} targets_m and "
+                                 f"{len(p.escapes_m)} escapes_m (must be parallel)")
+            branches += [(x, y, r, l_esc * e, sign)
+                         for x, y, r, e in _merge_coincident(p.targets_m, p.escapes_m)]
+        else:  # mounted on the plane layer (no via or hole): the pad itself is the branch
             c = p.path_mm[0]
             branches.append((c[0] * 1e-3, c[1] * 1e-3, w_pad / 2, 0.0, sign))
     w_body = min(g.rail.pad_w_m or g.rail.escape_width_m, g.ret.pad_w_m or g.ret.escape_width_m)
@@ -461,7 +481,7 @@ def mount_inductance(g: MountGeometry, body_len_m: float) -> MountL:
     via_h = _via_network([(*b[:3], 0.0, b[4]) for b in branches], h_v)
     escape_h = _via_network(branches, h_v) - via_h
     parts = {"escape length": escape_h, "via count": via_h, "depth": pads_h}
-    n_rail, n_ret = len(g.rail.targets_m) or 1, len(g.ret.targets_m) or 1
+    n_rail, n_ret = (len(_merge_coincident(p.targets_m, p.escapes_m)) or 1 for p in (g.rail, g.ret))
     formula = (f"L = L'(w, h={h_s * 1e3:.3g} mm) x (body + pads + escapes) + (mu0 h/pi) ln(s/r) "
                f"(h={h_v * 1e3:.3g} mm, {n_rail}+{n_ret} vias in parallel with mutuals); {FORMULA_SOURCES}")
     return MountL(pads_h + escape_h + via_h, pads_h + escape_h, via_h, max(parts, key=parts.get), formula)
@@ -500,26 +520,55 @@ def reference_case(geo: dict) -> tuple[MountGeometry, float]:
     return MountGeometry("C1", "top", mounts[0], mounts[1], planes, depth, pair_h), pitch
 
 
+TOL = 0.20  # spec 6.4 / plan: every case within 20 % of its reference. Fixed in code: the JSON cannot loosen it
+REQUIRED_CASES = ("via_in_pad", "short_escape", "long_escape")  # spec 6.4: the cases sign-off rests on
+
+
+def _positive(x, what: str) -> float:
+    v = float(x)
+    if not (math.isfinite(v) and v > 0):
+        raise ValueError(f"{what} {x!r} is not finite and > 0")
+    return v
+
+
 @functools.lru_cache(maxsize=None)
 def mount_l_validated() -> tuple[bool, str]:
-    """(True, summary) while every reference case of mount_l_cases.json is within its tolerance (20 %) of the
-    current model, else (False, "case X: model 412 pH vs reference 310 pH (+33 %)") for the worst failing case.
-    Cached: the cases and the model do not change while the engine runs."""
+    """(True, summary) while every reference case of mount_l_cases.json is within TOL (20 %) of the current model,
+    else (False, reason). Fails closed: an unreadable file, a JSON tolerance looser than TOL, a missing required case
+    (REQUIRED_CASES), a reference or model value that is not finite and > 0, or any error while computing a case
+    gives False with a reason naming the case. The worst failing case reads "case X: model 412 pH vs reference
+    310 pH (+33 %)". Cached: the cases and the model do not change while the engine runs."""
     try:
         doc = load_cases()
-        tol = float(doc["tolerance"])
-        rows = []
-        for case in doc["cases"]:
-            g, body = reference_case(case["geometry"])
-            model, ref = mount_inductance(g, body).total_h, float(case["reference_h"])
-            rows.append((abs(model - ref) / ref, case["geometry"]["name"], model, ref))
-    except (OSError, KeyError, TypeError, ValueError) as e:
+        cases = doc["cases"]
+        if not isinstance(cases, list):
+            raise TypeError(f"'cases' is {type(cases).__name__}, not a list")
+    except Exception as e:  # noqa: BLE001 - fail closed on anything
         return False, f"mounting-L validation cases unreadable: {type(e).__name__}: {e}"
-    if not rows:
-        return False, "mounting-L validation cases: none"
+    try:
+        tol = float(doc.get("tolerance", TOL))
+    except (TypeError, ValueError):
+        return False, f"mounting-L validation cases: tolerance {doc.get('tolerance')!r} is not a number"
+    if not (math.isfinite(tol) and 0 < tol <= TOL):
+        return False, (f"mounting-L validation cases: tolerance {tol:g} is looser than the required "
+                       f"{100 * TOL:.0f} %")
+    rows = []
+    for k, case in enumerate(cases):
+        name = f"#{k}"
+        try:
+            name = str(case["geometry"]["name"])
+            g, body = reference_case(case["geometry"])
+            ref = _positive(case["reference_h"], "reference")
+            model = _positive(mount_inductance(g, body).total_h, "model")
+        except Exception as e:  # noqa: BLE001 - one bad case must not crash the engine or pass silently
+            return False, f"case {name}: not computable ({type(e).__name__}: {e})"
+        rows.append((abs(model - ref) / ref, name, model, ref))
+    missing = [n for n in REQUIRED_CASES if n not in {r[1] for r in rows}]
+    if missing:
+        return False, f"mounting-L validation cases: required case(s) missing: {', '.join(missing)}"
     err, name, model, ref = max(rows)
     pct = 100 * (model - ref) / ref
     msg = f"case {name}: model {model * 1e12:.0f} pH vs reference {ref * 1e12:.0f} pH ({pct:+.0f} %)"
-    if err > tol:
+    if err > TOL:
         return False, msg
-    return True, f"{len(rows)} cases within {100 * tol:.0f} % of {doc.get('reference', 'the reference')}; worst {msg}"
+    return True, f"{len(rows)} cases within {100 * TOL:.0f} % of {doc.get('reference', 'the reference')}; worst {msg}"

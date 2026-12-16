@@ -39,3 +39,34 @@ Model: `emsolver.pdn.mounting.mount_inductance`. Reference: FastHenry 3.0.1 buil
 The model reads high by 5-13 % with one via per pad (the 2D via formula ignores the finite via length and the
 surface strip ignores its mutual with the vias): conservative for sign-off. The loop ends in the far plane of the
 pair (spec 6.4); the plane-pair spreading from the decap to the load is not part of it.
+
+`mount_l_validated()` fails closed: the 20 % tolerance is fixed in code (a looser `tolerance` in the JSON is
+rejected), the via_in_pad, short_escape and long_escape cases must be present, each reference and model value must
+be finite and > 0, and any error while computing a case gives "not validated" with the case named.
+
+**Not covered by a reference case (unvalidated):** a part mounted on a plane layer itself (`depth_m == 0`, the pad
+is its own branch to the far plane), and same-net targets merged into one branch (a via stacked on a via-in-pad, a
+via on a plated hole). The model gives a finite L for them, but no case here checks it.
+
+**Loop closure (definitional boundary, controller ruling R6).** A 3D solver needs the loop closed somewhere. The
+reference follows spec 6.4 ("via pair ... h = via length to the far plane of the pair"): the near-plane net's via
+is continued through the cavity and the loop closes in the far plane. This counts the via through the cavity as
+mounting L; it is conservative because the PDN lumps every decap at one node and has no separate term for it. The
+other reading puts that via-in-cavity term in the plane-pair spreading inductance instead: the near-plane via stops
+at the near plane and the port spans the cavity at the rail via (`make_cases.py --closure rail-via`, comparison
+only, never written to the JSON). With that closure the references move as below; the model is unchanged and is
+not validated against them.
+
+| Case | model (pH) | far closure, reference (pH) | rail-via closure (pH) | model vs rail-via |
+|---|---|---|---|---|
+| via_in_pad | 290 | 260 (+11.8 %) | 218 | +33 % |
+| short_escape | 718 | 663 (+8.3 %) | 560 | +28 % |
+| via_in_pad_thick | 1094 | 970 (+12.8 %) | 736 | +49 % |
+
+Rail-via column: `make_cases.py --run --closure rail-via --only <case>`, mesh 0.05 mm, plane 10 x 6 mm, same
+FastHenry build (about 9 min per case). Against that closure the model reads 28-49 % high (it keeps the cavity via
+term), and the references drop by 16 % (thin stack) to 24 % (1.0 mm core). An earlier, unrecorded variant of the
+port at the rail via (Task 6 report) read 833 pH for via_in_pad_thick (model +31 %) and moved the thin-stack values
+by about 25 %; the flag above is the reproducible form. Either way the difference is the definition of the loop,
+not a solver error: the spec 6.4 closure is kept (R6).
+

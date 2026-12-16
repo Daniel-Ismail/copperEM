@@ -6,7 +6,7 @@ sidecar can re-check them at run time (mount_l_validated); tools/fasthenry/make_
 
 import pytest
 
-from emsolver.pdn.mounting import load_cases, mount_inductance, mount_l_validated, reference_case
+from emsolver.pdn.mounting import TOL, load_cases, mount_inductance, mount_l_validated, reference_case
 
 DOC = load_cases()
 CASES = {c["geometry"]["name"]: c for c in DOC["cases"]}
@@ -25,7 +25,7 @@ def test_case_within_tolerance(name):
     g, body_len = reference_case(case["geometry"])
     model = mount_inductance(g, body_len).total_h
     ref = case["reference_h"]
-    assert abs(model - ref) / ref <= DOC["tolerance"] == 0.20, f"{name}: model {model:.3e} H vs {ref:.3e} H"
+    assert TOL == 0.20 and abs(model - ref) / ref <= TOL, f"{name}: model {model:.3e} H vs {ref:.3e} H"
 
 
 def test_validated_flag_true():

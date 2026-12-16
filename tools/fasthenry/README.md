@@ -30,7 +30,8 @@ python3 tools/fasthenry/make_cases.py --run --jobs 3   # 19 min on 4 cores, unde
 ```
 
 This rewrites `cases/*.inp` and `engine/src/emsolver/pdn/mount_l_cases.json` (geometry of each case, the solved
-L, the FastHenry version, frequency and mesh). Without `--run` it only writes the inputs. Then run
+L, the FastHenry version, frequency and mesh). Without `--run` it only writes the inputs. `--closure rail-via`
+(comparison only, see "How the loop is drawn") prints the solved L and writes nothing. Then run
 `pytest validation/test_mount_l.py` and update the table in `validation/README.md`.
 
 ## How the loop is drawn (make_cases.py)
@@ -52,6 +53,12 @@ Units mm, z up, the bottom surface of the mounting copper at z = 0.
   the net whose plane is nearer are continued through the cavity to the far plane, and the port is the small gap at
   the far plane between the end of that continuation and the edge of its antipad. The cavity's own spreading
   inductance from the decap to the load is not part of the mounting L (the PDN lumps decaps at one node).
+  This is a definitional boundary, not a solver result (controller ruling R6: keep it). On thick cores most of
+  the computed L is the via through the cavity (via_in_pad_thick: 861 of 1094 pH in the model), so whether that
+  term belongs to the mounting L or to the plane-pair spreading decides the number. The comparison closure
+  `--closure rail-via` stops the near-plane net's via at the near plane and puts the port across the cavity at the
+  rail via (between the far and the near plane, at the edge of the rail via's antipad facing the other pad); it
+  prints L and writes neither `cases/` nor the JSON. Numbers: see the closure table in `validation/README.md`.
 - **Frequency**: 100 MHz, where decaps of 10 nF..1 uF with 0.5..2 nH resonate or are inductive; skin depth in
   copper 6.6 um, below every conductor thickness, so this is the high-frequency (external) inductance.
   Copper sigma 5.8e7 S/m.
