@@ -21,6 +21,7 @@ when the cell limit stopped refinement before any such step, and `converged` is 
 | `nets.classify` | `{board_id, overrides?}` | `[{net, cls, rule, reason, confirmed}]` |
 | `dc.run` | `{board_id, rail}` | `{job_id}`, then `dc.progress` notifications `{job_id, phase, step, steps, h}` (`h`: the next solve's cell size, in metres). Every job solves the rail and, beside it in the same job, the rail's GND return (`phase`: `"rail"` or `"return"`; each phase counts its own `step` of `steps`, and the two phases' notifications interleave) |
 | `dc.result` | `{job_id}` (waits for the job) | `{converged, delta, h_mm, max_drop_v, band_v, budget_v, passed, load_drops, pad_drops, grid: {x0_mm, y0_mm, h_mm, nx, ny, layers}, drop_mv: [b64 per layer], j_a_per_mm: [b64 per layer], warnings, via_current_max_a, vias: [{name, at_mm, net, from_layer, to_layer, current_a, connected, limit_a}], findings: [<finding>], return, return_error, budget_mode, load_total_v}` (see "GND return" below) |
+| `dc.gnd_combined` | `{board_id, job_ids: [str]}` (waits for the jobs) | `{included: [rail net], skipped: [{rail, reason}], load_rise_v: {ref: V}, grid: {x0_mm, y0_mm, h_mm, nx, ny, layers} \| null, j_a_per_mm: [b64 per layer], findings: [<finding>]}`: the GND rise of the returns of the kept DC jobs added together, for information only (see "Combined GND rise" below). 1004 / -32602 for an evicted / unknown job id, as `dc.result` |
 | `pdn.run` | `{board_id, rail}` | `{f, z, z_lo, z_hi, z_target, f_max, markers: {M1, M2, M3}, unconfirmed, warnings, decaps: [{name, n, c, esr, esl, derate, source, confirmed, unconfirmed_fields, refs}], share: {name: [\|share\| per f]}, z_elem: {name: [\|Z\| per f]}, findings: [<finding>]}` |
 | `pdn.planemap` | `{board_id, rail, f_hz, n?}` | `{f_hz, x0_mm, y0_mm, h_mm, nx, ny, z_ohm: <b64 float32 (ny, nx)>, port_mm, z_port_ohm}`: \|V\| over the plane per 1 A into the port at `f_hz` (`n` cells across the longer side, default 96, 1 to 1024). No plane pair: 1001 `no plane pair for <net>/<ref_net>` |
 | `report.export` | `{board_id, rail, dc_job_id, path, project_name?, overrides?}` | `{path, verdict, warn_findings}`: writes the sign-off report (one self-contained HTML page, A4 print layout) to `path`. Uses the kept DC result of `dc_job_id` (1004 if it was evicted, as `dc.result`) and re-runs `pdn.run` for `rail`. `verdict` is `PASS`, `FAIL` or `NOT SIGNED OFF`; `warn_findings` counts the findings of severity `warn`. `overrides` are the project's class overrides (`{net: cls}`, default none): the rail net's class is confirmed only by an override. `project_name` defaults to the board file's name without extension |
@@ -66,6 +67,24 @@ source's pads on the reference net held at 0 V, each load's pads on the referenc
 - Findings with `"rail+return"` and a solved return: `GND-RISE` (fail, prefix `IR`) for each load that passes on its
   rail drop alone but fails with its own GND rise (`why` gives both parts and the total, `net` is the reference
   net), and `VIA-CURRENT` on the return's vias with `(return)` at the end of the title.
+
+### Combined GND rise (`dc.gnd_combined`)
+
+Information only: the combined rise is never part of any rail's budget, finding or verdict (a rail's budget uses only
+its own return). Each job's return is a linear network, so the rises add: the returns' potentials are summed (each
+resampled by bilinear interpolation onto the **finest** grid among the included jobs) and `j_a_per_mm` is recomputed
+from the summed potential with the solver's face-flux formula (without its extra conductance correction at pad
+edges, so J right next to a pad edge can differ slightly from a single solve). Every rail's own source reference pads
+are the 0 V of its own solve.
+
+- `included`: the rail nets combined, in the order of `job_ids`. `skipped`: `{rail, reason}` for each job left out: its
+  return was not solved (the reason carries `return_error`), it belongs to another board, it returns through a
+  different net than the first included job (rails on different reference nets are never combined), it was solved at a
+  different copper temperature, or its rail is already included. With nothing to combine: `included: []`, `grid: null`.
+- `load_rise_v`: per load ref of every included rail, the worst combined rise at its pads on the reference net, V.
+- `findings`: `GND-RISE-COMBINED` (severity `warn`, prefix `GND`) for each load of each included rail whose combined
+  rise exceeds 50 % of that rail's budget (`voltage * budget_pct / 100` of the job's rail settings). It appears only
+  here, never in `dc.result` / `pdn.run` findings, and the verdict and its warning count ignore it.
 
 `report.export.verdict` with `"rail+return"`: the DC check is the total per load; if the return was not solved the
 verdict is `NOT SIGNED OFF` with the reason `GND return not solved: <return_error>` (or `FAIL` if something fails,

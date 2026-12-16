@@ -30,7 +30,7 @@ F_MID_MAX = 50e6  # above: mounting inductance and plane spreading set |Z|
 SPREADING_SHARE = 0.5  # |Z_cavity| at the failing frequency from this share of Z_target on: name spreading as a lever
 _SEV = ["fail", "warn", "info"]
 _PREFIX = {"DC-DROP": "IR", "DC-BAND": "IR", "GND-RISE": "IR", "VIA-CURRENT": "VIA", "PDN-TARGET": "PDN", "PDN-FMAX": "PDN",
-           "PDN-CAVITY": "PDN", "MODEL-UNCONFIRMED": "MODEL"}
+           "PDN-CAVITY": "PDN", "MODEL-UNCONFIRMED": "MODEL", "GND-RISE-COMBINED": "GND"}
 _PREFIXES = [(1e9, "G"), (1e6, "M"), (1e3, "k"), (1.0, ""), (1e-3, "m"), (1e-6, "µ"), (1e-9, "n"), (1e-12, "p")]
 
 
@@ -38,7 +38,7 @@ _PREFIXES = [(1e9, "G"), (1e6, "M"), (1e3, "k"), (1.0, ""), (1e-3, "m"), (1e-6, 
 class Finding:
     id: str  # "IR-001", "PDN-001", ...: rule prefix + running number per result
     severity: str  # "fail" | "warn" | "info"
-    rule: str  # "DC-DROP" | "DC-BAND" | "GND-RISE" | "VIA-CURRENT" | "PDN-TARGET" | "PDN-FMAX" | "PDN-CAVITY" | "MODEL-UNCONFIRMED"
+    rule: str  # "DC-DROP" | "DC-BAND" | "GND-RISE" | "GND-RISE-COMBINED" | "VIA-CURRENT" | "PDN-TARGET" | "PDN-FMAX" | "PDN-CAVITY" | "MODEL-UNCONFIRMED"
     title: str
     why: str
     fix: str
@@ -232,6 +232,32 @@ def _gnd_rise(board: Board, spec: RailSpec, r: DcResult, ret: ReturnResult,
                          eng(total, "V"), eng(budget, "V"), net=spec.ref_net, layer=hot[0] if hot else None,
                          at_mm=(pad.center[0] * MM, pad.center[1] * MM) if pad else None))
     return out
+
+
+COMBINED_SHARE = 0.5  # GND-RISE-COMBINED from this share of the rail's budget
+
+
+def gnd_combined_findings(board: Board, ref_net: str, rails: list[dict], load_rise_v: dict[str, float]) -> list[Finding]:
+    """GND-RISE-COMBINED (warn) for each load of each rail in `rails` ({"rail", "budget_v", "loads": [ref]}) whose
+    combined rise from all included rails is above COMBINED_SHARE of that rail's budget. Information only: it is
+    returned by dc.gnd_combined and is never part of a rail's findings or verdict."""
+    items = []
+    for r in rails:
+        budget = r["budget_v"]
+        for ref in r["loads"]:
+            rise = load_rise_v.get(ref)
+            if rise is None or not math.isfinite(rise) or rise <= COMBINED_SHARE * budget:
+                continue
+            pad = next((p for p in board.pads if p.ref == ref and p.net == ref_net), None)
+            why = (f"With every included rail drawing its current at once, {ref} sees {eng(rise, 'V')} of {ref_net} "
+                   f"rise, {rise / budget * 100:.0f} % of the {eng(budget, 'V')} budget of rail {r['rail']}. This is "
+                   f"for information: the rail's own budget counts only its own return.")
+            fix = (f"If these rails really load together, add {ref_net} vias near {ref} / widen the shared "
+                   f"{ref_net} path.")
+            items.append(_make("GND-RISE-COMBINED", "warn", f"Combined {ref_net} rise at {ref} is high", why, fix,
+                               eng(rise, "V"), eng(COMBINED_SHARE * budget, "V"), net=ref_net,
+                               at_mm=(pad.center[0] * MM, pad.center[1] * MM) if pad else None))
+    return _finish(items)
 
 
 def _via_current(board: Board, vias, tag: str = "") -> list[tuple[str, Finding]]:

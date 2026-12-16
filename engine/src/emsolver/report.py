@@ -90,6 +90,7 @@ def verdict(findings: list[Finding], dc: DcResult, pdn: PdnResult, status: str, 
     (the app's rule, R27/R65: an automatic classification is not a sign-off). With budget_mode "rail+return" the DC
     check is every load's rail drop + own GND rise (`load_total_v`) against the budget; without a return result it is
     not evaluated and the reason says why (`return_error`): never a silent fallback to the rail drop alone."""
+    findings = [f for f in findings if f.rule != "GND-RISE-COMBINED"]  # information only, never in a verdict
     fails = [f for f in findings if f.severity == "fail"]
     pdn_fail = [f for f in findings if f.rule in ("PDN-TARGET", "PDN-FMAX")]
     passed = budget_passed(dc, budget_mode, load_total_v)
@@ -134,7 +135,7 @@ def verdict(findings: list[Finding], dc: DcResult, pdn: PdnResult, status: str, 
 def verdict_label(word: str, findings: list[Finding]) -> str:
     """The verdict as the report and the app show it: a PASS with warn findings (VIA-CURRENT, DC-BAND, ...) reads
     `PASS · N warnings`, so a pass with something to look at never reads like a clean one."""
-    n = sum(1 for f in findings if f.severity == "warn")
+    n = sum(1 for f in findings if f.severity == "warn" and f.rule != "GND-RISE-COMBINED")
     return f"{word} · {n} warning{'s' if n != 1 else ''}" if word == "PASS" and n else word
 
 

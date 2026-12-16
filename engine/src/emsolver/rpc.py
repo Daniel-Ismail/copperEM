@@ -30,7 +30,8 @@ from shapely.ops import unary_union
 from . import __version__
 from .classify import classify
 from .dc import DcSetupError
-from .findings import RAIL_RETURN, budget_mode, budget_passed, dc_findings, load_totals, pdn_findings, segment_limits_a
+from .findings import (RAIL_RETURN, budget_mode, budget_passed, dc_findings, gnd_combined_findings, load_totals,
+                       pdn_findings, segment_limits_a)
 from .arcs import arc_points
 from .geometry import layer_copper, pad_polygon
 from .io.kicad import KicadFormatError, load_kicad_pcb
@@ -42,6 +43,7 @@ from .pipeline import DEFAULT_VRM, apply_decap_overrides, check_spec, rail_of
 from .report import assess, render_report
 from .project import (ProjectError, RailSpec, board_ref, load_project, project_to_dict, rail_spec_from_dict,
                       save_project)
+from .dc.combined import combine_returns
 from .dc.return_net import ReturnResult, run_return
 from .dc.run import DcResult, run_dc
 from .pdn import Decap, Vrm
@@ -413,6 +415,50 @@ class Server:
                 "return_error": job.return_error,
                 "budget_mode": job.budget_mode,
                 "load_total_v": job.load_total_v}
+
+    def m_dc_gnd_combined(self, params: dict) -> dict:
+        """Combined GND rise of the returns of several kept DC jobs (information only, never in a verdict)."""
+        b = self.board(params)
+        job_ids = _need(params, "job_ids", list)
+        picked: list[tuple[str, dict, _DcJob]] = []  # (job_id, rail settings, job) of the jobs that can be combined
+        skipped: list[dict] = []
+        for job_id in dict.fromkeys(job_ids):
+            if not isinstance(job_id, str):
+                raise RpcError(INVALID_PARAMS, "parameter 'job_ids' must hold strings")
+            with self.jobs_lock:
+                fut, meta = self.jobs.get(job_id), self.job_meta.get(job_id)
+                if fut is None and job_id in self.gone:
+                    raise RpcError(RESULT_GONE, f"job {job_id!r}: result no longer available; run again")
+            if fut is None:
+                raise RpcError(INVALID_PARAMS, f"unknown job_id {job_id!r}")
+            job: _DcJob = fut.result()
+            self._used(job_id)
+            settings = meta[1] if meta else {}
+            rail = settings.get("net", job_id)
+            if meta and meta[0] != params["board_id"]:
+                skipped.append({"rail": rail, "reason": "the job belongs to another board"})
+            elif job.ret is None:
+                skipped.append({"rail": rail, "reason": f"no GND return result: {job.return_error or 'not solved'}"})
+            elif picked and job.ret.net != picked[0][2].ret.net:
+                skipped.append({"rail": rail, "reason": f"returns through '{job.ret.net}', not '{picked[0][2].ret.net}': "
+                                                        "rails on different reference nets are not combined"})
+            elif picked and settings.get("temp_c") != picked[0][1].get("temp_c"):
+                skipped.append({"rail": rail, "reason": "solved at a different copper temperature than the first job"})
+            elif any(p[1].get("net") == rail for p in picked):
+                skipped.append({"rail": rail, "reason": "the same rail is already included (one job per rail)"})
+            else:
+                picked.append((job_id, settings, job))
+        if not picked:
+            return {"included": [], "skipped": skipped, "load_rise_v": {}, "grid": None, "j_a_per_mm": [],
+                    "findings": []}
+        rails = [p[1].get("net", p[0]) for p in picked]
+        comb = combine_returns({r: p[2].ret for r, p in zip(rails, picked)}, b, picked[0][1].get("temp_c", 20.0))
+        ref_net = picked[0][2].ret.net
+        budgets = [{"rail": r, "budget_v": p[1]["voltage"] * p[1]["budget_pct"] / 100, "loads": list(p[2].ret.load_rise_v)}
+                   for r, p in zip(rails, picked)] if all("voltage" in p[1] for p in picked) else []
+        findings = [f.to_dict() for f in gnd_combined_findings(b, ref_net, budgets, comb.load_rise_v)]
+        return {"included": comb.included, "skipped": skipped, "load_rise_v": comb.load_rise_v, "grid": _grid(comb),
+                "j_a_per_mm": [_b64(j * 1e-3) for j in comb.j], "findings": findings}
 
     def _pdn(self, b: Board, spec: RailSpec) -> tuple[PdnResult, list[Decap]]:
         decaps, vrm = _pdn_models(b, spec)
