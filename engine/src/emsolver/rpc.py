@@ -564,7 +564,7 @@ class Server:
                 picked.append(snap)
         if not picked:
             return {"included": [], "skipped": skipped, "load_rise_v": {}, "grid": None, "j_a_per_mm": [],
-                    "rise_mv": [], "ref_part": None, "findings": []}
+                    "rise_mv": [], "ref_part": None, "vias": [], "findings": []}
         with self.boards_lock:  # a combined rail counts as used: its kept return moves to the back of the LRU
             for p in picked:
                 key = (bid, p.settings["net"])
@@ -578,6 +578,8 @@ class Server:
         return {"included": comb.included, "skipped": skipped, "load_rise_v": comb.load_rise_v, "grid": _grid(comb),
                 "j_a_per_mm": [_b64(j * 1e-3) for j in comb.j],
                 "rise_mv": [_b64(r * 1e3) for r in comb.rise], "ref_part": comb.ref_part,
+                "vias": [{"name": v.name, "from_layer": v.from_layer, "to_layer": v.to_layer, "current_a": v.current,
+                          "connected": v.connected} for v in comb.vias],
                 "findings": findings}
 
     def _pdn(self, b: Board, spec: RailSpec) -> tuple[PdnResult, list[Decap]]:

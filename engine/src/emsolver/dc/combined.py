@@ -10,19 +10,20 @@ equipotential terminal), so the superposition is exact only while a source's ref
 close together); pads of one source spread far apart are shorted in every solve.
 
 The current density adds by its signed components (the solver's own face currents, terminal-edge correction
-included, DcSolution.jx / jy), resampled the same way; |J| is taken after the sum. Nothing here enters a rail's
+included, DcSolution.jx / jy), resampled the same way; |J| is taken after the sum. Via segment currents add the same
+way (signed, in the physical return direction), segment by segment (via name and layer pair). Nothing here enters a rail's
 budget or verdict (a rail's budget uses only its own return).
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
 from ..model import Board
 from .grid import LayerGrid
-from .network import _pad_cells
+from .network import ViaSegment, _pad_cells
 from .return_net import ReturnResult
 
 
@@ -34,6 +35,9 @@ class Combined:
     included: list[str]  # the rails (keys of the input) that were combined, in input order
     rise: list[np.ndarray]  # per layer (ny, nx): combined rise above `ref_part`'s source pads, V; NaN off copper
     ref_part: str  # the first included rail's source: the 0 V of `rise`
+    # per via segment found in every included return: the sum of their currents (A, physical return direction);
+    # connected if any return has it connected
+    vias: list[ViaSegment] = field(default_factory=list)
 
     @property
     def grid(self) -> LayerGrid:
@@ -42,13 +46,14 @@ class Combined:
 
 def compact(res: ReturnResult) -> ReturnResult:
     """`res` with only what combine_returns reads: node potentials, node index, grid geometry, jx / jy, and the
-    terminals (net, source, loads). The |J| map, via results and cell coverage / face arrays are dropped; node ids
+    terminals (net, source, loads) and via segment results (small). The |J| map and cell coverage / face arrays are
+    dropped; node ids
     are stored as int32 and v / jx / jy as float32 (about half the bytes: relative error ~1e-7, far below the
     3-4 digits shown; a return's source is 0 V, so v is the rise itself, not a small difference of large values)."""
     s = res.dc.solution
     grids = [LayerGrid(g.layer, g.x0, g.y0, g.h, g.nx, g.ny, np.zeros((0, 0), np.float32)) for g in s.grids]
     f32 = [np.asarray(a, np.float32) for a in (*s.jx, *s.jy)]
-    sol = replace(s, grids=grids, j=[], via_currents=np.zeros(0), vias=[], warnings=[],
+    sol = replace(s, grids=grids, j=[], via_currents=np.zeros(0), warnings=[],
                   v=np.asarray(s.v, np.float32), node_index=np.asarray(s.node_index, np.int32),
                   jx=f32[:len(s.jx)], jy=f32[len(s.jx):])
     return replace(res, dc=replace(res.dc, solution=sol, warnings=[], history=[]))
@@ -148,4 +153,16 @@ def combine_returns(results: dict[str, ReturnResult], board: Board) -> Combined:
                 loads[ref] = max(loads.get(ref, -np.inf), max(pads) - src0[name])
     first = next(iter(results))
     rise = [p - src0[first] for p in phi]
-    return Combined(loads, fs.grids, j, list(results), rise, results[first].source_ref)
+    return Combined(loads, fs.grids, j, list(results), rise, results[first].source_ref, _sum_vias(results))
+
+
+def _sum_vias(results: dict[str, ReturnResult]) -> list[ViaSegment]:
+    """Per via segment (name, from, to) found in every return of `results`: the summed current, in the first
+    return's segment order. A segment missing from any return is left out: its sum would not be known."""
+    per = [{(v.name, v.from_layer, v.to_layer): v for v in r.dc.solution.vias} for r in results.values()]
+    out = []
+    for key, v in per[0].items():
+        parts = [p.get(key) for p in per]
+        if all(x is not None for x in parts):
+            out.append(replace(v, current=float(sum(x.current for x in parts)), connected=any(x.connected for x in parts)))
+    return out

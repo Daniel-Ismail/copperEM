@@ -171,6 +171,8 @@ def test_rpc_skipped_rail_named(monkeypatch, tmp_path):
     out = srv.m_dc_gnd_combined({"board_id": bid, "job_ids": [good, foreign]})
     assert out["included"] == ["+0V85_CORE"]
     assert [s["reason"] for s in out["skipped"]] == ["the job belongs to another board"]
+    own_vias = {(v["name"], v["from_layer"], v["to_layer"]): v["current_a"] for v in own["vias"]}
+    assert own_vias and {(v["name"], v["from_layer"], v["to_layer"]): v["current_a"] for v in out["vias"]} == own_vias
     assert out["load_rise_v"]["U1"] == pytest.approx(own["load_rise_v"]["U1"], rel=0.02)  # one rail: its own return
     assert out["grid"]["layers"] and len(out["j_a_per_mm"]) == len(out["grid"]["layers"])
     # U5's GND pad is on an unfilled zone: the return cannot be solved, the rail can
@@ -340,3 +342,24 @@ def test_rpc_never_fetched_transient_jobs_are_bounded(monkeypatch):
             srv.m_dc_result({"job_id": tmp[0]})
         assert getattr(e.value, "code", None) == 1004
         assert srv.m_dc_result({"job_id": tmp[2]})["load_drops"]["U1"] > 0
+
+
+def test_combined_via_currents_add_per_segment():
+    """Final review I5: via currents are linear like jx / jy: the combined return's via segments are the sum of the
+    rails' (physical return direction); a segment missing from any included rail is left out (its sum is unknown)."""
+    from emsolver.dc.combined import compact
+    from emsolver.dc.network import ViaSegment
+    b, ra, rb = _returns()
+
+    def seg(name, cur, a="F.Cu", z="B.Cu", conn=True):
+        return ViaSegment(name, 1e-3, 2e-3, "N", a, z, cur, conn)
+
+    def with_vias(r, vias):
+        return replace(r, dc=replace(r.dc, solution=replace(r.dc.solution, vias=vias)))
+    ra = with_vias(ra, [seg("via 0", 0.5), seg("via 1", -0.25), seg("via 2", 0.0, conn=False), seg("via 9", 1.0)])
+    rb = with_vias(rb, [seg("via 0", 1.5), seg("via 1", 1.0), seg("via 2", 0.0, conn=False)])
+    assert compact(ra).dc.solution.vias == ra.dc.solution.vias  # kept in the snapshot
+    c = combine_returns({"A": ra, "B": rb}, b)
+    got = {(v.name, v.from_layer, v.to_layer): (v.current, v.connected) for v in c.vias}
+    assert got == {("via 0", "F.Cu", "B.Cu"): (2.0, True), ("via 1", "F.Cu", "B.Cu"): (0.75, True),
+                   ("via 2", "F.Cu", "B.Cu"): (0.0, False)}
