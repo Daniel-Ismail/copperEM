@@ -8,7 +8,7 @@ from .dc import Rail, Terminal, run_dc
 from .dc.run import DcResult, check_rail
 from .model import Board
 from .pdn import Decap, Vrm, detect_decaps, run_pdn
-from .pdn.decap_detect import decaps_with_mounting
+from .pdn.decap_detect import decaps_with_mounting, override_confirmed
 from .pdn.run import PdnResult, check_pdn
 from .project import ProjectError, RailSpec
 
@@ -27,15 +27,19 @@ def apply_decap_overrides(detected: list[Decap], overrides: list[dict]) -> list[
 
     Confirmation is per field: an override confirms only the model fields it gives (c, esr, esl,
     derate), and only when its source is confirmed. A group (or new bank) is confirmed when none
-    of the four is left unconfirmed; a new bank without a derate keeps the default 1.0 unconfirmed."""
+    of the four is left unconfirmed; a new bank without a derate keeps the default 1.0 unconfirmed. esl_body_h
+    (body ESL) is not applied here: decaps_with_mounting uses it with the switch computed_mount_l, and an override
+    that gives nothing else is skipped, so with the switch off it changes nothing."""
     by_name = {d.name: d for d in detected}
     order = [d.name for d in detected]
     for o in overrides:
         name = o.get("name")
         if not isinstance(name, str):
             raise ProjectError("each [[rail.decap]] needs a 'name'")
+        if name in by_name and "esl_body_h" in o and not any(k in o for k in _DECAP_FIELDS):
+            continue  # only a body ESL: decaps_with_mounting applies it with the switch on, ignored with it off
         src = str(o.get("source", "user"))
-        ok = bool(o.get("confirmed", src in ("user", "vendor", "datasheet")))
+        ok = override_confirmed(o)
         changes = {attr: (int(o[k]) if attr == "n" else float(o[k])) for k, attr in _DECAP_FIELDS.items() if k in o}
         given = {attr for attr in changes if attr in _MODEL_FIELDS}
         if name in by_name:

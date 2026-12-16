@@ -550,8 +550,8 @@ def _hf_fix(r: PdnResult, spec: RailSpec, f: float) -> str:
         below = (f"; below its series resonance ({eng(srf, 'Hz')}), so capacitive here"
                  if srf is not None and srf > f else "")
         esl_fields = ("esl", "esl_body", "mount")
-        unconf = (" (unconfirmed)" if not top.confirmed and any(f in (top.unconfirmed_fields or ("esl",))
-                                                                for f in esl_fields) else "")
+        unconf = (" (unconfirmed)" if not top.confirmed and any(k in (top.unconfirmed_fields or ("esl",))
+                                                                for k in esl_fields) else "")
         text += (f" Capacitor mounting inductance: the lumped network (VRM, capacitors, plane capacitance) gives "
                  f"{eng(abs(zl), 'Ω')} ({_inductive(zl, w)}); of the capacitors {top.name} carries the largest "
                  f"share ({top.n} × {eng(top.esl, 'H')} ESL including mounting{_split_note(top)}{unconf}, "
@@ -622,10 +622,11 @@ _LOOP_FIX = {"escape length": "move the via into or next to the pad (via-in-pad,
 
 def _loop_findings(spec: RailSpec, r: PdnResult) -> list[tuple[str, Finding]]:
     """DECAP-LOOP-HIGH: a part whose computed mounting L is over 2x the best (lowest) computed part of its group.
-    Parts that fell back to the flat default have no computed L and are neither judged nor the best."""
+    Parts that fell back to the flat default have no computed L and are neither judged nor the best; parts whose
+    computed L the PDN does not use (used_in_pdn False: the group's total ESL is given) are skipped."""
     groups: dict[str, list[dict]] = {}
     for m in r.mounts:
-        if m.get("mount_h") is not None:
+        if m.get("mount_h") is not None and m.get("used_in_pdn", True):
             groups.setdefault(m["group"], []).append(m)
     items = []
     for group, ms in groups.items():

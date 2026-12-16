@@ -122,3 +122,24 @@ def test_old_project_saves_byte_identical(tmp_path):
     d = project_to_dict(p)
     save_project(tmp_path / "b.toml", d["board"], d["rails"], d["overrides"], view3d=d["view3d"])
     assert (tmp_path / "b.toml").read_bytes() == (tmp_path / "a.toml").read_bytes()
+
+
+def _with_body_esl(d, value):
+    rail = d["rails"][0]
+    return [dict(rail, decap=[dict(o, esl_body_h=value) for o in rail["decap"]])]
+
+
+def test_esl_body_override_round_trips(tmp_path):
+    d = project_to_dict(load_project(DEMO_PROJECT))
+    _save_demo(tmp_path, "x.toml", _with_body_esl(d, 3.5e-10))
+    q = load_project(tmp_path / "x.toml")
+    assert q.rails[0].decap_overrides[0]["esl_body_h"] == 3.5e-10
+    assert project_to_dict(q)["rails"][0]["decap"][0]["esl_body_h"] == 3.5e-10
+
+
+@pytest.mark.parametrize("val", [0.0, -1e-10, float("nan"), float("inf"), "0.3n", True])
+def test_esl_body_override_must_be_positive_finite(tmp_path, val):
+    d = project_to_dict(load_project(DEMO_PROJECT))
+    with pytest.raises(ProjectError, match=r"C10 group 22uF 0603.*esl_body_h"):
+        _save_demo(tmp_path, "x.toml", _with_body_esl(d, val))
+    assert not (tmp_path / "x.toml").exists()

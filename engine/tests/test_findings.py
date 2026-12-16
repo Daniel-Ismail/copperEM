@@ -551,6 +551,14 @@ def test_decap_loop_high_finding(demo_spec, demo_pdn):
     assert not [x for x in pdn_findings(demo_spec, r) if x.rule == "DECAP-LOOP-HIGH"]
 
 
+def test_decap_loop_high_skips_parts_not_used_in_the_pdn(demo_spec, demo_pdn):
+    """A group whose total ESL the project gives (esl_h) does not use its computed mounts: no DECAP-LOOP-HIGH."""
+    spec = replace(demo_spec, computed_mount_l=True)
+    g = "C30 group 100nF 0201"
+    mounts = [dict(_mount("C30", g, 0.3e-9), used_in_pdn=False), dict(_mount("C32", g, 0.9e-9), used_in_pdn=False)]
+    assert not [x for x in pdn_findings(spec, replace(demo_pdn, mounts=mounts)) if x.rule == "DECAP-LOOP-HIGH"]
+
+
 def test_plane_not_adjacent_finding(demo_spec, demo_pdn):
     spec = replace(demo_spec, computed_mount_l=True)
     assert not [x for x in pdn_findings(spec, demo_pdn) if x.rule == "PLANE-NOT-ADJACENT"]  # In2/In1: adjacent

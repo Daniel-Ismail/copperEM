@@ -87,13 +87,21 @@ def plane_layers(board: Board, net: str, ref_net: str) -> tuple[str, str] | None
 
 def find_plane(board: Board, net: str, ref_net: str, port_ref: str) -> tuple[CavityPlane | None, list[str]]:
     """Rectangular cavity for the rail's largest fill and the nearest reference-net fill."""
+    plane, warnings, _ = find_plane_and_layers(board, net, ref_net, port_ref)
+    return plane, warnings
+
+
+def find_plane_and_layers(board: Board, net: str, ref_net: str, port_ref: str
+                          ) -> tuple[CavityPlane | None, list[str], tuple[str, str] | None]:
+    """find_plane plus the (rail plane layer, reference plane layer) of the cavity (plane_layers), or None with no
+    cavity: one pass over the zones."""
     warnings: list[str] = []
     plane_zone, ref_zone = _plane_zones(board, net, ref_net)
     if plane_zone is None:
-        return None, [Note(f"no plane found for {net}: cavity model skipped (lumped model only)", UNVALIDATED)]
+        return None, [Note(f"no plane found for {net}: cavity model skipped (lumped model only)", UNVALIDATED)], None
     if ref_zone is None:
         return None, [Note(f"no plane found for {ref_net} next to {net}: cavity model skipped (lumped model only)",
-                           UNVALIDATED)]
+                           UNVALIDATED)], None
     st = board.stackup
     li = st.index(plane_zone.layer)
     lj = st.index(ref_zone.layer)
@@ -121,8 +129,8 @@ def find_plane(board: Board, net: str, ref_net: str, port_ref: str) -> tuple[Cav
         cx, cy, ext = (x0 + x1) / 2, (y0 + y1) / 2, 1e-3
     port = (float(np.clip(cx - x0, 0, a)), float(np.clip(cy - y0, 0, b)))
     t_cu = min(st.layer(plane_zone.layer).thickness, st.layer(ref_zone.layer).thickness)
-    return CavityPlane(float(a), float(b), float(d), float(eps), float(tan_d), port, ext, float(area), t_cu,
-                       (float(x0), float(y0))), warnings
+    return (CavityPlane(float(a), float(b), float(d), float(eps), float(tan_d), port, ext, float(area), t_cu,
+                        (float(x0), float(y0))), warnings, (plane_zone.layer, ref_zone.layer))
 
 
 def check_pdn(board: Board, net: str, ref_net: str, port_ref: str) -> None:
@@ -221,7 +229,7 @@ def run_pdn(board: Board, net: str, ref_net: str, port_ref: str, decaps: list[De
     computed_mount_l); None (switch off) leaves the result as before."""
     check_pdn(board, net, ref_net, port_ref)
     f = np.logspace(5, 9, 321) if f is None else np.unique(np.asarray(f, dtype=np.float64))
-    plane, warnings = find_plane(board, net, ref_net, port_ref)
+    plane, warnings, layers = find_plane_and_layers(board, net, ref_net, port_ref)
     z_target = v_rail * ripple / load_step
     f, zc, corners = _refine_peaks(f, *_sweep(f, decaps, vrm, plane), decaps, vrm, plane)
     z = np.abs(zc)
@@ -235,7 +243,6 @@ def run_pdn(board: Board, net: str, ref_net: str, port_ref: str, decaps: list[De
     unconfirmed = [d.name for d in decaps if not d.confirmed]
     if vrm.source in ("default", "ai_extracted"):
         unconfirmed.append("VRM model")
-    layers = plane_layers(board, net, ref_net) if plane is not None else None
     adjacent = None if layers is None else abs(board.stackup.index(layers[0]) - board.stackup.index(layers[1])) == 1
     validated = None
     if mounts is not None:

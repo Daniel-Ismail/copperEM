@@ -76,9 +76,15 @@ _AUTO = object()
 
 
 def _coincide(g) -> bool:
-    """A rail target and a return target on top of each other (a net-to-net short, a DRC violation): the via pair
-    has no loop, its closed form gives 0."""
-    return any(math.hypot(a[0] - b[0], a[1] - b[1]) <= max(a[2], b[2]) for a in g.rail.targets_m for b in g.ret.targets_m)
+    """A rail target and a return target that touch or overlap (centres no further apart than r_a + r_b: a net-to-net
+    short, a DRC violation): the via pair has no real loop, its closed form gives ~0 or nonsense."""
+    return any(math.hypot(a[0] - b[0], a[1] - b[1]) <= a[2] + b[2] for a in g.rail.targets_m for b in g.ret.targets_m)
+
+
+def override_confirmed(o: dict) -> bool:
+    """Whether a [[rail.decap]] override's values count as confirmed: its `confirmed` key, else its source (default
+    "user") is user, vendor or datasheet. The rule for every override field (c_f, esr_ohm, esl_h, derate, esl_body_h)."""
+    return bool(o.get("confirmed", str(o.get("source", "user")) in ("user", "vendor", "datasheet")))
 
 
 def mount_record(board: Board, ref: str, net: str, ref_net: str, layers: tuple[str, str] | None,
@@ -125,12 +131,16 @@ def _ph(h: float) -> str:
 def decaps_with_mounting(board: Board, spec, decaps: list[Decap]) -> tuple[list[Decap], list[dict], list[str]]:
     """With spec.computed_mount_l: (decaps with split ESL, mount records, warnings); otherwise (decaps, [], []).
 
-    Each detected group gets esl_body = the package table (an unconfirmed default) and mounts = the computed mounting
-    L per part; a part whose L cannot be computed (no plane pair, not locally connected, coincident vias) gets the
-    flat MOUNTING_L with a warning. unconfirmed_fields has esl_body and mount in place of esl; mount is unconfirmed
-    while mount_l_validated() is False or any part of the group fell back. A project override that gives a total
-    ESL (esl_h) wins: the group keeps it and no mounts (its records stay, used_in_pdn False, for comparison); one that
-    gives only C, ESR, derate or n keeps the computed mounts. Banks added by overrides (no refs) are unchanged."""
+    Each detected group gets esl_body = the project's body-ESL override (esl_body_h) when given, else the package
+    table (an unconfirmed default), and mounts = the computed mounting L per part; a part whose L cannot be computed
+    (no plane pair, not locally connected, coincident vias) gets the flat MOUNTING_L with a warning.
+    unconfirmed_fields has esl_body and mount in place of esl; esl_body is confirmed only by an esl_body_h override
+    whose source is confirmed (override_confirmed); mount is unconfirmed while mount_l_validated() is False or any part
+    of the group fell back. A project override that gives a total ESL (esl_h) wins, also over esl_body_h: the group
+    keeps it and no mounts (its records stay, used_in_pdn False, for comparison); one that gives only C, ESR, derate,
+    esl_body_h or n keeps the computed mounts. An n other than the parts on the board gives every part the group's
+    mean mount: those records get used_in_pdn True and mean_of_group True. Banks added by overrides (no refs) are
+    unchanged."""
     if not spec.computed_mount_l:
         return decaps, [], []
     layers = plane_layers(board, spec.net, spec.ref_net)
@@ -141,6 +151,8 @@ def decaps_with_mounting(board: Board, spec, decaps: list[Decap]) -> tuple[list[
     if not ok:
         warnings.append(Note(f"computed mounting L unconfirmed: its validation cases fail: {why}", CAUTION))
     total_esl = {o.get("name") for o in spec.decap_overrides if "esl_h" in o}
+    body_given = {o.get("name"): (float(o["esl_body_h"]), override_confirmed(o), str(o.get("source", "user")))
+                  for o in spec.decap_overrides if "esl_body_h" in o}
     out, fallbacks = [], []
     for d in decaps:
         if not d.refs or d.name in total_esl:
@@ -161,10 +173,12 @@ def decaps_with_mounting(board: Board, spec, decaps: list[Decap]) -> tuple[list[
             warnings.append(Note(f"{d.name}: n = {d.n} overrides the {len(ms)} parts on the board: each part gets "
                                  f"their mean mounting L, {_ph(mean)}", CAUTION))
             ms = [mean] * d.n
-        body = body_esl(board, d.refs[0])
-        fields = tuple(f for f in SPLIT_ORDER if f in d.unconfirmed_fields or f == "esl_body"
+            for ref in d.refs:
+                by_ref[ref].update(used_in_pdn=True, mean_of_group=True)
+        body, body_ok, src = body_given.get(d.name, (body_esl(board, d.refs[0]), False, d.source))
+        fields = tuple(f for f in SPLIT_ORDER if f in d.unconfirmed_fields or (f == "esl_body" and not body_ok)
                        or (f == "mount" and (not ok or fell_back)))
-        out.append(replace(d, esl=split_esl(body, tuple(ms)), esl_body=body, mounts=tuple(ms),
+        out.append(replace(d, esl=split_esl(body, tuple(ms)), esl_body=body, mounts=tuple(ms), source=src,
                            unconfirmed_fields=fields, confirmed=not fields))
     if layers is None and fallbacks:
         warnings.append(Note(f"mounting L: no plane pair for {spec.net}/{spec.ref_net}: flat default "

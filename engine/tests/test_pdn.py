@@ -1,15 +1,24 @@
+import dataclasses
+import io
+import json
 import math
 from pathlib import Path
 
 import numpy as np
 import pytest
 
+from emsolver import rpc
 from emsolver.constants import C0, EPS0
 from emsolver.io.kicad import load_kicad_pcb
-from emsolver.pdn import CavityPlane, Decap, Vrm, detect_decaps, parse_value, plane_capacitance, run_pdn, z_cavity, z_decap
+from emsolver.pdn import (CavityPlane, Decap, Vrm, decap_detect, detect_decaps, parse_value, plane_capacitance, run_pdn,
+                         z_cavity, z_decap)
+from emsolver.pdn.decap_detect import ESL_BY_PKG, MOUNTING_L, decaps_with_mounting, mount_dicts
 from emsolver.pdn.run import find_plane
+from emsolver.pipeline import apply_decap_overrides
+from emsolver.project import load_project
 
-DEMO_B = load_kicad_pcb(Path(__file__).resolve().parents[2] / "examples" / "demo" / "demo.kicad_pcb")
+ROOT = Path(__file__).resolve().parents[2]
+DEMO_B = load_kicad_pcb(ROOT / "examples" / "demo" / "demo.kicad_pcb")
 p_center_off_axis = CavityPlane(0.093, 0.034, 75e-6, 4.2, 0.02, (0.2 * 0.093, 0.3 * 0.034), 4e-3)
 
 
@@ -104,16 +113,6 @@ def test_m1_is_the_worst_point_of_the_first_band_over_target():
 
 
 # ---- split ESL: body + computed mounting L (spec 6.4; switch computed_mount_l) ---------------------------------
-import dataclasses  # noqa: E402
-import io  # noqa: E402
-import json  # noqa: E402
-
-from emsolver.pdn import decap_detect  # noqa: E402
-from emsolver.pdn.decap_detect import ESL_BY_PKG, MOUNTING_L, decaps_with_mounting, mount_dicts  # noqa: E402
-from emsolver.pipeline import apply_decap_overrides  # noqa: E402
-from emsolver.project import load_project  # noqa: E402
-
-ROOT = Path(__file__).resolve().parents[2]
 PDN_GOLDEN = ROOT / "engine" / "tests" / "data" / "demo_pdn_switch_off.golden.json"
 DEMO_P = load_project(ROOT / "examples" / "demo" / "demo.project.toml")
 NET = "+0V85_CORE"
@@ -128,16 +127,26 @@ def _split(spec=None, board=DEMO_B):
     return decaps_with_mounting(board, spec, apply_decap_overrides(detect_decaps(board, NET), spec.decap_overrides))
 
 
-def test_switch_off_pdn_bit_identical():
-    """Golden captured from the engine at main (365c56b) for examples/demo (see the fixture's _source)."""
-    from emsolver import rpc
+def _esl_body_on_every_group(rail: dict) -> dict:
+    """The rail with a body-ESL override (esl_body_h) on each detected group: ignored with the switch off."""
+    ov = [dict(o, esl_body_h=0.2e-9) for o in rail.get("decap", [])]
+    ov.append({"name": "C30 group 100nF 0201", "esl_body_h": 0.15e-9, "source": "datasheet"})
+    return dict(rail, decap=ov)
 
+
+@pytest.mark.parametrize("variant", ["as saved", "esl_body_h given"])
+def test_switch_off_pdn_bit_identical(variant):
+    """Golden captured from the engine at main (365c56b) for examples/demo (see the fixture's _source). With the
+    switch off a body-ESL override (esl_body_h) changes nothing."""
     golden = json.loads(PDN_GOLDEN.read_text())
+    assert {"share", "z_elem"} <= set(golden)
     s = rpc.Server(io.StringIO())
     try:
         p = s.m_project_open({"path": str(ROOT / "examples" / "demo" / "demo.project.toml")})
         rail = p["rails"][0]
         assert "computed_mount_l" not in rail  # an old project: switch off
+        if variant == "esl_body_h given":
+            rail = _esl_body_on_every_group(rail)
         r = json.loads(json.dumps(s.m_pdn_run({"board_id": p["board"]["board_id"], "rail": rail}),
                                   default=rpc._json_default))
     finally:
@@ -276,3 +285,68 @@ def test_pdn_run_reports_mounts_with_the_switch_on():
                 mounts=mounts, mount_warnings=warnings)
     assert r.mounts == mounts and r.mount_validated[0] is True
     assert r.plane_layers == ("In2.Cu", "In1.Cu") and r.plane_adjacent is True
+
+
+# ---- body-ESL override esl_body_h (controller ruling R7) ----------------------------------------------------------
+C30 = "C30 group 100nF 0201"
+
+
+def _with(*extra):
+    return _spec(computed_mount_l=True, decap_overrides=[*DEMO_P.rails[0].decap_overrides, *extra])
+
+
+def test_body_override_and_validated_mounts_confirm_the_group():
+    body = {"name": C30, "esl_body_h": 0.18e-9, "esr_ohm": 0.025, "derate": 0.9, "source": "datasheet"}
+    c10 = {**DEMO_P.rails[0].decap_overrides[0], "esl_body_h": 0.35e-9}
+    decaps, mounts, warnings = _split(_spec(computed_mount_l=True, decap_overrides=[c10, body]))
+    by = {d.name: d for d in decaps}
+    for name, b in ((C30, 0.18e-9), ("C10 group 22uF 0603", 0.35e-9)):
+        g = by[name]
+        assert g.esl_body == b and len(g.mounts) == g.n
+        assert g.unconfirmed_fields == () and g.confirmed is True
+    assert warnings == [] and all(m["used_in_pdn"] for m in mounts)
+    r = run_pdn(DEMO_B, NET, "GND", "U1", decaps, Vrm(0.5e-3, 0.8e-9, "user"), 0.85, 0.03, 3.0, 1e8,
+                mounts=mounts, mount_warnings=warnings)
+    assert r.unconfirmed == []  # nothing pending
+
+
+def test_body_override_with_an_unconfirmed_source_stays_pending():
+    decaps, _, _ = _split(_with({"name": C30, "esl_body_h": 0.18e-9, "source": "ai_extracted", "confirmed": False}))
+    g = {d.name: d for d in decaps}[C30]
+    assert g.esl_body == 0.18e-9 and "esl_body" in g.unconfirmed_fields and not g.confirmed
+
+
+def test_body_override_but_mount_validation_fails_leaves_mount_pending(monkeypatch):
+    monkeypatch.setattr(decap_detect, "mount_l_validated", lambda: (False, "case x: model 412 pH vs reference 310 pH"))
+    body = {"name": C30, "esl_body_h": 0.18e-9, "esr_ohm": 0.025, "derate": 0.9, "source": "datasheet"}
+    decaps, _, _ = _split(_with(body))
+    g = {d.name: d for d in decaps}[C30]
+    assert g.unconfirmed_fields == ("mount",) and not g.confirmed
+
+
+def test_total_esl_wins_over_body_override():
+    decaps, mounts, _ = _split(_with({"name": C30, "esl_h": 0.45e-9, "esl_body_h": 0.18e-9, "source": "datasheet"}))
+    g = {d.name: d for d in decaps}[C30]
+    assert g.esl == 0.45e-9 and g.mounts == () and g.esl_body is None
+    assert all(not m["used_in_pdn"] for m in mounts if m["group"] == C30)
+
+
+def test_count_override_marks_records_as_the_group_mean():
+    decaps, mounts, warnings = _split(_with({"name": C30, "n": 6}))
+    g = {d.name: d for d in decaps}[C30]
+    assert g.n == 6 and len(set(g.mounts)) == 1
+    mine = [m for m in mounts if m["group"] == C30]
+    assert len(mine) == 4 and all(m["used_in_pdn"] is True and m["mean_of_group"] is True for m in mine)
+    assert all("mean_of_group" not in m for m in mounts if m["group"] != C30)
+    assert any("mean mounting L" in w for w in warnings)
+
+
+def test_overlapping_barrels_coincide():
+    """Rail and return barrels that overlap (centres closer than r_a + r_b) are a short, not a tiny loop."""
+    from types import SimpleNamespace as NS
+
+    r = 0.15e-3
+    g = NS(rail=NS(targets_m=((0.0, 0.0, r),)), ret=NS(targets_m=((1.5 * r, 0.0, r),)))
+    assert decap_detect._coincide(g)
+    g.ret.targets_m = ((2.1 * r, 0.0, r),)
+    assert not decap_detect._coincide(g)

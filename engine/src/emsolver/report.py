@@ -320,7 +320,8 @@ def _model_sources(r: PdnResult) -> str:
                 {d.name for d in r.decaps if d.mounts}]
         out += _kv([
             ("Computed mounting L", f"{state}: {_e(why)}"),
-            ("Mounting L model", "ESL = body ESL (package table: an unconfirmed default) + mounting L computed per part "
+            ("Mounting L model", "ESL = body ESL (the project's esl_body_h when given, else the package table: an "
+                                 "unconfirmed default) + mounting L computed per part "
                                  "from the pads, escapes and vias to the plane pair; the parts of a group in parallel, each "
                                  f"with its own L. Not modelled: plane spreading from each decap to the load (every decap "
                                  f"is lumped at one node). Formula sources: {_e(FORMULA_SOURCES)}"),

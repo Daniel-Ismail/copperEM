@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import math
 import os
 import tomllib
 from dataclasses import dataclass, field
@@ -165,7 +166,22 @@ def rail_spec_from_dict(r: dict, i: int = 1) -> RailSpec:
         ripple_pct=_num(r, "ripple_pct", where, 3.0), budget_pct=_num(r, "budget_pct", where, 3.0),
         load_step_a=load_step, fmax_hz=_num(r, "fmax_hz", where, 100e6),
         temp_c=_num(r, "temp_c", where, 20.0), port_ref=_ref(r, "port", where, required=False) or sinks[0][0],
-        vrm=vrm, decap_overrides=list(r.get("decap", [])), **flags)
+        vrm=vrm, decap_overrides=_decap_overrides(r.get("decap", []), where), **flags)
+
+
+def _decap_overrides(raw, where: str) -> list[dict]:
+    """The [[rail.decap]] list, kept as written. esl_body_h (body ESL of one part, H; used only with the switch
+    computed_mount_l) must be a positive finite number."""
+    if not isinstance(raw, list):
+        raise ProjectError(f"{where}: 'decap' must be a list of tables")
+    for o in raw:
+        if isinstance(o, dict) and "esl_body_h" in o:
+            name = o.get("name", "?")
+            v = _num(o, "esl_body_h", f"{where} decap {name}")
+            if not (math.isfinite(v) and v > 0):
+                raise ProjectError(f"{where} decap {name}: 'esl_body_h' must be a positive finite inductance (H), "
+                                   f"got {o['esl_body_h']!r}")
+    return list(raw)
 
 
 def board_ref(board: Path, project_dir: Path) -> str:

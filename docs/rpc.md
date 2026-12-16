@@ -120,28 +120,41 @@ maximum of |Z| and of `z_hi` until the step there is 0.01 % in frequency, so its
 
 With `computed_mount_l` off or absent (projects saved before it) every number, warning and finding of `pdn.run` is
 exactly as before: each decap's `esl_body` is `null`, `mounts` is `[]` and the top-level `mounts` is `[]`. With it on,
-a detected group's ESL is split: `esl_body` is the package-table body ESL of one part (an unconfirmed default),
+a detected group's ESL is split: `esl_body` is the body ESL of one part: the project's `esl_body_h` override for the
+group when given (see below), else the package table (an unconfirmed default),
 `mounts` the mounting inductance (H) of each part in `refs` order, computed from its pads, escapes and vias to the
 plane pair (spec 6.4), and the group is evaluated as its `n` parts exactly in parallel, each
 `ESR + jw(esl_body + mounts[i]) + 1/(jwC derate)`. `esl` is then the effective per-part value,
-`n / sum(1 / (esl_body + mounts[i]))`. `unconfirmed_fields` lists `esl_body` and `mount` in place of `esl`: `mount` is
+`n / sum(1 / (esl_body + mounts[i]))`. `unconfirmed_fields` lists `esl_body` and `mount` in place of `esl`:
+`esl_body` is confirmed only by an `esl_body_h` override whose source counts as confirmed (the same rule as every
+override field: its `confirmed` key, else `source` user / vendor / datasheet, default user); `mount` is
 unconfirmed while the mounting-L validation cases fail (`mount_validated[0]` false) or when any part of the group fell
-back to the flat 0.3 nH default. A project override with a total `esl_h` wins: that group keeps its total ESL and
-`mounts: []`, and its parts' records stay in `mounts` with `used_in_pdn: false` for comparison. An override of only
-C, ESR, derate or n keeps the computed mounts (an `n` other than the parts on the board gives every part the mean).
-Banks added by the project (no `refs`) are unchanged.
+back to the flat 0.3 nH default. So a group with C from the board, confirmed ESR, derate and `esl_body_h`, and
+validated mounts with no fallback, is `confirmed`. A project override with a total `esl_h` wins (also over
+`esl_body_h`): that group keeps its total ESL, `esl_body: null` and `mounts: []`, and its parts' records stay in `mounts`
+with `used_in_pdn: false` for comparison. An override of only C, ESR, derate, `esl_body_h` or n keeps the computed
+mounts. An `n` other than the parts on the board gives every part the group's mean mount: those parts' records carry
+`used_in_pdn: true` and `mean_of_group: true` (their own `mount_h` is still the part's computed value). Banks added by
+the project (no `refs`) are unchanged.
+
+Body-ESL override: a `[[rail.decap]]` table (the rail's `decap` list over RPC) may give `esl_body_h` (H, a positive
+finite number; anything else is rejected by `project.open` / `project.save` / the rail check with -32602 naming the
+group), with `source` / `confirmed` as for the other override fields. It is used only with `computed_mount_l` on;
+with the switch off it is ignored and every result is as without it (an override that gives nothing but
+`esl_body_h` does not even change the group's `source`). It is kept on save as written.
 
 `<mount>`: `{ref, group, mount_h, surface_h, via_h, dominant, formula, path_mm: {rail: [[x, y, z]...], ret: [...]},
-error, used_in_pdn}`. Inductances in H (`mount_h = surface_h + via_h`), `dominant` is `"escape length"`, `"via count"`
+error, used_in_pdn, mean_of_group?}` (`mean_of_group: true` only as described above). Inductances in H (`mount_h = surface_h + via_h`), `dominant` is `"escape length"`, `"via count"`
 or `"depth"`, `formula` the closed form with its sources; `path_mm` the pad centre -> via -> plane polyline of each pad
 (mm, z down from the board top; `null` when no geometry was found). With `error` (`no plane pair for this rail`,
-`not locally connected: ...`, `rail and return vias coincide (short?)`, ...) the inductances are `null`, the part uses
+`not locally connected: ...`, `rail and return vias coincide (short?)`: a rail and a return via barrel touch or overlap, centres no further apart
+than the sum of their radii, ...) the inductances are `null`, the part uses
 the flat 0.3 nH default and a `caution` warning names it (one warning for the rail when it has no plane pair).
 `mount_validated` is `[ok, reason]` from the mounting-L self-check (it is reported with the switch off as well).
 
 New findings, only with `computed_mount_l` on (severity `warn`, prefix `PDN`):
 - `DECAP-LOOP-HIGH`: a part's computed mounting L is over 2 x the lowest computed part of its group (parts with an
-  `error` are neither judged nor the best; a group of one never triggers). `why` gives both values, the surface and
+  `error` or `used_in_pdn: false` are neither judged nor the best; a group of one never triggers). `why` gives both values, the surface and
   via parts and the dominant one; `fix` by the dominant part: move the via into or next to the pad, add a second via,
   or mount on the side nearer the plane pair. `at_mm` is the rail pad's centre.
 - `PLANE-NOT-ADJACENT`: another copper layer lies between the rail plane and its reference plane (`layer` is the rail
