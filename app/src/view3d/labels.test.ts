@@ -56,6 +56,11 @@ test('the top 5 vias by % of limit are labelled `via 41: 1.9 A (92 %)`, one labe
   expect(topViaLabels(inst, 2)).toHaveLength(2)
 })
 
+test('a near-zero via current reads "≈0 A", not "4e-13 A"', () => {
+  const l = topViaLabels([{ via: via('via 7', [0, 0]), segment: seg(4e-13, 2), pct: 2e-13 }])
+  expect(l[0].text).toBe('via 7: ≈0 A (0 %)')
+})
+
 test('flash: the instances over 100 % of their limit; none without currents', () => {
   const inst = [0.2, 1.01, 1, null, 3].map((pct, k) => ({ via: via(`via ${k}`, [k, 0]), segment: seg(1, 1), pct }))
   expect(flashIndices(inst)).toEqual([1, 4])

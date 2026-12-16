@@ -3,7 +3,7 @@ import { useShallow } from 'zustand/react/shallow'
 import { COLORMAPS, formatTick, scaleValues } from '../board/colormaps'
 import { Pending as PendingTag, Tag } from '../board/overlays/Tag'
 import type { DecapGroup, Finding, PdnResult } from '../engine/types'
-import { eng } from '../format'
+import { eng, engParts } from '../format'
 import { Section, useRail } from '../panels/common'
 import { fmtEng, nearestIndex } from '../plots/axes'
 import { ZPlot, bankColour } from '../plots/ZPlot'
@@ -73,8 +73,8 @@ function hRange(vs: readonly number[]): string {
   const lo = Math.min(...vs), hi = Math.max(...vs)
   const a = eng(lo, 'H'), b = eng(hi, 'H')
   if (a === b) return a
-  const ua = a.split(' ')[1], ub = b.split(' ')[1]
-  return ua === ub ? `${a.split(' ')[0]}–${b}` : `${a}–${b}`
+  const pa = engParts(lo, 'H'), pb = engParts(hi, 'H')
+  return pa.unit === pb.unit ? `${pa.num}–${b}` : `${a}–${b}`
 }
 
 /**

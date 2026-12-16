@@ -67,7 +67,9 @@ export interface ViaLabel {
   over: boolean
 }
 
-const amps = (a: number) => `${Number(Math.abs(a).toPrecision(2))} A`
+/** Below this |I| a via label reads `≈0 A` (solver round-off, e.g. 4e-13 A, is not a current worth a digit) */
+const NEAR_ZERO_A = 1e-6
+const amps = (a: number) => (Math.abs(a) < NEAR_ZERO_A ? '≈0 A' : `${Number(Math.abs(a).toPrecision(2))} A`)
 
 /** The `n` vias with the highest |I| / limit (their worst segment), `via 41: 1.9 A (92 %)`, highest first. */
 export function topViaLabels(instances: readonly ViaInstance[], n = 5): ViaLabel[] {
