@@ -1174,6 +1174,45 @@ describe('view3d slice', () => {
     expect(client.last('view3d.scene').params).toMatchObject({ rail: { net: 'VDD' }, dc_job_id: 'j1' })
   })
 
+  test('loadGndCombined adds every rail\'s current DC job once; the same jobs are not asked again', async () => {
+    const r2: Rail = { ...rail, net: 'DDR_DQ0' }
+    client.on('project.open', { path: '/p', board_path: '/b', board, rails: [rail, r2], overrides: {} })
+    await s.getState().openProject('/p')
+    await s.getState().loadGndCombined()
+    expect(client.count('dc.gnd_combined')).toBe(0)
+    expect(s.getState().view3d.combinedError).toMatch(/run DC/)
+    await s.getState().runDc() // VDD: j1
+    s.getState().setActiveRail(1)
+    await s.getState().runDc() // DDR_DQ0: j2
+    await s.getState().loadGndCombined()
+    expect(client.last('dc.gnd_combined').params).toEqual({ board_id: 'b1', job_ids: ['j1', 'j2'] })
+    expect(s.getState().view3d.combined?.included).toBeDefined()
+    expect(s.getState().view3d.combinedError).toBeUndefined()
+    await s.getState().loadGndCombined()
+    expect(client.count('dc.gnd_combined')).toBe(1)
+  })
+
+  test('Return "all rails" loads the combined return with the scene; a failure is kept as the reason', async () => {
+    await s.getState().openProject('/p/demo.project.toml')
+    await s.getState().runDc()
+    await s.getState().loadScene()
+    client.fail('dc.gnd_combined', -32602, 'no return result')
+    s.getState().setView3d({ returnMode: 'all' })
+    await vi.waitFor(() => expect(s.getState().view3d.combinedError).toBe('no return result'))
+    expect(s.getState().view3d.combined).toBeNull()
+  })
+
+  test('saveImage hands the PNG to the platform and logs where it went; without the capability it says so', async () => {
+    const png = new Blob([], { type: 'image/png' })
+    await s.getState().saveImage(png, 'VDD-3d.png')
+    expect(s.getState().log.at(-1)?.text).toMatch(/not available/)
+    const savePng = vi.fn(async () => '/out/VDD-3d.png')
+    s = createAppStore(client.asClient(), { ...platform, savePng })
+    await s.getState().saveImage(png, 'VDD-3d.png')
+    expect(savePng).toHaveBeenCalledWith(png, 'VDD-3d.png')
+    expect(s.getState().log.at(-1)?.text).toBe('3D view image saved: /out/VDD-3d.png')
+  })
+
   test('openRegionIn3d stores the box, shows the 3D tab and loads the scene', async () => {
     await s.getState().openProject('/p/demo.project.toml')
     s.getState().openRegionIn3d({ x0: 5, y0: 6, x1: 7, y1: 8 })

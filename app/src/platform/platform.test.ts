@@ -172,3 +172,27 @@ test('browser close guard: beforeunload asks only while dirty (I7)', () => {
   release()
   expect(fire()).toBe(false)
 })
+
+test('tauri savePng: the save dialog (PNG filter, .png added), then the shell writes the bytes; cancel writes nothing', async () => {
+  const png = new Blob([new Uint8Array([137, 80, 78, 71])], { type: 'image/png' })
+  save.mockResolvedValueOnce('/out/view')
+  expect(await tauriPlatform.savePng!(png, 'VDD-3d.png')).toBe('/out/view.png')
+  expect(save.mock.calls[0][0]).toMatchObject({ defaultPath: 'VDD-3d.png', filters: [{ name: 'PNG image', extensions: ['png'] }] })
+  expect(invoke).toHaveBeenCalledWith('save_png', { path: '/out/view.png', bytes: [137, 80, 78, 71] })
+  invoke.mockClear()
+  save.mockResolvedValueOnce(null)
+  expect(await tauriPlatform.savePng!(png, 'VDD-3d.png')).toBeNull()
+  expect(invoke).not.toHaveBeenCalled()
+  save.mockResolvedValueOnce('/ro/view.png')
+  invoke.mockImplementationOnce(async () => { throw '/ro/view.png: permission denied' })
+  await expect(tauriPlatform.savePng!(png, 'x.png')).rejects.toThrow('permission denied')
+})
+
+test('browser savePng downloads the image under its name', async () => {
+  const clicks: string[] = []
+  const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) { clicks.push(this.download) })
+  vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: () => 'blob:x', revokeObjectURL: vi.fn() }))
+  expect(await browserPlatform.savePng!(new Blob([], { type: 'image/png' }), 'VDD-3d.png')).toBe('VDD-3d.png')
+  expect(clicks).toEqual(['VDD-3d.png'])
+  click.mockRestore()
+})

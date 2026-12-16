@@ -110,7 +110,7 @@ export function buildMenus(m: MenuState, c: Commands, about: () => void): Menu[]
       { label: 'Net classification', radio: true, checked: m.tab === 'classification', onSelect: () => c.tab('classification') },
       { label: 'Board · DC IR drop', radio: true, checked: m.tab === 'board', onSelect: () => c.tab('board') },
       { label: 'PDN impedance', radio: true, checked: m.tab === 'pdn', onSelect: () => c.tab('pdn') },
-      { label: '3D fields', hint: 'M3' },
+      { label: '3D view', radio: true, checked: m.tab === 'view3d', onSelect: () => c.tab('view3d') },
       'separator',
       { label: 'Zoom to fit', shortcut: 'Home', onSelect: () => c.zoom('fit'), disabled: !m.hasProject },
       { label: 'Zoom in', shortcut: '+', onSelect: () => c.zoom('in'), disabled: !m.hasProject },

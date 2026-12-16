@@ -2,6 +2,7 @@ mod close;
 mod engine;
 #[cfg(test)]
 mod helper_line;
+mod image;
 #[cfg(windows)]
 mod job;
 mod notices;
@@ -47,6 +48,7 @@ pub fn run() {
             close::set_dirty,
             close::close_window,
             report::print_report,
+            image::save_png,
             notices::third_party_notices
         ])
         // The engine is not started here: the frontend starts it (`engine_start`) once its listeners are attached, so a

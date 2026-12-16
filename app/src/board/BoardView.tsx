@@ -6,7 +6,7 @@ import { useApp, useAppStore } from '../store/context'
 import type { DcResult, Tool } from '../store/store'
 import { CLASS_COLOURS, CLASS_LABELS } from '../theme/classes'
 import { layerColor, SILKSCREEN } from '../theme/layers'
-import { fit, screenToWorld, worldToScreen, zoomAt, zoomLimits, type Box, type Camera } from './camera'
+import { fit, screenToWorld, STEP_ZOOM, WHEEL_BASE, worldToScreen, zoomAt, zoomLimits, type Box, type Camera } from './camera'
 import { budgetToT, COLORMAPS, formatTick, scaleValues } from './colormaps'
 import { drawDecor } from './decor'
 import { hitIndexFor, type Hit } from './hit'
@@ -28,8 +28,6 @@ import { ZoomControl } from './overlays/ZoomControl'
 const HEAT_OPACITY = 0.85
 const CLICK_SLOP_PX = 3
 const HIT_TOL_PX = 4
-const WHEEL_BASE = 1.0015
-const STEP_ZOOM = 1.5
 const PAN_FRACTION = 0.1
 const NAV_MIN_REL = 1.05
 const VIA_COLOUR = '#D2D2D2'

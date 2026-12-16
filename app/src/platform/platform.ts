@@ -10,6 +10,11 @@ export interface Platform {
   saveFileDialog(kind: 'project' | 'report-html'): Promise<string | null>
   watchFile(path: string, cb: () => void): Promise<() => void>
   printReport(htmlPath: string): Promise<void>
+  /**
+   * Saves a PNG image (the 3D view's Save PNG): asks where (or downloads it, in a browser) and writes it. Resolves to the
+   * path or file name written, `null` when cancelled.
+   */
+  savePng?(png: Blob, name: string): Promise<string | null>
   /** The THIRD_PARTY_NOTICES text that ships with the app (a bundled resource); absent where there is none. */
   thirdPartyNotices?(): Promise<string>
   /**
@@ -25,9 +30,9 @@ export interface CloseGuard {
   confirm: () => Promise<boolean>
 }
 
-const EXT = { project: '.toml', 'report-html': '.html' } as const
+const EXT = { project: '.toml', 'report-html': '.html', png: '.png' } as const
 /** A save path with its kind's extension: GTK's save dialog does not add it (I18); a typed path may lack it too. */
-export function withExtension(path: string | null, kind: 'project' | 'report-html'): string | null {
+export function withExtension(path: string | null, kind: 'project' | 'report-html' | 'png'): string | null {
   if (!path) return null
   return path.toLowerCase().endsWith(EXT[kind]) ? path : path + EXT[kind]
 }
@@ -51,6 +56,21 @@ export const browserPlatform: Platform = {
     return withExtension(await askPath(kind === 'project' ? 'Save project as (absolute path)' : 'Save report as (absolute path, .html)'), kind)
   },
   async watchFile() { return () => {} },
+  /** A download: the browser asks where (or saves to its downloads folder). */
+  async savePng(png, name) {
+    const url = URL.createObjectURL(png)
+    try {
+      const a = document.createElement('a')
+      a.href = url
+      a.download = name
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+    } finally {
+      setTimeout(() => URL.revokeObjectURL(url), 10_000)
+    }
+    return name
+  },
   async printReport() {
     if (typeof window !== 'undefined') window.print()
   },
@@ -66,6 +86,7 @@ const FILTERS = {
   project: [{ name: 'CopperEM project', extensions: ['toml'] }],
   board: [{ name: 'KiCad board', extensions: ['kicad_pcb'] }],
   'report-html': [{ name: 'HTML report', extensions: ['html'] }],
+  png: [{ name: 'PNG image', extensions: ['png'] }],
 }
 
 /**
@@ -101,6 +122,18 @@ export const tauriPlatform: Platform = {
   },
   async printReport(htmlPath) {
     await invoke('print_report', { path: htmlPath })
+  },
+  /** The native save dialog, then the shell writes the bytes (`save_png`: the webview has no file system access). */
+  async savePng(png, name) {
+    const path = withExtension(await save({ defaultPath: name, filters: FILTERS.png }), 'png')
+    if (!path) return null
+    const bytes = Array.from(new Uint8Array(await png.arrayBuffer()))
+    try {
+      await invoke('save_png', { path, bytes })
+    } catch (e) {
+      throw new Error(typeof e === 'string' ? e : e instanceof Error ? e.message : String(e))
+    }
+    return path
   },
   async thirdPartyNotices() {
     try {

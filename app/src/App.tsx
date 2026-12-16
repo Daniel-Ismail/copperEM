@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { EngineClient } from './engine/rpc'
 import type { Platform } from './platform/platform'
@@ -20,6 +20,10 @@ import { BoardTab } from './views/BoardTab'
 import { ClassificationView } from './views/ClassificationView'
 import { PdnSide, PdnView } from './views/PdnView'
 import { Dock } from './dock/Dock'
+import { View3dSide } from './view3d/Layers3D'
+
+// The 3D view (three.js) is loaded when its tab is first shown: the main bundle stays small.
+const View3dTab = lazy(() => import('./view3d/Scene3D'))
 
 export interface AppProps {
   /** A new engine client: once at start, again for every Restart (R36). Browser: WebSocket bridge; Tauri (Task 17): sidecar. */
@@ -104,7 +108,7 @@ function Workbench({ createClient, platform }: { createClient: () => Promise<Eng
             running={m.running} canRun={m.canRun} hasBoard={m.hasProject} caption={project} />
         )}
         left={<LeftPanel />}
-        right={m.tab === 'pdn' && hasPdn ? <PdnSide /> : <RightPanel />}
+        right={m.tab === 'pdn' && hasPdn ? <PdnSide /> : m.tab === 'view3d' ? <View3dSide /> : <RightPanel />}
         tabs={<Tabs active={m.tab} onChange={cmds.tab} railNet={railNet} />}
         center={<Centre tab={m.tab} />}
         dock={<Dock />}
@@ -129,6 +133,11 @@ function Centre({ tab }: { tab: Tab }) {
         </div>
         {tab === 'classification' && <ClassificationView />}
         {tab === 'pdn' && <PdnView side={false} />}
+        {tab === 'view3d' && (
+          <Suspense fallback={<div role="status" style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#001023', color: 'var(--muted)' }}>Loading the 3D view…</div>}>
+            <View3dTab />
+          </Suspense>
+        )}
       </div>
     </div>
   )

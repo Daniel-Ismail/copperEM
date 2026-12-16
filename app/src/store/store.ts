@@ -1,6 +1,6 @@
 import { createStore, type StoreApi } from 'zustand/vanilla'
 import { EngineError, type EngineClient } from '../engine/rpc'
-import { decodeDcResult, decodeF32, type DcResult, type Scene3D } from '../engine/decode'
+import { decodeDcResult, decodeF32, type DcResult, type GndCombined, type Scene3D } from '../engine/decode'
 import type {
   BoardInfo, ClassifiedNet, DcProgress, LayerGeometry, LogLine, NetClass,
   PdnResult, PlaneMapWire, Rail, View3dWire, Warning,
@@ -96,6 +96,12 @@ export interface View3dState extends View3dSettings {
   forJob?: string
   /** the rail settings `scene` was loaded for */
   forRail?: Rail
+  /** every rail's GND return added together (`dc.gnd_combined`), for the Return "all rails" view; `null`: not loaded */
+  combined: GndCombined | null
+  /** the DC jobs `combined` adds, comma-joined */
+  combinedJobs?: string
+  /** why `combined` could not be loaded */
+  combinedError?: string
 }
 
 /** One rail's results while another rail is shown (I8). */
@@ -215,6 +221,13 @@ export interface AppState {
   loadScene(): Promise<void>
   /** Shows `box` (board mm) in the 3D view: stores it as the region, switches to the 3D tab and loads the scene. */
   openRegionIn3d(box: Box): void
+  /**
+   * Loads the GND return of every rail's current DC job added together (`dc.gnd_combined`) into `view3d.combined`, for
+   * the 3D view's Return "all rails". Nothing is called again while the jobs are the same.
+   */
+  loadGndCombined(): Promise<void>
+  /** Saves a PNG image (the 3D view's Save PNG) through the platform's save dialog; the outcome goes to the solver log. */
+  saveImage(png: Blob, name: string): Promise<void>
   /** Append a line to the solver log (for callers outside the store, such as a failed engine start). */
   logLine(level: LogLine['level'], text: string): void
 }
@@ -298,7 +311,7 @@ export function view3dFromWire(w: View3dWire | null | undefined): View3dState {
     returnMode: w?.return_mode ?? 'rail',
     peeled: [...(w?.peeled ?? [])],
     extra: Object.fromEntries(Object.entries(w ?? {}).filter(([k]) => !VIEW3D_KEYS.includes(k))),
-    scene: null, status: 'idle', stale: false,
+    scene: null, status: 'idle', stale: false, combined: null,
   }
 }
 
@@ -337,6 +350,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
   let openSeq = 0 // the newest open; an older one that finishes later is dropped
   let opens = 0 // opens and re-opens in flight
   let sceneSeq = 0 // the newest view3d.scene call; an older answer is dropped
+  let combinedSeq = 0 // the newest dc.gnd_combined call; an older answer is dropped
   const retired = new WeakSet<EngineClient>() // clients the store closed itself (restart): their failures are not stops
 
   const store = createStore<AppState>((set, get) => {
@@ -586,6 +600,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         // a 3D scene of this rail now has a newer job to colour it
         const v = get().view3d
         if (v.status !== 'idle' && (v.rail ?? rail()?.net) === r.net) void get().loadScene()
+        else if (v.returnMode === 'all' && v.scene) void get().loadGndCombined() // another rail's return changed the sum
         return true
       } catch (e) {
         if (my === epoch) {
@@ -903,7 +918,9 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       },
 
       setView3d(patch) {
+        const wasAll = get().view3d.returnMode === 'all'
         if (applyView3d(patch) && get().project) void get().loadScene()
+        else if (!wasAll && get().view3d.returnMode === 'all' && get().view3d.scene) void get().loadGndCombined()
       },
 
       openRegionIn3d(box) {
@@ -934,8 +951,10 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
           board_id: p.board.board_id, rail: r, ...(v.region ? { region_mm: v.region } : {}), ...(dcJob ? { dc_job_id: dcJob } : {}),
         }))
         // a board changed on disk and not re-opened yet: the engine still holds the old copper
-        const ready = (scene: Scene3D, forJob: string | undefined, extra: Partial<View3dState> = {}) =>
+        const ready = (scene: Scene3D, forJob: string | undefined, extra: Partial<View3dState> = {}) => {
           set(s => ({ view3d: { ...s.view3d, scene, status: 'ready', stale: reopenNeeded || (!!forJob && staleCurrents), forJob, forRail, ...extra } }))
+          if (get().view3d.returnMode === 'all') void get().loadGndCombined()
+        }
         const failed = (e: unknown) => {
           log('warn', `3D view: ${msg(e)}`)
           set(s => ({ view3d: { ...s.view3d, scene: null, status: 'error', error: msg(e), errorCode: e instanceof EngineError ? e.code : undefined, forJob: undefined, forRail } }))
@@ -957,6 +976,44 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
             if (my !== sceneSeq || ep !== epoch) return
             failed(e2)
           }
+        }
+      },
+
+      async loadGndCombined() {
+        const st = get(), p = st.project
+        if (!p) return
+        // every rail's DC job solved on this copper (the engine names the ones it leaves out, and why)
+        const jobs: string[] = []
+        p.rails.forEach((_, i) => {
+          const dc = i === st.activeRail ? st.dc : st.railResults[i]?.dc
+          if (dc?.result && dc.jobId && dc.forGeometry === st.geometry) jobs.push(dc.jobId)
+        })
+        const key = jobs.join(',')
+        if (!jobs.length) {
+          combinedSeq++
+          set(s => ({ view3d: { ...s.view3d, combined: null, combinedJobs: undefined, combinedError: 'no DC result to combine: run DC' } }))
+          return
+        }
+        if (st.view3d.combinedJobs === key && st.view3d.combined) return
+        const ep = epoch, my = ++combinedSeq
+        try {
+          const combined = await call(() => client.gndCombined(p.board.board_id, jobs))
+          if (ep !== epoch || my !== combinedSeq) return
+          set(s => ({ view3d: { ...s.view3d, combined, combinedJobs: key, combinedError: undefined } }))
+        } catch (e) {
+          if (ep !== epoch || my !== combinedSeq) return
+          log('warn', `3D view: the combined GND return could not be loaded: ${msg(e)}`)
+          set(s => ({ view3d: { ...s.view3d, combined: null, combinedJobs: undefined, combinedError: msg(e) } }))
+        }
+      },
+
+      async saveImage(png, name) {
+        if (!platform.savePng) { log('warn', 'Saving images is not available on this platform'); return }
+        try {
+          const path = await platform.savePng(png, name)
+          if (path) log('info', `3D view image saved: ${path}`)
+        } catch (e) {
+          log('error', `3D view image not saved: ${msg(e)}`)
         }
       },
 
