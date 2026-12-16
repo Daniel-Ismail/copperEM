@@ -113,7 +113,14 @@ export function Distribution() {
         {st && result && (
           <>
             <div className="mono" style={{ fontSize: 11.5, color: 'var(--text-2)', whiteSpace: 'nowrap' }}>{`median ${mv(st.median)} · p95 ${mv(st.p95)}`}</div>
+            {/* R9: the rail's drop map; with the GND return in the budget the share is of the rail drop alone */}
             <div className="mono" style={{ fontSize: 11.5, color: 'var(--text-2)', whiteSpace: 'nowrap' }}>{`${pct(st.share)} % of plane area above ${eng(result.budget_v, 'V')}`}</div>
+            {result.budget_mode === 'rail+return' && (
+              <div style={{ fontSize: 10.5, color: 'var(--muted)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}
+                title="The budget applies to rail drop + GND rise per load (Loads); this map is the rail drop alone.">
+                rail drop alone · the budget adds GND rise
+              </div>
+            )}
             <div data-solved="" style={{ marginLeft: -8 }}><Provenance converged={result.converged} stale={stale} unvalidated={unvalidated} /></div>
           </>
         )}

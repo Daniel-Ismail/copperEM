@@ -29,7 +29,10 @@ export function CursorPanel() {
       body = <><Main text="Off copper" muted /><Sub text={`Antipad, cutout or other net on ${cursor.layer}.`} /></>
     } else {
       const v = rail?.voltage ?? 0
+      // R9: this is the rail's own drop map. With the GND return in the budget a point over the budget on the rail drop
+      // alone is over (the rise only adds), but one under it is not a pass: the line below says so.
       const over = drop > result.budget_v * 1000
+      const railPart = result.budget_mode === 'rail+return'
       body = (
         <>
           <div style={{ display: 'flex', alignItems: 'baseline', whiteSpace: 'nowrap' }}>
@@ -38,6 +41,7 @@ export function CursorPanel() {
           </div>
           <Sub text={`${v > 0 ? (drop / (v * 10)).toFixed(2) : '—'} % of rail · V ${v > 0 ? (v - drop / 1000).toFixed(4) : '—'} V`} />
           <Sub text={`J ${j === null ? '—' : j.toFixed(2)} A/mm · ${cursor.layer} ${rail?.net ?? ''}`.trimEnd()} />
+          {railPart && <Sub text="rail drop only · budget adds GND rise" />}
         </>
       )
     }

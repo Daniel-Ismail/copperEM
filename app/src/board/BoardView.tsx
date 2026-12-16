@@ -146,7 +146,10 @@ export function BoardView({ rendererFactory }: { rendererFactory?: (c: HTMLCanva
     // agrees with the cursor readout on any scale (R39); the legend marks it through its own scale.
     const budgetMv = result.budget_v * 1000
     const ct = view.overlay === 'drop' && view.contour ? budgetToT(budgetMv, sc) : null
-    const contour = ct === null || !map ? null : { values: map, level: budgetMv, t: ct, label: `${formatTick(budgetMv)} mV budget` }
+    // R9: the map is the rail's drop alone; with the GND return in the budget the contour is where the rail drop alone
+    // reaches the budget, and its mark says so (`25.5 mV budget` over `(rail)`; the per-load totals are in Loads)
+    const railPart = result.budget_mode === 'rail+return' ? ' (rail)' : ''
+    const contour = ct === null || !map ? null : { values: map, level: budgetMv, t: ct, label: `${formatTick(budgetMv)} mV budget${railPart}` }
     return { kind: 'map', layer: view.activeLayer, grid: result.grid, t: sc.t, ticks: sc.ticks, contour }
   }, [view.overlay, view.activeLayer, view.scale, view.contour, dc.result, result])
   const navHeat = useMemo((): NavHeat | null => (heat.kind === 'map' ? { grid: heat.grid, t: heat.t, lut, opacity: HEAT_OPACITY } : null), [heat, lut])

@@ -56,6 +56,7 @@ export function StatusBar({ onRestart }: { onRestart: () => void | Promise<void>
   }
   else if (s.phase === 'pdn') { state = 'Solving PDN…'; dot = DOT.busy }
   else if (s.phase === 'report') { state = 'Exporting report…'; dot = DOT.busy }
+  else if (s.phase === 'compare') { state = 'Comparing rail switches…'; dot = DOT.busy }
   else if (s.engine.status === 'starting') { state = 'Starting engine…'; dot = DOT.busy }
   else { state = `Ready${s.engine.version ? ` · engine ${s.engine.version}` : ''}`; dot = DOT.ready }
 

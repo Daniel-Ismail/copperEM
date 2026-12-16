@@ -70,6 +70,9 @@ function PartBlock({ ref_, ctx }: { ref_: string; ctx: Ctx }) {
   }, [ctx.geometry, ctx.layers, ref_])
   const sink = ctx.rail?.sinks.find((s) => s.ref === ref_)
   const drop = ctx.result?.load_drops[ref_]
+  // the load's own GND rise when the return was solved, and the engine's total when the budget includes it
+  const rise = ctx.result?.return?.load_rise_v[ref_]
+  const total = ctx.result?.load_total_v?.[ref_]
   return (
     <Block>
       <Title name={fp?.value ? `${ref_} · ${fp.value}` : ref_} />
@@ -80,6 +83,8 @@ function PartBlock({ ref_, ctx }: { ref_: string; ctx: Ctx }) {
       {sink && (drop !== undefined
         ? <KV label="Worst drop" solved>{eng(drop, 'V')}<Prov ctx={ctx} /></KV>
         : <KV label="Worst drop"><span style={muted}>not solved</span></KV>)}
+      {sink && rise !== undefined && <KV label="GND rise" solved>{eng(rise, 'V')}<Prov ctx={ctx} /></KV>}
+      {sink && total !== undefined && <KV label="Total" solved>{eng(total, 'V')}<Prov ctx={ctx} /></KV>}
     </Block>
   )
 }

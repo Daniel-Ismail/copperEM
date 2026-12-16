@@ -430,7 +430,7 @@ test('the column scrolls internally and every section header is sticky', async (
   expect(col.style.overflowY).toBe('auto')
   const heads = [...col.querySelectorAll<HTMLElement>('.ph')]
   expect(heads.map((h) => h.textContent?.replace(/\s+/g, ' ').trim().toLowerCase())).toEqual([
-    'cursor', 'selection', 'distribution over plane area', 'analysis setup', 'run quality',
+    'cursor', 'selection', 'distribution over plane area', 'loads', 'analysis setup', 'run quality',
   ])
   expect(heads.every((h) => h.style.position === 'sticky')).toBe(true)
 })
@@ -543,4 +543,146 @@ test('a rail without a net says so in the Net field instead of showing another n
   expect(runButtons().every((b) => b.disabled)).toBe(true)
   fireEvent.change(net, { target: { value: 'VDD' } })
   expect(rails()[2].net).toBe('VDD')
+})
+
+// ---- Task 14: rail switches, the one-time note, the return in run quality and the load table ----------------------
+
+const RETURN = {
+  net: 'GND', converged: true, delta: 0.0004, h_mm: 0.25, grid: { x0_mm: 0, y0_mm: 0, h_mm: 1, nx: 10, ny: 10, layers: ['In1.Cu'] },
+  j_a_per_mm: [b64(new Array(100).fill(0.01))], load_rise_v: { U1: 0.0062 }, pad_rise_v: {}, vias: [], warnings: [],
+}
+
+test('the two switches write the rail settings, say what they change, and mark the rail results stale', async () => {
+  await setup()
+  mount()
+  await runDc(); await runPdn()
+  const setup_ = within(section('Analysis setup'))
+  const gnd = setup_.getByRole('checkbox', { name: 'Include GND return in budget' }) as HTMLInputElement
+  const mountL = setup_.getByRole('checkbox', { name: 'Use computed mounting L' }) as HTMLInputElement
+  expect(gnd.checked).toBe(false); expect(mountL.checked).toBe(false) // an old project: both off
+  expect(setup_.getByText(/budget = rail drop \+ GND rise from this rail's own return/i)).toBeTruthy()
+  expect(setup_.getByText(/ESL = body ESL \+ mounting L computed from/i)).toBeTruthy()
+  fireEvent.click(gnd)
+  expect(rails()[0].gnd_in_budget).toBe(true)
+  expect(store.getState().dc.stale).toBe(true); expect(store.getState().pdn.stale).toBe(true)
+  fireEvent.click(mountL)
+  expect(rails()[0].computed_mount_l).toBe(true)
+  fireEvent.click(gnd)
+  expect(rails()[0].gnd_in_budget).toBe(false)
+  expect(store.getState().project!.dirty).toBe(true)
+})
+
+test('an old project shows the switches note once: no numbers until Compare, then both pairs; Dismiss hides it for good', async () => {
+  await setup()
+  mount()
+  const note = () => screen.queryByRole('note', { name: 'Rail switches note' })
+  expect(note()).toBeTruthy()
+  expect(note()!.textContent).toContain('VDD')
+  expect(note()!.textContent).not.toMatch(/mV|mΩ/) // nothing shown that was not computed
+  client.on('dc.result', dcWire({ load_drops: { U1: 0.041 }, return: RETURN, budget_mode: 'rail+return', load_total_v: { U1: 0.058 } }))
+  client.on('pdn.run', (p: { rail: Rail }) => pdnWire([OKGROUP], { f: [1e6, 1e7], z: [0.01, p.rail.computed_mount_l ? 0.096 : 0.082], z_lo: [0, 0], z_hi: [0, 0] }))
+  await act(async () => { fireEvent.click(within(note()!).getByRole('button', { name: 'Compare VDD' })) })
+  expect(note()!.textContent).toContain('VDD: worst drop 41.0 mV (rail only) vs 58.0 mV (with GND return)')
+  expect(note()!.textContent).toContain('Z peak 82.0 mΩ (flat 0.3 nH) vs 96.0 mΩ (computed mounts)')
+  // the comparison changed neither the rail nor its results
+  expect(rails()[0].gnd_in_budget).toBeUndefined()
+  expect(store.getState().dc.result).toBeUndefined()
+  fireEvent.click(within(note()!).getByRole('button', { name: 'Dismiss' }))
+  expect(note()).toBeNull()
+  expect(store.getState().view3d.extra.notes_dismissed).toEqual(['VDD'])
+})
+
+test('the note switches a rail on from its buttons', async () => {
+  await setup()
+  mount()
+  const note = screen.getByRole('note', { name: 'Rail switches note' })
+  fireEvent.click(within(note).getByRole('button', { name: 'Include GND return in budget for VDD' }))
+  expect(rails()[0].gnd_in_budget).toBe(true)
+  fireEvent.click(within(note).getByRole('button', { name: 'Use computed mounting L for VDD' }))
+  expect(rails()[0].computed_mount_l).toBe(true)
+  expect(screen.queryByRole('note', { name: 'Rail switches note' })).toBeNull() // nothing left to say
+})
+
+test('a project with both switches on shows no note', async () => {
+  await setup({ ...rail, gnd_in_budget: true, computed_mount_l: true })
+  mount()
+  expect(screen.queryByRole('note', { name: 'Rail switches note' })).toBeNull()
+})
+
+test('Run quality has a Return (GND) convergence line only with a return block', async () => {
+  await setup()
+  mount()
+  await runDc()
+  expect(within(section('Run quality')).queryByText('Return (GND)')).toBeNull()
+  client.on('dc.result', dcWire({ return: { ...RETURN, converged: false } }))
+  await runDc()
+  const line = within(section('Run quality')).getByText('Return (GND)').parentElement!
+  expect(line.textContent).toContain('0.25 mm · Δ 0.04 %')
+  expect(line.textContent).toContain('✗ not converged')
+})
+
+test('Run quality says why the GND return was not solved', async () => {
+  await setup()
+  client.on('dc.result', dcWire({ return: null, return_error: "no pad of U5 on 'GND'" }))
+  mount()
+  await runDc()
+  expect(within(section('Run quality')).getByText("GND return not solved: no pad of U5 on 'GND'")).toBeTruthy()
+})
+
+test('the load table adds GND rise and Total columns when the result has them', async () => {
+  await setup()
+  mount()
+  const table = () => within(section('Loads')).getByRole('table', { name: 'Loads' })
+  const heads = () => within(table()).getAllByRole('columnheader').map((h) => h.textContent)
+  expect(within(section('Loads')).getByText('no DC result')).toBeTruthy()
+  await runDc()
+  expect(heads()).toEqual(['Load', 'I', 'Rail drop'])
+  expect(within(table()).getByText('35.5 mV')).toBeTruthy()
+  client.on('dc.result', dcWire({ return: RETURN }))
+  await runDc()
+  expect(heads()).toEqual(['Load', 'I', 'Rail drop', 'GND rise']) // informational: the budget is the rail drop's
+  expect(within(section('Loads')).getByText(/rail drop only/)).toBeTruthy()
+  client.on('dc.result', dcWire({ return: RETURN, budget_mode: 'rail+return', load_total_v: { U1: 0.0617 }, passed: false }))
+  await runDc()
+  expect(heads()).toEqual(['Load', 'I', 'Rail drop', 'GND rise', 'Total'])
+  const total = within(table()).getByText('61.7 mV')
+  expect(total.style.color).toBe('var(--fail-text)') // over the 59.5 mV budget
+  expect(within(section('Loads')).getByText(/rail drop \+ GND rise/)).toBeTruthy()
+})
+
+test('with the GND return in the budget the cursor and the histogram say they show the rail drop alone (R9)', async () => {
+  await setup()
+  client.on('dc.result', dcWire({ return: RETURN, budget_mode: 'rail+return', load_total_v: { U1: 0.0617 } }))
+  mount()
+  await runDc()
+  act(() => { store.getState().setCursor({ x: 5.5, y: 5.5, layer: 'In2.Cu' }) })
+  expect(within(section('Cursor')).getByText(/rail drop only/)).toBeTruthy()
+  expect(within(section('Distribution over plane area')).getByText('rail drop alone · the budget adds GND rise')).toBeTruthy()
+})
+
+test('a selected load shows its GND rise and the total with the return in the budget', async () => {
+  await setup()
+  client.on('dc.result', dcWire({ return: RETURN, budget_mode: 'rail+return', load_total_v: { U1: 0.0617 } }))
+  mount()
+  await runDc()
+  act(() => store.getState().select('part', 'U1'))
+  const sel = within(section('Selection'))
+  expect(sel.getByText('GND rise').parentElement!.textContent).toContain('6.20 mV')
+  expect(sel.getByText('Total').parentElement!.textContent).toContain('61.7 mV')
+})
+
+test('Confirm writes the body ESL as esl_body_h; a pending computed mount says why and is not confirmed by hand', async () => {
+  await setup({ ...rail, computed_mount_l: true })
+  const split: DecapGroup = { ...GROUP, esl_body: 2e-10, mounts: [3e-10, 3e-10, 3e-10, 3e-10], unconfirmed_fields: ['esr', 'esl_body', 'mount'] }
+  client.on('pdn.run', pdnWire([split], {
+    mounts: [{ ref: 'C13', group: GROUP.name, mount_h: null, surface_h: null, via_h: null, dominant: null, formula: null, path_mm: null, error: 'not locally connected', used_in_pdn: false }],
+    mount_validated: [true, 'ok'],
+  }))
+  mount()
+  await runPdn()
+  const pending = screen.getByRole('group', { name: 'Pending confirmation' })
+  expect(within(pending).getByText(/body esl 200 pH/)).toBeTruthy()
+  expect(within(pending).getByText(/mount L: C13 on the flat 0\.3 nH fallback/)).toBeTruthy()
+  fireEvent.click(within(pending).getByRole('button', { name: 'Confirm' }))
+  expect(rails()[0].decap).toEqual([{ name: GROUP.name, source: 'user', confirmed: true, esr_ohm: 0.003, esl_body_h: 2e-10 }])
 })

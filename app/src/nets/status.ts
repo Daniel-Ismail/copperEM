@@ -48,11 +48,26 @@ export function passLabel(warnFindings: number): string | undefined {
   return warnFindings > 0 ? `Pass · ${warnFindings} warning${warnFindings === 1 ? '' : 's'}` : undefined
 }
 
+/**
+ * The loads a GND-RISE names: those whose engine total (`load_total_v`) is over the budget while their rail drop alone is
+ * not (the finding's own rule); without the totals, how many findings there are.
+ */
+function gndRiseLoads(d: DcResult, n: number): string {
+  const t = d.load_total_v, b = d.budget_v
+  const refs = t ? Object.keys(t).filter((r) => t[r] > b && (d.load_drops?.[r] ?? 0) <= b).sort() : []
+  return refs.length ? refs.join(', ') : `${n} load${n === 1 ? '' : 's'}`
+}
+
 /** Ruling R27 for the active rail's net. */
 export function railStatus(cls: ClassifiedNet | undefined, dc: DcState, pdn: PdnState): StatusResult {
   const d = dc.result, p = pdn.result
   const fails: string[] = []
-  if (d && d.passed === false) fails.push('DC IR drop is over budget')
+  if (d) {
+    // GND-RISE (budget "rail+return"): a load that passes on its rail drop alone fails with its own GND rise
+    const gndRise = d.findings.filter((f) => f.rule === 'GND-RISE' && f.severity === 'fail')
+    if ((d.passed === false && !gndRise.length) || d.findings.some((f) => f.rule === 'DC-DROP' && f.severity === 'fail')) fails.push('DC IR drop is over budget')
+    if (gndRise.length) fails.push(`DC IR drop + GND rise is over budget at ${gndRiseLoads(d, gndRise.length)} (GND-RISE)`)
+  }
   if (p && (p.findings.some((f) => f.severity === 'fail') || p.markers.M1 !== null)) fails.push('PDN impedance exceeds its target')
   // a FAIL whose GND return was not solved names that too, as the engine's verdict does (docs/rpc.md)
   if (fails.length && d && d.passed === null && d.return_error) fails.push(`GND return not solved: ${d.return_error}`)

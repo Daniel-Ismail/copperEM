@@ -596,6 +596,15 @@ test('threshold contour: the drop map passes its values and the budget in mV (R3
   expect(screen.queryByTestId('legend-mark')).toBeNull()
 })
 
+test('threshold contour with the GND return in the budget: the map is the rail drop alone and its mark says so (R9)', async () => {
+  client.on('dc.result', { ...dcWire, budget_v: 0.015, budget_mode: 'rail+return', load_total_v: {} })
+  await store.getState().runDc()
+  mount()
+  act(() => store.getState().setView({ overlay: 'drop', scale: 'linear' }))
+  expect(stub.heat.at(-1)!.contour!.level).toBeCloseTo(15, 9)
+  expect(screen.getByTestId('legend-mark').textContent).toBe('15 mV budget (rail)')
+})
+
 test('threshold contour: a budget outside the map draws no contour and no legend mark', async () => {
   await store.getState().runDc() // 30 mV budget over a 12.34 .. 20 mV map
   mount()

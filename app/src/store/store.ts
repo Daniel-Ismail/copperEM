@@ -126,6 +126,17 @@ export interface View3dState extends View3dSettings {
   combinedStale?: string[]
 }
 
+/**
+ * What the two rail switches change for one rail (the one-time note of a project saved before them), each pair from
+ * engine results only: `dc` from one DC job with `gnd_in_budget` on (the worst load's rail drop alone and the worst
+ * `load_total_v`), `pdn` from |Z| peaks up to f_max with the flat default mount and with `computed_mount_l` on. A pair
+ * that could not be computed carries why. Only the pairs of the switches that are off are computed.
+ */
+export interface SwitchCompare {
+  dc?: { railOnlyV: number; withReturnV: number } | { error: string }
+  pdn?: { flatOhm: number; computedOhm: number } | { error: string }
+}
+
 /** One rail's results while another rail is shown (I8). */
 export interface RailResults { dc: DcState; pdn: PdnState }
 /**
@@ -174,6 +185,14 @@ export interface AppState {
   cursor: Cursor | null
   hint: string
   view3d: View3dState
+  /**
+   * The rails (by net) the one-time switches note lists: set when a project opens, for its rails with
+   * `gnd_in_budget` or `computed_mount_l` off and not in the project's `[view3d] notes_dismissed`; a rail with both
+   * switched on leaves it. Empty for a board opened as a new project.
+   */
+  switchNote: string[]
+  /** The note's comparisons by rail net (`compareSwitches`); dropped by an edit of that rail or a board change. */
+  switchCompare: Record<string, SwitchCompare>
 
   /**
    * Opens a project or a board. Everything is fetched first and swapped in only on success: a failed open leaves the open
@@ -201,9 +220,9 @@ export interface AppState {
   runPdn(): Promise<void>
   runAll(): Promise<void>
   /** The run, export or reload in progress, if any; a run, export or reload asked for meanwhile does nothing. */
-  running: null | 'dc' | 'pdn' | 'all' | 'report' | 'reload'
-  /** The step executing inside `running`: the DC solve, the PDN sweep or writing the report. */
-  phase: null | 'dc' | 'pdn' | 'report'
+  running: null | 'dc' | 'pdn' | 'all' | 'report' | 'reload' | 'compare'
+  /** The step executing inside `running`: the DC solve, the PDN sweep, writing the report or the switches' comparison. */
+  phase: null | 'dc' | 'pdn' | 'report' | 'compare'
   /**
    * Ask the engine for its version: ready with the version. Without an answer in 60 s (a one-file engine unpacks itself
    * on a cold start) the engine is marked stopped and the wait ends; a late answer still makes it ready (I12).
@@ -256,6 +275,14 @@ export interface AppState {
   loadGndCombined(): Promise<void>
   /** Saves a PNG image (the 3D view's Save PNG) through the platform's save dialog; the outcome goes to the solver log. */
   saveImage(png: Blob, name: string): Promise<void>
+  /** Dismisses the switches note for good: its rails go to the project's `[view3d] notes_dismissed` (saved with it). */
+  dismissSwitchNote(): void
+  /**
+   * The note's Compare for rail `i`: solves what the switches that are off need, without changing the rail or its
+   * results (a DC job with `gnd_in_budget` on; PDN with `computed_mount_l` on, and flat unless the rail's own current
+   * PDN result is the flat one). Exclusive like a run.
+   */
+  compareSwitches(i: number): Promise<void>
   /** Append a line to the solver log (for callers outside the store, such as a failed engine start). */
   logLine(level: LogLine['level'], text: string): void
 }
@@ -365,6 +392,20 @@ export function view3dToWire(v: View3dSettings): View3dWire | null {
   }
 }
 
+/** Rails of a just-opened project the switches note lists: a switch off and not dismissed. */
+export function switchNoteRails(rails: Rail[], v: View3dWire | null | undefined): string[] {
+  const d = v?.notes_dismissed
+  const dismissed = new Set(Array.isArray(d) ? d.filter((x): x is string => typeof x === 'string') : [])
+  return rails.filter(r => r.net && !(r.gnd_in_budget && r.computed_mount_l) && !dismissed.has(r.net)).map(r => r.net)
+}
+
+/** The highest |Z| up to f_max (the band the target applies to), ohm. */
+export function zPeak(r: Pick<PdnResult, 'f' | 'z' | 'f_max'>): number {
+  let peak = -Infinity
+  r.f.forEach((f, k) => { if (f <= r.f_max && r.z[k] > peak) peak = r.z[k] })
+  return peak
+}
+
 export function createAppStore(initialClient: EngineClient, platform: Platform): AppStore {
   let client = initialClient
   let unsubClose: (() => void) | null = null
@@ -379,6 +420,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
   let opens = 0 // opens and re-opens in flight
   let sceneSeq = 0 // the newest view3d.scene call; an older answer is dropped
   let combinedSeq = 0 // the newest dc.gnd_combined call; an older answer is dropped
+  let compareGen = 0 // bumped by every board change: a switch comparison solved across one is dropped
   const retired = new WeakSet<EngineClient>() // clients the store closed itself (restart): their failures are not stops
 
   const store = createStore<AppState>((set, get) => {
@@ -455,9 +497,9 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
     const staleOf = (e: RailResults | undefined): RailResults | undefined =>
       e && { dc: { ...e.dc, stale: true }, pdn: { ...e.pdn, stale: true } }
     /** Every rail's results stale (a board change: none was solved on this copper). */
-    const allStale = (s: AppState) => ({
+    const allStale = (s: AppState) => (compareGen++, {
       dc: { ...s.dc, stale: true }, pdn: { ...s.pdn, stale: true }, railResults: s.railResults.map(staleOf), staleBanner: true,
-      view3d: { ...s.view3d, stale: true },
+      view3d: { ...s.view3d, stale: true }, switchCompare: {},
     })
     /** Shows rail `i` with `results` as its own; the plane map and cursor frequency belonged to the rail shown before. */
     const show = (i: number, results: RailResults, stash: (RailResults | undefined)[]) => {
@@ -496,7 +538,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       set({
         geometry: {}, classes: [], classifying: false, buses: [], selection: EMPTY_SELECTION, probes: [], camera: null, activeRail: 0, railResults: [],
         running: null, phase: null, dc: { stale: false }, pdn: { stale: false }, planemap: undefined, planemapError: undefined, cursorF: undefined, staleBanner: false, staleReason: 'edit',
-        cursor: null,
+        cursor: null, switchCompare: {},
       })
     }
 
@@ -520,6 +562,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         set(s => ({
           project: { path: o.path, boardPath: o.boardPath, board: o.board, rails: o.rails, overrides: o.overrides, dirty: false },
           geometry, classes, buses: groupBuses(o.board.nets), view3d: view3dFromWire(o.view3d),
+          switchNote: o.path === undefined ? [] : switchNoteRails(o.rails, o.view3d),
           view: {
             ...s.view,
             activeLayer: planeLayer(o.board.layers, geometry, o.rails[0]?.net ?? ''),
@@ -705,7 +748,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       },
       camera: null, fitZoom: null, zoomRequest: null, tool: 'select', selection: EMPTY_SELECTION, activeRail: 0, railResults: [],
       dc: { stale: false }, pdn: { stale: false }, probes: [], log: [], staleBanner: false, staleReason: 'edit', cursor: null, hint: '',
-      diskChange: false, opening: false, view3d: view3dFromWire(null),
+      diskChange: false, opening: false, view3d: view3dFromWire(null), switchNote: [], switchCompare: {},
 
       openProject: path => opened('open project', openWith(async () => {
         const info = await call(() => client.call('project.open', { path }))
@@ -738,6 +781,15 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         // the 3D view's rail, by the rails before this edit: the active one, or the one it names
         const sceneRail = v.rail === null ? st.activeRail : st.project?.rails.findIndex(r => r.net === v.rail)
         mutate(p => ({ ...p, rails: p.rails.map((r, k) => (k === i ? { ...r, ...patch } : r)) }))
+        if (old) {
+          const now = get().project!.rails[i]
+          set(s => {
+            const { [old.net]: _, ...rest } = s.switchCompare
+            // a rail with both switches on has nothing left for the note to say
+            const note = now.gnd_in_budget && now.computed_mount_l ? s.switchNote.filter(n => n !== old.net) : s.switchNote.map(n => (n === old.net ? now.net : n))
+            return { switchCompare: rest, switchNote: note }
+          })
+        }
         if (old && i === sceneRail) {
           const now = get().project!.rails[i]
           const renamed = now.net !== old.net, reference = (now.ref_net ?? 'GND') !== (old.ref_net ?? 'GND')
@@ -1062,6 +1114,50 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
           set(s => ({ view3d: { ...s.view3d, combined: null, combinedJobs: undefined, combinedError: msg(e), combinedStale: staleRails } }))
         }
       },
+
+      dismissSwitchNote() {
+        const st = get(), nets = st.switchNote
+        if (!nets.length) return
+        const prev = st.view3d.extra.notes_dismissed
+        const kept = Array.isArray(prev) ? prev.filter((x): x is string => typeof x === 'string') : []
+        applyView3d({ extra: { ...st.view3d.extra, notes_dismissed: [...new Set([...kept, ...nets])] } })
+        set({ switchNote: [] })
+      },
+
+      compareSwitches: i => exclusive('compare', async () => {
+        const st = get(), p = st.project, r = p?.rails[i], my = epoch, gen = compareGen, c = client
+        if (!p || !r?.net) return
+        const out: SwitchCompare = {}
+        set({ phase: 'compare' })
+        log('info', `Comparing the rail switches · ${r.net}`)
+        const fail = (what: string, e: unknown) => { log('error', `${what} failed: ${msg(e)}`); return { error: msg(e) } }
+        if (!r.gnd_in_budget) {
+          try {
+            // the engine's own per-load totals: a DC job with the GND return in the budget
+            const { job_id } = await call(() => c.call('dc.run', { board_id: p.board.board_id, rail: { ...r, gnd_in_budget: true } }))
+            const w = await call(() => c.call('dc.result', { job_id }))
+            const drops = Object.values(w.load_drops), totals = Object.values(w.load_total_v ?? {})
+            out.dc = !w.load_total_v ? { error: `GND return not solved${w.return_error ? `: ${w.return_error}` : ''}` }
+              : drops.length && totals.length ? { railOnlyV: Math.max(...drops), withReturnV: Math.max(...totals) }
+                : { error: 'no load drops in the result' }
+          } catch (e) { out.dc = fail('compare DC', e) }
+        }
+        if (!r.computed_mount_l && my === epoch) {
+          try {
+            // the rail's own PDN result is the flat one when it is current and of these settings
+            const own = i === get().activeRail ? get().pdn : get().railResults[i]?.pdn
+            const flat = own?.result && !own.stale && same(own.forRail, r) ? own.result
+              : await call(() => c.call('pdn.run', { board_id: p.board.board_id, rail: r }))
+            const computed = await call(() => c.call('pdn.run', { board_id: p.board.board_id, rail: { ...r, computed_mount_l: true } }))
+            out.pdn = { flatOhm: zPeak(flat), computedOhm: zPeak(computed) }
+          } catch (e) { out.pdn = fail('compare PDN', e) }
+        }
+        if (my !== epoch) return
+        set({ phase: null })
+        // the rail edited or the board changed meanwhile: the numbers are of what was, and are not shown
+        if (gen !== compareGen || !same(get().project?.rails[i], r)) { log('info', `Switch comparison of ${r.net} dropped: the rail or the board changed meanwhile`); return }
+        set(s => ({ switchCompare: { ...s.switchCompare, [r.net]: out } }))
+      }),
 
       async saveImage(png, name) {
         if (!platform.savePng) { log('warn', 'Saving images is not available on this platform'); return }

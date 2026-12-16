@@ -3,6 +3,7 @@ import { useShallow } from 'zustand/react/shallow'
 import { useApp, useAppStore } from '../store/context'
 import { eng } from '../format'
 import type { Rail } from '../engine/types'
+import type { SwitchCompare } from '../store/store'
 import { Section, useRail } from './common'
 import { setupErrorField, type FieldKey } from './setupErrors'
 
@@ -21,6 +22,78 @@ const inputStyle = {
 } as const
 
 type Drafts = Record<string, string>
+
+/** The two rail switches (spec §6.3, §6.4): what each changes, shown under its box. */
+const SWITCHES = [
+  {
+    key: 'gnd_in_budget', label: 'Include GND return in budget', short: 'Include GND return in budget',
+    help: "Budget = rail drop + GND rise from this rail's own return. Off: the rail drop alone (projects saved before it).",
+  },
+  {
+    key: 'computed_mount_l', label: 'Use computed mounting L', short: 'Use computed mounting L',
+    help: 'Decap ESL = body ESL + mounting L computed from pads, escapes and vias (confirmed only while its validation passes). Off: the flat 0.3 nH mount.',
+  },
+] as const
+
+const helpStyle = { color: 'var(--muted)', fontSize: 10.5, lineHeight: '14px', whiteSpace: 'normal', paddingLeft: 20 } as const
+
+function CompareLines({ net, c, rail }: { net: string; c: SwitchCompare | undefined; rail: Rail }) {
+  const lines: { text: string; error?: boolean }[] = []
+  if (!rail.gnd_in_budget) {
+    const d = c?.dc
+    lines.push(!d ? { text: `${net}: worst drop rail only vs with GND return: not compared yet` }
+      : 'error' in d ? { text: `${net}: worst drop with GND return: ${d.error}`, error: true }
+        : { text: `${net}: worst drop ${eng(d.railOnlyV, 'V')} (rail only) vs ${eng(d.withReturnV, 'V')} (with GND return)` })
+  }
+  if (!rail.computed_mount_l) {
+    const p = c?.pdn
+    lines.push(!p ? { text: 'Z peak flat 0.3 nH vs computed mounts: not compared yet' }
+      : 'error' in p ? { text: `Z peak with computed mounts: ${p.error}`, error: true }
+        : { text: `Z peak ${eng(p.flatOhm, 'Ω')} (flat 0.3 nH) vs ${eng(p.computedOhm, 'Ω')} (computed mounts)` })
+  }
+  return <>{lines.map((l, i) => (
+    <div key={i} className="mono" style={{ color: l.error ? 'var(--warn)' : c ? 'var(--text)' : 'var(--muted)', fontSize: 11, whiteSpace: 'normal' }}>{l.text}</div>
+  ))}</>
+}
+
+/**
+ * The one-time note of a project saved before the two switches: per rail still on the earlier models, what switching
+ * on changes (numbers only once Compare has solved them), with the switches; Dismiss stores it in the project.
+ */
+function SwitchNote() {
+  const store = useAppStore()
+  const { note, compare, rails, running } = useApp(useShallow((s) => ({
+    note: s.switchNote, compare: s.switchCompare, rails: s.project?.rails ?? [], running: s.running !== null,
+  })))
+  const listed = note.map((net) => ({ net, i: rails.findIndex((r) => r.net === net) })).filter((x) => x.i >= 0 && !(rails[x.i].gnd_in_budget && rails[x.i].computed_mount_l))
+  if (!listed.length) return null
+  const btn = { height: 20, padding: '0 8px', fontSize: 11 } as const
+  return (
+    <div role="note" aria-label="Rail switches note" style={{
+      margin: '8px 12px 0', padding: '8px 10px', border: '1px solid #4A3F1E', background: '#2A2414', borderRadius: 3,
+      display: 'flex', flexDirection: 'column', gap: 6, whiteSpace: 'normal', fontSize: 11, lineHeight: '15px',
+    }}>
+      <div style={{ color: '#F2DFA8' }}>
+        This project was saved before the GND return budget and computed mounting L. Its rails keep the earlier models until you switch them on.
+      </div>
+      {listed.map(({ net, i }) => (
+        <div key={net} data-note-rail={net} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+          <CompareLines net={net} c={compare[net]} rail={rails[i]} />
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+            <button type="button" className="btn" style={btn} aria-label={`Compare ${net}`} disabled={running}
+              title="Solve what each switch changes for this rail, without changing it"
+              onClick={() => { void store.getState().compareSwitches(i) }}>Compare</button>
+            {SWITCHES.filter((w) => !rails[i][w.key]).map((w) => (
+              <button key={w.key} type="button" className="btn" style={btn} aria-label={`${w.label} for ${net}`}
+                onClick={() => store.getState().updateRail(i, { [w.key]: true })}>{w.short}</button>
+            ))}
+          </div>
+        </div>
+      ))}
+      <button type="button" className="btn" style={{ ...btn, alignSelf: 'flex-end' }} onClick={() => store.getState().dismissSwitchNote()}>Dismiss</button>
+    </div>
+  )
+}
 
 interface Spec {
   key: FieldKey
@@ -154,6 +227,7 @@ function AnalysisSetupBody() {
 
   return (
     <Section title="Analysis setup">
+      <SwitchNote />
       <div style={{ display: 'grid', gridTemplateColumns: 'auto minmax(0, 1fr)', gap: '4px 10px', padding: '8px 12px', fontSize: 11.5 }}>
         {/* I8: the project's rails; switching shows that rail's setup and its own results. Fixed while a run is in progress. */}
         <div data-field="rail" style={{ display: 'contents' }}>
@@ -198,6 +272,16 @@ function AnalysisSetupBody() {
           </div>
         </Row>
         {(['budget', 'ripple', 'load', 'fmax', 'temp', 'port', 'refNet'] as const).map((k) => textField(SPEC[k]))}
+        {SWITCHES.map((w) => (
+          <div key={w.key} data-field={w.key} style={{ gridColumn: '1 / -1', display: 'flex', flexDirection: 'column' }}>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 6, color: 'var(--text)', whiteSpace: 'nowrap' }}>
+              <input type="checkbox" checked={!!rail[w.key]} style={{ margin: 0 }}
+                onChange={(e) => store.getState().updateRail(activeRail, { [w.key]: e.target.checked })} />
+              {w.label}
+            </label>
+            <div style={helpStyle}>{w.help}</div>
+          </div>
+        ))}
         <span style={{ color: 'var(--muted)' }}>Z_target</span>
         <div title="Z_target = V · ripple / ΔI" style={{ display: 'flex', alignItems: 'baseline', gap: 6, minWidth: 0 }}>
           <span className="mono" style={{ color: 'var(--text)', fontWeight: 500 }}>{z === null ? '—' : eng(z, 'Ω')}</span>

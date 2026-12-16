@@ -1557,3 +1557,85 @@ describe('dc.result return fields', () => {
     expect(r.budget_mode).toBe('rail+return'); expect(r.load_total_v).toEqual(w.load_total_v); expect(r.return_error).toBeNull()
   })
 })
+
+describe('one-time note for a project saved before the rail switches', () => {
+  const r2: Rail = { ...rail, net: 'DDR_DQ0', gnd_in_budget: true, computed_mount_l: true }
+  const zWire = (peak: number) => ({ ...pdnWire, f: [1e6, 1e7, 1e9], z: [peak / 2, peak, 9], f_max: 1e8 })
+
+  test('lists the rails with a switch off when the project opens; a new board has none', async () => {
+    client.on('project.open', { path: '/p', board_path: '/b', board, rails: [rail, r2], overrides: {} })
+    await s.getState().openProject('/p')
+    expect(s.getState().switchNote).toEqual(['VDD'])
+    await s.getState().openBoard('/p/b.kicad_pcb')
+    expect(s.getState().switchNote).toEqual([])
+  })
+
+  test('dismissing stores the rails in the project [view3d] notes_dismissed and the note does not come back', async () => {
+    await s.getState().openProject('/p/demo.project.toml')
+    s.getState().dismissSwitchNote()
+    expect(s.getState().switchNote).toEqual([])
+    expect(s.getState().view3d.extra.notes_dismissed).toEqual(['VDD'])
+    expect(s.getState().project!.dirty).toBe(true)
+    await s.getState().saveProject()
+    const saved = client.last('project.save').params.view3d
+    expect(saved.notes_dismissed).toEqual(['VDD'])
+    client.on('project.open', { path: '/p/demo.project.toml', board_path: '/p/demo.kicad_pcb', board, rails: [rail], overrides: {}, view3d: saved })
+    await s.getState().openProject('/p/demo.project.toml')
+    expect(s.getState().switchNote).toEqual([])
+    expect(s.getState().view3d.extra.notes_dismissed).toEqual(['VDD'])
+  })
+
+  test('opening runs nothing: Compare runs DC with the GND return in the budget and PDN with computed mounts, leaving the rail as it is', async () => {
+    await s.getState().openProject('/p/demo.project.toml')
+    expect(client.count('dc.run') + client.count('pdn.run')).toBe(0)
+    expect(s.getState().switchCompare.VDD).toBeUndefined()
+    client.on('dc.result', { ...fakeDcResult(), load_drops: { U1: 0.041, U5: 0.03 }, load_total_v: { U1: 0.058, U5: 0.05 } })
+    client.on('pdn.run', (p: any) => zWire(p.rail.computed_mount_l ? 0.096 : 0.082))
+    await s.getState().compareSwitches(0)
+    expect(client.calls.filter(c => c.method === 'dc.run').map(c => c.params.rail)).toEqual([{ ...rail, gnd_in_budget: true }])
+    expect(client.calls.filter(c => c.method === 'pdn.run').map(c => c.params.rail)).toEqual([rail, { ...rail, computed_mount_l: true }])
+    expect(s.getState().switchCompare.VDD).toEqual({ dc: { railOnlyV: 0.041, withReturnV: 0.058 }, pdn: { flatOhm: 0.082, computedOhm: 0.096 } })
+    // the rail and its own results are untouched
+    expect(s.getState().project!.rails[0]).toEqual(rail)
+    expect(s.getState().dc.result).toBeUndefined(); expect(s.getState().pdn.result).toBeUndefined()
+    expect(s.getState().running).toBeNull()
+  })
+
+  test("Compare reuses the rail's current flat PDN result and only solves what a switch that is off needs", async () => {
+    client.on('project.open', { path: '/p', board_path: '/b', board, rails: [{ ...rail, gnd_in_budget: true }], overrides: {} })
+    await s.getState().openProject('/p')
+    client.on('pdn.run', (p: any) => zWire(p.rail.computed_mount_l ? 0.096 : 0.082))
+    await s.getState().runPdn()
+    await s.getState().compareSwitches(0)
+    expect(client.count('dc.run')).toBe(0)
+    expect(client.calls.filter(c => c.method === 'pdn.run').map(c => !!c.params.rail.computed_mount_l)).toEqual([false, true])
+    expect(s.getState().switchCompare.VDD).toEqual({ pdn: { flatOhm: 0.082, computedOhm: 0.096 } })
+  })
+
+  test('a return that could not be solved gives its reason, never a number', async () => {
+    await s.getState().openProject('/p/demo.project.toml')
+    client.on('dc.result', { ...fakeDcResult(), return: null, return_error: 'no pad of U5 on GND', load_total_v: null, passed: null })
+    await s.getState().compareSwitches(0)
+    expect(s.getState().switchCompare.VDD.dc).toEqual({ error: 'GND return not solved: no pad of U5 on GND' })
+  })
+
+  test("a rail edit or a board change drops that rail's comparison", async () => {
+    await s.getState().openProject('/p/demo.project.toml')
+    client.on('dc.result', fakeDcResult())
+    await s.getState().compareSwitches(0)
+    expect(s.getState().switchCompare.VDD).toBeDefined()
+    s.getState().updateRail(0, { voltage: 0.9 })
+    expect(s.getState().switchCompare.VDD).toBeUndefined()
+    await s.getState().compareSwitches(0)
+    s.getState().markBoardChanged()
+    expect(s.getState().switchCompare).toEqual({})
+  })
+
+  test('switching both on takes the rail off the note', async () => {
+    await s.getState().openProject('/p/demo.project.toml')
+    s.getState().updateRail(0, { gnd_in_budget: true })
+    expect(s.getState().switchNote).toEqual(['VDD'])
+    s.getState().updateRail(0, { computed_mount_l: true })
+    expect(s.getState().switchNote).toEqual([])
+  })
+})
