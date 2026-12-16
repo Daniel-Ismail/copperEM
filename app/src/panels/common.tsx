@@ -63,4 +63,10 @@ export function Provenance({ converged, stale, unvalidated }: { converged: boole
   )
 }
 
+/** The provenance of a number from the GND return solve: the return's own convergence and unvalidated warnings (with
+ * the switch off they are not in the rail's top-level warnings), never the rail's. */
+export function ReturnProvenance({ ret, stale }: { ret: Pick<DcResult, 'converged' | 'warnings'>; stale: boolean }) {
+  return <Provenance converged={ret.converged} stale={stale} unvalidated={dcTags({ stale: false, result: ret }).includes('UNVALIDATED')} />
+}
+
 export const muted = { color: 'var(--muted)' } as const

@@ -9,7 +9,7 @@ import type { LayerGeometry, Rail } from '../engine/types'
 import { maxJ } from '../view3d/jgrid'
 import { VIA_MATCH_MM, type DcResult, type Pick3d } from '../store/store'
 import { Tag } from '../board/overlays/Tag'
-import { KV, Provenance, Section, muted, useDcView, useRail } from './common'
+import { KV, Provenance, ReturnProvenance, Section, muted, useDcView, useRail } from './common'
 
 const MAX_ITEMS = 40
 
@@ -83,7 +83,7 @@ function PartBlock({ ref_, ctx }: { ref_: string; ctx: Ctx }) {
       {sink && (drop !== undefined
         ? <KV label="Worst drop" solved>{eng(drop, 'V')}<Prov ctx={ctx} /></KV>
         : <KV label="Worst drop"><span style={muted}>not solved</span></KV>)}
-      {sink && rise !== undefined && <KV label="GND rise" solved>{eng(rise, 'V')}<Prov ctx={ctx} /></KV>}
+      {sink && rise !== undefined && <KV label="GND rise" solved>{eng(rise, 'V')}<ReturnProvenance ret={ctx.result!.return!} stale={ctx.stale} /></KV>}
       {sink && total !== undefined && <KV label="Total" solved>{eng(total, 'V')}<Prov ctx={ctx} /></KV>}
     </Block>
   )
@@ -167,6 +167,8 @@ interface Ctx3d {
   stale: boolean
   converged: boolean
   unvalidated: boolean
+  /** the return solve's own state, for return vias and sheets (null: no return in the job) */
+  ret: Pick<DcResult, 'converged' | 'warnings'> | null
   returnAll: boolean
 }
 
@@ -174,8 +176,11 @@ function Group3d({ name, children }: { name: string; children: React.ReactNode }
   return <div role="group" aria-label={`3D ${name}`}><Block>{children}</Block></div>
 }
 
-function Prov3d({ c }: { c: Ctx3d }) {
-  return c.solved ? <Provenance converged={c.converged} stale={c.stale} unvalidated={c.unvalidated} /> : null
+/** The provenance of a 3D number: the rail's for the rail net, the return solve's own for its reference net. */
+function Prov3d({ c, net }: { c: Ctx3d; net: string }) {
+  if (!c.solved) return null
+  if (net !== c.rail && c.ret) return <ReturnProvenance ret={c.ret} stale={c.stale} />
+  return <Provenance converged={c.converged} stale={c.stale} unvalidated={c.unvalidated} />
 }
 
 function Via3dBlock({ p, c }: { p: Extract<Pick3d, { kind: 'via' }>; c: Ctx3d }) {
@@ -185,7 +190,7 @@ function Via3dBlock({ p, c }: { p: Extract<Pick3d, { kind: 'via' }>; c: Ctx3d })
     <Group3d name={via.name}>
       <div style={{ display: 'flex', alignItems: 'center', minHeight: 20, whiteSpace: 'nowrap' }}>
         <span style={{ color: 'var(--text)', fontWeight: 500 }}>{via.name}</span>
-        <Prov3d c={c} />
+        <Prov3d c={c} net={via.net} />
         <span style={{ marginLeft: 'auto', color: 'var(--muted)', fontSize: 11 }}>{`drill ${Number(via.drill_mm.toPrecision(3))} mm`}</span>
       </div>
       <KV label="Net">{`${via.net} (${via.net === c.rail ? 'rail' : 'return'})`}</KV>
@@ -248,7 +253,7 @@ function Sheet3dBlock({ p, c }: { p: Extract<Pick3d, { kind: 'sheet' }>; c: Ctx3
       <KV label="Layer">{p.layer}</KV>
       <KV label="Net">{`${p.net} (${role})`}</KV>
       {max !== null && c.solved
-        ? <KV label="Max |J|" solved>{`${Number(max.toPrecision(3))} A/mm`}<Prov3d c={c} /></KV>
+        ? <KV label="Max |J|" solved>{`${Number(max.toPrecision(3))} A/mm`}<Prov3d c={c} net={p.net} /></KV>
         : <KV label="Max |J|"><span style={muted}>not solved</span></KV>}
       {role === 'return' && c.returnAll && <div style={{ ...muted, fontSize: 11 }}>this rail's own return (the view shows all rails)</div>}
     </Group3d>
@@ -261,7 +266,8 @@ function Pick3dBlock({ p }: { p: Pick3d }) {
   const st = v.forJob ? v.scene.dc_status : null
   const c: Ctx3d = {
     scene: v.scene, rail: v.rail, solved: !!st, stale: v.stale, converged: st?.converged ?? true,
-    unvalidated: st ? dcTags({ stale: false, result: st }).includes('UNVALIDATED') : false, returnAll: v.returnMode === 'all',
+    unvalidated: st ? dcTags({ stale: false, result: st }).includes('UNVALIDATED') : false, ret: st?.return ?? null,
+    returnAll: v.returnMode === 'all',
   }
   if (p.kind === 'via') return <Via3dBlock p={p} c={c} />
   if (p.kind === 'decap') return <Decap3dBlock p={p} c={c} />

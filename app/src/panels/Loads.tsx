@@ -1,6 +1,6 @@
 import { useApp } from '../store/context'
 import { eng } from '../format'
-import { Provenance, Section, muted, useDcView } from './common'
+import { Provenance, ReturnProvenance, Section, muted, useDcView } from './common'
 
 const TH: React.CSSProperties = { font: '600 10px var(--font-ui)', color: 'var(--muted)', textAlign: 'right', padding: '0 0 0 8px', height: 18, whiteSpace: 'nowrap' }
 const TD: React.CSSProperties = { textAlign: 'right', padding: '0 0 0 8px', height: 18, whiteSpace: 'nowrap', color: '#D4D8DE' }
@@ -50,6 +50,12 @@ export function Loads() {
           </span>
           <Provenance converged={result.converged} stale={stale} unvalidated={unvalidated} />
         </div>
+        {rise && result.return && (
+          <div aria-label="GND rise provenance" style={{ display: 'flex', alignItems: 'center', fontSize: 10.5, color: 'var(--muted)', whiteSpace: 'nowrap' }}>
+            <span>{`GND rise: ${result.return.net} own return`}</span>
+            <ReturnProvenance ret={result.return} stale={stale} />
+          </div>
+        )}
         {inBudget && !total && (
           <div style={{ color: 'var(--warn)', fontSize: 10.5, whiteSpace: 'normal' }}>
             {`GND return not solved${result.return_error ? `: ${result.return_error}` : ''}: the budget is not evaluated`}

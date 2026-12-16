@@ -650,6 +650,22 @@ test('the load table adds GND rise and Total columns when the result has them', 
   expect(within(section('Loads')).getByText(/rail drop \+ GND rise/)).toBeTruthy()
 })
 
+test('the GND rise column and a selected load\'s GND rise carry the return\'s own provenance (final review I4)', async () => {
+  await setup()
+  const ret = { ...RETURN, converged: false, warnings: [{ text: 'GND return: default stackup', severity: 'unvalidated' }] }
+  client.on('dc.result', dcWire({ return: ret }))
+  mount()
+  await runDc()
+  const line = within(section('Loads')).getByLabelText('GND rise provenance')
+  expect(line.textContent).toContain('own return')
+  expect(line.textContent).toContain('✗ not converged')
+  expect(line.textContent).toContain('UNVALIDATED')
+  act(() => store.getState().select('part', 'U1'))
+  const sel = within(section('Selection'))
+  expect(sel.getByText('GND rise').parentElement!.textContent).toContain('✗ not converged')
+  expect(sel.getByText('Worst drop').parentElement!.textContent).toContain('✓ converged')
+})
+
 test('with the GND return in the budget the cursor and the histogram say they show the rail drop alone (R9)', async () => {
   await setup()
   client.on('dc.result', dcWire({ return: RETURN, budget_mode: 'rail+return', load_total_v: { U1: 0.0617 } }))

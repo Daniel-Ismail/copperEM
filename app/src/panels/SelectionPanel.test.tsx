@@ -19,10 +19,11 @@ const GROUP: DecapGroup = {
 }
 const pdn = { f: [1], z: [1], z_lo: [1], z_hi: [1], z_target: 1, f_max: 1, markers: { M1: null, M2: [1, 1], M3: null }, unconfirmed: [], warnings: [], decaps: [GROUP], share: {}, z_elem: {}, findings: [] } as unknown as PdnResult
 
-function setup(pick: Pick3d, o: { solved?: boolean; mount?: Partial<MountRecord>; pdn?: boolean; stale?: boolean; group?: Partial<DecapGroup>; rail?: Partial<typeof FAKE_RAIL> } = {}) {
+function setup(pick: Pick3d, o: { solved?: boolean; mount?: Partial<MountRecord>; pdn?: boolean; stale?: boolean; group?: Partial<DecapGroup>; rail?: Partial<typeof FAKE_RAIL>; ret?: { converged: boolean; warnings: { text: string; severity: string }[] } } = {}) {
   store = createAppStore(new FakeClient().asClient(), platform)
   const wire = fakeScene({ board_id: 'b1', rail: FAKE_RAIL, ...(o.solved === false ? {} : { dc_job_id: 'j1' }) })
   if (o.mount) wire.decaps[0].mount = { ...wire.decaps[0].mount, ...o.mount }
+  if (o.ret && wire.dc_status) wire.dc_status = { ...wire.dc_status, return: o.ret as NonNullable<typeof wire.dc_status>['return'] }
   store.setState(s => ({
     view3d: { ...s.view3d, scene: decodeScene(wire), status: 'ready', forJob: o.solved === false ? undefined : 'j1', forRail: FAKE_RAIL, stale: !!o.stale },
     pdn: o.pdn ? { stale: false, result: { ...pdn, decaps: [{ ...GROUP, ...o.group }] } as PdnResult, forRail: { ...FAKE_RAIL, ...o.rail } } : { stale: false },
@@ -114,4 +115,16 @@ test('sheet: layer, net and max J in the region', () => {
 test('a 3D selection whose part is no longer in the scene shows nothing for it', () => {
   setup({ kind: 'decap', ref: 'C99' })
   expect(screen.queryByRole('group', { name: /^3D / })).toBeNull()
+})
+
+test('a return via and a return sheet carry the return solve\'s own provenance, not the rail\'s (final review I4)', () => {
+  const ret = { converged: false, warnings: [{ text: 'GND return: default stackup', severity: 'unvalidated' }] }
+  setup({ kind: 'via', name: 'via 1', net: 'GND', at: [2, 3] }, { ret })
+  expect(text()).toContain('✗ not converged')
+  expect(text()).toContain('UNVALIDATED')
+  act(() => { store.setState(s => ({ selection: { ...s.selection, pick3d: { kind: 'via', name: 'via 0', net: 'VDD', at: [3, 2] } } })) })
+  expect(text()).toContain('✓ converged') // the rail via: the rail's own state
+  expect(text()).not.toContain('UNVALIDATED')
+  act(() => { store.setState(s => ({ selection: { ...s.selection, pick3d: { kind: 'sheet', layer: 'In1.Cu', net: 'GND' } } })) })
+  expect(text()).toContain('✗ not converged')
 })
