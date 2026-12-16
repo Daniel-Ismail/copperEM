@@ -62,3 +62,17 @@ def test_angled_track_converges(angle):  # tolerance 3 % after convergence
     res = run_dc(b, rail)
     assert res.converged
     assert res.solution.max_drop == pytest.approx(RHO_CU_20 * (20e-3 - 0.1e-3) / (0.3e-3 * 35e-6), rel=3e-2)
+
+
+def test_return_strip_closed_form():  # tolerance 1 %: GND return of a 50 x 5 mm strip carrying 2 A
+    from dataclasses import replace  # noqa: PLC0415
+
+    from emsolver.dc.network import rho_at  # noqa: PLC0415
+    from emsolver.dc.return_net import run_return  # noqa: PLC0415
+    from emsolver.project import RailSpec  # noqa: PLC0415
+
+    b, _ = strip_board(L=50e-3, w=5e-3, t=35e-6)
+    b = replace(b, pads=[replace(p, ref="U1") if p.ref == "J2" else p for p in b.pads])
+    res, reason = run_return(b, RailSpec("RAIL", 1.0, "J1", [("U1", 2.0)], ref_net="N"))
+    assert reason is None and res.dc.converged
+    assert res.load_rise_v["U1"] == pytest.approx(2 * rho_at(20) * 50e-3 / (5e-3 * 35e-6), rel=1e-2)
