@@ -462,3 +462,57 @@ def test_findings_sorted_fail_first(demo_board, demo_spec, demo_dc, demo_pdn):
         assert sev == sorted(sev, key=SEV.index)
         assert len({x.id for x in f}) == len(f)
     assert dc_findings(demo_board, demo_spec, demo_dc)[0].id == "IR-001"
+
+
+# ---- GND return in the budget ------------------------------------------------------------------
+def _strips(rail_r, return_r, gnd_in_budget=True):
+    from cases import rail_and_return_strips
+
+    from emsolver.dc import run_dc
+    from emsolver.dc.return_net import run_return
+    from emsolver.pipeline import rail_of
+    b = rail_and_return_strips(rail_r, return_r)
+    spec = RailSpec(net="VDD", voltage=1.0, source_ref="J1", sinks=[("U1", 1.0)], ref_net="GND", budget_pct=3.0,
+                    gnd_in_budget=gnd_in_budget)
+    dc = run_dc(b, rail_of(spec), budget_v=0.03)
+    ret, why = run_return(b, spec)
+    assert why is None
+    return b, spec, dc, ret
+
+
+def test_gnd_rise_finding_names_both_parts():
+    b, spec, dc, ret = _strips(0.025, 0.010)
+    f = [x for x in dc_findings(b, spec, dc, ret) if x.rule == "GND-RISE"]
+    assert len(f) == 1
+    f = f[0]
+    assert f.severity == "fail" and f.id.startswith("IR-") and "U1" in f.title and f.net == "GND"
+    rail, rise = dc.solution.load_drops["U1"], ret.load_rise_v["U1"]
+    assert eng(rail, "V") in f.why and eng(rise, "V") in f.why and eng(rail + rise, "V") in f.why
+    assert f.value == eng(rail + rise, "V") and f.limit == "30.0 mV"
+    assert f.fix == ("Add GND vias near U1 / widen the GND path / move the load's GND pins onto the plane.")
+    assert f.at_mm is not None
+
+
+def test_no_gnd_rise_finding_with_the_switch_off_or_without_a_return():
+    b, spec, dc, ret = _strips(0.025, 0.010, gnd_in_budget=False)
+    assert not [x for x in dc_findings(b, spec, dc, ret) if x.rule == "GND-RISE"]
+    on = replace(spec, gnd_in_budget=True)
+    assert not [x for x in dc_findings(b, on, dc, None) if x.rule == "GND-RISE"]
+    assert dc_findings(b, spec, dc, ret) == dc_findings(b, spec, dc)  # switch off: today's findings
+
+
+def test_no_gnd_rise_finding_when_the_rail_alone_fails():
+    b, spec, dc, ret = _strips(0.035, 0.010)  # DC-DROP already reports it
+    rules = [x.rule for x in dc_findings(b, spec, dc, ret)]
+    assert "DC-DROP" in rules and "GND-RISE" not in rules
+
+
+def test_budget_helpers():
+    from emsolver.findings import budget_passed, load_totals
+    b, spec, dc, ret = _strips(0.025, 0.010)
+    tot = load_totals(spec, dc, ret)
+    assert tot == {"U1": dc.solution.load_drops["U1"] + ret.load_rise_v["U1"]}
+    assert budget_passed(dc, "rail", None) is True and budget_passed(dc, "rail+return", tot) is False
+    assert budget_passed(dc, "rail+return", None) is None
+    assert budget_passed(replace(dc, passed=False), "rail+return", None) is False  # the rise only adds
+    assert load_totals(replace(spec, gnd_in_budget=False), dc, ret) is None and load_totals(spec, dc, None) is None

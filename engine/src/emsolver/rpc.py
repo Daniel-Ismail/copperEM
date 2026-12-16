@@ -16,6 +16,7 @@ import threading
 import traceback
 import uuid
 from collections import OrderedDict
+from dataclasses import dataclass
 from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
@@ -29,7 +30,7 @@ from shapely.ops import unary_union
 from . import __version__
 from .classify import classify
 from .dc import DcSetupError
-from .findings import dc_findings, pdn_findings, segment_limits_a
+from .findings import budget_mode, budget_passed, dc_findings, load_totals, pdn_findings, segment_limits_a
 from .arcs import arc_points
 from .geometry import layer_copper, pad_polygon
 from .io.kicad import KicadFormatError, load_kicad_pcb
@@ -41,7 +42,8 @@ from .pipeline import DEFAULT_VRM, apply_decap_overrides, check_spec, rail_of
 from .report import assess, render_report
 from .project import (ProjectError, RailSpec, board_ref, load_project, project_to_dict, rail_spec_from_dict,
                       save_project)
-from .dc.run import run_dc
+from .dc.return_net import ReturnResult, run_return
+from .dc.run import DcResult, run_dc
 from .pdn import Decap, Vrm
 from .pdn.run import PdnResult
 
@@ -148,6 +150,21 @@ def _rings_mm(geoms: dict[str, Any]) -> dict[str, list[dict]]:
     return out
 
 
+@dataclass
+class _DcJob:
+    """A finished DC job: the rail result and its GND return, solved beside it in the same job."""
+    dc: DcResult
+    findings: list[dict]
+    limits: list[float | None]  # per rail via segment
+    notes: list[Note]
+    ret: ReturnResult | None
+    return_error: str | None  # why the return was not solved (None when it was)
+    ret_limits: list[float | None]  # per return via segment
+    budget_mode: str  # "rail" | "rail+return"
+    load_total_v: dict[str, float] | None  # rail drop + own GND rise per load (switch on, return solved)
+    passed: bool | None  # the budget check of budget_mode
+
+
 class Server:
     def __init__(self, out: TextIO):
         self.out = out
@@ -161,6 +178,7 @@ class Server:
         self.jobs_lock = threading.Lock()
         self.pool = ThreadPoolExecutor(max_workers=4)  # requests
         self.job_pool = ThreadPoolExecutor(max_workers=2)  # long solves: separate, so waits cannot starve them
+        self.return_pool = ThreadPoolExecutor(max_workers=2)  # each DC job's return solve, beside its rail solve
 
     # ---- transport ------------------------------------------------------------------
     def send(self, obj: dict) -> None:
@@ -306,22 +324,29 @@ class Server:
         job_id = uuid.uuid4().hex[:12]
 
         def work():
-            def progress(p):
-                self.notify("dc.progress", {"job_id": job_id, **p})
-            r = run_dc(b, rail_of(spec), budget_v=spec.voltage * spec.budget_pct / 100, progress=progress)
-            # board and spec are not kept; a failure here must not lose the completed solve
-            notes = []
+            def progress(phase):
+                return lambda p: self.notify("dc.progress", {"job_id": job_id, **p, "phase": phase})
+            # The return is always solved (the 3D view shows it; it is in the budget only with gnd_in_budget), in its
+            # own thread beside the rail: the solvers spend most of their time outside the GIL, so the job takes about
+            # the longer of the two solves instead of their sum (spec 6.1: at most 2x the rail alone).
+            ret_fut = self.return_pool.submit(run_return, b, spec, None, progress("return"))
+            r = run_dc(b, rail_of(spec), budget_v=spec.voltage * spec.budget_pct / 100, progress=progress("rail"))
+            # board and spec are not kept; a failure from here on must not lose the completed solve
             try:
-                limits = segment_limits_a(b, [v.name for v in r.solution.vias])
+                ret, return_error = ret_fut.result()
             except Exception as e:
-                limits = [None] * len(r.solution.vias)
-                notes.append(_findings_unavailable(e))
+                ret, return_error = None, f"{type(e).__name__}: {e}"
+            notes = []
+            limits = _limits(b, r.solution.vias, notes)
+            ret_limits = _limits(b, ret.dc.solution.vias, notes) if ret else []
             try:
-                findings = [f.to_dict() for f in dc_findings(b, spec, r)]
+                findings = [f.to_dict() for f in dc_findings(b, spec, r, ret)]
             except Exception as e:
                 findings = []
                 notes.append(_findings_unavailable(e))
-            return r, findings, limits, list(dict.fromkeys(notes))
+            mode, totals = budget_mode(spec), load_totals(spec, r, ret)
+            return _DcJob(r, findings, limits, list(dict.fromkeys(notes)), ret, return_error, ret_limits, mode, totals,
+                          budget_passed(r, mode, totals))
 
         fut = self.job_pool.submit(work)
         with self.jobs_lock:
@@ -350,23 +375,25 @@ class Server:
                 raise RpcError(RESULT_GONE, f"job {job_id!r}: result no longer available; run again")
         if fut is None:
             raise RpcError(INVALID_PARAMS, f"unknown job_id {job_id!r}")
-        r, findings, limits, notes = fut.result()
+        job: _DcJob = fut.result()
         self._used(job_id)
+        r, findings, limits, notes = job.dc, job.findings, job.limits, job.notes
         s = r.solution
         g = s.grids[0]
-        return {"converged": r.converged, "delta": r.delta if math.isfinite(r.delta) else None, "h_mm": r.h_used * MM, "max_drop_v": s.max_drop,
-                "band_v": list(r.band), "budget_v": r.budget_v, "passed": r.passed, "load_drops": s.load_drops,
+        return {"converged": r.converged, "delta": _finite(r.delta), "h_mm": r.h_used * MM, "max_drop_v": s.max_drop,
+                "band_v": list(r.band), "budget_v": r.budget_v, "passed": job.passed, "load_drops": s.load_drops,
                 "pad_drops": s.pad_drops,
-                "grid": {"x0_mm": g.x0 * MM, "y0_mm": g.y0 * MM, "h_mm": g.h * MM, "nx": g.nx, "ny": g.ny,
-                         "layers": [x.layer for x in s.grids]},
+                "grid": _grid(s),
                 "drop_mv": [_b64(s.drop_map(i) * 1e3) for i in range(len(s.grids))],
                 "j_a_per_mm": [_b64(j * 1e-3) for j in s.j],
                 "warnings": [note_dict(w) for w in r.warnings] + [note_dict(w) for w in notes],
                 "via_current_max_a": s.via_current_max,
-                "vias": [{"name": v.name, "at_mm": [v.x * MM, v.y * MM], "net": v.net, "from_layer": v.from_layer,
-                          "to_layer": v.to_layer, "current_a": v.current, "connected": v.connected, "limit_a": lim}
-                         for v, lim in zip(s.vias, limits)],
-                "findings": findings}
+                "vias": _vias(s.vias, limits),
+                "findings": findings,
+                "return": _return(job.ret, job.ret_limits) if job.ret else None,
+                "return_error": job.return_error,
+                "budget_mode": job.budget_mode,
+                "load_total_v": job.load_total_v}
 
     def _pdn(self, b: Board, spec: RailSpec) -> tuple[PdnResult, list[Decap]]:
         decaps, vrm = _pdn_models(b, spec)
@@ -413,7 +440,8 @@ class Server:
         if diff:
             raise RpcError(INVALID_PARAMS, f"dc_job_id {job_id!r} was solved for a different rail: "
                                            f"{', '.join(diff)} differ; pass the rail that produced the job")
-        dc = fut.result()[0]
+        job: _DcJob = fut.result()
+        dc, ret = job.dc, {"ret": job.ret, "return_error": job.return_error}
         self._used(job_id)
         pdn, _ = self._pdn(b, spec)
         name = params.get("project_name")
@@ -421,8 +449,9 @@ class Server:
         overrides = params.get("overrides") or {}
         if not isinstance(overrides, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in overrides.items()):
             raise RpcError(INVALID_PARAMS, "parameter 'overrides' must map net names to class names")
-        html = render_report(b, name, spec, dc, pdn, datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), overrides)
-        findings, _, word, _ = assess(b, spec, dc, pdn, overrides)
+        html = render_report(b, name, spec, dc, pdn, datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), overrides,
+                             **ret)
+        findings, _, word, _ = assess(b, spec, dc, pdn, overrides, **ret)
         out = Path(path)
         tmp = out.with_name(out.name + ".tmp")
         try:
@@ -453,6 +482,41 @@ class Server:
                 "z_ohm": _b64(m.z_ohm), "port_mm": list(m.port_mm), "z_port_ohm": m.z_port_ohm}
 
 
+def _finite(x: float) -> float | None:
+    return x if math.isfinite(x) else None
+
+
+def _grid(s) -> dict:
+    g = s.grids[0]
+    return {"x0_mm": g.x0 * MM, "y0_mm": g.y0 * MM, "h_mm": g.h * MM, "nx": g.nx, "ny": g.ny,
+            "layers": [x.layer for x in s.grids]}
+
+
+def _vias(vias, limits) -> list[dict]:
+    return [{"name": v.name, "at_mm": [v.x * MM, v.y * MM], "net": v.net, "from_layer": v.from_layer,
+             "to_layer": v.to_layer, "current_a": v.current, "connected": v.connected, "limit_a": lim}
+            for v, lim in zip(vias, limits)]
+
+
+def _return(ret: ReturnResult, limits: list[float | None]) -> dict:
+    """dc.result's "return" block: the return net's solve, via currents in the physical return direction."""
+    r = ret.dc
+    s = r.solution
+    return {"net": ret.net, "converged": r.converged, "delta": _finite(r.delta), "h_mm": r.h_used * MM,
+            "grid": _grid(s), "j_a_per_mm": [_b64(j * 1e-3) for j in s.j], "load_rise_v": ret.load_rise_v,
+            "pad_rise_v": ret.pad_rise_v, "vias": _vias(s.vias, limits),
+            "warnings": [note_dict(w) for w in r.warnings]}
+
+
+def _limits(b: Board, vias, notes: list[Note]) -> list[float | None]:
+    """segment_limits_a of `vias`; on failure None each, and a findings-unavailable note."""
+    try:
+        return segment_limits_a(b, [v.name for v in vias])
+    except Exception as e:
+        notes.append(_findings_unavailable(e))
+        return [None] * len(vias)
+
+
 def _pdn_models(b: Board, spec: RailSpec) -> tuple[list[Decap], Vrm]:
     """The rail's decap groups (detected, with the project's overrides) and VRM model."""
     decaps = apply_decap_overrides(detect_decaps(b, spec.net, spec.ref_net), spec.decap_overrides)
@@ -481,4 +545,5 @@ def serve(stdin: TextIO, stdout: TextIO) -> int:
         server.submit(line)
     server.pool.shutdown(wait=True)
     server.job_pool.shutdown(wait=True)
+    server.return_pool.shutdown(wait=True)
     return 0

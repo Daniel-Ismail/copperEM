@@ -64,3 +64,14 @@ def test_return_converges_like_rail(demo_board, demo_spec):
 def test_unconnected_reference_copper_is_a_reason_not_a_crash(demo_board, demo_spec):
     res, reason = run_return(demo_board, demo_spec)
     assert res is None and "U5" in reason and "GND" in reason
+
+
+def test_return_warnings_are_worded_for_the_return(demo_board, demo_spec):
+    from emsolver.dc.return_net import _relabel
+    from emsolver.notes import CAUTION, UNVALIDATED, Note, severity_of
+    res, _ = run_return(demo_board, replace(demo_spec, sinks=[("U1", 9.0)]))
+    assert res.dc.warnings and all(str(w).startswith("GND return: ") for w in res.dc.warnings)
+    w = _relabel(Note("mesh not converged: max drop changed 3.0 %", UNVALIDATED, "X"), "GND")
+    assert w == "GND return: mesh not converged: max GND rise changed 3.0 %"
+    assert severity_of(w) == UNVALIDATED and w.net == "X"
+    assert severity_of(_relabel(Note("islands", CAUTION), "AGND")) == CAUTION

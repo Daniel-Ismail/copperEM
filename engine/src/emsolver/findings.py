@@ -13,6 +13,7 @@ from dataclasses import asdict, dataclass, replace
 import numpy as np
 
 from .constants import C0, PLATING_DEFAULT_M
+from .dc.return_net import ReturnResult
 from .dc.run import DcResult
 from .model import Board
 from .pdn.cavity import plane_capacitance, z_cavity
@@ -28,7 +29,7 @@ F_BULK_MAX = 1e6  # below: bulk capacitance and the VRM loop set |Z|
 F_MID_MAX = 50e6  # above: mounting inductance and plane spreading set |Z|
 SPREADING_SHARE = 0.5  # |Z_cavity| at the failing frequency from this share of Z_target on: name spreading as a lever
 _SEV = ["fail", "warn", "info"]
-_PREFIX = {"DC-DROP": "IR", "DC-BAND": "IR", "VIA-CURRENT": "VIA", "PDN-TARGET": "PDN", "PDN-FMAX": "PDN",
+_PREFIX = {"DC-DROP": "IR", "DC-BAND": "IR", "GND-RISE": "IR", "VIA-CURRENT": "VIA", "PDN-TARGET": "PDN", "PDN-FMAX": "PDN",
            "PDN-CAVITY": "PDN", "MODEL-UNCONFIRMED": "MODEL"}
 _PREFIXES = [(1e9, "G"), (1e6, "M"), (1e3, "k"), (1.0, ""), (1e-3, "m"), (1e-6, "µ"), (1e-9, "n"), (1e-12, "p")]
 
@@ -37,7 +38,7 @@ _PREFIXES = [(1e9, "G"), (1e6, "M"), (1e3, "k"), (1.0, ""), (1e-3, "m"), (1e-6, 
 class Finding:
     id: str  # "IR-001", "PDN-001", ...: rule prefix + running number per result
     severity: str  # "fail" | "warn" | "info"
-    rule: str  # "DC-DROP" | "DC-BAND" | "VIA-CURRENT" | "PDN-TARGET" | "PDN-FMAX" | "PDN-CAVITY" | "MODEL-UNCONFIRMED"
+    rule: str  # "DC-DROP" | "DC-BAND" | "GND-RISE" | "VIA-CURRENT" | "PDN-TARGET" | "PDN-FMAX" | "PDN-CAVITY" | "MODEL-UNCONFIRMED"
     title: str
     why: str
     fix: str
@@ -127,7 +128,37 @@ def _pt(x: float, y: float) -> str:
     return f"({x:.1f}, {y:.1f}) mm"
 
 
-def dc_findings(board: Board, spec: RailSpec, r: DcResult) -> list[Finding]:
+RAIL, RAIL_RETURN = "rail", "rail+return"  # budget modes
+
+
+def budget_mode(spec: RailSpec) -> str:
+    """"rail+return" when the rail's budget includes the GND rise of its own return (switch gnd_in_budget)."""
+    return RAIL_RETURN if spec.gnd_in_budget else RAIL
+
+
+def load_totals(spec: RailSpec, dc: DcResult, ret: ReturnResult | None) -> dict[str, float] | None:
+    """Per load: rail drop + GND rise from this rail's own return; None with the switch off or no return result."""
+    if not spec.gnd_in_budget or ret is None:
+        return None
+    return {ref: v + ret.load_rise_v[ref] for ref, v in dc.solution.load_drops.items()}
+
+
+def budget_passed(dc: DcResult, mode: str, totals: dict[str, float] | None) -> bool | None:
+    """The DC budget check of the mode: the rail's own with "rail"; with "rail+return" every load's total within
+    the budget, False when the rail drop alone already exceeds it (the rise only adds), else None (not evaluated)
+    while there is no return result."""
+    if mode == RAIL:
+        return dc.passed
+    if dc.passed is False:
+        return False
+    if totals is None or dc.budget_v is None:
+        return None
+    return all(v <= dc.budget_v for v in totals.values())
+
+
+def dc_findings(board: Board, spec: RailSpec, r: DcResult, ret: ReturnResult | None = None) -> list[Finding]:
+    """Findings of the rail's DC result. With the switch gnd_in_budget on and a return result `ret`, also GND-RISE
+    per load and VIA-CURRENT on the return's vias; with the switch off `ret` is not used (today's findings)."""
     s = r.solution
     items: list[tuple[str, Finding]] = []
     budget = r.budget_v
@@ -169,9 +200,45 @@ def dc_findings(board: Board, spec: RailSpec, r: DcResult) -> list[Finding]:
             items.append(_make("DC-BAND", "warn", f"IR drop at {ref} passes only at nominal copper", why, fix,
                                eng(r.band[1], "V"), eng(budget, "V"), net=spec.net, layer=hot[0] if hot else None,
                                at_mm=at))
-    # via barrels: one finding per via, from its most loaded connected segment
+    totals = load_totals(spec, r, ret)
+    if totals is not None and budget is not None:
+        items += _gnd_rise(board, spec, r, ret, totals)
+    items += _via_current(board, s.vias)
+    if totals is not None:
+        items += _via_current(board, ret.dc.solution.vias, " (return)")
+    return _finish(items)
+
+
+def _gnd_rise(board: Board, spec: RailSpec, r: DcResult, ret: ReturnResult,
+              totals: dict[str, float]) -> list[tuple[str, Finding]]:
+    """GND-RISE for each load that passes on its rail drop alone and fails with its own return's GND rise."""
+    budget = r.budget_v
+    hot = _hotspot(ret.dc)
+    pads = {f"{p.ref}.{p.number}": p for p in board.pads}
+    out = []
+    for ref, total in totals.items():
+        drop, rise = r.solution.load_drops[ref], ret.load_rise_v[ref]
+        if drop > budget or total <= budget:
+            continue
+        keys = [k for k in ret.pad_rise_v if k.rsplit(".", 1)[0] == ref and k in pads]
+        pad = pads[max(keys, key=ret.pad_rise_v.get)] if keys else None
+        why = (f"{ref} sees {eng(drop, 'V')} of rail drop on {spec.net}, within the {eng(budget, 'V')} budget "
+               f"({spec.budget_pct:g} % of {spec.voltage:g} V), plus {eng(rise, 'V')} of {spec.ref_net} rise from "
+               f"this rail's own return current: {eng(total, 'V')} in total, over the budget. The load's supply is "
+               f"the rail voltage minus its {spec.ref_net} potential, so the rise counts against it.")
+        fix = (f"Add {spec.ref_net} vias near {ref} / widen the {spec.ref_net} path / move the load's "
+               f"{spec.ref_net} pins onto the plane.")
+        out.append(_make("GND-RISE", "fail", f"IR drop + {spec.ref_net} rise at {ref} exceeds budget", why, fix,
+                         eng(total, "V"), eng(budget, "V"), net=spec.ref_net, layer=hot[0] if hot else None,
+                         at_mm=(pad.center[0] * MM, pad.center[1] * MM) if pad else None))
+    return out
+
+
+def _via_current(board: Board, vias, tag: str = "") -> list[tuple[str, Finding]]:
+    """VIA-CURRENT per via over its IPC-2221 limit, from its most loaded connected segment; `tag` marks the title."""
+    items = []
     worst_seg: dict[str, object] = {}
-    for v in s.vias:
+    for v in vias:
         if v.connected and (v.name not in worst_seg or abs(v.current) > abs(worst_seg[v.name].current)):
             worst_seg[v.name] = v
     segs = list(worst_seg.values())
@@ -181,13 +248,13 @@ def dc_findings(board: Board, spec: RailSpec, r: DcResult) -> list[Finding]:
             n = math.ceil(i / lim)
             at = (v.x * MM, v.y * MM)
             items.append(_make(
-                "VIA-CURRENT", "warn", f"{v.name} over its current limit",
+                "VIA-CURRENT", "warn", f"{v.name} over its current limit{tag}",
                 f"The barrel of {v.name} carries {eng(i, 'A')} between {v.from_layer} and {v.to_layer}; its plating "
                 f"annulus is rated {eng(lim, 'A')} for a 10 K rise (IPC-2221), so it runs hotter and ages faster.",
                 f"Share the current over at least {n} vias: add {n - 1} more within 1 mm of {v.name} at "
                 f"{_pt(*at)}, or use a larger drill.",
                 eng(i, "A"), eng(lim, "A"), net=v.net, layer=v.from_layer, at_mm=at))
-    return _finish(items)
+    return items
 
 
 # ---- PDN -------------------------------------------------------------------------------------

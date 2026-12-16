@@ -19,8 +19,8 @@ when the cell limit stopped refinement before any such step, and `converged` is 
 | `project.save` | `{path, board, rails, overrides, view3d?}` | `{path, sha256}`. `board` is the board file: an absolute path (as `project.open` returns it) is written relative to the project file with forward slashes (`boards/main.kicad_pcb`, `../main.kicad_pcb`), and stays absolute only when no relative path exists (another Windows drive); a relative path is taken as relative to the project file and written with forward slashes. `view3d` (optional, the shape `project.open` returns; null or absent writes no `[view3d]` table) is validated and written with its unknown keys. Every rail (and `view3d`) is validated first (-32602 on failure, an existing file is left untouched); the file is written atomically |
 | `board.geometry` | `{board_id, layer}` | `{layer, nets: {net: [{outer, holes}]}, tracks: [{net, start: [x, y], end: [x, y], width}], vias: [{net, at: [x, y], d, drill, layers: [from, to]}], pads: [{ref, number, net, poly}], zones: [{net, rings}], arcs: [{net, points, width}]}` (mm; `tracks` are the ones on this layer, `vias` are every via on the board (not filtered by layer; `layers` are its two end layers), `pads` have copper on the layer, one entry per polygon part so a custom pad with disjoint parts appears once per part, `zones` are the filled rings, `arcs` are tessellated to 1 µm) |
 | `nets.classify` | `{board_id, overrides?}` | `[{net, cls, rule, reason, confirmed}]` |
-| `dc.run` | `{board_id, rail}` | `{job_id}`, then `dc.progress` notifications `{job_id, step, steps, h}` (`h`: the next solve's cell size, in metres) |
-| `dc.result` | `{job_id}` (waits for the job) | `{converged, delta, h_mm, max_drop_v, band_v, budget_v, passed, load_drops, pad_drops, grid: {x0_mm, y0_mm, h_mm, nx, ny, layers}, drop_mv: [b64 per layer], j_a_per_mm: [b64 per layer], warnings, via_current_max_a, vias: [{name, at_mm, net, from_layer, to_layer, current_a, connected, limit_a}], findings: [<finding>]}` |
+| `dc.run` | `{board_id, rail}` | `{job_id}`, then `dc.progress` notifications `{job_id, phase, step, steps, h}` (`h`: the next solve's cell size, in metres). Every job solves the rail and, beside it in the same job, the rail's GND return (`phase`: `"rail"` or `"return"`; each phase counts its own `step` of `steps`, and the two phases' notifications interleave) |
+| `dc.result` | `{job_id}` (waits for the job) | `{converged, delta, h_mm, max_drop_v, band_v, budget_v, passed, load_drops, pad_drops, grid: {x0_mm, y0_mm, h_mm, nx, ny, layers}, drop_mv: [b64 per layer], j_a_per_mm: [b64 per layer], warnings, via_current_max_a, vias: [{name, at_mm, net, from_layer, to_layer, current_a, connected, limit_a}], findings: [<finding>], return, return_error, budget_mode, load_total_v}` (see "GND return" below) |
 | `pdn.run` | `{board_id, rail}` | `{f, z, z_lo, z_hi, z_target, f_max, markers: {M1, M2, M3}, unconfirmed, warnings, decaps: [{name, n, c, esr, esl, derate, source, confirmed, unconfirmed_fields, refs}], share: {name: [\|share\| per f]}, z_elem: {name: [\|Z\| per f]}, findings: [<finding>]}` |
 | `pdn.planemap` | `{board_id, rail, f_hz, n?}` | `{f_hz, x0_mm, y0_mm, h_mm, nx, ny, z_ohm: <b64 float32 (ny, nx)>, port_mm, z_port_ohm}`: \|V\| over the plane per 1 A into the port at `f_hz` (`n` cells across the longer side, default 96, 1 to 1024). No plane pair: 1001 `no plane pair for <net>/<ref_net>` |
 | `report.export` | `{board_id, rail, dc_job_id, path, project_name?, overrides?}` | `{path, verdict, warn_findings}`: writes the sign-off report (one self-contained HTML page, A4 print layout) to `path`. Uses the kept DC result of `dc_job_id` (1004 if it was evicted, as `dc.result`) and re-runs `pdn.run` for `rail`. `verdict` is `PASS`, `FAIL` or `NOT SIGNED OFF`; `warn_findings` counts the findings of severity `warn`. `overrides` are the project's class overrides (`{net: cls}`, default none): the rail net's class is confirmed only by an override. `project_name` defaults to the board file's name without extension |
@@ -37,6 +37,36 @@ opening a board is linear in its size; on a 4000-net, 50 000-track, 8-layer boar
 The server keeps the results of the **2** most recently finished or fetched DC jobs, plus every
 job still running; older results are dropped (each holds full-resolution maps) and `dc.result`
 for them returns error 1004. Fetch a result before starting two more runs if it is still needed.
+
+### GND return (`dc.result`)
+
+Each DC job also solves the rail's reference net (`ref_net`) as a DC network with the same solver and mesh loop: the
+source's pads on the reference net held at 0 V, each load's pads on the reference net drawing that load's current.
+
+- `return`: `null` when not solved, else `{net, converged, delta, h_mm, grid: {x0_mm, y0_mm, h_mm, nx, ny, layers},
+  j_a_per_mm: [b64 per layer], load_rise_v: {ref: V}, pad_rise_v: {"U1.B2": V}, vias: [same shape as the rail's
+  vias], warnings}`. Rises are magnitudes (>= 0). Via `current_a` is signed in the **physical return direction**
+  (positive from `from_layer` to `to_layer`). Its warnings are the solver's, worded for the return
+  (`GND return: mesh not converged: max GND rise changed ...`).
+- `return_error`: `null`, or why the return was not solved (a source or load with no pad on the reference net, naming
+  the part; reference copper not connected; an internal error as `<Type>: <message>`). The rail result is always
+  returned whole.
+- `budget_mode`: `"rail"` (the rail's `gnd_in_budget` is off or absent: every number, `passed` and `findings` are
+  exactly as without the return) or `"rail+return"` (on).
+- `load_total_v`: `{ref: rail drop + GND rise from this rail's own return}` with `"rail+return"` and a solved return;
+  `null` otherwise.
+- `passed` with `"rail+return"`: every load's `load_total_v` within `budget_v`; `false` when the rail drop alone
+  already exceeds it; otherwise, without a solved return, `null` (not evaluated, never the rail drop alone).
+- Findings with `"rail+return"` and a solved return: `GND-RISE` (fail, prefix `IR`) for each load that passes on its
+  rail drop alone but fails with its own GND rise (`why` gives both parts and the total, `net` is the reference
+  net), and `VIA-CURRENT` on the return's vias with `(return)` at the end of the title.
+
+`report.export.verdict` with `"rail+return"`: the DC check is the total per load; if the return was not solved the
+verdict is `NOT SIGNED OFF` with the reason `GND return not solved: <return_error>` (or `FAIL` if something fails,
+with that reason added). The report states the budget mode, gives a per-load table (Load, Current, Rail drop, GND
+rise, Total), the return's mesh convergence and its warnings. Its rail-settings check includes `gnd_in_budget` and
+`computed_mount_l`: a DC job run with one setting is rejected for a report with the other (the message names the
+key).
 
 `report.export.verdict`: `FAIL` if any finding has severity `fail`; `PASS` only if the DC budget passed, no `PDN-TARGET` or `PDN-FMAX` finding exists, no decap group or VRM model is pending confirmation, the validation status is `validated` and the rail net's class is confirmed (an entry in `overrides`, as the app's status rule); otherwise `NOT SIGNED OFF` (the report states why). A `PASS` with `warn` findings (`VIA-CURRENT`, `DC-BAND`, ...) reads `PASS · N warnings` in the report, as in the app. The report lists the assumptions, model sources, convergence, validation status with every unvalidated warning, findings with why and fix, and warnings. `report.export` rejects with -32602 a `dc_job_id` that was solved on another board, or for a rail whose settings differ from the supplied `rail` (the message names the differing keys, e.g. `budget_pct`): pass the same `rail` that produced the DC job. It creates missing parent directories of `path` and writes atomically (temporary file in the same directory, then rename); a path that cannot be created or written returns 1002 naming the path and the OS reason.
 
@@ -81,7 +111,7 @@ annulus, 10 °C rise, 25 µm plating; `pad <ref>.<number>` segments use the pad'
 `findings` (in `dc.result` and `pdn.run`) is generated by the engine, sorted `fail`, `warn`, `info`:
 `{id, severity, rule, title, why, fix, net, layer, at_mm, f_hz, value, limit}`. `id` is a rule prefix
 and a running number per result (`IR-001`, `VIA-001`, `PDN-001`, `MODEL-001`). `rule` is one of
-`DC-DROP`, `DC-BAND`, `VIA-CURRENT` (one per via over its limit) from `dc.result`, and `PDN-TARGET`,
+`DC-DROP`, `DC-BAND`, `GND-RISE`, `VIA-CURRENT` (one per via over its limit) from `dc.result`, and `PDN-TARGET`,
 `PDN-FMAX`, `PDN-CAVITY`, `MODEL-UNCONFIRMED` (one per unconfirmed decap group) from `pdn.run`.
 `findings` has one `PDN-TARGET` per over-target interval: each contiguous run of the result's
 frequency grid up to `f_max` (with `f_max` itself) where `|Z| > z_target`, in frequency order. Its

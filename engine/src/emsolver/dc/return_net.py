@@ -14,6 +14,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 
 from ..model import Board
+from ..notes import Note, severity_of
 from ..project import RailSpec
 from .network import DcSetupError, Rail, Terminal
 from .run import DcResult, run_dc
@@ -51,5 +52,11 @@ def run_return(board: Board, spec: RailSpec, h0: float | None = None,
     sol = dc.solution
     vias = [replace(v, current=-v.current if v.current else 0.0) for v in sol.vias]
     sol = replace(sol, via_currents=-sol.via_currents + 0.0, vias=vias)
-    dc = replace(dc, solution=sol)
+    dc = replace(dc, solution=sol, warnings=[_relabel(w, spec.ref_net) for w in dc.warnings])
     return ReturnResult(spec.ref_net, dc, dict(sol.load_drops), dict(sol.pad_drops)), None
+
+
+def _relabel(w: str, ref_net: str) -> Note:
+    """run_dc's warning in return wording: "GND return: ... max GND rise ..." (severity and net kept)."""
+    text = str(w).replace("max drop", f"max {ref_net} rise")
+    return Note(f"{ref_net} return: {text}", severity_of(w), getattr(w, "net", ""))

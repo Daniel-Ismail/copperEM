@@ -107,6 +107,24 @@ def strip_board_sink_on_island(L: float = 20e-3, w: float = 1e-3, t: float = 35e
     return board_with(pads=pads, zones=b.zones, stackup=b.stackup), rail
 
 
+def rail_and_return_strips(rail_r: float, return_r: float, L: float = 50e-3, t: float = 35e-6,
+                           contact: float = 0.1e-3, temp_c: float = 20.0) -> Board:
+    """Two uniform strips on F.Cu: net VDD (y from 0) and net GND (y from 10 mm), each with a source pad
+    J1 at x = 0 and a load pad U1 at x = L spanning its width, as strip_board. Widths are chosen so the
+    copper between the contacts is rail_r (VDD) and return_r (GND) ohm at temp_c: with I through the load,
+    rail drop = I * rail_r and GND rise = I * return_r."""
+    from emsolver.dc.network import rho_at
+
+    rho, span = rho_at(temp_c), L - contact
+    pads, zones = [], []
+    for k, (net, r, y0) in enumerate((("VDD", rail_r, 0.0), ("GND", return_r, 10e-3))):
+        w = rho * span / (r * t)
+        zones.append(Zone(net, "F.Cu", [_rect_ring(-contact / 2, y0, L + contact / 2, y0 + w)]))
+        pads += [Pad("J1", str(k + 1), net, ("F.Cu",), "rect", (0.0, y0 + w / 2), (contact, w), 0.0),
+                 Pad("U1", str(k + 1), net, ("F.Cu",), "rect", (L, y0 + w / 2), (contact, w), 0.0)]
+    return board_with(pads=pads, zones=zones, stackup=two_layer_stackup(t_top=t))
+
+
 def board_with_nets(nets: list[str]) -> Board:
     """One small pad per net on footprint R<k>, nothing else."""
     pads = [Pad(f"R{k + 1}", "1", n, ("F.Cu",), "rect", (k * 1e-3, 0.0), (0.5e-3, 0.5e-3), 0.0) for k, n in enumerate(nets)]
@@ -176,12 +194,15 @@ def angled_track_board(L: float, w: float, angle_deg: float, t: float = 35e-6, c
     return board_with(pads=pads, tracks=[Track("F.Cu", "N", p0, p1, w)], stackup=st), _rail("N", "J1", ["J2"])
 
 
-def realistic_4layer_board(size: float = 100e-3, n_antipads: int = 3000, seed: int = 0):
+def realistic_4layer_board(size: float = 100e-3, n_antipads: int = 3000, seed: int = 0, with_gnd: bool = False):
     """Performance case from the final review: a 100 x 100 mm 4-layer board whose power plane on
     In2.Cu is perforated by ~2300 antipads (0.7 mm, random, merged where they overlap) and stored
     KiCad-style as one fractured outline; 400 scattered vias with 1 mm F.Cu stubs, an 8 x 8 BGA
     (0.8 mm pitch, 0.4 mm balls) with 45-degree dogbone vias, and a 20 x 20 via field under the
-    VRM pad. ~900 vias in all. Source U3 (VRM pad), sink U1 (BGA) drawing 10 A."""
+    VRM pad. ~900 vias in all. Source U3 (VRM pad), sink U1 (BGA) drawing 10 A.
+    with_gnd adds the return net GND, built the same way and drawn after N (N is unchanged): the same
+    perforated plane on In1.Cu, a U3 GND pad with its own 20 x 20 via field, an 8 x 8 block of U1 GND balls
+    next to the N balls with dogbone vias, and 400 scattered vias with F.Cu stubs."""
     import numpy as np
     from shapely.geometry import box as _box
     from shapely.ops import unary_union
@@ -224,6 +245,22 @@ def realistic_4layer_board(size: float = 100e-3, n_antipads: int = 3000, seed: i
             tracks.append(Track("F.Cu", "N", (bx, by), (bx + 0.4e-3, by + 0.4e-3), 0.15e-3))
     for k in range(400):
         vias.append(Via("N", (5e-3 + (k % 20) * 0.5e-3, 5e-3 + (k // 20) * 0.5e-3), 0.45e-3, 0.2e-3, ("F.Cu", "B.Cu")))
+    if with_gnd:
+        zones.append(Zone("GND", "In1.Cu", [fracture(plane)]))
+        pads.append(Pad("U3", "2", "GND", ("F.Cu",), "rect", (20.75e-3, 8e-3), (6e-3, 6e-3), 0.0))
+        for _ in range(400):
+            x, y = rng.uniform(5e-3, size - 5e-3, 2)
+            tracks.append(Track("F.Cu", "GND", (x, y), (x + 1e-3, y), 0.2e-3))
+            vias.append(Via("GND", (x + 1e-3, y), 0.45e-3, 0.2e-3, ("F.Cu", "B.Cu")))
+        for i in range(8):
+            for j in range(8):
+                bx, by = 77e-3 + i * 0.8e-3, 60e-3 + j * 0.8e-3
+                pads.append(Pad("U1", f"G{i}_{j}", "GND", ("F.Cu",), "circle", (bx, by), (0.4e-3, 0.4e-3), 0.0))
+                vias.append(Via("GND", (bx + 0.4e-3, by + 0.4e-3), 0.45e-3, 0.2e-3, ("F.Cu", "B.Cu")))
+                tracks.append(Track("F.Cu", "GND", (bx, by), (bx + 0.4e-3, by + 0.4e-3), 0.15e-3))
+        for k in range(400):
+            vias.append(Via("GND", (16e-3 + (k % 20) * 0.5e-3, 5e-3 + (k // 20) * 0.5e-3), 0.45e-3, 0.2e-3,
+                            ("F.Cu", "B.Cu")))
     board = board_with(pads=pads, zones=zones, vias=vias, tracks=tracks, stackup=st)
     return board, Rail("N", Terminal("U3", voltage=1.0), [Terminal("U1", current=10.0)])
 

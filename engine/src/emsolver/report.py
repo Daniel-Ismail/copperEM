@@ -20,7 +20,8 @@ import numpy as np
 from . import __version__
 from .dc.run import CELLS_ACROSS, CONVERGENCE_TOL, CU_THICKNESS_TOL, DcResult
 from .classify import Classification, classify
-from .findings import Finding, dc_findings, eng, pdn_findings
+from .dc.return_net import ReturnResult
+from .findings import RAIL, RAIL_RETURN, Finding, budget_mode, budget_passed, dc_findings, eng, load_totals, pdn_findings
 from .model import Board
 from .notes import UNVALIDATED, severity_of
 from .pdn.run import PdnResult
@@ -82,24 +83,39 @@ def _drop_png(drop_v: np.ndarray, vmax_mv: float) -> str:
 
 # ---- verdict ---------------------------------------------------------------------------------
 def verdict(findings: list[Finding], dc: DcResult, pdn: PdnResult, status: str, *,
-            class_confirmed: bool) -> tuple[str, str]:
+            class_confirmed: bool, budget_mode: str = RAIL, return_error: str | None = None,
+            load_total_v: dict[str, float] | None = None) -> tuple[str, str]:
     """(PASS | FAIL | NOT SIGNED OFF, one-line reason). PASS needs a passed DC check, no PDN-TARGET or
     PDN-FMAX finding, nothing pending confirmation, a validated result and the rail net's class confirmed by the user
-    (the app's rule, R27/R65: an automatic classification is not a sign-off)."""
+    (the app's rule, R27/R65: an automatic classification is not a sign-off). With budget_mode "rail+return" the DC
+    check is every load's rail drop + own GND rise (`load_total_v`) against the budget; without a return result it is
+    not evaluated and the reason says why (`return_error`): never a silent fallback to the rail drop alone."""
     fails = [f for f in findings if f.severity == "fail"]
     pdn_fail = [f for f in findings if f.rule in ("PDN-TARGET", "PDN-FMAX")]
-    if fails or dc.passed is False or pdn.markers.get("M1") is not None:
+    passed = budget_passed(dc, budget_mode, load_total_v)
+    with_rise = budget_mode == RAIL_RETURN and load_total_v is not None
+    no_return = budget_mode == RAIL_RETURN and load_total_v is None
+    if fails or passed is False or pdn.markers.get("M1") is not None:
         parts = []
-        if dc.passed is False or any(f.rule == "DC-DROP" for f in fails):
-            parts.append(f"DC drop {eng(dc.solution.max_drop, 'V')} exceeds the budget"
-                         + (f" of {eng(dc.budget_v, 'V')}" if dc.budget_v is not None else ""))
+        if passed is False or any(f.rule in ("DC-DROP", "GND-RISE") for f in fails):
+            if with_rise:
+                ref = max(load_total_v, key=load_total_v.get)
+                parts.append(f"DC drop + GND rise {eng(load_total_v[ref], 'V')} at {ref} exceeds the budget"
+                             + (f" of {eng(dc.budget_v, 'V')}" if dc.budget_v is not None else ""))
+            else:
+                parts.append(f"DC drop {eng(dc.solution.max_drop, 'V')} exceeds the budget"
+                             + (f" of {eng(dc.budget_v, 'V')}" if dc.budget_v is not None else ""))
         if pdn_fail or pdn.markers.get("M1") is not None:
             parts.append(f"|Z| exceeds the {eng(pdn.z_target, 'Ω')} target")
         if not parts:
             parts.append(f"{len(fails)} finding(s) of severity fail")
+        if no_return:
+            parts.append(f"GND return not solved: {return_error or 'no return result'}")
         return "FAIL", "; ".join(parts) + "."
     reasons = []
-    if dc.passed is not True:
+    if no_return:
+        reasons.append(f"GND return not solved: {return_error or 'no return result'}")
+    elif passed is not True:
         reasons.append("the DC budget was not evaluated")
     if pdn.unconfirmed:
         reasons.append(f"{PENDING}: {', '.join(pdn.unconfirmed)}")
@@ -109,7 +125,9 @@ def verdict(findings: list[Finding], dc: DcResult, pdn: PdnResult, status: str, 
         reasons.append("net class not confirmed (classified automatically)")
     if reasons:
         return "NOT SIGNED OFF", "Checks pass, but " + "; ".join(reasons) + "."
-    return "PASS", (f"DC drop {eng(dc.solution.max_drop, 'V')} within the {eng(dc.budget_v, 'V')} budget, |Z| within "
+    dc_part = (f"DC drop + GND rise {eng(max(load_total_v.values()), 'V')}" if with_rise
+               else f"DC drop {eng(dc.solution.max_drop, 'V')}")
+    return "PASS", (f"{dc_part} within the {eng(dc.budget_v, 'V')} budget, |Z| within "
                     f"{eng(pdn.z_target, 'Ω')} up to {eng(pdn.f_max, 'Hz')}, all models confirmed, result validated.")
 
 
@@ -126,13 +144,22 @@ def rail_class(board: Board, spec: RailSpec, overrides: dict[str, str] | None) -
 
 
 def assess(board: Board, spec: RailSpec, dc: DcResult, pdn: PdnResult,
-           overrides: dict[str, str] | None = None) -> tuple[list[Finding], str, str, str]:
+           overrides: dict[str, str] | None = None, *, ret: ReturnResult | None = None,
+           return_error: str | None = None) -> tuple[list[Finding], str, str, str]:
     """(findings, validation status, verdict, reason) of one solved rail. `overrides`: the project's class overrides;
-    without one for the rail net its class is unconfirmed and the verdict is not PASS."""
-    findings = dc_findings(board, spec, dc) + pdn_findings(spec, pdn)
-    status = validation_status({spec.net: dc}, {spec.net: pdn}, board.warnings)
+    without one for the rail net its class is unconfirmed and the verdict is not PASS. `ret` / `return_error`: the
+    rail's GND return result, or why it was not solved; they count only with the switch gnd_in_budget on."""
+    findings = dc_findings(board, spec, dc, ret) + pdn_findings(spec, pdn)
+    mode, totals = budget_mode(spec), load_totals(spec, dc, ret)
+    dcs = {spec.net: dc}
+    if totals is not None:  # in the budget: the return's own convergence and warnings count too
+        dcs[f"{spec.ref_net} return"] = ret.dc
+    status = validation_status(dcs, {spec.net: pdn}, board.warnings)
+    if mode == RAIL_RETURN and ret is None and return_error is None:
+        return_error = "the return solve was not run"
     cls = rail_class(board, spec, overrides)
-    return (findings, status, *verdict(findings, dc, pdn, status, class_confirmed=bool(cls and cls.confirmed)))
+    return (findings, status, *verdict(findings, dc, pdn, status, class_confirmed=bool(cls and cls.confirmed),
+                                       budget_mode=mode, return_error=return_error, load_total_v=totals))
 
 
 # ---- Z(f) plot (inline SVG, log-log) ---------------------------------------------------------
@@ -366,12 +393,61 @@ figure img { max-width: 86mm; height: auto; image-rendering: pixelated; border: 
 """
 
 
+def _budget_mode_line(spec: RailSpec, ret: ReturnResult | None, return_error: str | None) -> str:
+    if budget_mode(spec) == RAIL:
+        return "Budget mode: rail drop only (Include GND return in budget: off)."
+    state = (f"return net {_e(ret.net)} solved" if ret is not None else
+             f'<span class="bad">GND return not solved: {_e(return_error or "the return solve was not run")}</span>')
+    return (f"Budget mode: rail drop + GND rise of this rail's own return (Include GND return in budget: on); "
+            f"{state}.")
+
+
+def _drop_table(spec: RailSpec, dc: DcResult, ret: ReturnResult | None) -> str:
+    """Per load: current, rail drop, GND rise and their total; the GND columns count only in the rail+return mode."""
+    totals = load_totals(spec, dc, ret)
+    on = budget_mode(spec) == RAIL_RETURN
+    rows = []
+    for ref, amps in spec.sinks:
+        drop = dc.solution.load_drops.get(ref)
+        if drop is None:
+            continue
+        if totals is not None:
+            rise, total = eng(ret.load_rise_v[ref], "V"), eng(totals[ref], "V")
+        elif on:
+            rise, total = '<span class="bad">not solved</span>', "-"
+        else:
+            rise, total = "not in budget", eng(drop, "V")
+        rows.append([_e(ref), eng(amps, "A"), eng(drop, "V"), rise, total])
+    return _table(["Load", "Current", "Rail drop", "GND rise", "Total"], rows, (1, 2, 3, 4))
+
+
+def _return_convergence(spec: RailSpec, ret: ReturnResult | None, return_error: str | None) -> str:
+    if budget_mode(spec) == RAIL:
+        return ""
+    if ret is None:
+        text = f'<span class="bad">not solved</span>: {_e(return_error or "the return solve was not run")}'
+    else:
+        r = ret.dc
+        delta = f"Δ {r.delta * 100:.2f} %" if math.isfinite(r.delta) else "Δ none (cell limit stopped refinement)"
+        text = (f'<span class="n">h = {eng(r.h_used, "m")}, {delta}</span>, '
+                + ("converged" if r.converged else '<span class="bad">NOT CONVERGED</span>'))
+    return _kv([(f"GND return ({_e(spec.ref_net)}) mesh", text)])
+
+
+def _return_warnings(spec: RailSpec, ret: ReturnResult | None) -> str:
+    return f"<h3>GND return</h3>{_warning_list(ret.dc.warnings)}" if ret and budget_mode(spec) == RAIL_RETURN else ""
+
+
 def render_report(board: Board, project_name: str, spec: RailSpec, dc: DcResult, pdn: PdnResult,
-                  generated_at: str, overrides: dict[str, str] | None = None) -> str:
-    """The sign-off report as one self-contained HTML page. `overrides`: the project's class overrides (R65)."""
-    findings, status, word, reason = assess(board, spec, dc, pdn, overrides)
+                  generated_at: str, overrides: dict[str, str] | None = None, *, ret: ReturnResult | None = None,
+                  return_error: str | None = None) -> str:
+    """The sign-off report as one self-contained HTML page. `overrides`: the project's class overrides (R65).
+    `ret` / `return_error`: the rail's GND return result or why it was not solved (they count with gnd_in_budget)."""
+    findings, status, word, reason = assess(board, spec, dc, pdn, overrides, ret=ret, return_error=return_error)
+    passed = budget_passed(dc, budget_mode(spec), load_totals(spec, dc, ret))
     label = verdict_label(word, findings)
-    unval = [w for w in [*board.warnings, *dc.warnings, *pdn.warnings] if severity_of(w) == UNVALIDATED]
+    ret_warnings = ret.dc.warnings if ret and budget_mode(spec) == RAIL_RETURN else []
+    unval = [w for w in [*board.warnings, *dc.warnings, *ret_warnings, *pdn.warnings] if severity_of(w) == UNVALIDATED]
     board_file = Path(board.source_path).name
     ok_status = status == "validated"
     status_html = ('<p><b>validated</b>: no assumption outside the validated range applies.</p>' if ok_status else
@@ -381,8 +457,9 @@ def render_report(board: Board, project_name: str, spec: RailSpec, dc: DcResult,
     dc_line = (f'<p class="n">Max drop {eng(dc.solution.max_drop, "V")} (band {eng(dc.band[0], "V")} to '
                f'{eng(dc.band[1], "V")}) against a budget of {eng(dc.budget_v, "V")} at '
                f'{_e(max(dc.solution.load_drops, key=dc.solution.load_drops.get)) if dc.solution.load_drops else "-"}: '
-               f'{"pass" if dc.passed else "fail" if dc.passed is False else "not evaluated"}'
+               f'{"pass" if passed else "fail" if passed is False else "not evaluated"}'
                f'{"" if dc.converged else "; NOT CONVERGED"}.</p>') if dc.budget_v is not None else ""
+    dc_line = f"<p>{_budget_mode_line(spec, ret, return_error)}</p>{dc_line}{_drop_table(spec, dc, ret)}"
     m1, m2, m3 = (pdn.markers.get(k) for k in ("M1", "M2", "M3"))
     marks = [f"M1 worst over target: " + (f"{eng(m1[1], 'Ω')} at {eng(m1[0], 'Hz')}" if m1 else "none"),
              f"M2 at {eng(pdn.f_max, 'Hz')}: {eng(m2[1], 'Ω')}" if m2 else "M2: none",
@@ -396,12 +473,12 @@ def render_report(board: Board, project_name: str, spec: RailSpec, dc: DcResult,
 <div class="verdict {cls}"><div class="word">{label}</div><div>{_e(reason)}</div></div>
 <h2>Assumptions</h2>{_assumptions(board, spec, rail_class(board, spec, overrides))}
 <h2>Model sources</h2>{_model_sources(pdn)}
-<h2>Convergence</h2>{_convergence(dc, pdn)}
+<h2>Convergence</h2>{_convergence(dc, pdn)}{_return_convergence(spec, ret, return_error)}
 <h2>Validation status</h2>{status_html}{unval_html}
 <h2>Results</h2><h3>DC IR drop</h3>{dc_line}{_drop_maps(dc, board)}
 <h3>PDN impedance</h3><p class="n">Z target {eng(pdn.z_target, 'Ω')}, solid up to {eng(pdn.f_max, 'Hz')} and dashed beyond; band = tolerance corners (ESL, derating, εr). {_e(' · '.join(marks))}.</p>{z_plot_svg(pdn)}
 <h2>Findings</h2>{_findings(findings)}
-<h2>Warnings</h2><h3>Board</h3>{_warning_list(board.warnings)}<h3>DC</h3>{_warning_list(dc.warnings)}<h3>PDN</h3>{_warning_list(pdn.warnings)}
+<h2>Warnings</h2><h3>Board</h3>{_warning_list(board.warnings)}<h3>DC</h3>{_warning_list(dc.warnings)}{_return_warnings(spec, ret)}<h3>PDN</h3>{_warning_list(pdn.warnings)}
 """
     return (f'<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8">'
             f'<meta http-equiv="Content-Security-Policy" content="{_CSP}"><title>Sign-off report: {_e(project_name)} '

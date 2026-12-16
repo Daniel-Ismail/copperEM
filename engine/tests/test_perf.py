@@ -54,3 +54,34 @@ def test_board_geometry_of_a_large_8layer_board_is_linear_in_board_size():
     print(f"board.geometry, 8 layers: 2000 nets / 25k tracks / 5k vias {half:.1f} s; "
           f"4000 nets / 50k tracks / 10k vias {full:.1f} s ({full / half:.2f}x)")
     assert full < 40.0 and full / half < 3.0
+
+
+@pytest.mark.perf
+def test_dc_job_with_return_time():
+    """The DC job with the GND return solve takes at most 2x the rail solve alone (spec 6.1). No 8-layer example
+    board exists; this is the realistic 4-layer board with a GND return built the same way as its rail."""
+    import io
+
+    from emsolver.rpc import Server
+
+    b, rail = realistic_4layer_board(with_gnd=True)
+    t = time.perf_counter()
+    alone = run_dc(b, rail)
+    t_rail = time.perf_counter() - t
+    s = Server(io.StringIO())
+    try:
+        s.boards["x"] = b
+        spec = {"net": "N", "ref_net": "GND", "voltage": 1.0, "source": {"ref": "U3"},
+                "sinks": [{"ref": "U1", "current_a": 10.0}], "temp_c": 20.0, "gnd_in_budget": True}
+        t = time.perf_counter()
+        r = s.m_dc_result({"job_id": s.m_dc_run({"board_id": "x", "rail": spec})["job_id"]})
+        t_job = time.perf_counter() - t
+    finally:
+        s.pool.shutdown(wait=True)
+        s.job_pool.shutdown(wait=True)
+        s.return_pool.shutdown(wait=True)
+    print(f"realistic 4-layer: rail alone {t_rail:.1f} s, DC job with return {t_job:.1f} s ({t_job / t_rail:.2f}x), "
+          f"return converged {r['return'] and r['return']['converged']}, rise {r['return'] and r['return']['load_rise_v']}, "
+          f"error {r['return_error']}")
+    assert alone.converged and r["return"] is not None and r["return_error"] is None
+    assert t_job <= 2 * t_rail

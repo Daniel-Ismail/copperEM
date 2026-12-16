@@ -182,3 +182,14 @@ def test_selftest_still_fails_a_wrong_result_under_python_dash_O(tmp_path):
     assert res["ok"] is False
     assert res["checks"]["scipy"]["ok"] is False and res["checks"]["shapely"]["ok"] is False
     assert res["checks"]["pyamg"]["ok"] is True
+
+
+def test_gnd_in_budget_without_a_solvable_return_is_never_a_pass(tmp_path, capsys):
+    """The demo's U5 GND pad is on an unfilled zone: with the switch on the budget is not evaluated, named."""
+    p = _passing_project(tmp_path)
+    p.write_text(p.read_text().replace("temp_c = 45.0", "temp_c = 45.0\ngnd_in_budget = true", 1))
+    rc = main(["run", str(p), "-o", str(tmp_path / "out")])
+    out, err = capsys.readouterr()
+    assert rc == 3 and "NOT EVALUATED (GND return not solved: " in out and "U5 pad 3" in out and "DC budget not evaluated" in err
+    html = next((tmp_path / "out").glob("report-*.html")).read_text(encoding="utf-8")
+    assert "NOT SIGNED OFF" in html and "GND return not solved" in html

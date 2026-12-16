@@ -4,7 +4,9 @@ import zlib
 from dataclasses import replace
 
 import numpy as np
+import pytest
 
+from emsolver.findings import eng
 from emsolver.report import png_rgba, render_report, turbo, verdict
 
 NOW = "2026-12-12T00:00:00Z"
@@ -148,3 +150,69 @@ def test_a_pass_with_warn_findings_reads_pass_and_the_warning_count(demo_board, 
     html = render_report(board, "demo", demo_spec, dc, pdn, NOW, {demo_spec.net: "power"})
     assert '<div class="verdict PASS"><div class="word">PASS · 2 warnings</div>' in html
     assert ": PASS · 2 warnings</title>" in html
+
+
+# ---- GND return in the budget ------------------------------------------------------------------
+def test_switch_on_return_missing_not_signed_off(demo_board, demo_dc, demo_pdn):
+    _, dc, pdn = _clean(demo_board, demo_dc, demo_pdn)
+    err = "U5 has no pad on net 'GND': the return path cannot be solved"
+    w, why = verdict([], dc, pdn, "validated", class_confirmed=True, budget_mode="rail+return", return_error=err)
+    assert w == "NOT SIGNED OFF" and f"GND return not solved: {err}" in why
+    # switch off: the return does not matter
+    assert verdict([], dc, pdn, "validated", class_confirmed=True, budget_mode="rail", return_error=err)[0] == "PASS"
+    # switch on, return solved, total within budget: PASS; over budget: FAIL naming the GND rise
+    ok = {"U1": dc.budget_v * 0.9}
+    assert verdict([], dc, pdn, "validated", class_confirmed=True, budget_mode="rail+return", load_total_v=ok)[0] == "PASS"
+    w, why = verdict([], dc, pdn, "validated", class_confirmed=True, budget_mode="rail+return",
+                     load_total_v={"U1": dc.budget_v * 1.1})
+    assert w == "FAIL" and "GND rise" in why
+
+
+@pytest.fixture(scope="module")
+def u1_on(demo_board, demo_spec):
+    """The demo rail with U1 alone (its return solves) and the GND switch on."""
+    from emsolver.dc import run_dc
+    from emsolver.dc.return_net import run_return
+    from emsolver.pipeline import rail_of
+    spec = replace(demo_spec, sinks=[("U1", 9.0)], gnd_in_budget=True)
+    dc = run_dc(demo_board, rail_of(spec), budget_v=spec.voltage * spec.budget_pct / 100)
+    ret, why = run_return(demo_board, spec)
+    assert why is None
+    return spec, dc, ret
+
+
+def test_assess_with_the_switch_on_and_no_return_is_not_signed_off(demo_board, demo_spec, demo_dc, demo_pdn,
+                                                                    monkeypatch):
+    import emsolver.report as rep
+    board, dc, pdn = _clean(demo_board, demo_dc, demo_pdn)
+    monkeypatch.setattr(rep, "dc_findings", lambda *a: [])
+    monkeypatch.setattr(rep, "pdn_findings", lambda *a: [])
+    monkeypatch.setattr(rep, "validation_status", lambda *a: "validated")
+    spec = replace(demo_spec, gnd_in_budget=True)
+    ov = {spec.net: "power"}
+    assert rep.assess(board, demo_spec, dc, pdn, ov)[2] == "PASS"
+    _, _, word, why = rep.assess(board, spec, dc, pdn, ov)  # never a silent fallback to the rail drop
+    assert word == "NOT SIGNED OFF" and "GND return not solved" in why
+    _, _, word, why = rep.assess(board, spec, dc, pdn, ov, return_error="U5 has no pad on net 'GND'")
+    assert word == "NOT SIGNED OFF" and "GND return not solved: U5 has no pad on net 'GND'" in why
+    html = render_report(board, "demo", spec, dc, pdn, NOW, ov, return_error="U5 has no pad on net 'GND'")
+    assert "NOT SIGNED OFF" in html and "GND return not solved" in html
+
+
+def test_report_drop_table_has_gnd_rise_and_total(demo_board, demo_pdn, u1_on):
+    spec, dc, ret = u1_on
+    html = render_report(demo_board, "demo", spec, dc, demo_pdn, NOW, {}, ret=ret)
+    assert "<th>GND rise</th>" in html and "<th>Total</th>" in html
+    assert "Budget mode: rail drop + GND rise of this rail's own return" in html
+    rail, rise = dc.solution.load_drops["U1"], ret.load_rise_v["U1"]
+    assert eng(rise, "V") in html and eng(rail + rise, "V") in html
+    off = render_report(demo_board, "demo", replace(spec, gnd_in_budget=False), dc, demo_pdn, NOW, {}, ret=ret)
+    assert "Budget mode: rail drop only" in off and "<th>Total</th>" in off
+    assert eng(rail + rise, "V") not in off  # the rise is not added with the switch off
+
+
+def test_report_verdict_uses_the_total(demo_board, demo_pdn, u1_on):
+    from emsolver.report import assess
+    spec, dc, ret = u1_on
+    findings, _, word, why = assess(demo_board, spec, dc, demo_pdn, {}, ret=ret)
+    assert word == "FAIL" and "GND rise" in why
