@@ -96,3 +96,51 @@ export function flashIndices(instances: readonly ViaInstance[]): number[] {
   instances.forEach((i, k) => { if (i.pct !== null && i.pct > 1) out.push(k) })
   return out
 }
+
+export interface LoopLabel {
+  /** the decap's reference */
+  name: string
+  /** `C12: 420 pH`, `C12: fallback`; `(not used in PDN)` added while the switch is off */
+  text: string
+  /** the record has an error: the part uses the flat default ESL in the PDN, not a computed L */
+  fallback: boolean
+  /** the error, or how the L was found, for the tooltip */
+  title: string
+  /** board mm */
+  at: [number, number]
+  /** mm below the top of F.Cu */
+  depthMm: number
+}
+
+const pH = (h: number) => `${Math.round(h * 1e12)} pH`
+
+/**
+ * One label per decap of the scene (spec §4: the loop labelled with its computed mounting inductance in pH): at the rail
+ * pad's end of its loop, or without a loop at the middle of its pads on their layer.
+ */
+export function loopLabels(s: Scene3D): LoopLabel[] {
+  const z = new Map(s.stackup.copper.map(c => [c.name, c.z_top_mm]))
+  const out: LoopLabel[] = []
+  for (const d of s.decaps) {
+    const m = d.mount
+    let at: [number, number] | null = null, depthMm = 0
+    const start = m.path_mm?.rail[0]
+    if (start) { at = [start[0], start[1]]; depthMm = start[2] }
+    else {
+      let sx = 0, sy = 0, n = 0
+      for (const p of d.pads) for (const r of p.rings) for (const [x, y] of r) { sx += x; sy += y; n++ }
+      if (!n) continue
+      at = [sx / n, sy / n]
+      const layer = d.pads[0]?.layers[0]
+      depthMm = (layer ? z.get(layer) : undefined) ?? 0
+    }
+    const fallback = m.error !== null || m.mount_h === null || !(m.mount_h > 0)
+    const value = fallback ? 'fallback' : pH(m.mount_h!)
+    out.push({
+      name: d.ref, at, depthMm, fallback,
+      text: `${d.ref}: ${value}${m.used_in_pdn ? '' : ' (not used in PDN)'}`,
+      title: m.error ?? m.formula ?? `${d.ref} mounting inductance`,
+    })
+  }
+  return out
+}

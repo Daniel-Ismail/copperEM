@@ -5,7 +5,7 @@ import { fakeGndCombined, fakeScene, FAKE_RAIL } from '../engine/fakeTransport'
 import type { Ring } from '../engine/types'
 import { layerColor } from '../theme/layers'
 import { NEUTRAL, THEME, viaColor } from './colors'
-import { buildScene, defaultZScale, sceneJMax, type BuildOptions, type Pickable } from './scene'
+import { applyMinThickness, buildScene, defaultZScale, sceneJMax, SHEET_OPACITY, UNCOLOURED_OPACITY, type BuildOptions, type Pickable } from './scene'
 
 const solved = (): Scene3D => decodeScene(fakeScene({ board_id: 'b1', rail: FAKE_RAIL, dc_job_id: 'j1' }))
 const unsolved = (): Scene3D => decodeScene(fakeScene({ board_id: 'b1', rail: FAKE_RAIL }))
@@ -221,6 +221,42 @@ test('minimum thickness keeps thin copper visible', () => {
   const g = sheet(r.pickables, 'In2.Cu', 'VDD').object.geometry
   g.computeBoundingBox()
   expect(g.boundingBox!.max.z - g.boundingBox!.min.z).toBeCloseTo(0.5, 9)
+  r.dispose()
+})
+
+test('min thickness follows the zoom: applyMinThickness scales thin sheets up to it, never thinner than built', () => {
+  const s = solved()
+  const r = buildScene(s, opts(s, { zScale: 1 }))
+  const m = sheet(r.pickables, 'In2.Cu', 'VDD').object
+  m.geometry.computeBoundingBox()
+  const t = m.geometry.boundingBox!.max.z - m.geometry.boundingBox!.min.z
+  expect(t).toBeLessThan(0.5)
+  applyMinThickness(r, 0.5)
+  expect(t * m.scale.z).toBeCloseTo(0.5, 6)
+  applyMinThickness(r, t / 10) // zoomed in: the real thickness again
+  expect(m.scale.z).toBe(1)
+  r.dispose()
+})
+
+test('uncoloured sheets are a faint fill under their outline; coloured sheets draw opaque-ish and after them', () => {
+  const s = solved()
+  const mat = (m: THREE.Mesh) => m.material as THREE.MeshBasicMaterial
+  expect(UNCOLOURED_OPACITY).toBeLessThanOrEqual(0.2)
+  // the return without |J| (as when the return was not solved): faint, below the coloured rail
+  const noRet: Scene3D = { ...s, layers: s.layers.map(l => ({ ...l, nets: Object.fromEntries(Object.entries(l.nets).map(([n, v]) => [n, n === 'VDD' ? v : { ...v, j: null }])) })) }
+  const r = buildScene(noRet, opts(noRet))
+  const rail = sheet(r.pickables, 'F.Cu', 'VDD'), ret = sheet(r.pickables, 'F.Cu', 'GND')
+  expect(rail.coloured).toBe(true); expect(ret.coloured).toBe(false)
+  expect(mat(rail.object).opacity).toBe(SHEET_OPACITY)
+  expect(mat(ret.object).opacity).toBe(UNCOLOURED_OPACITY)
+  expect(rail.object.renderOrder).toBeGreaterThan(ret.object.renderOrder)
+  expect((ret.edges.material as THREE.LineBasicMaterial).opacity).toBe(1) // the outline stays
+  // Current off or stale: every sheet faint
+  for (const o of [{ show: { current: false, return: true, loops: true } }, { staleCurrents: true }]) {
+    const b = buildScene(s, opts(s, o))
+    for (const x of sheetsOf(b.pickables)) { expect(x.coloured).toBe(false); expect(mat(x.object).opacity).toBe(UNCOLOURED_OPACITY) }
+    b.dispose()
+  }
   r.dispose()
 })
 

@@ -19,9 +19,12 @@ pub fn write_png(path: &Path, bytes: &[u8]) -> Result<(), String> {
     std::fs::write(path, bytes).map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// Async (off the main thread): a large image is written without blocking the window.
 #[tauri::command]
-pub fn save_png(path: String, bytes: Vec<u8>) -> Result<(), String> {
-    write_png(Path::new(&path), &bytes)
+pub async fn save_png(path: String, bytes: Vec<u8>) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || write_png(Path::new(&path), &bytes))
+        .await
+        .map_err(|e| format!("the image could not be written: {e}"))?
 }
 
 #[cfg(test)]

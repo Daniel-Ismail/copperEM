@@ -87,14 +87,39 @@ export function wheelFactor(e: { deltaY: number; deltaMode: number }, vh: number
   return WHEEL_BASE ** -dy
 }
 
-/** Centres the box and backs off until its bounding sphere fits the view (the direction is kept). */
-export function fit(c: OrbitCamera, b: Bbox3, margin = 0.04): OrbitCamera {
-  const target: V3 = [(b.min[0] + b.max[0]) / 2, (b.min[1] + b.max[1]) / 2, (b.min[2] + b.max[2]) / 2]
-  const r = Math.max(1e-6, Math.hypot(b.max[0] - b.min[0], b.max[1] - b.min[1], b.max[2] - b.min[2]) / 2)
-  const halfV = (c.fov * DEG) / 2
-  const halfH = Math.atan(Math.tan(halfV) * c.aspect)
-  const dist = (r / Math.sin(Math.min(halfV, halfH))) / (1 - 2 * margin)
-  return { ...c, target, dist }
+/**
+ * Frames the box tightly, keeping the view direction: the 8 corners are taken in the view's basis (right, up, forward);
+ * the eye backs off just until every corner fits inside both half-angles, with the target moved across the view to the
+ * middle of the corners' perspective extent (`margin`: the share of each half kept free at the edge).
+ */
+export function fit(c: OrbitCamera, b: Bbox3, margin = 0.06): OrbitCamera {
+  const { forward, right, up } = basis(c)
+  const centre: V3 = [(b.min[0] + b.max[0]) / 2, (b.min[1] + b.max[1]) / 2, (b.min[2] + b.max[2]) / 2]
+  const dot = (a: V3, d: V3) => a[0] * d[0] + a[1] * d[1] + a[2] * d[2]
+  const corners: [number, number, number][] = [] // (u right, v up, f forward) from the centre
+  for (const x of [b.min[0], b.max[0]]) for (const y of [b.min[1], b.max[1]]) for (const z of [b.min[2], b.max[2]]) {
+    const d: V3 = [x - centre[0], y - centre[1], z - centre[2]]
+    corners.push([dot(d, right), dot(d, up), dot(d, forward)])
+  }
+  const tanV = Math.tan((c.fov * DEG) / 2) * (1 - margin)
+  const tanH = Math.tan((c.fov * DEG) / 2) * c.aspect * (1 - margin)
+  // A corner (u, v, f) is (dist + f) in front of the eye; it is inside across the view when the target's offset t along
+  // that axis keeps |u - t| <= (dist + f) T. Some t works for every corner iff, for each pair i, j,
+  // u_i - (dist + f_i) T <= u_j + (dist + f_j) T: the least such dist, then t in the middle of what is left.
+  let dist = 1e-6
+  for (const [k, T] of [[0, tanH], [1, tanV]] as const) {
+    for (const p of corners) for (const q of corners) dist = Math.max(dist, (p[k] - q[k] - (p[2] + q[2]) * T) / (2 * T))
+  }
+  for (const [, , f] of corners) dist = Math.max(dist, -f / 0.98) // every corner in front of the near plane (dist / 100)
+  const offset = (k: 0 | 1, T: number) => {
+    const lo = Math.max(...corners.map((p) => p[k] - (dist + p[2]) * T)), hi = Math.min(...corners.map((p) => p[k] + (dist + p[2]) * T))
+    return (lo + hi) / 2
+  }
+  // the same view with the target (the orbit pivot) at the depth of the box centre
+  const aim = add(add(centre, right, offset(0, tanH)), up, offset(1, tanV))
+  const eye = add(aim, forward, -dist)
+  const depth = Math.max(dist / 50, dot([centre[0] - eye[0], centre[1] - eye[1], centre[2] - eye[2]], forward))
+  return { ...c, target: add(eye, forward, depth), dist: depth }
 }
 
 /** The view direction of a preset: Top looks down (board as in the Board tab), Front along board +y, Iso between. */

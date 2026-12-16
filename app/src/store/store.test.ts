@@ -1192,6 +1192,28 @@ describe('view3d slice', () => {
     expect(client.count('dc.gnd_combined')).toBe(1)
   })
 
+  test('loadGndCombined leaves out stale DC jobs and names them "stale: re-run"; editing another rail reloads the sum', async () => {
+    const r2: Rail = { ...rail, net: 'DDR_DQ0' }
+    client.on('project.open', { path: '/p', board_path: '/b', board, rails: [rail, r2], overrides: {} })
+    await s.getState().openProject('/p')
+    await s.getState().runDc() // VDD: j1
+    s.getState().setActiveRail(1)
+    await s.getState().runDc() // DDR_DQ0: j2
+    s.getState().setActiveRail(0)
+    await s.getState().loadScene()
+    s.getState().setView3d({ returnMode: 'all' })
+    await vi.waitFor(() => expect(s.getState().view3d.combined).not.toBeNull())
+    expect(client.last('dc.gnd_combined').params.job_ids).toEqual(['j1', 'j2'])
+    expect(s.getState().view3d.combinedStale).toEqual([])
+    s.getState().updateRail(1, { voltage: 1.1 }) // DDR_DQ0's result is stale now
+    await vi.waitFor(() => expect(client.last('dc.gnd_combined').params.job_ids).toEqual(['j1']))
+    await vi.waitFor(() => expect(s.getState().view3d.combinedStale).toEqual(['DDR_DQ0']))
+    // every job stale: nothing to add, and the stale rails are still named
+    s.getState().updateRail(0, { voltage: 0.9 })
+    await vi.waitFor(() => expect(s.getState().view3d.combinedStale).toEqual(['VDD', 'DDR_DQ0']))
+    expect(s.getState().view3d.combined).toBeNull()
+  })
+
   test('Return "all rails" loads the combined return with the scene; a failure is kept as the reason', async () => {
     await s.getState().openProject('/p/demo.project.toml')
     await s.getState().runDc()

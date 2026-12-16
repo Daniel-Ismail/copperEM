@@ -13,13 +13,13 @@ import { Tag } from '../board/overlays/Tag'
 import type { GndCombined, Scene3D as SceneData } from '../engine/decode'
 import { dcTags } from '../nets/status'
 import { useApp, useAppStore } from '../store/context'
-import type { DcResult } from '../store/store'
+import type { AppStore } from '../store/store'
 import { BOARD_BACKGROUND } from '../theme/layers'
 import { THEME, viaColor } from './colors'
 import { applyTo, fit, orbit, pan, preset, STEP_ZOOM, wheelFactor, zoomAt, type Bbox3, type OrbitCamera, type PresetName } from './controls'
 import { createFrameLoop, flashLevel, type FrameLoop } from './frame'
-import { flashIndices, gapLabels, topViaLabels, type GapLabel, type ViaInstance, type ViaLabel } from './labels'
-import { buildScene, defaultZScale, sceneJMax, type BuiltScene, type ReturnSource } from './scene'
+import { flashIndices, gapLabels, loopLabels, topViaLabels, type GapLabel, type LoopLabel, type ViaInstance, type ViaLabel } from './labels'
+import { applyMinThickness, buildScene, defaultZScale, sceneJMax, type BuiltScene, type ReturnSource } from './scene'
 import { Toolbar3D } from './Toolbar3D'
 
 const FOV = 35
@@ -50,9 +50,17 @@ function sceneBox(s: SceneData, zScale: number): Bbox3 {
 
 const worldPerPx = (c: OrbitCamera, vh: number) => (2 * c.dist * Math.tan((c.fov * Math.PI) / 360)) / Math.max(1, vh)
 
-type Overlay = { scale: ScaleResult | null; gaps: GapLabel[]; vias: ViaLabel[]; solvedVias: boolean; returnSource: ReturnSource }
-const NO_OVERLAY: Overlay = { scale: null, gaps: [], vias: [], solvedVias: false, returnSource: 'rail' }
-type Dev = { frames: number; builds: number; readonly flashing: boolean; idle: () => boolean; stats: BuiltScene['stats'] | null }
+type Overlay = {
+  scale: ScaleResult | null; gaps: GapLabel[]; vias: ViaLabel[]; loops: LoopLabel[]; solvedVias: boolean; returnSource: ReturnSource
+  /** a return sheet is coloured (on the rail's |J| scale) */
+  returnColoured: boolean
+}
+const NO_OVERLAY: Overlay = { scale: null, gaps: [], vias: [], loops: [], solvedVias: false, returnSource: 'rail', returnColoured: false }
+type Dev = { frames: number; builds: number; readonly flashing: boolean; idle: () => boolean; stats: BuiltScene['stats'] | null; camera: () => OrbitCamera }
+
+/** The camera of each store as the tab left it: a tab switch (unmount, mount) keeps the view. */
+type Pose = { cam: OrbitCamera; homeDist: number; fitKey: string }
+const poses = new WeakMap<AppStore, Pose>()
 
 /** The tab: toolbar row and canvas. Default export for React.lazy. */
 export default function View3dTab() {
@@ -73,19 +81,24 @@ export function Scene3D() {
     activeNet: s.project?.rails[s.activeRail]?.net ?? '', running: s.running !== null,
   })))
   const rootRef = useRef<HTMLDivElement>(null)
-  const canvasRef = useRef<HTMLCanvasElement>(null)
+  /** holds the canvas: one made per renderer, so a canvas whose context was given back is never used again */
+  const canvasHost = useRef<HTMLDivElement>(null)
   const gfx = useRef<{ renderer: THREE.WebGLRenderer; scene: THREE.Scene; camera: THREE.PerspectiveCamera; loop: FrameLoop } | null>(null)
   const built = useRef<BuiltScene | null>(null)
-  const cam = useRef<OrbitCamera>({ target: [0, 0, 0], dist: 100, ...preset('iso'), fov: FOV, aspect: 1 })
-  const homeDist = useRef(100)
-  const fitKey = useRef('')
+  const pose = poses.get(store)
+  const cam = useRef<OrbitCamera>(pose?.cam ?? { target: [0, 0, 0], dist: 100, ...preset('iso'), fov: FOV, aspect: 1 })
+  const homeDist = useRef(pose?.homeDist ?? 100)
+  const fitKey = useRef(pose?.fitKey ?? '')
   const box = useRef<Bbox3 | null>(null)
-  const flash = useRef<{ mesh: THREE.InstancedMesh; idx: number[] } | null>(null)
+  /** the barrels over 100 %: their instances and world centres (they pulse only while one is in view) */
+  const flash = useRef<{ mesh: THREE.InstancedMesh; idx: number[]; at: THREE.Vector3[] } | null>(null)
   const lost = useRef(false)
   const sizeRef = useRef({ w: 0, h: 0 })
   const labelEls = useRef(new Map<string, HTMLDivElement>())
   const labelWorld = useRef(new Map<string, THREE.Vector3>())
   const labelPos = useRef(new Map<string, [number, number] | null>())
+  /** each label's box (px), measured once after the labels change: no layout read per frame */
+  const labelSize = useRef(new Map<string, [number, number]>())
   const drawRef = useRef<(t: number) => void>(() => {})
   const dev = useRef<Dev | null>(null)
   const drag = useRef<{ mode: 'orbit' | 'pan'; x: number; y: number; id: number } | null>(null)
@@ -104,28 +117,39 @@ export function Scene3D() {
 
   // ---- the renderer: once per mount; WebGL may be missing (message) or lost and restored (rebuild) --------------------
   useLayoutEffect(() => {
-    const canvas = canvasRef.current!
+    // a fresh canvas per renderer: the cleanup gives the context back (forceContextLoss), and a context once lost that way
+    // never comes back on its canvas (StrictMode mounts twice)
+    const canvas = document.createElement('canvas')
+    canvas.dataset.layer = 'view3d'
+    canvas.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;display:block'
+    canvasHost.current!.appendChild(canvas)
     let renderer: THREE.WebGLRenderer
     try {
       renderer = new THREE.WebGLRenderer({ canvas, antialias: true })
     } catch (e) {
       setGlError(msg(e))
-      return
+      return () => { canvas.remove() }
     }
     renderer.setClearColor(BOARD_BACKGROUND, 1)
     const scene3 = new THREE.Scene()
     const camera = new THREE.PerspectiveCamera(FOV, 1, 0.1, 1000)
     const color = new THREE.Color()
+    const frustum = new THREE.Frustum(), viewProj = new THREE.Matrix4()
     drawRef.current = (t: number) => {
       const g = gfx.current
       if (!g || lost.current) return
+      applyTo(cam.current, g.camera)
+      if (built.current) applyMinThickness(built.current, MIN_THICK_PX * worldPerPx(cam.current, sizeRef.current.h || 600))
       const f = flash.current
       if (f && f.mesh.instanceColor) {
-        color.set(THEME.fail).multiplyScalar(flashLevel(t))
+        // pulse only while a barrel over its limit is in view (no frames spent on what cannot be seen)
+        frustum.setFromProjectionMatrix(viewProj.multiplyMatrices(g.camera.projectionMatrix, g.camera.matrixWorldInverse))
+        const inView = f.at.some((p) => frustum.containsPoint(p))
+        g.loop.setFlashing(inView)
+        color.set(THEME.fail).multiplyScalar(inView ? flashLevel(t) : 1)
         for (const k of f.idx) f.mesh.setColorAt(k, color)
         f.mesh.instanceColor.needsUpdate = true
       }
-      applyTo(cam.current, g.camera)
       g.renderer.render(g.scene, g.camera)
       placeLabels(g.camera)
       if (dev.current) dev.current.frames++
@@ -154,7 +178,9 @@ export function Scene3D() {
     window.addEventListener('resize', measure)
     if (import.meta.env.DEV) {
       const w = window as unknown as { __emsolver3d?: Dev }
-      dev.current = w.__emsolver3d = { frames: 0, builds: 0, get flashing() { return loop.flashing }, idle: () => loop.idle(), stats: null }
+      dev.current = w.__emsolver3d = {
+        frames: 0, builds: 0, get flashing() { return loop.flashing }, idle: () => loop.idle(), stats: null, camera: () => cam.current,
+      }
     }
     setGlReady(true)
     return () => {
@@ -165,7 +191,11 @@ export function Scene3D() {
       canvas.removeEventListener('webglcontextrestored', onRestored)
       ro?.disconnect()
       window.removeEventListener('resize', measure)
+      poses.set(store, { cam: cam.current, homeDist: homeDist.current, fitKey: fitKey.current })
+      // give the GL context back now (browsers cap live contexts), then free three's own state
+      try { renderer.forceContextLoss() } catch { /* no WEBGL_lose_context */ }
       renderer.dispose()
+      canvas.remove()
       gfx.current = null
       sizeRef.current = { w: 0, h: 0 }
       if (import.meta.env.DEV) delete (window as unknown as { __emsolver3d?: Dev }).__emsolver3d
@@ -189,8 +219,10 @@ export function Scene3D() {
       let shown = p.z > -1 && p.z < 1 && Math.abs(p.x) <= 1.2 && Math.abs(p.y) <= 1.2
       const x = ((p.x + 1) / 2) * w, y = ((1 - p.y) / 2) * h
       if (shown) {
-        // the box as the label's CSS transform places it: gaps to the right of the point, vias above it
-        const bw = el.offsetWidth, bh = el.offsetHeight
+        // the box as the label's CSS transform places it: gaps to the right of the point, vias and loops above it
+        let sz = labelSize.current.get(key)
+        if (!sz) labelSize.current.set(key, (sz = [el.offsetWidth, el.offsetHeight]))
+        const [bw, bh] = sz
         const r: [number, number, number, number] = key.startsWith('gap:')
           ? [x + 8, y - bh / 2, x + 8 + bw, y + bh / 2] : [x - bw / 2, y - bh - 6, x + bw / 2, y - 6]
         if (placed.some((q) => r[0] < q[2] && q[0] < r[2] && r[1] < q[3] && q[1] < r[3])) shown = false
@@ -210,7 +242,7 @@ export function Scene3D() {
 
   useEffect(() => {
     const g = gfx.current
-    if (!g) return
+    if (!g || !glReady) return // the renderer's own effect sets glReady: build once, then
     if (built.current) { g.scene.remove(built.current.root); built.current.dispose(); built.current = null }
     flash.current = null
     g.loop.setFlashing(false)
@@ -231,10 +263,10 @@ export function Scene3D() {
       homeDist.current = cam.current.dist
     }
     const [x0, , x1, y1] = scene.region_mm
+    // the least drawn thickness (about 2 px) follows the zoom and size at each frame: applyMinThickness in the draw
     const b = buildScene(scene, {
       rail, zScale, show: v.show, returnMode: v.returnMode, peeled: v.peeled, jMax: sceneJMax(scene, rail, combined),
       staleCurrents: v.stale, combinedJ: combined, colormap, scaleMode,
-      minThickness: MIN_THICK_PX * worldPerPx(cam.current, sizeRef.current.h || 600),
       loopRadius: Math.max(0.02, (x1 - x0) * 0.0015),
     })
     g.scene.add(b.root)
@@ -242,19 +274,31 @@ export function Scene3D() {
     const vias = b.pickables.find((p) => p.kind === 'via')
     const instances: ViaInstance[] = vias?.kind === 'via' ? vias.instances : []
     const idx = vias?.kind === 'via' ? flashIndices(instances) : []
-    if (vias?.kind === 'via' && idx.length) flash.current = { mesh: vias.object, idx }
+    if (vias?.kind === 'via' && idx.length) {
+      const at = idx.map((k) => {
+        const { via, segment } = instances[k]
+        return new THREE.Vector3(via.at_mm[0], -via.at_mm[1], -((segment.z0_mm + segment.z1_mm) / 2) * zScale)
+      })
+      flash.current = { mesh: vias.object, idx, at }
+    }
     g.loop.setFlashing(idx.length > 0)
     const gaps = gapLabels(scene, rail)
     const top = topViaLabels(instances)
     for (const gl of gaps) labelWorld.current.set(`gap:${gl.upper}`, new THREE.Vector3(x1, -y1, -gl.depthMm * zScale))
     for (const vl of top) labelWorld.current.set(`via:${vl.name}`, new THREE.Vector3(vl.at[0], -vl.at[1], -vl.depthMm * zScale))
-    setOverlay({ scale: b.scale, gaps, vias: top, solvedVias: instances.some((i) => i.pct !== null), returnSource: b.returnSource })
+    const loops = v.show.loops ? loopLabels(scene) : []
+    for (const ll of loops) labelWorld.current.set(`loop:${ll.name}`, new THREE.Vector3(ll.at[0], -ll.at[1], -ll.depthMm * zScale))
+    setOverlay({
+      scale: b.scale, gaps, vias: top, loops, solvedVias: instances.some((i) => i.pct !== null), returnSource: b.returnSource,
+      returnColoured: b.pickables.some((p) => p.kind === 'sheet' && p.role === 'return' && p.coloured),
+    })
     if (dev.current) { dev.current.builds++; dev.current.stats = b.stats }
     g.loop.invalidate()
   }, [glReady, restores, scene, rail, zScale, v.show, v.returnMode, v.peeled, v.stale, combined, colormap, scaleMode])
 
-  // label elements mounted or moved: place them
-  useLayoutEffect(() => { invalidate() }, [overlay, size])
+  // label elements mounted or changed: measure them again and place them; moved (size): place them
+  useLayoutEffect(() => { labelSize.current.clear(); invalidate() }, [overlay])
+  useLayoutEffect(() => { invalidate() }, [size])
 
   // ---- camera: left drag orbits, middle / Shift drag pans, the wheel zooms at the cursor -------------------------------
   useEffect(() => {
@@ -311,6 +355,7 @@ export function Scene3D() {
 
   // ---- Save PNG: the canvas with the legend and labels drawn over it ----------------------------------------------------
   const lut = COLORMAPS[colormap]
+  const legendCaption = overlay.returnColoured ? `${scaleMode} · rail and return on one scale` : scaleMode
   const legendH = size ? Math.max(130, Math.min(260, size.h - 210)) : 130
   const savePng = async () => {
     const g = gfx.current
@@ -324,7 +369,7 @@ export function Scene3D() {
     if (!c) { store.getState().logLine('error', '3D view image not saved: no 2D canvas'); return }
     c.drawImage(src, 0, 0, out.width, out.height)
     c.scale(out.width / size.w, out.height / size.h)
-    drawOverlay(c, { size, overlay, labelPos: labelPos.current, lut, caption: scaleMode, stale: v.stale, legendH })
+    drawOverlay(c, { size, overlay, labelPos: labelPos.current, lut, caption: legendCaption, stale: v.stale, legendH })
     const blob = await new Promise<Blob | null>((res) => out.toBlob(res, 'image/png'))
     if (!blob) { store.getState().logLine('error', '3D view image not saved: the canvas could not be encoded'); return }
     await store.getState().saveImage(blob, `${rail || 'view'}-3d.png`)
@@ -348,8 +393,8 @@ export function Scene3D() {
   else if (scene && !v.forJob) note = { text: 'Run DC to see current', run: true }
   else if (scene && v.stale) note = { text: 'Currents greyed: the DC result is stale · re-run to update', run: true }
   const st = v.forJob ? scene?.dc_status : null
-  const tags = st ? dcTags({ stale: v.stale, result: { converged: st.converged, warnings: st.warnings } as DcResult }) : []
-  const retTags = st?.return && v.show.return ? dcTags({ stale: false, result: { converged: st.return.converged, warnings: st.return.warnings } as DcResult }) : []
+  const tags = st ? dcTags({ stale: v.stale, result: st }) : []
+  const retTags = st?.return && v.show.return ? dcTags({ stale: false, result: st.return }) : []
   const showStatus = !!scene && !scene.empty_reason && (tags.length > 0 || retTags.length > 0 || (v.show.return && (!!st?.return_error || v.returnMode === 'all')))
   const legendOn = !!overlay.scale && !!size && !contextLost
 
@@ -358,7 +403,7 @@ export function Scene3D() {
       style={{ position: 'absolute', inset: 0, overflow: 'hidden', background: BOARD_BACKGROUND, outline: 'none', touchAction: 'none', cursor: 'grab' }}
       onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={endDrag} onPointerCancel={endDrag} onKeyDown={onKeyDown}
       onAuxClick={(e) => e.preventDefault()}>
-      <canvas ref={canvasRef} data-layer="view3d" style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', display: 'block' }} />
+      <div ref={canvasHost} style={{ position: 'absolute', inset: 0 }} />
       {!contextLost && overlay.gaps.map((g) => (
         <div key={`gap:${g.upper}`} ref={(el) => { if (el) labelEls.current.set(`gap:${g.upper}`, el); else labelEls.current.delete(`gap:${g.upper}`) }}
           data-gap-label={`${g.upper}/${g.lower}`} className="mono"
@@ -374,8 +419,15 @@ export function Scene3D() {
           {l.text}
         </div>
       ))}
+      {!contextLost && overlay.loops.map((l) => (
+        <div key={`loop:${l.name}`} ref={(el) => { if (el) labelEls.current.set(`loop:${l.name}`, el); else labelEls.current.delete(`loop:${l.name}`) }}
+          data-loop-label={l.name} className="mono" title={l.title}
+          style={{ position: 'absolute', visibility: 'hidden', transform: 'translate(-50%, calc(-100% - 6px))', fontSize: 10.5, whiteSpace: 'nowrap', pointerEvents: 'none', padding: '0 4px', borderRadius: 2, background: 'rgba(19,21,24,.86)', border: '1px solid var(--line)', color: l.fallback ? 'var(--warn)' : 'var(--text-2)' }}>
+          {l.text}
+        </div>
+      ))}
       {legendOn && (
-        <Legend title="|J| [A/mm]" lut={lut} ticks={overlay.scale!.ticks} caption={`${scaleMode} · rail and return on one scale`} stale={v.stale} height={legendH} />
+        <Legend title="|J| [A/mm]" lut={lut} ticks={overlay.scale!.ticks} caption={legendCaption} stale={v.stale} height={legendH} />
       )}
       {overlay.solvedVias && size && !contextLost && (
         <div role="note" aria-label="Via current legend" style={{ ...BOX, position: 'absolute', right: 10, top: 28 + (legendOn ? legendH + 6 : 0), padding: '6px 10px', pointerEvents: 'none', whiteSpace: 'nowrap' }}>
@@ -393,7 +445,7 @@ export function Scene3D() {
           {tags.length > 0 && <div style={{ display: 'flex', alignItems: 'center', whiteSpace: 'nowrap' }}><span>{`DC ${rail}`}</span>{tags.map((t) => <Tag key={t} text={t} />)}</div>}
           {retTags.length > 0 && <div style={{ display: 'flex', alignItems: 'center', whiteSpace: 'nowrap' }}><span>GND return</span>{retTags.map((t) => <Tag key={t} text={t} />)}</div>}
           {v.show.return && st?.return_error && <div style={{ color: 'var(--warn)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={st.return_error}>{`GND return not solved: ${st.return_error}`}</div>}
-          {v.show.return && v.returnMode === 'all' && <CombinedNote combined={v.combined} error={v.combinedError} source={overlay.returnSource} />}
+          {v.show.return && v.returnMode === 'all' && <CombinedNote combined={v.combined} error={v.combinedError} stale={v.combinedStale ?? []} source={overlay.returnSource} />}
         </div>
       )}
       {note && (
@@ -421,10 +473,15 @@ export function Scene3D() {
 }
 
 /** Return "all rails": which rails' returns are added, which are left out and why. */
-function CombinedNote({ combined, error, source }: { combined: GndCombined | null; error?: string; source: ReturnSource }) {
-  if (error) return <div style={{ color: 'var(--warn)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{`GND return of all rails: ${error}`}</div>
+function CombinedNote({ combined, error, stale, source }: { combined: GndCombined | null; error?: string; stale: string[]; source: ReturnSource }) {
+  // stale results are never added (spec §6.2: rails that have a current, not stale, return result)
+  const staleText = stale.map((r) => `${r} (stale: re-run)`)
+  if (error) {
+    const text = `GND return of all rails: ${error}${staleText.length ? ` · left out: ${staleText.join('; ')}` : ''}`
+    return <div style={{ color: 'var(--warn)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }} title={text}>{text}</div>
+  }
   if (!combined) return <div style={{ whiteSpace: 'nowrap' }}>GND return of all rails: loading…</div>
-  const left = combined.skipped.map((s) => `${s.rail} (${s.reason})`).join('; ')
+  const left = [...combined.skipped.map((s) => `${s.rail} (${s.reason})`), ...staleText].join('; ')
   return (
     <div style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }} title={left ? `Left out: ${left}` : undefined}>
       {`GND return of all rails: ${combined.included.join(', ') || 'none'}${left ? ` · left out: ${left}` : ''}${source === 'mixed' ? ' · some layers show this rail only' : ''}`}
@@ -452,6 +509,12 @@ function drawOverlay(c: CanvasRenderingContext2D, o: {
     const p = o.labelPos.get(`via:${l.name}`)
     if (!p) continue
     c.fillStyle = l.over ? THEME.failText : THEME.text
+    c.fillText(l.text, p[0], p[1] - 13)
+  }
+  for (const l of o.overlay.loops) {
+    const p = o.labelPos.get(`loop:${l.name}`)
+    if (!p) continue
+    c.fillStyle = l.fallback ? THEME.warn : '#AEB5BF'
     c.fillText(l.text, p[0], p[1] - 13)
   }
   c.textAlign = 'left'

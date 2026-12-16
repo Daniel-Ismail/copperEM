@@ -60,7 +60,8 @@ test('fit puts every corner of the box inside the view, for any view direction a
   for (const aspect of [0.5, 1, 2.4]) {
     for (const name of ['top', 'front', 'iso'] as const) {
       const c = fit({ ...cam0({ aspect }), ...preset(name) }, box)
-      expect(c.target).toEqual([17, -9, -2])
+      // the pivot near the box centre (moved across the view to balance the perspective)
+      expect(Math.hypot(c.target[0] - 17, c.target[1] + 9, c.target[2] + 2)).toBeLessThan(23)
       for (const p of corners) {
         const [x, y, z] = ndc(c, p)
         expect(Math.abs(x)).toBeLessThanOrEqual(1); expect(Math.abs(y)).toBeLessThanOrEqual(1)
@@ -106,4 +107,19 @@ test('presets: Top looks down with board +x to the right, Front looks along boar
   const front = fit({ ...cam0(), ...preset('front') }, { min: [0, -10, -1], max: [10, 0, 0] })
   const [, zUp] = ndc(front, [5, -5, 0]), [, zDown] = ndc(front, [5, -5, -1])
   expect(zUp).toBeGreaterThan(zDown) // F.Cu (z = 0) above the deeper layers
+})
+
+test('fit frames tightly: a 2:1 flat box at aspect 1.9 in iso fills at least 85 % of the limiting viewport axis', () => {
+  const box: Bbox3 = { min: [0, -50, -1.6 * 20], max: [100, 0, 0] } // 100 x 50 mm board, stack drawn x20
+  for (const name of ['iso', 'top', 'front'] as const) {
+    const c = fit({ ...cam0({ aspect: 1.9 }), ...preset(name) }, box)
+    const pts: [number, number][] = []
+    for (const x of [box.min[0], box.max[0]]) for (const y of [box.min[1], box.max[1]]) for (const z of [box.min[2], box.max[2]]) {
+      const [u, v] = ndc(c, [x, y, z]); pts.push([u, v])
+    }
+    const xs = pts.map(p => p[0]), ys = pts.map(p => p[1])
+    for (const p of pts) { expect(Math.abs(p[0])).toBeLessThanOrEqual(1); expect(Math.abs(p[1])).toBeLessThanOrEqual(1) }
+    const fill = Math.max((Math.max(...xs) - Math.min(...xs)) / 2, (Math.max(...ys) - Math.min(...ys)) / 2)
+    expect(fill, name).toBeGreaterThanOrEqual(0.85)
+  }
 })

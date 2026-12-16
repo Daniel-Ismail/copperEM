@@ -25,7 +25,7 @@ export interface BuildOptions {
   peeled: string[]
   /** top of the shared rail + return |J| scale, A/mm (`sceneJMax`) */
   jMax: number
-  /** the least drawn copper thickness in world units (the tab passes about 2 px at the current zoom) */
+  /** the least drawn copper thickness in world units at build time (the tab keeps it at about 2 px per frame instead: `applyMinThickness`) */
   minThickness?: number
   /** the DC result no longer matches the settings: currents in neutral grey, geometry kept */
   staleCurrents?: boolean
@@ -58,6 +58,10 @@ export interface BuiltScene {
 export type ReturnSource = 'rail' | 'all' | 'mixed'
 
 export const SHEET_OPACITY = 0.8
+/** Sheets without colour (not solved, Current off, stale): a faint fill under the layer-coloured outline, so they never
+ * hide the coloured copper; coloured sheets also draw after them (`renderOrder`). */
+export const UNCOLOURED_OPACITY = 0.14
+const ORDER_UNCOLOURED = 0, ORDER_COLOURED = 1
 const MAX_CELLS = 512
 
 /** A board point (mm, depth positive down) in world space. */
@@ -228,6 +232,18 @@ function slabGeometry(rings: Ring[], t: number, grid: SceneGrid | null): { mesh:
 
 const trianglesOf = (g: THREE.BufferGeometry) => (g.index ? g.index.count : g.getAttribute('position').count) / 3
 
+/**
+ * Keeps every sheet at least `minThickness` world units thick (the tab passes about 2 px at the current zoom and size):
+ * a scale along z of the built slab, never below its real thickness. Cheap enough for every frame (no rebuild).
+ */
+export function applyMinThickness(b: BuiltScene, minThickness: number): void {
+  for (const p of b.pickables) {
+    if (p.kind !== 'sheet') continue
+    const t = p.object.userData.thickness as number
+    p.object.scale.z = t > 0 && minThickness > t ? minThickness / t : 1
+  }
+}
+
 export function buildScene(s: Scene3D, o: BuildOptions): BuiltScene {
   const root = new THREE.Group()
   root.name = 'view3d'
@@ -268,13 +284,17 @@ export function buildScene(s: Scene3D, o: BuildOptions): BuiltScene {
       owned.push(map)
     }
     const mat = new THREE.MeshBasicMaterial({
-      color: coloured ? 0xffffff : NEUTRAL, map, transparent: true, opacity: SHEET_OPACITY, depthWrite: false, side: THREE.DoubleSide,
+      color: coloured ? 0xffffff : NEUTRAL, map, transparent: true, opacity: coloured ? SHEET_OPACITY : UNCOLOURED_OPACITY,
+      depthWrite: false, side: THREE.DoubleSide,
     })
     const mesh = new THREE.Mesh(geo, mat)
     mesh.name = `${m.layer}/${m.net}`
     mesh.position.z = m.zMid
+    mesh.renderOrder = coloured ? ORDER_COLOURED : ORDER_UNCOLOURED
+    mesh.userData.thickness = m.t // as built: `applyMinThickness` scales from it
     const emat = new THREE.LineBasicMaterial({ color: layerColor(m.layer) })
     const edges = new THREE.LineSegments(egeo, emat)
+    edges.renderOrder = mesh.renderOrder
     mesh.add(edges)
     root.add(mesh)
     owned.push(geo, egeo, mat, emat)

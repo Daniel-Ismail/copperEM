@@ -1,7 +1,7 @@
 import { decodeScene, type Scene3D } from '../engine/decode'
 import { fakeScene, FAKE_RAIL } from '../engine/fakeTransport'
 import type { Finding, SceneVia, SceneViaSegment } from '../engine/types'
-import { flashIndices, gapLabels, topViaLabels } from './labels'
+import { flashIndices, gapLabels, loopLabels, topViaLabels } from './labels'
 
 const solved = (): Scene3D => decodeScene(fakeScene({ board_id: 'b1', rail: FAKE_RAIL, dc_job_id: 'j1' }))
 const notAdjacent = (layer: string): Finding => ({
@@ -60,4 +60,27 @@ test('flash: the instances over 100 % of their limit; none without currents', ()
   const inst = [0.2, 1.01, 1, null, 3].map((pct, k) => ({ via: via(`via ${k}`, [k, 0]), segment: seg(1, 1), pct }))
   expect(flashIndices(inst)).toEqual([1, 4])
   expect(flashIndices(inst.map(i => ({ ...i, pct: null })))).toEqual([])
+})
+
+test('decap loop labels: computed mounting L in pH; a fallback when the record has an error; "(not used in PDN)" when off', () => {
+  const s = solved()
+  const c1 = s.decaps[0]
+  const scene: Scene3D = {
+    ...s,
+    decaps: [
+      { ...c1, mount: { ...c1.mount, used_in_pdn: true } },
+      { ...c1, ref: 'C2', mount: { ...c1.mount, ref: 'C2', mount_h: null, path_mm: null, error: 'not locally connected: nearest via 11.0 mm away (limit 10 mm)', used_in_pdn: false } },
+      { ...c1, ref: 'C3', mount: { ...c1.mount, ref: 'C3', mount_h: 4.567e-10, used_in_pdn: false } },
+    ],
+  }
+  const l = loopLabels(scene)
+  expect(l.map(x => [x.name, x.text, x.fallback])).toEqual([
+    ['C1', 'C1: 320 pH', false],
+    ['C2', 'C2: fallback (not used in PDN)', true],
+    ['C3', 'C3: 457 pH (not used in PDN)', false],
+  ])
+  expect(l[1].title).toContain('not locally connected')
+  // placed at the rail pad's end of the loop; without a loop, at the middle of the pads on their layer
+  expect(l[0].at).toEqual([1.75, 2]); expect(l[0].depthMm).toBe(0)
+  expect(l[1].at[0]).toBeCloseTo(2.25, 6); expect(l[1].at[1]).toBeCloseTo(2, 6)
 })

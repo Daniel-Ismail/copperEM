@@ -11,11 +11,11 @@ import { Layers3D } from './Layers3D'
 
 // ---- three's WebGL renderer mocked: jsdom has no WebGL ----------------------------------------------------------------
 
-const gl = vi.hoisted(() => ({ fail: null as string | null, renderers: [] as { renders: number; disposed: boolean; canvas: HTMLCanvasElement; size: number[] }[] }))
+const gl = vi.hoisted(() => ({ fail: null as string | null, renderers: [] as { renders: number; disposed: boolean; canvas: HTMLCanvasElement; size: number[]; calls: string[] }[] }))
 vi.mock('three', async (importOriginal) => {
   const m = await importOriginal<typeof import('three')>()
   class WebGLRenderer {
-    renders = 0; disposed = false; size = [0, 0]; canvas: HTMLCanvasElement; domElement: HTMLCanvasElement
+    renders = 0; disposed = false; size = [0, 0]; calls: string[] = []; canvas: HTMLCanvasElement; domElement: HTMLCanvasElement
     constructor(p: { canvas: HTMLCanvasElement }) {
       if (gl.fail) throw new Error(gl.fail)
       this.canvas = p.canvas; this.domElement = p.canvas
@@ -25,13 +25,14 @@ vi.mock('three', async (importOriginal) => {
     setSize(w: number, h: number) { this.size = [w, h] }
     setClearColor() {}
     render() { this.renders++ }
-    dispose() { this.disposed = true }
+    forceContextLoss() { this.calls.push('forceContextLoss') }
+    dispose() { this.disposed = true; this.calls.push('dispose') }
   }
   return { ...m, WebGLRenderer }
 })
 
 const saved: Record<string, PropertyDescriptor | undefined> = {}
-const ctx2d = { calls: [] as string[] }
+const ctx2d = { calls: [] as string[], texts: [] as string[] }
 beforeAll(() => {
   for (const k of ['clientWidth', 'clientHeight']) saved[k] = Object.getOwnPropertyDescriptor(HTMLElement.prototype, k)
   Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => 800 })
@@ -44,7 +45,7 @@ beforeAll(() => {
         if (p in t) return t[p]
         if (p === 'measureText') return () => ({ width: 40 })
         if (p === 'createLinearGradient') return () => ({ addColorStop() {} })
-        return (..._a: unknown[]) => { ctx2d.calls.push(p) }
+        return (...a: unknown[]) => { ctx2d.calls.push(p); if (p === 'fillText') ctx2d.texts.push(String(a[0])) }
       },
       set(t, p: string, v) { t[p] = v; return true },
     }),
@@ -91,11 +92,12 @@ function setup(rails: Rail[] = [rail]) {
   store = createAppStore(client.asClient(), platform)
 }
 const mount = () => render(<StoreProvider store={store}><View3dTab /></StoreProvider>)
-const dev = () => (window as unknown as { __emsolver3d: { frames: number; builds: number; flashing: boolean; idle: () => boolean } }).__emsolver3d
+type Cam = { target: number[]; dist: number; az: number; el: number }
+const dev = () => (window as unknown as { __emsolver3d: { frames: number; builds: number; flashing: boolean; idle: () => boolean; camera: () => Cam } }).__emsolver3d
 const open = async () => { await act(async () => { await store.getState().openProject('/p/demo.project.toml') }) }
 const ready = () => waitFor(() => expect(store.getState().view3d.status).toBe('ready'))
 
-beforeEach(() => { gl.fail = null; gl.renderers.length = 0; ctx2d.calls.length = 0; setup() })
+beforeEach(() => { gl.fail = null; gl.renderers.length = 0; ctx2d.calls.length = 0; ctx2d.texts.length = 0; setup() })
 
 // ---- states ----------------------------------------------------------------------------------------------------------
 
@@ -204,7 +206,8 @@ test('toggles, Z slider and return mode update the store; all rails fetches the 
   const z = within(bar).getByRole('slider', { name: 'Z exaggeration' }) as HTMLInputElement
   expect([z.min, z.max]).toEqual(['1', '50'])
   fireEvent.change(z, { target: { value: '20' } })
-  expect(store.getState().view3d.zScale).toBe(20)
+  expect(z.value).toBe('20') // the slider follows at once; the store (and the rebuild) after the gesture
+  await waitFor(() => expect(store.getState().view3d.zScale).toBe(20))
   fireEvent.change(within(bar).getByRole('combobox', { name: 'Return shown' }), { target: { value: 'all' } })
   expect(store.getState().view3d.returnMode).toBe('all')
   await waitFor(() => expect(client.count('dc.gnd_combined')).toBe(1))
@@ -309,4 +312,161 @@ test('a lost WebGL context pauses drawing and the scene is rebuilt on restore; u
   expect(screen.queryByText(/Restoring the 3D view/)).toBeNull()
   unmount()
   expect(gl.renderers[0].disposed).toBe(true)
+  expect(gl.renderers[0].calls).toEqual(['forceContextLoss', 'dispose']) // the GL context is given back at once
+})
+
+// ---- fix round 1 -------------------------------------------------------------------------------------------------------
+
+test('the camera pose is kept per store across tab switches (unmount and mount)', async () => {
+  await open()
+  const first = mount()
+  await ready()
+  await waitFor(() => expect(dev().builds).toBe(1))
+  fireEvent.click(screen.getByRole('button', { name: 'Top' }))
+  const top = dev().camera()
+  expect(top.el).toBeGreaterThan(1.5)
+  first.unmount()
+  mount()
+  await waitFor(() => expect(dev().builds).toBe(1))
+  expect(dev().camera()).toMatchObject({ az: top.az, el: top.el, dist: top.dist, target: top.target })
+})
+
+test('label sizes are measured once per overlay change, not on every frame', async () => {
+  let reads = 0
+  const d = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetWidth')
+  Object.defineProperty(HTMLElement.prototype, 'offsetWidth', { configurable: true, get() { reads++; return 60 } })
+  try {
+    await open()
+    await act(async () => { await store.getState().runDc() })
+    mount()
+    await ready()
+    await waitFor(() => expect(screen.getByText('via 2: 2 A (143 %)')).toBeTruthy())
+    await waitFor(() => expect(dev().frames).toBeGreaterThan(1))
+    const after = reads, frames = dev().frames
+    for (const name of ['Top', 'Front', 'Iso', 'Home']) fireEvent.click(screen.getByRole('button', { name }))
+    await waitFor(() => expect(dev().frames).toBeGreaterThan(frames + 1))
+    expect(reads).toBe(after)
+  } finally {
+    if (d) Object.defineProperty(HTMLElement.prototype, 'offsetWidth', d)
+  }
+})
+
+test('a via over its limit flashes only while it is in view', async () => {
+  await open()
+  await act(async () => { await store.getState().runDc() })
+  mount()
+  await ready()
+  await waitFor(() => expect(dev().flashing).toBe(true))
+  const app = screen.getByRole('application', { name: '3D view' })
+  // zoom far in at the top-left corner, away from via 2 at (8, 8)
+  for (let i = 0; i < 12; i++) fireEvent.wheel(app, { deltaY: -400, clientX: 0, clientY: 0 })
+  await waitFor(() => expect(dev().flashing).toBe(false))
+  fireEvent.click(screen.getByRole('button', { name: 'Iso' })) // the whole scene again
+  await waitFor(() => expect(dev().flashing).toBe(true))
+})
+
+test('decap loops are labelled with their mounting inductance, on screen and in the saved image', async () => {
+  await open()
+  await act(async () => { await store.getState().runDc() })
+  mount()
+  await ready()
+  const label = await screen.findByText('C1: 320 pH (not used in PDN)')
+  expect(label.getAttribute('data-loop-label')).toBe('C1')
+  fireEvent.click(screen.getByRole('button', { name: 'Save PNG' }))
+  await waitFor(() => expect(savePng).toHaveBeenCalledTimes(1))
+  expect(ctx2d.texts).toContain('C1: 320 pH (not used in PDN)')
+  act(() => { store.getState().setView3d({ show: { ...store.getState().view3d.show, loops: false } }) })
+  await waitFor(() => expect(screen.queryByText(/C1: 320 pH/)).toBeNull())
+})
+
+test('the legend caption says "rail and return on one scale" only while a return is coloured', async () => {
+  await open()
+  await act(async () => { await store.getState().runDc() })
+  mount()
+  await ready()
+  await waitFor(() => expect(screen.getByTestId('legend').textContent).toContain('rail and return on one scale'))
+  act(() => { store.getState().setView3d({ show: { ...store.getState().view3d.show, return: false } }) })
+  await waitFor(() => expect(screen.getByTestId('legend').textContent).not.toContain('return'))
+})
+
+test('the Z slider rebuilds once per gesture: several steps, one store change', async () => {
+  await open()
+  mount()
+  await ready()
+  await waitFor(() => expect(dev().builds).toBe(1))
+  const z = within(screen.getByRole('toolbar', { name: '3D view' })).getByRole('slider', { name: 'Z exaggeration' }) as HTMLInputElement
+  const seen: (number | null)[] = []
+  const off = store.subscribe((s, p) => { if (s.view3d.zScale !== p.view3d.zScale) seen.push(s.view3d.zScale) })
+  for (const v of ['10', '11', '12', '13', '14']) fireEvent.change(z, { target: { value: v } })
+  fireEvent.pointerUp(z)
+  await waitFor(() => expect(store.getState().view3d.zScale).toBe(14))
+  await new Promise(r => setTimeout(r, 250))
+  off()
+  expect(seen).toEqual([14])
+  await waitFor(() => expect(dev().builds).toBe(2))
+})
+
+// ---- result status: the validation and return rows ---------------------------------------------------------------------
+
+const withStatus = (st: Partial<import('../engine/types').DcStatus>) => {
+  client.on('view3d.scene', (p: Parameters<typeof fakeScene>[0]) => {
+    const w = fakeScene(p)
+    return w.dc_status ? { ...w, dc_status: { ...w.dc_status, ...st } } : w
+  })
+}
+const status = () => screen.findByRole('note', { name: 'Result status' })
+
+test('status: NOT CONVERGED and UNVALIDATED from dc_status, for the rail and the GND return row', async () => {
+  const unval = [{ severity: 'unvalidated', code: 'X', message: 'outside the validated range' }]
+  withStatus({ converged: false, warnings: unval as never, return: { converged: false, warnings: [] } })
+  await open()
+  await act(async () => { await store.getState().runDc() })
+  mount()
+  await ready()
+  const n = await status()
+  const rows = [...n.children].map(r => r.textContent)
+  expect(rows[0]).toMatch(/^DC VDD.*NOT CONVERGED.*UNVALIDATED/)
+  expect(rows[1]).toMatch(/^GND return.*NOT CONVERGED/)
+})
+
+test('status: the return error text when the GND return was not solved', async () => {
+  withStatus({ return: null, return_error: 'U1 has no GND pad: the return goes through a connector' })
+  await open()
+  await act(async () => { await store.getState().runDc() })
+  mount()
+  await ready()
+  expect((await status()).textContent).toContain('GND return not solved: U1 has no GND pad')
+})
+
+test('status: all rails names the included rails and the stale ones left out', async () => {
+  const r2: Rail = { ...rail, net: 'VCC' }
+  setup([rail, r2])
+  client.on('dc.gnd_combined', (p: { job_ids: string[] }) => ({
+    included: p.job_ids.map(j => (j === 'j1' ? 'VDD' : 'VCC')), skipped: [], load_rise_v: {}, grid: null, j_a_per_mm: [], rise_mv: [], ref_part: null, findings: [],
+  }))
+  await open()
+  await act(async () => { await store.getState().runDc() })
+  act(() => { store.getState().setActiveRail(1) })
+  await act(async () => { await store.getState().runDc() })
+  act(() => { store.getState().setActiveRail(0) })
+  act(() => { store.getState().updateRail(1, { voltage: 2.5 }) }) // VCC stale
+  mount()
+  await ready()
+  act(() => { store.getState().setView3d({ returnMode: 'all' }) })
+  await waitFor(() => expect(store.getState().view3d.combined).not.toBeNull())
+  await waitFor(() => expect(screen.getByRole('note', { name: 'Result status' }).textContent)
+    .toContain('GND return of all rails: VDD · left out: VCC (stale: re-run)'))
+})
+
+test('StrictMode (mount, unmount, mount): the second renderer gets a fresh canvas, not the one whose context was given back', async () => {
+  const { StrictMode } = await import('react')
+  await open()
+  render(<StrictMode><StoreProvider store={store}><View3dTab /></StoreProvider></StrictMode>)
+  await ready()
+  await waitFor(() => expect(dev().builds).toBeGreaterThan(0))
+  expect(gl.renderers.length).toBe(2)
+  expect(gl.renderers[0].calls).toContain('forceContextLoss')
+  expect(gl.renderers[1].canvas).not.toBe(gl.renderers[0].canvas)
+  expect(gl.renderers[0].canvas.isConnected).toBe(false)
+  expect(document.querySelectorAll('canvas[data-layer="view3d"]').length).toBe(1)
 })

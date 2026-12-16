@@ -1,5 +1,5 @@
 import type { ClassifiedNet, PdnResult, Rail } from '../engine/types'
-import type { DcState, PdnState } from '../store/store'
+import type { DcResult, DcState, PdnState } from '../store/store'
 
 export type Status = 'Fail' | 'Not signed off' | 'Review class' | 'Not run' | 'Confirm IBIS' | 'Planned' | 'Pass'
 /** Worst first (bus rows show their worst member). */
@@ -19,7 +19,7 @@ export function pdnUnconfirmed(p: Pick<PdnResult, 'unconfirmed' | 'decaps'>): bo
 const unvalidated = (w: readonly { severity: string }[] | undefined) => (w ?? []).some((x) => x.severity === 'unvalidated')
 
 /** The provenance tags of the DC result, in display order: the one rule every view uses (spec §4). */
-export function dcTags(dc: Pick<DcState, 'stale' | 'result'>): string[] {
+export function dcTags(dc: { stale: boolean; result?: Pick<DcResult, 'converged' | 'warnings'> }): string[] {
   const r = dc.result
   if (!r) return []
   return [dc.stale && 'STALE', !r.converged && 'NOT CONVERGED', unvalidated(r.warnings) && 'UNVALIDATED'].filter(Boolean) as string[]

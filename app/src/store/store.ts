@@ -102,6 +102,8 @@ export interface View3dState extends View3dSettings {
   combinedJobs?: string
   /** why `combined` could not be loaded */
   combinedError?: string
+  /** rails whose DC result on this copper is stale: left out of `combined` (spec §6.2: current, not stale, results only) */
+  combinedStale?: string[]
 }
 
 /** One rail's results while another rail is shown (I8). */
@@ -721,6 +723,8 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         // R16, per rail (I8): the results computed for this rail's earlier inputs must not read as current
         if (i === get().activeRail) set(s => ({ dc: { ...s.dc, stale: true }, pdn: { ...s.pdn, stale: true }, staleBanner: true, staleReason: 'edit' }))
         else set(s => ({ railResults: s.railResults.map((e, k) => (k === i ? staleOf(e) : e)) }))
+        // Return "all rails": the sum leaves stale rails out, so a rail's edit changes it
+        if (get().view3d.returnMode === 'all' && get().view3d.scene) void get().loadGndCombined()
       },
 
       setActiveRail(i) {
@@ -983,27 +987,35 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         const st = get(), p = st.project
         if (!p) return
         // every rail's DC job solved on this copper (the engine names the ones it leaves out, and why)
-        const jobs: string[] = []
-        p.rails.forEach((_, i) => {
+        // stale ones (a rail edit since) are left out and named: the sum shows current results only (spec §6.2)
+        const jobs: string[] = [], staleRails: string[] = []
+        p.rails.forEach((r, i) => {
           const dc = i === st.activeRail ? st.dc : st.railResults[i]?.dc
-          if (dc?.result && dc.jobId && dc.forGeometry === st.geometry) jobs.push(dc.jobId)
+          if (!(dc?.result && dc.jobId && dc.forGeometry === st.geometry)) return
+          if (dc.stale) staleRails.push(r.net)
+          else jobs.push(dc.jobId)
         })
         const key = jobs.join(',')
+        const sameStale = (a: string[] | undefined) => !!a && a.join('\n') === staleRails.join('\n')
         if (!jobs.length) {
           combinedSeq++
-          set(s => ({ view3d: { ...s.view3d, combined: null, combinedJobs: undefined, combinedError: 'no DC result to combine: run DC' } }))
+          const error = staleRails.length ? 'every DC result is stale: re-run DC' : 'no DC result to combine: run DC'
+          set(s => ({ view3d: { ...s.view3d, combined: null, combinedJobs: undefined, combinedError: error, combinedStale: staleRails } }))
           return
         }
-        if (st.view3d.combinedJobs === key && st.view3d.combined) return
+        if (st.view3d.combinedJobs === key && st.view3d.combined) {
+          if (!sameStale(st.view3d.combinedStale)) set(s => ({ view3d: { ...s.view3d, combinedStale: staleRails } }))
+          return
+        }
         const ep = epoch, my = ++combinedSeq
         try {
           const combined = await call(() => client.gndCombined(p.board.board_id, jobs))
           if (ep !== epoch || my !== combinedSeq) return
-          set(s => ({ view3d: { ...s.view3d, combined, combinedJobs: key, combinedError: undefined } }))
+          set(s => ({ view3d: { ...s.view3d, combined, combinedJobs: key, combinedError: undefined, combinedStale: staleRails } }))
         } catch (e) {
           if (ep !== epoch || my !== combinedSeq) return
           log('warn', `3D view: the combined GND return could not be loaded: ${msg(e)}`)
-          set(s => ({ view3d: { ...s.view3d, combined: null, combinedJobs: undefined, combinedError: msg(e) } }))
+          set(s => ({ view3d: { ...s.view3d, combined: null, combinedJobs: undefined, combinedError: msg(e), combinedStale: staleRails } }))
         }
       },
 

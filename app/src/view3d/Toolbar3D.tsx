@@ -1,4 +1,5 @@
 // The 3D view's toolbar row (30 px, as the Board tab's): rail, region, Z exaggeration, what is shown, which return.
+import { useEffect, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import type { Box } from '../board/camera'
 import { useApp, useAppStore } from '../store/context'
@@ -15,6 +16,8 @@ const SHOW: { key: keyof View3dShow; label: string; title: string }[] = [
   { key: 'loops', label: 'Decap loops', title: 'Show each decap\'s mounting loop, labelled with its computed inductance' },
 ]
 const fmt = (v: number) => `${Number(v.toFixed(1))}`
+/** The Z slider commits this long after its last step (or at once when released): one rebuild, one edit per gesture. */
+export const Z_COMMIT_MS = 180
 
 export function Toolbar3D() {
   const store = useAppStore()
@@ -27,6 +30,26 @@ export function Toolbar3D() {
   const set = store.getState().setView3d
   const rail = v.rail ?? active
   const z = v.zScale ?? (v.scene ? defaultZScale(v.scene) : 1)
+  // the slider shows the value being dragged; the store (which rebuilds the scene and marks the project edited) gets it
+  // once the gesture ends
+  const [dragZ, setDragZ] = useState<number | null>(null)
+  const pending = useRef<{ z: number; timer: ReturnType<typeof setTimeout> } | null>(null)
+  const commitZ = () => {
+    const p = pending.current
+    if (!p) return
+    clearTimeout(p.timer)
+    pending.current = null
+    setDragZ(null)
+    store.getState().setView3d({ zScale: p.z })
+  }
+  const stepZ = (value: number) => {
+    if (pending.current) clearTimeout(pending.current.timer)
+    pending.current = { z: value, timer: setTimeout(commitZ, Z_COMMIT_MS) }
+    setDragZ(value)
+  }
+  const commitRef = useRef(commitZ)
+  commitRef.current = commitZ
+  useEffect(() => () => commitRef.current(), []) // leaving the tab mid-gesture keeps the value
   const boxText = box ? `${fmt(box.x1 - box.x0)} × ${fmt(box.y1 - box.y0)} mm at (${fmt(box.x0)}, ${fmt(box.y0)})` : ''
   return (
     <div role="toolbar" aria-label="3D view" data-nowrap className="nosb" style={{
@@ -46,9 +69,9 @@ export function Toolbar3D() {
       </div>
       <label title="Z exaggeration: the stack drawn this many times its real height" style={{ display: 'flex', alignItems: 'center', gap: 4, flex: '0 0 auto', color: 'var(--muted)' }}>
         <span>Z</span>
-        <input type="range" aria-label="Z exaggeration" min={1} max={50} step={1} value={z} style={{ width: 64 }}
-          onChange={(e) => set({ zScale: Number(e.target.value) })} />
-        <span className="mono" style={{ width: '3.5ch', color: 'var(--text-2)', fontSize: 11 }}>{`×${z}`}</span>
+        <input type="range" aria-label="Z exaggeration" min={1} max={50} step={1} value={dragZ ?? z} style={{ width: 64 }}
+          onChange={(e) => stepZ(Number(e.target.value))} onPointerUp={commitZ} onKeyUp={commitZ} onBlur={commitZ} />
+        <span className="mono" style={{ width: '3.5ch', color: 'var(--text-2)', fontSize: 11 }}>{`×${dragZ ?? z}`}</span>
       </label>
       <div role="group" aria-label="Show" style={GROUP}>
         {SHOW.map((t) => (
