@@ -9,6 +9,7 @@ pads 0.6 mm (along the part) x 0.5 mm.
 import pytest
 from cases import board_with
 from emsolver.model import (
+    Arc,
     CopperLayer,
     Dielectric,
     Footprint,
@@ -184,7 +185,8 @@ def test_two_vias_per_pad_listed():
     assert why is None
     assert g.rail.vias == (0, 1)
     assert g.rail.escape_m == pytest.approx((0.4 + 0.6) * MM, abs=1e-5)
-    assert g.ret.vias == (2, 3) and g.ret.escape_m == 0.0
+    assert g.rail.escapes_m == pytest.approx(((0.4 + 0.6) * MM,) * 2, abs=1e-5)
+    assert g.ret.vias == (2, 3) and g.ret.escape_m == 0.0 and g.ret.escapes_m == (0.0, 0.0)
 
 
 def test_pour_connected_via():
@@ -218,3 +220,145 @@ def test_plated_pad_counts_as_via():
     assert why is None
     assert g.rail.vias == () and g.rail.holes == ("J1.3",)
     assert g.rail.escape_m == pytest.approx(0.7 * MM, abs=1e-5)
+    assert g.rail.escapes_m == pytest.approx((0.7 * MM,), abs=1e-5)
+
+
+def test_multipart_custom_pad():
+    """A custom pad of two disjoint copper islands is a MultiPolygon: no crash, width over all its parts."""
+    pads, fp = _decap()
+    parts = (((( -0.3 * MM, -0.25 * MM), (-0.05 * MM, -0.25 * MM), (-0.05 * MM, 0.25 * MM), (-0.3 * MM, 0.25 * MM)),),
+             (((0.05 * MM, -0.25 * MM), (0.3 * MM, -0.25 * MM), (0.3 * MM, 0.25 * MM), (0.05 * MM, 0.25 * MM)),))
+    gnd = Pad("C1", "2", "GND", ("F.Cu",), "custom", (0.5 * MM, 0.0), (0.6 * MM, 0.5 * MM), 0.0, custom=parts)
+    b = _board([pads[0], gnd], [fp], [_track("VDD", (-0.5, 0), (-1.5, 0))], [_via("VDD", -1.5, 0), _via("GND", 0.7, 0)])
+    g, why = mount_geometry(b, "C1", "VDD", "GND", PLANES)
+    assert why is None
+    assert g.ret.vias == (1,) and g.ret.escape_m == 0.0
+    assert g.ret.escape_width_m == pytest.approx(0.5 * MM)
+
+
+def test_via_overlapping_pad_edge_reached_directly():
+    """A via whose disk overlaps the pad but whose centre is outside it: reached with no track (KiCad connects it);
+    escape = pad edge to via centre."""
+    pads, fp = _decap()
+    b = _board(pads, [fp], [_track("VDD", (-0.5, 0), (-1.5, 0))], [_via("VDD", -1.5, 0), _via("GND", 0.95, 0)])
+    g, why = mount_geometry(b, "C1", "VDD", "GND", PLANES)
+    assert why is None
+    assert g.ret.vias == (1,)
+    assert g.ret.escape_m == pytest.approx(0.15 * MM, abs=1e-9)  # pad edge at 0.8 mm, via centre at 0.95 mm
+    assert g.ret.path_mm[0][:2] == pytest.approx((0.5, 0.0)) and g.ret.path_mm[1][:2] == pytest.approx((0.95, 0.0))
+
+
+def test_t_junction_branch_connected():
+    """A track pad -> (-3, 0) (no via at its end) and a branch from (-2, 0), mid-segment, to a via."""
+    pads, fp = _decap()
+    tracks = [_track("VDD", (-0.5, 0), (-3, 0)), _track("VDD", (-2, 0), (-2, -1.5), w=0.25)]
+    b = _board(pads, [fp], tracks, [_via("VDD", -2, -1.5), _via("GND", 0.5, 0)])
+    g, why = mount_geometry(b, "C1", "VDD", "GND", PLANES)
+    assert why is None
+    assert g.rail.vias == (0,)
+    assert g.rail.escape_m == pytest.approx((1.2 + 1.5) * MM, abs=1e-6)  # pad edge -0.8 -> -2, then the branch
+    assert g.rail.escape_width_m == pytest.approx(0.25 * MM)
+    assert [p[:2] for p in g.rail.path_mm[:-1]] == [pytest.approx(p) for p in ((-0.5, 0), (-2, 0), (-2, -1.5))]
+    # the branch's end lands inside the main track's copper, 0.1 mm off its centreline (width 0.3 mm)
+    tracks = [_track("VDD", (-0.5, 0), (-3, 0)), _track("VDD", (-2, 0.1), (-2, -1.5), w=0.25)]
+    b = _board(pads, [fp], tracks, [_via("VDD", -2, -1.5), _via("GND", 0.5, 0)])
+    g, why = mount_geometry(b, "C1", "VDD", "GND", PLANES)
+    assert why is None and g.rail.vias == (0,)
+    assert g.rail.escape_m == pytest.approx((1.2 + 1.6) * MM, abs=1e-6)
+
+
+def test_via_grouping_within_one_via_diameter():
+    """Targets are grouped only within one via diameter (0.45 mm) of the nearest, each with its own escape."""
+    pads, fp = _decap()
+    pour = Zone("GND", "F.Cu", [_ring(0.2, -1.0, 4.0, 1.0)])
+    # GND: in pad (0), 0.3 mm (1.1 mm: in), 0.6 mm (1.4 mm: out)
+    vias = [_via("VDD", -0.5, 0), _via("GND", 1.4, 0), _via("GND", 0.5, 0), _via("GND", 1.1, 0)]
+    b = _board(pads, [fp], (), vias, zones=[pour])
+    g, why = mount_geometry(b, "C1", "VDD", "GND", PLANES)
+    assert why is None
+    assert g.ret.vias == (2, 3)  # nearest first
+    assert g.ret.escapes_m == pytest.approx((0.0, 0.3 * MM), abs=1e-9)
+    assert g.ret.escape_m == 0.0
+
+
+def test_at_most_four_targets_per_pad():
+    pads, fp = _decap()
+    vias = [_via("VDD", -0.5, 0)] + [_via("GND", x, 0) for x in (0.3, 0.4, 0.5, 0.6, 0.7)]
+    g, why = mount_geometry(_board(pads, [fp], (), vias), "C1", "VDD", "GND", PLANES)
+    assert why is None
+    assert g.ret.vias == (1, 2, 3, 4) and g.ret.escapes_m == (0.0,) * 4
+
+
+def test_ties_prefer_via_then_hole():
+    """A via and a plated hole at the same escape: the via is the nearest (path), the hole is listed after it."""
+    pads, fp = _decap()
+    hole = Pad("J1", "3", "VDD", ("F.Cu", "In1.Cu", "In2.Cu", "B.Cu"), "circle", (-1.2 * MM, 0.6 * MM),
+               (0.45 * MM, 0.45 * MM), 0.0, drill=0.2 * MM)
+    tracks = [_track("VDD", (-0.5, 0), (-1.2, 0)), _track("VDD", (-1.2, 0), (-1.2, 0.6)),
+              _track("VDD", (-1.2, 0), (-1.2, -0.6))]
+    b = _board([hole, *pads], [fp], tracks, [_via("VDD", -1.2, -0.6), _via("GND", 0.5, 0)])
+    g, why = mount_geometry(b, "C1", "VDD", "GND", PLANES)
+    assert why is None
+    assert g.rail.vias == (0,) and g.rail.holes == ("J1.3",)
+    assert g.rail.escapes_m == pytest.approx((1.0 * MM, 1.0 * MM), abs=1e-5)
+    assert g.rail.path_mm[-2][:2] == pytest.approx((-1.2, -0.6))
+
+
+def test_pad_on_plane_layer_depth_zero():
+    """2-layer board, VDD plane on F.Cu where the decap sits: depth_m == 0 means "mounted on a plane layer"."""
+    st = Stackup([CopperLayer("F.Cu", 0, T), CopperLayer("B.Cu", 1, T)], [Dielectric(1.5 * MM, 4.5, 0.02)])
+    pads, fp = _decap()
+    zones = [Zone("VDD", "F.Cu", [_ring(-20, -20, 20, 20)]), Zone("GND", "B.Cu", [_ring(-20, -20, 20, 20)])]
+    b = board_with(pads=pads, footprints=[fp], vias=[_via("GND", 0.5, 0)], zones=zones, stackup=st)
+    g, why = mount_geometry(b, "C1", "VDD", "GND", ("F.Cu", "B.Cu"))
+    assert why is None
+    assert g.depth_m == 0.0 and g.pair_h_m == pytest.approx(1.5 * MM)
+    assert g.rail.escape_m == 0.0 and g.rail.vias == () and g.rail.escapes_m == ()
+    assert g.ret.vias == (0,) and g.ret.escapes_m == (0.0,)
+
+
+def test_pad_on_plane_layer_invalid_fill_repaired():
+    """A self-intersecting (bow-tie) fill ring is repaired before the pad-touches-fill test."""
+    st = Stackup([CopperLayer("F.Cu", 0, T), CopperLayer("B.Cu", 1, T)], [Dielectric(1.5 * MM, 4.5, 0.02)])
+    pads, fp = _decap()
+    bowtie = [(-3 * MM, -3 * MM), (3 * MM, 3 * MM), (3 * MM, -3 * MM), (-3 * MM, 3 * MM)]  # crosses at the origin
+    zones = [Zone("VDD", "F.Cu", [[(-1 * MM, -1 * MM), (0, -1 * MM), (0, 1 * MM), (-1 * MM, 1 * MM)], bowtie]),
+             Zone("GND", "B.Cu", [_ring(-20, -20, 20, 20)])]
+    b = board_with(pads=pads, footprints=[fp], vias=[_via("GND", 0.5, 0)], zones=zones, stackup=st)
+    g, why = mount_geometry(b, "C1", "VDD", "GND", ("F.Cu", "B.Cu"))
+    assert why is None and g.rail.escape_m == 0.0
+
+
+def test_stackup_z_top_z_mid():
+    st = _stackup()
+    assert st.z_top("F.Cu") == 0.0
+    assert st.z_top("In1.Cu") == pytest.approx(T + 0.2 * MM)
+    assert st.z_top("B.Cu") == pytest.approx(3 * T + 1.3 * MM)
+    assert st.z_mid("In2.Cu") == pytest.approx(st.z_top("In2.Cu") + T / 2)
+    for a, b in (("F.Cu", "B.Cu"), ("In1.Cu", "In2.Cu"), ("F.Cu", "In1.Cu")):
+        assert st.z_mid(b) - st.z_mid(a) == pytest.approx(st.z_center(a, b))
+    assert z_mid_mm(st, "In1.Cu") == pytest.approx(st.z_mid("In1.Cu") * 1e3)
+
+
+def test_arc_route():
+    """A quarter-circle arc (radius 1 mm) from pad 1's edge to a via: escape = the arc length."""
+    pads, fp = _decap()
+    s = 0.5 ** 0.5
+    arc = Arc("F.Cu", "VDD", (-0.8 * MM, 0.0), ((-0.8 - s) * MM, (-1 + s) * MM), (-1.8 * MM, -1.0 * MM), 0.3 * MM)
+    b = board_with(pads=pads, footprints=[fp], arcs=[arc], vias=[_via("VDD", -1.8, -1.0), _via("GND", 0.5, 0)],
+                   zones=PLANE_ZONES, stackup=_stackup())
+    g, why = mount_geometry(b, "C1", "VDD", "GND", PLANES)
+    assert why is None and g.rail.vias == (0,)
+    assert g.rail.escape_m == pytest.approx(0.5 * 3.141592653589793 * MM, rel=1e-3)
+    assert len(g.rail.path_mm) > 4  # the arc is discretised in the view path
+
+
+def test_tht_decap_own_plated_pad_is_the_hole():
+    layers = ("F.Cu", "In1.Cu", "In2.Cu", "B.Cu")
+    pads = [Pad("C1", "1", "VDD", layers, "circle", (-1.25 * MM, 0.0), (1.6 * MM, 1.6 * MM), 0.0, drill=0.8 * MM),
+            Pad("C1", "2", "GND", layers, "circle", (1.25 * MM, 0.0), (1.6 * MM, 1.6 * MM), 0.0, drill=0.8 * MM)]
+    fp = Footprint("C1", "10u", "Capacitor_THT:C_Disc", "F.Cu", (0.0, 0.0), 0.0)
+    g, why = mount_geometry(_board(pads, [fp]), "C1", "VDD", "GND", PLANES)
+    assert why is None
+    assert g.rail.holes == ("C1.1",) and g.rail.vias == () and g.rail.escape_m == 0.0 and g.rail.escapes_m == (0.0,)
+    assert g.ret.holes == ("C1.2",) and g.ret.escape_m == 0.0

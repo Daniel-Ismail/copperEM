@@ -51,6 +51,15 @@ class Stackup:
             return 0.0
         return self.z_between(a, b) + 0.5 * (self.layer(a).thickness + self.layer(b).thickness)
 
+    def z_top(self, layer: str) -> float:
+        """Depth of the layer's top surface below the top surface of the top copper layer (m, positive down)."""
+        i = self.index(layer)
+        return sum(self.copper[k].thickness + self.dielectrics[k].thickness for k in range(i))
+
+    def z_mid(self, layer: str) -> float:
+        """Depth of the layer's mid-plane, same convention as z_top. z_mid(b) - z_mid(a) == z_center(a, b)."""
+        return self.z_top(layer) + self.layer(layer).thickness / 2
+
 
 @dataclass(frozen=True)
 class Pad:
