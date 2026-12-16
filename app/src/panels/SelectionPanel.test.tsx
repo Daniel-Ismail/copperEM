@@ -19,13 +19,13 @@ const GROUP: DecapGroup = {
 }
 const pdn = { f: [1], z: [1], z_lo: [1], z_hi: [1], z_target: 1, f_max: 1, markers: { M1: null, M2: [1, 1], M3: null }, unconfirmed: [], warnings: [], decaps: [GROUP], share: {}, z_elem: {}, findings: [] } as unknown as PdnResult
 
-function setup(pick: Pick3d, o: { solved?: boolean; mount?: Partial<MountRecord>; pdn?: boolean; stale?: boolean } = {}) {
+function setup(pick: Pick3d, o: { solved?: boolean; mount?: Partial<MountRecord>; pdn?: boolean; stale?: boolean; group?: Partial<DecapGroup>; rail?: Partial<typeof FAKE_RAIL> } = {}) {
   store = createAppStore(new FakeClient().asClient(), platform)
   const wire = fakeScene({ board_id: 'b1', rail: FAKE_RAIL, ...(o.solved === false ? {} : { dc_job_id: 'j1' }) })
   if (o.mount) wire.decaps[0].mount = { ...wire.decaps[0].mount, ...o.mount }
   store.setState(s => ({
     view3d: { ...s.view3d, scene: decodeScene(wire), status: 'ready', forJob: o.solved === false ? undefined : 'j1', forRail: FAKE_RAIL, stale: !!o.stale },
-    pdn: o.pdn ? { stale: false, result: pdn, forRail: FAKE_RAIL } : { stale: false },
+    pdn: o.pdn ? { stale: false, result: { ...pdn, decaps: [{ ...GROUP, ...o.group }] } as PdnResult, forRail: { ...FAKE_RAIL, ...o.rail } } : { stale: false },
     selection: { nets: [], parts: [], zones: [], vias: [], isolate: false, pick3d: pick },
   }))
   return render(<StoreProvider store={store}><SelectionPanel /></StoreProvider>)
@@ -55,6 +55,25 @@ test('decap: without a PDN result the body ESL says to run PDN; a fallback mount
   expect(t).toContain('not locally connected: nearest via 11.0 mm away (limit 10 mm)')
   expect(t).toMatch(/flat default/)
   expect(t).toMatch(/In PDN\s*yes · group mean/)
+})
+
+test('decap with no body ESL (switch off): the total ESL is labelled as such, not "Body ESL"; the computed mount L is not used', () => {
+  setup({ kind: 'decap', ref: 'C1' }, { pdn: true, group: { esl_body: null } })
+  const t = text()
+  expect(t).not.toContain('Body ESL')
+  expect(t).toMatch(/ESL \(PDN, total\)\s*900 pH/)
+  expect(t).toContain('includes flat 300 pH mount')
+  expect(t).toMatch(/Mount L\s*320 pH.*computed \(not used in PDN\)/)
+})
+
+test('decap with no body ESL and the switch on: a total ESL override won', () => {
+  setup({ kind: 'decap', ref: 'C1' }, { pdn: true, group: { esl_body: null }, rail: { computed_mount_l: true } })
+  const t = text()
+  expect(t).not.toContain('Body ESL')
+  expect(t).toMatch(/ESL \(PDN, total\)\s*900 pH/)
+  expect(t).toContain('user total override')
+  expect(t).not.toContain('flat 300 pH')
+  expect(t).toMatch(/Mount L\s*320 pH.*computed \(not used in PDN\)/)
 })
 
 test('via: each segment with current, limit, % and connected state; over the limit marked', () => {

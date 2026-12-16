@@ -1,9 +1,9 @@
 import { FakeClient } from './fakeClient'
-import { createAppStore, diskReloadShown, staleResultShown, zoneAreas } from './store'
+import { boardViaIndex, createAppStore, diskReloadShown, staleResultShown, zoneAreas } from './store'
 import { vi } from 'vitest'
 import type { Platform } from '../platform/platform'
 import { EngineError } from '../engine/rpc'
-import type { Rail } from '../engine/types'
+import type { LayerGeometry, Rail } from '../engine/types'
 import { fakeDcResult, fakeScene } from '../engine/fakeTransport'
 
 const rail: Rail = { net: 'VDD', voltage: 0.85, source: { ref: 'U3' }, sinks: [{ ref: 'U1', current_a: 9 }] }
@@ -181,7 +181,8 @@ test('select3d sets the shared selection the Board tab reads: via by position (R
   const g = st().geometry
   s.setState({ geometry: { ...g, 'F.Cu': { ...g['F.Cu'], vias: [v('GND', [2, 3]), v('VDD', [8.0004, 8])] } } })
   st().select3d({ kind: 'via', name: 'via 2', net: 'VDD', at: [8, 8] })
-  expect(st().selection).toMatchObject({ vias: ['1'], nets: ['VDD'], parts: [], zones: [], pick3d: { kind: 'via', name: 'via 2' } })
+  // a 2D via pick selects only the via, not its net
+  expect(st().selection).toMatchObject({ vias: ['1'], nets: [], parts: [], zones: [], pick3d: { kind: 'via', name: 'via 2' } })
   // a 3D via with no board via at its place (another board revision): its net only
   st().select3d({ kind: 'via', name: 'via 9', net: 'VDD', at: [40, 40] })
   expect(st().selection).toMatchObject({ vias: [], nets: ['VDD'] })
@@ -195,6 +196,23 @@ test('select3d sets the shared selection the Board tab reads: via by position (R
   st().select3d({ kind: 'decap', ref: 'C1' }); st().select3d(null)
   expect(st().selection).toMatchObject({ parts: [], nets: [], vias: [] })
   expect(st().selection.pick3d ?? null).toBeNull()
+})
+
+test('select3d of a plated-hole barrel ("pad U1.3") also selects its part; boardViaIndex matches the net too', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  const st = () => s.getState()
+  st().select3d({ kind: 'via', name: 'pad U1.3', net: 'VDD', at: [40, 40] })
+  expect(st().selection).toMatchObject({ parts: ['U1'], nets: ['VDD'], vias: [] })
+  st().select3d({ kind: 'via', name: 'pad J1.A.12', net: 'VDD', at: [40, 40] })
+  expect(st().selection.parts).toEqual(['J1.A'])
+  st().select3d({ kind: 'via', name: 'via 4', net: 'VDD', at: [40, 40] })
+  expect(st().selection.parts).toEqual([])
+  const v = (net: string) => ({ net, at: [5, 5] as [number, number], d: 0.6, drill: 0.3, layers: ['F.Cu', 'B.Cu'] as [string, string] })
+  const geo = { 'F.Cu': { vias: [v('GND'), v('VDD')] } } as unknown as Record<string, LayerGeometry>
+  expect(boardViaIndex(geo, ['F.Cu'], [5, 5], 'VDD')).toBe(1)
+  expect(boardViaIndex(geo, ['F.Cu'], [5, 5], 'GND')).toBe(0)
+  expect(boardViaIndex(geo, ['F.Cu'], [5, 5], 'X')).toBe(-1)
+  expect(boardViaIndex(geo, ['F.Cu'], [5, 5])).toBe(0)
 })
 
 test('special-character net names round-trip', async () => {

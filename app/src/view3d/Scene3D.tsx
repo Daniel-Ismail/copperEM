@@ -117,6 +117,7 @@ export function Scene3D() {
   const hoverRaf = useRef(0)
   const setTip = useRef<(t: Tip | null) => void>(() => {})
   const staleRef = useRef(false)
+  const returnAllRef = useRef(false)
   const [glError, setGlError] = useState<string | null>(null)
   const [contextLost, setContextLost] = useState(false)
   const [restores, setRestores] = useState(0)
@@ -132,6 +133,7 @@ export function Scene3D() {
   zScaleRef.current = zScale
   const invalidate = () => gfx.current?.loop.invalidate()
   staleRef.current = v.stale
+  returnAllRef.current = v.returnMode === 'all' && v.show.return
 
   // ---- the renderer: once per mount; WebGL may be missing (message) or lost and restored (rebuild) --------------------
   useLayoutEffect(() => {
@@ -171,6 +173,8 @@ export function Scene3D() {
       g.renderer.render(g.scene, g.camera)
       placeLabels(g.camera)
       if (dev.current) dev.current.frames++
+      // the camera or the scene changed under a resting pointer: the tip follows what is under it now (hover draws nothing)
+      if (hoverAt.current) hover(hoverAt.current)
     }
     const loop = createFrameLoop((t) => drawRef.current(t))
     gfx.current = { renderer, scene: scene3, camera, loop }
@@ -390,7 +394,7 @@ export function Scene3D() {
     hoverRaf.current = requestAnimationFrame(() => {
       hoverRaf.current = 0
       const p = hoverAt.current && pickAt(hoverAt.current.x, hoverAt.current.y)
-      setTip.current(p?.hit ? { sx: p.sx, sy: p.sy, ...hoverTip(p.hit, { stale: staleRef.current }) } : null)
+      setTip.current(p?.hit ? { sx: p.sx, sy: p.sy, ...hoverTip(p.hit, { stale: staleRef.current, returnAll: returnAllRef.current }) } : null)
     })
   }
   const onDoubleClick = (e: React.MouseEvent) => {

@@ -104,12 +104,12 @@ test('3D picking: hover shows the value, a double-clicked via becomes the Board 
   await page.mouse.dblclick(target.x, target.y)
   const sel = await page.evaluate(() => (window as any).__emsolver.store.getState().selection)
   expect(sel.pick3d).toMatchObject({ kind: 'via', name: target.name })
-  expect(sel.nets).toEqual([target.net])
   expect(sel.vias).toHaveLength(1) // the board via at the same place (R29)
+  expect(sel.nets).toEqual([]) // a via pick selects the via only, as in 2D
   await expect(page.getByRole('group', { name: `3D ${target.name}` })).toBeVisible()
   // the Board tab shows the same selection
   await page.getByRole('tab', { name: /Board/ }).click()
   const after = await page.evaluate(() => (window as any).__emsolver.store.getState().selection)
   expect(after.vias).toEqual(sel.vias)
-  await expect(page.getByRole('region', { name: 'Selection' })).toContainText(target.net)
+  await expect(page.getByRole('region', { name: 'Selection' })).toContainText(target.name)
 })

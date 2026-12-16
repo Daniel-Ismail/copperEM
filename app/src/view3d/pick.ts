@@ -7,7 +7,8 @@ import { eng } from '../format'
 import type { Pick3d } from '../store/store'
 import { layerColor } from '../theme/layers'
 import { NEUTRAL, viaColor } from './colors'
-import type { JMap, Pickable } from './scene'
+import { jLookup, maxJ } from './jgrid'
+import type { Pickable } from './scene'
 
 /** A press and release closer than this (px) is a click; farther is a drag (orbit, pan), which never picks. */
 export const CLICK_PX = 4
@@ -18,6 +19,8 @@ export type PickHit =
     kind: 'sheet'; layer: string; net: string; role: 'rail' | 'return'
     /** |J| (A/mm) of the cell under the hit, `null` without a solve or off the copper's cells */
     j: number | null
+    /** what the grid holds under the hit: a value, a cell without copper, off the grid; `null` without a solve */
+    cell: 'value' | 'nocopper' | 'off' | null
     /** the largest |J| of the sheet's grid (the region), `null` without a solve */
     maxJ: number | null
     /** the sheet is drawn coloured (solved, Current on, not stale) */
@@ -29,22 +32,6 @@ export type PickHit =
   | { kind: 'decap'; ref: string; side: 'rail' | 'ret'; mount: MountRecord; distance: number }
 
 export const isClick = (a: { x: number; y: number }, b: { x: number; y: number }) => Math.hypot(b.x - a.x, b.y - a.y) <= CLICK_PX
-
-/** |J| of the grid cell under board point (x, y) mm; `null` off the grid or on a cell without copper (NaN). */
-export function jAt(j: JMap, x: number, y: number): number | null {
-  const g = j.grid
-  const i = Math.floor((x - g.x0_mm) / g.h_mm), k = Math.floor((y - g.y0_mm) / g.h_mm)
-  if (i < 0 || k < 0 || i >= g.nx || k >= g.ny) return null
-  const v = j.a_per_mm[k * g.nx + i]
-  return Number.isFinite(v) ? v : null
-}
-
-/** The largest finite |J| of a grid (0 for none). */
-export function maxJ(j: JMap): number {
-  let m = 0
-  for (const v of j.a_per_mm) if (v > m) m = v
-  return m
-}
 
 const raycaster = new THREE.Raycaster()
 const hits: THREE.Intersection[] = []
@@ -73,8 +60,10 @@ export function pick(ray: THREE.Ray, pickables: Pickable[]): PickHit | null {
       } else {
         if (sheet && sheet.distance <= h.distance) continue
         const x = h.point.x, y = -h.point.y
+        const c = p.j ? jLookup(p.j, x, y) : null
         sheet = {
-          kind: 'sheet', layer: p.layer, net: p.net, role: p.role, j: p.j ? jAt(p.j, x, y) : null, maxJ: p.j ? maxJ(p.j) : null,
+          kind: 'sheet', layer: p.layer, net: p.net, role: p.role, j: c?.kind === 'value' ? c.v : null,
+          cell: c ? (c.kind === 'value' ? 'value' : c.kind) : null, maxJ: p.j ? maxJ(p.j) : null,
           coloured: p.coloured, at: [x, y], distance: h.distance,
         }
       }
@@ -140,13 +129,13 @@ export function toPick3d(h: PickHit): Pick3d {
 const pctText = (p: number) => `${Math.round(p * 100)} %`
 
 /** The hover tooltip of a hit (board tooltip style): J on a sheet, I against the limit on a via, L of a decap loop. */
-export function hoverTip(h: PickHit, o: { stale: boolean }): { title: string; colour: string; lines: TipLine[] } {
+export function hoverTip(h: PickHit, o: { stale: boolean; returnAll?: boolean }): { title: string; colour: string; lines: TipLine[] } {
   const tags = o.stale ? ['STALE'] : []
   const solvedLine = (text: string): TipLine => (tags.length ? { text, tags } : text)
   if (h.kind === 'sheet') {
     const lines: TipLine[] = [h.role === 'rail' ? 'rail copper' : 'return copper']
-    if (h.j !== null) lines.push(solvedLine(`|J| ${h.j.toFixed(2)} A/mm`))
-    else lines.push(h.maxJ === null ? 'not solved' : 'no current here')
+    if (h.j !== null) lines.push(solvedLine(`|J| ${h.j.toFixed(2)} A/mm${o.returnAll && h.role === 'return' ? ' · all rails' : ''}`))
+    else lines.push(h.maxJ === null ? 'not solved' : h.cell === 'nocopper' ? 'no copper' : 'outside the solved grid')
     return { title: `${h.layer} · ${h.net}`, colour: layerColor(h.layer), lines }
   }
   if (h.kind === 'via') {

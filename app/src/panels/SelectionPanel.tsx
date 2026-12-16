@@ -5,7 +5,8 @@ import { useApp } from '../store/context'
 import { eng } from '../format'
 import { CLASS_COLOURS, CLASS_LABELS } from '../theme/classes'
 import type { Scene3D } from '../engine/decode'
-import type { LayerGeometry, Rail, SceneViaSegment } from '../engine/types'
+import type { LayerGeometry, Rail } from '../engine/types'
+import { maxJ } from '../view3d/jgrid'
 import { VIA_MATCH_MM, type DcResult, type Pick3d } from '../store/store'
 import { Tag } from '../board/overlays/Tag'
 import { KV, Provenance, Section, muted, useDcView, useRail } from './common'
@@ -99,6 +100,28 @@ function ZoneBlock({ id, ctx }: { id: string; ctx: Ctx }) {
   )
 }
 
+/** One via segment (layer pair, current against its limit): the 2D via block and the 3D one draw it alike. */
+function SegmentRow({ from, to, current, limit, connected }: { from: string; to: string; current: number | null; limit: number | null; connected: boolean }) {
+  const solved = current !== null && connected
+  const pct = solved && limit !== null && limit > 0 ? Math.abs(current!) / limit : null
+  const over = limit !== null && current !== null && connected && Math.abs(current) > limit
+  return (
+    <div role="row" data-seg="" data-over-limit={String(over)} className="mono" style={{
+      display: 'flex', alignItems: 'baseline', gap: 8, minHeight: 18, whiteSpace: 'nowrap', fontSize: 11.5, color: over ? 'var(--fail-text)' : '#D4D8DE',
+    }}>
+      <span style={{ color: over ? 'var(--fail-text)' : 'var(--text-2)' }}>{`${from} → ${to}`}</span>
+      {current === null
+        ? <span style={{ marginLeft: 'auto', color: 'var(--muted)' }}>not solved</span>
+        : !connected
+          ? <span style={{ marginLeft: 'auto', color: 'var(--muted)' }}>not connected</span>
+          : <span style={{ marginLeft: 'auto', fontWeight: over ? 600 : 400 }}>{eng(Math.abs(current), 'A')}</span>}
+      <span style={{ color: over ? 'var(--fail-text)' : 'var(--muted)' }}>{limit === null ? 'limit n/a' : `limit ${eng(limit, 'A')}`}</span>
+      {pct !== null && <span style={{ fontWeight: over ? 600 : 400 }}>{`${Math.round(pct * 100)} %`}</span>}
+      {over && <span style={{ fontWeight: 600 }}>OVER</span>}
+    </div>
+  )
+}
+
 function ViaBlock({ id, ctx }: { id: string; ctx: Ctx }) {
   const via = useMemo(() => {
     for (const l of ctx.layers) { const v = ctx.geometry[l]?.vias; if (v?.length) return v[Number(id)] }
@@ -119,22 +142,9 @@ function ViaBlock({ id, ctx }: { id: string; ctx: Ctx }) {
             <Prov ctx={ctx} />
             <span style={{ marginLeft: 'auto', color: 'var(--muted)', fontSize: 11 }}>{`Ø${Number(via.d.toPrecision(3))} / ${Number(via.drill.toPrecision(3))} mm`}</span>
           </div>
-          {segs.filter((s) => s.name === n).map((s, i) => {
-            const over = s.limit_a !== null && Math.abs(s.current_a) > s.limit_a
-            return (
-              <div key={i} data-seg="" data-over-limit={String(over)} className="mono" style={{
-                display: 'flex', alignItems: 'baseline', gap: 8, minHeight: 18, whiteSpace: 'nowrap', fontSize: 11.5,
-                color: over ? 'var(--fail-text)' : '#D4D8DE',
-              }}>
-                <span style={{ color: over ? 'var(--fail-text)' : 'var(--text-2)' }}>{`${s.from_layer} → ${s.to_layer}`}</span>
-                {s.connected
-                  ? <span style={{ marginLeft: 'auto', fontWeight: over ? 600 : 400 }}>{eng(Math.abs(s.current_a), 'A')}</span>
-                  : <span style={{ marginLeft: 'auto', color: 'var(--muted)' }}>not connected</span>}
-                <span style={{ color: over ? 'var(--fail-text)' : 'var(--muted)' }}>{s.limit_a === null ? 'limit n/a' : `limit ${eng(s.limit_a, 'A')}`}</span>
-                {over && <span style={{ fontWeight: 600 }}>OVER</span>}
-              </div>
-            )
-          })}
+          {segs.filter((s) => s.name === n).map((s, i) => (
+            <SegmentRow key={i} from={s.from_layer} to={s.to_layer} current={s.current_a} limit={s.limit_a} connected={!!s.connected} />
+          ))}
         </div>
       ))}
     </Block>
@@ -163,27 +173,6 @@ function Prov3d({ c }: { c: Ctx3d }) {
   return c.solved ? <Provenance converged={c.converged} stale={c.stale} unvalidated={c.unvalidated} /> : null
 }
 
-function SegRow({ s }: { s: SceneViaSegment }) {
-  const solved = s.current_a !== null && s.connected !== false
-  const pct = solved && s.limit_a !== null && s.limit_a > 0 ? Math.abs(s.current_a!) / s.limit_a : null
-  const over = pct !== null && pct > 1
-  return (
-    <div role="row" data-over-limit={String(over)} className="mono" style={{
-      display: 'flex', alignItems: 'baseline', gap: 8, minHeight: 18, whiteSpace: 'nowrap', fontSize: 11.5, color: over ? 'var(--fail-text)' : '#D4D8DE',
-    }}>
-      <span style={{ color: over ? 'var(--fail-text)' : 'var(--text-2)' }}>{`${s.from} → ${s.to}`}</span>
-      {s.current_a === null
-        ? <span style={{ marginLeft: 'auto', color: 'var(--muted)' }}>not solved</span>
-        : s.connected === false
-          ? <span style={{ marginLeft: 'auto', color: 'var(--muted)' }}>not connected</span>
-          : <span style={{ marginLeft: 'auto', fontWeight: over ? 600 : 400 }}>{eng(Math.abs(s.current_a), 'A')}</span>}
-      <span style={{ color: over ? 'var(--fail-text)' : 'var(--muted)' }}>{s.limit_a === null ? 'limit n/a' : `limit ${eng(s.limit_a, 'A')}`}</span>
-      {pct !== null && <span style={{ fontWeight: over ? 600 : 400 }}>{`${Math.round(pct * 100)} %`}</span>}
-      {over && <span style={{ fontWeight: 600 }}>OVER</span>}
-    </div>
-  )
-}
-
 function Via3dBlock({ p, c }: { p: Extract<Pick3d, { kind: 'via' }>; c: Ctx3d }) {
   const via = c.scene.vias.find((v) => v.name === p.name && v.net === p.net)
   if (!via) return null
@@ -195,7 +184,7 @@ function Via3dBlock({ p, c }: { p: Extract<Pick3d, { kind: 'via' }>; c: Ctx3d })
         <span style={{ marginLeft: 'auto', color: 'var(--muted)', fontSize: 11 }}>{`drill ${Number(via.drill_mm.toPrecision(3))} mm`}</span>
       </div>
       <KV label="Net">{`${via.net} (${via.net === c.rail ? 'rail' : 'return'})`}</KV>
-      {via.segments.map((s, i) => <SegRow key={i} s={s} />)}
+      {via.segments.map((s, i) => <SegmentRow key={i} from={s.from} to={s.to} current={s.current_a} limit={s.limit_a} connected={s.connected !== false} />)}
     </Group3d>
   )
 }
@@ -206,15 +195,32 @@ function Decap3dBlock({ p, c }: { p: Extract<Pick3d, { kind: 'decap' }>; c: Ctx3
   if (!d) return null
   const m = d.mount
   const group = pdn?.result?.decaps.find((g) => g.refs.includes(p.ref))
-  const body = group ? group.esl_body ?? group.esl : null
+  // `esl_body` is null with the switch off, or when a total `esl_h` override wins: the PDN's ESL is then the total (the
+  // body, and any mounting L it includes), and the computed mount L below is not part of it
+  const body = group ? group.esl_body : null
+  const total = group && group.esl_body === null ? group.esl : null
+  const overridden = !!pdn?.forRail?.computed_mount_l
   const ph = (h: number | null) => (h === null ? '—' : eng(h, 'H'))
   return (
     <Group3d name={d.ref}>
       <Title name={d.ref} right={m.group} />
-      <KV label="Body ESL" solved={body !== null}>
-        {body !== null ? <>{eng(body, 'H')}{pdn?.stale && <Tag text="STALE" />}</> : <span style={muted}>run PDN</span>}
+      {total !== null
+        ? (
+          <>
+            <KV label="ESL (PDN, total)" solved>{eng(total, 'H')}{pdn?.stale && <Tag text="STALE" />}</KV>
+            <div style={{ color: 'var(--text-2)', fontSize: 11 }}>{overridden ? 'user total override' : 'includes flat 300 pH mount'}</div>
+          </>
+        )
+        : (
+          <KV label="Body ESL" solved={body !== null}>
+            {body !== null ? <>{eng(body, 'H')}{pdn?.stale && <Tag text="STALE" />}</> : <span style={muted}>run PDN</span>}
+          </KV>
+        )}
+      <KV label="Mount L">
+        {m.mount_h !== null
+          ? <>{eng(m.mount_h, 'H')}{total !== null && <span style={{ ...muted, marginLeft: 6 }}>computed (not used in PDN)</span>}</>
+          : <span style={{ color: 'var(--warn)' }}>n/a · flat default</span>}
       </KV>
-      <KV label="Mount L">{m.mount_h !== null ? eng(m.mount_h, 'H') : <span style={{ color: 'var(--warn)' }}>n/a · flat default</span>}</KV>
       {m.mount_h !== null && <KV label="Surface">{ph(m.surface_h)}</KV>}
       {m.mount_h !== null && <KV label="Via">{ph(m.via_h)}</KV>}
       {m.dominant && <KV label="Dominant">{m.dominant}</KV>}
@@ -228,8 +234,7 @@ function Decap3dBlock({ p, c }: { p: Extract<Pick3d, { kind: 'decap' }>; c: Ctx3
 function Sheet3dBlock({ p, c }: { p: Extract<Pick3d, { kind: 'sheet' }>; c: Ctx3d }) {
   const net = c.scene.layers.find((l) => l.name === p.layer)?.nets[p.net]
   if (!net) return null
-  let max: number | null = null
-  if (net.j) { max = 0; for (const v of net.j.a_per_mm) if (v > max) max = v }
+  const max = net.j ? maxJ(net.j) : null
   const role = p.net === c.rail ? 'rail' : 'return'
   return (
     <Group3d name={`${p.layer} ${p.net}`}>

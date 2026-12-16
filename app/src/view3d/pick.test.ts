@@ -2,7 +2,8 @@ import * as THREE from 'three'
 import { decodeScene, type Scene3D } from '../engine/decode'
 import { fakeScene, FAKE_RAIL } from '../engine/fakeTransport'
 import { buildScene, sceneJMax, type BuildOptions } from './scene'
-import { CLICK_PX, hoverTip, isClick, jAt, maxJ, pick, toPick3d } from './pick'
+import { CLICK_PX, hoverTip, isClick, pick, toPick3d } from './pick'
+import { jAt, jLookup, maxJ } from './jgrid'
 
 const solved = (): Scene3D => decodeScene(fakeScene({ board_id: 'b1', rail: FAKE_RAIL, dc_job_id: 'j1' }))
 const opts = (s: Scene3D, o: Partial<BuildOptions> = {}): BuildOptions => ({
@@ -109,6 +110,30 @@ test('hover tip: J on a sheet, I and % on a via, L on a decap; uncoloured values
   const tu = hoverTip(pick(down(6, 6), bu.pickables)!, { stale: false })
   expect(tu.lines.join(' ')).toContain('not solved')
   bu.dispose()
+})
+
+test('hover tip: a cell without copper (NaN) says "no copper", off the grid says so, "all rails" marks the combined return', () => {
+  const s = solved()
+  const b = buildScene(s, opts(s))
+  b.root.updateMatrixWorld(true)
+  const sheet = pick(down(6, 6), b.pickables)!
+  if (sheet.kind !== 'sheet') throw new Error('not a sheet')
+  const txt = (h: typeof sheet, o: { stale: boolean; returnAll?: boolean } = { stale: false }) => hoverTip(h, o).lines.map(l => typeof l === 'string' ? l : l.text).join(' | ')
+  expect(txt({ ...sheet, j: null, cell: 'nocopper' })).toContain('no copper')
+  expect(txt({ ...sheet, j: null, cell: 'off' })).toContain('outside the solved grid')
+  expect(txt({ ...sheet, j: null, cell: 'off' })).not.toContain('no copper')
+  expect(txt({ ...sheet, j: 1.5, cell: 'value' }, { stale: false, returnAll: true })).toMatch(/\|J\| 1\.50 A\/mm · all rails/)
+  expect(txt({ ...sheet, j: 1.5, cell: 'value', role: 'return' }, { stale: false, returnAll: false })).not.toContain('all rails')
+  expect(txt({ ...sheet, j: 1.5, cell: 'value', role: 'rail' }, { stale: false, returnAll: true })).not.toContain('all rails')
+  expect(sheet.cell).toBe('value')
+  b.dispose()
+})
+
+test('jLookup tells a NaN cell from off the grid', () => {
+  const j = { grid: { x0_mm: 1, y0_mm: 2, h_mm: 1, nx: 2, ny: 2 }, a_per_mm: new Float32Array([1, 2, 3, NaN]) } as unknown as Parameters<typeof jAt>[0]
+  expect(jLookup(j, 2.5, 3.5)).toEqual({ kind: 'nocopper' })
+  expect(jLookup(j, 9, 9)).toEqual({ kind: 'off' })
+  expect(jLookup(j, 1.5, 2.5)).toEqual({ kind: 'value', v: 1 })
 })
 
 test('toPick3d: the selection reference of each kind', () => {

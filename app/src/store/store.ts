@@ -52,11 +52,11 @@ export type Pick3d =
 /** R29: a via of the engine (DC result, 3D scene) is a board via when the positions agree within 1 µm. */
 export const VIA_MATCH_MM = 1e-3
 
-/** The board via index (R29: position in the first layer that lists vias) of the via at `at`, or -1. */
-export function boardViaIndex(geometry: Record<string, LayerGeometry>, layers: string[], at: [number, number]): number {
+/** The board via index (R29: position in the first layer that lists vias) of the via at `at` (and on `net`, when given), or -1. */
+export function boardViaIndex(geometry: Record<string, LayerGeometry>, layers: string[], at: [number, number], net?: string): number {
   for (const l of layers) {
     const v = geometry[l]?.vias
-    if (v?.length) return v.findIndex(b => Math.abs(b.at[0] - at[0]) < VIA_MATCH_MM && Math.abs(b.at[1] - at[1]) < VIA_MATCH_MM)
+    if (v?.length) return v.findIndex(b => Math.abs(b.at[0] - at[0]) < VIA_MATCH_MM && Math.abs(b.at[1] - at[1]) < VIA_MATCH_MM && (net === undefined || b.net === net))
   }
   return -1
 }
@@ -881,10 +881,15 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         set(s => {
           const sel: Selection = { ...EMPTY_SELECTION, isolate: s.selection.isolate, pick3d: p }
           if (p.kind === 'decap') sel.parts = [p.ref]
-          else sel.nets = [p.net]
-          if (p.kind === 'via') {
-            const i = boardViaIndex(s.geometry, s.project?.board.layers ?? Object.keys(s.geometry), p.at)
+          else if (p.kind === 'sheet') sel.nets = [p.net]
+          else {
+            // a via the Board tab draws: only the via (as a 2D via pick); else (another board revision, a plated-hole
+            // barrel, which is a pad there) its net, and for a barrel "pad U1.3" its part
+            const i = boardViaIndex(s.geometry, s.project?.board.layers ?? Object.keys(s.geometry), p.at, p.net)
             if (i >= 0) sel.vias = [String(i)]
+            else sel.nets = [p.net]
+            const pad = /^pad (.+)\.[^.]+$/.exec(p.name)
+            if (pad) sel.parts = [pad[1]]
           }
           return { selection: sel }
         })

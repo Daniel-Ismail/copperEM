@@ -489,7 +489,7 @@ const via2 = () => {
 const view = () => screen.getByRole('application', { name: '3D view' })
 const nextFrame = () => act(() => new Promise<void>(r => requestAnimationFrame(() => r())))
 
-test('double-click a via: it becomes the shared selection (board via and its net) the Board tab shows', async () => {
+test('double-click a via: it becomes the shared selection (the board via only, as a 2D pick) the Board tab shows', async () => {
   withBoardVias()
   await open()
   await act(async () => { await store.getState().runDc() })
@@ -500,7 +500,7 @@ test('double-click a via: it becomes the shared selection (board via and its net
   fireEvent.pointerDown(view(), { button: 0, pointerId: 1, ...at })
   fireEvent.pointerUp(view(), { button: 0, pointerId: 1, ...at })
   fireEvent.doubleClick(view(), at)
-  expect(store.getState().selection).toMatchObject({ vias: ['1'], nets: ['VDD'], pick3d: { kind: 'via', name: 'via 2' } })
+  expect(store.getState().selection).toMatchObject({ vias: ['1'], nets: [], pick3d: { kind: 'via', name: 'via 2' } })
   // double-click on nothing clears it
   fireEvent.doubleClick(view(), { clientX: 2, clientY: 2 })
   expect(store.getState().selection).toMatchObject({ vias: [], nets: [], parts: [] })
@@ -546,4 +546,18 @@ test('hover: a tooltip with the value under the cursor, and no frame drawn for i
   await waitFor(() => expect(screen.getByRole('tooltip').textContent).toContain('limit 1.40 A (143 %)'))
   fireEvent.pointerLeave(view())
   await waitFor(() => expect(screen.queryByRole('tooltip')).toBeNull())
+})
+
+test('hover: a camera move without a pointer move re-runs the hover (the tooltip follows what is now under the cursor)', async () => {
+  await open()
+  mount()
+  await ready()
+  await waitFor(() => expect(dev().builds).toBeGreaterThan(0))
+  await waitFor(() => expect(dev().idle()).toBe(true))
+  fireEvent.pointerMove(view(), via2())
+  await nextFrame()
+  await screen.findByRole('tooltip')
+  // a view preset moves the camera; the pointer stays. Whatever is under the cursor now is what the tip shows (not the via)
+  fireEvent.click(screen.getByRole('button', { name: 'Top' }))
+  await waitFor(() => expect(screen.queryByText('via 2')).toBeNull())
 })
