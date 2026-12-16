@@ -7,6 +7,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from golden import assert_same_numbers
 
 ROOT = Path(__file__).resolve().parents[2]
 DEMO = ROOT / "examples" / "demo" / "demo.kicad_pcb"
@@ -575,7 +576,7 @@ def test_switch_off_keeps_todays_numbers(tmp_path):
     for k in golden:
         if k.startswith("report_") or k.startswith("_"):
             continue
-        assert r[k] == golden[k], k
+        assert_same_numbers(r[k], golden[k], k)
     assert e["verdict"] == golden["report_verdict"] and e["warn_findings"] == golden["report_warn_findings"]
     assert r["budget_mode"] == "rail" and r["load_total_v"] is None
 

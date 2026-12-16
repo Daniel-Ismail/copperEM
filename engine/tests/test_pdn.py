@@ -6,16 +6,31 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-
 from emsolver import rpc
 from emsolver.constants import C0, EPS0
 from emsolver.io.kicad import load_kicad_pcb
-from emsolver.pdn import (CavityPlane, Decap, Vrm, decap_detect, detect_decaps, parse_value, plane_capacitance, run_pdn,
-                         z_cavity, z_decap)
-from emsolver.pdn.decap_detect import ESL_BY_PKG, MOUNTING_L, decaps_with_mounting, mount_dicts
+from emsolver.pdn import (
+    CavityPlane,
+    Decap,
+    Vrm,
+    decap_detect,
+    detect_decaps,
+    parse_value,
+    plane_capacitance,
+    run_pdn,
+    z_cavity,
+    z_decap,
+)
+from emsolver.pdn.decap_detect import (
+    ESL_BY_PKG,
+    MOUNTING_L,
+    decaps_with_mounting,
+    mount_dicts,
+)
 from emsolver.pdn.run import find_plane
 from emsolver.pipeline import apply_decap_overrides
 from emsolver.project import load_project
+from golden import assert_same_numbers
 
 ROOT = Path(__file__).resolve().parents[2]
 DEMO_B = load_kicad_pcb(ROOT / "examples" / "demo" / "demo.kicad_pcb")
@@ -158,7 +173,7 @@ def test_switch_off_pdn_bit_identical(variant):
     assert r["mounts"] == []
     for k in golden:
         if not k.startswith("_"):
-            assert r[k] == golden[k], k
+            assert_same_numbers(r[k], golden[k], k)
 
 
 def test_switch_off_leaves_decaps_untouched():
