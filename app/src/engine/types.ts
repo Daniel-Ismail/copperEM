@@ -171,6 +171,9 @@ export interface GndCombinedWire {
   /** base64 float32 (ny, nx) per layer, mV above `ref_part`'s source pads */
   rise_mv: string[]
   ref_part: string | null
+  /** the via segment currents of the included returns added together (A, physical return direction), per segment found
+   * in every included return; absent from an older engine (the app then shows this rail's own via currents, and says so) */
+  vias?: { name: string; from_layer: string; to_layer: string; current_a: number; connected: boolean }[]
   findings: Finding[]
 }
 

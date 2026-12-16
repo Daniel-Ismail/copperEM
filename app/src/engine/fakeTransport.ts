@@ -230,13 +230,15 @@ export function fakeGndCombined(p: Methods['dc.gnd_combined']['params'], jobRail
   }
   const k = included.length
   if (k === 0) {
-    return { included: [], skipped, load_rise_v: {}, grid: null, j_a_per_mm: [], rise_mv: [], ref_part: null, findings: [] }
+    return { included: [], skipped, load_rise_v: {}, grid: null, j_a_per_mm: [], rise_mv: [], ref_part: null, vias: [], findings: [] }
   }
   return {
     included, skipped,
     load_rise_v: { U1: 0.004 * k }, grid: DC_GRID,
     j_a_per_mm: FAKE_LAYERS.map((_, i) => b64f32([0.1 * i * k, 0.2 * k, 0.3 * k, NaN])),
     rise_mv: FAKE_LAYERS.map(() => b64f32([0, k, 2 * k, NaN])), ref_part: 'U3', findings: [],
+    // the fake scene's GND via (`via 1`, 1.1 A of the demo return) once per included rail
+    vias: [{ name: 'via 1', from_layer: 'F.Cu', to_layer: 'In1.Cu', current_a: 1.1 * k, connected: true }],
   }
 }
 

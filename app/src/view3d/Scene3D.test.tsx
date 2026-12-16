@@ -460,6 +460,20 @@ test('status: all rails names the included rails and the stale ones left out', a
     .toContain('GND return of all rails: VDD · left out: VCC (stale: re-run)'))
 })
 
+test('status and via legend: all rails without combined via currents say the vias show this rail\'s own return', async () => {
+  client.on('dc.gnd_combined', () => ({
+    included: ['VDD'], skipped: [], load_rise_v: {}, grid: null, j_a_per_mm: [], rise_mv: [], ref_part: null, findings: [],
+  }))
+  await open()
+  await act(async () => { await store.getState().runDc() })
+  mount()
+  await ready()
+  act(() => { store.getState().setView3d({ returnMode: 'all' }) })
+  await waitFor(() => expect(store.getState().view3d.combined).not.toBeNull())
+  await waitFor(() => expect(screen.getByRole('note', { name: 'Result status' }).textContent).toContain("vias: this rail's own return"))
+  expect(screen.getByRole('note', { name: 'Via current legend' }).textContent).toContain("GND vias: this rail's own")
+})
+
 test('StrictMode (mount, unmount, mount): the second renderer gets a fresh canvas, not the one whose context was given back', async () => {
   const { StrictMode } = await import('react')
   await open()

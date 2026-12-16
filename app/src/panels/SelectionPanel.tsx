@@ -4,9 +4,10 @@ import { dcTags } from '../nets/status'
 import { useApp } from '../store/context'
 import { eng } from '../format'
 import { CLASS_COLOURS, CLASS_LABELS } from '../theme/classes'
-import type { Scene3D } from '../engine/decode'
+import type { GndCombined, Scene3D } from '../engine/decode'
 import type { LayerGeometry, Rail } from '../engine/types'
 import { maxJ } from '../view3d/jgrid'
+import { combinedReturnVias } from '../view3d/labels'
 import { VIA_MATCH_MM, type DcResult, type Pick3d } from '../store/store'
 import { Tag } from '../board/overlays/Tag'
 import { KV, Provenance, ReturnProvenance, Section, muted, useDcView, useRail } from './common'
@@ -170,6 +171,8 @@ interface Ctx3d {
   /** the return solve's own state, for return vias and sheets (null: no return in the job) */
   ret: Pick<DcResult, 'converged' | 'warnings'> | null
   returnAll: boolean
+  /** return mode "all rails": the combined return as the view draws it (`null` while there is none) */
+  combined: GndCombined | null
 }
 
 function Group3d({ name, children }: { name: string; children: React.ReactNode }) {
@@ -184,8 +187,11 @@ function Prov3d({ c, net }: { c: Ctx3d; net: string }) {
 }
 
 function Via3dBlock({ p, c }: { p: Extract<Pick3d, { kind: 'via' }>; c: Ctx3d }) {
-  const via = c.scene.vias.find((v) => v.name === p.name && v.net === p.net)
-  if (!via) return null
+  const own = c.scene.vias.find((v) => v.name === p.name && v.net === p.net)
+  if (!own) return null
+  // a return via in "all rails" mode: the combined via currents, as the view draws them (or this rail's own, said so)
+  const all = c.returnAll && own.net !== c.rail ? combinedReturnVias([own], c.rail, c.combined) : null
+  const via = all ? all.vias[0] : own
   return (
     <Group3d name={via.name}>
       <div style={{ display: 'flex', alignItems: 'center', minHeight: 20, whiteSpace: 'nowrap' }}>
@@ -195,6 +201,7 @@ function Via3dBlock({ p, c }: { p: Extract<Pick3d, { kind: 'via' }>; c: Ctx3d })
       </div>
       <KV label="Net">{`${via.net} (${via.net === c.rail ? 'rail' : 'return'})`}</KV>
       {via.segments.map((s, i) => <SegmentRow key={i} from={s.from} to={s.to} current={s.current_a} limit={s.limit_a} connected={s.connected !== false} />)}
+      {all && <div style={{ ...muted, fontSize: 11 }}>{all.source === 'all' ? 'all rails combined (information only)' : "this rail's own return (the view shows all rails)"}</div>}
     </Group3d>
   )
 }
@@ -261,13 +268,13 @@ function Sheet3dBlock({ p, c }: { p: Extract<Pick3d, { kind: 'sheet' }>; c: Ctx3
 }
 
 function Pick3dBlock({ p }: { p: Pick3d }) {
-  const v = useApp(useShallow((s) => ({ scene: s.view3d.scene, rail: s.view3d.forRail?.net ?? s.view3d.rail ?? s.project?.rails[s.activeRail]?.net ?? '', forJob: s.view3d.forJob, stale: s.view3d.stale, returnMode: s.view3d.returnMode })))
+  const v = useApp(useShallow((s) => ({ scene: s.view3d.scene, rail: s.view3d.forRail?.net ?? s.view3d.rail ?? s.project?.rails[s.activeRail]?.net ?? '', forJob: s.view3d.forJob, stale: s.view3d.stale, returnMode: s.view3d.returnMode, combined: s.view3d.combined })))
   if (!v.scene) return null
   const st = v.forJob ? v.scene.dc_status : null
   const c: Ctx3d = {
     scene: v.scene, rail: v.rail, solved: !!st, stale: v.stale, converged: st?.converged ?? true,
     unvalidated: st ? dcTags({ stale: false, result: st }).includes('UNVALIDATED') : false, ret: st?.return ?? null,
-    returnAll: v.returnMode === 'all',
+    returnAll: v.returnMode === 'all', combined: v.returnMode === 'all' ? v.combined ?? null : null,
   }
   if (p.kind === 'via') return <Via3dBlock p={p} c={c} />
   if (p.kind === 'decap') return <Decap3dBlock p={p} c={c} />

@@ -208,6 +208,29 @@ test('return mode "all" colours the GND sheets from the combined return when giv
   own.dispose(); all.dispose(); none.dispose()
 })
 
+test('return mode "all": return vias carry the combined via currents (colour, % and flash agree with the sheets)', () => {
+  const s = solved()
+  const viaInst = (r: ReturnType<typeof buildScene>) => (r.pickables.find(x => x.kind === 'via') as Extract<Pickable, { kind: 'via' }>).instances
+  const own = buildScene(s, opts(s))
+  // two rails returning through GND: the fake combines 2 x the demo return, via 1 then carries 2.2 A against 1.8 A
+  const comb = decodeGndCombined(fakeGndCombined({ board_id: 'b1', job_ids: ['j1', 'j2'] }, { j1: 'VDD', j2: 'VCC' }))
+  const all = buildScene(s, opts(s, { returnMode: 'all', combinedJ: comb }))
+  expect(own.viaSource).toBe('rail')
+  expect(all.viaSource).toBe('all')
+  const g = (r: ReturnType<typeof buildScene>) => viaInst(r).find(i => i.via.name === 'via 1')!
+  expect(g(own).segment.current_a).toBeCloseTo(1.1)
+  expect(g(all).segment.current_a).toBeCloseTo(2.2)
+  expect(g(all).pct).toBeCloseTo(2.2 / 1.8)
+  const rail = (r: ReturnType<typeof buildScene>) => viaInst(r).find(i => i.via.name === 'via 0')!
+  expect(rail(all).segment.current_a).toBeCloseTo(1.2) // the rail's own vias are never combined
+  // an engine without combined via currents: the vias keep this rail's own return, and say so (viaSource 'rail')
+  const { vias: _drop, ...old } = comb
+  const oldAll = buildScene(s, opts(s, { returnMode: 'all', combinedJ: old as GndCombined }))
+  expect(oldAll.viaSource).toBe('rail')
+  expect(g(oldAll).segment.current_a).toBeCloseTo(1.1)
+  own.dispose(); all.dispose(); oldAll.dispose()
+})
+
 test('arrows show current direction on solved, connected barrels', () => {
   const s = solved()
   const r = buildScene(s, opts(s))

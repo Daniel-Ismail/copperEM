@@ -57,8 +57,10 @@ type Overlay = {
   scale: ScaleResult | null; gaps: GapLabel[]; vias: ViaLabel[]; loops: LoopLabel[]; solvedVias: boolean; returnSource: ReturnSource
   /** a return sheet is coloured (on the rail's |J| scale) */
   returnColoured: boolean
+  /** return mode "all rails" without combined via currents: the return vias show this rail's own (said in the legend) */
+  viaNote: string | null
 }
-const NO_OVERLAY: Overlay = { scale: null, gaps: [], vias: [], loops: [], solvedVias: false, returnSource: 'rail', returnColoured: false }
+const NO_OVERLAY: Overlay = { scale: null, gaps: [], vias: [], loops: [], solvedVias: false, returnSource: 'rail', returnColoured: false, viaNote: null }
 type Dev = {
   frames: number; builds: number; readonly flashing: boolean; idle: () => boolean; stats: BuiltScene['stats'] | null; camera: () => OrbitCamera
   /** where a board point (mm, depth below the top of F.Cu) is on screen now, px from the view's top left (e2e picking) */
@@ -325,6 +327,8 @@ export function Scene3D() {
     setOverlay({
       scale: b.scale, gaps, vias: top, loops, solvedVias: instances.some((i) => i.pct !== null), returnSource: b.returnSource,
       returnColoured: b.pickables.some((p) => p.kind === 'sheet' && p.role === 'return' && p.coloured),
+      viaNote: v.returnMode === 'all' && v.show.return && b.viaSource === 'rail' && scene.vias.some((x) => x.net !== rail)
+        ? `${scene.vias.find((x) => x.net !== rail)!.net} vias: this rail's own` : null,
     })
     if (dev.current) { dev.current.builds++; dev.current.stats = b.stats }
     mark3d('build', b.stats)
@@ -508,6 +512,7 @@ export function Scene3D() {
       {overlay.solvedVias && size && !contextLost && (
         <div role="note" aria-label="Via current legend" style={{ ...BOX, position: 'absolute', right: 10, top: 28 + (legendOn ? legendH + 6 : 0), padding: '6px 10px', pointerEvents: 'none', whiteSpace: 'nowrap' }}>
           <div style={{ fontSize: 11, color: '#9AA2AD', marginBottom: 4 }}>Via |I| / limit</div>
+          {overlay.viaNote && <div style={{ fontSize: 10.5, color: 'var(--warn)', marginBottom: 4 }}>{overlay.viaNote}</div>}
           {VIA_STEPS.map((s) => (
             <div key={s.label} style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 10.5, color: '#B8BEC7', lineHeight: '15px' }}>
               <span style={{ width: 10, height: 10, background: s.colour, borderRadius: 2, flex: '0 0 10px' }} />
@@ -521,7 +526,7 @@ export function Scene3D() {
           {tags.length > 0 && <div style={{ display: 'flex', alignItems: 'center', whiteSpace: 'nowrap' }}><span>{`DC ${rail}`}</span>{tags.map((t) => <Tag key={t} text={t} />)}</div>}
           {retTags.length > 0 && <div style={{ display: 'flex', alignItems: 'center', whiteSpace: 'nowrap' }}><span>GND return</span>{retTags.map((t) => <Tag key={t} text={t} />)}</div>}
           {v.show.return && st?.return_error && <div style={{ color: 'var(--warn)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={st.return_error}>{`GND return not solved: ${st.return_error}`}</div>}
-          {v.show.return && v.returnMode === 'all' && <CombinedNote combined={v.combined} error={v.combinedError} stale={v.combinedStale ?? []} source={overlay.returnSource} />}
+          {v.show.return && v.returnMode === 'all' && <CombinedNote combined={v.combined} error={v.combinedError} stale={v.combinedStale ?? []} source={overlay.returnSource} ownVias={overlay.viaNote !== null} />}
         </div>
       )}
       {size && !contextLost && <HoverTip setter={setTip} w={size.w} h={size.h} />}
@@ -564,7 +569,7 @@ function HoverTip({ setter, w, h }: { setter: React.MutableRefObject<(t: Tip | n
 }
 
 /** Return "all rails": which rails' returns are added, which are left out and why. */
-function CombinedNote({ combined, error, stale, source }: { combined: GndCombined | null; error?: string; stale: string[]; source: ReturnSource }) {
+function CombinedNote({ combined, error, stale, source, ownVias }: { combined: GndCombined | null; error?: string; stale: string[]; source: ReturnSource; ownVias: boolean }) {
   // stale results are never added (spec §6.2: rails that have a current, not stale, return result)
   const staleText = stale.map((r) => `${r} (stale: re-run)`)
   if (error) {
@@ -575,7 +580,7 @@ function CombinedNote({ combined, error, stale, source }: { combined: GndCombine
   const left = [...combined.skipped.map((s) => `${s.rail} (${s.reason})`), ...staleText].join('; ')
   return (
     <div style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }} title={left ? `Left out: ${left}` : undefined}>
-      {`GND return of all rails: ${combined.included.join(', ') || 'none'}${left ? ` · left out: ${left}` : ''}${source === 'mixed' ? ' · some layers show this rail only' : ''}`}
+      {`GND return of all rails: ${combined.included.join(', ') || 'none'}${left ? ` · left out: ${left}` : ''}${source === 'mixed' ? ' · some layers show this rail only' : ''}${ownVias ? " · vias: this rail's own return" : ''}`}
     </div>
   )
 }
@@ -633,12 +638,14 @@ function drawOverlay(c: CanvasRenderingContext2D, o: {
     y += o.legendH + 6
   }
   if (o.overlay.solvedVias) {
-    const bw = 140, x = w - 10 - bw, bh = 24 + 15 * VIA_STEPS.length
+    const note = o.overlay.viaNote, dy = note ? 15 : 0
+    const bw = note ? 170 : 140, x = w - 10 - bw, bh = 24 + dy + 15 * VIA_STEPS.length
     panel(x, y, bw, bh)
     c.font = '11px Inter, sans-serif'; c.fillStyle = '#9AA2AD'
     c.fillText('Via |I| / limit', x + 10, y + 13)
+    if (note) { c.font = '10.5px Inter, sans-serif'; c.fillStyle = THEME.warn; c.fillText(note, x + 10, y + 28) }
     VIA_STEPS.forEach((st, i) => {
-      const ry = y + 28 + 15 * i
+      const ry = y + 28 + dy + 15 * i
       c.fillStyle = st.colour; c.fillRect(x + 10, ry - 5, 10, 10)
       c.font = '10.5px "JetBrains Mono", monospace'; c.fillStyle = '#B8BEC7'
       c.fillText(st.label, x + 26, ry)

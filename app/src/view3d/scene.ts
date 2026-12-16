@@ -12,6 +12,7 @@ import type { MountRecord, Ring, SceneGrid, SceneVia, SceneViaSegment } from '..
 import type { View3dShow } from '../store/store'
 import { layerColor } from '../theme/layers'
 import { jScale, jTexels, LOOP_COLOURS, loopColor, NEUTRAL, THEME, viaColor } from './colors'
+import { combinedReturnVias } from './labels'
 
 export interface BuildOptions {
   /** the rail net; every other net in the scene is its reference (the return) */
@@ -52,6 +53,8 @@ export interface BuiltScene {
   /** which return the GND sheets show: 'all' when every return layer comes from the combined map (mode 'all' with a
    * map given), 'rail' when none does, 'mixed' when the combined grid lacks some layers (those show the rail's own) */
   returnSource: ReturnSource
+  /** where the return vias' currents come from: 'all' (combined via currents, mode 'all') or 'rail' (this rail's own) */
+  viaSource: 'rail' | 'all'
   dispose(): void
 }
 
@@ -304,7 +307,8 @@ export function buildScene(s: Scene3D, o: BuildOptions): BuiltScene {
   }
 
   // ---- vias: one instanced barrel per segment, coloured by |I| / limit; arrows in the current's direction ------------
-  const segs = s.vias
+  const viaSrc = o.returnMode === 'all' ? combinedReturnVias(s.vias, o.rail, o.combinedJ) : { vias: s.vias, source: 'rail' as const }
+  const segs = viaSrc.vias
     .filter(v => v.net === o.rail || o.show.return)
     .flatMap(via => via.segments.map(segment => {
       const solvedSeg = colourCurrents && segment.current_a !== null && segment.connected !== false && segment.limit_a !== null && segment.limit_a > 0
@@ -385,7 +389,7 @@ export function buildScene(s: Scene3D, o: BuildOptions): BuiltScene {
   }
 
   return {
-    root, stats, pickables, scale, returnSource,
+    root, stats, pickables, scale, returnSource, viaSource: viaSrc.source,
     dispose() { for (const d of owned) d.dispose(); owned.length = 0 },
   }
 }

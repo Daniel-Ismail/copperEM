@@ -128,3 +128,17 @@ test('a return via and a return sheet carry the return solve\'s own provenance, 
   act(() => { store.setState(s => ({ selection: { ...s.selection, pick3d: { kind: 'sheet', layer: 'In1.Cu', net: 'GND' } } })) })
   expect(text()).toContain('✗ not converged')
 })
+
+test('all rails: a return via shows the combined current and says so; without combined via currents it says it is this rail\'s own', async () => {
+  const { fakeGndCombined } = await import('../engine/fakeTransport')
+  const { decodeGndCombined } = await import('../engine/decode')
+  setup({ kind: 'via', name: 'via 1', net: 'GND', at: [2, 3] })
+  const comb = decodeGndCombined(fakeGndCombined({ board_id: 'b1', job_ids: ['j1', 'j2'] }, { j1: 'VDD', j2: 'VCC' }))
+  act(() => { store.setState(s => ({ view3d: { ...s.view3d, returnMode: 'all', combined: comb } })) })
+  expect(text()).toContain('2.20 A')
+  expect(text()).toContain('all rails combined')
+  const { vias: _v, ...old } = comb
+  act(() => { store.setState(s => ({ view3d: { ...s.view3d, combined: old as typeof comb } })) })
+  expect(text()).toContain('1.10 A')
+  expect(text()).toContain("this rail's own return (the view shows all rails)")
+})

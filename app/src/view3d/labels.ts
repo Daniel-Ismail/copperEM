@@ -1,6 +1,6 @@
 // What the 3D view writes beside the geometry: dielectric gap labels, the top-5 via labels, and which via barrels flash.
 // Pure (scene payload in, plain records out): the tab projects them to the screen.
-import type { Scene3D } from '../engine/decode'
+import type { GndCombined, Scene3D } from '../engine/decode'
 import type { SceneVia, SceneViaSegment } from '../engine/types'
 
 export interface GapLabel {
@@ -143,4 +143,25 @@ export function loopLabels(s: Scene3D): LoopLabel[] {
     })
   }
   return out
+}
+
+/**
+ * The vias the 3D view draws in return mode "all rails": the return (non-rail) vias with the combined via currents of
+ * `dc.gnd_combined` (a segment it does not list: current null, drawn neutral), the rail's own unchanged. `source` is
+ * 'rail' (vias unchanged) when there is no combined map with a grid, or the engine gives no combined via currents: the
+ * caller then says the vias show this rail's own return.
+ */
+export function combinedReturnVias(vias: SceneVia[], rail: string, combined: GndCombined | null | undefined): { vias: SceneVia[]; source: 'rail' | 'all' } {
+  if (!combined?.grid || !combined.vias) return { vias, source: 'rail' }
+  const sum = new Map(combined.vias.map(v => [`${v.name}|${v.from_layer}|${v.to_layer}`, v]))
+  return {
+    source: 'all',
+    vias: vias.map(v => v.net === rail ? v : {
+      ...v,
+      segments: v.segments.map(sg => {
+        const c = sum.get(`${v.name}|${sg.from}|${sg.to}`)
+        return { ...sg, current_a: c ? c.current_a : null, connected: c ? c.connected : null }
+      }),
+    }),
+  }
 }
