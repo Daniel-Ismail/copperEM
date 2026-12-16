@@ -58,19 +58,39 @@ def find_plane_zone(board: Board, net: str) -> Zone | None:
     return max(zones, key=lambda z: sum(_shoelace(r) for r in z.filled)) if zones else None
 
 
-def find_plane(board: Board, net: str, ref_net: str, port_ref: str) -> tuple[CavityPlane | None, list[str]]:
-    """Rectangular cavity for the rail's largest fill and the nearest reference-net fill."""
-    warnings: list[str] = []
+def _plane_zones(board: Board, net: str, ref_net: str) -> tuple[Zone | None, Zone | None]:
+    """(rail plane zone, reference zone): the rail's largest fill and the reference-net fill on the nearest other
+    layer (ties: the upper layer). Either is None when missing."""
     plane_zone = find_plane_zone(board, net)
     if plane_zone is None:
-        return None, [Note(f"no plane found for {net}: cavity model skipped (lumped model only)", UNVALIDATED)]
+        return None, None
     st = board.stackup
     li = st.index(plane_zone.layer)
     refs = [z for z in board.zones if z.net == ref_net and z.filled and z.layer != plane_zone.layer]
     if not refs:
+        return plane_zone, None
+    return plane_zone, min(refs, key=lambda z: (abs(st.index(z.layer) - li), st.index(z.layer)))
+
+
+def plane_layers(board: Board, net: str, ref_net: str) -> tuple[str, str] | None:
+    """(rail plane layer, reference plane layer) of the cavity find_plane builds, or None if it builds none."""
+    plane_zone, ref_zone = _plane_zones(board, net, ref_net)
+    if plane_zone is None or ref_zone is None:
+        return None
+    return plane_zone.layer, ref_zone.layer
+
+
+def find_plane(board: Board, net: str, ref_net: str, port_ref: str) -> tuple[CavityPlane | None, list[str]]:
+    """Rectangular cavity for the rail's largest fill and the nearest reference-net fill."""
+    warnings: list[str] = []
+    plane_zone, ref_zone = _plane_zones(board, net, ref_net)
+    if plane_zone is None:
+        return None, [Note(f"no plane found for {net}: cavity model skipped (lumped model only)", UNVALIDATED)]
+    if ref_zone is None:
         return None, [Note(f"no plane found for {ref_net} next to {net}: cavity model skipped (lumped model only)",
                            UNVALIDATED)]
-    ref_zone = min(refs, key=lambda z: (abs(st.index(z.layer) - li), st.index(z.layer)))
+    st = board.stackup
+    li = st.index(plane_zone.layer)
     lj = st.index(ref_zone.layer)
     pts = np.array([p for r in plane_zone.filled for p in r])
     x0, y0 = pts.min(axis=0)
