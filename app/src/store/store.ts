@@ -66,7 +66,8 @@ export interface View3dSettings {
   rail: string | null
   /** board mm; `null`: the whole rail */
   region: Box | null
-  zScale: number
+  /** the vertical exaggeration; `null`: automatic (the tab draws with `defaultZScale(scene)`, and nothing is saved) */
+  zScale: number | null
   show: View3dShow
   /** the return drawn: this rail's own, or every rail's combined (`dc.gnd_combined`) */
   returnMode: 'rail' | 'all'
@@ -79,12 +80,22 @@ export interface View3dSettings {
 export interface View3dState extends View3dSettings {
   scene: Scene3D | null
   status: 'idle' | 'loading' | 'ready' | 'error'
-  /** the engine's message when the last load failed */
+  /**
+   * the engine's message when the last load failed; with `errorCode` 1004 the scene still loaded (geometry only, the
+   * DC job colouring it was evicted) and this asks to run DC again
+   */
   error?: string
   /** the engine's error code with `error` (1004: the DC job was evicted; 1006: the scene is over 25 MB) */
   errorCode?: number
-  /** the board changed since `scene` was loaded (as `dc.stale` for a board change) */
+  /**
+   * the scene's currents (or its copper) are not current: they come from a DC result that is stale (a board or rail edit
+   * since it was solved), or the board changed after the scene loaded. The tab greys the colouring; geometry still shows.
+   */
   stale: boolean
+  /** the DC job whose currents colour `scene` (absent: geometry only) */
+  forJob?: string
+  /** the rail settings `scene` was loaded for */
+  forRail?: Rail
 }
 
 /** One rail's results while another rail is shown (I8). */
@@ -274,10 +285,7 @@ export function copperAreas(g: LayerGeometry | undefined): Map<string, number> {
 
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
-const DEFAULT_Z_SCALE = 8
 const VIEW3D_KEYS = ['rail', 'region_mm', 'z_scale', 'show', 'return_mode', 'peeled']
-const boxEq = (a: Box | null, b: Box | null) =>
-  a === b || (!!a && !!b && a.x0 === b.x0 && a.y0 === b.y0 && a.x1 === b.x1 && a.y1 === b.y1)
 
 /** The 3D view state of a project's `[view3d]` table (`null`: defaults); unknown keys go to `extra` (and unknown `show` keys stay in `show`). */
 export function view3dFromWire(w: View3dWire | null | undefined): View3dState {
@@ -285,7 +293,7 @@ export function view3dFromWire(w: View3dWire | null | undefined): View3dState {
   return {
     rail: w?.rail ?? null,
     region: r ? { x0: r[0], y0: r[1], x1: r[2], y1: r[3] } : null,
-    zScale: w?.z_scale ?? DEFAULT_Z_SCALE,
+    zScale: w?.z_scale ?? null,
     show: { current: true, return: true, loops: true, ...w?.show },
     returnMode: w?.return_mode ?? 'rail',
     peeled: [...(w?.peeled ?? [])],
@@ -294,12 +302,24 @@ export function view3dFromWire(w: View3dWire | null | undefined): View3dState {
   }
 }
 
-/** The `[view3d]` table to save: the settings only, no `null` (TOML has none: a whole-rail view has no `region_mm`). */
-export function view3dToWire(v: View3dSettings): View3dWire {
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
+const DEFAULT_VIEW3D = view3dFromWire(null)
+const view3dIsDefault = (v: View3dSettings) =>
+  v.rail === null && v.region === null && v.zScale === null && same(v.show, DEFAULT_VIEW3D.show) &&
+  v.returnMode === DEFAULT_VIEW3D.returnMode && v.peeled.length === 0 && Object.keys(v.extra).length === 0
+
+/**
+ * The `[view3d]` table to save: the settings only, no `null` (TOML has none: a whole-rail view has no `region_mm`, an
+ * automatic z scale no `z_scale`). `null` when every setting is the default and nothing else was loaded: no table is
+ * written, so a project that never had one is saved as before.
+ */
+export function view3dToWire(v: View3dSettings): View3dWire | null {
+  if (view3dIsDefault(v)) return null
   return {
     ...(v.rail !== null ? { rail: v.rail } : {}),
     ...(v.region ? { region_mm: [v.region.x0, v.region.y0, v.region.x1, v.region.y1] as [number, number, number, number] } : {}),
-    z_scale: v.zScale, show: { ...v.show }, return_mode: v.returnMode, peeled: [...v.peeled],
+    ...(v.zScale !== null ? { z_scale: v.zScale } : {}),
+    show: { ...v.show }, return_mode: v.returnMode, peeled: [...v.peeled],
     ...v.extra,
   }
 }
@@ -623,8 +643,10 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
     /** Applies 3D view settings; true when the scene shown no longer matches them (another rail or region). */
     const applyView3d = (patch: Partial<View3dSettings>): boolean => {
       const before = get().view3d
+      const changed = (Object.keys(patch) as (keyof View3dSettings)[]).filter(k => !same(patch[k] ?? null, before[k] ?? null))
+      if (!changed.length) return false // a no-op leaves the project clean
       set(s => ({ view3d: { ...s.view3d, ...patch }, ...(s.project ? { project: { ...s.project, dirty: true } } : {}) }))
-      return ('rail' in patch && patch.rail !== before.rail) || ('region' in patch && !boxEq(patch.region ?? null, before.region))
+      return changed.includes('rail') || changed.includes('region')
     }
 
     const toggle = (list: string[], id: string) => (list.includes(id) ? list.filter(x => x !== id) : [...list, id])
@@ -660,15 +682,27 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         const target = path ?? p.path ?? await platform.saveFileDialog('project')
         if (!target) return
         try {
+          const view3d = view3dToWire(get().view3d)
           const r = await call(() => client.call('project.save', {
-            path: target, board: p.boardPath, rails: p.rails, overrides: p.overrides, view3d: view3dToWire(get().view3d),
+            path: target, board: p.boardPath, rails: p.rails, overrides: p.overrides, ...(view3d ? { view3d } : {}),
           }))
           set(s => (s.project ? { project: { ...s.project, path: r.path, dirty: false } } : {}))
         } catch (e) { log('error', `save failed: ${msg(e)}`); throw e }
       },
 
       updateRail(i, patch) {
+        const st = get(), old = st.project?.rails[i], v = st.view3d
+        // the 3D view's rail, by the rails before this edit: the active one, or the one it names
+        const sceneRail = v.rail === null ? st.activeRail : st.project?.rails.findIndex(r => r.net === v.rail)
         mutate(p => ({ ...p, rails: p.rails.map((r, k) => (k === i ? { ...r, ...patch } : r)) }))
+        if (old && i === sceneRail) {
+          const now = get().project!.rails[i]
+          const renamed = now.net !== old.net, reference = (now.ref_net ?? 'GND') !== (old.ref_net ?? 'GND')
+          // the view names the rail by its net: a rename follows it (not a project edit of its own)
+          if (renamed && v.rail !== null) set(s => ({ view3d: { ...s.view3d, rail: now.net } }))
+          if (v.status !== 'idle' && (renamed || reference)) void get().loadScene() // another net is drawn
+          else if (v.forJob) set(s => ({ view3d: { ...s.view3d, stale: true } })) // same copper, currents of the old settings: greyed
+        }
         // R16, per rail (I8): the results computed for this rail's earlier inputs must not read as current
         if (i === get().activeRail) set(s => ({ dc: { ...s.dc, stale: true }, pdn: { ...s.pdn, stale: true }, staleBanner: true, staleReason: 'edit' }))
         else set(s => ({ railResults: s.railResults.map((e, k) => (k === i ? staleOf(e) : e)) }))
@@ -888,21 +922,41 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
           set(s => ({ view3d: { ...s.view3d, scene: null, status: 'error', error: v.rail === null ? 'No rail is set up: pick a rail net in Analysis setup' : `Rail ${v.rail} is not in the project`, errorCode: undefined } }))
           return
         }
-        // the rail's kept DC job colours the scene; a result solved for another net or reference cannot (the engine refuses it)
+        // The rail's kept DC job colours the scene, only when it was solved on this board's copper (a re-opened board has a
+        // new board_id: the engine refuses the old job) and for the same net and reference (refused otherwise). A stale
+        // result of this copper (a rail or board edit since) is still sent: its currents are drawn greyed (spec §4).
         const dc = idx === st.activeRail ? st.dc : st.railResults[idx]?.dc
-        const job = dc?.result && dc.jobId && dc.forRail?.net === r.net && dc.forRail.ref_net === r.ref_net ? dc.jobId : undefined
+        const job = dc?.result && dc.jobId && dc.forGeometry === st.geometry && dc.forRail?.net === r.net && dc.forRail.ref_net === r.ref_net
+          ? dc.jobId : undefined
+        const forRail = r, staleCurrents = !!job && !!dc?.stale
         set(s => ({ view3d: { ...s.view3d, status: 'loading', error: undefined, errorCode: undefined } }))
+        const fetch = (dcJob: string | undefined) => call(() => client.view3dScene({
+          board_id: p.board.board_id, rail: r, ...(v.region ? { region_mm: v.region } : {}), ...(dcJob ? { dc_job_id: dcJob } : {}),
+        }))
+        // a board changed on disk and not re-opened yet: the engine still holds the old copper
+        const ready = (scene: Scene3D, forJob: string | undefined, extra: Partial<View3dState> = {}) =>
+          set(s => ({ view3d: { ...s.view3d, scene, status: 'ready', stale: reopenNeeded || (!!forJob && staleCurrents), forJob, forRail, ...extra } }))
+        const failed = (e: unknown) => {
+          log('warn', `3D view: ${msg(e)}`)
+          set(s => ({ view3d: { ...s.view3d, scene: null, status: 'error', error: msg(e), errorCode: e instanceof EngineError ? e.code : undefined, forJob: undefined, forRail } }))
+        }
         try {
-          const scene = await call(() => client.view3dScene({
-            board_id: p.board.board_id, rail: r, ...(v.region ? { region_mm: v.region } : {}), ...(job ? { dc_job_id: job } : {}),
-          }))
+          const scene = await fetch(job)
           if (my !== sceneSeq || ep !== epoch) return
-          // a board changed on disk and not re-opened yet: the engine still holds the old copper
-          set(s => ({ view3d: { ...s.view3d, scene, status: 'ready', stale: reopenNeeded } }))
+          ready(scene, job)
         } catch (e) {
           if (my !== sceneSeq || ep !== epoch) return
-          log('warn', `3D view: ${msg(e)}`)
-          set(s => ({ view3d: { ...s.view3d, scene: null, status: 'error', error: msg(e), errorCode: e instanceof EngineError ? e.code : undefined } }))
+          if (!(job && e instanceof EngineError && e.code === DC_EVICTED)) { failed(e); return }
+          // the DC job was evicted: the geometry still shows, uncoloured, and the tab asks for a new run (code 1004 kept)
+          log('info', `3D view: the DC result of ${r.net} was evicted by the engine: run DC again to colour the scene`)
+          try {
+            const scene = await fetch(undefined)
+            if (my !== sceneSeq || ep !== epoch) return
+            ready(scene, undefined, { error: `The DC result of ${r.net} was evicted by the engine: run DC again to see current`, errorCode: DC_EVICTED })
+          } catch (e2) {
+            if (my !== sceneSeq || ep !== epoch) return
+            failed(e2)
+          }
         }
       },
 

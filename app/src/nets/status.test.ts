@@ -25,6 +25,14 @@ test('with the GND return in the budget and no solved return the rail is not sig
   expect(r.status).toBe('Not signed off'); expect(r.reason).toContain('GND return not solved: return net')
 })
 
+test('a failing rail whose GND return was not solved names that too (FAIL with that reason added)', () => {
+  const dc = { stale: false, result: { converged: true, passed: null, warnings: [], findings: [], budget_mode: 'rail+return', return_error: "return net 'GND': no pad of U5" } } as never
+  const pdn = { stale: false, result: { findings: [{ severity: 'fail' }], markers: { M1: null }, warnings: [], decaps: [], unconfirmed: [] } } as never
+  const r = railStatus(cls, dc, pdn)
+  expect(r.status).toBe('Fail')
+  expect(r.reason).toBe("PDN impedance exceeds its target; GND return not solved: return net 'GND': no pad of U5")
+})
+
 import { dcTags, pdnTags } from './status'
 
 const w = (severity: string) => [{ severity, text: 'x' }]

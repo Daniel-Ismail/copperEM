@@ -39,6 +39,15 @@ test('decodeDcResult decodes the rail maps and the return block J on the return 
   expect(r.budget_mode).toBe('rail+return'); expect(r.load_total_v).toEqual(w.load_total_v); expect(r.return_error).toBeNull()
 })
 
+test('fakeGndCombined maps job ids to rails: two rails are both included and add up; an unmapped id is skipped', () => {
+  const one = decodeGndCombined(fakeGndCombined({ board_id: 'b1', job_ids: ['a'] }, { a: 'VDD', b: 'VDDQ' }))
+  const two = decodeGndCombined(fakeGndCombined({ board_id: 'b1', job_ids: ['a', 'b', 'z'] }, { a: 'VDD', b: 'VDDQ' }))
+  expect(two.included).toEqual(['VDD', 'VDDQ']); expect(two.skipped).toEqual([{ rail: 'z', reason: 'unknown job id' }])
+  expect(two.rise[0][1]).toBeCloseTo(2 * one.rise[0][1])
+  const sup = fakeGndCombined({ board_id: 'b1', job_ids: ['a', 'c'] }, { a: 'VDD', c: 'VDD' })
+  expect(sup.included).toEqual(['VDD']); expect(sup.skipped).toEqual([{ rail: 'VDD', reason: 'superseded by a more recent job of this rail' }])
+})
+
 test('decodeDcResult of a result without the return fields reads as rail-only, return not solved', () => {
   const { return: _r, return_error: _e, budget_mode: _b, load_total_v: _l, ...old } = fakeDcResult()
   const r = decodeDcResult(old as never)

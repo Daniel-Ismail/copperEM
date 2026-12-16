@@ -1092,7 +1092,7 @@ describe('view3d slice', () => {
   test('defaults: whole active rail, all shown, nothing loaded', () => {
     const v = s.getState().view3d
     expect(v).toMatchObject({ rail: null, region: null, show: { current: true, return: true, loops: true }, returnMode: 'rail', peeled: [], scene: null, status: 'idle', stale: false })
-    expect(v.zScale).toBeGreaterThanOrEqual(1)
+    expect(v.zScale).toBeNull() // auto: the tab fills in defaultZScale(scene) when it draws
   })
 
   test('loadScene asks for the active rail and sets ready with a decoded scene', async () => {
@@ -1215,13 +1215,97 @@ describe('view3d slice', () => {
     expect(saved).toEqual({ rail: 'VDD', region_mm: [1, 2, 3, 4], z_scale: 6, show: { current: false, return: true, loops: true }, return_mode: 'all', peeled: ['B.Cu'], notes_dismissed: ['VDD'] })
   })
 
-  test('a whole-rail view of the active rail saves no rail or region key (TOML has no null)', async () => {
+  test('a whole-rail view of the active rail saves no rail, region or z_scale key (TOML has no null)', async () => {
     await s.getState().openProject('/p/demo.project.toml')
     expect(s.getState().view3d.extra).toEqual({})
+    s.getState().setView3d({ peeled: ['F.Cu'] })
     await s.getState().saveProject()
     const saved = client.last('project.save').params.view3d
-    expect(saved).not.toHaveProperty('rail'); expect(saved).not.toHaveProperty('region_mm')
+    expect(saved).not.toHaveProperty('rail'); expect(saved).not.toHaveProperty('region_mm'); expect(saved).not.toHaveProperty('z_scale')
+    expect(saved.peeled).toEqual(['F.Cu'])
     expect(Object.values(saved).includes(null)).toBe(false)
+  })
+
+  test('an old project (no [view3d] table) left at the defaults saves no [view3d] table', async () => {
+    await s.getState().openProject('/p/demo.project.toml')
+    await s.getState().loadScene()
+    await s.getState().saveProject()
+    expect(client.last('project.save').params).not.toHaveProperty('view3d')
+  })
+
+  test('a set z scale is saved; unknown keys alone still write the table', async () => {
+    await s.getState().openProject('/p/demo.project.toml')
+    s.getState().setView3d({ zScale: 5 })
+    await s.getState().saveProject()
+    expect(client.last('project.save').params.view3d.z_scale).toBe(5)
+    client.on('project.open', { path: '/p', board_path: '/b', board, rails: [rail], overrides: {}, view3d: { notes_dismissed: ['VDD'] } })
+    await s.getState().openProject('/p')
+    await s.getState().saveProject()
+    expect(client.last('project.save').params.view3d).toMatchObject({ notes_dismissed: ['VDD'] })
+    expect(client.last('project.save').params.view3d).not.toHaveProperty('z_scale')
+  })
+
+  test('a patch that changes nothing does not mark the project dirty or reload', async () => {
+    await s.getState().openProject('/p/demo.project.toml')
+    await s.getState().loadScene()
+    const n = client.count('view3d.scene')
+    s.getState().setView3d({ rail: null, region: null, zScale: null, show: { current: true, return: true, loops: true }, returnMode: 'rail', peeled: [] })
+    expect(s.getState().project!.dirty).toBe(false)
+    expect(client.count('view3d.scene')).toBe(n)
+    s.getState().setView3d({ peeled: ['F.Cu'] })
+    expect(s.getState().project!.dirty).toBe(true)
+  })
+
+  test('a DC result of a board since re-opened (new board_id) is never sent: the scene shows geometry, no error', async () => {
+    await s.getState().openProject('/p/demo.project.toml')
+    await s.getState().runDc()
+    await s.getState().loadScene()
+    expect(client.last('view3d.scene').params.dc_job_id).toBe('j1')
+    // the engine refuses a job of another board
+    client.on('view3d.scene', (p: any) => {
+      if (p.dc_job_id && p.board_id !== 'b1') throw new EngineError(-32602, `dc_job_id '${p.dc_job_id}' is of another board`)
+      return fakeScene(p)
+    })
+    client.on('board.open', { ...board, board_id: 'b2' })
+    s.getState().markBoardChanged('disk')
+    await s.getState().reloadBoard()
+    expect(s.getState().project!.board.board_id).toBe('b2')
+    s.getState().setView3d({ region: { x0: 1, y0: 1, x1: 9, y1: 9 } })
+    await vi.waitFor(() => expect(s.getState().view3d.status).not.toBe('loading'))
+    const v = s.getState().view3d
+    expect(v.status).toBe('ready'); expect(v.error).toBeUndefined()
+    expect(client.last('view3d.scene').params).not.toHaveProperty('dc_job_id')
+    expect(client.last('view3d.scene').params.board_id).toBe('b2')
+    expect(v.forJob).toBeUndefined()
+  })
+
+  test('a board edit keeps the scene\'s currents stale across a reload (greyed, geometry still shown) until DC runs again', async () => {
+    await s.getState().openProject('/p/demo.project.toml')
+    await s.getState().runDc()
+    await s.getState().loadScene()
+    expect(s.getState().view3d).toMatchObject({ stale: false, forJob: 'j1' })
+    s.getState().markBoardChanged('edit')
+    await s.getState().loadScene()
+    expect(s.getState().view3d).toMatchObject({ status: 'ready', stale: true, forJob: 'j1' })
+    await s.getState().runDc()
+    await vi.waitFor(() => expect(s.getState().view3d.forJob).toBe('j2'))
+    expect(s.getState().view3d.stale).toBe(false)
+  })
+
+  test('an evicted DC job (1004): the scene is fetched again without it, geometry shows and the tab is told to run DC again', async () => {
+    await s.getState().openProject('/p/demo.project.toml')
+    await s.getState().runDc()
+    client.on('view3d.scene', (p: any) => {
+      if (p.dc_job_id) throw new EngineError(1004, `job '${p.dc_job_id}' result was evicted`)
+      return fakeScene(p)
+    })
+    const n = client.count('view3d.scene')
+    await s.getState().loadScene()
+    expect(client.count('view3d.scene')).toBe(n + 2)
+    expect(client.last('view3d.scene').params).not.toHaveProperty('dc_job_id')
+    const v = s.getState().view3d
+    expect(v.status).toBe('ready'); expect(v.scene).not.toBeNull(); expect(v.forJob).toBeUndefined()
+    expect(v.errorCode).toBe(1004); expect(v.error).toContain('run DC again')
   })
 
   test('opening another project resets the slice to that project\'s view3d', async () => {
@@ -1230,7 +1314,75 @@ describe('view3d slice', () => {
     await s.getState().loadScene()
     client.on('project.open', { path: '/q', board_path: '/b', board, rails: [rail], overrides: {}, view3d: null })
     await s.getState().openProject('/q')
-    expect(s.getState().view3d).toMatchObject({ zScale: 8, scene: null, status: 'idle', region: null, extra: {} })
+    expect(s.getState().view3d).toMatchObject({ zScale: null, scene: null, status: 'idle', region: null, extra: {} })
+  })
+})
+
+describe('view3d and rail edits', () => {
+  test('the scene keeps the rail settings it was loaded for', async () => {
+    await s.getState().openProject('/p/demo.project.toml')
+    await s.getState().loadScene()
+    expect(s.getState().view3d.forRail).toEqual(rail)
+  })
+
+  test('editing a setting of the scene\'s rail marks its currents stale without a reload', async () => {
+    await s.getState().openProject('/p/demo.project.toml')
+    await s.getState().runDc()
+    await s.getState().loadScene()
+    expect(s.getState().view3d.stale).toBe(false)
+    const n = client.count('view3d.scene')
+    s.getState().updateRail(0, { voltage: 0.9 })
+    expect(s.getState().view3d.stale).toBe(true)
+    expect(client.count('view3d.scene')).toBe(n)
+    await s.getState().loadScene() // a reload (another region, say) keeps them greyed: the DC result is still stale
+    expect(s.getState().view3d).toMatchObject({ stale: true, forJob: 'j1' })
+  })
+
+  test('changing the scene rail\'s ref_net reloads it with the new reference', async () => {
+    await s.getState().openProject('/p/demo.project.toml')
+    await s.getState().loadScene()
+    s.getState().updateRail(0, { ref_net: 'DDR_DQ1' })
+    await vi.waitFor(() => expect(client.last('view3d.scene').params.rail.ref_net).toBe('DDR_DQ1'))
+    await vi.waitFor(() => expect(s.getState().view3d.status).toBe('ready'))
+    expect(s.getState().view3d.forRail?.ref_net).toBe('DDR_DQ1')
+  })
+
+  test('renaming the net of the rail the view names rewrites view3d.rail and reloads', async () => {
+    const r2: Rail = { ...rail, net: 'DDR_DQ0' }
+    client.on('project.open', { path: '/p', board_path: '/b', board, rails: [rail, r2], overrides: {} })
+    await s.getState().openProject('/p')
+    s.getState().setView3d({ rail: 'DDR_DQ0' })
+    await vi.waitFor(() => expect(s.getState().view3d.status).toBe('ready'))
+    s.getState().updateRail(1, { net: 'DDR_DQ1' })
+    expect(s.getState().view3d.rail).toBe('DDR_DQ1')
+    await vi.waitFor(() => expect(client.last('view3d.scene').params.rail.net).toBe('DDR_DQ1'))
+    await vi.waitFor(() => expect(s.getState().view3d.status).toBe('ready'))
+  })
+
+  test('editing another rail leaves the scene alone', async () => {
+    const r2: Rail = { ...rail, net: 'DDR_DQ0' }
+    client.on('project.open', { path: '/p', board_path: '/b', board, rails: [rail, r2], overrides: {} })
+    await s.getState().openProject('/p')
+    await s.getState().loadScene()
+    const n = client.count('view3d.scene')
+    s.getState().updateRail(1, { voltage: 1.2 })
+    s.getState().updateRail(1, { net: 'DDR_DQ1' })
+    expect(s.getState().view3d.stale).toBe(false)
+    expect(client.count('view3d.scene')).toBe(n)
+  })
+})
+
+describe('fake dc.gnd_combined', () => {
+  test('combines the jobs of every rail solved (two rails: both included)', async () => {
+    const r2: Rail = { ...rail, net: 'DDR_DQ0' }
+    client.on('project.open', { path: '/p', board_path: '/b', board, rails: [rail, r2], overrides: {} })
+    await s.getState().openProject('/p')
+    await s.getState().runDc() // VDD: j1
+    s.getState().setActiveRail(1)
+    await s.getState().runDc() // DDR_DQ0: j2
+    const g = await client.asClient().gndCombined('b1', ['j1', 'j2', 'j9'])
+    expect(g.included).toEqual(['VDD', 'DDR_DQ0'])
+    expect(g.skipped).toEqual([{ rail: 'j9', reason: 'unknown job id' }])
   })
 })
 

@@ -1,6 +1,6 @@
 import { EngineError, sceneParams, type EngineClient, type SceneRequest } from '../engine/rpc'
 import { decodeGndCombined, decodeScene } from '../engine/decode'
-import { FAKE_ANSWERS } from '../engine/fakeTransport'
+import { FAKE_ANSWERS, fakeGndCombined } from '../engine/fakeTransport'
 import type { DcProgress } from '../engine/types'
 
 type Handler = (params: any, n: number) => unknown
@@ -9,7 +9,12 @@ type Handler = (params: any, n: number) => unknown
 export class FakeClient {
   calls: { method: string; params: any }[] = []
   state: 'ready' | 'stopped' = 'ready'
-  private handlers = new Map<string, Handler>(Object.entries(FAKE_ANSWERS))
+  /** the rail net of each `dc.run` job id answered so far, in start order: the default `dc.gnd_combined` combines them */
+  jobRails: Record<string, string> = {}
+  private handlers = new Map<string, Handler>([
+    ...Object.entries(FAKE_ANSWERS),
+    ['dc.gnd_combined', (p: any) => fakeGndCombined(p, this.jobRails)],
+  ])
   private progressCbs = new Set<(p: DcProgress) => void>()
   private closeCbs = new Set<(r: string) => void>()
   private counts = new Map<string, number>()
@@ -39,6 +44,7 @@ export class FakeClient {
     const h = this.handlers.get(method)
     if (!h) throw new Error(`FakeClient: no script for ${method}`)
     const r = h(params, n)
+    if (method === 'dc.run' && typeof (r as any)?.job_id === 'string') this.jobRails[(r as any).job_id] = params.rail.net
     if (!(r instanceof Promise)) return r
     return new Promise((resolve, reject) => {
       this.pending.add(reject)

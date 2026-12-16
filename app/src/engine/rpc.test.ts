@@ -123,11 +123,14 @@ test('view3dScene rejects with the engine code (1006 over the cap)', async () =>
   await expect(c.view3dScene({ board_id: 'b1', rail })).rejects.toMatchObject({ code: 1006, message: expect.stringContaining('25 MB') })
 })
 
-test('gndCombined sends the job ids and decodes the maps', async () => {
+test('gndCombined sends the job ids and decodes the maps; the fake maps each dc.run job to its rail', async () => {
   const t = new FakeTransport(); const c = new EngineClient(t)
+  const runs = [c.call('dc.run', { board_id: 'b1', rail }), c.call('dc.run', { board_id: 'b1', rail: { ...rail, net: 'Y' } })]
+  t.reply({ id: 1, result: { job_id: 'j1' } }); t.reply({ id: 2, result: { job_id: 'j2' } })
+  await Promise.all(runs)
   const g = await c.gndCombined('b1', ['j1', 'j2'])
-  expect(t.sent[0]).toMatchObject({ method: 'dc.gnd_combined', params: { board_id: 'b1', job_ids: ['j1', 'j2'] } })
-  expect(g.included.length).toBeGreaterThan(0); expect(g.rise[0]).toBeInstanceOf(Float32Array)
+  expect(t.sent[2]).toMatchObject({ method: 'dc.gnd_combined', params: { board_id: 'b1', job_ids: ['j1', 'j2'] } })
+  expect(g.included).toEqual(['X', 'Y']); expect(g.skipped).toEqual([]); expect(g.rise[0]).toBeInstanceOf(Float32Array)
 })
 
 test('the fake transport answers only the calls it has an answer for', async () => {

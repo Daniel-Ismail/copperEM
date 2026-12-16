@@ -54,6 +54,8 @@ export function railStatus(cls: ClassifiedNet | undefined, dc: DcState, pdn: Pdn
   const fails: string[] = []
   if (d && d.passed === false) fails.push('DC IR drop is over budget')
   if (p && (p.findings.some((f) => f.severity === 'fail') || p.markers.M1 !== null)) fails.push('PDN impedance exceeds its target')
+  // a FAIL whose GND return was not solved names that too, as the engine's verdict does (docs/rpc.md)
+  if (fails.length && d && d.passed === null && d.return_error) fails.push(`GND return not solved: ${d.return_error}`)
   if (fails.length) return { status: 'Fail', reason: fails.join('; ') }
   if (!d && !p) return { status: 'Not run', reason: 'no DC or PDN result yet' }
 

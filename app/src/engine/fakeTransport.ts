@@ -15,7 +15,12 @@ export class FakeTransport implements Transport {
   sent: any[] = []
   private lineCbs = new Set<(l: string) => void>()
   private closeCbs = new Set<(r: string) => void>()
-  private answers = new Map<string, Answer>(Object.entries(FAKE_ANSWERS))
+  /** the rail net of each `dc.run` job id replied so far, in start order: `dc.gnd_combined` combines them */
+  jobRails: Record<string, string> = {}
+  private answers = new Map<string, Answer>([
+    ...Object.entries(FAKE_ANSWERS),
+    ['dc.gnd_combined', (p: Methods['dc.gnd_combined']['params']) => fakeGndCombined(p, this.jobRails)],
+  ])
   send(line: string) {
     const msg = JSON.parse(line)
     this.sent.push(msg)
@@ -33,7 +38,12 @@ export class FakeTransport implements Transport {
   close(reason = 'closed') { for (const cb of [...this.closeCbs]) cb(reason) }
   emitRaw(line: string) { for (const cb of [...this.lineCbs]) cb(line) }
   emit(obj: unknown) { this.emitRaw(JSON.stringify(obj)) }
-  reply(obj: unknown) { this.emit({ jsonrpc: '2.0', ...(obj as object) }) }
+  reply(obj: unknown) {
+    const o = obj as { id?: number; result?: { job_id?: unknown } }
+    const req = o.id !== undefined ? this.sent.find(m => m.id === o.id) : undefined
+    if (req?.method === 'dc.run' && typeof o.result?.job_id === 'string') this.jobRails[o.result.job_id] = req.params.rail.net
+    this.emit({ jsonrpc: '2.0', ...(obj as object) })
+  }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -194,16 +204,34 @@ export function fakeDcResult(): DcResultWire {
   }
 }
 
-/** `dc.gnd_combined`: the first job id is the demo rail VDD (its return alone); the others are `unknown job id`. */
-export function fakeGndCombined(p: Methods['dc.gnd_combined']['params']): GndCombinedWire {
-  if (p.job_ids.length === 0) {
-    return { included: [], skipped: [], load_rise_v: {}, grid: null, j_a_per_mm: [], rise_mv: [], ref_part: null, findings: [] }
+/**
+ * `dc.gnd_combined`: `jobRails` maps each known job id to its rail net, in the order the jobs were started (default: `j1`
+ * is the demo rail VDD). Every rail's return is the demo return, so `k` rails included give `k` times its J and rise. An
+ * id not in the map is `unknown job id`; of two jobs of one rail the later started wins (the other is `superseded`).
+ */
+export function fakeGndCombined(p: Methods['dc.gnd_combined']['params'], jobRails: Record<string, string> = { j1: 'VDD' }): GndCombinedWire {
+  const order = Object.keys(jobRails)
+  const latest = new Map<string, string>() // rail -> its most recently started job among those given
+  for (const id of p.job_ids) {
+    const net = jobRails[id]
+    if (net !== undefined && (!latest.has(net) || order.indexOf(id) > order.indexOf(latest.get(net)!))) latest.set(net, id)
   }
-  const ret = fakeReturnBlock()
+  const included: string[] = [], skipped: { rail: string; reason: string }[] = []
+  for (const id of p.job_ids) {
+    const net = jobRails[id]
+    if (net === undefined) skipped.push({ rail: id, reason: 'unknown job id' })
+    else if (latest.get(net) !== id) skipped.push({ rail: net, reason: 'superseded by a more recent job of this rail' })
+    else if (!included.includes(net)) included.push(net)
+  }
+  const k = included.length
+  if (k === 0) {
+    return { included: [], skipped, load_rise_v: {}, grid: null, j_a_per_mm: [], rise_mv: [], ref_part: null, findings: [] }
+  }
   return {
-    included: ['VDD'], skipped: p.job_ids.slice(1).map(id => ({ rail: id, reason: 'unknown job id' })),
-    load_rise_v: { U1: 0.004 }, grid: DC_GRID, j_a_per_mm: ret.j_a_per_mm,
-    rise_mv: FAKE_LAYERS.map(() => b64f32([0, 1, 2, NaN])), ref_part: 'U3', findings: [],
+    included, skipped,
+    load_rise_v: { U1: 0.004 * k }, grid: DC_GRID,
+    j_a_per_mm: FAKE_LAYERS.map((_, i) => b64f32([0.1 * i * k, 0.2 * k, 0.3 * k, NaN])),
+    rise_mv: FAKE_LAYERS.map(() => b64f32([0, k, 2 * k, NaN])), ref_part: 'U3', findings: [],
   }
 }
 
