@@ -42,11 +42,15 @@ class Combined:
 
 def compact(res: ReturnResult) -> ReturnResult:
     """`res` with only what combine_returns reads: node potentials, node index, grid geometry, jx / jy, and the
-    terminals (net, source, loads). The |J| map, via results and cell coverage / face arrays are dropped; the kept
-    arrays are shared with `res`, not copied."""
+    terminals (net, source, loads). The |J| map, via results and cell coverage / face arrays are dropped; node ids
+    are stored as int32 and v / jx / jy as float32 (about half the bytes: relative error ~1e-7, far below the
+    3-4 digits shown; a return's source is 0 V, so v is the rise itself, not a small difference of large values)."""
     s = res.dc.solution
     grids = [LayerGrid(g.layer, g.x0, g.y0, g.h, g.nx, g.ny, np.zeros((0, 0), np.float32)) for g in s.grids]
-    sol = replace(s, grids=grids, j=[], via_currents=np.zeros(0), vias=[], warnings=[])
+    f32 = [np.asarray(a, np.float32) for a in (*s.jx, *s.jy)]
+    sol = replace(s, grids=grids, j=[], via_currents=np.zeros(0), vias=[], warnings=[],
+                  v=np.asarray(s.v, np.float32), node_index=np.asarray(s.node_index, np.int32),
+                  jx=f32[:len(s.jx)], jy=f32[len(s.jx):])
     return replace(res, dc=replace(res.dc, solution=sol, warnings=[], history=[]))
 
 

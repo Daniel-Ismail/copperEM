@@ -63,6 +63,8 @@ RESULT_GONE = 1004
 SCENE_TOO_LARGE = 1006
 MM = 1e3
 KEEP_RESULTS = 2  # completed DC jobs kept, most recently finished or fetched; running jobs are always kept
+RETURN_SNAPS = 6  # kept GND returns per open board (least recently used rail dropped; tens of MB each)
+KEEP_TRANSIENT = 2  # finished, never-fetched transient DC jobs kept (oldest dropped)
 PLANEMAP_N, PLANEMAP_N_MAX = 96, 1024  # pdn.planemap cells across the plane's longer side: default, largest
 
 
@@ -182,7 +184,8 @@ class _DcJob:
 @dataclass
 class _ReturnSnap:
     """The latest DC job's return of one rail on one open board, kept outside the KEEP_RESULTS cache for
-    dc.gnd_combined (compact: see dc.combined.compact). Dropped by board.close."""
+    dc.gnd_combined (compact: see dc.combined.compact). At most RETURN_SNAPS per board, least recently used (kept
+    or combined) dropped first; all dropped by board.close."""
     job_id: str
     seq: int  # submission order of the job: a later job of the rail replaces this one
     settings: dict
@@ -203,10 +206,10 @@ class Server:
         self.job_seq: dict[str, int] = {}  # job_id -> submission order; lives and dies with the job
         self.seq = itertools.count()
         # (board_id, rail net) -> the latest job's return, for dc.gnd_combined; only for open boards (boards_lock)
-        self.returns: dict[tuple[str, str], _ReturnSnap] = {}
+        self.returns: OrderedDict[tuple[str, str], _ReturnSnap] = OrderedDict()  # least recently used first
         # transient DC jobs (dc.run transient: true): served once by dc.result, never kept (no KEEP_RESULTS slot, no
         # kept return), so a read-only comparison cannot evict the results the app holds
-        self.transient: dict[str, Future] = {}
+        self.transient: OrderedDict[str, Future] = OrderedDict()  # oldest first; KEEP_TRANSIENT finished ones
         self.jobs_lock = threading.Lock()
         self.pool = ThreadPoolExecutor(max_workers=4)  # requests
         self.job_pool = ThreadPoolExecutor(max_workers=2)  # long solves: separate, so waits cannot starve them
@@ -408,6 +411,7 @@ class Server:
         if transient:
             with self.jobs_lock:
                 self.transient[job_id] = fut
+            fut.add_done_callback(lambda _: self._bound_transient())  # after registering: may run right here
             return {"job_id": job_id}
         with self.jobs_lock:
             self.jobs[job_id] = fut
@@ -428,6 +432,15 @@ class Server:
                 meta = self.job_meta.pop(j, None)
                 self.job_seq.pop(j, None)
                 self.gone[j] = meta[1].get("net", "") if meta else ""
+
+    def _bound_transient(self) -> None:
+        """Drop the oldest finished transient jobs beyond KEEP_TRANSIENT (the app fetches each right after dc.run,
+        so these were never fetched); a later fetch answers 1004."""
+        with self.jobs_lock:
+            done = [j for j, f in self.transient.items() if f.done()]
+            for j in done[:max(0, len(done) - KEEP_TRANSIENT)]:
+                del self.transient[j]
+                self.gone[j] = ""
 
     def m_dc_result(self, params: dict) -> dict:
         job_id = _need(params, "job_id")
@@ -489,6 +502,15 @@ class Server:
             cur = self.returns.get(key)
             if cur is None or cur.seq < snap.seq:
                 self.returns[key] = snap
+                self.returns.move_to_end(key)
+                self._cap_returns(board_id)
+
+    def _cap_returns(self, board_id: str) -> None:
+        """Drop `board_id`'s least recently used kept returns beyond RETURN_SNAPS (boards_lock held). A dropped
+        rail's job is then "result evicted" in dc.gnd_combined (once its full result is gone too)."""
+        keys = [k for k in self.returns if k[0] == board_id]
+        for k in keys[:max(0, len(keys) - RETURN_SNAPS)]:
+            del self.returns[k]
 
     def m_dc_gnd_combined(self, params: dict) -> dict:
         """Combined GND rise of the returns of several DC jobs (information only, never in a verdict). A job is read
@@ -543,6 +565,11 @@ class Server:
         if not picked:
             return {"included": [], "skipped": skipped, "load_rise_v": {}, "grid": None, "j_a_per_mm": [],
                     "rise_mv": [], "ref_part": None, "findings": []}
+        with self.boards_lock:  # a combined rail counts as used: its kept return moves to the back of the LRU
+            for p in picked:
+                key = (bid, p.settings["net"])
+                if key in self.returns and self.returns[key].job_id == p.job_id:
+                    self.returns.move_to_end(key)
         comb = combine_returns({p.settings["net"]: p.ret for p in picked}, b)
         budgets = [{"rail": p.settings["net"], "budget_v": p.settings["voltage"] * p.settings["budget_pct"] / 100,
                     "loads": list(p.ret.load_rise_v)} for p in picked]

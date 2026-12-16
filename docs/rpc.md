@@ -44,7 +44,8 @@ for them returns error 1004. Fetch a result before starting two more runs if it 
 one `dc.result` call only (a read-only comparison): the job never takes one of the 2 kept slots, so it evicts no
 kept result, and its GND return never replaces the rail's latest return used by `dc.gnd_combined`. Once `dc.result`
 has returned it (or its error), later `dc.result` calls for it answer 1004; `view3d.scene`, `report.export` and
-`dc.gnd_combined` do not serve a transient job (unknown before that fetch, evicted after it).
+`dc.gnd_combined` do not serve a transient job (unknown before that fetch, evicted after it). At most 2 finished,
+never-fetched transient jobs are kept; older ones are dropped and answer 1004.
 
 ### GND return (`dc.result`)
 
@@ -106,8 +107,11 @@ one job alone gives exactly its `return.j_a_per_mm`.
 
 Kept returns: besides the KEEP_RESULTS cache, the server keeps the return of the latest DC job (by start) of each rail
 net on each open board, compact (node potentials, node index, grid geometry, current components; no |J| map, vias or
-cell coverage), so "all rails" can be combined with more rails than KEEP_RESULTS. One per rail per open board;
-`board.close` drops them. A job id of an older job of a rail whose result was evicted is `result evicted`.
+cell coverage; node ids int32, potentials and current components float32, about 40 MB per rail on a 100 mm 4-layer
+board), so "all rails" can be combined with more rails than KEEP_RESULTS. One per rail per open board, at most 6 per
+board: beyond that the least recently used rail (kept or combined) is dropped, and its job is then `result evicted`
+unless it is still one of the kept results; `board.close` drops them. A job id of an older job of a rail whose result
+was evicted is `result evicted`.
 
 `report.export.verdict` with `"rail+return"`: the DC check is the total per load; if the return was not solved the
 verdict is `NOT SIGNED OFF` with the reason `GND return not solved: <return_error>` (or `FAIL` if something fails,

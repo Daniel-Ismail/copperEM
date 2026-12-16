@@ -289,3 +289,54 @@ def test_rpc_transient_run_keeps_results_and_returns():
         with pytest.raises(Exception) as bad:
             srv.m_dc_run({"board_id": "x", "rail": _rail(1), "transient": "yes"})
         assert getattr(bad.value, "code", None) == -32602
+
+
+def test_compact_return_is_small_and_combines_like_the_full_one():
+    """Final review I3: the kept snapshot stores node ids as int32 and v / jx / jy as float32; the combined rise and
+    |J| from snapshots match the full results far below display precision."""
+    from emsolver.dc.combined import compact
+    b, ra, rb = _returns()
+    ca, cb = compact(ra), compact(rb)
+    s = ca.dc.solution
+    assert s.node_index.dtype == np.int32 and s.v.dtype == np.float32
+    assert all(a.dtype == np.float32 for a in [*s.jx, *s.jy])
+    full = combine_returns({"A": ra, "B": rb}, b)
+    small = combine_returns({"A": ca, "B": cb}, b)
+    for ref, v in full.load_rise_v.items():
+        assert small.load_rise_v[ref] == pytest.approx(v, rel=1e-5)
+    for f, c in zip(full.j, small.j):
+        assert np.allclose(c, f, rtol=1e-5, atol=1e-6 * f.max())
+    for f, c in zip(full.rise, small.rise):
+        assert np.allclose(c, f, rtol=1e-5, atol=1e-6 * np.nanmax(np.abs(f)), equal_nan=True)
+
+
+def test_rpc_kept_returns_capped_per_board_lru(monkeypatch):
+    """At most RETURN_SNAPS returns per board; the least recently used rail goes, and dc.gnd_combined names it
+    "result evicted: run DC again"; combining a rail counts as a use."""
+    from emsolver import rpc
+    monkeypatch.setattr(rpc, "RETURN_SNAPS", 2)
+    monkeypatch.setattr(rpc, "KEEP_RESULTS", 1)  # only the snapshots serve the older jobs
+    with _InProc() as srv:
+        j1, j2 = _run(srv, _rail(1)), _run(srv, _rail(2))
+        assert srv.m_dc_gnd_combined({"board_id": "x", "job_ids": [j1]})["included"] == ["V1"]  # V1 used: V2 is LRU
+        j3 = _run(srv, _rail(3))
+        assert sorted(k[1] for k in srv.returns) == ["V1", "V3"]
+        out = srv.m_dc_gnd_combined({"board_id": "x", "job_ids": [j1, j2, j3]})
+    assert out["included"] == ["V1", "V3"]
+    assert out["skipped"] == [{"rail": "V2", "reason": "result evicted: run DC again"}]
+
+
+def test_rpc_never_fetched_transient_jobs_are_bounded(monkeypatch):
+    from emsolver import rpc
+    monkeypatch.setattr(rpc, "KEEP_TRANSIENT", 2)
+    with _InProc() as srv:
+        tmp = [srv.m_dc_run({"board_id": "x", "rail": _rail(1), "transient": True})["job_id"] for _ in range(3)]
+        import time
+        end = time.monotonic() + 60  # done callbacks run just after a job's result is set
+        while list(srv.transient) != tmp[1:] and time.monotonic() < end:
+            time.sleep(0.05)
+        assert list(srv.transient) == tmp[1:]
+        with pytest.raises(Exception) as e:
+            srv.m_dc_result({"job_id": tmp[0]})
+        assert getattr(e.value, "code", None) == 1004
+        assert srv.m_dc_result({"job_id": tmp[2]})["load_drops"]["U1"] > 0
