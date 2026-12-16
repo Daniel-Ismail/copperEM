@@ -211,6 +211,16 @@ def test_report_drop_table_has_gnd_rise_and_total(demo_board, demo_pdn, u1_on):
     assert eng(rail + rise, "V") not in off  # the rise is not added with the switch off
 
 
+def test_report_band_note_on_the_total(demo_pdn):
+    """Final review I1: the report's DC warnings carry the copper-tolerance note of rail drop + GND rise."""
+    from test_findings import _strips
+    b, spec, dc, ret = _strips(0.020, 0.008)
+    html = render_report(b, "strips", spec, dc, demo_pdn, NOW, {}, ret=ret)
+    assert "tolerance band of rail drop + GND rise" in html
+    off = render_report(b, "strips", replace(spec, gnd_in_budget=False), dc, demo_pdn, NOW, {}, ret=ret)
+    assert "tolerance band of rail drop + GND rise" not in off
+
+
 def test_report_verdict_uses_the_total(demo_board, demo_pdn, u1_on):
     from emsolver.report import assess
     spec, dc, ret = u1_on

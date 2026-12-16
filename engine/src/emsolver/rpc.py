@@ -31,7 +31,7 @@ from shapely.ops import unary_union
 from . import __version__
 from .classify import classify
 from .dc import DcSetupError
-from .findings import (RAIL_RETURN, budget_mode, budget_passed, dc_findings, gnd_combined_findings, load_totals,
+from .findings import (RAIL_RETURN, band_note, budget_mode, budget_passed, dc_findings, gnd_combined_findings, load_totals,
                        pdn_findings, segment_limits_a)
 from .arcs import arc_points
 from .geometry import layer_copper, pad_polygon
@@ -396,6 +396,8 @@ class Server:
                 findings = []
                 notes.append(_findings_unavailable(e))
             mode, totals = budget_mode(spec), load_totals(spec, r, ret)
+            if (n := band_note(spec, r, totals)) is not None:
+                notes.append(n)
             if not transient:  # a transient job never replaces the rail's kept return
                 self._keep_return(board_id, _ReturnSnap(job_id, seq, spec.settings(), compact(ret) if ret else None,
                                                         return_error))

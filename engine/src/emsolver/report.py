@@ -21,7 +21,7 @@ from . import __version__
 from .dc.run import CELLS_ACROSS, CONVERGENCE_TOL, CU_THICKNESS_TOL, DcResult
 from .classify import Classification, classify
 from .dc.return_net import ReturnResult
-from .findings import RAIL, RAIL_RETURN, Finding, budget_mode, budget_passed, dc_findings, eng, load_totals, pdn_findings
+from .findings import RAIL, RAIL_RETURN, Finding, band_note, budget_mode, budget_passed, dc_findings, eng, load_totals, pdn_findings
 from .model import Board
 from .notes import UNVALIDATED, severity_of
 from .pdn.decap_detect import MOUNTING_L
@@ -484,6 +484,8 @@ def render_report(board: Board, project_name: str, spec: RailSpec, dc: DcResult,
     findings, status, word, reason = assess(board, spec, dc, pdn, overrides, ret=ret, return_error=return_error)
     passed = budget_passed(dc, budget_mode(spec), load_totals(spec, dc, ret))
     label = verdict_label(word, findings)
+    band = band_note(spec, dc, load_totals(spec, dc, ret))
+    dc_warnings = [*dc.warnings, band] if band is not None else dc.warnings
     ret_warnings = ret.dc.warnings if ret and budget_mode(spec) == RAIL_RETURN else []
     unval = [w for w in [*board.warnings, *dc.warnings, *ret_warnings, *pdn.warnings] if severity_of(w) == UNVALIDATED]
     board_file = Path(board.source_path).name
@@ -516,7 +518,7 @@ def render_report(board: Board, project_name: str, spec: RailSpec, dc: DcResult,
 <h2>Results</h2><h3>DC IR drop</h3>{dc_line}{_drop_maps(dc, board)}
 <h3>PDN impedance</h3><p class="n">Z target {eng(pdn.z_target, 'Ω')}, solid up to {eng(pdn.f_max, 'Hz')} and dashed beyond; band = tolerance corners (ESL, derating, εr). {_e(' · '.join(marks))}.</p>{z_plot_svg(pdn)}
 <h2>Findings</h2>{_findings(findings)}
-<h2>Warnings</h2><h3>Board</h3>{_warning_list(board.warnings)}<h3>DC</h3>{_warning_list(dc.warnings)}{_return_warnings(spec, ret)}<h3>PDN</h3>{_warning_list(pdn.warnings)}
+<h2>Warnings</h2><h3>Board</h3>{_warning_list(board.warnings)}<h3>DC</h3>{_warning_list(dc_warnings)}{_return_warnings(spec, ret)}<h3>PDN</h3>{_warning_list(pdn.warnings)}
 """
     return (f'<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8">'
             f'<meta http-equiv="Content-Security-Policy" content="{_CSP}"><title>Sign-off report: {_e(project_name)} '

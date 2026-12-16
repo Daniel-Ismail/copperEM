@@ -612,6 +612,21 @@ def test_switch_on_within_budget_passes_on_total():
     assert not [f for f in on["findings"] if f["rule"] == "GND-RISE"]
 
 
+def test_switch_on_band_warning_and_note_on_the_total():
+    """Final review I1: rail 2.0 % + return 0.8 % against 3 %: passes at nominal copper, the copper-tolerance
+    warning and caution note fire on the total (not on the rail drop alone, which has margin)."""
+    with InProc() as srv:
+        off = _strips_server(srv, 0.020, 0.008)
+        on = _strips_server(srv, 0.020, 0.008, gnd_in_budget=True)
+    assert on["passed"] is True
+    assert not [f for f in off["findings"] if f["rule"] == "DC-BAND"]
+    assert not any("tolerance band" in w["text"] for w in off["warnings"])
+    band = [f for f in on["findings"] if f["rule"] == "DC-BAND"]
+    assert len(band) == 1 and "GND rise" in band[0]["why"]
+    note = [w for w in on["warnings"] if "tolerance band" in w["text"]]
+    assert len(note) == 1 and note[0]["severity"] == "caution" and "GND rise" in note[0]["text"]
+
+
 def test_switch_on_return_missing_is_not_evaluated():
     with InProc() as srv:
         from dataclasses import replace

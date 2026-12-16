@@ -507,6 +507,39 @@ def test_no_gnd_rise_finding_when_the_rail_alone_fails():
     assert "DC-DROP" in rules and "GND-RISE" not in rules
 
 
+def test_dc_band_on_the_total_with_the_return_in_the_budget():
+    """Final review I1: with gnd_in_budget the copper-tolerance check runs on rail drop + GND rise (both scale as
+    1/t): 2.0 % + 0.8 % passes 3 % at nominal copper but not at -10 % copper."""
+    b, spec, dc, ret = _strips(0.020, 0.008)
+    assert dc.band[1] < dc.budget_v  # the rail drop alone is well inside the budget, even at worst copper
+    total = dc.solution.load_drops["U1"] + ret.load_rise_v["U1"]
+    f = [x for x in dc_findings(b, spec, dc, ret) if x.rule == "DC-BAND"]
+    assert len(f) == 1
+    f = f[0]
+    assert f.severity == "warn" and "U1" in f.title
+    assert eng(dc.solution.load_drops["U1"], "V") in f.why and eng(ret.load_rise_v["U1"], "V") in f.why
+    assert "GND rise" in f.why and f.value == eng(total / 0.9, "V") and f.limit == "30.0 mV"
+    off = replace(spec, gnd_in_budget=False)  # switch off: today's findings, no band warning on the rail alone
+    assert not [x for x in dc_findings(b, off, dc, ret) if x.rule == "DC-BAND"]
+
+
+def test_no_dc_band_when_the_total_already_fails():
+    b, spec, dc, ret = _strips(0.025, 0.010)  # GND-RISE reports it
+    rules = [x.rule for x in dc_findings(b, spec, dc, ret)]
+    assert "GND-RISE" in rules and "DC-BAND" not in rules
+
+
+def test_band_note_on_the_total_with_the_return_in_the_budget():
+    from emsolver.findings import band_note, load_totals
+    b, spec, dc, ret = _strips(0.020, 0.008)
+    assert not any("tolerance band" in str(w) for w in dc.warnings)
+    n = band_note(spec, dc, load_totals(spec, dc, ret))
+    assert n is not None and "rail drop + GND rise" in str(n) and "fab copper" in str(n)
+    assert band_note(spec, dc, None) is None
+    b, spec, dc, ret = _strips(0.010, 0.004)  # 1.4 %: far from the band
+    assert band_note(spec, dc, load_totals(spec, dc, ret)) is None
+
+
 def test_budget_helpers():
     from emsolver.findings import budget_passed, load_totals
     b, spec, dc, ret = _strips(0.025, 0.010)

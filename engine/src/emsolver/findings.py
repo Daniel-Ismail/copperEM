@@ -14,8 +14,9 @@ import numpy as np
 
 from .constants import C0, PLATING_DEFAULT_M
 from .dc.return_net import ReturnResult
-from .dc.run import DcResult
+from .dc.run import CU_THICKNESS_TOL, DcResult
 from .model import Board
+from .notes import CAUTION, Note
 from .pdn.cavity import plane_capacitance, z_cavity
 from .pdn.elements import Decap, z_decap, z_vrm
 from .pdn.run import MAX_REFINE_ROUNDS, PEAK_RTOL, PdnResult, _local_maxima, _z_total, plane_layers
@@ -163,6 +164,7 @@ def dc_findings(board: Board, spec: RailSpec, r: DcResult, ret: ReturnResult | N
     s = r.solution
     items: list[tuple[str, Finding]] = []
     budget = r.budget_v
+    totals = load_totals(spec, r, ret)
     if budget is not None and s.load_drops:
         ref = max(s.load_drops, key=s.load_drops.get)
         worst = s.load_drops[ref]
@@ -192,6 +194,8 @@ def dc_findings(board: Board, spec: RailSpec, r: DcResult, ret: ReturnResult | N
             fix = "; ".join(parts) + "." if parts else f"Widen the copper between {spec.source_ref} and {ref}."
             items.append(_make("DC-DROP", "fail", f"IR drop at {ref} exceeds budget", why, fix, eng(worst, "V"),
                                eng(budget, "V"), net=spec.net, layer=hot[0] if hot else None, at_mm=at))
+        elif totals is not None:
+            items += _band_total(spec, r, ret, totals, hot, top, at)
         elif r.band[1] > budget:
             why = (f"The nominal drop of {eng(worst, 'V')} passes, but copper thickness tolerance (+-10 %) puts the "
                    f"worst case at {eng(r.band[1], 'V')}, over the {eng(budget, 'V')} budget, so the pass depends on "
@@ -201,13 +205,48 @@ def dc_findings(board: Board, spec: RailSpec, r: DcResult, ret: ReturnResult | N
             items.append(_make("DC-BAND", "warn", f"IR drop at {ref} passes only at nominal copper", why, fix,
                                eng(r.band[1], "V"), eng(budget, "V"), net=spec.net, layer=hot[0] if hot else None,
                                at_mm=at))
-    totals = load_totals(spec, r, ret)
     if totals is not None and budget is not None:
         items += _gnd_rise(board, spec, r, ret, totals)
     items += _via_current(board, s.vias)
     if totals is not None:
         items += _via_current(board, ret.dc.solution.vias, " (return)")
     return _finish(items)
+
+
+def _band_total(spec: RailSpec, r: DcResult, ret: ReturnResult, totals: dict[str, float], hot, top,
+                at) -> list[tuple[str, Finding]]:
+    """DC-BAND with the return in the budget: the rail and the return both scale as 1/t, so the worst-copper total
+    is total / (1 - CU_THICKNESS_TOL). Nothing when a total already fails (GND-RISE reports it), else a warning when
+    the worst-copper total (or the rail drop's own band) is over the budget."""
+    budget = r.budget_v
+    ref = max(totals, key=totals.get)
+    if totals[ref] > budget:
+        return []
+    worst = max(totals[ref] / (1 - CU_THICKNESS_TOL), r.band[1])
+    if worst <= budget:
+        return []
+    drop, rise = r.solution.load_drops[ref], ret.load_rise_v[ref]
+    why = (f"The nominal {eng(drop, 'V')} of rail drop plus {eng(rise, 'V')} of {spec.ref_net} rise at {ref} "
+           f"({eng(totals[ref], 'V')}) passes, but copper thickness tolerance (+-{CU_THICKNESS_TOL * 100:g} %) on "
+           f"both nets puts the worst case at {eng(worst, 'V')}, over the {eng(budget, 'V')} budget, so the pass "
+           "depends on fab copper.")
+    fix = (f"Add margin: widen the copper where current crowds ({hot[0]} near {_pt(hot[1], hot[2])}) or "
+           f"add vias near {top.name}; or add {spec.ref_net} vias near {ref}." if hot and top else
+           f"Add copper between {spec.source_ref} and {ref}, or {spec.ref_net} vias near {ref}.")
+    return [_make("DC-BAND", "warn", f"IR drop + {spec.ref_net} rise at {ref} passes only at nominal copper", why,
+                  fix, eng(worst, "V"), eng(budget, "V"), net=spec.net, layer=hot[0] if hot else None, at_mm=at)]
+
+
+def band_note(spec: RailSpec, r: DcResult, totals: dict[str, float] | None) -> Note | None:
+    """With the return in the budget (`totals` not None): the CAUTION note that the budget lies inside the copper
+    tolerance band of the worst load's rail drop + GND rise (run_dc's own note covers the rail drop alone)."""
+    if totals is None or r.budget_v is None or not totals:
+        return None
+    t = max(totals.values())
+    if t / (1 + CU_THICKNESS_TOL) <= r.budget_v < t / (1 - CU_THICKNESS_TOL):
+        return Note(f"the budget lies inside the copper-thickness tolerance band of rail drop + {spec.ref_net} "
+                    "rise: pass depends on fab copper", CAUTION)
+    return None
 
 
 def _gnd_rise(board: Board, spec: RailSpec, r: DcResult, ret: ReturnResult,

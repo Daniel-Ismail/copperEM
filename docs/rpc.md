@@ -279,6 +279,7 @@ annulus, 10 °C rise, 25 µm plating; `pad <ref>.<number>` segments use the pad'
 and a running number per result (`IR-001`, `VIA-001`, `PDN-001`, `MODEL-001`). `rule` is one of
 `DC-DROP`, `DC-BAND`, `GND-RISE`, `VIA-CURRENT` (one per via over its limit) from `dc.result`, and `PDN-TARGET`,
 `PDN-FMAX`, `PDN-CAVITY`, `MODEL-UNCONFIRMED` (one per unconfirmed decap group) from `pdn.run`.
+With `budget_mode` `"rail+return"` and a return solved, `DC-BAND` (and the `caution` warning "the budget lies inside the copper-thickness tolerance band of rail drop + GND rise") checks the worst load's rail drop + GND rise at -10 % copper (`total / 0.9`; both nets scale as 1/t); no `DC-BAND` when a total already fails (`GND-RISE`).
 `findings` has one `PDN-TARGET` per over-target interval: each contiguous run of the result's
 frequency grid up to `f_max` (with `f_max` itself) where `|Z| > z_target`, in frequency order. Its
 `title` names the interval by its first and last grid point over the target (`|Z| exceeds target from
