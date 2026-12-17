@@ -19,13 +19,21 @@ _RF_LIB = re.compile(r"(?i)u\.?fl|sma|ipex|antenna")
 _RF_NAME = re.compile(r"(?i)^RF_")
 _HS_NAME = re.compile(r"(?i)DDR|USB|PCIE|ETH|MIPI|HDMI|LVDS|_D[PN]$|_[PN]$")
 _ANALOG_NAME = re.compile(r"(?i)ADC|VREF|SENSE|AIN")
+# rule 7: KiCad net class names, first matching class wins
+_NETCLASS_RULES: list[tuple[NetClass, re.Pattern]] = [
+    ("power", re.compile(r"(pwr|power|supply|vcc|vdd|rail|^\+?\d+v)", re.IGNORECASE)),
+    ("switching", re.compile(r"(^sw|switch)", re.IGNORECASE)),
+    ("rf", re.compile(r"(^rf|antenna)", re.IGNORECASE)),
+    ("high_speed", re.compile(r"(ddr|usb|pcie|eth|mipi|hdmi|lvds|diff|hs|\d+\s*r?ohm|imped)", re.IGNORECASE)),
+    ("analog", re.compile(r"(analog|^an_|adc|sense|vref)", re.IGNORECASE)),
+]
 
 
 @dataclass(frozen=True)
 class Classification:
     net: str
     cls: NetClass
-    rule: int  # 0 = user override, 1..6 = rule number
+    rule: int  # 0 = user override, 1..7 = rule number (7 = KiCad net class)
     reason: str
     confirmed: bool = False
 
@@ -37,8 +45,10 @@ def _shoelace(ring) -> float:
     return abs(s) / 2
 
 
-def classify(board: Board, overrides: dict[str, NetClass] | None = None) -> dict[str, Classification]:
+def classify(board: Board, overrides: dict[str, NetClass] | None = None,
+             netclasses: dict[str, str] | None = None) -> dict[str, Classification]:
     overrides = overrides or {}
+    netclasses = netclasses or {}
     fp_by_ref = {f.ref: f for f in board.footprints}
     pads_by_net: dict[str, list] = {}
     for p in board.pads:
@@ -52,8 +62,16 @@ def classify(board: Board, overrides: dict[str, NetClass] | None = None) -> dict
         if net in overrides:
             out[net] = Classification(net, overrides[net], 0, "set by user", True)
             continue
-        pads = pads_by_net.get(net, [])
+        kc = netclasses.get(net)
         c: Classification | None = None
+        for cls, rx in _NETCLASS_RULES if kc else ():  # rule 7
+            if rx.search(kc):
+                c = Classification(net, cls, 7, f"KiCad net class '{kc}'")
+                break
+        if c is not None:
+            out[net] = c
+            continue
+        pads = pads_by_net.get(net, [])
         for p in pads:  # rule 1: switch node of a regulator
             fp = fp_by_ref.get(p.ref)
             pin = p.pin_function or p.number

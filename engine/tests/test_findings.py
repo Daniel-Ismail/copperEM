@@ -462,3 +462,72 @@ def test_findings_sorted_fail_first(demo_board, demo_spec, demo_dc, demo_pdn):
         assert sev == sorted(sev, key=SEV.index)
         assert len({x.id for x in f}) == len(f)
     assert dc_findings(demo_board, demo_spec, demo_dc)[0].id == "IR-001"
+
+
+def test_zone_fill_finding_for_the_rail_net_only(demo_board, demo_spec, demo_dc):
+    from emsolver.notes import UNVALIDATED, Note
+
+    def fills(warnings):
+        b = replace(demo_board, warnings=list(demo_board.warnings) + warnings)
+        return [f for f in dc_findings(b, demo_spec, demo_dc) if f.rule == "ZONE-FILL"]
+
+    own = [f for f in fills([]) if f.net == demo_spec.net]
+    assert own == []
+    stale = Note("zone +0V85_CORE/In2.Cu overlaps GND copper by 2.70 mm²", UNVALIDATED, demo_spec.net, "ZONE-STALE",
+                 "In2.Cu", (20.0, 20.0))
+    other = Note("zone DDR_DQ0/F.Cu overlaps GND copper by 1.00 mm²", UNVALIDATED, "DDR_DQ0", "ZONE-STALE", "F.Cu",
+                 (1.0, 2.0))
+    got = fills([stale, other])
+    ours = [f for f in got if f.net == demo_spec.net and f.layer == "In2.Cu"]
+    assert len(ours) == 1 and not [f for f in got if f.net == "DDR_DQ0"]
+    f = ours[0]
+    assert f.id.startswith("FILL-") and f.severity == "warn" and f.at_mm == (20.0, 20.0)
+    assert f.title == "Zone fill of +0V85_CORE on In2.Cu is stale"
+    assert f.fix == "Refill zones in KiCad (B), save, and solve again." and "fill stored in the board file" in f.why
+    # I1: a stale fill is one a refill would change in any of the three detected ways
+    assert ("overlaps another net's copper, reaches past its zone outline or lies inside a keepout area" in f.why)
+    # the reference net counts too; an unfilled zone has no position
+    gnd = Note("zone GND/B.Cu has no fill", UNVALIDATED, demo_spec.ref_net, "ZONE-UNFILLED", "B.Cu")
+    g = [f for f in fills([gnd]) if f.layer == "B.Cu"]
+    assert g[0].title == "Zone fill of GND on B.Cu is missing" and g[0].at_mm is None
+
+
+def test_via_current_finding_names_its_via(demo_board, demo_spec, demo_dc):
+    vias = [x for x in dc_findings(demo_board, demo_spec, demo_dc) if x.rule == "VIA-CURRENT"]
+    assert vias and all(len(x.vias) == 1 and x.parts == () for x in vias)
+    assert all(x.title.startswith(x.vias[0] + " ") for x in vias)
+
+
+def test_dc_drop_finding_names_sink_and_nearby_vias(demo_board, demo_spec, demo_dc):
+    f = [x for x in dc_findings(demo_board, demo_spec, demo_dc) if x.rule == "DC-DROP"][0]
+    assert f.parts == ("U1",)
+    s = demo_dc.solution
+    conn = [v for v in s.vias if v.connected]
+    top = max(conn, key=lambda v: abs(v.current)).name
+    assert 1 <= len(f.vias) <= 9 and len(set(f.vias)) == len(f.vias) and top in f.vias
+    pos = {v.name: (v.x * 1e3, v.y * 1e3) for v in conn}
+    near = [n for n in f.vias if n != top or math.hypot(pos[n][0] - f.at_mm[0], pos[n][1] - f.at_mm[1]) <= 2.0]
+    assert near  # nearest first: distances from the finding's hotspot do not decrease
+    from emsolver.findings import _hotspot
+    h = _hotspot(demo_dc)
+    d = [math.hypot(pos[n][0] - h[1], pos[n][1] - h[2]) for n in f.vias[:-1] if n != top]
+    assert d == sorted(d) and all(x <= 2.0 for x in d)
+    assert all(n in pos for n in f.vias)
+
+
+def test_model_unconfirmed_names_group_refs(demo_pdn, demo_spec):
+    fs = [x for x in pdn_findings(demo_spec, demo_pdn) if x.rule == "MODEL-UNCONFIRMED"]
+    groups = [d for d in demo_pdn.decaps if not d.confirmed]
+    assert len(fs) == len(groups)
+    for f, d in zip(fs, groups):
+        assert f.parts == tuple(d.refs) and f.vias == ()
+
+
+def test_pdn_target_names_the_groups_its_fix_names(demo_pdn, demo_spec):
+    fs = [x for x in pdn_findings(demo_spec, demo_pdn) if x.rule in ("PDN-TARGET", "PDN-FMAX")]
+    assert fs
+    for f in fs:
+        want = tuple(dict.fromkeys(r for d in demo_pdn.decaps if d.name in f.fix for r in d.refs))
+        assert f.parts == want
+    assert any(f.parts for f in fs)
+    assert all(f.parts == () for f in pdn_findings(demo_spec, demo_pdn) if f.rule == "PDN-CAVITY")

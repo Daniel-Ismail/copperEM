@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { spawn, type ChildProcess } from 'node:child_process'
-import { mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { createServer } from 'node:net'
 import path from 'node:path'
@@ -10,6 +10,7 @@ import { EngineClient, EngineError } from './rpc'
 import { WebSocketTransport } from './transport'
 import { decodeF32 } from './decode'
 import type { Rail } from './types'
+import { dcTags, pdnTags, railStatus } from '../nets/status'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const appDir = path.resolve(here, '..', '..')
@@ -147,3 +148,34 @@ test('the bridge refuses a web page from another origin (I5): only the local Vit
     expect(await tryConnect(u)).toBe('open') // node test clients send no Origin
   } finally { proc.kill() }
 }, 30_000)
+
+test('a stale zone fill on the rail is not shown as Pass', async () => {
+  // The KiCad 10 demo with a GND track through the +0V85_CORE fill on In2.Cu (a stale fill of the rail net), and a rail
+  // that passes everything else: DC within budget, |Z| under target, every model confirmed, the net class confirmed.
+  const text = readFileSync(path.resolve(appDir, '..', 'examples', 'demo-kicad10', 'demo.kicad_pcb'), 'utf8')
+  const seg = '\t(segment (start 20 20) (end 25 20) (width 0.5) (layer "In2.Cu") (net "GND") (uuid "00000000-0000-0000-0000-000000000001"))\n'
+  const i = text.trimEnd().lastIndexOf(')')
+  const dir = mkdtempSync(path.join(tmpdir(), 'stale-'))
+  const file = path.join(dir, 'stale.kicad_pcb')
+  writeFileSync(file, text.slice(0, i) + seg + text.slice(i))
+  const rail: Rail = {
+    ...DEMO_RAIL, budget_pct: 50, load_step_a: 0.01, fmax_hz: 1e6, sinks: [{ ref: 'U1', current_a: 0.5 }, { ref: 'U5', current_a: 0.1 }],
+    decap: [{ name: 'C10 group 22uF 0603', c_f: 22e-6, esr_ohm: 0.003, esl_h: 0.8e-9, derate: 0.45, source: 'user' },
+      { name: 'C30 group 100nF 0201', c_f: 100e-9, esr_ohm: 0.02, esl_h: 0.3e-9, derate: 0.8, source: 'user' }],
+  } as Rail
+  const c = new EngineClient(new WebSocketTransport(url))
+  const b = await c.call('board.open', { path: file })
+  const { job_id } = await c.call('dc.run', { board_id: b.board_id, rail })
+  const dcRes = await c.call('dc.result', { job_id })
+  const pdnRes = await c.call('pdn.run', { board_id: b.board_id, rail })
+  for (const ws of [dcRes.warnings, pdnRes.warnings])
+    expect(ws).toContainEqual(expect.objectContaining({ code: 'ZONE-STALE', net: '+0V85_CORE', severity: 'unvalidated', layer: 'In2.Cu' }))
+  const dc = { stale: false, result: { ...dcRes, drop: [], j: [] } } as any, pdn = { stale: false, result: pdnRes } as any
+  expect(dcTags(dc)).toContain('UNVALIDATED'); expect(pdnTags(pdn)).toContain('UNVALIDATED')
+  const st = railStatus({ net: '+0V85_CORE', cls: 'power', rule: 0, reason: 'user', confirmed: true }, dc, pdn)
+  const report = await c.call('report.export', { board_id: b.board_id, rail, dc_job_id: job_id, path: path.join(dir, 'r.html'), overrides: { '+0V85_CORE': 'power' } })
+  // the app's rail status agrees with the report's verdict for this board
+  expect(report.verdict).toBe('NOT SIGNED OFF')
+  expect(st.status).toBe('Not signed off')
+  expect(st.reason).toContain('DC result has unvalidated warnings')
+}, 120_000)

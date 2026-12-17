@@ -3,7 +3,7 @@ import { useShallow } from 'zustand/react/shallow'
 import { EngineClient } from './engine/rpc'
 import type { Platform } from './platform/platform'
 import { PathDialog } from './platform/PathDialog'
-import { createAppStore, type AppStore, type Tab } from './store/store'
+import { createAppStore, liveCaption, type AppStore, type Tab } from './store/store'
 import { StoreProvider, useApp, useAppStore } from './store/context'
 import { Shell } from './shell/Shell'
 import { MenuBar } from './shell/MenuBar'
@@ -13,6 +13,8 @@ import { StatusBar } from './shell/StatusBar'
 import { StaleBanner } from './shell/StaleBanner'
 import { AboutDialog } from './shell/AboutDialog'
 import { UnsavedDialog } from './shell/UnsavedDialog'
+import { NoticeDialog } from './shell/NoticeDialog'
+import { KicadPluginDialog } from './shell/KicadPluginDialog'
 import { buildMenus, makeCommands, menuState } from './shell/commands'
 import { LeftPanel } from './panels/LeftPanel'
 import { RightPanel } from './panels/RightPanel'
@@ -81,27 +83,37 @@ function Workbench({ createClient, platform }: { createClient: () => Promise<Eng
   const cmds = useMemo(() => makeCommands(store, platform, createClient), [store, platform, createClient])
   const m = useApp(useShallow(menuState))
   const [about, setAbout] = useState(false)
-  const menus = useMemo(() => buildMenus(m, cmds, () => setAbout(true)), [m, cmds])
+  const [pluginDialog, setPluginDialog] = useState(false)
+  const menus = useMemo(() => buildMenus(m, cmds, () => setAbout(true), () => setPluginDialog(true)), [m, cmds])
+  useEffect(() => { void store.getState().refreshPlugin() }, [store, platform])
   // I7: closing the window with unsaved changes asks Save / Discard / Cancel (desktop) or the browser's leave-page question
   useEffect(() => platform.guardClose?.({
     dirty: () => store.getState().project?.dirty === true,
     subscribe: (cb) => store.subscribe((s, prev) => { if (s.project?.dirty !== prev.project?.dirty) cb() }),
     confirm: cmds.confirmClose,
   }), [store, platform, cmds])
-  const { railNet, board, project, hasPdn } = useApp(useShallow((s) => ({
+  // The question before unsaved changes would be lost, for a hand-off from KiCad that opens another board
+  useEffect(() => { store.getState().setCloseGuard(cmds.confirmClose); return () => store.getState().setCloseGuard(null) }, [store, cmds])
+  // KiCad's "Open in CopperEM" button: the platform attaches its listener first, then takes a hand-off that came earlier.
+  useEffect(() => platform.kicad?.onHandoff((socket) => { void store.getState().handoff(socket) }), [store, platform])
+  const { railNet, board, project, hasPdn, linkState, crossProbe } = useApp(useShallow((s) => ({
     railNet: s.project?.rails[s.activeRail]?.net || undefined,
-    board: s.project ? `${basename(s.project.boardPath)} · ${s.project.board.layers.length} layers` : 'No board loaded',
+    board: s.project ? `${liveCaption(s.project)} · ${s.project.board.layers.length} layers` : 'No board loaded',
     project: !s.project ? 'No board loaded' : `${s.project.path ? basename(s.project.path) : 'No project file'}${s.project.dirty ? ' · unsaved changes' : ''}`,
     hasPdn: s.pdn.result !== undefined,
+    linkState: s.link.state,
+    crossProbe: s.crossProbe,
   })))
   return (
     <>
       <Shell layout={m.layout} onLayout={(l) => store.getState().setLayout(l)}
-        menu={<MenuBar menus={menus} caption={board} />}
+        menu={<MenuBar menus={menus} caption={board} onOpen={(l) => { if (l === 'Tools') void store.getState().refreshPlugin() }} />}
         toolbar={(
           <Toolbar layout={m.layout} onLayout={(l) => store.getState().setLayout(l)} tool={m.tool} onTool={cmds.tool}
             onOpenBoard={cmds.openBoard} onZoom={cmds.zoom} onExport={() => cmds.exportReport('html')} onRun={cmds.runAll}
-            running={m.running} canRun={m.canRun} hasBoard={m.hasProject} caption={project} />
+            running={m.running} canRun={m.canRun} hasBoard={m.hasProject} caption={project}
+            solveLive={linkState === 'off' ? undefined : { disabled: m.running || m.refilling || !(linkState === 'linked' || linkState === 'other-board'), onClick: cmds.solveLive }}
+            crossProbe={linkState === 'linked' || linkState === 'other-board' ? { on: crossProbe, onChange: (on) => store.getState().setCrossProbe(on) } : undefined} />
         )}
         left={<LeftPanel />}
         right={m.tab === 'pdn' && hasPdn ? <PdnSide /> : <RightPanel />}
@@ -109,6 +121,8 @@ function Workbench({ createClient, platform }: { createClient: () => Promise<Eng
         center={<Centre tab={m.tab} />}
         dock={<Dock />}
         status={<StatusBar onRestart={cmds.restart} />} />
+      <NoticeDialog />
+      {pluginDialog && platform.kicad && <KicadPluginDialog kicad={platform.kicad} onClose={() => setPluginDialog(false)} onChanged={() => { void store.getState().refreshPlugin() }} />}
       {about && <AboutDialog onClose={() => setAbout(false)} loadNotices={platform.thirdPartyNotices} />}
     </>
   )

@@ -5,6 +5,7 @@ import { StoreProvider } from '../store/context'
 import type { Platform } from '../platform/platform'
 import type { Finding, Rail } from '../engine/types'
 import { Dock } from './Dock'
+import { FakeLink } from '../link/fakeLink'
 
 // ---- fixture ---------------------------------------------------------------------------------------------------------
 
@@ -28,7 +29,7 @@ function b64(a: number[]) {
 const finding = (over: Partial<Finding>): Finding => ({
   id: 'IR-001', severity: 'fail', rule: 'DC-DROP', title: 'IR drop at U1 exceeds budget',
   why: 'U1 draws 9 A through 0.5 oz copper.', fix: 'Add copper on In2.Cu between U3 and U1.',
-  net: '+0V85_CORE', layer: 'In2.Cu', at_mm: [92.5, 33], f_hz: null, value: '35.5 mV', limit: '25.5 mV', ...over,
+  net: '+0V85_CORE', layer: 'In2.Cu', at_mm: [92.5, 33], f_hz: null, value: '35.5 mV', limit: '25.5 mV', parts: [], vias: [], items: [], ...over,
 })
 const DC_FINDINGS: Finding[] = [
   finding({}),
@@ -252,4 +253,101 @@ test('solver log: time-stamped engine lines and progress, warnings coloured by s
   expect(caution.dataset.severity).toBe('caution')
   expect(unvalidated.dataset.severity).toBe('unvalidated')
   expect(caution.style.color).not.toBe(unvalidated.style.color)
+})
+
+test('probe values show LIVE for a live result and STALE once the live board is stale', async () => {
+  await act(() => store.getState().runDc())
+  act(() => { store.getState().addProbe('In2.Cu', 75, 20) })
+  mount()
+  fireEvent.click(screen.getByRole('tab', { name: /^Probes/ }))
+  const table = screen.getByRole('table', { name: 'Probes' })
+  const live = (stale: boolean) => act(() => { store.setState((s) => ({ dc: { ...s.dc, live: { sha256: 'a'.repeat(64), snapshotPath: '/s/x.zst', stale } } })) })
+  live(false)
+  expect(within(table).getAllByText('LIVE').length).toBe(2)
+  live(true)
+  expect(within(table).getAllByText('STALE').length).toBe(2)
+  expect(within(table).queryByText('LIVE')).toBeNull()
+})
+
+// ---- Task 14: findings to KiCad ----------------------------------------------------------------------------------------
+describe('KiCad actions in the dock', () => {
+  const SOCK = 'ipc:///tmp/kicad/api.sock'
+  let link: FakeLink
+  const zoneFind = (over: Partial<Finding> = {}) => finding({
+    id: 'FILL-001', severity: 'warn', rule: 'ZONE-FILL', title: 'Zone fill of GND on In1.Cu is stale', layer: 'In1.Cu', at_mm: [5, 6], value: '', limit: '', items: [], ...over,
+  })
+  const withKicad = async (findings: Finding[], connect = true, warnings: unknown[] = []) => {
+    link = new FakeLink()
+    link.on('link.select', { selected: 2 }); link.on('link.refill', { ms: 1 }); link.on('link.netclasses', { classes: {} }); link.on('link.stackup', { layers: [] })
+    link.on('link.snapshot', { path: '/s/x.zst', sha256: 'a'.repeat(64), bytes: 1, ms: 1 })
+    client.on('dc.result', dcWire([12.34, 20], [0.42, 1.5], { findings, warnings }))
+    client.on('board.compare_stackup', { same: true, differences: [] })
+    client.on('board.close', { closed: true })
+    const p: Platform = { ...platform, kicad: {
+      startLink: async () => link, stopLink: async () => {}, onHandoff: () => () => {},
+      pluginStatus: async () => ({ installed: [], targets: [] }), installPlugin: async () => ({ installed: [] }), removePlugin: async () => ({ removed: [] }),
+      snapshotDir: async () => '/s',
+    } }
+    store = createAppStore(client.asClient(), p)
+    await store.getState().openProject('/p/demo.project.toml')
+    if (connect) {
+      link.on('link.connect', () => ({ kicad_version: '10.0.9', api_version: '10.0.8', board: { name: 'demo.kicad_pcb', path: '/p/demo.kicad_pcb', project_dir: '/p' } }))
+      await store.getState().linkConnect(SOCK)
+    }
+    await act(() => store.getState().runDc())
+  }
+  const sentSelects = () => link.sent.filter((m) => m.method === 'link.select').map((m) => m.params)
+
+  test('select in KiCad sends the finding items', async () => {
+    await withKicad([finding({ items: ['fp-1', 'via-2'] })])
+    mount()
+    const btn = within(row('IR-001')).getByRole('button', { name: 'Select IR-001 in KiCad' })
+    expect((btn as HTMLButtonElement).disabled).toBe(false)
+    fireEvent.click(btn)
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)) })
+    expect(sentSelects().at(-1)).toEqual({ uuids: ['fp-1', 'via-2'], zoom: true })
+    expect(store.getState().zoomRequest).toBeNull() // the click on the button does not also focus the finding
+  })
+
+  test('select in KiCad disabled when not linked', async () => {
+    await withKicad([finding({ items: ['fp-1'] })], false)
+    mount()
+    const btn = within(row('IR-001')).getByRole('button', { name: 'Select IR-001 in KiCad' }) as HTMLButtonElement
+    expect(btn.disabled).toBe(true)
+    fireEvent.click(btn)
+    expect(sentSelects()).toEqual([])
+  })
+
+  test('no Select in KiCad button on a finding without items', async () => {
+    await withKicad([finding({ items: [] })])
+    mount()
+    expect(within(row('IR-001')).queryByRole('button', { name: 'Select IR-001 in KiCad' })).toBeNull()
+  })
+
+  test('a ZONE-FILL finding offers refill, and the button shows busy while it runs', async () => {
+    await withKicad([zoneFind()])
+    let done!: () => void
+    link.on('link.refill', () => new Promise((res) => { done = () => res({ ms: 1 }) }) as any)
+    mount()
+    expect(within(row('FILL-001')).getAllByRole('button', { name: 'Refill zones in KiCad' }).length).toBe(1)
+    const btn = within(row('FILL-001')).getByRole('button', { name: 'Refill zones in KiCad' }) as HTMLButtonElement
+    fireEvent.click(btn)
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)) })
+    expect(btn.disabled).toBe(true)
+    expect(btn.textContent).toBe('Refilling…')
+    await act(async () => { done(); await new Promise((r) => setTimeout(r, 0)) })
+    expect(btn.disabled).toBe(false)
+  })
+
+  test('refill is next to ZONE-STALE and ZONE-UNFILLED warnings in the solver log', async () => {
+    await withKicad([], true, [
+      { text: 'zone fill of GND is stale', severity: 'unvalidated', code: 'ZONE-STALE', net: 'GND' },
+      { text: 'zone of VDD has no fill', severity: 'unvalidated', code: 'ZONE-UNFILLED' },
+      { text: 'mesh not converged', severity: 'unvalidated' },
+    ])
+    mount()
+    fireEvent.click(screen.getByRole('tab', { name: 'Solver log' }))
+    const log = screen.getByRole('log', { name: 'Solver log' })
+    expect(within(log).getAllByRole('button', { name: 'Refill zones in KiCad' }).length).toBe(2)
+  })
 })

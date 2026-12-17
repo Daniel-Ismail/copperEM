@@ -59,3 +59,40 @@ def test_manifest_records_hashes_and_installed_versions(tmp_path, monkeypatch):
     assert list(d["dependencies"].items()) == [("numpy", "2.3.5"), ("pyamg", "5.3.0"), ("pyinstaller", "6.17.0"),
                                                ("scipy", "1.16.3"), ("Shapely", "2.1.2")]
     assert d["python"].count(".") == 2
+
+
+def test_constraints_pin_kicad_python_closure():
+    """Every distribution in kicad-python's closure (markers evaluated for this interpreter) has an exact pin."""
+    spec = importlib.util.spec_from_file_location("py_notices", ROOT / "engine" / "packaging" / "py_notices.py")
+    pn = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(pn)
+    pins = {}
+    for line in (ROOT / "engine" / "packaging" / "sidecar-constraints.txt").read_text().splitlines():
+        line = line.split("#")[0].split(";")[0].strip()
+        if "==" in line:
+            n, v = line.split("==")
+            pins[n.strip().lower().replace("_", "-")] = v.strip()
+    closure = pn.closure(["kicad-python"])
+    assert {"kicad-python", "protobuf", "pynng", "cffi", "pycparser", "sniffio", "zstandard", "jsonschema"} <= set(closure)
+    missing = {n for n in closure if n not in pins}
+    assert not missing, f"unpinned: {sorted(missing)}"
+    # Every pin satisfies what the closure requires of it (markers evaluated as `closure` does). The test jobs install
+    # without the constraints, so comparing pins with installed versions would go red on any upstream release; exact
+    # versions are enforced where they matter: pip -c in the build jobs, and the release check against the manifest.
+    from packaging.requirements import Requirement
+    for n, dist in closure.items():
+        for text in dist.requires or []:
+            req = Requirement(text)
+            if req.marker is not None and not req.marker.evaluate({"extra": ""}):
+                continue
+            dep = req.name.lower().replace("_", "-")
+            assert req.specifier.contains(pins[dep], prereleases=True), f"{dep}=={pins[dep]} breaks {n}: {text}"
+    assert pins["kicad-python"] == "0.9.3"
+
+
+def test_pyinstaller_args_freeze_the_link_dependencies():
+    args = bs.pyinstaller_args(Path("/tmp/w"))
+    joined = " ".join(args)
+    for mod in ("kipy", "pynng"):
+        assert f"--collect-all {mod}" in joined
+    assert "--hidden-import pynng._nng" in joined or "--collect-all pynng" in joined

@@ -16,6 +16,7 @@ pcbnew in tests/test_kicad_import.py:
 from __future__ import annotations
 
 import hashlib
+import io
 import math
 import re
 from contextlib import contextmanager
@@ -25,8 +26,9 @@ from shapely.geometry import LineString, Point, Polygon, box
 from shapely.ops import polygonize, unary_union
 
 from ..arcs import arc_points
+from ..fills import fill_notes
 from ..geometry import QUAD_SEGS
-from ..model import Arc, Board, CopperLayer, Dielectric, Footprint, Pad, Stackup, Track, Via, Zone
+from ..model import Arc, Board, CopperLayer, Dielectric, Footprint, Keepout, Pad, Stackup, Track, Via, Zone
 from ..notes import CAUTION, INFO, UNVALIDATED, Note
 from .sexpr import QStr, find, find_all, parse_sexpr
 
@@ -49,6 +51,15 @@ def _f(node: list | None, i: int = 1, default: float | None = None) -> float:
             raise KicadFormatError(f"missing value in {node!r}")
         return default
     return float(node[i])
+
+
+def _uuid(node: list) -> str:
+    """The item's own `(uuid "...")` child, else the `(tstamp ...)` of older files, else ""."""
+    for key in ("uuid", "tstamp"):
+        u = find(node, key)
+        if u is not None and len(u) > 1:
+            return str(u[1])
+    return ""
 
 
 def _xy(node: list) -> tuple[float, float]:
@@ -90,6 +101,17 @@ def kicad_rotate(x: float, y: float, angle_deg: float) -> tuple[float, float]:
     a = math.radians(angle_deg)
     c, s = math.cos(a), math.sin(a)
     return x * c + y * s, y * c - x * s
+
+
+def combine_dielectric(parts: list[tuple[float, float, float]]) -> Dielectric:
+    """One Dielectric from the (thickness, eps_r, tan_d) sub-layers between two copper layers: thicknesses add,
+    eps_r from series capacitors, tan_d thickness-weighted. No sub-layers: 0.1 mm FR-4."""
+    if not parts:
+        return Dielectric(0.1 * MM, DEFAULT_EPS_R, DEFAULT_TAN_D)
+    t = sum(p[0] for p in parts)
+    eps = t / sum(p[0] / p[1] for p in parts)  # series capacitors
+    tan_d = sum(p[0] * p[2] for p in parts) / t
+    return Dielectric(t, eps, tan_d)
 
 
 class _Loader:
@@ -184,11 +206,7 @@ class _Loader:
         if not parts:
             self.warnings.append(Note("stackup has two copper layers with no dielectric between them: using 0.1 mm "
                                       "FR-4", UNVALIDATED))
-            return Dielectric(0.1 * MM, DEFAULT_EPS_R, DEFAULT_TAN_D)
-        t = sum(p[0] for p in parts)
-        eps = t / sum(p[0] / p[1] for p in parts)  # series capacitors
-        tan_d = sum(p[0] * p[2] for p in parts) / t
-        return Dielectric(t, eps, tan_d)
+        return combine_dielectric(parts)
 
     # ---- helpers -----------------------------------------------------------------
     def expand_layers(self, names, copper_names: list[str]) -> tuple[str, ...]:
@@ -231,14 +249,16 @@ class _Loader:
                 layer = str(_req(s, "layer", what)[1])
                 if layer in cu:
                     tracks.append(Track(layer, self.net_of(s), _xy(_req(s, "start", what, 2)),
-                                        _xy(_req(s, "end", what, 2)), _f(_req(s, "width", what)) * MM))
+                                        _xy(_req(s, "end", what, 2)), _f(_req(s, "width", what)) * MM,
+                                        _uuid(s)))
         for k, a in enumerate(find_all(self.t, "arc")):
             what = f"arc #{k + 1}"
             with _item(what):
                 layer = str(_req(a, "layer", what)[1])
                 if layer in cu:
                     arcs.append(Arc(layer, self.net_of(a), _xy(_req(a, "start", what, 2)), _xy(_req(a, "mid", what, 2)),
-                                    _xy(_req(a, "end", what, 2)), _f(_req(a, "width", what)) * MM))
+                                    _xy(_req(a, "end", what, 2)), _f(_req(a, "width", what)) * MM,
+                                    _uuid(a)))
         for k, v in enumerate(find_all(self.t, "via")):
             what = f"via #{k + 1}"
             with _item(what):
@@ -250,11 +270,12 @@ class _Loader:
                     self.warnings.append(Note("backdrilled vias found: backdrill is ignored in M1 (barrel modelled "
                                               "full span)", UNVALIDATED))
                 vias.append(Via(self.net_of(v), _xy(_req(v, "at", what, 2)), _f(_req(v, "size", what)) * MM,
-                                _f(_req(v, "drill", what)) * MM, (span[0], span[-1])))
+                                _f(_req(v, "drill", what)) * MM, (span[0], span[-1]), _uuid(v)))
         zones = self.zones(cu)
+        keepouts = self.keepouts(cu)
         outline = self.outline()
         return Board(str(self.path), self.sha, outline, stack, list(self.net_names), pads, tracks, arcs, vias,
-                     zones, fps, list(dict.fromkeys(self.warnings)))
+                     zones, fps, list(dict.fromkeys(self.warnings)), keepouts=keepouts)
 
     def footprints(self, cu: list[str]):
         pads: list[Pad] = []
@@ -278,7 +299,7 @@ class _Loader:
                         ref = str(txt[2])
                     elif txt[1] == "value" and not value:
                         value = str(txt[2])
-            fps.append(Footprint(ref, value, lib, layer, pos, ang))
+            fps.append(Footprint(ref, value, lib, layer, pos, ang, _uuid(fp)))
             for p in find_all(fp, "pad"):
                 what = f"pad {ref or lib}.{p[1] if len(p) > 1 else '?'}"
                 with _item(what):
@@ -312,7 +333,7 @@ class _Loader:
                                       "layer", UNVALIDATED))
         return Pad(ref, str(p[1]), net, self.expand_layers(lay[1:] if lay else [], cu), str(p[3]),
                    (pos[0] + dx, pos[1] + dy), (w, h), pang, float(rr[1]) if rr else 0.0, drill,
-                   str(pf[1]) if pf else "", custom)
+                   str(pf[1]) if pf else "", custom, _uuid(p))
 
     def custom_pad(self, p: list, ref: str, net: str, size: tuple[float, float]) -> tuple:
         """Copper of a custom pad in its own frame: the anchor (rect or circle of the pad size)
@@ -383,8 +404,36 @@ class _Loader:
             return stroke(LineString(pts))
         return None
 
+    def outline_rings(self, z: list, what: str) -> list[list[tuple[float, float]]]:
+        """A zone's outline as KiCad stores it: the first `polygon` is the outline, the others are its cutouts."""
+        rings = []
+        for poly in find_all(z, "polygon"):
+            with _item(what):
+                ring = self.pts(_req(poly, "pts", what, 0))
+            if len(ring) >= 3:
+                rings.append(ring)
+        return rings
+
+    def keepouts(self, cu: list[str]) -> list[Keepout]:
+        """Rule areas, the board's and its footprints' (stored in board coordinates), that forbid zone fills."""
+        out = []
+        areas = find_all(self.t, "zone") + [z for fp in find_all(self.t, "footprint") + find_all(self.t, "module")
+                                            for z in find_all(fp, "zone")]
+        for k, z in enumerate(areas):
+            ko = find(z, "keepout")
+            pour = find(ko, "copperpour") if ko is not None else None
+            if pour is None or len(pour) < 2 or str(pour[1]) != "not_allowed":
+                continue
+            lay = find(z, "layers") or find(z, "layer")
+            layers = self.expand_layers(lay[1:], cu) if lay else ()
+            rings = self.outline_rings(z, f"rule area #{k + 1}")
+            if layers and rings:
+                out.append(Keepout(layers, rings))
+        return out
+
     def zones(self, cu: list[str]) -> list[Zone]:
         out: dict[tuple[str, str], list] = {}
+        outlines: dict[tuple[str, str], list] = {}
         for z in find_all(self.t, "zone"):
             if find(z, "keepout") is not None:
                 continue
@@ -394,6 +443,10 @@ class _Loader:
             zone_layers = self.expand_layers(lay[1:], cu) if lay else ()
             fills = find_all(z, "filled_polygon")
             filled_layers = set()
+            outline = self.outline_rings(z, f"zone {net}")
+            if outline:
+                for layer in zone_layers:
+                    outlines.setdefault((net, layer), []).append(outline)
             for fpoly in fills:
                 fl = find(fpoly, "layer")
                 layer = str(fl[1]) if fl and len(fl) > 1 else (zone_layers[0] if zone_layers else "")
@@ -409,8 +462,8 @@ class _Loader:
                 if net and layer not in filled_layers:
                     self.warnings.append(Note(
                         f"zone {net}/{layer} has no fill: refill zones in KiCad (B) and save before solving",
-                        UNVALIDATED, net))
-        return [Zone(net, layer, rings) for (net, layer), rings in out.items()]
+                        UNVALIDATED, net, "ZONE-UNFILLED", layer))
+        return [Zone(net, layer, rings, outlines.get((net, layer), [])) for (net, layer), rings in out.items()]
 
     def outline(self) -> list[tuple[float, float]]:
         lines = []
@@ -446,14 +499,42 @@ class _Loader:
         return [tuple(c) for c in list(best.exterior.coords)[:-1]]
 
 
-def load_kicad_pcb(path: str | Path) -> Board:
-    """Load a .kicad_pcb file into a Board (SI units)."""
-    path = Path(path)
+MAX_BOARD_BYTES = 512 * 1024 * 1024  # decompressed size cap: a hostile or corrupt .zst cannot exhaust memory
+
+
+def _read_board_text(path: Path) -> str:
+    """The board text of a .kicad_pcb or .kicad_pcb.zst (zstd-compressed text, e.g. a snapshot of a live KiCad board)."""
     data = path.read_bytes()
+    if path.name.lower().endswith(".zst"):
+        import zstandard
+        out, size = [], 0
+        try:
+            with zstandard.ZstdDecompressor().stream_reader(io.BytesIO(data)) as r:
+                while chunk := r.read(1 << 20):
+                    size += len(chunk)
+                    if size > MAX_BOARD_BYTES:
+                        raise KicadFormatError(f"{path.name} is too large: it decompresses to more than "
+                                               f"{MAX_BOARD_BYTES >> 20} MiB")
+                    out.append(chunk)
+        except zstandard.ZstdError as e:
+            raise KicadFormatError(f"{path.name} is not a readable compressed KiCad board: {e}") from e
+        data = b"".join(out)
     try:
-        tree = parse_sexpr(data.decode("utf-8"))
-    except (ValueError, UnicodeDecodeError) as e:
+        return data.decode("utf-8")
+    except UnicodeDecodeError as e:
+        raise KicadFormatError(f"{path.name} is not a readable KiCad board: {e}") from e
+
+
+def load_kicad_pcb(path: str | Path) -> Board:
+    """Load a .kicad_pcb (or .kicad_pcb.zst) file into a Board (SI units). `sha256` is the hash of the board text."""
+    path = Path(path)
+    text = _read_board_text(path)
+    try:
+        tree = parse_sexpr(text)
+    except ValueError as e:
         raise KicadFormatError(f"{path.name} is not a readable KiCad board: {e}") from e
     if not tree or tree[0] != "kicad_pcb":
         raise KicadFormatError(f"{path.name} is not a KiCad board (root is {tree[0] if tree else 'empty'!r})")
-    return _Loader(tree, path, hashlib.sha256(data).hexdigest()).load()
+    board = _Loader(tree, path, hashlib.sha256(text.encode("utf-8")).hexdigest()).load()
+    board.warnings.extend(fill_notes(board))  # after hashing and loading: cannot change board_id
+    return board

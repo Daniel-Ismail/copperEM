@@ -49,8 +49,10 @@ function MarkersTable({ r, tags }: { r: PdnResult; tags: string[] }) {
     return { id, m, text: m ? interpretation(id, m[0], r.findings) : `${FIXED[id]}: ${none}` }
   })
   return (
-    <table aria-label="Markers" style={{ width: '100%', borderCollapse: 'collapse', tableLayout: 'fixed' }}>
-      <colgroup><col style={{ width: 64 }} /><col style={{ width: 320 }} /><col /></colgroup>
+    // auto layout: the Frequency column is at least 320 px and grows to its tags (UNVALIDATED from a board note on the
+    // rail next to pending confirmation never overflows); Interpretation takes the rest and ellipsises
+    <table aria-label="Markers" style={{ width: '100%', borderCollapse: 'collapse', tableLayout: 'auto' }}>
+      <colgroup><col style={{ width: 64 }} /><col style={{ width: 320 }} /><col style={{ width: '100%' }} /></colgroup>
       <thead><tr><th style={TH} scope="col">Marker</th><th style={TH} scope="col">Frequency</th><th style={TH} scope="col">Interpretation</th></tr></thead>
       <tbody>
         {rows.map(({ id, m, text }) => (
@@ -129,7 +131,8 @@ function CursorCard({ r, idx, tags }: { r: PdnResult; idx: number | undefined; t
     body = (
       <>
         <div style={{ color: 'var(--muted)' }}>{fmtEng(f, 'Hz')}</div>
-        <div style={{ display: 'flex', alignItems: 'baseline', whiteSpace: 'nowrap' }}>
+        {/* wraps: a tag that does not fit beside |Z| goes to the next line rather than past the panel's edge */}
+        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', whiteSpace: 'nowrap' }}>
           <span className="mono" style={{ font: '500 20px var(--font-mono)', color: inBand && d > 0 ? 'var(--fail-text)' : 'var(--text)' }}>{fmtEng(z, 'Ω')}</span>
           <Tags tags={tags} />{pdnUnconfirmed(r) && <Pending />}
         </div>

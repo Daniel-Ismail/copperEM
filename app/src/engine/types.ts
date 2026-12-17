@@ -1,7 +1,8 @@
 // Mirrors docs/rpc.md. Field names are as on the wire (snake_case).
 
 export type Severity = 'info' | 'caution' | 'unvalidated'
-export interface Warning { text: string; severity: Severity; net?: string }
+/** A warning; `layer` and `at_mm` ([x, y] mm) are set on the board's zone-fill warnings that dc.result and pdn.run carry for the rail. */
+export interface Warning { text: string; severity: Severity; net?: string; code?: string; layer?: string; at_mm?: [number, number] }
 
 export type NetClass = 'power' | 'switching' | 'high_speed' | 'rf' | 'analog' | 'low_speed'
 
@@ -13,10 +14,16 @@ export interface Footprint {
   at_mm: [number, number]
   angle_deg: number
   bbox_mm: [number, number, number, number]
+  /** KiCad item uuid, '' when the file has none */
+  uuid: string
 }
 
 export interface BoardInfo {
   board_id: string
+  /** opened from a running KiCad (maybe unsaved): never signed off */
+  live: boolean
+  /** sha256 of the board text */
+  sha256: string
   layers: string[]
   nets: string[]
   warnings: Warning[]
@@ -26,8 +33,11 @@ export interface BoardInfo {
   footprints: Footprint[]
 }
 
+/** Provenance of a result solved on a live board (a snapshot of KiCad's open board): `stale` once KiCad's board differs or the link is gone. */
+export interface LiveProvenance { sha256: string; snapshotPath: string; stale: boolean }
+
 export interface Ring { outer: [number, number][]; holes: [number, number][][] }
-export interface Track { net: string; start: [number, number]; end: [number, number]; width: number }
+export interface Track { net: string; start: [number, number]; end: [number, number]; width: number; uuid: string }
 /** Every via on the board appears in every layer's geometry; `layers` are its two end layers. */
 export interface Via {
   net: string
@@ -35,6 +45,7 @@ export interface Via {
   d: number
   drill: number
   layers: [string, string]
+  uuid: string
 }
 export interface Zone {
   net: string
@@ -46,9 +57,9 @@ export interface LayerGeometry {
   nets: Record<string, Ring[]>
   tracks: Track[]
   vias: Via[]
-  pads: { ref: string; number: string; net: string; poly: [number, number][] }[]
+  pads: { ref: string; number: string; net: string; poly: [number, number][]; uuid: string }[]
   zones: Zone[]
-  arcs: { net: string; points: [number, number][]; width: number }[]
+  arcs: { net: string; points: [number, number][]; width: number; uuid: string }[]
 }
 
 export interface ClassifiedNet { net: string; cls: NetClass; rule: number; reason: string; confirmed: boolean }
@@ -66,7 +77,16 @@ export interface Finding {
   f_hz: number | null
   value: string | null
   limit: string | null
+  /** reference designators the finding is about */
+  parts: string[]
+  /** barrel names as in DcVia.name */
+  vias: string[]
+  /** KiCad uuids of those parts' footprints and vias/pads */
+  items: string[]
 }
+
+import type { LinkStackupLayer } from '../link/types'
+export interface StackupCompare { same: boolean; differences: string[] }
 
 export interface RailPart { ref: string }
 export interface Rail {
@@ -89,7 +109,7 @@ export interface GridInfo { x0_mm: number; y0_mm: number; h_mm: number; nx: numb
 /** `h` is the cell size of the solve about to start, in metres (the engine's own unit; every `_mm` field is millimetres). */
 export interface DcProgress { job_id: string; step: number; steps: number; h: number }
 /** A solver log line; `severity` is set on lines that carry a result warning. */
-export interface LogLine { t: number; level: 'info' | 'warn' | 'error'; text: string; severity?: Severity }
+export interface LogLine { t: number; level: 'info' | 'warn' | 'error'; text: string; severity?: Severity; /** the result warning's stable code (`ZONE-STALE`, `ZONE-UNFILLED`, ...) */ code?: string }
 
 export interface DcVia {
   name: string
@@ -100,6 +120,8 @@ export interface DcVia {
   current_a: number
   connected: boolean
   limit_a: number | null
+  /** KiCad uuid of the via, or of the plated pad for a `pad <ref>.<number>` entry */
+  uuid: string
 }
 
 export interface DcResultWire {
@@ -175,7 +197,7 @@ export type Verdict = 'PASS' | 'FAIL' | 'NOT SIGNED OFF'
 
 export interface Methods {
   'engine.version': { params: Record<string, never>; result: { version: string } }
-  'board.open': { params: { path: string }; result: BoardInfo }
+  'board.open': { params: { path: string; live?: boolean }; result: BoardInfo }
   'board.close': { params: { board_id: string }; result: { closed: boolean } }
   'project.open': { params: { path: string }; result: ProjectInfo }
   'project.save': {
@@ -184,9 +206,10 @@ export interface Methods {
   }
   'board.geometry': { params: { board_id: string; layer: string }; result: LayerGeometry }
   'nets.classify': {
-    params: { board_id: string; overrides?: Record<string, NetClass> }
+    params: { board_id: string; overrides?: Record<string, NetClass>; /** KiCad net class name by net (`link.netclasses`) */ netclasses?: Record<string, string> }
     result: ClassifiedNet[]
   }
+  'board.compare_stackup': { params: { board_id: string; stackup: LinkStackupLayer[] }; result: StackupCompare }
   'dc.run': { params: { board_id: string; rail: Rail }; result: { job_id: string } }
   'dc.result': { params: { job_id: string }; result: DcResultWire }
   'pdn.run': { params: { board_id: string; rail: Rail }; result: PdnResult }

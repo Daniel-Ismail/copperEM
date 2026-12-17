@@ -46,8 +46,8 @@ describe('mesh', () => {
   test('vias are x, y, r, netId and only those spanning the layer', () => {
     const ids = netIdsFor(['A'])
     const vias = [
-      { net: 'A', at: [1, 2] as [number, number], d: 0.6, drill: 0.3, layers: ['F.Cu', 'In2.Cu'] as [string, string] },
-      { net: 'A', at: [3, 4] as [number, number], d: 0.8, drill: 0.4, layers: ['In1.Cu', 'B.Cu'] as [string, string] },
+      { net: 'A', at: [1, 2] as [number, number], d: 0.6, drill: 0.3, layers: ['F.Cu', 'In2.Cu'] as [string, string], uuid: '' },
+      { net: 'A', at: [3, 4] as [number, number], d: 0.8, drill: 0.4, layers: ['In1.Cu', 'B.Cu'] as [string, string], uuid: '' },
     ]
     const f = buildLayerMesh(geom({ layer: 'F.Cu', vias }), ids)
     expect(Array.from(f.vias)).toEqual([1, 2, expect.closeTo(0.3, 6), 1])

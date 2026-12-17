@@ -5,6 +5,7 @@ import type { Finding } from '../engine/types'
 import { eng } from '../format'
 import { dcTags, pdnTags, pdnUnconfirmed } from '../nets/status'
 import { useApp, useAppStore } from '../store/context'
+import { RefillButton } from './RefillButton'
 import type { AppState } from '../store/store'
 
 /** Width of the board view when a finding is focused (brief: "a 4 mm-wide view"). */
@@ -18,7 +19,7 @@ const PILL: Record<Finding['severity'], { text: string; bg: string; fg: string }
 }
 const VALUE_COLOUR: Record<Finding['severity'], string> = { fail: 'var(--fail-text)', warn: 'var(--warn)', info: '#D4D8DE' }
 // Fixed columns hold numbers, tags and the action; the Finding column takes the rest (R34: sized for 1600 x 900).
-const COLS: [string, number | undefined][] = [['Sev', 58], ['Rule', 100], ['Finding', undefined], ['Location', 112], ['Value', 132], ['Limit', 84], ['', 74]]
+const COLS: [string, number | undefined][] = [['Sev', 58], ['Rule', 100], ['Finding', undefined], ['Location', 112], ['Value', 132], ['Limit', 84], ['', 132]]
 const TH: React.CSSProperties = {
   font: '600 10.5px var(--font-ui)', letterSpacing: '.06em', textTransform: 'uppercase', color: 'var(--muted)', textAlign: 'left',
   padding: '6px 10px', borderBottom: '1px solid var(--line)', background: '#1D2025', position: 'sticky', top: 0, zIndex: 1, whiteSpace: 'nowrap',
@@ -60,6 +61,7 @@ export function findingCount(s: Pick<AppState, 'dc' | 'pdn'>): number {
 export function Findings() {
   const store = useAppStore()
   const { dc, pdn } = useApp(useShallow((s) => ({ dc: s.dc, pdn: s.pdn })))
+  const linked = useApp((s) => s.link.state === 'linked')
   const rows = useMemo(() => rowsOf(dc, pdn), [dc, pdn])
   const [open, setOpen] = useState<ReadonlySet<string>>(new Set())
 
@@ -118,6 +120,7 @@ export function Findings() {
                         Fix
                       </button>
                     </div>
+                    {f.rule === 'ZONE-FILL' && <div><RefillButton /></div>}
                     {expanded && <div style={{ color: '#D4D8DE', lineHeight: 1.45, borderLeft: '2px solid #2F4A66', paddingLeft: 8, cursor: 'text', userSelect: 'text' }}
                       onClick={(e) => e.stopPropagation()}>{f.fix}</div>}
                   </div>
@@ -132,10 +135,17 @@ export function Findings() {
                 </td>
                 <td className="mono" style={TD}>{f.limit}</td>
                 <td style={{ ...TD, paddingTop: 4 }}>
+                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 4 }}>
                   {where && (
                     <button type="button" className="btn" aria-label={`Show ${f.id} on ${where}`} style={{ height: 22, padding: '0 8px' }}
                       onClick={(e) => { e.stopPropagation(); focus(f) }}>Show</button>
                   )}
+                  {f.items.length > 0 && (
+                    <button type="button" className="btn" disabled={!linked} aria-label={`Select ${f.id} in KiCad`} style={{ height: 22, padding: '0 8px' }}
+                      title={linked ? 'Select these items in KiCad and frame them' : 'Needs the KiCad link'}
+                      onClick={(e) => { e.stopPropagation(); void store.getState().selectInKicad(f.items) }}>Select in KiCad</button>
+                  )}
+                  </div>
                 </td>
               </tr>
             )

@@ -136,8 +136,8 @@ def test_selftest_reports_versions_and_passes(capsys):
     assert rc == 0 and len(out) == 1
     r = json.loads(out[0])
     assert r["ok"] is True
-    assert set(r["checks"]) == {"pyamg", "scipy", "shapely"} and all(c["ok"] for c in r["checks"].values())
-    assert set(r["versions"]) == {"python", "numpy", "scipy", "shapely", "pyamg"}
+    assert set(r["checks"]) == {"pyamg", "scipy", "shapely", "kipy", "pynng", "zstandard"} and all(c["ok"] for c in r["checks"].values())
+    assert set(r["versions"]) == {"python", "numpy", "scipy", "shapely", "pyamg", "kicad-python", "pynng", "zstandard"}
     assert all(r["versions"].values())
 
 
@@ -182,3 +182,12 @@ def test_selftest_still_fails_a_wrong_result_under_python_dash_O(tmp_path):
     assert res["ok"] is False
     assert res["checks"]["scipy"]["ok"] is False and res["checks"]["shapely"]["ok"] is False
     assert res["checks"]["pyamg"]["ok"] is True
+
+
+def test_selftest_imports_link_dependencies(capsys):
+    from emsolver import selftest
+
+    assert {"kipy", "pynng", "zstandard"} <= set(selftest.CHECKS)
+    r = selftest.run()
+    for k in ("kipy", "pynng", "zstandard"):
+        assert r["checks"][k] == {"ok": True}, r
