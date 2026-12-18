@@ -1,0 +1,272 @@
+"""Cut-cell mesh of the plane cavities and the sparse assembly of the coupled system (spec §4.1, §5.1, §5.2).
+
+Mesh. Each cavity's polygon (Cavity.poly) is rasterised by dc.grid.rasterize (coverage per cell, copper length per
+cell face) on one square lattice of pitch h shared by all cavities (anchored at their common lower-left corner, so a
+via lies in the same cell of every cavity). Before that its attached vias' antipads are filled back (§4.1): every
+interior ring of the polygon that contains the centre of a via node attached to that cavity (a port's or a stitch's)
+and encloses less than ANTIPAD_MAX_AREA is filled. The polygon is the overlap of the two plates' fills, so that ring is
+the hole around the via in either plate (or in both, merged): the via then couples at its barrel radius (§5.3). Larger
+holes (plane splits, slots) and holes with no attached via in them (other nets' vias) stay.
+
+Unknowns. One per cell with coverage >= MIN_COVERAGE or copper on one of its faces (>= MIN_FACE of h), as the DC
+network (dc.network). Cavity k's unknowns are offsets[k]:offsets[k + 1], row-major over its grid; node_index[k] maps
+its cells to them (-1: no unknown) and cavity_of gives each unknown's cavity (Cavity.index, which is its position
+in `cavities`). With V the cavity voltage V(rail plate) - V(reference plate) per unknown and i the via node currents
+(columns of b), the system at angular frequency w is
+
+    [ diag(eps0 eps_r,k (1 - j tan_d,k) * j w * c_geom) + k_geom / Z'_k(w) + couplings / (j w) ] V = b i,
+
+the material factors per cavity (cavity_of) applied by the caller, and the via node voltages are b^T V.
+- c_geom: coverage h^2 / d_k per unknown (its share of the plate pair's capacitance over eps0 eps_r).
+- k_geom: for each pair of neighbouring unknowns of one cavity, w_ab = copper length of their shared face / h
+  (LayerGrid.fx, fy: cut-cell finite volumes, exact for a strip at any angle), assembled as the Laplacian
+  sum w_ab (e_a - e_b)(e_a - e_b)^T; no link between cavities. Its null space is the constant per island.
+- b (N x V): column j is vias[j], +vias[j].sign at its unknown node_of[(key, cavity)] (ViaNode.sign: physical).
+- couplings: each stitch's current I runs through its nodes in series (ports.Stitch): sum_c s_c V_c = -j w L_s I with
+  L_s = sum(plate_l), and s_c I enters at node c, so it adds s s^T / L_s on its nodes' unknowns (positive
+  semidefinite, rank 1; nothing dense, so thousands of stitches stay sparse).
+- vias: every attached via node, the ports' first (port order, Port.nodes order), then the stitches'; port_of[j] is
+  the index in `ports` of column j's port, -1 for a stitch node. port_plate_l[j] is Port.plate_l of a port node (its
+  barrel through the near plate, in series with its branch), 0 for a stitch node.
+- node_of: (via key, cavity index) -> unknown. (key, cavity) names one node (ports.py), shared by every column on it
+  (two ports listing one via node share its unknown, each with its own column).
+
+Node placement. A via node maps to the cell containing its centre. Where that cell has no unknown (no copper after the
+antipad fill-back: a via in a notch at the plate edge, or in a split), it maps to the nearest cell with one whose
+centre is within SNAP_CELLS * h of the via, with an UNVALIDATED note; with none that near it is left out (no column,
+no node_of entry, its stitch coupled over its other nodes), with an UNVALIDATED note naming it.
+
+auto_h (§5.2): the smallest of lambda / 20 in the dielectric at the top frequency (the cavity of highest eps_r) and the
+narrowest neck / 3, floored at 5 x the largest port via radius. The neck proxy is 2 A / P per cavity (A its area, P
+its perimeter: the width of a long strip, half the side of a square), with holes below ANTIPAD_MAX_AREA left out of
+both (antipads are not necks; thousands of them would otherwise set the cell size); the smallest over the cavities.
+
+Units: m, m^2, H.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+
+import numpy as np
+import scipy.sparse as sp
+import shapely
+from shapely.geometry import MultiPolygon
+
+from ...constants import C0
+from ...dc.grid import LayerGrid, rasterize
+from ...dc.network import MIN_COVERAGE, MIN_FACE
+from ...notes import UNVALIDATED, Note
+from .cavities import Cavity, _polygons
+from .ports import Port, Stitch, ViaNode
+
+SUB = 16  # scanlines per cell row: partial-row coverage quantised to 1/16 (planes have no thin features)
+ANTIPAD_MAX_AREA = 4e-6  # m^2: a hole around an attached via below this is its antipad (filled back); above, a split
+SNAP_CELLS = 1.5  # a via over no copper attaches to the nearest copper cell centre within this many cells
+H_FLOOR_RADII = 5.0  # h >= this x the largest port via radius (near-field self terms >= 0, §5.2)
+CELLS_PER_WAVELENGTH = 20
+CELLS_PER_NECK = 3
+
+_X_LINKS = ((slice(None), slice(None, -1)), (slice(None), slice(1, None)))  # (j, i) - (j, i + 1)
+_Y_LINKS = ((slice(None, -1), slice(None)), (slice(1, None), slice(None)))  # (j, i) - (j + 1, i)
+
+
+@dataclass
+class PlaneSystem:
+    h: float
+    cavities: list[Cavity]
+    grids: list[LayerGrid]  # one per cavity, its polygon with the attached vias' antipads filled back
+    node_index: list[np.ndarray]  # per cavity (ny, nx): unknown of each cell, -1 for none
+    offsets: np.ndarray  # (n_cav + 1,) first unknown of each cavity
+    cavity_of: np.ndarray  # (N,) Cavity.index (= position in cavities) of each unknown
+    c_geom: np.ndarray  # (N,) coverage h^2 / d (multiply by eps0 eps_r (1 - j tan_d) of its cavity)
+    k_geom: sp.csr_matrix  # (N, N) Laplacian of face_len / h links per cavity (divide by Z' of its cavity)
+    couplings: sp.csr_matrix  # (N, N) sum over stitches of s s^T / sum(plate_l) (multiply by 1 / (j w))
+    node_of: dict[tuple[str, int], int]  # (via key, cavity index) -> unknown
+    vias: list[ViaNode]  # every attached via node: ports first (port order), then stitches
+    port_of: np.ndarray  # (V,) index in `ports` of each column's port, -1 for a stitch node
+    port_plate_l: np.ndarray  # (V,) Port.plate_l of each port node, H; 0 for a stitch node
+    b: sp.csr_matrix  # (N, V) incidence: column j has vias[j].sign at node_of[(key, cavity)]
+    notes: list[Note]  # vias attached at the nearest copper or left out
+
+
+def _fill_antipads(poly: MultiPolygon, xy: np.ndarray) -> MultiPolygon:
+    """poly with every interior ring that contains one of the points xy and encloses less than ANTIPAD_MAX_AREA
+    filled."""
+    if not len(xy):
+        return poly
+    pts = shapely.points(xy)
+    parts, changed = [], False
+    for part in poly.geoms:
+        n = shapely.get_num_interior_rings(part)
+        if n:
+            rings = shapely.get_interior_ring(part, np.arange(n))
+            holes = shapely.polygons(rings)
+            fill = np.zeros(n, dtype=bool)
+            fill[shapely.STRtree(holes).query(pts, predicate="within")[1]] = True
+            fill &= shapely.area(holes) < ANTIPAD_MAX_AREA
+            if fill.any():
+                part = shapely.polygons(part.exterior, holes=rings[~fill])
+                changed = True
+        parts.append(part)
+    # a filled hole may hold an island of the polygon: the union merges it
+    return _polygons(shapely.union_all(parts)) if changed else poly
+
+
+def _unknown_cells(g: LayerGrid) -> np.ndarray:
+    """(ny, nx) bool: the cells that get an unknown (coverage, or copper on a face), as dc.network."""
+    m = g.coverage >= MIN_COVERAGE
+    fx, fy = g.fx >= MIN_FACE, g.fy >= MIN_FACE
+    m[:, :-1] |= fx
+    m[:, 1:] |= fx
+    m[:-1, :] |= fy
+    m[1:, :] |= fy
+    return m
+
+
+def _links(g: LayerGrid, idx: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """(a, b, w) of every link between neighbouring unknowns: w = face copper length / h."""
+    la, lb, lw = [], [], []
+    for (a_sl, b_sl), face in ((_X_LINKS, g.fx), (_Y_LINKS, g.fy)):
+        m = face >= MIN_FACE
+        la.append(idx[a_sl][m])
+        lb.append(idx[b_sl][m])
+        lw.append(face[m].astype(np.float64))
+    return np.concatenate(la), np.concatenate(lb), np.concatenate(lw)
+
+
+def _place(g: LayerGrid, idx: np.ndarray, xy: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Unknown of each point (-1: no copper cell within SNAP_CELLS h) and whether it was moved off its own cell."""
+    i = np.floor((xy[:, 0] - g.x0) / g.h).astype(np.int64)
+    j = np.floor((xy[:, 1] - g.y0) / g.h).astype(np.int64)
+    inside = (i >= 0) & (i < g.nx) & (j >= 0) & (j < g.ny)
+    out = np.full(len(xy), -1, dtype=np.int64)
+    out[inside] = idx[j[inside], i[inside]]
+    moved = out < 0
+    reach = math.ceil(SNAP_CELLS) + 1
+    xc, yc = g.centers()
+    for t in np.flatnonzero(moved):
+        j0, j1 = max(0, j[t] - reach), min(g.ny, j[t] + reach + 1)
+        i0, i1 = max(0, i[t] - reach), min(g.nx, i[t] + reach + 1)
+        if j0 >= j1 or i0 >= i1:
+            continue
+        ids = idx[j0:j1, i0:i1]
+        dist = np.hypot(xc[i0:i1][None, :] - xy[t, 0], yc[j0:j1][:, None] - xy[t, 1])
+        ok = (ids >= 0) & (dist <= SNAP_CELLS * g.h * (1 + 1e-9))
+        if ok.any():
+            k = np.lexsort((ids[ok], dist[ok]))[0]  # nearest; ties to the lowest unknown
+            out[t] = ids[ok][k]
+    return out, moved
+
+
+def build_system(cavities: list[Cavity], ports: list[Port], stitches: list[Stitch], h: float) -> PlaneSystem:
+    """The coupled sparse system of `cavities` (find_cavities) at cell size h (m), with the via nodes of `ports` and
+    `stitches` (find_ports) attached (module docstring). Cavity.index must be the cavity's position in `cavities`,
+    as find_cavities makes it."""
+    if [c.index for c in cavities] != list(range(len(cavities))):
+        raise ValueError("build_system: Cavity.index must equal its position in cavities (find_cavities order)")
+    cols: list[tuple[ViaNode, int, float]] = []  # (node, port index or -1, plate_l)
+    for pi, p in enumerate(ports):
+        if len(p.plate_l) != len(p.nodes):
+            raise ValueError(f"port {p.name}: {len(p.plate_l)} plate_l for {len(p.nodes)} nodes")
+        cols.extend((n, pi, float(lp)) for n, lp in zip(p.nodes, p.plate_l))
+    for s in stitches:
+        cols.extend((n, -1, 0.0) for n in s.nodes)
+    at: list[dict[str, tuple[float, float]]] = [{} for _ in cavities]  # per cavity: via key -> centre
+    for n, _, _ in cols:
+        at[n.cavity].setdefault(n.key, n.xy)
+
+    polys = [_fill_antipads(c.poly, np.array(list(xy.values()), dtype=float).reshape(-1, 2))
+             for c, xy in zip(cavities, at)]
+    bx0 = min(p.bounds[0] for p in polys)
+    by0 = min(p.bounds[1] for p in polys)
+    grids: list[LayerGrid] = []
+    node_index: list[np.ndarray] = []
+    offsets = [0]
+    for c, p in zip(cavities, polys):
+        minx, miny, maxx, maxy = p.bounds
+        x0 = bx0 + math.floor((minx - bx0) / h) * h
+        y0 = by0 + math.floor((miny - by0) / h) * h
+        g = rasterize(p, (x0, y0, maxx, maxy), h, SUB, f"{c.upper}/{c.lower}")
+        m = _unknown_cells(g)
+        idx = np.full((g.ny, g.nx), -1, dtype=np.int64)
+        idx[m] = np.arange(offsets[-1], offsets[-1] + int(m.sum()))
+        grids.append(g)
+        node_index.append(idx)
+        offsets.append(offsets[-1] + int(m.sum()))
+    n_unk = offsets[-1]
+
+    c_geom = np.zeros(n_unk)
+    ka, kb, kw = [], [], []
+    for c, g, idx in zip(cavities, grids, node_index):
+        m = idx >= 0
+        c_geom[idx[m]] = g.coverage[m].astype(np.float64) * h * h / c.d
+        a, b, w = _links(g, idx)
+        ka += [a, b, a, b]
+        kb += [b, a, a, b]
+        kw += [-w, -w, w, w]
+    k_geom = sp.csr_matrix((np.concatenate(kw), (np.concatenate(ka), np.concatenate(kb))), shape=(n_unk, n_unk))
+
+    node_of: dict[tuple[str, int], int] = {}
+    notes: list[Note] = []
+    for k, (c, g, idx) in enumerate(zip(cavities, grids, node_index)):
+        keys = list(at[k])
+        if not keys:
+            continue
+        unk, moved = _place(g, idx, np.array([at[k][key] for key in keys], dtype=float))
+        pair = f"{c.upper}/{c.lower}"
+        for key, u, mv in zip(keys, unk, moved):
+            if u >= 0:
+                node_of[(key, c.index)] = int(u)
+                if mv:
+                    notes.append(Note(f"via {key} lies outside the {pair} plane overlap: attached at the nearest "
+                                      "copper", UNVALIDATED))
+            else:
+                notes.append(Note(f"via {key} lies outside the {pair} plane overlap, no copper within "
+                                  f"{SNAP_CELLS * h * 1e3:.3g} mm: not attached (left out of the plane model)",
+                                  UNVALIDATED))
+
+    kept = [(n, pi, lp) for n, pi, lp in cols if (n.key, n.cavity) in node_of]
+    rows = np.array([node_of[(n.key, n.cavity)] for n, _, _ in kept], dtype=np.int64)
+    b = sp.csr_matrix((np.array([n.sign for n, _, _ in kept], dtype=np.float64), (rows, np.arange(len(kept)))),
+                      shape=(n_unk, len(kept)))
+
+    ca, cb, cw = [], [], []
+    for s in stitches:
+        on = [(node_of[(n.key, n.cavity)], n.sign) for n in s.nodes if (n.key, n.cavity) in node_of]
+        if len(on) < 2:
+            continue
+        u = np.array([x for x, _ in on], dtype=np.int64)
+        sg = np.array([y for _, y in on], dtype=np.float64)
+        ca.append(np.repeat(u, len(u)))
+        cb.append(np.tile(u, len(u)))
+        cw.append(np.outer(sg, sg).ravel() / sum(s.plate_l))
+    couplings = (sp.csr_matrix((np.concatenate(cw), (np.concatenate(ca), np.concatenate(cb))), shape=(n_unk, n_unk))
+                 if ca else sp.csr_matrix((n_unk, n_unk)))
+
+    return PlaneSystem(h, list(cavities), grids, node_index, np.array(offsets, dtype=np.int64),
+                       np.repeat(np.arange(len(cavities)), np.diff(offsets)), c_geom, k_geom, couplings, node_of,
+                       [n for n, _, _ in kept], np.array([pi for _, pi, _ in kept], dtype=np.int64),
+                       np.array([lp for _, _, lp in kept], dtype=np.float64), b, notes)
+
+
+def _neck(poly: MultiPolygon) -> float:
+    """2 A / P of poly, its holes below ANTIPAD_MAX_AREA left out of A and P (module docstring)."""
+    area = perimeter = 0.0
+    for part in poly.geoms:
+        n = shapely.get_num_interior_rings(part)
+        rings = shapely.get_interior_ring(part, np.arange(n))
+        holes = shapely.polygons(rings)
+        big = shapely.area(holes) >= ANTIPAD_MAX_AREA
+        area += float(shapely.area(shapely.polygons(part.exterior))) - float(shapely.area(holes[big]).sum())
+        perimeter += float(part.exterior.length) + float(shapely.length(rings[big]).sum())
+    return 2 * area / perimeter
+
+
+def auto_h(cavities: list[Cavity], ports: list[Port], f_top: float) -> float:
+    """Cell size (m) for `cavities` up to f_top (Hz): min(lambda / 20 in the highest-eps_r dielectric, narrowest
+    neck / 3), floored at 5 x the largest radius of the ports' via nodes (spec §5.2; module docstring)."""
+    lam = C0 / (f_top * math.sqrt(max(c.eps_r for c in cavities)))
+    h = min(lam / CELLS_PER_WAVELENGTH, min(_neck(c.poly) for c in cavities) / CELLS_PER_NECK)
+    return max(h, H_FLOOR_RADII * max((n.r for p in ports for n in p.nodes), default=0.0))

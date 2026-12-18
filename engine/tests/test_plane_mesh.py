@@ -1,0 +1,253 @@
+"""Cut-cell mesh of the plane cavities and the sparse assembly of the coupled system (spec §4.1, §5.1, §5.2).
+
+Cavities are built directly (rectangles, a rotated strip, holes) except where the test needs the port search
+(find_ports on validation/cases.py's plane_pair_board). Units: m; MM converts.
+"""
+
+from __future__ import annotations
+
+import math
+import time
+from dataclasses import replace
+
+import numpy as np
+import pytest
+from cases import fill_around, plane_pair_board
+from scipy.sparse.csgraph import connected_components
+from scipy.sparse.linalg import spsolve
+from shapely import affinity
+from shapely.geometry import MultiPolygon, Point, Polygon, box
+
+from emsolver.constants import C0, EPS0, MU0, PLATING_DEFAULT_M
+from emsolver.model import Zone
+from emsolver.notes import UNVALIDATED
+from emsolver.pdn.plane.cavities import Cavity, find_cavities
+from emsolver.pdn.plane.mesh import auto_h, build_system
+from emsolver.pdn.plane.ports import Port, Stitch, ViaNode, find_ports
+from emsolver.project import RailSpec
+
+MM = 1e-3
+D = 0.2e-3
+T_CU = 35e-6
+R_BARREL = 0.1 * MM + PLATING_DEFAULT_M
+
+
+def cavity(shape, index=0, upper="In1.Cu", lower="In2.Cu", d=D, eps_r=4.3) -> Cavity:  # rail lower, reference upper
+    mp = shape if isinstance(shape, MultiPolygon) else MultiPolygon([shape])
+    return Cavity(index, upper, lower, lower, upper, d, eps_r, 0.02, T_CU, T_CU, mp, float(mp.area), ())
+
+
+def node(key, cav, x_mm, y_mm, r=R_BARREL, sign=1, net="VDD") -> ViaNode:
+    return ViaNode(key, net, cav, (x_mm * MM, y_mm * MM), r, sign)
+
+
+def port(name, *nodes, plate_l=None) -> Port:
+    return Port(name, "decap", name, nodes[0].xy, "F.Cu", tuple(nodes), tuple(plate_l or [1e-12] * len(nodes)), ())
+
+
+def cavity_area(s, k):  # copper area of cavity k's unknowns: c_geom = coverage h^2 / d
+    return s.c_geom[s.offsets[k]:s.offsets[k + 1]].sum() * s.cavities[k].d
+
+
+def test_total_capacitance():  # sum C = eps0 eps_r A / d within 0.5 % on a 50 x 40 mm pair at h = 1 mm
+    """Cavity 0 sits on the lattice; cavity 1 is shifted off it by (0.37, 0.61) mm and has a 10 mm round split (a
+    hole above 4 mm2: kept), so its border and the hole are cut cells."""
+    c0 = cavity(box(0, 0, 50 * MM, 40 * MM))
+    shifted = box(0.37 * MM, 0.61 * MM, 50.37 * MM, 40.61 * MM).difference(Point(30.3 * MM, 20.1 * MM).buffer(5 * MM))
+    c1 = cavity(shifted, 1, "In2.Cu", "In3.Cu", d=0.1e-3, eps_r=3.8)
+    s = build_system([c0, c1], [], [], 1 * MM)
+    assert s.h == 1 * MM and s.offsets[0] == 0 and s.offsets[-1] == len(s.c_geom) == s.k_geom.shape[0]
+    for k, c in enumerate([c0, c1]):
+        total = EPS0 * c.eps_r * s.c_geom[s.offsets[k]:s.offsets[k + 1]].sum()
+        assert total == pytest.approx(EPS0 * c.eps_r * c.area / c.d, rel=5e-3)
+    assert (s.cavity_of == np.repeat([0, 1], np.diff(s.offsets))).all()
+    # one lattice for every cavity: cavity 1's grid starts on cavity 0's grid lines
+    g0, g1 = s.grids
+    assert (g1.x0 - g0.x0) / s.h == pytest.approx(round((g1.x0 - g0.x0) / s.h), abs=1e-9)
+    assert (g1.y0 - g0.y0) / s.h == pytest.approx(round((g1.y0 - g0.y0) / s.h), abs=1e-9)
+
+
+def test_laplacian_nullspace_per_island():  # k_geom @ ones == 0 per island; rank N - n_islands
+    """Cavity 0 has two islands (one rotated 20 degrees: cut cells), cavity 1 one, on top of them: three islands, no
+    link between cavities."""
+    two = MultiPolygon([box(0, 0, 10 * MM, 6 * MM),
+                        affinity.rotate(box(14 * MM, 0, 24 * MM, 5 * MM), 20, origin="center")])
+    c1 = cavity(box(1.3 * MM, 0.4 * MM, 13.3 * MM, 8.4 * MM), 1, "In2.Cu", "In3.Cu")
+    s = build_system([cavity(two), c1], [], [], 1 * MM)
+    k = s.k_geom
+    n = k.shape[0]
+    assert abs(k - k.T).max() == 0
+    assert np.abs(k @ np.ones(n)).max() < 1e-12 * abs(k).max()
+    offdiag = k - np.diag(k.diagonal())
+    assert offdiag.max() <= 0
+    n_islands, labels = connected_components(k, directed=False)
+    assert n_islands == 3
+    assert all(len(set(s.cavity_of[labels == i])) == 1 for i in range(n_islands))
+    assert np.linalg.matrix_rank(k.toarray()) == n - n_islands
+
+
+def test_rotated_rectangle_cut_cell():  # 30° rotated 40 x 4 mm strip: two-port DC inductance vs mu0 d L / w within 2 %
+    """The strip's ends are the two ports, each its last 2 mm of cells tied (36 mm apart): the DC inductance between
+    them is mu0 d R, R the resistance in squares of the network whose links conduct face length / h (cut cell)."""
+    theta = math.radians(30)
+    ox, oy = 3.1 * MM, 1.7 * MM
+    strip = affinity.translate(affinity.rotate(box(0, -2 * MM, 40 * MM, 2 * MM), 30, origin=(0, 0)), ox, oy)
+    s = build_system([cavity(strip)], [], [], 0.2 * MM)
+    g, idx = s.grids[0], s.node_index[0]
+    xc, yc = g.centers()
+    jj, ii = np.nonzero(idx >= 0)
+    along = np.empty(s.offsets[-1])
+    along[idx[jj, ii]] = (xc[ii] - ox) * math.cos(theta) + (yc[jj] - oy) * math.sin(theta)
+    a, b = along < 2 * MM, along > 38 * MM
+    inner = ~(a | b)
+    k = s.k_geom.tocsr()
+    v = np.zeros(len(along))
+    v[a] = 1.0
+    v[inner] = spsolve(k[inner][:, inner].tocsc(), -(k[inner][:, a] @ v[a]))
+    current = (k @ v)[a].sum()
+    assert MU0 * D / current == pytest.approx(MU0 * D * 36 * MM / (4 * MM), rel=0.02)
+
+
+def test_attached_antipad_filled_others_kept():
+    """20 x 20 mm, two cavities of one shape with three holes: a 0.8 mm antipad at (5, 5) mm around a port via
+    attached in cavity 0 only (filled back there, kept in cavity 1), a 0.8 mm antipad at (15, 5) with no attached via
+    (kept), and a 3 x 3 mm split at (10, 15) with a stitch via in it (kept: 9 mm2 is a split, not an antipad)."""
+    ap1 = Point(5 * MM, 5 * MM).buffer(0.4 * MM)
+    ap2 = Point(15 * MM, 5 * MM).buffer(0.4 * MM)
+    split = box(8.5 * MM, 13.5 * MM, 11.5 * MM, 16.5 * MM)
+    shape = box(0, 0, 20 * MM, 20 * MM).difference(ap1).difference(ap2).difference(split)
+    st = Stitch("V9", (node("V9", 0, 10, 15, net="GND"), node("V9", 1, 10, 15, sign=-1, net="GND")), (5e-12,))
+    s = build_system([cavity(shape), cavity(shape, 1, "In2.Cu", "In3.Cu")], [port("C1", node("V0", 0, 5, 5))],
+                     [st], 0.5 * MM)
+    full = 20 * MM * 20 * MM
+    assert cavity_area(s, 0) == pytest.approx(full - ap2.area - split.area, abs=0.01 * MM**2)
+    assert cavity_area(s, 1) == pytest.approx(full - ap1.area - ap2.area - split.area, abs=0.01 * MM**2)
+    # (5, 5) mm is a grid corner at h = 0.5 mm: the four cells around it
+    assert (s.grids[0].coverage[9:11, 9:11] == 1).all() and (s.grids[1].coverage[9:11, 9:11] < 1).all()
+    assert (s.grids[0].coverage[9:11, 29:31] < 1).all()  # (15, 5): no attached via, its antipad stays
+    assert (s.grids[0].coverage[28:32, 18:22] == 0).all()  # the split stays
+
+
+def test_auto_h_floor():  # largest attached via r = 0.2 mm -> h >= 1.0 mm
+    c = cavity(box(0, 0, 50 * MM, 40 * MM))
+    ports = [port("C1", node("V0", 0, 10, 10, r=0.2 * MM)), port("C2", node("V1", 0, 20, 10, r=0.1 * MM))]
+    assert C0 / (10e9 * math.sqrt(4.3)) / 20 < 0.75 * MM  # lambda / 20 at 10 GHz, under the floor
+    assert auto_h([c], ports, 10e9) == pytest.approx(1.0 * MM, rel=1e-12)
+
+
+def test_auto_h_wavelength_and_neck():
+    """lambda / 20 in the worst cavity's dielectric; the narrowest neck / 3, the neck proxy 2 A / P (a long strip's
+    width), antipads (holes below 4 mm2) left out of it."""
+    c = cavity(box(0, 0, 50 * MM, 40 * MM))
+    low = cavity(box(0, 0, 50 * MM, 40 * MM), 1, "In2.Cu", "In3.Cu", eps_r=3.5)
+    small = [port("C1", node("V0", 0, 10, 10, r=0.1 * MM))]
+    assert auto_h([c, low], small, 1e9) == pytest.approx(C0 / (1e9 * math.sqrt(4.3)) / 20, rel=1e-12)
+    strip = cavity(box(0, 0, 50 * MM, 3 * MM), 1, "In2.Cu", "In3.Cu")
+    neck = 2 * (50 * 3) / (2 * (50 + 3)) * MM
+    assert auto_h([c, strip], small, 1e9) == pytest.approx(neck / 3, rel=1e-12)
+    holes = [Point((2 + 1.5 * k) * MM, 1.5 * MM).buffer(0.3 * MM).exterior.coords for k in range(30)]
+    holey = cavity(Polygon(box(0, 0, 50 * MM, 3 * MM).exterior.coords, holes), 1, "In2.Cu", "In3.Cu")
+    assert auto_h([c, holey], small, 1e9) == pytest.approx(neck / 3, rel=1e-12)
+    slot = cavity(box(0, 0, 50 * MM, 40 * MM).difference(box(5 * MM, 5 * MM, 45 * MM, 35 * MM)))  # a 5 mm frame
+    frame = 2 * (50 * 40 - 40 * 30) / (2 * (50 + 40) + 2 * (40 + 30)) * MM
+    assert auto_h([slot], small, 1e9) == pytest.approx(frame / 3, rel=1e-12)
+
+
+def test_incidence_and_stitch_coupling():
+    """Columns: the port nodes (port order), then the stitch nodes. Two ports on one (via, cavity) share its unknown
+    in two columns. A stitch adds s s^T / sum(plate_l) on its nodes' unknowns; port_plate_l is the port's, 0 on
+    stitch columns."""
+    sq = box(0, 0, 10 * MM, 10 * MM)
+    cavs = [cavity(sq), cavity(sq, 1, "In2.Cu", "In3.Cu"), cavity(sq, 2, "In3.Cu", "In4.Cu")]
+    p1 = port("C1", node("V0", 0, 2.2, 2.2), node("V1", 0, 7.7, 2.2), plate_l=[3e-12, 4e-12])
+    p2 = port("U1", node("V0", 0, 2.2, 2.2), plate_l=[3e-12])
+    s2 = Stitch("V9", (node("V9", 0, 5.1, 6.3, net="GND"), node("V9", 1, 5.1, 6.3, sign=-1, net="GND")), (5e-12,))
+    s3 = Stitch("V8", (node("V8", 0, 8.5, 8.5, net="GND"), node("V8", 1, 8.5, 8.5, sign=-1, net="GND"),
+                       node("V8", 2, 8.5, 8.5, net="GND")), (2e-12, 6e-12))
+    s = build_system(cavs, [p1, p2], [s2, s3], 1 * MM)
+    assert [(v.key, v.cavity) for v in s.vias] == [("V0", 0), ("V1", 0), ("V0", 0), ("V9", 0), ("V9", 1), ("V8", 0),
+                                                   ("V8", 1), ("V8", 2)]
+    assert list(s.port_of) == [0, 0, 1, -1, -1, -1, -1, -1]
+    assert list(s.port_plate_l) == [3e-12, 4e-12, 3e-12, 0, 0, 0, 0, 0]
+    u = s.node_of
+    assert len(u) == 7
+    assert u[("V0", 0)] == s.node_index[0][2, 2] and u[("V1", 0)] == s.node_index[0][2, 7]
+    assert u[("V9", 1)] == s.node_index[1][6, 5] and u[("V8", 2)] == s.node_index[2][8, 8]
+    b = s.b.toarray()
+    assert b.shape == (s.offsets[-1], 8) and (np.abs(b).sum(axis=0) == 1).all()
+    rows = [u[(v.key, v.cavity)] for v in s.vias]
+    assert [b[r, j] for j, r in enumerate(rows)] == [1, 1, 1, 1, -1, 1, -1, 1]
+    expected = np.zeros((s.offsets[-1],) * 2)
+    for st in (s2, s3):
+        at = [u[(n.key, n.cavity)] for n in st.nodes]
+        sign = np.array([n.sign for n in st.nodes], dtype=float)
+        expected[np.ix_(at, at)] += np.outer(sign, sign) / sum(st.plate_l)
+    assert np.array_equal(s.couplings.toarray(), expected)
+    assert s.couplings.nnz == 4 + 9 and s.notes == []
+
+
+def test_via_outside_overlap_attached_at_nearest_copper_or_dropped():
+    """h = 1 mm. A port via in a notch at the plate edge (its cell has no copper; copper 1.04 mm away) is attached
+    at the nearest copper cell, noted. A stitch via in the middle of a 3 x 3 mm split (no copper within 1.5 h) is
+    left out in both cavities, noted, with its coupling."""
+    shape = (box(0, 0, 20 * MM, 20 * MM).difference(box(18.5 * MM, 8.5 * MM, 20 * MM, 11.5 * MM))
+             .difference(box(8.5 * MM, 13.5 * MM, 11.5 * MM, 16.5 * MM)))
+    st = Stitch("V7", (node("V7", 0, 10, 15, net="GND"), node("V7", 1, 10, 15, sign=-1, net="GND")), (5e-12,))
+    s = build_system([cavity(shape), cavity(shape, 1, "In2.Cu", "In3.Cu")], [port("C1", node("V0", 0, 19.5, 10.2))],
+                     [st], 1 * MM)
+    assert s.grids[0].coverage[10, 19] == 0 and s.node_index[0][10, 18] >= 0
+    assert s.node_of == {("V0", 0): s.node_index[0][10, 18]}  # cell centre (18.5, 10.5) mm
+    assert [(v.key, v.cavity) for v in s.vias] == [("V0", 0)] and list(s.port_of) == [0]
+    assert s.b.shape == (s.offsets[-1], 1) and s.couplings.nnz == 0
+    assert "via V0 lies outside the In1.Cu/In2.Cu plane overlap: attached at the nearest copper" in s.notes
+    dropped = [n for n in s.notes if "V7" in n]
+    assert len(dropped) == 2 and all("not attached" in n for n in dropped)
+    assert any("In2.Cu/In3.Cu" in n for n in dropped)
+    assert all(n.severity == UNVALIDATED for n in s.notes) and len(s.notes) == 3
+
+
+def _decap(ref, x, y):  # 0402-like on F.Cu: VDD pad left, GND pad right, 1 mm apart, a via in each pad
+    return {"ref": ref, "kind": "decap", "at": (x * MM, y * MM), "pkg": "Capacitor_SMD:C_0402_1005Metric",
+            "value": "100n", "pins": [(-0.5 * MM, 0.0, "VDD", True), (0.5 * MM, 0.0, "GND", True)]}
+
+
+def test_port_plate_l_from_the_near_plate_antipad():
+    """plane_pair_board (GND In1, VDD In2): C1's VDD via at (19.5, 20) mm passes GND In1 (its near plate) in a 0.8 mm
+    square antipad, then enters the cavity. Its port_plate_l is mu0 t / (2 pi) ln(0.4 mm / r); the antipad is a hole
+    of the cavity, filled back (the via is attached)."""
+    x, y, a = 19.5 * MM, 20 * MM, 0.4 * MM
+    board = plane_pair_board(a=0.05, b=0.04, d=D, parts=[_decap("C1", 20, 20)])
+    gnd = Zone("GND", "In1.Cu", fill_around(x - a, y - a, x + a, y + a))
+    board = replace(board, zones=[gnd if z.net == "GND" else z for z in board.zones])
+    cavs, _ = find_cavities(board, "VDD", "GND")
+    assert cavs[0].area == pytest.approx(0.05 * 0.04 - (2 * a) ** 2, rel=1e-9)
+    ports, stitches, _ = find_ports(board, RailSpec("VDD", 1.0, "", []), cavs, ["C1"])
+    assert [(n.key, n.xy) for n in ports[0].nodes] == [("V0", pytest.approx((x, y)))] and stitches == []
+    s = build_system(cavs, ports, stitches, 1 * MM)
+    assert s.port_plate_l == pytest.approx([MU0 * T_CU / (2 * math.pi) * math.log(a / R_BARREL)], rel=1e-9)
+    assert cavity_area(s, 0) == pytest.approx(0.05 * 0.04, rel=1e-9)  # the antipad is filled back
+
+
+def test_ten_thousand_stitching_vias_sparse():  # 100 x 80 mm, 10 000 stitches: nnz <= 4 * 10_000, build < 5 s
+    """GND In1 / VDD In2 / GND In3: 10 000 GND stitches (125 x 80 at 0.8 x 1 mm pitch) through 0.6 mm square
+    antipads in the VDD plate, holes of both cavities, all filled back; h = 0.5 mm."""
+    xs, ys = np.meshgrid((np.arange(125) + 0.5) * 0.8 * MM, (np.arange(80) + 0.5) * MM)
+    pts = np.c_[xs.ravel(), ys.ravel()]
+    a = 0.3 * MM
+    shape = Polygon([(0, 0), (100 * MM, 0), (100 * MM, 80 * MM), (0, 80 * MM)],
+                    [[(x - a, y - a), (x + a, y - a), (x + a, y + a), (x - a, y + a)] for x, y in pts])
+    cavs = [cavity(shape), cavity(shape, 1, "In2.Cu", "In3.Cu")]
+    stitches = [Stitch(f"V{k}", (ViaNode(f"V{k}", "GND", 0, (x, y), R_BARREL, 1),
+                                 ViaNode(f"V{k}", "GND", 1, (x, y), R_BARREL, -1)), (5e-12,))
+                for k, (x, y) in enumerate(pts)]
+    t0 = time.perf_counter()
+    s = build_system(cavs, [], stitches, 0.5 * MM)
+    elapsed = time.perf_counter() - t0
+    assert s.couplings.nnz <= 4 * 10_000
+    assert elapsed < 5.0
+    assert len(s.vias) == 20_000 and s.b.nnz == 20_000 and s.notes == []
+    assert cavity_area(s, 0) == pytest.approx(100 * MM * 80 * MM, rel=1e-9)  # every antipad filled back
+    c = s.couplings
+    assert abs(c - c.T).max() == 0
+    x = np.random.default_rng(0).standard_normal(c.shape[0])
+    assert x @ (c @ x) >= 0

@@ -45,6 +45,10 @@ from the via centre to that plate's fill (the antipad around the via), r + ANTIP
 the barrel. Between two cavities that share no plate it is the sum over both inner plates (the barrel through the
 dielectric between them is in neither cavity, not modelled).
 
+Port.plate_l (§4.3): per port node, the same term for its barrel through the near plate of its cavity (the plate on
+the mounting side, which the via passes in its antipad before it enters the cavity); it is in series with the node's
+branch.
+
 Units: m, H.
 """
 
@@ -86,6 +90,7 @@ class Port:
     xy: tuple[float, float]  # centroid of its rail pads, m
     layer: str  # mounting layer
     nodes: tuple[ViaNode, ...]  # its vias where they enter their first cavity (cavity order; per pad, nearest first)
+    plate_l: tuple[float, ...]  # per node: its barrel through the cavity's near plate, H (module docstring)
     notes: tuple[str, ...]  # why it has no node, if so
 
 
@@ -155,11 +160,13 @@ def _port(board: Board, net: str, ref_net: str, ref: str, kind: str, cavities: l
     fp = next((f for f in board.footprints if f.ref == ref), None)
     side = fp.layer if fp is not None and any(fp.layer in p.layers for p in pads) else rail[0].layers[0]
     nodes: list[ViaNode] = []
+    plate_l: list[float] = []
     found = False
     plates = _plates(cavities, net, ref_net)
     for c in cavities:
         far = _far_plate(st, c, side)
         far_net = _plate_net(c, far, net, ref_net)
+        near = c.upper if far == c.lower else c.lower
         lo, hi = sorted((st.index(side), st.index(far)))
         # plates of far_net from the mounting layer (included) up to the far plate: a via connected to one enters there
         before = [layer for layer in plates[far_net] if lo <= st.index(layer) <= hi and layer != far]
@@ -180,6 +187,7 @@ def _port(board: Board, net: str, ref_net: str, ref: str, kind: str, cavities: l
                     continue
                 seen.add(key)
                 nodes.append(ViaNode(key, far_net, c.index, (float(x), float(y)), r, 1))
+                plate_l.append(_plate_segment_l(st, copper, near, _plate_net(c, near, net, ref_net), (x, y), r))
     note = None
     if not nodes:
         if found:
@@ -189,7 +197,16 @@ def _port(board: Board, net: str, ref_net: str, ref: str, kind: str, cavities: l
             text = (f"{ref} ({kind}) is not locally connected: no via from its pads reaches a {net}/{ref_net} "
                     "cavity within 10 mm")
         note = Note(text, severity)
-    return Port(ref, kind, ref, xy, side, tuple(nodes), (note,) if note else ()), note
+    return Port(ref, kind, ref, xy, side, tuple(nodes), tuple(plate_l), (note,) if note else ()), note
+
+
+def _plate_segment_l(st: Stackup, copper: _Copper, layer: str, pnet: str, xy: tuple[float, float], r: float) -> float:
+    """Inductance of a barrel of radius r at xy through the thickness of the plate on `layer` (the fill of pnet),
+    mu0 t / (2 pi) ln(r_antipad / r): r_antipad the distance to the fill, r + ANTIPAD_FALLBACK_M where it reaches the
+    barrel."""
+    d = float(copper.to_fill(layer, pnet, xy)[0])
+    r_antipad = d if d > r else r + ANTIPAD_FALLBACK_M
+    return MU0 * st.layer(layer).thickness / (2 * math.pi) * math.log(r_antipad / r)
 
 
 def _segment_l(st: Stackup, copper: _Copper, a: Cavity, b: Cavity, net: str, ref_net: str,
@@ -198,12 +215,7 @@ def _segment_l(st: Stackup, copper: _Copper, a: Cavity, b: Cavity, net: str, ref
     the plate they share, or of both inner plates when they share none."""
     plates = {a.lower: _plate_net(a, a.lower, net, ref_net)}
     plates.setdefault(b.upper, _plate_net(b, b.upper, net, ref_net))
-    total = 0.0
-    for layer, pnet in plates.items():
-        d = float(copper.to_fill(layer, pnet, xy)[0])
-        r_antipad = d if d > r else r + ANTIPAD_FALLBACK_M
-        total += MU0 * st.layer(layer).thickness / (2 * math.pi) * math.log(r_antipad / r)
-    return total
+    return sum(_plate_segment_l(st, copper, layer, pnet, xy, r) for layer, pnet in plates.items())
 
 
 def _stitches(board: Board, net: str, ref_net: str, cavities: list[Cavity], copper: _Copper) -> list[Stitch]:
