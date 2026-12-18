@@ -1,7 +1,7 @@
 # EM Solver: design for milestone 1 (PDN sign-off)
 
 Status: platform decided (A + KiCad bridge), M1 = PDN sign-off · 2026-12-12
-UI reference: [clickable mockup](https://claude.ai/artifact/CshtDocw2j7tPxTYk9hdEC), approved by Daniel ("Love it")
+UI reference: the clickable mockup approved by Daniel ("Love it")
 
 ## 1. Intent
 

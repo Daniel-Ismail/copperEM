@@ -9,6 +9,7 @@ Method reference: docs/rpc.md.
 from __future__ import annotations
 
 import base64
+import itertools
 from dataclasses import replace
 import math
 import os
@@ -16,7 +17,8 @@ import threading
 import traceback
 import uuid
 from collections import OrderedDict
-from concurrent.futures import Future, ThreadPoolExecutor
+from dataclasses import dataclass
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, TextIO
@@ -29,29 +31,37 @@ from shapely.ops import unary_union
 from . import __version__
 from .classify import classify
 from .dc import DcSetupError
-from .findings import Finding, dc_findings, pdn_findings, segment_limits_a
+from .findings import (RAIL_RETURN, Finding, band_note, budget_mode, budget_passed, dc_findings, gnd_combined_findings,
+                       load_totals, pdn_findings, segment_limits_a)
 from .arcs import arc_points
 from .geometry import layer_copper, pad_polygon
 from .io.kicad import KicadFormatError, load_kicad_pcb
 from .jsonrpc import INTERNAL, INVALID_PARAMS, Endpoint, RpcError, need as _need
 from .model import Board, Pad
 from .stackup_compare import compare_stackup
-from .notes import UNVALIDATED, Note, concerns, note_dict
-from .pdn import detect_decaps, run_pdn
+from .notes import UNVALIDATED, Note, concerns, note_dict, severity_of
+from .pdn import run_pdn
+from .pdn.decap_detect import mount_dicts
+from .pdn.mounting import mount_l_validated
 from .pdn.planemap import current_shares, element_impedances, plane_map
-from .pipeline import DEFAULT_VRM, apply_decap_overrides, check_spec, rail_of
+from .pipeline import check_spec, pdn_models, rail_of
 from .report import assess, render_report
 from .project import (ProjectError, RailSpec, board_ref, load_project, project_to_dict, rail_spec_from_dict,
                       save_project)
-from .dc.run import run_dc
-from .pdn import Decap, Vrm
+from .dc.combined import combine_returns, compact
+from .dc.return_net import ReturnResult, run_return
+from .dc.run import DcResult, run_dc
+from .pdn import Decap
 from .pdn.run import PdnResult
 
 SETUP_ERROR = 1001
 FILE_ERROR = 1002
 RESULT_GONE = 1004
+SCENE_TOO_LARGE = 1006
 MM = 1e3
 KEEP_RESULTS = 2  # completed DC jobs kept, most recently finished or fetched; running jobs are always kept
+RETURN_SNAPS = 6  # kept GND returns per open board (least recently used rail dropped; tens of MB each)
+KEEP_TRANSIENT = 2  # finished, never-fetched transient DC jobs kept (oldest dropped)
 PLANEMAP_N, PLANEMAP_N_MAX = 96, 1024  # pdn.planemap cells across the plane's longer side: default, largest
 
 
@@ -101,10 +111,11 @@ def _footprints_mm(b: Board) -> list[dict]:
     return out
 
 
-def _rings_mm(geoms: dict[str, Any]) -> dict[str, list[dict]]:
+def _rings_mm(geoms: dict[str, Any], decimals: int | None = None) -> dict[str, list[dict]]:
     """Each net's polygons as {outer, holes} rings in mm without the closing duplicate point; nets with no copper are
     left out. One vectorised coordinate fetch for the whole layer: numpy multiplies each float64 exactly as `x * MM`
-    does, so the numbers equal a Python loop over every point, which was most of board.geometry's time on large boards."""
+    does, so the numbers equal a Python loop over every point, which was most of board.geometry's time on large boards.
+    decimals: round the mm values to this many decimals (view3d.scene: 6, i.e. 1 nm); None keeps them as they are."""
     nets = list(geoms)
     if not nets:
         return {}
@@ -115,6 +126,8 @@ def _rings_mm(geoms: dict[str, Any]) -> dict[str, list[dict]]:
     parts, part_net = parts[keep], part_net[keep]
     rings, ring_part = shapely.get_rings(parts, return_index=True)
     xy = get_coordinates(rings) * MM
+    if decimals is not None:
+        xy = np.round(xy, decimals)
     counts = shapely.get_num_coordinates(rings).tolist()
     out: dict[str, list[dict]] = {}
     start, poly = 0, None
@@ -129,6 +142,39 @@ def _rings_mm(geoms: dict[str, Any]) -> dict[str, list[dict]]:
     return out
 
 
+class _ReturnAborted(Exception):
+    """Raised in the return's progress callback once the rail solve of its job has failed."""
+
+
+@dataclass
+class _DcJob:
+    """A finished DC job: the rail result and its GND return, solved beside it in the same job."""
+    dc: DcResult
+    findings: list[dict]
+    limits: list[float | None]  # per rail via segment
+    notes: list[Note]
+    ret: ReturnResult | None
+    return_error: str | None  # why the return was not solved (None when it was)
+    ret_limits: list[float | None]  # per return via segment
+    ret_notes: list[Note]  # the return's own notes beyond its solve's warnings (e.g. via limits unavailable)
+    budget_mode: str  # "rail" | "rail+return"
+    load_total_v: dict[str, float] | None  # rail drop + own GND rise per load (switch on, return solved)
+    passed: bool | None  # the budget check of budget_mode
+    rail_notes: list[dict]  # the board's unvalidated input notes that count against this rail (_rail_notes)
+
+
+@dataclass
+class _ReturnSnap:
+    """The latest DC job's return of one rail on one open board, kept outside the KEEP_RESULTS cache for
+    dc.gnd_combined (compact: see dc.combined.compact). At most RETURN_SNAPS per board, least recently used (kept
+    or combined) dropped first; all dropped by board.close."""
+    job_id: str
+    seq: int  # submission order of the job: a later job of the rail replaces this one
+    settings: dict
+    ret: ReturnResult | None
+    return_error: str | None
+
+
 class Server(Endpoint):
     def __init__(self, out: TextIO):
         super().__init__(out, workers=4, json_default=_json_default)  # self.pool: requests
@@ -137,9 +183,17 @@ class Server(Endpoint):
         self.boards_lock = threading.Lock()
         self.jobs: OrderedDict[str, Future] = OrderedDict()  # least recently finished or fetched first
         self.job_meta: dict[str, tuple[str, dict]] = {}  # job_id -> (board_id, rail settings); lives and dies with the job
-        self.gone: set[str] = set()  # ids of evicted jobs (a few bytes each), to tell them from typos
+        self.gone: dict[str, str] = {}  # evicted job id -> its rail net (a few bytes each), to tell them from typos
+        self.job_seq: dict[str, int] = {}  # job_id -> submission order; lives and dies with the job
+        self.seq = itertools.count()
+        # (board_id, rail net) -> the latest job's return, for dc.gnd_combined; only for open boards (boards_lock)
+        self.returns: OrderedDict[tuple[str, str], _ReturnSnap] = OrderedDict()  # least recently used first
+        # transient DC jobs (dc.run transient: true): served once by dc.result, never kept (no KEEP_RESULTS slot, no
+        # kept return), so a read-only comparison cannot evict the results the app holds
+        self.transient: OrderedDict[str, Future] = OrderedDict()  # oldest first; KEEP_TRANSIENT finished ones
         self.jobs_lock = threading.Lock()
         self.job_pool = ThreadPoolExecutor(max_workers=2)  # long solves: separate, so waits cannot starve them
+        self.return_pool = ThreadPoolExecutor(max_workers=2)  # each DC job's return solve, beside its rail solve
 
     def classify_error(self, e: Exception) -> tuple[int, str]:
         return _classify_error(e)
@@ -183,6 +237,8 @@ class Server(Endpoint):
             closed = self.boards.pop(bid, None) is not None
             if closed:
                 self.closed.add(bid)
+            for key in [k for k in self.returns if k[0] == bid]:
+                del self.returns[key]
         return {"closed": closed}
 
     def m_project_open(self, params: dict) -> dict:
@@ -190,7 +246,7 @@ class Server(Endpoint):
         p = load_project(path)
         d = project_to_dict(p)
         return {"path": str(p.path), "board": self._open_board(str(p.board_path)), "board_path": str(p.board_path),
-                "rails": d["rails"], "overrides": d["overrides"]}
+                "rails": d["rails"], "overrides": d["overrides"], "view3d": d["view3d"]}
 
     def m_project_save(self, params: dict) -> dict:
         path = Path(_need(params, "path"))
@@ -199,7 +255,8 @@ class Server(Endpoint):
             # The format: the board path is relative to the project file, with forward slashes (movable, shareable
             # between Windows and Linux); absolute only when there is no relative path (another Windows drive).
             board = board_ref(Path(board), path.resolve().parent) if Path(board).is_absolute() else Path(board).as_posix()
-        sha = save_project(path, board, _need(params, "rails", list), params.get("overrides") or {})
+        sha = save_project(path, board, _need(params, "rails", list), params.get("overrides") or {},
+                           params.get("view3d"))
         return {"path": str(path), "sha256": sha}
 
     def _open_board(self, path: str, live: bool = False) -> dict:
@@ -261,31 +318,66 @@ class Server(Endpoint):
     def m_dc_run(self, params: dict) -> dict:
         b = self.board(params)
         spec = self.spec(b, params)  # setup errors come back on this call, not later
+        transient = params.get("transient", False)
+        if not isinstance(transient, bool):
+            raise RpcError(INVALID_PARAMS, "parameter 'transient' must be a boolean")
         job_id = uuid.uuid4().hex[:12]
+        board_id, seq = params["board_id"], next(self.seq)
         rail_notes = _rail_notes(b, spec)
 
         def work():
-            def progress(p):
-                self.notify("dc.progress", {"job_id": job_id, **p})
-            r = run_dc(b, rail_of(spec), budget_v=spec.voltage * spec.budget_pct / 100, progress=progress)
-            # board and spec are not kept; a failure here must not lose the completed solve
-            notes = []
+            def progress(phase):
+                return lambda p: self.notify("dc.progress", {"job_id": job_id, **p, "phase": phase})
+            # The return is always solved (the 3D view shows it; it is in the budget only with gnd_in_budget), in its
+            # own thread beside the rail: the solvers spend most of their time outside the GIL, so the job takes about
+            # the longer of the two solves instead of their sum (spec 6.1: at most 2x the rail alone).
+            abort = threading.Event()
+            report_return = progress("return")
+
+            def return_progress(p):
+                if abort.is_set():  # the rail failed: stop the return at its next step instead of orphaning it
+                    raise _ReturnAborted()
+                report_return(p)
+            ret_fut = self.return_pool.submit(run_return, b, spec, None, return_progress)
             try:
-                limits = segment_limits_a(b, [v.name for v in r.solution.vias])
+                r = run_dc(b, rail_of(spec), budget_v=spec.voltage * spec.budget_pct / 100, progress=progress("rail"))
+            except BaseException:
+                abort.set()
+                ret_fut.cancel()
+                wait([ret_fut])  # the job ends only once its return thread has stopped
+                raise
+            # board and spec are not kept; a failure from here on must not lose the completed solve
+            try:
+                ret, return_error = ret_fut.result()
             except Exception as e:
-                limits = [None] * len(r.solution.vias)
-                notes.append(_findings_unavailable(e))
+                ret, return_error = None, f"{type(e).__name__}: {e}"
+            notes, ret_notes = [], []
+            limits = _limits(b, r.solution.vias, notes)
+            ret_limits = _limits(b, ret.dc.solution.vias, ret_notes, f"{ret.net} return: ") if ret else []
             try:
-                findings = [_with_items(b, f) for f in dc_findings(b, spec, r)]
+                findings = [_with_items(b, f) for f in dc_findings(b, spec, r, ret)]
             except Exception as e:
                 findings = []
                 notes.append(_findings_unavailable(e))
-            return r, findings, limits, list(dict.fromkeys(notes)), rail_notes
+            mode, totals = budget_mode(spec), load_totals(spec, r, ret)
+            if (n := band_note(spec, r, totals)) is not None:
+                notes.append(n)
+            if not transient:  # a transient job never replaces the rail's kept return
+                self._keep_return(board_id, _ReturnSnap(job_id, seq, spec.settings(), compact(ret) if ret else None,
+                                                        return_error))
+            return _DcJob(r, findings, limits, list(dict.fromkeys(notes)), ret, return_error, ret_limits, ret_notes,
+                          mode, totals, budget_passed(r, mode, totals), rail_notes)
 
         fut = self.job_pool.submit(work)
+        if transient:
+            with self.jobs_lock:
+                self.transient[job_id] = fut
+            fut.add_done_callback(lambda _: self._bound_transient())  # after registering: may run right here
+            return {"job_id": job_id}
         with self.jobs_lock:
             self.jobs[job_id] = fut
-            self.job_meta[job_id] = (params["board_id"], spec.settings())
+            self.job_meta[job_id] = (board_id, spec.settings())
+            self.job_seq[job_id] = seq
         fut.add_done_callback(lambda _: self._used(job_id))  # after registering: may run right here
         return {"job_id": job_id}
 
@@ -298,39 +390,163 @@ class Server(Endpoint):
             done = [j for j, f in self.jobs.items() if f.done()]
             for j in done[:max(0, len(done) - KEEP_RESULTS)]:
                 del self.jobs[j]
-                self.job_meta.pop(j, None)
-                self.gone.add(j)
+                meta = self.job_meta.pop(j, None)
+                self.job_seq.pop(j, None)
+                self.gone[j] = meta[1].get("net", "") if meta else ""
+
+    def _bound_transient(self) -> None:
+        """Drop the oldest finished transient jobs beyond KEEP_TRANSIENT (the app fetches each right after dc.run,
+        so these were never fetched); a later fetch answers 1004."""
+        with self.jobs_lock:
+            done = [j for j, f in self.transient.items() if f.done()]
+            for j in done[:max(0, len(done) - KEEP_TRANSIENT)]:
+                del self.transient[j]
+                self.gone[j] = ""
 
     def m_dc_result(self, params: dict) -> dict:
         job_id = _need(params, "job_id")
         with self.jobs_lock:
             fut = self.jobs.get(job_id)
+            one_shot = fut is None and job_id in self.transient
+            if one_shot:
+                fut = self.transient[job_id]
             if fut is None and job_id in self.gone:
                 raise RpcError(RESULT_GONE, f"job {job_id!r}: result no longer available; run again")
         if fut is None:
             raise RpcError(INVALID_PARAMS, f"unknown job_id {job_id!r}")
-        r, findings, limits, notes, rail_notes = fut.result()
-        self._used(job_id)
+        if one_shot:
+            try:
+                job: _DcJob = fut.result()
+            finally:  # served once (or failed): dropped, later fetches answer 1004
+                with self.jobs_lock:
+                    if self.transient.pop(job_id, None) is not None:
+                        self.gone[job_id] = ""
+        else:
+            job = fut.result()
+            self._used(job_id)
+        r, findings, limits = job.dc, job.findings, job.limits
         s = r.solution
         g = s.grids[0]
-        return {"converged": r.converged, "delta": r.delta if math.isfinite(r.delta) else None, "h_mm": r.h_used * MM, "max_drop_v": s.max_drop,
-                "band_v": list(r.band), "budget_v": r.budget_v, "passed": r.passed, "load_drops": s.load_drops,
+        return {"converged": r.converged, "delta": _finite(r.delta), "h_mm": r.h_used * MM, "max_drop_v": s.max_drop,
+                "band_v": list(r.band), "budget_v": r.budget_v, "passed": job.passed, "load_drops": s.load_drops,
                 "pad_drops": s.pad_drops,
-                "grid": {"x0_mm": g.x0 * MM, "y0_mm": g.y0 * MM, "h_mm": g.h * MM, "nx": g.nx, "ny": g.ny,
-                         "layers": [x.layer for x in s.grids]},
+                "grid": _grid(s),
                 "drop_mv": [_b64(s.drop_map(i) * 1e3) for i in range(len(s.grids))],
                 "j_a_per_mm": [_b64(j * 1e-3) for j in s.j],
-                "warnings": rail_notes + [note_dict(w) for w in r.warnings] + [note_dict(w) for w in notes],
+                "warnings": _job_warnings(job),
                 "via_current_max_a": s.via_current_max,
-                "vias": [{"name": v.name, "at_mm": [v.x * MM, v.y * MM], "net": v.net, "from_layer": v.from_layer,
-                          "to_layer": v.to_layer, "current_a": v.current, "connected": v.connected, "limit_a": lim, "uuid": v.uuid}
-                         for v, lim in zip(s.vias, limits)],
+                "vias": _vias(s.vias, limits),
+                "findings": findings,
+                "return": _return(job.ret, job.ret_limits, job.ret_notes) if job.ret else None,
+                "return_error": job.return_error,
+                "budget_mode": job.budget_mode,
+                "load_total_v": job.load_total_v}
+
+    def _kept_job(self, job_id: str) -> tuple[Future, tuple[str, dict]]:
+        """The future and (board_id, rail settings) of a kept DC job: 1004 if it was evicted, -32602 if unknown."""
+        with self.jobs_lock:
+            fut = self.jobs.get(job_id)
+            meta = self.job_meta.get(job_id)
+            if fut is None and job_id in self.gone:
+                raise RpcError(RESULT_GONE, f"job {job_id!r}: result no longer available; run again")
+        if fut is None or meta is None:
+            raise RpcError(INVALID_PARAMS, f"unknown job_id {job_id!r}")
+        return fut, meta
+
+    def _keep_return(self, board_id: str, snap: _ReturnSnap) -> None:
+        """Keep `snap` as its rail's latest return on `board_id`, unless the board was closed or a later job of the
+        rail already finished."""
+        with self.boards_lock:
+            if board_id not in self.boards:
+                return
+            key = (board_id, snap.settings["net"])
+            cur = self.returns.get(key)
+            if cur is None or cur.seq < snap.seq:
+                self.returns[key] = snap
+                self.returns.move_to_end(key)
+                self._cap_returns(board_id)
+
+    def _cap_returns(self, board_id: str) -> None:
+        """Drop `board_id`'s least recently used kept returns beyond RETURN_SNAPS (boards_lock held). A dropped
+        rail's job is then "result evicted" in dc.gnd_combined (once its full result is gone too)."""
+        keys = [k for k in self.returns if k[0] == board_id]
+        for k in keys[:max(0, len(keys) - RETURN_SNAPS)]:
+            del self.returns[k]
+
+    def m_dc_gnd_combined(self, params: dict) -> dict:
+        """Combined GND rise of the returns of several DC jobs (information only, never in a verdict). A job is read
+        from the kept results while it is there, else from its rail's latest return (kept per open board)."""
+        b = self.board(params)
+        bid = params["board_id"]
+        job_ids = _need(params, "job_ids", list)
+        if not all(isinstance(j, str) for j in job_ids):
+            raise RpcError(INVALID_PARAMS, "parameter 'job_ids' must hold strings")
+        cands: list[tuple[str, _ReturnSnap, str]] = []  # (job_id, its return, its board) in input order
+        skipped: list[dict] = []
+        for job_id in dict.fromkeys(job_ids):
+            with self.jobs_lock:
+                fut, meta, seq = self.jobs.get(job_id), self.job_meta.get(job_id), self.job_seq.get(job_id)
+                gone_rail = self.gone.get(job_id)
+            if fut is not None and meta is not None:
+                try:
+                    job: _DcJob = fut.result()
+                except Exception as e:  # noqa: BLE001 - a failed job is named, the others still combine
+                    skipped.append({"rail": meta[1].get("net", job_id), "reason": f"DC job failed: {e}"})
+                    continue
+                cands.append((job_id, _ReturnSnap(job_id, seq, meta[1], job.ret, job.return_error), meta[0]))
+                continue
+            with self.boards_lock:
+                hit = next(((k[0], v) for k, v in self.returns.items() if v.job_id == job_id), None)
+            if hit is not None:
+                cands.append((job_id, hit[1], hit[0]))
+            elif gone_rail is not None:
+                skipped.append({"rail": gone_rail or job_id, "reason": "result evicted: run DC again"})
+            else:
+                skipped.append({"rail": job_id, "reason": "unknown job id"})
+        latest: dict[str, int] = {}  # rail net -> seq of its most recent job given (this board)
+        for _, snap, board_id in cands:
+            if board_id == bid:
+                latest[snap.settings["net"]] = max(latest.get(snap.settings["net"], -1), snap.seq)
+        picked: list[_ReturnSnap] = []
+        for job_id, snap, board_id in cands:
+            st, rail = snap.settings, snap.settings["net"]
+            if board_id != bid:
+                skipped.append({"rail": rail, "reason": "the job belongs to another board"})
+            elif snap.seq != latest[rail]:
+                skipped.append({"rail": rail, "reason": "superseded by a more recent job of this rail"})
+            elif snap.ret is None:
+                skipped.append({"rail": rail, "reason": f"no GND return result: {snap.return_error or 'not solved'}"})
+            elif picked and snap.ret.net != picked[0].ret.net:
+                skipped.append({"rail": rail, "reason": f"returns through '{snap.ret.net}', not '{picked[0].ret.net}': "
+                                                        "rails on different reference nets are not combined"})
+            elif picked and st["temp_c"] != picked[0].settings["temp_c"]:
+                skipped.append({"rail": rail, "reason": "solved at a different copper temperature than the first job"})
+            else:
+                picked.append(snap)
+        if not picked:
+            return {"included": [], "skipped": skipped, "load_rise_v": {}, "grid": None, "j_a_per_mm": [],
+                    "rise_mv": [], "ref_part": None, "vias": [], "findings": []}
+        with self.boards_lock:  # a combined rail counts as used: its kept return moves to the back of the LRU
+            for p in picked:
+                key = (bid, p.settings["net"])
+                if key in self.returns and self.returns[key].job_id == p.job_id:
+                    self.returns.move_to_end(key)
+        comb = combine_returns({p.settings["net"]: p.ret for p in picked}, b)
+        budgets = [{"rail": p.settings["net"], "budget_v": p.settings["voltage"] * p.settings["budget_pct"] / 100,
+                    "loads": list(p.ret.load_rise_v)} for p in picked]
+        findings = [_with_items(b, f) for f in gnd_combined_findings(b, picked[0].ret.net, budgets, comb.load_rise_v,
+                                                                 comb.included, skipped)]
+        return {"included": comb.included, "skipped": skipped, "load_rise_v": comb.load_rise_v, "grid": _grid(comb),
+                "j_a_per_mm": [_b64(j * 1e-3) for j in comb.j],
+                "rise_mv": [_b64(r * 1e3) for r in comb.rise], "ref_part": comb.ref_part,
+                "vias": [{"name": v.name, "from_layer": v.from_layer, "to_layer": v.to_layer, "current_a": v.current,
+                          "connected": v.connected} for v in comb.vias],
                 "findings": findings}
 
     def _pdn(self, b: Board, spec: RailSpec) -> tuple[PdnResult, list[Decap]]:
-        decaps, vrm = _pdn_models(b, spec)
+        decaps, vrm, mounts, mount_warnings = pdn_models(b, spec)
         r = run_pdn(b, spec.net, spec.ref_net, spec.port_ref, decaps, vrm, spec.voltage, spec.ripple_pct / 100,
-                    spec.load_step_a, spec.fmax_hz)
+                    spec.load_step_a, spec.fmax_hz, mounts=mounts, mount_warnings=mount_warnings)
         return r, decaps
 
     def m_pdn_run(self, params: dict) -> dict:
@@ -346,7 +562,8 @@ class Server(Endpoint):
                 "warnings": _rail_notes(b, spec) + [note_dict(w) for w in r.warnings] + [note_dict(w) for w in notes],
                 "decaps": [{"name": d.name, "n": d.n, "c": d.c, "esr": d.esr, "esl": d.esl, "derate": d.derate,
                             "source": d.source, "confirmed": d.confirmed, "unconfirmed_fields": list(d.unconfirmed_fields),
-                            "refs": list(d.refs)} for d in decaps],
+                            "refs": list(d.refs), "esl_body": d.esl_body, "mounts": list(d.mounts)} for d in decaps],
+                "mounts": r.mounts, "mount_validated": list(r.mount_validated or mount_l_validated()),
                 "share": {k: np.abs(v).tolist() for k, v in current_shares(r.f, r.decaps, r.vrm, r.plane).items()},
                 "z_elem": {k: np.abs(v).tolist() for k, v in element_impedances(r.f, r.decaps, r.vrm, r.plane).items()},
                 "findings": findings}
@@ -357,14 +574,7 @@ class Server(Endpoint):
         spec = self.spec(b, params)
         path = _need(params, "path")
         job_id = _need(params, "dc_job_id")
-        with self.jobs_lock:
-            fut = self.jobs.get(job_id)
-            meta = self.job_meta.get(job_id)
-            if fut is None and job_id in self.gone:
-                raise RpcError(RESULT_GONE, f"job {job_id!r}: result no longer available; run again")
-        if fut is None or meta is None:
-            raise RpcError(INVALID_PARAMS, f"unknown job_id {job_id!r}")
-        job_board, job_settings = meta
+        fut, (job_board, job_settings) = self._kept_job(job_id)
         mine = spec.settings()
         if job_board != params["board_id"]:
             raise RpcError(INVALID_PARAMS, f"dc_job_id {job_id!r} was solved on board {job_board!r}, not {params['board_id']!r}")
@@ -372,7 +582,8 @@ class Server(Endpoint):
         if diff:
             raise RpcError(INVALID_PARAMS, f"dc_job_id {job_id!r} was solved for a different rail: "
                                            f"{', '.join(diff)} differ; pass the rail that produced the job")
-        dc = fut.result()[0]
+        job: _DcJob = fut.result()
+        dc, ret = job.dc, {"ret": job.ret, "return_error": job.return_error}
         self._used(job_id)
         pdn, _ = self._pdn(b, spec)
         name = params.get("project_name")
@@ -380,8 +591,9 @@ class Server(Endpoint):
         overrides = params.get("overrides") or {}
         if not isinstance(overrides, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in overrides.items()):
             raise RpcError(INVALID_PARAMS, "parameter 'overrides' must map net names to class names")
-        html = render_report(b, name, spec, dc, pdn, datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), overrides)
-        findings, _, word, _ = assess(b, spec, dc, pdn, overrides)
+        html = render_report(b, name, spec, dc, pdn, datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), overrides,
+                             **ret)
+        findings, _, word, _ = assess(b, spec, dc, pdn, overrides, **ret)
         out = Path(path)
         tmp = out.with_name(out.name + ".tmp")
         try:
@@ -397,6 +609,43 @@ class Server(Endpoint):
                 pass  # e.g. the directory never existed; keep the original error
         return {"path": str(path), "verdict": word, "warn_findings": sum(1 for f in findings if f.severity == "warn")}
 
+    def m_view3d_scene(self, params: dict) -> dict:
+        """The focused 3D scene of a rail (docs/rpc.md, view3d.scene): its and its reference net's copper, vias and
+        decaps in a region, coloured by the kept DC job `dc_job_id` when given."""
+        from . import view3d  # view3d uses this module's encoders
+
+        b = self.board(params)
+        spec = self.spec(b, params)
+        region = _region_m(params.get("region_mm"))
+        job_id = params.get("dc_job_id")
+        dc = ret = status = None
+        if job_id is not None:
+            if not isinstance(job_id, str):
+                raise RpcError(INVALID_PARAMS, "parameter 'dc_job_id' has the wrong type")
+            fut, (job_board, job_settings) = self._kept_job(job_id)
+            if job_board != params["board_id"]:
+                raise RpcError(INVALID_PARAMS, f"dc_job_id {job_id!r} was solved on board {job_board!r}, "
+                                               f"not {params['board_id']!r}")
+            diff = [k for k in ("net", "ref_net") if job_settings.get(k) != getattr(spec, k)]
+            if diff:
+                raise RpcError(INVALID_PARAMS, f"dc_job_id {job_id!r} was solved for a different rail: "
+                                               f"{', '.join(diff)} differ")
+            job: _DcJob = fut.result()
+            self._used(job_id)
+            dc, ret, status = job.dc, job.ret, _dc_status(job)
+        decaps, _, mounts, _ = pdn_models(b, spec)
+        if mounts is None:  # switch off: the loops are still computed for display, none used by the PDN (ruling P3)
+            mounts = mount_dicts(b, spec.net, spec.ref_net, decaps)
+        scene = view3d.build_scene(b, spec, dc, ret, mounts, region)
+        scene["findings"] = [_add_items(b, f) for f in scene["findings"]]  # KiCad uuids, as dc.result's findings
+        scene["dc_status"] = status
+        scene["stale_keys"] = {"dc_job_id": job_id}
+        n, cap = view3d.encoded_size(scene), view3d.SCENE_CAP_BYTES
+        if n > cap:
+            raise RpcError(SCENE_TOO_LARGE, f"scene is {math.ceil(n / 1e4) / 100:.2f} MB, over the {cap / 1e6:g} MB limit: pick a "
+                                            "smaller region")
+        return scene
+
     def m_pdn_planemap(self, params: dict) -> dict:
         b = self.board(params)
         f = _need(params, "f_hz", (int, float))
@@ -406,16 +655,92 @@ class Server(Endpoint):
         if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= PLANEMAP_N_MAX:
             raise RpcError(INVALID_PARAMS, f"parameter 'n' must be an integer from 1 to {PLANEMAP_N_MAX}")
         spec = self.spec(b, params)
-        decaps, vrm = _pdn_models(b, spec)
+        decaps, vrm, _, _ = pdn_models(b, spec)
         m = plane_map(b, spec, decaps, vrm, float(f), n)
         return {"f_hz": float(f), "x0_mm": m.x0_mm, "y0_mm": m.y0_mm, "h_mm": m.h_mm, "nx": m.nx, "ny": m.ny,
                 "z_ohm": _b64(m.z_ohm), "port_mm": list(m.port_mm), "z_port_ohm": m.z_port_ohm}
 
 
-def _pdn_models(b: Board, spec: RailSpec) -> tuple[list[Decap], Vrm]:
-    """The rail's decap groups (detected, with the project's overrides) and VRM model."""
-    decaps = apply_decap_overrides(detect_decaps(b, spec.net, spec.ref_net), spec.decap_overrides)
-    return decaps, (Vrm(*spec.vrm) if spec.vrm else DEFAULT_VRM)
+def _region_m(v) -> tuple[float, float, float, float] | None:
+    """view3d.scene's region_mm ([x0, y0, x1, y1], mm, x0 <= x1 and y0 <= y1: zero area is an empty region, not an
+    error) in metres; None when not given."""
+    if v is None:
+        return None
+    if (not isinstance(v, list) or len(v) != 4
+            or not all(isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x) for x in v)):
+        raise RpcError(INVALID_PARAMS, "parameter 'region_mm' must be [x0, y0, x1, y1]: four finite numbers in mm")
+    x0, y0, x1, y1 = (float(x) for x in v)
+    if not (x0 <= x1 and y0 <= y1):
+        raise RpcError(INVALID_PARAMS, f"parameter 'region_mm' must have x0 <= x1 and y0 <= y1 (got {v})")
+    return x0 / MM, y0 / MM, x1 / MM, y1 / MM
+
+
+def _finite(x: float) -> float | None:
+    return x if math.isfinite(x) else None
+
+
+def _grid(s) -> dict:
+    g = s.grids[0]
+    return {"x0_mm": g.x0 * MM, "y0_mm": g.y0 * MM, "h_mm": g.h * MM, "nx": g.nx, "ny": g.ny,
+            "layers": [x.layer for x in s.grids]}
+
+
+def _vias(vias, limits) -> list[dict]:
+    return [{"name": v.name, "at_mm": [v.x * MM, v.y * MM], "net": v.net, "from_layer": v.from_layer,
+             "to_layer": v.to_layer, "current_a": v.current, "connected": v.connected, "limit_a": lim, "uuid": v.uuid}
+            for v, lim in zip(vias, limits)]
+
+
+def _return(ret: ReturnResult, limits: list[float | None], notes: list[Note]) -> dict:
+    """dc.result's "return" block: the return net's solve, via currents in the physical return direction."""
+    r = ret.dc
+    s = r.solution
+    return {"net": ret.net, "converged": r.converged, "delta": _finite(r.delta), "h_mm": r.h_used * MM,
+            "grid": _grid(s), "j_a_per_mm": [_b64(j * 1e-3) for j in s.j], "load_rise_v": ret.load_rise_v,
+            "pad_rise_v": ret.pad_rise_v, "vias": _vias(s.vias, limits), "warnings": _return_warnings(ret, notes)}
+
+
+def _job_warnings(job: _DcJob) -> list[dict]:
+    """dc.result's top-level warnings: the board's input notes that count against the rail (_rail_notes), the rail
+    solve's, the job's notes, and the return's unvalidated ones."""
+    return (job.rail_notes + [note_dict(w) for w in job.dc.warnings] + [note_dict(w) for w in job.notes]
+            + [note_dict(w) for w in _return_unvalidated(job)])
+
+
+def _return_warnings(ret: ReturnResult, notes: list[Note]) -> list[dict]:
+    """dc.result.return's warnings: the return solve's and the return's own notes."""
+    return [note_dict(w) for w in ret.dc.warnings] + [note_dict(w) for w in notes]
+
+
+def _dc_status(job: _DcJob) -> dict:
+    """view3d.scene's dc_status: the job's run status, each part as dc.result gives it (ruling R8b)."""
+    return {"converged": job.dc.converged, "warnings": _job_warnings(job),
+            "return": ({"converged": job.ret.dc.converged, "warnings": _return_warnings(job.ret, job.ret_notes)}
+                       if job.ret else None),
+            "return_error": job.return_error, "budget_mode": job.budget_mode}
+
+
+def _return_unvalidated(job: _DcJob) -> list[Note]:
+    """With the return in the budget ("rail+return") and solved: its unvalidated notes, worded "GND return: ...", for
+    dc.result's top-level warnings (the app's run status reads only those). Nothing otherwise."""
+    if job.budget_mode != RAIL_RETURN or job.ret is None:
+        return []
+    r = job.ret.dc
+    out = [w for w in [*r.warnings, *job.ret_notes] if severity_of(w) == UNVALIDATED]
+    if not r.converged and not any("converge" in str(w) for w in out):
+        out.append(Note(f"{job.ret.net} return: mesh not converged (delta {r.delta * 100:.1f} %)", UNVALIDATED,
+                        job.ret.net))
+    return out
+
+
+def _limits(b: Board, vias, notes: list[Note], prefix: str = "") -> list[float | None]:
+    """segment_limits_a of `vias`; on failure None each, and a findings-unavailable note (text after `prefix`)."""
+    try:
+        return segment_limits_a(b, [v.name for v in vias])
+    except Exception as e:
+        n = _findings_unavailable(e)
+        notes.append(Note(prefix + str(n), severity_of(n)))
+        return [None] * len(vias)
 
 
 def _is_snapshot(path: str) -> bool:
@@ -433,15 +758,19 @@ def _rail_notes(b: Board, spec: RailSpec) -> list[dict]:
 def _with_items(b: Board, f: Finding) -> dict:
     """The finding's wire form plus `items`: KiCad uuids of its parts' footprints and of its vias (for a pad
     barrel every plated pad of that ref and number); empty uuids are skipped, no repeats, parts first."""
+    return _add_items(b, f.to_dict())
+
+
+def _add_items(b: Board, d: dict) -> dict:
+    """`items` (see _with_items) added to a finding already in wire form (`parts`, `vias`); returns `d`."""
     fps = {fp.ref: fp.uuid for fp in b.footprints}
-    items = [fps.get(ref, "") for ref in f.parts]
-    for name in f.vias:
+    items = [fps.get(ref, "") for ref in d["parts"]]
+    for name in d["vias"]:
         if name.startswith("via "):
             items.append(b.vias[int(name[4:])].uuid)
         elif name.startswith("pad "):
             ref, _, number = name[4:].rpartition(".")
             items += [p.uuid for p in b.pads if p.ref == ref and p.number == number and p.drill > 0]
-    d = f.to_dict()
     d["items"] = list(dict.fromkeys(u for u in items if u))
     return d
 
@@ -468,4 +797,5 @@ def serve(stdin: TextIO, stdout: TextIO) -> int:
         server.submit(line)
     server.pool.shutdown(wait=True)
     server.job_pool.shutdown(wait=True)
+    server.return_pool.shutdown(wait=True)
     return 0

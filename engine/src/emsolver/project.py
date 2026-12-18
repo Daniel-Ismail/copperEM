@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import math
 import os
 import tomllib
 from dataclasses import dataclass, field
@@ -30,13 +31,16 @@ class RailSpec:
     port_ref: str = ""
     vrm: tuple[float, float, str] | None = None  # (R ohm, L H, source)
     decap_overrides: list[dict] = field(default_factory=list)
+    gnd_in_budget: bool = False  # budget = rail drop + GND rise of this rail's own return
+    computed_mount_l: bool = False  # decap mounting inductance from geometry instead of the flat default
 
     def settings(self) -> dict:
         return {"net": self.net, "ref_net": self.ref_net, "voltage": self.voltage, "ripple_pct": self.ripple_pct,
                 "budget_pct": self.budget_pct, "load_step_a": self.load_step_a, "fmax_hz": self.fmax_hz,
                 "temp_c": self.temp_c, "source": self.source_ref, "sinks": [list(s) for s in self.sinks],
                 "port": self.port_ref, "vrm": list(self.vrm) if self.vrm else None,
-                "decap_overrides": self.decap_overrides}
+                "decap_overrides": self.decap_overrides, "gnd_in_budget": self.gnd_in_budget,
+                "computed_mount_l": self.computed_mount_l}
 
 
 @dataclass(frozen=True)
@@ -46,6 +50,7 @@ class Project:
     board_path: Path
     rails: list[RailSpec]
     overrides: dict[str, str]
+    view3d: dict = field(default_factory=dict)  # the optional [view3d] table; the app owns it
 
 
 def _num(d: dict, key: str, where: str, default=None) -> float:
@@ -85,7 +90,43 @@ def load_project(path: str | Path) -> Project:
     board_path = (path.parent / data["board"]).resolve()
     rails = [rail_spec_from_dict(r, i) for i, r in enumerate(data.get("rail", []), start=1)]
     overrides = dict(data.get("classify", {}).get("overrides", {}))
-    return Project(path, hashlib.sha256(raw).hexdigest(), board_path, rails, overrides)
+    view3d = parse_view3d(data["view3d"]) if "view3d" in data else {}
+    return Project(path, hashlib.sha256(raw).hexdigest(), board_path, rails, overrides, view3d)
+
+
+_VIEW3D_SHOW = ("current", "return", "loops")
+
+
+def parse_view3d(v) -> dict:
+    """Validate the [view3d] table. Known keys are type-checked; unknown keys are the app's and kept verbatim."""
+    if not isinstance(v, dict):
+        raise ProjectError("view3d: must be a table")
+    out = dict(v)
+    if "rail" in v and not isinstance(v["rail"], str):
+        raise ProjectError(f"view3d.rail: must be a net name (string), got {v['rail']!r}")
+    if "region_mm" in v:
+        r = v["region_mm"]
+        if (not isinstance(r, (list, tuple)) or len(r) != 4
+                or any(isinstance(x, bool) or not isinstance(x, (int, float)) for x in r)):
+            raise ProjectError(f"view3d.region_mm: must be four numbers [x0, y0, x1, y1] in mm, got {r!r}")
+        out["region_mm"] = [float(x) for x in r]
+    if "z_scale" in v:
+        out["z_scale"] = _num(v, "z_scale", "view3d.z_scale")
+    if "show" in v:
+        sh = v["show"]
+        if not isinstance(sh, dict):
+            raise ProjectError(f"view3d.show: must be a table of true/false, got {sh!r}")
+        for k in _VIEW3D_SHOW:
+            if k in sh and not isinstance(sh[k], bool):
+                raise ProjectError(f"view3d.show.{k}: must be true or false, got {sh[k]!r}")
+    if "return_mode" in v and v["return_mode"] not in ("rail", "all"):
+        raise ProjectError(f"view3d.return_mode: must be \"rail\" or \"all\", got {v['return_mode']!r}")
+    if "peeled" in v:
+        p = v["peeled"]
+        if not isinstance(p, (list, tuple)) or any(not isinstance(x, str) for x in p):
+            raise ProjectError(f"view3d.peeled: must be a list of layer names, got {p!r}")
+        out["peeled"] = list(p)
+    return out
 
 
 def rail_spec_from_dict(r: dict, i: int = 1) -> RailSpec:
@@ -108,6 +149,11 @@ def rail_spec_from_dict(r: dict, i: int = 1) -> RailSpec:
     total = sum(c for _, c in sinks)
     if total <= 0:
         raise ProjectError(f"{where}: every sink current is 0 A: give each load its current_a (A)")
+    flags = {}
+    for k in ("gnd_in_budget", "computed_mount_l"):
+        if k in r and not isinstance(r[k], bool):
+            raise ProjectError(f"{where}: '{k}' must be true or false, got {r[k]!r}")
+        flags[k] = r.get(k, False)
     vrm = None
     if "vrm" in r:
         v = r["vrm"]
@@ -120,7 +166,22 @@ def rail_spec_from_dict(r: dict, i: int = 1) -> RailSpec:
         ripple_pct=_num(r, "ripple_pct", where, 3.0), budget_pct=_num(r, "budget_pct", where, 3.0),
         load_step_a=load_step, fmax_hz=_num(r, "fmax_hz", where, 100e6),
         temp_c=_num(r, "temp_c", where, 20.0), port_ref=_ref(r, "port", where, required=False) or sinks[0][0],
-        vrm=vrm, decap_overrides=list(r.get("decap", [])))
+        vrm=vrm, decap_overrides=_decap_overrides(r.get("decap", []), where), **flags)
+
+
+def _decap_overrides(raw, where: str) -> list[dict]:
+    """The [[rail.decap]] list, kept as written. esl_body_h (body ESL of one part, H; used only with the switch
+    computed_mount_l) must be a positive finite number."""
+    if not isinstance(raw, list):
+        raise ProjectError(f"{where}: 'decap' must be a list of tables")
+    for o in raw:
+        if isinstance(o, dict) and "esl_body_h" in o:
+            name = o.get("name", "?")
+            v = _num(o, "esl_body_h", f"{where} decap {name}")
+            if not (math.isfinite(v) and v > 0):
+                raise ProjectError(f"{where} decap {name}: 'esl_body_h' must be a positive finite inductance (H), "
+                                   f"got {o['esl_body_h']!r}")
+    return list(raw)
 
 
 def board_ref(board: Path, project_dir: Path) -> str:
@@ -134,7 +195,7 @@ def board_ref(board: Path, project_dir: Path) -> str:
 def project_to_dict(p: Project) -> dict:
     """Plain-dict form of a project: the board path relative to the project file, rails in RPC shape, overrides."""
     return {"board": board_ref(p.board_path, p.path.parent), "rails": [_rail_to_dict(r) for r in p.rails],
-            "overrides": dict(p.overrides)}
+            "overrides": dict(p.overrides), "view3d": dict(p.view3d) if p.view3d else None}
 
 
 def _rail_to_dict(r: RailSpec) -> dict:
@@ -142,6 +203,10 @@ def _rail_to_dict(r: RailSpec) -> dict:
                "budget_pct": r.budget_pct, "load_step_a": r.load_step_a, "fmax_hz": r.fmax_hz, "temp_c": r.temp_c,
                "source": {"ref": r.source_ref}, "sinks": [{"ref": ref, "current_a": a} for ref, a in r.sinks],
                "port": {"ref": r.port_ref}}
+    if r.gnd_in_budget:
+        d["gnd_in_budget"] = True
+    if r.computed_mount_l:
+        d["computed_mount_l"] = True
     if r.vrm:
         d["vrm"] = {"r_ohm": r.vrm[0], "l_h": r.vrm[1], "source": r.vrm[2]}
     if r.decap_overrides:
@@ -189,11 +254,13 @@ def _toml_table(lines: list[str], d: dict) -> None:
         lines.append(f"{_toml_str(str(k))} = {_toml_value(v)}")
 
 
-def save_project(path: str | Path, board: str, rails: list[dict], overrides: dict[str, str]) -> str:
-    """Write a version-1 project file atomically and return its SHA-256. Bad rails raise ProjectError first."""
+def save_project(path: str | Path, board: str, rails: list[dict], overrides: dict[str, str],
+                 view3d: dict | None = None) -> str:
+    """Write a version-1 project file atomically and return its SHA-256. Bad rails or [view3d] raise ProjectError first."""
     if not isinstance(board, str) or not board:
         raise ProjectError("board: path to the .kicad_pcb file is required")
     specs = [rail_spec_from_dict(r, i) for i, r in enumerate(rails, start=1)]
+    v3 = parse_view3d(view3d) if view3d else {}
     lines = [f"version = {SUPPORTED_VERSION}", f"board = {_toml_str(board)}", "", "[classify.overrides]"]
     _toml_table(lines, overrides)
     for r, spec in zip(rails, specs):
@@ -207,6 +274,9 @@ def save_project(path: str | Path, board: str, rails: list[dict], overrides: dic
         for dc in decap:
             lines += ["", "[[rail.decap]]"]
             _toml_table(lines, dc)
+    if v3:
+        lines += ["", "[view3d]"]
+        _toml_table(lines, v3)
     data = ("\n".join(lines) + "\n").encode("utf-8")
     path = Path(path)
     tmp = path.with_name(path.name + ".tmp")

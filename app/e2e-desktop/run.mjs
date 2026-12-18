@@ -20,6 +20,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Builder, By } from 'selenium-webdriver'
+import { orbit3d, timings3d } from './perf3d.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const app = resolve(here, '..')
@@ -27,6 +28,7 @@ const repo = resolve(app, '..')
 const APP_BIN = process.env.COPPEREM_APP || join(app, 'src-tauri', 'target', 'debug', 'em-solver-app')
 const SIDECAR = process.env.COPPEREM_SIDECAR || join(app, 'src-tauri', 'target', 'debug', 'emsolver')
 const SHOTS = join(app, 'test-results', 'desktop')
+const PERF = join(SHOTS, 'perf-view3d-desktop.json')
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 const results = []
@@ -246,7 +248,7 @@ async function main() {
 
   const dn = freeDisplay()
   display = `:${dn}`
-  start('xvfb', 'Xvfb', [display, '-screen', '0', '1600x960x24', '-nolisten', 'tcp'])
+  start('xvfb', 'Xvfb', [display, '-screen', '0', '1920x1080x24', '-nolisten', 'tcp'])
   await waitFor('Xvfb', () => existsSync(`/tmp/.X11-unix/X${dn}`))
   log(`display ${display}, work dir ${work}`)
 
@@ -279,6 +281,66 @@ async function main() {
       await waitFor('DC converged', async () => /DC solve converged in \d+ ms/.test(await text('[data-field="run"]')), 120_000)
       check(methods().includes('dc.run'), 'the spy saw no dc.run')
       await shot('2-dc')
+    })
+
+    await step('2b. 3D view of the DC rail: non-blank canvas, no console errors, performance recorded', async () => {
+      // console errors and uncaught errors from here on (the step's own record; WebKitWebDriver has no log API)
+      await driver.executeScript(() => {
+        const w = window
+        w.__errs3d = []
+        const orig = console.error.bind(console)
+        console.error = (...a) => { w.__errs3d.push(a.map(String).join(' ')); orig(...a) }
+        w.addEventListener('error', (e) => w.__errs3d.push(`uncaught: ${e.message}`))
+        w.addEventListener('unhandledrejection', (e) => w.__errs3d.push(`unhandled rejection: ${e.reason}`))
+        performance.clearMarks()
+      })
+      // the window at 1920x1080 (the performance target of spec §5.2)
+      await driver.manage().window().setRect({ x: 0, y: 0, width: 1920, height: 1080 })
+      await sleep(500)
+      const dcRail = await text('[role=tab][aria-selected=true]') // the Board tab names the active rail
+      await clickText('[role=tablist][aria-label="Views"] [role=tab]', /3D view/)
+      await waitFor('the 3D view tab', () => exists('[aria-label="3D view"][role="application"] canvas[data-layer="view3d"]'), 30_000)
+      const glNote = await text('[role=status][aria-label="3D view status"]')
+      check(!/needs WebGL/.test(glNote), `no WebGL in the desktop webview: ${glNote}`)
+      await waitFor('the first frame of the 3D scene', () => driver.executeScript(() => performance.getEntriesByName('view3d:first-frame').length > 0), 60_000)
+      const rail = await text('[role=toolbar][aria-label="3D view"] select[aria-label="Rail"] option:checked')
+      check(rail === '+0V85_CORE', `the 3D view shows ${JSON.stringify(rail)}, not the demo's DC rail +0V85_CORE (tab: ${dcRail})`)
+      const note = await text('[role=status][aria-label="3D view status"]')
+      check(!/could not be loaded|No rail|Run DC to see current/.test(note), `the 3D view says: ${note}`)
+      await sleep(500)
+      // non-blank: the canvas as the window shows it (an element screenshot), its luminance variance read in the page
+      const png = await (await driver.findElement(By.css('canvas[data-layer="view3d"]'))).takeScreenshot()
+      const px = await driver.executeScript(async (b64) => {
+        const img = new Image()
+        await new Promise((res, rej) => { img.onload = res; img.onerror = rej; img.src = `data:image/png;base64,${b64}` })
+        const c = document.createElement('canvas'); c.width = img.width; c.height = img.height
+        const g = c.getContext('2d'); g.drawImage(img, 0, 0)
+        const d = g.getImageData(0, 0, c.width, c.height).data
+        let n = 0, s = 0, s2 = 0, lit = 0
+        for (let i = 0; i < d.length; i += 4 * 13) {
+          const y = 0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2]
+          n++; s += y; s2 += y * y
+          if (Math.abs(d[i] - 0x00) + Math.abs(d[i + 1] - 0x10) + Math.abs(d[i + 2] - 0x23) > 30) lit++
+        }
+        return { w: c.width, h: c.height, variance: s2 / n - (s / n) ** 2, litShare: lit / n }
+      }, png)
+      log(`3D canvas ${px.w}x${px.h}: luminance variance ${px.variance.toFixed(1)}, ${(px.litShare * 100).toFixed(1)} % of pixels off the background`)
+      check(px.variance > 50 && px.litShare > 0.02, `the 3D canvas looks blank: variance ${px.variance}, lit ${px.litShare}`)
+      await shot('2b-view3d')
+      // performance: payload, first frame, then a scripted 360° orbit of 60 frames (e2e-desktop/perf3d.mjs)
+      const t = await driver.executeScript(timings3d)
+      const o = await driver.executeScript(orbit3d, 60)
+      const rec = { build: 'desktop (tauri debug build, WebKitGTK on Xvfb)', window: '1920x1080', ...t, orbit: o }
+      mkdirSync(SHOTS, { recursive: true })
+      writeFileSync(PERF, JSON.stringify(rec, null, 2))
+      log(`perf ${JSON.stringify(rec)}`)
+      check(t.bytes !== null && t.bytes < 25_000_000, `scene payload ${t.bytes} bytes (cap 25 MB)`)
+      check(t.triangles !== null && t.triangles < 300_000, `scene of ${t.triangles} triangles (budget 300 k)`)
+      check(t.payloadToFirstFrameMs !== null && t.payloadToFirstFrameMs < 1500, `first frame ${t.payloadToFirstFrameMs} ms after the payload (limit 1.5 s)`)
+      const errs = await driver.executeScript(() => window.__errs3d)
+      check(errs.length === 0, `console errors on the 3D view:\n${errs.join('\n')}`)
+      // back to the Board tab for the steps that follow
+      await clickText('[role=tablist][aria-label="Views"] [role=tab]', /^Board/)
     })
 
     await step('3. board rewritten by write-temp-then-rename: stale banner once, Re-solve re-opens the board first', async () => {

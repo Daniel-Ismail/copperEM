@@ -1,6 +1,8 @@
 import { fit, worldToScreen } from './camera'
 import { NET_DIM, NET_HIDDEN, NET_HIGHLIGHT, NET_NORMAL } from './renderer'
-import { buildNetColours, buildNetState, fitInView, LEGEND_W, RULER_L, RULER_T, viewArea } from './view'
+import type { Footprint, LayerGeometry } from '../engine/types'
+import type { HitIndex } from './hit'
+import { buildNetColours, buildNetState, fitInView, LEGEND_W, RULER_L, RULER_T, regionOfSelection, viewArea } from './view'
 import { CLASS_COLOURS } from '../theme/classes'
 
 const nets = ['GND', 'VDD', 'SIG']
@@ -50,4 +52,14 @@ test('class colours: the ruling values, keyed on the six engine classes', () => 
     power: '#E3B341', high_speed: '#6CB6FF', analog: '#7EC88A', rf: '#A48BE0', low_speed: '#AEB5BF',
   })
   expect(Object.keys(CLASS_COLOURS).sort()).toEqual(['analog', 'high_speed', 'low_speed', 'power', 'rf', 'switching'])
+})
+
+test('regionOfSelection: nets, zones, parts and vias, padded by 2 mm; null for an empty selection', () => {
+  const idx = { netBox: () => ({ x0: 10, y0: 10, x1: 20, y1: 15 }), zoneBox: () => null } as unknown as HitIndex
+  const geometry = { 'F.Cu': { vias: [{ net: 'A', at: [40, 5], d: 1, drill: 0.5, layers: ['F.Cu', 'B.Cu'] }] } } as unknown as Record<string, LayerGeometry>
+  const fps = [{ ref: 'U1', bbox_mm: [0, 0, 4, 4] }] as unknown as Footprint[]
+  expect(regionOfSelection(none, idx, fps, geometry)).toBeNull()
+  expect(regionOfSelection({ ...none, nets: ['A'] }, idx, fps, geometry)).toEqual({ x0: 8, y0: 8, x1: 22, y1: 17 })
+  const b = regionOfSelection({ ...none, nets: ['A'], parts: ['U1'], vias: ['0'] }, idx, fps, geometry)!
+  expect(b).toEqual({ x0: -2, y0: -2, x1: 42.5, y1: 17 })
 })

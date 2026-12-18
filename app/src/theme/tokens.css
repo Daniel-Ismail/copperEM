@@ -102,8 +102,9 @@ select:focus-visible, input:focus-visible { outline: 1px solid var(--accent); ou
   height: 20px; padding: 0 9px; border: 0; border-radius: 2px; background: transparent; color: #9AA2AD;
   font: 500 11.5px var(--font-ui); cursor: pointer; white-space: nowrap;
 }
-.seg:hover:not([aria-checked='true']) { background: #22262C; }
-.seg[aria-checked='true'] { background: #2F4A66; color: #EAF4FF; }
+.seg:hover:not([aria-checked='true']):not([aria-pressed='true']) { background: #22262C; }
+.seg[aria-checked='true'], .seg[aria-pressed='true'] { background: #2F4A66; color: #EAF4FF; }
+.seg:disabled { opacity: .45; cursor: default; background: transparent; }
 .sel {
   height: 22px; padding: 0 18px 0 6px; border: 1px solid #343941; border-radius: 3px; background-color: #141619;
   color: #D4D8DE; font: 11.5px var(--font-ui);

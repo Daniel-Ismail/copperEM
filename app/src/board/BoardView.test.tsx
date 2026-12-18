@@ -596,6 +596,15 @@ test('threshold contour: the drop map passes its values and the budget in mV (R3
   expect(screen.queryByTestId('legend-mark')).toBeNull()
 })
 
+test('threshold contour with the GND return in the budget: the map is the rail drop alone and its mark says so (R9)', async () => {
+  client.on('dc.result', { ...dcWire, budget_v: 0.015, budget_mode: 'rail+return', load_total_v: {} })
+  await store.getState().runDc()
+  mount()
+  act(() => store.getState().setView({ overlay: 'drop', scale: 'linear' }))
+  expect(stub.heat.at(-1)!.contour!.level).toBeCloseTo(15, 9)
+  expect(screen.getByTestId('legend-mark').textContent).toBe('15 mV budget (rail)')
+})
+
 test('threshold contour: a budget outside the map draws no contour and no legend mark', async () => {
   await store.getState().runDc() // 30 mV budget over a 12.34 .. 20 mV map
   mount()
@@ -832,6 +841,96 @@ test('a heat map drawn downsampled (longer than the GPU texture limit) says so o
   act(() => store.getState().setView({ overlay: 'drop', activeLayer: 'In2.Cu' }))
   const note = await screen.findByRole('note', { name: 'Heat map resolution' })
   expect(note.textContent).toBe('Map drawn at 1/3 resolution (GPU texture limit) · readouts use the full map')
+})
+
+// ---- Region tool (Task 13) -------------------------------------------------------------------------------------------
+
+function drag(el: Element, a: [number, number], b: [number, number]) {
+  fireEvent.pointerDown(el, { clientX: a[0], clientY: a[1], button: 0, pointerId: 1 })
+  fireEvent.pointerMove(el, { clientX: b[0], clientY: b[1], button: 0, pointerId: 1 })
+  fireEvent.pointerUp(el, { clientX: b[0], clientY: b[1], button: 0, pointerId: 1 })
+}
+
+test('R selects the Region tool; its hint matches the 3D tab wording', () => {
+  const { root } = mount()
+  fireEvent.keyDown(root, { key: 'r' })
+  expect(store.getState().tool).toBe('region')
+  expect(store.getState().hint).toMatch(/box/i)
+})
+
+test('region: a drag draws a box in board mm (normalised, any direction); Open in 3D sets the region and the tab', () => {
+  const { root } = mount()
+  store.getState().setTool('region')
+  const c0 = cam()
+  const [ax, ay] = worldToScreen(c0, W, H, 30, 25), [bx, by] = worldToScreen(c0, W, H, 10, 12)
+  drag(root, [ax, ay], [bx, by]) // right-bottom to left-top
+  expect(cam()).toEqual(c0) // a region drag never pans
+  expect(screen.getByTestId('region-box')).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: 'Open in 3D' }))
+  const r = store.getState().view3d.region!
+  expect(r.x0).toBeCloseTo(10, 6); expect(r.y0).toBeCloseTo(12, 6); expect(r.x1).toBeCloseTo(30, 6); expect(r.y1).toBeCloseTo(25, 6)
+  expect(store.getState().tab).toBe('view3d')
+})
+
+test('region: a click without a drag does nothing; Esc cancels the box', () => {
+  const { root } = mount()
+  store.getState().setTool('region')
+  click(root, 300, 200)
+  expect(screen.queryByTestId('region-box')).toBeNull()
+  expect(store.getState().view3d.region).toBeNull()
+  drag(root, [300, 200], [400, 300])
+  expect(screen.getByTestId('region-box')).toBeTruthy()
+  fireEvent.keyDown(root, { key: 'Escape' })
+  expect(screen.queryByTestId('region-box')).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Open in 3D' })).toBeNull()
+  expect(store.getState().view3d.region).toBeNull()
+})
+
+test('region: a cancelled pointer (pointercancel) mid-drag leaves no box', () => {
+  const { root } = mount()
+  store.getState().setTool('region')
+  fireEvent.pointerDown(root, { clientX: 300, clientY: 200, button: 0, pointerId: 1 })
+  fireEvent.pointerMove(root, { clientX: 400, clientY: 300, button: 0, pointerId: 1 })
+  expect(screen.getByTestId('region-box')).toBeTruthy()
+  fireEvent.pointerCancel(root, { clientX: 400, clientY: 300, button: 0, pointerId: 1 })
+  expect(screen.queryByTestId('region-box')).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Open in 3D' })).toBeNull()
+})
+
+test('region: Esc during a drag ends it: the next pointer move draws no box', () => {
+  const { root } = mount()
+  store.getState().setTool('region')
+  fireEvent.pointerDown(root, { clientX: 300, clientY: 200, button: 0, pointerId: 1 })
+  fireEvent.pointerMove(root, { clientX: 400, clientY: 300, button: 0, pointerId: 1 })
+  fireEvent.keyDown(root, { key: 'Escape' })
+  expect(screen.queryByTestId('region-box')).toBeNull()
+  fireEvent.pointerMove(root, { clientX: 450, clientY: 350, button: 0, pointerId: 1 })
+  expect(screen.queryByTestId('region-box')).toBeNull()
+  fireEvent.pointerUp(root, { clientX: 450, clientY: 350, button: 0, pointerId: 1 })
+  expect(screen.queryByTestId('region-box')).toBeNull()
+})
+
+test('region: a zero-area drag (a horizontal line) draws nothing', () => {
+  const { root } = mount()
+  store.getState().setTool('region')
+  drag(root, [300, 200], [400, 200])
+  expect(screen.queryByTestId('region-box')).toBeNull()
+})
+
+test('context menu "3D view of selection": the selection bounds plus 2 mm', () => {
+  const { root } = mount()
+  hitStub.netBox.mockReturnValue({ x0: 10, y0: 10, x1: 20, y1: 15 })
+  store.getState().select('net', 'VDD')
+  fireEvent.contextMenu(root, { clientX: 200, clientY: 150 })
+  fireEvent.click(screen.getByRole('menuitem', { name: '3D view of selection' }))
+  expect(store.getState().view3d.region).toEqual({ x0: 8, y0: 8, x1: 22, y1: 17 })
+  expect(store.getState().tab).toBe('view3d')
+})
+
+test('context menu "3D view of selection" is disabled with nothing selected', () => {
+  const { root } = mount()
+  fireEvent.contextMenu(root, { clientX: 200, clientY: 150 })
+  expect((screen.getByRole('menuitem', { name: '3D view of selection' }) as HTMLButtonElement).disabled).toBe(true)
 })
 
 // ---- Task 13 fix round 1: LIVE and STALE on every surface -------------------------------------------------------------

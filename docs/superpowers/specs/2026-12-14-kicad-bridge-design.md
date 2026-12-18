@@ -1,4 +1,4 @@
-<!-- Exported from the Claude Doc https://claude.ai/artifact/Qw8qhXVnQMUH6WjdWArNjW (approved by Daniel, 2026-12-14). The doc is the living copy; this file is the snapshot the plan argues from. -->
+<!-- Approved by Daniel, 2026-12-14. This file is the snapshot the plan argues from. -->
 # CopperEM KiCad plugin design
 
 Dec 14, 2026 · @Daniel Ismail

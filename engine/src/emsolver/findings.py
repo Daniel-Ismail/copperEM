@@ -13,11 +13,13 @@ from dataclasses import asdict, dataclass, replace
 import numpy as np
 
 from .constants import C0, PLATING_DEFAULT_M
-from .dc.run import DcResult
+from .dc.return_net import ReturnResult
+from .dc.run import CU_THICKNESS_TOL, DcResult
 from .model import Board
+from .notes import CAUTION, Note
 from .pdn.cavity import plane_capacitance, z_cavity
 from .pdn.elements import Decap, z_decap, z_vrm
-from .pdn.run import MAX_REFINE_ROUNDS, PEAK_RTOL, PdnResult, _local_maxima, _z_total
+from .pdn.run import MAX_REFINE_ROUNDS, PEAK_RTOL, PdnResult, _local_maxima, _z_total, plane_layers
 from .pipeline import DEFAULT_VRM
 from .project import RailSpec
 
@@ -28,8 +30,9 @@ F_BULK_MAX = 1e6  # below: bulk capacitance and the VRM loop set |Z|
 F_MID_MAX = 50e6  # above: mounting inductance and plane spreading set |Z|
 SPREADING_SHARE = 0.5  # |Z_cavity| at the failing frequency from this share of Z_target on: name spreading as a lever
 _SEV = ["fail", "warn", "info"]
-_PREFIX = {"DC-DROP": "IR", "DC-BAND": "IR", "VIA-CURRENT": "VIA", "PDN-TARGET": "PDN", "PDN-FMAX": "PDN",
-           "PDN-CAVITY": "PDN", "MODEL-UNCONFIRMED": "MODEL", "ZONE-FILL": "FILL"}
+_PREFIX = {"DC-DROP": "IR", "DC-BAND": "IR", "GND-RISE": "IR", "VIA-CURRENT": "VIA", "PDN-TARGET": "PDN", "PDN-FMAX": "PDN",
+           "PDN-CAVITY": "PDN", "MODEL-UNCONFIRMED": "MODEL", "GND-RISE-COMBINED": "GND", "DECAP-LOOP-HIGH": "PDN",
+           "PLANE-NOT-ADJACENT": "PDN", "ZONE-FILL": "FILL"}
 _PREFIXES = [(1e9, "G"), (1e6, "M"), (1e3, "k"), (1.0, ""), (1e-3, "m"), (1e-6, "µ"), (1e-9, "n"), (1e-12, "p")]
 
 
@@ -37,7 +40,7 @@ _PREFIXES = [(1e9, "G"), (1e6, "M"), (1e3, "k"), (1.0, ""), (1e-3, "m"), (1e-6, 
 class Finding:
     id: str  # "IR-001", "PDN-001", ...: rule prefix + running number per result
     severity: str  # "fail" | "warn" | "info"
-    rule: str  # "DC-DROP" | "DC-BAND" | "VIA-CURRENT" | "PDN-TARGET" | "PDN-FMAX" | "PDN-CAVITY" | "MODEL-UNCONFIRMED" | "ZONE-FILL"
+    rule: str  # "DC-DROP" | "DC-BAND" | "GND-RISE" | "GND-RISE-COMBINED" | "VIA-CURRENT" | "PDN-TARGET" | "PDN-FMAX" | "PDN-CAVITY" | "MODEL-UNCONFIRMED" | "DECAP-LOOP-HIGH" | "PLANE-NOT-ADJACENT" | "ZONE-FILL"
     title: str
     why: str
     fix: str
@@ -151,10 +154,41 @@ def _pt(x: float, y: float) -> str:
     return f"({x:.1f}, {y:.1f}) mm"
 
 
-def dc_findings(board: Board, spec: RailSpec, r: DcResult) -> list[Finding]:
+RAIL, RAIL_RETURN = "rail", "rail+return"  # budget modes
+
+
+def budget_mode(spec: RailSpec) -> str:
+    """"rail+return" when the rail's budget includes the GND rise of its own return (switch gnd_in_budget)."""
+    return RAIL_RETURN if spec.gnd_in_budget else RAIL
+
+
+def load_totals(spec: RailSpec, dc: DcResult, ret: ReturnResult | None) -> dict[str, float] | None:
+    """Per load: rail drop + GND rise from this rail's own return; None with the switch off or no return result."""
+    if not spec.gnd_in_budget or ret is None:
+        return None
+    return {ref: v + ret.load_rise_v[ref] for ref, v in dc.solution.load_drops.items()}
+
+
+def budget_passed(dc: DcResult, mode: str, totals: dict[str, float] | None) -> bool | None:
+    """The DC budget check of the mode: the rail's own with "rail"; with "rail+return" every load's total within
+    the budget, False when the rail drop alone already exceeds it (the rise only adds), else None (not evaluated)
+    while there is no return result."""
+    if mode == RAIL:
+        return dc.passed
+    if dc.passed is False:
+        return False
+    if totals is None or dc.budget_v is None:
+        return None
+    return all(v <= dc.budget_v for v in totals.values())
+
+
+def dc_findings(board: Board, spec: RailSpec, r: DcResult, ret: ReturnResult | None = None) -> list[Finding]:
+    """Findings of the rail's DC result. With the switch gnd_in_budget on and a return result `ret`, also GND-RISE
+    per load and VIA-CURRENT on the return's vias; with the switch off `ret` is not used (today's findings)."""
     s = r.solution
     items: list[tuple[str, Finding]] = []
     budget = r.budget_v
+    totals = load_totals(spec, r, ret)
     if budget is not None and s.load_drops:
         ref = max(s.load_drops, key=s.load_drops.get)
         worst = s.load_drops[ref]
@@ -185,6 +219,8 @@ def dc_findings(board: Board, spec: RailSpec, r: DcResult) -> list[Finding]:
             items.append(_make("DC-DROP", "fail", f"IR drop at {ref} exceeds budget", why, fix, eng(worst, "V"),
                                eng(budget, "V"), net=spec.net, layer=hot[0] if hot else None, at_mm=at,
                                parts=(ref,), vias=_nearby_vias(conn, top, hot)))
+        elif totals is not None:
+            items += _band_total(spec, r, ret, totals, hot, top, at, conn)
         elif r.band[1] > budget:
             why = (f"The nominal drop of {eng(worst, 'V')} passes, but copper thickness tolerance (+-10 %) puts the "
                    f"worst case at {eng(r.band[1], 'V')}, over the {eng(budget, 'V')} budget, so the pass depends on "
@@ -194,9 +230,114 @@ def dc_findings(board: Board, spec: RailSpec, r: DcResult) -> list[Finding]:
             items.append(_make("DC-BAND", "warn", f"IR drop at {ref} passes only at nominal copper", why, fix,
                                eng(r.band[1], "V"), eng(budget, "V"), net=spec.net, layer=hot[0] if hot else None,
                                at_mm=at, parts=(ref,), vias=_nearby_vias(conn, top, hot)))
-    # via barrels: one finding per via, from its most loaded connected segment
+    if totals is not None and budget is not None:
+        items += _gnd_rise(board, spec, r, ret, totals)
+    items += _via_current(board, s.vias)
+    if totals is not None:
+        items += _via_current(board, ret.dc.solution.vias, " (return)")
+    items += _zone_fill_findings(board, spec)
+    return _finish(items)
+
+
+def _band_total(spec: RailSpec, r: DcResult, ret: ReturnResult, totals: dict[str, float], hot, top,
+                at, conn) -> list[tuple[str, Finding]]:
+    """DC-BAND with the return in the budget: the rail and the return both scale as 1/t, so the worst-copper total
+    is total / (1 - CU_THICKNESS_TOL). Nothing when a total already fails (GND-RISE reports it), else a warning when
+    the worst-copper total (or the rail drop's own band) is over the budget."""
+    budget = r.budget_v
+    ref = max(totals, key=totals.get)
+    if totals[ref] > budget:
+        return []
+    worst = max(totals[ref] / (1 - CU_THICKNESS_TOL), r.band[1])
+    if worst <= budget:
+        return []
+    drop, rise = r.solution.load_drops[ref], ret.load_rise_v[ref]
+    why = (f"The nominal {eng(drop, 'V')} of rail drop plus {eng(rise, 'V')} of {spec.ref_net} rise at {ref} "
+           f"({eng(totals[ref], 'V')}) passes, but copper thickness tolerance (+-{CU_THICKNESS_TOL * 100:g} %) on "
+           f"both nets puts the worst case at {eng(worst, 'V')}, over the {eng(budget, 'V')} budget, so the pass "
+           "depends on fab copper.")
+    fix = (f"Add margin: widen the copper where current crowds ({hot[0]} near {_pt(hot[1], hot[2])}) or "
+           f"add vias near {top.name}; or add {spec.ref_net} vias near {ref}." if hot and top else
+           f"Add copper between {spec.source_ref} and {ref}, or {spec.ref_net} vias near {ref}.")
+    return [_make("DC-BAND", "warn", f"IR drop + {spec.ref_net} rise at {ref} passes only at nominal copper", why,
+                  fix, eng(worst, "V"), eng(budget, "V"), net=spec.net, layer=hot[0] if hot else None, at_mm=at,
+                  parts=(ref,), vias=_nearby_vias(conn, top, hot))]
+
+
+def band_note(spec: RailSpec, r: DcResult, totals: dict[str, float] | None) -> Note | None:
+    """With the return in the budget (`totals` not None): the CAUTION note that the budget lies inside the copper
+    tolerance band of the worst load's rail drop + GND rise (run_dc's own note covers the rail drop alone)."""
+    if totals is None or r.budget_v is None or not totals:
+        return None
+    t = max(totals.values())
+    if t / (1 + CU_THICKNESS_TOL) <= r.budget_v < t / (1 - CU_THICKNESS_TOL):
+        return Note(f"the budget lies inside the copper-thickness tolerance band of rail drop + {spec.ref_net} "
+                    "rise: pass depends on fab copper", CAUTION)
+    return None
+
+
+def _gnd_rise(board: Board, spec: RailSpec, r: DcResult, ret: ReturnResult,
+              totals: dict[str, float]) -> list[tuple[str, Finding]]:
+    """GND-RISE for each load that passes on its rail drop alone and fails with its own return's GND rise."""
+    budget = r.budget_v
+    hot = _hotspot(ret.dc)
+    pads = {f"{p.ref}.{p.number}": p for p in board.pads}
+    out = []
+    for ref, total in totals.items():
+        drop, rise = r.solution.load_drops[ref], ret.load_rise_v[ref]
+        if drop > budget or total <= budget:
+            continue
+        keys = [k for k in ret.pad_rise_v if k.rsplit(".", 1)[0] == ref and k in pads]
+        pad = pads[max(keys, key=ret.pad_rise_v.get)] if keys else None
+        why = (f"{ref} sees {eng(drop, 'V')} of rail drop on {spec.net}, within the {eng(budget, 'V')} budget "
+               f"({spec.budget_pct:g} % of {spec.voltage:g} V), plus {eng(rise, 'V')} of {spec.ref_net} rise from "
+               f"this rail's own return current: {eng(total, 'V')} in total, over the budget. The load's supply is "
+               f"the rail voltage minus its {spec.ref_net} potential, so the rise counts against it.")
+        fix = (f"Add {spec.ref_net} vias near {ref} / widen the {spec.ref_net} path / move the load's "
+               f"{spec.ref_net} pins onto the plane.")
+        out.append(_make("GND-RISE", "fail", f"IR drop + {spec.ref_net} rise at {ref} exceeds budget", why, fix,
+                         eng(total, "V"), eng(budget, "V"), net=spec.ref_net, layer=hot[0] if hot else None,
+                         at_mm=(pad.center[0] * MM, pad.center[1] * MM) if pad else None, parts=(ref,)))
+    return out
+
+
+COMBINED_SHARE = 0.5  # GND-RISE-COMBINED from this share of the rail's budget
+
+
+def gnd_combined_findings(board: Board, ref_net: str, rails: list[dict], load_rise_v: dict[str, float],
+                          included: list[str], skipped: list[dict]) -> list[Finding]:
+    """GND-RISE-COMBINED (warn) for each load of each rail in `rails` ({"rail", "budget_v", "loads": [ref]}) whose
+    combined rise from all included rails is above COMBINED_SHARE of that rail's budget. The why names the rails
+    added together (`included`) and those left out (`skipped`: {"rail", "reason"}), spec 6.2. Information only: it
+    is returned by dc.gnd_combined and is never part of a rail's findings or verdict."""
+    which = f"the rails {', '.join(included)} drawing their currents at once" if len(included) > 1 else \
+        f"rail {', '.join(included)} alone"
+    left = (f" {', '.join(dict.fromkeys(s['rail'] for s in skipped))} left out (see the skipped reasons), so the "
+            "real combined rise may be higher.") if skipped else ""
+    items = []
+    for r in rails:
+        budget = r["budget_v"]
+        for ref in r["loads"]:
+            rise = load_rise_v.get(ref)
+            if rise is None or not math.isfinite(rise) or rise <= COMBINED_SHARE * budget:
+                continue
+            pad = next((p for p in board.pads if p.ref == ref and p.net == ref_net), None)
+            why = (f"With {which}, {ref} sees {eng(rise, 'V')} of {ref_net} rise above its own source, "
+                   f"{rise / budget * 100:.0f} % of the {eng(budget, 'V')} budget of rail {r['rail']}.{left} This is "
+                   f"for information: the rail's own budget counts only its own return.")
+            fix = (f"If these rails really load together, add {ref_net} vias near {ref} / widen the shared "
+                   f"{ref_net} path.")
+            items.append(_make("GND-RISE-COMBINED", "warn", f"Combined {ref_net} rise at {ref} is high", why, fix,
+                               eng(rise, "V"), eng(COMBINED_SHARE * budget, "V"), net=ref_net,
+                               at_mm=(pad.center[0] * MM, pad.center[1] * MM) if pad else None, parts=(ref,)))
+    return _finish(items)
+
+
+def _via_current(board: Board, vias, tag: str = "") -> list[tuple[str, Finding]]:
+    """VIA-CURRENT per via over its IPC-2221 limit, from its most loaded connected segment; `tag` marks the title."""
+    items = []
     worst_seg: dict[str, object] = {}
-    for v in s.vias:
+    for v in vias:
         if v.connected and (v.name not in worst_seg or abs(v.current) > abs(worst_seg[v.name].current)):
             worst_seg[v.name] = v
     segs = list(worst_seg.values())
@@ -206,14 +347,13 @@ def dc_findings(board: Board, spec: RailSpec, r: DcResult) -> list[Finding]:
             n = math.ceil(i / lim)
             at = (v.x * MM, v.y * MM)
             items.append(_make(
-                "VIA-CURRENT", "warn", f"{v.name} over its current limit",
+                "VIA-CURRENT", "warn", f"{v.name} over its current limit{tag}",
                 f"The barrel of {v.name} carries {eng(i, 'A')} between {v.from_layer} and {v.to_layer}; its plating "
                 f"annulus is rated {eng(lim, 'A')} for a 10 K rise (IPC-2221), so it runs hotter and ages faster.",
                 f"Share the current over at least {n} vias: add {n - 1} more within 1 mm of {v.name} at "
                 f"{_pt(*at)}, or use a larger drill.",
                 eng(i, "A"), eng(lim, "A"), net=v.net, layer=v.from_layer, at_mm=at, vias=(v.name,)))
-    items += _zone_fill_findings(board, spec)
-    return _finish(items)
+    return items
 
 
 def _zone_fill_findings(board: Board, spec: RailSpec) -> list[tuple[str, Finding]]:
@@ -363,7 +503,7 @@ class _Grown:
         if r.plane is not None:
             y0 = y0 + 2j * np.pi * f * plane_capacitance(r.plane)
             zc = z_cavity(r.plane, f)
-        y1 = 1.0 / z_decap(replace(self.d, n=1), f)  # one part
+        y1 = 1.0 / z_decap(replace(self.d, n=1, mounts=()), f)  # one part (split ESL: the group's effective ESL)
         order = np.argsort(np.concatenate([self.f, f]))
         self.f = np.concatenate([self.f, f])[order]
         self.y0, self.y1, self.zc = (np.concatenate([a, b])[order] for a, b in
@@ -494,10 +634,12 @@ def _hf_fix(r: PdnResult, spec: RailSpec, f: float) -> str:
         srf = _srf(top)
         below = (f"; below its series resonance ({eng(srf, 'Hz')}), so capacitive here"
                  if srf is not None and srf > f else "")
-        unconf = " (unconfirmed)" if not top.confirmed and "esl" in (top.unconfirmed_fields or ("esl",)) else ""
+        esl_fields = ("esl", "esl_body", "mount")
+        unconf = (" (unconfirmed)" if not top.confirmed and any(k in (top.unconfirmed_fields or ("esl",))
+                                                                for k in esl_fields) else "")
         text += (f" Capacitor mounting inductance: the lumped network (VRM, capacitors, plane capacitance) gives "
                  f"{eng(abs(zl), 'Ω')} ({_inductive(zl, w)}); of the capacitors {top.name} carries the largest "
-                 f"share ({top.n} × {eng(top.esl, 'H')} ESL including mounting{unconf}, "
+                 f"share ({top.n} × {eng(top.esl, 'H')} ESL including mounting{_split_note(top)}{unconf}, "
                  f"{eng(top.esl / top.n, 'H')} in parallel{below}). Lower it: place the capacitors closer to "
                  f"{port}, use via-in-pad and shorter, wider capacitor vias, or lower-ESL packages (reverse-geometry "
                  "or 3-terminal).")
@@ -545,6 +687,84 @@ def _band_fix(r: PdnResult, spec: RailSpec, f: float, iv: _Interval, srfs: list[
         d, _ = min(srfs, key=lambda t: abs(math.log(t[1] / f)))
         return _count_fix(r, spec, f, d, iv, points_to_fmax)
     return _hf_fix(r, spec, f)
+
+
+def _split_note(d: Decap) -> str:
+    """" (body 250 pH + mounting 296 to 412 pH)" for a group with split ESL, else ""."""
+    if not d.mounts:
+        return ""
+    lo, hi = min(d.mounts), max(d.mounts)
+    mount = eng(lo, "H") if eng(lo, "H") == eng(hi, "H") else f"{eng(lo, 'H')} to {eng(hi, 'H')}"
+    return f" (body {eng(d.esl_body, 'H')} + mounting {mount})"
+
+
+_LOOP_PART = {"escape length": "the escape traces (escape length)", "via count": "the via pairs (via count)",
+              "depth": "the pads and body over the nearer plane (depth to the plane pair)"}
+_LOOP_FIX = {"escape length": "move the via into or next to the pad (via-in-pad, or a shorter, wider escape)",
+             "via count": "add a second via on each pad, close to the pad and to the other pad's via",
+             "depth": "mount on the side nearer the plane pair (or move the plane pair nearer this side)"}
+
+
+def _loop_findings(spec: RailSpec, r: PdnResult) -> list[tuple[str, Finding]]:
+    """DECAP-LOOP-HIGH: a part whose computed mounting L is over 2x the best (lowest) computed part of its group.
+    Parts that fell back to the flat default have no computed L and are neither judged nor the best; parts whose
+    computed L the PDN does not use (used_in_pdn False: the group's total ESL is given) are skipped."""
+    groups: dict[str, list[dict]] = {}
+    for m in r.mounts:
+        if m.get("mount_h") is not None and m.get("used_in_pdn", True):
+            groups.setdefault(m["group"], []).append(m)
+    items = []
+    for group, ms in groups.items():
+        best = min(ms, key=lambda m: m["mount_h"])
+        for m in ms:
+            if m["mount_h"] <= 2 * best["mount_h"]:
+                continue
+            l, dom = m["mount_h"], m["dominant"]
+            why = (f"{m['ref']}'s mounting loop is {eng(l, 'H')}, {l / best['mount_h']:.1f} × the best part of {group} "
+                   f"({best['ref']}, {eng(best['mount_h'], 'H')}). The loop above the plane pair (pads, escapes, body) "
+                   f"gives {eng(m['surface_h'], 'H')} and the via pairs {eng(m['via_h'], 'H')}; the largest "
+                   f"contribution is {_LOOP_PART.get(dom, dom)}. The mounting L adds to the part's body ESL, so this "
+                   f"part decouples less above its series resonance than the rest of its group. "
+                   f"Spreading from the part to the load is not modelled (the PDN lumps every decap at one node). "
+                   f"Formula: {m['formula']}")
+            rail = (m.get("path_mm") or {}).get("rail") or []
+            at = (float(rail[0][0]), float(rail[0][1])) if rail else None
+            items.append(_make("DECAP-LOOP-HIGH", "warn", f"{m['ref']} mounting inductance high", why,
+                               f"For {m['ref']}: {_LOOP_FIX.get(dom, 'shorten the loop from the pads to the planes')}.",
+                               eng(l, "H"), f"2 × {eng(best['mount_h'], 'H')}", net=spec.net, at_mm=at,
+                               parts=(m["ref"],)))
+    return items
+
+
+def _plane_finding(spec: RailSpec, r: PdnResult) -> list[tuple[str, Finding]]:
+    """PLANE-NOT-ADJACENT: another copper layer lies between the rail plane and its reference plane."""
+    if r.plane is None or r.plane_layers is None or r.plane_adjacent is not False:
+        return []
+    return [_plane_not_adjacent(spec, *r.plane_layers, r.plane.d)]
+
+
+def _plane_not_adjacent(spec: RailSpec, rail: str, ref: str, t: float) -> tuple[str, Finding]:
+    """The PLANE-NOT-ADJACENT finding of the plane pair (rail, ref), `t` the insulation between them (m)."""
+    why = (f"The {spec.net} plane on {rail} closes its loop through the nearest {spec.ref_net} plane, on {ref}, "
+           f"{eng(t, 'm')} away with another copper layer in between. Plane-pair and mounting inductance grow with "
+           f"that distance and the plane capacitance falls with it, so every decap's loop is larger than with an "
+           f"adjacent reference.")
+    fix = (f"Put a {spec.ref_net} plane on the copper layer next to {rail} (or move the {spec.net} plane next to the "
+           f"{spec.ref_net} plane), with a thin dielectric between them.")
+    return _make("PLANE-NOT-ADJACENT", "warn", f"{spec.net} plane not next to its {spec.ref_net} plane", why, fix,
+                 eng(t, "m"), "adjacent layers", net=spec.net, layer=rail)
+
+
+def scene_findings(board: Board, spec: RailSpec, rail_vias, ret_vias) -> list[Finding]:
+    """Findings of a view3d.scene: VIA-CURRENT on the given rail and return via segments (the caller picks the ones in
+    its region), and PLANE-NOT-ADJACENT for the rail's plane pair (pdn.run.plane_layers). Both are drawn by the 3D view,
+    so they do not depend on the switches."""
+    items = _via_current(board, rail_vias) + _via_current(board, ret_vias, " (return)")
+    layers = plane_layers(board, spec.net, spec.ref_net)
+    st = board.stackup
+    if layers is not None and abs(st.index(layers[0]) - st.index(layers[1])) != 1:
+        items.append(_plane_not_adjacent(spec, *layers, st.z_between(*layers)))
+    return _finish(items)
 
 
 def _lumped_state(srfs: list[tuple[Decap, float]], f: float) -> str:
@@ -629,4 +849,6 @@ def pdn_findings(spec: RailSpec, r: PdnResult) -> list[Finding]:
                 "so impedance near its resonance is not trustworthy.",
                 f"Confirm {fields} for {d.name} from the datasheet or vendor model (project decap table); the group "
                 "is excluded from sign-off until then.", fields, "confirmed", net=spec.net, parts=tuple(d.refs)))
+    if spec.computed_mount_l:  # switch off: findings exactly as before
+        items += _loop_findings(spec, r) + _plane_finding(spec, r)
     return _finish(items)

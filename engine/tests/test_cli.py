@@ -1,5 +1,6 @@
 import hashlib
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -182,6 +183,77 @@ def test_selftest_still_fails_a_wrong_result_under_python_dash_O(tmp_path):
     assert res["ok"] is False
     assert res["checks"]["scipy"]["ok"] is False and res["checks"]["shapely"]["ok"] is False
     assert res["checks"]["pyamg"]["ok"] is True
+
+
+def test_gnd_in_budget_without_a_solvable_return_is_never_a_pass(tmp_path, capsys):
+    """The demo's U5 GND pad is on an unfilled zone: with the switch on the budget is not evaluated, named."""
+    p = _passing_project(tmp_path)
+    p.write_text(p.read_text().replace("temp_c = 45.0", "temp_c = 45.0\ngnd_in_budget = true", 1))
+    rc = main(["run", str(p), "-o", str(tmp_path / "out")])
+    out, err = capsys.readouterr()
+    assert rc == 3 and "NOT EVALUATED (GND return not solved: " in out and "U5 pad 3" in out and "DC budget not evaluated" in err
+    html = next((tmp_path / "out").glob("report-*.html")).read_text(encoding="utf-8")
+    assert "NOT SIGNED OFF" in html and "GND return not solved" in html
+
+
+def _gnd_on_project(tmp_path) -> Path:
+    p = _passing_project(tmp_path)
+    p.write_text(p.read_text().replace("temp_c = 45.0", "temp_c = 45.0\ngnd_in_budget = true", 1))
+    return p
+
+
+def _returns_only_status(monkeypatch):
+    """validation_status judged on the GND returns alone: the demo's own unvalidated inputs (unconfirmed models) would
+    otherwise give exit 3 whatever the return does."""
+    import emsolver.cli as cli
+    from emsolver.results import validation_status
+    seen = {}
+
+    def status(dc, pdn, board_warnings=()):
+        seen.update(dc)
+        return validation_status({k: v for k, v in dc.items() if " return (" in k}, {}, ())
+    monkeypatch.setattr(cli, "validation_status", status)
+    return seen
+
+
+def test_gnd_in_budget_counts_the_return_convergence_for_the_exit_code(tmp_path, capsys, monkeypatch, demo_dc):
+    """Switch on, return solved within budget: a converged return exits 0; a non-converged one exits 3 (not validated)
+    and its warnings are printed, as the report's NOT SIGNED OFF says."""
+    import emsolver.cli as cli
+    from emsolver.dc.return_net import ReturnResult
+    from emsolver.notes import UNVALIDATED, Note
+    seen = _returns_only_status(monkeypatch)
+    good = ReturnResult("GND", replace(demo_dc, converged=True, warnings=[]), {"U1": 0.0, "U5": 0.0}, {})
+    monkeypatch.setattr(cli, "run_return", lambda board, spec: (good, None))
+    assert main(["run", str(_gnd_on_project(tmp_path)), "-o", str(tmp_path / "ok")]) == 0
+    assert "GND return (+0V85_CORE)" in seen
+    capsys.readouterr()
+    note = Note("GND return: mesh not converged: max GND rise changed 5.0 %", UNVALIDATED)
+    bad = ReturnResult("GND", replace(demo_dc, converged=False, delta=0.05, warnings=[note]), {"U1": 0.0, "U5": 0.0}, {})
+    monkeypatch.setattr(cli, "run_return", lambda board, spec: (bad, None))
+    rc = main(["run", str(_gnd_on_project(tmp_path)), "-o", str(tmp_path / "bad")])
+    out, err = capsys.readouterr()
+    assert rc == 3 and "PASS" in out
+    assert f"warning [{UNVALIDATED}]: +0V85_CORE DC: GND return: mesh not converged" in err
+    assert "not validated (DC GND return (+0V85_CORE): GND return: mesh not converged" in err
+    html = next((tmp_path / "bad").glob("report-*.html")).read_text(encoding="utf-8")
+    assert "NOT SIGNED OFF" in html
+
+
+def test_gnd_in_budget_return_crash_keeps_the_rail_results(tmp_path, capsys, monkeypatch):
+    """Any exception from the return solve is the reason it was not solved, as in the RPC job: no crash, the rail
+    results and reports are written and the budget is not evaluated (exit 3)."""
+    import emsolver.cli as cli
+
+    def boom(board, spec):
+        raise RuntimeError("return exploded")
+    monkeypatch.setattr(cli, "run_return", boom)
+    rc = main(["run", str(_gnd_on_project(tmp_path)), "-o", str(tmp_path / "out")])
+    out, err = capsys.readouterr()
+    assert rc == 3 and "GND return not solved: RuntimeError: return exploded" in out
+    assert (tmp_path / "out" / "manifest.json").exists()
+    html = next((tmp_path / "out").glob("report-*.html")).read_text(encoding="utf-8")
+    assert "NOT SIGNED OFF" in html and "RuntimeError: return exploded" in html
 
 
 def test_selftest_imports_link_dependencies(capsys):

@@ -32,10 +32,16 @@ test('global stylesheet pins the page', () => {
   const css = readFileSync('src/theme/tokens.css', 'utf8')
   expect(css).toMatch(/html,\s*body,\s*#root\s*\{[^}]*overflow:\s*hidden/)
 })
-test('tab labels are the mockup labels', () => {
-  render(<Tabs active="board" onChange={() => {}} />)
-  for (const t of ['Net classification', 'Board · DC IR drop', 'PDN impedance', '3D fields · M3']) expect(screen.getByRole('tab', { name: new RegExp(t) })).toBeTruthy()
-  expect(screen.getByRole('tab', { name: /3D fields/ }).getAttribute('aria-disabled')).toBe('true')
+test('tab labels are the mockup labels; the 3D view tab replaces the disabled 3D fields placeholder', () => {
+  const onChange = vi.fn()
+  render(<Tabs active="board" onChange={onChange} railNet="VDD" />)
+  for (const t of ['Net classification', 'Board · DC IR drop', 'PDN impedance', '3D view']) expect(screen.getByRole('tab', { name: new RegExp(t) })).toBeTruthy()
+  expect(screen.queryByRole('tab', { name: /3D fields/ })).toBeNull()
+  const v3 = screen.getByRole('tab', { name: /3D view/ })
+  expect(v3.getAttribute('aria-disabled')).toBeNull()
+  expect(v3.textContent).toContain('VDD') // with the rail net, as Board and PDN
+  fireEvent.click(v3)
+  expect(onChange).toHaveBeenCalledWith('view3d')
 })
 test('an oversized dockPx is capped to 40% so the board row keeps the larger share', () => {
   const { container } = render(<Shell {...props} layout={{ ...open, dockPx: 5000 }} />)
@@ -55,7 +61,7 @@ test('Tabs shows the rail net only when given', () => {
   const { rerender } = render(<Tabs active="board" onChange={() => {}} />)
   expect(screen.queryByText('+0V85_CORE')).toBeNull()
   rerender(<Tabs active="board" onChange={() => {}} railNet="+0V85_CORE" />)
-  expect(screen.getAllByText('+0V85_CORE')).toHaveLength(2)
+  expect(screen.getAllByText('+0V85_CORE')).toHaveLength(3) // Board, PDN and 3D view
 })
 
 // ---- Task 16 ---------------------------------------------------------------------------------------------------------

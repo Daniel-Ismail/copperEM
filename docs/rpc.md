@@ -16,14 +16,16 @@ when the cell limit stopped refinement before any such step, and `converged` is 
 | `engine.version` | — | `{version}` |
 | `board.open` | `{path, live?: bool}` | `{board_id, live, sha256, layers, nets, warnings, outline_mm, stackup: [{name, thickness_mm}] (copper layers, F.Cu first, same order as layers), footprints: [{ref, value, lib_id, layer, at_mm, angle_deg, bbox_mm, uuid}]}` (`path` is a `.kicad_pcb` or a zstd-compressed `.kicad_pcb.zst` (text, at most 512 MiB decompressed; a corrupt or oversized one is 1002); `sha256` is the full hash of the board text (UTF-8), `board_id` is its first 12 hex digits. `live: true` (default false; a non-boolean is -32602) marks a board read from a running KiCad that may hold unsaved edits, and a compressed board (a name ending `.zst`, as `.kicad_pcb.zst`: snapshots are the only compressed boards CopperEM writes) is always live, whatever `live` says and also when `project.open` opens it: its `board_id` is `live-` + the 12 digits, so a file open and a live open of the same text are two boards; a result solved on it is never signed off (verdict `NOT SIGNED OFF`, reason `solved live from KiCad (board not saved)`, unless `FAIL`) and its report's `Source` row reads `LIVE from KiCad (unsaved edits possible), snapshot <file name>`, else `KiCad board file`) (`uuid` on footprints, tracks, vias, pads and arcs is the item's KiCad uuid, `""` when the file has none, `tstamp` of older files counts; `bbox_mm` = `[x0, y0, x1, y1]`, pad bounds + 0.25 mm; no pads: `at_mm` ± 0.5) |
 | `board.close` | `{board_id}` | `{closed}`: drops the parsed board; `closed` is false when the id was not open (unknown or already closed) |
-| `project.open` | `{path}` | `{path, board: <board.open result>, board_path (absolute, the value `project.save` takes as `board`), rails: [<rail>], overrides: {net: cls}}` (the board path in the project file is resolved relative to it; `rail` is the same shape `dc.run` takes: `net, ref_net, voltage, ripple_pct, budget_pct, load_step_a, fmax_hz, temp_c, source: {ref}, sinks: [{ref, current_a}], port: {ref}`, plus `vrm: {r_ohm, l_h, source}` and `decap: [...]` when present). Missing file: 1002; invalid project: -32602 |
-| `project.save` | `{path, board, rails, overrides}` | `{path, sha256}`. `board` is the board file: an absolute path (as `project.open` returns it) is written relative to the project file with forward slashes (`boards/main.kicad_pcb`, `../main.kicad_pcb`), and stays absolute only when no relative path exists (another Windows drive); a relative path is taken as relative to the project file and written with forward slashes. Every rail is validated first (-32602 on failure, an existing file is left untouched); the file is written atomically |
+| `project.open` | `{path}` | `{path, board: <board.open result>, board_path (absolute, the value `project.save` takes as `board`), rails: [<rail>], overrides: {net: cls}}` (the board path in the project file is resolved relative to it; `rail` is the same shape `dc.run` takes: `net, ref_net, voltage, ripple_pct, budget_pct, load_step_a, fmax_hz, temp_c, source: {ref}, sinks: [{ref, current_a}], port: {ref}`, plus `vrm: {r_ohm, l_h, source}` and `decap: [...]` when present, and `gnd_in_budget: true` / `computed_mount_l: true` when on (absent = off)), `view3d: {rail?, region_mm?, z_scale?, show?: {current, return, loops}, return_mode?: "rail"\|"all", peeled?, ...}` or `null` (the project's `[view3d]` table; keys the engine does not know are kept as they are). Missing file: 1002; invalid project: -32602 |
+| `project.save` | `{path, board, rails, overrides, view3d?}` | `{path, sha256}`. `board` is the board file: an absolute path (as `project.open` returns it) is written relative to the project file with forward slashes (`boards/main.kicad_pcb`, `../main.kicad_pcb`), and stays absolute only when no relative path exists (another Windows drive); a relative path is taken as relative to the project file and written with forward slashes. `view3d` (optional, the shape `project.open` returns; null or absent writes no `[view3d]` table) is validated and written with its unknown keys. Every rail (and `view3d`) is validated first (-32602 on failure, an existing file is left untouched); the file is written atomically |
 | `board.geometry` | `{board_id, layer}` | `{layer, nets: {net: [{outer, holes}]}, tracks: [{net, start: [x, y], end: [x, y], width, uuid}], vias: [{net, at: [x, y], d, drill, layers: [from, to], uuid}], pads: [{ref, number, net, poly, uuid}], zones: [{net, rings}], arcs: [{net, points, width, uuid}]}` (mm; `tracks` are the ones on this layer, `vias` are every via on the board (not filtered by layer; `layers` are its two end layers), `pads` have copper on the layer, one entry per polygon part so a custom pad with disjoint parts appears once per part, `zones` are the filled rings, `arcs` are tessellated to 1 µm) |
 | `nets.classify` | `{board_id, overrides?, netclasses?}` | `[{net, cls, rule, reason, confirmed}]` (`netclasses` is `{net: KiCad net class name}`; a non-object or non-string value is -32602. Rule 7 maps the class name, case-insensitively, to the first matching class of `power` `(pwr\|power\|supply\|vcc\|vdd\|rail\|^\+?\d+v)`, `switching` `(^sw\|switch)`, `rf` `(^rf\|antenna)`, `high_speed` `(ddr\|usb\|pcie\|eth\|mipi\|hdmi\|lvds\|diff\|hs\|\d+\s*r?ohm\|imped)`, `analog` `(analog\|^an_\|adc\|sense\|vref)`, with reason `KiCad net class '<name>'`; it runs after overrides and before rules 1 to 6, and `Default` or a non-matching name falls through) |
 | `board.compare_stackup` | `{board_id, stackup}` | `{same, differences: [string]}`: `stackup` is the `layers` list of `link.stackup`, KiCad order, each `{name, type: "copper"\|"dielectric"\|"other", thickness_mm, parts: [{thickness_mm, epsilon_r, loss_tangent}]}` (`thickness_mm` needed for copper, `parts` for dielectric; bad shape is -32602). Copper layers are matched by name and order (a different list is one difference, `copper layers differ: F.Cu, In1.Cu, In2.Cu, B.Cu in the board file, F.Cu, B.Cu in KiCad`, and nothing else is compared); then copper thickness (±0.5 µm, `B.Cu: thickness 35.0 µm in the board file, 18.0 µm in KiCad`) and each dielectric between two copper layers, combined with the importer's own rule (thickness ±0.5 µm, εr ±0.005, tan δ ±1e-4, e.g. `dielectric between F.Cu and In1.Cu: εr 4.30 in the board file, 4.10 in KiCad`) |
-| `dc.run` | `{board_id, rail}` | `{job_id}`, then `dc.progress` notifications `{job_id, step, steps, h}` (`h`: the next solve's cell size, in metres) |
-| `dc.result` | `{job_id}` (waits for the job) | `{converged, delta, h_mm, max_drop_v, band_v, budget_v, passed, load_drops, pad_drops, grid: {x0_mm, y0_mm, h_mm, nx, ny, layers}, drop_mv: [b64 per layer], j_a_per_mm: [b64 per layer], warnings, via_current_max_a, vias: [{name, at_mm, net, from_layer, to_layer, current_a, connected, limit_a, uuid}], findings: [<finding>]}` |
-| `pdn.run` | `{board_id, rail}` | `{f, z, z_lo, z_hi, z_target, f_max, markers: {M1, M2, M3}, unconfirmed, warnings, decaps: [{name, n, c, esr, esl, derate, source, confirmed, unconfirmed_fields, refs}], share: {name: [\|share\| per f]}, z_elem: {name: [\|Z\| per f]}, findings: [<finding>]}` |
+| `dc.run` | `{board_id, rail, transient?}` | `{job_id}`, then `dc.progress` notifications `{job_id, phase, step, steps, h}` (`h`: the next solve's cell size, in metres). Every job solves the rail and, beside it in the same job, the rail's GND return (`phase`: `"rail"` or `"return"`; each phase counts its own `step` of `steps`, and the two phases' notifications interleave) |
+| `dc.result` | `{job_id}` (waits for the job) | `{converged, delta, h_mm, max_drop_v, band_v, budget_v, passed, load_drops, pad_drops, grid: {x0_mm, y0_mm, h_mm, nx, ny, layers}, drop_mv: [b64 per layer], j_a_per_mm: [b64 per layer], warnings, via_current_max_a, vias: [{name, at_mm, net, from_layer, to_layer, current_a, connected, limit_a, uuid}], findings: [<finding>], return, return_error, budget_mode, load_total_v}` (see "GND return" below) |
+| `dc.gnd_combined` | `{board_id, job_ids: [str]}` (waits for running jobs) | `{included: [rail net], skipped: [{rail, reason}], load_rise_v: {ref: V}, grid: {x0_mm, y0_mm, h_mm, nx, ny, layers} \| null, j_a_per_mm: [b64 per layer], rise_mv: [b64 per layer], ref_part: str \| null, vias: [{name, from_layer, to_layer, current_a, connected}], findings: [<finding>]}`: the GND returns of the given DC jobs added together, for information only (see "Combined GND rise" below). Evicted, failed and unknown job ids are listed in `skipped`, never an error |
+| `pdn.run` | `{board_id, rail}` | `{f, z, z_lo, z_hi, z_target, f_max, markers: {M1, M2, M3}, unconfirmed, warnings, decaps: [{name, n, c, esr, esl, derate, source, confirmed, unconfirmed_fields, refs, esl_body, mounts}], mounts: [<mount>], mount_validated: [bool, reason], share: {name: [\|share\| per f]}, z_elem: {name: [\|Z\| per f]}, findings: [<finding>]}` |
+| `view3d.scene` | `{board_id, rail, region_mm?: [x0, y0, x1, y1], dc_job_id?}` (waits for a running job) | `{stackup, region_mm, layers, vias, decaps, findings, empty_reason, dc_status, stale_keys: {dc_job_id}, bytes}`: the focused 3D scene of one rail and its `ref_net` in a board region, coloured by the kept DC job `dc_job_id` when given (see "Focused 3D scene" below). Bad `region_mm`: -32602; evicted job: 1004; over 25 MB: 1006 |
 | `pdn.planemap` | `{board_id, rail, f_hz, n?}` | `{f_hz, x0_mm, y0_mm, h_mm, nx, ny, z_ohm: <b64 float32 (ny, nx)>, port_mm, z_port_ohm}`: \|V\| over the plane per 1 A into the port at `f_hz` (`n` cells across the longer side, default 96, 1 to 1024). No plane pair: 1001 `no plane pair for <net>/<ref_net>` |
 | `report.export` | `{board_id, rail, dc_job_id, path, project_name?, overrides?}` | `{path, verdict, warn_findings}`: writes the sign-off report (one self-contained HTML page, A4 print layout) to `path`. Uses the kept DC result of `dc_job_id` (1004 if it was evicted, as `dc.result`) and re-runs `pdn.run` for `rail`. `verdict` is `PASS`, `FAIL` or `NOT SIGNED OFF`; `warn_findings` counts the findings of severity `warn`. `overrides` are the project's class overrides (`{net: cls}`, default none): the rail net's class is confirmed only by an override. `project_name` defaults to the board file's name without extension |
 
@@ -40,12 +42,213 @@ The server keeps the results of the **2** most recently finished or fetched DC j
 job still running; older results are dropped (each holds full-resolution maps) and `dc.result`
 for them returns error 1004. Fetch a result before starting two more runs if it is still needed.
 
+`dc.run` with `transient: true` (boolean, default `false`; anything else: -32602) starts a job whose result is for
+one `dc.result` call only (a read-only comparison): the job never takes one of the 2 kept slots, so it evicts no
+kept result, and its GND return never replaces the rail's latest return used by `dc.gnd_combined`. Once `dc.result`
+has returned it (or its error), later `dc.result` calls for it answer 1004; `view3d.scene`, `report.export` and
+`dc.gnd_combined` do not serve a transient job (unknown before that fetch, evicted after it). At most 2 finished,
+never-fetched transient jobs are kept; older ones are dropped and answer 1004.
+
+### GND return (`dc.result`)
+
+Each DC job also solves the rail's reference net (`ref_net`) as a DC network with the same solver and mesh loop: the
+source's pads on the reference net held at 0 V, each load's pads on the reference net drawing that load's current.
+
+- `return`: `null` when not solved, else `{net, converged, delta, h_mm, grid: {x0_mm, y0_mm, h_mm, nx, ny, layers},
+  j_a_per_mm: [b64 per layer], load_rise_v: {ref: V}, pad_rise_v: {"U1.B2": V}, vias: [same shape as the rail's
+  vias], warnings}`. Rises are magnitudes (>= 0). Via `current_a` is signed in the **physical return direction**
+  (positive from `from_layer` to `to_layer`). Its warnings are the solver's, worded for the return
+  (`GND return: mesh not converged: max GND rise changed ...`), then the return's own notes (e.g.
+  `GND return: findings unavailable: ...` when its via limits cannot be computed; such a note never goes into the
+  rail's top-level `warnings`).
+- Top-level `warnings` with `"rail+return"` and a solved return: after the rail's own warnings, the return's
+  `unvalidated` notes (worded `GND return: ...`; a non-converged return always has one), so a client reading only the
+  top-level `converged`/`warnings` sees that the budget rests on an unvalidated return. With `"rail"` the top level
+  is the rail's alone.
+- `return_error`: `null`, or why the return was not solved (a source or load with no pad on the reference net, naming
+  the part; reference copper not connected; an internal error as `<Type>: <message>`). The rail result is always
+  returned whole.
+- `budget_mode`: `"rail"` (the rail's `gnd_in_budget` is off or absent: every number, `passed` and `findings` are
+  exactly as without the return) or `"rail+return"` (on).
+- `load_total_v`: `{ref: rail drop + GND rise from this rail's own return}` with `"rail+return"` and a solved return;
+  `null` otherwise.
+- `passed` with `"rail+return"`: every load's `load_total_v` within `budget_v`; `false` when the rail drop alone
+  already exceeds it; otherwise, without a solved return, `null` (not evaluated, never the rail drop alone).
+- Findings with `"rail+return"` and a solved return: `GND-RISE` (fail, prefix `IR`) for each load that passes on its
+  rail drop alone but fails with its own GND rise (`why` gives both parts and the total, `net` is the reference
+  net), and `VIA-CURRENT` on the return's vias with `(return)` at the end of the title.
+
+### Combined GND rise (`dc.gnd_combined`)
+
+Information only: the combined rise is never part of any rail's budget, finding or verdict (a rail's budget uses only
+its own return). Each job's return is a linear network driven by its loads' currents, so the returns add. Each solve
+holds its **own** source's reference pads at 0 V, so rises from different solves are not added as they are: the
+potentials are summed in one common gauge (each resampled by bilinear interpolation onto the **finest** grid among
+the included jobs), and each load of rail k reports the summed potential at its pads minus the mean summed potential
+over rail k's own source pads on the reference net (its own VRM's GND). With one shared source that is the plain sum
+of the rises. Caveat: each solve ties its own source's reference pads into one equipotential terminal, so the sum is
+exact only while those pads are local (one part, close together). `j_a_per_mm` adds the solves' signed current
+components (the solver's own face currents, pad-edge correction included) and takes the magnitude after the sum:
+one job alone gives exactly its `return.j_a_per_mm`.
+`vias` adds the via segment currents the same way (signed, physical return direction, matched by via name and
+layer pair), for each segment found in every included return (others are left out); one job alone gives its
+`return.vias` currents. An older engine has no `vias`: the app then labels the return vias as this rail's own.
+
+- `included`: the rail nets combined, in the order of `job_ids`. `skipped`: `{rail, reason}` for each job left out:
+  `result evicted: run DC again` (neither in the kept results nor its rail's latest return, below), `DC job failed:
+  <error>`, `unknown job id` (`rail` is then the id), `superseded by a more recent job of this rail` (one job per rail:
+  the most recently started one given wins), its return was not solved (the reason carries `return_error`), it
+  belongs to another board, it returns through a different net than the first included job (rails on different
+  reference nets are never combined), or it was solved at a different copper temperature. With nothing to combine:
+  `included: []`, `grid: null`, `ref_part: null`.
+- `load_rise_v`: per load ref of every included rail, the worst combined rise at its pads on the reference net above
+  its own rail's source, V.
+- `rise_mv`: per layer, the combined potential of the reference net above the source pads of `ref_part` (the first
+  included rail's source), mV; NaN off copper (as `drop_mv`).
+- `findings`: `GND-RISE-COMBINED` (severity `warn`, prefix `GND`) for each load of each included rail whose combined
+  rise exceeds 50 % of that rail's budget (`voltage * budget_pct / 100` of the job's rail settings); its why names the
+  included rails and those left out. It appears only here, never in `dc.result` / `pdn.run` findings, and the verdict
+  and its warning count ignore it.
+
+Kept returns: besides the KEEP_RESULTS cache, the server keeps the return of the latest DC job (by start) of each rail
+net on each open board, compact (node potentials, node index, grid geometry, current components; no |J| map, vias or
+cell coverage; node ids int32, potentials and current components float32, about 40 MB per rail on a 100 mm 4-layer
+board), so "all rails" can be combined with more rails than KEEP_RESULTS. One per rail per open board, at most 6 per
+board: beyond that the least recently used rail (kept or combined) is dropped, and its job is then `result evicted`
+unless it is still one of the kept results; `board.close` drops them. A job id of an older job of a rail whose result
+was evicted is `result evicted`.
+
+`report.export.verdict` with `"rail+return"`: the DC check is the total per load; if the return was not solved the
+verdict is `NOT SIGNED OFF` with the reason `GND return not solved: <return_error>` (or `FAIL` if something fails,
+with that reason added). The report states the budget mode, gives a per-load table (Load, Current, Rail drop, GND
+rise, Total), the return's mesh convergence and its warnings. Its rail-settings check includes `gnd_in_budget` and
+`computed_mount_l`: a DC job run with one setting is rejected for a report with the other (the message names the
+key).
+
 `report.export.verdict`: `FAIL` if any finding has severity `fail`; `PASS` only if the DC budget passed, no `PDN-TARGET` or `PDN-FMAX` finding exists, no decap group or VRM model is pending confirmation, the validation status is `validated` and the rail net's class is confirmed (an entry in `overrides`, as the app's status rule); otherwise `NOT SIGNED OFF` (the report states why). A `PASS` with `warn` findings (`VIA-CURRENT`, `DC-BAND`, ...) reads `PASS · N warnings` in the report, as in the app. The report lists the assumptions, model sources, convergence, validation status with every unvalidated warning, findings with why and fix, and warnings. `report.export` rejects with -32602 a `dc_job_id` that was solved on another board, or for a rail whose settings differ from the supplied `rail` (the message names the differing keys, e.g. `budget_pct`): pass the same `rail` that produced the DC job. It creates missing parent directories of `path` and writes atomically (temporary file in the same directory, then rename); a path that cannot be created or written returns 1002 naming the path and the OS reason.
 
 `pdn.run.f` is the 80-per-decade grid from 100 kHz to 1 GHz plus points added around every local
 maximum of |Z| and of `z_hi` until the step there is 0.01 % in frequency, so its length varies.
 `markers.M1` is the worst point `[f, |Z|]` of the first band (up to `f_max`) where |Z| exceeds
 `z_target`, or `null`; `M2` is the point `[f_max, |Z|]` at `f_max`; `M3` is the point `[f, |Z|]` of the first cavity mode (`null` with no plane).
+
+### Focused 3D scene (`view3d.scene`)
+
+One call returns everything the 3D tab draws for one rail; the app combines no arrays itself. Every value traces to
+the board or to the DC job: nothing is drawn that the engine did not compute.
+
+- `region_mm`: `[x0, y0, x1, y1]` in board mm (KiCad axes, y down), four finite numbers with `x0 <= x1` and
+  `y0 <= y1`, else -32602 (an inverted region). Absent or `null`: the bounding box of the rail net's copper on every layer. The result's `region_mm`
+  is the region used (rounded to 1 nm). A region that holds no rail copper (off the board, between pours, or of zero area: a line
+  or a point, `x0 == x1` or `y0 == y1`) is not an error: the result has `empty_reason` (a sentence naming the rail and the region), `stackup` and `region_mm`, and
+  empty `layers`, `vias`, `decaps` and `findings`. Otherwise `empty_reason` is `null`.
+- `dc_job_id` (optional): a kept DC job (`dc.run`) of this board and of a rail with the same `net` and `ref_net`
+  (-32602 otherwise, naming what differs; other settings may differ: the app greys a stale result as in the Board
+  tab). Evicted: 1004 as `dc.result`; unknown: -32602; a job that failed returns its error. Without it, or for the
+  return when the job has none (`return_error`), every `current_a` and `j` is `null` and the geometry still shows.
+- `stackup`: `{copper: [{name, z_top_mm, thickness_mm}], dielectrics: [{thickness_mm, material, eps_r}]}` in
+  stackup order, F.Cu first; `dielectrics[i]` lies between `copper[i]` and `copper[i + 1]`. **`z_top_mm` is the depth
+  of the layer's top surface below the top surface of F.Cu, positive down** (F.Cu is 0; the app flips the sign for
+  its up axis); `path_mm` of the mount records and the via `z0_mm` / `z1_mm` use the same convention. `material` is
+  the stackup's material name (sub-layers' distinct names joined by ` / `), `null` when the board file names none.
+- `layers`: `[{name, nets: {net: {rings: [{outer, holes}], j}}}]`, only the copper layers on which the rail or
+  its reference has copper in the region, in stackup order; `nets` has the rail first, then `ref_net`, each only when
+  it has copper there. `rings` are the net's copper (tracks, arcs, pads, fills and via discs, as the DC solve meshes
+  it) cut to the region box (shapely `intersection`), then simplified with the topology kept, tolerance
+  `min(0.05 mm, region diagonal / 4000)`, in mm rounded to 6 decimals (1 nm); `{outer, holes}` as `board.geometry`
+  gives them (no closing duplicate point). `j` is `null` without a solve of that net on that layer, else
+  `{grid: {x0_mm, y0_mm, h_mm, nx, ny}, a_per_mm: <b64 float32 (ny, nx)>}`: the solver's |J| (A/mm; the rail's from
+  the job's rail solve, the reference's from its return solve, on that solve's own grid) cropped to the cells that
+  overlap the region and block-averaged (k x k cells, k the smallest that leaves at most 512 cells per axis; the mean
+  is over the cells with copper) so `nx, ny <= 512`; NaN = no copper. When the cropped cells are not a whole number
+  of blocks across, the crop is widened on the solve grid (first past its far edge, then before its near edge) so
+  every block holds k x k solved cells and the coarse grid ends on solved data. Only where the solve grid itself is
+  narrower than the blocks (a crop that spans the whole grid) does the last block reach past the solve grid's edge,
+  by less than one block; the solve grid covers all of the net's copper, so there is no copper there and that block
+  averages the cells it has. Cell (j, i) has its centre at
+  `x0_mm + (i + 0.5) h_mm`, as in `dc.result.grid`.
+- `vias`: `[{name, net, at_mm, drill_mm, segments: [{from, to, z0_mm, z1_mm, current_a, connected, limit_a}]}]`: every via
+  (board order, `name` `via <k>`) and then every plated hole (pad order, `pad <ref>.<number>`) of the rail or its
+  reference whose centre lies in the region (edges included). With a solve of the via's net, `segments` are that
+  solve's barrel segments (as `dc.result.vias`: `from` is the upper layer, `current_a` in A positive from `from` to
+  `to`; the reference's are the return's, already in the physical return direction, as `dc.result.return.vias`;
+  `connected` as there: false for a barrel on a floating island); otherwise one segment per pair of consecutive
+  layers of the via's span on which the net has copper, with `current_a: null` and `connected: null`. `z0_mm` / `z1_mm` are the mid-planes of `from` and `to` (the barrel length the solver uses);
+  `limit_a` is the barrel's IPC-2221 limit, as `dc.result.vias.limit_a` (board geometry, so also without a job).
+- `decaps`: `[{ref, pads: [{number, net, layers, rings: [[[x, y], ...]]}], mount}]`: the rail's decoupling
+  capacitors (as `pdn.run` detects them) with a pad in the region, in natural ref order (C2 before C10); `pads` are
+  the part's pads on the rail and the reference (pad outlines in mm, one ring per polygon part); `mount` is the part's
+  `<mount>` record (see "Split ESL" below), always computed for display whatever `computed_mount_l` is, with
+  `used_in_pdn` saying whether `pdn.run` uses it (false for every part with the switch off), plus `group_best_h`
+  (scene only): the lowest `mount_h` among the parts of the record's `group` with no `error`, over the **whole rail**
+  (also the parts outside the region), `null` when the group has none; the app grades each loop against it.
+- `findings`: `VIA-CURRENT` for each via in the region over its limit, from the rail's and (title ending
+  `(return)`) the return's solve, and `PLANE-NOT-ADJACENT` when the rail plane's nearest reference plane
+  (`pdn.run`'s plane pair) is not the adjacent copper layer; numbered and sorted as in `dc.result`. Unlike `pdn.run`,
+  the scene reports `PLANE-NOT-ADJACENT` with either switch setting (the 3D view draws the gap).
+- `dc_status`: `null` without `dc_job_id`; else the job's run status, each value exactly as `dc.result` gives it,
+  so the tab shows unvalidated, unconverged or return-less states as the Board tab does without a second call:
+  `{converged, warnings, return: {converged, warnings} | null, return_error, budget_mode}` (`warnings` are
+  `dc.result`'s top-level `warnings`, `return.warnings` are `dc.result.return.warnings`; `return` is `null` when the
+  job has no return solve, with `return_error` saying why). It is the job's whatever the region, also with
+  `empty_reason`.
+- `stale_keys`: `{dc_job_id}`: the job the currents come from (`null` for none), for the app's staleness check.
+- `bytes`: the length of the result's UTF-8 JSON encoding (as sent, with `bytes` itself). Above 25 MB the call fails
+  with 1006 `scene is <n> MB, over the 25 MB limit: pick a smaller region` (`<n>` rounded up to 0.01 MB, so it is
+  always above the limit as printed).
+
+Deterministic: the same board, rail, region and job give the same bytes (stable order everywhere: layers in stackup
+order, the rail before the reference, vias by board index, decaps by natural ref). Both nets' copper is built on the
+first call for a rail and kept with the open board, so a new region of the same rail costs only the clipping.
+
+### Split ESL (`pdn.run`, rail switch `computed_mount_l`)
+
+With `computed_mount_l` off or absent (projects saved before it) every number, warning and finding of `pdn.run` is
+exactly as before: each decap's `esl_body` is `null`, `mounts` is `[]` and the top-level `mounts` is `[]`. With it on,
+a detected group's ESL is split: `esl_body` is the body ESL of one part: the project's `esl_body_h` override for the
+group when given (see below), else the package table (an unconfirmed default),
+`mounts` the mounting inductance (H) of each part in `refs` order, computed from its pads, escapes and vias to the
+plane pair (spec 6.4), and the group is evaluated as its `n` parts exactly in parallel, each
+`ESR + jw(esl_body + mounts[i]) + 1/(jwC derate)`. `esl` is then the effective per-part value,
+`n / sum(1 / (esl_body + mounts[i]))`. `unconfirmed_fields` lists `esl_body` and `mount` in place of `esl`:
+`esl_body` is confirmed only by an `esl_body_h` override whose source counts as confirmed (the same rule as every
+override field: its `confirmed` key, else `source` user / vendor / datasheet, default user); `mount` is
+unconfirmed while the mounting-L validation cases fail (`mount_validated[0]` false) or when any part of the group fell
+back to the flat 0.3 nH default. So a group with C from the board, confirmed ESR, derate and `esl_body_h`, and
+validated mounts with no fallback, is `confirmed`. A project override with a total `esl_h` wins (also over
+`esl_body_h`): that group keeps its total ESL, `esl_body: null` and `mounts: []`, and its parts' records stay in `mounts`
+with `used_in_pdn: false` for comparison. An override of only C, ESR, derate, `esl_body_h` or n keeps the computed
+mounts. An `n` other than the parts on the board gives every part the group's mean mount: those parts' records carry
+`used_in_pdn: true` and `mean_of_group: true` (their own `mount_h` is still the part's computed value). Banks added by
+the project (no `refs`) are unchanged.
+
+Body-ESL override: a `[[rail.decap]]` table (the rail's `decap` list over RPC) may give `esl_body_h` (H, a positive
+finite number; anything else is rejected by `project.open` / `project.save` / the rail check with -32602 naming the
+group), with `source` / `confirmed` as for the other override fields. It is used only with `computed_mount_l` on;
+with the switch off it is ignored and every result is as without it (an override that gives nothing but
+`esl_body_h` does not even change the group's `source`). It is kept on save as written.
+
+`<mount>`: `{ref, group, mount_h, surface_h, via_h, dominant, formula, path_mm: {rail: [[x, y, z]...], ret: [...]},
+error, used_in_pdn, mean_of_group?}` (`mean_of_group: true` only as described above). Inductances in H (`mount_h = surface_h + via_h`), `dominant` is `"escape length"`, `"via count"`
+or `"depth"`, `formula` the closed form with its sources; `path_mm` the pad centre -> via -> plane polyline of each pad
+(mm, z down from the board top; `null` when no geometry was found). With `error` (`no plane pair for this rail`,
+`not locally connected: ...`, `rail and return vias coincide (short?)`: a rail and a return via barrel touch or overlap, centres no further apart
+than the sum of their radii, ...) the inductances are `null`, the part uses
+the flat 0.3 nH default and a `caution` warning names it (one warning for the rail when it has no plane pair).
+`mount_validated` is `[ok, reason]` from the mounting-L self-check (it is reported with the switch off as well).
+
+New findings, only with `computed_mount_l` on (severity `warn`, prefix `PDN`):
+- `DECAP-LOOP-HIGH`: a part's computed mounting L is over 2 x the lowest computed part of its group (parts with an
+  `error` or `used_in_pdn: false` are neither judged nor the best; a group of one never triggers). `why` gives both values, the surface and
+  via parts and the dominant one; `fix` by the dominant part: move the via into or next to the pad, add a second via,
+  or mount on the side nearer the plane pair. `at_mm` is the rail pad's centre.
+- `PLANE-NOT-ADJACENT`: another copper layer lies between the rail plane and its reference plane (`layer` is the rail
+  plane's); `why` gives the insulation distance between them (`Stackup.z_between`), which is also `value`.
+
+`pdn.planemap` uses the same decap models as `pdn.run` (split with the switch on). With the switch on, the report's
+model-sources table adds `body ESL` and `mount L` per group (a group with a total ESL given shows the computed mount it
+does not use), the mounting-L validation state, the formula sources, the spreading limit and the parts on the flat
+default.
 
 `pdn.run.share` and `z_elem` have one entry per element of the lumped network, in this order:
 `VRM`, each decap group by its `name` (as in `decaps`), and `Plane C` (the static plane capacitance;
@@ -83,9 +286,10 @@ annulus, 10 °C rise, 25 µm plating; `pad <ref>.<number>` segments use the pad'
 `findings` (in `dc.result` and `pdn.run`) is generated by the engine, sorted `fail`, `warn`, `info`:
 `{id, severity, rule, title, why, fix, net, layer, at_mm, f_hz, value, limit, parts, vias, items}`. `id` is a rule prefix
 and a running number per result (`IR-001`, `VIA-001`, `PDN-001`, `MODEL-001`). `rule` is one of
-`DC-DROP`, `DC-BAND`, `VIA-CURRENT` (one per via over its limit) from `dc.result`, and `PDN-TARGET`,
+`DC-DROP`, `DC-BAND`, `GND-RISE`, `VIA-CURRENT` (one per via over its limit) from `dc.result`, and `PDN-TARGET`,
 `PDN-FMAX`, `PDN-CAVITY`, `MODEL-UNCONFIRMED` (one per unconfirmed decap group) from `pdn.run`. `dc.result` also carries `ZONE-FILL` (id prefix `FILL`, severity `warn`): one per `ZONE-STALE` / `ZONE-UNFILLED` warning whose net is the rail's `net` or `ref_net`; `title` `Zone fill of <net> on <layer> is stale` or `… is missing`, `layer` set, `at_mm` the centroid of the overlap with the other net's copper, or of the largest piece of fill past the outline or inside the keepout (stale), or `null` (missing), `value` and `limit` empty.
-`parts` (reference designators), `vias` (barrel names as in `dc.result.vias[].name`) and `items` (KiCad uuids) are always present, empty lists when none. `VIA-CURRENT`: `vias` is its barrel. `DC-DROP` / `DC-BAND`: `parts` is the worst sink, `vias` the rail's connected barrels within 2 mm (centre distance) of the finding's hotspot, nearest first, at most 8, plus the most loaded barrel if not listed (at most 9; with no hotspot, just the most loaded). `MODEL-UNCONFIRMED`: the group's `refs`. `PDN-TARGET` / `PDN-FMAX`: the refs of every capacitor group the `fix` text names. `ZONE-FILL` and `PDN-CAVITY`: none. `items` is resolved by the RPC layer: the footprint uuids of `parts`, then the uuids of `vias` (`via <k>`: that via; `pad <ref>.<number>`: every plated pad with that ref and number), in that order, without repeats; empty uuids are skipped, so a board file without uuids gives `[]`.
+With `budget_mode` `"rail+return"` and a return solved, `DC-BAND` (and the `caution` warning "the budget lies inside the copper-thickness tolerance band of rail drop + GND rise") checks the worst load's rail drop + GND rise at -10 % copper (`total / 0.9`; both nets scale as 1/t); no `DC-BAND` when a total already fails (`GND-RISE`).
+`parts` (reference designators), `vias` (barrel names as in `dc.result.vias[].name`) and `items` (KiCad uuids) are always present, empty lists when none. `VIA-CURRENT`: `vias` is its barrel. `DC-DROP` / `DC-BAND`: `parts` is the worst sink, `vias` the rail's connected barrels within 2 mm (centre distance) of the finding's hotspot, nearest first, at most 8, plus the most loaded barrel if not listed (at most 9; with no hotspot, just the most loaded). `MODEL-UNCONFIRMED`: the group's `refs`. `PDN-TARGET` / `PDN-FMAX`: the refs of every capacitor group the `fix` text names. `GND-RISE` and `GND-RISE-COMBINED` (in `dc.gnd_combined`): `parts` is the load. With `budget_mode` `"rail+return"`, `DC-BAND` names the worst load by rail drop + GND rise, its `vias` as above. `DECAP-LOOP-HIGH`: `parts` is its capacitor. VIA-CURRENT findings on the return (title ending ` (return)`) and those of `view3d.scene` name their barrel as above. `ZONE-FILL`, `PLANE-NOT-ADJACENT` and `PDN-CAVITY`: none. `items` is resolved by the RPC layer: the footprint uuids of `parts`, then the uuids of `vias` (`via <k>`: that via; `pad <ref>.<number>`: every plated pad with that ref and number), in that order, without repeats; empty uuids are skipped, so a board file without uuids gives `[]`.
 `findings` has one `PDN-TARGET` per over-target interval: each contiguous run of the result's
 frequency grid up to `f_max` (with `f_max` itself) where `|Z| > z_target`, in frequency order. Its
 `title` names the interval by its first and last grid point over the target (`|Z| exceeds target from
@@ -125,7 +329,8 @@ all come from confirmed sources; `unconfirmed_fields` lists the rest.
 | -32603 | internal error (a bug: message carries a short traceback) |
 | 1001 | setup error: the rail does not match the board: net, `ref_net`, source, sink or port refdes not found, or a part with no pad on the net (message names the problem and close matches). `dc.run`, `pdn.run` and `pdn.planemap` check the whole rail on the call itself; `pdn.planemap` also returns `no plane pair for <net>/<ref_net>` when the rail net or its reference net has no zone fill to form a plane pair. |
 | 1002 | file error: missing, unreadable or not a KiCad board |
-| 1004 | `dc.result` for a job whose result is no longer kept: run `dc.run` again |
+| 1004 | `dc.result` (also `report.export`, `view3d.scene`) for a job whose result is no longer kept: run `dc.run` again |
+| 1006 | `view3d.scene`: the scene's encoded result is over 25 MB (`scene is <n> MB, over the 25 MB limit: pick a smaller region`) |
 
 ## Link process
 

@@ -24,7 +24,6 @@
 - Licensing (spec §5): npm and crate dependencies permissive only (MIT, BSD, ISC, Apache-2.0, OFL for fonts); Python additions permissive only. PyInstaller is a build tool (GPL with bootloader exception) and is not linked into the engine.
 - Platforms: Windows and Linux installers (`nsis`/`msi`, `deb`/`appimage`); macOS best effort, untested.
 - Package majors: react ^19, react-dom ^19, zustand ^5, vite ^8, @vitejs/plugin-react ^6, vitest ^5, @playwright/test ^1.66, earcut ^3, @tauri-apps/api ^2, @tauri-apps/cli ^2, @tauri-apps/plugin-shell ^2, plugin-dialog ^2, plugin-fs ^2; `typescript`: the newest major that vite, vitest and @vitejs/plugin-react accept (record the choice in the ledger). TypeScript `strict: true`.
-- Commits end with the attribution trailer lines from the session (`Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>` and the `Claude-Session:` line).
 
 ## Review Focus
 

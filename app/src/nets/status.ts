@@ -1,5 +1,5 @@
 import type { ClassifiedNet, PdnResult, Rail } from '../engine/types'
-import type { DcState, PdnState } from '../store/store'
+import type { DcResult, DcState, PdnState } from '../store/store'
 
 export type Status = 'Fail' | 'Not signed off' | 'Review class' | 'Not run' | 'Confirm IBIS' | 'Planned' | 'Pass'
 /** Worst first (bus rows show their worst member). */
@@ -40,7 +40,7 @@ export function isLive(x: { live?: unknown }): boolean {
 export const LIVE_REASON = 'solved live from KiCad (board not saved)'
 
 /** The provenance tags of the DC result, in display order: the one rule every view uses (spec §4). */
-export function dcTags(dc: Pick<DcState, 'stale' | 'result'> & { live?: { stale: boolean } }): string[] {
+export function dcTags(dc: { stale: boolean; live?: { stale: boolean }; result?: Pick<DcResult, 'converged' | 'warnings'> }): string[] {
   const r = dc.result
   if (!r) return []
   return [liveTag(dc), !r.converged && 'NOT CONVERGED', unvalidated(r.warnings) && 'UNVALIDATED'].filter(Boolean) as string[]
@@ -69,18 +69,37 @@ export function passLabel(warnFindings: number): string | undefined {
   return warnFindings > 0 ? `Pass · ${warnFindings} warning${warnFindings === 1 ? '' : 's'}` : undefined
 }
 
+/**
+ * The loads a GND-RISE names: those whose engine total (`load_total_v`) is over the budget while their rail drop alone is
+ * not (the finding's own rule); without the totals, how many findings there are.
+ */
+function gndRiseLoads(d: DcResult, n: number): string {
+  const t = d.load_total_v, b = d.budget_v
+  const refs = t ? Object.keys(t).filter((r) => t[r] > b && (d.load_drops?.[r] ?? 0) <= b).sort() : []
+  return refs.length ? refs.join(', ') : `${n} load${n === 1 ? '' : 's'}`
+}
+
 /** Ruling R27 for the active rail's net. */
 export function railStatus(cls: ClassifiedNet | undefined, dc: DcState, pdn: PdnState): StatusResult {
   const d = dc.result, p = pdn.result
   const fails: string[] = []
-  if (d && d.passed === false) fails.push('DC IR drop is over budget')
+  if (d) {
+    // GND-RISE (budget "rail+return"): a load that passes on its rail drop alone fails with its own GND rise
+    const gndRise = d.findings.filter((f) => f.rule === 'GND-RISE' && f.severity === 'fail')
+    if ((d.passed === false && !gndRise.length) || d.findings.some((f) => f.rule === 'DC-DROP' && f.severity === 'fail')) fails.push('DC IR drop is over budget')
+    if (gndRise.length) fails.push(`DC IR drop + GND rise is over budget at ${gndRiseLoads(d, gndRise.length)} (GND-RISE)`)
+  }
   if (p && (p.findings.some((f) => f.severity === 'fail') || p.markers.M1 !== null)) fails.push('PDN impedance exceeds its target')
+  // a FAIL whose GND return was not solved names that too, as the engine's verdict does (docs/rpc.md)
+  if (fails.length && d && d.passed === null && d.return_error) fails.push(`GND return not solved: ${d.return_error}`)
   if (fails.length) return { status: 'Fail', reason: fails.join('; ') }
   if (!d && !p) return { status: 'Not run', reason: 'no DC or PDN result yet' }
 
   const why: string[] = []
   if (!d) why.push('DC not run')
   else {
+    // the budget includes the GND return but it was not solved: `passed` is null (not evaluated), never the rail drop alone
+    if (d.passed === null) why.push(d.return_error ? `GND return not solved: ${d.return_error}` : 'DC budget not evaluated')
     if (!d.converged) why.push('DC did not converge')
     if (d.warnings.some((w) => w.severity === 'unvalidated')) why.push('DC result has unvalidated warnings')
   }

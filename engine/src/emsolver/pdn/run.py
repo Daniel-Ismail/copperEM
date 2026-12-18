@@ -18,6 +18,7 @@ from ..model import Board, Zone
 from ..notes import UNVALIDATED, Note
 from .cavity import CavityPlane, plane_capacitance, z_cavity
 from .elements import Decap, Vrm, z_decap, z_vrm
+from .mounting import mount_l_validated
 
 ESL_CORNERS = (0.8, 1.2)
 DERATE_CORNERS = (0.8, 1.1)
@@ -43,6 +44,10 @@ class PdnResult:
     ref_net: str = ""
     decaps: list[Decap] = field(default_factory=list)  # the models used, with their sources
     vrm: Vrm | None = None
+    plane_layers: tuple[str, str] | None = None  # (rail plane, reference plane) of the cavity, None without one
+    plane_adjacent: bool | None = None  # no other copper layer between the two plane layers in the stackup
+    mounts: list[dict] = field(default_factory=list)  # per-ref mounting L records (decap_detect.mount_dicts)
+    mount_validated: tuple[bool, str] | None = None  # mounting.mount_l_validated() when the ESL is split
 
 
 def _shoelace(ring) -> float:
@@ -58,19 +63,47 @@ def find_plane_zone(board: Board, net: str) -> Zone | None:
     return max(zones, key=lambda z: sum(_shoelace(r) for r in z.filled)) if zones else None
 
 
-def find_plane(board: Board, net: str, ref_net: str, port_ref: str) -> tuple[CavityPlane | None, list[str]]:
-    """Rectangular cavity for the rail's largest fill and the nearest reference-net fill."""
-    warnings: list[str] = []
+def _plane_zones(board: Board, net: str, ref_net: str) -> tuple[Zone | None, Zone | None]:
+    """(rail plane zone, reference zone): the rail's largest fill and the reference-net fill on the nearest other
+    layer (ties: the upper layer). Either is None when missing."""
     plane_zone = find_plane_zone(board, net)
     if plane_zone is None:
-        return None, [Note(f"no plane found for {net}: cavity model skipped (lumped model only)", UNVALIDATED)]
+        return None, None
     st = board.stackup
     li = st.index(plane_zone.layer)
     refs = [z for z in board.zones if z.net == ref_net and z.filled and z.layer != plane_zone.layer]
     if not refs:
+        return plane_zone, None
+    return plane_zone, min(refs, key=lambda z: (abs(st.index(z.layer) - li), st.index(z.layer)))
+
+
+def plane_layers(board: Board, net: str, ref_net: str) -> tuple[str, str] | None:
+    """(rail plane layer, reference plane layer) of the cavity find_plane builds, or None if it builds none."""
+    plane_zone, ref_zone = _plane_zones(board, net, ref_net)
+    if plane_zone is None or ref_zone is None:
+        return None
+    return plane_zone.layer, ref_zone.layer
+
+
+def find_plane(board: Board, net: str, ref_net: str, port_ref: str) -> tuple[CavityPlane | None, list[str]]:
+    """Rectangular cavity for the rail's largest fill and the nearest reference-net fill."""
+    plane, warnings, _ = find_plane_and_layers(board, net, ref_net, port_ref)
+    return plane, warnings
+
+
+def find_plane_and_layers(board: Board, net: str, ref_net: str, port_ref: str
+                          ) -> tuple[CavityPlane | None, list[str], tuple[str, str] | None]:
+    """find_plane plus the (rail plane layer, reference plane layer) of the cavity (plane_layers), or None with no
+    cavity: one pass over the zones."""
+    warnings: list[str] = []
+    plane_zone, ref_zone = _plane_zones(board, net, ref_net)
+    if plane_zone is None:
+        return None, [Note(f"no plane found for {net}: cavity model skipped (lumped model only)", UNVALIDATED)], None
+    if ref_zone is None:
         return None, [Note(f"no plane found for {ref_net} next to {net}: cavity model skipped (lumped model only)",
-                           UNVALIDATED)]
-    ref_zone = min(refs, key=lambda z: (abs(st.index(z.layer) - li), st.index(z.layer)))
+                           UNVALIDATED)], None
+    st = board.stackup
+    li = st.index(plane_zone.layer)
     lj = st.index(ref_zone.layer)
     pts = np.array([p for r in plane_zone.filled for p in r])
     x0, y0 = pts.min(axis=0)
@@ -96,8 +129,8 @@ def find_plane(board: Board, net: str, ref_net: str, port_ref: str) -> tuple[Cav
         cx, cy, ext = (x0 + x1) / 2, (y0 + y1) / 2, 1e-3
     port = (float(np.clip(cx - x0, 0, a)), float(np.clip(cy - y0, 0, b)))
     t_cu = min(st.layer(plane_zone.layer).thickness, st.layer(ref_zone.layer).thickness)
-    return CavityPlane(float(a), float(b), float(d), float(eps), float(tan_d), port, ext, float(area), t_cu,
-                       (float(x0), float(y0))), warnings
+    return (CavityPlane(float(a), float(b), float(d), float(eps), float(tan_d), port, ext, float(area), t_cu,
+                        (float(x0), float(y0))), warnings, (plane_zone.layer, ref_zone.layer))
 
 
 def check_pdn(board: Board, net: str, ref_net: str, port_ref: str) -> None:
@@ -188,12 +221,15 @@ def _first_violation(f, z, z_target, f_max) -> tuple[float, float] | None:
 
 
 def run_pdn(board: Board, net: str, ref_net: str, port_ref: str, decaps: list[Decap], vrm: Vrm, v_rail: float,
-            ripple: float, load_step: float, f_max: float, f: np.ndarray | None = None) -> PdnResult:
+            ripple: float, load_step: float, f_max: float, f: np.ndarray | None = None, *,
+            mounts: list[dict] | None = None, mount_warnings: list[str] = ()) -> PdnResult:
     """|Z(f)| at the port on f (default 1e5..1e9 Hz, 80 points per decade) plus refined points
-    around every peak. M1 is the worst point of the first band over Z_target up to f_max."""
+    around every peak. M1 is the worst point of the first band over Z_target up to f_max.
+    `mounts` / `mount_warnings`: from decap_detect.decaps_with_mounting when the rail's ESL is split (switch
+    computed_mount_l); None (switch off) leaves the result as before."""
     check_pdn(board, net, ref_net, port_ref)
     f = np.logspace(5, 9, 321) if f is None else np.unique(np.asarray(f, dtype=np.float64))
-    plane, warnings = find_plane(board, net, ref_net, port_ref)
+    plane, warnings, layers = find_plane_and_layers(board, net, ref_net, port_ref)
     z_target = v_rail * ripple / load_step
     f, zc, corners = _refine_peaks(f, *_sweep(f, decaps, vrm, plane), decaps, vrm, plane)
     z = np.abs(zc)
@@ -207,5 +243,11 @@ def run_pdn(board: Board, net: str, ref_net: str, port_ref: str, decaps: list[De
     unconfirmed = [d.name for d in decaps if not d.confirmed]
     if vrm.source in ("default", "ai_extracted"):
         unconfirmed.append("VRM model")
+    adjacent = None if layers is None else abs(board.stackup.index(layers[0]) - board.stackup.index(layers[1])) == 1
+    validated = None
+    if mounts is not None:
+        validated = mount_l_validated()
+        warnings = warnings + list(mount_warnings)
     return PdnResult(f, z, stack.min(axis=0), stack.max(axis=0), z_target, f_max, {"M1": m1, "M2": m2, "M3": m3},
-                     unconfirmed, warnings, zc, plane, ref_net, list(decaps), vrm)
+                     unconfirmed, warnings, zc, plane, ref_net, list(decaps), vrm, layers, adjacent,
+                     list(mounts or []), validated)

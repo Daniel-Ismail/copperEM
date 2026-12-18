@@ -18,3 +18,11 @@ test('zero, negative and non-finite values', () => {
   expect(eng(-0.0123, 'V')).toBe('-12.3 mV')
   expect(eng(NaN, 'V')).toBe('—')
 })
+
+test('engParts: the number and the unit (prefix included) of eng, apart', async () => {
+  const { engParts } = await import('./format')
+  expect(engParts(320e-12, 'H')).toEqual({ num: '320', unit: 'pH' })
+  expect(engParts(0, 'V')).toEqual({ num: '0', unit: 'V' })
+  expect(engParts(1.5, 'A')).toEqual({ num: '1.50', unit: 'A' })
+  expect(engParts(NaN, 'A')).toEqual({ num: '—', unit: '' })
+})

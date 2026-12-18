@@ -14,7 +14,7 @@ function Btn({ icon, label, pressed, toggle, disabled, onClick }: {
   )
 }
 
-export type Tool = 'select' | 'probe' | 'measure'
+export type Tool = 'select' | 'probe' | 'measure' | 'region'
 export type ZoomKind = 'fit' | 'in' | 'out' | 'selection'
 
 /** The main toolbar: board, tools, zoom, panel toggles and focus mode, sign-off report, Run. Never wraps. */
@@ -52,6 +52,7 @@ export function Toolbar({ layout, onLayout, tool, onTool, onOpenBoard, onZoom, o
       <Btn icon="select" label="Select (S)" pressed={tool === 'select'} onClick={() => onTool('select')} />
       <Btn icon="probe" label="Probe (P)" pressed={tool === 'probe'} onClick={() => onTool('probe')} />
       <Btn icon="measure" label="Measure distance (M)" pressed={tool === 'measure'} onClick={() => onTool('measure')} />
+      <Btn icon="region" label="Region for 3D view (R)" pressed={tool === 'region'} onClick={() => onTool('region')} />
       <Btn icon="fit" label="Zoom to fit (Home)" disabled={!hasBoard} onClick={() => onZoom('fit')} />
       <Btn icon="zoomIn" label="Zoom in (+)" disabled={!hasBoard} onClick={() => onZoom('in')} />
       <Btn icon="zoomOut" label="Zoom out (−)" disabled={!hasBoard} onClick={() => onZoom('out')} />

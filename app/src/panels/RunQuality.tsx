@@ -4,17 +4,15 @@ import { Tag } from '../board/overlays/Tag'
 import { eng } from '../format'
 import { isLive, isStale } from '../nets/status'
 import type { DecapGroup, Warning } from '../engine/types'
+import { confirmEntry, isField, mountPendingWhy, withDecapOverride, type ModelField } from '../nets/decap'
 import { Converged, KV, Section, muted, useDcView, useRail } from './common'
 
 // engine/src/emsolver/dc/run.py CONVERGENCE_TOL: refinement stops when the max drop moves by less than this.
 const TOLERANCE = 'Δ < 2 %'
-// Decap model field (as in DecapGroup.unconfirmed_fields) -> key of the project file's [[rail.decap]] entry (pipeline._DECAP_FIELDS).
-const OVERRIDE_KEY = { c: 'c_f', esr: 'esr_ohm', esl: 'esl_h', derate: 'derate' } as const
-type ModelField = keyof typeof OVERRIDE_KEY
 const FIELD_TEXT: Record<ModelField, (g: DecapGroup) => string> = {
-  c: (g) => `C ${eng(g.c, 'F')}`, esr: (g) => `esr ${eng(g.esr, 'Ω')}`, esl: (g) => `esl ${eng(g.esl, 'H')}`, derate: (g) => `derate ${g.derate.toFixed(2)}`,
+  c: (g) => `C ${eng(g.c, 'F')}`, esr: (g) => `esr ${eng(g.esr, 'Ω')}`, esl: (g) => `esl ${eng(g.esl, 'H')}`,
+  esl_body: (g) => `body esl ${g.esl_body === null ? '—' : eng(g.esl_body, 'H')}`, derate: (g) => `derate ${g.derate.toFixed(2)}`,
 }
-const isField = (f: string): f is ModelField => f in OVERRIDE_KEY
 
 function WarningList({ items, colour }: { items: { from: string; w: Warning }[]; colour: string }) {
   return (
@@ -39,8 +37,13 @@ export function RunQuality() {
   const stale = (!!result && dcStale) || (!!pdn.result && pdn.stale)
   const live = (!!result && dcLive) || (!!pdn.result && pdn.live)
 
+  // why the GND return was not solved: with the return in the budget the rail cannot be signed off without it
+  const returnError: Warning[] = result?.return_error
+    ? [{ text: `GND return not solved: ${result.return_error}`, severity: result.budget_mode === 'rail+return' ? 'unvalidated' : 'caution' }]
+    : []
   const warnings = [
     ...(result?.warnings ?? []).map((w) => ({ from: 'DC', w })),
+    ...returnError.map((w) => ({ from: 'GND', w })),
     ...(pdn.result?.warnings ?? []).map((w) => ({ from: 'PDN', w })),
   ]
   const unvalidated = warnings.filter((x) => x.w.severity === 'unvalidated')
@@ -49,15 +52,10 @@ export function RunQuality() {
   const band = result && Array.isArray(result.band_v) ? result.band_v : null
 
   const confirm = (g: DecapGroup) => {
-    if (!rail) return
-    // The engine confirms a model field only when the override names it, so write every unconfirmed field with the value shown.
-    const entry: Record<string, unknown> = { name: g.name, source: 'user', confirmed: true }
-    for (const f of g.unconfirmed_fields) if (isField(f)) entry[OVERRIDE_KEY[f]] = g[f]
-    const decap = [...(rail.decap ?? [])]
-    const i = decap.findIndex((o) => o.name === g.name)
-    if (i >= 0) decap[i] = { ...decap[i], ...entry }
-    else decap.push(entry)
-    store.getState().updateRail(activeRail, { decap }) // R16: this marks results stale; the user re-runs
+    const entry = confirmEntry(g)
+    if (!rail || !entry) return // nothing confirmable (only the computed mount): never an empty override
+    // R16: this marks results stale; the user re-runs
+    store.getState().updateRail(activeRail, { decap: withDecapOverride(rail.decap, g.name, entry) })
   }
 
   return (
@@ -70,6 +68,13 @@ export function RunQuality() {
           {stale ? <Tag text="STALE" /> : live && <Tag text="LIVE" />}
         </KV>
         {result && <KV label="Convergence"><Converged converged={result.converged} /></KV>}
+        {result?.return && (
+          <KV label="Return (GND)">
+            {`${Number(result.return.h_mm.toPrecision(3))} mm · Δ ${result.return.delta === null ? '—' : (result.return.delta * 100).toFixed(2)} % `}
+            <Converged converged={result.return.converged} />
+            {result.return.warnings.some((w) => w.severity === 'unvalidated') && <Tag text="UNVALIDATED" />}
+          </KV>
+        )}
         <KV label="Solver">FD sheet · direct / AMG-CG</KV>
         <KV label="Tolerance">{TOLERANCE}</KV>
         <KV label="Cu ±10 %">{band ? `${(band[0] * 1000).toFixed(1)}–${(band[1] * 1000).toFixed(1)} mV` : <span style={muted}>—</span>}</KV>
@@ -96,8 +101,15 @@ export function RunQuality() {
               <span className="mono" style={{ color: 'var(--text-2)', fontSize: 11, whiteSpace: 'nowrap' }}>
                 {g.unconfirmed_fields.filter(isField).map((f) => FIELD_TEXT[f](g)).join(' · ')}
               </span>
+              {g.unconfirmed_fields.includes('mount') && (
+                <span style={{ color: 'var(--muted)', fontSize: 10.5, whiteSpace: 'normal' }}>
+                  {`mount L: ${mountPendingWhy(pdn.result!, g)}; not confirmed by hand (a total ESL override replaces it)`}
+                </span>
+              )}
               <span style={{ color: 'var(--muted)', fontSize: 10.5, whiteSpace: 'nowrap' }}>{`${g.n} × · model source ${g.source}`}</span>
-              <button type="button" className="btn" style={{ alignSelf: 'flex-start', height: 22 }} onClick={() => confirm(g)}>Confirm</button>
+              {confirmEntry(g) && (
+                <button type="button" className="btn" style={{ alignSelf: 'flex-start', height: 22 }} onClick={() => confirm(g)}>Confirm</button>
+              )}
             </div>
           ))}
         </div>

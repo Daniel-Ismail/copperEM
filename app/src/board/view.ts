@@ -124,3 +124,30 @@ export function selectionBox(sel: Selection, index: HitIndex | null, footprints:
   }
   return b
 }
+
+/** Margin around a selection shown by "3D view of selection" (mm). */
+export const REGION_MARGIN_MM = 2
+
+/** A box from two corners in any order; null when it has no area. */
+export function normalisedBox(a: readonly [number, number], b: readonly [number, number]): Box | null {
+  const box = { x0: Math.min(a[0], b[0]), y0: Math.min(a[1], b[1]), x1: Math.max(a[0], b[0]), y1: Math.max(a[1], b[1]) }
+  return box.x1 > box.x0 && box.y1 > box.y0 ? box : null
+}
+
+/**
+ * The 3D view's region for a selection: the bounds of everything selected (as zoom-to-selection, plus the selected vias,
+ * which Z leaves to their net) grown by 2 mm; null when nothing selected has a position.
+ */
+export function regionOfSelection(sel: Selection, index: HitIndex | null, footprints: Footprint[], geometry: Record<string, LayerGeometry>): Box | null {
+  let b = selectionBox(sel, index, footprints)
+  if (sel.vias.length) {
+    // R29: a via index is its position in the first layer that lists vias
+    const vias = Object.values(geometry).find((g) => g.vias.length)?.vias ?? []
+    for (const i of sel.vias) {
+      const v = vias[Number(i)]
+      if (v) b = unionBox(b, { x0: v.at[0] - v.d / 2, y0: v.at[1] - v.d / 2, x1: v.at[0] + v.d / 2, y1: v.at[1] + v.d / 2 })
+    }
+  }
+  const m = REGION_MARGIN_MM
+  return b && { x0: b.x0 - m, y0: b.y0 - m, x1: b.x1 + m, y1: b.y1 + m }
+}

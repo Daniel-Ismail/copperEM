@@ -4,7 +4,7 @@ import { createAppStore, type AppStore } from '../store/store'
 import { StoreProvider } from '../store/context'
 import { EngineError } from '../engine/rpc'
 import type { Platform } from '../platform/platform'
-import type { DecapGroup, Finding, Rail } from '../engine/types'
+import type { DecapGroup, Finding, MountRecord, Rail } from '../engine/types'
 import { MARGIN, logScale } from '../plots/axes'
 import { PdnView } from './PdnView'
 
@@ -50,7 +50,7 @@ const rail: Rail = {
 }
 const GROUP: DecapGroup = {
   name: 'C10 group 22uF 0603', n: 4, c: 22e-6, esr: 0.003, esl: 5e-10, derate: 0.45, source: 'default',
-  confirmed: false, unconfirmed_fields: ['esr', 'derate'], refs: ['C10', 'C11', 'C12', 'C13'],
+  confirmed: false, unconfirmed_fields: ['esr', 'derate'], refs: ['C10', 'C11', 'C12', 'C13'], esl_body: null, mounts: [],
 }
 const OKGROUP: DecapGroup = { ...GROUP, name: 'C20 group 100nF', c: 1e-7, source: 'user', confirmed: true, unconfirmed_fields: [] }
 const F = [1e5, 1e6, 1e7, 1e8, 1e9]
@@ -78,10 +78,10 @@ const planeWire = (f_hz: number) => ({
 
 let client: FakeClient
 let store: AppStore
-async function setup(over: Record<string, unknown> = {}, opts: { run?: boolean } = {}) {
+async function setup(over: Record<string, unknown> = {}, opts: { run?: boolean; rail?: Rail } = {}) {
   client = new FakeClient()
   client.on('project.open', {
-    path: '/p/x.project.toml', board_path: '/p/x.kicad_pcb', rails: [rail], overrides: {},
+    path: '/p/x.project.toml', board_path: '/p/x.kicad_pcb', rails: [opts.rail ?? rail], overrides: {},
     board: { board_id: 'b1', layers: ['F.Cu'], nets: ['VDD'], warnings: [], outline_mm: [], stackup: [], footprints: [] },
   })
   client.on('board.geometry', (p: { layer: string }) => ({ layer: p.layer, nets: {}, tracks: [], vias: [], pads: [], zones: [], arcs: [] }))
@@ -193,13 +193,13 @@ test('unconfirmed decap row shows pending confirmation, confirmed rows do not', 
   await setup(); mount()
   fireEvent.click(screen.getByRole('tab', { name: 'Decap banks' }))
   const t = screen.getByRole('table', { name: 'Decap banks' })
-  expect(within(t).getAllByRole('columnheader').map((h) => h.textContent)).toEqual(['Decap bank', 'Qty', 'C', 'ESR', 'ESL', 'Derate', 'Model source'])
+  expect(within(t).getAllByRole('columnheader').map((h) => h.textContent)).toEqual(['Decap bank', 'Qty', 'C', 'ESR', 'ESL', 'Body ESL', 'Mount L', 'Derate', 'Model source'])
   const rows = within(t).getAllByRole('row').slice(1)
   const row = (name: string) => rows.find((r) => r.textContent!.includes(name))!
   expect(row('C10 group').textContent).toContain('pending confirmation')
   expect(row('C10 group').children[1].textContent).toBe('4')
   expect(row('C10 group').children[2].textContent).toBe('22.0 µF')
-  expect(row('C10 group').children[5].textContent).toBe('45 %')
+  expect(row('C10 group').children[7].textContent).toBe('45 %')
   expect(row('C20 group').textContent).not.toContain('pending confirmation')
   expect(row('C20 group').textContent).toContain('user')
 })
@@ -379,4 +379,75 @@ test('plane map lo/hi scale labels carry the provenance tags (I11)', async () =>
   expect(lo.textContent).toContain('STALE')
   expect(hi.textContent).toContain('STALE')
   expect(lo.textContent).toMatch(/Ω/)
+})
+
+// ---- Task 14: split ESL in the decap table (R7) ---------------------------------------------------------------------
+
+const mountRec = (ref: string, over: Partial<MountRecord> = {}): MountRecord => ({
+  ref, group: 'C10 group 22uF 0603', mount_h: 3.2e-10, surface_h: 1.4e-10, via_h: 1.8e-10, dominant: 'via count', formula: 'f',
+  path_mm: null, error: null, used_in_pdn: true, ...over,
+})
+const SPLIT: DecapGroup = {
+  ...GROUP, esl: 5.2e-10, esl_body: 2e-10, mounts: [3.2e-10, 3.2e-10, 3.2e-10, 3e-10], unconfirmed_fields: ['esl_body', 'mount'],
+}
+const onRail: Rail = { ...rail, computed_mount_l: true }
+const bankRow = (name = 'C10 group') => {
+  fireEvent.click(screen.getByRole('tab', { name: 'Decap banks' }))
+  return within(screen.getByRole('table', { name: 'Decap banks' })).getAllByRole('row').find((r) => r.textContent!.includes(name))!
+}
+const cell = (row: HTMLElement, col: number) => row.children[col] as HTMLElement
+
+test('a part on the flat default reads "fallback" with its reason as the tooltip; pending fields are marked per field', async () => {
+  const mounts = [mountRec('C10'), mountRec('C11'), mountRec('C12'),
+    mountRec('C13', { mount_h: null, surface_h: null, via_h: null, error: 'not locally connected: nearest via 11.0 mm away (limit 10 mm)', used_in_pdn: false })]
+  await setup({ decaps: [SPLIT], mounts, mount_validated: [true, 'ok'] }, { rail: onRail }); mount()
+  const r = bankRow()
+  expect((within(cell(r, 5)).getByRole('textbox') as HTMLInputElement).value).toBe('200')
+  expect(cell(r, 5).textContent).toContain('pH')
+  const m = cell(r, 6)
+  expect(m.textContent).toBe('320 pH · 1 fallback') // the range covers the computed mounts only, not C13's 300 pH fallback
+  expect(m.title).toContain('C13: not locally connected: nearest via 11.0 mm away (limit 10 mm)')
+  expect(cell(r, 5).dataset.pending).toBe('true') // esl_body
+  expect(m.dataset.pending).toBe('true') // mount
+  expect(cell(r, 3).dataset.pending).toBe('false') // esr is confirmed here
+})
+
+test('computed mounts with no fallback read "computed"; a failed validation says so in the tooltip', async () => {
+  await setup({ decaps: [{ ...SPLIT, mounts: [3e-10, 3.2e-10, 3.2e-10, 3.2e-10] }], mounts: [mountRec('C10', { mount_h: 3e-10 }), ...['C11', 'C12', 'C13'].map((x) => mountRec(x))], mount_validated: [false, 'case via-in-pad 31 % off'] }, { rail: onRail }); mount()
+  const m = cell(bankRow(), 6)
+  expect(m.textContent).toBe('300–320 pH computed')
+  expect(m.title).toContain('validation cases fail: case via-in-pad 31 % off')
+})
+
+test('a total ESL override wins and shows as such; the computed mount is shown as not used', async () => {
+  const total: DecapGroup = { ...GROUP, esl: 6e-10, esl_body: null, mounts: [], unconfirmed_fields: [], confirmed: true, source: 'user' }
+  const r0: Rail = { ...onRail, decap: [{ name: 'C10 group 22uF 0603', esl_h: 6e-10, source: 'user' }] }
+  await setup({ decaps: [total], mounts: ['C10', 'C11', 'C12', 'C13'].map((x) => mountRec(x, { used_in_pdn: false })), mount_validated: [true, 'ok'] }, { rail: r0 }); mount()
+  const r = bankRow()
+  expect(cell(r, 4).textContent).toBe('600 pH override')
+  expect(cell(r, 5).textContent).toBe('—')
+  expect(cell(r, 6).textContent).toBe('not used')
+  expect(cell(r, 6).title).toContain('C10 320 pH')
+})
+
+test('with the switch off Body ESL and Mount L are not split', async () => {
+  await setup(); mount()
+  const r = bankRow()
+  expect(cell(r, 5).textContent).toBe('—'); expect(cell(r, 6).textContent).toBe('—')
+  expect(cell(r, 6).title).toMatch(/Use computed mounting L is off/)
+})
+
+test('the body ESL is entered and confirmed in the table as a user override (esl_body_h), marking the result stale', async () => {
+  await setup({ decaps: [SPLIT], mounts: ['C10', 'C11', 'C12', 'C13'].map((x) => mountRec(x)), mount_validated: [true, 'ok'] }, { rail: { ...onRail, decap: [{ name: 'C10 group 22uF 0603', c_f: 2e-5 }] } }); mount()
+  fireEvent.click(within(cell(bankRow(), 5)).getByRole('button', { name: 'Confirm body ESL of C10 group 22uF 0603' }))
+  expect(store.getState().project!.rails[0].decap).toEqual([{ name: 'C10 group 22uF 0603', c_f: 2e-5, esl_body_h: 2e-10, source: 'user', confirmed: true }])
+  expect(store.getState().pdn.stale).toBe(true)
+  const input = within(cell(bankRow(), 5)).getByLabelText('Body ESL pH of C10 group 22uF 0603') as HTMLInputElement
+  fireEvent.change(input, { target: { value: '450' } })
+  fireEvent.keyDown(input, { key: 'Enter' })
+  expect(store.getState().project!.rails[0].decap![0]).toMatchObject({ esl_body_h: 4.5e-10, source: 'user', confirmed: true })
+  fireEvent.change(input, { target: { value: 'x' } })
+  fireEvent.keyDown(input, { key: 'Enter' })
+  expect(input.getAttribute('aria-invalid')).toBe('true')
+  expect(store.getState().project!.rails[0].decap![0]).toMatchObject({ esl_body_h: 4.5e-10 })
 })

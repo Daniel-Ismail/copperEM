@@ -3,6 +3,10 @@ export type Camera = { cx: number; cy: number; zoom: number }
 
 const MIN_REL = 0.5
 const MAX_REL = 120
+/** Wheel zoom: this factor per pixel of wheel delta (lines count 16 px, pages a view height). */
+export const WHEEL_BASE = 1.0015
+/** Zoom in / out buttons and keys: one step. */
+export const STEP_ZOOM = 1.5
 
 /** Camera showing box `b` centred in a vw x vh viewport; `margin` is the fraction left free on each side. */
 export function fit(b: Box, vw: number, vh: number, margin = 0.04): Camera {

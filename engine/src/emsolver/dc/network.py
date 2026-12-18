@@ -18,6 +18,7 @@ Model (see docs/superpowers/specs/2026-12-12-em-solver-design.md):
 from __future__ import annotations
 
 import math
+import threading
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -90,6 +91,10 @@ class DcSolution:
     iterations: int = 0  # CG iterations (0 = direct solve)
     i_source: float = 0.0  # current delivered by the source, A (from the solved potentials)
     vias: list[ViaSegment] = field(default_factory=list)
+    # per layer (ny, nx): the signed x / y components behind `j` (j = hypot(jx, jy)), A/m, in the direction of
+    # falling potential; superposition of several solves adds these, not `j`
+    jx: list[np.ndarray] = field(default_factory=list)
+    jy: list[np.ndarray] = field(default_factory=list)
 
     @property
     def via_current_max(self) -> float:
@@ -391,7 +396,7 @@ def solve_dc_once(board: Board, rail: Rail, h: float, sigma_scale: float = 1.0,
     # I_face / L_face; a cell takes the flux-weighted mean over its two x faces and two y faces
     u = u_red[inv]
     i_link = gl * (u[a] - u[b])
-    j_maps = []
+    j_maps, jx_maps, jy_maps = [], [], []
     off_l = 0
     for li, g in enumerate(grids):
         jxy = []
@@ -408,8 +413,13 @@ def solve_dc_once(board: Board, rail: Rail, h: float, sigma_scale: float = 1.0,
                 l_sum[sl] += length
             jxy.append(np.divide(i_sum, l_sum, out=np.zeros_like(i_sum), where=l_sum > 0))
         jm = np.hypot(*jxy)
-        jm[node_index[li] < 0] = 0.0
+        off_node = node_index[li] < 0
+        jm[off_node] = 0.0
+        for comp in jxy:
+            comp[off_node] = 0.0
         j_maps.append(jm)
+        jx_maps.append(jxy[0])
+        jy_maps.append(jxy[1])
     i_via = i_link[n_inplane + n_extra:]
     via_live = np.isfinite(i_via)  # NaN: both ends on a dropped island
     via_currents = np.where(via_live, i_via, 0.0)
@@ -417,7 +427,7 @@ def solve_dc_once(board: Board, rail: Rail, h: float, sigma_scale: float = 1.0,
             for (name, x, y, fl, tl, uid), c, ok in zip(att.barrel_info, via_currents, via_live)]
 
     return DcSolution(grids, v, node_index, j_maps, via_currents, max_drop, load_drops, warnings, h, v_s, pad_drops,
-                      iterations, i_source, vias)
+                      iterations, i_source, vias, jx_maps, jy_maps)
 
 
 def _reduced(uniq: np.ndarray, gid: int) -> int:
@@ -484,6 +494,9 @@ def _guess_vector(guess: DcSolution, layers, grids, node_index, inv, m_red) -> n
     return np.bincount(inv, weights=u0, minlength=m_red) / np.maximum(cnt, 1)
 
 
+_RNG_LOCK = threading.Lock()  # guards numpy's global RNG around the AMG setup in _solve_spd
+
+
 def _solve_spd(A: sp.csr_matrix, b: np.ndarray, x0: np.ndarray | None = None) -> tuple[np.ndarray, int]:
     if A.shape[0] <= DIRECT_SOLVE_MAX:
         return spsolve(A.tocsc(), b), 0
@@ -492,24 +505,27 @@ def _solve_spd(A: sp.csr_matrix, b: np.ndarray, x0: np.ndarray | None = None) ->
 
     # pyamg draws random start vectors from numpy's global RNG (spectral radius estimates);
     # pin it so identical inputs give bit-identical results, then restore the caller's state.
-    state = np.random.get_state()
-    np.random.seed(0)
-    try:
-        # Classical (Ruge-Stuben) AMG: the matrix is an M-matrix from a 2-D Laplacian; on a
-        # 1.3M-unknown two-plane board it sets up 2.5x faster than smoothed aggregation with the
-        # same iteration count (benchmarked in Task 12). The second coarsening pass (every pair
-        # of strongly connected fine points shares a coarse point) is what Ruge-Stuben
-        # interpolation assumes: without it a perforated plane with vias needed 62-73 CG
-        # iterations instead of 10-14 (realistic perf case, final review). Direct interpolation,
-        # one forward Gauss-Seidel sweep before and one backward sweep after each coarse
-        # correction (the adjoint pair keeps the V-cycle symmetric, as CG needs) and a 500-node
-        # coarsest level cut that case's 1.4M-unknown solve from 5.6 s to 4.3 s.
-        ml = pyamg.ruge_stuben_solver(
-            A, CF=("RS", {"second_pass": True}), interpolation="direct", max_coarse=500,
-            presmoother=("gauss_seidel", {"sweep": "forward"}),
-            postsmoother=("gauss_seidel", {"sweep": "backward"}))
-    finally:
-        np.random.set_state(state)
+    # The RNG is process-global and a DC job solves its rail and its return in two threads at
+    # once: the lock keeps one thread's seed/restore from interleaving with the other's setup.
+    with _RNG_LOCK:
+        state = np.random.get_state()
+        np.random.seed(0)
+        try:
+            # Classical (Ruge-Stuben) AMG: the matrix is an M-matrix from a 2-D Laplacian; on a
+            # 1.3M-unknown two-plane board it sets up 2.5x faster than smoothed aggregation with the
+            # same iteration count (benchmarked in Task 12). The second coarsening pass (every pair
+            # of strongly connected fine points shares a coarse point) is what Ruge-Stuben
+            # interpolation assumes: without it a perforated plane with vias needed 62-73 CG
+            # iterations instead of 10-14 (realistic perf case, final review). Direct interpolation,
+            # one forward Gauss-Seidel sweep before and one backward sweep after each coarse
+            # correction (the adjoint pair keeps the V-cycle symmetric, as CG needs) and a 500-node
+            # coarsest level cut that case's 1.4M-unknown solve from 5.6 s to 4.3 s.
+            ml = pyamg.ruge_stuben_solver(
+                A, CF=("RS", {"second_pass": True}), interpolation="direct", max_coarse=500,
+                presmoother=("gauss_seidel", {"sweep": "forward"}),
+                postsmoother=("gauss_seidel", {"sweep": "backward"}))
+        finally:
+            np.random.set_state(state)
     count = [0]
 
     def _count(_):

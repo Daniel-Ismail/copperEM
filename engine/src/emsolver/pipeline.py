@@ -8,6 +8,7 @@ from .dc import Rail, Terminal, run_dc
 from .dc.run import DcResult, check_rail
 from .model import Board
 from .pdn import Decap, Vrm, detect_decaps, run_pdn
+from .pdn.decap_detect import decaps_with_mounting, override_confirmed
 from .pdn.run import PdnResult, check_pdn
 from .project import ProjectError, RailSpec
 
@@ -26,15 +27,19 @@ def apply_decap_overrides(detected: list[Decap], overrides: list[dict]) -> list[
 
     Confirmation is per field: an override confirms only the model fields it gives (c, esr, esl,
     derate), and only when its source is confirmed. A group (or new bank) is confirmed when none
-    of the four is left unconfirmed; a new bank without a derate keeps the default 1.0 unconfirmed."""
+    of the four is left unconfirmed; a new bank without a derate keeps the default 1.0 unconfirmed. esl_body_h
+    (body ESL) is not applied here: decaps_with_mounting uses it with the switch computed_mount_l, and an override
+    that gives nothing else is skipped, so with the switch off it changes nothing."""
     by_name = {d.name: d for d in detected}
     order = [d.name for d in detected]
     for o in overrides:
         name = o.get("name")
         if not isinstance(name, str):
             raise ProjectError("each [[rail.decap]] needs a 'name'")
+        if name in by_name and "esl_body_h" in o and not any(k in o for k in _DECAP_FIELDS):
+            continue  # only a body ESL: decaps_with_mounting applies it with the switch on, ignored with it off
         src = str(o.get("source", "user"))
-        ok = bool(o.get("confirmed", src in ("user", "vendor", "datasheet")))
+        ok = override_confirmed(o)
         changes = {attr: (int(o[k]) if attr == "n" else float(o[k])) for k, attr in _DECAP_FIELDS.items() if k in o}
         given = {attr for attr in changes if attr in _MODEL_FIELDS}
         if name in by_name:
@@ -51,6 +56,16 @@ def apply_decap_overrides(detected: list[Decap], overrides: list[dict]) -> list[
     return [by_name[n] for n in order]
 
 
+def pdn_models(board: Board, spec: RailSpec) -> tuple[list[Decap], Vrm, list[dict] | None, list[str]]:
+    """The rail's decap groups (detected, with the project's overrides; ESL split into body + computed mounting L
+    with the switch computed_mount_l), VRM model, the mount records (None with the switch off) and their warnings:
+    pass the last two to run_pdn as mounts / mount_warnings."""
+    decaps = apply_decap_overrides(detect_decaps(board, spec.net, spec.ref_net), spec.decap_overrides)
+    decaps, mounts, warnings = decaps_with_mounting(board, spec, decaps)
+    vrm = Vrm(*spec.vrm) if spec.vrm else DEFAULT_VRM
+    return decaps, vrm, (mounts if spec.computed_mount_l else None), warnings
+
+
 def check_spec(board: Board, spec: RailSpec) -> None:
     """Every name in the rail must match the board (raises DcSetupError naming close matches)."""
     check_rail(board, rail_of(spec))
@@ -60,9 +75,8 @@ def check_spec(board: Board, spec: RailSpec) -> None:
 def run_rail(board: Board, spec: RailSpec) -> tuple[DcResult, PdnResult]:
     check_spec(board, spec)  # fail before the DC solve, not after it
     dc = run_dc(board, rail_of(spec), budget_v=spec.voltage * spec.budget_pct / 100)
-    decaps = apply_decap_overrides(detect_decaps(board, spec.net, spec.ref_net), spec.decap_overrides)
-    vrm = Vrm(*spec.vrm) if spec.vrm else DEFAULT_VRM
+    decaps, vrm, mounts, mount_warnings = pdn_models(board, spec)
     load_step = spec.load_step_a or 0.5 * sum(c for _, c in spec.sinks)
     pdn = run_pdn(board, spec.net, spec.ref_net, spec.port_ref, decaps, vrm, spec.voltage, spec.ripple_pct / 100,
-                  load_step, spec.fmax_hz)
+                  load_step, spec.fmax_hz, mounts=mounts, mount_warnings=mount_warnings)
     return dc, pdn

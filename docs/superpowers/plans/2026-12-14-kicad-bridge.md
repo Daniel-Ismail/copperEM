@@ -8,7 +8,7 @@
 
 **Tech Stack:** Python 3.11+ (engine, link, `kicad-python` 0.9.3 + `pynng`, `protobuf`, `zstandard`), Rust (Tauri 2 shell, std-only launcher crate, `tauri-plugin-single-instance` ^2), React 19 / TypeScript / Zustand 5 (app), Vitest, Playwright, real KiCad 10.0.9 in the official container image for integration tests.
 
-**Spec:** `docs/superpowers/specs/2026-12-14-kicad-bridge-design.md` (snapshot of the approved Claude Doc https://claude.ai/artifact/Qw8qhXVnQMUH6WjdWArNjW, including "Your five additions"). Earlier spec for context: `docs/superpowers/specs/2026-12-12-em-solver-design.md` §7.1. RPC contract: `docs/rpc.md` (every task that adds or changes an engine or link method updates it in the same commit).
+**Spec:** `docs/superpowers/specs/2026-12-14-kicad-bridge-design.md` (the approved design, including "Your five additions"). Earlier spec for context: `docs/superpowers/specs/2026-12-12-em-solver-design.md` §7.1. RPC contract: `docs/rpc.md` (every task that adds or changes an engine or link method updates it in the same commit).
 
 ## Global Constraints
 
@@ -25,7 +25,6 @@
 - Exact UI copy: status bar `KiCad link: off`, `KiCad link: connecting…`, `KiCad link: KiCad <version> · <board file name>`, `KiCad link: other board open (<board file name>)`, `KiCad link: lost`, `KiCad link: KiCad <version> not supported`; badges `LIVE`, `STALE`; actions `Solve live board`, `Select in KiCad`, `Select top vias in KiCad`, `Refill zones in KiCad`, `Place markers in KiCad`, `Clear markers in KiCad`, `Install KiCad plugin…`, `Remove KiCad plugin`.
 - Link error codes: 2001 KiCad not reachable, 2002 KiCad version not supported, 2003 not supported by this KiCad, 2004 no board open in KiCad, 2005 User.Comments layer is off, 2006 KiCad busy (timeout), 2007 not connected.
 - Engine units and conventions as `docs/rpc.md` (mm on the wire); uuids are KiCad's lowercase 36-character strings, `""` when the file has none.
-- Commits end with the attribution trailer lines from the session (`Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>` and the `Claude-Session:` line).
 
 ## Review Focus
 

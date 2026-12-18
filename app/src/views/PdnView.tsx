@@ -3,12 +3,13 @@ import { useShallow } from 'zustand/react/shallow'
 import { COLORMAPS, formatTick, scaleValues } from '../board/colormaps'
 import { Pending as PendingTag, Tag } from '../board/overlays/Tag'
 import type { DecapGroup, Finding, PdnResult } from '../engine/types'
-import { eng } from '../format'
+import { eng, engParts } from '../format'
 import { Section, useRail } from '../panels/common'
 import { fmtEng, nearestIndex } from '../plots/axes'
 import { ZPlot, bankColour } from '../plots/ZPlot'
 import { compactTags, pdnTags, pdnUnconfirmed } from '../nets/status'
 import { useApp, useAppStore } from '../store/context'
+import { withDecapOverride } from '../nets/decap'
 import type { PlaneMap } from '../store/store'
 
 const PLANE_H = 128
@@ -69,35 +70,133 @@ function MarkersTable({ r, tags }: { r: PdnResult; tags: string[] }) {
   )
 }
 
+/** `300–320 pH` (one unit when both share it), or the one value when all agree. */
+function hRange(vs: readonly number[]): string {
+  const lo = Math.min(...vs), hi = Math.max(...vs)
+  const a = eng(lo, 'H'), b = eng(hi, 'H')
+  if (a === b) return a
+  const pa = engParts(lo, 'H'), pb = engParts(hi, 'H')
+  return pa.unit === pb.unit ? `${pa.num}–${b}` : `${a}–${b}`
+}
+
+/**
+ * The Mount L cell of a decap group (R7): the computed mounting L the PDN uses (`computed`), parts on the flat default
+ * with their reasons (`fallback`), or `not used` when a total ESL override wins; the tooltip has the parts and the
+ * validation state.
+ */
+function mountCell(g: DecapGroup, r: PdnResult, totalOverride: boolean, switchOn: boolean): { text: string; title: string } {
+  const recs = (r.mounts ?? []).filter((m) => m.group === g.name)
+  const valid = r.mount_validated && !r.mount_validated[0] ? [`computed mounting L unconfirmed: its validation cases fail: ${r.mount_validated[1]}`] : []
+  const parts = recs.map((m) => (m.error ? `${m.ref}: ${m.error} (flat 0.3 nH)` : `${m.ref} ${eng(m.mount_h!, 'H')}${m.mean_of_group ? ' (group mean used)' : ''}`))
+  if (totalOverride) {
+    return { text: recs.length ? 'not used' : '—', title: ['a total ESL override wins: the computed mount is not used', ...parts.map((x) => `computed: ${x}`)].join('\n') }
+  }
+  if (!switchOn || g.esl_body === null || !g.mounts.length) {
+    return { text: '—', title: switchOn ? 'no mounting L for this bank (not on the board)' : 'Use computed mounting L is off: the ESL includes the flat 0.3 nH mount' }
+  }
+  const fell = recs.filter((m) => m.error !== null)
+  const all = fell.length > 0 && fell.length === recs.length
+  // the range is of the computed mounts only: a fallback's flat 0.3 nH is counted, not ranged in
+  const computed = recs.length ? recs.flatMap((m) => (m.error === null && m.mount_h !== null ? [m.mount_h] : [])) : g.mounts
+  const text = all || !computed.length ? `${eng(0.3e-9, 'H')} fallback`
+    : `${hRange(computed)}${fell.length ? ` · ${fell.length} fallback` : ' computed'}`
+  return { text, title: [...parts, ...valid].join('\n') }
+}
+
+/** The Body ESL cell (R7): the group's body ESL of one part, entered and confirmed here as a user `esl_body_h` override. */
+function BodyEslCell({ g, style }: { g: DecapGroup; style: React.CSSProperties }) {
+  const store = useAppStore()
+  const { rail, activeRail } = useApp(useShallow((s) => ({ rail: s.project?.rails[s.activeRail], activeRail: s.activeRail })))
+  const given = rail?.decap?.find((o) => o.name === g.name)?.esl_body_h
+  const shown = typeof given === 'number' ? given : g.esl_body
+  const committed = shown === null ? '' : String(Number((shown * 1e12).toPrecision(3)))
+  const [draft, setDraft] = useState<string | null>(null)
+  const text = draft ?? committed
+  const v = Number(text.trim())
+  const bad = text.trim() === '' || !Number.isFinite(v) || v <= 0
+  const write = (h: number) => {
+    if (!rail) return
+    store.getState().updateRail(activeRail, { decap: withDecapOverride(rail.decap, g.name, { esl_body_h: h }) }) // stale: the user re-runs
+  }
+  const commit = () => {
+    if (draft === null || bad) return
+    if (draft.trim() !== committed) write(v * 1e-12)
+    setDraft(null)
+  }
+  const pending = g.unconfirmed_fields.includes('esl_body')
+  return (
+    <td className="mono" data-pending={String(pending)} style={{ ...style, overflow: 'visible' }}
+      title={pending ? 'body ESL pending confirmation (package-table default): type the datasheet value or confirm it' : 'body ESL confirmed'}>
+      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+        <input aria-label={`Body ESL pH of ${g.name}`} aria-invalid={draft !== null && bad ? true : undefined} value={text} spellCheck={false}
+          style={{
+            width: 40, height: 18, padding: '0 3px', boxSizing: 'border-box', background: '#141619', border: '1px solid',
+            borderColor: draft !== null && bad ? 'var(--fail)' : '#343941', borderRadius: 3, color: pending ? 'var(--warn)' : 'var(--text)', font: '11px var(--font-mono)',
+          }}
+          onChange={(e) => setDraft(e.target.value)} onBlur={commit} onKeyDown={(e) => { if (e.key === 'Enter') commit() }} />
+        <span style={{ color: 'var(--muted)' }}>pH</span>
+        {pending && g.esl_body !== null && (
+          <button type="button" className="ib" aria-label={`Confirm body ESL of ${g.name}`} title="Confirm this body ESL (writes it as a user value)"
+            style={{ width: 16, height: 16, fontSize: 11 }} onClick={() => write(typeof given === 'number' ? given : g.esl_body!)}>✓</button>
+        )}
+      </span>
+    </td>
+  )
+}
+
 function DecapTable({ r }: { r: PdnResult }) {
   const names = Object.keys(r.z_elem)
   const vrmPending = r.unconfirmed.includes('VRM model')
+  const forRail = useApp((s) => s.pdn.forRail)
+  const switchOn = !!forRail?.computed_mount_l
   const source = (confirmed: boolean, text: string) => (
     <span style={{ color: confirmed ? 'var(--ok)' : 'var(--warn)' }}>{text} · {confirmed ? 'confirmed' : 'pending confirmation'}</span>
   )
-  const cells = (g: DecapGroup) => [
-    String(g.n), eng(g.c, 'F'), eng(g.esr, 'Ω'), eng(g.esl, 'H'), `${Math.round(g.derate * 100)} %`,
-  ]
+  // each value cell carries its field's confirmation (data-pending), so a pending field reads as such on its own
+  const cell = (g: DecapGroup, field: string, content: React.ReactNode, title?: string, key?: string) => {
+    const pending = g.unconfirmed_fields.includes(field)
+    return (
+      <td key={key ?? field} className="mono" data-pending={String(pending)} style={{ ...TD, ...(pending ? { color: 'var(--warn)' } : {}) }}
+        title={[title, pending ? `${field}: pending confirmation` : undefined].filter(Boolean).join('\n') || undefined}>{content}</td>
+    )
+  }
   return (
     <table aria-label="Decap banks" style={{ width: '100%', borderCollapse: 'collapse', tableLayout: 'fixed' }}>
-      <colgroup><col /><col style={{ width: 52 }} /><col style={{ width: 96 }} /><col style={{ width: 90 }} /><col style={{ width: 90 }} /><col style={{ width: 70 }} /><col style={{ width: '28%' }} /></colgroup>
-      <thead><tr>{['Decap bank', 'Qty', 'C', 'ESR', 'ESL', 'Derate', 'Model source'].map((h) => <th key={h} style={TH} scope="col">{h}</th>)}</tr></thead>
+      <colgroup>
+        <col /><col style={{ width: 44 }} /><col style={{ width: 84 }} /><col style={{ width: 80 }} /><col style={{ width: 104 }} />
+        <col style={{ width: 104 }} /><col style={{ width: 132 }} /><col style={{ width: 60 }} /><col style={{ width: '22%' }} />
+      </colgroup>
+      <thead><tr>{['Decap bank', 'Qty', 'C', 'ESR', 'ESL', 'Body ESL', 'Mount L', 'Derate', 'Model source'].map((h) => <th key={h} style={TH} scope="col">{h}</th>)}</tr></thead>
       <tbody>
         {names.includes('VRM') && (
           <tr>
             <td style={TD}><Swatch c={bankColour(names, 'VRM')} />VRM output</td>
-            <td className="mono" style={TD}>1</td><td className="mono" style={TD}>{DASH}</td><td className="mono" style={TD}>{DASH}</td>
-            <td className="mono" style={TD}>{DASH}</td><td className="mono" style={TD}>{DASH}</td>
+            <td className="mono" style={TD}>1</td>
+            {[0, 1, 2, 3, 4, 5].map((k) => <td key={k} className="mono" style={TD}>{DASH}</td>)}
             <td style={TD}>{source(!vrmPending, 'VRM model')}</td>
           </tr>
         )}
-        {r.decaps.map((g) => (
-          <tr key={g.name}>
-            <td style={TD} title={g.refs.join(', ')}><Swatch c={bankColour(names, g.name)} />{g.name}</td>
-            {cells(g).map((c, i) => <td key={i} className="mono" style={TD}>{c}</td>)}
-            <td style={TD} title={g.unconfirmed_fields.length ? `unconfirmed: ${g.unconfirmed_fields.join(', ')}` : undefined}>{source(g.confirmed, g.source)}</td>
-          </tr>
-        ))}
+        {r.decaps.map((g) => {
+          // a total ESL override (`esl_h`) wins over body + mount, with the switch on or off
+          const totalOverride = !!forRail?.decap?.some((o) => o.name === g.name && 'esl_h' in o)
+          const m = mountCell(g, r, totalOverride, switchOn)
+          return (
+            <tr key={g.name}>
+              <td style={TD} title={g.refs.join(', ')}><Swatch c={bankColour(names, g.name)} />{g.name}</td>
+              <td className="mono" style={TD}>{String(g.n)}</td>
+              {cell(g, 'c', eng(g.c, 'F'))}
+              {cell(g, 'esr', eng(g.esr, 'Ω'))}
+              {cell(g, 'esl', totalOverride ? <>{eng(g.esl, 'H')}<span style={{ color: 'var(--muted)' }}> override</span></> : eng(g.esl, 'H'),
+                totalOverride ? 'total ESL given by the project: it wins over body ESL + mounting L' : g.esl_body !== null ? 'effective ESL per part: body ESL + mounting L, parts in parallel' : undefined)}
+              {g.esl_body !== null
+                ? <BodyEslCell g={g} style={TD} />
+                : <td className="mono" data-pending="false" style={TD} title={totalOverride ? 'a total ESL override wins' : m.title}>—</td>}
+              {cell(g, 'mount', m.text, m.title)}
+              {cell(g, 'derate', `${Math.round(g.derate * 100)} %`)}
+              <td style={TD} title={g.unconfirmed_fields.length ? `unconfirmed: ${g.unconfirmed_fields.join(', ')}` : undefined}>{source(g.confirmed, g.source)}</td>
+            </tr>
+          )
+        })}
       </tbody>
     </table>
   )

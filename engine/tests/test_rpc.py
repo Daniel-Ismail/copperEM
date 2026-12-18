@@ -7,6 +7,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from golden import assert_same_numbers
 
 ROOT = Path(__file__).resolve().parents[2]
 DEMO = ROOT / "examples" / "demo" / "demo.kicad_pcb"
@@ -487,6 +488,306 @@ def test_report_export_checks_the_rail_class_against_the_supplied_overrides(tmp_
     assert bad["code"] == -32602
 
 
+def test_project_view3d_and_rail_switches_round_trip_over_rpc(tmp_path):
+    import shutil
+    shutil.copy(DEMO, tmp_path / "demo.kicad_pcb")
+    v3 = {"rail": "+0V85_CORE", "z_scale": 3.0, "show": {"current": True}, "notes_dismissed": ["X"]}
+    with Server() as s:
+        r = s.call("project.open", path=str(ROOT / "examples/demo/demo.project.toml"))
+        assert r["view3d"] is None and "gnd_in_budget" not in r["rails"][0]
+        rails = [dict(r["rails"][0], gnd_in_budget=True, computed_mount_l=True)]
+        s.call("project.save", path=str(tmp_path / "p.toml"), board="demo.kicad_pcb", rails=rails, overrides={},
+               view3d=v3)
+        r2 = s.call("project.open", path=str(tmp_path / "p.toml"))
+        assert r2["view3d"] == v3 and r2["rails"] == rails
+        assert s.call_err("project.save", path=str(tmp_path / "q.toml"), board="demo.kicad_pcb", rails=rails,
+                          overrides={}, view3d={"z_scale": "x"})["code"] == -32602
+
+
+# ---- GND return in the DC job (own return only; budget switch gnd_in_budget) -----------------------------
+GOLDEN = ROOT / "engine" / "tests" / "data" / "demo_dc_switch_off.golden.json"
+RAIL_U1 = {**RAIL, "sinks": [{"ref": "U1", "current_a": 9.0}]}  # U5's GND pad sits on an unfilled zone: U1 alone
+
+
+class InProc:
+    """The server in this process, so tests can monkeypatch it and load synthetic boards."""
+
+    def __enter__(self):
+        import io
+
+        from emsolver import rpc
+        self.srv = rpc.Server(io.StringIO())
+        return self.srv
+
+    def __exit__(self, *exc):
+        self.srv.pool.shutdown(wait=True)
+        self.srv.job_pool.shutdown(wait=True)
+        self.srv.return_pool.shutdown(wait=True)
+
+
+def _b64f(s):
+    return np.frombuffer(base64.b64decode(s), dtype=np.float32)
+
+
+def test_dc_result_has_return_block():
+    with Server() as s:
+        b = s.call("board.open", path=str(DEMO))
+        r = s.call("dc.result", job_id=s.call("dc.run", board_id=b["board_id"], rail=RAIL_U1)["job_id"])
+        ret = r["return"]
+        assert ret is not None and r["return_error"] is None
+        assert set(ret) == {"net", "converged", "delta", "h_mm", "grid", "j_a_per_mm", "load_rise_v", "pad_rise_v",
+                            "vias", "warnings"}
+        assert ret["net"] == "GND" and ret["converged"] and ret["load_rise_v"]["U1"] > 0
+        assert set(ret["grid"]) == set(r["grid"]) and len(ret["j_a_per_mm"]) == len(ret["grid"]["layers"])
+        g = ret["grid"]
+        assert _b64f(ret["j_a_per_mm"][0]).size == g["nx"] * g["ny"]
+        assert len(ret["vias"]) > 0 and set(ret["vias"][0]) == set(r["vias"][0])
+        assert all(v["net"] == "GND" and v["limit_a"] > 0 for v in ret["vias"])
+        assert any(k.startswith("U1.") for k in ret["pad_rise_v"])
+        # switch off: the budget is the rail's, as before
+        assert r["budget_mode"] == "rail" and r["load_total_v"] is None
+        assert r["passed"] is (r["max_drop_v"] <= r["budget_v"])
+        phases = [n["params"].get("phase") for n in s.notes if n.get("method") == "dc.progress"]
+        assert {"rail", "return"} == set(phases)  # the two solves run side by side; phase tells them apart
+        assert all({"step", "steps", "h"} <= set(n["params"]) for n in s.notes if n.get("method") == "dc.progress")
+
+
+def test_demo_full_rail_return_error_keeps_the_rail_result():
+    """The demo's U5 GND pad is on an unfilled zone: a true board property, named, and the rail result is intact."""
+    with Server() as s:
+        b = s.call("board.open", path=str(DEMO))
+        r = s.call("dc.result", job_id=s.call("dc.run", board_id=b["board_id"], rail=RAIL)["job_id"])
+    assert r["return"] is None and "U5" in r["return_error"] and "GND" in r["return_error"]
+    assert r["max_drop_v"] > 0 and r["drop_mv"] and r["load_drops"]["U5"] > 0 and r["vias"]
+    assert r["budget_mode"] == "rail" and r["passed"] is False  # rail drop alone, as before
+
+
+def test_switch_off_keeps_todays_numbers(tmp_path):
+    """Golden captured from the engine at main (615ba81, recaptured when main was merged into view3d) for
+    examples/demo (see the fixture's _source)."""
+    golden = json.loads(GOLDEN.read_text())
+    with Server() as s:
+        p = s.call("project.open", path=str(ROOT / "examples" / "demo" / "demo.project.toml"))
+        rail = p["rails"][0]
+        assert "gnd_in_budget" not in rail  # an old project: switch off
+        bid = p["board"]["board_id"]
+        job = s.call("dc.run", board_id=bid, rail=rail)["job_id"]
+        r = s.call("dc.result", job_id=job)
+        e = s.call("report.export", board_id=bid, rail=rail, dc_job_id=job, path=str(tmp_path / "r.html"),
+                   overrides=p["overrides"])
+    for k in golden:
+        if k.startswith("report_") or k.startswith("_"):
+            continue
+        assert_same_numbers(r[k], golden[k], k)
+    assert e["verdict"] == golden["report_verdict"] and e["warn_findings"] == golden["report_warn_findings"]
+    assert r["budget_mode"] == "rail" and r["load_total_v"] is None
+
+
+def _strips_server(srv, rail_r, return_r, **rail_kw):
+    from cases import rail_and_return_strips
+    srv.boards["x"] = rail_and_return_strips(rail_r, return_r)
+    rail = {"net": "VDD", "ref_net": "GND", "voltage": 1.0, "budget_pct": 3.0, "temp_c": 20.0,
+            "source": {"ref": "J1"}, "sinks": [{"ref": "U1", "current_a": 1.0}], **rail_kw}
+    return srv.m_dc_result({"job_id": srv.m_dc_run({"board_id": "x", "rail": rail})["job_id"]})
+
+
+def test_switch_on_budget_uses_total():
+    """Rail drop 2.5 % + own GND rise 1 % against a 3 % budget: passes on the rail alone, fails with the return."""
+    with InProc() as srv:
+        off = _strips_server(srv, 0.025, 0.010)
+        on = _strips_server(srv, 0.025, 0.010, gnd_in_budget=True)
+    assert off["passed"] is True and off["budget_mode"] == "rail" and off["load_total_v"] is None
+    assert not [f for f in off["findings"] if f["rule"] == "GND-RISE"]
+    assert on["budget_mode"] == "rail+return" and on["return_error"] is None
+    assert on["load_drops"]["U1"] == pytest.approx(0.025, rel=0.01)
+    assert on["return"]["load_rise_v"]["U1"] == pytest.approx(0.010, rel=0.01)
+    assert on["load_total_v"]["U1"] == pytest.approx(on["load_drops"]["U1"] + on["return"]["load_rise_v"]["U1"])
+    assert on["passed"] is False
+    rise = [f for f in on["findings"] if f["rule"] == "GND-RISE"]
+    assert len(rise) == 1 and rise[0]["severity"] == "fail" and "U1" in rise[0]["title"]
+    assert on["max_drop_v"] == off["max_drop_v"]  # the rail numbers themselves do not change
+
+
+def test_switch_on_within_budget_passes_on_total():
+    with InProc() as srv:
+        on = _strips_server(srv, 0.015, 0.010, gnd_in_budget=True)
+    assert on["passed"] is True and on["load_total_v"]["U1"] == pytest.approx(0.025, rel=0.01)
+    assert not [f for f in on["findings"] if f["rule"] == "GND-RISE"]
+
+
+def test_switch_on_band_warning_and_note_on_the_total():
+    """Final review I1: rail 2.0 % + return 0.8 % against 3 %: passes at nominal copper, the copper-tolerance
+    warning and caution note fire on the total (not on the rail drop alone, which has margin)."""
+    with InProc() as srv:
+        off = _strips_server(srv, 0.020, 0.008)
+        on = _strips_server(srv, 0.020, 0.008, gnd_in_budget=True)
+    assert on["passed"] is True
+    assert not [f for f in off["findings"] if f["rule"] == "DC-BAND"]
+    assert not any("tolerance band" in w["text"] for w in off["warnings"])
+    band = [f for f in on["findings"] if f["rule"] == "DC-BAND"]
+    assert len(band) == 1 and "GND rise" in band[0]["why"]
+    note = [w for w in on["warnings"] if "tolerance band" in w["text"]]
+    assert len(note) == 1 and note[0]["severity"] == "caution" and "GND rise" in note[0]["text"]
+
+
+def test_switch_on_return_missing_is_not_evaluated():
+    with InProc() as srv:
+        from dataclasses import replace
+
+        from cases import rail_and_return_strips
+        b = rail_and_return_strips(0.015, 0.010)
+        srv.boards["x"] = replace(b, pads=[p for p in b.pads if not (p.ref == "U1" and p.net == "GND")])
+        rail = {"net": "VDD", "ref_net": "GND", "voltage": 1.0, "budget_pct": 3.0, "temp_c": 20.0,
+                "source": {"ref": "J1"}, "sinks": [{"ref": "U1", "current_a": 1.0}], "gnd_in_budget": True}
+        r = srv.m_dc_result({"job_id": srv.m_dc_run({"board_id": "x", "rail": rail})["job_id"]})
+    assert r["return"] is None and "U1" in r["return_error"]
+    assert r["passed"] is None and r["load_total_v"] is None and r["budget_mode"] == "rail+return"
+    assert r["max_drop_v"] == pytest.approx(0.015, rel=0.01)  # rail result intact
+
+
+def test_return_failure_keeps_rail_result(monkeypatch):
+    from emsolver import rpc
+
+    def boom(*a, **k):
+        raise RuntimeError("return exploded")
+
+    monkeypatch.setattr(rpc, "run_return", boom)
+    with InProc() as srv:
+        bid = srv.m_board_open({"path": str(DEMO)})["board_id"]
+        r = srv.m_dc_result({"job_id": srv.m_dc_run({"board_id": bid, "rail": RAIL_U1})["job_id"]})
+        on = srv.m_dc_result({"job_id": srv.m_dc_run({"board_id": bid, "rail": {**RAIL_U1, "gnd_in_budget": True}})
+                              ["job_id"]})
+    assert r["max_drop_v"] > 0 and r["drop_mv"] and r["load_drops"] and r["vias"] and r["findings"]
+    assert r["return"] is None and "RuntimeError: return exploded" in r["return_error"]
+    assert r["passed"] is (r["max_drop_v"] <= r["budget_v"])
+    assert on["return"] is None and on["return_error"] and on["max_drop_v"] == r["max_drop_v"]
+    assert on["passed"] is (False if on["max_drop_v"] > on["budget_v"] else None)
+
+
+def test_report_export_rejects_a_dc_job_run_with_the_other_gnd_switch(tmp_path):
+    with InProc() as srv:
+        bid = srv.m_board_open({"path": str(DEMO)})["board_id"]
+        job = srv.m_dc_run({"board_id": bid, "rail": RAIL_U1})["job_id"]
+        srv.m_dc_result({"job_id": job})
+        from emsolver.rpc import RpcError
+        with pytest.raises(RpcError) as e:
+            srv.m_report_export({"board_id": bid, "rail": {**RAIL_U1, "gnd_in_budget": True}, "dc_job_id": job,
+                                 "path": str(tmp_path / "r.html")})
+    assert e.value.code == -32602 and "gnd_in_budget" in e.value.message and not (tmp_path / "r.html").exists()
+
+
+def test_return_vias_get_via_current_findings_marked_return():
+    """VIA-CURRENT also runs on the return's vias (switch on), with "(return)" in the title."""
+    with InProc() as srv:
+        bid = srv.m_board_open({"path": str(DEMO)})["board_id"]
+        r = srv.m_dc_result({"job_id": srv.m_dc_run({"board_id": bid, "rail": {**RAIL_U1, "gnd_in_budget": True}})
+                             ["job_id"]})
+    over = {v["name"] for v in r["return"]["vias"] if v["connected"] and abs(v["current_a"]) > v["limit_a"]}
+    ret = [f for f in r["findings"] if f["rule"] == "VIA-CURRENT" and "(return)" in f["title"]]
+    assert len(ret) == len(over) and all(f["net"] == "GND" for f in ret)
+
+
+def _unconverged_return(monkeypatch):
+    """rpc.run_return solving the real return, then marked not converged with its unvalidated warning."""
+    from dataclasses import replace
+
+    from emsolver import rpc
+    from emsolver.notes import UNVALIDATED, Note
+    real = rpc.run_return
+
+    def run(board, spec, *a, **k):
+        ret, err = real(board, spec, *a, **k)
+        note = Note("GND return: mesh not converged: max GND rise changed 5.0 % at the last refinement", UNVALIDATED)
+        return replace(ret, dc=replace(ret.dc, converged=False, delta=0.05, warnings=[note])), err
+    monkeypatch.setattr(rpc, "run_return", run)
+
+
+def test_switch_on_unconverged_return_shows_in_top_level_warnings(monkeypatch):
+    """The app reads top-level converged/warnings: with the return in the budget, its unvalidated notes are there
+    ("GND return: ..."); with the switch off the top level is the rail's alone."""
+    _unconverged_return(monkeypatch)
+    with InProc() as srv:
+        bid = srv.m_board_open({"path": str(DEMO)})["board_id"]
+        on = srv.m_dc_result({"job_id": srv.m_dc_run({"board_id": bid, "rail": {**RAIL_U1, "gnd_in_budget": True}})
+                              ["job_id"]})
+        off = srv.m_dc_result({"job_id": srv.m_dc_run({"board_id": bid, "rail": RAIL_U1})["job_id"]})
+    assert on["budget_mode"] == "rail+return" and on["return"]["converged"] is False
+    top = [w for w in on["warnings"] if w["text"].startswith("GND return: ")]
+    assert [w["severity"] for w in top] == ["unvalidated"] and "not converged" in top[0]["text"]
+    assert on["warnings"][:len(off["warnings"])] == off["warnings"]
+    assert not any(w["text"].startswith("GND return") for w in off["warnings"])
+    assert off["return"]["warnings"] == on["return"]["warnings"]
+
+
+def test_return_limit_failure_stays_in_the_return_block(monkeypatch):
+    """A via-limit failure on the return's vias is a return note: switch off, the rail's top level is untouched."""
+    from emsolver import rpc
+    real, calls = rpc.segment_limits_a, []
+
+    def limits(b, names):
+        calls.append(names)
+        if len(calls) % 2 == 0:  # the job asks for the rail's limits first, then the return's
+            raise ValueError("no stackup for return")
+        return real(b, names)
+    monkeypatch.setattr(rpc, "segment_limits_a", limits)
+    with InProc() as srv:
+        bid = srv.m_board_open({"path": str(DEMO)})["board_id"]
+        r = srv.m_dc_result({"job_id": srv.m_dc_run({"board_id": bid, "rail": RAIL_U1})["job_id"]})
+    assert not any("findings unavailable" in w["text"] for w in r["warnings"])
+    assert any(w["text"] == "GND return: findings unavailable: ValueError: no stackup for return"
+               for w in r["return"]["warnings"])
+    assert all(v["limit_a"] is None for v in r["return"]["vias"]) and any(v["limit_a"] for v in r["vias"])
+
+
+def test_rail_failure_stops_the_return_solve(monkeypatch):
+    """If the rail solve raises, the job does not leave its return solve running orphaned: it is stopped (at its next
+    progress step) and waited for before the error is reported."""
+    import threading
+    import time
+
+    from emsolver import rpc
+    started, stopped = threading.Event(), threading.Event()
+
+    def slow_return(board, spec, h0, progress):
+        started.set()
+        try:
+            for i in range(300):  # 3 s at most, so a missing abort fails the test instead of hanging it
+                progress({"step": i, "steps": 300, "h": 1e-3})
+                time.sleep(0.01)
+            return None, "ran to the end"
+        finally:
+            stopped.set()
+
+    def bad_rail(*a, **k):
+        started.wait(5)
+        raise RuntimeError("rail exploded")
+    monkeypatch.setattr(rpc, "run_return", slow_return)
+    monkeypatch.setattr(rpc, "run_dc", bad_rail)
+    with InProc() as srv:
+        bid = srv.m_board_open({"path": str(DEMO)})["board_id"]
+        job = srv.m_dc_run({"board_id": bid, "rail": RAIL_U1})["job_id"]
+        with pytest.raises(RuntimeError, match="rail exploded"):
+            srv.m_dc_result({"job_id": job})
+        assert stopped.is_set()
+        t = time.perf_counter()
+    assert time.perf_counter() - t < 1.0  # shutting the pools down did not wait for a still running return
+
+
+def test_pdn_run_with_computed_mount_l_reports_mounts():
+    with Server() as s:
+        p = s.call("project.open", path=str(ROOT / "examples" / "demo" / "demo.project.toml"))
+        rail = dict(p["rails"][0], computed_mount_l=True)
+        r = s.call("pdn.run", board_id=p["board"]["board_id"], rail=rail)
+    assert r["mount_validated"][0] is True and "FastHenry" in r["mount_validated"][1]
+    assert {m["ref"] for m in r["mounts"]} == {"C10", "C11", "C30", "C31", "C32", "C33"}
+    m = r["mounts"][0]
+    assert set(m) == {"ref", "group", "mount_h", "surface_h", "via_h", "dominant", "formula", "path_mm", "error",
+                      "used_in_pdn"}
+    assert m["used_in_pdn"] and m["error"] is None and set(m["path_mm"]) == {"rail", "ret"}
+    for d in r["decaps"]:
+        assert d["esl_body"] > 0 and len(d["mounts"]) == d["n"] and "esl" not in d["unconfirmed_fields"]
+
+
 def test_geometry_and_dc_result_carry_uuids():
     from emsolver.io.kicad import load_kicad_pcb
     k10 = ROOT / "examples" / "demo-kicad10" / "demo.kicad_pcb"
@@ -651,3 +952,12 @@ def test_a_zst_board_is_always_live_whatever_the_flag_and_the_call(tmp_path):
     assert s.boards[pj["board"]["board_id"]].live
     assert s.m_board_open({"path": str(DEMO)})["live"] is False  # a plain file stays a file board
 
+
+
+def test_gnd_rise_finding_carries_its_load_and_items():
+    """Merge of main (PR #4): GND-RISE has the wire shape of main's findings: `parts` is the load, `items` present."""
+    with InProc() as srv:
+        on = _strips_server(srv, 0.025, 0.010, gnd_in_budget=True)
+    rise = [f for f in on["findings"] if f["rule"] == "GND-RISE"]
+    assert len(rise) == 1 and rise[0]["parts"] == ["U1"] and rise[0]["vias"] == [] and isinstance(rise[0]["items"], list)
+    assert all({"parts", "vias", "items"} <= set(f) for f in on["findings"])

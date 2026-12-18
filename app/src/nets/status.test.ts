@@ -19,6 +19,20 @@ test('rail reaches Pass when unconfirmed is an empty list', () => {
   expect(railStatus(cls, dcState, pdnState(['VRM model'])).status).toBe('Not signed off')
 })
 
+test('with the GND return in the budget and no solved return the rail is not signed off, naming why (never a silent pass)', () => {
+  const dc = { stale: false, result: { converged: true, passed: null, warnings: [], findings: [], budget_mode: 'rail+return', return_error: "return net 'GND': sink U5 pad 3 is on copper of 'GND' not connected to source U3" } } as never
+  const r = railStatus(cls, dc, pdnState([]))
+  expect(r.status).toBe('Not signed off'); expect(r.reason).toContain('GND return not solved: return net')
+})
+
+test('a failing rail whose GND return was not solved names that too (FAIL with that reason added)', () => {
+  const dc = { stale: false, result: { converged: true, passed: null, warnings: [], findings: [], budget_mode: 'rail+return', return_error: "return net 'GND': no pad of U5" } } as never
+  const pdn = { stale: false, result: { findings: [{ severity: 'fail' }], markers: { M1: null }, warnings: [], decaps: [], unconfirmed: [] } } as never
+  const r = railStatus(cls, dc, pdn)
+  expect(r.status).toBe('Fail')
+  expect(r.reason).toBe("PDN impedance exceeds its target; GND return not solved: return net 'GND': no pad of U5")
+})
+
 import { dcTags, pdnTags } from './status'
 
 const w = (severity: string) => [{ severity, text: 'x' }]
@@ -55,6 +69,35 @@ describe('R65: the app status and the report verdict agree', () => {
     expect(r.status).toBe('Not signed off')
     expect(r.reason).toMatch(/net class not confirmed/)
     expect(r.label).toBeUndefined()
+  })
+})
+
+describe('GND-RISE counts like the other fails', () => {
+  const gndRise = (ref: string) => ({ id: 'IR-002', severity: 'fail', rule: 'GND-RISE', title: `IR drop + GND rise at ${ref} exceeds budget`, why: '', fix: '', net: 'GND', layer: null, at_mm: null, f_hz: null, value: null, limit: null })
+  const pdnOk = { stale: false, result: { findings: [], markers: { M1: null }, warnings: [], decaps: [], unconfirmed: [] } } as never
+
+  test('a load that fails only with its own GND rise makes the rail Fail, naming the GND rise', () => {
+    const dc = { stale: false, result: { converged: true, passed: false, warnings: [], findings: [gndRise('U5')], budget_mode: 'rail+return', return_error: null, budget_v: 0.025, load_drops: { U1: 0.02, U5: 0.022 }, load_total_v: { U1: 0.024, U5: 0.027 } } } as never
+    const r = railStatus(cls, dc, pdnOk)
+    expect(r.status).toBe('Fail')
+    expect(r.reason).toBe('DC IR drop + GND rise is over budget at U5 (GND-RISE)')
+  })
+
+  test('a GND-RISE fail finding is a Fail even if passed were not false', () => {
+    const dc = { stale: false, result: { converged: true, passed: true, warnings: [], findings: [gndRise('U1'), gndRise('U5')], budget_mode: 'rail+return', return_error: null, budget_v: 0.025, load_drops: { U1: 0.02, U5: 0.022 }, load_total_v: { U1: 0.026, U5: 0.027 } } } as never
+    const r = railStatus(cls, dc, pdnOk)
+    expect(r.status).toBe('Fail')
+    expect(r.reason).toBe('DC IR drop + GND rise is over budget at U1, U5 (GND-RISE)')
+  })
+
+  test('without the per-load totals the GND-RISE findings are counted', () => {
+    const dc = { stale: false, result: { converged: true, passed: false, warnings: [], findings: [gndRise('U1'), gndRise('U5')], budget_mode: 'rail+return', return_error: null } } as never
+    expect(railStatus(cls, dc, pdnOk).reason).toBe('DC IR drop + GND rise is over budget at 2 loads (GND-RISE)')
+  })
+
+  test('a rail drop over budget alone keeps its own reason', () => {
+    const dc = { stale: false, result: { converged: true, passed: false, warnings: [], findings: [{ ...gndRise('U1'), rule: 'DC-DROP' }], budget_mode: 'rail+return', return_error: null } } as never
+    expect(railStatus(cls, dc, pdnOk).reason).toBe('DC IR drop is over budget')
   })
 })
 

@@ -1,22 +1,24 @@
 import { createStore, type StoreApi } from 'zustand/vanilla'
 import { EngineError, type EngineClient } from '../engine/rpc'
-import { decodeF32 } from '../engine/decode'
+import { decodeDcResult, decodeF32, type DcResult, type GndCombined, type Scene3D } from '../engine/decode'
 import type {
-  BoardInfo, ClassifiedNet, DcProgress, DcResultWire, LayerGeometry, LiveProvenance, LogLine, NetClass,
-  PdnResult, PlaneMapWire, Rail, Warning,
+  BoardInfo, ClassifiedNet, DcProgress, LayerGeometry, LiveProvenance, LogLine, NetClass,
+  PdnResult, PlaneMapWire, Rail, View3dWire, Warning,
 } from '../engine/types'
 import { eng } from '../format'
 import type { Platform } from '../platform/platform'
 import type { Box, Camera } from '../board/camera'
 import { groupBuses, type Bus } from '../nets/buses'
+import { mark3d } from '../view3d/perf'
 import { LinkClient, LinkError, REFILL_TIMEOUT_MS, SNAPSHOT_TIMEOUT_MS } from '../link/client'
 import { samePath } from '../link/paths'
 import type { LinkSlice, LinkSelectionNote } from '../link/types'
 import { markersOf, topVias } from '../link/kicadItems'
 import { emptyRequest, emptySelection, fromKicad, indexFor, sameSelection, toKicad } from '../link/crossprobe'
 
-export type Tab = 'classification' | 'board' | 'pdn'
-export type Tool = 'select' | 'probe' | 'measure'
+export type { DcResult, Scene3D }
+export type Tab = 'classification' | 'board' | 'pdn' | 'view3d'
+export type Tool = 'select' | 'probe' | 'measure' | 'region'
 export interface Layout { leftOpen: boolean; rightOpen: boolean; dockOpen: boolean; dockPx: number }
 export interface ViewState {
   activeLayer: string
@@ -42,17 +44,37 @@ export interface ProjectState {
   /** A live board (`board_id` starts with `live-`): the path of the KiCad board it was read from (set by Solve live board). */
   liveSourcePath?: string
 }
-export type DcResult = Omit<DcResultWire, 'drop_mv' | 'j_a_per_mm'> & { drop: Float32Array[]; j: Float32Array[] }
 export type PlaneMap = Omit<PlaneMapWire, 'z_ohm'> & { z: Float32Array }
 export interface Probe { id: number; layer: string; x: number; y: number }
 /** `vias` holds board-geometry via indices as strings (R29): the position in `LayerGeometry.vias` of the first layer that lists them. */
-export interface Selection { nets: string[]; parts: string[]; zones: string[]; vias: string[]; isolate: boolean }
+export interface Selection {
+  nets: string[]; parts: string[]; zones: string[]; vias: string[]; isolate: boolean
+  /** what was double-clicked in the 3D view (`select3d`): the right panel shows its 3D details; any other selection drops it */
+  pick3d?: Pick3d | null
+}
+/** A 3D view selection: a via (scene name, net, board position), a decap (ref) or a copper sheet (layer, net). */
+export type Pick3d =
+  | { kind: 'via'; name: string; net: string; at: [number, number] }
+  | { kind: 'decap'; ref: string }
+  | { kind: 'sheet'; layer: string; net: string }
+/** R29: a via of the engine (DC result, 3D scene) is a board via when the positions agree within 1 µm. */
+export const VIA_MATCH_MM = 1e-3
+
+/** The board via index (R29: position in the first layer that lists vias) of the via at `at` (and on `net`, when given), or -1. */
+export function boardViaIndex(geometry: Record<string, LayerGeometry>, layers: string[], at: [number, number], net?: string): number {
+  for (const l of layers) {
+    const v = geometry[l]?.vias
+    if (v?.length) return v.findIndex(b => Math.abs(b.at[0] - at[0]) < VIA_MATCH_MM && Math.abs(b.at[1] - at[1]) < VIA_MATCH_MM && (net === undefined || b.net === net))
+  }
+  return -1
+}
 /** `center`: the world point (x, y) mm in the middle of the view area, which is `widthMm` wide (finding focus). */
 export type ZoomTarget =
   | { kind: 'box'; box: Box } | { kind: 'center'; x: number; y: number; widthMm: number }
   | { kind: 'fit' } | { kind: 'in' } | { kind: 'out' } | { kind: 'selection' }
 export interface DcState {
-  jobId?: string; progress?: DcProgress; result?: DcResult; error?: string; stale: boolean
+  /** `progress`: the rail solve's latest step; `returnProgress`: the GND return solve's (the two interleave, R3c). */
+  jobId?: string; progress?: DcProgress; returnProgress?: DcProgress; result?: DcResult; error?: string; stale: boolean
   /** Wall time of the run that produced `result`, from dc.run to the decoded result (ms). */
   durationMs?: number
   /** The `geometry` object the result was solved on; the board view never draws a result on other geometry. */
@@ -70,6 +92,65 @@ export interface PdnState {
   forGeometry?: Record<string, LayerGeometry>
   live?: LiveProvenance
 }
+export interface View3dShow { current: boolean; return: boolean; loops: boolean }
+/** The 3D view's settings: saved with the project in its `[view3d]` table. */
+export interface View3dSettings {
+  /** the rail net shown; `null`: the active rail */
+  rail: string | null
+  /** board mm; `null`: the whole rail */
+  region: Box | null
+  /** the vertical exaggeration; `null`: automatic (the tab draws with `defaultZScale(scene)`, and nothing is saved) */
+  zScale: number | null
+  show: View3dShow
+  /** the return drawn: this rail's own, or every rail's combined (`dc.gnd_combined`) */
+  returnMode: 'rail' | 'all'
+  /** layers hidden by the peel */
+  peeled: string[]
+  /** the rest of the project's `[view3d]` table as loaded (keys the app does not model, e.g. `notes_dismissed`): saved back unchanged */
+  extra: Record<string, unknown>
+}
+/** The 3D view: its settings and the scene last loaded (`scene`, `status` and the error are never saved). */
+export interface View3dState extends View3dSettings {
+  scene: Scene3D | null
+  status: 'idle' | 'loading' | 'ready' | 'error'
+  /**
+   * the engine's message when the last load failed; with `errorCode` 1004 the scene still loaded (geometry only, the
+   * DC job colouring it was evicted) and this asks to run DC again
+   */
+  error?: string
+  /** the engine's error code with `error` (1004: the DC job was evicted; 1006: the scene is over 25 MB) */
+  errorCode?: number
+  /**
+   * the scene's currents (or its copper) are not current: they come from a DC result that is stale (a board or rail edit
+   * since it was solved), or the board changed after the scene loaded. The tab greys the colouring; geometry still shows.
+   */
+  stale: boolean
+  /** the DC job whose currents colour `scene` (absent: geometry only) */
+  forJob?: string
+  /** the rail settings `scene` was loaded for */
+  forRail?: Rail
+  /** every rail's GND return added together (`dc.gnd_combined`), for the Return "all rails" view; `null`: not loaded */
+  combined: GndCombined | null
+  /** the DC jobs `combined` adds, comma-joined */
+  combinedJobs?: string
+  /** why `combined` could not be loaded */
+  combinedError?: string
+  /** rails whose DC result on this copper is stale: left out of `combined` (spec §6.2: current, not stale, results only) */
+  combinedStale?: string[]
+}
+
+/**
+ * What the two rail switches change for one rail (the one-time note of a project saved before them), each pair from
+ * engine results only: `dc` from one transient DC job (kept nowhere in the engine) with `gnd_in_budget` on (the worst load's rail drop alone and the worst
+ * `load_total_v`), `pdn` from |Z| peaks up to f_max with the flat default mount and with `computed_mount_l` on. A pair
+ * that could not be computed carries why. Only the pairs of the switches that are off are computed.
+ */
+export interface SwitchCompare {
+  /** each value with the load it is at: the worst rail drop and the worst total may be different loads */
+  dc?: { railOnlyV: number; railOnlyLoad: string; withReturnV: number; withReturnLoad: string } | { error: string }
+  pdn?: { flatOhm: number; computedOhm: number } | { error: string }
+}
+
 /** One rail's results while another rail is shown (I8). */
 export interface RailResults { dc: DcState; pdn: PdnState }
 /**
@@ -117,6 +198,15 @@ export interface AppState {
   opening: boolean
   cursor: Cursor | null
   hint: string
+  view3d: View3dState
+  /**
+   * The rails (by net) the one-time switches note lists: set when a project opens, for its rails with
+   * `gnd_in_budget` or `computed_mount_l` off and not in the project's `[view3d] notes_dismissed`; a rail with both
+   * switched on leaves it. Empty for a board opened as a new project.
+   */
+  switchNote: string[]
+  /** The note's comparisons by rail net (`compareSwitches`); dropped by an edit of that rail or a board change. */
+  switchCompare: Record<string, SwitchCompare>
   /** The KiCad link: always present, `off` until a hand-off or `linkConnect`. Solving never depends on it. */
   link: LinkSlice
   /** True while `link.refill` is in flight (the Refill buttons show `Refilling…`; at most one refill at a time). */
@@ -185,9 +275,9 @@ export interface AppState {
    */
   solveLive(): Promise<void>
   /** The run, export or reload in progress, if any; a run, export or reload asked for meanwhile does nothing. */
-  running: null | 'dc' | 'pdn' | 'all' | 'report' | 'reload' | 'live'
-  /** The step executing inside `running`: the DC solve, the PDN sweep or writing the report. */
-  phase: null | 'dc' | 'pdn' | 'report'
+  running: null | 'dc' | 'pdn' | 'all' | 'report' | 'reload' | 'compare' | 'live'
+  /** The step executing inside `running`: the DC solve, the PDN sweep, writing the report or the switches' comparison. */
+  phase: null | 'dc' | 'pdn' | 'report' | 'compare'
   /**
    * Ask the engine for its version: ready with the version. Without an answer in 60 s (a one-file engine unpacks itself
    * on a cold start) the engine is marked stopped and the wait ends; a late answer still makes it ready (I12).
@@ -210,6 +300,12 @@ export interface AppState {
   selectBus(name: string, opts?: { add?: boolean }): void
   setIsolate(on: boolean): void
   clearSelection(): void
+  /**
+   * Selects what was double-clicked in the 3D view as the Board tab's selection (so the Board tab shows it): a via as its
+   * board via (R29, by position) and its net, a decap as its part, a sheet as its net; `pick3d` keeps the 3D details.
+   * `null` clears the selection.
+   */
+  select3d(p: Pick3d | null): void
   addProbe(layer: string, x: number, y: number): number
   removeProbe(id: number): void
   clearProbes(): void
@@ -221,6 +317,27 @@ export interface AppState {
    * project is re-opened on it and its version fetched. A call while one is in flight joins it and does not spawn again.
    */
   restart(create: () => Promise<EngineClient>): Promise<void>
+  /** Changes 3D view settings (the project becomes dirty); a new `rail` or `region` reloads the scene. */
+  setView3d(patch: Partial<View3dSettings>): void
+  /** Loads the 3D scene of the view's rail and region, coloured by that rail's DC result when it has one. */
+  loadScene(): Promise<void>
+  /** Shows `box` (board mm) in the 3D view: stores it as the region, switches to the 3D tab and loads the scene. */
+  openRegionIn3d(box: Box): void
+  /**
+   * Loads the GND return of every rail's current DC job added together (`dc.gnd_combined`) into `view3d.combined`, for
+   * the 3D view's Return "all rails". Nothing is called again while the jobs are the same.
+   */
+  loadGndCombined(): Promise<void>
+  /** Saves a PNG image (the 3D view's Save PNG) through the platform's save dialog; the outcome goes to the solver log. */
+  saveImage(png: Blob, name: string): Promise<void>
+  /** Dismisses the switches note for good: its rails go to the project's `[view3d] notes_dismissed` (saved with it). */
+  dismissSwitchNote(): void
+  /**
+   * The note's Compare for rail `i`: solves what the switches that are off need, without changing the rail or its
+   * results (a DC job with `gnd_in_budget` on; PDN with `computed_mount_l` on, and flat unless the rail's own current
+   * PDN result is the flat one). Exclusive like a run.
+   */
+  compareSwitches(i: number): Promise<void>
   /** Append a line to the solver log (for callers outside the store, such as a failed engine start). */
   logLine(level: LogLine['level'], text: string): void
 }
@@ -234,7 +351,8 @@ export function liveCaption(p: Pick<ProjectState, 'board' | 'boardPath' | 'liveS
 }
 
 const EMPTY_SELECTION: Selection = { nets: [], parts: [], zones: [], vias: [], isolate: false }
-const EMPTY_RAIL: Rail = { net: '', voltage: 0, source: { ref: '' }, sinks: [] }
+/** A rail created in the app: both new switches on (a loaded project without them keeps them off). */
+const EMPTY_RAIL: Rail = { net: '', voltage: 0, source: { ref: '' }, sinks: [], gnd_in_budget: true, computed_mount_l: true }
 const PLANE_MAP_DEBOUNCE_MS = 120
 const DC_EVICTED = 1004
 const VERSION_TIMEOUT_MS = 60_000
@@ -298,6 +416,66 @@ export function copperAreas(g: LayerGeometry | undefined): Map<string, number> {
 
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
+const VIEW3D_KEYS = ['rail', 'region_mm', 'z_scale', 'show', 'return_mode', 'peeled']
+
+/** The 3D view state of a project's `[view3d]` table (`null`: defaults); unknown keys go to `extra` (and unknown `show` keys stay in `show`). */
+export function view3dFromWire(w: View3dWire | null | undefined): View3dState {
+  const r = w?.region_mm
+  return {
+    rail: w?.rail ?? null,
+    region: r ? { x0: r[0], y0: r[1], x1: r[2], y1: r[3] } : null,
+    zScale: w?.z_scale ?? null,
+    show: { current: true, return: true, loops: true, ...w?.show },
+    returnMode: w?.return_mode ?? 'rail',
+    peeled: [...(w?.peeled ?? [])],
+    extra: Object.fromEntries(Object.entries(w ?? {}).filter(([k]) => !VIEW3D_KEYS.includes(k))),
+    scene: null, status: 'idle', stale: false, combined: null,
+  }
+}
+
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
+const DEFAULT_VIEW3D = view3dFromWire(null)
+const view3dIsDefault = (v: View3dSettings) =>
+  v.rail === null && v.region === null && v.zScale === null && same(v.show, DEFAULT_VIEW3D.show) &&
+  v.returnMode === DEFAULT_VIEW3D.returnMode && v.peeled.length === 0 && Object.keys(v.extra).length === 0
+
+/**
+ * The `[view3d]` table to save: the settings only, no `null` (TOML has none: a whole-rail view has no `region_mm`, an
+ * automatic z scale no `z_scale`). `null` when every setting is the default and nothing else was loaded: no table is
+ * written, so a project that never had one is saved as before.
+ */
+export function view3dToWire(v: View3dSettings): View3dWire | null {
+  if (view3dIsDefault(v)) return null
+  return {
+    ...(v.rail !== null ? { rail: v.rail } : {}),
+    ...(v.region ? { region_mm: [v.region.x0, v.region.y0, v.region.x1, v.region.y1] as [number, number, number, number] } : {}),
+    ...(v.zScale !== null ? { z_scale: v.zScale } : {}),
+    show: { ...v.show }, return_mode: v.returnMode, peeled: [...v.peeled],
+    ...v.extra,
+  }
+}
+
+/** Rails of a just-opened project the switches note lists: a switch off and not dismissed. */
+export function switchNoteRails(rails: Rail[], v: View3dWire | null | undefined): string[] {
+  const d = v?.notes_dismissed
+  const dismissed = new Set(Array.isArray(d) ? d.filter((x): x is string => typeof x === 'string') : [])
+  return rails.filter(r => r.net && !(r.gnd_in_budget && r.computed_mount_l) && !dismissed.has(r.net)).map(r => r.net)
+}
+
+/** The highest |Z| up to f_max (the band the target applies to), ohm; null when no sweep frequency is in that band. */
+export function zPeak(r: Pick<PdnResult, 'f' | 'z' | 'f_max'>): number | null {
+  let peak: number | null = null
+  r.f.forEach((f, k) => { if (f <= r.f_max && (peak === null || r.z[k] > peak)) peak = r.z[k] })
+  return peak
+}
+
+/** The load with the highest value, or null when there is none. */
+function worstLoad(v: Record<string, number>): { load: string; v: number } | null {
+  let w: { load: string; v: number } | null = null
+  for (const [load, x] of Object.entries(v)) if (w === null || x > w.v) w = { load, v: x }
+  return w
+}
+
 export function createAppStore(initialClient: EngineClient, platform: Platform): AppStore {
   let client = initialClient
   let unsubClose: (() => void) | null = null
@@ -310,6 +488,9 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
   let restarting: Promise<void> | null = null
   let openSeq = 0 // the newest open; an older one that finishes later is dropped
   let opens = 0 // opens and re-opens in flight
+  let sceneSeq = 0 // the newest view3d.scene call; an older answer is dropped
+  let combinedSeq = 0 // the newest dc.gnd_combined call; an older answer is dropped
+  let compareGen = 0 // bumped by every board change: a switch comparison solved across one is dropped
   const retired = new WeakSet<EngineClient>() // clients the store closed itself (restart): their failures are not stops
   let closeGuard: (() => Promise<boolean>) | null = null
   let republishLink = () => {}
@@ -401,8 +582,9 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
     const staleOf = (e: RailResults | undefined): RailResults | undefined =>
       e && { dc: { ...e.dc, stale: true }, pdn: { ...e.pdn, stale: true } }
     /** Every rail's results stale (a board change: none was solved on this copper). */
-    const allStale = (s: AppState) => ({
+    const allStale = (s: AppState) => (compareGen++, {
       dc: { ...s.dc, stale: true }, pdn: { ...s.pdn, stale: true }, railResults: s.railResults.map(staleOf), staleBanner: true,
+      view3d: { ...s.view3d, stale: true }, switchCompare: {},
     })
     const liveStale = <T extends { live?: LiveProvenance }>(x: T): T => (x.live && !x.live.stale ? { ...x, live: { ...x.live, stale: true } } : x)
     /** `a` (every result stale) with the live provenance of every result stale too: none of them was solved on the board now open. */
@@ -420,6 +602,9 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         // the rail's plane, as on open; a rail without a net has none, and the layer stays
         view: s.project?.rails[i]?.net ? { ...s.view, activeLayer: planeLayer(s.project.board.layers, s.geometry, s.project.rails[i].net) } : s.view,
       }))
+      // a 3D view that follows the active rail now shows another rail
+      const v = get().view3d
+      if (v.rail === null && v.status !== 'idle') void get().loadScene()
     }
     const mutate = (fn: (p: ProjectState) => ProjectState) =>
       set(s => (s.project ? { project: { ...fn(s.project), dirty: true } } : {}))
@@ -444,11 +629,14 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       set({
         geometry: {}, classes: [], classifying: false, buses: [], selection: EMPTY_SELECTION, probes: [], camera: null, activeRail: 0, railResults: [],
         running: null, phase: null, dc: { stale: false }, pdn: { stale: false }, planemap: undefined, planemapError: undefined, cursorF: undefined, staleBanner: false, staleReason: 'edit',
-        cursor: null, stackupDiffers: false,
+        cursor: null, switchCompare: {}, stackupDiffers: false,
       })
     }
 
-    interface Opened { board: BoardInfo; boardPath: string; path: string | undefined; rails: Rail[]; overrides: Record<string, NetClass>; liveSourcePath?: string }
+    interface Opened {
+      board: BoardInfo; boardPath: string; path: string | undefined; rails: Rail[]; overrides: Record<string, NetClass>
+      view3d: View3dWire | null; liveSourcePath?: string
+    }
     /**
      * I1: an open fetches everything first (`fetch` and then every layer and the classes) and swaps the state only on
      * success; until then the open project, its results and its board watch are untouched, so a failed open changes
@@ -464,7 +652,8 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         resetForOpen()
         set(s => ({
           project: { path: o.path, boardPath: o.boardPath, board: o.board, rails: o.rails, overrides: o.overrides, dirty: false, ...(o.liveSourcePath !== undefined ? { liveSourcePath: o.liveSourcePath } : {}) },
-          geometry, classes, buses: groupBuses(o.board.nets),
+          geometry, classes, buses: groupBuses(o.board.nets), view3d: view3dFromWire(o.view3d),
+          switchNote: o.path === undefined ? [] : switchNoteRails(o.rails, o.view3d),
           view: {
             ...s.view,
             activeLayer: planeLayer(o.board.layers, geometry, o.rails[0]?.net ?? ''),
@@ -511,7 +700,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
             ...s.selection,
             nets: s.selection.nets.filter(n => nets.has(n)),
             parts: s.selection.parts.filter(r => parts.has(r)),
-            ...(changed ? { zones: [], vias: [] } : {}),
+            ...(changed ? { zones: [], vias: [], pick3d: null } : {}),
           },
           probes: changed ? s.probes.filter(pr => layers.has(pr.layer)) : s.probes,
           ...(to ? liveAllStale(s, allStale(s)) : allStale(s)),
@@ -556,7 +745,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       if (!p || !r) return false
       set(s => ({
         phase: 'dc',
-        dc: { stale: s.dc.stale, jobId: undefined, progress: undefined, result: s.dc.result, forGeometry: s.dc.forGeometry, error: undefined, durationMs: s.dc.durationMs, live: s.dc.live },
+        dc: { stale: s.dc.stale, jobId: undefined, progress: undefined, returnProgress: undefined, result: s.dc.result, forGeometry: s.dc.forGeometry, error: undefined, durationMs: s.dc.durationMs, live: s.dc.live },
       }))
       log('info', `DC solve started · ${r.net}`)
       const t0 = performance.now()
@@ -565,8 +754,10 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         off = c.onNotify('dc.progress', pr => {
           const id = get().dc.jobId
           if (my === epoch && (id === undefined || pr.job_id === id)) {
-            set(s => ({ dc: { ...s.dc, progress: pr } }))
-            log('info', `DC step ${pr.step}/${pr.steps} · h ${fmtMm(pr.h * 1e3)} mm`)
+            // R3c: the rail and its GND return count their own steps and interleave; each keeps its own progress
+            const ret = pr.phase === 'return'
+            set(s => ({ dc: { ...s.dc, ...(ret ? { returnProgress: pr } : { progress: pr }) } }))
+            log('info', `DC ${ret ? 'GND return step' : 'step'} ${pr.step}/${pr.steps} · h ${fmtMm(pr.h * 1e3)} mm`)
           }
         })
         const { job_id } = await call(() => c.call('dc.run', { board_id: p.board.board_id, rail: r }))
@@ -574,15 +765,16 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         set(s => ({ dc: { ...s.dc, jobId: job_id } }))
         const w = await call(() => c.call('dc.result', { job_id }))
         if (my !== epoch) return false
-        const n = w.grid.nx * w.grid.ny
-        const result: DcResult = {
-          ...w, drop: w.drop_mv.map(b => decodeF32(b, n)), j: w.j_a_per_mm.map(b => decodeF32(b, n)),
-        }
+        const result = decodeDcResult(w)
         const durationMs = Math.round(performance.now() - t0)
         set(s => ({ dc: { ...s.dc, result, forGeometry: s.geometry, forRail: r, stale: false, error: undefined, durationMs, live: liveOf(p) } }))
         set(s => ({ staleBanner: s.staleBanner && (s.dc.stale || s.pdn.stale) }))
         log('info', `DC solve ${w.converged ? 'converged' : 'did not converge'} in ${durationMs} ms · max drop ${eng(w.max_drop_v, 'V')}`)
         logWarnings('DC', w.warnings)
+        // a 3D scene of this rail now has a newer job to colour it
+        const v = get().view3d
+        if (v.status !== 'idle' && (v.rail ?? rail()?.net) === r.net) void get().loadScene()
+        else if (v.returnMode === 'all' && v.scene) void get().loadGndCombined() // another rail's return changed the sum
         return true
       } catch (e) {
         if (my === epoch) {
@@ -635,6 +827,15 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
           if (reopenNeeded) get().markBoardChanged('disk') // the file changed again during the run: its result is not current
         }
       }
+    }
+
+    /** Applies 3D view settings; true when the scene shown no longer matches them (another rail or region). */
+    const applyView3d = (patch: Partial<View3dSettings>): boolean => {
+      const before = get().view3d
+      const changed = (Object.keys(patch) as (keyof View3dSettings)[]).filter(k => !same(patch[k] ?? null, before[k] ?? null))
+      if (!changed.length) return false // a no-op leaves the project clean
+      set(s => ({ view3d: { ...s.view3d, ...patch }, ...(s.project ? { project: { ...s.project, dirty: true } } : {}) }))
+      return changed.includes('rail') || changed.includes('region')
     }
 
     // ---- the KiCad link (its own process: nothing below touches the engine client) ---------------------------------
@@ -909,16 +1110,16 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       dc: { stale: false }, pdn: { stale: false }, probes: [], log: [], staleBanner: false, staleReason: 'edit', cursor: null, hint: '', link: { state: 'off', unsupported: [] }, crossProbe: true,
       refilling: false, stackupDiffers: false, notice: null,
       plugin: platform.kicad && platform.kicad.desktop !== false ? null : { desktop: false, installed: [] }, // the platform is known at once
-      diskChange: false, opening: false,
+      diskChange: false, opening: false, view3d: view3dFromWire(null), switchNote: [], switchCompare: {},
 
       openProject: path => opened('open project', openWith(async () => {
         const info = await call(() => client.call('project.open', { path }))
-        return { board: info.board, boardPath: info.board_path, path: info.path ?? path, rails: info.rails, overrides: info.overrides }
+        return { board: info.board, boardPath: info.board_path, path: info.path ?? path, rails: info.rails, overrides: info.overrides, view3d: info.view3d ?? null }
       })),
 
       openBoard: path => opened('open board', openWith(async () => {
         const board = await call(() => client.call('board.open', { path }))
-        return { board, boardPath: path, path: undefined, rails: [{ ...EMPTY_RAIL }], overrides: {} }
+        return { board, boardPath: path, path: undefined, rails: [{ ...EMPTY_RAIL }], overrides: {}, view3d: null }
       })),
 
       reloadBoard: () => exclusive('reload', async () => { /* exclusive re-opens a board changed on disk first */ }),
@@ -934,18 +1135,41 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         const target = path ?? p.path ?? await platform.saveFileDialog('project')
         if (!target) return
         try {
+          const view3d = view3dToWire(get().view3d)
           const r = await call(() => client.call('project.save', {
-            path: target, board: p.liveSourcePath ?? p.boardPath, rails: p.rails, overrides: p.overrides,
+            path: target, board: p.liveSourcePath ?? p.boardPath, rails: p.rails, overrides: p.overrides, ...(view3d ? { view3d } : {}),
           }))
           set(s => (s.project ? { project: { ...s.project, path: r.path, dirty: false } } : {}))
         } catch (e) { log('error', `save failed: ${msg(e)}`); throw e }
       },
 
       updateRail(i, patch) {
+        const st = get(), old = st.project?.rails[i], v = st.view3d
+        // the 3D view's rail, by the rails before this edit: the active one, or the one it names
+        const sceneRail = v.rail === null ? st.activeRail : st.project?.rails.findIndex(r => r.net === v.rail)
         mutate(p => ({ ...p, rails: p.rails.map((r, k) => (k === i ? { ...r, ...patch } : r)) }))
+        if (old) {
+          const now = get().project!.rails[i]
+          set(s => {
+            const { [old.net]: _, ...rest } = s.switchCompare
+            // a rail with both switches on has nothing left for the note to say
+            const note = now.gnd_in_budget && now.computed_mount_l ? s.switchNote.filter(n => n !== old.net) : s.switchNote.map(n => (n === old.net ? now.net : n))
+            return { switchCompare: rest, switchNote: note }
+          })
+        }
+        if (old && i === sceneRail) {
+          const now = get().project!.rails[i]
+          const renamed = now.net !== old.net, reference = (now.ref_net ?? 'GND') !== (old.ref_net ?? 'GND')
+          // the view names the rail by its net: a rename follows it (not a project edit of its own)
+          if (renamed && v.rail !== null) set(s => ({ view3d: { ...s.view3d, rail: now.net } }))
+          if (v.status !== 'idle' && (renamed || reference)) void get().loadScene() // another net is drawn
+          else if (v.forJob) set(s => ({ view3d: { ...s.view3d, stale: true } })) // same copper, currents of the old settings: greyed
+        }
         // R16, per rail (I8): the results computed for this rail's earlier inputs must not read as current
         if (i === get().activeRail) set(s => ({ dc: { ...s.dc, stale: true }, pdn: { ...s.pdn, stale: true }, staleBanner: true, staleReason: 'edit' }))
         else set(s => ({ railResults: s.railResults.map((e, k) => (k === i ? staleOf(e) : e)) }))
+        // Return "all rails": the sum leaves stale rails out, so a rail's edit changes it
+        if (get().view3d.returnMode === 'all' && get().view3d.scene) void get().loadGndCombined()
       },
 
       setActiveRail(i) {
@@ -962,7 +1186,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         const ref = p.rails[st.activeRail]?.ref_net ?? 'GND'
         const used = new Set(p.rails.map(r => r.net))
         const net = st.classes.find(c => c.cls === 'power' && !used.has(c.net) && c.net !== ref)?.net ?? ''
-        mutate(q => ({ ...q, rails: [...q.rails, { net, ref_net: ref, voltage: 0, source: { ref: '' }, sinks: [] }] }))
+        mutate(q => ({ ...q, rails: [...q.rails, { ...EMPTY_RAIL, net, ref_net: ref }] }))
         get().setActiveRail(p.rails.length)
       },
 
@@ -1060,7 +1284,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       select(kind, id, opts) {
         const key = kind === 'net' ? 'nets' : kind === 'part' ? 'parts' : kind === 'zone' ? 'zones' : 'vias'
         set(s => opts?.add
-          ? { selection: { ...s.selection, [key]: toggle(s.selection[key], id) } }
+          ? { selection: { ...s.selection, [key]: toggle(s.selection[key], id), pick3d: null } }
           : { selection: { ...EMPTY_SELECTION, isolate: s.selection.isolate, [key]: [id] } })
       },
       selectBus(name, opts) {
@@ -1068,11 +1292,29 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         if (!bus) return
         set(s => ({
           selection: { ...s.selection, nets: opts?.add ? [...new Set([...s.selection.nets, ...bus.nets])] : [...bus.nets],
-            ...(opts?.add ? {} : { parts: [], zones: [], vias: [] }) },
+            ...(opts?.add ? {} : { parts: [], zones: [], vias: [], pick3d: null }) },
         }))
       },
       setIsolate: isolate => set(s => ({ selection: { ...s.selection, isolate } })),
       clearSelection: () => set({ selection: EMPTY_SELECTION }),
+      select3d(p) {
+        if (!p) { set({ selection: EMPTY_SELECTION }); return }
+        set(s => {
+          const sel: Selection = { ...EMPTY_SELECTION, isolate: s.selection.isolate, pick3d: p }
+          if (p.kind === 'decap') sel.parts = [p.ref]
+          else if (p.kind === 'sheet') sel.nets = [p.net]
+          else {
+            // a via the Board tab draws: only the via (as a 2D via pick); else (another board revision, a plated-hole
+            // barrel, which is a pad there) its net, and for a barrel "pad U1.3" its part
+            const i = boardViaIndex(s.geometry, s.project?.board.layers ?? Object.keys(s.geometry), p.at, p.net)
+            if (i >= 0) sel.vias = [String(i)]
+            else sel.nets = [p.net]
+            const pad = /^pad (.+)\.[^.]+$/.exec(p.name)
+            if (pad) sel.parts = [pad[1]]
+          }
+          return { selection: sel }
+        })
+      },
 
       addProbe(layer, x, y) {
         const id = ++probeId
@@ -1142,6 +1384,163 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         })
         await Promise.race([answer, limit])
         clearTimeout(timer)
+      },
+
+      setView3d(patch) {
+        const wasAll = get().view3d.returnMode === 'all'
+        if (applyView3d(patch) && get().project) void get().loadScene()
+        else if (!wasAll && get().view3d.returnMode === 'all' && get().view3d.scene) void get().loadGndCombined()
+      },
+
+      openRegionIn3d(box) {
+        applyView3d({ region: box })
+        set({ tab: 'view3d' })
+        void get().loadScene()
+      },
+
+      async loadScene() {
+        const st = get(), p = st.project, v = st.view3d
+        if (!p) return
+        const my = ++sceneSeq, ep = epoch
+        const idx = v.rail === null ? st.activeRail : p.rails.findIndex(r => r.net === v.rail)
+        const r = p.rails[idx]
+        if (!r?.net) {
+          set(s => ({ view3d: { ...s.view3d, scene: null, status: 'error', error: v.rail === null ? 'No rail is set up: pick a rail net in Analysis setup' : `Rail ${v.rail} is not in the project`, errorCode: undefined } }))
+          return
+        }
+        // The rail's kept DC job colours the scene, only when it was solved on this board's copper (a re-opened board has a
+        // new board_id: the engine refuses the old job) and for the same net and reference (refused otherwise). A stale
+        // result of this copper (a rail or board edit since) is still sent: its currents are drawn greyed (spec §4).
+        const dc = idx === st.activeRail ? st.dc : st.railResults[idx]?.dc
+        const job = dc?.result && dc.jobId && dc.forGeometry === st.geometry && dc.forRail?.net === r.net && dc.forRail.ref_net === r.ref_net
+          ? dc.jobId : undefined
+        const forRail = r, staleCurrents = !!job && !!dc?.stale
+        set(s => ({ view3d: { ...s.view3d, status: 'loading', error: undefined, errorCode: undefined } }))
+        const fetch = (dcJob: string | undefined) => call(() => client.view3dScene({
+          board_id: p.board.board_id, rail: r, ...(v.region ? { region_mm: v.region } : {}), ...(dcJob ? { dc_job_id: dcJob } : {}),
+        }))
+        // a board changed on disk and not re-opened yet: the engine still holds the old copper
+        const ready = (scene: Scene3D, forJob: string | undefined, extra: Partial<View3dState> = {}) => {
+          set(s => ({ view3d: { ...s.view3d, scene, status: 'ready', stale: reopenNeeded || (!!forJob && staleCurrents), forJob, forRail, ...extra } }))
+          if (get().view3d.returnMode === 'all') void get().loadGndCombined()
+        }
+        const failed = (e: unknown) => {
+          log('warn', `3D view: ${msg(e)}`)
+          set(s => ({ view3d: { ...s.view3d, scene: null, status: 'error', error: msg(e), errorCode: e instanceof EngineError ? e.code : undefined, forJob: undefined, forRail } }))
+        }
+        try {
+          mark3d('request')
+          const scene = await fetch(job)
+          if (my !== sceneSeq || ep !== epoch) return
+          mark3d('payload', { bytes: scene.bytes })
+          ready(scene, job)
+        } catch (e) {
+          if (my !== sceneSeq || ep !== epoch) return
+          if (!(job && e instanceof EngineError && e.code === DC_EVICTED)) { failed(e); return }
+          // the DC job was evicted: the geometry still shows, uncoloured, and the tab asks for a new run (code 1004 kept)
+          log('info', `3D view: the DC result of ${r.net} was evicted by the engine: run DC again to colour the scene`)
+          try {
+            const scene = await fetch(undefined)
+            if (my !== sceneSeq || ep !== epoch) return
+            ready(scene, undefined, { error: `The DC result of ${r.net} was evicted by the engine: run DC again to see current`, errorCode: DC_EVICTED })
+          } catch (e2) {
+            if (my !== sceneSeq || ep !== epoch) return
+            failed(e2)
+          }
+        }
+      },
+
+      async loadGndCombined() {
+        const st = get(), p = st.project
+        if (!p) return
+        // every rail's DC job solved on this copper (the engine names the ones it leaves out, and why)
+        // stale ones (a rail edit since) are left out and named: the sum shows current results only (spec §6.2)
+        const jobs: string[] = [], staleRails: string[] = []
+        p.rails.forEach((r, i) => {
+          const dc = i === st.activeRail ? st.dc : st.railResults[i]?.dc
+          if (!(dc?.result && dc.jobId && dc.forGeometry === st.geometry)) return
+          if (dc.stale) staleRails.push(r.net)
+          else jobs.push(dc.jobId)
+        })
+        const key = jobs.join(',')
+        const sameStale = (a: string[] | undefined) => !!a && a.join('\n') === staleRails.join('\n')
+        if (!jobs.length) {
+          combinedSeq++
+          const error = staleRails.length ? 'every DC result is stale: re-run DC' : 'no DC result to combine: run DC'
+          set(s => ({ view3d: { ...s.view3d, combined: null, combinedJobs: undefined, combinedError: error, combinedStale: staleRails } }))
+          return
+        }
+        if (st.view3d.combinedJobs === key && st.view3d.combined) {
+          if (!sameStale(st.view3d.combinedStale)) set(s => ({ view3d: { ...s.view3d, combinedStale: staleRails } }))
+          return
+        }
+        const ep = epoch, my = ++combinedSeq
+        try {
+          const combined = await call(() => client.gndCombined(p.board.board_id, jobs))
+          if (ep !== epoch || my !== combinedSeq) return
+          set(s => ({ view3d: { ...s.view3d, combined, combinedJobs: key, combinedError: undefined, combinedStale: staleRails } }))
+        } catch (e) {
+          if (ep !== epoch || my !== combinedSeq) return
+          log('warn', `3D view: the combined GND return could not be loaded: ${msg(e)}`)
+          set(s => ({ view3d: { ...s.view3d, combined: null, combinedJobs: undefined, combinedError: msg(e), combinedStale: staleRails } }))
+        }
+      },
+
+      dismissSwitchNote() {
+        const st = get(), nets = st.switchNote
+        if (!nets.length) return
+        const prev = st.view3d.extra.notes_dismissed
+        const kept = Array.isArray(prev) ? prev.filter((x): x is string => typeof x === 'string') : []
+        applyView3d({ extra: { ...st.view3d.extra, notes_dismissed: [...new Set([...kept, ...nets])] } })
+        set({ switchNote: [] })
+      },
+
+      compareSwitches: i => exclusive('compare', async () => {
+        const st = get(), p = st.project, r = p?.rails[i], my = epoch, gen = compareGen, c = client
+        if (!p || !r?.net) return
+        const out: SwitchCompare = {}
+        set({ phase: 'compare' })
+        log('info', `Comparing the rail switches · ${r.net}`)
+        const fail = (what: string, e: unknown) => { log('error', `${what} failed: ${msg(e)}`); return { error: msg(e) } }
+        if (!r.gnd_in_budget) {
+          try {
+            // the engine's own per-load totals: a DC job with the GND return in the budget, transient so that it takes
+            // neither a kept-result slot nor the rail's kept return (the rail's own results stay served)
+            const { job_id } = await call(() => c.call('dc.run', { board_id: p.board.board_id, rail: { ...r, gnd_in_budget: true }, transient: true }))
+            const w = await call(() => c.call('dc.result', { job_id }))
+            const drop = worstLoad(w.load_drops), total = worstLoad(w.load_total_v ?? {})
+            out.dc = !w.load_total_v ? { error: `GND return not solved${w.return_error ? `: ${w.return_error}` : ''}` }
+              : drop && total ? { railOnlyV: drop.v, railOnlyLoad: drop.load, withReturnV: total.v, withReturnLoad: total.load }
+                : { error: 'no load drops in the result' }
+          } catch (e) { out.dc = fail('compare DC', e) }
+        }
+        if (!r.computed_mount_l && my === epoch) {
+          try {
+            // the rail's own PDN result is the flat one when it is current and of these settings
+            const own = i === get().activeRail ? get().pdn : get().railResults[i]?.pdn
+            const flat = own?.result && !own.stale && same(own.forRail, r) ? own.result
+              : await call(() => c.call('pdn.run', { board_id: p.board.board_id, rail: r }))
+            const computed = await call(() => c.call('pdn.run', { board_id: p.board.board_id, rail: { ...r, computed_mount_l: true } }))
+            const flatOhm = zPeak(flat), computedOhm = zPeak(computed)
+            out.pdn = flatOhm !== null && computedOhm !== null ? { flatOhm, computedOhm }
+              : { error: `no sweep frequency at or below f_max (${eng((flatOhm === null ? flat : computed).f_max, 'Hz')})` }
+          } catch (e) { out.pdn = fail('compare PDN', e) }
+        }
+        if (my !== epoch) return
+        set({ phase: null })
+        // the rail edited or the board changed meanwhile: the numbers are of what was, and are not shown
+        if (gen !== compareGen || !same(get().project?.rails[i], r)) { log('info', `Switch comparison of ${r.net} dropped: the rail or the board changed meanwhile`); return }
+        set(s => ({ switchCompare: { ...s.switchCompare, [r.net]: out } }))
+      }),
+
+      async saveImage(png, name) {
+        if (!platform.savePng) { log('warn', 'Saving images is not available on this platform'); return }
+        try {
+          const path = await platform.savePng(png, name)
+          if (path) log('info', `3D view image saved: ${path}`)
+        } catch (e) {
+          log('error', `3D view image not saved: ${msg(e)}`)
+        }
       },
 
       logLine: log,
@@ -1243,7 +1642,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
             else {
               await openWith(async () => {
                 const board = await call(() => client.call('board.open', { path: snap.path, live: true }))
-                return { board, boardPath: snap.path, path: undefined, rails: [{ ...EMPTY_RAIL }], overrides: {}, liveSourcePath: source }
+                return { board, boardPath: snap.path, path: undefined, rails: [{ ...EMPTY_RAIL }], overrides: {}, view3d: null, liveSourcePath: source }
               })
               set({ running: 'live' }) // the open reset the run state
             }

@@ -1,11 +1,12 @@
 import { FakeClient } from './fakeClient'
-import { createAppStore, diskReloadShown, liveCaption, staleResultShown, zoneAreas } from './store'
+import { boardViaIndex, createAppStore, diskReloadShown, liveCaption, staleResultShown, zoneAreas } from './store'
 import { dcTags, pdnTags } from '../nets/status'
 import { vi } from 'vitest'
 import type { Platform } from '../platform/platform'
 import { EngineError } from '../engine/rpc'
 import { FakeLink } from '../link/fakeLink'
-import type { Rail } from '../engine/types'
+import type { LayerGeometry, Rail } from '../engine/types'
+import { fakeDcResult, fakeScene } from '../engine/fakeTransport'
 
 const rail: Rail = { net: 'VDD', voltage: 0.85, source: { ref: 'U3' }, sinks: [{ ref: 'U1', current_a: 9 }] }
 const SPECIAL = '/CPU/+0V85 "core" µ'
@@ -173,6 +174,47 @@ test('vias are selected by index; plain selects, bus selects, clear and reopen d
   st().select('via', '1', { add: false }); st().selectBus('DDR_DQ[0..1]', { add: false }); expect(st().selection.vias).toEqual([])
   st().select('via', '1', { add: false }); st().clearSelection(); expect(st().selection.vias).toEqual([])
   st().select('via', '1', { add: false }); await st().openProject('/p/demo.project.toml'); expect(st().selection.vias).toEqual([])
+})
+
+test('select3d sets the shared selection the Board tab reads: via by position (R29 index) and its net, decap part, sheet net', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  const st = () => s.getState()
+  const v = (net: string, at: [number, number]) => ({ net, at, d: 0.6, drill: 0.3, layers: ['F.Cu', 'B.Cu'] as [string, string], uuid: '' })
+  const g = st().geometry
+  s.setState({ geometry: { ...g, 'F.Cu': { ...g['F.Cu'], vias: [v('GND', [2, 3]), v('VDD', [8.0004, 8])] } } })
+  st().select3d({ kind: 'via', name: 'via 2', net: 'VDD', at: [8, 8] })
+  // a 2D via pick selects only the via, not its net
+  expect(st().selection).toMatchObject({ vias: ['1'], nets: [], parts: [], zones: [], pick3d: { kind: 'via', name: 'via 2' } })
+  // a 3D via with no board via at its place (another board revision): its net only
+  st().select3d({ kind: 'via', name: 'via 9', net: 'VDD', at: [40, 40] })
+  expect(st().selection).toMatchObject({ vias: [], nets: ['VDD'] })
+  st().select3d({ kind: 'decap', ref: 'C1' })
+  expect(st().selection).toMatchObject({ parts: ['C1'], nets: [], vias: [], pick3d: { kind: 'decap', ref: 'C1' } })
+  st().select3d({ kind: 'sheet', layer: 'In1.Cu', net: 'GND' })
+  expect(st().selection).toMatchObject({ nets: ['GND'], parts: [], pick3d: { kind: 'sheet', layer: 'In1.Cu', net: 'GND' } })
+  // a selection made on the Board tab replaces the 3D one
+  st().select('part', 'U1')
+  expect(st().selection.pick3d ?? null).toBeNull()
+  st().select3d({ kind: 'decap', ref: 'C1' }); st().select3d(null)
+  expect(st().selection).toMatchObject({ parts: [], nets: [], vias: [] })
+  expect(st().selection.pick3d ?? null).toBeNull()
+})
+
+test('select3d of a plated-hole barrel ("pad U1.3") also selects its part; boardViaIndex matches the net too', async () => {
+  await s.getState().openProject('/p/demo.project.toml')
+  const st = () => s.getState()
+  st().select3d({ kind: 'via', name: 'pad U1.3', net: 'VDD', at: [40, 40] })
+  expect(st().selection).toMatchObject({ parts: ['U1'], nets: ['VDD'], vias: [] })
+  st().select3d({ kind: 'via', name: 'pad J1.A.12', net: 'VDD', at: [40, 40] })
+  expect(st().selection.parts).toEqual(['J1.A'])
+  st().select3d({ kind: 'via', name: 'via 4', net: 'VDD', at: [40, 40] })
+  expect(st().selection.parts).toEqual([])
+  const v = (net: string) => ({ net, at: [5, 5] as [number, number], d: 0.6, drill: 0.3, layers: ['F.Cu', 'B.Cu'] as [string, string] })
+  const geo = { 'F.Cu': { vias: [v('GND'), v('VDD')] } } as unknown as Record<string, LayerGeometry>
+  expect(boardViaIndex(geo, ['F.Cu'], [5, 5], 'VDD')).toBe(1)
+  expect(boardViaIndex(geo, ['F.Cu'], [5, 5], 'GND')).toBe(0)
+  expect(boardViaIndex(geo, ['F.Cu'], [5, 5], 'X')).toBe(-1)
+  expect(boardViaIndex(geo, ['F.Cu'], [5, 5])).toBe(0)
 })
 
 test('special-character net names round-trip', async () => {
@@ -1043,7 +1085,7 @@ test('Add rail adds a rail for a power net no rail uses and shows it; Remove rai
   s.getState().addRail()
   let st = s.getState()
   expect(st.project!.rails).toHaveLength(2); expect(st.activeRail).toBe(1)
-  expect(st.project!.rails[1]).toEqual({ net: 'DDR_DQ0', ref_net: 'GND', voltage: 0, source: { ref: '' }, sinks: [] })
+  expect(st.project!.rails[1]).toEqual({ net: 'DDR_DQ0', ref_net: 'GND', voltage: 0, source: { ref: '' }, sinks: [], gnd_in_budget: true, computed_mount_l: true })
   expect(st.dc.result).toBeUndefined(); expect(st.project!.dirty).toBe(true)
   s.getState().setView({ activeLayer: 'B.Cu' })
   s.getState().addRail() // no power net left: a rail without a net, which cannot run until one is chosen
@@ -1088,6 +1130,534 @@ test('a plane map asked for on one rail is dropped when the rail changes before 
   await new Promise(r => setTimeout(r, 0))
   expect(s.getState().planemap).toBeUndefined()
 })
+
+describe('view3d slice', () => {
+  test('defaults: whole active rail, all shown, nothing loaded', () => {
+    const v = s.getState().view3d
+    expect(v).toMatchObject({ rail: null, region: null, show: { current: true, return: true, loops: true }, returnMode: 'rail', peeled: [], scene: null, status: 'idle', stale: false })
+    expect(v.zScale).toBeNull() // auto: the tab fills in defaultZScale(scene) when it draws
+  })
+
+  test('loadScene asks for the active rail and sets ready with a decoded scene', async () => {
+    await s.getState().openProject('/p/demo.project.toml')
+    await s.getState().loadScene()
+    const v = s.getState().view3d
+    expect(v.status).toBe('ready'); expect(v.error).toBeUndefined()
+    expect(client.last('view3d.scene').params).toEqual({ board_id: 'b1', rail })
+    const j = v.scene!.layers.flatMap(l => Object.values(l.nets)).map(n => n.j)
+    expect(j.every(x => x === null)).toBe(true) // no DC job yet: geometry only
+  })
+
+  test('loadScene colours by the rail\'s kept DC job', async () => {
+    await s.getState().openProject('/p/demo.project.toml')
+    await s.getState().runDc()
+    await s.getState().loadScene()
+    expect(client.last('view3d.scene').params.dc_job_id).toBe('j1')
+    expect(s.getState().view3d.scene!.layers.some(l => Object.values(l.nets).some(n => n.j?.a_per_mm instanceof Float32Array))).toBe(true)
+  })
+
+  test('error 1006 sets the error text and code; the next success clears it', async () => {
+    await s.getState().openProject('/p/demo.project.toml')
+    client.fail('view3d.scene', 1006, 'scene is 31.20 MB, over the 25 MB limit: pick a smaller region')
+    await s.getState().loadScene()
+    let v = s.getState().view3d
+    expect(v.status).toBe('error'); expect(v.error).toContain('pick a smaller region'); expect(v.errorCode).toBe(1006); expect(v.scene).toBeNull()
+    client.on('view3d.scene', (p: any) => fakeScene(p))
+    await s.getState().loadScene()
+    v = s.getState().view3d
+    expect(v.status).toBe('ready'); expect(v.error).toBeUndefined(); expect(v.errorCode).toBeUndefined()
+  })
+
+  test('an evicted DC job (1004) is an error with its code', async () => {
+    await s.getState().openProject('/p/demo.project.toml')
+    await s.getState().runDc()
+    client.fail('view3d.scene', 1004, "job 'j1' result was evicted")
+    await s.getState().loadScene()
+    expect(s.getState().view3d).toMatchObject({ status: 'error', errorCode: 1004 })
+  })
+
+  test('loadScene is loading while the call is in flight; an older answer never replaces a newer one', async () => {
+    await s.getState().openProject('/p/demo.project.toml')
+    const release: ((v: unknown) => void)[] = []
+    client.on('view3d.scene', (p: any) => new Promise(res => release.push(() => res(fakeScene(p)))))
+    const first = s.getState().loadScene()
+    expect(s.getState().view3d.status).toBe('loading')
+    s.getState().setView3d({ region: { x0: 0, y0: 0, x1: 2, y1: 2 } })
+    release[1](undefined); await Promise.resolve(); await new Promise(r => setTimeout(r, 0))
+    expect(s.getState().view3d.scene!.region_mm).toEqual([0, 0, 2, 2])
+    release[0](undefined); await first
+    expect(s.getState().view3d.scene!.region_mm).toEqual([0, 0, 2, 2])
+    expect(s.getState().view3d.status).toBe('ready')
+  })
+
+  test('a region or rail change reloads the scene; other settings do not', async () => {
+    await s.getState().openProject('/p/demo.project.toml')
+    await s.getState().loadScene()
+    const n = client.count('view3d.scene')
+    s.getState().setView3d({ zScale: 12, show: { current: false, return: true, loops: true }, peeled: ['F.Cu'] })
+    expect(client.count('view3d.scene')).toBe(n)
+    s.getState().setView3d({ region: { x0: 1, y0: 2, x1: 3, y1: 4 } })
+    await vi.waitFor(() => expect(s.getState().view3d.status).toBe('ready'))
+    expect(client.count('view3d.scene')).toBe(n + 1)
+    expect(client.last('view3d.scene').params.region_mm).toEqual([1, 2, 3, 4])
+    s.getState().setView3d({ rail: 'VDD' })
+    expect(client.count('view3d.scene')).toBe(n + 2)
+    expect(s.getState().project!.dirty).toBe(true)
+  })
+
+  test('the scene of a rail other than the active one names that rail and its own DC job', async () => {
+    const r2: Rail = { ...rail, net: 'DDR_DQ0' }
+    client.on('project.open', { path: '/p', board_path: '/b', board, rails: [rail, r2], overrides: {} })
+    await s.getState().openProject('/p')
+    await s.getState().runDc() // VDD: j1
+    s.getState().setActiveRail(1)
+    await s.getState().runDc() // DDR_DQ0: j2
+    s.getState().setView3d({ rail: 'VDD' })
+    await vi.waitFor(() => expect(s.getState().view3d.status).toBe('ready'))
+    expect(client.last('view3d.scene').params).toMatchObject({ rail: { net: 'VDD' }, dc_job_id: 'j1' })
+  })
+
+  test('loadGndCombined adds every rail\'s current DC job once; the same jobs are not asked again', async () => {
+    const r2: Rail = { ...rail, net: 'DDR_DQ0' }
+    client.on('project.open', { path: '/p', board_path: '/b', board, rails: [rail, r2], overrides: {} })
+    await s.getState().openProject('/p')
+    await s.getState().loadGndCombined()
+    expect(client.count('dc.gnd_combined')).toBe(0)
+    expect(s.getState().view3d.combinedError).toMatch(/run DC/)
+    await s.getState().runDc() // VDD: j1
+    s.getState().setActiveRail(1)
+    await s.getState().runDc() // DDR_DQ0: j2
+    await s.getState().loadGndCombined()
+    expect(client.last('dc.gnd_combined').params).toEqual({ board_id: 'b1', job_ids: ['j1', 'j2'] })
+    expect(s.getState().view3d.combined?.included).toBeDefined()
+    expect(s.getState().view3d.combinedError).toBeUndefined()
+    await s.getState().loadGndCombined()
+    expect(client.count('dc.gnd_combined')).toBe(1)
+  })
+
+  test('loadGndCombined leaves out stale DC jobs and names them "stale: re-run"; editing another rail reloads the sum', async () => {
+    const r2: Rail = { ...rail, net: 'DDR_DQ0' }
+    client.on('project.open', { path: '/p', board_path: '/b', board, rails: [rail, r2], overrides: {} })
+    await s.getState().openProject('/p')
+    await s.getState().runDc() // VDD: j1
+    s.getState().setActiveRail(1)
+    await s.getState().runDc() // DDR_DQ0: j2
+    s.getState().setActiveRail(0)
+    await s.getState().loadScene()
+    s.getState().setView3d({ returnMode: 'all' })
+    await vi.waitFor(() => expect(s.getState().view3d.combined).not.toBeNull())
+    expect(client.last('dc.gnd_combined').params.job_ids).toEqual(['j1', 'j2'])
+    expect(s.getState().view3d.combinedStale).toEqual([])
+    s.getState().updateRail(1, { voltage: 1.1 }) // DDR_DQ0's result is stale now
+    await vi.waitFor(() => expect(client.last('dc.gnd_combined').params.job_ids).toEqual(['j1']))
+    await vi.waitFor(() => expect(s.getState().view3d.combinedStale).toEqual(['DDR_DQ0']))
+    // every job stale: nothing to add, and the stale rails are still named
+    s.getState().updateRail(0, { voltage: 0.9 })
+    await vi.waitFor(() => expect(s.getState().view3d.combinedStale).toEqual(['VDD', 'DDR_DQ0']))
+    expect(s.getState().view3d.combined).toBeNull()
+  })
+
+  test('Return "all rails" loads the combined return with the scene; a failure is kept as the reason', async () => {
+    await s.getState().openProject('/p/demo.project.toml')
+    await s.getState().runDc()
+    await s.getState().loadScene()
+    client.fail('dc.gnd_combined', -32602, 'no return result')
+    s.getState().setView3d({ returnMode: 'all' })
+    await vi.waitFor(() => expect(s.getState().view3d.combinedError).toBe('no return result'))
+    expect(s.getState().view3d.combined).toBeNull()
+  })
+
+  test('saveImage hands the PNG to the platform and logs where it went; without the capability it says so', async () => {
+    const png = new Blob([], { type: 'image/png' })
+    await s.getState().saveImage(png, 'VDD-3d.png')
+    expect(s.getState().log.at(-1)?.text).toMatch(/not available/)
+    const savePng = vi.fn(async () => '/out/VDD-3d.png')
+    s = createAppStore(client.asClient(), { ...platform, savePng })
+    await s.getState().saveImage(png, 'VDD-3d.png')
+    expect(savePng).toHaveBeenCalledWith(png, 'VDD-3d.png')
+    expect(s.getState().log.at(-1)?.text).toBe('3D view image saved: /out/VDD-3d.png')
+  })
+
+  test('openRegionIn3d stores the box, shows the 3D tab and loads the scene', async () => {
+    await s.getState().openProject('/p/demo.project.toml')
+    s.getState().openRegionIn3d({ x0: 5, y0: 6, x1: 7, y1: 8 })
+    expect(s.getState().tab).toBe('view3d'); expect(s.getState().view3d.region).toEqual({ x0: 5, y0: 6, x1: 7, y1: 8 })
+    await vi.waitFor(() => expect(s.getState().view3d.status).toBe('ready'))
+    expect(client.last('view3d.scene').params.region_mm).toEqual([5, 6, 7, 8])
+  })
+
+  test('a board change marks the scene stale like the DC result; a reload clears it', async () => {
+    await s.getState().openProject('/p/demo.project.toml')
+    await s.getState().loadScene()
+    s.getState().markBoardChanged()
+    expect(s.getState().view3d.stale).toBe(true); expect(s.getState().view3d.scene).not.toBeNull()
+    await s.getState().loadScene()
+    expect(s.getState().view3d.stale).toBe(false)
+  })
+
+  test('a DC run of the scene\'s rail reloads it with the new job; before any scene it does not', async () => {
+    await s.getState().openProject('/p/demo.project.toml')
+    await s.getState().runDc()
+    expect(client.count('view3d.scene')).toBe(0)
+    await s.getState().loadScene()
+    await s.getState().runDc()
+    await vi.waitFor(() => expect(client.last('view3d.scene').params.dc_job_id).toBe('j2'))
+  })
+
+  test('project save and load keep view3d (no scene or status) and its unknown keys', async () => {
+    client.on('project.open', {
+      path: '/p/demo.project.toml', board_path: '/p/demo.kicad_pcb', board, rails: [rail], overrides: {},
+      view3d: { rail: 'VDD', region_mm: [1, 2, 3, 4], z_scale: 6, show: { current: false }, return_mode: 'all', peeled: ['B.Cu'], notes_dismissed: ['VDD'] },
+    })
+    await s.getState().openProject('/p/demo.project.toml')
+    const v = s.getState().view3d
+    expect(v).toMatchObject({ rail: 'VDD', region: { x0: 1, y0: 2, x1: 3, y1: 4 }, zScale: 6, show: { current: false, return: true, loops: true }, returnMode: 'all', peeled: ['B.Cu'] })
+    expect(v.extra.notes_dismissed).toEqual(['VDD'])
+    await s.getState().loadScene()
+    await s.getState().saveProject()
+    const saved = client.last('project.save').params.view3d
+    expect(saved).toEqual({ rail: 'VDD', region_mm: [1, 2, 3, 4], z_scale: 6, show: { current: false, return: true, loops: true }, return_mode: 'all', peeled: ['B.Cu'], notes_dismissed: ['VDD'] })
+  })
+
+  test('a whole-rail view of the active rail saves no rail, region or z_scale key (TOML has no null)', async () => {
+    await s.getState().openProject('/p/demo.project.toml')
+    expect(s.getState().view3d.extra).toEqual({})
+    s.getState().setView3d({ peeled: ['F.Cu'] })
+    await s.getState().saveProject()
+    const saved = client.last('project.save').params.view3d
+    expect(saved).not.toHaveProperty('rail'); expect(saved).not.toHaveProperty('region_mm'); expect(saved).not.toHaveProperty('z_scale')
+    expect(saved.peeled).toEqual(['F.Cu'])
+    expect(Object.values(saved).includes(null)).toBe(false)
+  })
+
+  test('an old project (no [view3d] table) left at the defaults saves no [view3d] table', async () => {
+    await s.getState().openProject('/p/demo.project.toml')
+    await s.getState().loadScene()
+    await s.getState().saveProject()
+    expect(client.last('project.save').params).not.toHaveProperty('view3d')
+  })
+
+  test('a set z scale is saved; unknown keys alone still write the table', async () => {
+    await s.getState().openProject('/p/demo.project.toml')
+    s.getState().setView3d({ zScale: 5 })
+    await s.getState().saveProject()
+    expect(client.last('project.save').params.view3d.z_scale).toBe(5)
+    client.on('project.open', { path: '/p', board_path: '/b', board, rails: [rail], overrides: {}, view3d: { notes_dismissed: ['VDD'] } })
+    await s.getState().openProject('/p')
+    await s.getState().saveProject()
+    expect(client.last('project.save').params.view3d).toMatchObject({ notes_dismissed: ['VDD'] })
+    expect(client.last('project.save').params.view3d).not.toHaveProperty('z_scale')
+  })
+
+  test('a patch that changes nothing does not mark the project dirty or reload', async () => {
+    await s.getState().openProject('/p/demo.project.toml')
+    await s.getState().loadScene()
+    const n = client.count('view3d.scene')
+    s.getState().setView3d({ rail: null, region: null, zScale: null, show: { current: true, return: true, loops: true }, returnMode: 'rail', peeled: [] })
+    expect(s.getState().project!.dirty).toBe(false)
+    expect(client.count('view3d.scene')).toBe(n)
+    s.getState().setView3d({ peeled: ['F.Cu'] })
+    expect(s.getState().project!.dirty).toBe(true)
+  })
+
+  test('a DC result of a board since re-opened (new board_id) is never sent: the scene shows geometry, no error', async () => {
+    await s.getState().openProject('/p/demo.project.toml')
+    await s.getState().runDc()
+    await s.getState().loadScene()
+    expect(client.last('view3d.scene').params.dc_job_id).toBe('j1')
+    // the engine refuses a job of another board
+    client.on('view3d.scene', (p: any) => {
+      if (p.dc_job_id && p.board_id !== 'b1') throw new EngineError(-32602, `dc_job_id '${p.dc_job_id}' is of another board`)
+      return fakeScene(p)
+    })
+    client.on('board.open', { ...board, board_id: 'b2' })
+    s.getState().markBoardChanged('disk')
+    await s.getState().reloadBoard()
+    expect(s.getState().project!.board.board_id).toBe('b2')
+    s.getState().setView3d({ region: { x0: 1, y0: 1, x1: 9, y1: 9 } })
+    await vi.waitFor(() => expect(s.getState().view3d.status).not.toBe('loading'))
+    const v = s.getState().view3d
+    expect(v.status).toBe('ready'); expect(v.error).toBeUndefined()
+    expect(client.last('view3d.scene').params).not.toHaveProperty('dc_job_id')
+    expect(client.last('view3d.scene').params.board_id).toBe('b2')
+    expect(v.forJob).toBeUndefined()
+  })
+
+  test('a board edit keeps the scene\'s currents stale across a reload (greyed, geometry still shown) until DC runs again', async () => {
+    await s.getState().openProject('/p/demo.project.toml')
+    await s.getState().runDc()
+    await s.getState().loadScene()
+    expect(s.getState().view3d).toMatchObject({ stale: false, forJob: 'j1' })
+    s.getState().markBoardChanged('edit')
+    await s.getState().loadScene()
+    expect(s.getState().view3d).toMatchObject({ status: 'ready', stale: true, forJob: 'j1' })
+    await s.getState().runDc()
+    await vi.waitFor(() => expect(s.getState().view3d.forJob).toBe('j2'))
+    expect(s.getState().view3d.stale).toBe(false)
+  })
+
+  test('an evicted DC job (1004): the scene is fetched again without it, geometry shows and the tab is told to run DC again', async () => {
+    await s.getState().openProject('/p/demo.project.toml')
+    await s.getState().runDc()
+    client.on('view3d.scene', (p: any) => {
+      if (p.dc_job_id) throw new EngineError(1004, `job '${p.dc_job_id}' result was evicted`)
+      return fakeScene(p)
+    })
+    const n = client.count('view3d.scene')
+    await s.getState().loadScene()
+    expect(client.count('view3d.scene')).toBe(n + 2)
+    expect(client.last('view3d.scene').params).not.toHaveProperty('dc_job_id')
+    const v = s.getState().view3d
+    expect(v.status).toBe('ready'); expect(v.scene).not.toBeNull(); expect(v.forJob).toBeUndefined()
+    expect(v.errorCode).toBe(1004); expect(v.error).toContain('run DC again')
+  })
+
+  test('opening another project resets the slice to that project\'s view3d', async () => {
+    client.on('project.open', { path: '/p', board_path: '/b', board, rails: [rail], overrides: {}, view3d: { z_scale: 3 } })
+    await s.getState().openProject('/p')
+    await s.getState().loadScene()
+    client.on('project.open', { path: '/q', board_path: '/b', board, rails: [rail], overrides: {}, view3d: null })
+    await s.getState().openProject('/q')
+    expect(s.getState().view3d).toMatchObject({ zScale: null, scene: null, status: 'idle', region: null, extra: {} })
+  })
+})
+
+describe('view3d and rail edits', () => {
+  test('the scene keeps the rail settings it was loaded for', async () => {
+    await s.getState().openProject('/p/demo.project.toml')
+    await s.getState().loadScene()
+    expect(s.getState().view3d.forRail).toEqual(rail)
+  })
+
+  test('editing a setting of the scene\'s rail marks its currents stale without a reload', async () => {
+    await s.getState().openProject('/p/demo.project.toml')
+    await s.getState().runDc()
+    await s.getState().loadScene()
+    expect(s.getState().view3d.stale).toBe(false)
+    const n = client.count('view3d.scene')
+    s.getState().updateRail(0, { voltage: 0.9 })
+    expect(s.getState().view3d.stale).toBe(true)
+    expect(client.count('view3d.scene')).toBe(n)
+    await s.getState().loadScene() // a reload (another region, say) keeps them greyed: the DC result is still stale
+    expect(s.getState().view3d).toMatchObject({ stale: true, forJob: 'j1' })
+  })
+
+  test('changing the scene rail\'s ref_net reloads it with the new reference', async () => {
+    await s.getState().openProject('/p/demo.project.toml')
+    await s.getState().loadScene()
+    s.getState().updateRail(0, { ref_net: 'DDR_DQ1' })
+    await vi.waitFor(() => expect(client.last('view3d.scene').params.rail.ref_net).toBe('DDR_DQ1'))
+    await vi.waitFor(() => expect(s.getState().view3d.status).toBe('ready'))
+    expect(s.getState().view3d.forRail?.ref_net).toBe('DDR_DQ1')
+  })
+
+  test('renaming the net of the rail the view names rewrites view3d.rail and reloads', async () => {
+    const r2: Rail = { ...rail, net: 'DDR_DQ0' }
+    client.on('project.open', { path: '/p', board_path: '/b', board, rails: [rail, r2], overrides: {} })
+    await s.getState().openProject('/p')
+    s.getState().setView3d({ rail: 'DDR_DQ0' })
+    await vi.waitFor(() => expect(s.getState().view3d.status).toBe('ready'))
+    s.getState().updateRail(1, { net: 'DDR_DQ1' })
+    expect(s.getState().view3d.rail).toBe('DDR_DQ1')
+    await vi.waitFor(() => expect(client.last('view3d.scene').params.rail.net).toBe('DDR_DQ1'))
+    await vi.waitFor(() => expect(s.getState().view3d.status).toBe('ready'))
+  })
+
+  test('editing another rail leaves the scene alone', async () => {
+    const r2: Rail = { ...rail, net: 'DDR_DQ0' }
+    client.on('project.open', { path: '/p', board_path: '/b', board, rails: [rail, r2], overrides: {} })
+    await s.getState().openProject('/p')
+    await s.getState().loadScene()
+    const n = client.count('view3d.scene')
+    s.getState().updateRail(1, { voltage: 1.2 })
+    s.getState().updateRail(1, { net: 'DDR_DQ1' })
+    expect(s.getState().view3d.stale).toBe(false)
+    expect(client.count('view3d.scene')).toBe(n)
+  })
+})
+
+describe('fake dc.gnd_combined', () => {
+  test('combines the jobs of every rail solved (two rails: both included)', async () => {
+    const r2: Rail = { ...rail, net: 'DDR_DQ0' }
+    client.on('project.open', { path: '/p', board_path: '/b', board, rails: [rail, r2], overrides: {} })
+    await s.getState().openProject('/p')
+    await s.getState().runDc() // VDD: j1
+    s.getState().setActiveRail(1)
+    await s.getState().runDc() // DDR_DQ0: j2
+    const g = await client.asClient().gndCombined('b1', ['j1', 'j2', 'j9'])
+    expect(g.included).toEqual(['VDD', 'DDR_DQ0'])
+    expect(g.skipped).toEqual([{ rail: 'j9', reason: 'unknown job id' }])
+  })
+})
+
+describe('rail switches gnd_in_budget / computed_mount_l', () => {
+  test('a board opened as a new project gets both switches on', async () => {
+    await s.getState().openBoard('/p/b.kicad_pcb')
+    expect(s.getState().project!.rails[0]).toMatchObject({ gnd_in_budget: true, computed_mount_l: true })
+  })
+
+  test('a rail added in the app gets both switches on', async () => {
+    await s.getState().openProject('/p/demo.project.toml')
+    s.getState().addRail()
+    expect(s.getState().project!.rails[1]).toMatchObject({ gnd_in_budget: true, computed_mount_l: true })
+  })
+
+  test('a loaded project without the switches keeps them off and saves them off', async () => {
+    await s.getState().openProject('/p/demo.project.toml')
+    const r = s.getState().project!.rails[0]
+    expect(r.gnd_in_budget).toBeUndefined(); expect(r.computed_mount_l).toBeUndefined()
+    await s.getState().runDc()
+    expect(client.last('dc.run').params.rail).toEqual(rail)
+    await s.getState().saveProject()
+    expect(client.last('project.save').params.rails[0]).toEqual(rail)
+  })
+})
+
+describe('dc.progress phases', () => {
+  test('rail and return progress are kept apart, so the rail count never jumps', async () => {
+    await s.getState().openProject('/p/demo.project.toml')
+    let seen: (number | undefined)[] = []
+    const unsub = s.subscribe(st => { seen.push(st.dc.progress?.step) })
+    client.on('dc.result', (p: any) => {
+      client.emitProgress({ job_id: p.job_id, phase: 'rail', step: 1, steps: 3, h: 4e-4 })
+      client.emitProgress({ job_id: p.job_id, phase: 'rail', step: 2, steps: 3, h: 2e-4 })
+      client.emitProgress({ job_id: p.job_id, phase: 'return', step: 1, steps: 2, h: 4e-4 })
+      client.emitProgress({ job_id: p.job_id, phase: 'return', step: 2, steps: 2, h: 2e-4 })
+      expect(s.getState().dc.progress).toMatchObject({ phase: 'rail', step: 2, steps: 3 })
+      expect(s.getState().dc.returnProgress).toMatchObject({ phase: 'return', step: 2, steps: 2 })
+      return fakeDcResult()
+    })
+    await s.getState().runDc()
+    unsub()
+    seen = seen.filter(x => x !== undefined)
+    expect(seen.every((x, i) => i === 0 || x! >= seen[i - 1]!)).toBe(true)
+    const lines = s.getState().log.map(l => l.text)
+    expect(lines).toContain('DC step 2/3 · h 0.20 mm')
+    expect(lines).toContain('DC GND return step 2/2 · h 0.20 mm')
+  })
+
+  test('the next run starts with no return progress', async () => {
+    await s.getState().openProject('/p/demo.project.toml')
+    client.on('dc.result', (p: any) => { client.emitProgress({ job_id: p.job_id, phase: 'return', step: 1, steps: 2, h: 4e-4 }); return dcWire })
+    await s.getState().runDc()
+    expect(s.getState().dc.returnProgress).toBeDefined()
+    let atStart: unknown = 'unset'
+    client.on('dc.run', (_p: any) => { atStart = s.getState().dc.returnProgress; return { job_id: 'jx' } })
+    await s.getState().runDc()
+    expect(atStart).toBeUndefined()
+  })
+})
+
+describe('dc.result return fields', () => {
+  test('runDc decodes the return block and keeps return_error, budget_mode and load_total_v', async () => {
+    await s.getState().openProject('/p/demo.project.toml')
+    const w = fakeDcResult()
+    client.on('dc.result', w)
+    await s.getState().runDc()
+    const r = s.getState().dc.result!
+    expect(r.return!.j[0]).toBeInstanceOf(Float32Array); expect(r.return!.net).toBe('GND')
+    expect(r.budget_mode).toBe('rail+return'); expect(r.load_total_v).toEqual(w.load_total_v); expect(r.return_error).toBeNull()
+  })
+})
+
+describe('one-time note for a project saved before the rail switches', () => {
+  const r2: Rail = { ...rail, net: 'DDR_DQ0', gnd_in_budget: true, computed_mount_l: true }
+  const zWire = (peak: number) => ({ ...pdnWire, f: [1e6, 1e7, 1e9], z: [peak / 2, peak, 9], f_max: 1e8 })
+
+  test('lists the rails with a switch off when the project opens; a new board has none', async () => {
+    client.on('project.open', { path: '/p', board_path: '/b', board, rails: [rail, r2], overrides: {} })
+    await s.getState().openProject('/p')
+    expect(s.getState().switchNote).toEqual(['VDD'])
+    await s.getState().openBoard('/p/b.kicad_pcb')
+    expect(s.getState().switchNote).toEqual([])
+  })
+
+  test('dismissing stores the rails in the project [view3d] notes_dismissed and the note does not come back', async () => {
+    await s.getState().openProject('/p/demo.project.toml')
+    s.getState().dismissSwitchNote()
+    expect(s.getState().switchNote).toEqual([])
+    expect(s.getState().view3d.extra.notes_dismissed).toEqual(['VDD'])
+    expect(s.getState().project!.dirty).toBe(true)
+    await s.getState().saveProject()
+    const saved = client.last('project.save').params.view3d
+    expect(saved.notes_dismissed).toEqual(['VDD'])
+    client.on('project.open', { path: '/p/demo.project.toml', board_path: '/p/demo.kicad_pcb', board, rails: [rail], overrides: {}, view3d: saved })
+    await s.getState().openProject('/p/demo.project.toml')
+    expect(s.getState().switchNote).toEqual([])
+    expect(s.getState().view3d.extra.notes_dismissed).toEqual(['VDD'])
+  })
+
+  test('opening runs nothing: Compare runs DC with the GND return in the budget and PDN with computed mounts, leaving the rail as it is', async () => {
+    await s.getState().openProject('/p/demo.project.toml')
+    expect(client.count('dc.run') + client.count('pdn.run')).toBe(0)
+    expect(s.getState().switchCompare.VDD).toBeUndefined()
+    client.on('dc.result', { ...fakeDcResult(), load_drops: { U1: 0.041, U5: 0.03 }, load_total_v: { U1: 0.058, U5: 0.05 } })
+    client.on('pdn.run', (p: any) => zWire(p.rail.computed_mount_l ? 0.096 : 0.082))
+    await s.getState().compareSwitches(0)
+    expect(client.calls.filter(c => c.method === 'dc.run').map(c => c.params)).toEqual([{ board_id: expect.any(String), rail: { ...rail, gnd_in_budget: true }, transient: true }])
+    expect(client.calls.filter(c => c.method === 'pdn.run').map(c => c.params.rail)).toEqual([rail, { ...rail, computed_mount_l: true }])
+    expect(s.getState().switchCompare.VDD).toEqual({ dc: { railOnlyV: 0.041, railOnlyLoad: 'U1', withReturnV: 0.058, withReturnLoad: 'U1' }, pdn: { flatOhm: 0.082, computedOhm: 0.096 } })
+    // the rail and its own results are untouched
+    expect(s.getState().project!.rails[0]).toEqual(rail)
+    expect(s.getState().dc.result).toBeUndefined(); expect(s.getState().pdn.result).toBeUndefined()
+    expect(s.getState().running).toBeNull()
+  })
+
+  test("Compare reuses the rail's current flat PDN result and only solves what a switch that is off needs", async () => {
+    client.on('project.open', { path: '/p', board_path: '/b', board, rails: [{ ...rail, gnd_in_budget: true }], overrides: {} })
+    await s.getState().openProject('/p')
+    client.on('pdn.run', (p: any) => zWire(p.rail.computed_mount_l ? 0.096 : 0.082))
+    await s.getState().runPdn()
+    await s.getState().compareSwitches(0)
+    expect(client.count('dc.run')).toBe(0)
+    expect(client.calls.filter(c => c.method === 'pdn.run').map(c => !!c.params.rail.computed_mount_l)).toEqual([false, true])
+    expect(s.getState().switchCompare.VDD).toEqual({ pdn: { flatOhm: 0.082, computedOhm: 0.096 } })
+  })
+
+  test('the DC pair names its load(s): the worst rail drop and the worst total may be different loads', async () => {
+    await s.getState().openProject('/p/demo.project.toml')
+    client.on('dc.result', { ...fakeDcResult(), load_drops: { U1: 0.03, U5: 0.041 }, load_total_v: { U1: 0.058, U5: 0.05 } })
+    client.on('pdn.run', () => zWire(0.08))
+    await s.getState().compareSwitches(0)
+    expect(s.getState().switchCompare.VDD.dc).toEqual({ railOnlyV: 0.041, railOnlyLoad: 'U5', withReturnV: 0.058, withReturnLoad: 'U1' })
+  })
+
+  test('a sweep with no frequency up to f_max gives a reason for the Z peak, never a number', async () => {
+    await s.getState().openProject('/p/demo.project.toml')
+    client.on('dc.result', fakeDcResult())
+    client.on('pdn.run', () => ({ ...pdnWire, f: [1e9, 2e9], z: [1, 2], f_max: 1e8 }))
+    await s.getState().compareSwitches(0)
+    expect(s.getState().switchCompare.VDD.pdn).toEqual({ error: 'no sweep frequency at or below f_max (100 MHz)' })
+  })
+
+  test('a return that could not be solved gives its reason, never a number', async () => {
+    await s.getState().openProject('/p/demo.project.toml')
+    client.on('dc.result', { ...fakeDcResult(), return: null, return_error: 'no pad of U5 on GND', load_total_v: null, passed: null })
+    await s.getState().compareSwitches(0)
+    expect(s.getState().switchCompare.VDD.dc).toEqual({ error: 'GND return not solved: no pad of U5 on GND' })
+  })
+
+  test("a rail edit or a board change drops that rail's comparison", async () => {
+    await s.getState().openProject('/p/demo.project.toml')
+    client.on('dc.result', fakeDcResult())
+    await s.getState().compareSwitches(0)
+    expect(s.getState().switchCompare.VDD).toBeDefined()
+    s.getState().updateRail(0, { voltage: 0.9 })
+    expect(s.getState().switchCompare.VDD).toBeUndefined()
+    await s.getState().compareSwitches(0)
+    s.getState().markBoardChanged()
+    expect(s.getState().switchCompare).toEqual({})
+  })
+
+  test('switching both on takes the rail off the note', async () => {
+    await s.getState().openProject('/p/demo.project.toml')
+    s.getState().updateRail(0, { gnd_in_budget: true })
+    expect(s.getState().switchNote).toEqual(['VDD'])
+    s.getState().updateRail(0, { computed_mount_l: true })
+    expect(s.getState().switchNote).toEqual([])
+  })
+})
+
 
 // ---- KiCad link (Task 11) --------------------------------------------------------------------------------------------
 describe('KiCad link', () => {

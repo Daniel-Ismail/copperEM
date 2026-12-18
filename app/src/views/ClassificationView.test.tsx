@@ -54,7 +54,7 @@ const statusOf = (name: string) => within(row(name)).getByTestId('status')
 
 const pdn = (over: Partial<PdnResult> = {}): PdnResult => ({
   f: [1e5, 1e6, 1e7, 1e8, 1e9], z: [0.002, 0.004, 0.0119, 0.006, 0.05], z_lo: [], z_hi: [], z_target: 0.0085, f_max: 1e8,
-  markers: { M1: null, M2: [1e8, 0.006], M3: null }, unconfirmed: [], warnings: [], decaps: [], share: {}, z_elem: {}, findings: [], ...over,
+  markers: { M1: null, M2: [1e8, 0.006], M3: null }, unconfirmed: [], warnings: [], decaps: [], share: {}, z_elem: {}, findings: [], mounts: [], mount_validated: [true, ''], ...over,
 })
 const dcResult = (over: Record<string, unknown> = {}) => ({ converged: true, delta: 0, h_mm: 0.5, max_drop_v: 0.0355, band_v: 0.0255, budget_v: 0.0255, passed: true, warnings: [], findings: [], ...over })
 const solve = (dc: Record<string, unknown> = {}, p: Partial<PdnResult> = {}, stale = false) =>
