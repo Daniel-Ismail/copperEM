@@ -93,9 +93,9 @@ def test_top_decap_attaches_rail_via_only():  # GND In1 near, VDD In2 far
     assert p.xy == pytest.approx((19.5 * MM, 20 * MM)) and p.layer == "F.Cu" and p.kind == "decap"
 
 
-def test_bottom_decap_mirror_sign():  # same part mirrored to B.Cu: VDD In2 near, GND In1 far -> GND via attached
+def test_bottom_decap_attaches_gnd_via_same_sign():  # mirrored to B.Cu: GND via attached, still +1 (ref -> rail)
     p = port(B_BOT, "C1")
-    assert [n.net for n in p.nodes] == ["GND"] and p.nodes[0].sign == -port(B_TOP, "C1").nodes[0].sign
+    assert [n.net for n in p.nodes] == ["GND"] and p.nodes[0].sign == 1 == port(B_TOP, "C1").nodes[0].sign
     assert p.nodes[0].key == "V1" and p.layer == "B.Cu"
 
 
@@ -106,6 +106,7 @@ def test_gnd_stitch_through_rail_plate_couples_two_cavities():
     _, st, _ = find_ports(board, SPEC, cav6, [])
     assert len(st) == 1 and len(st[0].nodes) == 2 and st[0].plate_l[0] > 0
     k = next(i for i, v in enumerate(board.vias) if v.center == (0.01, 0.01))
+    assert [n.sign for n in st[0].nodes] == [1, -1]  # In1 -> In3: ref -> rail in cavity 0, rail -> ref in cavity 1
     assert st[0].key == f"V{k}" and [(n.key, n.cavity, n.net) for n in st[0].nodes] == [(st[0].key, 0, "GND"),
                                                                                          (st[0].key, 1, "GND")]
     # the synthetic VDD plate has no antipad around the stitch: fallback r_antipad = r + 0.2 mm
@@ -127,7 +128,7 @@ def test_six_layer_decap_attaches_in_both_cavities():  # VDD via where VDD is fa
     board = six_layer_gnd_vdd_gnd(parts=[_decap("C1", 20, 20), *PARTS])
     ports, st, _ = _find(board)
     c1 = ports[0]
-    assert [(n.key, n.net, n.cavity, n.sign) for n in c1.nodes] == [("V0", "VDD", 0, 1), ("V1", "GND", 1, -1)]
+    assert [(n.key, n.net, n.cavity, n.sign) for n in c1.nodes] == [("V0", "VDD", 0, 1), ("V1", "GND", 1, 1)]
     assert st == []  # C1's GND via joins In1 and In3, but it is the port's: no stitch
 
 

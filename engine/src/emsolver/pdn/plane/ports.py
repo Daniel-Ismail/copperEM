@@ -21,10 +21,11 @@ there.
   from its outermost connected plates, so it is attached to each cavity between them whose plate of its own net it is
   connected to (a GND via joining GND In1 and GND In3 through the VDD In2 plate couples the two cavities of In2).
 
-Sign: +1 for a via of the rail net, -1 for one of the reference net: the current the via delivers into the plate of
-its own net (the plate it is attached by) for +1 A into its port. Either way the cavity sees +1 A into
-V(rail plate) - V(reference plate) at the via. Stitch nodes carry the same by-net sign; a current I along a stitch
-leaves the plate of its net in one cavity and enters it in the next, through the plate-thickness segment between.
+Sign is physical. The cavity voltage is V = V(rail plate) - V(reference plate). ViaNode.sign is +1 when +1 A into
+the via's port (for a stitch: +1 A flowing along it from its first node, stackup order, to its last) crosses that
+cavity from the reference-plate side toward the rail-plate side, -1 otherwise. Every port via is +1 (top or bottom
+mounted). A stitch node is +1 where the reference plate is above the rail plate in the stackup, -1 where below, so
+a GND stitch In1 -> In3 through a VDD In2 plate gets (+1, -1). `sign` is the incidence sign directly.
 
 That segment (§4.3) is the series element between two cavities of a stitch: mu0 t / (2 pi) ln(r_antipad / r), t the
 plate thickness, r the barrel radius, r_antipad the distance from the via centre to that plate's fill (the antipad
@@ -62,7 +63,7 @@ class ViaNode:
     cavity: int  # Cavity.index
     xy: tuple[float, float]
     r: float  # barrel radius: drill / 2 + PLATING_DEFAULT_M
-    sign: int  # +1 rail net, -1 reference net: current into the plate of its own net for +1 A into its port
+    sign: int  # physical: +1 if +1 A into the port (stitch: along it, first to last node) crosses the cavity ref -> rail
 
 
 @dataclass(frozen=True)
@@ -156,7 +157,7 @@ def _port(board: Board, net: str, ref_net: str, ref: str, kind: str, cavities: l
                         or not _to_cavity(c, (x, y))[0] <= rp + ANTIPAD_REACH_M):
                     continue
                 seen.add(key)
-                nodes.append(ViaNode(key, far_net, c.index, (float(x), float(y)), r, 1 if far_net == net else -1))
+                nodes.append(ViaNode(key, far_net, c.index, (float(x), float(y)), r, 1))
     note = None
     if not nodes:
         if found:
@@ -232,10 +233,14 @@ def _stitches(board: Board, net: str, ref_net: str, cavities: list[Cavity], used
         key, vnet, _, _, r, _, _ = cand[i]
         at = (float(xy[i, 0]), float(xy[i, 1]))
         cs = [c for j, c in enumerate(order) if attached[i, j]]
-        sign = 1 if vnet == net else -1
-        out.append(Stitch(key, tuple(ViaNode(key, vnet, c.index, at, r, sign) for c in cs),
+        out.append(Stitch(key, tuple(ViaNode(key, vnet, c.index, at, r, _crossing_sign(st, c)) for c in cs),
                           tuple(_segment_l(st, copper, a, b, net, ref_net, at, r) for a, b in itertools.pairwise(cs))))
     return out
+
+
+def _crossing_sign(st, c: Cavity) -> int:
+    """+1 if a current flowing down the stackup crosses cavity c from its reference plate to its rail plate."""
+    return 1 if st.index(c.ref_layer) < st.index(c.rail_layer) else -1
 
 
 def find_ports(board: Board, spec: RailSpec, cavities: list[Cavity], decap_refs: list[str]
