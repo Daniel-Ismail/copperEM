@@ -336,8 +336,10 @@ def plane_pair_board(*, a: float, b: float, d: float, eps_r: float = 4.3, tan_d:
                      parts: list[dict] = (), vias: list[Via] = (), t_cu: float = 35e-6) -> Board:
     """A rail (VDD) plane over a reference (GND) plane, d apart, on a 4 (F.Cu/In1/In2/B.Cu) or 6 (In1..In4) layer
     stack. Both planes fill `outline` (default the a x b rectangle at the origin) minus `holes`. `parts` are
-    {"ref", "kind": "decap"|"load"|"vrm", "at": (x, y), "pins": [(dx, dy, net, via: bool)], "pkg"}: each pin is an
-    F.Cu pad, with a through via in the pad (zero-length escape) when `via`."""
+    {"ref", "kind": "decap"|"load"|"vrm", "at": (x, y), "pins": [(dx, dy, net, via: bool)], "pkg"}, optionally
+    "value" (the footprint value, default pkg) and "layer" (the mounting side, "F.Cu" (default) or "B.Cu"; the pin
+    offsets are used as given, not mirrored): each pin is a 0.5 mm square pad on that layer, with a through via in the
+    pad (zero-length escape; 0.4 mm pad, 0.2 mm drill) when `via`."""
     names = ["F.Cu", *(f"In{k}.Cu" for k in range(1, layers - 1)), "B.Cu"]
     copper = [CopperLayer(n, k, t_cu) for k, n in enumerate(names)]
     lo, hi = sorted((names.index(rail_layer), names.index(ref_layer)))
@@ -352,9 +354,11 @@ def plane_pair_board(*, a: float, b: float, d: float, eps_r: float = 4.3, tan_d:
     pads, fps, all_vias = [], [], list(vias)
     for part in parts:
         x, y = part["at"]
-        fps.append(Footprint(part["ref"], part.get("pkg", ""), part.get("pkg", ""), "F.Cu", (x, y), 0.0))
+        side = part.get("layer", "F.Cu")
+        fps.append(Footprint(part["ref"], part.get("value", part.get("pkg", "")), part.get("pkg", ""), side, (x, y),
+                             0.0))
         for n, (dx, dy, pnet, via) in enumerate(part["pins"], 1):
-            pads.append(Pad(part["ref"], str(n), pnet, ("F.Cu",), "rect", (x + dx, y + dy), (0.5e-3, 0.5e-3), 0.0))
+            pads.append(Pad(part["ref"], str(n), pnet, (side,), "rect", (x + dx, y + dy), (0.5e-3, 0.5e-3), 0.0))
             if via:
                 all_vias.append(Via(pnet, (x + dx, y + dy), 0.4e-3, 0.2e-3, ("F.Cu", "B.Cu")))
     board = board_with(pads=pads, vias=all_vias, zones=zones, footprints=fps, nets=["VDD", "GND"],
@@ -364,9 +368,10 @@ def plane_pair_board(*, a: float, b: float, d: float, eps_r: float = 4.3, tan_d:
 
 
 def six_layer_gnd_vdd_gnd(a: float = 0.05, b: float = 0.04, d: float = 0.2e-3, eps_r: float = 4.3,
-                          stitch: list[tuple[float, float]] = ()) -> Board:
-    """GND In1, VDD In2, GND In3 (two cavities sharing the VDD plate); `stitch` are (x, y) GND through vias."""
-    board = plane_pair_board(a=a, b=b, d=d, eps_r=eps_r, layers=6)
+                          stitch: list[tuple[float, float]] = (), parts: list[dict] = ()) -> Board:
+    """GND In1, VDD In2, GND In3 (two cavities sharing the VDD plate); `stitch` are (x, y) GND through vias (after
+    the parts' vias in board.vias); `parts` as plane_pair_board."""
+    board = plane_pair_board(a=a, b=b, d=d, eps_r=eps_r, layers=6, parts=parts)
     fill = board.zones[0].filled
     st = board.stackup
     diels = list(st.dielectrics)
@@ -374,13 +379,13 @@ def six_layer_gnd_vdd_gnd(a: float = 0.05, b: float = 0.04, d: float = 0.2e-3, e
     diels[2] = Dielectric(d, eps_r, 0.02)
     zones = [Zone("GND", "In1.Cu", fill), Zone("VDD", "In2.Cu", fill), Zone("GND", "In3.Cu", fill)]
     sv = [Via("GND", (x, y), 0.4e-3, 0.2e-3, ("F.Cu", "B.Cu")) for x, y in stitch]
-    return replace(board, zones=zones, vias=sv, stackup=Stackup(st.copper, diels))
+    return replace(board, zones=zones, vias=[*board.vias, *sv], stackup=Stackup(st.copper, diels))
 
 
-def split_gnd_board(a: float = 0.05, b: float = 0.04, d: float = 0.2e-3) -> Board:
+def split_gnd_board(a: float = 0.05, b: float = 0.04, d: float = 0.2e-3, parts: list[dict] = ()) -> Board:
     """VDD over x in [0, a]; GND only under the left 30 % and the right 30 % of it (a 40 % gap between: two islands,
-    60 % overlap)."""
-    board = plane_pair_board(a=a, b=b, d=d)
+    60 % overlap); `parts` as plane_pair_board."""
+    board = plane_pair_board(a=a, b=b, d=d, parts=parts)
     gnd = [_rect_ring(0.0, 0.0, 0.3 * a, b), _rect_ring(0.7 * a, 0.0, a, b)]
     zones = [board.zones[0], Zone("GND", "In1.Cu", gnd)]
     return replace(board, zones=zones)

@@ -24,7 +24,8 @@ Paths longer than 10 mm are not searched: the decap is then "not locally connect
 is used by both.
 
 Several targets per pad: the nearest one sets escape_m / escape_width_m / path_mm; targets whose escape lies within one
-diameter of the nearest target of it are listed with it (at most 4, nearest first), each with its own escape in
+diameter of the nearest target of it are listed with it (at most 4, nearest first; the plane model's ports lift the cap,
+_pad_mount group_max), each with its own escape in
 escapes_m (Task 6 combines each target's escape + barrel as parallel branches). Ties: vias before plated holes, then
 board index (vias) or "REF.NUM" (holes).
 
@@ -293,7 +294,10 @@ def _search(board: Board, pad: Pad, other: Pad, layer: str, plane: str):
     return found
 
 
-def _pad_mount(board: Board, pad: Pad, other: Pad, layer: str, plane: str) -> tuple[PadMount | None, str | None]:
+def _pad_mount(board: Board, pad: Pad, other: Pad, layer: str, plane: str, group_max: int | None = GROUP_MAX
+               ) -> tuple[PadMount | None, str | None]:
+    """Mounting of one pad through its nearest target group (module docstring); group_max None lists the whole
+    group (the plane model: every via of a via-in-pad field is its own node)."""
     st = board.stackup
     name = f"{pad.ref}.{pad.number}"
     z_side, z_plane = z_mid_mm(st, layer), z_mid_mm(st, plane)
@@ -311,7 +315,7 @@ def _pad_mount(board: Board, pad: Pad, other: Pad, layer: str, plane: str) -> tu
     # nearest first; ties: vias before plated holes, then board index (vias) / "REF.NUM" (holes)
     order = sorted(found, key=lambda key: (found[key][0], key[0] != "via", key[1]))
     esc, width, xy, radius = found[order[0]]
-    chosen = [k for k in order if found[k][0] <= esc + 2 * radius][:GROUP_MAX]
+    chosen = [k for k in order if found[k][0] <= esc + 2 * radius][:group_max]
     via_keys = [k for k in chosen if k[0] == "via"]
     hole_keys = [k for k in chosen if k[0] == "hole"]
     pts: list[tuple[float, float]] = []

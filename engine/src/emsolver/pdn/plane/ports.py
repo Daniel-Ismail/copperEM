@@ -1,0 +1,258 @@
+"""Ports of the plane model, and the vias that tie them and the stitching vias to the cavities (spec §4.2, §4.3).
+
+Ports (§4.2): one per decap part (decap_refs order), one per load (spec.sinks, the sign-off port spec.port_ref
+first), one for the VRM (spec.source_ref); each at the centroid of the part's rail pads, on its mounting layer. A ref
+not on the board is noted and gets no port.
+
+Attachment (§4.2): a via or plated hole of the rail or the reference net is attached to a cavity where its barrel
+spans both plates, it is connected to the plate on the far side from where its current comes from, and the cavity is
+there.
+- Connected: the fill of the via's net on that layer reaches the via's pad (solid, or thermal spokes).
+- The cavity is there: its copper comes within the via's pad radius + ANTIPAD_REACH_M of the via centre (the via sits
+  in its antipad in the other plate, or in a notch where that antipad meets the plate edge). A part over no overlap
+  of the two planes attaches nowhere (noted); it is not moved to the nearest island.
+- A port's vias are the ones the mounting search finds from its pads (mounting._pad_mount: per pad the nearest via or
+  plated hole reaching the plate and every one within one diameter of it; the legacy mounting model's cap of 4 is
+  lifted, so each via of a via-in-pad field is its own node).
+  Its current comes from its mounting layer, so a via is attached where the far plate is of its own net: a rail via
+  where the rail plate is the far plate, a reference via where the reference plate is. A through via that stops on
+  the near plate and passes the far plate (the other net, through an antipad) is not attached there.
+- A via or plated hole that no port uses is a stitch when it is attached to two or more cavities. Its current comes
+  from its outermost connected plates, so it is attached to each cavity between them whose plate of its own net it is
+  connected to (a GND via joining GND In1 and GND In3 through the VDD In2 plate couples the two cavities of In2).
+
+Sign: +1 for a via of the rail net, -1 for one of the reference net: the current the via delivers into the plate of
+its own net (the plate it is attached by) for +1 A into its port. Either way the cavity sees +1 A into
+V(rail plate) - V(reference plate) at the via. Stitch nodes carry the same by-net sign; a current I along a stitch
+leaves the plate of its net in one cavity and enters it in the next, through the plate-thickness segment between.
+
+That segment (§4.3) is the series element between two cavities of a stitch: mu0 t / (2 pi) ln(r_antipad / r), t the
+plate thickness, r the barrel radius, r_antipad the distance from the via centre to that plate's fill (the antipad
+around the via), r + ANTIPAD_FALLBACK_M where the fill reaches the barrel. Between two cavities that share no plate it
+is the sum over both inner plates (the barrel through the dielectric between them is in neither cavity, not
+modelled).
+
+Units: m, H.
+"""
+
+from __future__ import annotations
+
+import itertools
+import math
+from dataclasses import dataclass
+
+import numpy as np
+import shapely
+
+from ...constants import MU0, PLATING_DEFAULT_M
+from ...model import Board, Stackup
+from ...notes import CAUTION, UNVALIDATED, Note
+from ...project import RailSpec
+from ..mounting import SNAP_M, _fills, _pad_mount
+from .cavities import Cavity
+
+ANTIPAD_REACH_M = 1e-3  # cavity copper up to this far beyond a via's pad still surrounds it (antipad, edge notch)
+ANTIPAD_FALLBACK_M = 0.2e-3  # r_antipad = r + this where the plate's fill reaches the barrel (no antipad)
+
+
+@dataclass(frozen=True)
+class ViaNode:
+    key: str  # "V<board via index>" or "H<ref>.<pad number>" (plated hole)
+    net: str
+    cavity: int  # Cavity.index
+    xy: tuple[float, float]
+    r: float  # barrel radius: drill / 2 + PLATING_DEFAULT_M
+    sign: int  # +1 rail net, -1 reference net: current into the plate of its own net for +1 A into its port
+
+
+@dataclass(frozen=True)
+class Port:
+    name: str  # ref, e.g. "C30", "U1", "U5"
+    kind: str  # "decap" | "load" | "vrm"
+    ref: str
+    xy: tuple[float, float]  # centroid of its rail pads, m
+    layer: str  # mounting layer
+    nodes: tuple[ViaNode, ...]  # attached vias of this port, every cavity (cavity order; per pad, nearest first)
+    notes: tuple[str, ...]  # why it has no node, if so
+
+
+@dataclass(frozen=True)
+class Stitch:  # a via attached to >= 2 cavities, not part of any port
+    key: str
+    nodes: tuple[ViaNode, ...]  # one per cavity, stackup order
+    plate_l: tuple[float, ...]  # plate-thickness segment inductances between consecutive cavities, H
+
+
+class _Copper:
+    """Distances from points to a net's fill on a layer (each fill collected once)."""
+
+    def __init__(self, board: Board):
+        self._board = board
+        self._fill: dict[tuple[str, str], object] = {}
+
+    def to_fill(self, layer: str, net: str, xy) -> np.ndarray:
+        """Distance from each point to the fill (0 inside; NaN where the net has no fill on the layer)."""
+        g = self._fill.get((layer, net))
+        if g is None:
+            g = self._fill[(layer, net)] = shapely.geometrycollections(_fills(self._board, layer, net))
+        return shapely.distance(g, shapely.points(np.asarray(xy, dtype=float).reshape(-1, 2)))
+
+
+def _to_cavity(c: Cavity, xy) -> np.ndarray:
+    return shapely.distance(c.poly, shapely.points(np.asarray(xy, dtype=float).reshape(-1, 2)))
+
+
+def _plate_net(c: Cavity, layer: str, net: str, ref_net: str) -> str:
+    return net if layer == c.rail_layer else ref_net
+
+
+def _far_plate(st: Stackup, c: Cavity, layer: str) -> str:
+    """The plate of cavity c away from `layer` (the lower plate for a layer above the cavity)."""
+    m = st.index(layer)
+    return c.lower if abs(st.index(c.lower) - m) >= abs(st.index(c.upper) - m) else c.upper
+
+
+def _roles(spec: RailSpec, decap_refs: list[str]) -> list[tuple[str, str]]:
+    """(ref, kind) of every port in port order: decaps, loads (the sign-off port spec.port_ref first, also when it
+    is not among the sinks: Z_target applies there), the VRM; each ref once (its first role)."""
+    loads = [ref for ref, _ in spec.sinks]
+    if spec.port_ref:
+        loads = [spec.port_ref, *(ref for ref in loads if ref != spec.port_ref)]
+    out: dict[str, str] = {}
+    for ref, kind in [*((r, "decap") for r in decap_refs), *((r, "load") for r in loads), (spec.source_ref, "vrm")]:
+        if ref:
+            out.setdefault(ref, kind)
+    return list(out.items())
+
+
+def _port(board: Board, net: str, ref_net: str, ref: str, kind: str, cavities: list[Cavity], copper: _Copper,
+          holes: dict) -> tuple[Port | None, Note | None]:
+    severity = CAUTION if kind == "decap" else UNVALIDATED  # a decap left out is conservative; a load or VRM is not
+    st = board.stackup
+    pads = [p for p in board.pads if p.ref == ref]
+    if not pads:
+        return None, Note(f"{ref} ({kind}) is not on the board: no port", severity)
+    rail = [p for p in pads if p.net == net] or pads
+    xy = (float(sum(p.center[0] for p in rail) / len(rail)), float(sum(p.center[1] for p in rail) / len(rail)))
+    fp = next((f for f in board.footprints if f.ref == ref), None)
+    side = fp.layer if fp is not None and any(fp.layer in p.layers for p in pads) else rail[0].layers[0]
+    nodes: list[ViaNode] = []
+    found = False
+    for c in cavities:
+        far = _far_plate(st, c, side)
+        far_net = _plate_net(c, far, net, ref_net)
+        seen: set[str] = set()
+        for pad in pads:
+            if pad.net != far_net:
+                continue
+            m, _ = _pad_mount(board, pad, pad, side if side in pad.layers else pad.layers[0], far, group_max=None)
+            if m is None:
+                continue
+            keys = [f"V{k}" for k in m.vias] + [f"H{h}" for h in m.holes]
+            pad_r = [board.vias[k].diameter / 2 for k in m.vias] + [max(holes[h].size) / 2 for h in m.holes]
+            for key, rp, (x, y, r) in zip(keys, pad_r, m.targets_m):
+                found = True
+                if (key in seen or not copper.to_fill(far, far_net, (x, y))[0] <= rp + SNAP_M
+                        or not _to_cavity(c, (x, y))[0] <= rp + ANTIPAD_REACH_M):
+                    continue
+                seen.add(key)
+                nodes.append(ViaNode(key, far_net, c.index, (float(x), float(y)), r, 1 if far_net == net else -1))
+    note = None
+    if not nodes:
+        if found:
+            text = (f"{ref} ({kind}) is not over a {net}/{ref_net} cavity: its vias meet the planes where they do "
+                    "not overlap; not in the plane model")
+        else:
+            text = (f"{ref} ({kind}) is not locally connected: no via from its pads reaches a {net}/{ref_net} "
+                    "cavity within 10 mm")
+        note = Note(text, severity)
+    return Port(ref, kind, ref, xy, side, tuple(nodes), (note,) if note else ()), note
+
+
+def _segment_l(st: Stackup, copper: _Copper, a: Cavity, b: Cavity, net: str, ref_net: str,
+               xy: tuple[float, float], r: float) -> float:
+    """Series inductance of the barrel between consecutive cavities a (upper) and b: the plate-thickness segment of
+    the plate they share, or of both inner plates when they share none."""
+    plates = {a.lower: _plate_net(a, a.lower, net, ref_net)}
+    plates.setdefault(b.upper, _plate_net(b, b.upper, net, ref_net))
+    total = 0.0
+    for layer, pnet in plates.items():
+        d = float(copper.to_fill(layer, pnet, xy)[0])
+        r_antipad = d if d > r else r + ANTIPAD_FALLBACK_M
+        total += MU0 * st.layer(layer).thickness / (2 * math.pi) * math.log(r_antipad / r)
+    return total
+
+
+def _stitches(board: Board, net: str, ref_net: str, cavities: list[Cavity], used: set[str],
+              copper: _Copper) -> list[Stitch]:
+    st = board.stackup
+    if len(cavities) < 2:
+        return []
+    cand = []  # (key, net, xy, pad radius, barrel radius, span top index, span bottom index)
+    for k, v in enumerate(board.vias):
+        if v.net in (net, ref_net) and f"V{k}" not in used:
+            lo, hi = sorted((st.index(v.layers[0]), st.index(v.layers[1])))
+            cand.append((f"V{k}", v.net, v.center, v.diameter / 2, v.drill / 2 + PLATING_DEFAULT_M, lo, hi))
+    for p in board.pads:
+        key = f"H{p.ref}.{p.number}"
+        if p.net in (net, ref_net) and p.drill > 0 and len(p.layers) >= 2 and key not in used:
+            span = [st.index(layer) for layer in p.layers]
+            cand.append((key, p.net, p.center, max(p.size) / 2, p.drill / 2 + PLATING_DEFAULT_M, min(span), max(span)))
+    if not cand:
+        return []
+    nets = np.array([c[1] for c in cand])
+    xy = np.array([c[2] for c in cand], dtype=float)
+    pad_r = np.array([c[3] for c in cand])
+    lo = np.array([c[5] for c in cand])
+    hi = np.array([c[6] for c in cand])
+    # connected[(layer, net)]: the candidate (of that net, spanning the layer) reaches that plate's fill
+    connected: dict[tuple[str, str], np.ndarray] = {}
+    for layer, pnet in {*((c.rail_layer, net) for c in cavities), *((c.ref_layer, ref_net) for c in cavities)}:
+        li = st.index(layer)
+        sel = np.flatnonzero((nets == pnet) & (lo <= li) & (li <= hi))
+        mask = np.zeros(len(cand), dtype=bool)
+        if sel.size:
+            mask[sel] = copper.to_fill(layer, pnet, xy[sel]) <= pad_r[sel] + SNAP_M
+        connected[(layer, pnet)] = mask
+    top = np.full(len(cand), len(st.copper))
+    bottom = np.full(len(cand), -1)
+    for (layer, _), mask in connected.items():
+        li = st.index(layer)
+        top = np.where(mask, np.minimum(top, li), top)
+        bottom = np.where(mask, np.maximum(bottom, li), bottom)
+    order = sorted(cavities, key=lambda c: (st.index(c.upper), st.index(c.lower)))
+    attached = np.zeros((len(cand), len(order)), dtype=bool)
+    for j, c in enumerate(order):
+        own = np.where(nets == net, connected[(c.rail_layer, net)], connected[(c.ref_layer, ref_net)])
+        sel = np.flatnonzero(own & (top <= st.index(c.upper)) & (bottom >= st.index(c.lower)))
+        if sel.size:
+            attached[sel, j] = _to_cavity(c, xy[sel]) <= pad_r[sel] + ANTIPAD_REACH_M
+    out = []
+    for i in np.flatnonzero(attached.sum(axis=1) >= 2):
+        key, vnet, _, _, r, _, _ = cand[i]
+        at = (float(xy[i, 0]), float(xy[i, 1]))
+        cs = [c for j, c in enumerate(order) if attached[i, j]]
+        sign = 1 if vnet == net else -1
+        out.append(Stitch(key, tuple(ViaNode(key, vnet, c.index, at, r, sign) for c in cs),
+                          tuple(_segment_l(st, copper, a, b, net, ref_net, at, r) for a, b in itertools.pairwise(cs))))
+    return out
+
+
+def find_ports(board: Board, spec: RailSpec, cavities: list[Cavity], decap_refs: list[str]
+               ) -> tuple[list[Port], list[Stitch], list[Note]]:
+    """Ports of rail spec.net over spec.ref_net (decaps in decap_refs order, loads, VRM), each with its attached vias
+    in `cavities` (find_cavities), the stitching vias that couple cavities, and notes: a port with no attached via
+    (not over a cavity, or not locally connected) and a ref not on the board are noted, never attached elsewhere."""
+    net, ref_net = spec.net, spec.ref_net
+    copper = _Copper(board)
+    holes = {f"{p.ref}.{p.number}": p for p in board.pads if p.drill > 0}
+    ports: list[Port] = []
+    notes: list[Note] = []
+    for ref, kind in _roles(spec, decap_refs):
+        port, note = _port(board, net, ref_net, ref, kind, cavities, copper, holes)
+        if port is not None:
+            ports.append(port)
+        if note is not None:
+            notes.append(note)
+    used = {n.key for p in ports for n in p.nodes}
+    return ports, _stitches(board, net, ref_net, cavities, used, copper), notes

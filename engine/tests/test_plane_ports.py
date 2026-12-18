@@ -1,0 +1,186 @@
+"""Ports, attached vias and stitching couplings of the plane model (spec §4.2, §4.3).
+
+Boards from validation/cases.py: 4-layer GND In1 / VDD In2 0.2 mm apart (plane_pair_board), 6-layer GND In1 / VDD In2
+/ GND In3 (six_layer_gnd_vdd_gnd), GND split under VDD (split_gnd_board). Every pin is a 0.5 mm square pad with a
+through via in the pad (0.4 mm via pad, 0.2 mm drill: barrel radius 0.1 mm + plating). Copper 35 um.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import replace
+
+import pytest
+from cases import plane_pair_board, six_layer_gnd_vdd_gnd, split_gnd_board
+
+from emsolver.constants import MU0, PLATING_DEFAULT_M
+from emsolver.model import Footprint, Pad, Via, Zone
+from emsolver.notes import CAUTION, UNVALIDATED
+from emsolver.pdn.decap_detect import detect_decaps
+from emsolver.pdn.plane.cavities import find_cavities
+from emsolver.pdn.plane.ports import find_ports
+from emsolver.project import RailSpec
+
+MM = 1e-3
+R_BARREL = 0.1 * MM + PLATING_DEFAULT_M
+T_CU = 35e-6
+
+
+def _decap(ref, x, y, layer="F.Cu", via=True):  # 0402-like: VDD pad left, GND pad right, 1 mm apart
+    return {"ref": ref, "kind": "decap", "at": (x * MM, y * MM), "pkg": "Capacitor_SMD:C_0402_1005Metric",
+            "value": "100n", "layer": layer, "pins": [(-0.5 * MM, 0.0, "VDD", via), (0.5 * MM, 0.0, "GND", via)]}
+
+
+def _ic(ref, x, y, kind="load"):  # 2 x 2 pins at 1 mm pitch: VDD on one diagonal, GND on the other
+    pins = [(-0.5 * MM, -0.5 * MM, "VDD", True), (0.5 * MM, -0.5 * MM, "GND", True),
+            (-0.5 * MM, 0.5 * MM, "GND", True), (0.5 * MM, 0.5 * MM, "VDD", True)]
+    return {"ref": ref, "kind": kind, "at": (x * MM, y * MM), "pkg": "QFN", "pins": pins}
+
+
+def _vrm(ref, x, y):
+    return {"ref": ref, "kind": "vrm", "at": (x * MM, y * MM), "pkg": "SOT",
+            "pins": [(-0.5 * MM, 0.0, "VDD", True), (0.5 * MM, 0.0, "GND", True)]}
+
+
+SPEC = RailSpec("VDD", 1.0, "U2", [("U1", 2.0)], port_ref="U1")
+PARTS = [_ic("U1", 30, 20), _vrm("U2", 5, 5)]
+B2 = plane_pair_board(a=0.05, b=0.04, d=0.2e-3, parts=[_decap("C1", 10, 20), _decap("C2", 14, 20), *PARTS,
+                                                         _ic("U3", 40, 30)])
+CAV, _ = find_cavities(B2, "VDD", "GND")
+B_TOP = plane_pair_board(a=0.05, b=0.04, d=0.2e-3, parts=[_decap("C1", 20, 20), *PARTS])
+B_BOT = plane_pair_board(a=0.05, b=0.04, d=0.2e-3, parts=[_decap("C1", 20, 20, layer="B.Cu"), *PARTS])
+
+
+def _find(board, spec=SPEC, decap_refs=("C1",)):
+    cavities, _ = find_cavities(board, spec.net, spec.ref_net)
+    return find_ports(board, spec, cavities, list(decap_refs))
+
+
+def port(board, ref, **kw):
+    return {p.name: p for p in _find(board, **kw)[0]}[ref]
+
+
+def _plate_l(r_antipad):
+    return MU0 * T_CU / (2 * math.pi) * math.log(r_antipad / R_BARREL)
+
+
+def test_decap_ports_one_per_part():  # two 0402 caps in one group -> two ports
+    groups = detect_decaps(B2, "VDD", "GND")
+    assert len(groups) == 1 and groups[0].refs == ("C1", "C2")
+    ports, _, _ = find_ports(B2, SPEC, CAV, list(groups[0].refs))
+    assert [p.name for p in ports if p.kind == "decap"] == ["C1", "C2"]
+
+
+def test_load_and_vrm_ports():  # decaps, then the loads (sign-off port first), then the VRM
+    spec = RailSpec("VDD", 1.0, "U2", [("U3", 1.0), ("U1", 2.0)], port_ref="U1")
+    ports, _, notes = find_ports(B2, spec, CAV, ["C1", "C2"])
+    assert [(p.name, p.kind) for p in ports] == [("C1", "decap"), ("C2", "decap"), ("U1", "load"), ("U3", "load"),
+                                                 ("U2", "vrm")]
+    assert all(p.ref == p.name and p.layer == "F.Cu" and p.notes == () for p in ports) and notes == []
+    u1 = ports[2]
+    assert u1.xy == pytest.approx((30 * MM, 20 * MM))  # centroid of its two VDD pads
+    assert [(n.net, n.cavity, n.sign) for n in u1.nodes] == [("VDD", 0, 1), ("VDD", 0, 1)]
+    other = RailSpec("VDD", 1.0, "U2", [("U3", 1.0)], port_ref="U1")  # sign-off at a part that is not a sink
+    assert [p.name for p in find_ports(B2, other, CAV, [])[0]] == ["U1", "U3", "U2"]
+
+
+def test_top_decap_attaches_rail_via_only():  # GND In1 near, VDD In2 far
+    p = port(B_TOP, "C1")
+    assert [n.net for n in p.nodes] == ["VDD"]
+    n = p.nodes[0]
+    assert (n.key, n.net, n.cavity, n.sign) == ("V0", "VDD", 0, 1)
+    assert n.xy == pytest.approx((19.5 * MM, 20 * MM)) and n.r == pytest.approx(R_BARREL)
+    assert p.xy == pytest.approx((19.5 * MM, 20 * MM)) and p.layer == "F.Cu" and p.kind == "decap"
+
+
+def test_bottom_decap_mirror_sign():  # same part mirrored to B.Cu: VDD In2 near, GND In1 far -> GND via attached
+    p = port(B_BOT, "C1")
+    assert [n.net for n in p.nodes] == ["GND"] and p.nodes[0].sign == -port(B_TOP, "C1").nodes[0].sign
+    assert p.nodes[0].key == "V1" and p.layer == "B.Cu"
+
+
+def test_gnd_stitch_through_rail_plate_couples_two_cavities():
+    board = six_layer_gnd_vdd_gnd(stitch=[(0.01, 0.01)], parts=PARTS)
+    board = replace(board, vias=[*board.vias, Via("VDD", (0.02, 0.01), 0.4 * MM, 0.2 * MM, ("F.Cu", "B.Cu"))])
+    cav6, _ = find_cavities(board, "VDD", "GND")
+    _, st, _ = find_ports(board, SPEC, cav6, [])
+    assert len(st) == 1 and len(st[0].nodes) == 2 and st[0].plate_l[0] > 0
+    k = next(i for i, v in enumerate(board.vias) if v.center == (0.01, 0.01))
+    assert st[0].key == f"V{k}" and [(n.key, n.cavity, n.net) for n in st[0].nodes] == [(st[0].key, 0, "GND"),
+                                                                                         (st[0].key, 1, "GND")]
+    # the synthetic VDD plate has no antipad around the stitch: fallback r_antipad = r + 0.2 mm
+    assert st[0].plate_l == pytest.approx((_plate_l(R_BARREL + 0.2 * MM),), rel=1e-9)
+
+
+def test_stitch_plate_l_from_the_antipad():  # 0.8 mm square hole in the VDD plate around the stitch
+    x, y, h, a, b = 0.01, 0.01, 0.4 * MM, 0.05, 0.04
+    board = six_layer_gnd_vdd_gnd(stitch=[(x, y)], parts=PARTS)
+    rect = [(0, 0, x - h, b), (x + h, 0, a, b), (x - h, 0, x + h, y - h), (x - h, y + h, x + h, b)]
+    vdd = Zone("VDD", "In2.Cu", [[(x0, y0), (x1, y0), (x1, y1), (x0, y1)] for x0, y0, x1, y1 in rect])
+    board = replace(board, zones=[vdd if z.net == "VDD" else z for z in board.zones])
+    cav6, _ = find_cavities(board, "VDD", "GND")
+    _, st, _ = find_ports(board, SPEC, cav6, [])
+    assert len(st) == 1 and st[0].plate_l == pytest.approx((_plate_l(h),), rel=1e-6)
+
+
+def test_six_layer_decap_attaches_in_both_cavities():  # VDD via where VDD is far, GND via where GND In3 is far
+    board = six_layer_gnd_vdd_gnd(parts=[_decap("C1", 20, 20), *PARTS])
+    ports, st, _ = _find(board)
+    c1 = ports[0]
+    assert [(n.key, n.net, n.cavity, n.sign) for n in c1.nodes] == [("V0", "VDD", 0, 1), ("V1", "GND", 1, -1)]
+    assert st == []  # C1's GND via joins In1 and In3, but it is the port's: no stitch
+
+
+def test_port_outside_cavity_noted():  # decap and a load placed in the gap of the split GND (no overlap there)
+    parts = [_decap("C1", 5, 20), _decap("C9", 25, 20), _ic("U1", 8, 10), _vrm("U2", 45, 20), _ic("U3", 25, 30)]
+    board = split_gnd_board(parts=parts)
+    spec = RailSpec("VDD", 1.0, "U2", [("U1", 1.0), ("U3", 0.5)], port_ref="U1")
+    ports, _, notes = _find(board, spec=spec, decap_refs=("C1", "C9"))
+    by_name = {p.name: p for p in ports}
+    assert by_name["C9"].nodes == () and any("C9" in n for n in notes)
+    assert [(n.net, n.cavity) for n in by_name["C1"].nodes] == [("VDD", 0)]  # over the left island
+    c9 = next(n for n in notes if "C9" in n)
+    assert c9.severity == CAUTION and "not over" in c9 and by_name["C9"].notes == (c9,)
+    u3 = next(n for n in notes if "U3" in n)
+    assert by_name["U3"].nodes == () and u3.severity == UNVALIDATED  # a load out of the model: the result is not held
+    assert len(notes) == 2
+
+
+def test_not_locally_connected_noted():  # pads only, no via reaches the planes
+    board = plane_pair_board(a=0.05, b=0.04, d=0.2e-3, parts=[_decap("C4", 20, 20, via=False), *PARTS])
+    ports, _, notes = _find(board, decap_refs=("C4",))
+    assert ports[0].nodes == () and len(notes) == 1 and "C4" in notes[0] and "not locally connected" in notes[0]
+
+
+def test_plated_hole_is_a_node():  # a through-hole cap: its VDD hole is the attached "via"
+    board = plane_pair_board(a=0.05, b=0.04, d=0.2e-3, parts=PARTS)
+    every = tuple(c.name for c in board.stackup.copper)
+    pads = [Pad("C5", "1", "VDD", every, "circle", (20 * MM, 20 * MM), (1.6 * MM, 1.6 * MM), 0.0, drill=0.8 * MM),
+            Pad("C5", "2", "GND", every, "circle", (22.5 * MM, 20 * MM), (1.6 * MM, 1.6 * MM), 0.0, drill=0.8 * MM)]
+    fp = Footprint("C5", "100u", "Capacitor_THT:CP_Radial_D5.0mm_P2.50mm", "F.Cu", (21.25 * MM, 20 * MM), 0.0)
+    board = replace(board, pads=[*board.pads, *pads], footprints=[*board.footprints, fp])
+    p = port(board, "C5", decap_refs=("C5",))
+    assert [(n.key, n.net, n.sign) for n in p.nodes] == [("HC5.1", "VDD", 1)]
+    assert p.nodes[0].r == pytest.approx(0.4 * MM + PLATING_DEFAULT_M)
+
+
+def test_missing_ref_noted_not_crashed():
+    spec = RailSpec("VDD", 1.0, "U2", [("U7", 1.0), ("U1", 2.0)], port_ref="U1")
+    ports, _, notes = _find(B_TOP, spec=spec)
+    assert [p.name for p in ports] == ["C1", "U1", "U2"] and any("U7" in n and "not on the board" in n for n in notes)
+
+
+def test_via_in_pad_field_every_via_a_node():  # a 3 x 3 mm VRM output pad with 3 x 3 vias in it: 9 nodes, no cap
+    board = plane_pair_board(a=0.05, b=0.04, d=0.2e-3, parts=[_ic("U1", 30, 20)])
+    pads = [Pad("U2", "1", "VDD", ("F.Cu",), "rect", (10 * MM, 10 * MM), (3 * MM, 3 * MM), 0.0),
+            Pad("U2", "2", "GND", ("F.Cu",), "rect", (14 * MM, 10 * MM), (1 * MM, 1 * MM), 0.0)]
+    field = [Via("VDD", ((9 + i) * MM, (9 + j) * MM), 0.4 * MM, 0.2 * MM, ("F.Cu", "B.Cu"))
+             for i in range(3) for j in range(3)]
+    gnd = Via("GND", (14 * MM, 10 * MM), 0.4 * MM, 0.2 * MM, ("F.Cu", "B.Cu"))
+    fp = Footprint("U2", "VRM", "Package_TO_SOT_SMD:TO-252-2", "F.Cu", (12 * MM, 10 * MM), 0.0)
+    board = replace(board, pads=[*board.pads, *pads], vias=[*board.vias, *field, gnd],
+                    footprints=[*board.footprints, fp])
+    u2 = port(board, "U2", decap_refs=())
+    first = len(board.vias) - 10
+    assert sorted(n.key for n in u2.nodes) == sorted(f"V{first + k}" for k in range(9))
+    assert u2.xy == pytest.approx((10 * MM, 10 * MM)) and {n.net for n in u2.nodes} == {"VDD"}
