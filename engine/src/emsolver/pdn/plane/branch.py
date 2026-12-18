@@ -1,17 +1,20 @@
-"""Branch network of a plane-model port: from its pads down to the near plate of each cavity it is attached to
+"""Branch network of a plane-model port: from its pads down to the near plate of the cavity its current enters
 (spec §4.3), as a loop inductance matrix over its attached vias. The generalised, multi-pin mount_inductance with
 the via closed in the near plate.
 
-Per cavity c of the port (mounting layer `side` = Port.layer; near plate N and far plate F of c seen from side):
-- Attached branches: the port's nodes in c (Port.nodes: same keys, same order), the vias and plated holes of F's net
-  that the mounting search finds from the pads of that net (mounting._pad_mount, group_max None, as find_ports).
-  Each runs from its pad along its escape and down its barrel to N. The barrel from N to F is the plane model's
+A port's nodes are all in one cavity c (ports.py: its current enters the planes in the first cavity it crosses).
+Seen from the mounting layer `side` (Port.layer), c has a near plate N and a far plate F:
+- Attached branches: the port's nodes (Port.nodes: same keys, same order), the vias and plated holes of F's net that
+  the mounting search finds from the pads of that net (mounting._pad_mount, group_max None, as find_ports). Each
+  runs from its pad along its escape and down its barrel to N. The barrel from N to F is the plane model's
   near-field term (§5.3), not a branch's.
 - Return branches: the vias and plated holes of N's net that the same search finds from the pads of N's net toward
   N and that N's fill reaches (within the via's pad radius, as find_ports' attachment test); a pad on N itself (the
   part sits on the plate) is its own branch (radius half its width). A via found from two pads is one branch (the
   first pad's); same-net targets within one barrel radius of each other are one (shortest escape kept, as
-  mounting._merge_coincident).
+  mounting._merge_coincident). Below N a return via that goes on to other plates of its net joins plates (a
+  ports.Stitch), not part of the pad loop: with GND In1, VDD In2, GND In3 a top decap is one branch, its VDD via
+  into In1/In2, and its GND via is the return to In1 here.
 - Partial inductances. Via segments as mounting._via_network at h_v = Stackup.z_between(side, N): P_ab =
   -(mu0 h_v / 2 pi) ln d_ab, d_aa = r_a (barrel radius), d_ab = max(centre distance, r_a, r_b). Microstrip terms
   (mounting.microstrip_l_per_m) at the surface height h_s: each branch's own escape L'(w_esc, h_s) * escape on its
@@ -20,8 +23,8 @@ Per cavity c of the port (mounting layer `side` = Port.layer; near plate N and f
   pad (pad width: across the pad-to-pad axis of a two-pad part, as mount_geometry; else the pad's smaller side,
   mounting._pad_mount). A two-pad part (one pad on each net) adds its body, L'(narrower pad width, h_s) * pad
   pitch, to every entry, as mount_inductance. A multi-pin part (IC, VRM, more than two pads) has no body strip: pin
-  to pin is its package, a short at board level (§4.2). h_s = the depth of the nearest near plate among the port's
-  cavities (the far plate's depth for a cavity whose near plate is the mounting layer: mount_inductance's rule).
+  to pin is its package, a short at board level (§4.2). h_s = Stackup.z_between(side, N) (z_between(side, F) for a
+  part on N itself: mount_inductance's rule).
 - Ties: the attached branches meet at the port's pads of F's net and end at separate cavity nodes; the return
   branches are tied at both ends (the pads of N's net; the plate N).
 
@@ -34,13 +37,16 @@ is mount_inductance(..., closure="near") of the same geometry. On a bottom-side 
 reference net's; V_tie, V_node and i all change sign against the physical frame (V(rail) - V(reference), current
 into the rail pads), so l is the same there: every port node has sign +1 (ports.py).
 
-Several cavities of one port (a rail plate between two reference planes): one block per cavity, each computed as
-above with its own N; branches into different cavities are not coupled (l block diagonal), so each block counts the
-pads and the body of the part although its loops share them (optimistic on that share).
-
-Fallback (§4.3). A port whose geometry search fails is one flat branch, l = [[MOUNTING_L]] (1 x 1 whatever its
-nodes), fallback True, with a CAUTION note: no via from its pads reaches a cavity (Port.nodes empty, "not locally
-connected"), no return via reaches its near plate, or an attached via touches a return via (a short: no real loop).
+Fallback (§4.3). A port whose geometry search fails is one flat branch: l = [[MOUNTING_L]] (1 x 1 whatever its
+nodes), fallback and tied True, with a CAUTION note naming the port and the reason. The flat branch ends on all the
+port's nodes joined (Branches). It applies when
+- no via from its pads reaches a cavity (Port.nodes empty: "not locally connected");
+- its nodes are in two or more cavities (a via passes, unconnected, the plate it would enter first and enters a
+  deeper cavity than the others): no single near plate;
+- no return via reaches its near plate ("not locally connected");
+- an attached via touches a return via (decap_detect.COINCIDE: a short, no real loop);
+- l is not finite, not symmetric, or singular (not positive definite: two nodes on one conductor, such as two vias
+  drilled at one spot, or a part on its near plate with two vias in one pad and no escape).
 A port with no node because its vias meet the planes where they do not overlap ("not over a cavity", noted by
 find_ports), or a part with no pad on the rail or its reference, gets None: it is not in Z_board.
 
@@ -69,10 +75,19 @@ SPD_RTOL = 1e-12  # smallest eigenvalue of l over its largest below this: singul
 
 @dataclass(frozen=True)
 class Branches:
+    """The branch network of one port (module docstring).
+
+    Computed (fallback and tied False): l is (k, k), k = len(Port.nodes); branch i runs from the port's tie to node i
+    (Port.nodes order): V_tie - V_node_i = j omega sum_j l[i, j] i_j.
+    Fallback (fallback and tied True): l = [[MOUNTING_L]], one flat branch from the tie to every node of the port at
+    once, the nodes joined (one voltage, V_node): V_tie - V_node = j omega MOUNTING_L sum_j i_j, the plane sharing
+    the current among them. A port with no node (not locally connected) has no node for it to end on."""
+
     port: str
-    l: np.ndarray  # (k, k) loop inductance matrix over the port's k attached-via branches (Port.nodes order), H; SPD
-    fallback: bool  # True: no geometry; l = [[MOUNTING_L]], one flat branch, CAUTION note
-    note: str | None
+    l: np.ndarray  # (k, k) loop inductance matrix, H; symmetric positive definite, read-only
+    fallback: bool  # True: no geometry; l = [[MOUNTING_L]], CAUTION note
+    tied: bool  # True: l's one branch ends on all the port's nodes joined (the fallback); False: branch i on node i
+    note: str | None  # the fallback's CAUTION Note, else None
 
 
 @dataclass(frozen=True)
@@ -118,31 +133,33 @@ def _block(att: list[_Leg], ret: list[_Leg], h_v: float, pad_h: dict[str, float]
     return a - b @ u - np.outer(np.ones(k), v) + body_h
 
 
-def _spd(name: str, mat: np.ndarray) -> np.ndarray:
-    """mat symmetrised and read-only; ValueError naming the port unless it is finite, symmetric, positive definite."""
+def _checked(mat: np.ndarray) -> tuple[np.ndarray | None, str]:
+    """(mat symmetrised and read-only, "") if it is finite, symmetric and positive definite, else (None, why)."""
     if not np.all(np.isfinite(mat)):
-        raise ValueError(f"port {name}: branch inductance matrix is not finite")
+        return None, "branch inductance matrix not finite"
     if np.max(np.abs(mat - mat.T)) > 1e-9 * np.max(np.abs(mat)):
-        raise ValueError(f"port {name}: branch inductance matrix is not symmetric")
+        return None, "branch inductance matrix not symmetric"
     mat = (mat + mat.T) / 2
     w = np.linalg.eigvalsh(mat)
     if not w[0] > SPD_RTOL * w[-1]:
-        raise ValueError(f"port {name}: branch inductance matrix is not positive definite (eigenvalues {w[0]:.3g} "
-                         f"to {w[-1]:.3g} H): two of its nodes on one conductor?")
+        return None, (f"branch inductance matrix singular, eigenvalues {w[0]:.3g} to {w[-1]:.3g} H: two of its nodes "
+                      "on one conductor?")
     mat.flags.writeable = False
-    return mat
+    return mat, ""
 
 
 def _fallback(port: Port, reason: str) -> Branches:
     flat = np.array([[MOUNTING_L]])
     flat.flags.writeable = False
-    return Branches(port.name, flat, True, Note(f"{port.ref} ({port.kind}): branch to the planes not computed "
-                                             f"({reason}): flat default {MOUNTING_L * 1e12:.0f} pH used", CAUTION))
+    note = Note(f"{port.ref} ({port.kind}): branch to the planes not computed ({reason}): flat default "
+                f"{MOUNTING_L * 1e12:.0f} pH used", CAUTION)
+    return Branches(port.name, flat, True, True, note)
 
 
 def port_branches(board: Board, port: Port, net: str, ref_net: str, cavities: list[Cavity]) -> Branches | None:
     """Branch inductance matrix of `port` (find_ports) of rail `net` over `ref_net` in `cavities` (find_cavities):
-    one branch per Port.nodes entry, or the flat fallback, or None for a port over no cavity (module docstring)."""
+    one branch per Port.nodes entry, or the flat fallback, or None for a port over no cavity (module docstring).
+    Never raises on degenerate geometry: that is a fallback with its note."""
     st = board.stackup
     side = port.layer
     pads = [p for p in board.pads if p.ref == port.ref]
@@ -156,61 +173,54 @@ def port_branches(board: Board, port: Port, net: str, ref_net: str, cavities: li
             return None  # not over a cavity (find_ports noted it), or no pad on the rail or its reference
         return _fallback(port, f"not locally connected: no via from its pads reaches a {net}/{ref_net} cavity "
                                "within 10 mm")
+    by_index = {c.index: c for c in cavities}
+    entered = sorted({node.cavity for node in port.nodes})
+    if len(entered) > 1:
+        names = ", ".join(f"{by_index[i].upper}/{by_index[i].lower}" for i in entered)
+        return _fallback(port, f"its vias enter {len(entered)} cavities, {names}: no single near plate")
+    c = by_index[entered[0]]
+    far = _far_plate(st, c, side)
+    near = c.upper if far == c.lower else c.lower
+    far_net, near_net = _plate_net(c, far, net, ref_net), _plate_net(c, near, net, ref_net)
+    h_s = st.z_between(side, near) or st.z_between(side, far)
     two_pad = len(pads) == 2 and {p.net for p in pads} == {net, ref_net}
 
     def other(pad: Pad) -> Pad:  # the pad-to-pad axis sets a two-pad part's pad width, as mount_geometry
         return next(p for p in pads if p is not pad) if two_pad else pad
 
-    by_index = {c.index: c for c in cavities}
-    groups: dict[int, list[int]] = {}
-    for i, node in enumerate(port.nodes):
-        groups.setdefault(node.cavity, []).append(i)
-    plates = {}  # cavity index -> (far, near)
-    for ci in groups:
-        c = by_index[ci]
-        far = _far_plate(st, c, side)
-        plates[ci] = far, c.upper if far == c.lower else c.lower
-    h_s = min(st.z_between(side, near) or st.z_between(side, far) for far, near in plates.values())
+    found: dict[str, tuple[PadMount, float]] = {}  # attached key -> (its pad's mount, escape), first pad wins
+    for pad in own:
+        if pad.net != far_net:
+            continue
+        m, _ = _pad_mount(board, pad, other(pad), layer(pad), far, group_max=None)
+        if m is not None:
+            for key, e in zip(_keys(m), m.escapes_m):
+                found.setdefault(key, (m, e))
+    mounts: dict[str, PadMount] = {}
+    att = []
+    for node in port.nodes:
+        if node.key not in found:
+            raise ValueError(f"port {port.name}: node {node.key} is not found from its {far_net} pads")
+        m, e = found[node.key]
+        mounts[m.pad] = m
+        att.append(_Leg(node.xy, node.r, e, microstrip_l_per_m(m.escape_width_m, h_s) * e, m.pad))
     holes = {f"{p.ref}.{p.number}": p for p in board.pads if p.drill > 0}
-    blocks = []
-    for ci, idx in groups.items():
-        far, near = plates[ci]
-        c = by_index[ci]
-        far_net, near_net = _plate_net(c, far, net, ref_net), _plate_net(c, near, net, ref_net)
-        found: dict[str, tuple[PadMount, float]] = {}  # attached key -> (its pad's mount, escape), first pad wins
-        for pad in own:
-            if pad.net != far_net:
-                continue
-            m, _ = _pad_mount(board, pad, other(pad), layer(pad), far, group_max=None)
-            if m is not None:
-                for key, e in zip(_keys(m), m.escapes_m):
-                    found.setdefault(key, (m, e))
-        mounts: dict[str, PadMount] = {}
-        att = []
-        for i in idx:
-            node = port.nodes[i]
-            if node.key not in found:
-                raise ValueError(f"port {port.name}: node {node.key} is not found from its {far_net} pads")
-            m, e = found[node.key]
-            mounts[m.pad] = m
-            att.append(_Leg(node.xy, node.r, e, microstrip_l_per_m(m.escape_width_m, h_s) * e, m.pad))
-        ret, ret_mounts, why = _returns(board, own, near, near_net, layer, other, holes, h_s)
-        if not ret:
-            return _fallback(port, why)
-        if any(math.hypot(a.xy[0] - b.xy[0], a.xy[1] - b.xy[1]) <= a.r + b.r for a in att for b in ret):
-            return _fallback(port, COINCIDE)
-        mounts.update(ret_mounts)
-        body_h = 0.0
-        if two_pad:
-            w_body = min(m.pad_w_m or m.escape_width_m for m in mounts.values())
-            (x0, y0), (x1, y1) = (p.center for p in pads)
-            body_h = microstrip_l_per_m(w_body, h_s) * math.hypot(x1 - x0, y1 - y0)
-        pad_h = {name: _pad_h(m, h_s) for name, m in mounts.items()}
-        blocks.append((idx, _block(att, ret, st.z_between(side, near), pad_h, body_h)))
-    mat = np.zeros((len(port.nodes), len(port.nodes)))
-    for idx, block in blocks:
-        mat[np.ix_(idx, idx)] = block
-    return Branches(port.name, _spd(port.name, mat), False, None)
+    ret, ret_mounts, why = _returns(board, own, near, near_net, layer, other, holes, h_s)
+    if not ret:
+        return _fallback(port, why)
+    if any(math.hypot(a.xy[0] - b.xy[0], a.xy[1] - b.xy[1]) <= a.r + b.r for a in att for b in ret):
+        return _fallback(port, COINCIDE)
+    mounts.update(ret_mounts)
+    body_h = 0.0
+    if two_pad:
+        w_body = min(m.pad_w_m or m.escape_width_m for m in mounts.values())
+        (x0, y0), (x1, y1) = (p.center for p in pads)
+        body_h = microstrip_l_per_m(w_body, h_s) * math.hypot(x1 - x0, y1 - y0)
+    pad_h = {name: _pad_h(m, h_s) for name, m in mounts.items()}
+    mat, why = _checked(_block(att, ret, st.z_between(side, near), pad_h, body_h))
+    if mat is None:
+        return _fallback(port, why)
+    return Branches(port.name, mat, False, False, None)
 
 
 def _reaches_a_far_plate(board: Board, own: list[Pad], layer, side: str, net: str, ref_net: str,

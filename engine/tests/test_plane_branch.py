@@ -13,10 +13,10 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
-from cases import plane_pair_board, six_layer_gnd_vdd_gnd, split_gnd_board
+from cases import fill_around, plane_pair_board, six_layer_gnd_vdd_gnd, split_gnd_board
 
 from emsolver.constants import PLATING_DEFAULT_M
-from emsolver.model import Dielectric, Footprint, Pad, Stackup, Track, Via
+from emsolver.model import Dielectric, Footprint, Pad, Stackup, Track, Via, Zone
 from emsolver.notes import CAUTION
 from emsolver.pdn.decap_detect import MOUNTING_L
 from emsolver.pdn.mounting import load_cases, mount_geometry, mount_inductance, pad_pitch_m, reference_case
@@ -100,7 +100,7 @@ def test_two_pad_one_via_each_equals_mount_inductance_near(case):
     assert {"via_in_pad", "short_escape", "long_escape"} <= set(ONE_VIA)
     g, _ = reference_case(CASES[case]["geometry"])
     b = _branches(_case_board(CASES[case]["geometry"]), "C1")
-    assert not b.fallback and b.note is None and b.port == "C1"
+    assert not b.fallback and not b.tied and b.note is None and b.port == "C1"
     assert b.l.shape == (1, 1)
     assert b.l[0, 0] == pytest.approx(mount_inductance(g, pad_pitch_m(g), closure="near").total_h, rel=1e-9)
 
@@ -154,7 +154,7 @@ def test_multi_pin_symmetric_pd(escapes):  # 4 x 4 BGA field: 8 VDD balls attach
     u1 = args[1]
     assert len(u1.nodes) == 8 and {n.net for n in u1.nodes} == {"VDD"}
     b = port_branches(*args)
-    assert b.l.shape == (8, 8) and not b.fallback and b.note is None
+    assert b.l.shape == (8, 8) and not b.fallback and not b.tied and b.note is None
     assert np.allclose(b.l, b.l.T, rtol=0, atol=0) and np.all(np.linalg.eigvalsh(b.l) > 0)
     off = b.l - np.diag(np.diag(b.l))
     assert np.all(np.diag(b.l)[:, None] > off)  # a branch's own loop exceeds its coupling to any other
@@ -181,7 +181,7 @@ def test_fallback_branch_flat_l():  # decap with no via reaching the pair
     ports, _ = _ports(board, decap_refs=("C4",))
     assert ports["C4"].nodes == ()
     b = _branches(board, "C4", decap_refs=("C4",))
-    assert b.fallback and b.l.shape == (1, 1) and b.l[0, 0] == MOUNTING_L
+    assert b.fallback and b.tied and b.l.shape == (1, 1) and b.l[0, 0] == MOUNTING_L
     assert "not locally connected" in b.note and "C4" in b.note and b.note.severity == CAUTION
 
 
@@ -190,7 +190,7 @@ def test_return_not_locally_connected_falls_back():  # VDD via attached, but no 
     ports, _ = _ports(board)
     assert len(ports["C1"].nodes) == 1
     b = _branches(board, "C1")
-    assert b.fallback and b.l.shape == (1, 1) and b.l[0, 0] == MOUNTING_L
+    assert b.fallback and b.tied and b.l.shape == (1, 1) and b.l[0, 0] == MOUNTING_L  # on the VDD node
     assert "not locally connected" in b.note and "C1.2" in b.note and b.note.severity == CAUTION
 
 
@@ -200,7 +200,7 @@ def test_coincident_rail_and_return_vias_fall_back():  # a GND via touching the 
     trace = Track("F.Cu", "GND", (20.5 * MM, 20 * MM), (19.7 * MM, 20 * MM), 0.15 * MM)
     board = replace(board, vias=[*board.vias, gnd], tracks=[*board.tracks, trace])
     b = _branches(board, "C1")
-    assert b.fallback and b.l[0, 0] == MOUNTING_L and "coincide" in b.note and b.note.severity == CAUTION
+    assert b.fallback and b.tied and b.l[0, 0] == MOUNTING_L and "coincide" in b.note and b.note.severity == CAUTION
 
 
 def test_port_outside_cavity_has_no_branches():  # C9 in the gap of the split GND: dropped from Z_board (Task 3 note)
@@ -211,21 +211,55 @@ def test_port_outside_cavity_has_no_branches():  # C9 in the gap of the split GN
     assert port_branches(board, ports["C1"], "VDD", "GND", cavities).l.shape == (1, 1)
 
 
-def test_two_cavities_one_block_each():  # GND In1 / VDD In2 / GND In3: VDD via in cavity 0, GND via in cavity 1
+def test_six_layer_port_is_one_branch_into_the_first_cavity():
+    """GND In1 / VDD In2 / GND In3, top decap: the port's only node is its VDD via in In1/In2; its GND via is a
+    stitch In1 -> In3, the return to In1 here, not a second branch. Same l as on the 4-layer board (same pads, vias,
+    depth to GND In1): no second block, pads and body counted once."""
     board = six_layer_gnd_vdd_gnd(parts=[_decap("C1", 20, 20)])
+    ports, cavities = _ports(board)
+    assert [(n.key, n.cavity, n.sign) for n in ports["C1"].nodes] == [("V0", 0, 1)]
+    b = port_branches(board, ports["C1"], "VDD", "GND", cavities)
+    assert b.l.shape == (1, 1) and not b.fallback and not b.tied and b.note is None
+    four = _branches(plane_pair_board(a=0.05, b=0.04, d=0.2e-3, parts=[_decap("C1", 20, 20)]), "C1")
+    assert b.l[0, 0] == pytest.approx(four.l[0, 0], rel=1e-12)
+
+
+def test_nodes_in_two_cavities_fall_back_tied():
+    """GND In1 cleared around C1's GND via (it passes In1 in an antipad): the GND via's first GND plate is In3, so it
+    is a node in In2/In3 while the VDD via is one in In1/In2. No common near plate: the flat branch on both nodes."""
+    board = six_layer_gnd_vdd_gnd(parts=[_decap("C1", 20, 20)])
+    hole = fill_around(20.1 * MM, 19.6 * MM, 20.9 * MM, 20.4 * MM)
+    board = replace(board, zones=[Zone("GND", "In1.Cu", hole) if z.layer == "In1.Cu" else z for z in board.zones])
     ports, cavities = _ports(board)
     assert [(n.key, n.cavity) for n in ports["C1"].nodes] == [("V0", 0), ("V1", 1)]
     b = port_branches(board, ports["C1"], "VDD", "GND", cavities)
-    assert b.l.shape == (2, 2) and b.l[0, 1] == b.l[1, 0] == 0
-    four = _branches(plane_pair_board(a=0.05, b=0.04, d=0.2e-3, parts=[_decap("C1", 20, 20)]), "C1")
-    assert b.l[0, 0] == pytest.approx(four.l[0, 0], rel=1e-12)  # same pads, vias and depth to GND In1
-    assert b.l[1, 1] > b.l[0, 0]  # the GND via's branch runs down to VDD In2, deeper
+    assert b.fallback and b.tied and b.l.shape == (1, 1) and b.l[0, 0] == MOUNTING_L
+    assert "C1" in b.note and "In1.Cu/In2.Cu" in b.note and "In2.Cu/In3.Cu" in b.note and b.note.severity == CAUTION
 
 
-def test_not_positive_definite_raises_naming_the_port():  # two VDD vias drilled at one spot: one conductor, two nodes
+def _same_spot():  # two VDD vias drilled at one spot: one conductor, two nodes
     board = plane_pair_board(a=0.05, b=0.04, d=0.2e-3, parts=[_decap("C1", 20, 20)])
-    board = replace(board, vias=[*board.vias, board.vias[0]])
+    return replace(board, vias=[*board.vias, board.vias[0]])
+
+
+def _on_its_near_plate():
+    """GND plate on F.Cu (cleared 1 mm around C1's VDD pad) over VDD In1: C1 sits on its near plate (h_v = 0). Its
+    VDD pad is 1 x 0.5 mm with two vias in it and no escape: two nodes with the same pad-to-plate path."""
+    board = plane_pair_board(a=0.05, b=0.04, d=0.2e-3, rail_layer="In1.Cu", ref_layer="F.Cu")
+    gnd = Zone("GND", "F.Cu", fill_around(18.8 * MM, 19.5 * MM, 20.1 * MM, 20.5 * MM))
+    pads = [Pad("C1", "1", "VDD", ("F.Cu",), "rect", (19.5 * MM, 20 * MM), (1.0 * MM, 0.5 * MM), 0.0),
+            Pad("C1", "2", "GND", ("F.Cu",), "rect", (20.5 * MM, 20 * MM), (0.5 * MM, 0.5 * MM), 0.0)]
+    vias = [Via("VDD", ((19.5 + dx) * MM, 20 * MM), 0.4 * MM, 0.2 * MM, ("F.Cu", "B.Cu")) for dx in (-0.25, 0.25)]
+    fp = Footprint("C1", "100n", "Capacitor_SMD:C_0402_1005Metric", "F.Cu", (20 * MM, 20 * MM), 0.0)
+    zones = [gnd if z.net == "GND" else z for z in board.zones]
+    return replace(board, zones=zones, pads=pads, vias=vias, footprints=[fp])
+
+
+@pytest.mark.parametrize("make", [_same_spot, _on_its_near_plate])
+def test_singular_matrix_falls_back_naming_the_port(make):  # never a ValueError that stops the rail
+    board = make()
     ports, _ = _ports(board)
-    assert len(ports["C1"].nodes) == 2
-    with pytest.raises(ValueError, match="C1"):
-        _branches(board, "C1")
+    assert len(ports["C1"].nodes) == 2 and {n.cavity for n in ports["C1"].nodes} == {0}
+    b = _branches(board, "C1")
+    assert b.fallback and b.tied and b.l.shape == (1, 1) and b.l[0, 0] == MOUNTING_L
+    assert "C1" in b.note and "singular" in b.note and b.note.severity == CAUTION

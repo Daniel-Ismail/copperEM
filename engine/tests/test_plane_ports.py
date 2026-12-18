@@ -11,7 +11,7 @@ import math
 from dataclasses import replace
 
 import pytest
-from cases import plane_pair_board, six_layer_gnd_vdd_gnd, split_gnd_board
+from cases import fill_around, plane_pair_board, six_layer_gnd_vdd_gnd, split_gnd_board
 
 from emsolver.constants import MU0, PLATING_DEFAULT_M
 from emsolver.model import Footprint, Pad, Via, Zone
@@ -104,32 +104,72 @@ def test_gnd_stitch_through_rail_plate_couples_two_cavities():
     board = replace(board, vias=[*board.vias, Via("VDD", (0.02, 0.01), 0.4 * MM, 0.2 * MM, ("F.Cu", "B.Cu"))])
     cav6, _ = find_cavities(board, "VDD", "GND")
     _, st, _ = find_ports(board, SPEC, cav6, [])
-    assert len(st) == 1 and len(st[0].nodes) == 2 and st[0].plate_l[0] > 0
+    # every GND through via joins In1 and In3, the ports' (U1, U2) too; the VDD vias touch In2 only
+    assert sorted(s.key for s in st) == sorted(f"V{k}" for k, v in enumerate(board.vias) if v.net == "GND")
     k = next(i for i, v in enumerate(board.vias) if v.center == (0.01, 0.01))
-    assert [n.sign for n in st[0].nodes] == [1, -1]  # In1 -> In3: ref -> rail in cavity 0, rail -> ref in cavity 1
-    assert st[0].key == f"V{k}" and [(n.key, n.cavity, n.net) for n in st[0].nodes] == [(st[0].key, 0, "GND"),
-                                                                                         (st[0].key, 1, "GND")]
+    s = {s.key: s for s in st}[f"V{k}"]
+    assert len(s.nodes) == 2 and s.plate_l[0] > 0
+    assert [n.sign for n in s.nodes] == [1, -1]  # In1 -> In3: ref -> rail in cavity 0, rail -> ref in cavity 1
+    assert [(n.key, n.cavity, n.net) for n in s.nodes] == [(s.key, 0, "GND"), (s.key, 1, "GND")]
     # the synthetic VDD plate has no antipad around the stitch: fallback r_antipad = r + 0.2 mm
-    assert st[0].plate_l == pytest.approx((_plate_l(R_BARREL + 0.2 * MM),), rel=1e-9)
+    assert s.plate_l == pytest.approx((_plate_l(R_BARREL + 0.2 * MM),), rel=1e-9)
 
 
 def test_stitch_plate_l_from_the_antipad():  # 0.8 mm square hole in the VDD plate around the stitch
     x, y, h, a, b = 0.01, 0.01, 0.4 * MM, 0.05, 0.04
     board = six_layer_gnd_vdd_gnd(stitch=[(x, y)], parts=PARTS)
-    rect = [(0, 0, x - h, b), (x + h, 0, a, b), (x - h, 0, x + h, y - h), (x - h, y + h, x + h, b)]
-    vdd = Zone("VDD", "In2.Cu", [[(x0, y0), (x1, y0), (x1, y1), (x0, y1)] for x0, y0, x1, y1 in rect])
+    vdd = Zone("VDD", "In2.Cu", fill_around(x - h, y - h, x + h, y + h, a, b))
     board = replace(board, zones=[vdd if z.net == "VDD" else z for z in board.zones])
     cav6, _ = find_cavities(board, "VDD", "GND")
     _, st, _ = find_ports(board, SPEC, cav6, [])
-    assert len(st) == 1 and st[0].plate_l == pytest.approx((_plate_l(h),), rel=1e-6)
+    k = next(i for i, v in enumerate(board.vias) if v.center == (x, y))
+    assert {s.key: s for s in st}[f"V{k}"].plate_l == pytest.approx((_plate_l(h),), rel=1e-6)
 
 
-def test_six_layer_decap_attaches_in_both_cavities():  # VDD via where VDD is far, GND via where GND In3 is far
-    board = six_layer_gnd_vdd_gnd(parts=[_decap("C1", 20, 20), *PARTS])
+@pytest.mark.parametrize("side", ["F.Cu", "B.Cu"])
+def test_six_layer_port_node_in_first_cavity_its_gnd_via_a_stitch(side):
+    """GND In1 / VDD In2 / GND In3. C1's current enters the planes in the cavity next to its side only: its VDD via
+    crosses In1/In2 (top) or In3/In2 (bottom) to VDD In2. Its GND via meets a GND plate first (In1 or In3), so it has no
+    port node; it joins In1 and In3, a stitch over both cavities like any GND through via."""
+    board = six_layer_gnd_vdd_gnd(parts=[_decap("C1", 20, 20, layer=side), *PARTS])
     ports, st, _ = _find(board)
-    c1 = ports[0]
-    assert [(n.key, n.net, n.cavity, n.sign) for n in c1.nodes] == [("V0", "VDD", 0, 1), ("V1", "GND", 1, 1)]
-    assert st == []  # C1's GND via joins In1 and In3, but it is the port's: no stitch
+    first = 0 if side == "F.Cu" else 1
+    assert [(n.key, n.net, n.cavity, n.sign) for n in ports[0].nodes] == [("V0", "VDD", first, 1)]
+    gnd = {s.key: s for s in st}["V1"]
+    assert [(n.key, n.net, n.cavity, n.sign) for n in gnd.nodes] == [("V1", "GND", 0, 1), ("V1", "GND", 1, -1)]
+    assert len(gnd.plate_l) == 1 and gnd.plate_l[0] > 0
+    assert "V0" not in {s.key for s in st}  # the VDD via meets one VDD plate
+
+
+def test_rail_via_port_node_above_stitch_below():  # GND In1 / VDD In2 / GND In3 / VDD In4: three cavities
+    board = six_layer_gnd_vdd_gnd(parts=[_decap("C1", 20, 20), *PARTS])
+    board = replace(board, zones=[*board.zones, Zone("VDD", "In4.Cu", board.zones[0].filled)])
+    cavities, _ = find_cavities(board, "VDD", "GND")
+    assert [(c.upper, c.lower) for c in cavities] == [("In1.Cu", "In2.Cu"), ("In2.Cu", "In3.Cu"), ("In3.Cu", "In4.Cu")]
+    ports, st, _ = find_ports(board, SPEC, cavities, ["C1"])
+    assert [(n.key, n.cavity, n.sign) for n in ports[0].nodes] == [("V0", 0, 1)]  # into VDD In2 only
+    by_key = {s.key: s for s in st}
+    # the VDD via goes on from In2 to In4: a stitch In2 -> In4 (rail -> ref in In2/In3, ref -> rail in In3/In4)
+    assert [(n.cavity, n.net, n.sign) for n in by_key["V0"].nodes] == [(1, "VDD", -1), (2, "VDD", 1)]
+    assert [(n.cavity, n.net, n.sign) for n in by_key["V1"].nodes] == [(0, "GND", 1), (1, "GND", -1)]
+    pairs = [(n.key, n.cavity) for p in ports for n in p.nodes] + [(n.key, n.cavity) for s in st for n in s.nodes]
+    assert len(pairs) == len(set(pairs))  # a via's port segment and its stitch segments never share a cavity
+
+
+def test_via_connected_to_its_plate_on_the_mounting_layer_enters_there():
+    """A VDD pour on F.Cu over GND In1 (cavity F.Cu/In1), cleared 1 mm around C1's GND pad. C1's VDD pad and via sit
+    in that pour: its current enters the F.Cu plate at the pad, so the VDD via has no port node in In1/In2; it is a
+    stitch F.Cu -> In2. The port's node is its GND via, crossing F.Cu/In1 from the rail plate's side to GND In1."""
+    board = plane_pair_board(a=0.05, b=0.04, d=0.2e-3, parts=[_decap("C1", 20, 20)])
+    pour = Zone("VDD", "F.Cu", fill_around(20 * MM, 19.5 * MM, 21 * MM, 20.5 * MM))
+    board = replace(board, zones=[*board.zones, pour])
+    spec = RailSpec("VDD", 1.0, "", [])
+    cavities, _ = find_cavities(board, "VDD", "GND")
+    assert [(c.upper, c.lower, c.rail_layer) for c in cavities] == [("F.Cu", "In1.Cu", "F.Cu"),
+                                                                    ("In1.Cu", "In2.Cu", "In2.Cu")]
+    ports, st, _ = find_ports(board, spec, cavities, ["C1"])
+    assert [(n.key, n.net, n.cavity, n.sign) for n in ports[0].nodes] == [("V1", "GND", 0, 1)]
+    assert [(s.key, [(n.cavity, n.sign) for n in s.nodes]) for s in st] == [("V0", [(0, -1), (1, 1)])]
 
 
 def test_port_outside_cavity_noted():  # decap and a load placed in the gap of the split GND (no overlap there)

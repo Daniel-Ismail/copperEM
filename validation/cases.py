@@ -382,6 +382,14 @@ def six_layer_gnd_vdd_gnd(a: float = 0.05, b: float = 0.04, d: float = 0.2e-3, e
     return replace(board, zones=zones, vias=[*board.vias, *sv], stackup=Stackup(st.copper, diels))
 
 
+def fill_around(x0: float, y0: float, x1: float, y1: float, a: float = 0.05, b: float = 0.04
+                ) -> list[list[tuple[float, float]]]:
+    """Filled rings covering the a x b rectangle at the origin except the hole [x0, x1] x [y0, y1] (fractured, as
+    KiCad fills: no hole ring), for a Zone's `filled`."""
+    rect = [(0.0, 0.0, x0, b), (x1, 0.0, a, b), (x0, 0.0, x1, y0), (x0, y1, x1, b)]
+    return [[(u0, v0), (u1, v0), (u1, v1), (u0, v1)] for u0, v0, u1, v1 in rect]
+
+
 def split_gnd_board(a: float = 0.05, b: float = 0.04, d: float = 0.2e-3, parts: list[dict] = ()) -> Board:
     """VDD over x in [0, a]; GND only under the left 30 % and the right 30 % of it (a 40 % gap between: two islands,
     60 % overlap); `parts` as plane_pair_board."""
