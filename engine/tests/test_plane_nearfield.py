@@ -1,6 +1,7 @@
 """Via near-field correction (spec §5.3): the lattice Green's function difference D(m, n) = G(0,0) - G(m,n) of the
-5-point Laplacian (unit link weight) and the per-cavity ΔL that replaces the lattice's near field of each via node by
-the analytic field of vias in a plate pair (self: its barrel radius; mutual: the true centre spacing).
+5-point Laplacian (unit link weight) and the per-cavity ΔL that replaces the lattice's near field of each via column
+(its current spread bilinearly over the 4 cell centres around the via, as PlaneSystem.b) by the analytic field of
+vias in a plate pair (self: its barrel radius; mutual: the exact two-cylinder spacing s_eff).
 
 Cavities are built directly (rectangles). Units: m; MM converts.
 """
@@ -9,10 +10,12 @@ from __future__ import annotations
 
 import math
 import time
+from dataclasses import replace
+from functools import cache
 
 import numpy as np
 import pytest
-from scipy.sparse.linalg import spsolve
+from scipy.sparse.linalg import splu
 from shapely.geometry import MultiPolygon, box
 
 from emsolver.constants import MU0
@@ -54,8 +57,34 @@ def system(vias, size_mm=20.0, h=1 * MM, d=D):
     return build_system([cav], [port(f"P{k}", v) for k, v in enumerate(vias)], [], h)
 
 
-def self_term(r, h=1 * MM, d=D):  # (µ0 d / 2π) ln(r_e / r)
+def self_term(r, h=1 * MM, d=D):  # (µ0 d / 2π) ln(r_e / r): a via at a cell centre
     return MU0 * d / (2 * math.pi) * math.log(RE_PER_H * h / r)
+
+
+def bilinear(xy, h=1 * MM) -> dict[tuple[int, int], float]:
+    """{(i, j): w} of the 4 cell centres around xy (m) on a grid anchored at 0 (the squares of system()), bilinear
+    weights; zero weights left out. Vias in these tests are away from the edges (no renormalisation)."""
+    u, v = xy[0] / h - 0.5, xy[1] / h - 0.5
+    i0, j0 = math.floor(u), math.floor(v)
+    tx, ty = u - i0, v - j0
+    return {(i0 + di, j0 + dj): wx * wy for di, wx in ((0, 1 - tx), (1, tx)) for dj, wy in ((0, 1 - ty), (1, ty))
+            if wx * wy > 1e-9}
+
+
+def lattice_part(p: ViaNode, q: ViaNode, h=1 * MM) -> float:  # Σ_a Σ_b w_pa w_qb D(Δ_ab) over their weighted cells
+    wq = bilinear(q.xy, h)
+    return sum(wa * wb * lattice_green(a[0] - b[0], a[1] - b[1]) for a, wa in bilinear(p.xy, h).items()
+               for b, wb in wq.items())
+
+
+def s_eff(s, rp, rq):  # exact two-cylinder spacing: (µ0 d / π) acosh(s / 2r) for an equal pair
+    return (s + math.sqrt(s * s - 4 * rp * rq)) / 2
+
+
+def correction(p: ViaNode, q: ViaNode, h=1 * MM, d=D) -> float:
+    """ΔL_pq = σ_p σ_q µ0 d [-(1/2π) ln(s / h) + Σ w w D - c0], s = r_p for one via (same key), else s_eff."""
+    s = p.r if p.key == q.key else s_eff(math.dist(p.xy, q.xy), p.r, q.r)
+    return p.sign * q.sign * MU0 * d * (-math.log(s / h) / (2 * math.pi) + lattice_part(p, q, h) - C0_LATTICE)
 
 
 # --- lattice Green's function -----------------------------------------------------------------------------------
@@ -85,8 +114,12 @@ def test_lattice_green_asymptote():  # |D(8, 0) - (ln r + γ + 1.5 ln 2) / 2π| 
 
 
 def test_equivalent_radius():  # self term (µ0 d / 2π) ln(r_e / r), r_e / h == exp(-γ) / (2 √2) (≈ 0.1985)
-    for h in (0.5 * MM, 1 * MM):
-        s = system([node("V0", 0, 7.31, 9.77)], h=h)
+    """At a cell centre a column is one lattice node and its self term is (µ0 d / 2π) ln(r_e / r). Off the centre the
+    column spreads over 4 nodes, whose lattice self is lower by µ0 d Σ w w D: the correction adds that back (at a
+    cell corner, 4 x 1/4: Σ w w D = (8 D(1,0) + 4 D(1,1)) / 16 = (2 + 4/π) / 16)."""
+    for h, centre in ((0.5 * MM, (7.25, 9.75)), (1 * MM, (7.5, 9.5))):
+        s = system([node("V0", 0, *centre)], h=h)
+        assert s.b.nnz == 1
         dl, notes = near_correction(s)
         assert notes == [] and dl.shape == (1, 1)
         assert dl[0, 0] == pytest.approx(self_term(R_VIA, h), rel=1e-9)
@@ -94,29 +127,44 @@ def test_equivalent_radius():  # self term (µ0 d / 2π) ln(r_e / r), r_e / h ==
         assert r_e / h == pytest.approx(math.exp(-GAMMA) / (2 * math.sqrt(2)), rel=1e-9)
         assert r_e / h == pytest.approx(0.1985, abs=1e-4)
 
+        off = node("V0", 0, 7.31, 9.77)
+        s = system([off], h=h)
+        assert s.b.nnz == 4
+        assert near_correction(s)[0][0, 0] == pytest.approx(self_term(R_VIA, h) + MU0 * D * lattice_part(off, off, h),
+                                                            rel=1e-9)
+    corner = system([node("V0", 0, 8.0, 10.0)])
+    assert corner.b.nnz == 4
+    assert near_correction(corner)[0][0, 0] == pytest.approx(self_term(R_VIA) + MU0 * D * (2 + 4 / math.pi) / 16,
+                                                             rel=1e-9)
 
-def test_two_vias_in_one_cell():  # ΔL_pq = (µ0 d / 2π) ln(r_e / s) with s the true spacing (0.6 mm in a 1 mm cell)
-    s = system([node("V0", 0, 10.2, 10.2), node("V1", 0, 10.8, 10.2)])
-    assert s.node_of[("V0", 0)] == s.node_of[("V1", 0)]
+
+def test_two_vias_in_one_cell():  # s = 0.6 mm in a 1 mm cell: s_eff, and each column's own 4 weighted cells
+    v0, v1 = node("V0", 0, 10.2, 10.2), node("V1", 0, 10.8, 10.2)
+    s = system([v0, v1])
+    assert s.node_of[("V0", 0)] == s.node_of[("V1", 0)]  # one nearest cell, two different spreads
+    assert s.b[:, [0]].nnz == s.b[:, [1]].nnz == 4 and (s.b[:, [0]] != s.b[:, [1]]).nnz > 0
     dl = near_correction(s)[0].toarray()
-    assert dl[0, 1] == dl[1, 0] == pytest.approx(MU0 * D / (2 * math.pi) * math.log(RE_PER_H * MM / (0.6 * MM)),
-                                                 rel=1e-9)
-    assert dl[0, 0] == dl[1, 1] == pytest.approx(self_term(R_VIA), rel=1e-9)
+    assert s_eff(0.6 * MM, R_VIA, R_VIA) == pytest.approx(0.5598076 * MM, rel=1e-6)
+    assert dl[0, 1] == dl[1, 0] == pytest.approx(correction(v0, v1), rel=1e-9)
+    assert dl[0, 0] == pytest.approx(correction(v0, v0), rel=1e-9)
+    assert dl[1, 1] == pytest.approx(dl[0, 0], rel=1e-12)  # mirror images about the cell's centre line
 
 
-def test_correction_value_and_via_sign():  # mutual: µ0 d [-(1/2π) ln(s/h) + D(Δ) - c0], times sign_p sign_q
-    """V1 is one cell right of V0 and 0.3 mm up (s = √(1.0² + 0.3²) mm, Δ = (1, 0)), V2 is at Δ = (1, 1) with the
-    opposite physical sign: its column carries -1 at its unknown, so its corrections to the others flip sign."""
-    vias = [node("V0", 0, 10.5, 10.5), node("V1", 0, 11.5, 10.8), node("V2", 0, 11.4, 11.2, sign=-1)]
+def test_correction_value_and_via_sign():  # σ_p σ_q µ0 d [-(1/2π) ln(s_eff / h) + Σ w w D - c0]
+    """V0 at a cell centre, V1 one cell right and 0.3 mm up (weights 0.7, 0.3 on two cells), V2 (r = 0.25 mm) near
+    Δ = (1, 1) with the opposite physical sign: its column carries -w at its unknowns, so its corrections to the
+    others flip sign. Unequal radii: s_eff = (s + √(s² - 4 r_p r_q)) / 2."""
+    vias = [node("V0", 0, 10.5, 10.5), node("V1", 0, 11.5, 10.8), node("V2", 0, 11.4, 11.6, r=0.25 * MM, sign=-1)]
     dl = near_correction(system(vias))[0].toarray()
-
-    def mutual(sx, sy, di, dj):
-        return MU0 * D * (-math.log(math.hypot(sx, sy)) / (2 * math.pi) + lattice_green(di, dj) - C0_LATTICE)
-
-    assert dl[0, 1] == pytest.approx(mutual(1.0, 0.3, 1, 0), rel=1e-9)
-    assert dl[0, 2] == pytest.approx(-mutual(0.9, 0.7, 1, 1), rel=1e-9)
-    assert dl[1, 2] == pytest.approx(-mutual(0.1, 0.4, 0, 1), rel=1e-9)
-    assert dl[2, 2] == pytest.approx(self_term(R_VIA), rel=1e-9)  # sign² = 1
+    s01 = math.hypot(1.0, 0.3) * MM
+    by_hand = MU0 * D * (-math.log(s_eff(s01, R_VIA, R_VIA) / MM) / (2 * math.pi) + 0.7 * lattice_green(1, 0)
+                         + 0.3 * lattice_green(1, 1) - C0_LATTICE)
+    assert dl[0, 1] == pytest.approx(by_hand, rel=1e-9)
+    for p in range(3):
+        for q in range(3):
+            assert dl[p, q] == pytest.approx(correction(vias[p], vias[q]), rel=1e-9)
+    assert dl[0, 2] == pytest.approx(-correction(vias[0], replace(vias[2], sign=1)), rel=1e-9)
+    assert dl[2, 2] == pytest.approx(correction(replace(vias[2], sign=1), replace(vias[2], sign=1)), rel=1e-9)
 
 
 def test_same_conductor_columns_share_the_self_term():
@@ -125,62 +173,89 @@ def test_same_conductor_columns_share_the_self_term():
     shape = box(0, 0, 20 * MM, 20 * MM)
     cavs = [cavity(shape), cavity(shape, 1, "In2.Cu", "In3.Cu", d=0.2e-3)]
     st = Stitch("V1", (node("V1", 0, 10.3, 10.3, sign=-1, net="GND"), node("V1", 1, 10.3, 10.3, net="GND")), (5e-12,))
-    s = build_system(cavs, [port("C1", node("V1", 0, 10.3, 10.3))], [st], 1 * MM)
+    v1 = node("V1", 0, 10.3, 10.3)
+    s = build_system(cavs, [port("C1", v1)], [st], 1 * MM)
     assert [(v.key, v.cavity) for v in s.vias] == [("V1", 0), ("V1", 0), ("V1", 1)]
     dl = near_correction(s)[0].toarray()
-    own = self_term(R_VIA)
+    own = correction(v1, v1)
     assert dl[0, 0] == pytest.approx(own, rel=1e-9) and dl[1, 1] == pytest.approx(own, rel=1e-9)
     assert dl[0, 1] == dl[1, 0] == pytest.approx(-own, rel=1e-9)
-    assert dl[2, 2] == pytest.approx(self_term(R_VIA, d=0.2e-3), rel=1e-9)  # scaled by its own cavity's d
+    assert dl[2, 2] == pytest.approx(correction(v1, v1, d=0.2e-3), rel=1e-9)  # scaled by its own cavity's d
     assert dl[0, 2] == dl[1, 2] == dl[2, 0] == dl[2, 1] == 0.0
 
 
 def test_pair_in_different_cavities_zero():  # two vias 0.4 mm apart in one cell, one per cavity: no correction
     shape = box(0, 0, 20 * MM, 20 * MM)
     cavs = [cavity(shape), cavity(shape, 1, "In2.Cu", "In3.Cu", d=0.2e-3)]
-    s = build_system(cavs, [port("C1", node("V0", 0, 10.3, 10.3)), port("C2", node("V1", 1, 10.7, 10.3))], [], 1 * MM)
+    v0, v1 = node("V0", 0, 10.3, 10.3), node("V1", 1, 10.7, 10.3)
+    s = build_system(cavs, [port("C1", v0), port("C2", v1)], [], 1 * MM)
     dl = near_correction(s)[0].toarray()
     assert dl[0, 1] == dl[1, 0] == 0.0
-    assert dl[0, 0] == pytest.approx(self_term(R_VIA), rel=1e-9)
-    assert dl[1, 1] == pytest.approx(self_term(R_VIA, d=0.2e-3), rel=1e-9)
+    assert dl[0, 0] == pytest.approx(correction(v0, v0), rel=1e-9)
+    assert dl[1, 1] == pytest.approx(correction(v1, v1, d=0.2e-3), rel=1e-9)
 
 
 def test_correction_zero_beyond_radius():
-    """Offsets from V0's cell: (3, 0) and (2, 2) are within 3 cells, (3, 1) (|Δ| = 3.16) is not; with radius_cells
-    = 4 it is. Within the radius the mutual correction is small next to the lattice term it corrects (ΔL -> 0 with
+    """The radius is on the true centre distance (s_pq <= radius_cells h). From V0 at a cell centre: V1 at 3 cells
+    and V2 at 2√2 are within 3 h, V3 (3.16 h) is not; with radius_cells = 4 it is. V4's nearest cell is 3 cells from
+    V0's but V4 is 3.45 h away: no correction. V6's nearest cell is (3, 2) cells from V5's but V6 is 2.46 h away:
+    corrected. Within the radius the mutual correction is small next to the lattice term it corrects (ΔL -> 0 with
     distance)."""
-    vias = [node("V0", 0, 5.5, 5.5), node("V1", 0, 8.5, 5.5), node("V2", 0, 7.5, 7.5), node("V3", 0, 8.5, 6.5)]
+    vias = [node("V0", 0, 5.5, 5.5), node("V1", 0, 8.5, 5.5), node("V2", 0, 7.5, 7.5), node("V3", 0, 8.5, 6.5),
+            node("V4", 0, 2.05, 5.5), node("V5", 0, 12.9, 12.9), node("V6", 0, 15.1, 14.0)]
     s = system(vias)
+    assert s.node_of[("V4", 0)] == s.node_index[0][5, 2]
+    assert (s.node_of[("V5", 0)], s.node_of[("V6", 0)]) == (s.node_index[0][12, 12], s.node_index[0][14, 15])
     dl = near_correction(s)[0].toarray()
-    assert dl[0, 3] == dl[3, 0] == 0.0
+    assert dl[0, 3] == dl[3, 0] == 0.0 and dl[0, 4] == dl[4, 0] == 0.0
     assert dl[0, 1] != 0.0 and dl[0, 2] != 0.0
+    assert dl[5, 6] == dl[6, 5] == pytest.approx(correction(vias[5], vias[6]), rel=1e-9)
     assert abs(dl[0, 1]) < 0.01 * MU0 * D * lattice_green(3, 0)
     assert abs(dl[0, 2]) < 0.01 * MU0 * D * lattice_green(2, 2)
     wide = near_correction(s, radius_cells=4.0)[0].toarray()
     assert wide[0, 3] != 0.0 and abs(wide[0, 3]) < 0.01 * MU0 * D * lattice_green(3, 1)
-    assert near_correction(s, radius_cells=0.5)[0].nnz == 4  # self terms only
+    assert wide[0, 4] == pytest.approx(correction(vias[0], vias[4]), rel=1e-9)
+    assert near_correction(s, radius_cells=0.5)[0].nnz == len(vias)  # self terms only
 
 
 def test_correction_symmetric():  # 60 vias at random positions and signs, several per cell: ΔL == ΔL^T exactly
     rng = np.random.default_rng(1)
-    xy = rng.uniform(1, 11, size=(60, 2))
+    xy: list[np.ndarray] = []
+    while len(xy) < 60:  # barrels may not overlap (s >= 2 r)
+        p = rng.uniform(1, 11, size=2)
+        if all(math.dist(p, q) > 2 * R_VIA / MM * 1.01 for q in xy):
+            xy.append(p)
     vias = [node(f"V{k}", 0, x, y, sign=int(rng.choice([-1, 1]))) for k, (x, y) in enumerate(xy)]
-    dl, notes = near_correction(system(vias, size_mm=12))
+    s = system(vias, size_mm=12)
+    assert len({s.node_of[(v.key, 0)] for v in vias}) < 60  # some share a nearest cell
+    dl, notes = near_correction(s)
     assert notes == [] and dl.shape == (60, 60)
     assert abs(dl - dl.T).max() == 0
     assert np.isfinite(dl.data).all()
 
 
+def test_overlapping_barrels_raise():
+    """Two vias (different keys) in one cavity closer than r_p + r_q are a board error: a clear ValueError naming
+    both. Columns of one via (same key) are one conductor and never raise; vias just apart are fine."""
+    for dx in (0.2, 0.3):  # overlapping; touching (within the guard's 1e-6)
+        s = system([node("V0", 0, 10.5, 10.5), node("V7", 0, 10.5 + dx, 10.5)])
+        with pytest.raises(ValueError, match=r"V0.*V7.*overlap"):
+            near_correction(s)
+    apart = system([node("V0", 0, 10.5, 10.5), node("V7", 0, 10.5 + 0.3 * (1 + 2e-6), 10.5)])
+    assert np.isfinite(near_correction(apart)[0].data).all()
+
+
 def test_large_plated_hole_clamped():
     """An M3 hole (r = 1.6 mm) at h = 1 mm is larger than r_e = 0.1985 mm: its self term is clamped at 0 with one
-    note, though it is a port node and a stitch node in cavity 0 and a stitch node in cavity 1. A 0.6 mm hole at
-    h = 4 mm (r_e = 0.79 mm) is not clamped; a 0.15 mm via is never."""
+    note, though it is a port node and a stitch node in cavity 0 and a stitch node in cavity 1 (at a cell corner its
+    4-cell spread adds 0.2 µ0 d, still < 0 before the clamp). A 0.6 mm hole at h = 4 mm (r_e = 0.79 mm) is not
+    clamped; a 0.15 mm via is never."""
     shape = box(0, 0, 40 * MM, 40 * MM)
     cavs = [cavity(shape), cavity(shape, 1, "In2.Cu", "In3.Cu")]
     hole = "HJ1.1"
     st = Stitch(hole, (node(hole, 0, 10, 10, r=1.6 * MM), node(hole, 1, 10, 10, r=1.6 * MM)), (5e-12,))
-    s = build_system(cavs, [port("J1", node(hole, 0, 10, 10, r=1.6 * MM)), port("C1", node("V0", 0, 12.5, 10))], [st],
-                     1 * MM)
+    s = build_system(cavs, [port("J1", node(hole, 0, 10, 10, r=1.6 * MM)), port("C1", node("V0", 0, 12.5, 10.5))],
+                     [st], 1 * MM)
     dl, notes = near_correction(s)
     dl = dl.toarray()
     holes = [k for k, v in enumerate(s.vias) if v.key == hole]
@@ -191,7 +266,7 @@ def test_large_plated_hole_clamped():
                                         "radius: near-field self term clamped at 0")]
     assert notes[0].severity == UNVALIDATED
 
-    s4 = system([node(hole, 0, 20, 20, r=0.6 * MM)], size_mm=40, h=4 * MM)
+    s4 = system([node(hole, 0, 18, 18, r=0.6 * MM)], size_mm=40, h=4 * MM)  # (18, 18) mm: a cell centre at h = 4 mm
     dl4, notes4 = near_correction(s4)
     assert notes4 == [] and dl4[0, 0] == pytest.approx(self_term(0.6 * MM, 4 * MM), rel=1e-9) and dl4[0, 0] > 0
 
@@ -215,29 +290,69 @@ def test_ten_thousand_vias_sparse_and_fast():  # 10 000 vias at 0.8 x 1 mm pitch
 
 # --- end to end: lattice + correction vs the exact two-cylinder form ----------------------------------------------
 
+S_PAIR = 1 * MM  # loop via spacing: h = 2 s is then 2 mm; r = s / (s/r)
+N_FREE = 6  # placements per case at random sub-cell positions and directions
+N_SHARED = 6  # more with both vias in one cell, for h >= s
 
-@pytest.mark.parametrize("h_mm", [1.0, 2.0])
-@pytest.mark.parametrize("a_mm, b_mm, signs", [
-    ((30.5, 30.5), (32.5, 30.5), (1, 1)),  # cell centres: Δ = (2, 0) at h = 1 mm, (1, 0) at 2 mm
-    # off the lattice at 30°: Δ = (1, 1) at h = 1 mm, one cell at 2 mm
-    ((30.15, 30.35), (30.15 + 2 * math.cos(math.pi / 6), 30.35 + 2 * math.sin(math.pi / 6)), (1, -1)),
-])
-def test_two_via_loop_inductance(h_mm, a_mm, b_mm, signs):
-    """60 x 60 mm pair, d = 0.1 mm, r = 0.15 mm, s = 2 mm (within radius_cells h, so the pair is corrected), edges
-    far away: the static loop inductance from the lattice (µ0 d K⁺ at the via columns, V = K⁺ I with one unknown
-    grounded) plus the near-field correction is (µ0 d / π) acosh(s / 2r) within 3 %. The loop current is +1 A up one
-    via and down the other at node level, so with the second via's sign -1 its column current is +1 too."""
-    h = h_mm * MM
-    s = system([node("V0", 0, *a_mm, sign=signs[0]), node("V1", 0, *b_mm, sign=signs[1])], size_mm=60, h=h)
-    i_col = np.array([1.0, -1.0 * signs[0] * signs[1]])
-    inj = s.b @ i_col  # +1 and -1 at the two unknowns (0 where both vias share a cell)
-    assert inj.sum() == 0 and abs(inj).sum() in (0.0, 2.0)
-    k = s.k_geom.tocsc()
-    v = np.zeros(k.shape[0])
-    v[1:] = spsolve(k[1:, 1:], inj[1:])  # unknown 0 (a corner, far from the vias) grounded
-    lattice = MU0 * D * (i_col @ (s.b.T @ v))
-    dl, _ = near_correction(s)
-    loop = lattice + i_col @ (dl @ i_col)
-    sep = math.dist(a_mm, b_mm) * MM
-    assert sep == pytest.approx(2 * MM, rel=1e-12)
-    assert loop == pytest.approx(MU0 * D / math.pi * math.acosh(sep / (2 * R_VIA)), rel=0.03)
+
+@cache
+def _grounded_lu(h: float):
+    """splu of the 60 x 60 mm square's k_geom at cell size h, unknown 0 (a corner, far from the vias) grounded. The
+    vias do not change K (no antipads here), so every placement at this h shares it."""
+    return splu(system([], size_mm=60, h=h).k_geom.tocsc()[1:, 1:])
+
+
+def _placements(h: float, rng: np.random.Generator) -> list[tuple[np.ndarray, np.ndarray, tuple[int, int]]]:
+    """(a, b, signs), a and b in mm: via 0 at a random point of the cell at the plate centre, via 1 at S_PAIR from it
+    in a random direction, random physical signs; for h >= s, N_SHARED more with both vias in that one cell."""
+    origin = math.floor(30 * MM / h) * h
+    out = []
+    for shared in [False] * N_FREE + [True] * (N_SHARED if h >= S_PAIR else 0):
+        while True:
+            a = origin + rng.uniform(0, h, 2)
+            t = rng.uniform(0, 2 * math.pi)
+            b = a + S_PAIR * np.array([math.cos(t), math.sin(t)])
+            if not shared or (np.floor((b - origin) / h) == 0).all():
+                break
+        out.append((a / MM, b / MM, (int(rng.choice([-1, 1])), int(rng.choice([-1, 1])))))
+    return out
+
+
+def loop_errors(s_over_r: float, h_over_s: float) -> list[float]:
+    """Relative error of the static loop inductance (lattice µ0 d bᵀ K⁺ b plus ΔL, at the via columns) against
+    (µ0 d / π) acosh(s / 2r) for each placement of _placements (seeded per case). The loop current is +1 A up one
+    via and down the other at node level: column currents (1, -σ0 σ1)."""
+    h, r = h_over_s * S_PAIR, S_PAIR / s_over_r
+    lu = _grounded_lu(h)
+    exact = MU0 * D / math.pi * math.acosh(s_over_r / 2)
+    errors = []
+    for a, b, (s0, s1) in _placements(h, np.random.default_rng([round(10 * s_over_r), round(100 * h_over_s)])):
+        s = system([node("V0", 0, *a, r=r, sign=s0), node("V1", 0, *b, r=r, sign=s1)], size_mm=60, h=h)
+        i_col = np.array([1.0, -s0 * s1])
+        inj = s.b @ i_col  # +w and -w over the two vias' cells
+        assert abs(inj.sum()) < 1e-12 and abs(inj).sum() <= 2 + 1e-12
+        v = np.zeros(len(inj))
+        v[1:] = lu.solve(inj[1:])
+        dl, _ = near_correction(s)
+        loop = MU0 * D * (inj @ v) + i_col @ (dl @ i_col)
+        errors.append(loop / exact - 1)
+    return errors
+
+
+_BEYOND_RADIUS = pytest.mark.xfail(strict=True, reason=(
+    "h = s/4: the pair is 4 cells apart, beyond radius_cells = 3, so s_eff is not applied and the lattice's thin-wire "
+    "mutual stands: + (ln(s/r) / acosh(s/2r) - 1) = +32 % at s/r = 2.5, +2.7 % at 5; h = 0.63 r and 1.25 r there, "
+    "below the h floor of 5 r (h/2: 2.5 r)"))
+LOOP_CASES = [pytest.param(sr, hs, marks=_BEYOND_RADIUS) if hs == 0.25 and sr <= 5 else (sr, hs)
+              for sr in (2.5, 5, 10, 30) for hs in (0.25, 0.5, 1.0, 2.0)]
+
+
+@pytest.mark.parametrize("s_over_r, h_over_s", LOOP_CASES)
+def test_two_via_loop_inductance(s_over_r, h_over_s):
+    """60 x 60 mm pair, d = 0.1 mm, s = 1 mm, h in (s/4, s/2, s, 2s), vias at random sub-cell positions (both in one
+    cell among them when h >= s), edges far away: the loop inductance is (µ0 d / π) acosh(s / 2r) within 3 %. Within
+    radius_cells the exact pair mutual makes it exact up to the plate edges; at h = s/4 the pair is beyond the radius
+    and the lattice's own mutual of the two bilinear spreads stands (true positions to O(h² / s²), but thin-wire)."""
+    errors = loop_errors(s_over_r, h_over_s)
+    assert len(errors) == N_FREE + (N_SHARED if h_over_s >= 1 else 0)
+    assert max(abs(e) for e in errors) < 0.03, errors

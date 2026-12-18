@@ -189,9 +189,12 @@ def test_incidence_and_stitch_coupling():
     assert u[("V0", 0)] == s.node_index[0][2, 2] and u[("V1", 0)] == s.node_index[0][2, 7]
     assert u[("V9", 1)] == s.node_index[1][6, 5] and u[("V8", 2)] == s.node_index[2][8, 8]
     b = s.b.toarray()
-    assert b.shape == (s.offsets[-1], 8) and (np.abs(b).sum(axis=0) == 1).all()
+    assert b.shape == (s.offsets[-1], 8)
+    assert b.sum(axis=0) == pytest.approx([1, 1, 1, 1, -1, 1, -1, 1], abs=1e-12)  # each column sums to its sign
+    assert list(np.diff(s.b.tocsc().indptr)) == [4, 4, 4, 4, 4, 1, 1, 1]  # bilinear; V8 on a cell centre
     rows = [u[(v.key, v.cavity)] for v in s.vias]
-    assert [b[r, j] for j, r in enumerate(rows)] == [1, 1, 1, 1, -1, 1, -1, 1]
+    assert all(abs(b[r, j]) == np.abs(b[:, j]).max() for j, r in enumerate(rows))  # node_of: the nearest cell
+    assert np.array_equal(b[:, 0], b[:, 2])  # two ports on one (via, cavity): one spread
     expected = np.zeros((s.offsets[-1],) * 2)
     for st in (s2, s3):
         at = [u[(n.key, n.cavity)] for n in st.nodes]
@@ -199,6 +202,65 @@ def test_incidence_and_stitch_coupling():
         expected[np.ix_(at, at)] += np.outer(sign, sign) / sum(st.plate_l)
     assert np.array_equal(s.couplings.toarray(), expected)
     assert s.couplings.nnz == 4 + 9 and s.notes == []
+
+
+def _bilinear(x, y, h):  # {(i, j): w} of the 4 cell centres around (x, y) on a grid anchored at 0 (zero w left out)
+    u, v = x / h - 0.5, y / h - 0.5
+    i0, j0 = math.floor(u), math.floor(v)
+    tx, ty = u - i0, v - j0
+    return {(i0 + di, j0 + dj): wx * wy for di, wx in ((0, 1 - tx), (1, tx)) for dj, wy in ((0, 1 - ty), (1, ty))
+            if wx * wy > 1e-9}
+
+
+def _column(s, j, k=0):  # {(i, j): value} of column j of b on cavity k's cells
+    col = s.b.tocsc()[:, [j]]
+    jj, ii = np.nonzero(s.node_index[k] >= 0)
+    cell = {int(s.node_index[k][a, c]): (int(c), int(a)) for a, c in zip(jj, ii)}
+    return {cell[int(r)]: float(v) for r, v in zip(col.indices, col.data)}
+
+
+def test_bilinear_via_incidence():
+    """Each column of b spreads its via's sign over the 4 cell centres around the via's true position, standard
+    bilinear weights: they sum to the sign, at most 4 nonzeros, and (in the interior) their centroid is the via. A
+    via on a cell centre takes one cell, on a face between two centres two. node_of stays the nearest cell."""
+    rng = np.random.default_rng(3)
+    xy = rng.uniform(2, 18, size=(200, 2))
+    vias = [node(f"V{k}", 0, x, y, sign=int(rng.choice([-1, 1]))) for k, (x, y) in enumerate(xy)]
+    vias += [node("C", 0, 7.5, 9.5), node("F", 0, 7.0, 9.5, sign=-1)]  # a cell centre; the face between two
+    h = 1 * MM
+    s = build_system([cavity(box(0, 0, 20 * MM, 20 * MM))], [port(f"P{k}", v) for k, v in enumerate(vias)], [], h)
+    b = s.b.tocsc()
+    assert (np.diff(b.indptr) <= 4).all() and b.shape[1] == len(vias)
+    assert b.sum(axis=0).A1 == pytest.approx([v.sign for v in vias], abs=1e-12)
+    xc, yc = s.grids[0].centers()
+    for j, v in enumerate(vias):
+        col = _column(s, j)
+        assert all(np.sign(w) == v.sign for w in col.values())
+        assert col == pytest.approx({c: v.sign * w for c, w in _bilinear(*v.xy, h).items()}, abs=1e-12)
+        centroid = sum(abs(w) * np.array([xc[i], yc[jj]]) for (i, jj), w in col.items())
+        assert centroid == pytest.approx(v.xy, abs=1e-12)
+        i, jj = math.floor(v.xy[0] / h), math.floor(v.xy[1] / h)
+        assert s.node_of[(v.key, 0)] == s.node_index[0][jj, i]
+    assert _column(s, len(vias) - 2) == {(7, 9): 1.0}
+    assert _column(s, len(vias) - 1) == pytest.approx({(6, 9): -0.5, (7, 9): -0.5}, abs=1e-12)
+    assert s.notes == []
+
+
+def test_via_near_plane_edge_renormalised():
+    """h = 1 mm on a 20 x 20 mm plane with a 3 x 3 mm split on grid lines (8..11 mm). A via 0.3 mm inside the left
+    edge has two of its 4 cell centres off the grid: its weights are renormalised over the two that are unknowns. A
+    via 0.3 mm from the split has two of its 4 in the split (no unknown): renormalised the same way. Both lie on
+    copper: no note."""
+    shape = box(0, 0, 20 * MM, 20 * MM).difference(box(8 * MM, 8 * MM, 11 * MM, 11 * MM))
+    s = build_system([cavity(shape)], [port("C1", node("V0", 0, 0.3, 7.8)), port("C2", node("V1", 0, 7.7, 9.4))],
+                     [], 1 * MM)
+    assert (s.node_index[0][8:11, 8:11] < 0).all() and s.node_index[0][7, 0] >= 0
+    # V0: x-weights 0.2 (column -1, off the grid) and 0.8 (column 0); y-weights 0.7 (row 7) and 0.3 (row 8)
+    assert _column(s, 0) == pytest.approx({(0, 7): 0.7, (0, 8): 0.3}, abs=1e-12)
+    # V1: x 0.8 (column 7), 0.2 (column 8: the split); y 0.1 (row 8), 0.9 (row 9) -> 0.08, 0.72 renormalised
+    assert _column(s, 1) == pytest.approx({(7, 8): 0.1, (7, 9): 0.9}, abs=1e-12)
+    assert s.b.sum(axis=0).A1 == pytest.approx([1, 1], abs=1e-12)
+    assert s.node_of == {("V0", 0): s.node_index[0][7, 0], ("V1", 0): s.node_index[0][9, 7]} and s.notes == []
 
 
 def _plate_l(r_antipad):  # a barrel through a 35 um plate in an antipad of radius r_antipad
@@ -292,6 +354,8 @@ def test_via_outside_overlap_attached_at_nearest_copper_or_dropped():
     assert s.node_of == {("V0", 0): s.node_index[0][10, 18]}  # cell centre (18.5, 10.5) mm
     assert [(v.key, v.cavity) for v in s.vias] == [("V0", 0)] and list(s.port_of) == [0]
     assert s.b.shape == (s.offsets[-1], 1) and s.couplings.nnz == 0
+    # none of the 4 cell centres around it has an unknown: the single snapped cell
+    assert s.b.nnz == 1 and s.b[s.node_index[0][10, 18], 0] == 1.0
     assert "via V0 lies outside the In1.Cu/In2.Cu plane overlap: attached at the nearest copper" in s.notes
     dropped = [n for n in s.notes if "V7" in n]
     assert len(dropped) == 2 and all("not attached" in n for n in dropped)
@@ -338,7 +402,7 @@ def test_ten_thousand_stitching_vias_sparse():  # 100 x 80 mm, 10 000 stitches: 
     elapsed = time.perf_counter() - t0
     assert s.couplings.nnz <= 4 * 10_000
     assert elapsed < 5.0
-    assert len(s.vias) == 20_000 and s.b.nnz == 20_000 and s.notes == []
+    assert len(s.vias) == 20_000 and s.b.nnz <= 4 * 20_000 and s.notes == []
     assert cavity_area(s, 0) == pytest.approx(100 * MM * 80 * MM, rel=1e-9)  # every antipad filled back
     c = s.couplings
     assert abs(c - c.T).max() == 0

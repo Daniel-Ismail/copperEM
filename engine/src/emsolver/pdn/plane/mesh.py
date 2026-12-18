@@ -21,26 +21,37 @@ the material factors per cavity (cavity_of) applied by the caller, and the via n
 - k_geom: for each pair of neighbouring unknowns of one cavity, w_ab = copper length of their shared face / h
   (LayerGrid.fx, fy: cut-cell finite volumes, exact for a strip at any angle), assembled as the Laplacian
   sum w_ab (e_a - e_b)(e_a - e_b)^T; no link between cavities. Its null space is the constant per island.
-- b (N x V): column j is vias[j], +vias[j].sign at its unknown node_of[(key, cavity)] (ViaNode.sign: physical).
+- b (N x V): column j is vias[j]'s current, vias[j].sign (ViaNode.sign: physical) spread bilinearly over the
+  unknowns of the 4 cell centres around the via's true centre (Node placement): up to 4 nonzeros per column, of the
+  sign of vias[j] and summing to it.
 - couplings: a stitch carries one current I_k per run k (Stitch.run: the via between consecutive plates of its own
   net that it is connected to), through that run's nodes in series: s_k^T V = -j w L_k I_k, s_k the signs of run k's
   nodes, L_k the sum of Stitch.plate_l between consecutive nodes of run k, and s_c I_k enters at node c. Each run adds
-  s_k s_k^T / L_k on its nodes' unknowns (positive semidefinite, rank 1; nothing dense, so thousands of stitches stay
-  sparse). It ties the via's own-net plates at the via, never two plates of the other net. plate_l entries between
-  two runs (the connected plate's segment) are in no L_k. A run with fewer than two attached nodes (one cavity there,
-  or a node left out below) relates no two cavity voltages and adds nothing: a one-node term would put L_k across
-  that cavity, rail plate to reference plate, a connection the via does not make. Stitch.run () is one run (a
-  stitch tied to two plates: s s^T / sum(plate_l)).
+  s_k s_k^T / L_k on its nodes' unknowns, one per node: node_of, the nearest cell, not b's bilinear spread (positive
+  semidefinite, rank 1; nothing dense, so thousands of stitches stay sparse). It ties the via's own-net plates at the
+  via, never two plates of the other net. plate_l entries between two runs (the connected plate's segment) are in no
+  L_k. A run with fewer than two attached nodes (one cavity there, or a node left out below) relates no two cavity
+  voltages and adds nothing: a one-node term would put L_k across that cavity, rail plate to reference plate, a
+  connection the via does not make. Stitch.run () is one run (a stitch tied to two plates: s s^T / sum(plate_l)).
 - vias: every attached via node, the ports' first (port order, Port.nodes order), then the stitches'; port_of[j] is
   the index in `ports` of column j's port, -1 for a stitch node. port_plate_l[j] is Port.plate_l of a port node (its
   barrel through the near plate, in series with its branch), 0 for a stitch node.
-- node_of: (via key, cavity index) -> unknown. (key, cavity) names one node (ports.py), shared by every column on it
-  (two ports listing one via node share its unknown, each with its own column).
+- node_of: (via key, cavity index) -> the unknown of the via's nearest cell (Node placement), for anything that needs
+  one unknown per node (the couplings); b spreads the node over up to 4. (key, cavity) names one node (ports.py),
+  shared by every column on it (two ports listing one via node share its unknown and its spread, each with its own
+  column).
 
-Node placement. A via node maps to the cell containing its centre. Where that cell has no unknown (no copper after the
-antipad fill-back: a via in a notch at the plate edge, or in a split), it maps to the nearest cell with one whose
-centre is within SNAP_CELLS * h of the via, with an UNVALIDATED note; with none that near it is left out (no column,
-no node_of entry, its stitch run coupled over the run's other nodes), with an UNVALIDATED note naming it.
+Node placement. node_of: a via node maps to the cell containing its centre. Where that cell has no unknown (no copper
+after the antipad fill-back: a via in a notch at the plate edge, or in a split), it maps to the nearest cell with one
+whose centre is within SNAP_CELLS * h of the via, with an UNVALIDATED note; with none that near it is left out (no
+column, no node_of entry, its stitch run coupled over the run's other nodes), with an UNVALIDATED note naming it.
+b: an attached node's current is spread over the 4 cell centres around its true centre with the standard bilinear
+weights ((1 - tx)(1 - ty), tx (1 - ty), (1 - tx) ty, tx ty; tx, ty its offset from the lower-left of those centres, in
+cells), so the lattice sees the via at its true position, not at a cell centre: the weights' centroid is the via, and
+away from it the lattice field matches a source there to O(h^2 / s^2) (nearfield.py corrects the near field). Weights
+below W_MIN are dropped (a via on a cell centre or face takes 1 or 2 cells). Those of the 4 cells that are no unknown
+of the cavity (off the grid, no copper: next to a plate edge or a split) are left out and the rest renormalised to
+sum to 1. With none of the 4 an unknown, the column is the single cell node_of (weight 1).
 
 auto_h (§5.2): the smallest of lambda / 20 in the dielectric at the top frequency (the cavity of highest eps_r), the
 narrowest neck / 3 and H_MAX (1 mm: a plain plane at 1 GHz would otherwise get ~7 mm cells), then floored at 5 x the
@@ -73,6 +84,7 @@ from .ports import Port, Stitch, ViaNode
 SUB = 16  # scanlines per cell row: partial-row coverage quantised to 1/16 (planes have no thin features)
 ANTIPAD_MAX_AREA = 4e-6  # m^2: a hole around an attached via below this is its antipad (filled back); above, a split
 SNAP_CELLS = 1.5  # a via over no copper attaches to the nearest copper cell centre within this many cells
+W_MIN = 1e-9  # bilinear weights below this are dropped (rounding: a via on a cell centre takes one cell, not 4)
 H_FLOOR_RADII = 5.0  # h >= this x the largest via radius up to H_FLOOR_R_MAX (near-field self terms >= 0, §5.2)
 H_FLOOR_R_MAX = 0.5e-3  # m: vias up to this radius set the floor; larger plated holes (mounting holes) do not
 H_MAX = 1e-3  # m: the largest auto_h cell (before the floor)
@@ -94,11 +106,11 @@ class PlaneSystem:
     c_geom: np.ndarray  # (N,) coverage h^2 / d (multiply by eps0 eps_r (1 - j tan_d) of its cavity)
     k_geom: sp.csr_matrix  # (N, N) Laplacian of face_len / h links per cavity (divide by Z' of its cavity)
     couplings: sp.csr_matrix  # (N, N) sum over stitch runs of s s^T / L_run (multiply by 1 / (j w))
-    node_of: dict[tuple[str, int], int]  # (via key, cavity index) -> unknown
+    node_of: dict[tuple[str, int], int]  # (via key, cavity index) -> unknown of its nearest cell (b: up to 4)
     vias: list[ViaNode]  # every attached via node: ports first (port order), then stitches
     port_of: np.ndarray  # (V,) index in `ports` of each column's port, -1 for a stitch node
     port_plate_l: np.ndarray  # (V,) Port.plate_l of each port node, H; 0 for a stitch node
-    b: sp.csr_matrix  # (N, V) incidence: column j has vias[j].sign at node_of[(key, cavity)]
+    b: sp.csr_matrix  # (N, V) incidence: column j spreads vias[j].sign bilinearly over <= 4 unknowns
     notes: list[Note]  # vias attached at the nearest copper or left out
 
 
@@ -171,6 +183,26 @@ def _place(g: LayerGrid, idx: np.ndarray, xy: np.ndarray) -> tuple[np.ndarray, n
     return out, moved
 
 
+def _bilinear(g: LayerGrid, idx: np.ndarray, xy: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """(n, 4) unknowns and weights of each point spread bilinearly over the 4 cell centres around it, renormalised
+    over those that are unknowns (module docstring); unknown -1 where the weight is 0 (a row of none: all)."""
+    u = (xy[:, 0] - g.x0) / g.h - 0.5
+    v = (xy[:, 1] - g.y0) / g.h - 0.5
+    i0, j0 = np.floor(u).astype(np.int64), np.floor(v).astype(np.int64)
+    tx, ty = (u - i0)[:, None], (v - j0)[:, None]
+    di, dj = np.array([0, 1, 0, 1]), np.array([0, 0, 1, 1])
+    ii, jj = i0[:, None] + di, j0[:, None] + dj
+    w = np.where(di == 1, tx, 1 - tx) * np.where(dj == 1, ty, 1 - ty)
+    inside = (ii >= 0) & (ii < g.nx) & (jj >= 0) & (jj < g.ny)
+    unk = np.full(ii.shape, -1, dtype=np.int64)
+    unk[inside] = idx[jj[inside], ii[inside]]
+    w[(unk < 0) | (w < W_MIN)] = 0.0
+    total = w.sum(axis=1, keepdims=True)
+    np.divide(w, total, out=w, where=total > 0)
+    unk[w == 0] = -1
+    return unk, w
+
+
 def build_system(cavities: list[Cavity], ports: list[Port], stitches: list[Stitch], h: float) -> PlaneSystem:
     """The coupled sparse system of `cavities` (find_cavities) at cell size h (m), with the via nodes of `ports` and
     `stitches` (find_ports) attached (module docstring). Cavity.index must be the cavity's position in `cavities`,
@@ -225,16 +257,21 @@ def build_system(cavities: list[Cavity], ports: list[Port], stitches: list[Stitc
     k_geom = sp.csr_matrix((np.concatenate(kw), (np.concatenate(ka), np.concatenate(kb))), shape=(n_unk, n_unk))
 
     node_of: dict[tuple[str, int], int] = {}
+    spread: dict[tuple[str, int], tuple[np.ndarray, np.ndarray]] = {}  # (key, cavity) -> b's unknowns and weights
     notes: list[Note] = []
     for k, (c, g, idx) in enumerate(zip(cavities, grids, node_index)):
         keys = list(at[k])
         if not keys:
             continue
-        unk, moved = _place(g, idx, np.array([at[k][key] for key in keys], dtype=float))
+        xy = np.array([at[k][key] for key in keys], dtype=float)
+        unk, moved = _place(g, idx, xy)
+        cells, weights = _bilinear(g, idx, xy)
         pair = f"{c.upper}/{c.lower}"
-        for key, u, mv in zip(keys, unk, moved):
+        for key, u, mv, cu, cw in zip(keys, unk, moved, cells, weights):
             if u >= 0:
                 node_of[(key, c.index)] = int(u)
+                on = cw > 0
+                spread[(key, c.index)] = (cu[on], cw[on]) if on.any() else (np.array([u]), np.ones(1))
                 if mv:
                     notes.append(Note(f"via {key} lies outside the {pair} plane overlap: attached at the nearest "
                                       "copper", UNVALIDATED))
@@ -244,8 +281,10 @@ def build_system(cavities: list[Cavity], ports: list[Port], stitches: list[Stitc
                                   UNVALIDATED))
 
     kept = [(n, pi, lp) for n, pi, lp in cols if (n.key, n.cavity) in node_of]
-    rows = np.array([node_of[(n.key, n.cavity)] for n, _, _ in kept], dtype=np.int64)
-    b = sp.csr_matrix((np.array([n.sign for n, _, _ in kept], dtype=np.float64), (rows, np.arange(len(kept)))),
+    on = [spread[(n.key, n.cavity)] for n, _, _ in kept]
+    rows = np.concatenate([u for u, _ in on] or [np.zeros(0, dtype=np.int64)])
+    vals = np.concatenate([n.sign * w for (n, _, _), (_, w) in zip(kept, on)] or [np.zeros(0)])
+    b = sp.csr_matrix((vals, (rows, np.repeat(np.arange(len(kept)), [len(u) for u, _ in on]))),
                       shape=(n_unk, len(kept)))
 
     ca, cb, cw = [], [], []
