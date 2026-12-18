@@ -1,7 +1,9 @@
 """Via near-field correction (spec §5.3): the lattice Green's function difference D(m, n) = G(0,0) - G(m,n) of the
 5-point Laplacian (unit link weight) and the per-cavity ΔL that replaces the lattice's near field of each via column
 (its current spread bilinearly over the 4 cell centres around the via, as PlaneSystem.b) by the analytic field of
-vias in a plate pair (self: its barrel radius; mutual: the exact two-cylinder spacing s_eff).
+vias in a plate pair (self: its barrel radius; mutual: the centre spacing s), and the proximity term that turns the
+mutual of every close pair of two vias into the exact two-cylinder one (spacing s_eff), at any distance from the
+lattice correction's radius.
 
 Cavities are built directly (rectangles). Units: m; MM converts.
 """
@@ -81,10 +83,28 @@ def s_eff(s, rp, rq):  # exact two-cylinder spacing: (µ0 d / π) acosh(s / 2r) 
     return (s + math.sqrt(s * s - 4 * rp * rq)) / 2
 
 
-def correction(p: ViaNode, q: ViaNode, h=1 * MM, d=D) -> float:
-    """ΔL_pq = σ_p σ_q µ0 d [-(1/2π) ln(s / h) + Σ w w D - c0], s = r_p for one via (same key), else s_eff."""
-    s = p.r if p.key == q.key else s_eff(math.dist(p.xy, q.xy), p.r, q.r)
+def close(p: ViaNode, q: ViaNode) -> bool:  # two vias (different keys) with s <= 20 √(r_p r_q), to 1e-9 relative
+    return p.key != q.key and math.dist(p.xy, q.xy) <= 20 * math.sqrt(p.r * q.r) * (1 + 1e-9)
+
+
+def proximity(p: ViaNode, q: ViaNode, d=D) -> float:
+    """-σ_p σ_q (µ0 d / 2π) ln(s_eff / s) for a close pair (close()), else 0: at any distance from the radius."""
+    if not close(p, q):
+        return 0.0
+    s = math.dist(p.xy, q.xy)
+    return -p.sign * q.sign * MU0 * d / (2 * math.pi) * math.log(s_eff(s, p.r, q.r) / s)
+
+
+def lattice_correction(p: ViaNode, q: ViaNode, h=1 * MM, d=D) -> float:
+    """σ_p σ_q µ0 d [-(1/2π) ln(s / h) + Σ w w D - c0], s = r_p for one via (same key), else the centre spacing."""
+    s = p.r if p.key == q.key else math.dist(p.xy, q.xy)
     return p.sign * q.sign * MU0 * d * (-math.log(s / h) / (2 * math.pi) + lattice_part(p, q, h) - C0_LATTICE)
+
+
+def correction(p: ViaNode, q: ViaNode, h=1 * MM, d=D) -> float:
+    """ΔL_pq of a pair within radius_cells: the lattice correction plus the proximity term (once), so a close pair
+    of two vias gets σ_p σ_q µ0 d [-(1/2π) ln(s_eff / h) + Σ w w D - c0]."""
+    return lattice_correction(p, q, h, d) + proximity(p, q, d)
 
 
 # --- lattice Green's function -----------------------------------------------------------------------------------
@@ -106,8 +126,8 @@ def test_lattice_green_asymptote():  # |D(8, 0) - (ln r + γ + 1.5 ln 2) / 2π| 
     assert abs(lattice_green(8, 0) - asymptote(8)) < 1e-3
     assert abs(lattice_green(8, 0) - asymptote(8)) < abs(lattice_green(4, 0) - asymptote(4))  # converges
     assert abs(lattice_green(8, 8) - asymptote(math.hypot(8, 8))) < 1e-3  # still the exact table
-    assert lattice_green(9, 0) == pytest.approx(asymptote(9), rel=1e-12)
-    assert lattice_green(3, -12) == pytest.approx(asymptote(math.hypot(3, 12)), rel=1e-12)
+    assert lattice_green(9, 0) == pytest.approx(asymptote(9), rel=1e-12, abs=0)
+    assert lattice_green(3, -12) == pytest.approx(asymptote(math.hypot(3, 12)), rel=1e-12, abs=0)
 
 
 # --- near-field correction ----------------------------------------------------------------------------------------
@@ -122,20 +142,20 @@ def test_equivalent_radius():  # self term (µ0 d / 2π) ln(r_e / r), r_e / h ==
         assert s.b.nnz == 1
         dl, notes = near_correction(s)
         assert notes == [] and dl.shape == (1, 1)
-        assert dl[0, 0] == pytest.approx(self_term(R_VIA, h), rel=1e-9)
+        assert dl[0, 0] == pytest.approx(self_term(R_VIA, h), rel=1e-9, abs=0)
         r_e = R_VIA * math.exp(2 * math.pi * dl[0, 0] / (MU0 * D))
-        assert r_e / h == pytest.approx(math.exp(-GAMMA) / (2 * math.sqrt(2)), rel=1e-9)
+        assert r_e / h == pytest.approx(math.exp(-GAMMA) / (2 * math.sqrt(2)), rel=1e-9, abs=0)
         assert r_e / h == pytest.approx(0.1985, abs=1e-4)
 
         off = node("V0", 0, 7.31, 9.77)
         s = system([off], h=h)
         assert s.b.nnz == 4
         assert near_correction(s)[0][0, 0] == pytest.approx(self_term(R_VIA, h) + MU0 * D * lattice_part(off, off, h),
-                                                            rel=1e-9)
+                                                            rel=1e-9, abs=0)
     corner = system([node("V0", 0, 8.0, 10.0)])
     assert corner.b.nnz == 4
     assert near_correction(corner)[0][0, 0] == pytest.approx(self_term(R_VIA) + MU0 * D * (2 + 4 / math.pi) / 16,
-                                                             rel=1e-9)
+                                                             rel=1e-9, abs=0)
 
 
 def test_two_vias_in_one_cell():  # s = 0.6 mm in a 1 mm cell: s_eff, and each column's own 4 weighted cells
@@ -145,9 +165,9 @@ def test_two_vias_in_one_cell():  # s = 0.6 mm in a 1 mm cell: s_eff, and each c
     assert s.b[:, [0]].nnz == s.b[:, [1]].nnz == 4 and (s.b[:, [0]] != s.b[:, [1]]).nnz > 0
     dl = near_correction(s)[0].toarray()
     assert s_eff(0.6 * MM, R_VIA, R_VIA) == pytest.approx(0.5598076 * MM, rel=1e-6)
-    assert dl[0, 1] == dl[1, 0] == pytest.approx(correction(v0, v1), rel=1e-9)
-    assert dl[0, 0] == pytest.approx(correction(v0, v0), rel=1e-9)
-    assert dl[1, 1] == pytest.approx(dl[0, 0], rel=1e-12)  # mirror images about the cell's centre line
+    assert dl[0, 1] == dl[1, 0] == pytest.approx(correction(v0, v1), rel=1e-9, abs=0)
+    assert dl[0, 0] == pytest.approx(correction(v0, v0), rel=1e-9, abs=0)
+    assert dl[1, 1] == pytest.approx(dl[0, 0], rel=1e-12, abs=0)  # mirror images about the cell's centre line
 
 
 def test_correction_value_and_via_sign():  # σ_p σ_q µ0 d [-(1/2π) ln(s_eff / h) + Σ w w D - c0]
@@ -159,12 +179,12 @@ def test_correction_value_and_via_sign():  # σ_p σ_q µ0 d [-(1/2π) ln(s_eff 
     s01 = math.hypot(1.0, 0.3) * MM
     by_hand = MU0 * D * (-math.log(s_eff(s01, R_VIA, R_VIA) / MM) / (2 * math.pi) + 0.7 * lattice_green(1, 0)
                          + 0.3 * lattice_green(1, 1) - C0_LATTICE)
-    assert dl[0, 1] == pytest.approx(by_hand, rel=1e-9)
+    assert dl[0, 1] == pytest.approx(by_hand, rel=1e-9, abs=0)
     for p in range(3):
         for q in range(3):
-            assert dl[p, q] == pytest.approx(correction(vias[p], vias[q]), rel=1e-9)
-    assert dl[0, 2] == pytest.approx(-correction(vias[0], replace(vias[2], sign=1)), rel=1e-9)
-    assert dl[2, 2] == pytest.approx(correction(replace(vias[2], sign=1), replace(vias[2], sign=1)), rel=1e-9)
+            assert dl[p, q] == pytest.approx(correction(vias[p], vias[q]), rel=1e-9, abs=0)
+    assert dl[0, 2] == pytest.approx(-correction(vias[0], replace(vias[2], sign=1)), rel=1e-9, abs=0)
+    assert dl[2, 2] == pytest.approx(correction(replace(vias[2], sign=1), replace(vias[2], sign=1)), rel=1e-9, abs=0)
 
 
 def test_same_conductor_columns_share_the_self_term():
@@ -178,9 +198,9 @@ def test_same_conductor_columns_share_the_self_term():
     assert [(v.key, v.cavity) for v in s.vias] == [("V1", 0), ("V1", 0), ("V1", 1)]
     dl = near_correction(s)[0].toarray()
     own = correction(v1, v1)
-    assert dl[0, 0] == pytest.approx(own, rel=1e-9) and dl[1, 1] == pytest.approx(own, rel=1e-9)
-    assert dl[0, 1] == dl[1, 0] == pytest.approx(-own, rel=1e-9)
-    assert dl[2, 2] == pytest.approx(correction(v1, v1, d=0.2e-3), rel=1e-9)  # scaled by its own cavity's d
+    assert dl[0, 0] == pytest.approx(own, rel=1e-9) and dl[1, 1] == pytest.approx(own, rel=1e-9, abs=0)
+    assert dl[0, 1] == dl[1, 0] == pytest.approx(-own, rel=1e-9, abs=0)
+    assert dl[2, 2] == pytest.approx(correction(v1, v1, d=0.2e-3), rel=1e-9, abs=0)  # scaled by its own cavity's d
     assert dl[0, 2] == dl[1, 2] == dl[2, 0] == dl[2, 1] == 0.0
 
 
@@ -191,16 +211,19 @@ def test_pair_in_different_cavities_zero():  # two vias 0.4 mm apart in one cell
     s = build_system(cavs, [port("C1", v0), port("C2", v1)], [], 1 * MM)
     dl = near_correction(s)[0].toarray()
     assert dl[0, 1] == dl[1, 0] == 0.0
-    assert dl[0, 0] == pytest.approx(correction(v0, v0), rel=1e-9)
-    assert dl[1, 1] == pytest.approx(correction(v1, v1, d=0.2e-3), rel=1e-9)
+    assert dl[0, 0] == pytest.approx(correction(v0, v0), rel=1e-9, abs=0)
+    assert dl[1, 1] == pytest.approx(correction(v1, v1, d=0.2e-3), rel=1e-9, abs=0)
 
 
 def test_correction_zero_beyond_radius():
-    """The radius is on the true centre distance (s_pq <= radius_cells h). From V0 at a cell centre: V1 at 3 cells
-    and V2 at 2√2 are within 3 h, V3 (3.16 h) is not; with radius_cells = 4 it is. V4's nearest cell is 3 cells from
-    V0's but V4 is 3.45 h away: no correction. V6's nearest cell is (3, 2) cells from V5's but V6 is 2.46 h away:
-    corrected. Within the radius the mutual correction is small next to the lattice term it corrects (ΔL -> 0 with
-    distance)."""
+    """The lattice correction's radius is on the true centre distance (s_pq <= radius_cells h). From V0 at a cell
+    centre: V1 at 3 cells and V2 at 2√2 are within 3 h, V3 (3.16 h) is not; with radius_cells = 4 it is. V4's
+    nearest cell is 3 cells from V0's but V4 is 3.45 h away: no correction. V6's nearest cell is (3, 2) cells from
+    V5's but V6 is 2.46 h away: corrected. Within the radius the mutual correction is small next to the lattice term
+    it corrects (ΔL -> 0 with distance). V3 and V4 are also beyond the proximity term's reach from V0 (20 r = 3 mm),
+    so they get nothing. The proximity term does not depend on the radius: with radius_cells = 0.5 the lattice
+    correction leaves only the self terms, and every close pair keeps its proximity term (6 pairs; V1 at exactly
+    3 mm = 20 r from V0 is in, to 1e-9)."""
     vias = [node("V0", 0, 5.5, 5.5), node("V1", 0, 8.5, 5.5), node("V2", 0, 7.5, 7.5), node("V3", 0, 8.5, 6.5),
             node("V4", 0, 2.05, 5.5), node("V5", 0, 12.9, 12.9), node("V6", 0, 15.1, 14.0)]
     s = system(vias)
@@ -209,13 +232,63 @@ def test_correction_zero_beyond_radius():
     dl = near_correction(s)[0].toarray()
     assert dl[0, 3] == dl[3, 0] == 0.0 and dl[0, 4] == dl[4, 0] == 0.0
     assert dl[0, 1] != 0.0 and dl[0, 2] != 0.0
-    assert dl[5, 6] == dl[6, 5] == pytest.approx(correction(vias[5], vias[6]), rel=1e-9)
+    assert dl[5, 6] == dl[6, 5] == pytest.approx(correction(vias[5], vias[6]), rel=1e-9, abs=0)
     assert abs(dl[0, 1]) < 0.01 * MU0 * D * lattice_green(3, 0)
     assert abs(dl[0, 2]) < 0.01 * MU0 * D * lattice_green(2, 2)
     wide = near_correction(s, radius_cells=4.0)[0].toarray()
     assert wide[0, 3] != 0.0 and abs(wide[0, 3]) < 0.01 * MU0 * D * lattice_green(3, 1)
-    assert wide[0, 4] == pytest.approx(correction(vias[0], vias[4]), rel=1e-9)
-    assert near_correction(s, radius_cells=0.5)[0].nnz == len(vias)  # self terms only
+    assert wide[0, 4] == pytest.approx(correction(vias[0], vias[4]), rel=1e-9, abs=0)
+    narrow = near_correction(s, radius_cells=0.5)[0].toarray()
+    for p, vp in enumerate(vias):
+        for q, vq in enumerate(vias):
+            assert narrow[p, q] == pytest.approx(correction(vp, vp) if p == q else proximity(vp, vq), rel=1e-9, abs=0)
+    assert close(vias[0], vias[1]) and not close(vias[0], vias[3])
+    assert np.count_nonzero(narrow) == len(vias) + 2 * 6  # V0-V1, V0-V2, V1-V2, V1-V3, V2-V3, V5-V6
+
+
+def test_proximity_term_for_all_close_pairs():
+    """The proximity term -σ_p σ_q (µ0 d / 2π) ln(s_eff / s) applies to every pair of two vias in one cavity with
+    s <= 20 √(r_p r_q), whatever the lattice correction's radius, and the lattice correction uses the plain s. Four
+    pairs on a 40 mm plane (h = 1 mm, radius 3 cells), each 10 mm or more from the others:
+    - A, beyond the radius but close (s = 3.6 mm at 30°, r = 0.4 and 0.25 mm, opposite signs): the proximity term
+      only;
+    - B, within the radius but not close (s = 2.41 mm > 20 x 0.1 mm): the lattice correction with the plain s only;
+    - C, within both (s = 1.34 mm, r = 0.15 mm, opposite signs): both, the proximity term once, so -(1/2π) ln(s_eff/h)
+      in total;
+    - D, beyond both (s = 3.5 mm > 3 h and > 20 x 0.15 mm): nothing.
+    With radius_cells = 0.5 the self terms and the proximity terms remain; with 5, A is within the radius too and gets
+    the full formula."""
+    t = math.radians(30)
+    vias = [node("A0", 0, 5.3, 5.6, r=0.4 * MM),
+            node("A1", 0, 5.3 + 3.6 * math.cos(t), 5.6 + 3.6 * math.sin(t), r=0.25 * MM, sign=-1),
+            node("B0", 0, 20.2, 5.7, r=0.1 * MM), node("B1", 0, 22.6, 5.9, r=0.1 * MM),
+            node("C0", 0, 5.4, 20.3), node("C1", 0, 6.6, 20.9, sign=-1),
+            node("D0", 0, 20.5, 20.5), node("D1", 0, 24.0, 20.5)]
+    a0, a1, b0, b1, c0, c1, d0, d1 = vias
+    assert close(a0, a1) and math.dist(a0.xy, a1.xy) > 3 * MM
+    assert not close(b0, b1) and math.dist(b0.xy, b1.xy) < 3 * MM
+    assert close(c0, c1) and not close(d0, d1) and math.dist(d0.xy, d1.xy) > 3 * MM
+    s = system(vias, size_mm=40)
+    dl, notes = near_correction(s)
+    dl = dl.toarray()
+    narrow = near_correction(s, radius_cells=0.5)[0].toarray()
+    assert notes == []
+
+    by_hand = MU0 * D / (2 * math.pi) * math.log(s_eff(3.6 * MM, 0.4 * MM, 0.25 * MM) / (3.6 * MM))  # σ σ = -1
+    assert dl[0, 1] == dl[1, 0] == pytest.approx(by_hand, rel=1e-9, abs=0) and dl[0, 1] < 0
+    assert narrow[0, 1] == dl[0, 1]
+    assert dl[2, 3] == pytest.approx(lattice_correction(b0, b1), rel=1e-9, abs=0) and narrow[2, 3] == 0.0
+    s_c = math.dist(c0.xy, c1.xy)
+    full = -MU0 * D * (-math.log(s_eff(s_c, R_VIA, R_VIA) / MM) / (2 * math.pi) + lattice_part(c0, c1) - C0_LATTICE)
+    assert dl[4, 5] == pytest.approx(lattice_correction(c0, c1) + proximity(c0, c1), rel=1e-9, abs=0)
+    assert dl[4, 5] == pytest.approx(full, rel=1e-9, abs=0)
+    assert narrow[4, 5] == pytest.approx(proximity(c0, c1), rel=1e-9, abs=0) and narrow[4, 5] != 0.0
+    assert dl[6, 7] == narrow[6, 7] == 0.0
+    pairs = {(0, 1), (1, 0), (2, 3), (3, 2), (4, 5), (5, 4)}
+    assert {(int(p), int(q)) for p, q in zip(*np.nonzero(dl)) if p != q} == pairs
+    assert np.array_equal(np.diag(narrow), np.diag(dl))
+    wide = near_correction(s, radius_cells=5.0)[0].toarray()
+    assert wide[0, 1] == pytest.approx(correction(a0, a1), rel=1e-9, abs=0)
 
 
 def test_correction_symmetric():  # 60 vias at random positions and signs, several per cell: ΔL == ΔL^T exactly
@@ -261,14 +334,14 @@ def test_large_plated_hole_clamped():
     holes = [k for k, v in enumerate(s.vias) if v.key == hole]
     assert all(dl[p, q] == 0.0 for p in holes for q in holes)
     via = next(k for k, v in enumerate(s.vias) if v.key == "V0")
-    assert dl[via, via] == pytest.approx(self_term(R_VIA), rel=1e-9)
+    assert dl[via, via] == pytest.approx(self_term(R_VIA), rel=1e-9, abs=0)
     assert [str(n) for n in notes] == [("plated hole HJ1.1 (r = 1.6 mm) is larger than the grid's equivalent "
                                         "radius: near-field self term clamped at 0")]
     assert notes[0].severity == UNVALIDATED
 
     s4 = system([node(hole, 0, 18, 18, r=0.6 * MM)], size_mm=40, h=4 * MM)  # (18, 18) mm: a cell centre at h = 4 mm
     dl4, notes4 = near_correction(s4)
-    assert notes4 == [] and dl4[0, 0] == pytest.approx(self_term(0.6 * MM, 4 * MM), rel=1e-9) and dl4[0, 0] > 0
+    assert notes4 == [] and dl4[0, 0] == pytest.approx(self_term(0.6 * MM, 4 * MM), rel=1e-9, abs=0) and dl4[0, 0] > 0
 
 
 def test_no_vias():
@@ -277,6 +350,8 @@ def test_no_vias():
 
 
 def test_ten_thousand_vias_sparse_and_fast():  # 10 000 vias at 0.8 x 1 mm pitch, h = 0.5 mm: bounded nnz, < 2 s
+    """The lattice correction reaches 3 cells (1.5 mm: 9 vias of this grid, itself included), the proximity term
+    20 r = 3 mm (33 vias): nnz <= 33 per via."""
     xs, ys = np.meshgrid((np.arange(125) + 0.5) * 0.8, (np.arange(80) + 0.5) * 1.0)
     vias = [node(f"V{k}", 0, x, y) for k, (x, y) in enumerate(zip(xs.ravel(), ys.ravel()))]
     cav = cavity(box(0, 0, 100 * MM, 80 * MM))
@@ -284,8 +359,7 @@ def test_ten_thousand_vias_sparse_and_fast():  # 10 000 vias at 0.8 x 1 mm pitch
     t0 = time.perf_counter()
     dl, _ = near_correction(s)
     assert time.perf_counter() - t0 < 2.0
-    # a disc of radius 3 cells holds 29 lattice offsets; vias are sparser than cells here
-    assert dl.shape == (10_000, 10_000) and dl.nnz <= 29 * 10_000
+    assert dl.shape == (10_000, 10_000) and dl.nnz <= 33 * 10_000
 
 
 # --- end to end: lattice + correction vs the exact two-cylinder form ----------------------------------------------
@@ -339,20 +413,14 @@ def loop_errors(s_over_r: float, h_over_s: float) -> list[float]:
     return errors
 
 
-_BEYOND_RADIUS = pytest.mark.xfail(strict=True, reason=(
-    "h = s/4: the pair is 4 cells apart, beyond radius_cells = 3, so s_eff is not applied and the lattice's thin-wire "
-    "mutual stands: + (ln(s/r) / acosh(s/2r) - 1) = +32 % at s/r = 2.5, +2.7 % at 5; h = 0.63 r and 1.25 r there, "
-    "below the h floor of 5 r (h/2: 2.5 r)"))
-LOOP_CASES = [pytest.param(sr, hs, marks=_BEYOND_RADIUS) if hs == 0.25 and sr <= 5 else (sr, hs)
-              for sr in (2.5, 5, 10, 30) for hs in (0.25, 0.5, 1.0, 2.0)]
-
-
-@pytest.mark.parametrize("s_over_r, h_over_s", LOOP_CASES)
+@pytest.mark.parametrize("s_over_r, h_over_s", [(sr, hs) for sr in (2.5, 5, 10, 30) for hs in (0.25, 0.5, 1.0, 2.0)])
 def test_two_via_loop_inductance(s_over_r, h_over_s):
     """60 x 60 mm pair, d = 0.1 mm, s = 1 mm, h in (s/4, s/2, s, 2s), vias at random sub-cell positions (both in one
-    cell among them when h >= s), edges far away: the loop inductance is (µ0 d / π) acosh(s / 2r) within 3 %. Within
-    radius_cells the exact pair mutual makes it exact up to the plate edges; at h = s/4 the pair is beyond the radius
-    and the lattice's own mutual of the two bilinear spreads stands (true positions to O(h² / s²), but thin-wire)."""
+    cell among them when h >= s), edges far away: the loop inductance is (µ0 d / π) acosh(s / 2r) within 3 %. The
+    proximity term makes the pair mutual the exact two-cylinder one wherever s <= 20 r (s/r = 2.5, 5, 10), within
+    the lattice correction's radius or not; at h = s/4 the pair is beyond the radius and the lattice's own mutual of
+    the two bilinear spreads stands for the rest (true positions to O(h² / s²)). At s/r = 30 the thin-wire mutual
+    stands (+0.03 %)."""
     errors = loop_errors(s_over_r, h_over_s)
     assert len(errors) == N_FREE + (N_SHARED if h_over_s >= 1 else 0)
     assert max(abs(e) for e in errors) < 0.03, errors

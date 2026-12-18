@@ -25,19 +25,21 @@ the material factors per cavity (cavity_of) applied by the caller, and the via n
   unknowns of the 4 cell centres around the via's true centre (Node placement): up to 4 nonzeros per column, of the
   sign of vias[j] and summing to it.
 - couplings: a stitch carries one current I_k per run k (Stitch.run: the via between consecutive plates of its own
-  net that it is connected to), through that run's nodes in series: s_k^T V = -j w L_k I_k, s_k the signs of run k's
-  nodes, L_k the sum of Stitch.plate_l between consecutive nodes of run k, and s_c I_k enters at node c. Each run adds
-  s_k s_k^T / L_k on its nodes' unknowns, one per node: node_of, the nearest cell, not b's bilinear spread (positive
-  semidefinite, rank 1; nothing dense, so thousands of stitches stay sparse). It ties the via's own-net plates at the
-  via, never two plates of the other net. plate_l entries between two runs (the connected plate's segment) are in no
-  L_k. A run with fewer than two attached nodes (one cavity there, or a node left out below) relates no two cavity
-  voltages and adds nothing: a one-node term would put L_k across that cavity, rail plate to reference plate, a
-  connection the via does not make. Stitch.run () is one run (a stitch tied to two plates: s s^T / sum(plate_l)).
+  net that it is connected to), through that run's nodes in series: u_k^T V = -j w L_k I_k, u_k = sum of b_j over
+  the columns j of run k's nodes (each node's sign spread bilinearly, the same sources as b: the run reads its nodes'
+  voltages b_j^T V as a port does, and I_k enters at node j as b_j I_k), L_k the sum of Stitch.plate_l between
+  consecutive nodes of run k. Each run adds u_k u_k^T / L_k (positive semidefinite, rank 1; up to 4 unknowns per
+  node, so at most 64 nonzeros for a two-node run: thousands of stitches stay sparse). It ties the via's own-net
+  plates at the via, never two plates of the other net. plate_l entries between two runs (the connected plate's
+  segment) are in no L_k. A run with fewer than two attached nodes (one cavity there, or a node left out below)
+  relates no two cavity voltages and adds nothing: a one-node term would put L_k across that cavity, rail plate to
+  reference plate, a connection the via does not make. Stitch.run () is one run (a stitch tied to two plates:
+  u u^T / sum(plate_l)).
 - vias: every attached via node, the ports' first (port order, Port.nodes order), then the stitches'; port_of[j] is
   the index in `ports` of column j's port, -1 for a stitch node. port_plate_l[j] is Port.plate_l of a port node (its
   barrel through the near plate, in series with its branch), 0 for a stitch node.
 - node_of: (via key, cavity index) -> the unknown of the via's nearest cell (Node placement), for anything that needs
-  one unknown per node (the couplings); b spreads the node over up to 4. (key, cavity) names one node (ports.py),
+  one unknown per node; b (and the couplings) spread the node over up to 4. (key, cavity) names one node (ports.py),
   shared by every column on it (two ports listing one via node share its unknown and its spread, each with its own
   column).
 
@@ -105,7 +107,7 @@ class PlaneSystem:
     cavity_of: np.ndarray  # (N,) Cavity.index (= position in cavities) of each unknown
     c_geom: np.ndarray  # (N,) coverage h^2 / d (multiply by eps0 eps_r (1 - j tan_d) of its cavity)
     k_geom: sp.csr_matrix  # (N, N) Laplacian of face_len / h links per cavity (divide by Z' of its cavity)
-    couplings: sp.csr_matrix  # (N, N) sum over stitch runs of s s^T / L_run (multiply by 1 / (j w))
+    couplings: sp.csr_matrix  # (N, N) sum over stitch runs of u u^T / L_run, u its columns of b summed (x 1 / (j w))
     node_of: dict[tuple[str, int], int]  # (via key, cavity index) -> unknown of its nearest cell (b: up to 4)
     vias: list[ViaNode]  # every attached via node: ports first (port order), then stitches
     port_of: np.ndarray  # (V,) index in `ports` of each column's port, -1 for a stitch node
@@ -292,15 +294,15 @@ def build_system(cavities: list[Cavity], ports: list[Port], stitches: list[Stitc
         run = s.run or (0,) * len(s.nodes)
         for k in dict.fromkeys(run):
             at = [i for i, r in enumerate(run) if r == k]  # consecutive
-            nodes = [s.nodes[i] for i in at]
-            on = [(node_of[(n.key, n.cavity)], n.sign) for n in nodes if (n.key, n.cavity) in node_of]
-            if len(on) < 2:
+            nodes = [s.nodes[i] for i in at if (s.nodes[i].key, s.nodes[i].cavity) in spread]
+            if len(nodes) < 2:
                 continue
-            u = np.array([x for x, _ in on], dtype=np.int64)
-            sg = np.array([y for _, y in on], dtype=np.float64)
+            # u = sum of the run's columns of b: each node's spread times its sign (nodes in different cavities)
+            u = np.concatenate([spread[(n.key, n.cavity)][0] for n in nodes])
+            uw = np.concatenate([n.sign * spread[(n.key, n.cavity)][1] for n in nodes])
             ca.append(np.repeat(u, len(u)))
             cb.append(np.tile(u, len(u)))
-            cw.append(np.outer(sg, sg).ravel() / sum(s.plate_l[i] for i in at[:-1]))
+            cw.append(np.outer(uw, uw).ravel() / sum(s.plate_l[i] for i in at[:-1]))
     couplings = (sp.csr_matrix((np.concatenate(cw), (np.concatenate(ca), np.concatenate(cb))), shape=(n_unk, n_unk))
                  if ca else sp.csr_matrix((n_unk, n_unk)))
 

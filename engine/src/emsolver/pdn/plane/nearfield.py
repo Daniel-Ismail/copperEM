@@ -12,22 +12,37 @@ asymptote beyond.
 Correction. A lattice node looks like a via of radius r_e = h e^(-γ) / (2 √2) ≈ 0.1985 h (Peaceman's well model).
 Column p of sys.b spreads its via's current over up to 4 cell centres a around the via's true centre with bilinear
 weights w_pa (summing to 1; mesh.py), times σ_p = ViaNode.sign, so the lattice part of columns p, q is
-µ0 d σ_p σ_q Σ_a Σ_b w_pa w_qb (G(0,0) - D(Δ_ab)), Δ_ab the cell offset between cell a of p and cell b of q. For via
-columns p, q of sys.vias in the same cavity c (plate separation d_c) whose true centres are s_pq <= radius_cells h
-apart (to 1e-9 relative), including p = q,
+µ0 d σ_p σ_q Σ_a Σ_b w_pa w_qb (G(0,0) - D(Δ_ab)), Δ_ab the cell offset between cell a of p and cell b of q. ΔL over
+the via columns p, q of sys.vias in one cavity c (plate separation d_c; pairs in different cavities get none) is the
+sum of two terms, each at most once per pair:
 
-    ΔL_pq = σ_p σ_q µ0 d_c [ -(1/2π) ln(s_eff / h) + Σ_a Σ_b w_pa w_qb D(Δ_ab) - c0 ],   c0 = (1/2π)(γ + 1.5 ln 2),
+- Lattice correction, for p, q whose true centres are s_pq <= radius_cells h apart (to 1e-9 relative), p = q
+  included:
 
-which replaces the lattice's near field of the pair by the analytic field of two cylinders in a plate pair. For
-p != q, s_eff = (s_pq + √(s_pq² - 4 r_p r_q)) / 2, the exact two-cylinder mutual: an isolated pair of equal radii then
-has the loop inductance (µ0 d / π) acosh(s / 2r) (with the thin-wire s_pq it would be (µ0 d / π) ln(s / r), +32 % at
-s / r = 2.5). Barrels that overlap, s_pq < (r_p + r_q)(1 + 1e-6), are a board error: ValueError naming both vias.
-For p = q, and for two columns of one via (same key: a port's node that is also a stitch's, one conductor), s_eff =
-r_p: the self term, (µ0 d / 2π) ln(r_e / r) for a via on a cell centre (one node) and µ0 d Σ w w D more off it (the
-spread's own lattice self is that much lower). σ_p σ_q: the correction is of the node currents (b i), so a column's
-term carries its sign as b does. ΔL -> 0 for large s_pq, where D meets its asymptote; pairs in different cavities get
-none. Beyond radius_cells the lattice's own mutual of the two spreads stands: the spreads are centred on the true
-positions, so it matches the analytic mutual to O(h² / s²) (their second moments), with no cell-centre quantisation.
+      σ_p σ_q µ0 d_c [ -(1/2π) ln(s / h) + Σ_a Σ_b w_pa w_qb D(Δ_ab) - c0 ],   c0 = (1/2π)(γ + 1.5 ln 2),
+
+  which replaces the lattice's near field of the pair by the analytic field of thin wires in a plate pair: s = s_pq
+  for two vias; s = r_p for p = q and for two columns of one via (same key: a port's node that is also a stitch's,
+  one conductor), the self term: (µ0 d / 2π) ln(r_e / r) for a via on a cell centre (one node) and µ0 d Σ w w D more
+  off it (the spread's own lattice self is that much lower). It -> 0 for large s_pq, where D meets its asymptote.
+  Beyond radius_cells the lattice's own mutual of the two spreads stands: the spreads are centred on the true
+  positions, so it matches the thin-wire mutual to O(h² / s²) (their second moments), with no cell-centre
+  quantisation.
+- Proximity term, for two vias (different keys) with s_pq <= PROXIMITY_RADII √(r_p r_q) (to 1e-9 relative), whatever
+  radius_cells:
+
+      -σ_p σ_q (µ0 d_c / 2π) ln(s_eff / s_pq),   s_eff = (s_pq + √(s_pq² - 4 r_p r_q)) / 2,
+
+  which turns the thin-wire mutual into the exact two-cylinder one: an isolated pair of equal radii then has the loop
+  inductance (µ0 d / π) acosh(s / 2r) (thin-wire: (µ0 d / π) ln(s / r), +32 % at s / r = 2.5). It is a purely
+  analytic difference, with no lattice part, so it does not depend on h. ln(s_pq / s_eff) ≈ r_p r_q / s_pq² is
+  0.0025 at the reach and less beyond, where it is left out.
+
+Within the radius and the proximity reach the two add up to -(1/2π) ln(s_eff / h) in the bracket. σ_p σ_q: the
+correction is of the node currents (b i), so a column's term carries its sign as b does. Barrels that overlap,
+s_pq < (r_p + r_q)(1 + 1e-6), are a board error: ValueError naming both vias. Both neighbour searches run on one
+cKDTree per cavity: pairs within radius_cells h, and each via's ball of PROXIMITY_RADII r_p (it holds every pair with
+s <= 20 √(r_p r_q) <= 20 max(r_p, r_q), and every overlap), merged so each pair is evaluated once.
 
 Plated holes larger than H_FLOOR_R_MAX (mounting holes: they do not set the h floor) may be larger than r_e: their
 self term (and that of other columns of the same hole) is clamped at >= 0, with an UNVALIDATED note.
@@ -50,6 +65,7 @@ from ...notes import UNVALIDATED, Note
 from .mesh import H_FLOOR_R_MAX, PlaneSystem
 
 EXACT_MAX = 8  # D(m, n) by quadrature for |m|, |n| <= this; asymptote beyond
+PROXIMITY_RADII = 20.0  # the proximity term reaches pairs with s <= this x √(r_p r_q)
 C0_LATTICE = (np.euler_gamma + 1.5 * math.log(2)) / (2 * math.pi)  # D(m, n) - ln(r) / 2π for r -> infinity
 _TWO_PI = 2 * math.pi
 
@@ -106,9 +122,25 @@ def _spread(sys: PlaneSystem, b: sp.csc_matrix, k: int) -> tuple[np.ndarray, np.
     return cells, w
 
 
+def _pairs(tree: cKDTree, reach: float, ball: np.ndarray) -> np.ndarray:
+    """(n, 2) pairs p < q of the tree's points that are within `reach` of each other, or within ball[p] of p or
+    ball[q] of q, each once."""
+    n = tree.n
+    near = tree.query_pairs(reach, output_type="ndarray").reshape(-1, 2)
+    hits = tree.query_ball_point(tree.data, ball)
+    cnt = np.fromiter(map(len, hits), dtype=np.int64, count=n)
+    a = np.repeat(np.arange(n, dtype=np.int64), cnt)
+    z = np.fromiter((x for hit in hits for x in hit), dtype=np.int64, count=int(cnt.sum()))
+    code = np.unique(np.r_[near[:, 0] * n + near[:, 1], np.minimum(a, z) * n + np.maximum(a, z)])
+    pairs = np.c_[code // n, code % n]
+    return pairs[pairs[:, 0] != pairs[:, 1]]
+
+
 def near_correction(sys: PlaneSystem, radius_cells: float = 3.0) -> tuple[sp.csr_matrix, list[Note]]:
-    """(V, V) ΔL in H over the via columns of sys (module docstring), symmetric, and a note per plated hole whose
-    self term was clamped at 0. ValueError for two vias of one cavity whose barrels overlap."""
+    """(V, V) ΔL in H over the via columns of sys (module docstring): the lattice correction of the pairs within
+    radius_cells and the proximity term of every pair of two vias within PROXIMITY_RADII √(r_p r_q), symmetric, and a
+    note per plated hole whose self term was clamped at 0. ValueError for two vias of one cavity whose barrels
+    overlap."""
     nv = len(sys.vias)
     rows: list[np.ndarray] = []
     cols: list[np.ndarray] = []
@@ -129,8 +161,9 @@ def near_correction(sys: PlaneSystem, radius_cells: float = 3.0) -> tuple[sp.csr
         r = np.array([v.r for v in vias], dtype=np.float64)
         sign = np.array([v.sign for v in vias], dtype=np.float64)
 
-        # pairs within the radius, and any closer than two barrel radii (overlap check)
-        pairs = cKDTree(xy).query_pairs(max(reach, 2 * r.max() * (1 + 1e-6)), output_type="ndarray").reshape(-1, 2)
+        # one tree, two searches: pairs within the radius (lattice correction) and each via's ball of 20 r (proximity
+        # term; it holds every overlap too), merged: each pair once, then the self pairs
+        pairs = _pairs(cKDTree(xy), reach, PROXIMITY_RADII * r * (1 + 1e-9))
         p = np.r_[np.arange(len(mine)), pairs[:, 0]]
         q = np.r_[np.arange(len(mine)), pairs[:, 1]]
         same = key_id[p] == key_id[q]
@@ -141,20 +174,32 @@ def near_correction(sys: PlaneSystem, radius_cells: float = 3.0) -> tuple[sp.csr
             raise ValueError(f"vias {vias[a].key} and {vias[z].key} overlap in the {cav.upper}/{cav.lower} cavity: "
                              f"centres {dist[overlap[0]] * 1e3:.4g} mm apart, barrel radii {r[a] * 1e3:.4g} + "
                              f"{r[z] * 1e3:.4g} mm (overlapping barrels are a board error)")
-        keep = same | (dist <= reach)
-        p, q, same, dist = p[keep], q[keep], same[keep], dist[keep]
+        lat = same | (dist <= reach)
+        prox = ~same & (dist <= PROXIMITY_RADII * np.sqrt(r[p] * r[q]) * (1 + 1e-9))
+        keep = lat | prox
+        p, q, same, dist, lat, prox = p[keep], q[keep], same[keep], dist[keep], lat[keep], prox[keep]
+        dl = np.zeros(len(p))
 
-        s = np.where(same, r[p], (dist + np.sqrt(np.maximum(dist * dist - 4 * r[p] * r[q], 0.0))) / 2)
-        off = np.abs(cells[p][:, :, None, :] - cells[q][:, None, :, :])  # (pairs, 4, 4, 2) cell offsets
+        # lattice correction (thin wire: the plain spacing; one conductor: its radius)
+        at = np.flatnonzero(lat)
+        pl, ql = p[at], q[at]
+        s = np.where(same[at], r[pl], dist[at])
+        off = np.abs(cells[pl][:, :, None, :] - cells[ql][:, None, :, :])  # (pairs, 4, 4, 2) cell offsets
         m = int(off.max(initial=0))
         table = np.array([[lattice_green(a, z) for z in range(m + 1)] for a in range(m + 1)])
-        lattice = (w[p][:, :, None] * w[q][:, None, :] * table[off[..., 0], off[..., 1]]).sum(axis=(1, 2))
-        dl = MU0 * cav.d * (-np.log(s / h) / _TWO_PI + lattice - C0_LATTICE)
+        lattice = (w[pl][:, :, None] * w[ql][:, None, :] * table[off[..., 0], off[..., 1]]).sum(axis=(1, 2))
+        dl[at] = MU0 * cav.d * (-np.log(s / h) / _TWO_PI + lattice - C0_LATTICE)
 
         clamp = same & (r[p] > H_FLOOR_R_MAX) & (dl < 0)
         for t in np.flatnonzero(clamp):
             clamped.setdefault(vias[p[t]].key, float(r[p[t]]))
         dl[clamp] = 0.0
+
+        # proximity term (thin wire -> two cylinders), once per close pair, inside the radius or not
+        at = np.flatnonzero(prox)
+        s, rr = dist[at], r[p[at]] * r[q[at]]
+        s_eff = (s + np.sqrt(np.maximum(s * s - 4 * rr, 0.0))) / 2
+        dl[at] -= MU0 * cav.d / _TWO_PI * np.log(s_eff / s)
         dl *= sign[p] * sign[q]
 
         upper = p != q

@@ -170,8 +170,11 @@ def test_auto_h_wavelength_neck_and_cap():
 
 def test_incidence_and_stitch_coupling():
     """Columns: the port nodes (port order), then the stitch nodes. Two ports on one (via, cavity) share its unknown
-    in two columns. A stitch adds s s^T / sum(plate_l) on its nodes' unknowns; port_plate_l is the port's, 0 on
-    stitch columns."""
+    in two columns. A stitch (one run here) adds u u^T / sum(plate_l), u the sum of its nodes' columns of b (each its
+    sign spread bilinearly, as b): 64 nonzeros for V9's two nodes off the cell centres, 9 for V8's three on one. So
+    the run's KVL reads its nodes' voltages where b does: in a field linear over each plate, at the via's true centre
+    (bilinear interpolation is exact there), not at its nearest cell centre. port_plate_l is the port's, 0 on stitch
+    columns."""
     sq = box(0, 0, 10 * MM, 10 * MM)
     cavs = [cavity(sq), cavity(sq, 1, "In2.Cu", "In3.Cu"), cavity(sq, 2, "In3.Cu", "In4.Cu")]
     p1 = port("C1", node("V0", 0, 2.2, 2.2), node("V1", 0, 7.7, 2.2), plate_l=[3e-12, 4e-12])
@@ -196,12 +199,24 @@ def test_incidence_and_stitch_coupling():
     assert all(abs(b[r, j]) == np.abs(b[:, j]).max() for j, r in enumerate(rows))  # node_of: the nearest cell
     assert np.array_equal(b[:, 0], b[:, 2])  # two ports on one (via, cavity): one spread
     expected = np.zeros((s.offsets[-1],) * 2)
-    for st in (s2, s3):
-        at = [u[(n.key, n.cavity)] for n in st.nodes]
-        sign = np.array([n.sign for n in st.nodes], dtype=float)
-        expected[np.ix_(at, at)] += np.outer(sign, sign) / sum(st.plate_l)
-    assert np.array_equal(s.couplings.toarray(), expected)
-    assert s.couplings.nnz == 4 + 9 and s.notes == []
+    for cols, st in (([3, 4], s2), ([5, 6, 7], s3)):
+        run = b[:, cols].sum(axis=1)
+        expected += np.outer(run, run) / sum(st.plate_l)
+    assert np.allclose(s.couplings.toarray(), expected, rtol=1e-12, atol=0)
+    assert s.couplings.nnz == 8 * 8 + 3 * 3 and s.notes == []
+
+    def field(k, x, y):  # V of cavity k, linear over the plate (x, y in m)
+        return (k + 1) * (1.0 + 0.3 * x / MM - 0.7 * y / MM)
+
+    v = np.zeros(s.offsets[-1])
+    for k, (g, idx) in enumerate(zip(s.grids, s.node_index)):
+        xc, yc = g.centers()
+        jj, ii = np.nonzero(idx >= 0)
+        v[idx[jj, ii]] = field(k, xc[ii], yc[jj])
+    i = s.couplings @ v
+    kvl = (field(0, 5.1 * MM, 6.3 * MM) - field(1, 5.1 * MM, 6.3 * MM)) / 5e-12  # V9: +1 in cavity 0, -1 in cavity 1
+    into = [i[s.b[:, [j]].nonzero()[0]].sum() for j in (3, 4)]  # V9's cells: none of V8's
+    assert into == pytest.approx([kvl, -kvl], rel=1e-9)
 
 
 def _bilinear(x, y, h):  # {(i, j): w} of the 4 cell centres around (x, y) on a grid anchored at 0 (zero w left out)
@@ -271,8 +286,10 @@ def test_stitch_couplings_per_own_net_run():
     """GND In1 / VDD In2 / GND In3 / VDD In4 / GND B.Cu. A GND through via at (10, 10) mm is connected to In1, In3
     and B.Cu and passes VDD In2 and VDD In4 in 0.8 and 1.2 mm square antipads: one Stitch over the four cavities in
     two runs, In1 -> In3 (cavities In1/In2, In2/In3; In2's plate segment in series) and In3 -> B.Cu (In3/In4,
-    In4/B.Cu; In4's). Each run adds s s^T / L of its own, so the via ties GND In1 to In3 and In3 to B.Cu and never a
-    VDD plate to the other (no term through In3's segment, where the via is tied to the plate)."""
+    In4/B.Cu; In4's). Each run adds u u^T / L of its own (u the sum of its nodes' columns of b: at (10, 10) mm, a cell
+    corner, each node spreads over 4 cells), so the via ties GND In1 to In3 and In3 to B.Cu and never a VDD plate to
+    the other (no term through In3's segment, where the via is tied to the plate). The plate potentials are probed
+    level over each plate, and a cavity's current is the sum over its unknowns (the node's 4 cells)."""
     x, y, a2, a4 = 10 * MM, 10 * MM, 0.4 * MM, 0.6 * MM
     board = six_layer_gnd_vdd_gnd_vdd_gnd(stitch=[(x, y)])
     vdd = {layer: Zone("VDD", layer, fill_around(x - a, y - a, x + a, y + a)) for layer, a in (("In2.Cu", a2),
@@ -291,28 +308,32 @@ def test_stitch_couplings_per_own_net_run():
 
     s = build_system(cavs, [], stitches, 1 * MM)
     n = s.offsets[-1]
-    u = [s.node_of[("V0", k)] for k in range(4)]
+    assert [(v.key, v.cavity) for v in s.vias] == [("V0", k) for k in range(4)]
+    b = s.b.toarray()
     expected = np.zeros((n, n))
-    for at, lr in ((u[:2], st.plate_l[0]), (u[2:], st.plate_l[2])):
-        expected[np.ix_(at, at)] += np.outer([1, -1], [1, -1]) / lr
-    assert np.allclose(s.couplings.toarray(), expected, rtol=1e-12, atol=0) and s.couplings.nnz == 8
+    for cols, lr in (([0, 1], st.plate_l[0]), ([2, 3], st.plate_l[2])):
+        run = b[:, cols].sum(axis=1)
+        expected += np.outer(run, run) / lr
+    assert np.allclose(s.couplings.toarray(), expected, rtol=1e-12, atol=0) and s.couplings.nnz == 2 * 8 * 8
 
-    def currents(p1, p2, p3, p4, p5):  # plate potentials In1, In2, In3, In4, B.Cu at the via -> current into each node
-        v = np.zeros(n)
-        v[u] = [p2 - p1, p2 - p3, p4 - p3, p4 - p5]  # V = V(rail) - V(ref) per cavity
-        return (s.couplings @ v)[u]
+    def currents(p1, p2, p3, p4, p5):  # plate potentials In1, In2, In3, In4, B.Cu -> current into each cavity
+        v = np.array([p2 - p1, p2 - p3, p4 - p3, p4 - p5])[s.cavity_of]  # V = V(rail) - V(ref), level per cavity
+        i = s.couplings @ v
+        return np.array([i[s.cavity_of == k].sum() for k in range(4)])
 
-    assert np.abs(currents(0.0, 1.0, 0.0, -2.0, 0.0)).max() == 0  # GND plates level: no current, VDD In2 != In4
+    # GND plates level: no current (to rounding, 1e-12 of 1 V / L_In2), though VDD In2 != In4
+    assert np.abs(currents(0.0, 1.0, 0.0, -2.0, 0.0)).max() < 1e-12 / l2
     d3 = 1e-3  # GND In3 raised: In1 -> In3 carries d3 / L_In2, In3 -> B.Cu d3 / L_In4
     assert currents(0.0, 1.0, d3, -2.0, 0.0) == pytest.approx([d3 / l2, -d3 / l2, -d3 / l4, d3 / l4], rel=1e-6)
 
 
 def test_two_node_stitch_unchanged_and_one_node_runs_add_nothing():
-    """GND In1 / VDD In2 / GND In3: a GND stitch In1 -> In3 is one run, s s^T / plate_l as before. A run left with
-    one node (its other cavity not there, or its node left out) constrains no cavity voltage difference: a one-node
-    term would put the run's L across that cavity, rail plate to reference plate, a short the via does not make. So
-    a stitch whose two nodes lie in different runs (In2/In3 and In3/In4 of a via tied to In3) adds nothing; a run of
-    two keeps its term over the plate segments between its nodes only."""
+    """GND In1 / VDD In2 / GND In3: a GND stitch In1 -> In3 is one run, u u^T / plate_l (u the sum of its two columns
+    of b; the vias sit on cell corners, 4 cells per node: 64 nonzeros). A run left with one node (its other cavity
+    not there, or its node left out) constrains no cavity voltage difference: a one-node term would put the run's L
+    across that cavity, rail plate to reference plate, a short the via does not make. So a stitch whose two nodes lie
+    in different runs (In2/In3 and In3/In4 of a via tied to In3) adds nothing; a run of two keeps its term over the
+    plate segments between its nodes only."""
     x, y = 10 * MM, 10 * MM
     board = six_layer_gnd_vdd_gnd(stitch=[(x, y)])
     cavs, _ = find_cavities(board, "VDD", "GND")
@@ -320,10 +341,9 @@ def test_two_node_stitch_unchanged_and_one_node_runs_add_nothing():
     st = stitches[0]
     assert len(stitches) == 1 and st.run == (0, 0)
     s = build_system(cavs, [], stitches, 1 * MM)
-    at = [s.node_of[("V0", k)] for k in range(2)]
-    expected = np.zeros((s.offsets[-1],) * 2)
-    expected[np.ix_(at, at)] = np.outer([1, -1], [1, -1]) / st.plate_l[0]
-    assert np.array_equal(s.couplings.toarray(), expected)
+    run = s.b.toarray().sum(axis=1)  # its two columns
+    assert np.allclose(s.couplings.toarray(), np.outer(run, run) / st.plate_l[0], rtol=1e-12, atol=0)
+    assert s.couplings.nnz == 8 * 8
 
     sq = box(0, 0, 10 * MM, 10 * MM)
     four = [cavity(sq), cavity(sq, 1, "In2.Cu", "In3.Cu"), cavity(sq, 2, "In3.Cu", "In4.Cu"),
@@ -333,10 +353,9 @@ def test_two_node_stitch_unchanged_and_one_node_runs_add_nothing():
     three = Stitch("V2", (node("V2", 0, 5, 5, net="GND"), node("V2", 1, 5, 5, sign=-1, net="GND"),
                           node("V2", 2, 5, 5, net="GND")), (2e-12, 6e-12), (0, 0, 1))
     s = build_system(four, [], [three], 1 * MM)
-    at = [s.node_of[("V2", k)] for k in range(2)]
-    expected = np.zeros((s.offsets[-1],) * 2)
-    expected[np.ix_(at, at)] = np.outer([1, -1], [1, -1]) / 2e-12
-    assert np.array_equal(s.couplings.toarray(), expected)
+    run = s.b.toarray()[:, :2].sum(axis=1)  # the columns of its first run's two nodes
+    assert np.allclose(s.couplings.toarray(), np.outer(run, run) / 2e-12, rtol=1e-12, atol=0)
+    assert s.couplings.nnz == 8 * 8
     with pytest.raises(ValueError, match="run"):
         build_system(four, [], [Stitch("V3", split.nodes, (6e-12,), (0,))], 1 * MM)
 
@@ -385,9 +404,10 @@ def test_port_plate_l_from_the_near_plate_antipad():
     assert cavity_area(s, 0) == pytest.approx(0.05 * 0.04, rel=1e-9)  # the antipad is filled back
 
 
-def test_ten_thousand_stitching_vias_sparse():  # 100 x 80 mm, 10 000 stitches: nnz <= 4 * 10_000, build < 5 s
+def test_ten_thousand_stitching_vias_sparse():  # 100 x 80 mm, 10 000 stitches: nnz <= 64 * 10_000, build < 5 s
     """GND In1 / VDD In2 / GND In3: 10 000 GND stitches (125 x 80 at 0.8 x 1 mm pitch) through 0.6 mm square
-    antipads in the VDD plate, holes of both cavities, all filled back; h = 0.5 mm."""
+    antipads in the VDD plate, holes of both cavities, all filled back; h = 0.5 mm. A two-node run couples the 4 + 4
+    cells of its nodes' bilinear spreads: at most 64 nonzeros."""
     xs, ys = np.meshgrid((np.arange(125) + 0.5) * 0.8 * MM, (np.arange(80) + 0.5) * MM)
     pts = np.c_[xs.ravel(), ys.ravel()]
     a = 0.3 * MM
@@ -400,7 +420,7 @@ def test_ten_thousand_stitching_vias_sparse():  # 100 x 80 mm, 10 000 stitches: 
     t0 = time.perf_counter()
     s = build_system(cavs, [], stitches, 0.5 * MM)
     elapsed = time.perf_counter() - t0
-    assert s.couplings.nnz <= 4 * 10_000
+    assert s.couplings.nnz <= 64 * 10_000
     assert elapsed < 5.0
     assert len(s.vias) == 20_000 and s.b.nnz <= 4 * 20_000 and s.notes == []
     assert cavity_area(s, 0) == pytest.approx(100 * MM * 80 * MM, rel=1e-9)  # every antipad filled back
