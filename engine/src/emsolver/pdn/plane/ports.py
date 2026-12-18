@@ -45,6 +45,17 @@ from the via centre to that plate's fill (the antipad around the via), r + ANTIP
 the barrel. Between two cavities that share no plate it is the sum over both inner plates (the barrel through the
 dielectric between them is in neither cavity, not modelled).
 
+Stitch.run: the via is tied to each plate of its own net it is connected to, so its current I_k changes between
+those plates and KVL holds between consecutive ones only. The via segment between its k-th and (k+1)-th connected
+plates of its own net (from the top: run 0 lies below its topmost connected plate) is run k; Stitch.run gives each
+node's run (non-decreasing in stackup order: a run's nodes are consecutive). With s_k the signs of run k's nodes and
+V their cavity voltages, s_k^T V = -j w L_k I_k, L_k the sum of the plate_l entries between consecutive nodes of run
+k (plates the via passes unconnected). A plate_l entry between nodes of two runs (the segment through the connected
+plate between them) is in series with nothing and is not in any L_k. A GND via connected to In1, In3 and B.Cu with
+VDD on In2 and In4 has runs (0, 0, 1, 1): In1 -> In3 over In1/In2 and In2/In3 with In2's segment, In3 -> B.Cu over
+In3/In4 and In4/B.Cu with In4's; it ties the GND plates and never VDD In2 to VDD In4. A run with one node (its other
+cavity not there) relates no two cavity voltages and couples nothing (mesh.build_system).
+
 Port.plate_l (§4.3): per port node, the same term for its barrel through the near plate of its cavity (the plate on
 the mounting side, which the via passes in its antipad before it enters the cavity); it is in series with the node's
 branch.
@@ -54,6 +65,7 @@ Units: m, H.
 
 from __future__ import annotations
 
+import bisect
 import itertools
 import math
 from dataclasses import dataclass
@@ -99,6 +111,7 @@ class Stitch:  # a via (a port's too) joining plates of its net, attached to >= 
     key: str
     nodes: tuple[ViaNode, ...]  # one per cavity, stackup order
     plate_l: tuple[float, ...]  # plate-thickness segment inductances between consecutive cavities, H
+    run: tuple[int, ...] = ()  # per node: its run between connected plates of its own net (docstring); () = one run
 
 
 class _Copper:
@@ -266,8 +279,10 @@ def _stitches(board: Board, net: str, ref_net: str, cavities: list[Cavity], copp
         key, vnet, _, _, r, _, _ = cand[i]
         at = (float(xy[i, 0]), float(xy[i, 1]))
         cs = [c for j, c in enumerate(order) if attached[i, j]]
+        tied = sorted(st.index(layer) for (layer, pnet), mask in connected.items() if pnet == vnet and mask[i])
         out.append(Stitch(key, tuple(ViaNode(key, vnet, c.index, at, r, _crossing_sign(st, c)) for c in cs),
-                          tuple(_segment_l(st, copper, a, b, net, ref_net, at, r) for a, b in itertools.pairwise(cs))))
+                          tuple(_segment_l(st, copper, a, b, net, ref_net, at, r) for a, b in itertools.pairwise(cs)),
+                          tuple(bisect.bisect_right(tied, st.index(c.upper)) - 1 for c in cs)))
     return out
 
 

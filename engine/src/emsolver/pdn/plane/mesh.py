@@ -22,9 +22,15 @@ the material factors per cavity (cavity_of) applied by the caller, and the via n
   (LayerGrid.fx, fy: cut-cell finite volumes, exact for a strip at any angle), assembled as the Laplacian
   sum w_ab (e_a - e_b)(e_a - e_b)^T; no link between cavities. Its null space is the constant per island.
 - b (N x V): column j is vias[j], +vias[j].sign at its unknown node_of[(key, cavity)] (ViaNode.sign: physical).
-- couplings: each stitch's current I runs through its nodes in series (ports.Stitch): sum_c s_c V_c = -j w L_s I with
-  L_s = sum(plate_l), and s_c I enters at node c, so it adds s s^T / L_s on its nodes' unknowns (positive
-  semidefinite, rank 1; nothing dense, so thousands of stitches stay sparse).
+- couplings: a stitch carries one current I_k per run k (Stitch.run: the via between consecutive plates of its own
+  net that it is connected to), through that run's nodes in series: s_k^T V = -j w L_k I_k, s_k the signs of run k's
+  nodes, L_k the sum of Stitch.plate_l between consecutive nodes of run k, and s_c I_k enters at node c. Each run adds
+  s_k s_k^T / L_k on its nodes' unknowns (positive semidefinite, rank 1; nothing dense, so thousands of stitches stay
+  sparse). It ties the via's own-net plates at the via, never two plates of the other net. plate_l entries between
+  two runs (the connected plate's segment) are in no L_k. A run with fewer than two attached nodes (one cavity there,
+  or a node left out below) relates no two cavity voltages and adds nothing: a one-node term would put L_k across
+  that cavity, rail plate to reference plate, a connection the via does not make. Stitch.run () is one run (a
+  stitch tied to two plates: s s^T / sum(plate_l)).
 - vias: every attached via node, the ports' first (port order, Port.nodes order), then the stitches'; port_of[j] is
   the index in `ports` of column j's port, -1 for a stitch node. port_plate_l[j] is Port.plate_l of a port node (its
   barrel through the near plate, in series with its branch), 0 for a stitch node.
@@ -34,12 +40,15 @@ the material factors per cavity (cavity_of) applied by the caller, and the via n
 Node placement. A via node maps to the cell containing its centre. Where that cell has no unknown (no copper after the
 antipad fill-back: a via in a notch at the plate edge, or in a split), it maps to the nearest cell with one whose
 centre is within SNAP_CELLS * h of the via, with an UNVALIDATED note; with none that near it is left out (no column,
-no node_of entry, its stitch coupled over its other nodes), with an UNVALIDATED note naming it.
+no node_of entry, its stitch run coupled over the run's other nodes), with an UNVALIDATED note naming it.
 
-auto_h (§5.2): the smallest of lambda / 20 in the dielectric at the top frequency (the cavity of highest eps_r) and the
-narrowest neck / 3, floored at 5 x the largest port via radius. The neck proxy is 2 A / P per cavity (A its area, P
-its perimeter: the width of a long strip, half the side of a square), with holes below ANTIPAD_MAX_AREA left out of
-both (antipads are not necks; thousands of them would otherwise set the cell size); the smallest over the cavities.
+auto_h (§5.2): the smallest of lambda / 20 in the dielectric at the top frequency (the cavity of highest eps_r), the
+narrowest neck / 3 and H_MAX (1 mm: a plain plane at 1 GHz would otherwise get ~7 mm cells), then floored at 5 x the
+largest radius of the port and stitch vias up to H_FLOOR_R_MAX (0.5 mm); larger plated holes (mounting holes) do not
+set the floor. The floor applies after the cap, so it may exceed H_MAX. The neck proxy is 2 A / P per cavity (A its
+area, P its perimeter: the width of a long strip, half the side of a square), with holes below ANTIPAD_MAX_AREA left
+out of both (antipads are not necks; thousands of them would otherwise set the cell size); the smallest over the
+cavities.
 
 Units: m, m^2, H.
 """
@@ -64,7 +73,9 @@ from .ports import Port, Stitch, ViaNode
 SUB = 16  # scanlines per cell row: partial-row coverage quantised to 1/16 (planes have no thin features)
 ANTIPAD_MAX_AREA = 4e-6  # m^2: a hole around an attached via below this is its antipad (filled back); above, a split
 SNAP_CELLS = 1.5  # a via over no copper attaches to the nearest copper cell centre within this many cells
-H_FLOOR_RADII = 5.0  # h >= this x the largest port via radius (near-field self terms >= 0, §5.2)
+H_FLOOR_RADII = 5.0  # h >= this x the largest via radius up to H_FLOOR_R_MAX (near-field self terms >= 0, §5.2)
+H_FLOOR_R_MAX = 0.5e-3  # m: vias up to this radius set the floor; larger plated holes (mounting holes) do not
+H_MAX = 1e-3  # m: the largest auto_h cell (before the floor)
 CELLS_PER_WAVELENGTH = 20
 CELLS_PER_NECK = 3
 
@@ -82,7 +93,7 @@ class PlaneSystem:
     cavity_of: np.ndarray  # (N,) Cavity.index (= position in cavities) of each unknown
     c_geom: np.ndarray  # (N,) coverage h^2 / d (multiply by eps0 eps_r (1 - j tan_d) of its cavity)
     k_geom: sp.csr_matrix  # (N, N) Laplacian of face_len / h links per cavity (divide by Z' of its cavity)
-    couplings: sp.csr_matrix  # (N, N) sum over stitches of s s^T / sum(plate_l) (multiply by 1 / (j w))
+    couplings: sp.csr_matrix  # (N, N) sum over stitch runs of s s^T / L_run (multiply by 1 / (j w))
     node_of: dict[tuple[str, int], int]  # (via key, cavity index) -> unknown
     vias: list[ViaNode]  # every attached via node: ports first (port order), then stitches
     port_of: np.ndarray  # (V,) index in `ports` of each column's port, -1 for a stitch node
@@ -172,6 +183,11 @@ def build_system(cavities: list[Cavity], ports: list[Port], stitches: list[Stitc
             raise ValueError(f"port {p.name}: {len(p.plate_l)} plate_l for {len(p.nodes)} nodes")
         cols.extend((n, pi, float(lp)) for n, lp in zip(p.nodes, p.plate_l))
     for s in stitches:
+        if len(s.plate_l) != len(s.nodes) - 1:
+            raise ValueError(f"stitch {s.key}: {len(s.plate_l)} plate_l for {len(s.nodes)} nodes")
+        if s.run and (len(s.run) != len(s.nodes) or list(s.run) != sorted(s.run)):
+            raise ValueError(f"stitch {s.key}: run {s.run} is not one non-decreasing index per node "
+                             f"({len(s.nodes)} nodes)")
         cols.extend((n, -1, 0.0) for n in s.nodes)
     at: list[dict[str, tuple[float, float]]] = [{} for _ in cavities]  # per cavity: via key -> centre
     for n, _, _ in cols:
@@ -234,14 +250,18 @@ def build_system(cavities: list[Cavity], ports: list[Port], stitches: list[Stitc
 
     ca, cb, cw = [], [], []
     for s in stitches:
-        on = [(node_of[(n.key, n.cavity)], n.sign) for n in s.nodes if (n.key, n.cavity) in node_of]
-        if len(on) < 2:
-            continue
-        u = np.array([x for x, _ in on], dtype=np.int64)
-        sg = np.array([y for _, y in on], dtype=np.float64)
-        ca.append(np.repeat(u, len(u)))
-        cb.append(np.tile(u, len(u)))
-        cw.append(np.outer(sg, sg).ravel() / sum(s.plate_l))
+        run = s.run or (0,) * len(s.nodes)
+        for k in dict.fromkeys(run):
+            at = [i for i, r in enumerate(run) if r == k]  # consecutive
+            nodes = [s.nodes[i] for i in at]
+            on = [(node_of[(n.key, n.cavity)], n.sign) for n in nodes if (n.key, n.cavity) in node_of]
+            if len(on) < 2:
+                continue
+            u = np.array([x for x, _ in on], dtype=np.int64)
+            sg = np.array([y for _, y in on], dtype=np.float64)
+            ca.append(np.repeat(u, len(u)))
+            cb.append(np.tile(u, len(u)))
+            cw.append(np.outer(sg, sg).ravel() / sum(s.plate_l[i] for i in at[:-1]))
     couplings = (sp.csr_matrix((np.concatenate(cw), (np.concatenate(ca), np.concatenate(cb))), shape=(n_unk, n_unk))
                  if ca else sp.csr_matrix((n_unk, n_unk)))
 
@@ -264,9 +284,11 @@ def _neck(poly: MultiPolygon) -> float:
     return 2 * area / perimeter
 
 
-def auto_h(cavities: list[Cavity], ports: list[Port], f_top: float) -> float:
+def auto_h(cavities: list[Cavity], ports: list[Port], stitches: list[Stitch], f_top: float) -> float:
     """Cell size (m) for `cavities` up to f_top (Hz): min(lambda / 20 in the highest-eps_r dielectric, narrowest
-    neck / 3), floored at 5 x the largest radius of the ports' via nodes (spec §5.2; module docstring)."""
+    neck / 3, H_MAX), floored at 5 x the largest radius up to H_FLOOR_R_MAX among the via nodes of `ports` and
+    `stitches` (spec §5.2; module docstring)."""
     lam = C0 / (f_top * math.sqrt(max(c.eps_r for c in cavities)))
-    h = min(lam / CELLS_PER_WAVELENGTH, min(_neck(c.poly) for c in cavities) / CELLS_PER_NECK)
-    return max(h, H_FLOOR_RADII * max((n.r for p in ports for n in p.nodes), default=0.0))
+    h = min(lam / CELLS_PER_WAVELENGTH, min(_neck(c.poly) for c in cavities) / CELLS_PER_NECK, H_MAX)
+    radii = [n.r for p in ports for n in p.nodes] + [n.r for s in stitches for n in s.nodes]
+    return max(h, H_FLOOR_RADII * max((r for r in radii if r <= H_FLOOR_R_MAX), default=0.0))

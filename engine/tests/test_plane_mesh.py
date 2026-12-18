@@ -1,7 +1,7 @@
 """Cut-cell mesh of the plane cavities and the sparse assembly of the coupled system (spec §4.1, §5.1, §5.2).
 
 Cavities are built directly (rectangles, a rotated strip, holes) except where the test needs the port search
-(find_ports on validation/cases.py's plane_pair_board). Units: m; MM converts.
+(find_ports on validation/cases.py's plane_pair_board and six-layer boards). Units: m; MM converts.
 """
 
 from __future__ import annotations
@@ -12,7 +12,7 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
-from cases import fill_around, plane_pair_board
+from cases import fill_around, plane_pair_board, six_layer_gnd_vdd_gnd, six_layer_gnd_vdd_gnd_vdd_gnd
 from scipy.sparse.csgraph import connected_components
 from scipy.sparse.linalg import spsolve
 from shapely import affinity
@@ -129,28 +129,43 @@ def test_attached_antipad_filled_others_kept():
 
 
 def test_auto_h_floor():  # largest attached via r = 0.2 mm -> h >= 1.0 mm
+    """The floor is 5 x the largest radius of the port and stitch vias up to 0.5 mm; larger plated holes (a mounting
+    hole tied to GND) do not set it. It applies after the 1 mm cap, so it may exceed it."""
     c = cavity(box(0, 0, 50 * MM, 40 * MM))
+    c1 = cavity(box(0, 0, 50 * MM, 40 * MM), 1, "In2.Cu", "In3.Cu")
     ports = [port("C1", node("V0", 0, 10, 10, r=0.2 * MM)), port("C2", node("V1", 0, 20, 10, r=0.1 * MM))]
     assert C0 / (10e9 * math.sqrt(4.3)) / 20 < 0.75 * MM  # lambda / 20 at 10 GHz, under the floor
-    assert auto_h([c], ports, 10e9) == pytest.approx(1.0 * MM, rel=1e-12)
+    assert auto_h([c], ports, [], 10e9) == pytest.approx(1.0 * MM, rel=1e-12)
+
+    def stitch(key, r):
+        return Stitch(key, (node(key, 0, 30, 30, r=r, net="GND"), node(key, 1, 30, 30, r=r, sign=-1, net="GND")),
+                      (5e-12,))
+
+    mounting = stitch("H1", 1.6 * MM)  # an M3 plated mounting hole on GND
+    assert auto_h([c, c1], ports, [mounting], 10e9) == pytest.approx(1.0 * MM, rel=1e-12)
+    assert auto_h([c, c1], ports, [mounting, stitch("V5", 0.25 * MM)], 10e9) == pytest.approx(1.25 * MM, rel=1e-12)
+    assert auto_h([c, c1], [port("J1", node("H2", 0, 5, 5, r=0.6 * MM))], [mounting], 1e9) == pytest.approx(1.0 * MM)
+    assert auto_h([c], [port("J1", node("H2", 0, 5, 5, r=0.5 * MM))], [], 1e9) == pytest.approx(2.5 * MM)
 
 
-def test_auto_h_wavelength_and_neck():
-    """lambda / 20 in the worst cavity's dielectric; the narrowest neck / 3, the neck proxy 2 A / P (a long strip's
-    width), antipads (holes below 4 mm2) left out of it."""
+def test_auto_h_wavelength_neck_and_cap():
+    """min(lambda / 20 in the worst cavity's dielectric, the narrowest neck / 3, 1 mm); the neck proxy 2 A / P (a
+    long strip's width), antipads (holes below 4 mm2) left out of it."""
     c = cavity(box(0, 0, 50 * MM, 40 * MM))
     low = cavity(box(0, 0, 50 * MM, 40 * MM), 1, "In2.Cu", "In3.Cu", eps_r=3.5)
     small = [port("C1", node("V0", 0, 10, 10, r=0.1 * MM))]
-    assert auto_h([c, low], small, 1e9) == pytest.approx(C0 / (1e9 * math.sqrt(4.3)) / 20, rel=1e-12)
+    assert auto_h([c], small, [], 1e9) == pytest.approx(1.0 * MM, rel=1e-12)  # plain FR-4 plane: 1 mm, not 7.2 mm
+    assert C0 / (1e9 * math.sqrt(4.3)) / 20 > 7 * MM
+    assert auto_h([c, low], small, [], 10e9) == pytest.approx(C0 / (10e9 * math.sqrt(4.3)) / 20, rel=1e-12)
     strip = cavity(box(0, 0, 50 * MM, 3 * MM), 1, "In2.Cu", "In3.Cu")
     neck = 2 * (50 * 3) / (2 * (50 + 3)) * MM
-    assert auto_h([c, strip], small, 1e9) == pytest.approx(neck / 3, rel=1e-12)
+    assert auto_h([c, strip], small, [], 1e9) == pytest.approx(neck / 3, rel=1e-12)
     holes = [Point((2 + 1.5 * k) * MM, 1.5 * MM).buffer(0.3 * MM).exterior.coords for k in range(30)]
     holey = cavity(Polygon(box(0, 0, 50 * MM, 3 * MM).exterior.coords, holes), 1, "In2.Cu", "In3.Cu")
-    assert auto_h([c, holey], small, 1e9) == pytest.approx(neck / 3, rel=1e-12)
-    slot = cavity(box(0, 0, 50 * MM, 40 * MM).difference(box(5 * MM, 5 * MM, 45 * MM, 35 * MM)))  # a 5 mm frame
-    frame = 2 * (50 * 40 - 40 * 30) / (2 * (50 + 40) + 2 * (40 + 30)) * MM
-    assert auto_h([slot], small, 1e9) == pytest.approx(frame / 3, rel=1e-12)
+    assert auto_h([c, holey], small, [], 1e9) == pytest.approx(neck / 3, rel=1e-12)
+    slot = cavity(box(0, 0, 50 * MM, 40 * MM).difference(box(2 * MM, 2 * MM, 48 * MM, 38 * MM)))  # a 2 mm frame
+    frame = 2 * (50 * 40 - 46 * 36) / (2 * (50 + 40) + 2 * (46 + 36)) * MM
+    assert auto_h([slot], small, [], 1e9) == pytest.approx(frame / 3, rel=1e-12)
 
 
 def test_incidence_and_stitch_coupling():
@@ -184,6 +199,84 @@ def test_incidence_and_stitch_coupling():
         expected[np.ix_(at, at)] += np.outer(sign, sign) / sum(st.plate_l)
     assert np.array_equal(s.couplings.toarray(), expected)
     assert s.couplings.nnz == 4 + 9 and s.notes == []
+
+
+def _plate_l(r_antipad):  # a barrel through a 35 um plate in an antipad of radius r_antipad
+    return MU0 * T_CU / (2 * math.pi) * math.log(r_antipad / R_BARREL)
+
+
+def test_stitch_couplings_per_own_net_run():
+    """GND In1 / VDD In2 / GND In3 / VDD In4 / GND B.Cu. A GND through via at (10, 10) mm is connected to In1, In3
+    and B.Cu and passes VDD In2 and VDD In4 in 0.8 and 1.2 mm square antipads: one Stitch over the four cavities in
+    two runs, In1 -> In3 (cavities In1/In2, In2/In3; In2's plate segment in series) and In3 -> B.Cu (In3/In4,
+    In4/B.Cu; In4's). Each run adds s s^T / L of its own, so the via ties GND In1 to In3 and In3 to B.Cu and never a
+    VDD plate to the other (no term through In3's segment, where the via is tied to the plate)."""
+    x, y, a2, a4 = 10 * MM, 10 * MM, 0.4 * MM, 0.6 * MM
+    board = six_layer_gnd_vdd_gnd_vdd_gnd(stitch=[(x, y)])
+    vdd = {layer: Zone("VDD", layer, fill_around(x - a, y - a, x + a, y + a)) for layer, a in (("In2.Cu", a2),
+                                                                                             ("In4.Cu", a4))}
+    board = replace(board, zones=[vdd.get(z.layer, z) if z.net == "VDD" else z for z in board.zones])
+    cavs, _ = find_cavities(board, "VDD", "GND")
+    assert [(c.upper, c.lower) for c in cavs] == [("In1.Cu", "In2.Cu"), ("In2.Cu", "In3.Cu"), ("In3.Cu", "In4.Cu"),
+                                                  ("In4.Cu", "B.Cu")]
+    ports, stitches, _ = find_ports(board, RailSpec("VDD", 1.0, "", []), cavs, [])
+    assert ports == [] and [st.key for st in stitches] == ["V0"]
+    st = stitches[0]
+    assert [(n.cavity, n.sign) for n in st.nodes] == [(0, 1), (1, -1), (2, 1), (3, -1)]
+    assert st.run == (0, 0, 1, 1)
+    l2, l3, l4 = _plate_l(a2), _plate_l(R_BARREL + 0.2 * MM), _plate_l(a4)  # In3: connected, no antipad
+    assert st.plate_l == pytest.approx((l2, l3, l4), rel=1e-6)
+
+    s = build_system(cavs, [], stitches, 1 * MM)
+    n = s.offsets[-1]
+    u = [s.node_of[("V0", k)] for k in range(4)]
+    expected = np.zeros((n, n))
+    for at, lr in ((u[:2], st.plate_l[0]), (u[2:], st.plate_l[2])):
+        expected[np.ix_(at, at)] += np.outer([1, -1], [1, -1]) / lr
+    assert np.allclose(s.couplings.toarray(), expected, rtol=1e-12, atol=0) and s.couplings.nnz == 8
+
+    def currents(p1, p2, p3, p4, p5):  # plate potentials In1, In2, In3, In4, B.Cu at the via -> current into each node
+        v = np.zeros(n)
+        v[u] = [p2 - p1, p2 - p3, p4 - p3, p4 - p5]  # V = V(rail) - V(ref) per cavity
+        return (s.couplings @ v)[u]
+
+    assert np.abs(currents(0.0, 1.0, 0.0, -2.0, 0.0)).max() == 0  # GND plates level: no current, VDD In2 != In4
+    d3 = 1e-3  # GND In3 raised: In1 -> In3 carries d3 / L_In2, In3 -> B.Cu d3 / L_In4
+    assert currents(0.0, 1.0, d3, -2.0, 0.0) == pytest.approx([d3 / l2, -d3 / l2, -d3 / l4, d3 / l4], rel=1e-6)
+
+
+def test_two_node_stitch_unchanged_and_one_node_runs_add_nothing():
+    """GND In1 / VDD In2 / GND In3: a GND stitch In1 -> In3 is one run, s s^T / plate_l as before. A run left with
+    one node (its other cavity not there, or its node left out) constrains no cavity voltage difference: a one-node
+    term would put the run's L across that cavity, rail plate to reference plate, a short the via does not make. So
+    a stitch whose two nodes lie in different runs (In2/In3 and In3/In4 of a via tied to In3) adds nothing; a run of
+    two keeps its term over the plate segments between its nodes only."""
+    x, y = 10 * MM, 10 * MM
+    board = six_layer_gnd_vdd_gnd(stitch=[(x, y)])
+    cavs, _ = find_cavities(board, "VDD", "GND")
+    _, stitches, _ = find_ports(board, RailSpec("VDD", 1.0, "", []), cavs, [])
+    st = stitches[0]
+    assert len(stitches) == 1 and st.run == (0, 0)
+    s = build_system(cavs, [], stitches, 1 * MM)
+    at = [s.node_of[("V0", k)] for k in range(2)]
+    expected = np.zeros((s.offsets[-1],) * 2)
+    expected[np.ix_(at, at)] = np.outer([1, -1], [1, -1]) / st.plate_l[0]
+    assert np.array_equal(s.couplings.toarray(), expected)
+
+    sq = box(0, 0, 10 * MM, 10 * MM)
+    four = [cavity(sq), cavity(sq, 1, "In2.Cu", "In3.Cu"), cavity(sq, 2, "In3.Cu", "In4.Cu"),
+            cavity(sq, 3, "In4.Cu", "B.Cu")]
+    split = Stitch("V1", (node("V1", 1, 5, 5, sign=-1, net="GND"), node("V1", 2, 5, 5, net="GND")), (6e-12,), (0, 1))
+    assert build_system(four, [], [split], 1 * MM).couplings.nnz == 0
+    three = Stitch("V2", (node("V2", 0, 5, 5, net="GND"), node("V2", 1, 5, 5, sign=-1, net="GND"),
+                          node("V2", 2, 5, 5, net="GND")), (2e-12, 6e-12), (0, 0, 1))
+    s = build_system(four, [], [three], 1 * MM)
+    at = [s.node_of[("V2", k)] for k in range(2)]
+    expected = np.zeros((s.offsets[-1],) * 2)
+    expected[np.ix_(at, at)] = np.outer([1, -1], [1, -1]) / 2e-12
+    assert np.array_equal(s.couplings.toarray(), expected)
+    with pytest.raises(ValueError, match="run"):
+        build_system(four, [], [Stitch("V3", split.nodes, (6e-12,), (0,))], 1 * MM)
 
 
 def test_via_outside_overlap_attached_at_nearest_copper_or_dropped():

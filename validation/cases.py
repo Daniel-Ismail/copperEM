@@ -382,6 +382,18 @@ def six_layer_gnd_vdd_gnd(a: float = 0.05, b: float = 0.04, d: float = 0.2e-3, e
     return replace(board, zones=zones, vias=[*board.vias, *sv], stackup=Stackup(st.copper, diels))
 
 
+def six_layer_gnd_vdd_gnd_vdd_gnd(a: float = 0.05, b: float = 0.04, d: float = 0.2e-3, eps_r: float = 4.3,
+                                  stitch: list[tuple[float, float]] = (), parts: list[dict] = ()) -> Board:
+    """GND In1, VDD In2, GND In3, VDD In4, GND B.Cu, every gap from In1 down d (four cavities: the rail on two layers,
+    each between two GND plates); `stitch` and `parts` as six_layer_gnd_vdd_gnd."""
+    board = six_layer_gnd_vdd_gnd(a=a, b=b, d=d, eps_r=eps_r, stitch=stitch, parts=parts)
+    fill = board.zones[0].filled
+    st = board.stackup
+    diels = [*st.dielectrics[:3], Dielectric(d, eps_r, 0.02), Dielectric(d, eps_r, 0.02)]  # In3-In4, In4-B.Cu
+    zones = [*board.zones, Zone("VDD", "In4.Cu", fill), Zone("GND", "B.Cu", fill)]
+    return replace(board, zones=zones, stackup=Stackup(st.copper, diels))
+
+
 def fill_around(x0: float, y0: float, x1: float, y1: float, a: float = 0.05, b: float = 0.04
                 ) -> list[list[tuple[float, float]]]:
     """Filled rings covering the a x b rectangle at the origin except the hole [x0, x1] x [y0, y1] (fractured, as
