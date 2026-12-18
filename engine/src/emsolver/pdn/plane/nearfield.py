@@ -13,10 +13,10 @@ Correction. A lattice node looks like a via of radius r_e = h e^(-γ) / (2 √2)
 Column p of sys.b spreads its via's current over up to 4 cell centres a around the via's true centre with bilinear
 weights w_pa (summing to 1; mesh.py), times σ_p = ViaNode.sign, so the lattice part of columns p, q is
 µ0 d σ_p σ_q Σ_a Σ_b w_pa w_qb (G(0,0) - D(Δ_ab)), Δ_ab the cell offset between cell a of p and cell b of q (on the
-cavity's lattice, which its parts share). ΔL over the via columns p, q of sys.vias in one part (island) of a cavity c
-(plate separation d_c) is the sum of two terms, each at most once per pair. Pairs in different cavities, or in
-different parts of one cavity (the lattice does not connect them: each column's cells lie in its via's part), get
-neither:
+cavity's lattice: a part's grid is its window of it, from cell part_ij0). ΔL over the via columns p, q of sys.vias in
+one part (island) of a cavity c (plate separation d_c) is the sum of two terms, each at most once per pair. Pairs in
+different cavities, or in different parts of one cavity (the lattice does not connect them: each column's cells lie in
+its via's part), get neither:
 
 - Lattice correction, for p, q whose true centres are s_pq <= radius_cells h apart (to 1e-9 relative), p = q
   included:
@@ -100,11 +100,13 @@ def lattice_green(i: int, j: int) -> float:
 
 
 def _cells(sys: PlaneSystem, unk: np.ndarray, k: int) -> np.ndarray:
-    """(len(unk), 2) cell (i, j) on cavity k's lattice (its parts' common grid) of each of its unknowns `unk`."""
+    """(len(unk), 2) cell (i, j) on cavity k's lattice (its parts' windows of it, offset by part_ij0) of each of its
+    unknowns `unk`."""
     cell = np.empty((sys.offsets[k + 1] - sys.offsets[k], 2), dtype=np.int64)
-    for idx in (sys.node_index[p] for p in np.flatnonzero(sys.part_cavity == k)):
+    for p in np.flatnonzero(sys.part_cavity == k):
+        idx = sys.node_index[p]
         jj, ii = np.nonzero(idx >= 0)
-        cell[idx[jj, ii] - sys.offsets[k]] = np.c_[ii, jj]
+        cell[idx[jj, ii] - sys.offsets[k]] = np.c_[ii, jj] + sys.part_ij0[p]
     return cell[unk - sys.offsets[k]]
 
 

@@ -2,7 +2,8 @@
 
 Cavities are built directly (rectangles, a rotated strip, holes, islands) except where the test needs the port search
 (find_ports on validation/cases.py's plane_pair_board and six-layer boards). Each part (island) of a cavity has its own
-grid on the cavity's lattice. Units: m; MM converts.
+grid over its window of the cavity's lattice (from cell part_ij0); cells below are on the cavity's lattice (a cavity of
+one part has its window at (0, 0)). Units: m; MM converts.
 """
 
 from __future__ import annotations
@@ -18,12 +19,15 @@ from scipy.sparse.csgraph import connected_components
 from scipy.sparse.linalg import spsolve
 from shapely import affinity
 from shapely.geometry import MultiPolygon, Point, Polygon, box
+from shapely.ops import unary_union
 
 from emsolver.constants import C0, EPS0, MU0, PLATING_DEFAULT_M
+from emsolver.dc.grid import rasterize
 from emsolver.model import Zone
 from emsolver.notes import UNVALIDATED
+from emsolver.pdn.plane import mesh
 from emsolver.pdn.plane.cavities import Cavity, find_cavities
-from emsolver.pdn.plane.mesh import auto_h, build_system
+from emsolver.pdn.plane.mesh import H_MIN, SUB, auto_h, build_system
 from emsolver.pdn.plane.ports import Port, Stitch, ViaNode, find_ports
 from emsolver.project import RailSpec
 
@@ -96,9 +100,19 @@ def _two_islands(gap_lo, gap_hi):  # 20 x 10 mm, split along y at x in [gap_lo, 
     return cavity(MultiPolygon([box(0, 0, gap_lo * MM, 10 * MM), box(gap_hi * MM, 0, 20 * MM, 10 * MM)]))
 
 
+def _local(s, p, i, j):  # cell (i, j) of the cavity's lattice as an index (row, column) of part p's window; None off it
+    i, j = i - s.part_ij0[p][0], j - s.part_ij0[p][1]
+    return (j, i) if 0 <= i < s.grids[p].nx and 0 <= j < s.grids[p].ny else None
+
+
+def _unknown(s, p, i, j):  # unknown of part p at cell (i, j) of the cavity's lattice; -1 for none (or off its window)
+    at = _local(s, p, i, j)
+    return -1 if at is None else int(s.node_index[p][at])
+
+
 def _part(s, x_mm, y_mm):  # the part whose grid has copper in the cell of (x, y) mm (away from a split: one part)
     i, j = math.floor(x_mm * MM / s.h), math.floor(y_mm * MM / s.h)
-    (p,) = [p for p, g in enumerate(s.grids) if g.coverage[j, i] > 0]
+    (p,) = [p for p in range(len(s.grids)) if (at := _local(s, p, i, j)) is not None and s.grids[p].coverage[at] > 0]
     return p
 
 
@@ -111,10 +125,14 @@ def test_split_inside_one_cell_keeps_the_islands_apart():
     assert len(s.grids) == len(s.node_index) == 2 and list(s.part_cavity) == [0, 0]
     assert s.part_offsets[0] == 0 and s.part_offsets[-1] == n and list(s.offsets) == [0, n]
     assert (s.part_of == np.repeat([0, 1], np.diff(s.part_offsets))).all() and (s.cavity_of == 0).all()
-    assert len({(g.x0, g.y0, g.h, g.nx, g.ny) for g in s.grids}) == 1  # one lattice
     left, right = _part(s, 2, 5), _part(s, 18, 5)
     assert {left, right} == {0, 1}
-    assert (s.node_index[left][:, 10] >= 0).all() and (s.node_index[right][:, 10] >= 0).all()
+    # each part's window of the cavity's lattice (20 x 10 cells from (0, 0)): columns 0..10 and 10..19
+    assert [tuple(s.part_ij0[p]) for p in (left, right)] == [(0, 0), (10, 0)]
+    assert [(s.grids[p].nx, s.grids[p].ny) for p in (left, right)] == [(11, 10), (10, 10)]
+    assert all((g.x0, g.y0) == pytest.approx((i0 * s.h, j0 * s.h), abs=1e-15) for g, (i0, j0) in zip(s.grids,
+                                                                                                     s.part_ij0))
+    assert all(_unknown(s, p, 10, j) >= 0 for p in (left, right) for j in range(10))
     n_islands, labels = connected_components(s.k_geom, directed=False)
     assert n_islands == 2 and all(len(set(labels[s.part_of == p])) == 1 for p in (0, 1))
     assert np.linalg.matrix_rank(s.k_geom.toarray()) == n - 2
@@ -126,17 +144,21 @@ def test_via_spread_stays_in_its_island():
     """A 0.3 mm split at x in [9.9, 10.2] mm covers the face between cell columns 9 and 10 at h = 1 mm. Vias 0.3 and
     0.2 mm left of it (x = 9.6 and 9.7 mm) are in the left island: their columns of b put no weight in the right one
     (bilinear over every unknown around them they put 10 and 20 % there) and sum to their sign; the rest is
-    renormalised (V0: 0.72, 0.18 -> 0.8, 0.2)."""
-    vias = [node("V0", 0, 9.6, 5.3), node("V1", 0, 9.7, 2.3, sign=-1)]
+    renormalised (V0: 0.72, 0.18 -> 0.8, 0.2). V2, inside the right island (its window from cell column 10), takes
+    the plain bilinear weights of its 4 cells on the cavity's lattice."""
+    vias = [node("V0", 0, 9.6, 5.3), node("V1", 0, 9.7, 2.3, sign=-1), node("V2", 0, 14.3, 6.8)]
     s = build_system([_two_islands(9.9, 10.2)], [port(f"P{k}", v) for k, v in enumerate(vias)], [], 1 * MM)
-    left = _part(s, 2, 5)
-    assert connected_components(s.k_geom, directed=False)[0] == 2 and {left, _part(s, 18, 5)} == {0, 1}
+    left, right = _part(s, 2, 5), _part(s, 18, 5)
+    assert connected_components(s.k_geom, directed=False)[0] == 2 and {left, right} == {0, 1}
     b = s.b.tocsc()
-    for j, v in enumerate(vias):
-        assert (s.part_of[b[:, [j]].indices] == left).all() and s.part_of[s.node_of[(v.key, 0)]] == left
+    for j, (v, p) in enumerate(zip(vias, (left, left, right))):
+        assert (s.part_of[b[:, [j]].indices] == p).all() and s.part_of[s.node_of[(v.key, 0)]] == p
         assert b[:, [j]].sum() == pytest.approx(v.sign, abs=1e-12)
     assert _column(s, 0, left) == pytest.approx({(9, 5): 0.8, (9, 4): 0.2}, abs=1e-12)
     assert _column(s, 1, left) == pytest.approx({(9, 2): -0.8, (9, 1): -0.2}, abs=1e-12)
+    assert tuple(s.part_ij0[right]) == (10, 0)
+    assert _column(s, 2, right) == pytest.approx(_bilinear(14.3 * MM, 6.8 * MM, 1 * MM), abs=1e-12)
+    assert len(_column(s, 2, right)) == 4 and s.node_of[("V2", 0)] == _unknown(s, right, 14, 6)
     assert s.notes == []
 
 
@@ -176,11 +198,41 @@ def test_via_in_the_split_placed_in_the_nearest_island():
     vias = [node("V0", 0, 10.0, 5.5), node("V1", 0, 10.15, 2.5)]
     s = build_system([_two_islands(9.9, 10.2)], [port(f"P{k}", v) for k, v in enumerate(vias)], [], 1 * MM)
     left, right = _part(s, 2, 5), _part(s, 18, 5)
-    assert s.node_index[left][5, 10] < 0 and s.node_index[right][5, 10] >= 0
-    assert s.node_of == {("V0", 0): s.node_index[left][5, 9], ("V1", 0): s.node_index[right][2, 10]}
+    assert tuple(s.part_ij0[right]) == (10, 0)  # the right island's window starts at its cell column 10
+    assert _unknown(s, left, 10, 5) < 0 and _unknown(s, right, 10, 5) >= 0
+    assert s.node_of == {("V0", 0): _unknown(s, left, 9, 5), ("V1", 0): _unknown(s, right, 10, 2)}
     assert _column(s, 0, left) == {(9, 5): 1.0} and _column(s, 1, right) == {(10, 2): 1.0}
     assert s.notes == ["via V0 lies outside the In1.Cu/In2.Cu plane overlap: attached at the nearest copper"]
     assert s.notes[0].severity == UNVALIDATED
+
+
+def test_part_windows_bounded_for_many_islands():
+    """A 21 x 21 field of 0.42 mm antipads at 0.8 mm pitch on a 40 x 30 mm plane: they merge, leaving 20 x 20 copper
+    islands between them, 401 parts with the plane (a 1000-ball BGA in small). At h = 0.5 mm the cavity's lattice is
+    80 x 60 cells. Each part's grid covers only its window of that lattice, so the parts' cells add up to the plane's
+    80 x 60 and a few per island, under 2 x the lattice's, not 401 x. Each window lies in the lattice and starts on
+    it, and together they hold all of the copper (their coverage, put back on the lattice, is the whole cavity's). A
+    via at a cell centre in the island around (12.8, 10.8) mm, whose window starts at its cell (25, 21), is placed
+    there: its column of b is that one cell of the island's part, no note."""
+    h = 0.5 * MM
+    discs = unary_union([Point((10 + 0.8 * i) * MM, (8 + 0.8 * j) * MM).buffer(0.42 * MM) for i in range(21)
+                         for j in range(21)])
+    shape = box(0, 0, 40 * MM, 30 * MM).difference(discs)
+    assert len(shape.geoms) == 401
+    s = build_system([cavity(shape)], [port("C1", node("V0", 0, 12.75, 10.75))], [], h)
+    nx, ny = 80, 60
+    assert len(s.grids) == len(s.node_index) == len(s.part_ij0) == 401 and s.part_ij0.shape == (401, 2)
+    cells = sum(g.nx * g.ny for g in s.grids)
+    assert nx * ny < cells <= 2 * nx * ny
+    cov = np.zeros((ny, nx))
+    for g, idx, (i0, j0) in zip(s.grids, s.node_index, s.part_ij0):
+        assert idx.shape == (g.ny, g.nx) and 0 <= i0 <= nx - g.nx and 0 <= j0 <= ny - g.ny
+        assert (g.x0, g.y0) == pytest.approx((i0 * h, j0 * h), abs=1e-15)
+        cov[j0:j0 + g.ny, i0:i0 + g.nx] += g.coverage
+    assert cov == pytest.approx(rasterize(shape, (0, 0, 40 * MM, 30 * MM), h, SUB).coverage, abs=1e-6)
+    p = s.part_of[s.node_of[("V0", 0)]]
+    assert tuple(s.part_ij0[p]) == (25, 21) and s.node_of[("V0", 0)] == _unknown(s, p, 25, 21)
+    assert _column(s, 0, p) == {(25, 21): 1.0} and s.notes == []
 
 
 def test_rotated_rectangle_cut_cell():  # 30° rotated 40 x 4 mm strip: two-port DC inductance vs mu0 d L / w within 2 %
@@ -282,6 +334,34 @@ def test_auto_h_neck_per_part():
     assert len(build_system([ringed], small, [], 1 * MM).grids) == 1  # the same fill: one part
 
 
+def test_auto_h_ignores_slivers_and_never_below_h_min(monkeypatch):
+    """Only parts of at least 1 mm2 that build_system would mesh set the neck, and h >= H_MIN = 0.1 mm.
+    - A 2 um x 2 mm sliver beside a 50 x 40 mm plane (2 A / P = 2 um) leaves h at 1 mm, with a 0.15 mm via (whose
+      0.75 mm floor it set before) or with a 0.6 mm one (no floor: h was 0.67 um). So does a 0.8 x 0.8 mm island.
+    - A 0.2 x 10 mm strip (2 mm2, neck 0.196 mm: 65 um cells) with no via of r <= 0.5 mm gets H_MIN.
+    - A part build_system would drop (no unknown at the h it would set) is passed over: with the area threshold
+      lifted, a 0.5 um wide sliver gets no unknown at the 0.75 mm floor (face copper < MIN_FACE h, coverage under
+      MIN_COVERAGE) and leaves h at 1 mm, where the 2 um one (meshed at 0.75 mm) sets the floor."""
+    plane = box(0, 0, 50 * MM, 40 * MM)
+    sliver = box(0, 40.5 * MM, 2 * MM, 40.502 * MM)
+    small, large = [port("C1", node("V0", 0, 10, 10, r=r)) for r in (0.15 * MM, 0.6 * MM)]
+    for vias in ([small], [large]):
+        assert auto_h([cavity(MultiPolygon([plane, sliver]))], vias, [], 1e9) == pytest.approx(1.0 * MM, rel=1e-12)
+        assert auto_h([cavity(MultiPolygon([plane, box(0, 45 * MM, 0.8 * MM, 45.8 * MM)]))], vias, [],
+                      1e9) == pytest.approx(1.0 * MM, rel=1e-12)
+    assert H_MIN == 0.1 * MM
+    strip = cavity(box(0, 0, 10 * MM, 0.2 * MM))
+    assert 2 * (10 * 0.2) / (2 * (10 + 0.2)) * MM / 3 < H_MIN
+    assert auto_h([strip], [large], [], 1e9) == pytest.approx(H_MIN, rel=1e-12)
+
+    monkeypatch.setattr(mesh, "NECK_MIN_AREA", 0.0)
+    thin = cavity(MultiPolygon([plane, box(0, 40.3 * MM, 2 * MM, 40.3005 * MM)]))
+    assert len(build_system([thin], [small], [], 0.75 * MM).grids) == 1  # dropped at 0.75 mm
+    assert auto_h([thin], [small], [], 1e9) == pytest.approx(1.0 * MM, rel=1e-12)
+    assert len(build_system([cavity(MultiPolygon([plane, sliver]))], [small], [], 0.75 * MM).grids) == 2
+    assert auto_h([cavity(MultiPolygon([plane, sliver]))], [small], [], 1e9) == pytest.approx(0.75 * MM, rel=1e-12)
+
+
 def test_incidence_and_stitch_coupling():
     """Columns: the port nodes (port order), then the stitch nodes. Two ports on one (via, cavity) share its unknown
     in two columns. A stitch (one run here) adds u u^T / sum(plate_l), u the sum of its nodes' columns of b (each its
@@ -342,10 +422,11 @@ def _bilinear(x, y, h):  # {(i, j): w} of the 4 cell centres around (x, y) on a 
             if wx * wy > 1e-9}
 
 
-def _column(s, j, part=0):  # {(i, j): value} of column j of b, all on the cells of one part (grid)
+def _column(s, j, part=0):  # {(i, j): value} of column j of b, all on the cells of one part, on the cavity's lattice
     col = s.b.tocsc()[:, [j]]
     jj, ii = np.nonzero(s.node_index[part] >= 0)
-    cell = {int(s.node_index[part][a, c]): (int(c), int(a)) for a, c in zip(jj, ii)}
+    i0, j0 = s.part_ij0[part]
+    cell = {int(s.node_index[part][a, c]): (int(c + i0), int(a + j0)) for a, c in zip(jj, ii)}
     return {cell[int(r)]: float(v) for r, v in zip(col.indices, col.data)}
 
 
