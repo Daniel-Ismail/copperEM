@@ -14,6 +14,7 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
+import scipy.sparse as sp
 from cases import fill_around, plane_pair_board, six_layer_gnd_vdd_gnd, six_layer_gnd_vdd_gnd_vdd_gnd
 from scipy.sparse.csgraph import connected_components
 from scipy.sparse.linalg import spsolve
@@ -554,6 +555,38 @@ def test_two_node_stitch_unchanged_and_one_node_runs_add_nothing():
     assert s.couplings.nnz == 8 * 8
     with pytest.raises(ValueError, match="run"):
         build_system(four, [], [Stitch("V3", split.nodes, (6e-12,), (0,))], 1 * MM)
+
+
+def test_run_columns_reproduce_couplings():
+    """run_cols marks the columns of each run that adds a coupling term (two or more attached nodes) and run_l is its
+    L, so couplings == U diag(1 / run_l) U^T with U = b run_cols (the ΔL = 0 form the direct solve reduces to). Four
+    cavities, a port first (its column in no run), then: a stitch of two runs (0, 0, 1, 1), a stitch whose two nodes
+    lie in different runs (no run), a three-node stitch whose run 0 keeps two nodes (one run), and a two-node stitch
+    whose second node is left out (in a split: no run, its other column kept)."""
+    sq = box(0, 0, 10 * MM, 10 * MM)
+    holed = sq.difference(box(6.5 * MM, 6.5 * MM, 9.5 * MM, 9.5 * MM))  # 3 x 3 mm split around (8, 8) mm
+    four = [cavity(sq), cavity(sq, 1, "In2.Cu", "In3.Cu"), cavity(sq, 2, "In3.Cu", "In4.Cu"),
+            cavity(holed, 3, "In4.Cu", "B.Cu")]
+    gnd = {"net": "GND"}
+    two_runs = Stitch("V1", (node("V1", 0, 2.3, 2.6, **gnd), node("V1", 1, 2.3, 2.6, sign=-1, **gnd),
+                             node("V1", 2, 2.3, 2.6, **gnd), node("V1", 3, 2.3, 2.6, sign=-1, **gnd)),
+                      (2e-12, 3e-12, 5e-12), (0, 0, 1, 1))
+    split = Stitch("V2", (node("V2", 1, 5.2, 5.4, sign=-1, **gnd), node("V2", 2, 5.2, 5.4, **gnd)), (6e-12,), (0, 1))
+    three = Stitch("V3", (node("V3", 0, 7.1, 2.2, **gnd), node("V3", 1, 7.1, 2.2, sign=-1, **gnd),
+                          node("V3", 2, 7.1, 2.2, **gnd)), (2e-12, 7e-12), (0, 0, 1))
+    dropped = Stitch("V4", (node("V4", 2, 8, 8, **gnd), node("V4", 3, 8, 8, sign=-1, **gnd)), (4e-12,))
+    s = build_system(four, [port("C1", node("V0", 0, 4.4, 6.6))], [two_runs, split, three, dropped], 1 * MM)
+    assert [(v.key, v.cavity) for v in s.vias] == [("V0", 0), *(("V1", k) for k in range(4)), ("V2", 1), ("V2", 2),
+                                                   ("V3", 0), ("V3", 1), ("V3", 2), ("V4", 2)]
+    assert s.run_cols.shape == (11, 3) and set(s.run_cols.data) == {1.0}
+    assert [sorted(s.run_cols[:, [k]].nonzero()[0]) for k in range(3)] == [[1, 2], [3, 4], [7, 8]]
+    assert s.run_l == pytest.approx([2e-12, 5e-12, 2e-12], rel=1e-15)
+    u = s.b @ s.run_cols
+    assert np.allclose(s.couplings.toarray(), (u @ sp.diags(1 / s.run_l) @ u.T).toarray(), rtol=1e-12, atol=0)
+    assert np.array_equal(s.couplings.toarray() != 0, (u @ u.T).toarray() != 0)
+
+    bare = build_system(four[:1], [port("C1", node("V0", 0, 4.4, 6.6))], [], 1 * MM)  # no stitch: R = 0
+    assert bare.run_cols.shape == (1, 0) and bare.run_l.shape == (0,)
 
 
 def test_via_outside_overlap_attached_at_nearest_copper_or_dropped():

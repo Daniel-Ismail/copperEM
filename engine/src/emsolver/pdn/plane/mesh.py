@@ -48,6 +48,10 @@ the material factors per cavity (cavity_of) applied by the caller, and the via n
   relates no two cavity voltages and adds nothing: a one-node term would put L_k across that cavity, rail plate to
   reference plate, a connection the via does not make. Stitch.run () is one run (a stitch tied to two plates:
   u u^T / sum(plate_l)).
+- run_cols, run_l: the same runs (those with two or more attached nodes) as currents of their own, for a solve that
+  keeps I_k as an unknown (direct.py: the near-field correction reaches stitch columns only that way). Column k of
+  run_cols (V x R, 0/1) marks the columns of run k's attached nodes, run_l[k] is its L_k; so U = b run_cols has the
+  u_k as columns and couplings = U diag(1 / run_l) U^T.
 - vias: every attached via node, the ports' first (port order, Port.nodes order), then the stitches'; port_of[j] is
   the index in `ports` of column j's port, -1 for a stitch node. port_plate_l[j] is Port.plate_l of a port node (its
   barrel through the near plate, in series with its branch), 0 for a stitch node.
@@ -140,6 +144,8 @@ class PlaneSystem:
     c_geom: np.ndarray  # (N,) coverage h^2 / d (multiply by eps0 eps_r (1 - j tan_d) of its cavity)
     k_geom: sp.csr_matrix  # (N, N) Laplacian of face_len / h links per part (divide by Z' of its cavity)
     couplings: sp.csr_matrix  # (N, N) sum over stitch runs of u u^T / L_run, u its columns of b summed (x 1 / (j w))
+    run_cols: sp.csr_matrix  # (V, R) 0/1: the columns of each stitch run with >= 2 attached nodes (couplings' runs)
+    run_l: np.ndarray  # (R,) L_run of each, H: couplings = U diag(1 / run_l) U^T, U = b @ run_cols
     node_of: dict[tuple[str, int], int]  # (via key, cavity index) -> unknown of its cell in its part (b: up to 4)
     vias: list[ViaNode]  # every attached via node: ports first (port order), then stitches
     port_of: np.ndarray  # (V,) index in `ports` of each column's port, -1 for a stitch node
@@ -402,21 +408,34 @@ def build_system(cavities: list[Cavity], ports: list[Port], stitches: list[Stitc
                       shape=(n_unk, len(kept)))
 
     ca, cb, cw = [], [], []
+    run_rows: list[list[int]] = []  # per run with >= 2 attached nodes: their columns of b
+    run_l: list[float] = []
+    col = sum(pi >= 0 for _, pi, _ in kept)  # the stitches' columns follow the ports', in stitch and node order
     for s in stitches:
         run = s.run or (0,) * len(s.nodes)
+        attached = [(n.key, n.cavity) in spread for n in s.nodes]
+        col_of = np.cumsum([col, *attached])[:-1]  # column of each node, where attached
+        col += sum(attached)
         for k in dict.fromkeys(run):
-            at = [i for i, r in enumerate(run) if r == k]  # consecutive
-            nodes = [s.nodes[i] for i in at if (s.nodes[i].key, s.nodes[i].cavity) in spread]
+            members = [i for i, r in enumerate(run) if r == k]  # consecutive
+            nodes = [s.nodes[i] for i in members if attached[i]]
             if len(nodes) < 2:
                 continue
             # u = sum of the run's columns of b: each node's spread times its sign (nodes in different cavities)
             u = np.concatenate([spread[(n.key, n.cavity)][0] for n in nodes])
             uw = np.concatenate([n.sign * spread[(n.key, n.cavity)][1] for n in nodes])
+            lk = sum(s.plate_l[i] for i in members[:-1])
             ca.append(np.repeat(u, len(u)))
             cb.append(np.tile(u, len(u)))
-            cw.append(np.outer(uw, uw).ravel() / sum(s.plate_l[i] for i in at[:-1]))
+            cw.append(np.outer(uw, uw).ravel() / lk)
+            run_rows.append([int(col_of[i]) for i in members if attached[i]])
+            run_l.append(float(lk))
     couplings = (sp.csr_matrix((np.concatenate(cw), (np.concatenate(ca), np.concatenate(cb))), shape=(n_unk, n_unk))
                  if ca else sp.csr_matrix((n_unk, n_unk)))
+    run_cols = sp.csr_matrix((np.ones(sum(map(len, run_rows))),
+                              (np.concatenate(run_rows or [[]]).astype(np.int64),
+                               np.repeat(np.arange(len(run_rows)), [len(r) for r in run_rows]))),
+                             shape=(len(kept), len(run_rows)))
 
     part_offsets_a = np.array(part_offsets, dtype=np.int64)
     part_cavity_a = np.array(part_cavity, dtype=np.int64)
@@ -426,7 +445,8 @@ def build_system(cavities: list[Cavity], ports: list[Port], stitches: list[Stitc
         part_offsets=part_offsets_a, offsets=np.array(offsets, dtype=np.int64),
         part_of=np.repeat(np.arange(len(grids)), np.diff(part_offsets_a)),
         cavity_of=np.repeat(part_cavity_a, np.diff(part_offsets_a)), c_geom=c_geom, k_geom=k_geom,
-        couplings=couplings, node_of=node_of, vias=[n for n, _, _ in kept],
+        couplings=couplings, run_cols=run_cols, run_l=np.array(run_l, dtype=np.float64), node_of=node_of,
+        vias=[n for n, _, _ in kept],
         port_of=np.array([pi for _, pi, _ in kept], dtype=np.int64),
         port_plate_l=np.array([lp for _, _, lp in kept], dtype=np.float64), b=b, notes=notes)
 
