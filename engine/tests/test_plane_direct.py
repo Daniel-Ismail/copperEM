@@ -7,6 +7,8 @@ test_plane_viapair.py. Units: m; MM converts.
 
 from __future__ import annotations
 
+import dataclasses
+import gc
 import math
 
 import numpy as np
@@ -18,7 +20,8 @@ from shapely.geometry import MultiPolygon, box
 
 from emsolver.constants import EPS0, MU0, RHO_CU_20
 from emsolver.pdn.plane.cavities import Cavity, find_cavities
-from emsolver.pdn.plane.direct import z_cells_direct, z_vias_direct
+from emsolver.pdn.plane import direct
+from emsolver.pdn.plane.direct import constant_modes, rhs_block, z_cells_direct, z_vias_direct
 from emsolver.pdn.plane.mesh import build_system
 from emsolver.pdn.plane.nearfield import near_correction
 from emsolver.pdn.plane.physics import y_shunt, z_series, z_surface
@@ -154,6 +157,31 @@ def test_constant_modes_exact_at_low_frequency(board):
     np.testing.assert_allclose(lo, hi, rtol=1e-4, atol=0)
 
 
+LOOP_D, LOOP_R, LOOP_S = 0.1 * MM, 0.15 * MM, (1.0 * MM, 1.2 * MM)  # the stitch loop: d, via radius, s_PS, s_QS
+LOOP_L_SEG = MU0 * T_CU / (2 * math.pi) * math.log(0.4 * MM / LOOP_R)  # the stitch through VDD In2, 0.4 mm antipad
+
+
+def _stitch_loop_z(h: float, f: float, full_zs: bool, port_only: bool = False) -> complex:
+    """Z_AA + Z_BB - Z_AB - Z_BA of the stitch loop (test_stitch_near_field_reaches_the_loop) at f; port_only: ΔL
+    kept on the port columns only."""
+    sq = MultiPolygon([box(0, 0, 30 * MM, 30 * MM)])
+    cavs = [Cavity(0, "In1.Cu", "In2.Cu", "In2.Cu", "In1.Cu", LOOP_D, 4.3, 0.02, T_CU, T_CU, sq, sq.area, ()),
+            Cavity(1, "In2.Cu", "In3.Cu", "In2.Cu", "In3.Cu", LOOP_D, 4.3, 0.02, T_CU, T_CU, sq, sq.area, ())]
+    xs, (s_ps, s_qs), r = (15.37 * MM, 14.81 * MM), LOOP_S, LOOP_R
+    p_xy = (xs[0] + s_ps * math.cos(0.3), xs[1] + s_ps * math.sin(0.3))
+    q_xy = (xs[0] + s_qs * math.cos(2.1), xs[1] + s_qs * math.sin(2.1))
+    ports = [Port("A", "decap", "A", p_xy, "F.Cu", (ViaNode("VA", "VDD", 0, p_xy, r, 1),), (0.0,), ()),
+             Port("B", "decap", "B", q_xy, "B.Cu", (ViaNode("VB", "VDD", 1, q_xy, r, 1),), (0.0,), ())]
+    stitch = Stitch("VS", (ViaNode("VS", "GND", 0, xs, r, 1), ViaNode("VS", "GND", 1, xs, r, -1)), (LOOP_L_SEG,))
+    s = build_system(cavs, ports, [stitch], h)
+    dl, _ = near_correction(s)
+    if port_only:
+        on = (s.port_of >= 0).astype(float)
+        dl = dl.multiply(np.outer(on, on)).tocsr()
+    loop = np.array([1.0, -1.0])
+    return complex(loop @ z_vias_direct(s, f, full_zs=full_zs, dl=dl) @ loop)
+
+
 def test_stitch_near_field_reaches_the_loop():
     """GND In1 / VDD In2 / GND In3 (hand-built, 30 x 30 mm, d = 0.1 mm, r = 0.15 mm): port A's VDD via enters the
     upper cavity, port B's the lower one, a GND stitch between them (In1 -> In3) closes the loop. The loop inductance
@@ -162,33 +190,118 @@ def test_stitch_near_field_reaches_the_loop():
     h / 4 with the full correction, and much nearer it than with ΔL kept on the port columns only (the stitch's own
     near field left to the lattice); h / 4 matches the closed form (µ0 d / π)(acosh(s_PS / 2r) + acosh(s_QS / 2r)) +
     L_segment within 2 %."""
-    d, r = 0.1 * MM, 0.15 * MM
-    sq = MultiPolygon([box(0, 0, 30 * MM, 30 * MM)])
-    cavs = [Cavity(0, "In1.Cu", "In2.Cu", "In2.Cu", "In1.Cu", d, 4.3, 0.02, T_CU, T_CU, sq, sq.area, ()),
-            Cavity(1, "In2.Cu", "In3.Cu", "In2.Cu", "In3.Cu", d, 4.3, 0.02, T_CU, T_CU, sq, sq.area, ())]
-    xs, s_ps, s_qs = (15.37 * MM, 14.81 * MM), 1.0 * MM, 1.2 * MM
-    p_xy = (xs[0] + s_ps * math.cos(0.3), xs[1] + s_ps * math.sin(0.3))
-    q_xy = (xs[0] + s_qs * math.cos(2.1), xs[1] + s_qs * math.sin(2.1))
-    l_seg = MU0 * T_CU / (2 * math.pi) * math.log(0.4 * MM / r)  # through VDD In2 in a 0.4 mm antipad
-    ports = [Port("A", "decap", "A", p_xy, "F.Cu", (ViaNode("VA", "VDD", 0, p_xy, r, 1),), (0.0,), ()),
-             Port("B", "decap", "B", q_xy, "B.Cu", (ViaNode("VB", "VDD", 1, q_xy, r, 1),), (0.0,), ())]
-    stitch = Stitch("VS", (ViaNode("VS", "GND", 0, xs, r, 1), ViaNode("VS", "GND", 1, xs, r, -1)), (l_seg,))
-    f, loop = 1e6, np.array([1.0, -1.0])
+    f = 1e6
 
     def inductance(h, port_only=False):
-        s = build_system(cavs, ports, [stitch], h)
-        dl, _ = near_correction(s)
-        if port_only:
-            on = (s.port_of >= 0).astype(float)
-            dl = dl.multiply(np.outer(on, on)).tocsr()
-        return (loop @ z_vias_direct(s, f, full_zs=False, dl=dl) @ loop).imag / (2 * math.pi * f)
+        return _stitch_loop_z(h, f, False, port_only).imag / (2 * math.pi * f)
 
     fine, coarse, port_only = inductance(0.25 * MM), inductance(1 * MM), inductance(1 * MM, port_only=True)
-    exact = MU0 * d / math.pi * (math.acosh(s_ps / (2 * r)) + math.acosh(s_qs / (2 * r))) + l_seg
-    assert fine == pytest.approx(exact, rel=0.02)
+    exact = MU0 * LOOP_D / math.pi * (math.acosh(LOOP_S[0] / (2 * LOOP_R)) + math.acosh(LOOP_S[1] / (2 * LOOP_R)))
+    assert fine == pytest.approx(exact + LOOP_L_SEG, rel=0.02)
     assert coarse == pytest.approx(fine, rel=0.02)
     assert abs(coarse - fine) < abs(port_only - fine)
     assert abs(port_only / fine - 1) > 0.1  # the stitch's correction is a real part of the loop
+
+
+def test_stitch_near_field_carries_full_series_impedance():
+    """R7.5 on stitch columns (M7.6): with full_zs=True the stitch loop at 1 MHz is
+    Z' (acosh(s_PS / 2r) + acosh(s_QS / 2r)) / π + j w L_segment within 2 % at h = 1 mm and at h / 4 (Z' with the
+    plates' surface impedance, here as large as j w mu0 d), and everything but the segment scales by Z' / (j w mu0 d)
+    from the full_zs=False loop to 1e-5 (only the shunt branch differs otherwise, by (f / f_10)^2 ~ 2e-7). Without the
+    stitch columns' ΔL the loop moves by > 10 %."""
+    f = 1e6
+    fa, w = np.array([f]), 2 * math.pi * f
+    zp = z_series(fa, LOOP_D, z_surface(fa, RHO_CU_20, T_CU), z_surface(fa, RHO_CU_20, T_CU))[0]
+    assert abs(zp.real) > 0.5 * w * MU0 * LOOP_D  # the plates matter at 1 MHz
+    exact = zp / math.pi * sum(math.acosh(s / (2 * LOOP_R)) for s in LOOP_S) + 1j * w * LOOP_L_SEG
+    for h in (1 * MM, 0.25 * MM):
+        full, simple = _stitch_loop_z(h, f, True), _stitch_loop_z(h, f, False)
+        assert abs(full / exact - 1) < 0.02, (h, full, exact)
+        seg = 1j * w * LOOP_L_SEG
+        assert abs(full / (zp / (1j * w * MU0 * LOOP_D) * (simple - seg) + seg) - 1) < 1e-5
+    assert abs(_stitch_loop_z(1 * MM, f, True, port_only=True) / _stitch_loop_z(1 * MM, f, True) - 1) > 0.1
+
+
+def _islands():
+    """GND In1 / VDD In2 / GND In3, 50 x 40 mm, d = 0.2 mm (hand-built): In1 split into a left (x < 15 mm) and a right
+    (x > 35 mm) island, In3 a left one (x < 15 mm) and a small far-right one with no via. Two GND stitches tie In1-left
+    to In3-left; ports A (VDD via into the upper cavity) and B (into the lower) over the left, C over In1-right. Four
+    parts in three constant-mode sets: {upper-left, lower-left} (joined by the runs), {upper-right} (isolated, one
+    port), {lower far-right} (isolated, no via)."""
+    d, r = 0.2 * MM, 0.15 * MM
+    left = box(0, 0, 15 * MM, 40 * MM)
+    upper = MultiPolygon([left, box(35 * MM, 0, 50 * MM, 40 * MM)])
+    lower = MultiPolygon([left, box(42 * MM, 30 * MM, 50 * MM, 40 * MM)])
+    cavs = [Cavity(0, "In1.Cu", "In2.Cu", "In2.Cu", "In1.Cu", d, 4.3, 0.02, T_CU, T_CU, upper, upper.area, ()),
+            Cavity(1, "In2.Cu", "In3.Cu", "In2.Cu", "In3.Cu", d, 4.3, 0.02, T_CU, T_CU, lower, lower.area, ())]
+
+    def port(name, cav, x, y):
+        node = ViaNode(name, "VDD", cav, (x * MM, y * MM), r, 1)
+        return Port(name, "decap", name, node.xy, "B.Cu" if cav else "F.Cu", (node,), (0.0,), ())
+
+    l_seg = MU0 * T_CU / (2 * math.pi) * math.log(0.4 * MM / r)
+    stitches = [Stitch(k, (ViaNode(k, "GND", 0, (x * MM, y * MM), r, 1), ViaNode(k, "GND", 1, (x * MM, y * MM), r, -1)),
+                       (l_seg,)) for k, x, y in (("S0", 10.3, 20.1), ("S1", 3.7, 35.2))]
+    ports = [port("A", 0, 5.2, 10.3), port("B", 1, 8.1, 30.6), port("C", 0, 42.3, 12.2)]
+    return build_system(cavs, ports, stitches, 1 * MM), left.area
+
+
+def test_constant_modes_of_stitch_tied_and_isolated_islands():
+    """Multi-component deflation (M7.6): each set's constant mode is exact at 100 kHz, Z_00 = 1 / (Y' A_set) between
+    ports of one set (A and B: both left islands, 2 x 15 x 40 mm, the runs tie them) and 0 between sets (C: the right
+    island alone, 15 x 40 mm), so (Z - Z_00) / (j w) at 100 kHz equals it at 1 MHz; the island with no via is a set of
+    its own that nothing excites. Z between the sets is exactly 0."""
+    s, a_left = _islands()
+    e, null, group = constant_modes(s)
+    assert e.shape[1] == 4 and null.shape[1] == 3 and sorted(np.bincount(group).tolist()) == [1, 1, 2]
+    set_area = np.array([2 * a_left, 2 * a_left, a_left])
+    same = np.array([[1.0, 1.0, 0.0], [1.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
+
+    def l_rest(f):
+        z = z_vias_direct(s, f, full_zs=False)
+        assert np.all(z[:2, 2] == 0) and np.all(z[2, :2] == 0)
+        z00 = same / (_legacy_y(s.cavities[0], f) * set_area[:, None])
+        return (z - z00) / (1j * 2 * math.pi * f)
+
+    lo, hi = l_rest(1e5), l_rest(1e6)
+    assert 50e-12 < lo.real.diagonal().min() and lo.real.diagonal().max() < 1e-9
+    np.testing.assert_allclose(lo, hi, rtol=1e-4, atol=0)
+
+
+def test_constant_modes_cached_per_system():
+    """M7.4: the constant modes are computed once per PlaneSystem and forgotten with it."""
+    s = _single()
+    first = constant_modes(s)
+    assert constant_modes(s) is first
+    key = id(s)
+    assert key in direct._MODES
+    del s, first
+    gc.collect()
+    assert key not in direct._MODES
+
+
+def test_constant_modes_require_integral_couplings():
+    """M7.5: G = U^T E is integral by construction (each node's weights sum to its sign); a b whose columns do not is
+    refused rather than rounded."""
+    s = _stitched()
+    with pytest.raises(AssertionError, match="not integral"):
+        constant_modes(dataclasses.replace(s, b=(s.b * 0.5).tocsr()))
+
+
+def test_rhs_blocks_by_byte_budget(monkeypatch):
+    """M7.3: the dense right-hand sides come in blocks of RHS_BYTES (at least one column); one column at a time gives
+    the same Z."""
+    assert rhs_block(1000, 16) == direct.RHS_BYTES // 16000
+    assert rhs_block(10**9, 16) == 1
+    s = _stitched()
+    vp = int((s.port_of >= 0).sum())
+    inj = s.b.tocsc()[:, :vp]
+    f = 3e8
+    vias, cells = z_vias_direct(s, f), z_cells_direct(s, f, inj)
+    monkeypatch.setattr(direct, "RHS_BYTES", 1)
+    assert rhs_block(len(s.c_geom), 16) == 1
+    np.testing.assert_allclose(z_vias_direct(s, f), vias, rtol=0, atol=1e-12 * abs(vias).max())
+    np.testing.assert_allclose(z_cells_direct(s, f, inj), cells, rtol=0, atol=1e-12 * abs(cells).max())
 
 
 # --- ruling R7.5: the near-field correction carries the cavity's full series impedance -------------------------------

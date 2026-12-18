@@ -25,13 +25,15 @@ exactly.
 - z_cells_direct: J = the current distributions in the columns of inj (each its own excitation), Λ = 0, E_r = 0; the
   result is inj^T V: any distribution, with no near-field correction (cell sources are not vias).
 - z_vias_direct: the near-field correction ΔL (nearfield.near_correction: H, in b's signed column space, port and
-  stitch columns) corrects each column's voltage by j w ΔL i (full_zs: ΔL scaled by Z'_c / (j w mu0 d_c), ruling R7.5),
-  i the column currents: a port column carries its port's
+  stitch columns) corrects each column's voltage by j w ΔL i, i the column currents (full_zs: by Z'_c ΔL i / (mu0 d_c)
+  instead, ruling R7.5: ΔL is mu0 d_c times a geometry factor of the same sheet operator, so it carries the cavity's
+  full series impedance; c the column's cavity): a port column carries its port's
   current I_p, a stitch column its run's I_r (run_cols: column -> run; a node of no run carries none). With B_p b's
   port columns (the first Vp: ports come first), Λ_rr = run_cols^T ΔL run_cols, Λ_rp = run_cols^T ΔL[:, :Vp]
   (= Λ_pr^T) and Λ_pp = ΔL[:Vp, :Vp]: J = B_p I_p, E_r = -j w Λ_rp I_p and the port voltages are
-  v_p = B_p^T V + j w (Λ_pp I_p + Λ_pr I_r). ΔL is in henries (it carries µ0 d_c): j w ΔL is added as it is. The result
-  is the (Vp, Vp) impedance between the port columns (port_plate_l is not in it: it belongs to the branch).
+  v_p = B_p^T V + j w (Λ_pp I_p + Λ_pr I_r) (each Λ scaled as above with full_zs). ΔL is in henries (it carries
+  µ0 d_c). The result is the (Vp, Vp) impedance between the port columns (port_plate_l is not in it: it belongs to the
+  branch).
 
 Constant modes. On each connected set of unknowns of k_geom (a part, mostly) Y0 is a Laplacian plus the small shunt
 diagonal: at 100 kHz a cell's shunt admittance is ~10^-11 of its links, and a plain LU solve leaves an error of 10^-5
@@ -44,8 +46,11 @@ SVD of that group's rows of G). A Q = [Y_C E N; 0] exactly (Y_C = diag(Y'_c d_c 
 with α = (N^T D N)^-1 N^T E^T J (D = E^T Y_C E, the shunt admittance per set) the right-hand side less A Q α has no
 constant part and its solution x_p is small (spreading, not plane capacitance); x_p is projected onto
 Q^T A x_p = N^T E^T Y_C x_p = 0 (it holds exactly; removing the LU error along the near-null modes), and
-x = Q α + x_p. Exact algebra at any frequency: it leaves the constant modes as exact as Y' itself. One splu per
-frequency, the excitations solved in blocks of RHS_BLOCK columns.
+x = Q α + x_p. Exact algebra at any frequency: it leaves the constant modes as exact as Y' itself. E, N and the
+groups depend on the topology only (k_geom, b, run_cols): constant_modes caches them per PlaneSystem (modal.py uses
+them too), so a PlaneSystem must not be changed after build_system. One splu per frequency, the excitations solved
+in blocks of rhs_block columns: RHS_BYTES per dense block, updated in place, so the live dense memory stays a few
+blocks however many unknowns and ports there are.
 
 Units: SI (m, H, F, ohm, Hz).
 """
@@ -53,6 +58,7 @@ Units: SI (m, H, F, ohm, Hz).
 from __future__ import annotations
 
 import math
+import weakref
 from collections.abc import Callable
 
 import numpy as np
@@ -66,8 +72,9 @@ from .mesh import PlaneSystem
 from .nearfield import near_correction
 from .physics import y_shunt, z_series, z_surface
 
-RHS_BLOCK = 64  # excitations per triangular solve: bounds the dense (N + R) x block right-hand side
+RHS_BYTES = 32 * 2**20  # bytes of one dense right-hand-side block (a solve keeps about three such blocks live)
 PERMC = "MMD_AT_PLUS_A"  # fill-reducing ordering of A + A^T: the systems are structurally symmetric
+_MODES: dict[int, tuple[sp.csr_matrix, sp.csr_matrix, np.ndarray]] = {}  # id(PlaneSystem) -> constant_modes
 
 
 def _materials(sys: PlaneSystem, f: float, eps_scale: float, full_zs: bool) -> tuple[np.ndarray, np.ndarray]:
@@ -90,14 +97,35 @@ def _materials(sys: PlaneSystem, f: float, eps_scale: float, full_zs: bool) -> t
     return zp, yd
 
 
-def _constant_modes(k_geom: sp.spmatrix, u: sp.spmatrix) -> tuple[sp.csr_matrix, sp.csr_matrix]:
-    """(E, N): the indicator columns (N_unk, n_set) of the connected sets of k_geom, and a basis (n_set, n_mode) of
+def rhs_block(n_rows: int, itemsize: int) -> int:
+    """Columns per dense right-hand-side block of n_rows rows of itemsize bytes: RHS_BYTES of them, at least one."""
+    return max(1, RHS_BYTES // max(1, n_rows * itemsize))
+
+
+def constant_modes(sys: PlaneSystem) -> tuple[sp.csr_matrix, sp.csr_matrix, np.ndarray]:
+    """(E, N, group) of sys (_constant_modes of its k_geom and U = b run_cols), computed once per PlaneSystem: they
+    depend on the topology only, and every solve of the system needs them."""
+    key = id(sys)
+    hit = _MODES.get(key)
+    if hit is None:
+        hit = _constant_modes(sys.k_geom, (sys.b @ sys.run_cols).tocsc())
+        _MODES[key] = hit
+        weakref.finalize(sys, _MODES.pop, key, None)  # forgotten with the system (before its id can be reused)
+    return hit
+
+
+def _constant_modes(k_geom: sp.spmatrix, u: sp.spmatrix) -> tuple[sp.csr_matrix, sp.csr_matrix, np.ndarray]:
+    """(E, N, group): the indicator columns (N_unk, n_set) of the connected sets of k_geom, a basis (n_set, n_mode) of
     the null space of G = u^T E (module docstring): an identity column per set no run touches, the SVD null space of
-    the rows of each group of sets that runs join."""
+    the rows of each group of sets that runs join; and the group of each set (n_set,): sets that runs join (directly or
+    through other sets) share one, a set no run touches has its own."""
     n_set, label = connected_components(k_geom, directed=False)
     e = sp.csr_matrix((np.ones(len(label)), (np.arange(len(label)), label)), shape=(len(label), n_set))
     g = (u.T @ e).tocsc()
-    g.data = np.rint(g.data)  # each node puts its sign (its weights sum to 1) on its own set
+    # each node puts its sign (its weights sum to 1) on its own set: G is integral up to rounding
+    if not np.allclose(g.data, np.rint(g.data), rtol=0.0, atol=1e-9):
+        raise AssertionError("constant modes: G = U^T E is not integral (a column of b does not sum to its sign)")
+    g.data = np.rint(g.data)
     g.eliminate_zeros()
     touched = np.diff(g.indptr) > 0
     _, group = connected_components(g.T @ g, directed=False)
@@ -114,13 +142,14 @@ def _constant_modes(k_geom: sp.spmatrix, u: sp.spmatrix) -> tuple[sp.csr_matrix,
         vals.append(basis[r, c])
         n_mode += basis.shape[1]
     null = sp.csr_matrix((np.concatenate(vals), (np.concatenate(rows), np.concatenate(cols))), shape=(n_set, n_mode))
-    return e, null
+    return e, null, group
 
 
 def _factor(sys: PlaneSystem, f: float, eps_scale: float, full_zs: bool,
             lam_rr: sp.spmatrix | None = None) -> Callable[[np.ndarray], np.ndarray]:
     """The augmented system of sys at f (module docstring; Λ_rr = lam_rr, None: 0) factorised once, as a function of
-    a dense (N + R, k) right-hand side [J; E_r] returning [V; I_r], constant modes taken out exactly."""
+    a dense complex (N + R, k) right-hand side [J; E_r] (overwritten) returning [V; I_r], constant modes taken out
+    exactly."""
     w = 2 * math.pi * f
     zp, yd = _materials(sys, f, eps_scale, full_zs)
     n_unk = len(sys.c_geom)
@@ -130,24 +159,36 @@ def _factor(sys: PlaneSystem, f: float, eps_scale: float, full_zs: bool,
     m = sp.diags(sys.run_l) if lam_rr is None else sp.diags(sys.run_l) + lam_rr
     lu = splu(sp.bmat([[y0, -u], [u.T, 1j * w * m]], format="csc"), permc_spec=PERMC)
 
-    e, null = _constant_modes(sys.k_geom, u)
+    e, null, _ = constant_modes(sys)
     y_set = e.T @ y_c  # D = E^T Y_C E: the shunt admittance of each set
     null = null[:, np.flatnonzero(abs(null.T) @ (y_set != 0))]  # no mode where no set has a shunt admittance
-    lu_q = splu((null.T @ sp.diags(y_set) @ null).tocsc()) if null.shape[1] else None
-
-    def constant(v: np.ndarray) -> np.ndarray:  # its constant part per set: N (N^T D N)^-1 N^T E^T v
-        return null @ lu_q.solve(np.asarray(null.T @ (e.T @ v)))
+    if not null.shape[1]:
+        return lu.solve
+    en = (e @ null).tocsr()  # Q's first block E N: the constant modes over the unknowns
+    yen = (sp.diags(y_c) @ en).tocsr()  # Y_C E N
+    lu_q = splu((en.T @ yen).tocsc())  # N^T D N
 
     def solve(rhs: np.ndarray) -> np.ndarray:
-        rhs = np.asarray(rhs, dtype=np.complex128)
-        if lu_q is None:
-            return lu.solve(rhs)
-        alpha = constant(rhs[:n_unk])
-        x = lu.solve(np.vstack([rhs[:n_unk] - y_c[:, None] * (e @ alpha), rhs[n_unk:]]))
-        x[:n_unk] += e @ (alpha - constant(y_c[:, None] * x[:n_unk]))
+        v = rhs[:n_unk]
+        alpha = lu_q.solve(np.asarray(en.T @ v))  # the constant modes' amplitudes: (N^T D N)^-1 N^T E^T J
+        v -= yen @ alpha
+        x = lu.solve(rhs)
+        xv = x[:n_unk]
+        xv += en @ (alpha - lu_q.solve(np.asarray(yen.T @ xv)))
         return x
 
     return solve
+
+
+def _dense_rhs(rows: int, cols: int, *parts: tuple[int, sp.spmatrix]) -> np.ndarray:
+    """A complex Fortran-ordered (rows, cols) array of zeros with each sparse block of parts (row offset, block)
+    written at its row offset."""
+    out = np.zeros((rows, cols), dtype=np.complex128, order="F")
+    for at, blk in parts:
+        c = sp.coo_matrix(blk)
+        c.sum_duplicates()
+        out[at + c.row, c.col] = c.data
+    return out
 
 
 def z_cells_direct(sys: PlaneSystem, f: float, inj: sp.spmatrix | np.ndarray, eps_scale: float = 1.0, *,
@@ -159,12 +200,12 @@ def z_cells_direct(sys: PlaneSystem, f: float, inj: sp.spmatrix | np.ndarray, ep
     if inj.shape[0] != n_unk:
         raise ValueError(f"z_cells_direct: inj has {inj.shape[0]} rows for {n_unk} unknowns")
     solve = _factor(sys, f, eps_scale, full_zs)
-    n_run, k = len(sys.run_l), inj.shape[1]
+    rows, k = n_unk + len(sys.run_l), inj.shape[1]
+    step = rhs_block(rows, 16)
     out = np.empty((k, k), dtype=np.complex128)
-    for a in range(0, k, RHS_BLOCK):
-        blk = slice(a, min(a + RHS_BLOCK, k))
-        rhs = np.vstack([inj[:, blk].toarray(), np.zeros((n_run, blk.stop - a))])
-        out[:, blk] = inj.T @ solve(rhs)[:n_unk]
+    for a in range(0, k, step):
+        blk = slice(a, min(a + step, k))
+        out[:, blk] = inj.T @ solve(_dense_rhs(rows, blk.stop - a, (0, inj[:, blk])))[:n_unk]
     return out
 
 
@@ -198,9 +239,11 @@ def z_vias_direct(sys: PlaneSystem, f: float, eps_scale: float = 1.0, *, full_zs
     lam_rp = lam_pr.T.tocsc()
     solve = _factor(sys, f, eps_scale, full_zs, (rc.T @ dl @ rc).tocsr())
     b_p = sys.b.tocsc()[:, :vp]
+    rows = n_unk + rc.shape[1]
+    step = rhs_block(rows, 16)
     out = np.empty((vp, vp), dtype=np.complex128)
-    for a in range(0, vp, RHS_BLOCK):
-        blk = slice(a, min(a + RHS_BLOCK, vp))
-        x = solve(np.vstack([b_p[:, blk].toarray(), -1j * w * lam_rp[:, blk].toarray()]))
+    for a in range(0, vp, step):
+        blk = slice(a, min(a + step, vp))
+        x = solve(_dense_rhs(rows, blk.stop - a, (0, b_p[:, blk]), (n_unk, -1j * w * lam_rp[:, blk])))
         out[:, blk] = b_p.T @ x[:n_unk] + 1j * w * (lam_pp[:, blk] + lam_pr @ x[n_unk:])
     return out

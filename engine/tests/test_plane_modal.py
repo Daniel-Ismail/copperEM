@@ -1,0 +1,326 @@
+"""Modal fast sweep of the plane system (spec §5.4, rulings R8.1-R8.5): the modal model against the direct solve (the
+arbiter) through guard(), at 12 check frequencies from 1 MHz to f_top that include three resonances found from the
+direct solve, with the via-level Z as it is (Z_00) and with RL terminations at the other ports; εr scaling; the
+constant modes as the plane capacitance; zero-capacitance cut cells; passivity. Units: m; MM converts."""
+
+from __future__ import annotations
+
+import dataclasses
+import math
+
+import numpy as np
+import pytest
+from cases import plane_pair_board, six_layer_gnd_vdd_gnd, split_gnd_board
+from scipy.optimize import minimize_scalar
+from shapely.geometry import MultiPolygon, box
+
+from emsolver.constants import EPS0
+from emsolver.model import Dielectric, Stackup
+from emsolver.notes import CAUTION
+from emsolver.pdn.plane import modal
+from emsolver.pdn.plane.cavities import Cavity, find_cavities
+from emsolver.pdn.plane.direct import z_vias_direct
+from emsolver.pdn.plane.mesh import build_system
+from emsolver.pdn.plane.modal import build_modal, guard
+from emsolver.pdn.plane.ports import Port, Stitch, ViaNode, find_ports
+from emsolver.project import RailSpec
+
+MM = 1e-3
+F_TOP = 2e9  # every case has at least three resonances below it at h = 1 mm (auto_h: H_MAX)
+GUARD_TOL = 5e-3  # spec §5.4: 0.5 %
+R_TERM, L_TERM = 10e-3, 0.5e-9  # an MLCC's ESR and ESL, no capacitance: the plane's static part dominates Z_in
+
+
+def _decap(ref, x, y):  # 0402-like on F.Cu: VDD pad left, GND pad right, 1 mm apart, a via in each pad
+    return {"ref": ref, "kind": "decap", "at": (x * MM, y * MM), "pkg": "Capacitor_SMD:C_0402_1005Metric",
+            "value": "100n", "pins": [(-0.5 * MM, 0.0, "VDD", True), (0.5 * MM, 0.0, "GND", True)]}
+
+
+def _load(ref, x, y):  # 3 x 3 pins at 1 mm pitch, VDD/GND checkerboard (5 VDD vias), a via in each pad
+    pins = [((i - 1) * MM, (j - 1) * MM, "VDD" if (i + j) % 2 == 0 else "GND", True)
+            for i in range(3) for j in range(3)]
+    return {"ref": ref, "kind": "load", "at": (x * MM, y * MM), "pkg": "BGA", "pins": pins}
+
+
+def _system(board, refs, h=1 * MM):
+    cavs, _ = find_cavities(board, "VDD", "GND")
+    ports, stitches, _ = find_ports(board, RailSpec("VDD", 1.0, "", []), cavs, refs)
+    return build_system(cavs, ports, stitches, h)
+
+
+def _rect():
+    """80 x 50 mm, d = 0.2 mm, eps_r 4.3, tan_d 0.02: a 3 x 3 pin part (5 VDD port columns) and three decaps."""
+    parts = [_load("U1", 30, 22), _decap("C1", 52, 30), _decap("C2", 9, 8), _decap("C3", 70, 41)]
+    return _system(plane_pair_board(a=80 * MM, b=50 * MM, d=0.2e-3, parts=parts), ["U1", "C1", "C2", "C3"])
+
+
+def _l_shape():
+    """80 x 60 mm less the 35 x 30 mm corner, d = 0.15 mm, the same kind of ports."""
+    outline = [(0, 0), (80 * MM, 0), (80 * MM, 30 * MM), (45 * MM, 30 * MM), (45 * MM, 60 * MM), (0, 60 * MM)]
+    parts = [_load("U1", 14, 44), _decap("C1", 70, 12), _decap("C2", 20, 10), _decap("C3", 8, 55)]
+    board = plane_pair_board(a=80 * MM, b=60 * MM, d=0.15e-3, outline=outline, parts=parts)
+    return _system(board, ["U1", "C1", "C2", "C3"])
+
+
+def _two_cavities():
+    """GND In1 / VDD In2 / GND In3, 80 x 50 mm, d = 0.2 mm: four decaps (a VDD port node in In1/In2 each, the GND via
+    a stitch In1 -> In3) and four more GND stitches."""
+    parts = [_decap("C1", 30, 22), _decap("C2", 55, 10), _decap("C3", 12.3, 41.7), _decap("C4", 70, 38)]
+    stitch = [(10.3 * MM, 12.1 * MM), (40.7 * MM, 25.2 * MM), (31 * MM, 36.6 * MM), (66 * MM, 5 * MM)]
+    board = six_layer_gnd_vdd_gnd(a=80 * MM, b=50 * MM, d=0.2e-3, stitch=stitch, parts=parts)
+    return _system(board, ["C1", "C2", "C3", "C4"])
+
+
+def _self(z, f):
+    return z[0, 0]
+
+
+def _terminated(s):
+    """attach: Z_in at port column 0 with R_TERM + j w L_TERM at every column of the other ports (Z_in = Z_11 -
+    Z_1e (Z_ee + Z_term)^-1 Z_e1); the input port's other columns are left open."""
+    e = np.flatnonzero(s.port_of[s.port_of >= 0] != s.port_of[0])
+
+    def attach(z, f):
+        z_term = (R_TERM + 1j * 2 * math.pi * f * L_TERM) * np.eye(len(e))
+        return z[0, 0] - z[0, e] @ np.linalg.solve(z[np.ix_(e, e)] + z_term, z[e, 0])
+
+    return attach
+
+
+def _resonances(s, dl, f_top, eps_scale=1.0, count=3):
+    """The `count` lowest peaks of |Z_00| of the direct solve below f_top: a 96-point scan of [0.05, 1] f_top, each
+    peak refined by bounded Brent between its scan neighbours to 1e-4 relative."""
+    def mag(f):
+        return abs(z_vias_direct(s, f, eps_scale, dl=dl)[0, 0])
+
+    fs = np.linspace(0.05, 1.0, 96) * f_top
+    z = np.array([mag(f) for f in fs])
+    peaks = [i for i in range(1, len(fs) - 1) if z[i] > z[i - 1] and z[i] > z[i + 1]][:count]
+    assert len(peaks) == count, f"only {len(peaks)} resonances below {f_top:.3g} Hz"
+    out = []
+    for i in peaks:
+        res = minimize_scalar(lambda f: -mag(f), bounds=(fs[i - 1], fs[i + 1]), method="bounded",
+                              options={"xatol": 1e-4 * fs[i]})
+        out.append(res.x)
+    return np.array(out)
+
+
+def _check_frequencies(s, dl, f_top, eps_scale=1.0):
+    """12 check frequencies: 9 log-spaced from 1 MHz to f_top and the three lowest resonances (direct solve)."""
+    res = _resonances(s, dl, f_top, eps_scale)
+    return np.sort(np.r_[np.logspace(6, math.log10(f_top), 9), res]), res
+
+
+@pytest.fixture(scope="module")
+def rect():
+    s = _rect()
+    model = build_modal(s, F_TOP)
+    f_check, res = _check_frequencies(s, model.dl, F_TOP)
+    return s, model, f_check, res
+
+
+def _assert_guard(s, model, f_check, eps_scales=(0.95, 1.0, 1.05)):
+    assert model.ok and not model.notes
+    assert len(f_check) == 12 and f_check.min() == pytest.approx(1e6) and f_check.max() <= F_TOP * (1 + 1e-12)
+    err_self = guard(model, s, f_check, _self, eps_scales)
+    err_term = guard(model, s, f_check, _terminated(s), eps_scales)
+    assert err_self < GUARD_TOL and err_term < GUARD_TOL, (err_self, err_term)
+
+
+def test_modal_matches_direct_rect(rect):
+    """Rectangle: guard() < 0.5 % at 12 check frequencies including 3 resonances, eps_scale 0.95, 1, 1.05, both
+    attachments; and at 100 kHz and 300 kHz, where the plates' resistance is most of the static part."""
+    s, model, f_check, res = rect
+    assert (res > 0.85e9).all() and len(model.k2) > 10
+    _assert_guard(s, model, f_check)
+    assert guard(model, s, np.array([1e5, 3e5]), _terminated(s)) < GUARD_TOL
+
+
+def test_modal_matches_direct_l_shape():
+    s = _l_shape()
+    model = build_modal(s, F_TOP)
+    f_check, _ = _check_frequencies(s, model.dl, F_TOP)
+    _assert_guard(s, model, f_check)
+
+
+def test_modal_matches_direct_two_cavities():
+    """Two cavities sharing the VDD plate, tied by 8 stitch runs (the decaps' GND vias and four more): one constant
+    mode over both; the runs' near-field terms and via segments in the modes and the static part."""
+    s = _two_cavities()
+    assert len(s.cavities) == 2 and len(s.run_l) == 8
+    model = build_modal(s, F_TOP)
+    assert len(model.c_total) == 1 and (model.set_of_port == 0).all()
+    f_check, _ = _check_frequencies(s, model.dl, F_TOP)
+    _assert_guard(s, model, f_check)
+    # the energy split: static part per cavity + via segments, mode weights
+    vp = len(model.static_l)
+    assert model.static_cav.shape == (2, vp, vp)
+    np.testing.assert_allclose(model.static_cav.sum(axis=0) + model.static_seg, model.static_l, rtol=0,
+                               atol=1e-8 * abs(model.static_l).max())
+    np.testing.assert_allclose(model.loss_w.sum(axis=1), 1.0, rtol=0, atol=1e-8)
+    assert (model.mag_w.sum(axis=1) <= 1 + 1e-8).all() and (model.mag_w >= -1e-12).all()
+    assert (np.diff(model.k2) >= 0).all() and model.k2[0] > 0
+    z = model.z_vias(np.array([1e6, 1e9]))
+    assert z.shape == (2, vp, vp) and np.abs(z - z.transpose(0, 2, 1)).max() <= 1e-12 * np.abs(z).max()
+
+
+@pytest.mark.xfail(strict=True, reason="first-order losses across cavities of different materials (task 8 report)")
+def test_mixed_cavities_first_order_loss_gap():
+    """Known gap of the first-order loss model (module docstring of modal.py): _two_cavities with the lower cavity
+    0.3 mm of εr 3.8, tan_d 0.008 under the upper one's 0.1 mm of 4.3, 0.02. At 100 kHz the plates' resistance moves
+    the static current split between the cavities (Z_in with RL terminations off by 1.5 %), and at 1.275 GHz, near
+    the second hybrid mode of the cavities (1.27 GHz lossless), the modes' losses couple (Z_00 off by 1.1 %; the 12
+    check frequencies of the other cases give 1.2 % for both attachments). Strict: it flags the day the loss model
+    closes the gap."""
+    parts = [_decap("C1", 30, 22), _decap("C2", 55, 10), _decap("C3", 12.3, 41.7), _decap("C4", 70, 38)]
+    stitch = [(10.3 * MM, 12.1 * MM), (40.7 * MM, 25.2 * MM), (31 * MM, 36.6 * MM), (66 * MM, 5 * MM)]
+    board = six_layer_gnd_vdd_gnd(a=80 * MM, b=50 * MM, d=0.1e-3, stitch=stitch, parts=parts)
+    diels = list(board.stackup.dielectrics)
+    diels[2] = Dielectric(0.3e-3, 3.8, 0.008)
+    s = _system(dataclasses.replace(board, stackup=Stackup(board.stackup.copper, diels)), ["C1", "C2", "C3", "C4"])
+    assert [(c.d, c.eps_r) for c in s.cavities] == [(0.1e-3, 4.3), (0.3e-3, 3.8)]
+    model = build_modal(s, F_TOP)
+    assert model.ok and not model.notes
+    low = guard(model, s, np.array([1e5]), _terminated(s), (1.0,))
+    hybrid = guard(model, s, np.array([1.275e9]), _self, (1.0,))
+    assert max(low, hybrid) < GUARD_TOL, (low, hybrid)
+
+
+def test_eps_scale_matches_direct(rect):
+    """eps_scale 0.95 and 1.05 (the εr corners) at the resonances of the scaled direct solve (refined near
+    f_res / sqrt(eps_scale)) and the log-spaced points: guard() < 0.5 % with both attachments."""
+    s, model, _, res = rect
+    for es in (0.95, 1.05):
+        f_check, res_es = _check_frequencies(s, model.dl, F_TOP, es)
+        np.testing.assert_allclose(res_es, res / math.sqrt(es), rtol=0.01)
+        assert guard(model, s, f_check, _self, (es,)) < GUARD_TOL
+        assert guard(model, s, f_check, _terminated(s), (es,)) < GUARD_TOL
+
+
+def test_constant_mode_is_plane_capacitance():
+    """c_total is the plane capacitance eps0 eps_r A / d of each constant-mode set (k_geom components joined by
+    stitch runs) to 1e-12: one plane; two stitched cavities (one set: both capacitances); a GND split into two islands
+    (two sets, each port in its own). At 100 Hz the constant modes are all of Z: Z_pq = 1 / (j w C_set (1 - j tan_d))
+    for p, q in one set, 0 across sets."""
+    plane = _system(plane_pair_board(a=50 * MM, b=40 * MM, d=0.2e-3, parts=[_decap("C1", 20, 20)]), ["C1"])
+    stitched = _system(six_layer_gnd_vdd_gnd(a=50 * MM, b=40 * MM, d=0.2e-3, stitch=[(10.3 * MM, 12.1 * MM)],
+                                             parts=[_decap("C1", 20, 20)]), ["C1"])
+    split = _system(split_gnd_board(parts=[_decap("C1", 7, 20), _decap("C2", 43, 20), _decap("C3", 8, 30)]),
+                    ["C1", "C2", "C3"])
+    c_plate = EPS0 * 4.3 * 50 * MM * 40 * MM / 0.2e-3
+    for s, c_sets in ((plane, [c_plate]), (stitched, [2 * c_plate]), (split, [0.3 * c_plate, 0.3 * c_plate])):
+        model = build_modal(s, 1e9)
+        np.testing.assert_allclose(model.c_total, c_sets, rtol=1e-12, atol=0)
+        sets = model.set_of_port
+        if s is split:  # C1 and C3 over the left island, C2 over the right one
+            assert sets[0] == sets[2] != sets[1]
+        else:
+            assert (sets == 0).all()
+        f = 100.0
+        z = model.z_vias(np.array([f]))[0]
+        same = np.equal.outer(model.set_of_port, model.set_of_port)
+        want = np.where(same, 1 / (1j * 2 * math.pi * f * model.c_total[model.set_of_port][:, None] * (1 - 0.02j)), 0)
+        np.testing.assert_allclose(z, want, rtol=0, atol=1e-9 * abs(want).max())
+
+
+def test_zero_capacitance_cut_cells():
+    """R8.4: a plane 50.01 mm tall on a 1 mm lattice anchored at its bottom edge has a top row of cells with copper
+    on their side faces (a 10 um sliver) but none under the coverage scanlines: unknowns with c_geom = 0 exactly. The
+    modes (no C^-1/2, no Cholesky of C) and the static part stay exact: guard() < 0.5 % at its resonances."""
+    parts = [_load("U1", 30, 22), _decap("C1", 52, 49.5), _decap("C2", 9, 8), _decap("C3", 70, 41)]
+    s = _system(plane_pair_board(a=80 * MM, b=50.01 * MM, d=0.2e-3, parts=parts), ["U1", "C1", "C2", "C3"])
+    assert (s.c_geom == 0).sum() >= 50
+    model = build_modal(s, F_TOP)
+    assert np.isfinite(model.k2).all() and np.isfinite(model.phi).all() and model.k2[0] > 0
+    f_check, _ = _check_frequencies(s, model.dl, F_TOP)
+    _assert_guard(s, model, f_check, (1.0,))
+
+
+def test_dense_spectrum_equals_eigsh(monkeypatch):
+    """A small system takes its whole spectrum densely; forced through eigsh it gives the same modes (the ones up to
+    the cut) and the same Z."""
+    s = _system(plane_pair_board(a=20 * MM, b=15 * MM, d=0.2e-3, parts=[_decap("C1", 5, 5), _decap("C2", 14, 11)]),
+                ["C1", "C2"])
+    dense = build_modal(s, 5e9)
+    monkeypatch.setattr(modal, "DENSE_MAX", 0)
+    arpack = build_modal(s, 5e9)
+    assert len(dense.k2) == len(arpack.k2) > 5
+    np.testing.assert_allclose(arpack.k2, dense.k2, rtol=1e-9)
+    f = np.array([1e6, 3e9, 5e9])
+    np.testing.assert_allclose(arpack.z_vias(f), dense.z_vias(f), rtol=1e-7, atol=0)
+
+
+def test_mesh_too_coarse_for_f_top_noted(monkeypatch):
+    """Where half the mesh's spectrum lies below the cut (h far too coarse for f_top), eigsh stops there with a
+    CAUTION note naming the frequencies; the guard judges the result."""
+    s = _system(plane_pair_board(a=20 * MM, b=15 * MM, d=0.2e-3, parts=[_decap("C1", 5, 5)]), ["C1"])
+    monkeypatch.setattr(modal, "DENSE_MAX", 0)
+    model = build_modal(s, 60e9)
+    assert any("resolves modes only up to" in n and n.severity == CAUTION for n in model.notes)
+    assert model.ok
+
+
+def test_missed_modes_noted(monkeypatch):
+    """Where the eigen-solve finds fewer modes below the cut than the inertia count (here the count is raised by 5
+    by hand), the rounds stop after LOCK_ROUNDS with a CAUTION note naming both numbers."""
+    s = _system(plane_pair_board(a=20 * MM, b=15 * MM, d=0.2e-3, parts=[_decap("C1", 5, 5)]), ["C1"])
+    monkeypatch.setattr(modal, "DENSE_MAX", 0)
+    count = modal._count_below
+    monkeypatch.setattr(modal, "_count_below", lambda *a: count(*a) + 5)
+    model = build_modal(s, 5e9)
+    n = len(model.k2)
+    assert n > 5 and any(f"found {n} of the {n + 5} modes" in x and x.severity == CAUTION for x in model.notes)
+
+
+def test_deterministic():
+    """The same system gives the same model, bit for bit (eigsh's start vector is fixed)."""
+    a, b = build_modal(_two_cavities(), F_TOP), build_modal(_two_cavities(), F_TOP)
+    for name in ("static_l", "static_cav", "moment_cav", "k2", "phi", "loss_w", "mag_w", "const_g"):
+        assert np.array_equal(getattr(a, name), getattr(b, name)), name
+
+
+# --- passivity (R8.3, M6.1) -------------------------------------------------------------------------------------------
+
+T_CU = 35e-6
+
+
+def _square(index, upper, lower, rail, ref):
+    sq = MultiPolygon([box(0, 0, 20 * MM, 20 * MM)])
+    return Cavity(index, upper, lower, rail, ref, 0.1 * MM, 4.3, 0.02, T_CU, T_CU, sq, sq.area, ())
+
+
+def _grid(pitch, n=4):  # n x n points at `pitch` near the plane's centre (off the lattice)
+    return [(10.13 * MM + i * pitch, 9.87 * MM + j * pitch) for i in range(n) for j in range(n)]
+
+
+@pytest.mark.parametrize("pitch_mm", [0.5, 1.5])
+def test_dense_port_field_not_passive_noted(pitch_mm):
+    """A 4 x 4 field of port vias, r = 0.2 mm: at 0.5 mm pitch (s/r 2.5) the proximity terms make the static via-loop
+    inductance indefinite on the port currents that charge no constant mode (M6.1): a CAUTION note naming the vias,
+    ok False; at 1.5 mm it is passive."""
+    r = 0.2 * MM
+    ports = []
+    for k, xy in enumerate(_grid(pitch_mm * MM)):
+        node = ViaNode(f"V{k}", "VDD", 0, xy, r, 1)
+        ports.append(Port(f"P{k}", "decap", f"P{k}", xy, "F.Cu", (node,), (0.0,), ()))
+    model = build_modal(build_system([_square(0, "In1.Cu", "In2.Cu", "In2.Cu", "In1.Cu")], ports, [], 1 * MM), 1e9)
+    if pitch_mm < 1:
+        assert not model.ok
+        note = [n for n in model.notes if "static via-loop inductance is not passive" in n]
+        assert len(note) == 1 and note[0].severity == CAUTION and "V5" in note[0]
+    else:
+        assert model.ok and not model.notes
+
+
+def test_stitch_runs_not_positive_definite_noted():
+    """GND In1 / VDD In2 / GND In3 with a 4 x 4 field of GND stitches at 0.5 mm pitch, r = 0.2 mm, and a near-zero
+    via segment: the runs' inductance diag(run_l) + Λ_rr is indefinite: a CAUTION note, ok False."""
+    r = 0.2 * MM
+    cavs = [_square(0, "In1.Cu", "In2.Cu", "In2.Cu", "In1.Cu"), _square(1, "In2.Cu", "In3.Cu", "In2.Cu", "In3.Cu")]
+    stitches = [Stitch(f"S{k}", (ViaNode(f"S{k}", "GND", 0, xy, r, 1), ViaNode(f"S{k}", "GND", 1, xy, r, -1)),
+                       (1e-13,)) for k, xy in enumerate(_grid(0.5 * MM))]
+    a = ViaNode("PA", "VDD", 0, (4 * MM, 4 * MM), 0.15 * MM, 1)
+    model = build_modal(build_system(cavs, [Port("A", "decap", "A", a.xy, "F.Cu", (a,), (0.0,), ())], stitches,
+                                     1 * MM), 1e9)
+    assert not model.ok
+    assert any("stitch runs' inductance" in n and n.severity == CAUTION for n in model.notes)
