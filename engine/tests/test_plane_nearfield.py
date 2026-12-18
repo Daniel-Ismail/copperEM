@@ -215,6 +215,29 @@ def test_pair_in_different_cavities_zero():  # two vias 0.4 mm apart in one cell
     assert dl[1, 1] == pytest.approx(correction(v1, v1, d=0.2e-3), rel=1e-9, abs=0)
 
 
+def test_pairs_in_different_islands_zero():
+    """Two islands of one cavity (20 x 10 mm), split along y: at x in [9.9, 10.2] mm (on the face between cell columns
+    9 and 10 at h = 1 mm), or at [10.1, 10.4] mm (inside column 10). A via on each side, 0.9 or 0.8 mm apart: within
+    the lattice correction's radius (3 h) and the proximity term's reach (20 r = 3 mm), but in different parts
+    (islands), which the lattice does not connect: neither term, ΔL_pq == 0 exactly. Each self term is its own spread's:
+    across the face split the left via keeps its own cell only (the cell right of it is the other island's) and the
+    right one sits on a cell centre, so both get the cell-centre self term; inside the cell split the left via spreads
+    0.3 onto its own island's cell in column 10, the plain bilinear weights of both vias."""
+    for gap, (x0, x1), face in (((9.9, 10.2), (9.6, 10.5), True), ((10.1, 10.4), (9.8, 10.6), False)):
+        cav = cavity(MultiPolygon([box(0, 0, gap[0] * MM, 10 * MM), box(gap[1] * MM, 0, 20 * MM, 10 * MM)]))
+        v0, v1 = node("V0", 0, x0, 5.5), node("V1", 0, x1, 5.5, sign=-1)
+        assert close(v0, v1) and math.dist(v0.xy, v1.xy) < 3 * MM
+        s = build_system([cav], [port("C1", v0), port("C2", v1)], [], 1 * MM)
+        assert s.part_of[s.node_of[("V0", 0)]] != s.part_of[s.node_of[("V1", 0)]]
+        assert s.b[:, [0]].nnz == (1 if face else 2) and s.b[:, [1]].nnz == (1 if face else 2)
+        dl, notes = near_correction(s)
+        dl = dl.toarray()
+        assert notes == [] and dl[0, 1] == dl[1, 0] == 0.0
+        own = [self_term(R_VIA)] * 2 if face else [correction(v0, v0), correction(v1, v1)]
+        assert np.diag(dl) == pytest.approx(own, rel=1e-9, abs=0)
+    assert bilinear(v0.xy) == pytest.approx({(9, 5): 0.7, (10, 5): 0.3}, abs=1e-12)
+
+
 def test_correction_zero_beyond_radius():
     """The lattice correction's radius is on the true centre distance (s_pq <= radius_cells h). From V0 at a cell
     centre: V1 at 3 cells and V2 at 2√2 are within 3 h, V3 (3.16 h) is not; with radius_cells = 4 it is. V4's

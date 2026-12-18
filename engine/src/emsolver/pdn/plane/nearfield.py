@@ -12,9 +12,11 @@ asymptote beyond.
 Correction. A lattice node looks like a via of radius r_e = h e^(-γ) / (2 √2) ≈ 0.1985 h (Peaceman's well model).
 Column p of sys.b spreads its via's current over up to 4 cell centres a around the via's true centre with bilinear
 weights w_pa (summing to 1; mesh.py), times σ_p = ViaNode.sign, so the lattice part of columns p, q is
-µ0 d σ_p σ_q Σ_a Σ_b w_pa w_qb (G(0,0) - D(Δ_ab)), Δ_ab the cell offset between cell a of p and cell b of q. ΔL over
-the via columns p, q of sys.vias in one cavity c (plate separation d_c; pairs in different cavities get none) is the
-sum of two terms, each at most once per pair:
+µ0 d σ_p σ_q Σ_a Σ_b w_pa w_qb (G(0,0) - D(Δ_ab)), Δ_ab the cell offset between cell a of p and cell b of q (on the
+cavity's lattice, which its parts share). ΔL over the via columns p, q of sys.vias in one part (island) of a cavity c
+(plate separation d_c) is the sum of two terms, each at most once per pair. Pairs in different cavities, or in
+different parts of one cavity (the lattice does not connect them: each column's cells lie in its via's part), get
+neither:
 
 - Lattice correction, for p, q whose true centres are s_pq <= radius_cells h apart (to 1e-9 relative), p = q
   included:
@@ -40,9 +42,10 @@ sum of two terms, each at most once per pair:
 
 Within the radius and the proximity reach the two add up to -(1/2π) ln(s_eff / h) in the bracket. σ_p σ_q: the
 correction is of the node currents (b i), so a column's term carries its sign as b does. Barrels that overlap,
-s_pq < (r_p + r_q)(1 + 1e-6), are a board error: ValueError naming both vias. Both neighbour searches run on one
-cKDTree per cavity: pairs within radius_cells h, and each via's ball of PROXIMITY_RADII r_p (it holds every pair with
-s <= 20 √(r_p r_q) <= 20 max(r_p, r_q), and every overlap), merged so each pair is evaluated once.
+s_pq < (r_p + r_q)(1 + 1e-6), are a board error: ValueError naming both vias, whichever parts of the cavity they lie
+in. Both neighbour searches run on one cKDTree per cavity: pairs within radius_cells h, and each via's ball of
+PROXIMITY_RADII r_p (it holds every pair with s <= 20 √(r_p r_q) <= 20 max(r_p, r_q), and every overlap), merged so
+each pair is evaluated once; pairs across parts are then left out of both terms.
 
 Plated holes larger than H_FLOOR_R_MAX (mounting holes: they do not set the h floor) may be larger than r_e: their
 self term (and that of other columns of the same hole) is clamped at >= 0, with an UNVALIDATED note.
@@ -97,18 +100,18 @@ def lattice_green(i: int, j: int) -> float:
 
 
 def _cells(sys: PlaneSystem, unk: np.ndarray, k: int) -> np.ndarray:
-    """(len(unk), 2) cell (i, j) in cavity k's grid of each of its unknowns `unk`."""
-    idx = sys.node_index[k]
-    jj, ii = np.nonzero(idx >= 0)
-    at = np.empty(len(jj), dtype=np.int64)
-    at[idx[jj, ii] - sys.offsets[k]] = np.arange(len(jj))
-    pos = at[unk - sys.offsets[k]]
-    return np.c_[ii[pos], jj[pos]]
+    """(len(unk), 2) cell (i, j) on cavity k's lattice (its parts' common grid) of each of its unknowns `unk`."""
+    cell = np.empty((sys.offsets[k + 1] - sys.offsets[k], 2), dtype=np.int64)
+    for idx in (sys.node_index[p] for p in np.flatnonzero(sys.part_cavity == k)):
+        jj, ii = np.nonzero(idx >= 0)
+        cell[idx[jj, ii] - sys.offsets[k]] = np.c_[ii, jj]
+    return cell[unk - sys.offsets[k]]
 
 
 def _spread(sys: PlaneSystem, b: sp.csc_matrix, k: int) -> tuple[np.ndarray, np.ndarray]:
-    """(n, 4, 2) cells (i, j) in cavity k's grid and (n, 4) weights (|entries|: each column's entries carry its sign)
-    of the n columns of b, all of cavity k; slots past a column's own entries repeat its first cell with weight 0."""
+    """(n, 4, 2) cells (i, j) on cavity k's lattice and (n, 4) weights (|entries|: each column's entries carry its
+    sign) of the n columns of b, all of cavity k; slots past a column's own entries repeat its first cell with weight
+    0."""
     cnt = np.diff(b.indptr)
     if cnt.min(initial=1) < 1 or cnt.max(initial=0) > 4:
         raise ValueError("near_correction: every column of PlaneSystem.b must have 1 to 4 entries (mesh.py)")
@@ -138,9 +141,9 @@ def _pairs(tree: cKDTree, reach: float, ball: np.ndarray) -> np.ndarray:
 
 def near_correction(sys: PlaneSystem, radius_cells: float = 3.0) -> tuple[sp.csr_matrix, list[Note]]:
     """(V, V) ΔL in H over the via columns of sys (module docstring): the lattice correction of the pairs within
-    radius_cells and the proximity term of every pair of two vias within PROXIMITY_RADII √(r_p r_q), symmetric, and a
-    note per plated hole whose self term was clamped at 0. ValueError for two vias of one cavity whose barrels
-    overlap."""
+    radius_cells and the proximity term of every pair of two vias within PROXIMITY_RADII √(r_p r_q), both for pairs in
+    one part (island) only, symmetric, and a note per plated hole whose self term was clamped at 0. ValueError for two
+    vias of one cavity whose barrels overlap."""
     nv = len(sys.vias)
     rows: list[np.ndarray] = []
     cols: list[np.ndarray] = []
@@ -153,7 +156,9 @@ def near_correction(sys: PlaneSystem, radius_cells: float = 3.0) -> tuple[sp.csr
         cav = sys.cavities[k]
         mine = np.array([c for c, v in enumerate(sys.vias) if v.cavity == k], dtype=np.int64)
         vias = [sys.vias[c] for c in mine]
-        cells, w = _spread(sys, b_all[:, mine], k)
+        b_k = b_all[:, mine]
+        cells, w = _spread(sys, b_k, k)
+        part = sys.part_of[b_k.indices[b_k.indptr[:-1]]]  # a column's entries lie in one part (mesh.py)
 
         keys = {key: t for t, key in enumerate(dict.fromkeys(v.key for v in vias))}
         key_id = np.array([keys[v.key] for v in vias])
@@ -162,7 +167,8 @@ def near_correction(sys: PlaneSystem, radius_cells: float = 3.0) -> tuple[sp.csr
         sign = np.array([v.sign for v in vias], dtype=np.float64)
 
         # one tree, two searches: pairs within the radius (lattice correction) and each via's ball of 20 r (proximity
-        # term; it holds every overlap too), merged: each pair once, then the self pairs
+        # term; it holds every overlap too), merged: each pair once, then the self pairs. The overlap guard sees every
+        # pair of the cavity; the two terms only pairs in one part (island)
         pairs = _pairs(cKDTree(xy), reach, PROXIMITY_RADII * r * (1 + 1e-9))
         p = np.r_[np.arange(len(mine)), pairs[:, 0]]
         q = np.r_[np.arange(len(mine)), pairs[:, 1]]
@@ -174,8 +180,9 @@ def near_correction(sys: PlaneSystem, radius_cells: float = 3.0) -> tuple[sp.csr
             raise ValueError(f"vias {vias[a].key} and {vias[z].key} overlap in the {cav.upper}/{cav.lower} cavity: "
                              f"centres {dist[overlap[0]] * 1e3:.4g} mm apart, barrel radii {r[a] * 1e3:.4g} + "
                              f"{r[z] * 1e3:.4g} mm (overlapping barrels are a board error)")
-        lat = same | (dist <= reach)
-        prox = ~same & (dist <= PROXIMITY_RADII * np.sqrt(r[p] * r[q]) * (1 + 1e-9))
+        island = part[p] == part[q]
+        lat = island & (same | (dist <= reach))
+        prox = island & ~same & (dist <= PROXIMITY_RADII * np.sqrt(r[p] * r[q]) * (1 + 1e-9))
         keep = lat | prox
         p, q, same, dist, lat, prox = p[keep], q[keep], same[keep], dist[keep], lat[keep], prox[keep]
         dl = np.zeros(len(p))
