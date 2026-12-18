@@ -25,7 +25,8 @@ exactly.
 - z_cells_direct: J = the current distributions in the columns of inj (each its own excitation), Λ = 0, E_r = 0; the
   result is inj^T V: any distribution, with no near-field correction (cell sources are not vias).
 - z_vias_direct: the near-field correction ΔL (nearfield.near_correction: H, in b's signed column space, port and
-  stitch columns) corrects each column's voltage by j w ΔL i, i the column currents: a port column carries its port's
+  stitch columns) corrects each column's voltage by j w ΔL i (full_zs: ΔL scaled by Z'_c / (j w mu0 d_c), ruling R7.5),
+  i the column currents: a port column carries its port's
   current I_p, a stitch column its run's I_r (run_cols: column -> run; a node of no run carries none). With B_p b's
   port columns (the first Vp: ports come first), Λ_rr = run_cols^T ΔL run_cols, Λ_rp = run_cols^T ΔL[:, :Vp]
   (= Λ_pr^T) and Λ_pp = ΔL[:Vp, :Vp]: J = B_p I_p, E_r = -j w Λ_rp I_p and the port voltages are
@@ -171,8 +172,9 @@ def z_vias_direct(sys: PlaneSystem, f: float, eps_scale: float = 1.0, *, full_zs
                   dl: sp.spmatrix | None = None) -> np.ndarray:
     """(Vp, Vp) complex via-level impedance between the port columns of sys (the first Vp columns of b, port_of >= 0)
     at f (Hz): the constant (plane-capacitance) mode included, the near-field correction added on every port and
-    stitch column, the stitch runs as unknowns (module docstring). dl is ΔL (V, V) in H over all of sys's columns;
-    None computes near_correction(sys) (pass one to reuse it across frequencies)."""
+    stitch column (full_zs: scaled to the cavity's full Z', R7.5), the stitch runs as unknowns (module docstring).
+    dl is ΔL (V, V) in H over all of sys's columns; None computes
+    near_correction(sys) (pass one to reuse it across frequencies)."""
     w = 2 * math.pi * f
     n_unk, nv = sys.b.shape
     vp = int((sys.port_of >= 0).sum())
@@ -183,6 +185,11 @@ def z_vias_direct(sys: PlaneSystem, f: float, eps_scale: float = 1.0, *, full_zs
     dl = sp.csr_matrix(dl)
     if dl.shape != (nv, nv):
         raise ValueError(f"z_vias_direct: ΔL is {dl.shape}, the system has {nv} via columns")
+    if full_zs:  # ruling R7.5: ΔL is mu0 d x a geometry factor of the sheet operator: it carries Z'_c / (j w mu0 d_c)
+        zp, _ = _materials(sys, f, eps_scale, full_zs)
+        cav = np.array([v.cavity for v in sys.vias], dtype=np.int64)
+        d = np.array([c.d for c in sys.cavities])
+        dl = (sp.diags(zp[cav] / (1j * w * MU0 * d[cav])) @ dl).tocsr()  # a nonzero pair lies in one cavity
     if vp == 0:
         return np.zeros((0, 0), dtype=np.complex128)
     rc = sys.run_cols.tocsc()

@@ -189,3 +189,54 @@ def test_stitch_near_field_reaches_the_loop():
     assert coarse == pytest.approx(fine, rel=0.02)
     assert abs(coarse - fine) < abs(port_only - fine)
     assert abs(port_only / fine - 1) > 0.1  # the stitch's correction is a real part of the loop
+
+
+# --- ruling R7.5: the near-field correction carries the cavity's full series impedance -------------------------------
+
+D_PAIR, R_PAIR, EPS_PAIR, TAN_PAIR = 0.1e-3, 0.15e-3, 4.3, 0.02
+
+
+def _pair_loop(s_over_r: float, h: float, f: float, full_zs: bool) -> complex:
+    """Z11 + Z22 - 2 Z12 of one via pair (r = 0.15 mm, spacing s) in a square 0.1 mm plane pair of 35 um copper plates,
+    side min(60 mm, 500 h); the first via at a seeded point of a cell at the centre, the second s away."""
+    s, side = s_over_r * R_PAIR, min(60 * MM, 500 * h)
+    sq = MultiPolygon([box(0, 0, side, side)])
+    cav = Cavity(0, "In1.Cu", "In2.Cu", "In2.Cu", "In1.Cu", D_PAIR, EPS_PAIR, TAN_PAIR, T_CU, T_CU, sq, sq.area, ())
+    rng = np.random.default_rng([round(10 * s_over_r), round(1e7 * h)])
+    a = (math.floor(side / 2 / h) + rng.uniform(0, 1, 2)) * h
+    t = rng.uniform(0, 2 * math.pi)
+    xy = [a, a + s * np.array([math.cos(t), math.sin(t)])]
+    ports = []
+    for j, p in enumerate(xy):
+        node = ViaNode(f"V{j}", "VDD", 0, (float(p[0]), float(p[1])), R_PAIR, 1)
+        ports.append(Port(f"P{j}", "decap", f"P{j}", node.xy, "F.Cu", (node,), (0.0,), ()))
+    z = z_vias_direct(build_system([cav], ports, [], h), f, full_zs=full_zs)
+    return complex(np.array([1.0, -1.0]) @ z @ np.array([1.0, -1.0]))
+
+
+@pytest.mark.parametrize("f", [1e6, 1e8])
+@pytest.mark.parametrize("s_over_r", [5, 10])
+def test_via_pair_loop_carries_full_series_impedance(s_over_r, f):
+    """full_zs=True: the loop Z of a via pair is Z'(f) acosh(s / 2r) / pi (the plates' surface impedance included, not
+    only j w mu0 d) within 3 % for every h of the case-2 set (<= 1 mm), and varies by < 3 % over h."""
+    fa = np.array([f])
+    z_prime = z_series(fa, D_PAIR, z_surface(fa, RHO_CU_20, T_CU), z_surface(fa, RHO_CU_20, T_CU))[0]
+    exact = z_prime * math.acosh(s_over_r / 2) / math.pi
+    s = s_over_r * R_PAIR
+    hs = sorted({min(x, 1 * MM) for x in (s / 4, s / 2, s, 2 * s)})
+    ratio = [_pair_loop(s_over_r, h, f, True) / exact for h in hs]
+    assert all(abs(r - 1) < 0.03 for r in ratio), (hs, ratio)
+    mags = np.abs(ratio)
+    assert (mags.max() - mags.min()) / mags.mean() < 0.03, (hs, ratio)
+
+
+def test_via_pair_near_field_unchanged_without_full_zs():
+    """full_zs=False keeps jw dL: Z entries of the stitched board (port and stitch dL) pinned from 780bb52."""
+    s = _stitched(1 * MM)
+    pinned = {1e6: [39.26447081115045 - 201.35526394201915j, 39.2644708111429 - 201.35628770566305j,
+                    39.26447081113544 - 201.35637094751343j, 39.264470811166234 - 201.35507294050998j],
+              1e8: [0.11047446925160784 - 1.984579984770622j, 0.11047240234993927 - 2.086995210397411j,
+                    0.11047036055504952 - 2.09535775798183j, 0.11047879392160867 - 1.9653985735304838j]}
+    for f, want in pinned.items():
+        z = z_vias_direct(s, f, full_zs=False)
+        assert [z[0, 0], z[0, 1], z[1, 2], z[2, 2]] == pytest.approx(want, rel=1e-10, abs=0)
