@@ -415,3 +415,38 @@ def rail_only_board(a: float = 0.05, b: float = 0.04) -> Board:
     """A VDD plane and no GND plane anywhere."""
     board = plane_pair_board(a=a, b=b, d=0.2e-3)
     return replace(board, zones=[board.zones[0]])
+
+
+# ---- plane shapes of validation cases 3 and 4b: rectangles, the joints between them, two port positions (mm) ----
+
+PLANE_SHAPES: dict[str, tuple[tuple[tuple[float, float, float, float], ...], tuple[tuple[int, int], ...],
+                              tuple[tuple[float, float], ...]]] = {
+    # an 80 x 60 mm L, arms 25 mm wide; a port near the end of each arm
+    "L": (((0, 0, 80, 25), (0, 25, 25, 60)), ((0, 1),), ((68, 12), (12, 50))),
+    # an 80 x 20 mm bar on a 20 x 35 mm stem; a port in the stem (off its centre line), one in the bar's right arm
+    "T": (((0, 35, 80, 55), (30, 0, 50, 35)), ((0, 1),), ((38, 8), (72, 47))),
+    # a 70 x 40 mm rectangle with a 10 x 25 mm notch from the top edge (a 15 mm neck); a port on each side of it
+    "notched": (((0, 0, 30, 40), (30, 0, 40, 15), (40, 0, 70, 40)), ((0, 1), (1, 2)), ((12, 28), (58, 30))),
+}
+
+
+def plane_shape(name: str) -> tuple[list[tuple[float, float, float, float]], list[tuple[int, int]],
+                                    list[tuple[float, float]]]:
+    """PLANE_SHAPES[name] in metres: (rectangles (x0, y0, x1, y1), joints, port positions)."""
+    rects, joints, ports = PLANE_SHAPES[name]
+    return ([tuple(v * 1e-3 for v in r) for r in rects], list(joints), [(x * 1e-3, y * 1e-3) for x, y in ports])
+
+
+def shape_board(name: str, *, d: float, eps_r: float = 4.3, tan_d: float = 0.02, net: str = "VDD",
+                t_cu: float = 35e-6) -> Board:
+    """plane_pair_board (VDD In2 over GND In1) on the union of plane_shape(name)'s rectangles, with a one-pin part
+    P1, P2 at each port position: a 0.5 mm pad of `net` on F.Cu with a through via in it (0.2 mm drill)."""
+    from shapely.geometry import box
+    from shapely.ops import unary_union
+
+    rects, _, ports = plane_shape(name)
+    shape = unary_union([box(*r) for r in rects]).simplify(0)
+    parts = [{"ref": f"P{k + 1}", "kind": "decap", "at": xy, "pins": [(0.0, 0.0, net, True)], "pkg": ""}
+             for k, xy in enumerate(ports)]
+    return plane_pair_board(a=0.0, b=0.0, d=d, eps_r=eps_r, tan_d=tan_d, outline=list(shape.exterior.coords)[:-1],
+                            parts=parts, t_cu=t_cu)
