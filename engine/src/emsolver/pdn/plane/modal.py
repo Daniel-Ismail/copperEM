@@ -1,63 +1,73 @@
-"""Modal fast sweep of the plane system (spec §5.4; rulings R8.1-R8.5): the via-level Z between the port columns at
-any frequency from one real factorisation, checked against direct.py's complex solve by guard().
+"""Modal fast sweep of the plane system (spec §5.4; rulings R8.1-R8.7): the via-level Z between the port columns at
+any frequency from a small Galerkin reduced-order model built from real factorisations, checked against direct.py's
+complex solve by guard().
 
-Lossless system. With Ψ = V / (j w) per unknown and J = -I_r the stitch runs' currents (direct.py's system, multiplied
-through by j w), per unit port current I_p:
+System. With Ψ = V / (j w) per unknown and J = -I_r the stitch runs' currents (direct.py's system with full Z',
+multiplied through by j w), per unit port current I_p, at f and eps_scale (the εr corner):
 
-    [ Γ0 - w^2 C   U  ] [ Ψ ]   [ B_p    ]
-    [ U^T         -M  ] [ J ] = [ -Λ_rp  ],    Z = j w (B_p^T Ψ + Λ_pp - Λ_pr J),
+    [ sum_c Γ0_c / ρ_c - w^2 eps_scale sum_c β_c C_c   U                       ] [ Ψ ]   [ B_p                ]
+    [ U^T                                              -(D + sum_c ρ_c Λrr_c)  ] [ J ] = [ -sum_c ρ_c Λrp_c   ],
 
-Γ0 = sum_c k_geom_c / (mu0 d_c) (1/H), C = eps0 eps_r,c c_geom (F, diagonal, only semi-definite: cut cells with copper
-on a face and none counted inside have c_geom = 0, M5.3), U = b run_cols, M = diag(run_l) + Λ_rr (H), Λ the near-field
-ΔL (nearfield.near_correction) mapped to port columns and runs as in direct.py. Eliminating J gives
-Z = j w (B~^T (Γ - w^2 C)^-1 B~ + Λ~_pp), Γ = Γ0 + U M^-1 U^T, B~ = B_p - U M^-1 Λ_rp, Λ~_pp = Λ_pp - Λ_pr M^-1 Λ_rp;
-M^-1 is never formed: every solve goes through the augmented matrix (R8.2).
+    Z = j w (B_p^T Ψ - Λpr J + sum_c ρ_c Λpp_c) = j w (b^T x + sum_c ρ_c Λpp_c),   b the right-hand side, x = [Ψ; J].
 
-Spectrum. The pencil (Γ, C) has the constant modes Φ0 (λ = 0: E N of direct.py's constant_modes, a constant per
-k_geom component joined by stitch runs, R7.6), the modes φ_m (Γ φ = λ_m C φ, λ_m = w_m^2, C-normalised) and
-infinite eigenvalues on the null space of C, which carry no frequency dependence. So
+Per cavity c: Γ0_c = k_geom_c / (mu0 d_c) (1/H); C_c = eps0 eps_r,c c_geom_c (F, diagonal, only semi-definite: cut
+cells with copper on a face and none counted inside have c_geom = 0, M5.3); ρ_c = Z'_c / (j w mu0 d_c), Z'_c =
+physics.z_series with the plates' Z_s (1 for ideal plates); β_c = 1 - j tan_d,c. U = b run_cols, D = diag(run_l) (the
+runs' via segments, H), Λ_c the near-field ΔL (nearfield.near_correction) of the via columns in cavity c, mapped to
+the runs (rr), runs x port columns (rp, its transpose pr) and port columns (pp) as in direct.py, which scales it by
+ρ_c (ruling R7.5). The matrix is complex symmetric, and each frequency dependence is a scalar per cavity on a fixed
+real matrix: 1 / ρ_c, w^2 eps_scale β_c, ρ_c.
 
-    (Γ - w^2 C)^-1 = -Φ0 Φ0^T / w^2 + S0 + sum_m φ_m φ_m^T w^2 / (λ_m (λ_m - w^2)),
+Lossless pencil (ρ = β = eps_scale = 1). Eliminating J gives Γ = Γ0 + U M^-1 U^T, M = D + sum_c Λrr_c (R8.2). M^-1 is
+never formed: every solve goes through the augmented matrix [Γ0 - σC, U; U^T, -M], one real splu at
+σ = -SHIFT_FRAC w_top^2 < 0 (regular: Γ - σC is positive definite on the charges). The pencil (Γ, C) has the
+constant modes Φ0 (λ = 0: E N of direct.py's constant_modes, a constant per k_geom component joined by stitch runs,
+R7.6, C-normalised), the modes φ_m (Γ φ = λ_m C φ, λ_m = w_m^2, C-normalised) and infinite eigenvalues on the null
+space of C. The modes are the top of the symmetric operator S = P C^1/2 (Γ - σC)^-1 C^1/2 P (P removes the constant
+modes C^1/2 Φ0, known exactly), found by eigsh (ARPACK, standard mode, seeded start vectors): eigenvalue
+θ = 1 / (λ - σ), eigenvector y, and φ = (λ - σ) (Γ - σC)^-1 C^1/2 y. C^1/2 (never C^-1/2, no Cholesky of C, R8.4)
+keeps zero-C unknowns harmless: S is zero on them, and φ, one solve away from y, has no part in the infinite modes.
+They are kept up to λ_cut = w_ref^2 / sqrt(tol), w_ref = 2 pi f_top sqrt(EPS_SCALE_MAX) (R8.7). The number of modes
+below λ_cut is counted exactly first (the inertia of the augmented matrix shifted to λ_cut, one more LDL^T) and sets
+eigsh's k; Lanczos can miss a copy of a multiple eigenvalue (a rectangle's lattice has them), so further rounds
+deflate the modes found and look for the rest until the count is met (a Weyl estimate, raised until the cut is
+passed, where the count is not available). λ_m is then the Rayleigh quotient of φ_m, and a system with few unknowns
+takes the whole spectrum densely.
 
-S0 the static part (Γ S0 = 1 - C Φ0 Φ0^T, Φ0^T C S0 = 0: Γ's pseudo-inverse on the non-constant charges, plus the
-infinite modes). Expanding w^2 / (λ (λ - w^2)) = w^2 / λ^2 + w^4 / (λ^2 (λ - w^2)), the second static moment
-sum_all g g^T / λ^2 = Ψ0^T C Ψ0 (Ψ0 = S0 B~, the static solution) is exact without modes, so only modes up to
-λ_cut = w_ref^2 / sqrt(tol) are needed: those beyond change Z by w^4 / λ^3 per unit static w / λ, at most tol
-relative to their static part (cavity.py's split stops at the first moment and needs λ_cut = w_ref^2 / tol, ~30 x the
-modes: thousands on a 100 x 80 mm board at 1 GHz), w_ref = 2 pi f_top sqrt(EPS_SCALE_MAX).
+Static responses, one per port column, the port's charge less its constant-mode part in the C metric (B~):
+- lossless, Ψ0 = Γ^+ B~ (with its run currents J0): the shifted solve, corrected to σ = 0 exactly along the modes
+  found (1/λ = 1/(λ - σ) - σ / (λ (λ - σ))), then one fixed-point step Ψ = Ψ_σ - σ (Γ - σC)^-1 C Ψ for the rest
+  (error |σ| / λ_cut ~ 1e-6 before it, its square after); static_l = B_p^T Ψ0 + Λpp - Λpr J0 is the lossless static
+  inductance between the port columns;
+- resistive (the plates' resistance alone), Ψ_R: the system's limit at DC, where ρ_c -> r_c / (j w) with
+  r_c = R_c / (mu0 d_c) and R_c the pair's DC sheet resistance (rho_cu / t_upper + rho_cu / t_lower): sheets
+  Γ0_c / r_c, near field r_c Λ_c, the runs' via segments (j w D) shorted, and the right-hand side [B~; -sum r_c Λrp_c];
+  one more real splu, shifted to σ_R = -SHIFT_FRAC λ_1 / max r_c (λ_1 the lowest mode: λ_1 / max r_c bounds the
+  resistive pencil's lowest mode from below where the runs' near field is positive), and DC_STEPS fixed-point steps
+  towards σ_R = 0.
 
-How they are found (R8.2, R8.4). One real splu of the augmented matrix shifted to Γ - σC (σ = -SHIFT_FRAC w_top^2 < 0:
-regular, Γ - σC is positive definite on the charges). The modes are the top of the symmetric operator
-S = P C^1/2 (Γ - σC)^-1 C^1/2 P (P removes the constant modes C^1/2 Φ0, known exactly), by eigsh (ARPACK, standard
-mode, seeded start vectors): eigenvalue θ = 1 / (λ - σ), eigenvector y, and φ = (λ - σ) (Γ - σC)^-1 C^1/2 y.
-C^1/2 (never C^-1/2, no Cholesky of C) keeps zero-C unknowns harmless: S is zero on them, and φ, one solve away from
-y, has no part in the infinite modes. The number of modes below λ_cut is counted exactly first (the inertia of the
-augmented matrix shifted to λ_cut, one more LDL^T) and sets eigsh's k; Lanczos can miss a copy of a multiple
-eigenvalue (a rectangle's lattice has them), so further rounds deflate the modes found and look for the rest until
-the count is met (a Weyl estimate, raised until the cut is passed, where the count is not available). λ_m is then the
-Rayleigh quotient of φ_m, and a system with few unknowns takes the whole spectrum densely. The static solution
-comes from the same factorisation: Ψ_σ = (Γ - σC)^-1 B~ (B~ with its constant-mode charge taken out in the C metric),
-corrected to σ = 0 exactly along the modes found (1/λ = 1/(λ - σ) - σ / (λ (λ - σ))), then one fixed-point step
-Ψ = Ψ_σ - σ (Γ - σC)^-1 C Ψ for the rest (error |σ| / λ_cut ~ 1e-6 before it, its square after).
+Reduced model (ruling R8.6). The field parts of [modes, Ψ0, Ψ_R] are orthonormalised against the energy
+E = Γ0 + w_top^2 C (SVQB: directions whose Gram eigenvalue is below RANK_RTOL of the largest are dependent and
+dropped; with one cavity Ψ_R is Ψ0 times r and drops out) into Q (N, k), C-orthogonal to Φ0 as everything it is made
+of; the runs' parts into P (R, k_J): with no more runs than k every run, Jacobi-scaled by M; otherwise the span of
+M^-1 U^T Q, M^-1 Λrp and J_R (sparse solves with M; the run currents of every vector of Q, so the runs' Schur
+complement is exact on Q), M-orthonormalised. With x = [Φ0 a0 + Q a; P a_J], build_modal stores the projections
+Q^T Γ0_c Q, Q^T C_c Q, Φ0^T C_c Q, Φ0^T C_c Φ0, Q^T U P, P^T D P, P^T Λrr_c P, P^T Λrp_c, Q^T B_p, B_p^T Φ0 and Λpp_c;
+z_vias assembles the dense complex system of size k + k_J with the exact ρ_c(w), β_c and eps_scale per frequency and
+solves it. The constant modes enter by their Schur complement: Γ0_c Φ0 = 0 and U^T Φ0 = 0, so they couple to Q only
+through the C_c of cavities whose tan_d differ (none where all agree), and stay exact (R7.6, R8.5) at any frequency.
 
-Losses (spec §5.4: first-order perturbation per mode; the plates' resistance in the static part). Per cavity c at f:
-ρ_c = Z'_c / (j w mu0 d_c) (Z'_c = physics.z_series with the plates' Z_s, as direct.py's full_zs) scales the sheet and
-the near-field ΔL of c (R7.5), β_c = 1 - j tan_d,c the shunt, eps_scale (the εr corner) the whole C. The via segments
-of the runs (run_l) stay j w L. Energy split of the static solution: static_cav[c] = Ψ0^T Γ0_c Ψ0 + i^T ΔL_c i (i the
-column currents: 1 on the port's own columns, the runs' currents on the stitch columns), static_seg = J0^T diag(run_l)
-J0, which sum to static_l; moment_cav[c] = Ψ0^T C_c Ψ0. Per mode, mag_w[m, c] (Γ0_c and ΔL_c energy over λ_m, the rest
-in the via segments) and loss_w[m, c] = φ^T C_c φ, which give ρ_m = sum_c mag_w ρ_c + (1 - sum_c mag_w) and
-β_m = sum_c loss_w β_c. Then, w~_m^2 = eps_scale w^2 ρ_m β_m,
-
-    Z(f) = G0 (sum_c eps_scale β_c const_c)^-1 G0^T / (j w)                       constant modes (exact)
-         + j w (sum_c ρ_c static_cav[c] + static_seg)                              static, plate resistance in it
-         + j w eps_scale w^2 sum_c ρ_c^2 β_c moment_cav[c]                         second moment, every mode
-         + j w sum_m ρ_m w~_m^4 / (λ_m^2 (λ_m - w~_m^2)) phi_m phi_m^T            the modes' resonant rest
-
-(G0 = B_p^T Φ0, const_c = Φ0^T C_c Φ0; phi_m = B~^T φ_m, the mode at the port columns). It is exact for one cavity
-(one ρ, one β: the lossy pencil is the lossless one at the complex w^2 ρ β), and eps_scale enters exactly (C scales).
-With cavities of different d, plates or εr, the static current split between cavities changes with ρ_c / ρ_c' at low
-frequency and the modes' losses couple: both are first order (variational) here; the guard measures them.
+Why it holds. Galerkin on a symmetric system is stationary: Z errs by the square of the basis's error. The basis
+holds the static solution at both ends of the static regime (inductive plates above a few MHz, resistive at DC), so
+the current split between cavities of different plates, d or εr, which moves from one to the other between 0.1 and
+10 MHz, is carried by the two; near a resonance the modes of stitch-coupled cavities of different materials are
+hybrids whose losses (the 1 / ρ_c and β_c weighted Γ0_c and C_c between them) are not diagonal in the lossless modes,
+and the reduced system carries the whole loss matrix. The lossless reduced pencil has the modes' λ_m exactly and its
+other Ritz values above λ_cut (the rest of the span is C-orthogonal to the modes below the cut), so no spurious
+resonance enters the band, and the modes beyond the cut enter through Ψ0 as a block Padé approximant (each port
+column's static and second moments exact, the fourth bounded). With one cavity and no runs the lossy system is
+(1 / ρ) times the lossless one at the complex w^2 eps_scale ρ β, which the reduced model meets as it meets the
+lossless one; it is exact at DC, lossless or resistive, whatever the cavities.
 
 Passivity (R8.3, M6.1). M must be positive definite (checked by an LDL^T: a sparse LU without row pivoting) and
 static_l positive semi-definite on the port currents that charge no constant mode, and no mode may have λ < 0 (the
@@ -84,7 +94,7 @@ from scipy.sparse.linalg import LinearOperator, eigsh, splu
 
 from ...constants import EPS0, MU0, RHO_CU_20
 from ...notes import CAUTION, Note
-from .direct import PERMC, constant_modes, rhs_block, z_vias_direct
+from .direct import PERMC, RHS_BYTES, constant_modes, rhs_block, z_vias_direct
 from .mesh import PlaneSystem
 from .nearfield import near_correction
 from .physics import z_series, z_surface
@@ -98,22 +108,29 @@ LOCK_ROUNDS = 4  # eigsh rounds, each deflating the modes found before it
 DENSE_MAX = 1200  # a deflated operator of at most this rank is solved densely (every mode)
 PSD_RTOL = 1e-9  # an eigenvalue below -PSD_RTOL x the largest is negative (rounding is ~1e-12)
 CLUSTER_SHARE = 0.25  # a non-passive direction names the via columns where it is at least this share of its peak
+DC_STEPS = 2  # fixed-point steps of the resistive static solve (each multiplies its shift error by <= SHIFT_FRAC)
+RANK_RTOL = 1e-13  # a basis direction with a Gram eigenvalue below this x the largest is dependent (~3e-7 in norm)
 
 
 @dataclass
 class ModalModel:
     static_l: np.ndarray  # (Vp, Vp) real, H: the lossless static part (constant modes removed), ΔL included
-    static_cav: np.ndarray  # (n_cav, Vp, Vp) real, H: its sheet + near-field energy in each cavity (scaled by ρ_c)
-    static_seg: np.ndarray  # (Vp, Vp) real, H: its energy in the runs' via segments (run_l): static_l is the sum
-    moment_cav: np.ndarray  # (n_cav, Vp, Vp) real, H^2 F: the second static moment Ψ0^T C_c Ψ0 per cavity
     c_total: np.ndarray  # (n_set,) F: plane capacitance of each constant-mode set (k_geom components joined by runs)
     set_of_port: np.ndarray  # (Vp,) constant-mode set of each port column
-    const_g: np.ndarray  # (Vp, n_mode) the constant modes Φ0 (C-normalised) at the port columns
-    const_c: np.ndarray  # (n_cav, n_mode, n_mode) Φ0^T C_c Φ0: their capacitance in each cavity (sum: identity)
     k2: np.ndarray  # (M,) eigenvalues λ_m = w_m^2, (rad/s)^2, of the lossless pencil (Γ, C) at eps_scale 1, ascending
-    phi: np.ndarray  # (Vp, M) the modes at the port columns, B~^T φ_m (C-normalised φ_m)
-    loss_w: np.ndarray  # (M, n_cav) electric energy fraction of each mode per cavity (its β_c weight)
-    mag_w: np.ndarray  # (M, n_cav) magnetic energy fraction per cavity (its ρ_c weight); the rest in via segments
+    phi: np.ndarray  # (Vp, M) the modes at the port columns, B_p^T φ_m - Λpr j_m (C-normalised φ_m)
+    loss_w: np.ndarray  # (M, n_cav) electric energy fraction of each mode per cavity, φ_m^T C_c φ_m
+    const_g: np.ndarray  # (Vp, n0) the constant modes Φ0 (C-normalised) at the port columns, B_p^T Φ0
+    const_c: np.ndarray  # (n_cav, n0, n0) Φ0^T C_c Φ0: their capacitance in each cavity (sum: identity)
+    red_k: np.ndarray  # (n_cav, k, k) Q^T Γ0_c Q: the reduced sheets (module docstring), divided by ρ_c
+    red_c: np.ndarray  # (n_cav, k, k) Q^T C_c Q: the reduced capacitance, times w^2 eps_scale β_c
+    red_c0: np.ndarray  # (n_cav, n0, k) Φ0^T C_c Q: the constant modes' coupling (sum over c: 0)
+    red_b: np.ndarray  # (k, Vp) Q^T B_p
+    red_u: np.ndarray  # (k, k_J) Q^T U P: sheets to runs
+    red_m: np.ndarray  # (k_J, k_J) P^T D P: the runs' via segments
+    red_mc: np.ndarray  # (n_cav, k_J, k_J) P^T Λrr_c P: the runs' near field, times ρ_c
+    red_bj: np.ndarray  # (n_cav, k_J, Vp) P^T Λrp_c, times ρ_c
+    lam_pp: np.ndarray  # (n_cav, Vp, Vp) Λpp_c, H: the port columns' near field, times ρ_c
     d: np.ndarray  # (n_cav,) plate separation, m
     t_upper: np.ndarray  # (n_cav,) plate thicknesses, m
     t_lower: np.ndarray
@@ -124,35 +141,49 @@ class ModalModel:
 
     def z_vias(self, f: np.ndarray, eps_scale: float = 1.0) -> np.ndarray:
         """(F, Vp, Vp) complex via-level Z between the port columns at the frequencies f (Hz, > 0), C scaled by
-        eps_scale (module docstring)."""
+        eps_scale: the reduced system solved per frequency (module docstring)."""
         f = np.atleast_1d(np.asarray(f, dtype=np.float64))
         if (f <= 0).any():
             raise ValueError("modal sweep: frequencies must be > 0 Hz")
         w = 2 * np.pi * f
-        jw = 1j * w
         zp = np.stack([z_series(f, d, z_surface(f, RHO_CU_20, tu), z_surface(f, RHO_CU_20, tl))
                        for d, tu, tl in zip(self.d, self.t_upper, self.t_lower)], axis=1)  # (F, n_cav)
-        rho = zp / (jw[:, None] * MU0 * self.d[None, :])
-        beta = 1 - 1j * self.tan_d
-        vp = self.static_l.shape[0]
+        rho = zp / (1j * w[:, None] * MU0 * self.d[None, :])
+        beta = eps_scale * (1 - 1j * self.tan_d)
+        cap = np.einsum("c,cij->ij", beta, self.red_c)
+        cap0 = np.einsum("c,cij->ij", beta, self.red_c0)  # (n0, k)
+        cap00 = np.einsum("c,cij->ij", beta, self.const_c)
+        k, vp, n0 = self.red_k.shape[1], self.static_l.shape[0], self.const_g.shape[1]
+        n = k + self.red_m.shape[0]
         out = np.zeros((len(f), vp, vp), dtype=np.complex128)
-        if self.const_g.shape[1]:
-            cap = np.einsum("c,cij->ij", eps_scale * beta, self.const_c)
-            z0 = self.const_g @ np.linalg.solve(cap, self.const_g.T)
-            out += z0[None] / jw[:, None, None]
-        out += jw[:, None, None] * (np.einsum("fc,cij->fij", rho, self.static_cav) + self.static_seg[None])
-        out += (jw * eps_scale * w**2)[:, None, None] * np.einsum("fc,cij->fij", rho**2 * beta, self.moment_cav)
-        if len(self.k2):
-            rho_m = rho @ self.mag_w.T + (1 - self.mag_w.sum(axis=1))[None, :]  # (F, M)
-            beta_m = self.loss_w @ beta
-            wt2 = eps_scale * w[:, None] ** 2 * rho_m * beta_m[None, :]
-            coef = jw[:, None] * rho_m * wt2**2 / (self.k2**2 * (self.k2 - wt2))
-            out += np.einsum("pm,fm,qm->fpq", self.phi, coef, self.phi)
+        if not vp:
+            return out
+        step = max(1, RHS_BYTES // (16 * max(1, n * (n + vp + n0))))
+        for a in range(0, len(f), step):
+            fs = slice(a, min(a + step, len(f)))
+            w2, r = w[fs, None, None] ** 2, rho[fs]
+            mat = np.empty((len(r), n, n), dtype=np.complex128)
+            mat[:, :k, :k] = np.einsum("fc,cij->fij", 1 / r, self.red_k) - w2 * cap
+            mat[:, :k, k:] = self.red_u
+            mat[:, k:, :k] = self.red_u.T
+            mat[:, k:, k:] = -(self.red_m + np.einsum("fc,cij->fij", r, self.red_mc))
+            rhs = np.zeros((len(r), n, vp + n0), dtype=np.complex128)
+            rhs[:, :k, :vp] = self.red_b
+            rhs[:, k:, :vp] = -np.einsum("fc,cij->fij", r, self.red_bj)
+            rhs[:, :k, vp:] = -w2 * cap0.T  # the constant modes' column of the system
+            x = np.linalg.solve(mat, rhs)
+            z = np.einsum("fip,fiq->fpq", rhs[:, :, :vp], x[:, :, :vp])
+            if n0:  # Schur complement of the constant modes: b0 = B_p^T Φ0, their block -w^2 Φ0^T C Φ0
+                s = -w2 * cap00 - np.einsum("fia,fib->fab", rhs[:, :, vp:], x[:, :, vp:])
+                v = self.const_g.T[None] - np.einsum("fia,fip->fap", rhs[:, :, vp:], x[:, :, :vp])
+                z += np.einsum("fap,faq->fpq", v, np.linalg.solve(s, v))
+            z += np.einsum("fc,cij->fij", r, self.lam_pp)
+            out[fs] = 1j * w[fs, None, None] * 0.5 * (z + z.transpose(0, 2, 1))
         return out
 
 
-def _lossless(sys: PlaneSystem, dl: sp.csr_matrix, vp: int):
-    """(Γ0, C, U, M, rc, Λ_rp (R, Vp) dense, Λ_pp (Vp, Vp) dense) of sys (module docstring)."""
+def _lossless(sys: PlaneSystem, dl: sp.csr_matrix):
+    """(Γ0, C, U, M, rc) of sys (module docstring)."""
     d = np.array([c.d for c in sys.cavities])
     er = np.array([c.eps_r for c in sys.cavities])
     gamma0 = (sp.diags(1.0 / (MU0 * d[sys.cavity_of])) @ sys.k_geom).tocsr()
@@ -160,8 +191,7 @@ def _lossless(sys: PlaneSystem, dl: sp.csr_matrix, vp: int):
     rc = sys.run_cols.tocsc()
     u = (sys.b @ rc).tocsc()
     m = (sp.diags(sys.run_l) + rc.T @ dl @ rc).tocsc()
-    lam_rp = (rc.T @ dl[:, :vp]).toarray()
-    return gamma0, cap, u, m, rc, lam_rp, dl[:vp, :vp].toarray()
+    return gamma0, cap, u, m, rc
 
 
 def _positive_definite(m: sp.spmatrix) -> bool:
@@ -183,56 +213,12 @@ def _cluster(sys: PlaneSystem, x: np.ndarray) -> str:
     return ", ".join(keys)
 
 
-def build_modal(sys: PlaneSystem, f_top: float, tol: float = 1e-3) -> ModalModel:
-    """The modal model of sys for sweeps up to f_top (Hz): constant modes, static part, and the modes of the lossless
-    pencil up to λ_cut = (2 pi f_top)^2 EPS_SCALE_MAX / sqrt(tol), so that the modes left out change Z by less than
-    tol relative (module docstring). Passivity failures (R8.3) are CAUTION notes with ok = False."""
-    if not f_top > 0:
-        raise ValueError(f"build_modal: f_top must be > 0 Hz, got {f_top!r}")
-    if not 0 < tol < 1:
-        raise ValueError(f"build_modal: tol must be in (0, 1), got {tol!r}")
-    n_unk, nv = sys.b.shape
-    vp = int((sys.port_of >= 0).sum())
-    if (sys.port_of[:vp] < 0).any():
-        raise ValueError("build_modal: the ports' columns must come first in PlaneSystem (mesh.build_system)")
-    n_cav = len(sys.cavities)
-    dl, notes = near_correction(sys)
-    dl = sp.csr_matrix(dl)
-    gamma0, cap, u, m, rc, lam_rp, lam_pp = _lossless(sys, dl, vp)
-    n_run = m.shape[0]
-    ok = True
-    if not _positive_definite(m):
-        notes.append(Note("plane model: the stitch runs' inductance (via segments with their near-field coupling) is "
-                          "not positive definite: swept with direct solves", CAUTION))
-        ok = False
-
-    # constant modes: E N of the k_geom components joined by runs, C-normalised (none where a group has no C)
-    e, null, group = constant_modes(sys)
-    c_set = e.T @ cap
-    null = null[:, np.flatnonzero(abs(null.T) @ (c_set != 0))].toarray()
-    gram = null.T @ (c_set[:, None] * null)
-    gw, gv = np.linalg.eigh(gram) if len(gram) else (np.zeros(0), np.zeros((0, 0)))
-    phi0 = e @ (null @ (gv / np.sqrt(gw)))  # (N, n_mode), Φ0^T C Φ0 = 1
-    b_p = sys.b.tocsc()[:, :vp]
-    const_g = np.asarray(b_p.T @ phi0).reshape(vp, phi0.shape[1])
-    cav_of = sys.cavity_of
-    on = [cav_of == c for c in range(n_cav)]
-    const_c = np.array([phi0[o].T @ (cap[o, None] * phi0[o]) for o in on]).reshape(n_cav, *(gram.shape))
-    n_grp = int(group.max()) + 1 if len(group) else 0
-    c_total = np.bincount(group, weights=c_set, minlength=n_grp)
-    port_set = np.asarray(e.indices[e.indptr[b_p.indices[b_p.indptr[:-1]]]]) if vp else np.zeros(0, dtype=np.int64)
-    set_of_port = group[port_set] if vp else np.zeros(0, dtype=np.int64)
-
-    # the shifted factorisation, applied to dense real blocks (V rows, R rows)
-    w_top2 = (2 * math.pi * f_top) ** 2
-    sigma = -SHIFT_FRAC * w_top2
-    aug = sp.bmat([[gamma0 - sigma * sp.diags(cap), u], [u.T, -m]], format="csc") if n_run else \
-        (gamma0 - sigma * sp.diags(cap)).tocsc()
-    lu = splu(aug, permc_spec=PERMC)
+def _block_solver(lu, n_unk: int, n_run: int):
+    """lu (a splu of an augmented (n_unk + n_run) matrix) as a function of dense real V-rows rv (n_unk, k) and run
+    rows rr (n_run, k; None: 0) returning (V part, run part), in blocks of rhs_block columns."""
     rows = n_unk + n_run
 
     def solve(rv: np.ndarray, rr: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
-        """(Γ - σC)^-1 applied to the V-rows rv (n_unk, k) with run rows rr (n_run, k; None: 0): (Ψ, J)."""
         k = rv.shape[1]
         out = np.empty((rows, k), order="F")
         step = rhs_block(rows, 8)
@@ -245,12 +231,98 @@ def build_modal(sys: PlaneSystem, f_top: float, tol: float = 1e-3) -> ModalModel
             out[:, blk] = lu.solve(rhs)
         return out[:n_unk], out[n_unk:]
 
+    return solve
+
+
+def _orthonormal(x: np.ndarray, metric: Callable[[np.ndarray], np.ndarray]) -> np.ndarray:
+    """A basis of the span of the columns of x (N, n), orthonormal in the symmetric positive (semi-)definite metric
+    (applied to column blocks): SVQB, the Gram matrix's eigenvectors over the square roots of its eigenvalues, after
+    scaling to unit diagonal; directions with an eigenvalue below RANK_RTOL x the largest are dependent and dropped.
+    Overwrites x: the basis is its first k <= n columns (a view; Fortran-ordered x keeps it contiguous)."""
+    n = x.shape[1]
+    if not n:
+        return x
+    gram = np.empty((n, n))
+    step = rhs_block(x.shape[0], 8)
+    for a in range(0, n, step):
+        blk = slice(a, min(a + step, n))
+        gram[:, blk] = x.T @ metric(x[:, blk])
+    diag = np.diag(gram).copy()
+    live = diag > 0
+    scale = np.where(live, 1 / np.sqrt(np.where(live, diag, 1.0)), 0.0)
+    ev, vec = np.linalg.eigh(scale[:, None] * (0.5 * (gram + gram.T)) * scale[None, :])
+    keep = ev > RANK_RTOL * max(ev[-1], 0.0)
+    t = scale[:, None] * vec[:, keep] / np.sqrt(ev[keep])
+    k = t.shape[1]
+    rows = max(1, RHS_BYTES // (8 * n))
+    for a in range(0, x.shape[0], rows):  # x @ t in row blocks, into x's own first k columns
+        x[a:a + rows, :k] = x[a:a + rows] @ t
+    return x[:, :k]
+
+
+def build_modal(sys: PlaneSystem, f_top: float, tol: float = 1e-3) -> ModalModel:
+    """The modal model of sys for sweeps up to f_top (Hz): constant modes, the modes of the lossless pencil up to
+    λ_cut = (2 pi f_top)^2 EPS_SCALE_MAX / sqrt(tol), the lossless and resistive static responses, and the Galerkin
+    projection of the lossy system onto them (module docstring). Passivity failures (R8.3) are CAUTION notes with
+    ok = False."""
+    if not f_top > 0:
+        raise ValueError(f"build_modal: f_top must be > 0 Hz, got {f_top!r}")
+    if not 0 < tol < 1:
+        raise ValueError(f"build_modal: tol must be in (0, 1), got {tol!r}")
+    n_unk = sys.b.shape[0]
+    vp = int((sys.port_of >= 0).sum())
+    if (sys.port_of[:vp] < 0).any():
+        raise ValueError("build_modal: the ports' columns must come first in PlaneSystem (mesh.build_system)")
+    n_cav = len(sys.cavities)
+    off = sys.offsets
+    dl, notes = near_correction(sys)
+    dl = sp.csr_matrix(dl)
+    gamma0, cap, u, m, rc = _lossless(sys, dl)
+    n_run = m.shape[0]
+    # the near field per cavity (a nonzero pair lies in one cavity): runs (rr), runs x port columns (rp), ports (pp)
+    vcav = np.array([v.cavity for v in sys.vias], dtype=np.int64)
+    dl_c = [(sp.diags((vcav == c).astype(np.float64)) @ dl).tocsr() for c in range(n_cav)]
+    lrr_c = [(rc.T @ dlc @ rc).tocsc() for dlc in dl_c]
+    lrp_c = [(rc.T @ dlc[:, :vp]).toarray() for dlc in dl_c]
+    lam_pp = np.array([dlc[:vp, :vp].toarray() for dlc in dl_c]).reshape(n_cav, vp, vp)
+    lam_rp = sum(lrp_c, np.zeros((n_run, vp)))
+    ok = True
+    if not _positive_definite(m):
+        notes.append(Note("plane model: the stitch runs' inductance (via segments with their near-field coupling) is "
+                          "not positive definite: swept with direct solves", CAUTION))
+        ok = False
+
+    # constant modes: E N of the k_geom components joined by runs, C-normalised (none where a group has no C)
+    e, null, group = constant_modes(sys)
+    c_set = e.T @ cap
+    null = null[:, np.flatnonzero(abs(null.T) @ (c_set != 0))].toarray()
+    gram = null.T @ (c_set[:, None] * null)
+    gw, gv = np.linalg.eigh(gram) if len(gram) else (np.zeros(0), np.zeros((0, 0)))
+    phi0 = e @ (null @ (gv / np.sqrt(gw)))  # (N, n0), Φ0^T C Φ0 = 1
+    n0 = phi0.shape[1]
+    b_p = sys.b.tocsc()[:, :vp]
+    const_g = np.asarray(b_p.T @ phi0).reshape(vp, n0)
+    on = [slice(off[c], off[c + 1]) for c in range(n_cav)]
+    const_c = np.array([phi0[o].T @ (cap[o, None] * phi0[o]) for o in on]).reshape(n_cav, n0, n0)
+    n_grp = int(group.max()) + 1 if len(group) else 0
+    c_total = np.bincount(group, weights=c_set, minlength=n_grp)
+    port_set = np.asarray(e.indices[e.indptr[b_p.indices[b_p.indptr[:-1]]]]) if vp else np.zeros(0, dtype=np.int64)
+    set_of_port = group[port_set] if vp else np.zeros(0, dtype=np.int64)
+
     def deflate(x: np.ndarray) -> np.ndarray:  # x less its constant-mode part, in the C metric
         return x - phi0 @ (phi0.T @ (cap[:, None] * x))
 
+    # the shifted lossless factorisation
+    w_top2 = (2 * math.pi * f_top) ** 2
+    sigma = -SHIFT_FRAC * w_top2
+    aug = sp.bmat([[gamma0 - sigma * sp.diags(cap), u], [u.T, -m]], format="csc") if n_run else \
+        (gamma0 - sigma * sp.diags(cap)).tocsc()
+    solve = _block_solver(splu(aug, permc_spec=PERMC), n_unk, n_run)
+    del aug
+
     # modes
     lam_cut = w_top2 * EPS_SCALE_MAX / math.sqrt(tol)
-    expected = _count_below(gamma0, cap, u, m, phi0.shape[1], lam_cut) if ok else None
+    expected = _count_below(gamma0, cap, u, m, n0, lam_cut) if ok else None
     lam, phi, j_m, short = _modes(sys, solve, cap, phi0, sigma, lam_cut, expected)
     f_cut, f_got = (math.sqrt(x) / (2 * math.pi) / 1e9 for x in (lam_cut, lam[-1] if len(lam) else 0.0))
     if short == "coarse":
@@ -261,50 +333,37 @@ def build_modal(sys: PlaneSystem, f_top: float, tol: float = 1e-3) -> ModalModel
         found = (f"found {len(lam)} of the {expected} modes below {f_cut:.3g} GHz" if expected is not None else
                  f"reached only {f_got:.3g} GHz of the {f_cut:.3g} GHz needed")
         notes.append(Note(f"plane model: the eigen-solve {found}: the modal sweep may miss a resonance", CAUTION))
-    # per-mode energy: sheet + near field per cavity, via segments; λ = their sum (the Rayleigh quotient)
-    vcav = np.array([v.cavity for v in sys.vias], dtype=np.int64)
-    gphi = gamma0 @ phi
-    i_m = rc @ j_m  # the modes' column currents (sign irrelevant: quadratic)
-    di_m = dl @ i_m
-    mag = np.array([(phi[o] * gphi[o]).sum(axis=0) + (i_m[vcav == c] * di_m[vcav == c]).sum(axis=0)
-                    for c, o in enumerate(on)]).T.reshape(len(lam), n_cav)
-    lam = mag.sum(axis=1) + (sys.run_l[:, None] * j_m**2).sum(axis=0)
+    # λ: the Rayleigh quotient (sheets, then the runs' via segments and near field); the modes sorted by it
+    lam = np.einsum("ij,ij->j", phi, gamma0 @ phi) + np.einsum("ij,ij->j", j_m, m @ j_m)
     order = np.argsort(lam, kind="stable")  # the quotient may swap two nearly equal eigenvalues
-    lam, phi, j_m, mag = lam[order], phi[:, order], j_m[:, order], mag[order]
-    mag_w = mag / lam[:, None]
+    lam, j_m = lam[order], j_m[:, order]
+    # the Galerkin fields (module docstring), Fortran-ordered: the modes, the lossless and the resistive responses
+    x = np.empty((n_unk, len(lam) + 2 * vp), order="F")
+    for i, o in enumerate(order):  # column by column: no second (N, M) temporary
+        x[:, i] = phi[:, o]
+    phi = x[:, :len(lam)]
     loss_w = np.array([(cap[o, None] * phi[o] ** 2).sum(axis=0) for o in on]).T.reshape(len(lam), n_cav)
     if len(lam) and lam.min() < 0:
         notes.append(Note(f"plane model: a mode of the lossless plane system has negative w^2 ({lam.min():.3g} "
                           "(rad/s)^2): not passive, swept with direct solves", CAUTION))
         ok = False
-    g = b_p.T @ phi - lam_rp.T @ j_m  # (Vp, M): B~^T φ
+    g = b_p.T @ phi - lam_rp.T @ j_m  # (Vp, M): the modes at the port columns
 
-    # static solution: shifted solve, corrected to σ = 0 along the modes, one fixed-point step, constant part out
+    # lossless static response: shifted solve, corrected to σ = 0 along the modes, one fixed-point step
     b_perp = b_p.toarray() - cap[:, None] * (phi0 @ const_g.T)
     psi_s, j_s = solve(b_perp, -lam_rp)
-    corr = (g / (lam * (lam - sigma))).T  # (M, Vp)
-    psi = psi_s - sigma * (phi @ corr)
+    psi = psi_s - sigma * (phi @ (g / (lam * (lam - sigma))).T)
     dpsi, dj = solve(cap[:, None] * psi)
-    psi = deflate(psi_s - sigma * dpsi)
-    j_s = j_s - sigma * dj
-    static_l = b_p.T @ psi + lam_pp - lam_rp.T @ j_s
+    psi = x[:, len(lam):len(lam) + vp]
+    psi[:] = deflate(psi_s - sigma * dpsi)
+    j_s -= sigma * dj
+    del psi_s, dpsi, dj, solve
+    static_l = b_p.T @ psi + sum(lam_pp, np.zeros((vp, vp))) - lam_rp.T @ j_s
     static_l = 0.5 * (static_l + static_l.T)
-
-    # energy split per cavity: sheet (Γ0_c), near field (ΔL_c over the column currents), via segments, C_c moment
-    cols = np.zeros((nv, vp))
-    cols[:vp] = np.eye(vp)
-    cols -= rc @ j_s  # each column's current per unit port current (a stitch column carries its run's -J)
-    gpsi, dcols, cpsi = gamma0 @ psi, dl @ cols, cap[:, None] * psi
-    static_cav = np.array([psi[o].T @ gpsi[o] + cols[vcav == c].T @ dcols[vcav == c] for c, o in enumerate(on)])
-    static_cav = 0.5 * (static_cav + static_cav.transpose(0, 2, 1))
-    static_seg = j_s.T @ (sys.run_l[:, None] * j_s)
-    static_seg = 0.5 * (static_seg + static_seg.T)
-    moment_cav = np.array([psi[o].T @ cpsi[o] for o in on])
-    moment_cav = 0.5 * (moment_cav + moment_cav.transpose(0, 2, 1))
 
     # passivity of the static part on the port currents that charge no constant mode (M6.1)
     if vp:
-        basis = null_space(const_g.T) if const_g.shape[1] else np.eye(vp)
+        basis = null_space(const_g.T) if n0 else np.eye(vp)
         if basis.shape[1]:
             ev, evec = np.linalg.eigh(basis.T @ static_l @ basis)
             if ev[0] < -PSD_RTOL * max(abs(ev).max(), 1e-300):
@@ -313,12 +372,85 @@ def build_modal(sys: PlaneSystem, f_top: float, tol: float = 1e-3) -> ModalModel
                                   "terms of a dense via field): swept with direct solves", CAUTION))
                 ok = False
 
+    # resistive static response, then the Galerkin basis and the reduced matrices
+    d = np.array([c.d for c in sys.cavities])
+    t_up = np.array([c.t_upper for c in sys.cavities])
+    t_lo = np.array([c.t_lower for c in sys.cavities])
+    r = (RHO_CU_20 / t_up + RHO_CU_20 / t_lo) / (MU0 * d)  # (n_cav,) 1/s: ρ_c -> r_c / (j w) at DC
+    sigma_r = -SHIFT_FRAC * (lam[0] if len(lam) and lam[0] > 0 else lam_cut) / r.max()
+    psi_r, j_r = _resistive_static(sys, gamma0, cap, u, lrr_c, lrp_c, r, sigma_r, b_perp)
+    x[:, len(lam) + vp:] = deflate(psi_r)
+    del b_perp, phi, psi, psi_r
+    red = _reduce(sys, x, j_r, gamma0, cap, u, m, ok, lrr_c, lrp_c, lam_rp, phi0, w_top2)
+
     return ModalModel(
-        static_l=static_l, static_cav=static_cav.reshape(n_cav, vp, vp), static_seg=static_seg,
-        moment_cav=moment_cav.reshape(n_cav, vp, vp), c_total=c_total, set_of_port=set_of_port, const_g=const_g,
-        const_c=const_c, k2=lam, phi=g, loss_w=loss_w, mag_w=mag_w, d=np.array([c.d for c in sys.cavities]),
-        t_upper=np.array([c.t_upper for c in sys.cavities]), t_lower=np.array([c.t_lower for c in sys.cavities]),
+        static_l=static_l, c_total=c_total, set_of_port=set_of_port, k2=lam, phi=g, loss_w=loss_w, const_g=const_g,
+        const_c=const_c, **red, lam_pp=lam_pp, d=d, t_upper=t_up, t_lower=t_lo,
         tan_d=np.array([c.tan_d for c in sys.cavities]), dl=dl, notes=notes, ok=ok)
+
+
+def _resistive_static(sys: PlaneSystem, gamma0: sp.spmatrix, cap: np.ndarray, u: sp.spmatrix, lrr_c: list,
+                      lrp_c: list, r: np.ndarray, sigma_r: float, b_perp: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """(Ψ_R (N, Vp), J_R (R, Vp)): the static responses to the port columns' charges b_perp with the plates' DC
+    resistance alone (module docstring): sheets Γ0_c / r_c, near field r_c Λ_c, the via segments shorted; one splu
+    shifted to sigma_r, then DC_STEPS fixed-point steps Ψ = Ψ_σ - σ_R (Γ_R - σ_R C)^-1 C Ψ towards σ_R = 0."""
+    n_unk, n_run, vp = len(cap), u.shape[1], b_perp.shape[1]
+    gamma_r = (sp.diags(1 / r[sys.cavity_of]) @ gamma0 - sigma_r * sp.diags(cap)).tocsc()
+    m_r = sum((r_c * lrr for r_c, lrr in zip(r, lrr_c)), sp.csc_matrix((n_run, n_run)))
+    lrp_r = sum((r_c * lrp for r_c, lrp in zip(r, lrp_c)), np.zeros((n_run, vp)))
+    aug = sp.bmat([[gamma_r, u], [u.T, -m_r]], format="csc") if n_run else gamma_r
+    solve = _block_solver(splu(aug, permc_spec=PERMC), n_unk, n_run)
+    del aug, gamma_r
+    psi0, j0 = solve(b_perp, -lrp_r)
+    psi, j = psi0, j0
+    for _ in range(DC_STEPS):
+        dpsi, dj = solve(cap[:, None] * psi)
+        psi, j = psi0 - sigma_r * dpsi, j0 - sigma_r * dj
+    return psi, j
+
+
+def _reduce(sys: PlaneSystem, x: np.ndarray, j_r: np.ndarray, gamma0: sp.spmatrix, cap: np.ndarray, u: sp.spmatrix,
+            m: sp.spmatrix, m_pd: bool, lrr_c: list, lrp_c: list, lam_rp: np.ndarray, phi0: np.ndarray,
+            w_top2: float) -> dict[str, np.ndarray]:
+    """The Galerkin basis and the reduced matrices of ModalModel (red_*; module docstring): Q, the fields x (N, n)
+    (modes, lossless and resistive static responses, each C-orthogonal to Φ0) orthonormalised against
+    E = Γ0 + w_top2 C, in place; P, every run Jacobi-scaled by M where there are no more runs than Q has vectors, else
+    the run currents M^-1 U^T Q, M^-1 Λrp and j_r, M-orthonormalised (m_pd False: M is not positive definite, noted:
+    Euclidean instead, and the currents' sources where M is singular)."""
+    n_cav, vp, n0 = len(sys.cavities), lam_rp.shape[1], phi0.shape[1]
+
+    def energy(y: np.ndarray) -> np.ndarray:
+        e = gamma0 @ y
+        e += (w_top2 * cap)[:, None] * y
+        return e
+
+    q = _orthonormal(x, energy)
+    k, n_run = q.shape[1], u.shape[1]
+    if not n_run:
+        p = np.zeros((0, 0))
+    elif n_run <= k:
+        p = np.diag(1 / np.sqrt(np.maximum(abs(m.diagonal()), 1e-300)))
+    else:
+        cand = np.hstack([np.asarray(u.T @ q), lam_rp])
+        try:
+            cand = splu(m, permc_spec=PERMC).solve(cand)
+        except RuntimeError:  # M exactly singular (not positive definite: noted)
+            pass
+        p = _orthonormal(np.hstack([cand, j_r]), (lambda y: m @ y) if m_pd else (lambda y: y))
+        del cand
+    kj = p.shape[1]
+    on = [slice(a, b) for a, b in zip(sys.offsets[:-1], sys.offsets[1:])]
+    sym = (0, 2, 1)
+    red_k = np.array([q[o].T @ (gamma0[o, o] @ q[o]) for o in on]).reshape(n_cav, k, k)
+    red_c = np.array([q[o].T @ (cap[o, None] * q[o]) for o in on]).reshape(n_cav, k, k)
+    red_mc = np.array([p.T @ (lrr @ p) for lrr in lrr_c]).reshape(n_cav, kj, kj)
+    return dict(
+        red_k=0.5 * (red_k + red_k.transpose(sym)), red_c=0.5 * (red_c + red_c.transpose(sym)),
+        red_c0=np.array([phi0[o].T @ (cap[o, None] * q[o]) for o in on]).reshape(n_cav, n0, k),
+        red_b=np.asarray(sys.b.tocsc()[:, :vp].T @ q).T.reshape(k, vp),
+        red_u=np.asarray((u @ p).T @ q).T.reshape(k, kj), red_m=p.T @ (sys.run_l[:, None] * p),
+        red_mc=0.5 * (red_mc + red_mc.transpose(sym)),
+        red_bj=np.array([p.T @ lrp for lrp in lrp_c]).reshape(n_cav, kj, vp))
 
 
 def _count_below(gamma0: sp.spmatrix, cap: np.ndarray, u: sp.spmatrix, m: sp.spmatrix, n_mode: int,

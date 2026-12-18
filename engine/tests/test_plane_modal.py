@@ -1,7 +1,8 @@
-"""Modal fast sweep of the plane system (spec §5.4, rulings R8.1-R8.5): the modal model against the direct solve (the
+"""Modal fast sweep of the plane system (spec §5.4, rulings R8.1-R8.7): the modal model against the direct solve (the
 arbiter) through guard(), at 12 check frequencies from 1 MHz to f_top that include three resonances found from the
-direct solve, with the via-level Z as it is (Z_00) and with RL terminations at the other ports; εr scaling; the
-constant modes as the plane capacitance; zero-capacitance cut cells; passivity. Units: m; MM converts."""
+direct solve, with the via-level Z as it is (Z_00) and with RL terminations at the other ports; stitched cavities of
+different materials and more stitch runs than the field basis (the Galerkin model, R8.6); εr scaling; the constant
+modes as the plane capacitance; zero-capacitance cut cells; passivity. Units: m; MM converts."""
 
 from __future__ import annotations
 
@@ -132,6 +133,8 @@ def test_modal_matches_direct_rect(rect):
     attachments; and at 100 kHz and 300 kHz, where the plates' resistance is most of the static part."""
     s, model, f_check, res = rect
     assert (res > 0.85e9).all() and len(model.k2) > 10
+    # one cavity: the resistive static responses are the lossless ones times r_c, so the basis drops them
+    assert model.red_k.shape[1] == len(model.k2) + len(model.static_l) and model.red_m.shape == (0, 0)
     _assert_guard(s, model, f_check)
     assert guard(model, s, np.array([1e5, 3e5]), _terminated(s)) < GUARD_TOL
 
@@ -145,45 +148,74 @@ def test_modal_matches_direct_l_shape():
 
 def test_modal_matches_direct_two_cavities():
     """Two cavities sharing the VDD plate, tied by 8 stitch runs (the decaps' GND vias and four more): one constant
-    mode over both; the runs' near-field terms and via segments in the modes and the static part."""
+    mode over both; the runs' near-field terms and via segments in the modes and the static part; at 100 kHz and
+    300 kHz too."""
     s = _two_cavities()
     assert len(s.cavities) == 2 and len(s.run_l) == 8
     model = build_modal(s, F_TOP)
     assert len(model.c_total) == 1 and (model.set_of_port == 0).all()
     f_check, _ = _check_frequencies(s, model.dl, F_TOP)
     _assert_guard(s, model, f_check)
-    # the energy split: static part per cavity + via segments, mode weights
+    assert guard(model, s, np.array([1e5, 3e5]), _terminated(s)) < GUARD_TOL
     vp = len(model.static_l)
-    assert model.static_cav.shape == (2, vp, vp)
-    np.testing.assert_allclose(model.static_cav.sum(axis=0) + model.static_seg, model.static_l, rtol=0,
-                               atol=1e-8 * abs(model.static_l).max())
     np.testing.assert_allclose(model.loss_w.sum(axis=1), 1.0, rtol=0, atol=1e-8)
-    assert (model.mag_w.sum(axis=1) <= 1 + 1e-8).all() and (model.mag_w >= -1e-12).all()
     assert (np.diff(model.k2) >= 0).all() and model.k2[0] > 0
     z = model.z_vias(np.array([1e6, 1e9]))
     assert z.shape == (2, vp, vp) and np.abs(z - z.transpose(0, 2, 1)).max() <= 1e-12 * np.abs(z).max()
 
 
-@pytest.mark.xfail(strict=True, reason="first-order losses across cavities of different materials (task 8 report)")
-def test_mixed_cavities_first_order_loss_gap():
-    """Known gap of the first-order loss model (module docstring of modal.py): _two_cavities with the lower cavity
-    0.3 mm of εr 3.8, tan_d 0.008 under the upper one's 0.1 mm of 4.3, 0.02. At 100 kHz the plates' resistance moves
-    the static current split between the cavities (Z_in with RL terminations off by 1.5 %), and at 1.275 GHz, near
-    the second hybrid mode of the cavities (1.27 GHz lossless), the modes' losses couple (Z_00 off by 1.1 %; the 12
-    check frequencies of the other cases give 1.2 % for both attachments). Strict: it flags the day the loss model
-    closes the gap."""
-    parts = [_decap("C1", 30, 22), _decap("C2", 55, 10), _decap("C3", 12.3, 41.7), _decap("C4", 70, 38)]
-    stitch = [(10.3 * MM, 12.1 * MM), (40.7 * MM, 25.2 * MM), (31 * MM, 36.6 * MM), (66 * MM, 5 * MM)]
-    board = six_layer_gnd_vdd_gnd(a=80 * MM, b=50 * MM, d=0.1e-3, stitch=stitch, parts=parts)
+# two stitched cavities of different materials (ruling R8.6): decaps (ref, x mm, y mm) and GND stitches (x mm, y mm)
+MIXED = {
+    "two_cavities": ([("C1", 30, 22), ("C2", 55, 10), ("C3", 12.3, 41.7), ("C4", 70, 38)],
+                     [(10.3, 12.1), (40.7, 25.2), (31, 36.6), (66, 5)]),
+    "scattered": ([("C1", 12, 6.5), ("C2", 54.1, 23.3), ("C3", 67.8, 38.4), ("C4", 32, 43.9)],
+                  [(46.4, 35.6), (33.5, 12.8), (17, 12.2), (47.3, 9.5)]),
+}
+
+
+def _mixed(decaps, stitch, a=80, b=50):
+    """_two_cavities' stack, a x b mm, with the cavities of different materials: In1/In2 0.1 mm of eps_r 4.3,
+    tan_d 0.02 over In2/In3 0.3 mm of eps_r 3.8, tan_d 0.008 (a thin prepreg over a thick core)."""
+    board = six_layer_gnd_vdd_gnd(a=a * MM, b=b * MM, d=0.1e-3, stitch=[(x * MM, y * MM) for x, y in stitch],
+                                  parts=[_decap(*p) for p in decaps])
     diels = list(board.stackup.dielectrics)
     diels[2] = Dielectric(0.3e-3, 3.8, 0.008)
-    s = _system(dataclasses.replace(board, stackup=Stackup(board.stackup.copper, diels)), ["C1", "C2", "C3", "C4"])
-    assert [(c.d, c.eps_r) for c in s.cavities] == [(0.1e-3, 4.3), (0.3e-3, 3.8)]
+    s = _system(dataclasses.replace(board, stackup=Stackup(board.stackup.copper, diels)), [p[0] for p in decaps])
+    assert [(c.d, c.eps_r, c.tan_d) for c in s.cavities] == [pytest.approx((0.1e-3, 4.3, 0.02)),
+                                                              pytest.approx((0.3e-3, 3.8, 0.008))]
+    assert len(s.run_l) == len(decaps) + len(stitch)
+    return s
+
+
+@pytest.mark.parametrize("layout", sorted(MIXED))
+def test_modal_matches_direct_mixed_cavities(layout):
+    """Stitched cavities of different d, eps_r and tan_d (R8.6): the plates' resistance moves the current split
+    between the cavities at low frequency, and the cavities' hybrid modes have losses that are not diagonal in the
+    lossless modes; the Galerkin model carries both. A first-order loss model missed here: "two_cavities" (the
+    layout of _two_cavities) by 1.2e-2 over the check frequencies and 1.5e-2 at 100 kHz, "scattered" by 6.4e-2 and
+    2.8e-2. guard() < 0.5 % as for the other cases, and at 100 kHz and 300 kHz."""
+    s = _mixed(*MIXED[layout])
     model = build_modal(s, F_TOP)
-    assert model.ok and not model.notes
-    low = guard(model, s, np.array([1e5]), _terminated(s), (1.0,))
-    hybrid = guard(model, s, np.array([1.275e9]), _self, (1.0,))
-    assert max(low, hybrid) < GUARD_TOL, (low, hybrid)
+    vp = len(model.static_l)
+    assert model.red_k.shape[1] == len(model.k2) + 2 * vp and model.red_m.shape == (8, 8)  # every run
+    f_check, _ = _check_frequencies(s, model.dl, F_TOP)
+    _assert_guard(s, model, f_check)
+    assert guard(model, s, np.array([1e5, 3e5]), _terminated(s)) < GUARD_TOL
+
+
+def test_more_runs_than_field_basis():
+    """A fence of 14 x 11 GND stitches between the mixed cavities of a 64 x 48 mm board: more runs (158) than the
+    field basis has vectors, so the runs' basis is the span of the run currents of the field basis, the ports' near
+    field and the resistive responses, M-orthonormalised (module docstring), not every run. guard() < 0.5 % as for
+    the other cases, and at 100 kHz and 300 kHz."""
+    stitch = [(2 + 60 * (i + 0.5) / 14, 2 + 44 * (j + 0.5) / 11) for i in range(14) for j in range(11)]
+    s = _mixed([("C1", 24.3, 19.1), ("C2", 51.2, 8.7), ("C3", 8.1, 40.4), ("C4", 43.6, 36.2)], stitch, a=64, b=48)
+    model = build_modal(s, F_TOP)
+    k, vp = model.red_k.shape[1], len(model.static_l)
+    assert k == len(model.k2) + 2 * vp < len(s.run_l) and model.red_m.shape == (k + 2 * vp,) * 2
+    f_check, _ = _check_frequencies(s, model.dl, F_TOP)
+    _assert_guard(s, model, f_check)
+    assert guard(model, s, np.array([1e5, 3e5]), _terminated(s)) < GUARD_TOL
 
 
 def test_eps_scale_matches_direct(rect):
@@ -275,7 +307,8 @@ def test_missed_modes_noted(monkeypatch):
 def test_deterministic():
     """The same system gives the same model, bit for bit (eigsh's start vector is fixed)."""
     a, b = build_modal(_two_cavities(), F_TOP), build_modal(_two_cavities(), F_TOP)
-    for name in ("static_l", "static_cav", "moment_cav", "k2", "phi", "loss_w", "mag_w", "const_g"):
+    for name in ("static_l", "k2", "phi", "loss_w", "const_g", "red_k", "red_c", "red_c0", "red_b", "red_u", "red_m",
+                 "red_mc", "red_bj", "lam_pp"):
         assert np.array_equal(getattr(a, name), getattr(b, name)), name
 
 
