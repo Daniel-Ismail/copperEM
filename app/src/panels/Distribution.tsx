@@ -47,7 +47,7 @@ const pct = (share: number) => {
 export function Distribution() {
   const activeLayer = useApp((s) => s.view.activeLayer)
   const colormap = useApp((s) => s.view.colormap)
-  const { result, stale, unvalidated } = useDcView()
+  const { result, stale, unvalidated, live } = useDcView()
   const li = result ? result.grid.layers.indexOf(activeLayer) : -1
   const budgetMv = result ? result.budget_v * 1000 : 0
   const st = useMemo(() => (result && li >= 0 ? stats(result.drop[li], budgetMv) : null), [result, li, budgetMv])
@@ -121,7 +121,7 @@ export function Distribution() {
                 rail drop alone · the budget adds GND rise
               </div>
             )}
-            <div data-solved="" style={{ marginLeft: -8 }}><Provenance converged={result.converged} stale={stale} unvalidated={unvalidated} /></div>
+            <div data-solved="" style={{ marginLeft: -8 }}><Provenance converged={result.converged} stale={stale} unvalidated={unvalidated} live={live} /></div>
           </>
         )}
       </div>

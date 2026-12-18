@@ -2,6 +2,7 @@ import { useShallow } from 'zustand/react/shallow'
 import { useApp, useAppStore } from '../store/context'
 import { Tag } from '../board/overlays/Tag'
 import { eng } from '../format'
+import { isLive, isStale } from '../nets/status'
 import type { DecapGroup, Warning } from '../engine/types'
 import { confirmEntry, isField, mountPendingWhy, withDecapOverride, type ModelField } from '../nets/decap'
 import { Converged, KV, Section, muted, useDcView, useRail } from './common'
@@ -31,9 +32,10 @@ export function RunQuality() {
   const store = useAppStore()
   const rail = useRail()
   const activeRail = useApp((s) => s.activeRail)
-  const { result, stale: dcStale } = useDcView()
-  const pdn = useApp(useShallow((s) => ({ result: s.pdn.result, stale: s.pdn.stale })))
+  const { result, stale: dcStale, live: dcLive } = useDcView()
+  const pdn = useApp(useShallow((s) => ({ result: s.pdn.result, stale: isStale(s.pdn), live: isLive(s.pdn) })))
   const stale = (!!result && dcStale) || (!!pdn.result && pdn.stale)
+  const live = (!!result && dcLive) || (!!pdn.result && pdn.live)
 
   // why the GND return was not solved: with the return in the budget the rail cannot be signed off without it
   const returnError: Warning[] = result?.return_error
@@ -63,7 +65,7 @@ export function RunQuality() {
           {result
             ? <>{`${Number(result.h_mm.toPrecision(3))} mm · Δ ${result.delta === null ? '—' : (result.delta * 100).toFixed(2)} %`}</>
             : <span style={muted}>no DC result</span>}
-          {stale && <Tag text="STALE" />}
+          {stale ? <Tag text="STALE" /> : live && <Tag text="LIVE" />}
         </KV>
         {result && <KV label="Convergence"><Converged converged={result.converged} /></KV>}
         {result?.return && (

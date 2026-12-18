@@ -519,7 +519,7 @@ test('traces over the heatmap: every other layer goes above it, back to front; n
 /** DDR_DQ0 on F.Cu across the In2.Cu VDD plane (y = 20, x 10..40), solved; hits go through the real HitIndex. */
 async function ddrOverPlane() {
   const g = store.getState().geometry
-  store.setState({ geometry: { ...g, 'F.Cu': { ...g['F.Cu'], tracks: [{ net: 'DDR_DQ0', start: [10, 20], end: [40, 20], width: 0.5 }] } } })
+  store.setState({ geometry: { ...g, 'F.Cu': { ...g['F.Cu'], tracks: [{ net: 'DDR_DQ0', start: [10, 20], end: [40, 20], width: 0.5, uuid: '' }] } } })
   await store.getState().runDc()
   const { HitIndex } = await vi.importActual<typeof import('./hit')>('./hit')
   const idx = new HitIndex(store.getState().geometry, board.footprints as Footprint[])
@@ -931,4 +931,38 @@ test('context menu "3D view of selection" is disabled with nothing selected', ()
   const { root } = mount()
   fireEvent.contextMenu(root, { clientX: 200, clientY: 150 })
   expect((screen.getByRole('menuitem', { name: '3D view of selection' }) as HTMLButtonElement).disabled).toBe(true)
+})
+
+// ---- Task 13 fix round 1: LIVE and STALE on every surface -------------------------------------------------------------
+
+const LIVE_PROV = { sha256: 'a'.repeat(64), snapshotPath: '/s/x.kicad_pcb.zst', stale: false }
+const setLive = (stale: boolean) => act(() => store.setState((s) => ({ dc: { ...s.dc, live: { ...LIVE_PROV, stale } } })))
+
+test('the legend shows LIVE for a live result and STALE (not LIVE) once the live board is stale', async () => {
+  await store.getState().runDc()
+  mount()
+  act(() => store.getState().setView({ overlay: 'drop' }))
+  setLive(false)
+  expect(within(screen.getByTestId('legend')).getByText('LIVE')).toBeTruthy()
+  setLive(true)
+  expect(within(screen.getByTestId('legend')).getByText('STALE')).toBeTruthy()
+  expect(within(screen.getByTestId('legend')).queryByText('LIVE')).toBeNull()
+})
+
+test('probe labels and the hover readout show LIVE, and STALE when the live board is stale', async () => {
+  await store.getState().runDc()
+  setLive(false)
+  const { root } = mount()
+  await probeAt(root, 25, 20)
+  expect(within(screen.getByTestId('probes')).getByText('LIVE')).toBeTruthy()
+  fireEvent.keyDown(root, { key: 's' })
+  hitStub.hit.mockReturnValue(track('VDD'))
+  const [sx, sy] = worldToScreen(cam(), W, H, 25, 20)
+  hover(root, sx, sy)
+  expect(within(screen.getByRole('tooltip')).getByText('LIVE')).toBeTruthy()
+  setLive(true)
+  expect(within(screen.getByTestId('probes')).getByText('STALE')).toBeTruthy()
+  expect(within(screen.getByTestId('probes')).queryByText('LIVE')).toBeNull()
+  hover(root, sx + 1, sy)
+  expect(within(screen.getByRole('tooltip')).getByText('STALE')).toBeTruthy()
 })

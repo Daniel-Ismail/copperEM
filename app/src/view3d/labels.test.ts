@@ -6,7 +6,7 @@ import { flashIndices, gapLabels, loopLabels, topViaLabels } from './labels'
 const solved = (): Scene3D => decodeScene(fakeScene({ board_id: 'b1', rail: FAKE_RAIL, dc_job_id: 'j1' }))
 const notAdjacent = (layer: string): Finding => ({
   id: 'PDN-001', severity: 'warn', rule: 'PLANE-NOT-ADJACENT', title: 'VDD plane not next to its GND plane', why: 'w', fix: 'f',
-  net: 'VDD', layer, at_mm: null, f_hz: null, value: '1.1 mm', limit: 'adjacent layers',
+  net: 'VDD', layer, at_mm: null, f_hz: null, value: '1.1 mm', limit: 'adjacent layers', parts: [], vias: [], items: [],
 })
 
 test('a gap label between each pair of drawn layers: thickness and material, at the middle of the gap', () => {

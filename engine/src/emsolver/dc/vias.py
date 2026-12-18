@@ -47,7 +47,7 @@ class ViaAttachments:
     n_aux: int = 0
     extra: list[tuple[int, int, float]] = field(default_factory=list)  # boost links and aux-to-cell links
     barrel: list[tuple[int, int, float]] = field(default_factory=list)  # layer-to-layer barrel segments
-    barrel_info: list[tuple[str, float, float, str, str]] = field(default_factory=list)  # (name, x, y, from, to)
+    barrel_info: list[tuple[str, float, float, str, str, str]] = field(default_factory=list)  # (name, x, y, from, to, uuid)
     discs: list[tuple[np.ndarray, object]] = field(default_factory=list)  # (cells, circle) equipotential discs
 
 
@@ -58,10 +58,10 @@ def _barrels(board: Board, net: str, layers: list[str]):
         if v.net != net:
             continue
         lo, hi = sorted((st.index(v.layers[0]), st.index(v.layers[1])))
-        out.append((f"via {k}", v.center, v.drill, [l for l in layers if lo <= st.index(l) <= hi]))
+        out.append((f"via {k}", v.uuid, v.center, v.drill, [l for l in layers if lo <= st.index(l) <= hi]))
     for p in board.pads:
         if p.net == net and p.drill > 0 and len(p.layers) >= 2:
-            out.append((f"pad {p.ref}.{p.number}", p.center, p.drill, [l for l in layers if l in p.layers]))
+            out.append((f"pad {p.ref}.{p.number}", p.uuid, p.center, p.drill, [l for l in layers if l in p.layers]))
     return out
 
 
@@ -80,7 +80,7 @@ def via_attachments(board: Board, net: str, layers: list[str], grids: list[Layer
     st = board.stackup
     out = ViaAttachments()
     li_of = {l: i for i, l in enumerate(layers)}
-    for name, (x, y), drill, span in _barrels(board, net, layers):
+    for name, uuid, (x, y), drill, span in _barrels(board, net, layers):
         r_w = drill / 2
         attach: list[tuple[str, int]] = []
         for layer in span:
@@ -121,7 +121,7 @@ def via_attachments(board: Board, net: str, layers: list[str], grids: list[Layer
             attach.append((layer, node))
         for (la, na), (lb, nb) in zip(attach, attach[1:]):
             out.barrel.append((na, nb, via_segment_conductance(drill, plating, st.z_center(la, lb), rho)))
-            out.barrel_info.append((name, x, y, la, lb))
+            out.barrel_info.append((name, x, y, la, lb, uuid))
     return out
 
 

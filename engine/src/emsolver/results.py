@@ -13,7 +13,7 @@ from pathlib import Path
 import numpy as np
 
 from . import __version__
-from .notes import UNVALIDATED, note_dict, severity_of
+from .notes import UNVALIDATED, concerns, note_dict, severity_of
 from .dc.run import CELLS_ACROSS, CONVERGENCE_TOL, CU_THICKNESS_TOL, DcResult
 from .pdn.run import DERATE_CORNERS, EPS_CORNERS, ESL_CORNERS, PdnResult
 
@@ -66,7 +66,7 @@ def validation_status(dc: dict[str, DcResult], pdn: dict[str, PdnResult], board_
     reasons = []
     solved = set(dc) | set(pdn) | {r.ref_net for r in pdn.values() if r.ref_net}
     for w in board_warnings:
-        if severity_of(w) == UNVALIDATED and (not getattr(w, "net", "") or w.net in solved):
+        if concerns(w, solved):
             reasons.append(f"input: {w}")
     for net, r in dc.items():
         flagged = [w for w in r.warnings if severity_of(w) == UNVALIDATED]

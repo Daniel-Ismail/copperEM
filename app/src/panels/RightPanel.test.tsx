@@ -714,3 +714,15 @@ test('a group whose only pending field is the computed mount has no Confirm and 
   expect(within(pending).queryByRole('button', { name: 'Confirm' })).toBeNull()
   expect(rails()[0].decap ?? []).toEqual([])
 })
+
+test('run quality shows LIVE for a live result and STALE once the live board is stale', async () => {
+  await setup()
+  mount()
+  await runDc()
+  const live = (stale: boolean) => act(() => { store.setState((s) => ({ dc: { ...s.dc, live: { sha256: 'a'.repeat(64), snapshotPath: '/s/x.zst', stale } } })) })
+  live(false)
+  expect(within(section('Run quality')).getByText('LIVE')).toBeTruthy()
+  live(true)
+  expect(within(section('Run quality')).getByText('STALE')).toBeTruthy()
+  expect(within(section('Run quality')).queryByText('LIVE')).toBeNull()
+})

@@ -415,3 +415,14 @@ def test_region_keeps_plane_holes():
             assert got == want, (net, layer["name"])
             total += got
     assert total > 0
+
+
+def test_scene_findings_carry_parts_vias_and_kicad_items(srv):
+    """Merge of main (PR #4): the scene's findings have the wire shape of dc.result's (parts, vias, items)."""
+    s, bid, job = srv
+    sc = _scene(s, bid, dc_job_id=job)
+    assert sc["findings"]
+    for f in sc["findings"]:
+        assert isinstance(f["parts"], list) and isinstance(f["vias"], list) and isinstance(f["items"], list)
+        if f["rule"] == "VIA-CURRENT":
+            assert len(f["vias"]) == 1 and f["title"].startswith(f["vias"][0] + " ")

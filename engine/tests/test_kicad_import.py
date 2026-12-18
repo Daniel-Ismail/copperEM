@@ -220,3 +220,70 @@ def test_items_template_loads(tmp_path):
     f.write_text(ITEMS.format(**_OK))
     b = load_kicad_pcb(f)
     assert len(b.tracks) == len(b.vias) == len(b.zones) == 1 and b.pads[0].size == pytest.approx((1e-3, 1e-3))
+
+
+K10_DEMO = ROOT / "examples" / "demo-kicad10" / "demo.kicad_pcb"
+
+
+def _all_items(board):
+    return [*board.footprints, *board.pads, *board.tracks, *board.arcs, *board.vias]
+
+
+def test_uuids_are_read_from_a_kicad10_board():
+    b = load_kicad_pcb(K10_DEMO)
+    items = _all_items(b)
+    assert b.pads and b.tracks and b.vias and b.footprints
+    assert all(len(i.uuid) == 36 and i.uuid == i.uuid.lower() for i in items)
+    assert len({i.uuid for i in items}) == len(items)
+
+
+def test_boards_without_uuids_read_empty_strings():
+    assert all(i.uuid == "" for i in _all_items(B))
+
+
+def test_tstamp_is_the_uuid_of_older_files_and_only_direct_children_count(tmp_path):
+    text = K10_DEMO.read_text()
+    f = tmp_path / "t.kicad_pcb"
+    # rename the board-level segments' uuid to tstamp (older file format)
+    lines = text.split("\n")
+    out, in_seg = [], False
+    for ln in lines:
+        if ln.startswith("\t(segment"):
+            in_seg = True
+        if in_seg and ln.strip().startswith('(uuid "'):
+            ln = ln.replace("(uuid ", "(tstamp ")
+            in_seg = False
+        out.append(ln)
+    f.write_text("\n".join(out))
+    old, new = load_kicad_pcb(f), load_kicad_pcb(K10_DEMO)
+    assert [t.uuid for t in old.tracks] == [t.uuid for t in new.tracks] and old.tracks[0].uuid
+    # a footprint's uuid is its own direct child, not that of a pad or text inside it
+    first = text.index("\t(footprint")
+    direct = [ln for ln in text[first:].split("\n")[:400] if ln.startswith('\t\t(uuid "')][0]
+    assert new.footprints[0].uuid == direct.split('"')[1]
+
+
+def _zst(tmp_path, text, name="snap.kicad_pcb.zst"):
+    import zstandard
+    f = tmp_path / name
+    f.write_bytes(zstandard.ZstdCompressor().compress(text.encode("utf-8")))
+    return f
+
+
+def test_zst_board_loads_with_text_hash(tmp_path):
+    import hashlib
+    text = DEMO.read_bytes().decode("utf-8")  # as stored: read_text would turn a CRLF checkout (Windows) into LF
+    b = load_kicad_pcb(_zst(tmp_path, text))
+    assert b.sha256 == hashlib.sha256(text.encode("utf-8")).hexdigest() == B.sha256
+    assert b.nets == B.nets and len(b.pads) == len(B.pads) and b.live is False
+
+
+def test_corrupt_or_oversized_zst_is_a_format_error(tmp_path, monkeypatch):
+    from emsolver.io import kicad
+    bad = tmp_path / "bad.kicad_pcb.zst"
+    bad.write_bytes(b"\x28\xb5\x2f\xfd not really zstd")
+    with pytest.raises(kicad.KicadFormatError, match="bad.kicad_pcb.zst"):
+        load_kicad_pcb(bad)
+    monkeypatch.setattr(kicad, "MAX_BOARD_BYTES", 100)
+    with pytest.raises(kicad.KicadFormatError, match="too large"):
+        load_kicad_pcb(_zst(tmp_path, DEMO.read_text(encoding="utf-8")))

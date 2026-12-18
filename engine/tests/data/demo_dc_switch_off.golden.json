@@ -1,5 +1,5 @@
 {
- "_source": "engine at commit 365c56b (main), examples/demo/demo.project.toml rail 0, via rpc dc.run/dc.result/report.export",
+ "_source": "engine at commit 615ba81 (main, PR #4 merged; recaptured at the view3d merge), examples/demo/demo.project.toml rail 0, via rpc dc.run/dc.result/report.export",
  "band_v": [
   0.03231616356266576,
   0.03949753324325816
@@ -16,13 +16,23 @@
    "f_hz": null,
    "fix": "Current crowds on F.Cu near (72.8, 14.7) mm (4.91 A/mm): widen or add copper there (a pour, or a wider neck); via 12 (F.Cu to In2.Cu, -2.37 A at (71.5, 14.5) mm) carries the most: add vias in parallel next to it.",
    "id": "IR-001",
+   "items": [],
    "layer": "F.Cu",
    "limit": "25.5 mV",
    "net": "+0V85_CORE",
+   "parts": [
+    "U1"
+   ],
    "rule": "DC-DROP",
    "severity": "fail",
    "title": "IR drop at U1 exceeds budget",
    "value": "35.5 mV",
+   "vias": [
+    "via 13",
+    "via 15",
+    "via 12",
+    "via 14"
+   ],
    "why": "U1 draws 9 A, and the copper between U3 and its pads drops 35.5 mV (4.18 % of 0.85 V) against a budget of 25.5 mV (3.00 %); the excess eats into the load's supply tolerance."
   },
   {
@@ -33,13 +43,18 @@
    "f_hz": null,
    "fix": "Share the current over at least 2 vias: add 1 more within 1 mm of via 12 at (71.5, 14.5) mm, or use a larger drill.",
    "id": "VIA-001",
+   "items": [],
    "layer": "F.Cu",
    "limit": "1.80 A",
    "net": "+0V85_CORE",
+   "parts": [],
    "rule": "VIA-CURRENT",
    "severity": "warn",
    "title": "via 12 over its current limit",
    "value": "2.37 A",
+   "vias": [
+    "via 12"
+   ],
    "why": "The barrel of via 12 carries 2.37 A between F.Cu and In2.Cu; its plating annulus is rated 1.80 A for a 10 K rise (IPC-2221), so it runs hotter and ages faster."
   },
   {
@@ -50,13 +65,18 @@
    "f_hz": null,
    "fix": "Share the current over at least 2 vias: add 1 more within 1 mm of via 14 at (71.5, 13.5) mm, or use a larger drill.",
    "id": "VIA-002",
+   "items": [],
    "layer": "F.Cu",
    "limit": "1.80 A",
    "net": "+0V85_CORE",
+   "parts": [],
    "rule": "VIA-CURRENT",
    "severity": "warn",
    "title": "via 14 over its current limit",
    "value": "2.37 A",
+   "vias": [
+    "via 14"
+   ],
    "why": "The barrel of via 14 carries 2.37 A between F.Cu and In2.Cu; its plating annulus is rated 1.80 A for a 10 K rise (IPC-2221), so it runs hotter and ages faster."
   },
   {
@@ -67,13 +87,18 @@
    "f_hz": null,
    "fix": "Share the current over at least 2 vias: add 1 more within 1 mm of via 3 at (10.9, 19.0) mm, or use a larger drill.",
    "id": "VIA-003",
+   "items": [],
    "layer": "F.Cu",
    "limit": "1.80 A",
    "net": "+0V85_CORE",
+   "parts": [],
    "rule": "VIA-CURRENT",
    "severity": "warn",
    "title": "via 3 over its current limit",
    "value": "2.27 A",
+   "vias": [
+    "via 3"
+   ],
    "why": "The barrel of via 3 carries 2.27 A between F.Cu and In2.Cu; its plating annulus is rated 1.80 A for a 10 K rise (IPC-2221), so it runs hotter and ages faster."
   },
   {
@@ -84,13 +109,18 @@
    "f_hz": null,
    "fix": "Share the current over at least 2 vias: add 1 more within 1 mm of via 5 at (10.9, 21.0) mm, or use a larger drill.",
    "id": "VIA-004",
+   "items": [],
    "layer": "F.Cu",
    "limit": "1.80 A",
    "net": "+0V85_CORE",
+   "parts": [],
    "rule": "VIA-CURRENT",
    "severity": "warn",
    "title": "via 5 over its current limit",
    "value": "2.23 A",
+   "vias": [
+    "via 5"
+   ],
    "why": "The barrel of via 5 carries 2.23 A between F.Cu and In2.Cu; its plating annulus is rated 1.80 A for a 10 K rise (IPC-2221), so it runs hotter and ages faster."
   },
   {
@@ -101,13 +131,18 @@
    "f_hz": null,
    "fix": "Share the current over at least 2 vias: add 1 more within 1 mm of via 15 at (72.5, 13.5) mm, or use a larger drill.",
    "id": "VIA-005",
+   "items": [],
    "layer": "F.Cu",
    "limit": "1.80 A",
    "net": "+0V85_CORE",
+   "parts": [],
    "rule": "VIA-CURRENT",
    "severity": "warn",
    "title": "via 15 over its current limit",
    "value": "2.14 A",
+   "vias": [
+    "via 15"
+   ],
    "why": "The barrel of via 15 carries 2.14 A between F.Cu and In2.Cu; its plating annulus is rated 1.80 A for a 10 K rise (IPC-2221), so it runs hotter and ages faster."
   },
   {
@@ -118,13 +153,18 @@
    "f_hz": null,
    "fix": "Share the current over at least 2 vias: add 1 more within 1 mm of via 0 at (9.9, 19.0) mm, or use a larger drill.",
    "id": "VIA-006",
+   "items": [],
    "layer": "F.Cu",
    "limit": "1.80 A",
    "net": "+0V85_CORE",
+   "parts": [],
    "rule": "VIA-CURRENT",
    "severity": "warn",
    "title": "via 0 over its current limit",
    "value": "2.13 A",
+   "vias": [
+    "via 0"
+   ],
    "why": "The barrel of via 0 carries 2.13 A between F.Cu and In2.Cu; its plating annulus is rated 1.80 A for a 10 K rise (IPC-2221), so it runs hotter and ages faster."
   },
   {
@@ -135,13 +175,18 @@
    "f_hz": null,
    "fix": "Share the current over at least 2 vias: add 1 more within 1 mm of via 13 at (72.5, 14.5) mm, or use a larger drill.",
    "id": "VIA-007",
+   "items": [],
    "layer": "F.Cu",
    "limit": "1.80 A",
    "net": "+0V85_CORE",
+   "parts": [],
    "rule": "VIA-CURRENT",
    "severity": "warn",
    "title": "via 13 over its current limit",
    "value": "2.12 A",
+   "vias": [
+    "via 13"
+   ],
    "why": "The barrel of via 13 carries 2.12 A between F.Cu and In2.Cu; its plating annulus is rated 1.80 A for a 10 K rise (IPC-2221), so it runs hotter and ages faster."
   },
   {
@@ -152,14 +197,36 @@
    "f_hz": null,
    "fix": "Share the current over at least 2 vias: add 1 more within 1 mm of via 2 at (9.9, 21.0) mm, or use a larger drill.",
    "id": "VIA-008",
+   "items": [],
    "layer": "F.Cu",
    "limit": "1.80 A",
    "net": "+0V85_CORE",
+   "parts": [],
    "rule": "VIA-CURRENT",
    "severity": "warn",
    "title": "via 2 over its current limit",
    "value": "2.10 A",
+   "vias": [
+    "via 2"
+   ],
    "why": "The barrel of via 2 carries 2.10 A between F.Cu and In2.Cu; its plating annulus is rated 1.80 A for a 10 K rise (IPC-2221), so it runs hotter and ages faster."
+  },
+  {
+   "at_mm": null,
+   "f_hz": null,
+   "fix": "Refill zones in KiCad (B), save, and solve again.",
+   "id": "FILL-001",
+   "items": [],
+   "layer": "B.Cu",
+   "limit": "",
+   "net": "GND",
+   "parts": [],
+   "rule": "ZONE-FILL",
+   "severity": "warn",
+   "title": "Zone fill of GND on B.Cu is missing",
+   "value": "",
+   "vias": [],
+   "why": "The solver uses the fill stored in the board file, which no longer matches the copper: the zone has no stored fill, so it contributes no copper."
   }
  ],
  "h_mm": 0.155,
@@ -183,7 +250,7 @@
  },
  "passed": false,
  "report_verdict": "FAIL",
- "report_warn_findings": 10,
+ "report_warn_findings": 11,
  "via_current_max_a": 2.3748308902627793,
  "vias": [
   {
@@ -197,7 +264,8 @@
    "limit_a": 1.795086670011604,
    "name": "via 0",
    "net": "+0V85_CORE",
-   "to_layer": "In2.Cu"
+   "to_layer": "In2.Cu",
+   "uuid": ""
   },
   {
    "at_mm": [
@@ -210,7 +278,8 @@
    "limit_a": 1.795086670011604,
    "name": "via 0",
    "net": "+0V85_CORE",
-   "to_layer": "B.Cu"
+   "to_layer": "B.Cu",
+   "uuid": ""
   },
   {
    "at_mm": [
@@ -223,7 +292,8 @@
    "limit_a": 1.795086670011604,
    "name": "via 1",
    "net": "+0V85_CORE",
-   "to_layer": "In2.Cu"
+   "to_layer": "In2.Cu",
+   "uuid": ""
   },
   {
    "at_mm": [
@@ -236,7 +306,8 @@
    "limit_a": 1.795086670011604,
    "name": "via 1",
    "net": "+0V85_CORE",
-   "to_layer": "B.Cu"
+   "to_layer": "B.Cu",
+   "uuid": ""
   },
   {
    "at_mm": [
@@ -249,7 +320,8 @@
    "limit_a": 1.795086670011604,
    "name": "via 2",
    "net": "+0V85_CORE",
-   "to_layer": "In2.Cu"
+   "to_layer": "In2.Cu",
+   "uuid": ""
   },
   {
    "at_mm": [
@@ -262,7 +334,8 @@
    "limit_a": 1.795086670011604,
    "name": "via 2",
    "net": "+0V85_CORE",
-   "to_layer": "B.Cu"
+   "to_layer": "B.Cu",
+   "uuid": ""
   },
   {
    "at_mm": [
@@ -275,7 +348,8 @@
    "limit_a": 1.795086670011604,
    "name": "via 3",
    "net": "+0V85_CORE",
-   "to_layer": "In2.Cu"
+   "to_layer": "In2.Cu",
+   "uuid": ""
   },
   {
    "at_mm": [
@@ -288,7 +362,8 @@
    "limit_a": 1.795086670011604,
    "name": "via 3",
    "net": "+0V85_CORE",
-   "to_layer": "B.Cu"
+   "to_layer": "B.Cu",
+   "uuid": ""
   },
   {
    "at_mm": [
@@ -301,7 +376,8 @@
    "limit_a": 1.795086670011604,
    "name": "via 4",
    "net": "+0V85_CORE",
-   "to_layer": "In2.Cu"
+   "to_layer": "In2.Cu",
+   "uuid": ""
   },
   {
    "at_mm": [
@@ -314,7 +390,8 @@
    "limit_a": 1.795086670011604,
    "name": "via 4",
    "net": "+0V85_CORE",
-   "to_layer": "B.Cu"
+   "to_layer": "B.Cu",
+   "uuid": ""
   },
   {
    "at_mm": [
@@ -327,7 +404,8 @@
    "limit_a": 1.795086670011604,
    "name": "via 5",
    "net": "+0V85_CORE",
-   "to_layer": "In2.Cu"
+   "to_layer": "In2.Cu",
+   "uuid": ""
   },
   {
    "at_mm": [
@@ -340,7 +418,8 @@
    "limit_a": 1.795086670011604,
    "name": "via 5",
    "net": "+0V85_CORE",
-   "to_layer": "B.Cu"
+   "to_layer": "B.Cu",
+   "uuid": ""
   },
   {
    "at_mm": [
@@ -353,7 +432,8 @@
    "limit_a": 1.795086670011604,
    "name": "via 12",
    "net": "+0V85_CORE",
-   "to_layer": "In2.Cu"
+   "to_layer": "In2.Cu",
+   "uuid": ""
   },
   {
    "at_mm": [
@@ -366,7 +446,8 @@
    "limit_a": 1.795086670011604,
    "name": "via 12",
    "net": "+0V85_CORE",
-   "to_layer": "B.Cu"
+   "to_layer": "B.Cu",
+   "uuid": ""
   },
   {
    "at_mm": [
@@ -379,7 +460,8 @@
    "limit_a": 1.795086670011604,
    "name": "via 13",
    "net": "+0V85_CORE",
-   "to_layer": "In2.Cu"
+   "to_layer": "In2.Cu",
+   "uuid": ""
   },
   {
    "at_mm": [
@@ -392,7 +474,8 @@
    "limit_a": 1.795086670011604,
    "name": "via 13",
    "net": "+0V85_CORE",
-   "to_layer": "B.Cu"
+   "to_layer": "B.Cu",
+   "uuid": ""
   },
   {
    "at_mm": [
@@ -405,7 +488,8 @@
    "limit_a": 1.795086670011604,
    "name": "via 14",
    "net": "+0V85_CORE",
-   "to_layer": "In2.Cu"
+   "to_layer": "In2.Cu",
+   "uuid": ""
   },
   {
    "at_mm": [
@@ -418,7 +502,8 @@
    "limit_a": 1.795086670011604,
    "name": "via 14",
    "net": "+0V85_CORE",
-   "to_layer": "B.Cu"
+   "to_layer": "B.Cu",
+   "uuid": ""
   },
   {
    "at_mm": [
@@ -431,7 +516,8 @@
    "limit_a": 1.795086670011604,
    "name": "via 15",
    "net": "+0V85_CORE",
-   "to_layer": "In2.Cu"
+   "to_layer": "In2.Cu",
+   "uuid": ""
   },
   {
    "at_mm": [
@@ -444,7 +530,8 @@
    "limit_a": 1.795086670011604,
    "name": "via 15",
    "net": "+0V85_CORE",
-   "to_layer": "B.Cu"
+   "to_layer": "B.Cu",
+   "uuid": ""
   },
   {
    "at_mm": [
@@ -457,7 +544,8 @@
    "limit_a": 1.795086670011604,
    "name": "via 18",
    "net": "+0V85_CORE",
-   "to_layer": "In2.Cu"
+   "to_layer": "In2.Cu",
+   "uuid": ""
   },
   {
    "at_mm": [
@@ -470,7 +558,8 @@
    "limit_a": 1.795086670011604,
    "name": "via 18",
    "net": "+0V85_CORE",
-   "to_layer": "B.Cu"
+   "to_layer": "B.Cu",
+   "uuid": ""
   },
   {
    "at_mm": [
@@ -483,7 +572,8 @@
    "limit_a": 1.795086670011604,
    "name": "via 19",
    "net": "+0V85_CORE",
-   "to_layer": "In2.Cu"
+   "to_layer": "In2.Cu",
+   "uuid": ""
   },
   {
    "at_mm": [
@@ -496,7 +586,8 @@
    "limit_a": 1.795086670011604,
    "name": "via 19",
    "net": "+0V85_CORE",
-   "to_layer": "B.Cu"
+   "to_layer": "B.Cu",
+   "uuid": ""
   },
   {
    "at_mm": [
@@ -509,7 +600,8 @@
    "limit_a": 1.795086670011604,
    "name": "via 20",
    "net": "+0V85_CORE",
-   "to_layer": "In2.Cu"
+   "to_layer": "In2.Cu",
+   "uuid": ""
   },
   {
    "at_mm": [
@@ -522,7 +614,8 @@
    "limit_a": 1.795086670011604,
    "name": "via 20",
    "net": "+0V85_CORE",
-   "to_layer": "B.Cu"
+   "to_layer": "B.Cu",
+   "uuid": ""
   },
   {
    "at_mm": [
@@ -535,7 +628,8 @@
    "limit_a": 1.795086670011604,
    "name": "via 22",
    "net": "+0V85_CORE",
-   "to_layer": "In2.Cu"
+   "to_layer": "In2.Cu",
+   "uuid": ""
   },
   {
    "at_mm": [
@@ -548,7 +642,8 @@
    "limit_a": 1.795086670011604,
    "name": "via 22",
    "net": "+0V85_CORE",
-   "to_layer": "B.Cu"
+   "to_layer": "B.Cu",
+   "uuid": ""
   },
   {
    "at_mm": [
@@ -561,7 +656,8 @@
    "limit_a": 1.795086670011604,
    "name": "via 24",
    "net": "+0V85_CORE",
-   "to_layer": "In2.Cu"
+   "to_layer": "In2.Cu",
+   "uuid": ""
   },
   {
    "at_mm": [
@@ -574,7 +670,8 @@
    "limit_a": 1.795086670011604,
    "name": "via 24",
    "net": "+0V85_CORE",
-   "to_layer": "B.Cu"
+   "to_layer": "B.Cu",
+   "uuid": ""
   },
   {
    "at_mm": [
@@ -587,7 +684,8 @@
    "limit_a": 1.795086670011604,
    "name": "via 26",
    "net": "+0V85_CORE",
-   "to_layer": "In2.Cu"
+   "to_layer": "In2.Cu",
+   "uuid": ""
   },
   {
    "at_mm": [
@@ -600,7 +698,8 @@
    "limit_a": 1.795086670011604,
    "name": "via 26",
    "net": "+0V85_CORE",
-   "to_layer": "B.Cu"
+   "to_layer": "B.Cu",
+   "uuid": ""
   },
   {
    "at_mm": [
@@ -613,7 +712,8 @@
    "limit_a": 1.795086670011604,
    "name": "via 28",
    "net": "+0V85_CORE",
-   "to_layer": "In2.Cu"
+   "to_layer": "In2.Cu",
+   "uuid": ""
   },
   {
    "at_mm": [
@@ -626,7 +726,8 @@
    "limit_a": 1.795086670011604,
    "name": "via 28",
    "net": "+0V85_CORE",
-   "to_layer": "B.Cu"
+   "to_layer": "B.Cu",
+   "uuid": ""
   },
   {
    "at_mm": [
@@ -639,7 +740,8 @@
    "limit_a": 1.795086670011604,
    "name": "via 30",
    "net": "+0V85_CORE",
-   "to_layer": "In2.Cu"
+   "to_layer": "In2.Cu",
+   "uuid": ""
   },
   {
    "at_mm": [
@@ -652,8 +754,17 @@
    "limit_a": 1.795086670011604,
    "name": "via 30",
    "net": "+0V85_CORE",
-   "to_layer": "B.Cu"
+   "to_layer": "B.Cu",
+   "uuid": ""
   }
  ],
- "warnings": []
+ "warnings": [
+  {
+   "code": "ZONE-UNFILLED",
+   "layer": "B.Cu",
+   "net": "GND",
+   "severity": "unvalidated",
+   "text": "zone GND/B.Cu has no fill: refill zones in KiCad (B) and save before solving"
+  }
+ ]
 }

@@ -1,0 +1,21 @@
+{
+  "$schema": "https://go.kicad.org/api/schemas/v1",
+  "identifier": "dev.copperem.kicad",
+  "name": "CopperEM",
+  "description": "Open the board in CopperEM and link the two (cross-probe, solve live board).",
+  "runtime": {
+    "type": "exec"
+  },
+  "actions": [
+    {
+      "identifier": "open",
+      "name": "Open in CopperEM",
+      "description": "Open this board in CopperEM and link the two",
+      "show-button": true,
+      "scopes": ["pcb"],
+      "entrypoint": "copperem-kicad",
+      "icons-light": ["icons/light-24.png", "icons/light-48.png"],
+      "icons-dark": ["icons/dark-24.png", "icons/dark-48.png"]
+    }
+  ]
+}

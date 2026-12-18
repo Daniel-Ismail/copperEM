@@ -14,7 +14,7 @@ export function CursorPanel() {
   const cursor = useApp((s) => s.cursor)
   const tool = useApp((s) => s.tool)
   const rail = useRail()
-  const { result, stale, unvalidated } = useDcView()
+  const { result, stale, unvalidated, live } = useDcView()
 
   let body
   const li = result && cursor ? result.grid.layers.indexOf(cursor.layer) : -1
@@ -37,7 +37,7 @@ export function CursorPanel() {
         <>
           <div style={{ display: 'flex', alignItems: 'baseline', whiteSpace: 'nowrap' }}>
             <span className="mono" style={{ font: '500 20px var(--font-mono)', color: over ? 'var(--fail-text)' : 'var(--text)' }}>{drop.toFixed(2)} mV</span>
-            <Provenance converged={result.converged} stale={stale} unvalidated={unvalidated} />
+            <Provenance converged={result.converged} stale={stale} unvalidated={unvalidated} live={live} />
           </div>
           <Sub text={`${v > 0 ? (drop / (v * 10)).toFixed(2) : '—'} % of rail · V ${v > 0 ? (v - drop / 1000).toFixed(4) : '—'} V`} />
           <Sub text={`J ${j === null ? '—' : j.toFixed(2)} A/mm · ${cursor.layer} ${rail?.net ?? ''}`.trimEnd()} />

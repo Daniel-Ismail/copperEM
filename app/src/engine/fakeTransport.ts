@@ -89,7 +89,7 @@ export const FAKE_STACKUP: SceneWire['stackup'] = {
 function finding(id: string, rule: string, title: string, o: Partial<Finding>): Finding {
   return {
     id, severity: 'warn', rule, title, why: `${title}: why`, fix: `${title}: fix`, net: null, layer: null, at_mm: null,
-    f_hz: null, value: null, limit: null, ...o,
+    f_hz: null, value: null, limit: null, parts: [], vias: [], items: [], ...o,
   }
 }
 
@@ -184,7 +184,7 @@ function withBytes(s: Omit<SceneWire, 'bytes'>): SceneWire {
 
 const DC_GRID = { x0_mm: 0, y0_mm: 0, h_mm: 5, nx: 2, ny: 2, layers: FAKE_LAYERS }
 const via = (name: string, net: string, from: string, to: string, current_a: number): DcVia => ({
-  name, at_mm: name === 'via 1' ? [2, 3] : [3, 2], net, from_layer: from, to_layer: to, current_a, connected: true, limit_a: 1.8,
+  name, at_mm: name === 'via 1' ? [2, 3] : [3, 2], net, from_layer: from, to_layer: to, current_a, connected: true, limit_a: 1.8, uuid: '',
 })
 
 /** `dc.result.return` for the demo rail: GND on its own 2 x 2 grid, U1 rising 4 mV. */

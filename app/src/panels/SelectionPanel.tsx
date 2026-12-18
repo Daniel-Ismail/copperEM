@@ -26,11 +26,12 @@ interface Ctx {
   rail: Rail | undefined
   result: DcResult | undefined
   stale: boolean
+  live: boolean
   unvalidated: boolean
 }
 
 function Prov({ ctx }: { ctx: Ctx }) {
-  return ctx.result ? <Provenance converged={ctx.result.converged} stale={ctx.stale} unvalidated={ctx.unvalidated} /> : null
+  return ctx.result ? <Provenance converged={ctx.result.converged} stale={ctx.stale} unvalidated={ctx.unvalidated} live={ctx.live} /> : null
 }
 
 function Title({ colour, name, right }: { colour?: string; name: string; right?: string }) {
@@ -287,8 +288,8 @@ export function SelectionPanel() {
   const geometry = useApp((s) => s.geometry)
   const layers = useApp(useShallow((s) => s.project?.board.layers ?? []))
   const rail = useRail()
-  const { result, stale } = useDcView()
-  const ctx: Ctx = { geometry, layers, rail, result, stale, unvalidated: dcTags({ stale, result }).includes('UNVALIDATED') }
+  const { result, stale, live } = useDcView()
+  const ctx: Ctx = { geometry, layers, rail, result, stale, live, unvalidated: dcTags({ stale, result }).includes('UNVALIDATED') }
   // a via picked in 3D shows its scene segments (rail or return) in place of the board via's DC entries
   const vias = sel.pick3d?.kind === 'via' ? [] : sel.vias
   const total = sel.nets.length + sel.parts.length + sel.zones.length + sel.vias.length

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { BRAND, Logo } from '../brand/Logo'
+import { linkText } from '../link/format'
 import { useApp } from '../store/context'
 
 const KEYS: [string, string][] = [
@@ -11,6 +12,7 @@ const KEYS: [string, string][] = [
 /** Help > About: the CopperEM mark and wordmark, engine version, KiCad link state and the board view keys. */
 export function AboutDialog({ onClose, loadNotices }: { onClose: () => void; loadNotices?: () => Promise<string> }) {
   const version = useApp((s) => s.engine.version)
+  const link = useApp((s) => s.link)
   const close = useRef<HTMLButtonElement>(null)
   useEffect(() => { close.current?.focus() }, [])
   const [notices, setNotices] = useState<{ text: string } | { error: string } | 'loading' | null>(null)
@@ -30,7 +32,7 @@ export function AboutDialog({ onClose, loadNotices }: { onClose: () => void; loa
         </div>
         <div style={{ padding: '10px 14px', display: 'grid', gridTemplateColumns: '110px 1fr', gap: '5px 12px' }}>
           <span style={{ color: 'var(--muted)' }}>Engine</span><span className="mono">{version ?? '—'}</span>
-          <span style={{ color: 'var(--muted)' }}>KiCad link</span><span>off</span>
+          <span style={{ color: 'var(--muted)' }}>KiCad link</span><span>{linkText(link)}</span>
           <span style={{ color: 'var(--muted)', gridColumn: '1 / -1', marginTop: 6, textTransform: 'uppercase', letterSpacing: '.06em', fontSize: 10.5, fontWeight: 600 }}>Board view</span>
           {KEYS.flatMap(([k, v]) => [<span key={k} className="mono" style={{ color: '#D4D8DE' }}>{k}</span>, <span key={`${k}-v`} style={{ color: 'var(--text-2)' }}>{v}</span>])}
         </div>

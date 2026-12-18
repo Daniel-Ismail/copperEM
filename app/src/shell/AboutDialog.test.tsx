@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { FakeClient } from '../store/fakeClient'
 import { createAppStore } from '../store/store'
 import { StoreProvider } from '../store/context'
@@ -49,4 +49,14 @@ test('About says so when the notices cannot be read, and has no button without a
   unmount()
   render(<StoreProvider store={store}><AboutDialog onClose={() => {}} /></StoreProvider>)
   expect(screen.queryByRole('button', { name: 'Third-party notices' })).toBeNull()
+})
+
+test('about dialog shows link state', () => {
+  const store = createAppStore(new FakeClient().asClient(), platform)
+  const { rerender } = render(<StoreProvider store={store}><AboutDialog onClose={() => {}} /></StoreProvider>)
+  const dlg = screen.getByRole('dialog', { name: 'About CopperEM' })
+  expect(within(dlg).getByText('KiCad link').nextSibling!.textContent).toBe('off')
+  act(() => { store.setState({ link: { state: 'linked', kicadVersion: '10.0.9', board: { name: 'demo.kicad_pcb', path: '/p/demo.kicad_pcb' }, unsupported: [] } }) })
+  rerender(<StoreProvider store={store}><AboutDialog onClose={() => {}} /></StoreProvider>)
+  expect(within(dlg).getByText('KiCad link').nextSibling!.textContent).toBe('KiCad 10.0.9 · demo.kicad_pcb')
 })

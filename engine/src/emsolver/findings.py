@@ -32,7 +32,7 @@ SPREADING_SHARE = 0.5  # |Z_cavity| at the failing frequency from this share of 
 _SEV = ["fail", "warn", "info"]
 _PREFIX = {"DC-DROP": "IR", "DC-BAND": "IR", "GND-RISE": "IR", "VIA-CURRENT": "VIA", "PDN-TARGET": "PDN", "PDN-FMAX": "PDN",
            "PDN-CAVITY": "PDN", "MODEL-UNCONFIRMED": "MODEL", "GND-RISE-COMBINED": "GND", "DECAP-LOOP-HIGH": "PDN",
-           "PLANE-NOT-ADJACENT": "PDN"}
+           "PLANE-NOT-ADJACENT": "PDN", "ZONE-FILL": "FILL"}
 _PREFIXES = [(1e9, "G"), (1e6, "M"), (1e3, "k"), (1.0, ""), (1e-3, "m"), (1e-6, "µ"), (1e-9, "n"), (1e-12, "p")]
 
 
@@ -40,7 +40,7 @@ _PREFIXES = [(1e9, "G"), (1e6, "M"), (1e3, "k"), (1.0, ""), (1e-3, "m"), (1e-6, 
 class Finding:
     id: str  # "IR-001", "PDN-001", ...: rule prefix + running number per result
     severity: str  # "fail" | "warn" | "info"
-    rule: str  # "DC-DROP" | "DC-BAND" | "GND-RISE" | "GND-RISE-COMBINED" | "VIA-CURRENT" | "PDN-TARGET" | "PDN-FMAX" | "PDN-CAVITY" | "MODEL-UNCONFIRMED" | "DECAP-LOOP-HIGH" | "PLANE-NOT-ADJACENT"
+    rule: str  # "DC-DROP" | "DC-BAND" | "GND-RISE" | "GND-RISE-COMBINED" | "VIA-CURRENT" | "PDN-TARGET" | "PDN-FMAX" | "PDN-CAVITY" | "MODEL-UNCONFIRMED" | "DECAP-LOOP-HIGH" | "PLANE-NOT-ADJACENT" | "ZONE-FILL"
     title: str
     why: str
     fix: str
@@ -50,10 +50,13 @@ class Finding:
     f_hz: float | None
     value: str  # formatted, e.g. "35.5 mV"
     limit: str  # formatted, e.g. "25.5 mV"
+    parts: tuple[str, ...] = ()  # reference designators the finding is about
+    vias: tuple[str, ...] = ()  # barrel names as in dc.result.vias[].name ("via <k>", "pad <ref>.<number>")
 
     def to_dict(self) -> dict:
         d = asdict(self)
         d["at_mm"] = [round(c, 4) for c in self.at_mm] if self.at_mm else None
+        d["parts"], d["vias"] = list(self.parts), list(self.vias)
         return d
 
 
@@ -106,8 +109,10 @@ def _finish(items: list[tuple[str, Finding]]) -> list[Finding]:
 
 def _make(rule: str, severity: str, title: str, why: str, fix: str, value: str, limit: str, *, net: str | None = None,
           layer: str | None = None, at_mm: tuple[float, float] | None = None,
-          f_hz: float | None = None) -> tuple[str, Finding]:
-    return _PREFIX[rule], Finding("", severity, rule, title, why, fix, net, layer, at_mm, f_hz, value, limit)
+          f_hz: float | None = None, parts: tuple[str, ...] = (),
+          vias: tuple[str, ...] = ()) -> tuple[str, Finding]:
+    return _PREFIX[rule], Finding("", severity, rule, title, why, fix, net, layer, at_mm, f_hz, value, limit, parts,
+                                  vias)
 
 
 # ---- DC --------------------------------------------------------------------------------------
@@ -124,6 +129,25 @@ def _hotspot(r: DcResult) -> tuple[str, float, float, float] | None:
         if best is None or a[jj, ii] > best[0]:
             best = (float(a[jj, ii]), g.layer, (g.x0 + (ii + 0.5) * g.h) * MM, (g.y0 + (jj + 0.5) * g.h) * MM)
     return None if best is None or best[0] <= 0 else (best[1], best[2], best[3], best[0] * 1e-3)
+
+
+NEAR_VIA_MM = 2.0  # barrels this close to a finding's hotspot are named with it
+NEAR_VIA_MAX = 8
+
+
+def _nearby_vias(conn: list, top, hot) -> tuple[str, ...]:
+    """Barrel names for a DC finding: the connected barrels within NEAR_VIA_MM (centre distance) of the
+    hotspot, nearest first, at most NEAR_VIA_MAX, plus the most loaded barrel if not already listed."""
+    names: list[str] = []
+    if hot:
+        at: dict[str, tuple[float, float]] = {}
+        for v in conn:
+            at.setdefault(v.name, (v.x * MM, v.y * MM))
+        near = sorted((math.hypot(x - hot[1], y - hot[2]), n) for n, (x, y) in at.items())
+        names = [n for d, n in near if d <= NEAR_VIA_MM][:NEAR_VIA_MAX]
+    if top and top.name not in names:
+        names.append(top.name)
+    return tuple(names)
 
 
 def _pt(x: float, y: float) -> str:
@@ -193,9 +217,10 @@ def dc_findings(board: Board, spec: RailSpec, r: DcResult, ret: ReturnResult | N
                              f"{_pt(top.x * MM, top.y * MM)}) carries the most: add vias in parallel next to it")
             fix = "; ".join(parts) + "." if parts else f"Widen the copper between {spec.source_ref} and {ref}."
             items.append(_make("DC-DROP", "fail", f"IR drop at {ref} exceeds budget", why, fix, eng(worst, "V"),
-                               eng(budget, "V"), net=spec.net, layer=hot[0] if hot else None, at_mm=at))
+                               eng(budget, "V"), net=spec.net, layer=hot[0] if hot else None, at_mm=at,
+                               parts=(ref,), vias=_nearby_vias(conn, top, hot)))
         elif totals is not None:
-            items += _band_total(spec, r, ret, totals, hot, top, at)
+            items += _band_total(spec, r, ret, totals, hot, top, at, conn)
         elif r.band[1] > budget:
             why = (f"The nominal drop of {eng(worst, 'V')} passes, but copper thickness tolerance (+-10 %) puts the "
                    f"worst case at {eng(r.band[1], 'V')}, over the {eng(budget, 'V')} budget, so the pass depends on "
@@ -204,17 +229,18 @@ def dc_findings(board: Board, spec: RailSpec, r: DcResult, ret: ReturnResult | N
                    f"add vias near {top.name}." if hot and top else f"Add copper between {spec.source_ref} and {ref}.")
             items.append(_make("DC-BAND", "warn", f"IR drop at {ref} passes only at nominal copper", why, fix,
                                eng(r.band[1], "V"), eng(budget, "V"), net=spec.net, layer=hot[0] if hot else None,
-                               at_mm=at))
+                               at_mm=at, parts=(ref,), vias=_nearby_vias(conn, top, hot)))
     if totals is not None and budget is not None:
         items += _gnd_rise(board, spec, r, ret, totals)
     items += _via_current(board, s.vias)
     if totals is not None:
         items += _via_current(board, ret.dc.solution.vias, " (return)")
+    items += _zone_fill_findings(board, spec)
     return _finish(items)
 
 
 def _band_total(spec: RailSpec, r: DcResult, ret: ReturnResult, totals: dict[str, float], hot, top,
-                at) -> list[tuple[str, Finding]]:
+                at, conn) -> list[tuple[str, Finding]]:
     """DC-BAND with the return in the budget: the rail and the return both scale as 1/t, so the worst-copper total
     is total / (1 - CU_THICKNESS_TOL). Nothing when a total already fails (GND-RISE reports it), else a warning when
     the worst-copper total (or the rail drop's own band) is over the budget."""
@@ -234,7 +260,8 @@ def _band_total(spec: RailSpec, r: DcResult, ret: ReturnResult, totals: dict[str
            f"add vias near {top.name}; or add {spec.ref_net} vias near {ref}." if hot and top else
            f"Add copper between {spec.source_ref} and {ref}, or {spec.ref_net} vias near {ref}.")
     return [_make("DC-BAND", "warn", f"IR drop + {spec.ref_net} rise at {ref} passes only at nominal copper", why,
-                  fix, eng(worst, "V"), eng(budget, "V"), net=spec.net, layer=hot[0] if hot else None, at_mm=at)]
+                  fix, eng(worst, "V"), eng(budget, "V"), net=spec.net, layer=hot[0] if hot else None, at_mm=at,
+                  parts=(ref,), vias=_nearby_vias(conn, top, hot))]
 
 
 def band_note(spec: RailSpec, r: DcResult, totals: dict[str, float] | None) -> Note | None:
@@ -270,7 +297,7 @@ def _gnd_rise(board: Board, spec: RailSpec, r: DcResult, ret: ReturnResult,
                f"{spec.ref_net} pins onto the plane.")
         out.append(_make("GND-RISE", "fail", f"IR drop + {spec.ref_net} rise at {ref} exceeds budget", why, fix,
                          eng(total, "V"), eng(budget, "V"), net=spec.ref_net, layer=hot[0] if hot else None,
-                         at_mm=(pad.center[0] * MM, pad.center[1] * MM) if pad else None))
+                         at_mm=(pad.center[0] * MM, pad.center[1] * MM) if pad else None, parts=(ref,)))
     return out
 
 
@@ -302,7 +329,7 @@ def gnd_combined_findings(board: Board, ref_net: str, rails: list[dict], load_ri
                    f"{ref_net} path.")
             items.append(_make("GND-RISE-COMBINED", "warn", f"Combined {ref_net} rise at {ref} is high", why, fix,
                                eng(rise, "V"), eng(COMBINED_SHARE * budget, "V"), net=ref_net,
-                               at_mm=(pad.center[0] * MM, pad.center[1] * MM) if pad else None))
+                               at_mm=(pad.center[0] * MM, pad.center[1] * MM) if pad else None, parts=(ref,)))
     return _finish(items)
 
 
@@ -325,8 +352,27 @@ def _via_current(board: Board, vias, tag: str = "") -> list[tuple[str, Finding]]
                 f"annulus is rated {eng(lim, 'A')} for a 10 K rise (IPC-2221), so it runs hotter and ages faster.",
                 f"Share the current over at least {n} vias: add {n - 1} more within 1 mm of {v.name} at "
                 f"{_pt(*at)}, or use a larger drill.",
-                eng(i, "A"), eng(lim, "A"), net=v.net, layer=v.from_layer, at_mm=at))
+                eng(i, "A"), eng(lim, "A"), net=v.net, layer=v.from_layer, at_mm=at, vias=(v.name,)))
     return items
+
+
+def _zone_fill_findings(board: Board, spec: RailSpec) -> list[tuple[str, Finding]]:
+    """One ZONE-FILL finding per stale or missing fill note of the rail net or its reference net."""
+    out = []
+    for w in board.warnings:
+        code = getattr(w, "code", "")
+        if code not in ("ZONE-STALE", "ZONE-UNFILLED") or w.net not in (spec.net, spec.ref_net):
+            continue
+        state = "stale" if code == "ZONE-STALE" else "missing"
+        out.append(_make(
+            "ZONE-FILL", "warn", f"Zone fill of {w.net} on {w.layer} is {state}",
+            "The solver uses the fill stored in the board file, which no longer matches the copper: "
+            + ("it overlaps another net's copper, reaches past its zone outline or lies inside a keepout area, so it "
+               "is older than the last edit."
+               if code == "ZONE-STALE" else "the zone has no stored fill, so it contributes no copper."),
+            "Refill zones in KiCad (B), save, and solve again.", "", "", net=w.net, layer=w.layer or None,
+            at_mm=w.at_mm))
+    return out
 
 
 # ---- PDN -------------------------------------------------------------------------------------
@@ -685,7 +731,8 @@ def _loop_findings(spec: RailSpec, r: PdnResult) -> list[tuple[str, Finding]]:
             at = (float(rail[0][0]), float(rail[0][1])) if rail else None
             items.append(_make("DECAP-LOOP-HIGH", "warn", f"{m['ref']} mounting inductance high", why,
                                f"For {m['ref']}: {_LOOP_FIX.get(dom, 'shorten the loop from the pads to the planes')}.",
-                               eng(l, "H"), f"2 × {eng(best['mount_h'], 'H')}", net=spec.net, at_mm=at))
+                               eng(l, "H"), f"2 × {eng(best['mount_h'], 'H')}", net=spec.net, at_mm=at,
+                               parts=(m["ref"],)))
     return items
 
 
@@ -734,6 +781,11 @@ def _lumped_state(srfs: list[tuple[Decap, float]], f: float) -> str:
     return "; ".join(parts) + "." if parts else "No capacitor group has a modelled series resonance."
 
 
+def _named_refs(fix: str, decaps: list[Decap]) -> tuple[str, ...]:
+    """Refs of every capacitor group the fix text names, without repeats."""
+    return tuple(dict.fromkeys(ref for d in decaps if d.name in fix for ref in d.refs))
+
+
 def pdn_findings(spec: RailSpec, r: PdnResult) -> list[Finding]:
     items: list[tuple[str, Finding]] = []
     zt = r.z_target
@@ -753,9 +805,10 @@ def pdn_findings(spec: RailSpec, r: PdnResult) -> list[Finding]:
         why += f", so a {spec.load_step_a:g} A load step produces more ripple than allowed."
         if iv.top and fmax_fails:
             why += f" The interval runs to the top of the band, {eng(r.f_max, 'Hz')}, where PDN-FMAX gives |Z|."
+        fix = _band_fix(r, spec, iv.f, iv, srfs, points_to_fmax=fmax_fails)
         items.append(_make("PDN-TARGET", "fail", f"|Z| exceeds target {_where(iv.lo, iv.hi)}", why,
-                           _band_fix(r, spec, iv.f, iv, srfs, points_to_fmax=fmax_fails), eng(iv.z, "Ω"),
-                           eng(zt, "Ω"), net=spec.net, f_hz=iv.f))
+                           fix, eng(iv.z, "Ω"),
+                           eng(zt, "Ω"), net=spec.net, f_hz=iv.f, parts=_named_refs(fix, r.decaps)))
     if fmax_fails:
         f, z = m2
         top = ivs[-1] if ivs and ivs[-1].top else _Interval(f, f, f, z, 0.0, math.inf, True)
@@ -769,8 +822,9 @@ def pdn_findings(spec: RailSpec, r: PdnResult) -> list[Finding]:
             split = f"With no plane model, the lumped network (VRM and capacitors) sets it. {_lumped_state(srfs, f)}"
         why = (f"At the upper edge of the band, {eng(f, 'Hz')}, |Z| is {eng(z, 'Ω')} against the {eng(zt, 'Ω')} "
                f"target{since}. {split}")
+        fix = _band_fix(r, spec, f, top, srfs)
         items.append(_make("PDN-FMAX", "fail", f"|Z| exceeds target at {eng(f, 'Hz')} (top of the band)", why,
-                           _band_fix(r, spec, f, top, srfs), eng(z, "Ω"), eng(zt, "Ω"), net=spec.net, f_hz=f))
+                           fix, eng(z, "Ω"), eng(zt, "Ω"), net=spec.net, f_hz=f, parts=_named_refs(fix, r.decaps)))
     if m3 and m3[0] < r.f_max:
         f, z = m3
         size = f" ({r.plane.a * MM:.0f} x {r.plane.b * MM:.0f} mm plane)" if r.plane else ""
@@ -794,7 +848,7 @@ def pdn_findings(spec: RailSpec, r: PdnResult) -> list[Finding]:
                 f"{d.name} ({d.n} parts: {', '.join(d.refs)}) uses default or assumed values for {fields}, "
                 "so impedance near its resonance is not trustworthy.",
                 f"Confirm {fields} for {d.name} from the datasheet or vendor model (project decap table); the group "
-                "is excluded from sign-off until then.", fields, "confirmed", net=spec.net))
+                "is excluded from sign-off until then.", fields, "confirmed", net=spec.net, parts=tuple(d.refs)))
     if spec.computed_mount_l:  # switch off: findings exactly as before
         items += _loop_findings(spec, r) + _plane_finding(spec, r)
     return _finish(items)

@@ -2,6 +2,7 @@ import type { DcProgress, LogLine, Methods, Rail } from './types'
 import type { Box } from '../board/camera'
 import { decodeGndCombined, decodeScene, type GndCombined, type Scene3D } from './decode'
 import { ClosedTransport, type Transport } from './transport'
+import { RpcCore } from './jsonrpc'
 
 export class EngineError extends Error {
   code: number
@@ -25,24 +26,16 @@ export function sceneParams(p: SceneRequest): Methods['view3d.scene']['params'] 
   }
 }
 
-interface Pending {
-  resolve: (v: unknown) => void
-  reject: (e: unknown) => void
-  timer?: ReturnType<typeof setTimeout>
-}
-
 export class EngineClient {
-  private nextId = 1
-  private pending = new Map<number, Pending>()
+  private core: RpcCore
   private progressCbs = new Set<(p: DcProgress) => void>()
-  private closeCbs = new Set<(reason: string) => void>()
-  private _state: 'ready' | 'stopped' = 'ready'
-  private stopReason = ''
-  private deliberate = false // close() was called: the owner ended this client (restart, quit), not the engine
 
-  constructor(private t: Transport, private log: (l: LogLine) => void = () => {}) {
-    t.onLine(line => this.handleLine(line))
-    t.onClose(reason => this.handleClose(reason))
+  constructor(t: Transport, log: (l: LogLine) => void = () => {}) {
+    this.core = new RpcCore(t, {
+      label: 'engine', log,
+      makeError: (code, message) => new EngineError(code, message),
+      onNotification: (m, params) => { if (m === 'dc.progress') for (const cb of [...this.progressCbs]) cb(params) },
+    })
   }
 
   /** A client for an engine that could not be started: already stopped, every call rejects with `reason`. */
@@ -52,24 +45,12 @@ export class EngineClient {
     return c
   }
 
-  get state() { return this._state }
+  get state() { return this.core.state }
 
   call<M extends keyof Methods>(
     m: M, p: Methods[M]['params'], o?: { timeoutMs?: number },
   ): Promise<Methods[M]['result']> {
-    if (this._state === 'stopped') return Promise.reject(new EngineError(-1, this.stopReason ? `engine stopped: ${this.stopReason}` : 'engine stopped'))
-    const id = this.nextId++
-    return new Promise((resolve, reject) => {
-      const entry: Pending = { resolve: resolve as (v: unknown) => void, reject }
-      if (o?.timeoutMs !== undefined) {
-        entry.timer = setTimeout(() => {
-          this.pending.delete(id)
-          reject(new EngineError(-2, `${m} timed out after ${o.timeoutMs} ms`))
-        }, o.timeoutMs)
-      }
-      this.pending.set(id, entry)
-      this.t.send(JSON.stringify({ jsonrpc: '2.0', id, method: m, params: p }))
-    })
+    return this.core.call(m, p, o)
   }
 
   /** The focused 3D scene of one rail, its J maps decoded. Rejects with the engine's code (1004 evicted job, 1006 over 25 MB). */
@@ -89,47 +70,8 @@ export class EngineClient {
   }
 
   /** Fires once when the transport closes. Returns an unsubscribe function. */
-  onClose(cb: (reason: string) => void): () => void {
-    this.closeCbs.add(cb)
-    return () => { this.closeCbs.delete(cb) }
-  }
+  onClose(cb: (reason: string) => void): () => void { return this.core.onClose(cb) }
 
   /** Closes the transport (the engine process is the owner's to end). Pending calls reject and `onClose` listeners fire. */
-  close() { this.deliberate = true; this.t.close() }
-
-  private warn(text: string) { this.log({ t: Date.now(), level: 'warn', text }) }
-
-  private handleLine(line: string) {
-    if (line.trim() === '') return // blank lines carry nothing (a line ending of a previous message, a stray CR)
-    let msg: any
-    try { msg = JSON.parse(line) } catch { this.warn(`engine sent a non-JSON line: ${line.slice(0, 200)}`); return }
-    if (msg === null || typeof msg !== 'object') { this.warn(`engine sent a non-object line: ${line.slice(0, 200)}`); return }
-    if (typeof msg.method === 'string' && msg.id === undefined) {
-      if (msg.method === 'dc.progress') for (const cb of [...this.progressCbs]) cb(msg.params)
-      return
-    }
-    const entry = this.pending.get(msg.id)
-    if (!entry) { this.warn(`response to unknown id ${String(msg.id)}`); return }
-    this.pending.delete(msg.id)
-    if (entry.timer) clearTimeout(entry.timer)
-    if (msg.error) entry.reject(new EngineError(msg.error.code, msg.error.message))
-    else entry.resolve(msg.result)
-  }
-
-  private handleClose(reason: string) {
-    if (this._state === 'stopped') return // a transport reports its close once; a second report adds nothing
-    this._state = 'stopped'
-    this.stopReason = reason
-    // The client owns the one "engine stopped" line, for a stop nobody asked for (the reason carries the exit code).
-    if (!this.deliberate) this.log({ t: Date.now(), level: 'error', text: `engine stopped: ${reason}` })
-    const all = [...this.pending.values()]
-    this.pending.clear()
-    for (const e of all) {
-      if (e.timer) clearTimeout(e.timer)
-      e.reject(new EngineError(-1, `engine stopped: ${reason}`))
-    }
-    const cbs = [...this.closeCbs]
-    this.closeCbs.clear()
-    for (const cb of cbs) cb(reason)
-  }
+  close() { this.core.close() }
 }

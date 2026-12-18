@@ -9,7 +9,11 @@ test('the main window capability grants no file system or shell access (R45)', (
   const cap = JSON.parse(read('capabilities/default.json')) as { permissions: (string | { identifier: string })[] }
   const ids = cap.permissions.map(p => (typeof p === 'string' ? p : p.identifier))
   expect(ids.filter(i => /^(fs|shell):/.test(i))).toEqual([])
-  expect(ids.sort()).toEqual(['core:event:allow-listen', 'core:event:allow-unlisten', 'dialog:allow-open', 'dialog:allow-save'])
+  // the three path commands place the live-board snapshot folder (appCacheDir, join, dirname); they read no file
+  expect(ids.sort()).toEqual([
+    'core:event:allow-listen', 'core:event:allow-unlisten', 'core:path:allow-dirname', 'core:path:allow-join',
+    'core:path:allow-resolve-directory', 'dialog:allow-open', 'dialog:allow-save',
+  ])
 })
 
 test('the fs plugin is not part of the app, and the shell plugin is Rust-only', () => {

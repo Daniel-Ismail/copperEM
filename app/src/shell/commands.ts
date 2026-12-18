@@ -49,6 +49,10 @@ export function makeCommands(store: AppStore, platform: Platform, createClient: 
     runDc: () => quiet(st().runDc()),
     runPdn: () => quiet(st().runPdn()),
     runAll: () => quiet(st().runAll()),
+    solveLive: () => quiet(st().solveLive()),
+    placeMarkers: () => quiet(st().placeMarkers()),
+    clearMarkers: () => quiet(st().clearMarkers()),
+    removePlugin: () => quiet(st().removePlugin()),
     tool: (t: Tool) => st().setTool(t),
     zoom: (kind: ZoomKind) => st().requestZoom({ kind }),
     tab: (t: Tab) => st().setTab(t),
@@ -75,6 +79,9 @@ export function menuState(s: AppState) {
     hasProject: s.project !== null,
     canRun: !!s.project?.rails[s.activeRail]?.net,
     running: s.running !== null,
+    linkState: s.link.state,
+    plugin: s.plugin,
+    refilling: s.refilling,
     tab: s.tab,
     tool: s.tool,
     layout: s.layout,
@@ -88,8 +95,10 @@ export type MenuState = ReturnType<typeof menuState>
  * The menu model. Items with no M1 feature behind them carry their milestone (`M2` / `M3`) and are disabled; Run and
  * Export items are disabled while a run or export is in progress (R31, R36).
  */
-export function buildMenus(m: MenuState, c: Commands, about: () => void): Menu[] {
+export function buildMenus(m: MenuState, c: Commands, about: () => void, installPlugin: () => void = () => {}): Menu[] {
   const busy = m.running || !m.canRun
+  const kicad = m.linkState === 'linked' // KiCad actions need the link to the board that is open
+  const desktop = m.plugin?.desktop !== false // unknown until read: the dialog reads it itself
   const focus = !m.layout.leftOpen && !m.layout.rightOpen && !m.layout.dockOpen
   return [
     { label: 'File', items: [
@@ -126,6 +135,7 @@ export function buildMenus(m: MenuState, c: Commands, about: () => void): Menu[]
       { label: 'Run DC', onSelect: c.runDc, disabled: busy },
       { label: 'Run PDN', onSelect: c.runPdn, disabled: busy },
       { label: 'Run all', onSelect: c.runAll, disabled: busy },
+      ...(m.linkState === 'off' ? [] : [{ label: 'Solve live board', onSelect: c.solveLive, disabled: m.running || m.refilling || !(m.linkState === 'linked' || m.linkState === 'other-board') }]),
       'separator',
       { label: 'SI and crosstalk', hint: 'M2' },
       { label: 'S-parameters', hint: 'M2' },
@@ -142,6 +152,12 @@ export function buildMenus(m: MenuState, c: Commands, about: () => void): Menu[]
       { label: 'Probe', shortcut: 'P', radio: true, checked: m.tool === 'probe', onSelect: () => c.tool('probe') },
       { label: 'Measure distance', shortcut: 'M', radio: true, checked: m.tool === 'measure', onSelect: () => c.tool('measure') },
       { label: 'Region for 3D view', shortcut: 'R', radio: true, checked: m.tool === 'region', onSelect: () => c.tool('region') },
+      'separator',
+      { label: 'Place markers in KiCad', onSelect: c.placeMarkers, disabled: !kicad },
+      { label: 'Clear markers in KiCad', onSelect: c.clearMarkers, disabled: !kicad },
+      'separator',
+      desktop ? { label: 'Install KiCad plugin…', onSelect: installPlugin } : { label: 'Install KiCad plugin…', hint: 'desktop' },
+      desktop ? { label: 'Remove KiCad plugin', onSelect: c.removePlugin, disabled: m.plugin?.installed?.length === 0 } : { label: 'Remove KiCad plugin', hint: 'desktop' },
       'separator',
       { label: 'Stackup editor', hint: 'M2' },
       { label: 'A/B compare', hint: 'M3' },

@@ -56,7 +56,7 @@ const OKGROUP: DecapGroup = { ...GROUP, name: 'C20 group 100nF', c: 1e-7, source
 const F = [1e5, 1e6, 1e7, 1e8, 1e9]
 const finding = (over: Partial<Finding>): Finding => ({
   id: 'PDN-001', severity: 'fail', rule: 'PDN-TARGET', title: 't', why: 'w', fix: 'f', net: 'VDD', layer: null, at_mm: null,
-  f_hz: null, value: null, limit: null, ...over,
+  f_hz: null, value: null, limit: null, parts: [], vias: [], items: [], ...over,
 })
 const pdnWire = (over: Record<string, unknown> = {}) => ({
   f: F, z: [0.02, 0.004, 0.006, 0.009, 0.5], z_lo: [0.018, 0.0035, 0.005, 0.008, 0.4], z_hi: [0.022, 0.0045, 0.007, 0.01, 0.6],

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import type { GridInfo, LayerGeometry } from '../engine/types'
-import { dcTags } from '../nets/status'
+import { dcTags, isLive, isStale } from '../nets/status'
 import { useApp, useAppStore } from '../store/context'
 import type { DcResult, Tool } from '../store/store'
 import { CLASS_COLOURS, CLASS_LABELS } from '../theme/classes'
@@ -122,7 +122,7 @@ export function BoardView({ rendererFactory }: { rendererFactory?: (c: HTMLCanva
   const result = dc.result && dc.forGeometry === geometry ? dc.result : undefined
 
   // Provenance (Global Constraint): every solved number on screen sits next to its convergence state.
-  const tags = dcTags({ stale: dc.stale, result })
+  const tags = dcTags({ stale: dc.stale, live: dc.live, result })
 
   const netIds = useMemo(() => netIdsFor(nets), [nets])
   const meshes = useMemo(() => {
@@ -631,7 +631,7 @@ export function BoardView({ rendererFactory }: { rendererFactory?: (c: HTMLCanva
       {ready && <Rulers cam={camera} w={size.w} h={size.h} cursor={hover && !dragging ? hover : null} />}
       {heat.kind === 'map' && size && (
         <Legend title={view.overlay === 'j' ? '|J| [A/mm]' : 'Drop [mV]'} lut={lut} ticks={heat.ticks}
-          caption={view.scale} stale={dc.stale} height={Math.max(130, Math.min(260, size.h - 90))} mark={heat.contour} />
+          caption={view.scale} stale={isStale(dc)} live={isLive(dc)} height={Math.max(130, Math.min(260, size.h - 90))} mark={heat.contour} />
       )}
       {heat.kind === 'map' && heatScale > 1 && size && (
         // under the legend (the navigator and zoom control hold the bottom corners)

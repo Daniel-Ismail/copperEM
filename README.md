@@ -3,8 +3,8 @@
 PCB-level power-integrity analysis for KiCad boards: DC IR drop and PDN impedance, with
 results you can trust because every solver is checked against closed-form answers.
 
-This repository holds the **engine** (`engine/`, Python). The desktop app (Tauri + React) and the
-KiCad bridge add-on are separate milestones that talk to the engine over JSON-RPC
+This repository holds the **engine** (`engine/`, Python), the desktop app (Tauri + React) and the KiCad plugin
+(see [KiCad plugin](#kicad-plugin) and `docs/kicad.md`); the app talks to the engine over JSON-RPC
 (`docs/rpc.md`). Design: `docs/superpowers/specs/2026-12-12-em-solver-design.md`.
 
 ## Install
@@ -145,6 +145,29 @@ It is not a CI job: it needs `cargo install tauri-driver` (minutes on a cold cac
 build, and it has only been run on a developer machine. `DESKTOP_VERBOSE=1` echoes the driver output and `DESKTOP_KEEP=1`
 keeps the temp copy and the request log.
 
+## KiCad plugin
+
+CopperEM links to a running KiCad 10 PCB Editor (Windows and Linux; macOS is not supported yet): install the add-on with
+Tools > Install KiCad plugin…, restart KiCad, turn on Preferences > Plugins > Enable KiCad API, and press **Open in
+CopperEM** on KiCad's toolbar. Cross-probing, Solve live board (`LIVE` / `STALE`), Select in KiCad, Refill zones in
+KiCad and markers on User.Comments are described for users in [`docs/kicad.md`](docs/kicad.md), with the safety rules
+and troubleshooting. The link process (`emsolver link`) and its methods are in
+[`docs/rpc.md`](docs/rpc.md#link-process).
+
+The tests against a real KiCad 10.0.9 run it in Docker (`tools/kicad-rig/`, pinned image `kicad/kicad:10.0.9`) on an Xvfb
+display; without `EMSOLVER_KICAD_RIG=1` they are skipped. They need Docker, Xvfb, xdotool and ImageMagick, and the
+launcher built for musl (it runs inside the KiCad image whatever the host's glibc):
+
+```bash
+rustup target add x86_64-unknown-linux-musl
+cargo build --release --target x86_64-unknown-linux-musl --manifest-path app/kicad-launcher/Cargo.toml --bin copperem-kicad
+EMSOLVER_KICAD_RIG=1 .venv/bin/python -m pytest -m kicad -v          # link, refill, markers, the toolbar button
+EMSOLVER_KICAD_RIG=1 npm --prefix app run e2e -- kicad.spec.ts       # the app against KiCad: cross-probe, LIVE/STALE, refill
+```
+
+The CI job `kicad` runs the pytest part. On a failure, screenshots and KiCad's log (uuids masked, never the API token)
+are in the job's `kicad-rig` artifact, from `app/test-results/kicad-rig/` (or `KICAD_RIG_ARTIFACTS`) locally.
+
 ## Project file
 
 TOML, paths relative to the file. See `examples/demo/demo.project.toml` for every field.
@@ -169,7 +192,7 @@ sinks = [ { ref = "U1", current_a = 9.0 }, { ref = "U5", current_a = 2.5 } ]
 
 | Part | Model |
 |---|---|
-| KiCad import | `.kicad_pcb` from KiCad 6 to 10 (net numbers or KiCad 10 net names), stackup with sub-layers, rotated and flipped footprints (checked against KiCad's own pcbnew), arcs, zone fills. Warns when zones need refilling. |
+| KiCad import | `.kicad_pcb` from KiCad 6 to 10 (net numbers or KiCad 10 net names), stackup with sub-layers, rotated and flipped footprints (checked against KiCad's own pcbnew), arcs, zone fills. Warns when a stored fill is missing or detectably stale (it overlaps another net's copper, reaches past its outline or lies in a keepout); a fill stale only from a larger clearance is not detected, so refill zones in KiCad before sign-off. |
 | DC IR drop | Copper rasterised per layer (exact area coverage and copper length on every cell face), cut-cell conductance network (link conductance from the copper on the shared face, so tracks at any angle carry their exact resistance), vias and plated holes as barrel resistances, pads as equipotential contacts, copper resistivity at the given temperature. Solved at h and h/2 (h/4 if needed): converged when the worst drop changes < 2 %. Band for ±10 % copper thickness. |
 | Net classes | Rules: switch node of a regulator, power, RF, high-speed, analog, low-speed. Every rule result is unconfirmed until accepted. |
 | PDN Z(f) | Decap banks (auto-detected, grouped by value and package) + VRM R/L + plane capacitance, in series with the plane pair's cavity modes (dielectric and conductor loss). Tolerance envelope over ESL, DC-bias derating and εr corners. 80 points per decade, plus points around every peak of \|Z\| and of the envelope until the step there is 0.01 % in frequency, so high-Q anti-resonances are not missed. |
@@ -210,7 +233,7 @@ over the target.
   values. Confirmation is per field: a `[[rail.decap]]` override confirms only the fields it gives,
   and a group counts as confirmed when C, ESR, ESL and derating all come from confirmed sources.
 * A result is "validated" only when no `unvalidated` warning applies: default stackup (none in the
-  file), unfilled zones on a solved net, cell cap, mesh not converged, padstack / backdrill /
+  file), unfilled or stale zone fills on a solved net, cell cap, mesh not converged, padstack / backdrill /
   custom-pad approximations, no plane cavity model, unconfirmed models.
 
 ## Licence

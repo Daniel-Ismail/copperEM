@@ -1,7 +1,7 @@
-"""JSON-RPC 2.0 over stdio, one JSON object per line. Used by the desktop app and the KiCad bridge.
+"""The engine's JSON-RPC 2.0 server over stdio (`emsolver serve`), one JSON object per line, for the desktop app.
 
-Requests run on worker threads so a long DC job never blocks the reader; responses and
-notifications are written under one lock. Units on the wire: mm for geometry, SI elsewhere,
+The transport (jsonrpc.Endpoint) runs requests on worker threads so a long DC job never blocks the reader;
+responses and notifications are written under one lock. Units on the wire: mm for geometry, SI elsewhere,
 except drop maps (mV) and current density (A/mm), which are what the UI displays.
 Method reference: docs/rpc.md.
 """
@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import base64
 import itertools
-import json
+from dataclasses import replace
 import math
 import os
 import threading
@@ -31,13 +31,15 @@ from shapely.ops import unary_union
 from . import __version__
 from .classify import classify
 from .dc import DcSetupError
-from .findings import (RAIL_RETURN, band_note, budget_mode, budget_passed, dc_findings, gnd_combined_findings, load_totals,
-                       pdn_findings, segment_limits_a)
+from .findings import (RAIL_RETURN, Finding, band_note, budget_mode, budget_passed, dc_findings, gnd_combined_findings,
+                       load_totals, pdn_findings, segment_limits_a)
 from .arcs import arc_points
 from .geometry import layer_copper, pad_polygon
 from .io.kicad import KicadFormatError, load_kicad_pcb
+from .jsonrpc import INTERNAL, INVALID_PARAMS, Endpoint, RpcError, need as _need
 from .model import Board, Pad
-from .notes import UNVALIDATED, Note, note_dict, severity_of
+from .stackup_compare import compare_stackup
+from .notes import UNVALIDATED, Note, concerns, note_dict, severity_of
 from .pdn import run_pdn
 from .pdn.decap_detect import mount_dicts
 from .pdn.mounting import mount_l_validated
@@ -52,11 +54,6 @@ from .dc.run import DcResult, run_dc
 from .pdn import Decap
 from .pdn.run import PdnResult
 
-INVALID_REQUEST = -32600
-INVALID_PARAMS = -32602
-METHOD_NOT_FOUND = -32601
-PARSE_ERROR = -32700
-INTERNAL = -32603
 SETUP_ERROR = 1001
 FILE_ERROR = 1002
 RESULT_GONE = 1004
@@ -66,13 +63,6 @@ KEEP_RESULTS = 2  # completed DC jobs kept, most recently finished or fetched; r
 RETURN_SNAPS = 6  # kept GND returns per open board (least recently used rail dropped; tens of MB each)
 KEEP_TRANSIENT = 2  # finished, never-fetched transient DC jobs kept (oldest dropped)
 PLANEMAP_N, PLANEMAP_N_MAX = 96, 1024  # pdn.planemap cells across the plane's longer side: default, largest
-
-
-class RpcError(Exception):
-    def __init__(self, code: int, message: str):
-        super().__init__(message)
-        self.code = code
-        self.message = message
 
 
 def _json_default(o):
@@ -86,15 +76,6 @@ def _json_default(o):
 
 def _b64(a: np.ndarray) -> str:
     return base64.b64encode(np.ascontiguousarray(a, dtype=np.float32).tobytes()).decode("ascii")
-
-
-def _need(params: dict, key: str, typ=str):
-    if key not in params:
-        raise RpcError(INVALID_PARAMS, f"missing parameter '{key}'")
-    v = params[key]
-    if typ is not None and not isinstance(v, typ):
-        raise RpcError(INVALID_PARAMS, f"parameter '{key}' has the wrong type")
-    return v
 
 
 def _ring_mm(pts) -> list[list[float]]:
@@ -126,7 +107,7 @@ def _footprints_mm(b: Board) -> list[dict]:
         else:
             bbox = [ax - 0.5, ay - 0.5, ax + 0.5, ay + 0.5]
         out.append({"ref": f.ref, "value": f.value, "lib_id": f.lib_id, "layer": f.layer,
-                    "at_mm": [ax, ay], "angle_deg": f.angle_deg, "bbox_mm": bbox})
+                    "at_mm": [ax, ay], "angle_deg": f.angle_deg, "bbox_mm": bbox, "uuid": f.uuid})
     return out
 
 
@@ -179,6 +160,7 @@ class _DcJob:
     budget_mode: str  # "rail" | "rail+return"
     load_total_v: dict[str, float] | None  # rail drop + own GND rise per load (switch on, return solved)
     passed: bool | None  # the budget check of budget_mode
+    rail_notes: list[dict]  # the board's unvalidated input notes that count against this rail (_rail_notes)
 
 
 @dataclass
@@ -193,10 +175,9 @@ class _ReturnSnap:
     return_error: str | None
 
 
-class Server:
+class Server(Endpoint):
     def __init__(self, out: TextIO):
-        self.out = out
-        self.lock = threading.Lock()
+        super().__init__(out, workers=4, json_default=_json_default)  # self.pool: requests
         self.boards: dict[str, Board] = {}
         self.closed: set[str] = set()  # ids dropped by board.close (a few bytes each), to tell them from typos
         self.boards_lock = threading.Lock()
@@ -211,54 +192,11 @@ class Server:
         # kept return), so a read-only comparison cannot evict the results the app holds
         self.transient: OrderedDict[str, Future] = OrderedDict()  # oldest first; KEEP_TRANSIENT finished ones
         self.jobs_lock = threading.Lock()
-        self.pool = ThreadPoolExecutor(max_workers=4)  # requests
         self.job_pool = ThreadPoolExecutor(max_workers=2)  # long solves: separate, so waits cannot starve them
         self.return_pool = ThreadPoolExecutor(max_workers=2)  # each DC job's return solve, beside its rail solve
 
-    # ---- transport ------------------------------------------------------------------
-    def send(self, obj: dict) -> None:
-        text = json.dumps(obj, allow_nan=False, default=_json_default)
-        with self.lock:
-            self.out.write(text + "\n")
-            self.out.flush()
-
-    def notify(self, method: str, params: dict) -> None:
-        self.send({"jsonrpc": "2.0", "method": method, "params": params})
-
-    def submit(self, line: str) -> None:
-        line = line.strip()
-        if not line:
-            return
-        try:
-            msg = json.loads(line)
-        except json.JSONDecodeError as e:
-            self.send({"jsonrpc": "2.0", "id": None, "error": {"code": PARSE_ERROR, "message": str(e)}})
-            return
-        if not isinstance(msg, dict):
-            self.send({"jsonrpc": "2.0", "id": None,
-                       "error": {"code": INVALID_REQUEST, "message": "a request must be a JSON object"}})
-            return
-        self.pool.submit(self._handle, msg)
-
-    def _handle(self, msg: dict) -> None:
-        rid = msg.get("id")
-        try:
-            method = msg.get("method")
-            if not isinstance(method, str):
-                raise RpcError(INVALID_REQUEST, "'method' must be a string")
-            fn = getattr(self, "m_" + method.replace(".", "_"), None)
-            if fn is None:
-                raise RpcError(METHOD_NOT_FOUND, f"unknown method {msg.get('method')!r}")
-            params = msg.get("params") or {}
-            if not isinstance(params, dict):
-                raise RpcError(INVALID_PARAMS, "params must be an object")
-            result = fn(params)
-            if rid is not None:
-                self.send({"jsonrpc": "2.0", "id": rid, "result": result})
-        except Exception as e:  # noqa: BLE001 - every failure must become an error response
-            code, text = _classify_error(e)
-            if rid is not None:
-                self.send({"jsonrpc": "2.0", "id": rid, "error": {"code": code, "message": text}})
+    def classify_error(self, e: Exception) -> tuple[int, str]:
+        return _classify_error(e)
 
     # ---- helpers ----------------------------------------------------------------------
     def board(self, params: dict) -> Board:
@@ -287,7 +225,10 @@ class Server:
         return {"version": __version__}
 
     def m_board_open(self, params: dict) -> dict:
-        return self._open_board(_need(params, "path"))
+        live = params.get("live", False)
+        if not isinstance(live, bool):
+            raise RpcError(INVALID_PARAMS, "live must be a boolean")
+        return self._open_board(_need(params, "path"), live)
 
     def m_board_close(self, params: dict) -> dict:
         """Drops a parsed board (the app closes the one it replaced once the new one is loaded)."""
@@ -318,13 +259,19 @@ class Server:
                            params.get("view3d"))
         return {"path": str(path), "sha256": sha}
 
-    def _open_board(self, path: str) -> dict:
+    def _open_board(self, path: str, live: bool = False) -> dict:
+        """Parses and keeps a board. A compressed board (`.zst`, as `.kicad_pcb.zst`) is always live, whatever `live`
+        says and whichever call opens it: snapshots of KiCad's board are the only compressed boards this tool writes,
+        and a snapshot is never signed off."""
+        live = live or _is_snapshot(path)
         b = load_kicad_pcb(path)
-        bid = b.sha256[:12]
+        if live:
+            b = replace(b, live=True)
+        bid = ("live-" if live else "") + b.sha256[:12]
         with self.boards_lock:
             self.boards[bid] = b
             self.closed.discard(bid)
-        return {"board_id": bid, "layers": [c.name for c in b.stackup.copper], "nets": b.nets,
+        return {"board_id": bid, "live": live, "sha256": b.sha256, "layers": [c.name for c in b.stackup.copper], "nets": b.nets,
                 "warnings": [note_dict(w) for w in b.warnings], "outline_mm": [[x * MM, y * MM] for x, y in b.outline],
                 "stackup": [{"name": c.name, "thickness_mm": c.thickness * MM} for c in b.stackup.copper],
                 "footprints": _footprints_mm(b)}
@@ -337,21 +284,34 @@ class Server:
         nets = _rings_mm(layer_copper(b, layer))
         return {"layer": layer, "nets": nets,
                 "tracks": [{"net": t.net, "start": [t.start[0] * MM, t.start[1] * MM],
-                            "end": [t.end[0] * MM, t.end[1] * MM], "width": t.width * MM}
+                            "end": [t.end[0] * MM, t.end[1] * MM], "width": t.width * MM, "uuid": t.uuid}
                            for t in b.tracks if t.layer == layer],
                 "vias": [{"net": v.net, "at": [v.center[0] * MM, v.center[1] * MM], "d": v.diameter * MM,
-                          "drill": v.drill * MM, "layers": list(v.layers)} for v in b.vias],
-                "pads": [{"ref": p.ref, "number": p.number, "net": p.net, "poly": ring}
+                          "drill": v.drill * MM, "layers": list(v.layers), "uuid": v.uuid} for v in b.vias],
+                "pads": [{"ref": p.ref, "number": p.number, "net": p.net, "poly": ring, "uuid": p.uuid}
                          for p in b.pads if layer in p.layers for ring in _pad_rings_mm(p)],
                 "zones": [{"net": z.net, "rings": [_ring_mm(r) for r in z.filled]}
                           for z in b.zones if z.layer == layer],
                 "arcs": [{"net": a.net, "points": [[x * MM, y * MM] for x, y in arc_points(a.start, a.mid, a.end, max_err=1e-6)],
-                          "width": a.width * MM}
+                          "width": a.width * MM, "uuid": a.uuid}
                          for a in b.arcs if a.layer == layer]}
+
+    def m_board_compare_stackup(self, params: dict) -> dict:
+        b = self.board(params)
+        layers = _need(params, "stackup", list)
+        try:
+            diffs = compare_stackup(b, layers)
+        except ValueError as e:
+            raise RpcError(INVALID_PARAMS, f"stackup: {e}") from None
+        return {"same": not diffs, "differences": diffs}
 
     def m_nets_classify(self, params: dict) -> list[dict]:
         b = self.board(params)
-        res = classify(b, params.get("overrides") or {})
+        netclasses = params.get("netclasses") or {}
+        if not isinstance(netclasses, dict) or not all(isinstance(k, str) and isinstance(v, str)
+                                                       for k, v in netclasses.items()):
+            raise RpcError(INVALID_PARAMS, "netclasses must be an object of net name to class name")
+        res = classify(b, params.get("overrides") or {}, netclasses)
         return [{"net": c.net, "cls": c.cls, "rule": c.rule, "reason": c.reason, "confirmed": c.confirmed}
                 for c in res.values()]
 
@@ -363,6 +323,7 @@ class Server:
             raise RpcError(INVALID_PARAMS, "parameter 'transient' must be a boolean")
         job_id = uuid.uuid4().hex[:12]
         board_id, seq = params["board_id"], next(self.seq)
+        rail_notes = _rail_notes(b, spec)
 
         def work():
             def progress(phase):
@@ -394,7 +355,7 @@ class Server:
             limits = _limits(b, r.solution.vias, notes)
             ret_limits = _limits(b, ret.dc.solution.vias, ret_notes, f"{ret.net} return: ") if ret else []
             try:
-                findings = [f.to_dict() for f in dc_findings(b, spec, r, ret)]
+                findings = [_with_items(b, f) for f in dc_findings(b, spec, r, ret)]
             except Exception as e:
                 findings = []
                 notes.append(_findings_unavailable(e))
@@ -405,7 +366,7 @@ class Server:
                 self._keep_return(board_id, _ReturnSnap(job_id, seq, spec.settings(), compact(ret) if ret else None,
                                                         return_error))
             return _DcJob(r, findings, limits, list(dict.fromkeys(notes)), ret, return_error, ret_limits, ret_notes,
-                          mode, totals, budget_passed(r, mode, totals))
+                          mode, totals, budget_passed(r, mode, totals), rail_notes)
 
         fut = self.job_pool.submit(work)
         if transient:
@@ -573,8 +534,8 @@ class Server:
         comb = combine_returns({p.settings["net"]: p.ret for p in picked}, b)
         budgets = [{"rail": p.settings["net"], "budget_v": p.settings["voltage"] * p.settings["budget_pct"] / 100,
                     "loads": list(p.ret.load_rise_v)} for p in picked]
-        findings = [f.to_dict() for f in gnd_combined_findings(b, picked[0].ret.net, budgets, comb.load_rise_v,
-                                                               comb.included, skipped)]
+        findings = [_with_items(b, f) for f in gnd_combined_findings(b, picked[0].ret.net, budgets, comb.load_rise_v,
+                                                                 comb.included, skipped)]
         return {"included": comb.included, "skipped": skipped, "load_rise_v": comb.load_rise_v, "grid": _grid(comb),
                 "j_a_per_mm": [_b64(j * 1e-3) for j in comb.j],
                 "rise_mv": [_b64(r * 1e3) for r in comb.rise], "ref_part": comb.ref_part,
@@ -593,12 +554,12 @@ class Server:
         spec = self.spec(b, params)
         r, decaps = self._pdn(b, spec)
         try:
-            findings, notes = [f.to_dict() for f in pdn_findings(spec, r)], []
+            findings, notes = [_with_items(b, f) for f in pdn_findings(spec, r)], []
         except Exception as e:  # keep the completed sweep
             findings, notes = [], [_findings_unavailable(e)]
         return {"f": r.f.tolist(), "z": r.z.tolist(), "z_lo": r.z_lo.tolist(), "z_hi": r.z_hi.tolist(),
                 "z_target": r.z_target, "f_max": r.f_max, "markers": r.markers, "unconfirmed": r.unconfirmed,
-                "warnings": [note_dict(w) for w in r.warnings] + [note_dict(w) for w in notes],
+                "warnings": _rail_notes(b, spec) + [note_dict(w) for w in r.warnings] + [note_dict(w) for w in notes],
                 "decaps": [{"name": d.name, "n": d.n, "c": d.c, "esr": d.esr, "esl": d.esl, "derate": d.derate,
                             "source": d.source, "confirmed": d.confirmed, "unconfirmed_fields": list(d.unconfirmed_fields),
                             "refs": list(d.refs), "esl_body": d.esl_body, "mounts": list(d.mounts)} for d in decaps],
@@ -676,6 +637,7 @@ class Server:
         if mounts is None:  # switch off: the loops are still computed for display, none used by the PDN (ruling P3)
             mounts = mount_dicts(b, spec.net, spec.ref_net, decaps)
         scene = view3d.build_scene(b, spec, dc, ret, mounts, region)
+        scene["findings"] = [_add_items(b, f) for f in scene["findings"]]  # KiCad uuids, as dc.result's findings
         scene["dc_status"] = status
         scene["stale_keys"] = {"dc_job_id": job_id}
         n, cap = view3d.encoded_size(scene), view3d.SCENE_CAP_BYTES
@@ -725,7 +687,7 @@ def _grid(s) -> dict:
 
 def _vias(vias, limits) -> list[dict]:
     return [{"name": v.name, "at_mm": [v.x * MM, v.y * MM], "net": v.net, "from_layer": v.from_layer,
-             "to_layer": v.to_layer, "current_a": v.current, "connected": v.connected, "limit_a": lim}
+             "to_layer": v.to_layer, "current_a": v.current, "connected": v.connected, "limit_a": lim, "uuid": v.uuid}
             for v, lim in zip(vias, limits)]
 
 
@@ -739,8 +701,9 @@ def _return(ret: ReturnResult, limits: list[float | None], notes: list[Note]) ->
 
 
 def _job_warnings(job: _DcJob) -> list[dict]:
-    """dc.result's top-level warnings: the rail solve's, the job's notes, and the return's unvalidated ones."""
-    return ([note_dict(w) for w in job.dc.warnings] + [note_dict(w) for w in job.notes]
+    """dc.result's top-level warnings: the board's input notes that count against the rail (_rail_notes), the rail
+    solve's, the job's notes, and the return's unvalidated ones."""
+    return (job.rail_notes + [note_dict(w) for w in job.dc.warnings] + [note_dict(w) for w in job.notes]
             + [note_dict(w) for w in _return_unvalidated(job)])
 
 
@@ -778,6 +741,38 @@ def _limits(b: Board, vias, notes: list[Note], prefix: str = "") -> list[float |
         n = _findings_unavailable(e)
         notes.append(Note(prefix + str(n), severity_of(n)))
         return [None] * len(vias)
+
+
+def _is_snapshot(path: str) -> bool:
+    """A compressed board: the loader reads any `.zst` as zstd board text, and only snapshots are written that way."""
+    return Path(path).name.lower().endswith(".zst")
+
+
+def _rail_notes(b: Board, spec: RailSpec) -> list[dict]:
+    """The board's unvalidated input notes that count against this rail (a stale or missing fill of its net or its
+    ref_net, or a note with no net), in wire form with layer and at_mm: the report's rule (results.validation_status),
+    so the app's status and tags read the same verdict as the report."""
+    return [note_dict(w, where=True) for w in b.warnings if concerns(w, {spec.net, spec.ref_net} - {""})]
+
+
+def _with_items(b: Board, f: Finding) -> dict:
+    """The finding's wire form plus `items`: KiCad uuids of its parts' footprints and of its vias (for a pad
+    barrel every plated pad of that ref and number); empty uuids are skipped, no repeats, parts first."""
+    return _add_items(b, f.to_dict())
+
+
+def _add_items(b: Board, d: dict) -> dict:
+    """`items` (see _with_items) added to a finding already in wire form (`parts`, `vias`); returns `d`."""
+    fps = {fp.ref: fp.uuid for fp in b.footprints}
+    items = [fps.get(ref, "") for ref in d["parts"]]
+    for name in d["vias"]:
+        if name.startswith("via "):
+            items.append(b.vias[int(name[4:])].uuid)
+        elif name.startswith("pad "):
+            ref, _, number = name[4:].rpartition(".")
+            items += [p.uuid for p in b.pads if p.ref == ref and p.number == number and p.drill > 0]
+    d["items"] = list(dict.fromkeys(u for u in items if u))
+    return d
 
 
 def _findings_unavailable(e: Exception) -> Note:

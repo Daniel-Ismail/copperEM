@@ -257,3 +257,33 @@ def test_report_shows_body_and_mount_l_with_the_switch_on(demo_board, demo_spec,
     assert eng(g.esl_body, "H") in html and eng(g.mounts[0], "H") in html
     off = render_report(demo_board, "demo", demo_spec, demo_dc, demo_pdn, NOW)
     assert "body ESL" not in off and "Computed mounting L" not in off
+
+
+def test_live_pass_is_not_signed_off(demo_board, demo_dc, demo_pdn):
+    _, dc, pdn = _clean(demo_board, demo_dc, demo_pdn)
+    assert verdict([], dc, pdn, "validated", class_confirmed=True)[0] == "PASS"
+    w, why = verdict([], dc, pdn, "validated", class_confirmed=True, live=True)
+    assert w == "NOT SIGNED OFF" and "Checks pass, but solved live from KiCad (board not saved)" in why
+    w, why = verdict([], dc, pdn, "validated", class_confirmed=False, live=True)
+    assert w == "NOT SIGNED OFF" and why.count("solved live from KiCad (board not saved)") == 1
+    assert "net class not confirmed" in why
+
+
+def test_live_fail_stays_fail(demo_board, demo_dc, demo_pdn):
+    _, dc, pdn = _clean(demo_board, demo_dc, demo_pdn)
+    assert verdict([], replace(dc, passed=False), pdn, "validated", class_confirmed=True, live=True)[0] == "FAIL"
+
+
+def test_report_names_live_source(demo_board, demo_spec, demo_dc, demo_pdn, monkeypatch):
+    import emsolver.report as rep
+    board, dc, pdn = _clean(demo_board, demo_dc, demo_pdn)
+    monkeypatch.setattr(rep, "dc_findings", lambda *a: [])
+    monkeypatch.setattr(rep, "pdn_findings", lambda *a: [])
+    monkeypatch.setattr(rep, "validation_status", lambda *a: "validated")
+    ov = {demo_spec.net: "power"}
+    html = render_report(board, "demo", demo_spec, dc, pdn, NOW, ov)
+    assert "KiCad board file" in html and "LIVE from KiCad" not in html and '<div class="word">PASS</div>' in html
+    live = replace(board, live=True, source_path="/tmp/abc123.kicad_pcb.zst")
+    html = render_report(live, "demo", demo_spec, dc, pdn, NOW, ov)
+    assert "LIVE from KiCad (unsaved edits possible), snapshot abc123.kicad_pcb.zst" in html
+    assert '<div class="word">NOT SIGNED OFF</div>' in html and "solved live from KiCad (board not saved)" in html

@@ -5,10 +5,17 @@ const open = vi.fn(async (_o?: unknown): Promise<unknown> => null)
 const save = vi.fn(async (_o?: unknown): Promise<unknown> => null)
 const listeners = new Map<string, Set<(e?: unknown) => void>>()
 const unlisten = vi.fn()
-vi.mock('@tauri-apps/api/core', () => ({ invoke: (c: string, a?: unknown) => invoke(c, a) }))
+const order: string[] = []
+const { channels, FakeChannel } = vi.hoisted(() => {
+  const channels: { onmessage: (m: unknown) => void }[] = []
+  class FakeChannel { onmessage: (m: unknown) => void; constructor(cb: (m: unknown) => void) { this.onmessage = cb; channels.push(this) } }
+  return { channels, FakeChannel }
+})
+vi.mock('@tauri-apps/api/core', () => ({ invoke: (c: string, a?: unknown) => invoke(c, a), Channel: FakeChannel }))
 vi.mock('@tauri-apps/plugin-dialog', () => ({ open: (o?: unknown) => open(o), save: (o?: unknown) => save(o) }))
 vi.mock('@tauri-apps/api/event', () => ({
   listen: async (name: string, cb: (e?: unknown) => void) => {
+    order.push(`listen:${name}`)
     if (!listeners.has(name)) listeners.set(name, new Set())
     listeners.get(name)!.add(cb)
     return () => { unlisten(name); listeners.get(name)!.delete(cb) }
@@ -21,7 +28,7 @@ const emitChanged = () => { for (const cb of [...(listeners.get('board://changed
 import { browserPlatform, tauriPlatform } from './platform'
 import { answerPath, currentPathRequest } from './pathPrompt'
 
-beforeEach(() => { vi.useFakeTimers(); invoke.mockReset(); invoke.mockImplementation(async () => undefined); open.mockClear(); save.mockClear(); unlisten.mockClear(); listeners.clear() })
+beforeEach(() => { order.length = 0; channels.length = 0; vi.useFakeTimers(); invoke.mockReset(); invoke.mockImplementation(async () => undefined); open.mockClear(); save.mockClear(); unlisten.mockClear(); listeners.clear() })
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals() })
 
 test('browserPlatform reads ?project=', async () => {
@@ -195,4 +202,62 @@ test('browser savePng downloads the image under its name', async () => {
   expect(await browserPlatform.savePng!(new Blob([], { type: 'image/png' }), 'VDD-3d.png')).toBe('VDD-3d.png')
   expect(clicks).toEqual(['VDD-3d.png'])
   click.mockRestore()
+})
+
+// ---- KiCad hand-off (Task 11) ---------------------------------------------------------------------------------------
+test('tauri hand-off: the listener is attached before the one take, and each hand-off is delivered', async () => {
+  vi.useRealTimers()
+  invoke.mockImplementation(async (c: string) => { order.push(`invoke:${c}`); return c === 'kicad_handoff_take' ? { socket: 'ipc:///tmp/k.sock' } : undefined })
+  const got: string[] = []
+  const off = tauriPlatform.kicad!.onHandoff(s => got.push(s))
+  await new Promise(r => setTimeout(r, 10))
+  expect(listeners.get('kicad://handoff')?.size).toBe(1)
+  expect(order).toEqual(['listen:kicad://handoff', 'invoke:kicad_handoff_take'])
+  expect(got).toEqual(['ipc:///tmp/k.sock'])
+  for (const cb of [...listeners.get('kicad://handoff')!]) cb({ payload: { socket: 'ipc:///tmp/second.sock' } })
+  expect(got).toEqual(['ipc:///tmp/k.sock', 'ipc:///tmp/second.sock'])
+  off()
+  await new Promise(r => setTimeout(r, 10))
+  expect(unlisten).toHaveBeenCalledWith('kicad://handoff')
+})
+
+test('tauri hand-off: unsubscribing before listen resolves takes nothing, and the next subscription gets the hand-off', async () => {
+  vi.useRealTimers()
+  invoke.mockImplementation(async (c: string) => (c === 'kicad_handoff_take' ? { socket: 'ipc:///tmp/k.sock' } : undefined))
+  const first: string[] = [], second: string[] = []
+  tauriPlatform.kicad!.onHandoff(s => first.push(s))() // StrictMode: mount, unmount before the listener is attached
+  tauriPlatform.kicad!.onHandoff(s => second.push(s))
+  await new Promise(r => setTimeout(r, 10))
+  expect(invoke.mock.calls.filter(c => c[0] === 'kicad_handoff_take')).toHaveLength(1)
+  expect(first).toEqual([])
+  expect(second).toEqual(['ipc:///tmp/k.sock'])
+})
+
+test('tauri link: stderr lines of the link process reach onLog', async () => {
+  invoke.mockImplementation(async (c: string) => (c === 'link_start' ? 1 : undefined))
+  const lines: string[] = []
+  await tauriPlatform.kicad!.startLink('ipc:///tmp/k.sock', l => lines.push(l))
+  channels[0].onmessage({ kind: 'log', gen: 1, line: 'connecting to KiCad' })
+  expect(lines).toEqual(['connecting to KiCad'])
+})
+
+test('tauri hand-off: nothing waiting delivers nothing', async () => {
+  vi.useRealTimers()
+  const got: string[] = []
+  tauriPlatform.kicad!.onHandoff(s => got.push(s))
+  await new Promise(r => setTimeout(r, 10))
+  expect(got).toEqual([])
+})
+
+test('browser hand-off fires once with ?kicad= and plugin calls say desktop app only', async () => {
+  vi.useRealTimers()
+  window.history.replaceState({}, '', '/?kicad=ipc:///tmp/k.sock')
+  const got: string[] = []
+  browserPlatform.kicad!.onHandoff(s => got.push(s))
+  await new Promise(r => setTimeout(r, 5))
+  expect(got).toEqual(['ipc:///tmp/k.sock'])
+  window.history.replaceState({}, '', '/')
+  await expect(browserPlatform.kicad!.installPlugin()).rejects.toThrow('desktop app only')
+  await expect(browserPlatform.kicad!.pluginStatus()).rejects.toThrow('desktop app only')
+  await expect(browserPlatform.kicad!.removePlugin()).rejects.toThrow('desktop app only')
 })

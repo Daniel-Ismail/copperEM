@@ -114,3 +114,94 @@ test('Window > Restart engine stays enabled while a run is in progress and says 
   expect(item(busy, 'Window', /restart/i)).toMatchObject({ label: 'Stop run and restart engine' })
   expect(item(busy, 'Window', /restart/i).disabled).toBeFalsy()
 })
+
+test('Solve live board is disabled when the link is off', () => {
+  const c = cmds()
+  const analysis = (): MenuItem | undefined => {
+    const m = buildMenus(menuState(store.getState()), c, () => {}).find(x => x.label === 'Analysis')!
+    return m.items.find((i): i is MenuItem => i !== 'separator' && i.label === 'Solve live board')
+  }
+  expect(analysis()).toBeUndefined()
+  const link = (state: any) => store.setState({ link: { state, unsupported: [] } })
+  for (const st of ['connecting', 'lost', 'unsupported']) { link(st); expect(analysis()!.disabled).toBe(true) }
+  for (const st of ['linked', 'other-board']) { link(st); expect(analysis()!.disabled).toBeFalsy() }
+  store.setState({ running: 'dc' })
+  expect(analysis()!.disabled).toBe(true)
+})
+
+test('Run all, Export and Solve live are disabled while solve live is in progress', () => {
+  const c = cmds()
+  store.setState({ link: { state: 'linked', unsupported: [] }, running: 'live' })
+  const menus = buildMenus(menuState(store.getState()), c, () => {})
+  const item = (top: string, label: string) => menus.find(x => x.label === top)!.items.find((i): i is MenuItem => i !== 'separator' && i.label === label)!
+  for (const [top, label] of [['Analysis', 'Run all'], ['Analysis', 'Solve live board'], ['File', 'Export report (HTML)…']]) expect(item(top, label).disabled).toBe(true)
+})
+
+test('the unsaved prompt Save on an unsaved KiCad board writes nothing and counts as Cancel', async () => {
+  const live = { ...board, board_id: 'live-x', live: true, sha256: 'a'.repeat(64) }
+  store.setState(st => ({ project: { ...st.project!, board: live as never, boardPath: '/s/live-x.kicad_pcb.zst', liveSourcePath: undefined, dirty: true } }))
+  answers = ['save']
+  expect(await cmds().confirmClose()).toBe(false)
+  expect(client.count('project.save')).toBe(0)
+  expect(store.getState().project!.dirty).toBe(true)
+})
+
+// ---- Task 14: KiCad menu items -----------------------------------------------------------------------------------------
+describe('KiCad menu items (Task 14)', () => {
+  const tools = (m = menuState(store.getState()), install = () => {}) => buildMenus(m, cmds(), () => {}, install)
+  const toolItem = (menus: Menu[], re: RegExp) => item(menus, 'Tools', re)
+
+  test('install items disabled in the browser', async () => {
+    await store.getState().refreshPlugin() // the test platform has no KiCad support: the browser case
+    const menus = tools()
+    for (const re of [/Install KiCad plugin/, /Remove KiCad plugin/]) {
+      const it = toolItem(menus, re)
+      expect(it.hint).toBe('desktop')
+      expect(it.disabled || !it.onSelect || !!it.hint).toBe(true)
+    }
+  })
+
+  test('install items disabled in the browser from the start', () => {
+    const menus = tools() // no refreshPlugin: the platform is known synchronously
+    for (const re of [/Install KiCad plugin/, /Remove KiCad plugin/]) expect(toolItem(menus, re).hint).toBe('desktop')
+  })
+
+  test('Solve live board is disabled while a refill runs', () => {
+    const base = menuState(store.getState())
+    const solve = (m: typeof base) => item(tools(m), 'Analysis', /Solve live board/)
+    expect(solve({ ...base, linkState: 'linked', refilling: false }).disabled).toBeFalsy()
+    expect(solve({ ...base, linkState: 'linked', refilling: true }).disabled).toBe(true)
+  })
+
+  test('Remove is enabled when the installed state is unknown', () => {
+    const base = menuState(store.getState())
+    expect(toolItem(tools({ ...base, plugin: { desktop: true, installed: null } }), /Remove KiCad plugin/).disabled).toBeFalsy()
+  })
+
+  test('on the desktop Install is enabled and Remove only when something is installed', () => {
+    const base = menuState(store.getState())
+    const none = tools({ ...base, plugin: { desktop: true, installed: [] } })
+    expect(toolItem(none, /Install KiCad plugin/).hint).toBeUndefined()
+    expect(toolItem(none, /Install KiCad plugin/).disabled).toBeFalsy()
+    expect(toolItem(none, /Remove KiCad plugin/).disabled).toBe(true)
+    const some = tools({ ...base, plugin: { desktop: true, installed: ['/k/dev.copperem.kicad'] } })
+    expect(toolItem(some, /Remove KiCad plugin/).disabled).toBeFalsy()
+  })
+
+  test('Install opens the dialog through the callback', () => {
+    const open = vi.fn()
+    const base = menuState(store.getState())
+    toolItem(tools({ ...base, plugin: { desktop: true, installed: [] } }, open), /Install KiCad plugin/).onSelect!()
+    expect(open).toHaveBeenCalledTimes(1)
+  })
+
+  test('Place and Clear markers are disabled unless linked', () => {
+    const base = menuState(store.getState())
+    for (const re of [/Place markers in KiCad/, /Clear markers in KiCad/]) {
+      expect(toolItem(tools({ ...base, linkState: 'off' }), re).disabled).toBe(true)
+      expect(toolItem(tools({ ...base, linkState: 'other-board' }), re).disabled).toBe(true)
+      expect(toolItem(tools({ ...base, linkState: 'linked' }), re).disabled).toBeFalsy()
+      expect(toolItem(tools({ ...base, linkState: 'linked', running: true }), re).disabled).toBeFalsy()
+    }
+  })
+})

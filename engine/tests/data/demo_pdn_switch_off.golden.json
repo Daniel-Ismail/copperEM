@@ -1,5 +1,5 @@
 {
- "_source": "engine at commit 365c56b (main), examples/demo/demo.project.toml rail 0, via rpc pdn.run",
+ "_source": "engine at commit 615ba81 (main, PR #4 merged; recaptured at the view3d merge), examples/demo/demo.project.toml rail 0, via rpc pdn.run",
  "decaps": [
   {
    "c": 2.2e-05,
@@ -617,13 +617,19 @@
    "f_hz": 990043.5457307689,
    "fix": "Below 1 MHz the VRM loop and the bulk capacitance set |Z|, not the plane. Raise the VRM control-loop bandwidth, i.e. lower its effective output inductance (now 800 pH): the strongest lever. Then add bulk capacitance near U1, damped (with some ESR), so the peak against the VRM inductance stays low. The largest group on the board is C10 group 22uF 0603: 2 parts, 19.8 \u00b5F effective.",
    "id": "PDN-001",
+   "items": [],
    "layer": null,
    "limit": "8.50 m\u03a9",
    "net": "+0V85_CORE",
+   "parts": [
+    "C10",
+    "C11"
+   ],
    "rule": "PDN-TARGET",
    "severity": "fail",
    "title": "|Z| exceeds target from 841 kHz to 1.12 MHz",
    "value": "13.9 m\u03a9",
+   "vias": [],
    "why": "|Z| is over the 8.50 m\u03a9 target (ripple budget / load step) from 841 kHz to 1.12 MHz and peaks at 13.9 m\u03a9 at 990 kHz, so a 3 A load step produces more ripple than allowed."
   },
   {
@@ -631,13 +637,21 @@
    "f_hz": 12110283.13307309,
    "fix": "Adding more of C30 group 100nF 0201 (4 fitted, series resonance 21.5 MHz, nearest to 12.1 MHz) alone does not remove this interval without creating new violations: with each count from 1 to 100 more, part of 4.10 to 17.3 MHz stays over the 8.50 m\u03a9 target or |Z| goes over it at frequencies where it is under it now. Other levers: add capacitors of another value with their series resonance near 12.1 MHz; damp the peak with controlled-ESR capacitors (more ESR lowers an anti-resonance peak and raises the minima next to it); reduce the plane spreading between the capacitors and U1, which alone gives 5.03 m\u03a9 at 12.1 MHz (59 % of the target): a thinner dielectric between the power and reference planes (L scales with its thickness), the plane pair nearer U1's mounting surface, and more power/ground via pairs at U1. This check rests on unconfirmed esr, esl, derate values for C30 group 100nF 0201.",
    "id": "PDN-002",
+   "items": [],
    "layer": null,
    "limit": "8.50 m\u03a9",
    "net": "+0V85_CORE",
+   "parts": [
+    "C30",
+    "C31",
+    "C32",
+    "C33"
+   ],
    "rule": "PDN-TARGET",
    "severity": "fail",
    "title": "|Z| exceeds target from 4.10 to 17.3 MHz",
    "value": "88.6 m\u03a9",
+   "vias": [],
    "why": "|Z| is over the 8.50 m\u03a9 target (ripple budget / load step) from 4.10 to 17.3 MHz and peaks at 88.6 m\u03a9 at 12.1 MHz, so a 3 A load step produces more ripple than allowed."
   },
   {
@@ -645,13 +659,21 @@
    "f_hz": 100000000.0,
    "fix": "Above 50 MHz inductance sets |Z|: the 8.50 m\u03a9 target allows \u2264 13.5 pH in total at 100 MHz. Capacitor mounting inductance: the lumped network (VRM, capacitors, plane capacitance) gives 59.9 m\u03a9 (\u2248 95.2 pH); of the capacitors C30 group 100nF 0201 carries the largest share (4 \u00d7 550 pH ESL including mounting (unconfirmed), 138 pH in parallel). Lower it: place the capacitors closer to U1, use via-in-pad and shorter, wider capacitor vias, or lower-ESL packages (reverse-geometry or 3-terminal). Plane spreading between the capacitors and U1, in series: 41.8 m\u03a9 (\u2248 66.5 pH). Lower it: a thinner dielectric between the power and reference planes (L scales with its thickness), the plane pair nearer U1's mounting surface, and more power/ground via pairs at U1. Both parts are inductive and each alone is over 13.5 pH, so both must come down.",
    "id": "PDN-003",
+   "items": [],
    "layer": null,
    "limit": "8.50 m\u03a9",
    "net": "+0V85_CORE",
+   "parts": [
+    "C30",
+    "C31",
+    "C32",
+    "C33"
+   ],
    "rule": "PDN-FMAX",
    "severity": "fail",
    "title": "|Z| exceeds target at 100 MHz (top of the band)",
    "value": "102 m\u03a9",
+   "vias": [],
    "why": "At the upper edge of the band, 100 MHz, |Z| is 102 m\u03a9 against the 8.50 m\u03a9 target (over it from 20.5 MHz up). The lumped network (VRM, capacitors, plane capacitance) contributes 59.9 m\u03a9 and the plane spreading between the capacitors and U1, in series with it, 41.8 m\u03a9 (66.5 pH)."
   },
   {
@@ -659,13 +681,19 @@
    "f_hz": null,
    "fix": "Confirm esl for C10 group 22uF 0603 from the datasheet or vendor model (project decap table); the group is excluded from sign-off until then.",
    "id": "MODEL-001",
+   "items": [],
    "layer": null,
    "limit": "confirmed",
    "net": "+0V85_CORE",
+   "parts": [
+    "C10",
+    "C11"
+   ],
    "rule": "MODEL-UNCONFIRMED",
    "severity": "warn",
    "title": "C10 group 22uF 0603 model unconfirmed",
    "value": "esl",
+   "vias": [],
    "why": "C10 group 22uF 0603 (2 parts: C10, C11) uses default or assumed values for esl, so impedance near its resonance is not trustworthy."
   },
   {
@@ -673,13 +701,21 @@
    "f_hz": null,
    "fix": "Confirm esr, esl, derate for C30 group 100nF 0201 from the datasheet or vendor model (project decap table); the group is excluded from sign-off until then.",
    "id": "MODEL-002",
+   "items": [],
    "layer": null,
    "limit": "confirmed",
    "net": "+0V85_CORE",
+   "parts": [
+    "C30",
+    "C31",
+    "C32",
+    "C33"
+   ],
    "rule": "MODEL-UNCONFIRMED",
    "severity": "warn",
    "title": "C30 group 100nF 0201 model unconfirmed",
    "value": "esr, esl, derate",
+   "vias": [],
    "why": "C30 group 100nF 0201 (4 parts: C30, C31, C32, C33) uses default or assumed values for esr, esl, derate, so impedance near its resonance is not trustworthy."
   }
  ],
@@ -2983,7 +3019,15 @@
   "C10 group 22uF 0603",
   "C30 group 100nF 0201"
  ],
- "warnings": [],
+ "warnings": [
+  {
+   "code": "ZONE-UNFILLED",
+   "layer": "B.Cu",
+   "net": "GND",
+   "severity": "unvalidated",
+   "text": "zone GND/B.Cu has no fill: refill zones in KiCad (B) and save before solving"
+  }
+ ],
  "z": [
   0.000743294202964695,
   0.0007554014296470266,

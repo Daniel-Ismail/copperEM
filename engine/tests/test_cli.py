@@ -137,8 +137,8 @@ def test_selftest_reports_versions_and_passes(capsys):
     assert rc == 0 and len(out) == 1
     r = json.loads(out[0])
     assert r["ok"] is True
-    assert set(r["checks"]) == {"pyamg", "scipy", "shapely"} and all(c["ok"] for c in r["checks"].values())
-    assert set(r["versions"]) == {"python", "numpy", "scipy", "shapely", "pyamg"}
+    assert set(r["checks"]) == {"pyamg", "scipy", "shapely", "kipy", "pynng", "zstandard"} and all(c["ok"] for c in r["checks"].values())
+    assert set(r["versions"]) == {"python", "numpy", "scipy", "shapely", "pyamg", "kicad-python", "pynng", "zstandard"}
     assert all(r["versions"].values())
 
 
@@ -254,3 +254,12 @@ def test_gnd_in_budget_return_crash_keeps_the_rail_results(tmp_path, capsys, mon
     assert (tmp_path / "out" / "manifest.json").exists()
     html = next((tmp_path / "out").glob("report-*.html")).read_text(encoding="utf-8")
     assert "NOT SIGNED OFF" in html and "RuntimeError: return exploded" in html
+
+
+def test_selftest_imports_link_dependencies(capsys):
+    from emsolver import selftest
+
+    assert {"kipy", "pynng", "zstandard"} <= set(selftest.CHECKS)
+    r = selftest.run()
+    for k in ("kipy", "pynng", "zstandard"):
+        assert r["checks"][k] == {"ok": True}, r

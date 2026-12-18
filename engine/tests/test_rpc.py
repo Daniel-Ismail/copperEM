@@ -54,7 +54,7 @@ def test_open_and_classify():
         b = s.call("board.open", path=str(DEMO))
         assert "+0V85_CORE" in b["nets"] and b["layers"] == ["F.Cu", "In1.Cu", "In2.Cu", "B.Cu"]
         assert {"text": "zone GND/B.Cu has no fill: refill zones in KiCad (B) and save before solving",
-                "severity": "unvalidated", "net": "GND"} in b["warnings"]
+                "severity": "unvalidated", "net": "GND", "code": "ZONE-UNFILLED"} in b["warnings"]
         cls = {c["net"]: c["cls"] for c in s.call("nets.classify", board_id=b["board_id"])}
         assert cls["+0V85_CORE"] == "power" and cls["SW_CORE"] == "switching"
 
@@ -112,7 +112,7 @@ def test_dc_result_via_currents():
         b = s.call("board.open", path=str(DEMO))
         r = s.call("dc.result", job_id=s.call("dc.run", board_id=b["board_id"], rail=RAIL)["job_id"])
         assert r["vias"] and set(r["vias"][0]) == {"name", "at_mm", "net", "from_layer", "to_layer", "current_a",
-                                                   "connected", "limit_a"}
+                                                   "connected", "limit_a", "uuid"}
         assert r["via_current_max_a"] == pytest.approx(max(abs(v["current_a"]) for v in r["vias"] if v["connected"]))
 
 
@@ -361,7 +361,8 @@ def test_engine_keeps_one_parse_when_each_reopen_closes_the_last(tmp_path):
     assert list(s.boards) == [bid]
 
 
-FINDING_KEYS = {"id", "severity", "rule", "title", "why", "fix", "net", "layer", "at_mm", "f_hz", "value", "limit"}
+FINDING_KEYS = {"id", "severity", "rule", "title", "why", "fix", "net", "layer", "at_mm", "f_hz", "value", "limit",
+                "parts", "vias", "items"}
 
 
 def test_results_carry_findings_and_via_limits():
@@ -417,7 +418,7 @@ def test_report_export_writes_the_report(tmp_path):
         job = s.call("dc.run", board_id=b["board_id"], rail=RAIL)["job_id"]
         s.call("dc.result", job_id=job)
         r = s.call("report.export", board_id=b["board_id"], rail=RAIL, dc_job_id=job, path=str(out))
-    assert r == {"path": str(out), "verdict": "FAIL", "warn_findings": 10}
+    assert r == {"path": str(out), "verdict": "FAIL", "warn_findings": 11}
     assert "FAIL" in out.read_text(encoding="utf-8")
 
 
@@ -562,7 +563,8 @@ def test_demo_full_rail_return_error_keeps_the_rail_result():
 
 
 def test_switch_off_keeps_todays_numbers(tmp_path):
-    """Golden captured from the engine at main (365c56b) for examples/demo (see the fixture's _source)."""
+    """Golden captured from the engine at main (615ba81, recaptured when main was merged into view3d) for
+    examples/demo (see the fixture's _source)."""
     golden = json.loads(GOLDEN.read_text())
     with Server() as s:
         p = s.call("project.open", path=str(ROOT / "examples" / "demo" / "demo.project.toml"))
@@ -784,3 +786,178 @@ def test_pdn_run_with_computed_mount_l_reports_mounts():
     assert m["used_in_pdn"] and m["error"] is None and set(m["path_mm"]) == {"rail", "ret"}
     for d in r["decaps"]:
         assert d["esl_body"] > 0 and len(d["mounts"]) == d["n"] and "esl" not in d["unconfirmed_fields"]
+
+
+def test_geometry_and_dc_result_carry_uuids():
+    from emsolver.io.kicad import load_kicad_pcb
+    k10 = ROOT / "examples" / "demo-kicad10" / "demo.kicad_pcb"
+    m = load_kicad_pcb(k10)
+    with Server() as s:
+        b = s.call("board.open", path=str(k10))
+        assert {f["uuid"] for f in b["footprints"]} == {f.uuid for f in m.footprints}
+        g = s.call("board.geometry", board_id=b["board_id"], layer="F.Cu")
+        assert g["tracks"] and g["pads"]
+        assert {t["uuid"] for t in g["tracks"]} <= {t.uuid for t in m.tracks if t.layer == "F.Cu"}
+        assert {v["uuid"] for v in g["vias"]} == {v.uuid for v in m.vias}
+        assert {p["uuid"] for p in g["pads"]} <= {p.uuid for p in m.pads} and all(p["uuid"] for p in g["pads"])
+        assert all("uuid" in a for a in g["arcs"])
+        r = s.call("dc.result", job_id=s.call("dc.run", board_id=b["board_id"], rail=RAIL)["job_id"])
+        via_uuids = {v.uuid for v in m.vias}
+        pad_uuids = {p.uuid for p in m.pads}
+        for v in r["vias"]:
+            assert len(v["uuid"]) == 36
+            if v["name"].startswith("via "):
+                assert v["uuid"] == m.vias[int(v["name"][4:])].uuid
+            else:
+                assert v["uuid"] in pad_uuids and v["uuid"] not in via_uuids
+        assert any(v["name"].startswith("via ") for v in r["vias"])
+
+
+def test_live_board_id_differs_from_file_id(tmp_path):
+    import io
+    import zstandard
+    from emsolver.rpc import Server as InProcess
+    s = InProcess(io.StringIO())
+    f = s.m_board_open({"path": str(DEMO)})
+    snap = tmp_path / "abcd.kicad_pcb.zst"
+    snap.write_bytes(zstandard.ZstdCompressor().compress(DEMO.read_bytes()))
+    lv = s.m_board_open({"path": str(snap), "live": True})
+    assert f["live"] is False and lv["live"] is True and f["sha256"] == lv["sha256"] and len(f["sha256"]) == 64
+    assert f["board_id"] == f["sha256"][:12]  # unchanged for file boards
+    assert lv["board_id"] == "live-" + lv["sha256"][:12] != f["board_id"]
+    assert s.boards[lv["board_id"]].live and not s.boards[f["board_id"]].live
+    plain_live = s.m_board_open({"path": str(DEMO), "live": True})
+    assert plain_live["board_id"] == lv["board_id"]
+
+
+def test_board_open_live_must_be_boolean_and_corrupt_zst_is_a_file_error(tmp_path):
+    bad = tmp_path / "bad.kicad_pcb.zst"
+    bad.write_bytes(b"junk")
+    with Server() as s:
+        assert s.call_err("board.open", path=str(DEMO), live="yes")["code"] == -32602
+        assert s.call_err("board.open", path=str(DEMO), live=1)["code"] == -32602
+        assert s.call_err("board.open", path=str(bad))["code"] == 1002
+
+
+def test_rpc_findings_carry_uuid_items():
+    from emsolver.io.kicad import load_kicad_pcb
+    k10 = ROOT / "examples" / "demo-kicad10" / "demo.kicad_pcb"
+    m = load_kicad_pcb(k10)
+    known = {x.uuid for x in [*m.footprints, *m.vias, *m.pads]}
+    fps = {f.ref: f.uuid for f in m.footprints}
+    with Server() as s:
+        b = s.call("board.open", path=str(k10))
+        r = s.call("dc.result", job_id=s.call("dc.run", board_id=b["board_id"], rail=RAIL)["job_id"])
+        p = s.call("pdn.run", board_id=b["board_id"], rail=RAIL)
+    for f in r["findings"] + p["findings"]:
+        assert isinstance(f["parts"], list) and isinstance(f["vias"], list)
+        assert len(set(f["items"])) == len(f["items"]) and set(f["items"]) <= known
+        assert f["items"][:len(f["parts"])] == [fps[x] for x in f["parts"]]
+    drop = [f for f in r["findings"] if f["rule"] == "DC-DROP"][0]
+    assert drop["parts"] and drop["vias"] and len(drop["items"]) >= len(drop["parts"]) + 1
+    zone = [f for f in r["findings"] if f["rule"] == "ZONE-FILL"]
+    assert all(f["items"] == [] for f in zone)
+
+
+def test_with_items_resolves_pad_barrels_and_skips_missing_uuids():
+    from emsolver import rpc
+    from emsolver.findings import Finding
+    from emsolver.model import Footprint, Pad
+    from cases import board_with
+    pads = [Pad("U1", "5", "GND", ("F.Cu", "B.Cu"), "circle", (0, 0), (1e-3, 1e-3), 0.0, drill=0.3e-3, uuid="p1"),
+            Pad("U1", "5", "GND", ("F.Cu", "B.Cu"), "circle", (1e-3, 0), (1e-3, 1e-3), 0.0, drill=0.3e-3, uuid="p2"),
+            Pad("U1", "5", "GND", ("F.Cu",), "rect", (2e-3, 0), (1e-3, 1e-3), 0.0, uuid="p3"),
+            Pad("U1", "6", "GND", ("F.Cu", "B.Cu"), "circle", (3e-3, 0), (1e-3, 1e-3), 0.0, drill=0.3e-3, uuid="p4")]
+    fps = [Footprint("U1", "X", "L:X", "F.Cu", (0, 0), 0.0, uuid="f1"),
+           Footprint("U2", "X", "L:X", "F.Cu", (0, 0), 0.0)]
+    b = board_with(pads=pads, footprints=fps)
+    f = Finding("", "warn", "DC-DROP", "t", "w", "f", None, None, None, None, "", "",
+                parts=("U1", "U2", "U9"), vias=("pad U1.5", "pad U1.5", "pad U7.1"))
+    assert rpc._with_items(b, f)["items"] == ["f1", "p1", "p2"]
+
+
+def test_compare_stackup_rpc():
+    layers = [{"name": n, "type": "copper", "thickness_mm": t, "parts": []}
+              for n, t in (("F.Cu", 0.035), ("In1.Cu", 0.0175), ("In2.Cu", 0.0175), ("B.Cu", 0.035))]
+    with Server() as s:
+        b = s.call("board.open", path=str(DEMO))
+        got = s.call("board.compare_stackup", board_id=b["board_id"], stackup=layers)
+        assert got["same"] is False and got["differences"]
+        assert s.call("board.compare_stackup", board_id=b["board_id"], stackup=layers[:2])["differences"][0].startswith(
+            "copper layers differ")
+        for bad in (None, "x", [3], [{"name": "F.Cu"}], {"layers": []}):
+            e = s.call_err("board.compare_stackup", board_id=b["board_id"], stackup=bad)
+            assert e["code"] == -32602 and e["message"]
+        assert s.call_err("board.compare_stackup", board_id=b["board_id"])["code"] == -32602
+
+
+def _stale_k10(tmp_path):
+    """The KiCad 10 demo with a GND track through the +0V85_CORE fill on In2.Cu (a stale fill of the rail net); the
+    demo's own GND zone on B.Cu has no fill (ZONE-UNFILLED on the reference net)."""
+    text = (ROOT / "examples" / "demo-kicad10" / "demo.kicad_pcb").read_text()
+    seg = ('\t(segment (start 20 20) (end 25 20) (width 0.5) (layer "In2.Cu") (net "GND") '
+           '(uuid "00000000-0000-0000-0000-000000000001"))\n')
+    i = text.rstrip().rfind(")")
+    p = tmp_path / "stale.kicad_pcb"
+    p.write_text(text[:i] + seg + text[i:])
+    return p
+
+
+def test_dc_and_pdn_results_carry_the_rails_board_notes_and_not_other_nets(tmp_path):
+    """C1: a stale or missing fill of the rail net or its ref_net (or an unvalidated note with no net) is in the
+    dc.result and pdn.run warnings with its code, net, layer and at_mm, as the report counts it; other nets' notes
+    and notes below unvalidated are not."""
+    import io
+    from emsolver.notes import CAUTION, UNVALIDATED, Note
+    from emsolver.rpc import Server as InProcess
+    s = InProcess(io.StringIO())
+    bid = s.m_board_open({"path": str(_stale_k10(tmp_path))})["board_id"]
+    s.boards[bid].warnings.extend([
+        Note("zone DDR_DQ0/F.Cu overlaps GND copper by 1.00 mm²", UNVALIDATED, "DDR_DQ0", "ZONE-STALE", "F.Cu", (1.0, 2.0)),
+        Note("a board-wide input note", UNVALIDATED), Note("copper islands ignored", CAUTION)])
+    rail = {**RAIL, "ref_net": "GND"}
+    dc = s.m_dc_result({"job_id": s.m_dc_run({"board_id": bid, "rail": rail})["job_id"]})
+    pdn = s.m_pdn_run({"board_id": bid, "rail": rail})
+    for ws in (dc["warnings"], pdn["warnings"]):
+        stale = [w for w in ws if w.get("code") == "ZONE-STALE"]
+        assert len(stale) == 1, ws
+        assert stale[0]["net"] == "+0V85_CORE" and stale[0]["layer"] == "In2.Cu" and stale[0]["severity"] == "unvalidated"
+        assert 20 <= stale[0]["at_mm"][0] <= 25 and abs(stale[0]["at_mm"][1] - 20) < 0.3
+        assert stale[0]["text"].startswith("zone +0V85_CORE/In2.Cu overlaps GND copper")
+        assert [w for w in ws if w.get("code") == "ZONE-UNFILLED"] == [
+            {"text": "zone GND/B.Cu has no fill: refill zones in KiCad (B) and save before solving",
+             "severity": "unvalidated", "net": "GND", "code": "ZONE-UNFILLED", "layer": "B.Cu"}]
+        assert {"text": "a board-wide input note", "severity": "unvalidated"} in ws
+        assert not any("DDR_DQ0" in w["text"] or w["text"] == "copper islands ignored" for w in ws)
+
+
+def test_a_zst_board_is_always_live_whatever_the_flag_and_the_call(tmp_path):
+    """M2: snapshots are the only .zst boards this tool makes, so every .kicad_pcb.zst opens live (never signed off)."""
+    import io
+    import zstandard
+    from emsolver.rpc import Server as InProcess
+    snap = tmp_path / "abcd.kicad_pcb.zst"
+    snap.write_bytes(zstandard.ZstdCompressor().compress(DEMO.read_bytes()))
+    upper = tmp_path / "EFGH.KICAD_PCB.ZST"
+    upper.write_bytes(snap.read_bytes())
+    s = InProcess(io.StringIO())
+    for params in ({"path": str(snap)}, {"path": str(snap), "live": False}, {"path": str(upper)}):
+        b = s.m_board_open(params)
+        assert b["live"] is True and b["board_id"] == "live-" + b["sha256"][:12], params
+        assert s.boards[b["board_id"]].live
+    proj = tmp_path / "snap.project.toml"
+    proj.write_text('version = 1\nboard = "abcd.kicad_pcb.zst"\n')
+    pj = s.m_project_open({"path": str(proj)})
+    assert pj["board"]["live"] is True and pj["board"]["board_id"].startswith("live-")
+    assert s.boards[pj["board"]["board_id"]].live
+    assert s.m_board_open({"path": str(DEMO)})["live"] is False  # a plain file stays a file board
+
+
+
+def test_gnd_rise_finding_carries_its_load_and_items():
+    """Merge of main (PR #4): GND-RISE has the wire shape of main's findings: `parts` is the load, `items` present."""
+    with InProc() as srv:
+        on = _strips_server(srv, 0.025, 0.010, gnd_in_budget=True)
+    rise = [f for f in on["findings"] if f["rule"] == "GND-RISE"]
+    assert len(rise) == 1 and rise[0]["parts"] == ["U1"] and rise[0]["vias"] == [] and isinstance(rise[0]["items"], list)
+    assert all({"parts", "vias", "items"} <= set(f) for f in on["findings"])

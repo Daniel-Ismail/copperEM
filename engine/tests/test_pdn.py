@@ -151,8 +151,8 @@ def _esl_body_on_every_group(rail: dict) -> dict:
 
 @pytest.mark.parametrize("variant", ["as saved", "esl_body_h given"])
 def test_switch_off_pdn_bit_identical(variant):
-    """Golden captured from the engine at main (365c56b) for examples/demo (see the fixture's _source). With the
-    switch off a body-ESL override (esl_body_h) changes nothing."""
+    """Golden captured from the engine at main (615ba81, recaptured when main was merged into view3d) for
+    examples/demo (see the fixture's _source). With the switch off a body-ESL override (esl_body_h) changes nothing."""
     golden = json.loads(PDN_GOLDEN.read_text())
     assert {"share", "z_elem"} <= set(golden)
     s = rpc.Server(io.StringIO())

@@ -1,8 +1,10 @@
 import { FakeClient } from './fakeClient'
-import { boardViaIndex, createAppStore, diskReloadShown, staleResultShown, zoneAreas } from './store'
+import { boardViaIndex, createAppStore, diskReloadShown, liveCaption, staleResultShown, zoneAreas } from './store'
+import { dcTags, pdnTags } from '../nets/status'
 import { vi } from 'vitest'
 import type { Platform } from '../platform/platform'
 import { EngineError } from '../engine/rpc'
+import { FakeLink } from '../link/fakeLink'
 import type { LayerGeometry, Rail } from '../engine/types'
 import { fakeDcResult, fakeScene } from '../engine/fakeTransport'
 
@@ -177,7 +179,7 @@ test('vias are selected by index; plain selects, bus selects, clear and reopen d
 test('select3d sets the shared selection the Board tab reads: via by position (R29 index) and its net, decap part, sheet net', async () => {
   await s.getState().openProject('/p/demo.project.toml')
   const st = () => s.getState()
-  const v = (net: string, at: [number, number]) => ({ net, at, d: 0.6, drill: 0.3, layers: ['F.Cu', 'B.Cu'] as [string, string] })
+  const v = (net: string, at: [number, number]) => ({ net, at, d: 0.6, drill: 0.3, layers: ['F.Cu', 'B.Cu'] as [string, string], uuid: '' })
   const g = st().geometry
   s.setState({ geometry: { ...g, 'F.Cu': { ...g['F.Cu'], vias: [v('GND', [2, 3]), v('VDD', [8.0004, 8])] } } })
   st().select3d({ kind: 'via', name: 'via 2', net: 'VDD', at: [8, 8] })
@@ -1654,4 +1656,891 @@ describe('one-time note for a project saved before the rail switches', () => {
     s.getState().updateRail(0, { computed_mount_l: true })
     expect(s.getState().switchNote).toEqual([])
   })
+})
+
+
+// ---- KiCad link (Task 11) --------------------------------------------------------------------------------------------
+describe('KiCad link', () => {
+  const SOCK = 'ipc:///tmp/kicad/api.sock'
+  let link: FakeLink
+  let starts: string[]
+  let live: FakeLink // the newest link process started
+  let guard: ReturnType<typeof vi.fn<() => Promise<boolean>>>
+  let events: string[] // `start` / `stop` in the order the platform was asked
+  const mk = () => {
+    link = new FakeLink(); starts = []; events = []
+    const p: Platform = { ...platform, kicad: {
+      startLink: async (sock: string) => { events.push('start'); starts.push(sock); live = starts.length === 1 ? link : link.fork(); return live },
+      stopLink: async () => { events.push('stop') },
+      onHandoff: () => () => {},
+      pluginStatus: async () => ({ installed: [], targets: [] }), installPlugin: async () => ({ installed: [] }), removePlugin: async () => ({ removed: [] }),
+      snapshotDir: async () => '/tmp/snap',
+    } }
+    s = createAppStore(client.asClient(), p)
+    guard = vi.fn<() => Promise<boolean>>(async () => true)
+    s.getState().setCloseGuard(guard)
+  }
+  const boardAt = (path: string | null, name = 'x.kicad_pcb') => ({ kicad_version: '10.0.9', api_version: '10.0.8', board: { name, path, project_dir: null } })
+  const flush = () => new Promise(r => setTimeout(r, 0))
+  beforeEach(mk)
+
+  test('connect sets linked with version and board', async () => {
+    expect(s.getState().link.state).toBe('off')
+    const p = s.getState().linkConnect(SOCK)
+    expect(s.getState().link.state).toBe('connecting')
+    await p
+    expect(starts).toEqual([SOCK])
+    expect(link.sent.find(m => m.method === 'link.connect')!.params).toEqual({ socket: SOCK })
+    await s.getState().openBoard('/p/demo.kicad_pcb')
+    expect(s.getState().link).toMatchObject({ state: 'linked', kicadVersion: '10.0.9', board: { name: 'demo.kicad_pcb', path: '/p/demo.kicad_pcb' } })
+  })
+
+  test('kicad 9 shows not supported', async () => {
+    link.fail('link.connect', 2002, 'KiCad 9.0.4 found: the KiCad link needs KiCad 10.0 or later; file-based solving still works')
+    await s.getState().linkConnect(SOCK)
+    expect(s.getState().link).toMatchObject({ state: 'unsupported', kicadVersion: '9.0.4' })
+    expect(s.getState().link.error).toContain('file-based solving still works')
+  })
+
+  test('a connect failure leaves the link off with the reason, and solving unaffected', async () => {
+    link.fail('link.connect', 2001, 'KiCad not reachable')
+    await s.getState().linkConnect(SOCK)
+    expect(s.getState().link).toMatchObject({ state: 'off', error: 'KiCad not reachable' })
+    await s.getState().openBoard('/p/b.kicad_pcb')
+    expect(s.getState().project).not.toBeNull()
+  })
+
+  test('a link that cannot start leaves the link off', async () => {
+    const p: Platform = { ...platform, kicad: { ...(platform as any).kicad, startLink: async () => { throw new Error('link could not start') } } }
+    s = createAppStore(client.asClient(), p)
+    await s.getState().linkConnect(SOCK)
+    expect(s.getState().link).toMatchObject({ state: 'off', error: 'link could not start' })
+  })
+
+  test('handoff opens the KiCad board', async () => {
+    link.on('link.connect', () => boardAt('/p/demo.kicad_pcb', 'demo.kicad_pcb'))
+    await s.getState().handoff(SOCK)
+    expect(client.last('board.open').params.path).toBe('/p/demo.kicad_pcb')
+    expect(s.getState().project?.boardPath).toBe('/p/demo.kicad_pcb')
+    expect(s.getState().link.state).toBe('linked')
+  })
+
+  test('handoff of the board already open does not re-open it', async () => {
+    await s.getState().openBoard('/p/demo.kicad_pcb')
+    await s.getState().handoff(SOCK)
+    expect(client.count('board.open')).toBe(1)
+    expect(s.getState().link.state).toBe('linked')
+  })
+
+  test('handoff with unsaved changes asks first', async () => {
+    await s.getState().openProject('/p/demo.project.toml')
+    s.getState().updateRail(0, { voltage: 0.9 })
+    expect(s.getState().project!.dirty).toBe(true)
+    link.on('link.connect', () => boardAt('/q/other.kicad_pcb', 'other.kicad_pcb'))
+    guard.mockResolvedValueOnce(false)
+    await s.getState().handoff(SOCK)
+    expect(guard).toHaveBeenCalledTimes(1)
+    expect(client.count('board.open')).toBe(0)
+    expect(s.getState().project!.boardPath).toBe('/p/demo.kicad_pcb')
+    expect(s.getState().link.state).toBe('other-board')
+    guard.mockResolvedValueOnce(true)
+    await s.getState().handoff('ipc:///tmp/kicad/second.sock')
+    expect(guard).toHaveBeenCalledTimes(2)
+    expect(client.last('board.open').params.path).toBe('/q/other.kicad_pcb')
+    expect(s.getState().link.state).toBe('linked')
+  })
+
+  test('unsaved KiCad board offers Solve live', async () => {
+    link.on('link.connect', () => boardAt(null, ''))
+    await s.getState().openBoard('/p/demo.kicad_pcb')
+    await s.getState().handoff(SOCK)
+    expect(client.count('board.open')).toBe(1) // nothing opened
+    expect(s.getState().link.state).toBe('other-board')
+    expect(s.getState().log.map(l => l.text)).toContain('KiCad board is not saved yet: use Solve live board')
+  })
+
+  test('an unsaved KiCad board is another board when a file board is open', async () => {
+    link.on('link.connect', () => boardAt(null, ''))
+    await s.getState().linkConnect(SOCK)
+    expect(s.getState().link.state).toBe('linked') // no board open in the app
+    await s.getState().openBoard('/p/demo.kicad_pcb')
+    expect(s.getState().link.state).toBe('other-board')
+    await s.getState().handoff(SOCK)
+    expect(s.getState().log.map(l => l.text)).toContain('KiCad board is not saved yet: use Solve live board')
+    await flush()
+    expect(link.count('link.netclasses')).toBe(0) // nothing synced onto the file board
+  })
+
+  test('a live board of an unsaved KiCad board stays linked', async () => {
+    link.on('link.connect', () => boardAt(null, ''))
+    link.on('link.snapshot', () => ({ path: '/tmp/snap/live-aaaaaaaaaaaa.kicad_pcb.zst', sha256: 'a'.repeat(64), bytes: 1, ms: 1 }))
+    client.on('board.open', (p: any) => (p.live ? { ...board, board_id: 'live-aaaaaaaaaaaa', live: true, sha256: 'a'.repeat(64) } : board))
+    await s.getState().openBoard('/p/demo.kicad_pcb')
+    await s.getState().linkConnect(SOCK)
+    expect(s.getState().link.state).toBe('other-board')
+    await s.getState().solveLive()
+    expect(s.getState().project!.board.live).toBe(true)
+    expect(s.getState().link.state).toBe('linked')
+  })
+
+  test('other-board compares normalised paths, case-insensitive only for Windows paths', async () => {
+    link.on('link.connect', () => boardAt('C:\\Work\\Demo.kicad_pcb', 'Demo.kicad_pcb'))
+    await s.getState().openBoard('c:/work/demo.kicad_pcb')
+    await s.getState().linkConnect(SOCK)
+    expect(s.getState().link.state).toBe('linked')
+    mk()
+    link.on('link.connect', () => boardAt('/p/Demo.kicad_pcb'))
+    guard.mockResolvedValue(false)
+    await s.getState().openBoard('/p/demo.kicad_pcb')
+    await s.getState().handoff(SOCK)
+    expect(s.getState().link.state).toBe('other-board')
+  })
+
+  test('a live board of the KiCad board is not another board', async () => {
+    link.on('link.connect', () => boardAt('/p/demo.kicad_pcb', 'demo.kicad_pcb'))
+    await s.getState().openBoard('/p/snapshot.kicad_pcb')
+    s.setState(st => ({ project: { ...st.project!, board: { ...st.project!.board, board_id: 'live-abc' }, liveSourcePath: '/p/demo.kicad_pcb/' } }))
+    await s.getState().linkConnect(SOCK)
+    expect(s.getState().link.state).toBe('linked')
+    expect(client.count('board.open')).toBe(1)
+  })
+
+  test('the state follows the open board', async () => {
+    guard.mockResolvedValue(false)
+    link.on('link.connect', () => boardAt('/q/other.kicad_pcb', 'other.kicad_pcb'))
+    await s.getState().openBoard('/p/demo.kicad_pcb')
+    await s.getState().handoff(SOCK)
+    expect(s.getState().link.state).toBe('other-board')
+    await s.getState().openBoard('/q/other.kicad_pcb')
+    expect(s.getState().link.state).toBe('linked')
+  })
+
+  test('lost link leaves engine calls working', async () => {
+    await s.getState().handoff(SOCK)
+    live.notify('link.state', { state: 'lost', reason: 'KiCad not reachable' })
+    expect(s.getState().link.state).toBe('lost')
+    script(client)
+    await s.getState().openProject('/p/demo.project.toml')
+    await s.getState().runDc()
+    expect(s.getState().dc.result).toBeDefined()
+    expect(s.getState().engine.status).toBe('ready')
+    live.exit('link exited (code 1)') // the process itself dies: still lost, still solving
+    expect(s.getState().link.state).toBe('lost')
+    await s.getState().runDc()
+    expect(s.getState().dc.error).toBeUndefined()
+  })
+
+  test('link recovers from lost', async () => {
+    await s.getState().handoff(SOCK)
+    live.notify('link.state', { state: 'lost', reason: 'KiCad not reachable' })
+    expect(s.getState().link.state).toBe('lost')
+    live.notify('link.state', { state: 'linked', kicad_version: '10.0.9', board: { name: 'demo.kicad_pcb', path: '/p/demo.kicad_pcb', project_dir: '/p' } })
+    expect(s.getState().link).toMatchObject({ state: 'linked', kicadVersion: '10.0.9' })
+  })
+
+  test('a link.state board change updates the board and the other-board state', async () => {
+    await s.getState().openBoard('/p/demo.kicad_pcb')
+    await s.getState().handoff(SOCK)
+    live.notify('link.state', { state: 'linked', kicad_version: '10.0.9', board: { name: 'b.kicad_pcb', path: '/p/b.kicad_pcb', project_dir: '/p' } })
+    expect(s.getState().link).toMatchObject({ state: 'other-board', board: { name: 'b.kicad_pcb' } })
+    live.notify('link.state', { state: 'linked', kicad_version: '10.0.9', board: null })
+    expect(s.getState().link.state).toBe('linked'); expect(s.getState().link.board).toBeUndefined()
+  })
+
+  test('duplicate handoff connects once', async () => {
+    await Promise.all([s.getState().handoff(SOCK), s.getState().handoff(SOCK)])
+    await s.getState().handoff(SOCK)
+    expect(starts).toEqual([SOCK]); expect(link.count('link.connect')).toBe(1)
+    // a different socket replaces the link; the same socket after a loss restarts it
+    await s.getState().handoff('ipc:///tmp/kicad/other.sock')
+    expect(starts).toEqual([SOCK, 'ipc:///tmp/kicad/other.sock'])
+    live.notify('link.state', { state: 'lost' })
+    await s.getState().handoff('ipc:///tmp/kicad/other.sock')
+    expect(starts).toHaveLength(3)
+  })
+
+  test('same-socket handoff while other-board opens KiCad\'s board', async () => {
+    await s.getState().openBoard('/p/demo.kicad_pcb')
+    await s.getState().handoff(SOCK)
+    live.notify('link.state', { state: 'linked', kicad_version: '10.0.9', board: { name: 'b.kicad_pcb', path: '/p/b.kicad_pcb', project_dir: '/p' } })
+    expect(s.getState().link.state).toBe('other-board')
+    await s.getState().handoff(SOCK) // the same socket: no reconnect, but KiCad's board opens
+    expect(starts).toEqual([SOCK])
+    expect(client.last('board.open').params.path).toBe('/p/b.kicad_pcb')
+    expect(s.getState().link.state).toBe('linked')
+  })
+
+  test('same-socket handoff after a cancelled unsaved-changes prompt asks again', async () => {
+    await s.getState().openProject('/p/demo.project.toml')
+    s.getState().updateRail(0, { voltage: 0.9 })
+    await s.getState().handoff(SOCK)
+    live.notify('link.state', { state: 'linked', kicad_version: '10.0.9', board: { name: 'b.kicad_pcb', path: '/p/b.kicad_pcb', project_dir: '/p' } })
+    guard.mockResolvedValueOnce(false)
+    await s.getState().handoff(SOCK)
+    expect(client.count('board.open')).toBe(0)
+    await s.getState().handoff(SOCK)
+    expect(guard).toHaveBeenCalledTimes(2)
+    expect(client.last('board.open').params.path).toBe('/p/b.kicad_pcb')
+    expect(starts).toEqual([SOCK])
+  })
+
+  test('a hand-off does not stop the link before starting it', async () => {
+    await s.getState().handoff(SOCK)
+    await s.getState().handoff('ipc:///tmp/kicad/other.sock')
+    expect(events).toEqual(['start', 'start'])
+  })
+
+  test('link crash while connecting ends lost with one log line', async () => {
+    link.hang('link.connect')
+    const p = s.getState().linkConnect(SOCK)
+    await flush()
+    live.exit('link exited (code 1)')
+    await p
+    expect(s.getState().link).toMatchObject({ state: 'lost', error: 'link exited (code 1)' })
+    const lines = s.getState().log.filter(l => /link/i.test(l.text))
+    expect(lines).toHaveLength(1)
+    expect(lines[0].level).toBe('warn')
+    expect(s.getState().engine.status).toBe('ready')
+  })
+
+  test('connect timeout ends off and a later handoff connects', async () => {
+    vi.useFakeTimers()
+    try {
+      link.hang('link.connect')
+      const p = s.getState().linkConnect(SOCK)
+      await vi.advanceTimersByTimeAsync(30_000)
+      await p
+      expect(s.getState().link).toMatchObject({ state: 'off', error: 'KiCad link did not answer' })
+      expect(events).toContain('stop')
+      expect(s.getState().log.filter(l => l.text === 'KiCad link: the link did not answer within 30 s' && l.level === 'warn')).toHaveLength(1)
+      link.on('link.connect', () => boardAt('/p/demo.kicad_pcb', 'demo.kicad_pcb'))
+      await s.getState().handoff(SOCK)
+      expect(starts).toEqual([SOCK, SOCK])
+      expect(s.getState().link.state).toBe('linked')
+    } finally { vi.useRealTimers() }
+  })
+
+  test('disconnect while connecting ends off and stops the late link', async () => {
+    let release!: () => void
+    const late = new Promise<void>(r => { release = r })
+    const base = (platform as any).kicad
+    const k: Platform['kicad'] = { ...base, startLink: async (sock: string) => { events.push('start'); starts.push(sock); await late; live = link; return link }, stopLink: async () => { events.push('stop') } }
+    s = createAppStore(client.asClient(), { ...platform, kicad: k } as Platform)
+    const p = s.getState().linkConnect(SOCK)
+    await flush()
+    expect(s.getState().link.state).toBe('connecting')
+    await s.getState().linkDisconnect()
+    expect(s.getState().link.state).toBe('off')
+    release()
+    await p
+    await flush()
+    expect(s.getState().link.state).toBe('off')
+    expect(link.count('link.connect')).toBe(0)
+    expect(events.at(-1)).toBe('stop') // the process started after the disconnect is stopped
+  })
+
+  test('link stderr lines reach the solver log at info level', async () => {
+    const base = (platform as any).kicad
+    const k: Platform['kicad'] = { ...base, startLink: async (_s: string, onLog?: (l: string) => void) => { onLog?.('connecting to ipc:///x'); return link } }
+    s = createAppStore(client.asClient(), { ...platform, kicad: k } as Platform)
+    await s.getState().linkConnect(SOCK)
+    expect(s.getState().log.find(l => l.text === 'KiCad link: connecting to ipc:///x')?.level).toBe('info')
+  })
+
+  test('linkDisconnect drops the link and returns to off', async () => {
+    await s.getState().handoff(SOCK)
+    await s.getState().linkDisconnect()
+    expect(s.getState().link.state).toBe('off')
+    expect(link.count('link.disconnect')).toBe(1)
+  })
+
+  test('without a KiCad platform the link stays off', async () => {
+    s = createAppStore(client.asClient(), platform)
+    await s.getState().handoff(SOCK)
+    expect(s.getState().link.state).toBe('off')
+    void flush
+  })
+})
+
+// ---- cross-probing (Task 12) -----------------------------------------------------------------------------------------
+describe('cross-probe', () => {
+  const SOCK = 'ipc:///tmp/kicad/api.sock'
+  const U = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
+  const sleep = (ms: number) => new Promise(r => setTimeout(r, ms))
+  const sent = () => live.sent.filter(m => m.method === 'link.select')
+  let link: FakeLink
+  let live: FakeLink
+  const fpU1 = { ref: 'U1', value: '', lib_id: '', layer: 'F.Cu', at_mm: [0, 0], angle_deg: 0, bbox_mm: [0, 0, 1, 1], uuid: U(1) }
+  const fpC5 = { ...fpU1, ref: 'C5', uuid: U(2) }
+  const xboard = { ...board, footprints: [fpU1, fpC5] }
+  const via = (uuid: string) => ({ net: 'VDD', at: [1, 1], d: 0.6, drill: 0.3, layers: ['F.Cu', 'B.Cu'], uuid })
+  const xgeom = (layer: string) => ({
+    ...geom(layer), vias: [via(U(10)), { ...via(U(11)), net: 'GND' }],
+    pads: layer === 'F.Cu' ? [{ ref: 'U1', number: '1', net: 'VDD', poly: [], uuid: U(20) }] : [],
+  })
+  const kitem = (kind: string, uuid: string, o: object = {}) => ({ kind, uuid, net: '', ref: '', layer: '', ...o })
+  const st = () => s.getState()
+
+  async function setup(boardPath = '/p/demo.kicad_pcb', bd: typeof xboard = xboard) {
+    link = new FakeLink()
+    link.on('link.select', { selected: 1 })
+    link.on('link.connect', () => ({ kicad_version: '10.0.9', api_version: '10.0.8', board: { name: 'demo.kicad_pcb', path: boardPath, project_dir: null } }))
+    const p: Platform = { ...platform, kicad: {
+      startLink: async () => { live = link; return link }, stopLink: async () => {}, onHandoff: () => () => {},
+      pluginStatus: async () => ({ installed: [], targets: [] }), installPlugin: async () => ({ installed: [] }), removePlugin: async () => ({ removed: [] }),
+      snapshotDir: async () => '/tmp/snap',
+    } }
+    client.on('project.open', { path: '/p/demo.project.toml', board_path: '/p/demo.kicad_pcb', board: bd, rails: [rail], overrides: {} })
+    client.on('board.open', bd)
+    client.on('board.geometry', (q: any) => xgeom(q.layer))
+    s = createAppStore(client.asClient(), p)
+    await st().openProject('/p/demo.project.toml')
+    await st().linkConnect(SOCK)
+  }
+
+  test('selecting in the app sends the mapped selection once, zoomed', async () => {
+    await setup()
+    expect(st().link.state).toBe('linked')
+    st().select('part', 'U1')
+    await sleep(150)
+    expect(sent().map(m => m.params)).toEqual([{ uuids: [U(1)], zones: [], nets: [], zoom: true }])
+  })
+
+  test('last selection wins', async () => {
+    await setup()
+    st().select('part', 'U1'); st().select('net', 'GND'); st().select('part', 'C5')
+    await sleep(40)
+    expect(sent()).toHaveLength(0)
+    await sleep(150)
+    expect(sent().map(m => m.params)).toEqual([{ uuids: [U(2)], zones: [], nets: [], zoom: true }])
+  })
+
+  test('an empty app selection sends nothing', async () => {
+    await setup()
+    st().select('part', 'U1'); await sleep(150)
+    st().clearSelection(); await sleep(150)
+    expect(sent()).toHaveLength(1)
+  })
+
+  test('no cross-probe while another board is open', async () => {
+    await setup('/q/other.kicad_pcb')
+    expect(st().link.state).toBe('other-board')
+    st().select('part', 'U1'); await sleep(150)
+    expect(sent()).toHaveLength(0)
+    live.notify('link.selection', { items: [kitem('footprint', U(2), { ref: 'C5' })] })
+    expect(st().selection.parts).toEqual(['U1'])
+  })
+
+  test('cross-probe toggle off sends nothing', async () => {
+    await setup()
+    expect(st().crossProbe).toBe(true)
+    st().setCrossProbe(false)
+    st().select('part', 'U1'); await sleep(150)
+    expect(sent()).toHaveLength(0)
+    live.notify('link.selection', { items: [kitem('footprint', U(2), { ref: 'C5' })] })
+    expect(st().selection.parts).toEqual(['U1'])
+  })
+
+  test('a pending send is dropped when cross-probe is switched off or the link is lost', async () => {
+    await setup()
+    st().select('part', 'U1'); st().setCrossProbe(false); await sleep(150)
+    expect(sent()).toHaveLength(0)
+    st().setCrossProbe(true)
+    st().select('part', 'U1'); live.notify('link.state', { state: 'lost', reason: 'x' }); await sleep(150)
+    expect(sent()).toHaveLength(0)
+  })
+
+  test('kicad selection replaces the app selection and frames it', async () => {
+    await setup()
+    st().setIsolate(true)
+    const seq = st().zoomRequest?.seq ?? 0
+    live.notify('link.selection', { items: [kitem('pad', U(20), { net: 'VDD' }), kitem('footprint', U(2), { ref: 'C5' })] })
+    expect(st().selection).toEqual({ nets: ['VDD'], parts: ['C5'], zones: [], vias: [], isolate: true })
+    expect(st().zoomRequest).toMatchObject({ seq: seq + 1, target: { kind: 'selection' } })
+  })
+
+  test('kicad selection echo is ignored', async () => {
+    await setup()
+    st().select('part', 'U1'); await sleep(150)
+    const seq = st().zoomRequest?.seq ?? 0
+    st().select('part', 'C5', { add: true }) // the app's own selection moves on; the last sent stays U1
+    live.notify('link.selection', { items: [kitem('footprint', U(1), { ref: 'U1' })] })
+    expect(st().selection.parts).toEqual(['U1', 'C5'])
+    expect(st().zoomRequest?.seq ?? 0).toBe(seq)
+  })
+
+  test('applied kicad selection is not sent back', async () => {
+    await setup()
+    live.notify('link.selection', { items: [kitem('footprint', U(2), { ref: 'C5' })] })
+    expect(st().selection.parts).toEqual(['C5'])
+    await sleep(150)
+    expect(sent()).toHaveLength(0)
+  })
+
+  test('empty kicad selection keeps the app selection', async () => {
+    await setup()
+    st().select('part', 'U1'); await sleep(150)
+    live.notify('link.selection', { items: [] })
+    expect(st().selection.parts).toEqual(['U1'])
+    live.notify('link.selection', { items: [kitem('other', U(77))] }) // nothing the app knows: also kept
+    expect(st().selection.parts).toEqual(['U1'])
+  })
+
+  test('a select error is logged once and never thrown', async () => {
+    await setup()
+    link.fail('link.select', 2006, 'KiCad busy')
+    st().select('part', 'U1'); await sleep(150)
+    expect(st().log.filter(l => l.text.includes('KiCad busy'))).toHaveLength(1)
+    expect(st().log.find(l => l.text.includes('KiCad busy'))!.level).toBe('info')
+  })
+
+  test('a part without a footprint uuid sends nothing', async () => {
+    const nb = { ...board, footprints: [{ ...fpU1, uuid: '' }] }
+    await setup('/p/demo.kicad_pcb', nb)
+    expect(st().project?.board.footprints[0].uuid).toBe('')
+    st().select('part', 'U1'); await sleep(150)
+    expect(st().selection.parts).toEqual(['U1'])
+    expect(sent()).toHaveLength(0)
+  })
+
+  test('kicad selection after the app cleared its own is applied', async () => {
+    await setup()
+    st().select('part', 'U1'); await sleep(150)
+    expect(sent()).toHaveLength(1)
+    st().clearSelection(); await sleep(150)
+    live.notify('link.selection', { items: [kitem('footprint', U(1), { ref: 'U1' })] })
+    expect(st().selection.parts).toEqual(['U1'])
+  })
+
+  test('kicad selection after the link was lost and restored is applied', async () => {
+    await setup()
+    st().select('part', 'U1'); await sleep(150)
+    live.notify('link.state', { state: 'lost', reason: 'x' })
+    st().select('part', 'C5'); await sleep(150)
+    live.notify('link.state', { state: 'linked', kicad_version: '10.0.9', board: { name: 'demo.kicad_pcb', path: '/p/demo.kicad_pcb' } })
+    expect(st().link.state).toBe('linked')
+    live.notify('link.selection', { items: [kitem('footprint', U(1), { ref: 'U1' })] })
+    expect(st().selection.parts).toEqual(['U1'])
+  })
+
+  test('via click sends only the via, not its net', async () => {
+    await setup()
+    st().select('via', '0'); st().select('net', 'VDD', { add: true }) // what a click on the via does
+    await sleep(150)
+    expect(sent().map(m => m.params)).toEqual([{ uuids: [U(10)], zones: [], nets: [], zoom: true }])
+    expect(st().selection).toMatchObject({ vias: ['0'], nets: ['VDD'] })
+  })
+
+  test('explicit net without a selected via is still sent', async () => {
+    await setup()
+    st().select('via', '0'); st().select('net', 'VDD', { add: true })
+    st().select('net', 'GND', { add: true })
+    await sleep(150)
+    expect(sent().map(m => m.params)).toEqual([{ uuids: [U(10)], zones: [], nets: ['GND'], zoom: true }])
+  })
+
+  test('echo of a via-only send is ignored', async () => {
+    await setup()
+    st().select('via', '0'); st().select('net', 'VDD', { add: true }); await sleep(150)
+    const seq = st().zoomRequest?.seq ?? 0
+    live.notify('link.selection', { items: [kitem('via', U(10), { net: 'VDD' })] })
+    expect(st().selection).toMatchObject({ vias: ['0'], nets: ['VDD'] })
+    expect(st().zoomRequest?.seq ?? 0).toBe(seq)
+  })
+
+  test('kicad re-selection of an earlier sent via after another kicad selection is applied', async () => {
+    await setup()
+    st().select('via', '0'); await sleep(150)
+    live.notify('link.selection', { items: [kitem('footprint', U(1), { ref: 'U1' })] })
+    expect(st().selection.parts).toEqual(['U1'])
+    live.notify('link.selection', { items: [kitem('via', U(10), { net: 'VDD' })] })
+    expect(st().selection).toMatchObject({ vias: ['0'], nets: [], parts: [] })
+  })
+
+  test('a repeated select error logs once', async () => {
+    await setup()
+    link.fail('link.select', 2006, 'KiCad busy')
+    st().select('part', 'U1'); await sleep(150)
+    st().select('part', 'C5'); await sleep(150)
+    st().select('part', 'U1'); await sleep(150)
+    expect(sent()).toHaveLength(3)
+    expect(st().log.filter(l => l.text.includes('KiCad busy'))).toHaveLength(1)
+  })
+})
+
+// ---- Solve live board (Task 13) --------------------------------------------------------------------------------------
+describe('Solve live board', () => {
+  const SOCK = 'ipc:///tmp/kicad/api.sock'
+  const SHA = 'a'.repeat(64), SHA2 = 'b'.repeat(64)
+  const SNAP = '/tmp/snap/live-aaaaaaaaaaaa.kicad_pcb.zst'
+  const liveBoard = { ...board, board_id: 'live-aaaaaaaaaaaa', live: true, sha256: SHA }
+  let link: FakeLink
+  let guard: ReturnType<typeof vi.fn<() => Promise<boolean>>>
+  let snapDirs: (string | null)[]
+  let watched: string[]
+  const UNSAVED = { kicad_version: '10.0.9', api_version: '10.0.8', board: { name: '', path: null, project_dir: null } }
+  const OTHER = { kicad_version: '10.0.9', api_version: '10.0.8', board: { name: 'o.kicad_pcb', path: '/q/o.kicad_pcb', project_dir: '/q' } }
+  const mk = () => {
+    link = new FakeLink(); snapDirs = []; watched = []
+    link.on('link.snapshot', () => ({ path: SNAP, sha256: SHA, bytes: 10, ms: 1 }))
+    link.on('link.board_hash', () => ({ sha256: SHA, ms: 1, fresh: true }))
+    client.on('board.open', (p: any) => (p.live ? liveBoard : { ...board, live: false, sha256: 'f'.repeat(64) }))
+    const p: Platform = { ...platform, watchFile: async (f: string) => { watched.push(f); return () => {} }, kicad: {
+      startLink: async () => link, stopLink: async () => {}, onHandoff: () => () => {},
+      pluginStatus: async () => ({ installed: [], targets: [] }), installPlugin: async () => ({ installed: [] }), removePlugin: async () => ({ removed: [] }),
+      snapshotDir: async (pp: string | null) => { snapDirs.push(pp); return '/tmp/snap' },
+    } }
+    s = createAppStore(client.asClient(), p)
+    guard = vi.fn<() => Promise<boolean>>(async () => true)
+    s.getState().setCloseGuard(guard)
+  }
+  const linked = async () => {
+    await s.getState().openProject('/p/demo.project.toml')
+    await s.getState().handoff(SOCK) // KiCad's board is the open board: nothing re-opened
+  }
+  beforeEach(mk)
+  afterEach(() => { vi.useRealTimers() })
+
+  test('solve live passes a path, not text', async () => {
+    await linked()
+    await s.getState().solveLive()
+    expect(snapDirs).toEqual(['/p/demo.project.toml'])
+    expect(link.sent.find(m => m.method === 'link.snapshot')!.params).toEqual({ dir: '/tmp/snap' })
+    expect(client.last('board.open').params).toEqual({ path: SNAP, live: true })
+    expect(client.calls.some(c => JSON.stringify(c.params ?? '').includes('(kicad_pcb'))).toBe(false)
+    expect(client.last('dc.run').params.board_id).toBe('live-aaaaaaaaaaaa')
+    expect(client.count('pdn.run')).toBe(1)
+    const p = s.getState().project!
+    expect(p.board.live).toBe(true); expect(p.liveSourcePath).toBe('/p/demo.kicad_pcb')
+    expect(s.getState().link.state).toBe('linked')
+  })
+
+  test('rails survive the live open of the same KiCad board', async () => {
+    await linked()
+    s.getState().updateRail(0, { voltage: 0.9 })
+    await s.getState().solveLive()
+    const p = s.getState().project!
+    expect(p.rails).toHaveLength(1); expect(p.rails[0].voltage).toBe(0.9); expect(p.rails[0].net).toBe('VDD')
+    expect(client.last('dc.run').params.rail.voltage).toBe(0.9)
+    expect(p.path).toBe('/p/demo.project.toml')
+    // solving again keeps them too, and the earlier live board is closed in the engine
+    await s.getState().solveLive()
+    expect(s.getState().project!.rails[0].voltage).toBe(0.9)
+  })
+
+  test('a different KiCad board opens with a fresh rail and does not run', async () => {
+    link.on('link.connect', () => ({ kicad_version: '10.0.9', api_version: '10.0.8', board: { name: 'o.kicad_pcb', path: '/q/o.kicad_pcb', project_dir: '/q' } }))
+    await s.getState().openProject('/p/demo.project.toml')
+    guard.mockResolvedValue(false)
+    await s.getState().handoff(SOCK)
+    expect(s.getState().link.state).toBe('other-board')
+    guard.mockResolvedValue(true)
+    await s.getState().solveLive()
+    const p = s.getState().project!
+    expect(p.board.live).toBe(true); expect(p.liveSourcePath).toBe('/q/o.kicad_pcb'); expect(p.rails[0].net).toBe('')
+    expect(client.count('dc.run')).toBe(0)
+    expect(s.getState().link.state).toBe('linked')
+  })
+
+  test('an unsaved KiCad board is solved live without a source path', async () => {
+    link.on('link.connect', () => ({ kicad_version: '10.0.9', api_version: '10.0.8', board: { name: '', path: null, project_dir: null } }))
+    await s.getState().openProject('/p/demo.project.toml')
+    await s.getState().handoff(SOCK)
+    expect(s.getState().link.state).toBe('other-board') // a file board is open
+    await s.getState().solveLive()
+    expect(client.last('board.open').params.live).toBe(true)
+    expect(s.getState().project!.liveSourcePath).toBeUndefined()
+    expect(s.getState().link.state).toBe('linked') // the live board of KiCad's unsaved board
+  })
+
+  test('live results carry the LIVE badge', async () => {
+    await linked()
+    await s.getState().solveLive()
+    const st = s.getState()
+    const prov = { sha256: SHA, snapshotPath: SNAP, stale: false }
+    expect(st.dc.live).toEqual(prov); expect(st.pdn.live).toEqual(prov)
+    expect(dcTags(st.dc)).toEqual(['LIVE']); expect(pdnTags(st.pdn)).toEqual(['LIVE'])
+    expect(liveCaption(st.project!)).toContain('LIVE')
+    // other rails' results of the same live board are live too
+    s.getState().addRail(); s.getState().updateRail(1, { net: 'VDD', voltage: 1, source: { ref: 'U3' }, sinks: [{ ref: 'U1', current_a: 1 }] })
+    await s.getState().runAll()
+    expect(s.getState().dc.live).toEqual(prov)
+    await s.getState().openBoard('/p/other.kicad_pcb')
+    expect(s.getState().dc.live).toBeUndefined(); expect(dcTags(s.getState().dc)).toEqual([])
+  })
+
+  test('changed board hash marks live results STALE', async () => {
+    vi.useFakeTimers()
+    await linked()
+    await s.getState().solveLive()
+    link.on('link.board_hash', () => ({ sha256: SHA2, ms: 1, fresh: true }))
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(s.getState().dc.live).toMatchObject({ sha256: SHA, stale: true })
+    expect(s.getState().pdn.live!.stale).toBe(true)
+    expect(dcTags(s.getState().dc)).toEqual(['STALE']) // STALE replaces LIVE, and the engine's own state is not touched
+    expect(s.getState().dc.result!.converged).toBe(true)
+    expect(s.getState().staleBanner).toBe(false)
+    // permanent: the board changing back does not revive it, and the polling has stopped
+    link.on('link.board_hash', () => ({ sha256: SHA, ms: 1, fresh: true }))
+    const n = link.count('link.board_hash')
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(link.count('link.board_hash')).toBe(n)
+    expect(s.getState().dc.live!.stale).toBe(true)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  test('an unchanged hash keeps them current', async () => {
+    vi.useFakeTimers()
+    await linked()
+    await s.getState().solveLive()
+    await vi.advanceTimersByTimeAsync(6000)
+    expect(link.count('link.board_hash')).toBeGreaterThanOrEqual(3)
+    expect(s.getState().dc.live!.stale).toBe(false)
+    // a stale-cache hash (fresh: false) of another board is ignored
+    link.on('link.board_hash', () => ({ sha256: SHA2, ms: 1, fresh: false }))
+    await vi.advanceTimersByTimeAsync(4000)
+    expect(s.getState().dc.live!.stale).toBe(false)
+    // a failing hash is ignored silently
+    link.fail('link.board_hash', 2006, 'KiCad busy')
+    const logs = s.getState().log.length
+    await vi.advanceTimersByTimeAsync(4000)
+    expect(s.getState().dc.live!.stale).toBe(false); expect(s.getState().log.length).toBe(logs)
+  })
+
+  test('at most one hash request is in flight', async () => {
+    vi.useFakeTimers()
+    await linked()
+    await s.getState().solveLive()
+    let release!: () => void
+    const gate = new Promise<void>(r => { release = r })
+    link.on('link.board_hash', () => gate.then(() => ({ sha256: SHA, ms: 1, fresh: true })))
+    // FakeLink answers synchronously; hang the call to hold one request open
+    link.hang('link.board_hash')
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(link.count('link.board_hash')).toBe(1)
+    release()
+  })
+
+  test('losing the link marks live results STALE', async () => {
+    vi.useFakeTimers()
+    await linked()
+    await s.getState().solveLive()
+    link.notify('link.state', { state: 'lost', reason: 'KiCad not reachable' })
+    expect(s.getState().link.state).toBe('lost')
+    expect(s.getState().dc.live!.stale).toBe(true); expect(s.getState().pdn.live!.stale).toBe(true)
+    expect(s.getState().dc.result).toBeDefined()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  test('KiCad opening another board marks live results STALE', async () => {
+    await linked()
+    await s.getState().solveLive()
+    link.notify('link.state', { state: 'linked', kicad_version: '10.0.9', board: { name: 'b.kicad_pcb', path: '/p/b.kicad_pcb', project_dir: '/p' } })
+    expect(s.getState().link.state).toBe('other-board')
+    expect(s.getState().dc.live!.stale).toBe(true)
+  })
+
+  test('unlinking stops the polling', async () => {
+    vi.useFakeTimers()
+    await linked()
+    await s.getState().solveLive()
+    await vi.advanceTimersByTimeAsync(2000)
+    await s.getState().linkDisconnect()
+    expect(s.getState().dc.live!.stale).toBe(true)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  test('a failed snapshot leaves the open board as it was', async () => {
+    await linked()
+    await s.getState().runAll()
+    const before = s.getState()
+    link.fail('link.snapshot', 2004, 'no board open in KiCad')
+    await s.getState().solveLive()
+    const after = s.getState()
+    expect(after.project).toBe(before.project); expect(after.dc).toBe(before.dc); expect(after.pdn).toBe(before.pdn)
+    expect(client.calls.some(c => c.method === 'board.open' && c.params.live)).toBe(false)
+    expect(after.log.filter(l => l.level === 'error' && l.text.includes('no board open in KiCad'))).toHaveLength(1)
+    expect(after.running).toBeNull()
+  })
+
+  test('a failed live open leaves the open board as it was', async () => {
+    await linked()
+    const before = s.getState().project
+    client.fail('board.open', 1002, 'cannot read snapshot')
+    await s.getState().solveLive()
+    expect(s.getState().project).toBe(before)
+    expect(s.getState().log.filter(l => l.level === 'error')).toHaveLength(1)
+  })
+
+  test('same-board solve live does not prompt', async () => {
+    await linked()
+    s.getState().updateRail(0, { voltage: 0.9 }) // unsaved edits: they are kept, so there is nothing to ask
+    await s.getState().solveLive()
+    expect(guard).not.toHaveBeenCalled()
+    expect(s.getState().project!.board.live).toBe(true)
+    expect(s.getState().project!.rails[0].voltage).toBe(0.9)
+    expect(s.getState().project!.dirty).toBe(true)
+  })
+
+  test('other-board solve live prompts', async () => {
+    link.on('link.connect', () => OTHER)
+    await s.getState().openProject('/p/demo.project.toml')
+    guard.mockResolvedValue(false)
+    await s.getState().handoff(SOCK)
+    s.getState().updateRail(0, { voltage: 0.9 })
+    guard.mockClear()
+    await s.getState().solveLive() // Cancel: nothing changed
+    expect(guard).toHaveBeenCalledTimes(1)
+    expect(link.count('link.snapshot')).toBe(0)
+    expect(s.getState().project!.board.live).toBeFalsy()
+    guard.mockResolvedValue(true)
+    await s.getState().solveLive()
+    expect(guard).toHaveBeenCalledTimes(2)
+    expect(s.getState().project!.board.live).toBe(true)
+  })
+
+  test('does nothing while a run is in progress or the link is off', async () => {
+    await linked()
+    client.on('dc.result', () => new Promise(() => {}))
+    void s.getState().runDc()
+    await vi.waitFor(() => expect(s.getState().running).toBe('dc'))
+    await s.getState().solveLive()
+    expect(link.count('link.snapshot')).toBe(0)
+    mk()
+    await s.getState().openProject('/p/demo.project.toml')
+    await s.getState().solveLive()
+    expect(link.count('link.snapshot')).toBe(0)
+  })
+
+  test('Export report of a live result is allowed', async () => {
+    await linked()
+    await s.getState().solveLive()
+    await s.getState().exportReport('html')
+    expect(client.last('report.export').params).toMatchObject({ board_id: 'live-aaaaaaaaaaaa', dc_job_id: expect.any(String) })
+    expect(s.getState().log.some(l => l.level === 'error')).toBe(false)
+  })
+
+  test('saving a live board of a KiCad file keeps the KiCad board in the project', async () => {
+    await linked()
+    await s.getState().solveLive()
+    await s.getState().saveProject('/p/x.project.toml')
+    expect(client.last('project.save').params.board).toBe('/p/demo.kicad_pcb')
+  })
+
+  test('saving a project never writes a snapshot path', async () => {
+    link.on('link.connect', () => UNSAVED)
+    await s.getState().openProject('/p/demo.project.toml')
+    await s.getState().handoff(SOCK)
+    await s.getState().solveLive()
+    expect(s.getState().project!.board.live).toBe(true); expect(s.getState().project!.liveSourcePath).toBeUndefined()
+    await s.getState().saveProject('/p/x.project.toml')
+    await s.getState().saveProject()
+    expect(client.count('project.save')).toBe(0)
+    const errs = s.getState().log.filter(l => l.level === 'error')
+    expect(errs.length).toBeGreaterThan(0)
+    expect(errs.every(l => l.text === 'Save the board in KiCad first: a project cannot point at an unsaved KiCad board')).toBe(true)
+    // the guard is on the path itself, whatever the board's flags say
+    s.setState(st => ({ project: { ...st.project!, board: { ...st.project!.board, live: false }, boardPath: '/s/live-1.kicad_pcb.zst', liveSourcePath: undefined } }))
+    await s.getState().saveProject('/p/x.project.toml')
+    expect(client.count('project.save')).toBe(0)
+    for (const c of client.calls.filter(c => c.method === 'project.save')) expect(String(c.params.board)).not.toMatch(/\.zst$/)
+  })
+
+  test('run all is unavailable while solve live is in progress', async () => {
+    await linked()
+    let release!: () => void
+    const gate = new Promise<void>(r => { release = r })
+    client.on('board.open', async (p: any) => { await gate; return p.live ? liveBoard : board })
+    const solving = s.getState().solveLive()
+    await vi.waitFor(() => expect(s.getState().running).toBe('live'))
+    await s.getState().runAll()
+    await s.getState().exportReport('html')
+    await s.getState().solveLive()
+    expect(client.count('dc.run')).toBe(0); expect(client.count('report.export')).toBe(0)
+    expect(link.count('link.snapshot')).toBe(1)
+    release(); await solving
+    expect(s.getState().running).toBeNull()
+    expect(s.getState().dc.live).toMatchObject({ sha256: SHA, stale: false })
+    expect(client.count('dc.run')).toBe(1)
+    expect(dcTags(s.getState().dc)).toEqual(['LIVE'])
+  })
+
+  test('a hash answer from before a re-solve does not mark the new results stale', async () => {
+    vi.useFakeTimers()
+    await linked()
+    await s.getState().solveLive()
+    link.hang('link.board_hash')
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(link.count('link.board_hash')).toBe(1) // in flight
+    await s.getState().solveLive() // the re-solve
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(link.count('link.board_hash')).toBe(1) // at most one request in flight across the re-solve
+    const id = link.sent.find(m => m.method === 'link.board_hash')!.id
+    ;(link as any).emit({ jsonrpc: '2.0', id, result: { sha256: SHA2, ms: 1, fresh: true } })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(s.getState().dc.live!.stale).toBe(false); expect(s.getState().pdn.live!.stale).toBe(false)
+    expect(dcTags(s.getState().dc)).toEqual(['LIVE'])
+  })
+
+  test('a disk change before solve live does not re-open the snapshot as a file board', async () => {
+    await linked()
+    s.getState().markBoardChanged('disk')
+    expect(s.getState().diskChange).toBe(true)
+    await s.getState().solveLive()
+    expect(s.getState().diskChange).toBe(false)
+    await s.getState().runAll()
+    const opens = client.calls.filter(c => c.method === 'board.open')
+    expect(opens.length).toBeGreaterThan(0)
+    expect(opens.every(c => c.params.live === true && c.params.path === SNAP)).toBe(true)
+    expect(s.getState().log.some(l => /changed on disk/.test(l.text))).toBe(false)
+    expect(watched.filter(w => w.endsWith('.zst'))).toEqual([]) // a live board does not watch its snapshot
+    expect(s.getState().project!.board.live).toBe(true)
+  })
+
+  test('engine restart re-opens a live board as live', async () => {
+    await linked()
+    await s.getState().solveLive()
+    const c2 = new FakeClient(); script(c2)
+    c2.on('board.open', (p: any) => (p.live ? liveBoard : board))
+    client.close()
+    await s.getState().restartEngine(c2.asClient())
+    expect(c2.last('board.open').params).toEqual({ path: SNAP, live: true })
+    expect(s.getState().project!.board.live).toBe(true)
+    expect(s.getState().project!.liveSourcePath).toBe('/p/demo.kicad_pcb')
+  })
+
+  test('polling stops once every live result is stale for any reason', async () => {
+    vi.useFakeTimers()
+    await linked()
+    await s.getState().solveLive()
+    expect(vi.getTimerCount()).toBe(1)
+    s.getState().updateRail(0, { voltage: 0.9 }) // an edit: both results are stale (STALE shows), the live ones are not live-stale
+    expect(dcTags(s.getState().dc)).toEqual(['STALE'])
+    const n = link.count('link.board_hash')
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(link.count('link.board_hash')).toBe(n)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+})
+
+test('board warnings are logged with their codes on open', async () => {
+  const stale = { text: 'zone VDD/In2.Cu fill reaches past its outline by 3.00 mm²: the outline changed after the last fill', severity: 'unvalidated', net: 'VDD', code: 'ZONE-STALE', layer: 'In2.Cu', at_mm: [5, 5] }
+  const unfilled = { text: 'zone GND/B.Cu has no fill: refill zones in KiCad (B) and save before solving', severity: 'unvalidated', net: 'GND', code: 'ZONE-UNFILLED', layer: 'B.Cu' }
+  const outline = { text: 'no board outline on Edge.Cuts', severity: 'info' }
+  const warned = { ...board, warnings: [stale, unfilled, outline] }
+  client.on('project.open', { path: '/p/demo.project.toml', board_path: '/p/demo.kicad_pcb', board: warned, rails: [rail], overrides: {} })
+  client.on('board.open', warned)
+  const lines = () => s.getState().log.filter(l => l.text.startsWith('Board: '))
+  await s.getState().openProject('/p/demo.project.toml')
+  expect(lines().map(l => [l.level, l.text, l.severity, l.code])).toEqual([
+    ['warn', `Board: ${stale.text}`, 'unvalidated', 'ZONE-STALE'],
+    ['warn', `Board: ${unfilled.text}`, 'unvalidated', 'ZONE-UNFILLED'],
+    ['info', `Board: ${outline.text}`, 'info', undefined],
+  ])
+  const c2 = new FakeClient(); script(c2)
+  c2.on('board.open', warned); c2.on('engine.version', { version: '0.1.0' })
+  await s.getState().restart(async () => c2.asClient()) // a re-open (here after a restart) logs them again
+  expect(lines()).toHaveLength(6)
+  await s.getState().openBoard('/p/demo.kicad_pcb')
+  expect(lines()).toHaveLength(9)
 })

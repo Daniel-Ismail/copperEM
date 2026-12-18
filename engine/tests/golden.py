@@ -1,4 +1,4 @@
-"""Compare a result with a golden captured from main (365c56b) on another machine.
+"""Compare a result with a golden captured from main (see its _source) on another machine.
 
 The same code gives slightly different floats on another CPU/OS/numpy build: np.logspace differs in the
 last ulp, and the iterative DC solve (AMG-preconditioned CG) sums in a different order, which moved band_v

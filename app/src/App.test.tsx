@@ -342,3 +342,25 @@ test('the window close is guarded through the platform: it asks only while there
   fireEvent.click(within(dlg).getByRole('button', { name: 'Discard' }))
   expect(await answer).toBe(true)
 })
+
+test('the Cross-probe toggle shows only while linked or on another board, and drives the store', async () => {
+  await mount()
+  expect(screen.queryByRole('checkbox', { name: 'Cross-probe' })).toBeNull()
+  act(() => store.setState({ link: { state: 'lost', unsupported: [] } }))
+  expect(screen.queryByRole('checkbox', { name: 'Cross-probe' })).toBeNull()
+  act(() => store.setState({ link: { state: 'other-board', unsupported: [] } }))
+  const box = within(toolbar()).getByRole('checkbox', { name: 'Cross-probe' }) as HTMLInputElement
+  expect(box.checked).toBe(true)
+  fireEvent.click(box)
+  expect(store.getState().crossProbe).toBe(false)
+})
+
+test('the toolbar Solve live board is disabled while zones are being refilled, as the menu item is (M9)', async () => {
+  await mount()
+  act(() => store.setState({ link: { state: 'linked', unsupported: [] } }))
+  expect((tb('Solve live board') as HTMLButtonElement).disabled).toBe(false)
+  act(() => store.setState({ refilling: true }))
+  expect((tb('Solve live board') as HTMLButtonElement).disabled).toBe(true)
+  act(() => store.setState({ refilling: false }))
+  expect((tb('Solve live board') as HTMLButtonElement).disabled).toBe(false)
+})
