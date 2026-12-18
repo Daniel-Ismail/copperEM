@@ -433,13 +433,18 @@ def _in_pad_m(p: PadMount) -> float:
     return max(0.0, run - p.escape_m)
 
 
+def _parallel(ls: list[float]) -> float:
+    """Inductances in parallel, no mutuals (0 when any is 0)."""
+    return 0.0 if any(x == 0 for x in ls) else 1.0 / sum(1.0 / x for x in ls)
+
+
 def pad_pitch_m(g: MountGeometry) -> float:
     """Pad-centre to pad-centre distance of the part (the body length mount_inductance expects)."""
     a, b = g.rail.path_mm[0], g.ret.path_mm[0]
     return math.hypot(a[0] - b[0], a[1] - b[1]) * 1e-3
 
 
-def mount_inductance(g: MountGeometry, body_len_m: float) -> MountL:
+def mount_inductance(g: MountGeometry, body_len_m: float, closure: str = "far") -> MountL:
     """Mounting inductance of one decap: the loop from the capacitor body down to the plane pair (spec 6.4).
 
     Sum of two parts, each a closed form from PI practice (sources in FORMULA_SOURCES and in MountL.formula):
@@ -451,19 +456,25 @@ def mount_inductance(g: MountGeometry, body_len_m: float) -> MountL:
        body_len_m (pad centre to pad centre, pad_pitch_m) and each pad's run from its centre to the pad edge at the
        pad width (PadMount.pad_w_m), and each target's own escape (PadMount.escapes_m) at the escape width. The body
        is taken at pad level: the part's internal loop above the pads is its body ESL.
-    2. Via pairs (via_h): every target of both pads as a vertical branch of height h_v = pair_h_m (mounting layer
-       to the far plane, Stackup.z_between; spec 6.4 "h = via length to the far plane of the pair"), radius r =
+    2. Via pairs (via_h): every target of both pads as a vertical branch of height h_v, radius r =
        drill / 2 + plating (PadMount.targets_m), the rail and return targets in parallel with every mutual
        (_via_network): (mu0 h / pi) ln(s / r) for one pair. Same-net targets within one barrel radius of each
        other (a via stacked on a via-in-pad, a via on a plated hole) are one branch (_merge_coincident). A pad on
        the plane layer itself (no via, no hole) has no via: its branch is the pad (r = half its width).
+       closure "far" (the legacy PDN model, the default): h_v = pair_h_m, mounting layer to the far plane
+       (Stackup.z_between; spec 6.4 "h = via length to the far plane of the pair"). closure "near" (the plane
+       model, which owns the barrel inside the cavity): h_v = depth_m, mounting layer to the near plane; with
+       depth_m == 0 (the part on the near plane) there is no via segment: via_h = 0 and each side's targets are
+       their escapes in parallel. Only h_v depends on the closure.
 
     Each target's escape is in series with its own via, so the escape share of the parallel network is
     total - (network without escapes); surface_h = pads + body + that share, via_h = the network without escapes,
     total_h = surface_h + via_h. Not modelled: spreading inductance in the plane pair from the decap to the load
     (the PDN lumps every decap at one node; spec 6.4 item 3). Validated against FastHenry: mount_l_validated."""
+    if closure not in ("far", "near"):
+        raise ValueError(f"closure {closure!r} is not 'far' or 'near'")
     h_s = g.depth_m if g.depth_m > 0 else g.pair_h_m
-    h_v = g.pair_h_m
+    h_v = g.pair_h_m if closure == "far" else g.depth_m
     pads_h = 0.0
     branches = []
     for p, sign in ((g.rail, 1), (g.ret, -1)):
@@ -482,12 +493,17 @@ def mount_inductance(g: MountGeometry, body_len_m: float) -> MountL:
             branches.append((c[0] * 1e-3, c[1] * 1e-3, w_pad / 2, 0.0, sign))
     w_body = min(g.rail.pad_w_m or g.rail.escape_width_m, g.ret.pad_w_m or g.ret.escape_width_m)
     pads_h += microstrip_l_per_m(w_body, h_s) * body_len_m
-    via_h = _via_network([(*b[:3], 0.0, b[4]) for b in branches], h_v)
-    escape_h = _via_network(branches, h_v) - via_h
+    if closure == "far" or h_v > 0:
+        via_h = _via_network([(*b[:3], 0.0, b[4]) for b in branches], h_v)
+        escape_h = _via_network(branches, h_v) - via_h
+    else:  # near closure on the near plane itself: no barrel above it, no mutuals; escapes in parallel per side
+        via_h = 0.0
+        escape_h = sum(_parallel([b[3] for b in branches if b[4] == sign]) for sign in (1, -1))
     parts = {"escape length": escape_h, "via count": via_h, "depth": pads_h}
     n_rail, n_ret = (len(_merge_coincident(p.targets_m, p.escapes_m)) or 1 for p in (g.rail, g.ret))
     formula = (f"L = L'(w, h={h_s * 1e3:.3g} mm) x (body + pads + escapes) + (mu0 h/pi) ln(s/r) "
-               f"(h={h_v * 1e3:.3g} mm, {n_rail}+{n_ret} vias in parallel with mutuals); {FORMULA_SOURCES}")
+               f"(h={h_v * 1e3:.3g} mm{'' if closure == 'far' else ', closed in the near plane'}, "
+               f"{n_rail}+{n_ret} vias in parallel with mutuals); {FORMULA_SOURCES}")
     return MountL(pads_h + escape_h + via_h, pads_h + escape_h, via_h, max(parts, key=parts.get), formula)
 
 
