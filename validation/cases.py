@@ -6,7 +6,9 @@ cases test the solvers, not the KiCad importer.
 
 from __future__ import annotations
 
-from emsolver.model import Board, CopperLayer, Dielectric, Stackup
+from dataclasses import replace
+
+from emsolver.model import Board, CopperLayer, Dielectric, Footprint, Stackup
 
 
 def two_layer_stackup(t_top: float = 35e-6, t_bot: float = 35e-6, gap: float = 1.5e-3, eps_r: float = 4.5) -> Stackup:
@@ -32,7 +34,7 @@ def board_with(*, pads=(), tracks=(), arcs=(), vias=(), zones=(), footprints=(),
 
 import math  # noqa: E402
 
-from shapely.geometry import Point  # noqa: E402
+from shapely.geometry import Point, Polygon  # noqa: E402
 
 from emsolver.model import Pad, Via, Zone  # noqa: E402
 
@@ -302,3 +304,89 @@ def large_8layer_board(n_nets: int = 4000, n_tracks: int = 50_000, n_vias: int =
              Zone("+1V0", "In3.Cu", [_rect_ring(10e-3, 10e-3, size - 10e-3, size - 10e-3)])]
     return Board("<synthetic-8layer>", "1" * 64, _rect_ring(0, 0, size, size), st, nets, pads, tracks, [], vias, zones,
                  fps, [])
+
+
+# ---- plane-pair boards (PDN plane solver) ----------------------------------------------------------------------
+
+def _hole_free(geom):
+    """Rings of `geom` as fractured fill: holes are removed by cutting the polygon into slabs around each hole."""
+    from shapely.geometry import box
+
+    todo = [g for g in getattr(geom, "geoms", [geom])]
+    rings = []
+    while todo:
+        g = todo.pop()
+        if g.is_empty or g.area <= 0:
+            continue
+        if g.geom_type != "Polygon":
+            todo.extend(getattr(g, "geoms", ()))
+        elif not g.interiors:
+            rings.append(list(g.exterior.coords)[:-1])
+        else:
+            hx0, _, hx1, _ = Polygon(g.interiors[0]).bounds
+            X0, Y0, X1, Y1 = g.bounds
+            for x0, x1 in ((X0 - 1, hx0), (hx0, hx1), (hx1, X1 + 1)):
+                todo.append(g.intersection(box(x0, Y0 - 1, x1, Y1 + 1)))
+    return rings
+
+
+def plane_pair_board(*, a: float, b: float, d: float, eps_r: float = 4.3, tan_d: float = 0.02,
+                     outline: list[tuple[float, float]] | None = None, holes: list[list[tuple[float, float]]] = (),
+                     layers: int = 4, rail_layer: str = "In2.Cu", ref_layer: str = "In1.Cu",
+                     parts: list[dict] = (), vias: list[Via] = (), t_cu: float = 35e-6) -> Board:
+    """A rail (VDD) plane over a reference (GND) plane, d apart, on a 4 (F.Cu/In1/In2/B.Cu) or 6 (In1..In4) layer
+    stack. Both planes fill `outline` (default the a x b rectangle at the origin) minus `holes`. `parts` are
+    {"ref", "kind": "decap"|"load"|"vrm", "at": (x, y), "pins": [(dx, dy, net, via: bool)], "pkg"}: each pin is an
+    F.Cu pad, with a through via in the pad (zero-length escape) when `via`."""
+    names = ["F.Cu", *(f"In{k}.Cu" for k in range(1, layers - 1)), "B.Cu"]
+    copper = [CopperLayer(n, k, t_cu) for k, n in enumerate(names)]
+    lo, hi = sorted((names.index(rail_layer), names.index(ref_layer)))
+    gap = (d - t_cu * (hi - lo - 1)) / (hi - lo)
+    diels = [Dielectric(gap if lo <= k < hi else 100e-6, eps_r if lo <= k < hi else 4.3, tan_d if lo <= k < hi
+                        else 0.02) for k in range(layers - 1)]
+    shape = Polygon(outline or [(0.0, 0.0), (a, 0.0), (a, b), (0.0, b)])
+    for h in holes:
+        shape = shape.difference(Polygon(h))
+    fill = _hole_free(shape)
+    zones = [Zone("VDD", rail_layer, fill), Zone("GND", ref_layer, fill)]
+    pads, fps, all_vias = [], [], list(vias)
+    for part in parts:
+        x, y = part["at"]
+        fps.append(Footprint(part["ref"], part.get("pkg", ""), part.get("pkg", ""), "F.Cu", (x, y), 0.0))
+        for n, (dx, dy, pnet, via) in enumerate(part["pins"], 1):
+            pads.append(Pad(part["ref"], str(n), pnet, ("F.Cu",), "rect", (x + dx, y + dy), (0.5e-3, 0.5e-3), 0.0))
+            if via:
+                all_vias.append(Via(pnet, (x + dx, y + dy), 0.4e-3, 0.2e-3, ("F.Cu", "B.Cu")))
+    board = board_with(pads=pads, vias=all_vias, zones=zones, footprints=fps, nets=["VDD", "GND"],
+                       stackup=Stackup(copper, diels))
+    return replace(board, outline=[tuple(p) for p in shape.exterior.coords][:-1]) if shape.geom_type == "Polygon" \
+        else board
+
+
+def six_layer_gnd_vdd_gnd(a: float = 0.05, b: float = 0.04, d: float = 0.2e-3, eps_r: float = 4.3,
+                          stitch: list[tuple[float, float]] = ()) -> Board:
+    """GND In1, VDD In2, GND In3 (two cavities sharing the VDD plate); `stitch` are (x, y) GND through vias."""
+    board = plane_pair_board(a=a, b=b, d=d, eps_r=eps_r, layers=6)
+    fill = board.zones[0].filled
+    st = board.stackup
+    diels = list(st.dielectrics)
+    diels[1] = Dielectric(d, eps_r, 0.02)  # In1-In2 (plane_pair_board sets it; In2-In3 follows)
+    diels[2] = Dielectric(d, eps_r, 0.02)
+    zones = [Zone("GND", "In1.Cu", fill), Zone("VDD", "In2.Cu", fill), Zone("GND", "In3.Cu", fill)]
+    sv = [Via("GND", (x, y), 0.4e-3, 0.2e-3, ("F.Cu", "B.Cu")) for x, y in stitch]
+    return replace(board, zones=zones, vias=sv, stackup=Stackup(st.copper, diels))
+
+
+def split_gnd_board(a: float = 0.05, b: float = 0.04, d: float = 0.2e-3) -> Board:
+    """VDD over x in [0, a]; GND only under the left 30 % and the right 30 % of it (a 40 % gap between: two islands,
+    60 % overlap)."""
+    board = plane_pair_board(a=a, b=b, d=d)
+    gnd = [_rect_ring(0.0, 0.0, 0.3 * a, b), _rect_ring(0.7 * a, 0.0, a, b)]
+    zones = [board.zones[0], Zone("GND", "In1.Cu", gnd)]
+    return replace(board, zones=zones)
+
+
+def rail_only_board(a: float = 0.05, b: float = 0.04) -> Board:
+    """A VDD plane and no GND plane anywhere."""
+    board = plane_pair_board(a=a, b=b, d=0.2e-3)
+    return replace(board, zones=[board.zones[0]])
