@@ -102,8 +102,10 @@ class KicadRig:
 
     def _start_x(self) -> None:
         n = _free_display()
+        # -noreset: by default Xvfb resets when its last client disconnects. restart() kills KiCad (the only client), and
+        # a pcbnew started during that reset dies with "Unable to initialize GTK+, is DISPLAY set properly?".
         self._xvfb = subprocess.Popen(
-            ["Xvfb", f":{n}", "-screen", "0", "1600x1000x24", "-nolisten", "tcp"],
+            ["Xvfb", f":{n}", "-screen", "0", "1600x1000x24", "-nolisten", "tcp", "-noreset"],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
