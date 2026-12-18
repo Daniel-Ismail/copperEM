@@ -2,7 +2,8 @@
 
 Date: 2026-12-18. Status: draft for Daniel's approval. Approach chosen by Daniel 2026-12-18 09:01Z: **both**: a fast
 2D plane-pair field solver on every PDN run, and an openEMS full-wave (FDTD) check on the same ports. Builder check
-done 2026-12-18; its points are settled below (my calls marked **[call]**), one sign-off rule is Daniel's (§7.3).
+done 2026-12-18; its points are settled below (my calls marked **[call]**); the sign-off rule with full-wave results
+is Daniel's (§7.3).
 
 ## 1. Intent
 
@@ -293,7 +294,7 @@ coarser mesh").
 
 The time step is set by the thinnest dielectric cell (~0.1 ps for 0.1 mm), so resolving 1 MHz would need millions of
 steps. Full-wave results are trusted only above f_lo = a few / (simulated time), typically 10-20 MHz, and shown only
-there. Comparisons use [f_lo, top]. A full-wave Z_in uses the 2D result below f_lo, blended over one octave.
+there. Comparisons use [f_lo, top]. Below f_lo the sign-off curve is the 2D result (§7.3).
 
 ### 6.6 Comparison
 
@@ -320,10 +321,17 @@ plate-edge coupling, mounting closed forms, mesh). Pass/flag is recorded in the 
 The sign-off report gains the plane-model section (cavities, ports, h, convergence, validation state, decap table) and
 the full-wave section (mesh, runs, f_lo, comparison, verdict).
 
-### 7.3 Which Z(f) signs off (Daniel's call, pending)
+### 7.3 Which Z(f) signs off (decided by Daniel 2026-12-18 09:48Z: the worse of the two)
 
-Options put to Daniel: (a) the worse of 2D and full-wave where a full check covers it, plus a WARN on disagreement
-(recommended); (b) 2D always, full-wave only warns; (c) a disagreement blocks sign-off.
+- No current full-wave result: the 2D Z_in signs off, as before.
+- A current **full check** (all ports, so a full-wave Z_in with the real caps exists): the sign-off curve is the
+  point-by-point **maximum** of the 2D and full-wave |Z_in| (and of their tolerance bands) over [f_lo, top]; below f_lo
+  it is the 2D curve. M1-M3, findings and the verdict use that curve. A §6.6 disagreement also adds a WARN finding.
+- A current **quick check** only (no full-wave Z_in): the 2D curve signs off; a §6.6 disagreement adds the WARN
+  finding, which tells the user to run the full check for a full-wave-based verdict.
+- A full-wave result is "current" only while its hash (geometry, stackup, mesh, ports, R_t) matches the board; any
+  change makes it stale, shown as stale, and it stops affecting the verdict.
+- The report names which engine set each part of the sign-off curve.
 
 ## 8. Validation (each: reference not from the engine, tolerance, why)
 
