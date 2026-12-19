@@ -2,8 +2,10 @@
 
 current_shares: the port current enters the lumped node (through the cavity spreading term, in
 series) and splits between the VRM, each decap group and the plane capacitance in proportion to
-their admittances. Plane maps: |V| over the plane per 1 A into the port, from the model the rail's
-Z(f) comes from (spec §5.5: the plane map switches source on RailSpec.plane_model), plane_maps:
+their admittances (the legacy model's; the plane model's are its run's, PdnResult.shares, with its
+elements alone from plane_element_impedances). Plane maps: |V| over the plane per 1 A into the
+port, from the model the rail's Z(f) comes from (spec §5.5: the plane map switches source on
+RailSpec.plane_model), plane_maps:
 - "cavity": plane_map, the legacy model's map: the same model as run_pdn (lumped node plus cavity
   modes) on the rectangular approximation of the plane: one map;
 - "2d": plane.planemap.plane_maps, one map per cavity of the plane model (which gives the legacy
@@ -18,6 +20,7 @@ import numpy as np
 from shapely import contains_xy
 from shapely.geometry import Polygon
 
+from ..constants import EPS0
 from ..dc.grid import grid_shape
 from ..dc.network import DcSetupError
 from ..model import Board
@@ -51,6 +54,20 @@ def element_impedances(f: np.ndarray, decaps: list[Decap], vrm: Vrm, plane: Cavi
     z.update({d.name: z_decap(d, f) for d in decaps})
     if plane is not None:
         z["Plane C"] = 1.0 / (2j * np.pi * f * plane_capacitance(plane))
+    return z
+
+
+def plane_element_impedances(f: np.ndarray, decaps: list[Decap], vrm: Vrm, cavities: list[dict]
+                             ) -> dict[str, np.ndarray]:
+    """element_impedances for the plane model (keys alike): "VRM", each decap group alone as the plane model attaches
+    it (plane.network.z_group: the parts' body ESL, the mounting being the board's), "Plane C" the static capacitance
+    of its cavities (PdnResult.cavities: sum of eps0 eps_r area / d)."""
+    from .plane.network import z_group  # imported here: the plane package builds on this module
+
+    f = np.asarray(f, dtype=np.float64)
+    z = {"VRM": z_vrm(vrm, f)}
+    z.update({d.name: z_group(d, f) for d in decaps})
+    z["Plane C"] = 1.0 / (2j * np.pi * f * sum(EPS0 * c["eps_r"] * c["area"] / c["d"] for c in cavities))
     return z
 
 

@@ -47,7 +47,9 @@ The run.
    of the nominal |Z_board| self term at the sign-off port above M3_F_MIN, refined to PEAK_RTOL, with |Z_in| there
    (None when there is none in the sweep). Effectiveness (network.effectiveness) at the cursor (M1, else f_max), with
    Z_board evaluated at F_LEFF, the cursor and M1 (C12.6). other_loads: |Z_in| at every other kept load port.
-   legacy_z: the legacy model's |Z| on the same frequencies (the A/B curve).
+   shares: per element (the VRM, each decap group, the plane capacitance), the current through it per 1 A into the
+   load on the sign-off curve's frequencies (network.element_currents; pdn.run's share). legacy_z: the legacy model's
+   |Z| on the same frequencies (the A/B curve).
 
 Cache. A module-level LRU of CACHE_SIZE entries holds everything that does not depend on the elements: cavities,
 ports, stitches, branches, the meshes with their near-field corrections, modal models, the guard's direct solves and
@@ -126,8 +128,10 @@ from .nearfield import near_correction
 from .network import (
     F_LEFF,
     effectiveness,
+    element_currents,
     element_notes,
     port_columns,
+    port_currents,
     z_board,
     z_elements,
     z_in,
@@ -542,9 +546,10 @@ class _Curve:
     """z_of for pdn.run's sweep helpers on one mesh: Z_board per εr scale, the elements per ESL and derate corner,
     Z_in at the load. Z_board is the mesh's (_Field.zb_memo) where it was evaluated before, by this run or an earlier
     one on other elements (they never change it, R12.7), else evaluated and kept; the last frequency array's is also
-    held for the corners of one call. Nominal calls record the Z_board self term at the load (M3) and Z_in at the
-    other loads per frequency. A grid_only curve (curve_for on a mesh swept with direct solves) evaluates nothing: it
-    has Z_board only where the memo holds it (at_hand), and asking it for any other value raises LookupError."""
+    held for the corners of one call. Nominal calls record the Z_board self term at the load (M3), Z_in at the
+    other loads and the elements' shares of the load current (network.element_currents) per frequency. A grid_only
+    curve (curve_for on a mesh swept with direct solves) evaluates nothing: it has Z_board only where the memo holds
+    it (at_hand), and asking it for any other value raises LookupError."""
 
     def __init__(self, fld: _Field, plane: _Plane, decaps: list[Decap], vrm: Vrm, load_ref: str,
                  scales: tuple[float, ...] = GUARD_EPS, grid_only: bool = False):
@@ -560,6 +565,7 @@ class _Curve:
         self._zb: dict[float, np.ndarray] = {}
         self.self_term: dict[float, complex] = {}
         self.other_z: dict[float, np.ndarray] = {}
+        self.shares: dict[float, dict[str, complex]] = {}
         self._const: dict[tuple[float, float], tuple[np.ndarray, np.ndarray]] = {}  # (f, eps) -> constant_part
         self._gp: np.ndarray | None | bool = False  # _pad_modes, False until worked out
 
@@ -624,9 +630,11 @@ class _Curve:
         z = z_in(zb, zel, self.load)
         if (esl_s, der_s, eps_s) == (1.0, 1.0, 1.0):
             others = np.array([z_in(zb, zel, k) for k in self.others]).reshape(len(self.others), len(f))
+            shares = element_currents(port_currents(zb, zel, self.load), zel, f, self.ports, self.decaps, self.vrm)
             for i, x in enumerate(f):
                 self.self_term[float(x)] = complex(zb[i, self.load, self.load])
                 self.other_z[float(x)] = others[:, i]
+                self.shares[float(x)] = {k: complex(v[i]) for k, v in shares.items()}
         return z
 
     def checked(self, zb: np.ndarray, f: float, eps: float, esl_s: float = 1.0, der_s: float = 1.0,
@@ -865,6 +873,7 @@ def _run(board, spec, given: list[Decap], vrm, z_target, f_max, grid, plane: _Pl
                          m1[0] if m1 else None)
     others = {curve.ports[k].ref: np.abs(np.array([curve.other_z[float(x)][i] for x in f]))
               for i, k in enumerate(curve.others)}
+    shares = {k: np.array([curve.shares[float(x)][k] for x in f]) for k in curve.shares[float(f[0])]}
     legacy_plane, layers = plane.legacy
     st = board.stackup
     unconfirmed = [d.name for d in decaps if not d.confirmed]
@@ -882,7 +891,7 @@ def _run(board, spec, given: list[Decap], vrm, z_target, f_max, grid, plane: _Pl
         None if layers is None else abs(st.index(layers[0]) - st.index(layers[1])) == 1,
         _mounts(board, spec, plane, given), None, model="2d", ports=ports, z_board_key=plane.key,
         effectiveness=rows, quality=quality, legacy_z=np.abs(_z_total(f, given, vrm, legacy_plane)),
-        other_loads=others, validated=validated, cavities=[_cavity_dict(c) for c in plane.cavities])
+        other_loads=others, validated=validated, cavities=[_cavity_dict(c) for c in plane.cavities], shares=shares)
 
 
 def _cavity_dict(c: Cavity) -> dict:

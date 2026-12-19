@@ -47,6 +47,8 @@ Currents (port_currents, column_currents: the plane map's, planemap.py). Per 1 A
 attached, the ports carry I = 1 at the load, I_E = -(Z_EE + Z_el)^-1 Z_EL, 0 at the open ports; column_currents splits
 any port currents I over the branches with z_board's system ([0; I] on its right: the branch currents i, the port
 voltages V = Z_board I) and sums them per via column, the currents a direct solve of the planes takes.
+element_currents sums the elements' currents per element (the VRM, each decap group, the plane capacitance taking the
+rest of the 1 A): the run's shares (PdnResult.shares, pdn.run's share); z_group is a group alone (pdn.run's z_elem).
 
 Effectiveness (spec §5.5), a row per decap port C against the load L:
 - l_eff_h: Im(Z_LL - Z_LC - Z_CL + Z_CC) / w of the bare Z_board at F_LEFF = 1 MHz: the loop inductance from the load's
@@ -338,6 +340,44 @@ def port_currents(zb: np.ndarray, z_el: np.ndarray, load: int) -> np.ndarray:
     out[:, load] = 1.0
     out[:, e] = -x
     return out
+
+
+def element_currents(i_port: np.ndarray, z_el: np.ndarray, f: np.ndarray, ports: list[Port], decaps: list[Decap],
+                     vrm: Vrm) -> dict[str, np.ndarray]:
+    """(F,) complex per element: the current through it per 1 A into the load, from port_currents' i_port (F, P) with
+    the nominal elements z_el (z_elements on `ports`) attached: "VRM", each decap group by name (the sum over its
+    parts' ports; zero with none in `ports`), then "Plane C", the rest of the 1 A (the current through the planes'
+    capacitance; the other loads are open), so they sum to 1 as pdn.planemap.current_shares' do. The VRM and the
+    banks with no part share the VRM port's current as their admittances do."""
+    f = np.atleast_1d(np.asarray(f, dtype=np.float64))
+    out = -np.asarray(i_port)  # through each port's element, out of the board
+    zero = np.zeros(len(f), dtype=np.complex128)
+    vrm_at = next((p for p, port in enumerate(ports) if port.kind == "vrm"), None)
+    shares = {"VRM": zero if vrm_at is None else out[:, vrm_at] * z_el[:, vrm_at] / z_vrm(vrm, f)}
+    for d in decaps:
+        if d.refs:
+            at = [p for p, port in enumerate(ports) if port.kind == "decap" and port.ref in d.refs]
+            shares[d.name] = out[:, at].sum(axis=1) if at else zero
+        elif vrm_at is not None and d.n > 0:
+            shares[d.name] = out[:, vrm_at] * z_el[:, vrm_at] / z_decap(d, f)
+        else:
+            shares[d.name] = zero
+    shares["Plane C"] = 1.0 - sum(shares.values())
+    return shares
+
+
+def z_group(d: Decap, f: np.ndarray) -> np.ndarray:
+    """(F,) decap group d alone as the plane model attaches it, nominal: its n parts in parallel, each part's element
+    as z_elements builds it (the part's ESL by the module docstring's rule); a bank with no part on the board as
+    elements.z_decap (z_elements attaches it so, at the VRM port)."""
+    f = np.atleast_1d(np.asarray(f, dtype=np.float64))
+    if not d.refs:
+        return z_decap(d, f)
+    if d.n <= 0:
+        return np.full(len(f), np.inf, dtype=np.complex128)
+    w = 2 * np.pi * f
+    esl, _ = _part_esl(d)
+    return (d.esr + 1j * w * esl + 1.0 / (1j * w * d.c * d.derate)) / d.n
 
 
 def z_terminated(zb: np.ndarray, r_t: float, excite: int) -> tuple[np.ndarray, np.ndarray]:

@@ -24,10 +24,14 @@ when the cell limit stopped refinement before any such step, and `converged` is 
 | `dc.run` | `{board_id, rail, transient?}` | `{job_id}`, then `dc.progress` notifications `{job_id, phase, step, steps, h}` (`h`: the next solve's cell size, in metres). Every job solves the rail and, beside it in the same job, the rail's GND return (`phase`: `"rail"` or `"return"`; each phase counts its own `step` of `steps`, and the two phases' notifications interleave) |
 | `dc.result` | `{job_id}` (waits for the job) | `{converged, delta, h_mm, max_drop_v, band_v, budget_v, passed, load_drops, pad_drops, grid: {x0_mm, y0_mm, h_mm, nx, ny, layers}, drop_mv: [b64 per layer], j_a_per_mm: [b64 per layer], warnings, via_current_max_a, vias: [{name, at_mm, net, from_layer, to_layer, current_a, connected, limit_a, uuid}], findings: [<finding>], return, return_error, budget_mode, load_total_v}` (see "GND return" below) |
 | `dc.gnd_combined` | `{board_id, job_ids: [str]}` (waits for running jobs) | `{included: [rail net], skipped: [{rail, reason}], load_rise_v: {ref: V}, grid: {x0_mm, y0_mm, h_mm, nx, ny, layers} \| null, j_a_per_mm: [b64 per layer], rise_mv: [b64 per layer], ref_part: str \| null, vias: [{name, from_layer, to_layer, current_a, connected}], findings: [<finding>]}`: the GND returns of the given DC jobs added together, for information only (see "Combined GND rise" below). Evicted, failed and unknown job ids are listed in `skipped`, never an error |
-| `pdn.run` | `{board_id, rail}` | `{f, z, z_lo, z_hi, z_target, f_max, markers: {M1, M2, M3}, unconfirmed, warnings, decaps: [{name, n, c, esr, esl, derate, source, confirmed, unconfirmed_fields, refs, esl_body, mounts}], mounts: [<mount>], mount_validated: [bool, reason], share: {name: [\|share\| per f]}, z_elem: {name: [\|Z\| per f]}, findings: [<finding>]}` |
+| `pdn.start` | `{board_id, rail}` | `{job_id}`, then `pdn.progress` notifications `{job_id, phase, step, steps}` while the plane model runs (`phase`: `"mesh"`, `"modes"`, `"sweep"`, `"converge"`, each counting its own `step` of `steps`; a phase may come again, e.g. `modes` and `converge` for a refined mesh; a run on the legacy model or a cache hit sends fewer or none). The rail is checked on the call itself (1001 as `pdn.run`). The job is kept as DC jobs are, apart from them (see "PDN jobs and the plane model" below) |
+| `pdn.result` | `{job_id}` (waits for the job) | the `pdn.run` result of the job. Evicted: 1004; unknown: -32602; a job that failed returns its error |
+| `pdn.run` | `{board_id, rail}` | `{f, z, z_lo, z_hi, z_target, f_max, markers: {M1, M2, M3}, unconfirmed, warnings, decaps: [{name, n, c, esr, esl, derate, source, confirmed, unconfirmed_fields, refs, esl_body, mounts}], mounts: [<mount>], mount_validated: [bool, reason], share: {name: [\|share\| per f]}, z_elem: {name: [\|Z\| per f]}, findings: [<finding>], model, ports: [{name, kind, ref, at_mm, layer, n_vias}], effectiveness: [{ref, dist_mm, l_eff_h, share, dz_removed_ohm}], quality: {h_mm, h2_mm, delta, peak_shift, converged, modes, guard_err, solve_s, unknowns} \| null, legacy_z: [\|Z\| per f] \| null, other_loads: {ref: [\|Z\| per f]}, plane_validated: [bool, reason] \| null, fullwave: null}`: `pdn.start` and `pdn.result` in one call (the same run and result) whose job is not kept: it evicts no kept PDN job, and `pdn.effectiveness` and `pdn.touchstone` cannot name it. The fields from `model` on are described in "PDN jobs and the plane model" |
+| `pdn.effectiveness` | `{job_id, f_hz}` | `{f_hz, effectiveness, note}`: the kept job's `effectiveness` rows with `share` at another cursor frequency `f_hz` (`l_eff_h` at 1 MHz and `dz_removed_ohm` at M1 as in the job). From the job's cached plane model, no plane solve (at most 0.5 s). `f_hz` must lie within the job's `f` (else -32602); on a run swept with direct solves the rows are at the nearest frequency of its sweep, returned as `f_hz`, and `note` says so (else `null`). A legacy-model job: -32602; evicted job, or its plane model no longer cached: 1004 |
+| `pdn.touchstone` | `{job_id, path}` | `{path, ports}`: writes the kept job's port matrix Z_board on its frequencies `f` as a Touchstone file (`# Hz Z RI R 1`, 15 significant digits, one `! port <i> <name> <kind> <x_mm> <y_mm> <layer>` comment line per port) and returns the path written and the job's `ports`, in the file's (and the matrix's) order. The extension is `.s<P>p` for `P` ports: a `.s<n>p` extension in `path` is set to it, any other name gets it added (`z` gives `z.s8p` for 8 ports). Parent directories are created; the file is written atomically (a temporary file in the same directory, then rename); a path that cannot be written: 1002 naming it. A legacy-model job: -32602; evicted job, or its plane model no longer cached: 1004 |
 | `view3d.scene` | `{board_id, rail, region_mm?: [x0, y0, x1, y1], dc_job_id?}` (waits for a running job) | `{stackup, region_mm, layers, vias, decaps, findings, empty_reason, dc_status, stale_keys: {dc_job_id}, bytes}`: the focused 3D scene of one rail and its `ref_net` in a board region, coloured by the kept DC job `dc_job_id` when given (see "Focused 3D scene" below). Bad `region_mm`: -32602; evicted job: 1004; over 25 MB: 1006 |
-| `pdn.planemap` | `{board_id, rail, f_hz, n?}` | `{f_hz, x0_mm, y0_mm, h_mm, nx, ny, z_ohm: <b64 float32 (ny, nx)>, port_mm, z_port_ohm}`: \|V\| over the plane per 1 A into the port at `f_hz` (`n` cells across the longer side, default 96, 1 to 1024). No plane pair: 1001 `no plane pair for <net>/<ref_net>` |
-| `report.export` | `{board_id, rail, dc_job_id, path, project_name?, overrides?}` | `{path, verdict, warn_findings}`: writes the sign-off report (one self-contained HTML page, A4 print layout) to `path`. Uses the kept DC result of `dc_job_id` (1004 if it was evicted, as `dc.result`) and re-runs `pdn.run` for `rail`. `verdict` is `PASS`, `FAIL` or `NOT SIGNED OFF`; `warn_findings` counts the findings of severity `warn`. `overrides` are the project's class overrides (`{net: cls}`, default none): the rail net's class is confirmed only by an override. `project_name` defaults to the board file's name without extension |
+| `pdn.planemap` | `{board_id, rail, f_hz, n?}` | `{f_hz, x0_mm, y0_mm, h_mm, nx, ny, z_ohm: <b64 float32 (ny, nx)>, port_mm, z_port_ohm, maps: [{cavity, x0_mm, y0_mm, h_mm, nx, ny, z_ohm, port_mm, z_port_ohm, ports_mm: [{name, at_mm}]}]}`: \|V\| over the plane per 1 A into the port at `f_hz` (`n` cells across the longer side, default 96, 1 to 1024), on the rail's `plane_model`. `maps` has one map per cavity (the legacy model: one, `cavity` `""`, `ports_mm` `[]`); the top-level fields are those of `maps[0]`. No plane pair: 1001 `no plane pair for <net>/<ref_net>` |
+| `report.export` | `{board_id, rail, dc_job_id, path, project_name?, overrides?}` | `{path, verdict, warn_findings}`: writes the sign-off report (one self-contained HTML page, A4 print layout) to `path`. Uses the kept DC result of `dc_job_id` (1004 if it was evicted, as `dc.result`) and re-runs `pdn.run` for `rail` (on its `plane_model`). `verdict` is `PASS`, `FAIL` or `NOT SIGNED OFF`; `warn_findings` counts the findings of severity `warn`. `overrides` are the project's class overrides (`{net: cls}`, default none): the rail net's class is confirmed only by an override. `project_name` defaults to the board file's name without extension |
 
 Opened boards stay in the engine (each holds the parsed board and its geometry index) until `board.close`. The app
 closes the board it replaced once the new one is loaded (the same file re-opened after it changed on disk, or another
@@ -41,6 +45,10 @@ opening a board is linear in its size; on a 4000-net, 50 000-track, 8-layer boar
 The server keeps the results of the **2** most recently finished or fetched DC jobs, plus every
 job still running; older results are dropped (each holds full-resolution maps) and `dc.result`
 for them returns error 1004. Fetch a result before starting two more runs if it is still needed.
+PDN jobs (`pdn.start`) are kept by the same rule, apart from the DC jobs: the **2** most recently finished or fetched
+(`pdn.result`, `pdn.effectiveness`, `pdn.touchstone`) plus every job still running; `pdn.result`, `pdn.effectiveness`
+and `pdn.touchstone` for an evicted one return 1004. A DC run never evicts a PDN job, nor the other way round;
+`pdn.run` and `report.export` keep no job.
 
 `dc.run` with `transient: true` (boolean, default `false`; anything else: -32602) starts a job whose result is for
 one `dc.result` call only (a read-only comparison): the job never takes one of the 2 kept slots, so it evicts no
@@ -131,6 +139,77 @@ key).
 maximum of |Z| and of `z_hi` until the step there is 0.01 % in frequency, so its length varies.
 `markers.M1` is the worst point `[f, |Z|]` of the first band (up to `f_max`) where |Z| exceeds
 `z_target`, or `null`; `M2` is the point `[f_max, |Z|]` at `f_max`; `M3` is the point `[f, |Z|]` of the first cavity mode (`null` with no plane).
+
+### PDN jobs and the plane model (`pdn.*`, rail switch `plane_model`)
+
+The rail key `plane_model` picks the PDN model: `"2d"` (the default, also for a rail without the key, as in every
+project saved before it) is the plane model: a 2D field solve of each plane pair of the rail over its real outline,
+with one port per decap part, load and VRM at their vias, the elements attached at their ports, and |Z| the input
+impedance at the rail's sign-off port (`port`). `"cavity"` is the legacy model (one rectangular cavity, every element
+on one lumped node), every number, warning and finding as before. Anything else is -32602. `project.open` returns
+each rail with its `plane_model` and also `plane_model_defaulted: [net]`, the rails whose file has no `plane_model`
+(they now run on the plane model); `project.save` writes the key only when it is `"cavity"`. A rail on `"2d"` with no
+plane pair, or whose sign-off port is not on the planes, gets the legacy result, with a warning saying why.
+
+`model` is the model of the result: `"2d"` or `"cavity"`. On `"cavity"` the plane model's fields are empty:
+`ports` and `effectiveness` `[]`, `other_loads` `{}`, `quality`, `legacy_z` and `plane_validated` `null`. On `"2d"`:
+
+- `ports`: the port matrix Z_board's ports in its order (the order `pdn.touchstone` writes): `name`, `kind`
+  (`"decap"`, `"load"` or `"vrm"`), `ref`, `at_mm` (`[x, y]`, the centroid of its rail pads), `layer` (its mounting
+  layer) and `n_vias`. A part with no via reaching the planes (not locally connected) has no port, and an
+  `unvalidated` warning names it.
+- `effectiveness`: one row per decap port, in `ports` order, against the sign-off port: `dist_mm` its centre
+  distance, `l_eff_h` the loop inductance between the two ports through the planes (H, from Z_board at 1 MHz:
+  `Im(Z_LL - Z_LD - Z_DL + Z_DD) / ω`), `share` |current through it| per 1 A into the load at the cursor (M1, else
+  `f_max`; `pdn.effectiveness` gives it at another frequency), `dz_removed_ohm` the change of |Z| at M1 with the part
+  removed (Ω; `null` with no M1).
+- `quality`: `h_mm` the coarser mesh of the convergence pair and `h2_mm` its finer mesh, the sign-off one (with no
+  pair: `h_mm` the sign-off mesh, `h2_mm` `null`); `delta` the largest relative change of |Z| from one to the other
+  up to `f_max` and `peak_shift` the largest relative shift of a peak of |Z| (`null` when not computed or not
+  finite); `converged`; `modes` the sign-off mesh's modal model's mode count and `guard_err` its worst relative
+  difference against direct solves at the check frequencies (both 0 when the sweep used direct solves); `solve_s`
+  the run's wall time (s); `unknowns` the sign-off mesh's.
+- `legacy_z`: |Z| of the legacy model on the same `f`, for an A/B comparison.
+- `other_loads`: |Z| on `f` at each other load port of the rail, by `ref`.
+- `plane_validated`: `[ok, reason]` from the plane model's validation cases; `fullwave`: `null` (no full-wave check
+  yet).
+- `decaps`: the groups as the plane model attaches them: a group with parts on the board uses its body ESL
+  (`esl_body`, the package's unless the project gives `esl_body_h`, whatever `computed_mount_l` says), the mounting
+  being part of the port's own network; `unconfirmed_fields` lists `esl_body` in place of `esl` and `mount`. `esl` and
+  `mounts` are those of the legacy model (shown for comparison). A group with a typed total ESL (`esl_h` and no
+  `esl_body_h`) and project banks with no parts are attached as they are.
+- `share` and `z_elem`: one entry per element, `VRM`, each decap group by `name` and `Plane C` (the planes' static
+  capacitance, all cavities together). `z_elem[name]` is |Z| of the element alone (a group's `n` parts in parallel
+  with their body ESL); `share[name]` is |current through it| per 1 A into the load, from the plane model's port
+  currents (the complex values sum to 1). So the cursor panel and the curve come from one model.
+- Findings: `PDN-TARGET`, `PDN-FMAX` and `PDN-CAVITY` judge the plane model's curve (M3: its first resonance at the
+  load; the plane size: its largest cavity's bounding box). `DECAP-LOOP-HIGH` is not given (each part's mounting is
+  in its loop to the load); `DECAP-FAR` takes its place, and `PLANE-NOT-ADJACENT` is given whatever
+  `computed_mount_l` says.
+
+`DECAP-FAR` (severity `warn`, prefix `PDN`, plane model only): a decap part whose `l_eff_h` is 3 x or more the median
+`l_eff_h` of the 3 other decap parts nearest the load (by `dist_mm`; none with no other part). `title`
+`<ref>'s loop to <load> is high`; `why` gives its distance, its loop and the ratio to the nearest parts, and the path
+of that loop (the load's pads and vias, the planes, the part's vias and pads); `fix` `Move it closer or add vias at
+<load>.`; `value` its `l_eff_h`, `limit` `3 × <median>`; `at_mm` the part's port, `parts` `[ref]`.
+
+PDN jobs: `pdn.start` runs `pdn.run` as a background job, `pdn.result` waits for it and returns the same result.
+Kept jobs (see the retention rule above) also serve `pdn.effectiveness` and `pdn.touchstone`. Both read Z_board from
+the plane model the job's run left in the engine's cache, which holds the last 4 plane models (by board content, rail
+net, reference net, ports and top frequency): they never solve the planes. When it is gone (four other plane models
+used since) or no longer gives the job's own curve (a later run on the same planes refined its mesh's model) they
+return 1004: run again. There is no cancel; a started job runs to its end.
+
+`pdn.planemap` evaluates the rail's model (as `pdn.run`) at `f_hz`. On the plane model each map is one cavity (its
+plates' copper layers `upper/lower` in `cavity`): |V| between its plates per 1 A into the sign-off port with every
+element attached, NaN outside the cavity's copper; `ports_mm` the ports whose current enters the planes in that cavity
+(`name`, `at_mm`), `port_mm` the sign-off port and `z_port_ohm` |Z| of `pdn.run` at `f_hz` (in each map). It reuses
+the rail's cached plane model (at most 0.5 s after a run of the rail), else it builds it first, as a run does.
+
+`manifest.json` of `emsolver solve` (`rails.<net>.pdn`): a result on the plane model adds `plane_model` (`"2d"`),
+`h_m` (the sign-off mesh's cell size, m: the finer mesh of the pair), `converged`, `plane_validated` (`[ok, reason]`)
+and `fullwave` (`null`). They appear only for model `"2d"`: an entry without `plane_model` is the legacy model's
+(`"cavity"`), with every field as before. `settings.rails[]` holds each rail's `plane_model`.
 
 ### Focused 3D scene (`view3d.scene`)
 
@@ -250,7 +329,7 @@ model-sources table adds `body ESL` and `mount L` per group (a group with a tota
 does not use), the mounting-L validation state, the formula sources, the spreading limit and the parts on the flat
 default.
 
-`pdn.run.share` and `z_elem` have one entry per element of the lumped network, in this order:
+On the legacy model `pdn.run.share` and `z_elem` have one entry per element of the lumped network, in this order:
 `VRM`, each decap group by its `name` (as in `decaps`), and `Plane C` (the static plane capacitance;
 absent when the rail has no plane model). `z_elem[name]` is |Z| of that element alone (a decap group
 with its `n` parts in parallel), in Ω. `share[name]` is |I_element / I_port|: the port current
@@ -259,7 +338,8 @@ their admittances. The complex shares sum to 1, their magnitudes do not: near an
 current circulates between capacitive and inductive elements and a share can far exceed 1 (on the
 demo, `Plane C` carries 92 × the port current at 427 MHz). Both are aligned with `f`.
 
-`pdn.planemap` evaluates the `pdn.run` model at one frequency on a square grid over the plane:
+On the legacy model (`plane_model` `"cavity"`), `pdn.planemap` evaluates the `pdn.run` model at one frequency on a
+square grid over the plane:
 the value of a cell is |V| at its centre per 1 A into the port (Ω), i.e. the lumped network's
 impedance plus the cavity transfer impedance from the port to the cell (averaged over the cell's
 width). It is the **rectangular approximation** of the plane: the cavity is the bounding box of the
@@ -269,7 +349,7 @@ layer are NaN. `h_mm` = longer side / `n`; `nx`, `ny` cover the box (centres at
 `x0_mm + (i + 0.5) h_mm`, as in `dc.result.grid`). `port_mm` is the port (the mean of the port
 part's pads on the net) and `z_port_ohm` is |V| there over the port's own width: it equals |Z| of
 `pdn.run` at `f_hz`. Nothing is cached between calls; one takes a few ms on the demo, so the app can
-call it as the cursor moves.
+call it as the cursor moves. Its one map is `maps[0]`, with `cavity` `""` and `ports_mm` `[]`.
 
 `dc.result.vias` has one entry per barrel segment of every via and plated hole of the net, between
 two consecutive layers it connects (`from_layer` is the upper one in the stackup). `name` is
@@ -287,9 +367,9 @@ annulus, 10 °C rise, 25 µm plating; `pad <ref>.<number>` segments use the pad'
 `{id, severity, rule, title, why, fix, net, layer, at_mm, f_hz, value, limit, parts, vias, items}`. `id` is a rule prefix
 and a running number per result (`IR-001`, `VIA-001`, `PDN-001`, `MODEL-001`). `rule` is one of
 `DC-DROP`, `DC-BAND`, `GND-RISE`, `VIA-CURRENT` (one per via over its limit) from `dc.result`, and `PDN-TARGET`,
-`PDN-FMAX`, `PDN-CAVITY`, `MODEL-UNCONFIRMED` (one per unconfirmed decap group) from `pdn.run`. `dc.result` also carries `ZONE-FILL` (id prefix `FILL`, severity `warn`): one per `ZONE-STALE` / `ZONE-UNFILLED` warning whose net is the rail's `net` or `ref_net`; `title` `Zone fill of <net> on <layer> is stale` or `… is missing`, `layer` set, `at_mm` the centroid of the overlap with the other net's copper, or of the largest piece of fill past the outline or inside the keepout (stale), or `null` (missing), `value` and `limit` empty.
+`PDN-FMAX`, `PDN-CAVITY`, `MODEL-UNCONFIRMED` (one per unconfirmed decap group), `DECAP-LOOP-HIGH`, `PLANE-NOT-ADJACENT` and `DECAP-FAR` (plane model; see above) from `pdn.run`. `dc.result` also carries `ZONE-FILL` (id prefix `FILL`, severity `warn`): one per `ZONE-STALE` / `ZONE-UNFILLED` warning whose net is the rail's `net` or `ref_net`; `title` `Zone fill of <net> on <layer> is stale` or `… is missing`, `layer` set, `at_mm` the centroid of the overlap with the other net's copper, or of the largest piece of fill past the outline or inside the keepout (stale), or `null` (missing), `value` and `limit` empty.
 With `budget_mode` `"rail+return"` and a return solved, `DC-BAND` (and the `caution` warning "the budget lies inside the copper-thickness tolerance band of rail drop + GND rise") checks the worst load's rail drop + GND rise at -10 % copper (`total / 0.9`; both nets scale as 1/t); no `DC-BAND` when a total already fails (`GND-RISE`).
-`parts` (reference designators), `vias` (barrel names as in `dc.result.vias[].name`) and `items` (KiCad uuids) are always present, empty lists when none. `VIA-CURRENT`: `vias` is its barrel. `DC-DROP` / `DC-BAND`: `parts` is the worst sink, `vias` the rail's connected barrels within 2 mm (centre distance) of the finding's hotspot, nearest first, at most 8, plus the most loaded barrel if not listed (at most 9; with no hotspot, just the most loaded). `MODEL-UNCONFIRMED`: the group's `refs`. `PDN-TARGET` / `PDN-FMAX`: the refs of every capacitor group the `fix` text names. `GND-RISE` and `GND-RISE-COMBINED` (in `dc.gnd_combined`): `parts` is the load. With `budget_mode` `"rail+return"`, `DC-BAND` names the worst load by rail drop + GND rise, its `vias` as above. `DECAP-LOOP-HIGH`: `parts` is its capacitor. VIA-CURRENT findings on the return (title ending ` (return)`) and those of `view3d.scene` name their barrel as above. `ZONE-FILL`, `PLANE-NOT-ADJACENT` and `PDN-CAVITY`: none. `items` is resolved by the RPC layer: the footprint uuids of `parts`, then the uuids of `vias` (`via <k>`: that via; `pad <ref>.<number>`: every plated pad with that ref and number), in that order, without repeats; empty uuids are skipped, so a board file without uuids gives `[]`.
+`parts` (reference designators), `vias` (barrel names as in `dc.result.vias[].name`) and `items` (KiCad uuids) are always present, empty lists when none. `VIA-CURRENT`: `vias` is its barrel. `DC-DROP` / `DC-BAND`: `parts` is the worst sink, `vias` the rail's connected barrels within 2 mm (centre distance) of the finding's hotspot, nearest first, at most 8, plus the most loaded barrel if not listed (at most 9; with no hotspot, just the most loaded). `MODEL-UNCONFIRMED`: the group's `refs`. `PDN-TARGET` / `PDN-FMAX`: the refs of every capacitor group the `fix` text names. `GND-RISE` and `GND-RISE-COMBINED` (in `dc.gnd_combined`): `parts` is the load. With `budget_mode` `"rail+return"`, `DC-BAND` names the worst load by rail drop + GND rise, its `vias` as above. `DECAP-LOOP-HIGH` and `DECAP-FAR`: `parts` is its capacitor. VIA-CURRENT findings on the return (title ending ` (return)`) and those of `view3d.scene` name their barrel as above. `ZONE-FILL`, `PLANE-NOT-ADJACENT` and `PDN-CAVITY`: none. `items` is resolved by the RPC layer: the footprint uuids of `parts`, then the uuids of `vias` (`via <k>`: that via; `pad <ref>.<number>`: every plated pad with that ref and number), in that order, without repeats; empty uuids are skipped, so a board file without uuids gives `[]`.
 `findings` has one `PDN-TARGET` per over-target interval: each contiguous run of the result's
 frequency grid up to `f_max` (with `f_max` itself) where `|Z| > z_target`, in frequency order. Its
 `title` names the interval by its first and last grid point over the target (`|Z| exceeds target from
@@ -327,9 +407,9 @@ all come from confirmed sources; `unconfirmed_fields` lists the rest.
 | -32601 | unknown method |
 | -32602 | missing or invalid parameter (including project-shape errors in `rail`) |
 | -32603 | internal error (a bug: message carries a short traceback) |
-| 1001 | setup error: the rail does not match the board: net, `ref_net`, source, sink or port refdes not found, or a part with no pad on the net (message names the problem and close matches). `dc.run`, `pdn.run` and `pdn.planemap` check the whole rail on the call itself; `pdn.planemap` also returns `no plane pair for <net>/<ref_net>` when the rail net or its reference net has no zone fill to form a plane pair. |
-| 1002 | file error: missing, unreadable or not a KiCad board |
-| 1004 | `dc.result` (also `report.export`, `view3d.scene`) for a job whose result is no longer kept: run `dc.run` again |
+| 1001 | setup error: the rail does not match the board: net, `ref_net`, source, sink or port refdes not found, or a part with no pad on the net (message names the problem and close matches). `dc.run`, `pdn.run`, `pdn.start` and `pdn.planemap` check the whole rail on the call itself; `pdn.planemap` also returns `no plane pair for <net>/<ref_net>` when the rail net or its reference net has no zone fill to form a plane pair. |
+| 1002 | file error: missing, unreadable or not a KiCad board; a file that cannot be written (`report.export`, `pdn.touchstone`) |
+| 1004 | `dc.result` (also `report.export`, `view3d.scene`) for a job whose result is no longer kept: run `dc.run` again. `pdn.result`, `pdn.effectiveness`, `pdn.touchstone` for a PDN job no longer kept, or (the last two) whose plane model is no longer cached: run `pdn.start` again |
 | 1006 | `view3d.scene`: the scene's encoded result is over 25 MB (`scene is <n> MB, over the 25 MB limit: pick a smaller region`) |
 
 ## Link process

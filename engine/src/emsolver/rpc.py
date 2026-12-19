@@ -13,6 +13,7 @@ import itertools
 from dataclasses import replace
 import math
 import os
+import re
 import threading
 import traceback
 import uuid
@@ -40,18 +41,20 @@ from .jsonrpc import INTERNAL, INVALID_PARAMS, Endpoint, RpcError, need as _need
 from .model import Board, Pad
 from .stackup_compare import compare_stackup
 from .notes import UNVALIDATED, Note, concerns, note_dict, severity_of
-from .pdn import run_pdn
 from .pdn.decap_detect import mount_dicts
 from .pdn.mounting import mount_l_validated
-from .pdn.planemap import current_shares, element_impedances, plane_map
-from .pipeline import check_spec, pdn_models, rail_of
+from .pdn.plane.network import F_LEFF, effectiveness, z_elements
+from .pdn.plane.run import curve_for
+from .pdn.plane.threads import capped
+from .pdn.plane.touchstone import write_touchstone
+from .pdn.planemap import PlaneMap, current_shares, element_impedances, plane_element_impedances, plane_maps
+from .pipeline import check_spec, pdn_models, rail_of, run_pdn_rail
 from .report import assess, render_report
 from .project import (ProjectError, RailSpec, board_ref, load_project, project_to_dict, rail_spec_from_dict,
                       save_project)
 from .dc.combined import combine_returns, compact
 from .dc.return_net import ReturnResult, run_return
 from .dc.run import DcResult, run_dc
-from .pdn import Decap
 from .pdn.run import PdnResult
 
 SETUP_ERROR = 1001
@@ -59,7 +62,8 @@ FILE_ERROR = 1002
 RESULT_GONE = 1004
 SCENE_TOO_LARGE = 1006
 MM = 1e3
-KEEP_RESULTS = 2  # completed DC jobs kept, most recently finished or fetched; running jobs are always kept
+KEEP_RESULTS = 2  # completed DC jobs kept, most recently finished or fetched; running jobs are always kept; the same
+# for PDN jobs (pdn.start), kept apart: neither kind evicts the other
 RETURN_SNAPS = 6  # kept GND returns per open board (least recently used rail dropped; tens of MB each)
 KEEP_TRANSIENT = 2  # finished, never-fetched transient DC jobs kept (oldest dropped)
 PLANEMAP_N, PLANEMAP_N_MAX = 96, 1024  # pdn.planemap cells across the plane's longer side: default, largest
@@ -142,6 +146,15 @@ def _rings_mm(geoms: dict[str, Any], decimals: int | None = None) -> dict[str, l
     return out
 
 
+@dataclass
+class _PdnJob:
+    """A finished PDN run (pdn.start's job, pdn.run, report.export): the engine's result, the rail it was solved for,
+    and its wire form (pdn.result's result)."""
+    result: PdnResult
+    spec: RailSpec
+    wire: dict
+
+
 class _ReturnAborted(Exception):
     """Raised in the return's progress callback once the rail solve of its job has failed."""
 
@@ -191,6 +204,9 @@ class Server(Endpoint):
         # transient DC jobs (dc.run transient: true): served once by dc.result, never kept (no KEEP_RESULTS slot, no
         # kept return), so a read-only comparison cannot evict the results the app holds
         self.transient: OrderedDict[str, Future] = OrderedDict()  # oldest first; KEEP_TRANSIENT finished ones
+        # PDN jobs (pdn.start), kept as the DC jobs are (KEEP_RESULTS) but apart from them; evicted ids in pdn_gone
+        self.pdn_jobs: OrderedDict[str, Future] = OrderedDict()  # least recently finished or fetched first
+        self.pdn_gone: set[str] = set()
         self.jobs_lock = threading.Lock()
         self.job_pool = ThreadPoolExecutor(max_workers=2)  # long solves: separate, so waits cannot starve them
         self.return_pool = ThreadPoolExecutor(max_workers=2)  # each DC job's return solve, beside its rail solve
@@ -544,30 +560,138 @@ class Server(Endpoint):
                           "connected": v.connected} for v in comb.vias],
                 "findings": findings}
 
-    def _pdn(self, b: Board, spec: RailSpec) -> tuple[PdnResult, list[Decap]]:
-        decaps, vrm, mounts, mount_warnings = pdn_models(b, spec)
-        r = run_pdn(b, spec.net, spec.ref_net, spec.port_ref, decaps, vrm, spec.voltage, spec.ripple_pct / 100,
-                    spec.load_step_a, spec.fmax_hz, mounts=mounts, mount_warnings=mount_warnings)
-        return r, decaps
-
-    def m_pdn_run(self, params: dict) -> dict:
-        b = self.board(params)
-        spec = self.spec(b, params)
-        r, decaps = self._pdn(b, spec)
+    def _pdn_job(self, b: Board, spec: RailSpec, progress=None) -> _PdnJob:
+        """The rail's PDN run on its plane_model (pipeline.run_pdn_rail: "2d" the plane model, "cavity" the legacy
+        one), its findings and its wire form: what pdn.start's job, pdn.run and report.export compute. progress: the
+        plane model's phase reports."""
+        r = run_pdn_rail(b, spec, progress)
         try:
             findings, notes = [_with_items(b, f) for f in pdn_findings(spec, r)], []
         except Exception as e:  # keep the completed sweep
             findings, notes = [], [_findings_unavailable(e)]
-        return {"f": r.f.tolist(), "z": r.z.tolist(), "z_lo": r.z_lo.tolist(), "z_hi": r.z_hi.tolist(),
-                "z_target": r.z_target, "f_max": r.f_max, "markers": r.markers, "unconfirmed": r.unconfirmed,
-                "warnings": _rail_notes(b, spec) + [note_dict(w) for w in r.warnings] + [note_dict(w) for w in notes],
-                "decaps": [{"name": d.name, "n": d.n, "c": d.c, "esr": d.esr, "esl": d.esl, "derate": d.derate,
-                            "source": d.source, "confirmed": d.confirmed, "unconfirmed_fields": list(d.unconfirmed_fields),
-                            "refs": list(d.refs), "esl_body": d.esl_body, "mounts": list(d.mounts)} for d in decaps],
-                "mounts": r.mounts, "mount_validated": list(r.mount_validated or mount_l_validated()),
-                "share": {k: np.abs(v).tolist() for k, v in current_shares(r.f, r.decaps, r.vrm, r.plane).items()},
-                "z_elem": {k: np.abs(v).tolist() for k, v in element_impedances(r.f, r.decaps, r.vrm, r.plane).items()},
-                "findings": findings}
+        return _PdnJob(r, spec, _pdn_wire(b, spec, r, findings, notes))
+
+    def m_pdn_start(self, params: dict) -> dict:
+        b = self.board(params)
+        spec = self.spec(b, params)  # setup errors come back on this call, not later
+        job_id = uuid.uuid4().hex[:12]
+
+        def progress(p: dict) -> None:
+            self.notify("pdn.progress", {"job_id": job_id, "phase": p["phase"], "step": p["step"], "steps": p["steps"]})
+
+        fut = self.job_pool.submit(self._pdn_job, b, spec, progress)
+        with self.jobs_lock:
+            self.pdn_jobs[job_id] = fut
+        fut.add_done_callback(lambda _: self._pdn_used(job_id))  # after registering: may run right here
+        return {"job_id": job_id}
+
+    def _pdn_used(self, job_id: str) -> None:
+        """Mark a PDN job as just finished or fetched and drop the least recently used completed ones beyond
+        KEEP_RESULTS (as _used does for the DC jobs)."""
+        with self.jobs_lock:
+            if job_id in self.pdn_jobs:
+                self.pdn_jobs.move_to_end(job_id)
+            done = [j for j, f in self.pdn_jobs.items() if f.done()]
+            for j in done[:max(0, len(done) - KEEP_RESULTS)]:
+                del self.pdn_jobs[j]
+                self.pdn_gone.add(j)
+
+    def _pdn_kept(self, params: dict) -> tuple[str, _PdnJob]:
+        """(job_id, job) of a kept PDN job, waited for and marked used: 1004 if it was evicted, -32602 if unknown; a job
+        that failed raises its error."""
+        job_id = _need(params, "job_id")
+        with self.jobs_lock:
+            fut = self.pdn_jobs.get(job_id)
+            gone = fut is None and job_id in self.pdn_gone
+        if gone:
+            raise RpcError(RESULT_GONE, f"job {job_id!r}: result no longer available; run again")
+        if fut is None:
+            raise RpcError(INVALID_PARAMS, f"unknown job_id {job_id!r}")
+        job: _PdnJob = fut.result()
+        self._pdn_used(job_id)
+        return job_id, job
+
+    def m_pdn_result(self, params: dict) -> dict:
+        return self._pdn_kept(params)[1].wire
+
+    def m_pdn_run(self, params: dict) -> dict:
+        """pdn.start + pdn.result in one call (the same run and result), its job not kept: it evicts no kept job."""
+        b = self.board(params)
+        spec = self.spec(b, params)
+        return self._pdn_job(b, spec).wire
+
+    def _plane_curve(self, job_id: str, job: _PdnJob):
+        """The plane-model curve of a kept job (pdn.plane.run.curve_for: Z_board at its ports from the cache, no plane
+        solve): -32602 for a legacy-model result, 1004 when its plane model is no longer cached."""
+        if job.result.model != "2d":
+            raise RpcError(INVALID_PARAMS, f"job {job_id!r} has no port matrix: its result is the legacy model's "
+                                           "(plane_model \"cavity\", or no plane pair for the rail)")
+        curve = curve_for(job.result, job.spec.port_ref)
+        if curve is None:
+            raise RpcError(RESULT_GONE, f"job {job_id!r}: its plane model is no longer cached (other rails or boards "
+                                        "were solved since, or a later run of the rail changed it); run again")
+        return curve
+
+    def m_pdn_effectiveness(self, params: dict) -> dict:
+        """The job's decap effectiveness rows with the share at another cursor frequency f_hz: Z_board from the run's
+        cached plane model, no plane solve; on a run swept with direct solves, at the nearest frequency of its sweep."""
+        f = _need(params, "f_hz", (int, float))
+        if isinstance(f, bool) or not (math.isfinite(f) and f > 0):
+            raise RpcError(INVALID_PARAMS, "parameter 'f_hz' must be a frequency > 0")
+        job_id, job = self._pdn_kept(params)
+        r = job.result
+        if r.model == "2d" and not r.f[0] <= f <= r.f[-1]:
+            raise RpcError(INVALID_PARAMS, f"parameter 'f_hz' must lie within the run's sweep, {r.f[0]:g} to "
+                                           f"{r.f[-1]:g} Hz")
+        curve = self._plane_curve(job_id, job)
+        f_at, note = float(f), None
+        if not curve.at_hand(np.array([f_at]))[0]:  # grid_only: Z_board only where the sweep evaluated it
+            grid = r.f[curve.at_hand(r.f)]
+            f_at = float(grid[np.argmin(np.abs(np.log(grid / f_at)))])
+            note = (f"the run's plane model was swept with direct solves: the rows are at {f_at:.6g} Hz, the nearest "
+                    f"frequency of its sweep to {float(f):.6g} Hz (no plane solve)")
+        m1 = r.markers["M1"][0] if r.markers["M1"] else None
+        f3 = np.unique([F_LEFF, f_at, *([m1] if m1 is not None else [])])
+        try:
+            with capped():
+                zb = curve.zb(f3, 1.0)
+        except LookupError as e:
+            raise RpcError(RESULT_GONE, f"job {job_id!r}: {e}; run again") from None
+        rows = effectiveness(zb, z_elements(f3, curve.ports, curve.decaps, curve.vrm), f3, curve.load, curve.ports,
+                             f_at, m1)
+        return {"f_hz": f_at, "effectiveness": rows, "note": note}
+
+    def m_pdn_touchstone(self, params: dict) -> dict:
+        """Writes the job's port matrix Z_board on the run's frequencies as a Touchstone file `.s<P>p`, its ports in
+        Z_board's order (pdn.result's ports)."""
+        path = _need(params, "path")
+        if not path:
+            raise RpcError(INVALID_PARAMS, "parameter 'path' must name a file")
+        job_id, job = self._pdn_kept(params)
+        curve = self._plane_curve(job_id, job)
+        r, ports = job.result, job.wire["ports"]
+        if [p.name for p in curve.ports] != [p["name"] for p in ports]:  # the matrix and the records: one order
+            raise RpcError(INTERNAL, f"job {job_id!r}: its port matrix and its ports disagree")
+        f = r.f[curve.at_hand(r.f)]
+        try:
+            with capped():
+                zb = curve.zb(f, 1.0)
+        except LookupError as e:
+            raise RpcError(RESULT_GONE, f"job {job_id!r}: {e}; run again") from None
+        out = _touchstone_path(path, len(ports))
+        tmp = out.with_name(out.name[:-len(out.suffix)] + ".tmp" + out.suffix)  # write_touchstone wants the .s<P>p
+        try:
+            out.parent.mkdir(parents=True, exist_ok=True)
+            write_touchstone(tmp, f, zb, r.ports)
+            os.replace(tmp, out)
+        except OSError as e:
+            raise RpcError(FILE_ERROR, f"cannot write '{out}': {e.strerror or e}") from e
+        finally:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass  # e.g. the directory never existed; keep the original error
+        return {"path": str(out), "ports": ports}
 
     def m_report_export(self, params: dict) -> dict:
         """Write the sign-off report of the rail: its kept DC result (1004 if evicted) and a fresh PDN run."""
@@ -586,7 +710,7 @@ class Server(Endpoint):
         job: _DcJob = fut.result()
         dc, ret = job.dc, {"ret": job.ret, "return_error": job.return_error}
         self._used(job_id)
-        pdn, _ = self._pdn(b, spec)
+        pdn = self._pdn_job(b, spec).result  # as pdn.run solves it (the rail's plane_model), not kept as a job
         name = params.get("project_name")
         name = name if isinstance(name, str) and name else Path(b.source_path).stem
         overrides = params.get("overrides") or {}
@@ -657,9 +781,61 @@ class Server(Endpoint):
             raise RpcError(INVALID_PARAMS, f"parameter 'n' must be an integer from 1 to {PLANEMAP_N_MAX}")
         spec = self.spec(b, params)
         decaps, vrm, _, _ = pdn_models(b, spec)
-        m = plane_map(b, spec, decaps, vrm, float(f), n)
-        return {"f_hz": float(f), "x0_mm": m.x0_mm, "y0_mm": m.y0_mm, "h_mm": m.h_mm, "nx": m.nx, "ny": m.ny,
-                "z_ohm": _b64(m.z_ohm), "port_mm": list(m.port_mm), "z_port_ohm": m.z_port_ohm}
+        maps = [_map(m) for m in plane_maps(b, spec, decaps, vrm, float(f), n)]  # the model pdn.run's curve is from
+        return {"f_hz": float(f), **{k: v for k, v in maps[0].items() if k not in ("cavity", "ports_mm")}, "maps": maps}
+
+
+def _map(m: PlaneMap) -> dict:
+    """One entry of pdn.planemap's maps (a cavity's map; the legacy model's one map)."""
+    return {"cavity": m.cavity, "x0_mm": m.x0_mm, "y0_mm": m.y0_mm, "h_mm": m.h_mm, "nx": m.nx, "ny": m.ny,
+            "z_ohm": _b64(m.z_ohm), "port_mm": list(m.port_mm), "z_port_ohm": m.z_port_ohm,
+            "ports_mm": [{"name": name, "at_mm": [x, y]} for name, x, y in m.ports_mm]}
+
+
+def _pdn_wire(b: Board, spec: RailSpec, r: PdnResult, findings: list[dict], notes: list[Note]) -> dict:
+    """pdn.run's and pdn.result's result for r (docs/rpc.md): the fields of either model, then the plane model's (empty
+    or null for the legacy model). share and z_elem are the result's model's: the plane model's elements and its own
+    current shares (PdnResult.shares), or the legacy lumped network's."""
+    if r.model == "2d":
+        share = r.shares
+        z_elem = plane_element_impedances(r.f, r.decaps, r.vrm, r.cavities)
+    else:
+        share = current_shares(r.f, r.decaps, r.vrm, r.plane)
+        z_elem = element_impedances(r.f, r.decaps, r.vrm, r.plane)
+    q = r.quality
+    return {"f": r.f.tolist(), "z": r.z.tolist(), "z_lo": r.z_lo.tolist(), "z_hi": r.z_hi.tolist(),
+            "z_target": r.z_target, "f_max": r.f_max, "markers": r.markers, "unconfirmed": r.unconfirmed,
+            "warnings": _rail_notes(b, spec) + [note_dict(w) for w in r.warnings] + [note_dict(w) for w in notes],
+            "decaps": [{"name": d.name, "n": d.n, "c": d.c, "esr": d.esr, "esl": d.esl, "derate": d.derate,
+                        "source": d.source, "confirmed": d.confirmed, "unconfirmed_fields": list(d.unconfirmed_fields),
+                        "refs": list(d.refs), "esl_body": d.esl_body, "mounts": list(d.mounts)} for d in r.decaps],
+            "mounts": r.mounts, "mount_validated": list(r.mount_validated or mount_l_validated()),
+            "share": {k: np.abs(v).tolist() for k, v in share.items()},
+            "z_elem": {k: np.abs(v).tolist() for k, v in z_elem.items()},
+            "findings": findings,
+            "model": r.model,
+            "ports": [{"name": p["name"], "kind": p["kind"], "ref": p["ref"], "at_mm": list(p["xy_mm"]),
+                       "layer": p["layer"], "n_vias": p["n_vias"]} for p in r.ports],
+            "effectiveness": [dict(e) for e in r.effectiveness],
+            "quality": None if q is None else {
+                "h_mm": q.h * MM, "h2_mm": None if q.h2 is None else q.h2 * MM,
+                "delta": None if q.delta is None else _finite(q.delta),
+                "peak_shift": None if q.peak_shift is None else _finite(q.peak_shift),
+                "converged": q.converged, "modes": q.modes, "guard_err": q.guard_err, "solve_s": q.solve_s,
+                "unknowns": q.unknowns},
+            "legacy_z": None if r.legacy_z is None else r.legacy_z.tolist(),
+            "other_loads": {k: np.asarray(v).tolist() for k, v in r.other_loads.items()},
+            "plane_validated": None if r.validated is None else list(r.validated),
+            "fullwave": None}
+
+
+def _touchstone_path(path: str, ports: int) -> Path:
+    """The Touchstone file for `path` with `ports` ports: a `.s<n>p` extension set to `.s<ports>p`, added when the
+    name has none."""
+    out = Path(path)
+    if re.fullmatch(r"\.s\d+p", out.suffix, re.IGNORECASE):
+        return out.with_suffix(f".s{ports}p")
+    return out.with_name(f"{out.name}.s{ports}p")
 
 
 def _region_m(v) -> tuple[float, float, float, float] | None:

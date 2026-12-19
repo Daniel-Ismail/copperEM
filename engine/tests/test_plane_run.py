@@ -683,6 +683,70 @@ def test_project_open_reports_defaulted_rails():
     assert got["plane_model_defaulted"] == ["+0V85_CORE"] and got["rails"][0]["plane_model"] == "2d"
 
 
+def test_shares_follow_the_port_model(fresh):
+    """PdnResult.shares: per element, the current through it per 1 A into the load with the elements attached, from
+    the run's own port matrix (network.port_currents): a group's parts summed over their ports, the VRM and a bank
+    with no part splitting the VRM port's current as their impedances do, Plane C the rest of the 1 A."""
+    from emsolver.pdn.elements import z_decap, z_vrm
+    from emsolver.pdn.plane.network import port_currents, z_elements
+
+    bank = Decap("bulk 100u", 1, 100e-6, 5e-3, 1e-9, 1.0, "user", True)
+    r = _run(decaps=[*DECAPS, bank])
+    assert list(r.shares) == ["VRM", DECAPS[0].name, bank.name, "Plane C"]
+    assert all(v.shape == r.f.shape for v in r.shares.values())
+    assert np.allclose(sum(r.shares.values()), 1.0, rtol=0, atol=1e-12)
+    curve = pr.curve_for(r, "U1")
+    cur = port_currents(curve.zb(r.f, 1.0), z_elements(r.f, curve.ports, curve.decaps, curve.vrm), curve.load)
+    group = -sum(cur[:, k] for k, q in enumerate(curve.ports) if q.ref in ("C1", "C2"))
+    assert np.allclose(r.shares[DECAPS[0].name], group, rtol=1e-9, atol=0)
+    v = next(k for k, q in enumerate(curve.ports) if q.kind == "vrm")
+    assert np.allclose(r.shares["VRM"] + r.shares[bank.name], -cur[:, v], rtol=1e-9, atol=1e-15)
+    assert np.allclose(r.shares["VRM"] / r.shares[bank.name], z_decap(bank, r.f) / z_vrm(VRM, r.f), rtol=1e-9)
+    cursor = r.markers["M1"][0] if r.markers["M1"] else F_MAX
+    i = int(np.flatnonzero(r.f == cursor)[0])
+    parts = {e["ref"]: e["share"] for e in r.effectiveness}
+    assert abs(r.shares[DECAPS[0].name][i]) <= parts["C1"] + parts["C2"] + 1e-12  # a part's share: |its current|
+    assert abs(r.shares["VRM"][0]) > 0.9  # 100 kHz: the VRM carries the load current
+    legacy = run_pdn_rail(_board(), _spec(plane_model="cavity"))
+    assert legacy.model == "cavity" and legacy.shares == {}
+
+
+@pytest.mark.parametrize("entry", ["console script", "python -m emsolver", "sidecar entry"])
+def test_entry_points_cap_blas_threads_before_numpy_loads(entry):
+    """The engine's three ways in (the `emsolver` console script, `python -m emsolver`, the PyInstaller sidecar's
+    engine/packaging/entry.py) have set OPENBLAS/OMP/MKL_NUM_THREADS to 1 when numpy is first imported: BLAS reads them
+    when it loads (threads.capped() is a no-op without threadpoolctl)."""
+    code = """
+import importlib.abc, json, os, runpy, sys
+VARS = ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS")
+seen = {}
+class Watch(importlib.abc.MetaPathFinder):
+    def find_spec(self, name, path=None, target=None):
+        if name == "numpy" and not seen:
+            seen.update({v: os.environ.get(v) for v in VARS})
+        return None
+sys.meta_path.insert(0, Watch())
+entry, sys.argv = sys.argv[1], ["emsolver", "--version"]
+try:
+    if entry == "console script":  # what the generated `emsolver` script runs
+        from emsolver.cli import main
+        sys.exit(main())
+    elif entry == "python -m emsolver":
+        runpy.run_module("emsolver", run_name="__main__", alter_sys=True)
+    else:
+        runpy.run_path(ENTRY, run_name="__main__")
+except SystemExit:
+    pass
+print(json.dumps(seen))
+""".replace("ENTRY", repr(str(ROOT / "engine" / "packaging" / "entry.py")))
+    env = {k: v for k, v in os.environ.items() if not k.endswith("_NUM_THREADS")}
+    done = subprocess.run([sys.executable, "-c", code, entry], env=env, capture_output=True, text=True, timeout=120,
+                          check=False)  # its stderr goes into the failure message
+    assert done.returncode == 0, done.stderr[-2000:]
+    seen = json.loads(done.stdout.strip().splitlines()[-1])
+    assert seen == {"OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1", "MKL_NUM_THREADS": "1"}, entry
+
+
 def test_cli_caps_blas_threads_before_numpy():
     code = "import emsolver.cli, os; print(os.environ['OPENBLAS_NUM_THREADS'], os.environ['OMP_NUM_THREADS'])"
     env = {k: v for k, v in os.environ.items() if not k.endswith("_NUM_THREADS")}

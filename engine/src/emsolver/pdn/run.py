@@ -66,6 +66,9 @@ class PdnResult:
     # the plane model's cavities, {upper, lower, rail_layer, ref_layer, d, eps_r, tan_d, area, bbox: [x0, y0, x1, y1]}
     # (m, m^2), for the findings and the report without the cache
     cavities: list[dict] = field(default_factory=list)
+    # complex current through each element per 1 A into the load on f ("VRM", each decap group by name, "Plane C": they
+    # sum to 1): the plane model's (network.element_currents); the legacy model's come from pdn.planemap.current_shares
+    shares: dict[str, np.ndarray] = field(default_factory=dict)
 
 
 def _shoelace(ring) -> float:

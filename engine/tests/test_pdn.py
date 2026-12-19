@@ -30,7 +30,7 @@ from emsolver.pdn.decap_detect import (
 from emsolver.pdn.run import find_plane
 from emsolver.pipeline import apply_decap_overrides
 from emsolver.project import load_project
-from golden import assert_same_numbers
+from golden import RECAPTURE, assert_same_numbers, write_golden
 
 ROOT = Path(__file__).resolve().parents[2]
 DEMO_B = load_kicad_pcb(ROOT / "examples" / "demo" / "demo.kicad_pcb")
@@ -128,7 +128,8 @@ def test_m1_is_the_worst_point_of_the_first_band_over_target():
 
 
 # ---- split ESL: body + computed mounting L (spec 6.4; switch computed_mount_l) ---------------------------------
-PDN_GOLDEN = ROOT / "engine" / "tests" / "data" / "demo_pdn_switch_off.golden.json"
+PDN_GOLDEN = ROOT / "engine" / "tests" / "data" / "demo_pdn_switch_off.golden.json"  # the legacy model's
+PDN_2D_GOLDEN = ROOT / "engine" / "tests" / "data" / "demo_pdn_2d.golden.json"  # the plane model's (plan Task 15)
 DEMO_P = load_project(ROOT / "examples" / "demo" / "demo.project.toml")
 NET = "+0V85_CORE"
 
@@ -152,13 +153,15 @@ def _esl_body_on_every_group(rail: dict) -> dict:
 @pytest.mark.parametrize("variant", ["as saved", "esl_body_h given"])
 def test_switch_off_pdn_bit_identical(variant):
     """Golden captured from the engine at main (615ba81, recaptured when main was merged into view3d) for
-    examples/demo (see the fixture's _source). With the switch off a body-ESL override (esl_body_h) changes nothing."""
+    examples/demo (see the fixture's _source), on the legacy model (plane_model "cavity", whose switch this is: the
+    plane model computes the mounting whatever it says). With the switch off a body-ESL override (esl_body_h) changes
+    nothing."""
     golden = json.loads(PDN_GOLDEN.read_text())
     assert {"share", "z_elem"} <= set(golden)
     s = rpc.Server(io.StringIO())
     try:
         p = s.m_project_open({"path": str(ROOT / "examples" / "demo" / "demo.project.toml")})
-        rail = p["rails"][0]
+        rail = dict(p["rails"][0], plane_model="cavity")
         assert "computed_mount_l" not in rail  # an old project: switch off
         if variant == "esl_body_h given":
             rail = _esl_body_on_every_group(rail)
@@ -174,6 +177,32 @@ def test_switch_off_pdn_bit_identical(variant):
     for k in golden:
         if not k.startswith("_"):
             assert_same_numbers(r[k], golden[k], k)
+
+
+def test_pdn_run_2d_golden():
+    """The demo rail as saved (plane_model absent: the plane model) via rpc pdn.run, against the golden recaptured on
+    the plane model (plan Task 15; before/after in docs/superpowers/plans/2026-12-18-pdn-plane-solver-goldens.md).
+    quality.solve_s, a wall time, is left out. EMSOLVER_RECAPTURE_GOLDENS=1 writes it again (golden.RECAPTURE)."""
+    s = rpc.Server(io.StringIO())
+    try:
+        p = s.m_project_open({"path": str(ROOT / "examples" / "demo" / "demo.project.toml")})
+        rail = p["rails"][0]
+        assert rail["plane_model"] == "2d" and p["plane_model_defaulted"] == ["+0V85_CORE"]
+        r = json.loads(json.dumps(s.m_pdn_run({"board_id": p["board"]["board_id"], "rail": rail}),
+                                  default=rpc._json_default))
+    finally:
+        s.pool.shutdown(wait=True)
+        s.job_pool.shutdown(wait=True)
+        s.return_pool.shutdown(wait=True)
+    assert r["model"] == "2d" and r["quality"].pop("solve_s") > 0
+    if RECAPTURE:
+        write_golden(PDN_2D_GOLDEN, r, "engine on pdn-planes at plan Task 15 (rpc: PDN jobs, plane-model fields), "
+                     "examples/demo/demo.project.toml rail 0 as saved (plane_model absent: \"2d\"), via rpc pdn.run; "
+                     "quality.solve_s (a wall time) left out")
+    golden = json.loads(PDN_2D_GOLDEN.read_text())
+    assert set(golden) == set(r) | {"_source"}
+    for k in r:
+        assert_same_numbers(r[k], golden[k], k)
 
 
 def test_switch_off_leaves_decaps_untouched():
