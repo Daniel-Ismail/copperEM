@@ -8,8 +8,6 @@ from dataclasses import replace
 import numpy as np
 import pytest
 from cases import plane_pair_board
-from test_fullwave_geometry import SPEC, _decap, _ic, _model, _vrm
-
 from emsolver.constants import C0
 from emsolver.model import CopperLayer, Stackup, Via
 from emsolver.pdn.fullwave import FullwaveError
@@ -17,6 +15,8 @@ from emsolver.pdn.fullwave.geometry import MIN_SPACE_M, antipad_half, build_fw_m
 from emsolver.pdn.fullwave.mesh import RATIO, FwMesh, build_mesh
 from emsolver.pdn.plane.cavities import find_cavities
 from emsolver.pdn.plane.ports import find_ports
+from emsolver.project import RailSpec
+from test_fullwave_geometry import SPEC, _decap, _ic, _model, _vrm
 
 MM = 1e-3
 F_TOP = 3e9
@@ -149,3 +149,94 @@ def test_mesh_at_the_models_min_space_only():
     assert np.array_equal(build_mesh(m, F_TOP).x, build_mesh(m, F_TOP, min_space=MIN_SPACE_M).x)
     with pytest.raises(FullwaveError, match=r"min_space of 50 um.*checked at 20 um"):
         build_mesh(m, F_TOP, min_space=50e-6)
+
+
+# ---- refinement at concave plate corners and narrow plate features (Task 19 fix, ruling R19.5) -------------------
+
+F_TOP_7 = 4e9  # validation case 7's
+SPEC_7 = RailSpec("VDD", 1.0, "", [("U1", 1.0)], port_ref="U1")
+
+
+def _two_pad(ref, kind, x, y):
+    return {"ref": ref, "kind": kind, "at": (x * MM, y * MM), "pkg": "0402",
+            "pins": [(-0.5 * MM, 0.0, "VDD", True), (0.5 * MM, 0.0, "GND", True)]}
+
+
+def _lshape():
+    """Validation case 7's L: 30 x 30 mm less a 15 x 15 mm corner, the concave plate corner at (15, 15) mm."""
+    pts = [(0, 0), (30, 0), (30, 15), (15, 15), (15, 30), (0, 30)]
+    return plane_pair_board(a=0.0, b=0.0, d=0.2 * MM, outline=[(x * MM, y * MM) for x, y in pts],
+                            parts=[_two_pad("U1", "load", 25, 7), _two_pad("C1", "decap", 7, 25)])
+
+
+def _slot():
+    """Validation case 7's slot board: 30 x 20 mm, a 10 x 1 mm slot through both plates at y 9.5-10.5 mm."""
+    hole = [(10 * MM, 9.5 * MM), (20 * MM, 9.5 * MM), (20 * MM, 10.5 * MM), (10 * MM, 10.5 * MM)]
+    return plane_pair_board(a=30 * MM, b=20 * MM, d=0.2 * MM, holes=[hole],
+                            parts=[_two_pad("U1", "load", 15, 5), _two_pad("C1", "decap", 15, 15)])
+
+
+def _base_cell(f_top):
+    return C0 / (f_top * np.sqrt(4.3)) / 20
+
+
+def _cells_over(lines, lo, hi):
+    d = np.diff(lines)
+    return d[(lines[1:] > lo + 1e-12) & (lines[:-1] < hi - 1e-12)]
+
+
+def test_refined_at_a_concave_plate_corner():
+    """The field of a plate is singular at a concave (re-entrant) corner: there the mesh has cells of at most h /
+    CORNER_DIV within CORNER_ZONE h of the corner (x and y), h the base cell (lambda / 20 at f_top), graded back to h by
+    at most RATIO. On case 7's L, (15, 15) mm: with 1.8 mm cells there its first mode read 4.3 % high against the 2D
+    model and the analytic segmentation (the mesh study of Task 19's fix: 2.6 % at 0.45 mm)."""
+    from emsolver.pdn.fullwave.mesh import CORNER_DIV, CORNER_ZONE
+
+    m, _ = _model(_lshape(), spec=SPEC_7, decaps=("C1",))
+    mesh = build_mesh(m, F_TOP_7)
+    h = _base_cell(F_TOP_7)
+    c, r = 15 * MM, CORNER_ZONE * h
+    for lines in (mesh.x, mesh.y):
+        near = _cells_over(lines, c - r, c + r)
+        assert near.size >= 2 * CORNER_DIV and near.max() <= h / CORNER_DIV * (1 + 1e-9), near
+        around = _cells_over(lines, c - 4 * h, c + 4 * h)  # no via near the corner: graded freely
+        assert np.max(np.maximum(around[1:] / around[:-1], around[:-1] / around[1:])) <= RATIO * (1 + 1e-6)
+        assert np.max(np.diff(lines)) <= h * (1 + 1e-9)
+
+
+def test_three_cells_across_a_narrow_slot():
+    """A narrow plate feature (two facing plate edges less than CELLS_ACROSS base cells apart: a slot, a neck) gets at
+    least CELLS_ACROSS cells across: case 7's 1 mm slot had one 1 mm cell (h 1.8 mm), and its ends are concave plate
+    corners, refined as such."""
+    from emsolver.pdn.fullwave.mesh import CELLS_ACROSS, CORNER_DIV
+
+    assert CELLS_ACROSS == 3
+    m, _ = _model(_slot(), spec=SPEC_7, decaps=("C1",))
+    mesh = build_mesh(m, F_TOP_7)
+    h = _base_cell(F_TOP_7)
+    across = _cells_over(mesh.y, 9.5 * MM, 10.5 * MM)
+    assert across.size >= CELLS_ACROSS and _has_line(mesh.y, 9.5 * MM) and _has_line(mesh.y, 10.5 * MM)
+    for x in (10 * MM, 20 * MM):  # the slot's ends
+        assert _cells_over(mesh.x, x - h / 2, x + h / 2).max() <= h / CORNER_DIV * (1 + 1e-9)
+
+
+def test_no_refinement_on_a_rectangle_or_at_antipads():
+    """A rectangular plate has no concave corner and no narrow feature: its mesh is the plain graded one (case 6's
+    runs stay valid). The square antipads of the vias (other-net barrels through a plate) are holes with concave
+    corners too, here 1.25 mm across (a 0.8 mm drill): they are the vias' own lines (mesh.py), never refined as
+    corners; nor are the pads and escapes on the outer layers (only the cavity plates count)."""
+    from emsolver.pdn.fullwave.mesh import refinement_zones
+
+    big = plane_pair_board(a=20 * MM, b=16 * MM, d=0.2 * MM, vias=[Via("VDD", (6 * MM, 6 * MM), 1.2 * MM, 0.8 * MM,
+                                                                        ("F.Cu", "B.Cu")),
+                                                                    Via("GND", (12 * MM, 9 * MM), 1.2 * MM, 0.8 * MM,
+                                                                        ("F.Cu", "B.Cu"))],
+                           parts=[_decap("C1", 5, 12), _ic("U1", 14, 8)])
+    m, _ = _model(big)
+    assert 2 * antipad_half(max(s for _, _, s, _, _ in m.vias)) > 1 * MM
+    h = _base_cell(F_TOP)
+    assert refinement_zones(m, h) == ([], [])
+    m_l, _ = _model(_lshape(), spec=SPEC_7, decaps=("C1",))
+    zx, zy = refinement_zones(m_l, _base_cell(F_TOP_7))
+    assert [(a, b) for a, b, _ in zx] == [pytest.approx((15 * MM - _base_cell(F_TOP_7), 15 * MM + _base_cell(F_TOP_7)))]
+    assert len(zy) == 1

@@ -11,6 +11,29 @@ x and y lines closer than min_space are merged into their mean (each via would o
 board, §6.3), so no two x or y lines end up closer than min_space. The stack's z lines are never merged: a 17 um inner
 layer merged into one line would move a plate and change a 75 um cavity by over 10 %.
 
+Refinement (x, y) where a plate's field is singular, before the grading: the base cell h (below) is too coarse there.
+The plates are the cavity plates (the metals whose face bounds a cavity span, FwModel.cavities); refinement_zones
+finds, on their outlines and holes:
+- concave (re-entrant) corners: the outline turns inwards by CORNER_TURN_DEG or more between two edges of MIN_EDGE_M
+  or more (so not the vertices of an arc or a jagged pour), not on a via's square antipad (those holes are the vias'
+  own lines, above): cells of at most h / CORNER_DIV within CORNER_ZONE h of the corner, in x and in y;
+- narrow features: two parallel axis-parallel plate edges (each MIN_EDGE_M or more, overlapping by MIN_EDGE_M, not
+  antipad sides) less than CELLS_ACROSS h apart, a slot or a neck: at least CELLS_ACROSS cells across.
+Each zone's ends become fixed lines (or the fixed line within half its cell, if one is that close) and each gap of
+fixed lines in it is split evenly into cells within its cap; the grading below then takes the cells back to h by at
+most RATIO. Measured on validation case 7 (Task 19's fix, the mesh study; h 1.83 mm at its f_top 4 GHz): the L's
+resonance at 2.07 GHz, the one its corner sets, read +4.3 % against the 2D model (the analytic segmentation agrees
+with the 2D model to 0.2 %) with 1.5-1.8 mm cells at the corner, +2.6 % with h / 4 (0.46 mm) within h, +2.3 % with
+h / 8 (0.23 mm) within h (+2.7 % with 0.5 mm within 5 mm: the cell counts, not the zone), converging (about +1.9 % at
+zero cell, extrapolated): the L's other two resonances read +2.0 % and +2.4 % at every corner cell, so what is left is
+common to the three and not the corner's. The slot board's open-port mode at 3 GHz read +6.8 % with the 1 mm slot one
+cell wide, +4.5 % with three cells across and h / 4 at its ends, +3.9 % with h / 8. CORNER_DIV 8: on the demo board
+(f_top 1 GHz) the rule adds 4.7 % cells. A plate without concave corners or narrow features (a rectangle: case 6) has
+no zones, and its mesh is the plain graded one.
+openEMS's "thirds rule" (a metal edge 1/3 of a cell inside the metal's last line, 2/3 from the next) was measured on
+case 6 and not taken: it moved every resonance down by 0.4-1.2 % and took the first terminated peak from -1.4 % to
+-1.9 % against the 2 % limit (the edges stay on lines, as above).
+
 Then every cell is split until it is at most lambda / 20 at f_top in the highest eps_r (all axes), a dielectric layer's
 cells at most a third of its thickness (>= 3 cells across it), and neighbouring cells differ by at most RATIO: the
 largest offending cell is filled first with cells growing geometrically from its neighbours, the number of cells
@@ -24,8 +47,10 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from itertools import pairwise
 
 import numpy as np
+from shapely.geometry.polygon import orient
 
 from ...constants import C0
 from . import FullwaveError
@@ -40,6 +65,11 @@ _GROWTH = RATIO ** 0.75  # growth of a filled run: leaves room (RATIO / _GROWTH)
 _AXIS_TOL = 1e-9  # an edge whose ends differ by less than this in x (y) is parallel to y (x)
 _Z_MERGE = 1e-9  # z lines this close are one line (only coincident faces)
 _MAX_SPLITS = 200_000
+CORNER_DIV = 8.0  # cells at a concave plate corner: at most h / CORNER_DIV ...
+CORNER_ZONE = 1.0  # ... within CORNER_ZONE h of the corner (x and y)
+CORNER_TURN_DEG = 30.0  # a concave corner: the plate's outline turns inwards by at least this
+CELLS_ACROSS = 3  # narrow plate features (facing plate edges closer than CELLS_ACROSS h): at least this many cells
+_ROUND = 12  # corners closer than 1e-12 m are one corner
 
 
 @dataclass(frozen=True)
@@ -103,6 +133,117 @@ def _fixed_lines(m: FwModel) -> tuple[list[float], list[float], list[float]]:
     return xs, ys, zs
 
 
+def _plates(m: FwModel) -> list:
+    """The cavity plates: the metals whose face bounds a cavity span (FwModel.cavities)."""
+    return [g for _, g, z0, z1 in m.metals
+            if any(abs(z1 - c0) < _AXIS_TOL or abs(z0 - c1) < _AXIS_TOL for c0, c1 in m.cavities)]
+
+
+def _antipads(m: FwModel) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """(x, y, half-width) of every via's square antipad (geometry.antipad_half)."""
+    v = np.array([(x, y, antipad_half(s)) for x, y, s, _, _ in m.vias], dtype=float).reshape(-1, 3)
+    return v[:, 0], v[:, 1], v[:, 2]
+
+
+def _on_antipad(x: float, y: float, pads: tuple[np.ndarray, np.ndarray, np.ndarray]) -> bool:
+    """Whether (x, y) lies on the outline of a via's square antipad."""
+    vx, vy, a = pads
+    dx, dy = np.abs(x - vx), np.abs(y - vy)
+    return bool(np.any(((np.abs(dx - a) < _AXIS_TOL) & (dy <= a + _AXIS_TOL))
+                       | ((np.abs(dy - a) < _AXIS_TOL) & (dx <= a + _AXIS_TOL))))
+
+
+def _rings(g):
+    """Every ring of `g`'s polygons, oriented so that the metal lies on the left (exterior CCW, holes CW)."""
+    for poly in getattr(g, "geoms", [g]):
+        if not poly.is_empty:
+            poly = orient(poly, 1.0)
+            yield from (poly.exterior, *poly.interiors)
+
+
+def _concave_corners(m: FwModel) -> list[tuple[float, float]]:
+    """The concave corners of the cavity plates (module docstring), sorted."""
+    pads = _antipads(m)
+    lim = MIN_EDGE_M * (1 - 1e-6)
+    pts = set()
+    for g in _plates(m):
+        for ring in _rings(g):
+            c = np.asarray(ring.coords)[:-1]
+            n = len(c)
+            for i in range(n):
+                p0, p1, p2 = c[i - 1], c[i], c[(i + 1) % n]
+                e1, e2 = p1 - p0, p2 - p1
+                l1, l2 = math.hypot(*e1), math.hypot(*e2)
+                if l1 < lim or l2 < lim:
+                    continue
+                turn = math.degrees(math.asin(max(-1.0, min(1.0, (e1[0] * e2[1] - e1[1] * e2[0]) / (l1 * l2)))))
+                if e1 @ e2 < 0:
+                    turn = math.copysign(180 - abs(turn), turn)
+                if turn <= -CORNER_TURN_DEG and not _on_antipad(p1[0], p1[1], pads):  # right turn: into the metal
+                    pts.add((round(float(p1[0]), _ROUND), round(float(p1[1]), _ROUND)))
+    return sorted(pts)
+
+
+def _narrow(m: FwModel, h: float) -> list[tuple[int, float, float]]:
+    """(axis, lo, hi) of every narrow feature of the cavity plates (module docstring): axis 0 a gap in x between two
+    edges parallel to y, 1 in y; sorted."""
+    pads = _antipads(m)
+    lim = MIN_EDGE_M * (1 - 1e-6)
+    out = set()
+    for g in _plates(m):
+        edges: dict[int, list[tuple[float, float, float]]] = {0: [], 1: []}  # axis -> (position, from, to)
+        for ring in _rings(g):
+            c = np.asarray(ring.coords)
+            for p, q in pairwise(c):
+                mid = (p + q) / 2
+                if _on_antipad(mid[0], mid[1], pads):
+                    continue
+                if abs(p[0] - q[0]) <= _AXIS_TOL and abs(p[1] - q[1]) >= lim:
+                    edges[0].append((float(p[0]), float(min(p[1], q[1])), float(max(p[1], q[1]))))
+                if abs(p[1] - q[1]) <= _AXIS_TOL and abs(p[0] - q[0]) >= lim:
+                    edges[1].append((float(p[1]), float(min(p[0], q[0])), float(max(p[0], q[0]))))
+        for axis, es in edges.items():
+            es.sort()
+            pos = np.array([e[0] for e in es])
+            for i, (u, a0, a1) in enumerate(es):
+                for v, b0, b1 in es[i + 1:int(np.searchsorted(pos, u + CELLS_ACROSS * h, side="left"))]:
+                    if v - u > 2 * _AXIS_TOL and min(a1, b1) - max(a0, b0) >= lim:
+                        out.add((axis, u, v))
+    return sorted(out)
+
+
+def refinement_zones(m: FwModel, h: float) -> tuple[list[tuple[float, float, float]], list[tuple[float, float, float]]]:
+    """(x zones, y zones), each (lo, hi, largest cell): CORNER_ZONE h around every concave plate corner with cells of
+    h / CORNER_DIV, and every narrow plate feature with CELLS_ACROSS cells across it (module docstring), for a base
+    cell h."""
+    zones: dict[int, list[tuple[float, float, float]]] = {0: [], 1: []}
+    cap, r = h / CORNER_DIV, CORNER_ZONE * h
+    for x, y in _concave_corners(m):
+        zones[0].append((x - r, x + r, cap))
+        zones[1].append((y - r, y + r, cap))
+    for axis, lo, hi in _narrow(m, h):
+        zones[axis].append((lo, hi, (hi - lo) / CELLS_ACROSS))
+    return zones[0], zones[1]
+
+
+def _zoned(lines: np.ndarray, zones: list[tuple[float, float, float]], min_space: float) -> np.ndarray:
+    """`lines` (merged, sorted) with every zone (lo, hi, cap) split into cells of at most cap: its ends fixed lines
+    (or the line within cap / 2 of an end, if one is that close), each gap between fixed lines in it split evenly."""
+    for a, b, cap in zones:
+        near_a = lines[np.abs(lines - a) < cap / 2]
+        near_b = lines[np.abs(lines - b) < cap / 2]
+        a = float(near_a[0]) if near_a.size else a
+        b = float(near_b[-1]) if near_b.size else b
+        lines = np.unique(np.concatenate([lines, [a, b]]))
+        inner = lines[(lines >= a) & (lines <= b)]
+        add = []
+        for lo, hi in pairwise(inner):
+            n = math.ceil((hi - lo) / cap - 1e-9)
+            add += list(lo + (hi - lo) * np.arange(1, n) / n)
+        lines = _merge(list(lines) + add, min_space)
+    return lines
+
+
 def _merge(values: list[float], min_space: float) -> np.ndarray:
     """Sorted lines with every run of lines less than min_space apart (chained) replaced by its mean: the means of
     two runs are at least min_space apart."""
@@ -164,8 +305,9 @@ def _graded(fixed: np.ndarray, caps, floor: float) -> np.ndarray:
 
 
 def build_mesh(m: FwModel, f_top: float, cell_cap: int = 20_000_000, min_space: float | None = None) -> FwMesh:
-    """The mesh of `m` for a run up to f_top (Hz) (module docstring), its lines merged at m.min_space (the resolution
-    build_fw_model checked the stacked straps at; MIN_SPACE_M, 20 um, by default). Raises FullwaveError when it has
+    """The mesh of `m` for a run up to f_top (Hz) (module docstring: refined at concave plate corners and narrow plate
+    features, refinement_zones), its lines merged at m.min_space (the resolution build_fw_model checked the stacked
+    straps at; MIN_SPACE_M, 20 um, by default). Raises FullwaveError when it has
     more than cell_cap cells (FwMesh.cells), or when a min_space other than the model's is asked for (build the model
     at that min_space instead)."""
     if min_space is None:
@@ -184,8 +326,9 @@ def build_mesh(m: FwModel, f_top: float, cell_cap: int = 20_000_000, min_space: 
     def flat(lo, hi):
         return np.full(lo.shape, h)
 
-    x = _graded(_merge(xs, min_space), flat, min_space)
-    y = _graded(_merge(ys, min_space), flat, min_space)
+    zx, zy = refinement_zones(m, h)
+    x = _graded(_zoned(_merge(xs, min_space), zx, min_space), flat, min_space)
+    y = _graded(_zoned(_merge(ys, min_space), zy, min_space), flat, min_space)
 
     layers = sorted((z0, z1) for z0, z1, _, _ in m.dielectrics if z1 > z0)
 
