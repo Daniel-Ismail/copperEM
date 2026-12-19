@@ -40,9 +40,10 @@ def test_run_demo(tmp_path):
     assert rail["dc"]["converged"] is True and rail["dc"]["max_drop_v"] > 0
     assert m["input_sha256"] == hashlib.sha256(DEMO.read_bytes()).hexdigest()
     assert "C30 group 100nF 0201" in rail["pdn"]["unconfirmed"]
-    # the project gives C10's ESR and derating but not its ESL: the group stays unconfirmed (M4)
+    # the project gives C10's ESR and derating but not its ESL: the group stays unconfirmed (M4); the plane model
+    # (the default) attaches the body ESL, the mounting being the branch network (R12.6)
     c10 = next(d for d in rail["pdn"]["decaps"] if d["name"] == "C10 group 22uF 0603")
-    assert c10["unconfirmed_fields"] == ["esl"] and "C10 group 22uF 0603" in rail["pdn"]["unconfirmed"]
+    assert c10["unconfirmed_fields"] == ["esl_body"] and "C10 group 22uF 0603" in rail["pdn"]["unconfirmed"]
     assert m["validation_status"].startswith("unvalidated:")  # unconfirmed decap models
     assert (tmp_path / "results.npz").exists()
 
