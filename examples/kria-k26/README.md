@@ -1,0 +1,68 @@
+# Kria K26 devboard: a real test design
+
+[Antmicro's open-source Kria K26 devboard](https://github.com/antmicro/kria-k26-devboard) (commit
+`9ead4dfc5b29fa9308206ccdfe013dd8f6d93b67`, rev 1.2.5, Apache-2.0, see [NOTICE.md](NOTICE.md)). It is the carrier board for
+the AMD Kria K26 SOM: 8 copper layers (35/18/18/18/18/18/18/35 µm), 804 nets, 660 footprints, 20 447 tracks, 1901 vias
+and 110 filled zones, saved by KiCad 7.
+
+The synthetic demo (`examples/demo`) proves the solvers against closed-form answers. This board proves the tool on what
+users really open: an older file format, a large 8-layer geometry, library-style part values (`C_100n_0402`), regulators
+no name rule knows (AP62301), hierarchical net names and a designer's own net classes.
+
+## Use
+
+```bash
+python examples/kria-k26/unpack.py                                   # once: writes the 52 MB .kicad_pcb (git-ignored)
+emsolver run examples/kria-k26/kria-k26.project.toml -o out/kria     # three rails, reports in out/kria
+```
+
+In the app: `npm run dev`, then open `http://localhost:5173/?project=/abs/path/to/examples/kria-k26/kria-k26.project.toml`.
+
+The board is stored zstd-compressed (7 MB). `unpack.py` writes the plain `.kicad_pcb` the project names and checks its
+SHA-256 (`9af35d1d…`, also the board id the engine gives it). The app treats every `.zst` board as a live KiCad
+snapshot, which is never signed off, so the project does not name the compressed file.
+
+## Rails
+
+| Rail | V | Source | Loads (estimates) | DC budget | Z_target |
+|---|---|---|---|---|---|
+| SOM_5V0 | 5.0 | R161 (0R from the 5 V buck) | J_SOM240_1 (SOM connector) 3.0 A | 2 % | 66.7 mΩ to 50 MHz |
+| PS_3V3 | 3.3 | R162 | U17 (USB7016 hub) 0.3 A, J12 (M.2 key E) 1.0 A | 3 % | 165 mΩ to 100 MHz |
+| PS_1V2 | 1.2 | R156 | U17 core 0.5 A | 3 % | 120 mΩ to 100 MHz |
+
+The load currents are engineering estimates for a test design, not measurements. Decap ESR, ESL and DC-bias derating
+and the VRM model are the engine's defaults (unconfirmed), so no rail is signed off. `computed_mount_l` is on: each
+decap's mounting loop inductance comes from its pads and vias. `gnd_in_budget` is off: every rail is fed through a 0R
+link, which has no GND pad, so the engine cannot place the GND return's source (it says so rather than guessing).
+
+## Reference run
+
+Engine 0.1.0, 2026-12-19, Linux x86-64, Python 3.13 (load 7 s, three rails 2.5 s):
+
+```
+SOM_5V0  DC   worst drop 43.9 mV at J_SOM240_1 (band 39.9 mV to 48.7 mV), budget 100.0 mV: PASS  [converged, delta 0.6 %]
+         PDN  PASS: |Z| <= 66.67 mOhm up to 50 MHz; first plane mode 845 MHz
+PS_3V3   DC   worst drop 16.2 mV at J12 (band 14.7 mV to 18.0 mV), budget 99.0 mV: PASS  [converged, delta 0.8 %]
+         PDN  PASS: |Z| <= 165.00 mOhm up to 100 MHz; first plane mode 1087 MHz
+PS_1V2   DC   worst drop 11.3 mV at U17 (band 10.3 mV to 12.6 mV), budget 36.0 mV: PASS  [converged, delta 0.1 %]
+         PDN  FAIL: |Z| = 121.18 mOhm at 5.95 MHz exceeds Z_target 120.00 mOhm; first plane mode 3974 MHz
+```
+
+Exit code 1 (PS_1V2's PDN fails its target by 1 % with default decap and VRM models). Four decaps fall back to the flat
+300 pH mounting L with a caution (C244, C12, C46, C56: no via to their plane within 10 mm), and each PDN warns that its
+plane is approximated by a rectangle (12 to 52 % of the bounding box is copper). The full numbers are locked in
+`engine/tests/data/kria_k26_reference.json`.
+
+## Tests on this board
+
+- `engine/tests/test_kria_k26.py` (default suite, ~30 s): parse counts and stackup, classification, decap detection,
+  the reference solve of every rail, computed mounting L, the GND-return refusal, and what the app asks the engine on
+  open (project.open, board.geometry of all 8 layers under 80 MB, 3D scene and plane map per rail).
+- `engine/tests/test_kria_kicad.py` (`-m kicad`, real KiCad 10.0.9 in Docker): KiCad 10 opens the KiCad 7 board, the
+  live snapshot is the same board as the file (nets, items, uuids, fills) and solves to the same DC drop within 0.1 %,
+  net classes and stackup read from KiCad, decaps selected in KiCad by uuid.
+- `app/e2e/kria.spec.ts` (Playwright, real app and engine): open, draw all 8 layers, run all, the same DC drop and decap
+  groups as the reference, no console errors, screenshots in `app/test-results/kria/`.
+
+After a deliberate change of the physics: `EMSOLVER_REGEN_KRIA=1 python -m pytest engine/tests/test_kria_k26.py -k
+reference`, then review the diff of the reference.

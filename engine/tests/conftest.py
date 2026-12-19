@@ -98,3 +98,21 @@ def kicad_rig_cmts(tmp_path_factory):
     with _rig_module().KicadRig(board) as rig:
         yield rig
         rig.dump(RIG_ARTIFACTS, "kicad-rig-cmts")
+
+
+@pytest.fixture(scope="session")
+def kria_rig(tmp_path_factory):
+    """KiCad 10 with the Kria K26 devboard (examples/kria-k26) and its .kicad_pro (net classes) open, from a scratch copy
+    (KiCad may write to it). Used by test_kria_kicad.py."""
+    import shutil
+
+    kria = ROOT / "examples" / "kria-k26"
+    spec = importlib.util.spec_from_file_location("kria_unpack_conftest", kria / "unpack.py")
+    unpack = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(unpack)
+    work = tmp_path_factory.mktemp("rigboard_kria")
+    shutil.copyfile(unpack.ensure_board(), work / "kria-k26-devboard.kicad_pcb")
+    shutil.copyfile(kria / "kria-k26-devboard.kicad_pro", work / "kria-k26-devboard.kicad_pro")
+    with _rig_module().KicadRig(work / "kria-k26-devboard.kicad_pcb") as rig:
+        yield rig
+        rig.dump(RIG_ARTIFACTS, "kicad-rig-kria")
