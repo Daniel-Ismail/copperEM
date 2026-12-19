@@ -16,13 +16,16 @@ from dataclasses import dataclass
 from pathlib import Path
 
 PROBE_TIMEOUT = 10.0
-_BANNER = re.compile(r"openEMS", re.IGNORECASE)
+# The banner line printed with no arguments, e.g. " | openEMS 64bit -- version v0.37.0" (inside a box of - and | rows).
+# Anchored to the start of the line: a loader error, a "command not found" or a help text that merely mentions openEMS
+# does not match.
+_BANNER = re.compile(r"^\W*openEMS\s+(?:32|64)bit\s*--\s*version\s+(\S+)")
 
 
 @dataclass(frozen=True)
 class OpenEms:
     path: Path
-    version: str  # the banner line that identifies openEMS (it carries the version)
+    version: str  # the version tag from the banner, e.g. "v0.37.0"
 
 
 def settings_dir() -> Path:
@@ -85,8 +88,9 @@ def _probe(candidate: str | os.PathLike[str] | None) -> OpenEms | None:
             [str(p)], capture_output=True, text=True, errors="replace", timeout=PROBE_TIMEOUT, stdin=subprocess.DEVNULL
         )
         for line in (run.stdout + "\n" + run.stderr).splitlines():
-            if _BANNER.search(line):
-                return OpenEms(path=p, version=line.strip().lstrip("|").strip())
+            m = _BANNER.match(line)
+            if m:
+                return OpenEms(path=p, version=m.group(1))
     except (OSError, subprocess.SubprocessError, ValueError):
         return None
     return None
