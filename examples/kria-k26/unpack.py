@@ -61,7 +61,7 @@ def ensure_board(force: bool = False) -> Path:
             raise BoardMismatch(f"{BOARD} differs from the pinned Kria K26 board (SHA-256 {BOARD_SHA256}); "
                                 f"run `python {Path(__file__).as_posix()} --force` to restore it")
     data = _decompress()
-    fd, tmp = tempfile.mkstemp(prefix=".kria-", suffix=".tmp", dir=HERE)
+    fd, tmp = tempfile.mkstemp(prefix=".kria-", suffix=".tmp", dir=BOARD.parent)  # same volume: os.replace is atomic
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(data)
