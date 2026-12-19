@@ -2,6 +2,7 @@ import re
 import struct
 import zlib
 from dataclasses import replace
+from html import escape
 
 import numpy as np
 import pytest
@@ -287,3 +288,53 @@ def test_report_names_live_source(demo_board, demo_spec, demo_dc, demo_pdn, monk
     html = render_report(live, "demo", demo_spec, dc, pdn, NOW, ov)
     assert "LIVE from KiCad (unsaved edits possible), snapshot abc123.kicad_pcb.zst" in html
     assert '<div class="word">NOT SIGNED OFF</div>' in html and "solved live from KiCad (board not saved)" in html
+
+
+def _section(html: str, name: str) -> str:
+    return html.split(f"<h2>{name}</h2>", 1)[1].split("<h2>", 1)[0]
+
+
+def test_report_plane_section(demo_board, demo_spec_2d, demo_dc, demo_pdn, demo_pdn_2d):
+    r = demo_pdn_2d
+    html = render_report(demo_board, "demo", demo_spec_2d, demo_dc, r, NOW)
+    assert html.count("<h2>Plane model</h2>") == 1
+    sec = _section(html, "Plane model")
+    assert r.cavities
+    for c in r.cavities:  # cavities with layers, d, εr, area
+        assert f"{c['upper']}/{c['lower']}" in sec and f"{c['rail_layer']} / {c['ref_layer']}" in sec
+        assert eng(c["d"], "m") in sec and f"{c['eps_r']:.2f}" in sec and f"{c['area'] * 1e6:.1f} mm²" in sec
+    kinds = [p["kind"] for p in r.ports]
+    assert (f"{len(r.ports)} in the port matrix ({kinds.count('decap')} decaps, {kinds.count('load')} load, "
+            f"{kinds.count('vrm')} VRM); sign-off port U1") in sec
+    q = r.quality
+    assert f"h = {eng(q.h2, 'm')}" in sec and f"{q.unknowns} unknowns" in sec
+    assert (f"h = {eng(q.h, 'm')} against {eng(q.h2, 'm')} (ρ = {q.rho:.3g}): Δ|Z_in| {q.delta * 100:.2f} %, "
+            f"peak shift {q.peak_shift * 100:.3f} %: converged") in sec
+    assert f"{q.modes} modes, worst difference from the direct solves {q.guard_err * 100:.2g} %" in sec
+    ok, why = r.validated
+    assert ("confirmed (validation cases pass)" if ok else "pending confirmation") in sec and escape(why) in sec
+    # the decap table: every port's row, lowest loop first
+    m1 = r.markers["M1"]
+    assert f"Share at {eng(m1[0], 'Hz')}" in sec and "ΔZ if removed (M1)" in sec
+    rows = sorted(r.effectiveness, key=lambda e: e["l_eff_h"])
+    at = [sec.index(f">{e['ref']}</td>") for e in rows]
+    assert at == sorted(at)
+    for e in rows:
+        assert f"{e['dist_mm']:.1f} mm" in sec and eng(e["l_eff_h"], "H") in sec and f"{e['share'] * 100:.1f} %" in sec
+        assert eng(e["dz_removed_ohm"], "Ω") in sec
+    # the decap groups list the ESL the plane model attaches (the body's; the mounting is the board's)
+    src = _section(html, "Model sources")
+    assert "body ESL" in src and all(eng(d.esl_body, "H") in src for d in r.decaps if d.esl_body is not None)
+    # the legacy model's report has no such section, and its model sources are as before
+    legacy = render_report(demo_board, "demo", demo_spec_2d, demo_dc, demo_pdn, NOW)
+    assert "<h2>Plane model</h2>" not in legacy and "body ESL" not in _section(legacy, "Model sources")
+
+
+def test_report_plane_section_not_converged_and_unvalidated(demo_board, demo_spec_2d, demo_dc, demo_pdn_2d):
+    r = demo_pdn_2d
+    bad = replace(r, quality=replace(r.quality, converged=False), validated=(False, "case 3: off by 9 %"),
+                  markers={**r.markers, "M1": None},
+                  effectiveness=[dict(e, dz_removed_ohm=None) for e in r.effectiveness])
+    sec = _section(render_report(demo_board, "demo", demo_spec_2d, demo_dc, bad, NOW), "Plane model")
+    assert "NOT CONVERGED" in sec and "pending confirmation" in sec and "case 3: off by 9 %" in sec
+    assert f"Share at {eng(r.f_max, 'Hz')}" in sec and '">-</td>' in sec  # no M1: the cursor is f_max

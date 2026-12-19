@@ -363,6 +363,20 @@ def test_esl_body_h_used_whatever_the_switch(fresh):  # spec §4.3: the mounting
     assert len(a) > 300 and np.array_equal(off.legacy_z[a], plain.legacy_z[b])  # the legacy curve: flat mounting
 
 
+def test_mount_switch_note_only_when_set_off(fresh):  # R12.9: a default run carries no note on the switch
+    from emsolver.project import rail_spec_from_dict
+
+    rail = {"net": "VDD", "voltage": 1.0, "source": {"ref": "U5"}, "sinks": [{"ref": "U1", "current_a": 1.0}],
+            "port": {"ref": "U1"}}
+    unset, off = rail_spec_from_dict(rail), rail_spec_from_dict(dict(rail, computed_mount_l=False))
+    assert unset.computed_mount_l is None and off.computed_mount_l is False  # not given / set off by the user
+    assert unset.settings()["computed_mount_l"] is False and off.settings() == unset.settings()
+    assert not any("computed_mount_l" in w for w in _rail_run(unset).warnings)
+    switch = [w for w in _rail_run(off).warnings if "computed_mount_l" in w]
+    assert len(switch) == 1 and switch[0].severity == INFO and "legacy model only" in switch[0]
+    assert not any("computed_mount_l" in w for w in _demo()[2].warnings)  # the demo project does not set it
+
+
 def test_typed_total_esl_used_whole_whatever_the_switch(fresh):
     group = pdn_models(_board(), _spec())[0][0].name
     total = {"name": group, "esl_h": 1.2e-9, "source": "user"}

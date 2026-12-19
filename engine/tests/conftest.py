@@ -58,6 +58,21 @@ def demo_plane(demo_pdn):
     return demo_pdn.plane
 
 
+@pytest.fixture(scope="session")
+def demo_spec_2d(demo_spec):
+    """The demo rail on the plane model (its project's default)."""
+    return dataclasses.replace(demo_spec, plane_model="2d")
+
+
+@pytest.fixture(scope="session")
+def demo_pdn_2d(demo_board, demo_spec_2d):
+    from emsolver.pipeline import run_pdn_rail
+
+    r = run_pdn_rail(demo_board, demo_spec_2d)
+    assert r.model == "2d"
+    return r
+
+
 def pytest_collection_modifyitems(config, items):
     if os.environ.get("EMSOLVER_KICAD_RIG") == "1":
         return

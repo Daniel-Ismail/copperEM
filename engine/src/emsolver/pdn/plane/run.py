@@ -58,10 +58,12 @@ ports' roles (ports._roles: decaps' refs, loads, VRM) and f_top. An element-only
 the corners) reuses it (R12.7): no mesh and no modal model is built again, and Z_board is evaluated only at
 frequencies not seen before (the moved peaks), the elements attached to the kept values. z_board_key is the entry's
 key. The plane maps (planemap.py) take the entry through plane_entry (built as here when there is none) and the mesh
-the last run signed off on through signoff_mesh.
+the last run signed off on through signoff_mesh. The findings take a finished run's curve through curve_for: its
+entry by z_board_key, never built again (None once evicted).
 
 Mounting. With the plane model the mounting is each port's branch network, always computed from geometry (spec §4.3;
-the switch computed_mount_l is the legacy model's: with it off the run says so in an INFO note). Each decap part's
+the switch computed_mount_l is the legacy model's: set off by the user, RailSpec.computed_mount_l False, the run says so
+in an INFO note; a rail that does not set it gets none, R12.9). Each decap part's
 element therefore carries its body ESL (_element_decaps, R12.6): the project's esl_body_h when given, else the split's
 or the package's; a typed total ESL (an esl_h override) is used whole with network.element_notes' CAUTION note.
 PdnResult.decaps are these groups; legacy_z keeps the groups as given. PdnResult.mounts holds every decap part's mount
@@ -823,7 +825,7 @@ def _run(board, spec, given: list[Decap], vrm, z_target, f_max, grid, plane: _Pl
     plane.signoff = sign
     kept, zb_notes = _kept(sign, plane)
     notes = [*plane.notes, *sign.notes, *zb_notes, *element_notes([plane.ports[i] for i in kept], decaps), *remedy]
-    if not spec.computed_mount_l and any(d.refs for d in decaps):
+    if spec.computed_mount_l is False and any(d.refs for d in decaps):  # set off by the user (R12.9)
         notes.append(Note("plane model: the decaps' mounting is computed from the board (each port's branch network); "
                           "the switch computed_mount_l, off, applies to the legacy model only", INFO))
     if coarse is not None and delta is None:
@@ -866,7 +868,53 @@ def _run(board, spec, given: list[Decap], vrm, z_target, f_max, grid, plane: _Pl
         None if layers is None else abs(st.index(layers[0]) - st.index(layers[1])) == 1,
         _mounts(board, spec, plane, given), None, model="2d", ports=ports, z_board_key=plane.key,
         effectiveness=rows, quality=quality, legacy_z=np.abs(_z_total(f, given, vrm, legacy_plane)),
-        other_loads=others, validated=validated)
+        other_loads=others, validated=validated, cavities=[_cavity_dict(c) for c in plane.cavities])
+
+
+def _cavity_dict(c: Cavity) -> dict:
+    """PdnResult.cavities' entry of a cavity (SI)."""
+    return {"upper": c.upper, "lower": c.lower, "rail_layer": c.rail_layer, "ref_layer": c.ref_layer, "d": c.d,
+            "eps_r": c.eps_r, "tan_d": c.tan_d, "area": c.area, "bbox": [float(x) for x in c.poly.bounds]}
+
+
+CURVE_RTOL = 1e-9  # curve_for: the cached curve must give the result's own Z_in to this relative tolerance
+
+
+def curve_for(result: PdnResult, port_ref: str) -> _Curve | None:
+    """The sign-off curve of a finished plane-model run, from its cache entry (result.z_board_key): Z_board at the kept
+    ports at any frequency (_Curve.zb, the field model at new frequencies: no plane solve), with the result's
+    elements (result.decaps, result.vrm) and load (port_ref, its sign-off port). None when the result is not the plane
+    model's, when the entry is no longer cached, or when the entry's mesh no longer gives the result's own Z_in at
+    f_max (else the sweep's top) and M1 (to CURVE_RTOL: another run on the entry has since changed its field model).
+
+    The curve works on a copy of the sign-off mesh's record (its Z_board memo copied, taken under the entry's lock):
+    a later run's remedy cannot change what it evaluates, and what it evaluates is not kept in the cache."""
+    if result.model != "2d" or result.z_board_key is None or result.quality is None:
+        return None
+    with _CACHE_LOCK:
+        plane = _CACHE.get(result.z_board_key)
+    if plane is None:
+        return None
+    h = result.quality.h if result.quality.h2 is None else result.quality.h2
+    with plane.lock:
+        fld = next((x for x in (plane.fine, plane.finer) if x is not None and math.isclose(x.sys.h, h, rel_tol=1e-9)),
+                   None)
+        if fld is None or not _has_port(fld, plane, port_ref):
+            return None
+        fld = replace(fld, zb_memo=dict(fld.zb_memo))
+    curve = _Curve(fld, plane, result.decaps, result.vrm, port_ref, (1.0,))
+    if not len(result.f) or len(result.z_complex) != len(result.f):
+        return None
+    top = np.flatnonzero(result.f == result.f_max)
+    idx = [int(top[0]) if len(top) else len(result.f) - 1]  # f_max, else the sweep's top
+    m1 = result.markers.get("M1")
+    if m1 is not None:
+        idx += np.flatnonzero(result.f == m1[0]).tolist()
+    idx = np.unique(idx)
+    at, want = result.f[idx], result.z_complex[idx]
+    with capped():
+        got = curve(at, 1.0, 1.0, 1.0)
+    return curve if np.all(np.abs(got - want) <= CURVE_RTOL * np.abs(want)) else None
 
 
 def _m3(curve: _Curve, f: np.ndarray) -> tuple[float, float] | None:

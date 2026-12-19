@@ -122,3 +122,19 @@ def test_via_currents_saved_and_max_is_from_connected_vias(tmp_path):
     assert set(z[key + "from_layer"]) <= {"F.Cu", "In2.Cu"} and z[key + "connected"].all()
     assert m["rails"]["+0V85_CORE"]["dc"]["via_current_max_a"] == pytest.approx(float(np.abs(cur).max()))
     assert np.abs(cur).max() > 1.0  # the VRM vias carry the 11.5 A load current between them
+
+
+def test_manifest_plane_fields(tmp_path, demo_board, demo_dc, demo_pdn, demo_pdn_2d):
+    from emsolver.results import save_results
+
+    project = load_project(ROOT / "examples" / "demo" / "demo.project.toml")
+    net = project.rails[0].net
+    m = json.loads(save_results(tmp_path / "2d", project, demo_board, {net: demo_dc}, {net: demo_pdn_2d}).read_text())
+    e = m["rails"][net]["pdn"]
+    q = demo_pdn_2d.quality
+    assert e["plane_model"] == "2d" and e["h_m"] == q.h2 and e["converged"] is q.converged
+    assert e["plane_validated"] == list(demo_pdn_2d.validated) and e["fullwave"] is None
+    # a legacy-model rail's entry has none of them: its manifest is as before
+    m = json.loads(save_results(tmp_path / "cav", project, demo_board, {net: demo_dc}, {net: demo_pdn}).read_text())
+    e = m["rails"][net]["pdn"]
+    assert not {"plane_model", "h_m", "converged", "plane_validated", "fullwave"} & set(e)

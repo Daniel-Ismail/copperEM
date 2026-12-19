@@ -63,6 +63,9 @@ class PdnResult:
     legacy_z: np.ndarray | None = None  # |Z| of the legacy model on f (the A/B curve)
     other_loads: dict[str, np.ndarray] = field(default_factory=dict)  # |Z| at the other load ports on f
     validated: tuple[bool, str] | None = None  # plane.validated.plane_model_validated()
+    # the plane model's cavities, {upper, lower, rail_layer, ref_layer, d, eps_r, tan_d, area, bbox: [x0, y0, x1, y1]}
+    # (m, m^2), for the findings and the report without the cache
+    cavities: list[dict] = field(default_factory=list)
 
 
 def _shoelace(ring) -> float:

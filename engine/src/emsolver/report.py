@@ -26,6 +26,7 @@ from .model import Board
 from .notes import UNVALIDATED, severity_of
 from .pdn.decap_detect import MOUNTING_L
 from .pdn.mounting import FORMULA_SOURCES
+from .pdn.plane.run import GUARD_TOL
 from .pdn.run import PdnResult
 from .pipeline import DEFAULT_VRM
 from .project import RailSpec
@@ -304,7 +305,81 @@ def _split_cells(r: PdnResult, d) -> list[str]:
     return ["total given", f"not used (computed {_mount_range(computed)})" if computed else "not used"]
 
 
+def _model_sources_plane(r: PdnResult) -> str:
+    """The decap groups as the plane model attaches them: each part's body ESL (a typed total ESL used whole, noted
+    in the warnings); the mounting is the board's (Plane model section)."""
+    rows = []
+    for d in r.decaps:
+        state = ("confirmed" if d.confirmed else
+                 f'<span class="pending">{PENDING}</span>: {_e(", ".join(d.unconfirmed_fields) or "model")}')
+        body = eng(d.esl_body, "H") if d.esl_body is not None else f"{eng(d.esl, 'H')} total, used whole"
+        rows.append([_e(d.name), str(d.n), eng(d.c, "F"), eng(d.esr, "Ω"), body, f"{d.derate:.2f}", _e(d.source),
+                     state])
+    vrm = r.vrm or DEFAULT_VRM
+    vstate = f'<span class="pending">{PENDING}</span>' if "VRM model" in r.unconfirmed else "confirmed"
+    return (_table(["Decap group", "n", "C", "ESR", "body ESL", "derate", "source", "status"], rows, (1, 2, 3, 4, 5))
+            + _kv([("Mounting L model", ("computed from the board for every part: each port's branch network (pads, "
+                                         "escapes and vias down to the near plane) in the plane model's port matrix "
+                                         "(see Plane model); a part whose search failed takes the flat "
+                                         f"{eng(MOUNTING_L, 'H')} (see warnings). Element per part: ESR + body ESL + "
+                                         "C × derate.")),
+                   ("VRM model", (f'<span class="n">{eng(vrm.r, "Ω")}, {eng(vrm.l, "H")}</span>, source '
+                                  f'{_e(vrm.source)}: {vstate}'))]))
+
+
+def _count(n: int, word: str) -> str:
+    return f"{n} {word}" + ("s" if n != 1 and word != "VRM" else "")
+
+
+def _plane_model(spec: RailSpec, r: PdnResult) -> str:
+    """The plane model's section: cavities, ports, mesh and convergence, the modal sweep's guard, the validation state
+    and the decap effectiveness table at the cursor (M1, else f_max)."""
+    q = r.quality
+    port = spec.port_ref or spec.sinks[0][0]
+    cav = [[_e(f"{c['upper']}/{c['lower']}"), _e(f"{c['rail_layer']} / {c['ref_layer']}"), eng(c["d"], "m"),
+            f"{c['eps_r']:.2f}", f"{c['tan_d']:.3g}", f"{c['area'] * 1e6:.1f} mm²"] for c in r.cavities]
+    kinds = [p["kind"] for p in r.ports]
+    bad = '<span class="bad">NOT CONVERGED</span>'
+    if q.h2 is None:
+        conv = f"no convergence pair (h = {eng(q.h, 'm')} only): {bad}"
+    elif q.delta is None:
+        conv = f"h = {eng(q.h, 'm')} against {eng(q.h2, 'm')}: {_e(port)} is not in the coarser mesh: {bad}"
+    else:
+        shift = f"{q.peak_shift * 100:.3f} %" if math.isfinite(q.peak_shift) else "peaks in one mesh only"
+        conv = (f"h = {eng(q.h, 'm')} against {eng(q.h2, 'm')} (ρ = {q.rho:.3g}): Δ|Z_in| {q.delta * 100:.2f} %, "
+                f"peak shift {shift}: " + ("converged" if q.converged else bad))
+    guard = (f"{q.modes} modes, worst difference from the direct solves {q.guard_err * 100:.2g} % (tolerance "
+             f"{GUARD_TOL * 100:g} %)" if q.modes else "direct solves at every frequency")
+    ok, why = r.validated or (False, "not evaluated")
+    state = "confirmed (validation cases pass)" if ok else f'<span class="pending">{PENDING}</span>: validation fails'
+    out = ("<p>Z(f) is Z_in at the sign-off port from the 2D plane-pair model of the real plane shapes: the board's "
+           "port matrix at every decap, load and VRM pad, the parts attached as circuits.</p>"
+           + _table(["Cavity", "Rail / reference plate", "d", "εr", "tan δ", "Area"], cav, (2, 3, 4, 5))
+           + _kv([("Ports", (f"{len(r.ports)} in the port matrix ({_count(kinds.count('decap'), 'decap')}, "
+                             f"{_count(kinds.count('load'), 'load')}, {_count(kinds.count('vrm'), 'VRM')}); sign-off "
+                             f"port {_e(port)}")),
+                  ("Mesh", (f'<span class="n">h = {eng(q.h if q.h2 is None else q.h2, "m")}</span> (sign-off), '
+                            f"{q.unknowns} unknowns; solve time {q.solve_s:.1f} s")),
+                  ("Convergence", f'<span class="n">{conv}</span>'),
+                  ("Modal sweep guard", f'<span class="n">{guard}</span>'),
+                  ("Plane model validation", f"{state}: {_e(why)}")]))
+    m1 = r.markers.get("M1")
+    cursor = m1[0] if m1 else r.f_max
+    rows = [[_e(e["ref"]), f"{e['dist_mm']:.1f} mm", eng(e["l_eff_h"], "H"), f"{e['share'] * 100:.1f} %",
+             eng(e["dz_removed_ohm"], "Ω") if e["dz_removed_ohm"] is not None else "-"]
+            for e in sorted(r.effectiveness, key=lambda e: e["l_eff_h"])]
+    out += (f"<h3>Decap effectiveness</h3><p>L_eff: the loop inductance from {_e(port)}'s pads to the part's at 1 MHz; "
+            f"share: the current through the part per 1 A drawn at {_e(port)} at {eng(cursor, 'Hz')} "
+            f"({'M1' if m1 else 'f_max'}); ΔZ: the change of |Z_in| at M1 with the part removed (positive: it "
+            "helps).</p>"
+            + _table(["Part", f"Distance to {_e(port)}", f"L_eff to {_e(port)}", f"Share at {eng(cursor, 'Hz')}",
+                      "ΔZ if removed (M1)"], rows, (1, 2, 3, 4)))
+    return out
+
+
 def _model_sources(r: PdnResult) -> str:
+    if r.model == "2d":
+        return _model_sources_plane(r)
     split = r.mount_validated is not None  # switch computed_mount_l: ESL = body + computed mounting L
     rows = []
     for d in r.decaps:
@@ -511,6 +586,7 @@ def render_report(board: Board, project_name: str, spec: RailSpec, dc: DcResult,
              f"M2 at {eng(pdn.f_max, 'Hz')}: {eng(m2[1], 'Ω')}" if m2 else "M2: none",
              "M3 first plane mode: " + (f"{eng(m3[0], 'Hz')} ({eng(m3[1], 'Ω')})" if m3 else "no plane model")]
     cls = word.replace(" ", "-")
+    plane = f"<h2>Plane model</h2>{_plane_model(spec, pdn)}\n" if pdn.model == "2d" else ""
     body = f"""<h1>EM Solver sign-off report</h1>
 <div class="meta"><span>Project <b>{_e(project_name)}</b></span><span>Rail <b class="n">{_e(spec.net)}</b></span><span>Generated {_e(generated_at)}</span></div>
 {_kv([("Source", _e(source)), ("Board file", _e(board_file)), ("Input SHA-256", f'<span class="n">{_e(board.sha256)}</span>'),
@@ -520,7 +596,7 @@ def render_report(board: Board, project_name: str, spec: RailSpec, dc: DcResult,
 <h2>Assumptions</h2>{_assumptions(board, spec, rail_class(board, spec, overrides))}
 <h2>Model sources</h2>{_model_sources(pdn)}
 <h2>Convergence</h2>{_convergence(dc, pdn)}{_return_convergence(spec, ret, return_error)}
-<h2>Validation status</h2>{status_html}{unval_html}
+{plane}<h2>Validation status</h2>{status_html}{unval_html}
 <h2>Results</h2><h3>DC IR drop</h3>{dc_line}{_drop_maps(dc, board)}
 <h3>PDN impedance</h3><p class="n">Z target {eng(pdn.z_target, 'Ω')}, solid up to {eng(pdn.f_max, 'Hz')} and dashed beyond; band = tolerance corners (ESL, derating, εr). {_e(' · '.join(marks))}.</p>{z_plot_svg(pdn)}
 <h2>Findings</h2>{_findings(findings)}

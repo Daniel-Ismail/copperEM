@@ -690,3 +690,195 @@ def test_pdn_target_names_the_groups_its_fix_names(demo_pdn, demo_spec):
         assert f.parts == want
     assert any(f.parts for f in fs)
     assert all(f.parts == () for f in pdn_findings(demo_spec, demo_pdn) if f.rule == "PDN-CAVITY")
+
+
+# ---- the plane model (model "2d"): findings through the port matrix, never z_cavity ---------------------------------
+MM = 1e-3
+
+
+def _cap(ref, x, y, value="100n"):  # 0402-like on F.Cu: VDD pad left, GND pad right, a via in each pad
+    return {"ref": ref, "kind": "decap", "at": (x * MM, y * MM), "pkg": "Capacitor_SMD:C_0402_1005Metric",
+            "value": value, "pins": [(-0.5 * MM, 0.0, "VDD", True), (0.5 * MM, 0.0, "GND", True)]}
+
+
+def _bga(ref, x, y):  # 3 x 3 pins at 1 mm pitch, VDD/GND checkerboard, a via in each pad
+    pins = [((i - 1) * MM, (j - 1) * MM, "VDD" if (i + j) % 2 == 0 else "GND", True)
+            for i in range(3) for j in range(3)]
+    return {"ref": ref, "kind": "load", "at": (x * MM, y * MM), "pkg": "BGA", "pins": pins}
+
+
+def _qfn(ref, x, y):  # two VDD pins left, two GND pins right, a via in each pad
+    pins = [(-MM, -0.5 * MM, "VDD", True), (-MM, 0.5 * MM, "VDD", True), (MM, -0.5 * MM, "GND", True),
+            (MM, 0.5 * MM, "GND", True)]
+    return {"ref": ref, "kind": "vrm", "at": (x * MM, y * MM), "pkg": "QFN", "pins": pins}
+
+
+# a 60 x 6 mm strip, 0.5 mm between the planes: U1 at one end with C1-C3 next to it, C4 at the far end (its loop to
+# U1 is ~7x the near caps'), a 10 uF part C5 near the VRM U5
+STRIP_SPEC = RailSpec("VDD", 1.0, "U5", [("U1", 1.0)], port_ref="U1", load_step_a=1.0)
+STRIP_DECAPS = [Decap("C1 group 100n 0402", 4, 100e-9, 0.02, 0.5e-9, 0.9, "datasheet", True, ("C1", "C2", "C3", "C4")),
+                Decap("C5 group 10u 0402", 1, 10e-6, 0.005, 0.5e-9, 0.9, "datasheet", True, ("C5",))]
+STRIP_VRM = Vrm(1e-3, 1e-9, "user")
+
+
+def _strip_board(a=60.0, b=6.0, d=0.5):
+    from cases import plane_pair_board
+
+    parts = [_bga("U1", 4, b / 2), _cap("C1", 8, b / 2 - 1.5), _cap("C2", 8, b / 2 + 1.5), _cap("C3", 9.5, b / 2),
+             _cap("C4", a - 4, b / 2), _cap("C5", a - 12, b / 2, "10u"), _qfn("U5", a - 8, b / 2)]
+    return plane_pair_board(a=a * MM, b=b * MM, d=d * MM, parts=parts)
+
+
+def _strip(z_target, f_max=50e6, **board):
+    from emsolver.pdn.plane.run import run_pdn_plane
+
+    return run_pdn_plane(_strip_board(**board), STRIP_SPEC, STRIP_DECAPS, STRIP_VRM, z_target, f_max)
+
+
+@pytest.fixture(scope="module")
+def strip():
+    from emsolver.pdn.plane import run as pr
+
+    pr.clear_cache()
+    r = _strip(0.05)
+    assert r.model == "2d"
+    yield r
+    pr.clear_cache()
+
+
+def test_far_cap_finding_text(strip):
+    rows = {e["ref"]: e for e in strip.effectiveness}
+    far = [x for x in pdn_findings(STRIP_SPEC, strip) if x.rule == "DECAP-FAR"]
+    assert sorted(x.parts for x in far) == [("C4",), ("C5",)]  # C1-C3 sit next to U1
+    f = next(x for x in far if x.parts == ("C4",))
+    near = sorted((e for e in strip.effectiveness if e["ref"] != "C4"), key=lambda e: e["dist_mm"])[:3]
+    assert [e["ref"] for e in near] == ["C1", "C2", "C3"]
+    median = float(np.median([e["l_eff_h"] for e in near]))
+    c4 = rows["C4"]
+    ratio = c4["l_eff_h"] / median
+    assert ratio >= 3
+    head = (f"C4 is {c4['dist_mm']:.0f} mm from U1: its loop to U1 is {eng(c4['l_eff_h'], 'H')}, {ratio:.0f}× the "
+            f"nearest caps.")
+    assert head == f"C4 is 52 mm from U1: its loop to U1 is {eng(c4['l_eff_h'], 'H')}, {ratio:.0f}× the nearest caps."
+    assert f.why.startswith(head) and f.fix == "Move it closer or add vias at U1."
+    assert f.severity == "warn" and f.id.startswith("PDN-") and f.net == "VDD" and f.layer is None
+    assert f.value == eng(c4["l_eff_h"], "H") and f.limit == f"3 × {eng(median, 'H')}"
+    port = next(p for p in strip.ports if p["ref"] == "C4")
+    assert f.at_mm == pytest.approx(tuple(port["xy_mm"]))
+    # just under 3 x the nearest caps' median: no finding
+    under = [dict(e, l_eff_h=2.99 * median) if e["ref"] in ("C4", "C5") else e for e in strip.effectiveness]
+    assert not [x for x in pdn_findings(STRIP_SPEC, replace(strip, effectiveness=under)) if x.rule == "DECAP-FAR"]
+    # a legacy result never has one
+    assert not [x for x in pdn_findings(STRIP_SPEC, replace(strip, model="cavity", effectiveness=[]))
+                if x.rule == "DECAP-FAR"]
+
+
+def _z_at_port(curve, r, f, port, k):
+    """|Z_in| at the load on f with k more parts of the group at port index `port` (independently of findings.py)."""
+    from emsolver.pdn.plane.network import z_elements, z_in
+
+    zb = curve.zb(f, 1.0)
+    z_el = z_elements(f, curve.ports, r.decaps, r.vrm)
+    d = next(g for g in r.decaps if curve.ports[port].ref in g.refs)
+    per_port = d.n / len(d.refs)  # parts at each of the group's ports
+    z_el[:, port] = z_el[:, port] * per_port / (per_port + k)
+    return np.abs(z_in(zb, z_el, curve.load))
+
+
+# a 1-50 MHz interval that more 100 nF parts next to U1 remove (tuned on the strip; C1 is the group's best part)
+ADD_TARGET, ADD_FMAX, ADD_D, ADD_BEST = 0.08, 50e6, 0.1, "C1"
+
+
+def test_add_parts_uses_best_port():
+    from emsolver.findings import _GrownPlane
+    from emsolver.pdn.plane import run as pr
+
+    r = _strip(ADD_TARGET, f_max=ADD_FMAX, d=ADD_D)
+    curve = pr.curve_for(r, "U1")
+    assert curve is not None
+    group = STRIP_DECAPS[0]
+    rows = [e for e in r.effectiveness if e["ref"] in group.refs]
+    best = min(rows, key=lambda e: e["l_eff_h"])["ref"]
+    assert best == ADD_BEST
+    fs = [x for x in pdn_findings(STRIP_SPEC, r) if x.rule in ("PDN-TARGET", "PDN-FMAX") and group.name in x.fix]
+    m = [re.search(rf"Add (\d+) more of {group.name} \([^)]*\) next to {best}, its part with the lowest loop to U1 "
+                   rf"\(([\d.]+ [pn]H)\): with (\d+) parts", x.fix) for x in fs]
+    m = [x for x in m if x]
+    assert len(m) == 1, [x.fix for x in fs]
+    k = int(m[0].group(1))
+    assert m[0].group(2) == eng(min(e["l_eff_h"] for e in rows), "H") and int(m[0].group(3)) == group.n + k
+    # the count holds at the best port, on the result's grid, independently computed
+    band = r.f <= r.f_max
+    p_best = next(i for i, p in enumerate(curve.ports) if p.ref == best)
+    p_far = next(i for i, p in enumerate(curve.ports) if p.ref == "C4")
+    assert np.all(_z_at_port(curve, r, r.f[band], p_best, k) <= r.z_target)
+    assert np.any(_z_at_port(curve, r, r.f[band], p_far, k) > r.z_target)  # the same parts at C4 would not do
+    # the grown curve is the network's Z_in with the parts at the best port (k = 0: the result's own curve)
+    g = _GrownPlane(r, group, curve, p_best)
+    for kk in (0, 1, 3):
+        assert np.allclose(g.z(kk), _z_at_port(curve, r, g.f, p_best, kk), rtol=1e-9, atol=0)
+    on_grid = np.isin(g.f, r.f)
+    assert np.allclose(g.z(0)[on_grid], r.z[np.isin(r.f, g.f)], rtol=1e-9, atol=0)
+
+
+def test_2d_findings_never_call_z_cavity(strip, monkeypatch):
+    import emsolver.findings as fmod
+
+    def no(*a, **k):
+        raise AssertionError("z_cavity/_z_total on the plane model's path")
+
+    monkeypatch.setattr(fmod, "z_cavity", no)
+    monkeypatch.setattr(fmod, "_z_total", no)
+    monkeypatch.setattr(fmod, "plane_capacitance", no)
+    fs = pdn_findings(STRIP_SPEC, strip)
+    rules = [x.rule for x in fs]
+    assert "PDN-TARGET" in rules and "PDN-FMAX" in rules and "DECAP-FAR" in rules
+    fm = next(x for x in fs if x.rule == "PDN-FMAX")
+    assert "U1" in fm.why and "plane model" in fm.why
+
+
+def test_2d_hf_fix_names_the_board_part_and_the_loops(strip):
+    r = _strip(0.02, f_max=100e6)
+    fm = next(x for x in pdn_findings(STRIP_SPEC, r) if x.rule == "PDN-FMAX")
+    w = 2 * math.pi * 1e8
+    assert f"allows ≤ {eng(0.02 / w, 'H')} in total at 100 MHz" in fm.fix
+    zin = r.z_complex[np.flatnonzero(r.f == 1e8)[0]]
+    assert f"|Z_in| at U1 is {eng(abs(zin), 'Ω')}" in fm.fix
+    lo = min(e["l_eff_h"] for e in r.effectiveness)
+    hi = max(e["l_eff_h"] for e in r.effectiveness)
+    assert eng(lo, "H") in fm.fix and eng(hi, "H") in fm.fix and "via-in-pad" in fm.fix and "via pairs" in fm.fix
+    assert "ESL including mounting" not in fm.fix and "body ESL" in fm.fix
+
+
+def test_2d_findings_without_the_cache(strip, monkeypatch):
+    from collections import OrderedDict
+
+    from emsolver.pdn.plane import run as pr
+
+    monkeypatch.setattr(pr, "_CACHE", OrderedDict())  # the entry evicted
+    assert pr.curve_for(strip, "U1") is None
+    fs = pdn_findings(STRIP_SPEC, strip)  # never raises
+    counted = [x for x in fs if x.rule in ("PDN-TARGET", "PDN-FMAX") and 1e6 <= x.f_hz <= 50e6]
+    assert counted and all(not re.search(r"Add \d+ more", x.fix) and "not computed" in x.fix for x in counted)
+    assert [x.parts for x in fs if x.rule == "DECAP-FAR"]  # from the result's effectiveness rows alone
+
+
+def test_curve_for_refuses_another_model(strip):
+    from emsolver.pdn.plane import run as pr
+
+    r = strip
+    assert pr.curve_for(r, "U1") is not None
+    assert pr.curve_for(r, "C4") is None and pr.curve_for(r, "X9") is None  # not its sign-off port; not a port
+    assert pr.curve_for(replace(r, model="cavity"), "U1") is None
+    assert pr.curve_for(replace(r, z_complex=r.z_complex * 1.01), "U1") is None  # not this cache entry's curve
+
+
+def test_2d_cavity_finding_uses_the_plane_models_cavity():
+    r = _strip(1.0, f_max=1e9, a=120.0)  # first mode of a 120 mm strip ~ 0.6 GHz
+    m3 = r.markers["M3"]
+    assert m3 is not None and m3[0] < r.f_max
+    c = [x for x in pdn_findings(STRIP_SPEC, r) if x.rule == "PDN-CAVITY"]
+    assert len(c) == 1 and c[0].f_hz == m3[0] and "(120 x 6 mm plane)" in c[0].why
+    cav = r.cavities[0]
+    longest = 299792458.0 / (2 * r.f_max * math.sqrt(cav["eps_r"]))
+    assert f"{longest * 1e3:.0f} mm at εr {cav['eps_r']:.1f}" in c[0].fix

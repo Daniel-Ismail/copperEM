@@ -33,7 +33,9 @@ class RailSpec:
     vrm: tuple[float, float, str] | None = None  # (R ohm, L H, source)
     decap_overrides: list[dict] = field(default_factory=list)
     gnd_in_budget: bool = False  # budget = rail drop + GND rise of this rail's own return
-    computed_mount_l: bool = False  # decap mounting inductance from geometry instead of the flat default
+    # decap mounting inductance from geometry instead of the flat default (the legacy model's switch); None: not set
+    # (off), False: set off by the user (the plane model then notes that the switch does not apply to it, R12.9)
+    computed_mount_l: bool | None = None
     plane_model: str = "2d"  # PLANE_MODELS: "2d" the plane model, "cavity" the legacy model (and its switches)
 
     def settings(self) -> dict:
@@ -42,7 +44,7 @@ class RailSpec:
                 "temp_c": self.temp_c, "source": self.source_ref, "sinks": [list(s) for s in self.sinks],
                 "port": self.port_ref, "vrm": list(self.vrm) if self.vrm else None,
                 "decap_overrides": self.decap_overrides, "gnd_in_budget": self.gnd_in_budget,
-                "computed_mount_l": self.computed_mount_l, "plane_model": self.plane_model}
+                "computed_mount_l": bool(self.computed_mount_l), "plane_model": self.plane_model}
 
 
 @dataclass(frozen=True)
@@ -158,7 +160,7 @@ def rail_spec_from_dict(r: dict, i: int = 1) -> RailSpec:
     for k in ("gnd_in_budget", "computed_mount_l"):
         if k in r and not isinstance(r[k], bool):
             raise ProjectError(f"{where}: '{k}' must be true or false, got {r[k]!r}")
-        flags[k] = r.get(k, False)
+        flags[k] = r.get(k, None if k == "computed_mount_l" else False)  # computed_mount_l: None when not given
     vrm = None
     if "vrm" in r:
         v = r["vrm"]

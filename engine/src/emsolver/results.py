@@ -56,7 +56,16 @@ def _pdn_entry(r: PdnResult) -> dict:
                else {}),
             "vrm": None if r.vrm is None else {"r": r.vrm.r, "l": r.vrm.l, "source": r.vrm.source},
             "plane": None if p is None else {"a": p.a, "b": p.b, "d": p.d, "eps_r": p.eps_r, "tan_d": p.tan_d,
-                                             "port": list(p.port), "area": p.area}}
+                                             "port": list(p.port), "area": p.area},
+            **(_plane_entry(r) if r.model == "2d" else {})}
+
+
+def _plane_entry(r: PdnResult) -> dict:
+    """The plane model's fields of a rail's PDN entry (a legacy-model entry has none): the model, the sign-off mesh's
+    h, convergence, the validation gate's state, and the full-wave check (none yet)."""
+    q = r.quality
+    return {"plane_model": r.model, "h_m": q.h if q.h2 is None else q.h2, "converged": q.converged,
+            "plane_validated": list(r.validated) if r.validated is not None else None, "fullwave": None}
 
 
 def validation_status(dc: dict[str, DcResult], pdn: dict[str, PdnResult], board_warnings=()) -> str:
@@ -77,7 +86,7 @@ def validation_status(dc: dict[str, DcResult], pdn: dict[str, PdnResult], board_
         if r.unconfirmed:
             reasons.append(f"PDN {net}: {len(r.unconfirmed)} unconfirmed model input(s) ({', '.join(r.unconfirmed)})")
         flagged = [w for w in r.warnings if severity_of(w) == UNVALIDATED]
-        if r.plane is None and not flagged:
+        if r.plane is None and r.model != "2d" and not flagged:
             reasons.append(f"PDN {net}: no plane cavity model")
         reasons += [f"PDN {net}: {w}" for w in flagged]
     reasons = list(dict.fromkeys(reasons))
