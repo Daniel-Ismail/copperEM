@@ -21,8 +21,12 @@ not come from the 2D solver (geometry in CASE_GEOMETRY):
   through the stitches, 5 frequencies to 0.76 GHz. Tolerance 3 %. 4b: the L's Re(Z11 + Z22 - 2 Z12) at 100 kHz
   against the DC solver's VDD + GND plate resistance between the same barrels (dc.run_dc). Tolerance 15 %.
 - 5: the six FastHenry decap cases (mount_l_cases.json "cases"): the plane model's port L with the far closure as a
-  short across the cavity at each GND via (composite_l); REQUIRED_DECAPS must be there. Tolerance 20 %.
-- 5b: the two FastHenry BGA via fields ("multi_pin_cases", bga_l), both required. Tolerance 20 %.
+  short across the cavity at FastHenry's far-plane contact (composite_l): FastHenry continues the GND via(s) through
+  an antipad in the far plane and draws the port from their end to the far-plane node one mesh pitch outside that
+  antipad, toward the rail via (derived "far_contact_xy"); REQUIRED_DECAPS must be there. Tolerance 20 %.
+- 5b: the FastHenry BGA via fields ("multi_pin_cases", bga_l): via-in-pad 2 x 2 and 4 x 4, and the 2 x 2 with
+  dogbone escapes (ruling R11.9: the escapes and pad runs of the multi-pin branch network); FastHenry ties each GND
+  via to the far plane at its barrel, so the short is at every GND via. All three required. Tolerance 20 %.
 - 8: validation case 8's legacy equivalence: every element spread over the plane, the load a 3 mm square,
   network.z_elements / z_in, nominal and the (ESL x 1.2, derate x 0.8) corner; |Z_in| against the legacy model (its
   plane capacitance as lossy as its modal sum), 10 frequencies 0.1 MHz - 1 GHz. Tolerance 1 %.
@@ -92,7 +96,7 @@ H_FASTHENRY = 0.5e-3  # m: cases 5 and 5b's mesh (auto_h / 2 on their boards, wh
 MM = 1e-3
 TOL = {"1": 0.01, "2": 0.03, "3": 0.02, "4": 0.03, "4b": 0.15, "5": 0.20, "5b": 0.20, "8": 0.01}  # spec §8
 REQUIRED_DECAPS = REQUIRED_CASES  # case 5: the decap cases the sign-off rests on (as mount_l_validated)
-REQUIRED_BGAS = ("bga_2x2", "bga_4x4")  # case 5b
+REQUIRED_BGAS = ("bga_2x2", "bga_4x4", "bga_2x2_dogbone")  # case 5b
 CASE_ORDER = ("1", "2", "3", "4", "4b", "5", "5b", "8")
 
 # The reduced cases' geometry (SI). plane_cases.json repeats each entry; the gate refuses a file for another one.
@@ -171,12 +175,15 @@ def _planes_board(geo: dict, centre: tuple[float, float], pads: list[Pad], vias:
                  ["VDD", "GND"], pads, tracks, [], vias, zones, [fp], [])
 
 
+DECAP_CENTRE = (5 * MM, 3 * MM)  # composite_board: the centre of the 10 x 6 mm planes (make_cases.py's origin)
+
+
 def composite_board(geo: dict) -> Board:
     """A decap case of mount_l_cases.json ("cases") as a board, as tools/fasthenry/make_cases.py draws it: C1's VDD
     pad (pad_len x pad_w) left and GND pad right, pad_pitch apart, centred on 10 x 6 mm planes; vias_per_pad vias per
     pad (via_pitch apart in y) at the end of an escape trace from the middle of the pad's outer edge (none for
     via-in-pad), through vias (pad = drill + 0.15 mm), the GND plane In1 (the near plane) and the VDD plane In2."""
-    centre = (5 * MM, 3 * MM)
+    centre = DECAP_CENTRE
     pitch, plen, pw = geo["pad_pitch_mm"] * MM, geo["pad_len_mm"] * MM, geo["pad_w_mm"] * MM
     esc, drill = geo["escape_mm"] * MM, geo["via_drill_mm"] * MM
     n, via_pitch = geo["vias_per_pad"], geo["via_pitch_mm"] * MM
@@ -195,19 +202,32 @@ def composite_board(geo: dict) -> Board:
 
 
 def bga_board(case: dict) -> Board:
-    """A BGA case of mount_l_cases.json ("multi_pin_cases") as a board: U1 with a 0.5 mm pad and a via in it at every
-    via of the case's field (derived["vias"], mm from the field's centre; "rail" VDD, "ret" GND), centred on its
-    planes."""
+    """A BGA case of mount_l_cases.json ("multi_pin_cases") as a board, centred on its planes (derived: mm from the
+    planes' centre; "rail" VDD, "ret" GND): U1 with a via at every via of the case's field (derived["vias"]).
+    Via-in-pad: a 0.5 mm square pad on each via. Dogbone (derived["pads"], the k-th pad's via the k-th via): round
+    pads of pad_d_mm, each with an escape_w_mm trace from its centre to its via, as make_cases.py draws it."""
     geo = case["geometry"]
     centre = (geo["plane_mm"][0] / 2 * MM, geo["plane_mm"][1] / 2 * MM)
     drill = geo["via_drill_mm"] * MM
-    pads, vias = [], []
-    for number, (x, y, role) in enumerate(case["derived"]["vias"], 1):
+    der = case["derived"]
+
+    def at(x: float, y: float) -> tuple[float, float]:
+        return (centre[0] + x * MM, centre[1] + y * MM)
+
+    pads, vias, tracks = [], [], []
+    for number, (x, y, role) in enumerate(der["vias"], 1):
         net = {"rail": "VDD", "ret": "GND"}[role]
-        at = (centre[0] + x * MM, centre[1] + y * MM)
-        pads.append(Pad("U1", str(number), net, ("F.Cu",), "rect", at, (0.5 * MM, 0.5 * MM), 0.0))
-        vias.append(Via(net, at, drill + 0.15 * MM, drill, ("F.Cu", "B.Cu")))
-    return _planes_board(geo, centre, pads, vias, [], Footprint("U1", "BGA", "BGA", "F.Cu", centre, 0.0))
+        vias.append(Via(net, at(x, y), drill + 0.15 * MM, drill, ("F.Cu", "B.Cu")))
+        if "pads" not in der:
+            pads.append(Pad("U1", str(number), net, ("F.Cu",), "rect", at(x, y), (0.5 * MM, 0.5 * MM), 0.0))
+            continue
+        px, py, pad_role = der["pads"][number - 1]
+        if pad_role != role:
+            raise ValueError(f"{geo['name']}: pad {number} is {pad_role}, its via {role}")
+        d = geo["pad_d_mm"] * MM
+        pads.append(Pad("U1", str(number), net, ("F.Cu",), "circle", at(px, py), (d, d), 0.0))
+        tracks.append(Track("F.Cu", net, at(px, py), at(x, y), geo["escape_w_mm"] * MM))
+    return _planes_board(geo, centre, pads, vias, tracks, Footprint("U1", "BGA", "BGA", "F.Cu", centre, 0.0))
 
 
 def _shorted(z: np.ndarray, k: int) -> np.ndarray:
@@ -215,9 +235,11 @@ def _shorted(z: np.ndarray, k: int) -> np.ndarray:
     return z[:k, :k] - z[:k, k:] @ np.linalg.solve(z[k:, k:], z[k:, :k])
 
 
-def _port_l(board: Board, ref: str, kind: str, h: float | None) -> float:
-    """L (H) at F_FASTHENRY of port `ref` of rail VDD over GND, with a zero-impedance short across the cavity at every
-    GND via (barrel radius drill / 2 + plating): the FastHenry far closure. h None: auto_h."""
+def _port_l(board: Board, ref: str, kind: str, shorts_at: list[tuple[float, float]], r_short: float,
+            h: float | None) -> float:
+    """L (H) at F_FASTHENRY of port `ref` of rail VDD over GND, with a zero-impedance short across the cavity at each
+    point of shorts_at (a via node of radius r_short, its column shorted): the FastHenry far closure. h None:
+    auto_h."""
     spec = RailSpec("VDD", 1.0, "", [(ref, 1.0)] if kind == "load" else [])
     cavs, _ = find_cavities(board, "VDD", "GND")
     ports, stitches, notes = find_ports(board, spec, cavs, [ref] if kind == "decap" else [])
@@ -227,9 +249,8 @@ def _port_l(board: Board, ref: str, kind: str, h: float | None) -> float:
     br = port_branches(board, port, "VDD", "GND", cavs)
     if br is None or br.fallback:
         raise ValueError(f"{ref}: no computed branch network ({br.note if br else 'none'})")
-    shorts = [Port(f"S{k}", "decap", f"S{k}", v.center, port.layer,
-                   (ViaNode(f"S{k}", "GND", cavs[0].index, v.center, v.drill / 2 + PLATING_DEFAULT_M, 1),), (0.0,), ())
-              for k, v in enumerate(x for x in board.vias if x.net == "GND")]
+    shorts = [Port(f"S{k}", "decap", f"S{k}", xy, port.layer, (ViaNode(f"S{k}", "GND", cavs[0].index, xy, r_short, 1),),
+                   (0.0,), ()) for k, xy in enumerate(shorts_at)]
     if h is None:
         h = auto_h(cavs, [port, *shorts], [], F_TOP)
     sys = build_system(cavs, [port, *shorts], [], h)
@@ -242,16 +263,24 @@ def _port_l(board: Board, ref: str, kind: str, h: float | None) -> float:
     return float(zb[0, 0, 0].imag / (2 * math.pi * F_FASTHENRY))
 
 
-def composite_l(geo: dict, h: float | None = None) -> float:
-    """Spec §8 case 5: the plane model's port L (H) of a decap case's geometry (composite_board), its far closure a
-    short across the cavity at each GND via; at h (None: auto_h)."""
-    return _port_l(composite_board(geo), "C1", "decap", h)
+def composite_l(case: dict, h: float | None = None) -> float:
+    """Spec §8 case 5: the plane model's port L (H) of a decap case of mount_l_cases.json ("cases"; composite_board of
+    its geometry), its far closure a short across the cavity where FastHenry's port meets the far plane
+    (derived["far_contact_xy"], ruling R11.8), of the GND via's barrel radius; at h (None: auto_h)."""
+    geo = case["geometry"]
+    x, y = case["derived"]["far_contact_xy"]
+    contact = (DECAP_CENTRE[0] + x * MM, DECAP_CENTRE[1] + y * MM)
+    return _port_l(composite_board(geo), "C1", "decap", [contact], geo["via_drill_mm"] / 2 * MM + PLATING_DEFAULT_M,
+                   h)
 
 
 def bga_l(case: dict, h: float | None = None) -> float:
     """Spec §8 case 5b: the plane model's port L (H) of a BGA case (bga_board: U1 a load, its rail pads tied and its
-    GND pads tied), every GND via shorted across the cavity; at h (None: auto_h)."""
-    return _port_l(bga_board(case), "U1", "load", h)
+    GND pads tied), every GND via shorted across the cavity at its barrel (FastHenry ties each to the far plane
+    there); at h (None: auto_h)."""
+    board = bga_board(case)
+    gnd = [v for v in board.vias if v.net == "GND"]
+    return _port_l(board, "U1", "load", [v.center for v in gnd], gnd[0].drill / 2 + PLATING_DEFAULT_M, h)
 
 
 def pair_l(case: dict, h: float) -> float:
@@ -427,7 +456,7 @@ def _fasthenry(cases: list[dict], required: tuple[str, ...], l_of: Callable[[dic
 
 
 def case_5(_refs: dict) -> tuple[float, str]:
-    return _fasthenry(load_cases()["cases"], REQUIRED_DECAPS, lambda c: composite_l(c["geometry"], H_FASTHENRY))
+    return _fasthenry(load_cases()["cases"], REQUIRED_DECAPS, lambda c: composite_l(c, H_FASTHENRY))
 
 
 def case_5b(_refs: dict) -> tuple[float, str]:

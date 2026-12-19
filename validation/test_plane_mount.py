@@ -7,16 +7,20 @@ FastHenry geometry (validated.composite_board, bga_board): find_cavities, find_p
 build_system, z_vias_direct (full Z'), z_board; L = Im(Z_port) / w at 100 MHz.
 
 Case 5, composite. The six decap cases ("cases": 0402 pads 1.0 mm apart, 0.25 mm escapes, 0.3 mm drill, thin and thick
-stacks, 10 x 6 mm planes, 0.8 mm antipads). FastHenry closes the loop in the far plane: the near plane's net (GND) via
-is continued through the cavity to the far plane. The 2D side is the decap's pad port with a zero-impedance short
-across the cavity at each GND via (a via node of barrel radius r there, its column shorted: Z_vv - Z_vs Z_ss^-1 Z_sv),
-so the plane model's port L is branch (pads, escapes, vias to the near plate) + the near plate's barrel segment +
-the cavity's via-pair loop against the same loop. Gated by mounting.REQUIRED_CASES (via_in_pad, short_escape,
+stacks, 10 x 6 mm planes, 0.8 mm antipads). FastHenry closes the loop in the far plane: the near plane's net (GND)
+via is continued through the cavity, inside an antipad of the far plane, and the port is drawn from its end to the far
+plane's node one mesh pitch outside that antipad, toward the rail via (0.45 mm from the GND via's centre). The 2D side
+is the decap's pad port with a zero-impedance short across the cavity at that contact node (ruling R11.8: a via node
+of the GND barrel's radius at the JSON's derived "far_contact_xy", its column shorted: Z_vv - Z_vs Z_ss^-1 Z_sv), so
+the plane model's port L is branch (pads, escapes, vias to the near plate) + the near plate's barrel segment + the
+cavity's loop from the rail via to the contact. Gated by mounting.REQUIRED_CASES (via_in_pad, short_escape,
 long_escape), every case reported; 20 %.
 
-Case 5b, multi-pin. A 2 x 2 and a 4 x 4 rail/GND checkerboard via field ("multi_pin_cases": 1.0 mm pitch, via-in-pad,
-0.3 mm drill, thin stack, 10 x 10 mm planes), the rail pads tied and the GND pads tied (the port of a multi-pin part,
-§4.2), every GND via shorted across the cavity (far closure). The multi-pin branch network with its mutuals; 20 %.
+Case 5b, multi-pin. A 2 x 2 and a 4 x 4 rail/GND checkerboard via-in-pad field ("multi_pin_cases": 1.0 mm pitch,
+0.3 mm drill, thin stack, 10 x 10 mm planes), and the 2 x 2 with dogbone escapes (ruling R11.9: round 0.5 mm pads,
+each escaping 0.5 mm diagonally on a 0.2 mm trace to its via), the rail pads tied and the GND pads tied (the port of a
+multi-pin part, §4.2), every GND via shorted across the cavity at its barrel (FastHenry ties each to the far plane
+there). The multi-pin branch network with its mutuals, and with the dogbone its escapes and pad runs; 20 %.
 
 Pair cases (R11.1, the independent check of the close-pair proximity term of the near-field correction). A via pair in
 a 10 x 10 mm plane pair, barrels r = 0.15 mm, s / r = 2.5 and 5 ("pair_cases"); the return via shorts both plates,
@@ -33,16 +37,18 @@ suite) and the FastHenry values, cached per process, under 10 s; any failure or 
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import math
 import time
+from pathlib import Path
 
 import make_plane_cases
 import numpy as np
 import pytest
 
 from emsolver.pdn import mounting
-from emsolver.pdn.mounting import REQUIRED_CASES, load_cases
+from emsolver.pdn.mounting import REQUIRED_CASES, _in_pad_m, _pad_mount, load_cases
 from emsolver.pdn.plane import validated
 from emsolver.pdn.plane.validated import (
     bga_l,
@@ -58,6 +64,7 @@ PAIRS = {c["geometry"]["name"]: c for c in DOC["pair_cases"]}
 TOL_MOUNT = 0.20  # spec §8 cases 5, 5b
 TOL_PAIR = 0.05  # ruling R11.1 (the thin-wire form would read +32 % at s / r = 2.5)
 H, H2 = 1e-3, 0.5e-3  # auto_h on these boards (the 5 x barrel radius floor is under 1 mm), and h / 2
+MAKE_CASES = Path(__file__).resolve().parents[1] / "tools" / "fasthenry" / "make_cases.py"
 
 
 def _err(l_2d: float, case: dict) -> float:
@@ -69,7 +76,7 @@ def test_composite_required_cases(name):
     """The required cases' plane-model port L within 20 % of FastHenry, at h and h / 2 (and h -> h / 2 < 3 %)."""
     case = DECAPS[name]
     assert case["geometry"]["vias_per_pad"] == 1
-    l_h, l_h2 = composite_l(case["geometry"], H), composite_l(case["geometry"], H2)
+    l_h, l_h2 = composite_l(case, H), composite_l(case, H2)
     assert abs(l_h / l_h2 - 1) < 0.03
     assert abs(_err(l_h2, case)) <= TOL_MOUNT, (name, l_h2, case["reference_h"])
 
@@ -77,12 +84,12 @@ def test_composite_required_cases(name):
 def test_composite_all_cases_reported():
     """All six decap cases are computed by the plane model (finite, > 0) and, reported here, each within 20 %."""
     assert set(REQUIRED_CASES) <= set(DECAPS) and len(DECAPS) == 6
-    rows = {name: _err(composite_l(case["geometry"], H2), case) for name, case in DECAPS.items()}
+    rows = {name: _err(composite_l(case, H2), case) for name, case in DECAPS.items()}
     assert all(math.isfinite(e) and e > -1 for e in rows.values()), rows
     assert max(abs(e) for e in rows.values()) <= TOL_MOUNT, rows
 
 
-@pytest.mark.parametrize("name", ["bga_2x2", "bga_4x4"])
+@pytest.mark.parametrize("name", validated.REQUIRED_BGAS)
 def test_bga_fields(name):
     """The multi-pin port's L (rail pads tied, GND pads tied) within 20 % of FastHenry at h and h / 2."""
     case = BGAS[name]
@@ -91,6 +98,43 @@ def test_bga_fields(name):
     l_h, l_h2 = bga_l(case, H), bga_l(case, H2)
     assert abs(l_h / l_h2 - 1) < 0.03
     assert abs(_err(l_h2, case)) <= TOL_MOUNT, (name, l_h2, case["reference_h"])
+
+
+def test_dogbone_has_escapes_and_pad_runs():
+    """bga_2x2_dogbone's board (R11.9) puts the branch network's escape and pad-run terms in its L: every pad reaches
+    one via, its own, over a 0.5 mm escape at the 0.2 mm trace width after a 0.25 mm run in the pad."""
+    case = BGAS["bga_2x2_dogbone"]
+    board = validated.bga_board(case)
+    assert len(board.pads) == len(board.vias) == len(board.tracks) == 4
+    for pad, via in zip(board.pads, board.vias):
+        m, why = _pad_mount(board, pad, pad, "F.Cu", "In2.Cu" if pad.net == "VDD" else "In1.Cu", group_max=None)
+        assert m is not None, why
+        assert [board.vias[k] for k in m.vias] == [via]
+        assert m.escape_m == pytest.approx(0.5e-3, rel=1e-3) and m.escape_width_m == pytest.approx(0.2e-3)
+        assert _in_pad_m(m) == pytest.approx(0.25e-3, rel=1e-3)
+
+
+def _make_cases():
+    spec = importlib.util.spec_from_file_location("fasthenry_make_cases", MAKE_CASES)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_fasthenry_cases_json_no_drift():
+    """mount_l_cases.json holds every case tools/fasthenry/make_cases.py defines, with its geometry and the "derived"
+    entries (the far-closure contact, the BGA pads and vias, the pair geometry) make_cases.py computes now (the
+    harnesses here and in the gate read them), and the committed FastHenry inputs are what it writes now."""
+    mc = _make_cases()
+    for key, defs in mc.SECTIONS:
+        shipped = {c["geometry"]["name"]: c for c in DOC[key]}
+        assert list(shipped) == [c["name"] for c in defs], key
+        for c in defs:
+            entry = shipped[c["name"]]
+            assert entry["geometry"] == mc._plain(mc.full(c))
+            assert entry["derived"] == mc._plain(mc.derived(mc.full(c)))
+            assert entry["inp"] == f"tools/fasthenry/cases/{c['name']}.inp"
+            assert (MAKE_CASES.parents[2] / entry["inp"]).read_text() == mc.case_inp(mc.full(c), mc.MESH_MM, None)
 
 
 # A measured miss, reported, the tolerance kept: at s / r = 2.5 the plane model reads 8.9-9.6 % below FastHenry
@@ -152,10 +196,12 @@ def test_gate_fails_closed_on_a_missed_tolerance(monkeypatch):
 
 
 def test_gate_tolerances_fixed_in_code():
-    """The gate's tolerances equal this suite's (spec §8): the reduced cases use no looser one."""
+    """The gate's tolerances equal this suite's (spec §8): the reduced cases use no looser one; the FastHenry cases it
+    requires."""
     assert validated.TOL == {"1": 0.01, "2": 0.03, "3": 0.02, "4": 0.03, "4b": 0.15, "5": 0.20, "5b": 0.20,
                              "8": 0.01}
     assert validated.REQUIRED_DECAPS == mounting.REQUIRED_CASES
+    assert validated.REQUIRED_BGAS == ("bga_2x2", "bga_4x4", "bga_2x2_dogbone")  # R11.9: escapes and pad runs gated
 
 
 def test_plane_cases_json_no_drift():

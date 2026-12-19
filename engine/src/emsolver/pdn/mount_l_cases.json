@@ -25,7 +25,13 @@
    },
    "reference_h": 2.5977588121345344e-10,
    "source": "FastHenry",
-   "inp": "tools/fasthenry/cases/via_in_pad.inp"
+   "inp": "tools/fasthenry/cases/via_in_pad.inp",
+   "derived": {
+    "far_contact_xy": [
+     0.04999999999999999,
+     0.0
+    ]
+   }
   },
   {
    "geometry": {
@@ -48,7 +54,13 @@
    },
    "reference_h": 6.631906901167733e-10,
    "source": "FastHenry",
-   "inp": "tools/fasthenry/cases/short_escape.inp"
+   "inp": "tools/fasthenry/cases/short_escape.inp",
+   "derived": {
+    "far_contact_xy": [
+     0.8500000000000001,
+     0.0
+    ]
+   }
   },
   {
    "geometry": {
@@ -71,7 +83,13 @@
    },
    "reference_h": 1.4951047185041267e-09,
    "source": "FastHenry",
-   "inp": "tools/fasthenry/cases/long_escape.inp"
+   "inp": "tools/fasthenry/cases/long_escape.inp",
+   "derived": {
+    "far_contact_xy": [
+     2.3499999999999996,
+     0.0
+    ]
+   }
   },
   {
    "geometry": {
@@ -94,7 +112,13 @@
    },
    "reference_h": 9.698090541810335e-10,
    "source": "FastHenry",
-   "inp": "tools/fasthenry/cases/via_in_pad_thick.inp"
+   "inp": "tools/fasthenry/cases/via_in_pad_thick.inp",
+   "derived": {
+    "far_contact_xy": [
+     0.04999999999999999,
+     0.0
+    ]
+   }
   },
   {
    "geometry": {
@@ -117,7 +141,13 @@
    },
    "reference_h": 1.9536587574416337e-09,
    "source": "FastHenry",
-   "inp": "tools/fasthenry/cases/short_escape_thick.inp"
+   "inp": "tools/fasthenry/cases/short_escape_thick.inp",
+   "derived": {
+    "far_contact_xy": [
+     0.8500000000000001,
+     0.0
+    ]
+   }
   },
   {
    "geometry": {
@@ -140,7 +170,13 @@
    },
    "reference_h": 5.660170480625857e-10,
    "source": "FastHenry",
-   "inp": "tools/fasthenry/cases/two_vias_short_escape.inp"
+   "inp": "tools/fasthenry/cases/two_vias_short_escape.inp",
+   "derived": {
+    "far_contact_xy": [
+     0.8500000000000001,
+     -0.35
+    ]
+   }
   }
  ],
  "multi_pin_cases": [
@@ -295,6 +331,79 @@
      [
       1.5,
       1.5,
+      "rail"
+     ]
+    ]
+   }
+  },
+  {
+   "geometry": {
+    "name": "bga_2x2_dogbone",
+    "n": 2,
+    "pad_d_mm": 0.5,
+    "escape_mm": 0.5,
+    "escape_w_mm": 0.2,
+    "kind": "bga",
+    "pitch_mm": 1.0,
+    "via_drill_mm": 0.3,
+    "plating_mm": 0.025,
+    "antipad_mm": 0.8,
+    "top_t_mm": 0.035,
+    "plane_t_mm": 0.035,
+    "near": "ret",
+    "plane_mm": [
+     10.0,
+     10.0
+    ],
+    "depth_mm": 0.1,
+    "cavity_mm": 0.075
+   },
+   "reference_h": 2.271745826705096e-10,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/bga_2x2_dogbone.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 10 mm meshed at 0.05 mm",
+   "derived": {
+    "vias": [
+     [
+      -0.2348349570550447,
+      -0.2348349570550447,
+      "rail"
+     ],
+     [
+      -0.2348349570550447,
+      0.7651650429449552,
+      "ret"
+     ],
+     [
+      0.7651650429449552,
+      -0.2348349570550447,
+      "ret"
+     ],
+     [
+      0.7651650429449552,
+      0.7651650429449552,
+      "rail"
+     ]
+    ],
+    "pads": [
+     [
+      -0.7651650429449552,
+      -0.7651650429449552,
+      "rail"
+     ],
+     [
+      -0.7651650429449552,
+      0.2348349570550447,
+      "ret"
+     ],
+     [
+      0.2348349570550447,
+      -0.7651650429449552,
+      "ret"
+     ],
+     [
+      0.2348349570550447,
+      0.2348349570550447,
       "rail"
      ]
     ]

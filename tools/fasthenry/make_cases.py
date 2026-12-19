@@ -5,13 +5,15 @@ plane model's port inductance (spec 8 cases 5, 5b; ruling R11.1).
     python tools/fasthenry/make_cases.py --run      # also run FastHenry and record the solved L in the JSON
     python tools/fasthenry/make_cases.py --run --only bga_2x2 bga_4x4   # those cases only, merged into the JSON
     python tools/fasthenry/make_cases.py --run --closure rail-via   # comparison closure: prints L only
+    python tools/fasthenry/make_cases.py --derived  # only recompute the JSON's "derived" entries (no FastHenry run)
 
 The case geometry is defined here once and written, with the solved reference L, to
 engine/src/emsolver/pdn/mount_l_cases.json, which the engine re-reads: "cases" (CASES, two-pad decaps) check the
 closed-form model (mount_l_validated) and the plane model's composite (case 5); "multi_pin_cases" (BGA_CASES: rail/GND
-via fields, case 5b) and "pair_cases" (PAIR_CASES: a via pair across a plane pair, R11.1) check only the plane model
-(pdn/plane/validated.py, validation/test_plane_mount.py). See README.md for the FastHenry build and the modelling
-choices.
+via fields, via-in-pad and with dogbone escapes, case 5b) and "pair_cases" (PAIR_CASES: a via pair across a plane pair,
+R11.1) check only the plane model (pdn/plane/validated.py, validation/test_plane_mount.py). Each case's "derived" entry
+holds what the plane model's harness needs of the drawing (derived()): the decap cases' far-closure contact node, the
+BGA pads and vias, the pair geometry. See README.md for the FastHenry build and the modelling choices.
 
 Coordinates in mm, z up: the bottom surface of the top (mounting) copper is z = 0. The decap's pads sit on the top
 copper, the near plane's top surface is at z = -depth, the far plane's top surface at z = -(depth + t_plane +
@@ -65,7 +67,12 @@ PLANE_10X10 = (10.0, 10.0)
 # every GND via (the near plane's net) is continued through the cavity and tied to the far plane at its barrel.
 BGA_COMMON = dict(kind="bga", pitch_mm=1.0, via_drill_mm=0.3, plating_mm=0.025, antipad_mm=0.8, top_t_mm=0.035,
                   plane_t_mm=0.035, near="ret", plane_mm=PLANE_10X10, **THIN)
-BGA_CASES = [dict(name="bga_2x2", n=2, **BGA_COMMON), dict(name="bga_4x4", n=4, **BGA_COMMON)]
+# R11.9, dogbone: the same field of round pads (pad_d_mm), each escaping escape_mm from its edge on an escape_w_mm
+# trace, diagonally and all the same way (+x, +y: a BGA dogbone fan-out, the vias in the interstitial sites), to its
+# via; the straps tie the pad centres. Pads and vias drawn centred on the planes (bga_layout).
+DOGBONE = {"pad_d_mm": 0.5, "escape_mm": 0.5, "escape_w_mm": 0.2}
+BGA_CASES = [dict(name="bga_2x2", n=2, **BGA_COMMON), dict(name="bga_4x4", n=4, **BGA_COMMON),
+             dict(name="bga_2x2_dogbone", n=2, **DOGBONE, **BGA_COMMON)]
 # R11.1: a via pair across a plane pair, barrels r = 0.15 mm (outer: drill 0.25 mm + 25 um plating), centres s apart.
 # The return via shorts both plates; the port via runs from the far plate up through an antipad in the near plate to
 # the near plate's top surface; the port is between its top and the near plate (a ring contact on the antipad's rim).
@@ -91,6 +98,20 @@ CLOSURES = ("far", "rail-via")
 DECAP_PLANE = (10.0, 6.0)  # mm, the decap cases' planes (README: plane size)
 MESH_MM = 0.05  # the references' plane mesh pitch
 NSTRIP = 8  # plating strips per via barrel (README: vias)
+
+
+def _beside(c: dict, xy: tuple[float, float], mesh_mm: float) -> tuple[float, float]:
+    """The plane node one mesh pitch outside the antipad of the via at xy, on the side facing the other pad."""
+    x0, y0 = xy
+    toward = -1.0 if x0 > 0 else 1.0
+    return (x0 + toward * (c["antipad_mm"] / 2 + mesh_mm), y0)
+
+
+def far_contact_xy(c: dict, mesh_mm: float = MESH_MM) -> tuple[float, float]:
+    """A decap case's far-closure contact, mm: the far-plane node (Ngport) the port is drawn to from the end of the
+    near-plane net's continued via(s), beside the first of those vias (inp())."""
+    first = via_xy(c, +1 if c["near"] == "ret" else -1)[0]
+    return _beside(c, first, mesh_mm)
 
 
 def inp(c: dict, mesh_mm: float, plane_mm: tuple[float, float], closure: str = "far") -> str:
@@ -122,8 +143,9 @@ def inp(c: dict, mesh_mm: float, plane_mm: tuple[float, float], closure: str = "
     holes = {"near": [], "far": []}
     # Closure (spec 6.4: "via pair ... h = via length to the far plane of the pair"): the loop closes in the far
     # plane of the pair. The via(s) of the near-plane net are continued through the cavity to the far plane, and the
-    # port is the small gap at the far plane between the end of that continuation and the edge of its antipad. Each
-    # via passes through the other net's plane in an antipad (hole circle).
+    # port is the small gap at the far plane between the end of that continuation and the far plane's node one mesh
+    # pitch outside its antipad, facing the other pad (far_contact_xy). Each via passes through the other net's plane
+    # in an antipad (hole circle).
     nets = [(p, rail_plane) for p in rail_xy] + [(p, ret_plane) for p in ret_xy]
     for xy, own in nets:
         if own == "far" or far_closure:  # rail-via closure: near-plane vias stop at the near plane, no far antipad
@@ -151,13 +173,11 @@ def inp(c: dict, mesh_mm: float, plane_mm: tuple[float, float], closure: str = "
                 body.append(f"Ev{vid}x{k} Nv{vid}b{k} Nv{vid}x{k} {seg}")
                 port = port or f"Nv{vid}x{k}"
                 body.append(f".equiv {port} Nv{vid}x{k}")
-                if port_xy is None:
-                    toward = -1.0 if x0 > 0 else 1.0  # the antipad edge facing the other pad
-                    port_xy = (x0 + toward * (c["antipad_mm"] / 2 + mesh_mm), y0)
+                if port_xy is None:  # the far plane beside the antipad's edge facing the other pad (far_contact_xy)
+                    port_xy = _beside(c, xy, mesh_mm)
                     plane_nodes["far"].append(("Ngport", *port_xy, z_far))
             if own == "far" and not far_closure and port_xy is None:  # port across the cavity at the rail via
-                toward = -1.0 if x0 > 0 else 1.0
-                port_xy = (x0 + toward * (c["antipad_mm"] / 2 + mesh_mm), y0)
+                port_xy = _beside(c, xy, mesh_mm)
                 port = "Ngportf"
                 plane_nodes["far"].append(("Ngportf", *port_xy, z_far))
                 plane_nodes["near"].append(("Ngport", *port_xy, z_near))
@@ -235,18 +255,29 @@ def _tie(ends: list[tuple[str, float, float]]) -> tuple[list[tuple[str, float, f
 
 
 def bga_xy(c: dict) -> list[tuple[float, float, bool]]:
-    """(x, y, is_rail) of each via of a BGA case, mm: an n x n field at pitch_mm centred at 0, rail where i + j is
-    even (i along x from the left, j along y from the bottom)."""
+    """(x, y, is_rail) of each ball of a BGA case, mm: an n x n field at pitch_mm centred at 0, rail where i + j is
+    even (i along x from the left, j along y from the bottom). Via-in-pad: the vias are there."""
     n, p = c["n"], c["pitch_mm"]
     return [((i - (n - 1) / 2) * p, (j - (n - 1) / 2) * p, (i + j) % 2 == 0) for i in range(n) for j in range(n)]
 
 
+def bga_layout(c: dict) -> list[tuple[tuple[float, float], tuple[float, float], bool]]:
+    """(pad centre, via centre, is_rail) per ball of a BGA case, mm. Via-in-pad (no escape_mm): both at bga_xy. Dogbone:
+    the via pad_d_mm / 2 + escape_mm from its pad's centre along (+x, +y) / sqrt 2, the pads at bga_xy less half that
+    offset and the vias at bga_xy plus half of it (the drawing centred on the planes)."""
+    e = (c["pad_d_mm"] / 2 + c["escape_mm"]) / math.sqrt(2) if c.get("escape_mm", 0) > 0 else 0.0
+    return [((x - e / 2, y - e / 2), (x + e / 2, y + e / 2), is_rail) for x, y, is_rail in bga_xy(c)]
+
+
 def inp_bga(c: dict, mesh_mm: float, plane_mm: tuple[float, float]) -> str:
-    """FastHenry input of a BGA via field (spec 8 case 5b): via-in-pad, the rail pads tied and the GND pads tied at
-    the pad level (ideal straps: .equiv of the via tops), port between the two ties. Far closure, as the decap cases:
-    the GND vias (near plane's net) are continued through the cavity to the far plane, there tied to it at the barrel
-    (one short across the cavity per GND via: with several near-net vias the loop closes at each). The rail vias pass
-    the near plane in an antipad."""
+    """FastHenry input of a BGA via field (spec 8 case 5b): the rail pads tied and the GND pads tied at the pad level
+    (ideal straps: .equiv of the pad nodes), port between the two ties. Via-in-pad: the pad node is the via top.
+    Dogbone (escape_mm, R11.9): each pad is a strip of the pad's diameter from its centre to its edge toward its via,
+    then an escape_w_mm trace to the via top (35 um strips on the mounting layer, as the decap cases' pads and escapes),
+    the pad centre tied. Far closure: the GND vias (near plane's net) are continued through the cavity to the far
+    plane and tied to it at the barrel (unlike the decap cases: no far-plane antipad, no port gap there; one short
+    across the cavity per GND via: with several near-net vias the loop closes at each). The rail vias pass the near
+    plane in an antipad."""
     if c["near"] != "ret":
         raise ValueError("bga cases: the GND (return) plane must be the near one")
     t, tp = c["top_t_mm"], c["plane_t_mm"]
@@ -254,15 +285,25 @@ def inp_bga(c: dict, mesh_mm: float, plane_mm: tuple[float, float]) -> str:
     z_near = -c["depth_mm"] - tp / 2
     z_far = -(c["depth_mm"] + tp + c["cavity_mm"]) - tp / 2
     r_mid = c["via_drill_mm"] / 2 + c["plating_mm"] / 2
+    dogbone = c.get("escape_mm", 0) > 0
     lines = [f"* BGA via field, case {c['name']} (tools/fasthenry/make_cases.py)", ".units mm",
              f".default sigma={SIGMA_PER_MM:g}", ""]
     near_nodes, far_nodes, near_holes, body, rail, ret = [], [], [], [], [], []
-    for vid, (x, y, is_rail) in enumerate(bga_xy(c), start=1):
+    for vid, ((px, py), (x, y), is_rail) in enumerate(bga_layout(c), start=1):
         v = f"v{vid}"
         what = "rail, to the far plane" if is_rail else "GND, to the near plane, continued to the far plane (closure)"
         body += [f"* via {vid} at ({x:g}, {y:g}): {what}",
                  f"N{v} x={x:g} y={y:g} z={z_top:g}"]
-        (rail if is_rail else ret).append(f"N{v}")
+        if dogbone:  # pad centre -> pad edge (pad width) -> escape trace -> via top
+            strip = f"h={t:g} nhinc=3 rh=2 rw=2"
+            r_pad = c["pad_d_mm"] / 2
+            ux, uy = (x - px) / math.hypot(x - px, y - py), (y - py) / math.hypot(x - px, y - py)
+            body += [f"* pad {vid} at ({px:g}, {py:g}), escaping {c['escape_mm']:g} mm from its edge to via {vid}",
+                     f"Np{vid} x={px:.5f} y={py:.5f} z={z_top:g}",
+                     f"Npe{vid} x={px + r_pad * ux:.5f} y={py + r_pad * uy:.5f} z={z_top:g}",
+                     f"Epad{vid} Np{vid} Npe{vid} w={c['pad_d_mm']:g} {strip} nwinc=7",
+                     f"Eesc{vid} Npe{vid} N{v} w={c['escape_w_mm']:g} {strip} nwinc=5"]
+        (rail if is_rail else ret).append(f"Np{vid}" if dogbone else f"N{v}")
         if is_rail:
             seg, ends, _ = _barrel(v, (x, y), r_mid, c["plating_mm"], z_top, z_far, "")
             nodes, ties = _tie(ends)
@@ -378,13 +419,22 @@ def solve(text: str, binary: Path) -> float:
 
 
 def derived(c: dict) -> dict:
-    """What the engine needs of a plane-model case beyond its parameters, mm: the BGA's vias (x, y, "rail" | "ret");
-    the pair's radius, spacing, antipad radius and via centres (pair_geometry)."""
-    if c.get("kind") == "bga":
-        return {"vias": [[x, y, "rail" if is_rail else "ret"] for x, y, is_rail in bga_xy(c)]}
-    if c.get("kind") == "pair":
+    """What the plane model's harness needs of a case beyond its parameters, mm, in this file's frame (the planes'
+    centre at 0): a decap case's far-closure contact (far_contact_xy, the reference mesh); a BGA's vias (x, y, "rail" |
+    "ret") and, with escapes, its pads (bga_layout); the pair's radius, spacing, antipad radius and via centres
+    (pair_geometry)."""
+    kind = c.get("kind", "decap")
+    if kind == "decap":
+        return {"far_contact_xy": list(far_contact_xy(c))}
+    if kind == "bga":
+        role = {True: "rail", False: "ret"}
+        out = {"vias": [[x, y, role[r]] for _, (x, y), r in bga_layout(c)]}
+        if c.get("escape_mm", 0) > 0:
+            out["pads"] = [[x, y, role[r]] for (x, y), _, r in bga_layout(c)]
+        return out
+    if kind == "pair":
         return pair_geometry(c)
-    return {}
+    raise ValueError(f"{c['name']}: unknown kind {kind!r}")
 
 
 def _entry(c: dict, l_h: float, mesh_mm: float) -> dict:
@@ -392,7 +442,26 @@ def _entry(c: dict, l_h: float, mesh_mm: float) -> dict:
     if c.get("kind", "decap") != "decap":  # the decap section's mesh and plane are in the document's "reference"
         px, py = c["plane_mm"]
         out["reference"] = f"{FH_VERSION}; {FREQ_HZ:g} Hz; planes {px:g} x {py:g} mm meshed at {mesh_mm:g} mm"
-        out["derived"] = derived(c)
+    out["derived"] = derived(c)
+    return out
+
+
+def _plain(x):
+    """x as JSON gives it back (tuples as lists)."""
+    return json.loads(json.dumps(x))
+
+
+def refresh_derived(doc: dict) -> dict:
+    """doc with every case's "derived" entry recomputed from this file (no FastHenry run: the solved values are
+    kept). A case whose geometry is not this file's (or that this file no longer defines) is refused: it needs --run."""
+    defs = {c["name"]: full(c) for _, cs in SECTIONS for c in cs}
+    out = json.loads(json.dumps(doc))
+    for key, _ in SECTIONS:
+        for e in out.get(key, []):
+            name = e["geometry"].get("name")
+            if name not in defs or e["geometry"] != _plain(defs[name]):
+                raise ValueError(f"{name}: the JSON's geometry is not the one make_cases.py defines; rerun with --run")
+            e["derived"] = _plain(derived(defs[name]))
     return out
 
 
@@ -427,7 +496,13 @@ def main(argv=None) -> int:
                     help="loop closure; 'rail-via' is for comparison only: prints L, writes no JSON and no cases/")
     ap.add_argument("--strips", type=int, default=NSTRIP,
                     help="plating strips per barrel, pair cases only (a study: prints L, writes nothing)")
+    ap.add_argument("--derived", action="store_true",
+                    help="only recompute the JSON's \"derived\" entries (no FastHenry run, solved values kept)")
     a = ap.parse_args(argv)
+    if a.derived:
+        JSON_PATH.write_text(json.dumps(refresh_derived(json.loads(JSON_PATH.read_text())), indent=1) + "\n")
+        print(JSON_PATH)
+        return 0
     every = [full(case) for _, defs in SECTIONS for case in defs]
     unknown = set(a.only or ()) - {c["name"] for c in every}
     if unknown:
