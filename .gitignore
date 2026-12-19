@@ -6,3 +6,5 @@ __pycache__/
 out/
 examples/demo/results/
 tools/fasthenry/FastHenry2/
+tools/openems/dist/
+tools/openems/work/
