@@ -24,10 +24,13 @@ The run.
    derate corner (network.z_elements, z_in), on pdn.run's grid with its peak refinement and corners (pdn.run._sweep,
    _refine_peaks: the legacy model's helpers, taking this model's z_of). The sign-off port is spec.port_ref; a
    sign-off port left out of Z_board gives the legacy model with an UNVALIDATED note naming why.
-6. Guard (spec §5.4). Z_in at the sign-off port with the nominal elements, and Z_board's self term there less its
-   plane capacitance 1 / (j w C), from the modal model against direct solves, at the check frequencies F_GUARD within
-   the sweep, f_max and every refined peak of the nominal |Z_in|, each at the εr scales 0.95, 1 and 1.05: the worst
-   relative difference must stay within GUARD_TOL. Over it: the model is rebuilt at MODAL_TOL / 10 and the sweep and
+6. Guard (spec §5.4). Z_in at the sign-off port with the elements attached, and Z_board's self term there less the
+   constant (plane-capacitance) modes as both solves carry them, lossy (direct.constant_part: 1 / (j w eps sum_c C_c
+   (1 - j tan_d,c)) per constant-mode set, from the solves' own Y'), which leaves the spreading; from the modal model
+   against direct solves at the check points (_check_points): F_GUARD within the sweep, f_max and every refined peak
+   of the nominal |Z_in|, each at the εr scales 0.95, 1 and 1.05 with the nominal elements, and every refined peak of
+   the band's upper edge at the corner that sets the edge there (its ESL, derate and εr scales). The worst relative
+   difference must stay within GUARD_TOL. Over it: the model is rebuilt at MODAL_TOL / 10 and the sweep and
    the guard run again; over it again: direct solves at every frequency (a CAUTION note). The direct solves are kept
    with the mesh, so an element-only re-run solves only at check frequencies it has not seen. The first pair's
    coarser mesh follows the sign-off mesh's remedy (the same tol, or direct solves).
@@ -98,6 +101,7 @@ from ..cavity import CavityPlane
 from ..decap_detect import body_esl, mount_dicts, override_confirmed
 from ..elements import Decap, Vrm
 from ..run import (
+    CORNERS,
     PEAK_RTOL,
     PdnResult,
     _first_violation,
@@ -111,7 +115,7 @@ from ..run import (
 )
 from .branch import Branches, port_branches
 from .cavities import Cavity, find_cavities
-from .direct import z_vias_direct
+from .direct import constant_part, z_vias_direct
 from .mesh import PlaneSystem, auto_h, build_system, h_floor
 from .modal import ModalModel, _positive_definite, build_modal
 from .nearfield import near_correction
@@ -525,6 +529,8 @@ class _Curve:
         self._zb: dict[float, np.ndarray] = {}
         self.self_term: dict[float, complex] = {}
         self.other_z: dict[float, np.ndarray] = {}
+        self._const: dict[tuple[float, float], tuple[np.ndarray, np.ndarray]] = {}  # (f, eps) -> constant_part
+        self._gp: np.ndarray | None | bool = False  # _pad_modes, False until worked out
 
     def zb(self, f: np.ndarray, eps: float) -> np.ndarray:
         """Z_board (F, P, P) at the kept ports at f and eps (class docstring)."""
@@ -581,21 +587,45 @@ class _Curve:
                 self.other_z[float(x)] = others[:, i]
         return z
 
-    def checked(self, zb: np.ndarray, f: float, eps: float) -> np.ndarray:
-        """What the guard compares at one frequency, from Z_board (P, P) there: Z_in at the load with the nominal
-        elements, and Z_board's self term there less its plane capacitance 1 / (j w eps C) (spec §5.4)."""
+    def checked(self, zb: np.ndarray, f: float, eps: float, esl_s: float = 1.0, der_s: float = 1.0,
+                z_vias: Callable[[], np.ndarray] | None = None) -> np.ndarray:
+        """What the guard compares at one check point (spec §5.4), from Z_board (P, P) at f and eps: Z_in at the load
+        with the elements at the ESL and derate scales esl_s, der_s, and Z_board's self term at the load less the
+        constant (plane-capacitance) modes both solves carry, lossy (direct.constant_part: G Y^-1 G^T at the via
+        level, from the solves' own Y' with tan_d and the εr scale), which leaves the spreading. When each kept port's
+        columns share one row of G (_pad_modes), that part lifts through the branch networks to Gp Y^-1 Gp^T exactly
+        (z_board's system: with W = W_r + T Gp K Gp^T T^T, Z_board = Z_board,r + Gp K Gp^T), so the load's term is
+        subtracted from Z_board; otherwise z_vias() gives the via-level Z zb came from, which is lifted again without
+        it."""
         fa = np.array([f])
-        zin = z_in(zb[None], z_elements(fa, self.ports, self.decaps, self.vrm), self.load)[0]
-        return np.array([zin, zb[self.load, self.load] - 1 / (2j * math.pi * f * eps * self._c_plane())])
+        zin = z_in(zb[None], z_elements(fa, self.ports, self.decaps, self.vrm, esl_s, der_s), self.load)[0]
+        key = (float(f), float(eps))
+        if key not in self._const:
+            self._const[key] = constant_part(self.fld.sys, key[0], key[1])
+        g, y = self._const[key]
+        if not g.shape[1]:
+            return np.array([zin, zb[self.load, self.load]])
+        gp = self._pad_modes(g)
+        if gp is not None:
+            gl = gp[self.load]
+            return np.array([zin, zb[self.load, self.load] - gl @ np.linalg.solve(y, gl)])
+        rest = self._board((z_vias() - g @ np.linalg.solve(y, g.T))[None], fa)[0, self.load, self.load]
+        return np.array([zin, rest])
 
-    def _c_plane(self) -> float:
-        """The lossless plane capacitance of the load's constant-mode set (its first column's)."""
-        m = self.fld.model
-        node = self.ports[self.load].nodes[0]
-        col = self.cols.get((node.key, node.cavity))
-        if m is None or col is None or not len(m.c_total):
-            return math.inf
-        return float(m.c_total[m.set_of_port[col]])
+    def _pad_modes(self, g: np.ndarray) -> np.ndarray | None:
+        """(P, n): the row of G (direct.constant_part) each kept port's columns share, or None when a port's columns
+        have different rows (a port over sets no stitch run joins): checked then takes the constant modes out at the
+        via level. G depends on the topology only, so this is worked out once."""
+        if self._gp is False:
+            rows = []
+            for p in self.ports:
+                r = g[[self.cols[(n.key, n.cavity)] for n in p.nodes if (n.key, n.cavity) in self.cols]]
+                if not np.allclose(r, r[:1], rtol=0, atol=1e-9 * max(1.0, float(np.abs(g).max()))):
+                    rows = None
+                    break
+                rows.append(r[0])
+            self._gp = None if rows is None else np.array(rows)
+        return self._gp
 
 
 def _sweep_curve(curve: _Curve, f: np.ndarray, report) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -605,27 +635,47 @@ def _sweep_curve(curve: _Curve, f: np.ndarray, report) -> tuple[np.ndarray, np.n
     return out
 
 
-def _check_frequencies(f: np.ndarray, z: np.ndarray, f_max: float) -> np.ndarray:
+def _check_points(f: np.ndarray, zc: np.ndarray, corners: np.ndarray, f_max: float
+                  ) -> list[tuple[float, float, float, float]]:
+    """The guard's check points (f, esl_s, der_s, eps_s) on a sweep refined by pdn.run._refine_peaks (f, the nominal
+    Z_in, the corners' |Z_in| in CORNERS order) (spec §5.4: every refined peak, and the εr corners): F_GUARD within the
+    sweep, f_max and every local maximum of the nominal |Z_in|, each at the GUARD_EPS scales with the nominal elements;
+    every local maximum of the band's upper edge (the other peaks _refine_peaks refines) at the corner that sets the
+    edge there, its ESL, derate and εr scales (the nominal where it is the edge)."""
+    z = np.abs(zc)
     lo, hi = f.min() * (1 - 1e-12), f.max() * (1 + 1e-12)
     fixed = [x for x in (*F_GUARD, f_max) if lo <= x <= hi]
-    return np.unique(np.concatenate([fixed, f[_local_maxima(z)]]))
+    nominal = np.unique(np.concatenate([fixed, f[_local_maxima(z)]]))
+    points = [(float(x), 1.0, 1.0, eps) for eps in GUARD_EPS for x in nominal]
+    if len(corners):
+        rows = np.vstack([z, corners])
+        scales = [(1.0, 1.0, 1.0), *CORNERS]
+        points += [(float(f[i]), *scales[int(np.argmax(rows[:, i]))]) for i in _local_maxima(rows.max(axis=0))]
+    return list(dict.fromkeys(points))
 
 
-def _guard(curve: _Curve, f_check: np.ndarray) -> float:
-    """The worst relative modal-vs-direct difference of curve.checked over f_check and GUARD_EPS (0 for direct)."""
+def _guard(curve: _Curve, points: list[tuple[float, float, float, float]]) -> float:
+    """The worst relative modal-vs-direct difference of curve.checked over the check points (f, esl_s, der_s, eps_s;
+    _check_points), 0 for direct solves. The direct solves of new (f, eps) pairs run side by side (threads.pmap)."""
     fld = curve.fld
     if fld.model is None:
         return 0.0
-    todo = [(float(x), eps) for eps in GUARD_EPS for x in f_check if (float(x), eps) not in fld.direct_z]
+    pairs = list(dict.fromkeys((x, eps) for x, _, _, eps in points))
+    todo = [k for k in pairs if k not in fld.direct_z]
     for key, z in zip(todo, pmap(lambda k: z_vias_direct(fld.sys, k[0], k[1], dl=fld.dl), todo)):
         fld.direct_z[key] = z
+    modal = {}
+    for eps in dict.fromkeys(eps for _, eps in pairs):
+        fs = [x for x, e in pairs if e == eps]
+        modal.update({(x, eps): z for x, z in zip(fs, curve.zb(np.array(fs), eps))})
     worst = 0.0
-    modal = curve.zb_at(f_check, GUARD_EPS)
-    for eps in GUARD_EPS:
-        for x, zm in zip(f_check, modal[eps]):
-            zd = curve._board(fld.direct(float(x), eps)[None], np.array([x]))[0]
-            a, b = curve.checked(zm, float(x), eps), curve.checked(zd, float(x), eps)
-            worst = max(worst, float(np.max(np.abs(a - b) / np.abs(b))))
+    for x, esl_s, der_s, eps in points:
+        zv = fld.direct(x, eps)
+        zd = curve._board(zv[None], np.array([x]))[0]
+        a = curve.checked(modal[(x, eps)], x, eps, esl_s, der_s,
+                          lambda x=x, eps=eps: fld.model.z_vias(np.array([x]), eps)[0])
+        b = curve.checked(zd, x, eps, esl_s, der_s, lambda zv=zv: zv)
+        worst = max(worst, float(np.max(np.abs(a - b) / np.abs(b))))
     return worst
 
 
@@ -639,7 +689,7 @@ def _signoff(fld: _Field, plane: _Plane, decaps, vrm, load_ref: str, grid: np.nd
     curve = _Curve(fld, plane, decaps, vrm, load_ref)
     f, zc, corners = _sweep_curve(curve, grid, report)
     early = None if beside is None else start(lambda: beside(f, np.abs(zc)))
-    err = _guard(curve, _check_frequencies(f, np.abs(zc), f_max))
+    err = _guard(curve, _check_points(f, zc, corners, f_max))
     if err > GUARD_TOL and early is not None:
         early.exception()  # waited for: not the sign-off sweep
         early = None
@@ -649,7 +699,7 @@ def _signoff(fld: _Field, plane: _Plane, decaps, vrm, load_ref: str, grid: np.nd
         report({"phase": "modes", "step": 1, "steps": 1})
         curve = _Curve(fld, plane, decaps, vrm, load_ref)
         f, zc, corners = _sweep_curve(curve, grid, report)
-        err = _guard(curve, _check_frequencies(f, np.abs(zc), f_max))
+        err = _guard(curve, _check_points(f, zc, corners, f_max))
     if err <= GUARD_TOL:
         return curve, f, zc, corners, err, [], early
     note = Note(f"plane model: the modal sweep misses its direct-solve check ({err * 100:.2g} % against "

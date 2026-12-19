@@ -48,7 +48,8 @@ constant part and its solution x_p is small (spreading, not plane capacitance); 
 Q^T A x_p = N^T E^T Y_C x_p = 0 (it holds exactly; removing the LU error along the near-null modes), and
 x = Q α + x_p. Exact algebra at any frequency: it leaves the constant modes as exact as Y' itself. E, N and the
 groups depend on the topology only (k_geom, b, run_cols): constant_modes caches them per PlaneSystem (modal.py uses
-them too), so a PlaneSystem must not be changed after build_system. One factorisation per frequency (factor:
+them too), so a PlaneSystem must not be changed after build_system. constant_part gives the port columns' share of
+Q α on its own (the modal sweep's guard takes it out, spec §5.4). One factorisation per frequency (factor:
 SuperLU's symmetric mode, checked), the excitations solved in blocks of rhs_block columns: RHS_BYTES per dense block,
 updated in place, so the live dense memory stays a few blocks however many unknowns and ports there are.
 
@@ -167,6 +168,31 @@ def _constant_modes(k_geom: sp.spmatrix, u: sp.spmatrix) -> tuple[sp.csr_matrix,
     return e, null, group
 
 
+def _shunt_modes(sys: PlaneSystem, y_c: np.ndarray) -> sp.csr_matrix:
+    """E N over the unknowns (N_unk, n): the constant modes of sys (constant_modes) less those where no set has a shunt
+    admittance in y_c (the per-unknown Y_C)."""
+    e, null, _ = constant_modes(sys)
+    y_set = e.T @ y_c  # D = E^T Y_C E: the shunt admittance of each set
+    null = null[:, np.flatnonzero(abs(null.T) @ (y_set != 0))]  # no mode where no set has a shunt admittance
+    return (e @ null).tocsr()
+
+
+def constant_part(sys: PlaneSystem, f: float, eps_scale: float = 1.0, *,
+                  full_zs: bool = True) -> tuple[np.ndarray, np.ndarray]:
+    """(G, Y) with G Y^-1 G^T (Vp, Vp) the constant (plane-capacitance) modes' part of z_vias_direct(sys, f,
+    eps_scale, full_zs=full_zs), exactly: its solve is x = Q α + x_p with α = (N^T D N)^-1 N^T E^T J (module docstring:
+    Constant modes), so the port columns get B_p^T E N α. G = B_p^T E N (Vp, n) are the modes at the port columns
+    (topology only); Y = N^T D N (n, n) is their shunt admittance from the solve's own Y' (_materials: physics.y_shunt
+    with its loss terms, at the εr scale): 1 / (j w eps_scale sum_c C_c (1 - j tan_d,c)) per set for one mode. The rest
+    of z_vias_direct (x_p, the near field) is the spreading, which the modal sweep's guard compares (spec §5.4)."""
+    _, yd = _materials(sys, f, eps_scale, full_zs)
+    y_c = yd[sys.cavity_of] * sys.c_geom
+    en = _shunt_modes(sys, y_c)
+    vp = int((sys.port_of >= 0).sum())
+    g = (sys.b.tocsc()[:, :vp].T @ en).toarray()
+    return g, (en.T @ sp.diags(y_c) @ en).toarray()
+
+
 def _factor(sys: PlaneSystem, f: float, eps_scale: float, full_zs: bool,
             lam_rr: sp.spmatrix | None = None) -> Callable[[np.ndarray], np.ndarray]:
     """The augmented system of sys at f (module docstring; Λ_rr = lam_rr, None: 0) factorised once, as a function of
@@ -181,12 +207,9 @@ def _factor(sys: PlaneSystem, f: float, eps_scale: float, full_zs: bool,
     m = sp.diags(sys.run_l) if lam_rr is None else sp.diags(sys.run_l) + lam_rr
     lu = factor(sp.bmat([[y0, -u], [u.T, 1j * w * m]], format="csc"))
 
-    e, null, _ = constant_modes(sys)
-    y_set = e.T @ y_c  # D = E^T Y_C E: the shunt admittance of each set
-    null = null[:, np.flatnonzero(abs(null.T) @ (y_set != 0))]  # no mode where no set has a shunt admittance
-    if not null.shape[1]:
+    en = _shunt_modes(sys, y_c)  # Q's first block E N: the constant modes over the unknowns
+    if not en.shape[1]:
         return lu.solve
-    en = (e @ null).tocsr()  # Q's first block E N: the constant modes over the unknowns
     yen = (sp.diags(y_c) @ en).tocsr()  # Y_C E N
     lu_q = splu((en.T @ yen).tocsc())  # N^T D N
 

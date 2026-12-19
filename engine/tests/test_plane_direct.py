@@ -268,6 +268,34 @@ def test_constant_modes_of_stitch_tied_and_isolated_islands():
     np.testing.assert_allclose(lo, hi, rtol=1e-4, atol=0)
 
 
+@pytest.mark.parametrize("full_zs", [True, False])
+def test_constant_part_is_the_solves_own(full_zs):
+    """direct.constant_part (the guard's Z_board metric, spec §5.4; Task 12 fix round 2): G Y^-1 G^T is the constant
+    modes' part of z_vias_direct with the solve's own Y', its loss included, at the εr scale: 1 / (Y' A_set) between
+    ports of one set (A and B: the runs tie both left islands) and 0 across sets (C), Y' = j w eps0 eps_r eps_scale
+    (1 - j loss) / d with loss tan_d (full Z') or tan_d + delta_s / d (the loss term the simplified solve adds). The
+    rest of z_vias_direct is the spreading: with the simplified Z' (no plate resistance), (Z - G Y^-1 G^T) / (j w) at
+    100 kHz equals it at 1 MHz."""
+    s, a_left = _islands()
+    c = s.cavities[0]
+    set_area = np.array([2 * a_left, 2 * a_left, a_left])
+    same = np.array([[1.0, 1.0, 0.0], [1.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
+    rest = {}
+    for f in (1e5, 1e6):
+        w = 2 * math.pi * f
+        loss = c.tan_d + (0.0 if full_zs else min(math.sqrt(RHO_CU_20 / (math.pi * f * MU0)), T_CU) / c.d)
+        yp = 1j * w * EPS0 * c.eps_r * 1.05 * (1 - 1j * loss) / c.d
+        g, y = direct.constant_part(s, f, 1.05, full_zs=full_zs)
+        k = g @ np.linalg.solve(y, g.T)
+        np.testing.assert_allclose(k, same / (yp * set_area[:, None]), rtol=1e-12, atol=1e-12 * abs(k).max())
+        z = z_vias_direct(s, f, 1.05, full_zs=full_zs)
+        assert abs(z - k).max() < 1e-4 * abs(k).max()  # the constant modes are most of Z this low
+        rest[f] = (z - k) / (1j * w)
+    if not full_zs:
+        assert 50e-12 < rest[1e5].real.diagonal().min() and rest[1e5].real.diagonal().max() < 1e-9
+        np.testing.assert_allclose(rest[1e5], rest[1e6], rtol=1e-4, atol=0)
+
+
 def test_constant_modes_cached_per_system():
     """M7.4: the constant modes are computed once per PlaneSystem and forgotten with it."""
     s = _single()

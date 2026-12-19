@@ -6,7 +6,9 @@ U1, two 0402 decaps and a VRM U5; the demo board's runs are cached for the modul
 from __future__ import annotations
 
 import dataclasses
+import itertools
 import json
+import math
 import os
 import subprocess
 import sys
@@ -16,16 +18,19 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from cases import plane_pair_board, rail_only_board
+from cases import plane_pair_board, rail_only_board, split_gnd_board
 from golden import assert_same_numbers
 
+from emsolver.constants import MU0, RHO_CU_20
 from emsolver.dc import DcSetupError
 from emsolver.io.kicad import load_kicad_pcb
 from emsolver.notes import CAUTION, INFO, UNVALIDATED, note_dict
 from emsolver.pdn.elements import Decap, Vrm
 from emsolver.pdn.plane import run as pr
+from emsolver.pdn.plane.direct import constant_part
+from emsolver.pdn.plane.physics import z_series, z_surface
 from emsolver.pdn.plane.validated import plane_model_validated
-from emsolver.pdn.run import run_pdn
+from emsolver.pdn.run import CORNERS, _local_maxima, run_pdn
 from emsolver.pipeline import pdn_models, run_pdn_rail
 from emsolver.project import ProjectError, load_project, project_to_dict, save_project
 
@@ -449,6 +454,128 @@ def test_non_passive_branch_check():
     fld = dataclasses.replace(plane.fine, dl=neg)
     assert pr._non_passive_branches(fld, plane.ports, plane.branches) == ["C1", "C2", "U1", "U5"]
     pr.clear_cache()
+
+
+# ---- the guard's check (spec §5.4; fix round 2) -------------------------------------------------------------------
+
+def _guarded(board=None, spec=None):
+    """A run's sign-off mesh with a fresh _Curve on it (the nominal elements, the load U1)."""
+    r = _run(board, spec)
+    plane = pr._CACHE[r.z_board_key]
+    return plane.fine, pr._Curve(plane.fine, plane, r.decaps, VRM, "U1"), r
+
+
+def test_guard_takes_out_the_lossy_constant_mode(fresh):
+    """The guard compares Z_board's self term at the load less the constant mode as both solves carry it, lossy:
+    direct.constant_part's term (the solves' own Y') is the modal model's constant-mode term to 1e-12 and 1 / (j w eps
+    C (1 - j tan_d)) on this one-cavity board. What is left is the spreading: j w rho(f) static_l lifted through the
+    branches (rho = Z' / (j w mu0 d): the plates' resistance and internal inductance), 0.289 mOhm + j w 99.6 pH,
+    measured to 4e-9 at 100 kHz and 2e-8 at 1 MHz. With the lossless C taken out (before), 278 ohm and 27.9 ohm were
+    left: 9.4e5 and 4.0e4 times that. The via-level path (_pad_modes None) gives the same to 1e-8."""
+    fld, curve, _ = _guarded()
+    m, cav, ld = fld.model, fld.sys.cavities[0], curve.load
+    for f, eps in itertools.product((1e5, 1e6), (1.0, 1.05)):
+        fa, w = np.array([f]), 2 * math.pi * f
+        g, y = constant_part(fld.sys, f, eps)
+        cap = np.einsum("c,cij->ij", eps * (1 - 1j * m.tan_d), m.const_c)
+        np.testing.assert_allclose(g @ np.linalg.solve(y, g.T), m.const_g @ np.linalg.solve(cap, m.const_g.T) / (1j * w),
+                                   rtol=1e-12)
+        zv = fld.direct(f, eps)
+        zb = curve._board(zv[None], fa)[0]
+        rest = curve.checked(zb, f, eps)[1]
+        lossy = 1 / (1j * w * eps * m.c_total[0] * (1 - 1j * cav.tan_d))
+        assert abs(rest - (zb[ld, ld] - lossy)) < 1e-5 * abs(rest)
+        zp = z_series(fa, cav.d, z_surface(fa, RHO_CU_20, cav.t_upper), z_surface(fa, RHO_CU_20, cav.t_lower))[0]
+        spread = curve._board((zp / (MU0 * cav.d) * m.static_l)[None], fa)[0, ld, ld]
+        assert abs(rest - spread) < 1e-6 * abs(rest)
+        assert abs(zb[ld, ld] - 1 / (1j * w * eps * m.c_total[0])) > 1e4 * abs(rest)  # the lossless one: tan_d / (w C)
+        curve._gp = None  # as for a port over two sets no run joins
+        assert abs(curve.checked(zb, f, eps, z_vias=lambda zv=zv: zv)[1] - rest) < 1e-6 * abs(rest)
+        curve._gp = False
+
+
+def test_guard_trips_on_a_spreading_error_at_1_mhz(fresh):
+    """3 pH more near field on the load's columns in the modal model (lam_pp: Z_board[L, L] gains j w rho 3 pH and
+    nothing else) is a 3.5 % error of the load's spreading at 1 MHz (|rho| 1.28): the guard reads it at full scale
+    there and trips. Z_in (the VRM and decaps attached, 9.1 mOhm) moves by 0.26 %, so the Z_board term trips it. With
+    the lossless plane capacitance taken out (before), the same error read 8.7e-7."""
+    fld, curve, _ = _guarded()
+    at_1mhz = [(1e6, 1.0, 1.0, eps) for eps in pr.GUARD_EPS]
+    assert pr._guard(curve, at_1mhz) < 1e-6  # measured 7e-8
+    fa, ld = np.array([1e6]), curve.load
+    good = curve.zb(fa, 1.0)[0]
+    cols = [curve.cols[(n.key, n.cavity)] for n in curve.ports[ld].nodes]
+    lam = fld.model.lam_pp.copy()
+    lam[0][np.ix_(cols, cols)] += 3e-12
+    fld.use(dataclasses.replace(fld.model, lam_pp=lam))
+    bad = pr._Curve(fld, curve.plane, curve.decaps, VRM, "U1")
+    err = pr._guard(bad, at_1mhz)
+    zm, zd = bad.zb(fa, 1.0)[0], bad._board(fld.direct(1e6, 1.0)[None], fa)[0]
+    a, b = bad.checked(zm, 1e6, 1.0), bad.checked(zd, 1e6, 1.0)
+    assert err > pr.GUARD_TOL and abs(a[1] - b[1]) / abs(b[1]) == pytest.approx(err, rel=1e-3)
+    assert abs(a[1] - b[1]) == pytest.approx(abs(zm[ld, ld] - good[ld, ld]), rel=1e-3)  # the error itself
+    assert abs(a[0] - b[0]) / abs(b[0]) < pr.GUARD_TOL  # Z_in alone stays within the limit
+    old = zd[ld, ld] - 1 / (2j * math.pi * 1e6 * fld.model.c_total[0])
+    assert abs(a[1] - b[1]) / abs(old) < 1e-5
+
+
+def _wide_load(ref, x, y):  # a VDD/GND pin pair at each end of a 36 mm part
+    pins = [(-18 * MM, 0.0, "VDD", True), (-18 * MM, MM, "GND", True), (18 * MM, 0.0, "VDD", True),
+            (18 * MM, MM, "GND", True)]
+    return {"ref": ref, "kind": "load", "at": (x * MM, y * MM), "pkg": "BGA", "pins": pins}
+
+
+def test_guard_on_a_load_over_two_unjoined_sets(fresh):
+    """Review Focus 1: a load whose VDD pins sit over both islands of a split GND has columns in two constant-mode sets
+    that no run joins, so the constant modes do not lift to the pads as one term (_pad_modes None): checked takes them
+    out at the via level and lifts again. What is left is the spreading (measured 0.34 mOhm + j w 142 pH at 1 MHz),
+    where the load's first set alone left 697 ohm; the run's guard passes on this path."""
+    board = split_gnd_board(parts=[_wide_load("U1", 25, 20), _decap("C1", 8, 10), _decap("C2", 42, 10),
+                                   _vrm("U5", 8, 30)])
+    fld, curve, r = _guarded(board)
+    assert r.model == "2d" and 0 < r.quality.guard_err <= pr.GUARD_TOL
+    f, fa, w, ld = 1e6, np.array([1e6]), 2 * math.pi * 1e6, curve.load
+    g, _ = constant_part(fld.sys, f, 1.0)
+    assert curve._pad_modes(g) is None and len(fld.model.c_total) == 2
+    zv = fld.direct(f, 1.0)
+    zb = curve._board(zv[None], fa)[0]
+    rest = curve.checked(zb, f, 1.0, z_vias=lambda: zv)[1]
+    assert abs(rest) < 2e-3 and 50e-12 < rest.imag / w < 500e-12
+    assert abs(zb[ld, ld] - 1 / (1j * w * fld.model.c_total[0] * (1 - 0.02j))) > 1e5 * abs(rest)
+
+
+def test_check_points_hold_every_refined_peak_at_its_own_scales():
+    """Spec §5.4 "every refined peak, and the εr corners": F_GUARD within the sweep, f_max and the peaks of the nominal
+    |Z_in| at each GUARD_EPS scale with the nominal elements, and each peak of the band's upper edge (pdn.run's
+    _refine_peaks refines both) at the corner that sets the edge there, its ESL, derate and εr scales."""
+    f = np.array([1e5, 2e5, 5e5, 1e6, 2e6, 5e6, 1e7, 2e7])
+    z = np.array([1.0, 2.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0], dtype=complex)  # a nominal peak at 200 kHz
+    corners = np.full((len(CORNERS), len(f)), 0.5)
+    corners[6, 1] = 4.0  # a corner tops the nominal peak
+    corners[3, 5] = 3.0  # a peak of a corner alone at 5 MHz
+    points = pr._check_points(f, z, corners, 1e7)
+    nominal = [(x, 1.0, 1.0, eps) for eps in pr.GUARD_EPS for x in (1e5, 2e5, 1e6, 1e7)]
+    assert points == [*nominal, (2e5, *CORNERS[6]), (5e6, *CORNERS[3])]
+    assert pr._check_points(f, z, np.zeros((0, len(f))), 1e7) == nominal
+
+
+def test_guard_checks_the_corner_peaks_at_their_scales(fresh):
+    """On the small board the band's upper edge has peaks of its own (4: 10.2 MHz at (0.8, 0.8, 1.05), 807, 849 and
+    915 MHz): each is a check point at its corner's scales, solved directly at its εr scale, and the guard passes."""
+    seen, sweeps = [], []
+    guard, sweep = pr._guard, pr._sweep_curve
+    fresh.setattr(pr, "_guard", lambda curve, points: seen.append((curve, points)) or guard(curve, points))
+    fresh.setattr(pr, "_sweep_curve", lambda *a: sweeps.append(sweep(*a)) or sweeps[-1])
+    r = _run()
+    (curve, points), = seen
+    f, zc, corners = sweeps[0]
+    rows = np.vstack([np.abs(zc), corners])
+    edge = [i for i in _local_maxima(rows.max(axis=0)) if np.argmax(rows[:, i]) > 0]
+    assert len(edge) >= 3
+    for i in edge:
+        point = (float(f[i]), *CORNERS[int(np.argmax(rows[:, i])) - 1])
+        assert point in points and (point[0], point[3]) in curve.fld.direct_z
+    assert 0 < r.quality.guard_err <= pr.GUARD_TOL
 
 
 # ---- C12.4: the guard's remedies, a model that is not passive ------------------------------------------------------

@@ -201,15 +201,16 @@ def test_demo_element_only_rerun_under_half_second():  # R12.7: the kept Z_board
 
 
 @pytest.mark.perf
-def test_8layer_100x80_60_decaps_under_30s():  # synthetic board from validation/cases.py; R12.1: 27-29 s on 4 cores
+def test_8layer_100x80_60_decaps_under_30s():  # synthetic board from validation/cases.py; 26.7-29.3 s on 4 cores
     got = _plane_timing("8layer")
     assert got["model"] == "2d" and got["run_s"] < 30.0
 
 
 @pytest.mark.perf
-@pytest.mark.xfail(strict=False, reason="R12.7 target; measured 5.4 s on 4 cores (every C x2: Z_board at 92 new "
-                   "frequencies x 3 εr scales on the 29696-unknown sign-off mesh, 94 on the 11600-unknown convergence "
-                   "mesh, 9 guard direct solves at the 3 moved peaks; 3.0-6.9 s for C x3 .. x0.5), see task-12-report")
+@pytest.mark.xfail(strict=False, reason="R12.7 target; measured 6.0-6.8 s on 4 cores (every C x2: Z_board at the "
+                   "moved peaks' new frequencies, x 3 εr scales on the 29696-unknown sign-off mesh and x 1 on the "
+                   "11600-unknown convergence mesh; 13 guard direct solves at the moved nominal peaks (3 εr scales) "
+                   "and corner peaks (their own)), see task-12-report")
 def test_8layer_element_only_rerun_under_5s():
     assert _plane_timing("8layer")["rerun_s"] < 5.0
 
