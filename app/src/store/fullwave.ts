@@ -27,6 +27,9 @@ export const staleFullwave = (f: FullwaveState): FullwaveState => (f.stale ? f :
 /** Another project, rail or PDN job: nothing of the old result, but what is known about openEMS and the estimate's mode. */
 export const freshFullwave = (f: FullwaveState): FullwaveState => ({ stale: false, ...(f.openems ? { openems: f.openems } : {}) })
 
+/** A run the store dropped (`running` cleared by a PDN re-run, rail switch or open) without its own `cancelFullwave`. */
+export interface FullwaveDrop { dropFullwaveRun(): void }
+
 export interface FullwaveActions {
   /** Asks the engine for the openEMS executable (`path` to try one, remembered by the engine when found). */
   locateOpenEms(path?: string): Promise<void>
@@ -52,7 +55,9 @@ export interface FullwaveHost {
 
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
-export function createFullwaveActions(h: FullwaveHost): FullwaveActions {
+interface Run { c: EngineClient; id?: string; dropped: boolean; sent: boolean; settled: Promise<void>; settle(): void }
+
+export function createFullwaveActions(h: FullwaveHost): FullwaveActions & FullwaveDrop {
   const patch = (f: (x: FullwaveState) => FullwaveState) => h.set(s => ({ fullwave: f(s.fullwave) }))
   const cancelled = new Set<string>()
   /** the PDN job the check can run on: the current, not stale PDN result's */
@@ -60,9 +65,28 @@ export function createFullwaveActions(h: FullwaveHost): FullwaveActions {
     const { pdn } = h.get()
     return pdn.result && pdn.jobId && !pdn.stale ? pdn.jobId : undefined
   }
+  let current: Run | undefined // the run in flight that is not yet dropped
+  const orphans = new Set<Run>() // dropped runs whose cancel the engine has not yet answered
+  const sendCancel = (r: Run) => {
+    if (r.id === undefined || r.sent) return
+    r.sent = true
+    h.log('info', 'full-wave check dropped: the PDN job or rail changed while it ran')
+    const fw = r.id
+    cancelled.add(fw)
+    void h.call(() => r.c.call('pdn.fullwave.cancel', { fw_job_id: fw })).catch(() => undefined).finally(() => { cancelled.delete(fw); r.settle() })
+  }
   const needPdn = 'run the PDN analysis first: the full-wave check runs on a current PDN result'
 
   return {
+    /** Called by the store where it drops `fullwave.running`: the engine run is cancelled at once, its later events are ignored. */
+    dropFullwaveRun() {
+      const r = current
+      if (!r) return
+      current = undefined
+      r.dropped = true; orphans.add(r)
+      sendCancel(r)
+    },
+
     async locateOpenEms(path) {
       const c = h.client(), my = h.epoch()
       try {
@@ -88,22 +112,23 @@ export function createFullwaveActions(h: FullwaveHost): FullwaveActions {
     },
 
     async runFullwave(mode) {
+      if (h.get().fullwave.running) return
+      // the engine allows one full-wave run at a time: wait until it has processed the cancel of any dropped run
+      if (orphans.size) await Promise.all([...orphans].map(r => r.settled))
       const job = pdnJob(), c = h.client(), my = h.epoch()
       if (h.get().fullwave.running) return
       if (!job) { patch(f => ({ ...f, error: needPdn })); return }
       let id: string | undefined
+      let settle!: () => void
+      const run: Run = { c, dropped: false, sent: false, settled: new Promise<void>(r => { settle = r }), settle: () => { orphans.delete(run); settle() } }
+      current = run
       // the check belongs to the PDN job and rail it started on; a PDN re-run or a rail switch (which drop `running`) orphans it:
       // nothing of it is stored, and the engine run is cancelled (it allows one full-wave job at a time)
       const rail = h.get().activeRail
-      const mine = () => h.get().pdn.jobId === job && h.get().activeRail === rail
-      let orphanCancelled = false
+      const mine = () => !run.dropped && h.get().pdn.jobId === job && h.get().activeRail === rail
       const orphan = () => {
-        if (id === undefined || orphanCancelled) return
-        orphanCancelled = true
-        h.log('info', 'full-wave check dropped: the PDN job or rail changed while it ran')
-        cancelled.add(id)
-        const fw = id
-        void h.call(() => c.call('pdn.fullwave.cancel', { fw_job_id: fw })).catch(() => undefined).finally(() => cancelled.delete(fw))
+        if (!run.dropped) { run.dropped = true; orphans.add(run); if (current === run) current = undefined }
+        sendCancel(run)
       }
       const early: Record<string, FullwaveRunning> = {} // progress that arrives before the run call's answer is read
       const show = (p: { fw_job_id: string; run: number; runs: number; step: number; steps: number; eta_s: number }) => {
@@ -116,6 +141,7 @@ export function createFullwaveActions(h: FullwaveHost): FullwaveActions {
       h.log('info', `full-wave check (${mode}) started`)
       try {
         id = (await h.call(() => c.call('pdn.fullwave.run', { job_id: job, mode }))).fw_job_id
+        run.id = id
         if (my !== h.epoch()) return
         if (!mine()) { orphan(); return }
         patch(f => ({ ...f, running: early[id!] ?? { fwJobId: id!, run: 0, runs: 0, step: 0, steps: 0, etaS: 0 } }))
@@ -133,7 +159,7 @@ export function createFullwaveActions(h: FullwaveHost): FullwaveActions {
         patch(f => ({ ...f, running: undefined, error }))
         h.log(stopped ? 'info' : 'error', stopped ? 'full-wave check stopped by the engine restart' : `full-wave check failed: ${error}`)
         if (e instanceof EngineError && e.code === 1004) patch(f => ({ ...f, error: `${error} (run the PDN analysis again)` }))
-      } finally { off() }
+      } finally { off(); if (current === run) current = undefined; if (!run.sent) run.settle() }
     },
 
     async cancelFullwave() {

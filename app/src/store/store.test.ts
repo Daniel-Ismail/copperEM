@@ -2797,6 +2797,43 @@ describe('full-wave check', () => {
       await vi.waitFor(() => expect(client.count('pdn.fullwave.cancel')).toBe(1))
       expect(s.getState().fullwave.result).toBeUndefined(); expect(s.getState().fullwave.forPdnJob).toBeUndefined()
     })
+    // the first run's result call stays open (as a long check does); the others answer as the fake does
+    const holdFirst = () => {
+      const answer = fw.answers()['pdn.fullwave.result'] as (p: any) => unknown
+      let release!: () => void
+      client.on('pdn.fullwave.result', (p: any) => (p.fw_job_id === 'fw1' ? new Promise((res, rej) => { release = () => { try { res(answer(p)) } catch (e: any) { rej(new EngineError(e.code, e.message)) } } }) : answer(p)))
+      return () => release()
+    }
+    const order = () => client.calls.map(c => c.method).filter(m => m === 'pdn.fullwave.cancel' || m === 'pdn.fullwave.run')
+    test('a PDN re-run then an immediate new run: the orphan is cancelled first and the new run is accepted', async () => {
+      await setup()
+      const release = holdFirst()
+      const first = s.getState().runFullwave('quick')
+      await vi.waitFor(() => expect(s.getState().fullwave.running?.fwJobId).toBe('fw1'))
+      await s.getState().runPdn()
+      expect(client.last('pdn.fullwave.cancel').params).toEqual({ fw_job_id: 'fw1' }) // sent at the switch, before the old run says anything
+      await s.getState().runFullwave('quick')
+      expect(order()).toEqual(['pdn.fullwave.run', 'pdn.fullwave.cancel', 'pdn.fullwave.run'])
+      expect(s.getState().fullwave.error).toBeUndefined(); expect(s.getState().fullwave.result).toBeDefined(); expect(s.getState().fullwave.forPdnJob).toBe('p2')
+      release(); await first
+      expect(client.count('pdn.fullwave.cancel')).toBe(1)
+      expect(s.getState().fullwave.forPdnJob).toBe('p2'); expect(s.getState().fullwave.error).toBeUndefined()
+    })
+    test('a rail switch then an immediate new run: the same', async () => {
+      client.on('project.open', { path: '/p/demo.project.toml', board_path: '/p/demo.kicad_pcb', board, rails: [rail, { ...rail, net: 'V2' }], overrides: {} })
+      await setup()
+      const release = holdFirst()
+      const first = s.getState().runFullwave('quick')
+      await vi.waitFor(() => expect(s.getState().fullwave.running?.fwJobId).toBe('fw1'))
+      s.getState().setActiveRail(1)
+      expect(client.last('pdn.fullwave.cancel').params).toEqual({ fw_job_id: 'fw1' })
+      await s.getState().runPdn()
+      await s.getState().runFullwave('quick')
+      expect(order()).toEqual(['pdn.fullwave.run', 'pdn.fullwave.cancel', 'pdn.fullwave.run'])
+      expect(s.getState().fullwave.error).toBeUndefined(); expect(s.getState().fullwave.result).toBeDefined()
+      release(); await first
+      expect(s.getState().fullwave.error).toBeUndefined()
+    })
     test('a failed PDN run clears the full-wave result with the PDN result', async () => {
       await setup()
       await s.getState().runFullwave('quick')

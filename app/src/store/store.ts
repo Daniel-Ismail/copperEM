@@ -614,10 +614,12 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
     const liveAllStale = (s: AppState, a: ReturnType<typeof allStale>) => ({
       ...a, dc: liveStale(a.dc), pdn: liveStale(a.pdn), railResults: a.railResults.map(e => e && { dc: liveStale(e.dc), pdn: liveStale(e.pdn) }),
     })
+    const fw = createFullwaveActions({ get, set: f => set(f), client: () => client, epoch: () => epoch, call, log, retired: c => retired.has(c) })
     /** Shows rail `i` with `results` as its own; the plane map and cursor frequency belonged to the rail shown before. */
     const show = (i: number, results: RailResults, stash: (RailResults | undefined)[]) => {
       clearTimeout(planeTimer)
       stash[i] = undefined
+      fw.dropFullwaveRun() // the check of the rail left is cancelled in the engine at once
       set(s => ({
         activeRail: i, railResults: stash, dc: results.dc, pdn: results.pdn, fullwave: freshFullwave(s.fullwave), // a check belongs to the PDN job of the rail it ran on
         staleBanner: results.dc.stale || results.pdn.stale,
@@ -649,6 +651,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       epoch++
       liveStaleFlag = false
       clearTimeout(planeTimer)
+      fw.dropFullwaveRun()
       set({
         geometry: {}, classes: [], classifying: false, buses: [], selection: EMPTY_SELECTION, probes: [], camera: null, activeRail: 0, railResults: [],
         running: null, phase: null, dc: { stale: false }, pdn: { stale: false }, fullwave: freshFullwave(get().fullwave), planemap: undefined, planemapError: undefined, cursorF: undefined, staleBanner: false, staleReason: 'edit',
@@ -836,7 +839,8 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         const result = await call(() => c.call('pdn.result', { job_id }))
         if (my !== epoch) return false
         const durationMs = Math.round(performance.now() - t0)
-        // a new job: a full-wave result belongs to the job it ran on
+        // a new job: a full-wave result belongs to the job it ran on, and a running check is cancelled at once
+        fw.dropFullwaveRun()
         set(s => ({ pdn: { result, jobId: job_id, stale: false, durationMs, forRail: r, forGeometry: s.geometry, live: liveOf(p) }, fullwave: freshFullwave(s.fullwave) }))
         set(s => ({ staleBanner: s.staleBanner && (s.dc.stale || s.pdn.stale) }))
         log('info', `PDN sweep done in ${durationMs} ms · ${result.f.length} points to ${eng(result.f_max, 'Hz')}${pdnModel(result) === 'cavity' ? ' · cavity model' : ''}`)
@@ -845,6 +849,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       } catch (e) {
         if (my === epoch) {
           const error = runFailed(c, 'PDN run', e)
+          fw.dropFullwaveRun()
           set(s => ({ pdn: { stale: s.pdn.stale, result: undefined, error }, fullwave: freshFullwave(s.fullwave) }))
         }
         return false
@@ -1311,7 +1316,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       runAll: () => exclusive('all', async () => { await runDcInner(); await runPdnInner() }),
       pdnEffectiveness: f_hz => onPdnJob('effectiveness', id => client.call('pdn.effectiveness', { job_id: id, f_hz })),
       exportTouchstone: path => onPdnJob('the Touchstone export', id => client.call('pdn.touchstone', { job_id: id, path })),
-      ...createFullwaveActions({ get, set: f => set(f), client: () => client, epoch: () => epoch, call, log, retired: c => retired.has(c) }),
+      ...fw,
 
       markPlaneNoteShown() {
         if (!get().planeModelDefaulted.length) return
