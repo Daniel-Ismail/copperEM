@@ -9,7 +9,7 @@ executable on a file written here (tests/test_fullwave_csx.py, -m openems).
     <openEMS>
       <FDTD NumberOfTimesteps endCriteria> <Excitation Type="0" f0 fc/> <BoundaryCond xmin=.. zmax="MUR"/> </FDTD>
       <ContinuousStructure CoordSystem="0">
-        <Properties> Material, Metal, LumpedElement, Excitation, ProbeBox ... each with <Primitives> </Properties>
+        <Properties> DebyeMaterial, Metal, LumpedElement, Excitation, ProbeBox ... each with <Primitives> </Properties>
         <RectilinearGrid DeltaUnit="0.001"> <XLines>..</XLines> <YLines/> <ZLines/> </RectilinearGrid>
       </ContinuousStructure>
     </openEMS>
@@ -26,10 +26,24 @@ executable on a file written here (tests/test_fullwave_csx.py, -m openems).
   polygons are single rings, so a polygon with holes (a plane with antipads) is cut into hole-free pieces at the
   holes, whose union is the polygon. Copper is lossless (no conductor loss in the full-wave run; the 2D model has the
   skin-effect plate loss).
-- Dielectrics: Material (priority 10) per stack dielectric over the board outline, eps_r and a conductivity
-  kappa = 2 pi f_k eps0 eps_r tan_d at f_k = f_top / 2 (the pulse's centre): openEMS's dielectric loss is a constant
-  conductivity, so tan_d is exact at f_k only. The inner copper layers' own thickness is filled (where there is no
-  copper) with the mean of the two dielectrics around it (the resin); the outer layers' with air. Background: air.
+- Dielectrics: a DebyeMaterial (priority 10) per stack dielectric over the board outline. The 2D model's dielectric
+  has a constant eps_r and tan_d at every frequency (physics.py: Y' = j w eps0 eps_r (1 - j tan_d) / d). openEMS
+  v0.37 has multi-pole Debye materials (CSXCAD CSPropDebyeMaterial, read as EpsilonDelta_k / EpsilonRelaxTime_k,
+  k = 1..N; openEMS Operator_Ext_DebyeMaterial):
+      eps(f) = Epsilon + sum_k EpsilonDelta_k / (1 + j 2 pi f EpsilonRelaxTime_k)
+  debye_fit fits that to eps_r (1 - j tan_d) over [f_lo, f_top] (write_xml's f_lo, default f_top / 100: the
+  full-wave result's own f_lo, spec §6.5, is a few / (simulated time); Task 18 passes it): POLES_PER_DECADE poles
+  log-spaced from POLE_MARGIN_DECADES below f_lo to as far above f_top, their weights by non-negative least squares
+  on the relative error of eps'' = eps_r tan_d (the loss the 2D model's shunt conductance has), and Epsilon (eps_inf)
+  so that eps' = eps_r exactly at the band's geometric middle. A causal material with a constant loss cannot keep a
+  constant eps' (Kramers-Kronig): eps' falls by about (2 / pi) eps_r tan_d per neper of frequency, so across the band
+  it runs from about eps_r (1 + tan_d ln(f_top / f_lo) / pi) at f_lo to eps_r (1 - ...) at f_top: +-2.9 % for
+  tan_d = 0.02 over two decades (+-0.29 % for 0.002), against the 2D model's constant eps_r; tan_d itself is within
+  +-3 % (eps'' within +-0.1 %) of the target there. No pole has a conductivity, so there is no DC leakage. A pole is
+  only used by openEMS when its relaxation time is at least 3 time steps (else it is skipped, with a warning): the
+  fastest, at f_top 10^POLE_MARGIN_DECADES, has 1 / (2 pi f_top 3.2), 50 ps at f_top = 1 GHz, against ~0.05-0.1 ps.
+  The inner copper layers' own thickness is filled (where there is no copper) with the mean (eps_r, tan_d) of the two
+  dielectrics around it (the resin), fitted the same way; the outer layers' with air. Background: air.
 - Ports, as openEMS's LumpedPort(R = r_t, exc_dir = axis): every port a LumpedElement (R = r_t, Caps = 1) over its box
   `port_resist_<i>`; the excited port `excite` also an Excitation `port_excite_<i>` (E-field soft source, Type 0) over
   the box with its axis component -direction (direction = sign(stop - start) on the axis: the stop side, the rail strap,
@@ -47,9 +61,9 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import numpy as np
+from scipy.optimize import nnls
 from shapely.geometry import Polygon, box
 
-from ...constants import EPS0
 from ..plane.cavities import _polygons
 from . import FullwaveError
 from .geometry import FwModel
@@ -60,6 +74,10 @@ MAX_STEPS = 1_000_000_000  # default NumberOfTimesteps (the end criterion stops 
 PRIO_DIELECTRIC = 10
 PRIO_METAL = 100
 PRIO_STRAP = 110  # above the pads a pad-plane strap lies on: openEMS then counts it as used (else it warns)
+F_LO_RATIO = 100  # write_xml's default f_lo: f_top / F_LO_RATIO
+POLES_PER_DECADE = 2  # Debye poles per decade of frequency (log-spaced)
+POLE_MARGIN_DECADES = 0.5  # the poles reach this far below f_lo and above f_top
+_FIT_POINTS_PER_DECADE = 20  # samples of the band for the least-squares fit
 
 
 def _mm(v: float) -> str:
@@ -124,9 +142,45 @@ def _prop(props: ET.Element, tag: str, **attrs) -> ET.Element:
     return el
 
 
-def _material(props: ET.Element, name: str, eps_r: float, tan_d: float, f_k: float) -> ET.Element:
-    el = _prop(props, "Material", Name=name, Isotropy="1")
-    ET.SubElement(el, "Property", Epsilon=_num(eps_r), Kappa=_num(2 * math.pi * f_k * EPS0 * eps_r * tan_d))
+def debye_eps(eps_inf: float, poles: list[tuple[float, float]], f) -> np.ndarray:
+    """eps(f) of a Debye material as openEMS has it: eps_inf + sum d_eps / (1 + j 2 pi f tau), poles (d_eps, tau)."""
+    w = 2 * np.pi * np.atleast_1d(np.asarray(f, dtype=float))
+    return eps_inf + sum((d / (1 + 1j * w * tau) for d, tau in poles), np.zeros(w.shape, dtype=complex))
+
+
+def debye_fit(eps_r: float, tan_d: float, f_lo: float, f_top: float) -> tuple[float, list[tuple[float, float]]]:
+    """(eps_inf, [(d_eps, tau), ...]) of the Debye material that has eps_r (1 - j tan_d) over [f_lo, f_top]: the
+    poles log-spaced, the weights by least squares on eps'', eps_inf for eps' = eps_r at sqrt(f_lo f_top) (module
+    docstring). Poles of zero weight are left out; none at all for tan_d = 0. Raises FullwaveError when the fit needs
+    eps_inf below 1 (a loss too large for eps_r over that band)."""
+    if not 0 < f_lo < f_top:
+        raise FullwaveError(f"bad full-wave band: f_lo {f_lo} Hz, f_top {f_top} Hz")
+    if tan_d <= 0:
+        return eps_r, []
+    lo, hi = math.log10(f_lo) - POLE_MARGIN_DECADES, math.log10(f_top) + POLE_MARGIN_DECADES
+    f_k = np.logspace(lo, hi, math.ceil((hi - lo) * POLES_PER_DECADE - 1e-9) + 1)
+    n = max(50, math.ceil(math.log10(f_top / f_lo) * _FIT_POINTS_PER_DECADE) + 1)
+    x = np.logspace(math.log10(f_lo), math.log10(f_top), n)[:, None] / f_k[None, :]
+    weights, _ = nnls(x / (1 + x**2), np.ones(n))  # eps'' of unit poles over eps_r tan_d: relative least squares
+    d_eps = weights * eps_r * tan_d
+    keep = d_eps > 0
+    d_eps, f_k = d_eps[keep], f_k[keep]
+    x_mid = math.sqrt(f_lo * f_top) / f_k
+    eps_inf = eps_r - float(np.sum(d_eps / (1 + x_mid**2)))
+    if eps_inf < 1:
+        raise FullwaveError(f"a dielectric of eps_r {eps_r} and tan_d {tan_d} over {f_lo:.3g}-{f_top:.3g} Hz needs a "
+                            f"Debye eps_inf of {eps_inf:.3g}, below 1: narrow the band")
+    return eps_inf, [(float(d), float(1 / (2 * math.pi * fk))) for d, fk in zip(d_eps, f_k)]
+
+
+def _material(props: ET.Element, name: str, fit: tuple[float, list[tuple[float, float]]]) -> ET.Element:
+    eps_inf, poles = fit
+    el = _prop(props, "DebyeMaterial", Name=name, Isotropy="1")
+    attrs = {"Epsilon": _num(eps_inf)}
+    for k, (d_eps, tau) in enumerate(poles, 1):
+        attrs[f"EpsilonDelta_{k}"] = _num(d_eps)
+        attrs[f"EpsilonRelaxTime_{k}"] = _num(tau)
+    ET.SubElement(el, "Property", **attrs)
     return ET.SubElement(el, "Primitives")
 
 
@@ -135,13 +189,16 @@ def _metal(props: ET.Element, name: str) -> ET.Element:
 
 
 def write_xml(path: Path, m: FwModel, mesh: FwMesh, excite: int, r_t: float, f_top: float, end_db: float = -50,
-              *, max_steps: int = MAX_STEPS) -> None:
+              *, max_steps: int = MAX_STEPS, f_lo: float | None = None) -> None:
     """Write the openEMS XML of `m` on `mesh` with port `excite` (index in m.ports) driven and every port terminated
-    in r_t (ohm), a Gaussian pulse up to f_top (Hz), ending at end_db (module docstring)."""
+    in r_t (ohm), a Gaussian pulse up to f_top (Hz), ending at end_db, the dielectrics fitted to their eps_r and tan_d
+    over [f_lo, f_top] (f_lo default f_top / F_LO_RATIO; pass the run's own f_lo, spec §6.5) (module docstring)."""
     if not 0 <= excite < len(m.ports):
         raise FullwaveError(f"cannot excite port {excite}: the model has {len(m.ports)} ports")
-    if not r_t > 0 or not f_top > 0 or not max_steps >= 1:
-        raise FullwaveError(f"bad run settings: R_t {r_t} ohm, f_top {f_top} Hz, {max_steps} time steps")
+    f_lo = f_top / F_LO_RATIO if f_lo is None else f_lo
+    if not r_t > 0 or not f_top > 0 or not max_steps >= 1 or not 0 < f_lo < f_top:
+        raise FullwaveError(f"bad run settings: R_t {r_t} ohm, f_lo {f_lo} Hz, f_top {f_top} Hz, {max_steps} time "
+                            "steps")
     lines = (np.asarray(mesh.x), np.asarray(mesh.y), np.asarray(mesh.z))
 
     def snap3(p):
@@ -154,14 +211,20 @@ def write_xml(path: Path, m: FwModel, mesh: FwMesh, excite: int, r_t: float, f_t
     cs = ET.SubElement(root, "ContinuousStructure", CoordSystem="0")
     props = ET.SubElement(cs, "Properties")
 
-    f_k = f_top / 2
+    fits: dict[tuple[float, float], tuple[float, list[tuple[float, float]]]] = {}
+
+    def fit(eps_r: float, tan_d: float):
+        if (eps_r, tan_d) not in fits:
+            fits[(eps_r, tan_d)] = debye_fit(eps_r, tan_d, f_lo, f_top)
+        return fits[(eps_r, tan_d)]
+
     diel = sorted(m.dielectrics)
     for k, (z0, z1, eps_r, tan_d) in enumerate(diel):
-        _extrusion(_material(props, f"dielectric_{k}", eps_r, tan_d, f_k), m.outline, _snap(z0, lines[2]),
+        _extrusion(_material(props, f"dielectric_{k}", fit(eps_r, tan_d)), m.outline, _snap(z0, lines[2]),
                    _snap(z1, lines[2]), PRIO_DIELECTRIC)
     for k, (lo, hi) in enumerate(itertools.pairwise(diel)):  # an inner copper layer's own thickness: resin
         if hi[0] > lo[1]:
-            prims = _material(props, f"resin_{k}", (lo[2] + hi[2]) / 2, (lo[3] + hi[3]) / 2, f_k)
+            prims = _material(props, f"resin_{k}", fit((lo[2] + hi[2]) / 2, (lo[3] + hi[3]) / 2))
             _extrusion(prims, m.outline, _snap(lo[1], lines[2]), _snap(hi[0], lines[2]), PRIO_DIELECTRIC)
     for layer, geom, z0, z1 in m.metals:
         _extrusion(_metal(props, f"metal_{layer}"), geom, _snap(z0, lines[2]), _snap(z1, lines[2]), PRIO_METAL)

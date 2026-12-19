@@ -6,6 +6,7 @@ XML readers (see csx.py) and is confirmed here by the executable itself."""
 
 from __future__ import annotations
 
+import itertools
 import math
 import re
 import subprocess
@@ -20,7 +21,7 @@ from test_fullwave_geometry import _board, _model
 
 from emsolver.constants import EPS0
 from emsolver.pdn.fullwave import FullwaveError
-from emsolver.pdn.fullwave.csx import DELTA_UNIT, write_xml
+from emsolver.pdn.fullwave.csx import DELTA_UNIT, F_LO_RATIO, POLES_PER_DECADE, debye_fit, write_xml
 from emsolver.pdn.fullwave.geometry import build_fw_model
 from emsolver.pdn.fullwave.locate import locate_openems
 from emsolver.pdn.fullwave.mesh import build_mesh
@@ -100,12 +101,11 @@ def test_xml_has_ports_probes_excitation(tmp_path):
             # as LumpedPort: E against the port direction, so the stop (rail) side is driven positive
             assert vec == [(-direction if k == axis else 0.0) for k in range(3)]
             assert ex.get("Type") == "0" and _box(ex.find("Primitives/Box")) == (s, e)
-    # the stack and the copper
-    mats = props.findall("Material")
-    eps = sorted({float(e.find("Property").get("Epsilon")) for e in mats})
-    assert 4.3 in eps
-    kappa = [float(e.find("Property").get("Kappa")) for e in mats]
-    assert all(k > 0 for k in kappa)  # tan d = 0.02 as a conductivity at the band centre
+    # the stack (Debye materials, no conductivity: test_dielectrics_are_debye_fits) and the copper
+    assert not props.findall("Material")
+    mats = props.findall("DebyeMaterial")
+    assert {e.get("Name") for e in mats} == {"dielectric_0", "dielectric_1", "dielectric_2", "resin_0", "resin_1"}
+    assert all(e.find("Property").get("Kappa") is None and e.find("Property").get("EpsilonDelta_1") for e in mats)
     metals = props.findall("Metal")
     assert metals and all(len(e.find("Primitives")) > 0 for e in metals)
 
@@ -142,6 +142,110 @@ def test_polygons_hole_free_and_cover_the_copper(tmp_path):
         pieces.append(poly)
     union = unary_union(pieces)
     assert union.symmetric_difference(plane).area < 1e-12 * plane.area + 1e-14
+
+
+def _eps_openems(prop, f):
+    """eps(f) of a DebyeMaterial's Property element as openEMS has it (CSPropDebyeMaterial reads EpsilonDelta_k and
+    EpsilonRelaxTime_k for k = 1, 2, ... while present; Operator_Ext_DebyeMaterial adds each pole as a branch of
+    capacitance eps0 EpsilonDelta_k relaxing with EpsilonRelaxTime_k): Epsilon + sum_k d_k / (1 + j 2 pi f tau_k).
+    Returns (eps, number of poles)."""
+    eps = np.full(np.shape(f), float(prop.get("Epsilon")), dtype=complex)
+    k = 1
+    while prop.get(f"EpsilonDelta_{k}") is not None:
+        d, tau = float(prop.get(f"EpsilonDelta_{k}")), float(prop.get(f"EpsilonRelaxTime_{k}"))
+        assert d > 0 and tau > 0
+        eps += d / (1 + 2j * np.pi * f * tau)
+        k += 1
+    assert prop.get(f"EpsilonRelaxTime_{k}") is None and prop.get("Kappa") is None  # no DC leakage
+    return eps, k - 1
+
+
+def _targets(m):
+    """{material name: (eps_r, tan_d)} as the writer names them: each stack dielectric (in z order), and the resin
+    in each inner copper layer's thickness (the mean of the two dielectrics around it)."""
+    diel = sorted(m.dielectrics)
+    out = {f"dielectric_{k}": (e, t) for k, (_, _, e, t) in enumerate(diel)}
+    out.update({f"resin_{k}": ((lo[2] + hi[2]) / 2, (lo[3] + hi[3]) / 2) for k, (lo, hi) in
+                enumerate(itertools.pairwise(diel)) if hi[0] > lo[1]})
+    return out
+
+
+@pytest.mark.parametrize(("tan_d", "f_top", "ratio"), [(0.02, 1e9, 100), (0.02, 3e9, 100), (0.002, 1e9, 100),
+                                                       (0.002, 3e9, 100), (0.02, 1e9, 4)])
+def test_dielectrics_are_debye_fits(tmp_path, tan_d, f_top, ratio):
+    """Every dielectric is a multi-pole Debye material with the 2D model's eps_r (1 - j tan_d) (physics.y_shunt) over
+    [f_lo, f_top], as openEMS evaluates it from the XML: tan_d within +-10 % (eps'', the loss, within +-1 %), and eps'
+    exactly eps_r at the band's geometric middle. Across the band eps' drifts: a causal material with a constant loss
+    cannot keep eps' constant (Kramers-Kronig), eps' falls about (2 / pi) eps_r tan_d per neper of frequency, so
+    within +-tan_d ln(f_top / f_lo) / pi of eps_r: +-0.29 % for tan_d = 0.002 over two decades, inside +-1 %; +-2.9 %
+    for tan_d = 0.02 over two decades, which no causal fit can bring inside +-1 % (eps' within +-1 % for tan_d 0.02
+    holds over a band of 4:1, the last case). No conductivity: no DC leakage."""
+    f_lo = f_top / ratio
+    board = plane_pair_board(a=20 * MM, b=16 * MM, d=0.2 * MM, tan_d=tan_d,
+                             parts=[{"ref": "U1", "kind": "load", "at": (10 * MM, 8 * MM), "pkg": "0402",
+                                     "pins": [(-0.5 * MM, 0.0, "VDD", True), (0.5 * MM, 0.0, "GND", True)]}])
+    spec = RailSpec("VDD", 1.0, "", [("U1", 1.0)], port_ref="U1")
+    cavities, _ = find_cavities(board, spec.net, spec.ref_net)
+    ports, _, _ = find_ports(board, spec, cavities, [])
+    m = build_fw_model(board, spec, ports)
+    write_xml(tmp_path / "sim.xml", m, build_mesh(m, f_top), 0, 0.5, f_top, f_lo=f_lo)
+    props = ET.parse(tmp_path / "sim.xml").getroot().find("ContinuousStructure/Properties")
+    mats = {e.get("Name"): e.find("Property") for e in props.findall("DebyeMaterial")}
+    targets = _targets(m)
+    assert set(mats) == set(targets) and not props.findall("Material")
+    assert tan_d in {t for _, t in targets.values()}
+    f = np.logspace(math.log10(f_lo), math.log10(f_top), 2001)
+    f_mid = math.sqrt(f_lo * f_top)
+    for name, (eps_r, td) in targets.items():
+        eps, n = _eps_openems(mats[name], f)
+        assert n >= POLES_PER_DECADE * math.log10(f_top / f_lo)  # poles beyond both band edges
+        tan_fit = -eps.imag / eps.real
+        assert np.max(np.abs(tan_fit / td - 1)) <= 0.10, name
+        assert np.max(np.abs(-eps.imag / (eps_r * td) - 1)) <= 0.01, name
+        assert _eps_openems(mats[name], np.array([f_mid]))[0][0].real == pytest.approx(eps_r, rel=1e-9)
+        drift = np.max(np.abs(eps.real / eps_r - 1))
+        kk = td * math.log(f_top / f_lo) / math.pi
+        assert drift <= 1.05 * kk, (name, drift, kk)
+        if kk <= 0.0095:
+            assert drift <= 0.01, (name, drift)
+        assert eps.real[0] > eps_r > eps.real[-1]  # falling with frequency, as a causal loss makes it
+
+
+def test_write_xml_f_lo(tmp_path):
+    """f_lo defaults to f_top / F_LO_RATIO (100); a passed f_lo moves the fitted band; f_lo outside (0, f_top) is an
+    error."""
+    m, _ = _model(_board())
+    mesh = build_mesh(m, F_TOP)
+    eps_r, tan_d = min(m.dielectrics)[2:]
+
+    def poles(path):
+        prop = next(e.find("Property") for e in ET.parse(path).getroot().iter("DebyeMaterial")
+                    if e.get("Name") == "dielectric_0")
+        out, k = [float(prop.get("Epsilon"))], 1
+        while prop.get(f"EpsilonDelta_{k}") is not None:
+            out += [float(prop.get(f"EpsilonDelta_{k}")), float(prop.get(f"EpsilonRelaxTime_{k}"))]
+            k += 1
+        return out
+
+    def flat(fit):
+        return [fit[0], *(v for pole in fit[1] for v in pole)]
+
+    write_xml(tmp_path / "a.xml", m, mesh, 0, 0.5, F_TOP)
+    assert F_LO_RATIO == 100
+    assert poles(tmp_path / "a.xml") == pytest.approx(flat(debye_fit(eps_r, tan_d, F_TOP / 100, F_TOP)), rel=1e-12)
+    write_xml(tmp_path / "b.xml", m, mesh, 0, 0.5, F_TOP, f_lo=15e6)
+    assert poles(tmp_path / "b.xml") == pytest.approx(flat(debye_fit(eps_r, tan_d, 15e6, F_TOP)), rel=1e-12)
+    for bad in (0.0, F_TOP, 2 * F_TOP):
+        with pytest.raises(FullwaveError, match="f_lo"):
+            write_xml(tmp_path / "c.xml", m, mesh, 0, 0.5, F_TOP, f_lo=bad)
+
+
+def test_debye_fit_lossless_and_unfittable():
+    """tan_d = 0 is a plain eps_r (no pole); a loss too large for eps_r over the band would need eps_inf < 1: an
+    error, not an unstable material."""
+    assert debye_fit(4.3, 0.0, 1e7, 1e9) == (4.3, [])
+    with pytest.raises(FullwaveError, match="below 1"):
+        debye_fit(1.2, 0.3, 1e5, 1e9)
 
 
 def test_write_xml_rejects_bad_excite(tmp_path):
@@ -190,12 +294,19 @@ def test_openems_runs_one_port_case(tmp_path):
     if found is None:
         pytest.skip("no openEMS: set EMSOLVER_OPENEMS or put openEMS on PATH (tools/openems/build.sh)")
     _, mesh = _one_port_case(tmp_path)
-    run = subprocess.run([str(found.path.resolve()), "sim.xml"], cwd=tmp_path, capture_output=True, text=True,
+    run = subprocess.run([str(found.path.resolve()), "sim.xml", "-v"], cwd=tmp_path, capture_output=True, text=True,
                          errors="replace", timeout=600, stdin=subprocess.DEVNULL, check=False)
     out = run.stdout + run.stderr
     assert run.returncode == 0, out[-3000:]
     for bad in ("skipping", "disabled", "Error", "unknown", "Unused"):
         assert bad not in out, out[-3000:]
+    # the dielectrics' Debye poles are all in use (-v lists the extension; a pole too fast for the time step would be
+    # skipped with a warning)
+    n_poles = max(_eps_openems(e.find("Property"), np.array([1e9]))[1]
+                  for e in ET.parse(tmp_path / "sim.xml").getroot().iter("DebyeMaterial"))
+    debye = re.search(r"Debye Dispersive Material Extension ---\s+Debye poles N\s*:\s*(\d+)\s+Active cells\s*:\s*"
+                      r"(\d+)", out)
+    assert debye and int(debye.group(1)) == n_poles >= 5 and int(debye.group(2)) > 0, out[:6000]
     cells = re.search(r"FDTD simulation size: (\d+)x(\d+)x(\d+)", out)
     assert cells and tuple(int(v) for v in cells.groups()) == (len(mesh.x), len(mesh.y), len(mesh.z))
     series = {}

@@ -29,7 +29,7 @@ import numpy as np
 
 from ...constants import C0
 from . import FullwaveError
-from .geometry import FwModel, antipad_half
+from .geometry import MIN_SPACE_M, FwModel, antipad_half
 
 RATIO = 1.5  # max ratio of neighbouring cells
 LAMBDA_DIV = 20  # max cell: lambda / 20 at f_top in the highest eps_r
@@ -163,9 +163,10 @@ def _graded(fixed: np.ndarray, caps, floor: float) -> np.ndarray:
     return lines
 
 
-def build_mesh(m: FwModel, f_top: float, cell_cap: int = 20_000_000, min_space: float = 20e-6) -> FwMesh:
+def build_mesh(m: FwModel, f_top: float, cell_cap: int = 20_000_000, min_space: float = MIN_SPACE_M) -> FwMesh:
     """The mesh of `m` for a run up to f_top (Hz) (module docstring). Raises FullwaveError when it has more than
-    cell_cap cells (FwMesh.cells)."""
+    cell_cap cells (FwMesh.cells). min_space (20 um) should be the one `m` was built with (build_fw_model checks its
+    stacked straps at that resolution)."""
     eps_max = max([1.0, *(e for _, _, e, _ in m.dielectrics)])
     h = C0 / (f_top * math.sqrt(eps_max)) / LAMBDA_DIV
     margin = max(AIR_MARGIN_M, C0 / f_top / LAMBDA_DIV)

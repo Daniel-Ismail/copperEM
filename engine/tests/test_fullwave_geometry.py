@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 from cases import plane_pair_board
@@ -17,7 +18,8 @@ from shapely.geometry import LineString, Point, box
 from emsolver.constants import PLATING_DEFAULT_M
 from emsolver.model import Pad, Track, Via, Zone
 from emsolver.pdn.fullwave import FullwaveError
-from emsolver.pdn.fullwave.geometry import STRAP_GAP_M, STRAP_HOLE_M, FwModel, antipad_half, build_fw_model, via_side
+from emsolver.pdn.fullwave.geometry import (MIN_SPACE_M, STRAP_GAP_M, STRAP_HOLE_M, FwModel, antipad_half,
+                                            build_fw_model, via_side)
 from emsolver.pdn.plane.cavities import find_cavities
 from emsolver.pdn.plane.ports import ANTIPAD_FALLBACK_M, find_ports
 from emsolver.project import RailSpec
@@ -157,9 +159,10 @@ def test_bottom_mounted_port_on_the_bottom_face():
 
 
 def test_interleaved_pads_get_stacked_straps():
-    """U1's VDD and GND pads sit on crossing diagonals: no strap in the pad plane can tie one net without touching the
-    other. The rail strap is a sheet STRAP_GAP_M above the pads with a hole around each GND post, the reference strap
-    a sheet twice as high, and the port runs between them (z) above a VDD post."""
+    """U1 is a multi-pin part, and its VDD and GND pads sit on crossing diagonals: no strap in the pad plane could
+    tie one net without touching the other anyway. The rail strap is a sheet STRAP_GAP_M above the pads with a hole
+    around each GND post, the reference strap a sheet twice as high, and the port runs between them (z) above a VDD
+    post."""
     board = _board()
     m, _ = _model(board)
     top = _faces(board)["F.Cu"][1]
@@ -229,3 +232,116 @@ def test_region_without_copper_raises():
     board = _board()
     with pytest.raises(FullwaveError, match="region"):
         _model(board, region=(30 * MM, 30 * MM, 40 * MM, 40 * MM))
+
+
+def _side_by_side(ref, x, y):  # 3 VDD pads in a column 1 mm left of 3 GND pads: x separates the nets
+    pins = [(dx * MM, dy * MM, net, True) for dx, net in ((-1.0, "VDD"), (1.0, "GND")) for dy in (-1.0, 0.0, 1.0)]
+    return {"ref": ref, "kind": "load", "at": (x * MM, y * MM), "pkg": "SOIC", "pins": pins}
+
+
+def test_separable_multi_pin_part_gets_stacked_straps():
+    """A multi-pin part has no body term in the 2D branches (branch.py: pin to pin is its package, a short): its
+    full-wave port is on stacked straps with a post on every pad, so each pad keeps its escapes, even when one axis
+    separates its VDD pads from its GND pads. A two-pad part on the same board keeps its pad-plane port across the
+    gap (its body, which the 2D branches count). One note per stacked-strap part names its residual strap loop."""
+    board = plane_pair_board(a=A, b=B, d=D, parts=[_decap("C1", 5, 8), _side_by_side("U1", 14, 8), _vrm("U2", 3, 3)])
+    m, _ = _model(board)
+    top = _faces(board)["F.Cu"][1]
+    axes = {name: axis for name, _, axis in m.ports}
+    assert axes == {"C1": 0, "U1": 2, "U2": 1}  # U2 is a two-pad part too (VDD above GND: y)
+    straps = {name: (geom, z) for name, geom, z in m.straps}
+    rail, z_rail = straps["U1.rail"]
+    ref, z_ref = straps["U1.ref"]
+    assert z_rail == pytest.approx(top + STRAP_GAP_M) and z_ref == pytest.approx(top + 2 * STRAP_GAP_M)
+    vdd = [(13 * MM, (8 + dy) * MM) for dy in (-1, 0, 1)]
+    gnd = [(15 * MM, (8 + dy) * MM) for dy in (-1, 0, 1)]
+    for x, y in vdd:
+        assert rail.covers(Point(x, y)) and ref.covers(Point(x, y))
+    for x, y in gnd:
+        assert not rail.covers(Point(x, y)) and ref.covers(Point(x, y))
+    assert len(rail.geoms) == 1 and len(ref.geoms) == 1
+    posts = sorted((round(x / MM, 3), round(y / MM, 3), round((z1 - z0) / STRAP_GAP_M, 6))
+                   for x, y, _, z0, z1 in m.vias if z0 >= top - 1e-12 and 12 * MM < x < 16 * MM)
+    assert posts == sorted([*((round(x / MM, 3), round(y / MM, 3), 1.0) for x, y in vdd),
+                            *((round(x / MM, 3), round(y / MM, 3), 2.0) for x, y in gnd)])
+    (x0, y0, z0, x1, y1, z1), _ = next((b, a) for name, b, a in m.ports if name == "U1")
+    assert (z0, z1) == pytest.approx((top + 2 * STRAP_GAP_M, top + STRAP_GAP_M))
+    assert ((x0 + x1) / 2, (y0 + y1) / 2) == pytest.approx((13 * MM, 8 * MM))  # above the VDD pad nearest the centre
+    stacked = [n for n in m.notes if "stacked straps" in n]
+    assert len(stacked) == 1 and stacked[0].startswith("U1: a multi-pin part (3 VDD, 3 GND pads)")
+    assert "residual loop" in stacked[0] and "pH" in stacked[0]
+
+
+def _bga(pitch, pad_d, n=4):
+    """An n x n checkerboard of round pads (diameter pad_d, each with a 0.1 mm drill via) at `pitch`, VDD where the
+    row and column indices add up even: no axis separates the nets, and every VDD post is ringed by GND holes."""
+    pins = [((i - (n - 1) / 2) * pitch, (j - (n - 1) / 2) * pitch, "VDD" if (i + j) % 2 == 0 else "GND", False)
+            for j in range(n) for i in range(n)]
+    part = {"ref": "U9", "kind": "load", "at": (10 * MM, 8 * MM), "pkg": "BGA", "pins": pins}
+    board = plane_pair_board(a=A, b=B, d=D, parts=[part])
+    pads = [replace(q, shape="circle", size=(pad_d, pad_d)) for q in board.pads]
+    vias = [Via(q.net, q.center, 0.8 * pad_d, 0.1 * MM, ("F.Cu", "B.Cu")) for q in pads]
+    return replace(board, pads=pads, vias=vias)
+
+
+BGA_SPEC = RailSpec("VDD", 1.0, "", [("U9", 1.0)], port_ref="U9")
+
+
+def test_bga_strap_cut_at_mesh_resolution_raises():
+    """0.4 mm pitch, 0.25 mm balls: each post is the 0.177 mm square inscribed in its pad, and the rail strap's holes
+    around the GND posts (0.177 mm + 2 STRAP_HOLE_M wide) leave necks of 0.4 - 0.377 = 0.023 mm between them: less
+    than 2 x min_space (merging lines closer than min_space can move each edge of a neck in by up to half of it), so at
+    the mesh's resolution the strap falls into 8 pieces, one per VDD post, and ties nothing. A clear error naming the
+    part, not a port that measures the strap. With a finer mesh (min_space 10 um) the necks hold; a 0.5 mm pitch BGA
+    with 0.3 mm balls has 0.088 mm necks and passes at the default."""
+    board = _bga(0.4 * MM, 0.25 * MM)
+    with pytest.raises(FullwaveError, match=r"U9: its VDD strap .* 8 pieces.*region without U9 or a finer mesh"):
+        _model(board, spec=BGA_SPEC, decaps=())
+    cavities, _ = find_cavities(board, "VDD", "GND")
+    ports, _, _ = find_ports(board, BGA_SPEC, cavities, [])
+    fine = build_fw_model(board, BGA_SPEC, ports, min_space=10e-6)
+    assert [(name, axis) for name, _, axis in fine.ports] == [("U9", 2)]
+    rail = next(g for name, g, _ in fine.straps if name == "U9.rail")
+    assert len(rail.geoms) == 1  # one sheet: the 23 um necks are cut at 2 x 20 um only
+    assert all(rail.covers(Point(q.center)) == (q.net == "VDD") for q in board.pads)
+    m, _ = _model(_bga(0.5 * MM, 0.3 * MM), spec=BGA_SPEC, decaps=())
+    assert [(name, axis) for name, _, axis in m.ports] == [("U9", 2)]
+    assert MIN_SPACE_M == 20e-6
+
+
+def test_demo_multi_pin_parts_get_stacked_straps():
+    """The demo's sign-off load U1 (a 3 x 3 field of +0V85_CORE balls with two GND balls in the column beside it:
+    x separates the nets), U5 (two rail pads and one GND pad, on B.Cu) and the VRM U3 (rail, GND and switch-node pads)
+    are multi-pin parts: each gets stacked straps with a post on every rail and GND pad, not a pad-plane port across a
+    gap that would bypass their escapes; the two-pad decaps keep their pad-plane ports."""
+    from emsolver.io.kicad import load_kicad_pcb
+    from emsolver.project import load_project
+
+    root = Path(__file__).resolve().parents[2]
+    p = load_project(root / "examples" / "demo" / "demo.project.toml")
+    board = load_kicad_pcb(p.board_path)
+    spec = p.rails[0]
+    decaps = sorted({q.ref for q in board.pads if q.ref.startswith("C")})
+    m, _ = _model(board, spec=spec, decaps=decaps)
+    axes = {name: axis for name, _, axis in m.ports}
+    assert {name for name in axes if name.startswith("C")} and all(axes[n] in (0, 1) for n in axes if n[0] == "C")
+    assert (axes["U1"], axes["U5"], axes["U3"]) == (2, 2, 2)
+    faces = _faces(board)
+    top, bottom = faces["F.Cu"][1], faces["B.Cu"][0]
+    straps = {name: (geom, z) for name, geom, z in m.straps}
+    assert straps["U1.rail"][1] == pytest.approx(top + STRAP_GAP_M)
+    assert straps["U1.ref"][1] == pytest.approx(top + 2 * STRAP_GAP_M)
+    assert straps["U5.rail"][1] == pytest.approx(bottom - STRAP_GAP_M)  # below a bottom-side part
+    assert straps["U5.ref"][1] == pytest.approx(bottom - 2 * STRAP_GAP_M)
+    u1 = [q for q in board.pads if q.ref == "U1" and q.net in (spec.net, spec.ref_net)]
+    assert len(u1) == 11
+    for q in u1:  # a post on every pad: 9 rail posts to the rail sheet, 2 GND posts through its holes to the GND sheet
+        z_end = top + (STRAP_GAP_M if q.net == spec.net else 2 * STRAP_GAP_M)
+        assert any(math.isclose(x, q.center[0]) and math.isclose(y, q.center[1]) and z0 == pytest.approx(top)
+                   and z1 == pytest.approx(z_end) for x, y, _, z0, z1 in m.vias), q.number
+        assert straps["U1.rail"][0].covers(Point(q.center)) == (q.net == spec.net)
+    (x0, y0, z0, x1, y1, z1), _ = next((b, a) for name, b, a in m.ports if name == "U1")
+    assert ((x0 + x1) / 2, (y0 + y1) / 2) == pytest.approx((72 * MM, 14 * MM))  # above ball B2, the centre
+    assert (z0, z1) == pytest.approx((top + 2 * STRAP_GAP_M, top + STRAP_GAP_M))
+    for name in ("U1", "U5", "U3"):
+        assert len([n for n in m.notes if n.startswith(f"{name}: a multi-pin part")]) == 1
