@@ -5,12 +5,13 @@ The engine computes each decap's mounting inductance with a closed-form loop mod
 3D magnetoquasistatic solve with FastHenry. The computed mounting L counts as confirmed for the sign-off verdict only
 while every case is within 20 % (`mount_l_validated`, `validation/test_mount_l.py`).
 
-The same cases, and two more sets, check the 2D plane model's port inductance (spec 8 cases 5 and 5b, ruling R11.1;
+Three more sets check the 2D plane model's port inductance (spec 8 cases 5 and 5b, rulings R11.1, R11.11;
 `validation/test_plane_mount.py`, the run-time gate `plane_model_validated` in `engine/src/emsolver/pdn/plane/
-validated.py`): the six decap cases (`CASES`, "cases" in the JSON) for case 5, three BGA via fields (`BGA_CASES`,
-"multi_pin_cases": two via-in-pad, one with dogbone escapes, R11.9) for case 5b, and two via pairs across a plane pair
-(`PAIR_CASES`, "pair_cases"), the independent check of the close-pair proximity term in the plane model's via
-near-field correction. See "Plane-model cases" below.
+validated.py`): the six decap cases drawn again with a barrel-tied far closure (`TIED_CASES`, "tied_cases" in the
+JSON, named `<case>_tied`) for case 5, three BGA via fields (`BGA_CASES`, "multi_pin_cases": two via-in-pad, one with
+dogbone escapes, R11.9) for case 5b, and two via pairs across a plane pair (`PAIR_CASES`, "pair_cases"), the
+independent check of the close-pair proximity term in the plane model's via near-field correction. See "Plane-model
+cases" below.
 
 Committed here: this README, the generator `make_cases.py` and the generated inputs `cases/*.inp`. The solved values
 are in `engine/src/emsolver/pdn/mount_l_cases.json` (inside the engine package so the frozen sidecar ships it; see
@@ -35,6 +36,9 @@ repository Makefile's own `CFLAGS`. Implicit-declaration warnings are expected.
 ```sh
 python3 tools/fasthenry/make_cases.py --run --only via_in_pad short_escape long_escape via_in_pad_thick \
     short_escape_thick two_vias_short_escape --jobs 3   # the decap cases: 19 min on 4 cores, < 3 GB RAM per job
+for c in via_in_pad short_escape long_escape via_in_pad_thick short_escape_thick two_vias_short_escape; do
+    python3 tools/fasthenry/make_cases.py --run --only ${c}_tied   # the tied cases, one at a time: 4-7 min, <= 3.4 GB
+done                                                             # each, 33 min in all
 python3 tools/fasthenry/make_cases.py --run --only bga_2x2 bga_4x4 --jobs 2   # 18 min, about 6 GB RAM per job
 python3 tools/fasthenry/make_cases.py --run --only bga_2x2_dogbone   # 14 min, 5.7 GB
 python3 tools/fasthenry/make_cases.py --run --only pair_2p5   # 20 min, 7 GB
@@ -53,11 +57,11 @@ kept; a case whose geometry `make_cases.py` no longer defines is refused). `test
 (`validation/test_plane_mount.py`) checks the JSON's geometry and "derived" entries, and the inputs in `cases/`,
 against `make_cases.py`.
 
-Otherwise only the reference set-up writes anything: the far closure, the 0.05 mm mesh (`--mesh`), each case's own
-planes (`--plane`) and 8 strips per barrel (`--strips`). Anything else is a study and prints the solved L only:
-`--closure rail-via` (comparison, see "How the loop is drawn"), `--mesh 0.1`, `--plane 2.5 2.5`, `--strips 16`
-(pair cases only). Then run `pytest validation/test_mount_l.py validation/test_plane_mount.py` and update the tables
-in `validation/README.md`.
+Otherwise only the reference set-up writes anything: each case's own closure (the far closure; the tied cases'
+`"tied"`), the 0.05 mm mesh (`--mesh`), each case's own planes (`--plane`) and 8 strips per barrel (`--strips`).
+Anything else is a study and prints the solved L only: `--closure rail-via` (comparison, spec-6.4 decap cases only,
+see "How the loop is drawn"), `--mesh 0.1`, `--plane 2.5 2.5`, `--strips 16` (pair cases only). Then run
+`pytest validation/test_mount_l.py validation/test_plane_mount.py` and update the tables in `validation/README.md`.
 
 ## How the loop is drawn (make_cases.py)
 
@@ -103,13 +107,20 @@ plane nearer gave the same L as long_escape (1493.2 vs 1493.1 pH at 0.1 mm) and 
 Same FastHenry build, frequency, copper, plane model (uniform planes, 0.05 mm mesh, `nhinc=3 rh=2`) and barrels (8
 plating strips) as the decap cases; planes 10 x 10 mm.
 
-- **Case 5 (composite)** uses the six decap cases above as they are. The plane model computes the decap's port L
-  with its own chain (branch network to the near plate, the near plate's barrel segment, the cavity) and the far
-  closure drawn as a zero-impedance short across the cavity at FastHenry's far-plane contact (ruling R11.8): the
-  continued GND via passes the far plane in an antipad and the port meets the far plane at the node 0.45 mm from the
-  GND via's centre toward the rail via (see Closure above), so the 2D short is there (the JSON's "derived"
-  "far_contact_xy"), not at the GND via. The short has the GND barrel's radius; a FastHenry plane node is a point
-  contact, and the 2D value depends on that radius (`validation/README.md`, case 5).
+- **Case 5 (composite), the tied decap cases** (`TIED_CASES`, closure `"tied"` in `inp()`, ruling R11.11): each of
+  the six decap cases above with the same pads, body, escapes, vias, planes and mesh, and only the far closure and the
+  port drawn differently. "Tied" means the far closure is drawn as for the BGA fields (`inp_bga`): the GND via(s)
+  (the near plane's net) are continued through the cavity to the far plane and each strip's end is tied to the far
+  plane's node under it (`.equiv`), so the GND barrel lands on a solid far plane all round (no far-plane antipad round
+  it, no port gap there). The port is at the top: the body strip is drawn in two halves, pad centre to x = 0 and x = 0
+  to pad centre, and the port is across the cut between them (nodes `Nbr`, `Nbg`). The JSON's "derived" entry
+  ("far_ties_xy") lists the centres of the tied vias. The plane model computes the decap's port L with its own chain
+  (branch network to the near plate, the near plate's barrel segment, the cavity) and the far closure as a
+  zero-impedance short across the cavity at each tied via, of its own barrel radius: the same drawing on both sides.
+  The spec-6.4 entries ("cases") are not used for case 5: their port meets the far plane at a single mesh node 0.45 mm
+  from the continued GND via, beside its far-plane antipad (see Closure above). No 2D short is that drawing, and the
+  2D value moved by -16.7 ... +28 % with the radius chosen for it (`validation/README.md`, case 5). They still gate the
+  mounting L (`mount_l_validated`) and are unchanged.
 - **Case 5b, BGA via fields** (`BGA_CASES`, `inp_bga`): an n x n via-in-pad field (n = 2 and 4), 1.0 mm pitch, rail
   (VDD) and GND alternating (checkerboard, rail where i + j is even), 0.3 mm drill, 25 um plating, the thin stack
   (0.1 mm to the near GND plane, 0.075 mm cavity), a 0.8 mm antipad round each rail via in the near plane. Pads are
@@ -158,6 +169,23 @@ moves -1.1 % from 0.1 to 0.05 mm and -0.1 % from 0.05 to 0.025 mm (4 x 4 mm plan
 strips, +1.8 % more to 32); letting the current crowd across the plating lowers L by 2.1-2.4 %. At s / r = 5 these
 changes stay under 0.6 %. The decap and BGA cases have barrel gaps of 0.65 mm and more (the strip study was not run on
 them).
+
+The tied decap cases (R11.11), L in pH; the reference row is the JSON. Each run was one job at a time: 4-7 min and
+2.4-3.4 GB at 10 x 6 mm and 0.05 mm, about 5 min and 2.4 GB on the 5 x 3 mm plane at 0.025 mm for the 1.0 mm core,
+10 min and 4.3 GB for the thin via_in_pad_tied there.
+
+| Set-up | via_in_pad_tied | short_escape_tied | long_escape_tied | via_in_pad_thick_tied | short_escape_thick_tied | two_vias_short_escape_tied |
+|---|---|---|---|---|---|---|
+| 10 x 6 mm, mesh 0.1 mm | | | | 987.07 | | |
+| 10 x 6 mm, mesh 0.05 mm (reference) | 240.74 | 627.33 | 1457.44 | 1002.58 | 1964.16 | 525.68 |
+| 5 x 3 mm, mesh 0.05 mm | 243.98 | | | 1021.38 | 2087.43 | |
+| 5 x 3 mm, mesh 0.025 mm | 240.24 | | | 1022.19 | 2089.34 | |
+
+On the 1.0 mm core the reference mesh is converged: from 0.05 to 0.025 mm on the 5 x 3 mm plane, via_in_pad_thick_tied
+moves +0.08 % and short_escape_thick_tied +0.09 %. From 0.1 to 0.05 mm on the reference plane it moved +1.6 %. The thin
+via_in_pad_tied moves -1.5 % from 0.05 to 0.025 mm, so its reference may read about 1.5 % high. Halving the plane
+(10 x 6 -> 5 x 3 mm) adds +1.3 % (via_in_pad_tied), +1.9 % (via_in_pad_thick_tied) and +6.3 %
+(short_escape_thick_tied, whose vias come within 1.2 mm of the small plane's edge): the reference planes stay 10 x 6 mm.
 
 ## Where the JSON lives
 

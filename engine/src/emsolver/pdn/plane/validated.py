@@ -20,10 +20,11 @@ not come from the 2D solver (geometry in CASE_GEOMETRY):
   segment), a via into each cavity; |Z11|, |Z21|, |Z22| less 1 / (Y' 2 a b) against the analytic cavities joined
   through the stitches, 5 frequencies to 0.76 GHz. Tolerance 3 %. 4b: the L's Re(Z11 + Z22 - 2 Z12) at 100 kHz
   against the DC solver's VDD + GND plate resistance between the same barrels (dc.run_dc). Tolerance 15 %.
-- 5: the six FastHenry decap cases (mount_l_cases.json "cases"): the plane model's port L with the far closure as a
-  short across the cavity at FastHenry's far-plane contact (composite_l): FastHenry continues the GND via(s) through
-  an antipad in the far plane and draws the port from their end to the far-plane node one mesh pitch outside that
-  antipad, toward the rail via (derived "far_contact_xy"); REQUIRED_DECAPS must be there. Tolerance 20 %.
+- 5: the six FastHenry decap cases in their barrel-tied variant (mount_l_cases.json "tied_cases", ruling R11.11): the
+  plane model's port L with the far closure as a short across the cavity at each GND via, of its barrel radius
+  (composite_l): FastHenry continues the GND via(s) through the cavity and ties them to the far plane at the barrel
+  (derived "far_ties_xy"), the port at the top, as for 5b. The spec-6.4 entries ("cases", whose far closure is a
+  point contact beside an antipad) gate the mounting L only. REQUIRED_DECAPS must be there. Tolerance 20 %.
 - 5b: the FastHenry BGA via fields ("multi_pin_cases", bga_l): via-in-pad 2 x 2 and 4 x 4, and the 2 x 2 with
   dogbone escapes (ruling R11.9: the escapes and pad runs of the multi-pin branch network); FastHenry ties each GND
   via to the far plane at its barrel, so the short is at every GND via. All three required. Tolerance 20 %.
@@ -40,7 +41,8 @@ References. Cases 1, 3, 4, 4b and 8 are in plane_cases.json (package data next t
 validation/make_plane_cases.py from the validation suite's own references for CASE_GEOMETRY, which the file repeats: a
 file for another geometry is refused. validation/test_plane_mount.py regenerates them and checks the file has not
 drifted; the generator also checks the hand-made cases 3 and 4 against the suite's boards (find_ports). Cases 5 and 5b
-read the FastHenry values in mount_l_cases.json (one copy). Case 2's reference is computed here.
+read the FastHenry values in mount_l_cases.json (one copy; case 5 its "tied_cases"). Case 2's reference is computed
+here.
 
 Fail closed: an unreadable or mismatched reference file, a reference or result that is not finite, a missing required
 FastHenry case, any exception while computing a case, or a case outside its tolerance gives (False, "case <n>:
@@ -95,7 +97,9 @@ F_TOP = 1e9  # Hz: the sweep's top, for auto_h
 H_FASTHENRY = 0.5e-3  # m: cases 5 and 5b's mesh (auto_h / 2 on their boards, where the suite applies its tolerance)
 MM = 1e-3
 TOL = {"1": 0.01, "2": 0.03, "3": 0.02, "4": 0.03, "4b": 0.15, "5": 0.20, "5b": 0.20, "8": 0.01}  # spec §8
-REQUIRED_DECAPS = REQUIRED_CASES  # case 5: the decap cases the sign-off rests on (as mount_l_validated)
+TIED_SECTION = "tied_cases"  # case 5's FastHenry references in mount_l_cases.json (R11.11)
+# case 5: the barrel-tied variants of the decap cases the sign-off rests on (mount_l_validated's REQUIRED_CASES)
+REQUIRED_DECAPS = tuple(f"{name}_tied" for name in REQUIRED_CASES)
 REQUIRED_BGAS = ("bga_2x2", "bga_4x4", "bga_2x2_dogbone")  # case 5b
 CASE_ORDER = ("1", "2", "3", "4", "4b", "5", "5b", "8")
 
@@ -179,10 +183,11 @@ DECAP_CENTRE = (5 * MM, 3 * MM)  # composite_board: the centre of the 10 x 6 mm 
 
 
 def composite_board(geo: dict) -> Board:
-    """A decap case of mount_l_cases.json ("cases") as a board, as tools/fasthenry/make_cases.py draws it: C1's VDD
-    pad (pad_len x pad_w) left and GND pad right, pad_pitch apart, centred on 10 x 6 mm planes; vias_per_pad vias per
-    pad (via_pitch apart in y) at the end of an escape trace from the middle of the pad's outer edge (none for
-    via-in-pad), through vias (pad = drill + 0.15 mm), the GND plane In1 (the near plane) and the VDD plane In2."""
+    """A decap case of mount_l_cases.json ("cases", "tied_cases") as a board, as tools/fasthenry/make_cases.py draws
+    it (the closure aside): C1's VDD pad (pad_len x pad_w) left and GND pad right, pad_pitch apart, centred on 10 x 6 mm
+    planes; vias_per_pad vias per pad (via_pitch apart in y) at the end of an escape trace from the middle of the pad's
+    outer edge (none for via-in-pad), through vias (pad = drill + 0.15 mm), the GND plane In1 (the near plane) and the
+    VDD plane In2."""
     centre = DECAP_CENTRE
     pitch, plen, pw = geo["pad_pitch_mm"] * MM, geo["pad_len_mm"] * MM, geo["pad_w_mm"] * MM
     esc, drill = geo["escape_mm"] * MM, geo["via_drill_mm"] * MM
@@ -264,14 +269,14 @@ def _port_l(board: Board, ref: str, kind: str, shorts_at: list[tuple[float, floa
 
 
 def composite_l(case: dict, h: float | None = None) -> float:
-    """Spec §8 case 5: the plane model's port L (H) of a decap case of mount_l_cases.json ("cases"; composite_board of
-    its geometry), its far closure a short across the cavity where FastHenry's port meets the far plane
-    (derived["far_contact_xy"], ruling R11.8), of the GND via's barrel radius; at h (None: auto_h)."""
+    """Spec §8 case 5: the plane model's port L (H) of a barrel-tied decap case of mount_l_cases.json ("tied_cases";
+    composite_board of its geometry), its far closure a short across the cavity at each via FastHenry ties to the far
+    plane (derived["far_ties_xy"]: the GND vias), of the GND barrel's radius (ruling R11.11); at h (None: auto_h)."""
     geo = case["geometry"]
-    x, y = case["derived"]["far_contact_xy"]
-    contact = (DECAP_CENTRE[0] + x * MM, DECAP_CENTRE[1] + y * MM)
-    return _port_l(composite_board(geo), "C1", "decap", [contact], geo["via_drill_mm"] / 2 * MM + PLATING_DEFAULT_M,
-                   h)
+    if "far_ties_xy" not in case["derived"]:
+        raise ValueError(f"{geo['name']}: not a barrel-tied case (no derived far_ties_xy)")
+    ties = [(DECAP_CENTRE[0] + x * MM, DECAP_CENTRE[1] + y * MM) for x, y in case["derived"]["far_ties_xy"]]
+    return _port_l(composite_board(geo), "C1", "decap", ties, geo["via_drill_mm"] / 2 * MM + PLATING_DEFAULT_M, h)
 
 
 def bga_l(case: dict, h: float | None = None) -> float:
@@ -456,7 +461,7 @@ def _fasthenry(cases: list[dict], required: tuple[str, ...], l_of: Callable[[dic
 
 
 def case_5(_refs: dict) -> tuple[float, str]:
-    return _fasthenry(load_cases()["cases"], REQUIRED_DECAPS, lambda c: composite_l(c, H_FASTHENRY))
+    return _fasthenry(load_cases()[TIED_SECTION], REQUIRED_DECAPS, lambda c: composite_l(c, H_FASTHENRY))
 
 
 def case_5b(_refs: dict) -> tuple[float, str]:

@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "note": "Reference cases written by tools/fasthenry/make_cases.py; do not edit by hand. cases: decap mounting inductance (spec 6.4, mount_l_validated) and the plane model's composite (spec 8 case 5); multi_pin_cases: BGA via fields (case 5b); pair_cases: a via pair across a plane pair (ruling R11.1). The last two check the plane model only.",
+ "note": "Reference cases written by tools/fasthenry/make_cases.py; do not edit by hand. cases: decap mounting inductance (spec 6.4, mount_l_validated); tied_cases: the same decaps with the far closure tied to the far plane at the GND barrel and the port at the top, the plane model's composite (spec 8 case 5, ruling R11.11); multi_pin_cases: BGA via fields (case 5b); pair_cases: a via pair across a plane pair (ruling R11.1). The last three check the plane model only.",
  "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 6 mm meshed at 0.05 mm (cases; the other sections give their own)",
  "tolerance": 0.2,
  "cases": [
@@ -474,6 +474,210 @@
     "return_xy": [
      0.375,
      0.0
+    ]
+   }
+  }
+ ],
+ "tied_cases": [
+  {
+   "geometry": {
+    "pad_pitch_mm": 1.0,
+    "pad_len_mm": 0.6,
+    "pad_w_mm": 0.6,
+    "escape_w_mm": 0.25,
+    "via_drill_mm": 0.3,
+    "plating_mm": 0.025,
+    "antipad_mm": 0.8,
+    "top_t_mm": 0.035,
+    "plane_t_mm": 0.035,
+    "vias_per_pad": 1,
+    "via_pitch_mm": 0.0,
+    "near": "ret",
+    "name": "via_in_pad_tied",
+    "escape_mm": 0.0,
+    "depth_mm": 0.1,
+    "cavity_mm": 0.075,
+    "closure": "tied"
+   },
+   "reference_h": 2.4074254156909367e-10,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/via_in_pad_tied.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 6 mm meshed at 0.05 mm",
+   "derived": {
+    "far_ties_xy": [
+     [
+      0.5,
+      0.0
+     ]
+    ]
+   }
+  },
+  {
+   "geometry": {
+    "pad_pitch_mm": 1.0,
+    "pad_len_mm": 0.6,
+    "pad_w_mm": 0.6,
+    "escape_w_mm": 0.25,
+    "via_drill_mm": 0.3,
+    "plating_mm": 0.025,
+    "antipad_mm": 0.8,
+    "top_t_mm": 0.035,
+    "plane_t_mm": 0.035,
+    "vias_per_pad": 1,
+    "via_pitch_mm": 0.0,
+    "near": "ret",
+    "name": "short_escape_tied",
+    "escape_mm": 0.5,
+    "depth_mm": 0.1,
+    "cavity_mm": 0.075,
+    "closure": "tied"
+   },
+   "reference_h": 6.273283067898766e-10,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/short_escape_tied.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 6 mm meshed at 0.05 mm",
+   "derived": {
+    "far_ties_xy": [
+     [
+      1.3,
+      0.0
+     ]
+    ]
+   }
+  },
+  {
+   "geometry": {
+    "pad_pitch_mm": 1.0,
+    "pad_len_mm": 0.6,
+    "pad_w_mm": 0.6,
+    "escape_w_mm": 0.25,
+    "via_drill_mm": 0.3,
+    "plating_mm": 0.025,
+    "antipad_mm": 0.8,
+    "top_t_mm": 0.035,
+    "plane_t_mm": 0.035,
+    "vias_per_pad": 1,
+    "via_pitch_mm": 0.0,
+    "near": "ret",
+    "name": "long_escape_tied",
+    "escape_mm": 2.0,
+    "depth_mm": 0.1,
+    "cavity_mm": 0.075,
+    "closure": "tied"
+   },
+   "reference_h": 1.4574422927708608e-09,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/long_escape_tied.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 6 mm meshed at 0.05 mm",
+   "derived": {
+    "far_ties_xy": [
+     [
+      2.8,
+      0.0
+     ]
+    ]
+   }
+  },
+  {
+   "geometry": {
+    "pad_pitch_mm": 1.0,
+    "pad_len_mm": 0.6,
+    "pad_w_mm": 0.6,
+    "escape_w_mm": 0.25,
+    "via_drill_mm": 0.3,
+    "plating_mm": 0.025,
+    "antipad_mm": 0.8,
+    "top_t_mm": 0.035,
+    "plane_t_mm": 0.035,
+    "vias_per_pad": 1,
+    "via_pitch_mm": 0.0,
+    "near": "ret",
+    "name": "via_in_pad_thick_tied",
+    "escape_mm": 0.0,
+    "depth_mm": 0.2,
+    "cavity_mm": 1.0,
+    "closure": "tied"
+   },
+   "reference_h": 1.0025790569636547e-09,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/via_in_pad_thick_tied.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 6 mm meshed at 0.05 mm",
+   "derived": {
+    "far_ties_xy": [
+     [
+      0.5,
+      0.0
+     ]
+    ]
+   }
+  },
+  {
+   "geometry": {
+    "pad_pitch_mm": 1.0,
+    "pad_len_mm": 0.6,
+    "pad_w_mm": 0.6,
+    "escape_w_mm": 0.25,
+    "via_drill_mm": 0.3,
+    "plating_mm": 0.025,
+    "antipad_mm": 0.8,
+    "top_t_mm": 0.035,
+    "plane_t_mm": 0.035,
+    "vias_per_pad": 1,
+    "via_pitch_mm": 0.0,
+    "near": "ret",
+    "name": "short_escape_thick_tied",
+    "escape_mm": 0.5,
+    "depth_mm": 0.2,
+    "cavity_mm": 1.0,
+    "closure": "tied"
+   },
+   "reference_h": 1.9641629836856993e-09,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/short_escape_thick_tied.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 6 mm meshed at 0.05 mm",
+   "derived": {
+    "far_ties_xy": [
+     [
+      1.3,
+      0.0
+     ]
+    ]
+   }
+  },
+  {
+   "geometry": {
+    "pad_pitch_mm": 1.0,
+    "pad_len_mm": 0.6,
+    "pad_w_mm": 0.6,
+    "escape_w_mm": 0.25,
+    "via_drill_mm": 0.3,
+    "plating_mm": 0.025,
+    "antipad_mm": 0.8,
+    "top_t_mm": 0.035,
+    "plane_t_mm": 0.035,
+    "vias_per_pad": 2,
+    "via_pitch_mm": 0.7,
+    "near": "ret",
+    "name": "two_vias_short_escape_tied",
+    "escape_mm": 0.5,
+    "depth_mm": 0.1,
+    "cavity_mm": 0.075,
+    "closure": "tied"
+   },
+   "reference_h": 5.256808192853757e-10,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/two_vias_short_escape_tied.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 6 mm meshed at 0.05 mm",
+   "derived": {
+    "far_ties_xy": [
+     [
+      1.3,
+      -0.35
+     ],
+     [
+      1.3,
+      0.35
+     ]
     ]
    }
   }

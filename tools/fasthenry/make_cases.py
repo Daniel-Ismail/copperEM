@@ -4,16 +4,18 @@ plane model's port inductance (spec 8 cases 5, 5b; ruling R11.1).
     python tools/fasthenry/make_cases.py            # write cases/<name>.inp only
     python tools/fasthenry/make_cases.py --run      # also run FastHenry and record the solved L in the JSON
     python tools/fasthenry/make_cases.py --run --only bga_2x2 bga_4x4   # those cases only, merged into the JSON
+    python tools/fasthenry/make_cases.py --run --only via_in_pad_tied   # a barrel-tied variant (TIED_CASES, R11.11)
     python tools/fasthenry/make_cases.py --run --closure rail-via   # comparison closure: prints L only
     python tools/fasthenry/make_cases.py --derived  # only recompute the JSON's "derived" entries (no FastHenry run)
 
 The case geometry is defined here once and written, with the solved reference L, to
 engine/src/emsolver/pdn/mount_l_cases.json, which the engine re-reads: "cases" (CASES, two-pad decaps) check the
-closed-form model (mount_l_validated) and the plane model's composite (case 5); "multi_pin_cases" (BGA_CASES: rail/GND
-via fields, via-in-pad and with dogbone escapes, case 5b) and "pair_cases" (PAIR_CASES: a via pair across a plane pair,
-R11.1) check only the plane model (pdn/plane/validated.py, validation/test_plane_mount.py). Each case's "derived" entry
-holds what the plane model's harness needs of the drawing (derived()): the decap cases' far-closure contact node, the
-BGA pads and vias, the pair geometry. See README.md for the FastHenry build and the modelling choices.
+closed-form model (mount_l_validated); "tied_cases" (TIED_CASES: the same decaps with the far closure tied to the far
+plane at the GND barrel, ruling R11.11, case 5), "multi_pin_cases" (BGA_CASES: rail/GND via fields, via-in-pad and with
+dogbone escapes, case 5b) and "pair_cases" (PAIR_CASES: a via pair across a plane pair, R11.1) check only the plane
+model (pdn/plane/validated.py, validation/test_plane_mount.py). Each case's "derived" entry holds what the plane
+model's harness needs of the drawing (derived()): the decap cases' far-closure contact node, the tied cases' far-plane
+ties, the BGA pads and vias, the pair geometry. See README.md for the FastHenry build and the modelling choices.
 
 Coordinates in mm, z up: the bottom surface of the top (mounting) copper is z = 0. The decap's pads sit on the top
 copper, the near plane's top surface is at z = -depth, the far plane's top surface at z = -(depth + t_plane +
@@ -58,6 +60,12 @@ CASES = [
     dict(name="short_escape_thick", escape_mm=0.5, **THICK),
     dict(name="two_vias_short_escape", escape_mm=0.5, vias_per_pad=2, via_pitch_mm=0.7, **THIN),
 ]
+# R11.11, the plane model's case 5: each decap case drawn again with the far closure of inp_bga (closure "tied"): the
+# near-plane net's via(s) continued through the cavity and tied to a solid far plane at the barrel (no far-plane
+# antipad, no port gap there), the port at the top (across a cut at the middle of the body strip). CASES' own entries
+# stay as they are: they gate the shipped mounting L (mount_l_validated).
+TIED = "tied"
+TIED_CASES = [dict(c, name=f"{c['name']}_{TIED}", closure=TIED) for c in CASES]
 
 
 # Plane-model cases (spec 8 case 5b, ruling R11.1): planes 10 x 10 mm, meshed at MESH_MM unless --mesh says otherwise.
@@ -79,7 +87,7 @@ BGA_CASES = [dict(name="bga_2x2", n=2, **BGA_COMMON), dict(name="bga_4x4", n=4, 
 PAIR_COMMON = {"kind": "pair", "via_drill_mm": 0.25, "plating_mm": 0.025, "antipad_mm": 0.8, "plane_t_mm": 0.035,
                "cavity_mm": 0.1, "plane_mm": PLANE_10X10}
 PAIR_CASES = [dict(name="pair_2p5", s_over_r=2.5, **PAIR_COMMON), dict(name="pair_5", s_over_r=5.0, **PAIR_COMMON)]
-SECTIONS = (("cases", CASES), ("multi_pin_cases", BGA_CASES), ("pair_cases", PAIR_CASES))
+SECTIONS = (("cases", CASES), ("tied_cases", TIED_CASES), ("multi_pin_cases", BGA_CASES), ("pair_cases", PAIR_CASES))
 ANTIPAD_GAP_MM = 0.05  # pair cases: the antipad stops this far short of the return via's barrel (copper to tie it)
 
 
@@ -94,7 +102,7 @@ def via_xy(c: dict, sign: int) -> list[tuple[float, float]]:
     return [(x, (k - (n - 1) / 2) * c["via_pitch_mm"]) for k in range(n)]
 
 
-CLOSURES = ("far", "rail-via")
+CLOSURES = ("far", "rail-via")  # --closure: the spec-6.4 cases' reference closure, and a comparison (study only)
 DECAP_PLANE = (10.0, 6.0)  # mm, the decap cases' planes (README: plane size)
 MESH_MM = 0.05  # the references' plane mesh pitch
 NSTRIP = 8  # plating strips per via barrel (README: vias)
@@ -107,11 +115,15 @@ def _beside(c: dict, xy: tuple[float, float], mesh_mm: float) -> tuple[float, fl
     return (x0 + toward * (c["antipad_mm"] / 2 + mesh_mm), y0)
 
 
+def _near_net_xy(c: dict) -> list[tuple[float, float]]:
+    """Via centres of the pad whose net is the near plane's (c["near"]): the vias the far closure continues."""
+    return via_xy(c, +1 if c["near"] == "ret" else -1)
+
+
 def far_contact_xy(c: dict, mesh_mm: float = MESH_MM) -> tuple[float, float]:
     """A decap case's far-closure contact, mm: the far-plane node (Ngport) the port is drawn to from the end of the
     near-plane net's continued via(s), beside the first of those vias (inp())."""
-    first = via_xy(c, +1 if c["near"] == "ret" else -1)[0]
-    return _beside(c, first, mesh_mm)
+    return _beside(c, _near_net_xy(c)[0], mesh_mm)
 
 
 def inp(c: dict, mesh_mm: float, plane_mm: tuple[float, float], closure: str = "far") -> str:
@@ -120,10 +132,15 @@ def inp(c: dict, mesh_mm: float, plane_mm: tuple[float, float], closure: str = "
     closure "far" (the reference, spec 6.4): the loop closes in the far plane of the pair (comment below).
     closure "rail-via" (comparison only, never written to the JSON): the near-plane net's vias stop at the near plane
     and the port spans the cavity at the rail via, between the far plane and the near plane at the edge of the rail
-    via's antipad, so the rail via in the cavity is paired with the port, not with a return via (README: closure)."""
-    if closure not in CLOSURES:
-        raise ValueError(f"closure {closure!r} not in {CLOSURES}")
+    via's antipad, so the rail via in the cavity is paired with the port, not with a return via (README: closure).
+    closure "tied" (TIED_CASES, R11.11): the near-plane net's vias are continued to the far plane as for "far", but
+    tied to it at the barrel, as inp_bga does (each strip's end to the far-plane node under it, no far-plane antipad
+    round them); the port is at the top, across a cut at the middle of the body strip (the body still spans the pad
+    centres, in two halves)."""
+    if closure not in CLOSURES + (TIED,):
+        raise ValueError(f"closure {closure!r} not in {CLOSURES + (TIED,)}")
     far_closure = closure == "far"
+    tied = closure == TIED
     t, tp = c["top_t_mm"], c["plane_t_mm"]
     z_top = t / 2  # centre line of the top copper
     z_near = -c["depth_mm"] - tp / 2
@@ -145,17 +162,18 @@ def inp(c: dict, mesh_mm: float, plane_mm: tuple[float, float], closure: str = "
     # plane of the pair. The via(s) of the near-plane net are continued through the cavity to the far plane, and the
     # port is the small gap at the far plane between the end of that continuation and the far plane's node one mesh
     # pitch outside its antipad, facing the other pad (far_contact_xy). Each via passes through the other net's plane
-    # in an antipad (hole circle).
+    # in an antipad (hole circle). Tied closure: the continuation ends on the far plane, tied to it at the barrel.
     nets = [(p, rail_plane) for p in rail_xy] + [(p, ret_plane) for p in ret_xy]
     for xy, own in nets:
-        if own == "far" or far_closure:  # rail-via closure: near-plane vias stop at the near plane, no far antipad
+        if own == "far" or far_closure:  # rail-via, tied: no far antipad round the near-plane vias
             holes["far" if own == "near" else "near"].append(xy)
     body = []
     port, port_xy = None, None
     for vid, (xy, own) in enumerate(nets, start=1):
         x0, y0 = xy
-        body.append(f"* via {vid} at ({x0:g}, {y0:g}) to the {own} plane"
-                    + (", continued to the far plane (closure)" if own == "near" and far_closure else ""))
+        cont = (", continued to the far plane (closure)" if far_closure else
+                ", continued to the far plane and tied to it at the barrel (closure)" if tied else "")
+        body.append(f"* via {vid} at ({x0:g}, {y0:g}) to the {own} plane" + (cont if own == "near" else ""))
         body.append(f"Nv{vid} x={x0:g} y={y0:g} z={z_top:g}")
         for k in range(nstrip):
             a = 2 * math.pi * (k + 0.5) / nstrip
@@ -176,7 +194,12 @@ def inp(c: dict, mesh_mm: float, plane_mm: tuple[float, float], closure: str = "
                 if port_xy is None:  # the far plane beside the antipad's edge facing the other pad (far_contact_xy)
                     port_xy = _beside(c, xy, mesh_mm)
                     plane_nodes["far"].append(("Ngport", *port_xy, z_far))
-            if own == "far" and not far_closure and port_xy is None:  # port across the cavity at the rail via
+            if own == "near" and tied:  # as inp_bga: each strip on down to the far plane, tied to the node under it
+                body.append(f"Nv{vid}x{k} x={xs:.5f} y={ys:.5f} z={z_far:g}")
+                body.append(f"Ev{vid}x{k} Nv{vid}b{k} Nv{vid}x{k} {seg}")
+                body.append(f".equiv Nv{vid}x{k} Ngv{vid}x{k}")
+                plane_nodes["far"].append((f"Ngv{vid}x{k}", xs, ys, z_far))
+            if own == "far" and closure == "rail-via" and port_xy is None:  # port across the cavity at the rail via
                 port_xy = _beside(c, xy, mesh_mm)
                 port = "Ngportf"
                 plane_nodes["far"].append(("Ngportf", *port_xy, z_far))
@@ -185,9 +208,16 @@ def inp(c: dict, mesh_mm: float, plane_mm: tuple[float, float], closure: str = "
     xe = c["pad_pitch_mm"] / 2 + c["pad_len_mm"] / 2  # outer pad edge
     xp = c["pad_pitch_mm"] / 2
     strip = f"h={t:g} nhinc=3 rh=2 rw=2"
-    # pads + body: one strip of pad width between the pad centres: the loop under the part (README)
-    top = [f"Npr x={-xp:g} y=0 z={z_top:g}", f"Npg x={xp:g} y=0 z={z_top:g}",
-           f"Ebody Npr Npg w={c['pad_w_mm']:g} {strip} nwinc=7"]
+    # pads + body: one strip of pad width between the pad centres: the loop under the part (README); tied closure:
+    # the same strip in two halves, the port across the cut between them (nodes Nbr, Nbg, both at x = 0)
+    top = [f"Npr x={-xp:g} y=0 z={z_top:g}", f"Npg x={xp:g} y=0 z={z_top:g}"]
+    if tied:
+        port = "Nbr"
+        top += [f"Nbr x=0 y=0 z={z_top:g}", f"Nbg x=0 y=0 z={z_top:g}",
+                f"Ebodyr Npr Nbr w={c['pad_w_mm']:g} {strip} nwinc=7",
+                f"Ebodyg Nbg Npg w={c['pad_w_mm']:g} {strip} nwinc=7"]
+    else:
+        top += [f"Ebody Npr Npg w={c['pad_w_mm']:g} {strip} nwinc=7"]
     nr = len(rail_xy)
     if c["escape_mm"] > 0:
         top += [f"Ner x={-xe:g} y=0 z={z_top:g}", f"Neg x={xe:g} y=0 z={z_top:g}",
@@ -207,7 +237,7 @@ def inp(c: dict, mesh_mm: float, plane_mm: tuple[float, float], closure: str = "
         g += [f"+ hole circle ({x:g},{y:g},{z:g},{c['antipad_mm'] / 2:g})" for x, y in holes[which]]
         lines += g + [""]
     lines += body + [""] + top + [""]
-    lines += [f".external {port} Ngport",
+    lines += [f".external {port} {'Nbg' if tied else 'Ngport'}",
               f".freq fmin={FREQ_HZ:g} fmax={FREQ_HZ:g} ndec=1", ".end", ""]
     return "\n".join(lines)
 
@@ -393,15 +423,17 @@ WRITERS: dict[str, Callable[[dict, float, tuple[float, float]], str]] = {"bga": 
 
 def case_inp(c: dict, mesh_mm: float, plane_mm: tuple[float, float] | None, closure: str = "far",
              nstrip: int = NSTRIP) -> str:
-    """The FastHenry input of any case: plane_mm None is the case's own plane (decaps: DECAP_PLANE); nstrip (strips
-    per barrel) other than NSTRIP only for the pair cases (a study)."""
+    """The FastHenry input of any case: plane_mm None is the case's own plane (decaps: DECAP_PLANE); closure other
+    than "far" only for the spec-6.4 decap cases (a tied case has its own, c["closure"]); nstrip (strips per barrel)
+    other than NSTRIP only for the pair cases (a study)."""
     kind = c.get("kind", "decap")
-    if closure != "far" and kind != "decap":
-        raise ValueError(f"{c['name']}: closure {closure!r} applies to the decap cases only")
+    own = c.get("closure")
+    if closure != "far" and (kind != "decap" or own):
+        raise ValueError(f"{c['name']}: closure {closure!r} applies to the spec-6.4 decap cases only")
     if nstrip != NSTRIP and kind != "pair":
         raise ValueError(f"{c['name']}: the strip count is a study knob of the pair cases only")
     if kind == "decap":
-        return inp(c, mesh_mm, plane_mm or DECAP_PLANE, closure)
+        return inp(c, mesh_mm, plane_mm or DECAP_PLANE, own or closure)
     if kind == "pair":
         return inp_pair(c, mesh_mm, plane_mm or tuple(c["plane_mm"]), nstrip)
     return WRITERS[kind](c, mesh_mm, plane_mm or tuple(c["plane_mm"]))
@@ -420,10 +452,12 @@ def solve(text: str, binary: Path) -> float:
 
 def derived(c: dict) -> dict:
     """What the plane model's harness needs of a case beyond its parameters, mm, in this file's frame (the planes'
-    centre at 0): a decap case's far-closure contact (far_contact_xy, the reference mesh); a BGA's vias (x, y, "rail" |
-    "ret") and, with escapes, its pads (bga_layout); the pair's radius, spacing, antipad radius and via centres
-    (pair_geometry)."""
+    centre at 0): a decap case's far-closure contact (far_contact_xy, the reference mesh), or, tied, the centres of
+    the vias tied to the far plane at their barrel (the near-plane net's); a BGA's vias (x, y, "rail" | "ret") and,
+    with escapes, its pads (bga_layout); the pair's radius, spacing, antipad radius and via centres (pair_geometry)."""
     kind = c.get("kind", "decap")
+    if kind == "decap" and c.get("closure") == TIED:
+        return {"far_ties_xy": [list(xy) for xy in _near_net_xy(c)]}
     if kind == "decap":
         return {"far_contact_xy": list(far_contact_xy(c))}
     if kind == "bga":
@@ -439,8 +473,8 @@ def derived(c: dict) -> dict:
 
 def _entry(c: dict, l_h: float, mesh_mm: float) -> dict:
     out = {"geometry": c, "reference_h": l_h, "source": "FastHenry", "inp": f"tools/fasthenry/cases/{c['name']}.inp"}
-    if c.get("kind", "decap") != "decap":  # the decap section's mesh and plane are in the document's "reference"
-        px, py = c["plane_mm"]
+    if c.get("kind", "decap") != "decap" or c.get("closure"):  # "cases": in the document's "reference"
+        px, py = c.get("plane_mm", DECAP_PLANE)
         out["reference"] = f"{FH_VERSION}; {FREQ_HZ:g} Hz; planes {px:g} x {py:g} mm meshed at {mesh_mm:g} mm"
     out["derived"] = derived(c)
     return out
@@ -470,9 +504,11 @@ def _merge(doc: dict | None, solved: dict[str, dict]) -> dict:
     doc = dict(doc or {})
     doc.update({"schema": 1,
                 "note": "Reference cases written by tools/fasthenry/make_cases.py; do not edit by hand. cases: decap "
-                        "mounting inductance (spec 6.4, mount_l_validated) and the plane model's composite (spec 8 "
-                        "case 5); multi_pin_cases: BGA via fields (case 5b); pair_cases: a via pair across a plane "
-                        "pair (ruling R11.1). The last two check the plane model only.",
+                        "mounting inductance (spec 6.4, mount_l_validated); tied_cases: the same decaps with the far "
+                        "closure tied to the far plane at the GND barrel and the port at the top, the plane model's "
+                        "composite (spec 8 case 5, ruling R11.11); multi_pin_cases: BGA via fields (case 5b); "
+                        "pair_cases: a via pair across a plane pair (ruling R11.1). The last three check the plane "
+                        "model only.",
                 "reference": f"{FH_VERSION}; {FREQ_HZ:g} Hz; planes {DECAP_PLANE[0]:g} x {DECAP_PLANE[1]:g} mm "
                              f"meshed at {MESH_MM:g} mm (cases; the other sections give their own)",
                 "tolerance": 0.20})
@@ -493,7 +529,8 @@ def main(argv=None) -> int:
     ap.add_argument("--binary", type=Path, default=BINARY)
     ap.add_argument("--jobs", type=int, default=1, help="FastHenry runs in parallel")
     ap.add_argument("--closure", choices=CLOSURES, default="far",
-                    help="loop closure; 'rail-via' is for comparison only: prints L, writes no JSON and no cases/")
+                    help="loop closure of the spec-6.4 decap cases; 'rail-via' is for comparison only: prints L, "
+                         "writes no JSON and no cases/ (the tied cases have their own)")
     ap.add_argument("--strips", type=int, default=NSTRIP,
                     help="plating strips per barrel, pair cases only (a study: prints L, writes nothing)")
     ap.add_argument("--derived", action="store_true",
@@ -523,8 +560,8 @@ def main(argv=None) -> int:
             for c, l_h in zip(todo, pool.map(lambda t: solve(t, a.binary), texts)):
                 solved.append(l_h)
                 plane = a.plane or c.get("plane_mm", DECAP_PLANE)
-                print(f"{c['name']:24s} {l_h * 1e12:8.2f} pH ({a.closure} closure, planes {plane[0]:g} x {plane[1]:g} "
-                      f"mm, mesh {a.mesh:g} mm, {a.strips} strips per barrel)", flush=True)
+                print(f"{c['name']:24s} {l_h * 1e12:8.2f} pH ({c.get('closure', a.closure)} closure, planes "
+                      f"{plane[0]:g} x {plane[1]:g} mm, mesh {a.mesh:g} mm, {a.strips} strips per barrel)", flush=True)
         if reference:
             old = json.loads(JSON_PATH.read_text()) if a.only and JSON_PATH.is_file() else None
             doc = _merge(old, {c["name"]: _entry(c, l_h, a.mesh) for c, l_h in zip(todo, solved)})

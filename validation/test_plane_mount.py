@@ -6,15 +6,16 @@ engine/src/emsolver/pdn/mount_l_cases.json. The 2D side is the plane model's own
 FastHenry geometry (validated.composite_board, bga_board): find_cavities, find_ports, port_branches (near closure),
 build_system, z_vias_direct (full Z'), z_board; L = Im(Z_port) / w at 100 MHz.
 
-Case 5, composite. The six decap cases ("cases": 0402 pads 1.0 mm apart, 0.25 mm escapes, 0.3 mm drill, thin and thick
-stacks, 10 x 6 mm planes, 0.8 mm antipads). FastHenry closes the loop in the far plane: the near plane's net (GND)
-via is continued through the cavity, inside an antipad of the far plane, and the port is drawn from its end to the far
-plane's node one mesh pitch outside that antipad, toward the rail via (0.45 mm from the GND via's centre). The 2D side
-is the decap's pad port with a zero-impedance short across the cavity at that contact node (ruling R11.8: a via node
-of the GND barrel's radius at the JSON's derived "far_contact_xy", its column shorted: Z_vv - Z_vs Z_ss^-1 Z_sv), so
-the plane model's port L is branch (pads, escapes, vias to the near plate) + the near plate's barrel segment + the
-cavity's loop from the rail via to the contact. Gated by mounting.REQUIRED_CASES (via_in_pad, short_escape,
-long_escape), every case reported; 20 %.
+Case 5, composite. The six decap cases (0402 pads 1.0 mm apart, 0.25 mm escapes, 0.3 mm drill, thin and thick stacks,
+10 x 6 mm planes, 0.8 mm antipads) in their barrel-tied variant ("tied_cases", "<case>_tied", ruling R11.11): the far
+closure drawn as for the BGA fields, the near plane's net (GND) via(s) continued through the cavity and tied to a solid
+far plane at the barrel, the port at the top (across a cut at the middle of the body strip). The 2D side is the
+decap's pad port with a zero-impedance short across the cavity at each GND via (a via node of the GND barrel's radius
+at the JSON's derived "far_ties_xy", its column shorted: Z_vv - Z_vs Z_ss^-1 Z_sv), so the plane model's port L is
+branch (pads, body, escapes, vias to the near plate) + the near plate's barrel segment + the cavity's loop from the
+rail via to the GND via. Gated by the tied variants of mounting.REQUIRED_CASES (via_in_pad, short_escape,
+long_escape), every case reported; 20 %. The spec-6.4 entries ("cases": the far closure a point contact on the far
+plane, beside an antipad round the continued GND via) gate the closed-form mounting L only (test_mount_l.py).
 
 Case 5b, multi-pin. A 2 x 2 and a 4 x 4 rail/GND checkerboard via-in-pad field ("multi_pin_cases": 1.0 mm pitch,
 0.3 mm drill, thin stack, 10 x 10 mm planes), and the 2 x 2 with dogbone escapes (ruling R11.9: round 0.5 mm pads,
@@ -48,7 +49,7 @@ import numpy as np
 import pytest
 
 from emsolver.pdn import mounting
-from emsolver.pdn.mounting import REQUIRED_CASES, _in_pad_m, _pad_mount, load_cases
+from emsolver.pdn.mounting import _in_pad_m, _pad_mount, load_cases
 from emsolver.pdn.plane import validated
 from emsolver.pdn.plane.validated import (
     bga_l,
@@ -58,7 +59,7 @@ from emsolver.pdn.plane.validated import (
 )
 
 DOC = load_cases()
-DECAPS = {c["geometry"]["name"]: c for c in DOC["cases"]}
+DECAPS = {c["geometry"]["name"]: c for c in DOC[validated.TIED_SECTION]}
 BGAS = {c["geometry"]["name"]: c for c in DOC["multi_pin_cases"]}
 PAIRS = {c["geometry"]["name"]: c for c in DOC["pair_cases"]}
 TOL_MOUNT = 0.20  # spec §8 cases 5, 5b
@@ -71,9 +72,9 @@ def _err(l_2d: float, case: dict) -> float:
     return l_2d / case["reference_h"] - 1
 
 
-@pytest.mark.parametrize("name", REQUIRED_CASES)
+@pytest.mark.parametrize("name", validated.REQUIRED_DECAPS)
 def test_composite_required_cases(name):
-    """The required cases' plane-model port L within 20 % of FastHenry, at h and h / 2 (and h -> h / 2 < 3 %)."""
+    """The required (tied) cases' plane-model port L within 20 % of FastHenry, at h and h / 2 (and h -> h / 2 < 3 %)."""
     case = DECAPS[name]
     assert case["geometry"]["vias_per_pad"] == 1
     l_h, l_h2 = composite_l(case, H), composite_l(case, H2)
@@ -82,11 +83,36 @@ def test_composite_required_cases(name):
 
 
 def test_composite_all_cases_reported():
-    """All six decap cases are computed by the plane model (finite, > 0) and, reported here, each within 20 %."""
-    assert set(REQUIRED_CASES) <= set(DECAPS) and len(DECAPS) == 6
+    """All six (tied) decap cases are computed by the plane model (finite, > 0) and, reported here, each within 20 %."""
+    assert set(validated.REQUIRED_DECAPS) <= set(DECAPS) and len(DECAPS) == 6
     rows = {name: _err(composite_l(case, H2), case) for name, case in DECAPS.items()}
     assert all(math.isfinite(e) and e > -1 for e in rows.values()), rows
     assert max(abs(e) for e in rows.values()) <= TOL_MOUNT, rows
+
+
+def test_tied_cases_are_the_decap_cases():
+    """Each tied case (R11.11) is a spec-6.4 decap case's geometry with only its name and closure changed, and the 2D
+    harness shorts the cavity at that case's GND via(s): far_ties_xy (make_cases.py's frame) on composite_board's GND
+    via centres."""
+    spec_64 = {c["geometry"]["name"]: c for c in DOC["cases"]}
+    assert [f"{name}_tied" for name in spec_64] == list(DECAPS)
+    for name, case in spec_64.items():
+        tied = DECAPS[f"{name}_tied"]["geometry"]
+        assert tied["closure"] == "tied"
+        assert {k: v for k, v in tied.items() if k not in ("name", "closure")} == \
+            {k: v for k, v in case["geometry"].items() if k != "name"}
+        board = validated.composite_board(tied)
+        gnd = sorted(v.center for v in board.vias if v.net == "GND")
+        ties = sorted((validated.DECAP_CENTRE[0] + x * 1e-3, validated.DECAP_CENTRE[1] + y * 1e-3)
+                      for x, y in DECAPS[f"{name}_tied"]["derived"]["far_ties_xy"])
+        assert len(ties) == len(gnd) == case["geometry"]["vias_per_pad"]
+        np.testing.assert_allclose(ties, gnd, rtol=0, atol=1e-12)
+
+
+def test_composite_l_refuses_a_point_contact_case():
+    """composite_l draws the barrel-tied closure only: a spec-6.4 entry (far_contact_xy) is refused, not compared."""
+    with pytest.raises(ValueError, match="not a barrel-tied case"):
+        composite_l(DOC["cases"][0], H)
 
 
 @pytest.mark.parametrize("name", validated.REQUIRED_BGAS)
@@ -123,8 +149,9 @@ def _make_cases():
 
 def test_fasthenry_cases_json_no_drift():
     """mount_l_cases.json holds every case tools/fasthenry/make_cases.py defines, with its geometry and the "derived"
-    entries (the far-closure contact, the BGA pads and vias, the pair geometry) make_cases.py computes now (the
-    harnesses here and in the gate read them), and the committed FastHenry inputs are what it writes now."""
+    entries (the far-closure contact, the tied cases' far-plane ties, the BGA pads and vias, the pair geometry)
+    make_cases.py computes now (the harnesses here and in the gate read them), and the committed FastHenry inputs are
+    what it writes now: the spec-6.4 cases' inputs and entries unchanged by the tied variants (R11.11)."""
     mc = _make_cases()
     for key, defs in mc.SECTIONS:
         shipped = {c["geometry"]["name"]: c for c in DOC[key]}
@@ -200,7 +227,7 @@ def test_gate_tolerances_fixed_in_code():
     requires."""
     assert validated.TOL == {"1": 0.01, "2": 0.03, "3": 0.02, "4": 0.03, "4b": 0.15, "5": 0.20, "5b": 0.20,
                              "8": 0.01}
-    assert validated.REQUIRED_DECAPS == mounting.REQUIRED_CASES
+    assert validated.REQUIRED_DECAPS == tuple(f"{name}_tied" for name in mounting.REQUIRED_CASES)  # R11.11
     assert validated.REQUIRED_BGAS == ("bga_2x2", "bga_4x4", "bga_2x2_dogbone")  # R11.9: escapes and pad runs gated
 
 

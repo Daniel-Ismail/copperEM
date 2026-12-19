@@ -75,11 +75,23 @@ def test_a_case_without_its_reference(stubbed):
 
 def test_required_fasthenry_case_missing(stubbed):
     doc = copy.deepcopy(mounting.load_cases())
-    doc["cases"] = [c for c in doc["cases"] if c["geometry"]["name"] != "short_escape"]
+    tied = validated.TIED_SECTION
+    doc[tied] = [c for c in doc[tied] if c["geometry"]["name"] != "short_escape_tied"]
     stubbed.setattr(validated, "load_cases", lambda: doc)
     stubbed.setitem(validated.CASES, "5", validated.case_5)
     ok, why = plane_model_validated()
-    assert not ok and why == "case 5: required FastHenry case(s) missing: short_escape"
+    assert not ok and why == "case 5: required FastHenry case(s) missing: short_escape_tied"
+
+
+def test_case_5_reads_the_tied_section_only(stubbed):
+    """Case 5 compares against the barrel-tied references (R11.11): without that section it fails closed, whatever
+    the spec-6.4 "cases" (the mounting L's) hold."""
+    doc = copy.deepcopy(mounting.load_cases())
+    del doc[validated.TIED_SECTION]
+    stubbed.setattr(validated, "load_cases", lambda: doc)
+    stubbed.setitem(validated.CASES, "5", validated.case_5)
+    ok, why = plane_model_validated()
+    assert not ok and why.startswith("case 5: not computable (KeyError")
 
 
 def test_fasthenry_reference_not_positive(stubbed):

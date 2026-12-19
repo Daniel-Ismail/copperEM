@@ -21,7 +21,7 @@ with an answer that does not come from the engine. Run with `pytest validation -
 | Plane model 3: L, T, notched | segmentation of analytic rectangles (`segmentation.py`) | 2 % off resonance, 1 % peaks, h → h/2 < 3 % | Spec §8. Measured (h/2): L 0.51 %, T 1.36 %, notched 1.21 %; peaks ≤ 0.10 %. |
 | Plane model 4: stitched cavities | two analytic cavities joined through the stitches' plate segments | 3 % off resonance and peaks, h → h/2 < 3 % | Spec §8. Measured 0.06 %, peaks 0.006 %. |
 | Plane model 4b: plate resistance | the DC solver's VDD + GND plate resistance (`run_dc`) | 15 % | Spec §5.1. Measured −0.04 %. |
-| Plane model 5: decap port L | FastHenry, the six decap cases (as the row above) | 20 % | Spec §8; table below: −16.7 ... +6.6 %, the 2D short at FastHenry's far-plane contact (ruling R11.8). |
+| Plane model 5: decap port L | FastHenry, the six decap cases with the far closure tied to the far plane at the GND barrel (`<case>_tied`) | 20 % | Spec §8, ruling R11.11; table below: +4.7 ... +15.0 %. |
 | Plane model 5b: BGA via fields | FastHenry, 2 x 2 and 4 x 4 rail/GND via-in-pad fields, and the 2 x 2 with dogbone escapes | 20 % | Spec §8, §4.2, §4.3; table below. |
 | Plane model: via pair in 3D | FastHenry via pair across a plane pair, s/r 2.5 and 5 | 5 % at every h of case 2's set | Ruling R11.1; table below. pair_5 +0.1 ... +0.4 %; **pair_2p5 −8.9 ... −9.6 %: misses** (strict xfail, tolerance kept). |
 | Plane model 8: legacy equivalence | the legacy model (`pdn/run.py`) with its plane capacitance as lossy as its modal sum | 1 % \|Z_in\| | Spec §8. Measured 0.054 % (nominal), 0.060 % (ESL × 1.2, derate × 0.8). |
@@ -90,27 +90,45 @@ via through the cavity. The 2D side draws the closure where FastHenry's loop mee
 short across the cavity (a via node of the GND barrel's radius, its column shorted). Mesh: auto_h (1 mm here) and
 h/2, the tolerance on h/2.
 
-Case 5, the six decap cases (via_in_pad, short_escape and long_escape required, as `mount_l_validated`). In these
-cases the continued GND via passes the far plane in an antipad (0.8 mm), and FastHenry's port runs from the end of
-the continuation to the far plane's mesh node one pitch outside that antipad, toward the rail via: 0.45 mm from the
-GND via's centre (beside the first GND via with two per pad). The 2D short is at that node (ruling R11.8; the JSON's
-"derived" "far_contact_xy", written by `make_cases.py`). Until R11.8 it was at the GND via's centre, which is not
-where FastHenry's loop closes; that column is kept for comparison:
+Case 5, the six decap cases in their barrel-tied variant (`<case>_tied`, "tied_cases" in the JSON, ruling R11.11;
+via_in_pad_tied, short_escape_tied and long_escape_tied required, the variants of the cases `mount_l_validated`
+requires). "Tied" means FastHenry draws the far closure as for the BGA fields: the GND via is continued through the
+cavity and tied to a solid far plane at its barrel (each plating strip's end to the plane node under it, no far-plane
+antipad round it), and the port is at the top, across a cut at the middle of the body strip. Pads, body, escapes,
+vias, planes and mesh are those of the spec-6.4 case (`tools/fasthenry/README.md`). The 2D side shorts the cavity at
+each GND via with a via node of the GND barrel's own radius (the JSON's "derived" "far_ties_xy"), so both sides draw
+the same closure. The 2D boards keep a far-plane antipad round the GND via; removing it changes none of the six values
+(h = 1 and 0.5 mm).
 
-| Case | FastHenry (pH) | plane model, h/2 (pH) | error | h → h/2 | short at the GND via (before R11.8) | closed form (row above) |
-|---|---|---|---|---|---|---|
-| via_in_pad | 259.8 | 254.2 | −2.1 % | 0.36 % | 276.8 (+6.5 %) | 290 (+11.8 %) |
-| short_escape | 663.2 | 695.1 | +4.8 % | 0.15 % | 703.0 (+6.0 %) | 718 (+8.3 %) |
-| long_escape | 1495.1 | 1565.2 | +4.7 % | 0.04 % | 1571.7 (+5.1 %) | 1567 (+4.8 %) |
-| via_in_pad_thick | 969.8 | 807.7 | −16.7 % | 1.38 % | 1085.8 (+12.0 %) | 1094 (+12.8 %) |
-| short_escape_thick | 1953.7 | 2081.9 | +6.6 % | 0.64 % | 2180.2 (+11.6 %) | 2087 (+6.8 %) |
-| two_vias_short_escape | 566.0 | 569.5 | +0.6 % | 2.89 % | 550.3 (−2.8 %) | 549 (−3.0 %) |
+| Case | FastHenry, tied (pH) | plane model, h = 1 mm / h/2 (pH) | error (h/2) | h → h/2 |
+|---|---|---|---|---|
+| via_in_pad_tied | 240.74 | 276.84 / 276.75 | +15.0 % | 0.03 % |
+| short_escape_tied | 627.33 | 703.11 / 703.02 | +12.1 % | 0.01 % |
+| long_escape_tied | 1457.44 | 1571.90 / 1571.67 | +7.8 % | 0.01 % |
+| via_in_pad_thick_tied | 1002.58 | 1086.84 / 1085.79 | +8.3 % | 0.10 % |
+| short_escape_thick_tied | 1964.16 | 2181.38 / 2180.20 | +11.0 % | 0.05 % |
+| two_vias_short_escape_tied | 525.68 | 550.43 / 550.32 | +4.7 % | 0.02 % |
 
-The short has the GND barrel's radius (0.175 mm). FastHenry's contact is one node of its 0.05 mm plane mesh, so its
-current enters the far plane at a point, while its vertical current through the cavity stays in the GND via's barrel
-0.45 mm away: no single 2D short is the same drawing, and the 2D value depends on the radius chosen, most on the
-1.0 mm core. With the short's radius at 0.05 mm (one FastHenry mesh pitch) the errors are +6.9, +7.9, +6.1, +13.1,
-+19.6 and +4.3 % (same order); at 0.025 mm, via_in_pad_thick reads +28.1 % and short_escape_thick +26.8 %.
+FastHenry's mesh (0.05 mm) is converged on the 1.0 mm core: halving it on a 5 x 3 mm plane moves via_in_pad_thick_tied
++0.08 % and short_escape_thick_tied +0.09 %. On the thin stack it moves via_in_pad_tied −1.5 % (243.98 → 240.24 pH),
+so against a finer reference that case would read about +16.7 % (`tools/fasthenry/README.md`).
+
+Why the tied set: case 5 first compared against the spec-6.4 entries ("cases", which gate the closed-form mounting L
+and are unchanged). Their port meets the far plane at a single mesh node 0.45 mm from the continued GND via, beside
+its 0.8 mm far-plane antipad (`far_contact_xy`), while the vertical current stays in the GND via's barrel. No 2D short
+draws that. With the short at the GND via the errors were +6.5, +6.0, +5.1, +12.0, +11.6 and −2.8 % (same order as
+above). With a short of the barrel's radius at the contact node (ruling R11.8) they were −2.1, +4.8, +4.7, −16.7,
++6.6 and +0.6 %. With a 0.05 mm short there they were +6.9, +7.9, +6.1, +13.1, +19.6 and +4.3 %, and with a 0.025 mm
+short via_in_pad_thick read +28.1 % and short_escape_thick +26.8 %. So on the 1.0 mm core that comparison tested the
+closure drawing rather than the model. The tied drawing has no free radius.
+
+Against the tied references the plane model reads high on every decap case (+4.7 ... +15.0 %). On the via-in-pad BGA
+fields below, whose closure is drawn the same way, it reads low (−11 ... −17 %). So the sign split of rulings R11.6 and
+R11.12 does not come from the closure drawing. The body strip under the part (`branch.py`, as in the closed-form
+mounting L) is 143.9 pH of the 276.8 pH on via_in_pad_tied (233.2 pH on the 1.0 mm core). On the dogbone the
+plane model's surface terms read +16 % (below). With the via segment 17.5 µm longer (the top end, ruling R11.10), the
+tied cases would read +20.0, +15.1, +9.5, +9.5, +12.0 and +7.4 %: via_in_pad_tied (288.95 against 240.74 pH,
++20.03 %) would then miss the 20 % tolerance.
 
 Case 5b, BGA via fields (rail and GND vias in a checkerboard, 1.0 mm pitch, 0.3 mm drill, thin stack; every rail pad
 tied, every GND pad tied: the port of a multi-pin part, spec §4.2). FastHenry ties each continued GND via to the far
@@ -182,7 +200,7 @@ processes kept two cores busy) case 4 alone took 100-176 s; with one BLAS thread
 | 3 | the L, \|Z11\|, \|Z21\|, \|Z22\|, 6 frequencies to 0.75 GHz | 0.46 % | 2 % | 0.17 s |
 | 4 | \|Z11\|, \|Z21\|, \|Z22\|, 5 frequencies to 0.76 GHz | 0.04 % | 3 % | 0.50 s |
 | 4b | the L at 100 kHz | 0.04 % | 15 % | 0.03 s |
-| 5 | the six decap cases, the short at FastHenry's far-plane contact | 16.7 % (via_in_pad_thick) | 20 % | 0.04 s |
+| 5 | the six tied decap cases, the short at each GND via barrel | 15.0 % (via_in_pad_tied) | 20 % | 0.04 s |
 | 5b | the three BGA fields (via-in-pad 2 x 2, 4 x 4; 2 x 2 dogbone) | 16.5 % (bga_2x2) | 20 % | 0.03 s |
 | 8 | 10 frequencies 0.1 MHz - 1 GHz, nominal and corner | 0.06 % | 1 % | 0.32 s |
 
