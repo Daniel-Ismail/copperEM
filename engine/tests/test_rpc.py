@@ -1107,6 +1107,10 @@ def test_pdn_effectiveness_cursor(monkeypatch):
         snap = srv.m_pdn_effectiveness({"job_id": job, "f_hz": 20e6})
         k = int(np.argmin(np.abs(np.log(result.f / 20e6))))
         assert snap["f_hz"] == result.f[k] != 20e6 and "nearest" in snap["note"]
+        off = result.f[k] / 20e6 - 1  # which frequency, and how far from the one asked for
+        assert f"rows are at {result.f[k]:.6g} Hz, the nearest of them to the 2e+07 Hz asked for" in snap["note"]
+        assert f"({abs(off) * 100:.2g} % {'above' if off > 0 else 'below'} it; no plane solve)" in snap["note"]
+        assert "of its" not in snap["note"]  # every frequency of the run held: nothing more to say
         for a, w in zip(snap["effectiveness"], independent(result, float(result.f[k]))):
             assert a == pytest.approx(w, rel=1e-9)
         monkeypatch.setattr(rpc, "curve_for", real)
@@ -1236,3 +1240,193 @@ def test_report_export_runs_the_rails_plane_model(tmp_path):
             srv.m_report_export({"board_id": bid, "rail": rail, "dc_job_id": job, "path": str(out)})
             assert ("Plane model" in out.read_text(encoding="utf-8")) is section
         assert not srv.pdn_jobs  # the report's PDN run is not kept as a job
+
+
+def _no_pdn_solve(monkeypatch):
+    """Any PDN solve from here on fails the test (the plane model's and the legacy model's, as pipeline calls them)."""
+    from emsolver import pipeline
+
+    def solve(*a, **kw):
+        raise AssertionError("the PDN was solved again")
+    monkeypatch.setattr(pipeline, "run_pdn_plane", solve)
+    monkeypatch.setattr(pipeline, "run_pdn", solve)
+
+
+def test_report_export_reuses_the_kept_pdn_job(monkeypatch, tmp_path):
+    """Spec §5.7 (ruling R15.1): report.export with pdn_job_id writes the kept PDN job's result, solving nothing: the
+    report is the one rendered from the job's own result (its solve time included), and the job counts as fetched."""
+    import re
+
+    from emsolver import rpc
+    from emsolver.dc.run import run_dc
+    from emsolver.project import rail_spec_from_dict
+    from emsolver.report import render_report
+
+    monkeypatch.setattr(rpc, "run_dc", lambda b, rail, **kw: run_dc(b, rail, h0=1e-3, **kw))  # coarse: fast
+    stamp = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ")
+    with InProc() as srv:
+        bid = srv.m_board_open({"path": str(DEMO)})["board_id"]
+        dc = srv.m_dc_run({"board_id": bid, "rail": RAIL})["job_id"]
+        srv.m_dc_result({"job_id": dc})
+        job, _ = _job(srv, board_id=bid)
+        other, _ = _job(srv, board_id=bid)  # now the most recently fetched
+        result, dc_job = _kept_result(srv, job), srv.jobs[dc].result()
+        _no_pdn_solve(monkeypatch)
+        out = tmp_path / "r.html"
+        got = srv.m_report_export({"board_id": bid, "rail": RAIL, "dc_job_id": dc, "pdn_job_id": job,
+                                   "path": str(out)})
+        assert list(srv.pdn_jobs) == [other, job]  # report.export fetched it
+        want = render_report(srv.boards[bid], "demo", rail_spec_from_dict(RAIL), dc_job.dc, result, "T", None,
+                             ret=dc_job.ret, return_error=dc_job.return_error)
+    html = out.read_text(encoding="utf-8")
+    assert got["path"] == str(out) and got["verdict"] == "FAIL"
+    assert stamp.sub("T", html) == want
+    assert "<h2>Plane model</h2>" in html and f"solve time {result.quality.solve_s:.1f} s" in html
+
+
+def test_report_export_pdn_job_evicted_unknown_or_of_another_rail(monkeypatch, tmp_path):
+    from emsolver import rpc
+    from emsolver.dc.run import run_dc
+
+    monkeypatch.setattr(rpc, "run_dc", lambda b, rail, **kw: run_dc(b, rail, h0=1e-3, **kw))  # coarse: fast
+    out = tmp_path / "r.html"
+    with InProc() as srv:
+        bid = srv.m_board_open({"path": str(DEMO)})["board_id"]
+        other_path = tmp_path / "other.kicad_pcb"  # board_id is the content hash: change one byte
+        other_path.write_bytes(Path(DEMO).read_bytes() + b"\n")
+        bid2 = srv.m_board_open({"path": str(other_path)})["board_id"]
+
+        def dc_job(board, rail):
+            job = srv.m_dc_run({"board_id": board, "rail": rail})["job_id"]
+            srv.m_dc_result({"job_id": job})
+            return job
+
+        def export(**kw):
+            return _rpc_error(srv.m_report_export, {"board_id": bid, "rail": RAIL, "path": str(out), **kw})
+        dc = dc_job(bid, RAIL)
+        jobs = [_job(srv, board_id=bid)[0] for _ in range(3)]  # the first is evicted
+        _no_pdn_solve(monkeypatch)
+        e = export(dc_job_id=dc, pdn_job_id=jobs[0])
+        assert e.code == 1004 and f"job {jobs[0]!r}: result no longer available" in e.message
+        e = export(dc_job_id=dc, pdn_job_id="nope")
+        assert e.code == -32602 and "'nope'" in e.message
+        assert export(dc_job_id=dc, pdn_job_id=7).code == -32602
+        e = export(rail={**RAIL, "budget_pct": 5.0}, dc_job_id=dc, pdn_job_id=jobs[1])  # the DC job's check first
+        assert e.code == -32602 and "dc_job_id" in e.message and "budget_pct" in e.message
+        cavity = dc_job(bid, RAIL_CAVITY)  # the DC job of the rail passed, the PDN job of another
+        e = export(rail=RAIL_CAVITY, dc_job_id=cavity, pdn_job_id=jobs[1])
+        assert e.code == -32602 and f"pdn_job_id {jobs[1]!r}" in e.message and "plane_model differ" in e.message
+        other = dc_job(bid2, RAIL)  # another board's DC job, the PDN job of this one
+        e = export(board_id=bid2, dc_job_id=other, pdn_job_id=jobs[2])
+        assert e.code == -32602 and f"pdn_job_id {jobs[2]!r} was solved on board {bid!r}, not {bid2!r}" in e.message
+        assert set(srv.pdn_jobs) == {jobs[1], jobs[2]}  # a rejected job stays kept
+    assert not out.exists()
+
+
+# ---- a run swept with direct solves whose Z_board memo overflowed (plane.run.ZB_MEMO_BYTES) -----------------------
+SMALL_RAIL = {"net": "VDD", "ref_net": "GND", "voltage": 1.0, "source": {"ref": "U5"},
+              "sinks": [{"ref": "U1", "current_a": 1.0}], "port": {"ref": "U1"}}
+
+
+def _small_plane_pair():
+    """30 x 20 mm plane pair, 0.2 mm apart: a 3 x 3-pin load U1, two 0402 decaps, a VRM U5 (4 ports), a via in every
+    pad (test_plane_run's board)."""
+    from cases import plane_pair_board
+
+    mm = 1e-3
+
+    def decap(ref, x, y):
+        return {"ref": ref, "kind": "decap", "at": (x * mm, y * mm), "pkg": "Capacitor_SMD:C_0402_1005Metric",
+                "value": "100n", "pins": [(-0.5 * mm, 0.0, "VDD", True), (0.5 * mm, 0.0, "GND", True)]}
+    load = {"ref": "U1", "kind": "load", "at": (15 * mm, 10 * mm), "pkg": "BGA",
+            "pins": [((i - 1) * mm, (j - 1) * mm, "VDD" if (i + j) % 2 == 0 else "GND", True)
+                     for i in range(3) for j in range(3)]}
+    vrm = {"ref": "U5", "kind": "vrm", "at": (26 * mm, 5 * mm), "pkg": "QFN",
+           "pins": [(-mm, -0.5 * mm, "VDD", True), (-mm, 0.5 * mm, "VDD", True), (mm, -0.5 * mm, "GND", True),
+                    (mm, 0.5 * mm, "GND", True)]}
+    return plane_pair_board(a=30 * mm, b=20 * mm, d=0.2e-3, parts=[load, decap("C1", 19, 10), decap("C2", 8, 15), vrm])
+
+
+def _direct_swept_job(srv, monkeypatch, entries):
+    """(job_id, PdnResult, curve, held) of a PDN job on _small_plane_pair swept with direct solves (its modal model
+    reported not passive, so its curve is grid_only) on a 33-point grid and its peaks, with the Z_board memo limited
+    to `entries` 4 x 4 matrices (ZB_MEMO_BYTES): past them nothing evaluated is kept. held: where the curve has
+    Z_board on the run's frequencies."""
+    import dataclasses
+
+    from emsolver import pipeline
+    from emsolver.pdn.plane import run as pr
+
+    real_build, real_run = pr.build_modal, pipeline.run_pdn_plane
+    monkeypatch.setattr(pr, "build_modal", lambda sys, f_top, tol, *, dl: dataclasses.replace(
+        real_build(sys, f_top, tol, dl=dl), ok=False))
+    monkeypatch.setattr(pipeline, "run_pdn_plane", lambda *a, **kw: real_run(*a, f=np.logspace(5, 9, 33), **kw))
+    monkeypatch.setattr(pr, "ZB_MEMO_BYTES", entries * 4 * 4 * 16)
+    pr.clear_cache()  # a new cache entry: its memo fills from empty
+    srv.boards["small"] = _small_plane_pair()
+    job = srv.m_pdn_start({"board_id": "small", "rail": SMALL_RAIL})["job_id"]
+    srv.m_pdn_result({"job_id": job})
+    r = _kept_result(srv, job)
+    curve = pr.curve_for(r, "U1")
+    assert r.quality.modes == 0 and curve is not None and curve.grid_only
+    return job, r, curve, curve.at_hand(r.f)
+
+
+@pytest.fixture
+def cold_plane_cache():
+    from emsolver.pdn.plane import run as pr
+
+    yield
+    pr.clear_cache()  # no entry built with a patched memo limit outlives the test
+
+
+def test_partly_held_direct_sweep_touchstone_refused_effectiveness_said(monkeypatch, tmp_path, cold_plane_cache):
+    """Past the memo's limit a direct sweep keeps Z_board at only some of its frequencies: pdn.touchstone writes no
+    file on a subset of them, and says so; pdn.effectiveness gives its rows at the nearest frequency it holds and the
+    note says which and how far it is from the one asked for."""
+    from emsolver.pdn.plane.network import effectiveness, z_elements
+
+    with InProc() as srv:
+        job, r, curve, held = _direct_swept_job(srv, monkeypatch, 300)
+        n, m = int(held.sum()), len(r.f)
+        m1 = r.markers["M1"][0]
+        assert 0 < n < m and curve.at_hand(np.array([1e6, m1])).all()  # this case: 1 MHz and M1 held, not all
+        e = _rpc_error(srv.m_pdn_touchstone, {"job_id": job, "path": str(tmp_path / "t")})
+        assert e.code == -32602 and "swept with direct solves" in e.message
+        assert f"only {n} of its {m} frequencies are held" in e.message and "run again" not in e.message
+        assert not list(tmp_path.iterdir())
+        # the frequency asked for: the one not held farthest from any that is
+        have = r.f[held]
+        gap = [np.min(np.abs(np.log(have / x))) for x in r.f[~held]]
+        ask = float(r.f[~held][int(np.argmax(gap))])
+        got = srv.m_pdn_effectiveness({"job_id": job, "f_hz": ask})
+        f_at = float(have[np.argmin(np.abs(np.log(have / ask)))])
+        off = f_at / ask - 1
+        assert got["f_hz"] == f_at != ask
+        assert f"{f_at:.6g} Hz, the nearest of them to the {ask:.6g} Hz asked for" in got["note"]
+        assert f"{abs(off) * 100:.2g} % {'above' if off > 0 else 'below'} it" in got["note"]
+        assert f"{n} of its {m}" in got["note"]
+        f3 = np.unique([1e6, f_at, m1])
+        want = effectiveness(curve.zb(f3, 1.0), z_elements(f3, curve.ports, curve.decaps, curve.vrm), f3, curve.load,
+                             curve.ports, f_at, m1)
+        for a, w in zip(got["effectiveness"], want, strict=True):
+            assert a == pytest.approx(w, rel=1e-12)
+
+
+def test_direct_sweep_without_1mhz_or_m1_refuses_effectiveness_and_touchstone(monkeypatch, tmp_path,
+                                                                                cold_plane_cache):
+    """A memo so small that neither 1 MHz (l_eff_h) nor M1 (dz_removed_ohm), nor f_max, is held: the job still has
+    its curve (checked at the run's frequencies it holds), pdn.effectiveness and pdn.touchstone refuse, saying why,
+    and do not advise a run again (it would hold the same frequencies)."""
+    with InProc() as srv:
+        job, r, curve, held = _direct_swept_job(srv, monkeypatch, 40)
+        n, m = int(held.sum()), len(r.f)
+        m1 = r.markers["M1"][0]
+        assert 0 < n < m and not curve.at_hand(np.array([1e6, m1, r.f_max])).any()  # this case
+        for ask in (float(r.f[held][0]), 20e6):
+            e = _rpc_error(srv.m_pdn_effectiveness, {"job_id": job, "f_hz": ask})
+            assert e.code == -32602 and f"only {n} of its {m} frequencies are held" in e.message
+            assert "1 MHz" in e.message and "M1" in e.message and "run again" not in e.message
+        e = _rpc_error(srv.m_pdn_touchstone, {"job_id": job, "path": str(tmp_path / "t")})
+        assert e.code == -32602 and f"only {n} of its {m} frequencies are held" in e.message
+    assert not list(tmp_path.iterdir())

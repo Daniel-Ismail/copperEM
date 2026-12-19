@@ -43,6 +43,7 @@ from .stackup_compare import compare_stackup
 from .notes import UNVALIDATED, Note, concerns, note_dict, severity_of
 from .pdn.decap_detect import mount_dicts
 from .pdn.mounting import mount_l_validated
+from .pdn.plane import run as plane_run
 from .pdn.plane.network import F_LEFF, effectiveness, z_elements
 from .pdn.plane.run import curve_for
 from .pdn.plane.threads import capped
@@ -149,10 +150,13 @@ def _rings_mm(geoms: dict[str, Any], decimals: int | None = None) -> dict[str, l
 @dataclass
 class _PdnJob:
     """A finished PDN run (pdn.start's job, pdn.run, report.export): the engine's result, the rail it was solved for,
-    and its wire form (pdn.result's result)."""
+    its wire form (pdn.result's result), and the board and rail settings it was solved on (report.export checks a
+    pdn_job_id against them, as a dc_job_id)."""
     result: PdnResult
     spec: RailSpec
     wire: dict
+    board_id: str
+    settings: dict  # spec.settings()
 
 
 class _ReturnAborted(Exception):
@@ -560,16 +564,16 @@ class Server(Endpoint):
                           "connected": v.connected} for v in comb.vias],
                 "findings": findings}
 
-    def _pdn_job(self, b: Board, spec: RailSpec, progress=None) -> _PdnJob:
+    def _pdn_job(self, board_id: str, b: Board, spec: RailSpec, progress=None) -> _PdnJob:
         """The rail's PDN run on its plane_model (pipeline.run_pdn_rail: "2d" the plane model, "cavity" the legacy
-        one), its findings and its wire form: what pdn.start's job, pdn.run and report.export compute. progress: the
-        plane model's phase reports."""
+        one), its findings and its wire form: what pdn.start's job, pdn.run and report.export without a pdn_job_id
+        compute. progress: the plane model's phase reports."""
         r = run_pdn_rail(b, spec, progress)
         try:
             findings, notes = [_with_items(b, f) for f in pdn_findings(spec, r)], []
         except Exception as e:  # keep the completed sweep
             findings, notes = [], [_findings_unavailable(e)]
-        return _PdnJob(r, spec, _pdn_wire(b, spec, r, findings, notes))
+        return _PdnJob(r, spec, _pdn_wire(b, spec, r, findings, notes), board_id, spec.settings())
 
     def m_pdn_start(self, params: dict) -> dict:
         b = self.board(params)
@@ -579,7 +583,7 @@ class Server(Endpoint):
         def progress(p: dict) -> None:
             self.notify("pdn.progress", {"job_id": job_id, "phase": p["phase"], "step": p["step"], "steps": p["steps"]})
 
-        fut = self.job_pool.submit(self._pdn_job, b, spec, progress)
+        fut = self.job_pool.submit(self._pdn_job, params["board_id"], b, spec, progress)
         with self.jobs_lock:
             self.pdn_jobs[job_id] = fut
         fut.add_done_callback(lambda _: self._pdn_used(job_id))  # after registering: may run right here
@@ -596,10 +600,8 @@ class Server(Endpoint):
                 del self.pdn_jobs[j]
                 self.pdn_gone.add(j)
 
-    def _pdn_kept(self, params: dict) -> tuple[str, _PdnJob]:
-        """(job_id, job) of a kept PDN job, waited for and marked used: 1004 if it was evicted, -32602 if unknown; a job
-        that failed raises its error."""
-        job_id = _need(params, "job_id")
+    def _pdn_future(self, job_id: str) -> Future:
+        """The future of a kept PDN job: 1004 if it was evicted, -32602 if unknown."""
         with self.jobs_lock:
             fut = self.pdn_jobs.get(job_id)
             gone = fut is None and job_id in self.pdn_gone
@@ -607,7 +609,13 @@ class Server(Endpoint):
             raise RpcError(RESULT_GONE, f"job {job_id!r}: result no longer available; run again")
         if fut is None:
             raise RpcError(INVALID_PARAMS, f"unknown job_id {job_id!r}")
-        job: _PdnJob = fut.result()
+        return fut
+
+    def _pdn_kept(self, params: dict) -> tuple[str, _PdnJob]:
+        """(job_id, job) of the kept PDN job params["job_id"], waited for and marked used: 1004 if it was evicted,
+        -32602 if unknown; a job that failed raises its error."""
+        job_id = _need(params, "job_id")
+        job: _PdnJob = self._pdn_future(job_id).result()
         self._pdn_used(job_id)
         return job_id, job
 
@@ -618,7 +626,7 @@ class Server(Endpoint):
         """pdn.start + pdn.result in one call (the same run and result), its job not kept: it evicts no kept job."""
         b = self.board(params)
         spec = self.spec(b, params)
-        return self._pdn_job(b, spec).wire
+        return self._pdn_job(params["board_id"], b, spec).wire
 
     def _plane_curve(self, job_id: str, job: _PdnJob):
         """The plane-model curve of a kept job (pdn.plane.run.curve_for: Z_board at its ports from the cache, no plane
@@ -634,7 +642,9 @@ class Server(Endpoint):
 
     def m_pdn_effectiveness(self, params: dict) -> dict:
         """The job's decap effectiveness rows with the share at another cursor frequency f_hz: Z_board from the run's
-        cached plane model, no plane solve; on a run swept with direct solves, at the nearest frequency of its sweep."""
+        cached plane model, no plane solve. On a run swept with direct solves Z_board is at hand only where the run
+        evaluated and kept it: the rows are at the nearest such frequency (the note says which and how far it is), and
+        without Z_board at 1 MHz or M1 (past the memo's limit, _held) there are none (-32602, saying why)."""
         f = _need(params, "f_hz", (int, float))
         if isinstance(f, bool) or not (math.isfinite(f) and f > 0):
             raise RpcError(INVALID_PARAMS, "parameter 'f_hz' must be a frequency > 0")
@@ -644,26 +654,38 @@ class Server(Endpoint):
             raise RpcError(INVALID_PARAMS, f"parameter 'f_hz' must lie within the run's sweep, {r.f[0]:g} to "
                                            f"{r.f[-1]:g} Hz")
         curve = self._plane_curve(job_id, job)
+        held = curve.at_hand(r.f)
         f_at, note = float(f), None
-        if not curve.at_hand(np.array([f_at]))[0]:  # grid_only: Z_board only where the sweep evaluated it
-            grid = r.f[curve.at_hand(r.f)]
+        if not curve.at_hand(np.array([f_at]))[0]:  # grid_only: Z_board only where the sweep evaluated and kept it
+            grid = r.f[held]
             f_at = float(grid[np.argmin(np.abs(np.log(grid / f_at)))])
-            note = (f"the run's plane model was swept with direct solves: the rows are at {f_at:.6g} Hz, the nearest "
-                    f"frequency of its sweep to {float(f):.6g} Hz (no plane solve)")
+            off = f_at / float(f) - 1
+            kept = "" if held.all() else f" and kept ({int(held.sum())} of its {len(r.f)}: {_memo_limit()})"
+            note = (f"the run's plane model was swept with direct solves, which give Z_board only at the frequencies "
+                    f"the run evaluated{kept}: the rows are at {f_at:.6g} Hz, the nearest of them to the "
+                    f"{float(f):.6g} Hz asked for ({abs(off) * 100:.2g} % {'above' if off > 0 else 'below'} it; no "
+                    "plane solve)")
         m1 = r.markers["M1"][0] if r.markers["M1"] else None
+        need = [(F_LEFF, f"{F_LEFF / 1e6:g} MHz (l_eff_h)")]
+        if m1 is not None:
+            need.append((m1, f"M1, {m1:.6g} Hz (dz_removed_ohm)"))
+        missing = [name for x, name in need if not curve.at_hand(np.array([x]))[0]]
+        if missing:
+            raise RpcError(INVALID_PARAMS, f"job {job_id!r}: its Z_board was swept with direct solves and "
+                                           f"{_held(r, held)}, not at {' or '.join(missing)}, where the rows need it: "
+                                           "that would be a plane solve. Running it again does not help: it keeps the "
+                                           "same frequencies")
         f3 = np.unique([F_LEFF, f_at, *([m1] if m1 is not None else [])])
-        try:
-            with capped():
-                zb = curve.zb(f3, 1.0)
-        except LookupError as e:
-            raise RpcError(RESULT_GONE, f"job {job_id!r}: {e}; run again") from None
+        with capped():
+            zb = curve.zb(f3, 1.0)
         rows = effectiveness(zb, z_elements(f3, curve.ports, curve.decaps, curve.vrm), f3, curve.load, curve.ports,
                              f_at, m1)
         return {"f_hz": f_at, "effectiveness": rows, "note": note}
 
     def m_pdn_touchstone(self, params: dict) -> dict:
         """Writes the job's port matrix Z_board on the run's frequencies as a Touchstone file `.s<P>p`, its ports in
-        Z_board's order (pdn.result's ports)."""
+        Z_board's order (pdn.result's ports). A run swept with direct solves whose Z_board is held at only some of its
+        frequencies (past the memo's limit, _held) gets no file: -32602, saying so."""
         path = _need(params, "path")
         if not path:
             raise RpcError(INVALID_PARAMS, "parameter 'path' must name a file")
@@ -672,12 +694,14 @@ class Server(Endpoint):
         r, ports = job.result, job.wire["ports"]
         if [p.name for p in curve.ports] != [p["name"] for p in ports]:  # the matrix and the records: one order
             raise RpcError(INTERNAL, f"job {job_id!r}: its port matrix and its ports disagree")
-        f = r.f[curve.at_hand(r.f)]
-        try:
-            with capped():
-                zb = curve.zb(f, 1.0)
-        except LookupError as e:
-            raise RpcError(RESULT_GONE, f"job {job_id!r}: {e}; run again") from None
+        held = curve.at_hand(r.f)
+        if not held.all():
+            raise RpcError(INVALID_PARAMS, f"job {job_id!r}: its Z_board was swept with direct solves and "
+                                           f"{_held(r, held)}: the others would be plane solves, so no Touchstone file "
+                                           "is written. Running it again does not help: it keeps the same frequencies")
+        f = r.f
+        with capped():
+            zb = curve.zb(f, 1.0)
         out = _touchstone_path(path, len(ports))
         tmp = out.with_name(out.name[:-len(out.suffix)] + ".tmp" + out.suffix)  # write_touchstone wants the .s<P>p
         try:
@@ -693,12 +717,31 @@ class Server(Endpoint):
                 pass  # e.g. the directory never existed; keep the original error
         return {"path": str(out), "ports": ports}
 
+    def _pdn_of_rail(self, job_id: str, board_id: str, settings: dict) -> _PdnJob:
+        """The kept PDN job `job_id` (report.export's pdn_job_id), waited for, checked to be of board_id and of a rail
+        with these settings as a dc_job_id is (-32602 naming the board or the keys that differ; 1004 if evicted), then
+        marked used."""
+        job: _PdnJob = self._pdn_future(job_id).result()
+        if job.board_id != board_id:
+            raise RpcError(INVALID_PARAMS, f"pdn_job_id {job_id!r} was solved on board {job.board_id!r}, "
+                                           f"not {board_id!r}")
+        diff = sorted(k for k in settings if settings[k] != job.settings.get(k))
+        if diff:
+            raise RpcError(INVALID_PARAMS, f"pdn_job_id {job_id!r} was solved for a different rail: "
+                                           f"{', '.join(diff)} differ; pass the rail that produced the job")
+        self._pdn_used(job_id)
+        return job
+
     def m_report_export(self, params: dict) -> dict:
-        """Write the sign-off report of the rail: its kept DC result (1004 if evicted) and a fresh PDN run."""
+        """Write the sign-off report of the rail: its kept DC result (1004 if evicted) and its kept PDN job's result
+        (pdn_job_id; spec §5.7), else, with no pdn_job_id, a PDN run as pdn.run's."""
         b = self.board(params)
         spec = self.spec(b, params)
         path = _need(params, "path")
         job_id = _need(params, "dc_job_id")
+        pdn_job_id = params.get("pdn_job_id")
+        if pdn_job_id is not None and not isinstance(pdn_job_id, str):
+            raise RpcError(INVALID_PARAMS, "parameter 'pdn_job_id' has the wrong type")
         fut, (job_board, job_settings) = self._kept_job(job_id)
         mine = spec.settings()
         if job_board != params["board_id"]:
@@ -710,7 +753,10 @@ class Server(Endpoint):
         job: _DcJob = fut.result()
         dc, ret = job.dc, {"ret": job.ret, "return_error": job.return_error}
         self._used(job_id)
-        pdn = self._pdn_job(b, spec).result  # as pdn.run solves it (the rail's plane_model), not kept as a job
+        if pdn_job_id is None:
+            pdn = self._pdn_job(params["board_id"], b, spec).result  # as pdn.run solves it, not kept as a job
+        else:
+            pdn = self._pdn_of_rail(pdn_job_id, params["board_id"], mine).result
         name = params.get("project_name")
         name = name if isinstance(name, str) and name else Path(b.source_path).stem
         overrides = params.get("overrides") or {}
@@ -827,6 +873,17 @@ def _pdn_wire(b: Board, spec: RailSpec, r: PdnResult, findings: list[dict], note
             "other_loads": {k: np.asarray(v).tolist() for k, v in r.other_loads.items()},
             "plane_validated": None if r.validated is None else list(r.validated),
             "fullwave": None}
+
+
+def _memo_limit() -> str:
+    return f"the engine keeps at most {plane_run.ZB_MEMO_BYTES / 2**20:g} MB of Z_board per mesh"
+
+
+def _held(r: PdnResult, held: np.ndarray) -> str:
+    """How many of the run's frequencies the curve of a run swept with direct solves holds Z_board at (held: its
+    at_hand on r.f), and why not all: run_pdn_plane keeps at most ZB_MEMO_BYTES of Z_board per mesh, and a finished
+    run's curve evaluates none (that would be a plane solve), so a run again holds the same ones."""
+    return f"only {int(held.sum())} of its {len(r.f)} frequencies are held ({_memo_limit()})"
 
 
 def _touchstone_path(path: str, ports: int) -> Path:

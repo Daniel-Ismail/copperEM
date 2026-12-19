@@ -27,10 +27,11 @@ from emsolver.pdn.decap_detect import (
     decaps_with_mounting,
     mount_dicts,
 )
+from emsolver.pdn.plane.run import GUARD_TOL
 from emsolver.pdn.run import find_plane
 from emsolver.pipeline import apply_decap_overrides
 from emsolver.project import load_project
-from golden import RECAPTURE, assert_same_numbers, write_golden
+from golden import RECAPTURE, Tol, assert_same_numbers, write_golden
 
 ROOT = Path(__file__).resolve().parents[2]
 DEMO_B = load_kicad_pcb(ROOT / "examples" / "demo" / "demo.kicad_pcb")
@@ -130,7 +131,21 @@ def test_m1_is_the_worst_point_of_the_first_band_over_target():
 # ---- split ESL: body + computed mounting L (spec 6.4; switch computed_mount_l) ---------------------------------
 PDN_GOLDEN = ROOT / "engine" / "tests" / "data" / "demo_pdn_switch_off.golden.json"  # the legacy model's
 PDN_2D_GOLDEN = ROOT / "engine" / "tests" / "data" / "demo_pdn_2d.golden.json"  # the plane model's (plan Task 15)
-DEMO_P = load_project(ROOT / "examples" / "demo" / "demo.project.toml")
+# How the 2D golden compares, per field (golden.Tol; a field not named here is closed form: 1e-9 as every golden).
+# Closed form, 1e-9: f, f_max, z_target, legacy_z, decaps, z_elem, mounts, ports, effectiveness.dist_mm, quality.h_mm
+# and h2_mm. The plane model's numbers come from a modal sweep (ARPACK, seeded) and dense solves whose last digits
+# follow the BLAS/LAPACK build and its thread count: probed against this golden, 4 BLAS threads moved dz_removed_ohm
+# by 1.1e-7 relative and the rest by at most 1e-10, other ARPACK start vectors moved them by 1e-10 or less. So 1e-6
+# relative, a thousand times what was seen and far below a change of the physics; dz_removed_ohm, a difference of two
+# |Z| at M1 (its error follows |Z|, not itself), with a floor of 1e-6 of its field's largest value. markers are [f,
+# |Z|] records: f and |Z| each have their own floor. The run's diagnostics are bounded or compared loosely: guard_err
+# within the guard's tolerance (GUARD_TOL), delta and peak_shift to 1 %. Ints, bools and strings exactly.
+PLANE_NUM = Tol(rtol=1e-6)
+PDN_2D_TOL = {"z": PLANE_NUM, "z_lo": PLANE_NUM, "z_hi": PLANE_NUM, "share": PLANE_NUM, "other_loads": PLANE_NUM,
+              "effectiveness": PLANE_NUM, "dist_mm": Tol(), "dz_removed_ohm": Tol(rtol=1e-6, floor=1e-6),
+              "markers": Tol(rtol=1e-6, record=True), "f_hz": PLANE_NUM,  # findings: a marker's frequency
+              "guard_err": Tol(at_most=GUARD_TOL), "delta": Tol(rtol=1e-2), "peak_shift": Tol(rtol=1e-2)}
+DEMO_P =load_project(ROOT / "examples" / "demo" / "demo.project.toml")
 NET = "+0V85_CORE"
 
 
@@ -181,8 +196,9 @@ def test_switch_off_pdn_bit_identical(variant):
 
 def test_pdn_run_2d_golden():
     """The demo rail as saved (plane_model absent: the plane model) via rpc pdn.run, against the golden recaptured on
-    the plane model (plan Task 15; before/after in docs/superpowers/plans/2026-12-18-pdn-plane-solver-goldens.md).
-    quality.solve_s, a wall time, is left out. EMSOLVER_RECAPTURE_GOLDENS=1 writes it again (golden.RECAPTURE)."""
+    the plane model (plan Task 15; before/after in docs/superpowers/plans/2026-12-18-pdn-plane-solver-goldens.md),
+    each field to its own tolerance (PDN_2D_TOL). quality.solve_s, a wall time, is left out.
+    EMSOLVER_RECAPTURE_GOLDENS=1 writes it again (golden.RECAPTURE)."""
     s = rpc.Server(io.StringIO())
     try:
         p = s.m_project_open({"path": str(ROOT / "examples" / "demo" / "demo.project.toml")})
@@ -201,8 +217,73 @@ def test_pdn_run_2d_golden():
                      "quality.solve_s (a wall time) left out")
     golden = json.loads(PDN_2D_GOLDEN.read_text())
     assert set(golden) == set(r) | {"_source"}
-    for k in r:
-        assert_same_numbers(r[k], golden[k], k)
+    assert_same_numbers(r, {k: v for k, v in golden.items() if k != "_source"}, tol=PDN_2D_TOL)
+
+
+def _scaled(x, s):
+    """x with every float in it times s."""
+    if isinstance(x, dict):
+        return {k: _scaled(v, s) for k, v in x.items()}
+    if isinstance(x, list):
+        return [_scaled(v, s) for v in x]
+    return x * s if isinstance(x, float) else x
+
+
+def _changed(golden: dict, where: tuple, rel: float) -> dict:
+    """A copy of golden with the field (or the value) at `where` scaled by 1 + rel."""
+    got = json.loads(json.dumps(golden))
+    *outer, last = where
+    box = got
+    for k in outer:
+        box = box[k]
+    box[last] = _scaled(box[last], 1 + rel)
+    assert got != golden  # it holds floats: it moved
+    return got
+
+
+@pytest.mark.parametrize("where,rel,passes", [
+    # the plane model's numbers: another BLAS/ARPACK build's last digits pass, a change of the physics does not
+    (("z",), 1e-7, True), (("z",), 1e-4, False), (("z_hi",), -1e-7, True), (("z_lo",), 1e-4, False),
+    (("share",), 1e-7, True), (("share",), 1e-4, False), (("effectiveness", 0, "share"), 1e-7, True),
+    (("effectiveness", 1, "l_eff_h"), 1e-7, True), (("effectiveness", 3, "dz_removed_ohm"), 1e-7, True),
+    (("effectiveness", 0, "l_eff_h"), 1e-4, False), (("effectiveness", 2, "share"), 1e-4, False),
+    (("effectiveness", 2, "dz_removed_ohm"), 1e-6, True), (("effectiveness", 2, "dz_removed_ohm"), 1e-3, False),
+    (("markers",), 1e-7, True), (("markers", "M3", 0), 1e-4, False),
+    (("markers", "M3", 1), 1e-4, False),  # M3's |Z| by its own floor, not by M3's frequency (1e-6 of it: 711 Ω)
+    (("findings", 0, "f_hz"), 1e-7, True),
+    # closed form: 1e-9, as every golden
+    (("legacy_z",), 1e-7, False), (("f",), 1e-7, False), (("z_elem",), 1e-7, False), (("decaps",), 1e-7, False),
+    (("mounts",), 1e-7, False), (("ports", 3, "at_mm"), 1e-7, False), (("effectiveness", 0, "dist_mm"), 1e-7, False),
+    (("quality", "h_mm"), 1e-7, False),
+    # the run's diagnostics: delta and peak_shift to 1 %, guard_err only bounded (below)
+    (("quality", "delta"), 1e-3, True), (("quality", "delta"), 0.05, False), (("quality", "peak_shift"), 1e-3, True),
+    (("quality", "peak_shift"), 0.05, False), (("quality", "guard_err"), 100.0, True),
+])
+def test_2d_golden_tolerances(where, rel, passes):
+    """PDN_2D_TOL on the 2D golden itself, one field (or one value of it) scaled by 1 + rel."""
+    want = json.loads(PDN_2D_GOLDEN.read_text())
+    del want["_source"]
+    got = _changed(want, where, rel)
+    if passes:
+        assert_same_numbers(got, want, tol=PDN_2D_TOL)
+    else:
+        with pytest.raises(AssertionError):
+            assert_same_numbers(got, want, tol=PDN_2D_TOL)
+
+
+@pytest.mark.parametrize("value,passes", [(0.0, True), (GUARD_TOL, True), (GUARD_TOL * 1.001, False),
+                                          (float("nan"), False), (None, False)])
+def test_2d_golden_guard_err_is_bounded(value, passes):
+    """quality.guard_err is the guard's own measure: within GUARD_TOL whatever the golden holds."""
+    want = json.loads(PDN_2D_GOLDEN.read_text())
+    del want["_source"]
+    got = json.loads(json.dumps(want))
+    got["quality"]["guard_err"] = value
+    if passes:
+        assert_same_numbers(got, want, tol=PDN_2D_TOL)
+    else:
+        with pytest.raises(AssertionError):
+            assert_same_numbers(got, want, tol=PDN_2D_TOL)
 
 
 def test_switch_off_leaves_decaps_untouched():

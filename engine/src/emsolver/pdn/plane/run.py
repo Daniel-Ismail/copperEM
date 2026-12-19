@@ -908,10 +908,11 @@ def curve_for(result: PdnResult, port_ref: str) -> _Curve | None:
     ports at any frequency (_Curve.zb, the field model at new frequencies: no plane solve), with the result's
     elements (result.decaps, result.vrm) and load (port_ref, its sign-off port). On a mesh swept with direct solves
     (its field model None: the guard's last remedy, or a modal model that is not passive) a new frequency would be a
-    plane solve, so the curve is grid_only: Z_board only at the frequencies the run evaluated (_Curve.at_hand). None
-    when the result is not the plane model's, when the entry is no longer cached, or when the entry's mesh no longer
-    gives the result's own Z_in at f_max (else the sweep's top) and M1 (to CURVE_RTOL: another run on the entry has
-    since changed its field model; on a grid_only curve those of them it holds, none held: None).
+    plane solve, so the curve is grid_only: Z_board only at the frequencies the run evaluated and kept
+    (_Curve.at_hand; past ZB_MEMO_BYTES some are not kept). None when the result is not the plane model's, when the
+    entry is no longer cached, or when the entry's mesh no longer gives the result's own Z_in at f_max (else the
+    sweep's top) and M1 (to CURVE_RTOL: another run on the entry has since changed its field model; on a grid_only
+    curve those of them it holds, else the lowest and highest frequency of the run it holds; none held: None).
 
     The curve works on a copy of the sign-off mesh's record (its Z_board memo copied, taken under the entry's lock):
     a later run's remedy cannot change what it evaluates, and what it evaluates is not kept in the cache."""
@@ -938,6 +939,9 @@ def curve_for(result: PdnResult, port_ref: str) -> _Curve | None:
         idx += np.flatnonzero(result.f == m1[0]).tolist()
     idx = np.unique(idx)
     idx = idx[curve.at_hand(result.f[idx])]
+    if not len(idx):  # grid_only past its memo's limit: the run's frequencies it does hold
+        held = np.flatnonzero(curve.at_hand(result.f))
+        idx = np.unique(held[[0, -1]]) if len(held) else held
     if not len(idx):
         return None
     at, want = result.f[idx], result.z_complex[idx]
