@@ -5,11 +5,15 @@ import type { Marker } from './types'
 export const TOP_VIAS = 10
 const LABEL_MAX = 200 // docs/rpc.md: `label` is at most 200 characters
 
-/** The `n` vias with the largest |current| that KiCad knows (non-empty uuid) and that carry current (not marked unconnected). */
+/** The `n` vias with the largest |current| that KiCad knows (non-empty uuid) and that carry current (not marked unconnected).
+ * The engine reports one entry per barrel segment (a through via spans several plane pairs), so a KiCad via is listed once,
+ * by its segment with the most current. */
 export function topVias(vias: readonly DcVia[], n = TOP_VIAS): DcVia[] {
+  const seen = new Set<string>()
   return vias
     .filter(v => v.uuid !== '' && v.connected !== false && Number.isFinite(v.current_a))
     .sort((a, b) => Math.abs(b.current_a) - Math.abs(a.current_a))
+    .filter(v => !seen.has(v.uuid) && seen.add(v.uuid) !== undefined)
     .slice(0, n)
 }
 

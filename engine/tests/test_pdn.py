@@ -72,6 +72,14 @@ def test_value_parsing():
     assert parse_value("DNP") is None
 
 
+def test_value_parsing_of_library_style_values():
+    """Libraries that name the part in its value, as C_<value>_<package> (Antmicro's, the Kria K26 devboard's)."""
+    vals = [parse_value(s) for s in ["C_100n_0402", "C_47u_0805", "C_4u7_0402", "C_10n_0402", "C_470n_0402", "C_1u", "C_10u_25V_0603"]]
+    assert vals == pytest.approx([100e-9, 47e-6, 4.7e-6, 10e-9, 470e-9, 1e-6, 10e-6])
+    for s in ["C_0402", "C_", "R_10k_0402", "L_2u2_6.1A_XEL4030", "C_DNP_0402"]:
+        assert parse_value(s) is None, s
+
+
 def test_detect_decaps_groups_demo():
     groups = {d.name: d for d in detect_decaps(DEMO_B, "+0V85_CORE")}
     assert set(groups) == {"C30 group 100nF 0201", "C10 group 22uF 0603"}

@@ -1,0 +1,48 @@
+# EM Solver project file (version 1). Paths are relative to this file.
+# Antmicro's open-source Kria K26 devboard (Apache-2.0, see NOTICE.md): a real 8-layer KiCad 7 board.
+# Run `python examples/kria-k26/unpack.py` once first: the board is stored compressed.
+#
+# Load currents are engineering estimates for a test design, not measured values (see README.md).
+# Each rail's source is the 0R link between its DC/DC output net and the rail (R161, R162, R156). The GND return
+# budget (gnd_in_budget) stays off: a 0R link has no GND pad, so the engine cannot place the return's source.
+version = 1
+board = "kria-k26-devboard.kicad_pcb"
+
+[[rail]]
+net = "SOM_5V0"
+ref_net = "GND"
+voltage = 5.0           # V, the K26 SOM's 5 V input
+ripple_pct = 2.0
+budget_pct = 2.0
+load_step_a = 1.5
+fmax_hz = 50e6
+temp_c = 45.0
+computed_mount_l = true  # each decap's mounting loop L from its pads and vias
+source = { ref = "R161" }
+sinks = [ { ref = "J_SOM240_1", current_a = 3.0 } ]   # SOM connector: ~15 W SOM at 5 V
+
+[[rail]]
+net = "PS_3V3"
+ref_net = "GND"
+voltage = 3.3
+ripple_pct = 3.0
+budget_pct = 3.0
+load_step_a = 0.6
+fmax_hz = 100e6
+temp_c = 45.0
+computed_mount_l = true  # each decap's mounting loop L from its pads and vias
+source = { ref = "R162" }
+sinks = [ { ref = "U17", current_a = 0.3 }, { ref = "J12", current_a = 1.0 } ]   # USB7016 hub, M.2 key E radio
+
+[[rail]]
+net = "PS_1V2"
+ref_net = "GND"
+voltage = 1.2
+ripple_pct = 3.0
+budget_pct = 3.0
+load_step_a = 0.3
+fmax_hz = 100e6
+temp_c = 45.0
+computed_mount_l = true  # each decap's mounting loop L from its pads and vias
+source = { ref = "R156" }
+sinks = [ { ref = "U17", current_a = 0.5 } ]   # USB7016 hub core
