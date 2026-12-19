@@ -1,9 +1,13 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useShallow } from 'zustand/react/shallow'
-import type { PdnResult } from '../engine/types'
+import { Tag } from '../board/overlays/Tag'
+import { pdnModel, type PdnResult } from '../engine/types'
 import { useApp, useAppStore } from '../store/context'
 import { MARGIN, fmtEng, logScale, logTicks, nearestIndex, yRange } from './axes'
+import { BANK, LEGACY, SIGNOFF, mainLabel } from './curves'
+import { FULLWAVE, drawFullwave, fullwaveRange, useFullwaveCurve, type FullwaveCurve } from './fullwave'
 import { curvePoints, legendCorner, lineLabelBoxes, markerLabelBoxes, plotFrame, type Corner } from './placement'
+import { useShownPort } from './port'
 
 /** Muted, distinct colours of the per-bank curves and the matching swatches of the decap table (mockup bank colours). */
 const BANK_COLOURS = ['#FFB86B', '#6BE3D2', '#C9A7FF', '#FF9ECF', '#9AA2AD', '#8FBF7F', '#D9A441', '#7FB0E8']
@@ -21,8 +25,19 @@ export interface DrawArgs {
   cursor?: number
   /** Provenance suffix of the readout (`STALE`, `UNVALIDATED`). */
   tags: string[]
+  /**
+   * |Z| of another load port (`other_loads`), drawn in place of the sign-off port's. The tolerance band, the markers and
+   * the legacy and full-wave curves are the sign-off port's: they are left out.
+   */
+  port?: number[] | null
+  /** The full-wave curve of this result (plots/fullwave.ts), if any. */
+  fullwave?: FullwaveCurve | null
 }
 
+/** The legacy model's |Z| beside a plane-model result (A/B); none on a legacy result, whose own curve is that model's. */
+export function legacyCurve(r: PdnResult): number[] | null {
+  return pdnModel(r) === '2d' && r.legacy_z && r.legacy_z.length === r.f.length ? r.legacy_z : null
+}
 
 export function drawZPlot(ctx: CanvasRenderingContext2D, a: DrawArgs) {
   const { w, h, result: r } = a
@@ -32,8 +47,12 @@ export function drawZPlot(ctx: CanvasRenderingContext2D, a: DrawArgs) {
   ctx.fillStyle = '#0F1114'
   ctx.fillRect(0, 0, w, h)
   if (r.f.length < 2 || R <= L || B <= T) return
+  const signoff = !a.port || a.port.length !== r.f.length
+  const z = signoff ? r.z : a.port!
+  const legacy = signoff ? legacyCurve(r) : null
+  const fw = signoff ? a.fullwave ?? null : null
   const [x0, x1] = [r.f[0], r.f[r.f.length - 1]]
-  const [y0, y1] = yRange(r)
+  const [y0, y1] = yRange(r, fullwaveRange(a.fullwave))
   const sx = logScale(x0, x1, L, R), sy = logScale(y0, y1, B, T)
   const X = (f: number) => sx.toPx(f), Y = (z: number) => sy.toPx(z)
   const xt = logTicks(x0, x1), yt = logTicks(y0, y1)
@@ -60,19 +79,19 @@ export function drawZPlot(ctx: CanvasRenderingContext2D, a: DrawArgs) {
   const yT = Y(r.z_target)
   ctx.fillStyle = 'rgba(229,83,75,.16)'
   for (let i = 0; i < r.f.length; i++) {
-    if (!(r.z[i] > r.z_target) || r.f[i] > r.f_max) continue
+    if (!(z[i] > r.z_target) || r.f[i] > r.f_max) continue
     let j = i
-    while (j + 1 < r.f.length && r.z[j + 1] > r.z_target && r.f[j + 1] <= r.f_max) j++
+    while (j + 1 < r.f.length && z[j + 1] > r.z_target && r.f[j + 1] <= r.f_max) j++
     ctx.beginPath()
     ctx.moveTo(X(r.f[i]), yT)
-    for (let k = i; k <= j; k++) ctx.lineTo(X(r.f[k]), Y(r.z[k]))
+    for (let k = i; k <= j; k++) ctx.lineTo(X(r.f[k]), Y(z[k]))
     ctx.lineTo(X(r.f[j]), yT)
     ctx.closePath(); ctx.fill()
     i = j
   }
 
-  // tolerance band, only where z_lo and z_hi exist
-  if (a.showBand && r.z_lo.length === r.f.length && r.z_hi.length === r.f.length) {
+  // tolerance band (the sign-off port's), only where z_lo and z_hi exist
+  if (signoff && a.showBand && r.z_lo.length === r.f.length && r.z_hi.length === r.f.length) {
     ctx.fillStyle = 'rgba(108,182,255,.14)'
     ctx.beginPath()
     r.f.forEach((f, i) => (i ? ctx.lineTo(X(f), Y(r.z_hi[i])) : ctx.moveTo(X(f), Y(r.z_hi[i]))))
@@ -83,17 +102,29 @@ export function drawZPlot(ctx: CanvasRenderingContext2D, a: DrawArgs) {
   // per-bank curves
   if (a.showBanks) {
     const names = Object.keys(r.z_elem)
-    ctx.lineWidth = 1; ctx.globalAlpha = .5; ctx.setLineDash([4, 3])
+    ctx.lineWidth = BANK.width; ctx.globalAlpha = BANK.alpha; ctx.setLineDash([...BANK.dash])
     for (const n of names) {
-      const z = r.z_elem[n]
-      if (z.length !== r.f.length) continue
+      const ze = r.z_elem[n]
+      if (ze.length !== r.f.length) continue
       ctx.strokeStyle = bankColour(names, n)
       ctx.beginPath()
-      r.f.forEach((f, i) => (i ? ctx.lineTo(X(f), Y(z[i])) : ctx.moveTo(X(f), Y(z[i]))))
+      r.f.forEach((f, i) => (i ? ctx.lineTo(X(f), Y(ze[i])) : ctx.moveTo(X(f), Y(ze[i]))))
       ctx.stroke()
     }
     ctx.globalAlpha = 1; ctx.setLineDash([])
   }
+
+  // the legacy model's curve (A/B), dashed
+  if (legacy) {
+    ctx.strokeStyle = LEGACY.colour; ctx.lineWidth = LEGACY.width; ctx.globalAlpha = LEGACY.alpha; ctx.setLineDash([...LEGACY.dash])
+    ctx.beginPath()
+    r.f.forEach((f, i) => (i ? ctx.lineTo(X(f), Y(legacy[i])) : ctx.moveTo(X(f), Y(legacy[i]))))
+    ctx.stroke()
+    ctx.globalAlpha = 1; ctx.setLineDash([])
+  }
+
+  // the full-wave curve over its band [f_lo, top] (plots/fullwave.ts)
+  if (fw) drawFullwave(ctx, fw, X, Y, { L, R, T, B }, x0, x1)
 
   // Z target: solid up to f_max, dashed beyond; vertical f_max line
   const xm = Math.min(Math.max(X(r.f_max), L), R)
@@ -108,10 +139,10 @@ export function drawZPlot(ctx: CanvasRenderingContext2D, a: DrawArgs) {
     ctx.setLineDash([])
   }
 
-  // |Z|
-  ctx.strokeStyle = '#6CB6FF'; ctx.lineWidth = 2.2; ctx.lineJoin = 'round'
+  // |Z| at the port shown: the sign-off curve, solid
+  ctx.strokeStyle = SIGNOFF.colour; ctx.lineWidth = SIGNOFF.width; ctx.lineJoin = 'round'
   ctx.beginPath()
-  r.f.forEach((f, i) => (i ? ctx.lineTo(X(f), Y(r.z[i])) : ctx.moveTo(X(f), Y(r.z[i]))))
+  r.f.forEach((f, i) => (i ? ctx.lineTo(X(f), Y(z[i])) : ctx.moveTo(X(f), Y(z[i]))))
   ctx.stroke()
   ctx.restore()
 
@@ -121,9 +152,9 @@ export function drawZPlot(ctx: CanvasRenderingContext2D, a: DrawArgs) {
   ctx.fillText(`Z target ${fmtEng(r.z_target, 'Ω')}`, L + 6, yT - 5)
   if (xm < R) { ctx.fillStyle = '#8A929C'; ctx.textAlign = 'right'; ctx.fillText(`f_max ${fmtEng(r.f_max, 'Hz')}`, xm - 5, T + 12) }
 
-  // markers: a triangle on the curve and the id above
+  // markers (the sign-off port's): a triangle on the curve and the id above
   ctx.font = MONO; ctx.textAlign = 'center'
-  for (const [id, m] of Object.entries(r.markers)) {
+  for (const [id, m] of signoff ? Object.entries(r.markers) : []) {
     if (!m || m[0] < x0 || m[0] > x1) continue
     const x = X(m[0]), y = Y(m[1])
     ctx.fillStyle = '#EEF1F4'
@@ -144,12 +175,12 @@ export function drawZPlot(ctx: CanvasRenderingContext2D, a: DrawArgs) {
 
   // cursor
   if (a.cursor !== undefined && a.cursor >= 0 && a.cursor < r.f.length) {
-    const f = r.f[a.cursor], z = r.z[a.cursor], cx = X(f), cy = Y(z)
+    const f = r.f[a.cursor], zc = z[a.cursor], cx = X(f), cy = Y(zc)
     ctx.strokeStyle = 'rgba(255,255,255,.4)'; ctx.lineWidth = 1
     ctx.beginPath(); ctx.moveTo(Math.round(cx) + .5, T); ctx.lineTo(Math.round(cx) + .5, B); ctx.stroke()
     ctx.fillStyle = '#0F1114'; ctx.strokeStyle = '#FFFFFF'; ctx.lineWidth = 1.8
     ctx.beginPath(); ctx.arc(cx, cy, 4, 0, Math.PI * 2); ctx.fill(); ctx.stroke()
-    const text = `${fmtEng(f, 'Hz')}  ${fmtEng(z, 'Ω')}${a.tags.length ? `  ${a.tags.join(' ')}` : ''}`
+    const text = `${fmtEng(f, 'Hz')}  ${fmtEng(zc, 'Ω')}${a.tags.length ? `  ${a.tags.join(' ')}` : ''}`
     ctx.font = MONO
     const tw = ctx.measureText(text).width + 14, th = 20
     const bx = cx + 10 + tw > R ? cx - 10 - tw : cx + 10
@@ -161,12 +192,25 @@ export function drawZPlot(ctx: CanvasRenderingContext2D, a: DrawArgs) {
   }
 }
 
-const checkbox: React.CSSProperties = { display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', color: '#D4D8DE' }
+const checkbox: React.CSSProperties = { display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', color: '#D4D8DE', flex: '0 0 auto' }
 
-/** The Z(f) plot with its header strip (port, target, the two toggles). Hover and Left/Right drive `cursorF`. */
+/** Legend line pitch and vertical padding (px): the legend takes at most half the plot frame's height. */
+const LEGEND_ROW = 16
+const LEGEND_PAD = 12
+
+/** One legend line: its swatch, its name, and the STALE tag of a curve that is hidden because it is stale. */
+interface Entry { key: string; label: string; swatch: ReactNode; stale?: boolean }
+const line = (style: string, colour: string): ReactNode => <span style={{ flex: '0 0 12px', height: 0, borderTop: `2px ${style} ${colour}` }} />
+
+/**
+ * The Z(f) plot with its header strip (port selector, target, the two toggles, Export Touchstone…). Hover and
+ * Left/Right drive `cursorF`; the port selector drives `pdnPort`.
+ */
 export function ZPlot({ result, tags }: { result: PdnResult; tags: string[] }) {
   const store = useAppStore()
-  const { cursorF, portRef } = useApp(useShallow((s) => ({ cursorF: s.cursorF, portRef: s.project?.rails[s.activeRail]?.port?.ref })))
+  const { cursorF, canExport } = useApp(useShallow((s) => ({ cursorF: s.cursorF, canExport: !!s.pdn.jobId && s.running === null })))
+  const port = useShownPort(result)
+  const fullwave = useFullwaveCurve()
   const [showBand, setBand] = useState(true)
   const [showBanks, setBanks] = useState(true)
   const [size, setSize] = useState({ w: 0, h: 0 })
@@ -187,14 +231,15 @@ export function ZPlot({ result, tags }: { result: PdnResult; tags: string[] }) {
 
   const idx = cursorF === undefined ? undefined : nearestIndex(result.f, cursorF)
   const tagKey = tags.join('|')
+  const portZ = port.signoff ? null : port.z
   useEffect(() => {
     const c = canvas.current
     if (!c || size.w <= 0 || size.h <= 0) return
     const dpr = window.devicePixelRatio || 1
     c.width = Math.round(size.w * dpr); c.height = Math.round(size.h * dpr)
     const ctx = c.getContext('2d')
-    if (ctx) drawZPlot(ctx, { w: size.w, h: size.h, dpr, result, showBand, showBanks, cursor: idx, tags: tagKey ? tagKey.split('|') : [] })
-  }, [size, result, showBand, showBanks, idx, tagKey])
+    if (ctx) drawZPlot(ctx, { w: size.w, h: size.h, dpr, result, showBand, showBanks, cursor: idx, tags: tagKey ? tagKey.split('|') : [], port: portZ, fullwave })
+  }, [size, result, showBand, showBanks, idx, tagKey, portZ, fullwave])
 
   const setIndex = (i: number) => {
     const f = result.f[i]
@@ -215,21 +260,39 @@ export function ZPlot({ result, tags }: { result: PdnResult; tags: string[] }) {
     setIndex(Math.min(result.f.length - 1, Math.max(0, i)))
   }
 
+  // the legend: the curve shown, then the legacy and full-wave curves of the sign-off port, then the per-bank curves
   const names = Object.keys(result.z_elem)
-  const legendOn = showBanks && names.length > 0
-  const nameKey = names.join('\n')
+  const legacy = port.signoff ? legacyCurve(result) : null
+  const fw = port.signoff ? fullwave : null
+  const entries: Entry[] = [{ key: 'main', label: mainLabel(port.ref, pdnModel(result)), swatch: line('solid', SIGNOFF.colour) }]
+  if (legacy) entries.push({ key: 'legacy', label: LEGACY.label, swatch: line('dashed', LEGACY.colour) })
+  if (fw) {
+    entries.push({
+      key: 'fullwave', label: FULLWAVE.label, stale: fw.stale,
+      swatch: <span style={{ flex: '0 0 12px', height: 0, borderTop: `2px solid ${FULLWAVE.colour}`, boxShadow: `0 0 0 3px ${FULLWAVE.band}`, opacity: fw.stale ? .45 : 1 }} />,
+    })
+  }
+  if (showBanks) for (const n of names) entries.push({ key: `bank:${n}`, label: n, swatch: line('dashed', bankColour(names, n)) })
+  const legendOn = entries.length > 1
+  // at most half the plot's height: a short plot (a small window, banners above it) gets the legend in columns
+  const rows = Math.min(entries.length, Math.max(2, Math.floor(((size.h - MARGIN.t - MARGIN.b) / 2 - LEGEND_PAD) / LEGEND_ROW)))
+  const entryKey = `${rows}\n${entries.map((e) => `${e.label}${e.stale ? '!' : ''}`).join('\n')}`
   useLayoutEffect(() => {
     const el = legend.current
     const next = el ? { w: el.offsetWidth, h: el.offsetHeight } : { w: 0, h: 0 }
     setLegendSize((s) => (s.w === next.w && s.h === next.h ? s : next))
-  }, [legendOn, nameKey])
+  }, [legendOn, entryKey])
   // The legend goes to the plot corner with the fewest curve points under it and never over a marker or line label.
   const corner: Corner = useMemo(() => {
     if (!legendOn || size.w <= 0 || size.h <= 0 || legendSize.w <= 0) return 'tr'
-    const yr = yRange(result)
-    const labels = [...markerLabelBoxes(result, size.w, size.h, yr), ...lineLabelBoxes(result, size.w, size.h, yr)]
-    return legendCorner(plotFrame(size.w, size.h), legendSize, curvePoints(result, size.w, size.h, yr, showBanks), labels)
-  }, [legendOn, size, legendSize, result, showBanks])
+    const yr = yRange(result, fullwaveRange(fullwave))
+    const labels = [...(portZ ? [] : markerLabelBoxes(result, size.w, size.h, yr)), ...lineLabelBoxes(result, size.w, size.h, yr)]
+    const extra = [
+      ...(legacy ? [{ f: result.f, z: legacy }] : []),
+      ...(fw && !fw.stale ? [{ f: fw.f.filter((f) => f >= fw.fLo), z: fw.z.filter((_, i) => fw.f[i] >= fw.fLo) }] : []),
+    ]
+    return legendCorner(plotFrame(size.w, size.h), legendSize, curvePoints(result, size.w, size.h, yr, showBanks, extra, portZ ?? result.z), labels)
+  }, [legendOn, size, legendSize, result, showBanks, portZ, legacy, fw, fullwave])
   const at: React.CSSProperties = {
     [corner[0] === 't' ? 'top' : 'bottom']: corner[0] === 't' ? MARGIN.t + 6 : MARGIN.b + 6,
     [corner[1] === 'r' ? 'right' : 'left']: corner[1] === 'r' ? MARGIN.r + 8 : MARGIN.l + 8,
@@ -237,15 +300,26 @@ export function ZPlot({ result, tags }: { result: PdnResult; tags: string[] }) {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', flex: '1 1 auto', minHeight: 0, minWidth: 0 }}>
       <div role="toolbar" aria-label="Plot options" className="nosb" style={{
-        display: 'flex', alignItems: 'center', gap: 10, flex: '0 0 37px', height: 37, boxSizing: 'border-box', padding: '0 10px',
+        display: 'flex', alignItems: 'center', gap: 8, flex: '0 0 37px', height: 37, boxSizing: 'border-box', padding: '0 10px',
         borderBottom: '1px solid var(--line-soft)', background: 'var(--panel-head)', whiteSpace: 'nowrap', overflow: 'hidden',
       }}>
-        <span style={{ color: 'var(--muted)' }}>Port</span><span className="mono" style={{ color: 'var(--text)' }}>{portRef ?? '—'}</span>
-        <span style={{ color: 'var(--muted)', marginLeft: 8 }}>Target</span>
-        <span className="mono" style={{ color: 'var(--text)' }}>{fmtEng(result.z_target, 'Ω')} ≤ {fmtEng(result.f_max, 'Hz')}</span>
+        {/* fits a 1280 px window; were it ever too narrow, the target value is cut (its tooltip says it), never a control */}
+        <label style={{ display: 'flex', alignItems: 'center', gap: 8, color: 'var(--muted)', flex: '0 0 auto' }}>Port
+          <select aria-label="Port" className="sel mono" value={port.ref} title="The load port whose |Z| is shown; the sign-off port first"
+            onChange={(e) => store.getState().setPdnPort(e.target.value === port.signoffRef ? null : e.target.value)}>
+            <option value={port.signoffRef}>{`${port.signoffRef} · sign-off`}</option>
+            {port.others.map((o) => <option key={o} value={o}>{o}</option>)}
+          </select>
+        </label>
+        <span style={{ color: 'var(--muted)', marginLeft: 2, flex: '0 0 auto' }}>Target</span>
+        <span className="mono" style={{ color: 'var(--text)', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}
+          title={`Z target ${fmtEng(result.z_target, 'Ω')} up to f_max ${fmtEng(result.f_max, 'Hz')}`}>{fmtEng(result.z_target, 'Ω')} ≤ {fmtEng(result.f_max, 'Hz')}</span>
         <div style={{ flex: '1 1 auto' }} />
         <label style={checkbox}><input type="checkbox" checked={showBand} onChange={(e) => setBand(e.target.checked)} />Tolerance band</label>
         <label style={checkbox}><input type="checkbox" checked={showBanks} onChange={(e) => setBanks(e.target.checked)} />Per-bank curves</label>
+        <button type="button" className="btn" style={{ height: 22, padding: '0 8px', marginLeft: 2, flex: '0 0 auto' }} disabled={!canExport}
+          title="Write the plane model's port matrix Z_board on the run's frequencies as a Touchstone file (.sNp)"
+          onClick={() => { void store.getState().saveTouchstone() }}>Export Touchstone…</button>
       </div>
       <div style={{ flex: '1 1 auto', minHeight: 0, padding: 8, display: 'flex' }}>
         <div ref={box} style={{ position: 'relative', flex: '1 1 auto', minWidth: 0, minHeight: 0, overflow: 'hidden', background: '#0F1114', border: '1px solid var(--line-soft)' }}>
@@ -254,13 +328,14 @@ export function ZPlot({ result, tags }: { result: PdnResult; tags: string[] }) {
             style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', display: 'block', cursor: 'crosshair', outline: 'none' }} />
           {legendOn && (
             <div ref={legend} data-legend data-corner={corner} style={{
-              position: 'absolute', ...at, display: 'flex', flexDirection: 'column', gap: 3, padding: '5px 8px',
-              background: 'rgba(15,17,20,.82)', border: '1px solid var(--line-soft)', borderRadius: 2, pointerEvents: 'none', maxWidth: 200,
+              position: 'absolute', ...at, display: 'grid', gridAutoFlow: 'column', gridTemplateRows: `repeat(${rows}, auto)`, rowGap: 3, columnGap: 14,
+              padding: '5px 8px', background: 'rgba(15,17,20,.82)', border: '1px solid var(--line-soft)', borderRadius: 2, pointerEvents: 'none',
             }}>
-              {names.map((n) => (
-                <span key={n} style={{ display: 'flex', alignItems: 'center', gap: 6, whiteSpace: 'nowrap', overflow: 'hidden', fontSize: 10.5, color: '#AEB5BF' }}>
-                  <span style={{ flex: '0 0 12px', height: 0, borderTop: `2px dashed ${bankColour(names, n)}` }} />
-                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{n}</span>
+              {entries.map((e) => (
+                <span key={e.key} data-entry={e.key} style={{ display: 'flex', alignItems: 'center', gap: 6, whiteSpace: 'nowrap', overflow: 'hidden', maxWidth: 230, fontSize: 10.5, color: e.stale ? '#6A717B' : '#AEB5BF' }}>
+                  {e.swatch}
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{e.label}</span>
+                  {e.stale && <Tag text="STALE" title="the board or the rail changed since the full-wave check: not shown" />}
                 </span>
               ))}
             </div>

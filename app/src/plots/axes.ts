@@ -48,9 +48,17 @@ export function logScale(lo: number, hi: number, p0: number, p1: number): LogSca
   }
 }
 
-/** y axis range (Ω) of the Z(f) plot: min(z_lo, z_target) / 2 up to max(z_hi) × 2. */
-export function yRange(r: PdnResult): [number, number] {
-  const fin = (a: number[] | undefined) => (a ?? []).filter((v) => Number.isFinite(v) && v > 0)
+/**
+ * y axis range (Ω) of the Z(f) plot: min(z_lo, z_target) / 2 up to max(z_hi) × 2, over every curve the result can show
+ * (the legacy curve and the other load ports too, so the axis stays put when the port shown changes) and `extra` values
+ * (the full-wave curve).
+ */
+export function yRange(r: PdnResult, extra: number[] = []): [number, number] {
+  const fin = (a: number[] | null | undefined) => (a ?? []).filter((v) => Number.isFinite(v) && v > 0)
   const lo = fin(r.z_lo?.length === r.f.length ? r.z_lo : r.z), hi = fin(r.z_hi?.length === r.f.length ? r.z_hi : r.z)
-  return [Math.min(...lo, ...fin(r.z), r.z_target) / 2, Math.max(...hi, ...fin(r.z)) * 2]
+  const more = [...fin(r.legacy_z?.length === r.f.length ? r.legacy_z : []), ...Object.values(r.other_loads ?? {}).flatMap(fin), ...fin(extra)]
+  let a = Math.min(r.z_target, ...fin(r.z)), b = 0
+  for (const v of [...lo, ...more]) if (v < a) a = v
+  for (const v of [...hi, ...fin(r.z), ...more]) if (v > b) b = v
+  return [a / 2, b * 2]
 }

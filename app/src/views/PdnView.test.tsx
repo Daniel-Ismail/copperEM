@@ -4,8 +4,10 @@ import { createAppStore, type AppStore } from '../store/store'
 import { StoreProvider } from '../store/context'
 import { EngineError } from '../engine/rpc'
 import type { Platform } from '../platform/platform'
-import type { DecapGroup, Finding, MountRecord, Rail } from '../engine/types'
+import type { DecapGroup, Finding, FullwaveResultWire, MountRecord, PdnPort, Rail } from '../engine/types'
 import { MARGIN, logScale } from '../plots/axes'
+import { LEGACY } from '../plots/curves'
+import { FULLWAVE } from '../plots/fullwave'
 import { PdnView } from './PdnView'
 
 // ---- stubs: 800 x 400 plot area, a recording 2D context (jsdom has no canvas backend) -------------------------------
@@ -78,17 +80,18 @@ const planeWire = (f_hz: number) => ({
 
 let client: FakeClient
 let store: AppStore
-async function setup(over: Record<string, unknown> = {}, opts: { run?: boolean; rail?: Rail } = {}) {
+async function setup(over: Record<string, unknown> = {}, opts: { run?: boolean; rail?: Rail; platform?: Platform; defaulted?: string[] } = {}) {
   client = new FakeClient()
   client.on('project.open', {
     path: '/p/x.project.toml', board_path: '/p/x.kicad_pcb', rails: [opts.rail ?? rail], overrides: {},
     board: { board_id: 'b1', layers: ['F.Cu'], nets: ['VDD'], warnings: [], outline_mm: [], stackup: [], footprints: [] },
+    ...(opts.defaulted ? { plane_model_defaulted: opts.defaulted } : {}),
   })
   client.on('board.geometry', (p: { layer: string }) => ({ layer: p.layer, nets: {}, tracks: [], vias: [], pads: [], zones: [], arcs: [] }))
   client.on('nets.classify', () => [])
   client.onPdn(pdnWire(over))
   client.on('pdn.planemap', (p: { f_hz: number }) => planeWire(p.f_hz))
-  store = createAppStore(client.asClient(), platform)
+  store = createAppStore(client.asClient(), opts.platform ?? platform)
   await store.getState().openProject('/p/x.project.toml')
   if (opts.run !== false) await act(async () => { await store.getState().runPdn() })
 }
@@ -450,4 +453,205 @@ test('the body ESL is entered and confirmed in the table as a user override (esl
   fireEvent.keyDown(input, { key: 'Enter' })
   expect(input.getAttribute('aria-invalid')).toBe('true')
   expect(store.getState().project!.rails[0].decap![0]).toMatchObject({ esl_body_h: 4.5e-10 })
+})
+
+// ---- Task 22: plane-model curves, port selector, run quality, Touchstone, plane map per cavity ------------------------
+
+const PORTS: PdnPort[] = [
+  { name: 'U1', kind: 'load', ref: 'U1', at_mm: [2, 1.5], layer: 'F.Cu', n_vias: 4 },
+  { name: 'C10', kind: 'decap', ref: 'C10', at_mm: [0.5, 0.5], layer: 'F.Cu', n_vias: 1 },
+  { name: 'U3', kind: 'vrm', ref: 'U3', at_mm: [3.5, 2.5], layer: 'F.Cu', n_vias: 6 },
+  { name: 'U5', kind: 'load', ref: 'U5', at_mm: [1, 1], layer: 'F.Cu', n_vias: 2 },
+  { name: 'C40', kind: 'decap', ref: 'C40', at_mm: [1, 1], layer: 'B.Cu', n_vias: 1 },
+]
+const QUALITY = { h_mm: 1, h2_mm: 0.5, delta: 0.012, peak_shift: 0.002, converged: true, modes: 40, guard_err: 0.001, solve_s: 1.2, unknowns: 900 }
+/** A result on the plane model: the legacy curve beside it, one other load port (U5). */
+const plane = (over: Record<string, unknown> = {}) => ({
+  model: '2d', ports: PORTS, effectiveness: [], quality: QUALITY, legacy_z: [0.03, 0.005, 0.008, 0.02, 0.9],
+  other_loads: { U5: [0.01, 0.007, 0.006, 0.02, 0.3] }, plane_validated: [true, 'cases within tolerance'], fullwave: null, ...over,
+})
+const FW: FullwaveResultWire = {
+  mode: 'quick', f: [1e6, 1e7, 1e8, 1e9], f_lo_hz: 2e6, z_fw: [0.0045, 0.0065, 0.01, 0.6],
+  comparison: { peaks: [], max_db: 0.4, at_hz: 1e8, passed: true, causes: [] },
+  signoff: { f: [1e6, 1e7, 1e8, 1e9], z: [0.0045, 0.0065, 0.01, 0.6], z_lo: [0.004, 0.006, 0.009, 0.5], z_hi: [0.005, 0.007, 0.011, 0.7], source: ['2d', 'fullwave', 'fullwave', 'fullwave'] },
+  validated: [true, 'ok'],
+}
+const sameDash = (a: unknown, b: readonly number[]) => JSON.stringify(a) === JSON.stringify(b)
+const legend = () => document.querySelector('[data-legend]') as HTMLElement
+const legendEntry = (label: string) => within(legend()).getByText(label).closest('[data-entry]') as HTMLElement
+/** The fillRect calls that shade [f0, f1] across the plot (the full-wave band). */
+const bandFills = (f0: number, f1: number) => calls.filter((c) => c.name === 'fillRect'
+  && Math.abs((c.args[0] as number) - xOfF(f0)) < 0.5 && Math.abs((c.args[0] as number) + (c.args[2] as number) - xOfF(f1)) < 0.5)
+
+test('renders legacy dashed and full-wave band', async () => {
+  await setup(plane()); mount()
+  // the legacy model's |Z| on the same f: a dashed A/B curve with its legend entry
+  expect(legendEntry(LEGACY.label)).toBeTruthy()
+  expect(LEGACY.label).toBe('Legacy (lumped + rectangle)')
+  expect(calls.some((c) => c.name === 'setLineDash' && sameDash(c.args[0], LEGACY.dash))).toBe(true)
+  expect(within(legend()).queryByText(FULLWAVE.label)).toBeNull() // no full-wave result yet
+  calls.length = 0
+  act(() => { store.setState((s) => ({ fullwave: { ...s.fullwave, result: FW, forPdnJob: s.pdn.jobId, stale: false } })) })
+  // a current full-wave result: the band [f_lo, top] shaded and the curve over it only (its 1 MHz sample is below f_lo)
+  expect(FULLWAVE.label).toBe('Full-wave (openEMS)')
+  expect(bandFills(2e6, 1e9)).toHaveLength(1)
+  expect(calls.some((c) => c.name === 'moveTo' && c.args[0] === xOfF(1e6))).toBe(false)
+  expect(calls.some((c) => c.name === 'moveTo' && c.args[0] === xOfF(1e7))).toBe(true)
+  expect(within(legendEntry(FULLWAVE.label)).queryByText('STALE')).toBeNull()
+  // stale (the board or rail changed): the curve and its band are hidden, the legend says STALE
+  calls.length = 0
+  act(() => { store.setState((s) => ({ fullwave: { ...s.fullwave, stale: true } })) })
+  expect(calls.length).toBeGreaterThan(0)
+  expect(bandFills(2e6, 1e9)).toHaveLength(0)
+  expect(calls.some((c) => c.name === 'moveTo' && c.args[0] === xOfF(1e7))).toBe(false)
+  expect(within(legendEntry(FULLWAVE.label)).getByText('STALE')).toBeTruthy()
+  // a result of another PDN job is not this curve's
+  act(() => { store.setState((s) => ({ fullwave: { ...s.fullwave, stale: false, forPdnJob: 'p-other' } })) })
+  expect(within(legend()).queryByText(FULLWAVE.label)).toBeNull()
+})
+
+test('a legacy-model result (no model) has no legacy curve and no plane-model run quality', async () => {
+  await setup(); mount()
+  expect(within(legend()).queryByText(LEGACY.label)).toBeNull()
+  expect(calls.some((c) => c.name === 'setLineDash' && sameDash(c.args[0], LEGACY.dash))).toBe(false)
+  const q = region('Run quality')
+  expect(within(q).getByText('Model').parentElement!.textContent).toContain('Legacy (lumped + rectangle)')
+  for (const k of ['h', 'h/2', 'Convergence', 'Guard error', 'Unknowns']) expect(within(q).queryByText(k, { exact: true })).toBeNull()
+  expect((screen.getByRole('combobox', { name: 'Port' }) as HTMLSelectElement).options).toHaveLength(1)
+})
+
+test('port selector switches curve', async () => {
+  await setup(plane()); mount()
+  const sel = within(screen.getByRole('toolbar', { name: 'Plot options' })).getByRole('combobox', { name: 'Port' }) as HTMLSelectElement
+  // the load ports: the sign-off port first, marked
+  expect([...sel.options].map((o) => o.textContent)).toEqual(['U1 · sign-off', 'U5'])
+  expect(sel.value).toBe('U1')
+  hover(1e6)
+  expect(region('Cursor').textContent).toContain('4.00 mΩ')
+  calls.length = 0
+  fireEvent.change(sel, { target: { value: 'U5' } })
+  expect(store.getState().pdnPort).toBe('U5')
+  expect(sel.value).toBe('U5')
+  // U5's |Z| is the curve, the cursor readout and the cursor card
+  expect(region('Cursor').textContent).toContain('7.00 mΩ')
+  expect(region('Cursor').textContent).toContain('U5')
+  const texts = calls.filter((c) => c.name === 'fillText').map((c) => String(c.args[0]))
+  expect(texts.some((t) => t.includes('7.00 mΩ'))).toBe(true)
+  // markers, band and the legacy curve belong to the sign-off port
+  expect(texts).not.toContain('M1')
+  expect(calls.some((c) => c.name === 'setLineDash' && sameDash(c.args[0], LEGACY.dash))).toBe(false)
+  expect(within(legend()).getByText(/^U5/)).toBeTruthy()
+  fireEvent.change(sel, { target: { value: 'U1' } })
+  expect(store.getState().pdnPort).toBeNull()
+  expect(region('Cursor').textContent).toContain('4.00 mΩ')
+})
+
+test('run quality shows h and converged', async () => {
+  await setup(plane()); mount()
+  const q = region('Run quality')
+  const row = (k: string) => within(q).getByText(k, { exact: true }).parentElement!.textContent!
+  expect(row('Model')).toContain('2D plane model')
+  expect(row('h')).toContain('1 mm')
+  expect(row('h/2')).toContain('0.5 mm')
+  expect(row('Δ |Z|')).toContain('1.20 %')
+  expect(row('Δ |Z|')).toContain('peak 0.20 %')
+  expect(row('Convergence')).toContain('✓ converged')
+  expect(row('Guard error')).toContain('0.10 %')
+  expect(row('Guard error')).toContain('40 modes')
+  expect(row('Unknowns')).toContain('900')
+  expect(row('Solve time')).toContain('1.20 s')
+  expect(within(q).queryByText('Full-wave', { exact: true })).toBeNull()
+  // the full-wave mesh (the estimate's cells) and f_lo (the result's) once there are any
+  act(() => {
+    store.setState((s) => ({ fullwave: { ...s.fullwave, estimate: { cells: 4.1e6, steps: 1, runs: 1, seconds: 1, f_lo_hz: 3e7, cached_runs: 0, mode: 'quick' }, result: FW, forPdnJob: s.pdn.jobId } }))
+  })
+  expect(row('Full-wave')).toContain('4.10 M cells')
+  expect(row('Full-wave')).toContain('f_lo 2.00 MHz')
+})
+
+test('a plane model that did not converge says so in run quality', async () => {
+  await setup(plane({ quality: { ...QUALITY, converged: false, h2_mm: null, modes: 0, guard_err: 0 } })); mount()
+  const q = region('Run quality')
+  const row = (k: string) => within(q).getByText(k, { exact: true }).parentElement!.textContent!
+  expect(row('Convergence')).toContain('✗ not converged')
+  expect(row('h/2')).toContain('—')
+  expect(row('Guard error')).toContain('direct solves')
+})
+
+test('touchstone export calls pdn.touchstone', async () => {
+  const asked: string[] = []
+  const p: Platform = { ...platform, saveFileDialog: async (kind) => { asked.push(kind); return '/o/vdd' } }
+  await setup(plane(), { platform: p })
+  client.on('pdn.touchstone', (q: { path: string }) => ({ path: `${q.path}.s5p`, ports: PORTS }))
+  mount()
+  const btn = screen.getByRole('button', { name: 'Export Touchstone…' })
+  await act(async () => { fireEvent.click(btn) })
+  await act(async () => { await vi.waitFor(() => expect(client.count('pdn.touchstone')).toBe(1)) })
+  expect(asked).toEqual(['touchstone'])
+  expect(client.last('pdn.touchstone').params).toEqual({ job_id: store.getState().pdn.jobId, path: '/o/vdd' })
+  expect(store.getState().log.some((l) => l.text.includes('/o/vdd.s5p'))).toBe(true)
+  // the engine's refusal (here: a direct-swept run that did not keep every frequency) is shown, never swallowed
+  const refusal = "job 'p1': its Z_board was swept with direct solves and only 12 of its 529 frequencies are held (128 MB per mesh): " +
+    'the others would be plane solves, so no Touchstone file is written. Running it again does not help: it keeps the same frequencies'
+  client.fail('pdn.touchstone', -32602, refusal)
+  await act(async () => { fireEvent.click(btn) })
+  await act(async () => { await vi.waitFor(() => expect(store.getState().notice).not.toBeNull()) })
+  expect(store.getState().notice).toEqual({ title: 'Export Touchstone', text: refusal })
+  expect(store.getState().log.at(-1)).toMatchObject({ level: 'error' })
+  // a cancelled save dialog asks the engine nothing
+  const n = client.count('pdn.touchstone')
+  p.saveFileDialog = async () => null
+  await act(async () => { fireEvent.click(btn) })
+  expect(client.count('pdn.touchstone')).toBe(n)
+})
+
+const cavityWire = (cavity: string, nx: number, ny: number, vals: number[], ports_mm: { name: string; at_mm: [number, number] }[]) => ({
+  cavity, x0_mm: 0, y0_mm: 0, h_mm: 1, nx, ny, z_ohm: b64(vals), port_mm: [2, 1.5] as [number, number], z_port_ohm: 50, ports_mm,
+})
+
+test('planemap cavity selector', async () => {
+  await setup(plane())
+  client.on('pdn.planemap', (p: { f_hz: number }) => {
+    const a = cavityWire('In1.Cu/In2.Cu', 4, 3, [1, 2, 3, 4, 5, 6, 7, 8, NaN, 10, 11, 12],
+      [{ name: 'U1', at_mm: [2, 1.5] }, { name: 'C10', at_mm: [0.5, 0.5] }, { name: 'U3', at_mm: [3.5, 2.5] }])
+    const b = cavityWire('In3.Cu/B.Cu', 5, 2, [1, 1, 2, 2, 3, 3, 4, 4, 5, 5], [{ name: 'C40', at_mm: [1, 1] }])
+    const { cavity: _c, ports_mm: _p, ...top } = a
+    return { f_hz: p.f_hz, ...top, maps: [a, b] }
+  })
+  mount()
+  hover(1e7)
+  await act(async () => { await vi.waitFor(() => expect(store.getState().planemap?.f_hz).toBe(1e7)) })
+  const card = region('Plane map at cursor')
+  const sel = within(card).getByRole('combobox', { name: 'Cavity' }) as HTMLSelectElement
+  expect([...sel.options].map((o) => o.textContent)).toEqual(['In1.Cu/In2.Cu', 'In3.Cu/B.Cu'])
+  const marks = () => [...card.querySelectorAll('[data-port]')].map((e) => [e.getAttribute('data-port'), e.getAttribute('data-kind')]).sort()
+  // each marker's kind from the result's ports, by name: decap hollow circle, load filled square, VRM triangle
+  expect(marks()).toEqual([['C10', 'decap'], ['U1', 'load'], ['U3', 'vrm']])
+  expect(card.querySelector('[data-port="C10"] circle')!.getAttribute('fill')).toBe('none')
+  expect(card.querySelector('[data-port="U1"] rect')!.getAttribute('fill')).not.toBe('none')
+  expect(card.querySelector('[data-port="U3"] polygon')).toBeTruthy()
+  let put = calls.filter((c) => c.name === 'putImageData').at(-1)!
+  expect((put.args[0] as ImageData).data.length).toBe(4 * 4 * 3)
+  // the colour scale spans the cells only: |Z| at the pads (50 Ω, through the via branches) is shown apart, so labelled
+  expect(screen.getByTestId('planemap-hi').textContent).toContain('12.0 Ω')
+  expect(card.textContent).toContain('at the pads')
+  expect(card.textContent).toContain('50.0 Ω')
+  expect(card.textContent).not.toContain('rectangular approximation')
+  fireEvent.change(sel, { target: { value: 'In3.Cu/B.Cu' } })
+  put = calls.filter((c) => c.name === 'putImageData').at(-1)!
+  expect((put.args[0] as ImageData).data.length).toBe(4 * 5 * 2)
+  expect(marks()).toEqual([['C40', 'decap']])
+  expect(screen.getByTestId('planemap-hi').textContent).toContain('5.00 Ω')
+})
+
+test('the plane-model note shows until dismissed, and Dismiss records it with the project', async () => {
+  await setup(plane(), { defaulted: ['VDD'] }); mount()
+  const note = screen.getByRole('note', { name: 'Plane model note' })
+  expect(note.textContent).toContain('PDN numbers now come from the plane model; the legacy curve is shown for comparison')
+  expect(note.textContent).toContain('VDD')
+  fireEvent.click(within(note).getByRole('button', { name: 'Dismiss' }))
+  expect(screen.queryByRole('note', { name: 'Plane model note' })).toBeNull()
+  expect(store.getState().planeModelDefaulted).toEqual([])
+  expect(store.getState().view3d.extra.plane_note_shown).toBe(true)
+  expect(store.getState().project!.dirty).toBe(true)
 })

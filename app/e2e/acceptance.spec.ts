@@ -219,7 +219,8 @@ test('PDN: markers and a linked plane map', async ({ page }) => {
   await page.mouse.move(box.x + x, box.y + box.height / 2)
   const card = page.getByRole('region', { name: 'Plane map at cursor' })
   await expect(card.locator('canvas')).toBeVisible({ timeout: 10_000 })
-  await expect(card.getByText('rectangular approximation')).toBeVisible()
+  // the demo rail runs on the plane model: the map is of its cavity, named under it (Task 22)
+  await expect(card.getByRole('combobox', { name: 'Cavity' })).toHaveValue('In1.Cu/In2.Cu')
   const lit = await card.locator('canvas').evaluate((c: HTMLCanvasElement) => {
     const ctx = c.getContext('2d')
     if (!ctx) throw new Error('the plane map canvas has no 2D context')

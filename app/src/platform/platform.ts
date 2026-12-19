@@ -10,7 +10,11 @@ export { askPath }
 
 export interface Platform {
   openFileDialog(kind: 'project' | 'board'): Promise<string | null>
-  saveFileDialog(kind: 'project' | 'report-html'): Promise<string | null>
+  /**
+   * Asks where to save. `touchstone`: the PDN port matrix of `ports` ports, written by the engine, which sets the
+   * `.s<ports>p` extension itself (so the path comes back as typed).
+   */
+  saveFileDialog(kind: 'project' | 'report-html' | 'touchstone', ports?: number): Promise<string | null>
   watchFile(path: string, cb: () => void): Promise<() => void>
   printReport(htmlPath: string): Promise<void>
   /**
@@ -97,7 +101,8 @@ export const browserPlatform: Platform = {
       ? askPath('Open project (absolute path of the .project.toml)', queryProject())
       : askPath('Open board (absolute path of the .kicad_pcb)')
   },
-  async saveFileDialog(kind) {
+  async saveFileDialog(kind, ports) {
+    if (kind === 'touchstone') return askPath(`Export Touchstone as (absolute path; the engine adds .s${ports ?? 'N'}p)`)
     return withExtension(await askPath(kind === 'project' ? 'Save project as (absolute path)' : 'Save report as (absolute path, .html)'), kind)
   },
   async watchFile() { return () => {} },
@@ -180,7 +185,11 @@ export const tauriPlatform: Platform = {
     const r = await open({ multiple: false, directory: false, filters: FILTERS[kind] })
     return typeof r === 'string' ? r : null
   },
-  async saveFileDialog(kind) {
+  async saveFileDialog(kind, ports) {
+    if (kind === 'touchstone') {
+      const r = await save({ filters: [{ name: 'Touchstone', extensions: [ports ? `s${ports}p` : 'snp'] }] })
+      return r || null // the engine sets the .s<ports>p extension
+    }
     return withExtension(await save({ filters: FILTERS[kind] }), kind)
   },
   async watchFile(path, cb) {

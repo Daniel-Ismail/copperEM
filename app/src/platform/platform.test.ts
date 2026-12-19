@@ -126,6 +126,18 @@ test('a save path picked without its extension gets it (GTK does not add it) (I1
   expect(await p).toBe('/o/typed.html')
 })
 
+test('the Touchstone save dialog filters by the port count and leaves the extension to the engine', async () => {
+  save.mockResolvedValueOnce('/o/vdd')
+  expect(await tauriPlatform.saveFileDialog('touchstone', 8)).toBe('/o/vdd')
+  expect(save.mock.calls.at(-1)![0]).toMatchObject({ filters: [{ name: 'Touchstone', extensions: ['s8p'] }] })
+  save.mockResolvedValueOnce(null)
+  expect(await tauriPlatform.saveFileDialog('touchstone', 8)).toBeNull()
+  const p = browserPlatform.saveFileDialog('touchstone', 8)
+  expect(currentPathRequest()!.message).toContain('.s8p')
+  answerPath(currentPathRequest()!.id, '/o/typed')
+  expect(await p).toBe('/o/typed')
+})
+
 test('board://changed carries the watch generation; a late event of an earlier watch is ignored (I15)', async () => {
   const emit = (gen: number) => { for (const cb of [...(listeners.get('board://changed') ?? [])]) (cb as (e: unknown) => void)({ payload: { gen } }) }
   const cbOld = vi.fn(), cbNew = vi.fn()

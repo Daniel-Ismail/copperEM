@@ -1,16 +1,20 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
-import { COLORMAPS, formatTick, scaleValues } from '../board/colormaps'
+import { COLORMAPS, scaleValues } from '../board/colormaps'
+import { lutGradient } from '../board/overlays/Legend'
 import { Pending as PendingTag, Tag } from '../board/overlays/Tag'
-import type { DecapGroup, Finding, PdnResult } from '../engine/types'
+import { decodeF32 } from '../engine/decode'
+import type { DecapGroup, Finding, PdnPort, PdnResult } from '../engine/types'
 import { eng, engParts } from '../format'
 import { Section, useRail } from '../panels/common'
 import { fmtEng, nearestIndex } from '../plots/axes'
+import { useShownPort } from '../plots/port'
 import { ZPlot, bankColour } from '../plots/ZPlot'
 import { compactTags, pdnTags, pdnUnconfirmed } from '../nets/status'
 import { useApp, useAppStore } from '../store/context'
 import { withDecapOverride } from '../nets/decap'
 import type { PlaneMap } from '../store/store'
+import { RunQuality } from './pdn/RunQuality'
 
 const PLANE_H = 128
 const DASH = <span style={{ color: '#6A717B' }}>—</span>
@@ -222,14 +226,15 @@ function TableStrip({ r, tags }: { r: PdnResult; tags: string[] }) {
 // ---- right column ------------------------------------------------------------------------------------------------
 
 function CursorCard({ r, idx, tags }: { r: PdnResult; idx: number | undefined; tags: string[] }) {
+  const port = useShownPort(r)
   let body
   if (idx === undefined) {
     body = <><div className="mono" style={{ font: '500 20px var(--font-mono)', color: 'var(--text)' }}>Hover the plot</div><Sub>Left / Right steps one sample.</Sub></>
   } else {
-    const f = r.f[idx], z = r.z[idx], d = z - r.z_target, inBand = f <= r.f_max
+    const f = r.f[idx], z = port.z[idx], d = z - r.z_target, inBand = f <= r.f_max
     body = (
       <>
-        <div style={{ color: 'var(--muted)' }}>{fmtEng(f, 'Hz')}</div>
+        <div style={{ color: 'var(--muted)' }}>{fmtEng(f, 'Hz')}<span className="mono" style={{ marginLeft: 8 }}>{`|Z| at ${port.ref}`}</span></div>
         {/* wraps: a tag that does not fit beside |Z| goes to the next line rather than past the panel's edge */}
         <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', whiteSpace: 'nowrap' }}>
           <span className="mono" style={{ font: '500 20px var(--font-mono)', color: inBand && d > 0 ? 'var(--fail-text)' : 'var(--text)' }}>{fmtEng(z, 'Ω')}</span>
@@ -245,12 +250,12 @@ const Sub = ({ children }: { children: React.ReactNode }) => (
   <div className="mono" style={{ fontSize: 11.5, color: 'var(--text-2)', marginTop: 3, whiteSpace: 'nowrap' }}>{children}</div>
 )
 
-function paintPlane(c: HTMLCanvasElement, pm: PlaneMap, colormap: Uint8Array) {
-  c.width = pm.nx; c.height = pm.ny
+function paintPlane(c: HTMLCanvasElement, m: { nx: number; ny: number; z: Float32Array }, colormap: Uint8Array) {
+  c.width = m.nx; c.height = m.ny
   const ctx = c.getContext('2d')
   if (!ctx) return
-  const { t } = scaleValues(pm.z, 'linear')
-  const img = ctx.createImageData(pm.nx, pm.ny)
+  const { t } = scaleValues(m.z, 'linear')
+  const img = ctx.createImageData(m.nx, m.ny)
   for (let i = 0; i < t.length; i++) {
     const o = i * 4
     if (Number.isNaN(t[i])) { img.data[o] = 15; img.data[o + 1] = 17; img.data[o + 2] = 20; img.data[o + 3] = 255; continue }
@@ -260,25 +265,87 @@ function paintPlane(c: HTMLCanvasElement, pm: PlaneMap, colormap: Uint8Array) {
   ctx.putImageData(img, 0, 0)
 }
 
-function PlaneMapCard({ tags }: { tags: string[] }) {
+/** One cavity's plane map: `cavity` `""` is the legacy model's single (rectangular) map, which names no ports. */
+interface CavityMap {
+  cavity: string; x0_mm: number; y0_mm: number; h_mm: number; nx: number; ny: number; z: Float32Array
+  port_mm: [number, number]; z_port_ohm: number; ports_mm: { name: string; at_mm: [number, number] }[]
+}
+/** The maps of a `pdn.planemap` answer, one per cavity (decoded here); an engine without `maps` gives its one map. */
+function cavityMaps(pm: PlaneMap): CavityMap[] {
+  if (!pm.maps?.length) return [{ cavity: '', x0_mm: pm.x0_mm, y0_mm: pm.y0_mm, h_mm: pm.h_mm, nx: pm.nx, ny: pm.ny, z: pm.z, port_mm: pm.port_mm, z_port_ohm: pm.z_port_ohm, ports_mm: [] }]
+  return pm.maps.map((m) => ({ ...m, z: decodeF32(m.z_ohm, m.nx * m.ny) }))
+}
+
+const MARK_PX = 3.6
+const TURBO_BAR = lutGradient(COLORMAPS.turbo).replace('to top', 'to right')
+/** Draw order of the port markers: loads on top. */
+const MARK_ORDER: Record<string, number> = { decap: 0, unknown: 1, vrm: 2, load: 3 }
+
+/**
+ * A port on the plane map, by its kind in the result's ports (looked up by name): a decap a hollow circle, a load a
+ * filled square (the sign-off load ringed), the VRM a triangle. `s` is the marker's half size in map cells.
+ */
+function PortMark({ name, kind, x, y, s, signoff }: { name: string; kind: PdnPort['kind'] | 'unknown'; x: number; y: number; s: number; signoff: boolean }) {
+  const st = { vectorEffect: 'non-scaling-stroke' as const }
+  let shape
+  if (kind === 'decap') {
+    shape = <><circle r={s} fill="none" stroke="#0B0C0E" strokeWidth={3.2} {...st} /><circle r={s} fill="none" stroke="#FFFFFF" strokeWidth={1.4} {...st} /></>
+  } else if (kind === 'load') {
+    shape = (
+      <>
+        <rect x={-s} y={-s} width={2 * s} height={2 * s} fill="#FFFFFF" stroke="#0B0C0E" strokeWidth={1.2} {...st} />
+        {signoff && <rect x={-1.7 * s} y={-1.7 * s} width={3.4 * s} height={3.4 * s} fill="none" stroke="#FFFFFF" strokeWidth={1.2} {...st} />}
+      </>
+    )
+  } else if (kind === 'vrm') {
+    shape = <polygon points={`0,${-1.25 * s} ${1.15 * s},${0.85 * s} ${-1.15 * s},${0.85 * s}`} fill="#FFFFFF" stroke="#0B0C0E" strokeWidth={1.2} {...st} />
+  } else {
+    shape = <circle r={s * 0.5} fill="#FFFFFF" stroke="#0B0C0E" strokeWidth={1} {...st} />
+  }
+  return <g data-port={name} data-kind={kind} transform={`translate(${x} ${y})`}><title>{`${name} · ${kind}${signoff ? ' · sign-off' : ''}`}</title>{shape}</g>
+}
+
+function PlaneMapCard({ r, tags }: { r: PdnResult; tags: string[] }) {
   const { pm, error, cursorF } = useApp(useShallow((s) => ({ pm: s.planemap, error: s.planemapError, cursorF: s.cursorF })))
+  const signoff = useShownPort(r).signoffRef
   const canvas = useRef<HTMLCanvasElement>(null)
-  useEffect(() => { if (pm && canvas.current) paintPlane(canvas.current, pm, COLORMAPS.turbo) }, [pm])
-  const range = useMemo(() => (pm ? scaleValues(pm.z, 'linear') : undefined), [pm])
+  const box = useRef<HTMLDivElement>(null)
+  const [boxW, setBoxW] = useState(0)
+  useLayoutEffect(() => {
+    const el = box.current
+    if (!el) return
+    const measure = () => setBoxW(el.clientWidth)
+    measure()
+    const ro = new ResizeObserver(measure)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
+  const maps = useMemo(() => (pm ? cavityMaps(pm) : []), [pm])
+  const [cavity, setCavity] = useState<string | null>(null)
+  const m = maps.find((x) => x.cavity === cavity) ?? maps[0]
+  useEffect(() => { if (m && canvas.current) paintPlane(canvas.current, m, COLORMAPS.turbo) }, [m])
+  // the colour scale spans the cells only: |Z| at the pads (through the via and pad branches) is larger than any cell
+  const range = useMemo(() => (m ? scaleValues(m.z, 'linear') : undefined), [m])
+  const kinds = useMemo(() => new Map((r.ports ?? []).map((p) => [p.name, p.kind])), [r.ports])
   const placeholder = error ?? (cursorF === undefined ? 'Hover the plot to map the plane at that frequency.' : 'Computing the plane map…')
-  const w = pm ? pm.nx * pm.h_mm : 0, hh = pm ? pm.ny * pm.h_mm : 0
+  const plane = !!m && m.cavity !== ''
+  const at = (p: [number, number]): [number, number] => (m ? [(p[0] - m.x0_mm) / m.h_mm, (p[1] - m.y0_mm) / m.h_mm] : [0, 0])
+  const cellPx = m ? Math.min((boxW || PLANE_H) / m.nx, PLANE_H / m.ny) : 1
+  const s = MARK_PX / Math.max(cellPx, 1e-6)
+  const marks = !m ? [] : m.ports_mm.length
+    ? m.ports_mm.map((p) => ({ name: p.name, kind: kinds.get(p.name) ?? 'unknown' as const, at: at(p.at_mm) }))
+      .sort((a, b) => MARK_ORDER[a.kind] - MARK_ORDER[b.kind])
+    : [{ name: signoff, kind: 'load' as const, at: at(m.port_mm) }]
   return (
-    <Section title="Plane map at cursor">
+    <Section title="Plane map at cursor" right={<span title="|V| between the plates per 1 A into the sign-off port">|V| per 1 A</span>}>
       <div style={{ padding: '10px 12px' }}>
-        <div data-testid="planemap-box" style={{ position: 'relative', height: PLANE_H, background: '#0F1114', border: '1px solid var(--line)', boxSizing: 'border-box' }}>
-          {pm ? (
+        <div ref={box} data-testid="planemap-box" style={{ position: 'relative', height: PLANE_H, background: '#0F1114', border: '1px solid var(--line)', boxSizing: 'border-box' }}>
+          {m ? (
             <>
               <canvas ref={canvas} aria-label="Plane map" style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'contain', imageRendering: 'auto' }} />
-              <svg viewBox={`0 0 ${pm.nx} ${pm.ny}`} style={{ position: 'absolute', inset: 0, width: '100%', height: '100%' }} role="img" aria-label="Plane outline and port">
-                <rect x={0} y={0} width={pm.nx} height={pm.ny} fill="none" stroke="#C9CFD8" strokeOpacity={.8} strokeWidth={1.2} vectorEffect="non-scaling-stroke" />
-                <g data-port transform={`translate(${((pm.port_mm[0] - pm.x0_mm) / w) * pm.nx} ${((pm.port_mm[1] - pm.y0_mm) / hh) * pm.ny})`}>
-                  <circle r={Math.max(1.6, pm.nx / 40)} fill="#0B0C0E" stroke="#FFFFFF" strokeWidth={1.4} vectorEffect="non-scaling-stroke" />
-                </g>
+              <svg viewBox={`0 0 ${m.nx} ${m.ny}`} style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', overflow: 'visible' }} role="img" aria-label="Plane outline and ports">
+                <rect x={0} y={0} width={m.nx} height={m.ny} fill="none" stroke="#C9CFD8" strokeOpacity={.8} strokeWidth={1.2} vectorEffect="non-scaling-stroke" />
+                {marks.map((p) => <PortMark key={p.name} name={p.name} kind={p.kind} x={p.at[0]} y={p.at[1]} s={s} signoff={p.name === signoff} />)}
               </svg>
             </>
           ) : (
@@ -288,14 +355,32 @@ function PlaneMapCard({ tags }: { tags: string[] }) {
             }}>{placeholder}</div>
           )}
         </div>
-        <div style={{ display: 'flex', justifyContent: 'space-between', gap: 6, fontSize: 10.5, color: 'var(--muted)', marginTop: 4, whiteSpace: 'nowrap' }} className="mono">
+        {/* the colour bar (linear, turbo) with the two ends of its scale under it; the unit is in the section header */}
+        <div aria-hidden="true" style={{ height: 5, marginTop: 4, borderRadius: 1, background: TURBO_BAR, opacity: m ? 1 : .35 }} />
+        <div style={{ display: 'flex', justifyContent: 'space-between', gap: 6, fontSize: 10.5, color: 'var(--muted)', marginTop: 3, whiteSpace: 'nowrap' }} className="mono">
           <span data-testid="planemap-lo" style={{ flexShrink: 0 }}>{range ? fmtEng(range.lo, 'Ω') : 'low'}{range && <CompactTags tags={tags} />}</span>
-          <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}>per 1 A at the port</span>
           <span data-testid="planemap-hi" style={{ flexShrink: 0 }}>{range ? fmtEng(range.hi, 'Ω') : 'high'}{range && <CompactTags tags={tags} />}</span>
         </div>
-        <div style={{ margin: '6px 0 0', color: '#9AA2AD', lineHeight: 1.5, whiteSpace: 'nowrap', overflow: 'hidden' }}>
-          <div>rectangular approximation{pm && <span className="mono"> · {fmtEng(pm.f_hz, 'Hz')}</span>}</div>
-          {pm && <div className="mono">Z port {fmtEng(pm.z_port_ohm, 'Ω')}<Tags tags={tags} /></div>}
+        <div style={{ margin: '6px 0 0', color: '#9AA2AD', lineHeight: 1.5, whiteSpace: 'nowrap', overflow: 'hidden', display: 'flex', flexDirection: 'column', gap: 2 }}>
+          {plane ? (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <span>Cavity</span>
+              <select aria-label="Cavity" className="sel mono" value={m.cavity} style={{ height: 20, fontSize: 11, minWidth: 0 }}
+                title="The plate pair whose voltage is mapped" onChange={(e) => setCavity(e.target.value)}>
+                {maps.map((x) => <option key={x.cavity} value={x.cavity}>{x.cavity}</option>)}
+              </select>
+              <span className="mono" style={{ flexShrink: 0 }}>· {fmtEng(pm!.f_hz, 'Hz')}</span>
+            </div>
+          ) : (
+            <div>rectangular approximation{pm && <span className="mono"> · {fmtEng(pm.f_hz, 'Hz')}</span>}</div>
+          )}
+          {m && (
+            // wraps: a tag that does not fit beside the value goes to the next line rather than past the column's edge
+            <div className="mono" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', whiteSpace: 'nowrap' }}
+              title={plane ? '|Z| at the sign-off port\'s pads, through its via and pad branches: above any plane cell, so not on the colour scale' : undefined}>
+              <span>{plane ? `Z at the pads ${fmtEng(m.z_port_ohm, 'Ω')}` : `Z port ${fmtEng(m.z_port_ohm, 'Ω')}`}</span><Tags tags={tags} />
+            </div>
+          )}
         </div>
       </div>
     </Section>
@@ -372,7 +457,7 @@ function SetupState() {
   )
 }
 
-/** The PDN right column (mockup): cursor, plane map at the cursor, share of current, target derivation. Needs a result. */
+/** The PDN right column (mockup): cursor, plane map at the cursor, share of current, target derivation, run quality. Needs a result. */
 export function PdnSide({ embedded }: { embedded?: boolean }) {
   const { result, cursorF } = useApp(useShallow((s) => ({ result: s.pdn.result, cursorF: s.cursorF })))
   const tags = useProvenance()
@@ -384,10 +469,33 @@ export function PdnSide({ embedded }: { embedded?: boolean }) {
       background: 'var(--panel)', borderLeft: '1px solid var(--line)', whiteSpace: 'nowrap',
     }}>
       <CursorCard r={result} idx={idx} tags={tags} />
-      <PlaneMapCard tags={tags} />
+      <PlaneMapCard r={result} tags={tags} />
       <ShareCard r={result} idx={idx} />
       <DerivationCard r={result} tags={tags} />
+      <RunQuality r={result} />
     </aside>
+  )
+}
+
+/**
+ * The one-time note of a project whose rails had no `plane_model` (they now run on the plane model): until Dismiss, which
+ * records it in the project (`[view3d] plane_note_shown`).
+ */
+function PlaneModelNote() {
+  const store = useAppStore()
+  const rails = useApp((s) => s.planeModelDefaulted)
+  if (!rails.length) return null
+  return (
+    <div role="note" aria-label="Plane model note" data-nowrap style={{
+      flex: '0 0 26px', height: 26, boxSizing: 'border-box', display: 'flex', alignItems: 'center', gap: 10, padding: '0 10px 0 8px',
+      background: 'var(--panel-head)', borderBottom: '1px solid var(--line)', borderLeft: '2px solid var(--accent)', color: '#D4D8DE',
+      whiteSpace: 'nowrap', overflow: 'hidden',
+    }}>
+      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0 }}>PDN numbers now come from the plane model; the legacy curve is shown for comparison</span>
+      <span className="mono" style={{ color: 'var(--muted)', overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0 }}>{rails.join(', ')}</span>
+      <div style={{ flex: '1 1 auto' }} />
+      <button type="button" className="btn" style={{ height: 20, padding: '0 8px', flex: '0 0 auto' }} onClick={() => store.getState().markPlaneNoteShown()}>Dismiss</button>
+    </div>
   )
 }
 
@@ -402,6 +510,7 @@ export function PdnView({ side = true }: { side?: boolean }) {
   return (
     <div style={{ position: 'absolute', inset: 0, display: 'flex', background: 'var(--bg)', whiteSpace: 'nowrap' }}>
       <div style={{ flex: '1 1 0', minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+        <PlaneModelNote />
         <ZPlot result={result} tags={tags} />
         <TableStrip r={result} tags={tags} />
       </div>

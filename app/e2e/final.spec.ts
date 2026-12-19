@@ -153,6 +153,9 @@ test('PDN column at 1280x720 with a stale result: the derivation keeps the solve
   })
   expect(out.n).toBeGreaterThanOrEqual(7) // 5 derivation rows + plane-map lo and hi
   expect(out.cut).toBe(0)
+  // the plot header (port selector, target, toggles, Export Touchstone…) fits its strip at this width too (Task 22)
+  const strip = await page.getByRole('toolbar', { name: 'Plot options' }).evaluate((e) => ({ sw: e.scrollWidth, cw: e.clientWidth }))
+  expect(strip.sw).toBeLessThanOrEqual(strip.cw)
   await noPageScroll(page)
   expect(await wrapped(page)).toEqual([])
   await shot(page, 'final-pdn-stale')

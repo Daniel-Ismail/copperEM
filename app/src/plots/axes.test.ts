@@ -1,4 +1,5 @@
-import { fmtEng, logScale, logTicks, nearestIndex } from './axes'
+import type { PdnResult } from '../engine/types'
+import { fmtEng, logScale, logTicks, nearestIndex, yRange } from './axes'
 
 test('log ticks are decades', () => expect(logTicks(1e5, 1e9).major).toEqual([1e5, 1e6, 1e7, 1e8, 1e9]))
 
@@ -39,4 +40,12 @@ test('logScale maps the range ends to the pixel ends and back', () => {
   expect(s.toPx(1e9)).toBeCloseTo(784)
   expect(s.toPx(1e6)).toBeCloseTo(244)
   expect(s.fromPx(244)).toBeCloseTo(1e6, 0)
+})
+
+test('yRange spans every curve the result can show: legacy, other load ports and extra (full-wave) values', () => {
+  const r = { f: [1e5, 1e9], z: [0.01, 0.1], z_lo: [0.008, 0.09], z_hi: [0.012, 0.11], z_target: 0.02 } as unknown as PdnResult
+  expect(yRange(r)).toEqual([0.004, 0.22])
+  expect(yRange({ ...r, legacy_z: [0.002, 0.5], other_loads: { U5: [0.001, 0.2] } })).toEqual([0.0005, 1])
+  expect(yRange({ ...r, legacy_z: null }, [3])).toEqual([0.004, 6])
+  expect(yRange({ ...r, legacy_z: [1, 2, 3] })).toEqual([0.004, 0.22]) // not on the result's f: not drawn, not ranged
 })

@@ -201,6 +201,8 @@ export interface AppState extends FullwaveActions {
   /** The engine's message when the last `pdn.planemap` call failed (e.g. `no plane pair for VDD/GND`); cleared by the next success. */
   planemapError?: string
   cursorF?: number
+  /** The load port whose |Z| the PDN tab shows (a ref of `pdn.result.other_loads`); `null`: the sign-off port. */
+  pdnPort: string | null
   probes: Probe[]
   log: LogLine[]
   staleBanner: boolean
@@ -289,6 +291,11 @@ export interface AppState extends FullwaveActions {
   pdnEffectiveness(f_hz: number): Promise<{ f_hz: number; effectiveness: EffectivenessRow[]; note: string | null }>
   /** Writes the current PDN job's port matrix as Touchstone (`pdn.touchstone`); an evicted job is re-run once. */
   exportTouchstone(path: string): Promise<{ path: string; ports: PdnPort[] }>
+  /**
+   * Export Touchstone…: asks where (the platform's save dialog), then `exportTouchstone`. The outcome goes to the solver
+   * log; the engine's refusal (a legacy-model job, a run that did not keep every frequency) is also shown as a notice.
+   */
+  saveTouchstone(): Promise<void>
   /** Records that the plane-model-defaulted note was shown: saved with the project (`[view3d] plane_note_shown`). */
   markPlaneNoteShown(): void
   runAll(): Promise<void>
@@ -307,6 +314,8 @@ export interface AppState extends FullwaveActions {
    */
   fetchEngineVersion(): Promise<void>
   setCursorF(f: number): void
+  /** Shows load port `ref`'s |Z| on the PDN tab; `null` the sign-off port's. */
+  setPdnPort(ref: string | null): void
   setTab(t: Tab): void
   setLayout(l: Layout): void
   setView(patch: Partial<ViewState>): void
@@ -623,7 +632,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       set(s => ({
         activeRail: i, railResults: stash, dc: results.dc, pdn: results.pdn, fullwave: freshFullwave(s.fullwave), // a check belongs to the PDN job of the rail it ran on
         staleBanner: results.dc.stale || results.pdn.stale,
-        planemap: undefined, planemapError: undefined, cursorF: undefined,
+        planemap: undefined, planemapError: undefined, cursorF: undefined, pdnPort: null,
         // the rail's plane, as on open; a rail without a net has none, and the layer stays
         view: s.project?.rails[i]?.net ? { ...s.view, activeLayer: planeLayer(s.project.board.layers, s.geometry, s.project.rails[i].net) } : s.view,
       }))
@@ -654,7 +663,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       fw.dropFullwaveRun()
       set({
         geometry: {}, classes: [], classifying: false, buses: [], selection: EMPTY_SELECTION, probes: [], camera: null, activeRail: 0, railResults: [],
-        running: null, phase: null, dc: { stale: false }, pdn: { stale: false }, fullwave: freshFullwave(get().fullwave), planemap: undefined, planemapError: undefined, cursorF: undefined, staleBanner: false, staleReason: 'edit',
+        running: null, phase: null, dc: { stale: false }, pdn: { stale: false }, fullwave: freshFullwave(get().fullwave), planemap: undefined, planemapError: undefined, cursorF: undefined, pdnPort: null, staleBanner: false, staleReason: 'edit',
         cursor: null, switchCompare: {}, stackupDiffers: false,
       })
     }
@@ -1171,7 +1180,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       },
       camera: null, fitZoom: null, zoomRequest: null, tool: 'select', selection: EMPTY_SELECTION, activeRail: 0, railResults: [],
       dc: { stale: false }, pdn: { stale: false }, probes: [], log: [], staleBanner: false, staleReason: 'edit', cursor: null, hint: '', link: { state: 'off', unsupported: [] }, crossProbe: true,
-      refilling: false, stackupDiffers: false, notice: null,
+      refilling: false, stackupDiffers: false, notice: null, pdnPort: null,
       plugin: platform.kicad && platform.kicad.desktop !== false ? null : { desktop: false, installed: [] }, // the platform is known at once
       diskChange: false, opening: false, view3d: view3dFromWire(null), switchNote: [], switchCompare: {}, fullwave: FULLWAVE_INITIAL, planeModelDefaulted: [],
 
@@ -1316,6 +1325,19 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       runAll: () => exclusive('all', async () => { await runDcInner(); await runPdnInner() }),
       pdnEffectiveness: f_hz => onPdnJob('effectiveness', id => client.call('pdn.effectiveness', { job_id: id, f_hz })),
       exportTouchstone: path => onPdnJob('the Touchstone export', id => client.call('pdn.touchstone', { job_id: id, path })),
+      async saveTouchstone() {
+        const r = get().pdn.result
+        if (!r || !get().pdn.jobId || get().running) return
+        const path = await platform.saveFileDialog('touchstone', r.ports?.length)
+        if (!path) return
+        try {
+          const out = await get().exportTouchstone(path)
+          log('info', `Touchstone written to ${out.path} (${out.ports.length} ports)`)
+        } catch (e) {
+          log('error', `Touchstone export failed: ${msg(e)}`)
+          set({ notice: { title: 'Export Touchstone', text: msg(e) } })
+        }
+      },
       ...fw,
 
       markPlaneNoteShown() {
@@ -1324,6 +1346,8 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         applyView3d({ extra: { ...st.view3d.extra, plane_note_shown: true } })
         set({ planeModelDefaulted: [] })
       },
+
+      setPdnPort: ref => set({ pdnPort: ref }),
 
       setCursorF(f) {
         set({ cursorF: f })
