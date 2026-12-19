@@ -2834,6 +2834,40 @@ describe('full-wave check', () => {
       release(); await first
       expect(s.getState().fullwave.error).toBeUndefined()
     })
+    // the run call itself is still pending when the run is dropped; the engine starts it (and refuses a concurrent one) when it answers
+    describe('dropped before pdn.fullwave.run answers', () => {
+      const holdRun = () => {
+        const answer = fw.answers()['pdn.fullwave.run'] as (p: any) => unknown
+        let release!: () => void
+        client.on('pdn.fullwave.run', (p: any) => new Promise((res, rej) => { release = () => { try { res(answer(p)) } catch (e: any) { rej(new EngineError(e.code, e.message)) } } }))
+        return { release: () => release(), answer }
+      }
+      const scenario = async (drop: () => Promise<void> | void) => {
+        const { release, answer } = holdRun()
+        const first = s.getState().runFullwave('quick')
+        await vi.waitFor(() => expect(client.count('pdn.fullwave.run')).toBe(1))
+        await drop()
+        await s.getState().runPdn()
+        client.on('pdn.fullwave.run', answer as any)
+        const next = s.getState().runFullwave('quick') // waits for the dropped run's cancel
+        release(); await first; await next
+        expect(client.calls.filter(c => c.method === 'pdn.fullwave.cancel').map(c => c.params)).toEqual([{ fw_job_id: 'fw1' }])
+        expect(s.getState().fullwave.error).toBeUndefined(); expect(s.getState().fullwave.result).toBeDefined()
+      }
+      test('PDN re-run', async () => {
+        await setup()
+        await scenario(() => s.getState().runPdn())
+      })
+      test('rail switch', async () => {
+        client.on('project.open', { path: '/p/demo.project.toml', board_path: '/p/demo.kicad_pcb', board, rails: [rail, { ...rail, net: 'V2' }], overrides: {} })
+        await setup()
+        await scenario(() => { s.getState().setActiveRail(1) })
+      })
+      test('project reopen', async () => {
+        await setup()
+        await scenario(() => s.getState().openProject('/p/demo.project.toml'))
+      })
+    })
     test('a failed PDN run clears the full-wave result with the PDN result', async () => {
       await setup()
       await s.getState().runFullwave('quick')

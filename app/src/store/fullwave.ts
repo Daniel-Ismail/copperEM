@@ -142,16 +142,16 @@ export function createFullwaveActions(h: FullwaveHost): FullwaveActions & Fullwa
       try {
         id = (await h.call(() => c.call('pdn.fullwave.run', { job_id: job, mode }))).fw_job_id
         run.id = id
-        if (my !== h.epoch()) return
+        if (my !== h.epoch()) { if (run.dropped) sendCancel(run); return }
         if (!mine()) { orphan(); return }
         patch(f => ({ ...f, running: early[id!] ?? { fwJobId: id!, run: 0, runs: 0, step: 0, steps: 0, etaS: 0 } }))
         const result = await h.call(() => c.call('pdn.fullwave.result', { fw_job_id: id! }))
-        if (my !== h.epoch()) return
+        if (my !== h.epoch()) { if (run.dropped) sendCancel(run); return }
         if (!mine()) { orphan(); return }
         patch(f => ({ ...f, running: undefined, result, forPdnJob: job, error: undefined }))
         h.log('info', `full-wave check done · ${result.comparison.passed ? 'agrees with the 2D model' : 'differs from the 2D model'}`)
       } catch (e) {
-        if (my !== h.epoch()) return
+        if (my !== h.epoch()) { if (run.dropped) sendCancel(run); return }
         if (!mine()) { orphan(); return }
         if (id !== undefined && cancelled.delete(id)) { patch(f => ({ ...f, running: undefined })); h.log('info', 'full-wave check cancelled'); return }
         const stopped = h.retired(c)
