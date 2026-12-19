@@ -12,13 +12,13 @@ import { useApp, useAppStore } from '../../store/context'
 export const SHARE_DEBOUNCE_MS = 120
 
 type Key = 'ref' | 'value' | 'dist' | 'leff' | 'share' | 'dz'
-const COLS: { key: Key; label: string; num: boolean; width: number | string; title: string }[] = [
-  { key: 'ref', label: 'Ref', num: false, width: '14%', title: 'Reference designator of the decap' },
-  { key: 'value', label: 'Value', num: true, width: '14%', title: 'Capacitance of the decap\'s bank' },
-  { key: 'dist', label: 'Distance (mm)', num: true, width: '16%', title: 'Distance of the part\'s port from the sign-off load port' },
-  { key: 'leff', label: 'L_eff to load (pH)', num: true, width: '19%', title: 'Loop inductance between the part and the load through the planes' },
-  { key: 'share', label: 'Share (A/A)', num: true, width: '16%', title: '|Current through the part| per 1 A into the load; can sum past 1 when parts ring against each other' },
-  { key: 'dz', label: 'ΔZ if removed (mΩ)', num: true, width: '21%', title: 'Change of |Z| at M1 with the part removed; positive: |Z| rises without it' },
+const COLS: { key: Key; label: string; unit: string; num: boolean; width: number | string; title: string }[] = [
+  { key: 'ref', label: 'Ref', unit: '', num: false, width: '14%', title: 'Reference designator of the decap' },
+  { key: 'value', label: 'Value', unit: '', num: true, width: '14%', title: 'Capacitance of the decap\'s bank' },
+  { key: 'dist', label: 'Distance', unit: '(mm)', num: true, width: '16%', title: 'Distance of the part\'s port from the sign-off load port' },
+  { key: 'leff', label: 'L_eff to load', unit: '(pH)', num: true, width: '19%', title: 'Loop inductance between the part and the load through the planes' },
+  { key: 'share', label: 'Share', unit: '(A/A)', num: true, width: '16%', title: '|Current through the part| per 1 A into the load; can sum past 1 when parts ring against each other' },
+  { key: 'dz', label: 'ΔZ if removed', unit: '(mΩ)', num: true, width: '21%', title: 'Change of |Z| at M1 with the part removed; positive: |Z| rises without it' },
 ]
 
 const TH: React.CSSProperties = {
@@ -52,7 +52,7 @@ function useLiveShare(r: PdnResult, enabled: boolean): { live: Live | null; fail
   const logged = useRef<string | null>(null)
   useEffect(() => { seq.current++; setLive(null); setFailed(false); logged.current = null }, [r])
   useEffect(() => {
-    if (!enabled || cursorF === undefined) return
+    if (!enabled || cursorF === undefined) { seq.current++; setLive(null); setFailed(false); logged.current = null; return } // no cursor: the rows' own share
     const my = ++seq.current
     const t = setTimeout(() => {
       store.getState().pdnEffectiveness(cursorF).then((a) => {
@@ -97,7 +97,7 @@ export function DecapEffectiveness({ r }: { r: PdnResult }) {
         case 'value': return cap.get(e.ref) ?? NaN
         case 'dist': return e.dist_mm
         case 'leff': return e.l_eff_h
-        case 'share': return live?.share.get(e.ref) ?? e.share
+        case 'share': return shareOf(e)
         default: return e.dz_removed_ohm ?? NaN
       }
     }
@@ -145,7 +145,7 @@ export function DecapEffectiveness({ r }: { r: PdnResult }) {
                   <th key={c.key} scope="col" title={c.title} aria-sort={on ? (sort.dir === 1 ? 'ascending' : 'descending') : 'none'}
                     style={{ ...TH, textAlign: c.num ? 'right' : 'left', ...(on ? { color: 'var(--text)' } : {}) }}
                     onClick={() => setSort((s) => (s.key === c.key ? { key: c.key, dir: s.dir === 1 ? -1 : 1 } : { key: c.key, dir: 1 }))}>
-                    {c.label}{on && <span aria-hidden="true" style={{ marginLeft: 4 }}>{sort.dir === 1 ? '▲' : '▼'}</span>}
+                    {c.label}{c.unit && <> <span data-unit style={{ textTransform: 'none' }}>{c.unit}</span></>}{on && <span aria-hidden="true" style={{ marginLeft: 4 }}>{sort.dir === 1 ? '▲' : '▼'}</span>}
                   </th>
                 )
               })}
@@ -156,16 +156,17 @@ export function DecapEffectiveness({ r }: { r: PdnResult }) {
               const sel = selected.includes(e.ref)
               const c = cap.get(e.ref)
               const dz = e.dz_removed_ohm
+              const valT = c === undefined ? '—' : eng(c, 'F'), distT = sig3(e.dist_mm), leffT = sig3(e.l_eff_h * 1e12), shareT = shareText(shareOf(e))
+              const dzT = dz === null ? '—' : `${dz > 0 ? '+' : ''}${sig3(dz * 1e3)}`
               return (
                 <tr key={e.ref} data-ref={e.ref} aria-selected={sel} onClick={(ev) => click(ev, e.ref)}
                   style={{ cursor: 'pointer', background: sel ? 'rgba(78,161,255,.16)' : undefined }}>
                   <td style={TD} title={e.ref}>{e.ref}</td>
-                  <td className="mono" style={{ ...TD, textAlign: 'right' }}>{c === undefined ? '—' : eng(c, 'F')}</td>
-                  <td className="mono" style={{ ...TD, textAlign: 'right' }}>{sig3(e.dist_mm)}</td>
-                  <td className="mono" style={{ ...TD, textAlign: 'right' }}>{sig3(e.l_eff_h * 1e12)}</td>
-                  <td className="mono" style={{ ...TD, textAlign: 'right' }}>{shareText(shareOf(e))}</td>
-                  <td className="mono" style={{ ...TD, textAlign: 'right' }}
-                    title={dz === null ? 'no M1: |Z| at M1 is not defined' : undefined}>{dz === null ? '—' : `${dz > 0 ? '+' : ''}${sig3(dz * 1e3)}`}</td>
+                  <td className="mono" style={{ ...TD, textAlign: 'right' }} title={valT}>{valT}</td>
+                  <td className="mono" style={{ ...TD, textAlign: 'right' }} title={distT}>{distT}</td>
+                  <td className="mono" style={{ ...TD, textAlign: 'right' }} title={leffT}>{leffT}</td>
+                  <td className="mono" style={{ ...TD, textAlign: 'right' }} title={shareT}>{shareT}</td>
+                  <td className="mono" style={{ ...TD, textAlign: 'right' }} title={dzT}>{dzT}</td>
                 </tr>
               )
             })}

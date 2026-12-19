@@ -4,7 +4,7 @@ import { createAppStore, type AppStore } from '../../store/store'
 import { StoreProvider } from '../../store/context'
 import type { Platform } from '../../platform/platform'
 import type { DecapGroup, EffectivenessRow, Rail } from '../../engine/types'
-import { DecapEffectiveness } from './DecapTable'
+import { DecapEffectiveness } from './DecapEffectiveness'
 
 const platform: Platform = {
   openFileDialog: async () => null, saveFileDialog: async () => null, watchFile: async () => () => {}, printReport: async () => {},
@@ -168,4 +168,42 @@ test('a stale result carries the STALE tag', async () => {
   expect(within(screen.getByTestId('decap-eff-caption')).queryByText('STALE')).toBeNull()
   act(() => { store.getState().markBoardChanged() })
   expect(within(screen.getByTestId('decap-eff-caption')).getByText('STALE')).toBeTruthy()
+})
+
+test('header units keep their case: mΩ, pH, mm, A/A are not uppercased', async () => {
+  await setup(); mount()
+  const heads = within(table()).getAllByRole('columnheader')
+  const units = heads.map((h) => h.querySelector('[data-unit]')).filter((u): u is Element => u !== null)
+  expect(units.map((u) => u.textContent)).toEqual(['(mm)', '(pH)', '(A/A)', '(mΩ)'])
+  for (const u of units) expect((u as HTMLElement).style.textTransform).toBe('none')
+  const text = within(table()).getAllByRole('columnheader').map((h) => h.textContent).join('|')
+  for (const t of ['mΩ', 'pH', 'mm', 'A/A']) expect(text).toContain(t)
+})
+
+test('every cell carries a title tooltip with its full text', async () => {
+  await setup(); mount()
+  for (const r of body()) for (const td of Array.from(r.children)) {
+    expect((td as HTMLElement).title).toBe(td.textContent)
+  }
+})
+
+test('clearing the cursor returns to the rows own share and drops an in-flight answer', async () => {
+  await setup(); mount()
+  vi.useFakeTimers()
+  const d = new Map<number, ReturnType<typeof deferred<ReturnType<typeof answer>>>>()
+  store.setState({
+    pdnEffectiveness: (f: number) => { const x = deferred<ReturnType<typeof answer>>(); d.set(f, x); return x.promise },
+  } as never)
+  cursor(1e7); await flush()
+  await act(async () => { d.get(1e7)!.resolve(answer(1e7, 2)) })
+  expect(col(4)).toEqual(['3.26', '1.64', '0.60'])
+  act(() => { store.setState({ cursorF: undefined }) })
+  expect(col(4)).toEqual(['1.63', '0.82', '0.30'])
+  expect(screen.getByTestId('decap-eff-caption').textContent).toContain('at M1 1.00 MHz')
+  // an answer still in flight when the cursor cleared is dropped
+  cursor(1e8); await flush()
+  act(() => { store.setState({ cursorF: undefined }) })
+  await act(async () => { d.get(1e8)!.resolve(answer(1e8, 5)) })
+  expect(col(4)).toEqual(['1.63', '0.82', '0.30'])
+  expect(screen.getByTestId('decap-eff-caption').textContent).toContain('at M1')
 })

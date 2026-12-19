@@ -14,7 +14,7 @@ import { compactTags, pdnTags, pdnUnconfirmed } from '../nets/status'
 import { useApp, useAppStore } from '../store/context'
 import { withDecapOverride } from '../nets/decap'
 import type { PlaneMap } from '../store/store'
-import { DecapEffectiveness } from './pdn/DecapTable'
+import { DecapEffectiveness } from './pdn/DecapEffectiveness'
 import { RunQuality } from './pdn/RunQuality'
 
 const PLANE_H = 128
