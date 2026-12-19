@@ -31,7 +31,8 @@ def apply_decap_overrides(detected: list[Decap], overrides: list[dict]) -> list[
     derate), and only when its source is confirmed. A group (or new bank) is confirmed when none
     of the four is left unconfirmed; a new bank without a derate keeps the default 1.0 unconfirmed. esl_body_h
     (body ESL) is not applied here: decaps_with_mounting uses it with the switch computed_mount_l, and an override
-    that gives nothing else is skipped, so with the switch off it changes nothing."""
+    that gives nothing else is skipped, so with the switch off it changes nothing in the legacy model (the plane
+    model always uses it: pdn.plane.run._element_decaps)."""
     by_name = {d.name: d for d in detected}
     order = [d.name for d in detected]
     for o in overrides:

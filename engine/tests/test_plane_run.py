@@ -21,7 +21,7 @@ from golden import assert_same_numbers
 
 from emsolver.dc import DcSetupError
 from emsolver.io.kicad import load_kicad_pcb
-from emsolver.notes import CAUTION, UNVALIDATED, note_dict
+from emsolver.notes import CAUTION, INFO, UNVALIDATED, note_dict
 from emsolver.pdn.elements import Decap, Vrm
 from emsolver.pdn.plane import run as pr
 from emsolver.pdn.plane.validated import plane_model_validated
@@ -265,6 +265,41 @@ def test_validation_gate_failure_noted(fresh):
     r = _run()
     assert r.validated == (False, "case 3: off by 9 %")
     assert any(w == "plane model not validated: case 3: off by 9 %" and w.severity == UNVALIDATED for w in r.warnings)
+
+
+# ---- R12.6: the decaps' ESL with the plane model ---------------------------------------------------------------------
+
+def _rail_run(spec):
+    from emsolver.pipeline import run_pdn_rail
+
+    return run_pdn_rail(_board(), spec)
+
+
+def test_esl_body_h_used_whatever_the_switch(fresh):  # spec §4.3: the mounting is the branch network either way
+    group = pdn_models(_board(), _spec())[0][0].name
+    plain = {"name": group, "c_f": 100e-9, "esr_ohm": 0.02, "derate": 0.9, "source": "datasheet"}
+    body = {**plain, "esl_body_h": 0.9e-9}
+    off, on = (_rail_run(_spec(decap_overrides=[body], computed_mount_l=s)) for s in (False, True))
+    plain = _rail_run(_spec(decap_overrides=[plain]))
+    assert off.model == on.model == "2d"
+    assert np.array_equal(off.z, on.z) and np.array_equal(off.z_lo, on.z_lo) and np.array_equal(off.z_hi, on.z_hi)
+    assert not np.allclose(off.z, np.interp(off.f, plain.f, plain.z), rtol=1e-3)  # esl_body_h is attached
+    switch = [w for w in off.warnings if "computed_mount_l" in w]
+    assert len(switch) == 1 and switch[0].severity == INFO and not any("computed_mount_l" in w for w in on.warnings)
+    assert not any("used whole" in w for w in [*off.warnings, *on.warnings])
+    assert group not in off.unconfirmed and group not in on.unconfirmed  # a datasheet body ESL, C/ESR/derate given
+    assert group in plain.unconfirmed  # the package's body ESL is a default
+    _, a, b = np.intersect1d(off.f, plain.f, return_indices=True)  # the base grid (their refined peaks differ)
+    assert len(a) > 300 and np.array_equal(off.legacy_z[a], plain.legacy_z[b])  # the legacy curve: flat mounting
+
+
+def test_typed_total_esl_used_whole_whatever_the_switch(fresh):
+    group = pdn_models(_board(), _spec())[0][0].name
+    total = {"name": group, "esl_h": 1.2e-9, "source": "user"}
+    for s in (False, True):
+        r = _rail_run(_spec(decap_overrides=[total], computed_mount_l=s))
+        note = next(w for w in r.warnings if "used whole" in w)
+        assert note.severity == CAUTION and "1200 pH" in note
 
 
 # ---- C12.7: h/2 skipped --------------------------------------------------------------------------------------------

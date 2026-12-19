@@ -28,7 +28,8 @@ a note. `kept` lists the ports in Z_board (indices into `ports`); z_elements, z_
 
 Elements (z_elements, R9.3). Each decap part at its port (Port.ref): ESR + j w L_part esl_s + 1 / (j w C derate der_s).
 The mounting is the port's branch network, so L_part is the body's ESL:
-- a split group (decap_detect.decaps_with_mounting): Decap.esl_body;
+- a group with a body ESL, Decap.esl_body (the plane run gives one to every group with parts but a typed total:
+  run._element_decaps, R12.6; a split group of decap_detect.decaps_with_mounting): that;
 - a group whose ESL is still detect_decaps' default (ESL unconfirmed and equal to ESL_BY_PKG[package] + MOUNTING_L):
   the package's ESL, the flat MOUNTING_L dropped;
 - any other ESL (an override's total ESL, "including mounting"): used whole, with a CAUTION note (spec §4.3: the via

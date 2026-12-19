@@ -178,8 +178,8 @@ def rail_spec_from_dict(r: dict, i: int = 1) -> RailSpec:
 
 
 def _decap_overrides(raw, where: str) -> list[dict]:
-    """The [[rail.decap]] list, kept as written. esl_body_h (body ESL of one part, H; used only with the switch
-    computed_mount_l) must be a positive finite number."""
+    """The [[rail.decap]] list, kept as written. esl_body_h (body ESL of one part, H; used by the legacy model with the
+    switch computed_mount_l, by the plane model always) must be a positive finite number."""
     if not isinstance(raw, list):
         raise ProjectError(f"{where}: 'decap' must be a list of tables")
     for o in raw:

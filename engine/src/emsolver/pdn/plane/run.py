@@ -47,8 +47,11 @@ tracks, arcs, vias, zones, footprints: a board changed in memory gets its own en
 corners) reuses it: no mesh and no modal model is built again. z_board_key is the entry's key.
 
 Mounting. With the plane model the mounting is each port's branch network, always computed from geometry (spec §4.3;
-the switch computed_mount_l is the legacy model's). PdnResult.mounts holds every decap part's mount record
-(decap_detect.mount_dicts, the 3D view's loops), used_in_pdn False; mount_validated None.
+the switch computed_mount_l is the legacy model's: with it off the run says so in an INFO note). Each decap part's
+element therefore carries its body ESL (_element_decaps, R12.6): the project's esl_body_h when given, else the split's
+or the package's; a typed total ESL (an esl_h override) is used whole with network.element_notes' CAUTION note.
+PdnResult.decaps are these groups; legacy_z keeps the groups as given. PdnResult.mounts holds every decap part's mount
+record (decap_detect.mount_dicts, the 3D view's loops), used_in_pdn False; mount_validated None.
 
 BLAS threads are capped (threads.capped) for the run and plane_model_validated (C12.3). Progress, when given, gets
 {"phase": "mesh" | "modes" | "sweep" | "converge", "step", "steps"}.
@@ -65,7 +68,7 @@ import threading
 import time
 from collections import OrderedDict
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 import scipy.sparse as sp
@@ -73,10 +76,10 @@ from scipy.spatial import cKDTree
 
 from ...dc import DcSetupError
 from ...model import Board
-from ...notes import CAUTION, UNVALIDATED, Note
+from ...notes import CAUTION, INFO, UNVALIDATED, Note
 from ...project import RailSpec
 from ..cavity import CavityPlane
-from ..decap_detect import mount_dicts
+from ..decap_detect import body_esl, mount_dicts, override_confirmed
 from ..elements import Decap, Vrm
 from ..run import (
     PEAK_RTOL,
@@ -487,9 +490,39 @@ def _guard(curve: _Curve, f_check: np.ndarray) -> float:
     return worst
 
 
-def _run(board, spec, decaps, vrm, z_target, f_max, grid, plane: _Plane, kept, zb_notes, validated, report,
-         t0) -> PdnResult:
+def _element_decaps(board: Board, spec: RailSpec, decaps: list[Decap]) -> list[Decap]:
+    """The decap groups as the plane model attaches them (spec §4.3, R12.6). The mounting is each port's branch network
+    whatever the switch computed_mount_l says, so a group with parts on the board gets its body ESL (Decap.esl_body,
+    which network.z_elements attaches): the project's esl_body_h when given, else the split's (the switch on), else
+    the package's (decap_detect.body_esl). A group whose ESL is a typed total (an esl_h override and no esl_body_h)
+    keeps it, used whole (network.element_notes notes it). unconfirmed_fields: esl_body in place of esl and mount (the
+    branch network's own check is plane_model_validated), unconfirmed unless a confirmed esl_body_h gives it. Banks
+    with no part are unchanged. Decap.esl and mounts are kept, so z_decap (the legacy model) gives what it gave."""
+    given = {o.get("name"): (float(o["esl_body_h"]), override_confirmed(o))
+             for o in spec.decap_overrides if "esl_body_h" in o}
+    total = {o.get("name") for o in spec.decap_overrides if "esl_h" in o}
+    out = []
+    for d in decaps:
+        if not d.refs or (d.name in total and d.name not in given):
+            out.append(d)
+            continue
+        body, body_ok = given.get(d.name, (d.esl_body, False))
+        if body is None:
+            body = body_esl(board, d.refs[0])
+        left = [f for f in d.unconfirmed_fields if f not in ("esl", "esl_body", "mount")]
+        if not body_ok:
+            left.insert(sum(f in ("c", "esr") for f in left), "esl_body")
+        out.append(replace(d, esl_body=body, unconfirmed_fields=tuple(left), confirmed=not left))
+    return out
+
+
+def _run(board, spec, given: list[Decap], vrm, z_target, f_max, grid, plane: _Plane, kept, zb_notes, validated,
+         report, t0) -> PdnResult:
+    decaps = _element_decaps(board, spec, given)
     notes = [*plane.notes, *zb_notes, *element_notes([plane.ports[i] for i in kept], decaps)]
+    if not spec.computed_mount_l and any(d.refs for d in decaps):
+        notes.append(Note("plane model: the decaps' mounting is computed from the board (each port's branch network); "
+                          "the switch computed_mount_l, off, applies to the legacy model only", INFO))
     fine = plane.fine
     curve = _Curve(fine, plane, decaps, vrm, spec.port_ref)
     f, zc, corners = _sweep_curve(curve, grid, report)
@@ -552,8 +585,8 @@ def _run(board, spec, decaps, vrm, z_target, f_max, grid, plane: _Plane, kept, z
         f, z, stack.min(axis=0), stack.max(axis=0), z_target, f_max, {"M1": m1, "M2": m2, "M3": m3}, unconfirmed,
         list(dict.fromkeys(notes)), zc, legacy_plane, spec.ref_net, list(decaps), vrm, layers,
         None if layers is None else abs(st.index(layers[0]) - st.index(layers[1])) == 1,
-        _mounts(board, spec, plane, decaps), None, model="2d", ports=ports, z_board_key=plane.key,
-        effectiveness=rows, quality=quality, legacy_z=np.abs(_z_total(f, decaps, vrm, legacy_plane)),
+        _mounts(board, spec, plane, given), None, model="2d", ports=ports, z_board_key=plane.key,
+        effectiveness=rows, quality=quality, legacy_z=np.abs(_z_total(f, given, vrm, legacy_plane)),
         other_loads=others, validated=validated)
 
 

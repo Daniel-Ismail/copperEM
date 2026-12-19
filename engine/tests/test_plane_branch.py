@@ -298,8 +298,8 @@ VIA_ORDERS = [[1, 0, 2, 3, 4, 5, 7, 6, 8, 9, 10, 11],  # a middle via first in e
 @pytest.mark.parametrize("order", VIA_ORDERS)
 def test_branches_do_not_depend_on_the_via_order(order):  # R12.5: the same vias listed in another order
     out = []
-    for order in (None, order):
-        board = _via_field_part(order)
+    for listed in (None, order):
+        board = _via_field_part(listed)
         ports, cavities = _ports(board, decap_refs=(), sinks=[("U3", 1.0)])
         b = port_branches(board, ports["U3"], "VDD", "GND", cavities)
         assert not b.fallback and b.l.shape == (6, 6)
