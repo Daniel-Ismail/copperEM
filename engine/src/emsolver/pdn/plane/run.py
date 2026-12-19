@@ -27,9 +27,9 @@ The run.
 6. Guard (spec §5.4). Z_in at the sign-off port with the elements attached, and Z_board's self term there less the
    constant (plane-capacitance) modes as both solves carry them, lossy (direct.constant_part: 1 / (j w eps sum_c C_c
    (1 - j tan_d,c)) per constant-mode set, from the solves' own Y'), which leaves the spreading; from the modal model
-   against direct solves at the check points (_check_points): F_GUARD within the sweep, f_max and every refined peak
-   of the nominal |Z_in|, each at the εr scales 0.95, 1 and 1.05 with the nominal elements, and every refined peak of
-   the band's upper edge at the corner that sets the edge there (its ESL, derate and εr scales). The worst relative
+   against direct solves at the check points (_check_points): F_GUARD within the sweep and f_max at the εr
+   scales 0.95, 1 and 1.05 with the nominal elements, every refined peak of the nominal |Z_in| at εr 1, and every
+   refined peak of the band's upper edge at the corner that sets the edge there (its ESL, derate and εr scales). The worst relative
    difference must stay within GUARD_TOL. Over it: the model is rebuilt at MODAL_TOL / 10 and the sweep and
    the guard run again; over it again: direct solves at every frequency (a CAUTION note). The direct solves are kept
    with the mesh, so an element-only re-run solves only at check frequencies it has not seen. The first pair's
@@ -639,14 +639,14 @@ def _check_points(f: np.ndarray, zc: np.ndarray, corners: np.ndarray, f_max: flo
                   ) -> list[tuple[float, float, float, float]]:
     """The guard's check points (f, esl_s, der_s, eps_s) on a sweep refined by pdn.run._refine_peaks (f, the nominal
     Z_in, the corners' |Z_in| in CORNERS order) (spec §5.4: every refined peak, and the εr corners): F_GUARD within the
-    sweep, f_max and every local maximum of the nominal |Z_in|, each at the GUARD_EPS scales with the nominal elements;
-    every local maximum of the band's upper edge (the other peaks _refine_peaks refines) at the corner that sets the
+    sweep and f_max at the GUARD_EPS scales with the nominal elements; every local maximum of the nominal |Z_in| at
+    εr 1 only (R12.10; the corners' peaks carry the other εr scales); every local maximum of the band's upper edge (the other peaks _refine_peaks refines) at the corner that sets the
     edge there, its ESL, derate and εr scales (the nominal where it is the edge)."""
     z = np.abs(zc)
     lo, hi = f.min() * (1 - 1e-12), f.max() * (1 + 1e-12)
     fixed = [x for x in (*F_GUARD, f_max) if lo <= x <= hi]
-    nominal = np.unique(np.concatenate([fixed, f[_local_maxima(z)]]))
-    points = [(float(x), 1.0, 1.0, eps) for eps in GUARD_EPS for x in nominal]
+    points = [(float(x), 1.0, 1.0, eps) for eps in GUARD_EPS for x in np.unique(fixed)]
+    points += [(float(x), 1.0, 1.0, 1.0) for x in f[_local_maxima(z)]]
     if len(corners):
         rows = np.vstack([z, corners])
         scales = [(1.0, 1.0, 1.0), *CORNERS]

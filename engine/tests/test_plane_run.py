@@ -545,16 +545,18 @@ def test_guard_on_a_load_over_two_unjoined_sets(fresh):
 
 
 def test_check_points_hold_every_refined_peak_at_its_own_scales():
-    """Spec §5.4 "every refined peak, and the εr corners": F_GUARD within the sweep, f_max and the peaks of the nominal
-    |Z_in| at each GUARD_EPS scale with the nominal elements, and each peak of the band's upper edge (pdn.run's
-    _refine_peaks refines both) at the corner that sets the edge there, its ESL, derate and εr scales."""
+    """Spec §5.4 "every refined peak, and the εr corners" (R12.10): F_GUARD within the sweep and f_max at each
+    GUARD_EPS scale with the nominal elements, the peaks of the nominal |Z_in| at εr 1 only, and each peak of the
+    band's upper edge (pdn.run's _refine_peaks refines both) at the corner that sets the edge there, its ESL, derate
+    and εr scales. The exact list is pinned: dropping a peak, or a scale of one, fails here."""
     f = np.array([1e5, 2e5, 5e5, 1e6, 2e6, 5e6, 1e7, 2e7])
     z = np.array([1.0, 2.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0], dtype=complex)  # a nominal peak at 200 kHz
     corners = np.full((len(CORNERS), len(f)), 0.5)
     corners[6, 1] = 4.0  # a corner tops the nominal peak
     corners[3, 5] = 3.0  # a peak of a corner alone at 5 MHz
     points = pr._check_points(f, z, corners, 1e7)
-    nominal = [(x, 1.0, 1.0, eps) for eps in pr.GUARD_EPS for x in (1e5, 2e5, 1e6, 1e7)]
+    fixed = [(x, 1.0, 1.0, eps) for eps in pr.GUARD_EPS for x in (1e5, 1e6, 1e7)]
+    nominal = [*fixed, (2e5, 1.0, 1.0, 1.0)]
     assert points == [*nominal, (2e5, *CORNERS[6]), (5e6, *CORNERS[3])]
     assert pr._check_points(f, z, np.zeros((0, len(f))), 1e7) == nominal
 
