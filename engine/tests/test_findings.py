@@ -8,7 +8,7 @@ import pytest
 from emsolver.findings import dc_findings, eng, pdn_findings, via_current_limit
 from emsolver.pdn.elements import Decap, Vrm, z_decap, z_vrm
 from emsolver.pdn.cavity import CavityPlane, plane_capacitance, z_cavity
-from emsolver.pdn.run import PdnResult, _first_violation, _refine_peaks, _sweep, _z_total
+from emsolver.pdn.run import PdnResult, _first_violation, _refine_peaks, _sweep, _z_total, legacy_z_of
 from emsolver.project import RailSpec
 
 SEV = ["fail", "warn", "info"]
@@ -162,7 +162,8 @@ def _synthetic(m1, decaps, markers_extra=None):
 def _run(decaps, vrm, plane, z_target, f_max):
     """PdnResult as run_pdn builds it (grid, peak refinement, markers), without a board."""
     f = np.logspace(5, 9, 321)
-    f, zc, _ = _refine_peaks(f, *_sweep(f, decaps, vrm, plane), decaps, vrm, plane)
+    z_of = legacy_z_of(decaps, vrm, plane)
+    f, zc, _ = _refine_peaks(f, *_sweep(f, z_of), z_of)
     z = np.abs(zc)
     m1 = _first_violation(f, z, z_target, f_max)
     m2 = (f_max, float(abs(_z_total(np.array([f_max]), decaps, vrm, plane)[0])))

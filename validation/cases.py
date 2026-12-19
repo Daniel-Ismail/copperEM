@@ -450,3 +450,108 @@ def shape_board(name: str, *, d: float, eps_r: float = 4.3, tan_d: float = 0.02,
              for k, xy in enumerate(ports)]
     return plane_pair_board(a=0.0, b=0.0, d=d, eps_r=eps_r, tan_d=tan_d, outline=list(shape.exterior.coords)[:-1],
                             parts=parts, t_cu=t_cu)
+
+
+# ---- PDN plane-model performance boards (spec §9) ---------------------------------------------------------------
+
+_DECAP_PKGS = (("100nF", "Capacitor_SMD:C_0201_0603Metric", 0.6e-3, 0.3e-3),  # (value, lib_id, pad pitch, pad side)
+               ("1uF", "Capacitor_SMD:C_0402_1005Metric", 1.0e-3, 0.5e-3),
+               ("10uF", "Capacitor_SMD:C_0603_1608Metric", 1.6e-3, 0.8e-3),
+               ("47uF", "Capacitor_SMD:C_0805_2012Metric", 2.0e-3, 1.0e-3))
+
+
+def pdn_8layer_board(*, bga: tuple[int, int] = (10, 10), pitch: float = 1.0e-3, n_decaps: int = 60,
+                     n_stitch: int = 400, seed: int = 0):
+    """An 8-layer 100 x 80 mm board for the plane model's time budget (spec §9): F.Cu | GND In1 | sig In2 | VDD In3 |
+    GND In4 | sig In5 | GND In6 | B.Cu (dielectrics 0.1, 0.2, 0.2, 0.1, 0.2, 0.2, 0.1 mm), so the VDD plane (90 x 70
+    mm less a 25 x 20 mm corner notch) forms two cavities, In1/In3 (In2 between, ignored) and In3/In4, tied by every
+    GND through via. Parts: U1, a bga[0] x bga[1] ball BGA at `pitch` on F.Cu at the centre (VDD/GND checkerboard, a
+    through via in every ball pad); U2, the VRM (3 x 3 VDD and 3 x 3 GND via-in-pad pins, 1.2 mm pitch) at (14, 14)
+    mm; U5, a second load (2 x 2 VDD + 2 x 2 GND pins) at (82, 45) mm; n_decaps two-pad decaps (_DECAP_PKGS: 0201 on
+    B.Cu under U1, 0402 around it on F.Cu, 0603 further out, 0805 next to U2), a through via in each pad; n_stitch
+    GND through vias on a jittered grid over the VDD plane, away from the parts. Deterministic for a given seed. Returns (board, RailSpec
+    of VDD 0.9 V, source U2, sinks U1 20 A and U5 2 A, sign-off port U1, f_max 100 MHz, VRM 0.5 mOhm / 1 nH)."""
+    import numpy as np
+
+    from emsolver.project import RailSpec
+
+    names = ["F.Cu", *[f"In{k}.Cu" for k in range(1, 7)], "B.Cu"]
+    st = Stackup([CopperLayer(n, i, 35e-6 if i in (0, 7) else 17e-6) for i, n in enumerate(names)],
+                 [Dielectric(t, 4.2 if t > 0.15e-3 else 3.9, 0.02)
+                  for t in (0.1e-3, 0.2e-3, 0.2e-3, 0.1e-3, 0.2e-3, 0.2e-3, 0.1e-3)])
+    rng = np.random.default_rng(seed)
+    a, b = 100e-3, 80e-3
+    gnd = _rect_ring(0.5e-3, 0.5e-3, a - 0.5e-3, b - 0.5e-3)
+    vdd = [(5e-3, 5e-3), (95e-3, 5e-3), (95e-3, 55e-3), (70e-3, 55e-3), (70e-3, 75e-3), (5e-3, 75e-3)]
+    zones = [Zone("GND", "In1.Cu", [gnd]), Zone("VDD", "In3.Cu", [vdd]), Zone("GND", "In4.Cu", [gnd]),
+             Zone("GND", "In6.Cu", [gnd])]
+    pads, vias, fps = [], [], []
+
+    def pin(ref, num, net, xy, side, size, via=True):
+        pads.append(Pad(ref, num, net, (side,), "rect", xy, (size, size), 0.0))
+        if via:
+            vias.append(Via(net, xy, 0.45e-3, 0.2e-3, ("F.Cu", "B.Cu")))
+
+    cx, cy = 45e-3, 40e-3
+    nx, ny = bga
+    fps.append(Footprint("U1", "FPGA", "Package_BGA:BGA", "F.Cu", (cx, cy), 0.0))
+    for i in range(nx):
+        for j in range(ny):
+            xy = (cx + (i - (nx - 1) / 2) * pitch, cy + (j - (ny - 1) / 2) * pitch)
+            pin("U1", f"{i}_{j}", "VDD" if (i + j) % 2 == 0 else "GND", xy, "F.Cu", 0.4 * pitch)
+    fps.append(Footprint("U2", "VRM", "Package_DFN_QFN:QFN", "F.Cu", (14e-3, 14e-3), 0.0))
+    for i in range(3):
+        for j in range(3):
+            pin("U2", f"V{i}{j}", "VDD", (11e-3 + i * 1.2e-3, 12.8e-3 + j * 1.2e-3), "F.Cu", 0.6e-3)
+            pin("U2", f"G{i}{j}", "GND", (15.4e-3 + i * 1.2e-3, 12.8e-3 + j * 1.2e-3), "F.Cu", 0.6e-3)
+    fps.append(Footprint("U5", "ASIC", "Package_DFN_QFN:QFN", "F.Cu", (82e-3, 45e-3), 0.0))
+    for k, (dx, dy) in enumerate(((-1, -1), (1, 1), (-1, 1), (1, -1))):
+        pin("U5", str(k + 1), "VDD" if k < 2 else "GND", (82e-3 + dx * 0.6e-3, 45e-3 + dy * 0.6e-3), "F.Cu", 0.5e-3)
+    half_x, half_y = (nx + 1) / 2 * pitch, (ny + 1) / 2 * pitch
+    # 0201 sites: the channels between four balls (a ball centre + half a pitch each way), spread over the field
+    sites = [(cx + (i - (nx - 2) / 2) * pitch, cy + (j - (ny - 2) / 2) * pitch) for j in range(0, ny - 1, 2)
+             for i in range(0, nx - 1, 2)]
+    n0201, n0402, n0805 = round(0.4 * n_decaps), round(0.35 * n_decaps), round(0.05 * n_decaps)
+    n0603 = n_decaps - n0201 - n0402 - n0805
+    step = max(1, len(sites) // max(n0201, 1))
+    plan = [(0, "B.Cu", sites[(k * step) % len(sites)]) for k in range(n0201)]
+    for k in range(n0402):  # a ring around U1 on F.Cu
+        ang, r = 2 * math.pi * k / n0402, max(half_x, half_y) + 3e-3 + 2e-3 * (k % 3)
+        plan.append((1, "F.Cu", (cx + r * math.cos(ang), cy + r * math.sin(ang))))
+    plan += [(2, "F.Cu", None)] * n0603 + [(3, "F.Cu", (14e-3 + 3e-3 * k, 20e-3)) for k in range(n0805)]
+    for k, (kind, side, at) in enumerate(plan):
+        value, lib, p, s = _DECAP_PKGS[kind]
+        while at is None:  # scattered bulk caps: anywhere on the plane clear of the other vias
+            cand = (float(rng.uniform(10e-3, 90e-3)), float(rng.uniform(10e-3, 50e-3)))
+            if min(math.hypot(cand[0] - v.center[0], cand[1] - v.center[1]) for v in vias) > 2.5e-3:
+                at = cand
+        ref = f"C{k + 1}"
+        fps.append(Footprint(ref, value, lib, side, at, 0.0))
+        pin(ref, "1", "VDD", (at[0] - p / 2, at[1]), side, s)
+        pin(ref, "2", "GND", (at[0] + p / 2, at[1]), side, s)
+    taken = np.array([v.center for v in vias])
+    inside = Polygon(vdd).buffer(-1.5e-3)
+    n_grid = 1.3 * n_stitch  # the notch and the parts take some grid points
+    g = math.ceil(math.sqrt(n_grid * 90 / 70))
+    rows = math.ceil(n_grid / g)
+    grid = [(5e-3 + (i + 0.5) * 90e-3 / g, 5e-3 + (j + 0.5) * 70e-3 / rows) for i in range(g) for j in range(rows)]
+    stitched = 0
+    for x, y in grid:
+        if stitched >= n_stitch:
+            break
+        x, y = x + float(rng.uniform(-1e-3, 1e-3)), y + float(rng.uniform(-1e-3, 1e-3))
+        if not inside.contains(Point(x, y)):
+            continue
+        if np.hypot(*(taken - (x, y)).T).min() < 1.2e-3:
+            continue
+        vias.append(Via("GND", (x, y), 0.45e-3, 0.2e-3, ("F.Cu", "B.Cu")))
+        taken = np.vstack([taken, (x, y)])
+        stitched += 1
+    xy = np.array([v.center for v in vias])
+    gap = np.hypot(*(xy[:, None] - xy[None]).transpose(2, 0, 1)) + np.eye(len(xy))
+    assert gap.min() > 0.5e-3, "pdn_8layer_board: two vias closer than 0.5 mm"
+    board = board_with(pads=pads, vias=vias, zones=zones, footprints=fps, nets=["VDD", "GND"], stackup=st)
+    board = replace(board, source_path="<synthetic-pdn-8layer>", outline=_rect_ring(0.0, 0.0, a, b))
+    spec = RailSpec(net="VDD", voltage=0.9, source_ref="U2", sinks=[("U1", 20.0), ("U5", 2.0)], ref_net="GND",
+                    load_step_a=10.0, fmax_hz=100e6, port_ref="U1", vrm=(0.5e-3, 1e-9, "user"))
+    return board, spec

@@ -74,7 +74,7 @@ import numpy as np
 import shapely
 
 from ...constants import MU0, PLATING_DEFAULT_M
-from ...model import Board, Stackup
+from ...model import Board, Pad, Stackup
 from ...notes import CAUTION, UNVALIDATED, Note
 from ...project import RailSpec
 from ..mounting import SNAP_M, _fills, _pad_mount
@@ -148,6 +148,15 @@ def _far_plate(st: Stackup, c: Cavity, layer: str) -> str:
     return c.lower if abs(st.index(c.lower) - m) >= abs(st.index(c.upper) - m) else c.upper
 
 
+def _axis_pad(pads: list[Pad], pad: Pad, net: str, ref_net: str) -> Pad:
+    """The pad whose direction from `pad` sets its width in the mounting search: the other pad of a two-pad part with
+    one pad on each net (as mount_geometry), else the pad itself. The port search here and branch.py's both pass it,
+    so they share one search per pad and plane (mounting._pad_mount caches it); the vias found do not depend on it."""
+    if len(pads) == 2 and {p.net for p in pads} == {net, ref_net}:
+        return next(p for p in pads if p is not pad)
+    return pad
+
+
 def _roles(spec: RailSpec, decap_refs: list[str]) -> list[tuple[str, str]]:
     """(ref, kind) of every port in port order: decaps, loads (the sign-off port spec.port_ref first, also when it
     is not among the sinks: Z_target applies there), the VRM; each ref once (its first role)."""
@@ -187,7 +196,8 @@ def _port(board: Board, net: str, ref_net: str, ref: str, kind: str, cavities: l
         for pad in pads:
             if pad.net != far_net:
                 continue
-            m, _ = _pad_mount(board, pad, pad, side if side in pad.layers else pad.layers[0], far, group_max=None)
+            m, _ = _pad_mount(board, pad, _axis_pad(pads, pad, net, ref_net),
+                              side if side in pad.layers else pad.layers[0], far, group_max=None)
             if m is None:
                 continue
             keys = [f"V{k}" for k in m.vias] + [f"H{h}" for h in m.holes]

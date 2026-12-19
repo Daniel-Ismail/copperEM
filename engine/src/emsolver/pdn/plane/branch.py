@@ -68,7 +68,7 @@ from ...notes import CAUTION, Note
 from ..decap_detect import COINCIDE, MOUNTING_L
 from ..mounting import SNAP_M, PadMount, _fills, _in_pad_m, _pad_mount, microstrip_l_per_m
 from .cavities import Cavity
-from .ports import Port, _far_plate, _plate_net
+from .ports import Port, _axis_pad, _far_plate, _plate_net
 
 SPD_RTOL = 1e-12  # smallest eigenvalue of l over its largest below this: singular (two nodes on one conductor)
 
@@ -169,7 +169,7 @@ def port_branches(board: Board, port: Port, net: str, ref_net: str, cavities: li
         return side if side in pad.layers else pad.layers[0]
 
     if not port.nodes:
-        if not own or _reaches_a_far_plate(board, own, layer, side, net, ref_net, cavities):
+        if not own or _reaches_a_far_plate(board, pads, own, layer, side, net, ref_net, cavities):
             return None  # not over a cavity (find_ports noted it), or no pad on the rail or its reference
         return _fallback(port, f"not locally connected: no via from its pads reaches a {net}/{ref_net} cavity "
                                "within 10 mm")
@@ -186,7 +186,7 @@ def port_branches(board: Board, port: Port, net: str, ref_net: str, cavities: li
     two_pad = len(pads) == 2 and {p.net for p in pads} == {net, ref_net}
 
     def other(pad: Pad) -> Pad:  # the pad-to-pad axis sets a two-pad part's pad width, as mount_geometry
-        return next(p for p in pads if p is not pad) if two_pad else pad
+        return _axis_pad(pads, pad, net, ref_net)
 
     found: dict[str, tuple[PadMount, float]] = {}  # attached key -> (its pad's mount, escape), first pad wins
     for pad in own:
@@ -223,7 +223,7 @@ def port_branches(board: Board, port: Port, net: str, ref_net: str, cavities: li
     return Branches(port.name, mat, False, False, None)
 
 
-def _reaches_a_far_plate(board: Board, own: list[Pad], layer, side: str, net: str, ref_net: str,
+def _reaches_a_far_plate(board: Board, pads: list[Pad], own: list[Pad], layer, side: str, net: str, ref_net: str,
                          cavities: list[Cavity]) -> bool:
     """Whether the mounting search finds a via from the port's pads toward the far plate of any cavity (as
     find_ports: a port with such a via but no node is "not over a cavity")."""
@@ -231,7 +231,7 @@ def _reaches_a_far_plate(board: Board, own: list[Pad], layer, side: str, net: st
         far = _far_plate(board.stackup, c, side)
         for pad in own:
             if pad.net == _plate_net(c, far, net, ref_net):
-                m, _ = _pad_mount(board, pad, pad, layer(pad), far, group_max=None)
+                m, _ = _pad_mount(board, pad, _axis_pad(pads, pad, net, ref_net), layer(pad), far, group_max=None)
                 if m is not None and (m.vias or m.holes):
                     return True
     return False

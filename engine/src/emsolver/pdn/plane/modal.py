@@ -260,11 +260,13 @@ def _orthonormal(x: np.ndarray, metric: Callable[[np.ndarray], np.ndarray]) -> n
     return x[:, :k]
 
 
-def build_modal(sys: PlaneSystem, f_top: float, tol: float = 1e-3) -> ModalModel:
+def build_modal(sys: PlaneSystem, f_top: float, tol: float = 1e-3, *, dl: sp.spmatrix | None = None) -> ModalModel:
     """The modal model of sys for sweeps up to f_top (Hz): constant modes, the modes of the lossless pencil up to
     λ_cut = (2 pi f_top)^2 EPS_SCALE_MAX / sqrt(tol), the lossless and resistive static responses, and the Galerkin
     projection of the lossy system onto them (module docstring). Passivity failures (R8.3) are CAUTION notes with
-    ok = False."""
+    ok = False; so is a resistive static solve whose factorisation fails (exactly singular): the basis then goes
+    without Ψ_R. dl: ΔL (V, V) in H over sys's columns with its notes already taken (near_correction once per
+    system); None computes near_correction(sys) and keeps its notes."""
     if not f_top > 0:
         raise ValueError(f"build_modal: f_top must be > 0 Hz, got {f_top!r}")
     if not 0 < tol < 1:
@@ -275,8 +277,13 @@ def build_modal(sys: PlaneSystem, f_top: float, tol: float = 1e-3) -> ModalModel
         raise ValueError("build_modal: the ports' columns must come first in PlaneSystem (mesh.build_system)")
     n_cav = len(sys.cavities)
     off = sys.offsets
-    dl, notes = near_correction(sys)
+    if dl is None:
+        dl, notes = near_correction(sys)
+    else:
+        notes = []
     dl = sp.csr_matrix(dl)
+    if dl.shape != (len(sys.vias),) * 2:
+        raise ValueError(f"build_modal: ΔL is {dl.shape}, the system has {len(sys.vias)} via columns")
     gamma0, cap, u, m, rc = _lossless(sys, dl)
     n_run = m.shape[0]
     # the near field per cavity (a nonzero pair lies in one cavity): runs (rr), runs x port columns (rp), ports (pp)
@@ -287,7 +294,8 @@ def build_modal(sys: PlaneSystem, f_top: float, tol: float = 1e-3) -> ModalModel
     lam_pp = np.array([dlc[:vp, :vp].toarray() for dlc in dl_c]).reshape(n_cav, vp, vp)
     lam_rp = sum(lrp_c, np.zeros((n_run, vp)))
     ok = True
-    if not _positive_definite(m):
+    m_pd = _positive_definite(m)
+    if not m_pd:
         notes.append(Note("plane model: the stitch runs' inductance (via segments with their near-field coupling) is "
                           "not positive definite: swept with direct solves", CAUTION))
         ok = False
@@ -378,10 +386,17 @@ def build_modal(sys: PlaneSystem, f_top: float, tol: float = 1e-3) -> ModalModel
     t_lo = np.array([c.t_lower for c in sys.cavities])
     r = (RHO_CU_20 / t_up + RHO_CU_20 / t_lo) / (MU0 * d)  # (n_cav,) 1/s: ρ_c -> r_c / (j w) at DC
     sigma_r = -SHIFT_FRAC * (lam[0] if len(lam) and lam[0] > 0 else lam_cut) / r.max()
-    psi_r, j_r = _resistive_static(sys, gamma0, cap, u, lrr_c, lrp_c, r, sigma_r, b_perp)
-    x[:, len(lam) + vp:] = deflate(psi_r)
-    del b_perp, phi, psi, psi_r
-    red = _reduce(sys, x, j_r, gamma0, cap, u, m, ok, lrr_c, lrp_c, lam_rp, phi0, w_top2)
+    try:
+        psi_r, j_r = _resistive_static(sys, gamma0, cap, u, lrr_c, lrp_c, r, sigma_r, b_perp)
+        x[:, len(lam) + vp:] = deflate(psi_r)
+        del psi_r
+    except RuntimeError as e:  # SuperLU: the resistive operator is exactly singular (M8.4)
+        notes.append(Note(f"plane model: the resistive static solve failed ({e}): the modal basis goes without the "
+                          "plates' resistive responses; swept with direct solves", CAUTION))
+        ok = False
+        x, j_r = x[:, :len(lam) + vp], np.zeros((n_run, 0))
+    del b_perp, phi, psi
+    red = _reduce(sys, x, j_r, gamma0, cap, u, m, m_pd, lrr_c, lrp_c, lam_rp, phi0, w_top2)
 
     return ModalModel(
         static_l=static_l, c_total=c_total, set_of_port=set_of_port, k2=lam, phi=g, loss_w=loss_w, const_g=const_g,

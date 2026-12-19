@@ -1,8 +1,14 @@
 from __future__ import annotations
 
+import dataclasses
+import math
+
+import numpy as np
 import pytest
 from cases import plane_pair_board, rail_only_board, six_layer_gnd_vdd_gnd, split_gnd_board
+from shapely.geometry import Point
 
+from emsolver.model import Zone
 from emsolver.pdn.plane.cavities import find_cavities
 
 
@@ -45,3 +51,18 @@ def test_holes_reduce_area():
     hole = [(0.01, 0.01), (0.02, 0.01), (0.02, 0.02), (0.01, 0.02)]
     cs, _ = find_cavities(plane_pair_board(a=0.05, b=0.04, d=0.2e-3, holes=[hole]), "VDD", "GND")
     assert cs[0].area == pytest.approx(0.05 * 0.04 - 1e-4, rel=1e-9)
+
+
+def test_fractured_fill_keeps_its_holes():
+    # KiCad stores a fill's holes fractured into its outline: a slit 0.1 um wide from the edge to each antipad. The
+    # cavity must see the antipad as a hole (the mesh fills holes back around attached vias), not as a notch.
+    a, b, r, cx = 20e-3, 10e-3, 0.5e-3, 10e-3
+    ring = [(0.0, 0.0), (cx - 0.05e-6, 0.0), (cx - 0.05e-6, b / 2 - r)]
+    ring += [(cx + r * math.sin(t), b / 2 - r * math.cos(t)) for t in np.linspace(0, -2 * math.pi, 65)[1:-1]]
+    ring += [(cx + 0.05e-6, b / 2 - r), (cx + 0.05e-6, 0.0), (a, 0.0), (a, b), (0.0, b)]
+    board = plane_pair_board(a=a, b=b, d=0.2e-3)
+    board = dataclasses.replace(board, zones=[board.zones[0], Zone("GND", "In1.Cu", [ring])])
+    (cav,), _ = find_cavities(board, "VDD", "GND")
+    (part,) = cav.poly.geoms
+    assert len(part.interiors) == 1 and Point(cx, b / 2).distance(part.exterior) > 2 * r
+    assert cav.area == pytest.approx(a * b - math.pi * r * r, rel=1e-4)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import replace
 
 from .dc import Rail, Terminal, run_dc
@@ -9,6 +10,7 @@ from .dc.run import DcResult, check_rail
 from .model import Board
 from .pdn import Decap, Vrm, detect_decaps, run_pdn
 from .pdn.decap_detect import decaps_with_mounting, override_confirmed
+from .pdn.plane.run import run_pdn_plane
 from .pdn.run import PdnResult, check_pdn
 from .project import ProjectError, RailSpec
 
@@ -72,11 +74,21 @@ def check_spec(board: Board, spec: RailSpec) -> None:
     check_pdn(board, spec.net, spec.ref_net, spec.port_ref)
 
 
+def run_pdn_rail(board: Board, spec: RailSpec, progress: Callable[[dict], None] | None = None) -> PdnResult:
+    """The rail's PDN result on its plane_model: "2d" the plane model (pdn.plane.run.run_pdn_plane), "cavity" the
+    legacy lumped model (pdn.run.run_pdn), each with the rail's decap and VRM models (pdn_models). progress: the plane
+    model's phase reports."""
+    decaps, vrm, mounts, mount_warnings = pdn_models(board, spec)
+    load_step = spec.load_step_a or 0.5 * sum(c for _, c in spec.sinks)
+    if spec.plane_model == "cavity":
+        return run_pdn(board, spec.net, spec.ref_net, spec.port_ref, decaps, vrm, spec.voltage,
+                       spec.ripple_pct / 100, load_step, spec.fmax_hz, mounts=mounts, mount_warnings=mount_warnings)
+    z_target = spec.voltage * (spec.ripple_pct / 100) / load_step  # as run_pdn
+    return run_pdn_plane(board, spec, decaps, vrm, z_target, spec.fmax_hz, progress=progress, mounts=mounts,
+                         mount_warnings=mount_warnings)
+
+
 def run_rail(board: Board, spec: RailSpec) -> tuple[DcResult, PdnResult]:
     check_spec(board, spec)  # fail before the DC solve, not after it
     dc = run_dc(board, rail_of(spec), budget_v=spec.voltage * spec.budget_pct / 100)
-    decaps, vrm, mounts, mount_warnings = pdn_models(board, spec)
-    load_step = spec.load_step_a or 0.5 * sum(c for _, c in spec.sinks)
-    pdn = run_pdn(board, spec.net, spec.ref_net, spec.port_ref, decaps, vrm, spec.voltage, spec.ripple_pct / 100,
-                  load_step, spec.fmax_hz, mounts=mounts, mount_warnings=mount_warnings)
-    return dc, pdn
+    return dc, run_pdn_rail(board, spec)

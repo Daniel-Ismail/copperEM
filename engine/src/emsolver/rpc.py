@@ -246,7 +246,8 @@ class Server(Endpoint):
         p = load_project(path)
         d = project_to_dict(p)
         return {"path": str(p.path), "board": self._open_board(str(p.board_path)), "board_path": str(p.board_path),
-                "rails": d["rails"], "overrides": d["overrides"], "view3d": d["view3d"]}
+                "rails": d["rails"], "overrides": d["overrides"], "view3d": d["view3d"],
+                "plane_model_defaulted": p.plane_model_defaulted}
 
     def m_project_save(self, params: dict) -> dict:
         path = Path(_need(params, "path"))

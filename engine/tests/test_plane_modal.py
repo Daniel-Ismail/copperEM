@@ -23,6 +23,7 @@ from emsolver.pdn.plane.cavities import Cavity, find_cavities
 from emsolver.pdn.plane.direct import z_vias_direct
 from emsolver.pdn.plane.mesh import build_system
 from emsolver.pdn.plane.modal import build_modal, guard
+from emsolver.pdn.plane.nearfield import near_correction
 from emsolver.pdn.plane.ports import Port, Stitch, ViaNode, find_ports
 from emsolver.project import RailSpec
 
@@ -357,3 +358,29 @@ def test_stitch_runs_not_positive_definite_noted():
                                      1 * MM), 1e9)
     assert not model.ok
     assert any("stitch runs' inductance" in n and n.severity == CAUTION for n in model.notes)
+
+
+def test_given_near_field_is_the_same_model(rect):  # C12.2: near_correction once per system, passed in
+    s, model, _, _ = rect
+    dl, notes = near_correction(s)
+    given = build_modal(s, F_TOP, dl=dl)
+    f = np.logspace(5, math.log10(F_TOP), 9)
+    assert np.allclose(given.z_vias(f), model.z_vias(f), rtol=1e-12, atol=0)
+    assert given.notes == [] and model.notes == list(notes)  # the caller keeps near_correction's notes
+    with pytest.raises(ValueError, match="ΔL is"):
+        build_modal(s, F_TOP, dl=dl[:-1, :-1])
+
+
+def test_resistive_static_failure_noted(rect, monkeypatch):  # M8.4: SuperLU's singular factor -> CAUTION, ok False
+    s = rect[0]
+
+    def singular(*a, **k):
+        raise RuntimeError("Factor is exactly singular")
+
+    monkeypatch.setattr(modal, "_resistive_static", singular)
+    model = build_modal(s, F_TOP)
+    assert not model.ok
+    note = next(n for n in model.notes if "resistive static solve failed" in n)
+    assert note.severity == CAUTION and "Factor is exactly singular" in note
+    z = model.z_vias(np.logspace(5, 9, 5))
+    assert np.isfinite(z).all()

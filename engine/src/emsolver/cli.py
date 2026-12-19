@@ -2,24 +2,32 @@
 
 from __future__ import annotations
 
-import argparse
-import re
-import sys
-import time
-from datetime import datetime, timezone
-from pathlib import Path
+import os
 
-from . import __version__
-from .classify import classify
-from .dc import DcSetupError
-from .io.kicad import KicadFormatError, load_kicad_pcb
-from .dc.return_net import run_return
-from .findings import budget_mode, budget_passed, load_totals
-from .pipeline import run_rail
-from .project import ProjectError, load_project
-from .report import render_report
-from .notes import severity_of
-from .results import save_results, validation_status
+# The plane model's solves are many small dense ones: BLAS threads only contend there (pdn/plane/threads.py). Capped
+# for the engine process before numpy is loaded (this module is the entry of the CLI, the sidecar and -m emsolver);
+# an environment that sets them wins.
+for _var in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
+    os.environ.setdefault(_var, "1")
+
+import argparse  # noqa: E402
+import re  # noqa: E402
+import sys  # noqa: E402
+import time  # noqa: E402
+from datetime import datetime, timezone  # noqa: E402
+from pathlib import Path  # noqa: E402
+
+from . import __version__  # noqa: E402
+from .classify import classify  # noqa: E402
+from .dc import DcSetupError  # noqa: E402
+from .io.kicad import KicadFormatError, load_kicad_pcb  # noqa: E402
+from .dc.return_net import run_return  # noqa: E402
+from .findings import budget_mode, budget_passed, load_totals  # noqa: E402
+from .pipeline import run_rail  # noqa: E402
+from .project import ProjectError, load_project  # noqa: E402
+from .report import render_report  # noqa: E402
+from .notes import severity_of  # noqa: E402
+from .results import save_results, validation_status  # noqa: E402
 
 SETUP_ERRORS = (DcSetupError, KicadFormatError, ProjectError, FileNotFoundError)
 

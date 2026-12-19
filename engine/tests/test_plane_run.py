@@ -1,0 +1,396 @@
+"""run_pdn_plane (pdn/plane/run.py), the per-rail plane_model setting and the pipeline's dispatch (Task 12).
+
+Most tests run on a small plane pair (30 x 20 mm, d 0.2 mm: N = 600 at h = 1 mm, 2400 at h/2) with a 3 x 3 pin load
+U1, two 0402 decaps and a VRM U5; the demo board's runs are cached for the module."""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+import os
+import subprocess
+import sys
+import time
+from functools import cache
+from pathlib import Path
+
+import numpy as np
+import pytest
+from cases import plane_pair_board, rail_only_board
+from golden import assert_same_numbers
+
+from emsolver.dc import DcSetupError
+from emsolver.io.kicad import load_kicad_pcb
+from emsolver.notes import CAUTION, UNVALIDATED, note_dict
+from emsolver.pdn.elements import Decap, Vrm
+from emsolver.pdn.plane import run as pr
+from emsolver.pdn.plane.validated import plane_model_validated
+from emsolver.pdn.run import run_pdn
+from emsolver.pipeline import pdn_models, run_pdn_rail
+from emsolver.project import ProjectError, load_project, project_to_dict, save_project
+
+ROOT = Path(__file__).resolve().parents[2]
+DEMO_PROJECT = ROOT / "examples" / "demo" / "demo.project.toml"
+DEMO_BOARD = ROOT / "examples" / "demo" / "demo.kicad_pcb"
+GOLDEN = Path(__file__).parent / "data" / "demo_pdn_cavity.golden.json"
+MM = 1e-3
+F_MAX = 100e6
+Z_TARGET = 0.05
+DECAPS = [Decap("C1 group 100n 0402", 2, 100e-9, 0.02, 0.5e-9, 0.9, "datasheet", True, ("C1", "C2"))]
+VRM = Vrm(1e-3, 1e-9, "default")
+
+
+def _decap(ref, x, y):  # 0402-like on F.Cu: VDD pad left, GND pad right, 1 mm apart, a via in each pad
+    return {"ref": ref, "kind": "decap", "at": (x * MM, y * MM), "pkg": "Capacitor_SMD:C_0402_1005Metric",
+            "value": "100n", "pins": [(-0.5 * MM, 0.0, "VDD", True), (0.5 * MM, 0.0, "GND", True)]}
+
+
+def _load(ref, x, y, extra=()):  # 3 x 3 pins at 1 mm pitch, VDD/GND checkerboard, a via in each pad; extra pins
+    pins = [((i - 1) * MM, (j - 1) * MM, "VDD" if (i + j) % 2 == 0 else "GND", True)
+            for i in range(3) for j in range(3)]
+    return {"ref": ref, "kind": "load", "at": (x * MM, y * MM), "pkg": "BGA", "pins": [*pins, *extra]}
+
+
+def _vrm(ref, x, y):  # two VDD pins left, two GND pins right, a via in each pad
+    pins = [(-MM, -0.5 * MM, "VDD", True), (-MM, 0.5 * MM, "VDD", True), (MM, -0.5 * MM, "GND", True),
+            (MM, 0.5 * MM, "GND", True)]
+    return {"ref": ref, "kind": "vrm", "at": (x * MM, y * MM), "pkg": "QFN", "pins": pins}
+
+
+def _board(extra=()):
+    parts = [_load("U1", 15, 10, extra), _decap("C1", 19, 10), _decap("C2", 8, 15), _vrm("U5", 26, 5)]
+    return plane_pair_board(a=30 * MM, b=20 * MM, d=0.2e-3, parts=parts)
+
+
+def _spec(**kw):
+    from emsolver.project import RailSpec
+
+    return RailSpec("VDD", 1.0, kw.pop("source", "U5"), [("U1", 1.0)], port_ref="U1", **kw)
+
+
+def _run(board=None, spec=None, decaps=DECAPS, **kw):
+    return pr.run_pdn_plane(board or _board(), spec or _spec(), decaps, VRM, Z_TARGET, F_MAX, **kw)
+
+
+@pytest.fixture
+def fresh(monkeypatch):
+    """An empty plane-model cache before and after the test (its constants may be patched)."""
+    pr.clear_cache()
+    yield monkeypatch
+    pr.clear_cache()
+
+
+def _calls(monkeypatch, name):
+    """Record the arguments of every call of run.py's `name` (still calling it)."""
+    seen = []
+    fn = getattr(pr, name)
+
+    def spy(*a, **k):
+        seen.append((a, k))
+        return fn(*a, **k)
+
+    monkeypatch.setattr(pr, name, spy)
+    return seen
+
+
+@cache
+def _demo():
+    pr.clear_cache()  # a cold run: its progress has every phase
+    p = load_project(DEMO_PROJECT)
+    board = load_kicad_pcb(p.board_path)
+    spec = p.rails[0]
+    phases = []
+    r = run_pdn_rail(board, spec, progress=phases.append)
+    return board, spec, r, phases
+
+
+# ---- the demo board ------------------------------------------------------------------------------------------------
+
+def test_demo_runs_2d():  # model "2d", ports include C* and the load, quality fields set
+    _, spec, r, phases = _demo()
+    assert r.model == "2d" and spec.plane_model == "2d"
+    refs = [p["ref"] for p in r.ports]
+    assert {"C10", "C11", "C30", "C31", "C32", "C33", "U1", "U3"} == set(refs)
+    assert {p["kind"] for p in r.ports} == {"decap", "load", "vrm"}
+    assert all(p["n_vias"] >= 1 and len(p["xy_mm"]) == 2 for p in r.ports)
+    q = r.quality
+    assert q.h == pytest.approx(1e-3) and q.h2 == pytest.approx(0.5e-3)
+    assert q.delta is not None and q.peak_shift is not None and q.modes > 0 and q.unknowns > 10_000
+    assert 0 <= q.guard_err <= pr.GUARD_TOL and q.solve_s > 0
+    assert r.validated == plane_model_validated()
+    assert len(r.legacy_z) == len(r.f) == len(r.z) and np.all(r.z_lo <= r.z * (1 + 1e-12))
+    assert np.all(r.z <= r.z_hi * (1 + 1e-12))
+    assert r.markers["M2"][0] == F_MAX and r.markers["M3"] is not None and r.markers["M3"][0] > pr.M3_F_MIN
+    assert [e["ref"] for e in r.effectiveness] == ["C10", "C11", "C30", "C31", "C32", "C33"]
+    assert len(r.mounts) == 6 and not any(m["used_in_pdn"] for m in r.mounts) and r.mount_validated is None
+    assert r.z_board_key is not None and r.other_loads == {}  # U5 has no via into the cavity
+    assert any("U5 (load) is left out" in w for w in r.warnings)
+    order = [d["phase"] for d in phases]
+    assert order.index("mesh") < order.index("modes") < order.index("sweep") < order.index("converge")
+    assert all(set(d) == {"phase", "step", "steps"} for d in phases)
+
+
+@pytest.mark.xfail(strict=True, reason="not converged on the demo (|Z_in| 4 % at 100 kHz, peak 1.2 %): the VRM U3's "
+                   "pin field sits in a merged antipad of 5.1 mm^2, over mesh.ANTIPAD_MAX_AREA (4 mm^2), so it is not "
+                   "filled back and its six vias attach to the plate edge differently at h and h/2 (task-12-report)")
+def test_demo_converges():
+    assert _demo()[2].quality.converged
+
+
+def test_legacy_switch_bit_identical():  # plane_model="cavity" -> arrays equal to run_pdn on main (golden)
+    want = json.loads(GOLDEN.read_text())
+    p = load_project(DEMO_PROJECT)
+    board = load_kicad_pcb(p.board_path)
+    for name, switch in (("switch_off", False), ("switch_on", True)):
+        spec = dataclasses.replace(p.rails[0], plane_model="cavity", computed_mount_l=switch)
+        r = run_pdn_rail(board, spec)
+        assert r.model == "cavity" and r.quality is None and r.legacy_z is None and r.ports == []
+        got = {"f": r.f.tolist(), "z": r.z.tolist(), "z_lo": r.z_lo.tolist(), "z_hi": r.z_hi.tolist(),
+               "z_re": r.z_complex.real.tolist(), "z_im": r.z_complex.imag.tolist(), "z_target": r.z_target,
+               "markers": {k: list(v) if v else None for k, v in r.markers.items()},
+               "warnings": [note_dict(w) for w in r.warnings], "unconfirmed": r.unconfirmed,
+               "mounts": r.mounts, "mount_validated": list(r.mount_validated) if r.mount_validated else None}
+        assert_same_numbers(json.loads(json.dumps(got)), want[name], f"$.{name}")
+
+
+def test_element_only_rerun_uses_cache(monkeypatch):  # a changed decap C: nothing geometric is built again
+    board, spec, first, _ = _demo()
+    if first.z_board_key not in pr._CACHE:  # another test emptied the cache since: warm it again
+        run_pdn_rail(board, spec)
+    decaps, vrm, _, _ = pdn_models(board, spec)
+    for name in ("find_cavities", "find_ports", "port_branches", "build_system", "near_correction", "build_modal",
+                 "auto_h", "find_plane_and_layers"):
+        monkeypatch.setattr(pr, name, lambda *a, _n=name, **k: pytest.fail(f"{_n} called on an element-only re-run"))
+    changed = [dataclasses.replace(d, c=d.c * 2) for d in decaps]
+    load_step = spec.load_step_a or 0.5 * sum(c for _, c in spec.sinks)
+    t = time.perf_counter()
+    r = pr.run_pdn_plane(board, spec, changed, vrm, spec.voltage * spec.ripple_pct / 100 / load_step, spec.fmax_hz)
+    dt = time.perf_counter() - t
+    print(f"demo element-only re-run: {dt:.3f} s")
+    assert r.z_board_key == first.z_board_key and r.model == "2d"
+    assert not np.allclose(np.interp(first.f, r.f, r.z), first.z, rtol=1e-3)  # the elements did change
+
+
+# ---- fallbacks to the legacy model ---------------------------------------------------------------------------------
+
+def test_no_cavity_falls_back_to_lumped(fresh):
+    board = dataclasses.replace(_board(), zones=[rail_only_board().zones[0]])
+    r = _run(board)
+    legacy = run_pdn(board, "VDD", "GND", "U1", DECAPS, VRM, Z_TARGET, 1.0, 1.0, F_MAX)
+    assert r.model == "cavity" and r.quality is None
+    assert r.warnings[0] == "no plane pair for VDD over GND: lumped model" and r.warnings[0].severity == UNVALIDATED
+    assert r.warnings[1:] == legacy.warnings
+    for name in ("f", "z", "z_lo", "z_hi", "z_complex"):
+        assert np.array_equal(getattr(r, name), getattr(legacy, name)), name
+    assert r.markers == legacy.markers and r.z_target == legacy.z_target
+
+
+def test_signoff_port_not_in_model_falls_back(fresh):
+    board = _board()
+    board = dataclasses.replace(board, vias=[v for v in board.vias  # U1's nine pins: 14..16 x 9..11 mm
+                                             if not (13.5 * MM < v.center[0] < 16.5 * MM
+                                                     and 8.5 * MM < v.center[1] < 11.5 * MM)])
+    r = _run(board)
+    assert r.model == "cavity"
+    assert any("U1, the sign-off port, is not in the plane model" in w and w.severity == UNVALIDATED
+               for w in r.warnings)
+
+
+# ---- the run on the small board ------------------------------------------------------------------------------------
+
+@cache
+def _small():
+    pr.clear_cache()
+    return _run()
+
+
+def test_small_board_converges_with_markers_and_loads():
+    r = _small()
+    q = r.quality
+    assert r.model == "2d" and q.converged and q.delta <= pr.CONV_DZ and q.peak_shift <= pr.CONV_PEAK
+    assert q.h2 == pytest.approx(q.h / 2) and q.unknowns == 2400 and 0 < q.guard_err <= pr.GUARD_TOL
+    assert [p["ref"] for p in r.ports] == ["C1", "C2", "U1", "U5"]
+    assert np.isclose(r.f, 1e6, rtol=1e-12).any() and np.isclose(r.f, F_MAX, rtol=1e-12).any()  # C12.6
+    m1 = r.markers["M1"]
+    cursor = m1[0] if m1 else F_MAX
+    assert [e["ref"] for e in r.effectiveness] == ["C1", "C2"] and all(e["share"] is not None
+                                                                       for e in r.effectiveness)
+    assert all((e["dz_removed_ohm"] is None) == (m1 is None) for e in r.effectiveness) and cursor > 0
+    assert r.legacy_z.shape == r.f.shape and not any(w.startswith("plane model not") for w in r.warnings)
+
+
+def test_other_loads_reported(fresh):
+    board = plane_pair_board(a=30 * MM, b=20 * MM, d=0.2e-3, parts=[
+        _load("U1", 15, 10), _load("U2", 6, 6), _decap("C1", 19, 10), _decap("C2", 8, 15), _vrm("U5", 26, 5)])
+    from emsolver.project import RailSpec
+
+    spec = RailSpec("VDD", 1.0, "U5", [("U1", 1.0), ("U2", 0.5)], port_ref="U1")
+    r = _run(board, spec)
+    assert list(r.other_loads) == ["U2"] and r.other_loads["U2"].shape == r.f.shape
+    assert np.all(r.other_loads["U2"] > 0)
+
+
+def test_demo_m3_is_the_plane_resonance():
+    # the legacy model's M3 is the (1, 0) mode of the plane's bounding rectangle (786 MHz on the demo); the plane model
+    # finds the first peak of the board's own self term at U1, which the real outline (notch, antipads) moves lower
+    want = json.loads(GOLDEN.read_text())["switch_off"]["markers"]["M3"][0]
+    f3, z3 = _demo()[2].markers["M3"]
+    assert 0.85 * want < f3 < want and z3 > 0
+
+
+# ---- carries C12.2, C12.8 ------------------------------------------------------------------------------------------
+
+def test_overlapping_barrels_are_a_run_error(fresh):
+    board = _board(extra=[(-1 * MM + 0.15 * MM, -1 * MM, "VDD", True)])  # a VDD via 0.15 mm from another (r 0.125)
+    with pytest.raises(DcSetupError, match=r"rail VDD: .*vias V\d+ and V\d+ overlap"):
+        _run(board)
+
+
+def test_close_pair_noted(fresh):
+    board = _board(extra=[(-1 * MM + 0.4 * MM, -1 * MM, "VDD", True)])  # s = 0.4 mm < 4 sqrt(r r) = 0.5 mm
+    r = _run(board)
+    note = next(w for w in r.warnings if "via pairs closer than 4 x their radii" in w)
+    assert note.severity == UNVALIDATED and "(V0-V9)" in note
+
+
+def test_vrm_also_a_load_noted(fresh):
+    r = _run(spec=_spec(source="U1"))
+    note = next(w for w in r.warnings if "the VRM, is also a load port" in w)
+    assert note.startswith("U1") and note.severity == UNVALIDATED
+    assert "vrm" not in {p["kind"] for p in r.ports}
+
+
+def test_validation_gate_failure_noted(fresh):
+    fresh.setattr(pr, "plane_model_validated", lambda: (False, "case 3: off by 9 %"))
+    r = _run()
+    assert r.validated == (False, "case 3: off by 9 %")
+    assert any(w == "plane model not validated: case 3: off by 9 %" and w.severity == UNVALIDATED for w in r.warnings)
+
+
+# ---- C12.7: h/2 skipped --------------------------------------------------------------------------------------------
+
+def test_half_h_skipped_over_the_unknown_cap(fresh):
+    fresh.setattr(pr, "UNKNOWN_CAP", 2000)  # 600 unknowns at h: 2400 expected at h/2
+    r = _run()
+    q = r.quality
+    assert q.h2 is None and q.delta is None and not q.converged and q.unknowns == 600
+    note = next(w for w in r.warnings if "convergence check at h/2" in w)
+    assert note.severity == UNVALIDATED and "2400 unknowns" in note and "1 mm has 600" in note
+
+
+def test_half_h_skipped_when_a_branch_goes_non_passive(fresh):
+    fresh.setattr(pr, "_non_passive_branches", lambda fld, ports, branches: ["U1"])
+    r = _run()
+    assert r.quality.h2 is None and not r.quality.converged
+    assert any("branch of U1 non-passive" in w and w.severity == UNVALIDATED for w in r.warnings)
+
+
+def test_non_passive_branch_check():
+    pr.clear_cache()
+    _run()
+    plane = next(iter(pr._CACHE.values()))
+    assert pr._non_passive_branches(plane.fine, plane.ports, plane.branches) == []
+    neg = plane.fine.dl.copy()
+    neg.data[:] = -1e-6  # a near field far below any branch: every port with columns goes non-passive
+    fld = dataclasses.replace(plane.fine, dl=neg)
+    assert pr._non_passive_branches(fld, plane.ports, plane.branches) == ["C1", "C2", "U1", "U5"]
+    pr.clear_cache()
+
+
+# ---- C12.4: the guard's remedies, a model that is not passive ------------------------------------------------------
+
+def test_guard_miss_rebuilds_at_tol_over_10(fresh):
+    builds = _calls(fresh, "build_modal")
+    errs = iter([1.0, 0.0])
+    fresh.setattr(pr, "_guard", lambda curve, f_check: next(errs))
+    r = _run()
+    assert [c[0][2] for c in builds] == [pr.MODAL_TOL, pr.MODAL_TOL, pr.MODAL_TOL / 10, pr.MODAL_TOL / 10]
+    assert r.quality.modes > 0 and r.quality.guard_err == 0.0
+    assert not any("direct-solve check" in w for w in r.warnings)
+
+
+def test_guard_miss_twice_sweeps_direct(fresh):
+    fresh.setattr(pr, "GUARD_TOL", -1.0)  # every check misses
+    builds = _calls(fresh, "build_modal")
+    r = _run(f=np.logspace(5, 9, 33))
+    assert [c[0][2] for c in builds] == [pr.MODAL_TOL, pr.MODAL_TOL, pr.MODAL_TOL / 10]
+    assert r.quality.modes == 0 and r.quality.guard_err == 0.0
+    note = next(w for w in r.warnings if "misses its direct-solve check" in w)
+    assert note.severity == CAUTION
+    plane = next(iter(pr._CACHE.values()))
+    assert plane.fine.model is None and plane.coarse.model is None
+
+
+def test_model_not_passive_sweeps_direct(fresh):
+    real = pr.build_modal
+
+    def not_passive(sys, f_top, tol, *, dl):
+        m = real(sys, f_top, tol, dl=dl)
+        return dataclasses.replace(m, ok=False, notes=[*m.notes, "plane model: test: not passive"])
+
+    fresh.setattr(pr, "build_modal", not_passive)
+    direct = _calls(fresh, "z_vias_direct")
+    r = _run(f=np.logspace(5, 9, 33))
+    assert r.quality.modes == 0 and r.quality.guard_err == 0.0 and r.quality.h2 is None
+    assert any("modal model is not passive" in w for w in r.warnings)  # h/2 skipped, h swept directly
+    assert len(direct) >= 3 * len(r.f)  # every frequency at the three eps scales
+
+
+# ---- cache ---------------------------------------------------------------------------------------------------------
+
+def test_cache_is_an_lru_of_four(fresh):
+    keys = []
+    for k in range(5):
+        board = _board()
+        board = dataclasses.replace(board, vias=[*board.vias[:-1], dataclasses.replace(
+            board.vias[-1], center=(board.vias[-1].center[0], board.vias[-1].center[1] + k * 1e-6))])
+        keys.append(_run(board, f=np.logspace(5, 9, 17)).z_board_key)
+    assert len(set(keys)) == 5 and list(pr._CACHE) == keys[1:]
+
+
+def test_cache_key_follows_roles_and_board(fresh):
+    a = _run(f=np.logspace(5, 9, 17)).z_board_key
+    assert _run(f=np.logspace(5, 9, 17)).z_board_key == a
+    assert _run(decaps=[dataclasses.replace(DECAPS[0], refs=("C1",), n=1)], f=np.logspace(5, 9, 17)).z_board_key != a
+
+
+# ---- the setting and the dispatch ----------------------------------------------------------------------------------
+
+def test_project_plane_model_roundtrip(tmp_path):  # absent -> "2d"; "cavity" saved and read back
+    import shutil
+
+    shutil.copy(DEMO_BOARD, tmp_path / "demo.kicad_pcb")
+    p = load_project(DEMO_PROJECT)
+    assert [r.plane_model for r in p.rails] == ["2d"] and p.plane_model_defaulted == [p.rails[0].net]
+    d = project_to_dict(p)
+    assert d["rails"][0]["plane_model"] == "2d"
+    save_project(tmp_path / "a.toml", d["board"], d["rails"], d["overrides"])
+    assert "plane_model" not in (tmp_path / "a.toml").read_text()  # the default is not written
+    rails = [dict(d["rails"][0], plane_model="cavity")]
+    save_project(tmp_path / "b.toml", d["board"], rails, d["overrides"])
+    assert '"plane_model" = "cavity"' in (tmp_path / "b.toml").read_text()
+    q = load_project(tmp_path / "b.toml")
+    assert q.rails[0].plane_model == "cavity" and q.plane_model_defaulted == []
+    assert q.rails[0].settings()["plane_model"] == "cavity"
+    with pytest.raises(ProjectError, match="'plane_model' must be \"2d\" or \"cavity\""):
+        save_project(tmp_path / "c.toml", d["board"], [dict(d["rails"][0], plane_model="3d")], d["overrides"])
+
+
+def test_project_open_reports_defaulted_rails():
+    import io
+
+    from emsolver.rpc import Server
+
+    s = Server(io.StringIO())
+    got = s.m_project_open({"path": str(DEMO_PROJECT)})
+    assert got["plane_model_defaulted"] == ["+0V85_CORE"] and got["rails"][0]["plane_model"] == "2d"
+
+
+def test_cli_caps_blas_threads_before_numpy():
+    code = "import emsolver.cli, os; print(os.environ['OPENBLAS_NUM_THREADS'], os.environ['OMP_NUM_THREADS'])"
+    env = {k: v for k, v in os.environ.items() if not k.endswith("_NUM_THREADS")}
+    out = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, check=True).stdout
+    assert out.split() == ["1", "1"]
+    env["OPENBLAS_NUM_THREADS"] = "3"
+    out = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, check=True).stdout
+    assert out.split() == ["3", "1"]  # an environment that sets it wins

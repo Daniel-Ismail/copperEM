@@ -57,6 +57,7 @@ SEARCH_CUT_M = 10e-3  # spec 6.4: the escape search stops at 10 mm of path
 SNAP_M = 1e-6  # endpoints closer than this are one node
 GROUP_MAX = 4  # at most this many targets (vias + plated holes) listed per pad
 _FILLS_KEY = "_emsolver_mount_fills"
+_PAD_MOUNT_KEY = "_emsolver_pad_mounts"
 
 
 @dataclass(frozen=True)
@@ -297,7 +298,21 @@ def _search(board: Board, pad: Pad, other: Pad, layer: str, plane: str):
 def _pad_mount(board: Board, pad: Pad, other: Pad, layer: str, plane: str, group_max: int | None = GROUP_MAX
                ) -> tuple[PadMount | None, str | None]:
     """Mounting of one pad through its nearest target group (module docstring); group_max None lists the whole
-    group (the plane model: every via of a via-in-pad field is its own node)."""
+    group (the plane model: every via of a via-in-pad field is its own node). Cached on the board per arguments
+    (Board is frozen: the cache goes with the instance), so the plane model's port search and branch networks share
+    one search per pad and plane."""
+    cache = board.__dict__.get(_PAD_MOUNT_KEY)
+    if cache is None:
+        cache = board.__dict__.setdefault(_PAD_MOUNT_KEY, {})
+    key = (pad, other, layer, plane, group_max)
+    got = cache.get(key)
+    if got is None:
+        got = cache[key] = _pad_mount_search(board, pad, other, layer, plane, group_max)
+    return got
+
+
+def _pad_mount_search(board: Board, pad: Pad, other: Pad, layer: str, plane: str, group_max: int | None
+                      ) -> tuple[PadMount | None, str | None]:
     st = board.stackup
     name = f"{pad.ref}.{pad.number}"
     z_side, z_plane = z_mid_mm(st, layer), z_mid_mm(st, plane)

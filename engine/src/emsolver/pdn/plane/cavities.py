@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from shapely.geometry import MultiPolygon, Polygon
 from shapely.ops import unary_union
 
+from ...geometry import HAIRLINE
 from ...model import Board
 from ...notes import UNVALIDATED, Note
 
@@ -32,12 +33,16 @@ class Cavity:
 
 
 def _fill(board: Board, net: str) -> dict[str, object]:
-    """Union of the net's filled rings per copper layer (layers without a fill are absent)."""
+    """Union of the net's filled rings per copper layer (layers without a fill are absent), gaps narrower than
+    2 x HAIRLINE closed as geometry.copper closes them: KiCad stores a fill's holes fractured into its outline by
+    slits about 0.1 um wide, which would leave every antipad a notch open to the plate edge instead of a hole (and the
+    mesh fills back only holes)."""
     rings: dict[str, list[Polygon]] = {}
     for z in board.zones:
         if z.net == net and z.filled:
             rings.setdefault(z.layer, []).extend(Polygon(r).buffer(0) for r in z.filled if len(r) >= 3)
-    out = {layer: unary_union(polys) for layer, polys in rings.items()}
+    out = {layer: unary_union(polys).buffer(HAIRLINE, join_style="mitre").buffer(-HAIRLINE, join_style="mitre")
+           for layer, polys in rings.items()}
     return {layer: g for layer, g in out.items() if not g.is_empty and g.area > 0}
 
 
