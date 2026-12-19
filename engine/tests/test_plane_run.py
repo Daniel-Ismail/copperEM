@@ -191,6 +191,49 @@ def test_element_only_rerun_reuses_z_board(fresh):  # R12.7: only frequencies no
     assert dataclasses.replace(warm.quality, solve_s=0) == dataclasses.replace(cold.quality, solve_s=0)
 
 
+def test_parallel_run_equals_serial(fresh):  # R12.1: workers change the time, not the result
+    from emsolver.pdn.plane import threads
+
+    fresh.setattr(pr, "PARALLEL_MIN_N", 0)  # this board's reduced system is small: chunk it all the same
+    sizes = []
+
+    def spy(fn, items):
+        sizes.append(len(items))
+        return threads.pmap(fn, items)
+
+    fresh.setattr(pr, "pmap", spy)
+    runs = []
+    for n in (1, 4):
+        fresh.setattr(threads, "WORKERS", n)
+        pr.clear_cache()
+        sizes.clear()
+        runs.append(_run())
+    assert max(sizes) >= 8  # the sweep's chunks went to the 4 workers
+    serial, parallel = runs
+    for name in ("f", "z", "z_lo", "z_hi", "z_complex", "legacy_z"):
+        assert np.array_equal(getattr(serial, name), getattr(parallel, name)), name
+    assert serial.markers == parallel.markers and serial.effectiveness == parallel.effectiveness
+    assert {k: v.tolist() for k, v in serial.other_loads.items()} == {k: v.tolist() for k, v in
+                                                                       parallel.other_loads.items()}
+    assert dataclasses.replace(serial.quality, solve_s=0) == dataclasses.replace(parallel.quality, solve_s=0)
+    assert serial.warnings == parallel.warnings
+
+
+def test_threads_start_runs_beside_and_may_call_pmap(monkeypatch):  # R12.1: the convergence check beside the guard
+    import threading
+
+    from emsolver.pdn.plane import threads
+
+    for n in (1, 4):
+        monkeypatch.setattr(threads, "WORKERS", n)
+        here = threading.get_ident()
+        job = threads.start(lambda: (threading.get_ident(), threads.pmap(lambda x: x * x, list(range(20)))))
+        where, squares = job.result(timeout=60)
+        assert squares == [x * x for x in range(20)] and (where == here) == (n == 1)
+        with pytest.raises(ZeroDivisionError):
+            threads.start(lambda: 1 / 0).result(timeout=60)
+
+
 # ---- fallbacks to the legacy model ---------------------------------------------------------------------------------
 
 def test_no_cavity_falls_back_to_lumped(fresh):
@@ -336,7 +379,8 @@ def test_pair_meshes_stay_at_or_above_the_via_floor():
     assert pr._limits(0.5) == (pr.CONV_DZ, pr.CONV_PEAK)  # spec §5.6 exactly
     for rho in (0.5, 0.625, 0.75):  # the finer result's estimated error, change rho^2 / (1 - rho^2): 1 % and 1/3 %
         dz, pk = pr._limits(rho)
-        assert dz * rho**2 / (1 - rho**2) == pytest.approx(0.01) and pk * rho**2 / (1 - rho**2) == pytest.approx(0.01 / 3)
+        est = rho**2 / (1 - rho**2)
+        assert dz * est == pytest.approx(0.01) and pk * est == pytest.approx(0.01 / 3)
 
 
 def _converged_second_time(fresh):
@@ -359,7 +403,8 @@ def test_extra_refinement_when_the_first_pair_misses(fresh):  # spec §5.6 / R12
     q = r.quality
     assert calls == pytest.approx([2e-3, 1e-3])  # (2, 1) missed; then (1, 0.625) compared
     assert (q.h, q.h2, q.rho) == pytest.approx((1e-3, 0.625e-3, 0.625)) and q.converged and q.unknowns == 1536
-    assert [c[0][0].h for c in builds] == pytest.approx([2e-3, 1e-3, 0.625e-3])
+    hs = [c[0][0].h for c in builds]  # the pair's two models are built side by side (threads.pmap): either first
+    assert sorted(hs[:2]) == pytest.approx([1e-3, 2e-3]) and hs[2:] == pytest.approx([0.625e-3])
     assert not any(w.startswith("plane model not converged") for w in r.warnings)
     calls.clear()
     builds.clear()

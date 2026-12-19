@@ -94,7 +94,7 @@ from scipy.sparse.linalg import LinearOperator, eigsh, splu
 
 from ...constants import EPS0, MU0, RHO_CU_20
 from ...notes import CAUTION, Note
-from .direct import PERMC, RHS_BYTES, constant_modes, rhs_block, z_vias_direct
+from .direct import PERMC, RHS_BYTES, constant_modes, factor, rhs_block, z_vias_direct
 from .mesh import PlaneSystem
 from .nearfield import near_correction
 from .physics import z_series, z_surface
@@ -172,11 +172,12 @@ class ModalModel:
             rhs[:, k:, :vp] = -np.einsum("fc,cij->fij", r, self.red_bj)
             rhs[:, :k, vp:] = -w2 * cap0.T  # the constant modes' column of the system
             x = np.linalg.solve(mat, rhs)
-            z = np.einsum("fip,fiq->fpq", rhs[:, :, :vp], x[:, :, :vp])
+            rt = rhs.transpose(0, 2, 1)  # matmul, not einsum: batched BLAS (einsum's loop took half the time)
+            z = rt[:, :vp] @ x[:, :, :vp]
             if n0:  # Schur complement of the constant modes: b0 = B_p^T Φ0, their block -w^2 Φ0^T C Φ0
-                s = -w2 * cap00 - np.einsum("fia,fib->fab", rhs[:, :, vp:], x[:, :, vp:])
-                v = self.const_g.T[None] - np.einsum("fia,fip->fap", rhs[:, :, vp:], x[:, :, :vp])
-                z += np.einsum("fap,faq->fpq", v, np.linalg.solve(s, v))
+                s = -w2 * cap00 - rt[:, vp:] @ x[:, :, vp:]
+                v = self.const_g.T[None] - rt[:, vp:] @ x[:, :, :vp]
+                z += v.transpose(0, 2, 1) @ np.linalg.solve(s, v)
             z += np.einsum("fc,cij->fij", r, self.lam_pp)
             out[fs] = 1j * w[fs, None, None] * 0.5 * (z + z.transpose(0, 2, 1))
         return out
@@ -325,7 +326,7 @@ def build_modal(sys: PlaneSystem, f_top: float, tol: float = 1e-3, *, dl: sp.spm
     sigma = -SHIFT_FRAC * w_top2
     aug = sp.bmat([[gamma0 - sigma * sp.diags(cap), u], [u.T, -m]], format="csc") if n_run else \
         (gamma0 - sigma * sp.diags(cap)).tocsc()
-    solve = _block_solver(splu(aug, permc_spec=PERMC), n_unk, n_run)
+    solve = _block_solver(factor(aug), n_unk, n_run)
     del aug
 
     # modes
@@ -414,7 +415,7 @@ def _resistive_static(sys: PlaneSystem, gamma0: sp.spmatrix, cap: np.ndarray, u:
     m_r = sum((r_c * lrr for r_c, lrr in zip(r, lrr_c)), sp.csc_matrix((n_run, n_run)))
     lrp_r = sum((r_c * lrp for r_c, lrp in zip(r, lrp_c)), np.zeros((n_run, vp)))
     aug = sp.bmat([[gamma_r, u], [u.T, -m_r]], format="csc") if n_run else gamma_r
-    solve = _block_solver(splu(aug, permc_spec=PERMC), n_unk, n_run)
+    solve = _block_solver(factor(aug), n_unk, n_run)
     del aug, gamma_r
     psi0, j0 = solve(b_perp, -lrp_r)
     psi, j = psi0, j0

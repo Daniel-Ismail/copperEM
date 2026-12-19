@@ -48,9 +48,9 @@ constant part and its solution x_p is small (spreading, not plane capacitance); 
 Q^T A x_p = N^T E^T Y_C x_p = 0 (it holds exactly; removing the LU error along the near-null modes), and
 x = Q α + x_p. Exact algebra at any frequency: it leaves the constant modes as exact as Y' itself. E, N and the
 groups depend on the topology only (k_geom, b, run_cols): constant_modes caches them per PlaneSystem (modal.py uses
-them too), so a PlaneSystem must not be changed after build_system. One splu per frequency, the excitations solved
-in blocks of rhs_block columns: RHS_BYTES per dense block, updated in place, so the live dense memory stays a few
-blocks however many unknowns and ports there are.
+them too), so a PlaneSystem must not be changed after build_system. One factorisation per frequency (factor:
+SuperLU's symmetric mode, checked), the excitations solved in blocks of rhs_block columns: RHS_BYTES per dense block,
+updated in place, so the live dense memory stays a few blocks however many unknowns and ports there are.
 
 Units: SI (m, H, F, ohm, Hz).
 """
@@ -65,7 +65,7 @@ import numpy as np
 import scipy.sparse as sp
 from scipy.sparse.csgraph import connected_components
 from scipy.linalg import null_space
-from scipy.sparse.linalg import splu
+from scipy.sparse.linalg import SuperLU, splu
 
 from ...constants import MU0, RHO_CU_20
 from .mesh import PlaneSystem
@@ -74,6 +74,8 @@ from .physics import y_shunt, z_series, z_surface
 
 RHS_BYTES = 32 * 2**20  # bytes of one dense right-hand-side block (a solve keeps about three such blocks live)
 PERMC = "MMD_AT_PLUS_A"  # fill-reducing ordering of A + A^T: the systems are structurally symmetric
+DIAG_PIVOT = 1e-3  # factor: SymmetricMode keeps a diagonal pivot down to this fraction of its column's largest entry
+LU_RTOL = 1e-12  # factor: largest normwise backward error on its test right-hand side (measured ~1e-15)
 _MODES: dict[int, tuple[sp.csr_matrix, sp.csr_matrix, np.ndarray]] = {}  # id(PlaneSystem) -> constant_modes
 
 
@@ -95,6 +97,26 @@ def _materials(sys: PlaneSystem, f: float, eps_scale: float, full_zs: bool) -> t
             loss = c.tan_d + delta_s / c.d
         yd[k] = y_shunt(fa, c.eps_r * eps_scale, loss, 1.0)[0]  # Y' d: c_geom carries the 1 / d
     return zp, yd
+
+
+def factor(a: sp.spmatrix) -> SuperLU:
+    """splu of a structurally symmetric sparse matrix (the plane model's augmented systems, real or complex) in
+    SuperLU's SymmetricMode: one PERMC ordering of A + A^T for rows and columns, diagonal pivots kept down to
+    DIAG_PIVOT. Measured fastest on these systems (ruling R12.1; the 8-layer perf board's 30k-unknown mesh: factor
+    0.19 s and 121 right-hand sides 0.48 s, against 1.33 s and 0.99 s with partial pivoting, COLAMD 0.39 s and 0.58 s;
+    2.1 M nonzeros in L + U against 5.1 M), with the same results to rounding (5e-16). Diagonal pivoting has no growth
+    bound, so the factorisation is checked: a normwise backward error over LU_RTOL on a fixed test right-hand side, or
+    a zero pivot, redoes it with SuperLU's partial pivoting."""
+    a = sp.csc_matrix(a)
+    try:
+        lu = splu(a, permc_spec=PERMC, diag_pivot_thresh=DIAG_PIVOT, options={"SymmetricMode": True})
+    except RuntimeError:  # an exactly zero pivot
+        return splu(a, permc_spec=PERMC)
+    rng = np.random.default_rng(0)
+    b = rng.standard_normal(a.shape[0]).astype(lu.L.dtype)
+    x = lu.solve(b)
+    eta = np.abs(a @ x - b).max() / (abs(a).sum(axis=1).max() * np.abs(x).max() + np.abs(b).max())
+    return lu if eta <= LU_RTOL else splu(a, permc_spec=PERMC)
 
 
 def rhs_block(n_rows: int, itemsize: int) -> int:
@@ -157,7 +179,7 @@ def _factor(sys: PlaneSystem, f: float, eps_scale: float, full_zs: bool,
     y0 = sp.diags(y_c) + sp.diags(1.0 / zp[sys.cavity_of]) @ sys.k_geom
     u = (sys.b @ sys.run_cols).tocsc()
     m = sp.diags(sys.run_l) if lam_rr is None else sp.diags(sys.run_l) + lam_rr
-    lu = splu(sp.bmat([[y0, -u], [u.T, 1j * w * m]], format="csc"), permc_spec=PERMC)
+    lu = factor(sp.bmat([[y0, -u], [u.T, 1j * w * m]], format="csc"))
 
     e, null, _ = constant_modes(sys)
     y_set = e.T @ y_c  # D = E^T Y_C E: the shunt admittance of each set

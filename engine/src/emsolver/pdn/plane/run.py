@@ -63,8 +63,13 @@ or the package's; a typed total ESL (an esl_h override) is used whole with netwo
 PdnResult.decaps are these groups; legacy_z keeps the groups as given. PdnResult.mounts holds every decap part's mount
 record (decap_detect.mount_dicts, the 3D view's loops), used_in_pdn False; mount_validated None.
 
-BLAS threads are capped (threads.capped) for the run and plane_model_validated (C12.3). Progress, when given, gets
-{"phase": "mesh" | "modes" | "sweep" | "converge", "step", "steps"}.
+Cores (R12.1). BLAS threads are capped (threads.capped) for the run and plane_model_validated (C12.3); the cores go
+to independent work side by side instead (threads.pmap, threads.start): plane_model_validated beside the cache
+entry's build, the pair's modal models, the Z_board evaluations a sweep step needs (every εr scale's missing
+frequencies split evenly over the workers; in this thread when the reduced system is below PARALLEL_MIN_N), the
+guard's direct solves, and the convergence check (step 7) beside the guard once the sign-off sweep is done (dropped
+and redone when a remedy follows). Every value is computed as in a serial run, so the result does not depend on the
+number of workers. Progress, when given, gets {"phase": "mesh" | "modes" | "sweep" | "converge", "step", "steps"}.
 
 Units: SI (m, H, ohm, Hz); mm only in the ports' xy_mm.
 """
@@ -78,6 +83,7 @@ import threading
 import time
 from collections import OrderedDict
 from collections.abc import Callable
+from concurrent.futures import Future
 from dataclasses import dataclass, field, replace
 
 import numpy as np
@@ -119,7 +125,7 @@ from .network import (
     z_in,
 )
 from .ports import Port, Stitch, _roles, find_ports
-from .threads import capped
+from .threads import capped, pmap, start, workers
 from .validated import plane_model_validated
 
 UNKNOWN_CAP = 2_000_000  # a mesh of the convergence check is skipped above this many unknowns
@@ -134,6 +140,11 @@ M3_F_MIN = 1e6  # Hz: M3 is the first plane resonance above this
 PROXIMITY_MIN = 4.0  # R11.4: same-cavity via pairs closer than this x sqrt(r_p r_q) are outside the validated range
 NAMES_MAX = 5  # a note lists at most this many vias or pairs
 CACHE_SIZE = 4
+CHUNKS_PER_WORKER = 2  # the frequencies a Z_board evaluation needs go to the workers in this many chunks each
+# A reduced system (k + k_J) below PARALLEL_MIN_N is swept in this thread: about 1 ms a frequency against the ~2 ms a
+# chunk costs in the pool and z_board (measured: the demo's 36, slower in the pool; the 8-layer board's 650, 26 ms a
+# frequency, 3.5x on 4 workers).
+PARALLEL_MIN_N = 256
 ZB_MEMO_BYTES = 128 * 2**20  # per mesh: Z_board values kept for element-only re-runs (R12.7); past it, not kept
 
 
@@ -266,8 +277,9 @@ def run_pdn_plane(board: Board, spec: RailSpec, decaps: list[Decap], vrm: Vrm, z
     report = progress or (lambda _: None)
     decap_refs = [ref for d in decaps for ref in d.refs]
     with capped():
-        validated = plane_model_validated()
+        gate = start(plane_model_validated)  # once per process: beside the cache entry's build
         plane = _plane(board, spec, decap_refs, float(grid.max()), report)
+        validated = gate.result()
         if not plane.cavities:
             return _legacy(board, spec, decaps, vrm, z_target, f_max, f, plane.notes, mounts, mount_warnings)
         kept, zb_notes = _kept(plane.fine, plane)
@@ -325,13 +337,12 @@ def _build(board: Board, spec: RailSpec, decap_refs: list[str], f_top: float, ke
     other, skip = _pair_mesh(cavities, ports, stitches, branches, 2 * h if hb is None else hb, base, net)
     report({"phase": "mesh", "step": 2, "steps": 2})
     meshes = [base] if other is None else [base, other]
-    for k, fld in enumerate(meshes):
-        report({"phase": "modes", "step": k, "steps": len(meshes)})
-        _model(fld, f_top, MODAL_TOL)
-        if fld is other and fld.model is None:  # not passive: skipped, h signs off
-            skip = _skipped(fld, f"its modal model is not passive ({'; '.join(fld.model_notes)})")
-            other = None
+    report({"phase": "modes", "step": 0, "steps": len(meshes)})
+    pmap(lambda fld: _model(fld, f_top, MODAL_TOL), meshes)  # side by side (threads.pmap)
     report({"phase": "modes", "step": len(meshes), "steps": len(meshes)})
+    if other is not None and other.model is None:  # not passive: skipped, h signs off
+        skip = _skipped(other, f"its modal model is not passive ({'; '.join(other.model_notes)})")
+        other = None
     if other is None:
         coarse, fine = None, base
     else:
@@ -501,8 +512,10 @@ class _Curve:
     held for the corners of one call. Nominal calls record the Z_board self term at the load (M3) and Z_in at the
     other loads per frequency."""
 
-    def __init__(self, fld: _Field, plane: _Plane, decaps: list[Decap], vrm: Vrm, load_ref: str):
+    def __init__(self, fld: _Field, plane: _Plane, decaps: list[Decap], vrm: Vrm, load_ref: str,
+                 scales: tuple[float, ...] = GUARD_EPS):
         self.fld, self.plane, self.decaps, self.vrm = fld, plane, decaps, vrm
+        self.scales = scales  # the εr scales the sweep asks for: a new frequency array's are evaluated together
         self.kept, _ = _kept(fld, plane)
         self.ports = [plane.ports[i] for i in self.kept]
         self.cols = port_columns(fld.sys)
@@ -515,21 +528,38 @@ class _Curve:
 
     def zb(self, f: np.ndarray, eps: float) -> np.ndarray:
         """Z_board (F, P, P) at the kept ports at f and eps (class docstring)."""
+        return self.zb_at(f, (eps,))[eps]
+
+    def zb_at(self, f: np.ndarray, scales: tuple[float, ...]) -> dict[float, np.ndarray]:
+        """Z_board (F, P, P) at f for each εr scale. The (scale, frequency) pairs not kept yet are evaluated side by
+        side: split evenly over CHUNKS_PER_WORKER x workers() chunks (threads.pmap), a chunk evaluating its run of
+        each scale in one call; in this thread when the reduced system is too small to gain (PARALLEL_MIN_N)."""
         f = np.asarray(f, dtype=np.float64)
         memo = self.fld.zb_memo
-        got = [memo.get((float(eps), float(x))) for x in f]
-        miss = np.array([i for i, z in enumerate(got) if z is None], dtype=np.int64)
-        if not len(miss):
-            return np.array(got).reshape(len(f), len(self.kept), len(self.kept))
-        fresh = self._board(self.fld.z_vias(f[miss], eps), f[miss])
-        self.fld.remember(eps, f[miss], fresh)
-        if len(miss) == len(f):
-            return fresh
-        out = np.empty((len(f), len(self.kept), len(self.kept)), dtype=np.complex128)
-        out[miss] = fresh
-        hit = np.setdiff1d(np.arange(len(f)), miss)
-        out[hit] = np.array([got[i] for i in hit])
-        return out
+        got = {e: [memo.get((float(e), float(x))) for x in f] for e in scales}
+        todo = [(e, i) for e, g in got.items() for i, z in enumerate(g) if z is None]
+        if todo:
+            m = self.fld.model
+            par = m is None or m.red_k.shape[1] + m.red_m.shape[0] >= PARALLEL_MIN_N
+            chunks = np.array_split(np.arange(len(todo)), workers() * CHUNKS_PER_WORKER if par else 1)
+
+            def runs(chunk: np.ndarray) -> list[tuple[float, np.ndarray]]:  # (scale, frequency indices)
+                out: dict[float, list[int]] = {}
+                for j in chunk:
+                    out.setdefault(todo[j][0], []).append(todo[j][1])
+                return [(e, np.array(idx, dtype=np.int64)) for e, idx in out.items()]
+
+            def evaluate(chunk: np.ndarray) -> list[tuple[float, np.ndarray, np.ndarray]]:
+                return [(e, idx, self._board(self.fld.z_vias(f[idx], e), f[idx])) for e, idx in runs(chunk)]
+
+            work = [c for c in chunks if len(c)]
+            for part in (pmap(evaluate, work) if par else [evaluate(c) for c in work]):
+                for e, idx, z in part:
+                    self.fld.remember(e, f[idx], z)
+                    for i, zi in zip(idx, z):
+                        got[e][i] = zi
+        p = len(self.kept)
+        return {e: np.array(g).reshape(len(f), p, p) for e, g in got.items()}
 
     def _board(self, z_vias: np.ndarray, f: np.ndarray) -> np.ndarray:
         zb, kept, _ = z_board(z_vias, f, self.plane.ports, self.plane.branches, self.cols)
@@ -539,9 +569,9 @@ class _Curve:
     def __call__(self, f: np.ndarray, esl_s: float, der_s: float, eps_s: float) -> np.ndarray:
         if f is not self._f:
             self._f, self._zb = f, {}
-        zb = self._zb.get(eps_s)
-        if zb is None:
-            zb = self._zb[eps_s] = self.zb(f, eps_s)
+        if eps_s not in self._zb:
+            self._zb.update(self.zb_at(f, tuple(e for e in dict.fromkeys((eps_s, *self.scales)) if e not in self._zb)))
+        zb = self._zb[eps_s]
         zel = z_elements(f, self.ports, self.decaps, self.vrm, esl_s, der_s)
         z = z_in(zb, zel, self.load)
         if (esl_s, der_s, eps_s) == (1.0, 1.0, 1.0):
@@ -586,22 +616,33 @@ def _guard(curve: _Curve, f_check: np.ndarray) -> float:
     fld = curve.fld
     if fld.model is None:
         return 0.0
+    todo = [(float(x), eps) for eps in GUARD_EPS for x in f_check if (float(x), eps) not in fld.direct_z]
+    for key, z in zip(todo, pmap(lambda k: z_vias_direct(fld.sys, k[0], k[1], dl=fld.dl), todo)):
+        fld.direct_z[key] = z
     worst = 0.0
+    modal = curve.zb_at(f_check, GUARD_EPS)
     for eps in GUARD_EPS:
-        for x, zm in zip(f_check, curve.zb(f_check, eps)):
+        for x, zm in zip(f_check, modal[eps]):
             zd = curve._board(fld.direct(float(x), eps)[None], np.array([x]))[0]
             a, b = curve.checked(zm, float(x), eps), curve.checked(zd, float(x), eps)
             worst = max(worst, float(np.max(np.abs(a - b) / np.abs(b))))
     return worst
 
 
-def _signoff(fld: _Field, plane: _Plane, decaps, vrm, load_ref: str, grid: np.ndarray, f_max: float, report
-             ) -> tuple[_Curve, np.ndarray, np.ndarray, np.ndarray, float, list[Note]]:
+def _signoff(fld: _Field, plane: _Plane, decaps, vrm, load_ref: str, grid: np.ndarray, f_max: float, report,
+             beside: Callable[[np.ndarray, np.ndarray], object] | None = None
+             ) -> tuple[_Curve, np.ndarray, np.ndarray, np.ndarray, float, list[Note], Future | None]:
     """The sign-off sweep on one mesh with its guard and remedies (module docstring, steps 5 and 6): (curve, f, Z_in
-    nominal, corners, guard error, the remedy's note)."""
+    nominal, corners, guard error, the remedy's note, beside's future). beside(f, |Z_in|), when given, runs in a thread
+    of its own (threads.start) while the guard's direct solves run; its future comes back when the sweep it was given
+    signs off (the guard passed), else None (it is waited for and dropped)."""
     curve = _Curve(fld, plane, decaps, vrm, load_ref)
     f, zc, corners = _sweep_curve(curve, grid, report)
+    early = None if beside is None else start(lambda: beside(f, np.abs(zc)))
     err = _guard(curve, _check_frequencies(f, np.abs(zc), f_max))
+    if err > GUARD_TOL and early is not None:
+        early.exception()  # waited for: not the sign-off sweep
+        early = None
     if err > GUARD_TOL and fld.tol > MODAL_TOL / 10 * (1 + 1e-9):  # rebuild once at tol / 10 (spec §5.4)
         report({"phase": "modes", "step": 0, "steps": 1})
         _model(fld, float(grid.max()), MODAL_TOL / 10)
@@ -610,13 +651,13 @@ def _signoff(fld: _Field, plane: _Plane, decaps, vrm, load_ref: str, grid: np.nd
         f, zc, corners = _sweep_curve(curve, grid, report)
         err = _guard(curve, _check_frequencies(f, np.abs(zc), f_max))
     if err <= GUARD_TOL:
-        return curve, f, zc, corners, err, []
+        return curve, f, zc, corners, err, [], early
     note = Note(f"plane model: the modal sweep misses its direct-solve check ({err * 100:.2g} % against "
                 f"{GUARD_TOL * 100:g} %): swept with direct solves", CAUTION)
     fld.use(None)  # still over: direct solves at every frequency
     curve = _Curve(fld, plane, decaps, vrm, load_ref)
     f, zc, corners = _sweep_curve(curve, grid, report)
-    return curve, f, zc, corners, 0.0, [note]
+    return curve, f, zc, corners, 0.0, [note], None
 
 
 def _has_port(fld: _Field, plane: _Plane, ref: str) -> bool:
@@ -670,21 +711,34 @@ def _run(board, spec, given: list[Decap], vrm, z_target, f_max, grid, plane: _Pl
     decaps = _element_decaps(board, spec, given)
     f_top = float(grid.max())
     sign, coarse = plane.fine, plane.coarse
-    curve, f, zc, corners, err, remedy = _signoff(sign, plane, decaps, vrm, spec.port_ref, grid, f_max, report)
-    if coarse is not None and coarse.model is not None and (sign.model is None or coarse.tol > sign.tol):
-        if sign.model is None:  # the coarser mesh follows the sign-off mesh's remedy (module docstring, step 6)
-            coarse.use(None)
-        else:
-            _model(coarse, f_top, sign.tol)
-    pair = _pair(coarse, sign, plane, decaps, vrm, spec.port_ref, f, np.abs(zc), f_max, report)
+
+    def signed(coarse: _Field | None, sign: _Field):
+        """_signoff on sign, then _pair against coarse (the coarser mesh follows the sign-off mesh's remedy, module
+        docstring step 6); the pair's check runs beside the guard when no remedy is pending on coarse."""
+        beside = None
+        if coarse is not None and coarse.model is not None and sign.model is not None and coarse.tol <= sign.tol:
+            def beside(f, z):
+                return _pair(coarse, sign, plane, decaps, vrm, spec.port_ref, f, z, f_max, lambda _: None)
+        *out, early = _signoff(sign, plane, decaps, vrm, spec.port_ref, grid, f_max, report, beside)
+        if early is not None:
+            report({"phase": "converge", "step": 0, "steps": 1})
+            pair = early.result()
+            report({"phase": "converge", "step": 1, "steps": 1})
+            return *out, pair
+        if coarse is not None and coarse.model is not None and (sign.model is None or coarse.tol > sign.tol):
+            if sign.model is None:
+                coarse.use(None)
+            else:
+                _model(coarse, f_top, sign.tol)
+        return *out, _pair(coarse, sign, plane, decaps, vrm, spec.port_ref, out[1], np.abs(out[2]), f_max, report)
+
+    curve, f, zc, corners, err, remedy, pair = signed(coarse, sign)
     tail = ""
     if coarse is not None and not pair[-1]:  # not converged: one more refinement (spec §5.6, R12.2)
         finer = _finer(plane, f_top, report)
         if finer is not None and _has_port(finer, plane, spec.port_ref):
             coarse, sign = sign, finer
-            curve, f, zc, corners, err, remedy = _signoff(sign, plane, decaps, vrm, spec.port_ref, grid, f_max,
-                                                          report)
-            pair = _pair(coarse, sign, plane, decaps, vrm, spec.port_ref, f, np.abs(zc), f_max, report)
+            curve, f, zc, corners, err, remedy, pair = signed(coarse, sign)
         elif plane.finer_note is not None:
             tail = f"; {plane.finer_note}"
         else:
@@ -774,7 +828,7 @@ def _convergence(coarse: _Field, plane: _Plane, decaps, vrm, load_ref: str, f: n
     """(delta, peak_shift) of the h mesh against the sign-off curve (f, z) up to f_max (module docstring, step 7)."""
     band = f <= f_max * (1 + 1e-12)
     fb, zb = f[band], z[band]
-    curve = _Curve(coarse, plane, decaps, vrm, load_ref)
+    curve = _Curve(coarse, plane, decaps, vrm, load_ref, (1.0,))
     zch = curve(fb, 1.0, 1.0, 1.0)
     delta = float(np.max(np.abs(np.abs(zch) - zb) / zb)) if len(fb) else 0.0
     fh, zch, _ = _refine_peaks(fb, zch, np.zeros((0, len(fb))), curve, ())

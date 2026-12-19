@@ -143,6 +143,7 @@ else:
     board, spec = pdn_8layer_board() if case == "8layer" else pdn_8layer_board(bga=(25, 24), n_stitch=1000)
 load_s = time.perf_counter() - t
 from emsolver.pdn.plane import run as pr
+from emsolver.pdn.plane.threads import workers
 from emsolver.pipeline import pdn_models, run_pdn_rail
 t = time.perf_counter()
 r = run_pdn_rail(board, spec)
@@ -154,12 +155,15 @@ pr.run_pdn_plane(board, spec, [dataclasses.replace(d, c=d.c * 2) for d in decaps
                  spec.voltage * spec.ripple_pct / 100 / load_step, spec.fmax_hz)
 rerun_s = time.perf_counter() - t
 plane = pr._CACHE[r.z_board_key]
-s, m = plane.fine.sys, plane.fine.model
-print(json.dumps({"load_s": load_s, "run_s": run_s, "rerun_s": rerun_s, "model": r.model, "points": len(r.f),
-                  "unknowns": len(s.c_geom), "vias": len(s.vias), "port_columns": int((s.port_of >= 0).sum()),
-                  "runs": s.run_cols.shape[1], "ports": len(r.ports), "modes": r.quality.modes,
-                  "basis": None if m is None else [m.red_k.shape[1], m.red_m.shape[0]],
-                  "h": r.quality.h, "h2": r.quality.h2, "converged": r.quality.converged}))
+q = r.quality
+sign = plane.finer if plane.finer is not None and plane.finer.unknowns == q.unknowns else plane.fine
+s, m = sign.sys, sign.model
+print(json.dumps({"load_s": load_s, "run_s": run_s, "rerun_s": rerun_s, "model": r.model, "workers": workers(),
+                  "points": len(r.f), "unknowns": len(s.c_geom), "vias": len(s.vias),
+                  "port_columns": int((s.port_of >= 0).sum()), "runs": s.run_cols.shape[1], "ports": len(r.ports),
+                  "modes": q.modes, "basis": None if m is None else [m.red_k.shape[1], m.red_m.shape[0]],
+                  "h": q.h, "h2": q.h2, "rho": q.rho, "delta": q.delta, "peak_shift": q.peak_shift,
+                  "converged": q.converged}))
 """
 
 
@@ -197,17 +201,21 @@ def test_demo_element_only_rerun_under_half_second():  # R12.7: the kept Z_board
 
 
 @pytest.mark.perf
-@pytest.mark.xfail(strict=False, reason="measured 102 s with 1 BLAS thread, 83 s with numpy's default 4, on 4 cores "
-                   "(1 thread: sweep 71 s, guard 26 s, modal basis 2 s): 11600 unknowns, 121 port columns, 521 runs, "
-                   "31 modes, basis 273 + 378; the spec's stop rule (§9) applies: the numbers go to the user before "
-                   "any solver dependency (task-12-report)")
-def test_8layer_100x80_60_decaps_under_30s():  # synthetic board from validation/cases.py
+def test_8layer_100x80_60_decaps_under_30s():  # synthetic board from validation/cases.py; R12.1: 27-29 s on 4 cores
     got = _plane_timing("8layer")
     assert got["model"] == "2d" and got["run_s"] < 30.0
 
 
 @pytest.mark.perf
-def test_bga_rail_300_columns_measured():  # C12.9: measured, no target of its own (a full run takes about 25 min)
+@pytest.mark.xfail(strict=False, reason="R12.7 target; measured 5.4 s on 4 cores (every C x2: Z_board at 92 new "
+                   "frequencies x 3 εr scales on the 29696-unknown sign-off mesh, 94 on the 11600-unknown convergence "
+                   "mesh, 9 guard direct solves at the 3 moved peaks; 3.0-6.9 s for C x3 .. x0.5), see task-12-report")
+def test_8layer_element_only_rerun_under_5s():
+    assert _plane_timing("8layer")["rerun_s"] < 5.0
+
+
+@pytest.mark.perf
+def test_bga_rail_300_columns_measured():  # C12.9: measured, no target of its own (full run: 245 s on 4 workers)
     from cases import pdn_8layer_board
 
     from emsolver.pdn.plane import run as pr

@@ -353,3 +353,30 @@ def test_via_pair_near_field_unchanged_without_full_zs():
     for f, want in pinned.items():
         z = z_vias_direct(s, f, full_zs=False)
         assert [z[0, 0], z[0, 1], z[1, 2], z[2, 2]] == pytest.approx(want, rel=1e-10, abs=0)
+
+
+@pytest.mark.parametrize("make", [_single, _stitched])
+def test_factor_symmetric_mode_checked_against_partial_pivoting(monkeypatch, make):
+    """R12.1: the augmented system's factorisation in SuperLU's symmetric mode gives the partial-pivoting result to
+    rounding; a factorisation that misses the backward-error check is redone with partial pivoting."""
+    s = make()
+    dl, _ = near_correction(s)
+    calls = []
+    real = direct.splu
+
+    def spy(a, **k):
+        if a.shape[0] == len(s.c_geom) + s.run_cols.shape[1]:  # the augmented system (not the constant modes')
+            calls.append(k.get("options", {}).get("SymmetricMode", False))
+        return real(a, **k)
+
+    monkeypatch.setattr(direct, "splu", spy)
+    for f in (1e5, 1e7, 1e9):
+        calls.clear()
+        fast = z_vias_direct(s, f, dl=dl)
+        assert calls == [True]  # the symmetric mode passed its check
+        monkeypatch.setattr(direct, "LU_RTOL", -1.0)  # every check misses
+        calls.clear()
+        slow = z_vias_direct(s, f, dl=dl)
+        assert calls == [True, False]  # redone with partial pivoting
+        monkeypatch.setattr(direct, "LU_RTOL", 1e-12)
+        assert np.allclose(fast, slow, rtol=1e-12, atol=0)
