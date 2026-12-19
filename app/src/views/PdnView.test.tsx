@@ -86,7 +86,7 @@ async function setup(over: Record<string, unknown> = {}, opts: { run?: boolean; 
   })
   client.on('board.geometry', (p: { layer: string }) => ({ layer: p.layer, nets: {}, tracks: [], vias: [], pads: [], zones: [], arcs: [] }))
   client.on('nets.classify', () => [])
-  client.on('pdn.run', pdnWire(over))
+  client.onPdn(pdnWire(over))
   client.on('pdn.planemap', (p: { f_hz: number }) => planeWire(p.f_hz))
   store = createAppStore(client.asClient(), platform)
   await store.getState().openProject('/p/x.project.toml')
@@ -291,7 +291,7 @@ test('without a PDN result the view offers Run PDN, disabled while a run is in p
   const btn = screen.getByRole('button', { name: 'Run PDN' }) as HTMLButtonElement
   expect(btn.disabled).toBe(false)
   await act(async () => { fireEvent.click(btn) })
-  expect(client.count('pdn.run')).toBe(1)
+  expect(client.count('pdn.start')).toBe(1)
   await act(async () => { await vi.waitFor(() => expect(store.getState().pdn.result).toBeDefined()) })
 })
 
@@ -303,7 +303,7 @@ test('Run PDN is disabled while running', async () => {
 
 test('a failed PDN run shows its error in the setup state', async () => {
   await setup({}, { run: false })
-  client.fail('pdn.run', 1001, 'source U9 not found')
+  client.failPdn(1001, 'source U9 not found')
   mount()
   await act(async () => { await store.getState().runPdn() })
   expect(screen.getByText(/source U9 not found/)).toBeTruthy()

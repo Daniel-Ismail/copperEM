@@ -50,7 +50,7 @@ function script(c: FakeClient, board_id = 'b1') {
   c.on('nets.classify', [])
   c.on('dc.run', (_p: unknown, n: number) => ({ job_id: `j${n}` }))
   c.on('dc.result', dcWire)
-  c.on('pdn.run', pdnWire)
+  c.onPdn(pdnWire)
   c.on('report.export', (p: { path: string }) => ({ path: p.path, verdict: 'NOT SIGNED OFF' }))
   c.on('board.close', { closed: true })
   c.on('project.save', (p: { path: string }) => ({ path: p.path, sha256: 'x' }))
@@ -137,7 +137,7 @@ test('toolbar Run all runs DC and PDN; Run and Export disable while running', as
   expect((tb('Sign-off report (HTML)') as HTMLButtonElement).disabled).toBe(true)
   await act(async () => { release() })
   await waitFor(() => expect(store.getState().running).toBeNull())
-  expect(clients[0].count('pdn.run')).toBe(1)
+  expect(clients[0].count('pdn.start')).toBe(1)
   expect((tb(/Run all/) as HTMLButtonElement).disabled).toBe(false)
 })
 
@@ -255,7 +255,7 @@ test('the stale banner shows only when a stale result exists, and Re-solve runs 
   const banner = screen.getByRole('alert', { name: 'Stale results' })
   fireEvent.click(within(banner).getByRole('button', { name: 'Re-solve' }))
   await waitFor(() => expect(screen.queryByRole('alert', { name: 'Stale results' })).toBeNull())
-  expect(clients[0].count('pdn.run')).toBe(1)
+  expect(clients[0].count('pdn.start')).toBe(1)
 })
 
 // ---- start-up failure (R48) ------------------------------------------------------------------------------------------

@@ -140,3 +140,44 @@ test('the fake transport answers only the calls it has an answer for', async () 
   t.reply({ id: 1, result: { version: 'x' } }) // not auto-answered: the test replies itself, as before
   expect(await v).toEqual({ version: 'x' })
 })
+
+test('pdn.progress and pdn.fullwave.progress notifications reach their own subscribers', async () => {
+  const t = new FakeTransport(); const c = new EngineClient(t)
+  const pdn: unknown[] = [], fw: unknown[] = [], dc: unknown[] = []
+  c.onNotify('pdn.progress', p => pdn.push(p)); c.onNotify('pdn.fullwave.progress', p => fw.push(p)); c.onNotify('dc.progress', p => dc.push(p))
+  const start = await c.call('pdn.start', { board_id: 'b', rail }); expect(start.job_id).toBe('p1')
+  const r = await c.call('pdn.result', { job_id: 'p1' })
+  await Promise.resolve()
+  expect(r.model).toBe('2d'); expect(r.fullwave).toBeNull()
+  expect(pdn).toEqual([
+    { job_id: 'p1', phase: 'mesh', step: 1, steps: 1 }, { job_id: 'p1', phase: 'sweep', step: 1, steps: 2 }, { job_id: 'p1', phase: 'sweep', step: 2, steps: 2 },
+  ])
+  expect(fw).toEqual([]); expect(dc).toEqual([])
+})
+
+test('the fake pdn.* answers follow docs/rpc.md: eviction is 1004, Touchstone gets its .s<P>p extension', async () => {
+  const t = new FakeTransport(); const c = new EngineClient(t)
+  await c.call('pdn.start', { board_id: 'b', rail })
+  expect(await c.call('pdn.touchstone', { job_id: 'p1', path: '/o/z' })).toMatchObject({ path: '/o/z.s2p' })
+  t.pdnJobs.evict('p1')
+  await expect(c.call('pdn.result', { job_id: 'p1' })).rejects.toMatchObject({ code: 1004 })
+  await expect(c.call('pdn.effectiveness', { job_id: 'p1', f_hz: 1e6 })).rejects.toMatchObject({ code: 1004 })
+})
+
+test('the fake pdn.fullwave.* follow the Task 20 interface: one run at a time, progress, result, cancel', async () => {
+  const t = new FakeTransport(); const c = new EngineClient(t)
+  const prog: { run: number }[] = []
+  c.onNotify('pdn.fullwave.progress', p => prog.push(p))
+  expect(await c.call('pdn.fullwave.locate', {})).toEqual({ found: true, path: '/opt/openems/bin/openEMS', version: '0.0.36' })
+  expect(await c.call('pdn.fullwave.locate', { path: '/x', remember: true })).toEqual({ found: false, path: null, version: null })
+  expect(await c.call('pdn.fullwave.estimate', { job_id: 'p1', mode: 'quick' })).toMatchObject({ runs: 3, cached_runs: 0 })
+  expect(await c.call('pdn.fullwave.run', { job_id: 'p1', mode: 'quick' })).toEqual({ fw_job_id: 'fw1' })
+  await expect(c.call('pdn.fullwave.run', { job_id: 'p1', mode: 'quick' })).rejects.toMatchObject({ code: -32602, message: 'a full-wave check is already running' })
+  await Promise.resolve()
+  expect(prog.map(p => p.run)).toEqual([1, 2, 3])
+  expect(await c.call('pdn.fullwave.cancel', { fw_job_id: 'fw1' })).toEqual({ cancelled: true })
+  await expect(c.call('pdn.fullwave.result', { fw_job_id: 'fw1' })).rejects.toThrow('cancelled')
+  await c.call('pdn.fullwave.run', { job_id: 'p1', mode: 'full' }) // free again
+  const r = await c.call('pdn.fullwave.result', { fw_job_id: 'fw2' })
+  expect(r.comparison.passed).toBe(true); expect(r.signoff.source[0]).toBe('2d')
+})

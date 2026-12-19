@@ -1,7 +1,9 @@
-import { EngineError, sceneParams, type EngineClient, type SceneRequest } from '../engine/rpc'
+import { EngineError, sceneParams, type EngineClient, type NotifyMethod, type Notifications, type SceneRequest } from '../engine/rpc'
 import { decodeGndCombined, decodeScene } from '../engine/decode'
 import { FAKE_ANSWERS, fakeGndCombined } from '../engine/fakeTransport'
 import type { DcProgress } from '../engine/types'
+
+type NotifyCb = (p: any) => void
 
 type Handler = (params: any, n: number) => unknown
 
@@ -15,18 +17,31 @@ export class FakeClient {
     ...Object.entries(FAKE_ANSWERS),
     ['dc.gnd_combined', (p: any) => fakeGndCombined(p, this.jobRails)],
   ])
-  private progressCbs = new Set<(p: DcProgress) => void>()
+  private progressCbs = new Map<NotifyMethod, Set<NotifyCb>>()
   private closeCbs = new Set<(r: string) => void>()
   private counts = new Map<string, number>()
   private pending = new Set<(e: unknown) => void>()
 
   on(method: string, h: unknown | Handler) { this.handlers.set(method, typeof h === 'function' ? h as Handler : () => h) }
+  /**
+   * Scripts a PDN run as the app makes it (`pdn.start`, then `pdn.result` of the job): `h` (or the value) answers with the
+   * `pdn.run` result and gets the run's `{board_id, rail}`. Jobs are `p1`, `p2`, ...; `pdn.run` (compare) is scripted apart.
+   */
+  onPdn(h: unknown | Handler) {
+    const rails = new Map<string, any>()
+    this.on('pdn.start', (p: any, n: number) => { const job_id = `p${n}`; rails.set(job_id, p); return { job_id } })
+    this.on('pdn.result', (p: any, n: number) => (typeof h === 'function' ? (h as Handler)(rails.get(p.job_id), n) : h))
+  }
+  /** A PDN run that fails on its `pdn.start` call, as a rail that does not match the board does (1001). */
+  failPdn(code: number, message: string) { this.fail('pdn.start', code, message) }
   fail(method: string, code: number, message: string) {
     this.handlers.set(method, () => { throw new EngineError(code, message) })
   }
   last(method: string) { return [...this.calls].reverse().find(c => c.method === method)! }
   count(method: string) { return this.calls.filter(c => c.method === method).length }
-  emitProgress(p: DcProgress) { for (const cb of [...this.progressCbs]) cb(p) }
+  emitProgress(p: DcProgress) { this.emitNotify('dc.progress', p) }
+  /** Delivers a notification (`pdn.progress`, `pdn.fullwave.progress`, ...) to the subscribers of `m`. */
+  emitNotify<M extends NotifyMethod>(m: M, p: Notifications[M]) { for (const cb of [...(this.progressCbs.get(m) ?? [])]) cb(p) }
   /** As the real client: pending calls reject with code -1, then the close listeners fire. */
   close(reason = 'exit 1') {
     this.state = 'stopped'
@@ -53,7 +68,11 @@ export class FakeClient {
   }
   async view3dScene(p: SceneRequest) { return decodeScene(await this.call('view3d.scene', sceneParams(p)) as any) }
   async gndCombined(board_id: string, job_ids: string[]) { return decodeGndCombined(await this.call('dc.gnd_combined', { board_id, job_ids }) as any) }
-  onNotify(_m: 'dc.progress', cb: (p: DcProgress) => void) { this.progressCbs.add(cb); return () => { this.progressCbs.delete(cb) } }
+  onNotify<M extends NotifyMethod>(m: M, cb: (p: Notifications[M]) => void) {
+    const set = this.progressCbs.get(m) ?? new Set<NotifyCb>()
+    this.progressCbs.set(m, set); set.add(cb)
+    return () => { set.delete(cb) }
+  }
   onClose(cb: (r: string) => void) { this.closeCbs.add(cb); return () => { this.closeCbs.delete(cb) } }
   asClient() { return this as unknown as EngineClient }
 }

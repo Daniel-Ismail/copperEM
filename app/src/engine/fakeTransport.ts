@@ -1,5 +1,6 @@
 import type { Transport } from './transport'
 import type {
+  FullwaveEstimate, FullwaveLocate, FullwaveResultWire, PdnResult,
   DcResultWire, DcVia, Finding, GndCombinedWire, Methods, MountRecord, PointZ, Rail, ReturnBlockWire, SceneNetWire,
   SceneVia, SceneWire,
 } from './types'
@@ -17,9 +18,15 @@ export class FakeTransport implements Transport {
   private closeCbs = new Set<(r: string) => void>()
   /** the rail net of each `dc.run` job id replied so far, in start order: `dc.gnd_combined` combines them */
   jobRails: Record<string, string> = {}
+  /** `pdn.start` / `pdn.result` / `pdn.effectiveness` / `pdn.touchstone` with `pdn.progress` notifications */
+  readonly pdnJobs = new FakePdnJobs(n => this.notify(n.method, n.params))
+  /** the planned `pdn.fullwave.*` methods (Task 20), self-contained: delete with the full-wave slice */
+  readonly fullwave = new FakeFullwave(n => this.notify(n.method, n.params))
   private answers = new Map<string, Answer>([
     ...Object.entries(FAKE_ANSWERS),
     ['dc.gnd_combined', (p: Methods['dc.gnd_combined']['params']) => fakeGndCombined(p, this.jobRails)],
+    ...Object.entries(this.pdnJobs.answers()),
+    ...Object.entries(this.fullwave.answers()),
   ])
   send(line: string) {
     const msg = JSON.parse(line)
@@ -31,6 +38,8 @@ export class FakeTransport implements Transport {
       }
     })
   }
+  /** A notification, delivered after the answer being built (a microtask later). */
+  notify(method: string, params: unknown) { queueMicrotask(() => this.emit({ method, params })) }
   /** Answer `method` with `h(params)` from now on; `null` stops answering it (the test replies itself). */
   answer(method: string, h: Answer | null) { if (h) this.answers.set(method, h); else this.answers.delete(method) }
   onLine(cb: (l: string) => void) { this.lineCbs.add(cb); return () => { this.lineCbs.delete(cb) } }
@@ -246,4 +255,109 @@ export function fakeGndCombined(p: Methods['dc.gnd_combined']['params'], jobRail
 export const FAKE_ANSWERS: Record<string, Answer> = {
   'view3d.scene': fakeScene,
   'dc.gnd_combined': fakeGndCombined,
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// PDN jobs (`pdn.start`, `pdn.result`, `pdn.effectiveness`, `pdn.touchstone`; docs/rpc.md "PDN jobs and the plane model").
+
+type Notify = (n: { method: string; params: unknown }) => void
+
+/** A `pdn.run` result on the plane model for the demo rail (a few points; the model fields as the engine fills them). */
+export function fakePdnResult(over: Partial<PdnResult> = {}): PdnResult {
+  return {
+    f: [1e5, 1e6, 1e7, 1e8, 1e9], z: [0.002, 0.004, 0.012, 0.03, 0.2], z_lo: [0.002, 0.004, 0.01, 0.025, 0.15],
+    z_hi: [0.002, 0.005, 0.014, 0.035, 0.25], z_target: 0.02, f_max: 1e8,
+    markers: { M1: [1e7, 0.012], M2: [1e8, 0.03], M3: null }, unconfirmed: [], warnings: [], decaps: [], share: {}, z_elem: {},
+    findings: [], mounts: [], mount_validated: [true, ''],
+    model: '2d',
+    ports: [
+      { name: 'U1.VDD', kind: 'load', ref: 'U1', at_mm: [5, 5], layer: 'F.Cu', n_vias: 2 },
+      { name: 'C1.1', kind: 'decap', ref: 'C1', at_mm: [3, 2], layer: 'F.Cu', n_vias: 1 },
+    ],
+    effectiveness: [{ ref: 'C1', dist_mm: 3.6, l_eff_h: 6e-10, share: 0.4, dz_removed_ohm: 0.002 }],
+    quality: { h_mm: 1, h2_mm: 0.5, delta: 0.01, peak_shift: 0.002, converged: true, modes: 40, guard_err: 0.001, solve_s: 1.2, unknowns: 900 },
+    legacy_z: [0.002, 0.004, 0.011, 0.03, 0.2], other_loads: {}, plane_validated: [true, 'ok'], fullwave: null,
+    ...over,
+  }
+}
+
+/** Jobs `p1`, `p2`, ...; a result is kept until `evict(id)` (then 1004, as the engine's retention rule does). */
+export class FakePdnJobs {
+  private n = 0
+  private evicted = new Set<string>()
+  result: PdnResult = fakePdnResult()
+  constructor(private notify: Notify) {}
+  evict(id: string) { this.evicted.add(id) }
+  private check(id: string) {
+    if (this.evicted.has(id)) throw { code: 1004, message: `PDN job ${id} is no longer kept: run pdn.start again` }
+  }
+  answers(): Record<string, Answer> {
+    return {
+      'pdn.start': () => ({ job_id: `p${++this.n}` }),
+      'pdn.result': (p: Methods['pdn.result']['params']) => {
+        this.check(p.job_id)
+        for (const [phase, steps] of [['mesh', 1], ['sweep', 2]] as const) {
+          for (let step = 1; step <= steps; step++) this.notify({ method: 'pdn.progress', params: { job_id: p.job_id, phase, step, steps } })
+        }
+        return this.result
+      },
+      'pdn.effectiveness': (p: Methods['pdn.effectiveness']['params']) => {
+        this.check(p.job_id)
+        return { f_hz: p.f_hz, effectiveness: this.result.effectiveness ?? [], note: null }
+      },
+      'pdn.touchstone': (p: Methods['pdn.touchstone']['params']) => {
+        this.check(p.job_id)
+        const ports = this.result.ports ?? []
+        return { path: p.path.replace(/(\.s\d+p)?$/, `.s${ports.length}p`), ports }
+      },
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Full-wave check (`pdn.fullwave.*`, the Task 20 interface: the engine does not serve it yet). Self-contained: the app's
+// full-wave slice (`store/fullwave.ts`) and this section go together if the check's scope changes.
+
+export function fakeFullwaveResult(mode: 'quick' | 'full' = 'quick'): FullwaveResultWire {
+  const f = [1e6, 1e7, 1e8, 1e9]
+  return {
+    mode, f, f_lo_hz: 1e6, z_fw: [0.004, 0.013, 0.031, 0.21],
+    comparison: { peaks: [], max_db: 0.5, at_hz: 1e8, passed: true, causes: [] },
+    signoff: { f, z: [0.004, 0.013, 0.031, 0.21], z_lo: [0.004, 0.012, 0.028, 0.18], z_hi: [0.004, 0.014, 0.035, 0.25], source: ['2d', 'fullwave', 'fullwave', 'fullwave'] },
+    validated: [true, 'ok'],
+  }
+}
+
+export class FakeFullwave {
+  private n = 0
+  private active: string | null = null
+  private cancelled = new Set<string>()
+  openems: FullwaveLocate = { found: true, path: '/opt/openems/bin/openEMS', version: '0.0.36' }
+  estimate: FullwaveEstimate = { cells: 400000, steps: 12000, runs: 3, seconds: 90, f_lo_hz: 1e6, cached_runs: 0 }
+  constructor(private notify: Notify) {}
+  answers(): Record<string, Answer> {
+    return {
+      'pdn.fullwave.locate': (p: Methods['pdn.fullwave.locate']['params']) =>
+        p.path !== undefined && p.path !== this.openems.path ? { found: false, path: null, version: null } : this.openems,
+      'pdn.fullwave.estimate': () => this.estimate,
+      'pdn.fullwave.run': () => {
+        if (this.active) throw { code: -32602, message: 'a full-wave check is already running' }
+        const id = this.active = `fw${++this.n}`
+        for (let run = 1; run <= this.estimate.runs; run++) {
+          this.notify({ method: 'pdn.fullwave.progress', params: { fw_job_id: id, run, runs: this.estimate.runs, step: 100 * run, steps: 300, eta_s: 90 - 30 * run } })
+        }
+        return { fw_job_id: id }
+      },
+      'pdn.fullwave.cancel': (p: Methods['pdn.fullwave.cancel']['params']) => {
+        if (this.active !== p.fw_job_id) return { cancelled: false }
+        this.cancelled.add(p.fw_job_id); this.active = null
+        return { cancelled: true }
+      },
+      'pdn.fullwave.result': (p: Methods['pdn.fullwave.result']['params']) => {
+        if (this.cancelled.has(p.fw_job_id)) throw { code: -32000, message: 'the full-wave check was cancelled' }
+        if (this.active === p.fw_job_id) this.active = null
+        return fakeFullwaveResult()
+      },
+    }
+  }
 }

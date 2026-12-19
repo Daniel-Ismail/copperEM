@@ -6,7 +6,8 @@ import type { Platform } from '../platform/platform'
 import { EngineError } from '../engine/rpc'
 import { FakeLink } from '../link/fakeLink'
 import type { LayerGeometry, Rail } from '../engine/types'
-import { fakeDcResult, fakeScene } from '../engine/fakeTransport'
+import { FakeFullwave, fakeDcResult, fakeScene } from '../engine/fakeTransport'
+import { pdnModel } from '../engine/types'
 
 const rail: Rail = { net: 'VDD', voltage: 0.85, source: { ref: 'U3' }, sinks: [{ ref: 'U1', current_a: 9 }] }
 const SPECIAL = '/CPU/+0V85 "core" µ'
@@ -51,6 +52,7 @@ function script(c: FakeClient) {
   c.on('dc.run', (_p: any, n: number) => ({ job_id: `j${n}` }))
   c.on('dc.result', (p: any) => { c.emitProgress({ job_id: p.job_id, step: 1, steps: 3, h: 0.4 }); return dcWire })
   c.on('pdn.run', pdnWire)
+  c.onPdn(pdnWire)
   c.on('pdn.planemap', (p: any) => ({ f_hz: p.f_hz, x0_mm: 0, y0_mm: 0, h_mm: 1, nx: 2, ny: 2, z_ohm: b64([1, 2, 3, 4]), port_mm: [0, 0], z_port_ohm: 1 }))
   c.on('project.save', (p: any) => ({ path: p.path, sha256: 'x' }))
   c.on('report.export', (p: any) => ({ path: p.path, verdict: 'PASS' }))
@@ -124,7 +126,7 @@ test('a failed PDN run clears the result and sets error', async () => {
   await s.getState().openProject('/p/demo.project.toml')
   await s.getState().runPdn()
   expect(s.getState().pdn.result).toBeDefined()
-  client.fail('pdn.run', 1001, 'bad')
+  client.failPdn(1001, 'bad')
   await s.getState().runPdn()
   expect(s.getState().pdn.result).toBeUndefined(); expect(s.getState().pdn.error).toBe('bad')
 })
@@ -461,7 +463,7 @@ test('running is set for the whole run and cleared on failure', async () => {
   await s.getState().openProject('/p/demo.project.toml')
   expect(s.getState().running).toBeNull()
   const seen: unknown[] = []
-  client.on('pdn.run', () => { seen.push(s.getState().running); return pdnWire })
+  client.onPdn(() => { seen.push(s.getState().running); return pdnWire })
   client.on('dc.run', () => { seen.push(s.getState().running); return { job_id: 'jr' } })
   await s.getState().runAll()
   expect(seen).toEqual(['all', 'all']) // the inner DC and PDN steps keep 'all'
@@ -470,7 +472,7 @@ test('running is set for the whole run and cleared on failure', async () => {
   client.on('dc.run', () => { during = s.getState().running; return { job_id: 'jd' } })
   await s.getState().runDc()
   expect(during).toBe('dc'); expect(s.getState().running).toBeNull()
-  client.on('pdn.run', () => { during = s.getState().running; throw new EngineError(1001, 'boom') })
+  client.onPdn(() => { during = s.getState().running; throw new EngineError(1001, 'boom') })
   await s.getState().runPdn()
   expect(during).toBe('pdn'); expect(s.getState().running).toBeNull()
   client.close('exit 1') // engine dies: the call rejects and running is still cleared
@@ -486,7 +488,7 @@ test('a second run while running does nothing', async () => {
   await Promise.resolve(); await Promise.resolve()
   expect(s.getState().running).toBe('dc')
   await s.getState().runPdn(); await s.getState().runDc(); await s.getState().runAll()
-  expect(client.count('dc.run')).toBe(1); expect(client.count('pdn.run')).toBe(0)
+  expect(client.count('dc.run')).toBe(1); expect(client.count('pdn.start')).toBe(0)
   open(); await first
   expect(s.getState().running).toBeNull()
 })
@@ -523,7 +525,7 @@ test('exportReport goes through the exclusive running wrapper', async () => {
   await s.getState().runPdn(); await s.getState().runAll(); await s.getState().runDc()
   await exp
   expect(seen).toEqual(['report', 'report']) // the export's own DC re-run, then report.export
-  expect(client.count('pdn.run')).toBe(0); expect(client.count('dc.run')).toBe(before + 1)
+  expect(client.count('pdn.start')).toBe(0); expect(client.count('dc.run')).toBe(before + 1)
   expect(s.getState().running).toBeNull()
 })
 
@@ -556,7 +558,7 @@ test('phase names the step in progress', async () => {
   await s.getState().openProject('/p/demo.project.toml')
   const seen: unknown[] = []
   client.on('dc.run', (_p: any, n: number) => { seen.push(s.getState().phase); return { job_id: `j${n}` } })
-  client.on('pdn.run', () => { seen.push(s.getState().phase); return pdnWire })
+  client.onPdn(() => { seen.push(s.getState().phase); return pdnWire })
   client.on('report.export', (p: any) => { seen.push(s.getState().phase); return { path: p.path, verdict: 'PASS' } })
   await s.getState().runAll()
   await s.getState().exportReport('html')
@@ -692,7 +694,7 @@ test('Re-solve after a disk change re-opens the board first and solves the new c
   expect(reopen).toBeGreaterThan(o.indexOf('dc.run')) // after the first solve ...
   expect(reopen).toBeLessThan(o.lastIndexOf('dc.run')) // ... and before the second
   expect(client.last('dc.run').params.board_id).toBe('b2')
-  expect(client.last('pdn.run').params.board_id).toBe('b2')
+  expect(client.last('pdn.start').params.board_id).toBe('b2')
   expect(client.last('nets.classify').params.board_id).toBe('b2')
   const st = s.getState()
   expect(st.project!.board.board_id).toBe('b2')
@@ -709,8 +711,8 @@ test('a single DC or PDN run after a disk change re-opens first too', async () =
   await s.getState().openProject('/p/demo.project.toml')
   await diskChange(w.fire)
   await s.getState().runPdn()
-  expect(order(client).lastIndexOf('board.open')).toBeLessThan(order(client).lastIndexOf('pdn.run'))
-  expect(client.last('pdn.run').params.board_id).toBe('b2')
+  expect(order(client).lastIndexOf('board.open')).toBeLessThan(order(client).lastIndexOf('pdn.start'))
+  expect(client.last('pdn.start').params.board_id).toBe('b2')
   await diskChange(w.fire)
   client.on('board.open', { ...boardV2, board_id: 'b3' })
   await s.getState().runDc()
@@ -1607,10 +1609,12 @@ describe('one-time note for a project saved before the rail switches', () => {
     client.on('project.open', { path: '/p', board_path: '/b', board, rails: [{ ...rail, gnd_in_budget: true }], overrides: {} })
     await s.getState().openProject('/p')
     client.on('pdn.run', (p: any) => zWire(p.rail.computed_mount_l ? 0.096 : 0.082))
+    client.onPdn((p: any) => zWire(p.rail.computed_mount_l ? 0.096 : 0.082)) // the run on screen: flat
     await s.getState().runPdn()
     await s.getState().compareSwitches(0)
     expect(client.count('dc.run')).toBe(0)
-    expect(client.calls.filter(c => c.method === 'pdn.run').map(c => !!c.params.rail.computed_mount_l)).toEqual([false, true])
+    // Compare keeps using pdn.run, and only for the computed mounts: the flat result is the run's own
+    expect(client.calls.filter(c => c.method === 'pdn.run').map(c => !!c.params.rail.computed_mount_l)).toEqual([true])
     expect(s.getState().switchCompare.VDD).toEqual({ pdn: { flatOhm: 0.082, computedOhm: 0.096 } })
   })
 
@@ -2209,7 +2213,7 @@ describe('Solve live board', () => {
     expect(client.last('board.open').params).toEqual({ path: SNAP, live: true })
     expect(client.calls.some(c => JSON.stringify(c.params ?? '').includes('(kicad_pcb'))).toBe(false)
     expect(client.last('dc.run').params.board_id).toBe('live-aaaaaaaaaaaa')
-    expect(client.count('pdn.run')).toBe(1)
+    expect(client.count('pdn.start')).toBe(1)
     const p = s.getState().project!
     expect(p.board.live).toBe(true); expect(p.liveSourcePath).toBe('/p/demo.kicad_pcb')
     expect(s.getState().link.state).toBe('linked')
@@ -2543,4 +2547,194 @@ test('board warnings are logged with their codes on open', async () => {
   expect(lines()).toHaveLength(6)
   await s.getState().openBoard('/p/demo.kicad_pcb')
   expect(lines()).toHaveLength(9)
+})
+
+// ---- Task 21: PDN jobs, the plane model's result fields, the full-wave check ----------------------------------------------
+describe('PDN jobs', () => {
+  const planeWire = { ...pdnWire, model: '2d', ports: [], effectiveness: [], quality: null, legacy_z: null, other_loads: {}, plane_validated: null, fullwave: null }
+  const openWithPdn = async (wire: object = pdnWire) => {
+    client.onPdn((_p: any, n: number) => {
+      client.emitNotify('pdn.progress', { job_id: `p${n}`, phase: 'mesh', step: 1, steps: 2 })
+      client.emitNotify('pdn.progress', { job_id: `p${n}`, phase: 'sweep', step: 2, steps: 2 })
+      return wire
+    })
+    await s.getState().openProject('/p/demo.project.toml')
+  }
+
+  test('runPdn uses start/result and records progress', async () => {
+    await openWithPdn(planeWire)
+    const seen: unknown[] = []
+    const off = s.subscribe(st => { if (st.pdn.progress) seen.push(st.pdn.progress) })
+    await s.getState().runPdn()
+    off()
+    expect(client.calls.map(c => c.method).filter(m => m.startsWith('pdn.'))).toEqual(['pdn.start', 'pdn.result'])
+    expect(client.last('pdn.start').params).toEqual({ board_id: 'b1', rail })
+    expect(client.last('pdn.result').params).toEqual({ job_id: 'p1' })
+    expect(seen).toContainEqual({ job_id: 'p1', phase: 'mesh', step: 1, steps: 2 })
+    expect(seen).toContainEqual({ job_id: 'p1', phase: 'sweep', step: 2, steps: 2 })
+    expect(s.getState().pdn.progress).toBeUndefined() // only while the job runs
+    expect(s.getState().pdn.jobId).toBe('p1')
+    expect(s.getState().pdn.result!.model).toBe('2d'); expect(s.getState().pdn.stale).toBe(false)
+    expect(s.getState().log.some(l => l.text.includes('PDN mesh step 1/2'))).toBe(true)
+  })
+
+  test('a result without model is the legacy cavity model', async () => {
+    await openWithPdn()
+    await s.getState().runPdn()
+    expect(pdnModel(s.getState().pdn.result)).toBe('cavity')
+    expect(pdnModel({ model: '2d' })).toBe('2d')
+  })
+
+  test('a failed pdn.start reports the engine message and clears the result', async () => {
+    await openWithPdn()
+    await s.getState().runPdn()
+    client.failPdn(1001, 'net VDD not found')
+    await s.getState().runPdn()
+    expect(s.getState().pdn.result).toBeUndefined(); expect(s.getState().pdn.error).toBe('net VDD not found'); expect(s.getState().pdn.jobId).toBeUndefined()
+  })
+
+  test('report export passes the kept pdn_job_id, and none for a stale result', async () => {
+    await openWithPdn()
+    await s.getState().runAll()
+    await s.getState().exportReport('html')
+    expect(client.last('report.export').params).toMatchObject({ dc_job_id: 'j1', pdn_job_id: 'p1' })
+    s.getState().markBoardChanged('edit')
+    await s.getState().exportReport('html') // re-runs the DC; the stale PDN result is not named
+    expect(client.last('report.export').params.pdn_job_id).toBeUndefined()
+  })
+
+  test('an evicted PDN job (1004) on report export is re-run and the export retried with the new job', async () => {
+    await openWithPdn()
+    await s.getState().runAll()
+    let first = true
+    client.on('report.export', (p: any) => {
+      if (first) { first = false; throw new EngineError(1004, "PDN job 'p1' is no longer kept: run pdn.start again") }
+      return { path: p.path, verdict: 'PASS' }
+    })
+    await s.getState().exportReport('html')
+    expect(client.count('report.export')).toBe(2); expect(client.count('pdn.start')).toBe(2); expect(client.count('dc.run')).toBe(1)
+    expect(client.last('report.export').params.pdn_job_id).toBe('p2')
+  })
+
+  test('effectiveness and Touchstone name the job; an evicted job is re-run once and the call repeated', async () => {
+    await openWithPdn(planeWire)
+    await expect(s.getState().pdnEffectiveness(1e6)).rejects.toThrow('run the PDN analysis first')
+    await s.getState().runPdn()
+    client.on('pdn.effectiveness', (p: any) => { if (p.job_id === 'p1') throw new EngineError(1004, 'evicted'); return { f_hz: p.f_hz, effectiveness: [], note: null } })
+    client.on('pdn.touchstone', (p: any) => ({ path: `${p.path}.s2p`, ports: [] }))
+    const e = await s.getState().pdnEffectiveness(2e6)
+    expect(e.f_hz).toBe(2e6); expect(client.count('pdn.start')).toBe(2); expect(s.getState().pdn.jobId).toBe('p2')
+    expect(client.calls.filter(c => c.method === 'pdn.effectiveness').map(c => c.params.job_id)).toEqual(['p1', 'p2'])
+    await s.getState().exportTouchstone('/out/z')
+    expect(client.last('pdn.touchstone').params).toEqual({ job_id: 'p2', path: '/out/z' })
+  })
+})
+
+describe('plane_model_defaulted note flag', () => {
+  const open = (extra: object, view3d: object | null = null) => {
+    client.on('project.open', { path: '/p/demo.project.toml', board_path: '/p/demo.kicad_pcb', board, rails: [rail], overrides: {}, view3d, ...extra })
+    return s.getState().openProject('/p/demo.project.toml')
+  }
+  test('set on open, cleared and saved with the project when marked shown', async () => {
+    await open({ plane_model_defaulted: ['VDD'] })
+    expect(s.getState().planeModelDefaulted).toEqual(['VDD'])
+    s.getState().markPlaneNoteShown()
+    expect(s.getState().planeModelDefaulted).toEqual([]); expect(s.getState().project!.dirty).toBe(true)
+    await s.getState().saveProject()
+    expect(client.last('project.save').params.view3d).toMatchObject({ plane_note_shown: true })
+  })
+  test('not set again for a project that was shown it; none for a rail with the key or a board opened as new', async () => {
+    await open({ plane_model_defaulted: ['VDD'] }, { plane_note_shown: true })
+    expect(s.getState().planeModelDefaulted).toEqual([])
+    await open({})
+    expect(s.getState().planeModelDefaulted).toEqual([])
+    await s.getState().openBoard('/p/b.kicad_pcb')
+    expect(s.getState().planeModelDefaulted).toEqual([])
+    s.getState().markPlaneNoteShown(); expect(s.getState().project!.dirty).toBe(false)
+  })
+})
+
+describe('full-wave check', () => {
+  let fw: FakeFullwave
+  const setup = async () => {
+    fw = new FakeFullwave(n => client.emitNotify(n.method as any, n.params as any))
+    for (const [m, h] of Object.entries(fw.answers())) client.on(m, h)
+    client.onPdn(pdnWire)
+    await s.getState().openProject('/p/demo.project.toml')
+    await s.getState().runPdn()
+  }
+
+  test('locate, estimate: the engine answers are kept', async () => {
+    await setup()
+    await s.getState().locateOpenEms()
+    expect(s.getState().fullwave.openems).toEqual({ found: true, path: '/opt/openems/bin/openEMS', version: '0.0.36' })
+    await s.getState().locateOpenEms('/nowhere')
+    expect(client.last('pdn.fullwave.locate').params).toEqual({ path: '/nowhere', remember: true })
+    expect(s.getState().fullwave.openems!.found).toBe(false)
+    await s.getState().estimateFullwave('quick')
+    expect(client.last('pdn.fullwave.estimate').params).toEqual({ job_id: 'p1', mode: 'quick' })
+    expect(s.getState().fullwave.estimate).toMatchObject({ mode: 'quick', runs: 3, cached_runs: 0 })
+  })
+
+  test('fullwave run updates progress and result', async () => {
+    await setup()
+    const seen: unknown[] = []
+    const off = s.subscribe(st => { if (st.fullwave.running) seen.push(st.fullwave.running) })
+    await s.getState().runFullwave('quick')
+    off()
+    expect(client.last('pdn.fullwave.run').params).toEqual({ job_id: 'p1', mode: 'quick' })
+    expect(client.last('pdn.fullwave.result').params).toEqual({ fw_job_id: 'fw1' })
+    expect(seen).toContainEqual({ fwJobId: 'fw1', run: 3, runs: 3, step: 300, steps: 300, etaS: 0 })
+    const f = s.getState().fullwave
+    expect(f.running).toBeUndefined(); expect(f.result!.mode).toBe('quick'); expect(f.forPdnJob).toBe('p1'); expect(f.stale).toBe(false)
+  })
+
+  test('fullwave needs a current PDN job, and a second run while one is running is refused by the engine', async () => {
+    await setup()
+    s.getState().markBoardChanged('edit')
+    await s.getState().runFullwave('quick')
+    expect(client.count('pdn.fullwave.run')).toBe(0); expect(s.getState().fullwave.error).toMatch(/run the PDN analysis first/)
+    await s.getState().runPdn()
+    client.on('pdn.fullwave.result', () => new Promise(() => {}))
+    void s.getState().runFullwave('quick')
+    await vi.waitFor(() => expect(s.getState().fullwave.running).toBeDefined())
+    await s.getState().runFullwave('full') // one at a time: nothing is sent
+    expect(client.count('pdn.fullwave.run')).toBe(1)
+  })
+
+  test('fullwave result goes stale on board change', async () => {
+    await setup()
+    await s.getState().runFullwave('full')
+    expect(s.getState().fullwave.stale).toBe(false)
+    s.getState().markBoardChanged('edit')
+    expect(s.getState().pdn.stale).toBe(true); expect(s.getState().fullwave.stale).toBe(true)
+    expect(s.getState().fullwave.result).toBeDefined() // kept, shown stale
+    await s.getState().runPdn() // a new PDN job: the old check is not its check
+    expect(s.getState().fullwave.result).toBeUndefined(); expect(s.getState().fullwave.stale).toBe(false)
+  })
+
+  test('a rail edit makes the full-wave result stale too', async () => {
+    await setup()
+    await s.getState().runFullwave('quick')
+    s.getState().updateRail(0, { voltage: 0.9 })
+    expect(s.getState().fullwave.stale).toBe(true)
+  })
+
+  test('cancel clears running', async () => {
+    await setup()
+    client.on('pdn.fullwave.result', (p: any) => new Promise((_res, rej) => { client.on('pdn.fullwave.cancel', () => { rej(new EngineError(-32000, 'the full-wave check was cancelled')); return { cancelled: true } }); void p }))
+    const run = s.getState().runFullwave('full')
+    await vi.waitFor(() => expect(s.getState().fullwave.running?.fwJobId).toBe('fw1'))
+    await s.getState().cancelFullwave()
+    await run
+    expect(client.last('pdn.fullwave.cancel').params).toEqual({ fw_job_id: 'fw1' })
+    expect(s.getState().fullwave.running).toBeUndefined(); expect(s.getState().fullwave.error).toBeUndefined(); expect(s.getState().fullwave.result).toBeUndefined()
+  })
+
+  test('a failed check keeps the engine message', async () => {
+    await setup()
+    client.fail('pdn.fullwave.run', -32602, 'openEMS not found')
+    await s.getState().runFullwave('quick')
+    expect(s.getState().fullwave.error).toBe('openEMS not found'); expect(s.getState().fullwave.running).toBeUndefined()
+  })
 })

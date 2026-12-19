@@ -108,7 +108,10 @@ export interface Rail {
   gnd_in_budget?: boolean
   /** decap mounting inductance from the board geometry instead of the flat default; absent = off */
   computed_mount_l?: boolean
+  /** `"2d"` (plane-pair field solve, the default and what an absent key means) or `"cavity"` (the legacy rectangular cavity) */
+  plane_model?: PlaneModel
 }
+export type PlaneModel = '2d' | 'cavity'
 
 export interface GridInfo { x0_mm: number; y0_mm: number; h_mm: number; nx: number; ny: number }
 /** The two solves of one DC job: the rail and, beside it, its GND return. */
@@ -254,7 +257,39 @@ export interface PdnResult {
   mounts: MountRecord[]
   /** the mounting-L self-check: [ok, reason] */
   mount_validated: [boolean, string]
+  /**
+   * The model of the result. Absent (an older engine, a stored result) means the legacy `"cavity"` model: read it with
+   * `pdnModel`. The fields below are filled for `"2d"` only (`[]` / `{}` / `null` on `"cavity"`).
+   */
+  model?: PlaneModel
+  /** the port matrix's ports in its order (the order `pdn.touchstone` writes) */
+  ports?: PdnPort[]
+  /** one row per decap port, against the sign-off port */
+  effectiveness?: EffectivenessRow[]
+  quality?: PdnQuality | null
+  /** |Z| of the legacy model on the same `f` */
+  legacy_z?: number[] | null
+  /** |Z| on `f` at each other load port of the rail, by ref */
+  other_loads?: Record<string, number[]>
+  /** `[ok, reason]` from the plane model's validation cases */
+  plane_validated?: [boolean, string] | null
+  /** the engine's full-wave field of the result: `null` (the check is a separate job, `pdn.fullwave.*`) */
+  fullwave?: unknown
 }
+
+/** The model of a PDN result: a result without `model` is the legacy cavity model (docs/rpc.md). */
+export function pdnModel(r: Pick<PdnResult, 'model'> | undefined): PlaneModel {
+  return r?.model ?? 'cavity'
+}
+
+export interface PdnPort { name: string; kind: 'decap' | 'load' | 'vrm'; ref: string; at_mm: [number, number]; layer: string; n_vias: number }
+export interface EffectivenessRow { ref: string; dist_mm: number; l_eff_h: number; share: number; dz_removed_ohm: number | null }
+export interface PdnQuality {
+  h_mm: number; h2_mm: number | null; delta: number | null; peak_shift: number | null; converged: boolean
+  modes: number; guard_err: number; solve_s: number; unknowns: number
+}
+/** `pdn.progress` notification: each `phase` (`mesh`, `modes`, `sweep`, `converge`) counts its own `step` of `steps`. */
+export interface PdnProgress { job_id: string; phase: 'mesh' | 'modes' | 'sweep' | 'converge' | string; step: number; steps: number }
 
 export interface PlaneMapWire extends GridInfo {
   f_hz: number
@@ -262,6 +297,15 @@ export interface PlaneMapWire extends GridInfo {
   z_ohm: string
   port_mm: [number, number]
   z_port_ohm: number
+  /** one map per cavity (the legacy model: one, `cavity` `""`); the fields above are those of `maps[0]` */
+  maps?: PlaneMapCavityWire[]
+}
+export interface PlaneMapCavityWire extends GridInfo {
+  cavity: string
+  z_ohm: string
+  port_mm: [number, number]
+  z_port_ohm: number
+  ports_mm: { name: string; at_mm: [number, number] }[]
 }
 
 /** The project's `[view3d]` table as on the wire; keys the engine does not know are kept as they are. */
@@ -332,6 +376,23 @@ export interface SceneWire {
   bytes: number
 }
 
+// ---- full-wave check (Task 20 interfaces: pdn.fullwave.*; the engine does not serve them yet) -------------------------
+export type FullwaveMode = 'quick' | 'full'
+export interface FullwaveLocate { found: boolean; path: string | null; version: string | null }
+export interface FullwaveEstimate { cells: number; steps: number; runs: number; seconds: number; f_lo_hz: number; cached_runs: number }
+/** `pdn.fullwave.progress` notification */
+export interface FullwaveProgress { fw_job_id: string; run: number; runs: number; step: number; steps: number; eta_s: number }
+export interface FullwaveComparison { peaks: unknown[]; max_db: number; at_hz: number | null; passed: boolean; causes: string[] }
+export interface FullwaveResultWire {
+  mode: FullwaveMode
+  f: number[]
+  f_lo_hz: number
+  z_fw: number[]
+  comparison: FullwaveComparison
+  signoff: { f: number[]; z: number[]; z_lo: number[]; z_hi: number[]; source: ('2d' | 'fullwave')[] }
+  validated: [boolean, string]
+}
+
 export interface ProjectInfo {
   path: string
   /** absolute board path; the value project.save takes as `board` */
@@ -341,6 +402,8 @@ export interface ProjectInfo {
   overrides: Record<string, NetClass>
   /** the project's `[view3d]` table, `null` without one */
   view3d?: View3dWire | null
+  /** the rails (by net) whose file had no `plane_model`: they now run on the plane model (one-time note) */
+  plane_model_defaulted?: string[]
 }
 
 export type Verdict = 'PASS' | 'FAIL' | 'NOT SIGNED OFF'
@@ -369,12 +432,29 @@ export interface Methods {
     result: SceneWire
   }
   'pdn.run': { params: { board_id: string; rail: Rail }; result: PdnResult }
+  /** a kept background job; `pdn.progress` notifications follow, `pdn.result` waits and returns the `pdn.run` result */
+  'pdn.start': { params: { board_id: string; rail: Rail }; result: { job_id: string } }
+  'pdn.result': { params: { job_id: string }; result: PdnResult }
+  'pdn.effectiveness': {
+    params: { job_id: string; f_hz: number }
+    result: { f_hz: number; effectiveness: EffectivenessRow[]; note: string | null }
+  }
+  'pdn.touchstone': { params: { job_id: string; path: string }; result: { path: string; ports: PdnPort[] } }
+  'pdn.fullwave.locate': { params: { path?: string; remember?: boolean }; result: FullwaveLocate }
+  'pdn.fullwave.estimate': {
+    params: { job_id: string; mode: FullwaveMode; region_mm?: [number, number, number, number] }; result: FullwaveEstimate
+  }
+  'pdn.fullwave.run': {
+    params: { job_id: string; mode: FullwaveMode; region_mm?: [number, number, number, number] }; result: { fw_job_id: string }
+  }
+  'pdn.fullwave.cancel': { params: { fw_job_id: string }; result: { cancelled: boolean } }
+  'pdn.fullwave.result': { params: { fw_job_id: string }; result: FullwaveResultWire }
   'pdn.planemap': {
     params: { board_id: string; rail: Rail; f_hz: number; n?: number }
     result: PlaneMapWire
   }
   'report.export': {
-    params: { board_id: string; rail: Rail; dc_job_id: string; path: string; project_name?: string; overrides?: Record<string, NetClass> }
+    params: { board_id: string; rail: Rail; dc_job_id: string; pdn_job_id?: string; path: string; project_name?: string; overrides?: Record<string, NetClass> }
     result: { path: string; verdict: Verdict; warn_findings?: number }
   }
 }
