@@ -16,10 +16,11 @@ outline, |V| in ohm.
    (direct.v_cells_direct): every cell's cavity voltage.
 4. Raster per cavity, as the legacy map's: n cells of side h_map = max(a, b) / n across the cavity's bounding box
    (a x b, from its lower-left corner), grid_shape cells; a raster cell's centre takes the voltage of the mesh cell
-   it lies in (nearest cell, no interpolation: a mesh cell is h, typically 0.25-1 mm), within the cavity's part it lies
-   in (where one lattice cell holds copper of two parts, the one with more copper in it); a centre on copper whose
-   mesh cell has no unknown (an edge sliver) takes the nearest unknown of the cavity. NaN outside the cavity's copper
-   (Cavity.poly: the overlap of the two plates, other nets' holes included).
+   it lies in (nearest cell, no interpolation: a mesh cell is h, typically 0.25-1 mm) in the part whose copper holds
+   the centre (PlaneSystem.part_polys: where a split narrower than a cell leaves copper of two parts in one cell, each
+   side of the split reads its own island); a centre whose mesh cell has no unknown of that part (an edge sliver)
+   takes the part's nearest unknown, never another island's. NaN outside the cavity's copper (Cavity.poly: the overlap
+   of the two plates, other nets' holes included) and on copper of no meshed part (a sliver the mesh left out).
 ports_mm: the kept ports with a via column in that cavity (their current enters the planes there), (name, x_mm,
 y_mm) at Port.xy.
 
@@ -106,29 +107,26 @@ def _raster(sys: PlaneSystem, k: int, values: np.ndarray, n: int
 
 
 def _sample(sys: PlaneSystem, k: int, x: np.ndarray, y: np.ndarray) -> np.ndarray:
-    """The unknown of cavity k whose mesh cell holds each point (x, y): of the part with the most copper in that cell
-    where two parts share it; the nearest unknown's cell centre where the cell has none; -1 where the cavity has no
-    unknown at all."""
+    """The unknown of cavity k for each point (x, y): in the part whose copper (PlaneSystem.part_polys) contains the
+    point, its unknown in the mesh cell holding the point, else (no unknown of that part there: an edge sliver) the
+    part's unknown of the nearest cell centre; -1 where no part of the cavity contains the point."""
     best = np.full(len(x), -1, dtype=np.int64)
-    cover = np.full(len(x), -1.0)
-    centres, ids = [], []
     for p in np.flatnonzero(sys.part_cavity == k):
-        g, idx = sys.grids[p], sys.node_index[p]
-        i = np.floor((x - g.x0) / g.h).astype(np.int64)
-        j = np.floor((y - g.y0) / g.h).astype(np.int64)
+        g, idx, poly = sys.grids[p], sys.node_index[p], sys.part_polys[p]
+        minx, miny, maxx, maxy = poly.bounds
+        at = np.flatnonzero((best < 0) & (x >= minx) & (x <= maxx) & (y >= miny) & (y <= maxy))
+        at = at[shapely.contains_xy(poly, x[at], y[at])]
+        if not len(at):
+            continue
+        i = np.floor((x[at] - g.x0) / g.h).astype(np.int64)
+        j = np.floor((y[at] - g.y0) / g.h).astype(np.int64)
         ok = (i >= 0) & (i < g.nx) & (j >= 0) & (j < g.ny)
-        u = np.full(len(x), -1, dtype=np.int64)
+        u = np.full(len(at), -1, dtype=np.int64)
         u[ok] = idx[j[ok], i[ok]]
-        cov = np.full(len(x), -1.0)
-        has = u >= 0
-        cov[has] = g.coverage[j[has], i[has]]
-        better = cov > cover
-        best[better], cover[better] = u[better], cov[better]
-        jj, ii = np.nonzero(idx >= 0)
-        centres.append(np.c_[g.x0 + (ii + 0.5) * g.h, g.y0 + (jj + 0.5) * g.h])
-        ids.append(idx[jj, ii])
-    miss = best < 0
-    if miss.any() and centres:
-        tree = cKDTree(np.concatenate(centres))
-        best[miss] = np.concatenate(ids)[tree.query(np.c_[x[miss], y[miss]])[1]]
+        miss = u < 0
+        if miss.any():  # an edge sliver: the part's nearest unknown (build_system keeps no part without one)
+            jj, ii = np.nonzero(idx >= 0)
+            tree = cKDTree(np.c_[g.x0 + (ii + 0.5) * g.h, g.y0 + (jj + 0.5) * g.h])
+            u[miss] = idx[jj, ii][tree.query(np.c_[x[at[miss]], y[at[miss]]])[1]]
+        best[at] = u
     return best

@@ -4,8 +4,9 @@ currents with the elements attached, their split over the branch networks, the c
 pdn.planemap's dispatch on plane_model.
 
 Boards: plane_pair_board (VDD In2 over GND In1, d 0.2 mm) 30 x 20 mm, or an L of the same size, with a two-pin load U1
-(one VDD via: its current enters the cavity at one point), a decap C1 and a VRM U5; the six-layer GND/VDD/GND board
-for two cavities. Units: m; MM converts."""
+(one VDD via: its current enters the cavity at one point), a decap C1 and a VRM U5; the rectangle with its GND plane
+split by a gap narrower than a mesh cell (two islands sharing the cells over it); the six-layer GND/VDD/GND board for
+two cavities. Units: m; MM converts."""
 
 from __future__ import annotations
 
@@ -27,7 +28,7 @@ from emsolver.pdn.elements import Decap, Vrm
 from emsolver.pdn.plane import run as pr
 from emsolver.pdn.plane.direct import v_cells_direct, z_vias_direct
 from emsolver.pdn.plane.network import column_currents, port_columns, port_currents, z_board, z_elements, z_in
-from emsolver.pdn.plane.planemap import plane_maps
+from emsolver.pdn.plane.planemap import _sample, plane_maps
 from emsolver.project import RailSpec
 
 MM = 1e-3
@@ -68,6 +69,15 @@ def _l_board():
 def _six():
     parts = [_two_pin("U1", "load", 20, 20), _two_pin("C1", "decap", 35, 25), _vrm("U5", 8, 8)]
     return six_layer_gnd_vdd_gnd(stitch=[(x * MM, y * MM) for x in (5, 25, 45) for y in (5, 35)], parts=parts)
+
+
+@cache
+def _split(xa, xb):
+    """_rect with its GND plane split: island A x < xa (U1 and U5), island B x > xb (C1); xa, xb in mm."""
+    board = _rect()
+    gnd = [[(0.0, 0.0), (xa * MM, 0.0), (xa * MM, 20 * MM), (0.0, 20 * MM)],
+           [(xb * MM, 0.0), (30 * MM, 0.0), (30 * MM, 20 * MM), (xb * MM, 20 * MM)]]
+    return dataclasses.replace(board, zones=[board.zones[0], dataclasses.replace(board.zones[1], filled=gnd)])
 
 
 def _board(name):
@@ -144,6 +154,53 @@ def test_planemap_one_per_cavity():
         inside = (x < 50 * MM) & (y < 40 * MM)
         assert np.array_equal(np.isfinite(m.z_ohm), inside) and (m.z_ohm[inside] > 0).all()
         assert m.port_mm == maps[0].port_mm and m.z_port_ohm == maps[0].z_port_ohm
+
+
+@pytest.mark.parametrize(("xa", "xb", "more"), [(15.2, 15.3, "B"), (15.4, 15.45, "A")],
+                         ids=["A-column-in-a-cell-mostly-B", "B-column-in-a-cell-mostly-A"])
+def test_planemap_split_narrower_than_a_cell(xa, xb, more):
+    """A GND split narrower than a mesh cell: the cell over it holds an unknown of each island (`more` has the more
+    copper there), and each raster centre takes the voltage of the island whose copper holds it. Island B carries no
+    current (C1 alone, nothing driven): its voltage is 0; island A's is the load's field."""
+    board = _split(xa, xb)
+    (m,) = plane_maps(board, _spec(), DECAPS, VRM, 2e7, 96)
+    sys = pr.signoff_mesh(pr.plane_entry(board, _spec(), DECAPS), "U1").sys
+    assert len(sys.grids) == len(sys.part_polys) == 2
+    gap = 0.5 * (xa + xb) * MM
+    cov = {}
+    for name, p in zip("AB", np.argsort([poly.bounds[0] for poly in sys.part_polys])):
+        g = sys.grids[p]
+        i, j = math.floor((gap - g.x0) / g.h), g.ny // 2
+        assert sys.node_index[p][j, i] >= 0  # an unknown of each island in the cell over the gap
+        cov[name] = g.coverage[j, i]
+        cell = (g.x0 + i * g.h, g.x0 + (i + 1) * g.h)
+    assert max(cov, key=cov.get) == more, cov
+    x, _ = _centres(m)
+    on_a, on_b = x < xa * MM, x > xb * MM
+    cols = x[0]
+    a = int(np.flatnonzero(cols < xa * MM)[-1])  # A's last column, then B's first: both centres in the gap's cell
+    b = int(np.flatnonzero(cols > xb * MM)[0])
+    assert cell[0] <= cols[a] < xa * MM < xb * MM < cols[b] < cell[1], (cols[a], cols[b], cell)
+    assert np.array_equal(np.isfinite(m.z_ohm), on_a | on_b)
+    np.testing.assert_allclose(m.z_ohm[:, a], m.z_ohm[:, a - 1], rtol=1e-2)  # A's voltage, as its neighbour's
+    assert np.nanmin(m.z_ohm[on_a]) > 0.1 * m.z_port_ohm
+    assert np.nanmax(m.z_ohm[on_b]) < 1e-12 * m.z_port_ohm  # B's voltage: none
+
+
+def test_planemap_edge_fallback_stays_on_its_island():
+    """A centre on an island's copper whose mesh cell has no unknown of that island takes the island's nearest
+    unknown, not the other island's nearer one (the cell over the gap stripped of island A's unknown)."""
+    sys = pr.signoff_mesh(pr.plane_entry(_split(15.2, 15.3), _spec(), DECAPS), "U1").sys
+    a = int(np.argmin([poly.bounds[0] for poly in sys.part_polys]))
+    g = sys.grids[a]
+    j = g.ny // 2
+    x, y = np.array([15.15 * MM]), np.array([g.y0 + (j + 0.5) * g.h])  # on A, about h / 4 from B's unknown's centre
+    i = math.floor((x[0] - g.x0) / g.h)
+    idx = sys.node_index[a].copy()
+    assert idx[j, i] >= 0 and idx[j, i - 1] >= 0
+    idx[j, i] = -1
+    stripped = dataclasses.replace(sys, node_index=[idx if p == a else n for p, n in enumerate(sys.node_index)])
+    assert _sample(stripped, 0, x, y).tolist() == [sys.node_index[a][j, i - 1]]
 
 
 def test_planemap_reuses_the_runs_cache_entry(monkeypatch):

@@ -14,7 +14,8 @@ x0 + i0 h (y0 likewise), its nx x ny cells the part's, and the lattice's cell (i
 Memory then scales with the cavity's cells (each island's window is about its own size), not with parts x cells: a
 BGA field's merged antipads leave hundreds of islands in one cavity. A cell that holds copper of two parts (a split
 narrower than a cell) has an unknown in each, and no face links two parts, so islands stay apart at any h. A part
-that gets no unknown (a sliver) is left out.
+that gets no unknown (a sliver) is left out. part_polys[p] is part p's polygon (its island, antipads filled back): which
+part's copper holds a point, where a cell holds two (a plane map).
 
 Unknowns. One per cell of a part with coverage >= MIN_COVERAGE or copper on one of its faces (>= MIN_FACE of h), as the
 DC network (dc.network). Part p's unknowns are part_offsets[p]:part_offsets[p + 1], row-major over its grid (grids[p],
@@ -135,6 +136,7 @@ class PlaneSystem:
     cavities: list[Cavity]
     grids: list[LayerGrid]  # one per part (island; antipads filled back): its window of its cavity's lattice
     node_index: list[np.ndarray]  # per part, over its window (grids[p].ny, grids[p].nx): unknown of each cell, -1: none
+    part_polys: list[Polygon]  # per part: its polygon (an island of its cavity's, antipads filled back), as rasterised
     part_ij0: np.ndarray  # (n_parts, 2) window's first lattice cell (i0, j0): lattice (i, j) is window (i - i0, j - j0)
     part_cavity: np.ndarray  # (n_parts,) Cavity.index of each part; the parts of a cavity are consecutive
     part_offsets: np.ndarray  # (n_parts + 1,) first unknown of each part
@@ -440,7 +442,7 @@ def build_system(cavities: list[Cavity], ports: list[Port], stitches: list[Stitc
     part_offsets_a = np.array(part_offsets, dtype=np.int64)
     part_cavity_a = np.array(part_cavity, dtype=np.int64)
     return PlaneSystem(
-        h=h, cavities=list(cavities), grids=grids, node_index=node_index,
+        h=h, cavities=list(cavities), grids=grids, node_index=node_index, part_polys=[q for qs in parts for q in qs],
         part_ij0=np.array(part_ij0, dtype=np.int64).reshape(-1, 2), part_cavity=part_cavity_a,
         part_offsets=part_offsets_a, offsets=np.array(offsets, dtype=np.int64),
         part_of=np.repeat(np.arange(len(grids)), np.diff(part_offsets_a)),
