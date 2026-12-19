@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import importlib.util
 import io
-import shutil
 from dataclasses import replace
 from pathlib import Path
 
@@ -33,19 +32,6 @@ _spec.loader.exec_module(unpack)
 @pytest.fixture(scope="module")
 def kria_file():
     return load_kicad_pcb(unpack.ensure_board())
-
-
-@pytest.fixture(scope="module")
-def kria_rig(tmp_path_factory, rig_artifacts):
-    """KiCad 10 with the Kria board and its .kicad_pro (net classes) open, from a scratch copy: KiCad may write to it."""
-    from conftest import _rig_module
-
-    work = tmp_path_factory.mktemp("rigboard_kria")
-    shutil.copyfile(unpack.ensure_board(), work / "kria-k26-devboard.kicad_pcb")
-    shutil.copyfile(KRIA / "kria-k26-devboard.kicad_pro", work / "kria-k26-devboard.kicad_pro")
-    with _rig_module().KicadRig(work / "kria-k26-devboard.kicad_pcb") as rig:
-        yield rig
-        rig.dump(rig_artifacts, "kicad-rig-kria")
 
 
 @pytest.fixture(scope="module")
