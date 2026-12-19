@@ -7,13 +7,16 @@ names concrete places and parts taken from the result.
 PDN findings on the plane model (PdnResult.model "2d", spec §10) work on its port matrix, never on the legacy
 model's lumped node and rectangular cavity (no z_cavity, _z_total or plane_capacitance on that path):
 - Z(f) is Z_in at the sign-off port (PdnResult.z_complex). Where the legacy model splits |Z| into the lumped network and
-  the plane spreading in series, the plane model splits Z_in into its elements in parallel (VRM, the capacitors'
-  bodies: the element network.z_elements attaches, and the plane capacitance of its cavities), and the board between
-  them and the load (Z_in less that: each part's pads and vias and the plane spreading, the port matrix's share).
+  the plane spreading in series, the plane model has no series split. It gives the elements alone (VRM, the capacitors'
+  bodies: the elements network.z_elements attaches, and the plane capacitance of its cavities, in parallel as on an
+  ideal board) and the board alone between them and the load (Z_in with every element shorted, Z_LL - Z_LE Z_EE^-1
+  Z_EL: each part's pads and vias and the plane spreading): two limits of Z_in, not terms of it. The board alone needs
+  Z_board at its frequency; without it, it is not computed and the text says so.
 - "Add k parts" adds them next to the group's part with the lowest loop to the load (effectiveness' l_eff_h), in
   parallel with it: its element divided accordingly, Z_board unchanged (_GrownPlane). Z_board comes from the run's
   cache entry (pdn.plane.run.curve_for: no plane solve); once the entry is gone the count is not computed and the fix
-  says so.
+  says so. On a run swept with direct solves (curve_for's grid_only curve) the count is checked at the frequencies the
+  run evaluated only, not refined between them, and the fix says so.
 - DECAP-FAR: a decap part whose loop to the load (l_eff_h) is FAR_RATIO x or more the median of the FAR_NEAREST other
   parts nearest the load.
 - PDN-CAVITY: M3 is the plane model's first resonance at the load; the plane's size is its largest cavity's bounding
@@ -39,7 +42,7 @@ from .pdn.cavity import plane_capacitance, z_cavity
 from .pdn.elements import Decap, z_decap, z_vrm
 from .pdn.plane import run as plane_run
 from .pdn.plane.direct import RHS_BYTES
-from .pdn.plane.network import z_elements
+from .pdn.plane.network import z_elements, z_in
 from .pdn.plane.ports import Port
 from .pdn.plane.threads import capped
 from .pdn.run import MAX_REFINE_ROUNDS, PEAK_RTOL, PdnResult, _local_maxima, _z_total, plane_layers
@@ -441,11 +444,15 @@ def _body_esl(d: Decap) -> float:
     return d.esl_body if d.esl_body is not None else d.esl
 
 
+_NO_MATRIX = "the plane model's port matrix of this run is no longer cached (solve the rail again for it)"
+
+
 class _Plane2d:
     """What the findings use of a plane-model result r (model "2d"): Z_in at the sign-off port (r.z_complex), the
     elements at its kept ports (network.z_elements on r.ports, r.decaps, r.vrm: no Z_board needed), the plane
     capacitance of its cavities, the effectiveness rows, and its curve from the cache (pdn.plane.run.curve_for, looked
-    up when first needed; None once the entry is gone)."""
+    up when first needed; None once the entry is gone; grid_only on a run swept with direct solves: Z_board only at
+    the frequencies the run evaluated)."""
 
     def __init__(self, spec: RailSpec, r: PdnResult):
         self.spec, self.r = spec, r
@@ -468,13 +475,13 @@ class _Plane2d:
         return min(rows, key=lambda e: e["l_eff_h"]) if rows and d.n > 0 else None
 
     def z_in(self, f: float) -> complex:
-        """Z_in at the load at f: the result's own value where f is on its grid (f_max is), else from the curve, else
-        that of the nearest grid point."""
+        """Z_in at the load at f: the result's own value where f is on its grid (f_max is), else from the curve where
+        it has Z_board at f, else that of the nearest grid point."""
         r = self.r
         i = np.flatnonzero(r.f == f)
         if i.size:
             return complex(r.z_complex[i[0]])
-        if self.curve is not None:
+        if self.curve is not None and self.curve.at_hand(np.array([f]))[0]:
             with capped():
                 return complex(self.curve(np.array([f]), 1.0, 1.0, 1.0)[0])
         return complex(r.z_complex[int(np.argmin(np.abs(np.log(r.f / f))))])
@@ -487,9 +494,24 @@ class _Plane2d:
         z = self._elements(f)
         return complex(1.0 / (np.sum(1.0 / z[np.isfinite(z)]) + 2j * math.pi * f * self.c_plane))
 
-    def board(self, f: float) -> complex:
-        """The board's part of Z_in (its pads, vias and plane spreading): Z_in less lumped."""
-        return self.z_in(f) - self.lumped(f)
+    def board(self, f: float) -> complex | None:
+        """The board alone between the elements and the load at f (each part's pads and vias, the plane spreading): Z_in
+        at the load with every element shorted, Z_LL - Z_LE Z_EE^-1 Z_EL (E: the curve's ports with an element). Not a
+        term of Z_in in series with lumped (module docstring). None without Z_board at f (no_board says why)."""
+        c, fa = self.curve, np.array([f])
+        if c is None or not c.at_hand(fa)[0]:
+            return None
+        with capped():
+            zb = c.zb(fa, 1.0)
+        z_el = z_elements(fa, c.ports, c.decaps, c.vrm)
+        return complex(z_in(zb, np.where(np.isfinite(z_el), 0j, z_el), c.load)[0])
+
+    def no_board(self, f: float) -> str:
+        """Why board(f) is None."""
+        if self.curve is None:
+            return _NO_MATRIX
+        return (f"this run's plane model was swept with direct solves and has no port matrix at {eng(f, 'Hz')} (the "
+                "findings run no plane solve)")
 
     def group_y(self, d: Decap, f: float) -> complex:
         """The admittance of group d's elements at f: at its parts' ports, or (a bank with no part) at the VRM port."""
@@ -681,12 +703,21 @@ class _GrownPlane(_Grown):
     with the part there: its element, n_p = d.n / len(d.refs) parts (network.z_elements), becomes n_p + k of them,
     Z_board unchanged. With M = Z_EE + Z_el (E: the ports with an element, the load excluded), v = M^-1 Z_EL,
     w = M^-1 e_p and delta the change of p's element, Z_in(k) = Z_in + delta (Z_LE w) v_p / (1 + delta w_p)
-    (Sherman-Morrison), so only Z_in, (Z_LE w) v_p, w_p and p's element are kept per frequency."""
+    (Sherman-Morrison), so only Z_in, (Z_LE w) v_p, w_p and p's element are kept per frequency. On a grid_only curve
+    (a run swept with direct solves) only the frequencies it holds join the grid, and no peak is refined."""
 
     def __init__(self, r: PdnResult, d: Decap, curve, port: int):
         self.curve, self.port = curve, port
         self.n_p = d.n / len(d.refs)
         super().__init__(r, d)
+
+    def add(self, f: np.ndarray, base: bool = False) -> None:
+        f = np.asarray(f, dtype=np.float64)
+        super().add(f[self.curve.at_hand(f)], base)
+
+    def refine(self, k: int) -> None:
+        if not self.curve.grid_only:
+            super().refine(k)
 
     def _columns(self, f: np.ndarray) -> tuple[np.ndarray, ...]:
         """(Z_in, (Z_LE w) v_p, w_p, z_p) at f (class docstring)."""
@@ -724,7 +755,9 @@ def _count_fix(r: PdnResult, spec: RailSpec, f: float, d: Decap, iv: _Interval, 
     Z_target over the whole band up to f_max. If no count up to max(100, 10 n) does, the smallest count
     that removes the interval iv without creating a violation anywhere else up to f_max; if none does,
     the levers that remain. On the plane model (pm) the parts are added next to the group's best-placed part
-    (_GrownPlane); without its port matrix (the cache entry gone) the count is not computed and the fix says so."""
+    (_GrownPlane); without its port matrix (the cache entry gone) the count is not computed and the fix says so; on a
+    run swept with direct solves it is checked at the run's frequencies only (_grid_note). The spreading lever is the
+    board alone there (_Plane2d.board), not computed without Z_board at f (and said so)."""
     zt, cap = r.z_target, max(100, 10 * d.n)
     group = f"{d.name} ({d.n} fitted, series resonance {eng(_srf(d), 'Hz')}, nearest to {eng(f, 'Hz')})"
     g, where, missing = None, "", None
@@ -738,7 +771,7 @@ def _count_fix(r: PdnResult, spec: RailSpec, f: float, d: Decap, iv: _Interval, 
         if best is None:
             missing = "none of its parts is in the plane model's port matrix (see the warnings)"
         elif pm.curve is None:
-            missing = "the plane model's port matrix of this run is no longer cached (solve the rail again for it)"
+            missing = _NO_MATRIX
         else:
             g = _GrownPlane(r, d, pm.curve, pm.curve_port(best["ref"]))
     if g is None:
@@ -751,17 +784,19 @@ def _count_fix(r: PdnResult, spec: RailSpec, f: float, d: Decap, iv: _Interval, 
             fw, zw = g.band_worst(k)
             return (f"Add {k} more of {group}{where}: with {d.n + k} parts the model meets the {eng(zt, 'Ω')} target "
                     f"over the whole band up to {eng(r.f_max, 'Hz')} (worst {eng(zw, 'Ω')} at {eng(fw, 'Hz')})."
-                    f"{_unconfirmed_note(d, 'This count')}")
+                    f"{_grid_note(g, 'This count is')}{_unconfirmed_note(d, 'This count')}")
         if k is not None:
             left = g.over_ranges(k)
             rest = "stays over the target (see its finding)" if len(left) == 1 else \
                 "stay over the target (see their findings)"
             return (f"Add {k} more of {group}{where}: with {d.n + k} parts the model removes the "
                     f"{_span(iv.lo, iv.hi)} violation without creating new ones; "
-                    f"{_join([_span(a, b) for a, b in left])} {rest}.{_unconfirmed_note(d, 'This count')}")
+                    f"{_join([_span(a, b) for a, b in left])} {rest}.{_grid_note(g, 'This count is')}"
+                    f"{_unconfirmed_note(d, 'This count')}")
         text = (f"Adding more of {group}{where}{',' if where else ''} alone does not remove this interval without "
                 f"creating new violations: with each count from 1 to {cap} more, part of {_span(iv.lo, iv.hi)} stays "
-                f"over the {eng(zt, 'Ω')} target or |Z| goes over it at frequencies where it is under it now.")
+                f"over the {eng(zt, 'Ω')} target or |Z| goes over it at frequencies where it is under it now."
+                f"{_grid_note(g, 'These counts are')}")
     levers = [f"add capacitors of another value with their series resonance near {eng(f, 'Hz')}"]
     if _is_peak(r, f):
         levers.append("damp the peak with controlled-ESR capacitors (more ESR lowers an anti-resonance peak and "
@@ -769,19 +804,38 @@ def _count_fix(r: PdnResult, spec: RailSpec, f: float, d: Decap, iv: _Interval, 
     elif (pm.z_in(f) if pm is not None else _lumped(r, f)).imag > 0:  # a band edge where |Z| rises through inductance
         levers.append(f"lower the capacitors' mounting inductance (closer to {_port(spec)}, via-in-pad, shorter, "
                       "wider vias)")
-    zc = abs(pm.board(f)) if pm is not None else _cavity_abs(r, f)
-    if zc >= SPREADING_SHARE * zt:
+    unknown = ""
+    if pm is None:
+        zc = _cavity_abs(r, f)
+    else:
+        alone = pm.board(f)
+        zc = None if alone is None else abs(alone)
+        if alone is None:
+            why = pm.no_board(f)
+            unknown = (f" The board alone between the capacitors and {_port(spec)} (their pads and vias, the plane "
+                       f"spreading) is not computed{' either' if why in text else f': {why}'}.")
+    if zc is not None and zc >= SPREADING_SHARE * zt:
         share = "at or over the target" if zc >= zt else f"{zc / zt * 100:.0f} % of the target"
         if pm is not None:
-            levers.append(f"reduce the board's part between the capacitors and {_port(spec)} (their pads and vias, "
-                          f"the plane spreading), which alone gives {eng(zc, 'Ω')} at {eng(f, 'Hz')} ({share}): move "
-                          f"them closer to {_port(spec)}, {_spreading_levers(_port(spec))}")
+            levers.append(f"reduce the board between the capacitors and {_port(spec)} (their pads and vias, the plane "
+                          f"spreading), which alone (every capacitor and the VRM shorted) gives {eng(zc, 'Ω')} at "
+                          f"{eng(f, 'Hz')} ({share}): move them closer to {_port(spec)}, "
+                          f"{_spreading_levers(_port(spec))}")
         else:
             levers.append(f"reduce the plane spreading between the capacitors and {_port(spec)}, which alone gives "
                           f"{eng(zc, 'Ω')} at {eng(f, 'Hz')} ({share}): {_spreading_levers(_port(spec))}")
     top = (f" This interval runs to the top of the band: PDN-FMAX gives what sets |Z| at {eng(r.f_max, 'Hz')}."
            if iv.top and points_to_fmax else "")
-    return f"{text} Other levers: {'; '.join(levers)}.{top}{_unconfirmed_note(d, 'This check')}"
+    return f"{text} Other levers: {'; '.join(levers)}.{unknown}{top}{_unconfirmed_note(d, 'This check')}"
+
+
+def _grid_note(g: _Grown, what: str) -> str:
+    """On a run swept with direct solves (a grid_only curve) the sentence saying that `what` ("This count is") is
+    checked at the sweep's frequencies only; else ""."""
+    if not (isinstance(g, _GrownPlane) and g.curve.grid_only):
+        return ""
+    return (f" {what} checked at the sweep's frequencies only: this run's plane model was swept with direct solves, "
+            "and the findings run no plane solve between them.")
 
 
 def _hf_fix(r: PdnResult, spec: RailSpec, f: float, pm: _Plane2d | None = None) -> str:
@@ -833,12 +887,12 @@ def _hf_fix(r: PdnResult, spec: RailSpec, f: float, pm: _Plane2d | None = None) 
 
 
 def _hf_fix_plane(r: PdnResult, spec: RailSpec, f: float, pm: _Plane2d) -> str:
-    """_hf_fix on the plane model: Z_in at the load split into the elements in parallel (the capacitors' bodies, the
-    VRM, the plane capacitance) and the board between them and the load (module docstring), each with its numbers, and
-    the capacitors' loops to the load (effectiveness), against the inductance the target allows."""
+    """_hf_fix on the plane model: Z_in at the load, the elements alone (in parallel: the capacitors' bodies, the VRM,
+    the plane capacitance) and the board alone between them and the load (every element shorted; module docstring),
+    each with its numbers, and the capacitors' loops to the load (effectiveness), against the inductance the target
+    allows. The board alone is not computed without Z_board at f (and said so)."""
     port, zt, w = _port(spec), r.z_target, 2 * math.pi * f
-    zin, zl = pm.z_in(f), pm.lumped(f)
-    zc = zin - zl
+    zin, zl, zc = pm.z_in(f), pm.lumped(f), pm.board(f)
     l_max = zt / w
     text = (f"Above 50 MHz inductance sets |Z|: the {eng(zt, 'Ω')} target allows ≤ {eng(l_max, 'H')} in total at "
             f"{eng(f, 'Hz')}. In the plane model |Z_in| at {port} is {eng(abs(zin), 'Ω')} ({_inductive(zin, w)}).")
@@ -860,9 +914,13 @@ def _hf_fix_plane(r: PdnResult, spec: RailSpec, f: float, pm: _Plane2d) -> str:
         text += (f" No decoupling capacitors are modelled: the VRM and plane capacitance give {eng(abs(zl), 'Ω')} "
                  f"({_inductive(zl, w)}). Add small ceramic capacitors close to {port} with low mounting "
                  "inductance (via-in-pad, short wide vias).")
-    text += (f" The board between the capacitors and {port}, in series: {eng(abs(zc), 'Ω')} ({_inductive(zc, w)}): "
-             f"each capacitor's pads and vias and the plane spreading to {port}'s vias (the plane model's port "
-             "matrix).")
+    if zc is not None:
+        text += (f" The board alone between the capacitors and {port} (Z_in with every element shorted): "
+                 f"{eng(abs(zc), 'Ω')} ({_inductive(zc, w)}): each capacitor's pads and vias and the plane spreading "
+                 f"to {port}'s vias (the plane model's port matrix).")
+    else:
+        text += (f" The board alone between the capacitors and {port} (each capacitor's pads and vias, the plane "
+                 f"spreading) is not computed: {pm.no_board(f)}.")
     if r.effectiveness:
         lo = min(r.effectiveness, key=lambda e: e["l_eff_h"])
         hi = max(r.effectiveness, key=lambda e: e["l_eff_h"])
@@ -870,13 +928,14 @@ def _hf_fix_plane(r: PdnResult, spec: RailSpec, f: float, pm: _Plane2d) -> str:
                  f"{lo['dist_mm']:.0f} mm away) to {eng(hi['l_eff_h'], 'H')} ({hi['ref']}, {hi['dist_mm']:.0f} mm).")
     text += (f" Lower it: place the capacitors closer to {port}, use via-in-pad and shorter, wider capacitor vias; "
              f"{_spreading_levers(port)}.")
-    over_l, over_c = zl.imag / w > l_max, zc.imag / w > l_max
+    over_l, over_c = zl.imag / w > l_max, zc is not None and zc.imag / w > l_max
     if over_l and over_c:
         text += f" Both parts are inductive and each alone is over {eng(l_max, 'H')}, so both must come down."
     elif over_l or over_c:
         part, other = ("The bodies' part", zc) if over_l else ("The board's part", zl)
-        text += f" {part} alone is over {eng(l_max, 'H')}" + (", so it must come down." if other.imag >= 0 else ".")
-    elif zl.imag > 0 and zc.imag > 0 and zin.imag / w > l_max:
+        text += (f" {part} alone is over {eng(l_max, 'H')}"
+                 + (", so it must come down." if other is not None and other.imag >= 0 else "."))
+    elif zl.imag > 0 and zc is not None and zc.imag > 0 and zin.imag / w > l_max:
         text += (f" Neither part alone is over {eng(l_max, 'H')}, but together they are "
                  f"({eng(zin.imag / w, 'H')}): lower either or both.")
     return text
@@ -1061,10 +1120,15 @@ def pdn_findings(spec: RailSpec, r: PdnResult) -> list[Finding]:
         since = f" (over it from {eng(top.lo, 'Hz')} up)" if eng(top.lo, "Hz") != eng(f, "Hz") else ""
         if pm is not None:
             zl, zc = pm.lumped(f), pm.board(f)
-            split = (f"In the plane model the elements (VRM, capacitor bodies, plane capacitance) contribute "
-                     f"{eng(abs(zl), 'Ω')} and the board between the capacitors and {_port(spec)} (their pads and "
-                     f"vias, the plane spreading), in series with it, {eng(abs(zc), 'Ω')} "
-                     f"({eng(abs(zc) / (2 * math.pi * f), 'H')}).")
+            split = (f"In the plane model the elements alone (VRM, capacitor bodies and plane capacitance in parallel, "
+                     f"as on an ideal board) give {eng(abs(zl), 'Ω')}")
+            if zc is not None:
+                split += (f", and the board alone between the capacitors and {_port(spec)} (their pads and vias, the "
+                          f"plane spreading: Z_in with every element shorted) {eng(abs(zc), 'Ω')} "
+                          f"({_inductive(zc, 2 * math.pi * f)}); they are two limits of Z_in, not terms in series.")
+            else:
+                split += (f"; the board alone between the capacitors and {_port(spec)} is not computed: "
+                          f"{pm.no_board(f)}.")
         elif r.plane is not None:
             zc, zl = _cavity_abs(r, f), abs(_lumped(r, f))
             split = (f"The lumped network (VRM, capacitors, plane capacitance) contributes {eng(zl, 'Ω')} and "

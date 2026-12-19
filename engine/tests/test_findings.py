@@ -848,6 +848,72 @@ def test_2d_hf_fix_names_the_board_part_and_the_loops(strip):
     hi = max(e["l_eff_h"] for e in r.effectiveness)
     assert eng(lo, "H") in fm.fix and eng(hi, "H") in fm.fix and "via-in-pad" in fm.fix and "via pairs" in fm.fix
     assert "ESL including mounting" not in fm.fix and "body ESL" in fm.fix
+    from emsolver.pdn.plane import run as pr
+
+    zs = _board_alone(pr.curve_for(r, "U1"), r, 1e8)
+    assert (f"The board alone between the capacitors and U1 (Z_in with every element shorted): {eng(abs(zs), 'Ω')} "
+            f"(≈ {eng(zs.imag / w, 'H')})") in fm.fix
+    assert "in series" not in fm.fix
+
+
+def _board_alone(curve, r, f):
+    """The board alone between the elements and the load at f: Z_in with every element shorted (a near-zero impedance
+    in place of each finite one), through network.z_in on the run's cached Z_board (independently of findings.py)."""
+    from emsolver.pdn.plane.network import z_elements, z_in
+
+    fa = np.array([float(f)])
+    z_el = z_elements(fa, curve.ports, r.decaps, r.vrm)
+    return complex(z_in(curve.zb(fa, 1.0), np.where(np.isfinite(z_el), 1e-12 + 0j, z_el), curve.load)[0])
+
+
+def test_2d_board_alone_is_z_in_with_the_elements_shorted(strip):
+    """The spreading lever and the PDN-FMAX split give the board alone, Z_in with every element shorted, not Z_in less
+    the elements in parallel (about |Z_in| itself at an anti-resonance)."""
+    from emsolver.pdn.plane import run as pr
+
+    curve = pr.curve_for(strip, "U1")
+    fs = pdn_findings(STRIP_SPEC, strip)
+    # M1, the 4.30 MHz anti-resonance at 1.02 ohm: the board alone gives about a quarter of the target: no lever on it
+    m1 = strip.markers["M1"][0]
+    t = next(x for x in fs if x.rule == "PDN-TARGET" and x.f_hz == m1)
+    assert abs(_board_alone(curve, strip, m1)) < 0.5 * strip.z_target < strip.markers["M1"][1]
+    assert "reduce the board" not in t.fix and "alone (every capacitor" not in t.fix
+    # f_max: the board alone is over the target, so the lever names it, with its value; the split gives the same value
+    fm = next(x for x in fs if x.rule == "PDN-FMAX")
+    zs, w = _board_alone(curve, strip, strip.f_max), 2 * math.pi * strip.f_max
+    assert abs(zs) >= strip.z_target
+    assert (f"reduce the board between the capacitors and U1 (their pads and vias, the plane spreading), which alone "
+            f"(every capacitor and the VRM shorted) gives {eng(abs(zs), 'Ω')} at 50.0 MHz (at or over the target)"
+            ) in fm.fix
+    assert (f"the board alone between the capacitors and U1 (their pads and vias, the plane spreading: Z_in with every "
+            f"element shorted) {eng(abs(zs), 'Ω')} (≈ {eng(zs.imag / w, 'H')}); they are two limits of Z_in, not terms "
+            f"in series.") in fm.why
+    assert "in series with it" not in fm.why
+
+
+def test_2d_board_alone_on_the_reviewed_case():
+    """The case of the review (d 0.1 mm, 80 mOhm, 50 MHz): at M1 (7.39 MHz) Z_in less the elements gives 256 mOhm,
+    the board alone 8.9 mOhm; at 50 MHz 63.8 against 57.1 mOhm."""
+    from emsolver.pdn.plane import run as pr
+
+    r = _strip(ADD_TARGET, f_max=ADD_FMAX, d=ADD_D)
+    curve = pr.curve_for(r, "U1")
+    fs = pdn_findings(STRIP_SPEC, r)
+    m1 = r.markers["M1"][0]
+    t = next(x for x in fs if x.rule == "PDN-TARGET" and x.f_hz == m1)
+    assert abs(_board_alone(curve, r, m1)) < 0.2 * r.z_target and "reduce the board" not in t.fix
+    fm = next(x for x in fs if x.rule == "PDN-FMAX")
+    zs, w = _board_alone(curve, r, r.f_max), 2 * math.pi * r.f_max
+    assert f"Z_in with every element shorted) {eng(abs(zs), 'Ω')} (≈ {eng(zs.imag / w, 'H')})" in fm.why
+    # not Z_in less the elements in parallel (with the plane capacitance), which the split gave before
+    from emsolver.constants import EPS0
+    from emsolver.pdn.plane.network import z_elements
+
+    fa = np.array([r.f_max])
+    z_el = z_elements(fa, curve.ports, r.decaps, r.vrm)[0]
+    c_plane = sum(EPS0 * c["eps_r"] * c["area"] / c["d"] for c in r.cavities)
+    rest = curve(fa, 1.0, 1.0, 1.0)[0] - 1 / (np.sum(1 / z_el[np.isfinite(z_el)]) + 1j * w * c_plane)
+    assert eng(abs(rest), "Ω") != eng(abs(zs), "Ω") and eng(abs(rest), "Ω") not in fm.why
 
 
 def test_2d_findings_without_the_cache(strip, monkeypatch):
@@ -861,6 +927,55 @@ def test_2d_findings_without_the_cache(strip, monkeypatch):
     counted = [x for x in fs if x.rule in ("PDN-TARGET", "PDN-FMAX") and 1e6 <= x.f_hz <= 50e6]
     assert counted and all(not re.search(r"Add \d+ more", x.fix) and "not computed" in x.fix for x in counted)
     assert [x.parts for x in fs if x.rule == "DECAP-FAR"]  # from the result's effectiveness rows alone
+    # the board alone needs Z_board: not computed, and said so (no number, no lever on it)
+    fm = next(x for x in fs if x.rule == "PDN-FMAX")
+    assert ("the board alone between the capacitors and U1 is not computed: the plane model's port matrix of this run "
+            "is no longer cached") in fm.why
+    assert all("reduce the board" not in x.fix for x in counted)
+
+
+def test_2d_findings_after_a_direct_solve_sign_off_run_no_plane_solve(monkeypatch):
+    """A run whose sign-off mesh is swept with direct solves (field model None: here its modal model is not passive):
+    the findings use only the Z_board values the run evaluated, never a direct solve, and their count is on the
+    sweep's frequencies (and says so)."""
+    from collections import OrderedDict
+    from types import SimpleNamespace
+
+    from emsolver.pdn.plane import run as pr
+
+    monkeypatch.setattr(pr, "_CACHE", OrderedDict())  # an entry of its own (the other tests' entries kept)
+    with monkeypatch.context() as m:
+        m.setattr(pr, "build_modal", lambda *a, **k: SimpleNamespace(ok=False, notes=["not passive (test)"]))
+        r = pr.run_pdn_plane(_strip_board(d=ADD_D), STRIP_SPEC, STRIP_DECAPS, STRIP_VRM, ADD_TARGET, ADD_FMAX,
+                             f=np.logspace(5, 9, 81))
+    assert r.model == "2d" and r.quality.modes == 0
+    curve = pr.curve_for(r, "U1")
+    assert curve is not None and curve.grid_only
+    between = np.sqrt(r.f[10] * r.f[11])  # not a frequency the run evaluated
+    with pytest.raises(LookupError):
+        curve.zb(np.array([between]), 1.0)
+
+    def no(*a, **k):
+        raise AssertionError("a plane solve in the findings")
+
+    monkeypatch.setattr(pr, "z_vias_direct", no)
+    monkeypatch.setattr(pr._Field, "z_vias", no)
+    fs = pdn_findings(STRIP_SPEC, r)  # no plane solve, never raises
+    rules = [x.rule for x in fs]
+    assert "PDN-TARGET" in rules and "PDN-FMAX" in rules and "DECAP-FAR" in rules
+    group, best = STRIP_DECAPS[0], ADD_BEST
+    fm = next(x for x in fs if x.rule == "PDN-FMAX")
+    mk = re.search(rf"Add (\d+) more of {group.name} \([^)]*\) next to {best}, .*? This count is checked at the "
+                   rf"sweep's frequencies only: this run's plane model was swept with direct solves, and the findings "
+                   rf"run no plane solve between them\.", fm.fix)
+    assert mk, fm.fix
+    k = int(mk.group(1))
+    band = np.append(r.f[r.f <= r.f_max], r.f_max)
+    p_best = next(i for i, p in enumerate(curve.ports) if p.ref == best)
+    assert np.all(_z_at_port(curve, r, band, p_best, k) <= r.z_target)  # on the run's own Z_board values
+    assert np.any(_z_at_port(curve, r, band, p_best, k - 1) > r.z_target)
+    zs = _board_alone(curve, r, r.f_max)  # f_max: evaluated by the run (M2)
+    assert f"Z_in with every element shorted) {eng(abs(zs), 'Ω')}" in fm.why
 
 
 def test_curve_for_refuses_another_model(strip):

@@ -59,7 +59,8 @@ the corners) reuses it (R12.7): no mesh and no modal model is built again, and Z
 frequencies not seen before (the moved peaks), the elements attached to the kept values. z_board_key is the entry's
 key. The plane maps (planemap.py) take the entry through plane_entry (built as here when there is none) and the mesh
 the last run signed off on through signoff_mesh. The findings take a finished run's curve through curve_for: its
-entry by z_board_key, never built again (None once evicted).
+entry by z_board_key, never built again (None once evicted); on a mesh swept with direct solves only at the
+frequencies the run evaluated (grid_only: no plane solve).
 
 Mounting. With the plane model the mounting is each port's branch network, always computed from geometry (spec §4.3;
 the switch computed_mount_l is the legacy model's: set off by the user, RailSpec.computed_mount_l False, the run says so
@@ -542,12 +543,14 @@ class _Curve:
     Z_in at the load. Z_board is the mesh's (_Field.zb_memo) where it was evaluated before, by this run or an earlier
     one on other elements (they never change it, R12.7), else evaluated and kept; the last frequency array's is also
     held for the corners of one call. Nominal calls record the Z_board self term at the load (M3) and Z_in at the
-    other loads per frequency."""
+    other loads per frequency. A grid_only curve (curve_for on a mesh swept with direct solves) evaluates nothing: it
+    has Z_board only where the memo holds it (at_hand), and asking it for any other value raises LookupError."""
 
     def __init__(self, fld: _Field, plane: _Plane, decaps: list[Decap], vrm: Vrm, load_ref: str,
-                 scales: tuple[float, ...] = GUARD_EPS):
+                 scales: tuple[float, ...] = GUARD_EPS, grid_only: bool = False):
         self.fld, self.plane, self.decaps, self.vrm = fld, plane, decaps, vrm
         self.scales = scales  # the εr scales the sweep asks for: a new frequency array's are evaluated together
+        self.grid_only = grid_only
         self.kept, _ = _kept(fld, plane)
         self.ports = [plane.ports[i] for i in self.kept]
         self.cols = port_columns(fld.sys)
@@ -564,6 +567,14 @@ class _Curve:
         """Z_board (F, P, P) at the kept ports at f and eps (class docstring)."""
         return self.zb_at(f, (eps,))[eps]
 
+    def at_hand(self, f: np.ndarray, eps: float = 1.0) -> np.ndarray:
+        """(F,) bool: where the curve gives Z_board at eps: everywhere (evaluated where not kept) unless grid_only, else
+        where the memo holds it."""
+        f = np.asarray(f, dtype=np.float64)
+        if not self.grid_only:
+            return np.ones(f.shape, dtype=bool)
+        return np.array([(float(eps), float(x)) in self.fld.zb_memo for x in f], dtype=bool)
+
     def zb_at(self, f: np.ndarray, scales: tuple[float, ...]) -> dict[float, np.ndarray]:
         """Z_board (F, P, P) at f for each εr scale. The (scale, frequency) pairs not kept yet are evaluated side by
         side: split evenly over CHUNKS_PER_WORKER x workers() chunks (threads.pmap), a chunk evaluating its run of
@@ -572,6 +583,9 @@ class _Curve:
         memo = self.fld.zb_memo
         got = {e: [memo.get((float(e), float(x))) for x in f] for e in scales}
         todo = [(e, i) for e, g in got.items() for i, z in enumerate(g) if z is None]
+        if todo and self.grid_only:
+            raise LookupError(f"no Z_board at {len(todo)} (scale, frequency) pairs: this curve evaluates none (its "
+                              "mesh is swept with direct solves)")
         if todo:
             m = self.fld.model
             par = m is None or m.red_k.shape[1] + m.red_m.shape[0] >= PARALLEL_MIN_N
@@ -883,9 +897,12 @@ CURVE_RTOL = 1e-9  # curve_for: the cached curve must give the result's own Z_in
 def curve_for(result: PdnResult, port_ref: str) -> _Curve | None:
     """The sign-off curve of a finished plane-model run, from its cache entry (result.z_board_key): Z_board at the kept
     ports at any frequency (_Curve.zb, the field model at new frequencies: no plane solve), with the result's
-    elements (result.decaps, result.vrm) and load (port_ref, its sign-off port). None when the result is not the plane
-    model's, when the entry is no longer cached, or when the entry's mesh no longer gives the result's own Z_in at
-    f_max (else the sweep's top) and M1 (to CURVE_RTOL: another run on the entry has since changed its field model).
+    elements (result.decaps, result.vrm) and load (port_ref, its sign-off port). On a mesh swept with direct solves
+    (its field model None: the guard's last remedy, or a modal model that is not passive) a new frequency would be a
+    plane solve, so the curve is grid_only: Z_board only at the frequencies the run evaluated (_Curve.at_hand). None
+    when the result is not the plane model's, when the entry is no longer cached, or when the entry's mesh no longer
+    gives the result's own Z_in at f_max (else the sweep's top) and M1 (to CURVE_RTOL: another run on the entry has
+    since changed its field model; on a grid_only curve those of them it holds, none held: None).
 
     The curve works on a copy of the sign-off mesh's record (its Z_board memo copied, taken under the entry's lock):
     a later run's remedy cannot change what it evaluates, and what it evaluates is not kept in the cache."""
@@ -902,7 +919,7 @@ def curve_for(result: PdnResult, port_ref: str) -> _Curve | None:
         if fld is None or not _has_port(fld, plane, port_ref):
             return None
         fld = replace(fld, zb_memo=dict(fld.zb_memo))
-    curve = _Curve(fld, plane, result.decaps, result.vrm, port_ref, (1.0,))
+    curve = _Curve(fld, plane, result.decaps, result.vrm, port_ref, (1.0,), grid_only=fld.model is None)
     if not len(result.f) or len(result.z_complex) != len(result.f):
         return None
     top = np.flatnonzero(result.f == result.f_max)
@@ -911,6 +928,9 @@ def curve_for(result: PdnResult, port_ref: str) -> _Curve | None:
     if m1 is not None:
         idx += np.flatnonzero(result.f == m1[0]).tolist()
     idx = np.unique(idx)
+    idx = idx[curve.at_hand(result.f[idx])]
+    if not len(idx):
+        return None
     at, want = result.f[idx], result.z_complex[idx]
     with capped():
         got = curve(at, 1.0, 1.0, 1.0)
