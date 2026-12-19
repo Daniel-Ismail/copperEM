@@ -462,11 +462,17 @@ def _neck(part: Polygon) -> float:
     return 2 * area / perimeter
 
 
+def h_floor(ports: list[Port], stitches: list[Stitch]) -> float:
+    """The smallest cell size (m) auto_h gives: 5 x the largest radius up to H_FLOOR_R_MAX among the via nodes of
+    `ports` and `stitches` (every near-field self correction >= 0, spec §5.2), and at least H_MIN."""
+    nodes = [n for p in ports for n in p.nodes] + [n for s in stitches for n in s.nodes]
+    return max(H_MIN, H_FLOOR_RADII * max((n.r for n in nodes if n.r <= H_FLOOR_R_MAX), default=0.0))
+
+
 def auto_h(cavities: list[Cavity], ports: list[Port], stitches: list[Stitch], f_top: float) -> float:
     """Cell size (m) for `cavities` up to f_top (Hz): min(lambda / 20 in the highest-eps_r dielectric, narrowest
     neck / 3 over the parts of the cavities (as build_system makes them) of at least NECK_MIN_AREA that build_system
-    would mesh, H_MAX), floored at 5 x the largest radius up to H_FLOOR_R_MAX among the via nodes of `ports` and
-    `stitches` and at H_MIN (spec §5.2; module docstring)."""
+    would mesh, H_MAX), floored at h_floor (spec §5.2; module docstring)."""
     nodes = [n for p in ports for n in p.nodes] + [n for s in stitches for n in s.nodes]
     xy: dict[int, list[tuple[float, float]]] = {c.index: [] for c in cavities}
     for n in nodes:
@@ -475,7 +481,7 @@ def auto_h(cavities: list[Cavity], ports: list[Port], stitches: list[Stitch], f_
     anchor = (min(p.bounds[0] for p in polys), min(p.bounds[1] for p in polys))  # build_system's lattice
     lam = C0 / (f_top * math.sqrt(max(c.eps_r for c in cavities)))
     top = min(lam / CELLS_PER_WAVELENGTH, H_MAX)
-    floor = max(H_MIN, H_FLOOR_RADII * max((n.r for n in nodes if n.r <= H_FLOOR_R_MAX), default=0.0))
+    floor = h_floor(ports, stitches)
     necks = [(_neck(part), k, part) for k, poly in enumerate(polys) for part in poly.geoms
              if part.area >= NECK_MIN_AREA]
     for neck, k, part in sorted(necks, key=lambda e: e[0]):  # narrowest first

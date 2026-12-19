@@ -8,14 +8,16 @@ The run.
    first (Review Focus 3).
 2. Ports and stitches (find_ports: decaps in the order of the groups' refs, loads, the VRM), each port's branch
    network (port_branches), the cell size h = auto_h(cavities, ports, stitches, f_top) (f_top the sweep's top).
-3. Meshes. build_system at h and at h/2, each with its near-field correction computed once (near_correction; its
-   notes kept, its ΔL passed to every solve; overlapping barrels are a DcSetupError naming both vias). h/2 is skipped,
-   with an UNVALIDATED note naming h and the unknown count, when its unknowns would pass UNKNOWN_CAP (estimated as 4x
-   those at h first), when a port branch would go non-passive (spec §5.2: the port's branch inductance, its plate
-   segments and its columns' near-field correction at h/2, l_p + diag(plate_l) + ΔL_pp, not positive definite), when
-   the stitch runs' inductance diag(run_l) + Λ_rr is not positive definite (modal.py's passivity condition), or when
-   the modal model at h/2 is not passive. The sign-off mesh is h/2 when it runs (h then only gives the convergence
-   check), else h.
+3. Meshes: a convergence pair, both meshes at or above the via floor mesh.h_floor (5 x the largest attached via
+   radius: every near-field self correction >= 0, spec §5.2; R12.3): (h, h/2) when h/2 is at or above the floor, else
+   (h, floor) when the floor is at most CONV_RHO_MAX h, else (2h, h). build_system on each, with its near-field
+   correction computed once (near_correction; its notes kept, its ΔL passed to every solve; overlapping barrels are a
+   DcSetupError naming both vias). The pair's other mesh (not h) is skipped, with an UNVALIDATED note naming it and
+   its unknown count, when its unknowns would pass UNKNOWN_CAP (estimated from those at h first), when a port branch
+   would go non-passive (spec §5.2: the port's branch inductance, its plate segments and its columns' near-field
+   correction, l_p + diag(plate_l) + ΔL_pp, not positive definite), when the stitch runs' inductance diag(run_l) +
+   Λ_rr is not positive definite (modal.py's passivity condition), or when its modal model is not passive. The
+   sign-off mesh is the pair's finer one (the coarser only gives the convergence check); h alone when skipped.
 4. The field model per mesh: modal.build_modal (tol MODAL_TOL); not passive (ModalModel.ok False): direct solves at
    every frequency (direct.z_vias_direct).
 5. Sweep. Z_board (network.z_board, kept ports) at each εr scale of the corners, the elements attached per ESL and
@@ -27,12 +29,17 @@ The run.
    the sweep, f_max and every refined peak of the nominal |Z_in|, each at the εr scales 0.95, 1 and 1.05: the worst
    relative difference must stay within GUARD_TOL. Over it: the model is rebuilt at MODAL_TOL / 10 and the sweep and
    the guard run again; over it again: direct solves at every frequency (a CAUTION note). The direct solves are kept
-   with the mesh, so an element-only re-run solves only at check frequencies it has not seen. The h mesh of the
-   convergence check follows the sign-off mesh's remedy (the same tol, or direct solves).
-7. Convergence (spec §5.6): |Z_in| (nominal) at h on the sign-off curve's frequencies up to f_max, its peaks refined:
-   delta = the largest relative difference of |Z_in|, peak_shift = the largest relative distance from a peak of
-   either curve (up to f_max) to the nearest of the other's (inf when only one has peaks). Converged when delta <=
-   CONV_DZ and peak_shift <= CONV_PEAK; otherwise, or when h/2 was skipped, not converged (UNVALIDATED note).
+   with the mesh, so an element-only re-run solves only at check frequencies it has not seen. The first pair's
+   coarser mesh follows the sign-off mesh's remedy (the same tol, or direct solves).
+7. Convergence (spec §5.6, R12.3): |Z_in| (nominal) on the coarser mesh on the sign-off curve's frequencies up to
+   f_max, its peaks refined: delta = the largest relative difference of |Z_in|, peak_shift = the largest relative
+   distance from a peak of either curve (up to f_max) to the nearest of the other's (inf when only one has peaks).
+   With rho = h_fine / h_coarse, converged when the finer result's estimated error (Richardson, second order: change
+   x rho^2 / (1 - rho^2)) is within 1 % for delta and 1/3 % for peak_shift (_limits: CONV_DZ and CONV_PEAK at rho =
+   1/2). Not converged: one more refinement (spec §5.6, R12.2), the sign-off mesh refined as in step 3 (h/2 or the
+   floor; none when below the floor), checked as there, built once per cache entry; the sweep, the guard and the check
+   run again on (sign-off mesh, refined mesh), the refined one signing off. Still not converged, or no pair:
+   UNVALIDATED note. PlaneQuality records the pair compared and rho.
 8. Markers. M1 the worst point of the first band over Z_target up to f_max; M2 at f_max; M3 the first local maximum
    of the nominal |Z_board| self term at the sign-off port above M3_F_MIN, refined to PEAK_RTOL, with |Z_in| there
    (None when there is none in the sweep). Effectiveness (network.effectiveness) at the cursor (M1, else f_max), with
@@ -96,7 +103,7 @@ from ..run import (
 from .branch import Branches, port_branches
 from .cavities import Cavity, find_cavities
 from .direct import z_vias_direct
-from .mesh import PlaneSystem, auto_h, build_system
+from .mesh import PlaneSystem, auto_h, build_system, h_floor
 from .modal import ModalModel, _positive_definite, build_modal
 from .nearfield import near_correction
 from .network import (
@@ -112,13 +119,14 @@ from .ports import Port, Stitch, _roles, find_ports
 from .threads import capped
 from .validated import plane_model_validated
 
-UNKNOWN_CAP = 2_000_000  # h/2 is skipped above this many unknowns
+UNKNOWN_CAP = 2_000_000  # a mesh of the convergence check is skipped above this many unknowns
 MODAL_TOL = 1e-3  # build_modal's mode cut; a guard miss rebuilds once at MODAL_TOL / 10
 GUARD_TOL = 5e-3  # spec §5.4
 GUARD_EPS = (0.95, 1.0, 1.05)  # the εr scales the guard checks (spec §5.4: the εr corners)
 F_GUARD = (1e5, 1e6, 1e7, 1e8, 1e9)  # Hz: fixed check frequencies (those within the sweep), with f_max and the peaks
-CONV_DZ = 0.03  # spec §5.6: max relative change of |Z_in| from h to h/2 up to f_max
+CONV_DZ = 0.03  # spec §5.6: max relative change of |Z_in| from h to h/2 up to f_max (other ratios: _limits)
 CONV_PEAK = 0.01  # spec §5.6: max relative shift of a peak of |Z_in| up to f_max
+CONV_RHO_MAX = 0.75  # R12.3: the via floor is a pair's finer mesh only up to this ratio to the coarser
 M3_F_MIN = 1e6  # Hz: M3 is the first plane resonance above this
 PROXIMITY_MIN = 4.0  # R11.4: same-cavity via pairs closer than this x sqrt(r_p r_q) are outside the validated range
 NAMES_MAX = 5  # a note lists at most this many vias or pairs
@@ -127,15 +135,16 @@ CACHE_SIZE = 4
 
 @dataclass
 class PlaneQuality:
-    h: float  # m: the mesh the convergence check compares against (the sign-off mesh when h/2 is skipped)
-    h2: float | None  # m: h/2 when it ran (the sign-off mesh), else None
-    delta: float | None  # max relative change of |Z_in| from h to h/2 up to f_max
+    h: float  # m: the coarser mesh of the convergence pair compared (the sign-off mesh when no pair ran)
+    h2: float | None  # m: the pair's finer mesh, the sign-off mesh, when a pair ran, else None
+    delta: float | None  # max relative change of |Z_in| from h to h2 up to f_max
     peak_shift: float | None  # max relative shift of a peak of |Z_in| up to f_max
     converged: bool
     modes: int  # modes of the sign-off mesh's modal model (0: swept with direct solves)
     guard_err: float  # worst relative modal-vs-direct difference at the check frequencies (0: direct solves)
     solve_s: float  # wall time of the run, s
     unknowns: int  # unknowns of the sign-off mesh
+    rho: float | None = None  # h2 / h when a pair ran (R12.3: the limits on delta and peak_shift follow it)
 
 
 @dataclass
@@ -147,11 +156,17 @@ class _Field:
     near_notes: list[Note]  # its notes
     model: ModalModel | None = None
     tol: float = MODAL_TOL
+    model_notes: list[Note] = field(default_factory=list)  # build_modal's notes on this mesh
     direct_z: dict[tuple[float, float], np.ndarray] = field(default_factory=dict)  # (f, eps) -> direct solve
 
     @property
     def unknowns(self) -> int:
         return len(self.sys.c_geom)
+
+    @property
+    def notes(self) -> list[Note]:
+        """Its mesh, near-field, close-pair and modal notes (the sign-off mesh's go into the result)."""
+        return [*self.sys.notes, *self.near_notes, *_proximity_notes(self.sys), *self.model_notes]
 
     def direct(self, f: float, eps: float) -> np.ndarray:
         """z_vias_direct at f and eps, kept for the next guard."""
@@ -181,13 +196,18 @@ class _Plane:
 
     key: str
     cavities: list[Cavity]
-    notes: list[Note]  # geometry, mesh, near-field and modal notes, skipped h/2
+    notes: list[Note]  # geometry and port notes, the skipped pair's (each mesh keeps its own: _Field.notes)
     ports: list[Port] = field(default_factory=list)
     stitches: list[Stitch] = field(default_factory=list)
     branches: list[Branches | None] = field(default_factory=list)
-    fine: _Field | None = None  # the sign-off mesh
-    coarse: _Field | None = None  # h, when h/2 runs (the convergence check)
-    h: float = 0.0
+    fine: _Field | None = None  # the first pair's finer mesh (its sign-off), or the only mesh when it is skipped
+    coarse: _Field | None = None  # the first pair's coarser mesh, None when skipped
+    h: float = 0.0  # auto_h
+    floor: float = 0.0  # mesh.h_floor: no mesh of the run is finer
+    finer: _Field | None = None  # one more refinement of fine (spec §5.6, R12.2), built when first needed
+    finer_note: Note | None = None  # why there is none, once tried
+    finer_tried: bool = False
+    net: str = ""
     legacy: tuple[CavityPlane | None, tuple[str, str] | None] = (None, None)  # the legacy model's rectangle, layers
     lock: threading.Lock = field(default_factory=threading.Lock)  # one run at a time (the guard's remedy changes it)
 
@@ -238,13 +258,12 @@ def run_pdn_plane(board: Board, spec: RailSpec, decaps: list[Decap], vrm: Vrm, z
         if not any(plane.ports[i].ref == spec.port_ref for i in kept):
             why = Note(f"{spec.port_ref}, the sign-off port, is not in the plane model (see the notes before): "
                        "legacy lumped model used", UNVALIDATED)
-            return _legacy(board, spec, decaps, vrm, z_target, f_max, f, [*plane.notes, *zb_notes, why], mounts,
-                           mount_warnings)
+            return _legacy(board, spec, decaps, vrm, z_target, f_max, f, [*plane.notes, *plane.fine.notes, *zb_notes,
+                                                                         why], mounts, mount_warnings)
         lo, hi = grid.min(), grid.max()
         grid = np.unique(np.concatenate([grid, [x for x in (F_LEFF, f_max) if lo <= x <= hi]]))  # C12.6
         with plane.lock:
-            return _run(board, spec, decaps, vrm, z_target, f_max, grid, plane, kept, zb_notes, validated, report,
-                        t0)
+            return _run(board, spec, decaps, vrm, z_target, f_max, grid, plane, validated, report, t0)
 
 
 def _legacy(board, spec, decaps, vrm, z_target, f_max, f, notes, mounts, mount_warnings) -> PdnResult:
@@ -282,28 +301,46 @@ def _build(board: Board, spec: RailSpec, decap_refs: list[str], f_top: float, ke
     branches = [port_branches(board, p, net, ref_net, cavities) for p in ports]
     notes += [b.note for b in branches if b is not None and b.note is not None]
     h = auto_h(cavities, ports, stitches, f_top)
+    floor = h_floor(ports, stitches)
+    hb = _finer_h(h, floor)
     report({"phase": "mesh", "step": 0, "steps": 2})
-    coarse = _mesh(cavities, ports, stitches, h, net)
+    base = _mesh(cavities, ports, stitches, h, net)
     report({"phase": "mesh", "step": 1, "steps": 2})
-    fine, skip = _half(cavities, ports, stitches, branches, h, coarse.unknowns, net)
+    other, skip = _pair_mesh(cavities, ports, stitches, branches, 2 * h if hb is None else hb, base, net)
     report({"phase": "mesh", "step": 2, "steps": 2})
-    meshes = [fine, coarse] if fine is not None else [coarse]
-    model_notes: list[Note] = []
+    meshes = [base] if other is None else [base, other]
     for k, fld in enumerate(meshes):
         report({"phase": "modes", "step": k, "steps": len(meshes)})
-        fld.model, got = _model(fld, f_top, MODAL_TOL)
-        if fld is fine and fld.model is None:  # not passive at h/2: skipped, h signs off
-            skip = Note(f"plane model: the convergence check at h/2 = {h / 2 * 1e3:.3g} mm ({fld.unknowns} unknowns) "
-                        f"is skipped: its modal model is not passive ({'; '.join(got)}): not converged", UNVALIDATED)
-            fine = None
-        elif fld is (fine or coarse):
-            model_notes = got
+        _model(fld, f_top, MODAL_TOL)
+        if fld is other and fld.model is None:  # not passive: skipped, h signs off
+            skip = _skipped(fld, f"its modal model is not passive ({'; '.join(fld.model_notes)})")
+            other = None
     report({"phase": "modes", "step": len(meshes), "steps": len(meshes)})
-    sign = fine or coarse
-    notes += [*sign.sys.notes, *sign.near_notes, *_proximity_notes(sign.sys), *model_notes, *([skip] if skip else [])]
+    if other is None:
+        coarse, fine = None, base
+    else:
+        coarse, fine = (base, other) if hb is not None else (other, base)
     legacy, _, layers = find_plane_and_layers(board, net, ref_net, spec.port_ref)
-    return _Plane(key, cavities, list(dict.fromkeys(notes)), ports, stitches, branches, sign,
-                  coarse if fine is not None else None, h, (legacy, layers))
+    return _Plane(key, cavities, list(dict.fromkeys([*notes, *([skip] if skip else [])])), ports, stitches, branches,
+                  fine, coarse, h, floor, legacy=(legacy, layers), net=net)
+
+
+def _finer_h(h: float, floor: float) -> float | None:
+    """The finer mesh of a convergence pair over h, at or above the via floor (R12.3: every near-field self correction
+    >= 0): h / 2, else the floor when it is at most CONV_RHO_MAX h, else None (the pair is then (2 h, h))."""
+    if h / 2 >= floor * (1 - 1e-9):
+        return h / 2
+    if floor <= CONV_RHO_MAX * h * (1 + 1e-9):
+        return floor
+    return None
+
+
+def _limits(rho: float) -> tuple[float, float]:
+    """(delta, peak shift) limits of a pair at ratio rho = h_fine / h_coarse (R12.3): Richardson's estimate of the
+    finer result's error, change x rho^2 / (1 - rho^2) (second order), within 1 % for |Z_in| and 1/3 % for the peaks:
+    spec §5.6's CONV_DZ and CONV_PEAK at rho = 1/2, scaled by (1 - rho^2) / (3 rho^2)."""
+    k = (1 - rho * rho) / (3 * rho * rho)
+    return CONV_DZ * k, CONV_PEAK * k
 
 
 def _vrm_note(spec: RailSpec, decap_refs: list[str]) -> list[Note]:
@@ -324,27 +361,59 @@ def _mesh(cavities, ports, stitches, h: float, net: str) -> _Field:
     return _Field(sys, sp.csr_matrix(dl), list(notes))
 
 
-def _half(cavities, ports, stitches, branches, h: float, unknowns: int, net: str) -> tuple[_Field | None, Note | None]:
-    """The h/2 mesh, or (None, the UNVALIDATED note why it is skipped) (module docstring, step 3)."""
-    h2 = h / 2
+def _skipped(fld: _Field | float, why: str, n: int | None = None) -> Note:
+    h = fld if isinstance(fld, float) else fld.sys.h
+    n = fld.unknowns if n is None else n
+    return Note(f"plane model: the convergence mesh h = {h * 1e3:.3g} mm ({n} unknowns) is skipped: {why}: not "
+                "converged", UNVALIDATED)
 
-    def skipped(why: str, n: int) -> tuple[None, Note]:
-        return None, Note(f"plane model: the convergence check at h/2 = {h2 * 1e3:.3g} mm ({n} unknowns) is skipped: "
-                          f"{why}: not converged", UNVALIDATED)
 
-    if 4 * unknowns > UNKNOWN_CAP:
-        return skipped(f"over the cap of {UNKNOWN_CAP} unknowns (h = {h * 1e3:.3g} mm has {unknowns})", 4 * unknowns)
-    fld = _mesh(cavities, ports, stitches, h2, net)
+def _pair_mesh(cavities, ports, stitches, branches, h: float, ref: _Field, net: str) -> tuple[_Field | None,
+                                                                                            Note | None]:
+    """The mesh at h for a convergence pair with `ref`, or (None, the UNVALIDATED note why it is skipped): over
+    UNKNOWN_CAP (estimated from ref's unknowns first), a port branch non-passive with its near-field correction, or the
+    stitch runs' inductance not positive definite (module docstring, step 3)."""
+    est = round(ref.unknowns * (ref.sys.h / h) ** 2)
+    if est > UNKNOWN_CAP:
+        return None, _skipped(h, f"over the cap of {UNKNOWN_CAP} unknowns (h = {ref.sys.h * 1e3:.3g} mm has "
+                                 f"{ref.unknowns})", est)
+    fld = _mesh(cavities, ports, stitches, h, net)
     if fld.unknowns > UNKNOWN_CAP:
-        return skipped(f"over the cap of {UNKNOWN_CAP} unknowns", fld.unknowns)
+        return None, _skipped(fld, f"over the cap of {UNKNOWN_CAP} unknowns")
     bad = _non_passive_branches(fld, ports, branches)
     if bad:
-        return skipped(f"the near-field correction leaves the branch of {_names(bad)} non-passive", fld.unknowns)
+        return None, _skipped(fld, f"the near-field correction leaves the branch of {_names(bad)} non-passive")
     m = sp.diags(fld.sys.run_l) + fld.sys.run_cols.T @ fld.dl @ fld.sys.run_cols
     if not _positive_definite(sp.csc_matrix(m)):
-        return skipped("the near-field correction leaves the stitch runs' inductance not positive definite",
-                       fld.unknowns)
+        return None, _skipped(fld, "the near-field correction leaves the stitch runs' inductance not positive "
+                                   "definite")
     return fld, None
+
+
+def _finer(plane: _Plane, f_top: float, report) -> _Field | None:
+    """One more refinement of plane.fine (spec §5.6, R12.2), built once per cache entry: _finer_h of fine's h, checked
+    as _pair_mesh, with its modal model; None (plane.finer_note says why) when there is none."""
+    if not plane.finer_tried:
+        plane.finer_tried = True
+        hc = _finer_h(plane.fine.sys.h, plane.floor)
+        if hc is None:
+            plane.finer_note = Note(f"plane model: no finer mesh than h = {plane.fine.sys.h * 1e3:.3g} mm at or above "
+                                    f"the via floor of {plane.floor * 1e3:.3g} mm for one more convergence step",
+                                    UNVALIDATED)
+            return None
+        report({"phase": "mesh", "step": 0, "steps": 1})
+        fld, plane.finer_note = _pair_mesh(plane.cavities, plane.ports, plane.stitches, plane.branches, hc,
+                                           plane.fine, plane.net)
+        report({"phase": "mesh", "step": 1, "steps": 1})
+        if fld is not None:
+            report({"phase": "modes", "step": 0, "steps": 1})
+            _model(fld, f_top, MODAL_TOL)
+            report({"phase": "modes", "step": 1, "steps": 1})
+            if fld.model is None:
+                plane.finer_note = _skipped(fld, f"its modal model is not passive ({'; '.join(fld.model_notes)})")
+            else:
+                plane.finer = fld
+    return plane.finer
 
 
 def _non_passive_branches(fld: _Field, ports: list[Port], branches: list[Branches | None]) -> list[str]:
@@ -364,11 +433,10 @@ def _non_passive_branches(fld: _Field, ports: list[Port], branches: list[Branche
     return bad
 
 
-def _model(fld: _Field, f_top: float, tol: float) -> tuple[ModalModel | None, list[Note]]:
-    """build_modal on the mesh (its ΔL), or None (direct solves) where it is not passive; its notes."""
+def _model(fld: _Field, f_top: float, tol: float) -> None:
+    """build_modal on the mesh (its ΔL) into fld.model, None (direct solves) where it is not passive; its notes."""
     model = build_modal(fld.sys, f_top, tol, dl=fld.dl)
-    fld.tol = tol
-    return (model if model.ok else None), list(model.notes)
+    fld.tol, fld.model, fld.model_notes = tol, (model if model.ok else None), list(model.notes)
 
 
 def _proximity_notes(sys: PlaneSystem) -> list[Note]:
@@ -490,6 +558,50 @@ def _guard(curve: _Curve, f_check: np.ndarray) -> float:
     return worst
 
 
+def _signoff(fld: _Field, plane: _Plane, decaps, vrm, load_ref: str, grid: np.ndarray, f_max: float, report
+             ) -> tuple[_Curve, np.ndarray, np.ndarray, np.ndarray, float, list[Note]]:
+    """The sign-off sweep on one mesh with its guard and remedies (module docstring, steps 5 and 6): (curve, f, Z_in
+    nominal, corners, guard error, the remedy's note)."""
+    curve = _Curve(fld, plane, decaps, vrm, load_ref)
+    f, zc, corners = _sweep_curve(curve, grid, report)
+    err = _guard(curve, _check_frequencies(f, np.abs(zc), f_max))
+    if err > GUARD_TOL and fld.tol > MODAL_TOL / 10 * (1 + 1e-9):  # rebuild once at tol / 10 (spec §5.4)
+        report({"phase": "modes", "step": 0, "steps": 1})
+        _model(fld, float(grid.max()), MODAL_TOL / 10)
+        report({"phase": "modes", "step": 1, "steps": 1})
+        curve = _Curve(fld, plane, decaps, vrm, load_ref)
+        f, zc, corners = _sweep_curve(curve, grid, report)
+        err = _guard(curve, _check_frequencies(f, np.abs(zc), f_max))
+    if err <= GUARD_TOL:
+        return curve, f, zc, corners, err, []
+    note = Note(f"plane model: the modal sweep misses its direct-solve check ({err * 100:.2g} % against "
+                f"{GUARD_TOL * 100:g} %): swept with direct solves", CAUTION)
+    fld.model = None  # still over: direct solves at every frequency
+    curve = _Curve(fld, plane, decaps, vrm, load_ref)
+    f, zc, corners = _sweep_curve(curve, grid, report)
+    return curve, f, zc, corners, 0.0, [note]
+
+
+def _has_port(fld: _Field, plane: _Plane, ref: str) -> bool:
+    return any(plane.ports[i].ref == ref for i in _kept(fld, plane)[0])
+
+
+def _pair(coarse: _Field | None, sign: _Field, plane: _Plane, decaps, vrm, load_ref: str, f: np.ndarray,
+          z: np.ndarray, f_max: float, report) -> tuple[float | None, float | None, float | None, bool]:
+    """(delta, peak_shift, rho, converged) of the pair (coarse, sign) against the sign-off curve (f, z); all None and
+    False without a pair or when the sign-off port is not in the coarser mesh (module docstring, step 7)."""
+    if coarse is None:
+        return None, None, None, False
+    rho = sign.sys.h / coarse.sys.h
+    if not _has_port(coarse, plane, load_ref):
+        return None, None, rho, False
+    report({"phase": "converge", "step": 0, "steps": 1})
+    delta, shift = _convergence(coarse, plane, decaps, vrm, load_ref, f, z, f_max)
+    report({"phase": "converge", "step": 1, "steps": 1})
+    dz, pk = _limits(rho)
+    return delta, shift, rho, delta <= dz and shift <= pk
+
+
 def _element_decaps(board: Board, spec: RailSpec, decaps: list[Decap]) -> list[Decap]:
     """The decap groups as the plane model attaches them (spec §4.3, R12.6). The mounting is each port's branch network
     whatever the switch computed_mount_l says, so a group with parts on the board gets its body ESL (Decap.esl_body,
@@ -516,49 +628,47 @@ def _element_decaps(board: Board, spec: RailSpec, decaps: list[Decap]) -> list[D
     return out
 
 
-def _run(board, spec, given: list[Decap], vrm, z_target, f_max, grid, plane: _Plane, kept, zb_notes, validated,
-         report, t0) -> PdnResult:
+def _run(board, spec, given: list[Decap], vrm, z_target, f_max, grid, plane: _Plane, validated, report,
+         t0) -> PdnResult:
     decaps = _element_decaps(board, spec, given)
-    notes = [*plane.notes, *zb_notes, *element_notes([plane.ports[i] for i in kept], decaps)]
+    f_top = float(grid.max())
+    sign, coarse = plane.fine, plane.coarse
+    curve, f, zc, corners, err, remedy = _signoff(sign, plane, decaps, vrm, spec.port_ref, grid, f_max, report)
+    if coarse is not None and coarse.model is not None and (sign.model is None or coarse.tol > sign.tol):
+        if sign.model is None:  # the coarser mesh follows the sign-off mesh's remedy (module docstring, step 6)
+            coarse.model = None
+        else:
+            _model(coarse, f_top, sign.tol)
+    pair = _pair(coarse, sign, plane, decaps, vrm, spec.port_ref, f, np.abs(zc), f_max, report)
+    tail = ""
+    if coarse is not None and not pair[-1]:  # not converged: one more refinement (spec §5.6, R12.2)
+        finer = _finer(plane, f_top, report)
+        if finer is not None and _has_port(finer, plane, spec.port_ref):
+            coarse, sign = sign, finer
+            curve, f, zc, corners, err, remedy = _signoff(sign, plane, decaps, vrm, spec.port_ref, grid, f_max,
+                                                          report)
+            pair = _pair(coarse, sign, plane, decaps, vrm, spec.port_ref, f, np.abs(zc), f_max, report)
+        elif plane.finer_note is not None:
+            tail = f"; {plane.finer_note}"
+        else:
+            tail = f"; {spec.port_ref} is not in the finer mesh h = {finer.sys.h * 1e3:.3g} mm"
+    delta, shift, rho, converged = pair
+    kept, zb_notes = _kept(sign, plane)
+    notes = [*plane.notes, *sign.notes, *zb_notes, *element_notes([plane.ports[i] for i in kept], decaps), *remedy]
     if not spec.computed_mount_l and any(d.refs for d in decaps):
         notes.append(Note("plane model: the decaps' mounting is computed from the board (each port's branch network); "
                           "the switch computed_mount_l, off, applies to the legacy model only", INFO))
-    fine = plane.fine
-    curve = _Curve(fine, plane, decaps, vrm, spec.port_ref)
-    f, zc, corners = _sweep_curve(curve, grid, report)
-    err = _guard(curve, _check_frequencies(f, np.abs(zc), f_max))
-    if err > GUARD_TOL and fine.tol > MODAL_TOL / 10 * (1 + 1e-9):  # rebuild once at tol / 10 (spec §5.4)
-        report({"phase": "modes", "step": 0, "steps": 1})
-        fine.model, _ = _model(fine, float(grid.max()), MODAL_TOL / 10)
-        curve = _Curve(fine, plane, decaps, vrm, spec.port_ref)
-        f, zc, corners = _sweep_curve(curve, grid, report)
-        err = _guard(curve, _check_frequencies(f, np.abs(zc), f_max))
-    if err > GUARD_TOL:  # still over: direct solves at every frequency
-        notes.append(Note(f"plane model: the modal sweep misses its direct-solve check ({err * 100:.2g} % against "
-                          f"{GUARD_TOL * 100:g} %): swept with direct solves", CAUTION))
-        fine.model = None
-        curve = _Curve(fine, plane, decaps, vrm, spec.port_ref)
-        f, zc, corners = _sweep_curve(curve, grid, report)
-        err = 0.0
-    if plane.coarse is not None and plane.coarse.model is not None and (fine.model is None or
-                                                                        plane.coarse.tol > fine.tol):
-        plane.coarse.model = None if fine.model is None else _model(plane.coarse, float(grid.max()), fine.tol)[0]
+    if coarse is not None and delta is None:
+        notes.append(Note(f"plane model not converged: {spec.port_ref} is not in the model at h = "
+                          f"{coarse.sys.h * 1e3:.3g} mm, so the convergence check against h = {sign.sys.h * 1e3:.3g} "
+                          f"mm is not made{tail}", UNVALIDATED))
+    elif delta is not None and not converged:
+        dz, pk = _limits(rho)
+        notes.append(Note(f"plane model not converged: from h = {coarse.sys.h * 1e3:.3g} mm to {sign.sys.h * 1e3:.3g} "
+                          f"mm |Z_in| changes by up to {delta * 100:.2g} % up to f_max (limit {dz * 100:.2g} %) and "
+                          f"its peaks shift by {shift * 100:.2g} % (limit {pk * 100:.2g} %){tail}", UNVALIDATED))
     z = np.abs(zc)
     stack = np.vstack([z, corners])
-    delta = shift = None
-    if plane.coarse is not None:
-        report({"phase": "converge", "step": 0, "steps": 1})
-        if any(plane.ports[i].ref == spec.port_ref for i in _kept(plane.coarse, plane)[0]):
-            delta, shift = _convergence(plane.coarse, plane, decaps, vrm, spec.port_ref, f, z, f_max)
-        else:
-            notes.append(Note(f"plane model not converged: {spec.port_ref} is not in the model at h = "
-                              f"{plane.h * 1e3:.3g} mm, so the convergence check against h/2 is not made", UNVALIDATED))
-        report({"phase": "converge", "step": 1, "steps": 1})
-    converged = delta is not None and delta <= CONV_DZ and shift <= CONV_PEAK
-    if delta is not None and not converged:
-        notes.append(Note(f"plane model not converged: from h = {plane.h * 1e3:.3g} mm to h/2 |Z_in| changes by up "
-                          f"to {delta * 100:.2g} % up to f_max (limit {CONV_DZ * 100:g} %) and its peaks shift by "
-                          f"{shift * 100:.2g} % (limit {CONV_PEAK * 100:g} %)", UNVALIDATED))
     if not validated[0]:
         notes.append(Note(f"plane model not validated: {validated[1]}", UNVALIDATED))
     m1 = _first_violation(f, z, z_target, f_max)
@@ -576,9 +686,10 @@ def _run(board, spec, given: list[Decap], vrm, z_target, f_max, grid, plane: _Pl
     unconfirmed = [d.name for d in decaps if not d.confirmed]
     if vrm.source in ("default", "ai_extracted"):
         unconfirmed.append("VRM model")
-    model = fine.model
-    quality = PlaneQuality(plane.h, fine.sys.h if plane.coarse is not None else None, delta, shift, converged,
-                           0 if model is None else len(model.k2), err, time.perf_counter() - t0, fine.unknowns)
+    model = sign.model
+    quality = PlaneQuality(sign.sys.h if coarse is None else coarse.sys.h, None if coarse is None else sign.sys.h,
+                           delta, shift, converged, 0 if model is None else len(model.k2), err,
+                           time.perf_counter() - t0, sign.unknowns, rho)
     ports = [{"name": p.name, "kind": p.kind, "ref": p.ref, "xy_mm": [p.xy[0] * 1e3, p.xy[1] * 1e3],
               "layer": p.layer, "n_vias": sum((n.key, n.cavity) in curve.cols for n in p.nodes)} for p in curve.ports]
     return PdnResult(

@@ -113,9 +113,9 @@ def test_demo_runs_2d():  # model "2d", ports include C* and the load, quality f
     assert {"C10", "C11", "C30", "C31", "C32", "C33", "U1", "U3"} == set(refs)
     assert {p["kind"] for p in r.ports} == {"decap", "load", "vrm"}
     assert all(p["n_vias"] >= 1 and len(p["xy_mm"]) == 2 for p in r.ports)
-    q = r.quality
-    assert q.h == pytest.approx(1e-3) and q.h2 == pytest.approx(0.5e-3)
-    assert q.delta is not None and q.peak_shift is not None and q.modes > 0 and q.unknowns > 10_000
+    q = r.quality  # auto_h 1 mm; the via floor 0.875 mm (U3's 0.175 mm barrels) is over 0.75 h: the pair is (2h, h)
+    assert q.h == pytest.approx(2e-3) and q.h2 == pytest.approx(1e-3) and q.rho == pytest.approx(0.5)
+    assert q.delta is not None and q.peak_shift is not None and q.modes > 0 and q.unknowns > 3000
     assert 0 <= q.guard_err <= pr.GUARD_TOL and q.solve_s > 0
     assert r.validated == plane_model_validated()
     assert len(r.legacy_z) == len(r.f) == len(r.z) and np.all(r.z_lo <= r.z * (1 + 1e-12))
@@ -130,11 +130,9 @@ def test_demo_runs_2d():  # model "2d", ports include C* and the load, quality f
     assert all(set(d) == {"phase", "step", "steps"} for d in phases)
 
 
-@pytest.mark.xfail(strict=True, reason="not converged on the demo (|Z_in| 4 % at 100 kHz, peak 1.2 %): the VRM U3's "
-                   "pin field sits in a merged antipad of 5.1 mm^2, over mesh.ANTIPAD_MAX_AREA (4 mm^2), so it is not "
-                   "filled back and its six vias attach to the plate edge differently at h and h/2 (task-12-report)")
-def test_demo_converges():
-    assert _demo()[2].quality.converged
+def test_demo_converges():  # R12.2/R12.3: at (2 mm, 1 mm), both at or above the via floor
+    r = _demo()[2]
+    assert r.quality.converged and not any(w.startswith("plane model not converged") for w in r.warnings)
 
 
 def test_legacy_switch_bit_identical():  # plane_model="cavity" -> arrays equal to run_pdn on main (golden)
@@ -207,8 +205,10 @@ def _small():
 def test_small_board_converges_with_markers_and_loads():
     r = _small()
     q = r.quality
-    assert r.model == "2d" and q.converged and q.delta <= pr.CONV_DZ and q.peak_shift <= pr.CONV_PEAK
-    assert q.h2 == pytest.approx(q.h / 2) and q.unknowns == 2400 and 0 < q.guard_err <= pr.GUARD_TOL
+    dz, pk = pr._limits(q.rho)  # the 0.125 mm barrels' floor, 0.625 mm, is the finer mesh (R12.3)
+    assert r.model == "2d" and q.converged and q.delta <= dz and q.peak_shift <= pk
+    assert (q.h, q.h2, q.rho) == pytest.approx((1e-3, 0.625e-3, 0.625)) and q.unknowns == 1536
+    assert 0 < q.guard_err <= pr.GUARD_TOL
     assert [p["ref"] for p in r.ports] == ["C1", "C2", "U1", "U5"]
     assert np.isclose(r.f, 1e6, rtol=1e-12).any() and np.isclose(r.f, F_MAX, rtol=1e-12).any()  # C12.6
     m1 = r.markers["M1"]
@@ -302,15 +302,67 @@ def test_typed_total_esl_used_whole_whatever_the_switch(fresh):
         assert note.severity == CAUTION and "1200 pH" in note
 
 
-# ---- C12.7: h/2 skipped --------------------------------------------------------------------------------------------
+# ---- C12.7, R12.2, R12.3: the convergence pair ---------------------------------------------------------------------
 
-def test_half_h_skipped_over_the_unknown_cap(fresh):
-    fresh.setattr(pr, "UNKNOWN_CAP", 2000)  # 600 unknowns at h: 2400 expected at h/2
+def test_pair_meshes_stay_at_or_above_the_via_floor():
+    mm = 1e-3
+    assert pr._finer_h(1 * mm, 0.4 * mm) == pytest.approx(0.5 * mm)  # h / 2
+    assert pr._finer_h(1 * mm, 0.625 * mm) == pytest.approx(0.625 * mm)  # the floor, at most 0.75 h
+    assert pr._finer_h(1 * mm, 0.75 * mm) == pytest.approx(0.75 * mm)
+    assert pr._finer_h(1 * mm, 0.875 * mm) is None  # the pair is (2 h, h)
+    assert pr._finer_h(1 * mm, 1 * mm) is None
+    assert pr._limits(0.5) == (pr.CONV_DZ, pr.CONV_PEAK)  # spec §5.6 exactly
+    for rho in (0.5, 0.625, 0.75):  # the finer result's estimated error, change rho^2 / (1 - rho^2): 1 % and 1/3 %
+        dz, pk = pr._limits(rho)
+        assert dz * rho**2 / (1 - rho**2) == pytest.approx(0.01) and pk * rho**2 / (1 - rho**2) == pytest.approx(0.01 / 3)
+
+
+def _converged_second_time(fresh):
+    """Patch _convergence: the first pair misses (delta 50 %), later pairs are measured."""
+    real, calls = pr._convergence, []
+
+    def conv(*a, **k):
+        calls.append(a[0].sys.h)
+        return (0.5, 0.0) if len(calls) == 1 else real(*a, **k)
+
+    fresh.setattr(pr, "_convergence", conv)
+    return calls
+
+
+def test_extra_refinement_when_the_first_pair_misses(fresh):  # spec §5.6 / R12.2: (2 mm, 1 mm) then (1, 0.625 mm)
+    fresh.setattr(pr, "auto_h", lambda *a: 2e-3)  # h / 2 = 1 mm is above the 0.625 mm floor; below 1 mm, the floor
+    calls = _converged_second_time(fresh)
+    builds = _calls(fresh, "build_modal")
     r = _run()
     q = r.quality
-    assert q.h2 is None and q.delta is None and not q.converged and q.unknowns == 600
-    note = next(w for w in r.warnings if "convergence check at h/2" in w)
-    assert note.severity == UNVALIDATED and "2400 unknowns" in note and "1 mm has 600" in note
+    assert calls == pytest.approx([2e-3, 1e-3])  # (2, 1) missed; then (1, 0.625) compared
+    assert (q.h, q.h2, q.rho) == pytest.approx((1e-3, 0.625e-3, 0.625)) and q.converged and q.unknowns == 1536
+    assert [c[0][0].h for c in builds] == pytest.approx([2e-3, 1e-3, 0.625e-3])
+    assert not any(w.startswith("plane model not converged") for w in r.warnings)
+    calls.clear()
+    builds.clear()
+    again = _run()  # an element-only re-run: the finer mesh is in the cache entry
+    assert builds == [] and again.quality.h2 == pytest.approx(0.625e-3) and np.array_equal(again.z, r.z)
+
+
+def test_no_finer_mesh_than_the_floor_noted(fresh):  # the small board's first pair is (1, 0.625 mm): 0.625 is the floor
+    calls = _converged_second_time(fresh)
+    r = _run()
+    q = r.quality
+    assert calls == pytest.approx([1e-3]) and not q.converged and q.delta == 0.5
+    assert (q.h, q.h2) == pytest.approx((1e-3, 0.625e-3))
+    note = next(w for w in r.warnings if w.startswith("plane model not converged"))
+    assert note.severity == UNVALIDATED and "from h = 1 mm to 0.625 mm" in note and "limit 1.6 %" in note
+    assert "no finer mesh than h = 0.625 mm at or above the via floor of 0.625 mm" in note
+
+
+def test_half_h_skipped_over_the_unknown_cap(fresh):
+    fresh.setattr(pr, "UNKNOWN_CAP", 1000)  # 600 unknowns at h: 1536 expected at 0.625 mm
+    r = _run()
+    q = r.quality
+    assert q.h2 is None and q.delta is None and not q.converged and q.unknowns == 600 and q.rho is None
+    note = next(w for w in r.warnings if "the convergence mesh h = 0.625 mm" in w)
+    assert note.severity == UNVALIDATED and "1536 unknowns" in note and "1 mm has 600" in note
 
 
 def test_half_h_skipped_when_a_branch_goes_non_passive(fresh):

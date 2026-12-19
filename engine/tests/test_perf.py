@@ -221,7 +221,8 @@ def test_bga_rail_300_columns_measured():  # C12.9: measured, no target of its o
     ports, stitches, _ = pr.find_ports(board, spec, cavities, refs)
     fld = pr._mesh(cavities, ports, stitches, pr.auto_h(cavities, ports, stitches, 1e9), spec.net)
     t = time.perf_counter()
-    model, notes = pr._model(fld, 1e9, pr.MODAL_TOL)
+    pr._model(fld, 1e9, pr.MODAL_TOL)
+    model, notes = fld.model, fld.model_notes
     t_build = time.perf_counter() - t
     assert fld.vp >= 300 and model is not None, notes
     f = np.logspace(6, 8, 5)
