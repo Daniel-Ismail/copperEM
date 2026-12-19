@@ -149,6 +149,10 @@ t = time.perf_counter()
 r = run_pdn_rail(board, spec)
 run_s = time.perf_counter() - t
 decaps, vrm, _, _ = pdn_models(board, spec)
+from emsolver.pdn.plane.planemap import plane_maps
+t = time.perf_counter()
+plane_maps(board, spec, decaps, vrm, r.markers["M1"][0] if r.markers["M1"] else spec.fmax_hz, 96)
+map_s = time.perf_counter() - t
 load_step = spec.load_step_a or 0.5 * sum(c for _, c in spec.sinks)
 t = time.perf_counter()
 pr.run_pdn_plane(board, spec, [dataclasses.replace(d, c=d.c * 2) for d in decaps], vrm,
@@ -158,7 +162,8 @@ plane = pr._CACHE[r.z_board_key]
 q = r.quality
 sign = plane.finer if plane.finer is not None and plane.finer.unknowns == q.unknowns else plane.fine
 s, m = sign.sys, sign.model
-print(json.dumps({"load_s": load_s, "run_s": run_s, "rerun_s": rerun_s, "model": r.model, "workers": workers(),
+print(json.dumps({"load_s": load_s, "run_s": run_s, "rerun_s": rerun_s, "map_s": map_s, "model": r.model,
+                  "workers": workers(),
                   "points": len(r.f), "unknowns": len(s.c_geom), "vias": len(s.vias),
                   "port_columns": int((s.port_of >= 0).sum()), "runs": s.run_cols.shape[1], "ports": len(r.ports),
                   "modes": q.modes, "basis": None if m is None else [m.red_k.shape[1], m.red_m.shape[0]],
@@ -170,7 +175,8 @@ print(json.dumps({"load_s": load_s, "run_s": run_s, "rerun_s": rerun_s, "model":
 @functools.cache
 def _plane_timing(case: str, blas_threads: int | None = 1) -> dict:
     """A cold 2D run of `case` (demo, 8layer, bga) in a fresh process (the validation gate and the cache included),
-    BLAS capped to blas_threads (None: numpy's default), and an element-only re-run (every C doubled)."""
+    BLAS capped to blas_threads (None: numpy's default), a plane map at the cursor after it (M1, else f_max; 96 cells)
+    and an element-only re-run (every C doubled)."""
     import json
     import os
     import subprocess
@@ -204,6 +210,11 @@ def test_demo_element_only_rerun_under_half_second():  # R12.7: the kept Z_board
 def test_8layer_100x80_60_decaps_under_30s():  # synthetic board from validation/cases.py; 26.7-29.3 s on 4 cores
     got = _plane_timing("8layer")
     assert got["model"] == "2d" and got["run_s"] < 30.0
+
+
+@pytest.mark.perf
+def test_8layer_planemap_under_half_second():  # spec §9; 0.26-0.33 s measured (the direct solve's factorisation)
+    assert _plane_timing("8layer")["map_s"] < 0.5
 
 
 @pytest.mark.perf

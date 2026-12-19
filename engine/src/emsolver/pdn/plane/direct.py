@@ -254,6 +254,45 @@ def z_cells_direct(sys: PlaneSystem, f: float, inj: sp.spmatrix | np.ndarray, ep
     return out
 
 
+def _port_solver(sys: PlaneSystem, f: float, eps_scale: float, full_zs: bool, dl: sp.spmatrix | None, who: str
+                 ) -> tuple[int, Callable[[sp.spmatrix], tuple[np.ndarray, np.ndarray]] | None]:
+    """(Vp, solve) of sys at f with the near-field correction (module docstring: z_vias_direct): the augmented system
+    factorised once; solve(i_p) maps port-column currents I_p (Vp, k), sparse, to (V (N, k), the cells' cavity
+    voltages; v_p (Vp, k), the port columns' voltages, near field included). solve is None when sys has no port column.
+    dl is ΔL (V, V) in H over all of sys's columns; None computes near_correction(sys). who names the caller in
+    errors."""
+    w = 2 * math.pi * f
+    n_unk, nv = sys.b.shape
+    vp = int((sys.port_of >= 0).sum())
+    if (sys.port_of[:vp] < 0).any():
+        raise ValueError(f"{who}: the ports' columns must come first in PlaneSystem (mesh.build_system)")
+    if dl is None:
+        dl, _ = near_correction(sys)
+    dl = sp.csr_matrix(dl)
+    if dl.shape != (nv, nv):
+        raise ValueError(f"{who}: ΔL is {dl.shape}, the system has {nv} via columns")
+    if full_zs:  # ruling R7.5: ΔL is mu0 d x a geometry factor of the sheet operator: it carries Z'_c / (j w mu0 d_c)
+        zp, _ = _materials(sys, f, eps_scale, full_zs)
+        cav = np.array([v.cavity for v in sys.vias], dtype=np.int64)
+        d = np.array([c.d for c in sys.cavities])
+        dl = (sp.diags(zp[cav] / (1j * w * MU0 * d[cav])) @ dl).tocsr()  # a nonzero pair lies in one cavity
+    if vp == 0:
+        return 0, None
+    rc = sys.run_cols.tocsc()
+    lam_pp = dl[:vp, :vp]
+    lam_pr = (dl[:vp, :] @ rc).tocsr()
+    lam_rp = lam_pr.T.tocsc()
+    factored = _factor(sys, f, eps_scale, full_zs, (rc.T @ dl @ rc).tocsr())
+    b_p = sys.b.tocsc()[:, :vp]
+    rows = n_unk + rc.shape[1]
+
+    def solve(i_p: sp.spmatrix) -> tuple[np.ndarray, np.ndarray]:
+        x = factored(_dense_rhs(rows, i_p.shape[1], (0, b_p @ i_p), (n_unk, -1j * w * (lam_rp @ i_p))))
+        return x[:n_unk], b_p.T @ x[:n_unk] + 1j * w * ((lam_pp @ i_p).toarray() + lam_pr @ x[n_unk:])
+
+    return vp, solve
+
+
 def z_vias_direct(sys: PlaneSystem, f: float, eps_scale: float = 1.0, *, full_zs: bool = True,
                   dl: sp.spmatrix | None = None) -> np.ndarray:
     """(Vp, Vp) complex via-level impedance between the port columns of sys (the first Vp columns of b, port_of >= 0)
@@ -261,34 +300,30 @@ def z_vias_direct(sys: PlaneSystem, f: float, eps_scale: float = 1.0, *, full_zs
     stitch column (full_zs: scaled to the cavity's full Z', R7.5), the stitch runs as unknowns (module docstring).
     dl is ΔL (V, V) in H over all of sys's columns; None computes
     near_correction(sys) (pass one to reuse it across frequencies)."""
-    w = 2 * math.pi * f
-    n_unk, nv = sys.b.shape
-    vp = int((sys.port_of >= 0).sum())
-    if (sys.port_of[:vp] < 0).any():
-        raise ValueError("z_vias_direct: the ports' columns must come first in PlaneSystem (mesh.build_system)")
-    if dl is None:
-        dl, _ = near_correction(sys)
-    dl = sp.csr_matrix(dl)
-    if dl.shape != (nv, nv):
-        raise ValueError(f"z_vias_direct: ΔL is {dl.shape}, the system has {nv} via columns")
-    if full_zs:  # ruling R7.5: ΔL is mu0 d x a geometry factor of the sheet operator: it carries Z'_c / (j w mu0 d_c)
-        zp, _ = _materials(sys, f, eps_scale, full_zs)
-        cav = np.array([v.cavity for v in sys.vias], dtype=np.int64)
-        d = np.array([c.d for c in sys.cavities])
-        dl = (sp.diags(zp[cav] / (1j * w * MU0 * d[cav])) @ dl).tocsr()  # a nonzero pair lies in one cavity
-    if vp == 0:
-        return np.zeros((0, 0), dtype=np.complex128)
-    rc = sys.run_cols.tocsc()
-    lam_pp = dl[:vp, :vp].toarray()
-    lam_pr = (dl[:vp, :] @ rc).tocsr()
-    lam_rp = lam_pr.T.tocsc()
-    solve = _factor(sys, f, eps_scale, full_zs, (rc.T @ dl @ rc).tocsr())
-    b_p = sys.b.tocsc()[:, :vp]
-    rows = n_unk + rc.shape[1]
-    step = rhs_block(rows, 16)
+    vp, solve = _port_solver(sys, f, eps_scale, full_zs, dl, "z_vias_direct")
     out = np.empty((vp, vp), dtype=np.complex128)
+    if solve is None:
+        return out
+    eye = sp.identity(vp, dtype=np.float64, format="csc")
+    step = rhs_block(len(sys.c_geom) + sys.run_cols.shape[1], 16)
     for a in range(0, vp, step):
         blk = slice(a, min(a + step, vp))
-        x = solve(_dense_rhs(rows, blk.stop - a, (0, b_p[:, blk]), (n_unk, -1j * w * lam_rp[:, blk])))
-        out[:, blk] = b_p.T @ x[:n_unk] + 1j * w * (lam_pp[:, blk] + lam_pr @ x[n_unk:])
+        out[:, blk] = solve(eye[:, blk])[1]
     return out
+
+
+def v_cells_direct(sys: PlaneSystem, f: float, i_p: np.ndarray, eps_scale: float = 1.0, *, full_zs: bool = True,
+                   dl: sp.spmatrix | None = None) -> tuple[np.ndarray, np.ndarray]:
+    """(V (N,), v_p (Vp,)) at f (Hz) for the port-column currents i_p (Vp,) of sys: every cell's cavity voltage
+    V(rail plate) - V(reference plate) and the port columns' voltages (z_vias_direct(...) @ i_p), from one solve of
+    z_vias_direct's system (its factorisation path, the stitch runs' currents as unknowns, the constant modes exact).
+    The cells' voltages carry no near-field correction (it belongs to the via columns; the lattice sees each via
+    spread over its cells, mesh.py). dl as z_vias_direct."""
+    i_p = np.asarray(i_p, dtype=np.complex128)
+    vp, solve = _port_solver(sys, f, eps_scale, full_zs, dl, "v_cells_direct")
+    if i_p.shape != (vp,):
+        raise ValueError(f"v_cells_direct: {i_p.shape} currents for {vp} port columns")
+    if solve is None:
+        return np.zeros(len(sys.c_geom), dtype=np.complex128), np.zeros(0, dtype=np.complex128)
+    v, v_p = solve(sp.csc_matrix(i_p.reshape(-1, 1)))
+    return v[:, 0], v_p[:, 0]

@@ -57,7 +57,8 @@ stackup, pads, tracks, arcs, vias, zones, footprints: a board changed in memory 
 ports' roles (ports._roles: decaps' refs, loads, VRM) and f_top. An element-only change (C, ESR, ESL, derate, n, VRM,
 the corners) reuses it (R12.7): no mesh and no modal model is built again, and Z_board is evaluated only at
 frequencies not seen before (the moved peaks), the elements attached to the kept values. z_board_key is the entry's
-key.
+key. The plane maps (planemap.py) take the entry through plane_entry (built as here when there is none) and the mesh
+the last run signed off on through signoff_mesh.
 
 Mounting. With the plane model the mounting is each port's branch network, always computed from geometry (spec §4.3;
 the switch computed_mount_l is the legacy model's: with it off the run says so in an INFO note). Each decap part's
@@ -241,6 +242,7 @@ class _Plane:
     net: str = ""
     legacy: tuple[CavityPlane | None, tuple[str, str] | None] = (None, None)  # the legacy model's rectangle, layers
     lock: threading.Lock = field(default_factory=threading.Lock)  # one run at a time (the guard's remedy changes it)
+    signoff: _Field | None = None  # the mesh the last run signed off on (fine or finer; the plane maps use it)
 
 
 _CACHE: OrderedDict[str, _Plane] = OrderedDict()
@@ -251,6 +253,30 @@ def clear_cache() -> None:
     """Forget every cached plane model (tests; a long-lived engine evicts by LRU)."""
     with _CACHE_LOCK:
         _CACHE.clear()
+
+
+def default_grid() -> np.ndarray:
+    """The sweep run_pdn_plane takes without f (pdn.run's): 1e5 .. 1e9 Hz, 80 per decade."""
+    return np.logspace(5, 9, 321)
+
+
+def plane_entry(board: Board, spec: RailSpec, decaps: list[Decap], f_top: float | None = None) -> _Plane:
+    """The rail's cache entry (module docstring: Cache) for these decap groups and the sweep's top frequency f_top
+    (default: default_grid's, the run's without f): the cached one, else built and kept as run_pdn_plane builds it
+    (BLAS threads capped). The rail is checked first, as run_pdn_plane checks it (check_pdn)."""
+    check_pdn(board, spec.net, spec.ref_net, spec.port_ref)
+    f_top = float(default_grid().max()) if f_top is None else float(f_top)
+    with capped():
+        return _plane(board, spec, [ref for d in decaps for ref in d.refs], f_top, lambda _: None)
+
+
+def signoff_mesh(plane: _Plane, port_ref: str) -> _Field | None:
+    """The mesh run_pdn_plane signs off on with this entry: the last run's (_Plane.signoff), else, before any run,
+    the first pair's finer one; None where the run gives the legacy model instead (no cavity, or port_ref not in
+    Z_board there)."""
+    if not plane.cavities or not _has_port(plane.fine, plane, port_ref):
+        return None
+    return plane.fine if plane.signoff is None else plane.signoff
 
 
 def _digest(board: Board) -> str:
@@ -277,7 +303,7 @@ def run_pdn_plane(board: Board, spec: RailSpec, decaps: list[Decap], vrm: Vrm, z
     legacy model where the run falls back to it (no cavity; the sign-off port not in the plane model)."""
     t0 = time.perf_counter()
     check_pdn(board, spec.net, spec.ref_net, spec.port_ref)
-    grid = np.logspace(5, 9, 321) if f is None else np.unique(np.asarray(f, dtype=np.float64))
+    grid = default_grid() if f is None else np.unique(np.asarray(f, dtype=np.float64))
     report = progress or (lambda _: None)
     decap_refs = [ref for d in decaps for ref in d.refs]
     with capped():
@@ -794,6 +820,7 @@ def _run(board, spec, given: list[Decap], vrm, z_target, f_max, grid, plane: _Pl
         else:
             tail = f"; {spec.port_ref} is not in the finer mesh h = {finer.sys.h * 1e3:.3g} mm"
     delta, shift, rho, converged = pair
+    plane.signoff = sign
     kept, zb_notes = _kept(sign, plane)
     notes = [*plane.notes, *sign.notes, *zb_notes, *element_notes([plane.ports[i] for i in kept], decaps), *remedy]
     if not spec.computed_mount_l and any(d.refs for d in decaps):

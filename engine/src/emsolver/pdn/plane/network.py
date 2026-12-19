@@ -43,6 +43,11 @@ Attach (z_in, z_terminated). E: the ports with a finite element, the load exclud
 Z_el)^-1 Z_EL (spec §4.4). Terminated: every port but the excited one in r_t; per 1 A into the excited port, the port
 voltages are V_o = r_t (Z_oo + r_t)^-1 Z_oe and V_e = Z_in = Z_ee - Z_eo (Z_oo + r_t)^-1 Z_oe.
 
+Currents (port_currents, column_currents: the plane map's, planemap.py). Per 1 A into the load with the elements
+attached, the ports carry I = 1 at the load, I_E = -(Z_EE + Z_el)^-1 Z_EL, 0 at the open ports; column_currents splits
+any port currents I over the branches with z_board's system ([0; I] on its right: the branch currents i, the port
+voltages V = Z_board I) and sums them per via column, the currents a direct solve of the planes takes.
+
 Effectiveness (spec §5.5), a row per decap port C against the load L:
 - l_eff_h: Im(Z_LL - Z_LC - Z_CL + Z_CC) / w of the bare Z_board at F_LEFF = 1 MHz: the loop inductance from the load's
   pads to the part's (PIPro's effective capacitor loop inductance). Static regime: the plane capacitance cancels in
@@ -105,19 +110,11 @@ def _left_out(port: Port, why: str) -> Note:
     return Note(f"{port.ref} ({port.kind}) is left out of the plane model's port matrix: {why}", _severity(port))
 
 
-def z_board(z_vias: np.ndarray, f: np.ndarray, ports: list[Port], branches: list[Branches | None],
-            cols: dict[tuple[str, int], int]) -> tuple[np.ndarray, list[int], list[Note]]:
-    """(Z_board (F, P, P) at the pad ports, kept, notes): the via-level Z (F, Vp, Vp) at the frequencies f (Hz) lifted
-    through each port's branch network (`branches[i]` of `ports[i]`, port_branches; rows to columns by `cols`,
-    port_columns); P = len(kept), kept the indices into ports of the ports in it (module docstring)."""
-    z_vias = np.asarray(z_vias)
-    f = np.atleast_1d(np.asarray(f, dtype=np.float64))
-    if z_vias.ndim != 3 or z_vias.shape[1] != z_vias.shape[2]:
-        raise ValueError(f"z_board: the via-level Z must be (F, Vp, Vp), got {z_vias.shape}")
-    if len(f) != len(z_vias):
-        raise ValueError(f"z_board: {len(f)} frequencies for {len(z_vias)} via-level matrices")
-    if not (f > 0).all():
-        raise ValueError("z_board: frequencies must be > 0 Hz")
+def _lift(ports: list[Port], branches: list[Branches | None], cols: dict[tuple[str, int], int]
+          ) -> tuple[list[int], list[Note], np.ndarray, np.ndarray, np.ndarray]:
+    """(kept, notes, L, T, c) of z_board's system (module docstring): the kept ports (indices into ports) and the
+    notes on those left out, the branches' inductance blockdiag(l_p) (n_b, n_b) with plate_l on its diagonal, T
+    (n_b, P) the branch-to-port incidence, c (n_b,) each branch's via column."""
     if len(branches) != len(ports):
         raise ValueError(f"z_board: {len(branches)} branches for {len(ports)} ports")
     kept: list[int] = []
@@ -151,26 +148,70 @@ def z_board(z_vias: np.ndarray, f: np.ndarray, ports: list[Port], branches: list
         col += [cols[(port.nodes[r].key, port.nodes[r].cavity)] for r in rows]
         tie += [len(kept)] * m
         kept.append(i)
+    t = np.zeros((len(col), len(kept)))
+    t[np.arange(len(col)), tie] = 1.0
+    return kept, notes, block_diag(*blocks) if blocks else np.zeros((0, 0)), t, np.asarray(col, dtype=np.int64)
 
-    p, nb = len(kept), len(col)
+
+def _system(z_vias: np.ndarray, f: np.ndarray, lmat: np.ndarray, t: np.ndarray, c: np.ndarray) -> np.ndarray:
+    """z_board's matrix [[W, -T], [T^T, 0]] (F, n_b + P, n_b + P) at the frequencies f, W = Z_v[c, c] + j w L."""
+    nb, p = t.shape
+    jw = 2j * math.pi * f[:, None, None]
+    a = np.zeros((len(f), nb + p, nb + p), dtype=np.complex128)
+    a[:, :nb, :nb] = z_vias[:, c[:, None], c] + jw * lmat
+    a[:, :nb, nb:] = -t
+    a[:, nb:, :nb] = t.T
+    return a
+
+
+def z_board(z_vias: np.ndarray, f: np.ndarray, ports: list[Port], branches: list[Branches | None],
+            cols: dict[tuple[str, int], int]) -> tuple[np.ndarray, list[int], list[Note]]:
+    """(Z_board (F, P, P) at the pad ports, kept, notes): the via-level Z (F, Vp, Vp) at the frequencies f (Hz) lifted
+    through each port's branch network (`branches[i]` of `ports[i]`, port_branches; rows to columns by `cols`,
+    port_columns); P = len(kept), kept the indices into ports of the ports in it (module docstring)."""
+    z_vias = np.asarray(z_vias)
+    f = np.atleast_1d(np.asarray(f, dtype=np.float64))
+    if z_vias.ndim != 3 or z_vias.shape[1] != z_vias.shape[2]:
+        raise ValueError(f"z_board: the via-level Z must be (F, Vp, Vp), got {z_vias.shape}")
+    if len(f) != len(z_vias):
+        raise ValueError(f"z_board: {len(f)} frequencies for {len(z_vias)} via-level matrices")
+    if not (f > 0).all():
+        raise ValueError("z_board: frequencies must be > 0 Hz")
+    kept, notes, lmat, t, c = _lift(ports, branches, cols)
+    nb, p = t.shape
     out = np.zeros((len(f), p, p), dtype=np.complex128)
     if not p:
         return out, kept, notes
-    lmat = block_diag(*blocks)
-    t = np.zeros((nb, p))
-    t[np.arange(nb), tie] = 1.0
-    c = np.asarray(col, dtype=np.int64)
     n = nb + p
     for fs in _blocks(len(f), 16 * n * (n + p)):
-        jw = 2j * math.pi * f[fs, None, None]
-        a = np.zeros((len(jw), n, n), dtype=np.complex128)
-        a[:, :nb, :nb] = z_vias[fs][:, c[:, None], c] + jw * lmat
-        a[:, :nb, nb:] = -t
-        a[:, nb:, :nb] = t.T
-        rhs = np.zeros((len(jw), n, p), dtype=np.complex128)
+        rhs = np.zeros((len(f[fs]), n, p), dtype=np.complex128)
         rhs[:, nb:] = np.eye(p)
-        out[fs] = np.linalg.solve(a, rhs)[:, nb:]
+        out[fs] = np.linalg.solve(_system(z_vias[fs], f[fs], lmat, t, c), rhs)[:, nb:]
     return out, kept, notes
+
+
+def column_currents(z_vias: np.ndarray, f: float, ports: list[Port], branches: list[Branches | None],
+                    cols: dict[tuple[str, int], int], i_port: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """(i (Vp,), V (P,)) at one frequency f (Hz) for the port currents i_port (P,, into the board at the kept ports,
+    z_board's order): each port's current split over its branches as z_board's network splits it (its system with
+    [0; I] on the right), summed per via column of z_vias (Vp, Vp) (a column with no branch carries none); V the port
+    voltages, Z_board I. ports, branches and cols as z_board."""
+    z_vias = np.asarray(z_vias)
+    if z_vias.ndim != 2 or z_vias.shape[0] != z_vias.shape[1]:
+        raise ValueError(f"column_currents: the via-level Z must be (Vp, Vp), got {z_vias.shape}")
+    if not f > 0:
+        raise ValueError(f"column_currents: frequency must be > 0 Hz, got {f!r}")
+    _, _, lmat, t, c = _lift(ports, branches, cols)
+    nb, p = t.shape
+    i_port = np.asarray(i_port, dtype=np.complex128)
+    if i_port.shape != (p,):
+        raise ValueError(f"column_currents: {i_port.shape} port currents for {p} ports in Z_board")
+    rhs = np.zeros(nb + p, dtype=np.complex128)
+    rhs[nb:] = i_port
+    x = np.linalg.solve(_system(z_vias[None], np.array([float(f)]), lmat, t, c)[0], rhs)
+    i = np.zeros(len(z_vias), dtype=np.complex128)
+    np.add.at(i, c, x[:nb])
+    return i, x[nb:]
 
 
 def _part_esl(d: Decap) -> tuple[float, bool]:
@@ -283,6 +324,20 @@ def z_in(zb: np.ndarray, z_el: np.ndarray, load: int) -> np.ndarray:
     _check(zb, load, z_el)
     e = _attached(z_el, load)
     return _attach(zb, z_el[:, e], load, e)[0]
+
+
+def port_currents(zb: np.ndarray, z_el: np.ndarray, load: int) -> np.ndarray:
+    """(F, P) the currents into the board at every port per 1 A into port `load` with the elements z_el (F, P; inf:
+    open) attached: 1 at the load, I_E = -(Z_EE + Z_el)^-1 Z_EL at the ports with an element (each element's voltage is
+    then -Z_el I_E), 0 at the open ones (the other loads). Z_board I is the port voltages, Z_in at the load."""
+    zb, z_el = np.asarray(zb), np.asarray(z_el)
+    _check(zb, load, z_el)
+    e = _attached(z_el, load)
+    _, x = _attach(zb, z_el[:, e], load, e)
+    out = np.zeros(zb.shape[:2], dtype=np.complex128)
+    out[:, load] = 1.0
+    out[:, e] = -x
+    return out
 
 
 def z_terminated(zb: np.ndarray, r_t: float, excite: int) -> tuple[np.ndarray, np.ndarray]:
