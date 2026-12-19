@@ -332,7 +332,8 @@ function PlaneMapCard({ r, tags }: { r: PdnResult; tags: string[] }) {
   const at = (p: [number, number]): [number, number] => (m ? [(p[0] - m.x0_mm) / m.h_mm, (p[1] - m.y0_mm) / m.h_mm] : [0, 0])
   const cellPx = m ? Math.min((boxW || PLANE_H) / m.nx, PLANE_H / m.ny) : 1
   const s = MARK_PX / Math.max(cellPx, 1e-6)
-  const marks = !m ? [] : m.ports_mm.length
+  // the single-marker fallback is the legacy map's (cavity ''): a plane-model cavity draws its own ports, or none
+  const marks = !m ? [] : m.cavity !== '' || m.ports_mm.length
     ? m.ports_mm.map((p) => ({ name: p.name, kind: kinds.get(p.name) ?? 'unknown' as const, at: at(p.at_mm) }))
       .sort((a, b) => MARK_ORDER[a.kind] - MARK_ORDER[b.kind])
     : [{ name: signoff, kind: 'load' as const, at: at(m.port_mm) }]
@@ -362,6 +363,7 @@ function PlaneMapCard({ r, tags }: { r: PdnResult; tags: string[] }) {
           <span data-testid="planemap-hi" style={{ flexShrink: 0 }}>{range ? fmtEng(range.hi, 'Ω') : 'high'}{range && <CompactTags tags={tags} />}</span>
         </div>
         <div style={{ margin: '6px 0 0', color: '#9AA2AD', lineHeight: 1.5, whiteSpace: 'nowrap', overflow: 'hidden', display: 'flex', flexDirection: 'column', gap: 2 }}>
+          {plane && marks.length === 0 && <div>no port in this cavity</div>}
           {plane ? (
             <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
               <span>Cavity</span>
@@ -375,10 +377,9 @@ function PlaneMapCard({ r, tags }: { r: PdnResult; tags: string[] }) {
             <div>rectangular approximation{pm && <span className="mono"> · {fmtEng(pm.f_hz, 'Hz')}</span>}</div>
           )}
           {m && (
-            // wraps: a tag that does not fit beside the value goes to the next line rather than past the column's edge
-            <div className="mono" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', whiteSpace: 'nowrap' }}
-              title={plane ? '|Z| at the sign-off port\'s pads, through its via and pad branches: above any plane cell, so not on the colour scale' : undefined}>
-              <span>{plane ? `Z at the pads ${fmtEng(m.z_port_ohm, 'Ω')}` : `Z port ${fmtEng(m.z_port_ohm, 'Ω')}`}</span><Tags tags={tags} />
+            <div className="mono" data-nowrap style={{ display: 'flex', alignItems: 'baseline', whiteSpace: 'nowrap' }}
+              title={plane ? '|Z| at the sign-off port\'s pads. Includes the via and pad branches, so it is not on the colour scale' : undefined}>
+              <span>{plane ? `Z at the pads ${fmtEng(m.z_port_ohm, 'Ω')}` : `Z port ${fmtEng(m.z_port_ohm, 'Ω')}`}</span><CompactTags tags={tags} />
             </div>
           )}
         </div>
@@ -388,19 +389,24 @@ function PlaneMapCard({ r, tags }: { r: PdnResult; tags: string[] }) {
 }
 
 function ShareCard({ r, idx }: { r: PdnResult; idx: number | undefined }) {
+  const signoff = useShownPort(r).signoffRef
   const names = Object.keys(r.z_elem)
   const rows = idx === undefined ? [] : Object.entries(r.share).map(([name, v]) => ({ name, v: v[idx] })).filter((x) => Number.isFinite(x.v)).sort((a, b) => b.v - a.v)
   const max = Math.max(...rows.map((x) => x.v), 1e-12)
   return (
-    <Section title="Share of current at cursor">
+    <Section title="Share of current at cursor" right={<span title="Current per A of load: |I part| per 1 A at the sign-off port">A/A at {signoff}</span>}>
       <div style={{ padding: '8px 12px', display: 'flex', flexDirection: 'column', gap: 7 }}>
-        <div style={{ color: 'var(--muted)', fontSize: 10.5, lineHeight: 1.4, whiteSpace: 'normal' }}>|I element| / |I port|; above 100 % near anti-resonance, where current circulates between elements</div>
+        <div data-nowrap style={{ color: 'var(--muted)', fontSize: 10.5, lineHeight: 1.4, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}
+          title="Current per A of load: |I part| per 1 A at the sign-off port; can sum past 1 when parts ring against each other">
+          <div>|I part| per 1 A at the load, {signoff}</div>
+          <div>can sum past 1 when parts ring against each other</div>
+        </div>
         {idx === undefined && <span style={{ color: 'var(--muted)' }}>Hover the plot.</span>}
         {rows.map(({ name, v }) => (
           <div key={name} data-testid="share-row" data-name={name} style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, whiteSpace: 'nowrap' }}>
               <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0 }}>{name}</span>
-              <span className="mono" style={{ color: 'var(--text-2)' }}>{(v * 100).toFixed(v >= 0.995 ? 0 : 1)} %</span>
+              <span className="mono" style={{ color: 'var(--text-2)' }}>{v >= 10 ? v.toFixed(1) : v.toFixed(2)} A/A</span>
             </div>
             <div style={{ height: 5, background: '#24282E' }}><div style={{ height: 5, width: `${(v / max) * 100}%`, background: bankColour(names, name) }} /></div>
           </div>

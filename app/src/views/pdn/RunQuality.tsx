@@ -1,10 +1,9 @@
-import { useShallow } from 'zustand/react/shallow'
 import { Tag } from '../../board/overlays/Tag'
 import { pdnModel, type PdnResult } from '../../engine/types'
 import { eng } from '../../format'
 import { Converged, KV, Section, muted } from '../../panels/common'
 import { LEGACY } from '../../plots/curves'
-import { useApp } from '../../store/context'
+import { useFullwaveQuality } from '../../plots/fullwave'
 
 // engine/src/emsolver/pdn/plane/run.py (spec §5.6): converged when max Δ|Z| ≤ 3 % up to f_max and peaks move ≤ 1 %.
 const TOLERANCE = 'Δ ≤ 3 % · peak ≤ 1 %'
@@ -18,11 +17,7 @@ const pct = (v: number | null) => (v === null || !Number.isFinite(v) ? '—' : `
  * result (no `model`) has no plane mesh: only its model is named.
  */
 export function RunQuality({ r }: { r: PdnResult }) {
-  const fw = useApp(useShallow((s) => ({
-    cells: s.fullwave.estimate?.cells,
-    fLo: s.fullwave.result && s.fullwave.forPdnJob === s.pdn.jobId ? s.fullwave.result.f_lo_hz : s.fullwave.estimate?.f_lo_hz,
-    stale: s.fullwave.stale && !!s.fullwave.result,
-  })))
+  const fw = useFullwaveQuality()
   const q = r.quality
   const plane = pdnModel(r) === '2d'
   const valid = r.plane_validated
@@ -50,9 +45,9 @@ export function RunQuality({ r }: { r: PdnResult }) {
             <span title={valid[1]} style={{ color: valid[0] ? 'var(--ok)' : 'var(--warn)' }}>{valid[0] ? 'cases within tolerance' : 'cases fail'}</span>
           </KV>
         )}
-        {(fw.cells !== undefined || fw.fLo !== undefined) && (
+        {fw && (
           <KV label="Full-wave">
-            {[fw.cells !== undefined ? `${eng(fw.cells, '')} cells` : null, fw.fLo !== undefined ? `f_lo ${eng(fw.fLo, 'Hz')}` : null].filter(Boolean).join(' · ')}
+            {[fw.cells, fw.fLo].filter(Boolean).join(' · ')}
             {fw.stale && <Tag text="STALE" />}
           </KV>
         )}

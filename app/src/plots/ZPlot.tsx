@@ -5,7 +5,7 @@ import { pdnModel, type PdnResult } from '../engine/types'
 import { useApp, useAppStore } from '../store/context'
 import { MARGIN, fmtEng, logScale, logTicks, nearestIndex, yRange } from './axes'
 import { BANK, LEGACY, SIGNOFF, mainLabel } from './curves'
-import { FULLWAVE, drawFullwave, fullwaveRange, useFullwaveCurve, type FullwaveCurve } from './fullwave'
+import { drawFullwave, fullwaveLegend, fullwavePoints, fullwaveRange, useFullwaveCurve, type FullwaveCurve } from './fullwave'
 import { curvePoints, legendCorner, lineLabelBoxes, markerLabelBoxes, plotFrame, type Corner } from './placement'
 import { useShownPort } from './port'
 
@@ -266,12 +266,7 @@ export function ZPlot({ result, tags }: { result: PdnResult; tags: string[] }) {
   const fw = port.signoff ? fullwave : null
   const entries: Entry[] = [{ key: 'main', label: mainLabel(port.ref, pdnModel(result)), swatch: line('solid', SIGNOFF.colour) }]
   if (legacy) entries.push({ key: 'legacy', label: LEGACY.label, swatch: line('dashed', LEGACY.colour) })
-  if (fw) {
-    entries.push({
-      key: 'fullwave', label: FULLWAVE.label, stale: fw.stale,
-      swatch: <span style={{ flex: '0 0 12px', height: 0, borderTop: `2px solid ${FULLWAVE.colour}`, boxShadow: `0 0 0 3px ${FULLWAVE.band}`, opacity: fw.stale ? .45 : 1 }} />,
-    })
-  }
+  if (fw) entries.push(fullwaveLegend(fw))
   if (showBanks) for (const n of names) entries.push({ key: `bank:${n}`, label: n, swatch: line('dashed', bankColour(names, n)) })
   const legendOn = entries.length > 1
   // at most half the plot's height: a short plot (a small window, banners above it) gets the legend in columns
@@ -289,7 +284,7 @@ export function ZPlot({ result, tags }: { result: PdnResult; tags: string[] }) {
     const labels = [...(portZ ? [] : markerLabelBoxes(result, size.w, size.h, yr)), ...lineLabelBoxes(result, size.w, size.h, yr)]
     const extra = [
       ...(legacy ? [{ f: result.f, z: legacy }] : []),
-      ...(fw && !fw.stale ? [{ f: fw.f.filter((f) => f >= fw.fLo), z: fw.z.filter((_, i) => fw.f[i] >= fw.fLo) }] : []),
+      ...(fw && !fw.stale ? [fullwavePoints(fw)] : []),
     ]
     return legendCorner(plotFrame(size.w, size.h), legendSize, curvePoints(result, size.w, size.h, yr, showBanks, extra, portZ ?? result.z), labels)
   }, [legendOn, size, legendSize, result, showBanks, portZ, legacy, fw, fullwave])

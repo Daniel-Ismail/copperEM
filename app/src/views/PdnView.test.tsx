@@ -233,10 +233,11 @@ test('cursor card carries STALE and UNVALIDATED tags, as does the plane map capt
   hover(1e6)
   await act(async () => { await vi.waitFor(() => expect(store.getState().planemap).toBeDefined()) })
   act(() => { store.getState().markBoardChanged() })
-  for (const name of ['Cursor', 'Plane map at cursor']) {
-    expect(within(region(name)).getByText('UNVALIDATED')).toBeTruthy()
-    expect(within(region(name)).getByText('STALE')).toBeTruthy()
-  }
+  expect(within(region('Cursor')).getByText('UNVALIDATED')).toBeTruthy()
+  expect(within(region('Cursor')).getByText('STALE')).toBeTruthy()
+  // the plane map's value row is one compact pill (no wrapping), its title lists both
+  const pill = within(region('Plane map at cursor')).getAllByText('STALE +1')
+  expect(pill.some((e) => /STALE/.test(e.title) && /UNVALIDATED/.test(e.title))).toBe(true)
 })
 
 test('plane map card shows a same-size placeholder before any cursor, then draws nx*ny pixels', async () => {
@@ -274,7 +275,24 @@ test('share bars at the cursor are sorted descending', async () => {
     const s: Record<string, number> = { VRM: 0.2, 'C10 group 22uF 0603': 0.8, 'C20 group 100nF': 0.5, 'Plane C': 0.1 }
     return s[b] - s[a]
   }))
-  expect(bars[0].textContent).toContain('80')
+  expect(bars[0].textContent).toContain('0.80 A/A')
+})
+
+test('share is current per A of load at the sign-off port, never a percentage', async () => {
+  await setup(plane()); mount()
+  hover(1e5)
+  const card = region('Share of current at cursor')
+  // the unit and the port it refers to, even with the port selector on another port
+  expect(card.textContent).toContain('A/A at U1')
+  expect(card.textContent).toContain('per 1 A at the load, U1')
+  const row = within(card).getAllByTestId('share-row').find((b) => b.getAttribute('data-name') === 'C10 group 22uF 0603')!
+  expect(row.textContent).toContain('0.90 A/A')
+  fireEvent.change(screen.getByRole('combobox', { name: 'Port' }), { target: { value: 'U5' } })
+  expect(region('Share of current at cursor').textContent).toContain('at U1')
+  expect(region('Share of current at cursor').textContent).not.toContain('%')
+  // past 1 A/A is physical: parts ringing against each other
+  act(() => { store.setState((s) => ({ pdn: { ...s.pdn, result: { ...s.pdn.result!, share: { ...s.pdn.result!.share, VRM: [1.63, 0.2, 0.3, 0.4, 0.5] } } } })) })
+  expect(within(region('Share of current at cursor')).getAllByTestId('share-row').find((b) => b.getAttribute('data-name') === 'VRM')!.textContent).toContain('1.63 A/A')
 })
 
 test('target derivation: rail, ripple budget, load step, Z target and the valid-to frequency', async () => {
@@ -342,9 +360,11 @@ test('cursor card and markers carry no pending confirmation when every model is 
   expect(within(screen.getByRole('table', { name: 'Markers' })).queryByText('pending confirmation')).toBeNull()
 })
 
-test('share card explains values above 100 % near anti-resonance', async () => {
+test('share card explains values above 1 A/A when parts ring against each other', async () => {
   await setup(); mount()
-  expect(within(region('Share of current at cursor')).getByText('|I element| / |I port|; above 100 % near anti-resonance, where current circulates between elements')).toBeTruthy()
+  const card = region('Share of current at cursor')
+  expect(within(card).getByText('can sum past 1 when parts ring against each other')).toBeTruthy()
+  expect(within(card).getByText('|I part| per 1 A at the load, U1')).toBeTruthy()
 })
 
 test('Z target row shows its formula', async () => {
@@ -483,6 +503,29 @@ const legendEntry = (label: string) => within(legend()).getByText(label).closest
 const bandFills = (f0: number, f1: number) => calls.filter((c) => c.name === 'fillRect'
   && Math.abs((c.args[0] as number) - xOfF(f0)) < 0.5 && Math.abs((c.args[0] as number) + (c.args[2] as number) - xOfF(f1)) < 0.5)
 
+const FWFULL: FullwaveResultWire = { ...FW, mode: 'full' }
+
+test('a quick check draws no full-wave curve or legend entry, a full one does', async () => {
+  await setup(plane()); mount()
+  calls.length = 0
+  act(() => { store.setState((s) => ({ fullwave: { ...s.fullwave, result: FW, forPdnJob: s.pdn.jobId, stale: false } })) })
+  expect(within(legend()).queryByText(FULLWAVE.label)).toBeNull()
+  expect(bandFills(2e6, 1e9)).toHaveLength(0)
+  calls.length = 0
+  act(() => { store.setState((s) => ({ fullwave: { ...s.fullwave, result: FWFULL } })) })
+  expect(within(legend()).getByText(FULLWAVE.label)).toBeTruthy()
+  expect(bandFills(2e6, 1e9)).toHaveLength(1)
+})
+
+test('run quality shows no full-wave row for a result of another job; stale says STALE', async () => {
+  await setup(plane()); mount()
+  const q = region('Run quality')
+  act(() => { store.setState((s) => ({ fullwave: { ...s.fullwave, estimate: { cells: 4.1e6, steps: 1, runs: 1, seconds: 1, f_lo_hz: 3e7, cached_runs: 0, mode: 'quick' }, result: FW, forPdnJob: 'p-other' } })) })
+  expect(within(q).queryByText('Full-wave', { exact: true })).toBeNull()
+  act(() => { store.setState((s) => ({ fullwave: { ...s.fullwave, forPdnJob: s.pdn.jobId, stale: true } })) })
+  expect(within(q).getByText('Full-wave', { exact: true }).parentElement!.textContent).toContain('STALE')
+})
+
 test('renders legacy dashed and full-wave band', async () => {
   await setup(plane()); mount()
   // the legacy model's |Z| on the same f: a dashed A/B curve with its legend entry
@@ -491,7 +534,7 @@ test('renders legacy dashed and full-wave band', async () => {
   expect(calls.some((c) => c.name === 'setLineDash' && sameDash(c.args[0], LEGACY.dash))).toBe(true)
   expect(within(legend()).queryByText(FULLWAVE.label)).toBeNull() // no full-wave result yet
   calls.length = 0
-  act(() => { store.setState((s) => ({ fullwave: { ...s.fullwave, result: FW, forPdnJob: s.pdn.jobId, stale: false } })) })
+  act(() => { store.setState((s) => ({ fullwave: { ...s.fullwave, result: FWFULL, forPdnJob: s.pdn.jobId, stale: false } })) })
   // a current full-wave result: the band [f_lo, top] shaded and the curve over it only (its 1 MHz sample is below f_lo)
   expect(FULLWAVE.label).toBe('Full-wave (openEMS)')
   expect(bandFills(2e6, 1e9)).toHaveLength(1)
@@ -642,6 +685,42 @@ test('planemap cavity selector', async () => {
   expect((put.args[0] as ImageData).data.length).toBe(4 * 5 * 2)
   expect(marks()).toEqual([['C40', 'decap']])
   expect(screen.getByTestId('planemap-hi').textContent).toContain('5.00 Ω')
+})
+
+test('a plane-model cavity with no ports draws no markers and says so', async () => {
+  await setup(plane())
+  client.on('pdn.planemap', (p: { f_hz: number }) => {
+    const a = cavityWire('In1.Cu/In2.Cu', 4, 3, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], [{ name: 'U1', at_mm: [2, 1.5] }])
+    const b = cavityWire('In3.Cu/B.Cu', 5, 2, [1, 1, 2, 2, 3, 3, 4, 4, 5, 5], [])
+    const { cavity: _c, ports_mm: _p, ...top } = a
+    return { f_hz: p.f_hz, ...top, maps: [a, b] }
+  })
+  mount()
+  hover(1e7)
+  await act(async () => { await vi.waitFor(() => expect(store.getState().planemap?.f_hz).toBe(1e7)) })
+  const card = region('Plane map at cursor')
+  expect(card.querySelectorAll('[data-port]')).toHaveLength(1)
+  expect(within(card).queryByText('no port in this cavity')).toBeNull()
+  fireEvent.change(within(card).getByRole('combobox', { name: 'Cavity' }), { target: { value: 'In3.Cu/B.Cu' } })
+  expect(card.querySelectorAll('[data-port]')).toHaveLength(0)
+  expect(within(card).getByText('no port in this cavity')).toBeTruthy()
+})
+
+test('the Z at the pads row cannot wrap and does not claim to be above the scale', async () => {
+  await setup(plane({ plane_validated: [false, 'x'] }))
+  client.on('pdn.planemap', (p: { f_hz: number }) => {
+    const a = cavityWire('In1.Cu/In2.Cu', 4, 3, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], [{ name: 'U1', at_mm: [2, 1.5] }])
+    const { cavity: _c, ports_mm: _p, ...top } = a
+    return { f_hz: p.f_hz, ...top, maps: [a] }
+  })
+  mount()
+  hover(1e7)
+  await act(async () => { await vi.waitFor(() => expect(store.getState().planemap).toBeTruthy()) })
+  const row = within(region('Plane map at cursor')).getByText(/Z at the pads/).parentElement!
+  expect(row.hasAttribute('data-nowrap')).toBe(true)
+  expect(row.style.flexWrap).not.toBe('wrap')
+  expect(row.getAttribute('title')).toContain('Includes the via and pad branches, so it is not on the colour scale')
+  expect(row.getAttribute('title')).not.toContain('above any plane cell')
 })
 
 test('the plane-model note shows until dismissed, and Dismiss records it with the project', async () => {
