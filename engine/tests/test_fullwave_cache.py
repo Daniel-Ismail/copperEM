@@ -1,0 +1,111 @@
+"""Per-excitation full-wave result cache (spec §6.4): cache_dir()/fullwave/<key>/exc_<i>.npz, the key a hash of
+everything the run's result depends on; atomic writes; a corrupt file is a miss."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+
+import numpy as np
+import pytest
+from shapely.affinity import translate
+from test_fullwave_geometry import _board, _model
+
+from emsolver.pdn.fullwave.cache import FwCache
+from emsolver.pdn.fullwave.mesh import FwMesh, build_mesh
+
+F_TOP = 1e9
+
+
+@pytest.fixture
+def cache(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg"))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "xdg"))
+    return FwCache()
+
+
+def _run(p=3, n=50, seed=0):
+    rng = np.random.default_rng(seed)
+    return np.arange(n) * 2.5e-11, rng.normal(size=(p, n)), rng.normal(size=(p, n))
+
+
+def test_key_covers_every_input():
+    """The key is the same for the same inputs (rebuilt from the board: deterministic) and changes with each of:
+    geometry (a metal, a via, a strap, the outline), stackup (a dielectric's eps_r or tan_d), mesh, ports (a name, a
+    box), R_t, f_top, the dielectric model (f_lo of the Debye fit, the Debye variant), the end criterion and the
+    openEMS version."""
+    m, _ = _model(_board())
+    mesh = build_mesh(m, F_TOP)
+    base = FwCache.key(m, mesh, 0.5, F_TOP)
+    m2, _ = _model(_board())
+    assert FwCache.key(m2, build_mesh(m2, F_TOP), 0.5, F_TOP) == base
+    assert len(base) == 64 and int(base, 16) >= 0
+
+    layer, g, z0, z1 = m.metals[0]
+    name, box, axis = m.ports[0]
+    via = m.vias[0]
+    d0 = m.dielectrics[0]
+    strap = m.straps[0]
+    variants = {
+        "metal": FwCache.key(replace(m, metals=[(layer, translate(g, 1e-6), z0, z1), *m.metals[1:]]), mesh, 0.5,
+                             F_TOP),
+        "via": FwCache.key(replace(m, vias=[(via[0] + 1e-6, *via[1:]), *m.vias[1:]]), mesh, 0.5, F_TOP),
+        "strap": FwCache.key(replace(m, straps=[(strap[0], strap[1], strap[2] + 1e-6), *m.straps[1:]]), mesh, 0.5,
+                             F_TOP),
+        "outline": FwCache.key(replace(m, outline=translate(m.outline, 1e-6)), mesh, 0.5, F_TOP),
+        "eps_r": FwCache.key(replace(m, dielectrics=[(*d0[:2], d0[2] + 0.1, d0[3]), *m.dielectrics[1:]]), mesh, 0.5,
+                             F_TOP),
+        "tan_d": FwCache.key(replace(m, dielectrics=[(*d0[:3], d0[3] * 2), *m.dielectrics[1:]]), mesh, 0.5, F_TOP),
+        "mesh": FwCache.key(m, FwMesh(mesh.x, mesh.y, mesh.z + np.r_[np.zeros(len(mesh.z) - 1), 1e-6]), 0.5, F_TOP),
+        "port name": FwCache.key(replace(m, ports=[("X1", box, axis), *m.ports[1:]]), mesh, 0.5, F_TOP),
+        "port box": FwCache.key(replace(m, ports=[(name, (box[0] + 1e-6, *box[1:]), axis), *m.ports[1:]]), mesh,
+                                0.5, F_TOP),
+        "r_t": FwCache.key(m, mesh, 0.25, F_TOP),
+        "f_top": FwCache.key(m, mesh, 0.5, 2 * F_TOP),
+        "f_lo": FwCache.key(m, mesh, 0.5, F_TOP, f_lo=F_TOP / 50),
+        "debye": FwCache.key(m, mesh, 0.5, F_TOP, debye="cavity"),
+        "end_db": FwCache.key(m, mesh, 0.5, F_TOP, end_db=-60),
+        "version": FwCache.key(m, mesh, 0.5, F_TOP, version="v0.38.0"),
+    }
+    assert base not in variants.values()
+    assert len(set(variants.values())) == len(variants), variants
+
+
+def test_put_get_roundtrip(cache, tmp_path):
+    """put writes cache_dir()/fullwave/<key>/exc_<i>.npz by a temp file and a rename (no temp file stays); get gives
+    back the run: its time base, every port's u and i (by name, in the model's order), the excited port and how the
+    run ended. A run not in the cache is None."""
+    t, u, i = _run()
+    cache.put("k" * 64, 1, u, i, t=t, names=("C1", "U1", "U2"), dt=5e-14, steps=1000, ended="end_db")
+    path = tmp_path / "xdg" / "copperem" / "fullwave" / ("k" * 64) / "exc_1.npz"
+    assert path.is_file()
+    assert sorted(p.name for p in path.parent.iterdir()) == ["exc_1.npz"]
+    run = cache.get("k" * 64, 1)
+    assert run is not None
+    assert run.names == ("C1", "U1", "U2") and run.excite == 1 and run.excite_name == "U1"
+    assert np.array_equal(run.t, t) and np.array_equal(run.u, u) and np.array_equal(run.i, i)
+    assert run.ended == "end_db" and run.steps == 1000 and run.t_end == pytest.approx(1000 * 5e-14)
+    assert cache.get("k" * 64, 0) is None and cache.get("j" * 64, 1) is None
+
+
+def test_corrupt_file_is_a_miss(cache):
+    """A truncated or garbled npz (a crash mid-write on a file system without atomic rename, a disk error) is a miss,
+    never an exception; the next put replaces it."""
+    t, u, i = _run()
+    key = "c" * 64
+    cache.put(key, 0, u, i, t=t, names=("C1", "U1", "U2"), dt=5e-14, steps=1000, ended="max_steps")
+    path = cache.path(key, 0)
+    data = path.read_bytes()
+    path.write_bytes(data[: len(data) // 2])
+    assert cache.get(key, 0) is None
+    path.write_bytes(b"not a zip file at all")
+    assert cache.get(key, 0) is None
+    cache.put(key, 0, u, i, t=t, names=("C1", "U1", "U2"), dt=5e-14, steps=1000, ended="max_steps")
+    assert cache.get(key, 0) is not None
+
+
+def test_put_rejects_mismatched_shapes(cache):
+    t, u, i = _run()
+    with pytest.raises(ValueError, match="names"):
+        cache.put("d" * 64, 0, u, i, t=t, names=("C1", "U1"), dt=5e-14, steps=10, ended="end_db")
+    with pytest.raises(ValueError, match="samples"):
+        cache.put("d" * 64, 0, u, i[:, :-1], t=t, names=("C1", "U1", "U2"), dt=5e-14, steps=10, ended="end_db")

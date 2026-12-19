@@ -1,0 +1,153 @@
+"""Per-excitation full-wave results, cached by a hash of everything they depend on (spec §6.4): re-running after a
+capacitor change costs nothing (the elements are attached afterwards), and a cancelled full check resumes with the
+excitations it finished.
+
+Layout: cache_dir()/fullwave/<key>/exc_<i>.npz, one file per excitation i (the index of the excited port in
+FwModel.ports; the key holds the port list, names and boxes, so i names the same port for the same key). Each holds
+the run's FwRun (post.py): the port names, the time base, every port's u(t) and i(t), the time step, the steps run and
+how the run ended. Time-domain, so any frequency grid (and the run's f_lo) can be had from it.
+
+The key (FwCache.key) is the SHA-256 of: CACHE_VERSION; the model's geometry (every metal, via, strap and the
+outline, as WKB, with their z), its stackup (the dielectrics' z, eps_r, tan_d) and cavity spans; the mesh lines; the
+ports (names, boxes, axes); R_t, f_top, f_lo (the Debye fit's band and the run's bound), the end criterion, the Debye
+variant and the fit's constants (poles per decade, margin); and the openEMS version. Floats are hashed by their exact
+bits.
+
+Writes are atomic: the npz goes to a temp file in the same directory, then os.replace. A file that cannot be read back
+whole (truncated, garbled) is a miss, never an error; the next put replaces it."""
+
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import os
+import struct
+import tempfile
+import zipfile
+from pathlib import Path
+
+import numpy as np
+
+from . import csx
+from .geometry import FwModel
+from .locate import cache_dir
+from .mesh import FwMesh
+from .post import FwRun
+
+CACHE_VERSION = 1  # bump when the run, its post-processing or this file's layout changes what a key means
+END_DB = -50.0
+_ENDED = ("end_db", "max_steps")
+
+
+class _Hash:
+    def __init__(self) -> None:
+        self.h = hashlib.sha256()
+
+    def tag(self, s: str) -> None:
+        b = s.encode("utf-8")
+        self.h.update(struct.pack("<I", len(b)) + b)
+
+    def num(self, *vs: float) -> None:
+        for v in vs:
+            self.h.update(struct.pack("<d", float(v)))
+
+    def arr(self, a) -> None:
+        a = np.ascontiguousarray(np.asarray(a, dtype="<f8"))
+        self.h.update(struct.pack("<Q", a.size) + a.tobytes())
+
+    def geom(self, g) -> None:
+        b = g.wkb
+        self.h.update(struct.pack("<Q", len(b)) + b)
+
+
+class FwCache:
+    """cache_dir()/fullwave/<key>/exc_<i>.npz (module docstring)."""
+
+    def __init__(self, root: Path | None = None) -> None:
+        self.root = Path(root) if root is not None else cache_dir() / "fullwave"
+
+    @staticmethod
+    def key(m: FwModel, mesh: FwMesh, r_t: float, f_top: float, *, f_lo: float | None = None,
+            end_db: float = END_DB, debye: str = "all", version: str = "") -> str:
+        """The hash of everything a run of `m` on `mesh` depends on (module docstring); f_lo None is write_xml's
+        default (f_top / csx.F_LO_RATIO)."""
+        h = _Hash()
+        h.tag(f"copperem-fullwave-{CACHE_VERSION}")
+        h.tag("metals")
+        for layer, g, z0, z1 in m.metals:
+            h.tag(layer)
+            h.geom(g)
+            h.num(z0, z1)
+        h.tag("vias")
+        for v in m.vias:
+            h.num(*v)
+        h.tag("straps")
+        for name, g, z in m.straps:
+            h.tag(name)
+            h.geom(g)
+            h.num(z)
+        h.tag("outline")
+        h.geom(m.outline)
+        h.tag("dielectrics")
+        for d in m.dielectrics:
+            h.num(*d)
+        h.tag("cavities")
+        for span in m.cavities:
+            h.num(*span)
+        h.tag("mesh")
+        for lines in (mesh.x, mesh.y, mesh.z):
+            h.arr(lines)
+        h.tag("ports")
+        for name, box, axis in m.ports:
+            h.tag(name)
+            h.num(*box, axis)
+        h.tag("run")
+        h.num(r_t, f_top, f_top / csx.F_LO_RATIO if f_lo is None else f_lo, end_db)
+        h.tag(debye)
+        h.num(csx.POLES_PER_DECADE, csx.POLE_MARGIN_DECADES)
+        h.tag(version)
+        return h.h.hexdigest()
+
+    def path(self, key: str, i: int) -> Path:
+        return self.root / key / f"exc_{int(i)}.npz"
+
+    def get(self, key: str, i: int) -> FwRun | None:
+        """The cached run of excitation i, or None (not there, or unreadable)."""
+        path = self.path(key, i)
+        try:
+            with np.load(path, allow_pickle=False) as z:
+                names = tuple(str(v) for v in z["names"])
+                run = FwRun(names, int(z["excite"]), z["t"].copy(), z["u"].copy(), z["i"].copy(), float(z["dt"]),
+                            int(z["steps"]), str(z["ended"]))
+        except (OSError, ValueError, KeyError, EOFError, zipfile.BadZipFile):
+            return None
+        p, n = run.u.shape if run.u.ndim == 2 else (-1, -1)
+        if run.excite != int(i) or len(names) != p or run.i.shape != (p, n) or run.t.shape != (n,) \
+                or run.ended not in _ENDED:
+            return None
+        return run
+
+    def put(self, key: str, i: int, u: np.ndarray, i_: np.ndarray, *, t: np.ndarray, names: tuple[str, ...],
+            dt: float, steps: int, ended: str) -> None:
+        """Store excitation i's run: u, i_ (P, N) every port's voltage and current on the times t (N,), the ports'
+        names (P, FwModel.ports order), openEMS's time step, the steps run and how it ended ("end_db" or
+        "max_steps"). Atomic (module docstring)."""
+        u, i_, t = np.asarray(u, dtype=float), np.asarray(i_, dtype=float), np.asarray(t, dtype=float)
+        if u.ndim != 2 or u.shape[0] != len(names):
+            raise ValueError(f"u has {u.shape[0] if u.ndim == 2 else '?'} rows for {len(names)} port names")
+        if i_.shape != u.shape or t.shape != (u.shape[1],):
+            raise ValueError(f"u {u.shape}, i {i_.shape} and t {t.shape} do not hold the same samples")
+        if not 0 <= int(i) < len(names) or ended not in _ENDED:
+            raise ValueError(f"bad run record: excitation {i} of {len(names)} ports, ended {ended!r}")
+        path = self.path(key, i)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(prefix=path.stem + ".", suffix=".tmp", dir=path.parent)
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                np.savez(fh, names=np.array(names, dtype=str), excite=np.int64(i), t=t, u=u, i=i_,
+                         dt=np.float64(dt), steps=np.int64(steps), ended=np.array(ended))
+            os.replace(tmp, path)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp)
+            raise
