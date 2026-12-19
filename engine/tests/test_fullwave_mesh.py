@@ -8,13 +8,15 @@ from dataclasses import replace
 import numpy as np
 import pytest
 from cases import plane_pair_board
-from test_fullwave_geometry import _decap, _ic, _model, _vrm
+from test_fullwave_geometry import SPEC, _decap, _ic, _model, _vrm
 
 from emsolver.constants import C0
 from emsolver.model import CopperLayer, Stackup, Via
 from emsolver.pdn.fullwave import FullwaveError
-from emsolver.pdn.fullwave.geometry import antipad_half
+from emsolver.pdn.fullwave.geometry import MIN_SPACE_M, antipad_half, build_fw_model
 from emsolver.pdn.fullwave.mesh import RATIO, FwMesh, build_mesh
+from emsolver.pdn.plane.cavities import find_cavities
+from emsolver.pdn.plane.ports import find_ports
 
 MM = 1e-3
 F_TOP = 3e9
@@ -70,9 +72,12 @@ def test_lines_merged_below_min_space():
     base = _board()
     stitch = [Via("GND", (10 * MM, 4 * MM), 0.4 * MM, 0.2 * MM, ("F.Cu", "B.Cu")),
               Via("GND", (10.01 * MM, 4 * MM), 0.4 * MM, 0.2 * MM, ("F.Cu", "B.Cu"))]
-    m, _ = _model(replace(base, vias=[*base.vias, *stitch]))
+    board = replace(base, vias=[*base.vias, *stitch])
+    cavities, _ = find_cavities(board, SPEC.net, SPEC.ref_net)
+    ports, _, _ = find_ports(board, SPEC, cavities, ["C1"])
     for min_space in (20e-6, 50e-6):
-        mesh = build_mesh(m, F_TOP, min_space=min_space)
+        m = build_fw_model(board, SPEC, ports, min_space=min_space)
+        mesh = build_mesh(m, F_TOP)
         for lines in (mesh.x, mesh.y):
             assert np.min(np.diff(lines)) >= min_space * (1 - 1e-9)
         s = next(v[2] for v in m.vias if abs(v[0] - 10 * MM) < 1e-9)
@@ -134,3 +139,13 @@ def test_mesh_deterministic():
     for u, v in ((a.x, b.x), (a.y, b.y), (a.z, b.z)):
         assert u.dtype == np.float64 and np.array_equal(u, v)
         assert np.all(np.diff(u) > 0)
+
+
+def test_mesh_at_the_models_min_space_only():
+    """M17.11: the stacked straps are checked at the model's min_space (a neck narrower than 2 min_space is cut), so
+    the mesh merges lines at that same distance: build_mesh uses the model's min_space and refuses another one."""
+    m, _ = _model(_board())
+    assert m.min_space == MIN_SPACE_M
+    assert np.array_equal(build_mesh(m, F_TOP).x, build_mesh(m, F_TOP, min_space=MIN_SPACE_M).x)
+    with pytest.raises(FullwaveError, match=r"min_space of 50 um.*checked at 20 um"):
+        build_mesh(m, F_TOP, min_space=50e-6)

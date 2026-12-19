@@ -44,6 +44,11 @@ executable on a file written here (tests/test_fullwave_csx.py, -m openems).
   fastest, at f_top 10^POLE_MARGIN_DECADES, has 1 / (2 pi f_top 3.2), 50 ps at f_top = 1 GHz, against ~0.05-0.1 ps.
   The inner copper layers' own thickness is filled (where there is no copper) with the mean (eps_r, tan_d) of the two
   dielectrics around it (the resin), fitted the same way; the outer layers' with air. Background: air.
+  openEMS runs the Debye update on one thread (Engine_Ext_DebyeMaterial has no threaded update): 7 poles on a fifth
+  of the demo's cells take it from 73 to 25.5 MC/s on 4 threads. write_xml's debye="cavity" fits only the dielectrics
+  inside the rail/reference cavities (FwModel.cavities, the 2D model's dielectrics) and makes every other dielectric
+  and resin a plain lossless Material of its eps_r: the 2D model has no loss outside its cavities either (the
+  mounting branches are lossless inductances). debye="all" (the default) fits every one.
 - Ports, as openEMS's LumpedPort(R = r_t, exc_dir = axis): every port a LumpedElement (R = r_t, Caps = 1) over its box
   `port_resist_<i>`; the excited port `excite` also an Excitation `port_excite_<i>` (E-field soft source, Type 0) over
   the box with its axis component -direction (direction = sign(stop - start) on the axis: the stop side, the rail strap,
@@ -78,6 +83,7 @@ F_LO_RATIO = 100  # write_xml's default f_lo: f_top / F_LO_RATIO
 POLES_PER_DECADE = 2  # Debye poles per decade of frequency (log-spaced)
 POLE_MARGIN_DECADES = 0.5  # the poles reach this far below f_lo and above f_top
 _FIT_POINTS_PER_DECADE = 20  # samples of the band for the least-squares fit
+DEBYE_VARIANTS = ("all", "cavity")  # write_xml's debye: Debye fits on every dielectric, or on the cavities' only
 
 
 def _mm(v: float) -> str:
@@ -184,15 +190,52 @@ def _material(props: ET.Element, name: str, fit: tuple[float, list[tuple[float, 
     return ET.SubElement(el, "Primitives")
 
 
+def _plain(props: ET.Element, name: str, eps_r: float) -> ET.Element:
+    el = _prop(props, "Material", Name=name, Isotropy="1")
+    ET.SubElement(el, "Property", Epsilon=_num(eps_r))
+    return ET.SubElement(el, "Primitives")
+
+
+def _in_cavity(z0: float, z1: float, spans: list[tuple[float, float]]) -> bool:
+    return any(z0 >= lo - 1e-12 and z1 <= hi + 1e-12 for lo, hi in spans)
+
+
 def _metal(props: ET.Element, name: str) -> ET.Element:
     return ET.SubElement(_prop(props, "Metal", Name=name), "Primitives")
 
 
+def materials(m: FwModel, f_top: float, f_lo: float | None = None, debye: str = "all"
+              ) -> list[tuple[str, float, float, float, tuple[float, list[tuple[float, float]]] | None]]:
+    """(name, z0, z1, eps_r, fit) of every stack slab as write_xml writes it, in z order: each dielectric
+    ("dielectric_<k>") and the resin in each inner copper layer's thickness ("resin_<k>", the mean of its two
+    neighbours); fit (eps_inf, [(d_eps, tau), ...]) for a DebyeMaterial (debye_fit over [f_lo, f_top]), None for a
+    plain Material of eps_r (debye="cavity", outside FwModel.cavities). f_lo None: f_top / F_LO_RATIO."""
+    if debye not in DEBYE_VARIANTS:
+        raise FullwaveError(f"unknown debye variant {debye!r}: one of {', '.join(DEBYE_VARIANTS)}")
+    f_lo = f_top / F_LO_RATIO if f_lo is None else f_lo
+    fits: dict[tuple[float, float], tuple[float, list[tuple[float, float]]]] = {}
+
+    def entry(name: str, z0: float, z1: float, eps_r: float, tan_d: float):
+        if debye == "all" or _in_cavity(z0, z1, m.cavities):
+            if (eps_r, tan_d) not in fits:
+                fits[(eps_r, tan_d)] = debye_fit(eps_r, tan_d, f_lo, f_top)
+            return name, z0, z1, eps_r, fits[(eps_r, tan_d)]
+        return name, z0, z1, eps_r, None
+
+    diel = sorted(m.dielectrics)
+    out = [entry(f"dielectric_{k}", z0, z1, eps_r, tan_d) for k, (z0, z1, eps_r, tan_d) in enumerate(diel)]
+    for k, (lo, hi) in enumerate(itertools.pairwise(diel)):  # an inner copper layer's own thickness: resin
+        if hi[0] > lo[1]:
+            out.append(entry(f"resin_{k}", lo[1], hi[0], (lo[2] + hi[2]) / 2, (lo[3] + hi[3]) / 2))
+    return out
+
+
 def write_xml(path: Path, m: FwModel, mesh: FwMesh, excite: int, r_t: float, f_top: float, end_db: float = -50,
-              *, max_steps: int = MAX_STEPS, f_lo: float | None = None) -> None:
+              *, max_steps: int = MAX_STEPS, f_lo: float | None = None, debye: str = "all") -> None:
     """Write the openEMS XML of `m` on `mesh` with port `excite` (index in m.ports) driven and every port terminated
     in r_t (ohm), a Gaussian pulse up to f_top (Hz), ending at end_db, the dielectrics fitted to their eps_r and tan_d
-    over [f_lo, f_top] (f_lo default f_top / F_LO_RATIO; pass the run's own f_lo, spec §6.5) (module docstring)."""
+    over [f_lo, f_top] (f_lo default f_top / F_LO_RATIO; pass the run's own f_lo, spec §6.5), every one or only the
+    cavities' (debye, DEBYE_VARIANTS) (module docstring)."""
     if not 0 <= excite < len(m.ports):
         raise FullwaveError(f"cannot excite port {excite}: the model has {len(m.ports)} ports")
     f_lo = f_top / F_LO_RATIO if f_lo is None else f_lo
@@ -211,21 +254,9 @@ def write_xml(path: Path, m: FwModel, mesh: FwMesh, excite: int, r_t: float, f_t
     cs = ET.SubElement(root, "ContinuousStructure", CoordSystem="0")
     props = ET.SubElement(cs, "Properties")
 
-    fits: dict[tuple[float, float], tuple[float, list[tuple[float, float]]]] = {}
-
-    def fit(eps_r: float, tan_d: float):
-        if (eps_r, tan_d) not in fits:
-            fits[(eps_r, tan_d)] = debye_fit(eps_r, tan_d, f_lo, f_top)
-        return fits[(eps_r, tan_d)]
-
-    diel = sorted(m.dielectrics)
-    for k, (z0, z1, eps_r, tan_d) in enumerate(diel):
-        _extrusion(_material(props, f"dielectric_{k}", fit(eps_r, tan_d)), m.outline, _snap(z0, lines[2]),
-                   _snap(z1, lines[2]), PRIO_DIELECTRIC)
-    for k, (lo, hi) in enumerate(itertools.pairwise(diel)):  # an inner copper layer's own thickness: resin
-        if hi[0] > lo[1]:
-            prims = _material(props, f"resin_{k}", fit((lo[2] + hi[2]) / 2, (lo[3] + hi[3]) / 2))
-            _extrusion(prims, m.outline, _snap(lo[1], lines[2]), _snap(hi[0], lines[2]), PRIO_DIELECTRIC)
+    for name, z0, z1, eps_r, fit in materials(m, f_top, f_lo, debye):
+        prims = _material(props, name, fit) if fit is not None else _plain(props, name, eps_r)
+        _extrusion(prims, m.outline, _snap(z0, lines[2]), _snap(z1, lines[2]), PRIO_DIELECTRIC)
     for layer, geom, z0, z1 in m.metals:
         _extrusion(_metal(props, f"metal_{layer}"), geom, _snap(z0, lines[2]), _snap(z1, lines[2]), PRIO_METAL)
     if m.vias:

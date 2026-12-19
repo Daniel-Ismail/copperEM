@@ -29,7 +29,7 @@ import numpy as np
 
 from ...constants import C0
 from . import FullwaveError
-from .geometry import MIN_SPACE_M, FwModel, antipad_half
+from .geometry import FwModel, antipad_half
 
 RATIO = 1.5  # max ratio of neighbouring cells
 LAMBDA_DIV = 20  # max cell: lambda / 20 at f_top in the highest eps_r
@@ -163,10 +163,16 @@ def _graded(fixed: np.ndarray, caps, floor: float) -> np.ndarray:
     return lines
 
 
-def build_mesh(m: FwModel, f_top: float, cell_cap: int = 20_000_000, min_space: float = MIN_SPACE_M) -> FwMesh:
-    """The mesh of `m` for a run up to f_top (Hz) (module docstring). Raises FullwaveError when it has more than
-    cell_cap cells (FwMesh.cells). min_space (20 um) should be the one `m` was built with (build_fw_model checks its
-    stacked straps at that resolution)."""
+def build_mesh(m: FwModel, f_top: float, cell_cap: int = 20_000_000, min_space: float | None = None) -> FwMesh:
+    """The mesh of `m` for a run up to f_top (Hz) (module docstring), its lines merged at m.min_space (the resolution
+    build_fw_model checked the stacked straps at; MIN_SPACE_M, 20 um, by default). Raises FullwaveError when it has
+    more than cell_cap cells (FwMesh.cells), or when a min_space other than the model's is asked for (build the model
+    at that min_space instead)."""
+    if min_space is None:
+        min_space = m.min_space
+    elif not math.isclose(min_space, m.min_space, rel_tol=1e-9, abs_tol=0.0):
+        raise FullwaveError(f"a mesh at a min_space of {min_space * 1e6:.3g} um for a model whose straps were checked "
+                            f"at {m.min_space * 1e6:.3g} um: build the model at the mesh's min_space")
     eps_max = max([1.0, *(e for _, _, e, _ in m.dielectrics)])
     h = C0 / (f_top * math.sqrt(eps_max)) / LAMBDA_DIV
     margin = max(AIR_MARGIN_M, C0 / f_top / LAMBDA_DIV)

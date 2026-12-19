@@ -326,3 +326,30 @@ def test_openems_runs_one_port_case(tmp_path):
     assert z2.imag < 0 and abs(z2) <= 1 / (2 * np.pi * 2e9 * c_plates), z2
     assert z45.imag > 0, z45
 
+
+
+def test_debye_on_cavity_dielectrics_only(tmp_path):
+    """debye="cavity": only the dielectrics between the rail and reference plates (FwModel.cavities, the 2D model's
+    cavities) are Debye fits; every other dielectric and resin is a plain Material of the same eps_r, lossless (the 2D
+    model has no loss outside its cavities either). openEMS runs its Debye update on one thread only, so this cuts the
+    run time where most of the stack is outside the cavities. Any other variant is an error."""
+    m, _ = _model(_board())
+    mesh = build_mesh(m, F_TOP)
+    write_xml(tmp_path / "sim.xml", m, mesh, 0, 0.5, F_TOP, debye="cavity")
+    props = ET.parse(tmp_path / "sim.xml").getroot().find("ContinuousStructure/Properties")
+    targets = _targets(m)
+    (z_lo, z_hi), = m.cavities
+    inside = {f"dielectric_{k}" for k, (z0, z1, _, _) in enumerate(sorted(m.dielectrics))
+              if z0 >= z_lo - 1e-12 and z1 <= z_hi + 1e-12}
+    assert inside == {"dielectric_1"}  # In1-In2; the resin in In1's and In2's own thickness is outside the span
+    debye = {e.get("Name") for e in props.findall("DebyeMaterial")}
+    plain = {e.get("Name"): e.find("Property") for e in props.findall("Material")}
+    assert debye == inside and set(plain) == set(targets) - inside
+    for name, prop in plain.items():
+        assert float(prop.get("Epsilon")) == pytest.approx(targets[name][0], rel=1e-12)
+        assert prop.get("Kappa") is None
+    write_xml(tmp_path / "all.xml", m, mesh, 0, 0.5, F_TOP)  # the default: Debye everywhere
+    props = ET.parse(tmp_path / "all.xml").getroot().find("ContinuousStructure/Properties")
+    assert {e.get("Name") for e in props.findall("DebyeMaterial")} == set(targets) and not props.findall("Material")
+    with pytest.raises(FullwaveError, match="debye"):
+        write_xml(tmp_path / "bad.xml", m, mesh, 0, 0.5, F_TOP, debye="outer")

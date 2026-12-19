@@ -22,11 +22,16 @@ PEC strap, its reference pads by another, and the lumped port is the box between
   board level, branch.py), stacked straps: a square post on every pad (so each pad's escapes and vias stay as the 2D
   branches have them), the rail strap a sheet STRAP_GAP_M off the pads over the footprint with a hole STRAP_HOLE_M
   around each reference post, the reference strap a sheet 2 STRAP_GAP_M off; the posts are in `vias`, and the port
-  is between the sheets (along z) above the rail post nearest the part's position. Each sheet must stay one piece
-  that holds all its posts at the mesh's resolution (eroded by min_space, the mesh's line merge distance, as merging
-  can move each edge of a neck in by up to half of it), else FullwaveError naming the part. The sheets add a residual
-  loop of their own, about mu0 STRAP_GAP_M per square between the port and the reference posts, and some plate
-  capacitance: noted per part (FwModel.notes), a likely cause of a full-wave/2D difference.
+  is between the sheets (along z) above the rail post nearest a reference post (the shortest loop through the
+  sheets; ties to the one nearest the rail pads' centroid, then the lowest x, y). Each sheet must stay one piece that
+  holds all its posts at the mesh's resolution (eroded by min_space, the mesh's line merge distance, as merging can
+  move each edge of a neck in by up to half of it), else FullwaveError naming the part; FwModel.min_space records it
+  (build_mesh meshes at it). The sheets add a residual loop of their own, about mu0 STRAP_GAP_M per square between
+  the port and the nearest reference post: FwModel.strap_l[port] = mu0 STRAP_GAP_M d / w (d that distance, w the
+  footprint's narrower side), noted per part with the sheets' plate capacitance (FwModel.notes); the comparison with
+  the 2D model adds it to the 2D port (it is the full-wave port's, not the board's).
+FwModel.cavities are the z spans of the rail/reference cavities (plane.cavities.find_cavities: between the facing
+plate faces), where the 2D model has its dielectrics (csx.write_xml's debye="cavity").
 A port box is (x_start, y_start, z_start, x_stop, y_stop, z_stop) with start on the reference strap and stop on the rail
 strap along the port's axis (0 x, 1 y, 2 z): as openEMS's LumpedPort, the stop side is driven positive, so the port
 voltage is V(rail) - V(reference) and its current the current into the rail.
@@ -49,7 +54,7 @@ from ...geometry import QUAD_SEGS, _shapes, pad_polygon
 from ...model import Board, Pad, Stackup
 from ...project import RailSpec
 from ..mounting import SNAP_M, _pad_mount
-from ..plane.cavities import _fill, _polygons
+from ..plane.cavities import _fill, _polygons, find_cavities
 from ..plane.ports import ANTIPAD_FALLBACK_M, Port, _axis_pad
 from . import FullwaveError
 
@@ -71,6 +76,9 @@ class FwModel:
     # the dielectrics' xy extent: the board outline (cut to the region); not in the plan's interface, which says "board
     # outline extent" but gives the writer no outline
     outline: MultiPolygon = field(default_factory=MultiPolygon)
+    strap_l: dict[str, float] = field(default_factory=dict)  # stacked-strap ports: their straps' residual loop, H
+    min_space: float = MIN_SPACE_M  # the mesh resolution the stacked straps were checked at (build_mesh uses it), m
+    cavities: list[tuple[float, float]] = field(default_factory=list)  # z spans of the rail/reference cavities, m
 
 
 def via_side(r: float) -> float:
@@ -275,7 +283,7 @@ def build_fw_model(board: Board, spec: RailSpec, ports: list[Port], region=None,
         outline = box(*unary_union([g for _, g, _, _ in metals]).bounds)
     outline = _multi(outline.intersection(clip) if clip is not None else outline)
 
-    fw_ports, straps = [], []
+    fw_ports, straps, strap_l = [], [], {}
     n_layers = len(st.copper)
     for p in ports:
         rail, ref, two_pad = port_pads[p.name]
@@ -310,26 +318,33 @@ def build_fw_model(board: Board, spec: RailSpec, ports: list[Port], region=None,
             _check_strap(p.name, n, sheet, [sq for q, _, sq in posts if q.net == n], min_space)
         straps.append((f"{p.name}.rail", rail_sheet, z_r))
         straps.append((f"{p.name}.ref", ref_sheet, z_g))
+
+        def to_ref(q: Pad, ref: list[Pad] = ref) -> float:
+            return min(math.hypot(r.center[0] - q.center[0], r.center[1] - q.center[1]) for r in ref)
+
         q0, s0, _ = min((qs for qs in posts if qs[0].net == net),
-                        key=lambda qs: (math.hypot(qs[0].center[0] - p.xy[0], qs[0].center[1] - p.xy[1]),
+                        key=lambda qs: (round(to_ref(qs[0]), 9),
+                                        round(math.hypot(qs[0].center[0] - p.xy[0], qs[0].center[1] - p.xy[1]), 9),
                                         qs[0].center[0], qs[0].center[1]))
         cx, cy = q0.center
         fw_ports.append((p.name, (cx - s0 / 2, cy - s0 / 2, z_g, cx + s0 / 2, cy + s0 / 2, z_r), 2))
-        d = min(math.hypot(q.center[0] - cx, q.center[1] - cy) for q, _, _ in posts if q.net == ref_net)
+        d = to_ref(q0)
         x0, y0, x1, y1 = foot.bounds
         w = min(x1 - x0, y1 - y0)
+        strap_l[p.name] = MU0 * g * d / w
         why = ("a multi-pin part" if not two_pad else "a two-pad part whose pad-plane straps would touch other copper")
         notes.append(f"{p.name}: {why} ({len(rail)} {net}, {len(ref)} {ref_net} pads), tied by stacked straps on "
                      f"posts on its pads (its escapes kept), the {net} sheet {g * 1e6:.0f} um and the {ref_net} sheet "
                      f"{2 * g * 1e6:.0f} um off them, with the port between the sheets above pad {q0.number}; the "
                      f"sheets add a residual loop the 2D model has not (mu0 x {g * 1e6:.0f} um = "
                      f"{MU0 * g * 1e12:.0f} pH per square, {d * 1e3:.2f} mm to the nearest {ref_net} post across "
-                     f"{w * 1e3:.2f} mm: roughly {MU0 * g * d / w * 1e12:.0f} pH) and some plate capacitance")
+                     f"{w * 1e3:.2f} mm: roughly {strap_l[p.name] * 1e12:.0f} pH) and some plate capacitance")
 
     dielectrics = [(faces[st.copper[k + 1].name][1], faces[st.copper[k].name][0], d.eps_r, d.loss_tangent)
                    for k, d in enumerate(st.dielectrics)]
+    spans = sorted({(faces[c.lower][1], faces[c.upper][0]) for c in find_cavities(board, net, ref_net)[0]})
     return FwModel(metals, vias, dielectrics, fw_ports, straps, tuple(region) if region is not None else None, notes,
-                   outline)
+                   outline, strap_l, min_space, spans)
 
 
 def _plane_clear(sep, rail_polys, ref_polys, layer_cu, squares, layer, li, net, ref_net) -> bool:
