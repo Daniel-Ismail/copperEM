@@ -1,0 +1,224 @@
+{
+ "about": "validation cases 6 (validation/test_fullwave_rect.py) and 7 (validation/test_fullwave_vs_2d.py) as the openems job last ran them; read by emsolver.pdn.plane.validated.fullwave_validated",
+ "cases": {
+  "6": {
+   "at_hz": 3798946481.136181,
+   "band": [
+    299998741.5652789,
+    4500000000.0
+   ],
+   "cells": 240240,
+   "db_tol": 1.0,
+   "dt": 1.02843e-13,
+   "f_lo": 299998741.5652789,
+   "f_top": 5000000000.0,
+   "from_cache": true,
+   "max_db": 0.8562051533954795,
+   "openems": "v0.37.0",
+   "passed": true,
+   "peak_tol": 0.02,
+   "peaks": [
+    [
+     1446663464.7962666,
+     1433259819.3223548,
+     -0.009265213230362002
+    ],
+    [
+     4048262511.2100043,
+     4077068351.897236,
+     0.007115605919197465
+    ],
+    [
+     1390555196.264605,
+     1373096970.0505486,
+     -0.012554860289583525
+    ],
+    [
+     4218570473.5642023,
+     4257070594.979739,
+     0.00912634307209026
+    ]
+   ],
+   "plane_c_pf": {
+    "analytic": 76.927359378146,
+    "effective": 78.36890993309771,
+    "fullwave": 78.30751454070494
+   },
+   "r_t": 1.0,
+   "raw": {
+    "at_hz": 3886918290.079447,
+    "band": [
+     299998741.5652789,
+     4500000000.0
+    ],
+    "db_tol": 1.0,
+    "max_db": 1.0333187000147852,
+    "passed": false,
+    "peak_tol": 0.02,
+    "peaks": [
+     [
+      1464303310.1372073,
+      1433259819.3223548,
+      -0.021200177995871372
+     ],
+     [
+      4097879935.6357346,
+      4077068351.897236,
+      -0.005078622132756561
+     ],
+     [
+      1405903978.2076237,
+      1373096970.0505486,
+      -0.023335169873336947
+     ],
+     [
+      4270530811.333163,
+      4257070594.979739,
+      -0.003151883676310918
+     ]
+    ],
+    "worst": "the voltage at P2 per amp into P1"
+   },
+   "reference": "analytic cavity (validation/segmentation.py RectModel, PEC, the Debye fit), the plates on the effective dimensions of Hammerstad's edge extension (1975; Balanis, Antenna Theory, eqs. 14-1, 14-2): 0.0935 mm per edge",
+   "rung_down": true,
+   "runs": 2,
+   "steps": [
+    162060,
+    162060
+   ],
+   "wall_s": 0.0010573969993856736,
+   "worst": "the voltage at P2 per amp into P1"
+  },
+  "7_lshape": {
+   "at_hz": 529739915.8699335,
+   "band": [
+    299999772.3373728,
+    3000000000.0
+   ],
+   "causes": [
+    "edge fringing on a small plane (by Palmer's formula the fringing field adds 4.2 % to the plane capacitance of the 45 x 15 mm plane; the 2D model has none, so its resonances sit about 2.1 % higher)",
+    "mounting closed forms (the 2D ports' via, escape and pad inductances are closed forms, about +/-50 %)",
+    "conductor loss (the full-wave copper is lossless, PEC: its peaks are higher and sharper)",
+    "mesh (the 2D plane mesh and the full-wave FDTD mesh: refine either and compare again)"
+   ],
+   "cells": 324000,
+   "db_tol": 2.0,
+   "dt": 8.40317e-14,
+   "f_lo": 299999772.3373728,
+   "f_top": 4000000000.0,
+   "from_cache": true,
+   "max_db": 1.399163665912134,
+   "openems": "v0.37.0",
+   "passed": false,
+   "peak_tol": 0.03,
+   "peaks": [
+    [
+     561936788.0271883,
+     572189424.3142872,
+     0.0182451772255261
+    ],
+    [
+     2073154516.845752,
+     2162669775.5933294,
+     0.04317828604679819
+    ],
+    [
+     2940464554.4419336,
+     3013794556.2751493,
+     0.024938236960701188
+    ]
+   ],
+   "ports": [
+    "C1",
+    "U1"
+   ],
+   "quick": {
+    "at_hz": 529739915.8699335,
+    "max_db": 1.398140493759957,
+    "passed": false,
+    "peaks": [
+     [
+      567710621.8563608,
+      578721468.349253,
+      0.019395174352891065
+     ],
+     [
+      2078794301.0947871,
+      2169023348.33963,
+      0.043404509622392284
+     ],
+     [
+      2943672301.7862897,
+      3017167909.0555143,
+      0.024967319638339314
+     ]
+    ],
+    "worst": "Z_in at U1"
+   },
+   "r_t": 1.0,
+   "reference": "the 2D plane model (run_pdn_plane), the same ports and R_t",
+   "rung_down": true,
+   "runs": 2,
+   "signoff_fullwave_share": 0.34545454545454546,
+   "steps": [
+    198338,
+    198338
+   ],
+   "wall_s": 0.0011856399978569243,
+   "worst": "Z_in at U1"
+  },
+  "7_slot": {
+   "at_hz": 681121143.492649,
+   "band": [
+    299998915.06232363,
+    3000000000.0
+   ],
+   "causes": [],
+   "cells": 198450,
+   "db_tol": 2.0,
+   "dt": 9.47948e-14,
+   "f_lo": 299998915.06232363,
+   "f_top": 4000000000.0,
+   "from_cache": true,
+   "max_db": 1.6336851696626056,
+   "openems": "v0.37.0",
+   "passed": true,
+   "peak_tol": 0.03,
+   "peaks": [
+    [
+     637854103.4001145,
+     642391025.2086031,
+     0.007112789248049589
+    ]
+   ],
+   "ports": [
+    "C1",
+    "U1"
+   ],
+   "quick": {
+    "at_hz": 607582161.455912,
+    "max_db": 1.6537597498690921,
+    "passed": true,
+    "peaks": [
+     [
+      645365515.9751563,
+      650729839.2334778,
+      0.008312069866664551
+     ]
+    ],
+    "worst": "Z_in at U1"
+   },
+   "r_t": 1.0,
+   "reference": "the 2D plane model (run_pdn_plane), the same ports and R_t",
+   "rung_down": true,
+   "runs": 2,
+   "signoff_fullwave_share": 0.3125,
+   "steps": [
+    175819,
+    175819
+   ],
+   "wall_s": 0.001109927998186322,
+   "worst": "Z_in at U1"
+  }
+ }
+}

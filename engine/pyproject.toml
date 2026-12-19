@@ -20,3 +20,4 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 "emsolver.pdn" = ["mount_l_cases.json", "plane_cases.json"]
+"emsolver.pdn.fullwave" = ["fw_cases.json"]

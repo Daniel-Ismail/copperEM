@@ -38,7 +38,8 @@ F_TOP = 1e9
 # says: "ok"; "slow:<k>" (port k's excitation runs until killed, with a grandchild in its process group, both pids
 # written to FAKE_OEMS_PIDS); "crash" (30 numbered lines to stderr, exit 1); "noprobes" (exit 0 without probe files);
 # "nodt" (prints no time step); "pause" (sleeps 1 s before writing its probes, every value scaled by its pid);
-# "truncated" (probes for the first half of the run only); "nan" (one NaN sample); "grow" (signals that grow). With
+# "truncated" (probes for the first half of the run only); "nan" (one NaN sample); "grow" (signals that grow); "ring"
+# (signals that keep their amplitude: a high-Q board stopped by its max_steps). With
 # --no-simulation it only prints the step (FAKE_OEMS_DT, default 5e-14) and exits 1, as openEMS does. Every start
 # appends the excited port to FAKE_OEMS_LOG (set-ups to FAKE_OEMS_SETUP_LOG) and, with FAKE_OEMS_XML_DIR, saves the
 # XML it was given there.
@@ -93,7 +94,7 @@ if mode != "noprobes":
                 fh.write(f"% time-domain {{kind}}\n% t/s\tx\n")
                 for s in range(n // 2 if mode == "truncated" else n):
                     t = (s * 20 + off) * dt
-                    x = tag * (1.0 + p + 10 * excite) * (1.03 if mode == "grow" else 0.95) ** s
+                    x = tag * (1.0 + p + 10 * excite) * {{"grow": 1.03, "ring": 1.0}}.get(mode, 0.95) ** s
                     if mode == "nan" and p == 0 and kind == "ut" and s == n // 2:
                         x = float("nan")
                     fh.write(f"{{t!r}}\t{{x!r}}\n")
@@ -374,9 +375,9 @@ def test_concurrent_runs_of_one_excitation(fake, tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize(("mode", "why"), [("truncated", "truncated record"), ("nan", "diverged"),
-                                           ("grow", "diverged/did not ring down")])
+                                           ("grow", "diverged")])
 def test_bad_record_not_cached(fake, tmp_path, monkeypatch, mode, why):
-    """A run whose probes stop short of the run's end, hold a NaN, or grow instead of ringing down is a FullwaveError
+    """A run whose probes stop short of the run's end, hold a NaN, or grow is a FullwaveError
     and is not cached; its work directory is kept for diagnosis (named in the error, the error in FAILED) until the
     excitation runs again."""
     exe, _log = fake
@@ -399,6 +400,27 @@ def test_bad_record_not_cached(fake, tmp_path, monkeypatch, mode, why):
                              cancel=threading.Event(), workroot=tmp_path / "runs")
     assert cache.get(key, 2) is not None and run.excite_name == "U2"
     assert _run_dirs(tmp_path / "runs") == []
+
+
+def test_run_not_rung_down_is_cached_with_its_flag(fake, tmp_path, monkeypatch):
+    """Task 19 carry (PRIORITY): a run that ends on its max_steps still ringing (a high-Q board, a short t_end) after
+    what can be hours of stepping is not refused: it is cached with rung_down False and comes back so (the comparison
+    turns it into a warning; it is valid above f_lo, spec §6.5), and a second call takes it from the cache."""
+    exe, log = fake
+    monkeypatch.setenv("FAKE_OEMS", "ring")
+    m, _ = _model(_board())
+    mesh = build_mesh(m, F_TOP)
+    s = FwSettings(r_t=0.5, f_top=F_TOP, f_lo=F_TOP / 100)
+    key = FwCache.key(m, mesh, s.r_t, s.f_top, f_lo=s.f_lo, debye=s.debye, end_db=s.end_db, version=exe.version)
+    cache = FwCache()
+    (run,) = run_excitations(exe, m, mesh, s, [1], cache=cache, threads=1, progress=lambda e: None,
+                             cancel=threading.Event(), workroot=tmp_path / "runs")
+    assert run.rung_down is False and cache.get(key, 1).rung_down is False
+    assert _run_dirs(tmp_path / "runs") == []
+    n = len(_starts(log))
+    (again,) = run_excitations(exe, m, mesh, s, [1], cache=cache, threads=1, progress=lambda e: None,
+                               cancel=threading.Event(), workroot=tmp_path / "runs")
+    assert again.rung_down is False and len(_starts(log)) == n
 
 
 def test_calibrate_cached(fake):

@@ -1,0 +1,476 @@
+"""2D against full-wave (spec §6.4, §6.6) and the sign-off curve (spec §7.3).
+
+FwResult is a finished full-wave check of one rail as the comparison and the sign-off use it: the quick check's one
+run (the sign-off load excited, every other port terminated in R_t: its terminated responses z_term, (F, P), the
+port voltages per amp into the load, Z_in in the load's column) or the full check's P runs (Z_board = V I^-1,
+z_full_runs). fw_result makes one from the runs (runner.run_excitations, the cache); `evaluate` gives the same at any
+frequency (the runs are time records: post.to_freq), `at` uses it.
+
+z_full_runs stacks the runs' port voltages and currents by excited port, in the model's port order, and checks the
+current matrix I per frequency before Z = V I^-1: openEMS steps in single precision (about 1e-7 relative), so a
+cond(I) above COND_MAX (1e5) would leave Z with more than about 1 % of noise. An ill-conditioned I is a port that
+carries next to no current in every run, an open port: z_full_runs names it (the left singular vector of I's smallest
+singular value peaks at that port's row) and raises FullwaveError. geometry.build_fw_model already leaves out the ports
+whose pads reach no plate (the demo's U5), so this is a backstop.
+
+compare (§6.4, §6.6) works on the terminated responses, both checks alike: the full-wave's (the quick run's z_term,
+or network.z_terminated of the full check's Z_board) against the 2D Z_board with the same terminations on every other
+port: R_t (network.z_terminated) for the full check, whose terminations are applied to V I^-1 as exact R_t; for the
+quick check the ones its run had, as its probes see them (FwResult.loads, -U_o / I_o: openEMS's lumped R_t reads as
+R_t (0.89 - 0.10j) at 3 GHz on case 7's pad ports, its cell's own field with it; with exact R_t on the 2D side the
+quick check read 2.1 dB and a 2 % peak shift where the full check reads 1.6 dB and 0.7 %); apples to apples,
+R17.2: the full-wave port of a stacked-strap part carries its straps' residual loop (FwModel.strap_l), so j w strap_l
+is added to that 2D port's self term, for the comparison only. Over the band [f_lo, min(f_top, 3 f_max)], on a grid
+of PER_DECADE points per decade (local maxima refined on a finer one):
+
+- peaks: the load's Z_in (the sign-off response). A peak is a local maximum of |Z| (dB) with a prominence of at least
+  PROMINENCE_DB; each 2D peak in the band is matched to the nearest full-wave peak within MATCH (and each full-wave
+  peak in the band to a 2D one): (f_2d, f_fw, f_fw / f_2d - 1), within PEAK_TOL (3 %) to pass. A peak with no partner
+  is a disagreement (NaN in the tuple: a resonance one model has and the other has not).
+- |Z| off the peaks, every response (Z_in and the voltage at every other port per amp): |dB(fw) - dB(2d)| within
+  DB_TOL (2 dB). Two rules make "off the peaks" exact:
+  1. the full-wave's frequency axis is aligned on the 2D one through the matched peaks (f_fw / f_2d interpolated
+     linearly in log f between them, the end ratios held beyond): a peak shift is the first criterion's and is not
+     counted again on the skirts of the peak, where it dominates |Z| (a Q = 30 resonance moved 2 %, inside PEAK_TOL,
+     reads 3.9 dB high 5 % from its peak without the alignment);
+  2. the off-peak mask: frequencies within MASK (5 %, in f) of a matched peak, of any prominent peak or dip (prominence
+     PROMINENCE_DB) of either response, aligned, are left out. There the level is the resonance's own (its height and
+     its depth are set by loss: the full-wave copper is lossless, PEC), not the board's.
+  3. the ends: the peaks are searched for, and the mask built, on [lo / (1 + MATCH), hi (1 + MATCH)], past the band,
+     so that a peak just outside it is found and masked. Where the models stop short of that (the full-wave's f_top,
+     or the 2D sweep's top in pdn/plane/run.py, at or near the band's top), a peak past the end cannot be located:
+     a peak with no partner within MATCH of that end is not judged (its partner may lie past it), and |Z| within
+     MATCH of that end is left out: a peak past the end may pair with one inside, and rule 1 would align the skirts
+     (a Q = 30 resonance moved 2.5 % reads 3 dB off 5 % from its peak unaligned). Build both models past the band's
+     top by MATCH to have it all judged.
+  The worst |dB| outside the mask is max_db, at at_hz (the 2D axis).
+
+A disagreement names its likely causes in §6.6's order, only those that apply (BoardFacts: board_facts): edge
+fringing on a small plane (Palmer's parallel-plate capacitance: the fringing share of the smallest cavity, at least
+FRINGING_MIN), a signal layer inside the pair (Cavity.between_copper), plate-edge coupling (a rail plate that does not
+cover its reference plate, or the reverse, by more than EDGE_MIN of its area), mounting closed forms (the 2D ports' via,
+escape and pad inductances; the stacked straps' residual where there are any), conductor loss (the full-wave copper is
+PEC), mesh (both models').
+
+The sign-off curve (§7.3): with a current full check, from f_lo up (and up to the full-wave's top) the point-by-point
+maximum of the 2D and full-wave |Z_in| and of their bands (signoff_curve), the 2D curve elsewhere; signoff_source
+names the engine that set each point. pdn/plane/run.py applies it.
+
+Units: SI (Hz, ohm, H, m; plane_mm in mm for the text)."""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
+
+import numpy as np
+from scipy.signal import find_peaks
+
+from ...model import Board
+from ..plane.cavities import _fill, find_cavities
+from ..plane.network import _attach, z_terminated
+from . import FullwaveError
+from .post import FwRun, ringdown_db, z_full
+
+PEAK_TOL = 0.03  # §6.6: resonance frequencies within 3 % (starting threshold)
+DB_TOL = 2.0  # §6.6: |Z| within 2 dB off the peaks (starting threshold)
+COND_MAX = 1e5  # z_full_runs: cond(I) above this is an open port (module docstring)
+PROMINENCE_DB = 3.0  # a peak or a dip: a local extremum with at least this prominence in dB
+MATCH = 0.15  # a peak's partner in the other model: the nearest peak within this (relative f)
+MASK = 0.05  # the off-peak mask: this far (relative f) around every peak and dip
+PER_DECADE = 100  # compare's grid
+REFINE = 21  # points of the finer grid across the two grid steps around a peak
+BAND_FMAX = 3.0  # §6.6: the band's top is min(f_top, BAND_FMAX x f_max)
+FRINGING_MIN = 0.01  # edge fringing named as a cause from this share of the plane capacitance
+EDGE_MIN = 0.01  # plate-edge coupling named from this share of a plate's area outside the other plate
+
+
+@dataclass(frozen=True, eq=False)
+class FwResult:
+    """A finished full-wave check (module docstring). z_term: quick, (F, P) the port voltages per amp into the excited
+    port (Z_in in its column), every other port in r_t; zb: full, (F, P, P) Z_board. f_lo: the latest run's (spec
+    §6.5); stale: its hash no longer the board's (§7.3)."""
+
+    key: str
+    mode: str  # "quick" | "full"
+    f: np.ndarray  # Hz, the grid z_term / zb are on
+    f_lo: float
+    z_term: np.ndarray | None
+    zb: np.ndarray | None
+    stale: bool
+    names: tuple[str, ...] = ()  # the full-wave ports, FwModel.ports order: the columns of z_term / zb
+    excite: int | None = None  # quick: the excited port (index in names)
+    f_top: float = math.inf
+    r_t: float = 0.0  # the runs' terminations, ohm
+    strap_l: dict[str, float] = field(default_factory=dict)  # FwModel.strap_l: the stacked straps' residual loop, H
+    notes: tuple[str, ...] = ()
+    rung_down: bool = True  # every run rang down (post.check_run)
+    runs: int = 0
+    cells: int = 0
+    evaluate: Callable[[np.ndarray], np.ndarray] | None = None  # f -> z_term (quick) or zb (full) at any f
+    loads: Callable[[np.ndarray], np.ndarray] | None = None  # quick: f -> (F, P) the run's terminations (NaN: excited)
+
+    def at(self, f: np.ndarray) -> np.ndarray:
+        """z_term (quick) or zb (full) at the frequencies f: evaluate, else interpolated in log f from the grid."""
+        f = np.atleast_1d(np.asarray(f, dtype=float))
+        if self.evaluate is not None:
+            return np.asarray(self.evaluate(f))
+        z = self.z_term if self.mode == "quick" else self.zb
+        lf, lx = np.log(self.f), np.log(f)
+        flat = z.reshape(len(self.f), -1)
+        out = np.stack([np.interp(lx, lf, c.real) + 1j * np.interp(lx, lf, c.imag) for c in flat.T], -1)
+        return out.reshape((len(f), *z.shape[1:]))
+
+
+@dataclass(frozen=True)
+class Comparison:
+    """compare's verdict (module docstring): peaks (f_2d, f_fw, rel) of the load's Z_in, NaN where a peak has no
+    partner; max_db the worst |Z| difference off the peaks, at at_hz, in `worst` (which response); band [lo, hi];
+    causes in §6.6 order, [] when passed."""
+
+    peaks: list[tuple[float, float, float]]
+    max_db: float
+    at_hz: float
+    passed: bool
+    causes: list[str]
+    band: tuple[float, float]
+    worst: str = ""
+    peak_tol: float = PEAK_TOL
+    db_tol: float = DB_TOL
+
+
+@dataclass(frozen=True)
+class BoardFacts:
+    """What decides which §6.6 causes apply to a board (board_facts)."""
+
+    fringing: float = 0.0  # Palmer's fringing share of the smallest cavity's plane capacitance
+    plane_mm: tuple[float, float] = (0.0, 0.0)  # that cavity's plane as an equivalent rectangle, mm
+    signal_inside: tuple[str, ...] = ()  # "In2.Cu between In1.Cu and In3.Cu"
+    edge_coupling: tuple[str, ...] = ()  # "the VDD plate's edge inside the GND plate's on In2.Cu/In1.Cu"
+
+
+# ---- full-wave results from the runs ---------------------------------------------------------------------------
+
+def _stack(runs: Sequence[FwRun], f: np.ndarray) -> tuple[tuple[str, ...], np.ndarray, np.ndarray]:
+    if not runs:
+        raise FullwaveError("the full check has no runs")
+    names = runs[0].names
+    by: dict[int, FwRun] = {}
+    for r in runs:
+        if r.names != names:
+            raise FullwaveError(f"the runs are of different port lists: {', '.join(names)} and {', '.join(r.names)}")
+        if r.excite in by:
+            raise FullwaveError(f"the full check excites {r.excite_name} twice")
+        by[r.excite] = r
+    missing = [n for k, n in enumerate(names) if k not in by]
+    if missing:
+        raise FullwaveError(f"the full check needs one run per port: no run excites {', '.join(missing)}")
+    p = len(names)
+    u = np.empty((len(f), p, p), dtype=np.complex128)
+    i = np.empty_like(u)
+    for k in range(p):
+        u[:, :, k], i[:, :, k] = by[k].freq(f)
+    return names, u, i
+
+
+def z_full_runs(runs: Sequence[FwRun], f: np.ndarray) -> np.ndarray:
+    """(F, P, P) Z_board = V I^-1 of the full check's runs (one per port, any order) at f, in the model's port order
+    (runs[0].names). Raises FullwaveError for a missing or repeated excitation and for an ill-conditioned I (cond >
+    COND_MAX at some frequency): the port that carries next to no current is named (module docstring)."""
+    f = np.atleast_1d(np.asarray(f, dtype=float))
+    names, u, i = _stack(runs, f)
+    scale = np.linalg.norm(i, axis=1, keepdims=True)  # each excitation's column to unit norm: cond is I's own
+    scale[scale == 0] = 1.0
+    cond = np.linalg.cond(i / scale)
+    k = int(np.argmax(cond))
+    if not cond[k] <= COND_MAX:  # NaN too
+        left = np.linalg.svd(i[k] / scale[k])[0][:, -1]
+        port = names[int(np.argmax(np.abs(left)))]
+        raise FullwaveError(f"the full check's port currents are singular at {f[k] / 1e6:.4g} MHz (cond {cond[k]:.3g} "
+                            f"> {COND_MAX:g}): port {port} carries next to no current in any run, an open port (do "
+                            "its pads reach a plate?); Z = V I^-1 not formed")
+    return z_full(u, i)
+
+
+def fw_result(runs: Sequence[FwRun], *, key: str, mode: str, f: np.ndarray, r_t: float, f_top: float,
+              strap_l: dict[str, float], stale: bool = False, cells: int = 0, notes: Sequence[str] = ()) -> FwResult:
+    """The FwResult of a finished check: mode "quick" (one run: z_term = U / I at its excited port) or "full" (one
+    run per port: zb = z_full_runs), on the grid f, its evaluate from the runs at any frequency; f_lo the latest of
+    the runs' (§6.5), rung_down every run's (a run that has not is noted)."""
+    f = np.atleast_1d(np.asarray(f, dtype=float))
+    runs = list(runs)
+    if mode == "quick":
+        if len(runs) != 1:
+            raise FullwaveError(f"the quick check is one run, got {len(runs)}")
+        run = runs[0]
+        k = run.excite
+
+        def evaluate(ff: np.ndarray) -> np.ndarray:
+            u, i = run.freq(ff)
+            return u / i[:, [k]]
+
+        def loads(ff: np.ndarray) -> np.ndarray:
+            u, i = run.freq(ff)
+            z = -u / i
+            z[:, k] = np.nan
+            return z
+
+        zt, zb, excite = evaluate(f), None, k
+    elif mode == "full":
+        def evaluate(ff: np.ndarray) -> np.ndarray:
+            return z_full_runs(runs, ff)
+
+        zt, zb, excite, loads = None, evaluate(f), None, None
+    else:
+        raise ValueError(f"unknown full-wave mode {mode!r}")
+    late = [r for r in runs if not r.rung_down]
+    notes = [*notes, *(f"{r.excite_name}: its record ends {ringdown_db(r):.1f} dB below its peak (not rung down: "
+                       f"stopped by its max_steps); trusted above f_lo, but its peaks may be under-resolved"
+                       for r in late)]
+    return FwResult(key, mode, f, max(r.f_lo for r in runs), zt, zb, stale, runs[0].names, excite, float(f_top),
+                    float(r_t), dict(strap_l), tuple(notes), not late, len(runs), int(cells), evaluate, loads)
+
+
+# ---- the comparison -------------------------------------------------------------------------------------------
+
+def _db(z: np.ndarray) -> np.ndarray:
+    with np.errstate(divide="ignore"):
+        return 20 * np.log10(np.maximum(np.abs(z), 1e-300))
+
+
+def _extrema(d: np.ndarray, sign: float = 1.0) -> np.ndarray:
+    """Indices of the local maxima (sign 1) or minima (-1) of d with a prominence of PROMINENCE_DB or more."""
+    idx, _ = find_peaks(sign * d, prominence=PROMINENCE_DB)
+    return idx
+
+
+def _refined(f: np.ndarray, d: np.ndarray, idx: np.ndarray, of: Callable[[np.ndarray], np.ndarray]) -> list[float]:
+    """The frequency of each peak (index into f) refined on a finer grid across its two grid steps, then by a parabola
+    in log f through the finer grid's top three points."""
+    out = []
+    for i in idx:
+        fine = np.geomspace(f[max(i - 1, 0)], f[min(i + 1, len(f) - 1)], REFINE)
+        g = of(fine)
+        j = int(np.argmax(g))
+        lf = math.log(fine[j])
+        if 0 < j < REFINE - 1:
+            h = math.log(fine[1] / fine[0])
+            a, b, c = g[j - 1], g[j], g[j + 1]
+            den = a - 2 * b + c
+            if den < 0:
+                lf += 0.5 * h * (a - c) / den
+        out.append(math.exp(lf))
+    return out
+
+
+def _match(p2: list[float], pw: list[float], lo: float, hi: float) -> list[tuple[float, float, float]]:
+    """Peak pairs (f_2d, f_fw, rel): the closest pairs (in log f) within MATCH first, each peak in one pair at most
+    (so the pairs keep their order); a 2D peak in [lo, hi] with no partner gives (f_2d, NaN, NaN), a full-wave one
+    (NaN, f_fw, NaN). Pairs whose 2D peak (or, unpaired, whose peak) is outside [lo, hi] are left out."""
+    cand = sorted((abs(math.log(b / a)), i, j) for i, a in enumerate(p2) for j, b in enumerate(pw)
+                  if abs(b / a - 1) <= MATCH)
+    pair: dict[int, int] = {}
+    for _, i, j in cand:
+        if i in pair or j in pair.values():
+            continue
+        if any((i < k) != (j < m) for k, m in pair.items()):  # would cross a pair already made
+            continue
+        pair[i] = j
+    out = [(a, pw[pair[i]], pw[pair[i]] / a - 1) if i in pair else (a, math.nan, math.nan)
+           for i, a in enumerate(p2) if lo <= a <= hi]
+    out += [(math.nan, b, math.nan) for j, b in enumerate(pw) if j not in pair.values() and lo <= b <= hi]
+    return sorted(out, key=lambda t: t[0] if math.isfinite(t[0]) else t[1])
+
+
+def compare(fw: FwResult, zb_2d_on: Callable[[np.ndarray], np.ndarray], r_t: float, load: int, f_max: float,
+            facts: BoardFacts | None = None, *, peak_tol: float = PEAK_TOL, db_tol: float = DB_TOL) -> Comparison:
+    """§6.6 verdict of fw against the 2D model (module docstring). zb_2d_on(f): the 2D Z_board (F, P, P) at fw's ports
+    (fw.names, that order); r_t the 2D side's terminations (the runs' for apples to apples); load: the sign-off
+    port, index in fw.names (for a quick check, the excited one, else ValueError). peak_tol, db_tol: §6.6's; the
+    validation cases set their own (validation/test_fullwave_rect.py: an analytic reference in place of the 2D
+    model)."""
+    if fw.mode == "quick" and fw.excite != load:
+        raise ValueError(f"the quick check excited {fw.names[fw.excite]}, not the load {fw.names[load]}: its "
+                         "responses are not the load's")
+    lo, hi = float(fw.f_lo), float(min(fw.f_top, BAND_FMAX * f_max))
+    band = (lo, hi)
+    if not hi > lo:
+        return Comparison([], 0.0, lo, True, [], band, "", peak_tol, db_tol)
+    names = fw.names
+    l_s = np.array([fw.strap_l.get(n, 0.0) for n in names])
+    f_hi = fw.f_top if math.isfinite(fw.f_top) else hi * (1 + MATCH)
+    if fw.evaluate is None:
+        f_hi = min(f_hi, float(fw.f[-1]))
+    f_ext = (max(lo / (1 + MATCH), float(fw.f[0]) if fw.evaluate is None else 0.0), min(hi * (1 + MATCH), f_hi))
+    short_lo = f_ext[0] > lo / (1 + MATCH) * (1 + 1e-9)  # rule 3: the models stop short of the search below the band
+    short_hi = f_ext[1] < hi * (1 + MATCH) * (1 - 1e-9)  # ... or above it
+    n = max(math.ceil(PER_DECADE * math.log10(f_ext[1] / f_ext[0])), 2) + 1
+    f = np.geomspace(*f_ext, n)
+
+    def resp_2d(ff: np.ndarray) -> np.ndarray:
+        zb = np.array(zb_2d_on(ff), dtype=np.complex128)
+        zb[:, np.arange(len(names)), np.arange(len(names))] += 2j * np.pi * ff[:, None] * l_s[None]
+        if fw.mode == "quick" and fw.loads is not None:  # the terminations the run had
+            return _terminated(zb, np.asarray(fw.loads(ff)), load)
+        return z_terminated(zb, r_t, load)[1]
+
+    def resp_fw(ff: np.ndarray) -> np.ndarray:
+        z = fw.at(ff)
+        return z if fw.mode == "quick" else z_terminated(z, r_t, load)[1]
+
+    d2, dw = _db(resp_2d(f)), _db(resp_fw(f))
+    p2 = _refined(f, d2[:, load], _extrema(d2[:, load]), lambda ff: _db(resp_2d(ff)[:, load]))
+    pw = _refined(f, dw[:, load], _extrema(dw[:, load]), lambda ff: _db(resp_fw(ff)[:, load]))
+    peaks = [(a, b, r) for a, b, r in _match(p2, pw, lo, hi)  # rule 3: no partner, but it may lie past an end
+             if math.isfinite(r) or not ((short_hi and (b if math.isnan(a) else a) * (1 + MATCH) > f_ext[1])
+                                         or (short_lo and (b if math.isnan(a) else a) / (1 + MATCH) < f_ext[0]))]
+    pairs = sorted((a, b) for a, b, r in _match(p2, pw, 0.0, math.inf) if math.isfinite(r))
+    inb = (f >= lo * (1 - 1e-12)) & (f <= hi * (1 + 1e-12))
+    fb = f[inb]
+    if pairs:  # rule 1: the full-wave's axis aligned on the 2D one through the matched peaks
+        ratio = np.exp(np.interp(np.log(fb), np.log([a for a, _ in pairs]), np.log([b / a for a, b in pairs])))
+        fwb = fb * ratio
+        dwb = _db(resp_fw(np.clip(fwb, f[0], f[-1])))
+    else:
+        fwb, dwb = fb, dw[inb]
+    d2b = d2[inb]
+    keep = np.ones(d2b.shape, dtype=bool)  # rule 2: the off-peak mask
+    keep &= ((fwb >= f[0] * (1 - 1e-12)) & (fwb <= f[-1] * (1 + 1e-12)))[:, None]  # aligned past the full-wave's top
+    if short_hi:  # rule 3: a peak past the top end may pair with one below it, and align its skirts
+        keep &= (fb <= f_ext[1] / (1 + MATCH))[:, None]
+    if short_lo:
+        keep &= (fb >= f_ext[0] * (1 + MATCH))[:, None]
+    lf = np.log(fb)
+    for a, b, _ in peaks:
+        at = a if math.isfinite(a) else b
+        keep &= (np.abs(lf - math.log(at)) > math.log1p(MASK))[:, None]
+    for c in range(d2b.shape[1]):
+        for d in (d2b[:, c], dwb[:, c]):
+            for sign in (1.0, -1.0):
+                for i in _extrema(d, sign):
+                    keep[:, c] &= np.abs(lf - lf[i]) > math.log1p(MASK)
+    diff = np.where(keep, np.abs(dwb - d2b), -1.0)
+    if diff.size and diff.max() >= 0:
+        i, c = np.unravel_index(int(np.argmax(diff)), diff.shape)
+        max_db, at_hz = float(diff[i, c]), float(fb[i])
+        worst = f"Z_in at {names[c]}" if c == load else f"the voltage at {names[c]} per amp into {names[load]}"
+    else:
+        max_db, at_hz, worst = 0.0, lo, ""
+    passed = max_db <= db_tol and all(math.isfinite(r) and abs(r) <= peak_tol for _, _, r in peaks)
+    causes = [] if passed else _causes(facts or BoardFacts(), fw.strap_l)
+    return Comparison(peaks, max_db, at_hz, passed, causes, band, worst, peak_tol, db_tol)
+
+
+def _terminated(zb: np.ndarray, z_t: np.ndarray, load: int) -> np.ndarray:
+    """(F, P) the port voltages per amp into `load`, every other port o ending in z_t[:, o] (F, P; network.
+    z_terminated with a termination per port and frequency)."""
+    o = np.array([p for p in range(zb.shape[1]) if p != load], dtype=np.int64)
+    zin, x = _attach(zb, z_t[:, o].astype(np.complex128), load, o)
+    v = np.empty(zb.shape[:2], dtype=np.complex128)
+    v[:, load] = zin
+    v[:, o] = z_t[:, o] * x
+    return v
+
+
+def _causes(facts: BoardFacts, strap_l: dict[str, float]) -> list[str]:
+    """§6.6's likely causes of a disagreement, in its order, those that apply (module docstring)."""
+    out = []
+    if facts.fringing >= FRINGING_MIN:
+        a, b = facts.plane_mm
+        out.append(f"edge fringing on a small plane (by Palmer's formula the fringing field adds "
+                   f"{facts.fringing * 100:.1f} % to the plane capacitance of the {a:.3g} x {b:.3g} mm plane; the 2D "
+                   f"model has none, so its resonances sit about {facts.fringing * 50:.1f} % higher)")
+    if facts.signal_inside:
+        out.append(f"signal layer inside the pair ({'; '.join(facts.signal_inside)}: the 2D model leaves it out)")
+    if facts.edge_coupling:
+        out.append(f"plate-edge coupling ({'; '.join(facts.edge_coupling)}: the 2D model has no field beyond a "
+                   "plate's edge)")
+    straps = "; ".join(f"{n} {v * 1e12:.0f} pH" for n, v in sorted(strap_l.items()) if v > 0)
+    out.append("mounting closed forms (the 2D ports' via, escape and pad inductances are closed forms, about +/-50 %"
+               + (f"; the full-wave ports' stacked straps add a residual loop, here added to the 2D ports: {straps}"
+                  if straps else "") + ")")
+    out.append("conductor loss (the full-wave copper is lossless, PEC: its peaks are higher and sharper)")
+    out.append("mesh (the 2D plane mesh and the full-wave FDTD mesh: refine either and compare again)")
+    return out
+
+
+# ---- board facts ----------------------------------------------------------------------------------------------
+
+def _palmer(a: float, b: float, d: float) -> float:
+    """Palmer (1937): C = eps a b / d (1 + d / (pi a) (1 + ln(2 pi a / d))) (1 + d / (pi b) (1 + ln(2 pi b / d))) for
+    a parallel-plate capacitor a x b, d apart; the fringing share C / (eps a b / d) - 1."""
+    def side(x: float) -> float:
+        return d / (math.pi * x) * (1 + math.log(2 * math.pi * x / d))
+    return (1 + side(a)) * (1 + side(b)) - 1
+
+
+def board_facts(board: Board, net: str, ref_net: str) -> BoardFacts:
+    """BoardFacts of rail `net` over `ref_net`: Palmer's fringing share of the smallest cavity's plane capacitance
+    (its plane as the rectangle of the same area and perimeter, a square where none is), every copper layer between a
+    cavity's plates, and every plate that reaches EDGE_MIN of its area beyond the other plate of its cavity."""
+    cavities = find_cavities(board, net, ref_net)[0]
+    if not cavities:
+        return BoardFacts()
+    c = min(cavities, key=lambda x: x.area)
+    s, p = c.area, sum(g.length for g in c.poly.geoms)
+    disc = (p / 4) ** 2 - s
+    a, b = (p / 4 + math.sqrt(disc), p / 4 - math.sqrt(disc)) if disc > 0 else (math.sqrt(s), math.sqrt(s))
+    inside = tuple(f"{layer} between {x.upper} and {x.lower}" for x in cavities for layer in x.between_copper)
+    rail, ref = _fill(board, net), _fill(board, ref_net)
+    edges = []
+    for x in cavities:
+        r, g = rail.get(x.rail_layer), ref.get(x.ref_layer)
+        if r is None or g is None:
+            continue
+        for mine, other, mn, on, ml in ((r, g, net, ref_net, x.rail_layer), (g, r, ref_net, net, x.ref_layer)):
+            if other.difference(mine).area > EDGE_MIN * other.area:
+                edges.append(f"the {mn} plate's edge on {ml} inside the {on} plate")
+    return BoardFacts(_palmer(a, b, c.d), (a * 1e3, b * 1e3), inside, tuple(dict.fromkeys(edges)))
+
+
+# ---- the sign-off curve ---------------------------------------------------------------------------------------
+
+def _fw_on(f: np.ndarray, fw_zin: np.ndarray | None, f_lo: float) -> np.ndarray:
+    """(F,) bool: where the full-wave curve takes part: f >= f_lo and its value finite."""
+    if fw_zin is None:
+        return np.zeros(len(f), dtype=bool)
+    return (np.asarray(f) >= f_lo) & np.all(np.isfinite(fw_zin), axis=0)
+
+
+def signoff_curve(f: np.ndarray, z_2d: np.ndarray, band_2d: tuple[np.ndarray, np.ndarray],
+                  fw_zin: np.ndarray | None, f_lo: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """(z, lo, hi) of the sign-off curve (§7.3): where the full-wave takes part (from f_lo up, where its |Z_in| is
+    finite: NaN beyond its top) the point-by-point maximum of the 2D |Z_in| and the full-wave's (fw_zin (3, F): its
+    nominal, lower and upper band), and of their bands; the 2D curve and band elsewhere, and everywhere when fw_zin is
+    None."""
+    lo2, hi2 = band_2d
+    on = _fw_on(f, fw_zin, f_lo)
+    if not on.any():
+        return z_2d, lo2, hi2
+    return (np.where(on, np.fmax(z_2d, fw_zin[0]), z_2d), np.where(on, np.fmax(lo2, fw_zin[1]), lo2),
+            np.where(on, np.fmax(hi2, fw_zin[2]), hi2))
+
+
+def signoff_source(f: np.ndarray, z_2d: np.ndarray, fw_zin: np.ndarray | None, f_lo: float) -> list[str]:
+    """Per frequency, the engine that sets the sign-off curve: "fullwave" where its |Z_in| is above the 2D one, else
+    "2d"."""
+    on = _fw_on(f, fw_zin, f_lo)
+    if not on.any():
+        return ["2d"] * len(f)
+    return ["fullwave" if o and w > z else "2d" for o, w, z in zip(on, fw_zin[0], z_2d)]
+
+
+def source_ranges(f, source: list[str] | None) -> list[tuple[str, float, float]]:
+    """The sign-off curve's engines as frequency ranges (kind, first f, last f), in order; all "2d" without a source
+    list (no full-wave set any of it)."""
+    if not len(f):
+        return []
+    kinds = list(source) if source is not None else ["2d"] * len(f)
+    out = []
+    start = 0
+    for i in range(1, len(f) + 1):
+        if i == len(f) or kinds[i] != kinds[start]:
+            out.append((kinds[start], float(f[start]), float(f[i - 1])))
+            start = i
+    return out

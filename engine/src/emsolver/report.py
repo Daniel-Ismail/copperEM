@@ -25,6 +25,7 @@ from .findings import RAIL, RAIL_RETURN, Finding, band_note, budget_mode, budget
 from .model import Board
 from .notes import UNVALIDATED, severity_of
 from .pdn.decap_detect import MOUNTING_L
+from .pdn.fullwave.compare import source_ranges
 from .pdn.mounting import FORMULA_SOURCES
 from .pdn.plane.run import GUARD_TOL
 from .pdn.run import PdnResult
@@ -377,6 +378,60 @@ def _plane_model(spec: RailSpec, r: PdnResult) -> str:
     return out
 
 
+def _fullwave(r: PdnResult) -> str:
+    """The full-wave section (spec §7.2, §7.3): the check, its mesh, runs and f_lo, the comparison with the 2D model
+    and its verdict and causes, the full-wave validation state, and which engine set each part of the sign-off curve."""
+    fw = r.fullwave
+    full = fw["mode"] == "full"
+    what = (f"full check ({_count(fw['runs'], 'run')}, every port excited)" if full else
+            f"quick check ({_count(fw['runs'], 'run')}, the sign-off load excited, every other port terminated)")
+    rows = [("Check", f"{what}; R_t {eng(fw['r_t'], 'Ω')} on every port"),
+            ("Mesh", f'<span class="n">{fw["cells"]:,} cells</span>, {len(fw["ports"])} ports'),
+            ("Band", f'<span class="n">from f_lo {eng(fw["f_lo"], "Hz")} to {eng(fw["f_top"], "Hz")}</span>'
+                     + ("" if fw["rung_down"] else ' <span class="pending">(a run did not ring down)</span>'))]
+    if fw["stale"]:
+        rows.append(("State", '<span class="bad">STALE</span>: the board changed since the full-wave ran; not used'))
+        return "<p>openEMS full-wave check of the same ports (spec §6).</p>" + _kv(rows)
+    c = fw["comparison"]
+    if c is None:
+        rows.append(("Comparison", "not compared (see the notes)"))
+    else:
+        word = "agree" if c["passed"] else '<span class="bad">DISAGREE</span>'
+        rows.append(("Comparison", (f'{word}: off the resonances |Z| differs by up to <span class="n">'
+                                    f'{c["max_db"]:.1f} dB</span> at {eng(c["at_hz"], "Hz")} '
+                                    f'({_e(c["worst"] or "Z_in")}'
+                                    f'; limit {c["db_tol"]:g} dB), the resonance frequencies by the table below (limit '
+                                    f'{c["peak_tol"] * 100:g} %), over {eng(c["band"][0], "Hz")} – '
+                                    f'{eng(c["band"][1], "Hz")}')))
+    ok, why = fw["validated"]
+    rows.append(("Full-wave validation", ("confirmed: " if ok else f'<span class="pending">{PENDING}</span>: ')
+                 + _e(why)))
+    if fw["used"]:
+        parts = [f"{'full-wave' if k == 'fullwave' else '2D plane model'} {eng(a, 'Hz')} – {eng(b, 'Hz')}"
+                 for k, a, b in source_ranges(r.f, fw["source"])]
+        sign = "the worse of the two models from f_lo up: " + "; ".join(_e(x) for x in parts)
+    elif full:
+        sign = "the 2D plane model signs off (the full check was not compared: see the notes)"
+    else:
+        sign = ("the 2D plane model signs off (a quick check only: run the full check for a verdict on the worse of "
+                "the two models)")
+    rows.append(("Sign-off curve", sign))
+    out = "<p>openEMS full-wave check of the same ports (spec §6).</p>" + _kv(rows)
+    if c is not None and c["peaks"]:
+        def hz(x):
+            return eng(x, "Hz") if x is not None else "none"
+
+        prow = [[hz(a), hz(b), f"{x * 100:+.2f} %".replace("+-", "-") if x is not None else "no partner"]
+                for a, b, x in c["peaks"]]
+        out += "<h3>Resonances</h3>" + _table(["2D", "Full-wave", "Difference"], prow, (0, 1, 2))
+    if c is not None and c["causes"]:
+        out += "<h3>Likely causes, most likely first</h3><ol>" + "".join(f"<li>{_e(x)}</li>" for x in c["causes"])
+        out += "</ol>"
+    if fw.get("notes"):
+        out += "<h3>Notes</h3>" + _warning_list(fw["notes"])
+    return out
+
+
 def _model_sources(r: PdnResult) -> str:
     if r.model == "2d":
         return _model_sources_plane(r)
@@ -587,6 +642,8 @@ def render_report(board: Board, project_name: str, spec: RailSpec, dc: DcResult,
              "M3 first plane mode: " + (f"{eng(m3[0], 'Hz')} ({eng(m3[1], 'Ω')})" if m3 else "no plane model")]
     cls = word.replace(" ", "-")
     plane = f"<h2>Plane model</h2>{_plane_model(spec, pdn)}\n" if pdn.model == "2d" else ""
+    if pdn.fullwave is not None:
+        plane += f"<h2>Full-wave check</h2>{_fullwave(pdn)}\n"
     body = f"""<h1>EM Solver sign-off report</h1>
 <div class="meta"><span>Project <b>{_e(project_name)}</b></span><span>Rail <b class="n">{_e(spec.net)}</b></span><span>Generated {_e(generated_at)}</span></div>
 {_kv([("Source", _e(source)), ("Board file", _e(board_file)), ("Input SHA-256", f'<span class="n">{_e(board.sha256)}</span>'),

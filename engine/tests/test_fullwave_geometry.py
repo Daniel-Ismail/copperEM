@@ -130,6 +130,27 @@ def test_ports_same_order_as_2d():
     assert axes == {"C1": 0, "U1": 2, "U2": 1}
 
 
+def test_floating_pad_port_left_out():
+    """Task 19 carry: a port whose reference pads reach no reference plate in the full-wave copper (no via, no fill:
+    the demo's U5) would be an open port, a near-singular column of V I^-1: it is left out of the full-wave ports
+    (its pads stay as copper), with a note naming it and why. The same for a port whose rail pads reach no rail
+    plate. The 2D model keeps both, with its flat mounting L and a CAUTION note."""
+    c2 = {**_decap("C2", 10, 4), "pins": [(-0.5 * MM, 0.0, "VDD", True), (0.5 * MM, 0.0, "GND", False)]}
+    c3 = {**_decap("C3", 10, 12), "pins": [(-0.5 * MM, 0.0, "VDD", False), (0.5 * MM, 0.0, "GND", True)]}
+    board = plane_pair_board(a=A, b=B, d=D, parts=[_decap("C1", 5, 8), _ic("U1", 14, 8), _vrm("U2", 3, 3), c2, c3])
+    m, ports = _model(board, decaps=("C1", "C2", "C3"))
+    assert {p.name for p in ports} >= {"C2", "C3"}
+    assert [name for name, _, _ in m.ports] == ["C1", "U1", "U2"]
+    assert not any(name.startswith(("C2.", "C3.")) for name, _, _ in m.straps)
+    note2 = next(n for n in m.notes if n.startswith("C2:"))
+    note3 = next(n for n in m.notes if n.startswith("C3:"))
+    assert "GND pads reach no GND plate" in note2 and "open port" in note2 and "left out" in note2
+    assert "VDD pads reach no VDD plate" in note3
+    top = _metal(m, "F.Cu")
+    pad = next(q for q in board.pads if q.ref == "C2" and q.net == "GND")
+    assert top.covers(Point(pad.center))  # its copper stays
+
+
 def test_two_pad_port_spans_the_gap_between_the_pads():
     """C1: VDD pad [4.25, 4.75] mm, GND pad [5.25, 5.75] mm in x, both [7.75, 8.25] mm in y. The port runs from the
     reference strap (start) to the rail strap (stop) across the gap, on the pads' top face; the straps are the pads."""
@@ -311,9 +332,10 @@ def test_bga_strap_cut_at_mesh_resolution_raises():
 
 def test_demo_multi_pin_parts_get_stacked_straps():
     """The demo's sign-off load U1 (a 3 x 3 field of +0V85_CORE balls with two GND balls in the column beside it:
-    x separates the nets), U5 (two rail pads and one GND pad, on B.Cu) and the VRM U3 (rail, GND and switch-node pads)
-    are multi-pin parts: each gets stacked straps with a post on every rail and GND pad, not a pad-plane port across a
-    gap that would bypass their escapes; the two-pad decaps keep their pad-plane ports."""
+    x separates the nets) and the VRM U3 (rail, GND and switch-node pads) are multi-pin parts: each gets stacked straps
+    with a post on every rail and GND pad, not a pad-plane port across a gap that would bypass their escapes; the
+    two-pad decaps keep their pad-plane ports. U5 (two rail pads and one GND pad, on B.Cu) is left out: its GND pad
+    reaches no GND plate (Task 19: an open port)."""
     from emsolver.io.kicad import load_kicad_pcb
     from emsolver.project import load_project
 
@@ -325,14 +347,14 @@ def test_demo_multi_pin_parts_get_stacked_straps():
     m, _ = _model(board, spec=spec, decaps=decaps)
     axes = {name: axis for name, _, axis in m.ports}
     assert {name for name in axes if name.startswith("C")} and all(axes[n] in (0, 1) for n in axes if n[0] == "C")
-    assert (axes["U1"], axes["U5"], axes["U3"]) == (2, 2, 2)
+    assert (axes["U1"], axes["U3"]) == (2, 2) and "U5" not in axes
+    assert len([n for n in m.notes if n.startswith("U5: its GND pads reach no GND plate")]) == 1
     faces = _faces(board)
     top, bottom = faces["F.Cu"][1], faces["B.Cu"][0]
     straps = {name: (geom, z) for name, geom, z in m.straps}
     assert straps["U1.rail"][1] == pytest.approx(top + STRAP_GAP_M)
     assert straps["U1.ref"][1] == pytest.approx(top + 2 * STRAP_GAP_M)
-    assert straps["U5.rail"][1] == pytest.approx(bottom - STRAP_GAP_M)  # below a bottom-side part
-    assert straps["U5.ref"][1] == pytest.approx(bottom - 2 * STRAP_GAP_M)
+    assert not any(name.startswith("U5.") for name in straps) and bottom < top
     u1 = [q for q in board.pads if q.ref == "U1" and q.net in (spec.net, spec.ref_net)]
     assert len(u1) == 11
     for q in u1:  # a post on every pad: 9 rail posts to the rail sheet, 2 GND posts through its holes to the GND sheet
@@ -344,9 +366,9 @@ def test_demo_multi_pin_parts_get_stacked_straps():
     # above ball C3: the rail balls nearest a GND ball (C1 and C3, 1 mm from D1 and D3; the tie goes to the lower y)
     assert ((x0 + x1) / 2, (y0 + y1) / 2) == pytest.approx((73 * MM, 13 * MM))
     assert m.strap_l["U1"] == pytest.approx(MU0 * STRAP_GAP_M * 1 * MM / (2 * MM + 0.5 * MM / math.sqrt(2)))
-    assert set(m.strap_l) == {"U1", "U5", "U3"}
+    assert set(m.strap_l) == {"U1", "U3"}
     assert (z0, z1) == pytest.approx((top + 2 * STRAP_GAP_M, top + STRAP_GAP_M))
-    for name in ("U1", "U5", "U3"):
+    for name in ("U1", "U3"):
         assert len([n for n in m.notes if n.startswith(f"{name}: a multi-pin part")]) == 1
 
 

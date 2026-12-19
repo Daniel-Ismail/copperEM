@@ -51,6 +51,23 @@ The run.
    load on the sign-off curve's frequencies (network.element_currents; pdn.run's share). legacy_z: the legacy model's
    |Z| on the same frequencies (the A/B curve).
 
+Full-wave (spec §6.4-§6.6, §7.3; fullwave.compare). With fullwave (a compare.FwResult) the run records it in
+PdnResult.fullwave, and:
+- stale (its hash no longer the board's): nothing else changes (an INFO note);
+- current: compared with the 2D model (compare.compare: its terminated responses against the 2D Z_board with the same
+  R_t, on the ports both models have; a 2D port the full-wave model left out, a floating pad or a region crop, is open
+  on both sides and noted; board_facts names the causes that apply). A disagreement is the findings' PDN-FULLWAVE WARN.
+  A run that did not ring down (FwResult.rung_down False) adds a CAUTION note;
+- a current full check also signs off: its Z_in at the load with the elements attached (the run's decap groups and
+  VRM on the full-wave ports, its ESL x derate corners at εr 1: the full-wave dielectric is the board's) on the sweep's
+  frequencies in [f_lo, f_top], its peaks refined into the grid (pdn.run._refine_peaks; the 2D model evaluated at the
+  new points); from f_lo up the curve and its band are the point-by-point maximum of the two (compare.signoff_curve),
+  PdnResult.fullwave["source"] names the engine per frequency. M1 and M2 are read on it, M3 keeps the 2D model's
+  first mode with the worse |Z_in| there; z_complex, the effectiveness, the other loads and the shares stay the 2D
+  model's (curve_for checks z_complex against the cached curve). The full-wave Z_board keeps its stacked straps'
+  residual loop (FwModel.strap_l) in the sign-off: a few tens of pH more at those ports, on the safe side; the
+  comparison adds it to the 2D side instead (R17.2). An UNVALIDATED note while fullwave_validated() fails.
+
 Cache. A module-level LRU of CACHE_SIZE entries holds everything that does not depend on the elements: cavities,
 ports, stitches, branches, the meshes with their near-field corrections, modal models, the guard's direct solves and
 every Z_board value evaluated (per mesh, εr scale and frequency, up to ZB_MEMO_BYTES per mesh; dropped when the mesh's
@@ -106,6 +123,13 @@ from ...project import RailSpec
 from ..cavity import CavityPlane
 from ..decap_detect import body_esl, mount_dicts, override_confirmed
 from ..elements import Decap, Vrm
+from ..fullwave.compare import (
+    FwResult,
+    board_facts,
+    compare,
+    signoff_curve,
+    signoff_source,
+)
 from ..run import (
     CORNERS,
     PEAK_RTOL,
@@ -138,7 +162,7 @@ from .network import (
 )
 from .ports import Port, Stitch, _roles, find_ports
 from .threads import capped, pmap, start, workers
-from .validated import plane_model_validated
+from .validated import fullwave_validated, plane_model_validated
 
 UNKNOWN_CAP = 2_000_000  # a mesh of the convergence check is skipped above this many unknowns
 MODAL_TOL = 1e-3  # build_modal's mode cut; a guard miss rebuilds once at MODAL_TOL / 10
@@ -303,11 +327,14 @@ def _key(board: Board, spec: RailSpec, decap_refs: list[str], f_top: float) -> s
 
 def run_pdn_plane(board: Board, spec: RailSpec, decaps: list[Decap], vrm: Vrm, z_target: float, f_max: float,
                   f: np.ndarray | None = None, progress: Callable[[dict], None] | None = None, *,
-                  mounts: list[dict] | None = None, mount_warnings: list[str] = ()) -> PdnResult:
+                  mounts: list[dict] | None = None, mount_warnings: list[str] = (),
+                  fullwave: FwResult | None = None) -> PdnResult:
     """The rail's PDN result on the plane model (module docstring): Z_in at spec.port_ref with corners, markers, ports,
     effectiveness, run quality, the legacy curve, the other loads, the validation state. f: the sweep grid (default
     1e5..1e9 Hz, 80 per decade), refined around every peak. mounts / mount_warnings: pipeline.pdn_models', for the
-    legacy model where the run falls back to it (no cavity; the sign-off port not in the plane model)."""
+    legacy model where the run falls back to it (no cavity; the sign-off port not in the plane model). fullwave: the
+    rail's full-wave check (compare.FwResult), compared and, a current full check, signing off with the 2D model
+    (module docstring: Full-wave)."""
     t0 = time.perf_counter()
     check_pdn(board, spec.net, spec.ref_net, spec.port_ref)
     grid = default_grid() if f is None else np.unique(np.asarray(f, dtype=np.float64))
@@ -328,7 +355,7 @@ def run_pdn_plane(board: Board, spec: RailSpec, decaps: list[Decap], vrm: Vrm, z
         lo, hi = grid.min(), grid.max()
         grid = np.unique(np.concatenate([grid, [x for x in (F_LEFF, f_max) if lo <= x <= hi]]))  # C12.6
         with plane.lock:
-            return _run(board, spec, decaps, vrm, z_target, f_max, grid, plane, validated, report, t0)
+            return _run(board, spec, decaps, vrm, z_target, f_max, grid, plane, validated, report, t0, fullwave)
 
 
 def _legacy(board, spec, decaps, vrm, z_target, f_max, f, notes, mounts, mount_warnings) -> PdnResult:
@@ -807,7 +834,7 @@ def _element_decaps(board: Board, spec: RailSpec, decaps: list[Decap]) -> list[D
 
 
 def _run(board, spec, given: list[Decap], vrm, z_target, f_max, grid, plane: _Plane, validated, report,
-         t0) -> PdnResult:
+         t0, fullwave: FwResult | None = None) -> PdnResult:
     decaps = _element_decaps(board, spec, given)
     f_top = float(grid.max())
     sign, coarse = plane.fine, plane.coarse
@@ -859,13 +886,26 @@ def _run(board, spec, given: list[Decap], vrm, z_target, f_max, grid, plane: _Pl
         notes.append(Note(f"plane model not converged: from h = {coarse.sys.h * 1e3:.3g} mm to {sign.sys.h * 1e3:.3g} "
                           f"mm |Z_in| changes by up to {delta * 100:.2g} % up to f_max (limit {dz * 100:.2g} %) and "
                           f"its peaks shift by {shift * 100:.2g} % (limit {pk * 100:.2g} %){tail}", UNVALIDATED))
+    fw = None if fullwave is None else _fullwave(board, spec, curve, f, zc, corners, f_max, fullwave)
+    if fw is not None:
+        f, zc, corners = fw.f, fw.zc, fw.corners
+        notes += fw.notes
     z = np.abs(zc)
     stack = np.vstack([z, corners])
+    z_lo, z_hi = stack.min(axis=0), stack.max(axis=0)
     if not validated[0]:
         notes.append(Note(f"plane model not validated: {validated[1]}", UNVALIDATED))
-    m1 = _first_violation(f, z, z_target, f_max)
     m2 = (float(f_max), float(abs(curve(np.array([float(f_max)]), 1.0, 1.0, 1.0)[0])))
     m3 = _m3(curve, f)
+    if fw is not None and fw.rows is not None:  # §7.3: the worse of the two from f_lo up
+        z, z_lo, z_hi = signoff_curve(f, z, (z_lo, z_hi), fw.rows, fullwave.f_lo)
+        fw.d["source"] = signoff_source(f, np.abs(zc), fw.rows, fullwave.f_lo)
+        at = np.flatnonzero(f == f_max)
+        if len(at):
+            m2 = (float(f_max), float(z[at[0]]))
+        if m3 is not None and fullwave.f_lo <= m3[0] <= min(fullwave.f_top, float(f.max())):
+            m3 = (m3[0], max(m3[1], float(abs(fw.zin(np.array([m3[0]]), 1.0, 1.0)[0]))))
+    m1 = _first_violation(f, z, z_target, f_max)
     cursor = m1[0] if m1 else float(f_max)
     f3 = np.unique([F_LEFF, cursor, *([m1[0]] if m1 else [])])
     zb3 = curve.zb(f3, 1.0)
@@ -886,12 +926,137 @@ def _run(board, spec, given: list[Decap], vrm, z_target, f_max, grid, plane: _Pl
     ports = [{"name": p.name, "kind": p.kind, "ref": p.ref, "xy_mm": [p.xy[0] * 1e3, p.xy[1] * 1e3],
               "layer": p.layer, "n_vias": sum((n.key, n.cavity) in curve.cols for n in p.nodes)} for p in curve.ports]
     return PdnResult(
-        f, z, stack.min(axis=0), stack.max(axis=0), z_target, f_max, {"M1": m1, "M2": m2, "M3": m3}, unconfirmed,
+        f, z, z_lo, z_hi, z_target, f_max, {"M1": m1, "M2": m2, "M3": m3}, unconfirmed,
         list(dict.fromkeys(notes)), zc, legacy_plane, spec.ref_net, list(decaps), vrm, layers,
         None if layers is None else abs(st.index(layers[0]) - st.index(layers[1])) == 1,
         _mounts(board, spec, plane, given), None, model="2d", ports=ports, z_board_key=plane.key,
         effectiveness=rows, quality=quality, legacy_z=np.abs(_z_total(f, given, vrm, legacy_plane)),
-        other_loads=others, validated=validated, cavities=[_cavity_dict(c) for c in plane.cavities], shares=shares)
+        other_loads=others, validated=validated, cavities=[_cavity_dict(c) for c in plane.cavities], shares=shares,
+        fullwave=None if fw is None else fw.d)
+
+
+@dataclass
+class _Fw:
+    """_fullwave's result: the sweep (f, Z_in, corners) with the full-wave peaks added, the full-wave |Z_in| rows
+    (nominal, band low, band high; NaN outside [f_lo, f_top]) when it signs off, its Z_in at the elements' ESL and
+    derate scales, PdnResult.fullwave and the notes."""
+
+    f: np.ndarray
+    zc: np.ndarray
+    corners: np.ndarray
+    rows: np.ndarray | None
+    zin: Callable[[np.ndarray, float, float], np.ndarray] | None
+    d: dict
+    notes: list[Note]
+
+
+def _fw_corners() -> tuple[tuple[float, float, float], ...]:
+    """The (ESL, derate) corners of CORNERS at εr 1: the full-wave's dielectric is the board's, not scaled."""
+    return tuple(dict.fromkeys((e, d, 1.0) for e, d, _ in CORNERS))
+
+
+def _comparison_dict(c) -> dict:
+    def num(x: float) -> float | None:
+        return float(x) if math.isfinite(x) else None
+
+    return {"peaks": [[num(a), num(b), num(r)] for a, b, r in c.peaks], "max_db": float(c.max_db),
+            "at_hz": float(c.at_hz), "passed": bool(c.passed), "band": [float(c.band[0]), float(c.band[1])],
+            "worst": c.worst, "peak_tol": c.peak_tol, "db_tol": c.db_tol, "causes": list(c.causes)}
+
+
+def _fullwave(board: Board, spec: RailSpec, curve: _Curve, f: np.ndarray, zc: np.ndarray, corners: np.ndarray,
+              f_max: float, fw: FwResult) -> _Fw:
+    """The full-wave check against the sign-off curve (module docstring: Full-wave)."""
+    ok, why = fullwave_validated()
+    d = {"key": fw.key, "mode": fw.mode, "stale": bool(fw.stale), "used": False, "f_lo": float(fw.f_lo),
+         "f_top": float(fw.f_top), "r_t": float(fw.r_t), "ports": list(fw.names), "runs": int(fw.runs),
+         "cells": int(fw.cells), "rung_down": bool(fw.rung_down), "validated": [bool(ok), why], "comparison": None,
+         "source": None, "notes": list(fw.notes)}
+    out = _Fw(f, zc, corners, None, None, d, [])
+    if fw.stale:
+        out.notes.append(Note("full-wave result stale (the board, its stackup, mesh, ports or R_t changed since it "
+                              "ran): not used", INFO))
+        return out
+    if not fw.rung_down:
+        out.notes.append(Note("full-wave: " + "; ".join(n for n in fw.notes if "rung down" in n) + " (spec §6.5)"
+                              if any("rung down" in n for n in fw.notes) else
+                              "full-wave: a run ended without ringing down (not rung down): stopped by its max_steps; "
+                              "trusted above f_lo", CAUTION))
+    names2 = [p.name for p in curve.ports]
+    common = [n for n in fw.names if n in names2]
+    load = names2[curve.load]
+    d["notes"] += [f"{n}: in the 2D model but not in the full-wave model (left out there, see its notes): open on both "
+                   "sides in the comparison, and its element is not on the full-wave Z_in" for n in names2
+                   if n not in fw.names]
+    extra = [n for n in fw.names if n not in names2]
+    d["notes"] += [f"{n}: a full-wave port the 2D model has not: left open" for n in extra]
+    if load not in common or (fw.mode == "quick" and (extra or fw.names[fw.excite] != load)):
+        d["notes"].append(f"the full-wave check cannot be compared: {load}, the sign-off load, is not its excited port "
+                          "or not in it, or its quick run terminates ports the 2D model has not")
+        out.notes.append(Note(f"full-wave check not compared: {d['notes'][-1]}", CAUTION))
+        return out
+    iw = [fw.names.index(n) for n in common]
+    i2 = [names2.index(n) for n in common]
+    lc = common.index(load)
+    strap = {n: v for n, v in fw.strap_l.items() if n in common}
+    top = min(float(fw.f_top), float(f.max()))  # neither model past its own top
+    memo: dict[bytes, np.ndarray] = {}
+
+    def fw_at(ff: np.ndarray) -> np.ndarray:  # the runs' DFT once per frequency array (the corners share it)
+        ff = np.asarray(ff, dtype=np.float64)
+        key = ff.tobytes()
+        if key not in memo:
+            memo[key] = fw.at(ff)
+        return memo[key]
+
+    if fw.mode == "quick":
+        fc = replace(fw, names=tuple(common), excite=lc, z_term=fw.z_term[:, iw], strap_l=strap, f_top=top,
+                     evaluate=lambda ff: fw_at(ff)[:, iw],
+                     loads=None if fw.loads is None else lambda ff: np.asarray(fw.loads(ff))[:, iw])
+    else:
+        fc = replace(fw, names=tuple(common), zb=None if fw.zb is None else fw.zb[:, iw][:, :, iw], strap_l=strap,
+                     f_top=top, evaluate=lambda ff: fw_at(ff)[:, iw][:, :, iw])
+
+    def zb_2d(ff: np.ndarray) -> np.ndarray:
+        return curve.zb(np.asarray(ff, dtype=np.float64), 1.0)[:, i2][:, :, i2]
+
+    c = compare(fc, zb_2d, fw.r_t, lc, f_max, board_facts(board, spec.net, spec.ref_net))
+    d["comparison"] = _comparison_dict(c)
+    if fw.mode != "full":
+        return out
+    ports = [curve.ports[i] for i in i2]
+
+    def zin(ff: np.ndarray, esl_s: float, der_s: float) -> np.ndarray:
+        ff = np.asarray(ff, dtype=np.float64)
+        return z_in(fc.at(ff), z_elements(ff, ports, curve.decaps, curve.vrm, esl_s, der_s), lc)
+
+    def z_of(ff, esl_s, der_s, _eps):
+        return zin(ff, esl_s, der_s)
+
+    on = (f >= fw.f_lo) & (f <= top)
+    if on.sum() < 3:
+        d["notes"].append("the full-wave band [f_lo, f_top] holds fewer than 3 of the sweep's frequencies: not used")
+        return out
+    scales = _fw_corners()
+    fb, zw, rows = _refine_peaks(f[on], *_sweep(f[on], z_of, scales), z_of, scales)  # its peaks on the grid too
+    new = np.setdiff1d(fb, f)
+    if len(new):
+        zc_new, corners_new = _sweep(new, curve)
+        order = np.argsort(np.concatenate([f, new]), kind="stable")
+        f = np.concatenate([f, new])[order]
+        zc = np.concatenate([zc, zc_new])[order]
+        corners = np.hstack([corners, corners_new])[:, order]
+    at = (f >= fw.f_lo) & (f <= top)
+    k = np.searchsorted(fb, f[at])
+    nom = np.abs(zw)
+    fw_rows = np.full((3, len(f)), np.nan)
+    fw_rows[0, at] = nom[k]
+    fw_rows[1, at] = np.minimum(nom, rows.min(axis=0))[k]
+    fw_rows[2, at] = np.maximum(nom, rows.max(axis=0))[k]
+    d["used"] = True
+    if not ok:
+        out.notes.append(Note(f"full-wave not validated: {why}", UNVALIDATED))
+    return _Fw(f, zc, corners, fw_rows, zin, d, out.notes)
 
 
 def _cavity_dict(c: Cavity) -> dict:

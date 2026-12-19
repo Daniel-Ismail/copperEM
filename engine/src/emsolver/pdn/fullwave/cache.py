@@ -4,8 +4,9 @@ excitations it finished.
 
 Layout: cache_dir()/fullwave/<key>/exc_<i>.npz, one file per excitation i (the index of the excited port in
 FwModel.ports; the key holds the port list, names and boxes, so i names the same port for the same key). Each holds
-the run's FwRun (post.py): the port names, the time base, every port's u(t) and i(t), the time step, the steps run and
-how the run ended. Time-domain, so any frequency grid (and the run's f_lo) can be had from it.
+the run's FwRun (post.py): the port names, the time base, every port's u(t) and i(t), the time step, the steps run,
+how the run ended and whether it rang down (post.check_run; a record without the field has). Time-domain, so any
+frequency grid (and the run's f_lo) can be had from it.
 
 The key (FwCache.key) is the SHA-256 of: CACHE_VERSION; the model's geometry (every metal, via, strap and the
 outline, as WKB, with their z), its stackup (the dielectrics' z, eps_r, tan_d) and cavity spans; the mesh lines; the
@@ -120,7 +121,8 @@ class FwCache:
             with np.load(path, allow_pickle=False) as z:
                 names = tuple(str(v) for v in z["names"])
                 run = FwRun(names, int(z["excite"]), z["t"].copy(), z["u"].copy(), z["i"].copy(), float(z["dt"]),
-                            int(z["steps"]), str(z["ended"]))
+                            int(z["steps"]), str(z["ended"]),
+                            bool(z["rung_down"]) if "rung_down" in z.files else True)
         except (OSError, ValueError, KeyError, EOFError, zipfile.BadZipFile):
             return None
         p, n = run.u.shape if run.u.ndim == 2 else (-1, -1)
@@ -130,10 +132,10 @@ class FwCache:
         return run
 
     def put(self, key: str, i: int, u: np.ndarray, i_: np.ndarray, *, t: np.ndarray, names: tuple[str, ...],
-            dt: float, steps: int, ended: str) -> None:
+            dt: float, steps: int, ended: str, rung_down: bool = True) -> None:
         """Store excitation i's run: u, i_ (P, N) every port's voltage and current on the times t (N,), the ports'
-        names (P, FwModel.ports order), openEMS's time step, the steps run and how it ended ("end_db" or
-        "max_steps"). Atomic (module docstring)."""
+        names (P, FwModel.ports order), openEMS's time step, the steps run, how it ended ("end_db" or "max_steps")
+        and whether it rang down (post.check_run). Atomic (module docstring)."""
         u, i_, t = np.asarray(u, dtype=float), np.asarray(i_, dtype=float), np.asarray(t, dtype=float)
         if u.ndim != 2 or u.shape[0] != len(names):
             raise ValueError(f"u has {u.shape[0] if u.ndim == 2 else '?'} rows for {len(names)} port names")
@@ -149,7 +151,8 @@ class FwCache:
         try:
             with os.fdopen(fd, "wb") as fh:
                 np.savez(fh, names=np.array(names, dtype=str), excite=np.int64(i), t=t, u=u, i=i_,
-                         dt=np.float64(dt), steps=np.int64(steps), ended=np.array(ended))
+                         dt=np.float64(dt), steps=np.int64(steps), ended=np.array(ended),
+                         rung_down=np.bool_(rung_down))
             os.replace(tmp, path)
         except BaseException:
             with contextlib.suppress(OSError):

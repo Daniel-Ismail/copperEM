@@ -25,6 +25,9 @@ with an answer that does not come from the engine. Run with `pytest validation -
 | Plane model 5b: BGA via fields | FastHenry, 2 x 2 and 4 x 4 rail/GND via-in-pad fields, and the 2 x 2 with dogbone escapes | 20 % | Spec §8, §4.2, §4.3; table below. |
 | Plane model: via pair in 3D | FastHenry via pair across a plane pair, s/r 2.5 and 5 | 5 % at every h of case 2's set | Ruling R11.1; table below. pair_5 +0.1 ... +0.4 %; **pair_2p5 −8.9 ... −9.6 %: misses** (strict xfail, tolerance kept). |
 | Plane model 8: legacy equivalence | the legacy model (`pdn/run.py`) with its plane capacitance as lossy as its modal sum | 1 % \|Z_in\| | Spec §8. Measured 0.054 % (nominal), 0.060 % (ESL × 1.2, derate × 0.8). |
+| Plane model determinism | the same 2D run twice (6-layer GND/VDD/GND, two cavities, BGA load, VRM, three decaps) | bit-identical Z_board, Z_in, band, markers, quality | Sign-off results must be reproducible; one BLAS thread (conftest.py), the plane model's pool (threads.pmap) computes every value as a serial run. `test_plane_determinism.py`. |
+| Full-wave 6: rectangle vs analytic | analytic cavity (`segmentation.py` RectModel, PEC, the Debye ε(f) the full-wave sees) on Hammerstad's fringing-corrected dimensions; openEMS full check, terminated responses | resonances 2 %, \|Z\| 1 dB off resonance | Spec §8 case 6 (`-m openems`); section below. Measured: peaks within 1.26 %, 0.86 dB (raw dimensions: 2.33 %, 1.03 dB). |
+| Full-wave 7: L and slot vs 2D | the 2D plane model, the same ports and R_t, openEMS full check end to end | §6.6: resonances 3 %, \|Z\| 2 dB off resonance | Spec §8 case 7 (`-m openems`); section below. Slot: peak +0.71 %, 1.63 dB, passes. **L: the resonance at 2.07 GHz +4.32 %: fails** (its other peaks +1.82 %, +2.49 %, 1.40 dB). |
 
 Terminals: a source pad holds all its copper cells at the source voltage; each sink pad is one
 equipotential node (a soldered lead shorts its pad), and a sink's current is shared equally by its pads.
@@ -205,3 +208,82 @@ processes kept two cores busy) case 4 alone took 100-176 s; with one BLAS thread
 | 8 | 10 frequencies 0.1 MHz - 1 GHz, nominal and corner | 0.06 % | 1 % | 0.32 s |
 
 The via pair cases (R11.1) are not in the gate.
+
+## Full-wave against analytic and the 2D model (test_fullwave_rect.py, test_fullwave_vs_2d.py)
+
+openEMS (GPLv3) runs as a separate process on the XML the engine writes; it is never imported or linked. Run with
+`EMSOLVER_OPENEMS=<path to openEMS> python3 -m pytest -m openems validation/test_fullwave_rect.py
+validation/test_fullwave_vs_2d.py` (the default run deselects `openems`). The runs are cached by their key
+(`FwCache`: geometry, mesh, ports, R_t, f_top, f_lo, Debye fit, end criterion, openEMS version): a rerun is served
+from the cache. Each case writes its verdict to `engine/src/emsolver/pdn/fullwave/fw_cases.json` (package data,
+shipped in the sidecar), passed or not; `emsolver.pdn.plane.validated.fullwave_validated()` reads it at run time and
+fails closed (no record, an unreadable one, case 6 missing, or any case not passed): while it fails, a full-wave
+result that sets the sign-off curve carries an UNVALIDATED note.
+
+The comparison (`emsolver.pdn.fullwave.compare.compare`, spec §6.4, §6.6): the terminated responses (Z_in at the
+excited port and the voltage at every other port per amp, every other port in R_t) of both sides, over [f_lo,
+min(f_top, 3 f_max)], 100 points per decade, peaks refined. Peaks: local maxima of the load's |Z_in| with at least
+3 dB prominence, paired nearest-first within 15 % (a peak with no partner fails). |Z| off the peaks: the full-wave's
+frequency axis aligned on the reference's through the paired peaks (so a peak shift, judged by the first criterion,
+is not counted again on its skirts: a Q = 30 resonance moved 2 % reads 3.9 dB high 5 % from its peak without it),
+and frequencies within 5 % of any peak or dip (3 dB prominence) of either curve left out (there the level is set by
+loss: the full-wave copper is PEC). Peaks and dips are searched for 15 % past the band on both sides; where a model
+stops short of that (its top at the band's top), a peak with no partner within 15 % of that end is not judged and
+|Z| within 15 % of it is left out. The full check's terminations are exact R_t on V I^-1; the quick check's 2D side
+is terminated in the loads its run had, as the probes see them (-U/I at each terminated port: openEMS's lumped
+1 Ω reads as 0.89 - 0.10j Ω at 3 GHz on case 7's pad ports).
+
+Case 6: two 20 x 20 mm PEC plates, 0.2 mm FR-4 (εr 4.3, tan δ 0.02) between them, air around; ports P1 (5, 6) mm and
+P2 (14, 13) mm, vertical lumped 1 mm squares across the cavity with 5 mesh cells across each; R_t 1 Ω; f_top 5 GHz,
+f_lo 300 MHz, f_max 1.5 GHz (band 0.3-4.5 GHz: 10 % below f_top, and the (1, 1) mode at 5.1 GHz is past it). Both
+ports excited, each compared. The analytic reference has no fringing field; the full-wave's plane capacitance (Z21 at
+300 MHz) is 78.31 pF against the analytic 76.93 pF (+1.8 %). The verdict is against the analytic cavity on the
+effective dimensions of Hammerstad's edge extension (E. O. Hammerstad, "Equations for microstrip circuit design",
+Proc. 5th European Microwave Conf., 1975; C. A. Balanis, "Antenna Theory", 3rd ed., eqs. 14-1, 14-2), h = d,
+W = 20 mm: 0.0935 mm per edge, the plates 20.19 mm, 78.37 pF (the full-wave's to 0.08 %). Thresholds unchanged.
+
+| Case 6 | peaks P1 excited (analytic → full-wave) | peaks P2 excited | worst \|Z\| off the peaks | verdict |
+|---|---|---|---|---|
+| effective dimensions (the record) | 1.447 → 1.433 GHz (−0.93 %), 4.048 → 4.077 GHz (+0.71 %) | 1.391 → 1.373 GHz (−1.26 %), 4.219 → 4.257 GHz (+0.91 %) | 0.86 dB at 3.80 GHz (V at P2, P1 excited) | pass |
+| raw dimensions | 1.464 → 1.433 GHz (−2.12 %), 4.098 → 4.077 GHz (−0.51 %) | 1.406 → 1.373 GHz (−2.33 %), 4.271 → 4.257 GHz (−0.32 %) | 1.03 dB at 3.89 GHz | fail (fringing) |
+
+Mesh 80 x 77 x 39 = 240,240 cells; dt 0.1028 ps; 162,060 steps per run (f_lo = 5 / t_end = 300 MHz, the runs end on
+their bound, rung down); 2 runs in 1467 s wall on 4 cores (openEMS 0.37.0, about 54 MC/s). On the full band to
+f_top (3 f_max = 5 GHz) the effective-dimension comparison reads 2.04 dB at 4.78 GHz, at the skirt of the (1, 1)
+mode just past f_top: hence the band's top at 4.5 GHz.
+
+Case 7 (test_fullwave_vs_2d.py): plane_pair_board's 4-layer stack (GND In1 / 0.2 mm FR-4, εr 4.3, tan δ 0.02 /
+VDD In2), two two-pad 0402 parts with a through via in each pad: U1 (the sign-off load) and C1 (a 100 nF decap), one
+on each arm of a 30 x 30 mm L less a 15 x 15 mm corner (U1 (25, 7), C1 (7, 25) mm), and either side of a 10 x 1 mm
+slot through both plates in a 30 x 20 mm plane (U1 (15, 5), C1 (15, 15) mm). The production path end to end: the 2D
+run (swept to 4 GHz, past the band's top by 15 %), build_fw_model's pad ports, build_mesh at f_top 4 GHz, R_t
+default_r_t (1 Ω), both ports excited, run_pdn_plane(fullwave=...). §6.6's thresholds (3 %, 2 dB) over 0.3-3 GHz
+(f_lo 300 MHz, 3 f_max with f_max 1 GHz).
+
+| Case 7 | peaks of Z_in at U1, C1 in 1 Ω (2D → full-wave) | worst \|Z\| off the peaks | verdict | quick check (U1 run alone) |
+|---|---|---|---|---|
+| L | 0.562 → 0.572 GHz (+1.82 %), **2.073 → 2.163 GHz (+4.32 %)**, 2.941 → 3.014 GHz (+2.49 %) | 1.40 dB at 530 MHz (Z_in) | **fail** | +1.94 %, +4.34 %, +2.50 %; 1.40 dB |
+| slot | 0.638 → 0.642 GHz (+0.71 %) | 1.63 dB at 681 MHz (Z_in) | pass | +0.83 %; 1.65 dB |
+
+| Case 7 | mesh | dt | steps per run | f_lo | wall, 2 runs (4 cores) | rung down |
+|---|---|---|---|---|---|---|
+| L | 96 x 75 x 45 = 324,000 cells | 0.0840 ps | 198,338 | 300 MHz | 2179 s | yes (75.7, 76.0 dB) |
+| slot | 63 x 70 x 45 = 198,450 cells | 0.0948 ps | 175,819 | 300 MHz | 1624 s | yes (81.5, 81.5 dB) |
+
+The sign-off curve (the worse of the two from f_lo up) takes the full-wave's |Z_in| over 35 % (L) and 31 % (slot) of
+the sweep's frequencies above f_lo.
+
+The L's miss is in the cavity modes themselves, not in the comparison or the terminations: with the ports open (the
+poles of Z_board) the full-wave's modes sit at 1.939 and 2.944 GHz against the 2D model's 1.853 and 2.872 GHz
+(|Z21|; +4.6 %, +2.5 %). The analytic segmentation reference (segmentation.py, the same L and ports, constant εr) has
+1.863 and 2.880 GHz, 0.5 % and 0.3 % from the 2D model. The slot's mode at the band's top shows the same: 3.20 GHz
+full-wave against 3.00 GHz 2D (+6.8 %). On case 6's rectangle (no vias, ports in the plate) the full-wave's raw cavity
+mode is 0.7 % above the analytic one. What only the full-wave has (fringing, the through vias in the cavity) would
+lower the modes, not raise them. Below the modes, the full-wave's plane capacitance (Z21 at 300 MHz) is 7.0 % (L)
+and 8.6 % (slot) above the 2D model's (Palmer's fringing 4.2 %, the Debye fit's εr' 1.7 % above 4.3 there), and its
+port loop inductance (Z11 - Z21) 11 % and 12 % below. The first suspect is the full-wave mesh: the L's reentrant
+corner and the slot's edges lie in 1.5-1.8 mm cells (λ / 20 at f_top), and the slot is one cell wide. A mesh study
+there (finer cells at plate edges, corners and slots) is the next check. It was not made here (ruling R19.0: no
+run-length or mesh levers in this task). The verdict is recorded as a failure and the thresholds are unchanged, so
+fullwave_validated() fails closed ("case 7_lshape: failed (the resonance at 2.07 GHz +4.3 % (limit 3 %))"), and
+every full-wave sign-off carries an UNVALIDATED note until the record passes.

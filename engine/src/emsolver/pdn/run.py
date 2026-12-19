@@ -69,6 +69,11 @@ class PdnResult:
     # complex current through each element per 1 A into the load on f ("VRM", each decap group by name, "Plane C": they
     # sum to 1): the plane model's (network.element_currents); the legacy model's come from pdn.planemap.current_shares
     shares: dict[str, np.ndarray] = field(default_factory=dict)
+    # the full-wave check behind the run (plane.run._fullwave, spec §6.4-§6.6, §7.3), None without one: {key, mode,
+    # stale, used, f_lo, f_top, r_t, ports, runs, cells, rung_down, validated: [ok, why], comparison: None | {peaks,
+    # max_db, at_hz, passed, band, worst, peak_tol, db_tol, causes}, source: per f "2d" | "fullwave" (None unless used),
+    # notes}
+    fullwave: dict | None = None
 
 
 def _shoelace(ring) -> float:

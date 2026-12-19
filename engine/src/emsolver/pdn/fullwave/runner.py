@@ -30,7 +30,9 @@ f_lo needs (post.f_lo, spec §6.5), and ends earlier if the field energy falls e
 estimate assumes the bound: it is the most a run takes (one that ends on its end criterion is shorter). openEMS's
 energy is the sum of every edge's V^2 and I^2, so the coarse air cells dominate it; behind MUR walls it stalls (case 6:
 -22 dB from 4 ns to the 18 ns measured, while the port voltages fell below -100 dB), so in practice a run ends on its
-bound. A run is cached only after post.check_run: its signals finite and rung down (post.RINGDOWN_DB).
+bound. A run is cached only after post.check_run: its signals finite and not growing. One that has not rung down
+(post.RINGDOWN_DB: a high-Q board stopped by its max_steps) is cached all the same, with rung_down False: refusing it
+would throw away hours of stepping that are valid above f_lo; the comparison warns (compare.py).
 
 Speed. openEMS's FDTD update runs on every thread, but its Debye update on one (Engine_Ext_DebyeMaterial has no
 threaded update): on the demo board, 4 threads, 31 MC/s with every dielectric Debye against 72 MC/s with only the
@@ -65,7 +67,7 @@ import threading
 import time
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
@@ -583,8 +585,9 @@ def run_excitations(exe: OpenEms, m: FwModel, mesh: FwMesh, s: FwSettings, excit
             _set_max_steps(xml, steps_for(s.f_lo, openems_dt(exe, xml, threads=threads, cancel=cancel)))
             run_excitation(exe, xml, work, threads, report, cancel)
             run = read_run(work, names, k)
-            check_run(run)
-            cache.put(key, k, run.u, run.i, t=run.t, names=run.names, dt=run.dt, steps=run.steps, ended=run.ended)
+            run = replace(run, rung_down=check_run(run))
+            cache.put(key, k, run.u, run.i, t=run.t, names=run.names, dt=run.dt, steps=run.steps, ended=run.ended,
+                      rung_down=run.rung_down)
         except FullwaveError as e:
             if str(e) == CANCELLED:
                 shutil.rmtree(work, ignore_errors=True)

@@ -88,6 +88,21 @@ def test_put_get_roundtrip(cache, tmp_path):
     assert cache.get("k" * 64, 0) is None and cache.get("j" * 64, 1) is None
 
 
+def test_rung_down_flag_roundtrip(cache):
+    """A run that ended on its max_steps without ringing down (post.check_run False) is cached all the same, with
+    rung_down False, and comes back so; a record put without the flag (or written before it existed) has rung down."""
+    t, u, i = _run()
+    cache.put("r" * 64, 0, u, i, t=t, names=("C1", "U1", "U2"), dt=5e-14, steps=1000, ended="max_steps",
+              rung_down=False)
+    assert cache.get("r" * 64, 0).rung_down is False
+    cache.put("r" * 64, 1, u, i, t=t, names=("C1", "U1", "U2"), dt=5e-14, steps=1000, ended="max_steps")
+    assert cache.get("r" * 64, 1).rung_down is True
+    path = cache.path("r" * 64, 2)
+    np.savez(path, names=np.array(["C1", "U1", "U2"]), excite=np.int64(2), t=t, u=u, i=i, dt=np.float64(5e-14),
+             steps=np.int64(1000), ended=np.array("max_steps"))
+    assert cache.get("r" * 64, 2).rung_down is True
+
+
 def test_corrupt_file_is_a_miss(cache):
     """A truncated or garbled npz (a crash mid-write on a file system without atomic rename, a disk error) is a miss,
     never an exception; the next put replaces it."""

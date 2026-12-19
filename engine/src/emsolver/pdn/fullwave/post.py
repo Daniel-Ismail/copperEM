@@ -21,14 +21,16 @@ A record must be whole and sane before it is cached:
 - read_run: the probes must end within one probe interval of the run's end, steps x dt. Otherwise the record is
   truncated, or its probe files are not that run's, and read_run raises FullwaveError. The tolerance also allows
   RECORD_RTOL of steps x dt, because openEMS prints dt to 6 digits.
-- check_run (runner.run_excitations calls it before FwCache.put): every u and i finite, and the record rung down:
-  over its last RINGDOWN_TAIL of samples (at least 2), the largest |u| of any port is at least RINGDOWN_DB below the
-  largest |u| of any port over the whole record, and the same for i. Otherwise it raises FullwaveError: openEMS
-  diverged (NaN, inf, or growing signals), or the run stopped while the ports were still ringing near their peak.
-  This is a sanity bound, not the accuracy criterion. Accuracy is f_lo = F_LO_PER_T / t_end (spec §6.5); in the f_lo
-  study the ports were 50 dB down at a usable t_end. Measured with the real openEMS: the one-port test case, run to an
-  end criterion of -20 dB, ends with its voltages 27.6 dB and its currents 17.2 dB below their peaks (the port
-  current carries the port cell's displacement current, which rings longer)."""
+- check_run (runner.run_excitations calls it before FwCache.put): every u and i finite, and the record not growing:
+  the largest |u| of any port over its last RINGDOWN_TAIL of samples (at least 2) at most GROW_DB above the largest
+  |u| before them, and the same for i. Otherwise it raises FullwaveError: openEMS diverged (NaN, inf, or growing
+  signals), and the record is not cached. A record that does not grow but whose end is less than RINGDOWN_DB below
+  its peak (ringdown_db) is kept: a high-Q board stopped by its max_steps, hours of stepping that are valid above f_lo
+  (spec §6.5). check_run returns False for it (FwRun.rung_down, kept in the cache), and the comparison and the result
+  carry a warning (compare.py). This is a sanity bound, not the accuracy criterion. Accuracy is f_lo = F_LO_PER_T /
+  t_end (spec §6.5); in the f_lo study the ports were 50 dB down at a usable t_end. Measured with the real openEMS:
+  the one-port test case, run to an end criterion of -20 dB, ends with its voltages 27.6 dB and its currents 17.2 dB
+  below their peaks (the port current carries the port cell's displacement current, which rings longer)."""
 
 from __future__ import annotations
 
@@ -46,6 +48,7 @@ RUN_FILE = "run.json"  # runner.run_excitation's record beside the probe files: 
 RECORD_RTOL = 1e-5  # read_run: steps x dt is known to this (openEMS prints dt to 6 digits)
 RINGDOWN_DB = 10.0  # check_run: the end of a record at least this far below its peak (a factor 3.16 in amplitude)
 RINGDOWN_TAIL = 0.05  # check_run: the end of a record is its last 5 % of samples (at least 2)
+GROW_DB = 1.0  # check_run: an end more than this above the peak before it is growth (openEMS diverged)
 
 
 @dataclass(frozen=True)
@@ -60,6 +63,7 @@ class FwRun:
     dt: float  # openEMS's time step, s
     steps: int  # time steps run
     ended: str  # "end_db": the end criterion; "max_steps": the run's bound (f_lo from the bound)
+    rung_down: bool = True  # False: the record ends less than RINGDOWN_DB below its peak (check_run)
 
     @property
     def excite_name(self) -> str:
@@ -169,21 +173,40 @@ def read_run(workdir: Path, names: list[str] | tuple[str, ...], excite: int) -> 
     return FwRun(tuple(names), int(excite), t, u, i, dt, steps, ended)
 
 
-def check_run(run: FwRun) -> None:
-    """Raise FullwaveError if `run` must not be cached: a u or i that is NaN or inf, or a record that has not rung down
-    RINGDOWN_DB from its peak (module docstring)."""
-    if not (np.all(np.isfinite(run.u)) and np.all(np.isfinite(run.i))):
-        raise FullwaveError(f"openEMS run diverged (excitation {run.excite_name}): its port signals hold NaN or inf; "
-                            "not cached")
+def _ends(run: FwRun):
+    """(what, peak, peak before the tail, end) of the voltages and of the currents: the largest |x| of any port over
+    the whole record, before its last RINGDOWN_TAIL, and over that tail."""
     tail = max(2, math.ceil(RINGDOWN_TAIL * len(run.t)))
     for what, x in (("voltages", run.u), ("currents", run.i)):
         a = np.abs(x)
-        peak = float(a.max()) if a.size else 0.0
+        before = a[:, :-tail]
+        yield (what, float(a.max()) if a.size else 0.0, float(before.max()) if before.size else 0.0,
+               float(a[:, -tail:].max()) if a.size else 0.0)
+
+
+def ringdown_db(run: FwRun) -> float:
+    """How far (dB) the end of the record (its last RINGDOWN_TAIL) is below its peak: the worse of voltages and
+    currents (module docstring). inf for a record that ends at zero."""
+    out = math.inf
+    for _what, peak, _before, end in _ends(run):
+        if peak > 0 and end > 0:
+            out = min(out, 20 * math.log10(peak / end))
+    return out
+
+
+def check_run(run: FwRun) -> bool:
+    """Raise FullwaveError if `run` must not be cached: a u or i that is NaN or inf, no signal, or signals that grow
+    (their end more than GROW_DB above their peak before it). Otherwise True when the record has rung down RINGDOWN_DB
+    from its peak, False when it has not (kept, FwRun.rung_down; module docstring)."""
+    if not (np.all(np.isfinite(run.u)) and np.all(np.isfinite(run.i))):
+        raise FullwaveError(f"openEMS run diverged (excitation {run.excite_name}): its port signals hold NaN or inf; "
+                            "not cached")
+    for what, peak, before, end in _ends(run):
         if not peak > 0:
             raise FullwaveError(f"openEMS run has no signal (excitation {run.excite_name}): every port's "
                                 f"{what[:-1]} is zero; not cached")
-        end = float(a[:, -tail:].max())
-        if end > peak * 10 ** (-RINGDOWN_DB / 20):
-            db = 20 * math.log10(end / peak)
-            raise FullwaveError(f"openEMS run diverged/did not ring down (excitation {run.excite_name}): its port "
-                                f"{what} end {-db:.1f} dB below their peak, less than {RINGDOWN_DB:g} dB; not cached")
+        if end > before * 10 ** (GROW_DB / 20):
+            db = 20 * math.log10(end / before) if before > 0 else math.inf
+            raise FullwaveError(f"openEMS run diverged (excitation {run.excite_name}): its port {what} grow, their "
+                                f"end {db:.1f} dB above their peak before it; not cached")
+    return ringdown_db(run) >= RINGDOWN_DB

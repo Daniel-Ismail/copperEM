@@ -563,3 +563,73 @@ def plane_model_validated() -> tuple[bool, str]:
     _, name, err, detail = max(worst)
     return True, (f"cases {', '.join(CASE_ORDER)} within tolerance (reduced, h 0.5 mm); closest to its tolerance: "
                   f"case {name}, {detail} ({100 * err:.2f} %, tolerance {100 * TOL[name]:g} %)")
+
+
+# ---- fullwave_validated(): validation cases 6 and 7 as the openems job records them ---------------------------------
+
+FW_CASES_FILE = "fw_cases.json"  # in emsolver.pdn.fullwave: validation/test_fullwave_rect.py (6), _vs_2d.py (7)
+FW_REQUIRED = ("6",)  # spec §8: full-wave results are "validated" only while case 6 passes
+
+
+def fw_cases_path():
+    """The full-wave validation record (package data next to the full-wave code: the frozen sidecar ships it)."""
+    return resources.files("emsolver.pdn.fullwave").joinpath(FW_CASES_FILE)
+
+
+def fullwave_validated() -> tuple[bool, str]:
+    """(True, summary) while the full-wave validation record (fw_cases_path: validation case 6, the openEMS full check
+    of a 20 x 20 mm plane pair against the analytic cavity, and case 7, against the 2D model on an L-shape and a
+    slotted plane, as the openems validation job last wrote it) holds case 6 and every case in it passed. Fails
+    closed: no record, an unreadable one, case 6 not in it, or any case whose "passed" is not true gives
+    (False, reason). Not cached: the job may rewrite the record while the engine runs, and reading it is cheap."""
+    path = fw_cases_path()
+    try:
+        if not path.is_file():
+            return False, f"no full-wave validation record ({FW_CASES_FILE}: run the openems validation job)"
+        cases = json.loads(path.read_text(encoding="utf-8"))["cases"]
+        if not isinstance(cases, dict) or not all(isinstance(c, dict) for c in cases.values()):
+            raise ValueError("'cases' is not an object of case records")
+    except Exception as e:  # noqa: BLE001 - fail closed on anything
+        return False, f"full-wave validation record unreadable: {type(e).__name__}: {e}"
+    for name in FW_REQUIRED:
+        if name not in cases:
+            return False, f"case {name}: not recorded in {FW_CASES_FILE}"
+    for name in sorted(cases):
+        c = cases[name]
+        if c.get("passed") is not True:
+            why = c.get("why") or _fw_why(c)
+            return False, f"case {name}: failed" + (f" ({why})" if why else "")
+    versions = sorted({str(c["openems"]) for c in cases.values() if c.get("openems")})
+    rows = []
+    for name in sorted(cases):
+        c = cases[name]
+        try:
+            rows.append(f"case {name} {float(c['max_db']):.2f} dB off the peaks (tolerance {float(c['db_tol']):g} dB)")
+        except (KeyError, TypeError, ValueError):
+            continue
+    return True, (f"full-wave cases {', '.join(sorted(cases))} pass (openEMS {', '.join(versions) or 'version not '
+                  'recorded'})" + (f": {'; '.join(rows)}" if rows else ""))
+
+
+def _fw_why(c: dict) -> str:
+    """What a failed case's own numbers say failed: each resonance past its peak_tol or without a partner, and |Z|
+    off the resonances past db_tol ("" when the record holds neither)."""
+    def ghz(x) -> str:
+        return f"{float(x) / 1e9:.3g} GHz"
+
+    out = []
+    try:
+        tol = float(c.get("peak_tol", math.inf))
+        for a, b, r in c.get("peaks") or []:
+            if a is None:
+                out.append(f"a full-wave resonance at {ghz(b)} with no partner in the reference")
+            elif b is None or r is None:
+                out.append(f"the resonance at {ghz(a)} with no full-wave partner")
+            elif abs(float(r)) > tol:
+                out.append(f"the resonance at {ghz(a)} {float(r) * 100:+.1f} % (limit {tol * 100:g} %)")
+        db, db_tol = float(c.get("max_db", 0.0)), float(c.get("db_tol", math.inf))
+        if db > db_tol:
+            out.append(f"|Z| {db:.1f} dB off the resonances at {ghz(c.get('at_hz', math.nan))} (limit {db_tol:g} dB)")
+    except (TypeError, ValueError):
+        return "its record is malformed"
+    return "; ".join(out)

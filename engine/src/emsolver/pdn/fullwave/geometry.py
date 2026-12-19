@@ -30,6 +30,11 @@ PEC strap, its reference pads by another, and the lumped port is the box between
   the port and the nearest reference post: FwModel.strap_l[port] = mu0 STRAP_GAP_M d / w (d that distance, w the
   footprint's narrower side), noted per part with the sheets' plate capacitance (FwModel.notes); the comparison with
   the 2D model adds it to the 2D port (it is the full-wave port's, not the board's).
+A port whose rail pads, or whose reference pads, reach no plate of their net (no via from them to a cavity plate
+layer within 10 mm and no fill under them there: the mounting search of the 2D ports; the demo's U5, whose GND pad
+reaches nothing) would be an open port, a singular column of V I^-1: it is left out of the full-wave ports, noted, and
+its pads stay as copper. The 2D model keeps it with its flat mounting L (branch.py's fallback); the comparison runs on
+the ports both models have (compare.py).
 FwModel.cavities are the z spans of the rail/reference cavities (plane.cavities.find_cavities: between the facing
 plate faces), where the 2D model has its dielectrics (csx.write_xml's debye="cavity").
 A port box is (x_start, y_start, z_start, x_stop, y_stop, z_stop) with start on the reference strap and stop on the rail
@@ -237,7 +242,11 @@ def build_fw_model(board: Board, spec: RailSpec, ports: list[Port], region=None,
                      if vn == other and lo <= li <= hi]
             cu.setdefault((layer, n), []).append(g.difference(unary_union(holes)) if holes else g)
 
+    cavities = find_cavities(board, net, ref_net)[0]
+    plates = {net: sorted({c.rail_layer for c in cavities}) or sorted(fills[net]),
+              ref_net: sorted({c.ref_layer for c in cavities}) or sorted(fills[ref_net])}
     port_pads: dict[str, tuple[list[Pad], list[Pad], bool]] = {}
+    floating: set[str] = set()
     for p in ports:
         pads = [q for q in board.pads if q.ref == p.ref]
         mine = [q for q in pads if p.layer in q.layers and q.net in (net, ref_net)]
@@ -245,6 +254,15 @@ def build_fw_model(board: Board, spec: RailSpec, ports: list[Port], region=None,
         if not rail or not ref:
             raise FullwaveError(f"{p.name} has no {net} and {ref_net} pads on {p.layer}: no full-wave port for it")
         port_pads[p.name] = (rail, ref, _two_pad(pads, net, ref_net))
+        off = [n for n, side in ((net, rail), (ref_net, ref)) if not _reaches_plate(board, pads, side, p.layer,
+                                                                                  plates[n], net, ref_net)]
+        if off:
+            floating.add(p.name)
+            notes.append(f"{p.name}: its " + " and ".join(f"{n} pads reach no {n} plate ({', '.join(plates[n])})"
+                                                          for n in off)
+                         + " through a via within 10 mm (the 2D model's mounting search): an open port, a singular "
+                         "column of V I^-1; left out of the full-wave ports, its pads kept as copper (the 2D model "
+                         "keeps it, with its flat mounting L)")
         for q in mine:
             planes = [layer for layer in fills[q.net] if layer != p.layer]
             cu.setdefault((p.layer, q.net), []).extend([pad_polygon(q), *_escapes(board, pads, q, p.layer, planes,
@@ -286,6 +304,8 @@ def build_fw_model(board: Board, spec: RailSpec, ports: list[Port], region=None,
     fw_ports, straps, strap_l = [], [], {}
     n_layers = len(st.copper)
     for p in ports:
+        if p.name in floating:
+            continue
         rail, ref, two_pad = port_pads[p.name]
         rail_polys, ref_polys = [pad_polygon(q) for q in rail], [pad_polygon(q) for q in ref]
         if clip is not None and not all(clip.covers(g) for g in (*rail_polys, *ref_polys)):
@@ -342,9 +362,18 @@ def build_fw_model(board: Board, spec: RailSpec, ports: list[Port], region=None,
 
     dielectrics = [(faces[st.copper[k + 1].name][1], faces[st.copper[k].name][0], d.eps_r, d.loss_tangent)
                    for k, d in enumerate(st.dielectrics)]
-    spans = sorted({(faces[c.lower][1], faces[c.upper][0]) for c in find_cavities(board, net, ref_net)[0]})
+    spans = sorted({(faces[c.lower][1], faces[c.upper][0]) for c in cavities})
     return FwModel(metals, vias, dielectrics, fw_ports, straps, tuple(region) if region is not None else None, notes,
                    outline, strap_l, min_space, spans)
+
+
+def _reaches_plate(board: Board, pads: list[Pad], side: list[Pad], layer: str, plates: list[str], net: str,
+                   ref_net: str) -> bool:
+    """Whether any of a port's pads in `side` (one net's) reaches a plate of its net on one of `plates`: a via the
+    mounting search finds from it to that layer within 10 mm, or the pad on a fill of its net there (the search the
+    2D ports use, mounting._pad_mount, cached on the board)."""
+    return any(_pad_mount(board, q, _axis_pad(pads, q, net, ref_net), layer, plate, group_max=None)[0] is not None
+               for q in side for plate in plates)
 
 
 def _plane_clear(sep, rail_polys, ref_polys, layer_cu, squares, layer, li, net, ref_net) -> bool:

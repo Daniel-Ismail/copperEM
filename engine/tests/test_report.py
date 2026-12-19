@@ -338,3 +338,51 @@ def test_report_plane_section_not_converged_and_unvalidated(demo_board, demo_spe
     sec = _section(render_report(demo_board, "demo", demo_spec_2d, demo_dc, bad, NOW), "Plane model")
     assert "NOT CONVERGED" in sec and "pending confirmation" in sec and "case 3: off by 9 %" in sec
     assert f"Share at {eng(r.f_max, 'Hz')}" in sec and '">-</td>' in sec  # no M1: the cursor is f_max
+
+
+def _fw_dict(r, mode="full", stale=False, passed=False, used=None):
+    """A PdnResult.fullwave record as run_pdn_plane writes it: the full-wave set the curve from 20 MHz to 200 MHz."""
+    n = len(r.f)
+    lo, hi = int(np.searchsorted(r.f, 20e6)), int(np.searchsorted(r.f, 200e6))
+    used = (mode == "full" and not stale) if used is None else used
+    src = ["2d"] * lo + ["fullwave"] * (hi - lo) + ["2d"] * (n - hi) if used else None
+    cmp = None if stale else {
+        "peaks": [[3.61e8, 3.55e8, -0.0166]], "max_db": 2.6, "at_hz": 1.2e8, "passed": passed, "band": [2e7, 1e9],
+        "worst": "Z_in at U1", "peak_tol": 0.03, "db_tol": 2.0,
+        "causes": ["edge fringing on a small plane (about 2.1 % capacitance)", "mounting closed forms (...)",
+                   "conductor loss (the full-wave copper is lossless)", "mesh"]}
+    return {"key": "ab" * 32, "mode": mode, "stale": stale, "used": used, "f_lo": 2e7, "f_top": 1e9, "r_t": 0.5,
+            "ports": ["C10", "U1"], "runs": 2 if mode == "full" else 1, "cells": 4_100_000, "rung_down": True,
+            "validated": [True, "full-wave cases 6 pass"], "comparison": cmp, "source": src, "notes": []}
+
+
+def test_report_fullwave_section_names_the_sources(demo_board, demo_spec_2d, demo_dc, demo_pdn_2d):
+    """Spec §7.2, §7.3: with a full-wave result the report has a Full-wave check section (mode, runs, mesh, f_lo, the
+    comparison and its verdict, the causes) and names which engine set each part of the sign-off curve."""
+    r = replace(demo_pdn_2d, fullwave=_fw_dict(demo_pdn_2d))
+    html = render_report(demo_board, "demo", demo_spec_2d, demo_dc, r, NOW)
+    assert html.count("<h2>Full-wave check</h2>") == 1
+    sec = _section(html, "Full-wave check")
+    lo, hi = int(np.searchsorted(r.f, 20e6)), int(np.searchsorted(r.f, 200e6))
+    assert "full check" in sec and "2 runs" in sec and "4,100,000 cells" in sec and eng(2e7, "Hz") in sec
+    assert "DISAGREE" in sec and "2.6 dB" in sec and eng(1.2e8, "Hz") in sec and "-1.66 %" in sec
+    assert sec.index("edge fringing") < sec.index("mounting closed forms") < sec.index("mesh")
+    parts = [f"2D plane model {eng(r.f[0], 'Hz')} – {eng(r.f[lo - 1], 'Hz')}",
+             f"full-wave {eng(r.f[lo], 'Hz')} – {eng(r.f[hi - 1], 'Hz')}",
+             f"2D plane model {eng(r.f[hi], 'Hz')} – {eng(r.f[-1], 'Hz')}"]
+    at = [sec.index(escape(p)) for p in parts]
+    assert at == sorted(at)
+    assert "<h2>Full-wave check</h2>" not in render_report(demo_board, "demo", demo_spec_2d, demo_dc, demo_pdn_2d, NOW)
+
+
+def test_report_fullwave_quick_and_stale(demo_board, demo_spec_2d, demo_dc, demo_pdn_2d):
+    """A quick check only: the 2D model signs off, the report says so and to run the full check; a stale result is
+    shown as stale and not used."""
+    quick = _section(render_report(demo_board, "demo", demo_spec_2d, demo_dc,
+                                   replace(demo_pdn_2d, fullwave=_fw_dict(demo_pdn_2d, mode="quick")), NOW),
+                     "Full-wave check")
+    assert "quick check" in quick and "2D plane model signs off" in quick and "full check" in quick
+    stale = _section(render_report(demo_board, "demo", demo_spec_2d, demo_dc,
+                                   replace(demo_pdn_2d, fullwave=_fw_dict(demo_pdn_2d, stale=True)), NOW),
+                     "Full-wave check")
+    assert "STALE" in stale and "not used" in stale and "DISAGREE" not in stale

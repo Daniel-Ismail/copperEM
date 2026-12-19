@@ -138,3 +138,29 @@ def test_manifest_plane_fields(tmp_path, demo_board, demo_dc, demo_pdn, demo_pdn
     m = json.loads(save_results(tmp_path / "cav", project, demo_board, {net: demo_dc}, {net: demo_pdn}).read_text())
     e = m["rails"][net]["pdn"]
     assert not {"plane_model", "h_m", "converged", "plane_validated", "fullwave"} & set(e)
+
+
+def test_manifest_fullwave_entry(tmp_path, demo_board, demo_dc, demo_pdn_2d):
+    """Spec §6.6, §10: the manifest records the full-wave check's hash and verdict: mode, stale, whether it set the
+    sign-off curve (and which engine did where, as frequency ranges), f_lo, the comparison (pass/flag, peaks, worst
+    |Z| difference, causes) and the full-wave validation state."""
+    import dataclasses
+
+    from emsolver.results import save_results
+    from test_report import _fw_dict
+
+    project = load_project(ROOT / "examples" / "demo" / "demo.project.toml")
+    net = project.rails[0].net
+    r = dataclasses.replace(demo_pdn_2d, fullwave=_fw_dict(demo_pdn_2d))
+    m = json.loads(save_results(tmp_path / "fw", project, demo_board, {net: demo_dc}, {net: r}).read_text())
+    e = m["rails"][net]["pdn"]["fullwave"]
+    fw = r.fullwave
+    assert e["key"] == fw["key"] and e["mode"] == "full" and e["stale"] is False and e["used"] is True
+    assert e["f_lo_hz"] == 2e7 and e["f_top_hz"] == 1e9 and e["validated"] == [True, "full-wave cases 6 pass"]
+    c = e["comparison"]
+    assert c["passed"] is False and c["max_db"] == 2.6 and c["at_hz"] == 1.2e8
+    assert c["peaks"] == fw["comparison"]["peaks"]
+    assert c["causes"] == fw["comparison"]["causes"]
+    kinds = [s[0] for s in e["sources"]]
+    assert kinds == ["2d", "fullwave", "2d"] and e["sources"][0][1] == float(r.f[0])
+    assert "source" not in e and "notes" not in e

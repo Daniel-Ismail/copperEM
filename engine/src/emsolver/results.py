@@ -15,6 +15,7 @@ import numpy as np
 from . import __version__
 from .notes import UNVALIDATED, concerns, note_dict, severity_of
 from .dc.run import CELLS_ACROSS, CONVERGENCE_TOL, CU_THICKNESS_TOL, DcResult
+from .pdn.fullwave.compare import source_ranges
 from .pdn.run import DERATE_CORNERS, EPS_CORNERS, ESL_CORNERS, PdnResult
 
 
@@ -62,10 +63,26 @@ def _pdn_entry(r: PdnResult) -> dict:
 
 def _plane_entry(r: PdnResult) -> dict:
     """The plane model's fields of a rail's PDN entry (a legacy-model entry has none): the model, the sign-off mesh's
-    h, convergence, the validation gate's state, and the full-wave check (none yet)."""
+    h, convergence, the validation gate's state, and the full-wave check (_fullwave_entry; None without one)."""
     q = r.quality
     return {"plane_model": r.model, "h_m": q.h if q.h2 is None else q.h2, "converged": q.converged,
-            "plane_validated": list(r.validated) if r.validated is not None else None, "fullwave": None}
+            "plane_validated": list(r.validated) if r.validated is not None else None,
+            "fullwave": None if r.fullwave is None else _fullwave_entry(r)}
+
+
+def _fullwave_entry(r: PdnResult) -> dict:
+    """The full-wave check in the manifest (spec §6.6, §7.3): its hash (key), mode, whether it is stale and whether it
+    set the sign-off curve (used), its band, terminations, ports, runs, cells, ring-down, the full-wave validation
+    state, the comparison's pass/flag with its peaks, worst |Z| difference and causes, and the engine behind each part
+    of the sign-off curve as frequency ranges [kind, f_from, f_to] ("2d" | "fullwave")."""
+    fw = r.fullwave
+    c = fw["comparison"]
+    return {"key": fw["key"], "mode": fw["mode"], "stale": fw["stale"], "used": fw["used"], "f_lo_hz": fw["f_lo"],
+            "f_top_hz": fw["f_top"], "r_t_ohm": fw["r_t"], "ports": list(fw["ports"]), "runs": fw["runs"],
+            "cells": fw["cells"], "rung_down": fw["rung_down"], "validated": list(fw["validated"]),
+            "comparison": None if c is None else {k: c[k] for k in ("passed", "max_db", "at_hz", "peaks", "band",
+                                                                     "worst", "peak_tol", "db_tol", "causes")},
+            "sources": [[k, a, b] for k, a, b in source_ranges(r.f, fw["source"] if fw["used"] else None)]}
 
 
 def validation_status(dc: dict[str, DcResult], pdn: dict[str, PdnResult], board_warnings=()) -> str:

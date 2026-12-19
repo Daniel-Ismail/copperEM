@@ -10,8 +10,8 @@ import numpy as np
 import pytest
 
 from emsolver.pdn.fullwave import FullwaveError
-from emsolver.pdn.fullwave.post import (RINGDOWN_DB, RUN_FILE, FwRun, check_run, f_lo, read_port, read_run, to_freq,
-                                        z_full)
+from emsolver.pdn.fullwave.post import (RINGDOWN_DB, RUN_FILE, FwRun, check_run, f_lo, read_port, read_run,
+                                        ringdown_db, to_freq, z_full)
 
 
 def _gauss_pulse(t, t0, tau):
@@ -136,30 +136,43 @@ def _fw_run(u, i):
     return FwRun(("A", "B"), 0, t, u, i, 1e-13, 100 * (u.shape[1] - 1), "max_steps")
 
 
-def test_check_run_refuses_diverged_and_ringing_records():
-    """check_run passes a record that has rung down RINGDOWN_DB (10 dB) or more over its last 5 %, and refuses one
-    with a NaN or inf, one whose end is less than 10 dB below its peak (voltages or currents), and one with no
-    signal."""
+def test_check_run_refuses_diverged_records_and_flags_ringing_ones():
+    """check_run (Task 19 carry: a run bounded by its max_steps on a high-Q board is hours of work, valid above f_lo,
+    spec §6.5) refuses only a record that must not be used: a NaN or inf, no signal, or growth (its last 5 % above
+    its peak before them). A record whose end is less than RINGDOWN_DB (10 dB) below its peak (voltages or
+    currents) but not growing is kept: check_run returns False (not rung down), True when it has rung down."""
     assert RINGDOWN_DB == 10.0
     n = 200
     decay = np.exp(-np.arange(n) / 20.0)
     good = np.vstack([decay, 0.5 * decay])
-    check_run(_fw_run(good, -good))
+    assert check_run(_fw_run(good, -good)) is True
     for bad, which in ((np.nan, "u"), (np.inf, "i")):
         u, i = good.copy(), -good.copy()
         (u if which == "u" else i)[1, 50] = bad
         with pytest.raises(FullwaveError, match="diverged"):
             check_run(_fw_run(u, i))
-    for db, ok in ((11.0, True), (9.0, False)):  # the last 5 % (10 samples) at -db from the peak
+    for db, rung in ((11.0, True), (9.0, False), (0.0, False)):  # the last 5 % (10 samples) at -db from the peak
         u = good.copy()
         u[0, -10:] = 10 ** (-db / 20)
-        if ok:
-            check_run(_fw_run(u, -good))
-            check_run(_fw_run(good, -u))
-        else:
-            with pytest.raises(FullwaveError, match="diverged/did not ring down.*voltages end 9.0 dB"):
-                check_run(_fw_run(u, -good))
-            with pytest.raises(FullwaveError, match="currents"):
-                check_run(_fw_run(good, -u))
+        assert check_run(_fw_run(u, -good)) is rung
+        assert check_run(_fw_run(good, -u)) is rung
+    grow = good.copy()
+    grow[1, -10:] = 1.5  # above the peak of everything before
+    with pytest.raises(FullwaveError, match="diverged.*voltages grow"):
+        check_run(_fw_run(grow, -good))
+    with pytest.raises(FullwaveError, match="currents grow"):
+        check_run(_fw_run(good, -grow))
     with pytest.raises(FullwaveError, match="no signal"):
         check_run(_fw_run(np.zeros((2, n)), np.zeros((2, n))))
+
+
+def test_ringdown_db_and_the_run_flag():
+    """ringdown_db: how far (dB) the end of a record is below its peak, the worse of voltages and currents; FwRun
+    carries rung_down (True unless the runner found it had not rung down)."""
+    n = 200
+    decay = np.exp(-np.arange(n) / 20.0)
+    good = np.vstack([decay, 0.5 * decay])
+    u = good.copy()
+    u[0, -10:] = 10 ** (-7.5 / 20)
+    assert ringdown_db(_fw_run(u, -good)) == pytest.approx(7.5)
+    assert _fw_run(good, -good).rung_down is True

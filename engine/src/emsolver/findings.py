@@ -60,7 +60,7 @@ FAR_NEAREST = 3  # ... of this many other parts nearest the load
 _SEV = ["fail", "warn", "info"]
 _PREFIX = {"DC-DROP": "IR", "DC-BAND": "IR", "GND-RISE": "IR", "VIA-CURRENT": "VIA", "PDN-TARGET": "PDN", "PDN-FMAX": "PDN",
            "PDN-CAVITY": "PDN", "MODEL-UNCONFIRMED": "MODEL", "GND-RISE-COMBINED": "GND", "DECAP-LOOP-HIGH": "PDN",
-           "PLANE-NOT-ADJACENT": "PDN", "ZONE-FILL": "FILL", "DECAP-FAR": "PDN"}
+           "PLANE-NOT-ADJACENT": "PDN", "ZONE-FILL": "FILL", "DECAP-FAR": "PDN", "PDN-FULLWAVE": "PDN"}
 _PREFIXES = [(1e9, "G"), (1e6, "M"), (1e3, "k"), (1.0, ""), (1e-3, "m"), (1e-6, "µ"), (1e-9, "n"), (1e-12, "p")]
 
 
@@ -1177,4 +1177,42 @@ def pdn_findings(spec: RailSpec, r: PdnResult) -> list[Finding]:
         items += _far_findings(spec, r) + _plane_finding(spec, r)
     elif spec.computed_mount_l:  # switch off: findings exactly as before
         items += _loop_findings(spec, r) + _plane_finding(spec, r)
+    items += _fullwave_finding(spec, r)
     return _finish(items)
+
+
+def _fullwave_finding(spec: RailSpec, r: PdnResult) -> list[tuple[str, Finding]]:
+    """PDN-FULLWAVE (spec §6.6, §7.3): a current full-wave check that disagrees with the 2D plane model, a WARN with the
+    frequency, the size of the difference and the likely causes in §6.6's order (compare.py). A full check signs off
+    with the worse of the two; a quick check does not, and the fix says to run the full check. A stale check never
+    gives one."""
+    fw = r.fullwave
+    c = None if fw is None or fw.get("stale") else fw.get("comparison")
+    if not c or c.get("passed"):
+        return []
+    f, db = float(c["at_hz"]), float(c["max_db"])
+    moved = [(a, b, x) for a, b, x in c.get("peaks", []) if x is None or abs(x) > c["peak_tol"]]
+    peaks = ""
+    if moved:
+        def one(a, b, x):
+            if a is None:
+                return f"a full-wave resonance at {eng(b, 'Hz')} the 2D model has not"
+            if b is None:
+                return f"a 2D resonance at {eng(a, 'Hz')} the full-wave has not"
+            return f"the resonance at {eng(a, 'Hz')} (2D) is at {eng(b, 'Hz')} full-wave, {x * 100:+.1f} %"
+        peaks = (f"; resonance frequencies differ by more than {c['peak_tol'] * 100:g} %: "
+                 + "; ".join(one(*m) for m in moved))
+    full = fw["mode"] == "full"
+    why = (f"The full-wave {'full' if full else 'quick'} check (openEMS, from f_lo {eng(fw['f_lo'], 'Hz')}) "
+           f"disagrees with the 2D plane model: off the resonances |Z| differs by {db:.1f} dB at {eng(f, 'Hz')} "
+           f"({c['worst'] or 'Z_in'}; limit {c['db_tol']:g} dB){peaks}. Likely causes, most likely first: "
+           + "; ".join(c["causes"]) + ".")
+    if full:
+        why += " The sign-off curve is the worse of the two from f_lo up."
+        fix = ("Check the causes named, most likely first; the verdict already uses the worse of the two curves, so a "
+               "pass stands on both models.")
+    else:
+        fix = ("Run the full check (every port excited): with it the sign-off curve is the worse of the two models "
+               "from f_lo up; until then the 2D curve alone signs off. Then check the causes named.")
+    return [_make("PDN-FULLWAVE", "warn", f"Full-wave and 2D disagree at {eng(f, 'Hz')}", why, fix, f"{db:.1f} dB",
+                  f"{c['db_tol']:g} dB", net=spec.net, f_hz=f)]

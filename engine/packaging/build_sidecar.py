@@ -38,7 +38,8 @@ HIDDEN += ["pynng._nng", "_cffi_backend"]
 COPY_METADATA = ["kicad-python", "pynng", "zstandard", "protobuf"]
 # Package data files the engine reads at run time with importlib.resources: (path under engine/src, package dir).
 DATA = [("emsolver/pdn/mount_l_cases.json", "emsolver/pdn"),  # mounting-L validation cases (pdn/mounting.py)
-        ("emsolver/pdn/plane_cases.json", "emsolver/pdn")]  # plane-model gate references (pdn/plane/validated.py)
+        ("emsolver/pdn/plane_cases.json", "emsolver/pdn"),  # plane-model gate references (pdn/plane/validated.py)
+        ("emsolver/pdn/fullwave/fw_cases.json", "emsolver/pdn/fullwave")]  # full-wave cases 6, 7 (fullwave_validated)
 # Never imported by the engine; keeps the one-file binary smaller.
 EXCLUDE = ["tkinter", "matplotlib", "PIL", "IPython", "pytest", "setuptools", "pandas"]
 
