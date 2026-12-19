@@ -27,7 +27,8 @@ Several targets per pad: the nearest one sets escape_m / escape_width_m / path_m
 diameter of the nearest target of it are listed with it (at most 4, nearest first; the plane model's ports lift the cap,
 _pad_mount group_max), each with its own escape in
 escapes_m (Task 6 combines each target's escape + barrel as parallel branches). Ties: vias before plated holes, then
-board index (vias) or "REF.NUM" (holes).
+board index (vias) or "REF.NUM" (holes); the plane model's whole group (group_max None) breaks them by position (the
+target nearest the pad centre first), so it does not depend on the order the board lists its vias.
 
 Units: metres in the model; path_mm is in mm, z = depth below the top surface of the top copper layer (positive
 down, Stackup.z_top / z_mid), each point at the mid-plane of its copper layer.
@@ -327,8 +328,18 @@ def _pad_mount_search(board: Board, pad: Pad, other: Pad, layer: str, plane: str
     found = _search(board, pad, other, layer, plane)
     if not found:
         return None, f"not locally connected: no via to {plane} within 10 mm of {name}"
-    # nearest first; ties: vias before plated holes, then board index (vias) / "REF.NUM" (holes)
-    order = sorted(found, key=lambda key: (found[key][0], key[0] != "via", key[1]))
+    # nearest first; ties: vias before plated holes, then board index (vias) / "REF.NUM" (holes). The plane model's
+    # whole group (group_max None) breaks ties by position instead, the target nearest the pad centre first (then x,
+    # y): the nearest target sets the pad's run (_in_pad_m) and the escape width, and in a via-in-pad field every via
+    # ties at escape 0, so the board's listing order must not pick it. The legacy listing (group_max set) is unchanged.
+    if group_max is None:
+        def rank(key):
+            (x, y) = found[key][2][-1]
+            return found[key][0], key[0] != "via", math.hypot(x - pad.center[0], y - pad.center[1]), x, y, key[1]
+    else:
+        def rank(key):
+            return found[key][0], key[0] != "via", key[1]
+    order = sorted(found, key=rank)
     esc, width, xy, radius = found[order[0]]
     chosen = [k for k in order if found[k][0] <= esc + 2 * radius][:group_max]
     via_keys = [k for k in chosen if k[0] == "via"]

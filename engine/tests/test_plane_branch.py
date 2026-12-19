@@ -271,3 +271,41 @@ def test_singular_matrix_falls_back_naming_the_port(make):  # never a ValueError
     b = _branches(board, "C1")
     assert b.fallback and b.tied and b.l.shape == (1, 1) and b.l[0, 0] == MOUNTING_L
     assert "C1" in b.note and "singular" in b.note and b.note.severity == CAUTION
+
+
+def _via_field_part(order: list[int] | None = None):
+    """U3 as the demo's VRM: a 1.6 x 2.6 mm VDD pad and a GND pad 3.2 mm apart, each with a 2 x 3 field of vias in it
+    (1 mm pitch, the pad centre between the columns: two vias 0.5 mm from it, four 1.12 mm). `order`: the board's
+    via list permuted (board.vias[i] = the unpermuted list's [order[i]])."""
+    board = plane_pair_board(a=0.05, b=0.04, d=0.2e-3)
+    cx, cy = AT
+    pads, vias = [], []
+    for n, (sign, net) in enumerate(((-1, "VDD"), (1, "GND")), 1):
+        px = cx + sign * 1.6 * MM
+        pads.append(Pad("U3", str(n), net, ("F.Cu",), "rect", (px, cy), (1.6 * MM, 2.6 * MM), 0.0))
+        vias += [Via(net, (px + dx * MM, cy + dy * MM), 0.6 * MM, 0.3 * MM, ("F.Cu", "B.Cu"))
+                 for dx in (-0.5, 0.5) for dy in (-1.0, 0.0, 1.0)]
+    if order is not None:
+        vias = [vias[i] for i in order]
+    fp = Footprint("U3", "VRM", "Package_TO_SOT_SMD:VRM", "F.Cu", AT, 0.0)
+    return replace(board, pads=pads, vias=vias, footprints=[fp])
+
+
+VIA_ORDERS = [[1, 0, 2, 3, 4, 5, 7, 6, 8, 9, 10, 11],  # a middle via first in each pad (the demo-kicad10 case)
+              list(range(11, -1, -1)), *([int(i) for i in np.random.default_rng(s).permutation(12)] for s in range(3))]
+
+
+@pytest.mark.parametrize("order", VIA_ORDERS)
+def test_branches_do_not_depend_on_the_via_order(order):  # R12.5: the same vias listed in another order
+    out = []
+    for order in (None, order):
+        board = _via_field_part(order)
+        ports, cavities = _ports(board, decap_refs=(), sinks=[("U3", 1.0)])
+        b = port_branches(board, ports["U3"], "VDD", "GND", cavities)
+        assert not b.fallback and b.l.shape == (6, 6)
+        out.append(([n.xy for n in ports["U3"].nodes], b))
+    (xy0, b0), (xy1, b1) = out
+    perm = [xy1.index(p) for p in xy0]  # node i of the first is node perm[i] of the second
+    assert sorted(perm) == list(range(6))
+    assert np.allclose(b1.l[np.ix_(perm, perm)], b0.l, rtol=1e-12, atol=0)
+    assert _ptied(b1) == pytest.approx(_ptied(b0), rel=1e-12)

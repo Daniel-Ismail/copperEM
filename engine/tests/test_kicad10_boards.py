@@ -20,13 +20,7 @@ def test_demo_kicad10_is_kicad_written():
     assert text.count('(uuid "') >= 100
 
 
-@pytest.mark.parametrize("plane_model", [
-    "cavity",
-    pytest.param("2d", marks=pytest.mark.xfail(strict=True, reason=(
-        "branch.port_branches depends on the board's via order: the VRM U3's branch inductance is 190 pH in one file "
-        "and 162 pH in the other (same vias, listed in another order), so |Z| at 1 MHz differs by 0.4 % "
-        "(task-12-report)"))),
-])
+@pytest.mark.parametrize("plane_model", ["cavity", "2d"])  # 2d: the files list the same vias in another order
 def test_demo_kicad10_solves_like_the_synthetic_demo(plane_model):
     results = []
     for d in (ROOT / "examples" / "demo", K10):
