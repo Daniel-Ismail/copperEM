@@ -1,0 +1,204 @@
+"""openEMS/CSX XML for one full-wave run (spec §6.1, §6.2, §6.4). CopperEM writes this file itself and runs the
+`openEMS` executable on it; openEMS and CSXCAD are never imported (§6.1).
+
+The format is the one openEMS's own Python LumpedPort and CSXCAD write, as read by openEMS v0.37.0 (openems.cpp:
+ParseFDTDSetup, Parse_XML_FDTDSetup) and CSXCAD v0.7.0 (ContinuousStructure::ReadFromXML, CSRectGrid, the
+CSProp*::ReadFromXML and CSPrim*::ReadFromXML readers): checked against those sources, and confirmed by running the
+executable on a file written here (tests/test_fullwave_csx.py, -m openems).
+
+    <openEMS>
+      <FDTD NumberOfTimesteps endCriteria> <Excitation Type="0" f0 fc/> <BoundaryCond xmin=.. zmax="MUR"/> </FDTD>
+      <ContinuousStructure CoordSystem="0">
+        <Properties> Material, Metal, LumpedElement, Excitation, ProbeBox ... each with <Primitives> </Properties>
+        <RectilinearGrid DeltaUnit="0.001"> <XLines>..</XLines> <YLines/> <ZLines/> </RectilinearGrid>
+      </ContinuousStructure>
+    </openEMS>
+
+- Units: DeltaUnit = DELTA_UNIT (1e-3): every coordinate is in mm, rounded to 1e-6 mm (1 nm). Grid lines and every
+  coordinate snapped to them go through the same formatting, so a box face written on a line is that line to the bit.
+- Excitation: a Gaussian pulse over 0..f_top (f0 = fc = f_top / 2: openEMS's f_max = f0 + fc). End criterion
+  10 ** (end_db / 10) (energy, -50 dB -> 1e-5); NumberOfTimesteps = max_steps bounds the run (default 1e9, as
+  openEMS's own Python default).
+- Boundaries: MUR (first-order absorbing) on all six sides, behind the mesh's air margin (mesh.py). A plane pair
+  radiates little; MUR is cheaper than PML and needs no extra cells.
+- Copper (FwModel.metals, vias, straps): Metal (PEC), priority 100 (straps 110). Layers of copper are LinPoly
+  extrusions from their bottom to their top face, vias and strap posts boxes, straps zero-thickness polygons. CSXCAD
+  polygons are single rings, so a polygon with holes (a plane with antipads) is cut into hole-free pieces at the
+  holes, whose union is the polygon. Copper is lossless (no conductor loss in the full-wave run; the 2D model has the
+  skin-effect plate loss).
+- Dielectrics: Material (priority 10) per stack dielectric over the board outline, eps_r and a conductivity
+  kappa = 2 pi f_k eps0 eps_r tan_d at f_k = f_top / 2 (the pulse's centre): openEMS's dielectric loss is a constant
+  conductivity, so tan_d is exact at f_k only. The inner copper layers' own thickness is filled (where there is no
+  copper) with the mean of the two dielectrics around it (the resin); the outer layers' with air. Background: air.
+- Ports, as openEMS's LumpedPort(R = r_t, exc_dir = axis): every port a LumpedElement (R = r_t, Caps = 1) over its box
+  `port_resist_<i>`; the excited port `excite` also an Excitation `port_excite_<i>` (E-field soft source, Type 0) over
+  the box with its axis component -direction (direction = sign(stop - start) on the axis: the stop side, the rail strap,
+  is driven positive); every port a voltage probe `port_ut_<i>` (Type 0, Weight -1) along the axis through the box
+  (on the grid line nearest its centre) and a current probe `port_it_<i>` (Type 1, NormDir axis, Weight direction)
+  across the box at mid-gap. openEMS writes each probe to a file of that name. i is the port's index in
+  FwModel.ports (the 2D model's order). Every box is snapped to the mesh lines first.
+"""
+
+from __future__ import annotations
+
+import itertools
+import math
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+import numpy as np
+from shapely.geometry import Polygon, box
+
+from ...constants import EPS0
+from ..plane.cavities import _polygons
+from . import FullwaveError
+from .geometry import FwModel
+from .mesh import FwMesh
+
+DELTA_UNIT = 1e-3  # m per drawing unit: coordinates in mm
+MAX_STEPS = 1_000_000_000  # default NumberOfTimesteps (the end criterion stops the run)
+PRIO_DIELECTRIC = 10
+PRIO_METAL = 100
+PRIO_STRAP = 110  # above the pads a pad-plane strap lies on: openEMS then counts it as used (else it warns)
+
+
+def _mm(v: float) -> str:
+    return repr(round(float(v) / DELTA_UNIT, 6) + 0.0)
+
+
+def _num(v: float) -> str:
+    return repr(float(v))
+
+
+def _snap(v: float, lines: np.ndarray) -> float:
+    return float(lines[int(np.argmin(np.abs(lines - v)))])
+
+
+def _hole_free(geom) -> list[Polygon]:
+    """The polygons of `geom` cut into pieces without holes: each polygon with holes is split at the x of its middle
+    hole's centroid (the line crosses that hole, and the pieces hold fewer holes), recursively. The pieces' union is
+    the polygon."""
+    out: list[Polygon] = []
+    todo = list(_polygons(geom).geoms)
+    while todo:
+        p = todo.pop()
+        if not p.interiors:
+            out.append(p)
+            continue
+        xs = sorted(Polygon(r).centroid.x for r in p.interiors)
+        cut = xs[len(xs) // 2]
+        x0, y0, x1, y1 = p.bounds
+        halves = (box(x0 - 1, y0 - 1, cut, y1 + 1), box(cut, y0 - 1, x1 + 1, y1 + 1))
+        todo.extend(q for half in reversed(halves) for q in reversed(_polygons(p.intersection(half)).geoms))
+    return out
+
+
+def _vertices(el: ET.Element, poly: Polygon) -> None:
+    for x, y in list(poly.exterior.coords)[:-1]:
+        ET.SubElement(el, "Vertex", X1=_mm(x), X2=_mm(y))
+
+
+def _extrusion(parent: ET.Element, geom, z0: float, z1: float, priority: int) -> None:
+    """Hole-free pieces of `geom` from z0 to z1 (z0 == z1: a sheet)."""
+    for poly in _hole_free(geom):
+        if z1 > z0:
+            e, top = float(_mm(z0)), float(_mm(z1))
+            length = top - e
+            while e + length < top:  # CSXCAD's top face (Elevation + Length) on the z1 line, not one ulp below it
+                length = math.nextafter(length, math.inf)
+            el = ET.SubElement(parent, "LinPoly", Priority=str(priority), NormDir="2", Elevation=repr(e),
+                               Length=repr(length))
+        else:
+            el = ET.SubElement(parent, "Polygon", Priority=str(priority), NormDir="2", Elevation=_mm(z0))
+        _vertices(el, poly)
+
+
+def _box(parent: ET.Element, a, b, priority: int = 0) -> None:
+    el = ET.SubElement(parent, "Box", Priority=str(priority))
+    ET.SubElement(el, "P1", X=_mm(a[0]), Y=_mm(a[1]), Z=_mm(a[2]))
+    ET.SubElement(el, "P2", X=_mm(b[0]), Y=_mm(b[1]), Z=_mm(b[2]))
+
+
+def _prop(props: ET.Element, tag: str, **attrs) -> ET.Element:
+    el = ET.SubElement(props, tag, **attrs)
+    return el
+
+
+def _material(props: ET.Element, name: str, eps_r: float, tan_d: float, f_k: float) -> ET.Element:
+    el = _prop(props, "Material", Name=name, Isotropy="1")
+    ET.SubElement(el, "Property", Epsilon=_num(eps_r), Kappa=_num(2 * math.pi * f_k * EPS0 * eps_r * tan_d))
+    return ET.SubElement(el, "Primitives")
+
+
+def _metal(props: ET.Element, name: str) -> ET.Element:
+    return ET.SubElement(_prop(props, "Metal", Name=name), "Primitives")
+
+
+def write_xml(path: Path, m: FwModel, mesh: FwMesh, excite: int, r_t: float, f_top: float, end_db: float = -50,
+              *, max_steps: int = MAX_STEPS) -> None:
+    """Write the openEMS XML of `m` on `mesh` with port `excite` (index in m.ports) driven and every port terminated
+    in r_t (ohm), a Gaussian pulse up to f_top (Hz), ending at end_db (module docstring)."""
+    if not 0 <= excite < len(m.ports):
+        raise FullwaveError(f"cannot excite port {excite}: the model has {len(m.ports)} ports")
+    if not r_t > 0 or not f_top > 0 or not max_steps >= 1:
+        raise FullwaveError(f"bad run settings: R_t {r_t} ohm, f_top {f_top} Hz, {max_steps} time steps")
+    lines = (np.asarray(mesh.x), np.asarray(mesh.y), np.asarray(mesh.z))
+
+    def snap3(p):
+        return tuple(_snap(v, lines[k]) for k, v in enumerate(p))
+
+    root = ET.Element("openEMS")
+    fdtd = ET.SubElement(root, "FDTD", NumberOfTimesteps=str(int(max_steps)), endCriteria=_num(10 ** (end_db / 10)))
+    ET.SubElement(fdtd, "Excitation", Type="0", f0=_num(f_top / 2), fc=_num(f_top / 2))
+    ET.SubElement(fdtd, "BoundaryCond", xmin="MUR", xmax="MUR", ymin="MUR", ymax="MUR", zmin="MUR", zmax="MUR")
+    cs = ET.SubElement(root, "ContinuousStructure", CoordSystem="0")
+    props = ET.SubElement(cs, "Properties")
+
+    f_k = f_top / 2
+    diel = sorted(m.dielectrics)
+    for k, (z0, z1, eps_r, tan_d) in enumerate(diel):
+        _extrusion(_material(props, f"dielectric_{k}", eps_r, tan_d, f_k), m.outline, _snap(z0, lines[2]),
+                   _snap(z1, lines[2]), PRIO_DIELECTRIC)
+    for k, (lo, hi) in enumerate(itertools.pairwise(diel)):  # an inner copper layer's own thickness: resin
+        if hi[0] > lo[1]:
+            prims = _material(props, f"resin_{k}", (lo[2] + hi[2]) / 2, (lo[3] + hi[3]) / 2, f_k)
+            _extrusion(prims, m.outline, _snap(lo[1], lines[2]), _snap(hi[0], lines[2]), PRIO_DIELECTRIC)
+    for layer, geom, z0, z1 in m.metals:
+        _extrusion(_metal(props, f"metal_{layer}"), geom, _snap(z0, lines[2]), _snap(z1, lines[2]), PRIO_METAL)
+    if m.vias:
+        prims = _metal(props, "vias")
+        for x, y, s, z0, z1 in m.vias:
+            _box(prims, snap3((x - s / 2, y - s / 2, z0)), snap3((x + s / 2, y + s / 2, z1)), PRIO_METAL)
+    for name, geom, z in m.straps:
+        z = _snap(z, lines[2])
+        _extrusion(_metal(props, f"strap_{name}"), geom, z, z, PRIO_STRAP)
+
+    for i, (name, (x0, y0, z0, x1, y1, z1), axis) in enumerate(m.ports):
+        start, stop = snap3((x0, y0, z0)), snap3((x1, y1, z1))
+        if start[axis] == stop[axis]:
+            raise FullwaveError(f"port {name} has no length on the mesh: its straps are closer than a mesh cell")
+        direction = math.copysign(1.0, stop[axis] - start[axis])
+        _box(ET.SubElement(_prop(props, "LumpedElement", Name=f"port_resist_{i}", Direction=str(axis), Caps="1",
+                                 R=_num(r_t)), "Primitives"), start, stop)
+        if i == excite:
+            vec = ",".join(_num(-direction if k == axis else 0.0) for k in range(3))
+            _box(ET.SubElement(_prop(props, "Excitation", Name=f"port_excite_{i}", Number="0", Enabled="1", Type="0",
+                                     Excite=vec, Delay="0"), "Primitives"), start, stop)
+        u0, u1 = list(start), list(stop)
+        for k in range(3):
+            if k != axis:  # through the box, on the grid line nearest its centre
+                lo, hi = sorted((start[k], stop[k]))
+                inside = lines[k][(lines[k] >= lo) & (lines[k] <= hi)]
+                u0[k] = u1[k] = _snap((lo + hi) / 2, inside)
+        _box(ET.SubElement(_prop(props, "ProbeBox", Name=f"port_ut_{i}", Type="0", Weight="-1"), "Primitives"),
+             u0, u1)
+        i0, i1 = list(start), list(stop)
+        i0[axis] = i1[axis] = (start[axis] + stop[axis]) / 2
+        _box(ET.SubElement(_prop(props, "ProbeBox", Name=f"port_it_{i}", Type="1", Weight=_num(direction),
+                                 NormDir=str(axis)), "Primitives"), i0, i1)
+
+    grid = ET.SubElement(cs, "RectilinearGrid", DeltaUnit=_num(DELTA_UNIT), CoordSystem="0")
+    for tag, v in zip(("XLines", "YLines", "ZLines"), lines):
+        ET.SubElement(grid, tag).text = ",".join(_mm(x) for x in v)
+    ET.indent(root, space=" ")
+    ET.ElementTree(root).write(Path(path), encoding="UTF-8", xml_declaration=True)
