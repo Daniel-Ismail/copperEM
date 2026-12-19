@@ -21,6 +21,8 @@ the stitch currents, with W = (Z_t,SS + Z_b,SS + j w L)^-1:
 
     Z11 = Z_t,PP - Z_t,PS W Z_t,SP,   Z22 = Z_b,PP - Z_b,PS W Z_b,SP,   Z21 = Z_b,PS W Z_t,SP = Z12.
 
+(plane_references.StitchedCavities; validation/make_plane_cases.py takes the gate's case 4 reference from it.)
+
 Both sides carry the plane capacitance of the two cavities in parallel exactly, 1 / (Y' 2 a b) (with no stitch
 current both cavities at one voltage is an eigenmode of the stitched pair); it is taken out of both, as cases 1 and 3.
 Tolerance (spec §8 case 4, rulings R10.2, R7.7): |Z11|, |Z21|, |Z22| of the h / 2 solve within 3 % of the reference at
@@ -39,8 +41,8 @@ GND likewise, the vias' drill set to 2 r (the DC model reads a via's drill as it
 / 2 in the plane, ports.py reads drill / 2 + plating; with 2 r both see the same barrel). Each DC drop includes the two
 barrels from the F.Cu pads to the plate in series (the source pad is held at its voltage, the sink pad is one node),
 subtracted with the DC model's own barrel conductance (dc.vias.via_segment_conductance over the stackup's
-z_center(F.Cu, plate)): 0.263 mOhm each to In2, 0.131 mOhm to In1. R_DC = R_VDD + R_GND, within 15 % of the 2D's
-(spec §5.1; with h -> h / 2 under 3 % and run_dc converged).
+z_center(F.Cu, plate)): 0.263 mOhm each to In2, 0.131 mOhm to In1 (plane_references.dc_plate_resistance).
+R_DC = R_VDD + R_GND, within 15 % of the 2D's (spec §5.1; with h -> h / 2 under 3 % and run_dc converged).
 
 Measured (h / 2): case 4 within 0.06 % off resonance (|Z21|; |Z11|, |Z22| 0.035 %), peaks within 0.006 %; case 4b
 -0.04 % (4.3105 mOhm against 2 x 2.1561 mOhm).
@@ -49,18 +51,16 @@ Measured (h / 2): case 4 within 0.06 % off resonance (|Z21|; |Z11|, |Z22| 0.035 
 from __future__ import annotations
 
 import math
-from dataclasses import replace
 from functools import cache
 
 import numpy as np
 import pytest
 from cases import shape_board, six_layer_gnd_vdd_gnd
+from plane_references import StitchedCavities, dc_plate_resistance
 from scipy.optimize import minimize_scalar
-from segmentation import Material, RectModel, via_square
+from segmentation import Material
 
-from emsolver.constants import MU0, PLATING_DEFAULT_M, RHO_CU_20
-from emsolver.dc import Rail, Terminal, run_dc
-from emsolver.dc.vias import via_segment_conductance
+from emsolver.constants import MU0, PLATING_DEFAULT_M
 from emsolver.pdn.plane.cavities import find_cavities
 from emsolver.pdn.plane.direct import z_vias_direct
 from emsolver.pdn.plane.mesh import auto_h, build_system
@@ -96,26 +96,9 @@ def _part(ref: str, xy: tuple[float, float], layer: str) -> dict:
     return {"ref": ref, "kind": "decap", "at": xy, "pins": [(0.0, 0.0, "VDD", True)], "pkg": "", "layer": layer}
 
 
-class _Reference:
+def _reference() -> StitchedCavities:
     """Case 4's reference (module docstring): the two cavities' RectModels joined through the stitches."""
-
-    def __init__(self):
-        w = via_square(R_VIA)
-        boxes = [[[x - w / 2, x + w / 2, y - w / 2, y + w / 2] for x, y in (p, *STITCH)] for p in (P1, P2)]
-        self.top, self.bottom = (RectModel(A, B, bx, MATERIAL) for bx in boxes)
-
-    def z(self, f) -> np.ndarray:
-        """(F, 2, 2) between P1 and P2 at f (Hz)."""
-        f = np.atleast_1d(np.asarray(f, dtype=np.float64))
-        zt, zb = self.top.z(f), self.bottom.z(f)
-        jwl = (2j * np.pi * f * PLATE_L)[:, None, None] * np.eye(len(STITCH))
-        inv = np.linalg.inv(zt[:, 1:, 1:] + zb[:, 1:, 1:] + jwl)  # W
-        out = np.empty((len(f), 2, 2), dtype=np.complex128)
-        out[:, 0, 0] = zt[:, 0, 0] - (zt[:, :1, 1:] @ inv @ zt[:, 1:, :1])[:, 0, 0]
-        out[:, 1, 1] = zb[:, 0, 0] - (zb[:, :1, 1:] @ inv @ zb[:, 1:, :1])[:, 0, 0]
-        out[:, 1, 0] = (zb[:, :1, 1:] @ inv @ zt[:, 1:, :1])[:, 0, 0]
-        out[:, 0, 1] = (zt[:, :1, 1:] @ inv @ zb[:, 1:, :1])[:, 0, 0]
-        return out
+    return StitchedCavities(A, B, MATERIAL, P1, P2, STITCH, R_VIA, PLATE_L)
 
 
 @cache
@@ -158,7 +141,7 @@ def _entry_mag(z_of, e: tuple[int, int]):
 def test_two_cavities_stitched_vs_analytic():
     """Z11, Z21, Z22 of the 2D solve (h / 2) within 3 % of the stitched analytic cavities off resonance, every
     reference peak of |Z11| and |Z21| within 3 %, h -> h / 2 under 3 % (module docstring)."""
-    ref_model = _Reference()
+    ref_model = _reference()
     fine = np.abs(ref_model.z(FINE) - _mode00(FINE)[:, None, None])
     m00 = _mode00(F)[:, None, None]
     ref = ref_model.z(F) - m00
@@ -198,18 +181,6 @@ TOL_4B = 0.15  # spec §5.1, §8 case 4b
 PIN_4B = 0.01  # regression pin, not the spec tolerance: measured -0.04 %
 
 
-def _dc_plate_resistance(net: str) -> tuple[float, bool]:
-    """(plate resistance between P1's and P2's via barrels on `net`'s plate of the L, converged): run_dc's drop at
-    1 A less the two barrels from the F.Cu pads to the plate (module docstring)."""
-    board = shape_board("L", d=0.1e-3, net=net)
-    board = replace(board, vias=[replace(v, drill=2 * R_VIA) for v in board.vias])
-    plate = "In2.Cu" if net == "VDD" else "In1.Cu"
-    res = run_dc(board, Rail(net, Terminal("P1", voltage=1.0), [Terminal("P2", current=1.0)]))
-    barrel = 1.0 / via_segment_conductance(2 * R_VIA, PLATING_DEFAULT_M, board.stackup.z_center("F.Cu", plate),
-                                           RHO_CU_20)
-    return res.solution.max_drop - 2 * barrel, res.converged
-
-
 def test_low_frequency_resistance_vs_dc_solver():
     """Re(Z11 + Z22 - 2 Z12) at 100 kHz of the L's two port vias (h / 2) within 15 % of run_dc's VDD + GND plate
     resistance between the same barrels; h -> h / 2 under 3 % (module docstring)."""
@@ -223,7 +194,7 @@ def test_low_frequency_resistance_vs_dc_solver():
             for hh in (h, h / 2)}
     assert abs(r_2d[h] / r_2d[h / 2] - 1) < H_CHANGE
 
-    plates = [_dc_plate_resistance(net) for net in ("VDD", "GND")]
+    plates = [dc_plate_resistance(net, R_VIA) for net in ("VDD", "GND")]
     assert all(conv for _, conv in plates)
     r_dc = sum(r for r, _ in plates)
     assert r_2d[h / 2] == pytest.approx(r_dc, rel=TOL_4B)

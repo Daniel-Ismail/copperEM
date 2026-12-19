@@ -62,7 +62,8 @@ def test_manifest_records_hashes_and_installed_versions(tmp_path, monkeypatch):
 
 
 def test_pyinstaller_ships_the_package_data_files():
-    """Files the engine reads with importlib.resources (mount_l_cases.json) go into the frozen sidecar."""
+    """Files the engine reads with importlib.resources (mount_l_cases.json, plane_cases.json) go into the frozen
+    sidecar."""
     import os
 
     args = bs.pyinstaller_args(Path("/tmp/work"))

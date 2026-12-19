@@ -1,7 +1,7 @@
 {
  "schema": 1,
- "note": "Decap mounting-inductance reference cases (spec 6.4). Written by tools/fasthenry/make_cases.py; do not edit by hand.",
- "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 6 mm meshed at 0.05 mm",
+ "note": "Reference cases written by tools/fasthenry/make_cases.py; do not edit by hand. cases: decap mounting inductance (spec 6.4, mount_l_validated) and the plane model's composite (spec 8 case 5); multi_pin_cases: BGA via fields (case 5b); pair_cases: a via pair across a plane pair (ruling R11.1). The last two check the plane model only.",
+ "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 6 mm meshed at 0.05 mm (cases; the other sections give their own)",
  "tolerance": 0.2,
  "cases": [
   {
@@ -141,6 +141,232 @@
    "reference_h": 5.660170480625857e-10,
    "source": "FastHenry",
    "inp": "tools/fasthenry/cases/two_vias_short_escape.inp"
+  }
+ ],
+ "multi_pin_cases": [
+  {
+   "geometry": {
+    "name": "bga_2x2",
+    "n": 2,
+    "kind": "bga",
+    "pitch_mm": 1.0,
+    "via_drill_mm": 0.3,
+    "plating_mm": 0.025,
+    "antipad_mm": 0.8,
+    "top_t_mm": 0.035,
+    "plane_t_mm": 0.035,
+    "near": "ret",
+    "plane_mm": [
+     10.0,
+     10.0
+    ],
+    "depth_mm": 0.1,
+    "cavity_mm": 0.075
+   },
+   "reference_h": 6.32878039655491e-11,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/bga_2x2.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 10 mm meshed at 0.05 mm",
+   "derived": {
+    "vias": [
+     [
+      -0.5,
+      -0.5,
+      "rail"
+     ],
+     [
+      -0.5,
+      0.5,
+      "ret"
+     ],
+     [
+      0.5,
+      -0.5,
+      "ret"
+     ],
+     [
+      0.5,
+      0.5,
+      "rail"
+     ]
+    ]
+   }
+  },
+  {
+   "geometry": {
+    "name": "bga_4x4",
+    "n": 4,
+    "kind": "bga",
+    "pitch_mm": 1.0,
+    "via_drill_mm": 0.3,
+    "plating_mm": 0.025,
+    "antipad_mm": 0.8,
+    "top_t_mm": 0.035,
+    "plane_t_mm": 0.035,
+    "near": "ret",
+    "plane_mm": [
+     10.0,
+     10.0
+    ],
+    "depth_mm": 0.1,
+    "cavity_mm": 0.075
+   },
+   "reference_h": 1.3146070975436083e-11,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/bga_4x4.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 10 mm meshed at 0.05 mm",
+   "derived": {
+    "vias": [
+     [
+      -1.5,
+      -1.5,
+      "rail"
+     ],
+     [
+      -1.5,
+      -0.5,
+      "ret"
+     ],
+     [
+      -1.5,
+      0.5,
+      "rail"
+     ],
+     [
+      -1.5,
+      1.5,
+      "ret"
+     ],
+     [
+      -0.5,
+      -1.5,
+      "ret"
+     ],
+     [
+      -0.5,
+      -0.5,
+      "rail"
+     ],
+     [
+      -0.5,
+      0.5,
+      "ret"
+     ],
+     [
+      -0.5,
+      1.5,
+      "rail"
+     ],
+     [
+      0.5,
+      -1.5,
+      "rail"
+     ],
+     [
+      0.5,
+      -0.5,
+      "ret"
+     ],
+     [
+      0.5,
+      0.5,
+      "rail"
+     ],
+     [
+      0.5,
+      1.5,
+      "ret"
+     ],
+     [
+      1.5,
+      -1.5,
+      "ret"
+     ],
+     [
+      1.5,
+      -0.5,
+      "rail"
+     ],
+     [
+      1.5,
+      0.5,
+      "ret"
+     ],
+     [
+      1.5,
+      1.5,
+      "rail"
+     ]
+    ]
+   }
+  }
+ ],
+ "pair_cases": [
+  {
+   "geometry": {
+    "name": "pair_2p5",
+    "s_over_r": 2.5,
+    "kind": "pair",
+    "via_drill_mm": 0.25,
+    "plating_mm": 0.025,
+    "antipad_mm": 0.8,
+    "plane_t_mm": 0.035,
+    "cavity_mm": 0.1,
+    "plane_mm": [
+     10.0,
+     10.0
+    ]
+   },
+   "reference_h": 3.374530427388839e-11,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/pair_2p5.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 10 mm meshed at 0.05 mm",
+   "derived": {
+    "r_mm": 0.15,
+    "s_mm": 0.375,
+    "antipad_r_mm": 0.175,
+    "port_xy": [
+     -0.1875,
+     0.0
+    ],
+    "return_xy": [
+     0.1875,
+     0.0
+    ]
+   }
+  },
+  {
+   "geometry": {
+    "name": "pair_5",
+    "s_over_r": 5.0,
+    "kind": "pair",
+    "via_drill_mm": 0.25,
+    "plating_mm": 0.025,
+    "antipad_mm": 0.8,
+    "plane_t_mm": 0.035,
+    "cavity_mm": 0.1,
+    "plane_mm": [
+     10.0,
+     10.0
+    ]
+   },
+   "reference_h": 7.37996696468826e-11,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/pair_5.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 10 mm meshed at 0.05 mm",
+   "derived": {
+    "r_mm": 0.15,
+    "s_mm": 0.75,
+    "antipad_r_mm": 0.4,
+    "port_xy": [
+     -0.375,
+     0.0
+    ],
+    "return_xy": [
+     0.375,
+     0.0
+    ]
+   }
   }
  ]
 }

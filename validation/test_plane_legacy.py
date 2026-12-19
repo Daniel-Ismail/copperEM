@@ -43,17 +43,17 @@ import numpy as np
 import pytest
 import scipy.sparse as sp
 from cases import plane_pair_board
+from plane_references import legacy_reference
 from scipy.optimize import minimize_scalar
 
-from emsolver.constants import EPS0, MU0
-from emsolver.pdn.cavity import _k2, plane_capacitance, z_cavity
+from emsolver.pdn.cavity import z_cavity
 from emsolver.pdn.elements import Decap, Vrm
 from emsolver.pdn.plane.cavities import find_cavities
 from emsolver.pdn.plane.direct import z_cells_direct
 from emsolver.pdn.plane.mesh import build_system
 from emsolver.pdn.plane.network import z_elements, z_in
 from emsolver.pdn.plane.ports import Port
-from emsolver.pdn.run import _y_lumped, _z_total, find_plane_and_layers
+from emsolver.pdn.run import _z_total, find_plane_and_layers
 
 MM = 1e-3
 A, B, D, EPS_R, TAN_D, T_CU = 93e-3, 34e-3, 75e-6, 4.2, 0.02, 35e-6
@@ -125,10 +125,7 @@ def _z_board(f: np.ndarray, cols: list[int]) -> np.ndarray:
 def _reference(f: np.ndarray, esl_s: float = 1.0, der_s: float = 1.0) -> np.ndarray:
     """The legacy model with its lumped plane capacitance as lossy as its modal sum's (0, 0) term (docstring)."""
     plane, _, _ = _setup()
-    w = 2 * np.pi * f
-    eps = EPS0 * plane.eps_r
-    y00 = 1j * w * plane_capacitance(plane) * _k2(plane, f, eps) / (w**2 * MU0 * eps)
-    return 1 / (_y_lumped(f, DECAPS, VRM, None, esl_s, der_s) + y00) + z_cavity(plane, f)
+    return legacy_reference(plane, f, DECAPS, VRM, esl_s, der_s)
 
 
 def _extrema() -> np.ndarray:

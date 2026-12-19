@@ -123,10 +123,18 @@ def test_two_vias_per_pad_tied_equals_mount_inductance_near():  # k = 2: the Sch
     assert b.l[0, 0] == pytest.approx(b.l[1, 1], rel=1e-12) and 0 < b.l[0, 1] < b.l[0, 0]
 
 
+# mount_inductance(...).total_h of each reference case on main (f7aa82b, before the closure argument existed)
+FAR_TOTAL_MAIN = {"via_in_pad": 2.9032209931301434e-10, "short_escape": 7.182826228179352e-10,
+                  "long_escape": 1.5667819222226381e-09, "via_in_pad_thick": 1.0942614435376737e-09,
+                  "short_escape_thick": 2.086561221589475e-09, "two_vias_short_escape": 5.490042621799195e-10}
+
+
 def test_far_closure_default_unchanged():
-    for case in CASES.values():
+    assert set(FAR_TOTAL_MAIN) == set(CASES)
+    for name, case in CASES.items():
         g, body = reference_case(case["geometry"])
         far = mount_inductance(g, body)
+        assert far.total_h == pytest.approx(FAR_TOTAL_MAIN[name], rel=1e-12), name  # main's legacy value
         assert far == mount_inductance(g, body, closure="far")  # every field, bit for bit
         near = mount_inductance(g, body, closure="near")
         assert near.via_h < far.via_h and near.total_h < far.total_h
