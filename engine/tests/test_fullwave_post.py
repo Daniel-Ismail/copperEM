@@ -1,13 +1,17 @@
 """openEMS probe files -> U(f), I(f) -> Z (spec §6.4): the time-to-frequency transform, the port matrix of P
-terminated excitations, and the low-frequency limit (§6.5)."""
+terminated excitations, the low-frequency limit (§6.5), and the records that are refused (truncated, diverged, not
+rung down)."""
 
 from __future__ import annotations
+
+import json
 
 import numpy as np
 import pytest
 
 from emsolver.pdn.fullwave import FullwaveError
-from emsolver.pdn.fullwave.post import f_lo, read_port, to_freq, z_full
+from emsolver.pdn.fullwave.post import (RINGDOWN_DB, RUN_FILE, FwRun, check_run, f_lo, read_port, read_run, to_freq,
+                                        z_full)
 
 
 def _gauss_pulse(t, t0, tau):
@@ -99,3 +103,63 @@ def test_read_port_aligns_the_current_half_step(tmp_path):
 def test_f_lo_is_five_over_the_simulated_time():
     assert f_lo(250e-9) == pytest.approx(20e6)
     assert f_lo(1e-9) == pytest.approx(5e9)
+
+
+def _write_run(path, steps, dt, every, n, ports=2):
+    """A run record: ports' probes sampled every `every` steps (n samples from t = 0) and RUN_FILE saying `steps`."""
+    tv = np.arange(n) * every * dt
+    for k in range(ports):
+        _probe(path / f"port_ut_{k}", "voltage", tv, np.exp(-tv / 1e-9) * (k + 1))
+        _probe(path / f"port_it_{k}", "current", tv + dt / 2, np.exp(-(tv + dt / 2) / 1e-9) * (k + 1))
+    (path / RUN_FILE).write_text(json.dumps({"dt": dt, "steps": steps, "ended": "max_steps"}))
+
+
+def test_read_run_refuses_a_truncated_record(tmp_path):
+    """The probes must end within one probe interval of the run's end (steps x dt): a record that stops short (a
+    killed run, a probe file of another run) or runs past it is a FullwaveError, and so is one sample only."""
+    dt, every, n = 5e-14, 40, 100
+    for steps in (99 * every, 99 * every + every - 1):  # on the last sample; just before the next one
+        _write_run(tmp_path, steps, dt, every, n)
+        run = read_run(tmp_path, ["A", "B"], 0)
+        assert run.u.shape == (2, n) and run.steps == steps
+    for steps in (101 * every, 99 * every - every - 1, 50 * every):  # samples missing; more samples than steps
+        _write_run(tmp_path, steps, dt, every, n)
+        with pytest.raises(FullwaveError, match="truncated record"):
+            read_run(tmp_path, ["A", "B"], 0)
+    _write_run(tmp_path, 0, dt, every, 1)
+    with pytest.raises(FullwaveError, match="truncated record"):
+        read_run(tmp_path, ["A", "B"], 0)
+
+
+def _fw_run(u, i):
+    t = np.arange(u.shape[1]) * 1e-11
+    return FwRun(("A", "B"), 0, t, u, i, 1e-13, 100 * (u.shape[1] - 1), "max_steps")
+
+
+def test_check_run_refuses_diverged_and_ringing_records():
+    """check_run passes a record that has rung down RINGDOWN_DB (10 dB) or more over its last 5 %, and refuses one
+    with a NaN or inf, one whose end is less than 10 dB below its peak (voltages or currents), and one with no
+    signal."""
+    assert RINGDOWN_DB == 10.0
+    n = 200
+    decay = np.exp(-np.arange(n) / 20.0)
+    good = np.vstack([decay, 0.5 * decay])
+    check_run(_fw_run(good, -good))
+    for bad, which in ((np.nan, "u"), (np.inf, "i")):
+        u, i = good.copy(), -good.copy()
+        (u if which == "u" else i)[1, 50] = bad
+        with pytest.raises(FullwaveError, match="diverged"):
+            check_run(_fw_run(u, i))
+    for db, ok in ((11.0, True), (9.0, False)):  # the last 5 % (10 samples) at -db from the peak
+        u = good.copy()
+        u[0, -10:] = 10 ** (-db / 20)
+        if ok:
+            check_run(_fw_run(u, -good))
+            check_run(_fw_run(good, -u))
+        else:
+            with pytest.raises(FullwaveError, match="diverged/did not ring down.*voltages end 9.0 dB"):
+                check_run(_fw_run(u, -good))
+            with pytest.raises(FullwaveError, match="currents"):
+                check_run(_fw_run(good, -u))
+    with pytest.raises(FullwaveError, match="no signal"):
+        check_run(_fw_run(np.zeros((2, n)), np.zeros((2, n))))

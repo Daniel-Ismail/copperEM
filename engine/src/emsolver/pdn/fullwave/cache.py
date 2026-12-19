@@ -13,8 +13,10 @@ ports (names, boxes, axes); R_t, f_top, f_lo (the Debye fit's band and the run's
 variant and the fit's constants (poles per decade, margin); and the openEMS version. Floats are hashed by their exact
 bits.
 
-Writes are atomic: the npz goes to a temp file in the same directory, then os.replace. A file that cannot be read back
-whole (truncated, garbled) is a miss, never an error; the next put replaces it."""
+Writes are atomic: the npz goes to a temp file in the same directory, then os.replace. Two puts of one excitation at
+once (two runs of it, each in its own work directory: runner.py) each write a whole file of their own, and the last
+rename stays: a reader sees one complete record or the other, never a mix. A file that cannot be read back whole
+(truncated, garbled) is a miss, never an error; the next put replaces it. A record with NaN or inf is refused."""
 
 from __future__ import annotations
 
@@ -139,6 +141,8 @@ class FwCache:
             raise ValueError(f"u {u.shape}, i {i_.shape} and t {t.shape} do not hold the same samples")
         if not 0 <= int(i) < len(names) or ended not in _ENDED:
             raise ValueError(f"bad run record: excitation {i} of {len(names)} ports, ended {ended!r}")
+        if not (np.all(np.isfinite(u)) and np.all(np.isfinite(i_)) and np.all(np.isfinite(t))):
+            raise ValueError("a run record with NaN or inf is never cached (post.check_run)")
         path = self.path(key, i)
         path.parent.mkdir(parents=True, exist_ok=True)
         fd, tmp = tempfile.mkstemp(prefix=path.stem + ".", suffix=".tmp", dir=path.parent)

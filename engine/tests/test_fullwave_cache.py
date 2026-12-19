@@ -3,6 +3,7 @@ everything the run's result depends on; atomic writes; a corrupt file is a miss.
 
 from __future__ import annotations
 
+import threading
 from dataclasses import replace
 
 import numpy as np
@@ -109,3 +110,50 @@ def test_put_rejects_mismatched_shapes(cache):
         cache.put("d" * 64, 0, u, i, t=t, names=("C1", "U1"), dt=5e-14, steps=10, ended="end_db")
     with pytest.raises(ValueError, match="samples"):
         cache.put("d" * 64, 0, u, i[:, :-1], t=t, names=("C1", "U1", "U2"), dt=5e-14, steps=10, ended="end_db")
+
+
+def test_put_refuses_nan(cache):
+    t, u, i = _run()
+    u[1, 7] = np.nan
+    with pytest.raises(ValueError, match="NaN"):
+        cache.put("e" * 64, 0, u, i, t=t, names=("C1", "U1", "U2"), dt=5e-14, steps=10, ended="end_db")
+    assert cache.get("e" * 64, 0) is None
+
+
+def test_concurrent_puts_last_complete_write_wins(cache):
+    """Two runs of one excitation put their records at the same time (each from its own work directory): every get
+    meanwhile sees one complete record or the other, never a mix or a miss, and the last put stays."""
+    key, names = "f" * 64, ("C1", "U1", "U2")
+    recs = [_run(n=400, seed=s) for s in (1, 2)]
+    cache.put(key, 2, recs[0][1], recs[0][2], t=recs[0][0], names=names, dt=5e-14, steps=1000, ended="max_steps")
+    stop = threading.Event()
+    seen, bad = [], []
+
+    def writer(k):
+        t, u, i = recs[k]
+        for _ in range(40):
+            cache.put(key, 2, u, i, t=t, names=names, dt=5e-14, steps=1000, ended="max_steps")
+
+    def reader():
+        while not stop.is_set():
+            run = cache.get(key, 2)
+            if run is None:
+                bad.append("miss")
+                continue
+            which = [k for k, (t, u, i) in enumerate(recs)
+                     if np.array_equal(run.u, u) and np.array_equal(run.i, i) and np.array_equal(run.t, t)]
+            (seen if which else bad).append(which[0] if which else "mix")
+
+    r = threading.Thread(target=reader)
+    r.start()
+    ws = [threading.Thread(target=writer, args=(k,)) for k in (0, 1)]
+    for w in ws:
+        w.start()
+    for w in ws:
+        w.join()
+    stop.set()
+    r.join()
+    assert not bad and seen
+    cache.put(key, 2, recs[1][1], recs[1][2], t=recs[1][0], names=names, dt=5e-14, steps=1000, ended="max_steps")
+    assert np.array_equal(cache.get(key, 2).u, recs[1][1])
+    assert sorted(p.name for p in cache.path(key, 2).parent.iterdir()) == ["exc_2.npz"]  # no temp file left

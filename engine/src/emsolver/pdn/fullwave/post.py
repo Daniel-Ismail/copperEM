@@ -15,11 +15,25 @@ z_full: P excitations (port k driven through R_t, every other port terminated in
 P columns of port voltages and currents; stacking them, Z = V I^-1 exactly.
 
 FwRun is one excitation's record (read_run, the cache): the port names in the model's order (a region crop drops
-ports, so a port is named, never only numbered), the time base, every port's u and i, and how the run ended."""
+ports, so a port is named, never only numbered), the time base, every port's u and i, and how the run ended.
+
+A record must be whole and sane before it is cached:
+- read_run: the probes must end within one probe interval of the run's end, steps x dt. Otherwise the record is
+  truncated, or its probe files are not that run's, and read_run raises FullwaveError. The tolerance also allows
+  RECORD_RTOL of steps x dt, because openEMS prints dt to 6 digits.
+- check_run (runner.run_excitations calls it before FwCache.put): every u and i finite, and the record rung down:
+  over its last RINGDOWN_TAIL of samples (at least 2), the largest |u| of any port is at least RINGDOWN_DB below the
+  largest |u| of any port over the whole record, and the same for i. Otherwise it raises FullwaveError: openEMS
+  diverged (NaN, inf, or growing signals), or the run stopped while the ports were still ringing near their peak.
+  This is a sanity bound, not the accuracy criterion. Accuracy is f_lo = F_LO_PER_T / t_end (spec §6.5); in the f_lo
+  study the ports were 50 dB down at a usable t_end. Measured with the real openEMS: the one-port test case, run to an
+  end criterion of -20 dB, ends with its voltages 27.6 dB and its currents 17.2 dB below their peaks (the port
+  current carries the port cell's displacement current, which rings longer)."""
 
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -29,6 +43,9 @@ from . import FullwaveError
 
 F_LO_PER_T = 5.0  # f_lo = F_LO_PER_T / t_end (spec §6.5: "a few / simulated time")
 RUN_FILE = "run.json"  # runner.run_excitation's record beside the probe files: dt, steps, how the run ended
+RECORD_RTOL = 1e-5  # read_run: steps x dt is known to this (openEMS prints dt to 6 digits)
+RINGDOWN_DB = 10.0  # check_run: the end of a record at least this far below its peak (a factor 3.16 in amplitude)
+RINGDOWN_TAIL = 0.05  # check_run: the end of a record is its last 5 % of samples (at least 2)
 
 
 @dataclass(frozen=True)
@@ -141,6 +158,32 @@ def read_run(workdir: Path, names: list[str] | tuple[str, ...], excite: int) -> 
     for tk, _, _ in ports:
         if not np.allclose(tk[:n], t, rtol=0, atol=1e-6 * max(abs(t[-1]), 1e-30)):
             raise FullwaveError(f"the probes in {workdir} are not sampled at the same times")
+    t_end = steps * dt
+    h = float(t[1] - t[0]) if n > 1 else math.inf
+    if n < 2 or abs(t[-1] - t_end) > h + RECORD_RTOL * t_end:
+        raise FullwaveError(f"truncated record in {workdir}: its probes hold {n} samples, the last at {t[-1]:.6g} s, "
+                            f"but the run went {steps} steps of {dt:.6g} s, to {t_end:.6g} s (one probe interval: "
+                            f"{h:.3g} s)")
     u = np.stack([uk[:n] for _, uk, _ in ports])
     i = np.stack([ik[:n] for _, _, ik in ports])
     return FwRun(tuple(names), int(excite), t, u, i, dt, steps, ended)
+
+
+def check_run(run: FwRun) -> None:
+    """Raise FullwaveError if `run` must not be cached: a u or i that is NaN or inf, or a record that has not rung down
+    RINGDOWN_DB from its peak (module docstring)."""
+    if not (np.all(np.isfinite(run.u)) and np.all(np.isfinite(run.i))):
+        raise FullwaveError(f"openEMS run diverged (excitation {run.excite_name}): its port signals hold NaN or inf; "
+                            "not cached")
+    tail = max(2, math.ceil(RINGDOWN_TAIL * len(run.t)))
+    for what, x in (("voltages", run.u), ("currents", run.i)):
+        a = np.abs(x)
+        peak = float(a.max()) if a.size else 0.0
+        if not peak > 0:
+            raise FullwaveError(f"openEMS run has no signal (excitation {run.excite_name}): every port's "
+                                f"{what[:-1]} is zero; not cached")
+        end = float(a[:, -tail:].max())
+        if end > peak * 10 ** (-RINGDOWN_DB / 20):
+            db = 20 * math.log10(end / peak)
+            raise FullwaveError(f"openEMS run diverged/did not ring down (excitation {run.excite_name}): its port "
+                                f"{what} end {-db:.1f} dB below their peak, less than {RINGDOWN_DB:g} dB; not cached")

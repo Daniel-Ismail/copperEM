@@ -2,21 +2,35 @@
 machine's speed, the runs themselves (progress, cancel, crash), and the per-excitation loop with its cache.
 
 openEMS is GPLv3: it is only ever started as a separate process on an XML file this package writes (csx.py), and its
-probe files are read back (post.py). Nothing of it is imported or linked.
+probe files are read back (post.py). Nothing of it is imported or linked, and none of its code is reproduced here.
 
-Time step. openEMS's own rule, not the plain CFL formula (which is 1.2x off on the demo board): timestep() reproduces
-Operator::CalcTimestep_Var3 ("Rennings_2", openEMS's default; openEMS v0.37.0, FDTD/operator.cpp) on the
-equivalent-circuit capacitances and inductances of every edge (Operator::Calc_ECPos, AverageMatQuarterCell: each
-edge's eps averaged over its four quarter cells by area, the dielectrics as csx.write_xml writes them, a Debye
-material with its eps_inf), the neighbour shifts reflected at the domain's ends as openEMS's AdrOp does. It matches
-the step openEMS prints to its 6 digits (tests: -m openems).
+Time step. openEMS chooses its own time step from the mesh and the materials, and CopperEM does not reproduce that
+rule: openems_dt() asks the executable. It runs openEMS on the run's XML with --no-simulation (set-up only: openEMS
+prints "FDTD timestep is: ..." and exits) and caches the step per executable (path, version, size and mtime) and the
+XML's SHA-256, in memory and in cache_dir()/fullwave/timestep.json beside the calibration. Each run therefore needs
+one extra openEMS set-up: 16.5 s on the demo board with Debye on the cavities only, 17.4 s with Debye on every
+dielectric (4 threads, measured), against hours of stepping. The step does not depend on NumberOfTimesteps (measured:
+the same step with 10, 5,000 and 10^9 steps, and the run prints the step the set-up did; tests: -m openems). So the
+runner writes the XML with csx.MAX_STEPS, asks for the step, and then rewrites only NumberOfTimesteps, to
+steps_for(f_lo, dt) (_set_max_steps). cfl_dt() is a rough figure for before an XML exists, labelled as such: the
+plain 3-D CFL bound of the mesh's smallest cells in vacuum. It is 1.2x shorter than openEMS's step on the demo board
+and is never used for max_steps.
+
+Work directories. Each run has a directory of its own, <workroot>/<key[:16]>/exc_<i>.<random> (tempfile.mkdtemp):
+two runs of the same excitation at the same time never share files. The RPC job pool runs two jobs at once, and a
+quick check and a full check both excite the sign-off port. The directory is removed once the run is in the cache,
+and on a cancel. A run that fails in any other way keeps its directory for diagnosis: openEMS's XML and probe files,
+with the error in FAILED_FILE. The error message names the directory. The next run of that excitation under the same
+key removes it; only directories with FAILED_FILE are removed, and the run that owned one has finished. When two runs
+of one excitation both finish, both put their own complete record. The cache's write is atomic (a temp file, then
+os.replace), so the last complete record stays, never a mix of the two.
 
 Steps and f_lo. A run is bounded by max_steps = steps_for(f_lo, dt): the simulated time F_LO_PER_T / f_lo the target
 f_lo needs (post.f_lo, spec §6.5), and ends earlier if the field energy falls end_db (-50 dB) below its peak. The
 estimate assumes the bound: it is the most a run takes (one that ends on its end criterion is shorter). openEMS's
 energy is the sum of every edge's V^2 and I^2, so the coarse air cells dominate it; behind MUR walls it stalls (case 6:
 -22 dB from 4 ns to the 18 ns measured, while the port voltages fell below -100 dB), so in practice a run ends on its
-bound.
+bound. A run is cached only after post.check_run: its signals finite and rung down (post.RINGDOWN_DB).
 
 Speed. openEMS's FDTD update runs on every thread, but its Debye update on one (Engine_Ext_DebyeMaterial has no
 threaded update): on the demo board, 4 threads, 31 MC/s with every dielectric Debye against 72 MC/s with only the
@@ -37,6 +51,7 @@ from __future__ import annotations
 
 import collections
 import contextlib
+import hashlib
 import json
 import math
 import os
@@ -56,24 +71,26 @@ from pathlib import Path
 import numpy as np
 from shapely import contains_xy
 
-from ...constants import EPS0, MU0
+from ...constants import C0, EPS0, MU0
 from . import FullwaveError
 from .cache import END_DB, FwCache
-from .csx import F_LO_RATIO, materials, write_xml
+from .csx import F_LO_RATIO, MAX_STEPS, materials, write_xml
 from .geometry import FwModel
 from .locate import OpenEms, cache_dir
 from .mesh import FwMesh
-from .post import F_LO_PER_T, RUN_FILE, FwRun, read_run
+from .post import F_LO_PER_T, RUN_FILE, FwRun, check_run, read_run
 
 DEBYE_DEFAULT = "cavity"  # csx.write_xml's debye for a run: only the cavities' dielectrics (module docstring)
 R_T_RANGE = (0.1, 1.0)  # default_r_t's clamp, ohm (spec §6.2: "0.1-1 ohm")
-SETUP_S_PER_CELL = 4.5e-6  # openEMS's set-up (operator, extensions) per cell: 16.6-18.2 s for the demo's 4.1 M cells
+SETUP_S_PER_CELL = 4.5e-6  # openEMS's set-up (operator, extensions) per cell: 16.5-18.2 s for the demo's 4.1 M cells
+SETUPS_PER_RUN = 2  # estimate(): openEMS sets up twice per run, once for its time step (openems_dt), once to run
 STDERR_TAIL = 20
 CANCEL_WAIT_S = 2.0
+CANCELLED = "cancelled"  # the FullwaveError of a cancel
+FAILED_FILE = "FAILED"  # in a failed run's work directory: the error (module docstring)
 CALIBRATION_CELLS = (64, 64, 64)  # lines of calibrate()'s block when it is given none (262,144 cells)
 CALIBRATION_MAX_CELLS = 600_000  # calibration_block(): at most this many cells (a few seconds of openEMS)
 CALIBRATION_STEPS = 200
-_CHUNK_NODES = 1_000_000  # timestep(): nodes per slab of the mesh at a time (memory)
 
 
 @dataclass(frozen=True)
@@ -122,120 +139,28 @@ def steps_for(f_lo: float, dt: float) -> int:
     return max(1, math.ceil(F_LO_PER_T / (f_lo * dt) - 1e-9))
 
 
-# ---- openEMS's time step ------------------------------------------------------------------------------------------
+# ---- the time step ------------------------------------------------------------------------------------------------
 
-def _slabs(m: FwModel, mesh: FwMesh, f_top: float, f_lo: float | None, debye: str
-           ) -> list[tuple[float, float, float, int]]:
-    """(z0, z1, eps for the main update, Debye poles) of each stack slab, z snapped to the mesh as the writer does."""
-    z = np.asarray(mesh.z)
-
-    def snap(v):
-        return float(z[int(np.argmin(np.abs(z - v)))])
-
-    return [(snap(z0), snap(z1), fit[0] if fit is not None else eps_r, len(fit[1]) if fit is not None else 0)
-            for _, z0, z1, eps_r, fit in materials(m, f_top, f_lo, debye)]
-
-
-def _deltas(v: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """(primary, dual, raw) edge lengths per line as openEMS's GetDiscDelta / GetRawDiscDelta have them: primary[i] =
-    v[i+1] - v[i] (the last line repeats the one before), dual[i] the distance of the dual lines around line i (the
-    first line: its primary cell; the last: the one before), raw[i + 1] = v[i+1] - v[i] for i in -1..n-1 (the raw
-    delta before the first and after the last line is the first / last cell, negated)."""
-    d = np.diff(v)
-    primary = np.append(d, d[-1])
-    dual = np.concatenate(([d[0]], (d[:-1] + d[1:]) / 2, [d[-1]]))
-    raw = np.concatenate(([-d[0]], d, [-d[-1]]))
-    return primary, dual, raw
-
-
-def timestep(m: FwModel, mesh: FwMesh, *, f_top: float, f_lo: float | None = None, debye: str = "all") -> float:
-    """The time step (s) openEMS takes for csx.write_xml(m, mesh, ..., f_top, f_lo=f_lo, debye=debye) (module
-    docstring): Operator::CalcTimestep_Var3 on its equivalent circuit."""
+def cfl_dt(mesh: FwMesh) -> float:
+    """A ROUGH time step (s) for before the run's XML exists, not openEMS's own (openems_dt() gives that): the plain
+    3-D CFL bound 1 / (c0 sqrt(1/dx^2 + 1/dy^2 + 1/dz^2)) of the mesh's smallest cell on each axis, in vacuum. It is
+    1.2x shorter than openEMS's step on the demo board. Never use it for max_steps (module docstring)."""
     lines = [np.asarray(v, dtype=float) for v in (mesh.x, mesh.y, mesh.z)]
-    n_lines = [len(v) for v in lines]
-    if min(n_lines) < 2:
+    if min(len(v) for v in lines) < 2:
         raise FullwaveError("a mesh needs at least two lines on every axis")
-    prim, dual, raw = zip(*(_deltas(v) for v in lines))
-    slabs = _slabs(m, mesh, f_top, f_lo, debye)
-    outline = m.outline
-
-    def eps_at(c: list[np.ndarray]) -> np.ndarray:
-        """eps_r at the points of the grid c[0] x c[1] x c[2] (1-D coordinate arrays)."""
-        ez = np.ones(len(c[2]))
-        for z0, z1, eps, _ in slabs:
-            ez[(c[2] >= z0) & (c[2] <= z1)] = eps
-        if outline.is_empty or np.all(ez == 1.0):
-            return np.ones((len(c[0]), len(c[1]), len(c[2])))
-        inside = contains_xy(outline, c[0][:, None], c[1][None, :])
-        return np.where(inside[:, :, None], ez[None, None, :], 1.0)
-
-    def ax(a: np.ndarray, k: int) -> np.ndarray:
-        shape = [1, 1, 1]
-        shape[k] = -1
-        return a.reshape(shape)
-
-    def ec(lo: int, hi: int) -> tuple[list[np.ndarray], list[np.ndarray]]:
-        """C[n], L[n] (float32, as openEMS stores them) of the nodes with x index in [lo, hi)."""
-        idx = [np.arange(lo, hi), np.arange(n_lines[1]), np.arange(n_lines[2])]
-        cs, ls = [], []
-        for n in range(3):
-            p, pp = (n + 1) % 3, (n + 2) % 3
-            acc = area = 0.0
-            for a in (0, -1):
-                for b in (0, -1):
-                    c = [None, None, None]
-                    c[n] = lines[n][idx[n]] + raw[n][idx[n] + 1] * 0.5
-                    c[p] = lines[p][idx[p]] + (raw[p][idx[p] + 1] * 0.25 if a == 0 else -raw[p][idx[p]] * 0.25)
-                    c[pp] = lines[pp][idx[pp]] + (raw[pp][idx[pp] + 1] * 0.25 if b == 0 else -raw[pp][idx[pp]] * 0.25)
-                    wp = np.where(idx[p] + a >= 0, prim[p][np.maximum(idx[p] + a, 0)], 0.0)
-                    wpp = np.where(idx[pp] + b >= 0, prim[pp][np.maximum(idx[pp] + b, 0)], 0.0)
-                    w = ax(wp, p) * ax(wpp, pp)
-                    acc = acc + eps_at(c) * w
-                    area = area + w
-            eps = acc / area
-            cs.append((EPS0 * eps * ax(dual[p][idx[p]], p) * ax(dual[pp][idx[pp]], pp)
-                       / ax(prim[n][idx[n]], n)).astype(np.float32).astype(float))
-            ell = MU0 * ax(prim[p][idx[p]], p) * ax(prim[pp][idx[pp]], pp) / ax(dual[n][idx[n]], n)
-            ls.append(np.broadcast_to(ell, (hi - lo, n_lines[1], n_lines[2])).astype(np.float32).astype(float))
-        return cs, ls
-
-    def sh(a: np.ndarray, k: int, s: int) -> np.ndarray:
-        """a at position + s along k, the index clamped to the ends: at the domain's ends that is openEMS's
-        reflection onto the end cell (AdrOp::SetReflection2Cell: -1 -> 0, n -> n - 1); at a slab's ends along x it
-        only touches the halo lines, which are dropped."""
-        return np.take(a, np.clip(np.arange(a.shape[k]) + s, 0, a.shape[k] - 1), axis=k)
-
-    per_x = n_lines[1] * n_lines[2]
-    chunk = max(1, _CHUNK_NODES // per_x)
-    dt = math.inf
-    for x0 in range(0, n_lines[0], chunk):
-        x1 = min(n_lines[0], x0 + chunk)
-        lo, hi = max(0, x0 - 1), min(n_lines[0], x1 + 1)  # a halo of one line on each side
-        cs, ls = ec(lo, hi)
-        for n in range(3):
-            p, pp = (n + 1) % 3, (n + 2) % 3
-            c = cs[n]
-            w = 1 / (ls[pp] * sh(c, p, 1)) + 1 / (ls[pp] * c)
-            w += 1 / (ls[p] * sh(c, pp, 1)) + 1 / (ls[p] * c)
-            lm = sh(ls[pp], p, -1)  # Shift(nP, -1)
-            w += 1 / (lm * c) + 1 / (lm * sh(c, p, -1))
-            lmm = sh(sh(ls[p], p, -1), pp, -1)  # Shift(nPP, -1) on top of Shift(nP, -1): openEMS keeps both
-            cm = sh(c, p, -1)
-            w += 1 / (lmm * cm) + 1 / (lmm * sh(cm, pp, -1))
-            for cp, cpp in ((cs[p], cs[pp]), (sh(cs[p], n, 1), sh(cs[pp], n, 1))):
-                t = np.stack([1 / (ls[pp] * cp), 1 / (sh(ls[pp], p, -1) * cp), 1 / (ls[p] * cpp),
-                              1 / (sh(ls[p], pp, -1) * cpp)])
-                w += t.sum(axis=0) - 2 * t.min(axis=0)
-            inner = w[x0 - lo: x0 - lo + (x1 - x0)]
-            dt = min(dt, float(np.min(2 / np.sqrt(inner))))
-    return dt
+    return 1.0 / (C0 * math.sqrt(sum(1.0 / float(np.min(np.diff(v))) ** 2 for v in lines)))
 
 
 def debye_load(m: FwModel, mesh: FwMesh, f_top: float, f_lo: float | None, debye: str) -> tuple[float, int]:
     """(share of the mesh's nodes in a Debye material, the most poles of one): what openEMS's single-threaded Debye
     update has to do, for calibrate()."""
     z = np.asarray(mesh.z)
-    slabs = [(z0, z1, poles) for z0, z1, _, poles in _slabs(m, mesh, f_top, f_lo, debye) if poles]
+
+    def snap(v):  # z snapped to the mesh as csx.write_xml does
+        return float(z[int(np.argmin(np.abs(z - v)))])
+
+    slabs = [(snap(z0), snap(z1), len(fit[1])) for _, z0, z1, _, fit in materials(m, f_top, f_lo, debye)
+             if fit is not None and fit[1]]
     if not slabs:
         return 0.0, 0
     in_z = np.zeros(len(z), dtype=bool)
@@ -250,18 +175,63 @@ def debye_load(m: FwModel, mesh: FwMesh, f_top: float, f_lo: float | None, debye
 
 # ---- calibration and estimate ---------------------------------------------------------------------------------------
 
-_CAL: dict[str, float] = {}
-_CAL_LOCK = threading.Lock()
+_CAL: dict[str, float] = {}  # calibrate(): MC/s by _cal_key
+_DT_CACHE: dict[str, float] = {}  # openems_dt(): s by executable and XML hash
+_CAL_LOCK = threading.Lock()  # both, and their files
 
 
-def _cal_key(exe: OpenEms, threads: int, share: float, poles: int, block: tuple[int, int, int]) -> str:
+def _exe_id(exe: OpenEms) -> str:
     try:
         st = Path(exe.path).stat()
         stamp = f"{st.st_size}:{st.st_mtime_ns}"
     except OSError:
         stamp = "?"
+    return f"{Path(exe.path).resolve()}|{exe.version}|{stamp}"
+
+
+def _cal_key(exe: OpenEms, threads: int, share: float, poles: int, block: tuple[int, int, int]) -> str:
     nx, ny, nz = block
-    return f"{Path(exe.path).resolve()}|{exe.version}|{stamp}|{int(threads)}|{share:.2f}|{int(poles)}|{nx}x{ny}x{nz}"
+    return f"{_exe_id(exe)}|{int(threads)}|{share:.2f}|{int(poles)}|{nx}x{ny}x{nz}"
+
+
+def _read_json(path: Path) -> dict:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _recall(memo: dict[str, float], path: Path, key: str) -> float | None:
+    """The positive number stored under key, from memory or else from the JSON file `path`; None if there is none."""
+    with _CAL_LOCK:
+        if key in memo:
+            return memo[key]
+        v = _read_json(path).get(key)
+        if isinstance(v, (int, float)) and v > 0:
+            memo[key] = float(v)
+            return memo[key]
+    return None
+
+
+def _remember(memo: dict[str, float], path: Path, key: str, value: float) -> None:
+    """Store value under key in memory and in the JSON file `path` (written atomically; a failed write is only a
+    lost cache entry)."""
+    with _CAL_LOCK:
+        memo[key] = value
+        disk = _read_json(path)
+        disk[key] = value
+        with contextlib.suppress(OSError):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            fd, tmp_name = tempfile.mkstemp(prefix=path.stem + ".", suffix=".tmp", dir=path.parent)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    json.dump(disk, fh, indent=1)
+                os.replace(tmp_name, path)
+            except OSError:
+                with contextlib.suppress(OSError):
+                    os.unlink(tmp_name)
+                raise
 
 
 def calibration_block(mesh: FwMesh) -> tuple[int, int, int]:
@@ -326,16 +296,9 @@ def calibrate(exe: OpenEms, threads: int, *, debye_share: float = 0.0, poles: in
     poles = int(poles) if share > 0 else 0
     block = tuple(int(n) for n in block)
     key = _cal_key(exe, threads, share, poles, block)
-    with _CAL_LOCK:
-        if key in _CAL:
-            return _CAL[key]
-        try:
-            disk = json.loads(_cal_file().read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            disk = {}
-        if isinstance(disk, dict) and isinstance(disk.get(key), (int, float)) and disk[key] > 0:
-            _CAL[key] = float(disk[key])
-            return _CAL[key]
+    hit = _recall(_CAL, _cal_file(), key)
+    if hit is not None:
+        return hit
     with tempfile.TemporaryDirectory(prefix="copperem-cal-") as tmp:
         _calibration_xml(Path(tmp) / "cal.xml", block, share, poles)
         try:
@@ -349,44 +312,36 @@ def calibrate(exe: OpenEms, threads: int, *, debye_share: float = 0.0, poles: in
     if run.returncode != 0 or speed is None or not speed > 0:
         tail = "\n".join((run.stderr or run.stdout).splitlines()[-STDERR_TAIL:])
         raise FullwaveError(f"the openEMS calibration run failed (exit code {run.returncode}):\n{tail}")
-    with _CAL_LOCK:
-        _CAL[key] = speed
-        try:
-            disk = json.loads(_cal_file().read_text(encoding="utf-8"))
-            disk = disk if isinstance(disk, dict) else {}
-        except (OSError, ValueError):
-            disk = {}
-        disk[key] = speed
-        with contextlib.suppress(OSError):
-            _cal_file().parent.mkdir(parents=True, exist_ok=True)
-            fd, tmp_name = tempfile.mkstemp(prefix="calibration.", suffix=".tmp", dir=_cal_file().parent)
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                json.dump(disk, fh, indent=1)
-            os.replace(tmp_name, _cal_file())
+    _remember(_CAL, _cal_file(), key, speed)
     return speed
 
 
 def estimate(mesh: FwMesh, f_top: float, runs: int, mcps: float, *, dt: float, f_lo: float | None = None
              ) -> Estimate:
     """Cells, time steps per run (steps_for(f_lo, dt): the run's bound), runs and wall time (s) at mcps MC/s
-    (calibrate()), with openEMS's set-up per run (SETUP_S_PER_CELL). dt: timestep() of the run's XML; f_lo None:
-    f_top / csx.F_LO_RATIO."""
+    (calibrate()), with openEMS's set-ups per run (SETUPS_PER_RUN x SETUP_S_PER_CELL). dt: openEMS's step for the
+    run's XML (openems_dt()); f_lo None: f_top / csx.F_LO_RATIO."""
     f_lo = f_top / F_LO_RATIO if f_lo is None else f_lo
     if not (mcps > 0 and dt > 0 and 0 < f_lo < f_top and runs >= 0):
         raise FullwaveError(f"bad estimate inputs: {mcps} MC/s, dt {dt} s, f_lo {f_lo} Hz, f_top {f_top} Hz, "
                             f"{runs} runs")
     cells = mesh.cells
     steps = steps_for(f_lo, dt)
-    seconds = runs * (cells * steps / (mcps * 1e6) + SETUP_S_PER_CELL * cells)
+    seconds = runs * (cells * steps / (mcps * 1e6) + SETUPS_PER_RUN * SETUP_S_PER_CELL * cells)
     return Estimate(cells, steps, int(runs), seconds, float(mcps))
 
 
-def estimate_for(exe: OpenEms, threads: int, m: FwModel, mesh: FwMesh, s: FwSettings, runs: int) -> Estimate:
-    """estimate() of `runs` excitations of the check `s` on (m, mesh) with `threads` threads: openEMS's time step for
-    its XML (timestep()), the speed of a calibration like it (debye_load(), calibration_block(), calibrate())."""
+def estimate_for(exe: OpenEms, threads: int, m: FwModel, mesh: FwMesh, s: FwSettings, runs: int, *,
+                 excite: int = 0, cancel: threading.Event | None = None) -> Estimate:
+    """estimate() of `runs` excitations of the check `s` on (m, mesh) with `threads` threads: the speed of a
+    calibration like it (debye_load(), calibration_block(), calibrate()), and openEMS's time step for the XML of port
+    `excite`'s run (openems_dt(): one openEMS set-up, unless cached; the run of that excitation then reuses it)."""
     share, poles = debye_load(m, mesh, s.f_top, s.f_lo, s.debye)
     mcps = calibrate(exe, threads, debye_share=share, poles=poles, block=calibration_block(mesh))
-    dt = timestep(m, mesh, f_top=s.f_top, f_lo=s.f_lo, debye=s.debye)
+    with tempfile.TemporaryDirectory(prefix="copperem-dt-") as tmp:
+        xml = Path(tmp) / "sim.xml"
+        _write_run_xml(xml, m, mesh, s, excite)
+        dt = openems_dt(exe, xml, threads=threads, cancel=cancel)
     return estimate(mesh, s.f_top, runs, mcps, dt=dt, f_lo=s.f_lo)
 
 
@@ -422,6 +377,102 @@ def _kill_group(proc: subprocess.Popen) -> None:
         os.killpg(proc.pid, signal.SIGKILL)
 
 
+def _run_child(cmd: list[str], cwd: Path, cancel: threading.Event, on_out: Callable[[str], None] | None = None,
+               on_err: Callable[[str], None] | None = None) -> tuple[int, list[str], list[str]]:
+    """Run openEMS (cmd) in cwd in its own process group, every line of its output and error output to on_out /
+    on_err (their exceptions dropped: the pipes are always drained). Returns (exit code, the last STDERR_TAIL lines of
+    output, of error output). Raises FullwaveError(CANCELLED) once `cancel` is set, the group killed (module
+    docstring)."""
+    try:
+        proc = _popen(cmd, cwd)
+    except OSError as e:
+        raise FullwaveError(f"cannot start openEMS ({cmd[0]}): {e.strerror or e}") from None
+    out_tail: collections.deque[str] = collections.deque(maxlen=STDERR_TAIL)
+    err_tail: collections.deque[str] = collections.deque(maxlen=STDERR_TAIL)
+
+    def pump(stream, tail: collections.deque[str], handler: Callable[[str], None] | None) -> None:
+        for raw in stream:
+            line = raw.rstrip("\n")
+            tail.append(line)
+            if handler is not None:
+                with contextlib.suppress(Exception):
+                    handler(line)
+
+    readers = [threading.Thread(target=pump, args=(proc.stdout, out_tail, on_out), daemon=True),
+               threading.Thread(target=pump, args=(proc.stderr, err_tail, on_err), daemon=True)]
+    for r in readers:
+        r.start()
+    try:
+        while proc.poll() is None:
+            if cancel.wait(0.05):
+                _kill_group(proc)
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    proc.wait(CANCEL_WAIT_S)
+                raise FullwaveError(CANCELLED)
+    except BaseException:
+        if proc.poll() is None:
+            _kill_group(proc)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                proc.wait(CANCEL_WAIT_S)
+        raise
+    finally:
+        for r in readers:
+            r.join(timeout=1.0)
+    return proc.returncode, list(out_tail), list(err_tail)
+
+
+def _dt_file() -> Path:
+    return cache_dir() / "fullwave" / "timestep.json"
+
+
+def openems_dt(exe: OpenEms, xml: Path, *, threads: int = 1, cancel: threading.Event | None = None) -> float:
+    """openEMS's own time step (s) for the XML file `xml`, as openEMS prints it (6 digits): openEMS run on it with
+    --no-simulation (set-up only) in the file's directory, once per executable and the file's SHA-256 (memory and
+    cache_dir()/fullwave/timestep.json; module docstring). Raises FullwaveError(CANCELLED) on a cancel, or with
+    openEMS's output when it prints no step."""
+    xml = Path(xml).resolve()
+    try:
+        digest = hashlib.sha256(xml.read_bytes()).hexdigest()
+    except OSError as e:
+        raise FullwaveError(f"cannot read {xml}: {e.strerror or e}") from None
+    key = f"{_exe_id(exe)}|{digest}"
+    hit = _recall(_DT_CACHE, _dt_file(), key)
+    if hit is not None:
+        return hit
+    found: list[float] = []
+
+    def on_out(line: str) -> None:
+        if not found and (mm := _DT.match(line.strip())) is not None:
+            found.append(float(mm.group(1)))
+
+    cmd = [str(Path(exe.path)), str(xml), "--no-simulation", f"--numThreads={int(threads)}"]
+    rc, out_tail, err_tail = _run_child(cmd, xml.parent, cancel if cancel is not None else threading.Event(), on_out)
+    if not found or not found[0] > 0:
+        tail = err_tail or out_tail
+        raise FullwaveError(f"openEMS printed no time step for {xml.name} (set-up only, exit code {rc}); its last "
+                            f"{len(tail)} lines of {'error ' if err_tail else ''}output:\n" + "\n".join(tail))
+    _remember(_DT_CACHE, _dt_file(), key, found[0])
+    return found[0]
+
+
+_STEPS_ATTR = re.compile(rb'NumberOfTimesteps="\d+"')
+
+
+def _write_run_xml(path: Path, m: FwModel, mesh: FwMesh, s: FwSettings, excite: int) -> None:
+    """The XML of port excite's run of the check s, NumberOfTimesteps csx.MAX_STEPS: the file openems_dt() hashes
+    (the same bytes for the estimate and the run)."""
+    write_xml(path, m, mesh, excite, s.r_t, s.f_top, s.end_db, max_steps=MAX_STEPS, f_lo=s.f_lo, debye=s.debye)
+
+
+def _set_max_steps(path: Path, steps: int) -> None:
+    """Rewrite NumberOfTimesteps (the FDTD element's, the first) of the XML file and nothing else."""
+    data = Path(path).read_bytes()
+    new, n = _STEPS_ATTR.subn(f'NumberOfTimesteps="{int(steps)}"'.encode("ascii"), data, count=1)
+    if n != 1:
+        raise FullwaveError(f"{Path(path).name} has no NumberOfTimesteps to set")
+    Path(path).write_bytes(new)
+
+
 def run_excitation(exe: OpenEms, xml: Path, workdir: Path, threads: int, progress: Callable[[dict], None],
                    cancel: threading.Event) -> Path:
     """Run openEMS on `xml` in `workdir` (where it writes its probe files) with `threads` threads. progress gets
@@ -432,67 +483,37 @@ def run_excitation(exe: OpenEms, xml: Path, workdir: Path, threads: int, progres
     workdir = Path(workdir)
     xml = Path(xml).resolve()
     t0 = time.monotonic()
-    try:
-        proc = _popen([str(Path(exe.path)), str(xml), f"--numThreads={int(threads)}"], workdir)
-    except OSError as e:
-        raise FullwaveError(f"cannot start openEMS ({exe.path}): {e.strerror or e}") from None
     state: dict = {"dt": None, "max": None, "ended": None, "steps": None, "speed": None}
-    out_tail: collections.deque[str] = collections.deque(maxlen=STDERR_TAIL)
-    err_tail: collections.deque[str] = collections.deque(maxlen=STDERR_TAIL)
 
-    def read_out() -> None:
-        for raw in proc.stdout:
-            line = raw.rstrip("\n")
-            out_tail.append(line)
-            text = line.strip()
-            if (mm := _PROGRESS.search(text)) is not None:
-                ev = {"step": int(mm.group(1)), "steps": state["max"], "mcells_per_s": float(mm.group(2)),
-                      "s_per_step": float(mm.group(3))}
-                if mm.group(5) is not None:
-                    ev["energy_db"] = -float(mm.group(5))
-                with contextlib.suppress(Exception):  # a failing callback must not stop the run
-                    progress(ev)
-            elif (mm := _DT.match(text)) is not None:
-                state["dt"] = float(mm.group(1))
-            elif (mm := _MAX.search(text)) is not None:
-                state["max"] = int(mm.group(1))
-            elif (mm := _END.search(text)) is not None:
-                state["ended"], state["steps"] = "end_db", int(mm.group(1))
-            elif (mm := _DONE.match(text)) is not None:
-                state["steps"] = int(mm.group(1))
-            elif (mm := _SPEED.match(text)) is not None:
-                state["speed"] = float(mm.group(1))
+    def read_out(line: str) -> None:
+        text = line.strip()
+        if (mm := _PROGRESS.search(text)) is not None:
+            ev = {"step": int(mm.group(1)), "steps": state["max"], "mcells_per_s": float(mm.group(2)),
+                  "s_per_step": float(mm.group(3))}
+            if mm.group(5) is not None:
+                ev["energy_db"] = -float(mm.group(5))
+            with contextlib.suppress(Exception):  # a failing callback must not stop the run
+                progress(ev)
+        elif (mm := _DT.match(text)) is not None:
+            state["dt"] = float(mm.group(1))
+        elif (mm := _MAX.search(text)) is not None:
+            state["max"] = int(mm.group(1))
+        elif (mm := _END.search(text)) is not None:
+            state["ended"], state["steps"] = "end_db", int(mm.group(1))
+        elif (mm := _DONE.match(text)) is not None:
+            state["steps"] = int(mm.group(1))
+        elif (mm := _SPEED.match(text)) is not None:
+            state["speed"] = float(mm.group(1))
 
-    def read_err() -> None:
-        for raw in proc.stderr:
-            line = raw.rstrip("\n")
-            err_tail.append(line)
-            if "Max. number of timesteps was reached" in line:
-                state["ended"] = "max_steps"
+    def read_err(line: str) -> None:
+        if "Max. number of timesteps was reached" in line:
+            state["ended"] = "max_steps"
 
-    readers = [threading.Thread(target=read_out, daemon=True), threading.Thread(target=read_err, daemon=True)]
-    for r in readers:
-        r.start()
-    try:
-        while proc.poll() is None:
-            if cancel.wait(0.05):
-                _kill_group(proc)
-                with contextlib.suppress(subprocess.TimeoutExpired):
-                    proc.wait(CANCEL_WAIT_S)
-                raise FullwaveError("cancelled")
-    except BaseException:
-        if proc.poll() is None:
-            _kill_group(proc)
-            with contextlib.suppress(subprocess.TimeoutExpired):
-                proc.wait(CANCEL_WAIT_S)
-        raise
-    finally:
-        for r in readers:
-            r.join(timeout=1.0)
-    rc = proc.returncode
+    rc, out_tail, err_tail = _run_child([str(Path(exe.path)), str(xml), f"--numThreads={int(threads)}"], workdir,
+                                        cancel, read_out, read_err)
     if rc != 0:
         why = f"exit code {rc}" if rc > 0 else f"killed by signal {-rc}"
-        tail = list(err_tail) or list(out_tail)
+        tail = err_tail or out_tail
         raise FullwaveError(f"openEMS failed ({why}); its last {len(tail)} lines of "
                             f"{'error ' if err_tail else ''}output:\n" + "\n".join(tail))
     if state["dt"] is None:
@@ -509,50 +530,71 @@ def run_excitation(exe: OpenEms, xml: Path, workdir: Path, threads: int, progres
 
 # ---- the excitations of one check ---------------------------------------------------------------------------------
 
+def _prune_failed(base: Path, k: int) -> None:
+    """Remove the work directories of excitation k's earlier failed runs under base (those with FAILED_FILE: their
+    runs have finished; a live run's directory has none)."""
+    for d in base.glob(f"exc_{int(k)}.*"):
+        if (d / FAILED_FILE).is_file():
+            shutil.rmtree(d, ignore_errors=True)
+
+
 def run_excitations(exe: OpenEms, m: FwModel, mesh: FwMesh, s: FwSettings, excite: list[int], *, cache: FwCache,
                     threads: int, progress: Callable[[dict], None], cancel: threading.Event,
                     workroot: Path | None = None) -> list[FwRun]:
     """Run (or take from `cache`) the excitation of each port index in `excite` (FwModel.ports order; the quick check
     one, the full check all), each with every port terminated in s.r_t: the FwRun per excitation, in `excite`'s order,
-    every port named. progress gets run_excitation's events with "run" (1-based), "runs", "excite" (the port's name)
-    and "eta_s", and {"run", "runs", "excite", "cached": True} for a cached one. A cancel or a failure leaves the
-    runs finished before in the cache (module docstring)."""
+    every port named. Each run: its own work directory, the XML, openEMS's time step for it (openems_dt()), max_steps
+    = steps_for(s.f_lo, dt) written into it, the run, post.read_run and post.check_run, then the cache (module
+    docstring). progress gets run_excitation's events with "run" (1-based), "runs", "excite" (the port's name) and
+    "eta_s", and {"run", "runs", "excite", "cached": True} for a cached one. A cancel or a failure leaves the runs
+    finished before in the cache."""
     names = [name for name, _, _ in m.ports]
     for k in excite:
         if not 0 <= k < len(names):
             raise FullwaveError(f"cannot excite port {k}: the model has {len(names)} ports")
     key = FwCache.key(m, mesh, s.r_t, s.f_top, f_lo=s.f_lo, end_db=s.end_db, debye=s.debye, version=exe.version)
-    dt = timestep(m, mesh, f_top=s.f_top, f_lo=s.f_lo, debye=s.debye)
-    max_steps = steps_for(s.f_lo, dt)
-    root = Path(workroot) if workroot is not None else cache.root / "work"
+    base = (Path(workroot) if workroot is not None else cache.root / "work") / key[:16]
     out: list[FwRun] = []
     runs = len(excite)
     for n, k in enumerate(excite, 1):
-        base = {"run": n, "runs": runs, "excite": names[k]}
+        info = {"run": n, "runs": runs, "excite": names[k]}
         hit = cache.get(key, k)
         if hit is not None and hit.names == tuple(names):
             out.append(hit)
             with contextlib.suppress(Exception):
-                progress({**base, "cached": True})
+                progress({**info, "cached": True})
             continue
         if cancel.is_set():
-            raise FullwaveError("cancelled")
-        work = root / key[:16] / f"exc_{k}"
-        shutil.rmtree(work, ignore_errors=True)
-        work.mkdir(parents=True)
-        write_xml(work / "sim.xml", m, mesh, k, s.r_t, s.f_top, s.end_db, max_steps=max_steps, f_lo=s.f_lo,
-                  debye=s.debye)
+            raise FullwaveError(CANCELLED)
+        base.mkdir(parents=True, exist_ok=True)
+        _prune_failed(base, k)
+        work = Path(tempfile.mkdtemp(prefix=f"exc_{k}.", dir=base))
         left = runs - n
 
-        def report(ev: dict, base=base, left=left) -> None:
+        def report(ev: dict, info=info, left=left) -> None:
             eta = None
             if ev.get("s_per_step") and ev.get("steps"):
                 eta = ev["s_per_step"] * ((ev["steps"] - ev["step"]) + left * ev["steps"])
-            progress({**base, **ev, "eta_s": eta})
+            progress({**info, **ev, "eta_s": eta})
 
-        run_excitation(exe, work / "sim.xml", work, threads, report, cancel)
-        run = read_run(work, names, k)
-        cache.put(key, k, run.u, run.i, t=run.t, names=run.names, dt=run.dt, steps=run.steps, ended=run.ended)
-        out.append(run)
+        try:
+            xml = work / "sim.xml"
+            _write_run_xml(xml, m, mesh, s, k)
+            _set_max_steps(xml, steps_for(s.f_lo, openems_dt(exe, xml, threads=threads, cancel=cancel)))
+            run_excitation(exe, xml, work, threads, report, cancel)
+            run = read_run(work, names, k)
+            check_run(run)
+            cache.put(key, k, run.u, run.i, t=run.t, names=run.names, dt=run.dt, steps=run.steps, ended=run.ended)
+        except FullwaveError as e:
+            if str(e) == CANCELLED:
+                shutil.rmtree(work, ignore_errors=True)
+                raise
+            with contextlib.suppress(OSError):
+                (work / FAILED_FILE).write_text(str(e), encoding="utf-8")
+            raise FullwaveError(f"{e}\n(this run's files are kept in {work})") from None
+        except BaseException:
+            shutil.rmtree(work, ignore_errors=True)
+            raise
         shutil.rmtree(work, ignore_errors=True)
+        out.append(run)
     return out
