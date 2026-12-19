@@ -6,7 +6,7 @@ import type { Platform } from '../platform/platform'
 import { EngineError } from '../engine/rpc'
 import { FakeLink } from '../link/fakeLink'
 import type { LayerGeometry, Rail } from '../engine/types'
-import { FakeFullwave, fakeDcResult, fakeScene } from '../engine/fakeTransport'
+import { FakeFullwave, fakeFullwaveResult, fakeDcResult, fakeScene } from '../engine/fakeTransport'
 import { pdnModel } from '../engine/types'
 
 const rail: Rail = { net: 'VDD', voltage: 0.85, source: { ref: 'U3' }, sinks: [{ ref: 'U1', current_a: 9 }] }
@@ -2608,12 +2608,49 @@ describe('PDN jobs', () => {
     await s.getState().runAll()
     let first = true
     client.on('report.export', (p: any) => {
-      if (first) { first = false; throw new EngineError(1004, "PDN job 'p1' is no longer kept: run pdn.start again") }
+      if (first) { first = false; throw new EngineError(1004, "job 'p1': result no longer available; run again") }
       return { path: p.path, verdict: 'PASS' }
     })
     await s.getState().exportReport('html')
     expect(client.count('report.export')).toBe(2); expect(client.count('pdn.start')).toBe(2); expect(client.count('dc.run')).toBe(1)
     expect(client.last('report.export').params.pdn_job_id).toBe('p2')
+  })
+
+  describe('1004 on report export names the evicted job in the engine\'s wording', () => {
+    // the engine checks the DC job first, then the PDN job; both messages are `job '<id>': result no longer available; run again`
+    const gone = (evicted: string[]) => client.on('report.export', (p: any) => {
+      for (const id of [p.dc_job_id, p.pdn_job_id]) if (id && evicted.includes(id)) throw new EngineError(1004, `job '${id}': result no longer available; run again`)
+      return { path: p.path, verdict: 'PASS' }
+    })
+    const runs = () => [client.count('dc.run'), client.count('pdn.start')]
+    test('a DC-only eviction re-runs only the DC', async () => {
+      await openWithPdn(); await s.getState().runAll()
+      gone(['j1'])
+      await s.getState().exportReport('html')
+      expect(runs()).toEqual([2, 1]); expect(client.count('report.export')).toBe(2)
+      expect(client.last('report.export').params).toMatchObject({ dc_job_id: 'j2', pdn_job_id: 'p1' })
+    })
+    test('a PDN-only eviction re-runs only the PDN', async () => {
+      await openWithPdn(); await s.getState().runAll()
+      gone(['p1'])
+      await s.getState().exportReport('html')
+      expect(runs()).toEqual([1, 2]); expect(client.count('report.export')).toBe(2)
+      expect(client.last('report.export').params).toMatchObject({ dc_job_id: 'j1', pdn_job_id: 'p2' })
+    })
+    test('both evicted: two 1004s in sequence, both re-run, the export succeeds', async () => {
+      await openWithPdn(); await s.getState().runAll()
+      gone(['j1', 'p1'])
+      await s.getState().exportReport('html')
+      expect(runs()).toEqual([2, 2]); expect(client.count('report.export')).toBe(3)
+      expect(client.last('report.export').params).toMatchObject({ dc_job_id: 'j2', pdn_job_id: 'p2' })
+    })
+    test('the retries are bounded: an engine that keeps answering 1004 gets an error, not a loop', async () => {
+      await openWithPdn(); await s.getState().runAll()
+      client.on('report.export', () => { throw new EngineError(1004, "job 'zzz': result no longer available; run again") })
+      await expect(s.getState().exportReport('html')).rejects.toMatchObject({ code: 1004 })
+      expect(client.count('report.export')).toBe(2) // an id that is neither job: both re-run once, then the error stands
+      expect(runs()).toEqual([2, 2])
+    })
   })
 
   test('effectiveness and Touchstone name the job; an evicted job is re-run once and the call repeated', async () => {
@@ -2729,6 +2766,45 @@ describe('full-wave check', () => {
     await run
     expect(client.last('pdn.fullwave.cancel').params).toEqual({ fw_job_id: 'fw1' })
     expect(s.getState().fullwave.running).toBeUndefined(); expect(s.getState().fullwave.error).toBeUndefined(); expect(s.getState().fullwave.result).toBeUndefined()
+  })
+
+  describe('a check stays with its PDN job and rail', () => {
+    const hold = () => {
+      let release!: () => void
+      client.on('pdn.fullwave.result', () => new Promise(res => { release = () => res(fakeFullwaveResult()) }))
+      return () => release()
+    }
+    test('a PDN re-run mid-run: the result is not stored and the orphaned run is cancelled', async () => {
+      await setup()
+      const release = hold()
+      const run = s.getState().runFullwave('quick')
+      await vi.waitFor(() => expect(s.getState().fullwave.running?.fwJobId).toBe('fw1'))
+      await s.getState().runPdn()
+      expect(s.getState().pdn.jobId).toBe('p2')
+      release(); await run
+      await vi.waitFor(() => expect(client.count('pdn.fullwave.cancel')).toBe(1))
+      expect(client.last('pdn.fullwave.cancel').params).toEqual({ fw_job_id: 'fw1' })
+      expect(s.getState().fullwave.result).toBeUndefined(); expect(s.getState().fullwave.forPdnJob).toBeUndefined(); expect(s.getState().fullwave.running).toBeUndefined()
+    })
+    test('a rail switch mid-run: the same', async () => {
+      client.on('project.open', { path: '/p/demo.project.toml', board_path: '/p/demo.kicad_pcb', board, rails: [rail, { ...rail, net: 'V2' }], overrides: {} })
+      await setup()
+      const release = hold()
+      const run = s.getState().runFullwave('quick')
+      await vi.waitFor(() => expect(s.getState().fullwave.running?.fwJobId).toBe('fw1'))
+      s.getState().setActiveRail(1)
+      release(); await run
+      await vi.waitFor(() => expect(client.count('pdn.fullwave.cancel')).toBe(1))
+      expect(s.getState().fullwave.result).toBeUndefined(); expect(s.getState().fullwave.forPdnJob).toBeUndefined()
+    })
+    test('a failed PDN run clears the full-wave result with the PDN result', async () => {
+      await setup()
+      await s.getState().runFullwave('quick')
+      expect(s.getState().fullwave.result).toBeDefined()
+      client.failPdn(1001, 'net VDD not found')
+      await s.getState().runPdn()
+      expect(s.getState().pdn.result).toBeUndefined(); expect(s.getState().fullwave.result).toBeUndefined(); expect(s.getState().fullwave.forPdnJob).toBeUndefined()
+    })
   })
 
   test('a failed check keeps the engine message', async () => {

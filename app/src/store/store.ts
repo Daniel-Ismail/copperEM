@@ -845,7 +845,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       } catch (e) {
         if (my === epoch) {
           const error = runFailed(c, 'PDN run', e)
-          set({ pdn: { stale: get().pdn.stale, result: undefined, error } })
+          set(s => ({ pdn: { stale: s.pdn.stale, result: undefined, error }, fullwave: freshFullwave(s.fullwave) }))
         }
         return false
       } finally {
@@ -1420,14 +1420,20 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
           } finally { set({ phase: null }) }
         }
         try {
-          try { await doExport() } catch (e) {
-            if (!(e instanceof EngineError && e.code === DC_EVICTED)) throw e
-            // 1004 names the DC job or the PDN job (the message says which; unclear: both are run again)
-            const pdnOnly = /pdn/i.test(e.message) && !/\bdc\b/i.test(e.message), dcOnly = /\bdc\b/i.test(e.message) && !/pdn/i.test(e.message)
-            log('info', `${pdnOnly ? 'PDN' : dcOnly ? 'DC' : 'DC and PDN'} result was evicted by the engine; re-running it and retrying the export`)
-            if (!pdnOnly && !await runDcInner()) return
-            if (!dcOnly && passedPdn && !await runPdnInner()) return
-            await doExport()
+          // 1004 quotes the evicted job's id (`job 'abc': result no longer available; run again`, DC and PDN alike): only that job is
+          // run again, then the export retried. The engine checks the DC job first, so a second 1004 for the PDN job can follow;
+          // at most three re-runs, and an id that is neither job is answered once by running both.
+          let unnamed = false
+          for (let attempt = 0; ; attempt++) {
+            try { await doExport(); break } catch (e) {
+              if (!(e instanceof EngineError && e.code === DC_EVICTED) || attempt >= 3) throw e
+              const id = /job '([^']*)'/.exec(e.message)?.[1]
+              const isDc = id !== undefined && id === get().dc.jobId, isPdn = id !== undefined && id === get().pdn.jobId
+              if (!isDc && !isPdn) { if (unnamed) throw e; unnamed = true }
+              log('info', `${isDc ? 'DC' : isPdn ? 'PDN' : 'DC and PDN'} result was evicted by the engine; re-running it and retrying the export`)
+              if ((isDc || !isPdn) && !await runDcInner()) return
+              if ((isPdn || !isDc) && passedPdn && !await runPdnInner()) return
+            }
           }
           log('info', `report written to ${path}${verdict ? `: ${verdict}` : ''}`)
           if (kind === 'pdf') await platform.printReport(path)

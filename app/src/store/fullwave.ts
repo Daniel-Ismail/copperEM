@@ -92,11 +92,24 @@ export function createFullwaveActions(h: FullwaveHost): FullwaveActions {
       if (h.get().fullwave.running) return
       if (!job) { patch(f => ({ ...f, error: needPdn })); return }
       let id: string | undefined
+      // the check belongs to the PDN job and rail it started on; a PDN re-run or a rail switch (which drop `running`) orphans it:
+      // nothing of it is stored, and the engine run is cancelled (it allows one full-wave job at a time)
+      const rail = h.get().activeRail
+      const mine = () => h.get().pdn.jobId === job && h.get().activeRail === rail
+      let orphanCancelled = false
+      const orphan = () => {
+        if (id === undefined || orphanCancelled) return
+        orphanCancelled = true
+        h.log('info', 'full-wave check dropped: the PDN job or rail changed while it ran')
+        cancelled.add(id)
+        const fw = id
+        void h.call(() => c.call('pdn.fullwave.cancel', { fw_job_id: fw })).catch(() => undefined).finally(() => cancelled.delete(fw))
+      }
       const early: Record<string, FullwaveRunning> = {} // progress that arrives before the run call's answer is read
       const show = (p: { fw_job_id: string; run: number; runs: number; step: number; steps: number; eta_s: number }) => {
         const running = { fwJobId: p.fw_job_id, run: p.run, runs: p.runs, step: p.step, steps: p.steps, etaS: p.eta_s }
         if (id === undefined) early[p.fw_job_id] = running
-        else if (p.fw_job_id === id && my === h.epoch()) patch(f => (f.running ? { ...f, running } : f))
+        else if (p.fw_job_id === id && my === h.epoch()) { if (mine()) patch(f => (f.running ? { ...f, running } : f)); else orphan() }
       }
       const off = c.onNotify('pdn.fullwave.progress', show)
       patch(f => ({ ...f, running: undefined, error: undefined, stale: false }))
@@ -104,13 +117,16 @@ export function createFullwaveActions(h: FullwaveHost): FullwaveActions {
       try {
         id = (await h.call(() => c.call('pdn.fullwave.run', { job_id: job, mode }))).fw_job_id
         if (my !== h.epoch()) return
+        if (!mine()) { orphan(); return }
         patch(f => ({ ...f, running: early[id!] ?? { fwJobId: id!, run: 0, runs: 0, step: 0, steps: 0, etaS: 0 } }))
         const result = await h.call(() => c.call('pdn.fullwave.result', { fw_job_id: id! }))
         if (my !== h.epoch()) return
+        if (!mine()) { orphan(); return }
         patch(f => ({ ...f, running: undefined, result, forPdnJob: job, error: undefined }))
         h.log('info', `full-wave check done · ${result.comparison.passed ? 'agrees with the 2D model' : 'differs from the 2D model'}`)
       } catch (e) {
         if (my !== h.epoch()) return
+        if (!mine()) { orphan(); return }
         if (id !== undefined && cancelled.delete(id)) { patch(f => ({ ...f, running: undefined })); h.log('info', 'full-wave check cancelled'); return }
         const stopped = h.retired(c)
         const error = stopped ? 'stopped by the engine restart' : msg(e)

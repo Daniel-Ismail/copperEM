@@ -289,7 +289,7 @@ export class FakePdnJobs {
   constructor(private notify: Notify) {}
   evict(id: string) { this.evicted.add(id) }
   private check(id: string) {
-    if (this.evicted.has(id)) throw { code: 1004, message: `PDN job ${id} is no longer kept: run pdn.start again` }
+    if (this.evicted.has(id)) throw { code: 1004, message: `job '${id}': result no longer available; run again` }
   }
   answers(): Record<string, Answer> {
     return {
