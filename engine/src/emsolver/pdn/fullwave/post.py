@@ -173,10 +173,15 @@ def read_run(workdir: Path, names: list[str] | tuple[str, ...], excite: int) -> 
     return FwRun(tuple(names), int(excite), t, u, i, dt, steps, ended)
 
 
+def _tail(run: FwRun) -> int:
+    """Samples at the end of the record that are its tail (RINGDOWN_TAIL, at least 2)."""
+    return max(2, math.ceil(RINGDOWN_TAIL * len(run.t)))
+
+
 def _ends(run: FwRun):
     """(what, peak, peak before the tail, end) of the voltages and of the currents: the largest |x| of any port over
     the whole record, before its last RINGDOWN_TAIL, and over that tail."""
-    tail = max(2, math.ceil(RINGDOWN_TAIL * len(run.t)))
+    tail = _tail(run)
     for what, x in (("voltages", run.u), ("currents", run.i)):
         a = np.abs(x)
         before = a[:, :-tail]
@@ -195,12 +200,17 @@ def ringdown_db(run: FwRun) -> float:
 
 
 def check_run(run: FwRun) -> bool:
-    """Raise FullwaveError if `run` must not be cached: a u or i that is NaN or inf, no signal, or signals that grow
-    (their end more than GROW_DB above their peak before it). Otherwise True when the record has rung down RINGDOWN_DB
+    """Raise FullwaveError if `run` must not be cached: a u or i that is NaN or inf, a record no longer than its tail
+    (nothing before it to judge growth by), no signal, or signals that grow (their end more than GROW_DB above their
+    peak before it). Otherwise True when the record has rung down RINGDOWN_DB
     from its peak, False when it has not (kept, FwRun.rung_down; module docstring)."""
     if not (np.all(np.isfinite(run.u)) and np.all(np.isfinite(run.i))):
         raise FullwaveError(f"openEMS run diverged (excitation {run.excite_name}): its port signals hold NaN or inf; "
                             "not cached")
+    tail = _tail(run)
+    if len(run.t) <= tail:
+        raise FullwaveError(f"openEMS run record too short to check (excitation {run.excite_name}): {len(run.t)} "
+                            f"samples, none before its last {tail}; not cached")
     for what, peak, before, end in _ends(run):
         if not peak > 0:
             raise FullwaveError(f"openEMS run has no signal (excitation {run.excite_name}): every port's "

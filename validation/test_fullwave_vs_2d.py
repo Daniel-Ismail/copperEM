@@ -13,8 +13,9 @@ ports (build_fw_model: pad-plane ports at the pads), its mesh (build_mesh), R_t 
 board_facts for the causes). Spec §6.6's thresholds: resonances within 3 %, |Z| within 2 dB off them, over [f_lo,
 min(F_TOP, 3 F_MAX)]. The quick check (the load's run alone) is compared too and recorded beside it.
 
-Each verdict goes to fw_cases.json ("7_lshape", "7_slot"; test_fullwave_rect.record_case), written whether it passes
-or not. A run from scratch: about 36 min (L) and 27 min (slot) on 4 cores (README)."""
+Each verdict is checked against the committed record, fw_cases.json ("7_lshape", "7_slot"), or with
+EMSOLVER_RECORD_FW_CASES=1 recorded there from fresh runs, whether it passes or not (test_fullwave_rect: settle,
+check_reproduced, record_case and their drift tolerances). A run from scratch: see the README for its time."""
 
 from __future__ import annotations
 
@@ -35,7 +36,7 @@ from emsolver.pdn.fullwave.mesh import build_mesh
 from emsolver.pdn.fullwave.runner import FwSettings, default_r_t, run_excitations
 from emsolver.pdn.plane import run as pr
 from emsolver.project import RailSpec
-from test_fullwave_rect import record_case
+from test_fullwave_rect import run_cache, settle
 
 pytestmark = pytest.mark.openems
 
@@ -91,7 +92,7 @@ def test_fullwave_against_the_2d_model(case, tmp_path):
     m = build_fw_model(board, SPEC, plane.ports)
     mesh = build_mesh(m, F_TOP)
     s = FwSettings(r_t=default_r_t(m), f_top=F_TOP, f_lo=F_LO)
-    cache = FwCache()
+    cache = run_cache()
     key = FwCache.key(m, mesh, s.r_t, s.f_top, f_lo=s.f_lo, debye=s.debye, end_db=s.end_db, version=exe.version)
     names = [n for n, _, _ in m.ports]
     cached = all(cache.get(key, k) is not None for k in range(len(names)))
@@ -109,15 +110,15 @@ def test_fullwave_against_the_2d_model(case, tmp_path):
     c, cq = r.fullwave["comparison"], rq.fullwave["comparison"]
     above = r.f >= full.f_lo
     entry = {**{k: c[k] for k in ("passed", "peaks", "max_db", "at_hz", "worst", "peak_tol", "db_tol", "band",
-                                  "causes")},
+                                  "judged", "causes")},
              "openems": exe.version, "reference": "the 2D plane model (run_pdn_plane), the same ports and R_t",
              "quick": {k: cq[k] for k in ("passed", "peaks", "max_db", "at_hz", "worst")},
              "signoff_fullwave_share": float(np.mean(np.array(r.fullwave["source"])[above] == "fullwave")),
              "ports": names, "cells": mesh.cells, "runs": len(runs), "f_lo": full.f_lo, "f_top": F_TOP,
              "r_t": s.r_t, "rung_down": full.rung_down, "steps": [x.steps for x in runs], "dt": runs[0].dt,
              "wall_s": wall, "from_cache": cached}
-    record_case(case, entry)
     print(json.dumps(entry, indent=1))
+    settle(case, entry, cached)
     assert r.fullwave["used"] and not rq.fullwave["used"] and base.fullwave is None
     assert np.all(r.z[above] >= np.abs(r.z_complex[above]) * (1 - 1e-12))  # the worse of the two from f_lo up
     assert entry["passed"], entry

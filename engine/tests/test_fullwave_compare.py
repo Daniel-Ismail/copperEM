@@ -110,12 +110,12 @@ def test_fw_result_from_runs():
 
 # ---- compare (synthetic) ----------------------------------------------------------------------------------------
 
-def _tank(f: np.ndarray, f0: float, scale: float = 1.0) -> np.ndarray:
-    """(F, 1, 1): a parallel RLC (Q 30 at f0) with a series 0.2 ohm: one resonance."""
+def _tank(f: np.ndarray, f0: float, scale: float = 1.0, q: float = 30.0) -> np.ndarray:
+    """(F, 1, 1): a parallel RLC (Q q at f0, 30 by default) with a series 0.2 ohm: one resonance."""
     w, w0 = 2 * np.pi * f, 2 * np.pi * f0
     lp = 1e-9
     c = 1 / (w0**2 * lp)
-    zp = 1 / (1 / (1j * w * lp) + 1j * w * c + 1 / (30 * w0 * lp))
+    zp = 1 / (1 / (1j * w * lp) + 1j * w * c + 1 / (q * w0 * lp))
     return (scale * (zp + 0.2))[:, None, None]
 
 
@@ -181,6 +181,71 @@ def test_compare_at_the_top_of_the_evaluable_range():
     inside = compare(_fw_full(lambda f: _tank(f, 985e6 * 1.025)), two_d, 0.5, 0, 1e9)  # f_top 3 GHz: found, judged
     ((_, _, rel),) = inside.peaks
     assert inside.passed and rel == pytest.approx(0.025, abs=5e-3)
+
+
+@pytest.mark.parametrize("where", [0.98, 1.01, 1.02, 1.03])
+def test_compare_masks_a_resonance_just_past_the_band_top(where):
+    """Rule 3: the peaks and dips that set the off-peak mask are searched for on the data past the band's top where
+    it exists (here both models to 3 GHz, the band's top 1 GHz): a resonance 1-3 % past the top is masked like one
+    inside. One tank in both models at the same frequency, the 2D model's Q 20 and the full-wave's Q 200 (lossless
+    copper, PEC): their heights differ, their levels 5 % off the peak by about 1 dB. Unmasked, the skirt of the
+    resonance 1 % past the top read 2.16 dB at 979.6 MHz (review of Task 19), a false disagreement."""
+    f0 = 1e9 * where
+
+    def two_d(f):
+        return _tank(f, f0, q=20.0)
+
+    c = compare(_fw_full(lambda f: _tank(f, f0, q=200.0)), two_d, 0.5, 0, 1e9 / 3)
+    assert c.band == (F_LO, pytest.approx(1e9))
+    assert c.passed and c.max_db <= 1.2, c
+    if where > 1:  # past the top: its pair is not judged here (its 2D and full-wave peaks both lie past it)
+        assert c.peaks == []
+
+
+def test_compare_judges_a_shift_whose_2d_partner_lies_just_past_the_top():
+    """A full-wave resonance inside the band whose 2D partner lies just past the band's top is judged: here the 2D
+    tank at 1.02 GHz (the band's top 1 GHz) and the full-wave's at 0.98 GHz, 3.9 % down."""
+    def two_d(f):
+        return _tank(f, 1.02e9)
+
+    c = compare(_fw_full(lambda f: _tank(f, 0.98e9)), two_d, 0.5, 0, 1e9 / 3)
+    ((f2, fw_, rel),) = c.peaks
+    assert f2 == pytest.approx(1.02e9, rel=2e-3) and fw_ == pytest.approx(0.98e9, rel=2e-3)
+    assert rel == pytest.approx(0.98 / 1.02 - 1, abs=2e-3) and not c.passed
+
+
+def test_compare_starts_at_f_lo():
+    """The comparison never evaluates the full-wave below f_lo (spec §6.5: not trusted there), even when its runs
+    could be (evaluate); rule 3 covers the low end: |Z| within MATCH above f_lo is left out (a resonance just below
+    f_lo, unseen, may pair with one above it), so the |Z| judged runs from f_lo (1 + MATCH) (Comparison.judged).
+    Here the full-wave reads 6 dB high below 1.12 f_lo only: not judged (the step's own dip masks 5 % around it, the
+    rest is rule 3's); below 1.4 f_lo: judged from 1.15 f_lo."""
+    f_lo = 100e6
+
+    def checked(f):
+        assert np.all(np.asarray(f) >= f_lo * (1 - 1e-12)), f"evaluated below f_lo: {np.min(f):.6g} Hz"
+        return np.asarray(f)
+
+    def two_d(f):
+        return _tank(np.asarray(f), 400e6)
+
+    def fw_z(below):
+        return lambda f: _tank(checked(f), 400e6) * np.where(checked(f) < below, 2.0, 1.0)[:, None, None]
+
+    c = compare(_fw_full(fw_z(1.12 * f_lo), f_lo=f_lo), two_d, 0.5, 0, 1e9)
+    assert c.band == (f_lo, 3e9) and c.passed and c.max_db < 1e-9, c
+    assert c.judged[0] == pytest.approx(f_lo * 1.15) and c.judged[1] == pytest.approx(3e9 / 1.15)
+    loud = compare(_fw_full(fw_z(1.4 * f_lo), f_lo=f_lo), two_d, 0.5, 0, 1e9)
+    assert not loud.passed and loud.max_db == pytest.approx(6.02, abs=0.05) and loud.at_hz >= 1.15 * f_lo
+
+
+def test_compare_with_an_empty_band_is_not_compared():
+    """f_lo at or above min(f_top, 3 f_max): nothing to compare. The verdict says so (compared False, passed False,
+    a reason naming the band), never "agree"."""
+    c = compare(_fw_full(lambda f: _tank(f, 400e6), f_lo=500e6), lambda f: _tank(f, 400e6), 0.5, 0, 100e6)
+    assert c.compared is False and c.passed is False and "band" in c.reason and "300 MHz" in c.reason, c
+    ok = compare(_fw_full(lambda f: _tank(f, 400e6)), lambda f: _tank(f, 400e6), 0.5, 0, 1e9)
+    assert ok.compared is True and ok.reason == "" and ok.passed
 
 
 def test_compare_adds_the_strap_loop_to_the_2d_port():
@@ -272,20 +337,54 @@ def test_causes_in_spec_order_and_only_those_that_apply():
     assert compare(_fw_full(two_d), two_d, 0.5, 0, 1e9, facts=all_facts).causes == []
 
 
+def test_causes_name_fringing_only_where_it_explains_the_sign():
+    """Edge fringing adds plate capacitance the 2D model has not, so it moves the full-wave's resonances DOWN: it is
+    named for a full-wave resonance below its 2D partner and for an off-peak |Z| difference, never as the cause of a
+    full-wave resonance ABOVE its 2D partner (Task 19 case 7 L: +4.3 %, where fringing was named first). The other
+    causes keep §6.6's order."""
+    def two_d(f):
+        return _tank(f, 400e6)
+
+    facts = BoardFacts(fringing=0.047, plane_mm=(20.0, 20.0))
+    up = compare(_fw_full(lambda f: _tank(f, 400e6 * 1.05)), two_d, 0.5, 0, 1e9, facts=facts)
+    down = compare(_fw_full(lambda f: _tank(f, 400e6 / 1.05)), two_d, 0.5, 0, 1e9, facts=facts)
+    loud = compare(_fw_full(lambda f: _tank(f, 400e6, 2.0)), two_d, 0.5, 0, 1e9, facts=facts)
+    assert not up.passed and up.peaks[0][2] > 0.03 and not down.passed and down.peaks[0][2] < -0.03
+    assert [c.split(" (")[0] for c in up.causes] == ["mounting closed forms", "conductor loss", "mesh"]
+    assert down.causes[0].startswith("edge fringing") and loud.causes[0].startswith("edge fringing")
+
+
 def test_board_facts():
-    """board_facts: the fringing share of the plane capacitance by Palmer's parallel-plate formula on the smallest
-    cavity, a copper layer between the plates (a signal layer inside the pair), and a rail plate that does not cover
-    its reference (or the reverse): plate-edge coupling."""
+    """board_facts: the fringing share of the plane capacitance by Hammerstad's edge extension (the one fringing
+    model, the same as case 6's: hammerstad_dl) on the smallest cavity, a copper layer between the plates (a signal
+    layer inside the pair), and a rail plate that does not cover its reference (or the reverse): plate-edge
+    coupling."""
     from cases import plane_pair_board
+    from emsolver.pdn.fullwave.compare import hammerstad_dl
 
     small = board_facts(plane_pair_board(a=20 * MM, b=20 * MM, d=0.2 * MM), "VDD", "GND")
-    a, d = 20.0, 0.2
-    per = d / (math.pi * a) * (1 + math.log(2 * math.pi * a / d))
-    assert small.fringing == pytest.approx((1 + per) ** 2 - 1, rel=1e-6)
+    dl = hammerstad_dl(20 * MM, 0.2 * MM, 4.3)
+    assert dl == pytest.approx(0.0935e-3, rel=2e-3)  # case 6's 0.0935 mm per edge
+    assert small.fringing == pytest.approx((1 + 2 * dl / (20 * MM)) ** 2 - 1, rel=1e-6)
+    assert small.fringing == pytest.approx(0.0188, abs=2e-4)  # case 6: the full-wave plane C 1.8 % high
     assert small.plane_mm == pytest.approx((20.0, 20.0)) and small.signal_inside == () and small.edge_coupling == ()
     inside = board_facts(plane_pair_board(a=50 * MM, b=40 * MM, d=0.2 * MM, layers=6, rail_layer="In3.Cu",
                                           ref_layer="In1.Cu"), "VDD", "GND")
     assert inside.signal_inside == ("In2.Cu between In1.Cu and In3.Cu",) and inside.fringing < small.fringing
+
+
+def test_board_facts_plane_from_its_outer_outline():
+    """The equivalent rectangle (and its fringing share) is the plane's outer outline's: antipad rings are not plane
+    edge (the demo board's 19 antipads made its 93 x 34 mm cavity a 157 x 19 mm rectangle, fringing named first).
+    Here a 30 x 20 mm pair with 24 antipad-like 0.8 mm holes reads as the hole-free 30 x 20 mm pair."""
+    from cases import plane_pair_board
+
+    holes = [[(x * MM, y * MM), ((x + 0.8) * MM, y * MM), ((x + 0.8) * MM, (y + 0.8) * MM), (x * MM, (y + 0.8) * MM)]
+             for x in (4, 9, 14, 19, 24, 27) for y in (3, 8, 13, 16)]
+    plain = board_facts(plane_pair_board(a=30 * MM, b=20 * MM, d=0.2 * MM), "VDD", "GND")
+    holed = board_facts(plane_pair_board(a=30 * MM, b=20 * MM, d=0.2 * MM, holes=holes), "VDD", "GND")
+    assert plain.plane_mm == pytest.approx((30.0, 20.0))
+    assert holed.plane_mm == pytest.approx((30.0, 20.0), rel=1e-6) and holed.fringing == pytest.approx(plain.fringing)
 
 
 # ---- the sign-off curve (unit) -----------------------------------------------------------------------------------
@@ -491,3 +590,107 @@ def test_fullwave_notes_unvalidated_and_not_rung_down(strip2d, monkeypatch):
                                                                                     "no full-wave validation record"]
     monkeypatch.setattr(pr, "fullwave_validated", lambda: (True, "ok"))
     assert not [w for w in _rerun(board, fw).warnings if severity_of(w) == UNVALIDATED and "full-wave" in w]
+
+
+# ---- PDN-FULLWAVE's headline: the actual disagreement ------------------------------------------------------------
+
+# The 7_lshape record (validation case 7) as committed at f98c019: its |Z| off the peaks passes (1.40 dB at 530 MHz,
+# limit 2 dB); its resonance at 2.07 GHz is 4.3 % up (limit 3 %): a disagreement on that resonance only.
+LSHAPE_F98C019 = {
+    "peaks": [[561936788.0271883, 572189424.3142872, 0.0182451772255261],
+              [2073154516.845752, 2162669775.5933294, 0.04317828604679819],
+              [2940464554.4419336, 3013794556.2751493, 0.024938236960701188]],
+    "max_db": 1.399163665912134, "at_hz": 529739915.8699335, "passed": False, "band": [299999772.3373728, 3e9],
+    "worst": "Z_in at U1", "peak_tol": 0.03, "db_tol": 2.0,
+    "causes": ["mounting closed forms (the 2D ports' via, escape and pad inductances are closed forms, about +/-50 %)",
+               "conductor loss (the full-wave copper is lossless, PEC: its peaks are higher and sharper)",
+               "mesh (the 2D plane mesh and the full-wave FDTD mesh: refine either and compare again)"]}
+
+
+def _fw_finding(comparison: dict, mode: str = "full"):
+    from types import SimpleNamespace
+
+    from emsolver.findings import _fullwave_finding
+
+    r = SimpleNamespace(fullwave={"mode": mode, "stale": False, "f_lo": 3e8, "comparison": comparison})
+    out = _fullwave_finding(STRIP_SPEC, r)
+    assert len(out) == 1
+    return out[0][1]
+
+
+def test_fullwave_warn_headlines_the_failing_resonance():
+    """Spec §6.6: the finding gives the frequency and size of the ACTUAL disagreement. On the 7_lshape record (only
+    the resonance at 2.07 GHz fails) the title, value, limit and f_hz are that resonance's (2D frequency, its +4.3 %,
+    the 3 % limit), not the passing off-peak 1.4 dB at 530 MHz; the text still gives both."""
+    w = _fw_finding(LSHAPE_F98C019)
+    assert "2.07 GHz" in w.title and "530 MHz" not in w.title, w.title
+    assert w.value == "+4.3 %" and w.limit == "3 %" and w.f_hz == pytest.approx(2073154516.845752)
+    assert "2.16 GHz" in w.why and "1.4 dB" in w.why and "530 MHz" in w.why and "within" in w.why
+
+
+def test_fullwave_warn_headlines_the_larger_violation_and_states_both():
+    """When the resonance and |Z| rules both fail, the headline is the larger violation relative to its limit, and the
+    text states both: here |Z| 3.5 dB (1.75 x its 2 dB) against the resonance's +4.3 % (1.44 x its 3 %)."""
+    both = {**LSHAPE_F98C019, "max_db": 3.5}
+    w = _fw_finding(both)
+    assert "530 MHz" in w.title and w.value == "3.5 dB" and w.limit == "2 dB" and w.f_hz == pytest.approx(529739915.87)
+    assert "+4.3 %" in w.why and "2.07 GHz" in w.why and "3.5 dB" in w.why
+    peak = _fw_finding({**LSHAPE_F98C019, "max_db": 2.5})  # 1.25 x against 1.44 x: the resonance leads
+    assert "2.07 GHz" in peak.title and peak.value == "+4.3 %" and "2.5 dB" in peak.why
+    lone = _fw_finding({**LSHAPE_F98C019, "peaks": [[None, 2.5e9, None]], "max_db": 2.5})  # no partner: it leads
+    assert "2.50 GHz" in lone.title and lone.f_hz == pytest.approx(2.5e9) and "2.5 dB" in lone.why
+
+
+# ---- the run level: a full-wave that cannot be compared ----------------------------------------------------------
+
+def test_fullwave_error_is_a_caution_not_an_abort(strip2d, monkeypatch):
+    """A FullwaveError from the full-wave result (z_full_runs' cond check at a frequency the comparison or the peak
+    refinement asks for: an open port) does not abort the 2D sign-off: the run finishes on the 2D curve with a
+    CAUTION "full-wave not compared: <reason>". Raised in the sign-off part, after a comparison: the 2D curve signs
+    off, CAUTION "full-wave not used", the comparison kept."""
+    from emsolver.notes import CAUTION, severity_of
+    from emsolver.pdn.fullwave import compare as fc
+
+    board, base, curve = strip2d
+    good = _scaled_full(curve, lambda f: np.full(f.shape, 1.0))
+
+    def bad(f):
+        if np.any(np.asarray(f) > 1e8):
+            raise FullwaveError("the full check's port currents are singular at 120 MHz: port C3 carries next to no "
+                                "current in any run, an open port")
+        return good.evaluate(f)
+
+    r = _rerun(board, replace(good, evaluate=bad))
+    assert np.array_equal(r.f, base.f) and np.array_equal(r.z, base.z) and r.markers == base.markers
+    assert r.fullwave["comparison"] is None and r.fullwave["used"] is False
+    (w,) = [w for w in r.warnings if severity_of(w) == CAUTION and "full-wave not compared" in w]
+    assert "port C3" in w
+    calls = {"n": 0}
+    real = fc.compare
+
+    def compare_then_fail(*a, **k):  # the comparison passes; the sign-off's own evaluations raise
+        out = real(replace(a[0], evaluate=good.evaluate), *a[1:], **k)
+        calls["n"] += 1
+        return out
+
+    monkeypatch.setattr(pr, "compare", compare_then_fail)
+    r2 = _rerun(board, replace(good, evaluate=bad))
+    assert calls["n"] == 1 and r2.fullwave["comparison"] is not None and r2.fullwave["used"] is False
+    assert np.array_equal(r2.z, base.z)
+    assert [w for w in r2.warnings if severity_of(w) == CAUTION and "full-wave not used" in w and "port C3" in w]
+
+
+def test_fullwave_empty_band_is_not_compared_at_run_level(strip2d):
+    """f_lo above 3 f_max (the strip's f_max 50 MHz: band top 150 MHz; f_lo 200 MHz): not compared. No PDN-FULLWAVE
+    disagreement, a CAUTION saying why, and the report says "not compared", never "agree"."""
+    from emsolver.notes import CAUTION, severity_of
+    from emsolver.report import _fullwave as report_fullwave
+
+    board, _base, curve = strip2d
+    r = _rerun(board, _scaled_full(curve, lambda f: np.full(f.shape, 1.0), f_lo=200e6))
+    c = r.fullwave["comparison"]
+    assert c["compared"] is False and c["passed"] is False and "band" in c["reason"]
+    assert not [x for x in pdn_findings(STRIP_SPEC, r) if x.rule == "PDN-FULLWAVE"]
+    assert [w for w in r.warnings if severity_of(w) == CAUTION and "full-wave not compared" in w]
+    html = report_fullwave(r)
+    assert "not compared" in html and "agree" not in html.replace("disagree", "")

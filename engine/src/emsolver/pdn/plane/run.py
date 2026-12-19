@@ -57,7 +57,9 @@ PdnResult.fullwave, and:
 - current: compared with the 2D model (compare.compare: its terminated responses against the 2D Z_board with the same
   R_t, on the ports both models have; a 2D port the full-wave model left out, a floating pad or a region crop, is open
   on both sides and noted; board_facts names the causes that apply). A disagreement is the findings' PDN-FULLWAVE WARN.
-  A run that did not ring down (FwResult.rung_down False) adds a CAUTION note;
+  A run that did not ring down (FwResult.rung_down False) adds a CAUTION note. A check that cannot be compared (a
+  FullwaveError from its runs, e.g. z_full_runs' cond check naming an open port at a frequency the comparison asks
+  for, or an empty band) is a CAUTION "full-wave not compared: <reason>", never an abort: the 2D curve signs off;
 - a current full check also signs off: its Z_in at the load with the elements attached (the run's decap groups and
   VRM on the full-wave ports, its ESL x derate corners at εr 1: the full-wave dielectric is the board's) on the sweep's
   frequencies in [f_lo, f_top], its peaks refined into the grid (pdn.run._refine_peaks; the 2D model evaluated at the
@@ -66,7 +68,9 @@ PdnResult.fullwave, and:
   first mode with the worse |Z_in| there; z_complex, the effectiveness, the other loads and the shares stay the 2D
   model's (curve_for checks z_complex against the cached curve). The full-wave Z_board keeps its stacked straps'
   residual loop (FwModel.strap_l) in the sign-off: a few tens of pH more at those ports, on the safe side; the
-  comparison adds it to the 2D side instead (R17.2). An UNVALIDATED note while fullwave_validated() fails.
+  comparison adds it to the 2D side instead (R17.2). An UNVALIDATED note while fullwave_validated() fails. A
+  FullwaveError while its peaks are refined into the grid leaves the comparison and a CAUTION "full-wave not used":
+  the 2D curve signs off.
 
 Cache. A module-level LRU of CACHE_SIZE entries holds everything that does not depend on the elements: cavities,
 ports, stitches, branches, the meshes with their near-field corrections, modal models, the guard's direct solves and
@@ -123,6 +127,7 @@ from ...project import RailSpec
 from ..cavity import CavityPlane
 from ..decap_detect import body_esl, mount_dicts, override_confirmed
 from ..elements import Decap, Vrm
+from ..fullwave import FullwaveError
 from ..fullwave.compare import (
     FwResult,
     board_facts,
@@ -961,7 +966,8 @@ def _comparison_dict(c) -> dict:
 
     return {"peaks": [[num(a), num(b), num(r)] for a, b, r in c.peaks], "max_db": float(c.max_db),
             "at_hz": float(c.at_hz), "passed": bool(c.passed), "band": [float(c.band[0]), float(c.band[1])],
-            "worst": c.worst, "peak_tol": c.peak_tol, "db_tol": c.db_tol, "causes": list(c.causes)}
+            "worst": c.worst, "peak_tol": c.peak_tol, "db_tol": c.db_tol, "causes": list(c.causes),
+            "compared": bool(c.compared), "reason": c.reason, "judged": [float(c.judged[0]), float(c.judged[1])]}
 
 
 def _fullwave(board: Board, spec: RailSpec, curve: _Curve, f: np.ndarray, zc: np.ndarray, corners: np.ndarray,
@@ -1020,8 +1026,16 @@ def _fullwave(board: Board, spec: RailSpec, curve: _Curve, f: np.ndarray, zc: np
     def zb_2d(ff: np.ndarray) -> np.ndarray:
         return curve.zb(np.asarray(ff, dtype=np.float64), 1.0)[:, i2][:, :, i2]
 
-    c = compare(fc, zb_2d, fw.r_t, lc, f_max, board_facts(board, spec.net, spec.ref_net))
+    try:  # z_full_runs' cond check (an open port) at a frequency the comparison asks for: a CAUTION, not an abort
+        c = compare(fc, zb_2d, fw.r_t, lc, f_max, board_facts(board, spec.net, spec.ref_net))
+    except FullwaveError as e:
+        d["notes"].append(f"not compared: {e}")
+        out.notes.append(Note(f"full-wave not compared: {e}", CAUTION))
+        return out
     d["comparison"] = _comparison_dict(c)
+    if not c.compared:
+        out.notes.append(Note(f"full-wave not compared: {c.reason}", CAUTION))
+        return out
     if fw.mode != "full":
         return out
     ports = [curve.ports[i] for i in i2]
@@ -1038,7 +1052,12 @@ def _fullwave(board: Board, spec: RailSpec, curve: _Curve, f: np.ndarray, zc: np
         d["notes"].append("the full-wave band [f_lo, f_top] holds fewer than 3 of the sweep's frequencies: not used")
         return out
     scales = _fw_corners()
-    fb, zw, rows = _refine_peaks(f[on], *_sweep(f[on], z_of, scales), z_of, scales)  # its peaks on the grid too
+    try:
+        fb, zw, rows = _refine_peaks(f[on], *_sweep(f[on], z_of, scales), z_of, scales)  # its peaks on the grid too
+    except FullwaveError as e:
+        d["notes"].append(f"not used for the sign-off: {e}")
+        out.notes.append(Note(f"full-wave not used (the 2D curve signs off): {e}", CAUTION))
+        return out
     new = np.setdiff1d(fb, f)
     if len(new):
         zc_new, corners_new = _sweep(new, curve)

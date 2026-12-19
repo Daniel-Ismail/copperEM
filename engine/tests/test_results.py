@@ -160,7 +160,7 @@ def test_manifest_fullwave_entry(tmp_path, demo_board, demo_dc, demo_pdn_2d):
     c = e["comparison"]
     assert c["passed"] is False and c["max_db"] == 2.6 and c["at_hz"] == 1.2e8
     assert c["peaks"] == fw["comparison"]["peaks"]
-    assert c["causes"] == fw["comparison"]["causes"]
+    assert c["causes"] == fw["comparison"]["causes"] and c["compared"] is True and c["reason"] == ""
     kinds = [s[0] for s in e["sources"]]
     assert kinds == ["2d", "fullwave", "2d"] and e["sources"][0][1] == float(r.f[0])
     assert "source" not in e and "notes" not in e

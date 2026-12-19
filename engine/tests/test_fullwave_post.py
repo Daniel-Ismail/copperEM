@@ -8,10 +8,19 @@ import json
 
 import numpy as np
 import pytest
-
 from emsolver.pdn.fullwave import FullwaveError
-from emsolver.pdn.fullwave.post import (RINGDOWN_DB, RUN_FILE, FwRun, check_run, f_lo, read_port, read_run,
-                                        ringdown_db, to_freq, z_full)
+from emsolver.pdn.fullwave.post import (
+    RINGDOWN_DB,
+    RUN_FILE,
+    FwRun,
+    check_run,
+    f_lo,
+    read_port,
+    read_run,
+    ringdown_db,
+    to_freq,
+    z_full,
+)
 
 
 def _gauss_pulse(t, t0, tau):
@@ -164,6 +173,16 @@ def test_check_run_refuses_diverged_records_and_flags_ringing_ones():
         check_run(_fw_run(good, -grow))
     with pytest.raises(FullwaveError, match="no signal"):
         check_run(_fw_run(np.zeros((2, n)), np.zeros((2, n))))
+
+
+def test_check_run_record_too_short_is_not_growth():
+    """A record no longer than its tail (RINGDOWN_TAIL, at least 2 samples) has nothing before the tail to compare
+    with: check_run refuses it as too short to check, not as growth of "inf dB"."""
+    one = np.array([[1.0, 0.5], [0.5, 0.25]])
+    for u in (one, one[:, :1]):
+        with pytest.raises(FullwaveError, match="too short") as e:
+            check_run(_fw_run(u, -u))
+        assert "inf" not in str(e.value) and "grow" not in str(e.value)
 
 
 def test_ringdown_db_and_the_run_flag():

@@ -378,6 +378,14 @@ def _plane_model(spec: RailSpec, r: PdnResult) -> str:
     return out
 
 
+def _judged(c: dict) -> str:
+    """" (|Z| judged over a – b)" where rule 3 of the comparison trimmed the band's ends (compare.py), else ""."""
+    j = c.get("judged")
+    if not j or (math.isclose(j[0], c["band"][0], rel_tol=1e-9) and math.isclose(j[1], c["band"][1], rel_tol=1e-9)):
+        return ""
+    return f" (|Z| judged over {eng(j[0], 'Hz')} – {eng(j[1], 'Hz')})"
+
+
 def _fullwave(r: PdnResult) -> str:
     """The full-wave section (spec §7.2, §7.3): the check, its mesh, runs and f_lo, the comparison with the 2D model
     and its verdict and causes, the full-wave validation state, and which engine set each part of the sign-off curve."""
@@ -395,6 +403,9 @@ def _fullwave(r: PdnResult) -> str:
     c = fw["comparison"]
     if c is None:
         rows.append(("Comparison", "not compared (see the notes)"))
+    elif c.get("compared") is False:
+        rows.append(("Comparison", f'<span class="pending">not compared</span>: {_e(c.get("reason") or "")}'))
+        c = None
     else:
         word = "agree" if c["passed"] else '<span class="bad">DISAGREE</span>'
         rows.append(("Comparison", (f'{word}: off the resonances |Z| differs by up to <span class="n">'
@@ -402,7 +413,7 @@ def _fullwave(r: PdnResult) -> str:
                                     f'({_e(c["worst"] or "Z_in")}'
                                     f'; limit {c["db_tol"]:g} dB), the resonance frequencies by the table below (limit '
                                     f'{c["peak_tol"] * 100:g} %), over {eng(c["band"][0], "Hz")} – '
-                                    f'{eng(c["band"][1], "Hz")}')))
+                                    f'{eng(c["band"][1], "Hz")}' + _judged(c))))
     ok, why = fw["validated"]
     rows.append(("Full-wave validation", ("confirmed: " if ok else f'<span class="pending">{PENDING}</span>: ')
                  + _e(why)))
@@ -421,7 +432,7 @@ def _fullwave(r: PdnResult) -> str:
         def hz(x):
             return eng(x, "Hz") if x is not None else "none"
 
-        prow = [[hz(a), hz(b), f"{x * 100:+.2f} %".replace("+-", "-") if x is not None else "no partner"]
+        prow = [[hz(a), hz(b), f"{x * 100:+.2f} %" if x is not None else "no partner"]
                 for a, b, x in c["peaks"]]
         out += "<h3>Resonances</h3>" + _table(["2D", "Full-wave", "Difference"], prow, (0, 1, 2))
     if c is not None and c["causes"]:

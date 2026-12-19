@@ -25,10 +25,11 @@ of PER_DECADE points per decade (local maxima refined on a finer one):
 
 - peaks: the load's Z_in (the sign-off response). A peak is a local maximum of |Z| (dB) with a prominence of at least
   PROMINENCE_DB; each 2D peak in the band is matched to the nearest full-wave peak within MATCH (and each full-wave
-  peak in the band to a 2D one): (f_2d, f_fw, f_fw / f_2d - 1), within PEAK_TOL (3 %) to pass. A peak with no partner
-  is a disagreement (NaN in the tuple: a resonance one model has and the other has not).
+  peak in the band to a 2D one): (f_2d, f_fw, f_fw / f_2d - 1), within PEAK_TOL (3 %) to pass. A pair is judged when
+  either of its peaks lies in the band (a full-wave peak inside it whose 2D partner lies just past its top too). A
+  peak with no partner is a disagreement (NaN in the tuple: a resonance one model has and the other has not).
 - |Z| off the peaks, every response (Z_in and the voltage at every other port per amp): |dB(fw) - dB(2d)| within
-  DB_TOL (2 dB). Two rules make "off the peaks" exact:
+  DB_TOL (2 dB). Three rules make "off the peaks" exact:
   1. the full-wave's frequency axis is aligned on the 2D one through the matched peaks (f_fw / f_2d interpolated
      linearly in log f between them, the end ratios held beyond): a peak shift is the first criterion's and is not
      counted again on the skirts of the peak, where it dominates |Z| (a Q = 30 resonance moved 2 %, inside PEAK_TOL,
@@ -36,21 +37,29 @@ of PER_DECADE points per decade (local maxima refined on a finer one):
   2. the off-peak mask: frequencies within MASK (5 %, in f) of a matched peak, of any prominent peak or dip (prominence
      PROMINENCE_DB) of either response, aligned, are left out. There the level is the resonance's own (its height and
      its depth are set by loss: the full-wave copper is lossless, PEC), not the board's.
-  3. the ends: the peaks are searched for, and the mask built, on [lo / (1 + MATCH), hi (1 + MATCH)], past the band,
-     so that a peak just outside it is found and masked. Where the models stop short of that (the full-wave's f_top,
-     or the 2D sweep's top in pdn/plane/run.py, at or near the band's top), a peak past the end cannot be located:
-     a peak with no partner within MATCH of that end is not judged (its partner may lie past it), and |Z| within
-     MATCH of that end is left out: a peak past the end may pair with one inside, and rule 1 would align the skirts
-     (a Q = 30 resonance moved 2.5 % reads 3 dB off 5 % from its peak unaligned). Build both models past the band's
-     top by MATCH to have it all judged.
+  3. the ends: the peaks and dips are searched for, and the mask built, on the data past the band's top where it
+     exists, up to hi (1 + MATCH) (every peak and dip found there masks the band too: a resonance 1 % past the top
+     whose skirt reaches into the band is masked like one inside it; unmasked, a Q 20 against Q 200 resonance read
+     2.2 dB there). The search starts at f_lo, never below (the full-wave is not trusted there, §6.5), so it always
+     stops short of lo / (1 + MATCH) at the low end; at the top it stops short where the models do (the full-wave's
+     f_top, or the 2D sweep's top in pdn/plane/run.py, at or near the band's top). At an end where it stops short a
+     peak past the end cannot be located: a peak with no partner within MATCH of that end is not judged (its
+     partner may lie past it), and |Z| within MATCH of that end is left out: a peak past the end may pair with one
+     inside, and rule 1 would align the skirts (a Q = 30 resonance moved 2.5 % reads 3 dB off 5 % from its peak
+     unaligned). So |Z| is judged on [f_lo (1 + MATCH), hi] (Comparison.judged), and on less where the top stops
+     short. Build both models past the band's top by MATCH to have the top judged.
   The worst |dB| outside the mask is max_db, at at_hz (the 2D axis).
+An empty band (f_lo at or above min(f_top, 3 f_max)) is not compared: Comparison.compared False, passed False and
+the reason, never an agreement.
 
 A disagreement names its likely causes in §6.6's order, only those that apply (BoardFacts: board_facts): edge
-fringing on a small plane (Palmer's parallel-plate capacitance: the fringing share of the smallest cavity, at least
-FRINGING_MIN), a signal layer inside the pair (Cavity.between_copper), plate-edge coupling (a rail plate that does not
-cover its reference plate, or the reverse, by more than EDGE_MIN of its area), mounting closed forms (the 2D ports' via,
-escape and pad inductances; the stacked straps' residual where there are any), conductor loss (the full-wave copper is
-PEC), mesh (both models').
+fringing on a small plane (Hammerstad's edge extension, hammerstad_dl, the one fringing model here and in validation
+case 6: the fringing share of the smallest cavity's plane capacitance, at least FRINGING_MIN, its plane the rectangle
+of its outer outline's area and perimeter; fringing lowers the full-wave's resonances, so it is not named when the
+only failures are full-wave resonances above their 2D partners), a signal layer inside the pair
+(Cavity.between_copper), plate-edge coupling (a rail plate that does not cover its reference plate, or the reverse, by
+more than EDGE_MIN of its area), mounting closed forms (the 2D ports' via, escape and pad inductances; the stacked
+straps' residual where there are any), conductor loss (the full-wave copper is PEC), mesh (both models').
 
 The sign-off curve (§7.3): with a current full check, from f_lo up (and up to the full-wave's top) the point-by-point
 maximum of the 2D and full-wave |Z_in| and of their bands (signoff_curve), the 2D curve elsewhere; signoff_source
@@ -66,6 +75,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 from scipy.signal import find_peaks
+from shapely.geometry import Polygon
 
 from ...model import Board
 from ..plane.cavities import _fill, find_cavities
@@ -126,8 +136,9 @@ class FwResult:
 @dataclass(frozen=True)
 class Comparison:
     """compare's verdict (module docstring): peaks (f_2d, f_fw, rel) of the load's Z_in, NaN where a peak has no
-    partner; max_db the worst |Z| difference off the peaks, at at_hz, in `worst` (which response); band [lo, hi];
-    causes in §6.6 order, [] when passed."""
+    partner; max_db the worst |Z| difference off the peaks, at at_hz, in `worst` (which response); band [lo, hi] and
+    judged, the part of it where |Z| was judged (rule 3); causes in §6.6 order, [] when passed. An empty band is not
+    compared: compared False, passed False, reason the why (never an agreement)."""
 
     peaks: list[tuple[float, float, float]]
     max_db: float
@@ -138,13 +149,16 @@ class Comparison:
     worst: str = ""
     peak_tol: float = PEAK_TOL
     db_tol: float = DB_TOL
+    compared: bool = True  # False: nothing to compare (an empty band; `reason` says why); passed is then False
+    reason: str = ""
+    judged: tuple[float, float] = (0.0, 0.0)  # where |Z| off the peaks was judged (rule 3 trims the band's ends)
 
 
 @dataclass(frozen=True)
 class BoardFacts:
     """What decides which §6.6 causes apply to a board (board_facts)."""
 
-    fringing: float = 0.0  # Palmer's fringing share of the smallest cavity's plane capacitance
+    fringing: float = 0.0  # Hammerstad's fringing share of the smallest cavity's plane capacitance
     plane_mm: tuple[float, float] = (0.0, 0.0)  # that cavity's plane as an equivalent rectangle, mm
     signal_inside: tuple[str, ...] = ()  # "In2.Cu between In1.Cu and In3.Cu"
     edge_coupling: tuple[str, ...] = ()  # "the VDD plate's edge inside the GND plate's on In2.Cu/In1.Cu"
@@ -266,8 +280,9 @@ def _refined(f: np.ndarray, d: np.ndarray, idx: np.ndarray, of: Callable[[np.nda
 
 def _match(p2: list[float], pw: list[float], lo: float, hi: float) -> list[tuple[float, float, float]]:
     """Peak pairs (f_2d, f_fw, rel): the closest pairs (in log f) within MATCH first, each peak in one pair at most
-    (so the pairs keep their order); a 2D peak in [lo, hi] with no partner gives (f_2d, NaN, NaN), a full-wave one
-    (NaN, f_fw, NaN). Pairs whose 2D peak (or, unpaired, whose peak) is outside [lo, hi] are left out."""
+    (so the pairs keep their order); a 2D peak with no partner gives (f_2d, NaN, NaN), a full-wave one (NaN, f_fw,
+    NaN). Only pairs with a peak in [lo, hi] (either: a full-wave peak inside the band whose 2D partner lies just
+    outside is judged too) and unpartnered peaks in [lo, hi] are kept."""
     cand = sorted((abs(math.log(b / a)), i, j) for i, a in enumerate(p2) for j, b in enumerate(pw)
                   if abs(b / a - 1) <= MATCH)
     pair: dict[int, int] = {}
@@ -277,9 +292,13 @@ def _match(p2: list[float], pw: list[float], lo: float, hi: float) -> list[tuple
         if any((i < k) != (j < m) for k, m in pair.items()):  # would cross a pair already made
             continue
         pair[i] = j
+
+    def inside(x: float) -> bool:
+        return lo <= x <= hi
+
     out = [(a, pw[pair[i]], pw[pair[i]] / a - 1) if i in pair else (a, math.nan, math.nan)
-           for i, a in enumerate(p2) if lo <= a <= hi]
-    out += [(math.nan, b, math.nan) for j, b in enumerate(pw) if j not in pair.values() and lo <= b <= hi]
+           for i, a in enumerate(p2) if inside(a) or (i in pair and inside(pw[pair[i]]))]
+    out += [(math.nan, b, math.nan) for j, b in enumerate(pw) if j not in pair.values() and inside(b)]
     return sorted(out, key=lambda t: t[0] if math.isfinite(t[0]) else t[1])
 
 
@@ -289,21 +308,25 @@ def compare(fw: FwResult, zb_2d_on: Callable[[np.ndarray], np.ndarray], r_t: flo
     (fw.names, that order); r_t the 2D side's terminations (the runs' for apples to apples); load: the sign-off
     port, index in fw.names (for a quick check, the excited one, else ValueError). peak_tol, db_tol: §6.6's; the
     validation cases set their own (validation/test_fullwave_rect.py: an analytic reference in place of the 2D
-    model)."""
+    model). An empty band (f_lo at or above min(f_top, 3 f_max)) is not compared (Comparison.compared False)."""
     if fw.mode == "quick" and fw.excite != load:
         raise ValueError(f"the quick check excited {fw.names[fw.excite]}, not the load {fw.names[load]}: its "
                          "responses are not the load's")
     lo, hi = float(fw.f_lo), float(min(fw.f_top, BAND_FMAX * f_max))
     band = (lo, hi)
     if not hi > lo:
-        return Comparison([], 0.0, lo, True, [], band, "", peak_tol, db_tol)
+        why = (f"nothing to compare: the band [f_lo, min(f_top, {BAND_FMAX:g} f_max)] is empty (f_lo "
+               f"{_hz(lo)}, f_top {_hz(fw.f_top)}, {BAND_FMAX:g} f_max {_hz(BAND_FMAX * f_max)})")
+        return Comparison([], 0.0, lo, False, [], band, "", peak_tol, db_tol, compared=False, reason=why,
+                          judged=(lo, lo))
     names = fw.names
     l_s = np.array([fw.strap_l.get(n, 0.0) for n in names])
     f_hi = fw.f_top if math.isfinite(fw.f_top) else hi * (1 + MATCH)
     if fw.evaluate is None:
         f_hi = min(f_hi, float(fw.f[-1]))
-    f_ext = (max(lo / (1 + MATCH), float(fw.f[0]) if fw.evaluate is None else 0.0), min(hi * (1 + MATCH), f_hi))
-    short_lo = f_ext[0] > lo / (1 + MATCH) * (1 + 1e-9)  # rule 3: the models stop short of the search below the band
+    # from f_lo (never below: §6.5), up to MATCH past the band's top where the models reach (rule 3)
+    f_ext = (max(lo, float(fw.f[0])) if fw.evaluate is None else lo, min(hi * (1 + MATCH), f_hi))
+    short_lo = f_ext[0] > lo / (1 + MATCH) * (1 + 1e-9)  # rule 3: the search stops short below the band (always)
     short_hi = f_ext[1] < hi * (1 + MATCH) * (1 - 1e-9)  # ... or above it
     n = max(math.ceil(PER_DECADE * math.log10(f_ext[1] / f_ext[0])), 2) + 1
     f = np.geomspace(*f_ext, n)
@@ -325,31 +348,35 @@ def compare(fw: FwResult, zb_2d_on: Callable[[np.ndarray], np.ndarray], r_t: flo
     peaks = [(a, b, r) for a, b, r in _match(p2, pw, lo, hi)  # rule 3: no partner, but it may lie past an end
              if math.isfinite(r) or not ((short_hi and (b if math.isnan(a) else a) * (1 + MATCH) > f_ext[1])
                                          or (short_lo and (b if math.isnan(a) else a) / (1 + MATCH) < f_ext[0]))]
-    pairs = sorted((a, b) for a, b, r in _match(p2, pw, 0.0, math.inf) if math.isfinite(r))
-    inb = (f >= lo * (1 - 1e-12)) & (f <= hi * (1 + 1e-12))
-    fb = f[inb]
+    every = _match(p2, pw, 0.0, math.inf)  # every peak found, past the band's ends too (rule 3)
+    pairs = sorted((a, b) for a, b, r in every if math.isfinite(r))
     if pairs:  # rule 1: the full-wave's axis aligned on the 2D one through the matched peaks
-        ratio = np.exp(np.interp(np.log(fb), np.log([a for a, _ in pairs]), np.log([b / a for a, b in pairs])))
-        fwb = fb * ratio
-        dwb = _db(resp_fw(np.clip(fwb, f[0], f[-1])))
+        ratio = np.exp(np.interp(np.log(f), np.log([a for a, _ in pairs]), np.log([b / a for a, b in pairs])))
+        fwa = f * ratio
+        dwa = _db(resp_fw(np.clip(fwa, f[0], f[-1])))
     else:
-        fwb, dwb = fb, dw[inb]
-    d2b = d2[inb]
+        fwa, dwa = f, dw
+    inb = (f >= lo * (1 - 1e-12)) & (f <= hi * (1 + 1e-12))
+    fb, fwb, d2b, dwb = f[inb], fwa[inb], d2[inb], dwa[inb]
     keep = np.ones(d2b.shape, dtype=bool)  # rule 2: the off-peak mask
-    keep &= ((fwb >= f[0] * (1 - 1e-12)) & (fwb <= f[-1] * (1 + 1e-12)))[:, None]  # aligned past the full-wave's top
+    keep &= ((fwb >= f[0] * (1 - 1e-12)) & (fwb <= f[-1] * (1 + 1e-12)))[:, None]  # aligned past the full-wave's ends
+    judged = [lo, hi]
     if short_hi:  # rule 3: a peak past the top end may pair with one below it, and align its skirts
-        keep &= (fb <= f_ext[1] / (1 + MATCH))[:, None]
+        judged[1] = min(hi, f_ext[1] / (1 + MATCH))
+        keep &= (fb <= judged[1])[:, None]
     if short_lo:
-        keep &= (fb >= f_ext[0] * (1 + MATCH))[:, None]
+        judged[0] = max(lo, f_ext[0] * (1 + MATCH))
+        keep &= (fb >= judged[0])[:, None]
     lf = np.log(fb)
-    for a, b, _ in peaks:
+    for a, b, _ in every:  # every peak found on the extended grid, in the band or just past its ends
         at = a if math.isfinite(a) else b
         keep &= (np.abs(lf - math.log(at)) > math.log1p(MASK))[:, None]
-    for c in range(d2b.shape[1]):
-        for d in (d2b[:, c], dwb[:, c]):
+    lfe = np.log(f)
+    for c in range(d2.shape[1]):
+        for d in (d2[:, c], dwa[:, c]):  # the extrema on the extended grid, so one just past an end is found
             for sign in (1.0, -1.0):
                 for i in _extrema(d, sign):
-                    keep[:, c] &= np.abs(lf - lf[i]) > math.log1p(MASK)
+                    keep[:, c] &= np.abs(lf - lfe[i]) > math.log1p(MASK)
     diff = np.where(keep, np.abs(dwb - d2b), -1.0)
     if diff.size and diff.max() >= 0:
         i, c = np.unravel_index(int(np.argmax(diff)), diff.shape)
@@ -358,8 +385,18 @@ def compare(fw: FwResult, zb_2d_on: Callable[[np.ndarray], np.ndarray], r_t: flo
     else:
         max_db, at_hz, worst = 0.0, lo, ""
     passed = max_db <= db_tol and all(math.isfinite(r) and abs(r) <= peak_tol for _, _, r in peaks)
-    causes = [] if passed else _causes(facts or BoardFacts(), fw.strap_l)
-    return Comparison(peaks, max_db, at_hz, passed, causes, band, worst, peak_tol, db_tol)
+    causes = [] if passed else _causes(facts or BoardFacts(), fw.strap_l, peaks, peak_tol, max_db > db_tol)
+    return Comparison(peaks, max_db, at_hz, passed, causes, band, worst, peak_tol, db_tol,
+                      judged=(float(judged[0]), float(judged[1])))
+
+
+def _hz(x: float) -> str:
+    if not math.isfinite(x):
+        return f"{x:g} Hz"
+    for scale, prefix in ((1e9, "G"), (1e6, "M"), (1e3, "k"), (1.0, "")):
+        if abs(x) >= scale:
+            return f"{x / scale:.3g} {prefix}Hz"
+    return f"{x:.3g} Hz"
 
 
 def _terminated(zb: np.ndarray, z_t: np.ndarray, load: int) -> np.ndarray:
@@ -373,12 +410,18 @@ def _terminated(zb: np.ndarray, z_t: np.ndarray, load: int) -> np.ndarray:
     return v
 
 
-def _causes(facts: BoardFacts, strap_l: dict[str, float]) -> list[str]:
-    """§6.6's likely causes of a disagreement, in its order, those that apply (module docstring)."""
+def _causes(facts: BoardFacts, strap_l: dict[str, float], peaks: Sequence[tuple[float, float, float]] = (),
+            peak_tol: float = PEAK_TOL, db_failed: bool = True) -> list[str]:
+    """§6.6's likely causes of a disagreement, in its order, those that apply (module docstring). Sign-aware: edge
+    fringing adds plate capacitance the 2D model has not and so moves the full-wave's resonances down; it is named
+    for an off-peak |Z| difference and for a failing resonance the full-wave has lower (or one model only), never
+    to explain only full-wave resonances above their 2D partners."""
+    failing = [r for _, _, r in peaks if not (math.isfinite(r) and abs(r) <= peak_tol)]
+    lowers = db_failed or any(not math.isfinite(r) or r < 0 for r in failing)
     out = []
-    if facts.fringing >= FRINGING_MIN:
+    if facts.fringing >= FRINGING_MIN and lowers:
         a, b = facts.plane_mm
-        out.append(f"edge fringing on a small plane (by Palmer's formula the fringing field adds "
+        out.append(f"edge fringing on a small plane (by Hammerstad's edge extension the fringing field adds "
                    f"{facts.fringing * 100:.1f} % to the plane capacitance of the {a:.3g} x {b:.3g} mm plane; the 2D "
                    f"model has none, so its resonances sit about {facts.fringing * 50:.1f} % higher)")
     if facts.signal_inside:
@@ -390,32 +433,42 @@ def _causes(facts: BoardFacts, strap_l: dict[str, float]) -> list[str]:
     out.append("mounting closed forms (the 2D ports' via, escape and pad inductances are closed forms, about +/-50 %"
                + (f"; the full-wave ports' stacked straps add a residual loop, here added to the 2D ports: {straps}"
                   if straps else "") + ")")
-    out.append("conductor loss (the full-wave copper is lossless, PEC: its peaks are higher and sharper)")
+    out.append("conductor loss (the full-wave copper is lossless, PEC: its peaks are higher and sharper, and without "
+               "the plates' internal inductance its resonances sit slightly higher)")
     out.append("mesh (the 2D plane mesh and the full-wave FDTD mesh: refine either and compare again)")
     return out
 
 
 # ---- board facts ----------------------------------------------------------------------------------------------
 
-def _palmer(a: float, b: float, d: float) -> float:
-    """Palmer (1937): C = eps a b / d (1 + d / (pi a) (1 + ln(2 pi a / d))) (1 + d / (pi b) (1 + ln(2 pi b / d))) for
-    a parallel-plate capacitor a x b, d apart; the fringing share C / (eps a b / d) - 1."""
-    def side(x: float) -> float:
-        return d / (math.pi * x) * (1 + math.log(2 * math.pi * x / d))
-    return (1 + side(a)) * (1 + side(b)) - 1
+def hammerstad_dl(w: float, h: float, eps_r: float) -> float:
+    """The edge extension (m) of a plate of width w (m) at height h (m) over its ground in eps_r: Hammerstad's
+    microstrip-patch formula (E. O. Hammerstad, "Equations for microstrip circuit design", Proc. 5th European
+    Microwave Conference, 1975, pp. 268-272; as given in C. A. Balanis, "Antenna Theory", 3rd ed., Wiley 2005, eqs.
+    14-1 and 14-2): dL = 0.412 h (e_reff + 0.3) (w / h + 0.264) / ((e_reff - 0.258) (w / h + 0.8)), e_reff =
+    (eps_r + 1) / 2 + (eps_r - 1) / 2 (1 + 12 h / w)^-1/2. The one fringing model of the full-wave comparison: case 6
+    (validation/test_fullwave_rect.py) compares on these effective dimensions (h = d, the plane-pair spacing: 0.0935
+    mm per edge on its 20 x 20 x 0.2 mm pair, where the full-wave's plane capacitance is 1.8 % above the plates'),
+    and board_facts names fringing by it."""
+    e = (eps_r + 1) / 2 + (eps_r - 1) / 2 / math.sqrt(1 + 12 * h / w)
+    return 0.412 * h * (e + 0.3) * (w / h + 0.264) / ((e - 0.258) * (w / h + 0.8))
 
 
 def board_facts(board: Board, net: str, ref_net: str) -> BoardFacts:
-    """BoardFacts of rail `net` over `ref_net`: Palmer's fringing share of the smallest cavity's plane capacitance
-    (its plane as the rectangle of the same area and perimeter, a square where none is), every copper layer between a
-    cavity's plates, and every plate that reaches EDGE_MIN of its area beyond the other plate of its cavity."""
+    """BoardFacts of rail `net` over `ref_net`: the fringing share of the smallest cavity's plane capacitance by
+    Hammerstad's edge extension (hammerstad_dl, h the cavity's d: each side a + 2 dL(b), b + 2 dL(a)), its plane as
+    the rectangle of the same area and perimeter as its outer outline (antipad and other holes are not plane edge; a
+    square where none fits), every copper layer between a cavity's plates, and every plate that reaches EDGE_MIN of
+    its area beyond the other plate of its cavity."""
     cavities = find_cavities(board, net, ref_net)[0]
     if not cavities:
         return BoardFacts()
     c = min(cavities, key=lambda x: x.area)
-    s, p = c.area, sum(g.length for g in c.poly.geoms)
+    outer = [Polygon(g.exterior) for g in c.poly.geoms]
+    s, p = sum(g.area for g in outer), sum(g.length for g in outer)
     disc = (p / 4) ** 2 - s
     a, b = (p / 4 + math.sqrt(disc), p / 4 - math.sqrt(disc)) if disc > 0 else (math.sqrt(s), math.sqrt(s))
+    share = ((a + 2 * hammerstad_dl(b, c.d, c.eps_r)) * (b + 2 * hammerstad_dl(a, c.d, c.eps_r))) / (a * b) - 1
     inside = tuple(f"{layer} between {x.upper} and {x.lower}" for x in cavities for layer in x.between_copper)
     rail, ref = _fill(board, net), _fill(board, ref_net)
     edges = []
@@ -426,7 +479,7 @@ def board_facts(board: Board, net: str, ref_net: str) -> BoardFacts:
         for mine, other, mn, on, ml in ((r, g, net, ref_net, x.rail_layer), (g, r, ref_net, net, x.ref_layer)):
             if other.difference(mine).area > EDGE_MIN * other.area:
                 edges.append(f"the {mn} plate's edge on {ml} inside the {on} plate")
-    return BoardFacts(_palmer(a, b, c.d), (a * 1e3, b * 1e3), inside, tuple(dict.fromkeys(edges)))
+    return BoardFacts(share, (a * 1e3, b * 1e3), inside, tuple(dict.fromkeys(edges)))
 
 
 # ---- the sign-off curve ---------------------------------------------------------------------------------------

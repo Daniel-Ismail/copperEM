@@ -27,11 +27,26 @@ cavity model of a patch): dL = 0.412 h (e_reff + 0.3) (W / h + 0.264) / ((e_reff
 comparison (the plates as drawn) is recorded beside it. Neither threshold is loosened.
 
 F_MAX sets the band's top, 3 F_MAX = 4.5 GHz: 10 % below F_TOP, where the mesh (lambda / 20 at F_TOP) and the
-pulse are at their limits and the (1, 1) mode just above F_TOP (5.1 GHz) has no partner in the full-wave band.
+pulse are at their limits and the (1, 1) mode just above F_TOP (5.1 GHz) has no partner in the full-wave band. F_TOP
+is below 4.5 GHz x (1 + compare.MATCH), so rule 3 of the comparison judges |Z| up to F_TOP / 1.15 = 4.35 GHz, and
+from F_LO x 1.15 = 345 MHz (the record's "judged").
 
-The verdict goes to engine/src/emsolver/pdn/fullwave/fw_cases.json (record_case), which fullwave_validated() reads: the
-record is written whether the case passes or not. The runs are cached by their key (FwCache): a rerun with the same
-model, mesh, settings and openEMS is served from the cache. A run from scratch takes about 25 min on 4 cores (README).
+The record: engine/src/emsolver/pdn/fullwave/fw_cases.json, which fullwave_validated() reads. Two modes:
+- reproduce and check (the default; the openems CI job): the case runs (or takes its runs from the cache, FwCache:
+  a rerun with the same model, mesh, settings and openEMS is served from it) and its entry must match the committed
+  record's within the drift tolerances (check_reproduced); nothing is written.
+- record (EMSOLVER_RECORD_FW_CASES=1, locally, in a source checkout): the runs are made afresh (the cache is not
+  read, so wall_s is the real run time and from_cache false; the runs are still put in the cache), and the entry is
+  written into the record (record_case), whether the case passes or not.
+Drift tolerances (openEMS steps in single precision, and CI builds its own openEMS with tools/openems/build.sh: another
+compiler or CPU may change the last bits of a run): resonance frequencies DRIFT_F_REL (0.1 %) relative, their
+differences DRIFT_REL_DIFF (0.1 % points), |Z| differences DRIFT_DB (0.05 dB), plane capacitances DRIFT_C_REL (0.1 %),
+the sign-off's full-wave share DRIFT_SHARE; every other number (mesh cells, steps, dt, f_lo, band, R_t, thresholds) to
+1e-6 relative or exactly, and every flag and text (passed, ports, causes, the reference) exactly. Not checked: wall_s,
+from_cache, and where the worst |Z| difference lies (at_hz, worst), which can jump between two near-equal maxima.
+These are well inside the thresholds' margins (2-3 %, 1-2 dB) and well below what a change to the model, mesh or
+post-processing moves (the mesh refinement of Task 19's fix moved the L's resonance by 2 % points).
+Recorded afresh, case 6 takes about 24 min on 4 cores and case 7 about 45 min per board (README).
 """
 
 from __future__ import annotations
@@ -48,9 +63,10 @@ from pathlib import Path
 import numpy as np
 import pytest
 from emsolver.constants import C0, EPS0, MU0
+from emsolver.pdn.cavity import CavityPlane, z_cavity
 from emsolver.pdn.fullwave import mesh as fm
 from emsolver.pdn.fullwave.cache import FwCache
-from emsolver.pdn.fullwave.compare import compare, fw_result
+from emsolver.pdn.fullwave.compare import compare, fw_result, hammerstad_dl
 from emsolver.pdn.fullwave.csx import debye_eps, debye_fit
 from emsolver.pdn.fullwave.geometry import MIN_SPACE_M, FwModel
 from emsolver.pdn.fullwave.locate import locate_openems
@@ -58,8 +74,6 @@ from emsolver.pdn.fullwave.runner import FwSettings, run_excitations
 from emsolver.pdn.plane.validated import fw_cases_path
 from segmentation import Material, RectModel
 from shapely.geometry import MultiPolygon, box
-
-pytestmark = pytest.mark.openems
 
 MM = 1e-3
 A = B = 20 * MM
@@ -78,9 +92,89 @@ DB_TOL = 1.0
 GRID = 400  # fw_result's stored grid over [F_LO, F_TOP] (compare evaluates the runs at its own frequencies)
 
 
+RECORD_ENV = "EMSOLVER_RECORD_FW_CASES"  # "1": record the cases (module docstring), else reproduce and check
+DRIFT_F_REL = 1e-3
+DRIFT_REL_DIFF = 1e-3
+DRIFT_DB = 0.05
+DRIFT_C_REL = 1e-3
+DRIFT_SHARE = 0.02
+DRIFT_OTHER_REL = 1e-6
+_NOT_CHECKED = frozenset({"wall_s", "from_cache", "at_hz", "worst"})
+
+
+def recording() -> bool:
+    """Whether this run records the cases (EMSOLVER_RECORD_FW_CASES=1) rather than reproducing and checking them."""
+    return os.environ.get(RECORD_ENV) == "1"
+
+
+class FreshCache(FwCache):
+    """The run cache for recording: never read (every run is made, so its wall time is real), still written."""
+
+    def get(self, key, k):
+        return None
+
+
+def run_cache() -> FwCache:
+    """FreshCache when recording, else the default run cache."""
+    return FreshCache() if recording() else FwCache()
+
+
+def _drift(path: str, got, want, tol: tuple[str, float]) -> list[str]:
+    """The differences between a fresh entry and the committed one, beyond the drift tolerances (module docstring)."""
+    kind, t = tol
+    if isinstance(want, dict) and isinstance(got, dict):
+        out = [f"{path}: keys {sorted(set(got) ^ set(want))} differ"] if set(got) != set(want) else []
+        for k in sorted(set(got) & set(want) - _NOT_CHECKED):
+            sub = {"peaks": ("peaks", 0.0), "max_db": ("abs", DRIFT_DB), "plane_c_pf": ("rel", DRIFT_C_REL),
+                   "signoff_fullwave_share": ("abs", DRIFT_SHARE)}.get(k, tol)
+            out += _drift(f"{path}.{k}", got[k], want[k], sub)
+        return out
+    if isinstance(want, list) and isinstance(got, list):
+        if len(got) != len(want):
+            return [f"{path}: {len(got)} entries, the record {len(want)}"]
+        if kind == "peaks" and all(isinstance(x, list) and len(x) == 3 for x in want):  # [f_2d, f_fw, rel] each
+            return [m for g, w in zip(got, want) for m in (*_drift(path, g[0], w[0], ("rel", DRIFT_F_REL)),
+                                                           *_drift(path, g[1], w[1], ("rel", DRIFT_F_REL)),
+                                                           *_drift(path, g[2], w[2], ("abs", DRIFT_REL_DIFF)))]
+        return [m for k, (g, w) in enumerate(zip(got, want)) for m in _drift(f"{path}[{k}]", g, w, tol)]
+    if isinstance(want, bool) or isinstance(got, bool) or not isinstance(want, (int, float)) \
+            or not isinstance(got, (int, float)):
+        return [] if got == want else [f"{path}: {got!r}, the record {want!r}"]
+    if kind == "abs":
+        ok = abs(got - want) <= t
+    else:
+        ok = math.isclose(got, want, rel_tol=t if kind == "rel" else DRIFT_OTHER_REL, abs_tol=0.0)
+    return [] if ok else [f"{path}: {got!r}, the record {want!r} ({kind} tolerance {t if kind != 'peaks' else ''})"]
+
+
+def check_reproduced(name: str, entry: dict) -> None:
+    """Assert that this run's entry of case `name` matches the committed record's within the drift tolerances
+    (module docstring): the record is reproduced by the code and the openEMS it runs."""
+    try:
+        doc = json.loads(Path(str(fw_cases_path())).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise AssertionError(f"no readable full-wave record ({e}): record the cases locally with {RECORD_ENV}=1")
+    want = doc.get("cases", {}).get(name)
+    assert want is not None, f"case {name} is not in the record: record it locally with {RECORD_ENV}=1"
+    got = json.loads(json.dumps(entry))
+    diffs = _drift(name, got, want, ("other", DRIFT_OTHER_REL))
+    assert not diffs, (f"case {name} does not reproduce the committed record (re-record locally with {RECORD_ENV}=1 "
+                       "if the change is meant):\n" + "\n".join(diffs))
+
+
+def settle(name: str, entry: dict, cached: bool) -> None:
+    """Record the case (recording(): a fresh run only) or check that it reproduces the committed record."""
+    if recording():
+        assert not cached and entry["from_cache"] is False
+        record_case(name, entry)
+    check_reproduced(name, entry)
+
+
 def record_case(name: str, entry: dict) -> None:
     """Write case `name` into the full-wave validation record (fw_cases_path(), package data), keeping the other
-    cases; atomic (a temp file, then os.replace)."""
+    cases; atomic (a temp file, then os.replace). Only when recording (EMSOLVER_RECORD_FW_CASES=1), from a source
+    checkout: fw_cases_path() is the package's own file, so in an installed (non-editable) package this would write
+    into site-packages; the openems CI job never records, it reproduces and checks (check_reproduced)."""
     path = Path(str(fw_cases_path()))
     try:
         doc = json.loads(path.read_text(encoding="utf-8"))
@@ -90,7 +184,8 @@ def record_case(name: str, entry: dict) -> None:
         doc = {"cases": {}}
     doc["cases"][name] = entry
     doc["about"] = ("validation cases 6 (validation/test_fullwave_rect.py) and 7 (validation/test_fullwave_vs_2d.py) "
-                    "as the openems job last ran them; read by emsolver.pdn.plane.validated.fullwave_validated")
+                    f"as last recorded ({RECORD_ENV}=1, fresh runs); the openems CI job reproduces and checks them; "
+                    "read by emsolver.pdn.plane.validated.fullwave_validated")
     fd, tmp = tempfile.mkstemp(prefix="fw_cases.", suffix=".tmp", dir=path.parent)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
@@ -105,7 +200,7 @@ def record_case(name: str, entry: dict) -> None:
 
 def verdict(cmps: list, **extra) -> dict:
     """The record of a case from its comparisons (one per excited load): every one must pass; peaks of all, the worst
-    |Z| difference of all."""
+    |Z| difference of all; band the nominal [f_lo, 3 f_max], judged where |Z| was judged (rule 3)."""
     worst = max(cmps, key=lambda c: c.max_db)
 
     def num(x):
@@ -114,13 +209,8 @@ def verdict(cmps: list, **extra) -> dict:
     return {"passed": all(c.passed for c in cmps), "peaks": [[num(a), num(b), num(r)] for c in cmps
                                                              for a, b, r in c.peaks],
             "max_db": float(worst.max_db), "at_hz": float(worst.at_hz), "worst": worst.worst,
-            "peak_tol": worst.peak_tol, "db_tol": worst.db_tol, "band": [float(x) for x in worst.band], **extra}
-
-
-def hammerstad_dl(w: float, h: float, eps_r: float) -> float:
-    """Hammerstad's (1975) edge extension of a patch of width w at height h over its ground (module docstring)."""
-    e = (eps_r + 1) / 2 + (eps_r - 1) / 2 / math.sqrt(1 + 12 * h / w)
-    return 0.412 * h * (e + 0.3) * (w / h + 0.264) / ((e - 0.258) * (w / h + 0.8))
+            "peak_tol": worst.peak_tol, "db_tol": worst.db_tol, "band": [float(x) for x in worst.band],
+            "judged": [max(float(c.judged[0]) for c in cmps), min(float(c.judged[1]) for c in cmps)], **extra}
 
 
 def case_model() -> tuple[FwModel, fm.FwMesh]:
@@ -158,13 +248,14 @@ def analytic(dl: float):
     return z
 
 
+@pytest.mark.openems
 def test_fullwave_rect_against_the_analytic_cavity(tmp_path):
     exe = locate_openems()
     if exe is None:
         pytest.skip("openEMS not found (EMSOLVER_OPENEMS or PATH; tools/openems/build.sh)")
     m, mesh = case_model()
     s = FwSettings(r_t=R_T, f_top=F_TOP, f_lo=F_LO)
-    cache = FwCache()
+    cache = run_cache()
     key = FwCache.key(m, mesh, s.r_t, s.f_top, f_lo=s.f_lo, debye=s.debye, end_db=s.end_db, version=exe.version)
     cached = all(cache.get(key, k) is not None for k in range(2))
     t0 = time.perf_counter()
@@ -185,7 +276,24 @@ def test_fullwave_rect_against_the_analytic_cavity(tmp_path):
         f"{dl * 1e3:.4f} mm per edge"), raw=verdict(raw), plane_c_pf={k: v * 1e12 for k, v in c_of.items()},
         cells=mesh.cells, runs=len(runs), f_lo=fw.f_lo, f_top=F_TOP, r_t=R_T, rung_down=fw.rung_down,
         steps=[r.steps for r in runs], dt=runs[0].dt, wall_s=wall, from_cache=cached)
-    record_case("6", entry)
     print(json.dumps(entry, indent=1))
+    settle("6", entry, cached)
     assert fw.rung_down and fw.f_lo <= F_LO * 1.001
     assert entry["passed"], entry
+
+
+def test_case6_reference_against_cavity_py():
+    """Case 6's reference is segmentation.py's RectModel (the two-port, the (0, 0) term, any eps(f)), not
+    cavity.z_cavity (one port's self-Z, constant eps_r, no (0, 0) term): the two agree. At constant eps_r, with
+    RectModel's (0, 0) term taken out, each port's self-Z on a 400-point grid over [F_LO, 3 F_MAX] (4.5 GHz): within
+    0.05 % up to 3 GHz and 0.6 % up to 4.5 GHz (measured 0.04 % and 0.39 %: the two truncate the modal sum
+    differently near the (1, 0) mode at 3.64 GHz and above)."""
+    f = np.geomspace(F_LO, 3 * F_MAX, 400)
+    mat = Material(D, EPS_R, TAN_D, full_zs=True)
+    for x, y in PORTS:
+        z_cav = z_cavity(CavityPlane(A, B, D, EPS_R, TAN_D, (x, y), PORT_W), f, full_zs=True)
+        model = RectModel(A, B, [[x - PORT_W / 2, x + PORT_W / 2, y - PORT_W / 2, y + PORT_W / 2]], mat, f_top=F_TOP)
+        z_rect = model.z(f)[:, 0, 0] - mat.mode00(f, A * B)
+        rel = np.abs(z_cav - z_rect) / np.abs(z_rect)
+        assert rel[f <= 3e9].max() <= 5e-4, (x, y, rel[f <= 3e9].max())
+        assert rel.max() <= 6e-3, (x, y, rel.max())

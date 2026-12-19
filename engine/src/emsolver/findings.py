@@ -68,7 +68,7 @@ _PREFIXES = [(1e9, "G"), (1e6, "M"), (1e3, "k"), (1.0, ""), (1e-3, "m"), (1e-6, 
 class Finding:
     id: str  # "IR-001", "PDN-001", ...: rule prefix + running number per result
     severity: str  # "fail" | "warn" | "info"
-    rule: str  # "DC-DROP" | "DC-BAND" | "GND-RISE" | "GND-RISE-COMBINED" | "VIA-CURRENT" | "PDN-TARGET" | "PDN-FMAX" | "PDN-CAVITY" | "MODEL-UNCONFIRMED" | "DECAP-LOOP-HIGH" | "DECAP-FAR" | "PLANE-NOT-ADJACENT" | "ZONE-FILL"
+    rule: str  # "DC-DROP" | "DC-BAND" | "GND-RISE" | "GND-RISE-COMBINED" | "VIA-CURRENT" | "PDN-TARGET" | "PDN-FMAX" | "PDN-CAVITY" | "MODEL-UNCONFIRMED" | "DECAP-LOOP-HIGH" | "DECAP-FAR" | "PLANE-NOT-ADJACENT" | "ZONE-FILL" | "PDN-FULLWAVE"
     title: str
     why: str
     fix: str
@@ -1183,30 +1183,40 @@ def pdn_findings(spec: RailSpec, r: PdnResult) -> list[Finding]:
 
 def _fullwave_finding(spec: RailSpec, r: PdnResult) -> list[tuple[str, Finding]]:
     """PDN-FULLWAVE (spec §6.6, §7.3): a current full-wave check that disagrees with the 2D plane model, a WARN with the
-    frequency, the size of the difference and the likely causes in §6.6's order (compare.py). A full check signs off
-    with the worse of the two; a quick check does not, and the fix says to run the full check. A stale check never
-    gives one."""
+    frequency and the size of the actual disagreement and the likely causes in §6.6's order (compare.py). Its
+    headline (title, value, limit, f_hz) is the rule that failed: the worst resonance (its 2D frequency, its % shift
+    against the resonance limit; a resonance one model has not leads), or |Z| off the resonances (dB, at its
+    frequency); when both fail, the larger violation relative to its limit, the text stating both. A full check signs
+    off with the worse of the two; a quick check does not, and the fix says to run the full check. A stale check, or
+    one not compared (an empty band: a CAUTION on the run), never gives one."""
     fw = r.fullwave
     c = None if fw is None or fw.get("stale") else fw.get("comparison")
-    if not c or c.get("passed"):
+    if not c or c.get("passed") or c.get("compared") is False:
         return []
     f, db = float(c["at_hz"]), float(c["max_db"])
+    db_failed = db > c["db_tol"]
     moved = [(a, b, x) for a, b, x in c.get("peaks", []) if x is None or abs(x) > c["peak_tol"]]
-    peaks = ""
-    if moved:
-        def one(a, b, x):
-            if a is None:
-                return f"a full-wave resonance at {eng(b, 'Hz')} the 2D model has not"
-            if b is None:
-                return f"a 2D resonance at {eng(a, 'Hz')} the full-wave has not"
-            return f"the resonance at {eng(a, 'Hz')} (2D) is at {eng(b, 'Hz')} full-wave, {x * 100:+.1f} %"
-        peaks = (f"; resonance frequencies differ by more than {c['peak_tol'] * 100:g} %: "
-                 + "; ".join(one(*m) for m in moved))
+
+    def one(a, b, x):
+        if a is None:
+            return f"a full-wave resonance at {eng(b, 'Hz')} the 2D model has not"
+        if b is None:
+            return f"a 2D resonance at {eng(a, 'Hz')} the full-wave has not"
+        return f"the resonance at {eng(a, 'Hz')} (2D) is at {eng(b, 'Hz')} full-wave, {x * 100:+.1f} %"
+
+    worst = max(moved, key=lambda m: math.inf if m[2] is None else abs(m[2])) if moved else None
+    peak_ratio = (math.inf if worst[2] is None else abs(worst[2]) / c["peak_tol"]) if worst else 0.0
+    db_ratio = db / c["db_tol"] if db_failed else 0.0
+    dbs = (f"off the resonances |Z| differs by {db:.1f} dB at {eng(f, 'Hz')} ({c['worst'] or 'Z_in'}; limit "
+           f"{c['db_tol']:g} dB" + (")" if db_failed else ", within it)"))
+    peaks = (f"resonance frequencies differ by more than {c['peak_tol'] * 100:g} %: " + "; ".join(one(*m) for m in moved)
+             if moved else f"the resonance frequencies agree within {c['peak_tol'] * 100:g} %")
     full = fw["mode"] == "full"
+    lead_peak = worst is not None and peak_ratio >= db_ratio
+    what = f"{peaks}; {dbs}" if lead_peak else f"{dbs}; {peaks}"
     why = (f"The full-wave {'full' if full else 'quick'} check (openEMS, from f_lo {eng(fw['f_lo'], 'Hz')}) "
-           f"disagrees with the 2D plane model: off the resonances |Z| differs by {db:.1f} dB at {eng(f, 'Hz')} "
-           f"({c['worst'] or 'Z_in'}; limit {c['db_tol']:g} dB){peaks}. Likely causes, most likely first: "
-           + "; ".join(c["causes"]) + ".")
+           f"disagrees with the 2D plane model: {what}. Likely causes, most likely first: " + "; ".join(c["causes"])
+           + ".")
     if full:
         why += " The sign-off curve is the worse of the two from f_lo up."
         fix = ("Check the causes named, most likely first; the verdict already uses the worse of the two curves, so a "
@@ -1214,5 +1224,17 @@ def _fullwave_finding(spec: RailSpec, r: PdnResult) -> list[tuple[str, Finding]]
     else:
         fix = ("Run the full check (every port excited): with it the sign-off curve is the worse of the two models "
                "from f_lo up; until then the 2D curve alone signs off. Then check the causes named.")
+    if lead_peak:
+        a, b, x = worst
+        at = a if a is not None else b
+        if x is None:
+            title = (f"Full-wave and 2D disagree: a resonance at {eng(at, 'Hz')} "
+                     + ("only the full-wave has" if a is None else "only the 2D model has"))
+            value = "no partner"
+        else:
+            title = f"Full-wave and 2D disagree on the resonance at {eng(at, 'Hz')}"
+            value = f"{x * 100:+.1f} %"
+        return [_make("PDN-FULLWAVE", "warn", title, why, fix, value, f"{c['peak_tol'] * 100:g} %", net=spec.net,
+                      f_hz=at)]
     return [_make("PDN-FULLWAVE", "warn", f"Full-wave and 2D disagree at {eng(f, 'Hz')}", why, fix, f"{db:.1f} dB",
                   f"{c['db_tol']:g} dB", net=spec.net, f_hz=f)]

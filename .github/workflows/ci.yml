@@ -1,17 +1,23 @@
 name: ci
 
 # Pushes to main and every pull request. A push to a PR branch is covered by its pull_request run, so it does not
-# run twice (Windows minutes count double on private repositories).
+# run twice (Windows minutes count double on private repositories). The weekly schedule and a manual run
+# (workflow_dispatch) run only the openems job: every other job has `if: github.event_name == 'push' ||
+# github.event_name == 'pull_request'`, so its triggers are as before.
 on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    - cron: "17 3 * * 1"  # Mondays 03:17 UTC: the openems job
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
   test:
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
     strategy:
       fail-fast: false
       matrix:
@@ -32,6 +38,7 @@ jobs:
         shell: bash
 
   perf:
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -42,12 +49,48 @@ jobs:
       - name: 4-layer 100 x 100 mm DC solve under 10 s
         run: python -m pytest -m perf -v -s
 
+  # Which events run the openems job: a push to main, the weekly schedule, a manual run, and a pull request that
+  # changes the full-wave package (engine/src/emsolver/pdn/fullwave/**, fw_cases.json among it) or its validation
+  # cases (validation/test_fullwave_*). A pull request that changes neither skips it.
+  openems-scope:
+    runs-on: ubuntu-latest
+    outputs:
+      run: ${{ steps.scope.outputs.run }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+      - name: Full-wave files changed (pull requests only)
+        id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          if [ "$EVENT" != "pull_request" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          elif git diff --name-only "$BASE...$HEAD" | grep -qE '^(engine/src/emsolver/pdn/fullwave/|validation/test_fullwave_)'; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+
   # The optional openEMS full-wave tests (-m openems) against a Linux build of the pinned release. The build (about an
   # hour of compiling on a fresh runner) is cached by the hash of tools/openems/build.sh, which carries the pin; only
-  # the openems-marked tests run here, the default job runs everything else.
+  # the openems-marked tests run here, the default job runs everything else. Validation cases 6 and 7 are REPRODUCED
+  # and CHECKED here, never written: each fresh case must match the committed
+  # engine/src/emsolver/pdn/fullwave/fw_cases.json within the drift tolerances of validation/test_fullwave_rect.py
+  # (check_reproduced); the record is written only locally, with EMSOLVER_RECORD_FW_CASES=1. The full-wave runs are
+  # cached between jobs (FwCache under cache_dir(): $XDG_CACHE_HOME, unset here, else ~/.cache), keyed on the
+  # full-wave package and the validation cases; an older cache is restored when they change, and only the runs whose
+  # own FwCache key (model, mesh, settings, openEMS version) is unchanged are reused. From scratch, cases 6 and 7 take
+  # over an hour on a hosted runner.
   openems:
+    needs: openems-scope
+    if: needs.openems-scope.outputs.run == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
@@ -65,15 +108,32 @@ jobs:
         if: steps.openems-cache.outputs.cache-hit != 'true'
         run: tools/openems/build.sh
       - run: python -m pip install -e "engine[dev]"
-      - name: openEMS tests
-        run: python -m pytest -m openems -v
+      - name: Restore the full-wave run cache
+        uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        id: fullwave-runs
+        with:
+          path: ~/.cache/copperem/fullwave
+          key: fullwave-runs-${{ runner.os }}-${{ hashFiles('engine/src/emsolver/pdn/fullwave/**', 'validation/test_fullwave_*') }}
+          restore-keys: fullwave-runs-${{ runner.os }}-
+      - name: openEMS tests (cases 6 and 7 reproduced and checked against the committed record)
+        run: python -m pytest -m openems -v --durations=0
         env:
           EMSOLVER_OPENEMS: tools/openems/dist/bin/openEMS
+      # saved even when a case fails, so hours of runs are not lost with it
+      - name: Save the full-wave run cache
+        if: always() && steps.fullwave-runs.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: ~/.cache/copperem/fullwave
+          key: ${{ steps.fullwave-runs.outputs.cache-primary-key }}
+      - name: The record is checked, never written
+        run: git diff --exit-code -- engine/src/emsolver/pdn/fullwave/fw_cases.json
 
   # Real KiCad 10.0.9 (the pinned Docker image) on a private Xvfb, driven by tools/kicad-rig: the link against KiCad
   # (engine/tests/test_link_kicad.py) and KiCad's toolbar button running the add-on's launcher
   # (engine/tests/test_plugin_contract.py). The browser spec app/e2e/kicad.spec.ts is not run here.
   kicad:
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -124,6 +184,7 @@ jobs:
   # The desktop app: engine tests, UI tests, licence gate, the frozen engine and the installers.
   app:
     name: app (${{ matrix.os }})
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
     strategy:
       fail-fast: false
       matrix:
