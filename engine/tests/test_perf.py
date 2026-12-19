@@ -192,9 +192,7 @@ def test_demo_2d_under_5s():
 
 
 @pytest.mark.perf
-@pytest.mark.xfail(strict=False, reason="measured 0.58 s with 1 BLAS thread: the guard's direct solves at the moved "
-                   "peaks (9 of the demo's 12078-unknown mesh) take 0.37 s of it (task-12-report)")
-def test_demo_element_only_rerun_under_half_second():
+def test_demo_element_only_rerun_under_half_second():  # R12.7: the kept Z_board, Z_board only at the moved peaks
     assert _plane_timing("demo")["rerun_s"] < 0.5
 
 

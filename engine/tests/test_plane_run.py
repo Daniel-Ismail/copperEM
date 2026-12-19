@@ -169,6 +169,28 @@ def test_element_only_rerun_uses_cache(monkeypatch):  # a changed decap C: nothi
     assert not np.allclose(np.interp(first.f, r.f, r.z), first.z, rtol=1e-3)  # the elements did change
 
 
+def test_element_only_rerun_reuses_z_board(fresh):  # R12.7: only frequencies not seen before are evaluated
+    first = _run()
+    seen = []
+    real = pr._Field.z_vias
+
+    def spy(self, f, eps):
+        seen.extend(float(x) for x in f)
+        return real(self, f, eps)
+
+    fresh.setattr(pr._Field, "z_vias", spy)
+    changed = [dataclasses.replace(DECAPS[0], c=DECAPS[0].c * 2)]
+    warm = _run(decaps=changed)
+    assert seen and not set(seen) & set(first.f.tolist())  # the moved peaks' points only
+    assert len(seen) < len(warm.f)
+    pr.clear_cache()
+    cold = _run(decaps=changed)  # the same elements on an empty cache: the same result
+    for name in ("f", "z", "z_lo", "z_hi", "z_complex", "legacy_z"):
+        assert np.array_equal(getattr(warm, name), getattr(cold, name)), name
+    assert warm.markers == cold.markers and warm.effectiveness == cold.effectiveness
+    assert dataclasses.replace(warm.quality, solve_s=0) == dataclasses.replace(cold.quality, solve_s=0)
+
+
 # ---- fallbacks to the legacy model ---------------------------------------------------------------------------------
 
 def test_no_cavity_falls_back_to_lumped(fresh):

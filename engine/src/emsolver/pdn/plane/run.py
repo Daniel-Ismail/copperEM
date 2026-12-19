@@ -47,11 +47,14 @@ The run.
    legacy_z: the legacy model's |Z| on the same frequencies (the A/B curve).
 
 Cache. A module-level LRU of CACHE_SIZE entries holds everything that does not depend on the elements: cavities,
-ports, stitches, branches, the meshes with their near-field corrections, modal models and the guard's direct solves,
-the legacy model's rectangle, the mount records. Key: a digest of the board's content (board sha256, stackup, pads,
-tracks, arcs, vias, zones, footprints: a board changed in memory gets its own entry), net, ref_net, the ports' roles
-(ports._roles: decaps' refs, loads, VRM) and f_top. An element-only change (C, ESR, ESL, derate, n, VRM, the
-corners) reuses it: no mesh and no modal model is built again. z_board_key is the entry's key.
+ports, stitches, branches, the meshes with their near-field corrections, modal models, the guard's direct solves and
+every Z_board value evaluated (per mesh, εr scale and frequency, up to ZB_MEMO_BYTES per mesh; dropped when the mesh's
+model changes), the legacy model's rectangle, the mount records. Key: a digest of the board's content (board sha256,
+stackup, pads, tracks, arcs, vias, zones, footprints: a board changed in memory gets its own entry), net, ref_net, the
+ports' roles (ports._roles: decaps' refs, loads, VRM) and f_top. An element-only change (C, ESR, ESL, derate, n, VRM,
+the corners) reuses it (R12.7): no mesh and no modal model is built again, and Z_board is evaluated only at
+frequencies not seen before (the moved peaks), the elements attached to the kept values. z_board_key is the entry's
+key.
 
 Mounting. With the plane model the mounting is each port's branch network, always computed from geometry (spec §4.3;
 the switch computed_mount_l is the legacy model's: with it off the run says so in an INFO note). Each decap part's
@@ -131,6 +134,7 @@ M3_F_MIN = 1e6  # Hz: M3 is the first plane resonance above this
 PROXIMITY_MIN = 4.0  # R11.4: same-cavity via pairs closer than this x sqrt(r_p r_q) are outside the validated range
 NAMES_MAX = 5  # a note lists at most this many vias or pairs
 CACHE_SIZE = 4
+ZB_MEMO_BYTES = 128 * 2**20  # per mesh: Z_board values kept for element-only re-runs (R12.7); past it, not kept
 
 
 @dataclass
@@ -158,6 +162,18 @@ class _Field:
     tol: float = MODAL_TOL
     model_notes: list[Note] = field(default_factory=list)  # build_modal's notes on this mesh
     direct_z: dict[tuple[float, float], np.ndarray] = field(default_factory=dict)  # (f, eps) -> direct solve
+    zb_memo: dict[tuple[float, float], np.ndarray] = field(default_factory=dict)  # (eps, f) -> Z_board, kept ports
+
+    def use(self, model: ModalModel | None) -> None:
+        """Sweep with `model` (None: direct solves) from now on: the Z_board values of the one before are dropped."""
+        self.model = model
+        self.zb_memo.clear()
+
+    def remember(self, eps: float, f: np.ndarray, zb: np.ndarray) -> None:
+        """Keep Z_board (F, P, P) at f and eps for later runs (R12.7), within ZB_MEMO_BYTES."""
+        room = (ZB_MEMO_BYTES - len(self.zb_memo) * zb[0].nbytes) // max(1, zb[0].nbytes) if len(zb) else 0
+        for x, z in zip(f[:max(0, room)], zb):
+            self.zb_memo[(float(eps), float(x))] = z
 
     @property
     def unknowns(self) -> int:
@@ -436,7 +452,8 @@ def _non_passive_branches(fld: _Field, ports: list[Port], branches: list[Branche
 def _model(fld: _Field, f_top: float, tol: float) -> None:
     """build_modal on the mesh (its ΔL) into fld.model, None (direct solves) where it is not passive; its notes."""
     model = build_modal(fld.sys, f_top, tol, dl=fld.dl)
-    fld.tol, fld.model, fld.model_notes = tol, (model if model.ok else None), list(model.notes)
+    fld.use(model if model.ok else None)
+    fld.tol, fld.model_notes = tol, list(model.notes)
 
 
 def _proximity_notes(sys: PlaneSystem) -> list[Note]:
@@ -478,9 +495,11 @@ def _kept(fld: _Field, plane: _Plane) -> tuple[list[int], list[Note]]:
 
 
 class _Curve:
-    """z_of for pdn.run's sweep helpers on one mesh: Z_board per εr scale (cached for the last frequency array, so
-    the corners of one call share it), the elements per ESL and derate corner, Z_in at the load. Nominal calls record
-    the Z_board self term at the load (M3) and Z_in at the other loads per frequency."""
+    """z_of for pdn.run's sweep helpers on one mesh: Z_board per εr scale, the elements per ESL and derate corner,
+    Z_in at the load. Z_board is the mesh's (_Field.zb_memo) where it was evaluated before, by this run or an earlier
+    one on other elements (they never change it, R12.7), else evaluated and kept; the last frequency array's is also
+    held for the corners of one call. Nominal calls record the Z_board self term at the load (M3) and Z_in at the
+    other loads per frequency."""
 
     def __init__(self, fld: _Field, plane: _Plane, decaps: list[Decap], vrm: Vrm, load_ref: str):
         self.fld, self.plane, self.decaps, self.vrm = fld, plane, decaps, vrm
@@ -495,7 +514,25 @@ class _Curve:
         self.other_z: dict[float, np.ndarray] = {}
 
     def zb(self, f: np.ndarray, eps: float) -> np.ndarray:
-        zb, kept, _ = z_board(self.fld.z_vias(f, eps), f, self.plane.ports, self.plane.branches, self.cols)
+        """Z_board (F, P, P) at the kept ports at f and eps (class docstring)."""
+        f = np.asarray(f, dtype=np.float64)
+        memo = self.fld.zb_memo
+        got = [memo.get((float(eps), float(x))) for x in f]
+        miss = np.array([i for i, z in enumerate(got) if z is None], dtype=np.int64)
+        if not len(miss):
+            return np.array(got).reshape(len(f), len(self.kept), len(self.kept))
+        fresh = self._board(self.fld.z_vias(f[miss], eps), f[miss])
+        self.fld.remember(eps, f[miss], fresh)
+        if len(miss) == len(f):
+            return fresh
+        out = np.empty((len(f), len(self.kept), len(self.kept)), dtype=np.complex128)
+        out[miss] = fresh
+        hit = np.setdiff1d(np.arange(len(f)), miss)
+        out[hit] = np.array([got[i] for i in hit])
+        return out
+
+    def _board(self, z_vias: np.ndarray, f: np.ndarray) -> np.ndarray:
+        zb, kept, _ = z_board(z_vias, f, self.plane.ports, self.plane.branches, self.cols)
         assert kept == self.kept
         return zb
 
@@ -514,13 +551,12 @@ class _Curve:
                 self.other_z[float(x)] = others[:, i]
         return z
 
-    def checked(self, z_vias: np.ndarray, f: float, eps: float) -> np.ndarray:
-        """What the guard compares at one frequency: Z_in at the load with the nominal elements, and Z_board's self
-        term there less its plane capacitance 1 / (j w eps C) (spec §5.4)."""
+    def checked(self, zb: np.ndarray, f: float, eps: float) -> np.ndarray:
+        """What the guard compares at one frequency, from Z_board (P, P) there: Z_in at the load with the nominal
+        elements, and Z_board's self term there less its plane capacitance 1 / (j w eps C) (spec §5.4)."""
         fa = np.array([f])
-        zb, _, _ = z_board(z_vias[None], fa, self.plane.ports, self.plane.branches, self.cols)
-        zin = z_in(zb, z_elements(fa, self.ports, self.decaps, self.vrm), self.load)[0]
-        return np.array([zin, zb[0, self.load, self.load] - 1 / (2j * math.pi * f * eps * self._c_plane())])
+        zin = z_in(zb[None], z_elements(fa, self.ports, self.decaps, self.vrm), self.load)[0]
+        return np.array([zin, zb[self.load, self.load] - 1 / (2j * math.pi * f * eps * self._c_plane())])
 
     def _c_plane(self) -> float:
         """The lossless plane capacitance of the load's constant-mode set (its first column's)."""
@@ -552,8 +588,9 @@ def _guard(curve: _Curve, f_check: np.ndarray) -> float:
         return 0.0
     worst = 0.0
     for eps in GUARD_EPS:
-        for x, zm in zip(f_check, fld.model.z_vias(f_check, eps)):
-            a, b = curve.checked(zm, float(x), eps), curve.checked(fld.direct(float(x), eps), float(x), eps)
+        for x, zm in zip(f_check, curve.zb(f_check, eps)):
+            zd = curve._board(fld.direct(float(x), eps)[None], np.array([x]))[0]
+            a, b = curve.checked(zm, float(x), eps), curve.checked(zd, float(x), eps)
             worst = max(worst, float(np.max(np.abs(a - b) / np.abs(b))))
     return worst
 
@@ -576,7 +613,7 @@ def _signoff(fld: _Field, plane: _Plane, decaps, vrm, load_ref: str, grid: np.nd
         return curve, f, zc, corners, err, []
     note = Note(f"plane model: the modal sweep misses its direct-solve check ({err * 100:.2g} % against "
                 f"{GUARD_TOL * 100:g} %): swept with direct solves", CAUTION)
-    fld.model = None  # still over: direct solves at every frequency
+    fld.use(None)  # still over: direct solves at every frequency
     curve = _Curve(fld, plane, decaps, vrm, load_ref)
     f, zc, corners = _sweep_curve(curve, grid, report)
     return curve, f, zc, corners, 0.0, [note]
@@ -636,7 +673,7 @@ def _run(board, spec, given: list[Decap], vrm, z_target, f_max, grid, plane: _Pl
     curve, f, zc, corners, err, remedy = _signoff(sign, plane, decaps, vrm, spec.port_ref, grid, f_max, report)
     if coarse is not None and coarse.model is not None and (sign.model is None or coarse.tol > sign.tol):
         if sign.model is None:  # the coarser mesh follows the sign-off mesh's remedy (module docstring, step 6)
-            coarse.model = None
+            coarse.use(None)
         else:
             _model(coarse, f_top, sign.tol)
     pair = _pair(coarse, sign, plane, decaps, vrm, spec.port_ref, f, np.abs(zc), f_max, report)
