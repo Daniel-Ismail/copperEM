@@ -14,6 +14,7 @@ import { compactTags, pdnTags, pdnUnconfirmed } from '../nets/status'
 import { useApp, useAppStore } from '../store/context'
 import { withDecapOverride } from '../nets/decap'
 import type { PlaneMap } from '../store/store'
+import { DecapEffectiveness } from './pdn/DecapTable'
 import { RunQuality } from './pdn/RunQuality'
 
 const PLANE_H = 128
@@ -208,8 +209,8 @@ function DecapTable({ r }: { r: PdnResult }) {
 const Swatch = ({ c }: { c: string }) => <span style={{ display: 'inline-block', width: 3, height: 12, background: c, marginRight: 8, verticalAlign: -2 }} />
 
 function TableStrip({ r, tags }: { r: PdnResult; tags: string[] }) {
-  const [tab, setTab] = useState<'markers' | 'banks'>('markers')
-  const tabs = [['markers', 'Markers'], ['banks', 'Decap banks']] as const
+  const [tab, setTab] = useState<'markers' | 'banks' | 'effectiveness'>('markers')
+  const tabs = [['markers', 'Markers'], ['banks', 'Decap banks'], ['effectiveness', 'Decap effectiveness']] as const
   return (
     <div style={{ flex: '0 0 210px', height: 210, minHeight: 0, display: 'flex', flexDirection: 'column', borderTop: '1px solid var(--line)', background: 'var(--panel)' }}>
       <div role="tablist" style={{ display: 'flex', flex: '0 0 28px', borderBottom: '1px solid var(--line)' }}>
@@ -218,7 +219,10 @@ function TableStrip({ r, tags }: { r: PdnResult; tags: string[] }) {
             style={{ height: 28, ...(tab === id ? { background: '#16181C', color: 'var(--text)' } : {}) }}>{label}</button>
         ))}
       </div>
-      <div style={{ flex: '1 1 auto', minHeight: 0, overflow: 'auto' }}>{tab === 'markers' ? <MarkersTable r={r} tags={tags} /> : <DecapTable r={r} />}</div>
+      {/* the effectiveness tab keeps its caption fixed and scrolls its own table */}
+      <div style={{ flex: '1 1 auto', minHeight: 0, overflow: tab === 'effectiveness' ? 'hidden' : 'auto' }}>
+        {tab === 'markers' ? <MarkersTable r={r} tags={tags} /> : tab === 'banks' ? <DecapTable r={r} /> : <DecapEffectiveness r={r} />}
+      </div>
     </div>
   )
 }
@@ -324,7 +328,7 @@ function PlaneMapCard({ r, tags }: { r: PdnResult; tags: string[] }) {
   const [cavity, setCavity] = useState<string | null>(null)
   const m = maps.find((x) => x.cavity === cavity) ?? maps[0]
   useEffect(() => { if (m && canvas.current) paintPlane(canvas.current, m, COLORMAPS.turbo) }, [m])
-  // the colour scale spans the cells only: |Z| at the pads (through the via and pad branches) is larger than any cell
+  // the colour scale spans the cells only: Z at the pads adds the via and pad branches, so it can exceed every cell and is not on the scale
   const range = useMemo(() => (m ? scaleValues(m.z, 'linear') : undefined), [m])
   const kinds = useMemo(() => new Map((r.ports ?? []).map((p) => [p.name, p.kind])), [r.ports])
   const placeholder = error ?? (cursorF === undefined ? 'Hover the plot to map the plane at that frequency.' : 'Computing the plane map…')

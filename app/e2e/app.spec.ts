@@ -262,6 +262,52 @@ test.describe('Task 22: PDN tab on the plane model at 1600 x 1000 (device scale 
     } finally { await rm(dir, { recursive: true, force: true }) }
     expect(errors).toEqual([])
   })
+
+  test('PDN decap effectiveness table: a row per decap port, the share follows the cursor, a row click selects the part', async ({ page }) => {
+    const errors: string[] = []
+    page.on('pageerror', (e) => errors.push(String(e)))
+    page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()) })
+    await openApp(page)
+    await runAll(page)
+    await page.getByRole('tab', { name: /PDN impedance/ }).click()
+    await page.getByRole('tab', { name: 'Decap effectiveness' }).click()
+    const table = page.getByRole('table', { name: 'Decap effectiveness' })
+    await expect(table).toBeVisible()
+    await expect(table.getByRole('columnheader')).toHaveText([/^Ref/, /^Value/, /^Distance \(mm\)/, /^L_eff to load \(pH\)/, /^Share \(A\/A\)/, /^ΔZ if removed \(mΩ\)/])
+    const rows = table.locator('tbody tr')
+    await expect(rows).toHaveCount(6) // the demo's six decap ports
+    const caption = page.getByTestId('decap-eff-caption')
+    await expect(caption).toContainText('A/A at U1')
+    await expect(caption).toContainText('share at M1')
+    const own = (await caption.textContent())!
+
+    // hover 12 MHz on the plot: the share header's frequency follows the cursor (nearest sample to 12 MHz)
+    const plot = page.getByRole('application', { name: 'Z(f) plot' })
+    const box = (await plot.boundingBox())!
+    const f = await page.evaluate(() => (window as any).__emsolver.store.getState().pdn.result.f as number[])
+    const x = 64 + ((Math.log10(12e6) - Math.log10(f[0])) / (Math.log10(f[f.length - 1]) - Math.log10(f[0]))) * (box.width - 80)
+    await page.mouse.move(box.x + x, box.y + box.height / 2)
+    await expect(caption).toContainText(/share at 1\d\.\d MHz|share at 1\d\.\d+ MHz/, { timeout: 15_000 })
+    expect(await caption.textContent()).not.toBe(own)
+    const shares = await rows.locator('td:nth-child(5)').allTextContents()
+    expect(shares.every((t) => /^\d+\.\d+$/.test(t))).toBe(true)
+    expect(await table.textContent()).not.toContain('%')
+
+    // a row click selects the part (the board's selection)
+    const ref = (await rows.nth(2).locator('td').first().textContent())!
+    await rows.nth(2).click()
+    await expect(rows.nth(2)).toHaveAttribute('aria-selected', 'true')
+    expect(await page.evaluate(() => (window as any).__emsolver.store.getState().selection.parts)).toEqual([ref])
+
+    // docked layout: no page scroll, nothing wraps, the header and every cell stay on one line
+    await noPageScroll(page)
+    expect(await wrapped(page)).toEqual([])
+    const tall = await table.evaluate((t) => [...t.querySelectorAll('th, td')].filter((e) => e.getBoundingClientRect().height > 27).length)
+    expect(tall).toBe(0)
+    await page.waitForTimeout(200)
+    await shot(page, 'task-23-decap-table')
+    expect(errors).toEqual([])
+  })
 })
 
 test('classification at 1280 x 720 after run all: Status, every tag and the row actions stay inside the net list', async ({ page }) => {
