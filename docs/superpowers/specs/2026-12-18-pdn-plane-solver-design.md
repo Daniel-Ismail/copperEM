@@ -319,7 +319,8 @@ cores.
 - **Estimate per preset before running:** cells, time steps, runs, cached runs, wall time, and the lowest frequency
   the check can reach within the time limit.
 - **Time limit:** a setting, default 45 min wall clock for the whole check. Each preset whose estimate exceeds it is
-  marked; the default preset is the finest validated one that fits, else Fast with its over-limit estimate. Running
+  marked; the default preset is the finest validated one that fits; when none fits, none is preselected and each
+  shows its over-limit estimate. Running
   past the limit needs the person to raise the limit explicitly.
 - **Hard stop:** no check runs past its limit. A run that reaches its share of the limit is stopped cleanly (openEMS's
   abort file), its records are read as far as they go, and its result counts only above the f_lo the simulated time
