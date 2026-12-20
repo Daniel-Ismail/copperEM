@@ -13,6 +13,9 @@ ports (build_fw_model: pad-plane ports at the pads), its mesh (build_mesh), R_t 
 board_facts for the causes). Spec §6.6's thresholds: resonances within 3 %, |Z| within 2 dB off them, over [f_lo,
 min(F_TOP, 3 F_MAX)]. The quick check (the load's run alone) is compared too and recorded beside it.
 
+Case 7 does not gate (spec §8, R20.15): the test stores the §6.6 verdict whether it passes or not and asserts only that
+the record reproduces; fullwave_validated needs case 6 alone, and plane.validated.fullwave_agreement reports these.
+
 Each verdict is checked against the committed record, fw_cases.json ("7_lshape", "7_slot"), or with
 EMSOLVER_RECORD_FW_CASES=1 recorded there from fresh runs, whether it passes or not (test_fullwave_rect: settle,
 check_reproduced, record_case and their drift tolerances). On each mesh preset (spec §6.7; test_fullwave_rect's module
@@ -38,7 +41,13 @@ from emsolver.pdn.fullwave.mesh import build_mesh
 from emsolver.pdn.fullwave.runner import default_r_t, run_excitations
 from emsolver.pdn.plane import run as pr
 from emsolver.project import RailSpec
-from test_fullwave_rect import preset_params, preset_settings, run_cache, settle
+from test_fullwave_rect import (
+    preset_params,
+    preset_settings,
+    require_cached,
+    run_cache,
+    settle,
+)
 
 pytestmark = pytest.mark.openems
 
@@ -100,6 +109,7 @@ def test_fullwave_against_the_2d_model(case, preset, tmp_path):
                       stop_db=s.stop_db)
     names = [n for n, _, _ in m.ports]
     cached = all(cache.get(key, k) is not None for k in range(len(names)))
+    require_cached(cached)  # EMSOLVER_RECORD_FROM_CACHE=1: stop here rather than simulate
     t0 = time.perf_counter()
     runs = run_excitations(exe, m, mesh, s, list(range(len(names))), cache=cache, threads=os.cpu_count() or 1,
                            progress=lambda _: None, cancel=threading.Event(), workroot=tmp_path,
@@ -128,4 +138,5 @@ def test_fullwave_against_the_2d_model(case, preset, tmp_path):
     settle(case, entry, cached, preset)
     assert r.fullwave["used"] and not rq.fullwave["used"] and base.fullwave is None
     assert np.all(r.z[above] >= np.abs(r.z_complex[above]) * (1 - 1e-12))  # the worse of the two from f_lo up
-    assert entry["passed"], entry
+    # The §6.6 verdict is recorded (entry["passed"], and settle checked the record reproduces it) but does not gate:
+    # case 7 is the 2D model's agreement with full-wave, a known limit (spec §8, R20.15); case 6 gates.

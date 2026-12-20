@@ -46,6 +46,9 @@ The record: engine/src/emsolver/pdn/fullwave/fw_cases.json, which fullwave_valid
 - record (EMSOLVER_RECORD_FW_CASES=1, locally, in a source checkout): the runs are made afresh (the cache is not
   read, so wall_s is the real run time and from_cache false; the runs are still put in the cache), and the entry is
   written into the record (record_case), whether the case passes or not.
+- record from the cache (EMSOLVER_RECORD_FW_CASES=1 and EMSOLVER_RECORD_FROM_CACHE=1): for a case whose full-wave runs
+  are unchanged and only the 2D side moved (R20.15, case 7). Every run must be a cache hit (a miss fails the test before
+  any simulation starts); the entry is written with the wall_s and from_cache of its last fresh run.
 Drift tolerances (openEMS steps in single precision, and CI builds its own openEMS with tools/openems/build.sh: another
 compiler or CPU may change the last bits of a run): resonance frequencies DRIFT_F_REL (0.1 %) relative, their
 differences DRIFT_REL_DIFF (0.1 % points), |Z| differences DRIFT_DB (0.05 dB), plane capacitances DRIFT_C_REL (0.1 %),
@@ -102,6 +105,7 @@ GRID = 400  # fw_result's stored grid over [F_LO, F_TOP] (compare evaluates the 
 
 
 RECORD_ENV = "EMSOLVER_RECORD_FW_CASES"  # "1": record the cases (module docstring), else reproduce and check
+FROM_CACHE_ENV = "EMSOLVER_RECORD_FROM_CACHE"  # "1" with the record flag: record from cached runs only (no simulation)
 PRESETS_ENV = "EMSOLVER_FW_PRESETS"  # the mesh presets to run, a comma list (module docstring); default: all
 DRIFT_F_REL = 1e-3
 DRIFT_REL_DIFF = 1e-3
@@ -115,6 +119,20 @@ _NOT_CHECKED = frozenset({"wall_s", "from_cache", "at_hz", "worst"})
 def recording() -> bool:
     """Whether this run records the cases (EMSOLVER_RECORD_FW_CASES=1) rather than reproducing and checking them."""
     return os.environ.get(RECORD_ENV) == "1"
+
+
+def from_cache_only() -> bool:
+    """Whether a recording (recording()) takes its runs from the cache only (EMSOLVER_RECORD_FROM_CACHE=1), for a
+    case whose full-wave runs are unchanged and only the 2D side moved (R20.15): a run that is not cached stops the
+    test (require_cached) instead of simulating, and the recorded wall_s and from_cache are those of the entry's last
+    fresh run (record_case keeps them)."""
+    return recording() and os.environ.get(FROM_CACHE_ENV) == "1"
+
+
+def require_cached(cached: bool) -> None:
+    """Fail before any simulation when recording from the cache and a run of the case is not cached."""
+    if from_cache_only() and not cached:
+        pytest.fail(f"{FROM_CACHE_ENV}=1: a run of this case is not in the cache; no simulation is started")
 
 
 def presets_to_run() -> tuple[str, ...]:
@@ -149,8 +167,8 @@ class FreshCache(FwCache):
 
 
 def run_cache() -> FwCache:
-    """FreshCache when recording, else the default run cache."""
-    return FreshCache() if recording() else FwCache()
+    """FreshCache when recording afresh, else the default run cache (also when recording from it: from_cache_only)."""
+    return FreshCache() if recording() and not from_cache_only() else FwCache()
 
 
 def _drift(path: str, got, want, tol: tuple[str, float]) -> list[str]:
@@ -207,7 +225,8 @@ def check_reproduced(name: str, entry: dict, preset: str = "fine") -> None:
 def settle(name: str, entry: dict, cached: bool, preset: str = "fine") -> None:
     """Record the case (recording(): a fresh run only) or check that it reproduces the committed record."""
     if recording():
-        assert not cached and entry["from_cache"] is False
+        if not from_cache_only():
+            assert not cached and entry["from_cache"] is False
         record_case(name, entry, preset)
     check_reproduced(name, entry, preset)
 
@@ -225,11 +244,11 @@ def record_case(name: str, entry: dict, preset: str = "fine") -> None:
             raise TypeError("no cases")
     except (OSError, ValueError, TypeError, AttributeError):
         doc = {"cases": {}}
-    if preset == "fine":
-        doc["cases"][name] = entry
-    else:
-        presets = doc.setdefault("presets", {})
-        presets.setdefault(preset, {}).setdefault("cases", {})[name] = entry
+    cases = doc["cases"] if preset == "fine" else doc.setdefault("presets", {}).setdefault(preset, {}).setdefault(
+        "cases", {})
+    if from_cache_only() and isinstance(cases.get(name), dict):  # the runs are the recorded ones: keep their time
+        entry = {**entry, **{k: cases[name][k] for k in ("wall_s", "from_cache") if k in cases[name]}}
+    cases[name] = entry
     doc["about"] = ("validation cases 6 (validation/test_fullwave_rect.py) and 7 (validation/test_fullwave_vs_2d.py) "
                     f"as last recorded ({RECORD_ENV}=1, fresh runs): the fine mesh preset's under \"cases\", the "
                     "others' under \"presets\" (spec §6.7); the openems CI job reproduces and checks them; read by "
