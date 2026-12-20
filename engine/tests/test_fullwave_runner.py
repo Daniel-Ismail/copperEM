@@ -58,15 +58,25 @@ F_TOP = 1e9
 # "truncated" (probes for the first half of the run only); "nan" (one NaN sample); "grow" (signals that grow); "ring"
 # (signals that keep their amplitude: a high-Q board stopped by its max_steps); "live:<ratio>:<pause>" (probes written
 # as it runs, a sample every 20 steps and <pause> s, values decaying by <ratio> a sample, until NumberOfTimesteps or an
-# ABORT file in its directory, as openEMS); "deaf:<ratio>:<pause>" (the same, but it never looks for ABORT). With
-# --no-simulation it only prints the step (FAKE_OEMS_DT, default 5e-14) and exits 1, as openEMS does. Every start
-# appends the excited port to FAKE_OEMS_LOG (set-ups to FAKE_OEMS_SETUP_LOG) and, with FAKE_OEMS_XML_DIR, saves the
-# XML it was given there. A calibration block (no ports) prints only its timing, as openEMS's "Time for N iterations
-# with C cells : T sec" and "Speed: ... MCells/s": T a start-up inside the timed loop plus N C at a speed, FAKE_OEMS_CAL
-# "<start-up s>:<MC/s>,<MC/s>,..." (default "0.2:47.25"), the k-th calibration start taking the k-th speed (cyclic);
-# with FAKE_OEMS_STEPS_LOG each calibration start appends its NumberOfTimesteps there.
+# ABORT file in its directory, as openEMS; a progress line every 200 steps, its s/TS the next of FAKE_OEMS_PACES
+# "<s>,<s>,..." (cyclic; default 1.0e-03)); "deaf:<ratio>:<pause>" (the same, but it never looks for ABORT);
+# "diag:<ratio>" (every step up to NumberOfTimesteps at once, a sample every 20 steps: the excited port's u and i both
+# ratio^s, every other port's i 1e-3 ratio^s into a 0.5 ohm termination, so a quick check's Z at the excited port is
+# 1 ohm and a full check's Z = V I^-1 about 1 ohm on the diagonal and 1e-3 off it; ended at its max. timesteps);
+# "calhang" (a calibration block hangs, its pid in FAKE_OEMS_PIDS). With --no-simulation it only prints the step
+# (FAKE_OEMS_DT, default 5e-14) and exits 1, as openEMS does. Every start appends the excited port to FAKE_OEMS_LOG
+# (set-ups to FAKE_OEMS_SETUP_LOG), with FAKE_OEMS_ARGV_LOG its arguments after the XML, and, with FAKE_OEMS_XML_DIR,
+# saves the XML it was given there. A calibration block (no ports) prints only its timing, as openEMS's "Time for N
+# iterations with C cells : T sec" and "Speed: ... MCells/s": T a start-up inside the timed loop plus N C at a speed,
+# FAKE_OEMS_CAL "<start-up s>:<MC/s>,<MC/s>,..." (default "0.2:47.25"), the k-th calibration start taking the k-th
+# speed (cyclic); with FAKE_OEMS_STEPS_LOG each calibration start appends its NumberOfTimesteps there. Without
+# arguments it prints openEMS's banner (locate_openems's probe).
 FAKE = r'''#!{python}
 import os, re, shutil, subprocess, sys, time
+if len(sys.argv) < 2:  # locate_openems's probe: the banner, then exit 255, as openEMS without arguments
+    print(" ----------------------------------------------------------------------")
+    print(" | openEMS 64bit -- version v0.37.0")
+    sys.exit(255)
 xml = open(sys.argv[1]).read()
 excite = int(re.search(r'Name="port_excite_(\d+)"', xml).group(1)) if "port_excite_" in xml else -1
 ports = sorted({{int(k) for k in re.findall(r'Name="port_ut_(\d+)"', xml)}})
@@ -76,6 +86,9 @@ dt = float(os.environ.get("FAKE_OEMS_DT", "5e-14"))
 setup = "--no-simulation" in sys.argv
 with open(os.environ["FAKE_OEMS_SETUP_LOG" if setup else "FAKE_OEMS_LOG"], "a") as fh:
     fh.write(f"{{excite}}\n")
+if os.environ.get("FAKE_OEMS_ARGV_LOG"):
+    with open(os.environ["FAKE_OEMS_ARGV_LOG"], "a") as fh:
+        fh.write(" ".join(sys.argv[2:]) + "\n")
 if os.environ.get("FAKE_OEMS_XML_DIR"):
     name = f"{{'setup' if setup else 'run'}}_{{excite}}.xml"
     shutil.copy(sys.argv[1], os.path.join(os.environ["FAKE_OEMS_XML_DIR"], name))
@@ -100,6 +113,10 @@ if excite == -1 and not ports:  # calibrate()'s block: timed as FAKE_OEMS_CAL sa
     if os.environ.get("FAKE_OEMS_STEPS_LOG"):
         with open(os.environ["FAKE_OEMS_STEPS_LOG"], "a") as fh:
             fh.write(f"{{steps}}\n")
+    if mode == "calhang":
+        with open(os.environ["FAKE_OEMS_PIDS"], "w") as fh:
+            fh.write(f"{{os.getpid()}}\n")
+        time.sleep(60)
     cells = 1
     for text in re.findall(r"<[XYZ]Lines>([^<]*)<", xml):
         cells *= len(text.split(","))
@@ -123,6 +140,7 @@ if mode.startswith(("live:", "deaf:")):
     # (1 + p + 10 excite) ratio^s), stopping at an ABORT file in its directory as openEMS does ("deaf": never)
     _, ratio, pause = mode.split(":")
     ratio, pause = float(ratio), float(pause)
+    paces = os.environ.get("FAKE_OEMS_PACES", "1.0e-03").split(",")
     files = {{(p, kind): open(f"port_{{kind}}_{{p}}", "w") for p in ports for kind in ("ut", "it")}}
     for fh in files.values():
         fh.write("% time-domain\n% t/s\tx\n")
@@ -137,7 +155,8 @@ if mode.startswith(("live:", "deaf:")):
             fh.flush()
         last = s * 20
         if s % 10 == 0:
-            print(f"[@       4s] Timestep: {{last:12d}} || Speed:   55.5 MC/s (1.0e-03 s/TS) "
+            pace = paces[(s // 10) % len(paces)]
+            print(f"[@       4s] Timestep: {{last:12d}} || Speed:   55.5 MC/s ({{pace}} s/TS) "
                   "|| Energy: ~1.00e-20 (-20.00dB)", flush=True)
         time.sleep(pause)
     for fh in files.values():
@@ -147,6 +166,21 @@ if mode.startswith(("live:", "deaf:")):
         print("RunFDTD: Warning: Max. number of timesteps was reached before the end-criteria of -50dB was reached... ",
               file=sys.stderr)
     print(f"Time for {{last}} iterations with 1000.00 cells : 0.5 sec")
+    print("Speed: 47.25 MCells/s ")
+    sys.exit(0)
+if mode.startswith("diag:"):
+    ratio = float(mode.split(":")[1])
+    print(f"[@       4s] Timestep: {{steps:12d}} || Speed:   55.5 MC/s (1.0e-03 s/TS) || Energy: ~1.00e-20 (-20.00dB)",
+          flush=True)
+    for p in ports:
+        for kind, off in (("ut", 0.0), ("it", 0.5)):
+            with open(f"port_{{kind}}_{{p}}", "w") as fh:
+                fh.write(f"% time-domain {{kind}}\n% t/s\tx\n")
+                k = 1.0 if p == excite else (1e-3 if kind == "it" else -0.5e-3)
+                fh.write("".join(f"{{(s * 20 + off) * dt!r}}\t{{k * ratio ** s!r}}\n" for s in range(steps // 20 + 1)))
+    print("RunFDTD: Warning: Max. number of timesteps was reached before the end-criteria of -50dB was reached... ",
+          file=sys.stderr)
+    print(f"Time for {{steps}} iterations with 1000.00 cells : 0.5 sec")
     print("Speed: 47.25 MCells/s ")
     sys.exit(0)
 run = min(steps // 2, 2000)
@@ -193,6 +227,8 @@ def make_fake(tmp_path, monkeypatch):
     monkeypatch.setenv("FAKE_OEMS", "ok")
     monkeypatch.delenv("FAKE_OEMS_DT", raising=False)
     monkeypatch.delenv("FAKE_OEMS_XML_DIR", raising=False)
+    monkeypatch.delenv("FAKE_OEMS_ARGV_LOG", raising=False)
+    monkeypatch.delenv("FAKE_OEMS_PACES", raising=False)
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg"))
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "xdg"))
     return OpenEms(path=path, version="v0.37.0"), log
@@ -237,10 +273,11 @@ def test_estimate_scales_with_cells_and_steps(fake, monkeypatch):
     def est(mesh=mesh, s=s, mode="quick"):
         return estimate_check(exe, 1, m, mesh, s, mode, time_limit_s=None)
 
+    fine = runner.SPEED_FACTOR["fine"]  # the model is Fine's: its calibrated speed corrected (Task 20b)
     base = est()
-    assert base.cells == mesh.cells and base.runs == 1 and base.mcells_per_s == 50.0 and base.dt == dt
+    assert base.cells == mesh.cells and base.runs == 1 and base.mcells_per_s == 50.0 * fine and base.dt == dt
     assert base.steps == steps_for(20e6, dt) == math.ceil(5 / 20e6 / dt)
-    setup = base.seconds - mesh.cells * base.steps / 50e6
+    setup = base.seconds - mesh.cells * base.steps / (50e6 * fine)
     assert setup == pytest.approx(SETUPS_PER_RUN * SETUP_S_PER_CELL * mesh.cells) and SETUPS_PER_RUN == 2
     double = FwMesh(np.concatenate([mesh.x, mesh.x[-1] + np.cumsum(np.diff(mesh.x))]), mesh.y, mesh.z)
     assert double.cells == mesh.cells * (2 * len(mesh.x) - 1) // len(mesh.x)
@@ -253,7 +290,7 @@ def test_estimate_scales_with_cells_and_steps(fake, monkeypatch):
     full = est(mode="full")
     assert full.runs == len(m.ports) and full.seconds == pytest.approx(len(m.ports) * base.seconds)
     speed["mcps"] = 100.0
-    assert est().seconds == pytest.approx(setup + mesh.cells * base.steps / 100e6)
+    assert est().seconds == pytest.approx(setup + mesh.cells * base.steps / (100e6 * fine))
 
 
 def test_cfl_dt_is_a_rough_figure():
@@ -575,6 +612,44 @@ def test_calibration_median_and_no_outlier_cached(fake, monkeypatch):
     assert len(_starts(log)) == 10  # not cached: timed again
 
 
+def test_calibration_is_cancellable_and_bounded(fake, tmp_path, monkeypatch):
+    """The calibration's openEMS runs as every other openEMS of a check does (_run_child, its own process group): a
+    cancel kills it at once (FullwaveError "cancelled", as a run's), and one still timing its block after
+    CALIBRATION_TIMEOUT_S is killed with an error that says so (not "failed to start"). Nothing is cached."""
+    exe, _log = fake
+    monkeypatch.setenv("FAKE_OEMS", "calhang")
+    pids = tmp_path / "pids.txt"
+    cancel = threading.Event()
+    got: list = []
+    th = threading.Thread(target=lambda: got.append(_raises(lambda: calibrate(exe, 2, block=(40, 30, 20),
+                                                                              cancel=cancel))))
+    th.start()
+    t0 = time.monotonic()
+    while not (pids.exists() and pids.read_text().strip()):
+        assert time.monotonic() - t0 < 20
+        time.sleep(0.02)
+    pid = int(pids.read_text().split()[0])
+    cancel.set()
+    th.join(10)
+    assert not th.is_alive() and isinstance(got[0], FullwaveError) and str(got[0]) == runner.CANCELLED
+    assert not _alive(pid)
+    pids.unlink()
+    monkeypatch.setattr(runner, "CALIBRATION_TIMEOUT_S", 0.5)
+    t0 = time.monotonic()
+    with pytest.raises(FullwaveError, match=r"calibration.*longer than 0.5 s"):
+        calibrate(exe, 2, block=(40, 30, 20))
+    assert time.monotonic() - t0 < 10 and not _alive(int(pids.read_text().split()[0]))
+    assert runner._recall(runner._CAL, runner._cal_file(), runner._cal_key(exe, 2, 0.0, 0, (40, 30, 20), ())) is None
+
+
+def _raises(fn):
+    try:
+        fn()
+    except Exception as e:  # noqa: BLE001 - the test looks at what was raised
+        return e
+    return None
+
+
 def test_calibration_block_like_the_run(tmp_path):
     """The calibration block is shaped like the run's mesh (its z lines, its x and y lines scaled down to about
     CALIBRATION_MAX_CELLS) and has the run's MUR walls (openEMS's MUR update costs as much as a third of a small run)
@@ -635,10 +710,13 @@ def test_estimate_takes_openems_dt_and_the_calibration(fake, tmp_path, monkeypat
     monkeypatch.setattr("emsolver.pdn.fullwave.runner.calibrate",
                         lambda exe, threads, **kw: seen.append((threads, kw)) or 47.25)
     e = estimate_check(exe, 3, m, mesh, s, "quick", load=1, time_limit_s=None)
-    assert e.dt == 4.5e-14 and e.mcells_per_s == 47.25 and e.steps == steps_for(s.f_lo, 4.5e-14)
-    assert e.seconds == pytest.approx(mesh.cells * e.steps / 47.25e6 + SETUPS_PER_RUN * SETUP_S_PER_CELL * mesh.cells)
+    mcps = 47.25 * runner.SPEED_FACTOR[m.preset]  # the calibrated speed, corrected for the preset (Task 20b)
+    assert e.dt == 4.5e-14 and e.mcells_per_s == mcps and e.steps == steps_for(s.f_lo, 4.5e-14)
+    setup = SETUPS_PER_RUN * SETUP_S_PER_CELL * mesh.cells
+    assert e.seconds == pytest.approx(mesh.cells * e.steps / (mcps * 1e6) + setup)
     share, poles, slabs = debye_load(m, mesh, s.f_top, s.f_lo, s.debye)
-    assert seen == [(3, {"debye_share": share, "poles": poles, "slabs": slabs, "block": calibration_block(mesh)})]
+    assert seen == [(3, {"debye_share": share, "poles": poles, "slabs": slabs, "block": calibration_block(mesh),
+                         "cancel": None})]
     assert _setups(log) == [1]
     run_excitations(exe, m, mesh, s, [1], cache=FwCache(), threads=1, progress=lambda e: None,
                     cancel=threading.Event(), workroot=tmp_path / "runs")

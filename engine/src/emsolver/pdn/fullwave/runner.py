@@ -82,10 +82,24 @@ scaled down; at the run's own size it reads 102-103), Fine 71.7 and 70.8 against
 than the block at any size, 80 at its own; not explained). The machine's own speed moves by more than that between
 sessions: the demo's Fast run XML timed at 83 to 97 MC/s on one day, and its runs ran at 80 and 93.
 
+Per-preset correction (Task 20b). estimate_check takes a run at SPEED_FACTOR[preset] times the calibrated speed, so
+that no preset's "fits" is optimistic on the speeds measured (Task 20a follow-up R20.8, the demo, 4 threads). Fine's
+calibrations read 70.8-71.85 MC/s and its run XML 52.3-60.2 (four timings), up to 1.37x: its factor 0.72 puts its
+estimate at or above the run's time on every pairing (71.85 x 0.72 = 51.7 <= 52.3), where it read about 20 % short.
+Fast's (94.85-98.1 against 92.2-97.7, at most 1.06x: within FIT_MARGIN) and Standard's (82.5-87.9 against
+96.9-104.6, 0.86x: long already) stay 1.0, so the demo's Fast estimate (24.3 min against the 25.3 min run) is
+unchanged. The cause of Fine's bias is not known; the factor is the measured one, and should be measured again if
+calibrate() or the Fine mesh changes.
+
+Threads. A check runs openEMS on every core this process may use (cores(): os.sched_getaffinity where the platform
+has it, else os.cpu_count()), its set-ups, its calibration and its runs alike.
+
 Cancel and crash. openEMS runs in its own process group (session); cancel kills the whole group (SIGKILL; on Windows
 taskkill /T) and waits for it, within CANCEL_WAIT_S, and the error is FullwaveError("cancelled"). A non-zero exit is a
 FullwaveError with the last STDERR_TAIL lines of openEMS's error output (of its normal output if it wrote no errors).
-The excitations finished before stay in the cache (FwCache), so a cancelled full check resumes."""
+The excitations finished before stay in the cache (FwCache), so a cancelled full check resumes. The calibration's and
+the time step's openEMS run the same way, with the check's cancel (calibrate(), openems_dt()): a calibration still
+timing its block after CALIBRATION_TIMEOUT_S is killed and says so."""
 
 from __future__ import annotations
 
@@ -148,6 +162,10 @@ CALIBRATION_STEPS = (100, 500)  # calibrate(): the block timed at both; its spee
 CALIBRATION_SLOPES = 3  # calibrate(): the median of at least this many slopes, cached when this many agree ...
 CALIBRATION_AGREE = 0.10  # ... within this of their median
 CALIBRATION_MAX_SLOPES = 5  # calibrate(): at most this many slopes; scattered still, their median, uncached
+CALIBRATION_TIMEOUT_S = 300.0  # calibrate(): one timing of its block still running after this long is killed
+# estimate_check: a run of the preset at this times the calibrated speed (module docstring: Per-preset correction)
+SPEED_FACTOR = {"fast": 1.0, "standard": 1.0, "fine": 0.72}
+PACE_SMOOTH = 0.25  # run_excitations' ETA: the weight of openEMS's newest pace reading in its exponential average
 TIME_LIMIT_S = 2700.0  # a check's default wall-clock limit, s (spec §6.7: 45 min, set-ups included)
 WATCH_S = 2.0  # run_excitation reads the probe files this often for the ring-down stop, s
 ABORT_FILE = "ABORT"  # openEMS stops gracefully, its probes whole, once this file is in its working directory
@@ -191,6 +209,15 @@ def default_r_t(m: FwModel) -> float:
     if best is None:
         return R_T_RANGE[1]
     return min(max(best, R_T_RANGE[0]), R_T_RANGE[1])
+
+
+def cores() -> int:
+    """The cores this process may run on (os.sched_getaffinity where the platform has it, else os.cpu_count()): a
+    check's openEMS threads (module docstring: Threads)."""
+    try:
+        return max(1, len(os.sched_getaffinity(0)))
+    except (AttributeError, OSError):
+        return max(1, os.cpu_count() or 1)
 
 
 def steps_for(f_lo: float, dt: float) -> int:
@@ -391,23 +418,35 @@ def _calibration_xml(path: Path, block: tuple[int, int, int], share: float, pole
 _TIMED = re.compile(r"^Time for (\d+) iterations with ([\d.eE+]+) cells\s*:\s*([\d.eE+-]+)\s*sec")
 
 
-def _timed(exe: OpenEms, threads: int, cwd: str, xml: str) -> tuple[int, float, float]:
+def _timed(exe: OpenEms, threads: int, cwd: str, xml: str, cancel: threading.Event | None = None
+           ) -> tuple[int, float, float]:
     """(steps, cells, s): openEMS's own timing of its stepping loop on `xml` ("Time for N iterations with C cells :
-    T sec")."""
-    try:
-        run = subprocess.run([str(Path(exe.path)), xml, f"--numThreads={int(threads)}"], cwd=cwd, capture_output=True,
-                             text=True, errors="replace", timeout=300, stdin=subprocess.DEVNULL, check=False)
-    except (OSError, subprocess.SubprocessError) as e:
-        raise FullwaveError(f"the openEMS calibration run failed to start: {e}") from None
-    got = next((mm for line in run.stdout.splitlines() if (mm := _TIMED.match(line.strip()))), None)
-    if run.returncode != 0 or got is None:
-        tail = "\n".join((run.stderr or run.stdout).splitlines()[-STDERR_TAIL:])
-        raise FullwaveError(f"the openEMS calibration run failed (exit code {run.returncode}):\n{tail}")
+    T sec"), openEMS run as a run is (_run_child: its own process group, killed on `cancel` with
+    FullwaveError(CANCELLED)); one still running after CALIBRATION_TIMEOUT_S (wall clock) is killed and says so."""
+    found: list[re.Match] = []
+    t0 = time.monotonic()
+
+    def on_out(line: str) -> None:
+        if not found and (mm := _TIMED.match(line.strip())) is not None:
+            found.append(mm)
+
+    def on_poll() -> None:
+        if time.monotonic() - t0 > CALIBRATION_TIMEOUT_S:
+            raise FullwaveError(f"the openEMS calibration run (timing {xml}) took longer than "
+                                f"{CALIBRATION_TIMEOUT_S:g} s: killed")
+
+    cmd = [str(Path(exe.path)), xml, f"--numThreads={int(threads)}"]
+    rc, out_tail, err_tail = _run_child(cmd, Path(cwd), cancel if cancel is not None else threading.Event(), on_out,
+                                        on_poll=on_poll)
+    if rc != 0 or not found:
+        tail = "\n".join(err_tail or out_tail)
+        raise FullwaveError(f"the openEMS calibration run failed (exit code {rc}):\n{tail}")
+    got = found[0]
     return int(got.group(1)), float(got.group(2)), float(got.group(3))
 
 
 def calibrate(exe: OpenEms, threads: int, *, debye_share: float = 0.0, poles: int = 0, slabs: tuple[int, ...] = (),
-              block: tuple[int, int, int] = CALIBRATION_CELLS) -> float:
+              block: tuple[int, int, int] = CALIBRATION_CELLS, cancel: threading.Event | None = None) -> float:
     """openEMS's speed (MC/s, million cell updates per second) on this machine with `threads` threads, for a run
     whose share debye_share of nodes is Debye with `poles` poles, in the slabs of `slabs` z lines (debye_load()), on a
     mesh like `block` (calibration_block()), once per executable, threads, Debye load and block (module docstring).
@@ -417,7 +456,8 @@ def calibrate(exe: OpenEms, threads: int, *, debye_share: float = 0.0, poles: in
     counts CALIBRATION_STEPS, in turn, and the speed is the cells x steps between them over the time between them, so
     openEMS's start-up inside its timed loop cancels. The median of CALIBRATION_SLOPES slopes, more (up to
     CALIBRATION_MAX_SLOPES) until CALIBRATION_SLOPES of them agree within CALIBRATION_AGREE of their median; only then
-    is it cached, so one disturbed timing is never kept. Still scattered: their median, for this estimate only."""
+    is it cached, so one disturbed timing is never kept. Still scattered: their median, for this estimate only.
+    `cancel` stops it (FullwaveError(CANCELLED), its openEMS killed: _timed), nothing cached."""
     share = round(min(max(float(debye_share), 0.0), 1.0), 3)
     poles = int(poles) if share > 0 else 0
     slabs = tuple(int(n) for n in slabs) if poles else ()
@@ -431,7 +471,8 @@ def calibrate(exe: OpenEms, threads: int, *, debye_share: float = 0.0, poles: in
         for n in CALIBRATION_STEPS:
             _calibration_xml(Path(tmp) / f"cal_{n}.xml", block, share, poles, n, slabs)
         for _ in range(CALIBRATION_MAX_SLOPES):
-            (n1, cells, t1), (n2, _, t2) = (_timed(exe, threads, tmp, f"cal_{n}.xml") for n in CALIBRATION_STEPS)
+            (n1, cells, t1), (n2, _, t2) = (_timed(exe, threads, tmp, f"cal_{n}.xml", cancel)
+                                            for n in CALIBRATION_STEPS)
             if n2 > n1 and t2 > t1:  # else a timing too coarse or disturbed to give a slope: timed again
                 slopes.append(cells * (n2 - n1) / (t2 - t1) / 1e6)
             if len(slopes) >= CALIBRATION_SLOPES:
@@ -449,9 +490,11 @@ def _speed_and_dt(exe: OpenEms, threads: int, m: FwModel, mesh: FwMesh, s: FwSet
                   cancel: threading.Event | None = None) -> tuple[float, float]:
     """(MC/s, s): the calibrated speed of a run of the check `s` on (m, mesh) with `threads` threads (a block like it:
     debye_load(), calibration_block(), calibrate()) and openEMS's own time step for the XML of port `excite`'s run
-    (openems_dt(): one openEMS set-up unless cached; the run of that excitation then reuses it)."""
+    (openems_dt(): one openEMS set-up unless cached; the run of that excitation then reuses it); `cancel` stops
+    either (FullwaveError(CANCELLED))."""
     share, poles, slabs = debye_load(m, mesh, s.f_top, s.f_lo, s.debye)
-    mcps = calibrate(exe, threads, debye_share=share, poles=poles, slabs=slabs, block=calibration_block(mesh))
+    mcps = calibrate(exe, threads, debye_share=share, poles=poles, slabs=slabs, block=calibration_block(mesh),
+                     cancel=cancel)
     with tempfile.TemporaryDirectory(prefix="copperem-dt-") as tmp:
         xml = Path(tmp) / "sim.xml"
         _write_run_xml(xml, m, mesh, s, excite)
@@ -532,7 +575,7 @@ class CheckEstimate:
     fits: bool  # its runs, FIT_MARGIN x their estimate each, within their shares of the time limit (no run capped)
     ringdown_s: float | None  # the longest predicted ring-down (predict_ringdown), None: none (the bound taken)
     capped: bool  # it does not fit: its runs may be stopped by the time limit, then trusted above f_lo only
-    mcells_per_s: float
+    mcells_per_s: float  # the calibrated speed times the preset's SPEED_FACTOR: what the runs are estimated at
 
 
 def _with_straps(zb: Callable[[np.ndarray], np.ndarray], m: FwModel) -> Callable[[np.ndarray], np.ndarray]:
@@ -558,23 +601,24 @@ def estimate_check(exe: OpenEms, threads: int, m: FwModel, mesh: FwMesh, s: FwSe
                    cancel: threading.Event | None = None) -> CheckEstimate:
     """The estimate of a check of (m, mesh) with settings s (its preset m.preset), the only one (the RPC's
     pdn.fullwave.estimate): mode "quick" one run (port `load` excited), "full" one per port. Cells, openEMS's time
-    step and the calibrated speed (_speed_and_dt), each run's steps to its ring-down predicted from the 2D model
-    (predict_ringdown of zb, the 2D Z_board at m's ports in their order, with the full-wave ports' strap loop added:
-    _with_straps; at most the run's bound steps_for(s.f_lo, dt); the bound without zb or without the stop), the runs
-    and how many of them are in `cache`, the wall time of the others (_run_seconds), whether it fits and the f_lo
-    reachable within the limit. Within time_limit_s (None: no limit), counted from `started` (a runner clock
-    reading: the check's start, so the 2D run, the models and this estimate count; None: the start of this estimate,
-    so its own calibration and time step set-up count), the runs are taken
+    step and the calibrated speed (_speed_and_dt) times the preset's SPEED_FACTOR, each run's steps to its ring-down
+    predicted from the 2D model (predict_ringdown of zb, the 2D Z_board at m's ports in their order, with the
+    full-wave ports' strap loop added: _with_straps; at most the run's bound steps_for(s.f_lo, dt); the bound without
+    zb or without the stop), the runs and how many of them are in `cache`, the wall time of the others
+    (_run_seconds), whether it fits and the f_lo reachable within the limit. Within time_limit_s (None: no limit),
+    counted from `started` (a runner clock reading: the check's start, so the 2D run, the models and this estimate
+    count; None: the start of this estimate, so its own calibration and time step set-up count), the runs are taken
     as run_excitations runs them: each in turn gets the time left over the runs left, less its tail (tail_s()); a run
     fits its share when FIT_MARGIN x its estimate does (module docstring). The check fits when every run does; f_lo
     is post.f_lo_rule of each run's simulated time, the time-capped rule on the steps a capped run's share holds,
-    the worst of the runs."""
+    the worst of the runs. `cancel` stops its calibration and time step set-up (FullwaveError(CANCELLED))."""
     if mode not in ("quick", "full"):
         raise FullwaveError(f"unknown check mode {mode!r}: quick or full")
     if started is None and time_limit_s is not None:
         started = _clock()
     excite = [load] if mode == "quick" else list(range(len(m.ports)))
     mcps, dt = _speed_and_dt(exe, threads, m, mesh, s, excite[0], cancel)
+    mcps *= SPEED_FACTOR.get(m.preset, 1.0)  # module docstring: Per-preset correction
     t_now = _clock() if time_limit_s is not None else None  # after the set-up: this estimate's own time counts
     bound = steps_for(s.f_lo, dt)
     predicted: dict[int, float | None] = {k: None for k in excite}
@@ -927,7 +971,7 @@ def _reusable(hit: FwRun | None, names: list[str], share: float | None) -> bool:
 def run_excitations(exe: OpenEms, m: FwModel, mesh: FwMesh, s: FwSettings, excite: list[int], *, cache: FwCache,
                     threads: int, progress: Callable[[dict], None], cancel: threading.Event,
                     workroot: Path | None = None, time_limit_s: float | None = TIME_LIMIT_S,
-                    started: float | None = None) -> list[FwRun]:
+                    started: float | None = None, estimate: CheckEstimate | None = None) -> list[FwRun]:
     """Run (or take from `cache`) the excitation of each port index in `excite` (FwModel.ports order; the quick check
     one, the full check all), each with every port terminated in s.r_t: the FwRun per excitation, in `excite`'s order,
     every port named. Each run: its own work directory, the XML, openEMS's time step for it (openems_dt()), max_steps
@@ -938,10 +982,17 @@ def run_excitations(exe: OpenEms, m: FwModel, mesh: FwMesh, s: FwSettings, excit
     is back within its limit even when every run is stopped: ended "time_cap", trusted above post.f_lo_rule's
     conservative f_lo only); a time-capped record is reused only by a check whose share is no larger. When a run's
     share cannot hold its set-up and tail, FullwaveError names the time limit (the runs finished before stay in the
-    cache). progress gets run_excitation's events with "run" (1-based), "runs", "excite" (the
-    port's name), "eta_s" (to the runs' bound, at most the time left within the limit) and, with a limit,
-    "budget_s", and {"run", "runs", "excite", "cached": True} for a cached one. A cancel or a failure leaves the runs
-    finished before in the cache."""
+    cache). progress gets, for each run to make, {"run" (1-based), "runs", "excite" (the port's name), "phase":
+    "setup", "eta_s"} before its openEMS set-ups, then run_excitation's events with "phase": "run", "run", "runs",
+    "excite" and "eta_s"; with a limit, both "budget_s". A cached run gets {"run", "runs", "excite", "cached": True}.
+    eta_s is the time to the end of the runs still to make: this run's steps to go and, for each later run the cache
+    does not serve, its steps and its openEMS set-ups (_setup_s), at openEMS's own pace (its s/TS readings, which jump
+    from one progress line to the next, averaged over the run: exponential, PACE_SMOOTH); a run's steps are
+    the check's `estimate` (estimate_check's CheckEstimate: to the predicted ring-down) where given, else its bound
+    (which a stopped run never reaches); at most the time left within the limit; None (unknown) while a run is past
+    the estimate's steps (it runs on to its ring-down, bound or share). Before openEMS reports its pace the
+    set-up event's eta_s is the estimate's (its steps at its speed, set-ups included), None without one. A cancel or
+    a failure leaves the runs finished before in the cache."""
     t_start = _clock() if started is None else started
     names = [name for name, _, _ in m.ports]
     for k in excite:
@@ -954,6 +1005,15 @@ def run_excitations(exe: OpenEms, m: FwModel, mesh: FwMesh, s: FwSettings, excit
     runs = len(excite)
     hits = {k: cache.get(key, k) for k in excite}
     final = {k for k, h in hits.items() if h is not None and h.names == tuple(names) and h.ended != "time_cap"}
+    per_est = None if estimate is None else max(1, int(estimate.steps))  # a run's steps by the estimate
+    pace = (mesh.cells / (estimate.mcells_per_s * 1e6) if estimate is not None and estimate.mcells_per_s > 0
+            else None)  # s a step, by the estimate (before openEMS reports its own)
+
+    def within(eta: float | None) -> float | None:  # an ETA never past the check's time limit
+        if eta is not None and time_limit_s is not None:
+            eta = min(eta, max(0.0, t_start + time_limit_s - _clock()))
+        return eta
+
     for n, k in enumerate(excite, 1):
         info = {"run": n, "runs": runs, "excite": names[k]}
         share = deadline = None
@@ -978,15 +1038,23 @@ def run_excitations(exe: OpenEms, m: FwModel, mesh: FwMesh, s: FwSettings, excit
         base.mkdir(parents=True, exist_ok=True)
         _prune_failed(base, k)
         work = Path(tempfile.mkdtemp(prefix=f"exc_{k}.", dir=base))
-        left = runs - n
+        later = sum(1 for j in excite[n:] if j not in final)  # the runs to make after this one: cached ones are free
+        budget = {"budget_s": share} if share is not None else {}
+        ahead = None if per_est is None or pace is None else (later + 1) * (_setup_s(mesh) + per_est * pace)
+        with contextlib.suppress(Exception):  # a failing callback must not stop the check
+            progress({**info, "phase": "setup", "eta_s": within(ahead), **budget})
 
-        def report(ev: dict, info=info, left=left, share=share) -> None:
+        smooth = {"pace": None}  # this run's pace (s a step) by openEMS: its readings' exponential average
+
+        def report(ev: dict, info=info, later=later, budget=budget, sm=smooth) -> None:
             eta = None
-            if ev.get("s_per_step") and ev.get("steps"):  # to the bound, which a stopped run never reaches ...
-                eta = ev["s_per_step"] * ((ev["steps"] - ev["step"]) + left * ev["steps"])
-                if time_limit_s is not None:  # ... nor the check its time limit
-                    eta = min(eta, max(0.0, t_start + time_limit_s - _clock()))
-            progress({**info, **ev, "eta_s": eta, **({"budget_s": share} if share is not None else {})})
+            if ev.get("s_per_step") and ev.get("steps"):  # the estimate's steps, else the bound (never past it)
+                p = sm["pace"]  # openEMS's reading jumps line to line (PACE_SMOOTH)
+                sm["pace"] = p = ev["s_per_step"] if p is None else p + PACE_SMOOTH * (ev["s_per_step"] - p)
+                per = ev["steps"] if per_est is None else min(per_est, ev["steps"])
+                if ev["step"] <= per:  # past the estimate's steps its end is not known: no ETA
+                    eta = within(p * (per - ev["step"] + later * per) + later * _setup_s(mesh))
+            progress({**info, "phase": "run", **ev, "eta_s": eta, **budget})
 
         try:
             xml = work / "sim.xml"

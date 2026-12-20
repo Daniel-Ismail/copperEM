@@ -16,6 +16,7 @@ import numpy as np
 import pytest
 from emsolver.pdn.fullwave import FullwaveError, runner
 from emsolver.pdn.fullwave.cache import FwCache
+from emsolver.pdn.fullwave.geometry import build_fw_model
 from emsolver.pdn.fullwave.mesh import build_mesh
 from emsolver.pdn.fullwave.post import (
     F_LO_PER_T,
@@ -39,7 +40,9 @@ from emsolver.pdn.fullwave.runner import (
     run_excitations,
     steps_for,
 )
-from test_fullwave_geometry import _board, _model
+from emsolver.pdn.plane.cavities import find_cavities
+from emsolver.pdn.plane.ports import find_ports
+from test_fullwave_geometry import SPEC, _board, _model
 from test_fullwave_runner import _run_dirs, _starts, make_fake
 
 F_TOP = 1e9
@@ -404,7 +407,8 @@ def test_estimate_check_per_preset(fake, tmp_path, monkeypatch, clock):
     t_rd = predict_ringdown(lambda f: zb(f, p), 0, s.r_t, s.f_top)
     assert e.ringdown_s == pytest.approx(t_rd) and t_rd > 20e-9
     assert e.steps == math.ceil(t_rd / 1e-13 - 1e-9) and e.runs == p and e.cached_runs == 0
-    per_run = mesh.cells * e.steps / (MCPS * 1e6) + runner.SETUPS_PER_RUN * runner.SETUP_S_PER_CELL * mesh.cells
+    mcps = MCPS * runner.SPEED_FACTOR["fine"]  # the model is Fine's: its calibrated speed corrected (Task 20b)
+    per_run = mesh.cells * e.steps / (mcps * 1e6) + runner.SETUPS_PER_RUN * runner.SETUP_S_PER_CELL * mesh.cells
     assert e.seconds == pytest.approx(e.runs * per_run, rel=1e-9)
     assert e.fits and not e.capped and e.f_lo == pytest.approx(f_lo_rule(e.steps * 1e-13, "ringdown", s.f_lo))
     # one excitation cached: it costs nothing
@@ -420,7 +424,7 @@ def test_estimate_check_per_preset(fake, tmp_path, monkeypatch, clock):
                         time_limit_s=limit)
     assert not e3.fits and e3.capped and e3.seconds == pytest.approx(e.seconds)
     share = (limit - clock.step) / e3.runs - runner.tail_s()  # the estimate's own set-up took one clock reading
-    steps_cap = (share - runner.SETUPS_PER_RUN * runner.SETUP_S_PER_CELL * mesh.cells) * MCPS * 1e6 / mesh.cells
+    steps_cap = (share - runner.SETUPS_PER_RUN * runner.SETUP_S_PER_CELL * mesh.cells) * mcps * 1e6 / mesh.cells
     assert e3.f_lo == pytest.approx(f_lo_rule(steps_cap * 1e-13, "time_cap", s.f_lo), rel=1e-6)
     # quick: one run; no prediction: the bound
     e4 = estimate_check(exe, 1, m, mesh, s, "quick", load=0, cache=FwCache(tmp_path / "c4"))
@@ -478,7 +482,8 @@ def test_fits_keeps_a_margin(fake, tmp_path, monkeypatch, clock):
     setup = runner.SETUPS_PER_RUN * runner.SETUP_S_PER_CELL * mesh.cells
 
     def capped_f_lo(left):
-        return f_lo_rule((left - runner.tail_s() - setup) * MCPS * 1e6 / mesh.cells * 1e-13, "time_cap", s.f_lo)
+        mcps = MCPS * runner.SPEED_FACTOR["fine"]  # the model is Fine's (Task 20b's correction)
+        return f_lo_rule((left - runner.tail_s() - setup) * mcps * 1e6 / mesh.cells * 1e-13, "time_cap", s.f_lo)
 
     short = base.seconds / 2 + runner.tail_s()
     e = est(short)
@@ -579,3 +584,122 @@ def test_default_preset_never_a_refused_or_unvalidated_one():
     assert name is None and "fast mesh preset: stub" in why  # nor when nothing else fits
     name, why = default_preset({"standard": "refused", "fine": "refused too"}, validated)
     assert name is None and "fast: no estimate" in why
+
+
+# ---- the progress ETA and the per-preset speed correction (Task 20b) ----------------------------------------------
+
+def test_eta_excludes_cached_runs(fake, tmp_path, monkeypatch, quick):
+    """A run's eta_s counts the runs still to make after it, not those the cache serves, and their openEMS set-ups
+    (_setup_s each): in a full check of three ports, the third cached, the first run's ETA is its own steps to go
+    plus one more run (its steps and set-ups), the last run's its own steps only. Each run to make first reports its
+    set-up ("phase": "setup", before openEMS steps). Given the check's estimate (runner.CheckEstimate), a run is
+    counted to the estimate's steps (its predicted ring-down) in place of its bound, and the set-up report has an
+    ETA too: the runs to make, set-ups included, at the estimate's speed."""
+    exe, _log = fake
+    monkeypatch.setenv("FAKE_OEMS", "live:0.8:0.002")  # rings down in about 30 samples (600 steps)
+    m, _ = _model(_board())
+    mesh = build_mesh(m, F_TOP)
+    names = [n for n, _, _ in m.ports]
+    setup = runner._setup_s(mesh)
+    kw = {"threads": 1, "cancel": threading.Event(), "workroot": tmp_path / "w", "time_limit_s": None}
+    cache = FwCache(tmp_path / "c")
+    run_excitations(exe, m, mesh, _settings(), [2], cache=cache, progress=lambda _: None, **kw)  # port 2 cached
+    events = []
+    run_excitations(exe, m, mesh, _settings(), [0, 2, 1], cache=cache, progress=events.append, **kw)
+    first = [e for e in events if e.get("run") == 1 and "step" in e]
+    last = [e for e in events if e.get("run") == 3 and "step" in e]
+    assert first and last
+    for e in first:  # one run to make after it (port 1), not two
+        assert e["eta_s"] == pytest.approx(e["s_per_step"] * ((e["steps"] - e["step"]) + e["steps"]) + setup)
+    for e in last:
+        assert e["eta_s"] == pytest.approx(e["s_per_step"] * (e["steps"] - e["step"]))
+    assert [e for e in events if e.get("run") == 2] == [{"run": 2, "runs": 3, "excite": names[2], "cached": True}]
+    setups = [e for e in events if e.get("phase") == "setup"]
+    assert [(e["run"], e["excite"]) for e in setups] == [(1, names[0]), (3, names[1])]
+    assert all(e["eta_s"] is None and "step" not in e for e in setups)  # no estimate: no pace before openEMS's
+    # with the estimate: its steps (here 1000 a run) and speed
+    est = runner.CheckEstimate("fine", mesh.cells, 5e-14, 1000, 3, 0, 0.0, 20e6, True, None, False, 50.0)
+    events = []
+    run_excitations(exe, m, mesh, _settings(), [0, 1], cache=FwCache(tmp_path / "c2"), progress=events.append,
+                    estimate=est, **kw)
+    per_run = setup + 1000 * mesh.cells / 50e6
+    setups = [e for e in events if e.get("phase") == "setup"]
+    assert [e["eta_s"] for e in setups] == pytest.approx([2 * per_run, per_run])
+    for e in (e for e in events if e.get("run") == 1 and "step" in e):
+        want = e["s_per_step"] * (max(1000 - e["step"], 0) + 1000) + setup
+        assert e["eta_s"] == pytest.approx(want)
+
+
+def test_eta_smooths_openems_pace(fake, tmp_path, monkeypatch):
+    """openEMS's progress lines give its pace over the last few seconds, which jumps from one line to the next (the
+    demo's Fast run read 94 to 136 steps/s on consecutive lines, its ETA 967 to 1372 s 20 s apart). A run's eta_s
+    takes the pace smoothed over the run so far (runner.PACE_SMOOTH: an exponential average of the readings, the
+    first reading as is)."""
+    exe, _log = fake
+    monkeypatch.setenv("FAKE_OEMS", "live:0.97:0.001")
+    monkeypatch.setenv("FAKE_OEMS_PACES", "1.0e-03,3.0e-03")
+    m, _ = _model(_board())
+    mesh = build_mesh(m, F_TOP)
+    kw = {"threads": 1, "cancel": threading.Event(), "workroot": tmp_path / "w", "time_limit_s": None}
+    events = []
+    run_excitations(exe, m, mesh, _settings(), [0], cache=FwCache(tmp_path / "c"), progress=events.append, **kw)
+    ran = [e for e in events if "step" in e]
+    assert len(ran) >= 3 and {e["s_per_step"] for e in ran} == {1e-3, 3e-3}
+    pace = None
+    for e in ran:
+        pace = e["s_per_step"] if pace is None else pace + runner.PACE_SMOOTH * (e["s_per_step"] - pace)
+        assert e["eta_s"] == pytest.approx(pace * (e["steps"] - e["step"]))
+    assert 0 < runner.PACE_SMOOTH < 1
+
+
+def test_eta_unknown_past_the_estimate(fake, tmp_path, monkeypatch):
+    """A run still going past the estimate's steps (its predicted ring-down: the demo's Fast run rang down 13 % past
+    it in Task 20a) has no ETA (null) rather than 0: it runs on until it rings down, its bound or its share of the
+    time limit, none of them known ahead."""
+    exe, _log = fake
+    monkeypatch.setenv("FAKE_OEMS", "live:0.97:0.001")  # rings down 50 dB after about 3800 steps
+    m, _ = _model(_board())
+    mesh = build_mesh(m, F_TOP)
+    kw = {"threads": 1, "cancel": threading.Event(), "workroot": tmp_path / "w", "time_limit_s": None}
+    est = runner.CheckEstimate("fast", mesh.cells, 5e-14, 300, 1, 0, 0.0, 20e6, True, None, False, 50.0)
+    events = []
+    run_excitations(exe, m, mesh, _settings(), [0], cache=FwCache(tmp_path / "c"), progress=events.append,
+                    estimate=est, **kw)
+    ran = [e for e in events if "step" in e]
+    assert [e["step"] for e in ran][:4] == [0, 200, 400, 600]
+    assert all(e["eta_s"] is not None for e in ran if e["step"] <= 300)
+    assert all(e["eta_s"] is None for e in ran if e["step"] > 300)
+
+
+# Task 20a's measured speeds on the demo board, 4 threads (task-20a-report.md, item R20.8.1 "After the fix" and the
+# run of that round): calibrate() of each preset's block, MC/s, and the preset's own run XML timed the same way
+# (Fine's also as is, 52.3, and in its run-like block study, 57.0; Fast's also its full run's average, 92.2).
+CAL_VS_RUN = {"fast": ((97.2, 98.1, 94.85), (97.7, 96.8, 92.2)),
+              "standard": ((87.9, 85.5, 82.53), (104.6, 96.9, 100.8)),
+              "fine": ((71.7, 70.8, 71.85), (53.9, 60.2, 57.0, 52.3))}
+
+
+def test_fine_estimate_corrected_never_optimistic(fake, tmp_path, monkeypatch):
+    """calibrate() reads Fine's run speed 1.24-1.37x high (its block is faster than Fine's run, unexplained: Task
+    20a concern 1), so Fine's estimate read about 20 % short and its "fits" could be optimistic. estimate_check takes
+    each preset's calibrated speed times runner.SPEED_FACTOR[preset]: Fine's makes its estimate at least the run's
+    time on every measured pairing (never short), and so "fits" (FIT_MARGIN over it) never optimistic on any
+    preset; Fast and Standard keep their calibrated speed (Fast's 24.3-min demo estimate against 25.3 measured is
+    not made worse; Standard's errs long already)."""
+    for name, (cal, run) in CAL_VS_RUN.items():
+        k = runner.SPEED_FACTOR[name]
+        assert max(cal) * k / min(run) <= runner.FIT_MARGIN, name  # "fits" never optimistic on any pairing
+    assert max(CAL_VS_RUN["fine"][0]) * runner.SPEED_FACTOR["fine"] <= min(CAL_VS_RUN["fine"][1])  # never short
+    assert runner.SPEED_FACTOR["fast"] == 1.0 and runner.SPEED_FACTOR["standard"] == 1.0
+    exe, _log = fake
+    monkeypatch.setenv("FAKE_OEMS_DT", "1e-13")
+    monkeypatch.setattr(runner, "calibrate", lambda *a, **k: 100.0)
+    s = _settings()
+    for preset in ("fast", "fine"):
+        cavities, _ = find_cavities(_board(), "VDD", "GND")
+        m = build_fw_model(_board(), SPEC, find_ports(_board(), SPEC, cavities, ["C1"])[0], preset=preset)
+        mesh = build_mesh(m, F_TOP)
+        e = estimate_check(exe, 1, m, mesh, s, "quick", load=0, time_limit_s=None)
+        mcps = 100.0 * runner.SPEED_FACTOR[preset]
+        assert e.mcells_per_s == pytest.approx(mcps)
+        assert e.seconds == pytest.approx(mesh.cells * e.steps / (mcps * 1e6) + runner._setup_s(mesh))

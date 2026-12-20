@@ -73,6 +73,12 @@ PdnResult.fullwave, and:
   when a run was stopped by the check's time limit (PdnResult.fullwave["capped"]). A
   FullwaveError while its peaks are refined into the grid leaves the comparison and a CAUTION "full-wave not used":
   the 2D curve signs off.
+- current, the sweep reaches past the comparison band's top (Task 19 review R19.3): to (1 + compare.MATCH)
+  min(f_top, compare.BAND_FMAX f_max) where that is above the sweep's own top, at the default grid's 80 points a
+  decade; else compare's rule 3 masks the band's top MATCH (a peak there could pair with one past the 2D side's end).
+  PdnResult.fullwave["f_fw"] / ["z_fw"] give the full-wave curve on the sweep's frequencies in [f_lo, top]: a quick
+  check's |Z| at the load with every other port in its termination (what it is compared on), a full check's |Z_in|
+  with the elements (what signs off); None where it is not compared (a full check: not used).
 
 Cache. A module-level LRU of CACHE_SIZE entries holds everything that does not depend on the elements: cavities,
 ports, stitches, branches, the meshes with their near-field corrections, modal models, the guard's direct solves and
@@ -132,6 +138,8 @@ from ..decap_detect import body_esl, mount_dicts, override_confirmed
 from ..elements import Decap, Vrm
 from ..fullwave import FullwaveError
 from ..fullwave.compare import (
+    BAND_FMAX,
+    MATCH,
     FwResult,
     board_facts,
     compare,
@@ -347,6 +355,8 @@ def run_pdn_plane(board: Board, spec: RailSpec, decaps: list[Decap], vrm: Vrm, z
     t0 = time.perf_counter()
     check_pdn(board, spec.net, spec.ref_net, spec.port_ref)
     grid = default_grid() if f is None else np.unique(np.asarray(f, dtype=np.float64))
+    if fullwave is not None and not fullwave.stale:
+        grid = _past_the_band(grid, fullwave.f_top, f_max)
     report = progress or (lambda _: None)
     decap_refs = [ref for d in decaps for ref in d.refs]
     with capped():
@@ -365,6 +375,18 @@ def run_pdn_plane(board: Board, spec: RailSpec, decaps: list[Decap], vrm: Vrm, z
         grid = np.unique(np.concatenate([grid, [x for x in (F_LEFF, f_max) if lo <= x <= hi]]))  # C12.6
         with plane.lock:
             return _run(board, spec, decaps, vrm, z_target, f_max, grid, plane, validated, report, t0, fullwave)
+
+
+def _past_the_band(grid: np.ndarray, f_top: float, f_max: float) -> np.ndarray:
+    """The sweep `grid` reaching (1 + MATCH) min(f_top, BAND_FMAX f_max), the top of what compare judges a band's top
+    resonance against (module docstring: Full-wave): extended at the default grid's density (80 points a decade)
+    where that is above its top, else as it is."""
+    top = (1 + MATCH) * min(float(f_top), BAND_FMAX * float(f_max))
+    hi = float(grid.max())
+    if not math.isfinite(top) or top <= hi * (1 + 1e-12):
+        return grid
+    n = max(1, math.ceil(80 * math.log10(top / hi)))
+    return np.unique(np.concatenate([grid, np.geomspace(hi, top, n + 1)[1:]]))
 
 
 def _legacy(board, spec, decaps, vrm, z_target, f_max, f, notes, mounts, mount_warnings) -> PdnResult:
@@ -981,7 +1003,8 @@ def _fullwave(board: Board, spec: RailSpec, curve: _Curve, f: np.ndarray, zc: np
     d = {"key": fw.key, "mode": fw.mode, "stale": bool(fw.stale), "used": False, "f_lo": float(fw.f_lo),
          "f_top": float(fw.f_top), "r_t": float(fw.r_t), "ports": list(fw.names), "runs": int(fw.runs),
          "cells": int(fw.cells), "rung_down": bool(fw.rung_down), "validated": [bool(ok), why], "comparison": None,
-         "source": None, "notes": list(fw.notes), "preset": fw.preset, "capped": bool(fw.capped)}
+         "source": None, "notes": list(fw.notes), "preset": fw.preset, "capped": bool(fw.capped), "f_fw": None,
+         "z_fw": None}
     out = _Fw(f, zc, corners, None, None, d, [])
     if fw.stale:
         out.notes.append(Note("full-wave result stale (the board, its stackup, mesh, ports or R_t changed since it "
@@ -1046,6 +1069,9 @@ def _fullwave(board: Board, spec: RailSpec, curve: _Curve, f: np.ndarray, zc: np
         out.notes.append(Note(f"full-wave not compared: {c.reason}", CAUTION))
         return out
     if fw.mode != "full":
+        on = (f >= fw.f_lo) & (f <= top)  # the quick check's |Z| at the load, the others in their terminations
+        if on.any():
+            d["f_fw"], d["z_fw"] = f[on].tolist(), np.abs(fc.at(f[on])[:, lc]).tolist()
         return out
     ports = [curve.ports[i] for i in i2]
 
@@ -1082,6 +1108,7 @@ def _fullwave(board: Board, spec: RailSpec, curve: _Curve, f: np.ndarray, zc: np
     fw_rows[1, at] = np.minimum(nom, rows.min(axis=0))[k]
     fw_rows[2, at] = np.maximum(nom, rows.max(axis=0))[k]
     d["used"] = True
+    d["f_fw"], d["z_fw"] = f[at].tolist(), fw_rows[0, at].tolist()
     if not ok:
         out.notes.append(Note(f"full-wave not validated: {why}", UNVALIDATED))
     return _Fw(f, zc, corners, fw_rows, zin, d, out.notes)

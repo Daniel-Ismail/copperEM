@@ -25,13 +25,18 @@ when the cell limit stopped refinement before any such step, and `converged` is 
 | `dc.result` | `{job_id}` (waits for the job) | `{converged, delta, h_mm, max_drop_v, band_v, budget_v, passed, load_drops, pad_drops, grid: {x0_mm, y0_mm, h_mm, nx, ny, layers}, drop_mv: [b64 per layer], j_a_per_mm: [b64 per layer], warnings, via_current_max_a, vias: [{name, at_mm, net, from_layer, to_layer, current_a, connected, limit_a, uuid}], findings: [<finding>], return, return_error, budget_mode, load_total_v}` (see "GND return" below) |
 | `dc.gnd_combined` | `{board_id, job_ids: [str]}` (waits for running jobs) | `{included: [rail net], skipped: [{rail, reason}], load_rise_v: {ref: V}, grid: {x0_mm, y0_mm, h_mm, nx, ny, layers} \| null, j_a_per_mm: [b64 per layer], rise_mv: [b64 per layer], ref_part: str \| null, vias: [{name, from_layer, to_layer, current_a, connected}], findings: [<finding>]}`: the GND returns of the given DC jobs added together, for information only (see "Combined GND rise" below). Evicted, failed and unknown job ids are listed in `skipped`, never an error |
 | `pdn.start` | `{board_id, rail}` | `{job_id}`, then `pdn.progress` notifications `{job_id, phase, step, steps}` while the plane model runs (`phase`: `"mesh"`, `"modes"`, `"sweep"`, `"converge"`, each counting its own `step` of `steps`; a phase may come again, e.g. `modes` and `converge` for a refined mesh; a run on the legacy model or a cache hit sends fewer or none). The rail is checked on the call itself (1001 as `pdn.run`). The job is kept as DC jobs are, apart from them (see "PDN jobs and the plane model" below) |
-| `pdn.result` | `{job_id}` (waits for the job) | the `pdn.run` result of the job. Evicted: 1004; unknown: -32602; a job that failed returns its error |
-| `pdn.run` | `{board_id, rail}` | `{f, z, z_lo, z_hi, z_target, f_max, markers: {M1, M2, M3}, unconfirmed, warnings, decaps: [{name, n, c, esr, esl, derate, source, confirmed, unconfirmed_fields, refs, esl_body, mounts}], mounts: [<mount>], mount_validated: [bool, reason], share: {name: [\|share\| per f]}, z_elem: {name: [\|Z\| per f]}, findings: [<finding>], model, ports: [{name, kind, ref, at_mm, layer, n_vias}], effectiveness: [{ref, dist_mm, l_eff_h, share, dz_removed_ohm}], quality: {h_mm, h2_mm, delta, peak_shift, converged, modes, guard_err, solve_s, unknowns} \| null, legacy_z: [\|Z\| per f] \| null, other_loads: {ref: [\|Z\| per f]}, plane_validated: [bool, reason] \| null, fullwave: null}`: `pdn.start` and `pdn.result` in one call (the same run and result) whose job is not kept: it evicts no kept PDN job, and `pdn.effectiveness`, `pdn.touchstone` and `report.export` cannot name it. The fields from `model` on are described in "PDN jobs and the plane model" |
+| `pdn.result` | `{job_id, fw_job_id?}` (waits for the job) | the `pdn.run` result of the job. Evicted: 1004; unknown: -32602; a job that failed returns its error. With `fw_job_id` (a kept full-wave check, waited for), the result with that check applied (spec §7.3: compared, and a current full check signing off with the 2D model; see "Full-wave check" below) |
+| `pdn.run` | `{board_id, rail}` | `{f, z, z_lo, z_hi, z_target, f_max, markers: {M1, M2, M3}, unconfirmed, warnings, decaps: [{name, n, c, esr, esl, derate, source, confirmed, unconfirmed_fields, refs, esl_body, mounts}], mounts: [<mount>], mount_validated: [bool, reason], share: {name: [\|share\| per f]}, z_elem: {name: [\|Z\| per f]}, findings: [<finding>], model, ports: [{name, kind, ref, at_mm, layer, n_vias}], effectiveness: [{ref, dist_mm, l_eff_h, share, dz_removed_ohm}], quality: {h_mm, h2_mm, delta, peak_shift, converged, modes, guard_err, solve_s, unknowns} \| null, legacy_z: [\|Z\| per f] \| null, other_loads: {ref: [\|Z\| per f]}, plane_validated: [bool, reason] \| null, fullwave: null}` (`fullwave` is an object only in a result with a full-wave check applied: `pdn.result` with `fw_job_id`): `pdn.start` and `pdn.result` in one call (the same run and result) whose job is not kept: it evicts no kept PDN job, and `pdn.effectiveness`, `pdn.touchstone` and `report.export` cannot name it. The fields from `model` on are described in "PDN jobs and the plane model" |
 | `pdn.effectiveness` | `{job_id, f_hz}` | `{f_hz, effectiveness, note}`: the kept job's `effectiveness` rows with `share` at another cursor frequency `f_hz` (`l_eff_h` at 1 MHz and `dz_removed_ohm` at M1 as in the job). From the job's cached plane model, no plane solve (at most 0.5 s). `f_hz` must lie within the job's `f` (else -32602). On a run swept with direct solves Z_board is at hand only at the frequencies the run evaluated and kept: the rows are at the nearest of them, returned as `f_hz`, and `note` says which frequency, how far it is from the one asked for (in %), and, when the run kept Z_board at only some of its frequencies (see below), how many (else `note` is `null`); when Z_board at 1 MHz (`l_eff_h`) or at M1 (`dz_removed_ohm`) was not kept: -32602 saying so (running it again keeps the same frequencies). A legacy-model job: -32602; evicted job, or its plane model no longer cached: 1004 |
 | `pdn.touchstone` | `{job_id, path}` | `{path, ports}`: writes the kept job's port matrix Z_board on its frequencies `f` as a Touchstone file (`# Hz Z RI R 1`, 15 significant digits, one `! port <i> <name> <kind> <x_mm> <y_mm> <layer>` comment line per port) and returns the path written and the job's `ports`, in the file's (and the matrix's) order. The extension is `.s<P>p` for `P` ports: a `.s<n>p` extension in `path` is set to it, any other name gets it added (`z` gives `z.s8p` for 8 ports). Parent directories are created; the file is written atomically (a temporary file in the same directory, then rename); a path that cannot be written: 1002 naming it. A run swept with direct solves that kept Z_board at only some of its frequencies (see below) gets no file: -32602 `... only <n> of its <m> frequencies are held ...` (a file on a subset of `f` is never written; running it again keeps the same frequencies). A legacy-model job: -32602; evicted job, or its plane model no longer cached: 1004 |
 | `view3d.scene` | `{board_id, rail, region_mm?: [x0, y0, x1, y1], dc_job_id?}` (waits for a running job) | `{stackup, region_mm, layers, vias, decaps, findings, empty_reason, dc_status, stale_keys: {dc_job_id}, bytes}`: the focused 3D scene of one rail and its `ref_net` in a board region, coloured by the kept DC job `dc_job_id` when given (see "Focused 3D scene" below). Bad `region_mm`: -32602; evicted job: 1004; over 25 MB: 1006 |
 | `pdn.planemap` | `{board_id, rail, f_hz, n?}` | `{f_hz, x0_mm, y0_mm, h_mm, nx, ny, z_ohm: <b64 float32 (ny, nx)>, port_mm, z_port_ohm, maps: [{cavity, x0_mm, y0_mm, h_mm, nx, ny, z_ohm, port_mm, z_port_ohm, ports_mm: [{name, at_mm}]}]}`: \|V\| over the plane per 1 A into the port at `f_hz` (`n` cells across the longer side, default 96, 1 to 1024), on the rail's `plane_model`. `maps` has one map per cavity (the legacy model: one, `cavity` `""`, `ports_mm` `[]`); the top-level fields are those of `maps[0]`. No plane pair: 1001 `no plane pair for <net>/<ref_net>` |
-| `report.export` | `{board_id, rail, dc_job_id, pdn_job_id?, path, project_name?, overrides?}` | `{path, verdict, warn_findings}`: writes the sign-off report (one self-contained HTML page, A4 print layout) to `path`. Uses the kept DC result of `dc_job_id` (1004 if it was evicted, as `dc.result`) and the kept PDN job `pdn_job_id` (a `pdn.start` job: its result as `pdn.result` gives it, waited for when still running, nothing solved again; 1004 if it was evicted, -32602 if unknown, of another board or of a rail whose settings differ, as `dc_job_id`). Without `pdn_job_id` it runs the PDN of `rail` as `pdn.run` does (on its `plane_model`) and keeps no job. `verdict` is `PASS`, `FAIL` or `NOT SIGNED OFF`; `warn_findings` counts the findings of severity `warn`. `overrides` are the project's class overrides (`{net: cls}`, default none): the rail net's class is confirmed only by an override. `project_name` defaults to the board file's name without extension |
+| `report.export` | `{board_id, rail, dc_job_id, pdn_job_id?, fw_job_id?, path, project_name?, overrides?}` | `{path, verdict, warn_findings}`: writes the sign-off report (one self-contained HTML page, A4 print layout) to `path`. Uses the kept DC result of `dc_job_id` (1004 if it was evicted, as `dc.result`) and the kept PDN job `pdn_job_id` (a `pdn.start` job: its result as `pdn.result` gives it, waited for when still running, nothing solved again; 1004 if it was evicted, -32602 if unknown, of another board or of a rail whose settings differ, as `dc_job_id`). Without `pdn_job_id` it runs the PDN of `rail` as `pdn.run` does (on its `plane_model`) and keeps no job. `verdict` is `PASS`, `FAIL` or `NOT SIGNED OFF`; `warn_findings` counts the findings of severity `warn`. `overrides` are the project's class overrides (`{net: cls}`, default none): the rail net's class is confirmed only by an override. `project_name` defaults to the board file's name without extension. With `fw_job_id` (a kept full-wave check) the PDN result is the one with that check applied, as `pdn.result` with `fw_job_id` gives it: the report's full-wave section names which engine set each part of the sign-off curve (spec §7.3) |
+| `pdn.fullwave.locate` | `{path?, remember?: bool}` | `{found, path, version}`: finds openEMS (see "Full-wave check" below) |
+| `pdn.fullwave.estimate` | `{job_id, mode: "quick"\|"full", region_mm?, time_limit_s?}` (waits for the PDN job; may take a minute the first time) | `{job_id, mode, time_limit_s, default, why, presets: [<row>], cells, steps, runs, seconds, f_lo_hz, cached_runs}`: the check's estimate per mesh preset and the preselected one |
+| `pdn.fullwave.run` | `{job_id, mode, preset?, time_limit_s?, region_mm?}` | `{fw_job_id}`, then `pdn.fullwave.progress` notifications `{fw_job_id, preset, phase, run, runs, excite, step, steps, eta_s, cached}`. One check at a time per engine: a second is -32602 `a full-wave check is already running (<fw_job_id>): ...` |
+| `pdn.fullwave.cancel` | `{fw_job_id}` | `{cancelled}`: true when the check was still running (its result is then the error 1008 `cancelled`), false when it had finished |
+| `pdn.fullwave.result` | `{fw_job_id}` (waits for the check) | `{fw_job_id, job_id, mode, preset, time_limit_s, capped, rung_down, f_lo_hz, f_top_hz, ports, runs, cells, r_t, f, z_fw, comparison, signoff: {f, z, z_lo, z_hi, source}, validated, used, notes, seconds}`. Evicted: 1004; unknown: -32602; a check that failed returns its error (1007), a cancelled one 1008 |
 
 Opened boards stay in the engine (each holds the parsed board and its geometry index) until `board.close`. The app
 closes the board it replaced once the new one is loaded (the same file re-opened after it changed on disk, or another
@@ -171,8 +176,8 @@ plane pair, or whose sign-off port is not on the planes, gets the legacy result,
   the run's wall time (s); `unknowns` the sign-off mesh's.
 - `legacy_z`: |Z| of the legacy model on the same `f`, for an A/B comparison.
 - `other_loads`: |Z| on `f` at each other load port of the rail, by `ref`.
-- `plane_validated`: `[ok, reason]` from the plane model's validation cases; `fullwave`: `null` (no full-wave check
-  yet).
+- `plane_validated`: `[ok, reason]` from the plane model's validation cases; `fullwave`: `null`, except in a result
+  with a full-wave check applied (`pdn.result` or `report.export` with `fw_job_id`, see "Full-wave check" below).
 - `decaps`: the groups as the plane model attaches them: a group with parts on the board uses its body ESL
   (`esl_body`, the package's unless the project gives `esl_body_h`, whatever `computed_mount_l` says), the mounting
   being part of the port's own network; `unconfirmed_fields` lists `esl_body` in place of `esl` and `mount`. `esl` and
@@ -217,6 +222,113 @@ the rail's cached plane model (at most 0.5 s after a run of the rail), else it b
 `h_m` (the sign-off mesh's cell size, m: the finer mesh of the pair), `converged`, `plane_validated` (`[ok, reason]`)
 and `fullwave` (`null`). They appear only for model `"2d"`: an entry without `plane_model` is the legacy model's
 (`"cavity"`), with every field as before. `settings.rails[]` holds each rail's `plane_model`.
+
+### Full-wave check (`pdn.fullwave.*`, spec §6.4-§6.7, §7.3)
+
+An on-demand openEMS check of a kept PDN job's rail (a `pdn.start` job on the plane model, `model` `"2d"`; a
+legacy-model job or one whose board was closed is -32602) on the same ports, run as a background job. openEMS is an
+external program, started as a child process (never linked); a check runs it on every core the engine may use
+(`os.sched_getaffinity`, else the CPU count), for its set-ups, its calibration and its runs.
+
+`pdn.fullwave.locate {path?, remember?}`: finds openEMS: `path` when given, else the path this engine was given before,
+else `EMSOLVER_OPENEMS`, the remembered setting, `PATH`. A candidate counts only if it runs and prints openEMS's banner.
+`{found: true, path (absolute), version (e.g. "v0.37.0")}`, or `{found: false, path: null, version: null}`. A `path`
+that is found is the one this engine checks with from then on; with `remember: true` the path found is stored in the
+settings file (`copperem/settings.json` under `XDG_CONFIG_HOME` or `~/.config`; `%APPDATA%` on Windows) for the next
+engine (a path not found is never stored). `path` not a non-empty string or `remember` not a boolean: -32602; the
+settings not writable: 1002. `pdn.fullwave.estimate` and `pdn.fullwave.run` without an openEMS: 1007 `openEMS not found:
+...`.
+
+The check's settings: `mode` `"quick"` (one run, the sign-off port `port` excited, every other port terminated in R_t)
+or `"full"` (one run per port: the full-wave port matrix, which signs off, §7.3); R_t near the plane pair's
+characteristic impedance (0.1-1 Ω); a pulse up to `f_top_hz` 1 GHz; each run bounded by the simulated time that a
+low-frequency limit of 10 MHz needs, and stopped earlier once its ports have rung down 50 dB. `region_mm` (`[x0, y0, x1,
+y1]`, as `view3d.scene`) crops the model to a box (ports not wholly inside are left out; the sign-off port must stay in
+it). Mesh presets, coarse to fine: `"fast"`, `"standard"`, `"fine"` (§6.7; each validated on its own: `validated` is
+`fullwave_validated(preset)`, `[ok, reason]`). `time_limit_s` (default 2700, 45 min; a positive number, else -32602) is
+a hard wall-clock limit for the whole check from `pdn.fullwave.run`: the runs get it less 30 s (kept for the comparison
+and the sign-off after them), each run its share of what is left, and a run still going at its share (less the time
+openEMS needs to stop) is stopped cleanly: `capped`, trusted only above the f_lo its simulated time reached (`f_lo_hz`),
+and said so in `notes`. Running past the limit needs a larger `time_limit_s`.
+
+`pdn.fullwave.estimate {job_id, mode, region_mm?, time_limit_s?}` (waits for the PDN job) estimates the check on each
+preset: a row `{preset, validated: [ok, reason], cells, steps, runs, cached_runs, seconds, fits, capped, f_lo_hz}` in
+`presets`, coarse to fine: `cells` its mesh's, `steps` per run (the longest: to the ring-down predicted from the 2D
+model, at most the run's bound), `runs` 1 (quick) or one per port (full), `cached_runs` of them already in the engine's
+run cache (free: an earlier check of the same model, mesh, settings and openEMS; a quick check's run is the full check's
+run of the sign-off port), `seconds` the wall time of the others (their openEMS set-ups included; no margin), `fits`
+whether every run, 1.25 x its estimate, fits its share of the limit, `capped` its opposite (a run may be stopped by the
+limit), `f_lo_hz` the lowest frequency the check is trusted at within the limit (`null` when none is reachable; at or
+above `f_top` 1 GHz it leaves nothing to compare). A preset whose model or mesh is refused (e.g. a short its coarser
+mesh would make: pick a finer preset) is `{preset, refused: reason}`. `default` is the preset preselected: the finest
+validated one that fits; `null` when none fits (or none can run), and `why` says so with each preset's over-limit
+estimate; `why` names the default otherwise. The top-level `cells`, `steps`, `runs`, `seconds`, `f_lo_hz` and
+`cached_runs` are the default's row's, all `null` when `default` is `null`. The estimate times openEMS on this machine
+(a calibration per preset and openEMS's time step set-up, both kept for later estimates and runs: about 80 s for the
+three presets of the demo board the first time) in its own request, so other methods are not blocked; it is bounded:
+after 300 s its openEMS is killed and it fails with 1007 `the estimate took longer than 300 s ...`. While a check runs
+it is -32602 `a full-wave check is already running (<fw_job_id>): ...` (its calibration would time openEMS against the
+running check). Fine's calibrated speed is taken at 0.72 x (the calibration reads Fine's runs up to 1.37 x fast;
+measured on the demo board), Fast's and Standard's as calibrated.
+
+`pdn.fullwave.run {job_id, mode, preset?, time_limit_s?, region_mm?}` checks its parameters, the PDN job and openEMS on
+the call and returns `{fw_job_id}`; the check runs in the background. Any preset may be run (the hard limit applies).
+Without `preset` it runs the `default` of the last `pdn.fullwave.estimate` with the same `job_id`, `mode`, `region_mm`
+and `time_limit_s`; with none, or when that default was `null`, -32602 (`pass 'preset' ...`, with the estimate's `why`).
+An unknown `preset` or `mode`: -32602. One check at a time per engine: a second `pdn.fullwave.run` while one runs is
+-32602 `a full-wave check is already running (<fw_job_id>): ...`.
+
+`pdn.fullwave.progress` notifications `{fw_job_id, preset, phase, run, runs, excite, step, steps, eta_s, cached}` (every
+key present, `null` where it does not apply): `phase` `"estimate"` (the model, openEMS's calibration and time step; the
+second one has `run` 0, `runs`, `steps` (the estimate's per run) and `eta_s` the estimate's `seconds`), `"setup"` (run
+`run` of `runs`, the port `excite` excited, before openEMS steps: `eta_s` the runs still to make at the estimate's
+speed), `"run"` (openEMS stepping, each time it reports its progress, every few seconds: `step` of `steps`, the run's
+bound, which a run that rings down never reaches; or `cached: true` for a run the cache served, which costs nothing),
+`"compare"` (the records read, compared and signed off). `eta_s` (s) is the time to the end of the runs still to make:
+this run's steps to go and, for each later run the cache does not serve, its steps and its openEMS set-ups, at openEMS's
+own pace (its readings averaged over the run, as they jump from one progress line to the next), a run's steps the
+estimate's (to its predicted ring-down); never past the time limit; `null` while a run is past the estimate's steps (it
+runs on to its ring-down, its bound or its share of the time limit, none known ahead).
+
+`pdn.fullwave.cancel {fw_job_id}` stops a running check: openEMS (its whole process group) is killed, whether it is
+stepping, setting up or calibrating, and `pdn.fullwave.result` returns 1008 `cancelled`. `{cancelled: true}` when it was
+running, `false` when it had already finished (its result stands). The runs finished before a cancel or a failure stay
+in the run cache, so the next check of the same model runs only the others (`cached_runs`).
+
+`pdn.fullwave.result {fw_job_id}` waits for the check and returns:
+- `fw_job_id`, `job_id` (its PDN job), `mode`, `preset`, `time_limit_s`; `capped` (a run was stopped by the limit),
+  `rung_down` (every run's record ends 10 dB or more below its peak), `f_lo_hz` (reached: the full-wave is trusted from
+  there up, §6.5), `f_top_hz`, `ports` (the full-wave ports, by name), `runs`, `cells`, `r_t` (Ω), `seconds` (the
+  check's wall time);
+- `f`, `z_fw`: the full-wave curve on the PDN job's frequencies from `f_lo_hz` up to its top: a quick check's |Z| at the
+  sign-off port with every other port in its termination (what it is compared on); a full check's |Z_in| with the
+  elements attached (what signs off); both `[]` when it was not compared (or, a full check, not used);
+- `comparison` (§6.6): `{peaks: [[f_2d, f_fw, rel]] (null where a peak has no partner), max_db, at_hz, passed, causes:
+  [str] (likely causes, most likely first, when it failed), band: [lo, hi], judged: [lo, hi], worst, peak_tol, db_tol,
+  compared, reason}`, or `null` when it could not be compared (the notes say why);
+- `signoff`: `{f, z, z_lo, z_hi, source}`, the sign-off curve with the check applied (§7.3): a current full check, the
+  point-by-point maximum of the 2D and full-wave |Z_in| (and bands) from `f_lo_hz` up, `source` per frequency `"2d"` or
+  `"fullwave"` (the engine that sets it there); a quick check, the 2D curve (`source` all `"2d"`; a disagreement is a
+  warning finding telling to run the full check);
+- `validated`: `[ok, reason]` of the preset (§6.7: a preset not validated is labelled so wherever it is used); `used`
+  whether the full-wave signs off (a current, compared full check); `notes` ([str]): the check's own notes (time-capped
+  runs with their f_lo, runs that did not ring down, ports left out, why it was not compared).
+
+The engine keeps the **2** most recently finished or fetched checks (a running one always); an evicted `fw_job_id` is
+1004. Errors of a check: 1007 with the reason (openEMS crashed: its last 20 lines; a model refused; the time limit used
+up before a run could start, the runs before it kept), 1008 `cancelled`.
+
+`pdn.result` and `report.export` with `fw_job_id` (waits for the check) apply it to a PDN result of the same rail net
+and reference net (another: -32602): the check's own PDN job gets the result the check computed; another PDN job (a
+later run, or another sign-off port) is run again with the check, which is current there only while its run cache key
+matches the model rebuilt from that job's board and rail (geometry, stackup, mesh, ports, R_t, openEMS), else stale
+(`fullwave.stale` true, not used, shown as stale; §7.3). The result's `fullwave` is then `{fw_job_id, key, mode, preset,
+stale, used, capped, f_lo, f_top, r_t, ports, runs, cells, rung_down, validated, comparison, source, f_fw, z_fw, notes}`
+(`source` per `f` as in `signoff.source`, `null` when not used; `f_fw`, `z_fw` as `f`, `z_fw` above, `null` when not
+compared), and `f`, `z`, `z_lo`, `z_hi`, the markers and the findings are those of the sign-off curve. With a current
+(not stale) full-wave check applied the 2D sweep reaches at least 1.15 x min(f_top, 3 f_max) (the comparison judges a
+peak at the band's top against one up to 15 % past it). The report's full-wave section gives the check, its comparison
+and which engine set each part of the sign-off curve.
 
 ### Focused 3D scene (`view3d.scene`)
 
@@ -412,12 +524,14 @@ all come from confirmed sources; `unconfirmed_fields` lists the rest.
 | -32700 | line is not JSON |
 | -32600 | invalid request: the line is JSON but not an object, or `method` is not a string (`id` is `null` when the request has none) |
 | -32601 | unknown method |
-| -32602 | missing or invalid parameter (including project-shape errors in `rail`); also a PDN job that cannot serve the request: `pdn.effectiveness` or `pdn.touchstone` on a legacy-model job, or on a run swept with direct solves that kept Z_board at only some of its frequencies (the message says how many) |
+| -32602 | missing or invalid parameter (including project-shape errors in `rail`); also a PDN job that cannot serve the request: `pdn.effectiveness` or `pdn.touchstone` on a legacy-model job, or on a run swept with direct solves that kept Z_board at only some of its frequencies (the message says how many); `pdn.fullwave.estimate` / `pdn.fullwave.run` on a legacy-model job or a closed board, `pdn.fullwave.run` without a `preset` and no estimate default to take (`pass 'preset' ...`), and either while a check runs (`a full-wave check is already running (<fw_job_id>): ...`); a `fw_job_id` of another rail net |
 | -32603 | internal error (a bug: message carries a short traceback) |
 | 1001 | setup error: the rail does not match the board: net, `ref_net`, source, sink or port refdes not found, or a part with no pad on the net (message names the problem and close matches). `dc.run`, `pdn.run`, `pdn.start` and `pdn.planemap` check the whole rail on the call itself; `pdn.planemap` also returns `no plane pair for <net>/<ref_net>` when the rail net or its reference net has no zone fill to form a plane pair. |
 | 1002 | file error: missing, unreadable or not a KiCad board; a file that cannot be written (`report.export`, `pdn.touchstone`) |
-| 1004 | `dc.result` (also `report.export`, `view3d.scene`) for a job whose result is no longer kept: run `dc.run` again. `pdn.result`, `pdn.effectiveness`, `pdn.touchstone` (and `report.export` for its `pdn_job_id`) for a PDN job no longer kept, or (`pdn.effectiveness`, `pdn.touchstone`) whose plane model is no longer cached: run `pdn.start` again |
+| 1004 | `dc.result` (also `report.export`, `view3d.scene`) for a job whose result is no longer kept: run `dc.run` again. `pdn.result`, `pdn.effectiveness`, `pdn.touchstone` (and `report.export` for its `pdn_job_id`) for a PDN job no longer kept, or (`pdn.effectiveness`, `pdn.touchstone`) whose plane model is no longer cached: run `pdn.start` again. `pdn.fullwave.result`, `pdn.fullwave.cancel` (and `pdn.result`, `report.export` for its `fw_job_id`) for a check no longer kept: run it again |
 | 1006 | `view3d.scene`: the scene's encoded result is over 25 MB (`scene is <n> MB, over the 25 MB limit: pick a smaller region`) |
+| 1007 | full-wave check failed (`pdn.fullwave.*`): openEMS not found (`openEMS not found: ...`), openEMS failed (exit code and its last 20 lines of output), its calibration or set-up failed or took too long, the model refused (e.g. the sign-off port outside `region_mm`), the time limit used up before a run could start (the runs before it kept), an estimate past its 300 s bound (`the estimate took longer than 300 s ...`) |
+| 1008 | full-wave check cancelled (`pdn.fullwave.cancel`): the message is `cancelled` |
 
 ## Link process
 

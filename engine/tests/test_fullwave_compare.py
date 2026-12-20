@@ -859,3 +859,25 @@ def test_fullwave_empty_band_is_not_compared_at_run_level(strip2d):
     assert [w for w in r.warnings if severity_of(w) == CAUTION and "full-wave not compared" in w]
     html = report_fullwave(r)
     assert "not compared" in html and "agree" not in html.replace("disagree", "")
+
+
+def test_sweep_extended_with_fullwave(strip2d):
+    """With a full-wave result attached, the 2D sweep reaches (1 + MATCH) min(f_top, 3 f_max) (Task 19 review R19.3):
+    the comparison's rule 3 then judges the whole band [f_lo, min(f_top, 3 f_max)] (its top 15 % masked when the 2D
+    side stops at the band's top). Here f_max 400 MHz: the band's top 1.2 GHz, past the default sweep's 1 GHz; the
+    sweep is extended to 1.38 GHz (80 per decade, as the default) and the comparison judged up to 1.2 GHz. Without a
+    full-wave result, or with a stale one, the sweep is the default."""
+    board, _base, curve = strip2d
+    fw = replace(_scaled_full(curve, lambda f: np.full(f.shape, 1.0)), f_top=2e9)
+    base = pr.run_pdn_plane(board, STRIP_SPEC, STRIP_DECAPS, STRIP_VRM, 0.05, 400e6)
+    r = pr.run_pdn_plane(board, STRIP_SPEC, STRIP_DECAPS, STRIP_VRM, 0.05, 400e6, fullwave=fw)
+    stale = pr.run_pdn_plane(board, STRIP_SPEC, STRIP_DECAPS, STRIP_VRM, 0.05, 400e6, fullwave=replace(fw, stale=True))
+    top = (1 + 0.15) * min(2e9, 3 * 400e6)
+    assert base.f.max() == pytest.approx(1e9) and stale.f.max() == pytest.approx(1e9)
+    assert r.f.max() == pytest.approx(top, rel=1e-12)
+    ext = r.f[r.f > 1e9 * (1 + 1e-9)]
+    assert len(ext) >= math.floor(80 * math.log10(top / 1e9)) - 1
+    c = r.fullwave["comparison"]
+    assert c["compared"] and c["band"][1] == pytest.approx(1.2e9) and c["judged"][1] == pytest.approx(1.2e9)
+    cs = stale.fullwave
+    assert cs["stale"] and cs["comparison"] is None
