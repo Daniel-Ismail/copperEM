@@ -58,15 +58,14 @@ A disagreement names its likely causes in §6.6's order, only those that apply (
 fringing on a small plane (Hammerstad's edge extension, hammerstad_dl, the one fringing model here, in the 2D model's
 cavities and in validation case 6: the fringing share of the smallest cavity's plane capacitance, at least
 FRINGING_MIN, its plane the rectangle of its outer outline's area and perimeter; the 2D model grows its cavities by
-that extension (cavities.py, Task 20d), and the text says so, but on a small plane the full-wave's fringing reads more:
-case 7's openEMS plane capacitance is 4.8-6.1 % above its plates' less the Debye share, Hammerstad's 1.7-1.9 %;
-fringing lowers the full-wave's resonances, so it is not named when the only failures are full-wave resonances above
-their 2D partners), a signal layer inside the pair (Cavity.between_copper), plate-edge coupling (a rail plate that
-does not cover its reference plate, or the reverse, by more than EDGE_MIN of its area), dielectric dispersion (the
-full-wave's Debye fit, csx.debye_fit, has eps' = eps_r only at its band's middle and (2 / pi) tan_d ln 10 more a
-decade below, less a decade above; the 2D model's eps_r is constant; named on any lossy board), mounting closed forms
-(the 2D ports' via, escape and pad inductances; the stacked straps' residual where there are any), conductor loss
-(the full-wave copper is PEC), mesh (both models').
+that extension (cavities.py, Task 20d), and the text says so, but on a small plane the full-wave's fringing can read
+more (validation/README.md, case 7); fringing lowers the full-wave's resonances, so it is not named when the only
+failures are full-wave resonances above their 2D partners), a signal layer inside the pair (Cavity.between_copper),
+plate-edge coupling (a rail plate that does not cover its reference plate, or the reverse, by more than EDGE_MIN of its
+area), dielectric dispersion (the full-wave's Debye fit, csx.debye_fit, has eps' = eps_r only at its band's middle and
+(2 / pi) tan_d ln 10 more a decade below, less a decade above; the 2D model's eps_r is constant; named on any lossy
+board), mounting closed forms (the 2D ports' via, escape and pad inductances; the stacked straps' residual where there
+are any), conductor loss (the full-wave copper is PEC), mesh (both models').
 
 The sign-off curve (§7.3): with a current full check, from f_lo up (and up to the full-wave's top) the point-by-point
 maximum of the 2D and full-wave |Z_in| and of their bands (signoff_curve), the 2D curve elsewhere; signoff_source

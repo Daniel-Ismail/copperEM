@@ -58,21 +58,41 @@ cavity not there) relates no two cavity voltages and couples nothing (mesh.build
 
 Port.plate_l (§4.3): per port node, the same term for its barrel through the near plate of its cavity (the plate on
 the mounting side, which the via passes in its antipad before it enters the cavity); it is in series with the node's
-branch. The strip that leaves the via over that antipad (Task 20d, ruling R20.10) is added to it: the branch network
-(branch.py) returns every surface strip on the near plate at the surface height h_s = z_between(mounting layer,
-near), but over the antipad there is no near plate under it and the strip's return is on the plates beyond, about
-h_s + r_a below it (the antipad's rim is r_a away) and no farther than the far plate h_far = z_between(mounting layer,
-far): [L'(w, min(h_far, h_s + r_a)) - L'(w, h_s)] * l, L' mounting.microstrip_l_per_m (Hammerstad's microstrip form),
-r_a the antipad radius (as the barrel term), r_pad the via's own pad radius (its pad covers the antipad's middle,
-where the current turns down the barrel).
-- An escaped via (item 1): w the escape width (PadMount.escape_width_m), l = max(0, min(e, r_a) - r_pad), e the
-  escape from the pad's edge to the via centre (PadMount.escapes_m). FastHenry, physical copper, tied: short_escape
-  -6.1 % -> -2.3 %, long_escape -1.8 % -> -0.3 %, two_vias_short_escape -9.3 % -> -7.1 %.
-- A via in the pad of a two-pad part (item 3): the body strip leaves it toward the other pad, w the pad width across
-  the part's axis (PadMount.pad_w_m), l = max(0, r_a - r_pad). The cavity part (tied less near, FastHenry's two
-  closures of the same copper) of via_in_pad -20.7 % -> +0.5 %, via_in_pad_thick -2.7 % -> +1.8 %, validation case
-  7's 0402 -12.6 % -> -1.5 %; case 7's 0402 tied 345.6 -> 368.5 pH (FastHenry 375.4, openEMS 373.9). A multi-pin
-  part's pads are tied (§4.2): no strip leaves a via in its pad, and it adds nothing.
+branch. To it is added the strip over the antipad (Task 20d, rulings R20.10, R20.11; _strip_over_antipad_l), one
+function of the via's escape e (PadMount.escapes_m: from the pad's edge to the via centre, 0 for a via in its pad).
+The branch network (branch.py) returns every surface strip on the near plate at h_s = z_between(mounting layer,
+near), but over the antipad there is no near plate under it. With L' mounting.microstrip_l_per_m (Hammerstad's
+microstrip form), h_far = z_between(mounting layer, far), r_a the antipad radius (as the barrel term), r_pad the via's
+own pad radius and dL'(w) = L'(w, min(h_far, h_s + r_a)) - L'(w, h_s):
+- Escape (item 1): an escape's run over the antipad returns on the plates beyond, about h_s + r_a below it (the
+  antipad's rim is r_a away) and no farther than the far plate: dL'(w_esc) * max(0, min(e, r_a) - r_pad), w_esc the
+  escape width (PadMount.escape_width_m). FastHenry, physical copper, tied: short_escape -6.1 % -> -2.3 %,
+  long_escape -1.8 % -> -0.3 %, two_vias_short_escape -9.4 % -> -7.1 %.
+- Via in the pad of a two-pad part: EMPIRICAL (FITTED), not a derived mechanism (fix round 1, ruling R20.11).
+  dL'(w_pad) * (VIP_RESIDUAL_M + VIP_HOLE_FRACTION * max(0, r_a - r_pad)), w_pad the pad width across the part's axis
+  (PadMount.pad_w_m): an antipad-independent residual plus a fifth of the strip over the antipad. Its form was chosen
+  and its two constants fitted on the cavity parts (tied less near: the branch network cancels) of FastHenry's
+  physical copper, on a fit set declared before the fit: via_in_pad, via_in_pad_thick, validation case 7's 0402 and
+  four one-parameter variants of the 0402 (cavity 0.4 mm, depth 0.05 and 0.2 mm, pads 0.35 mm), every one within
+  1.7 %; the hole share on FastHenry's hole on/off decks (case 7's 0402 with its antipad filled keeps 22.6 pH of the
+  ~26 pH the 2D lacked without the term: only ~4 pH sits on the antipad; here 4.4 of 27.4 pH scale with it). Its
+  antipad sensitivity, case 7's 0402 from 0.65 to 1.0 mm: +6.1 pH (FastHenry +10.4; the first form added 32).
+  Held out (never scored in the fit), cavity part / tied total at h = 0.5 mm: antipad 1.0 mm -1.3 / -1.7 %, cavity
+  0.1 mm -2.2 / -2.2 %, drill 0.3 mm +2.2 / +8.0 %, the via half out of its pad (e = r_pad / 2) -2.0 / -6.6 %,
+  abutting it (e = r_pad) -3.4 / -8.9 %, an 0603 with a via in each pad +1.2 / -4.3 %; the tied totals carry the near
+  closure's own error (drill 0.3 +14.8 %, half out -10.7 %, abutting -13.6 %, 0603 -11.0 %). Envelope (fitted and
+  validated on): pad width 0.35-0.95 mm, r_a - r_pad 0.075-0.3 mm, cavity 0.075-1.0 mm, mounting layer to near plate
+  0.05-0.2 mm, drill 0.2-0.3 mm, e 0-r_pad; outside it the term is an extrapolation. Where it sits: FastHenry's two
+  closures put the ~25 pH in the cavity part (tied less near), openEMS on case 7 more in the near closure; plate_l
+  and the branch are in series per node, so Z_in is the same whichever holds it and board Z does not depend on the
+  split, only on the form (validation/README.md, "The via-in-pad term").
+- One function of e: the via-in-pad term alone while the via's pad touches the pad (e <= r_pad), handed over
+  linearly to the escape term by e = r_pad + max(r_a - r_pad, STRIP_RAMP_MIN_M), the escape term alone beyond: no
+  step as a via moves out of its pad (case 7's 0402: under 0.2 pH per 50 um).
+- A multi-pin part's pads are tied (§4.2): no strip leaves a via in its pad, and it gets no via-in-pad term (w_pad 0).
+  Its escapes keep the escape term (ruling R20.12): on bga_2x2_dogbone the term adds 11.6 pH, and FastHenry's deck
+  with the near plane's antipad holes drawn reads 12.7 pH above the same deck without them (227.17 against 214.48 pH;
+  9.8 pH beyond the barrel's own 2.9 pH through the hole).
 
 Units: m, H.
 """
@@ -96,6 +116,11 @@ from .cavities import Cavity
 
 ANTIPAD_REACH_M = 1e-3  # cavity copper up to this far beyond a via's pad still surrounds it (antipad, edge notch)
 ANTIPAD_FALLBACK_M = 0.2e-3  # r_antipad = r + this where the plate's fill reaches the barrel (no antipad)
+# The via-in-pad term (module docstring: empirical, fitted on FastHenry's physical copper; validation/README.md, "The
+# via-in-pad term"): its antipad-independent length and the share of the full strip over the antipad it adds
+VIP_RESIDUAL_M = 0.125e-3
+VIP_HOLE_FRACTION = 0.19
+STRIP_RAMP_MIN_M = 0.1e-3  # the via-in-pad term hands over to the escape term over r_a - r_pad, at least this
 
 
 @dataclass(frozen=True)
@@ -228,13 +253,11 @@ def _port(board: Board, net: str, ref_net: str, ref: str, kind: str, cavities: l
                 nodes.append(ViaNode(key, far_net, c.index, (float(x), float(y)), r, 1))
                 near_net = _plate_net(c, near, net, ref_net)
                 r_a = _antipad_r(copper, near, near_net, (x, y), r)
-                if e > 0:  # an escape leaves the via (item 1)
-                    w, ell = m.escape_width_m, min(e, r_a) - rp
-                else:  # a via in its pad: a two-pad part's body strip leaves it (item 3); a multi-pin pad is tied
-                    w, ell = m.pad_w_m or m.escape_width_m, (r_a - rp) if two_pad else 0.0
+                # a multi-pin part's pads are tied (§4.2): no via-in-pad term (w_pad 0)
+                w_pad = (m.pad_w_m or m.escape_width_m) if two_pad else 0.0
                 plate_l.append(_plate_segment_l(st, copper, near, near_net, (x, y), r)
-                               + _strip_over_antipad_l(st.z_between(mount, near), st.z_between(mount, far), r_a, w,
-                                                       ell))
+                               + _strip_over_antipad_l(st.z_between(mount, near), st.z_between(mount, far), r_a, rp,
+                                                       e, m.escape_width_m, w_pad))
     note = None
     if not nodes:
         if found:
@@ -260,15 +283,25 @@ def _plate_segment_l(st: Stackup, copper: _Copper, layer: str, pnet: str, xy: tu
     return MU0 * st.layer(layer).thickness / (2 * math.pi) * math.log(_antipad_r(copper, layer, pnet, xy, r) / r)
 
 
-def _strip_over_antipad_l(h_s: float, h_far: float, r_a: float, w: float, ell: float) -> float:
-    """The strip over the antipad (Task 20d items 1 and 3, module docstring): a strip of width w that leaves a port
-    via and runs ell over the near plate's antipad (radius r_a) returns on the plates beyond it, not on the near plate
-    h_s under it: [L'(w, min(h_far, h_s + r_a)) - L'(w, h_s)] * ell, L' mounting.microstrip_l_per_m. The return
-    height is capped at h_s + r_a (the antipad's rim is r_a away). 0 for ell <= 0 or a part mounted on the near plate
-    (h_s = 0)."""
-    if ell <= 0 or h_s <= 0:
+def _strip_over_antipad_l(h_s: float, h_far: float, r_a: float, r_pad: float, e: float, w_esc: float,
+                          w_pad: float) -> float:
+    """The strip over the antipad (Task 20d items 1 and 3, one function of the escape e; module docstring). With
+    dL(w) = L'(w, min(h_far, h_s + r_a)) - L'(w, h_s) (L' mounting.microstrip_l_per_m) and a = max(0, r_a - r_pad):
+    the escape term dL(w_esc) max(0, min(e, r_a) - r_pad) (item 1) plus (1 - u) times the via-in-pad term
+    dL(w_pad) (VIP_RESIDUAL_M + VIP_HOLE_FRACTION a) (empirical, fitted), u = (e - r_pad) / max(a, STRIP_RAMP_MIN_M)
+    clipped to [0, 1]: the via-in-pad term alone while the via's pad touches the pad (e <= r_pad), the escape term
+    alone once the escape has crossed the antipad (e >= r_a), linear in between. w_pad 0: no via-in-pad term (a
+    multi-pin part). 0 for a part mounted on the near plate (h_s = 0)."""
+    if h_s <= 0:
         return 0.0
-    return (microstrip_l_per_m(w, min(h_far, h_s + r_a)) - microstrip_l_per_m(w, h_s)) * ell
+    hc = min(h_far, h_s + r_a)
+    a = max(0.0, r_a - r_pad)
+    escape = (microstrip_l_per_m(w_esc, hc) - microstrip_l_per_m(w_esc, h_s)) * max(0.0, min(e, r_a) - r_pad)
+    if w_pad <= 0:
+        return escape
+    in_pad = (microstrip_l_per_m(w_pad, hc) - microstrip_l_per_m(w_pad, h_s)) * (VIP_RESIDUAL_M + VIP_HOLE_FRACTION * a)
+    u = min(1.0, max(0.0, (e - r_pad) / max(a, STRIP_RAMP_MIN_M)))
+    return (1.0 - u) * in_pad + escape
 
 
 def _segment_l(st: Stackup, copper: _Copper, a: Cavity, b: Cavity, net: str, ref_net: str,

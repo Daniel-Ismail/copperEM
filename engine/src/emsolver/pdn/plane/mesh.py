@@ -7,8 +7,9 @@ hole around the via in either plate (or in both, merged): the via then couples a
 holes (plane splits, slots) and holes with no attached via in them (other nets' vias) stay. The filled polygon is then
 grown by the cavity's fringing extension Cavity.edge_m (cavities.py; 0 for a cavity as drawn): each part's outer
 outline out by it, each remaining hole with no drill through it in by it (a via clearance, Cavity.drilled_holes, is
-not a free edge), a hole the shrink would close or split left as it is (_grown), each part on its own (islands
-closer than 2 edge_m are not merged: no face links two parts). Each part, grown, (an island) is then rasterised on its
+not a free edge), a hole the shrink would close or split left as it is (_grown; a part whose grown copper would not
+be one polygon is meshed as drawn, with a CAUTION note the run reports), each part on its own (islands closer than
+2 edge_m are not merged: no face links two parts). Each part, grown, (an island) is then rasterised on its
 own by dc.grid.rasterize (coverage per cell, copper length per cell face) on one square lattice of pitch h shared by
 all cavities (anchored at their common lower-left corner, so a via lies in the same lattice cell of every cavity and
 part). A cavity's lattice is the window of it over the cavity's
@@ -114,7 +115,7 @@ from shapely.geometry import MultiPolygon, Polygon
 from ...constants import C0
 from ...dc.grid import LayerGrid, grid_shape, rasterize
 from ...dc.network import MIN_COVERAGE, MIN_FACE
-from ...notes import UNVALIDATED, Note
+from ...notes import CAUTION, UNVALIDATED, Note
 from .cavities import Cavity, _polygons, hole_key
 from .ports import Port, Stitch, ViaNode
 
@@ -297,14 +298,14 @@ def _rasterize_part(part: Polygon, lattice: tuple[float, float, int, int], h: fl
     return g, (i0, j0)
 
 
-def _grown(part: Polygon, dl: float, drilled: frozenset = frozenset()) -> Polygon:
-    """A part with its outer outline moved out by dl and each of its holes shrunk by dl (fringing: Cavity.edge_m,
-    cavities.py), mitred corners; the part itself for dl <= 0. A hole a drill passes through (its hole_key in
-    `drilled`, Cavity.drilled_holes) is not a free edge and keeps its outline, as does a hole the shrink would close or
-    split (a slot narrower than 2 dl: the copper either side stays apart); a result that is not one polygon
-    (degenerate holes) leaves the part as drawn."""
+def _grown(part: Polygon, dl: float, drilled: frozenset = frozenset()) -> tuple[Polygon, bool]:
+    """(A part with its outer outline moved out by dl and each of its holes shrunk by dl (fringing: Cavity.edge_m,
+    cavities.py), mitred corners, whether it was left as drawn instead); the part itself for dl <= 0. A hole a drill
+    passes through (its hole_key in `drilled`, Cavity.drilled_holes) is not a free edge and keeps its outline, as does
+    a hole the shrink would close or split (a slot narrower than 2 dl: the copper either side stays apart); a result
+    that is not one polygon (degenerate holes) leaves the part as drawn (True: _meshed notes it)."""
     if dl <= 0:
-        return part
+        return part, False
     holes = []
     for ring in part.interiors:
         hole = Polygon(ring)
@@ -312,7 +313,7 @@ def _grown(part: Polygon, dl: float, drilled: frozenset = frozenset()) -> Polygo
         holes.append(small if small.geom_type == "Polygon" and not small.is_empty else hole)
     shell = Polygon(part.exterior).buffer(dl, join_style="mitre")
     out = _polygons(shell.difference(shapely.union_all(holes)) if holes else shell)
-    return out.geoms[0] if len(out.geoms) == 1 else part
+    return (out.geoms[0], False) if len(out.geoms) == 1 else (part, True)
 
 
 def _attached_polys(cavities: list[Cavity], xy: list[list[tuple[float, float]]]) -> list[MultiPolygon]:
@@ -320,11 +321,19 @@ def _attached_polys(cavities: list[Cavity], xy: list[list[tuple[float, float]]])
     return [_fill_antipads(c.poly, np.asarray(p, dtype=float).reshape(-1, 2)) for c, p in zip(cavities, xy)]
 
 
-def _meshed(cavities: list[Cavity], polys: list[MultiPolygon]) -> list[MultiPolygon]:
+def _meshed(cavities: list[Cavity], polys: list[MultiPolygon]) -> tuple[list[MultiPolygon], list[Note]]:
     """The polygons the mesh rasterises: each part of polys[k] grown by cavity k's fringing extension (_grown), one
-    grown polygon per part, in the same order (not merged: islands closer than 2 edge_m stay distinct parts)."""
-    return [MultiPolygon([_grown(part, c.edge_m, c.drilled_holes) for part in poly.geoms])
-            for c, poly in zip(cavities, polys)]
+    grown polygon per part, in the same order (not merged: islands closer than 2 edge_m stay distinct parts); and a
+    CAUTION note per cavity with a part _grown left as drawn (its plane capacitance there without the extension)."""
+    out, notes = [], []
+    for c, poly in zip(cavities, polys):
+        grown = [_grown(part, c.edge_m, c.drilled_holes) for part in poly.geoms]
+        out.append(MultiPolygon([g for g, _ in grown]))
+        if n := sum(drawn for _, drawn in grown):
+            notes.append(Note(f"cavity {c.upper}/{c.lower}: {n} part(s) of its copper could not be grown by the "
+                              f"fringing extension ({c.edge_m * 1e3:.3g} mm) and are meshed as drawn (their plane "
+                              "capacitance reads a little low)", CAUTION))
+    return out, notes
 
 
 def _nearest_part(parts: list[Polygon], xy: np.ndarray) -> np.ndarray:
@@ -358,7 +367,7 @@ def build_system(cavities: list[Cavity], ports: list[Port], stitches: list[Stitc
         at[n.cavity].setdefault(n.key, n.xy)
 
     polys = _attached_polys(cavities, [list(xy.values()) for xy in at])
-    meshed = _meshed(cavities, polys)
+    meshed, grow_notes = _meshed(cavities, polys)
     anchor = (min(p.bounds[0] for p in meshed), min(p.bounds[1] for p in meshed))
     grids: list[LayerGrid] = []
     node_index: list[np.ndarray] = []
@@ -401,7 +410,7 @@ def build_system(cavities: list[Cavity], ports: list[Port], stitches: list[Stitc
 
     node_of: dict[tuple[str, int], int] = {}
     spread: dict[tuple[str, int], tuple[np.ndarray, np.ndarray]] = {}  # (key, cavity) -> b's unknowns and weights
-    notes: list[Note] = []
+    notes: list[Note] = list(grow_notes)
     for c in cavities:
         keys = list(at[c.index])
         if not keys:
@@ -509,7 +518,7 @@ def auto_h(cavities: list[Cavity], ports: list[Port], stitches: list[Stitch], f_
     xy: dict[int, list[tuple[float, float]]] = {c.index: [] for c in cavities}
     for n in nodes:
         xy.get(n.cavity, []).append(n.xy)
-    polys = _meshed(cavities, _attached_polys(cavities, [xy[c.index] for c in cavities]))
+    polys, _ = _meshed(cavities, _attached_polys(cavities, [xy[c.index] for c in cavities]))  # build_system notes
     anchor = (min(p.bounds[0] for p in polys), min(p.bounds[1] for p in polys))  # build_system's lattice
     lam = C0 / (f_top * math.sqrt(max(c.eps_r for c in cavities)))
     top = min(lam / CELLS_PER_WAVELENGTH, H_MAX)

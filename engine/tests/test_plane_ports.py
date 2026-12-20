@@ -7,6 +7,7 @@ through via in the pad (0.4 mm via pad, 0.2 mm drill: barrel radius 0.1 mm + pla
 
 from __future__ import annotations
 
+import itertools
 import math
 from dataclasses import replace
 
@@ -127,37 +128,83 @@ def test_stitch_plate_l_from_the_antipad():  # 0.8 mm square hole in the VDD pla
     assert {s.key: s for s in st}[f"V{k}"].plate_l == pytest.approx((_plate_l(h),), rel=1e-6)
 
 
-@pytest.mark.parametrize("escape_mm", [0.0, 0.3, 0.95])
-def test_port_plate_l_adds_the_strip_over_the_antipad(escape_mm):
-    """Task 20d items 1 and 3: C1's VDD pad (0.5 mm square at (19.5, 20) mm, F.Cu) escapes e up a 0.2 mm track to a
-    via (0.4 mm pad, 0.2 mm drill), or has the via in it (e = 0), in a 0.8 mm square antipad of GND In1, its near
-    plate (VDD In2 the far plate). Over the antipad the strip that leaves the via has no near plate under it: its
-    return is on the plates beyond, and plate_l is the barrel term plus [L'(w, min(h_far, h_s + r_a)) - L'(w, h_s)] *
-    l, h_s = 0.1 mm (F.Cu to In1), h_far = 0.335 mm (F.Cu to In2), r_a = 0.4 mm, r_pad = 0.2 mm. An escaped via
-    (item 1): w = 0.2 mm, the track, l = max(0, min(e, r_a) - r_pad). A via in the pad of a two-pad part (item 3): w =
-    0.5 mm, the pad (the body strip leaves the via toward the other pad), l = r_a - r_pad."""
-    x, y, r_a, e = 19.5 * MM, 20 * MM, 0.4 * MM, escape_mm * MM
-    vx, vy = x, y + (0.25 * MM + e if e > 0 else 0.0)  # the via centre e beyond the pad's edge (in the pad: e = 0)
+# The via-in-pad term's fitted constants (ports.py, Task 20d fix round 1: empirical, fitted on FastHenry's physical
+# copper; validation/README.md, "The via-in-pad term"): its hole-independent length and the antipad's share.
+VIP_RESIDUAL_M, VIP_HOLE_FRACTION, RAMP_MIN_M = 0.125 * MM, 0.19, 0.1 * MM
+
+
+def _strip(e, w_esc, w_pad, r_a=0.4 * MM, r_pad=0.2 * MM, h_s=0.1 * MM, h_far=0.335 * MM):
+    """The strip term of ports.py written out (module docstring there): with dL(w) = L'(w, min(h_far, h_s + r_a)) -
+    L'(w, h_s) and a = r_a - r_pad, the escape term dL(w_esc) max(0, min(e, r_a) - r_pad) plus (1 - u) times the
+    via-in-pad term dL(w_pad) (VIP_RESIDUAL_M + VIP_HOLE_FRACTION a), u = (e - r_pad) / max(a, RAMP_MIN_M) in [0, 1]
+    (w_pad 0: no via-in-pad term)."""
+    hc = min(h_far, h_s + r_a)
+
+    def dl(w):
+        return microstrip_l_per_m(w, hc) - microstrip_l_per_m(w, h_s)
+
+    a = max(0.0, r_a - r_pad)
+    vip = dl(w_pad) * (VIP_RESIDUAL_M + VIP_HOLE_FRACTION * a) if w_pad > 0 else 0.0
+    u = min(1.0, max(0.0, (e - r_pad) / max(a, RAMP_MIN_M)))
+    return (1 - u) * vip + dl(w_esc) * max(0.0, min(e, r_a) - r_pad)
+
+
+def _unit_board(offset):
+    """C1 (0402 at (20, 20) mm: VDD pad, 0.5 mm square, at (19.5, 20) mm) with its VDD via (0.4 mm pad, 0.2 mm drill)
+    `offset` above the pad centre (0: in the pad), a 0.2 mm track from the pad centre to it, in a 0.8 mm square
+    antipad of GND In1 (its near plate; VDD In2 the far plate): the unit geometry of the strip term."""
+    x, y, r_a = 19.5 * MM, 20 * MM, 0.4 * MM
+    vx, vy = x, y + offset
     part = {"ref": "C1", "kind": "decap", "at": (20 * MM, 20 * MM), "pkg": "Capacitor_SMD:C_0402_1005Metric",
-            "value": "100n", "pins": [(-0.5 * MM, 0.0, "VDD", e == 0), (0.5 * MM, 0.0, "GND", True)]}
+            "value": "100n", "pins": [(-0.5 * MM, 0.0, "VDD", False), (0.5 * MM, 0.0, "GND", True)]}
     board = plane_pair_board(a=0.05, b=0.04, d=0.2e-3, parts=[part, *PARTS])
-    vias = [*board.vias, Via("VDD", (vx, vy), 0.4 * MM, 0.2 * MM, ("F.Cu", "B.Cu"))] if e > 0 else board.vias
-    tracks = [Track("F.Cu", "VDD", (x, y), (vx, vy), 0.2 * MM)] if e > 0 else []
+    vias = [*board.vias, Via("VDD", (vx, vy), 0.4 * MM, 0.2 * MM, ("F.Cu", "B.Cu"))]
+    tracks = [Track("F.Cu", "VDD", (x, y), (vx, vy), 0.2 * MM)] if offset > 0 else []
     gnd = Zone("GND", "In1.Cu", fill_around(vx - r_a, vy - r_a, vx + r_a, vy + r_a))
-    board = replace(board, vias=vias, tracks=tracks, zones=[gnd if z.net == "GND" else z for z in board.zones])
+    return replace(board, vias=vias, tracks=tracks, zones=[gnd if z.net == "GND" else z for z in board.zones])
+
+
+@pytest.mark.parametrize("escape_mm", [0.0, 0.1, 0.2, 0.3, 0.95])
+def test_port_plate_l_adds_the_strip_over_the_antipad(escape_mm):
+    """Task 20d items 1 and 3 as one term of the via's escape e (fix round 1, review Important 1): on the unit
+    geometry (_unit_board: h_s = 0.1 mm F.Cu to In1, h_far = 0.335 mm F.Cu to In2, r_a = 0.4 mm, r_pad = 0.2 mm) the
+    port node's plate_l is the barrel term plus _strip: the via-in-pad term (empirical, w_pad = 0.5 mm the pad across
+    the body) up to e = r_pad (the via's pad touching the pad), item 1's escape term (w_esc = 0.2 mm, the track) from
+    e = r_a on, the one handing over to the other linearly in between."""
+    e = escape_mm * MM
+    board = _unit_board(0.25 * MM + e if e > 0 else 0.0)  # the via centre e beyond the pad's edge (in the pad: e = 0)
     st = board.stackup
-    h_s, h_far = st.z_between("F.Cu", "In1.Cu"), st.z_between("F.Cu", "In2.Cu")
-    assert (h_s, h_far) == pytest.approx((0.1 * MM, 0.335 * MM))
+    assert (st.z_between("F.Cu", "In1.Cu"), st.z_between("F.Cu", "In2.Cu")) == pytest.approx((0.1 * MM, 0.335 * MM))
     p = port(board, "C1")
-    assert [n.xy for n in p.nodes] == [pytest.approx((vx, vy))]
-    w, ell = (0.2 * MM, max(0.0, min(e, r_a) - 0.2 * MM)) if e > 0 else (0.5 * MM, r_a - 0.2 * MM)
-    strip = (microstrip_l_per_m(w, min(h_far, h_s + r_a)) - microstrip_l_per_m(w, h_s)) * ell
-    assert p.plate_l == pytest.approx((_plate_l(r_a) + strip,), rel=1e-9)
+    assert len(p.nodes) == 1
+    strip = _strip(e, 0.2 * MM if e > 0.2 * MM else 0.5 * MM, 0.5 * MM)
+    assert p.plate_l == pytest.approx((_plate_l(0.4 * MM) + strip,), rel=1e-9)
     assert strip > 0
 
 
+def test_strip_term_continuous_in_the_escape():
+    """Review Important 1 (ruling R20.11 a): moving the via out of its pad in 50 um steps, from the pad centre to
+    0.6 mm beyond the pad's edge (through e = r_pad, where its pad stops touching the pad, and r_a, where the escape
+    has crossed the antipad), changes plate_l by no more than 5 pH a step (before: 36.8 pH in the pad, 0 for
+    0 < e <= r_pad, 22.3 and 44.7 pH at e = 0.3 and 0.4 mm)."""
+    offsets = [k * 0.05 * MM for k in range(18)]  # 0 .. 0.85 mm above the pad centre: e = 0 .. 0.6 mm
+    plate = [port(_unit_board(s), "C1").plate_l[0] for s in offsets]
+    steps = [abs(b - a) for a, b in itertools.pairwise(plate)]
+    assert max(steps) <= 5e-12, [round(d * 1e12, 2) for d in steps]
+    assert plate[0] - _plate_l(0.4 * MM) == pytest.approx(_strip(0.0, 0.5 * MM, 0.5 * MM), rel=1e-9)
+    assert plate[-1] - _plate_l(0.4 * MM) == pytest.approx(_strip(0.6 * MM, 0.2 * MM, 0.5 * MM), rel=1e-9)
+
+
+def test_strip_term_constants_are_the_fitted_ones():
+    """The via-in-pad term's constants are the fitted ones this module writes out (validation/README.md)."""
+    from emsolver.pdn.plane import ports
+
+    assert (ports.VIP_RESIDUAL_M, ports.VIP_HOLE_FRACTION, ports.STRIP_RAMP_MIN_M) == \
+        (VIP_RESIDUAL_M, VIP_HOLE_FRACTION, RAMP_MIN_M)
+
+
 def test_multi_pin_via_in_pad_has_no_pad_strip():
-    """Task 20d item 3 is a two-pad part's: the body strip leaves its via over the antipad. A multi-pin part's pads
+    """The via-in-pad term (Task 20d item 3, empirical since fix round 1) is a two-pad part's. A multi-pin part's pads
     are tied (its package, §4.2): no strip leaves a via in its pad, and its nodes keep the barrel term alone."""
     p = port(B2, "U1")
     assert p.nodes and p.plate_l == pytest.approx([_plate_l(R_BARREL + 0.2 * MM)] * len(p.nodes), rel=1e-9)

@@ -300,7 +300,7 @@ def phys_l(case: dict, h: float | None = None) -> float:
     if geo["closure"] != "near":
         raise ValueError(f"{geo['name']}: closure {geo['closure']!r} is not 'near' or 'tied'")
     spec = RailSpec("VDD", 1.0, "", [(ref, 1.0)] if kind == "load" else [])
-    cavs, _ = find_cavities(board, "VDD", "GND")
+    cavs, _ = find_cavities(board, "VDD", "GND", fringing=False)  # as _port_l (the branches do not read the mesh)
     ports, _, notes = find_ports(board, spec, cavs, [ref] if kind == "decap" else [])
     if len(cavs) != 1 or len(ports) != 1 or notes:
         raise ValueError(f"{ref}: expected one cavity and one port, got {len(cavs)}, {len(ports)} ({notes})")

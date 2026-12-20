@@ -121,7 +121,9 @@ def hole_key(ring) -> tuple[int, int]:
 
 
 def _drilled_holes(board: Board, poly: MultiPolygon) -> frozenset:
-    """hole_key of every hole of poly that holds the centre of a via or a plated hole (any net)."""
+    """hole_key of every hole of poly that holds the centre of a via or a plated hole (any net). Every pad with a drill
+    is plated: the board model has no plated flag, but the KiCad importer leaves non-plated holes (np_thru_hole) out
+    of Board.pads (io/kicad.py), so a mounting hole without plating is a free edge here, as it should be."""
     holes = [Polygon(ring) for part in poly.geoms for ring in part.interiors]
     pts = [v.center for v in board.vias] + [p.center for p in board.pads if p.drill > 0]
     if not holes or not pts:
