@@ -27,7 +27,9 @@ from .notes import UNVALIDATED, severity_of
 from .pdn.decap_detect import MOUNTING_L
 from .pdn.fullwave.compare import source_ranges
 from .pdn.mounting import FORMULA_SOURCES
+from .pdn.fullwave.presets import PRESET_NAMES
 from .pdn.plane.run import GUARD_TOL
+from .pdn.plane.validated import agreement_line, fullwave_agreement
 from .pdn.run import PdnResult
 from .pipeline import DEFAULT_VRM
 from .project import RailSpec
@@ -420,6 +422,9 @@ def _fullwave(r: PdnResult) -> str:
     ok, why = fw["validated"]
     rows.append(("Full-wave validation", ("confirmed: " if ok else f'<span class="pending">{PENDING}</span>: ')
                  + _e(why)))
+    lines = [f"{preset}: {agreement_line(row)}" for preset in PRESET_NAMES[::-1] for row in fullwave_agreement(preset)]
+    if lines:  # R20.15: the 2D model's agreement with full-wave is a known limit, not a gate (validation case 7)
+        rows.append(("2D vs full-wave (known limit)", "<br>".join(_e(x) for x in lines)))
     if fw["used"]:
         parts = [f"{'full-wave' if k == 'fullwave' else '2D plane model'} {eng(a, 'Hz')} – {eng(b, 'Hz')}"
                  for k, a, b in source_ranges(r.f, fw["source"])]

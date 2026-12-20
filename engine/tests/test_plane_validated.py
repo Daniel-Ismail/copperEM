@@ -146,30 +146,39 @@ def _case(passed=True, **kw):
 
 
 def test_fullwave_validated_reads_the_recorded_cases(tmp_path, monkeypatch):
-    """Spec §8 and §6.7: full-wave results are "validated" only while cases 6 and 7 pass, on Fine as on every other
-    preset (Task 20a's review, Minor 3: Fine needed case 6 only); fullwave_validated() reads the record the openems
-    validation job writes (engine/src/emsolver/pdn/fullwave/fw_cases.json): every case passed, cases 6, 7_lshape and
-    7_slot among them."""
+    """Spec §8 (R20.15): full-wave results are "validated" only while case 6 passes (the openEMS full check against
+    the analytic cavity), on Fine as on every other preset; case 7 (the 2D model's agreement with full-wave) is
+    recorded beside it but does not gate. fullwave_validated() reads the record the openems validation job writes
+    (engine/src/emsolver/pdn/fullwave/fw_cases.json)."""
     _fw_record(tmp_path, monkeypatch, {"cases": {"6": _case(), "7_lshape": _case(max_db=1.1),
                                                  "7_slot": _case(max_db=1.4)}})
     ok, why = validated.fullwave_validated()
-    assert ok and why.startswith("full-wave cases 6, 7_lshape, 7_slot pass") and "openEMS v0.37.0" in why
+    assert ok and why.startswith("full-wave case 6 passes") and "openEMS v0.37.0" in why
+    assert validated.FW_REQUIRED == ("6",)
+
+
+def test_fullwave_validated_ignores_case_7(tmp_path, monkeypatch):
+    """Case 6 passed with 7_slot failed (or 7_lshape failed, or neither recorded): validated; the case 7 verdict
+    stays in the record for fullwave_agreement."""
+    for sevens in ({"7_slot": _case(False, max_db=2.6, db_tol=2.0)}, {"7_lshape": _case(False)},
+                   {"7_lshape": _case(False), "7_slot": _case(False)}, {}):
+        _fw_record(tmp_path, monkeypatch, {"cases": {"6": _case(), **sevens}})
+        ok, why = validated.fullwave_validated()
+        assert ok and "case 6 passes" in why and "7_" not in why, why
 
 
 @pytest.mark.parametrize(("doc", "reason"), [
     (None, "no full-wave validation record"),
     ("{not json", "unreadable"),
     ({"cases": {"7_lshape": _case(), "7_slot": _case()}}, "case 6: not recorded"),
-    ({"cases": {"6": _case(), "7_lshape": _case()}}, "case 7_slot: not recorded"),
-    ({"cases": {"6": _case(), "7_slot": _case()}}, "case 7_lshape: not recorded"),
-    ({"cases": {"6": _case(), "7_lshape": _case(), "7_slot": _case(False, why="|Z| 2.6 dB at 2.1 GHz")}},
-     "case 7_slot: failed"),
+    ({"cases": {"6": _case(False, why="|Z| 1.6 dB at 2.1 GHz"), "7_lshape": _case(), "7_slot": _case()}},
+     "case 6: failed (|Z| 1.6 dB at 2.1 GHz)"),
     ({"cases": {"6": _case(passed="yes"), "7_lshape": _case(), "7_slot": _case()}}, "case 6: failed"),
     ({"cases": []}, "unreadable"),
 ])
 def test_fullwave_validated_fails_closed(tmp_path, monkeypatch, doc, reason):
-    """Fail closed: the record absent, unparsable, without case 6, 7_lshape or 7_slot, or with any case not passed
-    (passed must be the JSON true) gives (False, reason)."""
+    """Fail closed on case 6: the record absent, unparsable, without case 6, or with case 6 not passed (passed must be
+    the JSON true) gives (False, reason)."""
     _fw_record(tmp_path, monkeypatch, doc)
     ok, why = validated.fullwave_validated()
     assert not ok and reason in why, why
@@ -182,17 +191,58 @@ def test_fullwave_record_is_package_data():
 
 
 def test_fullwave_validated_failed_case_says_why_from_its_numbers(tmp_path, monkeypatch):
-    """A failed case without a "why" is described from its own numbers: the resonances past peak_tol (or with no
+    """A failed case 6 without a "why" is described from its own numbers: the resonances past peak_tol (or with no
     partner) and |Z| past db_tol, so the UNVALIDATED note says what failed."""
     peaks = [[5.6e8, 5.72e8, 0.018], [2.07e9, 2.16e9, 0.043], [2.9e9, None, None]]
-    _fw_record(tmp_path, monkeypatch, {"cases": {"6": _case(), "7_lshape": _case(False, peaks=peaks, max_db=2.5,
-                                                                                    peak_tol=0.03, db_tol=2.0),
-                                                 "7_slot": _case()}})
+    _fw_record(tmp_path, monkeypatch, {"cases": {"6": _case(False, peaks=peaks, max_db=2.5, peak_tol=0.03,
+                                                            db_tol=2.0)}})
     ok, why = validated.fullwave_validated()
-    assert not ok and why.startswith("case 7_lshape: failed (")
+    assert not ok and why.startswith("case 6: failed (")
     assert "2.07 GHz" in why and "+4.3 %" in why and "limit 3 %" in why and "1.8 %" not in why
     assert "2.9 GHz" in why and "no full-wave partner" in why
     assert "2.5 dB" in why and "limit 2 dB" in why
+
+
+def _slot_peaks(r):
+    return [[6.4e8, 6.4e8 * (1 + r), r]]
+
+
+def test_fullwave_agreement_lists_case_7_per_preset(tmp_path, monkeypatch):
+    """fullwave_agreement(preset): one row per recorded case 7 entry (7_lshape, 7_slot): its verdict, the worst
+    resonance shift (the largest |difference|, signed, in %) and the worst |Z| difference, with the limits; its line
+    reads "2D vs full-wave on <case>: resonance <x> %, |Z| <y> dB, within / outside the 3 % / 2 dB limits"."""
+    lshape = _case(True, peaks=[[5.6e8, 5.7e8, -0.017], [2.0e9, 2.1e9, 0.0045]], max_db=1.04, peak_tol=0.03,
+                   db_tol=2.0)
+    slot = _case(False, peaks=_slot_peaks(-0.0337), max_db=1.43, peak_tol=0.03, db_tol=2.0)
+    doc = {"cases": {"6": _case(), "7_lshape": lshape, "7_slot": slot},
+           "presets": {"fast": {"cases": {"6": _case(), "7_lshape": lshape, "7_slot": slot}}, "standard": {"cases": {}}}}
+    _fw_record(tmp_path, monkeypatch, doc)
+    rows = validated.fullwave_agreement("fast")
+    assert [r["case"] for r in rows] == ["7_lshape", "7_slot"]
+    assert [r["passed"] for r in rows] == [True, False]
+    assert rows[0]["resonance_pct"] == pytest.approx(-1.7) and rows[0]["max_db"] == pytest.approx(1.04)
+    assert rows[1]["resonance_pct"] == pytest.approx(-3.37)
+    assert validated.agreement_line(rows[0]) == ("2D vs full-wave on the L-shaped plane: resonance -1.7 %, |Z| 1.04 "
+                                                 "dB, within the 3 % / 2 dB limits")
+    assert validated.agreement_line(rows[1]) == ("2D vs full-wave on the slotted plane: resonance -3.4 %, |Z| 1.43 "
+                                                 "dB, outside the 3 % / 2 dB limits")
+    assert [r["case"] for r in validated.fullwave_agreement("fine")] == ["7_lshape", "7_slot"]
+    assert validated.fullwave_agreement("standard") == []  # nothing recorded for it
+    assert validated.fullwave_agreement("nope") == []
+
+
+def test_fullwave_agreement_unpartnered_resonance_and_no_record(tmp_path, monkeypatch):
+    """A resonance with no partner puts the case outside whatever its flag says in the line; an absent, unreadable or
+    malformed record gives no rows (the agreement is informational: case 6 gates)."""
+    c = _case(True, peaks=[[2.9e9, None, None]], max_db=0.5, peak_tol=0.03, db_tol=2.0)
+    _fw_record(tmp_path, monkeypatch, {"cases": {"7_slot": c}})
+    (row,) = validated.fullwave_agreement()
+    assert "no partner" in validated.agreement_line(row)
+    for doc in ("{not json", {"cases": []}, {"cases": {"7_slot": "x"}}):
+        _fw_record(tmp_path, monkeypatch, doc)
+        assert validated.fullwave_agreement() == []
+    monkeypatch.setattr(validated, "fw_cases_path", lambda: tmp_path / "absent.json")
+    assert validated.fullwave_agreement() == []
 
 
 # ---- per preset (spec §6.7): each preset validated on its own, fail closed ------------------------------------------
@@ -204,24 +254,30 @@ def _presets_doc(**presets):
 
 def test_fullwave_validated_per_preset(tmp_path, monkeypatch):
     """fullwave_validated(preset): Fine reads the record's "cases" (as before); Standard and Fast their own entry under
-    "presets", each needing cases 6, 7_lshape and 7_slot recorded and passed (§6.7: each preset validated on cases 6
-    and 7). A preset that is not recorded, or misses a case, or failed one, is not validated; the others are not
-    affected."""
+    "presets", each needing case 6 recorded and passed (spec §8, R20.15; case 7 does not gate). A preset that is not
+    recorded, or misses case 6, or failed it, is not validated; the others are not affected."""
     good = {"6": _case(), "7_lshape": _case(max_db=1.2), "7_slot": _case(max_db=1.5)}
     _fw_record(tmp_path, monkeypatch, _presets_doc(standard=good,
-                                                   fast={**good, "7_lshape": _case(False, max_db=2.6, db_tol=2.0)}))
+                                                   fast={**good, "6": _case(False, max_db=2.6, db_tol=2.0)}))
     ok, why = validated.fullwave_validated()
-    assert ok and why.startswith("full-wave cases 6, 7_lshape, 7_slot pass")
+    assert ok and why.startswith("full-wave case 6 passes")
     assert validated.fullwave_validated("fine") == (ok, why)
     ok, why = validated.fullwave_validated("standard")
-    assert ok and why.startswith("full-wave cases 6, 7_lshape, 7_slot pass on the standard mesh preset")
+    assert ok and why.startswith("full-wave case 6 passes on the standard mesh preset")
     ok, why = validated.fullwave_validated("fast")
-    assert not ok and why.startswith("fast mesh preset: case 7_lshape: failed (") and "2.6 dB" in why
+    assert not ok and why.startswith("fast mesh preset: case 6: failed (") and "2.6 dB" in why
+
+
+def test_fullwave_validated_per_preset_case_7_failure_does_not_gate(tmp_path, monkeypatch):
+    """Case 6 passed and 7_slot failed on Fast: Fast stays validated (the app showed it UNVALIDATED before R20.15)."""
+    good = {"6": _case(), "7_lshape": _case(), "7_slot": _case(False, peaks=_slot_peaks(-0.0337))}
+    _fw_record(tmp_path, monkeypatch, _presets_doc(fast=good))
+    assert validated.fullwave_validated("fast")[0]
 
 
 @pytest.mark.parametrize(("presets", "reason"), [
     ({}, "standard mesh preset: not recorded"),
-    ({"standard": {"6": _case(), "7_slot": _case()}}, "standard mesh preset: case 7_lshape: not recorded"),
+    ({"standard": {"7_lshape": _case(), "7_slot": _case()}}, "standard mesh preset: case 6: not recorded"),
     ({"standard": "nope"}, "unreadable"),
 ])
 def test_fullwave_validated_per_preset_fails_closed(tmp_path, monkeypatch, presets, reason):

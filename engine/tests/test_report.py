@@ -375,6 +375,25 @@ def test_report_fullwave_section_names_the_sources(demo_board, demo_spec_2d, dem
     assert "<h2>Full-wave check</h2>" not in render_report(demo_board, "demo", demo_spec_2d, demo_dc, demo_pdn_2d, NOW)
 
 
+def test_report_fullwave_lists_the_2d_agreement_per_preset(demo_board, demo_spec_2d, demo_dc, demo_pdn_2d,
+                                                          monkeypatch):
+    """R20.15: the 2D model's agreement with full-wave (validation case 7) is a known limit, listed per preset in the
+    full-wave section, one line per case: resonance, |Z|, within / outside the limits."""
+    from emsolver import report as rep
+
+    def rows(preset):
+        slot = {"case": "7_slot", "passed": False, "resonance_pct": -3.37, "max_db": 1.43, "peak_tol": 0.03,
+                "db_tol": 2.0, "unpartnered": False}
+        return [{**slot, "case": "7_lshape", "passed": True, "resonance_pct": -1.71, "max_db": 1.04}, slot]
+
+    monkeypatch.setattr(rep, "fullwave_agreement", rows)
+    r = replace(demo_pdn_2d, fullwave=_fw_dict(demo_pdn_2d))
+    sec = _section(render_report(demo_board, "demo", demo_spec_2d, demo_dc, r, NOW), "Full-wave check")
+    for preset in ("fast", "standard", "fine"):
+        assert f"{preset}: 2D vs full-wave on the slotted plane: resonance -3.4 %, |Z| 1.43 dB, outside the 3 % / 2 dB limits" in sec
+        assert f"{preset}: 2D vs full-wave on the L-shaped plane: resonance -1.7 %, |Z| 1.04 dB, within the 3 % / 2 dB limits" in sec
+
+
 def test_report_fullwave_quick_and_stale(demo_board, demo_spec_2d, demo_dc, demo_pdn_2d):
     """A quick check only: the 2D model signs off, the report says so and to run the full check; a stale result is
     shown as stale and not used."""

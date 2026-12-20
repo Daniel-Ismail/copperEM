@@ -28,7 +28,7 @@ Task 20a):
   (ruling R20.1; that rule was removed). Demo: 0.71 M cells, dt 0.122 ps (openEMS's own; 0.128 ps before U1's
   GND escapes had lines across: two 100 um cells in a row beside its post, Task 20a fix round 2).
 
-Every preset is validated on its own (validation cases 6 and 7, the same thresholds; fullwave_validated(preset)): a
+Every preset is validated on its own (validation case 6, the same thresholds; fullwave_validated(preset)): a
 preset that fails is labelled UNVALIDATED wherever it is used. This module has no dependencies (geometry.py and
 mesh.py read it)."""
 

@@ -646,9 +646,11 @@ def plane_model_validated() -> tuple[bool, str]:
 # ---- fullwave_validated(): validation cases 6 and 7 as the openems job records them ---------------------------------
 
 FW_CASES_FILE = "fw_cases.json"  # in emsolver.pdn.fullwave: validation/test_fullwave_rect.py (6), _vs_2d.py (7)
-# spec §8 and §6.7: full-wave results are "validated" only while case 6 and both case 7 boards pass, on every mesh
-# preset (Fine too: Task 20a's review, minor 3; before presets case 6 alone)
-FW_REQUIRED = ("6", "7_lshape", "7_slot")
+# spec §8 (R20.15): full-wave results are "validated" only while case 6 passes, on every mesh preset (Fine too).
+# Case 7 (the 2D model against openEMS) is recorded with its own §6.6 verdict as the 2D model's agreement with
+# full-wave (fullwave_agreement) and does not gate.
+FW_REQUIRED = ("6",)
+AGREEMENT_CASES = {"7_lshape": "the L-shaped plane", "7_slot": "the slotted plane"}  # case 7's boards
 
 
 def fw_cases_path():
@@ -656,56 +658,100 @@ def fw_cases_path():
     return resources.files("emsolver.pdn.fullwave").joinpath(FW_CASES_FILE)
 
 
+def _fw_cases(preset: str) -> dict:
+    """The record's case entries of a mesh preset (Fine: "cases"; the others: "presets": {name: {"cases": ...}}).
+    Raises on a missing or unreadable record, or a preset not in it: KeyError with the reason for those."""
+    path = fw_cases_path()
+    if not path.is_file():
+        raise KeyError(f"no full-wave validation record ({FW_CASES_FILE}: run the openems validation job)")
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    if preset == "fine":
+        cases = doc["cases"]
+    else:
+        entry = (doc.get("presets") or {}).get(preset)
+        if entry is None:
+            raise KeyError(f"not recorded in {FW_CASES_FILE} (run the openems validation job)")
+        cases = entry["cases"]
+    if not isinstance(cases, dict) or not all(isinstance(c, dict) for c in cases.values()):
+        raise ValueError("'cases' is not an object of case records")
+    return cases
+
+
 def fullwave_validated(preset: str = "fine") -> tuple[bool, str]:
     """(True, summary) while the full-wave validation record (fw_cases_path: validation case 6, the openEMS full check
-    of a 20 x 20 mm plane pair against the analytic cavity, and case 7, against the 2D model on an L-shape and a
-    slotted plane, as the openems validation job last wrote it) holds, for the mesh preset `preset`, its required
-    cases and every case of it passed. Fine (the default) reads the record's "cases", Standard and Fast their own entry,
-    "presets": {name: {"cases": ...}}, their reasons prefixed "<preset> mesh preset: "; each needs cases 6, 7_lshape
-    and 7_slot (FW_REQUIRED, spec §6.7 and §8). Fails
-    closed: no record, an unreadable one, a preset not recorded, a required case not in it, any case whose "passed"
-    is not true, or an unknown preset gives (False, reason). Not cached: the job may rewrite the record while the
-    engine runs, and reading it is cheap."""
+    of a 20 x 20 mm plane pair against the analytic cavity, as the openems validation job last wrote it) holds, for
+    the mesh preset `preset`: case 6 recorded and passed (FW_REQUIRED, spec §8, R20.15). Case 7 (the 2D model against
+    openEMS on an L-shape and a slotted plane) does not gate: fullwave_agreement reports it. Fine (the default) reads
+    the record's "cases", Standard and Fast their own entry, "presets": {name: {"cases": ...}}, their reasons
+    prefixed "<preset> mesh preset: ". Fails closed: no record, an unreadable one, a preset not recorded, case 6 not in
+    it or not passed (its "passed" must be true), or an unknown preset gives (False, reason). Not cached: the job may
+    rewrite the record while the engine runs, and reading it is cheap."""
     if preset not in PRESET_NAMES:
         return False, f"unknown mesh preset {preset!r}: one of {', '.join(PRESET_NAMES)}"
     fine = preset == "fine"
     pre = "" if fine else f"{preset} mesh preset: "
-    path = fw_cases_path()
     try:
-        if not path.is_file():
-            return False, f"{pre}no full-wave validation record ({FW_CASES_FILE}: run the openems validation job)"
-        doc = json.loads(path.read_text(encoding="utf-8"))
-        if fine:
-            cases = doc["cases"]
-        else:
-            entry = (doc.get("presets") or {}).get(preset)
-            if entry is None:
-                return False, f"{pre}not recorded in {FW_CASES_FILE} (run the openems validation job)"
-            cases = entry["cases"]
-        if not isinstance(cases, dict) or not all(isinstance(c, dict) for c in cases.values()):
-            raise ValueError("'cases' is not an object of case records")
+        cases = _fw_cases(preset)
+    except KeyError as e:
+        return False, pre + str(e.args[0])
     except Exception as e:  # noqa: BLE001 - fail closed on anything
         return False, f"{pre}full-wave validation record unreadable: {type(e).__name__}: {e}"
     for name in FW_REQUIRED:
         if name not in cases:
             return False, f"{pre}case {name}: not recorded in {FW_CASES_FILE}"
-    for name in sorted(cases):
         c = cases[name]
         if c.get("passed") is not True:
             why = c.get("why") or _fw_why(c)
             return False, f"{pre}case {name}: failed" + (f" ({why})" if why else "")
-    versions = sorted({str(c["openems"]) for c in cases.values() if c.get("openems")})
-    rows = []
-    for name in sorted(cases):
-        c = cases[name]
-        try:
-            rows.append(f"case {name} {float(c['max_db']):.2f} dB off the peaks (tolerance {float(c['db_tol']):g} dB)")
-        except (KeyError, TypeError, ValueError):
-            continue
     on = "" if fine else f" on the {preset} mesh preset"
-    built = ", ".join(versions) or "version not recorded"  # one line per replacement field: Python 3.11
-    return True, (f"full-wave cases {', '.join(sorted(cases))} pass{on} (openEMS {built})"
-                  + (f": {'; '.join(rows)}" if rows else ""))
+    c = cases[FW_REQUIRED[0]]
+    built = str(c["openems"]) if c.get("openems") else "version not recorded"
+    try:
+        row = f": case {FW_REQUIRED[0]} {float(c['max_db']):.2f} dB off the peaks (tolerance {float(c['db_tol']):g} dB)"
+    except (KeyError, TypeError, ValueError):
+        row = ""
+    return True, f"full-wave case {', '.join(FW_REQUIRED)} passes{on} (openEMS {built}){row}"
+
+
+def fullwave_agreement(preset: str = "fine") -> list[dict]:
+    """The 2D model's agreement with full-wave on a mesh preset: one row per recorded case 7 entry (AGREEMENT_CASES,
+    in that order): {"case", "passed" (its §6.6 verdict), "resonance_pct" (the largest |difference| of its resonances
+    that have a partner, signed, in %; None when none), "unpartnered" (a resonance has no partner), "max_db" (|Z| off the
+    resonances), "peak_tol", "db_tol"}. Informational (R20.15): [] for an unknown preset, a missing, unreadable or
+    malformed record, or a preset without case 7; it never raises."""
+    if preset not in PRESET_NAMES:
+        return []
+    try:
+        cases = _fw_cases(preset)
+    except Exception:  # noqa: BLE001 - informational only
+        return []
+    rows = []
+    for name in AGREEMENT_CASES:
+        c = cases.get(name)
+        if not isinstance(c, dict):
+            continue
+        try:
+            peaks = c.get("peaks") or []
+            diffs = [float(p[2]) for p in peaks if p[0] is not None and p[1] is not None and p[2] is not None]
+            rows.append({"case": name, "passed": c.get("passed") is True,
+                         "resonance_pct": 100 * max(diffs, key=abs) if diffs else None,
+                         "unpartnered": len(diffs) < len(peaks), "max_db": float(c["max_db"]),
+                         "peak_tol": float(c["peak_tol"]), "db_tol": float(c["db_tol"])})
+        except (KeyError, TypeError, ValueError, IndexError):
+            continue
+    return rows
+
+
+def agreement_line(row: dict) -> str:
+    """One row of fullwave_agreement as a line: "2D vs full-wave on <case>: resonance <x> %, |Z| <y> dB, within / outside
+    the 3 % / 2 dB limits" (outside when its verdict failed or a resonance has no partner)."""
+    x = row["resonance_pct"]
+    res = "no resonance" if x is None else f"{x:+.1f} %"
+    if row["unpartnered"]:
+        res += " (a resonance has no partner)"
+    within = "within" if row["passed"] and not row["unpartnered"] else "outside"
+    return (f"2D vs full-wave on {AGREEMENT_CASES[row['case']]}: resonance {res}, |Z| {row['max_db']:.2f} dB, "
+            f"{within} the {row['peak_tol'] * 100:g} % / {row['db_tol']:g} dB limits")
 
 
 def _fw_why(c: dict) -> str:
