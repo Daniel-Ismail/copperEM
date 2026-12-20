@@ -25,6 +25,14 @@ Seen from the mounting layer `side` (Port.layer), c has a near plate N and a far
   pitch, to every entry, as mount_inductance. A multi-pin part (IC, VRM, more than two pads) has no body strip: pin
   to pin is its package, a short at board level (§4.2). h_s = Stackup.z_between(side, N) (z_between(side, F) for a
   part on N itself: mount_inductance's rule).
+- Two-pad parts, drawn as the copper is (ruling R20.5, FastHenry on the physical copper: validation/
+  test_plane_mount.py "phys_cases"). Their strips run from pad to pad and on to the via centres, so they already hold
+  the loop down to N, the flux of the via segments' common loop: l less c 1 1^T, c that loop (the bare via segments
+  with every node tied, _common_loop). With one via per pad this is l at h_v = 0; with several the via-to-via partials
+  stay (a pad's vias with no escape are not one conductor, l stays positive definite). A pad's run is only its part
+  beyond the body (mounting._run_out_m: none for an escape that leaves the pad sideways or toward the body), and
+  each escape ends half a barrel radius short of its via's centre (mounting.escape_strip_m). mount_inductance's near
+  closure draws the same. A multi-pin part keeps the via segments (between its ideal ties they are its loop).
 - Ties: the attached branches meet at the port's pads of F's net and end at separate cavity nodes; the return
   branches are tied at both ends (the pads of N's net; the plate N).
 
@@ -32,8 +40,9 @@ The matrix. l (k x k, k = len(Port.nodes)): V_tie - V_node_i = j omega sum_j l[i
 pads' voltage against the return pads', V_node_i that of node i's barrel at N against N, i_j the current down
 attached branch j and the total returning up the return branches. It is the Schur complement of the partial-
 inductance system P = [[A, B], [B^T, C]] (attached, return): the return currents u (1^T u = 1^T i) and their drop v
-solve [[C, 1], [1^T, 0]] [u; v] = [B^T i; 1^T i], and l = A - B U - 1 v^T. With one via per pad of a two-pad part it
-is mount_inductance(..., closure="near") of the same geometry. On a bottom-side part the attached vias are the
+solve [[C, 1], [1^T, 0]] [u; v] = [B^T i; 1^T i], and l = A - B U - 1 v^T (less the common loop for a two-pad part).
+With every node tied, 1 / (1^T l^-1 1), a two-pad part's is mount_inductance(..., closure="near") of the same
+geometry. On a bottom-side part the attached vias are the
 reference net's; V_tie, V_node and i all change sign against the physical frame (V(rail) - V(reference), current
 into the rail pads), so l is the same there: every port node has sign +1 (ports.py).
 
@@ -66,7 +75,16 @@ from ...constants import MU0
 from ...model import Board, Pad
 from ...notes import CAUTION, Note
 from ..decap_detect import COINCIDE, MOUNTING_L
-from ..mounting import SNAP_M, PadMount, _fills, _in_pad_m, _pad_mount, microstrip_l_per_m
+from ..mounting import (
+    SNAP_M,
+    PadMount,
+    _fills,
+    _in_pad_m,
+    _pad_mount,
+    _run_out_m,
+    escape_strip_m,
+    microstrip_l_per_m,
+)
 from .cavities import Cavity
 from .ports import Port, _axis_pad, _far_plate, _plate_net
 
@@ -133,6 +151,16 @@ def _block(att: list[_Leg], ret: list[_Leg], h_v: float, pad_h: dict[str, float]
     return a - b @ u - np.outer(np.ones(k), v) + body_h
 
 
+def _common_loop(att: list[_Leg], ret: list[_Leg], h_v: float) -> np.ndarray:
+    """c 1 1^T, c the loop L of the bare via segments (no escapes, pads or body) with every node tied: the via pair's
+    flux between the port's rail and return sides, which a two-pad part's strips already hold (R20.5)."""
+    bare = [[_Leg(g.xy, g.r, 0.0, 0.0, g.pad) for g in legs] for legs in (att, ret)]
+    lv = _block(*bare, h_v, {}, 0.0)
+    one = np.ones(len(att))
+    c = 1.0 / float(one @ np.linalg.lstsq(lv, one, rcond=None)[0])
+    return c * np.outer(one, one)
+
+
 def _checked(mat: np.ndarray) -> tuple[np.ndarray | None, str]:
     """(mat symmetrised and read-only, "") if it is finite, symmetric and positive definite, else (None, why)."""
     if not np.all(np.isfinite(mat)):
@@ -188,6 +216,8 @@ def port_branches(board: Board, port: Port, net: str, ref_net: str, cavities: li
     def other(pad: Pad) -> Pad:  # the pad-to-pad axis sets a two-pad part's pad width, as mount_geometry
         return _axis_pad(pads, pad, net, ref_net)
 
+    # R20.5: a two-pad part's escape ends half a barrel radius short of its via's centre (escape_strip_m)
+    strip = escape_strip_m if two_pad else (lambda e, _r: e)
     found: dict[str, tuple[PadMount, float]] = {}  # attached key -> (its pad's mount, escape), first pad wins
     for pad in own:
         if pad.net != far_net:
@@ -203,9 +233,9 @@ def port_branches(board: Board, port: Port, net: str, ref_net: str, cavities: li
             raise ValueError(f"port {port.name}: node {node.key} is not found from its {far_net} pads")
         m, e = found[node.key]
         mounts[m.pad] = m
-        att.append(_Leg(node.xy, node.r, e, microstrip_l_per_m(m.escape_width_m, h_s) * e, m.pad))
+        att.append(_Leg(node.xy, node.r, e, microstrip_l_per_m(m.escape_width_m, h_s) * strip(e, node.r), m.pad))
     holes = {f"{p.ref}.{p.number}": p for p in board.pads if p.drill > 0}
-    ret, ret_mounts, why = _returns(board, own, near, near_net, layer, other, holes, h_s)
+    ret, ret_mounts, why = _returns(board, own, near, near_net, layer, other, holes, h_s, strip)
     if not ret:
         return _fallback(port, why)
     if any(math.hypot(a.xy[0] - b.xy[0], a.xy[1] - b.xy[1]) <= a.r + b.r for a in att for b in ret):
@@ -216,8 +246,17 @@ def port_branches(board: Board, port: Port, net: str, ref_net: str, cavities: li
         w_body = min(m.pad_w_m or m.escape_width_m for m in mounts.values())
         (x0, y0), (x1, y1) = (p.center for p in pads)
         body_h = microstrip_l_per_m(w_body, h_s) * math.hypot(x1 - x0, y1 - y0)
-    pad_h = {name: _pad_h(m, h_s) for name, m in mounts.items()}
-    mat, why = _checked(_block(att, ret, st.z_between(side, near), pad_h, body_h))
+    h_v = st.z_between(side, near)
+    if two_pad:  # R20.5: only the run beyond the body (none for a sideways escape), the other pad's centre away
+        centre = {name: m.path_mm[0] for name, m in mounts.items()}
+        pad_h = {name: microstrip_l_per_m(m.pad_w_m or m.escape_width_m, h_s)
+                 * _run_out_m(m, next(c for n, c in centre.items() if n != name)) for name, m in mounts.items()}
+    else:
+        pad_h = {name: _pad_h(m, h_s) for name, m in mounts.items()}
+    mat = _block(att, ret, h_v, pad_h, body_h)
+    if two_pad and h_v > 0:  # R20.5: the strips run to the via centres: the via pair's common loop is theirs
+        mat = mat - _common_loop(att, ret, h_v)
+    mat, why = _checked(mat)
     if mat is None:
         return _fallback(port, why)
     return Branches(port.name, mat, False, False, None)
@@ -237,9 +276,10 @@ def _reaches_a_far_plate(board: Board, pads: list[Pad], own: list[Pad], layer, s
     return False
 
 
-def _returns(board: Board, own: list[Pad], near: str, near_net: str, layer, other, holes: dict, h_s: float
-             ) -> tuple[list[_Leg], dict[str, PadMount], str]:
-    """Return branches of one cavity toward its near plate: (legs, mounts of the pads they leave, why none)."""
+def _returns(board: Board, own: list[Pad], near: str, near_net: str, layer, other, holes: dict, h_s: float,
+             strip) -> tuple[list[_Leg], dict[str, PadMount], str]:
+    """Return branches of one cavity toward its near plate: (legs, mounts of the pads they leave, why none); each
+    escape's strip length strip(escape, barrel radius)."""
     fill = shapely.geometrycollections(_fills(board, near, near_net))
     legs: list[_Leg] = []
     mounts: dict[str, PadMount] = {}
@@ -263,7 +303,7 @@ def _returns(board: Board, own: list[Pad], near: str, near_net: str, layer, othe
             if key in seen or not shapely.distance(fill, Point(x, y)) <= rp + SNAP_M:
                 continue
             seen.add(key)
-            legs.append(_Leg((x, y), r, e, l_esc * e, m.pad))
+            legs.append(_Leg((x, y), r, e, l_esc * strip(e, r), m.pad))
         if len(legs) > n0:
             mounts[m.pad] = m
         else:

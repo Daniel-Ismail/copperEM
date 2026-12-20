@@ -459,6 +459,34 @@ def _in_pad_m(p: PadMount) -> float:
     return max(0.0, run - p.escape_m)
 
 
+def _run_out_m(p: PadMount, other_mm: tuple[float, ...]) -> float:
+    """A two-pad part's pad run beyond the body (the near closure, R20.5): the point where the escape leaves the pad
+    (_in_pad_m along the path from the pad centre), projected on the pad-to-pad axis pointing away from the other
+    pad's centre `other_mm` (mm), never negative. The body strip (pad centre to pad centre, at the pad width) already
+    holds the copper from the centre inward and across: an escape leaving the pad sideways or toward the body has no
+    run; one leaving from the outer edge (the Task 11 layout) has the pad's outer half."""
+    pts = [q for q in p.path_mm if abs(q[2] - p.path_mm[0][2]) < 1e-9]
+    left = _in_pad_m(p) * 1e3
+    (cx, cy), (ex, ey) = pts[0][:2], pts[0][:2]
+    for a, b in itertools.pairwise(pts):
+        seg = math.hypot(b[0] - a[0], b[1] - a[1])
+        t = 1.0 if seg <= left or seg == 0 else left / seg
+        ex, ey = a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])
+        left -= seg
+        if left <= 0:
+            break
+    ux, uy = cx - other_mm[0], cy - other_mm[1]
+    n = math.hypot(ux, uy)
+    return 0.0 if n == 0 else max(0.0, ((ex - cx) * ux + (ey - cy) * uy) / n) * 1e-3
+
+
+def escape_strip_m(escape_m: float, r: float) -> float:
+    """An escape's strip length in the near closure (R20.5): to half a barrel radius r short of the via centre. The
+    loop closes down the barrel's wall, not its axis (FastHenry on the physical copper: 0.47 r for Task 11's
+    short_escape, 0.56 r for the demo's 0201 without via pads). 0 for a via in the pad (no escape)."""
+    return max(0.0, escape_m - r / 2) if escape_m > 0 else 0.0
+
+
 def _parallel(ls: list[float]) -> float:
     """Inductances in parallel, no mutuals (0 when any is 0)."""
     return 0.0 if any(x == 0 for x in ls) else 1.0 / sum(1.0 / x for x in ls)
@@ -490,46 +518,60 @@ def mount_inductance(g: MountGeometry, body_len_m: float, closure: str = "far") 
        closure "far" (the legacy PDN model, the default): h_v = pair_h_m, mounting layer to the far plane
        (Stackup.z_between; spec 6.4 "h = via length to the far plane of the pair"). closure "near" (the plane
        model, which owns the barrel inside the cavity): h_v = depth_m, mounting layer to the near plane; with
-       depth_m == 0 (the part on the near plane) there is no via segment: via_h = 0 and each side's targets are
-       their escapes in parallel. Only h_v depends on the closure.
+       depth_m == 0 (the part on the near plane) there is no via segment and each side's targets are their escapes
+       in parallel.
 
     Each target's escape is in series with its own via, so the escape share of the parallel network is
     total - (network without escapes); surface_h = pads + body + that share, via_h = the network without escapes,
-    total_h = surface_h + via_h. Not modelled: spreading inductance in the plane pair from the decap to the load
-    (the PDN lumps every decap at one node; spec 6.4 item 3). Validated against FastHenry: mount_l_validated."""
+    total_h = surface_h + via_h.
+
+    The near closure draws the surface loop as the copper is (R20.5, FastHenry on the physical copper,
+    validation/test_mount_l.py): the strips run to the via centres and hold the loop down to the near plane, the
+    via pair's flux, so via_h = 0 and total_h = surface_h (the via network still sets how the escapes share the
+    current); each pad's run is only its part beyond the body (_run_out_m: none for an escape leaving the pad
+    sideways); each escape ends half a barrel radius short of its via's centre (escape_strip_m). The far closure
+    (legacy) keeps the drawing above, bit for bit. Not modelled: spreading inductance in the plane pair from the
+    decap to the load (the PDN lumps every decap at one node; spec 6.4 item 3). Validated against FastHenry:
+    mount_l_validated."""
     if closure not in ("far", "near"):
         raise ValueError(f"closure {closure!r} is not 'far' or 'near'")
     h_s = g.depth_m if g.depth_m > 0 else g.pair_h_m
-    h_v = g.pair_h_m if closure == "far" else g.depth_m
+    far = closure == "far"
+    h_v = g.pair_h_m if far else g.depth_m
     pads_h = 0.0
     branches = []
     for p, sign in ((g.rail, 1), (g.ret, -1)):
         w_pad = p.pad_w_m or p.escape_width_m
-        pads_h += microstrip_l_per_m(w_pad, h_s) * _in_pad_m(p)
+        other = (g.ret if sign > 0 else g.rail).path_mm[0]
+        pads_h += microstrip_l_per_m(w_pad, h_s) * (_in_pad_m(p) if far else _run_out_m(p, other))
         l_esc = microstrip_l_per_m(p.escape_width_m, h_s)
         if p.vias or p.holes:
             n_t = len(p.vias) + len(p.holes)
             if not (len(p.targets_m) == len(p.escapes_m) == n_t):
                 raise ValueError(f"{p.pad}: {n_t} vias/holes but {len(p.targets_m)} targets_m and "
                                  f"{len(p.escapes_m)} escapes_m (must be parallel)")
-            branches += [(x, y, r, l_esc * e, sign)
+            branches += [(x, y, r, l_esc * (e if far else escape_strip_m(e, r)), sign)
                          for x, y, r, e in _merge_coincident(p.targets_m, p.escapes_m)]
         else:  # mounted on the plane layer (no via or hole): the pad itself is the branch
             c = p.path_mm[0]
             branches.append((c[0] * 1e-3, c[1] * 1e-3, w_pad / 2, 0.0, sign))
     w_body = min(g.rail.pad_w_m or g.rail.escape_width_m, g.ret.pad_w_m or g.ret.escape_width_m)
     pads_h += microstrip_l_per_m(w_body, h_s) * body_len_m
-    if closure == "far" or h_v > 0:
+    if far or h_v > 0:
         via_h = _via_network([(*b[:3], 0.0, b[4]) for b in branches], h_v)
         escape_h = _via_network(branches, h_v) - via_h
     else:  # near closure on the near plane itself: no barrel above it, no mutuals; escapes in parallel per side
         via_h = 0.0
         escape_h = sum(_parallel([b[3] for b in branches if b[4] == sign]) for sign in (1, -1))
-    parts = {"escape length": escape_h, "via count": via_h, "depth": pads_h}
     n_rail, n_ret = (len(_merge_coincident(p.targets_m, p.escapes_m)) or 1 for p in (g.rail, g.ret))
-    formula = (f"L = L'(w, h={h_s * 1e3:.3g} mm) x (body + pads + escapes) + (mu0 h/pi) ln(s/r) "
-               f"(h={h_v * 1e3:.3g} mm{'' if closure == 'far' else ', closed in the near plane'}, "
-               f"{n_rail}+{n_ret} vias in parallel with mutuals); {FORMULA_SOURCES}")
+    if far:
+        formula = (f"L = L'(w, h={h_s * 1e3:.3g} mm) x (body + pads + escapes) + (mu0 h/pi) ln(s/r) "
+                   f"(h={h_v * 1e3:.3g} mm, {n_rail}+{n_ret} vias in parallel with mutuals); {FORMULA_SOURCES}")
+    else:  # R20.5: the strips hold the via pair's loop down to the near plane
+        via_h = 0.0
+        formula = (f"L = L'(w, h={h_s * 1e3:.3g} mm) x (body + pad runs beyond it + escapes to r/2 short of the "
+                   f"via), closed in the near plane ({n_rail}+{n_ret} vias in parallel); {FORMULA_SOURCES}")
+    parts = {"escape length": escape_h, "via count": via_h, "depth": pads_h}
     return MountL(pads_h + escape_h + via_h, pads_h + escape_h, via_h, max(parts, key=parts.get), formula)
 
 

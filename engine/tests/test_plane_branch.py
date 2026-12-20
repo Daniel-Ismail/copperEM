@@ -19,7 +19,14 @@ from emsolver.constants import PLATING_DEFAULT_M
 from emsolver.model import Dielectric, Footprint, Pad, Stackup, Track, Via, Zone
 from emsolver.notes import CAUTION
 from emsolver.pdn.decap_detect import MOUNTING_L
-from emsolver.pdn.mounting import load_cases, mount_geometry, mount_inductance, pad_pitch_m, reference_case
+from emsolver.pdn.mounting import (
+    load_cases,
+    microstrip_l_per_m,
+    mount_geometry,
+    mount_inductance,
+    pad_pitch_m,
+    reference_case,
+)
 from emsolver.pdn.plane.branch import Branches, port_branches
 from emsolver.pdn.plane.cavities import find_cavities
 from emsolver.pdn.plane.ports import find_ports
@@ -127,6 +134,77 @@ def test_two_vias_per_pad_tied_equals_mount_inductance_near():  # k = 2: the Sch
 FAR_TOTAL_MAIN = {"via_in_pad": 2.9032209931301434e-10, "short_escape": 7.182826228179352e-10,
                   "long_escape": 1.5667819222226381e-09, "via_in_pad_thick": 1.0942614435376737e-09,
                   "short_escape_thick": 2.086561221589475e-09, "two_vias_short_escape": 5.490042621799195e-10}
+
+
+def _strips(geo: dict, run_m: float, escape_m: float) -> float:
+    """A two-pad part's surface loop over its near plate, h_s = depth (R20.5): the body (pad centre to pad centre)
+    and both pads' runs beyond their centre at the pad width, both escapes at the trace width, each ending half a
+    barrel radius short of its via's centre (the loop closes down the barrel's wall, not its axis)."""
+    h = geo["depth_mm"] * MM
+    r = geo["via_drill_mm"] / 2 * MM + PLATING_DEFAULT_M
+    l_pad, l_esc = microstrip_l_per_m(geo["pad_w_mm"] * MM, h), microstrip_l_per_m(geo["escape_w_mm"] * MM, h)
+    escape = max(0.0, escape_m - r / 2) if escape_m > 0 else 0.0
+    return l_pad * geo["pad_pitch_mm"] * MM + 2 * l_pad * run_m + 2 * l_esc * escape
+
+
+@pytest.mark.parametrize("case", ONE_VIA)
+def test_two_pad_branch_is_its_surface_strips(case):
+    """R20.5 (FastHenry on the physical copper, Task 20a): the strips already run to the via centres and hold the loop
+    down to the near plate, so a two-pad part's branch has no via-pair term on top; the escape leaves from the outer
+    pad edge, so the pad's run from its centre to that edge is real copper beyond the body."""
+    geo = CASES[case]["geometry"]
+    esc = geo["escape_mm"] * MM
+    run = geo["pad_len_mm"] / 2 * MM if esc > 0 else 0.0
+    b = _branches(_case_board(geo), "C1")
+    assert not b.fallback and b.l.shape == (1, 1)
+    assert b.l[0, 0] == pytest.approx(_strips(geo, run, esc), rel=1e-9)
+    g, body = reference_case(geo)
+    near = mount_inductance(g, body, closure="near")
+    assert near.total_h == pytest.approx(_strips(geo, run, esc), rel=1e-9)
+    assert near.via_h == 0 and near.total_h == near.surface_h
+
+
+def _sideways_board(geo: dict):
+    """C1 of a mount-L case with each escape leaving its pad sideways (+y), as KiCad draws a fan-out: the trace from
+    the pad centre to a via pad_w / 2 + escape above it."""
+    board = _case_board({**geo, "escape_mm": 0.0})
+    pw, esc = geo["pad_w_mm"] * MM, geo["escape_mm"] * MM
+    vias, tracks = [], []
+    for pad, via in zip(board.pads, board.vias):
+        top = (pad.center[0], pad.center[1] + pw / 2 + esc)
+        vias.append(replace(via, center=top))
+        tracks.append(Track("F.Cu", pad.net, pad.center, top, geo["escape_w_mm"] * MM))
+    return replace(board, vias=vias, tracks=tracks)
+
+
+def test_sideways_escape_has_no_pad_run():
+    """R20.5: an escape that leaves the pad sideways starts at the pad edge; the run from the pad centre to that edge
+    lies across the body strip (pad width, centre to centre), which already holds it: no pad run."""
+    geo = CASES["short_escape"]["geometry"]
+    board = _sideways_board(geo)
+    b = _branches(board, "C1")
+    assert not b.fallback and b.l.shape == (1, 1)
+    assert b.l[0, 0] == pytest.approx(_strips(geo, 0.0, geo["escape_mm"] * MM), rel=1e-9)
+    g, why = mount_geometry(board, "C1", "VDD", "GND", ("In2.Cu", "In1.Cu"))
+    assert why is None
+    assert mount_inductance(g, pad_pitch_m(g), closure="near").total_h == pytest.approx(b.l[0, 0], rel=1e-9)
+
+
+def test_two_vias_in_one_pad_without_escape_is_not_singular():
+    """Two vias in each pad, no escape (a common 0603 / 0805 fan-out): without the via-pair term the two branches of
+    a pad would be one conductor (a singular l, the flat fallback). The common loop is dropped, the via-to-via
+    partials kept: SPD, and with every node tied the L is the body alone (both vias sideways of the pad centre)."""
+    geo = {**CASES["via_in_pad"]["geometry"], "pad_len_mm": 0.8, "pad_w_mm": 1.0}
+    board = _case_board(geo)
+    board = replace(board, vias=[replace(v, center=(v.center[0], AT[1] + s * 0.25 * MM)) for v in board.vias
+                                 for s in (-1, 1)])
+    b = _branches(board, "C1")
+    assert not b.fallback and b.note is None and b.l.shape == (2, 2)
+    assert np.all(np.linalg.eigvalsh(b.l) > 0) and b.l[0, 1] < b.l[0, 0]
+    assert _ptied(b) == pytest.approx(_strips(geo, 0.0, 0.0), rel=1e-9)
+    g, why = mount_geometry(board, "C1", "VDD", "GND", ("In2.Cu", "In1.Cu"))
+    assert why is None and len(g.rail.vias) == 2
+    assert mount_inductance(g, pad_pitch_m(g), closure="near").total_h == pytest.approx(_ptied(b), rel=1e-9)
 
 
 def test_far_closure_default_unchanged():

@@ -787,6 +787,9 @@ def _z_at_port(curve, r, f, port, k):
 
 # a 1-50 MHz interval that more 100 nF parts next to U1 remove (tuned on the strip; C1 is the group's best part)
 ADD_TARGET, ADD_FMAX, ADD_D, ADD_BEST = 0.08, 50e6, 0.1, "C1"
+# the same strip with |Z_in| over the target at f_max too (PDN-FMAX); retuned from 0.08 when the decaps' mounting L
+# lost the doubled surface loop (R20.5): |Z_in| at 50 MHz went from over 80 to 75.4 mOhm
+FMAX_TARGET = 0.07
 
 
 def test_add_parts_uses_best_port():
@@ -892,11 +895,11 @@ def test_2d_board_alone_is_z_in_with_the_elements_shorted(strip):
 
 
 def test_2d_board_alone_on_the_reviewed_case():
-    """The case of the review (d 0.1 mm, 80 mOhm, 50 MHz): at M1 (7.39 MHz) Z_in less the elements gives 256 mOhm,
-    the board alone 8.9 mOhm; at 50 MHz 63.8 against 57.1 mOhm."""
+    """The case of the review (d 0.1 mm, 50 MHz; 80 mOhm then, 70 mOhm since R20.5 lowered the mounting L): Z_in less
+    the elements against the board alone, at M1 and at 50 MHz."""
     from emsolver.pdn.plane import run as pr
 
-    r = _strip(ADD_TARGET, f_max=ADD_FMAX, d=ADD_D)
+    r = _strip(FMAX_TARGET, f_max=ADD_FMAX, d=ADD_D)
     curve = pr.curve_for(r, "U1")
     fs = pdn_findings(STRIP_SPEC, r)
     m1 = r.markers["M1"][0]
@@ -946,7 +949,7 @@ def test_2d_findings_after_a_direct_solve_sign_off_run_no_plane_solve(monkeypatc
     monkeypatch.setattr(pr, "_CACHE", OrderedDict())  # an entry of its own (the other tests' entries kept)
     with monkeypatch.context() as m:
         m.setattr(pr, "build_modal", lambda *a, **k: SimpleNamespace(ok=False, notes=["not passive (test)"]))
-        r = pr.run_pdn_plane(_strip_board(d=ADD_D), STRIP_SPEC, STRIP_DECAPS, STRIP_VRM, ADD_TARGET, ADD_FMAX,
+        r = pr.run_pdn_plane(_strip_board(d=ADD_D), STRIP_SPEC, STRIP_DECAPS, STRIP_VRM, FMAX_TARGET, ADD_FMAX,
                              f=np.logspace(5, 9, 81))
     assert r.model == "2d" and r.quality.modes == 0
     curve = pr.curve_for(r, "U1")

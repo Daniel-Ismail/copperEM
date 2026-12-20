@@ -1387,7 +1387,8 @@ def test_partly_held_direct_sweep_touchstone_refused_effectiveness_said(monkeypa
     from emsolver.pdn.plane.network import effectiveness, z_elements
 
     with InProc() as srv:
-        job, r, curve, held = _direct_swept_job(srv, monkeypatch, 300)
+        # 200 entries: fewer than this case evaluates (since R20.5 moved its peaks, 300 would hold them all)
+        job, r, curve, held = _direct_swept_job(srv, monkeypatch, 200)
         n, m = int(held.sum()), len(r.f)
         m1 = r.markers["M1"][0]
         assert 0 < n < m and curve.at_hand(np.array([1e6, m1])).all()  # this case: 1 MHz and M1 held, not all
