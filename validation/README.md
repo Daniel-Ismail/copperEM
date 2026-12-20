@@ -26,8 +26,8 @@ with an answer that does not come from the engine. Run with `pytest validation -
 | Plane model: via pair in 3D | FastHenry via pair across a plane pair, s/r 2.5 and 5 | 5 % at every h of case 2's set | Ruling R11.1; table below. pair_5 +0.1 ... +0.4 %; **pair_2p5 −8.9 ... −9.6 %: misses** (strict xfail, tolerance kept). |
 | Plane model 8: legacy equivalence | the legacy model (`pdn/run.py`) with its plane capacitance as lossy as its modal sum | 1 % \|Z_in\| | Spec §8. Measured 0.054 % (nominal), 0.060 % (ESL × 1.2, derate × 0.8). |
 | Plane model determinism | the same 2D run twice (6-layer GND/VDD/GND, two cavities, BGA load, VRM, three decaps) | bit-identical Z_board, Z_in, band, markers, quality | Sign-off results must be reproducible; one BLAS thread (conftest.py), the plane model's pool (threads.pmap) computes every value as a serial run. `test_plane_determinism.py`. |
-| Full-wave 6: rectangle vs analytic | analytic cavity (`segmentation.py` RectModel, PEC, the Debye ε(f) the full-wave sees) on Hammerstad's fringing-corrected dimensions; openEMS full check, terminated responses | resonances 2 %, \|Z\| 1 dB off resonance | Spec §8 case 6 (`-m openems`); section below. Measured: peaks within 1.26 %, 0.86 dB (raw dimensions: 2.33 %, 1.03 dB). |
-| Full-wave 7: L and slot vs 2D | the 2D plane model, the same ports and R_t, openEMS full check end to end | §6.6: resonances 3 %, \|Z\| 2 dB off resonance | Spec §8 case 7 (`-m openems`); section below. With the full-wave mesh refined at plate corners and slots: L peaks +1.87 %, +2.27 %, +2.40 %, 1.09 dB; slot +0.97 %, 1.36 dB; both pass (on the plain λ / 20 mesh the L's resonance at 2.07 GHz read +4.32 % and failed). |
+| Full-wave 6: rectangle vs analytic | analytic cavity (`segmentation.py` RectModel, PEC, the Debye ε(f) the full-wave sees) on Hammerstad's fringing-corrected dimensions; openEMS full check, terminated responses | resonances 2 %, \|Z\| 1 dB off resonance | Spec §8 case 6 (`-m openems`); section below. Measured: peaks within 1.26 %, 0.86 dB (raw dimensions: 2.33 %, 1.03 dB). Mesh presets Standard and Fast: within 1.23 % and 1.25 %, 0.76 dB; both pass. |
+| Full-wave 7: L and slot vs 2D | the 2D plane model, the same ports and R_t, openEMS full check end to end | §6.6: resonances 3 %, \|Z\| 2 dB off resonance | Spec §8 case 7 (`-m openems`); section below. With the full-wave mesh refined at plate corners and slots: L peaks +1.87 %, +2.27 %, +2.40 %, 1.09 dB; slot +0.97 %, 1.36 dB; both pass (on the plain λ / 20 mesh the L's resonance at 2.07 GHz read +4.32 % and failed). Mesh presets: Standard L +1.87 %, +1.70 %, +2.09 %, 1.04 dB, slot −0.09 %, 1.22 dB; Fast L +2.61 %, +1.73 %, +2.03 %, 1.42 dB, slot +1.13 %, 1.54 dB; all pass. |
 
 Terminals: a source pad holds all its copper cells at the source voltage; each sink pad is one
 equipotential node (a soldered lead shorts its pad), and a sink's current is shared equally by its pads.
@@ -214,11 +214,12 @@ The via pair cases (R11.1) are not in the gate.
 openEMS (GPLv3) runs as a separate process on the XML the engine writes; it is never imported or linked. Run with
 `EMSOLVER_OPENEMS=<path to openEMS> python3 -m pytest -m openems validation/test_fullwave_rect.py
 validation/test_fullwave_vs_2d.py` (the default run deselects `openems`). The runs are cached by their key
-(`FwCache`: geometry, mesh, ports, R_t, f_top, f_lo, Debye fit, end criterion, openEMS version): a rerun is served
-from the cache. The cases' verdicts are in `engine/src/emsolver/pdn/fullwave/fw_cases.json` (package data, shipped in
-the sidecar), passed or not; `emsolver.pdn.plane.validated.fullwave_validated()` reads it at run time and fails closed
-(no record, an unreadable one, case 6 missing, or any case not passed): while it fails, a full-wave result that sets
-the sign-off curve carries an UNVALIDATED note.
+(`FwCache`: geometry, mesh, ports, R_t, f_top, f_lo, Debye fit, end criterion, openEMS version, and the mesh preset
+and the ring-down stop when not Fine's): a rerun is served from the cache. The cases' verdicts are in `engine/src/emsolver/pdn/fullwave/fw_cases.json` (package data, shipped in
+the sidecar), passed or not, per mesh preset (below); `emsolver.pdn.plane.validated.fullwave_validated(preset)` reads
+it at run time and fails closed (no record, an unreadable one, case 6 missing, or any case not passed; on Fast and
+Standard also 7_lshape or 7_slot missing): while it fails, a full-wave result on that preset that sets the sign-off
+curve carries an UNVALIDATED note.
 
 Record and reproduce (ruling R19.4). The record is written only by a local run with `EMSOLVER_RECORD_FW_CASES=1`:
 every run is made afresh (the cache is not read, so the record's `wall_s` is the real run time and `from_cache`
@@ -403,3 +404,106 @@ and its port loop inductance (Z11 - Z21) 9.2-9.5 % (L) and 10.7 % (slot) below (
 move with the mesh, so the full-wave mesh is not converged on these boards at λ / 20 outside the zones; the other
 suspects are the 2D ports' mounting closed forms against the full-wave's pad and via ports, and the full-wave's PEC
 copper (no internal inductance).
+
+### Mesh presets and run-time controls (spec §6.7, Task 20a)
+
+A check runs on one of three mesh presets (`emsolver.pdn.fullwave.presets`), each validated on its own: cases 6 and 7
+run once per preset with the same thresholds (both tests are parametrized by preset; `EMSOLVER_FW_PRESETS`, a comma
+list, narrows a run). Fine is Task 19's rule as built (its models, meshes, run-cache keys and record unchanged, its
+runs to their bound); Standard and Fast are coarser and their runs end on the ring-down stop below. The record keeps
+Fine's entries under `cases` and the others' under `presets.<name>.cases`; `fullwave_validated(preset)` reads its
+preset's and fails closed per preset (no entry, any of 6, 7_lshape and 7_slot missing or failed): a full-wave result
+on a preset that fails carries an UNVALIDATED note. CI's `openems` job reproduces every preset on every run (Fast and
+Standard take 24 min from scratch on 4 cores here, the runs below).
+
+| Preset | xy lines merged at | cells across each dielectric | copper | concave corners, narrow features | port faces, strap clearances |
+|---|---|---|---|---|---|
+| fine | 20 µm | 3 | solid layers | all refined (within the budget) | merged like any line |
+| standard | 75 µm | 2 | zero-thickness sheets | all refined (within the budget) | kept as lines |
+| fast | 100 µm | 1 | zero-thickness sheets | all refined (within the budget) | kept as lines |
+
+The sheets (`geometry._sheets`): an inner copper layer's thickness, and an outer one's that bounds a cavity, is taken
+out of the stack, so every dielectric keeps its thickness and every cavity is exact; an outer layer over no cavity
+(the pads over the outer dielectric) keeps its height, its sheet at its outer face and its thickness added to the
+dielectric next to it, so the pads' loops to the nearest plane keep theirs. Taking every layer out instead shortened
+case 7's pad-to-plane height from 135 to 100 µm and read the L's first resonance +5.36 % (failed). The time step is
+then set by the dielectrics' cells, not by 17-35 µm copper. Refining only the corners and narrow features within 5 mm
+of a port on Fast (§6.7's first sketch of it, kept as the corner rule "ports") read the L's resonance at 2.07 GHz
++3.34 % (the corner 12.8 mm from either port, unrefined; failed) against +1.78 % refined, and saved 1.0 % of the
+demo board's cells (715,008 against 722,432), so Fast refines them all. Standard and Fast keep some lines exactly
+(`mesh._pinned`): the port boxes' faces, so that a 0.18 mm 0201 pad gap is not merged away, and, where a reference
+post passes through a stacked rail strap, the strap's edges and the post's (100 µm apart: merged into one line at
+Fast's min_space, the strap touched the post and shorted the demo's U1 port, its Z_in 20 dB below the 2D model's).
+
+| Case 6 (analytic → full-wave) | P1 excited | P2 excited | worst \|Z\| off the peaks | verdict |
+|---|---|---|---|---|
+| fine (the record above) | −0.93 %, +0.71 % | −1.26 %, +0.91 % | 0.86 dB | pass |
+| standard | −0.65 %, +0.83 % | −1.23 %, +1.06 % | 0.76 dB at 3.80 GHz | pass |
+| fast | −0.64 %, +0.83 % | −1.25 %, +1.05 % | 0.76 dB at 3.80 GHz | pass |
+
+| Case 7 (2D → full-wave) | L peaks | L worst \|Z\| | slot peak | slot worst \|Z\| | verdict | quick check (U1 alone): L; slot |
+|---|---|---|---|---|---|---|
+| fine (the record above) | +1.87 %, +2.27 %, +2.40 % | 1.09 dB | +0.97 % | 1.36 dB | pass | +1.97, +2.31, +2.40 %, 1.10 dB; +1.09 %, 1.38 dB |
+| standard | +1.87 %, +1.70 %, +2.09 % | 1.04 dB at 595 MHz | −0.09 % | 1.22 dB at 682 MHz | pass | +1.95, +1.71, +2.10 %, 1.05 dB; −0.16 %, 1.24 dB |
+| fast | +2.61 %, +1.73 %, +2.03 % | 1.42 dB at 2.51 GHz | +1.13 % | 1.54 dB at 595 MHz | pass | +2.56, +1.78, +2.02 %, 1.43 dB; +1.31 %, 1.55 dB |
+
+| Runs (2 per case, 4 cores, recorded afresh) | case 6 | L | slot |
+|---|---|---|---|
+| fine (to the bound) | 240,240 cells, dt 0.1028 ps, 162,060 steps, 1403 s | 409,275, 0.0840 ps, 198,338, 2234 s | 291,600, 0.0948 ps, 175,819, 1852 s |
+| standard (ring-down) | 289,520, 0.2640 ps, 9,118, 77 s | 269,280, 0.1693 ps, 63,112, 509 s | 293,301, 0.1498 ps, 52,208, 478 s |
+| fast (ring-down) | 147,840, 0.3834 ps, 6,305, 40 s | 126,984, 0.2923 ps, 34,768, 213 s | 69,888, 0.3178 ps, 23,716, 127 s |
+
+On case 6 the coarser presets' runs stop at 2.41-2.42 ns, so their band starts at f_lo = 1 / t_end = 414-416 MHz
+(the ring-down rule below), not 300 MHz; on case 7 the runs (7.5-10.7 ns) reach the case's 300 MHz floor (the Debye
+fit's band). Standard has more cells than Fine on case 6 (47 z lines against 39: mesh._graded grades the air above
+and below its 100 µm cells in alternating 548 and 743 µm steps where Fine's reach the cap); its runs still take 18
+times less wall time: 2.4 ns simulated (the ring-down) instead of 16.7 ns (the bound) at a 2.6 times longer step.
+
+The ring-down stop (`runner.run_excitation`, `post.ringdown_at`): while openEMS runs, the runner reads the probe files
+every 2 s; once every port's voltage is 50 dB below the voltages' peak over the last 10 % of the time elapsed, and the
+currents the same, it creates openEMS's `ABORT` file in the run's directory. openEMS ends gracefully: measured on case
+6, 0.37 s after the file appeared, exit code 0, every probe file whole (each line complete, the last one the step it
+printed), the same samples as a run bounded at that step (difference 0). The record is cut where the stop first held,
+so it is the same on any machine. Its f_lo (`post.f_lo_rule`): 1 / t_end for a rung-down record, 5 / t_end for one
+run to its bound or stopped by its time limit, never below the Debye fit's band. The evidence (case 6 on Fine, the
+fit from 30 MHz, both excitations run to 41.93 ns and stopped by hand; the stop holds at 2.40 ns): Z = V I^-1 from the
+record cut at t against the whole record, the largest |ΔZ_ij| over the largest |Z_ij| per frequency, %:
+
+| cut at | u, i below their peak (last 10 %) | 30 MHz | 100 MHz | 300 MHz | 500 MHz | 1 GHz | 3 GHz | 4 GHz | at 1 / t | at 5 / t |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 1.6 ns (time limit) | 34, 29 dB | 80.4 | 37.6 | 13.7 | 7.96 | 2.10 | 0.90 | 7.81 | 5.75 (625 MHz) | 1.22 (3.13 GHz) |
+| 1.8 ns (time limit) | 42, 38 dB | 62.0 | 22.1 | 6.00 | 2.82 | 0.79 | 0.53 | 4.75 | 2.39 (556 MHz) | 0.35 (2.78 GHz) |
+| 2.0 ns (time limit) | 47, 42 dB | 11.8 | 3.97 | 1.36 | 0.72 | 0.21 | 0.34 | 2.86 | 0.72 (500 MHz) | 0.18 (2.50 GHz) |
+| 2.2 ns (time limit) | 53, 49 dB | 19.1 | 5.31 | 1.45 | 0.71 | 0.20 | 0.23 | 1.78 | 0.82 (455 MHz) | 0.10 (2.27 GHz) |
+| 2.4 ns (the stop holds) | 56, 52 dB | 1.61 | 0.79 | 0.31 | 0.16 | 0.05 | 0.16 | 1.11 | 0.21 (417 MHz) | 0.05 (2.08 GHz) |
+| 2.6 ns | 59, 55 dB | 2.90 | 1.18 | 0.42 | 0.22 | 0.06 | 0.11 | 0.70 | 0.32 (385 MHz) | 0.04 |
+| 3.0 ns | 64, 60 dB | 4.80 | 1.14 | 0.29 | 0.14 | 0.04 | 0.03 | 0.21 | 0.25 (333 MHz) | 0.01 |
+| 4.0 ns | 73, 70 dB | 1.05 | 0.46 | 0.16 | 0.08 | 0.02 | 0.00 | 0.03 | 0.20 (250 MHz) | 0.01 |
+| 6.0 ns | 79, 78 dB | 1.76 | 0.41 | 0.11 | 0.05 | 0.01 | 0.00 | 0.01 | 0.23 (167 MHz) | 0.02 |
+| 10 ns | 89, 88 dB | 0.26 | 0.04 | 0.01 | 0.00 | 0.00 | 0.00 | 0.00 | 0.04 (100 MHz) | 0.00 |
+| 30 ns | 139, 137 dB | 0.06 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.05 (33 MHz) | 0.00 |
+
+A rung-down record is within 0.35 % at 1 / t_end for every cut where the stop holds (2.4-30 ns; 0.67 % at
+0.5 / t_end), so its f_lo is 1 / t_end: 5 / t_end would give up a factor 5 of band for 0.05 %. A record cut by the
+time limit before its ring-down is off by 0.7-5.8 % at 1 / t_end, and by 1.8-7.8 % near the 4 GHz resonances
+whatever its f_lo: its f_lo stays 5 / t_end (within 1.2 % there, 0.35 % from 1.8 ns on), and its result says that
+its peaks may be under-resolved.
+
+The time limit (`runner.run_excitations`, `TIME_LIMIT_S` 45 min unless the caller gives another; the validation
+cases pass none, their records are of the mesh): each run's share is the time left over the runs left; a run still
+going at the end of its share is stopped by the same `ABORT` file (ended "time_cap", the f_lo above), and a check
+whose time left cannot hold a run's set-up stops with an error naming the limit. `runner.estimate_check` gives each
+preset's check before it runs: cells, openEMS's time step, steps to the ring-down the 2D model predicts
+(`predict_ringdown`: the check's pulse through R_t into the 2D model's Z at the ports, every port's voltage and
+current by inverse FFT), runs, cached runs, wall time at the calibrated speed (set-ups included), whether it fits the
+limit and the f_lo it reaches within it; `default_preset` is the finest validated preset that fits, else Fast.
+
+The demo board's quick check (examples/demo, its first rail, U1 excited, the 2D model's eight ports in R_t
+0.218 Ω, f_top 1 GHz, the Debye fit from 10 MHz; 4 cores; `runner.estimate_check` and `run_excitations` with the
+45 min limit counted from the start): on Fast 722,432 cells, dt 0.1284 ps; estimated 161,514 steps (the 2D model's
+predicted ring-down, 18.7 ns), 28.7 min, f_lo 48 MHz; measured: the stop at 23.49 ns (182,924 steps), the run
+23.7 min set-up included and 24.0 min from the start (the 2D run, the three presets' models, meshes and estimates
+included), f_lo 43 MHz. The estimate's speed (calibrate(), 68 MC/s) was below the run's (91-98 MC/s) and its
+stop 12 % early (20.7 ns predicted, 23.5 ns measured). Standard was estimated at 59.8 min (over the limit: f_lo 321 MHz within it) and Fine at
+7.5 h; a full check (8 runs) at 3.8 h on Fast. Against the 2D model the quick check reads 2.25 dB at 294 MHz
+(limit 2 dB) with no resonance in its band (43-300 MHz): a fail on |Z| at the band's top, not explained here.

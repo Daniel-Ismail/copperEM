@@ -94,7 +94,9 @@ jobs:
   # full-wave package, the 2D model files the full-wave model is built from, and the validation cases), else the
   # newest of any. Only the runs whose own FwCache key (model, mesh, settings, openEMS version) is unchanged are
   # reused, so the hash only picks which cache to start from. From scratch, cases 6 and 7 take over an hour on a hosted
-  # runner.
+  # runner. Every mesh preset (fast, standard, fine: spec §6.7) is reproduced on every run of this job: the fast and
+  # standard runs stop on their ring-down and take minutes, not hours (validation/README.md); EMSOLVER_FW_PRESETS
+  # (a comma list) narrows a local run.
   openems:
     needs: openems-scope
     if: needs.openems-scope.outputs.run == 'true'
@@ -127,7 +129,7 @@ jobs:
           restore-keys: |
             fullwave-runs-${{ runner.os }}-${{ hashFiles('engine/src/emsolver/pdn/fullwave/**', 'engine/src/emsolver/pdn/plane/cavities.py', 'engine/src/emsolver/pdn/plane/ports.py', 'engine/src/emsolver/pdn/plane/run.py', 'engine/src/emsolver/pdn/mounting.py', 'engine/src/emsolver/model.py', 'engine/src/emsolver/geometry.py', 'engine/src/emsolver/arcs.py', 'engine/src/emsolver/constants.py', 'validation/cases.py', 'validation/test_fullwave_*') }}-
             fullwave-runs-${{ runner.os }}-
-      - name: openEMS tests (cases 6 and 7 reproduced and checked against the committed record)
+      - name: openEMS tests (cases 6 and 7 on every mesh preset, reproduced and checked against the committed record)
         run: python -m pytest -m openems -v --durations=0
         env:
           EMSOLVER_OPENEMS: tools/openems/dist/bin/openEMS

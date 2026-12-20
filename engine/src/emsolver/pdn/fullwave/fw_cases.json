@@ -1,5 +1,5 @@
 {
- "about": "validation cases 6 (validation/test_fullwave_rect.py) and 7 (validation/test_fullwave_vs_2d.py) as last recorded (EMSOLVER_RECORD_FW_CASES=1, fresh runs); the openems CI job reproduces and checks them; read by emsolver.pdn.plane.validated.fullwave_validated",
+ "about": "validation cases 6 (validation/test_fullwave_rect.py) and 7 (validation/test_fullwave_vs_2d.py) as last recorded (EMSOLVER_RECORD_FW_CASES=1, fresh runs): the fine mesh preset's under \"cases\", the others' under \"presets\" (spec \u00a76.7); the openems CI job reproduces and checks them; read by emsolver.pdn.plane.validated.fullwave_validated(preset)",
  "cases": {
   "6": {
    "at_hz": 3799837903.5733495,
@@ -230,6 +230,500 @@
    ],
    "wall_s": 1852.3561913430021,
    "worst": "Z_in at U1"
+  }
+ },
+ "presets": {
+  "fast": {
+   "cases": {
+    "6": {
+     "at_hz": 3800336308.028287,
+     "band": [
+      413722600.2666496,
+      4500000000.0
+     ],
+     "cells": 147840,
+     "db_tol": 1.0,
+     "dt": 3.83359e-13,
+     "ended": [
+      "ringdown",
+      "ringdown"
+     ],
+     "f_lo": 413722600.2666496,
+     "f_top": 5000000000.0,
+     "from_cache": false,
+     "judged": [
+      475780990.306647,
+      4347826086.956522
+     ],
+     "max_db": 0.756386886366466,
+     "openems": "v0.37.0",
+     "passed": true,
+     "peak_tol": 0.02,
+     "peaks": [
+      [
+       1446665766.332921,
+       1437422577.6183197,
+       -0.006389304931180728
+      ],
+      [
+       4048279085.784366,
+       4082065942.6865544,
+       0.008345980152611343
+      ],
+      [
+       1390556229.5803344,
+       1373226924.207065,
+       -0.01246213925380013
+      ],
+      [
+       4218590327.069383,
+       4262995123.838749,
+       0.010525979847920697
+      ]
+     ],
+     "plane_c_pf": {
+      "analytic": 76.927359378146,
+      "effective": 78.36890993309771,
+      "fullwave": 78.37157990789137
+     },
+     "r_t": 1.0,
+     "raw": {
+      "at_hz": 3888221780.266897,
+      "band": [
+       413722600.2666496,
+       4500000000.0
+      ],
+      "db_tol": 1.0,
+      "judged": [
+       475780990.306647,
+       4347826086.956522
+      ],
+      "max_db": 0.9308870828589955,
+      "passed": false,
+      "peak_tol": 0.02,
+      "peaks": [
+       [
+        1464300401.6920002,
+        1437422577.6183197,
+        -0.01835540305979777
+       ],
+       [
+        4097879108.1812344,
+        4082065942.6865544,
+        -0.003858865788185284
+       ],
+       [
+        1405903218.0910246,
+        1373226924.207065,
+        -0.02324220719000014
+       ],
+       [
+        4270526746.2815166,
+        4262995123.838749,
+        -0.0017636284445063932
+       ]
+      ],
+      "worst": "the voltage at P2 per amp into P1"
+     },
+     "reference": "analytic cavity (validation/segmentation.py RectModel, PEC, the Debye fit), the plates on the effective dimensions of Hammerstad's edge extension (1975; Balanis, Antenna Theory, eqs. 14-1, 14-2): 0.0935 mm per edge",
+     "rung_down": true,
+     "runs": 2,
+     "steps": [
+      6305,
+      6305
+     ],
+     "wall_s": 40.49296858299999,
+     "worst": "the voltage at P2 per amp into P1"
+    },
+    "7_lshape": {
+     "at_hz": 2506318155.3429136,
+     "band": [
+      300000000.0,
+      3000000000.0
+     ],
+     "causes": [],
+     "cells": 126984,
+     "db_tol": 2.0,
+     "dt": 2.92305e-13,
+     "ended": [
+      "ringdown",
+      "ringdown"
+     ],
+     "f_lo": 300000000.0,
+     "f_top": 4000000000.0,
+     "from_cache": false,
+     "judged": [
+      345000000.0,
+      3000000000.0
+     ],
+     "max_db": 1.420583948991359,
+     "openems": "v0.37.0",
+     "passed": true,
+     "peak_tol": 0.03,
+     "peaks": [
+      [
+       561936525.3163444,
+       576578987.7120197,
+       0.026057146556601296
+      ],
+      [
+       2073156688.4831095,
+       2109028948.6947954,
+       0.017303207428056577
+      ],
+      [
+       2940459777.9774857,
+       3000076400.743021,
+       0.02027459216141403
+      ]
+     ],
+     "ports": [
+      "C1",
+      "U1"
+     ],
+     "quick": {
+      "at_hz": 2506318155.3429136,
+      "max_db": 1.4340808699368761,
+      "passed": true,
+      "peaks": [
+       [
+        565683007.090086,
+        580188336.9927365,
+        0.025642152443763333
+       ],
+       [
+        2077186132.9737878,
+        2114248112.8454888,
+        0.017842397117605158
+       ],
+       [
+        2942868243.319312,
+        3002256775.0702944,
+        0.020180492920742088
+       ]
+      ],
+      "worst": "Z_in at U1"
+     },
+     "r_t": 1.0,
+     "reference": "the 2D plane model (run_pdn_plane), the same ports and R_t",
+     "rung_down": true,
+     "runs": 2,
+     "signoff_fullwave_share": 0.48081841432225064,
+     "steps": [
+      34768,
+      34768
+     ],
+     "wall_s": 213.42880821900008,
+     "worst": "Z_in at U1"
+    },
+    "7_slot": {
+     "at_hz": 594994803.2588147,
+     "band": [
+      300000000.0,
+      3000000000.0
+     ],
+     "causes": [],
+     "cells": 69888,
+     "db_tol": 2.0,
+     "dt": 3.17844e-13,
+     "ended": [
+      "ringdown",
+      "ringdown"
+     ],
+     "f_lo": 300000000.0,
+     "f_top": 4000000000.0,
+     "from_cache": false,
+     "judged": [
+      345000000.0,
+      3000000000.0
+     ],
+     "max_db": 1.5440801871452585,
+     "openems": "v0.37.0",
+     "passed": true,
+     "peak_tol": 0.03,
+     "peaks": [
+      [
+       637855804.8992063,
+       645094019.0934541,
+       0.01134772802669981
+      ]
+     ],
+     "ports": [
+      "C1",
+      "U1"
+     ],
+     "quick": {
+      "at_hz": 682325427.7709731,
+      "max_db": 1.5511278311275163,
+      "passed": true,
+      "peaks": [
+       [
+        642826407.5467875,
+        651226846.4625468,
+        0.013067974210670519
+       ]
+      ],
+      "worst": "Z_in at U1"
+     },
+     "r_t": 1.0,
+     "reference": "the 2D plane model (run_pdn_plane), the same ports and R_t",
+     "rung_down": true,
+     "runs": 2,
+     "signoff_fullwave_share": 0.20666666666666667,
+     "steps": [
+      23716,
+      23716
+     ],
+     "wall_s": 127.01511337800002,
+     "worst": "Z_in at U1"
+    }
+   }
+  },
+  "standard": {
+   "cases": {
+    "6": {
+     "at_hz": 3802107622.71652,
+     "band": [
+      415477476.30083025,
+      4500000000.0
+     ],
+     "cells": 289520,
+     "db_tol": 1.0,
+     "dt": 2.63969e-13,
+     "ended": [
+      "ringdown",
+      "ringdown"
+     ],
+     "f_lo": 415477476.30083025,
+     "f_top": 5000000000.0,
+     "from_cache": false,
+     "judged": [
+      477799097.74595475,
+      4347826086.956522
+     ],
+     "max_db": 0.756204361255683,
+     "openems": "v0.37.0",
+     "passed": true,
+     "peak_tol": 0.02,
+     "peaks": [
+      [
+       1446664687.0798364,
+       1437237643.9836497,
+       -0.006516398153891156
+      ],
+      [
+       4048304526.4714365,
+       4082084644.2889113,
+       0.008344263035695576
+      ],
+      [
+       1390556683.035366,
+       1373499318.3540103,
+       -0.012266572725480152
+      ],
+      [
+       4218624816.366864,
+       4263466858.364186,
+       0.010629540181755326
+      ]
+     ],
+     "plane_c_pf": {
+      "analytic": 76.927359378146,
+      "effective": 78.36890993309771,
+      "fullwave": 78.34625668783619
+     },
+     "r_t": 1.0,
+     "raw": {
+      "at_hz": 3889883002.4733152,
+      "band": [
+       415477476.30083025,
+       4500000000.0
+      ],
+      "db_tol": 1.0,
+      "judged": [
+       477799097.74595475,
+       4347826086.956522
+      ],
+      "max_db": 0.9313216072285502,
+      "passed": false,
+      "peak_tol": 0.02,
+      "peaks": [
+       [
+        1464300089.8457139,
+        1437237643.9836497,
+        -0.01848148890362733
+       ],
+       [
+        4097886779.378966,
+        4082084644.2889113,
+        -0.0038561668344700983
+       ],
+       [
+        1405903377.760321,
+        1373499318.3540103,
+        -0.02304856785957221
+       ],
+       [
+        4270530438.139824,
+        4263466858.364186,
+        -0.0016540286687933836
+       ]
+      ],
+      "worst": "the voltage at P2 per amp into P1"
+     },
+     "reference": "analytic cavity (validation/segmentation.py RectModel, PEC, the Debye fit), the plates on the effective dimensions of Hammerstad's edge extension (1975; Balanis, Antenna Theory, eqs. 14-1, 14-2): 0.0935 mm per edge",
+     "rung_down": true,
+     "runs": 2,
+     "steps": [
+      9118,
+      9118
+     ],
+     "wall_s": 76.87637607800002,
+     "worst": "the voltage at P2 per amp into P1"
+    },
+    "7_lshape": {
+     "at_hz": 594994803.2588147,
+     "band": [
+      300000000.0,
+      3000000000.0
+     ],
+     "causes": [],
+     "cells": 269280,
+     "db_tol": 2.0,
+     "dt": 1.69348e-13,
+     "ended": [
+      "ringdown",
+      "ringdown"
+     ],
+     "f_lo": 300000000.0,
+     "f_top": 4000000000.0,
+     "from_cache": false,
+     "judged": [
+      345000000.0,
+      3000000000.0
+     ],
+     "max_db": 1.0377160791118634,
+     "openems": "v0.37.0",
+     "passed": true,
+     "peak_tol": 0.03,
+     "peaks": [
+      [
+       561936525.3163444,
+       572422096.6406214,
+       0.018659707728331254
+      ],
+      [
+       2073156688.4831095,
+       2108332166.295918,
+       0.016967110111945072
+      ],
+      [
+       2940459777.9774857,
+       3001928834.0761666,
+       0.020904573005572802
+      ]
+     ],
+     "ports": [
+      "C1",
+      "U1"
+     ],
+     "quick": {
+      "at_hz": 2506318155.3429136,
+      "max_db": 1.0473936201108351,
+      "passed": true,
+      "peaks": [
+       [
+        565523179.049774,
+        576560681.9305154,
+        0.019517330658819665
+       ],
+       [
+        2076847416.654433,
+        2112360749.149159,
+        0.01709963486481536
+       ],
+       [
+        2942635559.969555,
+        3004374749.581953,
+        0.020980916037403263
+       ]
+      ],
+      "worst": "Z_in at U1"
+     },
+     "r_t": 1.0,
+     "reference": "the 2D plane model (run_pdn_plane), the same ports and R_t",
+     "rung_down": true,
+     "runs": 2,
+     "signoff_fullwave_share": 0.2779291553133515,
+     "steps": [
+      63112,
+      63112
+     ],
+     "wall_s": 509.367656614,
+     "worst": "Z_in at U1"
+    },
+    "7_slot": {
+     "at_hz": 682325427.7709731,
+     "band": [
+      300000000.0,
+      3000000000.0
+     ],
+     "causes": [],
+     "cells": 293301,
+     "db_tol": 2.0,
+     "dt": 1.49846e-13,
+     "ended": [
+      "ringdown",
+      "ringdown"
+     ],
+     "f_lo": 300000000.0,
+     "f_top": 4000000000.0,
+     "from_cache": false,
+     "judged": [
+      345000000.0,
+      3000000000.0
+     ],
+     "max_db": 1.2216232848811472,
+     "openems": "v0.37.0",
+     "passed": true,
+     "peak_tol": 0.03,
+     "peaks": [
+      [
+       637855804.8992063,
+       637262543.7056865,
+       -0.0009300866888145576
+      ]
+     ],
+     "ports": [
+      "C1",
+      "U1"
+     ],
+     "quick": {
+      "at_hz": 608732145.8189099,
+      "max_db": 1.238698087226652,
+      "passed": true,
+      "peaks": [
+       [
+        645650008.3511491,
+        644591538.3118955,
+        -0.0016393867041939458
+       ]
+      ],
+      "worst": "Z_in at U1"
+     },
+     "r_t": 1.0,
+     "reference": "the 2D plane model (run_pdn_plane), the same ports and R_t",
+     "rung_down": true,
+     "runs": 2,
+     "signoff_fullwave_share": 0.42105263157894735,
+     "steps": [
+      52208,
+      52208
+     ],
+     "wall_s": 478.15038827599983,
+     "worst": "Z_in at U1"
+    }
+   }
   }
  }
 }
