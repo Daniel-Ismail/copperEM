@@ -27,7 +27,7 @@ with an answer that does not come from the engine. Run with `pytest validation -
 | Plane model 8: legacy equivalence | the legacy model (`pdn/run.py`) with its plane capacitance as lossy as its modal sum | 1 % \|Z_in\| | Spec §8. Measured 0.054 % (nominal), 0.060 % (ESL × 1.2, derate × 0.8). |
 | Plane model determinism | the same 2D run twice (6-layer GND/VDD/GND, two cavities, BGA load, VRM, three decaps) | bit-identical Z_board, Z_in, band, markers, quality | Sign-off results must be reproducible; one BLAS thread (conftest.py), the plane model's pool (threads.pmap) computes every value as a serial run. `test_plane_determinism.py`. |
 | Full-wave 6: rectangle vs analytic | analytic cavity (`segmentation.py` RectModel, PEC, the Debye ε(f) the full-wave sees) on Hammerstad's fringing-corrected dimensions; openEMS full check, terminated responses | resonances 2 %, \|Z\| 1 dB off resonance | Spec §8 case 6 (`-m openems`); section below. Measured: peaks within 1.26 %, 0.86 dB (raw dimensions: 2.33 %, 1.03 dB). |
-| Full-wave 7: L and slot vs 2D | the 2D plane model, the same ports and R_t, openEMS full check end to end | §6.6: resonances 3 %, \|Z\| 2 dB off resonance | Spec §8 case 7 (`-m openems`); section below. With the full-wave mesh refined at plate corners and slots: L peaks +1.86 %, +2.26 %, +2.42 %, 1.09 dB; slot +0.95 %, 1.35 dB; both pass (on the plain λ / 20 mesh the L's resonance at 2.07 GHz read +4.32 % and failed). |
+| Full-wave 7: L and slot vs 2D | the 2D plane model, the same ports and R_t, openEMS full check end to end | §6.6: resonances 3 %, \|Z\| 2 dB off resonance | Spec §8 case 7 (`-m openems`); section below. With the full-wave mesh refined at plate corners and slots: L peaks +1.87 %, +2.27 %, +2.40 %, 1.09 dB; slot +0.97 %, 1.36 dB; both pass (on the plain λ / 20 mesh the L's resonance at 2.07 GHz read +4.32 % and failed). |
 
 Terminals: a source pad holds all its copper cells at the source voltage; each sink pad is one
 equipotential node (a soldered lead shorts its pad), and a sink's current is shared equally by its pads.
@@ -232,8 +232,13 @@ The tolerances cover openEMS's single-precision stepping and another build of it
 `tools/openems/build.sh`), and lie far inside the thresholds' margins and far below what a change of the model, the
 mesh or the comparison moves (the mesh rule below moved the L's resonance by 2 % points). CI's `openems` job runs on
 a push to main, weekly, by hand, and on a pull request that touches `engine/src/emsolver/pdn/fullwave/` or
-`validation/test_fullwave_*`; it keeps the run cache between runs (actions/cache, keyed on those files, so a change
-there runs the cases afresh), reproduces and checks, and fails if `fw_cases.json` changed: it never writes the record.
+`validation/test_fullwave_*`; it keeps the run cache between runs, reproduces and checks, and fails if
+`fw_cases.json` changed: it never writes the record. The run cache (actions/cache): every job saves it under a key of
+its own (the run id and attempt appended), also after a failure, a timeout or a cancellation, so no run is lost; a job
+restores the newest cache saved from the same inputs (a hash of the full-wave package, the 2D model files the
+full-wave model is built from, `validation/cases.py` and the full-wave validation cases), else the newest of any. A
+change to those files does not run the cases afresh: FwCache's own keys (model, mesh, settings, openEMS version)
+decide which runs are reused, and only the runs whose key changed are made again.
 
 The comparison (`emsolver.pdn.fullwave.compare.compare`, spec §6.4, §6.6): the terminated responses (Z_in at the
 excited port and the voltage at every other port per amp, every other port in R_t) of both sides, over the band
@@ -268,38 +273,72 @@ Its causes are those that apply, in §6.6's order: fringing (Hammerstad's edge e
 model; on the smallest cavity's outer outline) only where it explains the sign, as it lowers the full-wave's
 resonances.
 
-The full-wave mesh (`emsolver.pdn.fullwave.mesh`; ruling R19.5): every cell at most λ / 20 at f_top in the highest
-εr, neighbours within a ratio of 1.5, the metal edges and port and via boundaries on lines, and refined where a
-plate's field is singular: cells of at most h / 8 within h of every concave (re-entrant) plate corner, and at least
-three cells across a narrow plate feature (two facing plate edges less than 3 h apart: a slot or a neck), graded back
-to h. The study that set it (case 7's boards below, h = 1.83 mm at f_top 4 GHz; peaks of the U1 run's Z_in against
-the 2D model, `quick`; the slot's full check and its open-port mode, the pole of |Z21|, against the 2D model's 3.000
-GHz and the segmentation's 3.008 GHz; study runs on 1 thread, three side by side):
+The full-wave mesh (`emsolver.pdn.fullwave.mesh`; rulings R19.5, R19.6): every cell at most λ / 20 at f_top in the
+highest εr, neighbours within a ratio of 1.5, the metal edges and port and via boundaries on lines, and refined where a
+plate's field is singular: two cells of h / 8 on each side of every concave (re-entrant) plate corner, and at least
+three cells across a narrow plate feature (two facing plate edges less than 3 h apart: a slot or a neck; one less than 3
+min_space wide gets as many cells of at least min_space as fit, so that its edges stay lines), graded back to h by at
+most 1.5. A budget bounds the corners' cost: build_mesh builds the plain graded mesh too, and where refining every
+corner would add more than 50 % of its cells it refines only the corners within 5 mm of a port's box. It notes in
+FwModel.notes what it refined, the cells that added over the plain mesh and, where it applies, the budget and whether
+the mesh is over it even so. The study that set it (case 7's boards below, h = 1.81 mm at f_top 4 GHz; peaks of the U1
+run's Z_in against the 2D model, `quick`; the slot's full check and its open-port mode, the pole of |Z21|, against the
+2D model's 3.000 GHz and the segmentation's 3.008 GHz; study runs on 1 thread, three side by side):
 
 | L (U1 run) | cells | wall (the run) | peaks 2D → full-wave | worst \|Z\| off the peaks |
 |---|---|---|---|---|
 | λ / 20 (1.5-1.8 mm at the corner; Task 19) | 96 x 75 x 45 = 324,000 | 1089 s (Task 19, 4 cores) | 0.568 → 0.579 GHz (+1.94 %), **2.079 → 2.169 GHz (+4.34 %)**, 2.944 → 3.017 GHz (+2.50 %) | 1.40 dB |
 | h / 4 (0.46 mm) within h of the corner | 105 x 83 x 45 = 392,175 | 882 s | +1.97 %, 2.079 → 2.133 GHz (+2.62 %), +2.43 % | 1.14 dB |
 | 0.5 mm within 5 mm of the corner | 111 x 89 x 45 = 444,555 | 1004 s | +1.95 %, +2.68 %, +2.47 % | 1.15 dB |
-| **h / 8 (0.23 mm) within h (the rule)** | 117 x 94 x 45 = 494,910 | 1263 s | +1.97 %, 2.079 → 2.127 GHz (+2.30 %), +2.42 % | 1.10 dB |
+| h / 8 (0.23 mm) within h (Task 19's fix) | 117 x 94 x 45 = 494,910 | 1263 s | +1.97 %, 2.079 → 2.127 GHz (+2.30 %), +2.42 % | 1.10 dB |
+| **2 cells of h / 8 on each side of the corner (the rule, R19.6)** | 107 x 85 x 45 = 409,275 | 1117 s (the record: 2234 s / 2 runs, 4 cores) | +1.97 %, 2.079 → 2.127 GHz (+2.31 %), +2.40 % | 1.10 dB |
 
 | slot (full check, 2 runs) | cells | wall per run | peak 2D → full-wave | worst \|Z\| | open-port mode |
 |---|---|---|---|---|---|
 | λ / 20 (the slot one cell wide; Task 19) | 63 x 70 x 45 = 198,450 | 812 s (Task 19, 4 cores) | 0.638 → 0.642 GHz (+0.71 %) | 1.63 dB | 3.203 GHz (+6.8 %) |
 | 3 cells across, h / 4 at its ends | 79 x 77 x 45 = 273,735 | 660 s | +0.93 % | 1.41 dB | 3.136 GHz (+4.5 %) |
-| **3 cells across, h / 8 at its ends (the rule)** | 101 x 89 x 45 = 404,505 | 1206 s | 0.638 → 0.644 GHz (+0.95 %) | 1.35 dB | 3.117 GHz (+3.9 %) |
+| 3 cells across, h / 8 within h of its ends (Task 19's fix) | 101 x 89 x 45 = 404,505 | 1206 s | 0.638 → 0.644 GHz (+0.95 %) | 1.35 dB | 3.117 GHz (+3.9 %) |
+| **3 cells across, 2 cells of h / 8 at its ends (the rule, R19.6)** | 81 x 80 x 45 = 291,600 | 926 s (the record: 1852 s / 2, 4 cores) | 0.638 → 0.644 GHz (+0.97 %) | 1.36 dB | 3.119 GHz (+3.9 %) |
 
 The L's resonance at 2.07 GHz is the one its re-entrant corner sets: it moves with the corner's cell (+4.34, +2.62,
-+2.30 %; about +1.9 % at zero cell, extrapolated), not with the zone's size (h / 4 within h against 0.5 mm within
-5 mm). The L's other two resonances read +2.0 % and +2.4 % at every corner cell: what is left after the refinement is
-common to the three resonances, not the corner's (case 7 below). The slot's open-port mode at 3.0 GHz (at the band's top, where the 1 Ω
-terminations damp it below the peak criterion) comes down from +6.8 % to +3.9 % and is not explained further here.
++2.30 %; about +1.9 % at zero cell, extrapolated), not with the zone's size (h / 4 within h against 0.5 mm within 5 mm;
+h / 8 within h against two cells of h / 8, +2.30 against +2.31 %). The L's other two resonances read +2.0 % and +2.4 %
+at every corner cell: what is left after the refinement is common to the three resonances, not the corner's (case 7
+below). The slot's open-port mode at 3.0 GHz (at the band's top, where the 1 Ω terminations damp it below the peak
+criterion) comes down from +6.8 % to +3.9 % and is not explained further here; the narrowed zone at its ends leaves it
+there (3.117 against 3.119 GHz).
 openEMS's "thirds rule" (a metal edge a third of a cell inside its last line, two thirds from the next) was measured
 on case 6 and not taken: every resonance moved down by 0.4-1.2 %, the first terminated peak from -1.4 % to -1.9 %
 against the 2 % limit (P2 excited), the off-peak |Z| from 0.94 to 0.84 dB (P1 excited), at 243,360 cells (+1.3 %).
-On the demo board (rail 0, eight ports, f_top 1 GHz, h = 7.3 mm: two concave corners and one 20 mm gap less than 3 h
-wide) the rule takes the mesh from 336 x 307 x 47 = 4,848,144 to 344 x 314 x 47 = 5,076,752 cells (+4.7 %); dt is set
-by the via lines (20 µm) and does not change, so a quick check takes about 4.7 % longer.
+The corner zone was h wide at first (h / 8 within h of the corner: 16 cells of h / 8 and the grading back, about 25
+lines across the whole board per corner and axis); the re-review of Task 19's fix measured what that costs on plates
+with many sharp corners, and ruling R19.6 narrowed the zone to the few cells at the corner that set the result. Cells
+of the mesh with the rule against without it, from that re-review's probes (a 100 x 80 x 0.2 mm FR-4 pair, one port
+at (20, 20) mm, `cell_cap` lifted) and the boards here:
+
+| plate | f_top | plain graded | h / 8 within h (Task 19's fix) | two cells of h / 8, with the budget (now) |
+|---|---|---|---|---|
+| rectangle; 121 vias with square antipads | 1; 4 GHz | 38,610, 1,243,983; 152,810, 1,076,589 | x 1.00 | x 1.00 (no zones) |
+| 32 sharp 5 x 3 mm notches along the edges | 1 GHz | 78,351 | 840,294 (x 10.7) | 266,175 (x 3.40: budget; still over, the notches are narrow features) |
+| 32 sharp 5 x 3 mm notches along the edges | 4 GHz | 174,825 | 5,655,413 (x 32.3) | 174,825 (x 1.00: budget, no corner near the port) |
+| 16 / 80 / 320 sharp 1.6 x 1.2 mm cutouts | 1 GHz | 84,318 / 154,635 / 471,120 | x 17.6 / 16.4 / 13.8 | x 4.67 / 6.45 / 5.28 (budget; still over) |
+| 16 / 80 / 320 sharp 1.6 x 1.2 mm cutouts | 4 GHz | 186,184 / 269,175 / 613,719 | x 6.70 / 13.4 / 38.3 (23.5 M cells) | x 1.57 / 3.54 / 4.34 (budget; still over) |
+| 16 / 80 / 320 rounded clearances (no corners) | 1 GHz | 59,202 / 78,507 / 102,960 | x 2.24 / 2.41 / 2.76 | the same (narrow features only) |
+| 16 / 80 / 320 rounded clearances (no corners) | 4 GHz | 176,120 / 194,250 / 251,230 | x 1.29 / 1.52 / 1.90 | the same |
+| 144 track channels 0.6 x 12 mm (no corners) | 1, 4 GHz | 451,737; 919,450 | x 1.93; x 1.94 | the same |
+| 121 jittered vias + 2 / 8 / 32 notches | 4 GHz | 21.2 / 21.5 / 24.5 M | x 1.07 / 1.29 / 1.82 | x 1.01 / 1.06 / 1.25 |
+| 441 jittered vias + 2 / 8 / 32 notches | 4 GHz | 68.1 / 69.3 / 73.7 M | x 1.04 / 1.09 / 1.23 | x 1.00 / 1.00 / 1.07 |
+| 121 / 441 jittered vias + 2-32 notches | 1 GHz | 28.5-74.5 M | x 0.99-1.08 | x 0.99-1.05 |
+| demo board, rail 0 (quick check) | 1 GHz | 4,848,144 | 5,076,752 (x 1.05) | 4,778,067 (x 0.99) |
+| case 7 L | 4 GHz | 324,000 | 494,910 (x 1.53) | 409,275 (x 1.26) |
+| case 7 slot | 4 GHz | 198,450 | 404,505 (x 2.04) | 291,600 (x 1.47) |
+
+The budget applies to the corners only. Where narrow features are what costs (small sharp cutouts, rounded
+clearances, track channels: each hole and each neck between two holes less than 3 h across is one), the mesh stays
+over it, and the note says so. On the demo board (rail 0, eight ports, f_top 1 GHz, h = 7.3 mm: two concave corners
+and one 20 mm gap less than 3 h wide) the rule now takes the mesh from 336 x 307 x 47 = 4,848,144 to 329 x 309 x 47 =
+4,778,067 cells (−1.4 %: the zones' fixed lines change how the grading fills the cells around them; with the zone h
+wide it was 344 x 314 x 47 = 5,076,752, +4.7 %); dt is set by the via lines (20 µm) and does not change.
 
 Case 6: two 20 x 20 mm PEC plates, 0.2 mm FR-4 (εr 4.3, tan δ 0.02) between them, air around; ports P1 (5, 6) mm and
 P2 (14, 13) mm, vertical lumped 1 mm squares across the cavity with 5 mesh cells across each; R_t 1 Ω; f_top 5 GHz,
@@ -322,7 +361,7 @@ points over 0.3-4.5 GHz, 0.04 % up to 3 GHz and 0.39 % up to 4.5 GHz (limits 0.0
 | raw dimensions | 1.464 → 1.433 GHz (−2.12 %), 4.098 → 4.077 GHz (−0.51 %) | 1.406 → 1.373 GHz (−2.33 %), 4.271 → 4.257 GHz (−0.31 %) | 1.03 dB at 3.89 GHz | fail (fringing) |
 
 Mesh 80 x 77 x 39 = 240,240 cells; dt 0.1028 ps; 162,060 steps per run (f_lo = 5 / t_end = 300 MHz, the runs end on
-their bound, rung down); recorded afresh: 2 runs in 1415 s wall on 4 cores (openEMS 0.37.0, 55 MC/s).
+their bound, rung down); recorded afresh: 2 runs in 1403 s wall on 4 cores (openEMS 0.37.0, 55 MC/s).
 
 Case 7 (test_fullwave_vs_2d.py): plane_pair_board's 4-layer stack (GND In1 / 0.2 mm FR-4, εr 4.3, tan δ 0.02 /
 VDD In2), two two-pad 0402 parts with a through via in each pad: U1 (the sign-off load) and C1 (a 100 nF decap), one
@@ -335,31 +374,32 @@ excited, run_pdn_plane(fullwave=...). §6.6's thresholds (3 %, 2 dB) over 0.3-3 
 
 | Case 7 | peaks of Z_in at U1, C1 in 1 Ω (2D → full-wave) | worst \|Z\| off the peaks | verdict | quick check (U1 run alone) |
 |---|---|---|---|---|
-| L | 0.562 → 0.572 GHz (+1.86 %), 2.073 → 2.120 GHz (+2.26 %), 2.940 → 3.012 GHz (+2.42 %) | 1.09 dB at 595 MHz (Z_in) | pass | +1.97 %, +2.30 %, +2.42 %; 1.10 dB |
-| slot | 0.638 → 0.644 GHz (+0.95 %) | 1.35 dB at 595 MHz (Z_in) | pass | +1.08 %; 1.38 dB |
+| L | 0.562 → 0.572 GHz (+1.87 %), 2.073 → 2.120 GHz (+2.27 %), 2.940 → 3.011 GHz (+2.40 %) | 1.09 dB at 595 MHz (Z_in) | pass | +1.97 %, +2.31 %, +2.40 %; 1.10 dB |
+| slot | 0.638 → 0.644 GHz (+0.97 %) | 1.36 dB at 595 MHz (Z_in) | pass | +1.09 %; 1.38 dB |
 
 | Case 7 | mesh | dt | steps per run | f_lo | wall, 2 runs (4 cores), recorded afresh | rung down |
 |---|---|---|---|---|---|---|
-| L | 117 x 94 x 45 = 494,910 cells | 0.0840 ps | 198,338 | 300 MHz | 2677 s | yes (75.9, 76.0 dB) |
-| slot | 101 x 89 x 45 = 404,505 cells | 0.0948 ps | 175,819 | 300 MHz | 2734 s | yes (80.7, 80.7 dB) |
+| L | 107 x 85 x 45 = 409,275 cells | 0.0840 ps | 198,338 | 300 MHz | 2234 s | yes (76.0, 76.1 dB) |
+| slot | 81 x 80 x 45 = 291,600 cells | 0.0948 ps | 175,819 | 300 MHz | 1852 s | yes (80.5, 80.5 dB) |
 
 The sign-off curve (the worse of the two from f_lo up) takes the full-wave's |Z_in| over 43 % (L) and
 26 % (slot) of the sweep's frequencies above f_lo.
 
-With the mesh rule both shapes pass, and so does fullwave_validated() (the record: 6, 7_lshape and 7_slot passed).
-Before it (Task 19's record at f98c019: λ / 20 cells of 1.5-1.8 mm at the corner, the slot one cell wide, 324,000 and
-198,450 cells, 2179 s and 1624 s) the L failed on its resonance at 2.07 GHz, 2.073 → 2.163 GHz (+4.32 %), and the
-slot passed at +0.71 %, 1.63 dB.
+With the mesh rule both shapes pass, and so does fullwave_validated() (the record: 6, 7_lshape and 7_slot passed). With
+the corner zone h wide (Task 19's fix, 70ea50a: 494,910 and 404,505 cells, 2677 s and 2734 s) they read the same within
+0.03 % points and 0.005 dB: L +1.86, +2.26, +2.42 %, 1.09 dB; slot +0.95 %, 1.35 dB. Before it (Task 19's record at
+f98c019: λ / 20 cells of 1.5-1.8 mm at the corner, the slot one cell wide, 324,000 and 198,450 cells, 2179 s and 1624 s)
+the L failed on its resonance at 2.07 GHz, 2.073 → 2.163 GHz (+4.32 %), and the slot passed at +0.71 %, 1.63 dB.
 
 What is left is a shift of about +2 % on the L's three resonances and +1 % on the slot's, inside §6.6's 3 % but not
-explained here. With the ports open (the poles of |Z21|) the L's modes sit at 1.889 and 2.939 GHz full-wave against
-the 2D model's 1.853 and 2.871 GHz (+1.95 %, +2.34 %; +4.66 %, +2.52 % before the rule); the analytic segmentation
+explained here. With the ports open (the poles of |Z21|) the L's modes sit at 1.889 and 2.938 GHz full-wave against
+the 2D model's 1.853 and 2.871 GHz (+1.96 %, +2.32 %; +4.66 %, +2.52 % before the rule); the analytic segmentation
 reference (segmentation.py, the same L and ports, constant εr) has 1.863 and 2.880 GHz, within 0.5 % of the 2D model.
-The slot's open-port mode is at 3.117 GHz full-wave (+3.9 %; +6.8 % before) against 3.000 (2D) and 3.008 GHz
+The slot's open-port mode is at 3.119 GHz full-wave (+3.9 %; +6.8 % before) against 3.000 (2D) and 3.008 GHz
 (segmentation); with the 1 Ω terminations it is damped below the peak criterion, at the band's top, and is not
 judged. Below the modes (300 MHz) the full-wave's plane capacitance (Z21) is 5.9 % (L) and 7.3 % (slot) above the 2D
 model's (7.0 % and 8.6 % before; Hammerstad's fringing 1.7 % and 1.6 %, the Debye fit's εr' 1.7 % above 4.3 there)
-and its port loop inductance (Z11 - Z21) 9.2-9.5 % (L) and 10.6 % (slot) below (11 % and 12 % before). Both still
+and its port loop inductance (Z11 - Z21) 9.2-9.5 % (L) and 10.7 % (slot) below (11 % and 12 % before). Both still
 move with the mesh, so the full-wave mesh is not converged on these boards at λ / 20 outside the zones; the other
 suspects are the 2D ports' mounting closed forms against the full-wave's pad and via ports, and the full-wave's PEC
 copper (no internal inductance).

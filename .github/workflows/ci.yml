@@ -67,10 +67,16 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
         shell: bash
+        # the changed paths go to a file first: `git diff | grep -q` under the shell's pipefail fails when grep exits on
+        # an early match and git dies of SIGPIPE on a large diff, and the job would then be skipped
         run: |
           if [ "$EVENT" != "pull_request" ]; then
             echo "run=true" >> "$GITHUB_OUTPUT"
-          elif git diff --name-only "$BASE...$HEAD" | grep -qE '^(engine/src/emsolver/pdn/fullwave/|validation/test_fullwave_)'; then
+            exit 0
+          fi
+          changed="$(mktemp)"
+          git diff --name-only "$BASE...$HEAD" > "$changed"
+          if grep -E '^(engine/src/emsolver/pdn/fullwave/|validation/test_fullwave_)' "$changed" > /dev/null; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
             echo "run=false" >> "$GITHUB_OUTPUT"
@@ -82,10 +88,13 @@ jobs:
   # and CHECKED here, never written: each fresh case must match the committed
   # engine/src/emsolver/pdn/fullwave/fw_cases.json within the drift tolerances of validation/test_fullwave_rect.py
   # (check_reproduced); the record is written only locally, with EMSOLVER_RECORD_FW_CASES=1. The full-wave runs are
-  # cached between jobs (FwCache under cache_dir(): $XDG_CACHE_HOME, unset here, else ~/.cache), keyed on the
-  # full-wave package and the validation cases; an older cache is restored when they change, and only the runs whose
-  # own FwCache key (model, mesh, settings, openEMS version) is unchanged are reused. From scratch, cases 6 and 7 take
-  # over an hour on a hosted runner.
+  # cached between jobs (FwCache under cache_dir(): $XDG_CACHE_HOME, unset here, else ~/.cache). Every job saves the
+  # cache under a key of its own (the run id and attempt appended), even after a failure, a timeout or a cancellation,
+  # so the runs it added are never lost; a job restores the newest cache saved from the same inputs (the hash: the
+  # full-wave package, the 2D model files the full-wave model is built from, and the validation cases), else the
+  # newest of any. Only the runs whose own FwCache key (model, mesh, settings, openEMS version) is unchanged are
+  # reused, so the hash only picks which cache to start from. From scratch, cases 6 and 7 take over an hour on a hosted
+  # runner.
   openems:
     needs: openems-scope
     if: needs.openems-scope.outputs.run == 'true'
@@ -108,20 +117,24 @@ jobs:
         if: steps.openems-cache.outputs.cache-hit != 'true'
         run: tools/openems/build.sh
       - run: python -m pip install -e "engine[dev]"
+      # the key is this job's own (never an exact hit): restored by the inputs' hash, else by the OS alone, newest first
       - name: Restore the full-wave run cache
         uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         id: fullwave-runs
         with:
           path: ~/.cache/copperem/fullwave
-          key: fullwave-runs-${{ runner.os }}-${{ hashFiles('engine/src/emsolver/pdn/fullwave/**', 'validation/test_fullwave_*') }}
-          restore-keys: fullwave-runs-${{ runner.os }}-
+          key: fullwave-runs-${{ runner.os }}-${{ hashFiles('engine/src/emsolver/pdn/fullwave/**', 'engine/src/emsolver/pdn/plane/cavities.py', 'engine/src/emsolver/pdn/plane/ports.py', 'engine/src/emsolver/pdn/plane/run.py', 'engine/src/emsolver/pdn/mounting.py', 'engine/src/emsolver/model.py', 'engine/src/emsolver/geometry.py', 'engine/src/emsolver/arcs.py', 'engine/src/emsolver/constants.py', 'validation/cases.py', 'validation/test_fullwave_*') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            fullwave-runs-${{ runner.os }}-${{ hashFiles('engine/src/emsolver/pdn/fullwave/**', 'engine/src/emsolver/pdn/plane/cavities.py', 'engine/src/emsolver/pdn/plane/ports.py', 'engine/src/emsolver/pdn/plane/run.py', 'engine/src/emsolver/pdn/mounting.py', 'engine/src/emsolver/model.py', 'engine/src/emsolver/geometry.py', 'engine/src/emsolver/arcs.py', 'engine/src/emsolver/constants.py', 'validation/cases.py', 'validation/test_fullwave_*') }}-
+            fullwave-runs-${{ runner.os }}-
       - name: openEMS tests (cases 6 and 7 reproduced and checked against the committed record)
         run: python -m pytest -m openems -v --durations=0
         env:
           EMSOLVER_OPENEMS: tools/openems/dist/bin/openEMS
-      # saved even when a case fails, so hours of runs are not lost with it
+      # saved under the job's own key whenever the restore step ran, even when a case fails, the job times out or is
+      # cancelled, so hours of runs are not lost with it
       - name: Save the full-wave run cache
-        if: always() && steps.fullwave-runs.outputs.cache-hit != 'true'
+        if: always() && steps.fullwave-runs.outcome == 'success'
         uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
           path: ~/.cache/copperem/fullwave

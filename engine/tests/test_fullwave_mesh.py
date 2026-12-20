@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import replace
 
@@ -187,18 +188,25 @@ def _cells_over(lines, lo, hi):
 
 def test_refined_at_a_concave_plate_corner():
     """The field of a plate is singular at a concave (re-entrant) corner: there the mesh has cells of at most h /
-    CORNER_DIV within CORNER_ZONE h of the corner (x and y), h the base cell (lambda / 20 at f_top), graded back to h by
-    at most RATIO. On case 7's L, (15, 15) mm: with 1.8 mm cells there its first mode read 4.3 % high against the 2D
-    model and the analytic segmentation (the mesh study of Task 19's fix: 2.6 % at 0.45 mm)."""
-    from emsolver.pdn.fullwave.mesh import CORNER_DIV, CORNER_ZONE
+    CORNER_DIV, CORNER_CELLS of them on each side of the corner (x and y), h the base cell (lambda / 20 at f_top),
+    graded back to h by at most RATIO. On case 7's L, (15, 15) mm: with 1.8 mm cells there its first mode read 4.3 %
+    high against the 2D model and the analytic segmentation (the mesh study of Task 19's fix: 2.6 % at 0.45 mm, 2.3 %
+    at h / 8; the corner's cell sets it, not the zone's width). Ruling R19.6: the zone is those few cells, not h (the
+    rule's cost grows with every sharp concave corner, re-review N3): beyond them the cells grow at once."""
+    from emsolver.pdn.fullwave.mesh import CORNER_CELLS, CORNER_DIV
 
+    assert CORNER_DIV == 8 and CORNER_CELLS == 2
     m, _ = _model(_lshape(), spec=SPEC_7, decaps=("C1",))
     mesh = build_mesh(m, F_TOP_7)
     h = _base_cell(F_TOP_7)
-    c, r = 15 * MM, CORNER_ZONE * h
+    c, cap = 15 * MM, h / CORNER_DIV
     for lines in (mesh.x, mesh.y):
-        near = _cells_over(lines, c - r, c + r)
-        assert near.size >= 2 * CORNER_DIV and near.max() <= h / CORNER_DIV * (1 + 1e-9), near
+        assert _has_line(lines, c)
+        near = _cells_over(lines, c - CORNER_CELLS * cap, c + CORNER_CELLS * cap)
+        assert near.size >= 2 * CORNER_CELLS and near.max() <= cap * (1 + 1e-9), near
+        i = int(np.argmin(np.abs(lines - c)))
+        outer = np.diff(lines)[[i - CORNER_CELLS - 1, i + CORNER_CELLS]]  # the first cell past the zone, each side
+        assert np.all(outer > cap * (1 + 1e-6)), outer  # the zone ends there: graded up at once
         around = _cells_over(lines, c - 4 * h, c + 4 * h)  # no via near the corner: graded freely
         assert np.max(np.maximum(around[1:] / around[:-1], around[:-1] / around[1:])) <= RATIO * (1 + 1e-6)
         assert np.max(np.diff(lines)) <= h * (1 + 1e-9)
@@ -208,7 +216,7 @@ def test_three_cells_across_a_narrow_slot():
     """A narrow plate feature (two facing plate edges less than CELLS_ACROSS base cells apart: a slot, a neck) gets at
     least CELLS_ACROSS cells across: case 7's 1 mm slot had one 1 mm cell (h 1.8 mm), and its ends are concave plate
     corners, refined as such."""
-    from emsolver.pdn.fullwave.mesh import CELLS_ACROSS, CORNER_DIV
+    from emsolver.pdn.fullwave.mesh import CELLS_ACROSS, CORNER_CELLS, CORNER_DIV
 
     assert CELLS_ACROSS == 3
     m, _ = _model(_slot(), spec=SPEC_7, decaps=("C1",))
@@ -216,8 +224,9 @@ def test_three_cells_across_a_narrow_slot():
     h = _base_cell(F_TOP_7)
     across = _cells_over(mesh.y, 9.5 * MM, 10.5 * MM)
     assert across.size >= CELLS_ACROSS and _has_line(mesh.y, 9.5 * MM) and _has_line(mesh.y, 10.5 * MM)
+    cap = h / CORNER_DIV
     for x in (10 * MM, 20 * MM):  # the slot's ends
-        assert _cells_over(mesh.x, x - h / 2, x + h / 2).max() <= h / CORNER_DIV * (1 + 1e-9)
+        assert _cells_over(mesh.x, x - CORNER_CELLS * cap, x + CORNER_CELLS * cap).max() <= cap * (1 + 1e-9)
 
 
 def test_no_refinement_on_a_rectangle_or_at_antipads():
@@ -225,7 +234,7 @@ def test_no_refinement_on_a_rectangle_or_at_antipads():
     runs stay valid). The square antipads of the vias (other-net barrels through a plate) are holes with concave
     corners too, here 1.25 mm across (a 0.8 mm drill): they are the vias' own lines (mesh.py), never refined as
     corners; nor are the pads and escapes on the outer layers (only the cavity plates count)."""
-    from emsolver.pdn.fullwave.mesh import refinement_zones
+    from emsolver.pdn.fullwave.mesh import CORNER_CELLS, CORNER_DIV, refinement_zones
 
     big = plane_pair_board(a=20 * MM, b=16 * MM, d=0.2 * MM, vias=[Via("VDD", (6 * MM, 6 * MM), 1.2 * MM, 0.8 * MM,
                                                                         ("F.Cu", "B.Cu")),
@@ -238,5 +247,143 @@ def test_no_refinement_on_a_rectangle_or_at_antipads():
     assert refinement_zones(m, h) == ([], [])
     m_l, _ = _model(_lshape(), spec=SPEC_7, decaps=("C1",))
     zx, zy = refinement_zones(m_l, _base_cell(F_TOP_7))
-    assert [(a, b) for a, b, _ in zx] == [pytest.approx((15 * MM - _base_cell(F_TOP_7), 15 * MM + _base_cell(F_TOP_7)))]
+    r = CORNER_CELLS * _base_cell(F_TOP_7) / CORNER_DIV
+    assert [(a, b) for a, b, _ in zx] == [pytest.approx((15 * MM - r, 15 * MM + r))]
     assert len(zy) == 1
+
+
+# ---- the refinement's cost: its note, its budget (ruling R19.6, re-review N3) and very narrow features (N2) ---------
+
+def _plain(m, f_top):
+    """The mesh of m without the refinement (refinement_zones finding nothing)."""
+    import emsolver.pdn.fullwave.mesh as fm
+
+    real, notes = fm.refinement_zones, list(m.notes)
+    fm.refinement_zones = lambda *a, **k: ([], [])
+    try:
+        return build_mesh(m, f_top, cell_cap=10**12)
+    finally:
+        fm.refinement_zones = real
+        m.notes[:] = notes
+
+
+def _every_corner(m, f_top):
+    """The mesh of m with every concave corner refined (no budget)."""
+    import emsolver.pdn.fullwave.mesh as fm
+
+    budget, notes = fm.BUDGET, list(m.notes)
+    fm.BUDGET = math.inf
+    try:
+        return build_mesh(m, f_top, cell_cap=10**12)
+    finally:
+        fm.BUDGET = budget
+        m.notes[:] = notes
+
+
+def _refinement_notes(m):
+    return [n for n in m.notes if n.startswith("mesh refinement")]
+
+
+def test_refinement_cost_in_the_notes():
+    """build_mesh records what the refinement costs in FwModel.notes: the corners and narrow features refined and the
+    cells added over the plain graded mesh (case 7's L: one corner). One note per model: building the mesh again
+    replaces it. A rectangle (no zones) gets none."""
+    m, _ = _model(_lshape(), spec=SPEC_7, decaps=("C1",))
+    mesh = build_mesh(m, F_TOP_7)
+    plain = _plain(m, F_TOP_7)
+    (note,) = _refinement_notes(m)
+    added = mesh.cells - plain.cells
+    assert added > 0 and f"+{added:,} cells" in note and f"{plain.cells:,}" in note and f"{mesh.cells:,}" in note
+    assert f"+{100 * added / plain.cells:.1f} %" in note and "1 concave plate corner" in note, note
+    assert "budget" not in note
+    build_mesh(m, F_TOP_7)
+    assert _refinement_notes(m) == [note]
+    rect, _ = _model(_board())
+    build_mesh(rect, F_TOP)
+    assert _refinement_notes(rect) == []
+
+
+def _pair(plate, ports=()):
+    """A synthetic FwModel: one 0.2 mm FR-4 cavity between two 35 um PEC plates of outline `plate` (100 x 80 mm
+    board), with z-directed ports (name, x0, y0, x1, y1) across the cavity."""
+    from emsolver.pdn.fullwave.geometry import FwModel
+    from shapely.geometry import MultiPolygon, box
+
+    t, d = 35e-6, 0.2 * MM
+    plate = plate if isinstance(plate, MultiPolygon) else MultiPolygon([plate])
+    fw_ports = [(n, (x0, y0, t, x1, y1, t + d), 2) for n, x0, y0, x1, y1 in ports]
+    return FwModel([("B.Cu", plate, 0.0, t), ("F.Cu", plate, t + d, 2 * t + d)], [], [(t, t + d, 4.3, 0.02)],
+                   fw_ports, [], None, [], MultiPolygon([box(0, 0, 100 * MM, 80 * MM)]), {}, MIN_SPACE_M,
+                   [(t, t + d)])
+
+
+def test_refinement_budget_refines_only_the_corners_near_a_port():
+    """Ruling R19.6: where refining every concave corner would add more than BUDGET (50 %) of the plain mesh's cells,
+    only the corners within PORT_NEAR_M of a port are refined, and the note says so (and that the mesh is still over
+    the budget, if it is). Here a via-sparse 100 x 80 mm pair with 32 sharp 5 x 3 mm notches along its edges, 64
+    concave corners (re-review probe: x 10.7 cells at 1 GHz, x 32 at 4 GHz), one port 2 mm from the notch at x 10 mm:
+    that notch's two inner corners are refined, the other 62 not. Its plain mesh is coarse (h 7.2 mm at 1 GHz, no via
+    lines), and the notches are narrow features too (5 mm wide, under 3 h): with those and the two corners the mesh is
+    still over the budget, and the note says that too."""
+    from emsolver.pdn.fullwave.mesh import BUDGET, CORNER_CELLS, CORNER_DIV, PORT_NEAR_M
+    from shapely.geometry import box
+    from shapely.ops import unary_union
+
+    assert BUDGET == 0.5 and PORT_NEAR_M == 5 * MM
+    a, b = 100, 80
+    notches = [box((x - 2.5) * MM, 0, (x + 2.5) * MM, 3 * MM) for x in range(10, a, 10)]
+    notches += [box((x - 2.5) * MM, (b - 3) * MM, (x + 2.5) * MM, b * MM) for x in range(10, a, 10)]
+    notches += [box(0, (y - 2.5) * MM, 3 * MM, (y + 2.5) * MM) for y in range(10, b, 10)]
+    notches += [box((a - 3) * MM, (y - 2.5) * MM, a * MM, (y + 2.5) * MM) for y in range(10, b, 10)]
+    m = _pair(box(0, 0, a * MM, b * MM).difference(unary_union(notches)),
+              [("P1", 9.5 * MM, 5 * MM, 10.5 * MM, 6 * MM)])
+    f_top = 1e9
+    mesh = build_mesh(m, f_top)
+    plain = _plain(m, f_top)
+    every = _every_corner(m, f_top)
+    assert len(mesh.x) < len(every.x) - 25 and mesh.cells < every.cells / 1.8, (mesh, every)
+    cap = _base_cell(f_top) / CORNER_DIV
+    for x in (7.5 * MM, 12.5 * MM):  # the near notch's inner corners, (7.5, 3) and (12.5, 3) mm: refined
+        assert _cells_over(mesh.x, x - CORNER_CELLS * cap, x + CORNER_CELLS * cap).max() <= cap * (1 + 1e-9)
+    assert _cells_over(mesh.y, 3 * MM - CORNER_CELLS * cap, 3 * MM + CORNER_CELLS * cap).max() <= cap * (1 + 1e-9)
+    for x in (47.5 * MM, 52.5 * MM, 87.5 * MM):  # far notches' corners: not refined
+        assert _cells_over(mesh.x, x - cap, x + cap).min() > 1.2 * cap, x  # (the notches are narrow features)
+    (note,) = _refinement_notes(m)
+    assert "over its budget" in note and "only the 2 of the 64 concave plate corners within 5 mm of a port" in note
+    assert f"{mesh.cells:,} cells" in note and f"{plain.cells:,}" in note, note
+    assert "over the budget of +50 % even so" in note and "narrow plate features' cells and those of the corners near a port" in note
+
+
+def test_refinement_budget_limits_only_the_corners():
+    """The budget drops far corners only: on a plate whose cost is its narrow features (rounded clearances, no
+    concave corner: each 1.6 x 1.2 mm hole and each neck between two less than 3 h across) every feature is refined,
+    and the note says the mesh is over the budget even so (re-review probe: x 2.4 at 1 GHz)."""
+    from shapely.geometry import box
+    from shapely.ops import unary_union
+
+    holes = [box(cx - 0.6 * MM, cy - 0.4 * MM, cx + 0.6 * MM, cy + 0.4 * MM).buffer(0.2 * MM, quad_segs=8)
+             for cx in np.linspace(9.5, 90.5, 10) * MM for cy in np.linspace(9.375, 70.625, 8) * MM]
+    m = _pair(box(0, 0, 100 * MM, 80 * MM).difference(unary_union(holes)), [("P1", 20 * MM, 20 * MM, 21 * MM, 21 * MM)])
+    mesh = build_mesh(m, 1e9)
+    plain = _plain(m, 1e9)
+    assert mesh.cells > 1.5 * plain.cells
+    (note,) = _refinement_notes(m)
+    assert "0 concave plate corners and" in note and "would add" not in note, note
+    assert "over the budget of +50 % even so: it limits only the corners, the rest is the narrow plate features' " \
+           "cells" in note and "corners near a port" not in note, note
+
+
+@pytest.mark.parametrize("gap_um", [30, 50, 70])
+def test_narrow_feature_below_three_min_space_keeps_its_edges(gap_um):
+    """Re-review N2: a narrow feature less than CELLS_ACROSS min_space wide cannot hold CELLS_ACROSS cells of at
+    least min_space: split into them, the lines merged into one at its middle and both of its edges were lost (a
+    30 or 50 um slit closed). Its edges stay lines, with as many cells of at least min_space across as fit (none
+    added below 2 min_space)."""
+    from shapely.geometry import box
+
+    g, y0 = gap_um * 1e-6, 40 * MM
+    m = _pair(box(0, 0, 100 * MM, 80 * MM).difference(box(20 * MM, y0, 80 * MM, y0 + g)))  # a slit, 60 mm long
+    mesh = build_mesh(m, 1e9)
+    assert _has_line(mesh.y, y0, 1e-12) and _has_line(mesh.y, y0 + g, 1e-12), mesh.y[np.abs(mesh.y - y0) < 1e-3]
+    across = _cells_over(mesh.y, y0, y0 + g)
+    assert across.size == max(1, min(3, int(g / MIN_SPACE_M))) and across.min() >= MIN_SPACE_M * (1 - 1e-9), across

@@ -248,6 +248,53 @@ def test_compare_with_an_empty_band_is_not_compared():
     assert ok.compared is True and ok.reason == "" and ok.passed
 
 
+@pytest.mark.parametrize("f_lo, f_max", [(300e6, 1.05 * 300e6 / 3), (300e6, 1.1 * 300e6 / 3),
+                                          (299.9987e6, 100e6)])
+def test_compare_with_a_band_rule_3_trims_to_nothing_is_not_compared(f_lo, f_max):
+    """Re-review N1: |Z| is judged from f_lo (1 + MATCH) (rule 3), so a band [f_lo, hi] with hi at most that leaves
+    nothing to judge; with no resonance in it either, nothing was compared: not compared (compared False, passed
+    False, the reason), never "agree" with 0 dB. Here the full-wave reads 6 dB above the 2D model everywhere: f_max
+    1.05 f_lo / 3 and 1.1 f_lo / 3 (bands of 5 % and 10 %), and the tests' f_lo target of 300 MHz with f_max 100 MHz
+    and a measured f_lo of 299.9987 MHz (a 1.3 kHz band)."""
+    def two_d(f):
+        return _tank(f, 2e9)
+
+    c = compare(_fw_full(lambda f: _tank(f, 2e9) * 2.0, f_lo=f_lo), two_d, 0.5, 0, f_max)
+    assert c.band == (f_lo, pytest.approx(3 * f_max)) and c.band[1] > c.band[0]
+    assert c.compared is False and c.passed is False and c.peaks == [], c
+    assert "nothing to compare" in c.reason and "1.15 f_lo" in c.reason, c.reason
+    wider = compare(_fw_full(lambda f: _tank(f, 2e9) * 2.0, f_lo=f_lo), two_d, 0.5, 0, 1.2 * f_lo / 3)
+    assert wider.compared and not wider.passed and wider.max_db == pytest.approx(6.02, abs=0.05)  # 345-360 MHz judged
+
+
+def test_compare_with_every_judged_frequency_masked_is_not_compared():
+    """The same for a band whose judged range (345-360 MHz: f_lo 300 MHz, f_max 120 MHz) the mask covers whole: a dip
+    at 340 MHz (a series resonance below the tank) and the tank's peak just past the top at 370 MHz, no resonance in
+    the band; the full-wave 6 dB above the 2D model. Nothing was judged: not compared, never "agree" at 0 dB."""
+    def z(f):
+        f = np.asarray(f, dtype=float)
+        x = np.imag(_tank(np.array([340e6]), 370e6)[0, 0, 0])  # the tank's reactance at 340 MHz ...
+        return _tank(f, 370e6) + (x * 340e6 / (1j * f))[:, None, None]  # ... cancelled there by a series C
+
+    c = compare(_fw_full(lambda f: z(f) * 2.0, f_lo=300e6), z, 0.5, 0, 120e6)
+    assert c.judged == (pytest.approx(345e6), pytest.approx(360e6)) and c.peaks == []
+    assert c.compared is False and c.passed is False and "within 5 % of a peak or dip" in c.reason, c
+
+
+def test_compare_on_the_peaks_alone_when_rule_3_leaves_no_level():
+    """A band rule 3 trims to nothing for |Z| (f_lo 300 MHz, the band's top 330 MHz) with a resonance pair in it (the
+    2D at 320 MHz, the full-wave 2 % up) is compared on that pair alone: compared, judged an empty range at 1.15 f_lo
+    (never inverted), and the report says |Z| was not judged."""
+    from emsolver.report import _judged
+
+    c = compare(_fw_full(lambda f: _tank(f, 320e6 * 1.02), f_lo=300e6), lambda f: _tank(f, 320e6), 0.5, 0, 110e6)
+    ((f2, _, rel),) = c.peaks
+    assert c.compared and c.passed and f2 == pytest.approx(320e6, rel=5e-3) and rel == pytest.approx(0.02, abs=5e-3)
+    assert c.judged == (pytest.approx(345e6), pytest.approx(345e6)), c.judged
+    text = _judged({"band": list(c.band), "judged": list(c.judged)})
+    assert "|Z| not judged" in text and "–" not in text, text
+
+
 def test_compare_adds_the_strap_loop_to_the_2d_port():
     """R17.2: the full-wave port of a stacked-strap part carries its straps' residual loop (FwModel.strap_l): the
     comparison adds j w strap_l to that 2D port's self term (apples to apples), so a full-wave result that differs by

@@ -379,10 +379,13 @@ def _plane_model(spec: RailSpec, r: PdnResult) -> str:
 
 
 def _judged(c: dict) -> str:
-    """" (|Z| judged over a – b)" where rule 3 of the comparison trimmed the band's ends (compare.py), else ""."""
+    """" (|Z| judged over a – b)" where rule 3 of the comparison trimmed the band's ends (compare.py), "" where it did
+    not; where it left none of the band (an empty range), that |Z| was not judged: the resonances alone."""
     j = c.get("judged")
     if not j or (math.isclose(j[0], c["band"][0], rel_tol=1e-9) and math.isclose(j[1], c["band"][1], rel_tol=1e-9)):
         return ""
+    if j[1] <= j[0]:
+        return " (|Z| not judged: rule 3 leaves none of the band, so the resonances alone)"
     return f" (|Z| judged over {eng(j[0], 'Hz')} – {eng(j[1], 'Hz')})"
 
 

@@ -50,7 +50,9 @@ of PER_DECADE points per decade (local maxima refined on a finer one):
      short. Build both models past the band's top by MATCH to have the top judged.
   The worst |dB| outside the mask is max_db, at at_hz (the 2D axis).
 An empty band (f_lo at or above min(f_top, 3 f_max)) is not compared: Comparison.compared False, passed False and
-the reason, never an agreement.
+the reason, never an agreement. Nor is a band in which nothing was judged: no resonance in it and no |Z| point left
+(rule 3 trims a band whose top is at most f_lo (1 + MATCH) to nothing, re-review N1; or the mask covers all of it). A
+band with a resonance pair but no |Z| point left is compared on the pair alone, judged an empty range.
 
 A disagreement names its likely causes in §6.6's order, only those that apply (BoardFacts: board_facts): edge
 fringing on a small plane (Hammerstad's edge extension, hammerstad_dl, the one fringing model here and in validation
@@ -308,7 +310,8 @@ def compare(fw: FwResult, zb_2d_on: Callable[[np.ndarray], np.ndarray], r_t: flo
     (fw.names, that order); r_t the 2D side's terminations (the runs' for apples to apples); load: the sign-off
     port, index in fw.names (for a quick check, the excited one, else ValueError). peak_tol, db_tol: §6.6's; the
     validation cases set their own (validation/test_fullwave_rect.py: an analytic reference in place of the 2D
-    model). An empty band (f_lo at or above min(f_top, 3 f_max)) is not compared (Comparison.compared False)."""
+    model). An empty band (f_lo at or above min(f_top, 3 f_max)), or one where nothing was judged (no resonance, no
+    |Z| point left: rule 3, the mask), is not compared (Comparison.compared False)."""
     if fw.mode == "quick" and fw.excite != load:
         raise ValueError(f"the quick check excited {fw.names[fw.excite]}, not the load {fw.names[load]}: its "
                          "responses are not the load's")
@@ -378,10 +381,21 @@ def compare(fw: FwResult, zb_2d_on: Callable[[np.ndarray], np.ndarray], r_t: flo
                 for i in _extrema(d, sign):
                     keep[:, c] &= np.abs(lf - lfe[i]) > math.log1p(MASK)
     diff = np.where(keep, np.abs(dwb - d2b), -1.0)
+    judged[1] = max(judged[1], judged[0])  # rule 3 may leave none of the band: an empty range, never an inverted one
     if diff.size and diff.max() >= 0:
         i, c = np.unravel_index(int(np.argmax(diff)), diff.shape)
         max_db, at_hz = float(diff[i, c]), float(fb[i])
         worst = f"Z_in at {names[c]}" if c == load else f"the voltage at {names[c]} per amp into {names[load]}"
+    elif not peaks:  # nothing judged at all: not compared (re-review N1), never an agreement at 0 dB
+        if judged[1] <= judged[0]:
+            why = (f"nothing to compare: rule 3 leaves no part of the band [{_hz(lo)}, {_hz(hi)}] to judge |Z| on "
+                   f"(it is judged from {1 + MATCH:g} f_lo, {_hz(judged[0])}), and no resonance lies in it")
+        else:
+            why = (f"nothing to compare: every frequency where |Z| is judged ({_hz(judged[0])} - {_hz(judged[1])}) "
+                   f"lies within {100 * MASK:g} % of a peak or dip, and no resonance lies in the band "
+                   f"[{_hz(lo)}, {_hz(hi)}]")
+        return Comparison([], 0.0, lo, False, [], band, "", peak_tol, db_tol, compared=False, reason=why,
+                          judged=(float(judged[0]), float(judged[1])))
     else:
         max_db, at_hz, worst = 0.0, lo, ""
     passed = max_db <= db_tol and all(math.isfinite(r) and abs(r) <= peak_tol for _, _, r in peaks)

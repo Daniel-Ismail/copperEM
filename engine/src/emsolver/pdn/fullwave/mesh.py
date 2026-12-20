@@ -16,20 +16,33 @@ The plates are the cavity plates (the metals whose face bounds a cavity span, Fw
 finds, on their outlines and holes:
 - concave (re-entrant) corners: the outline turns inwards by CORNER_TURN_DEG or more between two edges of MIN_EDGE_M
   or more (so not the vertices of an arc or a jagged pour), not on a via's square antipad (those holes are the vias'
-  own lines, above): cells of at most h / CORNER_DIV within CORNER_ZONE h of the corner, in x and in y;
+  own lines, above): CORNER_CELLS cells of h / CORNER_DIV on each side of the corner, in x and in y (ruling R19.6: the
+  corner's cell sets the result, not the zone's width, so the zone is those few cells);
 - narrow features: two parallel axis-parallel plate edges (each MIN_EDGE_M or more, overlapping by MIN_EDGE_M, not
-  antipad sides) less than CELLS_ACROSS h apart, a slot or a neck: at least CELLS_ACROSS cells across.
+  antipad sides) less than CELLS_ACROSS h apart, a slot or a neck: at least CELLS_ACROSS cells across; a feature
+  less than CELLS_ACROSS min_space wide gets as many cells of at least min_space as fit (none below 2 min_space): its
+  edges stay lines (split finer, the merge below would fold them into one line at its middle).
 Each zone's ends become fixed lines (or the fixed line within half its cell, if one is that close) and each gap of
 fixed lines in it is split evenly into cells within its cap; the grading below then takes the cells back to h by at
-most RATIO. Measured on validation case 7 (Task 19's fix, the mesh study; h 1.83 mm at its f_top 4 GHz): the L's
-resonance at 2.07 GHz, the one its corner sets, read +4.3 % against the 2D model (the analytic segmentation agrees
-with the 2D model to 0.2 %) with 1.5-1.8 mm cells at the corner, +2.6 % with h / 4 (0.46 mm) within h, +2.3 % with
-h / 8 (0.23 mm) within h (+2.7 % with 0.5 mm within 5 mm: the cell counts, not the zone), converging (about +1.9 % at
-zero cell, extrapolated): the L's other two resonances read +2.0 % and +2.4 % at every corner cell, so what is left is
-common to the three and not the corner's. The slot board's open-port mode at 3 GHz read +6.8 % with the 1 mm slot one
-cell wide, +4.5 % with three cells across and h / 4 at its ends, +3.9 % with h / 8. CORNER_DIV 8: on the demo board
-(f_top 1 GHz) the rule adds 4.7 % cells. A plate without concave corners or narrow features (a rectangle: case 6) has
-no zones, and its mesh is the plain graded one.
+most RATIO. Measured on validation case 7 (Task 19's fix, the mesh study; h 1.81 mm at its f_top 4 GHz): the L's
+resonance at 2.07 GHz (a peak of the terminated Z_in), the one its corner sets, read +4.3 % against the 2D model with
+1.5-1.8 mm cells at the corner, +2.6 % with h / 4 (0.45 mm) within h, +2.3 % with h / 8 (0.23 mm) within h (+2.7 % with
+0.5 mm within 5 mm: the corner's cell counts, not the zone), converging (about +1.9 % at zero cell, extrapolated); the
+L's other two resonances read +2.0 % and +2.4 % at every corner cell, so what is left is common to the three and not
+the corner's. (The analytic segmentation, validation/segmentation.py, puts the L's two open-port modes, the poles of
+|Z21|, within 0.5 % of the 2D model's: 1.863 and 2.880 GHz against 1.853 and 2.871 GHz.) The slot board's open-port
+mode at 3 GHz read +6.8 % with the 1 mm slot one cell wide, +4.5 % with three cells across and h / 4 at its ends,
++3.9 % with h / 8. CORNER_DIV 8; CORNER_CELLS 2 (Task 19's follow-up, re-review N3: h / 8 within h added about 25
+board-wide lines per axis at every sharp corner, x 10-38 the cells on a via-sparse board with tens of notches or
+cutouts; the README has the measurements). A plate without concave corners or narrow features (a rectangle: case 6)
+has no zones, and its mesh is the plain graded one.
+The budget (ruling R19.6): build_mesh builds the plain graded mesh too, and where the refinement with every corner
+would add more than BUDGET (50 %) of its cells, it refines only the corners within PORT_NEAR_M (5 mm) of a port's box
+(in x, y), and says so. It limits the corners only: the narrow features are all refined, so a plate with many of them
+(small cutouts, rounded clearances, track channels: each hole, and each neck between two, under CELLS_ACROSS h) can
+stay over it. Either way build_mesh records in FwModel.notes (one entry, starting NOTE, replaced when the mesh is
+built again) the corners and narrow features refined, the cells the refinement added over the plain mesh, and that it
+is over the budget if it is.
 openEMS's "thirds rule" (a metal edge 1/3 of a cell inside the metal's last line, 2/3 from the next) was measured on
 case 6 and not taken: it moved every resonance down by 0.4-1.2 % and took the first terminated peak from -1.4 % to
 -1.9 % against the 2 % limit (the edges stay on lines, as above).
@@ -66,9 +79,12 @@ _AXIS_TOL = 1e-9  # an edge whose ends differ by less than this in x (y) is para
 _Z_MERGE = 1e-9  # z lines this close are one line (only coincident faces)
 _MAX_SPLITS = 200_000
 CORNER_DIV = 8.0  # cells at a concave plate corner: at most h / CORNER_DIV ...
-CORNER_ZONE = 1.0  # ... within CORNER_ZONE h of the corner (x and y)
+CORNER_CELLS = 2  # ... CORNER_CELLS of them on each side of the corner (x and y), then graded back by RATIO
 CORNER_TURN_DEG = 30.0  # a concave corner: the plate's outline turns inwards by at least this
 CELLS_ACROSS = 3  # narrow plate features (facing plate edges closer than CELLS_ACROSS h): at least this many cells
+BUDGET = 0.5  # the refinement may add this share of the plain mesh's cells; past it only the corners near a port ...
+PORT_NEAR_M = 5e-3  # ... those within this of a port's box (in x, y)
+NOTE = "mesh refinement"  # FwModel.notes: build_mesh's note on the refinement starts with this
 _ROUND = 12  # corners closer than 1e-12 m are one corner
 
 
@@ -212,17 +228,39 @@ def _narrow(m: FwModel, h: float) -> list[tuple[int, float, float]]:
     return sorted(out)
 
 
-def refinement_zones(m: FwModel, h: float) -> tuple[list[tuple[float, float, float]], list[tuple[float, float, float]]]:
-    """(x zones, y zones), each (lo, hi, largest cell): CORNER_ZONE h around every concave plate corner with cells of
-    h / CORNER_DIV, and every narrow plate feature with CELLS_ACROSS cells across it (module docstring), for a base
+def _near_port(m: FwModel, x: float, y: float) -> bool:
+    """Whether (x, y) lies within PORT_NEAR_M of a port's box (in x, y)."""
+    for _, (x0, y0, _, x1, y1, _), _ in m.ports:
+        dx = max(min(x0, x1) - x, 0.0, x - max(x0, x1))
+        dy = max(min(y0, y1) - y, 0.0, y - max(y0, y1))
+        if math.hypot(dx, dy) <= PORT_NEAR_M * (1 + 1e-9):
+            return True
+    return False
+
+
+def _across(gap: float, min_space: float) -> int:
+    """Cells across a narrow feature `gap` wide: CELLS_ACROSS, or as many of at least min_space as fit (re-review
+    N2: split finer, its lines would be merged into one and its edges lost); below 2, none added."""
+    n = min(CELLS_ACROSS, math.floor(gap / min_space * (1 - 1e-9)))
+    return n if n >= 2 else 0
+
+
+def refinement_zones(m: FwModel, h: float, corners: list[tuple[float, float]] | None = None
+                     ) -> tuple[list[tuple[float, float, float]], list[tuple[float, float, float]]]:
+    """(x zones, y zones), each (lo, hi, largest cell): CORNER_CELLS cells of h / CORNER_DIV on each side of every
+    concave plate corner (`corners`, by default all of them: _concave_corners), and every narrow plate feature with
+    CELLS_ACROSS cells across it (as many of at least m.min_space as fit: _across) (module docstring), for a base
     cell h."""
     zones: dict[int, list[tuple[float, float, float]]] = {0: [], 1: []}
-    cap, r = h / CORNER_DIV, CORNER_ZONE * h
-    for x, y in _concave_corners(m):
+    cap = h / CORNER_DIV
+    r = CORNER_CELLS * cap
+    for x, y in _concave_corners(m) if corners is None else corners:
         zones[0].append((x - r, x + r, cap))
         zones[1].append((y - r, y + r, cap))
     for axis, lo, hi in _narrow(m, h):
-        zones[axis].append((lo, hi, (hi - lo) / CELLS_ACROSS))
+        n = _across(hi - lo, m.min_space)
+        if n:
+            zones[axis].append((lo, hi, (hi - lo) / n))
     return zones[0], zones[1]
 
 
@@ -326,9 +364,23 @@ def build_mesh(m: FwModel, f_top: float, cell_cap: int = 20_000_000, min_space: 
     def flat(lo, hi):
         return np.full(lo.shape, h)
 
-    zx, zy = refinement_zones(m, h)
-    x = _graded(_zoned(_merge(xs, min_space), zx, min_space), flat, min_space)
-    y = _graded(_zoned(_merge(ys, min_space), zy, min_space), flat, min_space)
+    mx, my = _merge(xs, min_space), _merge(ys, min_space)
+
+    def xy(zones):
+        zx, zy = zones
+        return _graded(_zoned(mx, zx, min_space), flat, min_space), _graded(_zoned(my, zy, min_space), flat, min_space)
+
+    corners = _concave_corners(m)
+    zones = refinement_zones(m, h, corners)
+    x, y = xy(zones)
+    plain = over = None
+    if zones[0] or zones[1]:  # the refinement's cost against the plain graded mesh: the budget, the note
+        px, py = xy(([], []))
+        plain = len(px) * len(py)
+        if corners and len(x) * len(y) > (1 + BUDGET) * plain:  # the budget limits the corners (ruling R19.6)
+            over = (len(corners), len(x) * len(y) / plain - 1)
+            corners = [c for c in corners if _near_port(m, *c)]
+            x, y = xy(refinement_zones(m, h, corners))
 
     layers = sorted((z0, z1) for z0, z1, _, _ in m.dielectrics if z1 > z0)
 
@@ -346,4 +398,35 @@ def build_mesh(m: FwModel, f_top: float, cell_cap: int = 20_000_000, min_space: 
     if mesh.cells > cell_cap:
         raise FullwaveError(f"the full-wave mesh would have {len(x)} x {len(y)} x {len(z)} lines = {mesh.cells:,} "
                             f"cells, over the cap of {cell_cap:,} cells: pick a region or a coarser mesh")
+    m.notes[:] = [n for n in m.notes if not n.startswith(NOTE)]
+    if plain is not None:
+        narrow = len({(a, lo, hi) for a, lo, hi in _narrow(m, h) if _across(hi - lo, min_space)})
+        m.notes.append(_note(mesh, plain * len(z), len(corners), narrow, h, over))
     return mesh
+
+
+def _count(n: int, what: str) -> str:
+    return f"{n} {what}{'' if n == 1 else 's'}"
+
+
+def _note(mesh: FwMesh, plain: int, corners: int, narrow: int, h: float, over: tuple[int, float] | None) -> str:
+    """build_mesh's FwModel.notes entry: what the refinement refined and what it cost over the plain graded mesh of
+    `plain` cells; `over` (every concave corner, the share of cells refining them all would add) when that was over
+    BUDGET and only the corners near a port were refined; and whether the mesh is over BUDGET even so (the narrow
+    features, which the budget does not limit)."""
+    added = mesh.cells - plain
+    out = f"{NOTE} (mesh.py): "
+    if over is not None:
+        out += (f"over its budget: refining all {_count(over[0], 'concave plate corner')} would add "
+                f"+{100 * over[1]:.1f} % cells (the budget: +{100 * BUDGET:g} %), so only the {corners} of the "
+                f"{over[0]} concave plate corners within {PORT_NEAR_M * 1e3:g} mm of a port are refined (a resonance "
+                "a far corner sets may read high: validation case 7's L read +4.3 % with 1.8 mm cells at its "
+                "corner); ")
+    out += (f"{_count(corners, 'concave plate corner')} and {_count(narrow, 'narrow plate feature')} refined (at a "
+            f"corner, {CORNER_CELLS} cells of {h / CORNER_DIV * 1e3:.3g} mm on each side, h / {CORNER_DIV:g} of the "
+            f"base cell h {h * 1e3:.3g} mm): {len(mesh.x)} x {len(mesh.y)} x {len(mesh.z)} = {mesh.cells:,} cells, "
+            f"{added:+,} cells ({100 * added / plain:+.1f} %) over the plain graded mesh's {plain:,}")
+    if mesh.cells > (1 + BUDGET) * plain:
+        rest = "the narrow plate features' cells" + (" and those of the corners near a port" if corners else "")
+        out += f"; over the budget of +{100 * BUDGET:g} % even so: it limits only the corners, the rest is {rest}"
+    return out
