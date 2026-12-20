@@ -113,8 +113,11 @@ layer A and a reference-net fill on layer B, where A and B are the nearest such 
   and that no drill passes through shrink by Δ; a via's clearance keeps its drawn edge, its field ending on the
   barrel), with the PMC walls on the grown outline; the drawn copper still places the ports and the plane maps.
   One Δ per cavity (its plane as the rectangle of the same area and perimeter; the same cited formula case 6 and
-  §6.6's causes use). A switch (`cavities.FRINGING`, `find_cavities(fringing=)`) turns it off where a reference has
-  the walls at the drawn edge (the analytic, segmentation and legacy rectangles; FastHenry's windows).
+  §6.6's causes use), taken at the shorter side of that equivalent rectangle. A hole the shrink would close or split
+  (a slot narrower than 2Δ), or that has a drill in it, stays as drawn; where the grown copper is not one polygon the
+  part is meshed as drawn and the run notes it (Task 20d fix round 1). A switch (`cavities.FRINGING`,
+  `find_cavities(fringing=)`) turns it off where a reference has the walls at the drawn edge (the analytic,
+  segmentation and legacy rectangles; FastHenry's windows).
 - Dielectric per cavity: series-averaged εr and thickness-weighted tanδ of the dielectrics between the plates (as
   today); a copper layer between them is ignored with a note (as `plane_adjacent`).
 
@@ -155,10 +158,16 @@ Each port's model from its pads down to the cavities is a **branch network insid
   [L′(w, min(h_far, h_s + r_a)) − L′(w, h_s)] · max(0, min(e, r_a) − r_pad) per escaped via (L′ the microstrip
   per-length inductance above; w the escape width, h_s and h_far the mounting layer's height over the near and far
   plates, r_a the antipad radius, e the escape from the pad edge to the via centre, r_pad the via's pad radius),
-  pinned by the physical-copper FastHenry tied cases (§8 case 5). A via in a two-pad part's pad (no escape) gets the
-  same term for the part's body strip over the antipad: w the pad width across the body, length r_a − r_pad. It is
-  an engineering stand-in fitted to FastHenry's tied − near split on case 7's 0402 and its variants (cavity, depth,
-  antipad, drill, pad), not a derived mechanism; a multi-pin part's via in its pad gets none (its pads are tied).
+  pinned by the physical-copper FastHenry tied cases (§8 case 5); it applies to multi-pin escapes too (R20.12:
+  FastHenry's dogbone field with and without its antipad holes supports it). **Amended 2026-12-20 (R20.11, Task 20d
+  fix round 1):** a via in a two-pad part's pad gets an **empirical (fitted)** term, [L′(w_pad, min(h_far, h_s +
+  r_a)) − L′(w_pad, h_s)] · (0.125 mm + 0.19 · max(0, r_a − r_pad)), w_pad the pad width across the body: an
+  antipad-independent residual plus a fifth of the strip over the antipad, fitted on the cavity parts (tied − near)
+  of a FastHenry fit set declared before the fit and checked on a held-out set (validation/README.md, "The via-in-pad
+  term": its envelope and per-case errors). It claims no mechanism (FastHenry's hole on/off decks put only ~4 of the
+  ~26 pH on the antipad). As a via moves out of its pad the term hands over linearly to the escape term between
+  e = r_pad and e = r_a, so the strip term is continuous in e. A multi-pin part's via in its pad gets none (its pads
+  are tied).
 - The **via segment inside the cavity** (near plate to far plate) belongs to the plane model only: it is the 2D
   near-field term of §5.3. That removes the double count R6 accepted when the old PDN had no plane port.
 - Between two cavities (a stitching via through the rail plate between two GND planes; a rail via joining L3 and L5),
