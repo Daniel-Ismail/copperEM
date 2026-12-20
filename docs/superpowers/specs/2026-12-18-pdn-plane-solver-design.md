@@ -261,7 +261,9 @@ mode removed), not raw Z_board: at 100 kHz Z_board is ~1/jωC_plane (hundreds of
   or any circuit simulator.
 - **Per-decap effectiveness:** for each part, its loop inductance seen from the load (L_eff = Im(Z_LL − Z_LC − Z_CL +
   Z_CC)/ω at low frequency, the "effective capacitor loop inductance" PIPro reports), distance to the load, current
-  share at the cursor frequency, and the |Z| change at M1 if it is removed (rank-1 update).
+  share at the cursor frequency, and the change of the band's worst |Z| if it is removed (rank-1 update at every
+  frequency up to f_max; amended by the final review, I1: at the fixed M1 frequency removing a part moves the
+  anti-resonance, so |Z| there falls and every part read as hurting).
 - Plane voltage map per cavity at any frequency on the real outline (`pdn.planemap` switches source), port markers.
 - Run quality: h, h/2, Δ, mode count, check-solve error, solve time.
 

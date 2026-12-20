@@ -87,6 +87,9 @@ FULLWAVE_CANCELLED = 1008  # a check stopped by pdn.fullwave.cancel: its error i
 FW_F_TOP = 1e9  # Hz: the check's pulse top (the 2D sweep's default top); its runs bounded for f_lo f_top / F_LO_RATIO
 FINISH_S = 30.0  # s of a check's time limit kept for its comparison and sign-off after the runs (estimate and run):
 # a reserve, not enforced; the finishing work fits it (it evaluates the PDN job's cached plane model: test_perf.py)
+FW_RUNS_MIN_S = 60.0  # s: the least time limit less FINISH_S a check is given (pdn.fullwave.estimate / run refuse
+# a shorter limit, naming FINISH_S + this): a run stopped at its deadline keeps its tail inside its share
+# (runner.tail_s(), 37 s) and its openEMS set-up (seconds on the presets), so a shorter one could not stop one run
 ESTIMATE_LIMIT_S = 300.0  # pdn.fullwave.estimate: its calibrations and set-ups (once per preset, cached) stopped then
 KEEP_FW = 2  # finished full-wave checks kept, most recently finished or fetched; a running one is always kept
 KEEP_APPLIED = 4  # per kept check: the PDN results it was applied to (pdn.result / report.export with its fw_job_id)
@@ -748,44 +751,49 @@ class Server(Endpoint):
 
     def m_pdn_effectiveness(self, params: dict) -> dict:
         """The job's decap effectiveness rows with the share at another cursor frequency f_hz: Z_board from the run's
-        cached plane model, no plane solve. On a run swept with direct solves Z_board is at hand only where the run
-        evaluated and kept it: the rows are at the nearest such frequency (the note says which and how far it is), and
-        without Z_board at 1 MHz or M1 (past the memo's limit, _held) there are none (-32602, saying why)."""
+        cached plane model, no plane solve; dz_removed_ohm (the change of the band's worst |Z|, independent of the
+        cursor) is the run's own. An f_hz above the 2D sweep's top (the cursor on an applied full check's longer
+        sweep) gives the rows at the top, with a note; below its start it is refused (-32602). On a run swept with
+        direct solves Z_board is at hand only where the run evaluated and kept it: the rows are at the nearest such
+        frequency (the note says which and how far it is), and without Z_board at 1 MHz (past the memo's limit,
+        _held) there are none (-32602, saying why)."""
         f = _need(params, "f_hz", (int, float))
         if isinstance(f, bool) or not (math.isfinite(f) and f > 0):
             raise RpcError(INVALID_PARAMS, "parameter 'f_hz' must be a frequency > 0")
         job_id, job = self._pdn_kept(params)
         r = job.result
-        if r.model == "2d" and not r.f[0] <= f <= r.f[-1]:
+        if r.model == "2d" and not r.f[0] <= f:
             raise RpcError(INVALID_PARAMS, f"parameter 'f_hz' must lie within the run's sweep, {r.f[0]:g} to "
                                            f"{r.f[-1]:g} Hz")
         curve = self._plane_curve(job_id, job)
         held = curve.at_hand(r.f)
-        f_at, note = float(f), None
+        f_at, notes = float(f), []
+        if f_at > r.f[-1]:  # e.g. the cursor on an applied full check's sweep, which runs past the 2D one
+            f_at = float(r.f[-1])
+            notes.append(f"the run's 2D sweep ends below the {float(f):.6g} Hz asked for: the rows are at its top, "
+                         f"{f_at:.6g} Hz")
         if not curve.at_hand(np.array([f_at]))[0]:  # grid_only: Z_board only where the sweep evaluated and kept it
             grid = r.f[held]
-            f_at = float(grid[np.argmin(np.abs(np.log(grid / f_at)))])
-            off = f_at / float(f) - 1
+            ask, f_at = f_at, float(grid[np.argmin(np.abs(np.log(grid / f_at)))])
+            off = f_at / ask - 1
             kept = "" if held.all() else f" and kept ({int(held.sum())} of its {len(r.f)}: {_memo_limit()})"
-            note = (f"the run's plane model was swept with direct solves, which give Z_board only at the frequencies "
-                    f"the run evaluated{kept}: the rows are at {f_at:.6g} Hz, the nearest of them to the "
-                    f"{float(f):.6g} Hz asked for ({abs(off) * 100:.2g} % {'above' if off > 0 else 'below'} it; no "
-                    "plane solve)")
-        m1 = r.markers["M1"][0] if r.markers["M1"] else None
-        need = [(F_LEFF, f"{F_LEFF / 1e6:g} MHz (l_eff_h)")]
-        if m1 is not None:
-            need.append((m1, f"M1, {m1:.6g} Hz (dz_removed_ohm)"))
-        missing = [name for x, name in need if not curve.at_hand(np.array([x]))[0]]
-        if missing:
+            notes.append(f"the run's plane model was swept with direct solves, which give Z_board only at the "
+                         f"frequencies the run evaluated{kept}: the rows are at {f_at:.6g} Hz, the nearest of them to "
+                         f"the {ask:.6g} Hz asked for ({abs(off) * 100:.2g} % {'above' if off > 0 else 'below'} it; "
+                         "no plane solve)")
+        note = "; ".join(notes) or None
+        if not curve.at_hand(np.array([F_LEFF]))[0]:
             raise RpcError(INVALID_PARAMS, f"job {job_id!r}: its Z_board was swept with direct solves and "
-                                           f"{_held(r, held)}, not at {' or '.join(missing)}, where the rows need it: "
-                                           "that would be a plane solve. Running it again does not help: it keeps the "
-                                           "same frequencies")
-        f3 = np.unique([F_LEFF, f_at, *([m1] if m1 is not None else [])])
+                                           f"{_held(r, held)}, not at {F_LEFF / 1e6:g} MHz (l_eff_h), where the rows "
+                                           "need it: that would be a plane solve. Running it again does not help: it "
+                                           "keeps the same frequencies")
+        f3 = np.unique([F_LEFF, f_at])
         with capped():
             zb = curve.zb(f3, 1.0)
         rows = effectiveness(zb, z_elements(f3, curve.ports, curve.decaps, curve.vrm), f3, curve.load, curve.ports,
-                             f_at, m1)
+                             f_at, None)
+        own = {e["ref"]: e["dz_removed_ohm"] for e in r.effectiveness}
+        rows = [dict(e, dz_removed_ohm=own.get(e["ref"])) for e in rows]
         return {"f_hz": f_at, "effectiveness": rows, "note": note}
 
     def m_pdn_touchstone(self, params: dict) -> dict:
@@ -1204,7 +1212,7 @@ class Server(Endpoint):
         finishing does not build it), then the estimate, the runs, the FwResult applied and the wire form."""
         self._fw_progress(fj, phase="estimate")
         if not fj.cancel.is_set() and not plane_run.cached(job.result.z_board_key):
-            run_pdn_rail(board, job.spec)  # counted in the runs' time (fj.started), not in FINISH_S
+            run_pdn_rail(board, job.spec, lambda _: self._fw_rebuilding(fj))  # in the runs' time, not FINISH_S
         self._fw_acquire(fj.cancel, refuse=False)
         try:
             started = fj.started
@@ -1242,6 +1250,21 @@ class Server(Endpoint):
             fj.own = pj
             fj.wire = _fw_wire(fj, pj.result, fw_runner._clock() - fj.started)  # from the run call
             fj.done = True
+
+    @staticmethod
+    def _fw_rebuilding(fj: _FwJob) -> None:
+        """The progress callback of a check's warm-up rebuild (_fw_checked): the plane build reports at each of its
+        phases (mesh, modes, sweep, convergence), so a cancel, or the runs' share of the time limit (the limit less
+        FINISH_S) used up, stops it at the next one (FullwaveError: CANCELLED, or one naming the limit) and nothing is
+        cached half-built. A phase itself (one meshing, one modal solve, one sweep) is not interrupted: it holds no
+        cancel point (scipy's eigensolver and LU run to their end), so a cancel waits for the phase under way."""
+        if fj.cancel.is_set():
+            raise FullwaveError(fw_runner.CANCELLED)
+        spent = fw_runner._clock() - fj.started
+        if spent > fj.time_limit_s - FINISH_S:
+            raise FullwaveError(f"the time limit of {fj.time_limit_s:.0f} s is used up building the PDN job's plane "
+                                f"model again ({spent:.0f} s; it was no longer cached): no run is left time; raise "
+                                "the limit, or run the PDN analysis again and then the check")
 
     def _apply_fullwave(self, board_id: str, b: Board, spec: RailSpec, fw: FwResult, fw_job_id: str) -> _PdnJob:
         """The rail's PDN run with the check applied (run_pdn_rail with fullwave=: spec §7.3), its findings and wire
@@ -1420,12 +1443,18 @@ def _fw_mode(params: dict) -> str:
 
 
 def _fw_limit(params: dict) -> float:
-    """The check's wall-clock time limit, s (runner.TIME_LIMIT_S unless given): a positive number."""
+    """The check's wall-clock time limit, s (runner.TIME_LIMIT_S unless given): a number of at least FINISH_S +
+    FW_RUNS_MIN_S (-32602 naming that minimum below it)."""
     v = params.get("time_limit_s")
     if v is None:
         return fw_runner.TIME_LIMIT_S
+    least = FINISH_S + FW_RUNS_MIN_S
     if isinstance(v, bool) or not isinstance(v, (int, float)) or not (math.isfinite(v) and v > 0):
-        raise RpcError(INVALID_PARAMS, "parameter 'time_limit_s' must be a positive number of seconds")
+        raise RpcError(INVALID_PARAMS, f"parameter 'time_limit_s' must be a number of seconds, at least {least:g} s")
+    if v < least:
+        raise RpcError(INVALID_PARAMS, f"parameter 'time_limit_s' must be at least {least:g} s ({FINISH_S:g} s kept "
+                                       f"for the comparison after the runs and {FW_RUNS_MIN_S:g} s for the runs, "
+                                       f"which stop with a tail of {fw_runner.tail_s():g} s): {v:g} s is too short")
     return float(v)
 
 

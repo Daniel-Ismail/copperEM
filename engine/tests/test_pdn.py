@@ -28,7 +28,7 @@ from emsolver.pdn.decap_detect import (
     mount_dicts,
 )
 from emsolver.pdn.plane.run import GUARD_TOL
-from emsolver.pdn.run import find_plane
+from emsolver.pdn.run import PEAK_RTOL, find_plane
 from emsolver.pipeline import apply_decap_overrides
 from emsolver.project import load_project
 from golden import RECAPTURE, Tol, assert_same_numbers, write_golden
@@ -139,12 +139,14 @@ PDN_2D_GOLDEN = ROOT / "engine" / "tests" / "data" / "demo_pdn_2d.golden.json"  
 # relative, a thousand times what was seen and far below a change of the physics; dz_removed_ohm, a difference of two
 # |Z| at M1 (its error follows |Z|, not itself), with a floor of 1e-6 of its field's largest value. markers are [f,
 # |Z|] records: f and |Z| each have their own floor. The run's diagnostics are bounded or compared loosely: guard_err
-# within the guard's tolerance (GUARD_TOL), delta and peak_shift to 1 %. Ints, bools and strings exactly.
+# within the guard's tolerance (GUARD_TOL), delta to 1 %, peak_shift within 2 x PEAK_RTOL absolute (the refinement's
+# frequency step: a peak landing one step over is noise, M15.11). Ints, bools and strings exactly.
 PLANE_NUM = Tol(rtol=1e-6)
 PDN_2D_TOL = {"z": PLANE_NUM, "z_lo": PLANE_NUM, "z_hi": PLANE_NUM, "share": PLANE_NUM, "other_loads": PLANE_NUM,
               "effectiveness": PLANE_NUM, "dist_mm": Tol(), "dz_removed_ohm": Tol(rtol=1e-6, floor=1e-6),
               "markers": Tol(rtol=1e-6, record=True), "f_hz": PLANE_NUM,  # findings: a marker's frequency
-              "guard_err": Tol(at_most=GUARD_TOL), "delta": Tol(rtol=1e-2), "peak_shift": Tol(rtol=1e-2)}
+              "guard_err": Tol(at_most=GUARD_TOL), "delta": Tol(rtol=1e-2),
+              "peak_shift": Tol(rtol=0.0, atol=2 * PEAK_RTOL)}
 DEMO_P =load_project(ROOT / "examples" / "demo" / "demo.project.toml")
 NET = "+0V85_CORE"
 
@@ -255,15 +257,31 @@ def _changed(golden: dict, where: tuple, rel: float) -> dict:
     (("legacy_z",), 1e-7, False), (("f",), 1e-7, False), (("z_elem",), 1e-7, False), (("decaps",), 1e-7, False),
     (("mounts",), 1e-7, False), (("ports", 3, "at_mm"), 1e-7, False), (("effectiveness", 0, "dist_mm"), 1e-7, False),
     (("quality", "h_mm"), 1e-7, False),
-    # the run's diagnostics: delta and peak_shift to 1 %, guard_err only bounded (below)
+    # the run's diagnostics: delta to 1 %, peak_shift within 2 x PEAK_RTOL (below), guard_err only bounded (below)
     (("quality", "delta"), 1e-3, True), (("quality", "delta"), 0.05, False), (("quality", "peak_shift"), 1e-3, True),
-    (("quality", "peak_shift"), 0.05, False), (("quality", "guard_err"), 100.0, True),
+    (("quality", "guard_err"), 100.0, True),
 ])
 def test_2d_golden_tolerances(where, rel, passes):
     """PDN_2D_TOL on the 2D golden itself, one field (or one value of it) scaled by 1 + rel."""
     want = json.loads(PDN_2D_GOLDEN.read_text())
     del want["_source"]
     got = _changed(want, where, rel)
+    if passes:
+        assert_same_numbers(got, want, tol=PDN_2D_TOL)
+    else:
+        with pytest.raises(AssertionError):
+            assert_same_numbers(got, want, tol=PDN_2D_TOL)
+
+
+@pytest.mark.parametrize("steps,passes", [(0.0, True), (1.5, True), (-1.5, True), (1.99, True), (2.5, False),
+                                          (-2.5, False)])
+def test_2d_golden_peak_shift_within_two_refinement_steps(steps, passes):
+    """quality.peak_shift is compared with an absolute bound of 2 x PEAK_RTOL (M15.11): the golden-section refinement
+    stops at a PEAK_RTOL frequency step, so a peak may land one step over on another BLAS build; more is a change."""
+    want = json.loads(PDN_2D_GOLDEN.read_text())
+    del want["_source"]
+    got = json.loads(json.dumps(want))
+    got["quality"]["peak_shift"] = want["quality"]["peak_shift"] + steps * PEAK_RTOL
     if passes:
         assert_same_numbers(got, want, tol=PDN_2D_TOL)
     else:

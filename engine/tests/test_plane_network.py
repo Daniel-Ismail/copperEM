@@ -370,9 +370,12 @@ def _attached():
     return ports, zb, z_elements(F_CHECK, ports, decaps, vrm)
 
 
+ALL = np.ones(len(F_CHECK), dtype=bool)  # the band: every frequency of F_CHECK
+
+
 def test_effectiveness_rows():
     ports, zb, z_el = _attached()
-    rows = effectiveness(zb, z_el, F_CHECK, LOAD, ports, 1e7, 3e6)
+    rows = effectiveness(zb, z_el, F_CHECK, LOAD, ports, 1e7, ALL)
     assert [r["ref"] for r in rows] == DECAPS
     i1 = list(F_CHECK).index(1e6)
     for p, r in enumerate(rows):
@@ -400,28 +403,49 @@ def test_share_is_each_parts_current_per_amp_at_the_load():  # from the full cir
     i = np.linalg.solve(a, rhs)
     for p, r in enumerate(rows):
         assert r["share"] == pytest.approx(abs(i[e.index(p)]), rel=1e-9)
-        assert r["dz_removed_ohm"] is None  # no M1
+        assert r["dz_removed_ohm"] is None  # no band
 
 
-def test_removed_rank1_equals_recompute():  # dz at M1 by the rank-1 update == a full recompute with the part open
+def test_removed_is_the_change_of_the_bands_worst_z():
+    """dz_removed_ohm (final review I1): the band's worst |Z_in| with the part removed (open) less the band's worst
+    |Z_in| with it, by rank-1 updates at every frequency of the band == a full recompute with the part open."""
     ports, zb, z_el = _attached()
-    for f_m1 in (3e6, 1e8):
-        k = list(F_CHECK).index(f_m1)
-        rows = effectiveness(zb, z_el, F_CHECK, LOAD, ports, 1e7, f_m1)
-        base = abs(z_in(zb[k:k + 1], z_el[k:k + 1], LOAD)[0])
+    for top in (3, len(F_CHECK)):  # up to 3 MHz, the whole sweep
+        band = np.arange(len(F_CHECK)) < top
+        rows = effectiveness(zb, z_el, F_CHECK, LOAD, ports, 1e7, band)
+        worst = np.abs(z_in(zb[band], z_el[band], LOAD)).max()
         for p, r in enumerate(rows):
-            opened = z_el[k:k + 1].copy()
-            opened[0, p] = np.inf
-            assert r["dz_removed_ohm"] == pytest.approx(abs(z_in(zb[k:k + 1], opened, LOAD)[0]) - base, rel=1e-8)
-        assert max(r["dz_removed_ohm"] for r in rows) > 0  # removing a part raises |Z| somewhere
+            opened = z_el[band].copy()
+            opened[:, p] = np.inf
+            assert r["dz_removed_ohm"] == pytest.approx(np.abs(z_in(zb[band], opened, LOAD)).max() - worst,
+                                                        rel=1e-8, abs=1e-15)
+
+
+def test_removed_positive_for_a_part_that_holds_the_peak_down():
+    """Final review I1: a decap whose removal raises the band's worst |Z_in| reads positive (it helps), though |Z_in| at
+    the anti-resonance it sets (the old M1 reading) falls without it. One node: the plane's 10 nF, a 100 nF decap
+    (10 mOhm, 1 nH) and the load on it; the band 1 - 100 MHz holds the anti-resonance near 53 MHz."""
+    f = np.logspace(6, 8, 201)
+    w = 2 * np.pi * f
+    zp = 1 / (1j * w * 10e-9) + 1e-3
+    zb = zp[:, None, None] * np.ones((1, 2, 2))
+    zb[:, 0, 0] += 1j * w * 50e-12  # the decap's own branch
+    z_el = np.full((len(f), 2), np.inf, dtype=np.complex128)
+    z_el[:, 0] = 10e-3 + 1j * w * 1e-9 + 1 / (1j * w * 100e-9)
+    ports = [_fake_port("C1", "decap", 1e-3), _fake_port("U1", "load")]
+    (row,) = effectiveness(zb, z_el, f, 1, ports, f[0], np.ones(len(f), dtype=bool))
+    z = np.abs(z_in(zb, z_el, 1))
+    k = int(np.argmax(z))  # the anti-resonance: |Z_in| there falls without the part
+    assert 40e6 < f[k] < 70e6 and abs(zp[k]) < z[k]
+    assert row["dz_removed_ohm"] == pytest.approx(np.abs(zp).max() - z.max(), rel=1e-9) and row["dz_removed_ohm"] > 0
 
 
 def test_effectiveness_needs_its_frequencies_on_the_sweep():
     ports, zb, z_el = _attached()
     with pytest.raises(ValueError, match="cursor"):
         effectiveness(zb, z_el, F_CHECK, LOAD, ports, 2e7, None)
-    with pytest.raises(ValueError, match="M1"):
-        effectiveness(zb, z_el, F_CHECK, LOAD, ports, 1e7, 2e7)
+    with pytest.raises(ValueError, match="band"):
+        effectiveness(zb, z_el, F_CHECK, LOAD, ports, 1e7, ALL[1:])
     with pytest.raises(ValueError, match="1 MHz"):
         effectiveness(zb[1:], z_el[1:], F_CHECK[1:] * 1.5, LOAD, ports, F_CHECK[2] * 1.5, None)
 
@@ -430,5 +454,5 @@ def test_effectiveness_open_decap_row():  # a decap port with no element: no sha
     ports, zb, z_el = _attached()
     z_open = z_el.copy()
     z_open[:, 2] = np.inf
-    rows = effectiveness(zb, z_open, F_CHECK, LOAD, ports, 1e7, 3e6)
+    rows = effectiveness(zb, z_open, F_CHECK, LOAD, ports, 1e7, ALL)
     assert rows[2]["share"] == 0.0 and rows[2]["dz_removed_ohm"] == 0.0 and rows[2]["l_eff_h"] > 0

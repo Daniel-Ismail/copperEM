@@ -237,7 +237,7 @@ def test_bga_rail_300_columns_measured():  # C12.9: measured, no target of its o
     refs = [r for d in pdn_models(board, spec)[0] for r in d.refs]
     cavities, _ = pr.find_cavities(board, spec.net, spec.ref_net)
     ports, stitches, _ = pr.find_ports(board, spec, cavities, refs)
-    fld = pr._mesh(cavities, ports, stitches, pr.auto_h(cavities, ports, stitches, 1e9), spec.net)
+    fld = pr._mesh(cavities, ports, stitches, pr.auto_h_of(cavities, ports, stitches, 1e9).h, spec.net)
     t = time.perf_counter()
     pr._model(fld, 1e9, pr.MODAL_TOL)
     model, notes = fld.model, fld.model_notes

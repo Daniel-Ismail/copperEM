@@ -7,7 +7,9 @@ The run.
 1. Cavities (find_cavities). None: the legacy lumped model (pdn.run.run_pdn) with its notes, find_cavities' note
    first (Review Focus 3).
 2. Ports and stitches (find_ports: decaps in the order of the groups' refs, loads, the VRM), each port's branch
-   network (port_branches), the cell size h = auto_h(cavities, ports, stitches, f_top) (f_top the sweep's top).
+   network (port_branches), the cell size h = auto_h(cavities, ports, stitches, f_top) (f_top the sweep's top). A
+   mesh at h estimated over BASE_UNKNOWN_CAP unknowns (the meshed area / h^2, mesh.auto_h_of) is never built: the
+   legacy lumped model, with an UNVALIDATED "mesh too fine" note first naming the island whose neck sets h (N3).
 3. Meshes: a convergence pair, both meshes at or above the via floor mesh.h_floor (5 x the largest attached via
    radius: every near-field self correction >= 0, spec §5.2; R12.3): (h, h/2) when h/2 is at or above the floor, else
    (h, floor) when the floor is at most CONV_RHO_MAX h, else (2h, h). build_system on each, with its near-field
@@ -46,7 +48,9 @@ The run.
 8. Markers. M1 the worst point of the first band over Z_target up to f_max; M2 at f_max; M3 the first local maximum
    of the nominal |Z_board| self term at the sign-off port above M3_F_MIN, refined to PEAK_RTOL, with |Z_in| there
    (None when there is none in the sweep). Effectiveness (network.effectiveness) at the cursor (M1, else f_max), with
-   Z_board evaluated at F_LEFF, the cursor and M1 (C12.6). other_loads: |Z_in| at every other kept load port.
+   Z_board evaluated at F_LEFF and the cursor (C12.6); dz_removed_ohm (final review I1) on the 2D sweep's
+   frequencies up to f_max where Z_board is kept (all of them unless past ZB_MEMO_BYTES: an INFO note then says how
+   many), the same with or without a full-wave check. other_loads: |Z_in| at every other kept load port.
    shares: per element (the VRM, each decap group, the plane capacitance), the current through it per 1 A into the
    load on the sign-off curve's frequencies (network.element_currents; pdn.run's share). legacy_z: the legacy model's
    |Z| on the same frequencies (the A/B curve).
@@ -172,7 +176,7 @@ from . import cavities
 from .branch import Branches, port_branches
 from .cavities import Cavity, find_cavities
 from .direct import constant_part, z_vias_direct
-from .mesh import PlaneSystem, auto_h, build_system, h_floor
+from .mesh import PlaneSystem, auto_h_of, build_system, h_floor
 from .modal import ModalModel, _positive_definite, build_modal
 from .nearfield import near_correction
 from .network import (
@@ -191,6 +195,10 @@ from .threads import capped, pmap, start, workers
 from .validated import fullwave_validated, plane_model_validated
 
 UNKNOWN_CAP = 2_000_000  # a mesh of the convergence check is skipped above this many unknowns
+BASE_UNKNOWN_CAP = 500_000  # a rail whose mesh at auto_h would pass this many unknowns (estimated before meshing) gets
+# the legacy model with a "mesh too fine" note (N3): ~17 x the largest board measured (the 300-column BGA rail's 29696
+# unknowns at sign-off, minutes); the modal build grows faster than linearly, and the pair's h / 2 mesh would pass
+# UNKNOWN_CAP (4 x the unknowns)
 MODAL_TOL = 1e-3  # build_modal's mode cut; a guard miss rebuilds once at MODAL_TOL / 10
 GUARD_TOL = 5e-3  # spec §5.4
 GUARD_EPS = (0.95, 1.0, 1.05)  # the εr scales the guard checks (spec §5.4: the εr corners)
@@ -469,7 +477,10 @@ def _build(board: Board, spec: RailSpec, decap_refs: list[str], f_top: float, ke
     notes = [*notes, *port_notes, *_vrm_note(spec, decap_refs)]
     branches = [port_branches(board, p, net, ref_net, cavities) for p in ports]
     notes += [b.note for b in branches if b is not None and b.note is not None]
-    h = auto_h(cavities, ports, stitches, f_top)
+    plan = auto_h_of(cavities, ports, stitches, f_top)
+    if plan.cells > BASE_UNKNOWN_CAP:  # before anything is meshed: no plane model (run_pdn_plane: the legacy model)
+        return _Plane(key, [], [_too_fine(plan, cavities, net, ref_net), *notes])
+    h = plan.h
     floor = h_floor(ports, stitches)
     hb = _finer_h(h, floor)
     report({"phase": "mesh", "step": 0, "steps": 2})
@@ -491,6 +502,25 @@ def _build(board: Board, spec: RailSpec, decap_refs: list[str], f_top: float, ke
     legacy, _, layers = find_plane_and_layers(board, net, ref_net, spec.port_ref)
     return _Plane(key, cavities, list(dict.fromkeys([*notes, *([skip] if skip else [])])), ports, stitches, branches,
                   fine, coarse, h, floor, f_top, legacy=(legacy, layers), net=net)
+
+
+def _too_fine(plan, cavities: list[Cavity], net: str, ref_net: str) -> Note:
+    """The UNVALIDATED note of a rail whose mesh at auto_h would pass BASE_UNKNOWN_CAP (mesh.AutoH `plan`): what sets
+    h (the island whose neck does, named by its cavity's layers, its centre, area and neck), the estimated unknowns,
+    and the legacy model used instead."""
+    h_mm, cells = plan.h * 1e3, f"{plan.cells:,.0f}"
+    if plan.island is not None:
+        k, part, neck = plan.island
+        c, (x, y) = cavities[k], part.centroid.coords[0]
+        what = (f"the island of {net} on {c.rail_layer} over {ref_net} on {c.ref_layer} at ({x * 1e3:.3g}, "
+                f"{y * 1e3:.3g}) mm ({part.area * 1e6:.3g} mm² and a {neck * 1e3:.3g} mm neck as meshed, with the "
+                f"fringing extension) forces h = {h_mm:.3g} mm"
+                + (" (with the via floor)" if plan.why == "floor" else ""))
+    else:
+        what = f"h = {h_mm:.3g} mm, set by {'the via floor' if plan.why == 'floor' else 'the top frequency'},"
+    return Note(f"mesh too fine: {what}, about {cells} unknowns over the plane model's cap of "
+                f"{BASE_UNKNOWN_CAP:,}: legacy lumped model used (widen or remove the island, or leave the rail on "
+                "the legacy model)", UNVALIDATED)
 
 
 def _finer_h(h: float, floor: float) -> float | None:
@@ -676,6 +706,11 @@ class _Curve:
     def zb(self, f: np.ndarray, eps: float) -> np.ndarray:
         """Z_board (F, P, P) at the kept ports at f and eps (class docstring)."""
         return self.zb_at(f, (eps,))[eps]
+
+    def held(self, f: np.ndarray, eps: float = 1.0) -> np.ndarray:
+        """The frequencies of f at which the mesh's memo keeps Z_board at eps (every one a sweep evaluated, up to
+        ZB_MEMO_BYTES)."""
+        return np.array([x for x in np.asarray(f, dtype=np.float64) if (float(eps), float(x)) in self.fld.zb_memo])
 
     def at_hand(self, f: np.ndarray, eps: float = 1.0) -> np.ndarray:
         """(F,) bool: where the curve gives Z_board at eps: everywhere (evaluated where not kept) unless grid_only, else
@@ -963,6 +998,11 @@ def _run(board, spec, given: list[Decap], vrm, z_target, f_max, grid, plane: _Pl
         notes.append(Note(f"plane model not converged: from h = {coarse.sys.h * 1e3:.3g} mm to {sign.sys.h * 1e3:.3g} "
                           f"mm |Z_in| changes by up to {delta * 100:.2g} % up to f_max (limit {dz * 100:.2g} %) and "
                           f"its peaks shift by {shift * 100:.2g} % (limit {pk * 100:.2g} %){tail}", UNVALIDATED))
+    band = f[f <= f_max * (1 + 1e-12)]
+    held = curve.held(band)  # the 2D sweep's band, where Z_board is kept (dz_removed_ohm)
+    if len(held) < len(band):
+        notes.append(Note(f"decap effectiveness: ΔZ if removed takes the worst |Z| over {len(held)} of the "
+                          f"{len(band)} frequencies up to f_max, where the run kept Z_board", INFO))
     fw = None if fullwave is None else _fullwave(board, spec, curve, f, zc, corners, f_max, fullwave)
     if fw is not None:
         f, zc, corners = fw.f, fw.zc, fw.corners
@@ -984,10 +1024,10 @@ def _run(board, spec, given: list[Decap], vrm, z_target, f_max, grid, plane: _Pl
             m3 = (m3[0], max(m3[1], float(abs(fw.zin(np.array([m3[0]]), 1.0, 1.0)[0]))))
     m1 = _first_violation(f, z, z_target, f_max)
     cursor = m1[0] if m1 else float(f_max)
-    f3 = np.unique([F_LEFF, cursor, *([m1[0]] if m1 else [])])
+    f3 = np.unique([F_LEFF, cursor, *held])
     zb3 = curve.zb(f3, 1.0)
     rows = effectiveness(zb3, z_elements(f3, curve.ports, decaps, vrm), f3, curve.load, curve.ports, cursor,
-                         m1[0] if m1 else None)
+                         np.isin(f3, held) if len(held) else None)
     others = {curve.ports[k].ref: np.abs(np.array([curve.other_z[float(x)][i] for x in f]))
               for i, k in enumerate(curve.others)}
     shares = {k: np.array([curve.shares[float(x)][k] for x in f]) for k in curve.shares[float(f[0])]}

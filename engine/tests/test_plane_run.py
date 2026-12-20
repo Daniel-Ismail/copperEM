@@ -136,6 +136,36 @@ def test_demo_runs_2d():  # model "2d", ports include C* and the load, quality f
     assert all(set(d) == {"phase", "step", "steps"} for d in phases)
 
 
+def _worst_change(r, spec) -> dict[str, float]:
+    """Each decap port's change of the worst |Z_in| up to f_max when it is removed, recomputed in full (the part's
+    element open) on the run's cached curve at its band frequencies."""
+    from emsolver.pdn.plane.network import z_elements, z_in
+
+    curve = pr.curve_for(r, spec.port_ref)
+    band = r.f[r.f <= r.f_max * (1 + 1e-12)]
+    zb = curve.zb(band, 1.0)
+    z_el = z_elements(band, curve.ports, curve.decaps, curve.vrm)
+    worst = np.abs(z_in(zb, z_el, curve.load)).max()
+    out = {}
+    for p, port in enumerate(curve.ports):
+        if port.kind == "decap":
+            opened = z_el.copy()
+            opened[:, p] = np.inf
+            out[port.ref] = float(np.abs(z_in(zb, opened, curve.load)).max() - worst)
+    return out
+
+
+def test_demo_dz_removed_is_the_change_of_the_worst_z():
+    """Final review I1: dz_removed_ohm is the change of the band's worst |Z_in| (up to f_max) with the part removed,
+    positive where the part helps. Removing C10 or C11 (the 22 uF bulk pair) moves the anti-resonance; at the old
+    fixed M1 frequency every demo part read negative."""
+    board, spec, r, _ = _demo()
+    want = _worst_change(r, spec)
+    got = {e["ref"]: e["dz_removed_ohm"] for e in r.effectiveness}
+    assert got == pytest.approx(want, rel=1e-9, abs=1e-12)
+    assert any(v > 0 for v in got.values()), got
+
+
 def test_demo_converges():  # R12.2/R12.3: at (2 mm, 1 mm), both at or above the via floor
     r = _demo()[2]
     assert r.quality.converged and not any(w.startswith("plane model not converged") for w in r.warnings)
@@ -163,7 +193,7 @@ def test_element_only_rerun_uses_cache(monkeypatch):  # a changed decap C: nothi
         run_pdn_rail(board, spec)
     decaps, vrm, _, _ = pdn_models(board, spec)
     for name in ("find_cavities", "find_ports", "port_branches", "build_system", "near_correction", "build_modal",
-                 "auto_h", "find_plane_and_layers"):
+                 "auto_h_of", "find_plane_and_layers"):
         monkeypatch.setattr(pr, name, lambda *a, _n=name, **k: pytest.fail(f"{_n} called on an element-only re-run"))
     changed = [dataclasses.replace(d, c=d.c * 2) for d in decaps]
     load_step = spec.load_step_a or 0.5 * sum(c for _, c in spec.sinks)
@@ -254,6 +284,50 @@ def test_no_cavity_falls_back_to_lumped(fresh):
     assert r.markers == legacy.markers and r.z_target == legacy.z_target
 
 
+def _islanded(strip: bool):
+    """_board with its planes cut back to y <= 18 mm and, with `strip`, a 0.6 x 24 mm island of both planes beside
+    them (y 18.5-19.1 mm), its vias 0.04 mm drills (the via floor 0.225 mm, under the island's neck / 3)."""
+    from shapely.geometry import box
+
+    board = _board()
+    fill = [list(box(0, 0, 30 * MM, 18 * MM).exterior.coords)[:-1]]
+    if strip:
+        fill.append(list(box(3 * MM, 18.5 * MM, 27 * MM, 19.1 * MM).exterior.coords)[:-1])
+    return dataclasses.replace(board, zones=[dataclasses.replace(z, filled=fill) for z in board.zones],
+                               vias=[dataclasses.replace(v, diameter=0.1 * MM, drill=0.04 * MM) for v in board.vias])
+
+
+def test_mesh_too_fine_reported_before_meshing(fresh):
+    """N3: a thin island whose neck would force a mesh over BASE_UNKNOWN_CAP unknowns is reported before anything is
+    meshed, in an UNVALIDATED note naming the island and the h it forces, and the run gives the legacy model instead
+    of meshing it. The cap is lowered here to keep the board small: the island takes this board from 549 unknowns
+    (h 1 mm) to ~8,800 (h 0.254 mm), over a cap of 4,000; the real cap holds the boards measured with room."""
+    from emsolver.pdn.plane import mesh
+
+    assert 10 * 29696 <= pr.BASE_UNKNOWN_CAP <= pr.UNKNOWN_CAP  # 10 x the largest board measured; within the pair's
+    fresh.setattr(pr, "BASE_UNKNOWN_CAP", 4000)
+
+    def meshed(*a, **k):
+        raise AssertionError("the base mesh was built")
+
+    fresh.setattr(pr, "_mesh", meshed)
+    board = _islanded(True)
+    r = _run(board)
+    legacy = run_pdn(board, "VDD", "GND", "U1", DECAPS, VRM, Z_TARGET, 1.0, 1.0, F_MAX)
+    assert r.model == "cavity" and r.quality is None
+    why = r.warnings[0]
+    assert why.severity == UNVALIDATED and why.startswith("mesh too fine: "), why
+    assert ("the island of VDD on In2.Cu over GND on In1.Cu at (15, 18.8) mm (19 mm² and a 0.762 mm neck as meshed, "
+            "with the fringing extension) forces h = 0.254 mm, about 8,813 unknowns over the plane model's cap of "
+            "4,000: legacy lumped model used") in why, why
+    for name in ("f", "z", "z_lo", "z_hi"):
+        assert np.array_equal(getattr(r, name), getattr(legacy, name)), name
+    plain = _islanded(False)  # without the island: h 1 mm, under that cap
+    cavs, _ = pr.find_cavities(plain, "VDD", "GND")
+    ports, stitches, _ = pr.find_ports(plain, _spec(), cavs, ["C1", "C2"])
+    assert mesh.auto_h_of(cavs, ports, stitches, 1e9).cells < 4000
+
+
 def test_signoff_port_not_in_model_falls_back(fresh):
     board = _board()
     board = dataclasses.replace(board, vias=[v for v in board.vias  # U1's nine pins: 14..16 x 9..11 mm
@@ -287,7 +361,7 @@ def test_small_board_converges_with_markers_and_loads():
     cursor = m1[0] if m1 else F_MAX
     assert [e["ref"] for e in r.effectiveness] == ["C1", "C2"] and all(e["share"] is not None
                                                                        for e in r.effectiveness)
-    assert all((e["dz_removed_ohm"] is None) == (m1 is None) for e in r.effectiveness) and cursor > 0
+    assert all(e["dz_removed_ohm"] is not None for e in r.effectiveness) and cursor > 0  # the band, M1 or not
     assert r.legacy_z.shape == r.f.shape and not any(w.startswith("plane model not") for w in r.warnings)
 
 
@@ -417,7 +491,8 @@ def _converged_second_time(fresh):
 
 
 def test_extra_refinement_when_the_first_pair_misses(fresh):  # spec §5.6 / R12.2: (2 mm, 1 mm) then (1, 0.625 mm)
-    fresh.setattr(pr, "auto_h", lambda *a: 2e-3)  # h / 2 = 1 mm is above the 0.625 mm floor; below 1 mm, the floor
+    real = pr.auto_h_of  # h / 2 = 1 mm is above the 0.625 mm floor; below 1 mm, the floor
+    fresh.setattr(pr, "auto_h_of", lambda *a: dataclasses.replace(real(*a), h=2e-3))
     calls = _converged_second_time(fresh)
     builds = _calls(fresh, "build_modal")
     r = _run()

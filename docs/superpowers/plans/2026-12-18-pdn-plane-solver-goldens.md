@@ -13,7 +13,7 @@ port U1, source U3, the project's decap overrides, Z_target 8.50 mΩ (3 % ripple
 
 | File | Model | Change | Why |
 |---|---|---|---|
-| `engine/tests/data/demo_pdn_2d.golden.json` | plane model | new | `pdn.run` on the rail as saved (`plane_model` absent: `"2d"`), every field of the result, the plane model's included (`model`, `ports`, `effectiveness`, `quality`, `legacy_z`, `other_loads`, `plane_validated`, `fullwave`). `quality.solve_s` is a wall time and is left out. Compared per field (`test_pdn.py` `PDN_2D_TOL`): the closed-form fields to 1e-9 as every golden, the plane model's numbers (`z`, `z_lo`, `z_hi`, `share`, `other_loads`, `effectiveness` but `dist_mm`, `markers`) to 1e-6, `quality.guard_err` within the guard's 0.5 %, `delta` and `peak_shift` to 1 %: the modal sweep's last digits follow the BLAS/LAPACK build. Test: `test_pdn.py::test_pdn_run_2d_golden` |
+| `engine/tests/data/demo_pdn_2d.golden.json` | plane model | new | `pdn.run` on the rail as saved (`plane_model` absent: `"2d"`), every field of the result, the plane model's included (`model`, `ports`, `effectiveness`, `quality`, `legacy_z`, `other_loads`, `plane_validated`, `fullwave`). `quality.solve_s` is a wall time and is left out. Compared per field (`test_pdn.py` `PDN_2D_TOL`): the closed-form fields to 1e-9 as every golden, the plane model's numbers (`z`, `z_lo`, `z_hi`, `share`, `other_loads`, `effectiveness` but `dist_mm`, `markers`) to 1e-6, `quality.guard_err` within the guard's 0.5 %, `delta` to 1 %, `peak_shift` within 2 × PEAK_RTOL absolute (final review M15.11; it was 1 %): the modal sweep's last digits follow the BLAS/LAPACK build. Test: `test_pdn.py::test_pdn_run_2d_golden` |
 | `engine/tests/data/demo_pdn_switch_off.golden.json` | legacy | unchanged | `test_pdn.py::test_switch_off_pdn_bit_identical` now pins the rail to `plane_model` `"cavity"`: the legacy model is numerically unchanged |
 | `engine/tests/data/demo_pdn_cavity.golden.json` | legacy | unchanged | `test_plane_run.py::test_legacy_switch_bit_identical` (pinned to `"cavity"`, switch `computed_mount_l` off and on) |
 | `engine/tests/data/demo_dc_switch_off.golden.json` | DC and report | unchanged | the DC numbers do not depend on the PDN model. Its report fields (`report.export` verdict `FAIL`, 11 `warn` findings) were checked with the rail's PDN on the plane model and come out the same, so the file was not rewritten |
@@ -234,3 +234,37 @@ unchanged.
   `test_plane_mesh.py::test_port_plate_l_from_the_near_plate_antipad` follow the new form.
 - `validation/test_plane_mount.py`: the via-in-pad term's fit set, held-out set and tied totals are pinned at their
   measured errors; `test_case7_footprint_tied` and the 3 % cavity-part test are replaced by those pins.
+
+## Final review fix wave: ΔZ if removed over the band, the escape width at the tangency, DECAP-FAR
+
+Recaptured on purpose with `EMSOLVER_RECAPTURE_GOLDENS=1` after the new code passed. Only
+`engine/tests/data/demo_pdn_2d.golden.json` changed, and in it only `effectiveness[].dz_removed_ohm`; the legacy
+goldens (`demo_pdn_switch_off`, `demo_pdn_cavity`, `demo_dc_switch_off`) are unchanged and their tests pass as they
+were. `engine/src/emsolver/pdn/plane_cases.json` was regenerated (`validation/make_plane_cases.py`) and differs from
+the committed file only in last digits (1.5e-12 relative at most, the solver's rounding): the file is kept as it was.
+
+### Before and after: examples/demo, rail +0V85_CORE, plane model
+
+| | Before (116acfe) | After |
+|---|---|---|
+| ΔZ if removed, C10 / C11 (0603, 1 µF) | −1.90 / −1.89 mΩ | +5.31 / +5.27 mΩ |
+| ΔZ if removed, C30 / C31 / C32 / C33 (0201, 100 nF) | −0.015 mΩ each | +20.01 / +19.66 / +20.06 / +20.37 mΩ |
+| Every other field (curves, markers, L_eff, share, findings, quality) | | the same (to the golden's tolerances) |
+
+Why the numbers move: `dz_removed_ohm` was the change of |Z_in| at M1 (881 kHz) alone when the part is removed,
+which read negative for every demo part (the final review's I1: wrong advice); it is now the change of the band's
+worst |Z_in| (up to f_max, 100 MHz, over every frequency the run kept Z_board at) when the part is removed: positive
+when the part helps. Each 0201 holds the worst |Z| in band down by about 20 mΩ, each 0603 by
+about 5 mΩ. The escape width's hand-over at the via/pad tangency (I2) moves no demo part (their vias are in their
+pads or past the tangency on tracks as wide as before), and DECAP-FAR (I3) flags no demo part before or after.
+
+**Verdicts that flip:** none.
+
+### Test expectations that changed (not goldens)
+
+- `test_pdn.py`: `quality.peak_shift` is compared with an absolute bound of 2 × PEAK_RTOL (2e-4) instead of 1 %
+  relative (M15.11); `test_2d_golden_peak_shift_within_two_refinement_steps` pins it.
+- `validation/test_plane_mount.py`: half_in_pad tied −6.55 → −5.90 %, near −10.69 → −9.45 %; abutting tied −8.94 →
+  −4.64 %, near −13.57 → −5.69 % (the escape width now hands over at the tangency); two new held-out FastHenry cases
+  pinned (case7_0402_ramp tied −4.53 %, near −4.99 %, cavity part −3.95 %; via_tangent_0603 tied −5.80 %, near
+  −6.70 %, cavity part −4.69 %). Case 5's worst stays demo_U1_near, 19.89 %.

@@ -872,6 +872,92 @@ def test_check_builds_an_evicted_plane_model_first(fake, speed, monkeypatch):
         assert cached == [True] and built.count(key) == 2 and len(built) == at[0]
 
 
+def _rebuild_held(monkeypatch, then) -> list[str]:
+    """plane.run._build doing `then` before its second build (a check's warm-up rebuild of an evicted model): the
+    phases that build then reports, in order."""
+    pr, calls, phases = rpc.plane_run, [], []
+    build = pr._build
+
+    def held(board, spec, refs, f_top, key, report):
+        calls.append(key)
+        if len(calls) < 2:
+            return build(board, spec, refs, f_top, key, report)
+        then()
+
+        def seen(ev):
+            phases.append(ev["phase"])
+            report(ev)
+
+        return build(board, spec, refs, f_top, key, seen)
+
+    monkeypatch.setattr(pr, "_build", held)
+    return phases
+
+
+def test_cancel_stops_the_warm_up_rebuild(fake, speed, monkeypatch):
+    """A check cancelled while it builds its PDN job's evicted plane model again (M20b.10) stops that build at its
+    next phase (mesh, modes, sweep: the build checks the check's cancel there), not when it has ended: no model is
+    cached half-built and no run starts; the error is "cancelled"."""
+    import threading
+
+    pr = rpc.plane_run
+    pr.clear_cache()
+    building, go = threading.Event(), threading.Event()
+    starts = []
+    monkeypatch.setattr(runner, "run_excitations", lambda *a, **k: starts.append(1))
+
+    def wait():
+        building.set()
+        assert go.wait(20)
+
+    phases = _rebuild_held(monkeypatch, wait)
+    with Engine() as srv:
+        job = _pdn(srv)
+        key = srv._pdn_kept({"job_id": job})[1].result.z_board_key
+        pr.clear_cache()
+        fw = srv.m_pdn_fullwave_run({"job_id": job, "mode": "quick", "preset": "fast"})["fw_job_id"]
+        assert building.wait(20)
+        assert srv.m_pdn_fullwave_cancel({"fw_job_id": fw}) == {"cancelled": True}
+        go.set()
+        err = _err(srv.m_pdn_fullwave_result, {"fw_job_id": fw})
+        assert err.code == rpc.FULLWAVE_CANCELLED and err.message == "cancelled"
+        assert phases == ["mesh"] and key not in pr._CACHE and not starts
+
+
+def test_time_limit_stops_the_warm_up_rebuild(fake, speed, monkeypatch):
+    """A warm-up rebuild that uses up the runs' share of the time limit (the limit less FINISH_S) stops at its next
+    phase with an error naming the time limit, instead of running on past it (M20b.10)."""
+    pr = rpc.plane_run
+    pr.clear_cache()
+    clock = {"t": 1000.0}
+    monkeypatch.setattr(runner, "_clock", lambda: clock["t"])
+    starts = []
+    monkeypatch.setattr(runner, "run_excitations", lambda *a, **k: starts.append(1))
+    phases = _rebuild_held(monkeypatch, lambda: clock.update(t=clock["t"] + 600.0 - rpc.FINISH_S + 1.0))
+    with Engine() as srv:
+        job = _pdn(srv)
+        pr.clear_cache()
+        fw = srv.m_pdn_fullwave_run({"job_id": job, "mode": "quick", "preset": "fast", "time_limit_s": 600})
+        err = _err(srv.m_pdn_fullwave_result, fw)
+        assert err.code == rpc.FULLWAVE_ERROR and "time limit of 600 s" in err.message, err.message
+        assert "plane model" in err.message and phases == ["mesh"] and not starts
+
+
+def test_time_limit_floor(fake, speed):
+    """A time limit must leave the runs at least FW_RUNS_MIN_S after FINISH_S (M20b.10): below that minimum both
+    the estimate and the run are refused (-32602 naming it); at it, the estimate takes it."""
+    least = rpc.FINISH_S + rpc.FW_RUNS_MIN_S
+    assert rpc.FW_RUNS_MIN_S >= runner.tail_s()  # a run stopped at its deadline still gets its tail
+    with Engine() as srv:
+        job = _pdn(srv)
+        for method in (srv.m_pdn_fullwave_estimate, srv.m_pdn_fullwave_run):
+            for low in (1.0, rpc.FINISH_S, least - 0.5):
+                err = _err(method, {"job_id": job, "mode": "quick", "preset": "fast", "time_limit_s": low})
+                assert err.code == INVALID_PARAMS and f"at least {least:g} s" in err.message, (method, low)
+        assert srv.m_pdn_fullwave_estimate({"job_id": job, "mode": "quick", "time_limit_s": least})[
+            "time_limit_s"] == least
+
+
 def _counting_openems(tmp_path, monkeypatch) -> Path:
     """The fake openEMS behind a wrapper that counts its probes (a start without arguments: locate_openems's) in
     the returned file; found through EMSOLVER_OPENEMS."""

@@ -368,16 +368,22 @@ def _plane_model(spec: RailSpec, r: PdnResult) -> str:
                   ("Plane model validation", f"{state}: {_e(why)}")]))
     m1 = r.markers.get("M1")
     cursor = m1[0] if m1 else r.f_max
-    rows = [[_e(e["ref"]), f"{e['dist_mm']:.1f} mm", eng(e["l_eff_h"], "H"), f"{e['share'] * 100:.1f} %",
+    rows = [[_e(e["ref"]), f"{e['dist_mm']:.1f} mm", eng(e["l_eff_h"], "H"), _share(e["share"]),
              eng(e["dz_removed_ohm"], "Ω") if e["dz_removed_ohm"] is not None else "-"]
             for e in sorted(r.effectiveness, key=lambda e: e["l_eff_h"])]
     out += (f"<h3>Decap effectiveness</h3><p>L_eff: the loop inductance from {_e(port)}'s pads to the part's at 1 MHz; "
             f"share: the current through the part per 1 A drawn at {_e(port)} at {eng(cursor, 'Hz')} "
-            f"({'M1' if m1 else 'f_max'}); ΔZ: the change of |Z_in| at M1 with the part removed (positive: it "
-            "helps).</p>"
-            + _table(["Part", f"Distance to {_e(port)}", f"L_eff to {_e(port)}", f"Share at {eng(cursor, 'Hz')}",
-                      "ΔZ if removed (M1)"], rows, (1, 2, 3, 4)))
+            f"({'M1' if m1 else 'f_max'}), in A/A (parts that ring against each other can carry more than the 1 A); "
+            f"ΔZ: the change of the worst |Z_in| in the band (up to f_max, {eng(r.f_max, 'Hz')}) with the part "
+            "removed (positive: it helps).</p>"
+            + _table(["Part", f"Distance to {_e(port)}", f"L_eff to {_e(port)}", f"Share at {eng(cursor, 'Hz')} (A/A)",
+                      "Change of the worst |Z| in band if removed"], rows, (1, 2, 3, 4)))
     return out
+
+
+def _share(x: float) -> str:
+    """A share in A/A as the app's decap table shows it (R9.8): two decimals, one from 10 A/A."""
+    return f"{x:.1f}" if x >= 10 else f"{x:.2f}"
 
 
 def _judged(c: dict) -> str:

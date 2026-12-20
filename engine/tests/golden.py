@@ -37,13 +37,15 @@ RECAPTURE = os.environ.get("EMSOLVER_RECAPTURE_GOLDENS") == "1"
 @dataclass(frozen=True)
 class Tol:
     """How the numbers of one field compare (assert_same_numbers' `tol`): within rtol of the golden's value, or within
-    floor times the largest |value| of the same field in the golden. at_most: a diagnostic that is only bounded
-    (a finite number at most at_most), not compared with the golden. record: the lists under the field are records
-    whose positions are fields of their own (a marker's [f, |Z|]: f and |Z| each with its own floor)."""
+    floor times the largest |value| of the same field in the golden, or within atol of it (an absolute bound, in the
+    field's own unit). at_most: a diagnostic that is only bounded (a finite number at most at_most), not compared
+    with the golden. record: the lists under the field are records whose positions are fields of their own (a
+    marker's [f, |Z|]: f and |Z| each with its own floor)."""
     rtol: float = RTOL
     floor: float = RTOL
     at_most: float | None = None
     record: bool = False
+    atol: float = 0.0
 
 
 def _is_num(x):
@@ -98,7 +100,7 @@ def _compare(got, want, path, keys, pos, root, tol, scales):
         if math.isnan(want):
             assert math.isnan(got), f"{path}: {got!r} != nan"
         else:
-            floor = rule.floor * scales.get(_field(keys, pos, root, tol), 0.0)
+            floor = max(rule.floor * scales.get(_field(keys, pos, root, tol), 0.0), rule.atol)
             assert math.isclose(got, want, rel_tol=rule.rtol, abs_tol=floor), f"{path}: {got!r} != {want!r}"
     elif isinstance(want, dict):
         assert isinstance(got, dict) and set(got) == set(want), f"{path}: keys {sorted(got)} != {sorted(want)}"

@@ -58,10 +58,14 @@ Effectiveness (spec §5.5), a row per decap port C against the load L:
 - share: |current through the part| per 1 A drawn at the load with every element attached, at f_cursor:
   |((Z_EE + Z_el)^-1 Z_EL)_C|. The elements' and the plane's currents add up to the 1 A as complex numbers, so the
   shares of parts that ring against each other can sum past 1;
-- dz_removed_ohm: |Z_in| at f_m1 with the part removed (open) less |Z_in| with it (positive: the part helps), by a
-  rank-1 update of M = Z_EE + Z_el: Z_in' = Z_in + (Z_LE M^-1)_C (M^-1 Z_EL)_C / (M^-1)_CC; None without M1.
-A decap port with no element has share 0 and dz_removed_ohm 0. F_LEFF, f_cursor and f_m1 must be frequencies of f (to
-F_RTOL): evaluate Z_board there (the modal model is cheap per frequency).
+- dz_removed_ohm: the change of the band's worst |Z_in| when the part is removed (open): max over the band of |Z_in|
+  without it less max over the band of |Z_in| with it (positive: the part helps; final review I1). The band is the
+  sweep up to f_max (the caller's mask over f). Removing a part moves the anti-resonances, so |Z_in| at one fixed
+  frequency (the old reading at M1) can fall where the band's worst rises: every frequency of the band is evaluated,
+  by a rank-1 update of M = Z_EE + Z_el per frequency: Z_in' = Z_in + (Z_LE M^-1)_C (M^-1 Z_EL)_C / (M^-1)_CC. None
+  without a band.
+A decap port with no element has share 0 and dz_removed_ohm 0. F_LEFF and f_cursor must be frequencies of f (to
+F_RTOL): evaluate Z_board there and on the band (the modal model is cheap per frequency).
 
 Units: SI (H, ohm, Hz, m); dist_mm in mm.
 """
@@ -404,23 +408,31 @@ def _at(f: np.ndarray, at: float, what: str) -> int:
 
 
 def _removed(z: np.ndarray, z_e: np.ndarray, load: int, e: np.ndarray) -> np.ndarray:
-    """(|E|,) at one frequency: |Z_in| with each element of E removed (open) less |Z_in|, by rank-1 updates of
-    M^-1, M = Z_EE + Z_el (module docstring)."""
+    """(|E|,) over the frequencies of z (F, P, P) and z_e (F, |E|): the worst |Z_in| with each element of E removed
+    (open) less the worst |Z_in| with every element, by rank-1 updates of M^-1, M = Z_EE + Z_el, per frequency
+    (module docstring)."""
     if not len(e):
         return np.zeros(0)
-    m_inv = np.linalg.inv(z[np.ix_(e, e)] + np.diag(z_e))
-    x = m_inv @ z[e, load]
-    y = z[load, e] @ m_inv
-    zin = z[load, load] - z[load, e] @ x
-    return np.abs(zin + y * x / np.diag(m_inv)) - abs(zin)
+    worst, worst_without = 0.0, np.zeros(len(e))
+    eye = np.eye(len(e))
+    for fs in _blocks(len(z), 16 * len(e) * (len(e) + 3)):
+        m_inv = np.linalg.inv(z[fs][:, e[:, None], e] + z_e[fs][:, :, None] * eye)
+        x = np.einsum("fij,fj->fi", m_inv, z[fs][:, e, load])
+        y = np.einsum("fj,fji->fi", z[fs][:, load, e], m_inv)
+        zin = z[fs][:, load, load] - np.einsum("fe,fe->f", z[fs][:, load, e], x)
+        without = zin[:, None] + y * x / np.diagonal(m_inv, axis1=1, axis2=2)
+        worst = max(worst, float(np.abs(zin).max()))
+        worst_without = np.maximum(worst_without, np.abs(without).max(axis=0))
+    return worst_without - worst
 
 
 def effectiveness(zb: np.ndarray, z_el: np.ndarray, f: np.ndarray, load: int, ports: list[Port], f_cursor: float,
-                  f_m1: float | None) -> list[dict]:
+                  band: np.ndarray | None) -> list[dict]:
     """Per decap port of `ports` (the kept ones, Z_board's order), in that order: {"ref", "dist_mm", "l_eff_h",
-    "share", "dz_removed_ohm"} against port `load`: L_eff at F_LEFF, the share at f_cursor, the |Z_in| change at f_m1
-    with the part removed (None when f_m1 is None) (module docstring). zb (F, P, P) and z_el (F, P) are at the
-    frequencies f (Hz), which must include F_LEFF, f_cursor and f_m1."""
+    "share", "dz_removed_ohm"} against port `load`: L_eff at F_LEFF, the share at f_cursor, the change of the band's
+    worst |Z_in| with the part removed (None when band is None) (module docstring). zb (F, P, P) and z_el (F, P) are
+    at the frequencies f (Hz), which must include F_LEFF and f_cursor; band (F,) bool marks the band's frequencies
+    (the sweep up to f_max), at least one."""
     zb, z_el = np.asarray(zb), np.asarray(z_el)
     f = np.atleast_1d(np.asarray(f, dtype=np.float64))
     _check(zb, load, z_el)
@@ -428,11 +440,15 @@ def effectiveness(zb: np.ndarray, z_el: np.ndarray, f: np.ndarray, load: int, po
         raise ValueError(f"effectiveness: {len(f)} frequencies and {len(ports)} ports for Z_board {zb.shape}")
     i1 = _at(f, F_LEFF, "1 MHz (L_eff)")
     ic = _at(f, f_cursor, "the cursor")
-    im = None if f_m1 is None else _at(f, f_m1, "M1")
+    if band is not None:
+        band = np.asarray(band)
+        if band.shape != f.shape or band.dtype != bool or not band.any():
+            raise ValueError(f"effectiveness: the band must mark at least one of the {len(f)} frequencies (a bool "
+                             f"mask), got {band.dtype} {band.shape}")
     e = _attached(z_el, load)
     where = {int(c): k for k, c in enumerate(e)}
     _, x = _attach(zb[ic:ic + 1], z_el[ic:ic + 1, e], load, e)
-    dz = None if im is None else _removed(zb[im], z_el[im, e], load, e)
+    dz = None if band is None else _removed(zb[band], z_el[band][:, e], load, e)
     z1, w1 = zb[i1], 2 * math.pi * f[i1]
     x0, y0 = ports[load].xy
     rows = []

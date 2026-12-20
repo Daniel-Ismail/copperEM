@@ -315,13 +315,18 @@ def test_report_plane_section(demo_board, demo_spec_2d, demo_dc, demo_pdn, demo_
     assert ("confirmed (validation cases pass)" if ok else "pending confirmation") in sec and escape(why) in sec
     # the decap table: every port's row, lowest loop first
     m1 = r.markers["M1"]
-    assert f"Share at {eng(m1[0], 'Hz')}" in sec and "ΔZ if removed (M1)" in sec
+    # final review I1: ΔZ is the change of the band's worst |Z|; N1: the share in A/A, as the app shows it (R9.8)
+    assert f"Share at {eng(m1[0], 'Hz')} (A/A)" in sec and "Change of the worst |Z| in band if removed" in sec
+    assert f"the change of the worst |Z_in| in the band (up to f_max, {eng(r.f_max, 'Hz')})" in sec
+    assert "ΔZ if removed (M1)" not in sec and "at M1 with the part removed" not in sec
     rows = sorted(r.effectiveness, key=lambda e: e["l_eff_h"])
     at = [sec.index(f">{e['ref']}</td>") for e in rows]
     assert at == sorted(at)
     for e in rows:
-        assert f"{e['dist_mm']:.1f} mm" in sec and eng(e["l_eff_h"], "H") in sec and f"{e['share'] * 100:.1f} %" in sec
+        share = f"{e['share']:.1f}" if e["share"] >= 10 else f"{e['share']:.2f}"
+        assert f"{e['dist_mm']:.1f} mm" in sec and eng(e["l_eff_h"], "H") in sec and f">{share}</td>" in sec
         assert eng(e["dz_removed_ohm"], "Ω") in sec
+    assert not any(f"{e['share'] * 100:.1f} %" in sec for e in rows)
     # the decap groups list the ESL the plane model attaches (the body's; the mounting is the board's)
     src = _section(html, "Model sources")
     assert "body ESL" in src and all(eng(d.esl_body, "H") in src for d in r.decaps if d.esl_body is not None)

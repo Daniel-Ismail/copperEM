@@ -510,16 +510,31 @@ def h_floor(ports: list[Port], stitches: list[Stitch]) -> float:
     return max(H_MIN, H_FLOOR_RADII * max((n.r for n in nodes if n.r <= H_FLOOR_R_MAX), default=0.0))
 
 
+@dataclass(frozen=True)
+class AutoH:
+    """auto_h's cell size with what set it, for a run to judge the mesh before building it (plane.run: N3)."""
+    h: float  # m
+    cells: float  # the unknowns a mesh at h would have, estimated: the meshed parts' area / h^2 over the cavities
+    island: tuple[int, Polygon, float] | None  # (cavity index, part, its neck 2 A / P) when a neck set h, else None
+    why: str  # what set h: "neck", "floor" (h_floor), "wavelength" or "H_MAX"
+
+
 def auto_h(cavities: list[Cavity], ports: list[Port], stitches: list[Stitch], f_top: float) -> float:
     """Cell size (m) for `cavities` up to f_top (Hz): min(lambda / 20 in the highest-eps_r dielectric, narrowest
     neck / 3 over the parts of the cavities (as build_system makes them) of at least NECK_MIN_AREA that build_system
     would mesh, H_MAX), floored at h_floor (spec §5.2; module docstring)."""
+    return auto_h_of(cavities, ports, stitches, f_top).h
+
+
+def auto_h_of(cavities: list[Cavity], ports: list[Port], stitches: list[Stitch], f_top: float) -> AutoH:
+    """auto_h with the island whose neck set it (if one did) and the mesh's unknowns estimated (AutoH)."""
     nodes = [n for p in ports for n in p.nodes] + [n for s in stitches for n in s.nodes]
     xy: dict[int, list[tuple[float, float]]] = {c.index: [] for c in cavities}
     for n in nodes:
         xy.get(n.cavity, []).append(n.xy)
     polys, _ = _meshed(cavities, _attached_polys(cavities, [xy[c.index] for c in cavities]))  # build_system notes
     anchor = (min(p.bounds[0] for p in polys), min(p.bounds[1] for p in polys))  # build_system's lattice
+    area = sum(p.area for p in polys)
     lam = C0 / (f_top * math.sqrt(max(c.eps_r for c in cavities)))
     top = min(lam / CELLS_PER_WAVELENGTH, H_MAX)
     floor = h_floor(ports, stitches)
@@ -530,6 +545,7 @@ def auto_h(cavities: list[Cavity], ports: list[Port], stitches: list[Stitch], f_
             break
         h = max(neck / CELLS_PER_NECK, floor)
         if _unknown_cells(_rasterize_part(part, _lattice(polys[k], anchor, h), h, "")[0]).any():
-            return h
+            return AutoH(h, area / h ** 2, (k, part, neck), "neck" if h > floor else "floor")
         # else build_system would drop the part at the h it sets (a sliver with no unknown): passed over
-    return max(top, floor)
+    h = max(top, floor)
+    return AutoH(h, area / h ** 2, None, "floor" if floor >= top else "H_MAX" if top == H_MAX else "wavelength")

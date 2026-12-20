@@ -1066,12 +1066,12 @@ def test_pdn_effectiveness_cursor(monkeypatch):
     from emsolver.pdn.plane import run as pr
     from emsolver.pdn.plane.network import effectiveness, z_elements
 
-    def independent(result, f_cursor):  # network.effectiveness on the run's own port matrix at f_cursor
+    def independent(result, f_cursor):  # network.effectiveness on the run's own port matrix at f_cursor and its band
         curve = pr.curve_for(result, "U1")
-        m1 = result.markers["M1"][0]
-        f3 = np.unique([1e6, f_cursor, m1])
+        band = result.f[result.f <= result.f_max]
+        f3 = np.unique([1e6, f_cursor, *band])
         return effectiveness(curve.zb(f3, 1.0), z_elements(f3, curve.ports, curve.decaps, curve.vrm), f3, curve.load,
-                             curve.ports, f_cursor, m1)
+                             curve.ports, f_cursor, np.isin(f3, band))
 
     with InProc() as srv:
         bid = srv.m_board_open({"path": str(DEMO)})["board_id"]
@@ -1115,7 +1115,13 @@ def test_pdn_effectiveness_cursor(monkeypatch):
         for a, w in zip(snap["effectiveness"], independent(result, float(result.f[k]))):
             assert a == pytest.approx(w, rel=1e-9)
         monkeypatch.setattr(rpc, "curve_for", real)
-        for bad in ({"f_hz": 0}, {"f_hz": -1e6}, {"f_hz": "1e6"}, {"f_hz": True}, {"f_hz": 2e9}, {"f_hz": 1e4}, {}):
+        # above the 2D sweep's top (the cursor on an applied full check's longer sweep): the rows at the top, said so
+        top = float(result.f[-1])
+        up = srv.m_pdn_effectiveness({"job_id": job, "f_hz": 2e9})
+        assert up["f_hz"] == top and f"its top, {top:.6g} Hz" in up["note"] and "2e+09 Hz asked for" in up["note"]
+        for a, w in zip(up["effectiveness"], independent(result, top)):
+            assert a == pytest.approx(w, rel=1e-9)
+        for bad in ({"f_hz": 0}, {"f_hz": -1e6}, {"f_hz": "1e6"}, {"f_hz": True}, {"f_hz": 1e4}, {}):
             assert _rpc_error(srv.m_pdn_effectiveness, {"job_id": job, **bad}).code == -32602, bad
         legacy, _ = _job(srv, RAIL_CAVITY, bid)
         e = _rpc_error(srv.m_pdn_effectiveness, {"job_id": legacy, "f_hz": 20e6})
@@ -1409,18 +1415,20 @@ def test_partly_held_direct_sweep_touchstone_refused_effectiveness_said(monkeypa
         assert f"{f_at:.6g} Hz, the nearest of them to the {ask:.6g} Hz asked for" in got["note"]
         assert f"{abs(off) * 100:.2g} % {'above' if off > 0 else 'below'} it" in got["note"]
         assert f"{n} of its {m}" in got["note"]
-        f3 = np.unique([1e6, f_at, m1])
+        f3 = np.unique([1e6, f_at])
         want = effectiveness(curve.zb(f3, 1.0), z_elements(f3, curve.ports, curve.decaps, curve.vrm), f3, curve.load,
-                             curve.ports, f_at, m1)
-        for a, w in zip(got["effectiveness"], want, strict=True):
-            assert a == pytest.approx(w, rel=1e-12)
+                             curve.ports, f_at, None)
+        for a, w, own in zip(got["effectiveness"], want, r.effectiveness, strict=True):  # dz_removed_ohm: the job's
+            assert a == pytest.approx(dict(w, dz_removed_ohm=own["dz_removed_ohm"]), rel=1e-12)
+            assert own["dz_removed_ohm"] is not None
 
 
 def test_direct_sweep_without_1mhz_or_m1_refuses_effectiveness_and_touchstone(monkeypatch, tmp_path,
                                                                                 cold_plane_cache):
-    """A memo so small that neither 1 MHz (l_eff_h) nor M1 (dz_removed_ohm), nor f_max, is held: the job still has
-    its curve (checked at the run's frequencies it holds), pdn.effectiveness and pdn.touchstone refuse, saying why,
-    and do not advise a run again (it would hold the same frequencies)."""
+    """A memo so small that neither 1 MHz (l_eff_h) nor M1, nor f_max, is held: the job still has its curve (checked
+    at the run's frequencies it holds), pdn.effectiveness and pdn.touchstone refuse, saying why, and do not advise a
+    run again (it would hold the same frequencies). dz_removed_ohm is the run's own (its band), so it needs no
+    frequency here: the refusal names 1 MHz only."""
     with InProc() as srv:
         job, r, curve, held = _direct_swept_job(srv, monkeypatch, 40)
         n, m = int(held.sum()), len(r.f)
@@ -1429,7 +1437,7 @@ def test_direct_sweep_without_1mhz_or_m1_refuses_effectiveness_and_touchstone(mo
         for ask in (float(r.f[held][0]), 20e6):
             e = _rpc_error(srv.m_pdn_effectiveness, {"job_id": job, "f_hz": ask})
             assert e.code == -32602 and f"only {n} of its {m} frequencies are held" in e.message
-            assert "1 MHz" in e.message and "M1" in e.message and "run again" not in e.message
+            assert "1 MHz" in e.message and "M1" not in e.message and "run again" not in e.message
         e = _rpc_error(srv.m_pdn_touchstone, {"job_id": job, "path": str(tmp_path / "t")})
         assert e.code == -32602 and f"only {n} of its {m} frequencies are held" in e.message
     assert not list(tmp_path.iterdir())
