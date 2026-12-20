@@ -97,7 +97,10 @@ frequencies not seen before (the moved peaks), the elements attached to the kept
 key. The plane maps (planemap.py) take the entry through plane_entry (built as here when there is none) and the mesh
 the last run signed off on through signoff_mesh. The findings take a finished run's curve through curve_for: its
 entry by z_board_key, never built again (None once evicted); on a mesh swept with direct solves only at the
-frequencies the run evaluated (grid_only: no plane solve).
+frequencies the run evaluated (grid_only: no plane solve). An entry in use by a long task that will run the rail
+again (pinned(): a full-wave check, whose finishing runs its PDN job's rail with the check) is never evicted while it
+is in use: the LRU drops the least recently used entry not in use, and holds more than CACHE_SIZE while every entry
+is in use.
 
 Mounting. With the plane model the mounting is each port's branch network, always computed from geometry (spec §4.3;
 the switch computed_mount_l is the legacy model's: set off by the user, RailSpec.computed_mount_l False, the run says so
@@ -120,12 +123,13 @@ Units: SI (m, H, ohm, Hz); mm only in the ports' xy_mm.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import math
 import pickle
 import threading
 import time
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from collections.abc import Callable
 from concurrent.futures import Future
 from dataclasses import dataclass, field, replace
@@ -301,6 +305,42 @@ class _Plane:
 
 _CACHE: OrderedDict[str, _Plane] = OrderedDict()
 _CACHE_LOCK = threading.Lock()
+_PINNED: Counter[str] = Counter()  # entry key -> the users that keep it (pinned()); never evicted while counted
+
+
+@contextlib.contextmanager
+def pinned(key: str | None):
+    """Keep the cache entry `key` (a result's z_board_key) from eviction for the block (module docstring: Cache): a
+    full-wave check keeps its PDN job's while it runs, so other runs meanwhile do not evict it. An entry not cached
+    now is kept once it is built (its key is pinned, not the entry); None pins nothing. Pins nest (counted)."""
+    if key is None:
+        yield
+        return
+    with _CACHE_LOCK:
+        _PINNED[key] += 1
+    try:
+        yield
+    finally:
+        with _CACHE_LOCK:
+            _PINNED[key] -= 1
+            if _PINNED[key] <= 0:
+                del _PINNED[key]
+            _evict()
+
+
+def cached(key: str | None) -> bool:
+    """Whether the entry `key` (a result's z_board_key) is cached now."""
+    with _CACHE_LOCK:
+        return key is not None and key in _CACHE
+
+
+def _evict() -> None:
+    """Drop the least recently used entries not pinned until CACHE_SIZE are left (fewer pinned ones cannot be);
+    _CACHE_LOCK held."""
+    over = len(_CACHE) - CACHE_SIZE
+    if over > 0:
+        for key in [k for k in _CACHE if k not in _PINNED][:over]:
+            del _CACHE[key]
 
 
 def clear_cache() -> None:
@@ -416,8 +456,7 @@ def _plane(board: Board, spec: RailSpec, decap_refs: list[str], f_top: float, re
     plane = _build(board, spec, decap_refs, f_top, key, report)
     with _CACHE_LOCK:
         _CACHE[key] = plane
-        while len(_CACHE) > CACHE_SIZE:
-            _CACHE.popitem(last=False)
+        _evict()
     return plane
 
 

@@ -251,29 +251,34 @@ while an estimate uses it, counts): the runs get it less 30 s (kept for the comp
 each run its share of what is left, and a run still going at its share (less the time openEMS needs to stop) is stopped
 cleanly: `capped`, trusted only above the f_lo its simulated time reached (`f_lo_hz`), and said so in `notes`. Running
 past the limit needs a larger `time_limit_s`. The 30 s are a reserve, not a stop: the work after the runs (the records
-read and compared, the PDN job's rail run again with the check) is not interrupted, and it fits them because it uses
-the PDN job's own 2D model (its cached mesh and field model, see `pdn.result` with `fw_job_id` below): 2-3 s for a
-quick or a full check on a 100 x 80 mm 8-layer board with 60 decaps (63 ports) on 4 cores, its sweep extended.
+read and compared, the PDN job's rail run again with the check) is not interrupted, and it fits them because it uses the
+PDN job's own 2D model (its cached mesh and field model, see `pdn.result` with `fw_job_id` below): 2-3 s for a quick or
+a full check on a 100 x 80 mm 8-layer board with 60 decaps (63 ports) on 4 cores, its sweep extended. A running check
+keeps that model cached until it ends, so other PDN runs meanwhile (the engine caches the 2D models of the 4 most
+recently used rails and ports) do not evict it; a model evicted before the check started (by other runs or plane maps
+since the PDN job) is built again at the check's start, in the runs' time (34 s on that board), not after them.
 
 `pdn.fullwave.estimate {job_id, mode, region_mm?, time_limit_s?}` (waits for the PDN job) estimates the check on each
 preset: a row `{preset, validated: [ok, reason], cells, steps, runs, cached_runs, seconds, fits, capped, f_lo_hz, note}`
 in `presets`, coarse to fine: `cells` its mesh's, `steps` per run (the longest: to the ring-down predicted from the 2D
-model taken 1.17 x longer, as the full-wave rings longer than the 2D model predicts (the demo board's records 1.17 x,
-cases 6 and 7 shorter); at most the run's bound), `runs` 1 (quick) or one per port (full), `cached_runs` of them already
-in the engine's run cache (free: an earlier check of the same model, mesh, settings and openEMS; a quick check's run is
-the full check's run of the sign-off port), `seconds` the wall time of the others (their openEMS set-ups included; no
-margin), `fits` whether every run, 1.25 x its estimate, fits its share of the limit, `capped` its opposite (a run may be
-stopped by the limit), `f_lo_hz` the lowest frequency the check is trusted at within the limit (`null` when none is
-reachable; at or above `f_top` 1 GHz it leaves nothing to compare), `note` `null`, or why the row stands on each run's
-bound instead of a predicted ring-down (`no ring-down predicted (<why>): each run's steps are its bound ...`: the PDN
-job's 2D model no longer cached, swept with direct solves, or without a full-wave port), `seconds` then an upper bound;
-`why` then says so too. A preset whose model or mesh is refused (e.g. a short its coarser mesh would make: pick a finer
-preset) is `{preset, refused: reason}`. `default` is the preset preselected: the finest validated one that fits; `null`
-when none fits (or none can run), and `why` says so with each preset's over-limit estimate; `why` names the default
-otherwise. The top-level `cells`, `steps`, `runs`, `seconds`, `f_lo_hz` and `cached_runs` are the default's row's, all
-`null` when `default` is `null`. The estimate times openEMS on this machine (a calibration per preset and openEMS's time
-step set-up, both kept for later estimates and runs: about 80 s for the three presets of the demo board the first time)
-in its own request, so other methods are not blocked; it is bounded: after 300 s its openEMS is killed and it fails with
+model taken 1.2 x longer, as the full-wave may ring longer than the 2D model predicts (the demo board's records up to
+1.17 x, cases 6 and 7 shorter); at most the run's bound), `runs` 1 (quick) or one per port (full), `cached_runs` of them
+already in the engine's run cache (free: an earlier check of the same model, mesh, settings and openEMS; a quick check's
+run is the full check's run of the sign-off port), `seconds` the wall time of the others (their openEMS set-ups
+included; no margin), `fits` whether every run, 1.25 x its estimate, fits its share of the limit, `capped` its opposite
+(a run may be stopped by the limit), `f_lo_hz` the lowest frequency the check is trusted at within the limit (of each
+run's ring-down as the 2D model predicts it, without the 1.2 x, which is for the time only: the run may ring down that
+soon, and that f_lo is the higher; the time-capped one where a run may be capped; `null` when none is reachable; at or
+above `f_top` 1 GHz it leaves nothing to compare), `note` `null`, or why the row stands on each run's bound instead of a
+predicted ring-down (`no ring-down predicted (<why>): each run's steps are its bound ...`: the PDN job's 2D model no
+longer cached, swept with direct solves, or without a full-wave port), `seconds` then an upper bound; `why` then says so
+too. A preset whose model or mesh is refused (e.g. a short its coarser mesh would make: pick a finer preset) is
+`{preset, refused: reason}`. `default` is the preset preselected: the finest validated one that fits; `null` when none
+fits (or none can run), and `why` says so with each preset's over-limit estimate; `why` names the default otherwise. The
+top-level `cells`, `steps`, `runs`, `seconds`, `f_lo_hz` and `cached_runs` are the default's row's, all `null` when
+`default` is `null`. The estimate times openEMS on this machine (a calibration per preset and openEMS's time step
+set-up, both kept for later estimates and runs: about 80 s for the three presets of the demo board the first time) in
+its own request, so other methods are not blocked; it is bounded: after 300 s its openEMS is killed and it fails with
 1007 `the estimate took longer than 300 s ...` (openEMS's calibration and set-ups), or `the estimate waited 300 s for
 openEMS ...` when it spent them waiting for another estimate to finish with openEMS (one user of openEMS at a time).
 While a check runs it is -32602 `a full-wave check is already running (<fw_job_id>): ...` (its calibration would time
@@ -302,17 +307,17 @@ runs on to its ring-down, its bound or its share of the time limit, none known a
 `pdn.fullwave.cancel {fw_job_id}` stops a running check: openEMS (its whole process group) is killed, whether it is
 stepping, setting up or calibrating, and `pdn.fullwave.result` returns 1008 `cancelled`. It is answered at once, never
 queued behind other requests (the engine serves it as it reads it: every request worker may be waiting for the check, in
-`pdn.fullwave.result` or `pdn.result` with its `fw_job_id`). When the engine closes (its input ends) it cancels every
-check and estimate, killing their openEMS, and a `pdn.fullwave.run` or `pdn.fullwave.estimate` still being served then
-is not started: 1008 `cancelled: the engine is shutting down`. `{cancelled: true}` when it was running, `false` when it
-had already finished (its result stands). The runs finished before a cancel or a failure stay in the run cache, so the
-next check of the same model runs only the others (`cached_runs`).
+`pdn.fullwave.result` or `pdn.result` with its `fw_job_id`). When the engine closes (its input ends, or reading it
+fails) it cancels every check and estimate, killing their openEMS, and a `pdn.fullwave.run` or `pdn.fullwave.estimate`
+still being served then is not started: 1008 `cancelled: the engine is shutting down`. `{cancelled: true}` when it was
+running, `false` when it had already finished (its result stands). The runs finished before a cancel or a failure stay
+in the run cache, so the next check of the same model runs only the others (`cached_runs`).
 
 `pdn.fullwave.result {fw_job_id}` waits for the check and returns:
 - `fw_job_id`, `job_id` (its PDN job), `mode`, `preset`, `time_limit_s`; `capped` (a run was stopped by the limit),
   `rung_down` (every run's record ends 10 dB or more below its peak), `f_lo_hz` (reached: the full-wave is trusted from
   there up, §6.5), `f_top_hz`, `ports` (the full-wave ports, by name), `runs`, `cells`, `r_t` (Ω), `seconds` (the
-  check's wall time);
+  check's wall time from the `pdn.fullwave.run` call, as its time limit: a wait for its PDN job or for openEMS counts);
 - `f`, `z_fw`: the full-wave curve on the PDN job's frequencies from `f_lo_hz` up to its top: a quick check's |Z| at the
   sign-off port with every other port in its termination (what it is compared on); a full check's |Z_in| with the
   elements attached (what signs off); both `[]` when it was not compared (or, a full check, not used);
@@ -335,17 +340,18 @@ up before a run could start, the runs before it kept), 1008 `cancelled`.
 and reference net (another: -32602): the check's own PDN job gets the result the check computed; another PDN job (a
 later run, or another sign-off port) is run again with the check, which is current there only while its run cache key
 matches the model rebuilt from that job's board and rail (geometry, stackup, mesh, ports, R_t, and openEMS: the version
-of the openEMS this engine checks with now, `pdn.fullwave.locate`'s; the check's own when none is found), else stale
-(`fullwave.stale` true, not used, shown as stale; §7.3). The result's `fullwave` is then `{fw_job_id, key, mode, preset,
-stale, used, capped, f_lo, f_top, r_t, ports, runs, cells, rung_down, validated, comparison, source, f_fw, z_fw, notes}`
-(`source` per `f` as in `signoff.source`, `null` when not used; `f_fw`, `z_fw` as `f`, `z_fw` above, `null` when not
-compared), and `f`, `z`, `z_lo`, `z_hi`, the markers and the findings are those of the sign-off curve. With a current
-(not stale) full-wave check applied the 2D sweep reaches at least 1.15 x min(f_top, 3 f_max) (the comparison judges a
-peak at the band's top against one up to 15 % past it): the extra frequencies are evaluated on the PDN job's own 2D
-model (its cached plane model, mesh and field model, which keeps modes to several times its top), with no new mesh and
-no new cache entry, so `pdn.effectiveness` and `pdn.touchstone` on the job keep working. A failed or cancelled check
-gives its error (1007, 1008) here too. The report's full-wave section gives the check, its comparison and which engine
-set each part of the sign-off curve.
+of the openEMS this engine checks with now, `pdn.fullwave.locate`'s, looked up at most every 10 s (a lookup starts
+openEMS; `pdn.fullwave.locate` with a `path` makes the next one at once); the check's own when none is found), else
+stale (`fullwave.stale` true, not used, shown as stale; §7.3). The result's `fullwave` is then `{fw_job_id, key, mode,
+preset, stale, used, capped, f_lo, f_top, r_t, ports, runs, cells, rung_down, validated, comparison, source, f_fw, z_fw,
+notes}` (`source` per `f` as in `signoff.source`, `null` when not used; `f_fw`, `z_fw` as `f`, `z_fw` above, `null` when
+not compared), and `f`, `z`, `z_lo`, `z_hi`, the markers and the findings are those of the sign-off curve. With a
+current (not stale) full-wave check applied the 2D sweep reaches at least 1.15 x min(f_top, 3 f_max) (the comparison
+judges a peak at the band's top against one up to 15 % past it): the extra frequencies are evaluated on the PDN job's
+own 2D model (its cached plane model, mesh and field model, which keeps modes to several times its top), with no new
+mesh and no new cache entry, so `pdn.effectiveness` and `pdn.touchstone` on the job keep working. A failed or cancelled
+check gives its error (1007, 1008) here too. The report's full-wave section gives the check, its comparison and which
+engine set each part of the sign-off curve.
 
 ### Focused 3D scene (`view3d.scene`)
 

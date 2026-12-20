@@ -411,7 +411,9 @@ def test_estimate_check_per_preset(fake, tmp_path, monkeypatch, clock):
     mcps = MCPS * runner.SPEED_FACTOR["fine"]  # the model is Fine's: its calibrated speed corrected (Task 20b)
     per_run = mesh.cells * e.steps / (mcps * 1e6) + runner.SETUPS_PER_RUN * runner.SETUP_S_PER_CELL * mesh.cells
     assert e.seconds == pytest.approx(e.runs * per_run, rel=1e-9)
-    assert e.fits and not e.capped and e.f_lo == pytest.approx(f_lo_rule(e.steps * 1e-13, "ringdown", s.f_lo))
+    t_2d = predict_ringdown(lambda f: zb(f, p), 0, s.r_t, s.f_top)  # f_lo: the prediction without the factor
+    assert e.fits and not e.capped
+    assert e.f_lo == pytest.approx(f_lo_rule(math.ceil(t_2d / 1e-13 - 1e-9) * 1e-13, "ringdown", s.f_lo))
     # one excitation cached: it costs nothing
     key = FwCache.key(m, mesh, s.r_t, s.f_top, f_lo=s.f_lo, end_db=s.end_db, debye=s.debye, version=exe.version,
                       stop_db=s.stop_db)
@@ -728,20 +730,22 @@ def test_ringdown_factor_never_short(fake, monkeypatch):
     """The 2D model's predicted ring-down was 14 % short on the demo (Task 20b's real run: 168,872 steps against
     196,032; Standard's record the same, 0.857) since Tasks 20c/20d lowered the 2D ports' loop inductance, and 13-32 %
     long on cases 6 and 7: the error follows the board (within 3 % from preset to preset on each), not the preset.
-    estimate_check takes each run's predicted ring-down times runner.RINGDOWN_FACTOR[preset] (one value, the worst
-    record's): no record's run is longer than its estimate's steps, on any preset, and the factor is no larger than
-    that (1.17 at most)."""
+    estimate_check takes each run's predicted ring-down times runner.RINGDOWN_FACTOR[preset], 1.2 on every preset
+    (ruling R20.14: a round margin over the worst record's 1.1666): no record's run is longer than its estimate's
+    steps, on any preset. The factor is for the time (steps, seconds, fits) only: f_lo is the prediction's without it
+    (Task 20b re-review 1, Minor 1: the factored ring-down promised an f_lo up to 1.54x below what the runs reach),
+    the higher one, so never optimistic."""
     worst = max(act / pred for recs in RINGDOWN_VS_RUN.values() for pred, act in recs.values())
     assert worst == pytest.approx(228_706 / 196_051)
     for preset in PRESET_NAMES:
         k = runner.RINGDOWN_FACTOR[preset]
-        assert worst <= k <= 1.17, preset
+        assert k == 1.2 and worst < k, preset
         for name, (pred, act) in RINGDOWN_VS_RUN.get(preset, {}).items():
             assert k * pred >= act, (preset, name)
     exe, _log = fake
     monkeypatch.setenv("FAKE_OEMS_DT", "1e-13")
     monkeypatch.setattr(runner, "calibrate", lambda *a, **k: MCPS)
-    s = _settings()
+    s = FwSettings(r_t=0.5, f_top=F_TOP, f_lo=1e6)  # its floor below the ring-down rule's f_lo
     zb = _rlc(5e-9, 2e-9)
     cavities, _ = find_cavities(_board(), "VDD", "GND")
     for preset in PRESET_NAMES:
@@ -750,7 +754,9 @@ def test_ringdown_factor_never_short(fake, monkeypatch):
         mesh = build_mesh(m, F_TOP)
         p = len(m.ports)
         e = estimate_check(exe, 1, m, mesh, s, "quick", load=0, zb=lambda f, p=p: zb(f, p), time_limit_s=None)
-        t_rd = runner.RINGDOWN_FACTOR[preset] * predict_ringdown(lambda f, p=p: zb(f, p), 0, s.r_t, s.f_top)
+        t_2d = predict_ringdown(lambda f, p=p: zb(f, p), 0, s.r_t, s.f_top)
+        t_rd = runner.RINGDOWN_FACTOR[preset] * t_2d
         assert e.ringdown_s == pytest.approx(t_rd)
         assert e.steps == math.ceil(t_rd / 1e-13 - 1e-9) < steps_for(s.f_lo, 1e-13)
-        assert e.f_lo == pytest.approx(f_lo_rule(e.steps * 1e-13, "ringdown", s.f_lo))
+        assert e.f_lo == pytest.approx(f_lo_rule(math.ceil(t_2d / 1e-13 - 1e-9) * 1e-13, "ringdown", s.f_lo))
+        assert e.f_lo > 1.1 * f_lo_rule(e.steps * 1e-13, "ringdown", s.f_lo)  # not the factored ring-down's

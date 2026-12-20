@@ -312,8 +312,9 @@ for mode in ("quick", "full"):
     fw = fw_result(runs, key="k" * 64, mode=mode, f=grid, r_t=0.2, f_top=rpc.FW_F_TOP, strap_l={}, preset="fast",
                    cells=1)
     pj = srv._apply_fullwave("b8", board, spec, fw, "fw")
+    c = pj.result.fullwave["comparison"]  # a dict even when not compared: its own field says
     got[mode] = {"s": time.perf_counter() - t, "top": float(pj.result.f.max()), "same_cache": list(pr._CACHE) == keys,
-                 "compared": bool(pj.result.fullwave["comparison"]), "used": pj.result.fullwave["used"]}
+                 "compared": None if c is None else c["compared"], "used": pj.result.fullwave["used"]}
 srv.close()
 print(json.dumps(got))
 """
@@ -347,6 +348,6 @@ def test_8layer_fullwave_finish_within_its_reserve():
     assert got["ports"] >= 60
     for mode in ("quick", "full"):
         r = got[mode]
-        assert r["top"] >= 1.15e9 * 0.999 and r["same_cache"] and r["compared"], r
+        assert r["top"] >= 1.15e9 * 0.999 and r["same_cache"] and r["compared"] is True, r
         assert r["s"] < FINISH_S, r
     assert got["full"]["used"] is True

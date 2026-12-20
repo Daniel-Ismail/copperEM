@@ -85,7 +85,8 @@ class Endpoint:
             self.send({"jsonrpc": "2.0", "id": None,
                        "error": {"code": INVALID_REQUEST, "message": "a request must be a JSON object"}})
             return
-        if msg.get("method") in self.inline:  # never queued behind the workers (module docstring)
+        method = msg.get("method")  # any JSON value: _handle answers a non-string with INVALID_REQUEST
+        if isinstance(method, str) and method in self.inline:  # never queued behind the workers (module docstring)
             self._handle(msg)
             return
         self.pool.submit(self._handle, msg)

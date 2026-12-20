@@ -199,7 +199,8 @@ def test_only_the_two_most_recent_dc_results_are_kept(monkeypatch):
 
 def test_non_object_message_is_an_invalid_request():
     with Server() as s:
-        for line in ("[1, 2]", '"dc.run"', "3", '{"jsonrpc": "2.0", "id": 7, "method": 5}'):
+        for line in ("[1, 2]", '"dc.run"', "3", '{"jsonrpc": "2.0", "id": 7, "method": 5}',
+                     '{"jsonrpc": "2.0", "id": 7, "method": []}', '{"jsonrpc": "2.0", "id": 7, "method": {}}'):
             s.p.stdin.write(line + "\n")
             s.p.stdin.flush()
             msg = json.loads(s.p.stdout.readline())

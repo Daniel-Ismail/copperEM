@@ -93,7 +93,7 @@ calibrate() or the Fine mesh changes. Re-timed with nothing else running (Task 2
 reads 87.7-91.8 MC/s, against 83.6 MC/s for the demo's Fast run on Task 20b's real check (1.05-1.10x: within
 FIT_MARGIN with the ring-down factor below).
 
-The ring-down factor (Task 20b fix round 1). estimate_check takes each run's predicted ring-down times
+The ring-down factor (Task 20b fix rounds 1 and 2). estimate_check takes each run's predicted ring-down times
 RINGDOWN_FACTOR[preset]. Measured on every cached record (post.ringdown_at on the record against predict_ringdown of
 the 2D model with the strap loop, as estimate_check takes it; no openEMS run): the demo's U1 quick check rang down
 at 196,032 steps on Fast against 168,872 predicted (0.861) and at 228,706 on Standard against 196,051 (0.857),
@@ -101,9 +101,12 @@ while cases 6 and 7 ring down sooner than predicted on every preset (predicted 1
 20c/20d the demo read 193,386 steps on Fast (0.987): the 2D model then carried the doubled surface loop at its
 ports; without it the 2D ring at the load is at 571 MHz like the full-wave's but decays at 3.1 dB/ns against the
 full-wave's 2.65 (2.9 before), so its ring-down is shorter. The error follows the board (within 3 % from preset to
-preset on each board), so each preset takes the worst record's factor, 1.17: no record's run is longer than its
-estimate (the demo now 1.003-1.008x), cases 6 and 7 read 1.32-1.54x long (on the safe side). Measure it again when
-the 2D model's ports change.
+preset on each board), so each preset takes one factor, 1.2: a round margin over the worst record's 1.1666 (ruling
+R20.14; FIT_MARGIN stays on top): no record's run is longer than its estimate (the demo 1.03x long), cases 6 and 7
+read 1.36-1.58x long (on the safe side). The factor is for the time only (steps, seconds, fits): a run's f_lo is
+taken from its ring-down predicted without it, the higher f_lo (the run may ring down that soon; Task 20b fix round
+2), so the estimate's f_lo is never below what a run that rings down as predicted reaches. Measure it again when the
+2D model's ports change.
 
 Threads. A check runs openEMS on every core this process may use (cores(): os.sched_getaffinity where the platform
 has it, else os.cpu_count()), its set-ups, its calibration and its runs alike.
@@ -180,7 +183,7 @@ CALIBRATION_TIMEOUT_S = 300.0  # calibrate(): one timing of its block still runn
 # estimate_check: a run of the preset at this times the calibrated speed (module docstring: Per-preset correction)
 SPEED_FACTOR = {"fast": 1.0, "standard": 1.0, "fine": 0.72}
 # estimate_check: a run's predicted ring-down (predict_ringdown) times this (module docstring: The ring-down factor)
-RINGDOWN_FACTOR = {"fast": 1.17, "standard": 1.17, "fine": 1.17}
+RINGDOWN_FACTOR = {"fast": 1.2, "standard": 1.2, "fine": 1.2}
 PACE_SMOOTH = 0.25  # run_excitations' ETA: the weight of openEMS's newest pace reading in its exponential average
 TIME_LIMIT_S = 2700.0  # a check's default wall-clock limit, s (spec §6.7: 45 min, set-ups included)
 WATCH_S = 2.0  # run_excitation reads the probe files this often for the ring-down stop, s
@@ -587,7 +590,9 @@ class CheckEstimate:
     runs: int
     cached_runs: int  # of them, in the cache already (free)
     seconds: float  # wall time of the runs left, set-ups included: the best estimate, no margin
-    f_lo: float  # Hz: the lowest frequency it is trusted at, within the time limit (post.f_lo_rule), its runs' worst
+    # Hz: the lowest frequency it is trusted at, within the time limit (post.f_lo_rule), its runs' worst; of a run's
+    # ring-down predicted without RINGDOWN_FACTOR (estimate_check: the higher f_lo)
+    f_lo: float
     fits: bool  # its runs, FIT_MARGIN x their estimate each, within their shares of the time limit (no run capped)
     ringdown_s: float | None  # the longest predicted ring-down (predict_ringdown x RINGDOWN_FACTOR), None: none
     capped: bool  # it does not fit: its runs may be stopped by the time limit, then trusted above f_lo only
@@ -626,8 +631,10 @@ def estimate_check(exe: OpenEms, threads: int, m: FwModel, mesh: FwMesh, s: FwSe
     estimate count; None: the start of this estimate, so its own calibration and time step set-up count), the runs are
     taken as run_excitations runs them: each in turn gets the time left over the runs left, less its tail (tail_s()); a
     run fits its share when FIT_MARGIN x its estimate does (module docstring). The check fits when every run does; f_lo
-    is post.f_lo_rule of each run's simulated time, the time-capped rule on the steps a capped run's share holds, the
-    worst of the runs. `cancel` stops its calibration and time step set-up (FullwaveError(CANCELLED))."""
+    is post.f_lo_rule of each run's simulated time to its ring-down predicted without RINGDOWN_FACTOR (the factor is
+    for the time; the run may ring down that soon, and that f_lo is the higher, so never optimistic), the time-capped
+    rule on the steps a capped run's share holds, the worst of the runs. `cancel` stops its calibration and time step
+    set-up (FullwaveError(CANCELLED))."""
     if mode not in ("quick", "full"):
         raise FullwaveError(f"unknown check mode {mode!r}: quick or full")
     if started is None and time_limit_s is not None:
@@ -637,16 +644,19 @@ def estimate_check(exe: OpenEms, threads: int, m: FwModel, mesh: FwMesh, s: FwSe
     mcps *= SPEED_FACTOR.get(m.preset, 1.0)  # module docstring: Per-preset correction
     t_now = _clock() if time_limit_s is not None else None  # after the set-up: this estimate's own time counts
     bound = steps_for(s.f_lo, dt)
-    predicted: dict[int, float | None] = {k: None for k in excite}
+    found: dict[int, float | None] = {k: None for k in excite}  # the 2D model's predicted ring-down, s
     if zb is not None and s.stop_db is not None:
         z_fw = _with_straps(zb, m)
-        factor = RINGDOWN_FACTOR.get(m.preset, max(RINGDOWN_FACTOR.values()))  # module docstring: the factor
-        predicted = {k: None if t is None else factor * t
-                     for k, t in ((k, predict_ringdown(z_fw, k, s.r_t, s.f_top, db=s.stop_db)) for k in excite)}
-    plan = {}
-    for k, t_rd in predicted.items():
+        found = {k: predict_ringdown(z_fw, k, s.r_t, s.f_top, db=s.stop_db) for k in excite}
+    factor = RINGDOWN_FACTOR.get(m.preset, max(RINGDOWN_FACTOR.values()))  # module docstring: the factor
+    predicted = {k: None if t is None else factor * t for k, t in found.items()}
+
+    def to_steps(t_rd: float | None) -> tuple[int, str]:
         want = math.ceil(t_rd / dt - 1e-9) if t_rd is not None else bound
-        plan[k] = (max(1, want), "ringdown") if want < bound else (bound, "max_steps")
+        return (max(1, want), "ringdown") if want < bound else (bound, "max_steps")
+
+    plan = {k: to_steps(t) for k, t in predicted.items()}  # the time: steps, seconds, fits
+    plan_f = {k: to_steps(t) for k, t in found.items()}  # f_lo: the prediction without the factor (the higher f_lo)
     cached: dict[int, FwRun] = {}
     if cache is not None:
         key = FwCache.key(m, mesh, s.r_t, s.f_top, f_lo=s.f_lo, end_db=s.end_db, debye=s.debye, version=exe.version,
@@ -671,7 +681,9 @@ def estimate_check(exe: OpenEms, threads: int, m: FwModel, mesh: FwMesh, s: FwSe
                 if held < steps:  # nor without it: it will be
                     steps, ended, need = held, "time_cap", share
             left -= need
-        f_lo = max(f_lo, f_lo_rule(steps * dt, ended, s.f_lo) if steps > 0 else math.inf)
+        f_run = (max(f_lo_rule(steps * dt, ended, s.f_lo), f_lo_rule(plan_f[k][0] * dt, plan_f[k][1], s.f_lo))
+                 if steps > 0 else math.inf)  # a capped run's rule, else the unfactored ring-down's: the higher
+        f_lo = max(f_lo, f_run)
     for hit in cached.values():
         f_lo = max(f_lo, hit.f_lo)
     rings = [t for t in predicted.values() if t is not None]

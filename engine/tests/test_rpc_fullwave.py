@@ -9,6 +9,7 @@ import io
 import json
 import os
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -609,8 +610,10 @@ def test_cancel_dropped_when_the_check_cannot_start(fake, speed, monkeypatch):
 
 def test_currency_needs_the_openems_found_now(fake, speed, monkeypatch):
     """A check is current for another PDN job only while the openEMS this engine checks with now (pdn.fullwave.locate's)
-    is the one it ran on: after an upgrade the check is stale there (not used), a result applied before included;
-    the check's own PDN job keeps the result the check computed."""
+    is the one it ran on: after an upgrade the check is stale there (not used), a result applied before included,
+    once the lookup's reuse window (rpc.FW_VERSION_TTL_S: test_currency_lookup_reused) has passed; the check's own
+    PDN job keeps the result the check computed."""
+    monkeypatch.setattr(rpc, "FW_VERSION_TTL_S", 0.2)
     with Engine() as srv:
         job = _pdn(srv)
         fw = srv.m_pdn_fullwave_run({"job_id": job, "mode": "full", "preset": "fast"})["fw_job_id"]
@@ -620,6 +623,7 @@ def test_currency_needs_the_openems_found_now(fake, speed, monkeypatch):
         assert w["stale"] is False and w["used"] is True
         exe = srv._openems()
         monkeypatch.setattr(srv, "_openems", lambda: rpc.OpenEms(exe.path, "v0.38.0"))
+        time.sleep(0.25)
         w = srv.m_pdn_result({"job_id": other, "fw_job_id": fw})["fullwave"]
         assert w["stale"] is True and w["used"] is False
         own = srv.m_pdn_result({"job_id": job, "fw_job_id": fw})["fullwave"]
@@ -727,3 +731,181 @@ def test_quick_check_warns_through_pdn_result(fake, speed):
         assert p["fullwave"]["source"] is None  # the 2D curve signs off
         plain = srv.m_pdn_result({"job_id": job})
         assert not [f for f in plain["findings"] if f["rule"] == "PDN-FULLWAVE"]
+
+
+# ---- the reader's exception, seconds from the run call (Task 20b fix round 2) ----------------------------------
+
+def test_serve_closes_when_its_reader_fails(fake, speed, tmp_path, monkeypatch):
+    """serve() closes the engine however its input ends: an exception while it reads a line (here a line that is not
+    UTF-8) still cancels the running check, its openEMS group killed, before the exception leaves serve()."""
+    monkeypatch.setenv("FAKE_OEMS", "slow:1")  # U1's run hangs until killed
+    pids = tmp_path / "pids.txt"
+
+    class WithBoard(rpc.Server):
+        def __init__(self, out):
+            super().__init__(out)
+            self.boards["fw"] = _board()
+
+    monkeypatch.setattr(rpc, "Server", WithBoard)
+    out = io.StringIO()
+
+    def replied(rid: int) -> dict:
+        t0 = time.monotonic()
+        while time.monotonic() - t0 < 20:
+            for msg in map(json.loads, out.getvalue().splitlines()):
+                if msg.get("id") == rid:
+                    assert "error" not in msg, msg
+                    return msg["result"]
+            time.sleep(0.02)
+        raise AssertionError(f"no reply {rid}")
+
+    def stdin():
+        yield _line(1, "pdn.start", board_id="fw", rail=RAIL) + "\n"
+        job = replied(1)["job_id"]
+        yield _line(2, "pdn.result", job_id=job) + "\n"
+        replied(2)
+        yield _line(3, "pdn.fullwave.run", job_id=job, mode="quick", preset="fast") + "\n"
+        replied(3)
+        _wait_for(pids)  # openEMS runs
+        raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
+
+    t0 = time.monotonic()
+    with pytest.raises(UnicodeDecodeError):
+        rpc.serve(stdin(), out)
+    oems, child = (int(x) for x in pids.read_text().split())
+    assert time.monotonic() - t0 < 30 and not _alive(oems) and not _alive(child)
+
+
+def test_seconds_count_from_run(fake, speed, monkeypatch):
+    """The result's seconds is the check's wall time from the pdn.fullwave.run call, as its time limit (docs/rpc.md):
+    the 300 s it waited for openEMS (an estimate holding it) count."""
+    clock = FakeClock(step=0.001)
+    monkeypatch.setattr(runner, "_clock", clock)
+    with Engine() as srv:
+        job = _pdn(srv)
+        srv.fw_lock.acquire()  # an estimate's calibration holds openEMS
+        t0 = clock.now()
+        fw = srv.m_pdn_fullwave_run({"job_id": job, "mode": "quick", "preset": "fast"})
+        time.sleep(0.3)
+        clock.t += 300.0
+        srv.fw_lock.release()
+        r = _wire(srv.m_pdn_fullwave_result(fw))
+        assert 300.0 <= r["seconds"] <= clock.now() - t0
+
+
+# ---- the check keeps its PDN job's plane model; the openEMS lookup reused (Task 20b fix round 2) ---------------
+
+def _builds(monkeypatch) -> list[str]:
+    """The keys of the plane models built (plane.run._build) from now on, in order."""
+    pr, built = rpc.plane_run, []
+    build = pr._build
+
+    def counted(board, spec, refs, f_top, key, report):
+        built.append(key)
+        return build(board, spec, refs, f_top, key, report)
+
+    monkeypatch.setattr(pr, "_build", counted)
+    return built
+
+
+def _during_runs(monkeypatch, built: list[str], then) -> list[int]:
+    """runner.run_excitations doing `then` first (while the check is active, before its runs); the list gets the
+    number of plane models built by then (`built`, _builds') at each call."""
+    run, at = runner.run_excitations, []
+
+    def busy(*a, **k):
+        then()
+        at.append(len(built))
+        return run(*a, **k)
+
+    monkeypatch.setattr(runner, "run_excitations", busy)
+    return at
+
+
+def test_check_keeps_its_pdn_jobs_plane_model(fake, speed, monkeypatch):
+    """An active check keeps its PDN job's plane model cached until it finishes: four other PDN runs while it runs
+    (plane.run.CACHE_SIZE entries) do not evict it, so its finishing (the rail run again with the check) evaluates
+    it instead of building it again (34 s on the 8-layer board, past FINISH_S: docs/rpc.md). Once the check has
+    finished, other runs evict it as before (least recently used first)."""
+    pr = rpc.plane_run
+    pr.clear_cache()  # nothing cached by earlier tests
+    built = _builds(monkeypatch)
+    with Engine() as srv:
+        others = [f"o{i}" for i in range(pr.CACHE_SIZE)]  # the same copper, each its own plane model (its digest)
+        for i, bid in enumerate(others):
+            srv.boards[bid] = replace(_board(), sha256=f"another board {i}")
+        kept = []
+
+        def four_runs():
+            for bid in others:
+                _pdn(srv, bid)
+            kept.append(key in pr._CACHE)
+
+        at = _during_runs(monkeypatch, built, four_runs)
+        job = _pdn(srv)
+        key = srv._pdn_kept({"job_id": job})[1].result.z_board_key
+        assert built == [key]
+        fw = srv.m_pdn_fullwave_run({"job_id": job, "mode": "quick", "preset": "fast"})
+        srv.m_pdn_fullwave_result(fw)
+        assert kept == [True]  # four other runs while the check ran: still cached
+        assert built.count(key) == 1 and len(built) == at[0]  # the finishing built nothing
+        for bid in others:  # the check has finished: no longer kept
+            _pdn(srv, bid)
+        assert key not in pr._CACHE
+
+
+def test_check_builds_an_evicted_plane_model_first(fake, speed, monkeypatch):
+    """A check whose PDN job's plane model was evicted before it started (e.g. by plane maps of other rails) builds
+    it again at its start, before its runs (in their share of the time limit), not in its finishing: by its runs the
+    model is cached, and nothing is built after them."""
+    pr = rpc.plane_run
+    pr.clear_cache()  # nothing cached by earlier tests
+    built = _builds(monkeypatch)
+    with Engine() as srv:
+        job = _pdn(srv)
+        key = srv._pdn_kept({"job_id": job})[1].result.z_board_key
+        pr.clear_cache()
+        cached = []
+        at = _during_runs(monkeypatch, built, lambda: cached.append(key in pr._CACHE))
+        fw = srv.m_pdn_fullwave_run({"job_id": job, "mode": "quick", "preset": "fast"})
+        assert srv.m_pdn_fullwave_result(fw)["comparison"] is not None
+        assert cached == [True] and built.count(key) == 2 and len(built) == at[0]
+
+
+def _counting_openems(tmp_path, monkeypatch) -> Path:
+    """The fake openEMS behind a wrapper that counts its probes (a start without arguments: locate_openems's) in
+    the returned file; found through EMSOLVER_OPENEMS."""
+    exe = Path(os.environ["EMSOLVER_OPENEMS"])
+    probes = tmp_path / "probes.log"
+    probes.write_text("")
+    wrapper = tmp_path / "counting" / "openEMS"
+    wrapper.parent.mkdir()
+    wrapper.write_text(f'#!/bin/sh\n[ "$#" -eq 0 ] && echo probe >> "{probes}"\nexec "{exe}" "$@"\n')
+    wrapper.chmod(0o755)
+    monkeypatch.setenv("EMSOLVER_OPENEMS", str(wrapper))
+    return probes
+
+
+def _probes(path: Path) -> int:
+    return len(path.read_text().split())
+
+
+def test_currency_lookup_reused(fake, speed, tmp_path, monkeypatch):
+    """pdn.result / report.export with the fw_job_id of a check on another PDN job judge its currency against the
+    openEMS found now (_fw_version), looked up (a process spawned: locate_openems's probe) at most once per
+    rpc.FW_VERSION_TTL_S: a memo hit within it spawns nothing; after it the openEMS is looked up again."""
+    probes = _counting_openems(tmp_path, monkeypatch)
+    monkeypatch.setattr(rpc, "FW_VERSION_TTL_S", 1.0)
+    with Engine() as srv:
+        job = _pdn(srv)
+        fw = srv.m_pdn_fullwave_run({"job_id": job, "mode": "full", "preset": "fast"})["fw_job_id"]
+        srv.m_pdn_fullwave_result({"fw_job_id": fw})
+        other = _pdn(srv, "fw", {**RAIL, "port": {"ref": "C1"}})
+        assert srv.m_pdn_result({"job_id": other, "fw_job_id": fw})["fullwave"]["stale"] is False
+        n = _probes(probes)
+        for _ in range(5):  # memo hits
+            assert srv.m_pdn_result({"job_id": other, "fw_job_id": fw})["fullwave"]["stale"] is False
+        assert _probes(probes) == n
+        time.sleep(1.1)
+        assert srv.m_pdn_result({"job_id": other, "fw_job_id": fw})["fullwave"]["stale"] is False
+        assert _probes(probes) == n + 1

@@ -90,6 +90,7 @@ FINISH_S = 30.0  # s of a check's time limit kept for its comparison and sign-of
 ESTIMATE_LIMIT_S = 300.0  # pdn.fullwave.estimate: its calibrations and set-ups (once per preset, cached) stopped then
 KEEP_FW = 2  # finished full-wave checks kept, most recently finished or fetched; a running one is always kept
 KEEP_APPLIED = 4  # per kept check: the PDN results it was applied to (pdn.result / report.export with its fw_job_id)
+FW_VERSION_TTL_S = 10.0  # s: _fw_version looks openEMS up again (a probe: a process started) at most this often
 KEEP_DEFAULTS = 16  # the latest estimates' default presets kept for pdn.fullwave.run without a preset
 PLANEMAP_N, PLANEMAP_N_MAX = 96, 1024  # pdn.planemap cells across the plane's longer side: default, largest
 
@@ -210,7 +211,7 @@ class _FwJob:
     region: tuple[float, float, float, float] | None
     time_limit_s: float
     cancel: threading.Event
-    started: float  # runner._clock() at pdn.fullwave.run: its time limit runs from then
+    started: float  # runner._clock() at pdn.fullwave.run: its time limit and its result's seconds run from then
     future: Future | None = None
     fw: FwResult | None = None
     key: str = ""
@@ -290,6 +291,9 @@ class Server(Endpoint):
         self.fw_closing = False  # set by close() (jobs_lock): no check or estimate starts from then on
         self.fw_pool = ThreadPoolExecutor(max_workers=1)
         self.fw_path: str | None = None  # the openEMS pdn.fullwave.locate was given a path to (this engine's)
+        # _fw_version's last lookup: (time.monotonic() then, the version found, None for none); reused for
+        # FW_VERSION_TTL_S, dropped when pdn.fullwave.locate is given another path
+        self.fw_seen: tuple[float, str | None] | None = None
         # (pdn job, mode, region, time limit) -> estimate's (default preset, why): pdn.fullwave.run without a preset
         # (the KEEP_DEFAULTS latest estimates)
         self.fw_defaults: OrderedDict[tuple, tuple[str | None, str]] = OrderedDict()
@@ -961,7 +965,9 @@ class Server(Endpoint):
         if exe is None:
             return {"found": False, "path": None, "version": None}
         if path is not None:
-            self.fw_path = str(exe.path)
+            with self.jobs_lock:
+                self.fw_path = str(exe.path)
+                self.fw_seen = None  # _fw_version: the openEMS this engine checks with may be another now
         if remember:
             try:
                 remember_openems(exe.path)
@@ -1177,55 +1183,65 @@ class Server(Endpoint):
         """The check (pdn.fullwave.run's job): its model, its estimate (the expected steps and speed for the ETA;
         the calibration and time step usually cached by the estimate before), the runs within the time limit less
         FINISH_S, counted from pdn.fullwave.run (fj.started: the wait for openEMS counts), then the FwResult, applied
-        to its PDN job (run_pdn_rail with fullwave=: compared, a full check signing off; on the job's cached plane
-        model, no re-mesh: FINISH_S is a reserve it fits, not a stop) and its wire form. Cancelled:
-        FullwaveError(CANCELLED)."""
-        t0 = time.monotonic()
+        to its PDN job (run_pdn_rail with fullwave=: compared, a full check signing off) and its wire form; done in
+        _fw_checked. Cancelled: FullwaveError(CANCELLED). Its PDN job's plane model is kept cached until it ends
+        (plane_run.pinned: other PDN runs meanwhile do not evict it), so the finishing evaluates that model, no
+        re-mesh: FINISH_S is a reserve it fits, not a stop. A model evicted before the check started is built again
+        at its start (_fw_checked), in the runs' time."""
         try:
-            self._fw_progress(fj, phase="estimate")
-            self._fw_acquire(fj.cancel, refuse=False)
-            try:
-                started = fj.started
-                limit = fj.time_limit_s - FINISH_S
-                st = self._fw_setup(board, job, self._fw_ports(board, job), fj.preset, fj.region, exe.version)
-                excite = [st.load] if fj.mode == "quick" else list(range(len(st.names)))
-                cache = FwCache()
-                threads = fw_runner.cores()
-                est = fw_runner.estimate_check(exe, threads, st.m, st.mesh, st.s, fj.mode, load=st.load,
-                                               zb=self._zb_2d(job, st.names)[0], time_limit_s=limit, cache=cache,
-                                               started=started, cancel=fj.cancel)
-                left = max(0.0, limit - (fw_runner._clock() - started))
-                self._fw_progress(fj, phase="estimate", run=0, runs=len(excite), steps=est.steps,
-                                  eta_s=min(est.seconds, left))
-
-                def progress(ev: dict) -> None:
-                    phase = "run" if ev.get("cached") else ev.get("phase", "run")
-                    self._fw_progress(fj, **{**ev, "phase": phase})
-
-                runs = fw_runner.run_excitations(exe, st.m, st.mesh, st.s, excite, cache=cache, threads=threads,
-                                                 progress=progress, cancel=fj.cancel, time_limit_s=limit,
-                                                 started=started, estimate=est)
-            finally:
-                self.fw_lock.release()
-            self._fw_progress(fj, phase="compare", run=len(excite), runs=len(excite))
-            f_lo = max(r.f_lo for r in runs)
-            grid = np.geomspace(min(f_lo, FW_F_TOP / 1.01), FW_F_TOP, 201)
-            fw = fw_result(runs, key=st.key, mode=fj.mode, f=grid, r_t=st.s.r_t, f_top=st.s.f_top,
-                           strap_l=st.m.strap_l, preset=fj.preset, cells=st.mesh.cells, notes=st.m.notes)
-            pj = self._apply_fullwave(job.board_id, board, job.spec, fw, fj.fw_job_id)
-            with self.jobs_lock:
-                if fj.cancel.is_set():  # cancelled while it compared: a cancel is never a result
-                    raise FullwaveError(fw_runner.CANCELLED)
-                fj.fw, fj.key, fj.version = fw, st.key, exe.version
-                fj.own = pj
-                fj.wire = _fw_wire(fj, pj.result, time.monotonic() - t0)
-                fj.done = True
+            with plane_run.pinned(job.result.z_board_key):
+                self._fw_checked(fj, exe, board, job)
         finally:
             with self.jobs_lock:
                 fj.done = True
                 if self.fw_active == fj.fw_job_id:
                     self.fw_active = None
                 self.fw_cancels.discard(fj.cancel)
+
+    def _fw_checked(self, fj: _FwJob, exe: OpenEms, board: Board, job: _PdnJob) -> None:
+        """_fw_check's work, its PDN job's plane model pinned: that model built again first when it is no longer
+        cached (evicted before the check started, e.g. by plane maps of other rails; the PDN job's own run, so the
+        finishing does not build it), then the estimate, the runs, the FwResult applied and the wire form."""
+        self._fw_progress(fj, phase="estimate")
+        if not fj.cancel.is_set() and not plane_run.cached(job.result.z_board_key):
+            run_pdn_rail(board, job.spec)  # counted in the runs' time (fj.started), not in FINISH_S
+        self._fw_acquire(fj.cancel, refuse=False)
+        try:
+            started = fj.started
+            limit = fj.time_limit_s - FINISH_S
+            st = self._fw_setup(board, job, self._fw_ports(board, job), fj.preset, fj.region, exe.version)
+            excite = [st.load] if fj.mode == "quick" else list(range(len(st.names)))
+            cache = FwCache()
+            threads = fw_runner.cores()
+            est = fw_runner.estimate_check(exe, threads, st.m, st.mesh, st.s, fj.mode, load=st.load,
+                                           zb=self._zb_2d(job, st.names)[0], time_limit_s=limit, cache=cache,
+                                           started=started, cancel=fj.cancel)
+            left = max(0.0, limit - (fw_runner._clock() - started))
+            self._fw_progress(fj, phase="estimate", run=0, runs=len(excite), steps=est.steps,
+                              eta_s=min(est.seconds, left))
+
+            def progress(ev: dict) -> None:
+                phase = "run" if ev.get("cached") else ev.get("phase", "run")
+                self._fw_progress(fj, **{**ev, "phase": phase})
+
+            runs = fw_runner.run_excitations(exe, st.m, st.mesh, st.s, excite, cache=cache, threads=threads,
+                                             progress=progress, cancel=fj.cancel, time_limit_s=limit,
+                                             started=started, estimate=est)
+        finally:
+            self.fw_lock.release()
+        self._fw_progress(fj, phase="compare", run=len(excite), runs=len(excite))
+        f_lo = max(r.f_lo for r in runs)
+        grid = np.geomspace(min(f_lo, FW_F_TOP / 1.01), FW_F_TOP, 201)
+        fw = fw_result(runs, key=st.key, mode=fj.mode, f=grid, r_t=st.s.r_t, f_top=st.s.f_top,
+                       strap_l=st.m.strap_l, preset=fj.preset, cells=st.mesh.cells, notes=st.m.notes)
+        pj = self._apply_fullwave(job.board_id, board, job.spec, fw, fj.fw_job_id)
+        with self.jobs_lock:
+            if fj.cancel.is_set():  # cancelled while it compared: a cancel is never a result
+                raise FullwaveError(fw_runner.CANCELLED)
+            fj.fw, fj.key, fj.version = fw, st.key, exe.version
+            fj.own = pj
+            fj.wire = _fw_wire(fj, pj.result, fw_runner._clock() - fj.started)  # from the run call
+            fj.done = True
 
     def _apply_fullwave(self, board_id: str, b: Board, spec: RailSpec, fw: FwResult, fw_job_id: str) -> _PdnJob:
         """The rail's PDN run with the check applied (run_pdn_rail with fullwave=: spec §7.3), its findings and wire
@@ -1283,11 +1299,22 @@ class Server(Endpoint):
 
     def _fw_version(self, fj: _FwJob) -> str:
         """The openEMS version a check's currency is judged against: the openEMS this engine checks with now
-        (_openems: pdn.fullwave.locate's); the check's own when none is found (nothing could run it again)."""
-        try:
-            return self._openems().version
-        except RpcError:
-            return fj.version
+        (_openems: pdn.fullwave.locate's); the check's own when none is found (nothing could run it again). The lookup
+        starts openEMS (locate_openems's probe), so it is reused for FW_VERSION_TTL_S: a run of pdn.result or
+        report.export calls (memo hits) starts nothing, and an upgrade is seen within that time."""
+        now = time.monotonic()
+        with self.jobs_lock:
+            seen, path = self.fw_seen, self.fw_path
+        if seen is None or now - seen[0] >= FW_VERSION_TTL_S:
+            try:
+                version = self._openems().version
+            except RpcError:
+                version = None
+            seen = (now, version)
+            with self.jobs_lock:
+                if self.fw_path == path:  # not another openEMS given meanwhile (pdn.fullwave.locate)
+                    self.fw_seen = seen
+        return fj.version if seen[1] is None else seen[1]
 
     def _fw_current(self, fj: _FwJob, board: Board, job: _PdnJob, version: str) -> bool:
         """Whether the check is current for another PDN job (spec §7.3): its model rebuilt for that job's board and
@@ -1604,8 +1631,13 @@ def _classify_error(e: Exception) -> tuple[int, str]:
 
 
 def serve(stdin: TextIO, stdout: TextIO) -> int:
+    """Serve JSON-RPC on stdin/stdout until stdin ends, then close the engine (Server.close: every full-wave check
+    cancelled, its openEMS killed). It closes however the input ends: an exception while reading (a line that is not
+    UTF-8, say) still closes it before it leaves serve()."""
     server = Server(stdout)
-    for line in stdin:
-        server.submit(line)
-    server.close()
+    try:
+        for line in stdin:
+            server.submit(line)
+    finally:
+        server.close()
     return 0
