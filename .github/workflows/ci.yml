@@ -46,7 +46,7 @@ jobs:
         with:
           python-version: "3.13"
       - run: python -m pip install -e "engine[dev]"
-      - name: 4-layer 100 x 100 mm DC solve under 10 s
+      - name: "Perf tests: DC solves, fills, 3D scene, 2D plane model, plane maps, BGA rail, full-wave finish"
         run: python -m pytest -m perf -v -s
 
   # Which events run the openems job: a push to main, the weekly schedule, a manual run, and a pull request that

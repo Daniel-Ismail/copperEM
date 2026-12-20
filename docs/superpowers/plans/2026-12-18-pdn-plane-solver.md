@@ -21,8 +21,8 @@ Section numbers below (§x.y) refer to it.
 
 ## Global Constraints
 
-- Commits authored and committed as `Daniel-Ismail <57634463+Daniel-Ismail@users.noreply.github.com>`; no
-  Co-Authored-By, no Claude-Session trailer, no "Generated with Claude Code" anywhere (commits, PR body, comments).
+- Commits authored and committed as `Daniel-Ismail <57634463+Daniel-Ismail@users.noreply.github.com>`; no co-author
+  or tool attribution trailers anywhere (commits, PR body, comments).
 - openEMS and CSXCAD are never imported or linked; no openEMS source copied into the repo (§6.1).
 - No new runtime dependency for the 2D solver: scipy only (§9). Ruled out: UMFPACK (GPL), Triangle, gmsh.
 - Legacy model (`pdn/cavity.py`, `pdn/run.py` `_z_total` path) numerically unchanged when `plane_model = "cavity"`.
@@ -980,4 +980,4 @@ PASS/FLAG with causes), sign-off source note ("Sign-off uses the worse of 2D and
 - [ ] **Step 2:** `python -m emsolver run examples/demo/demo.project.toml -o out/demo` and the KiCad 10 demo; attach
   the report HTML and the goldens before/after table.
 - [ ] **Step 3:** Push `pdn-planes`; open PR → main with body in `/mnt/project-files/em-solver/docs/pr/pdn-planes.md`
-  (no Claude attribution); Daniel merges.
+  (no attribution trailers); Daniel merges.
