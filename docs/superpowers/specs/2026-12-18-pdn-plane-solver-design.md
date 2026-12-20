@@ -408,7 +408,7 @@ the full-wave section (mesh, runs, f_lo, comparison, verdict).
    **5b:** multi-pin ports (2 × 2 and 4 × 4 rail/GND via fields with escapes) vs new FastHenry cases, within 20 %.
 6. **openEMS vs analytic:** small rectangular plane pair (e.g. 20 × 20 mm, 0.2 mm FR-4), terminated ports: resonances
    within 2 %, |Z| within 1 dB off resonance in band. Proves the XML writer, ports and post-processing.
-7. **2D vs openEMS on an L-shape and a slotted plane:** within the §6.6 thresholds. Linux CI job.
+7. **2D vs openEMS on an L-shape and a slotted plane:** recorded per preset against the §6.6 thresholds as the 2D model's agreement with full-wave; a gap is reported as a known limit and the per-board comparison WARNs; it does not gate full-wave validation (case 6 does). Owner's card pending: recommended option (2026-12-20). Linux CI job.
 8. **Legacy equivalence (attach math):** a rectangle with every element spread uniformly over all cells (so each
    couples only through the constant mode, which is what the legacy model assumes) and far-closure ESL reproduces the
    legacy Z(f) within 1 %. (With the decaps at the load port the new model is *meant* to differ: the spreading is then

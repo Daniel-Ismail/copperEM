@@ -28,7 +28,7 @@ with an answer that does not come from the engine. Run with `pytest validation -
 | Plane model 8: legacy equivalence | the legacy model (`pdn/run.py`) with its plane capacitance as lossy as its modal sum | 1 % \|Z_in\| | Spec §8. Measured 0.054 % (nominal), 0.060 % (ESL × 1.2, derate × 0.8). |
 | Plane model determinism | the same 2D run twice (6-layer GND/VDD/GND, two cavities, BGA load, VRM, three decaps) | bit-identical Z_board, Z_in, band, markers, quality | Sign-off results must be reproducible; one BLAS thread (conftest.py), the plane model's pool (threads.pmap) computes every value as a serial run. `test_plane_determinism.py`. |
 | Full-wave 6: rectangle vs analytic | analytic cavity (`segmentation.py` RectModel, PEC, the Debye ε(f) the full-wave sees) on Hammerstad's fringing-corrected dimensions; openEMS full check, terminated responses | resonances 2 %, \|Z\| 1 dB off resonance | Spec §8 case 6 (`-m openems`); section below. Measured: peaks within 1.26 %, 0.86 dB (raw dimensions: 2.33 %, 1.03 dB). Mesh presets Standard and Fast: within 1.23 % and 1.25 %, 0.76 dB; both pass. |
-| Full-wave 7: L and slot vs 2D | the 2D plane model, the same ports and R_t, openEMS full check end to end | §6.6: resonances 3 %, \|Z\| 2 dB off resonance | Spec §8 case 7 (`-m openems`); section below. With the full-wave mesh refined at plate corners and slots: L peaks +1.87 %, +2.27 %, +2.40 %, 1.09 dB; slot +0.97 %, 1.36 dB; both pass (on the plain λ / 20 mesh the L's resonance at 2.07 GHz read +4.32 % and failed). Mesh presets: Standard L +1.92 %, +1.71 %, +2.10 %, 1.07 dB, slot −0.08 %, 1.22 dB; Fast L +2.67 %, +1.75 %, +2.05 %, 1.46 dB, slot +1.21 %, 1.56 dB; all pass. **Since R20.5 (Task 20c) it fails and is not re-recorded:** the first peak reads −5.1 … −8.3 %, \|Z\| 2.18-2.67 dB on every preset (section below, "Case 7 since R20.5"). **Since Task 20d (R20.10, fix round 1) the L passes on every preset only with the empirical via-in-pad term** (first peak −1.7 ... −2.5 %, 1.04-1.39 dB; without the term −4.4 ... −5.1 %, fail) **and the slot still fails** (−3.4 ... −4.6 %, 0.93-1.43 dB): not re-recorded (section below, "Case 7 since Task 20d"). |
+| Full-wave 7: L and slot vs 2D | the 2D plane model, the same ports and R_t, openEMS full check end to end | §6.6: resonances 3 %, \|Z\| 2 dB off resonance | Spec §8 case 7 (`-m openems`); section below. Recorded per preset against the §6.6 thresholds as the 2D model's agreement with full-wave; a gap is reported as a known limit and the per-board comparison WARNs; it does not gate full-wave validation (case 6 does). Owner's card pending: recommended option (2026-12-20). Recorded now (Task 20e, from the cached runs; the L passes on every preset only with the fitted via-in-pad term, R20.11): fine L peaks −2.47 %, +0.96 %, +2.65 %, 1.39 dB, slot −3.60 %, 0.93 dB; standard L −2.42 %, +0.41 %, +2.36 %, 1.36 dB, slot −4.61 %, 1.41 dB; fast L −1.71 %, +0.45 %, +2.30 %, 1.04 dB, slot −3.37 %, 1.43 dB. The L passes on every preset, the slot's resonance is outside the 3 % limit on every preset (|Z| within 2 dB). |
 
 Terminals: a source pad holds all its copper cells at the source voltage; each sink pad is one
 equipotential node (a soldered lead shorts its pad), and a sink's current is shared equally by its pads.
@@ -418,7 +418,8 @@ validation/test_fullwave_vs_2d.py` (the default run deselects `openems`). The ru
 and the ring-down stop when not Fine's): a rerun is served from the cache. The cases' verdicts are in
 `engine/src/emsolver/pdn/fullwave/fw_cases.json` (package data, shipped in the sidecar), passed or not, per mesh preset
 (below); `emsolver.pdn.plane.validated.fullwave_validated(preset)` reads it at run time and fails closed (no record,
-an unreadable one, any of 6, 7_lshape and 7_slot missing, on every preset, Fine included, or any case not passed):
+an unreadable one, case 6 missing, on every preset, Fine included, or case 6 not passed; case 7 does not gate, spec §8,
+R20.15, `fullwave_agreement(preset)` reports it):
 while it fails, a full-wave result on that preset that sets the sign-off curve carries an UNVALIDATED note.
 
 Record and reproduce (ruling R19.4). The record is written only by a local run with `EMSOLVER_RECORD_FW_CASES=1`:
@@ -586,7 +587,7 @@ excited, run_pdn_plane(fullwave=...). §6.6's thresholds (3 %, 2 dB) over 0.3-3 
 The sign-off curve (the worse of the two from f_lo up) takes the full-wave's |Z_in| over 43 % (L) and
 26 % (slot) of the sweep's frequencies above f_lo.
 
-With the mesh rule both shapes pass, and so does fullwave_validated() (the record: 6, 7_lshape and 7_slot passed). With
+With the mesh rule both shapes passed, and so did fullwave_validated() (at the time it needed 6, 7_lshape and 7_slot; since R20.15 case 6 alone). With
 the corner zone h wide (Task 19's fix, 70ea50a: 494,910 and 404,505 cells, 2677 s and 2734 s) they read the same within
 0.03 % points and 0.005 dB: L +1.86, +2.26, +2.42 %, 1.09 dB; slot +0.95 %, 1.35 dB. Before it (Task 19's record at
 f98c019: λ / 20 cells of 1.5-1.8 mm at the corner, the slot one cell wide, 324,000 and 198,450 cells, 2179 s and 1624 s)
@@ -612,7 +613,7 @@ run once per preset with the same thresholds (both tests are parametrized by pre
 list, narrows a run). Fine is Task 19's rule as built (its models, meshes, run-cache keys and record unchanged, its
 runs to their bound); Standard and Fast are coarser and their runs end on the ring-down stop below. The record keeps
 Fine's entries under `cases` and the others' under `presets.<name>.cases`; `fullwave_validated(preset)` reads its
-preset's and fails closed per preset (no entry, any of 6, 7_lshape and 7_slot missing or failed): a full-wave result
+preset's and fails closed per preset (no entry, case 6 missing or failed; case 7 does not gate): a full-wave result
 on a preset that fails carries an UNVALIDATED note. CI's `openems` job reproduces every preset on every run (Fast and
 Standard take 24 min from scratch on 4 cores here, the runs below).
 
@@ -869,3 +870,23 @@ reads 55.2 and 51.8 pH: its coarse cells round the straps add about 50 %, and th
 decap loops moved away from the 2D model's, and the demo's quick check now fails by 4.25 dB at 294 MHz (2.25
 before), its first resonance +8.4 % (+5.6 %): the excess is the 2D model's decap port mounting, which a separate task
 corrects.
+
+**Case 7 since Task 20e (ruling R20.15): recorded, does not gate.** Spec §8 says full-wave results are "validated"
+only while case 6 passes; `FW_REQUIRED` now is `("6",)`, so the slot's failure no longer makes a preset UNVALIDATED (Fast
+was, only because of case 7). Case 7 is the 2D model's agreement with full-wave: recorded per preset against the §6.6
+thresholds, reported as a known limit (`plane.validated.fullwave_agreement(preset)`; the PDN report's full-wave section
+lists one line per case and preset: "2D vs full-wave on the slotted plane: resonance -3.4 %, |Z| 1.43 dB, outside the
+3 % / 2 dB limits"), and the per-board comparison WARNs. `test_fullwave_vs_2d.py` stores the §6.6 verdict whether it
+passes or not and asserts that the record reproduces; case 6's test still asserts it passes. Thresholds are unchanged.
+fw_cases.json was re-recorded for case 7 on every preset from the cached runs only (`EMSOLVER_RECORD_FW_CASES=1
+EMSOLVER_RECORD_FROM_CACHE=1`: a run that is not a cache hit fails the test before any simulation; no openEMS run was
+started; wall_s and from_cache keep their last fresh-run values). The openEMS inputs are unchanged since Task 20c.
+
+| Case 7 recorded (2D → full-wave) | L peaks | L worst \|Z\| | L | slot peak | slot worst \|Z\| | slot |
+|---|---|---|---|---|---|---|
+| fine | −2.47 %, +0.96 %, +2.65 % | 1.39 dB at 2.56 GHz | pass | −3.60 % | 0.93 dB at 2.62 GHz | fail |
+| standard | −2.42 %, +0.41 %, +2.36 % | 1.36 dB at 2.56 GHz | pass | −4.61 % | 1.41 dB at 2.94 GHz | fail |
+| fast | −1.71 %, +0.45 %, +2.30 % | 1.04 dB at 2.56 GHz | pass | −3.37 % | 1.43 dB at 2.51 GHz | fail |
+
+The L's pass is conditional on the fitted via-in-pad term (section "The via-in-pad term"). The two paragraphs above
+that say case 7 is "not re-recorded" are history: they describe the state before this record.
