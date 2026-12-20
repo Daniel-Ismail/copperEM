@@ -1,16 +1,25 @@
-// The full-wave (openEMS) curve of the Z(f) plot, all in this one file: its style and legend label, which result it is
-// (`useFullwaveCurve`, from the store's full-wave slice) and how it is drawn (`drawFullwave`). ZPlot uses these three and
-// nothing else of the check, so removing the check removes this file and those calls.
+// The full-wave (openEMS) curves of the Z(f) plot, all in this one file: their styles and legend labels, which results
+// they are (`useFullwaveCurve`, `useTwoDCurve`, from the store's full-wave slice) and how they are drawn (`drawFullwave`,
+// `drawSignoffFw`). ZPlot uses these and nothing else of the check, so removing the check removes this file and those calls.
 import { createElement, type ReactNode } from 'react'
 import { useShallow } from 'zustand/react/shallow'
+import { isRefused } from '../engine/types'
 import { eng } from '../format'
 import { useApp } from '../store/context'
+import { appliedCheck, selectedPreset } from '../store/fullwave'
 
 export const FULLWAVE = {
   colour: '#A48BE0', width: 1.8, label: 'Full-wave (openEMS)',
   /** the shade over [f_lo, top], where the full-wave result is trusted */
   band: 'rgba(164,139,224,.08)', bandEdge: 'rgba(164,139,224,.35)',
 } as const
+
+/**
+ * The sign-off curve of a full check applied to the result (spec §7.3): the worse of the 2D and the full-wave |Z| from
+ * f_lo up, the 2D below. A wide translucent ribbon drawn under the 2D and full-wave curves: it follows whichever of the
+ * two signs off at each frequency, so it reads apart from both.
+ */
+export const SIGNOFF_FW = { colour: 'rgba(238,241,244,.22)', width: 7, label: 'Sign-off: worse of 2D and full-wave' } as const
 
 /** The full-wave curve the plot shows: |Z| on its own frequencies, trusted over [fLo, top] only. */
 export interface FullwaveCurve {
@@ -34,6 +43,35 @@ export function useFullwaveCurve(): FullwaveCurve | null {
     if (!r || r.mode !== 'full' || !s.pdn.result || !s.pdn.jobId || fw.forPdnJob !== s.pdn.jobId || r.f.length < 2 || r.z_fw.length !== r.f.length) return null
     return { f: r.f, z: r.z_fw, fLo: r.f_lo_hz, top: r.f[r.f.length - 1], stale: fw.stale }
   })) as FullwaveCurve | null
+}
+
+/**
+ * The 2D model's |Z| (the PDN result's own, on its own frequencies) while a full check signs off with it (applied, current,
+ * compared: the result shown is the worse of the two), else `null`. The plot then draws it as the main curve and the
+ * result shown as the sign-off curve (`drawSignoffFw`).
+ */
+export function useTwoDCurve(): { f: number[]; z: number[] } | null {
+  return useApp(useShallow((s) => {
+    const a = appliedCheck(s), r = s.pdn.result
+    return a?.fullwave?.used && r && r.f.length === r.z.length ? { f: r.f, z: r.z } : null
+  })) as { f: number[]; z: number[] } | null
+}
+
+/** The sign-off curve's legend entry. */
+export function signoffFwLegend(): { key: 'signoff-fw'; label: string; swatch: ReactNode } {
+  return {
+    key: 'signoff-fw', label: SIGNOFF_FW.label,
+    swatch: createElement('span', { style: { flex: '0 0 12px', height: 6, borderRadius: 3, background: SIGNOFF_FW.colour } }),
+  }
+}
+
+/** Strokes the sign-off curve `z` on `f` (called inside the frame's clip, before the curves drawn over it). */
+export function drawSignoffFw(ctx: CanvasRenderingContext2D, f: number[], z: number[], X: (f: number) => number, Y: (z: number) => number) {
+  ctx.strokeStyle = SIGNOFF_FW.colour; ctx.lineWidth = SIGNOFF_FW.width; ctx.lineJoin = 'round'; ctx.lineCap = 'round'
+  ctx.beginPath()
+  f.forEach((x, i) => (i ? ctx.lineTo(X(x), Y(z[i])) : ctx.moveTo(X(x), Y(z[i]))))
+  ctx.stroke()
+  ctx.lineCap = 'butt'
 }
 
 /** The values the plot's y range must hold for the curve (none while it is hidden). */
@@ -60,8 +98,8 @@ export function fullwaveLegend(c: FullwaveCurve): { key: 'fullwave'; label: stri
 
 /**
  * What Run quality says of the full-wave check, of this PDN job only (an estimate or result of another job shows nothing):
- * the mesh's cells and f_lo (the result's, else the estimate's default preset's), and whether the result is stale. Quick and
- * full checks both.
+ * the mesh's cells and f_lo (the result's, else those of the preset a run would use: the selected one's estimate row), and
+ * whether the result is stale. Quick and full checks both.
  */
 export interface FullwaveQuality { cells?: string; fLo?: string; stale: boolean }
 export function useFullwaveQuality(): FullwaveQuality | null {
@@ -69,8 +107,11 @@ export function useFullwaveQuality(): FullwaveQuality | null {
     const { result, forPdnJob, stale } = s.fullwave
     if (!s.pdn.jobId || (result && forPdnJob !== s.pdn.jobId)) return null
     const estimate = s.fullwave.estimate?.job_id === s.pdn.jobId ? s.fullwave.estimate : undefined
-    const cells = result ? result.cells : estimate?.cells ?? undefined
-    const fLo = result ? result.f_lo_hz : estimate?.f_lo_hz ?? undefined
+    const preset = estimate && selectedPreset(s.fullwave)
+    const row = preset ? estimate.presets.find((r) => r.preset === preset) : undefined
+    const sel = row && !isRefused(row) ? row : undefined // a refused row has no mesh
+    const cells = result ? result.cells : sel?.cells
+    const fLo = result ? result.f_lo_hz : sel?.f_lo_hz ?? undefined
     if (cells === undefined && fLo === undefined) return null
     return {
       ...(cells !== undefined ? { cells: `${eng(cells, '')} cells` } : {}),

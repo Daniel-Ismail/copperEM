@@ -14,6 +14,7 @@ import { compactTags, pdnTags, pdnUnconfirmed } from '../nets/status'
 import { useApp, useAppStore } from '../store/context'
 import { withDecapOverride } from '../nets/decap'
 import type { PlaneMap } from '../store/store'
+import { signoffPdn } from '../store/fullwave'
 import { DecapEffectiveness } from './pdn/DecapEffectiveness'
 import { FullwavePanel } from './pdn/FullwavePanel'
 import { RunQuality } from './pdn/RunQuality'
@@ -23,7 +24,7 @@ const DASH = <span style={{ color: '#6A717B' }}>—</span>
 
 /** The provenance pills of every solved |Z| on this tab (R32): STALE when the result is stale, UNVALIDATED on an unvalidated warning. */
 function useProvenance(): string[] {
-  return useApp(useShallow((s) => pdnTags(s.pdn)))
+  return useApp(useShallow((s) => pdnTags(signoffPdn(s))))
 }
 const Pending = () => <PendingTag marginLeft={8} />
 const Tags = ({ tags }: { tags: string[] }) => <>{tags.map((t) => <Tag key={t} text={t} />)}</>
@@ -471,7 +472,7 @@ function SetupState() {
 
 /** The PDN right column (mockup): cursor, plane map at the cursor, share of current, target derivation, run quality. Needs a result. */
 export function PdnSide({ embedded }: { embedded?: boolean }) {
-  const { result, cursorF } = useApp(useShallow((s) => ({ result: s.pdn.result, cursorF: s.cursorF })))
+  const { result, cursorF } = useApp(useShallow((s) => ({ result: signoffPdn(s).result, cursorF: s.cursorF })))
   const tags = useProvenance()
   if (!result) return null
   const idx = cursorF === undefined ? undefined : nearestIndex(result.f, cursorF)
@@ -516,7 +517,8 @@ function PlaneModelNote() {
  * own right column. The app puts <PdnSide> into the shell's right column instead (side={false}).
  */
 export function PdnView({ side = true }: { side?: boolean }) {
-  const result = useApp((s) => s.pdn.result)
+  // the result that signs off: a full-wave check applied to it while current (its curve, markers and findings), else the 2D
+  const result = useApp((s) => signoffPdn(s).result)
   const tags = useProvenance()
   if (!result) return <SetupState />
   return (

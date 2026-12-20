@@ -7,6 +7,7 @@ import { buildRules, sourceCounts } from '../nets/rules'
 import { compactTags, dcTags, netStatus, pdnTags, pdnUnconfirmed, worstStatus, type Status, type StatusResult } from '../nets/status'
 import type { Bus } from '../nets/buses'
 import { useApp, useAppStore } from '../store/context'
+import { signoffPdn } from '../store/fullwave'
 import type { DcState, PdnState } from '../store/store'
 import { CLASS_COLOURS, CLASS_LABELS } from '../theme/classes'
 import { useWindowedRows } from '../ui/useWindowedRows'
@@ -170,7 +171,7 @@ function useColumns(spec: string, worst: Worst | null, statusPx = STATUS_PX) {
 export function ClassificationView() {
   const store = useAppStore()
   const { classes, classifying, buses, rails, activeRail, dc, pdn } = useApp(useShallow((s) => ({
-    classes: s.classes, classifying: s.classifying, buses: s.buses, rails: s.project?.rails, activeRail: s.activeRail, dc: s.dc, pdn: s.pdn,
+    classes: s.classes, classifying: s.classifying, buses: s.buses, rails: s.project?.rails, activeRail: s.activeRail, dc: s.dc, pdn: signoffPdn(s),
   })))
   const [filter, setFilter] = useState('')
   const [error, setError] = useState<string | null>(null)

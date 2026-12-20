@@ -38,6 +38,15 @@ export class FakeClient {
     this.on('pdn.start', (p: any, n: number) => { const job_id = `p${n}`; rails.set(job_id, p); return { job_id } })
     this.on('pdn.result', (p: any, n: number) => (typeof h === 'function' ? (h as Handler)(rails.get(p.job_id), n) : h))
   }
+  /**
+   * `pdn.result` with `fw_job_id` answered as the engine does: the scripted result of the job (`onPdn`) with the fake's
+   * check applied (`FakeFullwave.pdnResult`); call it after `onPdn`.
+   */
+  withFullwave(fw: { pdnResult(answer: (p: any, ...rest: any[]) => unknown): (p: any, ...rest: any[]) => unknown }) {
+    const h = this.handlers.get('pdn.result')
+    if (!h) throw new Error('FakeClient.withFullwave: script pdn.result first (onPdn)')
+    this.handlers.set('pdn.result', fw.pdnResult(h) as Handler)
+  }
   /** A PDN run that fails on its `pdn.start` call, as a rail that does not match the board does (1001). */
   failPdn(code: number, message: string) { this.fail('pdn.start', code, message) }
   fail(method: string, code: number, message: string) {

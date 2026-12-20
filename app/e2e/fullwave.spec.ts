@@ -5,12 +5,15 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { FAKE_FW_FLAG, FakeFullwave } from '../src/engine/fakeTransport'
+import { fmtEng } from '../src/plots/axes'
 import { DEMO, noPageScroll, openDemo, runAll, wrapped } from './helpers'
 import { shot } from './shots'
 
 // The PDN tab's full-wave check (Task 23b) in the real app on the real engine, with the engine's `pdn.fullwave.*` answered
-// by the fake (src/engine/fakeTransport.ts FakeFullwave, docs/rpc.md's shapes): every other call reaches the real engine
-// unchanged. A check's result is held until the test releases it, so its progress can be read while it runs.
+// by the fake (src/engine/fakeTransport.ts FakeFullwave, docs/rpc.md's shapes), and `pdn.result` with a `fw_job_id` as the
+// engine answers it: the real engine's result of the PDN job with the fake's check applied (FakeFullwave.apply). Every
+// other call reaches the real engine unchanged. A check's result is held until the test releases it, so its progress can
+// be read while it runs.
 
 const WS = /:8765/
 
@@ -25,8 +28,26 @@ async function fakeFullwave(page: Page) {
     const server = ws.connectToServer()
     send = (o) => ws.send(JSON.stringify(o))
     const answers = fake.answers()
+    const applying = new Map<unknown, { job_id: string; fw_job_id: string }>() // pdn.result calls with a fw_job_id, by id
+    server.onMessage((m) => {
+      const r = JSON.parse(String(m))
+      const p = r.id !== undefined && r.id !== null ? applying.get(r.id) : undefined
+      if (!p) { ws.send(m); return }
+      applying.delete(r.id)
+      if (r.error) { ws.send(m); return }
+      try { send({ jsonrpc: '2.0', id: r.id, result: fake.apply(r.result, p) }) } catch (e: any) {
+        send({ jsonrpc: '2.0', id: r.id, error: { code: e.code ?? -32603, message: String(e.message ?? e) } })
+      }
+    })
     ws.onMessage((m) => {
       const q = JSON.parse(String(m))
+      if (q.method === 'pdn.result' && q.params?.fw_job_id !== undefined) {
+        // the engine's result of the PDN job, then the fake's check applied to it as the engine applies one
+        sent.push({ method: q.method, params: q.params })
+        applying.set(q.id, q.params)
+        server.send(JSON.stringify({ ...q, params: { job_id: q.params.job_id } }))
+        return
+      }
       if (typeof q.method !== 'string' || !q.method.startsWith('pdn.fullwave.')) { server.send(m); return }
       sent.push({ method: q.method, params: q.params })
       const reply = () => {
@@ -181,6 +202,10 @@ test.describe('Task 23b: the full-wave check at 1600 x 1000 (device scale 2)', (
     await expect(cmp.locator('tbody tr').first()).toHaveText(/31\.2\s*31\.8\s*\+1\.92/)
     await expect(page.getByTestId('fullwave-signoff')).toHaveText('2D signs off; a disagreement is a warning')
     await expect(progress).toHaveCount(0)
+    // applied to the sign-off as the engine does (pdn.result with its fw_job_id): a quick check keeps the 2D curve
+    expect(fw.sent.filter((s) => s.method === 'pdn.result').at(-1)!.params).toEqual({ job_id: job, fw_job_id: 'fw1' })
+    await page.waitForFunction(() => !!(window as any).__emsolver.store.getState().fullwave.applied)
+    expect(await page.evaluate(() => { const s = (window as any).__emsolver.store.getState(); return s.fullwave.applied.z.every((v: number, i: number) => v === s.pdn.result.z[i]) })).toBe(true)
 
     // docked layout: no page scroll, nothing wraps or is cut, every cell one line
     await noPageScroll(page)
@@ -213,6 +238,30 @@ test.describe('Task 23b: the full-wave check at 1600 x 1000 (device scale 2)', (
     await expect(page.getByTestId('fullwave-head')).toContainText('Full check · Standard mesh')
     await expect(page.getByTestId('fullwave-signoff')).toHaveText('Sign-off uses the worse of 2D and full-wave above 11.8 MHz')
     await expect(page.getByText('Full-wave (openEMS)')).toBeVisible() // the plot's legend: the curve is drawn
+    // the full check signs off (spec §7.3): the result of the PDN job with the check applied is the worse of 2D and
+    // full-wave from f_lo up; the plot draws it apart from both curves, and its markers and findings are the sign-off's
+    expect(fw.sent.filter((s) => s.method === 'pdn.result').at(-1)!.params).toEqual({ job_id: job, fw_job_id: 'fw2' })
+    await expect(page.locator('[data-legend]').getByText('Sign-off: worse of 2D and full-wave')).toBeVisible()
+    await expect(page.locator('[data-legend]').getByText('U1 · plane model (2D)')).toBeVisible()
+    const signoff = await page.evaluate(() => {
+      const s = (window as any).__emsolver.store.getState(), a = s.fullwave.applied, d = s.pdn.result
+      const fmax = (r: any) => r.findings.find((x: any) => x.rule === 'PDN-FMAX')
+      return { m2: [d.markers.M2, a.markers.M2], fmax: [fmax(d), fmax(a)], used: a.fullwave.used, stale: a.fullwave.stale }
+    })
+    expect(signoff.used).toBe(true); expect(signoff.stale).toBe(false)
+    expect(signoff.m2[1][1]).toBeGreaterThan(signoff.m2[0][1]) // M2 at f_max: the full-wave's, 10 % over the 2D's
+    expect(signoff.fmax[1].value).not.toBe(signoff.fmax[0].value)
+    const fmaxRow = page.locator(`[data-finding="${signoff.fmax[1].id}"]`)
+    await expect(fmaxRow).toContainText(signoff.fmax[1].value)
+    await expect(fmaxRow).not.toContainText(signoff.fmax[0].value)
+    await page.getByRole('tab', { name: 'Markers', exact: true }).click()
+    await expect(page.getByRole('table', { name: 'Markers' }).locator('tr', { hasText: 'M2' })).toContainText(fmtEng(signoff.m2[1][1], 'Ω'))
+    await page.getByRole('tab', { name: 'Full-wave check' }).click()
+    // the findings list shows the PDN findings the check changed (the list scrolls in its own panel, never the page)
+    await fmaxRow.evaluate((e) => {
+      const box = e.closest('table')!.parentElement!, head = e.closest('table')!.querySelector('thead')!.getBoundingClientRect().height
+      box.scrollTop += e.getBoundingClientRect().top - box.getBoundingClientRect().top - head
+    })
     // the head's facts fit at this size (their ellipsis is for smaller windows)
     expect(await page.getByTestId('fullwave-facts').evaluate((e) => e.scrollWidth <= e.clientWidth)).toBe(true)
     await noPageScroll(page)
@@ -230,6 +279,10 @@ test.describe('Task 23b: the full-wave check at 1600 x 1000 (device scale 2)', (
     await expect(verdict).toHaveText('FLAG')
     await expect(page.getByTestId('fullwave-head')).toContainText('Quick check · Fine mesh')
     await expect(page.getByRole('list', { name: 'Likely causes' }).getByRole('listitem')).toHaveCount(2)
+    // a quick check does not sign off: the 2D curve does, its disagreement a warning finding; the sign-off curve goes
+    await expect(page.getByTestId('fullwave-signoff')).toHaveText('2D signs off; a disagreement is a warning')
+    await expect(page.locator('[data-finding]', { hasText: 'Full-wave and 2D disagree: a resonance at 241 MHz only the 2D model has' })).toHaveCount(1)
+    await expect(page.locator('[data-legend]').getByText('Sign-off: worse of 2D and full-wave')).toHaveCount(0)
     expect(await wrapped(page)).toEqual([])
     expect(await cut(page)).toEqual([])
     await shot(page, 'task-23-fullwave-flag')
@@ -245,12 +298,26 @@ test.describe('Task 23b: the full-wave check at 1600 x 1000 (device scale 2)', (
     await fwButton(page, 'Run').click()
     await expect(page.getByTestId('fullwave-progress')).toContainText('Run 1 of 1')
     await fwButton(page, 'Cancel').click()
-    await expect(page.getByTestId('fullwave-verdict')).toHaveText('Cancelled')
+    // the engine answers the cancel at once but holds its one-check slot until the check has ended: Cancelling…, no Run
+    await expect(page.getByTestId('fullwave-progress')).toContainText('Cancelling…')
     expect(fw.sent.filter((s) => s.method === 'pdn.fullwave.cancel').map((s) => s.params)).toEqual([{ fw_job_id: 'fw1' }])
-    fw.release() // the engine's answer to the waiting result: 1008 cancelled
+    await expect(fwButton(page, 'Run')).toBeDisabled()
+    await expect(fwButton(page, 'Run')).toHaveAttribute('title', 'cancelling: the engine is ending the check')
+    await expect(fwButton(page, 'Cancel')).toBeDisabled()
+    await expect(page.getByTestId('fullwave-verdict')).toHaveCount(0)
+    await noPageScroll(page)
+    expect(await wrapped(page)).toEqual([])
+    expect(await cut(page)).toEqual([])
+    fw.hold = false
+    fw.release() // the engine's answer to the waiting result: 1008 cancelled, the check has ended
+    await expect(page.getByTestId('fullwave-verdict')).toHaveText('Cancelled')
     await expect(page.getByRole('region', { name: 'Full-wave result' })).toContainText('Runs finished before the cancel stay cached: the next check of the same model runs only the others')
+    await expect(page.getByTestId('fullwave-signoff')).toHaveText('2D signs off: a cancelled check is never applied')
     await expect(page.getByTestId('fullwave-progress')).toHaveCount(0)
     await expect(fwButton(page, 'Run')).toBeEnabled()
+    // the engine takes the next check: the fake held its slot until the cancelled one ended, as the engine does
+    await fwButton(page, 'Run').click()
+    await expect(page.getByTestId('fullwave-verdict')).toHaveText('PASS')
     await noPageScroll(page)
     expect(await wrapped(page)).toEqual([])
     expect(await cut(page)).toEqual([])
@@ -328,7 +395,9 @@ test.describe('Task 23b: the full-wave check on the real engine (a fake openEMS)
     // the engine's numbers, as the table shows them
     const fine = e.presets.find((r: any) => r.preset === 'fine')
     await expect(presets.locator('tr[data-preset="fine"] td').nth(2)).toHaveText(fine.cells >= 1e6 ? `${(fine.cells / 1e6).toPrecision(3)} M` : /k$/)
-    if (e.default) await expect(presets.getByRole('radio', { name: { fast: 'Fast', standard: 'Standard', fine: 'Fine' }[e.default as string]! })).toBeChecked()
+    const NAMES: Record<string, string> = { fast: 'Fast', standard: 'Standard', fine: 'Fine' }
+    expect(e.default).not.toBeNull() // every preset fits 45 min at the fake's pace: the finest validated one is preselected
+    await expect(presets.getByRole('radio', { name: NAMES[e.default] })).toBeChecked()
     await expect(page.getByTestId('fullwave-message')).toHaveText(e.why)
 
     await fwButton(page, 'Run').click()
@@ -336,7 +405,7 @@ test.describe('Task 23b: the full-wave check on the real engine (a fake openEMS)
     await expect(verdict).toHaveText(/^(PASS|FLAG|NOT COMPARED)$/, { timeout: 120_000 })
     const r = await page.evaluate(() => (window as any).__emsolver.store.getState().fullwave.result)
     expect(r.mode).toBe('quick')
-    expect(r.preset).toBe(e.default ?? 'fast')
+    expect(r.preset).toBe(e.default)
     await expect(verdict).toHaveText(!r.comparison?.compared ? 'NOT COMPARED' : r.comparison.passed ? 'PASS' : 'FLAG')
     await expect(page.getByTestId('fullwave-signoff')).toHaveText('2D signs off; a disagreement is a warning')
     if (r.comparison?.compared && !r.comparison.passed && r.comparison.causes.length)
@@ -345,6 +414,35 @@ test.describe('Task 23b: the full-wave check on the real engine (a fake openEMS)
     expect(await wrapped(page)).toEqual([])
     expect(await cut(page)).toEqual([])
     await shot(page, 'task-23-fullwave-real-engine')
+
+    // a full check on the engine: every port excited, the full-wave Z_in; the engine applies it to the PDN job's result
+    // (pdn.result with its fw_job_id) and the findings, markers and verdict are the sign-off curve's
+    const before = await page.evaluate(() => (window as any).__emsolver.store.getState().pdn.result.findings.map((f: any) => `${f.id} ${f.rule} ${f.value}`))
+    await page.getByRole('radiogroup', { name: 'Check mode' }).getByRole('radio', { name: 'Full' }).click()
+    await page.waitForFunction(() => (window as any).__emsolver.store.getState().fullwave.estimate?.mode === 'full', null, { timeout: 60_000 })
+    const ef = await page.evaluate(() => (window as any).__emsolver.store.getState().fullwave.estimate)
+    expect(ef.default).not.toBeNull()
+    await expect(presets.getByRole('radio', { name: NAMES[ef.default] })).toBeChecked()
+    await fwButton(page, 'Run').click()
+    await expect(page.getByTestId('fullwave-head')).toContainText('Full check', { timeout: 120_000 })
+    await page.waitForFunction(() => { const f = (window as any).__emsolver.store.getState().fullwave; return !!f.applied || !!f.notApplied }, null, { timeout: 60_000 })
+    const full = await page.evaluate(() => {
+      const s = (window as any).__emsolver.store.getState()
+      return { r: s.fullwave.result, a: s.fullwave.applied, notApplied: s.fullwave.notApplied, m2: s.pdn.result.markers.M2 }
+    })
+    expect(full.notApplied).toBeUndefined()
+    expect(full.a.fullwave).toMatchObject({ fw_job_id: full.r.fw_job_id, mode: 'full', stale: false, used: full.r.used })
+    const after = full.a.findings.map((f: any) => `${f.id} ${f.rule} ${f.value}`)
+    expect(after).not.toEqual(before) // the findings change with the check
+    if (full.r.used) {
+      await expect(page.getByTestId('fullwave-signoff')).toHaveText(`Sign-off uses the worse of 2D and full-wave above ${fmtEng(full.r.f_lo_hz, 'Hz')}`)
+      await expect(page.locator('[data-legend]').getByText('Sign-off: worse of 2D and full-wave')).toBeVisible()
+      expect(full.a.markers.M2[1]).toBeGreaterThanOrEqual(full.m2[1])
+    }
+    for (const f of full.a.findings) await expect(page.locator(`[data-finding="${f.id}"]`)).toContainText(f.title)
+    await noPageScroll(page)
+    expect(await wrapped(page)).toEqual([])
+    expect(await cut(page)).toEqual([])
     expect(errors).toEqual([])
   })
 })

@@ -1,6 +1,6 @@
 import { FakeClient } from './fakeClient'
 import { boardViaIndex, createAppStore, diskReloadShown, liveCaption, staleResultShown, zoneAreas } from './store'
-import { selectedPreset } from './fullwave'
+import { selectedPreset, signoffPdn } from './fullwave'
 import { dcTags, pdnTags } from '../nets/status'
 import { vi } from 'vitest'
 import type { Platform } from '../platform/platform'
@@ -2220,6 +2220,33 @@ describe('Solve live board', () => {
     expect(s.getState().link.state).toBe('linked')
   })
 
+  test('a live re-open cancels a full-wave check in flight and leaves nothing running', async () => {
+    const fw = new FakeFullwave(n => client.emitNotify(n.method as any, n.params as any))
+    for (const [m, h] of Object.entries(fw.answers())) client.on(m, h)
+    client.withFullwave(fw)
+    await linked()
+    await s.getState().runPdn()
+    await s.getState().estimateFullwave()
+    const answer = fw.answers()['pdn.fullwave.result'] as (p: any) => unknown
+    let release!: () => void
+    client.on('pdn.fullwave.result', (p: any) => new Promise((res, rej) => { release = () => { try { res(answer(p)) } catch (e: any) { rej(new EngineError(e.code, e.message)) } } }))
+    const run = s.getState().runFullwave()
+    await vi.waitFor(() => expect(s.getState().fullwave.running?.fwJobId).toBe('fw1'))
+    // the live re-open's Run all is held at its DC run: the state between the re-open and the PDN run
+    let releaseDc!: () => void
+    client.on('dc.result', () => new Promise(res => { releaseDc = () => res(dcWire) }))
+    const live = s.getState().solveLive()
+    await vi.waitFor(() => expect(client.last('board.open').params).toEqual({ path: SNAP, live: true }))
+    await vi.waitFor(() => expect(releaseDc).toBeDefined())
+    expect(client.calls.filter(c => c.method === 'pdn.fullwave.cancel').map(c => c.params)).toEqual([{ fw_job_id: 'fw1' }])
+    expect(s.getState().fullwave.running).toBeUndefined(); expect(s.getState().fullwave.starting).toBeFalsy()
+    release(); await run
+    expect(s.getState().fullwave.running).toBeUndefined(); expect(s.getState().fullwave.result).toBeUndefined()
+    expect(s.getState().fullwave.ending).toBeFalsy()
+    releaseDc(); await live
+    expect(client.count('pdn.fullwave.cancel')).toBe(1)
+  })
+
   test('rails survive the live open of the same KiCad board', async () => {
     await linked()
     s.getState().updateRail(0, { voltage: 0.9 })
@@ -2698,6 +2725,7 @@ describe('full-wave check', () => {
     fw = new FakeFullwave(n => client.emitNotify(n.method as any, n.params as any))
     for (const [m, h] of Object.entries(fw.answers())) client.on(m, h)
     client.onPdn(pdnWire)
+    client.withFullwave(fw)
     await s.getState().openProject('/p/demo.project.toml')
     await s.getState().runPdn()
   }
@@ -2715,7 +2743,9 @@ describe('full-wave check', () => {
     expect(s.getState().fullwave.openems).toEqual({ found: true, path: '/opt/openems/bin/openEMS', version: 'v0.37.0' })
     await s.getState().locateOpenEms('/nowhere')
     expect(client.last('pdn.fullwave.locate').params).toEqual({ path: '/nowhere', remember: true })
-    expect(s.getState().fullwave.openems!.found).toBe(false)
+    // not openEMS: the engine keeps the executable it found, and so does the store, saying why the path was not taken
+    expect(s.getState().fullwave.openems).toEqual({ found: true, path: '/opt/openems/bin/openEMS', version: 'v0.37.0' })
+    expect(s.getState().fullwave.locateError).toBe('/nowhere is not an openEMS executable')
     // nothing set by the person: the engine's own default limit, which the estimate says
     await s.getState().estimateFullwave()
     expect(client.last('pdn.fullwave.estimate').params).toEqual({ job_id: 'p1', mode: 'quick' })
@@ -2884,9 +2914,11 @@ describe('full-wave check', () => {
     expect(s.getState().fullwave.running).toMatchObject({ run: 8, runs: 8, preset: 'fast' })
     await s.getState().cancelFullwave()
     expect(client.last('pdn.fullwave.cancel').params).toEqual({ fw_job_id: 'fw1' })
+    // answered at once, but the engine ends the check (and frees its one-check slot) only later: cancelling until then
+    expect(s.getState().fullwave.running).toMatchObject({ fwJobId: 'fw1', cancelling: true })
+    expect(s.getState().fullwave.cancelled).toBeUndefined()
+    release(); await run // the result is the engine's 1008: the check has ended
     expect(s.getState().fullwave.running).toBeUndefined()
-    expect(s.getState().fullwave.cancelled).toEqual({ message: 'cancelled', finished: 7, runs: 8 })
-    release(); await run // the result is the engine's 1008
     expect(s.getState().fullwave.error).toBeUndefined(); expect(s.getState().fullwave.result).toBeUndefined()
     expect(s.getState().fullwave.cancelled).toEqual({ message: 'cancelled', finished: 7, runs: 8 })
     // the next run clears it
@@ -2974,7 +3006,7 @@ describe('full-wave check', () => {
       return () => release()
     }
     const order = () => client.calls.map(c => c.method).filter(m => m === 'pdn.fullwave.cancel' || m === 'pdn.fullwave.run')
-    test('a PDN re-run then an immediate new run: the orphan is cancelled first and the new run is accepted', async () => {
+    test('a PDN re-run then an immediate new run: the orphan is cancelled first and the new run waits until it has ended', async () => {
       await setup()
       await s.getState().estimateFullwave()
       const release = holdFirst()
@@ -2982,13 +3014,18 @@ describe('full-wave check', () => {
       await vi.waitFor(() => expect(s.getState().fullwave.running?.fwJobId).toBe('fw1'))
       await s.getState().runPdn()
       expect(client.last('pdn.fullwave.cancel').params).toEqual({ fw_job_id: 'fw1' }) // sent at the switch, before the old run says anything
-      await s.getState().estimateFullwave()
-      await s.getState().runFullwave()
+      expect(s.getState().fullwave.ending).toBe(true) // the engine still holds its one-check slot for it
+      // the engine estimates and runs only once no check runs: both wait until the dropped check has ended
+      const next = s.getState().estimateFullwave().then(() => s.getState().runFullwave())
+      await new Promise(r => setTimeout(r, 10))
+      expect(client.count('pdn.fullwave.estimate')).toBe(1)
+      expect(order()).toEqual(['pdn.fullwave.run', 'pdn.fullwave.cancel']) // not sent while the dropped check runs on
+      release(); await first // the dropped check has ended (1008)
+      await next
       expect(order()).toEqual(['pdn.fullwave.run', 'pdn.fullwave.cancel', 'pdn.fullwave.run'])
+      expect(s.getState().fullwave.ending).toBeFalsy()
       expect(s.getState().fullwave.error).toBeUndefined(); expect(s.getState().fullwave.result).toBeDefined(); expect(s.getState().fullwave.forPdnJob).toBe('p2')
-      release(); await first
       expect(client.count('pdn.fullwave.cancel')).toBe(1)
-      expect(s.getState().fullwave.forPdnJob).toBe('p2'); expect(s.getState().fullwave.error).toBeUndefined()
     })
     test('a rail switch then an immediate new run: the same', async () => {
       client.on('project.open', { path: '/p/demo.project.toml', board_path: '/p/demo.kicad_pcb', board, rails: [rail, { ...rail, net: 'V2' }], overrides: {} })
@@ -3000,12 +3037,13 @@ describe('full-wave check', () => {
       s.getState().setActiveRail(1)
       expect(client.last('pdn.fullwave.cancel').params).toEqual({ fw_job_id: 'fw1' })
       await s.getState().runPdn()
-      await s.getState().estimateFullwave()
-      await s.getState().runFullwave()
+      const next = s.getState().estimateFullwave().then(() => s.getState().runFullwave())
+      await new Promise(r => setTimeout(r, 10))
+      expect(order()).toEqual(['pdn.fullwave.run', 'pdn.fullwave.cancel'])
+      release(); await first
+      await next
       expect(order()).toEqual(['pdn.fullwave.run', 'pdn.fullwave.cancel', 'pdn.fullwave.run'])
       expect(s.getState().fullwave.error).toBeUndefined(); expect(s.getState().fullwave.result).toBeDefined()
-      release(); await first
-      expect(s.getState().fullwave.error).toBeUndefined()
     })
     // the run call itself is still pending when the run is dropped; the engine starts it (and refuses a concurrent one) when it answers
     describe('dropped before pdn.fullwave.run answers', () => {
@@ -3022,9 +3060,9 @@ describe('full-wave check', () => {
         await vi.waitFor(() => expect(client.count('pdn.fullwave.run')).toBe(1))
         await drop()
         await s.getState().runPdn()
-        await s.getState().estimateFullwave()
         client.on('pdn.fullwave.run', answer as any)
-        const next = s.getState().runFullwave() // waits for the dropped run's cancel
+        // the estimate and the run wait until the dropped check has ended (its run answered, cancelled, its result 1008)
+        const next = s.getState().estimateFullwave().then(() => s.getState().runFullwave())
         release(); await first; await next
         expect(client.calls.filter(c => c.method === 'pdn.fullwave.cancel').map(c => c.params)).toEqual([{ fw_job_id: 'fw1' }])
         expect(s.getState().fullwave.error).toBeUndefined(); expect(s.getState().fullwave.result).toBeDefined()
@@ -3051,6 +3089,50 @@ describe('full-wave check', () => {
       await s.getState().runPdn()
       expect(s.getState().pdn.result).toBeUndefined(); expect(s.getState().fullwave.result).toBeUndefined(); expect(s.getState().fullwave.forPdnJob).toBeUndefined()
     })
+  })
+
+  test('report export passes fw_job_id', async () => {
+    await setup()
+    await s.getState().runDc()
+    await check('full', 'standard')
+    expect(signoffPdn(s.getState()).result!.fullwave).toMatchObject({ fw_job_id: 'fw1', used: true })
+    await s.getState().exportReport('html')
+    expect(client.last('report.export').params).toMatchObject({ pdn_job_id: 'p1', fw_job_id: 'fw1' })
+    // a quick check is applied too (its disagreement is a warning in the report)
+    await check('quick')
+    await s.getState().exportReport('html')
+    expect(client.last('report.export').params).toMatchObject({ pdn_job_id: 'p1', fw_job_id: 'fw2' })
+    // a check the engine judges stale for the PDN job is not applied, nor sent
+    await s.getState().runPdn()
+    fw.stale = true
+    await check('quick')
+    expect(s.getState().fullwave.result!.fw_job_id).toBe('fw3')
+    await s.getState().exportReport('html')
+    expect(client.last('report.export').params.pdn_job_id).toBe('p2')
+    expect(client.last('report.export').params.fw_job_id).toBeUndefined()
+    // nor is a stale one (the board changed): the PDN result is stale too, so the engine runs the rail's PDN itself
+    fw.stale = false
+    await check('quick')
+    s.getState().markBoardChanged('edit')
+    await s.getState().exportReport('html')
+    expect(client.last('report.export').params.pdn_job_id).toBeUndefined()
+    expect(client.last('report.export').params.fw_job_id).toBeUndefined()
+  })
+
+  test('a check the engine no longer keeps is dropped from the sign-off and the report is written without it', async () => {
+    await setup()
+    await s.getState().runDc()
+    await check('full', 'standard')
+    client.on('report.export', (p: any) => {
+      if (p.fw_job_id) throw new EngineError(1004, `fw_job_id '${p.fw_job_id}': result no longer available; run the check again`)
+      return { path: p.path, verdict: 'PASS' }
+    })
+    await s.getState().exportReport('html')
+    expect(client.count('report.export')).toBe(2)
+    expect(client.last('report.export').params.fw_job_id).toBeUndefined()
+    expect(client.count('pdn.start')).toBe(1) // nothing run again
+    expect(signoffPdn(s.getState()).result).toBe(s.getState().pdn.result)
+    expect(s.getState().fullwave.notApplied).toBe('the engine no longer keeps the check, run it again')
   })
 
   test('a failed check keeps the engine message', async () => {

@@ -273,8 +273,11 @@ export interface PdnResult {
   other_loads?: Record<string, number[]>
   /** `[ok, reason]` from the plane model's validation cases */
   plane_validated?: [boolean, string] | null
-  /** `null` unless `pdn.result` is given a `fw_job_id`; the app reads the check from `pdn.fullwave.result` (store/fullwave.ts) */
-  fullwave?: unknown
+  /**
+   * `null`, except in a result with a full-wave check applied (`pdn.result` with `fw_job_id`): the check as it applies to
+   * this PDN job, whose curve, markers and findings are then those of the sign-off curve (store/fullwave.ts `signoffPdn`)
+   */
+  fullwave?: FullwaveApplied | null
 }
 
 /** The model of a PDN result: a result without `model` is the legacy cavity model (docs/rpc.md). */
@@ -380,6 +383,12 @@ export interface SceneWire {
 export type FullwaveMode = 'quick' | 'full'
 /** The mesh presets, coarse to fine (spec §6.7). */
 export type FullwavePreset = 'fast' | 'standard' | 'fine'
+/**
+ * The engine's default time limit of a check (s, 45 min): docs/rpc.md, `pdn.fullwave.estimate` `time_limit_s` "default
+ * 2700". The app's one copy of it: every estimate says the limit the engine used (`time_limit_s`), and the panel's limit
+ * field shows that; this value is shown only before the first estimate (and used by the fake engine).
+ */
+export const FULLWAVE_DEFAULT_LIMIT_S = 2700
 export interface FullwaveLocate { found: boolean; path: string | null; version: string | null }
 /** One preset's row of `pdn.fullwave.estimate`. */
 export interface FullwaveEstimateRow {
@@ -456,6 +465,38 @@ export interface FullwaveComparison {
   compared: boolean
   reason: string
 }
+/**
+ * A PDN result's `fullwave` with a check applied (`pdn.result` / `report.export` with `fw_job_id`, docs/rpc.md, spec §7.3).
+ * Its result's `f`, `z`, `z_lo`, `z_hi`, markers and findings are those of the sign-off curve: with a current full check
+ * the worse of the 2D and full-wave |Z_in| from `f_lo` up (`used`), else the 2D curve (a quick check's disagreement is a
+ * warning finding).
+ */
+export interface FullwaveApplied {
+  fw_job_id: string
+  key: string
+  mode: FullwaveMode
+  preset: FullwavePreset
+  /** the check is not current for this PDN job (its model differs now): not used, shown as stale */
+  stale: boolean
+  /** the full-wave signs off: a current, compared full check */
+  used: boolean
+  capped: boolean
+  f_lo: number
+  f_top: number
+  r_t: number
+  ports: string[]
+  runs: number
+  cells: number
+  rung_down: boolean
+  validated: [boolean, string]
+  comparison: FullwaveComparison | null
+  /** per `f`, the engine that sets the sign-off curve there; `null` when not used */
+  source: ('2d' | 'fullwave')[] | null
+  /** the full-wave curve on the result's frequencies in [f_lo, top]; `null` when not compared */
+  f_fw: number[] | null
+  z_fw: number[] | null
+  notes: string[]
+}
 /** `pdn.fullwave.result`. */
 export interface FullwaveResultWire {
   fw_job_id: string
@@ -529,7 +570,8 @@ export interface Methods {
   'pdn.run': { params: { board_id: string; rail: Rail }; result: PdnResult }
   /** a kept background job; `pdn.progress` notifications follow, `pdn.result` waits and returns the `pdn.run` result */
   'pdn.start': { params: { board_id: string; rail: Rail }; result: { job_id: string } }
-  'pdn.result': { params: { job_id: string }; result: PdnResult }
+  /** with `fw_job_id`: the result with that full-wave check applied (spec §7.3; its `fullwave` says how) */
+  'pdn.result': { params: { job_id: string; fw_job_id?: string }; result: PdnResult }
   'pdn.effectiveness': {
     params: { job_id: string; f_hz: number }
     result: { f_hz: number; effectiveness: EffectivenessRow[]; note: string | null }
@@ -550,7 +592,10 @@ export interface Methods {
     result: PlaneMapWire
   }
   'report.export': {
-    params: { board_id: string; rail: Rail; dc_job_id: string; pdn_job_id?: string; path: string; project_name?: string; overrides?: Record<string, NetClass> }
+    params: {
+      board_id: string; rail: Rail; dc_job_id: string; pdn_job_id?: string; fw_job_id?: string; path: string; project_name?: string
+      overrides?: Record<string, NetClass>
+    }
     result: { path: string; verdict: Verdict; warn_findings?: number }
   }
 }

@@ -1,14 +1,14 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { Tag } from '../../board/overlays/Tag'
-import { isRefused, pdnModel, type FullwaveEstimateRow, type FullwavePreset, type FullwavePresetRow, type FullwaveResultWire, type PdnResult } from '../../engine/types'
+import {
+  FULLWAVE_DEFAULT_LIMIT_S, isRefused, pdnModel, type FullwaveEstimateRow, type FullwavePreset, type FullwavePresetRow, type FullwaveResultWire, type PdnResult,
+} from '../../engine/types'
 import { eng } from '../../format'
+import { isStale } from '../../nets/status'
 import { fmtEng } from '../../plots/axes'
 import { useApp, useAppStore } from '../../store/context'
-import { selectedPreset, timeLimitOf, verdictOf, type FullwaveCancelled, type FullwaveRunning } from '../../store/fullwave'
-
-/** The engine's default time limit (docs/rpc.md `time_limit_s`, 45 min), shown until an estimate says its own. */
-export const DEFAULT_LIMIT_S = 2700
+import { appliedCheck, selectedPreset, timeLimitOf, verdictOf, type FullwaveCancelled, type FullwaveRunning } from '../../store/fullwave'
 
 const NAME: Record<FullwavePreset, string> = { fast: 'Fast', standard: 'Standard', fine: 'Fine' }
 
@@ -60,8 +60,15 @@ function Th({ label, unit, keep, num, title }: { label: string; unit?: string; k
 export function FullwavePanel({ r }: { r: PdnResult }) {
   const store = useAppStore()
   const plane = pdnModel(r) === '2d'
-  const known = useApp((s) => s.fullwave.openems !== undefined || !!s.fullwave.locating)
-  useEffect(() => { if (plane && !known) void store.getState().locateOpenEms() }, [plane, known, store])
+  // the engine is asked where openEMS is once per mount (when nothing is known yet); a failure is shown, and asked again
+  // only by Locate…
+  const asked = useRef(false)
+  useEffect(() => {
+    if (!plane || asked.current) return
+    asked.current = true
+    const f = store.getState().fullwave
+    if (f.openems === undefined && !f.locating) void store.getState().locateOpenEms()
+  }, [plane, store])
   if (!plane) {
     return (
       <div data-fullwave-panel style={{ height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--muted)', whiteSpace: 'nowrap' }}>
@@ -100,7 +107,8 @@ function OpenEmsStatus() {
     <>
       <div aria-label="openEMS status" data-nowrap style={{ ...ROW, flex: '0 0 26px', height: 26, borderBottom: '1px solid var(--line-soft)' }}>
         <span aria-hidden="true" style={{ width: 7, height: 7, borderRadius: 4, flex: '0 0 7px', background: locating || !exe ? '#4E555E' : found ? 'var(--ok)' : 'var(--warn)' }} />
-        {locating || !exe ? <span style={{ color: 'var(--muted)' }}>Locating openEMS…</span>
+        {locating || (!exe && !error) ? <span style={{ color: 'var(--muted)', flexShrink: 0 }}>Locating openEMS…</span>
+          : !exe ? <span style={{ color: 'var(--muted)', flexShrink: 0 }}>openEMS not located</span>
           : found ? (
             <>
               <span style={{ color: '#D4D8DE', flexShrink: 0 }}>openEMS</span>
@@ -129,8 +137,9 @@ function OpenEmsStatus() {
 function Controls() {
   const store = useAppStore()
   const st = useApp(useShallow((s) => ({
-    found: !!s.fullwave.openems?.found, mode: s.fullwave.mode, limit: timeLimitOf(s.fullwave) ?? DEFAULT_LIMIT_S,
-    estimating: !!s.fullwave.estimating, busy: !!s.fullwave.running || !!s.fullwave.starting, canCancel: !!s.fullwave.running,
+    found: !!s.fullwave.openems?.found, mode: s.fullwave.mode, limit: timeLimitOf(s.fullwave) ?? FULLWAVE_DEFAULT_LIMIT_S,
+    estimating: !!s.fullwave.estimating, busy: !!s.fullwave.running || !!s.fullwave.starting,
+    cancelling: !!s.fullwave.running?.cancelling, canCancel: !!s.fullwave.running && !s.fullwave.running.cancelling, ending: !!s.fullwave.ending,
     current: !!s.pdn.result && !!s.pdn.jobId && !s.pdn.stale, estimated: !!s.fullwave.estimate, preset: selectedPreset(s.fullwave),
   })))
   const [draft, setDraft] = useState<string | null>(null)
@@ -143,12 +152,16 @@ function Controls() {
     if (draft.trim() !== shown) store.getState().setFullwaveTimeLimit(v * 60)
     setDraft(null)
   }
-  const canEstimate = st.found && st.current && !st.busy
+  // the engine runs one check at a time and holds it until the check has ended: a cancelled or dropped check still running
+  // there keeps Run and Estimate off
+  const canEstimate = st.found && st.current && !st.busy && !st.ending
   const runWhy = !st.found ? 'openEMS not found: Locate… it'
     : !st.current ? 'run the PDN analysis first: the check runs on a current PDN result'
-      : st.busy ? 'a check is running' : st.estimating ? 'estimating' : !st.estimated ? 'estimate the check first'
-        : !st.preset ? 'pick a mesh preset' : `run the ${st.mode} check on the ${NAME[st.preset]} mesh`
-  const canRun = st.found && st.current && !st.busy && !st.estimating && st.estimated && !!st.preset
+      : st.cancelling ? 'cancelling: the engine is ending the check'
+        : st.busy ? 'a check is running' : st.ending ? 'the check stopped before is still ending in the engine'
+          : st.estimating ? 'estimating' : !st.estimated ? 'estimate the check first'
+            : !st.preset ? 'pick a mesh preset' : `run the ${st.mode} check on the ${NAME[st.preset]} mesh`
+  const canRun = st.found && st.current && !st.busy && !st.ending && !st.estimating && st.estimated && !!st.preset
   return (
     <div role="toolbar" aria-label="Full-wave controls" data-nowrap style={{ ...ROW, flex: '0 0 30px', height: 30, borderBottom: '1px solid var(--line-soft)', background: 'var(--panel-head)' }}>
       <span style={{ color: 'var(--muted)' }}>Mode</span>
@@ -178,7 +191,8 @@ function Controls() {
         height: 22, flexShrink: 0, ...(canRun ? { background: '#1F4E7A', borderColor: '#2E6CA6', color: '#EAF4FF' } : {}),
       }} onClick={() => void store.getState().runFullwave()}>Run</button>
       <button type="button" className="btn" disabled={!st.canCancel} style={{ height: 22, flexShrink: 0 }}
-        title="Stop the check now; its finished runs stay cached" onClick={() => void store.getState().cancelFullwave()}>Cancel</button>
+        title={st.cancelling ? 'cancelling: the engine is ending the check' : 'Stop the check now; its finished runs stay cached'}
+        onClick={() => void store.getState().cancelFullwave()}>Cancel</button>
     </div>
   )
 }
@@ -194,12 +208,17 @@ function labelsOf(row: FullwavePresetRow, isDefault: boolean): { text: string; t
   return out
 }
 
+/** A preset's row before an estimate: its name only; nothing is known of it and it cannot be picked. */
+interface PlaceholderRow { preset: FullwavePreset; placeholder: true }
+const PLACEHOLDERS: PlaceholderRow[] = (['fast', 'standard', 'fine'] as const).map((p) => ({ preset: p, placeholder: true }))
+const isPlaceholder = (r: FullwavePresetRow | PlaceholderRow): r is PlaceholderRow => 'placeholder' in r
+
 function Presets() {
   const store = useAppStore()
   const { estimate, preset, estimating, busy } = useApp(useShallow((s) => ({
     estimate: s.fullwave.estimate, preset: selectedPreset(s.fullwave), estimating: !!s.fullwave.estimating, busy: !!s.fullwave.running || !!s.fullwave.starting,
   })))
-  const rows: FullwavePresetRow[] = estimate?.presets ?? (['fast', 'standard', 'fine'] as const).map((p) => ({ preset: p, refused: '' }))
+  const rows: (FullwavePresetRow | PlaceholderRow)[] = estimate?.presets ?? PLACEHOLDERS
   return (
     <div style={{ flex: '0 0 auto', opacity: estimating ? 0.55 : 1 }}>
       <table aria-label="Mesh presets" style={{ width: '100%', borderCollapse: 'collapse', tableLayout: 'fixed' }}>
@@ -220,11 +239,11 @@ function Presets() {
         </thead>
         <tbody>
           {rows.map((row) => {
-            const none = !estimate
-            const refused = isRefused(row)
-            const e = refused ? null : row as FullwaveEstimateRow
+            const none = isPlaceholder(row)
+            const refused = !none && isRefused(row)
+            const e: FullwaveEstimateRow | null = isPlaceholder(row) || isRefused(row) ? null : row
             const on = !none && preset === row.preset
-            const labels = none ? [] : labelsOf(row, estimate.default === row.preset)
+            const labels = none ? [] : labelsOf(row, estimate?.default === row.preset)
             const vals = e ? [minutes(e.seconds), eng(e.cells, ''), String(e.runs), String(e.cached_runs), mhz(e.f_lo_hz)] : [DASH, DASH, DASH, DASH, DASH]
             const statusT = labels.map((l) => l.text).join(' · ')
             return (
@@ -289,29 +308,46 @@ function Message() {
 
 // ---- right: progress, comparison, verdict ------------------------------------------------------------------------
 
+/** How the check stands in the sign-off (spec §7.3): applied, being applied, or why not. */
+interface SignoffState { stale: boolean; applying: boolean; applied: boolean; notApplied?: string }
+
 function CheckPane() {
-  const { running, starting, error, cancelled, result, stale, mine } = useApp(useShallow((s) => ({
-    running: s.fullwave.running, starting: !!s.fullwave.starting, error: s.fullwave.error, cancelled: s.fullwave.cancelled,
-    result: s.fullwave.result, stale: s.fullwave.stale, mine: s.fullwave.forPdnJob === s.pdn.jobId,
+  const { running, starting, error, failed, cancelled, result, mine, ending, ...so } = useApp(useShallow((s) => ({
+    running: s.fullwave.running, starting: !!s.fullwave.starting, error: s.fullwave.error, failed: !!s.fullwave.failed, cancelled: s.fullwave.cancelled,
+    result: s.fullwave.result, mine: s.fullwave.forPdnJob === s.pdn.jobId, ending: !!s.fullwave.ending,
+    // a check is stale with its PDN result: the board or rail changed (or the live board moved on)
+    stale: s.fullwave.stale || isStale(s.pdn), applying: !!s.fullwave.applying, applied: !!appliedCheck(s), notApplied: s.fullwave.notApplied,
   })))
   const shown = result && mine ? result : undefined
-  const idle = !running && !starting && !error && !cancelled && !shown
+  const busy = !!running || starting
+  const idle = !busy && !error && !cancelled && !shown
   return (
     <>
-      {(running || starting) && <Progress running={running} />}
+      {busy && <Progress running={running} />}
       {error && (
         <div data-testid="fullwave-error" data-nowrap title={error} style={{
           flex: '0 0 24px', height: 24, lineHeight: '24px', padding: '0 10px', color: 'var(--fail-text)', borderBottom: '1px solid var(--line-soft)', ...LINE,
         }}>{error}</div>
       )}
-      {cancelled && !running && !starting && <Cancelled c={cancelled} />}
-      {shown && !running && !starting && <Result r={shown} stale={stale} />}
+      {error && failed && !busy && <SignoffLine text="2D signs off: a check that failed is never applied" />}
+      {cancelled && !busy && <Cancelled c={cancelled} />}
+      {shown && !busy && <Result r={shown} so={so} />}
       {idle && (
         <div style={{ flex: '1 1 auto', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--muted)', padding: '0 12px', whiteSpace: 'nowrap', overflow: 'hidden' }}>
-          <span title="Until a check is run the 2D plane model signs off" style={LINE}>No full-wave check yet: estimate, pick a mesh preset, run</span>
+          {ending ? <span title="The engine runs one check at a time: Run waits until it has ended" style={LINE}>Ending the check stopped before…</span>
+            : <span title="Until a check is run the 2D plane model signs off" style={LINE}>No full-wave check yet: estimate, pick a mesh preset, run</span>}
         </div>
       )}
     </>
+  )
+}
+
+/** The line that says what signs off. */
+function SignoffLine({ text, warn }: { text: string; warn?: boolean }) {
+  return (
+    <div data-testid="fullwave-signoff" data-nowrap title={text} style={{
+      ...LINE, flex: '0 0 22px', padding: '0 10px', height: 22, lineHeight: '22px', borderBottom: '1px solid var(--line-soft)', color: warn ? 'var(--warn)' : '#D4D8DE',
+    }}>{text}</div>
   )
 }
 
@@ -338,11 +374,15 @@ function phaseText(p: FullwaveRunning): string {
 function Progress({ running }: { running: FullwaveRunning | undefined }) {
   const p = running
   const pct = p ? fraction(p) : 0
-  const eta = !p || p.phase === 'compare' ? null
+  // no ETA while cancelling; "past the estimate" only for a run openEMS is stepping past the estimate's steps (a run the
+  // cache serves, or a set-up, has no ETA of its own)
+  const eta = !p || p.cancelling || p.phase === 'compare' ? null
     : p.etaS !== null ? { text: `ETA ${etaText(p.etaS)}`, title: 'Time to the end of the runs at openEMS\'s own pace, never past the limit' }
-      : p.phase === 'run' || p.phase === 'setup'
+      : p.phase === 'run' && !p.cached
         ? { text: 'past the estimate', title: 'This run is past the estimate\'s steps: it runs on to its ring-down, its bound or its share of the time limit' }
         : null
+  const head = !p ? 'Starting…' : p.cancelling ? 'Cancelling…' : phaseText(p)
+  const headTitle = p?.cancelling ? 'The engine is stopping openEMS; Run is available again when the check has ended' : head
   const detail = p ? [
     p.preset ? `${NAME[p.preset]} mesh` : null, `${p.mode === 'quick' ? 'Quick' : 'Full'} check`,
     p.timeLimitS !== null ? `limit ${limitMin(p.timeLimitS)} min` : null,
@@ -351,7 +391,7 @@ function Progress({ running }: { running: FullwaveRunning | undefined }) {
   return (
     <div data-testid="fullwave-progress" style={{ flex: '0 0 auto', padding: '5px 10px 6px', borderBottom: '1px solid var(--line-soft)' }}>
       <div data-nowrap style={{ display: 'flex', alignItems: 'baseline', gap: 10, height: 18, whiteSpace: 'nowrap', overflow: 'hidden' }}>
-        <span title={p ? phaseText(p) : 'Starting…'} style={{ ...LINE, color: 'var(--text)' }}>{p ? phaseText(p) : 'Starting…'}</span>
+        <span title={headTitle} style={{ ...LINE, color: p?.cancelling ? 'var(--warn)' : 'var(--text)' }}>{head}</span>
         <span style={{ flex: '1 1 auto' }} />
         {eta && <span className="mono" title={eta.title} style={{ flexShrink: 0, color: p?.etaS === null ? 'var(--warn)' : 'var(--text-2)' }}>{eta.text}</span>}
       </div>
@@ -379,28 +419,35 @@ function Cancelled({ c }: { c: FullwaveCancelled }) {
   const count = c.finished !== null && c.runs !== null ? `${c.finished} of ${c.runs} runs had finished. ` : ''
   const note = `${count}Runs finished before the cancel stay cached: the next check of the same model runs only the others`
   return (
-    <div style={{ flex: '0 0 auto', padding: '4px 10px', borderBottom: '1px solid var(--line-soft)' }}>
-      <div data-nowrap style={{ display: 'flex', alignItems: 'center', gap: 8, height: 20, whiteSpace: 'nowrap', overflow: 'hidden' }}>
-        <Pill text="Cancelled" tone="muted" title={c.message} />
-        {c.message !== 'cancelled' && <span title={c.message} style={{ ...LINE, color: 'var(--text-2)' }}>{c.message}</span>}
+    <>
+      <div style={{ flex: '0 0 auto', padding: '4px 10px', borderBottom: '1px solid var(--line-soft)' }}>
+        <div data-nowrap style={{ display: 'flex', alignItems: 'center', gap: 8, height: 20, whiteSpace: 'nowrap', overflow: 'hidden' }}>
+          <Pill text="Cancelled" tone="muted" title={c.message} />
+          {c.message !== 'cancelled' && <span title={c.message} style={{ ...LINE, color: 'var(--text-2)' }}>{c.message}</span>}
+        </div>
+        <div data-nowrap title={note} style={{ ...LINE, color: 'var(--muted)', fontSize: 11, height: 18, lineHeight: '18px' }}>{note}</div>
       </div>
-      <div data-nowrap title={note} style={{ ...LINE, color: 'var(--muted)', fontSize: 11, height: 18, lineHeight: '18px' }}>{note}</div>
-    </div>
+      <SignoffLine text="2D signs off: a cancelled check is never applied" />
+    </>
   )
 }
 
-/** The sign-off note from the result (§7.3): never hard-coded, never from a stale check. */
-function signoffNote(r: FullwaveResultWire, stale: boolean): string {
-  if (stale) return 'Stale: the board or rail changed since this check; it does not affect the sign-off'
+/** The sign-off note (§7.3) from the result and whether it is applied: never hard-coded, never from a stale check. */
+function signoffNote(r: FullwaveResultWire, so: SignoffState): string {
+  if (so.stale) return 'Stale: the board or rail changed since this check; not applied: the 2D model signs off'
+  if (so.notApplied) return `Not applied: ${so.notApplied}; the 2D model signs off`
+  if (so.applying) return 'Applying the check to the sign-off…'
   if (r.mode === 'quick') return '2D signs off; a disagreement is a warning'
-  return r.used ? `Sign-off uses the worse of 2D and full-wave above ${fmtEng(r.f_lo_hz, 'Hz')}` : '2D signs off: the full check was not compared'
+  if (!r.used) return '2D signs off: the full check was not compared'
+  return so.applied ? `Sign-off uses the worse of 2D and full-wave above ${fmtEng(r.f_lo_hz, 'Hz')}` : 'Not applied: the 2D model signs off'
 }
 
-function Result({ r, stale }: { r: FullwaveResultWire; stale: boolean }) {
+function Result({ r, so }: { r: FullwaveResultWire; so: SignoffState }) {
+  const { stale } = so
   const v = verdictOf(r)
   const c = r.comparison
   const shift = (rel: number | null) => (rel === null ? 'no partner' : `${rel >= 0 ? '+' : ''}${(rel * 100).toFixed(2)}`)
-  const note = signoffNote(r, stale)
+  const note = signoffNote(r, so)
   const head = `${r.mode === 'quick' ? 'Quick' : 'Full'} check · ${NAME[r.preset]} mesh`
   // on the line: cells and wall time; the runs, the ports and the limit in its tooltip (the line has no room for them)
   const facts = ` · ${eng(r.cells, '')} cells · ${etaText(r.seconds)}`
@@ -425,9 +472,7 @@ function Result({ r, stale }: { r: FullwaveResultWire; stale: boolean }) {
           {!r.rung_down && <span title="A run's record ends less than 10 dB below its peak: it did not ring down" style={{ color: 'var(--warn)', flexShrink: 0 }}>not rung down</span>}
         </div>
       )}
-      <div data-testid="fullwave-signoff" data-nowrap title={note} style={{
-        ...LINE, flex: '0 0 22px', padding: '0 10px', height: 22, lineHeight: '22px', borderBottom: '1px solid var(--line-soft)', color: stale ? 'var(--warn)' : '#D4D8DE',
-      }}>{note}</div>
+      <SignoffLine text={note} warn={stale || !!so.notApplied} />
       <div style={{ opacity: stale ? 0.5 : 1 }}>
         {c && c.compared ? (
           <>

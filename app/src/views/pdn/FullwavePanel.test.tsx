@@ -3,8 +3,10 @@ import { FakeClient } from '../../store/fakeClient'
 import { createAppStore, type AppStore } from '../../store/store'
 import { StoreProvider } from '../../store/context'
 import type { Platform } from '../../platform/platform'
-import type { FullwaveProgress, Rail } from '../../engine/types'
+import type { Finding, FullwaveProgress, Rail } from '../../engine/types'
 import { FAKE_FW_FLAG, FAKE_FW_PASS, FakeFullwave } from '../../engine/fakeTransport'
+import { Findings } from '../../dock/Findings'
+import { signoffPdn } from '../../store/fullwave'
 import { FullwavePanel } from './FullwavePanel'
 
 const rail: Rail = {
@@ -35,6 +37,7 @@ async function setup(over: Record<string, unknown> = {}, script?: (fw: FakeFullw
   fw = new FakeFullwave((n) => client.emitNotify(n.method as 'pdn.fullwave.progress', n.params as FullwaveProgress))
   script?.(fw)
   for (const [m, h] of Object.entries(fw.answers())) client.on(m, h)
+  client.withFullwave(fw) // pdn.result with fw_job_id: the job's result with the check applied, as the engine gives it
   platform = {
     openFileDialog: vi.fn(async () => '/opt/openems/bin/openEMS'), saveFileDialog: async () => null, watchFile: async () => () => {}, printReport: async () => {},
   }
@@ -325,7 +328,7 @@ test('sign-off note uses the result\'s f_lo', async () => {
   // stale: never presented as current, never signs off
   act(() => { store.getState().markBoardChanged('edit') })
   expect(within(resultPane()).getByTestId('fullwave-verdict').textContent).toBe('STALE')
-  expect(screen.getByTestId('fullwave-signoff').textContent).toBe('Stale: the board or rail changed since this check; it does not affect the sign-off')
+  expect(screen.getByTestId('fullwave-signoff').textContent).toBe('Stale: the board or rail changed since this check; not applied: the 2D model signs off')
   expect(button('Run').disabled).toBe(true)
 })
 
@@ -333,4 +336,218 @@ test('a legacy-model result needs the plane model', async () => {
   await setup({ model: undefined })
   render(<StoreProvider store={store}><FullwavePanel r={store.getState().pdn.result!} /></StoreProvider>)
   expect(screen.getByText('Needs the plane model: the full-wave check compares with the 2D plane model')).toBeTruthy()
+})
+
+// ---- fix round 1: the check applied to the sign-off (spec §7.3, R23.5), the cancel and the locate --------------------
+
+const finding = (over: Partial<Finding>): Finding => ({
+  id: 'PDN-001', severity: 'fail', rule: 'PDN-TARGET', title: 't', why: 'w', fix: 'f', net: 'VDD', layer: null, at_mm: null,
+  f_hz: null, value: null, limit: null, parts: [], vias: [], items: [], ...over,
+})
+/** A 2D result over the 8.50 mΩ target at 100 kHz (M1) and at f_max (M2, 9.00 mΩ), with those two findings. */
+const OVER = {
+  markers: { M1: [1e5, 0.02], M2: [1e8, 0.009], M3: null },
+  findings: [
+    finding({ id: 'PDN-001', rule: 'PDN-TARGET', title: '|Z| exceeds target at 100 kHz', f_hz: 1e5, value: '20.0 mΩ', limit: '8.50 mΩ' }),
+    finding({ id: 'PDN-002', rule: 'PDN-FMAX', title: '|Z| exceeds target at 100 MHz (top of the band)', f_hz: 1e8, value: '9.00 mΩ', limit: '8.50 mΩ' }),
+  ],
+}
+/** The panel and the Findings dock. */
+const mountWithFindings = async () => {
+  render(<StoreProvider store={store}><FullwavePanel r={store.getState().pdn.result!} /><Findings /></StoreProvider>)
+  await act(async () => { await vi.waitFor(() => expect(store.getState().fullwave.openems).toBeDefined()) })
+}
+const findingRow = (id: string) => document.querySelector(`[data-finding="${id}"]`) as HTMLElement
+const signoff = () => screen.getByTestId('fullwave-signoff').textContent
+/** A full check on the Fast mesh (nothing fits 45 min in full: Fast picked). */
+async function fullCheck() {
+  await click('Estimate')
+  await act(async () => { fireEvent.click(within(screen.getByRole('radiogroup', { name: 'Check mode' })).getByRole('radio', { name: 'Full' })) })
+  await act(async () => { fireEvent.click(radio('Fast')) })
+  await click('Run')
+}
+
+test('full check applies worse-of to findings and markers', async () => {
+  await setup(OVER)
+  await mountWithFindings()
+  expect(findingRow('PDN-002').textContent).toContain('9.00 mΩ')
+  await fullCheck()
+  // the check is applied to its PDN job as the engine does it: pdn.result with its fw_job_id
+  expect(client.last('pdn.result').params).toEqual({ job_id: 'p1', fw_job_id: 'fw1' })
+  const shown = signoffPdn(store.getState()).result!
+  // from f_lo (11.8 MHz) up the sign-off curve is the worse of the two: M2 at f_max is the full-wave's 42.8 mΩ, M1 at
+  // 100 kHz (below f_lo) the 2D model's
+  expect(shown.markers).toEqual({ M1: [1e5, 0.02], M2: [1e8, 0.0428], M3: null })
+  expect(shown.fullwave).toMatchObject({ fw_job_id: 'fw1', used: true, stale: false })
+  expect(shown.fullwave!.source!.slice(2)).toEqual(['2d', 'fullwave', '2d']) // 10 MHz below f_lo; at 1 GHz the 2D is worse
+  expect(store.getState().pdn.result!.markers.M2).toEqual([1e8, 0.009]) // the 2D result itself is kept
+  // the findings (and with them the rail's verdict) are the sign-off curve's
+  expect(findingRow('PDN-002').textContent).toContain('42.8 mΩ')
+  expect(findingRow('PDN-002').textContent).not.toContain('9.00 mΩ')
+  expect(findingRow('PDN-001').textContent).toContain('20.0 mΩ')
+  expect(signoff()).toBe('Sign-off uses the worse of 2D and full-wave above 11.8 MHz')
+})
+
+test('a quick check: 2D signs off and a disagreement is a warning finding', async () => {
+  await setup(OVER, (f) => { f.result = { comparison: FAKE_FW_FLAG } })
+  await mountWithFindings()
+  await click('Estimate')
+  await click('Run')
+  expect(client.last('pdn.result').params).toEqual({ job_id: 'p1', fw_job_id: 'fw1' })
+  const shown = signoffPdn(store.getState()).result!
+  expect(shown.z).toEqual(store.getState().pdn.result!.z) // the 2D curve signs off
+  expect(shown.markers).toEqual(OVER.markers)
+  expect(shown.fullwave).toMatchObject({ mode: 'quick', used: false, stale: false })
+  expect(findingRow('PDN-002').textContent).toContain('9.00 mΩ')
+  const warn = findingRow('PDN-003')
+  expect(warn.textContent).toContain('PDN-FULLWAVE')
+  expect(warn.textContent).toContain('Full-wave and 2D disagree: a resonance at 241 MHz only the 2D model has')
+  expect(signoff()).toBe('2D signs off; a disagreement is a warning')
+})
+
+test('stale check is not applied', async () => {
+  await setup(OVER)
+  await mountWithFindings()
+  await fullCheck()
+  expect(findingRow('PDN-002').textContent).toContain('42.8 mΩ')
+  // the board changed: the check is stale and never applied; the 2D result is the sign-off again and the panel says why
+  act(() => { store.getState().markBoardChanged('edit') })
+  expect(signoffPdn(store.getState()).result).toBe(store.getState().pdn.result)
+  expect(findingRow('PDN-002').textContent).toContain('9.00 mΩ')
+  expect(within(resultPane()).getByTestId('fullwave-verdict').textContent).toBe('STALE')
+  expect(signoff()).toBe('Stale: the board or rail changed since this check; not applied: the 2D model signs off')
+  // the engine judges the check stale for its PDN job (its model changed): not applied either
+  await act(async () => { await store.getState().runPdn() })
+  fw.stale = true
+  await fullCheck()
+  expect(client.last('pdn.result').params).toEqual({ job_id: 'p2', fw_job_id: 'fw2' })
+  expect(signoffPdn(store.getState()).result).toBe(store.getState().pdn.result)
+  expect(findingRow('PDN-002').textContent).toContain('9.00 mΩ')
+  expect(signoff()).toBe('Not applied: the engine judged the check stale for this PDN job; the 2D model signs off')
+  // a check that fails, or is cancelled, is never applied: the one applied before goes with it (a run supersedes it)
+  fw.stale = false
+  await click('Run')
+  expect(findingRow('PDN-002').textContent).toContain('42.8 mΩ')
+  fw.fail = { code: 1007, message: 'openEMS failed (exit code 1): out of memory' }
+  await click('Run')
+  expect(signoffPdn(store.getState()).result).toBe(store.getState().pdn.result)
+  expect(findingRow('PDN-002').textContent).toContain('9.00 mΩ')
+  expect(within(resultPane()).getByTestId('fullwave-error').textContent).toBe('openEMS failed (exit code 1): out of memory')
+  expect(signoff()).toBe('2D signs off: a check that failed is never applied')
+  fw.fail = null
+  const release = holdResult()
+  await click('Run')
+  await click('Cancel')
+  await release()
+  expect(within(resultPane()).getByTestId('fullwave-verdict').textContent).toBe('Cancelled')
+  expect(signoff()).toBe('2D signs off: a cancelled check is never applied')
+  expect(signoffPdn(store.getState()).result).toBe(store.getState().pdn.result)
+})
+
+test('run stays disabled until cancel completes', async () => {
+  await setup()
+  await mount()
+  await click('Estimate')
+  const release = holdResult()
+  await click('Run')
+  await click('Cancel')
+  expect(client.last('pdn.fullwave.cancel').params).toEqual({ fw_job_id: 'fw1' })
+  // the engine answered at once, but it keeps its one-check slot until the check has ended: no Run before then
+  const p = screen.getByTestId('fullwave-progress')
+  expect(p.textContent).toContain('Cancelling…')
+  expect(button('Run').disabled).toBe(true)
+  expect(button('Run').title).toBe('cancelling: the engine is ending the check')
+  expect(button('Cancel').disabled).toBe(true)
+  expect(button('Estimate').disabled).toBe(true)
+  await act(async () => { await store.getState().runFullwave() }) // the store does not send one either
+  expect(client.count('pdn.fullwave.run')).toBe(1)
+  expect(screen.queryByTestId('fullwave-verdict')).toBeNull()
+  await release() // the check has ended: its result is the engine's 1008
+  expect(within(resultPane()).getByTestId('fullwave-verdict').textContent).toBe('Cancelled')
+  expect(screen.queryByTestId('fullwave-progress')).toBeNull()
+  expect(button('Run').disabled).toBe(false)
+  // the engine takes the next check (the fake, as the engine, held its slot until the cancelled one ended)
+  client.on('pdn.fullwave.result', fw.answers()['pdn.fullwave.result'])
+  await click('Run')
+  expect(client.count('pdn.fullwave.run')).toBe(2)
+  expect(store.getState().fullwave.error).toBeUndefined()
+  expect(within(resultPane()).getByTestId('fullwave-verdict').textContent).toBe('PASS')
+})
+
+test('late cancel error does not touch a newer run', async () => {
+  await setup()
+  await mount()
+  await click('Estimate')
+  const release = holdResult()
+  await click('Run')
+  await click('Cancel')
+  // a newer check is on screen while fw1's progress and 1008 are still on their way (as after the engine ended fw1 and
+  // started fw2): every update of a run touches its own check only
+  const fw1 = store.getState().fullwave.running!
+  act(() => { store.setState((s) => ({ fullwave: { ...s.fullwave, running: { ...fw1, fwJobId: 'fw2', cancelling: false, step: 10 } } })) })
+  progress({ fw_job_id: 'fw1', step: 50_000 })
+  expect(store.getState().fullwave.running).toMatchObject({ fwJobId: 'fw2', step: 10 })
+  await release() // fw1's late 1008
+  const f = store.getState().fullwave
+  expect(f.running).toMatchObject({ fwJobId: 'fw2', step: 10, cancelling: false })
+  expect(f.cancelled).toBeUndefined(); expect(f.error).toBeUndefined()
+  expect(screen.getByTestId('fullwave-progress')).toBeTruthy()
+  expect(button('Cancel').disabled).toBe(false)
+})
+
+test('a failed locate is asked once and its error shown once', async () => {
+  await setup()
+  client.fail('pdn.fullwave.locate', -32603, 'cannot read the settings file')
+  render(<StoreProvider store={store}><FullwavePanel r={store.getState().pdn.result!} /></StoreProvider>)
+  await act(async () => { await vi.waitFor(() => expect(store.getState().fullwave.locateError).toBeDefined()) })
+  await act(async () => { await new Promise((r) => setTimeout(r, 30)) })
+  expect(client.count('pdn.fullwave.locate')).toBe(1)
+  expect(screen.getAllByText('cannot read the settings file')).toHaveLength(1)
+  expect(store.getState().log.filter((l) => l.text.startsWith('locate openEMS failed'))).toHaveLength(1)
+  // Locate… asks again
+  client.on('pdn.fullwave.locate', fw.answers()['pdn.fullwave.locate'])
+  await click('Locate…')
+  expect(client.count('pdn.fullwave.locate')).toBe(2)
+  expect(screen.getByLabelText('openEMS status').textContent).toContain('v0.37.0')
+  expect(screen.queryByText('cannot read the settings file')).toBeNull()
+})
+
+test('a Locate… path that is not openEMS keeps the openEMS found', async () => {
+  await setup()
+  await mount()
+  ;(platform.openFileDialog as ReturnType<typeof vi.fn>).mockResolvedValueOnce('/home/me/notes.txt')
+  await click('Locate…')
+  expect(client.last('pdn.fullwave.locate').params).toEqual({ path: '/home/me/notes.txt', remember: true })
+  const status = screen.getByLabelText('openEMS status')
+  expect(status.textContent).toContain('v0.37.0') // the engine keeps its earlier path, and so does the panel
+  expect(status.textContent).toContain('/home/me/notes.txt is not an openEMS executable')
+  expect(screen.queryByLabelText('Install openEMS')).toBeNull()
+  expect(button('Estimate').disabled).toBe(false)
+})
+
+test('a run the cache serves is not past the estimate', async () => {
+  await setup()
+  await mount()
+  await click('Estimate')
+  const release = holdResult()
+  await click('Run')
+  progress({ phase: 'run', step: null, steps: null, eta_s: null, cached: true }) // the engine's cached-run progress has no ETA
+  const p = screen.getByTestId('fullwave-progress')
+  expect(p.textContent).toContain('from the run cache')
+  expect(p.textContent).not.toContain('past the estimate')
+  progress({ phase: 'setup', run: 1, step: null, steps: null, eta_s: null }) // nor is a set-up
+  expect(p.textContent).not.toContain('past the estimate')
+  progress({ phase: 'run', step: 90_000, eta_s: null })
+  expect(p.textContent).toContain('past the estimate')
+  await release()
+})
+
+test('before an estimate the preset rows are placeholders that cannot be picked', async () => {
+  await setup()
+  await mount()
+  for (const p of ['fast', 'standard', 'fine']) {
+    expect(cells(p).slice(1)).toEqual(['—', '—', '—', '—', '—', ''])
+    expect(row(p).getAttribute('aria-selected')).toBe('false')
+  }
+  for (const p of ['Fast', 'Standard', 'Fine']) expect(radio(p).disabled).toBe(true)
 })

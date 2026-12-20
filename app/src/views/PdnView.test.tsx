@@ -6,9 +6,9 @@ import { EngineError } from '../engine/rpc'
 import type { Platform } from '../platform/platform'
 import type { DecapGroup, Finding, FullwaveResultWire, MountRecord, PdnPort, Rail } from '../engine/types'
 import { MARGIN, logScale } from '../plots/axes'
-import { LEGACY } from '../plots/curves'
-import { FULLWAVE } from '../plots/fullwave'
-import { fakeFullwaveEstimate, fakeFullwaveResult } from '../engine/fakeTransport'
+import { LEGACY, mainLabel } from '../plots/curves'
+import { FULLWAVE, SIGNOFF_FW } from '../plots/fullwave'
+import { fakeFullwaveEstimate, fakeFullwaveResult, fakeWithCheck } from '../engine/fakeTransport'
 import { PdnView } from './PdnView'
 
 // ---- stubs: 800 x 400 plot area, a recording 2D context (jsdom has no canvas backend) -------------------------------
@@ -746,4 +746,79 @@ test('the dock has a fourth tab, Full-wave check, with the check in it', async (
   expect(screen.getByRole('region', { name: 'Full-wave setup' })).toBeTruthy()
   expect(screen.getByRole('region', { name: 'Full-wave result' })).toBeTruthy()
   expect(screen.getByLabelText('openEMS status').textContent).toContain('v0.37.0')
+})
+
+// ---- fix round 1: a full-wave check applied to the sign-off (spec §7.3, R23.5) -----------------------------------------
+
+/** The polylines the plot stroked or filled: each moveTo and the lineTo calls after it. */
+function polylines(): [number, number][][] {
+  const out: [number, number][][] = []
+  for (const c of calls) {
+    if (c.name === 'moveTo') out.push([[c.args[0] as number, c.args[1] as number]])
+    else if (c.name === 'lineTo' && out.length) out[out.length - 1].push([c.args[0] as number, c.args[1] as number])
+  }
+  return out
+}
+/**
+ * The |Z| of the polylines on the result's frequencies F, read through the y axis (log |Z|) that `known` (|Z| on F, a curve
+ * the plot draws) fixes: every polyline through F's x positions as |Z| per point.
+ */
+function curvesOnF(known: number[]): number[][] {
+  const xs = F.map(xOfF)
+  const onF = polylines().filter((p) => p.length === F.length && p.every(([x], i) => Math.abs(x - xs[i]) < 1e-6))
+  const lz = known.map(Math.log)
+  const ref = onF.find((p) => Math.abs((p[1][1] - p[0][1]) * (lz[4] - lz[0]) - (p[4][1] - p[0][1]) * (lz[1] - lz[0])) < 1e-6)
+  if (!ref) return []
+  const k = (ref[1][1] - ref[0][1]) / (lz[1] - lz[0]), a = ref[0][1] - k * lz[0]
+  return onF.map((p) => p.map(([, y]) => Number(Math.exp((y - a) / k).toPrecision(3))))
+}
+const Z2D = [0.02, 0.004, 0.006, 0.009, 0.5]
+
+test('a full check applied: the sign-off curve is drawn beside the 2D and full-wave curves, the markers on it', async () => {
+  await setup(plane()); mount()
+  const base = store.getState().pdn.result!
+  calls.length = 0
+  act(() => { store.setState((s) => ({ fullwave: { ...s.fullwave, result: FWFULL, forPdnJob: s.pdn.jobId, stale: false, applied: fakeWithCheck(base, FWFULL) } })) })
+  // three curves, each its own legend entry: the 2D model, the full-wave and the sign-off curve (the worse of the two)
+  expect(legendEntry(mainLabel('U1', '2d'))).toBeTruthy()
+  expect(legendEntry(FULLWAVE.label)).toBeTruthy()
+  expect(SIGNOFF_FW.label).toBe('Sign-off: worse of 2D and full-wave')
+  expect(legendEntry(SIGNOFF_FW.label)).toBeTruthy()
+  // the 2D curve and the sign-off curve are both drawn on the result's frequencies: from f_lo (2 MHz) up the sign-off is
+  // the full-wave's where it is worse (10 MHz, 100 MHz, 1 GHz)
+  const drawn = curvesOnF(Z2D)
+  expect(drawn).toContainEqual(Z2D)
+  expect(drawn).toContainEqual([0.02, 0.004, 0.0065, 0.01, 0.6])
+  // the markers are the sign-off curve's: M2 at f_max is the full-wave's 10.0 mΩ
+  fireEvent.click(screen.getByRole('tab', { name: 'Markers' }))
+  const m2 = within(screen.getByRole('table', { name: 'Markers' })).getByText('M2').closest('tr')!
+  expect(m2.textContent).toContain('10.0 mΩ')
+  hover(1e8)
+  expect(region('Cursor').textContent).toContain('10.0 mΩ')
+  // stale: not applied, back to the 2D curve and markers; the sign-off entry goes
+  calls.length = 0
+  act(() => { store.setState((s) => ({ fullwave: { ...s.fullwave, stale: true } })) })
+  expect(within(legend()).queryByText(SIGNOFF_FW.label)).toBeNull()
+  expect(curvesOnF(Z2D)).not.toContainEqual([0.02, 0.004, 0.0065, 0.01, 0.6])
+  expect(within(screen.getByRole('table', { name: 'Markers' })).getByText('M2').closest('tr')!.textContent).toContain('9.00 mΩ')
+})
+
+test('a quick check applied draws no sign-off curve of its own: the 2D curve signs off', async () => {
+  await setup(plane()); mount()
+  const base = store.getState().pdn.result!
+  act(() => { store.setState((s) => ({ fullwave: { ...s.fullwave, result: FW, forPdnJob: s.pdn.jobId, stale: false, applied: fakeWithCheck(base, FW) } })) })
+  expect(within(legend()).queryByText(SIGNOFF_FW.label)).toBeNull()
+  expect(legendEntry(mainLabel('U1', '2d'))).toBeTruthy()
+})
+
+test('run quality before a result shows the selected preset\'s cells and f_lo', async () => {
+  await setup(plane()); mount()
+  const q = region('Run quality')
+  const row = (k: string) => within(q).getByText(k, { exact: true }).parentElement!.textContent!
+  act(() => { store.setState((s) => ({ fullwave: { ...s.fullwave, estimate: fakeFullwaveEstimate('quick', 2700, { job_id: s.pdn.jobId }) } })) })
+  expect(row('Full-wave')).toContain('2.61 M cells') // Standard, the default
+  expect(row('Full-wave')).toContain('f_lo 11.8 MHz')
+  act(() => { store.getState().pickFullwavePreset('fine') })
+  expect(row('Full-wave')).toContain('8.90 M cells')
+  expect(row('Full-wave')).toContain('f_lo 26.1 MHz')
 })

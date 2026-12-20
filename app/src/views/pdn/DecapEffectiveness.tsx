@@ -7,6 +7,7 @@ import { pdnTags } from '../../nets/status'
 import { fmtEng } from '../../plots/axes'
 import { useShownPort } from '../../plots/port'
 import { useApp, useAppStore } from '../../store/context'
+import { signoffPdn } from '../../store/fullwave'
 
 /** Wait after the last cursor move before asking the engine for the share at that frequency. */
 export const SHARE_DEBOUNCE_MS = 120
@@ -80,7 +81,7 @@ export function DecapEffectiveness({ r }: { r: PdnResult }) {
   const rows = r.effectiveness ?? []
   const signoff = useShownPort(r).signoffRef
   const selected = useApp((s) => s.selection.parts)
-  const tags = useApp(useShallow((s) => pdnTags(s.pdn)))
+  const tags = useApp(useShallow((s) => pdnTags(signoffPdn(s))))
   const { live, failed } = useLiveShare(r, rows.length > 0)
   const [sort, setSort] = useState<{ key: Key; dir: 1 | -1 }>({ key: 'leff', dir: 1 })
 

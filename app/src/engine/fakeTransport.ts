@@ -1,8 +1,9 @@
 import type { Transport } from './transport'
-import { isRefused } from './types'
+import { eng } from '../format'
+import { FULLWAVE_DEFAULT_LIMIT_S, isRefused } from './types'
 import type {
-  FullwaveComparison, FullwaveEstimate, FullwaveEstimateRow, FullwaveLocate, FullwaveMode, FullwavePreset, FullwavePresetRow,
-  FullwaveResultWire, PdnResult,
+  FullwaveApplied, FullwaveComparison, FullwaveEstimate, FullwaveEstimateRow, FullwaveLocate, FullwaveMode, FullwavePreset,
+  FullwavePresetRow, FullwaveResultWire, PdnResult, Warning,
   DcResultWire, DcVia, Finding, GndCombinedWire, Methods, MountRecord, PointZ, Rail, ReturnBlockWire, SceneNetWire,
   SceneVia, SceneWire,
 } from './types'
@@ -29,6 +30,8 @@ export class FakeTransport implements Transport {
     ['dc.gnd_combined', (p: Methods['dc.gnd_combined']['params']) => fakeGndCombined(p, this.jobRails)],
     ...Object.entries(this.pdnJobs.answers()),
     ...Object.entries(this.fullwave.answers()),
+    // with `fw_job_id`: the job's result with the fake check applied, as the engine gives it
+    ['pdn.result', this.fullwave.pdnResult(this.pdnJobs.answers()['pdn.result'])],
   ])
   send(line: string) {
     const msg = JSON.parse(line)
@@ -338,7 +341,7 @@ const FW_FINISH_S = 30
  * every run, 1.25 x its time, fits its share of the limit, and the f_lo reached within it; the default the finest
  * validated preset that fits, else `null` with why. `refused` presets are refused with that reason.
  */
-export function fakeFullwaveEstimate(mode: FullwaveMode = 'quick', time_limit_s = 2700, o: { job_id?: string; cached?: number; refused?: Partial<Record<FullwavePreset, string>> } = {}): FullwaveEstimate {
+export function fakeFullwaveEstimate(mode: FullwaveMode = 'quick', time_limit_s = FULLWAVE_DEFAULT_LIMIT_S, o: { job_id?: string; cached?: number; refused?: Partial<Record<FullwavePreset, string>> } = {}): FullwaveEstimate {
   const runs = mode === 'quick' ? 1 : FAKE_FW_PORTS.length
   const cached = Math.min(o.cached ?? 0, runs)
   const rows: FullwavePresetRow[] = FW_PRESETS.map((preset) => {
@@ -392,13 +395,125 @@ export function fakeFullwaveResult(mode: FullwaveMode = 'quick', over: Partial<F
   const comparison = over.comparison === undefined ? FAKE_FW_PASS : over.comparison
   const used = mode === 'full' && !!comparison?.compared
   return {
-    fw_job_id: 'fw1', job_id: 'p1', mode, preset: 'standard', time_limit_s: 2700, capped: false, rung_down: true, f_lo_hz,
-    f_top_hz: 1e9, ports: mode === 'quick' ? FAKE_FW_PORTS : FAKE_FW_PORTS, runs: mode === 'quick' ? 1 : FAKE_FW_PORTS.length,
+    fw_job_id: 'fw1', job_id: 'p1', mode, preset: 'standard', time_limit_s: FULLWAVE_DEFAULT_LIMIT_S, capped: false, rung_down: true, f_lo_hz,
+    f_top_hz: 1e9, ports: FAKE_FW_PORTS, runs: mode === 'quick' ? 1 : FAKE_FW_PORTS.length,
     cells: FAKE_FW_PRESETS.standard.cells, r_t: 0.25, f, z_fw, comparison,
     signoff: { f: pdn.f, z: pdn.z, z_lo: pdn.z_lo, z_hi: pdn.z_hi, source: pdn.f.map((x) => (used && x >= f_lo_hz ? 'fullwave' : '2d')) },
     validated: FAKE_FW_PRESETS[over.preset ?? 'standard'].validated, used, notes: [], seconds: 1318,
     ...over,
   }
+}
+
+/** |Z| at `x` on a curve, log-log between its samples; NaN outside it. */
+function logAt(fs: number[], zs: number[], x: number): number {
+  const i = fs.findIndex((v) => v >= x)
+  if (i < 0 || !(x >= fs[0])) return NaN
+  if (fs[i] === x) return zs[i]
+  const t = Math.log(x / fs[i - 1]) / Math.log(fs[i] / fs[i - 1])
+  return Math.exp(Math.log(zs[i - 1]) + t * (Math.log(zs[i]) - Math.log(zs[i - 1])))
+}
+
+/** "841 kHz to 1.12 MHz", "4.10 to 17.3 MHz", or one point: as the engine's findings say a span. */
+function span(lo: number, hi: number): string {
+  const a = eng(lo, 'Hz'), b = eng(hi, 'Hz')
+  if (a === b) return a
+  return a.split(' ')[1] === b.split(' ')[1] ? `${a.split(' ')[0]} to ${b}` : `${a} to ${b}`
+}
+
+/** The engine's finding id prefix of a rule (findings.py `_PREFIX`) for the rules a check's sign-off changes. */
+const PDN_RULES = new Set(['PDN-TARGET', 'PDN-FMAX', 'PDN-CAVITY', 'PDN-FULLWAVE'])
+
+/**
+ * `pdn.result` with `fw_job_id` as the engine gives it (docs/rpc.md, spec §7.3), for a PDN result `base` and a check `r`
+ * (`pdn.fullwave.result`): `stale` (the check not current for that PDN job) changes nothing but `fullwave`. A current full
+ * check that was compared signs off: from its f_lo up the curve and its band are the point-by-point maximum of the 2D
+ * |Z_in| and the full-wave's (the fake has no full-wave band: its |Z| bounds the band), M1 and M2 are read on it and M3
+ * keeps the 2D mode with the worse |Z| there; the PDN-TARGET and PDN-FMAX findings are those of the sign-off curve. A
+ * disagreement (compared, not passed) is a PDN-FULLWAVE warning, quick or full. Finding ids are numbered as the engine's
+ * (fail, warn, info; per prefix).
+ */
+export function fakeWithCheck(base: PdnResult, r: FullwaveResultWire, stale = false): PdnResult {
+  const compared = !!r.comparison?.compared
+  const used = !stale && r.mode === 'full' && compared
+  const zfw = base.f.map((x) => (used && x >= r.f_lo_hz ? logAt(r.f, r.z_fw, x) : NaN))
+  const on = zfw.map((v) => Number.isFinite(v))
+  const worse = (a: number[]) => a.map((v, i) => (on[i] ? Math.max(v, zfw[i]) : v))
+  const z = worse(base.z), z_lo = worse(base.z_lo), z_hi = worse(base.z_hi)
+  const zt = base.z_target, fm = base.f_max
+  let markers = base.markers
+  let findings = base.findings
+  if (used) {
+    const k = base.f.indexOf(fm), m3 = base.markers.M3
+    const z3 = m3 ? logAt(r.f, r.z_fw, m3[0]) : NaN
+    const m2: [number, number] = k >= 0 ? [fm, z[k]] : base.markers.M2
+    // the worst point of each run of frequencies up to f_max over the target (with f_max itself, as M2)
+    const band = base.f.map((x, i) => [x, z[i]] as [number, number]).filter(([x]) => x <= fm)
+    if (!band.length || band[band.length - 1][0] < fm) band.push(m2)
+    const runs: [number, number][][] = []
+    band.forEach((p, i) => { if (p[1] > zt) { if (i > 0 && band[i - 1][1] > zt) runs[runs.length - 1].push(p); else runs.push([p]) } })
+    const worst = (run: [number, number][]) => run.reduce((a, b) => (b[1] > a[1] ? b : a))
+    markers = { M1: runs.length ? worst(runs[0]) : null, M2: m2, M3: m3 && Number.isFinite(z3) ? [m3[0], Math.max(m3[1], z3)] : m3 }
+    const tpl = (rule: string) => base.findings.find((x) => x.rule === rule)
+    const fmaxFails = m2[1] > zt
+    const target = runs.filter((run) => !(fmaxFails && worst(run)[0] >= fm)).map((run) => {
+      const [f, zz] = worst(run), lo = run[0][0], hi = run[run.length - 1][0], t = tpl('PDN-TARGET')
+      return {
+        ...(t ?? { severity: 'fail' as const, net: null, layer: null, at_mm: null, parts: [], vias: [], items: [], fix: 'Add or move capacitors for this band.' }),
+        id: '', rule: 'PDN-TARGET', title: `|Z| exceeds target ${eng(lo, 'Hz') === eng(hi, 'Hz') ? 'at' : 'from'} ${span(lo, hi)}`,
+        why: `|Z| of the sign-off curve (the worse of 2D and full-wave from f_lo ${eng(r.f_lo_hz, 'Hz')} up) is over the ${eng(zt, 'Ω')} target from ${span(lo, hi)} and peaks at ${eng(zz, 'Ω')} at ${eng(f, 'Hz')}.`,
+        value: eng(zz, 'Ω'), limit: eng(zt, 'Ω'), f_hz: f,
+      }
+    })
+    const t = tpl('PDN-FMAX')
+    const fmax = fmaxFails ? [{
+      ...(t ?? { severity: 'fail' as const, net: null, layer: null, at_mm: null, parts: [], vias: [], items: [], fix: 'Lower |Z| at the top of the band.' }),
+      id: '', rule: 'PDN-FMAX', title: `|Z| exceeds target at ${eng(fm, 'Hz')} (top of the band)`,
+      why: `At the upper edge of the band, ${eng(fm, 'Hz')}, |Z| of the sign-off curve is ${eng(m2[1], 'Ω')} against the ${eng(zt, 'Ω')} target.`,
+      value: eng(m2[1], 'Ω'), limit: eng(zt, 'Ω'), f_hz: fm,
+    }] : []
+    findings = [...target, ...fmax, ...base.findings.filter((x) => x.rule !== 'PDN-TARGET' && x.rule !== 'PDN-FMAX')]
+  }
+  findings = findings.filter((x) => x.rule !== 'PDN-FULLWAVE')
+  const c = r.comparison
+  if (!stale && c && c.compared && !c.passed) {
+    // findings.py `_fullwave_finding`: the headline is the rule that failed most against its limit (a resonance with no
+    // partner leads), else |Z| off the resonances in dB
+    const moved = c.peaks.filter(([, , x]) => x === null || Math.abs(x) > c.peak_tol)
+    const ratio = (x: number | null) => (x === null ? Infinity : Math.abs(x) / c.peak_tol)
+    const peak = moved.length ? moved.reduce((a, b) => (ratio(b[2]) > ratio(a[2]) ? b : a)) : undefined
+    const lead = !!peak && ratio(peak[2]) >= (c.max_db > c.db_tol ? c.max_db / c.db_tol : 0)
+    const at = lead ? (peak![0] ?? peak![1]!) : c.at_hz
+    const title = !lead ? `Full-wave and 2D disagree at ${eng(at, 'Hz')}`
+      : peak![2] !== null ? `Full-wave and 2D disagree on the resonance at ${eng(at, 'Hz')}`
+        : `Full-wave and 2D disagree: a resonance at ${eng(at, 'Hz')} ${peak![0] === null ? 'only the full-wave has' : 'only the 2D model has'}`
+    findings.push({
+      id: '', severity: 'warn', rule: 'PDN-FULLWAVE', title,
+      why: `The full-wave ${r.mode} check (openEMS, from f_lo ${eng(r.f_lo_hz, 'Hz')}) disagrees with the 2D plane model. Likely causes, most likely first: ${c.causes.join('; ')}.`,
+      fix: r.mode === 'full' ? 'Check the causes named, most likely first; the verdict already uses the worse of the two curves.'
+        : 'Run the full check (every port excited): with it the sign-off curve is the worse of the two models from f_lo up.',
+      net: base.findings[0]?.net ?? null, layer: null, at_mm: null, f_hz: at,
+      value: !lead ? `${c.max_db.toFixed(1)} dB` : peak![2] === null ? 'no partner' : `${peak![2] >= 0 ? '+' : ''}${(peak![2] * 100).toFixed(1)} %`,
+      limit: lead ? `${c.peak_tol * 100} %` : `${c.db_tol} dB`, parts: [], vias: [], items: [],
+    })
+  }
+  const SEV = ['fail', 'warn', 'info']
+  const count = new Map<string, number>()
+  findings = [...findings].sort((a, b) => SEV.indexOf(a.severity) - SEV.indexOf(b.severity)).map((x) => {
+    if (!PDN_RULES.has(x.rule)) return x
+    const n = (count.get('PDN') ?? 0) + 1
+    count.set('PDN', n)
+    return { ...x, id: `PDN-${String(n).padStart(3, '0')}` }
+  })
+  const warnings: Warning[] = [...base.warnings]
+  if (!stale && !r.validated[0]) warnings.push({ text: `full-wave check on the ${r.preset} mesh preset, not validated: ${r.validated[1]}`, severity: 'unvalidated' })
+  if (!stale && r.capped) warnings.push({ text: `full-wave: a run was stopped by the time limit: trusted above f_lo ${eng(r.f_lo_hz, 'Hz')} only`, severity: 'caution' })
+  const fullwave: FullwaveApplied = {
+    fw_job_id: r.fw_job_id, key: `fake-${r.fw_job_id}`, mode: r.mode, preset: r.preset, stale, used, capped: r.capped, f_lo: r.f_lo_hz,
+    f_top: r.f_top_hz, r_t: r.r_t, ports: r.ports, runs: r.runs, cells: r.cells, rung_down: r.rung_down, validated: r.validated,
+    comparison: r.comparison, source: used ? base.f.map((_, i) => (on[i] && zfw[i] > base.z[i] ? 'fullwave' : '2d')) : null,
+    f_fw: compared && !stale ? r.f : null, z_fw: compared && !stale ? r.z_fw : null, notes: r.notes,
+  }
+  return { ...base, z, z_lo, z_hi, markers, findings, warnings, fullwave }
 }
 
 /**
@@ -408,6 +523,7 @@ export function fakeFullwaveResult(mode: FullwaveMode = 'quick', over: Partial<F
  */
 export class FakeFullwave {
   private n = 0
+  /** the check holding the engine's one-check slot: a cancelled one keeps it until it has ended (its result fetched) */
   private active: string | null = null
   private cancelled = new Set<string>()
   private checks = new Map<string, { job_id: string; mode: FullwaveMode; preset: FullwavePreset; time_limit_s: number }>()
@@ -419,7 +535,35 @@ export class FakeFullwave {
   result: Partial<FullwaveResultWire> = {}
   /** a check that fails: its result is this error */
   fail: { code: number; message: string } | null = null
+  /** the engine judges every check stale where it is applied (`pdn.result` with `fw_job_id`): its model changed since */
+  stale = false
   constructor(private notify: Notify) {}
+  /** `pdn.fullwave.result` of a check, its errors as the engine's (the check has ended: its slot is free). */
+  private resultOf(id: string): FullwaveResultWire {
+    const c = this.checks.get(id)
+    if (!c) throw { code: -32602, message: `unknown fw_job_id '${id}'` }
+    if (this.active === id) this.active = null
+    if (this.cancelled.has(id)) throw { code: 1008, message: 'cancelled' }
+    if (this.fail) throw this.fail
+    return fakeFullwaveResult(c.mode, { fw_job_id: id, job_id: c.job_id, preset: c.preset, time_limit_s: c.time_limit_s, validated: FAKE_FW_PRESETS[c.preset].validated, cells: FAKE_FW_PRESETS[c.preset].cells, ...this.result })
+  }
+  /**
+   * `pdn.result` with `fw_job_id`: `base` (the PDN job's result) with the check applied (`fakeWithCheck`), waited for; a
+   * check that failed or was cancelled gives its error. A check of another PDN job is stale there (the fake has no model
+   * to rebuild), as is every check while `stale` is set.
+   */
+  apply(base: PdnResult, p: { job_id: string; fw_job_id: string }): PdnResult {
+    const r = this.resultOf(p.fw_job_id)
+    return fakeWithCheck(base, r, this.stale || p.job_id !== r.job_id)
+  }
+  /** A `pdn.result` answer that honours `fw_job_id`: `answer` gives the job's own result. */
+  pdnResult(answer: Answer): Answer {
+    return (p: Methods['pdn.result']['params'], ...rest: unknown[]) => {
+      if (p.fw_job_id === undefined) return (answer as (...a: unknown[]) => unknown)(p, ...rest)
+      const base = (answer as (...a: unknown[]) => unknown)({ job_id: p.job_id }, ...rest)
+      return base instanceof Promise ? base.then((b) => this.apply(b as PdnResult, p as { job_id: string; fw_job_id: string })) : this.apply(base as PdnResult, p as { job_id: string; fw_job_id: string })
+    }
+  }
   answers(): Record<string, Answer> {
     return {
       'pdn.fullwave.locate': (p: Methods['pdn.fullwave.locate']['params']) =>
@@ -427,13 +571,13 @@ export class FakeFullwave {
       'pdn.fullwave.estimate': (p: Methods['pdn.fullwave.estimate']['params']) => {
         if (!this.openems.found) throw { code: 1007, message: 'openEMS not found: give its path with pdn.fullwave.locate (or set EMSOLVER_OPENEMS)' }
         if (this.active) throw { code: -32602, message: `a full-wave check is already running (${this.active}): estimate when it has ended, or cancel it (pdn.fullwave.cancel)` }
-        const e = fakeFullwaveEstimate(p.mode, p.time_limit_s ?? 2700, { job_id: p.job_id, cached: this.cached, refused: this.refused })
+        const e = fakeFullwaveEstimate(p.mode, p.time_limit_s ?? FULLWAVE_DEFAULT_LIMIT_S, { job_id: p.job_id, cached: this.cached, refused: this.refused })
         this.defaults.set(`${p.job_id}/${p.mode}/${e.time_limit_s}`, e.default)
         return e
       },
       'pdn.fullwave.run': (p: Methods['pdn.fullwave.run']['params']) => {
         if (!this.openems.found) throw { code: 1007, message: 'openEMS not found: give its path with pdn.fullwave.locate (or set EMSOLVER_OPENEMS)' }
-        const time_limit_s = p.time_limit_s ?? 2700
+        const time_limit_s = p.time_limit_s ?? FULLWAVE_DEFAULT_LIMIT_S
         const preset = p.preset ?? this.defaults.get(`${p.job_id}/${p.mode}/${time_limit_s}`)
         if (!preset) throw { code: -32602, message: 'pass \'preset\' (fast, standard or fine), or call pdn.fullwave.estimate with the same job_id, mode, region_mm and time_limit_s first: its default is then run' }
         if (!FW_PRESETS.includes(preset)) throw { code: -32602, message: 'parameter \'preset\' must be one of fast, standard, fine' }
@@ -452,20 +596,15 @@ export class FakeFullwave {
         }
         return { fw_job_id: id }
       },
+      // answered at once; the check keeps the engine's slot until it has ended (its result, 1008, fetched), as the
+      // engine frees it only when the check's thread ends
       'pdn.fullwave.cancel': (p: Methods['pdn.fullwave.cancel']['params']) => {
         if (!this.checks.has(p.fw_job_id)) throw { code: -32602, message: `unknown fw_job_id '${p.fw_job_id}'` }
         if (this.active !== p.fw_job_id) return { cancelled: false }
-        this.cancelled.add(p.fw_job_id); this.active = null
+        this.cancelled.add(p.fw_job_id)
         return { cancelled: true }
       },
-      'pdn.fullwave.result': (p: Methods['pdn.fullwave.result']['params']) => {
-        const c = this.checks.get(p.fw_job_id)
-        if (!c) throw { code: -32602, message: `unknown fw_job_id '${p.fw_job_id}'` }
-        if (this.cancelled.has(p.fw_job_id)) throw { code: 1008, message: 'cancelled' }
-        if (this.active === p.fw_job_id) this.active = null
-        if (this.fail) throw this.fail
-        return fakeFullwaveResult(c.mode, { fw_job_id: p.fw_job_id, job_id: c.job_id, preset: c.preset, time_limit_s: c.time_limit_s, validated: FAKE_FW_PRESETS[c.preset].validated, cells: FAKE_FW_PRESETS[c.preset].cells, ...this.result })
-      },
+      'pdn.fullwave.result': (p: Methods['pdn.fullwave.result']['params']) => this.resultOf(p.fw_job_id),
     }
   }
 }

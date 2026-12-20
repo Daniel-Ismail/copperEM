@@ -5,7 +5,9 @@ import { pdnModel, type PdnResult } from '../engine/types'
 import { useApp, useAppStore } from '../store/context'
 import { MARGIN, fmtEng, logScale, logTicks, nearestIndex, yRange } from './axes'
 import { BANK, LEGACY, SIGNOFF, mainLabel } from './curves'
-import { drawFullwave, fullwaveLegend, fullwavePoints, fullwaveRange, useFullwaveCurve, type FullwaveCurve } from './fullwave'
+import {
+  drawFullwave, drawSignoffFw, fullwaveLegend, fullwavePoints, fullwaveRange, signoffFwLegend, useFullwaveCurve, useTwoDCurve, type FullwaveCurve,
+} from './fullwave'
 import { curvePoints, legendCorner, lineLabelBoxes, markerLabelBoxes, plotFrame, type Corner } from './placement'
 import { useShownPort } from './port'
 
@@ -32,6 +34,12 @@ export interface DrawArgs {
   port?: number[] | null
   /** The full-wave curve of this result (plots/fullwave.ts), if any. */
   fullwave?: FullwaveCurve | null
+  /**
+   * The 2D model's |Z| when `result` is the sign-off curve of a full check applied (the worse of 2D and full-wave from f_lo
+   * up; plots/fullwave.ts `useTwoDCurve`): the main curve is then this one, and `result`'s is drawn as the sign-off curve.
+   * Its markers, the over-target fill and the cursor stay on `result`, which signs off.
+   */
+  twoD?: { f: number[]; z: number[] } | null
 }
 
 /** The legacy model's |Z| beside a plane-model result (A/B); none on a legacy result, whose own curve is that model's. */
@@ -51,8 +59,9 @@ export function drawZPlot(ctx: CanvasRenderingContext2D, a: DrawArgs) {
   const z = signoff ? r.z : a.port!
   const legacy = signoff ? legacyCurve(r) : null
   const fw = signoff ? a.fullwave ?? null : null
+  const twoD = signoff ? a.twoD ?? null : null
   const [x0, x1] = [r.f[0], r.f[r.f.length - 1]]
-  const [y0, y1] = yRange(r, fullwaveRange(a.fullwave))
+  const [y0, y1] = yRange(r, [...fullwaveRange(a.fullwave), ...(twoD?.z ?? [])])
   const sx = logScale(x0, x1, L, R), sy = logScale(y0, y1, B, T)
   const X = (f: number) => sx.toPx(f), Y = (z: number) => sy.toPx(z)
   const xt = logTicks(x0, x1), yt = logTicks(y0, y1)
@@ -123,6 +132,9 @@ export function drawZPlot(ctx: CanvasRenderingContext2D, a: DrawArgs) {
     ctx.globalAlpha = 1; ctx.setLineDash([])
   }
 
+  // the sign-off curve of a full check applied, under the 2D and full-wave curves it follows (plots/fullwave.ts)
+  if (twoD) drawSignoffFw(ctx, r.f, r.z, X, Y)
+
   // the full-wave curve over its band [f_lo, top] (plots/fullwave.ts)
   if (fw) drawFullwave(ctx, fw, X, Y, { L, R, T, B }, x0, x1)
 
@@ -139,10 +151,11 @@ export function drawZPlot(ctx: CanvasRenderingContext2D, a: DrawArgs) {
     ctx.setLineDash([])
   }
 
-  // |Z| at the port shown: the sign-off curve, solid
+  // |Z| at the port shown: the sign-off curve (the 2D model's beside a full check's sign-off curve), solid
+  const main = twoD ?? { f: r.f, z }
   ctx.strokeStyle = SIGNOFF.colour; ctx.lineWidth = SIGNOFF.width; ctx.lineJoin = 'round'
   ctx.beginPath()
-  r.f.forEach((f, i) => (i ? ctx.lineTo(X(f), Y(z[i])) : ctx.moveTo(X(f), Y(z[i]))))
+  main.f.forEach((f, i) => (i ? ctx.lineTo(X(f), Y(main.z[i])) : ctx.moveTo(X(f), Y(main.z[i]))))
   ctx.stroke()
   ctx.restore()
 
@@ -211,6 +224,7 @@ export function ZPlot({ result, tags }: { result: PdnResult; tags: string[] }) {
   const { cursorF, canExport } = useApp(useShallow((s) => ({ cursorF: s.cursorF, canExport: !!s.pdn.jobId && s.running === null })))
   const port = useShownPort(result)
   const fullwave = useFullwaveCurve()
+  const twoDCurve = useTwoDCurve()
   const [showBand, setBand] = useState(true)
   const [showBanks, setBanks] = useState(true)
   const [size, setSize] = useState({ w: 0, h: 0 })
@@ -232,14 +246,15 @@ export function ZPlot({ result, tags }: { result: PdnResult; tags: string[] }) {
   const idx = cursorF === undefined ? undefined : nearestIndex(result.f, cursorF)
   const tagKey = tags.join('|')
   const portZ = port.signoff ? null : port.z
+  const twoD = port.signoff ? twoDCurve : null
   useEffect(() => {
     const c = canvas.current
     if (!c || size.w <= 0 || size.h <= 0) return
     const dpr = window.devicePixelRatio || 1
     c.width = Math.round(size.w * dpr); c.height = Math.round(size.h * dpr)
     const ctx = c.getContext('2d')
-    if (ctx) drawZPlot(ctx, { w: size.w, h: size.h, dpr, result, showBand, showBanks, cursor: idx, tags: tagKey ? tagKey.split('|') : [], port: portZ, fullwave })
-  }, [size, result, showBand, showBanks, idx, tagKey, portZ, fullwave])
+    if (ctx) drawZPlot(ctx, { w: size.w, h: size.h, dpr, result, showBand, showBanks, cursor: idx, tags: tagKey ? tagKey.split('|') : [], port: portZ, fullwave, twoD })
+  }, [size, result, showBand, showBanks, idx, tagKey, portZ, fullwave, twoD])
 
   const setIndex = (i: number) => {
     const f = result.f[i]
@@ -260,13 +275,15 @@ export function ZPlot({ result, tags }: { result: PdnResult; tags: string[] }) {
     setIndex(Math.min(result.f.length - 1, Math.max(0, i)))
   }
 
-  // the legend: the curve shown, then the legacy and full-wave curves of the sign-off port, then the per-bank curves
+  // the legend: the curve shown, then the legacy and full-wave curves of the sign-off port and the sign-off curve of a full
+  // check applied, then the per-bank curves
   const names = Object.keys(result.z_elem)
   const legacy = port.signoff ? legacyCurve(result) : null
   const fw = port.signoff ? fullwave : null
   const entries: Entry[] = [{ key: 'main', label: mainLabel(port.ref, pdnModel(result)), swatch: line('solid', SIGNOFF.colour) }]
   if (legacy) entries.push({ key: 'legacy', label: LEGACY.label, swatch: line('dashed', LEGACY.colour) })
   if (fw) entries.push(fullwaveLegend(fw))
+  if (twoD) entries.push(signoffFwLegend())
   if (showBanks) for (const n of names) entries.push({ key: `bank:${n}`, label: n, swatch: line('dashed', bankColour(names, n)) })
   const legendOn = entries.length > 1
   // at most half the plot's height: a short plot (a small window, banners above it) gets the legend in columns
@@ -280,14 +297,15 @@ export function ZPlot({ result, tags }: { result: PdnResult; tags: string[] }) {
   // The legend goes to the plot corner with the fewest curve points under it and never over a marker or line label.
   const corner: Corner = useMemo(() => {
     if (!legendOn || size.w <= 0 || size.h <= 0 || legendSize.w <= 0) return 'tr'
-    const yr = yRange(result, fullwaveRange(fullwave))
+    const yr = yRange(result, [...fullwaveRange(fullwave), ...(twoD?.z ?? [])])
     const labels = [...(portZ ? [] : markerLabelBoxes(result, size.w, size.h, yr)), ...lineLabelBoxes(result, size.w, size.h, yr)]
     const extra = [
       ...(legacy ? [{ f: result.f, z: legacy }] : []),
       ...(fw && !fw.stale ? [fullwavePoints(fw)] : []),
+      ...(twoD ? [twoD] : []),
     ]
     return legendCorner(plotFrame(size.w, size.h), legendSize, curvePoints(result, size.w, size.h, yr, showBanks, extra, portZ ?? result.z), labels)
-  }, [legendOn, size, legendSize, result, showBanks, portZ, legacy, fw, fullwave])
+  }, [legendOn, size, legendSize, result, showBanks, portZ, legacy, fw, fullwave, twoD])
   const at: React.CSSProperties = {
     [corner[0] === 't' ? 'top' : 'bottom']: corner[0] === 't' ? MARGIN.t + 6 : MARGIN.b + 6,
     [corner[1] === 'r' ? 'right' : 'left']: corner[1] === 'r' ? MARGIN.r + 8 : MARGIN.l + 8,

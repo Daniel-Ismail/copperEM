@@ -5,6 +5,7 @@ import type { Finding } from '../engine/types'
 import { eng } from '../format'
 import { dcTags, pdnTags, pdnUnconfirmed } from '../nets/status'
 import { useApp, useAppStore } from '../store/context'
+import { signoffPdn } from '../store/fullwave'
 import { RefillButton } from './RefillButton'
 import type { AppState } from '../store/store'
 
@@ -53,14 +54,14 @@ function location(f: Finding): string | null {
   return f.f_hz !== null ? eng(f.f_hz, 'Hz') : null
 }
 
-export function findingCount(s: Pick<AppState, 'dc' | 'pdn'>): number {
-  return (s.dc.result?.findings.length ?? 0) + (s.pdn.result?.findings.length ?? 0)
+export function findingCount(s: Pick<AppState, 'dc' | 'pdn' | 'fullwave'>): number {
+  return (s.dc.result?.findings.length ?? 0) + (signoffPdn(s).result?.findings.length ?? 0)
 }
 
 /** The Findings dock tab: every DC and PDN finding with why, fix and provenance; a click shows it where it is. */
 export function Findings() {
   const store = useAppStore()
-  const { dc, pdn } = useApp(useShallow((s) => ({ dc: s.dc, pdn: s.pdn })))
+  const { dc, pdn } = useApp(useShallow((s) => ({ dc: s.dc, pdn: signoffPdn(s) }))) // a full-wave check applied signs off
   const linked = useApp((s) => s.link.state === 'linked')
   const rows = useMemo(() => rowsOf(dc, pdn), [dc, pdn])
   const [open, setOpen] = useState<ReadonlySet<string>>(new Set())

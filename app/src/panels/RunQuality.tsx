@@ -1,5 +1,6 @@
 import { useShallow } from 'zustand/react/shallow'
 import { useApp, useAppStore } from '../store/context'
+import { signoffPdn } from '../store/fullwave'
 import { Tag } from '../board/overlays/Tag'
 import { eng } from '../format'
 import { isLive, isStale } from '../nets/status'
@@ -33,7 +34,8 @@ export function RunQuality() {
   const rail = useRail()
   const activeRail = useApp((s) => s.activeRail)
   const { result, stale: dcStale, live: dcLive } = useDcView()
-  const pdn = useApp(useShallow((s) => ({ result: s.pdn.result, stale: isStale(s.pdn), live: isLive(s.pdn) })))
+  // the PDN result that signs off (a full-wave check applied adds its notes)
+  const pdn = useApp(useShallow((s) => { const p = signoffPdn(s); return { result: p.result, stale: isStale(p), live: isLive(p) } }))
   const stale = (!!result && dcStale) || (!!pdn.result && pdn.stale)
   const live = (!!result && dcLive) || (!!pdn.result && pdn.live)
 

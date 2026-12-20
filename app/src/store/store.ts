@@ -7,7 +7,9 @@ import type {
 } from '../engine/types'
 import { pdnModel } from '../engine/types'
 import { eng } from '../format'
-import { createFullwaveActions, freshFullwave, FULLWAVE_INITIAL, staleFullwave, type FullwaveActions, type FullwaveState } from './fullwave'
+import {
+  appliedCheck, createFullwaveActions, freshFullwave, FULLWAVE_INITIAL, signoffPdn, staleFullwave, type FullwaveActions, type FullwaveState,
+} from './fullwave'
 import type { Platform } from '../platform/platform'
 import type { Box, Camera } from '../board/camera'
 import { groupBuses, type Bus } from '../nets/buses'
@@ -723,7 +725,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       if (my !== epoch) return
       // a live re-open replaces the results' board: whatever was in flight for the old one (a run, a hash answer) is dropped,
       // and the snapshot is not a file that changes on disk (a change seen on the KiCad file before is no longer pending)
-      if (to) { epoch++; setReopen(false); stopWatching() }
+      if (to) { epoch++; setReopen(false); stopWatching(); fw.dropFullwaveRun() }
       set(s => {
         const nets = new Set(board.nets), parts = new Set(board.footprints.map(f => f.ref)), layers = new Set(board.layers)
         const view = !changed ? s.view : {
@@ -1434,7 +1436,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         if (!get().dc.result || !get().dc.jobId || get().dc.stale) {
           if (!await runDcInner()) return
         }
-        let verdict: string | undefined, passedPdn = false
+        let verdict: string | undefined, passedPdn = false, passedFw: string | undefined
         const doExport = async () => {
           set({ phase: 'report' })
           try {
@@ -1443,9 +1445,13 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
             const pdn = get().pdn
             const pdn_job_id = pdn.result && pdn.jobId && !pdn.stale ? pdn.jobId : undefined
             passedPdn = pdn_job_id !== undefined
+            // the full-wave check applied to that result signs off in the report as on screen (spec §7.3): its fw_job_id
+            const fw_job_id = pdn_job_id ? appliedCheck(get())?.fullwave?.fw_job_id : undefined
+            passedFw = fw_job_id
             // the project's class overrides: the report signs off only a rail whose net class is confirmed, as the app (R65)
             const out = await call(() => c.call('report.export', {
-              board_id: p.board.board_id, rail: r, dc_job_id: get().dc.jobId!, ...(pdn_job_id ? { pdn_job_id } : {}), path, overrides: get().project?.overrides ?? p.overrides,
+              board_id: p.board.board_id, rail: r, dc_job_id: get().dc.jobId!, ...(pdn_job_id ? { pdn_job_id } : {}), ...(fw_job_id ? { fw_job_id } : {}),
+              path, overrides: get().project?.overrides ?? p.overrides,
             }))
             verdict = out.verdict === 'PASS' && out.warn_findings ? `PASS · ${out.warn_findings} warning${out.warn_findings === 1 ? '' : 's'}` : out.verdict
           } finally { set({ phase: null }) }
@@ -1458,6 +1464,13 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
           for (let attempt = 0; ; attempt++) {
             try { await doExport(); break } catch (e) {
               if (!(e instanceof EngineError && e.code === DC_EVICTED) || attempt >= 3) throw e
+              // the full-wave check is no longer kept: it is no longer applied (on screen too), and the report is written
+              // from the PDN job alone; the check is run again only when the person asks
+              if (passedFw !== undefined && /fw_job_id '([^']*)'/.exec(e.message)?.[1] === passedFw) {
+                fw.dropAppliedFullwave('the engine no longer keeps the check, run it again')
+                log('info', 'the full-wave check was evicted by the engine: the report is written without it (run the check again to apply it)')
+                continue
+              }
               const id = /job '([^']*)'/.exec(e.message)?.[1]
               const isDc = id !== undefined && id === get().dc.jobId, isPdn = id !== undefined && id === get().pdn.jobId
               if (!isDc && !isPdn) { if (unnamed) throw e; unnamed = true }
@@ -1695,7 +1708,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       async placeMarkers() {
         const c = kicadReady()
         if (!c) return
-        const { dc, pdn, geometry } = get()
+        const { dc, geometry } = get(), pdn = signoffPdn(get())
         // never the findings of a result drawn for other geometry: their positions are not on this board
         const findings = (x: DcState | PdnState) => (x.result && x.forGeometry === geometry ? x.result.findings : [])
         const markers = markersOf([...findings(dc), ...findings(pdn)])
