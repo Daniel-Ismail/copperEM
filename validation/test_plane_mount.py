@@ -9,8 +9,10 @@ build_system, z_vias_direct (full Z'), z_board; L = Im(Z_port) / w at 100 MHz.
 Case 5, physical copper (ruling R20.5, the gate's): FastHenry on each footprint's copper as it is on the board
 ("phys_cases": the real pads and gap, round-ended escapes, via pads, barrels; make_cases.py inp_phys, independent of
 the plane model's drawing), the six decap cases below tied ("<case>_phys_tied") and closed in the near plane
-("<case>_phys_near", the branch network alone), and the demo's C10, C30, U1 and U3 closed in the near plane; the 2D
-side validated.phys_l on phys_board, the same copper as a board. Every case within 20 %.
+("<case>_phys_near", the branch network alone), and the demo's C10, C30, U1 and U3 closed in the near plane; then
+validation case 7's 0402 and the via-in-pad term's fit set and held-out set (Task 20d fix round 1, ruling R20.11: the
+term is empirical, each case pinned at its measured error); the 2D side validated.phys_l on phys_board, the same
+copper as a board. Every case within 20 %.
 
 R11.11's composite. The six decap cases (0402 pads 1.0 mm apart, 0.25 mm escapes, 0.3 mm drill, thin and thick stacks,
 10 x 6 mm planes, 0.8 mm antipads) in their barrel-tied variant ("tied_cases", "<case>_tied", ruling R11.11): the far
@@ -57,12 +59,15 @@ import pytest
 from emsolver.pdn import mounting
 from emsolver.pdn.mounting import _in_pad_m, _pad_mount, load_cases
 from emsolver.pdn.plane import validated
+from emsolver.pdn.plane.cavities import find_cavities
+from emsolver.pdn.plane.ports import find_ports
 from emsolver.pdn.plane.validated import (
     bga_l,
     composite_l,
     pair_l,
     plane_model_validated,
 )
+from emsolver.project import RailSpec
 
 DOC = load_cases()
 DECAPS = {c["geometry"]["name"]: c for c in DOC[validated.TIED_SECTION]}
@@ -109,42 +114,134 @@ def test_escaped_tied_cases_with_the_antipad_escape(name):
 
 
 def test_two_vias_escaped_tied_case_closer():
-    """Task 20d item 1 on the two-via footprint (two escapes per pad into two vias): -9.3 % before, the escape term
+    """Task 20d item 1 on the two-via footprint (two escapes per pad into two vias): -9.4 % before, the escape term
     on each via brings it inside 8 %; the rest is reported (task-20d-report.md)."""
     case = PHYS["two_vias_short_escape_phys_tied"]
     assert abs(_err(validated.phys_l(case, H), case)) <= 0.08
 
 
-VIA_IN_PAD = ("via_in_pad_phys", "via_in_pad_thick_phys", "case7_0402")  # two-pad parts, a via in each pad
+# Task 20d fix round 1 (ruling R20.11): the via-in-pad term (ports.py, Port.plate_l) is empirical, fitted on the
+# cavity parts (tied less near) of the fit set below; the held-out cases were declared before the fit and never scored
+# in it (validation/README.md, "The via-in-pad term"). A case run tied only shares case 7's near deck.
+VIP_FIT = ("via_in_pad_phys", "via_in_pad_thick_phys", "case7_0402", "case7_0402_cavity0p4", "case7_0402_depth0p05",
+           "case7_0402_depth0p2", "case7_0402_pads0p35")
+VIP_HELD_OUT = ("case7_0402_antipad1p0", "case7_0402_cavity0p1", "case7_0402_drill0p3", "case7_0402_half_in_pad",
+                "case7_0402_abutting", "via_in_pad_0603")
+VIP_TIED_ONLY = ("case7_0402_cavity0p4", "case7_0402_antipad1p0", "case7_0402_cavity0p1")  # near deck: case 7's own
 TOL_CAVITY_PART = 0.03
+PIN_SLACK = 0.01  # a regression pin: the measured error, + 1 point
 
 
-@pytest.mark.parametrize("name", VIA_IN_PAD)
-def test_via_in_pad_cavity_part_with_the_pad_over_the_antipad(name):
-    """Task 20d item 3: a via in the pad of a two-pad part. The body strip leaves the rail via over the near plate's
-    antipad, where its return is on the plates beyond (ports.py, Port.plate_l: item 1's term at the pad width, over
-    r_pad .. r_a). The cavity part, tied less near (FastHenry's two closures of the same copper: the branch network
-    cancels), within 3 % (before: via_in_pad -20.7 %, via_in_pad_thick -2.7 %, case7_0402 -12.6 %)."""
-    tied, near = PHYS[f"{name}_tied"], PHYS[f"{name}_near"]
-    part_2d = validated.phys_l(tied, H) - validated.phys_l(near)
-    part_fh = tied["reference_h"] - near["reference_h"]
-    assert abs(part_2d / part_fh - 1) <= TOL_CAVITY_PART, (name, part_2d, part_fh)
+def _vip_entries(name: str) -> list[str]:
+    return [f"{name}_tied"] + ([] if name in VIP_TIED_ONLY else [f"{name}_near"])
 
 
-def test_case7_footprint_tied():
-    """Task 20d item 3 on validation case 7's 0402 (via in pad, 0.2 mm drill, no antipad drawn: the fallback):
-    FastHenry 375.4 pH tied (openEMS on case 7 reads 373.9). The 2D read 345.6 (-7.9 %); within 3 %."""
-    case = PHYS["case7_0402_tied"]
-    assert abs(_err(validated.phys_l(case, H), case)) <= TOL_ESCAPE, (validated.phys_l(case, H), case["reference_h"])
+def _closures(name: str) -> tuple[dict, dict]:
+    return PHYS[f"{name}_tied"], PHYS["case7_0402_near" if name in VIP_TIED_ONLY else f"{name}_near"]
+
+
+def _cavity_part_err(name: str) -> float:
+    tied, near = _closures(name)
+    part_2d = validated.phys_l(tied, H2) - validated.phys_l(near)
+    return part_2d / (tied["reference_h"] - near["reference_h"]) - 1
+
+
+# The measured errors (2D at h / 2, as case 5), each pinned to within 1 point. The fit set's cavity parts:
+VIP_FIT_PART_ERR = {"via_in_pad_phys": -0.0162, "via_in_pad_thick_phys": 0.0117, "case7_0402": 0.0067,
+                    "case7_0402_cavity0p4": 0.0093, "case7_0402_depth0p05": 0.0124, "case7_0402_depth0p2": -0.0080,
+                    "case7_0402_pads0p35": -0.0034}
+
+
+@pytest.mark.parametrize("name", VIP_FIT)
+def test_via_in_pad_fit_set_cavity_part(name):
+    """The fit set's cavity parts: each pinned at its error after the fit, and within 3 % (before Task 20d:
+    via_in_pad -20.7 %, via_in_pad_thick -2.7 %, case7_0402 -12.6 %)."""
+    err = _cavity_part_err(name)
+    assert abs(err) <= min(TOL_CAVITY_PART, abs(VIP_FIT_PART_ERR[name]) + PIN_SLACK), (name, err)
+
+
+# the tied totals that enter board Z (R20.11):
+VIP_TIED_ERR = {"via_in_pad_phys_tied": 0.0497, "case7_0402_tied": -0.0064}
+
+
+@pytest.mark.parametrize("name", sorted(VIP_TIED_ERR))
+def test_via_in_pad_tied_totals_pinned(name):
+    """via_in_pad and case 7's 0402 tied (FastHenry 375.4 pH; openEMS on case 7 reads 373.9): the fitted term enters
+    board Z through these, so their totals are pinned too."""
+    case = PHYS[name]
+    err = _err(validated.phys_l(case, H2), case)
+    assert abs(err) <= abs(VIP_TIED_ERR[name]) + PIN_SLACK, (name, err)
+
+
+# the held-out cases: every phys entry (the near ones are the branch network alone: this term is not in them), and
+# each cavity part
+VIP_HELD_OUT_ERR = {"case7_0402_antipad1p0_tied": -0.0172, "case7_0402_cavity0p1_tied": -0.0223,
+                    "case7_0402_drill0p3_tied": 0.0797, "case7_0402_drill0p3_near": 0.1483,
+                    "case7_0402_half_in_pad_tied": -0.0655, "case7_0402_half_in_pad_near": -0.1069,
+                    "case7_0402_abutting_tied": -0.0894, "case7_0402_abutting_near": -0.1357,
+                    "via_in_pad_0603_tied": -0.0431, "via_in_pad_0603_near": -0.1101}
+VIP_HELD_OUT_PART_ERR = {"case7_0402_antipad1p0": -0.0132, "case7_0402_cavity0p1": -0.0223,
+                         "case7_0402_drill0p3": 0.0223, "case7_0402_half_in_pad": -0.0202,
+                         "case7_0402_abutting": -0.0339, "via_in_pad_0603": 0.0115}
+
+
+@pytest.mark.parametrize("name", sorted(VIP_HELD_OUT_ERR))
+def test_via_in_pad_held_out_cases(name):
+    """The held-out cases (never scored in the fit): each pinned at its measured error and inside case 5's 20 %."""
+    case = PHYS[name]
+    l_2d = validated.phys_l(case, H2) if case["geometry"]["closure"] == "tied" else validated.phys_l(case)
+    err = _err(l_2d, case)
+    assert abs(err) <= min(TOL_MOUNT, abs(VIP_HELD_OUT_ERR[name]) + PIN_SLACK), (name, err)
+
+
+@pytest.mark.parametrize("name", VIP_HELD_OUT)
+def test_via_in_pad_held_out_cavity_parts(name):
+    """The held-out cavity parts (tied less near; the near deck case 7's own where only the tied one is run)."""
+    err = _cavity_part_err(name)
+    assert abs(err) <= min(TOL_MOUNT, abs(VIP_HELD_OUT_PART_ERR[name]) + PIN_SLACK), (name, err)
+
+
+def test_via_in_pad_sets_disjoint_and_pinned():
+    """The two sets share no case, each is committed, and every held-out entry is pinned."""
+    assert not set(VIP_FIT) & set(VIP_HELD_OUT)
+    assert all(e in PHYS for name in VIP_FIT + VIP_HELD_OUT for e in _vip_entries(name))
+    assert sorted(e for name in VIP_HELD_OUT for e in _vip_entries(name)) == sorted(VIP_HELD_OUT_ERR)
+    assert sorted(VIP_FIT_PART_ERR) == sorted(VIP_FIT) and sorted(VIP_HELD_OUT_PART_ERR) == sorted(VIP_HELD_OUT)
+
+
+def _plate_l_moved(x_mm: float) -> float:
+    """Port.plate_l of case 7's 0402 rail via (tied) moved to x_mm (the pad is -0.75 .. -0.25 mm): in the pad, then
+    out of it on a 0.25 mm track from the pad edge."""
+    geo = json.loads(json.dumps(PHYS["case7_0402_tied"]["geometry"]))
+    geo["vias"][0][1] = x_mm
+    if x_mm < -0.75:
+        geo["tracks"] = [["rail", -0.75, 0.0, x_mm, 0.0, 0.25]]
+    board = validated.phys_board({"geometry": geo})
+    cavities, _ = find_cavities(board, "VDD", "GND", fringing=False)
+    ports, _, _ = find_ports(board, RailSpec("VDD", 1.0, "", []), cavities, ["C1"])
+    (port,) = ports
+    return port.plate_l[0]
+
+
+def test_strip_term_continuous_on_the_case7_footprint():
+    """Task 20d fix round 1, item 1: the via-in-pad term and the escape term are one function of the escape e. Case
+    7's rail via moved in 50 um steps from its pad centre to 0.55 mm out of the pad (r_pad 0.2 mm, r_a 0.325 mm): no
+    step of the near plate's port L above 5 pH."""
+    pl = [_plate_l_moved(-0.5 - 0.05 * k) for k in range(17)]
+    steps = np.abs(np.diff(pl))
+    assert steps.max() <= 5e-12, steps
 
 
 def test_physical_copper_cases_cover_the_footprints():
-    """The physical-copper set (R20.5) is every Task 11 footprint tied and near, the demo's four, and validation case
-    7's 0402 tied and near (Task 20d), the gate's required ones among them."""
+    """The physical-copper set (R20.5) is every Task 11 footprint tied and near, the demo's four, validation case 7's
+    0402 tied and near (Task 20d), then the via-in-pad term's fit-set variants and its held-out cases (fix round 1),
+    the gate's required ones among them."""
     spec_64 = [c["geometry"]["name"] for c in DOC["cases"]]
     want = [f"{n}_phys_{closure}" for closure in ("tied", "near") for n in spec_64]
-    assert list(PHYS) == want + [f"demo_{ref}_near" for ref in ("C10", "C30", "U1", "U3")] + \
-        ["case7_0402_tied", "case7_0402_near"]
+    want += [f"demo_{ref}_near" for ref in ("C10", "C30", "U1", "U3")] + ["case7_0402_tied", "case7_0402_near"]
+    variants = [n for n in VIP_FIT if n.startswith("case7_0402_")] + list(VIP_HELD_OUT)
+    want += [e for name in variants for e in _vip_entries(name)]
+    assert list(PHYS) == want
     assert set(validated.REQUIRED_PHYS) <= set(PHYS)
 
 

@@ -22,13 +22,13 @@ with an answer that does not come from the engine. Run with `pytest validation -
 | Plane model 3: L, T, notched | segmentation of analytic rectangles (`segmentation.py`) | 2 % off resonance, 1 % peaks, h → h/2 < 3 % | Spec §8. Measured (h/2): L 0.51 %, T 1.36 %, notched 1.21 %; peaks ≤ 0.10 %. |
 | Plane model 4: stitched cavities | two analytic cavities joined through the stitches' plate segments | 3 % off resonance and peaks, h → h/2 < 3 % | Spec §8. Measured 0.06 %, peaks 0.006 %. |
 | Plane model 4b: plate resistance | the DC solver's VDD + GND plate resistance (`run_dc`) | 15 % | Spec §5.1. Measured −0.04 %. |
-| Plane model 5: decap port L | FastHenry on the physical copper (`phys_cases`): the six decap cases tied at the GND barrel and closed in the near plane, and the demo's C10, C30, U1 and U3 closed in the near plane | 20 % | Spec §8, ruling R20.5; table below: −12.0 ... +19.9 % (two-pad parts −12.0 ... +8.9 %). R11.11's tied cases (the model's own strips): −3.4 ... −15.1 %. Since Task 20d (R20.10, the strip over the near plate's antipad) the physical-copper tied cases read −7.1 ... +5.7 % (were −9.4 ... −0.9 %), case 7's 0402 tied −1.8 % (was −7.9 %); the near closures are unchanged. |
+| Plane model 5: decap port L | FastHenry on the physical copper (`phys_cases`): the six decap cases tied at the GND barrel and closed in the near plane, the demo's C10, C30, U1 and U3 closed in the near plane, case 7's 0402, and the via-in-pad term's fit and held-out cases | 20 % | Spec §8, ruling R20.5; table below: −13.6 ... +19.9 % (two-pad parts −13.6 ... +14.8 %). R11.11's tied cases (the model's own strips): −3.4 ... −15.1 %. Since Task 20d (R20.10, the strip over the near plate's antipad) the Task 11 physical-copper tied cases read −7.1 ... +5.0 % (were −9.4 ... −0.9 %), case 7's 0402 tied −0.6 % (was −7.9 %); the near closures are unchanged. The via-in-pad term is empirical (fitted, R20.11): held-out cavity parts −3.4 ... +2.2 %, tied −8.9 ... +8.0 % (section "The via-in-pad term"). |
 | Plane model 5b: BGA via fields | FastHenry, 2 x 2 and 4 x 4 rail/GND via-in-pad fields, and the 2 x 2 with dogbone escapes | 20 % | Spec §8, §4.2, §4.3; table below. |
 | Plane model: via pair in 3D | FastHenry via pair across a plane pair, s/r 2.5 and 5 | 5 % at every h of case 2's set | Ruling R11.1; table below. pair_5 +0.1 ... +0.4 %; **pair_2p5 −8.9 ... −9.6 %: misses** (strict xfail, tolerance kept). |
 | Plane model 8: legacy equivalence | the legacy model (`pdn/run.py`) with its plane capacitance as lossy as its modal sum | 1 % \|Z_in\| | Spec §8. Measured 0.054 % (nominal), 0.060 % (ESL × 1.2, derate × 0.8). |
 | Plane model determinism | the same 2D run twice (6-layer GND/VDD/GND, two cavities, BGA load, VRM, three decaps) | bit-identical Z_board, Z_in, band, markers, quality | Sign-off results must be reproducible; one BLAS thread (conftest.py), the plane model's pool (threads.pmap) computes every value as a serial run. `test_plane_determinism.py`. |
 | Full-wave 6: rectangle vs analytic | analytic cavity (`segmentation.py` RectModel, PEC, the Debye ε(f) the full-wave sees) on Hammerstad's fringing-corrected dimensions; openEMS full check, terminated responses | resonances 2 %, \|Z\| 1 dB off resonance | Spec §8 case 6 (`-m openems`); section below. Measured: peaks within 1.26 %, 0.86 dB (raw dimensions: 2.33 %, 1.03 dB). Mesh presets Standard and Fast: within 1.23 % and 1.25 %, 0.76 dB; both pass. |
-| Full-wave 7: L and slot vs 2D | the 2D plane model, the same ports and R_t, openEMS full check end to end | §6.6: resonances 3 %, \|Z\| 2 dB off resonance | Spec §8 case 7 (`-m openems`); section below. With the full-wave mesh refined at plate corners and slots: L peaks +1.87 %, +2.27 %, +2.40 %, 1.09 dB; slot +0.97 %, 1.36 dB; both pass (on the plain λ / 20 mesh the L's resonance at 2.07 GHz read +4.32 % and failed). Mesh presets: Standard L +1.92 %, +1.71 %, +2.10 %, 1.07 dB, slot −0.08 %, 1.22 dB; Fast L +2.67 %, +1.75 %, +2.05 %, 1.46 dB, slot +1.21 %, 1.56 dB; all pass. **Since R20.5 (Task 20c) it fails and is not re-recorded:** the first peak reads −5.1 … −8.3 %, \|Z\| 2.18-2.67 dB on every preset (section below, "Case 7 since R20.5"). **Since Task 20d (R20.10) the L passes on every preset** (first peak −2.1 ... −2.9 %, 1.26-1.60 dB) **and the slot still fails** (−3.8 ... −5.1 %, 1.03-1.53 dB): not re-recorded (section below, "Case 7 since Task 20d"). |
+| Full-wave 7: L and slot vs 2D | the 2D plane model, the same ports and R_t, openEMS full check end to end | §6.6: resonances 3 %, \|Z\| 2 dB off resonance | Spec §8 case 7 (`-m openems`); section below. With the full-wave mesh refined at plate corners and slots: L peaks +1.87 %, +2.27 %, +2.40 %, 1.09 dB; slot +0.97 %, 1.36 dB; both pass (on the plain λ / 20 mesh the L's resonance at 2.07 GHz read +4.32 % and failed). Mesh presets: Standard L +1.92 %, +1.71 %, +2.10 %, 1.07 dB, slot −0.08 %, 1.22 dB; Fast L +2.67 %, +1.75 %, +2.05 %, 1.46 dB, slot +1.21 %, 1.56 dB; all pass. **Since R20.5 (Task 20c) it fails and is not re-recorded:** the first peak reads −5.1 … −8.3 %, \|Z\| 2.18-2.67 dB on every preset (section below, "Case 7 since R20.5"). **Since Task 20d (R20.10, fix round 1) the L passes on every preset only with the empirical via-in-pad term** (first peak −1.7 ... −2.5 %, 1.04-1.39 dB; without the term −4.4 ... −5.1 %, fail) **and the slot still fails** (−3.4 ... −4.6 %, 0.93-1.43 dB): not re-recorded (section below, "Case 7 since Task 20d"). |
 
 Terminals: a source pad holds all its copper cells at the source voltage; each sink pad is one
 equipotential node (a soldered lead shorts its pad), and a sink's current is shared equally by its pads.
@@ -130,7 +130,7 @@ per reference so that each test compares like with like:
 | `test_plane_multicavity.py` (cases 4, 4b) | off | the analytic cavities and the DC solver are as drawn |
 | `test_plane_legacy.py` (case 8) | off | the legacy model's rectangle has its walls at its edge |
 | `test_plane_viapair.py`, the gate's reduced cases | hand-made cavities, Δ = 0 | the exact two-cylinder form and plane_cases.json are as drawn |
-| `test_plane_mount.py` (case 5, `validated.phys_l`, `composite_l`, `bga_l`, `pair_l`) | off | FastHenry is magnetoquasistatic: its plates end at the window. On (the 1.0 mm cores most): via_in_pad_thick −0.5 %, short_escape_thick −1.5 % |
+| `test_plane_mount.py` (case 5, `validated.phys_l` (both closures; the near one reads no mesh), `composite_l`, `bga_l`, `pair_l`) | off | FastHenry is magnetoquasistatic: its plates end at the window. On (the 1.0 mm cores most): via_in_pad_thick −0.5 %, short_escape_thick −1.5 % |
 | `test_fullwave_vs_2d.py` (case 7), the production run | on | the full-wave has the fringing field |
 
 ## Plane model against FastHenry (test_plane_mount.py)
@@ -158,23 +158,23 @@ model's drawing (`tools/fasthenry/README.md`: physical copper):
 The 2D side is `phys_board`, the same copper as a board: the plane model draws it its own way. Required: the tied and
 near variants of via_in_pad, short_escape and long_escape, and the four demo footprints (`REQUIRED_PHYS`); every case
 in the section is gated. Tolerance 20 %, at h/2 for the tied ones (h → h/2 ≤ 0.11 %). Validation case 7's 0402
-(`case7_0402_tied`, `_near`, Task 20d) is in the section too, checked, not required by the gate.
+(`case7_0402_tied`, `_near`, Task 20d) and the via-in-pad term's fit-set variants and held-out cases (Task 20d fix
+round 1, "The via-in-pad term" below) are in the section too: gated like every case, not required.
 
 Task 20d (ruling R20.10) adds, in `Port.plate_l` (`ports.py`), the strip that leaves a port via over its near-plate
-antipad: an escaped via's escape (item 1) and a two-pad part's body strip over a via in its pad (item 3), each
-[L′(w, min(h_far, h_s + r_a)) − L′(w, h_s)] · ℓ. Pinned here: the single-via escaped tied cases within 3 %
-(`test_escaped_tied_cases_with_the_antipad_escape`), two_vias_short_escape within 8 %, the via-in-pad footprints'
-cavity part (tied − near, the branch cancels) within 3 % (`test_via_in_pad_cavity_part_with_the_pad_over_the_antipad`:
-via_in_pad +0.5 %, via_in_pad_thick +1.8 %, case 7's 0402 −1.5 %; before −20.7, −2.7, −12.6 %), and case 7's 0402
-tied within 3 % (`test_case7_footprint_tied`). The near closure does not change. Via-in-pad tied totals now read high
-where the near closure does (via_in_pad: near +8.9 %, tied +5.7 %). The h/2 values below.
+antipad: an escaped via's escape (item 1), [L′(w, min(h_far, h_s + r_a)) − L′(w, h_s)] · max(0, min(e, r_a) − r_pad),
+and for a via in a two-pad part's pad an empirical (fitted) term (fix round 1, ruling R20.11: "The via-in-pad term"
+below), one continuous function of the via's escape e. Pinned here: the single-via escaped tied cases within 3 %
+(`test_escaped_tied_cases_with_the_antipad_escape`), two_vias_short_escape within 8 %, and the via-in-pad term's fit
+set, held-out set and tied totals (below). The near closure does not change. Via-in-pad tied totals read high where
+the near closure does (via_in_pad: near +8.9 %, tied +5.0 %). The h/2 values below.
 
 | Case | FastHenry, physical copper (pH) | plane model before Task 20d (pH) | error | plane model (pH) | error |
 |---|---|---|---|---|---|
-| via_in_pad_phys_tied | 211.79 | 207.03 | −2.2 % | 223.90 | +5.7 % |
+| via_in_pad_phys_tied | 211.79 | 207.03 | −2.2 % | 222.32 | +5.0 % |
 | short_escape_phys_tied | 585.01 | 549.34 | −6.1 % | 571.64 | −2.3 % |
 | long_escape_phys_tied | 1413.40 | 1387.30 | −1.8 % | 1409.60 | −0.3 % |
-| via_in_pad_thick_phys_tied | 959.31 | 946.35 | −1.4 % | 978.99 | +2.0 % |
+| via_in_pad_thick_phys_tied | 959.31 | 946.35 | −1.4 % | 975.93 | +1.7 % |
 | short_escape_thick_phys_tied | 1915.86 | 1897.76 | −0.9 % | 1934.68 | +1.0 % |
 | two_vias_short_escape_phys_tied | 492.61 | 446.54 | −9.4 % | 457.68 | −7.1 % |
 | via_in_pad_phys_near | 132.09 | 143.91 | +8.9 % | 143.91 | +8.9 % |
@@ -187,8 +187,72 @@ where the near closure does (via_in_pad: near +8.9 %, tied +5.7 %). The h/2 valu
 | demo_C30_near (0201) | 285.96 | 309.50 | +8.2 % | 309.50 | +8.2 % |
 | demo_U1_near (BGA, ties) | 167.82 | 201.20 | +19.9 % | 201.20 | +19.9 % |
 | demo_U3_near (VRM, ties) | 112.49 | 92.64 | −17.6 % | 92.64 | −17.6 % |
-| case7_0402_tied (case 7's 0402) | 375.35 | 345.58 | −7.9 % | 368.52 | −1.8 % |
+| case7_0402_tied (case 7's 0402) | 375.35 | 345.58 | −7.9 % | 372.95 | −0.6 % |
 | case7_0402_near (case 7's 0402) | 168.34 | 164.57 | −2.2 % | 164.57 | −2.2 % |
+
+### The via-in-pad term (empirical, fitted; Task 20d fix round 1, ruling R20.11)
+
+A via in the pad of a two-pad part gets, in `Port.plate_l` (`ports.py`, `_strip_over_antipad_l`),
+
+ΔL′(w_pad) · (0.125 mm + 0.19 · max(0, r_a − r_pad)),  ΔL′(w) = L′(w, min(h_far, h_s + r_a)) − L′(w, h_s)
+
+(`VIP_RESIDUAL_M`, `VIP_HOLE_FRACTION`; L′ the microstrip per-length inductance, w_pad the pad width across the part,
+h_s and h_far the mounting layer's height over the near and far plates, r_a the antipad radius, r_pad the via's pad
+radius). It is **empirical (fitted)**: an antipad-independent residual plus a fifth of the strip over the antipad,
+which closes the plane model's cavity part on FastHenry's physical copper. It does not claim a mechanism. As the via
+moves out of its pad the term hands over linearly to item 1's escape term between e = r_pad and e = r_a (over at
+least 0.1 mm), so the strip term is one continuous function of the escape e. On case 7's 0402 its largest step is
+0.16 pH per 50 µm of via movement (`test_strip_term_continuous_on_the_case7_footprint`; Task 20d's first form stepped
+22.9 pH); on the unit geometry of `engine/tests/test_plane_ports.py` it is 3.7 pH (the first form 36.8).
+
+The two sets were declared before the fit; no case moved between them.
+- **Fit set:** via_in_pad_phys, via_in_pad_thick_phys, case7_0402, and case 7's 0402 with cavity 0.4 mm, depth
+  0.05 mm, depth 0.2 mm, or 0.35 mm pads (`make_cases.FIT_VARIANTS`). The target is the cavity part (tied − near), in
+  which the branch network cancels, so the term does not absorb the near closure's own error. The hole share was set
+  on the arbitration's FastHenry hole on/off decks: case 7's 0402 with its antipad filled keeps 22.6 pH of the
+  shortfall and only about 4 pH sits on the antipad (via_in_pad: 3.7 pH). The term puts 4.4 of its 27.4 pH on case
+  7's antipad.
+- **Held out:** case 7's 0402 with a 1.0 mm antipad, a 0.1 mm cavity, or a 0.3 mm drill (0.5 mm via pad); its vias
+  moved half out of their pads (e = r_pad / 2 = 0.1 mm) or abutting them (e = r_pad, a 0.25 mm track from the pad
+  edge); and an 0603 (KiCad C_0603_1608Metric pads) with a via in each pad (0.3 mm drill, 0.6 mm pad, 0.9 mm antipad)
+  on case 7's stack (`make_cases.HELD_OUT`). The last three were never used in any scoring.
+
+| Case | FastHenry tied / near (pH) | plane model tied / near, h/2 (pH) | cavity part, FastHenry → plane model | tied | Task 20d's first form: cavity part, tied |
+|---|---|---|---|---|---|
+| via_in_pad_phys (fit) | 211.79 / 132.09 | 222.32 / 143.91 | 79.70 → 78.41 (−1.6 %) | +5.0 % | +0.4 %, +5.7 % |
+| via_in_pad_thick_phys (fit) | 959.31 / 225.18 | 975.93 / 233.23 | 734.13 → 742.70 (+1.2 %) | +1.7 % | +1.6 %, +2.1 % |
+| case7_0402 (fit) | 375.35 / 168.34 | 372.95 / 164.57 | 207.00 → 208.38 (+0.7 %) | −0.6 % | −1.5 %, −1.8 % |
+| cavity 0.4 mm (fit) | 548.26 / (168.34) | 548.01 / 164.57 | 379.92 → 383.44 (+0.9 %) | −0.04 % | −0.5 %, −1.0 % |
+| depth 0.05 mm (fit) | 313.27 / 101.61 | 310.81 / 96.52 | 211.66 → 214.28 (+1.2 %) | −0.8 % | −1.3 %, −2.5 % |
+| depth 0.2 mm (fit) | 485.18 / 282.61 | 462.29 / 261.35 | 202.57 → 200.94 (−0.8 %) | −4.7 % | −2.4 %, −5.4 % |
+| pads 0.35 mm (fit) | 408.77 / 197.05 | 421.88 / 210.88 | 211.72 → 210.99 (−0.3 %) | +3.2 % | −2.6 %, +2.0 % |
+| antipad 1.0 mm (held out) | 388.77 / (168.34) | 382.08 / 164.57 | 220.43 → 217.51 (−1.3 %) | −1.7 % | +8.5 %, +3.8 % |
+| cavity 0.1 mm (held out) | 285.88 / (168.34) | 279.49 / 164.57 | 117.54 → 114.92 (−2.2 %) | −2.2 % | −4.7 %, −3.3 % |
+| drill 0.3 mm (held out) | 314.62 / 143.32 | 339.70 / 164.57 | 171.30 → 175.13 (+2.2 %) | +8.0 % | −4.7 %, +4.2 % |
+| vias half out of the pads (held out) | 555.99 / 290.23 | 519.60 / 259.20 | 265.77 → 260.39 (−2.0 %) | −6.6 % | −12.3 %, −11.5 % |
+| vias abutting the pads (held out) | 619.17 / 337.97 | 563.80 / 292.12 | 281.20 → 271.68 (−3.4 %) | −8.9 % | −13.1 %, −13.4 % |
+| 0603, via in pad (held out) | 390.47 / 175.26 | 373.63 / 155.96 | 215.21 → 217.67 (+1.2 %) | −4.3 % | +0.9 %, −4.5 % |
+
+A near value in brackets is case 7's own near deck: the antipad and the cavity are not drawn in it.
+
+Pins (`test_plane_mount.py`): each held-out entry, tied and near, and each held-out cavity part at its measured error
+plus 1 point and inside 20 %; each fit-set cavity part at its error plus 1 point and within 3 %; the tied totals of
+via_in_pad and case 7's 0402, which enter board Z, at their errors plus 1 point. The held-out near closures (drill 0.3
+mm +14.8 %, half out −10.7 %, abutting −13.6 %, 0603 −11.0 %) are the branch network's, which this term does not
+touch; their tied totals carry that error.
+
+Antipad sensitivity (case 7's 0402, antipad 0.65 → 1.0 mm, what the term adds over the plane model without it): +6.1
+pH against FastHenry's +10.4 pH (13.4 pH in all, of which the plane model's barrel and cavity give 3.0 without the
+term). Task 20d's first form added 32 pH.
+
+Envelope, fitted and validated on: pad width 0.35-0.95 mm, r_a − r_pad 0.075-0.3 mm, cavity 0.075-1.0 mm, mounting
+layer to near plate 0.05-0.2 mm, drill 0.2-0.3 mm, e from 0 to r_pad. Outside it the term is an extrapolation.
+
+Where the ~25 pH sits. FastHenry and openEMS agree on case 7's 0402 tied total (375.4 against 373.9 pH, openEMS Fine)
+but split it differently: FastHenry near 168.3, tied − near 207.0 pH; openEMS near 184.6, tied − near 189.4 pH
+(task-20d-cavity-arbitration.md §2). The term follows FastHenry's split: it is in plate_l, not in the branch. For a
+two-pad port plate_l and the branch are in series per via node, so Z_in, and board Z, are the same whichever side
+holds it. Only its form changes board results, which is what the pins check.
 
 What R20.5 changed in the two-pad branch (`branch.py`, `mount_inductance(..., closure="near")`), each term measured
 with FastHenry on this copper:
@@ -271,7 +335,7 @@ via-in-pad fields leave out.
 |---|---|---|---|---|
 | bga_2x2 | 63.29 | 52.83 | −16.5 % | 0.00 % |
 | bga_4x4 | 13.15 | 11.67 | −11.2 % | 0.13 % |
-| bga_2x2_dogbone | 227.17 | 242.94 | +6.9 % | 0.00 % |
+| bga_2x2_dogbone | 227.17 | 254.57 (before Task 20d: 242.94, +6.9 %) | +12.1 % | 0.00 % |
 
 The references are mesh-converged: from 0.05 to 0.025 mm on a 4 x 4 mm plane, bga_2x2 moves 64.40 → 64.27 pH
 (−0.2 %) and bga_2x2_dogbone 228.45 → 228.26 pH (−0.1 %) (`tools/fasthenry/README.md`).
@@ -284,8 +348,17 @@ mounting L). With the 2D via segment 17.5 µm longer, bga_2x2 reads −8.8 % (no
 line to the other's, and pair_5 agrees within +0.1 ... +0.4 % (below). The via height model is not changed (ruling
 R11.10): the closed-form mounting L uses the same rule and already reads 5-13 % high on the decap cases; it is left
 as a refinement. On the dogbone the two parts err in opposite directions: what the escapes and pad runs add over
-bga_2x2 is 190.1 pH in the plane model against 163.9 pH in FastHenry (+16 %), and the vias read low as above, so the
-case lands at +6.9 % (+9.1 % with the via segment 17.5 µm longer).
+bga_2x2 is 201.7 pH in the plane model against 163.9 pH in FastHenry (+23 %; 190.1 pH, +16 %, before Task 20d), and
+the vias read low as above, so the case lands at +12.1 % (+6.9 % before Task 20d).
+
+Task 20d's escape term (item 1: the escape's run over the near plate's antipad returns on the plates beyond) applies to
+the dogbone's escapes too and adds 11.6 pH (242.94 → 254.57 pH). Ruling R20.12 asked whether FastHenry supports it on a
+multi-pin part. The committed deck draws the near plane's antipad holes (0.8 mm across, round each rail via:
+`+ hole circle` in `cases/bga_2x2_dogbone.inp`). The same deck with those two holes removed (a scratch deck, nothing
+else changed) reads 214.48 pH, so the holes add 12.69 pH in FastHenry. Of that, the barrel through the hole gives 2.9
+pH in the plane model without the term (its plate_l barrel segment), which leaves 9.8 pH for the escapes over the
+holes. Both 12.7 and 9.8 pH are within ±50 % of the 11.6 pH the term adds, so the term stays on multi-pin escapes. The
+rest of the dogbone's +12.1 % is the escapes and pad runs reading high and the vias low (above).
 
 Via pairs (ruling R11.1: barrels r = 0.15 mm, s/r 2.5 and 5, 10 x 10 mm plane pair, d = 0.1 mm; the return via shorts
 the plates, the port via comes up through an antipad in the near plate). 2D: two via nodes on the same plane,
@@ -330,7 +403,7 @@ processes kept two cores busy) case 4 alone took 100-176 s; with one BLAS thread
 | 3 | the L, \|Z11\|, \|Z21\|, \|Z22\|, 6 frequencies to 0.75 GHz | 0.46 % | 2 % | 0.17 s |
 | 4 | \|Z11\|, \|Z21\|, \|Z22\|, 5 frequencies to 0.76 GHz | 0.04 % | 3 % | 0.50 s |
 | 4b | the L at 100 kHz | 0.04 % | 15 % | 0.03 s |
-| 5 | the 16 physical-copper cases: Task 11's six tied (the short at each GND via barrel) and near, the demo's four near | 19.89 % (demo_U1_near) | 20 % | 0.08 s |
+| 5 | the 35 physical-copper cases: Task 11's six tied (the short at each GND via barrel) and near, the demo's four near, case 7's 0402 tied and near, the via-in-pad term's 17 fit-set and held-out entries | 19.89 % (demo_U1_near) | 20 % | 0.18 s |
 | 5b | the three BGA fields (via-in-pad 2 x 2, 4 x 4; 2 x 2 dogbone) | 16.5 % (bga_2x2) | 20 % | 0.03 s |
 | 8 | 10 frequencies 0.1 MHz - 1 GHz, nominal and corner | 0.06 % | 1 % | 0.32 s |
 
@@ -650,26 +723,37 @@ Re-recording would take fresh runs of about 1.5 h on 4 cores, and it would write
 would then fail closed on every preset. The committed record still reads "passed". Whether to re-record, or to fix the
 cavity part first, is left to a ruling.
 
-**Case 7 since Task 20d (ruling R20.10): the L passes, the slot still fails; not re-recorded.** Task 20d adds the
-strip over the near plate's antipad to the two-pad ports (case 7's 0402: tied 345.6 → 368.5 pH against FastHenry's
-375.4 and openEMS's 373.9 on Fine) and grows each cavity by Hammerstad's edge extension (0.093 mm a side on case 7's
-0.2 mm cavity). The full-wave records are unchanged: every run is served from the cache under its old key (the
-comparison script asserts the hit). 2D → full-wave, from the cached records:
+**Case 7 since Task 20d (rulings R20.10, R20.11): the L passes only with the fitted via-in-pad term, the slot still
+fails; not re-recorded.** Task 20d adds the strip over the near plate's antipad to the two-pad ports and grows each
+cavity by Hammerstad's edge extension (0.093 mm a side on case 7's 0.2 mm cavity). Case 7's parts have their vias in
+their pads, so what their ports gain is the via-in-pad term, which is empirical (fitted on FastHenry; "The via-in-pad
+term" above): case 7's 0402 tied 345.6 → 373.0 pH against FastHenry's 375.4 and openEMS's 373.9 on Fine. The L's pass
+is conditional on that term: without it (the escape term and the fringing only) the L fails on every preset. The
+full-wave records and XML are unchanged: every run is served from the cache under its old key (the comparison script
+asserts the hit), and the 12 openEMS inputs (both shapes, every preset, each port excited) hash the same before and
+after (sha256 44d45739…). 2D → full-wave, from the cached records (Task 20d's first form, in its report, read the L
+−2.89 / −2.84 / −2.13 %, the slot −4.06 / −5.05 / −3.82 %):
 
 | Case 7 since Task 20d | L peaks | L worst \|Z\| | L | slot peak | slot worst \|Z\| | slot |
 |---|---|---|---|---|---|---|
-| fine | 0.590 → 0.572 GHz (−2.89 %), +0.83 %, +2.60 % | 1.60 dB at 2.56 GHz | pass | 0.671 → 0.644 GHz (−4.06 %) | 1.03 dB at 2.68 GHz | fail |
-| standard | −2.84 %, +0.28 %, +2.31 % | 1.58 dB at 2.56 GHz | pass | −5.05 % | 1.51 dB at 2.94 GHz | fail |
-| fast | −2.13 %, +0.32 %, +2.25 % | 1.26 dB at 2.56 GHz | pass | −3.82 % | 1.53 dB at 2.51 GHz | fail |
+| fine | 0.587 → 0.572 GHz (−2.47 %), +0.96 %, +2.65 % | 1.39 dB at 2.56 GHz | pass | 0.668 → 0.644 GHz (−3.60 %) | 0.93 dB at 2.62 GHz | fail |
+| standard | −2.42 %, +0.41 %, +2.36 % | 1.36 dB at 2.56 GHz | pass | −4.61 % | 1.41 dB at 2.94 GHz | fail |
+| fast | −1.71 %, +0.45 %, +2.30 % | 1.04 dB at 2.56 GHz | pass | −3.37 % | 1.43 dB at 2.51 GHz | fail |
+| fine, without the via-in-pad term | 0.603 → 0.572 GHz (−5.12 %), +0.12 %, +2.33 % | 2.86 dB at 2.56 GHz | fail | −6.47 % | 1.58 dB at 2.75 GHz | fail |
+| standard, without | −5.07 %, −0.43 %, +2.04 % | 2.82 dB at 2.56 GHz | fail | −7.44 % | 2.00 dB at 2.94 GHz | fail |
+| fast, without | −4.37 %, −0.39 %, +1.98 % | 2.50 dB at 2.56 GHz | fail | −6.24 % | 2.04 dB at 2.51 GHz | fail |
+
+With the term the 2D U1↔C1 loop reads 1127.4 pH on the L (full-wave 1132.6, Fine) and 869.8 pH on the slot (886.8);
+without it 1072.7 and 815.1.
 
 What is left is the plane capacitance and the slot's loop. From Z at low frequency (fine), the full-wave's plane
 capacitance is above the 2D model's by 4.4 % on the L (136.1 against 130.4 pF) and 5.5 % on the slot (120.8 against
 114.6 pF), with the 2D plane already grown by Δ. About 1.4 points of it is the Debye fit's εr′ above the 2D model's
 constant εr at these frequencies (§6.6's dispersion cause); the rest is fringing beyond Hammerstad's extension on a
-small plane with a slot. The slot's port loop also reads 3 % low (861.1 against 886.8 pH; its mutual term −33.8
-against −41.7 pH). Together they put the slot's first peak 4-5 % high. Because the slot still fails, fw_cases.json
-was not re-recorded (EMSOLVER_RECORD_FW_CASES unset): the committed record still reads "passed", and `-m openems`
-fails all six case 7 tests. The L's fail check_reproduced only (their verdict passes, but the 2D side's peaks and
+small plane with a slot. The slot's port loop also reads 2 % low (869.8 against 886.8 pH; Task 20d's first form 861.1;
+its mutual term −33.8 against −41.7 pH). Together they put the slot's first peak 3-5 % high. Because the slot still
+fails, fw_cases.json was not re-recorded (EMSOLVER_RECORD_FW_CASES unset): the committed record still reads "passed",
+and `-m openems` fails all six case 7 tests. The L's fail check_reproduced only (their verdict passes, but the 2D side's peaks and
 \|Z\| no longer match the record's); the slot's fail check_reproduced on their verdict too.
 
 The ring-down stop (`runner.run_excitation`, `post.ringdown_at`): while openEMS runs, the runner reads the probe files

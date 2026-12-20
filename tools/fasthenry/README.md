@@ -54,6 +54,13 @@ python3 tools/fasthenry/make_cases.py --run --jobs 2 --only via_in_pad_phys_near
 python3 tools/fasthenry/make_cases.py --run --jobs 2 --only via_in_pad_phys_tied short_escape_phys_tied \
     long_escape_phys_tied via_in_pad_thick_phys_tied short_escape_thick_phys_tied two_vias_short_escape_phys_tied
     # physical copper, tied: 6-10 min and <= 3.5 GB each (45 min in all with an openEMS run beside them)
+python3 tools/fasthenry/make_cases.py --run --jobs 2 --only case7_0402_tied case7_0402_near
+python3 tools/fasthenry/make_cases.py --run --jobs 2 --only case7_0402_cavity0p4_tied case7_0402_depth0p05_tied \
+    case7_0402_depth0p05_near case7_0402_depth0p2_tied case7_0402_depth0p2_near case7_0402_pads0p35_tied \
+    case7_0402_pads0p35_near   # the via-in-pad term's fit set: 8-12 min and <= 4.1 GB per tied case
+python3 tools/fasthenry/make_cases.py --run --jobs 2 --only case7_0402_antipad1p0_tied case7_0402_cavity0p1_tied \
+    case7_0402_drill0p3_tied case7_0402_drill0p3_near case7_0402_half_in_pad_tied case7_0402_half_in_pad_near \
+    case7_0402_abutting_tied case7_0402_abutting_near via_in_pad_0603_tied via_in_pad_0603_near   # its held-out set
 ```
 
 This rewrites `cases/*.inp` and `engine/src/emsolver/pdn/mount_l_cases.json` (geometry of each case, the solved
@@ -258,25 +265,32 @@ centre (0.47 r on short_escape, 0.56 r on the 0201 without via pads). This is th
 F.Cu | 0.1 mm | In1 | 0.2 mm | In2, 35 µm copper, the plane model's fallback antipad (barrel radius + 0.2 mm, 0.65 mm
 across) since case 7's board draws none. Tied 375.35 pH (openEMS on case 7's copper, Fine: 373.9), near 168.34 pH.
 
-**Via-in-pad study (Task 20d item 3; one-off, scratch decks from `inp_phys` on case 7's 0402 with one parameter
-changed; not in the JSON).** Tied and near, pH; the plane model before and after Task 20d's pad strip over the
-antipad (`ports.py`):
+**The via-in-pad term's fit and held-out cases (`FIT_VARIANTS`, `HELD_OUT`, in "phys_cases"; Task 20d fix round 1,
+ruling R20.11).** The plane model's via-in-pad term (`ports.py`) is empirical, fitted on FastHenry's physical copper
+(`validation/README.md`, "The via-in-pad term"). Its fit set is via_in_pad_phys, via_in_pad_thick_phys, case7_0402
+and four variants of case 7's 0402 with one parameter changed; its held-out set, declared before the fit, is three
+more variants and three new geometries (the vias half out of their pads, abutting them, an 0603 via-in-pad). Where
+the near deck would be case 7's own (the antipad and the cavity are not drawn in it), only the tied closure is run.
+pH, 100 MHz, planes 10 x 6 mm at 0.05 mm, top copper at 0.025 mm:
 
-| Variant | FastHenry tied | near | cavity part (tied − near) | plane model's cavity part before → after |
+| Case | Set | Changed from case 7's 0402 | tied | near |
 |---|---|---|---|---|
-| case 7's 0402 (cavity 0.2, depth 0.1, antipad 0.65, drill 0.2, pad 0.5) | 375.35 | 168.34 | 207.01 | 181.01 (−12.6 %) → 203.95 (−1.5 %) |
-| cavity 0.1 mm | 285.88 | 168.34 | 117.54 | 96.63 (−17.8 %) → 111.96 (−4.7 %) |
-| cavity 0.4 mm | 548.26 | 168.34 | 379.92 | 349.77 (−7.9 %) → 377.99 (−0.5 %) |
-| depth 0.05 mm | 313.27 | 101.61 | 211.66 | 181.01 (−14.5 %) → 208.90 (−1.3 %) |
-| depth 0.2 mm | 485.18 | 282.61 | 202.57 | 181.01 (−10.6 %) → 197.71 (−2.4 %) |
-| antipad 1.0 mm | 388.77 | 168.34 | 220.43 | 184.03 (−16.5 %) → 239.15 (+8.5 %) |
-| drill 0.3 mm, via pad 0.5 mm | 314.62 | 143.32 | 171.30 | 149.51 (−12.7 %) → 163.24 (−4.7 %) |
-| pads 0.35 mm | 408.77 | 197.05 | 211.72 | 181.01 (−14.5 %) → 206.14 (−2.6 %) |
+| case7_0402 | fit | (cavity 0.2, depth 0.1, antipad 0.65, drill 0.2 / via pad 0.4, 0.5 mm pads) | 375.35 | 168.34 |
+| case7_0402_cavity0p4 | fit | cavity 0.4 mm | 548.26 | (168.34) |
+| case7_0402_depth0p05 | fit | F.Cu to In1 0.05 mm | 313.27 | 101.61 |
+| case7_0402_depth0p2 | fit | F.Cu to In1 0.2 mm | 485.18 | 282.61 |
+| case7_0402_pads0p35 | fit | 0.35 mm pads | 408.77 | 197.05 |
+| case7_0402_antipad1p0 | held out | antipad 1.0 mm | 388.77 | (168.34) |
+| case7_0402_cavity0p1 | held out | cavity 0.1 mm | 285.88 | (168.34) |
+| case7_0402_drill0p3 | held out | drill 0.3 mm, via pad 0.5 mm | 314.62 | 143.32 |
+| case7_0402_half_in_pad | held out | vias at ∓0.85 mm: 0.1 mm beyond the pad edge, the via pad overlapping the pad | 555.99 | 290.23 |
+| case7_0402_abutting | held out | vias at ∓0.95 mm: the via pad touching the pad edge, a 0.25 mm track joining them | 619.17 | 337.97 |
+| via_in_pad_0603 | held out | 0603 (C_0603_1608Metric: 0.9 x 0.95 mm roundrect pads at ∓0.775 mm, ratio 0.25), a via in each pad (0.3 mm drill, 0.6 mm pad), antipad 0.9 mm | 390.47 | 175.26 |
 
-The near closure does not see the drill (the plane model's two-pad strips run to the via centres): 164.57 against
-143.32 at 0.3 mm. The arbitration's hole on/off decks (task-20d-cavity-arbitration.md §2) put only 4 pH of case 7's
-shortfall on the antipad; the rest stays with the hole filled. The term is an engineering stand-in for that interface
-(task-20d-report.md, item 3).
+The bracketed near values are case 7's own near deck. The fit-set variants and the 1.0 mm antipad, 0.1 mm cavity and
+0.3 mm drill decks are the ones Task 20d's study ran as scratch decks: their regenerated bodies are identical and
+FastHenry reproduces their values. The arbitration's hole on/off decks (task-20d-cavity-arbitration.md §2) put only
+4 pH of case 7's 0402 shortfall on the antipad; the rest stays with the hole filled.
 
 ## Where the JSON lives
 

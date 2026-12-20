@@ -182,3 +182,55 @@ Why the numbers move:
   `test_plane_planemap.py`, `test_plane_mesh.py`, and validation cases 3, 4, 4b, 5 and 8.
 - `test_plane_mesh.py::test_port_plate_l_from_the_near_plate_antipad`: plate_l is now the barrel term plus the pad
   strip over the antipad.
+
+## Task 20d fix round 1 (rulings R20.11, R20.12): the via-in-pad term, empirical and continuous in the escape
+
+One change to the plane model's numbers (`engine/src/emsolver/pdn/plane/ports.py`, `Port.plate_l`;
+`validation/README.md`, "The via-in-pad term"):
+
+- A via in a two-pad part's pad gets an empirical (fitted) term, ΔL′(w_pad) · (0.125 mm + 0.19 · max(0, r_a −
+  r_pad)), in place of Task 20d's ΔL′(w_pad) · (r_a − r_pad). As the via moves out of its pad, it hands over linearly
+  to the escape term between e = r_pad and e = r_a, so the strip term is one continuous function of the escape e.
+- The demo's C30-C33 (0201) have their vias at e = 0.4 mm, between r_pad (0.3 mm) and r_a (0.5 mm). Before, they had
+  the escape term alone over (e − r_pad); now they also keep half of the via-in-pad term. C10 and C11 (e ≥ r_a) and
+  U1, U3 (multi-pin: no via-in-pad term; their escapes keep the escape term, R20.12) are unchanged.
+
+The golden was recaptured with `EMSOLVER_RECAPTURE_GOLDENS=1`.
+
+| File | Model | Change | Why |
+|---|---|---|---|
+| `engine/tests/data/demo_pdn_2d.golden.json` | plane model | rewritten | C30-C33's port L (L_eff to U1 +7.9 pH each) moved every field that follows Z_in. `quality` unchanged: unknowns 3157, delta 0.72 %, peak_shift 0.04 %, converged. `plane_validated` unchanged (case 5, demo_U1_near 19.89 %). Test: `test_pdn.py::test_pdn_run_2d_golden` |
+| `engine/tests/data/demo_pdn_switch_off.golden.json`, `demo_pdn_cavity.golden.json` | legacy | unchanged | `pdn/cavity.py` and `pdn/run.py` are not touched |
+| `engine/tests/data/demo_dc_switch_off.golden.json` | DC and report | unchanged | the same PDN findings |
+| `engine/src/emsolver/pdn/plane_cases.json` | gate references | unchanged | analytic references on hand-made cavities (`test_plane_cases_json_no_drift`) |
+
+### Before and after: examples/demo, rail +0V85_CORE, plane model
+
+| | Before (2544121) | After |
+|---|---|---|
+| L_eff to U1 (effectiveness table) | C10 890 pH, C11 895 pH, C30-C33 638-647 pH | C10 890 pH, C11 895 pH, C30-C33 646-655 pH |
+| M1: worst point of the first band over target | 881 kHz, 14.9 mΩ | 881 kHz, 14.9 mΩ |
+| M2: \|Z\| at f_max | 100 MHz, 240 mΩ | 100 MHz, 241 mΩ |
+| M3: first resonance of Z_board at U1 | 712.0 MHz, 1.42 Ω | 712.0 MHz, 1.42 Ω (+0.05 %) |
+| Plane/decap anti-resonance (above f_max, not a marker) | 380 MHz, 6.88 Ω | 378 MHz, 6.96 Ω |
+| Board alone between the capacitors and U1 at f_max | 207 mΩ (≈ 330 pH) | 208 mΩ (≈ 331 pH) |
+| \|Z\| over target (PDN findings) | 501 kHz to 1.19 MHz; 1.73 MHz to f_max | the same |
+| PDN check | fails (PDN-TARGET, PDN-FMAX) | fails (PDN-TARGET, PDN-FMAX) |
+| `warn` findings | 2 MODEL-UNCONFIRMED | the same |
+
+Why the numbers move: the four 0201 decaps nearest U1 gain 7.9 pH each in their loop (+1.2 % L_eff), which lifts
+|Z| at f_max by 0.3 % and moves the plane/decap anti-resonance 0.3 % down. The legacy curve (`legacy_z`) is
+unchanged.
+
+**Verdicts that flip:** none.
+
+### Test expectations that changed (not goldens)
+
+- `test_rpc.py::test_partly_held_direct_sweep_touchstone_refused_effectiveness_said`: the Z_board memo is now 440
+  entries, was 340. The small plane pair's two-pad parts have their vias in their pads, so their ports moved with the
+  new term and so did the peaks the sweep refines: 430 entries no longer hold M1, and 460 hold every matrix.
+- `test_plane_ports.py`: the strip term's tests (`test_port_plate_l_adds_the_strip_over_the_antipad`,
+  `test_strip_term_continuous_in_the_escape`, `test_strip_term_constants_are_the_fitted_ones`) and
+  `test_plane_mesh.py::test_port_plate_l_from_the_near_plate_antipad` follow the new form.
+- `validation/test_plane_mount.py`: the via-in-pad term's fit set, held-out set and tied totals are pinned at their
+  measured errors; `test_case7_footprint_tied` and the 3 % cavity-part test are replaced by those pins.

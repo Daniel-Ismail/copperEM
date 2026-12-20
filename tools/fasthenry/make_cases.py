@@ -499,6 +499,49 @@ CASE7_FOOTPRINT = {"stack": {"top_t_mm": 0.035, "depth_mm": 0.1, "near_t_mm": 0.
                    "top_mesh_mm": PHYS_TOP_MM,
                    "pads": [["rail", "rect", -0.5, 0.0, 0.5, 0.5, 0.0], ["ret", "rect", 0.5, 0.0, 0.5, 0.5, 0.0]],
                    "tracks": [], "vias": [["rail", -0.5, 0.0, 0.2, 0.4], ["ret", 0.5, 0.0, 0.2, 0.4]]}
+
+
+def _case7(stack: dict | None = None, **change) -> dict:
+    """CASE7_FOOTPRINT with `change` (and `stack`'s entries) replaced."""
+    c = json.loads(json.dumps(CASE7_FOOTPRINT))
+    c["stack"].update(stack or {})
+    return {**c, **change}
+
+
+# The plane model's via-in-pad term (pdn/plane/ports.py, Task 20d fix round 1, ruling R20.11) is empirical. Its fit
+# set (validation/README.md, "The via-in-pad term") is via_in_pad_phys, via_in_pad_thick_phys, case7_0402 and these
+# variants of case 7's 0402 (one parameter changed; only the tied closure where the near deck would be case 7's own).
+FIT_VARIANTS = {
+    "case7_0402_cavity0p4": (_case7(stack={"cavity_mm": 0.4}), (TIED,), "cavity 0.4 mm"),
+    "case7_0402_depth0p05": (_case7(stack={"depth_mm": 0.05}), (TIED, NEAR), "depth 0.05 mm"),
+    "case7_0402_depth0p2": (_case7(stack={"depth_mm": 0.2}), (TIED, NEAR), "depth 0.2 mm"),
+    "case7_0402_pads0p35": (_case7(pads=[["rail", "rect", -0.5, 0.0, 0.35, 0.35, 0.0],
+                                         ["ret", "rect", 0.5, 0.0, 0.35, 0.35, 0.0]]), (TIED, NEAR), "pads 0.35 mm"),
+}
+# Its held-out set, declared before the fit and never scored in it: case 7's 0402 with one parameter changed (antipad
+# 1.0 mm, cavity 0.1 mm, drill 0.3 mm with a 0.5 mm via pad), the same 0402 with its vias moved out of the pads, half
+# out (via centre r_pad / 2 = 0.1 mm beyond the pad edge, the via pad overlapping the pad) and abutting (r_pad = 0.2 mm
+# beyond: the via pad touches the pad edge, joined to it by a 0.25 mm track, as a board connects them), and an 0603
+# (KiCad C_0603_1608Metric pads, 0.9 x 0.95 mm roundrect at -/+0.775 mm) with a via in each pad (0.3 mm drill, 0.6 mm
+# pad, 0.9 mm antipad) on case 7's stack. Where the near closure would be case 7's own deck (the antipad and the cavity
+# are not drawn in it), only the tied closure is run.
+HELD_OUT = {
+    "case7_0402_antipad1p0": (_case7(antipad_mm=1.0), (TIED,), "antipad 1.0 mm"),
+    "case7_0402_cavity0p1": (_case7(stack={"cavity_mm": 0.1}), (TIED,), "cavity 0.1 mm"),
+    "case7_0402_drill0p3": (_case7(vias=[["rail", -0.5, 0.0, 0.3, 0.5], ["ret", 0.5, 0.0, 0.3, 0.5]]), (TIED, NEAR),
+                            "drill 0.3 mm, via pad 0.5 mm"),
+    "case7_0402_half_in_pad": (_case7(vias=[["rail", -0.85, 0.0, 0.2, 0.4], ["ret", 0.85, 0.0, 0.2, 0.4]]),
+                               (TIED, NEAR), "vias half out of the pads (escape 0.1 mm)"),
+    "case7_0402_abutting": (_case7(vias=[["rail", -0.95, 0.0, 0.2, 0.4], ["ret", 0.95, 0.0, 0.2, 0.4]],
+                                   tracks=[["rail", -0.75, 0.0, -0.95, 0.0, 0.25],
+                                           ["ret", 0.75, 0.0, 0.95, 0.0, 0.25]]),
+                            (TIED, NEAR), "vias abutting the pads (escape 0.2 mm)"),
+    "via_in_pad_0603": (_case7(antipad_mm=0.9,
+                               pads=[["rail", "roundrect", -0.775, 0.0, 0.9, 0.95, 0.25],
+                                     ["ret", "roundrect", 0.775, 0.0, 0.9, 0.95, 0.25]],
+                               vias=[["rail", -0.775, 0.0, 0.3, 0.6], ["ret", 0.775, 0.0, 0.3, 0.6]]),
+                        (TIED, NEAR), "0603, a via in each pad"),
+}
 PHYS_CASES = ([dict(name=f"{c['name']}_{PHYS}_{TIED}", kind=PHYS, closure=TIED, footprint=c["name"], **phys_decap(c))
                for c in CASES]
               + [dict(name=f"{c['name']}_{PHYS}_{NEAR}", kind=PHYS, closure=NEAR, footprint=c["name"], **phys_decap(c))
@@ -506,7 +549,14 @@ PHYS_CASES = ([dict(name=f"{c['name']}_{PHYS}_{TIED}", kind=PHYS, closure=TIED, 
               + [dict(name=f"demo_{ref}_{NEAR}", kind=PHYS, closure=NEAR, footprint=f"examples/demo {ref}",
                       stack=DEMO_STACK, antipad_mm=1.0, plating_mm=0.025, **fp) for ref, fp in DEMO_FOOTPRINTS.items()]
               + [dict(name=f"case7_0402_{closure}", kind=PHYS, closure=closure, footprint="validation case 7 0402",
-                      **CASE7_FOOTPRINT) for closure in (TIED, NEAR)])
+                      **CASE7_FOOTPRINT) for closure in (TIED, NEAR)]
+              + [dict(name=f"{name}_{closure}", kind=PHYS, closure=closure,
+                      footprint=f"validation case 7 0402, {what} (via-in-pad fit set)", **fp)
+                 for name, (fp, closures, what) in FIT_VARIANTS.items() for closure in closures]
+              + [dict(name=f"{name}_{closure}", kind=PHYS, closure=closure,
+                      footprint=f"validation case 7 0402, {what} (held out)" if name.startswith("case7") else
+                      f"{what} (held out)", **fp)
+                 for name, (fp, closures, what) in HELD_OUT.items() for closure in closures])
 SECTIONS = (("cases", CASES), ("tied_cases", TIED_CASES), ("multi_pin_cases", BGA_CASES), ("pair_cases", PAIR_CASES),
             ("phys_cases", PHYS_CASES))
 
