@@ -254,3 +254,99 @@ def test_bga_rail_300_columns_measured():  # C12.9: measured, no target of its o
           f"{len(model.k2)} modes, basis {model.red_k.shape[1]} + {model.red_m.shape[0]}; modal build {t_build:.1f} s, "
           f"{per_f:.2f} s per frequency and eps scale (a sweep evaluates about 1500), direct solve {t_direct:.1f} s "
           "(the guard makes about 27)")
+
+
+# ---- the full-wave check's finishing work (Task 20b fix round 1, Minor 3) ------------------------------------------
+
+_FW_FINISH = r"""
+import io, json, math, time
+from dataclasses import replace
+import numpy as np
+from cases import pdn_8layer_board
+from emsolver import rpc
+from emsolver.pdn.fullwave import runner
+from emsolver.pdn.fullwave.compare import fw_result
+from emsolver.pdn.fullwave.post import FwRun
+from emsolver.pdn.plane import run as pr
+from emsolver.pdn.plane.run import curve_for
+
+
+def records(curve, excite, r_t=0.2, f_top=1e9, n=200, span=25e-9):
+    # FwRuns of the ports `excite` excited: the 2D model's own port signals for the check's pulse, R_t at every port
+    dt = 1 / (3 * f_top)
+    m = math.ceil(400e-9 / dt)
+    f = np.fft.rfftfreq(m, dt)[1:]
+    z = curve.zb(f, 1.0)
+    p = z.shape[1]
+    tau = runner.pulse_length(f_top) / 6
+    t = np.arange(m) * dt
+    spec = np.fft.rfft(np.exp(-(((t - 3 * tau) / tau) ** 2)) * np.cos(np.pi * f_top * (t - 3 * tau)))[1:]
+    a, ts, steps = z + r_t * np.eye(p)[None], np.linspace(0, span, n), round(span / 1e-13)
+    out = []
+    for k in excite:
+        drive = np.zeros(p)
+        drive[k] = 1
+        v = np.linalg.solve(a, (z @ drive)[..., None])[..., 0]
+        sig = []
+        for h in (v, (drive[None] - v) / r_t):
+            full = np.zeros((len(f) + 1, p), complex)
+            full[1:] = h * spec[:, None]
+            sig.append(np.array([np.interp(ts, t, row) for row in np.fft.irfft(full, m, axis=0).T]))
+        out.append(FwRun(tuple(q.name for q in curve.ports), k, ts, sig[0], sig[1], span / steps, steps, "ringdown"))
+    return out
+
+
+board, spec = pdn_8layer_board()
+spec = replace(spec, fmax_hz=400e6)  # past ~290 MHz: the sweep is extended (to 1.15 GHz)
+srv = rpc.Server(io.StringIO())
+srv.boards["b8"] = board
+job = srv._pdn_job("b8", board, spec)
+curve = curve_for(job.result, spec.port_ref)
+names = [q.name for q in curve.ports]
+got = {"ports": len(names)}
+for mode in ("quick", "full"):
+    runs = records(curve, [names.index(spec.port_ref)] if mode == "quick" else range(len(names)))
+    keys = list(pr._CACHE)
+    t = time.perf_counter()  # rpc._fw_check after the runs
+    grid = np.geomspace(max(r.f_lo for r in runs), rpc.FW_F_TOP, 201)
+    fw = fw_result(runs, key="k" * 64, mode=mode, f=grid, r_t=0.2, f_top=rpc.FW_F_TOP, strap_l={}, preset="fast",
+                   cells=1)
+    pj = srv._apply_fullwave("b8", board, spec, fw, "fw")
+    got[mode] = {"s": time.perf_counter() - t, "top": float(pj.result.f.max()), "same_cache": list(pr._CACHE) == keys,
+                 "compared": bool(pj.result.fullwave["comparison"]), "used": pj.result.fullwave["used"]}
+srv.close()
+print(json.dumps(got))
+"""
+
+
+@pytest.mark.perf
+def test_8layer_fullwave_finish_within_its_reserve():
+    """A check's finishing work (rpc._fw_check after its runs: fw_result on its 201-point grid, then the PDN job's rail
+    run again with the check, on the job's cached plane model) fits rpc.FINISH_S, the reserve the runs leave it, on the
+    8-layer perf board (validation/cases.py pdn_8layer_board: 100 x 80 mm, 60 decaps, 63 ports) at f_max 400 MHz, its
+    sweep extended to 1.15 GHz: a quick check and a full one (63 runs; it could not run within the default limit,
+    but its finishing is the largest). Synthetic records (the 2D model's own port signals), BLAS capped as the engine
+    caps it (cli.py). Measured 2.4-2.9 s (quick) and 1.9-2.9 s (full) on 4 cores; the quick check took 33.0 s before
+    Task 20b fix round 1 (the extended sweep re-meshed: a new cache entry, its modal model built again)."""
+    import json
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    from emsolver.rpc import FINISH_S
+
+    root = Path(__file__).resolve().parents[2]
+    env = {k: v for k, v in os.environ.items() if not k.endswith("_NUM_THREADS")}
+    env.update({k: "1" for k in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS")})
+    env["PYTHONPATH"] = os.pathsep.join([str(root / "validation"), env.get("PYTHONPATH", "")])
+    out = subprocess.run([sys.executable, "-c", _FW_FINISH], env=env, capture_output=True, text=True, check=True,
+                         cwd=root)
+    got = json.loads(out.stdout.strip().splitlines()[-1])
+    print(f"8-layer full-wave finishing: {got}")
+    assert got["ports"] >= 60
+    for mode in ("quick", "full"):
+        r = got[mode]
+        assert r["top"] >= 1.15e9 * 0.999 and r["same_cache"] and r["compared"], r
+        assert r["s"] < FINISH_S, r
+    assert got["full"]["used"] is True

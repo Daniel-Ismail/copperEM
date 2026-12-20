@@ -76,6 +76,11 @@ PdnResult.fullwave, and:
 - current, the sweep reaches past the comparison band's top (Task 19 review R19.3): to (1 + compare.MATCH)
   min(f_top, compare.BAND_FMAX f_max) where that is above the sweep's own top, at the default grid's 80 points a
   decade; else compare's rule 3 masks the band's top MATCH (a peak there could pair with one past the 2D side's end).
+  The extension is evaluated on the run's own plane model (Task 20b fix round 1): the cache entry of the sweep
+  without it (the key's f_top), so its mesh h and its modal model (modes kept to several times its f_top: modal.py's
+  λ_cut), Z_board evaluated at the extra frequencies; no re-mesh, no new cache entry (which could evict the run's
+  own: pdn.effectiveness and pdn.touchstone would then find it gone). A guard remedy rebuilds the modal model for
+  the entry's own f_top (_Plane.f_top).
   PdnResult.fullwave["f_fw"] / ["z_fw"] give the full-wave curve on the sweep's frequencies in [f_lo, top]: a quick
   check's |Z| at the load with every other port in its termination (what it is compared on), a full check's |Z_in|
   with the elements (what signs off); None where it is not compared (a full check: not used).
@@ -284,6 +289,7 @@ class _Plane:
     coarse: _Field | None = None  # the first pair's coarser mesh, None when skipped
     h: float = 0.0  # auto_h
     floor: float = 0.0  # mesh.h_floor: no mesh of the run is finer
+    f_top: float = 0.0  # Hz: the top it was built for (its key; auto_h's and every modal model's f_top)
     finer: _Field | None = None  # one more refinement of fine (spec §5.6, R12.2), built when first needed
     finer_note: Note | None = None  # why there is none, once tried
     finer_tried: bool = False
@@ -355,13 +361,14 @@ def run_pdn_plane(board: Board, spec: RailSpec, decaps: list[Decap], vrm: Vrm, z
     t0 = time.perf_counter()
     check_pdn(board, spec.net, spec.ref_net, spec.port_ref)
     grid = default_grid() if f is None else np.unique(np.asarray(f, dtype=np.float64))
+    f_top = float(grid.max())  # the plane model's (its cache key, h, modal cut): the sweep's top without the check
     if fullwave is not None and not fullwave.stale:
-        grid = _past_the_band(grid, fullwave.f_top, f_max)
+        grid = _past_the_band(grid, fullwave.f_top, f_max)  # on the same plane model (module docstring: Full-wave)
     report = progress or (lambda _: None)
     decap_refs = [ref for d in decaps for ref in d.refs]
     with capped():
         gate = start(plane_model_validated)  # once per process: beside the cache entry's build
-        plane = _plane(board, spec, decap_refs, float(grid.max()), report)
+        plane = _plane(board, spec, decap_refs, f_top, report)
         validated = gate.result()
         if not plane.cavities:
             return _legacy(board, spec, decaps, vrm, z_target, f_max, f, plane.notes, mounts, mount_warnings)
@@ -444,7 +451,7 @@ def _build(board: Board, spec: RailSpec, decap_refs: list[str], f_top: float, ke
         coarse, fine = (base, other) if hb is not None else (other, base)
     legacy, _, layers = find_plane_and_layers(board, net, ref_net, spec.port_ref)
     return _Plane(key, cavities, list(dict.fromkeys([*notes, *([skip] if skip else [])])), ports, stitches, branches,
-                  fine, coarse, h, floor, legacy=(legacy, layers), net=net)
+                  fine, coarse, h, floor, f_top, legacy=(legacy, layers), net=net)
 
 
 def _finer_h(h: float, floor: float) -> float | None:
@@ -788,7 +795,7 @@ def _guard(curve: _Curve, points: list[tuple[float, float, float, float]]) -> fl
 
 
 def _signoff(fld: _Field, plane: _Plane, decaps, vrm, load_ref: str, grid: np.ndarray, f_max: float, report,
-             beside: Callable[[np.ndarray, np.ndarray], object] | None = None
+             beside: Callable[[np.ndarray, np.ndarray], object] | None = None, f_top: float | None = None
              ) -> tuple[_Curve, np.ndarray, np.ndarray, np.ndarray, float, list[Note], Future | None]:
     """The sign-off sweep on one mesh with its guard and remedies (module docstring, steps 5 and 6): (curve, f, Z_in
     nominal, corners, guard error, the remedy's note, beside's future). beside(f, |Z_in|), when given, runs in a thread
@@ -803,7 +810,7 @@ def _signoff(fld: _Field, plane: _Plane, decaps, vrm, load_ref: str, grid: np.nd
         early = None
     if err > GUARD_TOL and fld.tol > MODAL_TOL / 10 * (1 + 1e-9):  # rebuild once at tol / 10 (spec §5.4)
         report({"phase": "modes", "step": 0, "steps": 1})
-        _model(fld, float(grid.max()), MODAL_TOL / 10)
+        _model(fld, float(grid.max()) if f_top is None else f_top, MODAL_TOL / 10)
         report({"phase": "modes", "step": 1, "steps": 1})
         curve = _Curve(fld, plane, decaps, vrm, load_ref)
         f, zc, corners = _sweep_curve(curve, grid, report)
@@ -867,7 +874,7 @@ def _element_decaps(board: Board, spec: RailSpec, decaps: list[Decap]) -> list[D
 def _run(board, spec, given: list[Decap], vrm, z_target, f_max, grid, plane: _Plane, validated, report,
          t0, fullwave: FwResult | None = None) -> PdnResult:
     decaps = _element_decaps(board, spec, given)
-    f_top = float(grid.max())
+    f_top = plane.f_top  # a modal model rebuilt below is the entry's: for its own top, whatever the sweep's
     sign, coarse = plane.fine, plane.coarse
 
     def signed(coarse: _Field | None, sign: _Field):
@@ -877,7 +884,7 @@ def _run(board, spec, given: list[Decap], vrm, z_target, f_max, grid, plane: _Pl
         if coarse is not None and coarse.model is not None and sign.model is not None and coarse.tol <= sign.tol:
             def beside(f, z):
                 return _pair(coarse, sign, plane, decaps, vrm, spec.port_ref, f, z, f_max, lambda _: None)
-        *out, early = _signoff(sign, plane, decaps, vrm, spec.port_ref, grid, f_max, report, beside)
+        *out, early = _signoff(sign, plane, decaps, vrm, spec.port_ref, grid, f_max, report, beside, f_top)
         if early is not None:
             report({"phase": "converge", "step": 0, "steps": 1})
             pair = early.result()

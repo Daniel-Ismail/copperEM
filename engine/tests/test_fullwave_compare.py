@@ -861,6 +861,27 @@ def test_fullwave_empty_band_is_not_compared_at_run_level(strip2d):
     assert "not compared" in html and "agree" not in html.replace("disagree", "")
 
 
+def test_sweep_extension_reuses_the_runs_plane_model(strip2d):
+    """The sweep's extension past its top (test_sweep_extended_with_fullwave) is evaluated on the run's own plane model
+    (Task 20b fix round 1, Minor 3): the same cache entry and mesh h (no re-mesh for the higher top, no new entry
+    that could evict the run's own from the CACHE_SIZE-entry cache: pdn.effectiveness and pdn.touchstone of the run
+    still find it, curve_for gives its curve), its Z_board evaluated at the extra frequencies. The extension's values
+    are the field model's own: Z_board there equals the run's curve's."""
+    board, _base, curve = strip2d
+    fw = replace(_scaled_full(curve, lambda f: np.full(f.shape, 1.0)), f_top=2e9)
+    base = pr.run_pdn_plane(board, STRIP_SPEC, STRIP_DECAPS, STRIP_VRM, 0.05, 400e6)
+    keys = list(pr._CACHE)
+    r = pr.run_pdn_plane(board, STRIP_SPEC, STRIP_DECAPS, STRIP_VRM, 0.05, 400e6, fullwave=fw)
+    assert list(pr._CACHE) == keys and r.z_board_key == base.z_board_key
+    assert (r.quality.h, r.quality.h2, r.quality.unknowns) == (base.quality.h, base.quality.h2, base.quality.unknowns)
+    assert r.f.max() > 1.3e9 and r.fullwave["comparison"]["compared"]
+    again = pr.curve_for(base, "U1")
+    assert again is not None
+    ext = r.f[r.f > 1e9 * (1 + 1e-9)]
+    assert np.allclose(np.abs(r.z_complex[r.f > 1e9 * (1 + 1e-9)]),
+                       np.abs(again(ext, 1.0, 1.0, 1.0)), rtol=1e-9)
+
+
 def test_sweep_extended_with_fullwave(strip2d):
     """With a full-wave result attached, the 2D sweep reaches (1 + MATCH) min(f_top, 3 f_max) (Task 19 review R19.3):
     the comparison's rule 3 then judges the whole band [f_lo, min(f_top, 3 f_max)] (its top 15 % masked when the 2D

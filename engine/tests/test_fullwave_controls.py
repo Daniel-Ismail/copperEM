@@ -30,6 +30,7 @@ from emsolver.pdn.fullwave.post import (
     read_run,
     ringdown_at,
 )
+from emsolver.pdn.fullwave.presets import PRESET_NAMES
 from emsolver.pdn.fullwave.runner import (
     TIME_LIMIT_S,
     CheckEstimate,
@@ -401,10 +402,10 @@ def test_estimate_check_per_preset(fake, tmp_path, monkeypatch, clock):
     s = _settings()
     zb = _rlc(5e-9, 2e-9)
     cache = FwCache(tmp_path / "c")
-    roomy = 2 * TIME_LIMIT_S  # Fine at the fake's speed: 3 runs of about 16 min, 20 with the margin
+    roomy = 3 * TIME_LIMIT_S  # Fine at the fake's speed: 3 runs of about 26 min, 33 with the margin
     e = estimate_check(exe, 1, m, mesh, s, "full", cache=cache, zb=lambda f: zb(f, p), time_limit_s=roomy)
     assert isinstance(e, CheckEstimate) and e.preset == "fine" and e.cells == mesh.cells and e.dt == 1e-13
-    t_rd = predict_ringdown(lambda f: zb(f, p), 0, s.r_t, s.f_top)
+    t_rd = runner.RINGDOWN_FACTOR["fine"] * predict_ringdown(lambda f: zb(f, p), 0, s.r_t, s.f_top)  # the factor
     assert e.ringdown_s == pytest.approx(t_rd) and t_rd > 20e-9
     assert e.steps == math.ceil(t_rd / 1e-13 - 1e-9) and e.runs == p and e.cached_runs == 0
     mcps = MCPS * runner.SPEED_FACTOR["fine"]  # the model is Fine's: its calibrated speed corrected (Task 20b)
@@ -453,8 +454,9 @@ def test_estimate_predicts_with_the_full_wave_ports_strap_loop(fake, tmp_path, m
         z[:, 0, 0] += 2j * np.pi * np.asarray(f) * 2e-9
         return z
 
-    assert e.ringdown_s == pytest.approx(predict_ringdown(with_loop, 0, s.r_t, s.f_top))
-    assert e.ringdown_s > 1.5 * predict_ringdown(lambda f: zb(f, p), 0, s.r_t, s.f_top)
+    k = runner.RINGDOWN_FACTOR[m.preset]  # test_ringdown_factor_never_short
+    assert e.ringdown_s == pytest.approx(k * predict_ringdown(with_loop, 0, s.r_t, s.f_top))
+    assert e.ringdown_s > 1.5 * k * predict_ringdown(lambda f: zb(f, p), 0, s.r_t, s.f_top)
 
 
 def test_fits_keeps_a_margin(fake, tmp_path, monkeypatch, clock):
@@ -703,3 +705,52 @@ def test_fine_estimate_corrected_never_optimistic(fake, tmp_path, monkeypatch):
         mcps = 100.0 * runner.SPEED_FACTOR[preset]
         assert e.mcells_per_s == pytest.approx(mcps)
         assert e.seconds == pytest.approx(mesh.cells * e.steps / (mcps * 1e6) + runner._setup_s(mesh))
+
+
+# Task 20b fix round 1 (R20.13): predict_ringdown's steps against the cached full-wave records' (post.ringdown_at on
+# each record: where the runner's stop holds), (predicted, actual) steps per run, the 2D model at 1ce1dc2 (after
+# Tasks 20c/20d) with the full-wave ports' strap loop, as estimate_check takes it; no openEMS run
+# (/tmp/t20b_fix1/rd_records.py). The demo's U1 quick check; cases 7 and 6, every excitation (case 6's "2D" side is
+# its analytic reference). Fine's records of cases 6 and 7 ran to their bound: their ring-down read off the record.
+RINGDOWN_VS_RUN = {
+    "fast": {"demo U1": (168_872, 196_032), "7_lshape C1": (45_330, 34_768), "7_lshape U1": (44_190, 34_768),
+             "7_slot C1": (31_200, 23_716), "7_slot U1": (31_200, 23_716), "6 P1": (7_826, 6_305),
+             "6 P2": (7_130, 6_305)},
+    "standard": {"demo U1": (196_051, 228_706), "7_lshape C1": (78_242, 63_112), "7_lshape U1": (76_273, 63_112),
+                 "7_slot C1": (66_180, 52_208), "7_slot U1": (66_180, 52_208), "6 P1": (11_365, 9_118),
+                 "6 P2": (10_355, 9_118)},
+    "fine": {"7_lshape C1": (157_679, 124_285), "7_lshape U1": (153_712, 124_285), "7_slot C1": (104_612, 81_921),
+             "7_slot U1": (104_612, 81_921), "6 P1": (29_171, 23_328), "6 P2": (26_578, 23_328)},
+}
+
+
+def test_ringdown_factor_never_short(fake, monkeypatch):
+    """The 2D model's predicted ring-down was 14 % short on the demo (Task 20b's real run: 168,872 steps against
+    196,032; Standard's record the same, 0.857) since Tasks 20c/20d lowered the 2D ports' loop inductance, and 13-32 %
+    long on cases 6 and 7: the error follows the board (within 3 % from preset to preset on each), not the preset.
+    estimate_check takes each run's predicted ring-down times runner.RINGDOWN_FACTOR[preset] (one value, the worst
+    record's): no record's run is longer than its estimate's steps, on any preset, and the factor is no larger than
+    that (1.17 at most)."""
+    worst = max(act / pred for recs in RINGDOWN_VS_RUN.values() for pred, act in recs.values())
+    assert worst == pytest.approx(228_706 / 196_051)
+    for preset in PRESET_NAMES:
+        k = runner.RINGDOWN_FACTOR[preset]
+        assert worst <= k <= 1.17, preset
+        for name, (pred, act) in RINGDOWN_VS_RUN.get(preset, {}).items():
+            assert k * pred >= act, (preset, name)
+    exe, _log = fake
+    monkeypatch.setenv("FAKE_OEMS_DT", "1e-13")
+    monkeypatch.setattr(runner, "calibrate", lambda *a, **k: MCPS)
+    s = _settings()
+    zb = _rlc(5e-9, 2e-9)
+    cavities, _ = find_cavities(_board(), "VDD", "GND")
+    for preset in PRESET_NAMES:
+        m = build_fw_model(_board(), SPEC, find_ports(_board(), SPEC, cavities, ["C1"])[0], preset=preset)
+        m.strap_l = {}
+        mesh = build_mesh(m, F_TOP)
+        p = len(m.ports)
+        e = estimate_check(exe, 1, m, mesh, s, "quick", load=0, zb=lambda f, p=p: zb(f, p), time_limit_s=None)
+        t_rd = runner.RINGDOWN_FACTOR[preset] * predict_ringdown(lambda f, p=p: zb(f, p), 0, s.r_t, s.f_top)
+        assert e.ringdown_s == pytest.approx(t_rd)
+        assert e.steps == math.ceil(t_rd / 1e-13 - 1e-9) < steps_for(s.f_lo, 1e-13)
+        assert e.f_lo == pytest.approx(f_lo_rule(e.steps * 1e-13, "ringdown", s.f_lo))

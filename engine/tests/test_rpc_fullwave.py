@@ -25,7 +25,8 @@ from test_fullwave_runner import _alive, _starts, make_fake
 RAIL = {"net": "VDD", "ref_net": "GND", "voltage": 1.0, "source": {"ref": "U2"},
         "sinks": [{"ref": "U1", "current_a": 2.0}], "port": {"ref": "U1"}}
 MCPS = 1000.0  # the calibrated speed (fixture `speed`): every preset's check of this board fits the default limit
-ROW_KEYS = {"preset", "validated", "cells", "steps", "runs", "cached_runs", "seconds", "fits", "capped", "f_lo_hz"}
+ROW_KEYS = {"preset", "validated", "cells", "steps", "runs", "cached_runs", "seconds", "fits", "capped", "f_lo_hz",
+            "note"}
 ESTIMATE_KEYS = {"job_id", "mode", "time_limit_s", "default", "why", "presets", "cells", "steps", "runs", "seconds",
                  "f_lo_hz", "cached_runs"}
 RESULT_KEYS = {"fw_job_id", "job_id", "mode", "preset", "time_limit_s", "capped", "rung_down", "f_lo_hz", "f_top_hz",
@@ -109,6 +110,13 @@ def _wait_for(path: Path, timeout: float = 20.0) -> str:
     raise AssertionError(f"{path} not written within {timeout} s")
 
 
+def _finest_validated(refused=()) -> str | None:
+    """The default when every preset's check fits (runner.default_preset): the finest preset fullwave_validated
+    passes, `refused` left out; None when none does."""
+    ok = [p for p in PRESET_NAMES if p not in refused and fullwave_validated(p)[0]]
+    return ok[-1] if ok else None
+
+
 # ---- pdn.fullwave.locate ---------------------------------------------------------------------------------------
 
 def test_locate_remember(fake, tmp_path, monkeypatch):
@@ -160,10 +168,13 @@ def test_estimate_lists_presets_and_default(fake, speed, monkeypatch):
             assert row["seconds"] > 0 and row["steps"] > 0 and 10e6 <= row["f_lo_hz"] < 300e6
         cells = [r["cells"] for r in e["presets"]]
         assert cells == sorted(cells) and len(set(cells)) == 3
-        assert e["default"] == "fine" and e["why"].startswith("fine")
+        want = _finest_validated()
+        assert e["default"] == want and (want is None or e["why"].startswith(want))
+        if want is not None:
+            top = e["presets"][PRESET_NAMES.index(want)]
+            assert {k: e[k] for k in ("cells", "steps", "runs", "seconds", "f_lo_hz", "cached_runs")} == {
+                k: top[k] for k in ("cells", "steps", "runs", "seconds", "f_lo_hz", "cached_runs")}
         fine = e["presets"][2]
-        assert {k: e[k] for k in ("cells", "steps", "runs", "seconds", "f_lo_hz", "cached_runs")} == {
-            k: fine[k] for k in ("cells", "steps", "runs", "seconds", "f_lo_hz", "cached_runs")}
         full = srv.m_pdn_fullwave_estimate({"job_id": job, "mode": "full"})
         assert [r["runs"] for r in full["presets"]] == [3, 3, 3]
         # slow enough to tell the presets apart: a limit Fast fits with room and Standard does not
@@ -174,7 +185,7 @@ def test_estimate_lists_presets_and_default(fake, speed, monkeypatch):
         limit = 1.2 * runner.FIT_MARGIN * fast_s + rpc.FINISH_S + runner.tail_s() + 60.0
         assert limit < std_s
         tight = srv.m_pdn_fullwave_estimate({"job_id": job, "mode": "quick", "time_limit_s": limit})
-        assert tight["time_limit_s"] == limit and tight["default"] == "fast"
+        assert tight["time_limit_s"] == limit and tight["default"] == _finest_validated(("standard", "fine"))
         assert [r["fits"] for r in tight["presets"]] == [True, False, False]
         assert tight["presets"][2]["capped"] and tight["presets"][2]["f_lo_hz"] > fine["f_lo_hz"]
         # a preset whose model is refused
@@ -190,7 +201,7 @@ def test_estimate_lists_presets_and_default(fake, speed, monkeypatch):
         ref = srv.m_pdn_fullwave_estimate({"job_id": job, "mode": "quick"})
         assert ref["presets"][0] == {"preset": "fast", "refused": "a short at this mesh's resolution: pick a finer "
                                                                   "preset"}
-        assert ref["default"] == "fine"
+        assert ref["default"] == _finest_validated(("fast",))
         for params, word in (({"job_id": job, "mode": "half"}, "mode"),
                              ({"job_id": job, "mode": "quick", "time_limit_s": 0}, "time_limit_s"),
                              ({"job_id": job, "mode": "quick", "time_limit_s": "45 min"}, "time_limit_s"),
@@ -247,17 +258,19 @@ def test_run_progress_and_result(fake, speed):
     full-wave Z on its band [f_lo, top] (the fake's 1 ohm at the load), the comparison with the 2D model, the
     sign-off curve with its source per frequency (a quick check: the 2D model's), the preset's validation, the time
     limit and whether a run was capped. Kept: fetched again, the same."""
+    want = _finest_validated()
+    preset = want or "fine"  # none validated: no default, the preset given
     with Engine() as srv:
         job = _pdn(srv)
-        assert srv.m_pdn_fullwave_estimate({"job_id": job, "mode": "quick"})["default"] == "fine"
-        started = srv.m_pdn_fullwave_run({"job_id": job, "mode": "quick"})
+        assert srv.m_pdn_fullwave_estimate({"job_id": job, "mode": "quick"})["default"] == want
+        started = srv.m_pdn_fullwave_run({"job_id": job, "mode": "quick", **({} if want else {"preset": preset})})
         assert set(started) == {"fw_job_id"}
         fw = started["fw_job_id"]
         r = _wire(srv.m_pdn_fullwave_result({"fw_job_id": fw}))
         assert set(r) == RESULT_KEYS and r["fw_job_id"] == fw and r["job_id"] == job
-        assert r["mode"] == "quick" and r["preset"] == "fine" and r["time_limit_s"] == runner.TIME_LIMIT_S
+        assert r["mode"] == "quick" and r["preset"] == preset and r["time_limit_s"] == runner.TIME_LIMIT_S
         assert r["capped"] is False and r["rung_down"] is True and r["runs"] == 1 and r["ports"] == ["C1", "U1", "U2"]
-        assert r["validated"] == list(fullwave_validated("fine")) and r["used"] is False  # quick: never signs off
+        assert r["validated"] == list(fullwave_validated(preset)) and r["used"] is False  # quick: never signs off
         assert r["f_lo_hz"] == pytest.approx(10e6) and r["f_top_hz"] == 1e9 and r["cells"] > 0 and r["r_t"] > 0
         f, z = np.array(r["f"]), np.array(r["z_fw"])
         assert len(f) == len(z) > 10 and f.min() >= r["f_lo_hz"] and np.all(np.diff(f) > 0)
@@ -271,7 +284,7 @@ def test_run_progress_and_result(fake, speed):
         assert _wire(srv.m_pdn_fullwave_result({"fw_job_id": fw})) == r
     prog = _sent(srv)
     assert prog and all(set(p) == PROGRESS_KEYS for p in prog)
-    assert {p["fw_job_id"] for p in prog} == {fw} and {p["preset"] for p in prog} == {"fine"}
+    assert {p["fw_job_id"] for p in prog} == {fw} and {p["preset"] for p in prog} == {preset}
     assert prog[0]["phase"] == "estimate" and "run" in {p["phase"] for p in prog}
     stepping = [p for p in prog if p["phase"] == "run" and p["step"] is not None and p["step"] > 0]
     assert stepping and all(p["run"] == 1 and p["runs"] == 1 and p["excite"] == "U1" for p in stepping)
@@ -446,3 +459,271 @@ def test_report_names_sources(fake, speed, tmp_path):
         w3 = srv.m_pdn_result({"job_id": job3, "fw_job_id": fw})["fullwave"]
         assert w3["stale"] is False and w3["used"] is True
         assert _err(srv.m_pdn_result, {"job_id": job3, "fw_job_id": "nope"}).code == INVALID_PARAMS
+
+
+# ---- shutdown, cancel never queued, the limit from pdn.fullwave.run (Task 20b fix round 1) ----------------------
+
+def _line(rid: int, method: str, **params) -> str:
+    return json.dumps({"jsonrpc": "2.0", "id": rid, "method": method, "params": params})
+
+
+def _reply(srv, rid: int, timeout: float = 10.0) -> dict | None:
+    """The response with id `rid` the server wrote, waited for up to `timeout` s; None when there is none by then."""
+    t0 = time.monotonic()
+    while True:
+        for line in srv.out.getvalue().splitlines():
+            msg = json.loads(line)
+            if msg.get("id") == rid:
+                return msg
+        if time.monotonic() - t0 > timeout:
+            return None
+        time.sleep(0.02)
+
+
+def _slow_kept(srv, monkeypatch, delay: float = 0.5) -> None:
+    """srv's PDN job lookup takes `delay` s: a pdn.fullwave.run or estimate request is still in the request pool when
+    close() starts (the review's race: it waits for its PDN job and probes openEMS first)."""
+    kept = srv._pdn_kept
+
+    def slow(params):
+        time.sleep(delay)
+        return kept(params)
+
+    monkeypatch.setattr(srv, "_pdn_kept", slow)
+
+
+def _dead(pids: Path) -> bool:
+    return not pids.exists() or not any(_alive(int(p)) for p in pids.read_text().split())
+
+
+def test_close_stops_every_check(fake, speed, tmp_path, monkeypatch):
+    """close() (serve() at the end of its input) stops every full-wave check and estimate within seconds, its openEMS
+    killed (no process outlives the engine): a check whose openEMS runs, and a pdn.fullwave.run or estimate still in
+    the request pool when close() starts, which is refused once the engine is closing (FULLWAVE_CANCELLED, "the
+    engine is shutting down") instead of starting a check close() would then wait for (the fake hangs 60 s)."""
+    monkeypatch.setenv("FAKE_OEMS", "slow:1")  # U1's run hangs until killed
+    pids = tmp_path / "pids.txt"
+    # a check whose openEMS runs
+    srv = rpc.Server(io.StringIO())
+    srv.boards["fw"] = _board()
+    fw = srv.m_pdn_fullwave_run({"job_id": _pdn(srv), "mode": "quick", "preset": "fast"})["fw_job_id"]
+    oems, child = (int(x) for x in _wait_for(pids).split())
+    t0 = time.monotonic()
+    srv.close()
+    assert time.monotonic() - t0 < 10 and not _alive(oems) and not _alive(child)
+    assert _err(srv.m_pdn_fullwave_result, {"fw_job_id": fw}).code == rpc.FULLWAVE_CANCELLED
+    # a run request in flight when close() starts
+    pids.unlink()
+    srv = rpc.Server(io.StringIO())
+    srv.boards["fw"] = _board()
+    job = _pdn(srv)
+    _slow_kept(srv, monkeypatch)
+    srv.submit(_line(1, "pdn.fullwave.run", job_id=job, mode="quick", preset="fast"))
+    t0 = time.monotonic()
+    srv.close()
+    assert time.monotonic() - t0 < 10 and _dead(pids)
+    r = _reply(srv, 1, 0.0)
+    assert r["error"]["code"] == rpc.FULLWAVE_CANCELLED and "shutting down" in r["error"]["message"]
+    assert not srv.fw_cancels and srv.fw_active is None
+    # an estimate in flight when close() starts (its calibration would hang)
+    monkeypatch.undo()  # the real calibration (on the fake, which hangs in it)
+    (tmp_path / "again").mkdir()
+    exe, _log = make_fake(tmp_path / "again", monkeypatch)
+    monkeypatch.setenv("EMSOLVER_OPENEMS", str(exe.path))
+    monkeypatch.setenv("FAKE_OEMS", "calhang")
+    pids = tmp_path / "again" / "pids.txt"
+    srv = rpc.Server(io.StringIO())
+    srv.boards["fw"] = _board()
+    job = _pdn(srv)
+    _slow_kept(srv, monkeypatch)
+    srv.submit(_line(2, "pdn.fullwave.estimate", job_id=job, mode="quick"))
+    t0 = time.monotonic()
+    srv.close()
+    assert time.monotonic() - t0 < 10 and _dead(pids)
+    r = _reply(srv, 2, 0.0)
+    assert r["error"]["code"] == rpc.FULLWAVE_CANCELLED and "shutting down" in r["error"]["message"]
+
+
+def test_cancel_never_waits_behind_full_wave_waits(fake, speed, tmp_path, monkeypatch):
+    """pdn.fullwave.cancel is answered on the reader's thread, never queued behind the request workers: with every
+    worker waiting for the check (pdn.fullwave.result, pdn.result with its fw_job_id: up to the time limit), a cancel
+    still stops it at once, and the waits then end with FULLWAVE_CANCELLED."""
+    monkeypatch.setenv("FAKE_OEMS", "slow:1")  # U1's run hangs until killed
+    pids = tmp_path / "pids.txt"
+    with Engine() as srv:
+        job = _pdn(srv)
+        fw = srv.m_pdn_fullwave_run({"job_id": job, "mode": "quick", "preset": "fast"})["fw_job_id"]
+        oems, _child = (int(x) for x in _wait_for(pids).split())
+        waits = [_line(1, "pdn.fullwave.result", fw_job_id=fw), _line(2, "pdn.fullwave.result", fw_job_id=fw),
+                 _line(3, "pdn.fullwave.result", fw_job_id=fw), _line(4, "pdn.result", job_id=job, fw_job_id=fw)]
+        for line in waits:  # the pool's four workers, all waiting
+            srv.submit(line)
+        time.sleep(0.3)
+        t0 = time.monotonic()
+        srv.submit(_line(5, "pdn.fullwave.cancel", fw_job_id=fw))
+        r = _reply(srv, 5, 5.0)
+        assert r is not None and r["result"] == {"cancelled": True} and time.monotonic() - t0 < 5
+        for rid in (1, 2, 3, 4):
+            assert _reply(srv, rid)["error"]["code"] == rpc.FULLWAVE_CANCELLED
+        assert not _alive(oems)
+
+
+def test_time_limit_counts_from_run(fake, speed, monkeypatch):
+    """The check's time limit runs from pdn.fullwave.run (docs/rpc.md), the wait for openEMS included: a check that
+    waits behind an estimate holding openEMS (fw_lock) for 400 of its 600 s is still back within 600 s of the call,
+    its runs capped to what is left."""
+    clock = FakeClock()
+    monkeypatch.setattr(runner, "_clock", clock)
+    monkeypatch.setattr(runner, "ABORT_GRACE_S", 30.0)
+    monkeypatch.setattr(runner, "POST_S", 20.0)
+    monkeypatch.setenv("FAKE_OEMS", "live:0.999:0.01")  # never rings down
+    with Engine() as srv:
+        job = _pdn(srv)
+        srv.fw_lock.acquire()  # an estimate's calibration holds openEMS
+        t0 = clock.now()
+        fw = srv.m_pdn_fullwave_run({"job_id": job, "mode": "quick", "preset": "fast", "time_limit_s": 600})
+        time.sleep(0.3)
+        clock.t += 400.0
+        srv.fw_lock.release()
+        r = _wire(srv.m_pdn_fullwave_result(fw))
+        assert clock.now() - t0 <= 600.0
+    assert r["capped"] is True and r["time_limit_s"] == 600.0
+
+
+def test_cancel_dropped_when_the_check_cannot_start(fake, speed, monkeypatch):
+    """A check the engine cannot start (its worker pool shut down) leaves nothing behind: no active check, no kept
+    job, no cancel event (close() would set it for nothing), and the error says the engine is shutting down."""
+    with Engine() as srv:
+        job = _pdn(srv)
+
+        def shut(*a, **k):
+            raise RuntimeError("cannot schedule new futures after shutdown")
+
+        monkeypatch.setattr(srv.fw_pool, "submit", shut)
+        err = _err(srv.m_pdn_fullwave_run, {"job_id": job, "mode": "quick", "preset": "fast"})
+        assert err.code == rpc.FULLWAVE_CANCELLED and "shutting down" in err.message
+        assert srv.fw_active is None and not srv.fw_jobs and not srv.fw_cancels
+
+
+# ---- currency against the openEMS found now; the estimate without the 2D curve (Task 20b fix round 1) ------------
+
+def test_currency_needs_the_openems_found_now(fake, speed, monkeypatch):
+    """A check is current for another PDN job only while the openEMS this engine checks with now (pdn.fullwave.locate's)
+    is the one it ran on: after an upgrade the check is stale there (not used), a result applied before included;
+    the check's own PDN job keeps the result the check computed."""
+    with Engine() as srv:
+        job = _pdn(srv)
+        fw = srv.m_pdn_fullwave_run({"job_id": job, "mode": "full", "preset": "fast"})["fw_job_id"]
+        srv.m_pdn_fullwave_result({"fw_job_id": fw})
+        other = _pdn(srv, "fw", {**RAIL, "port": {"ref": "C1"}})
+        w = srv.m_pdn_result({"job_id": other, "fw_job_id": fw})["fullwave"]
+        assert w["stale"] is False and w["used"] is True
+        exe = srv._openems()
+        monkeypatch.setattr(srv, "_openems", lambda: rpc.OpenEms(exe.path, "v0.38.0"))
+        w = srv.m_pdn_result({"job_id": other, "fw_job_id": fw})["fullwave"]
+        assert w["stale"] is True and w["used"] is False
+        own = srv.m_pdn_result({"job_id": job, "fw_job_id": fw})["fullwave"]
+        assert own["stale"] is False and own["used"] is True
+
+
+def test_estimate_says_when_it_takes_the_bound(fake, speed):
+    """Without the job's 2D curve at the full-wave ports (here: the plane model's cache emptied), the estimate cannot
+    predict the ring-down and takes each run's bound (runner.run_bound): every row says so (note), and so does why."""
+    with Engine() as srv:
+        job = _pdn(srv)
+        e = _wire(srv.m_pdn_fullwave_estimate({"job_id": job, "mode": "quick"}))
+        assert all(r["note"] is None for r in e["presets"])
+        assert "bound" not in e["why"]
+        rpc.plane_run.clear_cache()
+        b = _wire(srv.m_pdn_fullwave_estimate({"job_id": job, "mode": "quick"}))
+        for r, r0 in zip(b["presets"], e["presets"]):
+            assert set(r) == ROW_KEYS and "bound" in r["note"] and "2D" in r["note"]
+            assert r["steps"] > r0["steps"]
+        assert "bound" in b["why"]
+
+
+def test_estimate_says_when_it_waited_for_openems(fake, speed, monkeypatch):
+    """The estimate's 300 s bound (rpc.ESTIMATE_LIMIT_S) running out while it waits for openEMS (another estimate
+    holds it) says so, not that its calibration and set-ups took too long."""
+    monkeypatch.setattr(rpc, "ESTIMATE_LIMIT_S", 0.5)
+    with Engine() as srv:
+        job = _pdn(srv)
+        srv.fw_lock.acquire()  # another estimate's calibration holds openEMS
+        try:
+            err = _err(srv.m_pdn_fullwave_estimate, {"job_id": job, "mode": "quick"})
+        finally:
+            srv.fw_lock.release()
+        assert err.code == rpc.FULLWAVE_ERROR and "waited 0.5 s for openEMS" in err.message
+        assert "longer than" not in err.message and not srv.fw_cancels
+
+
+# ---- region_mm, another rail net, eviction, the quick check's finding (Task 20b fix round 1, Minor 7) -----------
+
+def test_region_without_the_signoff_port(fake, speed):
+    """region_mm that leaves the sign-off load (U1, at x = 14 mm) out: every preset's estimate is refused (no
+    default), and a check started anyway fails with FULLWAVE_ERROR naming the load and region_mm; pdn.result with its
+    fw_job_id returns the same error."""
+    with Engine() as srv:
+        job = _pdn(srv)
+        region = [0, 0, 10, 16]  # C1 (5, 8) and U2 (3, 3) inside
+        e = srv.m_pdn_fullwave_estimate({"job_id": job, "mode": "quick", "region_mm": region})
+        assert e["default"] is None and [set(r) for r in e["presets"]] == [{"preset", "refused"}] * 3
+        assert all("U1" in r["refused"] and "region_mm" in r["refused"] for r in e["presets"])
+        fw = srv.m_pdn_fullwave_run({"job_id": job, "mode": "quick", "preset": "fast", "region_mm": region})
+        err = _err(srv.m_pdn_fullwave_result, fw)
+        assert err.code == rpc.FULLWAVE_ERROR and "U1" in err.message and "region_mm" in err.message
+        again = _err(srv.m_pdn_result, {"job_id": job, **fw})
+        assert (again.code, again.message) == (err.code, err.message)
+
+
+def test_check_of_another_rail_net(fake, speed):
+    """pdn.result with the fw_job_id of a check of another rail (net, reference net) is -32602 naming both."""
+    with Engine() as srv:
+        job = _pdn(srv)
+        fw = srv.m_pdn_fullwave_run({"job_id": job, "mode": "quick", "preset": "fast"})
+        srv.m_pdn_fullwave_result(fw)
+        other = _pdn(srv, "fw", {**RAIL, "net": "GND", "ref_net": "VDD"})
+        err = _err(srv.m_pdn_result, {"job_id": other, **fw})
+        assert err.code == INVALID_PARAMS and "VDD over GND" in err.message and "GND over VDD" in err.message
+
+
+def test_finished_checks_kept(fake, speed):
+    """The engine keeps rpc.KEEP_FW finished checks: past them the least recently finished or fetched one is evicted,
+    its fw_job_id then RESULT_GONE (1004) to pdn.fullwave.result, pdn.fullwave.cancel and pdn.result; a fetch keeps
+    a check."""
+    assert rpc.KEEP_FW == 2
+    with Engine() as srv:
+        job = _pdn(srv)
+        ids = []
+        for _ in range(3):
+            fw = srv.m_pdn_fullwave_run({"job_id": job, "mode": "quick", "preset": "fast"})["fw_job_id"]
+            srv.m_pdn_fullwave_result({"fw_job_id": fw})
+            ids.append(fw)
+            if len(ids) == 2:
+                srv.m_pdn_fullwave_result({"fw_job_id": ids[0]})  # fetched: the second is now the oldest
+        gone = ids[1]
+        for fn, params in ((srv.m_pdn_fullwave_result, {"fw_job_id": gone}),
+                           (srv.m_pdn_fullwave_cancel, {"fw_job_id": gone}),
+                           (srv.m_pdn_result, {"job_id": job, "fw_job_id": gone})):
+            err = _err(fn, params)
+            assert err.code == rpc.RESULT_GONE and gone in err.message
+        for kept in (ids[0], ids[2]):
+            assert srv.m_pdn_fullwave_result({"fw_job_id": kept})["fw_job_id"] == kept
+
+
+def test_quick_check_warns_through_pdn_result(fake, speed):
+    """A quick check that disagrees with the 2D model (the fake's 1 ohm everywhere) is a WARN finding
+    (PDN-FULLWAVE) on pdn.result with its fw_job_id, telling to run the full check; the sign-off curve stays the 2D
+    model's (not used); without the fw_job_id there is none."""
+    with Engine() as srv:
+        job = _pdn(srv)
+        fw = srv.m_pdn_fullwave_run({"job_id": job, "mode": "quick", "preset": "fast"})
+        assert srv.m_pdn_fullwave_result(fw)["comparison"]["passed"] is False
+        p = _wire(srv.m_pdn_result({"job_id": job, **fw}))
+        assert p["fullwave"]["used"] is False and p["fullwave"]["stale"] is False
+        warn = [f for f in p["findings"] if f["rule"] == "PDN-FULLWAVE"]
+        assert len(warn) == 1 and warn[0]["severity"] == "warn" and warn[0]["fix"].startswith("Run the full check")
+        assert "quick check" in warn[0]["why"]
+        assert p["fullwave"]["source"] is None  # the 2D curve signs off
+        plain = srv.m_pdn_result({"job_id": job})
+        assert not [f for f in plain["findings"] if f["rule"] == "PDN-FULLWAVE"]
