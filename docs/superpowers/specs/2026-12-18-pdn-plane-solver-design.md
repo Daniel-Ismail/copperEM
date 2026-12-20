@@ -303,6 +303,30 @@ thresholds; the validation cases set the final ones). A disagreement becomes a W
 size of the difference and the likely causes in order (edge fringing on a small plane, a signal layer inside the pair,
 plate-edge coupling, mounting closed forms, mesh). Pass/flag is recorded in the manifest.
 
+### 6.7 Run-time controls (decided by Daniel 2026-12-20)
+
+Daniel: a full-wave check must fit 30-45 min, and the person chooses how fine the mesh is, seeing the estimated
+time first. openEMS runs on the CPU only (no GPU engine), so run time is set by the mesh, the simulated time and the
+cores.
+
+- **Mesh presets: Fast, Standard, Fine.** Fine is the §6.3 rule as built (≥ 3 cells across each cavity dielectric,
+  λ/20, corner and narrow-feature refinement). Standard and Fast are coarser (fewer cells across the dielectrics,
+  which also lengthens the time step; coarser in xy; refinement only near ports on Fast). Target: a quick check of the
+  demo board on Fast fits 45 min on 4 cores, set-up included.
+- **Each preset is validated** on cases 6 and 7 with the same §6.6 thresholds; results per preset are recorded.
+  A preset that fails is labelled UNVALIDATED everywhere it is used; it never counts as validated.
+- **Estimate per preset before running:** cells, time steps, runs, cached runs, wall time, and the lowest frequency
+  the check can reach within the time limit.
+- **Time limit:** a setting, default 45 min wall clock for the whole check. Each preset whose estimate exceeds it is
+  marked; the default preset is the finest validated one that fits, else Fast with its over-limit estimate. Running
+  past the limit needs the person to raise the limit explicitly.
+- **Hard stop:** no check runs past its limit. A run that reaches its share of the limit is stopped cleanly (openEMS's
+  abort file), its records are read as far as they go, and its result counts only above the f_lo the simulated time
+  reached (§6.5), labelled as such.
+- **Ring-down stop:** a run ends as soon as its port signals have decayed by 50 dB from their peak, instead of
+  running to a fixed step count; f_lo then follows from the record actually obtained, by a rule validated on case 6.
+- A full check (one run per port) usually exceeds the limit; its estimate says so and it runs only if chosen.
+
 ## 7. App and sign-off
 
 ### 7.1 PDN tab
