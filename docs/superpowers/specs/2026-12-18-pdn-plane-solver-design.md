@@ -140,6 +140,10 @@ Each port's model from its pads down to the cavities is a **branch network insid
   from the mounting layer to the near plane** of the cavity. The branches of one port are coupled by a partial
   inductance matrix with the mutuals of `_via_network` (µ₀h/π-type log terms), so two-via decaps, QFN/BGA loads and
   the VRM are networks, not a lumped L.
+- **Two-pad parts (amended 2026-12-20, R20.5):** the escape strips already run to the via centres over the near
+  plane, so the via segment above the near plane is part of that surface loop and is not added again (it was
+  counted twice: +34..+77 % against FastHenry on physical copper); escapes are drawn from the pad edge, not the pad
+  centre. Multi-pin and ideal-tie ports keep the via term.
 - The **via segment inside the cavity** (near plate to far plate) belongs to the plane model only: it is the 2D
   near-field term of §5.3. That removes the double count R6 accepted when the old PDN had no plane port.
 - Between two cavities (a stitching via through the rail plate between two GND planes; a rail via joining L3 and L5),
@@ -371,8 +375,10 @@ the full-wave section (mesh, runs, f_lo, comparison, verdict).
    `validation/` only): Z11, Z21 within 2 % off resonance, resonances within 1 %.
 4. **Two cavities sharing a plate, coupled by stitching vias** vs the same structure assembled from analytic cavity Z
    matrices and plate-segment inductances: within 3 %. **4b:** low-frequency Re(Z) vs the DC solver, within 15 %.
-5. **Mounting composite:** near-closure branch + 2D cavity port vs the FastHenry far-closure references, gated by the
-   existing `REQUIRED_CASES` (via_in_pad, short_escape, long_escape) and reported for all six, within 20 %.
+5. **Mounting composite:** near-closure branch + 2D cavity port vs FastHenry references drawn from the physical
+   copper by a generator independent of the 2D drawing (`tools/fasthenry/make_cases.py` physical cases: "near" =
+   §4.3's mounting L, "tied" = the chain through the cavity), gated by `REQUIRED_CASES` and reported for all, within
+   20 % (amended 2026-12-20, R20.5: the earlier far-closure references shared the 2D's own drawing).
    **5b:** multi-pin ports (2 × 2 and 4 × 4 rail/GND via fields with escapes) vs new FastHenry cases, within 20 %.
 6. **openEMS vs analytic:** small rectangular plane pair (e.g. 20 × 20 mm, 0.2 mm FR-4), terminated ports: resonances
    within 2 %, |Z| within 1 dB off resonance in band. Proves the XML writer, ports and post-processing.
