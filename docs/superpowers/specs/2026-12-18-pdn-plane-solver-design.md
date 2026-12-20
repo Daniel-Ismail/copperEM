@@ -108,7 +108,13 @@ layer A and a reference-net fill on layer B, where A and B are the nearest such 
 - Rail copper with no reference facing it is not a cavity (its area fraction is reported). A rail with no cavity at
   all uses the legacy lumped model, as today.
 - Edges are magnetic walls (PMC, no fringing). Fringing and plate-edge coupling into a GND-GND region are what the
-  full-wave check measures.
+  full-wave check measures. **Amended 2026-12-20 (R20.10, Task 20d):** each cavity is meshed on its outline grown by
+  Hammerstad's (1975) microstrip edge extension Δ(d, εr) at its free edges (holes that are not filled-back antipads
+  and that no drill passes through shrink by Δ; a via's clearance keeps its drawn edge, its field ending on the
+  barrel), with the PMC walls on the grown outline; the drawn copper still places the ports and the plane maps.
+  One Δ per cavity (its plane as the rectangle of the same area and perimeter; the same cited formula case 6 and
+  §6.6's causes use). A switch (`cavities.FRINGING`, `find_cavities(fringing=)`) turns it off where a reference has
+  the walls at the drawn edge (the analytic, segmentation and legacy rectangles; FastHenry's windows).
 - Dielectric per cavity: series-averaged εr and thickness-weighted tanδ of the dielectrics between the plates (as
   today); a copper layer between them is ignored with a note (as `plane_adjacent`).
 
@@ -144,6 +150,15 @@ Each port's model from its pads down to the cavities is a **branch network insid
   plane, so the via segment above the near plane is part of that surface loop and is not added again (it was
   counted twice: +34..+77 % against FastHenry on physical copper); escapes are drawn from the pad edge, not the pad
   centre. Multi-pin and ideal-tie ports keep the via term.
+- **Antipad escape (amended 2026-12-20, R20.10, Task 20d):** where a port via's escape runs over the near plate's
+  antipad, the near plate is not under it and its return is on the plates beyond. Port.plate_l adds
+  [L′(w, min(h_far, h_s + r_a)) − L′(w, h_s)] · max(0, min(e, r_a) − r_pad) per escaped via (L′ the microstrip
+  per-length inductance above; w the escape width, h_s and h_far the mounting layer's height over the near and far
+  plates, r_a the antipad radius, e the escape from the pad edge to the via centre, r_pad the via's pad radius),
+  pinned by the physical-copper FastHenry tied cases (§8 case 5). A via in a two-pad part's pad (no escape) gets the
+  same term for the part's body strip over the antipad: w the pad width across the body, length r_a − r_pad. It is
+  an engineering stand-in fitted to FastHenry's tied − near split on case 7's 0402 and its variants (cavity, depth,
+  antipad, drill, pad), not a derived mechanism; a multi-pin part's via in its pad gets none (its pads are tied).
 - The **via segment inside the cavity** (near plate to far plate) belongs to the plane model only: it is the 2D
   near-field term of §5.3. That removes the double count R6 accepted when the old PDN had no plane port.
 - Between two cavities (a stitching via through the rail plate between two GND planes; a rail via joining L3 and L5),
@@ -305,7 +320,9 @@ there. Comparisons use [f_lo, top]. Below f_lo the sign-off curve is the 2D resu
 Over [f_lo, min(top, 3·f_max)]: resonance (peak) frequencies within 3 % and |Z| within 2 dB elsewhere (starting
 thresholds; the validation cases set the final ones). A disagreement becomes a WARN finding with the frequency, the
 size of the difference and the likely causes in order (edge fringing on a small plane, a signal layer inside the pair,
-plate-edge coupling, mounting closed forms, mesh). Pass/flag is recorded in the manifest.
+plate-edge coupling, mounting closed forms, mesh). Pass/flag is recorded in the manifest. Amended 2026-12-20 (Task
+20d): dielectric dispersion (the full-wave's Debye fit against the 2D model's constant εr) is named after plate-edge
+coupling on any lossy board, and the fringing cause says how much of it the 2D model already holds (§4.1).
 
 ### 6.7 Run-time controls (decided by Daniel 2026-12-20)
 
