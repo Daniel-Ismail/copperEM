@@ -61,6 +61,8 @@ python3 tools/fasthenry/make_cases.py --run --jobs 2 --only case7_0402_cavity0p4
 python3 tools/fasthenry/make_cases.py --run --jobs 2 --only case7_0402_antipad1p0_tied case7_0402_cavity0p1_tied \
     case7_0402_drill0p3_tied case7_0402_drill0p3_near case7_0402_half_in_pad_tied case7_0402_half_in_pad_near \
     case7_0402_abutting_tied case7_0402_abutting_near via_in_pad_0603_tied via_in_pad_0603_near   # its held-out set
+python3 tools/fasthenry/make_cases.py --run --jobs 1 --only case7_0402_ramp_tied case7_0402_ramp_near \
+    via_tangent_0603_tied via_tangent_0603_near   # the final review's I2 pair: about 12 min and 3.7 GB each
 ```
 
 This rewrites `cases/*.inp` and `engine/src/emsolver/pdn/mount_l_cases.json` (geometry of each case, the solved
@@ -269,7 +271,9 @@ across) since case 7's board draws none. Tied 375.35 pH (openEMS on case 7's cop
 ruling R20.11).** The plane model's via-in-pad term (`ports.py`) is empirical, fitted on FastHenry's physical copper
 (`validation/README.md`, "The via-in-pad term"). Its fit set is via_in_pad_phys, via_in_pad_thick_phys, case7_0402
 and four variants of case 7's 0402 with one parameter changed; its held-out set, declared before the fit, is three
-more variants and three new geometries (the vias half out of their pads, abutting them, an 0603 via-in-pad). Where
+more variants and three new geometries (the vias half out of their pads, abutting them, an 0603 via-in-pad); the
+final review's fix wave (I2, M20d.13) added two more held-out geometries before choosing the escape width's hand-over
+at the via/pad tangency (the vias in the strip term's ramp, the 0603's vias abutting its pads). Where
 the near deck would be case 7's own (the antipad and the cavity are not drawn in it), only the tied closure is run.
 pH, 100 MHz, planes 10 x 6 mm at 0.05 mm, top copper at 0.025 mm:
 
@@ -286,6 +290,8 @@ pH, 100 MHz, planes 10 x 6 mm at 0.05 mm, top copper at 0.025 mm:
 | case7_0402_half_in_pad | held out | vias at ∓0.85 mm: 0.1 mm beyond the pad edge, the via pad overlapping the pad | 555.99 | 290.23 |
 | case7_0402_abutting | held out | vias at ∓0.95 mm: the via pad touching the pad edge, a 0.25 mm track joining them | 619.17 | 337.97 |
 | via_in_pad_0603 | held out | 0603 (C_0603_1608Metric: 0.9 x 0.95 mm roundrect pads at ∓0.775 mm, ratio 0.25), a via in each pad (0.3 mm drill, 0.6 mm pad), antipad 0.9 mm | 390.47 | 175.26 |
+| case7_0402_ramp | held out (I2) | vias at ∓1.0 mm: 0.25 mm beyond the pad edge (r_pad 0.2 < e < r_a 0.325 mm, the strip term's ramp), a 0.25 mm track joining them | 651.48 | 362.98 |
+| via_tangent_0603 | held out (I2) | the 0603 above with its vias at ∓1.525 mm: each via pad tangent to its pad (e = r_pad = 0.3 mm), a 0.25 mm track joining them | 694.73 | 383.28 |
 
 The bracketed near values are case 7's own near deck. The fit-set variants and the 1.0 mm antipad, 0.1 mm cavity and
 0.3 mm drill decks are the ones Task 20d's study ran as scratch decks: their regenerated bodies are identical and

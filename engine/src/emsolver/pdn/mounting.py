@@ -226,8 +226,24 @@ def _outside_len(pts, pad_poly) -> float:
     return line.difference(pad_poly).length
 
 
-def _search(board: Board, pad: Pad, other: Pad, layer: str, plane: str):
-    """Candidate targets: {key: (escape_m, width_m, polyline_xy, radius_m)} within the 10 mm cut."""
+def _neck_w(esc: float, radius: float, pad_w: float, track_w: float) -> float:
+    """The escape width of a via whose pad (radius) overlaps the part's pad with its centre esc > 0 outside it (the
+    plane model's, final review I2): the neck where the via's pad crosses the pad's edge, its chord
+    2 sqrt(radius^2 - esc^2), or the widest track joining the pad to the via's pad (track_w, 0: none) where that is
+    wider, never wider than the pad across the path (pad_w). Where the via's pad is tangent to the pad it is the
+    track's width, the one the search takes once the via's pad is clear of the pad, so the escape's width does not
+    step as a via moves out of its pad (before, it went from the pad's width to the track's there: +26 pH on case 7's
+    0402, on the optimistic side of FastHenry). A tangent via with no track touches at a point: the chord at SNAP_M
+    inside the tangency, the search's own tolerance, is the floor."""
+    floor = 2 * math.sqrt(max(0.0, radius * radius - (radius - SNAP_M) ** 2))
+    chord = 2 * math.sqrt(max(0.0, radius * radius - esc * esc))
+    return min(pad_w, max(chord, track_w, floor))
+
+
+def _search(board: Board, pad: Pad, other: Pad, layer: str, plane: str, neck: bool = False):
+    """Candidate targets: {key: (escape_m, width_m, polyline_xy, radius_m)} within the 10 mm cut. neck (the plane
+    model's search): a via whose pad overlaps the pad, its centre outside it and no pour joining them, takes the
+    neck's width (_neck_w) in place of the pad's width across the path."""
     poly = pad_polygon(pad)
     reach = SEARCH_CUT_M + max(pad.size)  # no node of a path within the cut lies farther from the pad centre
     cx, cy = pad.center
@@ -236,6 +252,7 @@ def _search(board: Board, pad: Pad, other: Pad, layer: str, plane: str):
     axis = (pad.center[0] - other.center[0], pad.center[1] - other.center[1])
     pad_w = _width_across(poly, axis) if math.hypot(*axis) > 0 else min(pad.size)
     found: dict[tuple, tuple[float, float, list, float]] = {}
+    overlap: dict[tuple, float] = {}  # via pads overlapping the pad, centre outside it -> the pad's width across
 
     def offer(t: _Target, esc: float, width: float, xy: list):
         if esc <= SEARCH_CUT_M and (t.key not in found or esc < found[t.key][0]):
@@ -250,6 +267,8 @@ def _search(board: Board, pad: Pad, other: Pad, layer: str, plane: str):
     for t in targets:  # via disk overlapping the pad (via-in-pad when the centre is inside): reached directly
         if poly.distance(Point(t.at)) <= t.radius + SNAP_M:
             straight(t)
+            if found[t.key][0] > 0:
+                overlap[t.key] = found[t.key][1]
 
     for fill in _fills(board, layer, pad.net):  # pour-connected: targets inside the filled polygon the pad touches
         if fill.distance(poly) > SNAP_M:
@@ -257,6 +276,7 @@ def _search(board: Board, pad: Pad, other: Pad, layer: str, plane: str):
         for t in targets:
             if fill.distance(Point(t.at)) <= SNAP_M:
                 straight(t)
+                overlap.pop(t.key, None)  # the pour, not the via's pad, joins them
 
     g = _Graph(board, layer, pad.net, pad.center, reach)
     dist: dict[int, float] = {}
@@ -293,6 +313,17 @@ def _search(board: Board, pad: Pad, other: Pad, layer: str, plane: str):
                 dist[m] = nd
                 prev[m] = (k, pts, w, cost)
                 heapq.heappush(heap, (nd, m))
+    if neck and overlap:
+        idx = _shapes(board)
+        lines = [(LineString([tr.start, tr.end]), tr.width) for tr in idx.tracks.get((layer, pad.net), ())]
+        lines += [(LineString(arc_points(a.start, a.mid, a.end)), a.width) for a in idx.arcs.get((layer, pad.net), ())]
+        for t in targets:
+            if t.key in overlap:  # a track joins them when its centreline enters the via's pad and its copper the pad
+                esc, _, xy, radius = found[t.key]
+                at = Point(t.at)
+                joins = [w for line, w in lines
+                         if line.distance(at) <= t.radius and line.distance(poly) <= w / 2 + SNAP_M]
+                found[t.key] = (esc, _neck_w(esc, radius, overlap[t.key], max(joins, default=0.0)), xy, radius)
     return found
 
 
@@ -325,7 +356,7 @@ def _pad_mount_search(board: Board, pad: Pad, other: Pad, layer: str, plane: str
             x, y = pad.center[0] * 1e3, pad.center[1] * 1e3
             return PadMount(name, pad.net, 0.0, min(pad.size), (), (), ((x, y, z_side),), (), (), pad_w), None
         return None, f"not locally connected: no via to {plane} within 10 mm of {name}"
-    found = _search(board, pad, other, layer, plane)
+    found = _search(board, pad, other, layer, plane, neck=group_max is None)  # the plane model's search
     if not found:
         return None, f"not locally connected: no via to {plane} within 10 mm of {name}"
     # nearest first; ties: vias before plated holes, then board index (vias) / "REF.NUM" (holes). The plane model's

@@ -541,6 +541,20 @@ HELD_OUT = {
                                      ["ret", "roundrect", 0.775, 0.0, 0.9, 0.95, 0.25]],
                                vias=[["rail", -0.775, 0.0, 0.3, 0.6], ["ret", 0.775, 0.0, 0.3, 0.6]]),
                         (TIED, NEAR), "0603, a via in each pad"),
+    # the final review's escape-width hand-over at the tangency (I2) and the strip term's ramp (M20d.13), declared
+    # before that rule was chosen: case 7's 0402 with its vias 0.25 mm out of the pads (r_pad 0.2 < e < r_a 0.325, the
+    # ramp, 50 um past abutting) on a 0.25 mm track, and the 0603 above with each via's pad tangent to its pad (e =
+    # r_pad = 0.3 mm), joined by a 0.25 mm track
+    "case7_0402_ramp": (_case7(vias=[["rail", -1.0, 0.0, 0.2, 0.4], ["ret", 1.0, 0.0, 0.2, 0.4]],
+                               tracks=[["rail", -0.75, 0.0, -1.0, 0.0, 0.25], ["ret", 0.75, 0.0, 1.0, 0.0, 0.25]]),
+                        (TIED, NEAR), "vias 0.25 mm out of the pads, in the strip term's ramp"),
+    "via_tangent_0603": (_case7(antipad_mm=0.9,
+                                pads=[["rail", "roundrect", -0.775, 0.0, 0.9, 0.95, 0.25],
+                                      ["ret", "roundrect", 0.775, 0.0, 0.9, 0.95, 0.25]],
+                                tracks=[["rail", -1.225, 0.0, -1.525, 0.0, 0.25],
+                                        ["ret", 1.225, 0.0, 1.525, 0.0, 0.25]],
+                                vias=[["rail", -1.525, 0.0, 0.3, 0.6], ["ret", 1.525, 0.0, 0.3, 0.6]]),
+                         (TIED, NEAR), "0603, each via's pad tangent to its pad (escape 0.3 mm) on a 0.25 mm track"),
 }
 PHYS_CASES = ([dict(name=f"{c['name']}_{PHYS}_{TIED}", kind=PHYS, closure=TIED, footprint=c["name"], **phys_decap(c))
                for c in CASES]

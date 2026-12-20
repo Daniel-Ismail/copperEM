@@ -22,7 +22,7 @@ with an answer that does not come from the engine. Run with `pytest validation -
 | Plane model 3: L, T, notched | segmentation of analytic rectangles (`segmentation.py`) | 2 % off resonance, 1 % peaks, h → h/2 < 3 % | Spec §8. Measured (h/2): L 0.51 %, T 1.36 %, notched 1.21 %; peaks ≤ 0.10 %. |
 | Plane model 4: stitched cavities | two analytic cavities joined through the stitches' plate segments | 3 % off resonance and peaks, h → h/2 < 3 % | Spec §8. Measured 0.06 %, peaks 0.006 %. |
 | Plane model 4b: plate resistance | the DC solver's VDD + GND plate resistance (`run_dc`) | 15 % | Spec §5.1. Measured −0.04 %. |
-| Plane model 5: decap port L | FastHenry on the physical copper (`phys_cases`): the six decap cases tied at the GND barrel and closed in the near plane, the demo's C10, C30, U1 and U3 closed in the near plane, case 7's 0402, and the via-in-pad term's fit and held-out cases | 20 % | Spec §8, ruling R20.5; table below: −13.6 ... +19.9 % (two-pad parts −13.6 ... +14.8 %). R11.11's tied cases (the model's own strips): −3.4 ... −15.1 %. Since Task 20d (R20.10, the strip over the near plate's antipad) the Task 11 physical-copper tied cases read −7.1 ... +5.0 % (were −9.4 ... −0.9 %), case 7's 0402 tied −0.6 % (was −7.9 %); the near closures are unchanged. The via-in-pad term is empirical (fitted, R20.11): held-out cavity parts −3.4 ... +2.2 %, tied −8.9 ... +8.0 % (section "The via-in-pad term"). |
+| Plane model 5: decap port L | FastHenry on the physical copper (`phys_cases`): the six decap cases tied at the GND barrel and closed in the near plane, the demo's C10, C30, U1 and U3 closed in the near plane, case 7's 0402, and the via-in-pad term's fit and held-out cases | 20 % | Spec §8, ruling R20.5; table below: −17.6 ... +19.9 % (two-pad parts −12.1 ... +14.8 %). R11.11's tied cases (the model's own strips): −3.4 ... −15.1 %. Since Task 20d (R20.10, the strip over the near plate's antipad) the Task 11 physical-copper tied cases read −7.1 ... +5.0 % (were −9.4 ... −0.9 %), case 7's 0402 tied −0.6 % (was −7.9 %); the near closures are unchanged. The via-in-pad term is empirical (fitted, R20.11): held-out cavity parts −4.7 ... +2.2 %, tied −5.9 ... +8.0 % (section "The via-in-pad term"; the final review's I2 hand-over of the escape width at the via/pad tangency moved the vias out of their pads: abutting tied −8.9 → −4.6 %, near −13.6 → −5.7 %). |
 | Plane model 5b: BGA via fields | FastHenry, 2 x 2 and 4 x 4 rail/GND via-in-pad fields, and the 2 x 2 with dogbone escapes | 20 % | Spec §8, §4.2, §4.3; table below. |
 | Plane model: via pair in 3D | FastHenry via pair across a plane pair, s/r 2.5 and 5 | 5 % at every h of case 2's set | Ruling R11.1; table below. pair_5 +0.1 ... +0.4 %; **pair_2p5 −8.9 ... −9.6 %: misses** (strict xfail, tolerance kept). |
 | Plane model 8: legacy equivalence | the legacy model (`pdn/run.py`) with its plane capacitance as lossy as its modal sum | 1 % \|Z_in\| | Spec §8. Measured 0.054 % (nominal), 0.060 % (ESL × 1.2, derate × 0.8). |
@@ -215,7 +215,10 @@ The two sets were declared before the fit; no case moved between them.
 - **Held out:** case 7's 0402 with a 1.0 mm antipad, a 0.1 mm cavity, or a 0.3 mm drill (0.5 mm via pad); its vias
   moved half out of their pads (e = r_pad / 2 = 0.1 mm) or abutting them (e = r_pad, a 0.25 mm track from the pad
   edge); and an 0603 (KiCad C_0603_1608Metric pads) with a via in each pad (0.3 mm drill, 0.6 mm pad, 0.9 mm antipad)
-  on case 7's stack (`make_cases.HELD_OUT`). The last three were never used in any scoring.
+  on case 7's stack (`make_cases.HELD_OUT`). The last three were never used in any scoring. The final review's fix
+  wave (I2, M20d.13) added two more, declared before the escape width's hand-over below was chosen: case 7's 0402 with
+  its vias 0.25 mm out of the pads (in the ramp, r_pad < e < r_a) on a 0.25 mm track, and that 0603 with each via's
+  pad tangent to its pad (e = r_pad = 0.3 mm) on a 0.25 mm track.
 
 | Case | FastHenry tied / near (pH) | plane model tied / near, h/2 (pH) | cavity part, FastHenry → plane model | tied | Task 20d's first form: cavity part, tied |
 |---|---|---|---|---|---|
@@ -229,24 +232,38 @@ The two sets were declared before the fit; no case moved between them.
 | antipad 1.0 mm (held out) | 388.77 / (168.34) | 382.08 / 164.57 | 220.43 → 217.51 (−1.3 %) | −1.7 % | +8.5 %, +3.8 % |
 | cavity 0.1 mm (held out) | 285.88 / (168.34) | 279.49 / 164.57 | 117.54 → 114.92 (−2.2 %) | −2.2 % | −4.7 %, −3.3 % |
 | drill 0.3 mm (held out) | 314.62 / 143.32 | 339.70 / 164.57 | 171.30 → 175.13 (+2.2 %) | +8.0 % | −4.7 %, +4.2 % |
-| vias half out of the pads (held out) | 555.99 / 290.23 | 519.60 / 259.20 | 265.77 → 260.39 (−2.0 %) | −6.6 % | −12.3 %, −11.5 % |
-| vias abutting the pads (held out) | 619.17 / 337.97 | 563.80 / 292.12 | 281.20 → 271.68 (−3.4 %) | −8.9 % | −13.1 %, −13.4 % |
+| vias half out of the pads (held out) | 555.99 / 290.23 | 523.18 / 262.79 | 265.77 → 260.39 (−2.0 %) | −5.9 % | −12.3 %, −11.5 % |
+| vias abutting the pads (held out) | 619.17 / 337.97 | 590.41 / 318.73 | 281.20 → 271.68 (−3.4 %) | −4.6 % | −13.1 %, −13.4 % |
 | 0603, via in pad (held out) | 390.47 / 175.26 | 373.63 / 155.96 | 215.21 → 217.67 (+1.2 %) | −4.3 % | +0.9 %, −4.5 % |
+| vias in the ramp, e = 0.25 mm (held out, I2) | 651.48 / 362.98 | 621.98 / 344.87 | 288.50 → 277.11 (−3.9 %) | −4.5 % | — |
+| 0603, vias abutting the pads (held out, I2) | 694.73 / 383.28 | 654.43 / 357.59 | 311.45 → 296.84 (−4.7 %) | −5.8 % | — |
 
 A near value in brackets is case 7's own near deck: the antipad and the cavity are not drawn in it.
 
 Pins (`test_plane_mount.py`): each held-out entry, tied and near, and each held-out cavity part at its measured error
 plus 1 point and inside 20 %; each fit-set cavity part at its error plus 1 point and within 3 %; the tied totals of
 via_in_pad and case 7's 0402, which enter board Z, at their errors plus 1 point. The held-out near closures (drill 0.3
-mm +14.8 %, half out −10.7 %, abutting −13.6 %, 0603 −11.0 %) are the branch network's, which this term does not
-touch; their tied totals carry that error.
+mm +14.8 %, half out −9.5 %, abutting −5.7 %, 0603 −11.0 %, ramp −5.0 %, 0603 abutting −6.7 %) are the branch
+network's, which this term does not touch; their tied totals carry that error.
+
+The escape width at the tangency (final review I2, M20d.15; `mounting._neck_w`). The plane model's escape from the
+pad's edge to a via outside it is a strip whose width the search gives. Before, it was the pad's width while the via's
+pad overlapped the pad (e < r_pad) and the track's from the tangency on, so the total stepped by +26 pH on case 7's
+0402 at e = r_pad (on the optimistic side; the 0603 above read −15.6 % tied, −24.5 % near). Now the strip is the
+via pad's chord at the pad edge, 2 √(r² − e²), widened by a track that joins the via and the pad (at least its width)
+and never wider than the pad: one continuous function of e that equals the track's width from the tangency on. The
+legacy model's search (`computed_mount_l`) keeps the pad width, unchanged. On case 7's footprint no 50 µm of via
+movement changes the tied or near total by more than 5 pH above its neighbours' steps
+(`test_port_l_continuous_on_the_case7_footprint`; before: 13.3 pH above them at the tangency, a 26.4 pH step); the
+cavity parts do not move (the escape is in both closures).
 
 Antipad sensitivity (case 7's 0402, antipad 0.65 → 1.0 mm, what the term adds over the plane model without it): +6.1
 pH against FastHenry's +10.4 pH (13.4 pH in all, of which the plane model's barrel and cavity give 3.0 without the
 term). Task 20d's first form added 32 pH.
 
 Envelope, fitted and validated on: pad width 0.35-0.95 mm, r_a − r_pad 0.075-0.3 mm, cavity 0.075-1.0 mm, mounting
-layer to near plate 0.05-0.2 mm, drill 0.2-0.3 mm, e from 0 to r_pad. Outside it the term is an extrapolation.
+layer to near plate 0.05-0.2 mm, drill 0.2-0.3 mm, e from 0 to r_pad (and 0.25 mm in the ramp on case 7's 0402).
+Outside it the term is an extrapolation.
 
 Where the ~25 pH sits. FastHenry and openEMS agree on case 7's 0402 tied total (375.4 against 373.9 pH, openEMS Fine)
 but split it differently: FastHenry near 168.3, tied − near 207.0 pH; openEMS near 184.6, tied − near 189.4 pH
@@ -403,7 +420,7 @@ processes kept two cores busy) case 4 alone took 100-176 s; with one BLAS thread
 | 3 | the L, \|Z11\|, \|Z21\|, \|Z22\|, 6 frequencies to 0.75 GHz | 0.46 % | 2 % | 0.17 s |
 | 4 | \|Z11\|, \|Z21\|, \|Z22\|, 5 frequencies to 0.76 GHz | 0.04 % | 3 % | 0.50 s |
 | 4b | the L at 100 kHz | 0.04 % | 15 % | 0.03 s |
-| 5 | the 35 physical-copper cases: Task 11's six tied (the short at each GND via barrel) and near, the demo's four near, case 7's 0402 tied and near, the via-in-pad term's 17 fit-set and held-out entries | 19.89 % (demo_U1_near) | 20 % | 0.18 s |
+| 5 | the 39 physical-copper cases: Task 11's six tied (the short at each GND via barrel) and near, the demo's four near, case 7's 0402 tied and near, the via-in-pad term's 21 fit-set and held-out entries | 19.89 % (demo_U1_near) | 20 % | 0.18 s |
 | 5b | the three BGA fields (via-in-pad 2 x 2, 4 x 4; 2 x 2 dogbone) | 16.5 % (bga_2x2) | 20 % | 0.03 s |
 | 8 | 10 frequencies 0.1 MHz - 1 GHz, nominal and corner | 0.06 % | 1 % | 0.32 s |
 

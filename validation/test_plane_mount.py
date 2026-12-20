@@ -126,7 +126,7 @@ def test_two_vias_escaped_tied_case_closer():
 VIP_FIT = ("via_in_pad_phys", "via_in_pad_thick_phys", "case7_0402", "case7_0402_cavity0p4", "case7_0402_depth0p05",
            "case7_0402_depth0p2", "case7_0402_pads0p35")
 VIP_HELD_OUT = ("case7_0402_antipad1p0", "case7_0402_cavity0p1", "case7_0402_drill0p3", "case7_0402_half_in_pad",
-                "case7_0402_abutting", "via_in_pad_0603")
+                "case7_0402_abutting", "via_in_pad_0603", "case7_0402_ramp", "via_tangent_0603")
 VIP_TIED_ONLY = ("case7_0402_cavity0p4", "case7_0402_antipad1p0", "case7_0402_cavity0p1")  # near deck: case 7's own
 TOL_CAVITY_PART = 0.03
 PIN_SLACK = 0.01  # a regression pin: the measured error, + 1 point
@@ -174,15 +174,21 @@ def test_via_in_pad_tied_totals_pinned(name):
 
 
 # the held-out cases: every phys entry (the near ones are the branch network alone: this term is not in them), and
-# each cavity part
+# each cavity part. The final review's fix wave (I2, M20d.13) added two, declared before the escape width's hand-over
+# at the tangency was chosen: case 7's 0402 with its vias in the strip term's ramp (e = 0.25 mm, r_pad < e < r_a) and
+# an 0603 with each via's pad tangent to its pad (e = r_pad = 0.3 mm; before the hand-over -15.6 % tied, -24.5 %
+# near). The hand-over moved half_in_pad (tied -6.55 %, near -10.69 % before) and abutting (-8.94 %, -13.57 %).
 VIP_HELD_OUT_ERR = {"case7_0402_antipad1p0_tied": -0.0172, "case7_0402_cavity0p1_tied": -0.0223,
                     "case7_0402_drill0p3_tied": 0.0797, "case7_0402_drill0p3_near": 0.1483,
-                    "case7_0402_half_in_pad_tied": -0.0655, "case7_0402_half_in_pad_near": -0.1069,
-                    "case7_0402_abutting_tied": -0.0894, "case7_0402_abutting_near": -0.1357,
-                    "via_in_pad_0603_tied": -0.0431, "via_in_pad_0603_near": -0.1101}
+                    "case7_0402_half_in_pad_tied": -0.0590, "case7_0402_half_in_pad_near": -0.0945,
+                    "case7_0402_abutting_tied": -0.0464, "case7_0402_abutting_near": -0.0569,
+                    "via_in_pad_0603_tied": -0.0431, "via_in_pad_0603_near": -0.1101,
+                    "case7_0402_ramp_tied": -0.0453, "case7_0402_ramp_near": -0.0499,
+                    "via_tangent_0603_tied": -0.0580, "via_tangent_0603_near": -0.0670}
 VIP_HELD_OUT_PART_ERR = {"case7_0402_antipad1p0": -0.0132, "case7_0402_cavity0p1": -0.0223,
                          "case7_0402_drill0p3": 0.0223, "case7_0402_half_in_pad": -0.0202,
-                         "case7_0402_abutting": -0.0339, "via_in_pad_0603": 0.0115}
+                         "case7_0402_abutting": -0.0339, "via_in_pad_0603": 0.0115, "case7_0402_ramp": -0.0395,
+                         "via_tangent_0603": -0.0469}
 
 
 @pytest.mark.parametrize("name", sorted(VIP_HELD_OUT_ERR))
@@ -230,6 +236,29 @@ def test_strip_term_continuous_on_the_case7_footprint():
     pl = [_plate_l_moved(-0.5 - 0.05 * k) for k in range(17)]
     steps = np.abs(np.diff(pl))
     assert steps.max() <= 5e-12, steps
+
+
+def _moved(name: str, x_mm: float) -> dict:
+    """Case `name` (case 7's 0402) with its rail via moved to x_mm: in the pad, then out of it on a 0.25 mm track
+    from the pad edge (as _plate_l_moved)."""
+    case = json.loads(json.dumps(PHYS[name]))
+    geo = case["geometry"]
+    geo["vias"][0][1] = x_mm
+    geo["tracks"] = [["rail", -0.75, 0.0, x_mm, 0.0, 0.25]] if x_mm < -0.75 else []
+    return case
+
+
+@pytest.mark.parametrize("name", ["case7_0402_tied", "case7_0402_near"])
+def test_port_l_continuous_on_the_case7_footprint(name):
+    """Final review I2 (M20d.15): the whole port L, not only the strip term, is continuous as case 7's rail via moves
+    out of its pad in 50 um steps (centre to 0.55 mm out; its pad tangent to the pad at e = r_pad = 0.2 mm): the tied
+    total at h = 1 mm and the near closure (the branch network alone). The loop grows by 6-15 pH per step, so a step
+    shows as a 50 um change above both of its neighbours': none by more than 5 pH (before: the escape's width went
+    from the pad's to the track's at the tangency, +26 pH above the neighbours)."""
+    l = np.array([validated.phys_l(_moved(name, -0.5 - 0.05 * k), H) for k in range(17)])
+    steps = np.diff(l)
+    above = steps[1:-1] - np.maximum(steps[:-2], steps[2:])
+    assert (steps >= -1e-18).all() and above.max() <= 5e-12, (steps * 1e12).round(2)
 
 
 def test_physical_copper_cases_cover_the_footprints():

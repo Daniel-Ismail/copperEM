@@ -78,11 +78,14 @@ own pad radius and dL'(w) = L'(w, min(h_far, h_s + r_a)) - L'(w, h_s):
   ~26 pH the 2D lacked without the term: only ~4 pH sits on the antipad; here 4.4 of 27.4 pH scale with it). Its
   antipad sensitivity, case 7's 0402 from 0.65 to 1.0 mm: +6.1 pH (FastHenry +10.4; the first form added 32).
   Held out (never scored in the fit), cavity part / tied total at h = 0.5 mm: antipad 1.0 mm -1.3 / -1.7 %, cavity
-  0.1 mm -2.2 / -2.2 %, drill 0.3 mm +2.2 / +8.0 %, the via half out of its pad (e = r_pad / 2) -2.0 / -6.6 %,
-  abutting it (e = r_pad) -3.4 / -8.9 %, an 0603 with a via in each pad +1.2 / -4.3 %; the tied totals carry the near
-  closure's own error (drill 0.3 +14.8 %, half out -10.7 %, abutting -13.6 %, 0603 -11.0 %). Envelope (fitted and
-  validated on): pad width 0.35-0.95 mm, r_a - r_pad 0.075-0.3 mm, cavity 0.075-1.0 mm, mounting layer to near plate
-  0.05-0.2 mm, drill 0.2-0.3 mm, e 0-r_pad; outside it the term is an extrapolation. Where it sits: FastHenry's two
+  0.1 mm -2.2 / -2.2 %, drill 0.3 mm +2.2 / +8.0 %, the via half out of its pad (e = r_pad / 2) -2.0 / -5.9 %,
+  abutting it (e = r_pad) -3.4 / -4.6 %, an 0603 with a via in each pad +1.2 / -4.3 %, and (final review I2) the
+  0402's vias in the ramp below (e = 0.25 mm) -4.0 / -4.5 %, the 0603's vias abutting (e = r_pad) -4.7 / -5.8 %; the
+  tied totals carry the near closure's own error (drill 0.3 +14.8 %, half out -9.5 %, abutting -5.7 %, 0603 -11.0 %,
+  ramp -5.0 %, 0603 abutting -6.7 %), the branch network's (mounting.py's escape width at the tangency). Envelope
+  (fitted and validated on): pad width 0.35-0.95 mm, r_a - r_pad 0.075-0.3 mm, cavity 0.075-1.0 mm, mounting layer to
+  near plate 0.05-0.2 mm, drill 0.2-0.3 mm, e 0-r_pad (and 0.25 mm in the ramp on the 0402); outside it the term is
+  an extrapolation. Where it sits: FastHenry's two
   closures put the ~25 pH in the cavity part (tied less near), openEMS on case 7 more in the near closure; plate_l
   and the branch are in series per node, so Z_in is the same whichever holds it and board Z does not depend on the
   split, only on the form (validation/README.md, "The via-in-pad term").

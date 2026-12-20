@@ -3712,6 +3712,352 @@
    "inp": "tools/fasthenry/cases/via_in_pad_0603_near.inp",
    "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 6 mm meshed at 0.05 mm; top copper rasterised at 0.025 mm",
    "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "case7_0402_ramp_tied",
+    "kind": "phys",
+    "closure": "tied",
+    "footprint": "validation case 7 0402, vias 0.25 mm out of the pads, in the strip term's ramp (held out)",
+    "stack": {
+     "top_t_mm": 0.035,
+     "depth_mm": 0.1,
+     "near_t_mm": 0.035,
+     "cavity_mm": 0.2,
+     "far_t_mm": 0.035
+    },
+    "window_mm": [
+     -5.0,
+     -3.0,
+     5.0,
+     3.0
+    ],
+    "antipad_mm": 0.65,
+    "plating_mm": 0.025,
+    "top_mesh_mm": 0.025,
+    "pads": [
+     [
+      "rail",
+      "rect",
+      -0.5,
+      0.0,
+      0.5,
+      0.5,
+      0.0
+     ],
+     [
+      "ret",
+      "rect",
+      0.5,
+      0.0,
+      0.5,
+      0.5,
+      0.0
+     ]
+    ],
+    "tracks": [
+     [
+      "rail",
+      -0.75,
+      0.0,
+      -1.0,
+      0.0,
+      0.25
+     ],
+     [
+      "ret",
+      0.75,
+      0.0,
+      1.0,
+      0.0,
+      0.25
+     ]
+    ],
+    "vias": [
+     [
+      "rail",
+      -1.0,
+      0.0,
+      0.2,
+      0.4
+     ],
+     [
+      "ret",
+      1.0,
+      0.0,
+      0.2,
+      0.4
+     ]
+    ]
+   },
+   "reference_h": 6.514768863052098e-10,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/case7_0402_ramp_tied.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 6 mm meshed at 0.05 mm; top copper rasterised at 0.025 mm",
+   "derived": {
+    "far_ties_xy": [
+     [
+      1.0,
+      0.0
+     ]
+    ]
+   }
+  },
+  {
+   "geometry": {
+    "name": "case7_0402_ramp_near",
+    "kind": "phys",
+    "closure": "near",
+    "footprint": "validation case 7 0402, vias 0.25 mm out of the pads, in the strip term's ramp (held out)",
+    "stack": {
+     "top_t_mm": 0.035,
+     "depth_mm": 0.1,
+     "near_t_mm": 0.035,
+     "cavity_mm": 0.2,
+     "far_t_mm": 0.035
+    },
+    "window_mm": [
+     -5.0,
+     -3.0,
+     5.0,
+     3.0
+    ],
+    "antipad_mm": 0.65,
+    "plating_mm": 0.025,
+    "top_mesh_mm": 0.025,
+    "pads": [
+     [
+      "rail",
+      "rect",
+      -0.5,
+      0.0,
+      0.5,
+      0.5,
+      0.0
+     ],
+     [
+      "ret",
+      "rect",
+      0.5,
+      0.0,
+      0.5,
+      0.5,
+      0.0
+     ]
+    ],
+    "tracks": [
+     [
+      "rail",
+      -0.75,
+      0.0,
+      -1.0,
+      0.0,
+      0.25
+     ],
+     [
+      "ret",
+      0.75,
+      0.0,
+      1.0,
+      0.0,
+      0.25
+     ]
+    ],
+    "vias": [
+     [
+      "rail",
+      -1.0,
+      0.0,
+      0.2,
+      0.4
+     ],
+     [
+      "ret",
+      1.0,
+      0.0,
+      0.2,
+      0.4
+     ]
+    ]
+   },
+   "reference_h": 3.629751294131002e-10,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/case7_0402_ramp_near.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 6 mm meshed at 0.05 mm; top copper rasterised at 0.025 mm",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "via_tangent_0603_tied",
+    "kind": "phys",
+    "closure": "tied",
+    "footprint": "0603, each via's pad tangent to its pad (escape 0.3 mm) on a 0.25 mm track (held out)",
+    "stack": {
+     "top_t_mm": 0.035,
+     "depth_mm": 0.1,
+     "near_t_mm": 0.035,
+     "cavity_mm": 0.2,
+     "far_t_mm": 0.035
+    },
+    "window_mm": [
+     -5.0,
+     -3.0,
+     5.0,
+     3.0
+    ],
+    "antipad_mm": 0.9,
+    "plating_mm": 0.025,
+    "top_mesh_mm": 0.025,
+    "pads": [
+     [
+      "rail",
+      "roundrect",
+      -0.775,
+      0.0,
+      0.9,
+      0.95,
+      0.25
+     ],
+     [
+      "ret",
+      "roundrect",
+      0.775,
+      0.0,
+      0.9,
+      0.95,
+      0.25
+     ]
+    ],
+    "tracks": [
+     [
+      "rail",
+      -1.225,
+      0.0,
+      -1.525,
+      0.0,
+      0.25
+     ],
+     [
+      "ret",
+      1.225,
+      0.0,
+      1.525,
+      0.0,
+      0.25
+     ]
+    ],
+    "vias": [
+     [
+      "rail",
+      -1.525,
+      0.0,
+      0.3,
+      0.6
+     ],
+     [
+      "ret",
+      1.525,
+      0.0,
+      0.3,
+      0.6
+     ]
+    ]
+   },
+   "reference_h": 6.947256505410015e-10,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/via_tangent_0603_tied.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 6 mm meshed at 0.05 mm; top copper rasterised at 0.025 mm",
+   "derived": {
+    "far_ties_xy": [
+     [
+      1.525,
+      0.0
+     ]
+    ]
+   }
+  },
+  {
+   "geometry": {
+    "name": "via_tangent_0603_near",
+    "kind": "phys",
+    "closure": "near",
+    "footprint": "0603, each via's pad tangent to its pad (escape 0.3 mm) on a 0.25 mm track (held out)",
+    "stack": {
+     "top_t_mm": 0.035,
+     "depth_mm": 0.1,
+     "near_t_mm": 0.035,
+     "cavity_mm": 0.2,
+     "far_t_mm": 0.035
+    },
+    "window_mm": [
+     -5.0,
+     -3.0,
+     5.0,
+     3.0
+    ],
+    "antipad_mm": 0.9,
+    "plating_mm": 0.025,
+    "top_mesh_mm": 0.025,
+    "pads": [
+     [
+      "rail",
+      "roundrect",
+      -0.775,
+      0.0,
+      0.9,
+      0.95,
+      0.25
+     ],
+     [
+      "ret",
+      "roundrect",
+      0.775,
+      0.0,
+      0.9,
+      0.95,
+      0.25
+     ]
+    ],
+    "tracks": [
+     [
+      "rail",
+      -1.225,
+      0.0,
+      -1.525,
+      0.0,
+      0.25
+     ],
+     [
+      "ret",
+      1.225,
+      0.0,
+      1.525,
+      0.0,
+      0.25
+     ]
+    ],
+    "vias": [
+     [
+      "rail",
+      -1.525,
+      0.0,
+      0.3,
+      0.6
+     ],
+     [
+      "ret",
+      1.525,
+      0.0,
+      0.3,
+      0.6
+     ]
+    ]
+   },
+   "reference_h": 3.8327534240447147e-10,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/via_tangent_0603_near.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 6 mm meshed at 0.05 mm; top copper rasterised at 0.025 mm",
+   "derived": {}
   }
  ]
 }
