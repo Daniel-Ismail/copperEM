@@ -11,10 +11,11 @@ plane model's port inductance (spec 8 cases 5, 5b; ruling R11.1).
 The case geometry is defined here once and written, with the solved reference L, to
 engine/src/emsolver/pdn/mount_l_cases.json, which the engine re-reads: "cases" (CASES, two-pad decaps) check the
 closed-form model (mount_l_validated); "tied_cases" (TIED_CASES: the same decaps with the far closure tied to the far
-plane at the GND barrel, ruling R11.11, case 5), "multi_pin_cases" (BGA_CASES: rail/GND via fields, via-in-pad and with
-dogbone escapes, case 5b) and "pair_cases" (PAIR_CASES: a via pair across a plane pair, R11.1) check only the plane
-model (pdn/plane/validated.py, validation/test_plane_mount.py). Each case's "derived" entry holds what the plane
-model's harness needs of the drawing (derived()): the decap cases' far-closure contact node, the tied cases' far-plane
+plane at the GND barrel, ruling R11.11), "multi_pin_cases" (BGA_CASES: rail/GND via fields, via-in-pad and with
+dogbone escapes, case 5b), "pair_cases" (PAIR_CASES: a via pair across a plane pair, R11.1) and "phys_cases"
+(PHYS_CASES: the Task 11 and demo footprints as their physical copper, R20.5: case 5 and the mounting L's near
+closure) check only the plane model (pdn/plane/validated.py, validation/test_plane_mount.py, test_mount_l.py). Each
+case's "derived" entry holds what the plane model's harness needs of the drawing (derived()): the decap cases' far-closure contact node, the tied cases' far-plane
 ties, the BGA pads and vias, the pair geometry. See README.md for the FastHenry build and the modelling choices.
 
 Coordinates in mm, z up: the bottom surface of the top (mounting) copper is z = 0. The decap's pads sit on the top
@@ -87,7 +88,6 @@ BGA_CASES = [dict(name="bga_2x2", n=2, **BGA_COMMON), dict(name="bga_4x4", n=4, 
 PAIR_COMMON = {"kind": "pair", "via_drill_mm": 0.25, "plating_mm": 0.025, "antipad_mm": 0.8, "plane_t_mm": 0.035,
                "cavity_mm": 0.1, "plane_mm": PLANE_10X10}
 PAIR_CASES = [dict(name="pair_2p5", s_over_r=2.5, **PAIR_COMMON), dict(name="pair_5", s_over_r=5.0, **PAIR_COMMON)]
-SECTIONS = (("cases", CASES), ("tied_cases", TIED_CASES), ("multi_pin_cases", BGA_CASES), ("pair_cases", PAIR_CASES))
 ANTIPAD_GAP_MM = 0.05  # pair cases: the antipad stops this far short of the return via's barrel (copper to tie it)
 
 
@@ -418,6 +418,291 @@ def inp_pair(c: dict, mesh_mm: float, plane_mm: tuple[float, float], nstrip: int
     return "\n".join(lines)
 
 
+# ---- physical copper (Task 20c, ruling R20.5) -----------------------------------------------------------------------
+# The cases above draw the decap as the plane model draws it (a body strip of pad width between the pad centres, a pad
+# strip from the centre to the escape, the via top at one node), so they cannot show an error in that drawing. Task
+# 20a's arbitration drew the board's own copper instead and found the plane model's decap ports +34 ... +77 % high.
+# PHYS_CASES draw the copper as it is on the board, from each case's explicit list of pads (their outlines), tracks
+# (round ends, as KiCad's) and vias (barrel and annular pad), rasterised as FastHenry planes on a lattice of pitch
+# top_mesh_mm. Nothing here reads emsolver: the drawing is independent of the plane model's (README: physical copper).
+# The loop closes as spec §4.3 defines the port: "near" ends both nets' vias on the near plane (the branch network
+# alone, what pdn/plane/branch.py computes); "tied" runs the rail vias to the far plane and continues the GND vias
+# through the cavity, tied to the far plane at the barrel (case 5's closure, as TIED_CASES). The port: a two-pad part
+# (one rail and one GND pad) has the gap between its pads filled with copper over the pads' common width and cut at its
+# middle, each cut edge one node (the full-wave's lumped port across the gap); any other part ties every node over its
+# rail pads and every node over its GND pads (spec §4.2's ideal ties), the port between the two ties.
+PHYS_TOP_MM = 0.025  # the top copper's raster pitch (the arbitration's: C30 +1.1 % at half of it)
+PHYS = "phys"
+NEAR = "near"
+DEMO_STACK = {"top_t_mm": 0.035, "depth_mm": 0.1, "near_t_mm": 0.017, "cavity_mm": 0.075, "far_t_mm": 0.017}
+
+
+def phys_decap(c: dict) -> dict:
+    """The physical copper of a spec-6.4 decap case (CASES; the board validated.composite_board builds for it): pads
+    pad_len x pad_w (rect) at x = -/+ pitch/2, through vias at via_xy with a pad of drill + 0.15 mm, and each escape a
+    track of escape_w from the middle of the pad's outer edge to its via (none for via-in-pad). mm, this file's
+    frame."""
+    c = full(c)
+    pads, tracks, vias = [], [], []
+    for sign, role in ((-1, "rail"), (1, "ret")):
+        cx = sign * c["pad_pitch_mm"] / 2
+        pads.append([role, "rect", cx, 0.0, c["pad_len_mm"], c["pad_w_mm"], 0.0])
+        for x, y in via_xy(c, sign):
+            vias.append([role, x, y, c["via_drill_mm"], round(c["via_drill_mm"] + 0.15, 6)])
+            if c["escape_mm"] > 0:
+                tracks.append([role, cx + sign * c["pad_len_mm"] / 2, 0.0, x, y, c["escape_w_mm"]])
+    stack = {"top_t_mm": c["top_t_mm"], "depth_mm": c["depth_mm"], "near_t_mm": c["plane_t_mm"],
+             "cavity_mm": c["cavity_mm"], "far_t_mm": c["plane_t_mm"]}
+    ax, ay = DECAP_PLANE
+    return {"stack": stack, "window_mm": [-ax / 2, -ay / 2, ax / 2, ay / 2], "antipad_mm": c["antipad_mm"],
+            "plating_mm": c["plating_mm"], "top_mesh_mm": PHYS_TOP_MM, "pads": pads, "tracks": tracks, "vias": vias}
+
+
+# The demo board's footprints (examples/demo, rail +0V85_CORE over GND, board mm): every pad of the part on the rail or
+# GND ("other": a pad on another net, not drawn, but it makes U3 a three-pad part, ports with ties), and the tracks and
+# vias of those nets inside the window (validation/test_plane_mount.py checks the board still has exactly these). U3
+# has no tracks and its vias are in its pads, so its pads are equipotential: drawn at 0.05 mm.
+DEMO_FOOTPRINTS = {
+    "C10": {"window_mm": [15.0, 12.5, 21.0, 18.5], "top_mesh_mm": PHYS_TOP_MM,
+            "pads": [["rail", "roundrect", 17.225, 15.0, 0.9, 0.95, 0.25],
+                     ["ret", "roundrect", 18.775, 15.0, 0.9, 0.95, 0.25]],
+            "tracks": [["rail", 17.225, 15.0, 17.225, 16.0, 0.3], ["ret", 18.775, 15.0, 18.775, 16.0, 0.3]],
+            "vias": [["rail", 17.225, 16.0, 0.3, 0.6], ["ret", 18.775, 16.0, 0.3, 0.6]]},
+    "C30": {"window_mm": [63.0, 6.5, 69.0, 11.0], "top_mesh_mm": PHYS_TOP_MM,
+            "pads": [["rail", "roundrect", 65.68, 10.0, 0.46, 0.4, 0.25],
+                     ["ret", "roundrect", 66.32, 10.0, 0.46, 0.4, 0.25]],
+            "tracks": [["rail", 65.68, 10.0, 65.68, 9.4, 0.2], ["ret", 66.32, 10.0, 66.32, 10.6, 0.2]],
+            "vias": [["rail", 65.68, 9.4, 0.3, 0.6], ["ret", 66.32, 10.6, 0.3, 0.6]]},
+    "U1": {"window_mm": [68.5, 10.5, 76.5, 18.5], "top_mesh_mm": PHYS_TOP_MM,
+           "pads": [["rail", "circle", x, y, 0.5, 0.5, 0.0] for x in (71.0, 72.0, 73.0) for y in (15.0, 14.0, 13.0)]
+           + [["ret", "circle", 74.0, 15.0, 0.5, 0.5, 0.0], ["ret", "circle", 74.0, 13.0, 0.5, 0.5, 0.0]],
+           "tracks": [["rail", vx, vy, vx + dx, vy + dy, 0.2] for vx, vy in ((71.5, 14.5), (72.5, 14.5), (71.5, 13.5),
+                                                                              (72.5, 13.5))
+                      for dx, dy in ((-0.5, 0.5), (0.5, 0.5), (-0.5, -0.5), (0.5, -0.5))]
+           + [["ret", 74.0, 15.0, 74.0, 15.9, 0.25], ["ret", 74.0, 13.0, 74.0, 13.9, 0.25]],
+           "vias": [["rail", x, y, 0.3, 0.6] for x, y in ((71.5, 14.5), (72.5, 14.5), (71.5, 13.5), (72.5, 13.5))]
+           + [["ret", 74.0, 15.9, 0.3, 0.6], ["ret", 74.0, 13.9, 0.3, 0.6]]},
+    "U3": {"window_mm": [8.0, 16.0, 16.0, 24.0], "top_mesh_mm": 0.05,
+           "pads": [["rail", "rect", 10.4, 20.0, 2.4, 3.0, 0.0], ["ret", "rect", 13.6, 20.0, 2.4, 3.0, 0.0],
+                    ["other", "rect", 12.0, 17.4, 1.0, 0.8, 0.0]],
+           "tracks": [],
+           "vias": [["rail", x, y, 0.3, 0.6] for x in (9.9, 10.9) for y in (19.0, 20.0, 21.0)]
+           + [["ret", x, y, 0.3, 0.6] for x in (13.1, 14.1) for y in (19.0, 20.0, 21.0)]},
+}
+PHYS_CASES = ([dict(name=f"{c['name']}_{PHYS}_{TIED}", kind=PHYS, closure=TIED, footprint=c["name"], **phys_decap(c))
+               for c in CASES]
+              + [dict(name=f"{c['name']}_{PHYS}_{NEAR}", kind=PHYS, closure=NEAR, footprint=c["name"], **phys_decap(c))
+                 for c in CASES]
+              + [dict(name=f"demo_{ref}_{NEAR}", kind=PHYS, closure=NEAR, footprint=f"examples/demo {ref}",
+                      stack=DEMO_STACK, antipad_mm=1.0, plating_mm=0.025, **fp) for ref, fp in DEMO_FOOTPRINTS.items()])
+SECTIONS = (("cases", CASES), ("tied_cases", TIED_CASES), ("multi_pin_cases", BGA_CASES), ("pair_cases", PAIR_CASES),
+            ("phys_cases", PHYS_CASES))
+
+
+def phys_pad(pad: list):
+    """A pad [role, shape, cx, cy, sx, sy, roundrect ratio] as a shapely polygon (board-frame sizes: no rotation)."""
+    import shapely
+    from shapely.geometry import Point, box
+
+    _, shape, cx, cy, sx, sy, rr = pad
+    if shape == "circle":
+        return Point(cx, cy).buffer(sx / 2, quad_segs=16)
+    if shape == "roundrect" and rr > 0:
+        r = min(rr, 0.5) * min(sx, sy)
+        return box(cx - sx / 2 + r, cy - sy / 2 + r, cx + sx / 2 - r, cy + sy / 2 - r).buffer(r, quad_segs=16)
+    if shape != "rect":
+        raise ValueError(f"pad shape {shape!r} not drawn")
+    return shapely.box(cx - sx / 2, cy - sy / 2, cx + sx / 2, cy + sy / 2)
+
+
+def _two_pad_gap(c: dict):
+    """A two-pad part's gap fill: (rail fill, GND fill, cut) with cut = (axis 0 x / 1 y, position, lo, hi): the band
+    between the pads over their common width, split at its middle. None for any other part."""
+    from shapely.geometry import box
+
+    if sorted(p[0] for p in c["pads"]) != ["rail", "ret"]:
+        return None
+    (ax0, ay0, ax1, ay1), (bx0, by0, bx1, by1) = (phys_pad(p).bounds for p in sorted(c["pads"], key=lambda p: p[0]))
+    for axis in (0, 1):
+        a0, a1, b0, b1 = (ax0, ax1, bx0, bx1) if axis == 0 else (ay0, ay1, by0, by1)
+        lo, hi = (max(ay0, by0), min(ay1, by1)) if axis == 0 else (max(ax0, bx0), min(ax1, bx1))
+        if hi <= lo:
+            continue
+        if a1 < b0:  # rail pad below (left of) the GND pad along the axis
+            m = (a1 + b0) / 2
+            spans = ((a1, m), (m, b0))
+        elif b1 < a0:
+            m = (b1 + a0) / 2
+            spans = ((m, a0), (b1, m))
+        else:
+            continue
+        fills = [box(s0, lo, s1, hi) if axis == 0 else box(lo, s0, hi, s1) for s0, s1 in spans]
+        return fills[0], fills[1], (axis, m, lo, hi)
+    raise ValueError(f"{c['name']}: the two pads overlap or share no width: no gap port")
+
+
+class _Lattice:
+    """The kept nodes of a raster of `geom` on the lattice of pitch p anchored at 0 (node centres at (k + 1/2) p), one
+    FastHenry plane per connected piece; a node is kept where at least half its p x p cell is copper."""
+
+    def __init__(self, name: str, geom, z: float, p: float, thick: float):
+        import numpy as np
+        import shapely
+        from shapely.geometry import box
+
+        self.name, self.z, self.p, self.thick = name, z, p, thick
+        self.pieces = []  # (xs, ys, keep)
+        for k, piece in enumerate(getattr(geom, "geoms", [geom])):
+            bx0, by0, bx1, by1 = piece.bounds
+            i0, j0 = math.floor(bx0 / p + 1e-6), math.floor(by0 / p + 1e-6)
+            i1, j1 = math.ceil(bx1 / p - 1e-6), math.ceil(by1 / p - 1e-6)
+            xs = (np.arange(i0, i1) + 0.5) * p
+            ys = (np.arange(j0, j1) + 0.5) * p
+            cells = np.array([box(x - p / 2, y - p / 2, x + p / 2, y + p / 2) for x in xs for y in ys], dtype=object)
+            cover = np.asarray(shapely.area(shapely.intersection(cells, piece))).reshape(len(xs), len(ys))
+            self.pieces.append((xs, ys, cover >= 0.5 * p * p - 1e-12))
+        self.nodes: list[list[tuple[str, float, float]]] = [[] for _ in self.pieces]
+
+    def kept(self):
+        """(piece, x, y) of every kept node."""
+        import numpy as np
+
+        for k, (xs, ys, keep) in enumerate(self.pieces):
+            ii, jj = np.nonzero(keep)
+            for i, j in zip(ii, jj):
+                yield k, float(xs[i]), float(ys[j])
+
+    def nearest(self, x: float, y: float) -> tuple[int, float, float]:
+        return min(self.kept(), key=lambda n: (n[1] - x) ** 2 + (n[2] - y) ** 2)
+
+    def node(self, name: str, x: float, y: float, snap: bool = True) -> str:
+        """Declare node `name` at the kept node nearest (x, y) (snap) or at the kept node at (x, y)."""
+        k, sx, sy = self.nearest(x, y)
+        if not snap and math.hypot(sx - x, sy - y) > 1e-9:
+            raise ValueError(f"{name}: no kept node at ({x}, {y})")
+        self.nodes[k].append((name, sx, sy))
+        return name
+
+    def lines(self) -> list[str]:
+        import numpy as np
+
+        out = []
+        for k, (xs, ys, keep) in enumerate(self.pieces):
+            z = self.z
+            out += [(f"G{self.name}{k} x1={xs[0]:.6f} y1={ys[0]:.6f} z1={z:g} x2={xs[-1]:.6f} y2={ys[0]:.6f} "
+                     f"z2={z:g} x3={xs[-1]:.6f} y3={ys[-1]:.6f} z3={z:g}"),
+                    f"+ thick={self.thick:g} seg1={len(xs) - 1} seg2={len(ys) - 1} nhinc=3 rh=2"]
+            out += [f"+ {n} ({x:.6f},{y:.6f},{z:g})" for n, x, y in self.nodes[k]]
+            ii, jj = np.nonzero(~keep)
+            out += [f"+ hole point ({xs[i]:.6f},{ys[j]:.6f},{z:g})" for i, j in zip(ii, jj)]
+            out.append("")
+        return out
+
+
+def _equiv(names: list[str]) -> list[str]:
+    """.equiv lines tying every name (40 a line, each with the first name: FastHenry's line length)."""
+    return [".equiv " + " ".join([names[0], *names[k:k + 39]]) for k in range(1, len(names), 39)]
+
+
+def inp_phys(c: dict, mesh_mm: float = MESH_MM, top_mm: float | None = None) -> str:
+    """FastHenry input of a physical-copper case (PHYS_CASES, comment above): the top copper of each net (its pads,
+    tracks with round ends, via pads; a two-pad part's half of the gap fill) rasterised at top_mm (default the case's
+    top_mesh_mm), 35 um thick at the top copper's centre line; each via 8 plating strips from there to the plane's
+    centre line, each strip's top tied to the nearest copper node of its net, its bottom to the plane node under it;
+    the planes the case's window meshed at mesh_mm (as _plane, corners on the window), the near plane with an antipad
+    (antipad_mm) round each rail via in the tied closure; the port as the comment above says."""
+    from shapely.geometry import LineString, Point
+    from shapely.ops import unary_union
+
+    p_top = top_mm or c["top_mesh_mm"]
+    st = c["stack"]
+    z_top = st["top_t_mm"] / 2
+    z_near = -st["depth_mm"] - st["near_t_mm"] / 2
+    z_far = -(st["depth_mm"] + st["near_t_mm"] + st["cavity_mm"]) - st["far_t_mm"] / 2
+    tied = c["closure"] == TIED
+    if c["closure"] not in (TIED, NEAR):
+        raise ValueError(f"{c['name']}: closure {c['closure']!r} not in ({TIED!r}, {NEAR!r})")
+    shapes = {"rail": [], "ret": []}
+    for pad in c["pads"]:
+        if pad[0] in shapes:  # "other": another net's pad, not drawn
+            shapes[pad[0]].append(phys_pad(pad))
+    for role, x0, y0, x1, y1, w in c["tracks"]:
+        shapes[role].append(LineString([(x0, y0), (x1, y1)]).buffer(w / 2, quad_segs=16))
+    for role, x, y, _, d in c["vias"]:
+        shapes[role].append(Point(x, y).buffer(d / 2, quad_segs=16))
+    gap = _two_pad_gap(c)
+    if gap is not None:
+        shapes["rail"].append(gap[0])
+        shapes["ret"].append(gap[1])
+    tops = {role: _Lattice(tag, unary_union(shapes[role]), z_top, p_top, st["top_t_mm"])
+            for role, tag in (("rail", "topr"), ("ret", "topg"))}
+    lines = [f"* physical copper, case {c['name']} ({c['footprint']}; tools/fasthenry/make_cases.py)", ".units mm",
+             f".default sigma={SIGMA_PER_MM:g}", ""]
+    ties = []
+    if gap is not None:  # the cut: each side's column (row) of nodes nearest it, within the pads' common width
+        axis, m, lo, hi = gap[2]
+        ends = {}
+        for role, tag in (("rail", "r"), ("ret", "g")):
+            lat = tops[role]
+            _, sx, sy = lat.nearest(*((m, (lo + hi) / 2) if axis == 0 else ((lo + hi) / 2, m)))
+            at = sx if axis == 0 else sy
+            cut = [(x, y) for _, x, y in lat.kept() if abs((x, y)[axis] - at) < 1e-9
+                   and lo - 1e-9 <= (x, y)[1 - axis] <= hi + 1e-9]
+            names = [lat.node(f"Nc{tag}{n}", x, y, snap=False) for n, (x, y) in enumerate(cut)]
+            ties += _equiv(names)
+            ends[role] = names[0]
+    else:  # ideal ties: every node over a pad of the net
+        ends = {}
+        for role, tag in (("rail", "r"), ("ret", "g")):
+            lat = tops[role]
+            pads = unary_union([phys_pad(p) for p in c["pads"] if p[0] == role])
+            over = [q for q in lat.kept() if pads.buffer(1e-9).covers(Point(q[1], q[2]))]
+            names = [lat.node(f"Nt{tag}{n}", x, y, snap=False) for n, (_, x, y) in enumerate(over)]
+            ties += _equiv(names)
+            ends[role] = names[0]
+    near_nodes, far_nodes, near_holes, body = [], [], [], []
+    plating = c["plating_mm"]
+    for vid, (role, x, y, drill, _) in enumerate(c["vias"], start=1):
+        r_mid = drill / 2 + plating / 2
+        to_far = tied and role == "rail"
+        what = ("to the far plane" if to_far else "to the near plane" +
+                (", continued to the far plane and tied to it at the barrel" if tied else ""))
+        body.append(f"* via {vid} ({role}) at ({x:g}, {y:g}) {what}")
+        strip_w = 2 * r_mid * math.sin(math.pi / NSTRIP)
+        if to_far:
+            near_holes.append((x, y, c["antipad_mm"] / 2))
+        for k in range(NSTRIP):
+            a = 2 * math.pi * (k + 0.5) / NSTRIP
+            xs, ys = x + r_mid * math.cos(a), y + r_mid * math.sin(a)
+            seg = (f"w={strip_w:.5f} h={plating:g} wx={-math.sin(a):.5f} wy={math.cos(a):.5f} wz=0 "
+                   "nwinc=1 nhinc=1")
+            top = tops[role].node(f"Nv{vid}t{k}", xs, ys)
+            body += [f"Nv{vid}a{k} x={xs:.5f} y={ys:.5f} z={z_top:g}",
+                     f"Nv{vid}b{k} x={xs:.5f} y={ys:.5f} z={z_far if to_far else z_near:g}",
+                     f"Ev{vid}s{k} Nv{vid}a{k} Nv{vid}b{k} {seg}", f".equiv Nv{vid}a{k} {top}"]
+            (far_nodes if to_far else near_nodes).append((f"Ngv{vid}b{k}", xs, ys))
+            body.append(f".equiv Nv{vid}b{k} Ngv{vid}b{k}")
+            if tied and not to_far:
+                body += [f"Nv{vid}x{k} x={xs:.5f} y={ys:.5f} z={z_far:g}", f"Ev{vid}x{k} Nv{vid}b{k} Nv{vid}x{k} {seg}",
+                         f".equiv Nv{vid}x{k} Ngv{vid}x{k}"]
+                far_nodes.append((f"Ngv{vid}x{k}", xs, ys))
+    x0, y0, x1, y1 = c["window_mm"]
+    for name, z, t, nodes, holes in (("near", z_near, st["near_t_mm"], near_nodes, near_holes),
+                                     ("far", z_far, st["far_t_mm"], far_nodes, [])):
+        if name == "far" and not tied:
+            continue
+        nx, ny = round((x1 - x0) / mesh_mm), round((y1 - y0) / mesh_mm)
+        lines += [f"G{name} x1={x0:g} y1={y0:g} z1={z:g} x2={x1:g} y2={y0:g} z2={z:g} x3={x1:g} y3={y1:g} z3={z:g}",
+                  f"+ thick={t:g} seg1={nx} seg2={ny} nhinc=3 rh=2"]
+        lines += [f"+ {n} ({x:.5f},{y:.5f},{z:g})" for n, x, y in nodes]
+        lines += [f"+ hole circle ({x:g},{y:g},{z:g},{r:g})" for x, y, r in holes] + [""]
+    for role in ("rail", "ret"):
+        lines += tops[role].lines()
+    lines += body + ["", "* the port's ties"] + ties + [""]
+    lines += [f".external {ends['rail']} {ends['ret']}", f".freq fmin={FREQ_HZ:g} fmax={FREQ_HZ:g} ndec=1", ".end", ""]
+    return "\n".join(lines)
+
+
 WRITERS: dict[str, Callable[[dict, float, tuple[float, float]], str]] = {"bga": inp_bga, "pair": inp_pair}
 
 
@@ -436,6 +721,10 @@ def case_inp(c: dict, mesh_mm: float, plane_mm: tuple[float, float] | None, clos
         return inp(c, mesh_mm, plane_mm or DECAP_PLANE, own or closure)
     if kind == "pair":
         return inp_pair(c, mesh_mm, plane_mm or tuple(c["plane_mm"]), nstrip)
+    if kind == PHYS:
+        if plane_mm is not None:
+            raise ValueError(f"{c['name']}: a physical-copper case's planes are its window")
+        return inp_phys(c, mesh_mm)
     return WRITERS[kind](c, mesh_mm, plane_mm or tuple(c["plane_mm"]))
 
 
@@ -468,12 +757,18 @@ def derived(c: dict) -> dict:
         return out
     if kind == "pair":
         return pair_geometry(c)
+    if kind == PHYS:  # the copper is the geometry; tied: the vias tied to the far plane at their barrel (GND's)
+        return {"far_ties_xy": [v[1:3] for v in c["vias"] if v[0] == "ret"]} if c["closure"] == TIED else {}
     raise ValueError(f"{c['name']}: unknown kind {kind!r}")
 
 
 def _entry(c: dict, l_h: float, mesh_mm: float) -> dict:
     out = {"geometry": c, "reference_h": l_h, "source": "FastHenry", "inp": f"tools/fasthenry/cases/{c['name']}.inp"}
-    if c.get("kind", "decap") != "decap" or c.get("closure"):  # "cases": in the document's "reference"
+    if c.get("kind") == PHYS:
+        x0, y0, x1, y1 = c["window_mm"]
+        out["reference"] = (f"{FH_VERSION}; {FREQ_HZ:g} Hz; planes {x1 - x0:g} x {y1 - y0:g} mm meshed at {mesh_mm:g} "
+                            f"mm; top copper rasterised at {c['top_mesh_mm']:g} mm")
+    elif c.get("kind", "decap") != "decap" or c.get("closure"):  # "cases": in the document's "reference"
         px, py = c.get("plane_mm", DECAP_PLANE)
         out["reference"] = f"{FH_VERSION}; {FREQ_HZ:g} Hz; planes {px:g} x {py:g} mm meshed at {mesh_mm:g} mm"
     out["derived"] = derived(c)
@@ -505,10 +800,11 @@ def _merge(doc: dict | None, solved: dict[str, dict]) -> dict:
     doc.update({"schema": 1,
                 "note": "Reference cases written by tools/fasthenry/make_cases.py; do not edit by hand. cases: decap "
                         "mounting inductance (spec 6.4, mount_l_validated); tied_cases: the same decaps with the far "
-                        "closure tied to the far plane at the GND barrel and the port at the top, the plane model's "
-                        "composite (spec 8 case 5, ruling R11.11); multi_pin_cases: BGA via fields (case 5b); "
-                        "pair_cases: a via pair across a plane pair (ruling R11.1). The last three check the plane "
-                        "model only.",
+                        "closure tied to the far plane at the GND barrel and the port at the top, drawn as the plane "
+                        "model draws them (ruling R11.11; the suite's, no longer case 5's); multi_pin_cases: BGA via "
+                        "fields (case 5b); pair_cases: a via pair across a plane pair (ruling R11.1); phys_cases: the Task 11 and demo "
+                        "footprints as their physical copper, closed in the near plane or tied (spec 8 case 5, "
+                        "ruling R20.5). The last four check the plane model only.",
                 "reference": f"{FH_VERSION}; {FREQ_HZ:g} Hz; planes {DECAP_PLANE[0]:g} x {DECAP_PLANE[1]:g} mm "
                              f"meshed at {MESH_MM:g} mm (cases; the other sections give their own)",
                 "tolerance": 0.20})
@@ -560,6 +856,8 @@ def main(argv=None) -> int:
             for c, l_h in zip(todo, pool.map(lambda t: solve(t, a.binary), texts)):
                 solved.append(l_h)
                 plane = a.plane or c.get("plane_mm", DECAP_PLANE)
+                if c.get("kind") == PHYS:  # its window
+                    plane = (c["window_mm"][2] - c["window_mm"][0], c["window_mm"][3] - c["window_mm"][1])
                 print(f"{c['name']:24s} {l_h * 1e12:8.2f} pH ({c.get('closure', a.closure)} closure, planes "
                       f"{plane[0]:g} x {plane[1]:g} mm, mesh {a.mesh:g} mm, {a.strips} strips per barrel)", flush=True)
         if reference:

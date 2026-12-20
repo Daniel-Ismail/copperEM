@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "note": "Reference cases written by tools/fasthenry/make_cases.py; do not edit by hand. cases: decap mounting inductance (spec 6.4, mount_l_validated); tied_cases: the same decaps with the far closure tied to the far plane at the GND barrel and the port at the top, the plane model's composite (spec 8 case 5, ruling R11.11); multi_pin_cases: BGA via fields (case 5b); pair_cases: a via pair across a plane pair (ruling R11.1). The last three check the plane model only.",
+ "note": "Reference cases written by tools/fasthenry/make_cases.py; do not edit by hand. cases: decap mounting inductance (spec 6.4, mount_l_validated); tied_cases: the same decaps with the far closure tied to the far plane at the GND barrel and the port at the top, drawn as the plane model draws them (ruling R11.11; the suite's, no longer case 5's); multi_pin_cases: BGA via fields (case 5b); pair_cases: a via pair across a plane pair (ruling R11.1); phys_cases: the Task 11 and demo footprints as their physical copper, closed in the near plane or tied (spec 8 case 5, ruling R20.5). The last four check the plane model only.",
  "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 6 mm meshed at 0.05 mm (cases; the other sections give their own)",
  "tolerance": 0.2,
  "cases": [
@@ -680,6 +680,1673 @@
      ]
     ]
    }
+  }
+ ],
+ "phys_cases": [
+  {
+   "geometry": {
+    "name": "via_in_pad_phys_tied",
+    "kind": "phys",
+    "closure": "tied",
+    "footprint": "via_in_pad",
+    "stack": {
+     "top_t_mm": 0.035,
+     "depth_mm": 0.1,
+     "near_t_mm": 0.035,
+     "cavity_mm": 0.075,
+     "far_t_mm": 0.035
+    },
+    "window_mm": [
+     -5.0,
+     -3.0,
+     5.0,
+     3.0
+    ],
+    "antipad_mm": 0.8,
+    "plating_mm": 0.025,
+    "top_mesh_mm": 0.025,
+    "pads": [
+     [
+      "rail",
+      "rect",
+      -0.5,
+      0.0,
+      0.6,
+      0.6,
+      0.0
+     ],
+     [
+      "ret",
+      "rect",
+      0.5,
+      0.0,
+      0.6,
+      0.6,
+      0.0
+     ]
+    ],
+    "tracks": [],
+    "vias": [
+     [
+      "rail",
+      -0.5,
+      0.0,
+      0.3,
+      0.45
+     ],
+     [
+      "ret",
+      0.5,
+      0.0,
+      0.3,
+      0.45
+     ]
+    ]
+   },
+   "reference_h": 2.117938489701088e-10,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/via_in_pad_phys_tied.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 6 mm meshed at 0.05 mm; top copper rasterised at 0.025 mm",
+   "derived": {
+    "far_ties_xy": [
+     [
+      0.5,
+      0.0
+     ]
+    ]
+   }
+  },
+  {
+   "geometry": {
+    "name": "short_escape_phys_tied",
+    "kind": "phys",
+    "closure": "tied",
+    "footprint": "short_escape",
+    "stack": {
+     "top_t_mm": 0.035,
+     "depth_mm": 0.1,
+     "near_t_mm": 0.035,
+     "cavity_mm": 0.075,
+     "far_t_mm": 0.035
+    },
+    "window_mm": [
+     -5.0,
+     -3.0,
+     5.0,
+     3.0
+    ],
+    "antipad_mm": 0.8,
+    "plating_mm": 0.025,
+    "top_mesh_mm": 0.025,
+    "pads": [
+     [
+      "rail",
+      "rect",
+      -0.5,
+      0.0,
+      0.6,
+      0.6,
+      0.0
+     ],
+     [
+      "ret",
+      "rect",
+      0.5,
+      0.0,
+      0.6,
+      0.6,
+      0.0
+     ]
+    ],
+    "tracks": [
+     [
+      "rail",
+      -0.8,
+      0.0,
+      -1.3,
+      0.0,
+      0.25
+     ],
+     [
+      "ret",
+      0.8,
+      0.0,
+      1.3,
+      0.0,
+      0.25
+     ]
+    ],
+    "vias": [
+     [
+      "rail",
+      -1.3,
+      0.0,
+      0.3,
+      0.45
+     ],
+     [
+      "ret",
+      1.3,
+      0.0,
+      0.3,
+      0.45
+     ]
+    ]
+   },
+   "reference_h": 5.850137820700343e-10,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/short_escape_phys_tied.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 6 mm meshed at 0.05 mm; top copper rasterised at 0.025 mm",
+   "derived": {
+    "far_ties_xy": [
+     [
+      1.3,
+      0.0
+     ]
+    ]
+   }
+  },
+  {
+   "geometry": {
+    "name": "long_escape_phys_tied",
+    "kind": "phys",
+    "closure": "tied",
+    "footprint": "long_escape",
+    "stack": {
+     "top_t_mm": 0.035,
+     "depth_mm": 0.1,
+     "near_t_mm": 0.035,
+     "cavity_mm": 0.075,
+     "far_t_mm": 0.035
+    },
+    "window_mm": [
+     -5.0,
+     -3.0,
+     5.0,
+     3.0
+    ],
+    "antipad_mm": 0.8,
+    "plating_mm": 0.025,
+    "top_mesh_mm": 0.025,
+    "pads": [
+     [
+      "rail",
+      "rect",
+      -0.5,
+      0.0,
+      0.6,
+      0.6,
+      0.0
+     ],
+     [
+      "ret",
+      "rect",
+      0.5,
+      0.0,
+      0.6,
+      0.6,
+      0.0
+     ]
+    ],
+    "tracks": [
+     [
+      "rail",
+      -0.8,
+      0.0,
+      -2.8,
+      0.0,
+      0.25
+     ],
+     [
+      "ret",
+      0.8,
+      0.0,
+      2.8,
+      0.0,
+      0.25
+     ]
+    ],
+    "vias": [
+     [
+      "rail",
+      -2.8,
+      0.0,
+      0.3,
+      0.45
+     ],
+     [
+      "ret",
+      2.8,
+      0.0,
+      0.3,
+      0.45
+     ]
+    ]
+   },
+   "reference_h": 1.4133993453690404e-09,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/long_escape_phys_tied.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 6 mm meshed at 0.05 mm; top copper rasterised at 0.025 mm",
+   "derived": {
+    "far_ties_xy": [
+     [
+      2.8,
+      0.0
+     ]
+    ]
+   }
+  },
+  {
+   "geometry": {
+    "name": "via_in_pad_thick_phys_tied",
+    "kind": "phys",
+    "closure": "tied",
+    "footprint": "via_in_pad_thick",
+    "stack": {
+     "top_t_mm": 0.035,
+     "depth_mm": 0.2,
+     "near_t_mm": 0.035,
+     "cavity_mm": 1.0,
+     "far_t_mm": 0.035
+    },
+    "window_mm": [
+     -5.0,
+     -3.0,
+     5.0,
+     3.0
+    ],
+    "antipad_mm": 0.8,
+    "plating_mm": 0.025,
+    "top_mesh_mm": 0.025,
+    "pads": [
+     [
+      "rail",
+      "rect",
+      -0.5,
+      0.0,
+      0.6,
+      0.6,
+      0.0
+     ],
+     [
+      "ret",
+      "rect",
+      0.5,
+      0.0,
+      0.6,
+      0.6,
+      0.0
+     ]
+    ],
+    "tracks": [],
+    "vias": [
+     [
+      "rail",
+      -0.5,
+      0.0,
+      0.3,
+      0.45
+     ],
+     [
+      "ret",
+      0.5,
+      0.0,
+      0.3,
+      0.45
+     ]
+    ]
+   },
+   "reference_h": 9.59309602585261e-10,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/via_in_pad_thick_phys_tied.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 6 mm meshed at 0.05 mm; top copper rasterised at 0.025 mm",
+   "derived": {
+    "far_ties_xy": [
+     [
+      0.5,
+      0.0
+     ]
+    ]
+   }
+  },
+  {
+   "geometry": {
+    "name": "short_escape_thick_phys_tied",
+    "kind": "phys",
+    "closure": "tied",
+    "footprint": "short_escape_thick",
+    "stack": {
+     "top_t_mm": 0.035,
+     "depth_mm": 0.2,
+     "near_t_mm": 0.035,
+     "cavity_mm": 1.0,
+     "far_t_mm": 0.035
+    },
+    "window_mm": [
+     -5.0,
+     -3.0,
+     5.0,
+     3.0
+    ],
+    "antipad_mm": 0.8,
+    "plating_mm": 0.025,
+    "top_mesh_mm": 0.025,
+    "pads": [
+     [
+      "rail",
+      "rect",
+      -0.5,
+      0.0,
+      0.6,
+      0.6,
+      0.0
+     ],
+     [
+      "ret",
+      "rect",
+      0.5,
+      0.0,
+      0.6,
+      0.6,
+      0.0
+     ]
+    ],
+    "tracks": [
+     [
+      "rail",
+      -0.8,
+      0.0,
+      -1.3,
+      0.0,
+      0.25
+     ],
+     [
+      "ret",
+      0.8,
+      0.0,
+      1.3,
+      0.0,
+      0.25
+     ]
+    ],
+    "vias": [
+     [
+      "rail",
+      -1.3,
+      0.0,
+      0.3,
+      0.45
+     ],
+     [
+      "ret",
+      1.3,
+      0.0,
+      0.3,
+      0.45
+     ]
+    ]
+   },
+   "reference_h": 1.9158594584573087e-09,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/short_escape_thick_phys_tied.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 6 mm meshed at 0.05 mm; top copper rasterised at 0.025 mm",
+   "derived": {
+    "far_ties_xy": [
+     [
+      1.3,
+      0.0
+     ]
+    ]
+   }
+  },
+  {
+   "geometry": {
+    "name": "two_vias_short_escape_phys_tied",
+    "kind": "phys",
+    "closure": "tied",
+    "footprint": "two_vias_short_escape",
+    "stack": {
+     "top_t_mm": 0.035,
+     "depth_mm": 0.1,
+     "near_t_mm": 0.035,
+     "cavity_mm": 0.075,
+     "far_t_mm": 0.035
+    },
+    "window_mm": [
+     -5.0,
+     -3.0,
+     5.0,
+     3.0
+    ],
+    "antipad_mm": 0.8,
+    "plating_mm": 0.025,
+    "top_mesh_mm": 0.025,
+    "pads": [
+     [
+      "rail",
+      "rect",
+      -0.5,
+      0.0,
+      0.6,
+      0.6,
+      0.0
+     ],
+     [
+      "ret",
+      "rect",
+      0.5,
+      0.0,
+      0.6,
+      0.6,
+      0.0
+     ]
+    ],
+    "tracks": [
+     [
+      "rail",
+      -0.8,
+      0.0,
+      -1.3,
+      -0.35,
+      0.25
+     ],
+     [
+      "rail",
+      -0.8,
+      0.0,
+      -1.3,
+      0.35,
+      0.25
+     ],
+     [
+      "ret",
+      0.8,
+      0.0,
+      1.3,
+      -0.35,
+      0.25
+     ],
+     [
+      "ret",
+      0.8,
+      0.0,
+      1.3,
+      0.35,
+      0.25
+     ]
+    ],
+    "vias": [
+     [
+      "rail",
+      -1.3,
+      -0.35,
+      0.3,
+      0.45
+     ],
+     [
+      "rail",
+      -1.3,
+      0.35,
+      0.3,
+      0.45
+     ],
+     [
+      "ret",
+      1.3,
+      -0.35,
+      0.3,
+      0.45
+     ],
+     [
+      "ret",
+      1.3,
+      0.35,
+      0.3,
+      0.45
+     ]
+    ]
+   },
+   "reference_h": 4.92606830561449e-10,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/two_vias_short_escape_phys_tied.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 6 mm meshed at 0.05 mm; top copper rasterised at 0.025 mm",
+   "derived": {
+    "far_ties_xy": [
+     [
+      1.3,
+      -0.35
+     ],
+     [
+      1.3,
+      0.35
+     ]
+    ]
+   }
+  },
+  {
+   "geometry": {
+    "name": "via_in_pad_phys_near",
+    "kind": "phys",
+    "closure": "near",
+    "footprint": "via_in_pad",
+    "stack": {
+     "top_t_mm": 0.035,
+     "depth_mm": 0.1,
+     "near_t_mm": 0.035,
+     "cavity_mm": 0.075,
+     "far_t_mm": 0.035
+    },
+    "window_mm": [
+     -5.0,
+     -3.0,
+     5.0,
+     3.0
+    ],
+    "antipad_mm": 0.8,
+    "plating_mm": 0.025,
+    "top_mesh_mm": 0.025,
+    "pads": [
+     [
+      "rail",
+      "rect",
+      -0.5,
+      0.0,
+      0.6,
+      0.6,
+      0.0
+     ],
+     [
+      "ret",
+      "rect",
+      0.5,
+      0.0,
+      0.6,
+      0.6,
+      0.0
+     ]
+    ],
+    "tracks": [],
+    "vias": [
+     [
+      "rail",
+      -0.5,
+      0.0,
+      0.3,
+      0.45
+     ],
+     [
+      "ret",
+      0.5,
+      0.0,
+      0.3,
+      0.45
+     ]
+    ]
+   },
+   "reference_h": 1.3209080417406166e-10,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/via_in_pad_phys_near.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 6 mm meshed at 0.05 mm; top copper rasterised at 0.025 mm",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "short_escape_phys_near",
+    "kind": "phys",
+    "closure": "near",
+    "footprint": "short_escape",
+    "stack": {
+     "top_t_mm": 0.035,
+     "depth_mm": 0.1,
+     "near_t_mm": 0.035,
+     "cavity_mm": 0.075,
+     "far_t_mm": 0.035
+    },
+    "window_mm": [
+     -5.0,
+     -3.0,
+     5.0,
+     3.0
+    ],
+    "antipad_mm": 0.8,
+    "plating_mm": 0.025,
+    "top_mesh_mm": 0.025,
+    "pads": [
+     [
+      "rail",
+      "rect",
+      -0.5,
+      0.0,
+      0.6,
+      0.6,
+      0.0
+     ],
+     [
+      "ret",
+      "rect",
+      0.5,
+      0.0,
+      0.6,
+      0.6,
+      0.0
+     ]
+    ],
+    "tracks": [
+     [
+      "rail",
+      -0.8,
+      0.0,
+      -1.3,
+      0.0,
+      0.25
+     ],
+     [
+      "ret",
+      0.8,
+      0.0,
+      1.3,
+      0.0,
+      0.25
+     ]
+    ],
+    "vias": [
+     [
+      "rail",
+      -1.3,
+      0.0,
+      0.3,
+      0.45
+     ],
+     [
+      "ret",
+      1.3,
+      0.0,
+      0.3,
+      0.45
+     ]
+    ]
+   },
+   "reference_h": 4.486243620380037e-10,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/short_escape_phys_near.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 6 mm meshed at 0.05 mm; top copper rasterised at 0.025 mm",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "long_escape_phys_near",
+    "kind": "phys",
+    "closure": "near",
+    "footprint": "long_escape",
+    "stack": {
+     "top_t_mm": 0.035,
+     "depth_mm": 0.1,
+     "near_t_mm": 0.035,
+     "cavity_mm": 0.075,
+     "far_t_mm": 0.035
+    },
+    "window_mm": [
+     -5.0,
+     -3.0,
+     5.0,
+     3.0
+    ],
+    "antipad_mm": 0.8,
+    "plating_mm": 0.025,
+    "top_mesh_mm": 0.025,
+    "pads": [
+     [
+      "rail",
+      "rect",
+      -0.5,
+      0.0,
+      0.6,
+      0.6,
+      0.0
+     ],
+     [
+      "ret",
+      "rect",
+      0.5,
+      0.0,
+      0.6,
+      0.6,
+      0.0
+     ]
+    ],
+    "tracks": [
+     [
+      "rail",
+      -0.8,
+      0.0,
+      -2.8,
+      0.0,
+      0.25
+     ],
+     [
+      "ret",
+      0.8,
+      0.0,
+      2.8,
+      0.0,
+      0.25
+     ]
+    ],
+    "vias": [
+     [
+      "rail",
+      -2.8,
+      0.0,
+      0.3,
+      0.45
+     ],
+     [
+      "ret",
+      2.8,
+      0.0,
+      0.3,
+      0.45
+     ]
+    ]
+   },
+   "reference_h": 1.2227189911495024e-09,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/long_escape_phys_near.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 6 mm meshed at 0.05 mm; top copper rasterised at 0.025 mm",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "via_in_pad_thick_phys_near",
+    "kind": "phys",
+    "closure": "near",
+    "footprint": "via_in_pad_thick",
+    "stack": {
+     "top_t_mm": 0.035,
+     "depth_mm": 0.2,
+     "near_t_mm": 0.035,
+     "cavity_mm": 1.0,
+     "far_t_mm": 0.035
+    },
+    "window_mm": [
+     -5.0,
+     -3.0,
+     5.0,
+     3.0
+    ],
+    "antipad_mm": 0.8,
+    "plating_mm": 0.025,
+    "top_mesh_mm": 0.025,
+    "pads": [
+     [
+      "rail",
+      "rect",
+      -0.5,
+      0.0,
+      0.6,
+      0.6,
+      0.0
+     ],
+     [
+      "ret",
+      "rect",
+      0.5,
+      0.0,
+      0.6,
+      0.6,
+      0.0
+     ]
+    ],
+    "tracks": [],
+    "vias": [
+     [
+      "rail",
+      -0.5,
+      0.0,
+      0.3,
+      0.45
+     ],
+     [
+      "ret",
+      0.5,
+      0.0,
+      0.3,
+      0.45
+     ]
+    ]
+   },
+   "reference_h": 2.2517877968413722e-10,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/via_in_pad_thick_phys_near.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 6 mm meshed at 0.05 mm; top copper rasterised at 0.025 mm",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "short_escape_thick_phys_near",
+    "kind": "phys",
+    "closure": "near",
+    "footprint": "short_escape_thick",
+    "stack": {
+     "top_t_mm": 0.035,
+     "depth_mm": 0.2,
+     "near_t_mm": 0.035,
+     "cavity_mm": 1.0,
+     "far_t_mm": 0.035
+    },
+    "window_mm": [
+     -5.0,
+     -3.0,
+     5.0,
+     3.0
+    ],
+    "antipad_mm": 0.8,
+    "plating_mm": 0.025,
+    "top_mesh_mm": 0.025,
+    "pads": [
+     [
+      "rail",
+      "rect",
+      -0.5,
+      0.0,
+      0.6,
+      0.6,
+      0.0
+     ],
+     [
+      "ret",
+      "rect",
+      0.5,
+      0.0,
+      0.6,
+      0.6,
+      0.0
+     ]
+    ],
+    "tracks": [
+     [
+      "rail",
+      -0.8,
+      0.0,
+      -1.3,
+      0.0,
+      0.25
+     ],
+     [
+      "ret",
+      0.8,
+      0.0,
+      1.3,
+      0.0,
+      0.25
+     ]
+    ],
+    "vias": [
+     [
+      "rail",
+      -1.3,
+      0.0,
+      0.3,
+      0.45
+     ],
+     [
+      "ret",
+      1.3,
+      0.0,
+      0.3,
+      0.45
+     ]
+    ]
+   },
+   "reference_h": 6.968678760750184e-10,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/short_escape_thick_phys_near.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 6 mm meshed at 0.05 mm; top copper rasterised at 0.025 mm",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "two_vias_short_escape_phys_near",
+    "kind": "phys",
+    "closure": "near",
+    "footprint": "two_vias_short_escape",
+    "stack": {
+     "top_t_mm": 0.035,
+     "depth_mm": 0.1,
+     "near_t_mm": 0.035,
+     "cavity_mm": 0.075,
+     "far_t_mm": 0.035
+    },
+    "window_mm": [
+     -5.0,
+     -3.0,
+     5.0,
+     3.0
+    ],
+    "antipad_mm": 0.8,
+    "plating_mm": 0.025,
+    "top_mesh_mm": 0.025,
+    "pads": [
+     [
+      "rail",
+      "rect",
+      -0.5,
+      0.0,
+      0.6,
+      0.6,
+      0.0
+     ],
+     [
+      "ret",
+      "rect",
+      0.5,
+      0.0,
+      0.6,
+      0.6,
+      0.0
+     ]
+    ],
+    "tracks": [
+     [
+      "rail",
+      -0.8,
+      0.0,
+      -1.3,
+      -0.35,
+      0.25
+     ],
+     [
+      "rail",
+      -0.8,
+      0.0,
+      -1.3,
+      0.35,
+      0.25
+     ],
+     [
+      "ret",
+      0.8,
+      0.0,
+      1.3,
+      -0.35,
+      0.25
+     ],
+     [
+      "ret",
+      0.8,
+      0.0,
+      1.3,
+      0.35,
+      0.25
+     ]
+    ],
+    "vias": [
+     [
+      "rail",
+      -1.3,
+      -0.35,
+      0.3,
+      0.45
+     ],
+     [
+      "rail",
+      -1.3,
+      0.35,
+      0.3,
+      0.45
+     ],
+     [
+      "ret",
+      1.3,
+      -0.35,
+      0.3,
+      0.45
+     ],
+     [
+      "ret",
+      1.3,
+      0.35,
+      0.3,
+      0.45
+     ]
+    ]
+   },
+   "reference_h": 3.8329921564593524e-10,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/two_vias_short_escape_phys_near.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 6 mm meshed at 0.05 mm; top copper rasterised at 0.025 mm",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "demo_C10_near",
+    "kind": "phys",
+    "closure": "near",
+    "footprint": "examples/demo C10",
+    "stack": {
+     "top_t_mm": 0.035,
+     "depth_mm": 0.1,
+     "near_t_mm": 0.017,
+     "cavity_mm": 0.075,
+     "far_t_mm": 0.017
+    },
+    "antipad_mm": 1.0,
+    "plating_mm": 0.025,
+    "window_mm": [
+     15.0,
+     12.5,
+     21.0,
+     18.5
+    ],
+    "top_mesh_mm": 0.025,
+    "pads": [
+     [
+      "rail",
+      "roundrect",
+      17.225,
+      15.0,
+      0.9,
+      0.95,
+      0.25
+     ],
+     [
+      "ret",
+      "roundrect",
+      18.775,
+      15.0,
+      0.9,
+      0.95,
+      0.25
+     ]
+    ],
+    "tracks": [
+     [
+      "rail",
+      17.225,
+      15.0,
+      17.225,
+      16.0,
+      0.3
+     ],
+     [
+      "ret",
+      18.775,
+      15.0,
+      18.775,
+      16.0,
+      0.3
+     ]
+    ],
+    "vias": [
+     [
+      "rail",
+      17.225,
+      16.0,
+      0.3,
+      0.6
+     ],
+     [
+      "ret",
+      18.775,
+      16.0,
+      0.3,
+      0.6
+     ]
+    ]
+   },
+   "reference_h": 4.0934651363235485e-10,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/demo_C10_near.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 6 x 6 mm meshed at 0.05 mm; top copper rasterised at 0.025 mm",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "demo_C30_near",
+    "kind": "phys",
+    "closure": "near",
+    "footprint": "examples/demo C30",
+    "stack": {
+     "top_t_mm": 0.035,
+     "depth_mm": 0.1,
+     "near_t_mm": 0.017,
+     "cavity_mm": 0.075,
+     "far_t_mm": 0.017
+    },
+    "antipad_mm": 1.0,
+    "plating_mm": 0.025,
+    "window_mm": [
+     63.0,
+     6.5,
+     69.0,
+     11.0
+    ],
+    "top_mesh_mm": 0.025,
+    "pads": [
+     [
+      "rail",
+      "roundrect",
+      65.68,
+      10.0,
+      0.46,
+      0.4,
+      0.25
+     ],
+     [
+      "ret",
+      "roundrect",
+      66.32,
+      10.0,
+      0.46,
+      0.4,
+      0.25
+     ]
+    ],
+    "tracks": [
+     [
+      "rail",
+      65.68,
+      10.0,
+      65.68,
+      9.4,
+      0.2
+     ],
+     [
+      "ret",
+      66.32,
+      10.0,
+      66.32,
+      10.6,
+      0.2
+     ]
+    ],
+    "vias": [
+     [
+      "rail",
+      65.68,
+      9.4,
+      0.3,
+      0.6
+     ],
+     [
+      "ret",
+      66.32,
+      10.6,
+      0.3,
+      0.6
+     ]
+    ]
+   },
+   "reference_h": 2.859632355497939e-10,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/demo_C30_near.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 6 x 4.5 mm meshed at 0.05 mm; top copper rasterised at 0.025 mm",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "demo_U1_near",
+    "kind": "phys",
+    "closure": "near",
+    "footprint": "examples/demo U1",
+    "stack": {
+     "top_t_mm": 0.035,
+     "depth_mm": 0.1,
+     "near_t_mm": 0.017,
+     "cavity_mm": 0.075,
+     "far_t_mm": 0.017
+    },
+    "antipad_mm": 1.0,
+    "plating_mm": 0.025,
+    "window_mm": [
+     68.5,
+     10.5,
+     76.5,
+     18.5
+    ],
+    "top_mesh_mm": 0.025,
+    "pads": [
+     [
+      "rail",
+      "circle",
+      71.0,
+      15.0,
+      0.5,
+      0.5,
+      0.0
+     ],
+     [
+      "rail",
+      "circle",
+      71.0,
+      14.0,
+      0.5,
+      0.5,
+      0.0
+     ],
+     [
+      "rail",
+      "circle",
+      71.0,
+      13.0,
+      0.5,
+      0.5,
+      0.0
+     ],
+     [
+      "rail",
+      "circle",
+      72.0,
+      15.0,
+      0.5,
+      0.5,
+      0.0
+     ],
+     [
+      "rail",
+      "circle",
+      72.0,
+      14.0,
+      0.5,
+      0.5,
+      0.0
+     ],
+     [
+      "rail",
+      "circle",
+      72.0,
+      13.0,
+      0.5,
+      0.5,
+      0.0
+     ],
+     [
+      "rail",
+      "circle",
+      73.0,
+      15.0,
+      0.5,
+      0.5,
+      0.0
+     ],
+     [
+      "rail",
+      "circle",
+      73.0,
+      14.0,
+      0.5,
+      0.5,
+      0.0
+     ],
+     [
+      "rail",
+      "circle",
+      73.0,
+      13.0,
+      0.5,
+      0.5,
+      0.0
+     ],
+     [
+      "ret",
+      "circle",
+      74.0,
+      15.0,
+      0.5,
+      0.5,
+      0.0
+     ],
+     [
+      "ret",
+      "circle",
+      74.0,
+      13.0,
+      0.5,
+      0.5,
+      0.0
+     ]
+    ],
+    "tracks": [
+     [
+      "rail",
+      71.5,
+      14.5,
+      71.0,
+      15.0,
+      0.2
+     ],
+     [
+      "rail",
+      71.5,
+      14.5,
+      72.0,
+      15.0,
+      0.2
+     ],
+     [
+      "rail",
+      71.5,
+      14.5,
+      71.0,
+      14.0,
+      0.2
+     ],
+     [
+      "rail",
+      71.5,
+      14.5,
+      72.0,
+      14.0,
+      0.2
+     ],
+     [
+      "rail",
+      72.5,
+      14.5,
+      72.0,
+      15.0,
+      0.2
+     ],
+     [
+      "rail",
+      72.5,
+      14.5,
+      73.0,
+      15.0,
+      0.2
+     ],
+     [
+      "rail",
+      72.5,
+      14.5,
+      72.0,
+      14.0,
+      0.2
+     ],
+     [
+      "rail",
+      72.5,
+      14.5,
+      73.0,
+      14.0,
+      0.2
+     ],
+     [
+      "rail",
+      71.5,
+      13.5,
+      71.0,
+      14.0,
+      0.2
+     ],
+     [
+      "rail",
+      71.5,
+      13.5,
+      72.0,
+      14.0,
+      0.2
+     ],
+     [
+      "rail",
+      71.5,
+      13.5,
+      71.0,
+      13.0,
+      0.2
+     ],
+     [
+      "rail",
+      71.5,
+      13.5,
+      72.0,
+      13.0,
+      0.2
+     ],
+     [
+      "rail",
+      72.5,
+      13.5,
+      72.0,
+      14.0,
+      0.2
+     ],
+     [
+      "rail",
+      72.5,
+      13.5,
+      73.0,
+      14.0,
+      0.2
+     ],
+     [
+      "rail",
+      72.5,
+      13.5,
+      72.0,
+      13.0,
+      0.2
+     ],
+     [
+      "rail",
+      72.5,
+      13.5,
+      73.0,
+      13.0,
+      0.2
+     ],
+     [
+      "ret",
+      74.0,
+      15.0,
+      74.0,
+      15.9,
+      0.25
+     ],
+     [
+      "ret",
+      74.0,
+      13.0,
+      74.0,
+      13.9,
+      0.25
+     ]
+    ],
+    "vias": [
+     [
+      "rail",
+      71.5,
+      14.5,
+      0.3,
+      0.6
+     ],
+     [
+      "rail",
+      72.5,
+      14.5,
+      0.3,
+      0.6
+     ],
+     [
+      "rail",
+      71.5,
+      13.5,
+      0.3,
+      0.6
+     ],
+     [
+      "rail",
+      72.5,
+      13.5,
+      0.3,
+      0.6
+     ],
+     [
+      "ret",
+      74.0,
+      15.9,
+      0.3,
+      0.6
+     ],
+     [
+      "ret",
+      74.0,
+      13.9,
+      0.3,
+      0.6
+     ]
+    ]
+   },
+   "reference_h": 1.6782252129267997e-10,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/demo_U1_near.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 8 x 8 mm meshed at 0.05 mm; top copper rasterised at 0.025 mm",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "demo_U3_near",
+    "kind": "phys",
+    "closure": "near",
+    "footprint": "examples/demo U3",
+    "stack": {
+     "top_t_mm": 0.035,
+     "depth_mm": 0.1,
+     "near_t_mm": 0.017,
+     "cavity_mm": 0.075,
+     "far_t_mm": 0.017
+    },
+    "antipad_mm": 1.0,
+    "plating_mm": 0.025,
+    "window_mm": [
+     8.0,
+     16.0,
+     16.0,
+     24.0
+    ],
+    "top_mesh_mm": 0.05,
+    "pads": [
+     [
+      "rail",
+      "rect",
+      10.4,
+      20.0,
+      2.4,
+      3.0,
+      0.0
+     ],
+     [
+      "ret",
+      "rect",
+      13.6,
+      20.0,
+      2.4,
+      3.0,
+      0.0
+     ],
+     [
+      "other",
+      "rect",
+      12.0,
+      17.4,
+      1.0,
+      0.8,
+      0.0
+     ]
+    ],
+    "tracks": [],
+    "vias": [
+     [
+      "rail",
+      9.9,
+      19.0,
+      0.3,
+      0.6
+     ],
+     [
+      "rail",
+      9.9,
+      20.0,
+      0.3,
+      0.6
+     ],
+     [
+      "rail",
+      9.9,
+      21.0,
+      0.3,
+      0.6
+     ],
+     [
+      "rail",
+      10.9,
+      19.0,
+      0.3,
+      0.6
+     ],
+     [
+      "rail",
+      10.9,
+      20.0,
+      0.3,
+      0.6
+     ],
+     [
+      "rail",
+      10.9,
+      21.0,
+      0.3,
+      0.6
+     ],
+     [
+      "ret",
+      13.1,
+      19.0,
+      0.3,
+      0.6
+     ],
+     [
+      "ret",
+      13.1,
+      20.0,
+      0.3,
+      0.6
+     ],
+     [
+      "ret",
+      13.1,
+      21.0,
+      0.3,
+      0.6
+     ],
+     [
+      "ret",
+      14.1,
+      19.0,
+      0.3,
+      0.6
+     ],
+     [
+      "ret",
+      14.1,
+      20.0,
+      0.3,
+      0.6
+     ],
+     [
+      "ret",
+      14.1,
+      21.0,
+      0.3,
+      0.6
+     ]
+    ]
+   },
+   "reference_h": 1.124873715235467e-10,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/demo_U3_near.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 8 x 8 mm meshed at 0.05 mm; top copper rasterised at 0.05 mm",
+   "derived": {}
   }
  ]
 }

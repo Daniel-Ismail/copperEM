@@ -64,3 +64,62 @@ because of the board's own loop to U1.
   - On the plane model, |Z| is over target in one interval, from below 1 MHz to f_max. PDN-FMAX reports that
     interval alone.
   - The rule set it expects is therefore `{PDN-FMAX, MODEL-UNCONFIRMED}`. PDN-TARGET is no longer in it.
+
+## Task 20c (ruling R20.5): the decap mounting L without the doubled surface loop
+
+The plane model's two-pad ports (decaps) now draw their surface loop as the copper is
+(`engine/src/emsolver/pdn/plane/branch.py`, `mount_inductance(..., closure="near")`):
+
+- No via-pair term on top of the strips. The strips already run to the via centres and hold the loop down to the near
+  plane.
+- A pad's run counts only beyond the body. An escape that leaves the pad sideways has none.
+- Each escape ends half a barrel radius short of its via's centre.
+
+Gated by the FastHenry references on the physical copper (`validation/README.md`, case 5). Multi-pin ports (U1, U3)
+and the legacy model are unchanged. The goldens were recaptured with `EMSOLVER_RECAPTURE_GOLDENS=1`.
+
+| File | Model | Change | Why |
+|---|---|---|---|
+| `engine/tests/data/demo_pdn_2d.golden.json` | plane model | rewritten | the decap ports' branch L moved: every field that follows Z_in moved with it. `plane_validated` names a new closest case: case 5, demo_U1_near, 19.89 % (was case 5b, bga_2x2, 16.53 %). `quality.delta` 0.89 → 0.91 %. Test: `test_pdn.py::test_pdn_run_2d_golden` |
+| `engine/tests/data/demo_pdn_switch_off.golden.json`, `demo_pdn_cavity.golden.json` | legacy | unchanged | the far closure (legacy) is bit for bit the same (`test_plane_branch.py::test_far_closure_default_unchanged`) |
+| `engine/tests/data/demo_dc_switch_off.golden.json` | DC and report | unchanged | the report fields (verdict `FAIL`, 11 `warn` findings) come out the same: the PDN findings are PDN-TARGET and PDN-FMAX (`fail`) and 2 MODEL-UNCONFIRMED (`warn`) before and after |
+| `engine/src/emsolver/pdn/plane_cases.json` | gate references | unchanged | cases 1, 3, 4, 4b and 8 have no decap mounting (`test_plane_cases_json_no_drift`) |
+
+### Before and after: examples/demo, rail +0V85_CORE, plane model
+
+| | Before (ce0b2da) | After |
+|---|---|---|
+| Decap branch, all nodes tied (FastHenry on the physical copper) | C10 583.7 pH, C30 520.7 pH (FastHenry 409.4, 286.0) | C10 360.0 pH, C30 309.5 pH |
+| L_eff to U1 (effectiveness table) | C10 1089 pH, C11 1094 pH, C30-C33 833-842 pH | C10 866 pH, C11 870 pH, C30-C33 622-631 pH |
+| M1: worst point of the first band over target | 851 kHz, 14.4 mΩ | 884 kHz, 15.0 mΩ |
+| M2: \|Z\| at f_max | 100 MHz, 259 mΩ | 100 MHz, 236 mΩ |
+| M3: first resonance of Z_board at U1 | 711 MHz, 1.46 Ω | 711 MHz, 1.40 Ω |
+| Plane/decap anti-resonance (above f_max, not a marker) | 345 MHz, 8.70 Ω | 383 MHz, 6.79 Ω |
+| Board alone between the capacitors and U1 at f_max | 222 mΩ (≈ 353 pH) | 204 mΩ (≈ 324 pH) |
+| \|Z\| over target (PDN findings) | 501 kHz to 1.09 MHz; 1.68 MHz to f_max | 501 kHz to 1.19 MHz; 1.78 MHz to f_max |
+| PDN check | fails (PDN-TARGET, PDN-FMAX) | fails (PDN-TARGET, PDN-FMAX) |
+| Report verdict | FAIL: DC drop, and \|Z\| over target | FAIL: the same two reasons |
+| `warn` findings in the report | 11 | 11, the same |
+
+Why the numbers move:
+
+- The six decap ports lose 211-224 pH each: the via-pair term (82-87 pH), the sideways pad runs (77-96 pH) and the
+  escape ends (35-52 pH).
+- The capacitors' loops to U1 are shorter, so the plane/decap anti-resonance moves up (345 → 383 MHz) and down in
+  height (8.70 → 6.79 Ω). Above the capacitors' series resonances |Z| is lower: M2 −9 %.
+- M1 moves up a little: the band over target below 1 MHz ends later.
+- M3 is Z_board's own first resonance. It keeps its frequency; its height moves through the ports' branch L.
+- The legacy curve (`legacy_z`) is unchanged.
+
+**Verdicts that flip:** none.
+
+### Test expectations that changed (not goldens)
+
+- `test_findings.py`: the strip that the findings tests use (`_strip_board`, d 0.1 mm, 50 MHz). Its |Z_in| at 50 MHz
+  fell from over 80 mΩ to 75.4 mΩ. With an 80 mΩ target it no longer has a PDN-FMAX finding.
+  - `test_2d_board_alone_on_the_reviewed_case` and `test_2d_findings_after_a_direct_solve_sign_off_run_no_plane_solve`
+    need that finding, so they run at `FMAX_TARGET` = 70 mΩ.
+  - `test_add_parts_uses_best_port` stays at 80 mΩ. At 70 mΩ, both PDN-TARGET and PDN-FMAX carry the add-parts count.
+- `test_rpc.py::test_partly_held_direct_sweep_touchstone_refused_effectiveness_said`: the Z_board memo is now 200
+  entries, was 300. With the new peaks the run evaluates fewer than 300 matrices, so 300 held all of them and the
+  case was no longer "partly held".

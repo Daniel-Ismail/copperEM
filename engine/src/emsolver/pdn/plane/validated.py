@@ -20,11 +20,13 @@ not come from the 2D solver (geometry in CASE_GEOMETRY):
   segment), a via into each cavity; |Z11|, |Z21|, |Z22| less 1 / (Y' 2 a b) against the analytic cavities joined
   through the stitches, 5 frequencies to 0.76 GHz. Tolerance 3 %. 4b: the L's Re(Z11 + Z22 - 2 Z12) at 100 kHz
   against the DC solver's VDD + GND plate resistance between the same barrels (dc.run_dc). Tolerance 15 %.
-- 5: the six FastHenry decap cases in their barrel-tied variant (mount_l_cases.json "tied_cases", ruling R11.11): the
-  plane model's port L with the far closure as a short across the cavity at each GND via, of its barrel radius
-  (composite_l): FastHenry continues the GND via(s) through the cavity and ties them to the far plane at the barrel
-  (derived "far_ties_xy"), the port at the top, as for 5b. The spec-6.4 entries ("cases", whose far closure is a
-  point contact beside an antipad) gate the mounting L only. REQUIRED_DECAPS must be there. Tolerance 20 %.
+- 5: the FastHenry references on the physical copper (mount_l_cases.json "phys_cases", ruling R20.5: the pads,
+  gap, escapes, via pads and barrels as on the board, drawn by tools/fasthenry/make_cases.py without the plane
+  model's strips): the six Task 11 footprints tied (the far closure a short across the cavity at each GND via, of its
+  barrel radius: FastHenry continues the GND via(s) through the cavity and ties them to the far plane at the barrel,
+  derived "far_ties_xy") and closed in the near plane (the branch network alone, spec §4.3's mounting L), and the
+  demo's C10, C30, U1 and U3 closed in the near plane; phys_l. REQUIRED_PHYS must be there. Tolerance 20 %. The
+  barrel-tied references of R11.11 ("tied_cases") draw the model's own strips and are checked by the suite only.
 - 5b: the FastHenry BGA via fields ("multi_pin_cases", bga_l): via-in-pad 2 x 2 and 4 x 4, and the 2 x 2 with
   dogbone escapes (ruling R11.9: the escapes and pad runs of the multi-pin branch network); FastHenry ties each GND
   via to the far plane at its barrel, so the short is at every GND via. All three required. Tolerance 20 %.
@@ -41,7 +43,7 @@ References. Cases 1, 3, 4, 4b and 8 are in plane_cases.json (package data next t
 validation/make_plane_cases.py from the validation suite's own references for CASE_GEOMETRY, which the file repeats: a
 file for another geometry is refused. validation/test_plane_mount.py regenerates them and checks the file has not
 drifted; the generator also checks the hand-made cases 3 and 4 against the suite's boards (find_ports). Cases 5 and 5b
-read the FastHenry values in mount_l_cases.json (one copy; case 5 its "tied_cases"). Case 2's reference is computed
+read the FastHenry values in mount_l_cases.json (one copy; case 5 its "phys_cases"). Case 2's reference is computed
 here.
 
 Fail closed: an unreadable or mismatched reference file, a reference or result that is not finite, a missing required
@@ -49,8 +51,8 @@ FastHenry case, any exception while computing a case, or a case outside its tole
 <reason>") for the first case that fails, in CASE_ORDER. Cached per process: the references and the solver do not
 change while the engine runs. About 1.3 s on an idle 4-core machine.
 
-The case 5 / 5b / pair harnesses (composite_board, bga_board, composite_l, bga_l, pair_l) are also what
-validation/test_plane_mount.py runs at full size.
+The case 5 / 5b / pair harnesses (phys_board, composite_board, bga_board, phys_l, composite_l, bga_l, pair_l) are
+also what validation/test_plane_mount.py runs at full size.
 
 Units: SI (m, H, ohm, Hz); the FastHenry geometry in mm as mount_l_cases.json gives it.
 """
@@ -98,9 +100,11 @@ F_TOP = 1e9  # Hz: the sweep's top, for auto_h
 H_FASTHENRY = 0.5e-3  # m: cases 5 and 5b's mesh (auto_h / 2 on their boards, where the suite applies its tolerance)
 MM = 1e-3
 TOL = {"1": 0.01, "2": 0.03, "3": 0.02, "4": 0.03, "4b": 0.15, "5": 0.20, "5b": 0.20, "8": 0.01}  # spec §8
-TIED_SECTION = "tied_cases"  # case 5's FastHenry references in mount_l_cases.json (R11.11)
-# case 5: the barrel-tied variants of the decap cases the sign-off rests on (mount_l_validated's REQUIRED_CASES)
-REQUIRED_DECAPS = tuple(f"{name}_tied" for name in REQUIRED_CASES)
+TIED_SECTION = "tied_cases"  # R11.11's barrel-tied FastHenry references (the model's own strips; the suite's)
+PHYS_SECTION = "phys_cases"  # case 5's FastHenry references on the physical copper in mount_l_cases.json (R20.5)
+# case 5: the decap cases the sign-off rests on (mount_l_validated's REQUIRED_CASES), tied and near, and the demo's
+REQUIRED_PHYS = (*(f"{name}_phys_{closure}" for closure in ("tied", "near") for name in REQUIRED_CASES),
+                 "demo_C10_near", "demo_C30_near", "demo_U1_near", "demo_U3_near")
 REQUIRED_BGAS = ("bga_2x2", "bga_4x4", "bga_2x2_dogbone")  # case 5b
 CASE_ORDER = ("1", "2", "3", "4", "4b", "5", "5b", "8")
 
@@ -234,6 +238,76 @@ def bga_board(case: dict) -> Board:
         pads.append(Pad("U1", str(number), net, ("F.Cu",), "circle", at(px, py), (d, d), 0.0))
         tracks.append(Track("F.Cu", net, at(px, py), at(x, y), geo["escape_w_mm"] * MM))
     return _planes_board(geo, centre, pads, vias, tracks, Footprint("U1", "BGA", "BGA", "F.Cu", centre, 0.0))
+
+
+_ROLE_NET = {"rail": "VDD", "ret": "GND", "other": "SW"}  # "other": a pad on another net
+
+
+def _phys_ref(case: dict) -> tuple[str, str]:
+    """(ref, port kind) of a physical-copper case's part: a two-pad part (one rail pad, one GND pad) is decap C1 (the
+    demo's own ref when it is a demo footprint); any other part is a load (its rail pads tied, its GND pads tied)."""
+    geo = case["geometry"]
+    two_pad = sorted(p[0] for p in geo["pads"]) == ["rail", "ret"]
+    ref = geo["footprint"].split()[-1] if geo["footprint"].startswith("examples/") else ("C1" if two_pad else "U1")
+    return ref, "decap" if two_pad else "load"
+
+
+def phys_board(case: dict) -> Board:
+    """A physical-copper case of mount_l_cases.json ("phys_cases") as a board: its pads, tracks and through vias as
+    listed (mm, the case's frame; "rail" VDD, "ret" GND), the case's stack (F.Cu | depth | In1.Cu GND, the near plane
+    | cavity | In2.Cu VDD | 0.1 mm | B.Cu), each plane the case's window less an antipad (antipad_mm) round every via
+    of the other net. The plane model draws this copper its own way (mounting search, branch network); only the board
+    is shared with FastHenry's drawing."""
+    geo = case["geometry"]
+    st = geo["stack"]
+    ref, _ = _phys_ref(case)
+    pads = [Pad(ref, str(k), _ROLE_NET[role], ("F.Cu",), shape, (cx * MM, cy * MM), (sx * MM, sy * MM), 0.0, rr)
+            for k, (role, shape, cx, cy, sx, sy, rr) in enumerate(geo["pads"], 1)]
+    tracks = [Track("F.Cu", _ROLE_NET[role], (x0 * MM, y0 * MM), (x1 * MM, y1 * MM), w * MM)
+              for role, x0, y0, x1, y1, w in geo["tracks"]]
+    vias = [Via(_ROLE_NET[role], (x * MM, y * MM), d * MM, drill * MM, ("F.Cu", "B.Cu"))
+            for role, x, y, drill, d in geo["vias"]]
+    copper = [CopperLayer("F.Cu", 0, st["top_t_mm"] * MM), CopperLayer("In1.Cu", 1, st["near_t_mm"] * MM),
+              CopperLayer("In2.Cu", 2, st["far_t_mm"] * MM), CopperLayer("B.Cu", 3, st["top_t_mm"] * MM)]
+    stack = Stackup(copper, [Dielectric(st["depth_mm"] * MM, 4.3, 0.02), Dielectric(st["cavity_mm"] * MM, 4.3, 0.02),
+                             Dielectric(0.1 * MM, 4.3, 0.02)])
+    x0, y0, x1, y1 = (v * MM for v in geo["window_mm"])
+    rect = box(x0, y0, x1, y1)
+    r_a = geo["antipad_mm"] / 2 * MM
+    zones = []
+    for net, layer in (("GND", "In1.Cu"), ("VDD", "In2.Cu")):
+        holes = shapely.union_all([Point(v.center).buffer(r_a, quad_segs=16) for v in vias if v.net != net])
+        zones.append(Zone(net, layer, _fractured(rect.difference(holes))))
+    centre = ((x0 + x1) / 2, (y0 + y1) / 2)
+    fp = Footprint(ref, "", geo["footprint"], "F.Cu", centre, 0.0)
+    return Board("<fasthenry physical-copper case>", "0" * 64, [tuple(p) for p in rect.exterior.coords][:-1], stack,
+                 ["VDD", "GND", "SW"], pads, tracks, [], vias, zones, [fp], [])
+
+
+def phys_l(case: dict, h: float | None = None) -> float:
+    """The plane model's L (H) at F_FASTHENRY of a physical-copper case (phys_board). Closure "near" (both nets' vias
+    end on the near plate, as FastHenry draws it): the port's branch network alone with every node on the plate,
+    1 / (1^T l^-1 1) of port_branches' l (spec §4.3's mounting L; no plane solve, h unused). Closure "tied": the
+    whole chain with the far closure a short across the cavity at each GND via, of its barrel radius (composite_l's,
+    case 5), at h (None: auto_h)."""
+    geo = case["geometry"]
+    board = phys_board(case)
+    ref, kind = _phys_ref(case)
+    if geo["closure"] == "tied":
+        gnd = [v for v in board.vias if v.net == "GND"]
+        return _port_l(board, ref, kind, [v.center for v in gnd], gnd[0].drill / 2 + PLATING_DEFAULT_M, h)
+    if geo["closure"] != "near":
+        raise ValueError(f"{geo['name']}: closure {geo['closure']!r} is not 'near' or 'tied'")
+    spec = RailSpec("VDD", 1.0, "", [(ref, 1.0)] if kind == "load" else [])
+    cavs, _ = find_cavities(board, "VDD", "GND")
+    ports, _, notes = find_ports(board, spec, cavs, [ref] if kind == "decap" else [])
+    if len(cavs) != 1 or len(ports) != 1 or notes:
+        raise ValueError(f"{ref}: expected one cavity and one port, got {len(cavs)}, {len(ports)} ({notes})")
+    br = port_branches(board, ports[0], "VDD", "GND", cavs)
+    if br is None or br.fallback:
+        raise ValueError(f"{ref}: no computed branch network ({br.note if br else 'none'})")
+    ones = np.ones(len(br.l))
+    return float(1.0 / (ones @ np.linalg.solve(br.l, ones)))
 
 
 def _shorted(z: np.ndarray, k: int) -> np.ndarray:
@@ -462,7 +536,7 @@ def _fasthenry(cases: list[dict], required: tuple[str, ...], l_of: Callable[[dic
 
 
 def case_5(_refs: dict) -> tuple[float, str]:
-    return _fasthenry(load_cases()[TIED_SECTION], REQUIRED_DECAPS, lambda c: composite_l(c, H_FASTHENRY))
+    return _fasthenry(load_cases()[PHYS_SECTION], REQUIRED_PHYS, lambda c: phys_l(c, H_FASTHENRY))
 
 
 def case_5b(_refs: dict) -> tuple[float, str]:

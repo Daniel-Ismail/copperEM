@@ -13,6 +13,11 @@ dogbone escapes, R11.9) for case 5b, and two via pairs across a plane pair (`PAI
 independent check of the close-pair proximity term in the plane model's via near-field correction. See "Plane-model
 cases" below.
 
+A fourth set draws the copper as it is on the board (`PHYS_CASES`, "phys_cases", ruling R20.5). It covers the Task 11
+footprints and the demo's C10, C30, U1 and U3. It gates case 5 and the near closure of the mounting L. The sets above
+draw the decap the way the model draws it, so they cannot show an error in that drawing. See "Physical copper"
+below.
+
 Committed here: this README, the generator `make_cases.py` and the generated inputs `cases/*.inp`. The solved values
 are in `engine/src/emsolver/pdn/mount_l_cases.json` (inside the engine package so the frozen sidecar ships it; see
 "Where the JSON lives"). The FastHenry source and binary are not committed (`.gitignore`).
@@ -43,6 +48,12 @@ python3 tools/fasthenry/make_cases.py --run --only bga_2x2 bga_4x4 --jobs 2   # 
 python3 tools/fasthenry/make_cases.py --run --only bga_2x2_dogbone   # 14 min, 5.7 GB
 python3 tools/fasthenry/make_cases.py --run --only pair_2p5   # 20 min, 7 GB
 python3 tools/fasthenry/make_cases.py --run --only pair_5     # 19 min, 7 GB
+python3 tools/fasthenry/make_cases.py --run --jobs 2 --only via_in_pad_phys_near short_escape_phys_near \
+    long_escape_phys_near via_in_pad_thick_phys_near short_escape_thick_phys_near two_vias_short_escape_phys_near \
+    demo_C10_near demo_C30_near demo_U1_near demo_U3_near   # physical copper, near: 1-3 min and <= 2 GB each
+python3 tools/fasthenry/make_cases.py --run --jobs 2 --only via_in_pad_phys_tied short_escape_phys_tied \
+    long_escape_phys_tied via_in_pad_thick_phys_tied short_escape_thick_phys_tied two_vias_short_escape_phys_tied
+    # physical copper, tied: 6-10 min and <= 3.5 GB each (45 min in all with an openEMS run beside them)
 ```
 
 This rewrites `cases/*.inp` and `engine/src/emsolver/pdn/mount_l_cases.json` (geometry of each case, the solved
@@ -186,6 +197,61 @@ moves +0.08 % and short_escape_thick_tied +0.09 %. From 0.1 to 0.05 mm on the re
 via_in_pad_tied moves -1.5 % from 0.05 to 0.025 mm, so its reference may read about 1.5 % high. Halving the plane
 (10 x 6 -> 5 x 3 mm) adds +1.3 % (via_in_pad_tied), +1.9 % (via_in_pad_thick_tied) and +6.3 %
 (short_escape_thick_tied, whose vias come within 1.2 mm of the small plane's edge): the reference planes stay 10 x 6 mm.
+
+## Physical copper (`PHYS_CASES`, "phys_cases", ruling R20.5)
+
+Task 20a's arbitration drew each footprint's own copper and found the plane model's decap ports +34 ... +77 % high
+(`.superpowers/sdd/2026-12-18-pdn-plane-solver/task-20a-fasthenry-arbitration.md`). `inp_phys` is that drawing, from
+explicit copper lists (mm), with nothing taken from the engine.
+
+**The copper.**
+- Pads (rect, roundrect, circle outlines), tracks (round ends, as KiCad draws them) and through vias (annular pad and
+  barrel). The Task 11 cases come from `phys_decap`: rect pads, a via pad of drill + 0.15 mm, each escape from the
+  middle of the outer pad edge.
+- The demo footprints are in `DEMO_FOOTPRINTS`, copied from `examples/demo/demo.kicad_pcb`.
+  `validation/test_plane_mount.py::test_demo_footprints_are_the_demo_copper` checks the board still has exactly that
+  copper.
+- Each net's top copper is the union of its shapes, rasterised on a lattice of pitch `top_mesh_mm`, with nodes at
+  (k + 1/2) p. A node is kept where at least half its cell is copper. Each connected piece is one FastHenry plane with
+  hole points (`_Lattice`). The pitch is 0.025 mm; U3 uses 0.05 mm because its large pads have no tracks.
+- No drill holes are cut: the via is capped, as the full-wave's PEC prism is.
+
+**The vias.** 8 plating strips on the radius drill/2 + plating/2. Each strip's top is tied to the nearest top-copper
+node of its net, and its bottom to the plane node under it.
+
+**The planes.** The case's window, meshed at 0.05 mm with corners on the window.
+- "near": both nets' vias end on the near plane (In1, solid). This is spec §4.3's mounting L, the plane model's
+  branch network alone.
+- "tied": the rail vias run to the far plane (In2) through an antipad in In1. The GND vias end on In1 and are
+  continued, tied, to In2 at the barrel: case 5's closure, as `TIED_CASES`.
+
+**The port.**
+- A two-pad part (one rail pad, one GND pad): the gap between the pads is filled with copper over their common width
+  and cut at its middle (`_two_pad_gap`). Each cut edge's nodes are tied. This is the full-wave's lumped port across
+  the gap.
+- Any other part (U1, U3: U3 has its SW pad as an "other" pad, not drawn): every node over its rail pads is tied, and
+  every node over its GND pads (spec §4.2's ideal ties).
+
+**Convergence on the 0201 (demo_C30_near, 285.96 pH).**
+
+| Change | L (pH) | vs reference |
+|---|---|---|
+| top copper raster 0.025 → 0.0125 mm | 287.39 | +0.50 % |
+| plane mesh 0.05 → 0.025 mm | 286.38 | +0.15 % |
+
+**Studies on the drawing** (one-off, by editing the case; not in the JSON):
+
+| Study | L (pH) | Shows |
+|---|---|---|
+| C30 with rect pads and no via pads | 293.86 | the arbitration's 293.8 |
+| C30 with no via pads | 303.02 | the via pads take 17 pH off the 0201 |
+| C30, U-shaped (GND escape mirrored to the rail side) | 268.28 | against the Z shape's 285.96 |
+| C30, escapes 0.2 mm longer each | 401.89 | 290 nH/m against Hammerstad's 298 |
+| C10, escapes 0.5 mm longer each | 637.31 | 228 nH/m against 233 |
+
+The escape slope is the microstrip L'. The ends are not: an escape ends about half a barrel radius short of its via's
+centre (0.47 r on short_escape, 0.56 r on the 0201 without via pads). This is the end term the plane model now draws
+(`mounting.escape_strip_m`).
 
 ## Where the JSON lives
 

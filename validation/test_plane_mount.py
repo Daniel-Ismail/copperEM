@@ -6,16 +6,22 @@ engine/src/emsolver/pdn/mount_l_cases.json. The 2D side is the plane model's own
 FastHenry geometry (validated.composite_board, bga_board): find_cavities, find_ports, port_branches (near closure),
 build_system, z_vias_direct (full Z'), z_board; L = Im(Z_port) / w at 100 MHz.
 
-Case 5, composite. The six decap cases (0402 pads 1.0 mm apart, 0.25 mm escapes, 0.3 mm drill, thin and thick stacks,
+Case 5, physical copper (ruling R20.5, the gate's): FastHenry on each footprint's copper as it is on the board
+("phys_cases": the real pads and gap, round-ended escapes, via pads, barrels; make_cases.py inp_phys, independent of
+the plane model's drawing), the six decap cases below tied ("<case>_phys_tied") and closed in the near plane
+("<case>_phys_near", the branch network alone), and the demo's C10, C30, U1 and U3 closed in the near plane; the 2D
+side validated.phys_l on phys_board, the same copper as a board. Every case within 20 %.
+
+R11.11's composite. The six decap cases (0402 pads 1.0 mm apart, 0.25 mm escapes, 0.3 mm drill, thin and thick stacks,
 10 x 6 mm planes, 0.8 mm antipads) in their barrel-tied variant ("tied_cases", "<case>_tied", ruling R11.11): the far
 closure drawn as for the BGA fields, the near plane's net (GND) via(s) continued through the cavity and tied to a solid
 far plane at the barrel, the port at the top (across a cut at the middle of the body strip). The 2D side is the
 decap's pad port with a zero-impedance short across the cavity at each GND via (a via node of the GND barrel's radius
 at the JSON's derived "far_ties_xy", its column shorted: Z_vv - Z_vs Z_ss^-1 Z_sv), so the plane model's port L is
 branch (pads, body, escapes, vias to the near plate) + the near plate's barrel segment + the cavity's loop from the
-rail via to the GND via. Gated by the tied variants of mounting.REQUIRED_CASES (via_in_pad, short_escape,
-long_escape), every case reported; 20 %. The spec-6.4 entries ("cases": the far closure a point contact on the far
-plane, beside an antipad round the continued GND via) gate the closed-form mounting L only (test_mount_l.py).
+rail via to the GND via. Drawn as the plane model draws them (body and pad strips): no longer case 5's gate since
+R20.5, still checked here, every case within 20 %. The spec-6.4 entries ("cases": the far closure a point contact on
+the far plane, beside an antipad round the continued GND via) gate the closed-form mounting L only (test_mount_l.py).
 
 Case 5b, multi-pin. A 2 x 2 and a 4 x 4 rail/GND checkerboard via-in-pad field ("multi_pin_cases": 1.0 mm pitch,
 0.3 mm drill, thin stack, 10 x 10 mm planes), and the 2 x 2 with dogbone escapes (ruling R11.9: round 0.5 mm pads,
@@ -60,6 +66,8 @@ from emsolver.pdn.plane.validated import (
 
 DOC = load_cases()
 DECAPS = {c["geometry"]["name"]: c for c in DOC[validated.TIED_SECTION]}
+PHYS = {c["geometry"]["name"]: c for c in DOC[validated.PHYS_SECTION]}
+D2_REQUIRED = tuple(f"{name}_tied" for name in mounting.REQUIRED_CASES)  # R11.11's own-drawing references
 BGAS = {c["geometry"]["name"]: c for c in DOC["multi_pin_cases"]}
 PAIRS = {c["geometry"]["name"]: c for c in DOC["pair_cases"]}
 TOL_MOUNT = 0.20  # spec §8 cases 5, 5b
@@ -72,7 +80,30 @@ def _err(l_2d: float, case: dict) -> float:
     return l_2d / case["reference_h"] - 1
 
 
-@pytest.mark.parametrize("name", validated.REQUIRED_DECAPS)
+@pytest.mark.parametrize("name", sorted(PHYS))
+def test_physical_copper_cases(name):
+    """Case 5 (R20.5): every physical-copper FastHenry reference (the Task 11 footprints tied and closed in the near
+    plane, the demo's C10, C30, U1 and U3 closed in the near plane) within 20 %; the tied ones at h and h / 2 (and
+    h -> h / 2 < 3 %), the near ones are the branch network alone (no plane solve)."""
+    case = PHYS[name]
+    if case["geometry"]["closure"] == "tied":
+        l_h, l_2d = validated.phys_l(case, H), validated.phys_l(case, H2)
+        assert abs(l_h / l_2d - 1) < 0.03
+    else:
+        l_2d = validated.phys_l(case)
+    assert abs(_err(l_2d, case)) <= TOL_MOUNT, (name, l_2d, case["reference_h"])
+
+
+def test_physical_copper_cases_cover_the_footprints():
+    """The physical-copper set (R20.5) is every Task 11 footprint tied and near, and the demo's four, the gate's
+    required ones among them."""
+    spec_64 = [c["geometry"]["name"] for c in DOC["cases"]]
+    want = [f"{n}_phys_{closure}" for closure in ("tied", "near") for n in spec_64]
+    assert list(PHYS) == want + [f"demo_{ref}_near" for ref in ("C10", "C30", "U1", "U3")]
+    assert set(validated.REQUIRED_PHYS) <= set(PHYS)
+
+
+@pytest.mark.parametrize("name", D2_REQUIRED)
 def test_composite_required_cases(name):
     """The required (tied) cases' plane-model port L within 20 % of FastHenry, at h and h / 2 (and h -> h / 2 < 3 %)."""
     case = DECAPS[name]
@@ -84,7 +115,7 @@ def test_composite_required_cases(name):
 
 def test_composite_all_cases_reported():
     """All six (tied) decap cases are computed by the plane model (finite, > 0) and, reported here, each within 20 %."""
-    assert set(validated.REQUIRED_DECAPS) <= set(DECAPS) and len(DECAPS) == 6
+    assert set(D2_REQUIRED) <= set(DECAPS) and len(DECAPS) == 6
     rows = {name: _err(composite_l(case, H2), case) for name, case in DECAPS.items()}
     assert all(math.isfinite(e) and e > -1 for e in rows.values()), rows
     assert max(abs(e) for e in rows.values()) <= TOL_MOUNT, rows
@@ -164,6 +195,38 @@ def test_fasthenry_cases_json_no_drift():
             assert (MAKE_CASES.parents[2] / entry["inp"]).read_text() == mc.case_inp(mc.full(c), mc.MESH_MM, None)
 
 
+DEMO_NET = {"+0V85_CORE": "rail", "GND": "ret"}
+
+
+def test_demo_footprints_are_the_demo_copper():
+    """make_cases.py's DEMO_FOOTPRINTS (the FastHenry physical-copper drawing of the demo's C10, C30, U1, U3) are the
+    demo board's copper: the part's rail and GND pads, and every rail and GND track and via on F.Cu in the case's
+    window, as listed; an "other" pad is one of the part's pads on another net."""
+    from emsolver.io.kicad import load_kicad_pcb
+
+    mc = _make_cases()
+    board = load_kicad_pcb(MAKE_CASES.parents[2] / "examples" / "demo" / "demo.kicad_pcb")
+    mm = lambda xy: [round(v * 1e3, 6) for v in xy]
+    for ref, fp in mc.DEMO_FOOTPRINTS.items():
+        x0, y0, x1, y1 = fp["window_mm"]
+
+        def inside(xy, x0=x0, y0=y0, x1=x1, y1=y1):
+            return x0 <= xy[0] <= x1 and y0 <= xy[1] <= y1
+
+        pads = sorted([DEMO_NET[p.net], p.shape, *mm(p.center), *mm(p.size), p.roundrect_ratio]
+                      for p in board.pads if p.ref == ref and p.net in DEMO_NET)
+        assert pads == sorted(p for p in fp["pads"] if p[0] != "other"), ref
+        others = [["other", p.shape, *mm(p.center), *mm(p.size), p.roundrect_ratio]
+                  for p in board.pads if p.ref == ref and p.net not in DEMO_NET]
+        assert all(p in others for p in fp["pads"] if p[0] == "other"), ref
+        tracks = sorted([DEMO_NET[t.net], *mm(t.start), *mm(t.end), round(t.width * 1e3, 6)] for t in board.tracks
+                        if t.layer == "F.Cu" and t.net in DEMO_NET and (inside(mm(t.start)) or inside(mm(t.end))))
+        assert tracks == sorted(fp["tracks"]), ref
+        vias = sorted([DEMO_NET[v.net], *mm(v.center), round(v.drill * 1e3, 6), round(v.diameter * 1e3, 6)]
+                      for v in board.vias if v.net in DEMO_NET and inside(mm(v.center)))
+        assert vias == sorted(fp["vias"]), ref
+
+
 # A measured miss, reported, the tolerance kept: at s / r = 2.5 the plane model reads 8.9-9.6 % below FastHenry
 # (30.50-30.74 pH against 33.75 pH), and FastHenry's own barrel discretisation is not converged there (8 -> 32 strips
 # per barrel: +5 to +8 % on a 2.5 mm plane, tools/fasthenry/README.md), which widens the gap. strict: the mark has to
@@ -227,7 +290,9 @@ def test_gate_tolerances_fixed_in_code():
     requires."""
     assert validated.TOL == {"1": 0.01, "2": 0.03, "3": 0.02, "4": 0.03, "4b": 0.15, "5": 0.20, "5b": 0.20,
                              "8": 0.01}
-    assert validated.REQUIRED_DECAPS == tuple(f"{name}_tied" for name in mounting.REQUIRED_CASES)  # R11.11
+    assert validated.REQUIRED_PHYS == (*(f"{name}_phys_{closure}" for closure in ("tied", "near")
+                                         for name in mounting.REQUIRED_CASES),
+                                       "demo_C10_near", "demo_C30_near", "demo_U1_near", "demo_U3_near")  # R20.5
     assert validated.REQUIRED_BGAS == ("bga_2x2", "bga_4x4", "bga_2x2_dogbone")  # R11.9: escapes and pad runs gated
 
 
