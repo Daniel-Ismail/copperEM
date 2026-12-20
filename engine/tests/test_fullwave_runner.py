@@ -16,9 +16,6 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from test_fullwave_csx import _one_port_case
-from test_fullwave_geometry import _board, _model
-
 from emsolver.constants import C0
 from emsolver.pdn.fullwave import FullwaveError, runner
 from emsolver.pdn.fullwave.cache import FwCache
@@ -26,10 +23,27 @@ from emsolver.pdn.fullwave.csx import MAX_STEPS, write_xml
 from emsolver.pdn.fullwave.locate import OpenEms, locate_openems
 from emsolver.pdn.fullwave.mesh import FwMesh, build_mesh
 from emsolver.pdn.fullwave.post import read_run
-from emsolver.pdn.fullwave.runner import (CALIBRATION_MAX_CELLS, FAILED_FILE, SETUP_S_PER_CELL, SETUPS_PER_RUN,
-                                          FwSettings, _calibration_xml, _set_max_steps, _write_run_xml, calibrate,
-                                          calibration_block, cfl_dt, debye_load, estimate, estimate_for, openems_dt,
-                                          run_excitation, run_excitations, steps_for)
+from emsolver.pdn.fullwave.runner import (
+    CALIBRATION_MAX_CELLS,
+    FAILED_FILE,
+    SETUP_S_PER_CELL,
+    SETUPS_PER_RUN,
+    FwSettings,
+    _calibration_xml,
+    _set_max_steps,
+    _write_run_xml,
+    calibrate,
+    calibration_block,
+    cfl_dt,
+    debye_load,
+    estimate_check,
+    openems_dt,
+    run_excitation,
+    run_excitations,
+    steps_for,
+)
+from test_fullwave_csx import _one_port_case
+from test_fullwave_geometry import _board, _model
 
 F_TOP = 1e9
 
@@ -185,29 +199,39 @@ def _alive(pid: int) -> bool:
         return True
 
 
-def test_estimate_scales_with_cells_and_steps():
-    """seconds = runs x (cells x steps / MC/s + set-ups), steps the simulated time 5 / f_lo over openEMS's time step,
-    two openEMS set-ups per run (one for its time step, one to run): twice the cells, twice the time; half f_lo (or
-    half the time step), twice the steps and about twice the time; three runs, three times; twice the speed, half the
-    stepping time."""
+def test_estimate_scales_with_cells_and_steps(fake, monkeypatch):
+    """estimate_check's seconds = runs x (cells x steps / MC/s + set-ups), steps (without a prediction) the simulated
+    time 5 / f_lo over openEMS's time step, two openEMS set-ups per run (one for its time step, one to run): twice the
+    cells, twice the time; half f_lo (or half the time step), twice the steps and about twice the time; a full check
+    of n ports, n times; twice the speed, half the stepping time."""
+    exe, _log = fake
+    speed = {"mcps": 50.0}
+    monkeypatch.setattr("emsolver.pdn.fullwave.runner.calibrate", lambda *a, **k: speed["mcps"])
     m, _ = _model(_board())
     mesh = build_mesh(m, F_TOP)
     dt = 5e-14
-    base = estimate(mesh, F_TOP, 1, 50.0, dt=dt, f_lo=20e6)
-    assert base.cells == mesh.cells and base.runs == 1 and base.mcells_per_s == 50.0
+    s = FwSettings(r_t=0.5, f_top=F_TOP, f_lo=20e6)
+
+    def est(mesh=mesh, s=s, mode="quick"):
+        return estimate_check(exe, 1, m, mesh, s, mode, time_limit_s=None)
+
+    base = est()
+    assert base.cells == mesh.cells and base.runs == 1 and base.mcells_per_s == 50.0 and base.dt == dt
     assert base.steps == steps_for(20e6, dt) == math.ceil(5 / 20e6 / dt)
     setup = base.seconds - mesh.cells * base.steps / 50e6
     assert setup == pytest.approx(SETUPS_PER_RUN * SETUP_S_PER_CELL * mesh.cells) and SETUPS_PER_RUN == 2
     double = FwMesh(np.concatenate([mesh.x, mesh.x[-1] + np.cumsum(np.diff(mesh.x))]), mesh.y, mesh.z)
     assert double.cells == mesh.cells * (2 * len(mesh.x) - 1) // len(mesh.x)
-    e2 = estimate(double, F_TOP, 1, 50.0, dt=dt, f_lo=20e6)
-    assert e2.seconds / base.seconds == pytest.approx(double.cells / mesh.cells, rel=1e-9)
-    e3 = estimate(mesh, F_TOP, 1, 50.0, dt=dt, f_lo=10e6)
+    assert est(double).seconds / base.seconds == pytest.approx(double.cells / mesh.cells, rel=1e-9)
+    e3 = est(s=FwSettings(r_t=0.5, f_top=F_TOP, f_lo=10e6))
     assert e3.steps == 2 * base.steps and e3.seconds / base.seconds == pytest.approx(2, rel=1e-3)
-    assert estimate(mesh, F_TOP, 1, 50.0, dt=dt / 2, f_lo=20e6).steps == 2 * base.steps
-    assert estimate(mesh, F_TOP, 3, 50.0, dt=dt, f_lo=20e6).seconds == pytest.approx(3 * base.seconds)
-    fast = estimate(mesh, F_TOP, 1, 100.0, dt=dt, f_lo=20e6)
-    assert fast.seconds == pytest.approx(setup + mesh.cells * base.steps / 100e6)
+    with monkeypatch.context() as mp:
+        mp.setattr("emsolver.pdn.fullwave.runner.openems_dt", lambda *a, **k: dt / 2)
+        assert est().steps == 2 * base.steps
+    full = est(mode="full")
+    assert full.runs == len(m.ports) and full.seconds == pytest.approx(len(m.ports) * base.seconds)
+    speed["mcps"] = 100.0
+    assert est().seconds == pytest.approx(setup + mesh.cells * base.steps / 100e6)
 
 
 def test_cfl_dt_is_a_rough_figure():
@@ -505,8 +529,8 @@ def test_calibration_block_like_the_run(tmp_path):
     assert z_top == pytest.approx((5 - 1) * 0.1)  # 0.25 x 20 lines
 
 
-def test_estimate_for_the_check(fake, tmp_path, monkeypatch):
-    """estimate_for: the check's runs at openEMS's own time step for the XML of the excitation (set-up only) and the
+def test_estimate_takes_openems_dt_and_the_calibration(fake, tmp_path, monkeypatch):
+    """estimate_check: the check's runs at openEMS's own time step for the XML of the excitation (set-up only) and the
     calibrated speed of a block like it; the run of that excitation then reuses the step (no second set-up)."""
     exe, log = fake
     monkeypatch.setenv("FAKE_OEMS_DT", "4.5e-14")
@@ -516,8 +540,9 @@ def test_estimate_for_the_check(fake, tmp_path, monkeypatch):
     seen = []
     monkeypatch.setattr("emsolver.pdn.fullwave.runner.calibrate",
                         lambda exe, threads, **kw: seen.append((threads, kw)) or 47.25)
-    e = estimate_for(exe, 3, m, mesh, s, runs=2, excite=1)
-    assert e == estimate(mesh, F_TOP, 2, 47.25, dt=4.5e-14, f_lo=s.f_lo)
+    e = estimate_check(exe, 3, m, mesh, s, "quick", load=1, time_limit_s=None)
+    assert e.dt == 4.5e-14 and e.mcells_per_s == 47.25 and e.steps == steps_for(s.f_lo, 4.5e-14)
+    assert e.seconds == pytest.approx(mesh.cells * e.steps / 47.25e6 + SETUPS_PER_RUN * SETUP_S_PER_CELL * mesh.cells)
     share, poles = debye_load(m, mesh, s.f_top, s.f_lo, s.debye)
     assert seen == [(3, {"debye_share": share, "poles": poles, "block": calibration_block(mesh)})]
     assert _setups(log) == [1]

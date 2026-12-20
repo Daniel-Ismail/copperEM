@@ -47,6 +47,13 @@ openEMS's "thirds rule" (a metal edge 1/3 of a cell inside the metal's last line
 case 6 and not taken: it moved every resonance down by 0.4-1.2 % and took the first terminated peak from -1.4 % to
 -1.9 % against the 2 % limit (the edges stay on lines, as above).
 
+The short check (check_shorts, the last step of build_mesh): the model snapped to the mesh's lines, where openEMS
+puts each metal's edges, must have no contact between the rail and the reference conductors that the model has not.
+The merge above can put two edges on one line that lie two or three min_space apart (a chain of lines each under
+min_space from the next), and on Standard and Fast that is 150-300 um: pad-to-pad and pad-to-pour gaps, a via's
+antipad, a strap's hole round a post (the demo's U1 port on Fast, shorted that way until those lines were kept,
+Task 20a). Such a mesh is refused (FullwaveError, naming the conductors and the places: pick a finer preset).
+
 Then every cell is split until it is at most lambda / 20 at f_top in the highest eps_r (all axes), a dielectric layer's
 cells at most a third of its thickness (>= 3 cells across it), and neighbouring cells differ by at most RATIO: the
 largest offending cell is filled first with cells growing geometrically from its neighbours, the number of cells
@@ -63,6 +70,8 @@ from dataclasses import dataclass
 from itertools import pairwise
 
 import numpy as np
+import shapely
+from shapely.geometry import box
 from shapely.geometry.polygon import orient
 
 from ...constants import C0
@@ -204,15 +213,9 @@ def _concave_corners(m: FwModel) -> list[tuple[float, float]]:
 def _narrow(m: FwModel, h: float) -> list[tuple[int, float, float]]:
     """(axis, lo, hi) of every narrow feature of the cavity plates (module docstring): axis 0 a gap in x between two
     edges parallel to y, 1 in y; sorted."""
-    return sorted(_narrow_spans(m, h))
-
-
-def _narrow_spans(m: FwModel, h: float) -> dict[tuple[int, float, float], list[tuple[float, float]]]:
-    """Every narrow feature of the cavity plates, (axis, lo, hi) as _narrow, to the spans along the other axis over
-    which its two edges face each other."""
     pads = _antipads(m)
     lim = MIN_EDGE_M * (1 - 1e-6)
-    out: dict[tuple[int, float, float], list[tuple[float, float]]] = {}
+    out = set()
     for g in _plates(m):
         edges: dict[int, list[tuple[float, float, float]]] = {0: [], 1: []}  # axis -> (position, from, to)
         for ring in _rings(g):
@@ -231,30 +234,18 @@ def _narrow_spans(m: FwModel, h: float) -> dict[tuple[int, float, float], list[t
             for i, (u, a0, a1) in enumerate(es):
                 for v, b0, b1 in es[i + 1:int(np.searchsorted(pos, u + CELLS_ACROSS * h, side="left"))]:
                     if v - u > 2 * _AXIS_TOL and min(a1, b1) - max(a0, b0) >= lim:
-                        out.setdefault((axis, u, v), []).append((max(a0, b0), min(a1, b1)))
-    return out
+                        out.add((axis, u, v))
+    return sorted(out)
 
 
-def _near_port(m: FwModel, x: float, y: float, x2: float | None = None, y2: float | None = None) -> bool:
-    """Whether (x, y), or the box (x, y)-(x2, y2), lies within PORT_NEAR_M of a port's box (in x, y)."""
-    x2 = x if x2 is None else x2
-    y2 = y if y2 is None else y2
+def _near_port(m: FwModel, x: float, y: float) -> bool:
+    """Whether (x, y) lies within PORT_NEAR_M of a port's box (in x, y)."""
     for _, (x0, y0, _, x1, y1, _), _ in m.ports:
-        dx = max(min(x0, x1) - max(x, x2), 0.0, min(x, x2) - max(x0, x1))
-        dy = max(min(y0, y1) - max(y, y2), 0.0, min(y, y2) - max(y0, y1))
+        dx = max(min(x0, x1) - x, 0.0, x - max(x0, x1))
+        dy = max(min(y0, y1) - y, 0.0, y - max(y0, y1))
         if math.hypot(dx, dy) <= PORT_NEAR_M * (1 + 1e-9):
             return True
     return False
-
-
-def _narrow_near_port(m: FwModel, h: float) -> list[tuple[int, float, float]]:
-    """The narrow features (_narrow) with a part within PORT_NEAR_M of a port's box (the "ports" corner rule's)."""
-    out = []
-    for (axis, lo, hi), spans in sorted(_narrow_spans(m, h).items()):
-        boxes = [(lo, s0, hi, s1) if axis == 0 else (s0, lo, s1, hi) for s0, s1 in spans]
-        if any(_near_port(m, *b) for b in boxes):
-            out.append((axis, lo, hi))
-    return out
 
 
 def _pinned(m: FwModel) -> tuple[list[float], list[float]]:
@@ -282,20 +273,19 @@ def _across(gap: float, min_space: float) -> int:
     return n if n >= 2 else 0
 
 
-def refinement_zones(m: FwModel, h: float, corners: list[tuple[float, float]] | None = None,
-                     narrow: list[tuple[int, float, float]] | None = None
+def refinement_zones(m: FwModel, h: float, corners: list[tuple[float, float]] | None = None
                      ) -> tuple[list[tuple[float, float, float]], list[tuple[float, float, float]]]:
     """(x zones, y zones), each (lo, hi, largest cell): CORNER_CELLS cells of h / CORNER_DIV on each side of every
-    concave plate corner (`corners`, by default all of them: _concave_corners), and every narrow plate feature
-    (`narrow`, by default all of them: _narrow) with CELLS_ACROSS cells across it (as many of at least m.min_space as
-    fit: _across) (module docstring), for a base cell h."""
+    concave plate corner (`corners`, by default all of them: _concave_corners), and every narrow plate feature with
+    CELLS_ACROSS cells across it (as many of at least m.min_space as fit: _across) (module docstring), for a base
+    cell h."""
     zones: dict[int, list[tuple[float, float, float]]] = {0: [], 1: []}
     cap = h / CORNER_DIV
     r = CORNER_CELLS * cap
     for x, y in _concave_corners(m) if corners is None else corners:
         zones[0].append((x - r, x + r, cap))
         zones[1].append((y - r, y + r, cap))
-    for axis, lo, hi in _narrow(m, h) if narrow is None else narrow:
+    for axis, lo, hi in _narrow(m, h):
         n = _across(hi - lo, m.min_space)
         if n:
             zones[axis].append((lo, hi, (hi - lo) / n))
@@ -394,9 +384,10 @@ def build_mesh(m: FwModel, f_top: float, cell_cap: int = 20_000_000, min_space: 
     """The mesh of `m` for a run up to f_top (Hz) (module docstring: refined at concave plate corners and narrow plate
     features, refinement_zones), its lines merged at m.min_space (the resolution build_fw_model checked the stacked
     straps at; MIN_SPACE_M, 20 um, by default), by the model's mesh preset (m.preset, presets.py: its cells across
-    each dielectric, its port faces and strap clearances kept as lines (_pinned), its corners refined within the
-    budget; the "ports" corner rule, no preset's default, refines only those near the ports). Raises FullwaveError when it has more than cell_cap cells (FwMesh.cells), when a min_space other than the model's
-    is asked for (build the model at that min_space instead), or for an unknown preset."""
+    each dielectric, its port faces and strap clearances kept as lines (_pinned); every preset refines its corners
+    within the budget). Raises FullwaveError when it has more than cell_cap cells (FwMesh.cells), when a min_space
+    other than the model's is asked for (build the model at that min_space instead), for an unknown preset, or when
+    the model snapped to its lines has a short the merge made (check_shorts: pick a finer preset)."""
     preset = get_preset(m.preset)
     per_layer = preset.cells_per_dielectric
     if min_space is None:
@@ -424,21 +415,13 @@ def build_mesh(m: FwModel, f_top: float, cell_cap: int = 20_000_000, min_space: 
                 _graded(_zoned(my, zy, min_space, py_), flat, min_space))
 
     corners = _concave_corners(m)
-    narrow = _narrow(m, h)
-    skipped = None
-    if preset.corners == "ports":  # only the corners and narrow features near a port (presets.py: an option)
-        near = [c for c in corners if _near_port(m, *c)]
-        near_narrow = _narrow_near_port(m, h)
-        n_narrow = len({f for f in narrow if _across(f[2] - f[1], min_space)})
-        skipped = (len(corners), n_narrow)
-        corners, narrow = near, near_narrow
-    zones = refinement_zones(m, h, corners, narrow)
+    zones = refinement_zones(m, h, corners)
     x, y = xy(zones)
     plain = over = None
-    if zones[0] or zones[1] or (skipped and any(skipped)):  # the refinement's cost against the plain graded mesh
+    if zones[0] or zones[1]:  # the refinement's cost against the plain graded mesh: the budget, the note
         px, py = xy(([], []))
         plain = len(px) * len(py)
-        if preset.corners == "budget" and corners and len(x) * len(y) > (1 + BUDGET) * plain:
+        if corners and len(x) * len(y) > (1 + BUDGET) * plain:
             over = (len(corners), len(x) * len(y) / plain - 1)  # the budget limits the corners (ruling R19.6)
             corners = [c for c in corners if _near_port(m, *c)]
             x, y = xy(refinement_zones(m, h, corners))
@@ -459,31 +442,101 @@ def build_mesh(m: FwModel, f_top: float, cell_cap: int = 20_000_000, min_space: 
     if mesh.cells > cell_cap:
         raise FullwaveError(f"the full-wave mesh would have {len(x)} x {len(y)} x {len(z)} lines = {mesh.cells:,} "
                             f"cells, over the cap of {cell_cap:,} cells: pick a region or a coarser mesh")
+    check_shorts(m, mesh)
     m.notes[:] = [n for n in m.notes if not n.startswith(NOTE)]
     if plain is not None:
-        n_narrow = len({(a, lo, hi) for a, lo, hi in narrow if _across(hi - lo, min_space)})
-        m.notes.append(_note(mesh, plain * len(z), len(corners), n_narrow, h, over, skipped))
+        narrow = len({(a, lo, hi) for a, lo, hi in _narrow(m, h) if _across(hi - lo, min_space)})
+        m.notes.append(_note(mesh, plain * len(z), len(corners), narrow, h, over))
     return mesh
+
+
+def _snap(geom, xs: np.ndarray, ys: np.ndarray):
+    """geom with every vertex moved to the nearest mesh line in x and in y (where openEMS puts a metal's edges), made
+    valid with what collapsed kept (a sheet narrower than a cell becomes a line of metal, not nothing)."""
+
+    def nearest(lines: np.ndarray, v: np.ndarray) -> np.ndarray:
+        k = np.clip(np.searchsorted(lines, v), 1, len(lines) - 1)
+        lo, hi = lines[k - 1], lines[k]
+        return np.where(v - lo <= hi - v, lo, hi)
+
+    def move(c: np.ndarray) -> np.ndarray:
+        return np.column_stack([nearest(xs, c[:, 0]), nearest(ys, c[:, 1])])
+
+    return shapely.make_valid(shapely.transform(geom, move))
+
+
+def _conductors(m: FwModel) -> list[tuple[int, object, float, float, str, str | None]]:
+    """(net 0 rail / 1 reference, xy shape, z0, z1, what, copper layer or None) of every conductor of a model with
+    FwModel.nets: each layer's copper of each net, each via and strap post (geometry.py: posts stand on the pads,
+    outside the stack), each strap."""
+    names = m.nets.names
+    out = []
+    for layer, _, z0, z1 in m.metals:
+        for n, g in enumerate(m.nets.metals.get(layer, ())):
+            if not g.is_empty:
+                out.append((n, g, z0, z1, f"{names[n]} copper on {layer}", layer))
+    zs = [z for _, _, z0, z1 in m.metals for z in (z0, z1)] + [z for d in m.dielectrics for z in d[:2]]
+    lo, hi = (min(zs), max(zs)) if zs else (0.0, 0.0)
+    for (x, y, s, z0, z1), n in zip(m.vias, m.nets.vias, strict=True):
+        kind = "via" if min(z1, hi) - max(z0, lo) > _AXIS_TOL else "post"
+        out.append((n, box(x - s / 2, y - s / 2, x + s / 2, y + s / 2), z0, z1,
+                    f"a {names[n]} {kind} at ({x * 1e3:.3f}, {y * 1e3:.3f}) mm", None))
+    for strap, g, z in m.straps:
+        out.append((0 if strap.endswith(".rail") else 1, g, z, z, f"the {strap} strap", None))
+    return out
+
+
+SHORTS_NAMED = 4  # check_shorts names at most this many contacts
+
+
+def check_shorts(m: FwModel, mesh: FwMesh) -> None:
+    """Raise FullwaveError if the model snapped to the mesh's lines (_snap: where openEMS puts each metal's edges) has
+    rail and reference conductors touching that overlap in z: each layer's copper of the two nets, the vias through
+    it, the straps and the posts through them. The model itself has no such contact (build_fw_model refuses copper of
+    the two nets closer than 1 nm, cuts an antipad round every via in the other net's fills and keeps the straps
+    min_space clear), so one here is a short the mesh made: its x and y lines closer than min_space are merged
+    (chained: edges two or three min_space apart can end up on one line, the demo's U1 strap on Fast, Task 20a),
+    and the run would be of another board. The error names the conductors and the places (the first SHORTS_NAMED, in
+    the model's order, each at the lowest x, y of the contact) and asks for a finer preset. A model built by hand
+    (FwModel.nets None) is not checked."""
+    if m.nets is None:
+        return
+    xs, ys = np.sort(np.asarray(mesh.x, dtype=float)), np.sort(np.asarray(mesh.y, dtype=float))
+    parts = _conductors(m)
+    snapped = [_snap(g, xs, ys) for _, g, *_ in parts]
+    tree = shapely.STRtree(snapped)
+    rail, ref = m.nets.names
+    found = []
+    for i, (n, _, z0, z1, what, layer) in enumerate(parts):
+        for j in sorted(int(k) for k in tree.query(snapped[i], predicate="intersects")):
+            nj, _, w0, w1, other, layer_j = parts[j]
+            if j <= i or nj == n or min(z1, w1) - max(z0, w0) < -_AXIS_TOL:
+                continue
+            at = shapely.get_coordinates(snapped[i].intersection(snapped[j]))
+            x, y = min(map(tuple, at)) if len(at) else (math.nan, math.nan)
+            pair = (f"{rail} and {ref} copper on {layer}" if layer is not None and layer == layer_j
+                    else f"{what} and {other}")
+            found.append(f"{pair} touch at ({x * 1e3:.3f}, {y * 1e3:.3f}) mm")
+    if found:
+        more = f" (and {len(found) - SHORTS_NAMED} more)" if len(found) > SHORTS_NAMED else ""
+        raise FullwaveError(
+            f"the {m.preset} mesh shorts {rail} to {ref}: " + "; ".join(found[:SHORTS_NAMED]) + more +
+            f", once snapped to its lines (x and y lines closer than its min_space of {m.min_space * 1e6:.0f} um are "
+            "merged, and the merge put both edges on one line; the board has no contact there): pick a finer preset"
+            + (" (Fine is the finest: report the board)" if m.preset == "fine" else ""))
 
 
 def _count(n: int, what: str) -> str:
     return f"{n} {what}{'' if n == 1 else 's'}"
 
 
-def _note(mesh: FwMesh, plain: int, corners: int, narrow: int, h: float, over: tuple[int, float] | None,
-          skipped: tuple[int, int] | None = None) -> str:
+def _note(mesh: FwMesh, plain: int, corners: int, narrow: int, h: float, over: tuple[int, float] | None) -> str:
     """build_mesh's FwModel.notes entry: what the refinement refined and what it cost over the plain graded mesh of
     `plain` cells; `over` (every concave corner, the share of cells refining them all would add) when that was over
-    BUDGET and only the corners near a port were refined; `skipped` (every concave corner, every narrow feature) under
-    the "ports" corner rule, which refines only those near a port; and whether the mesh is over BUDGET even so (the
-    narrow features, which the budget does not limit)."""
+    BUDGET and only the corners near a port were refined; and whether the mesh is over BUDGET even so (the narrow
+    features, which the budget does not limit)."""
     added = mesh.cells - plain
     out = f"{NOTE} (mesh.py): "
-    if skipped is not None:
-        out += (f"corner rule \"ports\": only the corners and narrow features within {PORT_NEAR_M * 1e3:g} mm of a "
-                f"port are refined ({corners} of {_count(skipped[0], 'concave plate corner')}, {narrow} of "
-                f"{_count(skipped[1], 'narrow plate feature')}; a resonance a far corner or slot sets may read high: "
-                "validation case 7's L read +3.3 % on the fast preset with its corner unrefined); ")
     if over is not None:
         out += (f"over its budget: refining all {_count(over[0], 'concave plate corner')} would add "
                 f"+{100 * over[1]:.1f} % cells (the budget: +{100 * BUDGET:g} %), so only the {corners} of the "

@@ -10,7 +10,6 @@ import json
 import math
 
 import pytest
-
 from emsolver.pdn import mounting
 from emsolver.pdn.plane import validated
 from emsolver.pdn.plane.validated import CASE_ORDER, plane_model_validated
@@ -147,25 +146,30 @@ def _case(passed=True, **kw):
 
 
 def test_fullwave_validated_reads_the_recorded_cases(tmp_path, monkeypatch):
-    """Spec §8: full-wave results are "validated" only while case 6 passes; fullwave_validated() reads the record the
-    openems validation job writes (engine/src/emsolver/pdn/fullwave/fw_cases.json): every case passed, case 6 among
-    them."""
-    _fw_record(tmp_path, monkeypatch, {"cases": {"6": _case(), "7_lshape": _case(max_db=1.1)}})
+    """Spec §8 and §6.7: full-wave results are "validated" only while cases 6 and 7 pass, on Fine as on every other
+    preset (Task 20a's review, Minor 3: Fine needed case 6 only); fullwave_validated() reads the record the openems
+    validation job writes (engine/src/emsolver/pdn/fullwave/fw_cases.json): every case passed, cases 6, 7_lshape and
+    7_slot among them."""
+    _fw_record(tmp_path, monkeypatch, {"cases": {"6": _case(), "7_lshape": _case(max_db=1.1),
+                                                 "7_slot": _case(max_db=1.4)}})
     ok, why = validated.fullwave_validated()
-    assert ok and why.startswith("full-wave cases 6, 7_lshape pass") and "openEMS v0.37.0" in why
+    assert ok and why.startswith("full-wave cases 6, 7_lshape, 7_slot pass") and "openEMS v0.37.0" in why
 
 
 @pytest.mark.parametrize(("doc", "reason"), [
     (None, "no full-wave validation record"),
     ("{not json", "unreadable"),
-    ({"cases": {"7_lshape": _case()}}, "case 6: not recorded"),
-    ({"cases": {"6": _case(), "7_slot": _case(False, why="|Z| 2.6 dB at 2.1 GHz")}}, "case 7_slot: failed"),
-    ({"cases": {"6": _case(passed="yes")}}, "case 6: failed"),
+    ({"cases": {"7_lshape": _case(), "7_slot": _case()}}, "case 6: not recorded"),
+    ({"cases": {"6": _case(), "7_lshape": _case()}}, "case 7_slot: not recorded"),
+    ({"cases": {"6": _case(), "7_slot": _case()}}, "case 7_lshape: not recorded"),
+    ({"cases": {"6": _case(), "7_lshape": _case(), "7_slot": _case(False, why="|Z| 2.6 dB at 2.1 GHz")}},
+     "case 7_slot: failed"),
+    ({"cases": {"6": _case(passed="yes"), "7_lshape": _case(), "7_slot": _case()}}, "case 6: failed"),
     ({"cases": []}, "unreadable"),
 ])
 def test_fullwave_validated_fails_closed(tmp_path, monkeypatch, doc, reason):
-    """Fail closed: the record absent, unparsable, without case 6, or with any case not passed (passed must be the
-    JSON true) gives (False, reason)."""
+    """Fail closed: the record absent, unparsable, without case 6, 7_lshape or 7_slot, or with any case not passed
+    (passed must be the JSON true) gives (False, reason)."""
     _fw_record(tmp_path, monkeypatch, doc)
     ok, why = validated.fullwave_validated()
     assert not ok and reason in why, why
@@ -182,7 +186,8 @@ def test_fullwave_validated_failed_case_says_why_from_its_numbers(tmp_path, monk
     partner) and |Z| past db_tol, so the UNVALIDATED note says what failed."""
     peaks = [[5.6e8, 5.72e8, 0.018], [2.07e9, 2.16e9, 0.043], [2.9e9, None, None]]
     _fw_record(tmp_path, monkeypatch, {"cases": {"6": _case(), "7_lshape": _case(False, peaks=peaks, max_db=2.5,
-                                                                                    peak_tol=0.03, db_tol=2.0)}})
+                                                                                    peak_tol=0.03, db_tol=2.0),
+                                                 "7_slot": _case()}})
     ok, why = validated.fullwave_validated()
     assert not ok and why.startswith("case 7_lshape: failed (")
     assert "2.07 GHz" in why and "+4.3 %" in why and "limit 3 %" in why and "1.8 %" not in why

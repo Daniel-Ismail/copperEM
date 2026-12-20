@@ -43,7 +43,9 @@ executable on a file written here (tests/test_fullwave_csx.py, -m openems).
   only used by openEMS when its relaxation time is at least 3 time steps (else it is skipped, with a warning): the
   fastest, at f_top 10^POLE_MARGIN_DECADES, has 1 / (2 pi f_top 3.2), 50 ps at f_top = 1 GHz, against ~0.05-0.1 ps.
   The inner copper layers' own thickness is filled (where there is no copper) with the mean (eps_r, tan_d) of the two
-  dielectrics around it (the resin), fitted the same way; the outer layers' with air. Background: air.
+  dielectrics around it (the resin), fitted the same way; the outer layers' with air. A layer inside a rail/reference
+  plane pair is not such a gap: the model fills it with the pair's own dielectric (geometry._fill_pairs: the 2D
+  cavity's series-average eps_r and thickness-weighted tan_d), a dielectric here like the others. Background: air.
   openEMS runs the Debye update on one thread (Engine_Ext_DebyeMaterial has no threaded update): 7 poles on a fifth
   of the demo's cells take it from 73 to 25.5 MC/s on 4 threads. write_xml's debye="cavity" fits only the dielectrics
   inside the rail/reference cavities (FwModel.cavities, the 2D model's dielectrics) and makes every other dielectric

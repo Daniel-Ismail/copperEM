@@ -38,7 +38,6 @@ from test_fullwave_mesh import (
     _cells_over,
     _has_line,
     _lshape,
-    _slot,
     _thin_copper,
 )
 
@@ -62,16 +61,14 @@ def test_presets_coarse_to_fine():
     """Three presets, coarse to fine. Fine is today's rule (min_space MIN_SPACE_M, 3 cells across each dielectric,
     copper as solid layers, every corner refined within the budget). Standard and Fast are coarser on every count:
     a larger min_space, fewer cells across the dielectrics, copper as sheets, the port faces kept. All three refine
-    every corner within the budget: refining only near the ports (the "ports" rule) saved 1.0 % of the demo's cells
+    every corner within the budget: refining only near the ports (a rule since removed) saved 1.0 % of the demo's cells
     on Fast and read case 7's L resonance at 2.07 GHz 3.34 % high, past §6.6's 3 % (Task 20a)."""
     assert PRESET_NAMES == ("fast", "standard", "fine") and set(PRESETS) == set(PRESET_NAMES)
     fine, std, fast = (get_preset(n) for n in ("fine", "standard", "fast"))
-    assert (fine.min_space, fine.cells_per_dielectric, fine.sheets, fine.corners, fine.pin_ports) == \
-        (MIN_SPACE_M, 3, False, "budget", False)
+    assert (fine.min_space, fine.cells_per_dielectric, fine.sheets, fine.pin_ports) == (MIN_SPACE_M, 3, False, False)
     assert fine.min_space < std.min_space < fast.min_space
     assert fine.cells_per_dielectric > std.cells_per_dielectric > fast.cells_per_dielectric >= 1
     assert std.sheets and fast.sheets and std.pin_ports and fast.pin_ports
-    assert std.corners == "budget" and fast.corners == "budget"
     with pytest.raises(FullwaveError, match="unknown mesh preset 'coarse'"):
         get_preset("coarse")
 
@@ -145,6 +142,54 @@ def test_sheets_keep_a_cavity_on_an_outer_layer():
     assert s.dielectrics[0][:2] == pytest.approx((0.0, d), abs=1e-15)
     assert len(s.cavities) == 1 and s.cavities[0] == pytest.approx((0.0, d), abs=1e-15)
     assert s.ports[0][1][2] == pytest.approx(0.0, abs=1e-15) and s.ports[0][1][5] == pytest.approx(d)
+
+
+def _pair_with_an_inner_layer():
+    """A 6-layer stack whose rail/reference pair (VDD In3 over GND In1) has a copper layer inside it (In2, 35 um),
+    its two dielectrics unlike (In1-In2 eps_r 3.9, tan_d 0.015; In2-In3 4.6, 0.025): 100 + 35 + 100 = 235 um."""
+    from emsolver.model import Dielectric, Stackup
+
+    board = plane_pair_board(a=30 * MM, b=20 * MM, d=0.235 * MM, layers=6, rail_layer="In3.Cu", ref_layer="In1.Cu",
+                             parts=[_small_gap_part("U1", "load", 20, 10), _small_gap_part("C1", "decap", 8, 10)])
+    st = board.stackup
+    diels = list(st.dielectrics)
+    diels[1] = Dielectric(diels[1].thickness, 3.9, 0.015)
+    diels[2] = Dielectric(diels[2].thickness, 4.6, 0.025)
+    return dataclasses.replace(board, stackup=Stackup(st.copper, diels))
+
+
+@pytest.mark.parametrize("name", PRESET_NAMES)
+def test_a_pair_keeps_the_2d_models_thickness_and_dielectric(name):
+    """A plane pair with a copper layer inside it (a signal layer between the planes, common on 6-8 layer boards)
+    keeps the 2D model's d on every preset: its span is the 2D cavity's d (z_between, the inner layer's thickness
+    included), its plates' faces bound it, and the inner layer's thickness is filled with dielectric of the 2D
+    cavity's own eps_r (the series average of the pair's dielectrics) and tan_d (thickness-weighted), so the pair has
+    the 2D model's capacitance and loss: no air and no thinning inside it. Before, Standard and Fast took that
+    layer's thickness out (200 um, C +17.5 %) and Fine filled it with the mean of its neighbours."""
+    from emsolver.pdn.fullwave.csx import materials
+
+    board = _pair_with_an_inner_layer()
+    cav, _ = find_cavities(board, SPEC.net, SPEC.ref_net)
+    assert len(cav) == 1 and cav[0].between_copper == ("In2.Cu",)
+    c = cav[0]
+    m = _model(board, name)
+    assert len(m.cavities) == 1
+    lo, hi = m.cavities[0]
+    assert hi - lo == pytest.approx(c.d, rel=1e-9)
+    plate_faces = [z1 for layer, _, _, z1 in m.metals if layer == "In3.Cu"] + \
+        [z0 for layer, _, z0, _ in m.metals if layer == "In1.Cu"]
+    assert plate_faces == pytest.approx([lo, hi], abs=1e-15)
+    # the model's own dielectrics cover the pair, as a 2D cavity of eps_r c.eps_r and tan_d c.tan_d
+    inside = sorted((z0, z1, e, t) for z0, z1, e, t in m.dielectrics if z0 >= lo - 1e-15 and z1 <= hi + 1e-15)
+    assert inside[0][0] == pytest.approx(lo, abs=1e-15) and inside[-1][1] == pytest.approx(hi, abs=1e-15)
+    assert all(abs(b[0] - a[1]) < 1e-15 for a, b in itertools.pairwise(inside))  # no gap: no air
+    assert (hi - lo) / sum((z1 - z0) / e for z0, z1, e, _ in inside) == pytest.approx(c.eps_r, rel=1e-9)
+    assert sum((z1 - z0) * t for z0, z1, _, t in inside) / (hi - lo) == pytest.approx(c.tan_d, rel=1e-9)
+    # and what the XML writes there: the same slabs, nothing added
+    slabs = sorted((z0, z1, e) for _, z0, z1, e, _ in materials(m, F_TOP, debye="cavity")
+                   if z0 >= lo - 1e-15 and z1 <= hi + 1e-15)
+    assert slabs == [(z0, z1, e) for z0, z1, e, _ in inside]
+    assert any("In2.Cu" in n and "pair" in n for n in m.notes)
 
 
 def test_apply_preset_to_a_model_built_by_hand():
@@ -228,21 +273,6 @@ def test_every_preset_refines_the_far_corner():
         assert _l_corner_refined(name), name
 
 
-def test_corner_rule_near_the_ports_only(monkeypatch):
-    """The "ports" corner rule (a preset's option, no preset's default) refines the concave corners and narrow
-    features near a port (within mesh.PORT_NEAR_M of its box) only: case 7's L corner, 12.8 mm from either port, is
-    not refined; the slot board's slot, 4.25 mm from U1, is; the model's note says what was skipped."""
-    monkeypatch.setitem(PRESETS, "fast", dataclasses.replace(PRESETS["fast"], corners="ports"))
-    assert not _l_corner_refined("fast")
-    m = _model(_slot(), "fast", SPEC_7)
-    mesh = build_mesh(m, F_TOP_7)
-    across = _cells_over(mesh.y, 9.5 * MM, 10.5 * MM)
-    assert across.size >= 3
-    m = _model(_lshape(), "fast", SPEC_7)
-    build_mesh(m, F_TOP_7)
-    assert any("only the corners and narrow features within 5 mm of a port" in n for n in m.notes)
-
-
 def _snapped(geom, mesh):
     """geom with every vertex moved to the nearest mesh lines in x and y (where openEMS puts the metal's edges)."""
     xs, ys = np.sort(mesh.x), np.sort(mesh.y)
@@ -287,16 +317,88 @@ def test_rail_strap_clear_of_the_posts_through_it(name):
     assert _posts_touching_the_rail_strap(m, build_mesh(m, 1e9)) == []
 
 
+def _near_short_board():
+    """A synthetic near-short (Task 20a review, Important 2): on In2 the VDD plate has a 10 x 10 mm hole whose edge
+    is at x = 10 mm and a GND island in it from x = 10.16 mm, 160 um apart (past Fast's 100 um min_space); the GND
+    plate on In1 has a hole whose edge at x = 10.08 mm sets a line between the two. Each of the three lines is under
+    100 um from the next, so Fast merges them as one run into one line, onto which both In2 edges snap: the VDD plate
+    touches the GND island. Standard (75 um) and Fine keep them apart."""
+    from cases import _hole_free
+    from emsolver.model import Zone
+    from shapely.geometry import Polygon
+
+    def ring(x0, y0, x1, y1):
+        return [(x0 * MM, y0 * MM), (x1 * MM, y0 * MM), (x1 * MM, y1 * MM), (x0 * MM, y1 * MM)]
+
+    board = plane_pair_board(a=30 * MM, b=20 * MM, d=0.2 * MM,
+                             parts=[_small_gap_part("U1", "load", 25, 10), _small_gap_part("C1", "decap", 4, 10)])
+    full = Polygon(ring(0, 0, 30, 20))
+    zones = [Zone("VDD", "In2.Cu", _hole_free(full.difference(Polygon(ring(10, 5, 20, 15))))),
+             Zone("GND", "In1.Cu", _hole_free(full.difference(Polygon(ring(10.08, 5.08, 19.92, 14.92))))),
+             Zone("GND", "In2.Cu", [ring(10.16, 5.16, 19.84, 14.84)])]
+    return dataclasses.replace(board, zones=zones)
+
+
+@pytest.mark.parametrize("name", PRESET_NAMES)
+def test_a_short_the_mesh_makes_is_refused(name):
+    """build_mesh checks the model snapped to its lines (where openEMS puts the metal's edges): rail and reference
+    copper on each layer, the vias through it, the straps and the posts through them. A contact there that the model
+    does not have is a short the mesh made, and FwModel.min_space's merge can make one between edges two or three
+    min_space apart (chained). On Fast the near-short board's VDD plate and GND island touch once snapped:
+    FullwaveError naming the layer and the place, "pick a finer preset". Standard and Fine build it."""
+    m = _model(_near_short_board(), name)
+    if name == "fast":
+        with pytest.raises(FullwaveError, match=r"VDD and GND copper on In2\.Cu touch at \(10\.08\d*, [\d.]+\) mm"
+                                                r".*pick a finer preset"):
+            build_mesh(m, F_TOP)
+    else:
+        build_mesh(m, F_TOP)
+
+
+def test_a_strap_short_the_mesh_makes_is_refused(monkeypatch):
+    """The demo's U1 short (Task 20a): without its strap clearances kept as lines, Fast's merge puts the U1 rail
+    strap's hole edge and the GND post through it on one line (73.757 mm, Task 20a's report). build_mesh's check of
+    the snapped model now refuses that mesh, naming the strap and the post, instead of a run 20 dB off."""
+    from emsolver.io.kicad import load_kicad_pcb
+    from emsolver.pdn.fullwave import mesh as fm
+    from emsolver.project import load_project
+
+    root = Path(__file__).resolve().parents[2]
+    p = load_project(root / "examples" / "demo" / "demo.project.toml")
+    board = load_kicad_pcb(p.board_path)
+    spec = p.rails[0]
+    decaps = sorted({q.ref for q in board.pads if q.ref.startswith("C")})
+    m = _model(board, "fast", spec, decaps)
+    build_mesh(m, 1e9)  # as built: clear
+
+    def ports_only(model):
+        boxes = [b for _, b, _ in model.ports]
+        return [v for b in boxes for v in (b[0], b[3])], [v for b in boxes for v in (b[1], b[4])]
+
+    monkeypatch.setattr(fm, "_pinned", ports_only)
+    with pytest.raises(FullwaveError, match=r"a GND post at \(74\.000, 1[35]\.000\) mm and the U1\.rail strap touch at "
+                                            r"\(73\.757, [\d.]+\) mm.*pick a finer preset"):
+        build_mesh(m, 1e9)
+
+
+# The run cache key of the thin-copper board's Fine model (default build, R_t 0.5 ohm, F_TOP) as the code before
+# presets (1e12d73) gives it: computed there, and unchanged since (Task 20a fix 1).
+PRE_PRESET_FINE_KEY = "308792d4c06c7b50c1d5beaa260ebc7f025a3b88ec43f0ad7a61b925713ba68e"
+
+
 def test_preset_in_the_cache_key():
     """The preset is part of the run cache's key: the same model and mesh under another preset's name is another
-    key; fine's key has no preset in it (unchanged)."""
+    key; fine's key has no preset in it: the key a Fine model had before presets, to the digit (the recorded
+    validation runs and every Fine run cached since stay valid)."""
     m = _model(_thin_copper(_board()), "fast")
     mesh = build_mesh(m, F_TOP)
     k_fast = FwCache.key(m, mesh, 0.5, F_TOP)
     m.preset = "standard"
-    assert FwCache.key(m, mesh, 0.5, F_TOP) != k_fast
+    k_std = FwCache.key(m, mesh, 0.5, F_TOP)
     m.preset = "fine"
-    assert FwCache.key(m, mesh, 0.5, F_TOP) not in (k_fast,)
+    assert len({k_fast, k_std, FwCache.key(m, mesh, 0.5, F_TOP)}) == 3
+    fine = _model(_thin_copper(_board()))
+    assert FwCache.key(fine, build_mesh(fine, F_TOP), 0.5, F_TOP) == PRE_PRESET_FINE_KEY
 
 
 def test_mesh_refuses_a_model_of_an_unknown_preset():

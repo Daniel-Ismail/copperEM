@@ -156,31 +156,82 @@ def test_run_stops_on_ringdown(fake, tmp_path, monkeypatch, quick):
     assert _run_dirs(tmp_path / "w") == []  # cached, its directory removed
 
 
-def test_run_stopped_by_its_share_of_the_time_limit(fake, tmp_path, monkeypatch, quick):
+class FakeClock:
+    """runner._clock for the time-limit tests: a fake time that moves `step` s at every reading. The runner reads it
+    at every poll of a run (about every 50 ms) and at every progress line, so a limit of minutes passes in about a
+    second of real time whatever the machine's speed, and the bounds below hold exactly in fake time (Task 20a's
+    review, Minor 10: real 1.5-4 s budgets with +-0.3-1 s tolerances could flake on CI)."""
+
+    def __init__(self, step: float = 5.0, start: float = 1000.0):
+        self.t, self.step = start, step
+        self._lock = threading.Lock()
+
+    def __call__(self) -> float:
+        with self._lock:
+            self.t += self.step
+            return self.t
+
+    def now(self) -> float:
+        """The fake time, without moving it."""
+        with self._lock:
+            return self.t
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    """The fake clock, with the tail of a stopped run in its time: a reading is 5 fake s and about 50 ms of real
+    time, so openEMS's grace to stop on ABORT and the post-processing reserve are scaled with it (ABORT_GRACE_S 30
+    fake s, six polls; POST_S 20 fake s)."""
+    c = FakeClock()
+    monkeypatch.setattr(runner, "_clock", c)
+    monkeypatch.setattr(runner, "ABORT_GRACE_S", 30.0)
+    monkeypatch.setattr(runner, "POST_S", 20.0)
+    return c
+
+
+def test_run_stopped_by_its_share_of_the_time_limit(fake, tmp_path, monkeypatch, quick, clock):
     """A check with a time limit: each run gets the time left over the runs left (its share). A run that has not rung
     down when its share is up is stopped the same way (ABORT); it ends "time_cap", counts only above the
-    conservative f_lo of its simulated time (F_LO_PER_T_CAP / t_end), records its share, and the check stays within
-    its limit."""
+    conservative f_lo of its simulated time (F_LO_PER_T_CAP / t_end), records its share, and the whole check is back
+    within its limit (the tail of each run, runner.tail_s(), is kept inside its share)."""
     exe, _log = fake
     monkeypatch.setenv("FAKE_OEMS", "live:0.999:0.01")  # barely decays: only the time limit stops it
     m, _ = _model(_board())
     mesh = build_mesh(m, F_TOP)
     names = [n for n, _, _ in m.ports]
-    limit = 4.0
-    t0 = time.monotonic()
+    limit = 600.0
+    t0 = clock.now()
     runs = run_excitations(exe, m, mesh, _settings(), [0, 1], cache=FwCache(tmp_path / "c"), threads=1,
                            progress=lambda _: None, cancel=threading.Event(), workroot=tmp_path / "w",
-                           time_limit_s=limit)
-    wall = time.monotonic() - t0
-    assert wall <= limit + 1.0, wall
+                           time_limit_s=limit, started=t0)
+    assert clock.now() - t0 <= limit
     assert [r.ended for r in runs] == ["time_cap", "time_cap"] and len(names) >= 2
-    assert runs[0].budget_s == pytest.approx(limit / 2, abs=0.3)
-    assert runs[1].budget_s == pytest.approx(limit - (runs[0].budget_s or 0), abs=0.6)  # what was left, for one run
+    assert runs[0].budget_s == pytest.approx((limit - clock.step) / 2)  # one reading of the clock before it
+    assert runs[1].budget_s < limit - runs[0].budget_s + runner.tail_s()  # what was left, the first run's tail too
+    assert runs[1].budget_s > limit - runs[0].budget_s - 2 * clock.step
     for r in runs:
         assert r.f_lo == f_lo_rule(r.t_end, "time_cap", 20e6) and r.f_lo > 20e6
 
 
-def test_a_check_has_the_time_limit_by_default(fake, tmp_path, monkeypatch, quick):
+def test_the_time_limit_is_hard_when_openems_ignores_abort(fake, tmp_path, monkeypatch, quick, clock):
+    """The owner's limit is a hard bound on the whole check (ruling R20.2: "can't be more than that"): a run's
+    deadline is its share less the tail (runner.tail_s(): the kill grace ABORT_GRACE_S, the wait for the killed
+    group, the record's read and cache), so even an openEMS that ignores its ABORT file, killed ABORT_GRACE_S after
+    it, leaves the check by its limit, with the error that says so."""
+    exe, _log = fake
+    monkeypatch.setenv("FAKE_OEMS", "deaf:0.999:0.01")
+    m, _ = _model(_board())
+    mesh = build_mesh(m, F_TOP)
+    limit = 300.0
+    t0 = clock.now()
+    with pytest.raises(FullwaveError, match="did not stop"):
+        run_excitations(exe, m, mesh, _settings(), [0], cache=FwCache(tmp_path / "c"), threads=1,
+                        progress=lambda _: None, cancel=threading.Event(), workroot=tmp_path / "w",
+                        time_limit_s=limit, started=t0)
+    assert clock.now() - t0 <= limit
+
+
+def test_a_check_has_the_time_limit_by_default(fake, tmp_path, monkeypatch, quick, clock):
     """No check runs past its limit (spec §6.7): run_excitations without a time_limit_s has TIME_LIMIT_S (45 min),
     each run's share in its record and its progress; only an explicit None runs without one (the validation cases,
     whose records are of the mesh, not of the time)."""
@@ -192,7 +243,7 @@ def test_a_check_has_the_time_limit_by_default(fake, tmp_path, monkeypatch, quic
     events = []
     (run,) = run_excitations(exe, m, mesh, _settings(), [0], cache=FwCache(tmp_path / "a"), progress=events.append,
                              **kw)
-    assert run.budget_s == pytest.approx(TIME_LIMIT_S, abs=5.0)
+    assert run.budget_s == pytest.approx(TIME_LIMIT_S - clock.step)
     assert [e["budget_s"] for e in events if "step" in e] and all(
         e["budget_s"] == run.budget_s for e in events if "step" in e)
     (free,) = run_excitations(exe, m, mesh, _settings(), [0], cache=FwCache(tmp_path / "b"), progress=lambda _: None,
@@ -200,7 +251,7 @@ def test_a_check_has_the_time_limit_by_default(fake, tmp_path, monkeypatch, quic
     assert free.budget_s is None and free.ended == "ringdown"
 
 
-def test_eta_within_the_time_limit(fake, tmp_path, monkeypatch, quick):
+def test_eta_within_the_time_limit(fake, tmp_path, monkeypatch, quick, clock):
     """A run's progress counts its time to go (eta_s) to its bound, which a ring-down or time-limited run never
     reaches: under a time limit it is at most the time left before the limit."""
     exe, _log = fake
@@ -208,14 +259,14 @@ def test_eta_within_the_time_limit(fake, tmp_path, monkeypatch, quick):
     m, _ = _model(_board())
     mesh = build_mesh(m, F_TOP)
     events = []
-    t0 = time.monotonic()
+    t0 = clock.now()
     run_excitations(exe, m, mesh, _settings(), [0], cache=FwCache(tmp_path / "c"), threads=1, progress=events.append,
-                    cancel=threading.Event(), workroot=tmp_path / "w", time_limit_s=2.0, started=t0)
+                    cancel=threading.Event(), workroot=tmp_path / "w", time_limit_s=200.0, started=t0)
     etas = [e["eta_s"] for e in events if e.get("eta_s") is not None]
-    assert etas and max(etas) <= 2.0 + 1e-6
+    assert etas and max(etas) <= 200.0 - clock.step
 
 
-def test_time_capped_runs_reused_only_within_their_share(fake, tmp_path, monkeypatch, quick):
+def test_time_capped_runs_reused_only_within_their_share(fake, tmp_path, monkeypatch, quick, clock):
     """A time-capped record is cached with its share: a later check reuses it if its own share is no larger (it
     could do no better), and runs it again with a larger limit or none."""
     exe, log = fake
@@ -225,41 +276,28 @@ def test_time_capped_runs_reused_only_within_their_share(fake, tmp_path, monkeyp
     cache = FwCache(tmp_path / "c")
     kw = {"cache": cache, "threads": 1, "progress": lambda _: None, "cancel": threading.Event(),
           "workroot": tmp_path / "w"}
-    first = run_excitations(exe, m, mesh, _settings(), [0], time_limit_s=1.5, **kw)[0]
+    first = run_excitations(exe, m, mesh, _settings(), [0], time_limit_s=150.0, **kw)[0]
     assert first.ended == "time_cap" and len(_starts(log)) == 1
-    again = run_excitations(exe, m, mesh, _settings(), [0], time_limit_s=1.5, **kw)[0]
+    again = run_excitations(exe, m, mesh, _settings(), [0], time_limit_s=150.0, **kw)[0]
     assert len(_starts(log)) == 1 and again.steps == first.steps
-    longer = run_excitations(exe, m, mesh, _settings(), [0], time_limit_s=3.0, **kw)[0]
-    assert len(_starts(log)) == 2 and longer.steps > first.steps
+    longer = run_excitations(exe, m, mesh, _settings(), [0], time_limit_s=300.0, **kw)[0]
+    assert len(_starts(log)) == 2 and longer.budget_s > first.budget_s
 
 
-def test_no_time_left_for_a_run(fake, tmp_path, monkeypatch, quick):
-    """No check runs past its limit: when the time left cannot hold a run's set-up, the check stops before
-    starting it with a FullwaveError naming the time limit; the runs finished before stay in the cache."""
+def test_no_time_left_for_a_run(fake, tmp_path, monkeypatch, quick, clock):
+    """No check runs past its limit: when the time left cannot hold a run's set-up and its tail (runner.tail_s()),
+    the check stops before starting it with a FullwaveError naming the time limit; the runs finished before stay in
+    the cache."""
     exe, log = fake
     monkeypatch.setenv("FAKE_OEMS", "live:0.999:0.01")
     m, _ = _model(_board())
     mesh = build_mesh(m, F_TOP)
-    with pytest.raises(FullwaveError, match="time limit"):
+    limit = 2 * runner.tail_s() + 40.0
+    with pytest.raises(FullwaveError, match="time limit"):  # 2 runs, each share under its tail
         run_excitations(exe, m, mesh, _settings(), [0, 1], cache=FwCache(tmp_path / "c"), threads=1,
                         progress=lambda _: None, cancel=threading.Event(), workroot=tmp_path / "w",
-                        time_limit_s=0.5, started=time.monotonic() - 0.45)
+                        time_limit_s=limit, started=clock.now() - 60.0)
     assert _starts(log) == []
-
-
-def test_run_that_ignores_abort_is_killed(fake, tmp_path, monkeypatch, quick):
-    """An openEMS that does not stop within ABORT_GRACE_S of its ABORT file is killed with its process group: the
-    hard stop holds, and the error says so (no record)."""
-    exe, _log = fake
-    monkeypatch.setenv("FAKE_OEMS", "deaf:0.999:0.01")
-    m, _ = _model(_board())
-    mesh = build_mesh(m, F_TOP)
-    t0 = time.monotonic()
-    with pytest.raises(FullwaveError, match="did not stop"):
-        run_excitations(exe, m, mesh, _settings(), [0], cache=FwCache(tmp_path / "c"), threads=1,
-                        progress=lambda _: None, cancel=threading.Event(), workroot=tmp_path / "w",
-                        time_limit_s=1.0)
-    assert time.monotonic() - t0 < 1.0 + runner.ABORT_GRACE_S + 2.0
 
 
 def test_run_record_says_why_it_stopped(fake, tmp_path, monkeypatch, quick):
@@ -295,9 +333,12 @@ def test_stop_settings_in_the_cache_key():
 
 def test_predict_ringdown_of_a_series_rlc():
     """The 2D model's port ring-down: the check's pulse through R_t into Z_board with every other port in R_t, the
-    port voltages by inverse FFT, the time after which they stay RINGDOWN_STOP_DB below their peak. One port, Z a
-    series L C: with R_t the loop is a series RLC (alpha = R_t / 2L): the envelope falls 8.69 alpha dB/s after the
-    pulse, so the prediction is the pulse plus 50 dB at that rate, within 20 %."""
+    port voltages and currents by inverse FFT, judged by the runner's own stop (post.ringdown_at: RINGDOWN_STOP_DB
+    below the peak over the last RINGDOWN_WINDOW of the time elapsed), so the estimate's steps need no allowance for
+    the window. One port, Z a series L C: with R_t the loop is a series RLC (alpha = R_t / 2L): the envelope falls
+    8.69 alpha dB/s after the pulse, so the stop holds about at the pulse plus 50 dB at that rate, over 1 - window
+    (within 20 %: the ring starts below the pulse's peak), and each 10 dB more takes 10 dB at that rate over
+    1 - window (within 4 %; without the window it took 7.8 % less)."""
     l_, c_, r_t = 2e-9, 2e-9, 0.05
     alpha = r_t / (2 * l_)
 
@@ -306,49 +347,137 @@ def test_predict_ringdown_of_a_series_rlc():
         return (1j * w * l_ + 1 / (1j * w * c_))[:, None, None]
 
     got = predict_ringdown(zb, 0, r_t, F_TOP)
-    want = runner.pulse_length(F_TOP) + RINGDOWN_STOP_DB / (20 * math.log10(math.e) * alpha)
-    assert got == pytest.approx(want, rel=0.2)
+    rate = 20 * math.log10(math.e) * alpha
+    want = runner.pulse_length(F_TOP) + RINGDOWN_STOP_DB / rate
+    assert got == pytest.approx(want / (1 - RINGDOWN_WINDOW), rel=0.2)
+    more = predict_ringdown(zb, 0, r_t, F_TOP, db=RINGDOWN_STOP_DB + 10)
+    assert more - got == pytest.approx(10 / rate / (1 - RINGDOWN_WINDOW), rel=0.04)
 
 
-def test_estimate_check_per_preset(fake, tmp_path, monkeypatch):
-    """estimate_check: cells, openEMS's dt, steps per run to the predicted ring-down (and the stop's window), runs,
-    cached runs, wall time (the calibration's speed, set-ups included, cached runs free), whether it fits the time
-    limit, and the f_lo reachable within it: the ring-down rule when the runs fit, else the time-capped rule at
-    each run's share. Without a prediction, the conservative bound (the run's max_steps, F_LO_PER_T / f_fit)."""
+def _rlc(l_: float, c_: float):
+    """zb of P uncoupled ports, each a series L C (a board resonance seen from its port)."""
+    def zb(f, p=2):
+        w = 2 * np.pi * np.asarray(f, dtype=float)
+        z = np.zeros((len(w), p, p), dtype=complex)
+        z[:, np.arange(p), np.arange(p)] = (1j * w * l_ + 1 / (1j * w * c_))[:, None]
+        return z
+    return zb
+
+
+def test_estimate_check_per_preset(fake, tmp_path, monkeypatch, clock):
+    """estimate_check: cells, openEMS's dt, steps per run to the predicted ring-down (predict_ringdown of the 2D
+    model's zb, the runner's own stop), runs, cached runs, wall time (the calibration's speed, set-ups included,
+    cached runs free), whether it fits the time limit, and the f_lo reachable within it: the ring-down rule when the
+    runs fit, else the time-capped rule at each run's share. Without a prediction, the conservative bound (the run's
+    max_steps, F_LO_PER_T / f_fit)."""
     exe, _log = fake
     monkeypatch.setenv("FAKE_OEMS_DT", "1e-13")
     monkeypatch.setattr(runner, "calibrate", lambda *a, **k: MCPS)
     m, _ = _model(_board())
+    m.strap_l = {}  # U1's stacked straps' loop: test_estimate_predicts_with_the_full_wave_ports_strap_loop
     mesh = build_mesh(m, F_TOP)
+    p = len(m.ports)
     s = _settings()
+    zb = _rlc(5e-9, 2e-9)
     cache = FwCache(tmp_path / "c")
-    t_rd = 10e-9
-    e = estimate_check(exe, 1, m, mesh, s, "full", cache=cache, ringdown_s=t_rd, time_limit_s=TIME_LIMIT_S)
+    roomy = 2 * TIME_LIMIT_S  # Fine at the fake's speed: 3 runs of about 16 min, 20 with the margin
+    e = estimate_check(exe, 1, m, mesh, s, "full", cache=cache, zb=lambda f: zb(f, p), time_limit_s=roomy)
     assert isinstance(e, CheckEstimate) and e.preset == "fine" and e.cells == mesh.cells and e.dt == 1e-13
-    t_stop = t_rd / (1 - RINGDOWN_WINDOW)
-    assert e.steps == math.ceil(t_stop / 1e-13 - 1e-9) and e.runs == len(m.ports) and e.cached_runs == 0
+    t_rd = predict_ringdown(lambda f: zb(f, p), 0, s.r_t, s.f_top)
+    assert e.ringdown_s == pytest.approx(t_rd) and t_rd > 20e-9
+    assert e.steps == math.ceil(t_rd / 1e-13 - 1e-9) and e.runs == p and e.cached_runs == 0
     per_run = mesh.cells * e.steps / (MCPS * 1e6) + runner.SETUPS_PER_RUN * runner.SETUP_S_PER_CELL * mesh.cells
     assert e.seconds == pytest.approx(e.runs * per_run, rel=1e-9)
     assert e.fits and not e.capped and e.f_lo == pytest.approx(f_lo_rule(e.steps * 1e-13, "ringdown", s.f_lo))
     # one excitation cached: it costs nothing
     key = FwCache.key(m, mesh, s.r_t, s.f_top, f_lo=s.f_lo, end_db=s.end_db, debye=s.debye, version=exe.version,
                       stop_db=s.stop_db)
-    p = len(m.ports)
     cache.put(key, 1, np.ones((p, 4)), np.ones((p, 4)), t=np.arange(4) * 1e-12, names=tuple(n for n, _, _ in m.ports),
               dt=1e-13, steps=30, ended="ringdown")
-    e2 = estimate_check(exe, 1, m, mesh, s, "full", cache=cache, ringdown_s=t_rd)
+    e2 = estimate_check(exe, 1, m, mesh, s, "full", cache=cache, zb=lambda f: zb(f, p))
     assert e2.cached_runs == 1 and e2.seconds == pytest.approx((e.runs - 1) * per_run, rel=1e-9)
-    # a limit the runs do not fit: capped, the f_lo of each run's share of the limit
+    # a limit the runs do not fit: capped, the f_lo of each run's share of the limit less its tail
     limit = e.seconds / 4
-    e3 = estimate_check(exe, 1, m, mesh, s, "full", cache=FwCache(tmp_path / "c3"), ringdown_s=t_rd,
+    e3 = estimate_check(exe, 1, m, mesh, s, "full", cache=FwCache(tmp_path / "c3"), zb=lambda f: zb(f, p),
                         time_limit_s=limit)
     assert not e3.fits and e3.capped and e3.seconds == pytest.approx(e.seconds)
-    share = limit / e3.runs
+    share = limit / e3.runs - runner.tail_s()
     steps_cap = (share - runner.SETUPS_PER_RUN * runner.SETUP_S_PER_CELL * mesh.cells) * MCPS * 1e6 / mesh.cells
     assert e3.f_lo == pytest.approx(f_lo_rule(steps_cap * 1e-13, "time_cap", s.f_lo), rel=1e-6)
     # quick: one run; no prediction: the bound
-    e4 = estimate_check(exe, 1, m, mesh, s, "quick", load=0, cache=FwCache(tmp_path / "c4"), ringdown_s=None)
+    e4 = estimate_check(exe, 1, m, mesh, s, "quick", load=0, cache=FwCache(tmp_path / "c4"))
     assert e4.runs == 1 and e4.steps == steps_for(s.f_lo, 1e-13) and e4.ringdown_s is None
+
+
+def test_estimate_predicts_with_the_full_wave_ports_strap_loop(fake, tmp_path, monkeypatch):
+    """The full-wave's stacked-strap ports have a residual loop of their own (FwModel.strap_l), which compare adds to
+    the 2D ports; the ring-down is predicted with it too: zb + j w strap_l on each such port. On the demo board the
+    2D model without it predicted the ring-down 12 % early (20.7 ns against 23.5 ns measured on Fast); with it
+    24.0 ns (Task 20a fix 1). A longer loop through R_t rings longer (alpha = R_t / 2L)."""
+    exe, _log = fake
+    monkeypatch.setenv("FAKE_OEMS_DT", "1e-13")
+    monkeypatch.setattr(runner, "calibrate", lambda *a, **k: MCPS)
+    m, _ = _model(_board())
+    mesh = build_mesh(m, F_TOP)
+    p = len(m.ports)
+    names = [n for n, _, _ in m.ports]
+    m.strap_l = {names[0]: 2e-9}
+    zb = _rlc(2e-9, 2e-9)
+    s = _settings()
+    e = estimate_check(exe, 1, m, mesh, s, "quick", load=0, zb=lambda f: zb(f, p), cache=FwCache(tmp_path / "c"))
+
+    def with_loop(f):
+        z = zb(f, p)
+        z[:, 0, 0] += 2j * np.pi * np.asarray(f) * 2e-9
+        return z
+
+    assert e.ringdown_s == pytest.approx(predict_ringdown(with_loop, 0, s.r_t, s.f_top))
+    assert e.ringdown_s > 1.5 * predict_ringdown(lambda f: zb(f, p), 0, s.r_t, s.f_top)
+
+
+def test_fits_keeps_a_margin(fake, tmp_path, monkeypatch, clock):
+    """fits (and so default_preset) keeps runner.FIT_MARGIN over the estimate (the calibration scatters +-15 %
+    between sessions, the predicted ring-down a few %; Task 20a's review, Important 3: an over-optimistic "fits"
+    ends in a time-capped run whose f_lo is 5x higher): each run, FIT_MARGIN x its estimate, within its share of the
+    limit less its tail (runner.tail_s()). A run that would fit only without the margin keeps its f_lo (it is
+    expected to finish); one that would not is capped, its f_lo the time-capped rule on the steps its share holds,
+    counting the time already spent since `started` (the 2D run, the models, the estimate itself)."""
+    exe, _log = fake
+    monkeypatch.setenv("FAKE_OEMS_DT", "1e-13")
+    monkeypatch.setattr(runner, "calibrate", lambda *a, **k: MCPS)
+    m, _ = _model(_board())
+    mesh = build_mesh(m, F_TOP)
+    s = _settings()
+
+    def est(limit, **kw):
+        return estimate_check(exe, 1, m, mesh, s, "quick", load=0, time_limit_s=limit, **kw)
+
+    base = est(None)
+    assert base.fits and runner.FIT_MARGIN >= 1.2
+    tight = est(base.seconds * 1.1 + runner.tail_s())  # it would fit without the margin
+    assert not tight.fits and tight.capped and tight.f_lo == base.f_lo
+    assert est(base.seconds * runner.FIT_MARGIN + runner.tail_s() + 1.0).fits
+    setup = runner.SETUPS_PER_RUN * runner.SETUP_S_PER_CELL * mesh.cells
+
+    def capped_f_lo(left):
+        return f_lo_rule((left - runner.tail_s() - setup) * MCPS * 1e6 / mesh.cells * 1e-13, "time_cap", s.f_lo)
+
+    short = base.seconds / 2 + runner.tail_s()
+    e = est(short)
+    assert not e.fits and e.f_lo == pytest.approx(capped_f_lo(short), rel=1e-9) and e.f_lo > 1.5 * base.f_lo
+    # 100 s already spent (and the one reading of the clock the estimate takes): less left, a higher f_lo
+    spent = est(short, started=clock.now() - 100.0)
+    assert spent.f_lo == pytest.approx(capped_f_lo(short - 100.0 - clock.step), rel=1e-9) and spent.f_lo > e.f_lo
+
+
+def test_one_estimate_api():
+    """One estimate API, the one the RPC's pdn.fullwave.estimate uses (task-20-brief.md): estimate_check, per preset.
+    The Task 18 estimate() and estimate_for() are gone (Task 20a's review, Important 4: estimate_check repeated their
+    set-up and seconds formula, and estimate_for had no caller)."""
+    assert not hasattr(runner, "estimate_for") and not hasattr(runner, "estimate") and not hasattr(runner, "Estimate")
+    # the RPC's {cells, steps, runs, seconds, f_lo_hz, cached_runs} and the preset choice's fits
+    fields = set(CheckEstimate.__dataclass_fields__)
+    assert {"cells", "steps", "runs", "seconds", "f_lo", "cached_runs", "fits", "preset"} <= fields
 
 
 def _est(preset, seconds, limit=TIME_LIMIT_S):

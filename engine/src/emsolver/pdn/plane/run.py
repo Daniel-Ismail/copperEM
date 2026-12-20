@@ -990,9 +990,9 @@ def _fullwave(board: Board, spec: RailSpec, curve: _Curve, f: np.ndarray, zc: np
                               if any("time limit" in n for n in fw.notes) else
                               f"full-wave: a run was stopped by the time limit: trusted above f_lo "
                               f"{fw.f_lo / 1e6:.0f} MHz only (spec §6.7)", CAUTION))
-    if not fw.rung_down and not fw.capped:
-        out.notes.append(Note("full-wave: " + "; ".join(n for n in fw.notes if "rung down" in n) + " (spec §6.5)"
-                              if any("rung down" in n for n in fw.notes) else
+    late = [n for n in fw.notes if "rung down" in n]  # runs at their max_steps (compare: not the time-capped ones)
+    if not fw.rung_down and (late or not fw.capped):  # a capped check keeps them (Task 20a's review, minor 5)
+        out.notes.append(Note("full-wave: " + "; ".join(late) + " (spec §6.5)" if late else
                               "full-wave: a run ended without ringing down (not rung down): stopped by its max_steps; "
                               "trusted above f_lo", CAUTION))
     names2 = [p.name for p in curve.ports]

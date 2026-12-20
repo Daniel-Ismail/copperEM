@@ -685,6 +685,24 @@ def test_fullwave_validated_per_preset_at_run_level(strip2d, monkeypatch):
     assert capped and r.fullwave["capped"] is True
 
 
+def test_not_rung_down_caution_kept_when_another_run_was_capped(strip2d, monkeypatch):
+    """A full check where one run was stopped by the time limit and another ran to its max_steps without ringing down:
+    both CAUTION notes (Task 20a's review, Minor 5: the capped run's note hid the other run's "not rung down")."""
+    from dataclasses import replace
+
+    from emsolver.notes import CAUTION, severity_of
+
+    board, _base, curve = strip2d
+    monkeypatch.setattr(pr, "fullwave_validated", lambda preset="fine": (True, "ok"))
+    fw = replace(_scaled_full(curve, lambda f: np.full(f.shape, 1.1)), capped=True, rung_down=False,
+                 notes=("U1: stopped by the time limit at 3 ns",
+                        ("C1: its record ends 6.0 dB below its peak (not rung down: stopped by its max_steps); "
+                         "trusted above f_lo")))
+    warns = [w for w in _rerun(board, fw).warnings if severity_of(w) == CAUTION]
+    assert [w for w in warns if "time limit" in w and "U1" in w]
+    assert [w for w in warns if "not rung down" in w and "C1" in w]
+
+
 # ---- PDN-FULLWAVE's headline: the actual disagreement ------------------------------------------------------------
 
 # The 7_lshape record (validation case 7) as committed at f98c019: its |Z| off the peaks passes (1.40 dB at 530 MHz,

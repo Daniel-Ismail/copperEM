@@ -569,8 +569,9 @@ def plane_model_validated() -> tuple[bool, str]:
 # ---- fullwave_validated(): validation cases 6 and 7 as the openems job records them ---------------------------------
 
 FW_CASES_FILE = "fw_cases.json"  # in emsolver.pdn.fullwave: validation/test_fullwave_rect.py (6), _vs_2d.py (7)
-FW_REQUIRED = ("6",)  # spec §8: full-wave results are "validated" only while case 6 passes
-FW_REQUIRED_PRESET = ("6", "7_lshape", "7_slot")  # spec §6.7: a coarser mesh preset, on cases 6 and 7 each
+# spec §8 and §6.7: full-wave results are "validated" only while case 6 and both case 7 boards pass, on every mesh
+# preset (Fine too: Task 20a's review, minor 3; before presets case 6 alone)
+FW_REQUIRED = ("6", "7_lshape", "7_slot")
 
 
 def fw_cases_path():
@@ -582,9 +583,9 @@ def fullwave_validated(preset: str = "fine") -> tuple[bool, str]:
     """(True, summary) while the full-wave validation record (fw_cases_path: validation case 6, the openEMS full check
     of a 20 x 20 mm plane pair against the analytic cavity, and case 7, against the 2D model on an L-shape and a
     slotted plane, as the openems validation job last wrote it) holds, for the mesh preset `preset`, its required
-    cases and every case of it passed. Fine (the default) reads the record's "cases" and needs case 6 (FW_REQUIRED, as
-    before presets); Standard and Fast read their own entry, "presets": {name: {"cases": ...}}, and need cases 6,
-    7_lshape and 7_slot (FW_REQUIRED_PRESET, spec §6.7), their reasons prefixed "<preset> mesh preset: ". Fails
+    cases and every case of it passed. Fine (the default) reads the record's "cases", Standard and Fast their own entry,
+    "presets": {name: {"cases": ...}}, their reasons prefixed "<preset> mesh preset: "; each needs cases 6, 7_lshape
+    and 7_slot (FW_REQUIRED, spec §6.7 and §8). Fails
     closed: no record, an unreadable one, a preset not recorded, a required case not in it, any case whose "passed"
     is not true, or an unknown preset gives (False, reason). Not cached: the job may rewrite the record while the
     engine runs, and reading it is cheap."""
@@ -608,7 +609,7 @@ def fullwave_validated(preset: str = "fine") -> tuple[bool, str]:
             raise ValueError("'cases' is not an object of case records")
     except Exception as e:  # noqa: BLE001 - fail closed on anything
         return False, f"{pre}full-wave validation record unreadable: {type(e).__name__}: {e}"
-    for name in FW_REQUIRED if fine else FW_REQUIRED_PRESET:
+    for name in FW_REQUIRED:
         if name not in cases:
             return False, f"{pre}case {name}: not recorded in {FW_CASES_FILE}"
     for name in sorted(cases):
