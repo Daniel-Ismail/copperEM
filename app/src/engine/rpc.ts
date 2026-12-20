@@ -26,7 +26,7 @@ export function sceneParams(p: SceneRequest): Methods['view3d.scene']['params'] 
   }
 }
 
-/** The engine's notifications by method (docs/rpc.md; `pdn.fullwave.progress` is the planned full-wave check's). */
+/** The engine's notifications by method (docs/rpc.md). */
 export interface Notifications {
   'dc.progress': DcProgress
   'pdn.progress': PdnProgress

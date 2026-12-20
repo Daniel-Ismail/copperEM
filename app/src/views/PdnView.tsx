@@ -15,6 +15,7 @@ import { useApp, useAppStore } from '../store/context'
 import { withDecapOverride } from '../nets/decap'
 import type { PlaneMap } from '../store/store'
 import { DecapEffectiveness } from './pdn/DecapEffectiveness'
+import { FullwavePanel } from './pdn/FullwavePanel'
 import { RunQuality } from './pdn/RunQuality'
 
 const PLANE_H = 128
@@ -209,8 +210,8 @@ function DecapTable({ r }: { r: PdnResult }) {
 const Swatch = ({ c }: { c: string }) => <span style={{ display: 'inline-block', width: 3, height: 12, background: c, marginRight: 8, verticalAlign: -2 }} />
 
 function TableStrip({ r, tags }: { r: PdnResult; tags: string[] }) {
-  const [tab, setTab] = useState<'markers' | 'banks' | 'effectiveness'>('markers')
-  const tabs = [['markers', 'Markers'], ['banks', 'Decap banks'], ['effectiveness', 'Decap effectiveness']] as const
+  const [tab, setTab] = useState<'markers' | 'banks' | 'effectiveness' | 'fullwave'>('markers')
+  const tabs = [['markers', 'Markers'], ['banks', 'Decap banks'], ['effectiveness', 'Decap effectiveness'], ['fullwave', 'Full-wave check']] as const
   return (
     <div style={{ flex: '0 0 210px', height: 210, minHeight: 0, display: 'flex', flexDirection: 'column', borderTop: '1px solid var(--line)', background: 'var(--panel)' }}>
       <div role="tablist" style={{ display: 'flex', flex: '0 0 28px', borderBottom: '1px solid var(--line)' }}>
@@ -219,9 +220,10 @@ function TableStrip({ r, tags }: { r: PdnResult; tags: string[] }) {
             style={{ height: 28, ...(tab === id ? { background: '#16181C', color: 'var(--text)' } : {}) }}>{label}</button>
         ))}
       </div>
-      {/* the effectiveness tab keeps its caption fixed and scrolls its own table */}
-      <div style={{ flex: '1 1 auto', minHeight: 0, overflow: tab === 'effectiveness' ? 'hidden' : 'auto' }}>
-        {tab === 'markers' ? <MarkersTable r={r} tags={tags} /> : tab === 'banks' ? <DecapTable r={r} /> : <DecapEffectiveness r={r} />}
+      {/* the effectiveness tab keeps its caption fixed and scrolls its own table; the full-wave check scrolls each of its panes */}
+      <div style={{ flex: '1 1 auto', minHeight: 0, overflow: tab === 'effectiveness' || tab === 'fullwave' ? 'hidden' : 'auto' }}>
+        {tab === 'markers' ? <MarkersTable r={r} tags={tags} /> : tab === 'banks' ? <DecapTable r={r} />
+          : tab === 'effectiveness' ? <DecapEffectiveness r={r} /> : <FullwavePanel r={r} />}
       </div>
     </div>
   )

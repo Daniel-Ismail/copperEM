@@ -1,6 +1,8 @@
 import type { Transport } from './transport'
+import { isRefused } from './types'
 import type {
-  FullwaveEstimate, FullwaveLocate, FullwaveResultWire, PdnResult,
+  FullwaveComparison, FullwaveEstimate, FullwaveEstimateRow, FullwaveLocate, FullwaveMode, FullwavePreset, FullwavePresetRow,
+  FullwaveResultWire, PdnResult,
   DcResultWire, DcVia, Finding, GndCombinedWire, Methods, MountRecord, PointZ, Rail, ReturnBlockWire, SceneNetWire,
   SceneVia, SceneWire,
 } from './types'
@@ -20,7 +22,7 @@ export class FakeTransport implements Transport {
   jobRails: Record<string, string> = {}
   /** `pdn.start` / `pdn.result` / `pdn.effectiveness` / `pdn.touchstone` with `pdn.progress` notifications */
   readonly pdnJobs = new FakePdnJobs(n => this.notify(n.method, n.params))
-  /** the planned `pdn.fullwave.*` methods (Task 20), self-contained: delete with the full-wave slice */
+  /** `pdn.fullwave.*` (docs/rpc.md), self-contained: delete with the full-wave slice */
   readonly fullwave = new FakeFullwave(n => this.notify(n.method, n.params))
   private answers = new Map<string, Answer>([
     ...Object.entries(FAKE_ANSWERS),
@@ -315,48 +317,154 @@ export class FakePdnJobs {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Full-wave check (`pdn.fullwave.*`, the Task 20 interface: the engine does not serve it yet). Self-contained: the app's
-// full-wave slice (`store/fullwave.ts`) and this section go together if the check's scope changes.
+// Full-wave check (`pdn.fullwave.*`, docs/rpc.md "Full-wave check"). Self-contained: the app's full-wave slice
+// (`store/fullwave.ts`) and this section go together if the check's scope changes.
 
-export function fakeFullwaveResult(mode: 'quick' | 'full' = 'quick'): FullwaveResultWire {
-  const f = [1e6, 1e7, 1e8, 1e9]
+/** The demo rail's full-wave ports, the sign-off load first: a full check makes one run per port. */
+export const FAKE_FW_PORTS = ['U1', 'U3', 'C10', 'C20', 'C30', 'C31', 'C32', 'C33']
+
+/** Each preset of the fake on the demo rail: its mesh, a run's steps, a run's wall time and its ring-down f_lo. */
+export const FAKE_FW_PRESETS: Record<FullwavePreset, { cells: number; steps: number; runS: number; fLo: number; validated: [boolean, string] }> = {
+  fast: { cells: 1.24e6, steps: 41_000, runS: 540, fLo: 12.4e6, validated: [false, 'fast mesh preset: case 7_slot peak 3.34 % off (limit 3 %)'] },
+  standard: { cells: 2.61e6, steps: 52_000, runS: 1310, fLo: 11.8e6, validated: [true, 'standard mesh preset: cases 6, 7_lshape and 7_slot within tolerance'] },
+  fine: { cells: 8.9e6, steps: 88_000, runS: 4980, fLo: 11.2e6, validated: [true, 'cases 6, 7_lshape and 7_slot within tolerance'] },
+}
+const FW_PRESETS: FullwavePreset[] = ['fast', 'standard', 'fine']
+/** The engine's reserve for the comparison after the runs (docs/rpc.md: the runs get the limit less 30 s). */
+const FW_FINISH_S = 30
+
+/**
+ * `pdn.fullwave.estimate` as the engine answers it (docs/rpc.md): each preset's runs (`cached` of them free), whether
+ * every run, 1.25 x its time, fits its share of the limit, and the f_lo reached within it; the default the finest
+ * validated preset that fits, else `null` with why. `refused` presets are refused with that reason.
+ */
+export function fakeFullwaveEstimate(mode: FullwaveMode = 'quick', time_limit_s = 2700, o: { job_id?: string; cached?: number; refused?: Partial<Record<FullwavePreset, string>> } = {}): FullwaveEstimate {
+  const runs = mode === 'quick' ? 1 : FAKE_FW_PORTS.length
+  const cached = Math.min(o.cached ?? 0, runs)
+  const rows: FullwavePresetRow[] = FW_PRESETS.map((preset) => {
+    const refused = o.refused?.[preset]
+    if (refused) return { preset, refused }
+    const p = FAKE_FW_PRESETS[preset]
+    const share = (time_limit_s - FW_FINISH_S) / Math.max(1, runs - cached)
+    const fits = runs === cached || 1.25 * p.runS <= share
+    // a capped run reaches the f_lo of the simulated time its share allows; under a minute, none
+    const f_lo_hz = fits ? p.fLo : share < 60 ? null : Number((p.fLo * (1.25 * p.runS) / share).toPrecision(3))
+    return {
+      preset, validated: p.validated, cells: p.cells, steps: p.steps, runs, cached_runs: cached, seconds: (runs - cached) * p.runS,
+      fits, capped: !fits, f_lo_hz, note: null,
+    }
+  })
+  const ok = rows.filter((r): r is FullwaveEstimateRow => !isRefused(r) && r.validated[0])
+  const pick = [...ok].reverse().find((r) => r.fits)
+  const notOk = rows.filter((r) => isRefused(r) || !r.validated[0]).map((r) => (isRefused(r) ? `${r.preset}: ${r.refused}` : r.validated[1]))
+  const why = pick ? `${pick.preset}: the finest validated preset that fits the time limit`
+    : ok.length ? `no validated preset fits the time limit (with its margin), so none is preselected: ${ok.map((r) => `${r.preset} ${(r.seconds / 60).toFixed(1)} min`).join(', ')} estimated${notOk.map((w) => `; ${w}`).join('')}`
+      : `no preset can run: ${notOk.join('; ')}`
+  const top = pick ?? null
   return {
-    mode, f, f_lo_hz: 1e6, z_fw: [0.004, 0.013, 0.031, 0.21],
-    comparison: { peaks: [], max_db: 0.5, at_hz: 1e8, passed: true, causes: [] },
-    signoff: { f, z: [0.004, 0.013, 0.031, 0.21], z_lo: [0.004, 0.012, 0.028, 0.18], z_hi: [0.004, 0.014, 0.035, 0.25], source: ['2d', 'fullwave', 'fullwave', 'fullwave'] },
-    validated: [true, 'ok'],
+    job_id: o.job_id ?? 'p1', mode, time_limit_s, default: top ? top.preset : null, why, presets: rows,
+    cells: top?.cells ?? null, steps: top?.steps ?? null, runs: top?.runs ?? null, seconds: top?.seconds ?? null,
+    f_lo_hz: top?.f_lo_hz ?? null, cached_runs: top?.cached_runs ?? null,
   }
 }
 
+/** A §6.6 comparison that passes: both resonances within 3 %, |Z| within 2 dB. */
+export const FAKE_FW_PASS: FullwaveComparison = {
+  peaks: [[3.12e7, 3.18e7, 0.0192], [2.41e8, 2.47e8, 0.0249]], max_db: 1.12, at_hz: 1.62e8, passed: true, causes: [],
+  band: [1.18e7, 3e8], judged: [1.3e7, 2.8e8], worst: 'Z_in at U1', peak_tol: 0.03, db_tol: 2, compared: true, reason: '',
+}
+/** One that flags: a resonance 5.45 % off, one with no partner, |Z| 3.4 dB apart. */
+export const FAKE_FW_FLAG: FullwaveComparison = {
+  peaks: [[3.12e7, 3.29e7, 0.0545], [2.41e8, null, null]], max_db: 3.4, at_hz: 2.1e8, passed: false,
+  causes: [
+    'edge fringing on a small plane: the 2D model holds 60 % of it (the plane is 18 x 12 mm)',
+    'plate-edge coupling between the cavity plates and the layers next to them',
+  ],
+  band: [1.18e7, 3e8], judged: [1.3e7, 2.8e8], worst: 'Z_in at U1', peak_tol: 0.03, db_tol: 2, compared: true, reason: '',
+}
+
+/** `pdn.fullwave.result` of a check of the fake PDN job (`fakePdnResult`'s frequencies), PASS unless `over` says otherwise. */
+export function fakeFullwaveResult(mode: FullwaveMode = 'quick', over: Partial<FullwaveResultWire> = {}): FullwaveResultWire {
+  const pdn = fakePdnResult()
+  const f_lo_hz = over.f_lo_hz ?? FAKE_FW_PRESETS.standard.fLo
+  const f = [1.2e7, 2e7, 5e7, 1e8, 2e8, 5e8, 1e9].filter((x) => x >= f_lo_hz)
+  const z_fw = f.map((x) => Number((0.012 * Math.pow(x / 1.2e7, 0.6)).toPrecision(3)))
+  const comparison = over.comparison === undefined ? FAKE_FW_PASS : over.comparison
+  const used = mode === 'full' && !!comparison?.compared
+  return {
+    fw_job_id: 'fw1', job_id: 'p1', mode, preset: 'standard', time_limit_s: 2700, capped: false, rung_down: true, f_lo_hz,
+    f_top_hz: 1e9, ports: mode === 'quick' ? FAKE_FW_PORTS : FAKE_FW_PORTS, runs: mode === 'quick' ? 1 : FAKE_FW_PORTS.length,
+    cells: FAKE_FW_PRESETS.standard.cells, r_t: 0.25, f, z_fw, comparison,
+    signoff: { f: pdn.f, z: pdn.z, z_lo: pdn.z_lo, z_hi: pdn.z_hi, source: pdn.f.map((x) => (used && x >= f_lo_hz ? 'fullwave' : '2d')) },
+    validated: FAKE_FW_PRESETS[over.preset ?? 'standard'].validated, used, notes: [], seconds: 1318,
+    ...over,
+  }
+}
+
+/**
+ * The `pdn.fullwave.*` methods as the engine serves them (docs/rpc.md), on the fake demo rail: one check at a time; a run
+ * notifies its progress at once (the estimate, then each run's set-up and half its steps) and its result is ready on the
+ * next `pdn.fullwave.result`; a cancelled check's result is 1008 `cancelled`. `result` overrides the result's fields.
+ */
 export class FakeFullwave {
   private n = 0
   private active: string | null = null
   private cancelled = new Set<string>()
-  openems: FullwaveLocate = { found: true, path: '/opt/openems/bin/openEMS', version: '0.0.36' }
-  estimate: FullwaveEstimate = { cells: 400000, steps: 12000, runs: 3, seconds: 90, f_lo_hz: 1e6, cached_runs: 0 }
+  private checks = new Map<string, { job_id: string; mode: FullwaveMode; preset: FullwavePreset; time_limit_s: number }>()
+  private defaults = new Map<string, FullwavePreset | null>()
+  openems: FullwaveLocate = { found: true, path: '/opt/openems/bin/openEMS', version: 'v0.37.0' }
+  /** runs already in the engine's run cache, as each estimate counts them */
+  cached = 0
+  refused: Partial<Record<FullwavePreset, string>> = {}
+  result: Partial<FullwaveResultWire> = {}
+  /** a check that fails: its result is this error */
+  fail: { code: number; message: string } | null = null
   constructor(private notify: Notify) {}
   answers(): Record<string, Answer> {
     return {
       'pdn.fullwave.locate': (p: Methods['pdn.fullwave.locate']['params']) =>
         p.path !== undefined && p.path !== this.openems.path ? { found: false, path: null, version: null } : this.openems,
-      'pdn.fullwave.estimate': () => this.estimate,
-      'pdn.fullwave.run': () => {
-        if (this.active) throw { code: -32602, message: 'a full-wave check is already running' }
+      'pdn.fullwave.estimate': (p: Methods['pdn.fullwave.estimate']['params']) => {
+        if (!this.openems.found) throw { code: 1007, message: 'openEMS not found: give its path with pdn.fullwave.locate (or set EMSOLVER_OPENEMS)' }
+        if (this.active) throw { code: -32602, message: `a full-wave check is already running (${this.active}): estimate when it has ended, or cancel it (pdn.fullwave.cancel)` }
+        const e = fakeFullwaveEstimate(p.mode, p.time_limit_s ?? 2700, { job_id: p.job_id, cached: this.cached, refused: this.refused })
+        this.defaults.set(`${p.job_id}/${p.mode}/${e.time_limit_s}`, e.default)
+        return e
+      },
+      'pdn.fullwave.run': (p: Methods['pdn.fullwave.run']['params']) => {
+        if (!this.openems.found) throw { code: 1007, message: 'openEMS not found: give its path with pdn.fullwave.locate (or set EMSOLVER_OPENEMS)' }
+        const time_limit_s = p.time_limit_s ?? 2700
+        const preset = p.preset ?? this.defaults.get(`${p.job_id}/${p.mode}/${time_limit_s}`)
+        if (!preset) throw { code: -32602, message: 'pass \'preset\' (fast, standard or fine), or call pdn.fullwave.estimate with the same job_id, mode, region_mm and time_limit_s first: its default is then run' }
+        if (!FW_PRESETS.includes(preset)) throw { code: -32602, message: 'parameter \'preset\' must be one of fast, standard, fine' }
+        if (this.active) throw { code: -32602, message: `a full-wave check is already running (${this.active}): cancel it (pdn.fullwave.cancel) or wait for its result` }
         const id = this.active = `fw${++this.n}`
-        for (let run = 1; run <= this.estimate.runs; run++) {
-          this.notify({ method: 'pdn.fullwave.progress', params: { fw_job_id: id, run, runs: this.estimate.runs, step: 100 * run, steps: 300, eta_s: 90 - 30 * run } })
+        this.checks.set(id, { job_id: p.job_id, mode: p.mode, preset, time_limit_s })
+        const e = fakeFullwaveEstimate(p.mode, time_limit_s, { cached: this.cached }).presets.find((r) => r.preset === preset) as FullwaveEstimateRow
+        const runs = e.runs, at = { fw_job_id: id, preset, excite: null, step: null, steps: null, cached: false }
+        this.notify({ method: 'pdn.fullwave.progress', params: { ...at, phase: 'estimate', run: null, runs: null, eta_s: null } })
+        this.notify({ method: 'pdn.fullwave.progress', params: { ...at, phase: 'estimate', run: 0, runs, steps: e.steps, eta_s: e.seconds } })
+        const per = e.seconds / Math.max(1, runs)
+        for (let run = 1; run <= runs; run++) {
+          const left = per * (runs - run + 1), excite = FAKE_FW_PORTS[p.mode === 'quick' ? 0 : run - 1]
+          this.notify({ method: 'pdn.fullwave.progress', params: { ...at, phase: 'setup', run, runs, excite, eta_s: left } })
+          this.notify({ method: 'pdn.fullwave.progress', params: { ...at, phase: 'run', run, runs, excite, step: e.steps / 2, steps: 2 * e.steps, eta_s: left - per / 2 } })
         }
         return { fw_job_id: id }
       },
       'pdn.fullwave.cancel': (p: Methods['pdn.fullwave.cancel']['params']) => {
+        if (!this.checks.has(p.fw_job_id)) throw { code: -32602, message: `unknown fw_job_id '${p.fw_job_id}'` }
         if (this.active !== p.fw_job_id) return { cancelled: false }
         this.cancelled.add(p.fw_job_id); this.active = null
         return { cancelled: true }
       },
       'pdn.fullwave.result': (p: Methods['pdn.fullwave.result']['params']) => {
-        if (this.cancelled.has(p.fw_job_id)) throw { code: -32000, message: 'the full-wave check was cancelled' }
+        const c = this.checks.get(p.fw_job_id)
+        if (!c) throw { code: -32602, message: `unknown fw_job_id '${p.fw_job_id}'` }
+        if (this.cancelled.has(p.fw_job_id)) throw { code: 1008, message: 'cancelled' }
         if (this.active === p.fw_job_id) this.active = null
-        return fakeFullwaveResult()
+        if (this.fail) throw this.fail
+        return fakeFullwaveResult(c.mode, { fw_job_id: p.fw_job_id, job_id: c.job_id, preset: c.preset, time_limit_s: c.time_limit_s, validated: FAKE_FW_PRESETS[c.preset].validated, cells: FAKE_FW_PRESETS[c.preset].cells, ...this.result })
       },
     }
   }

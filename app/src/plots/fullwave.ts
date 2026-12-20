@@ -60,17 +60,20 @@ export function fullwaveLegend(c: FullwaveCurve): { key: 'fullwave'; label: stri
 
 /**
  * What Run quality says of the full-wave check, of this PDN job only (an estimate or result of another job shows nothing):
- * the mesh's cells (estimate) and f_lo (result, else estimate), and whether the result is stale. Quick and full checks both.
+ * the mesh's cells and f_lo (the result's, else the estimate's default preset's), and whether the result is stale. Quick and
+ * full checks both.
  */
 export interface FullwaveQuality { cells?: string; fLo?: string; stale: boolean }
 export function useFullwaveQuality(): FullwaveQuality | null {
   return useApp(useShallow((s) => {
-    const { estimate, result, forPdnJob, stale } = s.fullwave
+    const { result, forPdnJob, stale } = s.fullwave
     if (!s.pdn.jobId || (result && forPdnJob !== s.pdn.jobId)) return null
-    const fLo = result ? result.f_lo_hz : estimate?.f_lo_hz
-    if (estimate?.cells === undefined && fLo === undefined) return null
+    const estimate = s.fullwave.estimate?.job_id === s.pdn.jobId ? s.fullwave.estimate : undefined
+    const cells = result ? result.cells : estimate?.cells ?? undefined
+    const fLo = result ? result.f_lo_hz : estimate?.f_lo_hz ?? undefined
+    if (cells === undefined && fLo === undefined) return null
     return {
-      ...(estimate?.cells !== undefined ? { cells: `${eng(estimate.cells, '')} cells` } : {}),
+      ...(cells !== undefined ? { cells: `${eng(cells, '')} cells` } : {}),
       ...(fLo !== undefined ? { fLo: `f_lo ${eng(fLo, 'Hz')}` } : {}),
       stale: stale && !!result,
     }

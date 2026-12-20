@@ -8,6 +8,7 @@ import type { DecapGroup, Finding, FullwaveResultWire, MountRecord, PdnPort, Rai
 import { MARGIN, logScale } from '../plots/axes'
 import { LEGACY } from '../plots/curves'
 import { FULLWAVE } from '../plots/fullwave'
+import { fakeFullwaveEstimate, fakeFullwaveResult } from '../engine/fakeTransport'
 import { PdnView } from './PdnView'
 
 // ---- stubs: 800 x 400 plot area, a recording 2D context (jsdom has no canvas backend) -------------------------------
@@ -490,12 +491,12 @@ const plane = (over: Record<string, unknown> = {}) => ({
   model: '2d', ports: PORTS, effectiveness: [], quality: QUALITY, legacy_z: [0.03, 0.005, 0.008, 0.02, 0.9],
   other_loads: { U5: [0.01, 0.007, 0.006, 0.02, 0.3] }, plane_validated: [true, 'cases within tolerance'], fullwave: null, ...over,
 })
-const FW: FullwaveResultWire = {
-  mode: 'quick', f: [1e6, 1e7, 1e8, 1e9], f_lo_hz: 2e6, z_fw: [0.0045, 0.0065, 0.01, 0.6],
-  comparison: { peaks: [], max_db: 0.4, at_hz: 1e8, passed: true, causes: [] },
+const FW: FullwaveResultWire = fakeFullwaveResult('quick', {
+  f: [1e6, 1e7, 1e8, 1e9], f_lo_hz: 2e6, z_fw: [0.0045, 0.0065, 0.01, 0.6], cells: 4.1e6,
   signoff: { f: [1e6, 1e7, 1e8, 1e9], z: [0.0045, 0.0065, 0.01, 0.6], z_lo: [0.004, 0.006, 0.009, 0.5], z_hi: [0.005, 0.007, 0.011, 0.7], source: ['2d', 'fullwave', 'fullwave', 'fullwave'] },
-  validated: [true, 'ok'],
-}
+})
+/** An estimate of the PDN job on screen (`p1`) whose default preset has 4.1 M cells and reaches 30 MHz. */
+const ESTIMATE = { ...fakeFullwaveEstimate('quick'), cells: 4.1e6, f_lo_hz: 3e7 }
 const sameDash = (a: unknown, b: readonly number[]) => JSON.stringify(a) === JSON.stringify(b)
 const legend = () => document.querySelector('[data-legend]') as HTMLElement
 const legendEntry = (label: string) => within(legend()).getByText(label).closest('[data-entry]') as HTMLElement
@@ -503,7 +504,7 @@ const legendEntry = (label: string) => within(legend()).getByText(label).closest
 const bandFills = (f0: number, f1: number) => calls.filter((c) => c.name === 'fillRect'
   && Math.abs((c.args[0] as number) - xOfF(f0)) < 0.5 && Math.abs((c.args[0] as number) + (c.args[2] as number) - xOfF(f1)) < 0.5)
 
-const FWFULL: FullwaveResultWire = { ...FW, mode: 'full' }
+const FWFULL: FullwaveResultWire = { ...FW, mode: 'full', used: true }
 
 test('a quick check draws no full-wave curve or legend entry, a full one does', async () => {
   await setup(plane()); mount()
@@ -520,7 +521,7 @@ test('a quick check draws no full-wave curve or legend entry, a full one does', 
 test('run quality shows no full-wave row for a result of another job; stale says STALE', async () => {
   await setup(plane()); mount()
   const q = region('Run quality')
-  act(() => { store.setState((s) => ({ fullwave: { ...s.fullwave, estimate: { cells: 4.1e6, steps: 1, runs: 1, seconds: 1, f_lo_hz: 3e7, cached_runs: 0, mode: 'quick' }, result: FW, forPdnJob: 'p-other' } })) })
+  act(() => { store.setState((s) => ({ fullwave: { ...s.fullwave, estimate: ESTIMATE, result: FW, forPdnJob: 'p-other' } })) })
   expect(within(q).queryByText('Full-wave', { exact: true })).toBeNull()
   act(() => { store.setState((s) => ({ fullwave: { ...s.fullwave, forPdnJob: s.pdn.jobId, stale: true } })) })
   expect(within(q).getByText('Full-wave', { exact: true }).parentElement!.textContent).toContain('STALE')
@@ -606,7 +607,7 @@ test('run quality shows h and converged', async () => {
   expect(within(q).queryByText('Full-wave', { exact: true })).toBeNull()
   // the full-wave mesh (the estimate's cells) and f_lo (the result's) once there are any
   act(() => {
-    store.setState((s) => ({ fullwave: { ...s.fullwave, estimate: { cells: 4.1e6, steps: 1, runs: 1, seconds: 1, f_lo_hz: 3e7, cached_runs: 0, mode: 'quick' }, result: FW, forPdnJob: s.pdn.jobId } }))
+    store.setState((s) => ({ fullwave: { ...s.fullwave, estimate: ESTIMATE, result: FW, forPdnJob: s.pdn.jobId } }))
   })
   expect(row('Full-wave')).toContain('4.10 M cells')
   expect(row('Full-wave')).toContain('f_lo 2.00 MHz')
@@ -733,4 +734,16 @@ test('the plane-model note shows until dismissed, and Dismiss records it with th
   expect(store.getState().planeModelDefaulted).toEqual([])
   expect(store.getState().view3d.extra.plane_note_shown).toBe(true)
   expect(store.getState().project!.dirty).toBe(true)
+})
+
+test('the dock has a fourth tab, Full-wave check, with the check in it', async () => {
+  await setup(plane())
+  client.on('pdn.fullwave.locate', { found: true, path: '/opt/openems/bin/openEMS', version: 'v0.37.0' })
+  mount()
+  const tabs = screen.getAllByRole('tab').map((t) => t.textContent)
+  expect(tabs.slice(-4)).toEqual(['Markers', 'Decap banks', 'Decap effectiveness', 'Full-wave check'])
+  await act(async () => { fireEvent.click(screen.getByRole('tab', { name: 'Full-wave check' })) })
+  expect(screen.getByRole('region', { name: 'Full-wave setup' })).toBeTruthy()
+  expect(screen.getByRole('region', { name: 'Full-wave result' })).toBeTruthy()
+  expect(screen.getByLabelText('openEMS status').textContent).toContain('v0.37.0')
 })

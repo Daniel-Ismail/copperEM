@@ -273,7 +273,7 @@ export interface PdnResult {
   other_loads?: Record<string, number[]>
   /** `[ok, reason]` from the plane model's validation cases */
   plane_validated?: [boolean, string] | null
-  /** the engine's full-wave field of the result: `null` (the check is a separate job, `pdn.fullwave.*`) */
+  /** `null` unless `pdn.result` is given a `fw_job_id`; the app reads the check from `pdn.fullwave.result` (store/fullwave.ts) */
   fullwave?: unknown
 }
 
@@ -376,21 +376,116 @@ export interface SceneWire {
   bytes: number
 }
 
-// ---- full-wave check (Task 20 interfaces: pdn.fullwave.*; the engine does not serve them yet) -------------------------
+// ---- full-wave check (`pdn.fullwave.*`, docs/rpc.md "Full-wave check") -----------------------------------------------
 export type FullwaveMode = 'quick' | 'full'
+/** The mesh presets, coarse to fine (spec §6.7). */
+export type FullwavePreset = 'fast' | 'standard' | 'fine'
 export interface FullwaveLocate { found: boolean; path: string | null; version: string | null }
-export interface FullwaveEstimate { cells: number; steps: number; runs: number; seconds: number; f_lo_hz: number; cached_runs: number }
-/** `pdn.fullwave.progress` notification */
-export interface FullwaveProgress { fw_job_id: string; run: number; runs: number; step: number; steps: number; eta_s: number }
-export interface FullwaveComparison { peaks: unknown[]; max_db: number; at_hz: number | null; passed: boolean; causes: string[] }
-export interface FullwaveResultWire {
+/** One preset's row of `pdn.fullwave.estimate`. */
+export interface FullwaveEstimateRow {
+  preset: FullwavePreset
+  /** `fullwave_validated(preset)`: a preset not validated is labelled UNVALIDATED wherever it is used */
+  validated: [boolean, string]
+  cells: number
+  /** per run (the longest) */
+  steps: number
+  runs: number
+  cached_runs: number
+  /** wall time of the runs not cached (s; their openEMS set-ups included, no margin) */
+  seconds: number
+  /** every run, 1.25 x its estimate, fits its share of the time limit */
+  fits: boolean
+  capped: boolean
+  /** the lowest frequency the check is trusted at within the limit; `null` when none is reachable */
+  f_lo_hz: number | null
+  /** why the row stands on each run's bound instead of a predicted ring-down; `null` otherwise */
+  note: string | null
+}
+/** A preset whose model or mesh the engine refused (e.g. a short its coarser mesh would make). */
+export interface FullwaveRefusedRow { preset: FullwavePreset; refused: string }
+export type FullwavePresetRow = FullwaveEstimateRow | FullwaveRefusedRow
+export const isRefused = (r: FullwavePresetRow): r is FullwaveRefusedRow => 'refused' in r
+/** `pdn.fullwave.estimate`: a row per preset; the top-level numbers are the default's row's, `null` when `default` is. */
+export interface FullwaveEstimate {
+  job_id: string
   mode: FullwaveMode
-  f: number[]
+  time_limit_s: number
+  /** the preset preselected: the finest validated one that fits; `null` when none fits (nothing preselected) */
+  default: FullwavePreset | null
+  /** names the default, or says why there is none */
+  why: string
+  presets: FullwavePresetRow[]
+  cells: number | null
+  steps: number | null
+  runs: number | null
+  seconds: number | null
+  f_lo_hz: number | null
+  cached_runs: number | null
+}
+export type FullwavePhase = 'estimate' | 'setup' | 'run' | 'compare'
+/** `pdn.fullwave.progress` notification: every key present, `null` where it does not apply. */
+export interface FullwaveProgress {
+  fw_job_id: string
+  preset: FullwavePreset
+  phase: FullwavePhase
+  run: number | null
+  runs: number | null
+  /** the port excited (by name) */
+  excite: string | null
+  step: number | null
+  steps: number | null
+  /** s to the end of the runs; `null` while a run is past the estimate's steps (and where it does not apply) */
+  eta_s: number | null
+  /** a run the cache served */
+  cached: boolean
+}
+/** §6.6 comparison: `peaks` are `[f_2d, f_fw, rel]`, `null` where a peak has no partner. */
+export interface FullwaveComparison {
+  peaks: [number | null, number | null, number | null][]
+  max_db: number
+  at_hz: number
+  passed: boolean
+  /** likely causes, most likely first, when it failed */
+  causes: string[]
+  band: [number, number]
+  judged: [number, number]
+  /** which response the worst |Z| difference is in (`Z_in at U1`) */
+  worst: string
+  peak_tol: number
+  db_tol: number
+  compared: boolean
+  reason: string
+}
+/** `pdn.fullwave.result`. */
+export interface FullwaveResultWire {
+  fw_job_id: string
+  job_id: string
+  mode: FullwaveMode
+  preset: FullwavePreset
+  time_limit_s: number
+  /** a run was stopped by the time limit: trusted only above `f_lo_hz` */
+  capped: boolean
+  /** every run's record ends 10 dB or more below its peak */
+  rung_down: boolean
+  /** reached: the full-wave is trusted from there up (§6.5) */
   f_lo_hz: number
+  f_top_hz: number
+  ports: string[]
+  runs: number
+  cells: number
+  r_t: number
+  /** the full-wave curve from `f_lo_hz` up (`[]` when not compared, or a full check not used) */
+  f: number[]
   z_fw: number[]
-  comparison: FullwaveComparison
+  /** `null` when it could not be compared (the notes say why) */
+  comparison: FullwaveComparison | null
   signoff: { f: number[]; z: number[]; z_lo: number[]; z_hi: number[]; source: ('2d' | 'fullwave')[] }
   validated: [boolean, string]
+  /** the full-wave signs off (a current, compared full check) */
+  used: boolean
+  notes: string[]
+  /** the check's wall time from the run call (s) */
+  seconds: number
 }
 
 export interface ProjectInfo {
@@ -442,10 +537,11 @@ export interface Methods {
   'pdn.touchstone': { params: { job_id: string; path: string }; result: { path: string; ports: PdnPort[] } }
   'pdn.fullwave.locate': { params: { path?: string; remember?: boolean }; result: FullwaveLocate }
   'pdn.fullwave.estimate': {
-    params: { job_id: string; mode: FullwaveMode; region_mm?: [number, number, number, number] }; result: FullwaveEstimate
+    params: { job_id: string; mode: FullwaveMode; time_limit_s?: number; region_mm?: [number, number, number, number] }; result: FullwaveEstimate
   }
   'pdn.fullwave.run': {
-    params: { job_id: string; mode: FullwaveMode; region_mm?: [number, number, number, number] }; result: { fw_job_id: string }
+    params: { job_id: string; mode: FullwaveMode; preset?: FullwavePreset; time_limit_s?: number; region_mm?: [number, number, number, number] }
+    result: { fw_job_id: string }
   }
   'pdn.fullwave.cancel': { params: { fw_job_id: string }; result: { cancelled: boolean } }
   'pdn.fullwave.result': { params: { fw_job_id: string }; result: FullwaveResultWire }

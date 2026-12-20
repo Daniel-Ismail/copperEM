@@ -623,7 +623,9 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
     const liveAllStale = (s: AppState, a: ReturnType<typeof allStale>) => ({
       ...a, dc: liveStale(a.dc), pdn: liveStale(a.pdn), railResults: a.railResults.map(e => e && { dc: liveStale(e.dc), pdn: liveStale(e.pdn) }),
     })
-    const fw = createFullwaveActions({ get, set: f => set(f), client: () => client, epoch: () => epoch, call, log, retired: c => retired.has(c) })
+    const fw = createFullwaveActions({
+      get, set: f => set(f), client: () => client, epoch: () => epoch, call, log, retired: c => retired.has(c), askOpenEms: () => platform.openFileDialog('openems'),
+    })
     /** Shows rail `i` with `results` as its own; the plane map and cursor frequency belonged to the rail shown before. */
     const show = (i: number, results: RailResults, stash: (RailResults | undefined)[]) => {
       clearTimeout(planeTimer)

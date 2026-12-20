@@ -1,6 +1,6 @@
 import { FakeTransport } from './fakeTransport'
 import { EngineClient } from './rpc'
-import type { LogLine, Rail } from './types'
+import type { FullwaveProgress, LogLine, Rail } from './types'
 
 const rail: Rail = { net: 'X', voltage: 1, source: { ref: 'U3' }, sinks: [{ ref: 'U1', current_a: 1 }] }
 
@@ -164,20 +164,29 @@ test('the fake pdn.* answers follow docs/rpc.md: eviction is 1004, Touchstone ge
   await expect(c.call('pdn.effectiveness', { job_id: 'p1', f_hz: 1e6 })).rejects.toMatchObject({ code: 1004 })
 })
 
-test('the fake pdn.fullwave.* follow the Task 20 interface: one run at a time, progress, result, cancel', async () => {
+test('the fake pdn.fullwave.* follow docs/rpc.md: estimate per preset, one run at a time, progress, result, cancel (1008)', async () => {
   const t = new FakeTransport(); const c = new EngineClient(t)
-  const prog: { run: number }[] = []
+  const prog: FullwaveProgress[] = []
   c.onNotify('pdn.fullwave.progress', p => prog.push(p))
-  expect(await c.call('pdn.fullwave.locate', {})).toEqual({ found: true, path: '/opt/openems/bin/openEMS', version: '0.0.36' })
+  expect(await c.call('pdn.fullwave.locate', {})).toEqual({ found: true, path: '/opt/openems/bin/openEMS', version: 'v0.37.0' })
   expect(await c.call('pdn.fullwave.locate', { path: '/x', remember: true })).toEqual({ found: false, path: null, version: null })
-  expect(await c.call('pdn.fullwave.estimate', { job_id: 'p1', mode: 'quick' })).toMatchObject({ runs: 3, cached_runs: 0 })
-  expect(await c.call('pdn.fullwave.run', { job_id: 'p1', mode: 'quick' })).toEqual({ fw_job_id: 'fw1' })
-  await expect(c.call('pdn.fullwave.run', { job_id: 'p1', mode: 'quick' })).rejects.toMatchObject({ code: -32602, message: 'a full-wave check is already running' })
+  const e = await c.call('pdn.fullwave.estimate', { job_id: 'p1', mode: 'quick' })
+  expect(e).toMatchObject({ job_id: 'p1', mode: 'quick', time_limit_s: 2700, default: 'standard', runs: 1, cached_runs: 0 })
+  expect(e.presets.map(r => [r.preset, 'fits' in r && r.fits])).toEqual([['fast', true], ['standard', true], ['fine', false]])
+  // none validated fits: nothing preselected, and the run without a preset is refused with why
+  expect(await c.call('pdn.fullwave.estimate', { job_id: 'p1', mode: 'full' })).toMatchObject({ default: null, cells: null, runs: null })
+  await expect(c.call('pdn.fullwave.run', { job_id: 'p1', mode: 'full' })).rejects.toMatchObject({ code: -32602 })
+  expect(await c.call('pdn.fullwave.run', { job_id: 'p1', mode: 'quick' })).toEqual({ fw_job_id: 'fw1' }) // the estimate's default
+  await expect(c.call('pdn.fullwave.run', { job_id: 'p1', mode: 'quick', preset: 'fine' }))
+    .rejects.toMatchObject({ code: -32602, message: 'a full-wave check is already running (fw1): cancel it (pdn.fullwave.cancel) or wait for its result' })
   await Promise.resolve()
-  expect(prog.map(p => p.run)).toEqual([1, 2, 3])
+  expect(prog.map(p => [p.phase, p.run, p.preset])).toEqual([['estimate', null, 'standard'], ['estimate', 0, 'standard'], ['setup', 1, 'standard'], ['run', 1, 'standard']])
+  expect(Object.keys(prog[0]).sort()).toEqual(['cached', 'eta_s', 'excite', 'fw_job_id', 'phase', 'preset', 'run', 'runs', 'step', 'steps'])
   expect(await c.call('pdn.fullwave.cancel', { fw_job_id: 'fw1' })).toEqual({ cancelled: true })
-  await expect(c.call('pdn.fullwave.result', { fw_job_id: 'fw1' })).rejects.toThrow('cancelled')
-  await c.call('pdn.fullwave.run', { job_id: 'p1', mode: 'full' }) // free again
+  await expect(c.call('pdn.fullwave.result', { fw_job_id: 'fw1' })).rejects.toMatchObject({ code: 1008, message: 'cancelled' })
+  await c.call('pdn.fullwave.run', { job_id: 'p1', mode: 'full', preset: 'fast', time_limit_s: 600 }) // free again
   const r = await c.call('pdn.fullwave.result', { fw_job_id: 'fw2' })
-  expect(r.comparison.passed).toBe(true); expect(r.signoff.source[0]).toBe('2d')
+  expect(r).toMatchObject({ mode: 'full', preset: 'fast', time_limit_s: 600, validated: [false, expect.stringMatching(/^fast mesh preset/)], used: true })
+  expect(r.comparison!.passed).toBe(true); expect(r.signoff.source[0]).toBe('2d')
+  expect(await c.call('pdn.fullwave.cancel', { fw_job_id: 'fw2' })).toEqual({ cancelled: false })
 })

@@ -5,6 +5,12 @@ import type { DcProgress } from '../engine/types'
 
 type NotifyCb = (p: any) => void
 
+/** A fake's thrown `{code, message}` (as the FakeTransport fixtures throw) as the EngineError the real client rejects with. */
+const engineError = (e: unknown) => {
+  const x = e as { code?: unknown; message?: unknown } | null
+  return !(e instanceof Error) && typeof x?.code === 'number' ? new EngineError(x.code, String(x.message)) : e
+}
+
 type Handler = (params: any, n: number) => unknown
 
 /** Scripted EngineClient stand-in for store tests. The 3D-view calls answer from the fake transport's fixtures until scripted. */
@@ -58,12 +64,13 @@ export class FakeClient {
     this.counts.set(method, n)
     const h = this.handlers.get(method)
     if (!h) throw new Error(`FakeClient: no script for ${method}`)
-    const r = h(params, n)
+    let r: unknown
+    try { r = h(params, n) } catch (e) { throw engineError(e) }
     if (method === 'dc.run' && !params.transient && typeof (r as any)?.job_id === 'string') this.jobRails[(r as any).job_id] = params.rail.net
     if (!(r instanceof Promise)) return r
     return new Promise((resolve, reject) => {
       this.pending.add(reject)
-      r.then(v => { this.pending.delete(reject); resolve(v) }, e => { this.pending.delete(reject); reject(e) })
+      r.then(v => { this.pending.delete(reject); resolve(v) }, e => { this.pending.delete(reject); reject(engineError(e)) })
     })
   }
   async view3dScene(p: SceneRequest) { return decodeScene(await this.call('view3d.scene', sceneParams(p)) as any) }
