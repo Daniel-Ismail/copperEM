@@ -773,6 +773,38 @@ def test_far_cap_finding_text(strip):
                 if x.rule == "DECAP-FAR"]
 
 
+def _loop_resonance(r, ref):
+    """(f, |Z| of the rail's sign-off curve near it) of decap `ref`: 1 / (2 pi sqrt((l_eff + body ESL) C derate)), the
+    worst |Z| within half an octave of it."""
+    e = next(x for x in r.effectiveness if x["ref"] == ref)
+    d = next(g for g in r.decaps if ref in g.refs)
+    f = 1 / (2 * math.pi * math.sqrt((e["l_eff_h"] + d.esl_body) * d.c * d.derate))
+    near = (r.f >= f / 2 ** 0.5) & (r.f <= f * 2 ** 0.5) & (r.f <= r.f_max)
+    return f, float(r.z[near].max())
+
+
+def test_far_cap_finding_only_where_its_place_matters(strip):
+    """Final review I3 (M14.2): a part far from the load is flagged only where its loop decides what it does, its
+    loop resonance (l_eff + body ESL with its C) within half an octave of where the rail's |Z| is over the target or
+    within 3 dB of it. With a 0.1 Ohm target the 10 uF C5 beside the VRM (its loop resonates near 0.7 MHz, where |Z| is
+    under half the target) is not flagged; the 100 nF C4 at the far end (near 7 MHz, where the rail is over the
+    target) is, and its why names that frequency."""
+    r = replace(strip, z_target=0.1)
+    f5, z5 = _loop_resonance(r, "C5")
+    f4, z4 = _loop_resonance(r, "C4")
+    assert 0.5e6 < f5 < 1e6 and z5 < 0.5 * r.z_target  # the bulk part: the rail is well under the target there
+    assert 5e6 < f4 < 10e6 and z4 > r.z_target  # the far 100 nF part: over it
+    far = [x for x in pdn_findings(STRIP_SPEC, r) if x.rule == "DECAP-FAR"]
+    assert [x.parts for x in far] == [("C4",)]
+    assert f"its loop resonates with its 100 nF at {eng(f4, 'Hz')}, where |Z| reaches {eng(z4, 'Ω')}" in far[0].why
+    # its loop is as high against the nearest caps either way: only where it resonates differs
+    rows = {e["ref"]: e for e in strip.effectiveness}
+    near = sorted((e for e in strip.effectiveness if e["ref"] != "C5"), key=lambda e: e["dist_mm"])[:3]
+    assert rows["C5"]["l_eff_h"] >= 3 * float(np.median([e["l_eff_h"] for e in near]))
+    # the rail comfortably under its target everywhere: nothing is flagged
+    assert not [x for x in pdn_findings(STRIP_SPEC, replace(strip, z_target=10.0)) if x.rule == "DECAP-FAR"]
+
+
 def _z_at_port(curve, r, f, port, k):
     """|Z_in| at the load on f with k more parts of the group at port index `port` (independently of findings.py)."""
     from emsolver.pdn.plane.network import z_elements, z_in

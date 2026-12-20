@@ -18,7 +18,8 @@ model's lumped node and rectangular cavity (no z_cavity, _z_total or plane_capac
   says so. On a run swept with direct solves (curve_for's grid_only curve) the count is checked at the frequencies the
   run evaluated only, not refined between them, and the fix says so.
 - DECAP-FAR: a decap part whose loop to the load (l_eff_h) is FAR_RATIO x or more the median of the FAR_NEAREST other
-  parts nearest the load.
+  parts nearest the load, where its place matters: its loop resonance lies where the rail is over or near its target
+  (_far_findings).
 - PDN-CAVITY: M3 is the plane model's first resonance at the load; the plane's size is its largest cavity's bounding
   box.
 - PLANE-NOT-ADJACENT is given whatever the switch computed_mount_l (the switch is the legacy model's); DECAP-LOOP-HIGH
@@ -57,6 +58,8 @@ F_MID_MAX = 50e6  # above: mounting inductance and plane spreading set |Z|
 SPREADING_SHARE = 0.5  # |Z_cavity| at the failing frequency from this share of Z_target on: name spreading as a lever
 FAR_RATIO = 3.0  # DECAP-FAR: a part's loop to the load from this many times the median of the nearest parts' on
 FAR_NEAREST = 3  # ... of this many other parts nearest the load
+FAR_NEAR = 10 ** (-3 / 20)  # ... where the rail's |Z| is over this share of the target (3 dB under it) ...
+FAR_WINDOW = 2 ** 0.5  # ... within this factor in f (half an octave) of the part's loop resonance
 _SEV = ["fail", "warn", "info"]
 _PREFIX = {"DC-DROP": "IR", "DC-BAND": "IR", "GND-RISE": "IR", "VIA-CURRENT": "VIA", "PDN-TARGET": "PDN", "PDN-FMAX": "PDN",
            "PDN-CAVITY": "PDN", "MODEL-UNCONFIRMED": "MODEL", "GND-RISE-COMBINED": "GND", "DECAP-LOOP-HIGH": "PDN",
@@ -1064,9 +1067,19 @@ def _named_refs(fix: str, decaps: list[Decap]) -> tuple[str, ...]:
 
 def _far_findings(spec: RailSpec, r: PdnResult) -> list[tuple[str, Finding]]:
     """DECAP-FAR (plane model): a decap part whose loop to the load (effectiveness' l_eff_h) is FAR_RATIO x or more
-    the median of the FAR_NEAREST other parts nearest the load (by distance); none with no other part."""
+    the median of the FAR_NEAREST other parts nearest the load (by distance; none with no other part), and only where
+    its place matters (final review I3, M14.2): its loop resonance as the load sees it, 1 / (2 pi sqrt((l_eff + its
+    body ESL) C derate)), at most f_max and within FAR_WINDOW of where the rail's |Z| (the sign-off curve) is over
+    FAR_NEAR x the target. The loop decides what a part does around and above that resonance; far from where the rail
+    is near its target, moving the part changes nothing that matters. So a bulk part beside the VRM, whose loop
+    resonates below a few MHz where the VRM and the bulk keep |Z| low, is not told to move next to the load, while a
+    100 nF part far from the load is, where the rail is over its target near its resonance. Chosen over comparing
+    only within a value group, which would still flag the farther of two bulk parts wherever the rail stands and
+    never a lone far part among others of other values."""
     port = _port(spec)
     at = {p["ref"]: p["xy_mm"] for p in r.ports}
+    group = {ref: d for d in r.decaps for ref in d.refs}
+    band = r.f <= r.f_max * (1 + 1e-12)
     items = []
     for e in r.effectiveness:
         near = sorted((x for x in r.effectiveness if x is not e), key=lambda x: x["dist_mm"])[:FAR_NEAREST]
@@ -1076,10 +1089,21 @@ def _far_findings(spec: RailSpec, r: PdnResult) -> list[tuple[str, Finding]]:
         if not (median > 0 and l >= FAR_RATIO * median):
             continue
         ref = e["ref"]
+        d = group.get(ref)
+        ceff = 0.0 if d is None else d.c * d.derate
+        if not (ceff > 0 and l > 0):
+            continue
+        f_e = 1 / (2 * math.pi * math.sqrt((l + (d.esl_body if d.esl_body is not None else d.esl)) * ceff))
+        window = band & (r.f >= f_e / FAR_WINDOW) & (r.f <= f_e * FAR_WINDOW)
+        z_e = float(r.z[window].max()) if f_e <= r.f_max and window.any() else 0.0
+        if z_e < FAR_NEAR * r.z_target:
+            continue
         why = (f"{ref} is {e['dist_mm']:.0f} mm from {port}: its loop to {port} is {eng(l, 'H')}, {l / median:.0f}× "
                f"the nearest caps. The loop runs from {port}'s pads through its vias, the planes and {ref}'s vias to "
                f"{ref}'s pads (L_eff of the plane model's port matrix at 1 MHz); above its series resonance a "
-               f"capacitor decouples {port} only through it, so {ref} does little there.")
+               f"capacitor decouples {port} only through it, so {ref} does little there. Its place matters here: its "
+               f"loop resonates with its {eng(d.c, 'F')} at {eng(f_e, 'Hz')}, where |Z| reaches {eng(z_e, 'Ω')} "
+               f"against the {eng(r.z_target, 'Ω')} target.")
         xy = at.get(ref)
         items.append(_make("DECAP-FAR", "warn", f"{ref}'s loop to {port} is high", why,
                            f"Move it closer or add vias at {port}.", eng(l, "H"),
