@@ -311,7 +311,8 @@ cores.
 
 - **Mesh presets: Fast, Standard, Fine.** Fine is the §6.3 rule as built (≥ 3 cells across each cavity dielectric,
   λ/20, corner and narrow-feature refinement). Standard and Fast are coarser (fewer cells across the dielectrics,
-  which also lengthens the time step; coarser in xy; refinement only near ports on Fast). Target: a quick check of the
+  which also lengthens the time step; coarser in xy). Corner refinement stays on every preset: limiting it to ports
+  on Fast failed case 7 (+3.34 %) for a 1 % saving. Target: a quick check of the
   demo board on Fast fits 45 min on 4 cores, set-up included.
 - **Each preset is validated** on cases 6 and 7 with the same §6.6 thresholds; results per preset are recorded.
   A preset that fails is labelled UNVALIDATED everywhere it is used; it never counts as validated.
