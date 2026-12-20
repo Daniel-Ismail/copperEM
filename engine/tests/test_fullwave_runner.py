@@ -79,6 +79,8 @@ if mode == "nodt":
     for k in range(1, 4):
         print(f"setup error {{k}}", file=sys.stderr)
     sys.exit(1)
+if setup and mode.startswith("setuphang"):  # a set-up that takes 30 s before it prints its time step
+    time.sleep(30)
 print(f"FDTD timestep is: {{dt!r}} s; Nyquist rate: 11104 timesteps @1.00005e+09 Hz")
 print(f"Max. number of timesteps: {{steps}} ( --> 3.2 * Excitation signal length)", flush=True)
 if setup:

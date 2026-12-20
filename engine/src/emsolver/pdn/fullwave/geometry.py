@@ -26,10 +26,15 @@ PEC strap, its reference pads by another, and the lumped port is the box between
   sheets; ties to the one nearest the rail pads' centroid, then the lowest x, y). Each sheet must stay one piece that
   holds all its posts at the mesh's resolution (eroded by min_space, the mesh's line merge distance, as merging can
   move each edge of a neck in by up to half of it), else FullwaveError naming the part; FwModel.min_space records it
-  (build_mesh meshes at it). The sheets add a residual loop of their own, about mu0 STRAP_GAP_M per square between
-  the port and the nearest reference post: FwModel.strap_l[port] = mu0 STRAP_GAP_M d / w (d that distance, w the
-  footprint's narrower side), noted per part with the sheets' plate capacitance (FwModel.notes); the comparison with
-  the 2D model adds it to the 2D port (it is the full-wave port's, not the board's).
+  (build_mesh meshes at it). The straps add a residual loop of their own: the port spans the rail post under it, so
+  its current runs down that post, and the reference current up the nearest reference post to the reference sheet
+  2 STRAP_GAP_M over the pads and across to the port: FwModel.strap_l[port] = mu0 2 STRAP_GAP_M e / w (e the gap
+  between the port's post and the nearest reference post, edge to edge; w the footprint's narrower side). On the
+  demo's U3 (2.4 mm posts 3.2 mm apart) that is 41.9 pH, and the full-wave's straps add 41.9 pH (Fine; 54 pH on
+  Fast) over FastHenry's loop of the same footprint between ideal pad ties (Task 20a's FastHenry arbitration); the
+  rule before (mu0 STRAP_GAP_M per square over the centre distance, 83.8 pH) doubled it. Noted per part with the
+  sheets' plate capacitance (FwModel.notes); the comparison with the 2D model adds it to the 2D port (it is the
+  full-wave port's, not the board's).
 A port whose rail pads, or whose reference pads, reach no plate of their net (no via from them to a cavity plate
 layer within 10 mm and no fill under them there: the mounting search of the 2D ports; the demo's U5, whose GND pad
 reaches nothing) would be an open port, a singular column of V I^-1: it is left out of the full-wave ports, noted, and
@@ -97,6 +102,9 @@ class FwModel:
     cavities: list[tuple[float, float]] = field(default_factory=list)  # z spans of the rail/reference cavities, m
     preset: str = DEFAULT_PRESET  # the mesh preset it is built for (presets.py; build_mesh meshes it by that preset)
     nets: FwNets | None = None  # each conductor's net (build_fw_model; None for a model built by hand: not checked)
+    # the straight escape tracks of the ports' pads (layer, x0, y0, x1, y1, width), in their copper already: mesh.py
+    # keeps the long edges of the axis-parallel ones as lines; not in the run cache's key (the mesh's lines are)
+    escapes: list[tuple[str, float, float, float, float, float]] = field(default_factory=list)
 
 
 def via_side(r: float) -> float:
@@ -140,9 +148,10 @@ def _square(x: float, y: float, half: float) -> Polygon:
 
 
 def _escapes(board: Board, pads: list[Pad], pad: Pad, layer: str, planes: list[str], net: str, ref_net: str
-             ) -> list:
-    """The tracks and arcs of the pad's net on `layer` along the escape paths the mounting search finds from the pad
-    to each plane layer of its net (each search cached on the board and shared with the plane model's ports)."""
+             ) -> tuple[list, list[tuple[float, float, float, float, float]]]:
+    """(their copper, the tracks among them as (x0, y0, x1, y1, width)): the tracks and arcs of the pad's net on
+    `layer` along the escape paths the mounting search finds from the pad to each plane layer of its net (each
+    search cached on the board and shared with the plane model's ports)."""
     paths = []
     for plane in planes:
         found, _ = _pad_mount(board, pad, _axis_pad(pads, pad, net, ref_net), layer, plane, group_max=None)
@@ -152,10 +161,10 @@ def _escapes(board: Board, pads: list[Pad], pad: Pad, layer: str, planes: list[s
         if len(xy) >= 2 and LineString(xy).length > SNAP_M:
             paths.append(LineString(xy))
     if not paths:
-        return []
+        return [], []
     route = unary_union(paths)
     idx = _shapes(board)
-    out = []
+    out, segs = [], []
 
     def on_route(pts, width) -> bool:
         tol = max(2 * SNAP_M, 0.1 * width)
@@ -165,10 +174,11 @@ def _escapes(board: Board, pads: list[Pad], pad: Pad, layer: str, planes: list[s
         mid = ((t.start[0] + t.end[0]) / 2, (t.start[1] + t.end[1]) / 2)
         if t.start != t.end and on_route((t.start, mid, t.end), t.width):
             out.append(LineString([t.start, t.end]).buffer(t.width / 2, quad_segs=QUAD_SEGS))
+            segs.append((*t.start, *t.end, t.width))
     for a in idx.arcs.get((layer, pad.net), ()):
         if on_route((a.start, a.mid, a.end), a.width):
             out.append(LineString(arc_points(a.start, a.mid, a.end)).buffer(a.width / 2, quad_segs=QUAD_SEGS))
-    return out
+    return out, segs
 
 
 def _post_side(pad: Pad) -> float:
@@ -264,6 +274,7 @@ def build_fw_model(board: Board, spec: RailSpec, ports: list[Port], region=None,
               ref_net: sorted({c.ref_layer for c in cavities}) or sorted(fills[ref_net])}
     port_pads: dict[str, tuple[list[Pad], list[Pad], bool]] = {}
     floating: set[str] = set()
+    escapes: dict[tuple[str, float, float, float, float, float], None] = {}  # in the order found, once each
     for p in ports:
         pads = [q for q in board.pads if q.ref == p.ref]
         mine = [q for q in pads if p.layer in q.layers and q.net in (net, ref_net)]
@@ -282,8 +293,10 @@ def build_fw_model(board: Board, spec: RailSpec, ports: list[Port], region=None,
                          "keeps it, with its flat mounting L)")
         for q in mine:
             planes = [layer for layer in fills[q.net] if layer != p.layer]
-            cu.setdefault((p.layer, q.net), []).extend([pad_polygon(q), *_escapes(board, pads, q, p.layer, planes,
-                                                                                    net, ref_net)])
+            polys, segs = _escapes(board, pads, q, p.layer, planes, net, ref_net)
+            cu.setdefault((p.layer, q.net), []).extend([pad_polygon(q), *polys])
+            escapes.update({(p.layer, *seg): None for seg in segs
+                            if clip is None or clip.intersects(LineString([seg[:2], seg[2:4]]))})
 
     layer_cu: dict[tuple[str, str], MultiPolygon] = {}
     metals = []
@@ -367,17 +380,18 @@ def build_fw_model(board: Board, spec: RailSpec, ports: list[Port], region=None,
                                         qs[0].center[0], qs[0].center[1]))
         cx, cy = q0.center
         fw_ports.append((p.name, (cx - s0 / 2, cy - s0 / 2, z_g, cx + s0 / 2, cy + s0 / 2, z_r), 2))
-        d = to_ref(q0)
+        e = min(_square(cx, cy, s0 / 2).distance(sq) for q, _, sq in posts if q.net == ref_net)
         x0, y0, x1, y1 = foot.bounds
         w = min(x1 - x0, y1 - y0)
-        strap_l[p.name] = MU0 * g * d / w
+        strap_l[p.name] = MU0 * 2 * g * e / w
         why = ("a multi-pin part" if not two_pad else "a two-pad part whose pad-plane straps would touch other copper")
         notes.append(f"{p.name}: {why} ({len(rail)} {net}, {len(ref)} {ref_net} pads), tied by stacked straps on "
                      f"posts on its pads (its escapes kept), the {net} sheet {g * 1e6:.0f} um and the {ref_net} sheet "
                      f"{2 * g * 1e6:.0f} um off them, with the port between the sheets above pad {q0.number}; the "
-                     f"sheets add a residual loop the 2D model has not (mu0 x {g * 1e6:.0f} um = "
-                     f"{MU0 * g * 1e12:.0f} pH per square, {d * 1e3:.2f} mm to the nearest {ref_net} post across "
-                     f"{w * 1e3:.2f} mm: roughly {strap_l[p.name] * 1e12:.0f} pH) and some plate capacitance")
+                     f"straps add a residual loop the 2D model has not (from the pads up to the {ref_net} sheet, "
+                     f"mu0 x {2 * g * 1e6:.0f} um = {MU0 * 2 * g * 1e12:.0f} pH per square, "
+                     f"{e * 1e3:.2f} mm from its post to the nearest {ref_net} post across {w * 1e3:.2f} mm: roughly "
+                     f"{strap_l[p.name] * 1e12:.0f} pH) and some plate capacitance")
 
     dielectrics = [(faces[st.copper[k + 1].name][1], faces[st.copper[k].name][0], d.eps_r, d.loss_tangent)
                    for k, d in enumerate(st.dielectrics)]
@@ -392,7 +406,7 @@ def build_fw_model(board: Board, spec: RailSpec, ports: list[Port], region=None,
     nets = FwNets((net, ref_net), {layer: (layer_cu[(layer, net)], layer_cu[(layer, ref_net)])
                                    for layer, _, _, _ in metals}, tuple(via_nets))
     m = FwModel(metals, vias, dielectrics, fw_ports, straps, tuple(region) if region is not None else None, notes,
-                outline, strap_l, min_space, spans, pre.name, nets)
+                outline, strap_l, min_space, spans, pre.name, nets, list(escapes))
     return _sheets(m) if pre.sheets else m
 
 
@@ -465,8 +479,13 @@ def _sheets(m: FwModel) -> FwModel:
     thickness, and an outer layer's that bounds a cavity, is taken out of the stack (z' = z less that copper below z):
     the layer becomes a sheet at its bottom face's new z, the dielectrics abut and each keeps its own thickness. A
     copper layer inside a plane pair is no gap to take out: _fill_pairs (build_fw_model, apply_preset) has filled its
-    thickness with the pair's dielectric, so it stays, and every cavity keeps the 2D model's d exactly (taking it
-    out thinned a 235 um pair to 200 um, C +17.5 %, Task 20a's review). An outer layer that bounds no cavity (the
+    thickness with the pair's dielectric, so it stays (taking it out thinned a 235 um pair to 200 um, C +17.5 %, Task
+    20a's review), and its metal goes on the face that bounds a cavity: its top face when a cavity's span starts
+    there (it is that cavity's lower plate), else its bottom face; when both faces bound one (the inner layer of a
+    doubled plane: the plate of the adjacent cavity above and of the spanning one below) it stays solid, its
+    thickness being in the stack anyway (the filler's faces are mesh lines already). So every cavity keeps the 2D
+    model's d exactly, metal to metal (at its bottom face, a doubled plane's In1/In2 cavity grew from 100 to 135 um,
+    C -26 %, Task 20a re-review 1). An outer layer that bounds no cavity (the
     pads over the outer dielectric) keeps its height: its sheet sits at its outer face and its thickness is added to
     the dielectric next to it, so a pad's loop to the nearest plane keeps its height (taking it out shortened that
     loop by 26 % on case 7's L and read the first peak 5.6 % high, Task 20a). The vias run sheet to sheet, and what
@@ -489,9 +508,15 @@ def _sheets(m: FwModel) -> FwModel:
     def z_(z: float) -> float:
         return z - sum(max(0.0, min(z, b) - a) for a, b in removed)
 
-    def sheet(z0: float, z1: float) -> float:
+    def sheet(z0: float, z1: float) -> tuple[float, float]:
         on_top = top is not None and z0 >= top[0] - _SHORT_M and z1 <= top[1] + _SHORT_M
-        return z_(z1 if on_top else z0)
+        if on_top or any(a - _SHORT_M <= z0 and z1 <= b + _SHORT_M for a, b in (*removed, *filter(None, [bot]))):
+            return (z_(z1),) * 2 if on_top else (z_(z0),) * 2
+        up = any(abs(c0 - z1) <= _SHORT_M for c0, _ in m.cavities)  # filled (_fill_pairs): a plate of the cavity above
+        down = any(abs(c1 - z0) <= _SHORT_M for _, c1 in m.cavities)  # ... of the cavity below
+        if up and down:
+            return z_(z0), z_(z1)
+        return (z_(z1),) * 2 if up else (z_(z0),) * 2
 
     def dielectric(z0: float, z1: float, e: float, t: float) -> tuple[float, float, float, float]:
         if bot is not None and abs(z0 - bot[1]) <= _SHORT_M:
@@ -508,7 +533,7 @@ def _sheets(m: FwModel) -> FwModel:
                         + (f"; the outer layer(s) bounding no cavity ({', '.join(kept)}) keep their height, their "
                            "sheet at the outer face and their thickness added to the dielectric next to it"
                            if kept else "") + " (spec §6.7)")]
-    return replace(m, metals=[(layer, g, sheet(z0, z1), sheet(z0, z1)) for layer, g, z0, z1 in m.metals],
+    return replace(m, metals=[(layer, g, *sheet(z0, z1)) for layer, g, z0, z1 in m.metals],
                    vias=[(x, y, s, z_(z0), z_(z1)) for x, y, s, z0, z1 in m.vias],
                    dielectrics=[dielectric(*d) for d in m.dielectrics],
                    ports=[(n, (b[0], b[1], z_(b[2]), b[3], b[4], z_(b[5])), ax) for n, b, ax in m.ports],

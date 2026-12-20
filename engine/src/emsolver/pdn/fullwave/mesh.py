@@ -94,6 +94,7 @@ CORNER_TURN_DEG = 30.0  # a concave corner: the plate's outline turns inwards by
 CELLS_ACROSS = 3  # narrow plate features (facing plate edges closer than CELLS_ACROSS h): at least this many cells
 BUDGET = 0.5  # the refinement may add this share of the plain mesh's cells; past it only the corners near a port ...
 PORT_NEAR_M = 5e-3  # ... those within this of a port's box (in x, y)
+ESCAPE_INSET_M = 1e-6  # the lines of an escape's long edges lie this far inside them (_escape_edges)
 NOTE = "mesh refinement"  # FwModel.notes: build_mesh's note on the refinement starts with this
 _ROUND = 12  # corners closer than 1e-12 m are one corner
 
@@ -140,10 +141,10 @@ def _fixed_lines(m: FwModel) -> tuple[list[float], list[float], list[float]]:
         zs += [z0, z1]
     for z0, z1, _, _ in m.dielectrics:
         zs += [z0, z1]
-    stack = (min(zs), max(zs)) if zs else (0.0, 0.0)
-    for x, y, s, z0, z1 in m.vias:
+    through = _through(m)
+    for (x, y, s, z0, z1), barrel in zip(m.vias, through, strict=True):
         halves = [s / 2]
-        if min(z1, stack[1]) - max(z0, stack[0]) > _AXIS_TOL:  # a barrel through the stack, not a strap post
+        if barrel:  # a barrel through the stack, not a strap post
             halves.append(antipad_half(s))
         for h in halves:
             xs += [x - h, x + h]
@@ -152,11 +153,45 @@ def _fixed_lines(m: FwModel) -> tuple[list[float], list[float], list[float]]:
     for _, g, z in m.straps:
         _polygon_lines(g, 0.0, xs, ys, all_edges=True)
         zs.append(z)
+    ex, ey = _escape_edges(m)
+    xs += [v for e in ex for v in e]
+    ys += [v for e in ey for v in e]
     for _, (x0, y0, z0, x1, y1, z1), _ in m.ports:
         xs += [x0, x1]
         ys += [y0, y1]
         zs += [z0, z1]
     return xs, ys, zs
+
+
+def _escape_edges(m: FwModel) -> tuple[list[tuple[float, float]], list[tuple[float, float]]]:
+    """(lo, hi) in x and in y of the lines at the two long edges of every axis-parallel escape track
+    (FwModel.escapes), ESCAPE_INSET_M inside each edge: an escape's edges are under MIN_EDGE_M long and set no line of
+    their own (_polygon_lines), so an escape narrower than the via prism at its end had one line across it, between
+    the prism's faces outside it, and openEMS drew it as a thin wire (the demo's 0201 C30 read its mounting loop
+    +14..+20 % against FastHenry; +6 / +1 % with lines 1 um inside the escape's edges, Task 20a's FastHenry
+    arbitration). Inside, no line lies on the strip's boundary, and an escape 2 min_space wide is one cell under
+    2 min_space across, which _graded leaves whole: on its edges, C30's 0.2 mm cell on Fast was split into two
+    100 um cells and the cells graded back from them cost the demo's Fast mesh 8 % (771,552 against 712,896 cells).
+    Diagonal tracks and arcs have none."""
+    xs: list[tuple[float, float]] = []
+    ys: list[tuple[float, float]] = []
+    d = ESCAPE_INSET_M
+    for _, x0, y0, x1, y1, w in m.escapes:
+        if w <= 2 * d:
+            continue
+        if abs(x1 - x0) <= _AXIS_TOL < abs(y1 - y0):
+            xs.append((x0 - w / 2 + d, x0 + w / 2 - d))
+        elif abs(y1 - y0) <= _AXIS_TOL < abs(x1 - x0):
+            ys.append((y0 - w / 2 + d, y0 + w / 2 - d))
+    return sorted(set(xs)), sorted(set(ys))
+
+
+def _through(m: FwModel) -> list[bool]:
+    """Per FwModel.vias entry, in its order: whether it is a barrel through the stack (its copper and dielectrics),
+    not a strap post above it (geometry.py)."""
+    zs = [z for _, _, z0, z1 in m.metals for z in (z0, z1)] + [z for d in m.dielectrics for z in d[:2]]
+    lo, hi = (min(zs), max(zs)) if zs else (0.0, 0.0)
+    return [min(z1, hi) - max(z0, lo) > _AXIS_TOL for _, _, _, z0, z1 in m.vias]
 
 
 def _plates(m: FwModel) -> list:
@@ -249,21 +284,91 @@ def _near_port(m: FwModel, x: float, y: float) -> bool:
 
 
 def _pinned(m: FwModel) -> tuple[list[float], list[float]]:
-    """The x and the y lines the Standard and Fast presets keep exactly (never merged away): every port box's faces
-    (a 0.18 mm pad gap merged at their min_space moves its port), and wherever a post passes through a rail strap
-    (geometry.py: a reference post through its hole, STRAP_HOLE_M clear) the strap's edges and the post's: merged into
-    one line, the strap touched the post and shorted the port (the demo's U1 on Fast, Task 20a)."""
-    xs = [v for _, b, _ in m.ports for v in (b[0], b[3])]
-    ys = [v for _, b, _ in m.ports for v in (b[1], b[4])]
-    for name, g, z in m.straps:
-        through = [(x, y, s) for x, y, s, z0, z1 in m.vias if z0 < z < z1]
-        if not name.endswith(".rail") or not through:
-            continue
-        _polygon_lines(g, 0.0, xs, ys, all_edges=True)
-        for x, y, s in through:
-            xs += [x - s / 2, x + s / 2]
-            ys += [y - s / 2, y + s / 2]
+    """The x and the y lines the mesh keeps (never merged away: build_mesh, _merge's pins), by the model's preset.
+    On Standard and Fast (Preset.pin_ports), exactly: every port box's faces (a 0.18 mm pad gap merged at their
+    min_space moves its port), and wherever a post passes through a rail strap (geometry.py: a reference post through
+    its hole, STRAP_HOLE_M clear) the strap's edges and the post's: merged into one line, the strap touched the post
+    and shorted the port (the demo's U1 on Fast, Task 20a). Then, in this order of priority:
+    - on every preset, both long edges of every axis-parallel escape (_escape_edges), so that it keeps its width: each
+      edge (ESCAPE_INSET_M inside it), or where an exact line above is closer than min_space the nearest place inside
+      the escape that is not (_inside: the demo's U1 GND escape, 0.25 mm wide between its post's edges 52 um outside
+      it, keeps two lines 0.154 mm apart on Fast rather than one);
+    - on Standard and Fast, thinned (_thin), both faces of every barrel's prism and of its square antipad, in x and
+      in y: a chain of lines under min_space apart, merged into its mean, folded a via's face onto its antipad's
+      (they are r (1 - pi / 4) + ANTIPAD_FALLBACK_M, over 200 um, apart) and the via touched the other net's plane:
+      check_shorts refused 8 of 8 irregular two-net fields of 60 vias on Fast and Standard (Task 20a re-review 1).
+    No two of those lines are closer than min_space to each other or to the exact ones (the time step is not cut),
+    and every via face left out lies within min_space of a line kept: two faces more than 2 min_space apart (a via's
+    and its antipad's, on Fast's 100 um too) never snap to one line. Fine keeps only the escapes' lines (its meshes
+    are otherwise Task 19's)."""
+    xs: list[float] = []
+    ys: list[float] = []
+    coarse = get_preset(m.preset).pin_ports
+    if coarse:
+        xs += [v for _, b, _ in m.ports for v in (b[0], b[3])]
+        ys += [v for _, b, _ in m.ports for v in (b[1], b[4])]
+        for name, g, z in m.straps:
+            through = [(x, y, s) for x, y, s, z0, z1 in m.vias if z0 < z < z1]
+            if not name.endswith(".rail") or not through:
+                continue
+            _polygon_lines(g, 0.0, xs, ys, all_edges=True)
+            for x, y, s in through:
+                xs += [x - s / 2, x + s / 2]
+                ys += [y - s / 2, y + s / 2]
+    ex, ey = _escape_edges(m)
+    xs += _inside(ex, xs, m.min_space)
+    ys += _inside(ey, ys, m.min_space)
+    if coarse:
+        faces_x: list[float] = []
+        faces_y: list[float] = []
+        for (x, y, s, _, _), barrel in zip(m.vias, _through(m), strict=True):
+            if barrel:
+                for h in (s / 2, antipad_half(s)):
+                    faces_x += [x - h, x + h]
+                    faces_y += [y - h, y + h]
+        xs += _thin(faces_x, xs, m.min_space)
+        ys += _thin(faces_y, ys, m.min_space)
     return xs, ys
+
+
+def _inside(strips: list[tuple[float, float]], kept: list[float], space: float) -> list[float]:
+    """Two lines in each strip (lo, hi), at its edges or as near them inside it as they can be while at least `space`
+    from every line of `kept` and every line taken before: its lo edge moved up past any such line closer than
+    `space`, then its hi edge down, each taken if it is still in the strip (none taken for a strip that has no room)."""
+    out: list[float] = []
+
+    def clear(v: float, step: float) -> float:
+        taken = np.asarray([*kept, *out], dtype=float)
+        while taken.size:
+            close = taken[np.abs(taken - v) < space]
+            if not close.size:
+                break
+            v = float(close.max() + space) if step > 0 else float(close.min() - space)
+        return v
+
+    for lo, hi in strips:
+        a = clear(lo, 1.0)
+        if a <= hi + _AXIS_TOL:
+            out.append(a)
+        b = clear(hi, -1.0)
+        if b >= lo - _AXIS_TOL:
+            out.append(b)
+    return out
+
+
+def _thin(values: list[float], kept: list[float], space: float) -> list[float]:
+    """Of `values` (lines to keep, by priority: sorted, the lowest first), those at least `space` from every line of
+    `kept` and from every value taken before: no two lines taken closer than `space`, and every value left out
+    within `space` of a line taken or of `kept`."""
+    fixed = np.unique(np.asarray(kept, dtype=float))
+    out: list[float] = []
+    for v in np.unique(np.asarray(values, dtype=float)):
+        if out and v - out[-1] < space:
+            continue
+        if fixed.size and float(np.min(np.abs(fixed - v))) < space:
+            continue
+        out.append(float(v))
+    return out
 
 
 def _across(gap: float, min_space: float) -> int:
@@ -384,7 +489,8 @@ def build_mesh(m: FwModel, f_top: float, cell_cap: int = 20_000_000, min_space: 
     """The mesh of `m` for a run up to f_top (Hz) (module docstring: refined at concave plate corners and narrow plate
     features, refinement_zones), its lines merged at m.min_space (the resolution build_fw_model checked the stacked
     straps at; MIN_SPACE_M, 20 um, by default), by the model's mesh preset (m.preset, presets.py: its cells across
-    each dielectric, its port faces and strap clearances kept as lines (_pinned); every preset refines its corners
+    each dielectric, its port faces, strap clearances and via faces kept as lines, and on every preset the escapes'
+    edges (_pinned); every preset refines its corners
     within the budget). Raises FullwaveError when it has more than cell_cap cells (FwMesh.cells), when a min_space
     other than the model's is asked for (build the model at that min_space instead), for an unknown preset, or when
     the model snapped to its lines has a short the merge made (check_shorts: pick a finer preset)."""
@@ -406,8 +512,8 @@ def build_mesh(m: FwModel, f_top: float, cell_cap: int = 20_000_000, min_space: 
     def flat(lo, hi):
         return np.full(lo.shape, h)
 
-    px_, py_ = _pinned(m) if preset.pin_ports else ((), ())
-    mx, my = _merge(xs, min_space, px_), _merge(ys, min_space, py_)
+    px_, py_ = _pinned(m)
+    mx, my = _merge([*xs, *px_], min_space, px_), _merge([*ys, *py_], min_space, py_)  # every pin a line
 
     def xy(zones):
         zx, zy = zones
@@ -475,10 +581,8 @@ def _conductors(m: FwModel) -> list[tuple[int, object, float, float, str, str | 
         for n, g in enumerate(m.nets.metals.get(layer, ())):
             if not g.is_empty:
                 out.append((n, g, z0, z1, f"{names[n]} copper on {layer}", layer))
-    zs = [z for _, _, z0, z1 in m.metals for z in (z0, z1)] + [z for d in m.dielectrics for z in d[:2]]
-    lo, hi = (min(zs), max(zs)) if zs else (0.0, 0.0)
-    for (x, y, s, z0, z1), n in zip(m.vias, m.nets.vias, strict=True):
-        kind = "via" if min(z1, hi) - max(z0, lo) > _AXIS_TOL else "post"
+    for (x, y, s, z0, z1), n, barrel in zip(m.vias, m.nets.vias, _through(m), strict=True):
+        kind = "via" if barrel else "post"
         out.append((n, box(x - s / 2, y - s / 2, x + s / 2, y + s / 2), z0, z1,
                     f"a {names[n]} {kind} at ({x * 1e3:.3f}, {y * 1e3:.3f}) mm", None))
     for strap, g, z in m.straps:

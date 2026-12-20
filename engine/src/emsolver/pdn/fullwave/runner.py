@@ -53,12 +53,13 @@ still running ABORT_GRACE_S after its ABORT file is killed and the run fails.
 The estimate. estimate_check is the only one (the RPC's pdn.fullwave.estimate shows it before the person picks a
 preset): cells, openEMS's dt, the calibrated speed, each run's steps to its ring-down predicted from the 2D model
 (predict_ringdown of the 2D Z_board with the full-wave ports' strap loop added, FwModel.strap_l: without it the demo's
-ring-down was predicted 12 % short, with it 2 % long; measured, Task 20a fix round 1), runs, cached runs, wall time,
-whether it fits the limit and the f_lo reachable within it. It fits when every run, FIT_MARGIN (1.25) times its
-estimate, fits its share less its tail: the calibration scatters about +-15 % between sessions, and the predicted
-ring-down has been long so far (the full-wave rang down 2 % sooner than predicted on the demo, 30-34 % sooner on
-case 7), but a board may ring longer; a check that does not fit ends with a time-capped f_lo several times higher. default_preset picks the finest validated preset
-that fits.
+ring-down was predicted 12 % short, with it 2 % long; with Task 20a fix round 2's strap loop and mesh, 23.67 ns
+against the run's 23.99, 1.3 % short), runs, cached runs, wall time, whether it fits the limit and the f_lo
+reachable within it. It fits when every run, FIT_MARGIN (1.25) times its estimate, fits its share less its tail: the
+calibration scatters about +-15 % between sessions (the demo's Fast block: 59.7 to 68.6 MC/s, its run 80), and the
+predicted ring-down has been within a few % on the demo and long on case 7 (the full-wave rang down 30-34 % sooner),
+but a board may ring longer; a check that does not fit ends with a time-capped f_lo several times higher.
+default_preset picks the finest validated preset that fits, never one whose mesh was refused (mesh.check_shorts).
 
 Speed. openEMS's FDTD update runs on every thread, but its Debye update on one (Engine_Ext_DebyeMaterial has no
 threaded update): on the demo board, 4 threads, 31 MC/s with every dielectric Debye against 72 MC/s with only the
@@ -92,7 +93,7 @@ import tempfile
 import threading
 import time
 import xml.etree.ElementTree as ET
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -478,16 +479,19 @@ def estimate_check(exe: OpenEms, threads: int, m: FwModel, mesh: FwMesh, s: FwSe
     _with_straps; at most the run's bound steps_for(s.f_lo, dt); the bound without zb or without the stop), the runs
     and how many of them are in `cache`, the wall time of the others (_run_seconds), whether it fits and the f_lo
     reachable within the limit. Within time_limit_s (None: no limit), counted from `started` (a runner clock
-    reading: the check's start, so the 2D run, the models and this estimate count; None: now), the runs are taken
+    reading: the check's start, so the 2D run, the models and this estimate count; None: the start of this estimate,
+    so its own calibration and time step set-up count), the runs are taken
     as run_excitations runs them: each in turn gets the time left over the runs left, less its tail (tail_s()); a run
     fits its share when FIT_MARGIN x its estimate does (module docstring). The check fits when every run does; f_lo
     is post.f_lo_rule of each run's simulated time, the time-capped rule on the steps a capped run's share holds,
     the worst of the runs."""
     if mode not in ("quick", "full"):
         raise FullwaveError(f"unknown check mode {mode!r}: quick or full")
-    t_now = _clock() if time_limit_s is not None else None
+    if started is None and time_limit_s is not None:
+        started = _clock()
     excite = [load] if mode == "quick" else list(range(len(m.ports)))
     mcps, dt = _speed_and_dt(exe, threads, m, mesh, s, excite[0], cancel)
+    t_now = _clock() if time_limit_s is not None else None  # after the set-up: this estimate's own time counts
     bound = steps_for(s.f_lo, dt)
     predicted: dict[int, float | None] = {k: None for k in excite}
     if zb is not None and s.stop_db is not None:
@@ -509,7 +513,7 @@ def estimate_check(exe: OpenEms, threads: int, m: FwModel, mesh: FwMesh, s: FwSe
     todo = [k for k in excite if k not in cached]
     seconds = sum(_run_seconds(mesh, plan[k][0], mcps) for k in todo)
     f_lo, fits = 0.0, True
-    left = None if time_limit_s is None else time_limit_s - (0.0 if started is None else t_now - started)
+    left = None if time_limit_s is None else time_limit_s - (t_now - started)
     for n, k in enumerate(todo):
         steps, ended = plan[k]
         need = FIT_MARGIN * _run_seconds(mesh, steps, mcps)
@@ -529,17 +533,36 @@ def estimate_check(exe: OpenEms, threads: int, m: FwModel, mesh: FwMesh, s: FwSe
                          seconds, f_lo, fits, max(rings) if rings else None, not fits, float(mcps))
 
 
-def default_preset(estimates: dict[str, CheckEstimate], validated: Callable[[str], tuple[bool, str]] | None = None
-                   ) -> str:
-    """The preset a check defaults to (spec §6.7): the finest validated one (validated(name), by default
-    plane.validated.fullwave_validated) whose estimate fits the time limit; else Fast (its estimate shows it over)."""
+def default_preset(estimates: Mapping[str, CheckEstimate | str],
+                   validated: Callable[[str], tuple[bool, str]] | None = None) -> tuple[str | None, str]:
+    """(the preset a check defaults to, why) (spec §6.7): the finest validated one (validated(name), by default
+    plane.validated.fullwave_validated) whose estimate fits the time limit; when none fits, the quickest validated one
+    with an estimate (it shows it over the limit). A preset whose model or mesh was refused (build_fw_model or
+    build_mesh raised FullwaveError, mesh.check_shorts: "pick a finer preset") is given as the reason, a str in
+    place of its CheckEstimate, and is never the default, nor is a preset without an estimate (Task 20a re-review 1,
+    Minor 5). With none left: (None, every preset's reason)."""
     if validated is None:
         from ..plane.validated import fullwave_validated as validated
-    for name in reversed(PRESET_NAMES):
+    usable, why_not = [], []
+    for name in PRESET_NAMES:  # coarse to fine
         e = estimates.get(name)
-        if e is not None and e.fits and validated(name)[0]:
-            return name
-    return "fast"
+        if e is None:
+            why_not.append(f"{name}: no estimate")
+        elif isinstance(e, str):
+            why_not.append(f"{name}: {e}")
+        else:
+            ok, why = validated(name)
+            if ok:
+                usable.append((name, e))
+            else:
+                why_not.append(why)
+    for name, e in reversed(usable):
+        if e.fits:
+            return name, f"{name}: the finest validated preset that fits the time limit"
+    if usable:
+        name = usable[0][0]
+        return name, f"{name}: no validated preset fits the time limit; {name} is the quickest (its estimate is over)"
+    return None, "no preset can run: " + "; ".join(why_not)
 
 
 # ---- one run ------------------------------------------------------------------------------------------------------
@@ -625,11 +648,13 @@ def _dt_file() -> Path:
     return cache_dir() / "fullwave" / "timestep.json"
 
 
-def openems_dt(exe: OpenEms, xml: Path, *, threads: int = 1, cancel: threading.Event | None = None) -> float:
+def openems_dt(exe: OpenEms, xml: Path, *, threads: int = 1, cancel: threading.Event | None = None,
+               deadline: float | None = None) -> float:
     """openEMS's own time step (s) for the XML file `xml`, as openEMS prints it (6 digits): openEMS run on it with
     --no-simulation (set-up only) in the file's directory, once per executable and the file's SHA-256 (memory and
-    cache_dir()/fullwave/timestep.json; module docstring). Raises FullwaveError(CANCELLED) on a cancel, or with
-    openEMS's output when it prints no step."""
+    cache_dir()/fullwave/timestep.json; module docstring). With a deadline (a _clock() reading: its run's, within the
+    check's time limit) a set-up still going then is killed. Raises FullwaveError(CANCELLED) on a cancel, one naming
+    the deadline when it passes, or with openEMS's output when it prints no step."""
     xml = Path(xml).resolve()
     try:
         digest = hashlib.sha256(xml.read_bytes()).hexdigest()
@@ -645,8 +670,14 @@ def openems_dt(exe: OpenEms, xml: Path, *, threads: int = 1, cancel: threading.E
         if not found and (mm := _DT.match(line.strip())) is not None:
             found.append(float(mm.group(1)))
 
+    def on_poll() -> None:
+        if _clock() >= deadline:
+            raise FullwaveError(f"openEMS's set-up for the time step of {xml.name} was still going at its run's "
+                                "deadline (its share of the check's time limit, less its tail): killed")
+
     cmd = [str(Path(exe.path)), str(xml), "--no-simulation", f"--numThreads={int(threads)}"]
-    rc, out_tail, err_tail = _run_child(cmd, xml.parent, cancel if cancel is not None else threading.Event(), on_out)
+    rc, out_tail, err_tail = _run_child(cmd, xml.parent, cancel if cancel is not None else threading.Event(), on_out,
+                                        on_poll=on_poll if deadline is not None else None)
     if not found or not found[0] > 0:
         tail = err_tail or out_tail
         raise FullwaveError(f"openEMS printed no time step for {xml.name} (set-up only, exit code {rc}); its last "
@@ -873,7 +904,8 @@ def run_excitations(exe: OpenEms, m: FwModel, mesh: FwMesh, s: FwSettings, excit
         try:
             xml = work / "sim.xml"
             _write_run_xml(xml, m, mesh, s, k)
-            _set_max_steps(xml, steps_for(s.f_lo, openems_dt(exe, xml, threads=threads, cancel=cancel)))
+            dt = openems_dt(exe, xml, threads=threads, cancel=cancel, deadline=deadline)  # in the run's share too
+            _set_max_steps(xml, steps_for(s.f_lo, dt))
             run_excitation(exe, xml, work, threads, report, cancel, stop_db=s.stop_db, ports=len(names),
                            deadline=deadline, budget_s=share, f_fit=s.f_lo)
             run = cut_at_ringdown(read_run(work, names, k), s.stop_db)

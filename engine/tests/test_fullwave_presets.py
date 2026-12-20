@@ -22,10 +22,17 @@ from emsolver.pdn.fullwave.geometry import (
     MIN_SPACE_M,
     STRAP_GAP_M,
     FwModel,
+    antipad_half,
     apply_preset,
     build_fw_model,
 )
-from emsolver.pdn.fullwave.mesh import CORNER_CELLS, CORNER_DIV, LAMBDA_DIV, build_mesh
+from emsolver.pdn.fullwave.mesh import (
+    CORNER_CELLS,
+    CORNER_DIV,
+    ESCAPE_INSET_M,
+    LAMBDA_DIV,
+    build_mesh,
+)
 from emsolver.pdn.fullwave.presets import PRESET_NAMES, PRESETS, get_preset
 from emsolver.pdn.fullwave.runner import cfl_dt
 from emsolver.pdn.plane.cavities import find_cavities
@@ -190,6 +197,59 @@ def test_a_pair_keeps_the_2d_models_thickness_and_dielectric(name):
                    if z0 >= lo - 1e-15 and z1 <= hi + 1e-15)
     assert slabs == [(z0, z1, e) for z0, z1, e, _ in inside]
     assert any("In2.Cu" in n and "pair" in n for n in m.notes)
+
+
+def _doubled_plane():
+    """A doubled power plane (Task 20a re-review 1, New Breakage 1): VDD on In2 and In3 between GND on In1 and In4,
+    100 / 100 / 200 / 100 / 100 um dielectrics, 35 um copper. The 2D model has four cavities: In2/In1 and In3/In4
+    (100 um each), and the spanning In3/In1 and In2/In4 (335 um, the other VDD layer between)."""
+    from emsolver.model import Dielectric, Stackup, Zone
+
+    board = plane_pair_board(a=30 * MM, b=20 * MM, d=0.1 * MM, layers=6, rail_layer="In2.Cu", ref_layer="In1.Cu",
+                             parts=[_small_gap_part("U1", "load", 20, 10), _small_gap_part("C1", "decap", 8, 10)])
+    fill = board.zones[0].filled
+    diels = [Dielectric(t, 4.3, 0.02) for t in (100e-6, 100e-6, 200e-6, 100e-6, 100e-6)]
+    return dataclasses.replace(board, stackup=Stackup(board.stackup.copper, diels),
+                               zones=[Zone("GND", "In1.Cu", fill), Zone("VDD", "In2.Cu", fill),
+                                      Zone("VDD", "In3.Cu", fill), Zone("GND", "In4.Cu", fill)])
+
+
+def _rail_pour_by_its_plane():
+    """A VDD pour on In2 (a 12 x 16 mm island) between the VDD plane on In3 and the GND plane on In1, 6 layers, 35 um
+    copper, d 235 um (Task 20a re-review 1): the 2D model has In2/In1 (100 um) and the spanning In3/In1 (235 um)."""
+    from cases import _hole_free
+    from emsolver.model import Zone
+    from shapely.geometry import Polygon
+
+    board = plane_pair_board(a=30 * MM, b=20 * MM, d=0.235 * MM, layers=6, rail_layer="In3.Cu", ref_layer="In1.Cu",
+                             parts=[_small_gap_part("U1", "load", 20, 10), _small_gap_part("C1", "decap", 8, 10)])
+    island = Polygon([(2 * MM, 2 * MM), (14 * MM, 2 * MM), (14 * MM, 18 * MM), (2 * MM, 18 * MM)])
+    return dataclasses.replace(board, zones=[*board.zones, Zone("VDD", "In2.Cu", _hole_free(island))])
+
+
+@pytest.mark.parametrize("name", PRESET_NAMES)
+@pytest.mark.parametrize("make", [_doubled_plane, _rail_pour_by_its_plane], ids=["doubled_plane", "rail_pour"])
+def test_a_filled_layer_that_is_a_plate_keeps_every_cavity(make, name):
+    """A copper layer inside a plane pair that is itself a plate of another cavity (a doubled power plane, or a rail
+    pour beside its plane: find_cavities pairs each rail layer with its nearest reference layer, so the outer rail
+    layer's cavity spans the inner one) keeps every cavity's 2D d on every preset: for each 2D cavity, its plates'
+    facing metal (the upper plate's lowest face, the lower plate's highest) is the 2D d apart, and each FwModel
+    cavity span has metal at both its faces (mesh._plates). Before, Standard and Fast put such a filled layer's sheet
+    at its bottom face: the cavity above it grew by the copper (In1/In2 135 um for 100, C -26 %)."""
+    board = make()
+    cav, _ = find_cavities(board, SPEC.net, SPEC.ref_net)
+    assert any(c.between_copper for c in cav) and any(not c.between_copper for c in cav)
+    m = _model(board, name)
+    lo_face = {layer: z0 for layer, _, z0, _ in m.metals}
+    hi_face = {layer: z1 for layer, _, _, z1 in m.metals}
+    order = [c.name for c in board.stackup.copper]  # top first: a lower index is higher in z
+    for c in cav:
+        upper, lower = sorted((c.rail_layer, c.ref_layer), key=order.index)
+        assert lo_face[upper] - hi_face[lower] == pytest.approx(c.d, rel=1e-9), (name, c.rail_layer, c.ref_layer)
+    assert sorted(round(b - a, 12) for a, b in m.cavities) == sorted(round(c.d, 12) for c in cav)
+    for a, b in m.cavities:
+        assert any(abs(z1 - a) < 1e-15 for _, _, _, z1 in m.metals), (name, a, b)
+        assert any(abs(z0 - b) < 1e-15 for _, _, z0, _ in m.metals), (name, a, b)
 
 
 def test_apply_preset_to_a_model_built_by_hand():
@@ -357,8 +417,9 @@ def test_a_short_the_mesh_makes_is_refused(name):
 
 def test_a_strap_short_the_mesh_makes_is_refused(monkeypatch):
     """The demo's U1 short (Task 20a): without its strap clearances kept as lines, Fast's merge puts the U1 rail
-    strap's hole edge and the GND post through it on one line (73.757 mm, Task 20a's report). build_mesh's check of
-    the snapped model now refuses that mesh, naming the strap and the post, instead of a run 20 dB off."""
+    strap's hole edge and the GND post through it on one line (73.757 mm in Task 20a's report; 73.777 mm since the
+    escapes' edges are lines too). build_mesh's check of the snapped model now refuses that mesh, naming the strap
+    and the post, instead of a run 20 dB off."""
     from emsolver.io.kicad import load_kicad_pcb
     from emsolver.pdn.fullwave import mesh as fm
     from emsolver.project import load_project
@@ -377,8 +438,133 @@ def test_a_strap_short_the_mesh_makes_is_refused(monkeypatch):
 
     monkeypatch.setattr(fm, "_pinned", ports_only)
     with pytest.raises(FullwaveError, match=r"a GND post at \(74\.000, 1[35]\.000\) mm and the U1\.rail strap touch at "
-                                            r"\(73\.757, [\d.]+\) mm.*pick a finer preset"):
+                                            r"\(73\.7[57]7, [\d.]+\) mm.*pick a finer preset"):
         build_mesh(m, 1e9)
+
+
+def _via_field(n: int = 60, spacing_mm: float = 0.7, seed: int = 0):
+    """Task 20a re-review 1's random two-net via field (/tmp/rr20a1/shorts_rand.py): n through vias (0.2 mm drill,
+    0.4 mm pad), each VDD or GND at random, at least spacing_mm apart in 8 x 12 mm of a 30 x 20 mm plane pair. At the
+    re-review's HEAD Fast and Standard refused every such field with 60 vias (check_shorts: the merge folded via
+    faces onto their antipads' faces)."""
+    import random
+
+    from emsolver.model import Via
+
+    rnd = random.Random(seed)
+    pts: list[tuple[float, float, str]] = []
+    while len(pts) < n:
+        x, y = rnd.uniform(8, 16), rnd.uniform(4, 16)
+        if all((x - a) ** 2 + (y - b) ** 2 >= spacing_mm ** 2 for a, b, _ in pts):
+            pts.append((x, y, rnd.choice(["VDD", "GND"])))
+    vias = [Via(net, (x * MM, y * MM), 0.4e-3, 0.2e-3, ("F.Cu", "B.Cu")) for x, y, net in pts]
+    parts = [{"ref": "U1", "kind": "load", "at": (24 * MM, 10 * MM), "pkg": "0402",
+              "pins": [(-0.5 * MM, 0.0, "VDD", True), (0.5 * MM, 0.0, "GND", True)]},
+             {"ref": "C1", "kind": "decap", "at": (4 * MM, 10 * MM), "pkg": "0402",
+              "pins": [(-0.5 * MM, 0.0, "VDD", True), (0.5 * MM, 0.0, "GND", True)]}]
+    return plane_pair_board(a=30 * MM, b=20 * MM, d=0.2 * MM, parts=parts, vias=vias)
+
+
+@pytest.mark.parametrize("name", PRESET_NAMES)
+def test_a_via_field_is_not_shorted_by_the_merge(name):
+    """An irregular two-net via field: the merge must not fold a via's prism face onto its antipad's face (the via
+    then touches the other net's plane, and check_shorts refuses the mesh: Task 20a re-review 1 found Fast and
+    Standard refused 8 of 8 such fields with 60 vias). On Standard and Fast every through via's prism and antipad
+    faces are kept as lines (mesh._pinned), thinned so that no two kept lines are closer than min_space: the field
+    builds on every preset, each via's faces snap to distinct lines, and no x or y cell is below min_space (the time
+    step is not cut)."""
+    m = _model(_via_field(), name)
+    mesh = build_mesh(m, 1e9)
+    if name != "fine":
+        assert min(np.min(np.diff(mesh.x)), np.min(np.diff(mesh.y))) >= m.min_space * (1 - 1e-9)
+    xs, ys = np.sort(mesh.x), np.sort(mesh.y)
+    for x, y, s, _, _ in m.vias:
+        a = antipad_half(s)
+        for lines, c in ((xs, x), (ys, y)):
+            near = [lines[np.argmin(np.abs(lines - v))] for v in (c - a, c - s / 2, c + s / 2, c + a)]
+            assert near[0] < near[1] < near[2] < near[3], (name, x, y)
+
+
+def _escaped_0201():
+    """A 0201-like decap (C1: two 0.5 mm pads 0.18 mm apart, as _small_gap_part) whose pads escape outward along x on
+    0.2 mm tracks, 0.6 mm long, to a 0.3 mm drill via each: escapes narrower than the via prism (side 0.275 mm),
+    the demo's C30 (Task 20a's FastHenry arbitration). U1 as _small_gap_part, a via in each pad."""
+    from emsolver.model import Track, Via
+
+    board = plane_pair_board(a=20 * MM, b=16 * MM, d=0.2 * MM, parts=[
+        _small_gap_part("U1", "load", 14, 8),
+        {"ref": "C1", "kind": "decap", "at": (6 * MM, 8 * MM), "pkg": "0201",
+         "pins": [(-0.34 * MM, 0.0, "VDD", False), (0.34 * MM, 0.0, "GND", False)]}])
+    tracks, vias = [], []
+    for net, x_pad, x_via in (("VDD", 5.66, 5.06 - 0.25), ("GND", 6.34, 6.94 + 0.25)):
+        tracks.append(Track("F.Cu", net, (x_pad * MM, 8 * MM), (x_via * MM, 8 * MM), 0.2e-3))
+        vias.append(Via(net, (x_via * MM, 8 * MM), 0.55e-3, 0.3e-3, ("F.Cu", "B.Cu")))
+    return dataclasses.replace(board, tracks=[*board.tracks, *tracks], vias=[*board.vias, *vias])
+
+
+@pytest.mark.parametrize("name", PRESET_NAMES)
+def test_escapes_keep_their_width_on_the_mesh(name):
+    """An escape narrower than the via prism got one mesh line across it (its edges, under MIN_EDGE_M long, set no
+    line; the nearest lines were the prism's faces, outside it), so openEMS drew it as a thin wire: the demo's 0201
+    C30 read its mounting loop +14..+20 % against FastHenry, +6 / +1 % with lines at the escape's edges (Task 20a's
+    FastHenry arbitration, its lines ESCAPE_INSET_M, 1 um, inside each edge). On every preset each axis-parallel
+    escape's two long edges are mesh lines (kept through the merge), ESCAPE_INSET_M inside them, so the strip has its
+    width on the mesh and no line lies on its boundary; the model records the escapes (FwModel.escapes)."""
+    board = _escaped_0201()
+    m = _model(board, name)
+    mesh = build_mesh(m, F_TOP)
+    for t in board.tracks:
+        y0, y1 = t.start[1] - t.width / 2, t.start[1] + t.width / 2
+        assert _has_line(mesh.y, y0 + ESCAPE_INSET_M) and _has_line(mesh.y, y1 - ESCAPE_INSET_M), (name, t)
+    assert sorted(m.escapes) == sorted(("F.Cu", *t.start, *t.end, t.width) for t in board.tracks)
+
+
+def test_an_escape_two_min_space_wide_is_one_cell_on_fast():
+    """The lines just inside an escape's edges (ESCAPE_INSET_M) leave an escape 2 min_space wide (the demo's 0201
+    C30, 0.2 mm on Fast) one cell under 2 min_space across, which the grading cannot split: with its lines on the
+    edges the cell was 2 min_space, split into two min_space cells, and the cells graded back from them cost the
+    demo's Fast check mesh 8 % (771,552 against 712,896 cells; Task 20a fix round 2)."""
+    from emsolver.io.kicad import load_kicad_pcb
+    from emsolver.project import load_project
+
+    root = Path(__file__).resolve().parents[2]
+    p = load_project(root / "examples" / "demo" / "demo.project.toml")
+    board = load_kicad_pcb(p.board_path)
+    m = _model(board, "fast", p.rails[0], sorted({q.ref for q in board.pads if q.ref.startswith("C")}))
+    mesh = build_mesh(m, 1e9)
+    narrow = 0
+    for _, x0, y0, x1, y1, w in m.escapes:
+        if abs(x1 - x0) < 1e-12 < abs(y1 - y0) and w <= 2 * m.min_space * (1 + 1e-9):
+            narrow += 1
+            inside = mesh.x[(mesh.x > x0 - w / 2) & (mesh.x < x0 + w / 2)]
+            assert inside.size == 2, (x0, w, inside)
+    assert narrow >= 2  # C30's two escapes
+
+
+@pytest.mark.parametrize("name", PRESET_NAMES)
+def test_demo_escapes_have_two_lines_across(name):
+    """On the demo board every axis-parallel escape has at least two mesh lines across it on every preset, so none is
+    a thin wire. Where a line kept exactly lies closer than min_space outside an escape's edge (U1's GND escapes,
+    0.25 mm wide, run between their post's edges 52 um outside them), the escape's line moves inside it to min_space
+    from that line (two lines 0.154 mm apart on Fast; with only its edges tried, Fast had one line there)."""
+    from emsolver.io.kicad import load_kicad_pcb
+    from emsolver.project import load_project
+
+    root = Path(__file__).resolve().parents[2]
+    p = load_project(root / "examples" / "demo" / "demo.project.toml")
+    board = load_kicad_pcb(p.board_path)
+    spec = p.rails[0]
+    decaps = sorted({q.ref for q in board.pads if q.ref.startswith("C")})
+    m = _model(board, name, spec, decaps)
+    mesh = build_mesh(m, 1e9)
+    straight = 0
+    for _, x0, y0, x1, y1, w in m.escapes:
+        for k, lines in ((0, mesh.x), (1, mesh.y)):
+            if abs((x1, y1)[k] - (x0, y0)[k]) < 1e-12 and abs((x1, y1)[1 - k] - (x0, y0)[1 - k]) > 1e-12:
+                c = (x0, y0)[k]
+                straight += 1
+                assert np.count_nonzero(np.abs(lines - c) <= w / 2 + 1e-12) >= 2, (name, x0, y0, x1, y1, w)
+    assert straight >= 14
 
 
 # The run cache key of the thin-copper board's Fine model (default build, R_t 0.5 ohm, F_TOP) as the code before

@@ -13,16 +13,22 @@ from pathlib import Path
 
 import pytest
 from cases import plane_pair_board
-from shapely.geometry import LineString, Point, box
-
 from emsolver.constants import MU0, PLATING_DEFAULT_M
 from emsolver.model import Pad, Track, Via, Zone
 from emsolver.pdn.fullwave import FullwaveError
-from emsolver.pdn.fullwave.geometry import (MIN_SPACE_M, STRAP_GAP_M, STRAP_HOLE_M, FwModel, antipad_half,
-                                            build_fw_model, via_side)
+from emsolver.pdn.fullwave.geometry import (
+    MIN_SPACE_M,
+    STRAP_GAP_M,
+    STRAP_HOLE_M,
+    FwModel,
+    antipad_half,
+    build_fw_model,
+    via_side,
+)
 from emsolver.pdn.plane.cavities import find_cavities
 from emsolver.pdn.plane.ports import ANTIPAD_FALLBACK_M, find_ports
 from emsolver.project import RailSpec
+from shapely.geometry import LineString, Point, box
 
 MM = 1e-3
 T_CU = 35e-6
@@ -365,7 +371,13 @@ def test_demo_multi_pin_parts_get_stacked_straps():
     (x0, y0, z0, x1, y1, z1), _ = next((b, a) for name, b, a in m.ports if name == "U1")
     # above ball C3: the rail balls nearest a GND ball (C1 and C3, 1 mm from D1 and D3; the tie goes to the lower y)
     assert ((x0 + x1) / 2, (y0 + y1) / 2) == pytest.approx((73 * MM, 13 * MM))
-    assert m.strap_l["U1"] == pytest.approx(MU0 * STRAP_GAP_M * 1 * MM / (2 * MM + 0.5 * MM / math.sqrt(2)))
+    # the straps' loop: from pad level up to the GND sheet (2 STRAP_GAP_M) across the gap between the port's post and
+    # the nearest GND post (1 mm pitch less a 0.5 mm ball's inscribed square), per the footprint's narrower side
+    post = 0.5 * MM / math.sqrt(2)
+    assert m.strap_l["U1"] == pytest.approx(MU0 * 2 * STRAP_GAP_M * (1 * MM - post) / (2 * MM + post))
+    # U3: 2.4 mm posts 3.2 mm apart: MU0 x 100 um x 0.8 mm / 2.4 mm = 41.9 pH, what the full-wave's straps add
+    # (Fine 152.0 pH less FastHenry's 110.1 pH with ideal pad ties; Task 20a's FastHenry arbitration); it was 83.8
+    assert m.strap_l["U3"] == pytest.approx(41.9e-12, rel=2e-3)
     assert set(m.strap_l) == {"U1", "U3"}
     assert (z0, z1) == pytest.approx((top + 2 * STRAP_GAP_M, top + STRAP_GAP_M))
     for name in ("U1", "U3"):
@@ -378,22 +390,24 @@ def _row(ref, x, y):  # three VDD pads in a row and a GND pad at its end, 1 mm p
 
 
 def test_stacked_port_nearest_reference_post_and_strap_l():
-    """R17.2: the stacked straps add a loop of their own between the port and the reference posts (about mu0 x the
-    sheets' gap per square). The port sits above the rail post nearest a reference post (here the third VDD pad, 1 mm
-    from the GND pad; the rail pads' centroid is the second), which shortens that loop, and FwModel.strap_l holds its
-    estimate per stacked-strap port, mu0 g d / w (g the sheets' gap, d the port to the nearest reference post, w the
-    footprint's narrower side), the value its note prints. A two-pad part has no straps' loop: no entry."""
+    """R17.2: the stacked straps add a loop of their own between the port and the reference posts. The port sits
+    above the rail post nearest a reference post (here the third VDD pad, 1 mm from the GND pad; the rail pads'
+    centroid is the second), which shortens that loop, and FwModel.strap_l holds its estimate per stacked-strap port,
+    mu0 2 g e / w (2 g the reference sheet's height over the pads, e the gap between the port's post and the nearest
+    reference post, w the footprint's narrower side: the loop the full-wave's straps add, Task 20a's FastHenry
+    arbitration), the value its note prints. A two-pad part has no straps' loop: no entry."""
     board = plane_pair_board(a=A, b=B, d=D, parts=[_decap("C1", 5, 8), _row("U1", 14, 8)])
+    board = replace(board, pads=[replace(q, size=(0.4 * MM, 0.4 * MM)) if q.ref == "U1" else q for q in board.pads])
     m, ports = _model(board)
     assert next(p.xy for p in ports if p.name == "U1") == pytest.approx((13.5 * MM, 8 * MM))  # the rail centroid
     (x0, y0, _, x1, y1, _), axis = next((b, a) for name, b, a in m.ports if name == "U1")
     assert axis == 2
     assert ((x0 + x1) / 2, (y0 + y1) / 2) == pytest.approx((14.5 * MM, 8 * MM))
     assert set(m.strap_l) == {"U1"}
-    expect = MU0 * STRAP_GAP_M * 1 * MM / (0.5 * MM)  # 1 mm to the GND post, posts 0.5 mm wide in a row
+    expect = MU0 * 2 * STRAP_GAP_M * 0.6 * MM / (0.4 * MM)  # 1 mm pitch less the 0.4 mm posts, in a 0.4 mm row
     assert m.strap_l["U1"] == pytest.approx(expect, rel=1e-9)
     note = next(n for n in m.notes if n.startswith("U1: a multi-pin part"))
-    assert "1.00 mm to the nearest GND post" in note and f"roughly {expect * 1e12:.0f} pH" in note
+    assert "0.60 mm from its post to the nearest GND post" in note and f"roughly {expect * 1e12:.0f} pH" in note
 
 
 def test_model_records_min_space_and_cavities():

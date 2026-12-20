@@ -231,6 +231,24 @@ def test_the_time_limit_is_hard_when_openems_ignores_abort(fake, tmp_path, monke
     assert clock.now() - t0 <= limit
 
 
+def test_the_time_step_set_up_is_inside_the_time_limit(fake, tmp_path, monkeypatch, quick, clock):
+    """openEMS's set-up for a run's time step (openems_dt, one openEMS set-up per uncached XML: every excitation after
+    the first in a full check) counts against the run's share too (Task 20a re-review 1, Minor 2: it ran before the
+    deadline existed): a set-up still going at the run's deadline is killed and the check fails within its limit,
+    saying so, instead of overrunning it by that set-up."""
+    exe, _log = fake
+    monkeypatch.setenv("FAKE_OEMS", "setuphang")
+    m, _ = _model(_board())
+    mesh = build_mesh(m, F_TOP)
+    limit = 300.0
+    t0, wall = clock.now(), time.monotonic()
+    with pytest.raises(FullwaveError, match=r"time step.*deadline.*time limit"):
+        run_excitations(exe, m, mesh, _settings(), [0], cache=FwCache(tmp_path / "c"), threads=1,
+                        progress=lambda _: None, cancel=threading.Event(), workroot=tmp_path / "w",
+                        time_limit_s=limit, started=t0)
+    assert clock.now() - t0 <= limit and time.monotonic() - wall < 20
+
+
 def test_a_check_has_the_time_limit_by_default(fake, tmp_path, monkeypatch, quick, clock):
     """No check runs past its limit (spec §6.7): run_excitations without a time_limit_s has TIME_LIMIT_S (45 min),
     each run's share in its record and its progress; only an explicit None runs without one (the validation cases,
@@ -401,7 +419,7 @@ def test_estimate_check_per_preset(fake, tmp_path, monkeypatch, clock):
     e3 = estimate_check(exe, 1, m, mesh, s, "full", cache=FwCache(tmp_path / "c3"), zb=lambda f: zb(f, p),
                         time_limit_s=limit)
     assert not e3.fits and e3.capped and e3.seconds == pytest.approx(e.seconds)
-    share = limit / e3.runs - runner.tail_s()
+    share = (limit - clock.step) / e3.runs - runner.tail_s()  # the estimate's own set-up took one clock reading
     steps_cap = (share - runner.SETUPS_PER_RUN * runner.SETUP_S_PER_CELL * mesh.cells) * MCPS * 1e6 / mesh.cells
     assert e3.f_lo == pytest.approx(f_lo_rule(steps_cap * 1e-13, "time_cap", s.f_lo), rel=1e-6)
     # quick: one run; no prediction: the bound
@@ -456,7 +474,7 @@ def test_fits_keeps_a_margin(fake, tmp_path, monkeypatch, clock):
     assert base.fits and runner.FIT_MARGIN >= 1.2
     tight = est(base.seconds * 1.1 + runner.tail_s())  # it would fit without the margin
     assert not tight.fits and tight.capped and tight.f_lo == base.f_lo
-    assert est(base.seconds * runner.FIT_MARGIN + runner.tail_s() + 1.0).fits
+    assert est(base.seconds * runner.FIT_MARGIN + runner.tail_s() + clock.step + 1.0).fits  # its set-up: a reading
     setup = runner.SETUPS_PER_RUN * runner.SETUP_S_PER_CELL * mesh.cells
 
     def capped_f_lo(left):
@@ -464,10 +482,32 @@ def test_fits_keeps_a_margin(fake, tmp_path, monkeypatch, clock):
 
     short = base.seconds / 2 + runner.tail_s()
     e = est(short)
-    assert not e.fits and e.f_lo == pytest.approx(capped_f_lo(short), rel=1e-9) and e.f_lo > 1.5 * base.f_lo
+    assert not e.fits and e.f_lo == pytest.approx(capped_f_lo(short - clock.step), rel=1e-9)
+    assert e.f_lo > 1.5 * base.f_lo
     # 100 s already spent (and the one reading of the clock the estimate takes): less left, a higher f_lo
     spent = est(short, started=clock.now() - 100.0)
     assert spent.f_lo == pytest.approx(capped_f_lo(short - 100.0 - clock.step), rel=1e-9) and spent.f_lo > e.f_lo
+
+
+def test_estimate_counts_its_own_set_up(fake, tmp_path, monkeypatch, clock):
+    """estimate_check's own set-up (the calibration and openEMS's time step, up to about 20 s uncached on Fine) is
+    time the check has spent: what is left of the limit is read after it (Task 20a re-review 1, Minor 3: it was read
+    before, so an estimate made with started None counted none of it)."""
+    exe, _log = fake
+    monkeypatch.setenv("FAKE_OEMS_DT", "1e-13")
+
+    def slow_calibration(*a, **k):
+        clock.t += 200.0  # the calibration takes 200 s
+        return MCPS
+
+    monkeypatch.setattr(runner, "calibrate", slow_calibration)
+    m, _ = _model(_board())
+    mesh = build_mesh(m, F_TOP)
+    s = _settings()
+    base = estimate_check(exe, 1, m, mesh, s, "quick", load=0, time_limit_s=None)
+    limit = base.seconds * runner.FIT_MARGIN + runner.tail_s() + 100.0  # fits only if the 200 s are not counted
+    e = estimate_check(exe, 1, m, mesh, s, "quick", load=0, time_limit_s=limit)
+    assert not e.fits
 
 
 def test_one_estimate_api():
@@ -485,21 +525,47 @@ def _est(preset, seconds, limit=TIME_LIMIT_S):
 
 
 def test_default_preset_finest_validated_that_fits():
-    """Spec §6.7: the default preset is the finest validated one that fits the time limit, else Fast with its
-    over-limit estimate."""
+    """Spec §6.7: the default preset is the finest validated one that fits the time limit, else the quickest
+    validated one with its over-limit estimate; default_preset gives (preset, why)."""
     ok = {"fast": True, "standard": True, "fine": True}
 
     def validated(name):
         return ok[name], "stub"
 
     ests = {"fast": _est("fast", 600), "standard": _est("standard", 1500), "fine": _est("fine", 20000)}
-    assert default_preset(ests, validated) == "standard"
+    assert default_preset(ests, validated)[0] == "standard"
     ok["standard"] = False
-    assert default_preset(ests, validated) == "fast"
+    assert default_preset(ests, validated)[0] == "fast"
     ests["fine"] = _est("fine", 2000)
-    assert default_preset(ests, validated) == "fine"
-    ok.update(fast=False, fine=False)
-    assert default_preset(ests, validated) == "fast"
+    assert default_preset(ests, validated)[0] == "fine"
     over = {k: replace(v, seconds=1e5, fits=False, capped=True) for k, v in ests.items()}
     ok.update(fast=True, standard=True, fine=True)
-    assert default_preset(over, validated) == "fast"
+    name, why = default_preset(over, validated)
+    assert name == "fast" and "over" in why
+
+
+def test_default_preset_never_a_refused_or_unvalidated_one():
+    """A preset whose model or mesh was refused (build_fw_model or build_mesh raised FullwaveError: check_shorts'
+    "pick a finer preset") has no estimate, only its reason (a str in place of its CheckEstimate), and is never the
+    default (Task 20a re-review 1, Minor 5: default_preset fell back on Fast even then); nor is an unvalidated one.
+    When none fits, the quickest validated preset that was not refused; when there is none, (None, the reasons)."""
+    ok = {"fast": True, "standard": True, "fine": True}
+
+    def validated(name):
+        return ok[name], f"{name}: stub"
+
+    shorted = "the fast mesh shorts VDD to GND: ... pick a finer preset"
+    over = {"fast": shorted, "standard": _est("standard", 4000), "fine": _est("fine", 30000)}
+    assert default_preset(over, validated)[0] == "standard"
+    fits = dict(over, standard=_est("standard", 1500))
+    assert default_preset(fits, validated)[0] == "standard"
+    ok["standard"] = False
+    assert default_preset(over, validated)[0] == "fine"
+    ok["fine"] = False
+    name, why = default_preset(over, validated)
+    assert name is None and shorted in why and "standard: stub" in why and "fine: stub" in why
+    ok.update(fast=False, standard=True, fine=True)
+    ests = {"fast": _est("fast", 600), "standard": _est("standard", 4000), "fine": _est("fine", 30000)}
+    assert default_preset(ests, validated)[0] == "standard"  # no unvalidated Fast, even when it fits
+    name, why = default_preset({"standard": "refused", "fine": "refused too"}, validated)
+    assert name is None and "fast: no estimate" in why
