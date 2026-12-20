@@ -15,7 +15,9 @@ min(F_TOP, 3 F_MAX)]. The quick check (the load's run alone) is compared too and
 
 Each verdict is checked against the committed record, fw_cases.json ("7_lshape", "7_slot"), or with
 EMSOLVER_RECORD_FW_CASES=1 recorded there from fresh runs, whether it passes or not (test_fullwave_rect: settle,
-check_reproduced, record_case and their drift tolerances). A run from scratch: see the README for its time."""
+check_reproduced, record_case and their drift tolerances). On each mesh preset (spec §6.7; test_fullwave_rect's module
+docstring): Fine to its bound as recorded before presets, Standard and Fast with the ring-down stop, under "presets"
+in the record; EMSOLVER_FW_PRESETS picks them. A run from scratch: see the README for its time."""
 
 from __future__ import annotations
 
@@ -33,10 +35,10 @@ from emsolver.pdn.fullwave.compare import MATCH, fw_result
 from emsolver.pdn.fullwave.geometry import build_fw_model
 from emsolver.pdn.fullwave.locate import locate_openems
 from emsolver.pdn.fullwave.mesh import build_mesh
-from emsolver.pdn.fullwave.runner import FwSettings, default_r_t, run_excitations
+from emsolver.pdn.fullwave.runner import default_r_t, run_excitations
 from emsolver.pdn.plane import run as pr
 from emsolver.project import RailSpec
-from test_fullwave_rect import run_cache, settle
+from test_fullwave_rect import preset_params, preset_settings, run_cache, settle
 
 pytestmark = pytest.mark.openems
 
@@ -78,8 +80,9 @@ def _grid_2d() -> np.ndarray:
     return np.unique(np.concatenate([g, np.geomspace(g.max(), F_TOP_2D, n + 1)]))
 
 
+@pytest.mark.parametrize("preset", preset_params())
 @pytest.mark.parametrize("case", list(BOARDS))
-def test_fullwave_against_the_2d_model(case, tmp_path):
+def test_fullwave_against_the_2d_model(case, preset, tmp_path):
     exe = locate_openems()
     if exe is None:
         pytest.skip("openEMS not found (EMSOLVER_OPENEMS or PATH; tools/openems/build.sh)")
@@ -89,22 +92,25 @@ def test_fullwave_against_the_2d_model(case, tmp_path):
     assert grid.max() >= 3 * F_MAX * (1 + MATCH)
     base = pr.run_pdn_plane(board, SPEC, DECAPS, VRM, 0.05, F_MAX, grid)
     plane = pr.plane_entry(board, SPEC, DECAPS, float(grid.max()))
-    m = build_fw_model(board, SPEC, plane.ports)
+    m = build_fw_model(board, SPEC, plane.ports, preset=preset)
     mesh = build_mesh(m, F_TOP)
-    s = FwSettings(r_t=default_r_t(m), f_top=F_TOP, f_lo=F_LO)
+    s = preset_settings(preset, r_t=default_r_t(m), f_top=F_TOP, f_lo=F_LO)
     cache = run_cache()
-    key = FwCache.key(m, mesh, s.r_t, s.f_top, f_lo=s.f_lo, debye=s.debye, end_db=s.end_db, version=exe.version)
+    key = FwCache.key(m, mesh, s.r_t, s.f_top, f_lo=s.f_lo, debye=s.debye, end_db=s.end_db, version=exe.version,
+                      stop_db=s.stop_db)
     names = [n for n, _, _ in m.ports]
     cached = all(cache.get(key, k) is not None for k in range(len(names)))
     t0 = time.perf_counter()
     runs = run_excitations(exe, m, mesh, s, list(range(len(names))), cache=cache, threads=os.cpu_count() or 1,
-                           progress=lambda _: None, cancel=threading.Event(), workroot=tmp_path)
+                           progress=lambda _: None, cancel=threading.Event(), workroot=tmp_path,
+                           time_limit_s=None)  # the record is of the mesh, not of the time limit
     wall = time.perf_counter() - t0
     f = np.geomspace(F_LO, F_TOP, GRID)
-    full = fw_result(runs, key=key, mode="full", f=f, r_t=s.r_t, f_top=F_TOP, strap_l=m.strap_l, cells=mesh.cells)
+    full = fw_result(runs, key=key, mode="full", f=f, r_t=s.r_t, f_top=F_TOP, strap_l=m.strap_l, cells=mesh.cells,
+                     preset=preset)
     load = names.index("U1")
     quick = fw_result([runs[load]], key=key, mode="quick", f=f, r_t=s.r_t, f_top=F_TOP, strap_l=m.strap_l,
-                      cells=mesh.cells)
+                      cells=mesh.cells, preset=preset)
     r = pr.run_pdn_plane(board, SPEC, DECAPS, VRM, 0.05, F_MAX, grid, fullwave=full)
     rq = pr.run_pdn_plane(board, SPEC, DECAPS, VRM, 0.05, F_MAX, grid, fullwave=quick)
     c, cq = r.fullwave["comparison"], rq.fullwave["comparison"]
@@ -116,9 +122,10 @@ def test_fullwave_against_the_2d_model(case, tmp_path):
              "signoff_fullwave_share": float(np.mean(np.array(r.fullwave["source"])[above] == "fullwave")),
              "ports": names, "cells": mesh.cells, "runs": len(runs), "f_lo": full.f_lo, "f_top": F_TOP,
              "r_t": s.r_t, "rung_down": full.rung_down, "steps": [x.steps for x in runs], "dt": runs[0].dt,
-             "wall_s": wall, "from_cache": cached}
+             "wall_s": wall, "from_cache": cached,
+             **({} if preset == "fine" else {"ended": [x.ended for x in runs]})}
     print(json.dumps(entry, indent=1))
-    settle(case, entry, cached)
+    settle(case, entry, cached, preset)
     assert r.fullwave["used"] and not rq.fullwave["used"] and base.fullwave is None
     assert np.all(r.z[above] >= np.abs(r.z_complex[above]) * (1 - 1e-12))  # the worse of the two from f_lo up
     assert entry["passed"], entry

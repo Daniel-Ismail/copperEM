@@ -48,7 +48,7 @@ frame is left-handed: openEMS (right-handed) sees the board's mirror image, whos
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from shapely.geometry import LineString, MultiPolygon, Point, Polygon, box
 from shapely.ops import unary_union
@@ -62,10 +62,11 @@ from ..mounting import SNAP_M, _pad_mount
 from ..plane.cavities import _fill, _polygons, find_cavities
 from ..plane.ports import ANTIPAD_FALLBACK_M, Port, _axis_pad
 from . import FullwaveError
+from .presets import DEFAULT_PRESET, PRESETS, get_preset
 
 STRAP_GAP_M = 50e-6  # stacked straps: the rail strap this far off the pads, the reference strap twice as far
 STRAP_HOLE_M = 0.1e-3  # stacked straps: clearance between a reference post and the rail strap around it
-MIN_SPACE_M = 20e-6  # the mesh's default min_space (mesh.build_mesh): lines closer than this are merged
+MIN_SPACE_M = PRESETS["fine"].min_space  # the mesh's default min_space (20 um): lines closer than this are merged
 _SHORT_M = 1e-9  # rail and reference copper closer than this on one layer: a short in the full-wave model
 
 
@@ -84,6 +85,7 @@ class FwModel:
     strap_l: dict[str, float] = field(default_factory=dict)  # stacked-strap ports: their straps' residual loop, H
     min_space: float = MIN_SPACE_M  # the mesh resolution the stacked straps were checked at (build_mesh uses it), m
     cavities: list[tuple[float, float]] = field(default_factory=list)  # z spans of the rail/reference cavities, m
+    preset: str = DEFAULT_PRESET  # the mesh preset it is built for (presets.py; build_mesh meshes it by that preset)
 
 
 def via_side(r: float) -> float:
@@ -217,14 +219,18 @@ def _check_strap(part: str, net: str, sheet: MultiPolygon, posts: list[Polygon],
                         "min_space)")
 
 
-def build_fw_model(board: Board, spec: RailSpec, ports: list[Port], region=None, *, min_space: float = MIN_SPACE_M
-                   ) -> FwModel:
+def build_fw_model(board: Board, spec: RailSpec, ports: list[Port], region=None, *, preset: str = DEFAULT_PRESET,
+                   min_space: float | None = None) -> FwModel:
     """The full-wave model of rail spec.net over spec.ref_net with the 2D model's `ports` (find_ports, in its order);
     `region` (x0, y0, x1, y1) in m crops the copper and the outline to that box, and ports not wholly inside it are
-    left out (noted). min_space is the mesh's (build_mesh): the stacked straps are checked at that resolution. Raises
-    FullwaveError when a port has no pads of both nets on its mounting layer, when the two nets' copper touch on a
-    layer (a short), when a port's stacked strap does not tie its pads at the mesh's resolution, or when nothing is
-    left to simulate."""
+    left out (noted). preset: the mesh preset (presets.py) it is built for: its min_space (the mesh's line merge
+    distance, build_mesh: the stacked straps are checked at that resolution; min_space given overrides it) and, on
+    Standard and Fast, the copper as zero-thickness sheets (_sheets). Raises FullwaveError when a port has no pads
+    of both nets on its mounting layer, when the two nets' copper touch on a layer (a short), when a port's stacked
+    strap does not tie its pads at the mesh's resolution, or when nothing is left to simulate."""
+    pre = get_preset(preset)
+    if min_space is None:
+        min_space = pre.min_space
     net, ref_net = spec.net, spec.ref_net
     st = board.stackup
     faces = _faces(st)
@@ -363,8 +369,98 @@ def build_fw_model(board: Board, spec: RailSpec, ports: list[Port], region=None,
     dielectrics = [(faces[st.copper[k + 1].name][1], faces[st.copper[k].name][0], d.eps_r, d.loss_tangent)
                    for k, d in enumerate(st.dielectrics)]
     spans = sorted({(faces[c.lower][1], faces[c.upper][0]) for c in cavities})
-    return FwModel(metals, vias, dielectrics, fw_ports, straps, tuple(region) if region is not None else None, notes,
-                   outline, strap_l, min_space, spans)
+    m = FwModel(metals, vias, dielectrics, fw_ports, straps, tuple(region) if region is not None else None, notes,
+                outline, strap_l, min_space, spans, pre.name)
+    return _sheets(m) if pre.sheets else m
+
+
+def apply_preset(m: FwModel, preset: str) -> FwModel:
+    """A model built by hand (validation case 6: plates, dielectrics and ports, no straps) for `preset`: its name, its
+    min_space and, with sheets, the copper as zero-thickness sheets (_sheets); `m` itself for its own preset. A model
+    with straps is refused (they are checked at min_space: build it with build_fw_model(..., preset=...)), and so is
+    one of another coarse preset."""
+    p = get_preset(preset)
+    if p.name == m.preset:
+        return m
+    if m.preset != DEFAULT_PRESET or m.straps:
+        raise FullwaveError(f"cannot re-preset a {m.preset} model with {len(m.straps)} straps to {p.name}: build it "
+                            f"with build_fw_model(..., preset={p.name!r})")
+    out = replace(m, notes=list(m.notes), strap_l=dict(m.strap_l), preset=p.name, min_space=p.min_space)
+    return _sheets(out) if p.sheets else out
+
+
+def _copper_spans(m: FwModel) -> list[tuple[float, float]]:
+    """The z spans of the stack's copper layers: the stack (its dielectrics and metals, down and up to the ends of the
+    barrels through it) less its dielectrics, merged and sorted."""
+    diel = sorted((z0, z1) for z0, z1, _, _ in m.dielectrics if z1 > z0)
+    zs = [z for d in diel for z in d] + [z for _, _, z0, z1 in m.metals for z in (z0, z1)]
+    if not zs:
+        return []
+    lo, hi = min(zs), max(zs)
+    for _, _, _, z0, z1 in m.vias:  # a barrel through the stack ends on the outer copper's outer face
+        if min(z1, hi) - max(z0, lo) > _SHORT_M:
+            lo, hi = min(lo, z0), max(hi, z1)
+    spans, at = [], lo
+    for z0, z1 in diel:
+        if z0 > at + _SHORT_M:
+            spans.append((at, z0))
+        at = max(at, z1)
+    if hi > at + _SHORT_M:
+        spans.append((at, hi))
+    return spans
+
+
+def _sheets(m: FwModel) -> FwModel:
+    """The model with its copper as zero-thickness sheets (Standard and Fast, presets.py). Every inner copper layer's
+    thickness, and an outer layer's that bounds a cavity, is taken out of the stack (z' = z less that copper below z):
+    the layer becomes a sheet at its bottom face's new z, the dielectrics abut and each keeps its own thickness, so
+    every cavity is exact. An outer layer that bounds no cavity (the pads over the outer dielectric) keeps its height:
+    its sheet sits at its outer face and its thickness is added to the dielectric next to it, so a pad's loop to the
+    nearest plane keeps its height (taking it out shortened that loop by 26 % on case 7's L and read the first peak
+    5.6 % high, Task 20a). The vias run sheet to sheet, and what is above the stack (stacked straps, their posts and
+    ports) keeps its height over the top copper. The time step is then set by the dielectrics' cells, not by a 17 um
+    copper layer (presets.py). Noted."""
+    spans = _copper_spans(m)
+    if not spans:
+        return m
+    diel = sorted((z0, z1) for z0, z1, _, _ in m.dielectrics if z1 > z0)
+    lo, hi = (diel[0][0], diel[-1][1]) if diel else (math.inf, -math.inf)
+    removed, bot, top = [], None, None
+    for a, b in spans:
+        if b <= lo + _SHORT_M and not any(abs(c0 - b) <= _SHORT_M for c0, _ in m.cavities):
+            bot = (a, b)
+        elif a >= hi - _SHORT_M and not any(abs(c1 - a) <= _SHORT_M for _, c1 in m.cavities):
+            top = (a, b)
+        else:
+            removed.append((a, b))
+
+    def z_(z: float) -> float:
+        return z - sum(max(0.0, min(z, b) - a) for a, b in removed)
+
+    def sheet(z0: float, z1: float) -> float:
+        on_top = top is not None and z0 >= top[0] - _SHORT_M and z1 <= top[1] + _SHORT_M
+        return z_(z1 if on_top else z0)
+
+    def dielectric(z0: float, z1: float, e: float, t: float) -> tuple[float, float, float, float]:
+        if bot is not None and abs(z0 - bot[1]) <= _SHORT_M:
+            z0 = bot[0]
+        if top is not None and abs(z1 - top[0]) <= _SHORT_M:
+            z1 = top[1]
+        return (z_(z0), z_(z1), e, t)
+
+    kept = [f"{name} {(ab[1] - ab[0]) * 1e6:.0f} um" for name, ab in (("bottom", bot), ("top", top)) if ab]
+    notes = [*m.notes, (f"copper as zero-thickness sheets ({m.preset} mesh preset): the thickness of "
+                        f"{len(removed)} copper layer(s) ({', '.join(f'{(b - a) * 1e6:.0f}' for a, b in removed)} um)"
+                        " is taken out of the stack, so every dielectric keeps its own thickness and every cavity is "
+                        "exact" + (f"; the outer layer(s) bounding no cavity ({', '.join(kept)}) keep their height, "
+                                   "their sheet at the outer face and their thickness added to the dielectric next to "
+                                   "it" if kept else "") + " (spec §6.7)")]
+    return replace(m, metals=[(layer, g, sheet(z0, z1), sheet(z0, z1)) for layer, g, z0, z1 in m.metals],
+                   vias=[(x, y, s, z_(z0), z_(z1)) for x, y, s, z0, z1 in m.vias],
+                   dielectrics=[dielectric(*d) for d in m.dielectrics],
+                   ports=[(n, (b[0], b[1], z_(b[2]), b[3], b[4], z_(b[5])), ax) for n, b, ax in m.ports],
+                   straps=[(n, g, z_(z)) for n, g, z in m.straps], notes=notes, strap_l=dict(m.strap_l),
+                   cavities=[(z_(a), z_(b)) for a, b in m.cavities])
 
 
 def _reaches_plate(board: Board, pads: list[Pad], side: list[Pad], layer: str, plates: list[str], net: str,

@@ -68,7 +68,9 @@ PdnResult.fullwave, and:
   first mode with the worse |Z_in| there; z_complex, the effectiveness, the other loads and the shares stay the 2D
   model's (curve_for checks z_complex against the cached curve). The full-wave Z_board keeps its stacked straps'
   residual loop (FwModel.strap_l) in the sign-off: a few tens of pH more at those ports, on the safe side; the
-  comparison adds it to the 2D side instead (R17.2). An UNVALIDATED note while fullwave_validated() fails. A
+  comparison adds it to the 2D side instead (R17.2). An UNVALIDATED note while fullwave_validated(fw.preset) fails
+  (each mesh preset is validated on its own, spec §6.7; PdnResult.fullwave["preset"]); a CAUTION note with its f_lo
+  when a run was stopped by the check's time limit (PdnResult.fullwave["capped"]). A
   FullwaveError while its peaks are refined into the grid leaves the comparison and a CAUTION "full-wave not used":
   the 2D curve signs off.
 
@@ -973,17 +975,22 @@ def _comparison_dict(c) -> dict:
 def _fullwave(board: Board, spec: RailSpec, curve: _Curve, f: np.ndarray, zc: np.ndarray, corners: np.ndarray,
               f_max: float, fw: FwResult) -> _Fw:
     """The full-wave check against the sign-off curve (module docstring: Full-wave)."""
-    ok, why = fullwave_validated()
+    ok, why = fullwave_validated(fw.preset)
     d = {"key": fw.key, "mode": fw.mode, "stale": bool(fw.stale), "used": False, "f_lo": float(fw.f_lo),
          "f_top": float(fw.f_top), "r_t": float(fw.r_t), "ports": list(fw.names), "runs": int(fw.runs),
          "cells": int(fw.cells), "rung_down": bool(fw.rung_down), "validated": [bool(ok), why], "comparison": None,
-         "source": None, "notes": list(fw.notes)}
+         "source": None, "notes": list(fw.notes), "preset": fw.preset, "capped": bool(fw.capped)}
     out = _Fw(f, zc, corners, None, None, d, [])
     if fw.stale:
         out.notes.append(Note("full-wave result stale (the board, its stackup, mesh, ports or R_t changed since it "
                               "ran): not used", INFO))
         return out
-    if not fw.rung_down:
+    if fw.capped:
+        out.notes.append(Note("full-wave: " + "; ".join(n for n in fw.notes if "time limit" in n)
+                              if any("time limit" in n for n in fw.notes) else
+                              f"full-wave: a run was stopped by the time limit: trusted above f_lo "
+                              f"{fw.f_lo / 1e6:.0f} MHz only (spec §6.7)", CAUTION))
+    if not fw.rung_down and not fw.capped:
         out.notes.append(Note("full-wave: " + "; ".join(n for n in fw.notes if "rung down" in n) + " (spec §6.5)"
                               if any("rung down" in n for n in fw.notes) else
                               "full-wave: a run ended without ringing down (not rung down): stopped by its max_steps; "

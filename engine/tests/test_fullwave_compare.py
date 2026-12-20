@@ -27,7 +27,7 @@ from emsolver.pdn.fullwave.compare import (
     signoff_source,
     z_full_runs,
 )
-from emsolver.pdn.fullwave.post import FwRun
+from emsolver.pdn.fullwave.post import FwRun, f_lo_rule
 from emsolver.pdn.plane import run as pr
 from emsolver.pdn.plane.network import z_elements, z_in, z_terminated
 from test_findings import STRIP_DECAPS, STRIP_SPEC, STRIP_VRM, _strip_board
@@ -92,7 +92,8 @@ def test_fw_result_from_runs():
     names = ("C1", "U1", "U2")
     runs = _runs(R3, names, [0, 1, 2])
     f = np.array([1e8, 1e9])
-    quick = fw_result(runs[1:2], key="k" * 64, mode="quick", f=f, r_t=0.5, f_top=2e9, strap_l={"U1": 2e-11})
+    quick = fw_result(runs[1:2], key="k" * 64, mode="quick", f=f, r_t=0.5, f_top=2e9, strap_l={"U1": 2e-11},
+                      preset="fine")
     u, i = runs[1].freq(f)
     assert quick.mode == "quick" and quick.names == names and quick.excite == 1 and quick.zb is None
     assert np.allclose(quick.z_term, u / i[:, [1]])
@@ -101,11 +102,29 @@ def test_fw_result_from_runs():
     assert quick.f_lo == pytest.approx(runs[1].f_lo) and quick.f_top == 2e9 and quick.strap_l == {"U1": 2e-11}
     loads = quick.loads(np.array([3e8]))  # the terminations the run had, as its probes see them: -U_o / I_o
     assert np.isnan(loads[0, 1]) and np.allclose(loads[0, [0, 2]], -uu[0, [0, 2]] / ii[0, [0, 2]])
-    full = fw_result(runs, key="k" * 64, mode="full", f=f, r_t=0.5, f_top=2e9, strap_l={})
+    full = fw_result(runs, key="k" * 64, mode="full", f=f, r_t=0.5, f_top=2e9, strap_l={}, preset="fine")
     assert full.z_term is None and np.allclose(full.zb, R3[None])
     assert full.rung_down and not full.stale
     with pytest.raises(FullwaveError, match="quick"):
-        fw_result(runs, key="k" * 64, mode="quick", f=f, r_t=0.5, f_top=2e9, strap_l={})
+        fw_result(runs, key="k" * 64, mode="quick", f=f, r_t=0.5, f_top=2e9, strap_l={}, preset="fine")
+
+
+def test_fw_result_carries_the_preset_and_the_time_cap():
+    """fw_result records the mesh preset the runs were made on (fullwave_validated is per preset, spec §6.7) and
+    whether a run was stopped by the time limit: such a result counts only above the f_lo its simulated time reached
+    (§6.5, the time-capped rule), its f_lo the latest of the runs', and a note says so."""
+    from dataclasses import replace
+
+    names = ("C1", "U1", "U2")
+    runs = _runs(R3, names, [0, 1, 2])
+    f = np.array([1e8, 1e9])
+    plain = fw_result(runs, key="k" * 64, mode="full", f=f, r_t=0.5, f_top=2e9, strap_l={}, preset="fine")
+    assert plain.preset == "fine" and not plain.capped
+    capped = [replace(runs[0], ended="time_cap", steps=20_000, f_fit=20e6, budget_s=900.0), *runs[1:]]
+    res = fw_result(capped, key="k" * 64, mode="full", f=f, r_t=0.5, f_top=2e9, strap_l={}, preset="fast")
+    assert res.preset == "fast" and res.capped
+    assert res.f_lo == max(r.f_lo for r in capped) == capped[0].f_lo == f_lo_rule(capped[0].t_end, "time_cap", 20e6)
+    assert any("time limit" in n and "C1" in n for n in res.notes)
 
 
 # ---- compare (synthetic) ----------------------------------------------------------------------------------------
@@ -626,7 +645,7 @@ def test_fullwave_notes_unvalidated_and_not_rung_down(strip2d, monkeypatch):
     from emsolver.notes import CAUTION, UNVALIDATED, severity_of
 
     board, _base, curve = strip2d
-    monkeypatch.setattr(pr, "fullwave_validated", lambda: (False, "no full-wave validation record"))
+    monkeypatch.setattr(pr, "fullwave_validated", lambda preset="fine": (False, "no full-wave validation record"))
     fw = replace(_scaled_full(curve, lambda f: np.full(f.shape, 1.1)), rung_down=False,
                  notes=("U1: its record ends 6.0 dB below its peak (not rung down)",))
     r = _rerun(board, fw)
@@ -635,8 +654,35 @@ def test_fullwave_notes_unvalidated_and_not_rung_down(strip2d, monkeypatch):
     ring = [w for w in r.warnings if severity_of(w) == CAUTION and "rung down" in w]
     assert ring and r.fullwave["rung_down"] is False and r.fullwave["validated"] == [False,
                                                                                     "no full-wave validation record"]
-    monkeypatch.setattr(pr, "fullwave_validated", lambda: (True, "ok"))
+    monkeypatch.setattr(pr, "fullwave_validated", lambda preset="fine": (True, "ok"))
     assert not [w for w in _rerun(board, fw).warnings if severity_of(w) == UNVALIDATED and "full-wave" in w]
+
+
+def test_fullwave_validated_per_preset_at_run_level(strip2d, monkeypatch):
+    """The UNVALIDATED note follows the result's own mesh preset (fullwave_validated(fw.preset)): a Fast result is
+    labelled while Fast is not validated, even with Fine validated; a time-capped result gets a CAUTION note with
+    its f_lo."""
+    from dataclasses import replace
+
+    from emsolver.notes import CAUTION, UNVALIDATED, severity_of
+
+    board, _base, curve = strip2d
+    asked = []
+
+    def gate(preset="fine"):
+        asked.append(preset)
+        return preset == "fine", "ok" if preset == "fine" else f"{preset} mesh preset: not recorded"
+
+    monkeypatch.setattr(pr, "fullwave_validated", gate)
+    fw = _scaled_full(curve, lambda f: np.full(f.shape, 1.1))
+    r = _rerun(board, replace(fw, preset="fast"))
+    unval = [w for w in r.warnings if severity_of(w) == UNVALIDATED and "full-wave" in w]
+    assert asked[-1] == "fast" and unval and "fast mesh preset" in unval[0]
+    assert r.fullwave["preset"] == "fast" and r.fullwave["validated"][0] is False
+    r = _rerun(board, replace(fw, capped=True, notes=("U1: stopped by the time limit at 3 ns",)))
+    assert asked[-1] == "fine" and not [w for w in r.warnings if severity_of(w) == UNVALIDATED and "full-wave" in w]
+    capped = [w for w in r.warnings if severity_of(w) == CAUTION and "time limit" in w]
+    assert capped and r.fullwave["capped"] is True
 
 
 # ---- PDN-FULLWAVE's headline: the actual disagreement ------------------------------------------------------------

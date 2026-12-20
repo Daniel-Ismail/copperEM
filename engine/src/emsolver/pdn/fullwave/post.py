@@ -14,6 +14,15 @@ then is missing at low frequency, and §6.5 trusts the result only above f_lo = 
 z_full: P excitations (port k driven through R_t, every other port terminated in R_t, spec §6.4's full check) give
 P columns of port voltages and currents; stacking them, Z = V I^-1 exactly.
 
+The f_lo rule (f_lo_rule, spec §6.5, §6.7; Task 20a's case-6 study): f_lo = K / t_end by how the run ended, never
+below the Debye fit's band (FwRun.f_fit). K = F_LO_PER_T (5) for a run to its bound; F_LO_PER_T_RINGDOWN (1) for one
+stopped on its ring-down (ringdown_at: every port 50 dB down over the last 10 % of the time): on case 6's records
+(fit 30 MHz, stopped at 2.40 ns, f_lo 417 MHz), Z = V I^-1 is within 0.35 % of the 42 ns record at f_lo for every cut
+where the stop holds (2.4-30 ns), within 0.8 % at f_lo / 2; F_LO_PER_T_CAP (5) for one stopped by its time limit
+before it rang down, conservative (case 6 cut at 1.8-2.2 ns, its currents 38-49 dB down: within 0.6 % from 5 / t_end
+to 3 GHz, but 1.8-4.8 % at 4 GHz near the cavity's resonances; a cut record's peaks may be under-resolved whatever
+its f_lo, and the result says so).
+
 FwRun is one excitation's record (read_run, the cache): the port names in the model's order (a region crop drops
 ports, so a port is named, never only numbered), the time base, every port's u and i, and how the run ended.
 
@@ -34,16 +43,23 @@ A record must be whole and sane before it is cached:
 
 from __future__ import annotations
 
+import bisect
 import json
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
 
 from . import FullwaveError
 
-F_LO_PER_T = 5.0  # f_lo = F_LO_PER_T / t_end (spec §6.5: "a few / simulated time")
+F_LO_PER_T = 5.0  # f_lo = F_LO_PER_T / t_end (spec §6.5: "a few / simulated time"): a run to its bound
+F_LO_PER_T_RINGDOWN = 1.0  # f_lo of a run stopped on its ring-down (f_lo_rule; Task 20a's case-6 study)
+F_LO_PER_T_CAP = 5.0  # f_lo of a run stopped by its time limit before it rang down (f_lo_rule): conservative
+RINGDOWN_STOP_DB = 50.0  # ringdown_at: a run stops once its port signals are this far below their peak ...
+RINGDOWN_WINDOW = 0.1  # ... over the last RINGDOWN_WINDOW of the time elapsed (no stop on a passing zero crossing)
+_ENDED_K = {"end_db": F_LO_PER_T, "max_steps": F_LO_PER_T, "ringdown": F_LO_PER_T_RINGDOWN,
+            "time_cap": F_LO_PER_T_CAP}
 RUN_FILE = "run.json"  # runner.run_excitation's record beside the probe files: dt, steps, how the run ended
 RECORD_RTOL = 1e-5  # read_run: steps x dt is known to this (openEMS prints dt to 6 digits)
 RINGDOWN_DB = 10.0  # check_run: the end of a record at least this far below its peak (a factor 3.16 in amplitude)
@@ -62,8 +78,11 @@ class FwRun:
     i: np.ndarray  # (P, N) current into the rail, A (on the same times)
     dt: float  # openEMS's time step, s
     steps: int  # time steps run
-    ended: str  # "end_db": the end criterion; "max_steps": the run's bound (f_lo from the bound)
+    ended: str  # "end_db" its end criterion, "max_steps" its bound, "ringdown" the ring-down stop, "time_cap" its
+    # share of the time limit (f_lo_rule)
     rung_down: bool = True  # False: the record ends less than RINGDOWN_DB below its peak (check_run)
+    f_fit: float | None = None  # Hz: the Debye fit's lower band edge (FwSettings.f_lo), when known: f_lo's floor
+    budget_s: float | None = None  # s: the run's share of its check's time limit, if it had one
 
     @property
     def excite_name(self) -> str:
@@ -76,7 +95,7 @@ class FwRun:
 
     @property
     def f_lo(self) -> float:
-        return f_lo(self.t_end)
+        return f_lo_rule(self.t_end, self.ended, self.f_fit)
 
     def freq(self, f: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """(U, I), each (F, P): every port's voltage and current at the frequencies f (Hz)."""
@@ -147,13 +166,113 @@ def f_lo(t_end: float) -> float:
     return F_LO_PER_T / t_end
 
 
+def f_lo_rule(t_end: float, ended: str, f_fit: float | None = None) -> float:
+    """The lowest frequency (Hz) a record of simulated time t_end (s) is trusted at, by how it ended (spec §6.5,
+    §6.7): K / t_end, K F_LO_PER_T for a run to its bound or its end criterion ("max_steps", "end_db"),
+    F_LO_PER_T_RINGDOWN for one stopped on its ring-down ("ringdown": its ports RINGDOWN_STOP_DB down, what is left
+    of the response is below that), F_LO_PER_T_CAP for one stopped by its time limit ("time_cap": cut short,
+    conservative); never below f_fit (the Debye fit's band: the dielectric model holds above it), when given.
+    ValueError for any other `ended`."""
+    try:
+        k = _ENDED_K[ended]
+    except KeyError:
+        raise ValueError(f"unknown end of a run {ended!r}: one of {', '.join(_ENDED_K)}") from None
+    out = k / t_end
+    return max(out, f_fit) if f_fit is not None else out
+
+
+def _last_loud(a: np.ndarray, db: float) -> np.ndarray:
+    """For each sample n of the envelope a (N,), the last sample m <= n louder than db below the peak up to n (-1 for
+    none): a stack of ever smaller values (each sample pops those it is as loud as), searched for the last one above
+    the threshold."""
+    n = len(a)
+    peak = np.maximum.accumulate(a) if n else a
+    thr = peak * 10 ** (-db / 20)
+    out = np.full(n, -1, dtype=np.int64)
+    idx: list[int] = []
+    neg: list[float] = []  # -a of the stack: ascending, for bisect
+    for k in range(n):
+        v = float(a[k])
+        while neg and -neg[-1] <= v:
+            neg.pop()
+            idx.pop()
+        neg.append(-v)
+        idx.append(k)
+        j = bisect.bisect_left(neg, -float(thr[k])) - 1  # entries with -a < -thr, i.e. a > thr: a prefix
+        out[k] = idx[j] if j >= 0 else -1
+    return out
+
+
+def _envelopes(u: np.ndarray, i: np.ndarray):
+    """The largest |u| and the largest |i| of any port at each sample: (N,) each."""
+    for x in (u, i):
+        yield np.max(np.abs(np.atleast_2d(np.asarray(x, dtype=float))), axis=0)
+
+
+def ringdown_at(t: np.ndarray, u: np.ndarray, i: np.ndarray, *, db: float | None = None,
+                window: float | None = None) -> float | None:
+    """The time (s) at which the ring-down stop holds first on a record (t (N,), u and i (P, N) every port's): the
+    first sample time T with every port's voltage db (RINGDOWN_STOP_DB by default) below the voltages' peak up to T
+    over the last `window` (RINGDOWN_WINDOW by default) of the time elapsed, [T (1 - window), T], and the currents the
+    same below theirs (the port cell's displacement current rings longer than the voltage, Task 18). None when it
+    never holds (still ringing, or no signal). The runner checks it (ringdown_now) on the probe files while openEMS
+    runs."""
+    db = RINGDOWN_STOP_DB if db is None else db
+    w = RINGDOWN_WINDOW if window is None else window
+    t = np.asarray(t, dtype=float)
+    if t.size < 2:
+        return None
+    ok = np.ones(t.size, dtype=bool)
+    lo = np.searchsorted(t, t * (1 - w), side="left")  # each window's first sample
+    for a in _envelopes(u, i):
+        if not np.any(a > 0):
+            return None
+        ok &= (_last_loud(a, db) < lo) & (np.maximum.accumulate(a) > 0)
+    hit = np.flatnonzero(ok)
+    return float(t[hit[0]]) if hit.size else None
+
+
+def ringdown_now(t: np.ndarray, u: np.ndarray, i: np.ndarray, *, db: float | None = None,
+                 window: float | None = None) -> bool:
+    """Whether the ring-down stop (ringdown_at) holds at the record's last sample: the voltages over the last `window`
+    of the time elapsed db below their peak, and the currents below theirs."""
+    db = RINGDOWN_STOP_DB if db is None else db
+    w = RINGDOWN_WINDOW if window is None else window
+    t = np.asarray(t, dtype=float)
+    if t.size < 2:
+        return False
+    inside = t >= t[-1] * (1 - w)
+    for a in _envelopes(u, i):
+        peak = float(a.max()) if a.size else 0.0
+        if not peak > 0 or float(a[inside].max()) > peak * 10 ** (-db / 20):
+            return False
+    return True
+
+
+def cut_at_ringdown(run: FwRun, db: float | None = None) -> FwRun:
+    """A run stopped on its ring-down ("ringdown") cut at the first sample where the stop holds (ringdown_at): the
+    runner notices the ring-down some seconds after it holds (it polls the probe files), so the record is cut where
+    it held, the same on every machine (the validation record reproduces). Any other run, or one where it never
+    holds, as it is."""
+    if run.ended != "ringdown":
+        return run
+    at = ringdown_at(run.t, run.u, run.i, db=db)
+    if at is None:
+        return run
+    n = int(np.searchsorted(run.t, at, side="right"))
+    return replace(run, t=run.t[:n], u=run.u[:, :n], i=run.i[:, :n], steps=round(at / run.dt))
+
+
 def read_run(workdir: Path, names: list[str] | tuple[str, ...], excite: int) -> FwRun:
     """The FwRun of the run in workdir (runner.run_excitation): every port's probes (port i = names[i]) on one time
-    base, and the run's record (RUN_FILE)."""
+    base, and the run's record (RUN_FILE: also the Debye fit's band edge and the run's share of a time limit, when
+    it has them)."""
     workdir = Path(workdir)
     try:
         info = json.loads((workdir / RUN_FILE).read_text(encoding="utf-8"))
         dt, steps, ended = float(info["dt"]), int(info["steps"]), str(info["ended"])
+        f_fit = float(info["f_fit"]) if info.get("f_fit") is not None else None
+        budget_s = float(info["budget_s"]) if info.get("budget_s") is not None else None
     except (OSError, ValueError, KeyError, TypeError) as e:
         raise FullwaveError(f"no run record ({RUN_FILE}) in {workdir}: {e}") from None
     ports = [read_port(workdir, k) for k in range(len(names))]
@@ -170,7 +289,7 @@ def read_run(workdir: Path, names: list[str] | tuple[str, ...], excite: int) -> 
                             f"{h:.3g} s)")
     u = np.stack([uk[:n] for _, uk, _ in ports])
     i = np.stack([ik[:n] for _, _, ik in ports])
-    return FwRun(tuple(names), int(excite), t, u, i, dt, steps, ended)
+    return FwRun(tuple(names), int(excite), t, u, i, dt, steps, ended, f_fit=f_fit, budget_s=budget_s)
 
 
 def _tail(run: FwRun) -> int:

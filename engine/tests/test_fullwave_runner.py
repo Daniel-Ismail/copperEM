@@ -39,7 +39,9 @@ F_TOP = 1e9
 # written to FAKE_OEMS_PIDS); "crash" (30 numbered lines to stderr, exit 1); "noprobes" (exit 0 without probe files);
 # "nodt" (prints no time step); "pause" (sleeps 1 s before writing its probes, every value scaled by its pid);
 # "truncated" (probes for the first half of the run only); "nan" (one NaN sample); "grow" (signals that grow); "ring"
-# (signals that keep their amplitude: a high-Q board stopped by its max_steps). With
+# (signals that keep their amplitude: a high-Q board stopped by its max_steps); "live:<ratio>:<pause>" (probes written
+# as it runs, a sample every 20 steps and <pause> s, values decaying by <ratio> a sample, until NumberOfTimesteps or an
+# ABORT file in its directory, as openEMS); "deaf:<ratio>:<pause>" (the same, but it never looks for ABORT). With
 # --no-simulation it only prints the step (FAKE_OEMS_DT, default 5e-14) and exits 1, as openEMS does. Every start
 # appends the excited port to FAKE_OEMS_LOG (set-ups to FAKE_OEMS_SETUP_LOG) and, with FAKE_OEMS_XML_DIR, saves the
 # XML it was given there.
@@ -80,6 +82,37 @@ if mode == f"slow:{{excite}}":
         print(f"[@{{k}}s] Timestep:        {{k * 10}} || Speed:   50.0 MC/s (1.0e-03 s/TS) || Energy: ~1.00e-15 (- 3.00dB)",
               flush=True)
         time.sleep(0.1)
+if mode.startswith(("live:", "deaf:")):
+    # a run that writes its probes as it goes (a sample every 20 steps, flushed, `pause` s apart, each value
+    # (1 + p + 10 excite) ratio^s), stopping at an ABORT file in its directory as openEMS does ("deaf": never)
+    _, ratio, pause = mode.split(":")
+    ratio, pause = float(ratio), float(pause)
+    files = {{(p, kind): open(f"port_{{kind}}_{{p}}", "w") for p in ports for kind in ("ut", "it")}}
+    for fh in files.values():
+        fh.write("% time-domain\n% t/s\tx\n")
+    aborted, last = False, 0
+    for s in range(steps // 20 + 1):
+        if mode.startswith("live:") and os.path.exists("ABORT"):
+            aborted = True
+            break
+        for (p, kind), fh in files.items():
+            fh.write(f"{{(s * 20 + (0.5 if kind == 'it' else 0.0)) * dt!r}}\t"
+                     f"{{(1.0 + p + 10 * excite) * ratio ** s!r}}\n")
+            fh.flush()
+        last = s * 20
+        if s % 10 == 0:
+            print(f"[@       4s] Timestep: {{last:12d}} || Speed:   55.5 MC/s (1.0e-03 s/TS) "
+                  "|| Energy: ~1.00e-20 (-20.00dB)", flush=True)
+        time.sleep(pause)
+    for fh in files.values():
+        fh.close()
+    if aborted:
+        print('openEMS::CheckAbortCond(): Found file "ABORT", aborting simulation gracefully...', file=sys.stderr)
+        print("RunFDTD: Warning: Max. number of timesteps was reached before the end-criteria of -50dB was reached... ",
+              file=sys.stderr)
+    print(f"Time for {{last}} iterations with 1000.00 cells : 0.5 sec")
+    print("Speed: 47.25 MCells/s ")
+    sys.exit(0)
 run = min(steps // 2, 2000)
 print(f"[@       4s] Timestep:          {{run}} || Speed:   55.5 MC/s (1.0e-03 s/TS) || Energy: ~1.00e-20 (-20.00dB)",
       flush=True)
@@ -106,6 +139,11 @@ print("Speed: 47.25 MCells/s ")
 
 @pytest.fixture
 def fake(tmp_path, monkeypatch):
+    return make_fake(tmp_path, monkeypatch)
+
+
+def make_fake(tmp_path, monkeypatch):
+    """The fake openEMS (FAKE) in tmp_path, its logs and environment: (OpenEms, the starts log)."""
     path = tmp_path / "bin" / "openEMS"
     path.parent.mkdir()
     path.write_text(FAKE.format(python=sys.executable))
@@ -293,7 +331,8 @@ def test_cancel_keeps_finished_runs(fake, tmp_path, monkeypatch):
     mesh = build_mesh(m, F_TOP)
     s = FwSettings(r_t=0.5, f_top=F_TOP, f_lo=F_TOP / 100)
     cache = FwCache()
-    key = FwCache.key(m, mesh, s.r_t, s.f_top, f_lo=s.f_lo, debye=s.debye, end_db=s.end_db, version=exe.version)
+    key = FwCache.key(m, mesh, s.r_t, s.f_top, f_lo=s.f_lo, debye=s.debye, end_db=s.end_db, version=exe.version,
+                      stop_db=s.stop_db)
     monkeypatch.setenv("FAKE_OEMS", "slow:1")
     cancel = threading.Event()
     cancelled_at = []
@@ -337,7 +376,8 @@ def test_concurrent_runs_of_one_excitation(fake, tmp_path, monkeypatch):
     m, _ = _model(_board())
     mesh = build_mesh(m, F_TOP)
     s = FwSettings(r_t=0.5, f_top=F_TOP, f_lo=F_TOP / 100)
-    key = FwCache.key(m, mesh, s.r_t, s.f_top, f_lo=s.f_lo, debye=s.debye, end_db=s.end_db, version=exe.version)
+    key = FwCache.key(m, mesh, s.r_t, s.f_top, f_lo=s.f_lo, debye=s.debye, end_db=s.end_db, version=exe.version,
+                      stop_db=s.stop_db)
     barrier = threading.Barrier(2)
     results: dict[int, object] = {}
 
@@ -385,7 +425,8 @@ def test_bad_record_not_cached(fake, tmp_path, monkeypatch, mode, why):
     m, _ = _model(_board())
     mesh = build_mesh(m, F_TOP)
     s = FwSettings(r_t=0.5, f_top=F_TOP, f_lo=F_TOP / 100)
-    key = FwCache.key(m, mesh, s.r_t, s.f_top, f_lo=s.f_lo, debye=s.debye, end_db=s.end_db, version=exe.version)
+    key = FwCache.key(m, mesh, s.r_t, s.f_top, f_lo=s.f_lo, debye=s.debye, end_db=s.end_db, version=exe.version,
+                      stop_db=s.stop_db)
     cache = FwCache()
     with pytest.raises(FullwaveError, match=re.escape(why)) as err:
         run_excitations(exe, m, mesh, s, [2], cache=cache, threads=1, progress=lambda e: None,
@@ -411,7 +452,8 @@ def test_run_not_rung_down_is_cached_with_its_flag(fake, tmp_path, monkeypatch):
     m, _ = _model(_board())
     mesh = build_mesh(m, F_TOP)
     s = FwSettings(r_t=0.5, f_top=F_TOP, f_lo=F_TOP / 100)
-    key = FwCache.key(m, mesh, s.r_t, s.f_top, f_lo=s.f_lo, debye=s.debye, end_db=s.end_db, version=exe.version)
+    key = FwCache.key(m, mesh, s.r_t, s.f_top, f_lo=s.f_lo, debye=s.debye, end_db=s.end_db, version=exe.version,
+                      stop_db=s.stop_db)
     cache = FwCache()
     (run,) = run_excitations(exe, m, mesh, s, [1], cache=cache, threads=1, progress=lambda e: None,
                              cancel=threading.Event(), workroot=tmp_path / "runs")
@@ -553,7 +595,8 @@ def test_openems_one_port_through_the_runner(tmp_path, monkeypatch):
     z = uf[:, 0] / if_[:, 0]
     assert z[0].imag < 0 and z[1].imag > 0, z
     assert any("step" in e for e in events)
-    key = FwCache.key(m, mesh, s.r_t, s.f_top, f_lo=s.f_lo, debye=s.debye, end_db=s.end_db, version=exe.version)
+    key = FwCache.key(m, mesh, s.r_t, s.f_top, f_lo=s.f_lo, debye=s.debye, end_db=s.end_db, version=exe.version,
+                      stop_db=s.stop_db)
     again = FwCache().get(key, 0)
     assert again is not None and np.array_equal(again.u, run.u)
     assert _run_dirs(tmp_path / "runs") == []

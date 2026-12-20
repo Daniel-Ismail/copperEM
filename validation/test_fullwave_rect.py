@@ -31,7 +31,15 @@ pulse are at their limits and the (1, 1) mode just above F_TOP (5.1 GHz) has no 
 is below 4.5 GHz x (1 + compare.MATCH), so rule 3 of the comparison judges |Z| up to F_TOP / 1.15 = 4.35 GHz, and
 from F_LO x 1.15 = 345 MHz (the record's "judged").
 
-The record: engine/src/emsolver/pdn/fullwave/fw_cases.json, which fullwave_validated() reads. Two modes:
+Mesh presets (spec §6.7, presets.py): the case runs on each preset, the same thresholds. Fine is the case as
+recorded before presets (its model, mesh and runs to the bound F_LO needs: stop_db None, so its cache keys are
+unchanged), its entry the record's "cases"; Standard and Fast run the case's model with apply_preset (the plates as
+sheets, the preset's min_space, the port cells kept as lines) and with the ring-down stop (runner.FwSettings'
+default: each run cut where its ports are post.RINGDOWN_STOP_DB down, f_lo by post.f_lo_rule, at least F_LO), their
+entries under "presets": {name: {"cases": ...}}. EMSOLVER_FW_PRESETS (a comma list, default every preset) picks the
+presets a run covers (presets_to_run).
+
+The record: engine/src/emsolver/pdn/fullwave/fw_cases.json, which fullwave_validated(preset) reads. Two modes:
 - reproduce and check (the default; the openems CI job): the case runs (or takes its runs from the cache, FwCache:
   a rerun with the same model, mesh, settings and openEMS is served from it) and its entry must match the committed
   record's within the drift tolerances (check_reproduced); nothing is written.
@@ -68,8 +76,9 @@ from emsolver.pdn.fullwave import mesh as fm
 from emsolver.pdn.fullwave.cache import FwCache
 from emsolver.pdn.fullwave.compare import compare, fw_result, hammerstad_dl
 from emsolver.pdn.fullwave.csx import debye_eps, debye_fit
-from emsolver.pdn.fullwave.geometry import MIN_SPACE_M, FwModel
+from emsolver.pdn.fullwave.geometry import MIN_SPACE_M, FwModel, apply_preset
 from emsolver.pdn.fullwave.locate import locate_openems
+from emsolver.pdn.fullwave.presets import PRESET_NAMES, get_preset
 from emsolver.pdn.fullwave.runner import FwSettings, run_excitations
 from emsolver.pdn.plane.validated import fw_cases_path
 from segmentation import Material, RectModel
@@ -93,6 +102,7 @@ GRID = 400  # fw_result's stored grid over [F_LO, F_TOP] (compare evaluates the 
 
 
 RECORD_ENV = "EMSOLVER_RECORD_FW_CASES"  # "1": record the cases (module docstring), else reproduce and check
+PRESETS_ENV = "EMSOLVER_FW_PRESETS"  # the mesh presets to run, a comma list (module docstring); default: all
 DRIFT_F_REL = 1e-3
 DRIFT_REL_DIFF = 1e-3
 DRIFT_DB = 0.05
@@ -105,6 +115,30 @@ _NOT_CHECKED = frozenset({"wall_s", "from_cache", "at_hz", "worst"})
 def recording() -> bool:
     """Whether this run records the cases (EMSOLVER_RECORD_FW_CASES=1) rather than reproducing and checking them."""
     return os.environ.get(RECORD_ENV) == "1"
+
+
+def presets_to_run() -> tuple[str, ...]:
+    """The mesh presets this run covers: EMSOLVER_FW_PRESETS (a comma list of presets.PRESET_NAMES), else all."""
+    raw = os.environ.get(PRESETS_ENV, "").strip()
+    if not raw:
+        return PRESET_NAMES
+    names = tuple(n.strip() for n in raw.split(",") if n.strip())
+    for n in names:
+        get_preset(n)  # an unknown name is an error, not a silent skip
+    return names
+
+
+def preset_params() -> list:
+    """pytest parameters, one per preset, those not in presets_to_run() skipped."""
+    run = presets_to_run()
+    return [pytest.param(n, marks=() if n in run else pytest.mark.skip(reason=f"{PRESETS_ENV} leaves out {n}"))
+            for n in PRESET_NAMES]
+
+
+def preset_settings(preset: str, **kw) -> FwSettings:
+    """The check's settings on a preset: Fine runs to its bound (no ring-down stop: the record and the cache keys of
+    the runs before presets), Standard and Fast with the ring-down stop (runner.FwSettings' default)."""
+    return FwSettings(**kw, stop_db=None) if preset == "fine" else FwSettings(**kw)
 
 
 class FreshCache(FwCache):
@@ -147,34 +181,43 @@ def _drift(path: str, got, want, tol: tuple[str, float]) -> list[str]:
     return [] if ok else [f"{path}: {got!r}, the record {want!r} ({kind} tolerance {t if kind != 'peaks' else ''})"]
 
 
-def check_reproduced(name: str, entry: dict) -> None:
-    """Assert that this run's entry of case `name` matches the committed record's within the drift tolerances
-    (module docstring): the record is reproduced by the code and the openEMS it runs."""
+def _cases_of(doc: dict, preset: str) -> dict | None:
+    """The record's cases of a preset: Fine's are "cases", the others' "presets": {name: {"cases": ...}}."""
+    if preset == "fine":
+        return doc.get("cases")
+    return ((doc.get("presets") or {}).get(preset) or {}).get("cases")
+
+
+def check_reproduced(name: str, entry: dict, preset: str = "fine") -> None:
+    """Assert that this run's entry of case `name` on `preset` matches the committed record's within the drift
+    tolerances (module docstring): the record is reproduced by the code and the openEMS it runs."""
     try:
         doc = json.loads(Path(str(fw_cases_path())).read_text(encoding="utf-8"))
     except (OSError, ValueError) as e:
         raise AssertionError(f"no readable full-wave record ({e}): record the cases locally with {RECORD_ENV}=1")
-    want = doc.get("cases", {}).get(name)
-    assert want is not None, f"case {name} is not in the record: record it locally with {RECORD_ENV}=1"
+    want = (_cases_of(doc, preset) or {}).get(name)
+    assert want is not None, (f"case {name} ({preset} mesh preset) is not in the record: record it locally with "
+                              f"{RECORD_ENV}=1")
     got = json.loads(json.dumps(entry))
     diffs = _drift(name, got, want, ("other", DRIFT_OTHER_REL))
-    assert not diffs, (f"case {name} does not reproduce the committed record (re-record locally with {RECORD_ENV}=1 "
-                       "if the change is meant):\n" + "\n".join(diffs))
+    assert not diffs, (f"case {name} ({preset} mesh preset) does not reproduce the committed record (re-record "
+                       f"locally with {RECORD_ENV}=1 if the change is meant):\n" + "\n".join(diffs))
 
 
-def settle(name: str, entry: dict, cached: bool) -> None:
+def settle(name: str, entry: dict, cached: bool, preset: str = "fine") -> None:
     """Record the case (recording(): a fresh run only) or check that it reproduces the committed record."""
     if recording():
         assert not cached and entry["from_cache"] is False
-        record_case(name, entry)
-    check_reproduced(name, entry)
+        record_case(name, entry, preset)
+    check_reproduced(name, entry, preset)
 
 
-def record_case(name: str, entry: dict) -> None:
-    """Write case `name` into the full-wave validation record (fw_cases_path(), package data), keeping the other
-    cases; atomic (a temp file, then os.replace). Only when recording (EMSOLVER_RECORD_FW_CASES=1), from a source
-    checkout: fw_cases_path() is the package's own file, so in an installed (non-editable) package this would write
-    into site-packages; the openems CI job never records, it reproduces and checks (check_reproduced)."""
+def record_case(name: str, entry: dict, preset: str = "fine") -> None:
+    """Write case `name` of `preset` into the full-wave validation record (fw_cases_path(), package data), keeping
+    the other cases and presets; atomic (a temp file, then os.replace). Only when recording
+    (EMSOLVER_RECORD_FW_CASES=1), from a source checkout: fw_cases_path() is the package's own file, so in an
+    installed (non-editable) package this would write into site-packages; the openems CI job never records, it
+    reproduces and checks (check_reproduced)."""
     path = Path(str(fw_cases_path()))
     try:
         doc = json.loads(path.read_text(encoding="utf-8"))
@@ -182,10 +225,15 @@ def record_case(name: str, entry: dict) -> None:
             raise TypeError("no cases")
     except (OSError, ValueError, TypeError, AttributeError):
         doc = {"cases": {}}
-    doc["cases"][name] = entry
+    if preset == "fine":
+        doc["cases"][name] = entry
+    else:
+        presets = doc.setdefault("presets", {})
+        presets.setdefault(preset, {}).setdefault("cases", {})[name] = entry
     doc["about"] = ("validation cases 6 (validation/test_fullwave_rect.py) and 7 (validation/test_fullwave_vs_2d.py) "
-                    f"as last recorded ({RECORD_ENV}=1, fresh runs); the openems CI job reproduces and checks them; "
-                    "read by emsolver.pdn.plane.validated.fullwave_validated")
+                    f"as last recorded ({RECORD_ENV}=1, fresh runs): the fine mesh preset's under \"cases\", the "
+                    "others' under \"presets\" (spec §6.7); the openems CI job reproduces and checks them; read by "
+                    "emsolver.pdn.plane.validated.fullwave_validated(preset)")
     fd, tmp = tempfile.mkstemp(prefix="fw_cases.", suffix=".tmp", dir=path.parent)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
@@ -213,21 +261,24 @@ def verdict(cmps: list, **extra) -> dict:
             "judged": [max(float(c.judged[0]) for c in cmps), min(float(c.judged[1]) for c in cmps)], **extra}
 
 
-def case_model() -> tuple[FwModel, fm.FwMesh]:
-    """The plane pair and its two ports as a FwModel, and its mesh (module docstring)."""
+def case_model(preset: str = "fine") -> tuple[FwModel, fm.FwMesh]:
+    """The plane pair and its two ports as a FwModel on the mesh preset (apply_preset; module docstring), and its
+    mesh: build_mesh and PORT_CELLS cells across each port (on Standard and Fast those lines kept exactly)."""
     z1, z2 = T_CU, T_CU + D
     plate = MultiPolygon([box(0.0, 0.0, A, B)])
     ports = [(f"P{k + 1}", (x - PORT_W / 2, y - PORT_W / 2, z1, x + PORT_W / 2, y + PORT_W / 2, z2), 2)
              for k, (x, y) in enumerate(PORTS)]
     m = FwModel([("B.Cu", plate, 0.0, z1), ("F.Cu", plate, z2, z2 + T_CU)], [], [(z1, z2, EPS_R, TAN_D)], ports, [],
                 None, [], plate, {}, MIN_SPACE_M, [(z1, z2)])
+    m = apply_preset(m, preset)
     base = fm.build_mesh(m, F_TOP)
     h = C0 / (F_TOP * math.sqrt(EPS_R)) / fm.LAMBDA_DIV
+    pin = get_preset(preset).pin_ports
 
     def with_ports(lines, k):
-        extra = [float(v) for _, b, _ in ports for v in np.linspace(b[k], b[k + 3], PORT_CELLS + 1)]
-        merged = fm._merge(list(lines) + extra, MIN_SPACE_M)
-        return fm._graded(merged, lambda lo, hi: np.full(lo.shape, h), MIN_SPACE_M)
+        extra = [float(v) for _, b, _ in m.ports for v in np.linspace(b[k], b[k + 3], PORT_CELLS + 1)]
+        merged = fm._merge(list(lines) + extra, m.min_space, extra if pin else ())
+        return fm._graded(merged, lambda lo, hi: np.full(lo.shape, h), m.min_space)
 
     return m, fm.FwMesh(with_ports(base.x, 0), with_ports(base.y, 1), base.z)
 
@@ -249,21 +300,24 @@ def analytic(dl: float):
 
 
 @pytest.mark.openems
-def test_fullwave_rect_against_the_analytic_cavity(tmp_path):
+@pytest.mark.parametrize("preset", preset_params())
+def test_fullwave_rect_against_the_analytic_cavity(preset, tmp_path):
     exe = locate_openems()
     if exe is None:
         pytest.skip("openEMS not found (EMSOLVER_OPENEMS or PATH; tools/openems/build.sh)")
-    m, mesh = case_model()
-    s = FwSettings(r_t=R_T, f_top=F_TOP, f_lo=F_LO)
+    m, mesh = case_model(preset)
+    s = preset_settings(preset, r_t=R_T, f_top=F_TOP, f_lo=F_LO)
     cache = run_cache()
-    key = FwCache.key(m, mesh, s.r_t, s.f_top, f_lo=s.f_lo, debye=s.debye, end_db=s.end_db, version=exe.version)
+    key = FwCache.key(m, mesh, s.r_t, s.f_top, f_lo=s.f_lo, debye=s.debye, end_db=s.end_db, version=exe.version,
+                      stop_db=s.stop_db)
     cached = all(cache.get(key, k) is not None for k in range(2))
     t0 = time.perf_counter()
     runs = run_excitations(exe, m, mesh, s, [0, 1], cache=cache, threads=os.cpu_count() or 1,
-                           progress=lambda _: None, cancel=threading.Event(), workroot=tmp_path)
+                           progress=lambda _: None, cancel=threading.Event(), workroot=tmp_path,
+                           time_limit_s=None)  # the record is of the mesh, not of the time limit
     wall = time.perf_counter() - t0
     fw = fw_result(runs, key=key, mode="full", f=np.geomspace(F_LO, F_TOP, GRID), r_t=R_T, f_top=F_TOP, strap_l={},
-                   cells=mesh.cells)
+                   cells=mesh.cells, preset=preset)
     dl = hammerstad_dl(A, D, EPS_R)
     raw = [compare(fw, analytic(0.0), R_T, k, F_MAX, peak_tol=PEAK_TOL, db_tol=DB_TOL) for k in range(2)]
     eff = [compare(fw, analytic(dl), R_T, k, F_MAX, peak_tol=PEAK_TOL, db_tol=DB_TOL) for k in range(2)]
@@ -275,10 +329,14 @@ def test_fullwave_rect_against_the_analytic_cavity(tmp_path):
         f"dimensions of Hammerstad's edge extension (1975; Balanis, Antenna Theory, eqs. 14-1, 14-2): "
         f"{dl * 1e3:.4f} mm per edge"), raw=verdict(raw), plane_c_pf={k: v * 1e12 for k, v in c_of.items()},
         cells=mesh.cells, runs=len(runs), f_lo=fw.f_lo, f_top=F_TOP, r_t=R_T, rung_down=fw.rung_down,
-        steps=[r.steps for r in runs], dt=runs[0].dt, wall_s=wall, from_cache=cached)
+        steps=[r.steps for r in runs], dt=runs[0].dt, wall_s=wall, from_cache=cached,
+        **({} if preset == "fine" else {"ended": [r.ended for r in runs]}))
     print(json.dumps(entry, indent=1))
-    settle("6", entry, cached)
-    assert fw.rung_down and fw.f_lo <= F_LO * 1.001
+    settle("6", entry, cached, preset)
+    if preset == "fine":
+        assert fw.rung_down and fw.f_lo <= F_LO * 1.001
+    else:  # stopped on the ring-down, trusted from the ring-down rule's f_lo (at least F_LO, the fit's band)
+        assert fw.rung_down and all(r.ended == "ringdown" for r in runs), [r.ended for r in runs]
     assert entry["passed"], entry
 
 

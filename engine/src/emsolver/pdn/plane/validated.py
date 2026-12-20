@@ -82,6 +82,7 @@ from ...model import (
 )
 from ...project import RailSpec
 from ..elements import Decap, Vrm
+from ..fullwave.presets import PRESET_NAMES
 from ..mounting import REQUIRED_CASES, load_cases
 from .branch import port_branches
 from .cavities import Cavity, find_cavities
@@ -569,6 +570,7 @@ def plane_model_validated() -> tuple[bool, str]:
 
 FW_CASES_FILE = "fw_cases.json"  # in emsolver.pdn.fullwave: validation/test_fullwave_rect.py (6), _vs_2d.py (7)
 FW_REQUIRED = ("6",)  # spec §8: full-wave results are "validated" only while case 6 passes
+FW_REQUIRED_PRESET = ("6", "7_lshape", "7_slot")  # spec §6.7: a coarser mesh preset, on cases 6 and 7 each
 
 
 def fw_cases_path():
@@ -576,29 +578,44 @@ def fw_cases_path():
     return resources.files("emsolver.pdn.fullwave").joinpath(FW_CASES_FILE)
 
 
-def fullwave_validated() -> tuple[bool, str]:
+def fullwave_validated(preset: str = "fine") -> tuple[bool, str]:
     """(True, summary) while the full-wave validation record (fw_cases_path: validation case 6, the openEMS full check
     of a 20 x 20 mm plane pair against the analytic cavity, and case 7, against the 2D model on an L-shape and a
-    slotted plane, as the openems validation job last wrote it) holds case 6 and every case in it passed. Fails
-    closed: no record, an unreadable one, case 6 not in it, or any case whose "passed" is not true gives
-    (False, reason). Not cached: the job may rewrite the record while the engine runs, and reading it is cheap."""
+    slotted plane, as the openems validation job last wrote it) holds, for the mesh preset `preset`, its required
+    cases and every case of it passed. Fine (the default) reads the record's "cases" and needs case 6 (FW_REQUIRED, as
+    before presets); Standard and Fast read their own entry, "presets": {name: {"cases": ...}}, and need cases 6,
+    7_lshape and 7_slot (FW_REQUIRED_PRESET, spec §6.7), their reasons prefixed "<preset> mesh preset: ". Fails
+    closed: no record, an unreadable one, a preset not recorded, a required case not in it, any case whose "passed"
+    is not true, or an unknown preset gives (False, reason). Not cached: the job may rewrite the record while the
+    engine runs, and reading it is cheap."""
+    if preset not in PRESET_NAMES:
+        return False, f"unknown mesh preset {preset!r}: one of {', '.join(PRESET_NAMES)}"
+    fine = preset == "fine"
+    pre = "" if fine else f"{preset} mesh preset: "
     path = fw_cases_path()
     try:
         if not path.is_file():
-            return False, f"no full-wave validation record ({FW_CASES_FILE}: run the openems validation job)"
-        cases = json.loads(path.read_text(encoding="utf-8"))["cases"]
+            return False, f"{pre}no full-wave validation record ({FW_CASES_FILE}: run the openems validation job)"
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        if fine:
+            cases = doc["cases"]
+        else:
+            entry = (doc.get("presets") or {}).get(preset)
+            if entry is None:
+                return False, f"{pre}not recorded in {FW_CASES_FILE} (run the openems validation job)"
+            cases = entry["cases"]
         if not isinstance(cases, dict) or not all(isinstance(c, dict) for c in cases.values()):
             raise ValueError("'cases' is not an object of case records")
     except Exception as e:  # noqa: BLE001 - fail closed on anything
-        return False, f"full-wave validation record unreadable: {type(e).__name__}: {e}"
-    for name in FW_REQUIRED:
+        return False, f"{pre}full-wave validation record unreadable: {type(e).__name__}: {e}"
+    for name in FW_REQUIRED if fine else FW_REQUIRED_PRESET:
         if name not in cases:
-            return False, f"case {name}: not recorded in {FW_CASES_FILE}"
+            return False, f"{pre}case {name}: not recorded in {FW_CASES_FILE}"
     for name in sorted(cases):
         c = cases[name]
         if c.get("passed") is not True:
             why = c.get("why") or _fw_why(c)
-            return False, f"case {name}: failed" + (f" ({why})" if why else "")
+            return False, f"{pre}case {name}: failed" + (f" ({why})" if why else "")
     versions = sorted({str(c["openems"]) for c in cases.values() if c.get("openems")})
     rows = []
     for name in sorted(cases):
@@ -607,8 +624,10 @@ def fullwave_validated() -> tuple[bool, str]:
             rows.append(f"case {name} {float(c['max_db']):.2f} dB off the peaks (tolerance {float(c['db_tol']):g} dB)")
         except (KeyError, TypeError, ValueError):
             continue
-    return True, (f"full-wave cases {', '.join(sorted(cases))} pass (openEMS {', '.join(versions) or 'version not '
-                  'recorded'})" + (f": {'; '.join(rows)}" if rows else ""))
+    on = "" if fine else f" on the {preset} mesh preset"
+    built = ", ".join(versions) or "version not recorded"  # one line per replacement field: Python 3.11
+    return True, (f"full-wave cases {', '.join(sorted(cases))} pass{on} (openEMS {built})"
+                  + (f": {'; '.join(rows)}" if rows else ""))
 
 
 def _fw_why(c: dict) -> str:

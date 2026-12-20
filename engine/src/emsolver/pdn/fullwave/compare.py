@@ -122,6 +122,8 @@ class FwResult:
     cells: int = 0
     evaluate: Callable[[np.ndarray], np.ndarray] | None = None  # f -> z_term (quick) or zb (full) at any f
     loads: Callable[[np.ndarray], np.ndarray] | None = None  # quick: f -> (F, P) the run's terminations (NaN: excited)
+    preset: str = "fine"  # the mesh preset of its runs (presets.py: fullwave_validated is per preset)
+    capped: bool = False  # a run was stopped by the check's time limit: trusted above f_lo only (post.f_lo_rule)
 
     def at(self, f: np.ndarray) -> np.ndarray:
         """z_term (quick) or zb (full) at the frequencies f: evaluate, else interpolated in log f from the grid."""
@@ -210,10 +212,13 @@ def z_full_runs(runs: Sequence[FwRun], f: np.ndarray) -> np.ndarray:
 
 
 def fw_result(runs: Sequence[FwRun], *, key: str, mode: str, f: np.ndarray, r_t: float, f_top: float,
-              strap_l: dict[str, float], stale: bool = False, cells: int = 0, notes: Sequence[str] = ()) -> FwResult:
+              strap_l: dict[str, float], preset: str, stale: bool = False, cells: int = 0,
+              notes: Sequence[str] = ()) -> FwResult:
     """The FwResult of a finished check: mode "quick" (one run: z_term = U / I at its excited port) or "full" (one
     run per port: zb = z_full_runs), on the grid f, its evaluate from the runs at any frequency; f_lo the latest of
-    the runs' (§6.5), rung_down every run's (a run that has not is noted)."""
+    the runs' (§6.5, post.f_lo_rule by how each ended), rung_down every run's (a run that has not is noted), capped
+    when a run was stopped by the time limit (noted with its f_lo), on the mesh preset `preset` (no default: the
+    validation that labels it is per preset, plane.validated.fullwave_validated)."""
     f = np.atleast_1d(np.asarray(f, dtype=float))
     runs = list(runs)
     if mode == "quick":
@@ -241,11 +246,17 @@ def fw_result(runs: Sequence[FwRun], *, key: str, mode: str, f: np.ndarray, r_t:
     else:
         raise ValueError(f"unknown full-wave mode {mode!r}")
     late = [r for r in runs if not r.rung_down]
-    notes = [*notes, *(f"{r.excite_name}: its record ends {ringdown_db(r):.1f} dB below its peak (not rung down: "
-                       f"stopped by its max_steps); trusted above f_lo, but its peaks may be under-resolved"
-                       for r in late)]
+    capped = [r for r in runs if r.ended == "time_cap"]
+    notes = [*notes,
+             *(f"{r.excite_name}: stopped by the time limit at {r.t_end * 1e9:.3g} ns of simulated time (its share "
+               f"{r.budget_s or 0:.0f} s), its ports {ringdown_db(r):.0f} dB below their peak: trusted above f_lo "
+               f"{r.f_lo / 1e6:.0f} MHz only (spec §6.7), its peaks may be under-resolved" for r in capped),
+             *(f"{r.excite_name}: its record ends {ringdown_db(r):.1f} dB below its peak (not rung down: "
+               f"stopped by its max_steps); trusted above f_lo, but its peaks may be under-resolved"
+               for r in late if r.ended != "time_cap")]
     return FwResult(key, mode, f, max(r.f_lo for r in runs), zt, zb, stale, runs[0].names, excite, float(f_top),
-                    float(r_t), dict(strap_l), tuple(notes), not late, len(runs), int(cells), evaluate, loads)
+                    float(r_t), dict(strap_l), tuple(notes), not late, len(runs), int(cells), evaluate, loads,
+                    preset, bool(capped))
 
 
 # ---- the comparison -------------------------------------------------------------------------------------------

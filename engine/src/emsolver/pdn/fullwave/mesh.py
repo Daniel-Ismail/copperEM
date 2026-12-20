@@ -68,6 +68,7 @@ from shapely.geometry.polygon import orient
 from ...constants import C0
 from . import FullwaveError
 from .geometry import FwModel, antipad_half
+from .presets import get_preset
 
 RATIO = 1.5  # max ratio of neighbouring cells
 LAMBDA_DIV = 20  # max cell: lambda / 20 at f_top in the highest eps_r
@@ -203,9 +204,15 @@ def _concave_corners(m: FwModel) -> list[tuple[float, float]]:
 def _narrow(m: FwModel, h: float) -> list[tuple[int, float, float]]:
     """(axis, lo, hi) of every narrow feature of the cavity plates (module docstring): axis 0 a gap in x between two
     edges parallel to y, 1 in y; sorted."""
+    return sorted(_narrow_spans(m, h))
+
+
+def _narrow_spans(m: FwModel, h: float) -> dict[tuple[int, float, float], list[tuple[float, float]]]:
+    """Every narrow feature of the cavity plates, (axis, lo, hi) as _narrow, to the spans along the other axis over
+    which its two edges face each other."""
     pads = _antipads(m)
     lim = MIN_EDGE_M * (1 - 1e-6)
-    out = set()
+    out: dict[tuple[int, float, float], list[tuple[float, float]]] = {}
     for g in _plates(m):
         edges: dict[int, list[tuple[float, float, float]]] = {0: [], 1: []}  # axis -> (position, from, to)
         for ring in _rings(g):
@@ -224,18 +231,48 @@ def _narrow(m: FwModel, h: float) -> list[tuple[int, float, float]]:
             for i, (u, a0, a1) in enumerate(es):
                 for v, b0, b1 in es[i + 1:int(np.searchsorted(pos, u + CELLS_ACROSS * h, side="left"))]:
                     if v - u > 2 * _AXIS_TOL and min(a1, b1) - max(a0, b0) >= lim:
-                        out.add((axis, u, v))
-    return sorted(out)
+                        out.setdefault((axis, u, v), []).append((max(a0, b0), min(a1, b1)))
+    return out
 
 
-def _near_port(m: FwModel, x: float, y: float) -> bool:
-    """Whether (x, y) lies within PORT_NEAR_M of a port's box (in x, y)."""
+def _near_port(m: FwModel, x: float, y: float, x2: float | None = None, y2: float | None = None) -> bool:
+    """Whether (x, y), or the box (x, y)-(x2, y2), lies within PORT_NEAR_M of a port's box (in x, y)."""
+    x2 = x if x2 is None else x2
+    y2 = y if y2 is None else y2
     for _, (x0, y0, _, x1, y1, _), _ in m.ports:
-        dx = max(min(x0, x1) - x, 0.0, x - max(x0, x1))
-        dy = max(min(y0, y1) - y, 0.0, y - max(y0, y1))
+        dx = max(min(x0, x1) - max(x, x2), 0.0, min(x, x2) - max(x0, x1))
+        dy = max(min(y0, y1) - max(y, y2), 0.0, min(y, y2) - max(y0, y1))
         if math.hypot(dx, dy) <= PORT_NEAR_M * (1 + 1e-9):
             return True
     return False
+
+
+def _narrow_near_port(m: FwModel, h: float) -> list[tuple[int, float, float]]:
+    """The narrow features (_narrow) with a part within PORT_NEAR_M of a port's box (the "ports" corner rule's)."""
+    out = []
+    for (axis, lo, hi), spans in sorted(_narrow_spans(m, h).items()):
+        boxes = [(lo, s0, hi, s1) if axis == 0 else (s0, lo, s1, hi) for s0, s1 in spans]
+        if any(_near_port(m, *b) for b in boxes):
+            out.append((axis, lo, hi))
+    return out
+
+
+def _pinned(m: FwModel) -> tuple[list[float], list[float]]:
+    """The x and the y lines the Standard and Fast presets keep exactly (never merged away): every port box's faces
+    (a 0.18 mm pad gap merged at their min_space moves its port), and wherever a post passes through a rail strap
+    (geometry.py: a reference post through its hole, STRAP_HOLE_M clear) the strap's edges and the post's: merged into
+    one line, the strap touched the post and shorted the port (the demo's U1 on Fast, Task 20a)."""
+    xs = [v for _, b, _ in m.ports for v in (b[0], b[3])]
+    ys = [v for _, b, _ in m.ports for v in (b[1], b[4])]
+    for name, g, z in m.straps:
+        through = [(x, y, s) for x, y, s, z0, z1 in m.vias if z0 < z < z1]
+        if not name.endswith(".rail") or not through:
+            continue
+        _polygon_lines(g, 0.0, xs, ys, all_edges=True)
+        for x, y, s in through:
+            xs += [x - s / 2, x + s / 2]
+            ys += [y - s / 2, y + s / 2]
+    return xs, ys
 
 
 def _across(gap: float, min_space: float) -> int:
@@ -245,28 +282,30 @@ def _across(gap: float, min_space: float) -> int:
     return n if n >= 2 else 0
 
 
-def refinement_zones(m: FwModel, h: float, corners: list[tuple[float, float]] | None = None
+def refinement_zones(m: FwModel, h: float, corners: list[tuple[float, float]] | None = None,
+                     narrow: list[tuple[int, float, float]] | None = None
                      ) -> tuple[list[tuple[float, float, float]], list[tuple[float, float, float]]]:
     """(x zones, y zones), each (lo, hi, largest cell): CORNER_CELLS cells of h / CORNER_DIV on each side of every
-    concave plate corner (`corners`, by default all of them: _concave_corners), and every narrow plate feature with
-    CELLS_ACROSS cells across it (as many of at least m.min_space as fit: _across) (module docstring), for a base
-    cell h."""
+    concave plate corner (`corners`, by default all of them: _concave_corners), and every narrow plate feature
+    (`narrow`, by default all of them: _narrow) with CELLS_ACROSS cells across it (as many of at least m.min_space as
+    fit: _across) (module docstring), for a base cell h."""
     zones: dict[int, list[tuple[float, float, float]]] = {0: [], 1: []}
     cap = h / CORNER_DIV
     r = CORNER_CELLS * cap
     for x, y in _concave_corners(m) if corners is None else corners:
         zones[0].append((x - r, x + r, cap))
         zones[1].append((y - r, y + r, cap))
-    for axis, lo, hi in _narrow(m, h):
+    for axis, lo, hi in _narrow(m, h) if narrow is None else narrow:
         n = _across(hi - lo, m.min_space)
         if n:
             zones[axis].append((lo, hi, (hi - lo) / n))
     return zones[0], zones[1]
 
 
-def _zoned(lines: np.ndarray, zones: list[tuple[float, float, float]], min_space: float) -> np.ndarray:
+def _zoned(lines: np.ndarray, zones: list[tuple[float, float, float]], min_space: float, pins=()) -> np.ndarray:
     """`lines` (merged, sorted) with every zone (lo, hi, cap) split into cells of at most cap: its ends fixed lines
-    (or the line within cap / 2 of an end, if one is that close), each gap between fixed lines in it split evenly."""
+    (or the line within cap / 2 of an end, if one is that close), each gap between fixed lines in it split evenly;
+    merged again (_merge, `pins` kept)."""
     for a, b, cap in zones:
         near_a = lines[np.abs(lines - a) < cap / 2]
         near_b = lines[np.abs(lines - b) < cap / 2]
@@ -278,18 +317,27 @@ def _zoned(lines: np.ndarray, zones: list[tuple[float, float, float]], min_space
         for lo, hi in pairwise(inner):
             n = math.ceil((hi - lo) / cap - 1e-9)
             add += list(lo + (hi - lo) * np.arange(1, n) / n)
-        lines = _merge(list(lines) + add, min_space)
+        lines = _merge(list(lines) + add, min_space, pins)
     return lines
 
 
-def _merge(values: list[float], min_space: float) -> np.ndarray:
+def _merge(values: list[float], min_space: float, pins=()) -> np.ndarray:
     """Sorted lines with every run of lines less than min_space apart (chained) replaced by its mean: the means of
-    two runs are at least min_space apart."""
+    two runs are at least min_space apart. A run holding any of `pins` (lines to keep exactly: the Standard and Fast
+    presets' port faces) is replaced by those instead: they lie within the run, so they too are at least min_space
+    from the other runs' lines (two pins of one run may be closer)."""
     v = np.unique(np.asarray(values, dtype=float))
     if v.size < 2:
         return v
     breaks = np.flatnonzero(np.diff(v) >= min_space) + 1
-    return np.array([run.mean() for run in np.split(v, breaks)])
+    if not len(pins):
+        return np.array([run.mean() for run in np.split(v, breaks)])
+    pv = np.unique(np.asarray(pins, dtype=float))
+    out = []
+    for run in np.split(v, breaks):
+        inside = pv[(pv >= run[0] - _AXIS_TOL) & (pv <= run[-1] + _AXIS_TOL)]
+        out += list(inside) if inside.size else [run.mean()]
+    return np.unique(np.asarray(out))
 
 
 def _fill(d: float, a: float, b: float, cap: float, floor: float) -> np.ndarray:
@@ -345,9 +393,12 @@ def _graded(fixed: np.ndarray, caps, floor: float) -> np.ndarray:
 def build_mesh(m: FwModel, f_top: float, cell_cap: int = 20_000_000, min_space: float | None = None) -> FwMesh:
     """The mesh of `m` for a run up to f_top (Hz) (module docstring: refined at concave plate corners and narrow plate
     features, refinement_zones), its lines merged at m.min_space (the resolution build_fw_model checked the stacked
-    straps at; MIN_SPACE_M, 20 um, by default). Raises FullwaveError when it has
-    more than cell_cap cells (FwMesh.cells), or when a min_space other than the model's is asked for (build the model
-    at that min_space instead)."""
+    straps at; MIN_SPACE_M, 20 um, by default), by the model's mesh preset (m.preset, presets.py: its cells across
+    each dielectric, its port faces and strap clearances kept as lines (_pinned), its corners refined within the
+    budget; the "ports" corner rule, no preset's default, refines only those near the ports). Raises FullwaveError when it has more than cell_cap cells (FwMesh.cells), when a min_space other than the model's
+    is asked for (build the model at that min_space instead), or for an unknown preset."""
+    preset = get_preset(m.preset)
+    per_layer = preset.cells_per_dielectric
     if min_space is None:
         min_space = m.min_space
     elif not math.isclose(min_space, m.min_space, rel_tol=1e-9, abs_tol=0.0):
@@ -364,21 +415,31 @@ def build_mesh(m: FwModel, f_top: float, cell_cap: int = 20_000_000, min_space: 
     def flat(lo, hi):
         return np.full(lo.shape, h)
 
-    mx, my = _merge(xs, min_space), _merge(ys, min_space)
+    px_, py_ = _pinned(m) if preset.pin_ports else ((), ())
+    mx, my = _merge(xs, min_space, px_), _merge(ys, min_space, py_)
 
     def xy(zones):
         zx, zy = zones
-        return _graded(_zoned(mx, zx, min_space), flat, min_space), _graded(_zoned(my, zy, min_space), flat, min_space)
+        return (_graded(_zoned(mx, zx, min_space, px_), flat, min_space),
+                _graded(_zoned(my, zy, min_space, py_), flat, min_space))
 
     corners = _concave_corners(m)
-    zones = refinement_zones(m, h, corners)
+    narrow = _narrow(m, h)
+    skipped = None
+    if preset.corners == "ports":  # only the corners and narrow features near a port (presets.py: an option)
+        near = [c for c in corners if _near_port(m, *c)]
+        near_narrow = _narrow_near_port(m, h)
+        n_narrow = len({f for f in narrow if _across(f[2] - f[1], min_space)})
+        skipped = (len(corners), n_narrow)
+        corners, narrow = near, near_narrow
+    zones = refinement_zones(m, h, corners, narrow)
     x, y = xy(zones)
     plain = over = None
-    if zones[0] or zones[1]:  # the refinement's cost against the plain graded mesh: the budget, the note
+    if zones[0] or zones[1] or (skipped and any(skipped)):  # the refinement's cost against the plain graded mesh
         px, py = xy(([], []))
         plain = len(px) * len(py)
-        if corners and len(x) * len(y) > (1 + BUDGET) * plain:  # the budget limits the corners (ruling R19.6)
-            over = (len(corners), len(x) * len(y) / plain - 1)
+        if preset.corners == "budget" and corners and len(x) * len(y) > (1 + BUDGET) * plain:
+            over = (len(corners), len(x) * len(y) / plain - 1)  # the budget limits the corners (ruling R19.6)
             corners = [c for c in corners if _near_port(m, *c)]
             x, y = xy(refinement_zones(m, h, corners))
 
@@ -389,19 +450,19 @@ def build_mesh(m: FwModel, f_top: float, cell_cap: int = 20_000_000, min_space: 
         cap = np.full(lo.shape, h)
         for z0, z1 in layers:
             inside = (mid > z0) & (mid < z1)
-            cap[inside] = np.minimum(cap[inside], (z1 - z0) / CELLS_PER_DIELECTRIC)
+            cap[inside] = np.minimum(cap[inside], (z1 - z0) / per_layer)
         return cap
 
     thinnest = min((z1 - z0 for z0, z1 in layers), default=math.inf)
-    z = _graded(_merge(zs, _Z_MERGE), z_caps, min(min_space, 0.999 * thinnest / CELLS_PER_DIELECTRIC))
+    z = _graded(_merge(zs, _Z_MERGE), z_caps, min(min_space, 0.999 * thinnest / per_layer))
     mesh = FwMesh(x, y, z)
     if mesh.cells > cell_cap:
         raise FullwaveError(f"the full-wave mesh would have {len(x)} x {len(y)} x {len(z)} lines = {mesh.cells:,} "
                             f"cells, over the cap of {cell_cap:,} cells: pick a region or a coarser mesh")
     m.notes[:] = [n for n in m.notes if not n.startswith(NOTE)]
     if plain is not None:
-        narrow = len({(a, lo, hi) for a, lo, hi in _narrow(m, h) if _across(hi - lo, min_space)})
-        m.notes.append(_note(mesh, plain * len(z), len(corners), narrow, h, over))
+        n_narrow = len({(a, lo, hi) for a, lo, hi in narrow if _across(hi - lo, min_space)})
+        m.notes.append(_note(mesh, plain * len(z), len(corners), n_narrow, h, over, skipped))
     return mesh
 
 
@@ -409,13 +470,20 @@ def _count(n: int, what: str) -> str:
     return f"{n} {what}{'' if n == 1 else 's'}"
 
 
-def _note(mesh: FwMesh, plain: int, corners: int, narrow: int, h: float, over: tuple[int, float] | None) -> str:
+def _note(mesh: FwMesh, plain: int, corners: int, narrow: int, h: float, over: tuple[int, float] | None,
+          skipped: tuple[int, int] | None = None) -> str:
     """build_mesh's FwModel.notes entry: what the refinement refined and what it cost over the plain graded mesh of
     `plain` cells; `over` (every concave corner, the share of cells refining them all would add) when that was over
-    BUDGET and only the corners near a port were refined; and whether the mesh is over BUDGET even so (the narrow
-    features, which the budget does not limit)."""
+    BUDGET and only the corners near a port were refined; `skipped` (every concave corner, every narrow feature) under
+    the "ports" corner rule, which refines only those near a port; and whether the mesh is over BUDGET even so (the
+    narrow features, which the budget does not limit)."""
     added = mesh.cells - plain
     out = f"{NOTE} (mesh.py): "
+    if skipped is not None:
+        out += (f"corner rule \"ports\": only the corners and narrow features within {PORT_NEAR_M * 1e3:g} mm of a "
+                f"port are refined ({corners} of {_count(skipped[0], 'concave plate corner')}, {narrow} of "
+                f"{_count(skipped[1], 'narrow plate feature')}; a resonance a far corner or slot sets may read high: "
+                "validation case 7's L read +3.3 % on the fast preset with its corner unrefined); ")
     if over is not None:
         out += (f"over its budget: refining all {_count(over[0], 'concave plate corner')} would add "
                 f"+{100 * over[1]:.1f} % cells (the budget: +{100 * BUDGET:g} %), so only the {corners} of the "

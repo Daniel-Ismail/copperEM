@@ -76,11 +76,13 @@ def remember_openems(path: Path) -> None:
 
 
 def _probe(candidate: str | os.PathLike[str] | None) -> OpenEms | None:
-    """Run the candidate and read its banner; None for anything that is not a working openEMS."""
+    """Run the candidate and read its banner; None for anything that is not a working openEMS. Its path is made
+    absolute (from the current directory): openEMS runs in its run's work directory, where a relative path would name
+    nothing (EMSOLVER_OPENEMS=tools/openems/dist/bin/openEMS in the CI job)."""
     if not candidate:
         return None
     try:
-        p = Path(candidate).expanduser()
+        p = Path(candidate).expanduser().absolute()
         if not p.is_file() or not os.access(p, os.X_OK):
             return None
         # openEMS prints its banner and exits non-zero without arguments, so the exit code is not checked

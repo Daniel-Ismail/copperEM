@@ -188,3 +188,44 @@ def test_fullwave_validated_failed_case_says_why_from_its_numbers(tmp_path, monk
     assert "2.07 GHz" in why and "+4.3 %" in why and "limit 3 %" in why and "1.8 %" not in why
     assert "2.9 GHz" in why and "no full-wave partner" in why
     assert "2.5 dB" in why and "limit 2 dB" in why
+
+
+# ---- per preset (spec §6.7): each preset validated on its own, fail closed ------------------------------------------
+
+def _presets_doc(**presets):
+    fine = {"6": _case(), "7_lshape": _case(max_db=1.1), "7_slot": _case(max_db=1.4)}
+    return {"cases": fine, "presets": {name: {"cases": cases} for name, cases in presets.items()}}
+
+
+def test_fullwave_validated_per_preset(tmp_path, monkeypatch):
+    """fullwave_validated(preset): Fine reads the record's "cases" (as before); Standard and Fast their own entry under
+    "presets", each needing cases 6, 7_lshape and 7_slot recorded and passed (§6.7: each preset validated on cases 6
+    and 7). A preset that is not recorded, or misses a case, or failed one, is not validated; the others are not
+    affected."""
+    good = {"6": _case(), "7_lshape": _case(max_db=1.2), "7_slot": _case(max_db=1.5)}
+    _fw_record(tmp_path, monkeypatch, _presets_doc(standard=good,
+                                                   fast={**good, "7_lshape": _case(False, max_db=2.6, db_tol=2.0)}))
+    ok, why = validated.fullwave_validated()
+    assert ok and why.startswith("full-wave cases 6, 7_lshape, 7_slot pass")
+    assert validated.fullwave_validated("fine") == (ok, why)
+    ok, why = validated.fullwave_validated("standard")
+    assert ok and why.startswith("full-wave cases 6, 7_lshape, 7_slot pass on the standard mesh preset")
+    ok, why = validated.fullwave_validated("fast")
+    assert not ok and why.startswith("fast mesh preset: case 7_lshape: failed (") and "2.6 dB" in why
+
+
+@pytest.mark.parametrize(("presets", "reason"), [
+    ({}, "standard mesh preset: not recorded"),
+    ({"standard": {"6": _case(), "7_slot": _case()}}, "standard mesh preset: case 7_lshape: not recorded"),
+    ({"standard": "nope"}, "unreadable"),
+])
+def test_fullwave_validated_per_preset_fails_closed(tmp_path, monkeypatch, presets, reason):
+    _fw_record(tmp_path, monkeypatch, _presets_doc(**presets))
+    ok, why = validated.fullwave_validated("standard")
+    assert not ok and reason in why, why
+
+
+def test_fullwave_validated_unknown_preset(tmp_path, monkeypatch):
+    _fw_record(tmp_path, monkeypatch, _presets_doc())
+    ok, why = validated.fullwave_validated("coarse")
+    assert not ok and "unknown mesh preset 'coarse'" in why

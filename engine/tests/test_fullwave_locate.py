@@ -55,6 +55,19 @@ def test_env_var(tmp_path, monkeypatch):
     assert found is not None and found.path == b and "2.0.0" in found.version
 
 
+def test_relative_path_made_absolute(tmp_path, monkeypatch):
+    """A relative path (EMSOLVER_OPENEMS=tools/openems/dist/bin/openEMS, as the CI job sets it) is found from the
+    current directory and returned absolute: openEMS runs with its run's work directory as its current directory, where
+    the relative path would name nothing."""
+    (tmp_path / "bin").mkdir()
+    _fake(tmp_path / "bin" / "openEMS", "0.0.37")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("EMSOLVER_OPENEMS", "bin/openEMS")
+    found = locate_openems()
+    assert found is not None and found.path.is_absolute() and found.path == tmp_path / "bin" / "openEMS"
+    assert locate_openems("bin/openEMS").path.is_absolute()
+
+
 def test_remembered_setting(tmp_path):
     (settings_dir()).mkdir(parents=True)
     (settings_dir() / "settings.json").write_text(json.dumps({"other": 7}))
