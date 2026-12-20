@@ -273,7 +273,7 @@ test.describe('Task 22: PDN tab on the plane model at 1600 x 1000 (device scale 
     await page.getByRole('tab', { name: 'Decap effectiveness' }).click()
     const table = page.getByRole('table', { name: 'Decap effectiveness' })
     await expect(table).toBeVisible()
-    await expect(table.getByRole('columnheader')).toHaveText([/^Ref/, /^Value/, /^Distance \(mm\)/, /^L_eff to load \(pH\)/, /^Share \(A\/A\)/, /^ΔZ if removed \(mΩ\)/])
+    await expect(table.getByRole('columnheader')).toHaveText([/^Ref/, /^Value/, /^Distance \(mm\)/, /^L_eff to load \(pH\)/, /^Share \(A\/A\)/, /^ΔZ max if removed \(mΩ\)/])
     const rows = table.locator('tbody tr')
     await expect(rows).toHaveCount(6) // the demo's six decap ports
     const caption = page.getByTestId('decap-eff-caption')

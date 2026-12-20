@@ -3135,6 +3135,23 @@ describe('full-wave check', () => {
     expect(s.getState().fullwave.notApplied).toBe('the engine no longer keeps the check, run it again')
   })
 
+  test('a PDN job evicted on report export is run again, which drops the applied check: the log says it no longer applies', async () => {
+    await setup()
+    await s.getState().runDc()
+    await check('full', 'standard')
+    expect(signoffPdn(s.getState()).result!.fullwave).toMatchObject({ fw_job_id: 'fw1', used: true })
+    client.on('report.export', (p: any) => {
+      if (p.pdn_job_id === 'p1') throw new EngineError(1004, "job 'p1': result no longer available; run again")
+      return { path: p.path, verdict: 'PASS' }
+    })
+    await s.getState().exportReport('html')
+    expect(client.count('report.export')).toBe(2)
+    expect(client.last('report.export').params).toMatchObject({ pdn_job_id: 'p2' })
+    expect(client.last('report.export').params.fw_job_id).toBeUndefined()
+    const line = s.getState().log.find(l => /full-wave check/.test(l.text) && /no longer applies/.test(l.text))
+    expect(line?.text).toBe('the full-wave check applied to the PDN result no longer applies: the PDN analysis was run again, so the report is written without it (run the check again to apply it)')
+  })
+
   test('a failed check keeps the engine message', async () => {
     await setup()
     await s.getState().estimateFullwave()

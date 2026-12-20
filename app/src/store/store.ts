@@ -1476,7 +1476,14 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
               if (!isDc && !isPdn) { if (unnamed) throw e; unnamed = true }
               log('info', `${isDc ? 'DC' : isPdn ? 'PDN' : 'DC and PDN'} result was evicted by the engine; re-running it and retrying the export`)
               if ((isDc || !isPdn) && !await runDcInner()) return
-              if ((isPdn || !isDc) && passedPdn && !await runPdnInner()) return
+              if ((isPdn || !isDc) && passedPdn) {
+                if (!await runPdnInner()) return
+                // the new PDN job has no check: the one applied is dropped with the old job (freshFullwave), as on screen
+                if (passedFw !== undefined) {
+                  log('info', 'the full-wave check applied to the PDN result no longer applies: the PDN analysis was run again, so the report is written without it (run the check again to apply it)')
+                  passedFw = undefined
+                }
+              }
             }
           }
           log('info', `report written to ${path}${verdict ? `: ${verdict}` : ''}`)

@@ -19,7 +19,7 @@ const COLS: { key: Key; label: string; unit: string; num: boolean; width: number
   { key: 'dist', label: 'Distance', unit: '(mm)', num: true, width: '16%', title: 'Distance of the part\'s port from the sign-off load port' },
   { key: 'leff', label: 'L_eff to load', unit: '(pH)', num: true, width: '19%', title: 'Loop inductance between the part and the load through the planes' },
   { key: 'share', label: 'Share', unit: '(A/A)', num: true, width: '16%', title: '|Current through the part| per 1 A into the load; can sum past 1 when parts ring against each other' },
-  { key: 'dz', label: 'ΔZ if removed', unit: '(mΩ)', num: true, width: '21%', title: 'Change of |Z| at M1 with the part removed; positive: |Z| rises without it' },
+  { key: 'dz', label: 'ΔZ max if removed', unit: '(mΩ)', num: true, width: '21%', title: 'Change of the worst |Z| in band (up to f_max) with the part removed; positive: the part helps' },
 ]
 
 const TH: React.CSSProperties = {
@@ -167,7 +167,7 @@ export function DecapEffectiveness({ r }: { r: PdnResult }) {
                   <td className="mono" style={{ ...TD, textAlign: 'right' }} title={distT}>{distT}</td>
                   <td className="mono" style={{ ...TD, textAlign: 'right' }} title={leffT}>{leffT}</td>
                   <td className="mono" style={{ ...TD, textAlign: 'right' }} title={shareT}>{shareT}</td>
-                  <td className="mono" style={{ ...TD, textAlign: 'right' }} title={dzT}>{dzT}</td>
+                  <td className="mono" style={{ ...TD, textAlign: 'right' }} title={dz === null ? 'Not computed: the run kept no Z_board up to f_max' : dzT}>{dzT}</td>
                 </tr>
               )
             })}

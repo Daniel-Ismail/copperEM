@@ -55,7 +55,9 @@ afterEach(() => { vi.useRealTimers() })
 test('columns, one row per decap port, value from the bank, null dz is a dash, share is A/A with no percent', async () => {
   await setup(); mount()
   expect(within(table()).getAllByRole('columnheader').map((h) => h.textContent?.replace(/[▲▼]/g, '').trim()))
-    .toEqual(['Ref', 'Value', 'Distance (mm)', 'L_eff to load (pH)', 'Share (A/A)', 'ΔZ if removed (mΩ)'])
+    .toEqual(['Ref', 'Value', 'Distance (mm)', 'L_eff to load (pH)', 'Share (A/A)', 'ΔZ max if removed (mΩ)'])
+  // final review I1: the change of the band's worst |Z|, not |Z| at M1
+  expect(header(/ΔZ max/).title).toBe('Change of the worst |Z| in band (up to f_max) with the part removed; positive: the part helps')
   expect(body()).toHaveLength(3)
   expect(col(0)).toEqual(['C40', 'C10', 'C20']) // default: L_eff ascending
   expect(col(1)).toEqual(['100 nF', '22.0 µF', '100 nF'])
@@ -180,11 +182,15 @@ test('header units keep their case: mΩ, pH, mm, A/A are not uppercased', async 
   for (const t of ['mΩ', 'pH', 'mm', 'A/A']) expect(text).toContain(t)
 })
 
-test('every cell carries a title tooltip with its full text', async () => {
+test('every cell carries a title tooltip with its full text; a missing ΔZ says why', async () => {
   await setup(); mount()
   for (const r of body()) for (const td of Array.from(r.children)) {
+    if (r.getAttribute('data-ref') === 'C40' && td === r.children[5]) continue
     expect((td as HTMLElement).title).toBe(td.textContent)
   }
+  const missing = body().find((r) => r.getAttribute('data-ref') === 'C40')!.children[5] as HTMLElement
+  expect(missing.textContent).toBe('—')
+  expect(missing.title).toBe('Not computed: the run kept no Z_board up to f_max')
 })
 
 test('clearing the cursor returns to the rows own share and drops an in-flight answer', async () => {
