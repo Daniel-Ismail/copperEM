@@ -64,7 +64,7 @@ def _board():
     parts = [_load("U1", 30, 22), _decap("C1", 34, 22), _decap("C2", 52, 30), _decap("C3", 9, 8),
              _decap("C4", 70, 41), _vrm("U5", 72, 9)]
     board = plane_pair_board(a=80 * MM, b=50 * MM, d=0.2e-3, parts=parts)
-    cavs, _ = find_cavities(board, "VDD", "GND")
+    cavs, _ = find_cavities(board, "VDD", "GND", fringing=False)  # the copper as drawn: the lift's algebra to 1e-9
     ports, stitches, _ = find_ports(board, RailSpec("VDD", 1.0, "U5", [("U1", 1.0)], port_ref="U1"), cavs, DECAPS)
     assert [(p.name, p.kind, len(p.nodes)) for p in ports] == [
         *((c, "decap", 1) for c in DECAPS), ("U1", "load", 5), ("U5", "vrm", 2)]

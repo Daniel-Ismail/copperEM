@@ -58,7 +58,21 @@ cavity not there) relates no two cavity voltages and couples nothing (mesh.build
 
 Port.plate_l (§4.3): per port node, the same term for its barrel through the near plate of its cavity (the plate on
 the mounting side, which the via passes in its antipad before it enters the cavity); it is in series with the node's
-branch.
+branch. The strip that leaves the via over that antipad (Task 20d, ruling R20.10) is added to it: the branch network
+(branch.py) returns every surface strip on the near plate at the surface height h_s = z_between(mounting layer,
+near), but over the antipad there is no near plate under it and the strip's return is on the plates beyond, about
+h_s + r_a below it (the antipad's rim is r_a away) and no farther than the far plate h_far = z_between(mounting layer,
+far): [L'(w, min(h_far, h_s + r_a)) - L'(w, h_s)] * l, L' mounting.microstrip_l_per_m (Hammerstad's microstrip form),
+r_a the antipad radius (as the barrel term), r_pad the via's own pad radius (its pad covers the antipad's middle,
+where the current turns down the barrel).
+- An escaped via (item 1): w the escape width (PadMount.escape_width_m), l = max(0, min(e, r_a) - r_pad), e the
+  escape from the pad's edge to the via centre (PadMount.escapes_m). FastHenry, physical copper, tied: short_escape
+  -6.1 % -> -2.3 %, long_escape -1.8 % -> -0.3 %, two_vias_short_escape -9.3 % -> -7.1 %.
+- A via in the pad of a two-pad part (item 3): the body strip leaves it toward the other pad, w the pad width across
+  the part's axis (PadMount.pad_w_m), l = max(0, r_a - r_pad). The cavity part (tied less near, FastHenry's two
+  closures of the same copper) of via_in_pad -20.7 % -> +0.5 %, via_in_pad_thick -2.7 % -> +1.8 %, validation case
+  7's 0402 -12.6 % -> -1.5 %; case 7's 0402 tied 345.6 -> 368.5 pH (FastHenry 375.4, openEMS 373.9). A multi-pin
+  part's pads are tied (§4.2): no strip leaves a via in its pad, and it adds nothing.
 
 Units: m, H.
 """
@@ -77,7 +91,7 @@ from ...constants import MU0, PLATING_DEFAULT_M
 from ...model import Board, Pad, Stackup
 from ...notes import CAUTION, UNVALIDATED, Note
 from ...project import RailSpec
-from ..mounting import SNAP_M, _fills, _pad_mount
+from ..mounting import SNAP_M, _fills, _pad_mount, microstrip_l_per_m
 from .cavities import Cavity
 
 ANTIPAD_REACH_M = 1e-3  # cavity copper up to this far beyond a via's pad still surrounds it (antipad, edge notch)
@@ -185,6 +199,7 @@ def _port(board: Board, net: str, ref_net: str, ref: str, kind: str, cavities: l
     plate_l: list[float] = []
     found = False
     plates = _plates(cavities, net, ref_net)
+    two_pad = len(pads) == 2 and {p.net for p in pads} == {net, ref_net}
     for c in cavities:
         far = _far_plate(st, c, side)
         far_net = _plate_net(c, far, net, ref_net)
@@ -202,7 +217,8 @@ def _port(board: Board, net: str, ref_net: str, ref: str, kind: str, cavities: l
                 continue
             keys = [f"V{k}" for k in m.vias] + [f"H{h}" for h in m.holes]
             pad_r = [board.vias[k].diameter / 2 for k in m.vias] + [max(holes[h].size) / 2 for h in m.holes]
-            for key, rp, (x, y, r) in zip(keys, pad_r, m.targets_m):
+            mount = side if side in pad.layers else pad.layers[0]
+            for key, rp, e, (x, y, r) in zip(keys, pad_r, m.escapes_m, m.targets_m):
                 found = True
                 if (key in seen or not copper.to_fill(far, far_net, (x, y))[0] <= rp + SNAP_M
                         or not _to_cavity(c, (x, y))[0] <= rp + ANTIPAD_REACH_M
@@ -210,7 +226,15 @@ def _port(board: Board, net: str, ref_net: str, ref: str, kind: str, cavities: l
                     continue
                 seen.add(key)
                 nodes.append(ViaNode(key, far_net, c.index, (float(x), float(y)), r, 1))
-                plate_l.append(_plate_segment_l(st, copper, near, _plate_net(c, near, net, ref_net), (x, y), r))
+                near_net = _plate_net(c, near, net, ref_net)
+                r_a = _antipad_r(copper, near, near_net, (x, y), r)
+                if e > 0:  # an escape leaves the via (item 1)
+                    w, ell = m.escape_width_m, min(e, r_a) - rp
+                else:  # a via in its pad: a two-pad part's body strip leaves it (item 3); a multi-pin pad is tied
+                    w, ell = m.pad_w_m or m.escape_width_m, (r_a - rp) if two_pad else 0.0
+                plate_l.append(_plate_segment_l(st, copper, near, near_net, (x, y), r)
+                               + _strip_over_antipad_l(st.z_between(mount, near), st.z_between(mount, far), r_a, w,
+                                                       ell))
     note = None
     if not nodes:
         if found:
@@ -223,13 +247,28 @@ def _port(board: Board, net: str, ref_net: str, ref: str, kind: str, cavities: l
     return Port(ref, kind, ref, xy, side, tuple(nodes), tuple(plate_l), (note,) if note else ()), note
 
 
+def _antipad_r(copper: _Copper, layer: str, pnet: str, xy: tuple[float, float], r: float) -> float:
+    """The antipad radius of a barrel of radius r at xy in the plate on `layer` (the fill of pnet): the distance to
+    the fill, r + ANTIPAD_FALLBACK_M where it reaches the barrel."""
+    d = float(copper.to_fill(layer, pnet, xy)[0])
+    return d if d > r else r + ANTIPAD_FALLBACK_M
+
+
 def _plate_segment_l(st: Stackup, copper: _Copper, layer: str, pnet: str, xy: tuple[float, float], r: float) -> float:
     """Inductance of a barrel of radius r at xy through the thickness of the plate on `layer` (the fill of pnet),
-    mu0 t / (2 pi) ln(r_antipad / r): r_antipad the distance to the fill, r + ANTIPAD_FALLBACK_M where it reaches the
-    barrel."""
-    d = float(copper.to_fill(layer, pnet, xy)[0])
-    r_antipad = d if d > r else r + ANTIPAD_FALLBACK_M
-    return MU0 * st.layer(layer).thickness / (2 * math.pi) * math.log(r_antipad / r)
+    mu0 t / (2 pi) ln(r_antipad / r), r_antipad as _antipad_r."""
+    return MU0 * st.layer(layer).thickness / (2 * math.pi) * math.log(_antipad_r(copper, layer, pnet, xy, r) / r)
+
+
+def _strip_over_antipad_l(h_s: float, h_far: float, r_a: float, w: float, ell: float) -> float:
+    """The strip over the antipad (Task 20d items 1 and 3, module docstring): a strip of width w that leaves a port
+    via and runs ell over the near plate's antipad (radius r_a) returns on the plates beyond it, not on the near plate
+    h_s under it: [L'(w, min(h_far, h_s + r_a)) - L'(w, h_s)] * ell, L' mounting.microstrip_l_per_m. The return
+    height is capped at h_s + r_a (the antipad's rim is r_a away). 0 for ell <= 0 or a part mounted on the near plate
+    (h_s = 0)."""
+    if ell <= 0 or h_s <= 0:
+        return 0.0
+    return (microstrip_l_per_m(w, min(h_far, h_s + r_a)) - microstrip_l_per_m(w, h_s)) * ell
 
 
 def _segment_l(st: Stackup, copper: _Copper, a: Cavity, b: Cavity, net: str, ref_net: str,

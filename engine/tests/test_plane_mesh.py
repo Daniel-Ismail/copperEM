@@ -24,8 +24,9 @@ from shapely.ops import unary_union
 
 from emsolver.constants import C0, EPS0, MU0, PLATING_DEFAULT_M
 from emsolver.dc.grid import rasterize
-from emsolver.model import Zone
+from emsolver.model import Via, Zone
 from emsolver.notes import UNVALIDATED
+from emsolver.pdn.mounting import microstrip_l_per_m
 from emsolver.pdn.plane import mesh
 from emsolver.pdn.plane.cavities import Cavity, find_cavities
 from emsolver.pdn.plane.mesh import H_MIN, SUB, auto_h, build_system
@@ -618,19 +619,41 @@ def _decap(ref, x, y):  # 0402-like on F.Cu: VDD pad left, GND pad right, 1 mm a
 
 def test_port_plate_l_from_the_near_plate_antipad():
     """plane_pair_board (GND In1, VDD In2): C1's VDD via at (19.5, 20) mm passes GND In1 (its near plate) in a 0.8 mm
-    square antipad, then enters the cavity. Its port_plate_l is mu0 t / (2 pi) ln(0.4 mm / r); the antipad is a hole
-    of the cavity, filled back (the via is attached)."""
+    square antipad, then enters the cavity. Its port_plate_l is mu0 t / (2 pi) ln(0.4 mm / r) and, the via in the pad
+    of a two-pad part, the body strip (0.5 mm) over the antipad from the via's pad (0.2 mm) to its rim (Task 20d item
+    3, ports.py): [L'(0.5 mm, 0.335 mm) - L'(0.5 mm, 0.1 mm)] * 0.2 mm; the antipad is a hole of the cavity, filled
+    back (the via is attached)."""
     x, y, a = 19.5 * MM, 20 * MM, 0.4 * MM
     board = plane_pair_board(a=0.05, b=0.04, d=D, parts=[_decap("C1", 20, 20)])
     gnd = Zone("GND", "In1.Cu", fill_around(x - a, y - a, x + a, y + a))
     board = replace(board, zones=[gnd if z.net == "GND" else z for z in board.zones])
-    cavs, _ = find_cavities(board, "VDD", "GND")
+    cavs, _ = find_cavities(board, "VDD", "GND", fringing=False)  # the copper as drawn: the filled-back area exact
     assert cavs[0].area == pytest.approx(0.05 * 0.04 - (2 * a) ** 2, rel=1e-9)
     ports, stitches, _ = find_ports(board, RailSpec("VDD", 1.0, "", []), cavs, ["C1"])
     assert [(n.key, n.xy) for n in ports[0].nodes] == [("V0", pytest.approx((x, y)))] and stitches == []
     s = build_system(cavs, ports, stitches, 1 * MM)
-    assert s.port_plate_l == pytest.approx([MU0 * T_CU / (2 * math.pi) * math.log(a / R_BARREL)], rel=1e-9)
+    strip = (microstrip_l_per_m(0.5 * MM, 0.335 * MM) - microstrip_l_per_m(0.5 * MM, 0.1 * MM)) * (a - 0.2 * MM)
+    assert s.port_plate_l == pytest.approx([MU0 * T_CU / (2 * math.pi) * math.log(a / R_BARREL) + strip], rel=1e-9)
     assert cavity_area(s, 0) == pytest.approx(0.05 * 0.04, rel=1e-9)  # the antipad is filled back
+
+
+def test_fringing_grows_free_edges_and_keeps_drilled_holes():
+    """Task 20d (fringing): the mesh grows the outline by edge_m and shrinks a cut-out (no drill in it) by edge_m, but a
+    hole a via passes through (a clearance of a via the cavity does not attach: here a SIG via) is not a free edge and
+    keeps its outline (Cavity.drilled_holes)."""
+    cut = [(10 * MM, 10 * MM), (14 * MM, 10 * MM), (14 * MM, 12 * MM), (10 * MM, 12 * MM)]
+    clear = [(30 * MM, 20 * MM), (31 * MM, 20 * MM), (31 * MM, 21 * MM), (30 * MM, 21 * MM)]
+    board = plane_pair_board(a=0.05, b=0.04, d=D, holes=[cut, clear])
+    sig = Via("SIG", (30.5 * MM, 20.5 * MM), 0.4 * MM, 0.2 * MM, ("F.Cu", "B.Cu"))
+    board = replace(board, vias=[*board.vias, sig], nets=[*board.nets, "SIG"])
+    cav = find_cavities(board, "VDD", "GND")[0][0]
+    dl = cav.edge_m
+    assert dl > 0
+    grown = mesh._meshed([cav], [cav.poly])[0].geoms[0]
+    holes = sorted((Polygon(r) for r in grown.interiors), key=lambda h: h.bounds[0])
+    assert holes[0].area == pytest.approx((4 * MM - 2 * dl) * (2 * MM - 2 * dl), rel=1e-9)  # the cut-out shrinks
+    assert holes[1].area == pytest.approx(1 * MM * 1 * MM, rel=1e-9)  # the via's clearance is kept
+    assert grown.exterior.bounds == pytest.approx((-dl, -dl, 0.05 + dl, 0.04 + dl), abs=1e-12)
 
 
 def test_ten_thousand_stitching_vias_sparse():  # 100 x 80 mm, 10 000 stitches: nnz <= 64 * 10_000, build < 5 s

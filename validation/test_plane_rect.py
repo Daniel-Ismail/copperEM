@@ -1,6 +1,13 @@
 """Validation case 1 (spec §8): the 2D plane solver on a rectangle against the analytic modal sum of pdn/cavity.py,
 with the same Z' on both sides (the simplified one, full_zs=False, and the full one, full_zs=True).
 
+Fringing (Task 20d item 2). find_cavities grows each cavity by Hammerstad's edge extension (Cavity.edge_m) unless
+fringing=False. test_rect_matches_modal_sum checks the discretisation of the cavity as drawn (magnetic walls at the
+copper's edge), so it turns the switch off: the modal sum is of the a x b rectangle. test_rect_fringing_matches_the_
+grown_rectangle checks the switch's default on case 6's plane (20 x 20 mm, d 0.2 mm, eps_r 4.3, where the full-wave's
+plane capacitance is 1.8 % above the plates', validation/test_fullwave_rect.py) against the modal sum, its (0, 0) term
+included, of the rectangle grown by the published extension on every side, the ports kept where they are.
+
 The plane pair is 93 x 34 mm, d = 75 um, eps_r 4.2, tan_d 0.02, 35 um plates (plane_pair_board, find_cavities). The
 port is a w x w square of uniform current centred at (0.2 a, 0.3 b), w = 1, 4 and 10 mm: the current distribution
 cavity.py's sinc factors describe (ruling P4), injected as each cell's overlap with the square / w^2 into
@@ -45,8 +52,11 @@ H_MAX = 1e-3
 
 @cache
 def _cavities():
-    cavs, _ = find_cavities(plane_pair_board(a=A, b=B, d=D, eps_r=EPS_R, tan_d=TAN_D, t_cu=T_CU), "VDD", "GND")
+    """The 93 x 34 mm cavity as drawn: the fringing switch off (module docstring)."""
+    cavs, _ = find_cavities(plane_pair_board(a=A, b=B, d=D, eps_r=EPS_R, tan_d=TAN_D, t_cu=T_CU), "VDD", "GND",
+                            fringing=False)
     assert len(cavs) == 1 and cavs[0].d == pytest.approx(D) and cavs[0].eps_r == pytest.approx(EPS_R)
+    assert cavs[0].edge_m == 0.0
     return cavs
 
 
@@ -128,3 +138,58 @@ def test_rect_matches_modal_sum(full_zs, port_w):
                                    bounds=(lo, hi), options={"xatol": 1e-5 * f_ref}).x
             assert lo * 1.001 < f_2d < hi / 1.001  # a maximum inside the window, not its edge
             assert f_2d == pytest.approx(f_ref, rel=5e-3)
+
+
+# Case 6's plane pair (validation/test_fullwave_rect.py): 20 x 20 mm, d 0.2 mm, FR-4, its ports' places
+A6, D6, EPS6 = 20e-3, 0.2e-3, 4.3
+P6, Q6 = (5e-3, 6e-3), (14e-3, 13e-3)
+F6 = np.logspace(7, np.log10(4.5e9), 41)
+FINE6 = np.logspace(7, np.log10(4.5e9), 1001)
+
+
+def _hammerstad(w: float, h: float, eps_r: float) -> float:
+    """Hammerstad's edge extension (E. O. Hammerstad, Proc. 5th European Microwave Conf., 1975, pp. 268-272, as in
+    C. A. Balanis, Antenna Theory, 3rd ed., eqs. 14-1 and 14-2), restated here from the source."""
+    e_reff = (eps_r + 1) / 2 + (eps_r - 1) / 2 * (1 + 12 * h / w) ** -0.5
+    return 0.412 * h * (e_reff + 0.3) * (w / h + 0.264) / ((e_reff - 0.258) * (w / h + 0.8))
+
+
+def test_rect_fringing_matches_the_grown_rectangle():
+    """The fringing switch's default (find_cavities, Cavity.edge_m): the 2D self Z at P6 and transfer Z to Q6 (2 mm
+    squares, the (0, 0) term included: the plane capacitance is what fringing adds to) within 1 % of the modal sum on
+    the rectangle grown by Hammerstad's extension dl on every side ((a + 2 dl)^2, the ports at the same place on the
+    plate), off resonance, 10 MHz - 4.5 GHz; the (1, 0) peak within 0.5 %. Measured: 0.47 % (self), 0.38 %
+    (transfer), the peak -0.32 %. Without the growth (FRINGING off) the plane capacitance reads 1.9 % low: 19.7 % and
+    16.7 % off resonance, the peak +0.61 %, and the test fails."""
+    board = plane_pair_board(a=A6, b=A6, d=D6, eps_r=EPS6, tan_d=TAN_D, t_cu=T_CU)
+    cavs, _ = find_cavities(board, "VDD", "GND")
+    dl = _hammerstad(A6, D6, EPS6)
+    assert len(cavs) == 1 and cavs[0].edge_m == pytest.approx(dl, rel=1e-9) and 0.09e-3 < dl < 0.1e-3
+    side, w = A6 + 2 * dl, 2e-3
+    p = CavityPlane(side, side, D6, EPS6, TAN_D, (P6[0] + dl, P6[1] + dl), w, t_cu=T_CU)
+
+    def ref(f):
+        transfer = [transfer_map(p, fk, np.array([Q6[0] + dl]), np.array([Q6[1] + dl]), w)[0, 0] for fk in f]
+        m00 = np.array([_mode00(p, fk, False) for fk in f])
+        return np.stack([z_cavity(p, f) + m00, np.array(transfer) + m00])
+
+    s = build_system(cavs, [], [], 0.5e-3)
+    inj = sp.csc_matrix(np.c_[_square(s, P6, w), _square(s, Q6, w)])
+
+    def plane(f):
+        z = z_cells_direct(s, f, inj, full_zs=False)
+        return np.array([z[0, 0], z[1, 0]])
+
+    r, fine = ref(F6), ref(FINE6)
+    z2d = np.array([plane(f) for f in F6]).T
+    for k in (0, 1):
+        peaks, dips = _extrema(np.abs(fine[k]))
+        off = np.all([np.abs(F6 / FINE6[i] - 1) > NEAR for i in (*peaks, *dips)], axis=0)
+        assert off.sum() >= 25
+        err = np.abs(z2d[k]) / np.abs(r[k]) - 1
+        assert np.abs(err[off]).max() < 0.01, (k, err)
+    i = _extrema(np.abs(fine[0]))[0][0]  # the first resonance of the self Z
+    f_ref = FINE6[i]
+    f_2d = minimize_scalar(lambda f: -abs(plane(f)[0]), method="bounded", bounds=(0.95 * f_ref, 1.05 * f_ref),
+                           options={"xatol": 1e-5 * f_ref}).x
+    assert f_2d == pytest.approx(f_ref, rel=5e-3)

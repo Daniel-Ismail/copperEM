@@ -55,13 +55,18 @@ the reason, never an agreement. Nor is a band in which nothing was judged: no re
 band with a resonance pair but no |Z| point left is compared on the pair alone, judged an empty range.
 
 A disagreement names its likely causes in §6.6's order, only those that apply (BoardFacts: board_facts): edge
-fringing on a small plane (Hammerstad's edge extension, hammerstad_dl, the one fringing model here and in validation
-case 6: the fringing share of the smallest cavity's plane capacitance, at least FRINGING_MIN, its plane the rectangle
-of its outer outline's area and perimeter; fringing lowers the full-wave's resonances, so it is not named when the
-only failures are full-wave resonances above their 2D partners), a signal layer inside the pair
-(Cavity.between_copper), plate-edge coupling (a rail plate that does not cover its reference plate, or the reverse, by
-more than EDGE_MIN of its area), mounting closed forms (the 2D ports' via, escape and pad inductances; the stacked
-straps' residual where there are any), conductor loss (the full-wave copper is PEC), mesh (both models').
+fringing on a small plane (Hammerstad's edge extension, hammerstad_dl, the one fringing model here, in the 2D model's
+cavities and in validation case 6: the fringing share of the smallest cavity's plane capacitance, at least
+FRINGING_MIN, its plane the rectangle of its outer outline's area and perimeter; the 2D model grows its cavities by
+that extension (cavities.py, Task 20d), and the text says so, but on a small plane the full-wave's fringing reads more:
+case 7's openEMS plane capacitance is 4.8-6.1 % above its plates' less the Debye share, Hammerstad's 1.7-1.9 %;
+fringing lowers the full-wave's resonances, so it is not named when the only failures are full-wave resonances above
+their 2D partners), a signal layer inside the pair (Cavity.between_copper), plate-edge coupling (a rail plate that
+does not cover its reference plate, or the reverse, by more than EDGE_MIN of its area), dielectric dispersion (the
+full-wave's Debye fit, csx.debye_fit, has eps' = eps_r only at its band's middle and (2 / pi) tan_d ln 10 more a
+decade below, less a decade above; the 2D model's eps_r is constant; named on any lossy board), mounting closed forms
+(the 2D ports' via, escape and pad inductances; the stacked straps' residual where there are any), conductor loss
+(the full-wave copper is PEC), mesh (both models').
 
 The sign-off curve (§7.3): with a current full check, from f_lo up (and up to the full-wave's top) the point-by-point
 maximum of the 2D and full-wave |Z_in| and of their bands (signoff_curve), the 2D curve elsewhere; signoff_source
@@ -77,10 +82,9 @@ from dataclasses import dataclass, field
 
 import numpy as np
 from scipy.signal import find_peaks
-from shapely.geometry import Polygon
 
 from ...model import Board
-from ..plane.cavities import _fill, find_cavities
+from ..plane.cavities import _fill, find_cavities, hammerstad_dl, plane_rect
 from ..plane.network import _attach, z_terminated
 from . import FullwaveError
 from .post import FwRun, ringdown_db, z_full
@@ -166,6 +170,8 @@ class BoardFacts:
     plane_mm: tuple[float, float] = (0.0, 0.0)  # that cavity's plane as an equivalent rectangle, mm
     signal_inside: tuple[str, ...] = ()  # "In2.Cu between In1.Cu and In3.Cu"
     edge_coupling: tuple[str, ...] = ()  # "the VDD plate's edge inside the GND plate's on In2.Cu/In1.Cu"
+    fringing_2d: float = 0.0  # the edge extension the 2D model grows that cavity by (Cavity.edge_m), m; 0: none
+    tan_d: float = 0.0  # the cavities' largest loss tangent: the full-wave's Debye fit disperses eps' (csx.debye_fit)
 
 
 # ---- full-wave results from the runs ---------------------------------------------------------------------------
@@ -438,22 +444,36 @@ def _terminated(zb: np.ndarray, z_t: np.ndarray, load: int) -> np.ndarray:
 def _causes(facts: BoardFacts, strap_l: dict[str, float], peaks: Sequence[tuple[float, float, float]] = (),
             peak_tol: float = PEAK_TOL, db_failed: bool = True) -> list[str]:
     """§6.6's likely causes of a disagreement, in its order, those that apply (module docstring). Sign-aware: edge
-    fringing adds plate capacitance the 2D model has not and so moves the full-wave's resonances down; it is named
-    for an off-peak |Z| difference and for a failing resonance the full-wave has lower (or one model only), never
-    to explain only full-wave resonances above their 2D partners."""
+    fringing adds plate capacitance the 2D model has not (or not all of: BoardFacts.fringing_2d) and so moves the
+    full-wave's resonances down; it is named for an off-peak |Z| difference and for a failing resonance the full-wave
+    has lower (or one model only), never to explain only full-wave resonances above their 2D partners. Dielectric
+    dispersion (Task 20d item 4: the full-wave's Debye fit against the 2D model's constant eps_r) can move them
+    either way and is named on any lossy board."""
     failing = [r for _, _, r in peaks if not (math.isfinite(r) and abs(r) <= peak_tol)]
     lowers = db_failed or any(not math.isfinite(r) or r < 0 for r in failing)
     out = []
     if facts.fringing >= FRINGING_MIN and lowers:
         a, b = facts.plane_mm
-        out.append(f"edge fringing on a small plane (by Hammerstad's edge extension the fringing field adds "
-                   f"{facts.fringing * 100:.1f} % to the plane capacitance of the {a:.3g} x {b:.3g} mm plane; the 2D "
-                   f"model has none, so its resonances sit about {facts.fringing * 50:.1f} % higher)")
+        share = (f"by Hammerstad's edge extension the fringing field adds {facts.fringing * 100:.1f} % to the plane "
+                 f"capacitance of the {a:.3g} x {b:.3g} mm plane")
+        if facts.fringing_2d > 0:
+            out.append(f"edge fringing on a small plane ({share}; the 2D model grows the plane by that extension, "
+                       f"{facts.fringing_2d * 1e3:.3g} mm a side, but the full-wave's fringing field on a small plane "
+                       "can add more, which moves its resonances down)")
+        else:
+            out.append(f"edge fringing on a small plane ({share}; the 2D model has none, so its resonances sit about "
+                       f"{facts.fringing * 50:.1f} % higher)")
     if facts.signal_inside:
         out.append(f"signal layer inside the pair ({'; '.join(facts.signal_inside)}: the 2D model leaves it out)")
     if facts.edge_coupling:
         out.append(f"plate-edge coupling ({'; '.join(facts.edge_coupling)}: the 2D model has no field beyond a "
                    "plate's edge)")
+    if facts.tan_d > 0:
+        per = 2 / math.pi * facts.tan_d * math.log(10) * 100
+        out.append(f"dielectric dispersion (the full-wave's dielectric is a Debye fit of eps_r with tan_d "
+                   f"{facts.tan_d:.3g}: its eps' is eps_r at the middle of the full-wave band only, about {per:.1f} % "
+                   "higher a decade below it and as much lower a decade above, which moves its resonances the "
+                   "other way by half that; the 2D model's eps_r is constant)")
     straps = "; ".join(f"{n} {v * 1e12:.0f} pH" for n, v in sorted(strap_l.items()) if v > 0)
     out.append("mounting closed forms (the 2D ports' via, escape and pad inductances are closed forms, about +/-50 %"
                + (f"; the full-wave ports' stacked straps add a residual loop, here added to the 2D ports: {straps}"
@@ -466,33 +486,18 @@ def _causes(facts: BoardFacts, strap_l: dict[str, float], peaks: Sequence[tuple[
 
 # ---- board facts ----------------------------------------------------------------------------------------------
 
-def hammerstad_dl(w: float, h: float, eps_r: float) -> float:
-    """The edge extension (m) of a plate of width w (m) at height h (m) over its ground in eps_r: Hammerstad's
-    microstrip-patch formula (E. O. Hammerstad, "Equations for microstrip circuit design", Proc. 5th European
-    Microwave Conference, 1975, pp. 268-272; as given in C. A. Balanis, "Antenna Theory", 3rd ed., Wiley 2005, eqs.
-    14-1 and 14-2): dL = 0.412 h (e_reff + 0.3) (w / h + 0.264) / ((e_reff - 0.258) (w / h + 0.8)), e_reff =
-    (eps_r + 1) / 2 + (eps_r - 1) / 2 (1 + 12 h / w)^-1/2. The one fringing model of the full-wave comparison: case 6
-    (validation/test_fullwave_rect.py) compares on these effective dimensions (h = d, the plane-pair spacing: 0.0935
-    mm per edge on its 20 x 20 x 0.2 mm pair, where the full-wave's plane capacitance is 1.8 % above the plates'),
-    and board_facts names fringing by it."""
-    e = (eps_r + 1) / 2 + (eps_r - 1) / 2 / math.sqrt(1 + 12 * h / w)
-    return 0.412 * h * (e + 0.3) * (w / h + 0.264) / ((e - 0.258) * (w / h + 0.8))
-
-
 def board_facts(board: Board, net: str, ref_net: str) -> BoardFacts:
     """BoardFacts of rail `net` over `ref_net`: the fringing share of the smallest cavity's plane capacitance by
     Hammerstad's edge extension (hammerstad_dl, h the cavity's d: each side a + 2 dL(b), b + 2 dL(a)), its plane as
-    the rectangle of the same area and perimeter as its outer outline (antipad and other holes are not plane edge; a
-    square where none fits), every copper layer between a cavity's plates, and every plate that reaches EDGE_MIN of
-    its area beyond the other plate of its cavity."""
+    the rectangle of the same area and perimeter as its outer outline (plane_rect: antipad and other holes are not
+    plane edge; a square where none fits), the extension the 2D model grows that cavity by (Cavity.edge_m at the
+    fringing switch's default), every copper layer between a cavity's plates, every plate that reaches EDGE_MIN of
+    its area beyond the other plate of its cavity, and the cavities' largest loss tangent."""
     cavities = find_cavities(board, net, ref_net)[0]
     if not cavities:
         return BoardFacts()
     c = min(cavities, key=lambda x: x.area)
-    outer = [Polygon(g.exterior) for g in c.poly.geoms]
-    s, p = sum(g.area for g in outer), sum(g.length for g in outer)
-    disc = (p / 4) ** 2 - s
-    a, b = (p / 4 + math.sqrt(disc), p / 4 - math.sqrt(disc)) if disc > 0 else (math.sqrt(s), math.sqrt(s))
+    a, b = plane_rect(c.poly)
     share = ((a + 2 * hammerstad_dl(b, c.d, c.eps_r)) * (b + 2 * hammerstad_dl(a, c.d, c.eps_r))) / (a * b) - 1
     inside = tuple(f"{layer} between {x.upper} and {x.lower}" for x in cavities for layer in x.between_copper)
     rail, ref = _fill(board, net), _fill(board, ref_net)
@@ -504,7 +509,8 @@ def board_facts(board: Board, net: str, ref_net: str) -> BoardFacts:
         for mine, other, mn, on, ml in ((r, g, net, ref_net, x.rail_layer), (g, r, ref_net, net, x.ref_layer)):
             if other.difference(mine).area > EDGE_MIN * other.area:
                 edges.append(f"the {mn} plate's edge on {ml} inside the {on} plate")
-    return BoardFacts(share, (a * 1e3, b * 1e3), inside, tuple(dict.fromkeys(edges)))
+    return BoardFacts(share, (a * 1e3, b * 1e3), inside, tuple(dict.fromkeys(edges)), c.edge_m,
+                      max(x.tan_d for x in cavities))
 
 
 # ---- the sign-off curve ---------------------------------------------------------------------------------------

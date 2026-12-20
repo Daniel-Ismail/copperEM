@@ -14,9 +14,10 @@ import pytest
 from cases import fill_around, plane_pair_board, six_layer_gnd_vdd_gnd, split_gnd_board
 
 from emsolver.constants import MU0, PLATING_DEFAULT_M
-from emsolver.model import Footprint, Pad, Via, Zone
+from emsolver.model import Footprint, Pad, Track, Via, Zone
 from emsolver.notes import CAUTION, UNVALIDATED
 from emsolver.pdn.decap_detect import detect_decaps
+from emsolver.pdn.mounting import microstrip_l_per_m
 from emsolver.pdn.plane.cavities import find_cavities
 from emsolver.pdn.plane.ports import find_ports
 from emsolver.project import RailSpec
@@ -124,6 +125,42 @@ def test_stitch_plate_l_from_the_antipad():  # 0.8 mm square hole in the VDD pla
     _, st, _ = find_ports(board, SPEC, cav6, [])
     k = next(i for i, v in enumerate(board.vias) if v.center == (x, y))
     assert {s.key: s for s in st}[f"V{k}"].plate_l == pytest.approx((_plate_l(h),), rel=1e-6)
+
+
+@pytest.mark.parametrize("escape_mm", [0.0, 0.3, 0.95])
+def test_port_plate_l_adds_the_strip_over_the_antipad(escape_mm):
+    """Task 20d items 1 and 3: C1's VDD pad (0.5 mm square at (19.5, 20) mm, F.Cu) escapes e up a 0.2 mm track to a
+    via (0.4 mm pad, 0.2 mm drill), or has the via in it (e = 0), in a 0.8 mm square antipad of GND In1, its near
+    plate (VDD In2 the far plate). Over the antipad the strip that leaves the via has no near plate under it: its
+    return is on the plates beyond, and plate_l is the barrel term plus [L'(w, min(h_far, h_s + r_a)) - L'(w, h_s)] *
+    l, h_s = 0.1 mm (F.Cu to In1), h_far = 0.335 mm (F.Cu to In2), r_a = 0.4 mm, r_pad = 0.2 mm. An escaped via
+    (item 1): w = 0.2 mm, the track, l = max(0, min(e, r_a) - r_pad). A via in the pad of a two-pad part (item 3): w =
+    0.5 mm, the pad (the body strip leaves the via toward the other pad), l = r_a - r_pad."""
+    x, y, r_a, e = 19.5 * MM, 20 * MM, 0.4 * MM, escape_mm * MM
+    vx, vy = x, y + (0.25 * MM + e if e > 0 else 0.0)  # the via centre e beyond the pad's edge (in the pad: e = 0)
+    part = {"ref": "C1", "kind": "decap", "at": (20 * MM, 20 * MM), "pkg": "Capacitor_SMD:C_0402_1005Metric",
+            "value": "100n", "pins": [(-0.5 * MM, 0.0, "VDD", e == 0), (0.5 * MM, 0.0, "GND", True)]}
+    board = plane_pair_board(a=0.05, b=0.04, d=0.2e-3, parts=[part, *PARTS])
+    vias = [*board.vias, Via("VDD", (vx, vy), 0.4 * MM, 0.2 * MM, ("F.Cu", "B.Cu"))] if e > 0 else board.vias
+    tracks = [Track("F.Cu", "VDD", (x, y), (vx, vy), 0.2 * MM)] if e > 0 else []
+    gnd = Zone("GND", "In1.Cu", fill_around(vx - r_a, vy - r_a, vx + r_a, vy + r_a))
+    board = replace(board, vias=vias, tracks=tracks, zones=[gnd if z.net == "GND" else z for z in board.zones])
+    st = board.stackup
+    h_s, h_far = st.z_between("F.Cu", "In1.Cu"), st.z_between("F.Cu", "In2.Cu")
+    assert (h_s, h_far) == pytest.approx((0.1 * MM, 0.335 * MM))
+    p = port(board, "C1")
+    assert [n.xy for n in p.nodes] == [pytest.approx((vx, vy))]
+    w, ell = (0.2 * MM, max(0.0, min(e, r_a) - 0.2 * MM)) if e > 0 else (0.5 * MM, r_a - 0.2 * MM)
+    strip = (microstrip_l_per_m(w, min(h_far, h_s + r_a)) - microstrip_l_per_m(w, h_s)) * ell
+    assert p.plate_l == pytest.approx((_plate_l(r_a) + strip,), rel=1e-9)
+    assert strip > 0
+
+
+def test_multi_pin_via_in_pad_has_no_pad_strip():
+    """Task 20d item 3 is a two-pad part's: the body strip leaves its via over the antipad. A multi-pin part's pads
+    are tied (its package, §4.2): no strip leaves a via in its pad, and its nodes keep the barrel term alone."""
+    p = port(B2, "U1")
+    assert p.nodes and p.plate_l == pytest.approx([_plate_l(R_BARREL + 0.2 * MM)] * len(p.nodes), rel=1e-9)
 
 
 @pytest.mark.parametrize("side", ["F.Cu", "B.Cu"])

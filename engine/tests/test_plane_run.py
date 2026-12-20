@@ -1,7 +1,8 @@
 """run_pdn_plane (pdn/plane/run.py), the per-rail plane_model setting and the pipeline's dispatch (Task 12).
 
-Most tests run on a small plane pair (30 x 20 mm, d 0.2 mm: N = 600 at h = 1 mm, 2400 at h/2) with a 3 x 3 pin load
-U1, two 0402 decaps and a VRM U5; the demo board's runs are cached for the module."""
+Most tests run on a small plane pair (30 x 20 mm, d 0.2 mm; grown by the 0.094 mm edge extension, R20.10: N = 651 at
+h = 1 mm, 1617 at the 0.625 mm floor) with a 3 x 3 pin load U1, two 0402 decaps and a VRM U5; the demo board's runs
+are cached for the module."""
 
 from __future__ import annotations
 
@@ -277,7 +278,8 @@ def test_small_board_converges_with_markers_and_loads():
     q = r.quality
     dz, pk = pr._limits(q.rho)  # the 0.125 mm barrels' floor, 0.625 mm, is the finer mesh (R12.3)
     assert r.model == "2d" and q.converged and q.delta <= dz and q.peak_shift <= pk
-    assert (q.h, q.h2, q.rho) == pytest.approx((1e-3, 0.625e-3, 0.625)) and q.unknowns == 1536
+    # the 30 x 20 mm plane grown by the edge extension, 0.094 mm a side (R20.10): 49 x 33 cells at 0.625 mm
+    assert (q.h, q.h2, q.rho) == pytest.approx((1e-3, 0.625e-3, 0.625)) and q.unknowns == 1617
     assert 0 < q.guard_err <= pr.GUARD_TOL
     assert [p["ref"] for p in r.ports] == ["C1", "C2", "U1", "U5"]
     assert np.isclose(r.f, 1e6, rtol=1e-12).any() and np.isclose(r.f, F_MAX, rtol=1e-12).any()  # C12.6
@@ -421,7 +423,7 @@ def test_extra_refinement_when_the_first_pair_misses(fresh):  # spec §5.6 / R12
     r = _run()
     q = r.quality
     assert calls == pytest.approx([2e-3, 1e-3])  # (2, 1) missed; then (1, 0.625) compared
-    assert (q.h, q.h2, q.rho) == pytest.approx((1e-3, 0.625e-3, 0.625)) and q.converged and q.unknowns == 1536
+    assert (q.h, q.h2, q.rho) == pytest.approx((1e-3, 0.625e-3, 0.625)) and q.converged and q.unknowns == 1617
     hs = [c[0][0].h for c in builds]  # the pair's two models are built side by side (threads.pmap): either first
     assert sorted(hs[:2]) == pytest.approx([1e-3, 2e-3]) and hs[2:] == pytest.approx([0.625e-3])
     assert not any(w.startswith("plane model not converged") for w in r.warnings)
@@ -443,12 +445,12 @@ def test_no_finer_mesh_than_the_floor_noted(fresh):  # the small board's first p
 
 
 def test_half_h_skipped_over_the_unknown_cap(fresh):
-    fresh.setattr(pr, "UNKNOWN_CAP", 1000)  # 600 unknowns at h: 1536 expected at 0.625 mm
+    fresh.setattr(pr, "UNKNOWN_CAP", 1000)  # 651 unknowns at h (31 x 21, the grown plane): 651 x 1.6^2 = 1667 estimated
     r = _run()
     q = r.quality
-    assert q.h2 is None and q.delta is None and not q.converged and q.unknowns == 600 and q.rho is None
+    assert q.h2 is None and q.delta is None and not q.converged and q.unknowns == 651 and q.rho is None
     note = next(w for w in r.warnings if "the convergence mesh h = 0.625 mm" in w)
-    assert note.severity == UNVALIDATED and "1536 unknowns" in note and "1 mm has 600" in note
+    assert note.severity == UNVALIDATED and "1667 unknowns" in note and "1 mm has 651" in note
 
 
 def test_half_h_skipped_when_a_branch_goes_non_passive(fresh):

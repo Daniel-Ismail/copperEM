@@ -439,6 +439,60 @@ def test_board_facts():
     assert inside.signal_inside == ("In2.Cu between In1.Cu and In3.Cu",) and inside.fringing < small.fringing
 
 
+def test_causes_name_dielectric_dispersion():
+    """Task 20d item 4: the full-wave's dielectric is a Debye fit (csx.debye_fit: eps' = eps_r only at the middle of
+    its band), the 2D model's eps_r is constant (spec §4.1: the 2D dielectric model is not changed). A lossy board
+    names that dispersion among the causes, after the plate-edge coupling and before the mounting closed forms, with
+    its size, (2 / pi) tan_d ln 10 per decade (2.9 % at tan_d 0.02: the fit's own eps' 1.4 % above eps_r at case 7's
+    375 MHz, a factor 2.9 below its band's middle); a lossless one does not."""
+    from emsolver.pdn.fullwave.csx import debye_eps, debye_fit
+
+    def two_d(f):
+        return _tank(f, 400e6)
+
+    def fw(f):
+        return _tank(f, 400e6, 2.0)
+
+    lossy = compare(_fw_full(fw), two_d, 0.5, 0, 1e9, facts=BoardFacts(tan_d=0.02)).causes
+    assert [c.split(" (")[0] for c in lossy] == ["dielectric dispersion", "mounting closed forms", "conductor loss",
+                                                 "mesh"]
+    assert "2.9 %" in lossy[0] and "tan_d 0.02" in lossy[0]
+    lossless = compare(_fw_full(fw), two_d, 0.5, 0, 1e9, facts=BoardFacts(tan_d=0.0)).causes
+    assert [c.split(" (")[0] for c in lossless] == ["mounting closed forms", "conductor loss", "mesh"]
+    eps_inf, poles = debye_fit(4.3, 0.02, 3e8, 4e9)  # case 7's band: the size named is the fit's own
+    rise = float(debye_eps(eps_inf, poles, math.sqrt(3e8 * 4e9) / 10)[0].real) / 4.3 - 1  # a decade below the middle
+    assert rise == pytest.approx(2 / math.pi * 0.02 * math.log(10), rel=0.15)
+
+
+def test_causes_fringing_when_the_2d_model_has_it():
+    """With the fringing switch on (cavities.FRINGING) the 2D model grows each cavity by Hammerstad's extension
+    (BoardFacts.fringing_2d, m): the cause still names fringing for a full-wave resonance below its 2D partner, and
+    says the 2D model has the extension; with the switch off it says the 2D model has none."""
+    def two_d(f):
+        return _tank(f, 400e6)
+
+    down = _fw_full(lambda f: _tank(f, 400e6 / 1.05))
+    with_it = compare(down, two_d, 0.5, 0, 1e9, facts=BoardFacts(fringing=0.047, plane_mm=(20.0, 20.0),
+                                                                fringing_2d=0.0935e-3)).causes[0]
+    without = compare(down, two_d, 0.5, 0, 1e9, facts=BoardFacts(fringing=0.047, plane_mm=(20.0, 20.0))).causes[0]
+    assert with_it.startswith("edge fringing") and "0.0935 mm" in with_it and "has none" not in with_it
+    assert without.startswith("edge fringing") and "has none" in without
+
+
+def test_board_facts_dielectric_and_the_2d_fringing(monkeypatch):
+    """board_facts carries the cavities' largest loss tangent (dielectric dispersion) and the fringing extension the
+    2D model applies to the smallest cavity (find_cavities: Hammerstad's at the switch's default, 0 with it off)."""
+    from cases import plane_pair_board
+    from emsolver.pdn.plane import cavities
+
+    board = plane_pair_board(a=20 * MM, b=20 * MM, d=0.2 * MM, tan_d=0.02)
+    on = board_facts(board, "VDD", "GND")
+    assert on.tan_d == pytest.approx(0.02) and on.fringing_2d == pytest.approx(0.0935e-3, rel=2e-3)
+    monkeypatch.setattr(cavities, "FRINGING", False)
+    off = board_facts(board, "VDD", "GND")
+    assert off.fringing_2d == 0.0 and off.fringing == pytest.approx(on.fringing)
+
+
 def test_board_facts_plane_from_its_outer_outline():
     """The equivalent rectangle (and its fringing share) is the plane's outer outline's: antipad rings are not plane
     edge (the demo board's 19 antipads made its 93 x 34 mm cavity a 157 x 19 mm rectangle, fringing named first).

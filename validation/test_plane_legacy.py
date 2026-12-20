@@ -87,7 +87,7 @@ def _setup():
     board = plane_pair_board(a=A, b=B, d=D, eps_r=EPS_R, tan_d=TAN_D, t_cu=T_CU, parts=[_load_part()])
     plane, warnings, _ = find_plane_and_layers(board, "VDD", "GND", "U1")
     assert warnings == [] and plane.port_w == pytest.approx(3 * MM) and plane.a == pytest.approx(A)
-    cavs, _ = find_cavities(board, "VDD", "GND")
+    cavs, _ = find_cavities(board, "VDD", "GND", fringing=False)  # the legacy rectangle has walls at its edge
     assert len(cavs) == 1 and cavs[0].area == pytest.approx(plane.area, rel=1e-9)
     s = build_system(cavs, [], [], H)
     g, idx = s.grids[0], s.node_index[0]

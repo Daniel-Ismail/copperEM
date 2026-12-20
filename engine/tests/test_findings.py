@@ -785,8 +785,10 @@ def _z_at_port(curve, r, f, port, k):
     return np.abs(z_in(zb, z_el, curve.load))
 
 
-# a 1-50 MHz interval that more 100 nF parts next to U1 remove (tuned on the strip; C1 is the group's best part)
-ADD_TARGET, ADD_FMAX, ADD_D, ADD_BEST = 0.08, 50e6, 0.1, "C1"
+# a 1-50 MHz interval that more 100 nF parts next to U1 remove (tuned on the strip). C1 and C2 are mirror twins about
+# U1's axis: the group's best part is one of them, and which one is the mesh's tie-break (C1 on the swept run, C2 on
+# the direct-solve run once the plane grew by its fringing extension, Task 20d)
+ADD_TARGET, ADD_FMAX, ADD_D, ADD_BEST = 0.08, 50e6, 0.1, ("C1", "C2")
 # the same strip with |Z_in| over the target at f_max too (PDN-FMAX); retuned from 0.08 when the decaps' mounting L
 # lost the doubled surface loop (R20.5): |Z_in| at 50 MHz went from over 80 to 75.4 mOhm
 FMAX_TARGET = 0.07
@@ -802,7 +804,7 @@ def test_add_parts_uses_best_port():
     group = STRIP_DECAPS[0]
     rows = [e for e in r.effectiveness if e["ref"] in group.refs]
     best = min(rows, key=lambda e: e["l_eff_h"])["ref"]
-    assert best == ADD_BEST
+    assert best in ADD_BEST
     fs = [x for x in pdn_findings(STRIP_SPEC, r) if x.rule in ("PDN-TARGET", "PDN-FMAX") and group.name in x.fix]
     m = [re.search(rf"Add (\d+) more of {group.name} \([^)]*\) next to {best}, its part with the lowest loop to U1 "
                    rf"\(([\d.]+ [pn]H)\): with (\d+) parts", x.fix) for x in fs]
@@ -966,7 +968,9 @@ def test_2d_findings_after_a_direct_solve_sign_off_run_no_plane_solve(monkeypatc
     fs = pdn_findings(STRIP_SPEC, r)  # no plane solve, never raises
     rules = [x.rule for x in fs]
     assert "PDN-TARGET" in rules and "PDN-FMAX" in rules and "DECAP-FAR" in rules
-    group, best = STRIP_DECAPS[0], ADD_BEST
+    group = STRIP_DECAPS[0]
+    best = min((e for e in r.effectiveness if e["ref"] in group.refs), key=lambda e: e["l_eff_h"])["ref"]
+    assert best in ADD_BEST
     fm = next(x for x in fs if x.rule == "PDN-FMAX")
     mk = re.search(rf"Add (\d+) more of {group.name} \([^)]*\) next to {best}, .*? This count is checked at the "
                    rf"sweep's frequencies only: this run's plane model was swept with direct solves, and the findings "

@@ -4,18 +4,22 @@ Mesh. Each cavity's polygon (Cavity.poly) first has its attached vias' antipads 
 ring of the polygon that contains the centre of a via node attached to that cavity (a port's or a stitch's) and
 encloses less than ANTIPAD_MAX_AREA is filled. The polygon is the overlap of the two plates' fills, so that ring is the
 hole around the via in either plate (or in both, merged): the via then couples at its barrel radius (§5.3). Larger
-holes (plane splits, slots) and holes with no attached via in them (other nets' vias) stay. Each part of the filled
-polygon (an island) is then rasterised on its own by dc.grid.rasterize (coverage per cell, copper length per cell
-face) on one square lattice of pitch h shared by all cavities (anchored at their common lower-left corner, so a via
-lies in the same lattice cell of every cavity and part). A cavity's lattice is the window of it over the cavity's
+holes (plane splits, slots) and holes with no attached via in them (other nets' vias) stay. The filled polygon is then
+grown by the cavity's fringing extension Cavity.edge_m (cavities.py; 0 for a cavity as drawn): each part's outer
+outline out by it, each remaining hole with no drill through it in by it (a via clearance, Cavity.drilled_holes, is
+not a free edge), a hole the shrink would close or split left as it is (_grown), each part on its own (islands
+closer than 2 edge_m are not merged: no face links two parts). Each part, grown, (an island) is then rasterised on its
+own by dc.grid.rasterize (coverage per cell, copper length per cell face) on one square lattice of pitch h shared by
+all cavities (anchored at their common lower-left corner, so a via lies in the same lattice cell of every cavity and
+part). A cavity's lattice is the window of it over the cavity's
 bounds (lower-left corner x0, y0; nx x ny cells); a part's grid (grids[p]) covers only the window of its cavity's
 lattice that the part's bounds reach: from the lattice's cell part_ij0[p] = (i0, j0), so its x0 is the cavity's
 x0 + i0 h (y0 likewise), its nx x ny cells the part's, and the lattice's cell (i, j) is its cell (i - i0, j - j0).
 Memory then scales with the cavity's cells (each island's window is about its own size), not with parts x cells: a
 BGA field's merged antipads leave hundreds of islands in one cavity. A cell that holds copper of two parts (a split
 narrower than a cell) has an unknown in each, and no face links two parts, so islands stay apart at any h. A part
-that gets no unknown (a sliver) is left out. part_polys[p] is part p's polygon (its island, antipads filled back): which
-part's copper holds a point, where a cell holds two (a plane map).
+that gets no unknown (a sliver) is left out. part_polys[p] is part p's polygon (its island, antipads filled back, not
+grown): which part's copper holds a point, where a cell holds two (a plane map), and which part a via is placed in.
 
 Unknowns. One per cell of a part with coverage >= MIN_COVERAGE or copper on one of its faces (>= MIN_FACE of h), as the
 DC network (dc.network). Part p's unknowns are part_offsets[p]:part_offsets[p + 1], row-major over its grid (grids[p],
@@ -111,7 +115,7 @@ from ...constants import C0
 from ...dc.grid import LayerGrid, grid_shape, rasterize
 from ...dc.network import MIN_COVERAGE, MIN_FACE
 from ...notes import UNVALIDATED, Note
-from .cavities import Cavity, _polygons
+from .cavities import Cavity, _polygons, hole_key
 from .ports import Port, Stitch, ViaNode
 
 SUB = 16  # scanlines per cell row: partial-row coverage quantised to 1/16 (planes have no thin features)
@@ -136,7 +140,7 @@ class PlaneSystem:
     cavities: list[Cavity]
     grids: list[LayerGrid]  # one per part (island; antipads filled back): its window of its cavity's lattice
     node_index: list[np.ndarray]  # per part, over its window (grids[p].ny, grids[p].nx): unknown of each cell, -1: none
-    part_polys: list[Polygon]  # per part: its polygon (an island of its cavity's, antipads filled back), as rasterised
+    part_polys: list[Polygon]  # per part: its island's copper (antipads filled back; rasterised grown by edge_m)
     part_ij0: np.ndarray  # (n_parts, 2) window's first lattice cell (i0, j0): lattice (i, j) is window (i - i0, j - j0)
     part_cavity: np.ndarray  # (n_parts,) Cavity.index of each part; the parts of a cavity are consecutive
     part_offsets: np.ndarray  # (n_parts + 1,) first unknown of each part
@@ -293,9 +297,34 @@ def _rasterize_part(part: Polygon, lattice: tuple[float, float, int, int], h: fl
     return g, (i0, j0)
 
 
+def _grown(part: Polygon, dl: float, drilled: frozenset = frozenset()) -> Polygon:
+    """A part with its outer outline moved out by dl and each of its holes shrunk by dl (fringing: Cavity.edge_m,
+    cavities.py), mitred corners; the part itself for dl <= 0. A hole a drill passes through (its hole_key in
+    `drilled`, Cavity.drilled_holes) is not a free edge and keeps its outline, as does a hole the shrink would close or
+    split (a slot narrower than 2 dl: the copper either side stays apart); a result that is not one polygon
+    (degenerate holes) leaves the part as drawn."""
+    if dl <= 0:
+        return part
+    holes = []
+    for ring in part.interiors:
+        hole = Polygon(ring)
+        small = hole if hole_key(ring) in drilled else hole.buffer(-dl, join_style="mitre")
+        holes.append(small if small.geom_type == "Polygon" and not small.is_empty else hole)
+    shell = Polygon(part.exterior).buffer(dl, join_style="mitre")
+    out = _polygons(shell.difference(shapely.union_all(holes)) if holes else shell)
+    return out.geoms[0] if len(out.geoms) == 1 else part
+
+
 def _attached_polys(cavities: list[Cavity], xy: list[list[tuple[float, float]]]) -> list[MultiPolygon]:
     """Each cavity's polygon with the antipads around the points xy[k] (its attached via nodes) filled back."""
     return [_fill_antipads(c.poly, np.asarray(p, dtype=float).reshape(-1, 2)) for c, p in zip(cavities, xy)]
+
+
+def _meshed(cavities: list[Cavity], polys: list[MultiPolygon]) -> list[MultiPolygon]:
+    """The polygons the mesh rasterises: each part of polys[k] grown by cavity k's fringing extension (_grown), one
+    grown polygon per part, in the same order (not merged: islands closer than 2 edge_m stay distinct parts)."""
+    return [MultiPolygon([_grown(part, c.edge_m, c.drilled_holes) for part in poly.geoms])
+            for c, poly in zip(cavities, polys)]
 
 
 def _nearest_part(parts: list[Polygon], xy: np.ndarray) -> np.ndarray:
@@ -329,7 +358,8 @@ def build_system(cavities: list[Cavity], ports: list[Port], stitches: list[Stitc
         at[n.cavity].setdefault(n.key, n.xy)
 
     polys = _attached_polys(cavities, [list(xy.values()) for xy in at])
-    anchor = (min(p.bounds[0] for p in polys), min(p.bounds[1] for p in polys))
+    meshed = _meshed(cavities, polys)
+    anchor = (min(p.bounds[0] for p in meshed), min(p.bounds[1] for p in meshed))
     grids: list[LayerGrid] = []
     node_index: list[np.ndarray] = []
     parts: list[list[Polygon]] = [[] for _ in cavities]  # per cavity: the polygon of each of its parts
@@ -338,12 +368,12 @@ def build_system(cavities: list[Cavity], ports: list[Port], stitches: list[Stitc
     part_cavity: list[int] = []
     part_ij0: list[tuple[int, int]] = []
     offsets, part_offsets = [0], [0]
-    for c, poly in zip(cavities, polys):
+    for c, poly, grown in zip(cavities, polys, meshed):
         first.append(len(grids))
-        lattice = _lattice(poly, anchor, h)
+        lattice = _lattice(grown, anchor, h)
         origin.append(lattice[:2])
-        for part in poly.geoms:
-            g, ij0 = _rasterize_part(part, lattice, h, f"{c.upper}/{c.lower}")
+        for part, gpart in zip(poly.geoms, grown.geoms):
+            g, ij0 = _rasterize_part(gpart, lattice, h, f"{c.upper}/{c.lower}")
             m = _unknown_cells(g)
             if not m.any():  # a sliver under MIN_COVERAGE with no face copper: nothing to attach to
                 continue
@@ -479,7 +509,7 @@ def auto_h(cavities: list[Cavity], ports: list[Port], stitches: list[Stitch], f_
     xy: dict[int, list[tuple[float, float]]] = {c.index: [] for c in cavities}
     for n in nodes:
         xy.get(n.cavity, []).append(n.xy)
-    polys = _attached_polys(cavities, [xy[c.index] for c in cavities])
+    polys = _meshed(cavities, _attached_polys(cavities, [xy[c.index] for c in cavities]))
     anchor = (min(p.bounds[0] for p in polys), min(p.bounds[1] for p in polys))  # build_system's lattice
     lam = C0 / (f_top * math.sqrt(max(c.eps_r for c in cavities)))
     top = min(lam / CELLS_PER_WAVELENGTH, H_MAX)

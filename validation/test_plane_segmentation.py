@@ -158,7 +158,7 @@ def _reference(name: str):
 def _plane(name: str):
     """{h: (PlaneSystem, ΔL)} at auto_h and auto_h / 2 for the shape's board."""
     board = shape_board(name, d=D, eps_r=EPS_R, tan_d=TAN_D, t_cu=T_CU)
-    cavs, _ = find_cavities(board, "VDD", "GND")
+    cavs, _ = find_cavities(board, "VDD", "GND", fringing=False)  # segmentation of the drawn rectangles
     ports, stitches, notes = find_ports(board, RailSpec("VDD", 1.0, "", []), cavs, ["P1", "P2"])
     assert len(cavs) == 1 and not stitches and not notes
     assert [len(p.nodes) for p in ports] == [1, 1] and all(p.nodes[0].r == pytest.approx(R_VIA) for p in ports)

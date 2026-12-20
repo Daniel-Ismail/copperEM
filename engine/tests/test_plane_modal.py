@@ -45,7 +45,7 @@ def _load(ref, x, y):  # 3 x 3 pins at 1 mm pitch, VDD/GND checkerboard (5 VDD v
 
 
 def _system(board, refs, h=1 * MM):
-    cavs, _ = find_cavities(board, "VDD", "GND")
+    cavs, _ = find_cavities(board, "VDD", "GND", fringing=False)  # the copper as drawn: exact C, the cut-cell sliver
     ports, stitches, _ = find_ports(board, RailSpec("VDD", 1.0, "", []), cavs, refs)
     return build_system(cavs, ports, stitches, h)
 

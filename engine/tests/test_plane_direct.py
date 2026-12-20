@@ -45,7 +45,7 @@ def _stitched(h=1 * MM, four=False):
     make = six_layer_gnd_vdd_gnd_vdd_gnd if four else six_layer_gnd_vdd_gnd
     board = make(stitch=[(10.3 * MM, 12.1 * MM), (30.7 * MM, 25.2 * MM), (21 * MM, 20.6 * MM)],
                  parts=[_decap("C1", 20, 20), _decap("C2", 35, 10), _decap("C3", 12.3, 31.7)])
-    cavs, _ = find_cavities(board, "VDD", "GND")
+    cavs, _ = find_cavities(board, "VDD", "GND", fringing=False)  # the copper as drawn: pinned numbers, exact areas
     ports, stitches, _ = find_ports(board, RailSpec("VDD", 1.0, "", []), cavs, ["C1", "C2", "C3"])
     assert [len(p.nodes) for p in ports] == [1, 1, 1] and len(stitches) == (9 if four else 6)
     return build_system(cavs, ports, stitches, h)
@@ -55,7 +55,7 @@ def _single(h=1 * MM):
     """GND In1 / VDD In2, 50 x 40 mm, d = 0.2 mm, the same three decaps: one cavity, no stitch."""
     board = plane_pair_board(a=0.05, b=0.04, d=0.2e-3,
                              parts=[_decap("C1", 20, 20), _decap("C2", 35, 10), _decap("C3", 12.3, 31.7)])
-    cavs, _ = find_cavities(board, "VDD", "GND")
+    cavs, _ = find_cavities(board, "VDD", "GND", fringing=False)  # the copper as drawn: pinned numbers, exact areas
     ports, stitches, _ = find_ports(board, RailSpec("VDD", 1.0, "", []), cavs, ["C1", "C2", "C3"])
     assert stitches == []
     return build_system(cavs, ports, stitches, h)

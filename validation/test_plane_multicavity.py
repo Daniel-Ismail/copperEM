@@ -106,7 +106,7 @@ def _stitched_plane():
     """{h: (PlaneSystem, ΔL)} of case 4's board at auto_h and auto_h / 2."""
     board = six_layer_gnd_vdd_gnd(a=A, b=B, d=D, eps_r=EPS_R, stitch=STITCH,
                                   parts=[_part("P1", P1, "F.Cu"), _part("P2", P2, "B.Cu")])
-    cavs, _ = find_cavities(board, "VDD", "GND")
+    cavs, _ = find_cavities(board, "VDD", "GND", fringing=False)  # analytic cavities / DC solver: as drawn
     ports, stitches, notes = find_ports(board, RailSpec("VDD", 1.0, "", []), cavs, ["P1", "P2"])
     assert [(c.upper, c.lower) for c in cavs] == [("In1.Cu", "In2.Cu"), ("In2.Cu", "In3.Cu")] and not notes
     assert [[(n.cavity, n.sign) for n in p.nodes] for p in ports] == [[(0, 1)], [(1, 1)]]
@@ -185,7 +185,7 @@ def test_low_frequency_resistance_vs_dc_solver():
     """Re(Z11 + Z22 - 2 Z12) at 100 kHz of the L's two port vias (h / 2) within 15 % of run_dc's VDD + GND plate
     resistance between the same barrels; h -> h / 2 under 3 % (module docstring)."""
     board = shape_board("L", d=0.1e-3)
-    cavs, _ = find_cavities(board, "VDD", "GND")
+    cavs, _ = find_cavities(board, "VDD", "GND", fringing=False)  # analytic cavities / DC solver: as drawn
     ports, stitches, _ = find_ports(board, RailSpec("VDD", 1.0, "", []), cavs, ["P1", "P2"])
     assert [len(p.nodes) for p in ports] == [1, 1] and all(p.nodes[0].r == pytest.approx(R_VIA) for p in ports)
     h = auto_h(cavs, ports, stitches, 1e9)

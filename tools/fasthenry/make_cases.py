@@ -489,12 +489,24 @@ DEMO_FOOTPRINTS = {
            "vias": [["rail", x, y, 0.3, 0.6] for x in (9.9, 10.9) for y in (19.0, 20.0, 21.0)]
            + [["ret", x, y, 0.3, 0.6] for x in (13.1, 14.1) for y in (19.0, 20.0, 21.0)]},
 }
+# Validation case 7's two-pad parts (validation/test_fullwave_vs_2d.py, cases.plane_pair_board's pins; Task 20d item
+# 3): 0.5 mm square pads at -/+0.5 mm, a through via in each pad (0.2 mm drill, 0.4 mm pad), F.Cu | 0.1 mm | GND In1 |
+# 0.2 mm | VDD In2, 35 um copper. The board draws no antipad: the plane model's fallback, barrel radius + 0.2 mm, is
+# drawn here (0.65 mm across). On a 10 x 6 mm window, as the Task 11 footprints.
+CASE7_FOOTPRINT = {"stack": {"top_t_mm": 0.035, "depth_mm": 0.1, "near_t_mm": 0.035, "cavity_mm": 0.2,
+                             "far_t_mm": 0.035},
+                   "window_mm": [-5.0, -3.0, 5.0, 3.0], "antipad_mm": 0.65, "plating_mm": 0.025,
+                   "top_mesh_mm": PHYS_TOP_MM,
+                   "pads": [["rail", "rect", -0.5, 0.0, 0.5, 0.5, 0.0], ["ret", "rect", 0.5, 0.0, 0.5, 0.5, 0.0]],
+                   "tracks": [], "vias": [["rail", -0.5, 0.0, 0.2, 0.4], ["ret", 0.5, 0.0, 0.2, 0.4]]}
 PHYS_CASES = ([dict(name=f"{c['name']}_{PHYS}_{TIED}", kind=PHYS, closure=TIED, footprint=c["name"], **phys_decap(c))
                for c in CASES]
               + [dict(name=f"{c['name']}_{PHYS}_{NEAR}", kind=PHYS, closure=NEAR, footprint=c["name"], **phys_decap(c))
                  for c in CASES]
               + [dict(name=f"demo_{ref}_{NEAR}", kind=PHYS, closure=NEAR, footprint=f"examples/demo {ref}",
-                      stack=DEMO_STACK, antipad_mm=1.0, plating_mm=0.025, **fp) for ref, fp in DEMO_FOOTPRINTS.items()])
+                      stack=DEMO_STACK, antipad_mm=1.0, plating_mm=0.025, **fp) for ref, fp in DEMO_FOOTPRINTS.items()]
+              + [dict(name=f"case7_0402_{closure}", kind=PHYS, closure=closure, footprint="validation case 7 0402",
+                      **CASE7_FOOTPRINT) for closure in (TIED, NEAR)])
 SECTIONS = (("cases", CASES), ("tied_cases", TIED_CASES), ("multi_pin_cases", BGA_CASES), ("pair_cases", PAIR_CASES),
             ("phys_cases", PHYS_CASES))
 

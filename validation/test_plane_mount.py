@@ -94,12 +94,57 @@ def test_physical_copper_cases(name):
     assert abs(_err(l_2d, case)) <= TOL_MOUNT, (name, l_2d, case["reference_h"])
 
 
+ESCAPED_TIED = ("short_escape_phys_tied", "long_escape_phys_tied", "short_escape_thick_phys_tied")
+TOL_ESCAPE = 0.03  # the h -> h / 2 bound above: FastHenry's own copper, one via per pad (Task 20d item 1)
+
+
+@pytest.mark.parametrize("name", ESCAPED_TIED)
+def test_escaped_tied_cases_with_the_antipad_escape(name):
+    """Task 20d item 1: an escaped via's run over its near-plate antipad returns on the plates beyond, not the near
+    plate (ports.py, Port.plate_l). With it the single-via escaped tied cases read within 3 % of FastHenry (before:
+    short_escape -6.1 %, long_escape -1.8 %, short_escape_thick -0.9 %)."""
+    case = PHYS[name]
+    l_2d = validated.phys_l(case, H)
+    assert abs(_err(l_2d, case)) <= TOL_ESCAPE, (name, l_2d, case["reference_h"])
+
+
+def test_two_vias_escaped_tied_case_closer():
+    """Task 20d item 1 on the two-via footprint (two escapes per pad into two vias): -9.3 % before, the escape term
+    on each via brings it inside 8 %; the rest is reported (task-20d-report.md)."""
+    case = PHYS["two_vias_short_escape_phys_tied"]
+    assert abs(_err(validated.phys_l(case, H), case)) <= 0.08
+
+
+VIA_IN_PAD = ("via_in_pad_phys", "via_in_pad_thick_phys", "case7_0402")  # two-pad parts, a via in each pad
+TOL_CAVITY_PART = 0.03
+
+
+@pytest.mark.parametrize("name", VIA_IN_PAD)
+def test_via_in_pad_cavity_part_with_the_pad_over_the_antipad(name):
+    """Task 20d item 3: a via in the pad of a two-pad part. The body strip leaves the rail via over the near plate's
+    antipad, where its return is on the plates beyond (ports.py, Port.plate_l: item 1's term at the pad width, over
+    r_pad .. r_a). The cavity part, tied less near (FastHenry's two closures of the same copper: the branch network
+    cancels), within 3 % (before: via_in_pad -20.7 %, via_in_pad_thick -2.7 %, case7_0402 -12.6 %)."""
+    tied, near = PHYS[f"{name}_tied"], PHYS[f"{name}_near"]
+    part_2d = validated.phys_l(tied, H) - validated.phys_l(near)
+    part_fh = tied["reference_h"] - near["reference_h"]
+    assert abs(part_2d / part_fh - 1) <= TOL_CAVITY_PART, (name, part_2d, part_fh)
+
+
+def test_case7_footprint_tied():
+    """Task 20d item 3 on validation case 7's 0402 (via in pad, 0.2 mm drill, no antipad drawn: the fallback):
+    FastHenry 375.4 pH tied (openEMS on case 7 reads 373.9). The 2D read 345.6 (-7.9 %); within 3 %."""
+    case = PHYS["case7_0402_tied"]
+    assert abs(_err(validated.phys_l(case, H), case)) <= TOL_ESCAPE, (validated.phys_l(case, H), case["reference_h"])
+
+
 def test_physical_copper_cases_cover_the_footprints():
-    """The physical-copper set (R20.5) is every Task 11 footprint tied and near, and the demo's four, the gate's
-    required ones among them."""
+    """The physical-copper set (R20.5) is every Task 11 footprint tied and near, the demo's four, and validation case
+    7's 0402 tied and near (Task 20d), the gate's required ones among them."""
     spec_64 = [c["geometry"]["name"] for c in DOC["cases"]]
     want = [f"{n}_phys_{closure}" for closure in ("tied", "near") for n in spec_64]
-    assert list(PHYS) == want + [f"demo_{ref}_near" for ref in ("C10", "C30", "U1", "U3")]
+    assert list(PHYS) == want + [f"demo_{ref}_near" for ref in ("C10", "C30", "U1", "U3")] + \
+        ["case7_0402_tied", "case7_0402_near"]
     assert set(validated.REQUIRED_PHYS) <= set(PHYS)
 
 

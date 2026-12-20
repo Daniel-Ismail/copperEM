@@ -25,6 +25,7 @@ from shapely.geometry import Polygon
 from emsolver.dc import DcSetupError
 from emsolver.pdn import planemap as legacy
 from emsolver.pdn.elements import Decap, Vrm
+from emsolver.pdn.plane import cavities
 from emsolver.pdn.plane import run as pr
 from emsolver.pdn.plane.direct import v_cells_direct, z_vias_direct
 from emsolver.pdn.plane.network import column_currents, port_columns, port_currents, z_board, z_elements, z_in
@@ -158,10 +159,13 @@ def test_planemap_one_per_cavity():
 
 @pytest.mark.parametrize(("xa", "xb", "more"), [(15.2, 15.3, "B"), (15.4, 15.45, "A")],
                          ids=["A-column-in-a-cell-mostly-B", "B-column-in-a-cell-mostly-A"])
-def test_planemap_split_narrower_than_a_cell(xa, xb, more):
+def test_planemap_split_narrower_than_a_cell(xa, xb, more, monkeypatch):
     """A GND split narrower than a mesh cell: the cell over it holds an unknown of each island (`more` has the more
     copper there), and each raster centre takes the voltage of the island whose copper holds it. Island B carries no
-    current (C1 alone, nothing driven): its voltage is 0; island A's is the load's field."""
+    current (C1 alone, nothing driven): its voltage is 0; island A's is the load's field. The fringing switch is off
+    (cavities.FRINGING): `more` is set by the copper as drawn; grown by 0.09 mm each, both islands reach across the
+    0.05-0.1 mm split."""
+    monkeypatch.setattr(cavities, "FRINGING", False)
     board = _split(xa, xb)
     (m,) = plane_maps(board, _spec(), DECAPS, VRM, 2e7, 96)
     sys = pr.signoff_mesh(pr.plane_entry(board, _spec(), DECAPS), "U1").sys

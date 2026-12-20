@@ -25,7 +25,8 @@ not come from the 2D solver (geometry in CASE_GEOMETRY):
   model's strips): the six Task 11 footprints tied (the far closure a short across the cavity at each GND via, of its
   barrel radius: FastHenry continues the GND via(s) through the cavity and ties them to the far plane at the barrel,
   derived "far_ties_xy") and closed in the near plane (the branch network alone, spec §4.3's mounting L), and the
-  demo's C10, C30, U1 and U3 closed in the near plane; phys_l. REQUIRED_PHYS must be there. Tolerance 20 %. The
+  demo's C10, C30, U1 and U3 closed in the near plane; phys_l (the cavity as drawn: _port_l). REQUIRED_PHYS must be
+  there. Tolerance 20 %. The
   barrel-tied references of R11.11 ("tied_cases") draw the model's own strips and are checked by the suite only.
 - 5b: the FastHenry BGA via fields ("multi_pin_cases", bga_l): via-in-pad 2 x 2 and 4 x 4, and the 2 x 2 with
   dogbone escapes (ruling R11.9: the escapes and pad runs of the multi-pin branch network); FastHenry ties each GND
@@ -319,9 +320,11 @@ def _port_l(board: Board, ref: str, kind: str, shorts_at: list[tuple[float, floa
             h: float | None) -> float:
     """L (H) at F_FASTHENRY of port `ref` of rail VDD over GND, with a zero-impedance short across the cavity at each
     point of shorts_at (a via node of radius r_short, its column shorted): the FastHenry far closure. h None:
-    auto_h."""
+    auto_h. The cavity as drawn (find_cavities' fringing off): FastHenry is magnetoquasistatic and its plates end at
+    the window, so the plane model's fringing extension (an electric-field term, cavities.py) has no counterpart there;
+    on the 1.0 mm cores it would grow the 10 x 6 mm window by 0.45 mm a side and move the 2D -0.5 / -1.5 %."""
     spec = RailSpec("VDD", 1.0, "", [(ref, 1.0)] if kind == "load" else [])
-    cavs, _ = find_cavities(board, "VDD", "GND")
+    cavs, _ = find_cavities(board, "VDD", "GND", fringing=False)  # FastHenry's plates end at the window
     ports, stitches, notes = find_ports(board, spec, cavs, [ref] if kind == "decap" else [])
     if len(cavs) != 1 or len(ports) != 1 or stitches or notes:
         raise ValueError(f"{ref}: expected one cavity and one port, got {len(cavs)}, {len(ports)} ({notes})")

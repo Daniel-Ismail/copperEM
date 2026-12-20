@@ -79,7 +79,8 @@ ports, stitches, branches, the meshes with their near-field corrections, modal m
 every Z_board value evaluated (per mesh, εr scale and frequency, up to ZB_MEMO_BYTES per mesh; dropped when the mesh's
 model changes), the legacy model's rectangle, the mount records. Key: a digest of the board's content (board sha256,
 stackup, pads, tracks, arcs, vias, zones, footprints: a board changed in memory gets its own entry), net, ref_net, the
-ports' roles (ports._roles: decaps' refs, loads, VRM) and f_top. An element-only change (C, ESR, ESL, derate, n, VRM,
+ports' roles (ports._roles: decaps' refs, loads, VRM), f_top and the fringing switch (cavities.FRINGING, when off).
+An element-only change (C, ESR, ESL, derate, n, VRM,
 the corners) reuses it (R12.7): no mesh and no modal model is built again, and Z_board is evaluated only at
 frequencies not seen before (the moved peaks), the elements attached to the kept values. z_board_key is the entry's
 key. The plane maps (planemap.py) take the entry through plane_entry (built as here when there is none) and the mesh
@@ -150,6 +151,7 @@ from ..run import (
     find_plane_and_layers,
     run_pdn,
 )
+from . import cavities
 from .branch import Branches, port_branches
 from .cavities import Cavity, find_cavities
 from .direct import constant_part, z_vias_direct
@@ -328,8 +330,8 @@ def _digest(board: Board) -> str:
 
 
 def _key(board: Board, spec: RailSpec, decap_refs: list[str], f_top: float) -> str:
-    return hashlib.sha256(repr((_digest(board), spec.net, spec.ref_net, _roles(spec, decap_refs), f_top))
-                          .encode()).hexdigest()
+    return hashlib.sha256(repr((_digest(board), spec.net, spec.ref_net, _roles(spec, decap_refs), f_top,
+                                *(() if cavities.FRINGING else ("no fringing",)))).encode()).hexdigest()
 
 
 def run_pdn_plane(board: Board, spec: RailSpec, decaps: list[Decap], vrm: Vrm, z_target: float, f_max: float,
