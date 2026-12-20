@@ -445,16 +445,22 @@ They also keep both faces of every via's prism and of its antipad, thinned so th
 min_space (the time step is not cut) and every face left out is within min_space of a kept line: merged, the faces
 of an irregular two-net via field folded a via onto its antipad's edge, and the short check refused 8 of 8 random
 fields of 60 vias (0.7 mm apart) on Fast and Standard, 4 of 8 fields of 15 on Fast; with the faces kept, none of
-40 fields from 15 to 60 vias is refused on any preset (the cells grow 4-7 % on the 15-via fields, which built
-before; table in the Task 20a report). Every preset keeps lines at both long edges of every axis-parallel escape
-track, 1 µm inside them (or as near them inside the track as the kept lines allow): an escape narrower than the via
-prism at its end had one line across it, and openEMS drew it as a thin wire (the demo's 0201 C30 read +14 / +20 % on
-Fine / Fast against FastHenry, +6 / +1 % with lines 1 µm inside its edges; Task 20a's FastHenry arbitration). Inside
-the edges, a 0.2 mm escape on Fast is one cell under 2 min_space, which the grading leaves whole; on the edges it was
-split into two 100 µm cells, and the cells graded back from them cost the demo's Fast mesh 8 %.
-Every mesh is then checked snapped to its lines (`mesh.check_shorts`): a contact between the rail and reference
-conductors that the merge made (edges up to two or three min_space apart can end up on one line) is refused with
-the places named and "pick a finer preset", before any run.
+40 fields from 15 to 60 vias is refused on any preset. The kept faces cost cells, and more on dense fields than on
+sparse ones (per field, against the mesh before, where it built): 4-7 % on Standard on 15-via fields of 0.2 mm
+drill; on Task 20a re-review 2's denser fields, Standard +9 to +43 % (mean +24 %) with the demo's 0.3 mm drill, 30
+vias 1.0 mm apart, +16 to +33 % with 40 vias 0.8 mm apart, and +11 to +75 % with 30 vias of 0.2 mm drill round the
+ports; adjacent pairs of min-size cells about double on Standard (6.5 to 13 per mesh), which may shorten openEMS's
+time step (not measured). Fast refused 7 or 8 of 8 of those fields before and now builds them at 0.50-0.56 M cells.
+On the demo the faces cost nothing measurable (Fast 717,408 cells against 722,432, the time step 0.3 % longer).
+Every preset keeps lines at both long edges of every axis-parallel escape track, 1 µm inside them (or as near them
+inside the track as the kept lines allow): an escape narrower than the via prism at its end had one line across it,
+and openEMS drew it as a thin wire (the demo's 0201 C30 read +14 / +20 % on Fine / Fast against FastHenry, +6 / +1 %
+with lines 1 µm inside its edges; Task 20a's FastHenry arbitration). Inside the edges, a 0.2 mm escape on Fast is
+one cell under 2 min_space, which the grading leaves whole; on the edges it was split into two 100 µm cells, and the
+cells graded back from them cost the demo's Fast mesh 8 %. Every mesh is then checked snapped to its lines
+(`mesh.check_shorts`): a contact between the rail and reference conductors that the merge made (edges up to two or
+three min_space apart can end up on one line) is refused with the places named and "pick a finer preset", before any
+run.
 
 | Case 6 (analytic → full-wave) | P1 excited | P2 excited | worst \|Z\| off the peaks | verdict |
 |---|---|---|---|---|
@@ -529,10 +535,11 @@ run, `FIT_MARGIN` (1.25) times its estimate, fits its share less its tail, count
 on the 2D run and the models counts); a run that would fit only without the margin keeps its f_lo, one that would not
 gets the time-capped f_lo of the steps its share holds. The estimate's clock starts before its own calibration
 and openEMS set-up when the caller gives no start, and a run's set-up for openEMS's time step runs inside the run's
-deadline (killed there). `default_preset` gives (preset, why): the finest validated preset that fits, else the
-quickest validated preset with an estimate (shown over the limit); a preset whose model or mesh was refused ("pick a
-finer preset") is given with its reason instead of an estimate and is never the default; with none left, none and
-every preset's reason.
+deadline (killed there). `default_preset` gives (preset, why): the finest validated preset that fits; when none
+fits, none is preselected (None, and the why gives each validated preset's estimate in minutes, over the limit with
+the margin; spec §6.7 as amended under R20.7); a preset whose model or mesh was refused ("pick a finer preset") is
+given with its reason instead of an estimate and is never the default; with none left, none and every preset's
+reason, each labelled with its preset.
 
 The demo board's quick check (examples/demo, its first rail, U1 excited, the 2D model's eight ports in R_t
 0.218 Ω, f_top 1 GHz, the Debye fit from 10 MHz; 4 cores; `run_excitations` from the start, to the ring-down stop).
@@ -543,22 +550,33 @@ before it:
 |---|---|---|---|
 | cells, dt | 712,896, 0.1224 ps | 722,432, 0.1284 ps | 1,404,000, 0.1071 ps (now 1,464,192, 0.1054 ps) |
 | the stop, steps, f_lo | 23.99 ns, 196,032, 42 MHz | 23.49 ns, 182,924, 43 MHz | 23.62 ns, 220,562, 42 MHz |
-| run, set-up included | 29.1 min from the start (80 MC/s; the 45-min limit on) | 23.7 min (24.0 from the start; 93 MC/s) | 49.7 min (no limit; other jobs shared the machine for minutes) |
-| `estimate_check` | stop 23.67 ns, 193,386 steps, 38.6 min at a calibrated 59.7 MC/s (48.3 with the margin: over) | stop 24.0 ns, 186,895 steps, 33.2 min at 67.9 MC/s (41.5 with the margin: fits) | 224,111 steps, 69.1 min (over; now 70.3 min) |
+| run, set-up included | 29.1 min from the start (80 MC/s; the 45-min limit on); R20.8: 25.3 min (26.3 from the start; 92 MC/s) | 23.7 min (24.0 from the start; 93 MC/s) | 49.7 min (no limit; other jobs shared the machine for minutes) |
+| `estimate_check` | stop 23.67 ns, 193,386 steps, 38.6 min at a calibrated 59.7 MC/s (48.3 with the margin: over); R20.8: 24.3 min at 94.9 MC/s (30.4 with the margin: fits) | stop 24.0 ns, 186,895 steps, 33.2 min at 67.9 MC/s (41.5 with the margin: fits) | 224,111 steps, 69.1 min (over; R20.8: 224,510 steps, 66.6 min at 82.5 MC/s) |
 | compare, 42-300 MHz | 4.25 dB at 294 MHz (fail) | 2.25 dB at 294 MHz (fail) | 2.04 dB at 294 MHz (fail) |
 | first / second resonance, band to 1 GHz | 452.0 → 490.0 MHz (+8.41 %) / +1.58 % | 444.8 → 469.5 MHz (+5.55 %) / +2.47 % | 445.0 → 468.5 MHz (+5.27 %) / +2.01 % |
 
-Fix round 2's estimate: its steps are within 1.4 % of the run's; calibrate() timed the new mesh's block once at
-59.7 MC/s (cached since), and at 68.6, 67.4 and 64.0 MC/s in three fresh timings (the old block 66.3, 64.1, 65.0):
-at those the estimate is 33.6-36.0 min, and it fits the limit with the margin from about 65 MC/s up. The run ran at
-80 MC/s; Task 20a's at 93 MC/s on the same machine. So the Fast quick check stays well inside 45 min (29.1 min), but
-whether its estimate shows "fits" turns on the calibration's scatter: the work (cells x steps) is 2.1 % over Task
-20a's (cells −1.3 %, dt −4.7 %: two 100 µm cells in a row beside U1's post, where its GND escape now has its two
-lines; predicted stop −1.4 %).
+The calibration (Task 20a follow-up R20.8). Up to fix round 2 calibrate() timed a block whose Debye share was one
+layer on its bottom wall, once, by openEMS's end-of-run speed; on the demo's Fast block it read 59.7-70.5 MC/s against
+95-97 for the run's own XML, so the estimate was 1.3-1.4x long (38.6 min for a 29.1 min run; fix round 2 concern 1).
+It was not a start-up in the timing (the slope between two step counts read the same, 65-70 MC/s), but where the
+Debye nodes are: openEMS's Debye update runs on one thread, and in the run the cavity's dielectric lies between its
+plates. The block now holds each Debye slab of the run (its z lines) between PEC sheets, at the run's exact share
+of Debye nodes, off the MUR walls, and its speed is the median of at least three slopes between 100 and 500 steps,
+cached only when three agree within 10 %. Against the demo's run XMLs timed the same way in one session: Fast 97.2
+and 98.1 MC/s against 97.3 (1.00x), Standard 87.9 and 85.5 against 100.8 (0.86x: the block scaled down to 600k
+cells; at the run's size it reads 102-103), Fine 71.7 and 70.8 against 57.0 (1.25x: Fine's run is slower than the
+block at any size, unexplained; so Fine's estimate is about 20 % short). The Fast quick check, run again with the
+estimate of the same session: estimated 24.3 min (94.9 MC/s, 193,386 steps), run 25.3 min (92.2 MC/s, 196,032 steps,
+the same stop and comparison as fix round 2's run), 4 % over the estimate. At that calibration Task 20a's mesh would
+be estimated at 23.8 min (its run 23.7); fix round 2's run, 29.1 min at 80 MC/s on another day, is 1.2x it: the
+machine's own speed moves that much between sessions, which `FIT_MARGIN` (1.25, kept) covers on Fast. The work
+(cells x steps) is 2.1 % over Task 20a's (cells −1.3 %, dt −4.7 %: two 100 µm cells in a row beside U1's post,
+where its GND escape now has its two lines; predicted stop −1.4 %).
 
 Task 20a's runs: the estimate's steps were within 2.2 % of the runs'; its calibrated speed (68 and 76 MC/s) was
-1.37x below the runs' (93 and 104 MC/s), the whole of its excess. Fine is estimated at 8.8 h, a full check (8 runs)
-at 4.7 h on Fast (fix round 2's estimates).
+1.37x below the runs' (93 and 104 MC/s), the whole of its excess. Fine is estimated at 8.0 h (R20.8; 8.8 h at fix
+round 2, and with Fine's calibration 1.25x fast probably about 10 h), a full check (8 runs) at 4.7 h on Fast (fix
+round 2's estimate).
 Against the 2D model the quick check fails on |Z| at the band's top (the voltage at U3 per amp into U1): with the band
 widened compare() reports why, the first resonance (the decap ports' loops against the plane capacitance) 5.3-5.6 %
 higher in the full-wave, which the 2.25 dB is the skirt of; the second agrees within 2.5 %. It is not the mesh:
@@ -577,7 +595,11 @@ thin wires on the full-wave mesh (C30 +14 / +20 % on Fine / Fast against FastHen
 was overstated (U3 83.8 pH against the 41.9 pH the straps add). With both fixed (fix round 2), the windows' near
 closure on the production meshes reads C30 288.1 pH on Fast and 297.3 pH on Fine (FastHenry 293.8: −1.9 / +1.2 %;
 352.4 / 336.3 before), C10 404.5 pH on Fast (401.0: +0.9 %; 407.0 before) and Task 11's short_escape 471.4 pH on
-Fast (446.9: +5.5 %; 629.9 before); the 2D model's ports read 520.7, 583.7 and 599.5 pH there. So the full-wave's
+Fast (446.9: +5.5 %; 629.9 before); the 2D model's ports read 520.7, 583.7 and 599.5 pH there. U1's strap loop,
+measured the same way (Task 20a follow-up R20.8: U1's window, FastHenry with ideal pad ties 168.2 pH), is 37.4 pH on
+Fine (205.6 pH with its straps; 38.9 on a denser mesh) against the rule's 34.5 (`FwModel.strap_l`: 2g x the post's
+edge gap over the footprint's narrower side; the post's own side would give 229 pH); U3's 41.5 against 41.9. Fast
+reads 55.2 and 51.8 pH: its coarse cells round the straps add about 50 %, and the rule stays Fine's. So the full-wave's
 decap loops moved away from the 2D model's, and the demo's quick check now fails by 4.25 dB at 294 MHz (2.25
 before), its first resonance +8.4 % (+5.6 %): the excess is the 2D model's decap port mounting, which a separate task
 corrects.

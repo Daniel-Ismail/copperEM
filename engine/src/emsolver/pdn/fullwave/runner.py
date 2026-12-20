@@ -55,21 +55,32 @@ preset): cells, openEMS's dt, the calibrated speed, each run's steps to its ring
 (predict_ringdown of the 2D Z_board with the full-wave ports' strap loop added, FwModel.strap_l: without it the demo's
 ring-down was predicted 12 % short, with it 2 % long; with Task 20a fix round 2's strap loop and mesh, 23.67 ns
 against the run's 23.99, 1.3 % short), runs, cached runs, wall time, whether it fits the limit and the f_lo
-reachable within it. It fits when every run, FIT_MARGIN (1.25) times its estimate, fits its share less its tail: the
-calibration scatters about +-15 % between sessions (the demo's Fast block: 59.7 to 68.6 MC/s, its run 80), and the
-predicted ring-down has been within a few % on the demo and long on case 7 (the full-wave rang down 30-34 % sooner),
-but a board may ring longer; a check that does not fit ends with a time-capped f_lo several times higher.
-default_preset picks the finest validated preset that fits, never one whose mesh was refused (mesh.check_shorts).
+reachable within it. It fits when every run, FIT_MARGIN (1.25) times its estimate, fits its share less its tail. The
+margin is for what the estimate cannot see (Task 20a follow-up R20.8): on the demo's Fast quick check the estimate
+is now 24.3 min (94.9 MC/s calibrated, 193,386 steps) against a run of 25.3 min in the same session (92.2 MC/s,
+196,032 steps: 4 % short), but the machine's own speed moves between sessions (the same run took 29.1 min at 80 MC/s
+on another day, 1.2x the estimate), the calibration reads 0.86x the run's speed on Standard and 1.25x on Fine (below),
+and the predicted ring-down has been within a few % on the demo and long on case 7 (the full-wave rang down 30-34 %
+sooner), but a board may ring longer; a check that does not fit ends with a time-capped f_lo several times higher.
+default_preset picks the finest validated preset that fits, never one whose mesh was refused (mesh.check_shorts);
+when none fits, none is preselected (each shows its over-limit estimate).
 
 Speed. openEMS's FDTD update runs on every thread, but its Debye update on one (Engine_Ext_DebyeMaterial has no
 threaded update): on the demo board, 4 threads, 31 MC/s with every dielectric Debye against 72 MC/s with only the
 cavity's (csx.write_xml debye="cavity"). Its MUR walls cost as much again on a small mesh: a 64^3 block runs at 99 MC/s
 with PEC walls and 53 MC/s with MUR (case 6's load, 4 threads), the case-6 run itself at 60. So calibrate() times a
 block like the run (calibration_block(): the run mesh's z lines, its x and y lines scaled down to at most
-CALIBRATION_MAX_CELLS cells, MUR walls) with the same share of Debye cells and the same pole count (debye_load()), on
-the same number of threads, once per executable, threads, load and block (cached in memory and in
-cache_dir()/fullwave/calibration.json): a few seconds. Measured against the runs: demo 28.6 vs 31.0 MC/s (every
-dielectric Debye) and 67.9 vs 71.8 (the cavity's only), case 6 56.6 vs 60 MC/s.
+CALIBRATION_MAX_CELLS cells, MUR walls) with the run's Debye load as the run has it (debye_load(): its share of Debye
+nodes, its pole count and each Debye slab's z lines, the slabs between PEC sheets as the cavity's dielectric is between
+its plates), on the same number of threads, once per executable, threads, load and block (cached in memory and in
+cache_dir()/fullwave/calibration.json): 15-30 s, the median slope between two step counts (calibrate()). Where the
+Debye nodes are matters as much as how many (Task 20a follow-up R20.8, the demo's Fast block, 4 threads): its share
+as one layer on the block's bottom wall ran at 69 MC/s, in the block's middle 80, between PEC sheets 97, against 95-97
+for the run's own XML; with one pole instead of seven 102. Against the demo's run XMLs, timed the same way in the same
+session: Fast 97.2 and 98.1 against 97.3 MC/s (1.00x), Standard 87.9 and 85.5 against 100.8 (0.86x: the block
+scaled down; at the run's own size it reads 102-103), Fine 71.7 and 70.8 against 57.0 (1.25x: Fine's run is slower
+than the block at any size, 80 at its own; not explained). The machine's own speed moves by more than that between
+sessions: the demo's Fast run XML timed at 83 to 97 MC/s on one day, and its runs ran at 80 and 93.
 
 Cancel and crash. openEMS runs in its own process group (session); cancel kills the whole group (SIGKILL; on Windows
 taskkill /T) and waits for it, within CANCEL_WAIT_S, and the error is FullwaveError("cancelled"). A non-zero exit is a
@@ -87,6 +98,7 @@ import os
 import re
 import shutil
 import signal
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -132,7 +144,10 @@ CANCELLED = "cancelled"  # the FullwaveError of a cancel
 FAILED_FILE = "FAILED"  # in a failed run's work directory: the error (module docstring)
 CALIBRATION_CELLS = (64, 64, 64)  # lines of calibrate()'s block when it is given none (262,144 cells)
 CALIBRATION_MAX_CELLS = 600_000  # calibration_block(): at most this many cells (a few seconds of openEMS)
-CALIBRATION_STEPS = 200
+CALIBRATION_STEPS = (100, 500)  # calibrate(): the block timed at both; its speed the slope between them
+CALIBRATION_SLOPES = 3  # calibrate(): the median of at least this many slopes, cached when this many agree ...
+CALIBRATION_AGREE = 0.10  # ... within this of their median
+CALIBRATION_MAX_SLOPES = 5  # calibrate(): at most this many slopes; scattered still, their median, uncached
 TIME_LIMIT_S = 2700.0  # a check's default wall-clock limit, s (spec §6.7: 45 min, set-ups included)
 WATCH_S = 2.0  # run_excitation reads the probe files this often for the ring-down stop, s
 ABORT_FILE = "ABORT"  # openEMS stops gracefully, its probes whole, once this file is in its working directory
@@ -196,26 +211,29 @@ def cfl_dt(mesh: FwMesh) -> float:
     return 1.0 / (C0 * math.sqrt(sum(1.0 / float(np.min(np.diff(v))) ** 2 for v in lines)))
 
 
-def debye_load(m: FwModel, mesh: FwMesh, f_top: float, f_lo: float | None, debye: str) -> tuple[float, int]:
-    """(share of the mesh's nodes in a Debye material, the most poles of one): what openEMS's single-threaded Debye
-    update has to do, for calibrate()."""
+def debye_load(m: FwModel, mesh: FwMesh, f_top: float, f_lo: float | None,
+               debye: str) -> tuple[float, int, tuple[int, ...]]:
+    """(share of the mesh's nodes in a Debye material, the most poles of one, the z lines of each Debye slab bottom to
+    top): what openEMS's single-threaded Debye update has to do, for calibrate()'s block."""
     z = np.asarray(mesh.z)
 
     def snap(v):  # z snapped to the mesh as csx.write_xml does
         return float(z[int(np.argmin(np.abs(z - v)))])
 
-    slabs = [(snap(z0), snap(z1), len(fit[1])) for _, z0, z1, _, fit in materials(m, f_top, f_lo, debye)
-             if fit is not None and fit[1]]
+    slabs = sorted((snap(z0), snap(z1), len(fit[1])) for _, z0, z1, _, fit in materials(m, f_top, f_lo, debye)
+                   if fit is not None and fit[1])
     if not slabs:
-        return 0.0, 0
+        return 0.0, 0, ()
     in_z = np.zeros(len(z), dtype=bool)
+    lines = []
     for z0, z1, _ in slabs:
         in_z |= (z >= z0) & (z <= z1)
+        lines.append(int(np.count_nonzero((z >= z0) & (z <= z1))))
     if m.outline.is_empty:
         in_xy = len(mesh.x) * len(mesh.y)
     else:
         in_xy = int(np.count_nonzero(contains_xy(m.outline, np.asarray(mesh.x)[:, None], np.asarray(mesh.y)[None, :])))
-    return in_xy * int(np.count_nonzero(in_z)) / mesh.cells, max(p for _, _, p in slabs)
+    return in_xy * int(np.count_nonzero(in_z)) / mesh.cells, max(p for _, _, p in slabs), tuple(lines)
 
 
 # ---- calibration and estimate ---------------------------------------------------------------------------------------
@@ -234,9 +252,15 @@ def _exe_id(exe: OpenEms) -> str:
     return f"{Path(exe.path).resolve()}|{exe.version}|{stamp}"
 
 
-def _cal_key(exe: OpenEms, threads: int, share: float, poles: int, block: tuple[int, int, int]) -> str:
+def _cal_key(exe: OpenEms, threads: int, share: float, poles: int, block: tuple[int, int, int],
+             slabs: tuple[int, ...]) -> str:
+    """calibrate()'s cache key: the block's make-up and the method (the slope between CALIBRATION_STEPS, slabs between
+    plates), so that a speed cached by the single end-of-run timing of a Debye layer before it (Task 20a fix round 2,
+    1.2-1.5x slow) is never taken for one."""
     nx, ny, nz = block
-    return f"{_exe_id(exe)}|{int(threads)}|{share:.2f}|{int(poles)}|{nx}x{ny}x{nz}"
+    n1, n2 = CALIBRATION_STEPS
+    return (f"{_exe_id(exe)}|{int(threads)}|{share:.3f}|{int(poles)}|slabs {'+'.join(map(str, slabs))}|"
+            f"{nx}x{ny}x{nz}|slope {n1}-{n2} steps")
 
 
 def _read_json(path: Path) -> dict:
@@ -292,73 +316,133 @@ def _cal_file() -> Path:
     return cache_dir() / "fullwave" / "calibration.json"
 
 
-def _calibration_xml(path: Path, block: tuple[int, int, int], share: float, poles: int) -> None:
-    """A block of `block` lines of uniform cells (0.1 mm), MUR walls as csx.write_xml's, a Gaussian soft source in
-    the middle, the bottom `share` of its z lines a Debye material of `poles` poles (the rest vacuum), run for
-    CALIBRATION_STEPS."""
+def _slab_layout(nz: int, share: float, slabs: tuple[int, ...]) -> tuple[list[tuple[int, int]], int]:
+    """calibrate()'s block: (each Debye slab's first and last z line, bottom to top, stacked one vacuum line apart and
+    centred off the MUR walls; how many y lines of the block they cover, so that their nodes are `share` of it per x
+    line and z line of the block). No slabs given: one slab holding the share, at least two lines."""
+    if not slabs:
+        slabs = (max(2, round(share * nz)),)
+    room = max(2, nz - 2)
+    gap = 1 if sum(slabs) + len(slabs) - 1 <= room else 0
+    spans, k = [], 0
+    for n in slabs:
+        n = max(2, min(int(n), room - k))
+        if k + n > room:
+            break
+        spans.append((k, k + n - 1))
+        k += n + gap
+    used = spans[-1][1] + 1
+    k0 = 1 + (room - used) // 2
+    spans = [(a + k0, b + k0) for a, b in spans]
+    return spans, sum(b - a + 1 for a, b in spans)
+
+
+def _calibration_xml(path: Path, block: tuple[int, int, int], share: float, poles: int,
+                     steps: int = CALIBRATION_STEPS[0], slabs: tuple[int, ...] = ()) -> None:
+    """A block of `block` lines of uniform cells (0.1 mm), MUR walls as csx.write_xml's, run for `steps` steps (no end
+    criterion: it runs them all), with the run's Debye load (debye_load()) as the run has it: each Debye slab of the
+    run (its z lines, `slabs`) a Debye material of `poles` poles between two PEC sheets (the cavity's plates: the
+    sheets' x and y edges are metal, so the slab's Debye edges are its z edges and those of its inner lines), over
+    the part of the block's x-y nodes that makes the run's `share` of Debye nodes, the rest vacuum; a Gaussian soft
+    source just above the top slab (module docstring)."""
     nx, ny, nz = block
     h = 0.1  # mm
     root = ET.Element("openEMS")
-    fdtd = ET.SubElement(root, "FDTD", NumberOfTimesteps=str(CALIBRATION_STEPS), endCriteria="0")
+    fdtd = ET.SubElement(root, "FDTD", NumberOfTimesteps=str(int(steps)), endCriteria="1e-30")
     ET.SubElement(fdtd, "Excitation", Type="0", f0="5e9", fc="5e9")
     ET.SubElement(fdtd, "BoundaryCond", xmin="MUR", xmax="MUR", ymin="MUR", ymax="MUR", zmin="MUR", zmax="MUR")
     cs = ET.SubElement(root, "ContinuousStructure", CoordSystem="0")
     props = ET.SubElement(cs, "Properties")
     top = (nx - 1) * h, (ny - 1) * h, (nz - 1) * h
-    n_debye = round(share * nz)
-    if poles and n_debye:
+    z_src = round(top[2] / 2 / h)
+    if poles and share > 0:
+        spans, n_z = _slab_layout(nz, share, slabs)
+        ny_d = min(ny, max(1, round(share * nz * ny / n_z)))
+        y_hi = repr(round((ny_d - 1) * h, 6))
         el = ET.SubElement(props, "DebyeMaterial", Name="debye", Isotropy="1")
         attrs = {"Epsilon": "4.0"}
         for k in range(1, poles + 1):
             attrs[f"EpsilonDelta_{k}"] = "0.05"
             attrs[f"EpsilonRelaxTime_{k}"] = repr(1e-9 * 3.0 ** (k - poles))
         ET.SubElement(el, "Property", **attrs)
-        box = ET.SubElement(ET.SubElement(el, "Primitives"), "Box", Priority="10")
-        ET.SubElement(box, "P1", X="0", Y="0", Z="0")
-        ET.SubElement(box, "P2", X=repr(top[0]), Y=repr(top[1]), Z=repr((n_debye - 1) * h))
+        prims = ET.SubElement(el, "Primitives")
+        plates = ET.SubElement(ET.SubElement(props, "Metal", Name="plates"), "Primitives")
+        for a, b in spans:
+            box = ET.SubElement(prims, "Box", Priority="10")
+            ET.SubElement(box, "P1", X="0", Y="0", Z=repr(round(a * h, 6)))
+            ET.SubElement(box, "P2", X=repr(top[0]), Y=y_hi, Z=repr(round(b * h, 6)))
+            for k in (a, b):
+                sheet = ET.SubElement(plates, "Box", Priority="20")
+                ET.SubElement(sheet, "P1", X="0", Y="0", Z=repr(round(k * h, 6)))
+                ET.SubElement(sheet, "P2", X=repr(top[0]), Y=y_hi, Z=repr(round(k * h, 6)))
+        z_src = min(spans[-1][1], nz - 2)
     exc = ET.SubElement(props, "Excitation", Name="source", Number="0", Enabled="1", Type="0", Excite="0,0,1",
                         Delay="0")
     box = ET.SubElement(ET.SubElement(exc, "Primitives"), "Box", Priority="0")
-    mid = [repr(round(v / 2 / h) * h) for v in top]
-    ET.SubElement(box, "P1", X=mid[0], Y=mid[1], Z=mid[2])
-    ET.SubElement(box, "P2", X=mid[0], Y=mid[1], Z=repr(round(top[2] / 2 / h) * h + h))
+    mid = [repr(round(v / 2 / h) * h) for v in top[:2]]
+    ET.SubElement(box, "P1", X=mid[0], Y=mid[1], Z=repr(round(z_src * h, 6)))
+    ET.SubElement(box, "P2", X=mid[0], Y=mid[1], Z=repr(round((z_src + 1) * h, 6)))
     grid = ET.SubElement(cs, "RectilinearGrid", DeltaUnit="0.001", CoordSystem="0")
     for tag, n in zip(("XLines", "YLines", "ZLines"), (nx, ny, nz)):
         ET.SubElement(grid, tag).text = ",".join(repr(round(k * h, 6)) for k in range(n))
     ET.ElementTree(root).write(path, encoding="UTF-8", xml_declaration=True)
 
 
-_SPEED = re.compile(r"^Speed:\s*([\d.eE+-]+)\s*MCells/s")
+_TIMED = re.compile(r"^Time for (\d+) iterations with ([\d.eE+]+) cells\s*:\s*([\d.eE+-]+)\s*sec")
 
 
-def calibrate(exe: OpenEms, threads: int, *, debye_share: float = 0.0, poles: int = 0,
+def _timed(exe: OpenEms, threads: int, cwd: str, xml: str) -> tuple[int, float, float]:
+    """(steps, cells, s): openEMS's own timing of its stepping loop on `xml` ("Time for N iterations with C cells :
+    T sec")."""
+    try:
+        run = subprocess.run([str(Path(exe.path)), xml, f"--numThreads={int(threads)}"], cwd=cwd, capture_output=True,
+                             text=True, errors="replace", timeout=300, stdin=subprocess.DEVNULL, check=False)
+    except (OSError, subprocess.SubprocessError) as e:
+        raise FullwaveError(f"the openEMS calibration run failed to start: {e}") from None
+    got = next((mm for line in run.stdout.splitlines() if (mm := _TIMED.match(line.strip()))), None)
+    if run.returncode != 0 or got is None:
+        tail = "\n".join((run.stderr or run.stdout).splitlines()[-STDERR_TAIL:])
+        raise FullwaveError(f"the openEMS calibration run failed (exit code {run.returncode}):\n{tail}")
+    return int(got.group(1)), float(got.group(2)), float(got.group(3))
+
+
+def calibrate(exe: OpenEms, threads: int, *, debye_share: float = 0.0, poles: int = 0, slabs: tuple[int, ...] = (),
               block: tuple[int, int, int] = CALIBRATION_CELLS) -> float:
     """openEMS's speed (MC/s, million cell updates per second) on this machine with `threads` threads, for a run
-    whose share debye_share of cells is Debye with `poles` poles (debye_load()) on a mesh like `block`
-    (calibration_block()): a short run of a block of that make-up (a few seconds), once per executable, threads,
-    Debye load and block (module docstring)."""
-    share = round(min(max(float(debye_share), 0.0), 1.0), 2)
+    whose share debye_share of nodes is Debye with `poles` poles, in the slabs of `slabs` z lines (debye_load()), on a
+    mesh like `block` (calibration_block()), once per executable, threads, Debye load and block (module docstring).
+    The block holds the run's Debye slabs between PEC sheets, as the run has them between its planes
+    (_calibration_xml): the same share as one layer on the block's bottom wall, without the sheets, timed the demo's
+    Fast run 1.2-1.4x slow (Task 20a follow-up R20.8). Its speed is a slope: the block is timed at the two step
+    counts CALIBRATION_STEPS, in turn, and the speed is the cells x steps between them over the time between them, so
+    openEMS's start-up inside its timed loop cancels. The median of CALIBRATION_SLOPES slopes, more (up to
+    CALIBRATION_MAX_SLOPES) until CALIBRATION_SLOPES of them agree within CALIBRATION_AGREE of their median; only then
+    is it cached, so one disturbed timing is never kept. Still scattered: their median, for this estimate only."""
+    share = round(min(max(float(debye_share), 0.0), 1.0), 3)
     poles = int(poles) if share > 0 else 0
+    slabs = tuple(int(n) for n in slabs) if poles else ()
     block = tuple(int(n) for n in block)
-    key = _cal_key(exe, threads, share, poles, block)
+    key = _cal_key(exe, threads, share, poles, block, slabs)
     hit = _recall(_CAL, _cal_file(), key)
     if hit is not None:
         return hit
+    slopes: list[float] = []
     with tempfile.TemporaryDirectory(prefix="copperem-cal-") as tmp:
-        _calibration_xml(Path(tmp) / "cal.xml", block, share, poles)
-        try:
-            run = subprocess.run([str(Path(exe.path)), "cal.xml", f"--numThreads={int(threads)}"], cwd=tmp,
-                                 capture_output=True, text=True, errors="replace", timeout=300,
-                                 stdin=subprocess.DEVNULL, check=False)
-        except (OSError, subprocess.SubprocessError) as e:
-            raise FullwaveError(f"the openEMS calibration run failed to start: {e}") from None
-    speed = next((float(mm.group(1)) for line in run.stdout.splitlines() if (mm := _SPEED.match(line.strip()))),
-                 None)
-    if run.returncode != 0 or speed is None or not speed > 0:
-        tail = "\n".join((run.stderr or run.stdout).splitlines()[-STDERR_TAIL:])
-        raise FullwaveError(f"the openEMS calibration run failed (exit code {run.returncode}):\n{tail}")
-    _remember(_CAL, _cal_file(), key, speed)
-    return speed
+        for n in CALIBRATION_STEPS:
+            _calibration_xml(Path(tmp) / f"cal_{n}.xml", block, share, poles, n, slabs)
+        for _ in range(CALIBRATION_MAX_SLOPES):
+            (n1, cells, t1), (n2, _, t2) = (_timed(exe, threads, tmp, f"cal_{n}.xml") for n in CALIBRATION_STEPS)
+            if n2 > n1 and t2 > t1:  # else a timing too coarse or disturbed to give a slope: timed again
+                slopes.append(cells * (n2 - n1) / (t2 - t1) / 1e6)
+            if len(slopes) >= CALIBRATION_SLOPES:
+                mid = statistics.median(slopes)
+                if sum(abs(v / mid - 1.0) <= CALIBRATION_AGREE for v in slopes) >= CALIBRATION_SLOPES:
+                    _remember(_CAL, _cal_file(), key, mid)
+                    return mid
+    if not slopes:
+        raise FullwaveError(f"the openEMS calibration gave no speed: {CALIBRATION_MAX_SLOPES} timings of its block "
+                            f"at {CALIBRATION_STEPS[1]} steps took no longer than at {CALIBRATION_STEPS[0]}")
+    return statistics.median(slopes)
 
 
 def _speed_and_dt(exe: OpenEms, threads: int, m: FwModel, mesh: FwMesh, s: FwSettings, excite: int,
@@ -366,8 +450,8 @@ def _speed_and_dt(exe: OpenEms, threads: int, m: FwModel, mesh: FwMesh, s: FwSet
     """(MC/s, s): the calibrated speed of a run of the check `s` on (m, mesh) with `threads` threads (a block like it:
     debye_load(), calibration_block(), calibrate()) and openEMS's own time step for the XML of port `excite`'s run
     (openems_dt(): one openEMS set-up unless cached; the run of that excitation then reuses it)."""
-    share, poles = debye_load(m, mesh, s.f_top, s.f_lo, s.debye)
-    mcps = calibrate(exe, threads, debye_share=share, poles=poles, block=calibration_block(mesh))
+    share, poles, slabs = debye_load(m, mesh, s.f_top, s.f_lo, s.debye)
+    mcps = calibrate(exe, threads, debye_share=share, poles=poles, slabs=slabs, block=calibration_block(mesh))
     with tempfile.TemporaryDirectory(prefix="copperem-dt-") as tmp:
         xml = Path(tmp) / "sim.xml"
         _write_run_xml(xml, m, mesh, s, excite)
@@ -536,11 +620,12 @@ def estimate_check(exe: OpenEms, threads: int, m: FwModel, mesh: FwMesh, s: FwSe
 def default_preset(estimates: Mapping[str, CheckEstimate | str],
                    validated: Callable[[str], tuple[bool, str]] | None = None) -> tuple[str | None, str]:
     """(the preset a check defaults to, why) (spec §6.7): the finest validated one (validated(name), by default
-    plane.validated.fullwave_validated) whose estimate fits the time limit; when none fits, the quickest validated one
-    with an estimate (it shows it over the limit). A preset whose model or mesh was refused (build_fw_model or
+    plane.validated.fullwave_validated) whose estimate fits the time limit. When none fits, none is preselected
+    (spec §6.7 as amended under R20.7): (None, why), the why giving each validated preset's estimate (over the limit,
+    with FIT_MARGIN) and why each other preset cannot run. A preset whose model or mesh was refused (build_fw_model or
     build_mesh raised FullwaveError, mesh.check_shorts: "pick a finer preset") is given as the reason, a str in
     place of its CheckEstimate, and is never the default, nor is a preset without an estimate (Task 20a re-review 1,
-    Minor 5). With none left: (None, every preset's reason)."""
+    Minor 5). Every reason in the why is labelled with its preset."""
     if validated is None:
         from ..plane.validated import fullwave_validated as validated
     usable, why_not = [], []
@@ -554,14 +639,15 @@ def default_preset(estimates: Mapping[str, CheckEstimate | str],
             ok, why = validated(name)
             if ok:
                 usable.append((name, e))
-            else:
-                why_not.append(why)
+            else:  # fullwave_validated prefixes the coarse presets' reasons, not Fine's
+                why_not.append(why if why.startswith(name) else f"{name}: {why}")
     for name, e in reversed(usable):
         if e.fits:
             return name, f"{name}: the finest validated preset that fits the time limit"
     if usable:
-        name = usable[0][0]
-        return name, f"{name}: no validated preset fits the time limit; {name} is the quickest (its estimate is over)"
+        over = ", ".join(f"{name} {e.seconds / 60:.1f} min" for name, e in usable)
+        why = f"no validated preset fits the time limit (with its margin), so none is preselected: {over} estimated"
+        return None, why + "".join(f"; {w}" for w in why_not)
     return None, "no preset can run: " + "; ".join(why_not)
 
 
@@ -573,6 +659,7 @@ _DT = re.compile(r"^(?:FDTD timestep is:|Timestep \(s\)\s*:)\s*([\d.eE+-]+)")
 _MAX = re.compile(r"Max\. number of timesteps:\s*(\d+)")
 _END = re.compile(r"end-criteria of .*? reached after (\d+) timesteps")
 _DONE = re.compile(r"^Time for (\d+) iterations")
+_SPEED = re.compile(r"^Speed:\s*([\d.eE+-]+)\s*MCells/s")
 
 
 def _popen(cmd: list[str], cwd: Path) -> subprocess.Popen:

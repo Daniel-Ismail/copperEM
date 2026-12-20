@@ -29,12 +29,16 @@ PEC strap, its reference pads by another, and the lumped port is the box between
   (build_mesh meshes at it). The straps add a residual loop of their own: the port spans the rail post under it, so
   its current runs down that post, and the reference current up the nearest reference post to the reference sheet
   2 STRAP_GAP_M over the pads and across to the port: FwModel.strap_l[port] = mu0 2 STRAP_GAP_M e / w (e the gap
-  between the port's post and the nearest reference post, edge to edge; w the footprint's narrower side). On the
-  demo's U3 (2.4 mm posts 3.2 mm apart) that is 41.9 pH, and the full-wave's straps add 41.9 pH (Fine; 54 pH on
-  Fast) over FastHenry's loop of the same footprint between ideal pad ties (Task 20a's FastHenry arbitration); the
-  rule before (mu0 STRAP_GAP_M per square over the centre distance, 83.8 pH) doubled it. Noted per part with the
-  sheets' plate capacitance (FwModel.notes); the comparison with the 2D model adds it to the 2D port (it is the
-  full-wave port's, not the board's).
+  between the port's post and the nearest reference post, edge to edge; w the footprint's narrower side). Measured
+  as the full-wave's port on the part's isolated footprint (Fine) less FastHenry's loop of the same copper between
+  ideal pad ties: on the demo's U3 (2.4 mm posts 3.2 mm apart: w is also the post's side) the rule gives 41.9 pH and
+  the straps add 41.9 pH (Task 20a's FastHenry arbitration; 41.5 pH on Task 20a fix round 2's mesh); on U1 (0.354 mm
+  posts 1 mm apart in a 2.354 mm footprint, w 6.6 times the post's side) the rule gives 34.5 pH and the straps add
+  37.4 pH (follow-up R20.8; w the port post's side would give 229 pH). A mesh denser than Fine over the footprint
+  reads 1.5-2.6 pH more (U1 38.9, U3 44.0 pH), and Fast's straps add more (U1 55.2, U3 51.8 pH): the rule is Fine's.
+  The rule before (mu0 STRAP_GAP_M per square over the centre distance, 83.8 pH on U3) doubled it. Noted per part
+  with the sheets' plate capacitance (FwModel.notes); the comparison with the 2D model adds it to the 2D port (it is
+  the full-wave port's, not the board's).
 A port whose rail pads, or whose reference pads, reach no plate of their net (no via from them to a cavity plate
 layer within 10 mm and no fill under them there: the mounting search of the 2D ports; the demo's U5, whose GND pad
 reaches nothing) would be an open port, a singular column of V I^-1: it is left out of the full-wave ports, noted, and

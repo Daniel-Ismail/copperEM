@@ -384,6 +384,31 @@ def test_demo_multi_pin_parts_get_stacked_straps():
         assert len([n for n in m.notes if n.startswith(f"{name}: a multi-pin part")]) == 1
 
 
+# The stacked straps' own loop as measured (Task 20a, pH): the full-wave's port on each demo part's isolated footprint
+# (its production model and mesh, the loop closed in the near plane In1 at both nets' vias) less FastHenry's loop of
+# the same copper between ideal pad ties. U3: Task 20a's FastHenry arbitration (Fine 152.0 less 110.1). U1: follow-up
+# R20.8 (Fine 205.6 less 168.2). A mesh denser than Fine over the footprint reads U3 44.0, U1 38.9; Fast's straps
+# read more (U3 51.8, U1 55.2): the rule is Fine's.
+STRAP_LOOP_MEASURED = {"U3": 41.9e-12, "U1": 37.4e-12}
+
+
+def test_strap_l_is_the_measured_strap_loop_on_both_demo_parts():
+    """R20.8 item 3: strap_l = mu0 2 g e / w takes w as the footprint's narrower side. U3 cannot test that choice (its
+    post is as wide as its footprint, 2.4 mm); U1 can (0.354 mm posts in a 2.354 mm footprint, 6.6x): w the port
+    post's side would give 229 pH, the footprint's 34.5 pH, and the full-wave's straps add 37.4 pH on U1 (Fine, against
+    FastHenry with ideal pad ties). The rule is within 10 % of the measured loop on both parts."""
+    from emsolver.io.kicad import load_kicad_pcb
+    from emsolver.project import load_project
+
+    root = Path(__file__).resolve().parents[2]
+    p = load_project(root / "examples" / "demo" / "demo.project.toml")
+    board = load_kicad_pcb(p.board_path)
+    decaps = sorted({q.ref for q in board.pads if q.ref.startswith("C")})
+    m, _ = _model(board, spec=p.rails[0], decaps=decaps)
+    for part, measured in STRAP_LOOP_MEASURED.items():
+        assert m.strap_l[part] == pytest.approx(measured, rel=0.10), part
+
+
 def _row(ref, x, y):  # three VDD pads in a row and a GND pad at its end, 1 mm pitch (x separates the nets)
     pins = [(dx * MM, 0.0, "VDD", True) for dx in (-1.5, -0.5, 0.5)] + [(1.5 * MM, 0.0, "GND", True)]
     return {"ref": ref, "kind": "load", "at": (x * MM, y * MM), "pkg": "SOT", "pins": pins}

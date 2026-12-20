@@ -25,6 +25,9 @@ from emsolver.pdn.fullwave.mesh import FwMesh, build_mesh
 from emsolver.pdn.fullwave.post import read_run
 from emsolver.pdn.fullwave.runner import (
     CALIBRATION_MAX_CELLS,
+    CALIBRATION_MAX_SLOPES,
+    CALIBRATION_SLOPES,
+    CALIBRATION_STEPS,
     FAILED_FILE,
     SETUP_S_PER_CELL,
     SETUPS_PER_RUN,
@@ -58,7 +61,10 @@ F_TOP = 1e9
 # ABORT file in its directory, as openEMS); "deaf:<ratio>:<pause>" (the same, but it never looks for ABORT). With
 # --no-simulation it only prints the step (FAKE_OEMS_DT, default 5e-14) and exits 1, as openEMS does. Every start
 # appends the excited port to FAKE_OEMS_LOG (set-ups to FAKE_OEMS_SETUP_LOG) and, with FAKE_OEMS_XML_DIR, saves the
-# XML it was given there.
+# XML it was given there. A calibration block (no ports) prints only its timing, as openEMS's "Time for N iterations
+# with C cells : T sec" and "Speed: ... MCells/s": T a start-up inside the timed loop plus N C at a speed, FAKE_OEMS_CAL
+# "<start-up s>:<MC/s>,<MC/s>,..." (default "0.2:47.25"), the k-th calibration start taking the k-th speed (cyclic);
+# with FAKE_OEMS_STEPS_LOG each calibration start appends its NumberOfTimesteps there.
 FAKE = r'''#!{python}
 import os, re, shutil, subprocess, sys, time
 xml = open(sys.argv[1]).read()
@@ -90,6 +96,20 @@ if mode == "crash":
         print(f"stderr line {{k}}", file=sys.stderr)
     sys.exit(1)
 print("Running FDTD engine... this may take a while... grab a cup of coffee?!?", flush=True)
+if excite == -1 and not ports:  # calibrate()'s block: timed as FAKE_OEMS_CAL says (see the comment above FAKE)
+    if os.environ.get("FAKE_OEMS_STEPS_LOG"):
+        with open(os.environ["FAKE_OEMS_STEPS_LOG"], "a") as fh:
+            fh.write(f"{{steps}}\n")
+    cells = 1
+    for text in re.findall(r"<[XYZ]Lines>([^<]*)<", xml):
+        cells *= len(text.split(","))
+    startup, speeds = os.environ.get("FAKE_OEMS_CAL", "0.2:47.25").split(":")
+    speeds = [float(v) for v in speeds.split(",")]
+    k = open(os.environ["FAKE_OEMS_LOG"]).read().split().count("-1") - 1
+    t = float(startup) + steps * cells / (speeds[k % len(speeds)] * 1e6)
+    print(f"Time for {{steps}} iterations with {{cells}} cells : {{t:.6f}} sec")
+    print(f"Speed: {{steps * cells / t / 1e6:.3f}} MCells/s ")
+    sys.exit(0)
 if mode == f"slow:{{excite}}":
     child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
     with open(os.environ["FAKE_OEMS_PIDS"], "w") as fh:
@@ -492,17 +512,67 @@ def test_run_not_rung_down_is_cached_with_its_flag(fake, tmp_path, monkeypatch):
 
 
 def test_calibrate_cached(fake):
-    """calibrate runs a short block once per (executable, threads, Debye load) and reads openEMS's own speed; a second
-    call is served from the cache (memory and disk)."""
+    """calibrate times a short block once per (executable, threads, Debye load, block); a second call is served from
+    the cache (memory and disk)."""
     exe, log = fake
     assert calibrate(exe, 2) == pytest.approx(47.25)
     n = len(_starts(log))
+    assert n == 2 * CALIBRATION_SLOPES  # its slopes agree: the fewest timings
     assert calibrate(exe, 2) == pytest.approx(47.25)
     assert len(_starts(log)) == n
     assert calibrate(exe, 2, debye_share=0.2, poles=7) == pytest.approx(47.25)
-    assert len(_starts(log)) == n + 1
-    assert calibrate(exe, 2, debye_share=0.2, poles=7, block=(40, 30, 20)) == pytest.approx(47.25)
-    assert len(_starts(log)) == n + 2
+    assert len(_starts(log)) == 2 * n
+    assert calibrate(exe, 2, debye_share=0.2, poles=7, block=(40, 30, 20)) == pytest.approx(47.25, rel=1e-4)
+    assert len(_starts(log)) == 3 * n
+
+
+def test_calibration_is_the_slope_between_two_step_counts(fake, tmp_path, monkeypatch):
+    """Task 20a follow-up R20.8, item 1: calibrate's speed is a slope: it times the block at two step counts
+    (CALIBRATION_STEPS) and takes the cells x steps between them over the time between them, so a start-up inside
+    openEMS's timed loop cancels: here 0.5 s of start-up, at 80 MC/s, with the end-of-run speed reading under 40.
+    (On the demo's Fast block the start-up was small: its 200-step end-of-run speeds, 63-71 MC/s, and its slopes,
+    65-70, agreed within their scatter; the 1.3x bias was the block's Debye layout, test_calibration_block_like_the_run
+    and test_calibration_is_the_demo_runs_own_speed.)"""
+    exe, _log = fake
+    monkeypatch.setenv("FAKE_OEMS_CAL", "0.5:80")
+    monkeypatch.setenv("FAKE_OEMS_STEPS_LOG", str(tmp_path / "steps.log"))
+    assert calibrate(exe, 4, block=(40, 30, 20)) == pytest.approx(80.0, rel=1e-3)
+    steps = [int(v) for v in (tmp_path / "steps.log").read_text().split()]
+    n1, n2 = CALIBRATION_STEPS
+    assert n2 > n1 and steps == [n1, n2] * CALIBRATION_SLOPES and CALIBRATION_SLOPES >= 3
+
+
+def test_calibration_ignores_the_single_timings_cached_before(fake):
+    """A speed cached by the single end-of-run timing of Task 20a fix round 2 (the demo's Fast block at 59.7 MC/s,
+    1.3x slow) is not taken for the slope calibration's: the cache key names the method (CALIBRATION_STEPS)."""
+    exe, log = fake
+    old_key = f"{runner._exe_id(exe)}|2|0.00|0|40x30x20"  # Task 20a fix round 2's key: no method in it
+    runner._cal_file().parent.mkdir(parents=True, exist_ok=True)
+    runner._cal_file().write_text(f'{{"{old_key}": 12.0}}', encoding="utf-8")
+    runner._CAL.clear()
+    assert calibrate(exe, 2, block=(40, 30, 20)) == pytest.approx(47.25, rel=1e-4)
+    assert len(_starts(log)) == 2 * CALIBRATION_SLOPES
+
+
+def test_calibration_median_and_no_outlier_cached(fake, monkeypatch):
+    """The calibration is the median of at least CALIBRATION_SLOPES slopes (R20.8, item 1: one slow timing, 59.7
+    MC/s, was cached and the demo's Fast estimate read 38.6 min against a 29.1 min run). It is cached only when
+    CALIBRATION_SLOPES of them agree within CALIBRATION_AGREE of their median, after at most CALIBRATION_MAX_SLOPES;
+    scattered ones give their median for this estimate, uncached (the next one times the block again)."""
+    exe, log = fake
+    # each pair of starts (the two step counts) at one speed: 80, a slow 40, 80, 80
+    monkeypatch.setenv("FAKE_OEMS_CAL", "0.3:80,80,40,40,80,80,80,80")
+    assert calibrate(exe, 4, block=(40, 30, 20)) == pytest.approx(80.0, rel=1e-3)
+    n = len(_starts(log))
+    assert n == 8  # the slow pair is not one of three that agree: a fourth pair
+    assert calibrate(exe, 4, block=(40, 30, 20)) == pytest.approx(80.0, rel=1e-3) and len(_starts(log)) == n
+    log.write_text("")
+    monkeypatch.setenv("FAKE_OEMS_CAL", "0.3:60,60,80,80,100,100,70,70,120,120")
+    assert calibrate(exe, 4, block=(41, 30, 20)) == pytest.approx(80.0, rel=1e-3)  # the median of five
+    assert len(_starts(log)) == 2 * CALIBRATION_MAX_SLOPES == 10
+    log.write_text("")
+    calibrate(exe, 4, block=(41, 30, 20))
+    assert len(_starts(log)) == 10  # not cached: timed again
 
 
 def test_calibration_block_like_the_run(tmp_path):
@@ -519,16 +589,38 @@ def test_calibration_block_like_the_run(tmp_path):
     bx, by, bz = calibration_block(big)
     assert bz == 50 and bx * by * bz == pytest.approx(CALIBRATION_MAX_CELLS, rel=0.05) and bx / by == pytest.approx(2, rel=0.05)
     path = tmp_path / "cal.xml"
-    _calibration_xml(path, (40, 30, 20), 0.25, 3)
+    _calibration_xml(path, (40, 30, 20), 0.1, 3, slabs=(2, 3))
     root = ET.parse(path).getroot()
     bc = root.find("FDTD/BoundaryCond").attrib
     assert set(bc.values()) == {"MUR"} and len(bc) == 6
     grid = root.find("ContinuousStructure/RectilinearGrid")
-    assert [len(grid.find(t).text.split(",")) for t in ("XLines", "YLines", "ZLines")] == [40, 30, 20]
+    lines = [np.array([float(v) for v in grid.find(t).text.split(",")]) for t in ("XLines", "YLines", "ZLines")]
+    assert [len(v) for v in lines] == [40, 30, 20]
     deb = root.find("ContinuousStructure/Properties/DebyeMaterial")
     assert len([k for k in deb.find("Property").attrib if k.startswith("EpsilonDelta_")]) == 3
-    z_top = float(deb.find("Primitives/Box/P2").get("Z"))
-    assert z_top == pytest.approx((5 - 1) * 0.1)  # 0.25 x 20 lines
+    # R20.8 item 1: the run's Debye cells are its cavities' dielectrics, slabs between PEC plates, so openEMS's
+    # Debye update (single-threaded) has their z edges only; a Debye layer of whole z lines with every edge Debye
+    # (and 22 % more cells, rounded up to whole lines) timed the demo's Fast block at 69 MC/s against 95 for its run
+    # (the plates and the exact share: 97). So each slab of the run is in the block, its z lines and the run's share
+    # of Debye nodes, bounded by PEC sheets.
+    boxes = deb.findall("Primitives/Box")
+    plates = root.findall("ContinuousStructure/Properties/Metal/Primitives/Box")
+    assert len(boxes) == 2 and len(plates) == 4
+    x, y, z = lines
+    inside = np.zeros((40, 30, 20), dtype=bool)
+    spans = []
+    for b in boxes:
+        lo, hi = ([float(b.find(k).get(a)) for a in "XYZ"] for k in ("P1", "P2"))
+        inside |= ((x[:, None, None] >= lo[0] - 1e-9) & (x[:, None, None] <= hi[0] + 1e-9)
+                   & (y[None, :, None] >= lo[1] - 1e-9) & (y[None, :, None] <= hi[1] + 1e-9)
+                   & (z[None, None, :] >= lo[2] - 1e-9) & (z[None, None, :] <= hi[2] + 1e-9))
+        spans.append(int(np.count_nonzero((z >= lo[2] - 1e-9) & (z <= hi[2] + 1e-9))))
+        faces = sorted(float(q.find(k).get("Z")) for q in plates for k in ("P1",))
+        assert any(abs(f - lo[2]) < 1e-9 for f in faces) and any(abs(f - hi[2]) < 1e-9 for f in faces)
+    assert spans == [2, 3]  # the slabs' z lines, bottom to top
+    assert np.count_nonzero(inside) / inside.size == pytest.approx(0.1, rel=0.1)  # the run's share of Debye nodes
+    assert all(float(q.find("P1").get("Z")) == float(q.find("P2").get("Z")) for q in plates)  # sheets
+    assert 0 < min(z[inside.any(axis=(0, 1))]) and max(z[inside.any(axis=(0, 1))]) < z[-1]  # off the MUR walls
 
 
 def test_estimate_takes_openems_dt_and_the_calibration(fake, tmp_path, monkeypatch):
@@ -545,8 +637,8 @@ def test_estimate_takes_openems_dt_and_the_calibration(fake, tmp_path, monkeypat
     e = estimate_check(exe, 3, m, mesh, s, "quick", load=1, time_limit_s=None)
     assert e.dt == 4.5e-14 and e.mcells_per_s == 47.25 and e.steps == steps_for(s.f_lo, 4.5e-14)
     assert e.seconds == pytest.approx(mesh.cells * e.steps / 47.25e6 + SETUPS_PER_RUN * SETUP_S_PER_CELL * mesh.cells)
-    share, poles = debye_load(m, mesh, s.f_top, s.f_lo, s.debye)
-    assert seen == [(3, {"debye_share": share, "poles": poles, "block": calibration_block(mesh)})]
+    share, poles, slabs = debye_load(m, mesh, s.f_top, s.f_lo, s.debye)
+    assert seen == [(3, {"debye_share": share, "poles": poles, "slabs": slabs, "block": calibration_block(mesh)})]
     assert _setups(log) == [1]
     run_excitations(exe, m, mesh, s, [1], cache=FwCache(), threads=1, progress=lambda e: None,
                     cancel=threading.Event(), workroot=tmp_path / "runs")
@@ -554,13 +646,17 @@ def test_estimate_takes_openems_dt_and_the_calibration(fake, tmp_path, monkeypat
 
 
 def test_debye_load():
-    """The share of cells openEMS gives the Debye update (its single-threaded extension) and the pole count, for
-    each variant: every dielectric's cells, or the cavities' only."""
+    """The share of cells openEMS gives the Debye update (its single-threaded extension), the pole count and the z
+    lines of each Debye slab (bottom to top), for each variant: every dielectric's cells, or the cavities' only."""
     m, _ = _model(_board())
     mesh = build_mesh(m, F_TOP)
-    share_all, poles = debye_load(m, mesh, F_TOP, F_TOP / 100, "all")
-    share_cav, poles_cav = debye_load(m, mesh, F_TOP, F_TOP / 100, "cavity")
+    share_all, poles, slabs_all = debye_load(m, mesh, F_TOP, F_TOP / 100, "all")
+    share_cav, poles_cav, slabs_cav = debye_load(m, mesh, F_TOP, F_TOP / 100, "cavity")
     assert 0 < share_cav < share_all < 1 and poles == poles_cav >= 4
+    (lo, hi), = m.cavities
+    z = np.asarray(mesh.z)
+    assert slabs_cav == (int(np.count_nonzero((z >= lo - 1e-9) & (z <= hi + 1e-9))),) and slabs_cav[0] >= 2
+    assert len(slabs_all) > 1 and slabs_cav[0] in slabs_all
 
 
 # ---- the real executable ----------------------------------------------------------------------------------------
@@ -627,3 +723,38 @@ def test_openems_one_port_through_the_runner(tmp_path, monkeypatch):
     again = FwCache().get(key, 0)
     assert again is not None and np.array_equal(again.u, run.u)
     assert _run_dirs(tmp_path / "runs") == []
+
+
+@pytest.mark.openems
+def test_calibration_is_the_demo_runs_own_speed(tmp_path, monkeypatch, demo_board, demo_spec_2d, demo_pdn_2d):
+    """Task 20a follow-up R20.8, item 1: the speed the estimate takes (_speed_and_dt: calibrate() on the run-like
+    block) is the demo's Fast quick check's own, within 15 %: its run XML timed here the same way (the slope between
+    two step counts). The block with the run's Debye share as one layer on its bottom wall, without the plates, read
+    69 MC/s against the run's 95 (0.73x: the demo's Fast estimate 38.6 min against a 29.1 min run); the run-like block
+    reads 97-98 against 97 (4 threads, nothing else running)."""
+    import statistics
+
+    from emsolver.pdn.fullwave.geometry import build_fw_model
+    from emsolver.pdn.plane.cavities import find_cavities
+    from emsolver.pdn.plane.ports import find_ports
+
+    exe = _real()
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg"))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "xdg"))
+    board, spec = demo_board, demo_spec_2d
+    names = {q["name"] for q in demo_pdn_2d.ports}
+    cav, _ = find_cavities(board, spec.net, spec.ref_net)
+    ports, _, _ = find_ports(board, spec, cav, sorted({q.ref for q in board.pads if q.ref.startswith("C")}))
+    m = build_fw_model(board, spec, [q for q in ports if q.name in names], preset="fast")
+    mesh = build_mesh(m, 1e9)
+    s = FwSettings(r_t=runner.default_r_t(m), f_top=1e9, f_lo=1e7)
+    load = [n for n, _, _ in m.ports].index(spec.port_ref)
+    mcps, _ = runner._speed_and_dt(exe, 4, m, mesh, s, load)
+    for n in (300, 1500):
+        runner._write_run_xml(tmp_path / f"run_{n}.xml", m, mesh, s, load)
+        runner._set_max_steps(tmp_path / f"run_{n}.xml", n)
+    slopes = []
+    for _ in range(2):
+        (n1, cells, t1), (n2, _, t2) = (runner._timed(exe, 4, str(tmp_path), f"run_{n}.xml") for n in (300, 1500))
+        slopes.append(cells * (n2 - n1) / (t2 - t1) / 1e6)
+    assert mcps == pytest.approx(statistics.median(slopes), rel=0.15), (mcps, slopes)

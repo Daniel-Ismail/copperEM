@@ -525,8 +525,9 @@ def _est(preset, seconds, limit=TIME_LIMIT_S):
 
 
 def test_default_preset_finest_validated_that_fits():
-    """Spec §6.7: the default preset is the finest validated one that fits the time limit, else the quickest
-    validated one with its over-limit estimate; default_preset gives (preset, why)."""
+    """Spec §6.7: the default preset is the finest validated one that fits the time limit; default_preset gives
+    (preset, why). When none fits, none is preselected (spec §6.7 as amended under R20.7; Task 20a re-review 2,
+    Minor 2: it returned the quickest): (None, why), the why giving each validated preset's over-limit estimate."""
     ok = {"fast": True, "standard": True, "fine": True}
 
     def validated(name):
@@ -538,34 +539,43 @@ def test_default_preset_finest_validated_that_fits():
     assert default_preset(ests, validated)[0] == "fast"
     ests["fine"] = _est("fine", 2000)
     assert default_preset(ests, validated)[0] == "fine"
-    over = {k: replace(v, seconds=1e5, fits=False, capped=True) for k, v in ests.items()}
+    over = {k: replace(v, seconds=s, fits=False, capped=True)
+            for (k, v), s in zip(ests.items(), (2316.0, 4218.0, 31500.0))}
     ok.update(fast=True, standard=True, fine=True)
     name, why = default_preset(over, validated)
-    assert name == "fast" and "over" in why
+    assert name is None
+    assert "none is preselected" in why and "fast 38.6 min" in why and "standard 70.3 min" in why
+    assert "fine 525.0 min" in why
 
 
 def test_default_preset_never_a_refused_or_unvalidated_one():
     """A preset whose model or mesh was refused (build_fw_model or build_mesh raised FullwaveError: check_shorts'
     "pick a finer preset") has no estimate, only its reason (a str in place of its CheckEstimate), and is never the
     default (Task 20a re-review 1, Minor 5: default_preset fell back on Fast even then); nor is an unvalidated one.
-    When none fits, the quickest validated preset that was not refused; when there is none, (None, the reasons)."""
+    When none fits, or none is left, (None, why): the why names each preset's over-limit estimate or reason, each
+    labelled with its preset (a Fine validation reason has no prefix of its own: Task 20a re-review 2, nit)."""
     ok = {"fast": True, "standard": True, "fine": True}
 
     def validated(name):
-        return ok[name], f"{name}: stub"
+        return ok[name], ("case 6: failed (stub)" if name == "fine" else f"{name} mesh preset: stub")
 
     shorted = "the fast mesh shorts VDD to GND: ... pick a finer preset"
     over = {"fast": shorted, "standard": _est("standard", 4000), "fine": _est("fine", 30000)}
-    assert default_preset(over, validated)[0] == "standard"
+    name, why = default_preset(over, validated)
+    assert name is None and "standard 66.7 min" in why and "fine 500.0 min" in why and f"fast: {shorted}" in why
     fits = dict(over, standard=_est("standard", 1500))
     assert default_preset(fits, validated)[0] == "standard"
     ok["standard"] = False
-    assert default_preset(over, validated)[0] == "fine"
+    name, why = default_preset(fits, validated)
+    assert name is None and "fine 500.0 min" in why and "standard mesh preset: stub" in why
     ok["fine"] = False
     name, why = default_preset(over, validated)
-    assert name is None and shorted in why and "standard: stub" in why and "fine: stub" in why
+    assert name is None and shorted in why and "standard mesh preset: stub" in why
+    assert "fine: case 6: failed (stub)" in why
     ok.update(fast=False, standard=True, fine=True)
-    ests = {"fast": _est("fast", 600), "standard": _est("standard", 4000), "fine": _est("fine", 30000)}
+    ests = {"fast": _est("fast", 600), "standard": _est("standard", 1500), "fine": _est("fine", 30000)}
     assert default_preset(ests, validated)[0] == "standard"  # no unvalidated Fast, even when it fits
+    name, why = default_preset(dict(ests, standard=_est("standard", 4000)), validated)
+    assert name is None and "fast mesh preset: stub" in why  # nor when nothing else fits
     name, why = default_preset({"standard": "refused", "fine": "refused too"}, validated)
     assert name is None and "fast: no estimate" in why
