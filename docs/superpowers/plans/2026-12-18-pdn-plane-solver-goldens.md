@@ -123,3 +123,62 @@ Why the numbers move:
 - `test_rpc.py::test_partly_held_direct_sweep_touchstone_refused_effectiveness_said`: the Z_board memo is now 200
   entries, was 300. With the new peaks the run evaluates fewer than 300 matrices, so 300 held all of them and the
   case was no longer "partly held".
+
+## Task 20d (ruling R20.10): antipad escape, plane-edge fringing, via-in-pad pad strip
+
+Three changes to the plane model (`engine/src/emsolver/pdn/plane/`; `validation/README.md`, "Edge fringing in the
+plane model" and case 5):
+
+- `ports.py`, `Port.plate_l`: a port via's escape over the near plate's antipad adds
+  [L′(w, min(h_far, h_s + r_a)) − L′(w, h_s)] · max(0, min(e, r_a) − r_pad). A two-pad part's via in its pad gets the
+  same term for the body strip over the antipad (w the pad width, length r_a − r_pad).
+- `cavities.py`, `mesh.py`: each cavity is meshed on its outline grown by Hammerstad's edge extension (the demo's
+  cavity: 0.0353 mm a side), cut-outs shrunk by it, via clearances kept as drawn.
+- Multi-pin ports (U1, U3: their pads are tied) get no pad strip; U1's dogbone escapes get the escape term.
+
+The goldens were recaptured with `EMSOLVER_RECAPTURE_GOLDENS=1`.
+
+| File | Model | Change | Why |
+|---|---|---|---|
+| `engine/tests/data/demo_pdn_2d.golden.json` | plane model | rewritten | the decap ports' plate_l (both changes in `ports.py`) and the grown plane moved every field that follows Z_in. `quality.unknowns` 3022 → 3157 (the grown outline), `quality.delta` 0.91 → 0.72 %, `peak_shift` 0.006 → 0.04 %, converged before and after. `plane_validated` unchanged (case 5, demo_U1_near 19.89 %: the gate's case 5 runs as drawn, FastHenry's plates end at the window). Test: `test_pdn.py::test_pdn_run_2d_golden` |
+| `engine/tests/data/demo_pdn_switch_off.golden.json`, `demo_pdn_cavity.golden.json` | legacy | unchanged | `pdn/cavity.py` and `pdn/run.py` are not touched |
+| `engine/tests/data/demo_dc_switch_off.golden.json` | DC and report | unchanged | the same PDN findings (PDN-TARGET and PDN-FMAX `fail`, 2 MODEL-UNCONFIRMED `warn`) |
+| `engine/src/emsolver/pdn/plane_cases.json` | gate references | unchanged | analytic references on hand-made cavities with Δ = 0 (`test_plane_cases_json_no_drift`) |
+
+### Before and after: examples/demo, rail +0V85_CORE, plane model
+
+| | Before (38191ce) | After |
+|---|---|---|
+| L_eff to U1 (effectiveness table) | C10 866 pH, C11 870 pH, C30-C33 622-631 pH | C10 890 pH, C11 895 pH, C30-C33 638-647 pH |
+| M1: worst point of the first band over target | 884 kHz, 15.0 mΩ | 881 kHz, 14.9 mΩ |
+| M2: \|Z\| at f_max | 100 MHz, 236 mΩ | 100 MHz, 240 mΩ |
+| M3: first resonance of Z_board at U1 | 711.3 MHz, 1.40 Ω | 712.0 MHz, 1.42 Ω |
+| Plane/decap anti-resonance (above f_max, not a marker) | 383 MHz, 6.79 Ω | 380 MHz, 6.88 Ω |
+| Board alone between the capacitors and U1 at f_max | 204 mΩ (≈ 324 pH) | 207 mΩ (≈ 330 pH) |
+| \|Z\| over target (PDN findings) | 501 kHz to 1.19 MHz; 1.78 MHz to f_max | 501 kHz to 1.19 MHz; 1.73 MHz to f_max |
+| PDN check | fails (PDN-TARGET, PDN-FMAX) | fails (PDN-TARGET, PDN-FMAX) |
+| `warn` findings | 2 MODEL-UNCONFIRMED | the same |
+
+Why the numbers move:
+
+- The decap loops gain 16-25 pH, mostly the escape term: every decap's escapes run over its vias' antipads.
+- The grown plane adds plane capacitance (+0.32 % area on the demo's 93 x 34 mm cavity). M3, Z_board's own resonance
+  at U1, moves +0.1 % and the plane/decap anti-resonance −0.9 %.
+- M2 +1.7 %: the board alone between the capacitors and U1 is 6 pH more.
+- The legacy curve (`legacy_z`) is unchanged.
+
+**Verdicts that flip:** none.
+
+### Test expectations that changed (not goldens)
+
+- `test_plane_run.py`: the small 30 x 20 mm plane pair grows by 0.094 mm a side, so its unknown counts move: 600 →
+  651 at h = 1 mm (31 x 21), 1536 → 1617 at the 0.625 mm floor (49 x 33), the cap note's estimate 1536 → 1667.
+- `test_rpc.py::test_partly_held_direct_sweep_touchstone_refused_effectiveness_said`: the Z_board memo is now 340
+  entries, was 200. With the moved peaks, 200-300 entries no longer hold M1 and 390 hold every matrix.
+- `test_findings.py`: the add-parts tests accept C1 or C2 as the best port. They are mirror twins on the strip
+  board (the same distance and branch), and which one ranks first is a mesh tie-break that the grown outline flipped.
+- Tests against references with walls at the drawn edge run with fringing off, each with its reason
+  (`validation/README.md`, the switch table): `test_plane_direct.py`, `test_plane_network.py`, `test_plane_modal.py`,
+  `test_plane_planemap.py`, `test_plane_mesh.py`, and validation cases 3, 4, 4b, 5 and 8.
+- `test_plane_mesh.py::test_port_plate_l_from_the_near_plate_antipad`: plate_l is now the barrel term plus the pad
+  strip over the antipad.

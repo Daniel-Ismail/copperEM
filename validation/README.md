@@ -17,17 +17,18 @@ with an answer that does not come from the engine. Run with `pytest validation -
 | Anti-resonance peak | one decap (Q ≈ 50) against the plane capacitance: f = 1/(2π√(L·C_d C_p/(C_d + C_p))), \|Z\| = X_p√(R² + X_p²)/R | 1 % in f and \|Z\| | Placed midway between two points of the 80/decade grid, where the grid alone reads the peak 44 % low and a Z_target at 80 % of the peak passed. The engine refines every peak to a 0.01 % step (measured error 0.001 %). |
 | Decap mounting inductance | FastHenry 3.0.1 3D solve at 100 MHz of the pad / escape / via / plane-pair loop (`tools/fasthenry`), 6 cases | 20 % | Spec 6.4 target: the closed form (microstrip surface loop + via-pair log formula) is an engineering model; the computed mounting L is confirmed for sign-off only while every case passes (`mount_l_validated`). |
 | Plane model 1: rectangle | cavity.py's modal sum (93 x 34 mm, square ports of 1, 4, 10 mm, simplified and full Z') | 1 % \|Z\| off resonance, 0.5 % peaks, h → h/2 < 3 % | Spec §8; on the h/2 grid. Measured: 0.48 % worst, peaks 0.0012 %, h → h/2 ≤ 1.46 %. |
+| Plane model 1b: edge fringing | the modal sum on case 6's 20 x 20 x 0.2 mm plane grown by Hammerstad's extension Δ on every side (2 mm square ports where they are on the plate) | 1 % \|Z\| off resonance, 0.5 % peaks | Ruling R20.10 (Task 20d), section "Edge fringing in the plane model". Measured: 0.47 % self, 0.38 % transfer, peak −0.32 %; with fringing off 19.7 % / 16.7 %, +0.61 % (fails). |
 | Plane model 2: via pair | exact two-cylinder L = (µ₀d/π) acosh(s/2r), s/r 2.5 ... 60 | 3 % at every h of {s/4, s/2, s, 2s} ≤ 1 mm and every placement | Spec §8. Measured −1.69 ... +1.03 %. At s/r ≤ 10 the near-field correction uses the same exact form (ruling R6.3), so the independent check of the close-pair term is the FastHenry pair below. |
 | Plane model 3: L, T, notched | segmentation of analytic rectangles (`segmentation.py`) | 2 % off resonance, 1 % peaks, h → h/2 < 3 % | Spec §8. Measured (h/2): L 0.51 %, T 1.36 %, notched 1.21 %; peaks ≤ 0.10 %. |
 | Plane model 4: stitched cavities | two analytic cavities joined through the stitches' plate segments | 3 % off resonance and peaks, h → h/2 < 3 % | Spec §8. Measured 0.06 %, peaks 0.006 %. |
 | Plane model 4b: plate resistance | the DC solver's VDD + GND plate resistance (`run_dc`) | 15 % | Spec §5.1. Measured −0.04 %. |
-| Plane model 5: decap port L | FastHenry on the physical copper (`phys_cases`): the six decap cases tied at the GND barrel and closed in the near plane, and the demo's C10, C30, U1 and U3 closed in the near plane | 20 % | Spec §8, ruling R20.5; table below: −12.0 ... +19.9 % (two-pad parts −12.0 ... +8.9 %). R11.11's tied cases (the model's own strips): −3.4 ... −15.1 %. |
+| Plane model 5: decap port L | FastHenry on the physical copper (`phys_cases`): the six decap cases tied at the GND barrel and closed in the near plane, and the demo's C10, C30, U1 and U3 closed in the near plane | 20 % | Spec §8, ruling R20.5; table below: −12.0 ... +19.9 % (two-pad parts −12.0 ... +8.9 %). R11.11's tied cases (the model's own strips): −3.4 ... −15.1 %. Since Task 20d (R20.10, the strip over the near plate's antipad) the physical-copper tied cases read −7.1 ... +5.7 % (were −9.4 ... −0.9 %), case 7's 0402 tied −1.8 % (was −7.9 %); the near closures are unchanged. |
 | Plane model 5b: BGA via fields | FastHenry, 2 x 2 and 4 x 4 rail/GND via-in-pad fields, and the 2 x 2 with dogbone escapes | 20 % | Spec §8, §4.2, §4.3; table below. |
 | Plane model: via pair in 3D | FastHenry via pair across a plane pair, s/r 2.5 and 5 | 5 % at every h of case 2's set | Ruling R11.1; table below. pair_5 +0.1 ... +0.4 %; **pair_2p5 −8.9 ... −9.6 %: misses** (strict xfail, tolerance kept). |
 | Plane model 8: legacy equivalence | the legacy model (`pdn/run.py`) with its plane capacitance as lossy as its modal sum | 1 % \|Z_in\| | Spec §8. Measured 0.054 % (nominal), 0.060 % (ESL × 1.2, derate × 0.8). |
 | Plane model determinism | the same 2D run twice (6-layer GND/VDD/GND, two cavities, BGA load, VRM, three decaps) | bit-identical Z_board, Z_in, band, markers, quality | Sign-off results must be reproducible; one BLAS thread (conftest.py), the plane model's pool (threads.pmap) computes every value as a serial run. `test_plane_determinism.py`. |
 | Full-wave 6: rectangle vs analytic | analytic cavity (`segmentation.py` RectModel, PEC, the Debye ε(f) the full-wave sees) on Hammerstad's fringing-corrected dimensions; openEMS full check, terminated responses | resonances 2 %, \|Z\| 1 dB off resonance | Spec §8 case 6 (`-m openems`); section below. Measured: peaks within 1.26 %, 0.86 dB (raw dimensions: 2.33 %, 1.03 dB). Mesh presets Standard and Fast: within 1.23 % and 1.25 %, 0.76 dB; both pass. |
-| Full-wave 7: L and slot vs 2D | the 2D plane model, the same ports and R_t, openEMS full check end to end | §6.6: resonances 3 %, \|Z\| 2 dB off resonance | Spec §8 case 7 (`-m openems`); section below. With the full-wave mesh refined at plate corners and slots: L peaks +1.87 %, +2.27 %, +2.40 %, 1.09 dB; slot +0.97 %, 1.36 dB; both pass (on the plain λ / 20 mesh the L's resonance at 2.07 GHz read +4.32 % and failed). Mesh presets: Standard L +1.92 %, +1.71 %, +2.10 %, 1.07 dB, slot −0.08 %, 1.22 dB; Fast L +2.67 %, +1.75 %, +2.05 %, 1.46 dB, slot +1.21 %, 1.56 dB; all pass. **Since R20.5 (Task 20c) it fails and is not re-recorded:** the first peak reads −5.1 … −8.3 %, \|Z\| 2.18-2.67 dB on every preset (section below, "Case 7 since R20.5"). |
+| Full-wave 7: L and slot vs 2D | the 2D plane model, the same ports and R_t, openEMS full check end to end | §6.6: resonances 3 %, \|Z\| 2 dB off resonance | Spec §8 case 7 (`-m openems`); section below. With the full-wave mesh refined at plate corners and slots: L peaks +1.87 %, +2.27 %, +2.40 %, 1.09 dB; slot +0.97 %, 1.36 dB; both pass (on the plain λ / 20 mesh the L's resonance at 2.07 GHz read +4.32 % and failed). Mesh presets: Standard L +1.92 %, +1.71 %, +2.10 %, 1.07 dB, slot −0.08 %, 1.22 dB; Fast L +2.67 %, +1.75 %, +2.05 %, 1.46 dB, slot +1.21 %, 1.56 dB; all pass. **Since R20.5 (Task 20c) it fails and is not re-recorded:** the first peak reads −5.1 … −8.3 %, \|Z\| 2.18-2.67 dB on every preset (section below, "Case 7 since R20.5"). **Since Task 20d (R20.10) the L passes on every preset** (first peak −2.1 ... −2.9 %, 1.26-1.60 dB) **and the slot still fails** (−3.8 ... −5.1 %, 1.03-1.53 dB): not re-recorded (section below, "Case 7 since Task 20d"). |
 
 Terminals: a source pad holds all its copper cells at the source voltage; each sink pad is one
 equipotential node (a soldered lead shorts its pad), and a sink's current is shared equally by its pads.
@@ -109,6 +110,29 @@ by about 25 %; the flag above is the reproducible form. Either way the differenc
 not a solver error: the spec 6.4 closure is kept (R6).
 
 
+## Edge fringing in the plane model (Task 20d, ruling R20.10)
+
+The plane model grows each cavity by Hammerstad's (1975) microstrip edge extension Δ(d, εr) at its free edges
+(`cavities.py`: `Cavity.edge_m`, `mesh.py`: `_grown`), the one fringing formula of case 6 and of §6.6's causes. The
+PMC walls stay, on the grown outline; holes that are not filled-back antipads and that no drill passes through
+(cut-outs, slots, splits) shrink by Δ. A hole with a via or plated hole in it (the clearance of a via the cavity does
+not attach) keeps its drawn edge: its field ends on the barrel, not in open space, and shrinking the demo's 19 via
+clearances took its h → h/2 check from 0.7 % to 3.2 % (over its 1.6 % limit). The drawn copper still places the ports
+and the plane maps. On case 6's 20 × 20 × 0.2 mm plane (εr 4.3) Δ = 0.0935 mm a side, +1.88 % plane
+area (the full-wave measured 1.8 %). The switch (`cavities.FRINGING`, `find_cavities(fringing=)`, default on) is set
+per reference so that each test compares like with like:
+
+| Test | Fringing | Why |
+|---|---|---|
+| `test_plane_rect.py`, 93 × 34 mm cases | off | cavity.py's modal sum has its walls at the drawn edge |
+| `test_plane_rect.py::test_rect_fringing_matches_the_grown_rectangle` | on | the modal sum on the rectangle grown by Δ (case 6's plane; ports where they are on the plate): 0.47 % self, 0.38 % transfer off resonance, peak −0.32 %; off it reads 19.7 % / 16.7 % and +0.61 % and fails |
+| `test_plane_segmentation.py` (case 3) | off | segmentation of the drawn rectangles |
+| `test_plane_multicavity.py` (cases 4, 4b) | off | the analytic cavities and the DC solver are as drawn |
+| `test_plane_legacy.py` (case 8) | off | the legacy model's rectangle has its walls at its edge |
+| `test_plane_viapair.py`, the gate's reduced cases | hand-made cavities, Δ = 0 | the exact two-cylinder form and plane_cases.json are as drawn |
+| `test_plane_mount.py` (case 5, `validated.phys_l`, `composite_l`, `bga_l`, `pair_l`) | off | FastHenry is magnetoquasistatic: its plates end at the window. On (the 1.0 mm cores most): via_in_pad_thick −0.5 %, short_escape_thick −1.5 % |
+| `test_fullwave_vs_2d.py` (case 7), the production run | on | the full-wave has the fringing field |
+
 ## Plane model against FastHenry (test_plane_mount.py)
 
 The plane model's port inductance at 100 MHz, L = Im(Z_port)/ω, from its own chain on a board drawn like the
@@ -133,26 +157,38 @@ model's drawing (`tools/fasthenry/README.md`: physical copper):
 
 The 2D side is `phys_board`, the same copper as a board: the plane model draws it its own way. Required: the tied and
 near variants of via_in_pad, short_escape and long_escape, and the four demo footprints (`REQUIRED_PHYS`); every case
-in the section is gated. Tolerance 20 %, at h/2 for the tied ones (h → h/2 ≤ 0.11 %).
+in the section is gated. Tolerance 20 %, at h/2 for the tied ones (h → h/2 ≤ 0.11 %). Validation case 7's 0402
+(`case7_0402_tied`, `_near`, Task 20d) is in the section too, checked, not required by the gate.
 
-| Case | FastHenry, physical copper (pH) | plane model before R20.5 (pH) | error | plane model (pH) | error |
+Task 20d (ruling R20.10) adds, in `Port.plate_l` (`ports.py`), the strip that leaves a port via over its near-plate
+antipad: an escaped via's escape (item 1) and a two-pad part's body strip over a via in its pad (item 3), each
+[L′(w, min(h_far, h_s + r_a)) − L′(w, h_s)] · ℓ. Pinned here: the single-via escaped tied cases within 3 %
+(`test_escaped_tied_cases_with_the_antipad_escape`), two_vias_short_escape within 8 %, the via-in-pad footprints'
+cavity part (tied − near, the branch cancels) within 3 % (`test_via_in_pad_cavity_part_with_the_pad_over_the_antipad`:
+via_in_pad +0.5 %, via_in_pad_thick +1.8 %, case 7's 0402 −1.5 %; before −20.7, −2.7, −12.6 %), and case 7's 0402
+tied within 3 % (`test_case7_footprint_tied`). The near closure does not change. Via-in-pad tied totals now read high
+where the near closure does (via_in_pad: near +8.9 %, tied +5.7 %). The h/2 values below.
+
+| Case | FastHenry, physical copper (pH) | plane model before Task 20d (pH) | error | plane model (pH) | error |
 |---|---|---|---|---|---|
-| via_in_pad_phys_tied | 211.79 | 276.75 | +30.7 % | 207.03 | −2.2 % |
-| short_escape_phys_tied | 585.01 | 703.02 | +20.2 % | 549.34 | −6.1 % |
-| long_escape_phys_tied | 1413.40 | 1571.67 | +11.2 % | 1387.30 | −1.8 % |
-| via_in_pad_thick_phys_tied | 959.31 | 1085.79 | +13.2 % | 946.35 | −1.4 % |
-| short_escape_thick_phys_tied | 1915.86 | 2180.20 | +13.8 % | 1897.76 | −0.9 % |
-| two_vias_short_escape_phys_tied | 492.61 | 550.32 | +11.7 % | 446.54 | −9.4 % |
-| via_in_pad_phys_near | 132.09 | 213.63 | +61.7 % | 143.91 | +8.9 % |
-| short_escape_phys_near | 448.62 | 599.55 | +33.6 % | 445.87 | −0.6 % |
-| long_escape_phys_near | 1222.72 | 1414.29 | +15.7 % | 1229.92 | +0.6 % |
-| via_in_pad_thick_phys_near | 225.18 | 372.67 | +65.5 % | 233.23 | +3.6 % |
-| short_escape_thick_phys_near | 696.87 | 969.39 | +39.1 % | 686.95 | −1.4 % |
-| two_vias_short_escape_phys_near | 383.30 | 470.68 | +22.8 % | 366.90 | −4.3 % |
-| demo_C10_near (0603) | 409.35 | 583.69 | +42.6 % | 360.04 | −12.0 % |
-| demo_C30_near (0201) | 285.96 | 520.71 | +82.1 % | 309.50 | +8.2 % |
+| via_in_pad_phys_tied | 211.79 | 207.03 | −2.2 % | 223.90 | +5.7 % |
+| short_escape_phys_tied | 585.01 | 549.34 | −6.1 % | 571.64 | −2.3 % |
+| long_escape_phys_tied | 1413.40 | 1387.30 | −1.8 % | 1409.60 | −0.3 % |
+| via_in_pad_thick_phys_tied | 959.31 | 946.35 | −1.4 % | 978.99 | +2.0 % |
+| short_escape_thick_phys_tied | 1915.86 | 1897.76 | −0.9 % | 1934.68 | +1.0 % |
+| two_vias_short_escape_phys_tied | 492.61 | 446.54 | −9.4 % | 457.68 | −7.1 % |
+| via_in_pad_phys_near | 132.09 | 143.91 | +8.9 % | 143.91 | +8.9 % |
+| short_escape_phys_near | 448.62 | 445.87 | −0.6 % | 445.87 | −0.6 % |
+| long_escape_phys_near | 1222.72 | 1229.92 | +0.6 % | 1229.92 | +0.6 % |
+| via_in_pad_thick_phys_near | 225.18 | 233.23 | +3.6 % | 233.23 | +3.6 % |
+| short_escape_thick_phys_near | 696.87 | 686.95 | −1.4 % | 686.95 | −1.4 % |
+| two_vias_short_escape_phys_near | 383.30 | 366.90 | −4.3 % | 366.90 | −4.3 % |
+| demo_C10_near (0603) | 409.35 | 360.04 | −12.1 % | 360.04 | −12.1 % |
+| demo_C30_near (0201) | 285.96 | 309.50 | +8.2 % | 309.50 | +8.2 % |
 | demo_U1_near (BGA, ties) | 167.82 | 201.20 | +19.9 % | 201.20 | +19.9 % |
 | demo_U3_near (VRM, ties) | 112.49 | 92.64 | −17.6 % | 92.64 | −17.6 % |
+| case7_0402_tied (case 7's 0402) | 375.35 | 345.58 | −7.9 % | 368.52 | −1.8 % |
+| case7_0402_near (case 7's 0402) | 168.34 | 164.57 | −2.2 % | 164.57 | −2.2 % |
 
 What R20.5 changed in the two-pad branch (`branch.py`, `mount_inductance(..., closure="near")`), each term measured
 with FastHenry on this copper:
@@ -613,6 +649,28 @@ a one-off check in Task 20c's report, not a gate):
 Re-recording would take fresh runs of about 1.5 h on 4 cores, and it would write failed verdicts. fullwave_validated()
 would then fail closed on every preset. The committed record still reads "passed". Whether to re-record, or to fix the
 cavity part first, is left to a ruling.
+
+**Case 7 since Task 20d (ruling R20.10): the L passes, the slot still fails; not re-recorded.** Task 20d adds the
+strip over the near plate's antipad to the two-pad ports (case 7's 0402: tied 345.6 → 368.5 pH against FastHenry's
+375.4 and openEMS's 373.9 on Fine) and grows each cavity by Hammerstad's edge extension (0.093 mm a side on case 7's
+0.2 mm cavity). The full-wave records are unchanged: every run is served from the cache under its old key (the
+comparison script asserts the hit). 2D → full-wave, from the cached records:
+
+| Case 7 since Task 20d | L peaks | L worst \|Z\| | L | slot peak | slot worst \|Z\| | slot |
+|---|---|---|---|---|---|---|
+| fine | 0.590 → 0.572 GHz (−2.89 %), +0.83 %, +2.60 % | 1.60 dB at 2.56 GHz | pass | 0.671 → 0.644 GHz (−4.06 %) | 1.03 dB at 2.68 GHz | fail |
+| standard | −2.84 %, +0.28 %, +2.31 % | 1.58 dB at 2.56 GHz | pass | −5.05 % | 1.51 dB at 2.94 GHz | fail |
+| fast | −2.13 %, +0.32 %, +2.25 % | 1.26 dB at 2.56 GHz | pass | −3.82 % | 1.53 dB at 2.51 GHz | fail |
+
+What is left is the plane capacitance and the slot's loop. From Z at low frequency (fine), the full-wave's plane
+capacitance is above the 2D model's by 4.4 % on the L (136.1 against 130.4 pF) and 5.5 % on the slot (120.8 against
+114.6 pF), with the 2D plane already grown by Δ. About 1.4 points of it is the Debye fit's εr′ above the 2D model's
+constant εr at these frequencies (§6.6's dispersion cause); the rest is fringing beyond Hammerstad's extension on a
+small plane with a slot. The slot's port loop also reads 3 % low (861.1 against 886.8 pH; its mutual term −33.8
+against −41.7 pH). Together they put the slot's first peak 4-5 % high. Because the slot still fails, fw_cases.json
+was not re-recorded (EMSOLVER_RECORD_FW_CASES unset): the committed record still reads "passed", and `-m openems`
+fails all six case 7 tests. The L's fail check_reproduced only (their verdict passes, but the 2D side's peaks and
+\|Z\| no longer match the record's); the slot's fail check_reproduced on their verdict too.
 
 The ring-down stop (`runner.run_excitation`, `post.ringdown_at`): while openEMS runs, the runner reads the probe files
 every 2 s; once every port's voltage is 50 dB below the voltages' peak over the last 10 % of the time elapsed, and the

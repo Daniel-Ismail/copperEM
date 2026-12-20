@@ -253,6 +253,31 @@ The escape slope is the microstrip L'. The ends are not: an escape ends about ha
 centre (0.47 r on short_escape, 0.56 r on the 0201 without via pads). This is the end term the plane model now draws
 (`mounting.escape_strip_m`).
 
+**Validation case 7's 0402 (`case7_0402_tied`, `case7_0402_near`, Task 20d).** The footprint of case 7's U1 and C1
+(`validation/test_fullwave_vs_2d.py`): 0.5 mm square pads at ±0.5 mm, a via in each pad (0.2 mm drill, 0.4 mm pad),
+F.Cu | 0.1 mm | In1 | 0.2 mm | In2, 35 µm copper, the plane model's fallback antipad (barrel radius + 0.2 mm, 0.65 mm
+across) since case 7's board draws none. Tied 375.35 pH (openEMS on case 7's copper, Fine: 373.9), near 168.34 pH.
+
+**Via-in-pad study (Task 20d item 3; one-off, scratch decks from `inp_phys` on case 7's 0402 with one parameter
+changed; not in the JSON).** Tied and near, pH; the plane model before and after Task 20d's pad strip over the
+antipad (`ports.py`):
+
+| Variant | FastHenry tied | near | cavity part (tied − near) | plane model's cavity part before → after |
+|---|---|---|---|---|
+| case 7's 0402 (cavity 0.2, depth 0.1, antipad 0.65, drill 0.2, pad 0.5) | 375.35 | 168.34 | 207.01 | 181.01 (−12.6 %) → 203.95 (−1.5 %) |
+| cavity 0.1 mm | 285.88 | 168.34 | 117.54 | 96.63 (−17.8 %) → 111.96 (−4.7 %) |
+| cavity 0.4 mm | 548.26 | 168.34 | 379.92 | 349.77 (−7.9 %) → 377.99 (−0.5 %) |
+| depth 0.05 mm | 313.27 | 101.61 | 211.66 | 181.01 (−14.5 %) → 208.90 (−1.3 %) |
+| depth 0.2 mm | 485.18 | 282.61 | 202.57 | 181.01 (−10.6 %) → 197.71 (−2.4 %) |
+| antipad 1.0 mm | 388.77 | 168.34 | 220.43 | 184.03 (−16.5 %) → 239.15 (+8.5 %) |
+| drill 0.3 mm, via pad 0.5 mm | 314.62 | 143.32 | 171.30 | 149.51 (−12.7 %) → 163.24 (−4.7 %) |
+| pads 0.35 mm | 408.77 | 197.05 | 211.72 | 181.01 (−14.5 %) → 206.14 (−2.6 %) |
+
+The near closure does not see the drill (the plane model's two-pad strips run to the via centres): 164.57 against
+143.32 at 0.3 mm. The arbitration's hole on/off decks (task-20d-cavity-arbitration.md §2) put only 4 pH of case 7's
+shortfall on the antipad; the rest stays with the hole filled. The term is an engineering stand-in for that interface
+(task-20d-report.md, item 3).
+
 ## Where the JSON lives
 
 The engine has no other runtime data files. `mount_l_validated()` must work in a source checkout and in the
