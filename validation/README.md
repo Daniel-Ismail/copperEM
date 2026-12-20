@@ -424,7 +424,7 @@ while it fails, a full-wave result on that preset that sets the sign-off curve c
 
 Record and reproduce (ruling R19.4). The record is written only by a local run with `EMSOLVER_RECORD_FW_CASES=1`:
 every run is made afresh (the cache is not read, so the record's `wall_s` is the real run time and `from_cache`
-false; the runs are still put in the cache) and each case's entry is written, passed or not. Every other run
+false; both always describe the original timed run, also in an entry whose 2D side was later re-recorded from the cache; the runs are still put in the cache) and each case's entry is written, passed or not. Every other run
 reproduces: it runs the cases (or takes their runs from the cache) and checks each entry against the committed one
 within drift tolerances: resonance frequencies 0.1 % relative, their shifts 0.1 % points, |Z| differences 0.05 dB,
 plane capacitances 0.1 %, the sign-off's full-wave share 0.02; every other number (cells, steps, dt, band, R_t,
@@ -738,8 +738,8 @@ after (sha256 44d45739…). 2D → full-wave, from the cached records (Task 20d'
 | Case 7 since Task 20d | L peaks | L worst \|Z\| | L | slot peak | slot worst \|Z\| | slot |
 |---|---|---|---|---|---|---|
 | fine | 0.587 → 0.572 GHz (−2.47 %), +0.96 %, +2.65 % | 1.39 dB at 2.56 GHz | pass | 0.668 → 0.644 GHz (−3.60 %) | 0.93 dB at 2.62 GHz | fail |
-| standard | −2.42 %, +0.41 %, +2.36 % | 1.36 dB at 2.56 GHz | pass | −4.61 % | 1.41 dB at 2.94 GHz | fail |
-| fast | −1.71 %, +0.45 %, +2.30 % | 1.04 dB at 2.56 GHz | pass | −3.37 % | 1.43 dB at 2.51 GHz | fail |
+| standard | −2.42 %, +0.41 %, +2.36 % (worst −2.42 %) | 1.36 dB at 2.56 GHz | pass | −4.61 % | 1.41 dB at 2.94 GHz | fail |
+| fast | −1.71 %, +0.45 %, +2.30 % (worst +2.30 %) | 1.04 dB at 2.56 GHz | pass | −3.37 % | 1.43 dB at 2.51 GHz | fail |
 | fine, without the via-in-pad term | 0.603 → 0.572 GHz (−5.12 %), +0.12 %, +2.33 % | 2.86 dB at 2.56 GHz | fail | −6.47 % | 1.58 dB at 2.75 GHz | fail |
 | standard, without | −5.07 %, −0.43 %, +2.04 % | 2.82 dB at 2.56 GHz | fail | −7.44 % | 2.00 dB at 2.94 GHz | fail |
 | fast, without | −4.37 %, −0.39 %, +1.98 % | 2.50 dB at 2.56 GHz | fail | −6.24 % | 2.04 dB at 2.51 GHz | fail |
@@ -880,13 +880,13 @@ lists one line per case and preset: "2D vs full-wave on the slotted plane: reson
 passes or not and asserts that the record reproduces; case 6's test still asserts it passes. Thresholds are unchanged.
 fw_cases.json was re-recorded for case 7 on every preset from the cached runs only (`EMSOLVER_RECORD_FW_CASES=1
 EMSOLVER_RECORD_FROM_CACHE=1`: a run that is not a cache hit fails the test before any simulation; no openEMS run was
-started; wall_s and from_cache keep their last fresh-run values). The openEMS inputs are unchanged since Task 20c.
+started; wall_s and from_cache stay those of the original timed run, not of the cache read; the record fails instead of writing when the cached runs' steps, cells, dt, f_lo, rung_down, ports or full-wave peak frequencies (1e-9 relative) differ from the existing entry's, or when there is no entry: a from-cache record only updates the 2D side and the verdict of a matching full-wave record, test_fullwave_record.py). The openEMS inputs are unchanged since Task 20c.
 
 | Case 7 recorded (2D → full-wave) | L peaks | L worst \|Z\| | L | slot peak | slot worst \|Z\| | slot |
 |---|---|---|---|---|---|---|
-| fine | −2.47 %, +0.96 %, +2.65 % | 1.39 dB at 2.56 GHz | pass | −3.60 % | 0.93 dB at 2.62 GHz | fail |
-| standard | −2.42 %, +0.41 %, +2.36 % | 1.36 dB at 2.56 GHz | pass | −4.61 % | 1.41 dB at 2.94 GHz | fail |
-| fast | −1.71 %, +0.45 %, +2.30 % | 1.04 dB at 2.56 GHz | pass | −3.37 % | 1.43 dB at 2.51 GHz | fail |
+| fine | −2.47 %, +0.96 %, +2.65 % (worst +2.65 %) | 1.39 dB at 2.56 GHz | pass | −3.60 % | 0.93 dB at 2.62 GHz | fail |
+| standard | −2.42 %, +0.41 %, +2.36 % (worst −2.42 %) | 1.36 dB at 2.56 GHz | pass | −4.61 % | 1.41 dB at 2.94 GHz | fail |
+| fast | −1.71 %, +0.45 %, +2.30 % (worst +2.30 %) | 1.04 dB at 2.56 GHz | pass | −3.37 % | 1.43 dB at 2.51 GHz | fail |
 
 The L's pass is conditional on the fitted via-in-pad term (section "The via-in-pad term"). The two paragraphs above
 that say case 7 is "not re-recorded" are history: they describe the state before this record.

@@ -231,6 +231,33 @@ def settle(name: str, entry: dict, cached: bool, preset: str = "fine") -> None:
     check_reproduced(name, entry, preset)
 
 
+_FW_SIDE_EXACT = ("steps", "cells", "ports", "rung_down")
+_FW_SIDE_FLOAT = ("dt", "f_lo")
+_FW_SIDE_REL = 1e-9
+
+
+def fullwave_side_mismatches(entry: dict, old: dict | None) -> list[str]:
+    """What differs between a case entry made from cached runs and the existing entry's full-wave side (steps, cells,
+    dt, f_lo, rung_down, ports, the full-wave peak frequencies within 1e-9 relative); a from-cache record may update
+    only the 2D side and the verdict of a matching full-wave record, so any difference, or no old entry, is a
+    problem (the strings returned)."""
+    if not isinstance(old, dict):
+        return ["there is no existing entry for this case: a record from cached runs only updates one"]
+    out = [f"{k}: cached runs {entry.get(k)!r}, the record {old.get(k)!r}" for k in _FW_SIDE_EXACT
+           if entry.get(k) != old.get(k)]
+
+    def close(a, b):
+        return a is not None and b is not None and math.isclose(a, b, rel_tol=_FW_SIDE_REL, abs_tol=0.0)
+
+    out += [f"{k}: cached runs {entry.get(k)!r}, the record {old.get(k)!r}" for k in _FW_SIDE_FLOAT
+            if not close(entry.get(k), old.get(k))]
+    got = [p[1] for p in entry.get("peaks", [])]
+    want = [p[1] for p in old.get("peaks", [])]
+    if len(got) != len(want) or not all(close(a, b) for a, b in zip(got, want)):
+        out.append(f"full-wave peak frequencies: cached runs {got!r}, the record {want!r}")
+    return out
+
+
 def record_case(name: str, entry: dict, preset: str = "fine") -> None:
     """Write case `name` of `preset` into the full-wave validation record (fw_cases_path(), package data), keeping
     the other cases and presets; atomic (a temp file, then os.replace). Only when recording
@@ -246,11 +273,18 @@ def record_case(name: str, entry: dict, preset: str = "fine") -> None:
         doc = {"cases": {}}
     cases = doc["cases"] if preset == "fine" else doc.setdefault("presets", {}).setdefault(preset, {}).setdefault(
         "cases", {})
-    if from_cache_only() and isinstance(cases.get(name), dict):  # the runs are the recorded ones: keep their time
+    if from_cache_only():  # the runs must be the recorded ones (their full-wave side matches): keep their time
+        bad = fullwave_side_mismatches(entry, cases.get(name))
+        if bad:
+            pytest.fail(f"case {name} ({preset} mesh preset): {FROM_CACHE_ENV}=1 cannot write this entry, the cached "
+                        "runs are not the ones the record holds (record afresh with "
+                        f"{RECORD_ENV}=1 without {FROM_CACHE_ENV}):\n" + "\n".join(bad))
         entry = {**entry, **{k: cases[name][k] for k in ("wall_s", "from_cache") if k in cases[name]}}
     cases[name] = entry
     doc["about"] = ("validation cases 6 (validation/test_fullwave_rect.py) and 7 (validation/test_fullwave_vs_2d.py) "
-                    f"as last recorded ({RECORD_ENV}=1, fresh runs): the fine mesh preset's under \"cases\", the "
+                    f"as last recorded ({RECORD_ENV}=1; an entry's wall_s and from_cache are those of its original timed run, "
+                    f"also where the 2D side was later re-recorded from the cached runs, {FROM_CACHE_ENV}=1): the "
+                    "fine mesh preset's under \"cases\", the "
                     "others' under \"presets\" (spec §6.7); the openems CI job reproduces and checks them; read by "
                     "emsolver.pdn.plane.validated.fullwave_validated(preset)")
     fd, tmp = tempfile.mkstemp(prefix="fw_cases.", suffix=".tmp", dir=path.parent)

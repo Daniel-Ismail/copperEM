@@ -389,6 +389,8 @@ def test_report_fullwave_lists_the_2d_agreement_per_preset(demo_board, demo_spec
     monkeypatch.setattr(rep, "fullwave_agreement", rows)
     r = replace(demo_pdn_2d, fullwave=_fw_dict(demo_pdn_2d))
     sec = _section(render_report(demo_board, "demo", demo_spec_2d, demo_dc, r, NOW), "Full-wave check")
+    order = [sec.index(f"{p}: 2D vs full-wave on the slotted plane") for p in ("fine", "standard", "fast")]
+    assert order == sorted(order)
     for preset in ("fast", "standard", "fine"):
         assert f"{preset}: 2D vs full-wave on the slotted plane: resonance -3.4 %, |Z| 1.43 dB, outside the 3 % / 2 dB limits" in sec
         assert f"{preset}: 2D vs full-wave on the L-shaped plane: resonance -1.7 %, |Z| 1.04 dB, within the 3 % / 2 dB limits" in sec

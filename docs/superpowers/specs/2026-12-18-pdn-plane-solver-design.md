@@ -344,7 +344,8 @@ cores.
   which also lengthens the time step; coarser in xy). Corner refinement stays on every preset: limiting it to ports
   on Fast failed case 7 (+3.34 %) for a 1 % saving. Target: a quick check of the
   demo board on Fast fits 45 min on 4 cores, set-up included.
-- **Each preset is validated** on cases 6 and 7 with the same §6.6 thresholds; results per preset are recorded.
+- **Each preset is validated** on case 6 with the same §6.6 thresholds; case 7 is recorded per preset as the 2D
+  model's agreement (§8); results per preset are recorded.
   A preset that fails is labelled UNVALIDATED everywhere it is used; it never counts as validated.
 - **Estimate per preset before running:** cells, time steps, runs, cached runs, wall time, and the lowest frequency
   the check can reach within the time limit.

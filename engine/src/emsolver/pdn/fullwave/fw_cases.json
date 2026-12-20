@@ -1,5 +1,5 @@
 {
- "about": "validation cases 6 (validation/test_fullwave_rect.py) and 7 (validation/test_fullwave_vs_2d.py) as last recorded (EMSOLVER_RECORD_FW_CASES=1, fresh runs): the fine mesh preset's under \"cases\", the others' under \"presets\" (spec \u00a76.7); the openems CI job reproduces and checks them; read by emsolver.pdn.plane.validated.fullwave_validated(preset)",
+ "about": "validation cases 6 (validation/test_fullwave_rect.py) and 7 (validation/test_fullwave_vs_2d.py) as last recorded (EMSOLVER_RECORD_FW_CASES=1; an entry's wall_s and from_cache are those of its original timed run, also where the 2D side was later re-recorded from the cached runs, EMSOLVER_RECORD_FROM_CACHE=1): the fine mesh preset's under \"cases\", the others' under \"presets\" (spec \u00a76.7); the openems CI job reproduces and checks them; read by emsolver.pdn.plane.validated.fullwave_validated(preset)",
  "cases": {
   "6": {
    "at_hz": 3799837903.5733495,
