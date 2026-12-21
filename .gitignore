@@ -6,3 +6,6 @@ __pycache__/
 out/
 examples/demo/results/
 tools/fasthenry/FastHenry2/
+examples/kria-k26/kria-k26-devboard.kicad_pcb
+examples/kria-k26/results/
+examples/kria-k26/.kria-*.tmp

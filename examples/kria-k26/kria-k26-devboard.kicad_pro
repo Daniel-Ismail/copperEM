@@ -1,0 +1,1836 @@
+{
+  "board": {
+    "3dviewports": [],
+    "design_settings": {
+      "defaults": {
+        "board_outline_line_width": 0.049999999999999996,
+        "copper_line_width": 0.19999999999999998,
+        "copper_text_italic": false,
+        "copper_text_size_h": 1.5,
+        "copper_text_size_v": 1.5,
+        "copper_text_thickness": 0.3,
+        "copper_text_upright": false,
+        "courtyard_line_width": 0.049999999999999996,
+        "dimension_precision": 4,
+        "dimension_units": 3,
+        "dimensions": {
+          "arrow_length": 1270000,
+          "extension_offset": 500000,
+          "keep_text_aligned": true,
+          "suppress_zeroes": false,
+          "text_position": 0,
+          "units_format": 1
+        },
+        "fab_line_width": 0.09999999999999999,
+        "fab_text_italic": false,
+        "fab_text_size_h": 1.0,
+        "fab_text_size_v": 1.0,
+        "fab_text_thickness": 0.15,
+        "fab_text_upright": false,
+        "other_line_width": 0.09999999999999999,
+        "other_text_italic": false,
+        "other_text_size_h": 1.0,
+        "other_text_size_v": 1.0,
+        "other_text_thickness": 0.15,
+        "other_text_upright": false,
+        "pads": {
+          "drill": 4.45,
+          "height": 6.0,
+          "width": 6.0
+        },
+        "silk_line_width": 0.12,
+        "silk_text_italic": false,
+        "silk_text_size_h": 1.0,
+        "silk_text_size_v": 1.0,
+        "silk_text_thickness": 0.15,
+        "silk_text_upright": false,
+        "zones": {
+          "45_degree_only": false,
+          "min_clearance": 0.5
+        }
+      },
+      "diff_pair_dimensions": [
+        {
+          "gap": 0.0,
+          "via_gap": 0.0,
+          "width": 0.0
+        }
+      ],
+      "drc_exclusions": [
+        "courtyards_overlap|137215001|71500001|00000000-0000-0000-0000-0000626cfba5|00000000-0000-0000-0000-00006280b772",
+        "courtyards_overlap|146474999|68247944|00000000-0000-0000-0000-0000627328c8|00000000-0000-0000-0000-00006273c77a",
+        "courtyards_overlap|149425001|75250001|00000000-0000-0000-0000-0000627cb4e0|00000000-0000-0000-0000-0000627cb505",
+        "courtyards_overlap|149425001|76700001|00000000-0000-0000-0000-0000627cb4e0|00000000-0000-0000-0000-0000627cb4f2",
+        "courtyards_overlap|149475001|71900001|00000000-0000-0000-0000-0000627cb4e0|00000000-0000-0000-0000-0000627cb5e9",
+        "courtyards_overlap|155489579|95960501|00000000-0000-0000-0000-0000625e40fb|6e3c0bfa-74b1-4cab-aa1f-1cfaf8e3edf3",
+        "courtyards_overlap|163123624|143033001|00000000-0000-0000-0000-0000624d1345|00000000-0000-0000-0000-000062841b16",
+        "courtyards_overlap|168900002|132400001|00000000-0000-0000-0000-0000626c4f99|00000000-0000-0000-0000-0000627b8786",
+        "courtyards_overlap|169274999|136950001|00000000-0000-0000-0000-0000626c4e35|00000000-0000-0000-0000-0000626c4f99",
+        "courtyards_overlap|170410001|122380001|00000000-0000-0000-0000-00006284bbbc|00000000-0000-0000-0000-00006284bc23",
+        "courtyards_overlap|174900001|53975543|00000000-0000-0000-0000-000062559aa5|68bc9e67-613c-471b-828c-2966a0f53338",
+        "courtyards_overlap|176250001|116360001|00000000-0000-0000-0000-0000627bcefb|00000000-0000-0000-0000-0000627bcf34",
+        "courtyards_overlap|186066666|134885001|00000000-0000-0000-0000-000062598ea4|00000000-0000-0000-0000-00006285f909",
+        "courtyards_overlap|187464999|124199999|00000000-0000-0000-0000-000062598706|00000000-0000-0000-0000-000062855ad3",
+        "courtyards_overlap|189436788|134875002|00000000-0000-0000-0000-000062598e6f|00000000-0000-0000-0000-000062598ea4",
+        "courtyards_overlap|190500001|134606753|00000000-0000-0000-0000-000062598db2|00000000-0000-0000-0000-000062598e6f",
+        "courtyards_overlap|88906206|95961501|00000000-0000-0000-0000-0000628b0df8|6e3c0bfa-74b1-4cab-aa1f-1cfaf8e3edf3",
+        "silk_edge_clearance|141911000|52001000|00000000-0000-0000-0000-0000625937cf|a3c787bc-72a9-49ba-9a3b-a0d086bb02b8",
+        "silk_edge_clearance|151489000|52001000|00000000-0000-0000-0000-0000625937cf|440cf74d-bfe9-4277-87b6-48ea46dac76d",
+        "silk_edge_clearance|151489000|52001000|00000000-0000-0000-0000-0000625937cf|6fc72d46-4415-4a0d-97f9-34a7ec4cedc6",
+        "silk_edge_clearance|155904550|52013500|00000000-0000-0000-0000-0000625937cf|21da7620-60c4-4553-8836-85dcdd6ae5c5",
+        "silk_edge_clearance|163855000|152000000|3a63b66b-a3a1-4cdc-aed7-62a551748866|b95d231b-2229-4793-9816-a4a40ea66e0c",
+        "silk_edge_clearance|172058550|52013500|00000000-0000-0000-0000-0000625937cf|9680cde4-add4-40fc-a117-59c6b4ed5ea2",
+        "silk_edge_clearance|172058550|52013500|00000000-0000-0000-0000-0000625937cf|bb33081c-0d33-4d33-9116-0b8e65ace5f3",
+        "silk_edge_clearance|175200000|52000000|00000000-0000-0000-0000-0000625937cf|a18cb03f-ec6d-4996-90d9-b697cba94b0c",
+        "silk_edge_clearance|179604000|152000000|3a63b66b-a3a1-4cdc-aed7-62a551748866|e7d886c3-a598-4c11-93a8-3cca1a2dfe1b",
+        "silk_edge_clearance|184800000|52000000|00000000-0000-0000-0000-0000625937cf|aebff0b4-3e2f-486a-8d13-73cbc38ac571"
+      ],
+      "meta": {
+        "filename": "board_design_settings.json",
+        "version": 2
+      },
+      "rule_severities": {
+        "annular_width": "error",
+        "clearance": "error",
+        "connection_width": "warning",
+        "copper_edge_clearance": "error",
+        "copper_sliver": "warning",
+        "courtyards_overlap": "warning",
+        "diff_pair_gap_out_of_range": "error",
+        "diff_pair_uncoupled_length_too_long": "error",
+        "drill_out_of_range": "error",
+        "duplicate_footprints": "warning",
+        "extra_footprint": "warning",
+        "footprint": "error",
+        "footprint_type_mismatch": "ignore",
+        "hole_clearance": "error",
+        "hole_near_hole": "error",
+        "invalid_outline": "error",
+        "isolated_copper": "warning",
+        "item_on_disabled_layer": "error",
+        "items_not_allowed": "error",
+        "length_out_of_range": "error",
+        "lib_footprint_issues": "ignore",
+        "lib_footprint_mismatch": "ignore",
+        "malformed_courtyard": "warning",
+        "microvia_drill_out_of_range": "error",
+        "missing_courtyard": "ignore",
+        "missing_footprint": "warning",
+        "net_conflict": "warning",
+        "npth_inside_courtyard": "ignore",
+        "padstack": "error",
+        "pth_inside_courtyard": "ignore",
+        "shorting_items": "error",
+        "silk_edge_clearance": "warning",
+        "silk_over_copper": "ignore",
+        "silk_overlap": "ignore",
+        "skew_out_of_range": "error",
+        "solder_mask_bridge": "error",
+        "starved_thermal": "error",
+        "text_height": "warning",
+        "text_thickness": "warning",
+        "through_hole_pad_without_hole": "error",
+        "too_many_vias": "error",
+        "track_dangling": "warning",
+        "track_width": "error",
+        "tracks_crossing": "error",
+        "unconnected_items": "error",
+        "unresolved_variable": "error",
+        "via_dangling": "warning",
+        "zones_intersect": "error"
+      },
+      "rule_severitieslegacy_courtyards_overlap": false,
+      "rule_severitieslegacy_no_courtyard_defined": false,
+      "rules": {
+        "allow_blind_buried_vias": false,
+        "allow_microvias": false,
+        "max_error": 0.005,
+        "min_clearance": 0.09999999999999999,
+        "min_connection": 0.0,
+        "min_copper_edge_clearance": 0.049999999999999996,
+        "min_hole_clearance": 0.15,
+        "min_hole_to_hole": 0.25,
+        "min_microvia_diameter": 0.19999999999999998,
+        "min_microvia_drill": 0.09999999999999999,
+        "min_resolved_spokes": 2,
+        "min_silk_clearance": 0.0,
+        "min_text_height": 0.6,
+        "min_text_thickness": 0.08,
+        "min_through_hole_diameter": 0.09999999999999999,
+        "min_track_width": 0.09999999999999999,
+        "min_via_annular_width": 0.049999999999999996,
+        "min_via_diameter": 0.39999999999999997,
+        "solder_mask_to_copper_clearance": 0.0,
+        "use_height_for_length_calcs": true
+      },
+      "teardrop_options": [
+        {
+          "td_allow_use_two_tracks": true,
+          "td_curve_segcount": 5,
+          "td_on_pad_in_zone": false,
+          "td_onpadsmd": true,
+          "td_onroundshapesonly": false,
+          "td_ontrackend": false,
+          "td_onviapad": true
+        }
+      ],
+      "teardrop_parameters": [
+        {
+          "td_curve_segcount": 0,
+          "td_height_ratio": 1.0,
+          "td_length_ratio": 0.5,
+          "td_maxheight": 2.0,
+          "td_maxlen": 1.0,
+          "td_target_name": "td_round_shape",
+          "td_width_to_size_filter_ratio": 0.9
+        },
+        {
+          "td_curve_segcount": 0,
+          "td_height_ratio": 1.0,
+          "td_length_ratio": 0.5,
+          "td_maxheight": 2.0,
+          "td_maxlen": 1.0,
+          "td_target_name": "td_rect_shape",
+          "td_width_to_size_filter_ratio": 0.9
+        },
+        {
+          "td_curve_segcount": 0,
+          "td_height_ratio": 1.0,
+          "td_length_ratio": 0.5,
+          "td_maxheight": 2.0,
+          "td_maxlen": 1.0,
+          "td_target_name": "td_track_end",
+          "td_width_to_size_filter_ratio": 0.9
+        }
+      ],
+      "track_widths": [
+        0.0,
+        0.107,
+        0.109,
+        0.178,
+        0.182,
+        0.2,
+        0.4,
+        1.0
+      ],
+      "via_dimensions": [
+        {
+          "diameter": 0.0,
+          "drill": 0.0
+        },
+        {
+          "diameter": 0.45,
+          "drill": 0.1
+        },
+        {
+          "diameter": 0.5,
+          "drill": 0.15
+        },
+        {
+          "diameter": 0.6,
+          "drill": 0.25
+        },
+        {
+          "diameter": 0.8,
+          "drill": 0.4
+        }
+      ],
+      "zones_allow_external_fillets": false,
+      "zones_use_no_outline": true
+    },
+    "layer_presets": [],
+    "viewports": []
+  },
+  "boards": [],
+  "cvpcb": {
+    "equivalence_files": []
+  },
+  "erc": {
+    "erc_exclusions": [],
+    "meta": {
+      "version": 0
+    },
+    "pin_map": [
+      [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        2
+      ],
+      [
+        0,
+        2,
+        0,
+        1,
+        0,
+        0,
+        1,
+        0,
+        2,
+        2,
+        2,
+        2
+      ],
+      [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        1,
+        0,
+        1,
+        2
+      ],
+      [
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        1,
+        2,
+        1,
+        1,
+        2
+      ],
+      [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        2
+      ],
+      [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        2
+      ],
+      [
+        1,
+        1,
+        1,
+        1,
+        1,
+        0,
+        1,
+        1,
+        1,
+        1,
+        1,
+        2
+      ],
+      [
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        2
+      ],
+      [
+        0,
+        2,
+        1,
+        2,
+        0,
+        0,
+        1,
+        0,
+        2,
+        2,
+        2,
+        2
+      ],
+      [
+        0,
+        2,
+        0,
+        1,
+        0,
+        0,
+        1,
+        0,
+        2,
+        0,
+        0,
+        2
+      ],
+      [
+        0,
+        2,
+        1,
+        1,
+        0,
+        0,
+        1,
+        0,
+        2,
+        0,
+        0,
+        2
+      ],
+      [
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2
+      ]
+    ],
+    "rule_severities": {
+      "bus_definition_conflict": "error",
+      "bus_entry_needed": "error",
+      "bus_to_bus_conflict": "error",
+      "bus_to_net_conflict": "error",
+      "conflicting_netclasses": "error",
+      "different_unit_footprint": "error",
+      "different_unit_net": "error",
+      "duplicate_reference": "error",
+      "duplicate_sheet_names": "error",
+      "endpoint_off_grid": "warning",
+      "extra_units": "error",
+      "global_label_dangling": "warning",
+      "hier_label_mismatch": "error",
+      "label_dangling": "error",
+      "lib_symbol_issues": "warning",
+      "missing_bidi_pin": "warning",
+      "missing_input_pin": "warning",
+      "missing_power_pin": "error",
+      "missing_unit": "warning",
+      "multiple_net_names": "warning",
+      "net_not_bus_member": "warning",
+      "no_connect_connected": "ignore",
+      "no_connect_dangling": "warning",
+      "pin_not_connected": "error",
+      "pin_not_driven": "error",
+      "pin_to_pin": "ignore",
+      "power_pin_not_driven": "error",
+      "similar_labels": "warning",
+      "simulation_model_issue": "ignore",
+      "unannotated": "error",
+      "unit_value_mismatch": "error",
+      "unresolved_variable": "error",
+      "wire_dangling": "error"
+    }
+  },
+  "libraries": {
+    "pinned_footprint_libs": [],
+    "pinned_symbol_libs": []
+  },
+  "meta": {
+    "filename": "kria-k26-devboard.kicad_pro",
+    "version": 1
+  },
+  "net_settings": {
+    "classes": [
+      {
+        "bus_width": 12,
+        "clearance": 0.1,
+        "diff_pair_gap": 0.25,
+        "diff_pair_via_gap": 0.25,
+        "diff_pair_width": 0.2,
+        "line_style": 0,
+        "microvia_diameter": 0.3,
+        "microvia_drill": 0.1,
+        "name": "Default",
+        "pcb_color": "rgba(0, 0, 0, 0.000)",
+        "schematic_color": "rgba(0, 0, 0, 0.000)",
+        "track_width": 0.109,
+        "via_diameter": 0.4,
+        "via_drill": 0.15,
+        "wire_width": 6
+      },
+      {
+        "bus_width": 12,
+        "clearance": 0.1,
+        "diff_pair_gap": 0.386,
+        "diff_pair_via_gap": 0.25,
+        "diff_pair_width": 0.178,
+        "line_style": 0,
+        "microvia_diameter": 0.3,
+        "microvia_drill": 0.1,
+        "name": "Clocks_100Ohm",
+        "pcb_color": "rgba(0, 0, 0, 0.000)",
+        "schematic_color": "rgba(0, 0, 0, 0.000)",
+        "track_width": 0.109,
+        "via_diameter": 0.4,
+        "via_drill": 0.1,
+        "wire_width": 6
+      },
+      {
+        "bus_width": 12,
+        "clearance": 0.1,
+        "diff_pair_gap": 0.25,
+        "diff_pair_via_gap": 0.25,
+        "diff_pair_width": 0.2,
+        "line_style": 0,
+        "microvia_diameter": 0.3,
+        "microvia_drill": 0.1,
+        "name": "Supply",
+        "pcb_color": "rgba(0, 0, 0, 0.000)",
+        "schematic_color": "rgba(0, 0, 0, 0.000)",
+        "track_width": 0.2,
+        "via_diameter": 0.4,
+        "via_drill": 0.15,
+        "wire_width": 6
+      },
+      {
+        "bus_width": 12,
+        "clearance": 0.1,
+        "diff_pair_gap": 0.146,
+        "diff_pair_via_gap": 0.25,
+        "diff_pair_width": 0.109,
+        "line_style": 0,
+        "microvia_diameter": 0.4,
+        "microvia_drill": 0.1,
+        "name": "impedance_ctrl",
+        "pcb_color": "rgba(0, 0, 0, 0.000)",
+        "schematic_color": "rgba(0, 0, 0, 0.000)",
+        "track_width": 0.182,
+        "via_diameter": 0.4,
+        "via_drill": 0.1,
+        "wire_width": 6
+      }
+    ],
+    "meta": {
+      "version": 3
+    },
+    "net_colors": null,
+    "netclass_assignments": null,
+    "netclass_patterns": [
+      {
+        "netclass": "Clocks_100Ohm",
+        "pattern": "/Clock distribution/CLK_100M_N"
+      },
+      {
+        "netclass": "Clocks_100Ohm",
+        "pattern": "/Clock distribution/CLK_100M_P"
+      },
+      {
+        "netclass": "Clocks_100Ohm",
+        "pattern": "/Clock distribution/GTR_REFCLK0_C2M_N"
+      },
+      {
+        "netclass": "Clocks_100Ohm",
+        "pattern": "/Clock distribution/GTR_REFCLK0_C2M_P"
+      },
+      {
+        "netclass": "Clocks_100Ohm",
+        "pattern": "/Clock distribution/GTR_REFCLK1_C2M_N"
+      },
+      {
+        "netclass": "Clocks_100Ohm",
+        "pattern": "/Clock distribution/GTR_REFCLK1_C2M_P"
+      },
+      {
+        "netclass": "Clocks_100Ohm",
+        "pattern": "/Clock distribution/GTR_REFCLK2_C2M_N"
+      },
+      {
+        "netclass": "Clocks_100Ohm",
+        "pattern": "/Clock distribution/GTR_REFCLK2_C2M_P"
+      },
+      {
+        "netclass": "Clocks_100Ohm",
+        "pattern": "/Clock distribution/GTR_REFCLK3_C2M_N"
+      },
+      {
+        "netclass": "Clocks_100Ohm",
+        "pattern": "/Clock distribution/GTR_REFCLK3_C2M_P"
+      },
+      {
+        "netclass": "Clocks_100Ohm",
+        "pattern": "/Clock distribution/GTR_REFCLK3_N"
+      },
+      {
+        "netclass": "Clocks_100Ohm",
+        "pattern": "/Clock distribution/GTR_REFCLK3_P"
+      },
+      {
+        "netclass": "Clocks_100Ohm",
+        "pattern": "/Display Port/DP_AUX_C_N"
+      },
+      {
+        "netclass": "Clocks_100Ohm",
+        "pattern": "/Display Port/DP_AUX_C_P"
+      },
+      {
+        "netclass": "Clocks_100Ohm",
+        "pattern": "/Display Port/DP_AUX_IN"
+      },
+      {
+        "netclass": "Clocks_100Ohm",
+        "pattern": "/Display Port/DP_AUX_N"
+      },
+      {
+        "netclass": "Clocks_100Ohm",
+        "pattern": "/Display Port/DP_AUX_OUT"
+      },
+      {
+        "netclass": "Clocks_100Ohm",
+        "pattern": "/Display Port/DP_AUX_P"
+      },
+      {
+        "netclass": "Clocks_100Ohm",
+        "pattern": "/Ethernet/TD_A_N"
+      },
+      {
+        "netclass": "Clocks_100Ohm",
+        "pattern": "/Ethernet/TD_A_P"
+      },
+      {
+        "netclass": "Clocks_100Ohm",
+        "pattern": "/Ethernet/TD_B_N"
+      },
+      {
+        "netclass": "Clocks_100Ohm",
+        "pattern": "/Ethernet/TD_B_P"
+      },
+      {
+        "netclass": "Clocks_100Ohm",
+        "pattern": "/Ethernet/TD_C_N"
+      },
+      {
+        "netclass": "Clocks_100Ohm",
+        "pattern": "/Ethernet/TD_C_P"
+      },
+      {
+        "netclass": "Clocks_100Ohm",
+        "pattern": "/Ethernet/TD_D_N"
+      },
+      {
+        "netclass": "Clocks_100Ohm",
+        "pattern": "/Ethernet/TD_D_P"
+      },
+      {
+        "netclass": "Supply",
+        "pattern": "/Power Supply/DC Input/DC_IN"
+      },
+      {
+        "netclass": "Supply",
+        "pattern": "/Power Supply/DC/DC conventers/DC_MAIN_BUS"
+      },
+      {
+        "netclass": "Supply",
+        "pattern": "/Power Supply/PoE/POE_12V"
+      },
+      {
+        "netclass": "Supply",
+        "pattern": "/Power Supply/PoE/VDD_POE_IN"
+      },
+      {
+        "netclass": "Supply",
+        "pattern": "/Power Supply/PoE/VSS_POE_IN"
+      },
+      {
+        "netclass": "Supply",
+        "pattern": "/Power Supply/Supply ORing/PD_VBUS"
+      },
+      {
+        "netclass": "Supply",
+        "pattern": "PL_1V2"
+      },
+      {
+        "netclass": "Supply",
+        "pattern": "PL_3V3"
+      },
+      {
+        "netclass": "Supply",
+        "pattern": "PS_1V0"
+      },
+      {
+        "netclass": "Supply",
+        "pattern": "PS_1V2"
+      },
+      {
+        "netclass": "Supply",
+        "pattern": "PS_1V8"
+      },
+      {
+        "netclass": "Supply",
+        "pattern": "PS_2V5"
+      },
+      {
+        "netclass": "Supply",
+        "pattern": "PS_3V3"
+      },
+      {
+        "netclass": "Supply",
+        "pattern": "SOM_5V0"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Camera interface/CAM0_RST"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Camera interface/CAM0_VSYNC"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Camera interface/CAM1_VSYNC"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Camera interface/CCI0_I2C_SCL_3V3"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Camera interface/CCI0_I2C_SDA_3V3"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Camera interface/CCI1_I2C_SCL_3V3"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Camera interface/CCI1_I2C_SDA_3V3"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Camera interface/HDA01"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Camera interface/HPA00_CC_N"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Camera interface/HPA00_CC_P"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Camera interface/HPA01_N"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Camera interface/HPA01_P"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Camera interface/HPA02_N"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Camera interface/HPA02_P"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Camera interface/HPA03_N"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Camera interface/HPA03_P"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Camera interface/HPA04_N"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Camera interface/HPA04_P"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Camera interface/HPA05_CC_N"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Camera interface/HPA05_CC_P"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Camera interface/HPA06_N"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Camera interface/HPA06_P"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Camera interface/HPA07_N"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Camera interface/HPA07_P"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Camera interface/HPA08_N"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Camera interface/HPA08_P"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Camera interface/HPA09_N"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Camera interface/HPA09_P"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Clock distribution/PS_CLK_EN"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Clock distribution/~{M2_CLKREQ}"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Debug and JTAG/CONN_GND"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Debug and JTAG/EECLK"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Debug and JTAG/EECS"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Debug and JTAG/EEDATA"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Debug and JTAG/FTDI_EEPROM_WC"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Debug and JTAG/FTDI_TCK"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Debug and JTAG/FTDI_TDI"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Debug and JTAG/FTDI_TDO"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Debug and JTAG/FTDI_TMS"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Debug and JTAG/FTDI_UARTB_RXD"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Debug and JTAG/FTDI_UARTB_TXD"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Debug and JTAG/JTAG_TCK_C2M"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Debug and JTAG/JTAG_TDI_C2M"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Debug and JTAG/JTAG_TDO_M2C"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Debug and JTAG/JTAG_TMS_C2M"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Debug and JTAG/JTAG_VCCO_ON"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Debug and JTAG/MIO36"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Debug and JTAG/MIO37"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Debug and JTAG/PD1_SVBUS"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Debug and JTAG/PD_3V3"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Debug and JTAG/PD_EN"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Debug and JTAG/USBB_N"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Debug and JTAG/USBB_P"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Debug and JTAG/USBC_N"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Debug and JTAG/USBC_P"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Debug and JTAG/USB_1V2"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Debug and JTAG/USB_3V3"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Debug and JTAG/USB_N"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Debug and JTAG/USB_P"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Debug and JTAG/VCC_PD"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Debug and JTAG/VCC_USB"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Debug and JTAG/VREGIN"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Debug and JTAG/XIN"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Debug and JTAG/XOUT"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Debug and JTAG/~{EEPROM_WC}"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Debug and JTAG/~{FTDI_LS_OE}"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Debug and JTAG/~{FTDI_PS_POR}"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Debug and JTAG/~{FTDI_PS_SRST}"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Debug and JTAG/~{FTDI_PWREN}"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Debug and JTAG/~{LS_OE}"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Debug and JTAG/~{PS_POR}"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Debug and JTAG/~{PS_SRST_C2M}"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Display Port/DP_HPD"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Display Port/DP_OE"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Display Port/GTR_DP0_M2C_C_N"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Display Port/GTR_DP0_M2C_C_P"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Display Port/GTR_DP0_M2C_N"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Display Port/GTR_DP0_M2C_P"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Display Port/GTR_DP1_M2C_C_N"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Display Port/GTR_DP1_M2C_C_P"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Display Port/GTR_DP1_M2C_N"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Display Port/GTR_DP1_M2C_P"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Display Port/MIO27"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Display Port/MIO28"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Display Port/MIO29"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Display Port/MIO30"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Ethernet/LED2"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Ethernet/MIO64"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Ethernet/MIO65"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Ethernet/MIO66"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Ethernet/MIO67"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Ethernet/MIO68"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Ethernet/MIO69"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Ethernet/MIO70"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Ethernet/MIO71"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Ethernet/MIO72"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Ethernet/MIO73"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Ethernet/MIO74"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Ethernet/MIO75"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Ethernet/MIO76"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Ethernet/MIO77"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Ethernet/POE_VC1"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Ethernet/POE_VC2"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Ethernet/POE_VC3"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Ethernet/POE_VC4"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Ethernet/~{ETH_RESET}"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/I2C /I2C_SCK_3V3"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/I2C /I2C_SDA_3V3"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/I2C /MIO24_I2C_SCK"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/PCIE M2 key E /GTR_DP3_C2M_N"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/PCIE M2 key E /GTR_DP3_C2M_P"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/PCIE M2 key E /GTR_DP3_M2C_C_N"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/PCIE M2 key E /GTR_DP3_M2C_C_P"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/PCIE M2 key E /GTR_DP3_M2C_N"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/PCIE M2 key E /GTR_DP3_M2C_P"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/PCIE M2 key E /M2_USB_N"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/PCIE M2 key E /M2_USB_P"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/PCIE M2 key E /~{M2_PERST}"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/PCIE M2 key E /~{M2_PEWAKE}"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/PMOD/HDA11"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/PMOD/HDA12"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/PMOD/HDA13"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/PMOD/HDA14"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/PMOD/HDA15"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/PMOD/HDA16_CC"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/PMOD/HDA17"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/PMOD/HDA18"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Power Supply/DC/DC conventers/SW_PS_1V0"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Power Supply/PoE/POE_ACTIVE"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Power Supply/USB-C socket/USBC_TVS_CC1"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Power Supply/USB-C socket/USBC_TVS_CC2"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Power Supply/USB-C socket/USBC_TVS_N"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Power Supply/USB-C socket/USBC_TVS_P"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Power Supply/VCCOEN_PL_M2C"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Power Supply/VCCOEN_PS_M2C"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Reset logic/HDA02"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Reset logic/MIO38"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Reset logic/MIO41"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Reset logic/MIO43"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Reset logic/MIO44"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Reset logic/PL_RST"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Reset logic/PS_RST"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Reset logic/~{SD_CARD_RESET}"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Reset logic/~{USB_HUB_RESET}"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Reset logic/~{USB_PHY_RESET}"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/SD 3.0 card/MIO39"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/SD 3.0 card/MIO45"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/SD 3.0 card/MIO46"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/SD 3.0 card/MIO47"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/SD 3.0 card/MIO48"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/SD 3.0 card/MIO49"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/SD 3.0 card/MIO50"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/SD 3.0 card/MIO51"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/SD 3.0 card/VCCB"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/USB/GTR_DP2_C2M_C_N"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/USB/GTR_DP2_C2M_C_P"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/USB/GTR_DP2_C2M_N"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/USB/GTR_DP2_C2M_P"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/USB/GTR_DP2_M2C_C_N"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/USB/GTR_DP2_M2C_C_P"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/USB/GTR_DP2_M2C_N"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/USB/GTR_DP2_M2C_P"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/USB/MIO52"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/USB/MIO53"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/USB/MIO54"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/USB/MIO55"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/USB/MIO56"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/USB/MIO57"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/USB/MIO58"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/USB/MIO59"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/USB/MIO60"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/USB/MIO61"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/USB/MIO62"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/USB/MIO63"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/USB/USB1_N"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/USB/USB1_P"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/USB/USB1_RX_N"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/USB/USB1_RX_P"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/USB/USB1_TVS_N"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/USB/USB1_TVS_P"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/USB/USB1_TX_C_N"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/USB/USB1_TX_C_P"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/USB/USB1_TX_N"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/USB/USB1_TX_P"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/USB/USB1_VBUS"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/USB/USB2_N"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/USB/USB2_P"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/USB/USB2_PHY_N"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/USB/USB2_PHY_P"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/USB/USB2_REFCLK"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/USB/USB2_RX_N"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/USB/USB2_RX_P"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/USB/USB2_TVS_N"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/USB/USB2_TVS_P"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/USB/USB2_TX_C_N"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/USB/USB2_TX_C_P"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/USB/USB2_TX_N"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/USB/USB2_TX_P"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/USB/USB2_VBUS"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/USB/USB3_N"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/USB/USB3_P"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/USB/USB3_RX_N"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/USB/USB3_RX_P"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/USB/USB3_TVS_N"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/USB/USB3_TVS_P"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/USB/USB3_TX_C_N"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/USB/USB3_TX_C_P"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/USB/USB3_TX_N"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/USB/USB3_TX_P"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/USB/USB3_VBUS"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/USB/USB4_N"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/USB/USB4_P"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/USB/USB4_RX_N"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/USB/USB4_RX_P"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/USB/USB4_TVS_N"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/USB/USB4_TVS_P"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/USB/USB4_TX_C_N"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/USB/USB4_TX_C_P"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/USB/USB4_TX_N"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/USB/USB4_TX_P"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/USB/USB4_VBUS"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Xilinx K26 SOM/HDA20"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Xilinx K26 SOM/MODE0_C2M"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Xilinx K26 SOM/MODE1_C2M"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Xilinx K26 SOM/MODE2_C2M"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "/Xilinx K26 SOM/MODE3_C2M"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "GND"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "GNDD"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "Net-(D14-Pad1)"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "Net-(D15-Pad1)"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "Net-(D16-Pad1)"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "Net-(D17-Pad1)"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "Net-(D18-Pad1)"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "Net-(D18-Pad2)"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "Net-(D19-Pad1)"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "Net-(D20-Pad1)"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "Net-(FB1-Pad2)"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "Net-(FB2-Pad2)"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "Net-(J1-Pad13)"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "Net-(J1-Pad14)"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "Net-(J1-Pad19)"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "Net-(J5-Pad15)"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "Net-(J5-Pad16)"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "Net-(J5-Pad17)"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "Net-(J5-Pad18)"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "Net-(Q1-Pad3)"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "Net-(Q3-Pad3)"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "Net-(R42-Pad2)"
+      },
+      {
+        "netclass": "impedance_ctrl",
+        "pattern": "Net-(R49-Pad2)"
+      }
+    ]
+  },
+  "pcbnew": {
+    "last_paths": {
+      "gencad": "",
+      "idf": "",
+      "netlist": "kria-k26-devboard.net",
+      "specctra_dsn": "",
+      "step": "",
+      "vrml": ""
+    },
+    "page_layout_descr_file": ""
+  },
+  "schematic": {
+    "annotate_start_num": 0,
+    "drawing": {
+      "dashed_lines_dash_length_ratio": 12.0,
+      "dashed_lines_gap_length_ratio": 3.0,
+      "default_line_thickness": 6.0,
+      "default_text_size": 50.0,
+      "field_names": [],
+      "intersheets_ref_own_page": false,
+      "intersheets_ref_prefix": "",
+      "intersheets_ref_short": false,
+      "intersheets_ref_show": false,
+      "intersheets_ref_suffix": "",
+      "junction_size_choice": 3,
+      "label_size_ratio": 0.25,
+      "pin_symbol_size": 0.0,
+      "text_offset_ratio": 0.08
+    },
+    "legacy_lib_dir": "",
+    "legacy_lib_list": [],
+    "meta": {
+      "version": 1
+    },
+    "net_format_name": "Pcbnew",
+    "ngspice": {
+      "fix_include_paths": true,
+      "fix_passive_vals": false,
+      "meta": {
+        "version": 0
+      },
+      "model_mode": 0,
+      "workbook_filename": ""
+    },
+    "page_layout_descr_file": "",
+    "plot_directory": "./doc/",
+    "spice_adjust_passive_values": false,
+    "spice_current_sheet_as_root": false,
+    "spice_external_command": "spice \"%I\"",
+    "spice_model_current_sheet_as_root": true,
+    "spice_save_all_currents": false,
+    "spice_save_all_voltages": false,
+    "subpart_first_id": 65,
+    "subpart_id_separator": 0
+  },
+  "sheets": [
+    [
+      "c38c692d-dd84-4abf-ab35-63104b24d124",
+      ""
+    ],
+    [
+      "00000000-0000-0000-0000-000063c44bc2",
+      "Power Supply"
+    ],
+    [
+      "00000000-0000-0000-0000-000062a9ecdc",
+      "USB-C socket"
+    ],
+    [
+      "00000000-0000-0000-0000-000062aa815b",
+      "DC Input"
+    ],
+    [
+      "00000000-0000-0000-0000-000062525be1",
+      "PoE"
+    ],
+    [
+      "00000000-0000-0000-0000-0000629b9728",
+      "Supply ORing"
+    ],
+    [
+      "00000000-0000-0000-0000-00006244f9d5",
+      "DC/DC conventers"
+    ],
+    [
+      "00000000-0000-0000-0000-0000625b0244",
+      "Debug and JTAG"
+    ],
+    [
+      "00000000-0000-0000-0000-000063cb76cf",
+      "Camera interface"
+    ],
+    [
+      "00000000-0000-0000-0000-000065aaf1bf",
+      "Reset logic"
+    ],
+    [
+      "00000000-0000-0000-0000-0000622b7dc8",
+      "Xilinx K26 SOM"
+    ],
+    [
+      "00000000-0000-0000-0000-000063c3fa95",
+      "Ethernet"
+    ],
+    [
+      "00000000-0000-0000-0000-000063cadd16",
+      "USB"
+    ],
+    [
+      "00000000-0000-0000-0000-0000630339ce",
+      "SD 3.0 card"
+    ],
+    [
+      "00000000-0000-0000-0000-000063cae093",
+      "Display Port"
+    ],
+    [
+      "00000000-0000-0000-0000-000062c5a15f",
+      "PCIE M2 key E "
+    ],
+    [
+      "00000000-0000-0000-0000-000063c2dc7f",
+      "Clock distribution"
+    ],
+    [
+      "00000000-0000-0000-0000-000063aa2bfe",
+      "I2C "
+    ],
+    [
+      "00000000-0000-0000-0000-000063fe614f",
+      "PMOD"
+    ]
+  ],
+  "text_variables": {}
+}

@@ -40,6 +40,25 @@ def test_swdio_on_mcu_is_not_switching():
     assert classify(board_with(pads=pads, footprints=fps))["SWDIO"].cls == "low_speed"
 
 
+def test_switch_pin_into_an_inductor_is_a_switch_node_whatever_the_regulator_is_called():
+    """The Kria K26 devboard's bucks (AP62301, ...) match no regulator name; their SW pin feeds an inductor."""
+    pads = [Pad("U49", "2", "/PSU/SW_PS_3V3", ("F.Cu",), "rect", (0, 0), (0.3e-3, 0.3e-3), 0.0, pin_function="SW"),
+            Pad("L3", "1", "/PSU/SW_PS_3V3", ("F.Cu",), "rect", (1e-3, 0), (1e-3, 1e-3), 0.0),
+            Pad("L3", "2", "PS_3V3_OUT", ("F.Cu",), "rect", (3e-3, 0), (1e-3, 1e-3), 0.0)]
+    fps = [Footprint("U49", "AP62301_TSOT", "lib:TSOT23-6", "F.Cu", (0, 0), 0.0),
+           Footprint("L3", "L_2u2_6.1A_XEL4030", "lib:L_Coilcraft-XEL4030", "F.Cu", (2e-3, 0), 0.0)]
+    c = classify(board_with(pads=pads, footprints=fps))["/PSU/SW_PS_3V3"]
+    assert c.cls == "switching" and c.rule == 1 and "U49.2" in c.reason and "L3" in c.reason
+
+
+def test_switch_pin_without_an_inductor_or_regulator_is_not_a_switch_node():
+    pads = [Pad("U9", "4", "BTN", ("F.Cu",), "rect", (0, 0), (0.3e-3, 0.3e-3), 0.0, pin_function="SW"),
+            Pad("R4", "1", "BTN", ("F.Cu",), "rect", (1e-3, 0), (1e-3, 1e-3), 0.0)]
+    fps = [Footprint("U9", "AP3012", "lib:SOT-23-5", "F.Cu", (0, 0), 0.0),
+           Footprint("R4", "10k", "lib:R_0402", "F.Cu", (1e-3, 0), 0.0)]
+    assert classify(board_with(pads=pads, footprints=fps))["BTN"].cls != "switching"
+
+
 def test_rf_by_connector_footprint():
     pads = [Pad("J3", "1", "ANT_FEED", ("F.Cu",), "rect", (0, 0), (1e-3, 1e-3), 0.0)]
     fps = [Footprint("J3", "U.FL", "Connector_Coaxial:U.FL_Hirose_U.FL-R-SMT-1_Vertical", "F.Cu", (0, 0), 0.0)]

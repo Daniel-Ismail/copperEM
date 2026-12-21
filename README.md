@@ -23,6 +23,9 @@ emsolver validate                                   # run the validation suite
 emsolver serve                                      # JSON-RPC on stdin/stdout (for the app)
 ```
 
+`examples/kria-k26` is a real board to try it on: Antmicro's open-source Kria K26 devboard (8 layers, Apache-2.0), with
+three rails set up and a reference run in its README. Run `python examples/kria-k26/unpack.py` once first.
+
 Exit codes for `run`:
 
 | Code | Meaning |
