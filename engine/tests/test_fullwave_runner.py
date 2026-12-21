@@ -83,12 +83,27 @@ steps = int(re.search(r'NumberOfTimesteps="(\d+)"', xml).group(1))
 mode = os.environ.get("FAKE_OEMS", "ok")
 dt = float(os.environ.get("FAKE_OEMS_DT", "5e-14"))
 setup = "--no-simulation" in sys.argv
-def append(path, line):  # a whole line in one write on an O_APPEND descriptor: concurrent fakes never mix lines
-    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT)
+def append(path, line):  # a whole line, under a lock file: Windows emulates O_APPEND (seek, then write), so two
+    lock, t0 = path + ".lock", time.monotonic()  # fakes appending at once could write at the same offset, one line lost
+    while True:
+        try:
+            os.close(os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+            break
+        except FileExistsError:
+            if time.monotonic() - t0 > 10:  # a fake killed while holding it: go on without
+                break
+            time.sleep(0.001)
     try:
-        os.write(fd, line.encode())
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT)
+        try:
+            os.write(fd, line.encode())
+        finally:
+            os.close(fd)
     finally:
-        os.close(fd)
+        try:
+            os.unlink(lock)
+        except OSError:
+            pass
 append(os.environ["FAKE_OEMS_SETUP_LOG" if setup else "FAKE_OEMS_LOG"], f"{{excite}}\n")
 if os.environ.get("FAKE_OEMS_ARGV_LOG"):
     append(os.environ["FAKE_OEMS_ARGV_LOG"], " ".join(sys.argv[2:]) + "\n")
