@@ -228,8 +228,10 @@ test('null ETA shows past the estimate', async () => {
   await click('Estimate')
   const release = holdResult()
   await click('Run')
-  progress({ step: 90_000, eta_s: null }) // past the estimate's steps: its end is not known
+  progress({ phase: 'estimate', run: null, runs: null, step: null, steps: null, eta_s: null })
   const p = screen.getByTestId('fullwave-progress')
+  expect(p.textContent).toContain('Preparing: the model, then timing openEMS on this board')
+  progress({ step: 90_000, eta_s: null }) // past the estimate's steps: its end is not known
   expect(p.textContent).toContain('past the estimate')
   expect(p.textContent).not.toMatch(/ETA 0|0 min/)
   progress({ phase: 'compare', step: null, steps: null, eta_s: null })

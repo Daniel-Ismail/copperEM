@@ -326,8 +326,8 @@ test.describe('Task 23b: the full-wave check at 1600 x 1000 (device scale 2)', (
 
 // The real engine end to end: a second dev bridge (port 8766) whose engine is `emsolver serve` with openEMS being the
 // engine tests' fake executable (engine/tests/test_fullwave_runner.py FAKE, every port 1 ohm on its own: "diag:0.999",
-// a 10 ps step), with the patches the engine's own RPC tests make (tests/test_rpc_fullwave.py: a calibrated 1000 MC/s,
-// the ring-down polled every 50 ms), and its settings and caches in a temporary folder.
+// a 10 ps step), with the patches the engine's own RPC tests make (tests/test_rpc_fullwave.py: openEMS timed at 1000
+// MC/s, the ring-down polled every 50 ms), and its settings and caches in a temporary folder.
 const APP = fileURLToPath(new URL('..', import.meta.url))
 const ROOT = path.resolve(APP, '..')
 const ENGINE = String.raw`import os, sys
@@ -335,7 +335,7 @@ work = os.environ["E2E_FW_WORK"]
 sys.path[:0] = [os.path.join(os.environ["E2E_FW_ROOT"], d) for d in ("engine/tests", "validation")]
 from pathlib import Path
 from fake_exe import make_exe
-from test_fullwave_runner import FAKE
+from test_fullwave_runner import FAKE, probe_at
 os.makedirs(os.path.join(work, "bin"), exist_ok=True)
 exe = str(make_exe(Path(work, "bin", "openEMS"), FAKE.format()))  # openEMS.exe on Windows
 for k in ("starts.log", "setups.log"):
@@ -345,7 +345,7 @@ os.environ.update(FAKE_OEMS_LOG=os.path.join(work, "starts.log"), FAKE_OEMS_SETU
                   XDG_CACHE_HOME=os.path.join(work, "xdg"), XDG_CONFIG_HOME=os.path.join(work, "cfg"), EMSOLVER_OPENEMS=exe)
 from emsolver.pdn.fullwave import runner
 runner.WATCH_S, runner.ABORT_GRACE_S, runner.SETUP_S_PER_CELL = 0.05, 1.0, 1e-7
-runner.calibrate = lambda *a, **k: 1000.0
+runner.probe_run = probe_at(1000.0)
 from emsolver.cli import main
 sys.exit(main(["serve"]))
 `

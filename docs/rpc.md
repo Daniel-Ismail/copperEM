@@ -230,7 +230,7 @@ and `fullwave` (`null`). They appear only for model `"2d"`: an entry without `pl
 An on-demand openEMS check of a kept PDN job's rail (a `pdn.start` job on the plane model, `model` `"2d"`; a
 legacy-model job or one whose board was closed is -32602) on the same ports, run as a background job. openEMS is an
 external program, started as a child process (never linked); a check runs it on every core the engine may use
-(`os.sched_getaffinity`, else the CPU count), for its set-ups, its calibration and its runs.
+(`os.sched_getaffinity`, else the CPU count), for its set-ups, its timing of openEMS and its runs.
 
 `pdn.fullwave.locate {path?, remember?}`: finds openEMS: `path` when given, else the path this engine was given before,
 else `EMSOLVER_OPENEMS`, the remembered setting, `PATH`. A candidate counts only if it runs and prints openEMS's banner.
@@ -284,14 +284,14 @@ too. A preset whose model or mesh is refused (e.g. a short its coarser mesh woul
 `{preset, refused: reason}`. `default` is the preset preselected: the finest validated one that fits; `null` when none
 fits (or none can run), and `why` says so with each preset's over-limit estimate; `why` names the default otherwise. The
 top-level `cells`, `steps`, `runs`, `seconds`, `f_lo_hz` and `cached_runs` are the default's row's, all `null` when
-`default` is `null`. The estimate times openEMS on this machine (a calibration per preset and openEMS's time step
-set-up, both kept for later estimates and runs: about 80 s for the three presets of the demo board the first time) in
-its own request, so other methods are not blocked; it is bounded: after 300 s its openEMS is killed and it fails with
-1007 `the estimate took longer than 300 s ...` (openEMS's calibration and set-ups), or `the estimate waited 300 s for
-openEMS ...` when it spent them waiting for another estimate to finish with openEMS (one user of openEMS at a time).
-While a check runs it is -32602 `a full-wave check is already running (<fw_job_id>): ...` (its calibration would time
-openEMS against the running check). Fine's calibrated speed is taken at 0.72 x (the calibration reads Fine's runs up to
-1.37 x fast; measured on the demo board), Fast's and Standard's as calibrated.
+`default` is `null`. The estimate times openEMS on this machine (per preset, openEMS stepping the XML of the check's
+first run for about 16 s after its set-up, its time step read from the same run; speed and time step kept for later
+estimates and runs: about 75 s for the three presets of the demo board the first time) in its own request, so other
+methods are not blocked; it is bounded: after 300 s its openEMS is killed and it fails with 1007 `the estimate took
+longer than 300 s ...` (timing openEMS and its set-ups), or `the estimate waited 300 s for openEMS ...` when it spent
+them waiting for another estimate to finish with openEMS (one user of openEMS at a time). While a check runs it is
+-32602 `a full-wave check is already running (<fw_job_id>): ...` (its timing would measure openEMS against the
+running check). The speed is taken as measured on every preset.
 
 `pdn.fullwave.run {job_id, mode, preset?, time_limit_s?, region_mm?}` checks its parameters, the PDN job and openEMS on
 the call and returns `{fw_job_id}`; the check runs in the background. Any preset may be run (the hard limit applies).
@@ -301,7 +301,7 @@ An unknown `preset` or `mode`: -32602. One check at a time per engine: a second 
 -32602 `a full-wave check is already running (<fw_job_id>): ...`.
 
 `pdn.fullwave.progress` notifications `{fw_job_id, preset, phase, run, runs, excite, step, steps, eta_s, cached}` (every
-key present, `null` where it does not apply): `phase` `"estimate"` (the model, openEMS's calibration and time step; the
+key present, `null` where it does not apply): `phase` `"estimate"` (the model, then openEMS timed on the board; the
 second one has `run` 0, `runs`, `steps` (the estimate's per run) and `eta_s` the estimate's `seconds`), `"setup"` (run
 `run` of `runs`, the port `excite` excited, before openEMS steps: `eta_s` the runs still to make at the estimate's
 speed), `"run"` (openEMS stepping, each time it reports its progress, every few seconds: `step` of `steps`, the run's
@@ -313,7 +313,7 @@ estimate's (to its predicted ring-down); never past the time limit; `null` while
 runs on to its ring-down, its bound or its share of the time limit, none known ahead).
 
 `pdn.fullwave.cancel {fw_job_id}` stops a running check: openEMS (its whole process group) is killed, whether it is
-stepping, setting up or calibrating, and `pdn.fullwave.result` returns 1008 `cancelled`. It is answered at once, never
+stepping, setting up or being timed, and `pdn.fullwave.result` returns 1008 `cancelled`. It is answered at once, never
 queued behind other requests (the engine serves it as it reads it: every request worker may be waiting for the check, in
 `pdn.fullwave.result` or `pdn.result` with its `fw_job_id`). When the engine closes (its input ends, or reading it
 fails) it cancels every check and estimate, killing their openEMS, and a `pdn.fullwave.run` or `pdn.fullwave.estimate`
@@ -561,7 +561,7 @@ all come from confirmed sources; `unconfirmed_fields` lists the rest.
 | 1002 | file error: missing, unreadable or not a KiCad board; a file that cannot be written (`report.export`, `pdn.touchstone`) |
 | 1004 | `dc.result` (also `report.export`, `view3d.scene`) for a job whose result is no longer kept: run `dc.run` again. `pdn.result`, `pdn.effectiveness`, `pdn.touchstone` (and `report.export` for its `pdn_job_id`) for a PDN job no longer kept, or (`pdn.effectiveness`, `pdn.touchstone`) whose plane model is no longer cached: run `pdn.start` again. `pdn.fullwave.result`, `pdn.fullwave.cancel` (and `pdn.result`, `report.export` for its `fw_job_id`) for a check no longer kept: run it again |
 | 1006 | `view3d.scene`: the scene's encoded result is over 25 MB (`scene is <n> MB, over the 25 MB limit: pick a smaller region`) |
-| 1007 | full-wave check failed (`pdn.fullwave.*`): openEMS not found (`openEMS not found: ...`), openEMS failed (exit code and its last 20 lines of output), its calibration or set-up failed or took too long, the model refused (e.g. the sign-off port outside `region_mm`), the time limit used up before a run could start (the runs before it kept), an estimate past its 300 s bound (`the estimate took longer than 300 s ...`, or `the estimate waited 300 s for openEMS ...` while another estimate used it); `pdn.result` and `report.export` with the `fw_job_id` of a check that failed: its error |
+| 1007 | full-wave check failed (`pdn.fullwave.*`): openEMS not found (`openEMS not found: ...`), openEMS failed (exit code and its last 20 lines of output), its timing or set-up failed or took too long, the model refused (e.g. the sign-off port outside `region_mm`), the time limit used up before a run could start (the runs before it kept), an estimate past its 300 s bound (`the estimate took longer than 300 s ...`, or `the estimate waited 300 s for openEMS ...` while another estimate used it); `pdn.result` and `report.export` with the `fw_job_id` of a check that failed: its error |
 | 1008 | full-wave check cancelled (`pdn.fullwave.cancel`): the message is `cancelled` (also from `pdn.result` and `report.export` with its `fw_job_id`); a check or estimate the engine stopped, or did not start, because it is closing: `cancelled: the engine is shutting down` |
 
 ## Link process

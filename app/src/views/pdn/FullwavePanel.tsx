@@ -363,7 +363,7 @@ function fraction(p: FullwaveRunning): number {
 function phaseText(p: FullwaveRunning): string {
   const run = p.run !== null && p.runs !== null ? `Run ${p.run} of ${p.runs}` : ''
   switch (p.phase) {
-    case 'estimate': return 'Preparing: the model, openEMS\'s calibration and time step'
+    case 'estimate': return 'Preparing: the model, then timing openEMS on this board'
     case 'setup': return `${run} · ${p.excite ?? 'a port'} excited · setting up`
     case 'run': return p.cached ? `${run} · ${p.excite ?? 'a port'} · from the run cache` : `${run} · ${p.excite ?? 'a port'} excited`
     case 'compare': return 'Comparing with the 2D model'
