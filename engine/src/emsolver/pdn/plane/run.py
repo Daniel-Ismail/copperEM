@@ -120,7 +120,15 @@ entry's build, the pair's modal models, the Z_board evaluations a sweep step nee
 frequencies split evenly over the workers; in this thread when the reduced system is below PARALLEL_MIN_N), the
 guard's direct solves, and the convergence check (step 7) beside the guard once the sign-off sweep is done (dropped
 and redone when a remedy follows). Every value is computed as in a serial run, so the result does not depend on the
-number of workers. Progress, when given, gets {"phase": "mesh" | "modes" | "sweep" | "converge", "step", "steps"}.
+number of workers.
+
+Progress (run_pdn_plane's progress, when given) gets {"phase": "mesh" | "modes" | "sweep" | "converge", "step",
+"steps"}. It may raise to stop the run at that report (a full-wave check's warm-up rebuild cancelled or out of time:
+rpc._fw_rebuilding), and the cache entry is never left half-built, by a stop or any other error: it is stored once
+built whole (_plane), its extra refinement (step 7) once built (_finer: stopped within it, the entry is as before and
+the next run builds it), every other change a run makes to it is whole at each report, and a convergence check
+running beside the guard is waited for before the stop goes on (_wait: it sweeps the entry's coarser mesh, which
+plane.lock guards only while the run lasts).
 
 Units: SI (m, H, ohm, Hz); mm only in the ports' xy_mm.
 """
@@ -590,27 +598,26 @@ def _pair_mesh(cavities, ports, stitches, branches, h: float, ref: _Field, net: 
 
 def _finer(plane: _Plane, f_top: float, report) -> _Field | None:
     """One more refinement of plane.fine (spec §5.6, R12.2), built once per cache entry: _finer_h of fine's h, checked
-    as _pair_mesh, with its modal model; None (plane.finer_note says why) when there is none."""
+    as _pair_mesh, with its modal model; None (plane.finer_note says why) when there is none. The entry records it
+    only once it is built: a run stopped within it (module docstring: Progress) leaves the entry as it was."""
     if not plane.finer_tried:
-        plane.finer_tried = True
+        fld, note = None, None
         hc = _finer_h(plane.fine.sys.h, plane.floor)
         if hc is None:
-            plane.finer_note = Note(f"plane model: no finer mesh than h = {plane.fine.sys.h * 1e3:.3g} mm at or above "
-                                    f"the via floor of {plane.floor * 1e3:.3g} mm for one more convergence step",
-                                    UNVALIDATED)
-            return None
-        report({"phase": "mesh", "step": 0, "steps": 1})
-        fld, plane.finer_note = _pair_mesh(plane.cavities, plane.ports, plane.stitches, plane.branches, hc,
-                                           plane.fine, plane.net)
-        report({"phase": "mesh", "step": 1, "steps": 1})
+            note = Note(f"plane model: no finer mesh than h = {plane.fine.sys.h * 1e3:.3g} mm at or above the via "
+                        f"floor of {plane.floor * 1e3:.3g} mm for one more convergence step", UNVALIDATED)
+        else:
+            report({"phase": "mesh", "step": 0, "steps": 1})
+            fld, note = _pair_mesh(plane.cavities, plane.ports, plane.stitches, plane.branches, hc, plane.fine,
+                                   plane.net)
+            report({"phase": "mesh", "step": 1, "steps": 1})
         if fld is not None:
             report({"phase": "modes", "step": 0, "steps": 1})
             _model(fld, f_top, MODAL_TOL)
             report({"phase": "modes", "step": 1, "steps": 1})
             if fld.model is None:
-                plane.finer_note = _skipped(fld, f"its modal model is not passive ({'; '.join(fld.model_notes)})")
-            else:
-                plane.finer = fld
+                fld, note = None, _skipped(fld, f"its modal model is not passive ({'; '.join(fld.model_notes)})")
+        plane.finer, plane.finer_note, plane.finer_tried = fld, note, True
     return plane.finer
 
 
@@ -878,7 +885,11 @@ def _signoff(fld: _Field, plane: _Plane, decaps, vrm, load_ref: str, grid: np.nd
     curve = _Curve(fld, plane, decaps, vrm, load_ref)
     f, zc, corners = _sweep_curve(curve, grid, report)
     early = None if beside is None else start(lambda: beside(f, np.abs(zc)))
-    err = _guard(curve, _check_points(f, zc, corners, f_max))
+    try:
+        err = _guard(curve, _check_points(f, zc, corners, f_max))
+    except BaseException:
+        _wait(early)
+        raise
     if err > GUARD_TOL and early is not None:
         early.exception()  # waited for: not the sign-off sweep
         early = None
@@ -897,6 +908,13 @@ def _signoff(fld: _Field, plane: _Plane, decaps, vrm, load_ref: str, grid: np.nd
     curve = _Curve(fld, plane, decaps, vrm, load_ref)
     f, zc, corners = _sweep_curve(curve, grid, report)
     return curve, f, zc, corners, 0.0, [note], None
+
+
+def _wait(early: Future | None) -> None:
+    """Wait for the convergence check beside the guard (when there is one) on a run that is stopping: it sweeps the
+    entry's coarser mesh, which plane.lock guards only while the run lasts (module docstring: Progress)."""
+    if early is not None:
+        early.exception()
 
 
 def _has_port(fld: _Field, plane: _Plane, ref: str) -> bool:
@@ -960,7 +978,11 @@ def _run(board, spec, given: list[Decap], vrm, z_target, f_max, grid, plane: _Pl
                 return _pair(coarse, sign, plane, decaps, vrm, spec.port_ref, f, z, f_max, lambda _: None)
         *out, early = _signoff(sign, plane, decaps, vrm, spec.port_ref, grid, f_max, report, beside, f_top)
         if early is not None:
-            report({"phase": "converge", "step": 0, "steps": 1})
+            try:
+                report({"phase": "converge", "step": 0, "steps": 1})
+            except BaseException:  # a stop (module docstring: Progress)
+                _wait(early)
+                raise
             pair = early.result()
             report({"phase": "converge", "step": 1, "steps": 1})
             return *out, pair

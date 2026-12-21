@@ -508,6 +508,89 @@ def test_extra_refinement_when_the_first_pair_misses(fresh):  # spec §5.6 / R12
     assert builds == [] and again.quality.h2 == pytest.approx(0.625e-3) and np.array_equal(again.z, r.z)
 
 
+class _Stop(Exception):
+    """What a progress callback raises to stop a run (rpc._fw_rebuilding: a full-wave check's warm-up rebuild
+    cancelled, or out of its time)."""
+
+
+def _same_as_fresh(r):
+    """r equals a run of the rail on an empty cache (curve, warnings, quality but its time)."""
+    pr.clear_cache()
+    clean = _run()
+    assert np.array_equal(r.z, clean.z) and np.array_equal(r.f, clean.f) and r.warnings == clean.warnings
+    assert dataclasses.replace(r.quality, solve_s=0) == dataclasses.replace(clean.quality, solve_s=0)
+
+
+@pytest.mark.parametrize("at", [("mesh", 0), ("mesh", 1), ("modes", 0), ("modes", 1)])
+def test_stop_within_the_refinement_leaves_the_entry_whole(fresh, at):
+    """A run stopped at a report of its extra refinement (spec §5.6), after its cache entry is stored, leaves the
+    entry as if the refinement had not started: the next run of the rail refines and gives what a run on an empty
+    cache gives, its "not converged" note included (final re-review I-1: it raised AttributeError on every later run
+    until the entry was evicted)."""
+    real = pr.auto_h_of  # (2, 1 mm), then the refinement to the 0.625 mm floor
+    fresh.setattr(pr, "auto_h_of", lambda *a: dataclasses.replace(real(*a), h=2e-3))
+    fresh.setattr(pr, "_convergence", lambda *a, **k: (0.5, 0.0))  # every pair misses: the run refines
+    seen = []
+
+    def stop(ev):
+        seen.append(ev["phase"])
+        if "converge" in seen and (ev["phase"], ev["step"]) == at:  # the first such report after the first pair's
+            raise _Stop(at)
+
+    with pytest.raises(_Stop):
+        _run(progress=stop)
+    assert seen[-1] == at[0] and seen.count("converge") == 2 and len(pr._CACHE) == 1  # stopped after it was stored
+    again = _run()
+    q = again.quality
+    assert (q.h, q.h2) == pytest.approx((1e-3, 0.625e-3)) and not q.converged
+    note = next(w for w in again.warnings if w.startswith("plane model not converged"))
+    assert note.severity == UNVALIDATED and "from h = 1 mm to 0.625 mm" in note
+    _same_as_fresh(again)
+
+
+@pytest.mark.parametrize("where", ["report", "guard"])
+def test_stop_while_the_convergence_check_runs_beside_waits_for_it(fresh, where):
+    """A run stopped while its convergence check runs beside the guard (threads.start; at the "converge" report, or
+    an error in the guard) returns only once that check has ended: it sweeps the entry's coarser mesh, which
+    plane.lock no longer guards once the run has left (final re-review I-1). The next run gives what a fresh one
+    gives."""
+    import threading
+
+    from emsolver.pdn.plane import threads
+
+    fresh.setattr(threads, "WORKERS", 2)  # the check in a thread of its own
+    real, beside, running, go = pr._convergence, [], [], threading.Event()
+
+    def slow(*a, **k):
+        beside.append(threading.current_thread().name)
+        running.append(1)
+        try:
+            assert go.wait(30)  # until the run is stopped, then on for a while
+            time.sleep(0.5)
+            return real(*a, **k)
+        finally:
+            running.pop()
+
+    def stop(ev):
+        if where == "report" and ev["phase"] == "converge":
+            go.set()
+            raise _Stop
+
+    def guard(*a, **k):
+        go.set()
+        raise _Stop
+
+    fresh.setattr(pr, "_convergence", slow)
+    if where == "guard":
+        fresh.setattr(pr, "_guard", guard)
+    with pytest.raises(_Stop):
+        _run(progress=stop)
+    assert beside == ["emsolver-plane-beside"] and running == []  # it ran beside the guard, and it has ended
+    fresh.setattr(pr, "_convergence", real)
+    fresh.undo()  # the real guard and threads again
+    _same_as_fresh(_run())
+
+
 def test_no_finer_mesh_than_the_floor_noted(fresh):  # the small board's first pair is (1, 0.625 mm): 0.625 is the floor
     calls = _converged_second_time(fresh)
     r = _run()

@@ -1123,6 +1123,9 @@ def test_pdn_effectiveness_cursor(monkeypatch):
             assert a == pytest.approx(w, rel=1e-9)
         for bad in ({"f_hz": 0}, {"f_hz": -1e6}, {"f_hz": "1e6"}, {"f_hz": True}, {"f_hz": 1e4}, {}):
             assert _rpc_error(srv.m_pdn_effectiveness, {"job_id": job, **bad}).code == -32602, bad
+        low = _rpc_error(srv.m_pdn_effectiveness, {"job_id": job, "f_hz": 1e4}).message  # only below the start
+        assert low == (f"parameter 'f_hz' must not lie below the run's sweep, which starts at {result.f[0]:g} Hz "
+                       "(above its top, the rows are at the top)"), low
         legacy, _ = _job(srv, RAIL_CAVITY, bid)
         e = _rpc_error(srv.m_pdn_effectiveness, {"job_id": legacy, "f_hz": 20e6})
         assert e.code == -32602 and "legacy" in e.message

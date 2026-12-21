@@ -262,7 +262,9 @@ recently used rails and ports) do not evict it; a model evicted before the check
 since the PDN job) is built again at the check's start, in the runs' time (34 s on that board), not after them. That
 build checks the check's cancel and its time limit at each of its phases (mesh, modes, sweep, convergence): a cancel
 (1008) or the runs' time used up (1007, naming the limit) stops it at the next phase, never within one (one modal solve
-or sweep runs to its end: minutes on a 300-column BGA rail), and nothing is cached half-built.
+or sweep runs to its end: minutes on a 300-column BGA rail), and nothing is cached half-built: the model is cached
+once built whole and its extra convergence refinement once built (a stop within the refinement leaves it to the next
+run of the rail), and a convergence check under way is waited for.
 
 `pdn.fullwave.estimate {job_id, mode, region_mm?, time_limit_s?}` (waits for the PDN job) estimates the check on each
 preset: a row `{preset, validated: [ok, reason], cells, steps, runs, cached_runs, seconds, fits, capped, f_lo_hz, note}`

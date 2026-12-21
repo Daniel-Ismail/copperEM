@@ -943,6 +943,47 @@ def test_time_limit_stops_the_warm_up_rebuild(fake, speed, monkeypatch):
         assert "plane model" in err.message and phases == ["mesh"] and not starts
 
 
+def test_cancel_within_the_warm_up_refinement_leaves_the_model_whole(fake, speed, monkeypatch):
+    """A check cancelled while its warm-up rebuild makes the extra convergence refinement (spec §5.6: after the
+    rebuilt plane model is cached) stops at the refinement's next report ("cancelled"), and the next run of the rail
+    refines and gives its result: the cached model is not left half-built (final re-review I-1: every later run of
+    the rail raised AttributeError until the model was evicted)."""
+    import threading
+
+    pr = rpc.plane_run
+    pr.clear_cache()
+    real_h = pr.auto_h_of  # the pair (2, 1 mm), then the refinement to the 0.625 mm via floor
+    monkeypatch.setattr(pr, "auto_h_of", lambda *a: replace(real_h(*a), h=2e-3))
+    monkeypatch.setattr(pr, "_convergence", lambda *a, **k: (0.5, 0.0))  # every pair misses: each run refines
+    starts = []
+    monkeypatch.setattr(runner, "run_excitations", lambda *a, **k: starts.append(1))
+    refining, go, calls = threading.Event(), threading.Event(), []
+    finer = pr._finer
+
+    def held(plane, f_top, report):  # the warm-up's refinement (the PDN job's run made the first) waits for `go`
+        calls.append(plane.key)
+        if len(calls) == 2:
+            refining.set()
+            assert go.wait(20)
+        return finer(plane, f_top, report)
+
+    monkeypatch.setattr(pr, "_finer", held)
+    with Engine() as srv:
+        job = _pdn(srv)
+        key = srv._pdn_kept({"job_id": job})[1].result.z_board_key
+        pr.clear_cache()
+        fw = srv.m_pdn_fullwave_run({"job_id": job, "mode": "quick", "preset": "fast"})["fw_job_id"]
+        assert refining.wait(20) and key in pr._CACHE  # the model cached again, its refinement under way
+        assert srv.m_pdn_fullwave_cancel({"fw_job_id": fw}) == {"cancelled": True}
+        go.set()
+        err = _err(srv.m_pdn_fullwave_result, {"fw_job_id": fw})
+        assert err.code == rpc.FULLWAVE_CANCELLED and err.message == "cancelled" and not starts
+        again = srv.m_pdn_run({"board_id": "fw", "rail": RAIL})
+        assert calls == [key] * 3 and again["quality"]["h2_mm"] == pytest.approx(0.625)
+        assert any(w["text"].startswith("plane model not converged: from h = 1 mm to 0.625 mm")
+                   for w in again["warnings"])
+
+
 def test_time_limit_floor(fake, speed):
     """A time limit must leave the runs at least FW_RUNS_MIN_S after FINISH_S (M20b.10): below that minimum both
     the estimate and the run are refused (-32602 naming it); at it, the estimate takes it."""

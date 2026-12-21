@@ -763,8 +763,8 @@ class Server(Endpoint):
         job_id, job = self._pdn_kept(params)
         r = job.result
         if r.model == "2d" and not r.f[0] <= f:
-            raise RpcError(INVALID_PARAMS, f"parameter 'f_hz' must lie within the run's sweep, {r.f[0]:g} to "
-                                           f"{r.f[-1]:g} Hz")
+            raise RpcError(INVALID_PARAMS, f"parameter 'f_hz' must not lie below the run's sweep, which starts at "
+                                           f"{r.f[0]:g} Hz (above its top, the rows are at the top)")
         curve = self._plane_curve(job_id, job)
         held = curve.at_hand(r.f)
         f_at, notes = float(f), []
@@ -1256,8 +1256,11 @@ class Server(Endpoint):
         """The progress callback of a check's warm-up rebuild (_fw_checked): the plane build reports at each of its
         phases (mesh, modes, sweep, convergence), so a cancel, or the runs' share of the time limit (the limit less
         FINISH_S) used up, stops it at the next one (FullwaveError: CANCELLED, or one naming the limit) and nothing is
-        cached half-built. A phase itself (one meshing, one modal solve, one sweep) is not interrupted: it holds no
-        cancel point (scipy's eigensolver and LU run to their end), so a cancel waits for the phase under way."""
+        cached half-built: the plane model is cached once built whole, its extra convergence refinement once built
+        (a stop within it leaves it to the next run), and a convergence check under way is waited for (plane.run's
+        module docstring, Progress). A phase itself (one meshing, one modal solve, one sweep) is not interrupted: it
+        holds no cancel point (scipy's eigensolver and LU run to their end), so a cancel waits for the phase under
+        way."""
         if fj.cancel.is_set():
             raise FullwaveError(fw_runner.CANCELLED)
         spent = fw_runner._clock() - fj.started
