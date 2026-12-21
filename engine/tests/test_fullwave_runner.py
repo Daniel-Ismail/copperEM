@@ -5,10 +5,9 @@ executable stands in for openEMS here; the openems-marked tests run the real one
 from __future__ import annotations
 
 import math
-import os
 import re
+import shutil
 import subprocess
-import sys
 import threading
 import time
 import xml.etree.ElementTree as ET
@@ -20,7 +19,7 @@ from emsolver.constants import C0
 from emsolver.pdn.fullwave import FullwaveError, runner
 from emsolver.pdn.fullwave.cache import FwCache
 from emsolver.pdn.fullwave.csx import MAX_STEPS, write_xml
-from emsolver.pdn.fullwave.locate import OpenEms, locate_openems
+from emsolver.pdn.fullwave.locate import OpenEms, cache_dir, locate_openems
 from emsolver.pdn.fullwave.mesh import FwMesh, build_mesh
 from emsolver.pdn.fullwave.post import read_run
 from emsolver.pdn.fullwave.runner import (
@@ -45,6 +44,7 @@ from emsolver.pdn.fullwave.runner import (
     run_excitations,
     steps_for,
 )
+from fake_exe import alive, make_exe
 from test_fullwave_csx import _one_port_case
 from test_fullwave_geometry import _board, _model
 
@@ -71,13 +71,12 @@ F_TOP = 1e9
 # FAKE_OEMS_CAL "<start-up s>:<MC/s>,<MC/s>,..." (default "0.2:47.25"), the k-th calibration start taking the k-th
 # speed (cyclic); with FAKE_OEMS_STEPS_LOG each calibration start appends its NumberOfTimesteps there. Without
 # arguments it prints openEMS's banner (locate_openems's probe).
-FAKE = r'''#!{python}
-import os, re, shutil, subprocess, sys, time
+FAKE = r'''import os, re, shutil, subprocess, sys, time
 if len(sys.argv) < 2:  # locate_openems's probe: the banner, then exit 255, as openEMS without arguments
     print(" ----------------------------------------------------------------------")
     print(" | openEMS 64bit -- version v0.37.0")
     sys.exit(255)
-xml = open(sys.argv[1]).read()
+xml = open(sys.argv[1], encoding="utf-8").read()
 excite = int(re.search(r'Name="port_excite_(\d+)"', xml).group(1)) if "port_excite_" in xml else -1
 ports = sorted({{int(k) for k in re.findall(r'Name="port_ut_(\d+)"', xml)}})
 steps = int(re.search(r'NumberOfTimesteps="(\d+)"', xml).group(1))
@@ -214,10 +213,8 @@ def fake(tmp_path, monkeypatch):
 
 def make_fake(tmp_path, monkeypatch):
     """The fake openEMS (FAKE) in tmp_path, its logs and environment: (OpenEms, the starts log)."""
-    path = tmp_path / "bin" / "openEMS"
-    path.parent.mkdir()
-    path.write_text(FAKE.format(python=sys.executable))
-    path.chmod(0o755)
+    (tmp_path / "bin").mkdir()
+    path = make_exe(tmp_path / "bin" / "openEMS", FAKE.format())  # openEMS.exe on Windows
     log = tmp_path / "starts.log"
     log.write_text("")
     (tmp_path / "setups.log").write_text("")
@@ -244,17 +241,6 @@ def _setups(log: Path) -> list[int]:
 
 def _run_dirs(root: Path) -> list[Path]:
     return sorted(root.rglob("exc_*")) if root.exists() else []
-
-
-def _alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    try:  # a zombie (killed, not yet reaped by its parent) is dead
-        return Path(f"/proc/{pid}/stat").read_text().split()[2] != "Z"
-    except OSError:
-        return True
 
 
 def test_estimate_scales_with_cells_and_steps(fake, monkeypatch):
@@ -324,7 +310,7 @@ def test_openems_dt_asks_openems_and_caches(fake, tmp_path, monkeypatch):
     monkeypatch.setattr(runner, "_DT_CACHE", {})
     assert openems_dt(exe, xml) == 4.25e-14
     assert _setups(_log) == [1]
-    assert (tmp_path / "xdg" / "copperem" / "fullwave" / "timestep.json").is_file()
+    assert (cache_dir() / "fullwave" / "timestep.json").is_file()
     other = tmp_path / "b" / "sim.xml"
     other.parent.mkdir()
     write_xml(other, m, mesh, 1, 0.25, F_TOP)
@@ -433,9 +419,9 @@ def test_cancel_keeps_finished_runs(fake, tmp_path, monkeypatch):
     pids = [int(v) for v in (tmp_path / "pids.txt").read_text().split()]
     assert time.monotonic() - t0 < 30
     deadline = cancelled_at[0] + 2.0
-    while any(_alive(p) for p in pids) and time.monotonic() < deadline:
+    while any(alive(p) for p in pids) and time.monotonic() < deadline:
         time.sleep(0.02)
-    assert not any(_alive(p) for p in pids), "openEMS or its child outlived the cancel by 2 s"
+    assert not any(alive(p) for p in pids), "openEMS or its child outlived the cancel by 2 s"
     assert cache.get(key, 0) is not None and cache.get(key, 1) is None and cache.get(key, 2) is None
     assert _starts(log) == [0, 1]
     assert _run_dirs(tmp_path / "runs") == []
@@ -632,13 +618,13 @@ def test_calibration_is_cancellable_and_bounded(fake, tmp_path, monkeypatch):
     cancel.set()
     th.join(10)
     assert not th.is_alive() and isinstance(got[0], FullwaveError) and str(got[0]) == runner.CANCELLED
-    assert not _alive(pid)
+    assert not alive(pid)
     pids.unlink()
     monkeypatch.setattr(runner, "CALIBRATION_TIMEOUT_S", 0.5)
     t0 = time.monotonic()
     with pytest.raises(FullwaveError, match=r"calibration.*longer than 0.5 s"):
         calibrate(exe, 2, block=(40, 30, 20))
-    assert time.monotonic() - t0 < 10 and not _alive(int(pids.read_text().split()[0]))
+    assert time.monotonic() - t0 < 10 and not alive(int(pids.read_text().split()[0]))
     assert runner._recall(runner._CAL, runner._cal_file(), runner._cal_key(exe, 2, 0.0, 0, (40, 30, 20), ())) is None
 
 
@@ -836,3 +822,27 @@ def test_calibration_is_the_demo_runs_own_speed(tmp_path, monkeypatch, demo_boar
         (n1, cells, t1), (n2, _, t2) = (runner._timed(exe, 4, str(tmp_path), f"run_{n}.xml") for n in (300, 1500))
         slopes.append(cells * (n2 - n1) / (t2 - t1) / 1e6)
     assert mcps == pytest.approx(statistics.median(slopes), rel=0.15), (mcps, slopes)
+
+
+def test_run_directory_removal_retries_while_files_are_held(tmp_path, monkeypatch):
+    """A killed openEMS can still hold its probe files for a moment (Windows refuses to delete an open file): the work
+    directory is removed once they are let go, tried again for up to REMOVE_WAIT_S, not left behind."""
+    d = tmp_path / "exc_0.1"
+    d.mkdir()
+    (d / "port_ut_0").write_text("x")
+    real, calls = shutil.rmtree, []
+
+    def held(path, ignore_errors=False, **kw):  # the first two tries fail, as ignore_errors=True leaves them
+        calls.append(path)
+        if len(calls) > 2:
+            real(path, ignore_errors=ignore_errors, **kw)
+
+    monkeypatch.setattr(runner.shutil, "rmtree", held)
+    monkeypatch.setattr(runner, "REMOVE_WAIT_S", 5.0)
+    runner._remove_tree(d)
+    assert len(calls) == 3 and not d.exists()
+    d.mkdir()  # held for good: given up after REMOVE_WAIT_S, no exception
+    monkeypatch.setattr(runner, "REMOVE_WAIT_S", 0.3)
+    monkeypatch.setattr(runner.shutil, "rmtree", lambda *a, **k: None)
+    runner._remove_tree(d)
+    assert d.exists()

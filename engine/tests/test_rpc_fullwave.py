@@ -19,9 +19,10 @@ from emsolver.jsonrpc import INVALID_PARAMS, RpcError
 from emsolver.pdn.fullwave import FullwaveError, runner
 from emsolver.pdn.fullwave.presets import PRESET_NAMES
 from emsolver.pdn.plane.validated import fullwave_validated
+from fake_exe import alive, make_exe
 from test_fullwave_controls import FakeClock
 from test_fullwave_geometry import _board
-from test_fullwave_runner import _alive, _starts, make_fake
+from test_fullwave_runner import _starts, make_fake
 
 RAIL = {"net": "VDD", "ref_net": "GND", "voltage": 1.0, "source": {"ref": "U2"},
         "sinks": [{"ref": "U1", "current_a": 2.0}], "port": {"ref": "U1"}}
@@ -136,9 +137,8 @@ def test_locate_remember(fake, tmp_path, monkeypatch):
         assert srv.m_pdn_fullwave_locate({}) == got  # the path given is this engine's from now on
         assert srv.m_pdn_fullwave_locate({"path": str(exe.path), "remember": True}) == got
         assert json.loads(settings.read_text())["openems_path"] == str(exe.path)
-        (tmp_path / "notopenems").write_text("#!/bin/sh\necho hello\n")
-        (tmp_path / "notopenems").chmod(0o755)
-        bad = srv.m_pdn_fullwave_locate({"path": str(tmp_path / "notopenems"), "remember": True})
+        notopenems = make_exe(tmp_path / "notopenems", "print('hello')\n")
+        bad = srv.m_pdn_fullwave_locate({"path": str(notopenems), "remember": True})
         assert bad == {"found": False, "path": None, "version": None}
         assert json.loads(settings.read_text())["openems_path"] == str(exe.path)  # not overwritten
         for params in ({"path": 3}, {"remember": "yes"}, {"path": ""}):
@@ -342,7 +342,7 @@ def test_cancel(fake, speed, tmp_path, monkeypatch):
         assert srv.m_pdn_fullwave_cancel({"fw_job_id": fw}) == {"cancelled": True}
         err = _err(srv.m_pdn_fullwave_result, {"fw_job_id": fw})
         assert err.code == rpc.FULLWAVE_CANCELLED and err.message == "cancelled"
-        assert time.monotonic() - t0 < 10 and not _alive(oems) and not _alive(child)
+        assert time.monotonic() - t0 < 10 and not alive(oems) and not alive(child)
         assert _starts(log) == [0, 1]
         est = srv.m_pdn_fullwave_estimate({"job_id": job, "mode": "full"})
         assert est["presets"][0]["cached_runs"] == 1
@@ -369,13 +369,13 @@ def test_cancel_during_calibration(fake, tmp_path, monkeypatch):
         assert srv.m_pdn_fullwave_cancel({"fw_job_id": fw}) == {"cancelled": True}
         err = _err(srv.m_pdn_fullwave_result, {"fw_job_id": fw})
         assert err.code == rpc.FULLWAVE_CANCELLED and err.message == "cancelled"
-        assert time.monotonic() - t0 < 10 and not _alive(pid)
+        assert time.monotonic() - t0 < 10 and not alive(pid)
         pids.unlink()
         monkeypatch.setattr(rpc, "ESTIMATE_LIMIT_S", 1.0)
         t0 = time.monotonic()
         err = _err(srv.m_pdn_fullwave_estimate, {"job_id": job, "mode": "quick"})
         assert err.code == rpc.FULLWAVE_ERROR and "longer than" in err.message
-        assert time.monotonic() - t0 < 10 and not _alive(int(pids.read_text().split()[0]))
+        assert time.monotonic() - t0 < 10 and not alive(int(pids.read_text().split()[0]))
 
 
 def test_run_hard_time_limit(fake, speed, monkeypatch):
@@ -494,7 +494,7 @@ def _slow_kept(srv, monkeypatch, delay: float = 0.5) -> None:
 
 
 def _dead(pids: Path) -> bool:
-    return not pids.exists() or not any(_alive(int(p)) for p in pids.read_text().split())
+    return not pids.exists() or not any(alive(int(p)) for p in pids.read_text().split())
 
 
 def test_close_stops_every_check(fake, speed, tmp_path, monkeypatch):
@@ -511,7 +511,7 @@ def test_close_stops_every_check(fake, speed, tmp_path, monkeypatch):
     oems, child = (int(x) for x in _wait_for(pids).split())
     t0 = time.monotonic()
     srv.close()
-    assert time.monotonic() - t0 < 10 and not _alive(oems) and not _alive(child)
+    assert time.monotonic() - t0 < 10 and not alive(oems) and not alive(child)
     assert _err(srv.m_pdn_fullwave_result, {"fw_job_id": fw}).code == rpc.FULLWAVE_CANCELLED
     # a run request in flight when close() starts
     pids.unlink()
@@ -566,7 +566,7 @@ def test_cancel_never_waits_behind_full_wave_waits(fake, speed, tmp_path, monkey
         assert r is not None and r["result"] == {"cancelled": True} and time.monotonic() - t0 < 5
         for rid in (1, 2, 3, 4):
             assert _reply(srv, rid)["error"]["code"] == rpc.FULLWAVE_CANCELLED
-        assert not _alive(oems)
+        assert not alive(oems)
 
 
 def test_time_limit_counts_from_run(fake, speed, monkeypatch):
@@ -773,7 +773,7 @@ def test_serve_closes_when_its_reader_fails(fake, speed, tmp_path, monkeypatch):
     with pytest.raises(UnicodeDecodeError):
         rpc.serve(stdin(), out)
     oems, child = (int(x) for x in pids.read_text().split())
-    assert time.monotonic() - t0 < 30 and not _alive(oems) and not _alive(child)
+    assert time.monotonic() - t0 < 30 and not alive(oems) and not alive(child)
 
 
 def test_seconds_count_from_run(fake, speed, monkeypatch):
@@ -1005,10 +1005,13 @@ def _counting_openems(tmp_path, monkeypatch) -> Path:
     exe = Path(os.environ["EMSOLVER_OPENEMS"])
     probes = tmp_path / "probes.log"
     probes.write_text("")
-    wrapper = tmp_path / "counting" / "openEMS"
-    wrapper.parent.mkdir()
-    wrapper.write_text(f'#!/bin/sh\n[ "$#" -eq 0 ] && echo probe >> "{probes}"\nexec "{exe}" "$@"\n')
-    wrapper.chmod(0o755)
+    (tmp_path / "counting").mkdir()
+    wrapper = make_exe(tmp_path / "counting" / "openEMS", f"""import subprocess, sys
+if len(sys.argv) == 1:
+    with open({str(probes)!r}, "a") as fh:
+        fh.write("probe\\n")
+sys.exit(subprocess.run([{str(exe)!r}, *sys.argv[1:]]).returncode)
+""")
     monkeypatch.setenv("EMSOLVER_OPENEMS", str(wrapper))
     return probes
 

@@ -171,6 +171,7 @@ SETUP_S_PER_CELL = 4.5e-6  # openEMS's set-up (operator, extensions) per cell: 1
 SETUPS_PER_RUN = 2  # _setup_s(): openEMS sets up twice per run, once for its time step (openems_dt), once to run
 STDERR_TAIL = 20
 CANCEL_WAIT_S = 2.0
+REMOVE_WAIT_S = 2.0  # a run's work directory is removed within this, tried again while a killed openEMS holds files
 CANCELLED = "cancelled"  # the FullwaveError of a cancel
 FAILED_FILE = "FAILED"  # in a failed run's work directory: the error (module docstring)
 CALIBRATION_CELLS = (64, 64, 64)  # lines of calibrate()'s block when it is given none (262,144 cells)
@@ -758,6 +759,18 @@ def _kill_group(proc: subprocess.Popen) -> None:
         os.killpg(proc.pid, signal.SIGKILL)
 
 
+def _remove_tree(path: Path) -> None:
+    """Remove the directory `path` and what it holds, never raising. A file a killed openEMS still holds open stays
+    for a moment on Windows (the delete is refused): tried again every 50 ms for up to REMOVE_WAIT_S, so that a
+    cancelled or failed run leaves no work directory behind. On Linux the first try removes it."""
+    end = time.monotonic() + REMOVE_WAIT_S
+    while True:
+        shutil.rmtree(path, ignore_errors=True)
+        if not Path(path).exists() or time.monotonic() >= end:
+            return
+        time.sleep(0.05)
+
+
 def _run_child(cmd: list[str], cwd: Path, cancel: threading.Event, on_out: Callable[[str], None] | None = None,
                on_err: Callable[[str], None] | None = None, on_poll: Callable[[], None] | None = None
                ) -> tuple[int, list[str], list[str]]:
@@ -972,7 +985,7 @@ def _prune_failed(base: Path, k: int) -> None:
     runs have finished; a live run's directory has none)."""
     for d in base.glob(f"exc_{int(k)}.*"):
         if (d / FAILED_FILE).is_file():
-            shutil.rmtree(d, ignore_errors=True)
+            _remove_tree(d)
 
 
 def _setup_s(mesh: FwMesh) -> float:
@@ -1099,14 +1112,14 @@ def run_excitations(exe: OpenEms, m: FwModel, mesh: FwMesh, s: FwSettings, excit
                       rung_down=run.rung_down, f_fit=run.f_fit, budget_s=run.budget_s)
         except FullwaveError as e:
             if str(e) == CANCELLED:
-                shutil.rmtree(work, ignore_errors=True)
+                _remove_tree(work)
                 raise
             with contextlib.suppress(OSError):
                 (work / FAILED_FILE).write_text(str(e), encoding="utf-8")
             raise FullwaveError(f"{e}\n(this run's files are kept in {work})") from None
         except BaseException:
-            shutil.rmtree(work, ignore_errors=True)
+            _remove_tree(work)
             raise
-        shutil.rmtree(work, ignore_errors=True)
+        _remove_tree(work)
         out.append(run)
     return out

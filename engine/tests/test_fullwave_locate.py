@@ -5,35 +5,34 @@ from __future__ import annotations
 import json
 import os
 import re
-import stat
 import sys
 
 import pytest
+from fake_exe import make_exe
 
 from emsolver.pdn.fullwave import FullwaveError
 from emsolver.pdn.fullwave.locate import OpenEms, locate_openems, remember_openems, settings_dir
 
 _REAL = os.environ.get("EMSOLVER_OPENEMS")  # read before the fixture clears it
-pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="fake executables are shell scripts")
 
 
 def _fake(path, version="0.0.36", body=None):
-    # the banner copied from the real binary (" | openEMS 64bit -- version v0.37.0") inside its box, exit 255
+    """A program at `path` (make_exe: openEMS.exe on Windows; the path made is returned) running the Python `body`; by
+    default the banner copied from the real binary (" | openEMS 64bit -- version v0.37.0") inside its box, exit 255."""
     text = body if body is not None else (
-        "#!/bin/sh\necho ' ----------------------------------------------'\n"
-        "echo ' | openEMS 64bit -- version v%s'\n"
-        "echo ' | (C) 2010-2026 Thorsten Liebig <thorsten.liebig@gmx.de>  GPL license'\n"
-        "exit 255\n" % version
+        "import sys\nprint(' ----------------------------------------------')\n"
+        "print(' | openEMS 64bit -- version v%s')\n"
+        "print(' | (C) 2010-2026 Thorsten Liebig <thorsten.liebig@gmx.de>  GPL license')\n"
+        "sys.exit(255)\n" % version
     )
-    path.write_text(text)
-    path.chmod(path.stat().st_mode | stat.S_IXUSR)
-    return path
+    return make_exe(path, text)
 
 
 @pytest.fixture(autouse=True)
 def _isolated(tmp_path, monkeypatch):
     monkeypatch.delenv("EMSOLVER_OPENEMS", raising=False)
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    monkeypatch.setenv("APPDATA", str(tmp_path / "cfg"))
     monkeypatch.setenv("PATH", str(tmp_path / "emptybin"))
     (tmp_path / "emptybin").mkdir()
 
@@ -60,12 +59,13 @@ def test_relative_path_made_absolute(tmp_path, monkeypatch):
     current directory and returned absolute: openEMS runs with its run's work directory as its current directory, where
     the relative path would name nothing."""
     (tmp_path / "bin").mkdir()
-    _fake(tmp_path / "bin" / "openEMS", "0.0.37")
+    made = _fake(tmp_path / "bin" / "openEMS", "0.0.37")
+    rel = f"bin/{made.name}"
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("EMSOLVER_OPENEMS", "bin/openEMS")
+    monkeypatch.setenv("EMSOLVER_OPENEMS", rel)
     found = locate_openems()
-    assert found is not None and found.path.is_absolute() and found.path == tmp_path / "bin" / "openEMS"
-    assert locate_openems("bin/openEMS").path.is_absolute()
+    assert found is not None and found.path.is_absolute() and found.path == made
+    assert locate_openems(rel).path.is_absolute()
 
 
 def test_remembered_setting(tmp_path):
@@ -97,15 +97,18 @@ def test_missing_returns_none(tmp_path, monkeypatch):
 
 def test_not_executable_returns_none(tmp_path):
     p = _fake(tmp_path / "x")
-    p.chmod(0o644)
+    if sys.platform == "win32":  # no execute bit there: a file that is no program (the launcher's bytes gone)
+        p.write_bytes(b"not a program\n")
+    else:
+        p.chmod(0o644)
     assert locate_openems(str(p)) is None
 
 
 def test_not_an_openems_returns_none(tmp_path, monkeypatch):
     monkeypatch.setattr("emsolver.pdn.fullwave.locate.PROBE_TIMEOUT", 0.5)
-    p = _fake(tmp_path / "x", body="#!/bin/sh\necho hello\n")
+    p = _fake(tmp_path / "x", body="print('hello')\n")
     assert locate_openems(str(p)) is None
-    hang = _fake(tmp_path / "h", body="#!/bin/sh\nwhile :; do :; done\n")
+    hang = _fake(tmp_path / "h", body="while True:\n    pass\n")
     assert locate_openems(str(hang)) is None
 
 
@@ -123,20 +126,21 @@ def test_not_an_openems_returns_none(tmp_path, monkeypatch):
     ],
 )
 def test_foreign_or_broken_binary_returns_none(tmp_path, line):
-    p = _fake(tmp_path / "x", body="#!/bin/sh\necho '%s'\nexit 127\n" % line)
+    p = _fake(tmp_path / "x", body=f"import sys\nprint({line!r})\nsys.exit(127)\n")
     assert locate_openems(str(p)) is None
 
 
 def test_loader_error_binary_returns_none(tmp_path):
     p = _fake(
         tmp_path / "openEMS",
-        body="#!/bin/sh\necho 'x/openEMS: error while loading shared libraries: libCSXCAD.so.0' >&2\nexit 127\n",
+        body=("import sys\nprint('x/openEMS: error while loading shared libraries: libCSXCAD.so.0', file=sys.stderr)\n"
+              "sys.exit(127)\n"),
     )
     assert locate_openems(str(p)) is None
 
 
 def test_echo_openems_returns_none(tmp_path):
-    p = _fake(tmp_path / "x", body="#!/bin/sh\necho openEMS\nexit 0\n")
+    p = _fake(tmp_path / "x", body="print('openEMS')\n")
     assert locate_openems(str(p)) is None
 
 
