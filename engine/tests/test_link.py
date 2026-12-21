@@ -556,7 +556,16 @@ def test_non_string_method_is_an_invalid_request():
     out = io.StringIO()
     lines = [json.dumps({"jsonrpc": "2.0", "id": i, "method": m}) + "\n" for i, m in enumerate(([], {}, 5), 1)]
     lines.append(json.dumps({"jsonrpc": "2.0", "id": 4, "method": "link.status"}) + "\n")
-    assert run(iter(lines), out, FakePort(), err=io.StringIO(), selection_interval=0.01) == 0
+
+    def stdin():  # the four requests, then EOF only once all four are answered (EOF cancels requests still queued)
+        yield from lines
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            if {m.get("id") for m in map(json.loads, out.getvalue().splitlines())} >= {1, 2, 3, 4}:
+                break
+            time.sleep(0.005)
+
+    assert run(stdin(), out, FakePort(), err=io.StringIO(), selection_interval=0.01) == 0
     got = {m["id"]: m for m in map(json.loads, out.getvalue().splitlines()) if "id" in m}
     assert [got[i]["error"]["code"] for i in (1, 2, 3)] == [-32600] * 3
     assert "result" in got[4]

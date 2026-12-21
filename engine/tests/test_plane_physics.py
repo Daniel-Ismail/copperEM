@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -43,7 +44,11 @@ def test_series_shunt():
 
 
 def test_cavity_default_unchanged():  # bit-identical to main for the demo plane
-    assert np.array_equal(z_cavity(P_DEMO, F), Z_MAIN)
+    z = z_cavity(P_DEMO, F)
+    if sys.platform == "linux":
+        assert np.array_equal(z, Z_MAIN)
+    else:  # Z_MAIN was captured on Linux x86-64; other platforms' libm differ in the last bits
+        np.testing.assert_allclose(z, Z_MAIN, rtol=1e-12, atol=0)
 
 
 def test_full_zs_shifts_first_resonance_down_by_about_delta_over_2d():

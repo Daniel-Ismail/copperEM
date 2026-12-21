@@ -12,6 +12,7 @@ from shapely.affinity import translate
 from test_fullwave_geometry import _board, _model
 
 from emsolver.pdn.fullwave.cache import FwCache
+from emsolver.pdn.fullwave.locate import cache_dir
 from emsolver.pdn.fullwave.mesh import FwMesh, build_mesh
 
 F_TOP = 1e9
@@ -77,7 +78,7 @@ def test_put_get_roundtrip(cache, tmp_path):
     run ended. A run not in the cache is None."""
     t, u, i = _run()
     cache.put("k" * 64, 1, u, i, t=t, names=("C1", "U1", "U2"), dt=5e-14, steps=1000, ended="end_db")
-    path = tmp_path / "xdg" / "copperem" / "fullwave" / ("k" * 64) / "exc_1.npz"
+    path = cache_dir() / "fullwave" / ("k" * 64) / "exc_1.npz"
     assert path.is_file()
     assert sorted(p.name for p in path.parent.iterdir()) == ["exc_1.npz"]
     run = cache.get("k" * 64, 1)
