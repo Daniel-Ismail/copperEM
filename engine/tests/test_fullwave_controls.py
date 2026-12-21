@@ -629,9 +629,11 @@ def test_eta_excludes_cached_runs(fake, tmp_path, monkeypatch, quick):
     per_run = setup + 1000 * mesh.cells / 50e6
     setups = [e for e in events if e.get("phase") == "setup"]
     assert [e["eta_s"] for e in setups] == pytest.approx([2 * per_run, per_run])
-    for e in (e for e in events if e.get("run") == 1 and "step" in e):
-        want = e["s_per_step"] * (max(1000 - e["step"], 0) + 1000) + setup
-        assert e["eta_s"] == pytest.approx(want)
+    run1 = [e for e in events if e.get("run") == 1 and "step" in e]
+    assert [e for e in run1 if e["step"] <= 1000]
+    for e in run1:  # past the estimate's 1000 steps (a slow ABORT, as on Windows) the end is unknown: None
+        want = e["s_per_step"] * (1000 - e["step"] + 1000) + setup if e["step"] <= 1000 else None
+        assert e["eta_s"] == (None if want is None else pytest.approx(want))
 
 
 def test_eta_smooths_openems_pace(fake, tmp_path, monkeypatch):
