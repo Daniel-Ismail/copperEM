@@ -307,8 +307,9 @@ def _speed_file() -> Path:
 
 
 def _probe_key(exe: OpenEms, threads: int, digest: str) -> str:
-    """probe_run()'s cache key: the executable, the threads, the XML's SHA-256 and the method."""
-    return f"{_exe_id(exe)}|{int(threads)}|{digest}|probe {PROBE_READINGS}x{PROBE_AGREE:g}"
+    """probe_run()'s cache key: the executable, the threads, the XML's SHA-256 and the method (its readings, their
+    agreement and the copy's OverSampling)."""
+    return f"{_exe_id(exe)}|{int(threads)}|{digest}|probe {PROBE_READINGS}x{PROBE_AGREE:g} os{PROBE_OVERSAMPLING}"
 
 
 def _agree(readings: list[float]) -> bool:

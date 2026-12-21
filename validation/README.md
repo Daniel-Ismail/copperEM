@@ -814,10 +814,10 @@ share cannot hold its set-up and tail is not started, and the check stops with a
 runs: cells, openEMS's time step, steps to the ring-down the 2D model predicts (`predict_ringdown`: the check's pulse
 through R_t into the 2D model's Z at the ports, with the full-wave ports' strap loop `FwModel.strap_l` added, every
 port's voltage and current by inverse FFT, the runner's windowed stop), runs, cached runs, wall time at the
-calibrated speed (set-ups included), whether it fits the limit and the f_lo it reaches within it. It fits when each
+speed openEMS reaches on the run's own XML (`probe_run`; set-ups included), whether it fits the limit and the f_lo it reaches within it. It fits when each
 run, `FIT_MARGIN` (1.25) times its estimate, fits its share less its tail, counted from the check's start (time spent
 on the 2D run and the models counts); a run that would fit only without the margin keeps its f_lo, one that would not
-gets the time-capped f_lo of the steps its share holds. The estimate's clock starts before its own calibration
+gets the time-capped f_lo of the steps its share holds. The estimate's clock starts before its own speed probe
 and openEMS set-up when the caller gives no start, and a run's set-up for openEMS's time step runs inside the run's
 deadline (killed there). `default_preset` gives (preset, why): the finest validated preset that fits; when none
 fits, none is preselected (None, and the why gives each validated preset's estimate in minutes, over the limit with
@@ -841,7 +841,9 @@ before it:
 
 The calibration (Task 20a follow-up R20.8). Up to fix round 2 calibrate() timed a block whose Debye share was one
 layer on its bottom wall, once, by openEMS's end-of-run speed; on the demo's Fast block it read 59.7-70.5 MC/s against
-95-97 for the run's own XML, so the estimate was 1.3-1.4x long (38.6 min for a 29.1 min run; fix round 2 concern 1).
+95-97 for the run's own XML, so the estimate was 1.3-1.4x long (38.6 min for a 29.1 min run; fix round 2 concern 1). Since CI fix 3 there is no
+block: `probe_run` times openEMS on the run's own XML (the block read 0.82-1.43x the run locally and 1.35x on
+GitHub's CPU; runner.py module docstring, Speed).
 It was not a start-up in the timing (the slope between two step counts read the same, 65-70 MC/s), but where the
 Debye nodes are: openEMS's Debye update runs on one thread, and in the run the cavity's dielectric lies between its
 plates. The block now holds each Debye slab of the run (its z lines) between PEC sheets, at the run's exact share
@@ -897,7 +899,13 @@ lists one line per case and preset: "2D vs full-wave on the slotted plane: reson
 passes or not and asserts that the record reproduces; case 6's test still asserts it passes. Thresholds are unchanged.
 fw_cases.json was re-recorded for case 7 on every preset from the cached runs only (`EMSOLVER_RECORD_FW_CASES=1
 EMSOLVER_RECORD_FROM_CACHE=1`: a run that is not a cache hit fails the test before any simulation; no openEMS run was
-started; wall_s and from_cache stay those of the original timed run, not of the cache read; the record fails instead of writing when the cached runs' steps, cells, dt, f_lo, rung_down, ports or full-wave peak frequencies (1e-9 relative) differ from the existing entry's, or when there is no entry: a from-cache record only updates the 2D side and the verdict of a matching full-wave record, test_fullwave_record.py). The openEMS inputs are unchanged since Task 20c.
+started; wall_s and from_cache stay those of the original timed run, not of the cache read; the record fails instead of writing when the cached runs' steps, cells, dt, f_lo, rung_down, ports or full-wave peak frequencies (1e-9 relative) differ from the existing entry's, or when there is no entry: a from-cache record only updates the 2D side and the verdict of a matching full-wave record, test_fullwave_record.py). The openEMS inputs are unchanged since Task 20c. CI fix 3 (R-CI.4/R-CI.5): the Fine entries of cases 6, 7_lshape and
+7_slot had been recorded from cached runs made before a run kept its Debye fit edge (f_fit), so their f_lo was 5 /
+t_end just under F_LO where a fresh run floors it at F_LO (the openems CI job's fresh runs: 3e8). Cached runs now take
+the check's f_lo as that edge (the cache key holds it); the Fine entries were written once from the cached runs with
+the guard above bypassed, because f_lo moving moves the comparison grid: f_lo, band[0] and judged[0] 3e8 / 3e8 / 3.45e8,
+peaks within 1.3e-8 relative, max_db 2.3e-6 relative, no verdict changed; CI's fresh case 6 and 7_slot Fine entries
+reproduce them within the drift tolerances.
 
 | Case 7 recorded (2D → full-wave) | L peaks | L worst \|Z\| | L | slot peak | slot worst \|Z\| | slot |
 |---|---|---|---|---|---|---|

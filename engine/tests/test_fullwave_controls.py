@@ -680,7 +680,7 @@ def test_eta_unknown_past_the_estimate(fake, tmp_path, monkeypatch):
 def test_estimate_takes_the_probed_speed_on_every_preset(fake, tmp_path, monkeypatch):
     """estimate_check takes the speed probe_run reads on the run's own XML as it is, on every preset (CI fix 3,
     R-CI.3): the block calibration's per-preset factor (Fine 0.72) is gone with it, as the block's bias against the run
-    (0.86x-1.37x locally, 1.35x on GitHub's CPU) depended on the machine and the mesh."""
+    (0.82x-1.43x locally, 1.35x on GitHub's CPU) depended on the machine and the mesh."""
     exe, _log = fake
     monkeypatch.setenv("FAKE_OEMS_DT", "1e-13")
     monkeypatch.setattr(runner, "probe_run", probe_at(100.0))
