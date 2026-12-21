@@ -445,11 +445,11 @@ def test_report_names_sources(fake, speed, tmp_path):
         srv.m_dc_result({"job_id": dc})
         out = srv.m_report_export({"board_id": "fw", "rail": RAIL, "dc_job_id": dc, "pdn_job_id": job,
                                    "fw_job_id": fw, "path": str(tmp_path / "with.html")})
-        html = Path(out["path"]).read_text()
+        html = Path(out["path"]).read_text(encoding="utf-8")
         assert "the worse of the two models from f_lo up" in html and "full-wave " in html
         out = srv.m_report_export({"board_id": "fw", "rail": RAIL, "dc_job_id": dc, "pdn_job_id": job,
                                    "path": str(tmp_path / "without.html")})
-        assert "the worse of the two models" not in Path(out["path"]).read_text()
+        assert "the worse of the two models" not in Path(out["path"]).read_text(encoding="utf-8")
         # the board changed (C1 on the other side): the check is stale there
         srv.boards["moved"] = _board(c1_layer="B.Cu")
         job2 = _pdn(srv, "moved")
