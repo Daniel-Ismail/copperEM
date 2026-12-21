@@ -487,7 +487,8 @@ def calibrate(exe: OpenEms, threads: int, *, debye_share: float = 0.0, poles: in
     if hit is not None:
         return hit
     slopes: list[float] = []
-    with tempfile.TemporaryDirectory(prefix="copperem-cal-") as tmp:
+    tmp = tempfile.mkdtemp(prefix="copperem-cal-")
+    try:
         for n in CALIBRATION_STEPS:
             _calibration_xml(Path(tmp) / f"cal_{n}.xml", block, share, poles, n, slabs)
         for _ in range(CALIBRATION_MAX_SLOPES):
@@ -500,6 +501,8 @@ def calibrate(exe: OpenEms, threads: int, *, debye_share: float = 0.0, poles: in
                 if sum(abs(v / mid - 1.0) <= CALIBRATION_AGREE for v in slopes) >= CALIBRATION_SLOPES:
                     _remember(_CAL, _cal_file(), key, mid)
                     return mid
+    finally:
+        _remove_tree(Path(tmp))
     if not slopes:
         raise FullwaveError(f"the openEMS calibration gave no speed: {CALIBRATION_MAX_SLOPES} timings of its block "
                             f"at {CALIBRATION_STEPS[1]} steps took no longer than at {CALIBRATION_STEPS[0]}")
@@ -515,10 +518,13 @@ def _speed_and_dt(exe: OpenEms, threads: int, m: FwModel, mesh: FwMesh, s: FwSet
     share, poles, slabs = debye_load(m, mesh, s.f_top, s.f_lo, s.debye)
     mcps = calibrate(exe, threads, debye_share=share, poles=poles, slabs=slabs, block=calibration_block(mesh),
                      cancel=cancel)
-    with tempfile.TemporaryDirectory(prefix="copperem-dt-") as tmp:
+    tmp = tempfile.mkdtemp(prefix="copperem-dt-")
+    try:
         xml = Path(tmp) / "sim.xml"
         _write_run_xml(xml, m, mesh, s, excite)
         dt = openems_dt(exe, xml, threads=threads, cancel=cancel)
+    finally:
+        _remove_tree(Path(tmp))
     return mcps, dt
 
 
@@ -762,7 +768,10 @@ def _kill_group(proc: subprocess.Popen) -> None:
 def _remove_tree(path: Path) -> None:
     """Remove the directory `path` and what it holds, never raising. A file a killed openEMS still holds open stays
     for a moment on Windows (the delete is refused): tried again every 50 ms for up to REMOVE_WAIT_S, so that a
-    cancelled or failed run leaves no work directory behind. On Linux the first try removes it."""
+    cancelled or failed run leaves no work directory behind. Elsewhere one try."""
+    if sys.platform != "win32":
+        shutil.rmtree(path, ignore_errors=True)
+        return
     end = time.monotonic() + REMOVE_WAIT_S
     while True:
         shutil.rmtree(path, ignore_errors=True)
