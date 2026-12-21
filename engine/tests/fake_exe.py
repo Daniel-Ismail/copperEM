@@ -20,14 +20,14 @@ def make_exe(path: Path, source: str) -> Path:
         path.write_text(f"#!{sys.executable}\n{source}")
         path.chmod(0o755)
         return path
-    from distlib.scripts import ScriptMaker
+    from distlib.scripts import ScriptMaker, enquote_executable
 
     exe = path.with_name(path.name + ".exe")
     with tempfile.TemporaryDirectory() as scratch:
         script = Path(scratch) / path.name
         script.write_text("#!python\n" + source)  # distlib rewrites only a `#!python` first line
         maker = ScriptMaker(scratch, str(path.parent), add_launchers=True, dry_run=False)
-        maker.executable = sys.executable
+        maker.executable = enquote_executable(sys.executable)  # quoted when the path has a space
         maker.variants = {""}
         maker.clobber = True
         made = maker.make(script.name)

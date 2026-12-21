@@ -1006,10 +1006,11 @@ def _counting_openems(tmp_path, monkeypatch) -> Path:
     probes = tmp_path / "probes.log"
     probes.write_text("")
     (tmp_path / "counting").mkdir()
-    wrapper = make_exe(tmp_path / "counting" / "openEMS", f"""import subprocess, sys
+    wrapper = make_exe(tmp_path / "counting" / "openEMS", f"""import os, subprocess, sys
 if len(sys.argv) == 1:
-    with open({str(probes)!r}, "a") as fh:
-        fh.write("probe\\n")
+    fd = os.open({str(probes)!r}, os.O_WRONLY | os.O_APPEND)
+    os.write(fd, b"probe\\n")
+    os.close(fd)
 sys.exit(subprocess.run([{str(exe)!r}, *sys.argv[1:]]).returncode)
 """)
     monkeypatch.setenv("EMSOLVER_OPENEMS", str(wrapper))

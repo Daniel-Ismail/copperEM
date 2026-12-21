@@ -143,12 +143,15 @@ def test_concurrent_puts_last_complete_write_wins(cache):
     recs = [_run(n=400, seed=s) for s in (1, 2)]
     cache.put(key, 2, recs[0][1], recs[0][2], t=recs[0][0], names=names, dt=5e-14, steps=1000, ended="max_steps")
     stop = threading.Event()
-    seen, bad = [], []
+    seen, bad, errors = [], [], []
 
     def writer(k):
         t, u, i = recs[k]
-        for _ in range(40):
-            cache.put(key, 2, u, i, t=t, names=names, dt=5e-14, steps=1000, ended="max_steps")
+        try:
+            for _ in range(40):
+                cache.put(key, 2, u, i, t=t, names=names, dt=5e-14, steps=1000, ended="max_steps")
+        except BaseException as e:  # noqa: BLE001 - asserted empty below
+            errors.append(e)
 
     def reader():
         while not stop.is_set():
@@ -169,7 +172,46 @@ def test_concurrent_puts_last_complete_write_wins(cache):
         w.join()
     stop.set()
     r.join()
-    assert not bad and seen
+    assert not errors and not bad and seen
     cache.put(key, 2, recs[1][1], recs[1][2], t=recs[1][0], names=names, dt=5e-14, steps=1000, ended="max_steps")
     assert np.array_equal(cache.get(key, 2).u, recs[1][1])
     assert sorted(p.name for p in cache.path(key, 2).parent.iterdir()) == ["exc_2.npz"]  # no temp file left
+
+
+def _put_one(cache, key="a" * 64):
+    t, u, i = _run()
+    cache.put(key, 0, u, i, t=t, names=("C1", "U1", "U2"), dt=5e-14, steps=10, ended="max_steps")
+    return key
+
+
+def test_put_retries_the_replace_a_reader_blocks(cache, monkeypatch):
+    """Windows refuses os.replace (PermissionError) while a reader has the target open: put tries again and stores."""
+    from emsolver.pdn.fullwave import cache as cache_mod
+
+    real, calls = cache_mod.os.replace, []
+
+    def flaky(src, dst):
+        calls.append(src)
+        if len(calls) <= 2:
+            raise PermissionError(13, "Access is denied")
+        real(src, dst)
+
+    monkeypatch.setattr(cache_mod.os, "replace", flaky)
+    monkeypatch.setattr(cache_mod, "REPLACE_WAIT_S", 0.1)
+    key = _put_one(cache)
+    assert len(calls) == 3 and cache.get(key, 0) is not None
+    assert sorted(p.name for p in cache.path(key, 0).parent.iterdir()) == ["exc_0.npz"]
+
+
+def test_put_gives_up_when_the_replace_is_always_refused(cache, monkeypatch):
+    from emsolver.pdn.fullwave import cache as cache_mod
+
+    def refused(src, dst):
+        raise PermissionError(13, "Access is denied")
+
+    monkeypatch.setattr(cache_mod.os, "replace", refused)
+    monkeypatch.setattr(cache_mod, "REPLACE_WAIT_S", 0.1)
+    with pytest.raises(PermissionError):
+        _put_one(cache)
+    d = cache.path("a" * 64, 0).parent
+    assert list(d.iterdir()) == []  # no temp file left

@@ -327,17 +327,21 @@ def _grid(pitch, n=4):  # n x n points at `pitch` near the plane's centre (off t
     return [(10.13 * MM + i * pitch, 9.87 * MM + j * pitch) for i in range(n) for j in range(n)]
 
 
-@pytest.mark.parametrize("pitch_mm", [0.5, 1.5])
-def test_dense_port_field_not_passive_noted(pitch_mm):
-    """A 4 x 4 field of port vias, r = 0.2 mm: at 0.5 mm pitch (s/r 2.5) the proximity terms make the static via-loop
-    inductance indefinite on the port currents that charge no constant mode (M6.1): a CAUTION note naming the vias,
-    ok False; at 1.5 mm it is passive."""
+def _dense_system(pitch_mm):  # a 4 x 4 field of port vias (r = 0.2 mm) at pitch_mm on one square cavity
     r = 0.2 * MM
     ports = []
     for k, xy in enumerate(_grid(pitch_mm * MM)):
         node = ViaNode(f"V{k}", "VDD", 0, xy, r, 1)
         ports.append(Port(f"P{k}", "decap", f"P{k}", xy, "F.Cu", (node,), (0.0,), ()))
-    model = build_modal(build_system([_square(0, "In1.Cu", "In2.Cu", "In2.Cu", "In1.Cu")], ports, [], 1 * MM), 1e9)
+    return build_system([_square(0, "In1.Cu", "In2.Cu", "In2.Cu", "In1.Cu")], ports, [], 1 * MM)
+
+
+@pytest.mark.parametrize("pitch_mm", [0.5, 1.5])
+def test_dense_port_field_not_passive_noted(pitch_mm):
+    """A 4 x 4 field of port vias, r = 0.2 mm: at 0.5 mm pitch (s/r 2.5) the proximity terms make the static via-loop
+    inductance indefinite on the port currents that charge no constant mode (M6.1): a CAUTION note naming the vias,
+    ok False; at 1.5 mm it is passive."""
+    model = build_modal(_dense_system(pitch_mm), 1e9)
     if pitch_mm < 1:
         assert not model.ok
         note = [n for n in model.notes if "static via-loop inductance is not passive" in n]
@@ -351,12 +355,7 @@ def test_dense_modes_fall_back_to_divide_and_conquer(pitch_mm, monkeypatch):
     """The dense path's eigh(..., subset_by_index) (LAPACK dsyevr) can fail with "Internal Error." on some builds
     (scipy 1.17.1 on Windows): the modes are then taken from the full divide-and-conquer eigh (driver "evd"), the
     largest n_op eigenpairs, in the same ascending order: the same ok, notes and z_vias."""
-    r = 0.2 * MM
-    ports = []
-    for k, xy in enumerate(_grid(pitch_mm * MM)):
-        node = ViaNode(f"V{k}", "VDD", 0, xy, r, 1)
-        ports.append(Port(f"P{k}", "decap", f"P{k}", xy, "F.Cu", (node,), (0.0,), ()))
-    s = build_system([_square(0, "In1.Cu", "In2.Cu", "In2.Cu", "In1.Cu")], ports, [], 1 * MM)
+    s = _dense_system(pitch_mm)
     f = np.logspace(6, 9, 7)
     want = build_modal(s, 1e9)
     real, subset_calls = modal.eigh, []

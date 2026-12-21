@@ -1,4 +1,5 @@
 import functools
+import os
 import time
 
 import numpy as np
@@ -206,7 +207,8 @@ def test_demo_element_only_rerun_under_half_second():  # R12.7: the kept Z_board
     assert _plane_timing("demo")["rerun_s"] < 0.5
 
 
-SERIAL_SHARE = 0.081  # the 8-layer run's serial share: T(p) = 7.1 + 80.9 / p s fits 88.0 / 47.8 / 27.3 s on 1 / 2 / 4 cores
+# the 8-layer run's serial share: T(p) = 7.1 + 80.9 / p s fits 88.0 / 47.8 / 27.3 s on 1 / 2 / 4 cores
+SERIAL_SHARE = 0.081
 
 
 def physical_cores() -> int:
@@ -252,7 +254,7 @@ def test_8layer_100x80_60_decaps_under_30s():
 def test_8layer_limit_scales_with_physical_cores():
     assert limit_8layer_s(4) == limit_8layer_s(16) == 30.0
     assert limit_8layer_s(2) == pytest.approx(52.2, abs=0.05) and limit_8layer_s(1) == pytest.approx(96.5, abs=0.05)
-    assert 1 <= physical_cores() <= (__import__("os").cpu_count() or 1)
+    assert 1 <= physical_cores() <= (os.cpu_count() or 1)
 
 
 @pytest.mark.perf

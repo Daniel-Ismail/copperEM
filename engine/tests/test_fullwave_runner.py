@@ -83,11 +83,15 @@ steps = int(re.search(r'NumberOfTimesteps="(\d+)"', xml).group(1))
 mode = os.environ.get("FAKE_OEMS", "ok")
 dt = float(os.environ.get("FAKE_OEMS_DT", "5e-14"))
 setup = "--no-simulation" in sys.argv
-with open(os.environ["FAKE_OEMS_SETUP_LOG" if setup else "FAKE_OEMS_LOG"], "a") as fh:
-    fh.write(f"{{excite}}\n")
+def append(path, line):  # a whole line in one write on an O_APPEND descriptor: concurrent fakes never mix lines
+    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT)
+    try:
+        os.write(fd, line.encode())
+    finally:
+        os.close(fd)
+append(os.environ["FAKE_OEMS_SETUP_LOG" if setup else "FAKE_OEMS_LOG"], f"{{excite}}\n")
 if os.environ.get("FAKE_OEMS_ARGV_LOG"):
-    with open(os.environ["FAKE_OEMS_ARGV_LOG"], "a") as fh:
-        fh.write(" ".join(sys.argv[2:]) + "\n")
+    append(os.environ["FAKE_OEMS_ARGV_LOG"], " ".join(sys.argv[2:]) + "\n")
 if os.environ.get("FAKE_OEMS_XML_DIR"):
     name = f"{{'setup' if setup else 'run'}}_{{excite}}.xml"
     shutil.copy(sys.argv[1], os.path.join(os.environ["FAKE_OEMS_XML_DIR"], name))
@@ -110,8 +114,7 @@ if mode == "crash":
 print("Running FDTD engine... this may take a while... grab a cup of coffee?!?", flush=True)
 if excite == -1 and not ports:  # calibrate()'s block: timed as FAKE_OEMS_CAL says (see the comment above FAKE)
     if os.environ.get("FAKE_OEMS_STEPS_LOG"):
-        with open(os.environ["FAKE_OEMS_STEPS_LOG"], "a") as fh:
-            fh.write(f"{{steps}}\n")
+        append(os.environ["FAKE_OEMS_STEPS_LOG"], f"{{steps}}\n")
     if mode == "calhang":
         with open(os.environ["FAKE_OEMS_PIDS"], "w") as fh:
             fh.write(f"{{os.getpid()}}\n")
@@ -605,6 +608,9 @@ def test_calibration_is_cancellable_and_bounded(fake, tmp_path, monkeypatch):
     exe, _log = fake
     monkeypatch.setenv("FAKE_OEMS", "calhang")
     pids = tmp_path / "pids.txt"
+    removed: list = []
+    real_remove = runner._remove_tree
+    monkeypatch.setattr(runner, "_remove_tree", lambda p: (removed.append(p), real_remove(p)))
     cancel = threading.Event()
     got: list = []
     th = threading.Thread(target=lambda: got.append(_raises(lambda: calibrate(exe, 2, block=(40, 30, 20),
@@ -619,6 +625,7 @@ def test_calibration_is_cancellable_and_bounded(fake, tmp_path, monkeypatch):
     th.join(10)
     assert not th.is_alive() and isinstance(got[0], FullwaveError) and str(got[0]) == runner.CANCELLED
     assert not alive(pid)
+    assert removed and not Path(removed[0]).exists() and Path(removed[0]).name.startswith("copperem-cal-")
     pids.unlink()
     monkeypatch.setattr(runner, "CALIBRATION_TIMEOUT_S", 0.5)
     t0 = time.monotonic()
@@ -839,6 +846,7 @@ def test_run_directory_removal_retries_while_files_are_held(tmp_path, monkeypatc
 
     monkeypatch.setattr(runner.shutil, "rmtree", held)
     monkeypatch.setattr(runner, "REMOVE_WAIT_S", 5.0)
+    monkeypatch.setattr(runner.sys, "platform", "win32")
     runner._remove_tree(d)
     assert len(calls) == 3 and not d.exists()
     d.mkdir()  # held for good: given up after REMOVE_WAIT_S, no exception
@@ -846,3 +854,16 @@ def test_run_directory_removal_retries_while_files_are_held(tmp_path, monkeypatc
     monkeypatch.setattr(runner.shutil, "rmtree", lambda *a, **k: None)
     runner._remove_tree(d)
     assert d.exists()
+
+
+def test_remove_tree_tries_once_off_windows(tmp_path, monkeypatch):
+    """Where nothing holds a killed program's files (not Windows) a directory that cannot be removed costs one try, not
+    REMOVE_WAIT_S."""
+    d = tmp_path / "exc_0.1"
+    d.mkdir()
+    calls = []
+    monkeypatch.setattr(runner.sys, "platform", "linux")
+    monkeypatch.setattr(runner.shutil, "rmtree", lambda *a, **k: calls.append(a))
+    t0 = time.monotonic()
+    runner._remove_tree(d)
+    assert len(calls) == 1 and time.monotonic() - t0 < 0.5
