@@ -27,6 +27,7 @@ import hashlib
 import os
 import struct
 import tempfile
+import time
 import zipfile
 from pathlib import Path
 
@@ -41,6 +42,23 @@ from .post import RINGDOWN_WINDOW, FwRun
 CACHE_VERSION = 1  # bump when the run, its post-processing or this file's layout changes what a key means
 END_DB = -50.0
 _ENDED = ("end_db", "max_steps", "ringdown", "time_cap")  # post.f_lo_rule
+
+
+REPLACE_WAIT_S = 1.0  # a put's rename is tried again for this long while a reader has the target open (Windows)
+_REPLACE_TRIES = 20
+
+
+def _replace(tmp: str, path: Path) -> None:
+    """os.replace(tmp, path). Windows refuses it (PermissionError) while another thread or process has `path` open, as
+    a get does for a moment: tried again up to _REPLACE_TRIES times over REPLACE_WAIT_S, then the error is raised."""
+    for k in range(_REPLACE_TRIES):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            if k == _REPLACE_TRIES - 1:
+                raise
+            time.sleep(REPLACE_WAIT_S / _REPLACE_TRIES)
 
 
 class _Hash:
@@ -167,7 +185,7 @@ class FwCache:
                 np.savez(fh, names=np.array(names, dtype=str), excite=np.int64(i), t=t, u=u, i=i_,
                          dt=np.float64(dt), steps=np.int64(steps), ended=np.array(ended),
                          rung_down=np.bool_(rung_down), **extra)
-            os.replace(tmp, path)
+            _replace(tmp, path)
         except BaseException:
             with contextlib.suppress(OSError):
                 os.unlink(tmp)
