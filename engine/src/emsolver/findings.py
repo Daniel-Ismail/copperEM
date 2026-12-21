@@ -15,10 +15,10 @@ model's lumped node and rectangular cavity (no z_cavity, _z_total or plane_capac
 - "Add k parts" adds them next to the group's part with the lowest loop to the load (effectiveness' l_eff_h), in
   parallel with it: its element divided accordingly, Z_board unchanged (_GrownPlane). A row with l_eff_h None (no
   conductive path to the load in the plane model: capacitive coupling only) has no loop: it is never the best part,
-  never in DECAP-FAR (flagged or among the nearest caps) and not in the HF fix's range of loops. Z_board comes from the run's
-  cache entry (pdn.plane.run.curve_for: no plane solve); once the entry is gone the count is not computed and the fix
-  says so. On a run swept with direct solves (curve_for's grid_only curve) the count is checked at the frequencies the
-  run evaluated only, not refined between them, and the fix says so.
+  never in DECAP-FAR (flagged or among the nearest caps) and not in the HF fix's range of loops. Z_board comes from
+  the run's cache entry (pdn.plane.run.curve_for: no plane solve); once the entry is gone the count is not computed
+  and the fix says so. On a run swept with direct solves (curve_for's grid_only curve) the count is checked at the
+  frequencies the run evaluated only, not refined between them, and the fix says so.
 - DECAP-FAR: a decap part whose loop to the load (l_eff_h) is FAR_RATIO x or more the median of the FAR_NEAREST other
   parts nearest the load, where its place matters: its loop resonance lies where the rail is over or near its target
   (_far_findings).

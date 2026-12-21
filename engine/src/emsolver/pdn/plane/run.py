@@ -418,9 +418,8 @@ def run_pdn_plane(board: Board, spec: RailSpec, decaps: list[Decap], vrm: Vrm, z
     effectiveness, run quality, the legacy curve, the other loads, the validation state. f: the sweep grid (default
     1e5..1e9 Hz, 80 per decade), refined around every peak. mounts / mount_warnings: pipeline.pdn_models', for the
     legacy model where the run falls back to it (no cavity; the sign-off port or the VRM not in the plane model,
-    module docstring step 5). fullwave: the
-    rail's full-wave check (compare.FwResult), compared and, a current full check, signing off with the 2D model
-    (module docstring: Full-wave)."""
+    module docstring step 5). fullwave: the rail's full-wave check (compare.FwResult), compared and, a current full
+    check, signing off with the 2D model (module docstring: Full-wave)."""
     t0 = time.perf_counter()
     check_pdn(board, spec.net, spec.ref_net, spec.port_ref)
     grid = default_grid() if f is None else np.unique(np.asarray(f, dtype=np.float64))
@@ -442,8 +441,9 @@ def run_pdn_plane(board: Board, spec: RailSpec, decaps: list[Decap], vrm: Vrm, z
             return _legacy(board, spec, decaps, vrm, z_target, f_max, f, [*plane.notes, *plane.fine.notes, *zb_notes,
                                                                          why], mounts, mount_warnings)
         if plane.vrm is not None and not any(plane.ports[i].ref == plane.vrm for i in kept):  # R-CI.6
-            why = Note(f"{plane.vrm}, the VRM, is not connected to the planes in the plane model (see the notes before; "
-                       "a regulator fed through traces is not modelled yet): legacy lumped model used", UNVALIDATED)
+            why = Note(f"{plane.vrm}, the VRM, is not connected to the planes in the plane model (see the notes "
+                       "before; a regulator fed through traces is not modelled yet): legacy lumped model used",
+                       UNVALIDATED)
             return _legacy(board, spec, decaps, vrm, z_target, f_max, f, [*plane.notes, *plane.fine.notes, *zb_notes,
                                                                          why], mounts, mount_warnings)
         lo, hi = grid.min(), grid.max()
