@@ -44,10 +44,10 @@ from emsolver.pdn.fullwave.runner import (
 from emsolver.pdn.plane.cavities import find_cavities
 from emsolver.pdn.plane.ports import find_ports
 from test_fullwave_geometry import SPEC, _board, _model
-from test_fullwave_runner import _run_dirs, _starts, make_fake
+from test_fullwave_runner import _run_dirs, _starts, make_fake, probe_at
 
 F_TOP = 1e9
-MCPS = 1000.0  # test_estimate_check_per_preset's calibrated speed: three runs well within TIME_LIMIT_S
+MCPS = 1000.0  # test_estimate_check_per_preset's probed speed (probe_at): three runs well within TIME_LIMIT_S
 
 
 @pytest.fixture
@@ -388,13 +388,13 @@ def _rlc(l_: float, c_: float):
 
 def test_estimate_check_per_preset(fake, tmp_path, monkeypatch, clock):
     """estimate_check: cells, openEMS's dt, steps per run to the predicted ring-down (predict_ringdown of the 2D
-    model's zb, the runner's own stop), runs, cached runs, wall time (the calibration's speed, set-ups included,
+    model's zb, the runner's own stop), runs, cached runs, wall time (the probed speed, set-ups included,
     cached runs free), whether it fits the time limit, and the f_lo reachable within it: the ring-down rule when the
     runs fit, else the time-capped rule at each run's share. Without a prediction, the conservative bound (the run's
     max_steps, F_LO_PER_T / f_fit)."""
     exe, _log = fake
     monkeypatch.setenv("FAKE_OEMS_DT", "1e-13")
-    monkeypatch.setattr(runner, "calibrate", lambda *a, **k: MCPS)
+    monkeypatch.setattr(runner, "probe_run", probe_at(MCPS))
     m, _ = _model(_board())
     m.strap_l = {}  # U1's stacked straps' loop: test_estimate_predicts_with_the_full_wave_ports_strap_loop
     mesh = build_mesh(m, F_TOP)
@@ -408,7 +408,7 @@ def test_estimate_check_per_preset(fake, tmp_path, monkeypatch, clock):
     t_rd = runner.RINGDOWN_FACTOR["fine"] * predict_ringdown(lambda f: zb(f, p), 0, s.r_t, s.f_top)  # the factor
     assert e.ringdown_s == pytest.approx(t_rd) and t_rd > 20e-9
     assert e.steps == math.ceil(t_rd / 1e-13 - 1e-9) and e.runs == p and e.cached_runs == 0
-    mcps = MCPS * runner.SPEED_FACTOR["fine"]  # the model is Fine's: its calibrated speed corrected (Task 20b)
+    mcps = MCPS  # the probed speed, as probed (test_estimate_takes_the_probed_speed_on_every_preset)
     per_run = mesh.cells * e.steps / (mcps * 1e6) + runner.SETUPS_PER_RUN * runner.SETUP_S_PER_CELL * mesh.cells
     assert e.seconds == pytest.approx(e.runs * per_run, rel=1e-9)
     t_2d = predict_ringdown(lambda f: zb(f, p), 0, s.r_t, s.f_top)  # f_lo: the prediction without the factor
@@ -441,7 +441,7 @@ def test_estimate_predicts_with_the_full_wave_ports_strap_loop(fake, tmp_path, m
     24.0 ns (Task 20a fix 1). A longer loop through R_t rings longer (alpha = R_t / 2L)."""
     exe, _log = fake
     monkeypatch.setenv("FAKE_OEMS_DT", "1e-13")
-    monkeypatch.setattr(runner, "calibrate", lambda *a, **k: MCPS)
+    monkeypatch.setattr(runner, "probe_run", probe_at(MCPS))
     m, _ = _model(_board())
     mesh = build_mesh(m, F_TOP)
     p = len(m.ports)
@@ -462,7 +462,7 @@ def test_estimate_predicts_with_the_full_wave_ports_strap_loop(fake, tmp_path, m
 
 
 def test_fits_keeps_a_margin(fake, tmp_path, monkeypatch, clock):
-    """fits (and so default_preset) keeps runner.FIT_MARGIN over the estimate (the calibration scatters +-15 %
+    """fits (and so default_preset) keeps runner.FIT_MARGIN over the estimate (the machine's speed moves +-15 %
     between sessions, the predicted ring-down a few %; Task 20a's review, Important 3: an over-optimistic "fits"
     ends in a time-capped run whose f_lo is 5x higher): each run, FIT_MARGIN x its estimate, within its share of the
     limit less its tail (runner.tail_s()). A run that would fit only without the margin keeps its f_lo (it is
@@ -470,7 +470,7 @@ def test_fits_keeps_a_margin(fake, tmp_path, monkeypatch, clock):
     counting the time already spent since `started` (the 2D run, the models, the estimate itself)."""
     exe, _log = fake
     monkeypatch.setenv("FAKE_OEMS_DT", "1e-13")
-    monkeypatch.setattr(runner, "calibrate", lambda *a, **k: MCPS)
+    monkeypatch.setattr(runner, "probe_run", probe_at(MCPS))
     m, _ = _model(_board())
     mesh = build_mesh(m, F_TOP)
     s = _settings()
@@ -486,7 +486,7 @@ def test_fits_keeps_a_margin(fake, tmp_path, monkeypatch, clock):
     setup = runner.SETUPS_PER_RUN * runner.SETUP_S_PER_CELL * mesh.cells
 
     def capped_f_lo(left):
-        mcps = MCPS * runner.SPEED_FACTOR["fine"]  # the model is Fine's (Task 20b's correction)
+        mcps = MCPS
         return f_lo_rule((left - runner.tail_s() - setup) * mcps * 1e6 / mesh.cells * 1e-13, "time_cap", s.f_lo)
 
     short = base.seconds / 2 + runner.tail_s()
@@ -499,17 +499,17 @@ def test_fits_keeps_a_margin(fake, tmp_path, monkeypatch, clock):
 
 
 def test_estimate_counts_its_own_set_up(fake, tmp_path, monkeypatch, clock):
-    """estimate_check's own set-up (the calibration and openEMS's time step, up to about 20 s uncached on Fine) is
-    time the check has spent: what is left of the limit is read after it (Task 20a re-review 1, Minor 3: it was read
-    before, so an estimate made with started None counted none of it)."""
+    """estimate_check's own set-up (timing openEMS on the run's XML, its time step with it: a set-up and about 20 s
+    of stepping uncached) is time the check has spent: what is left of the limit is read after it (Task 20a re-review
+    1, Minor 3: it was read before, so an estimate made with started None counted none of it)."""
     exe, _log = fake
     monkeypatch.setenv("FAKE_OEMS_DT", "1e-13")
 
-    def slow_calibration(*a, **k):
-        clock.t += 200.0  # the calibration takes 200 s
+    def slow_probe():
+        clock.t += 200.0  # the probe takes 200 s
         return MCPS
 
-    monkeypatch.setattr(runner, "calibrate", slow_calibration)
+    monkeypatch.setattr(runner, "probe_run", probe_at(slow_probe))
     m, _ = _model(_board())
     mesh = build_mesh(m, F_TOP)
     s = _settings()
@@ -677,38 +677,22 @@ def test_eta_unknown_past_the_estimate(fake, tmp_path, monkeypatch):
     assert all(e["eta_s"] is None for e in ran if e["step"] > 300)
 
 
-# Task 20a's measured speeds on the demo board, 4 threads (task-20a-report.md, item R20.8.1 "After the fix" and the
-# run of that round): calibrate() of each preset's block, MC/s, and the preset's own run XML timed the same way
-# (Fine's also as is, 52.3, and in its run-like block study, 57.0; Fast's also its full run's average, 92.2).
-CAL_VS_RUN = {"fast": ((97.2, 98.1, 94.85), (97.7, 96.8, 92.2)),
-              "standard": ((87.9, 85.5, 82.53), (104.6, 96.9, 100.8)),
-              "fine": ((71.7, 70.8, 71.85), (53.9, 60.2, 57.0, 52.3))}
-
-
-def test_fine_estimate_corrected_never_optimistic(fake, tmp_path, monkeypatch):
-    """calibrate() reads Fine's run speed 1.24-1.37x high (its block is faster than Fine's run, unexplained: Task
-    20a concern 1), so Fine's estimate read about 20 % short and its "fits" could be optimistic. estimate_check takes
-    each preset's calibrated speed times runner.SPEED_FACTOR[preset]: Fine's makes its estimate at least the run's
-    time on every measured pairing (never short), and so "fits" (FIT_MARGIN over it) never optimistic on any
-    preset; Fast and Standard keep their calibrated speed (Fast's 24.3-min demo estimate against 25.3 measured is
-    not made worse; Standard's errs long already)."""
-    for name, (cal, run) in CAL_VS_RUN.items():
-        k = runner.SPEED_FACTOR[name]
-        assert max(cal) * k / min(run) <= runner.FIT_MARGIN, name  # "fits" never optimistic on any pairing
-    assert max(CAL_VS_RUN["fine"][0]) * runner.SPEED_FACTOR["fine"] <= min(CAL_VS_RUN["fine"][1])  # never short
-    assert runner.SPEED_FACTOR["fast"] == 1.0 and runner.SPEED_FACTOR["standard"] == 1.0
+def test_estimate_takes_the_probed_speed_on_every_preset(fake, tmp_path, monkeypatch):
+    """estimate_check takes the speed probe_run reads on the run's own XML as it is, on every preset (CI fix 3,
+    R-CI.3): the block calibration's per-preset factor (Fine 0.72) is gone with it, as the block's bias against the run
+    (0.86x-1.37x locally, 1.35x on GitHub's CPU) depended on the machine and the mesh."""
     exe, _log = fake
     monkeypatch.setenv("FAKE_OEMS_DT", "1e-13")
-    monkeypatch.setattr(runner, "calibrate", lambda *a, **k: 100.0)
+    monkeypatch.setattr(runner, "probe_run", probe_at(100.0))
+    assert not hasattr(runner, "SPEED_FACTOR")
     s = _settings()
-    for preset in ("fast", "fine"):
-        cavities, _ = find_cavities(_board(), "VDD", "GND")
+    cavities, _ = find_cavities(_board(), "VDD", "GND")
+    for preset in PRESET_NAMES:
         m = build_fw_model(_board(), SPEC, find_ports(_board(), SPEC, cavities, ["C1"])[0], preset=preset)
         mesh = build_mesh(m, F_TOP)
         e = estimate_check(exe, 1, m, mesh, s, "quick", load=0, time_limit_s=None)
-        mcps = 100.0 * runner.SPEED_FACTOR[preset]
-        assert e.mcells_per_s == pytest.approx(mcps)
-        assert e.seconds == pytest.approx(mesh.cells * e.steps / (mcps * 1e6) + runner._setup_s(mesh))
+        assert e.preset == preset and e.mcells_per_s == 100.0
+        assert e.seconds == pytest.approx(mesh.cells * e.steps / 100e6 + runner._setup_s(mesh))
 
 
 # Task 20b fix round 1 (R20.13): predict_ringdown's steps against the cached full-wave records' (post.ringdown_at on
@@ -746,7 +730,7 @@ def test_ringdown_factor_never_short(fake, monkeypatch):
             assert k * pred >= act, (preset, name)
     exe, _log = fake
     monkeypatch.setenv("FAKE_OEMS_DT", "1e-13")
-    monkeypatch.setattr(runner, "calibrate", lambda *a, **k: MCPS)
+    monkeypatch.setattr(runner, "probe_run", probe_at(MCPS))
     s = FwSettings(r_t=0.5, f_top=F_TOP, f_lo=1e6)  # its floor below the ring-down rule's f_lo
     zb = _rlc(5e-9, 2e-9)
     cavities, _ = find_cavities(_board(), "VDD", "GND")

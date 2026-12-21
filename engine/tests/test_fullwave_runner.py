@@ -1,16 +1,16 @@
-"""openEMS as a child process (spec §6.1, §6.4): calibration, openEMS's own time step, estimate, progress, cancel,
+"""openEMS as a child process (spec §6.1, §6.4): the speed probe, openEMS's own time step, estimate, progress, cancel,
 crash, a work directory per run, the records refused by the cache, and the per-excitation loop with its cache. A fake
 executable stands in for openEMS here; the openems-marked tests run the real one (EMSOLVER_OPENEMS)."""
 
 from __future__ import annotations
 
+import hashlib
 import math
 import re
 import shutil
 import subprocess
 import threading
 import time
-import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import numpy as np
@@ -23,23 +23,16 @@ from emsolver.pdn.fullwave.locate import OpenEms, cache_dir, locate_openems
 from emsolver.pdn.fullwave.mesh import FwMesh, build_mesh
 from emsolver.pdn.fullwave.post import read_run
 from emsolver.pdn.fullwave.runner import (
-    CALIBRATION_MAX_CELLS,
-    CALIBRATION_MAX_SLOPES,
-    CALIBRATION_SLOPES,
-    CALIBRATION_STEPS,
     FAILED_FILE,
     SETUP_S_PER_CELL,
     SETUPS_PER_RUN,
     FwSettings,
-    _calibration_xml,
     _set_max_steps,
     _write_run_xml,
-    calibrate,
-    calibration_block,
     cfl_dt,
-    debye_load,
     estimate_check,
     openems_dt,
+    probe_run,
     run_excitation,
     run_excitations,
     steps_for,
@@ -59,18 +52,17 @@ F_TOP = 1e9
 # (signals that keep their amplitude: a high-Q board stopped by its max_steps); "live:<ratio>:<pause>" (probes written
 # as it runs, a sample every 20 steps and <pause> s, values decaying by <ratio> a sample, until NumberOfTimesteps or an
 # ABORT file in its directory, as openEMS; a progress line every 200 steps, its s/TS the next of FAKE_OEMS_PACES
-# "<s>,<s>,..." (cyclic; default 1.0e-03)); "deaf:<ratio>:<pause>" (the same, but it never looks for ABORT);
-# "diag:<ratio>" (every step up to NumberOfTimesteps at once, a sample every 20 steps: the excited port's u and i both
-# ratio^s, every other port's i 1e-3 ratio^s into a 0.5 ohm termination, so a quick check's Z at the excited port is
-# 1 ohm and a full check's Z = V I^-1 about 1 ohm on the diagonal and 1e-3 off it; ended at its max. timesteps);
-# "calhang" (a calibration block hangs, its pid in FAKE_OEMS_PIDS). With --no-simulation it only prints the step
-# (FAKE_OEMS_DT, default 5e-14) and exits 1, as openEMS does. Every start appends the excited port to FAKE_OEMS_LOG
-# (set-ups to FAKE_OEMS_SETUP_LOG), with FAKE_OEMS_ARGV_LOG its arguments after the XML, and, with FAKE_OEMS_XML_DIR,
-# saves the XML it was given there. A calibration block (no ports) prints only its timing, as openEMS's "Time for N
-# iterations with C cells : T sec" and "Speed: ... MCells/s": T a start-up inside the timed loop plus N C at a speed,
-# FAKE_OEMS_CAL "<start-up s>:<MC/s>,<MC/s>,..." (default "0.2:47.25"), the k-th calibration start taking the k-th
-# speed (cyclic); with FAKE_OEMS_STEPS_LOG each calibration start appends its NumberOfTimesteps there. Without
-# arguments it prints openEMS's banner (locate_openems's probe).
+# "<s>,<s>,..." (cyclic; default 1.0e-03) and its MC/s the next of FAKE_OEMS_SPEEDS "<MC/s>,<MC/s>,..." (cyclic;
+# default 55.5), each line's pid appended to FAKE_OEMS_PROGRESS_LOG when that is set); "deaf:<ratio>:<pause>" (the
+# same, but it never looks for ABORT); "diag:<ratio>" (every step up to NumberOfTimesteps at once, a sample every 20
+# steps: the excited port's u and i both ratio^s, every other port's i 1e-3 ratio^s into a 0.5 ohm termination, so a
+# quick check's Z at the excited port is 1 ohm and a full check's Z = V I^-1 about 1 ohm on the diagonal and 1e-3 off
+# it; ended at its max. timesteps); "hang" (a run, not a set-up, prints its time step and no progress line and hangs
+# for 60 s, its pid in FAKE_OEMS_PIDS: runner.probe_run timing it never gets a reading). With --no-simulation it only
+# prints the step (FAKE_OEMS_DT, default 5e-14) and exits 1, as openEMS does. Every start appends the excited port to
+# FAKE_OEMS_LOG (set-ups to FAKE_OEMS_SETUP_LOG), with FAKE_OEMS_ARGV_LOG its arguments after the XML, and, with
+# FAKE_OEMS_XML_DIR, saves the XML it was given there. Without arguments it prints openEMS's banner (locate_openems's
+# probe).
 FAKE = r'''import os, re, shutil, subprocess, sys, time
 if len(sys.argv) < 2:  # locate_openems's probe: the banner, then exit 255, as openEMS without arguments
     print(" ----------------------------------------------------------------------")
@@ -127,22 +119,10 @@ if mode == "crash":
         print(f"stderr line {{k}}", file=sys.stderr)
     sys.exit(1)
 print("Running FDTD engine... this may take a while... grab a cup of coffee?!?", flush=True)
-if excite == -1 and not ports:  # calibrate()'s block: timed as FAKE_OEMS_CAL says (see the comment above FAKE)
-    if os.environ.get("FAKE_OEMS_STEPS_LOG"):
-        append(os.environ["FAKE_OEMS_STEPS_LOG"], f"{{steps}}\n")
-    if mode == "calhang":
-        with open(os.environ["FAKE_OEMS_PIDS"], "w") as fh:
-            fh.write(f"{{os.getpid()}}\n")
-        time.sleep(60)
-    cells = 1
-    for text in re.findall(r"<[XYZ]Lines>([^<]*)<", xml):
-        cells *= len(text.split(","))
-    startup, speeds = os.environ.get("FAKE_OEMS_CAL", "0.2:47.25").split(":")
-    speeds = [float(v) for v in speeds.split(",")]
-    k = open(os.environ["FAKE_OEMS_LOG"]).read().split().count("-1") - 1
-    t = float(startup) + steps * cells / (speeds[k % len(speeds)] * 1e6)
-    print(f"Time for {{steps}} iterations with {{cells}} cells : {{t:.6f}} sec")
-    print(f"Speed: {{steps * cells / t / 1e6:.3f}} MCells/s ")
+if mode == "hang":  # a run that never reports progress (runner.probe_run's timeout and cancel)
+    with open(os.environ["FAKE_OEMS_PIDS"], "w") as fh:
+        fh.write(f"{{os.getpid()}}\n")
+    time.sleep(60)
     sys.exit(0)
 if mode == f"slow:{{excite}}":
     child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
@@ -158,6 +138,8 @@ if mode.startswith(("live:", "deaf:")):
     _, ratio, pause = mode.split(":")
     ratio, pause = float(ratio), float(pause)
     paces = os.environ.get("FAKE_OEMS_PACES", "1.0e-03").split(",")
+    speeds = os.environ.get("FAKE_OEMS_SPEEDS", "55.5").split(",")
+    printed = os.environ.get("FAKE_OEMS_PROGRESS_LOG")
     files = {{(p, kind): open(f"port_{{kind}}_{{p}}", "w") for p in ports for kind in ("ut", "it")}}
     for fh in files.values():
         fh.write("% time-domain\n% t/s\tx\n")
@@ -172,9 +154,11 @@ if mode.startswith(("live:", "deaf:")):
             fh.flush()
         last = s * 20
         if s % 10 == 0:
-            pace = paces[(s // 10) % len(paces)]
-            print(f"[@       4s] Timestep: {{last:12d}} || Speed:   55.5 MC/s ({{pace}} s/TS) "
+            pace, speed = paces[(s // 10) % len(paces)], speeds[(s // 10) % len(speeds)]
+            print(f"[@       4s] Timestep: {{last:12d}} || Speed: {{speed:>6}} MC/s ({{pace}} s/TS) "
                   "|| Energy: ~1.00e-20 (-20.00dB)", flush=True)
+            if printed:
+                append(printed, f"{{os.getpid()}}\n")
         time.sleep(pause)
     for fh in files.values():
         fh.close()
@@ -244,9 +228,23 @@ def make_fake(tmp_path, monkeypatch):
     monkeypatch.delenv("FAKE_OEMS_XML_DIR", raising=False)
     monkeypatch.delenv("FAKE_OEMS_ARGV_LOG", raising=False)
     monkeypatch.delenv("FAKE_OEMS_PACES", raising=False)
+    monkeypatch.delenv("FAKE_OEMS_SPEEDS", raising=False)
+    monkeypatch.delenv("FAKE_OEMS_PROGRESS_LOG", raising=False)
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg"))
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "xdg"))
     return OpenEms(path=path, version="v0.37.0"), log
+
+
+def probe_at(mcps):
+    """A stand-in for runner.probe_run at a set speed (MC/s: a number, or a function of no arguments giving it) with
+    openEMS's own time step (runner.openems_dt: one set-up of the XML, cached for its run), for the tests whose fake
+    openEMS cannot be timed (it steps at no speed of its own)."""
+
+    def probe(exe, threads, xml, cancel=None):
+        speed = mcps() if callable(mcps) else mcps
+        return float(speed), runner.openems_dt(exe, xml, threads=threads, cancel=cancel)
+
+    return probe
 
 
 def _starts(log: Path) -> list[int]:
@@ -268,7 +266,7 @@ def test_estimate_scales_with_cells_and_steps(fake, monkeypatch):
     of n ports, n times; twice the speed, half the stepping time."""
     exe, _log = fake
     speed = {"mcps": 50.0}
-    monkeypatch.setattr("emsolver.pdn.fullwave.runner.calibrate", lambda *a, **k: speed["mcps"])
+    monkeypatch.setattr(runner, "probe_run", probe_at(lambda: speed["mcps"]))
     m, _ = _model(_board())
     mesh = build_mesh(m, F_TOP)
     dt = 5e-14
@@ -277,11 +275,10 @@ def test_estimate_scales_with_cells_and_steps(fake, monkeypatch):
     def est(mesh=mesh, s=s, mode="quick"):
         return estimate_check(exe, 1, m, mesh, s, mode, time_limit_s=None)
 
-    fine = runner.SPEED_FACTOR["fine"]  # the model is Fine's: its calibrated speed corrected (Task 20b)
     base = est()
-    assert base.cells == mesh.cells and base.runs == 1 and base.mcells_per_s == 50.0 * fine and base.dt == dt
+    assert base.cells == mesh.cells and base.runs == 1 and base.mcells_per_s == 50.0 and base.dt == dt
     assert base.steps == steps_for(20e6, dt) == math.ceil(5 / 20e6 / dt)
-    setup = base.seconds - mesh.cells * base.steps / (50e6 * fine)
+    setup = base.seconds - mesh.cells * base.steps / 50e6
     assert setup == pytest.approx(SETUPS_PER_RUN * SETUP_S_PER_CELL * mesh.cells) and SETUPS_PER_RUN == 2
     double = FwMesh(np.concatenate([mesh.x, mesh.x[-1] + np.cumsum(np.diff(mesh.x))]), mesh.y, mesh.z)
     assert double.cells == mesh.cells * (2 * len(mesh.x) - 1) // len(mesh.x)
@@ -294,7 +291,7 @@ def test_estimate_scales_with_cells_and_steps(fake, monkeypatch):
     full = est(mode="full")
     assert full.runs == len(m.ports) and full.seconds == pytest.approx(len(m.ports) * base.seconds)
     speed["mcps"] = 100.0
-    assert est().seconds == pytest.approx(setup + mesh.cells * base.steps / (100e6 * fine))
+    assert est().seconds == pytest.approx(setup + mesh.cells * base.steps / 100e6)
 
 
 def test_cfl_dt_is_a_rough_figure():
@@ -313,8 +310,8 @@ def test_cfl_dt_is_a_rough_figure():
 
 def test_openems_dt_asks_openems_and_caches(fake, tmp_path, monkeypatch):
     """openems_dt runs openEMS on the XML with --no-simulation (set-up only) and reads the step it prints, once per
-    executable and XML content: a second call, or one after the memory cache is gone (from timestep.json beside the
-    calibration), runs nothing; another XML runs openEMS again. No step printed: a FullwaveError with its output."""
+    executable and XML content: a second call, or one after the memory cache is gone (from timestep.json), runs
+    nothing; another XML runs openEMS again. No step printed: a FullwaveError with its output."""
     exe, _log = fake
     monkeypatch.setenv("FAKE_OEMS_DT", "4.25e-14")
     m, _ = _model(_board())
@@ -552,84 +549,139 @@ def test_run_not_rung_down_is_cached_with_its_flag(fake, tmp_path, monkeypatch):
     assert again.rung_down is False and len(_starts(log)) == n
 
 
-def test_calibrate_cached(fake):
-    """calibrate times a short block once per (executable, threads, Debye load, block); a second call is served from
-    the cache (memory and disk)."""
+# ---- the speed probe: openEMS timed on the run's own XML -------------------------------------------------------
+
+def _probe_xml(tmp_path: Path, name: str, r_t: float = 0.5) -> Path:
+    """A run's XML as the estimate probes it (_write_run_xml: NumberOfTimesteps csx.MAX_STEPS), in a directory of its
+    own (`name`); r_t makes its bytes another XML's."""
+    m, _ = _model(_board())
+    xml = tmp_path / name / "sim.xml"
+    xml.parent.mkdir()
+    _write_run_xml(xml, m, build_mesh(m, F_TOP), FwSettings(r_t=r_t, f_top=F_TOP, f_lo=F_TOP / 100), 1)
+    return xml
+
+
+def _printed(path: Path) -> list[int]:
+    """The pid of each progress line the fake printed (FAKE_OEMS_PROGRESS_LOG), in order."""
+    return [int(v) for v in path.read_text().split()] if path.exists() else []
+
+
+def _probe_cached(exe: OpenEms, threads: int, xml: Path) -> tuple[float | None, float | None]:
+    """(the speed, the time step) probe_run's and openems_dt's caches hold for `xml` (memory, else their files)."""
+    digest = hashlib.sha256(xml.read_bytes()).hexdigest()
+    return (runner._recall(runner._SPEED_CACHE, runner._speed_file(), runner._probe_key(exe, threads, digest)),
+            runner._recall(runner._DT_CACHE, runner._dt_file(), f"{runner._exe_id(exe)}|{digest}"))
+
+
+def test_probe_times_the_run_xml(fake, tmp_path, monkeypatch):
+    """probe_run runs openEMS on the run's own XML (stepping, not set-up only) in the XML's directory with the threads
+    given, and reads the speed of its progress lines (openEMS prints one once more than 4 s have passed since the
+    last: the run's own speed over that interval, its set-up excluded). The first is dropped (its interval starts at
+    the stepping loop's start); once PROBE_READINGS of the kept readings agree within PROBE_AGREE of their median,
+    openEMS is killed (it would have stepped on for csx.MAX_STEPS) and that median is the speed. The time step is the
+    one the same run's set-up printed, put into openems_dt's cache, so the run's openems_dt needs no set-up. Both
+    cached (memory and speed.json beside timestep.json), a second probe starts no openEMS; other threads, another
+    key."""
     exe, log = fake
-    assert calibrate(exe, 2) == pytest.approx(47.25)
-    n = len(_starts(log))
-    assert n == 2 * CALIBRATION_SLOPES  # its slopes agree: the fewest timings
-    assert calibrate(exe, 2) == pytest.approx(47.25)
-    assert len(_starts(log)) == n
-    assert calibrate(exe, 2, debye_share=0.2, poles=7) == pytest.approx(47.25)
-    assert len(_starts(log)) == 2 * n
-    assert calibrate(exe, 2, debye_share=0.2, poles=7, block=(40, 30, 20)) == pytest.approx(47.25, rel=1e-4)
-    assert len(_starts(log)) == 3 * n
+    assert (runner.PROBE_READINGS, runner.PROBE_AGREE, runner.PROBE_MAX_READINGS) == (3, 0.10, 6)
+    monkeypatch.setenv("FAKE_OEMS", "live:0.999:0.001")
+    monkeypatch.setenv("FAKE_OEMS_DT", "4.25e-14")
+    monkeypatch.setenv("FAKE_OEMS_SPEEDS", "500,80,84,77,10")
+    monkeypatch.setenv("FAKE_OEMS_PROGRESS_LOG", str(tmp_path / "progress.log"))
+    monkeypatch.setenv("FAKE_OEMS_ARGV_LOG", str(tmp_path / "argv.log"))
+    xml = _probe_xml(tmp_path, "a")
+    assert probe_run(exe, 3, xml) == (80.0, 4.25e-14)  # 500 dropped; 80, 84, 77 within 10 % of 80
+    printed = _printed(tmp_path / "progress.log")
+    assert len(set(printed)) == 1 and 4 <= len(printed) < 40, printed  # killed: MAX_STEPS / 200 lines otherwise
+    assert not alive(printed[0])
+    assert _starts(log) == [1] and _setups(log) == []
+    assert (tmp_path / "argv.log").read_text().split() == ["--numThreads=3"]
+    assert (xml.parent / "port_ut_0").is_file()  # it ran in the XML's directory
+    assert _probe_cached(exe, 3, xml) == (80.0, 4.25e-14)
+    assert openems_dt(exe, xml, threads=3) == 4.25e-14 and _setups(log) == []  # the run's time step: no set-up
+    assert probe_run(exe, 3, xml) == (80.0, 4.25e-14) and _starts(log) == [1]
+    monkeypatch.setattr(runner, "_SPEED_CACHE", {})
+    monkeypatch.setattr(runner, "_DT_CACHE", {})
+    assert probe_run(exe, 3, xml) == (80.0, 4.25e-14) and _starts(log) == [1] and _setups(log) == []
+    assert (cache_dir() / "fullwave" / "speed.json").is_file()
+    assert probe_run(exe, 2, xml) == (80.0, 4.25e-14) and _starts(log) == [1, 1]
 
 
-def test_calibration_is_the_slope_between_two_step_counts(fake, tmp_path, monkeypatch):
-    """Task 20a follow-up R20.8, item 1: calibrate's speed is a slope: it times the block at two step counts
-    (CALIBRATION_STEPS) and takes the cells x steps between them over the time between them, so a start-up inside
-    openEMS's timed loop cancels: here 0.5 s of start-up, at 80 MC/s, with the end-of-run speed reading under 40.
-    (On the demo's Fast block the start-up was small: its 200-step end-of-run speeds, 63-71 MC/s, and its slopes,
-    65-70, agreed within their scatter; the 1.3x bias was the block's Debye layout, test_calibration_block_like_the_run
-    and test_calibration_is_the_demo_runs_own_speed.)"""
+def test_probe_times_a_copy_whose_probes_sample_often(fake, tmp_path, monkeypatch):
+    """openEMS looks at the clock only between its processing steps (its probes' samples, every Nyquist / 4 steps:
+    9 s of the demo's Fast run, 20 s of Standard's, about 245 s of Fine's), so a progress line comes once 4 s have
+    passed only if those steps are short. probe_run times a copy of the run's XML that differs only in its FDTD
+    element's OverSampling (PROBE_OVERSAMPLING, replacing one already there): the same mesh, materials, walls and
+    time step, its probes sampled every few steps. The copy is written beside the XML and removed after the probe;
+    the caches are keyed by the run's XML, not the copy."""
     exe, _log = fake
-    monkeypatch.setenv("FAKE_OEMS_CAL", "0.5:80")
-    monkeypatch.setenv("FAKE_OEMS_STEPS_LOG", str(tmp_path / "steps.log"))
-    assert calibrate(exe, 4, block=(40, 30, 20)) == pytest.approx(80.0, rel=1e-3)
-    steps = [int(v) for v in (tmp_path / "steps.log").read_text().split()]
-    n1, n2 = CALIBRATION_STEPS
-    assert n2 > n1 and steps == [n1, n2] * CALIBRATION_SLOPES and CALIBRATION_SLOPES >= 3
+    monkeypatch.setenv("FAKE_OEMS", "live:0.999:0.001")
+    seen = tmp_path / "seen"
+    seen.mkdir()
+    monkeypatch.setenv("FAKE_OEMS_XML_DIR", str(seen))
+    assert runner.PROBE_OVERSAMPLING >= 1024
+    xml = _probe_xml(tmp_path, "a")
+    probe_run(exe, 2, xml)
+    timed = (seen / "run_1.xml").read_bytes()
+    assert timed == xml.read_bytes().replace(b"<FDTD ", b'<FDTD OverSampling="%d" ' % runner.PROBE_OVERSAMPLING, 1)
+    assert sorted(f.name for f in xml.parent.glob("*.xml")) == ["sim.xml"]  # the copy removed
+    assert _probe_cached(exe, 2, xml) == (55.5, 5e-14)
+    other = _probe_xml(tmp_path, "b", r_t=0.25)
+    other.write_bytes(other.read_bytes().replace(b"<FDTD ", b'<FDTD OverSampling="2" ', 1))
+    probe_run(exe, 2, other)
+    timed = (seen / "run_1.xml").read_bytes()
+    assert timed.count(b"OverSampling=") == 1 and b'OverSampling="%d"' % runner.PROBE_OVERSAMPLING in timed
 
 
-def test_calibration_ignores_the_single_timings_cached_before(fake):
-    """A speed cached by the single end-of-run timing of Task 20a fix round 2 (the demo's Fast block at 59.7 MC/s,
-    1.3x slow) is not taken for the slope calibration's: the cache key names the method (CALIBRATION_STEPS)."""
+def test_probe_scattered_readings_give_their_median_uncached(fake, tmp_path, monkeypatch):
+    """Readings that do not agree: openEMS is killed after PROBE_MAX_READINGS kept readings, their median is the
+    speed for this estimate only, not cached (one disturbed timing is never kept): the next probe times openEMS
+    again. The time step is openEMS's all the same: cached."""
     exe, log = fake
-    old_key = f"{runner._exe_id(exe)}|2|0.00|0|40x30x20"  # Task 20a fix round 2's key: no method in it
-    runner._cal_file().parent.mkdir(parents=True, exist_ok=True)
-    runner._cal_file().write_text(f'{{"{old_key}": 12.0}}', encoding="utf-8")
-    runner._CAL.clear()
-    assert calibrate(exe, 2, block=(40, 30, 20)) == pytest.approx(47.25, rel=1e-4)
-    assert len(_starts(log)) == 2 * CALIBRATION_SLOPES
+    monkeypatch.setenv("FAKE_OEMS", "live:0.999:0.001")
+    monkeypatch.setenv("FAKE_OEMS_SPEEDS", "500,60,80,100,70,120,90,10")
+    monkeypatch.setenv("FAKE_OEMS_PROGRESS_LOG", str(tmp_path / "progress.log"))
+    xml = _probe_xml(tmp_path, "a")
+    assert probe_run(exe, 2, xml) == (85.0, 5e-14)  # the median of 60, 80, 100, 70, 120, 90: no three agree
+    printed = _printed(tmp_path / "progress.log")
+    assert 7 <= len(printed) < 40 and not alive(printed[0]), printed
+    assert _probe_cached(exe, 2, xml) == (None, 5e-14)
+    assert probe_run(exe, 2, xml) == (85.0, 5e-14) and _starts(log) == [1, 1]
 
 
-def test_calibration_median_and_no_outlier_cached(fake, monkeypatch):
-    """The calibration is the median of at least CALIBRATION_SLOPES slopes (R20.8, item 1: one slow timing, 59.7
-    MC/s, was cached and the demo's Fast estimate read 38.6 min against a 29.1 min run). It is cached only when
-    CALIBRATION_SLOPES of them agree within CALIBRATION_AGREE of their median, after at most CALIBRATION_MAX_SLOPES;
-    scattered ones give their median for this estimate, uncached (the next one times the block again)."""
+@pytest.mark.parametrize(("mode", "steps", "want"), [
+    ("ok", None, 2000 * 1000 / 0.5 / 1e6),  # one progress line (dropped): the end-of-run line's 2000 steps in 0.5 s
+    ("live:0.9:0", 300, 300 * 1000 / 0.5 / 1e6),  # two lines, one kept: the end-of-run line's
+    ("live:0.9:0", 500, 65.0),  # three lines, two kept (60, 70): their median
+])
+def test_probe_of_a_run_that_ends_by_itself(fake, tmp_path, monkeypatch, mode, steps, want):
+    """A run that ends by itself before PROBE_READINGS readings agree (a tiny mesh, its end criterion; here the
+    fake): with fewer than 2 kept readings its speed is openEMS's end-of-run line, "Time for N iterations with C
+    cells : T sec", C N / T (its start-up inside: such a run is short); with 2 or more their median. Neither is
+    cached."""
     exe, log = fake
-    # each pair of starts (the two step counts) at one speed: 80, a slow 40, 80, 80
-    monkeypatch.setenv("FAKE_OEMS_CAL", "0.3:80,80,40,40,80,80,80,80")
-    assert calibrate(exe, 4, block=(40, 30, 20)) == pytest.approx(80.0, rel=1e-3)
-    n = len(_starts(log))
-    assert n == 8  # the slow pair is not one of three that agree: a fourth pair
-    assert calibrate(exe, 4, block=(40, 30, 20)) == pytest.approx(80.0, rel=1e-3) and len(_starts(log)) == n
-    log.write_text("")
-    monkeypatch.setenv("FAKE_OEMS_CAL", "0.3:60,60,80,80,100,100,70,70,120,120")
-    assert calibrate(exe, 4, block=(41, 30, 20)) == pytest.approx(80.0, rel=1e-3)  # the median of five
-    assert len(_starts(log)) == 2 * CALIBRATION_MAX_SLOPES == 10
-    log.write_text("")
-    calibrate(exe, 4, block=(41, 30, 20))
-    assert len(_starts(log)) == 10  # not cached: timed again
+    monkeypatch.setenv("FAKE_OEMS", mode)
+    monkeypatch.setenv("FAKE_OEMS_SPEEDS", "500,60,70")
+    xml = _probe_xml(tmp_path, "a")
+    if steps is not None:
+        _set_max_steps(xml, steps)
+    assert probe_run(exe, 1, xml) == (pytest.approx(want, rel=1e-12), 5e-14)
+    assert _probe_cached(exe, 1, xml) == (None, 5e-14)
+    probe_run(exe, 1, xml)
+    assert _starts(log) == [1, 1]
 
 
-def test_calibration_is_cancellable_and_bounded(fake, tmp_path, monkeypatch):
-    """The calibration's openEMS runs as every other openEMS of a check does (_run_child, its own process group): a
-    cancel kills it at once (FullwaveError "cancelled", as a run's), and one still timing its block after
-    CALIBRATION_TIMEOUT_S is killed with an error that says so (not "failed to start"). Nothing is cached."""
+def test_probe_cancel_and_timeout(fake, tmp_path, monkeypatch):
+    """The probe's openEMS runs as every other openEMS of a check (_run_child, its own process group): a cancel kills
+    it at once (FullwaveError "cancelled"), and one still running PROBE_TIMEOUT_S after its start (wall clock) is
+    killed with an error that says so. Nothing is cached, neither the speed nor the time step."""
     exe, _log = fake
-    monkeypatch.setenv("FAKE_OEMS", "calhang")
+    monkeypatch.setenv("FAKE_OEMS", "hang")  # prints its time step, then no progress line: hangs
     pids = tmp_path / "pids.txt"
-    removed: list = []
-    real_remove = runner._remove_tree
-    monkeypatch.setattr(runner, "_remove_tree", lambda p: (removed.append(p), real_remove(p)))
+    xml = _probe_xml(tmp_path, "a")
     cancel = threading.Event()
     got: list = []
-    th = threading.Thread(target=lambda: got.append(_raises(lambda: calibrate(exe, 2, block=(40, 30, 20),
-                                                                              cancel=cancel))))
+    th = threading.Thread(target=lambda: got.append(_raises(lambda: probe_run(exe, 2, xml, cancel))))
     th.start()
     t0 = time.monotonic()
     while not (pids.exists() and pids.read_text().strip()):
@@ -640,14 +692,14 @@ def test_calibration_is_cancellable_and_bounded(fake, tmp_path, monkeypatch):
     th.join(10)
     assert not th.is_alive() and isinstance(got[0], FullwaveError) and str(got[0]) == runner.CANCELLED
     assert not alive(pid)
-    assert removed and not Path(removed[0]).exists() and Path(removed[0]).name.startswith("copperem-cal-")
+    assert _probe_cached(exe, 2, xml) == (None, None)
     pids.unlink()
-    monkeypatch.setattr(runner, "CALIBRATION_TIMEOUT_S", 0.5)
+    monkeypatch.setattr(runner, "PROBE_TIMEOUT_S", 0.5)
     t0 = time.monotonic()
-    with pytest.raises(FullwaveError, match=r"calibration.*longer than 0.5 s"):
-        calibrate(exe, 2, block=(40, 30, 20))
+    with pytest.raises(FullwaveError, match=r"sim\.xml.*still running after 0\.5 s: killed"):
+        probe_run(exe, 2, xml)
     assert time.monotonic() - t0 < 10 and not alive(int(pids.read_text().split()[0]))
-    assert runner._recall(runner._CAL, runner._cal_file(), runner._cal_key(exe, 2, 0.0, 0, (40, 30, 20), ())) is None
+    assert _probe_cached(exe, 2, xml) == (None, None)
 
 
 def _raises(fn):
@@ -658,91 +710,64 @@ def _raises(fn):
     return None
 
 
-def test_calibration_block_like_the_run(tmp_path):
-    """The calibration block is shaped like the run's mesh (its z lines, its x and y lines scaled down to about
-    CALIBRATION_MAX_CELLS) and has the run's MUR walls (openEMS's MUR update costs as much as a third of a small run)
-    and its share of Debye cells."""
-    m, _ = _model(_board())
-    mesh = build_mesh(m, F_TOP)
-    nx, ny, nz = calibration_block(mesh)
-    assert nz == len(mesh.z)
-    assert nx * ny * nz <= CALIBRATION_MAX_CELLS * 1.05 or (nx, ny) == (len(mesh.x), len(mesh.y))
-    assert nx / ny == pytest.approx(len(mesh.x) / len(mesh.y), rel=0.1)
-    big = FwMesh(np.linspace(0, 0.1, 400), np.linspace(0, 0.05, 200), np.linspace(0, 0.01, 50))
-    bx, by, bz = calibration_block(big)
-    assert bz == 50 and bx * by * bz == pytest.approx(CALIBRATION_MAX_CELLS, rel=0.05) and bx / by == pytest.approx(2, rel=0.05)
-    path = tmp_path / "cal.xml"
-    _calibration_xml(path, (40, 30, 20), 0.1, 3, slabs=(2, 3))
-    root = ET.parse(path).getroot()
-    bc = root.find("FDTD/BoundaryCond").attrib
-    assert set(bc.values()) == {"MUR"} and len(bc) == 6
-    grid = root.find("ContinuousStructure/RectilinearGrid")
-    lines = [np.array([float(v) for v in grid.find(t).text.split(",")]) for t in ("XLines", "YLines", "ZLines")]
-    assert [len(v) for v in lines] == [40, 30, 20]
-    deb = root.find("ContinuousStructure/Properties/DebyeMaterial")
-    assert len([k for k in deb.find("Property").attrib if k.startswith("EpsilonDelta_")]) == 3
-    # R20.8 item 1: the run's Debye cells are its cavities' dielectrics, slabs between PEC plates, so openEMS's
-    # Debye update (single-threaded) has their z edges only; a Debye layer of whole z lines with every edge Debye
-    # (and 22 % more cells, rounded up to whole lines) timed the demo's Fast block at 69 MC/s against 95 for its run
-    # (the plates and the exact share: 97). So each slab of the run is in the block, its z lines and the run's share
-    # of Debye nodes, bounded by PEC sheets.
-    boxes = deb.findall("Primitives/Box")
-    plates = root.findall("ContinuousStructure/Properties/Metal/Primitives/Box")
-    assert len(boxes) == 2 and len(plates) == 4
-    x, y, z = lines
-    inside = np.zeros((40, 30, 20), dtype=bool)
-    spans = []
-    for b in boxes:
-        lo, hi = ([float(b.find(k).get(a)) for a in "XYZ"] for k in ("P1", "P2"))
-        inside |= ((x[:, None, None] >= lo[0] - 1e-9) & (x[:, None, None] <= hi[0] + 1e-9)
-                   & (y[None, :, None] >= lo[1] - 1e-9) & (y[None, :, None] <= hi[1] + 1e-9)
-                   & (z[None, None, :] >= lo[2] - 1e-9) & (z[None, None, :] <= hi[2] + 1e-9))
-        spans.append(int(np.count_nonzero((z >= lo[2] - 1e-9) & (z <= hi[2] + 1e-9))))
-        faces = sorted(float(q.find(k).get("Z")) for q in plates for k in ("P1",))
-        assert any(abs(f - lo[2]) < 1e-9 for f in faces) and any(abs(f - hi[2]) < 1e-9 for f in faces)
-    assert spans == [2, 3]  # the slabs' z lines, bottom to top
-    assert np.count_nonzero(inside) / inside.size == pytest.approx(0.1, rel=0.1)  # the run's share of Debye nodes
-    assert all(float(q.find("P1").get("Z")) == float(q.find("P2").get("Z")) for q in plates)  # sheets
-    assert 0 < min(z[inside.any(axis=(0, 1))]) and max(z[inside.any(axis=(0, 1))]) < z[-1]  # off the MUR walls
+def test_probe_without_a_time_step_or_a_speed(fake, tmp_path, monkeypatch):
+    """No time step printed: a FullwaveError with openEMS's output, as openems_dt's. openEMS failing (no speed, a
+    non-zero exit): one naming the XML, with the exit code and the tail of its error output. Nothing cached."""
+    exe, _log = fake
+    xml = _probe_xml(tmp_path, "a")
+    monkeypatch.setenv("FAKE_OEMS", "nodt")
+    with pytest.raises(FullwaveError, match="printed no time step") as err:
+        probe_run(exe, 1, xml)
+    assert "setup error 3" in str(err.value)
+    monkeypatch.setenv("FAKE_OEMS", "crash")
+    with pytest.raises(FullwaveError, match=r"sim\.xml.*exit code 1") as err:
+        probe_run(exe, 1, xml)
+    assert "stderr line 30" in str(err.value) and "stderr line 10\n" not in str(err.value) + "\n"
+    assert _probe_cached(exe, 1, xml) == (None, None)
 
 
-def test_estimate_takes_openems_dt_and_the_calibration(fake, tmp_path, monkeypatch):
-    """estimate_check: the check's runs at openEMS's own time step for the XML of the excitation (set-up only) and the
-    calibrated speed of a block like it; the run of that excitation then reuses the step (no second set-up)."""
+def test_estimate_takes_the_probe_of_its_run_xml(fake, tmp_path, monkeypatch):
+    """estimate_check's speed and time step are probe_run's on the XML of the excitation's run (_write_run_xml: the
+    bytes the run's openems_dt hashes), in a directory of its own removed after it (_remove_tree), with the check's
+    threads; the speed is taken as probed (no per-preset factor). The run of that excitation then needs no set-up for
+    its time step."""
     exe, log = fake
+    monkeypatch.setenv("FAKE_OEMS", "live:0.999:0.001")
     monkeypatch.setenv("FAKE_OEMS_DT", "4.5e-14")
+    monkeypatch.setenv("FAKE_OEMS_SPEEDS", "500,47.25,47.25,47.25")
+    monkeypatch.setenv("FAKE_OEMS_ARGV_LOG", str(tmp_path / "argv.log"))
+    seen = tmp_path / "seen"
+    seen.mkdir()
+    monkeypatch.setenv("FAKE_OEMS_XML_DIR", str(seen))
+    removed: list = []
+    real_remove = runner._remove_tree
+    monkeypatch.setattr(runner, "_remove_tree", lambda p: (removed.append(p), real_remove(p)))
     m, _ = _model(_board())
     mesh = build_mesh(m, F_TOP)
     s = FwSettings(r_t=0.5, f_top=F_TOP, f_lo=F_TOP / 20)
-    seen = []
-    monkeypatch.setattr("emsolver.pdn.fullwave.runner.calibrate",
-                        lambda exe, threads, **kw: seen.append((threads, kw)) or 47.25)
     e = estimate_check(exe, 3, m, mesh, s, "quick", load=1, time_limit_s=None)
-    mcps = 47.25 * runner.SPEED_FACTOR[m.preset]  # the calibrated speed, corrected for the preset (Task 20b)
-    assert e.dt == 4.5e-14 and e.mcells_per_s == mcps and e.steps == steps_for(s.f_lo, 4.5e-14)
+    assert e.dt == 4.5e-14 and e.mcells_per_s == 47.25 and e.steps == steps_for(s.f_lo, 4.5e-14)
     setup = SETUPS_PER_RUN * SETUP_S_PER_CELL * mesh.cells
-    assert e.seconds == pytest.approx(mesh.cells * e.steps / (mcps * 1e6) + setup)
-    share, poles, slabs = debye_load(m, mesh, s.f_top, s.f_lo, s.debye)
-    assert seen == [(3, {"debye_share": share, "poles": poles, "slabs": slabs, "block": calibration_block(mesh),
-                         "cancel": None})]
-    assert _setups(log) == [1]
+    assert e.seconds == pytest.approx(mesh.cells * e.steps / 47.25e6 + setup)
+    _write_run_xml(tmp_path / "want.xml", m, mesh, s, 1)  # the run's XML, timed with its probes sampled more often
+    want = (tmp_path / "want.xml").read_bytes()
+    assert (seen / "run_1.xml").read_bytes() == want.replace(b"<FDTD ", b'<FDTD OverSampling="%d" '
+                                                              % runner.PROBE_OVERSAMPLING, 1)
+    assert _starts(log) == [1] and _setups(log) == []
+    assert (tmp_path / "argv.log").read_text().split() == ["--numThreads=3"]
+    assert len(removed) == 1 and Path(removed[0]).name.startswith("copperem-probe-") and not Path(removed[0]).exists()
+    monkeypatch.setenv("FAKE_OEMS", "ok")
     run_excitations(exe, m, mesh, s, [1], cache=FwCache(), threads=1, progress=lambda e: None,
                     cancel=threading.Event(), workroot=tmp_path / "runs")
-    assert _setups(log) == [1] and _starts(log) == [1]
+    assert _setups(log) == [] and _starts(log) == [1, 1]
 
 
-def test_debye_load():
-    """The share of cells openEMS gives the Debye update (its single-threaded extension), the pole count and the z
-    lines of each Debye slab (bottom to top), for each variant: every dielectric's cells, or the cavities' only."""
-    m, _ = _model(_board())
-    mesh = build_mesh(m, F_TOP)
-    share_all, poles, slabs_all = debye_load(m, mesh, F_TOP, F_TOP / 100, "all")
-    share_cav, poles_cav, slabs_cav = debye_load(m, mesh, F_TOP, F_TOP / 100, "cavity")
-    assert 0 < share_cav < share_all < 1 and poles == poles_cav >= 4
-    (lo, hi), = m.cavities
-    z = np.asarray(mesh.z)
-    assert slabs_cav == (int(np.count_nonzero((z >= lo - 1e-9) & (z <= hi + 1e-9))),) and slabs_cav[0] >= 2
-    assert len(slabs_all) > 1 and slabs_cav[0] in slabs_all
+def test_the_block_calibration_is_gone():
+    """The estimate's speed is the run's own (probe_run): the block calibration and the per-preset factor that
+    corrected its bias are gone (CI fix 3, R-CI.3)."""
+    for name in ("calibrate", "calibration_block", "debye_load", "SPEED_FACTOR", "CALIBRATION_TIMEOUT_S", "_timed",
+                 "_calibration_xml", "_cal_key", "_CAL", "_cal_file"):
+        assert not hasattr(runner, name), name
 
 
 # ---- the real executable ----------------------------------------------------------------------------------------
@@ -811,13 +836,26 @@ def test_openems_one_port_through_the_runner(tmp_path, monkeypatch):
     assert _run_dirs(tmp_path / "runs") == []
 
 
+def _timed(exe: OpenEms, threads: int, xml: Path) -> tuple[int, float, float]:
+    """(steps, cells, s): openEMS's own timing of its stepping loop on `xml` (its end-of-run line "Time for N
+    iterations with C cells : T sec"), openEMS run in the XML's directory; an independent timing of a run XML for
+    test_probe_is_the_demo_runs_own_speed."""
+    run = subprocess.run([str(Path(exe.path).resolve()), xml.name, f"--numThreads={int(threads)}"], cwd=xml.parent,
+                         capture_output=True, text=True, errors="replace", timeout=600, stdin=subprocess.DEVNULL,
+                         check=False)
+    got = next((mm for line in run.stdout.splitlines() if (mm := runner._TIMED.match(line.strip()))), None)
+    assert run.returncode == 0 and got is not None, run.stdout[-3000:] + run.stderr[-3000:]
+    return int(got.group(1)), float(got.group(2)), float(got.group(3))
+
+
 @pytest.mark.openems
-def test_calibration_is_the_demo_runs_own_speed(tmp_path, monkeypatch, demo_board, demo_spec_2d, demo_pdn_2d):
-    """Task 20a follow-up R20.8, item 1: the speed the estimate takes (_speed_and_dt: calibrate() on the run-like
-    block) is the demo's Fast quick check's own, within 15 %: its run XML timed here the same way (the slope between
-    two step counts). The block with the run's Debye share as one layer on its bottom wall, without the plates, read
-    69 MC/s against the run's 95 (0.73x: the demo's Fast estimate 38.6 min against a 29.1 min run); the run-like block
-    reads 97-98 against 97 (4 threads, nothing else running)."""
+def test_probe_is_the_demo_runs_own_speed(tmp_path, monkeypatch, demo_board, demo_spec_2d, demo_pdn_2d):
+    """CI fix 3 (R-CI.3): the speed the estimate takes (_speed_and_dt: probe_run on the run's own XML, its probes
+    sampled more often) is the demo's Fast quick check's own, within 15 %: the same run XML, as it is, timed
+    independently here by the slope between 300 and 1500 steps (cells x steps between them over the time between
+    them, openEMS's start-up cancelling; the median of two slopes). The block calibration it replaces read 1.00x the
+    run's speed locally and 1.35x on GitHub's CPU. The probe's time step is the run XML's own (openEMS's set-up of
+    the XML as it is, the cache emptied first)."""
     import statistics
 
     from emsolver.pdn.fullwave.geometry import build_fw_model
@@ -835,14 +873,19 @@ def test_calibration_is_the_demo_runs_own_speed(tmp_path, monkeypatch, demo_boar
     mesh = build_mesh(m, 1e9)
     s = FwSettings(r_t=runner.default_r_t(m), f_top=1e9, f_lo=1e7)
     load = [n for n, _, _ in m.ports].index(spec.port_ref)
-    mcps, _ = runner._speed_and_dt(exe, 4, m, mesh, s, load)
+    mcps, dt = runner._speed_and_dt(exe, 4, m, mesh, s, load)
     for n in (300, 1500):
-        runner._write_run_xml(tmp_path / f"run_{n}.xml", m, mesh, s, load)
-        runner._set_max_steps(tmp_path / f"run_{n}.xml", n)
+        (tmp_path / f"run_{n}").mkdir()
+        runner._write_run_xml(tmp_path / f"run_{n}" / "sim.xml", m, mesh, s, load)
+        runner._set_max_steps(tmp_path / f"run_{n}" / "sim.xml", n)
+    monkeypatch.setattr(runner, "_DT_CACHE", {})
+    runner._dt_file().unlink()
+    assert openems_dt(exe, tmp_path / "run_300" / "sim.xml") == dt
     slopes = []
     for _ in range(2):
-        (n1, cells, t1), (n2, _, t2) = (runner._timed(exe, 4, str(tmp_path), f"run_{n}.xml") for n in (300, 1500))
+        (n1, cells, t1), (n2, _, t2) = (_timed(exe, 4, tmp_path / f"run_{n}" / "sim.xml") for n in (300, 1500))
         slopes.append(cells * (n2 - n1) / (t2 - t1) / 1e6)
+    print(f"probe {mcps:.1f} MC/s, slopes {slopes}")
     assert mcps == pytest.approx(statistics.median(slopes), rel=0.15), (mcps, slopes)
 
 

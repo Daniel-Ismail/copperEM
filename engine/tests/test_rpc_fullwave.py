@@ -22,11 +22,11 @@ from emsolver.pdn.plane.validated import fullwave_validated
 from fake_exe import alive, make_exe
 from test_fullwave_controls import FakeClock
 from test_fullwave_geometry import _board
-from test_fullwave_runner import _starts, make_fake
+from test_fullwave_runner import _starts, make_fake, probe_at
 
 RAIL = {"net": "VDD", "ref_net": "GND", "voltage": 1.0, "source": {"ref": "U2"},
         "sinks": [{"ref": "U1", "current_a": 2.0}], "port": {"ref": "U1"}}
-MCPS = 1000.0  # the calibrated speed (fixture `speed`): every preset's check of this board fits the default limit
+MCPS = 1000.0  # the probed speed (fixture `speed`): every preset's check of this board fits the default limit
 ROW_KEYS = {"preset", "validated", "cells", "steps", "runs", "cached_runs", "seconds", "fits", "capped", "f_lo_hz",
             "note"}
 ESTIMATE_KEYS = {"job_id", "mode", "time_limit_s", "default", "why", "presets", "cells", "steps", "runs", "seconds",
@@ -57,9 +57,10 @@ def fake(tmp_path, monkeypatch):
 
 @pytest.fixture
 def speed(monkeypatch):
-    """calibrate() at a set speed, MC/s (test_cancel_during_calibration times the fake's own calibration)."""
+    """runner.probe_run at a set speed, MC/s, openEMS's own time step (probe_at; test_cancel_while_timing_openems
+    has the fake's own probe)."""
     s = {"mcps": MCPS}
-    monkeypatch.setattr(runner, "calibrate", lambda *a, **k: s["mcps"])
+    monkeypatch.setattr(runner, "probe_run", probe_at(lambda: s["mcps"]))
     return s
 
 
@@ -310,8 +311,8 @@ def test_openems_runs_on_every_core(fake, speed, tmp_path, monkeypatch):
 
 def test_second_run_rejected(fake, speed, monkeypatch):
     """One full-wave check at a time per engine: a second pdn.fullwave.run while one runs is -32602 "a full-wave
-    check is already running", and so is an estimate (its calibration would time openEMS against the running
-    check); once the first has ended (here: cancelled), the next is accepted."""
+    check is already running", and so is an estimate (its probe would time openEMS against the running check);
+    once the first has ended (here: cancelled), the next is accepted."""
     monkeypatch.setenv("FAKE_OEMS", "live:0.9999:0.05")  # steps on for minutes
     with Engine() as srv:
         job = _pdn(srv)
@@ -355,11 +356,12 @@ def test_cancel(fake, speed, tmp_path, monkeypatch):
         assert _err(srv.m_pdn_fullwave_result, {"fw_job_id": "nope"}).code == INVALID_PARAMS
 
 
-def test_cancel_during_calibration(fake, tmp_path, monkeypatch):
-    """The calibration (openEMS timing a block, up to a minute uncached) is cancellable through the check's cancel:
-    the timing run killed at once and the job's error "cancelled". The estimate, which calibrates in its request, is
-    bounded: past rpc.ESTIMATE_LIMIT_S its openEMS is killed and the error says so."""
-    monkeypatch.setenv("FAKE_OEMS", "calhang")  # the calibration block hangs for 60 s
+def test_cancel_while_timing_openems(fake, tmp_path, monkeypatch):
+    """The estimate's probe (openEMS timing the run's own XML, its set-up and about 20 s of stepping uncached) is
+    cancellable through the check's cancel: its openEMS killed at once and the job's error "cancelled". The estimate,
+    which times openEMS in its request, is bounded: past rpc.ESTIMATE_LIMIT_S its openEMS is killed and the error says
+    so."""
+    monkeypatch.setenv("FAKE_OEMS", "hang")  # openEMS on the run's XML prints no progress line: hangs for 60 s
     pids = tmp_path / "pids.txt"
     with Engine() as srv:
         job = _pdn(srv)
@@ -526,12 +528,12 @@ def test_close_stops_every_check(fake, speed, tmp_path, monkeypatch):
     r = _reply(srv, 1, 0.0)
     assert r["error"]["code"] == rpc.FULLWAVE_CANCELLED and "shutting down" in r["error"]["message"]
     assert not srv.fw_cancels and srv.fw_active is None
-    # an estimate in flight when close() starts (its calibration would hang)
-    monkeypatch.undo()  # the real calibration (on the fake, which hangs in it)
+    # an estimate in flight when close() starts (its probe would hang)
+    monkeypatch.undo()  # the real probe (on the fake, which hangs in it)
     (tmp_path / "again").mkdir()
     exe, _log = make_fake(tmp_path / "again", monkeypatch)
     monkeypatch.setenv("EMSOLVER_OPENEMS", str(exe.path))
-    monkeypatch.setenv("FAKE_OEMS", "calhang")
+    monkeypatch.setenv("FAKE_OEMS", "hang")
     pids = tmp_path / "again" / "pids.txt"
     srv = rpc.Server(io.StringIO())
     srv.boards["fw"] = _board()
@@ -580,7 +582,7 @@ def test_time_limit_counts_from_run(fake, speed, monkeypatch):
     monkeypatch.setenv("FAKE_OEMS", "live:0.999:0.01")  # never rings down
     with Engine() as srv:
         job = _pdn(srv)
-        srv.fw_lock.acquire()  # an estimate's calibration holds openEMS
+        srv.fw_lock.acquire()  # an estimate's probe holds openEMS
         t0 = clock.now()
         fw = srv.m_pdn_fullwave_run({"job_id": job, "mode": "quick", "preset": "fast", "time_limit_s": 600})
         time.sleep(0.3)
@@ -648,11 +650,11 @@ def test_estimate_says_when_it_takes_the_bound(fake, speed):
 
 def test_estimate_says_when_it_waited_for_openems(fake, speed, monkeypatch):
     """The estimate's 300 s bound (rpc.ESTIMATE_LIMIT_S) running out while it waits for openEMS (another estimate
-    holds it) says so, not that its calibration and set-ups took too long."""
+    holds it) says so, not that timing openEMS and its set-ups took too long."""
     monkeypatch.setattr(rpc, "ESTIMATE_LIMIT_S", 0.5)
     with Engine() as srv:
         job = _pdn(srv)
-        srv.fw_lock.acquire()  # another estimate's calibration holds openEMS
+        srv.fw_lock.acquire()  # another estimate's probe holds openEMS
         try:
             err = _err(srv.m_pdn_fullwave_estimate, {"job_id": job, "mode": "quick"})
         finally:
@@ -783,7 +785,7 @@ def test_seconds_count_from_run(fake, speed, monkeypatch):
     monkeypatch.setattr(runner, "_clock", clock)
     with Engine() as srv:
         job = _pdn(srv)
-        srv.fw_lock.acquire()  # an estimate's calibration holds openEMS
+        srv.fw_lock.acquire()  # an estimate's probe holds openEMS
         t0 = clock.now()
         fw = srv.m_pdn_fullwave_run({"job_id": job, "mode": "quick", "preset": "fast"})
         time.sleep(0.3)

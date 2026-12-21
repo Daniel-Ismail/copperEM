@@ -90,7 +90,7 @@ FINISH_S = 30.0  # s of a check's time limit kept for its comparison and sign-of
 FW_RUNS_MIN_S = 60.0  # s: the least time limit less FINISH_S a check is given (pdn.fullwave.estimate / run refuse
 # a shorter limit, naming FINISH_S + this): a run stopped at its deadline keeps its tail inside its share
 # (runner.tail_s(), 37 s) and its openEMS set-up (seconds on the presets), so a shorter one could not stop one run
-ESTIMATE_LIMIT_S = 300.0  # pdn.fullwave.estimate: its calibrations and set-ups (once per preset, cached) stopped then
+ESTIMATE_LIMIT_S = 300.0  # pdn.fullwave.estimate: its timings of openEMS (once per preset, cached) stopped then
 KEEP_FW = 2  # finished full-wave checks kept, most recently finished or fetched; a running one is always kept
 KEEP_APPLIED = 4  # per kept check: the PDN results it was applied to (pdn.result / report.export with its fw_job_id)
 FW_VERSION_TTL_S = 10.0  # s: _fw_version looks openEMS up again (a probe: a process started) at most this often
@@ -285,7 +285,7 @@ class Server(Endpoint):
         self.return_pool = ThreadPoolExecutor(max_workers=2)  # each DC job's return solve, beside its rail solve
         # full-wave checks (pdn.fullwave.run): one at a time (fw_active, its id), on their own worker; kept as the PDN
         # jobs are (KEEP_FW finished ones), evicted ids in fw_gone. fw_lock: one user of openEMS at a time (a check,
-        # or an estimate's calibration and set-ups). fw_cancels: every running check's and estimate's cancel (close).
+        # or an estimate's timing of openEMS). fw_cancels: every running check's and estimate's cancel (close).
         self.fw_jobs: OrderedDict[str, _FwJob] = OrderedDict()  # least recently finished or fetched first
         self.fw_gone: set[str] = set()
         self.fw_active: str | None = None
@@ -1060,7 +1060,7 @@ class Server(Endpoint):
     def m_pdn_fullwave_estimate(self, params: dict) -> dict:
         """The check's estimate per preset before it runs (spec §6.7; docs/rpc.md): runner.estimate_check of each
         preset's model (a row {preset, refused} when it is refused), runner.default_preset over them, the default's
-        fields at the top level. It calibrates and sets up openEMS in this request (bounded by ESTIMATE_LIMIT_S, its
+        fields at the top level. It times openEMS on the board in this request (bounded by ESTIMATE_LIMIT_S, its
         openEMS killed then); -32602 while a check runs."""
         mode, limit, region = _fw_mode(params), _fw_limit(params), _region_m(params.get("region_mm"))
         job_id, job = self._pdn_kept(params)
@@ -1110,10 +1110,10 @@ class Server(Endpoint):
                 if waited:
                     raise RpcError(FULLWAVE_ERROR, f"the estimate waited {ESTIMATE_LIMIT_S:g} s for openEMS, which "
                                                    "another estimate was using (a running check is refused at once): "
-                                                   "stopped before its own calibration; estimate again when that one "
+                                                   "stopped before timing openEMS itself; estimate again when that one "
                                                    "has ended") from None
-                raise RpcError(FULLWAVE_ERROR, f"the estimate took longer than {ESTIMATE_LIMIT_S:g} s (openEMS's "
-                                               "calibration and set-ups): stopped, its openEMS killed") from None
+                raise RpcError(FULLWAVE_ERROR, f"the estimate took longer than {ESTIMATE_LIMIT_S:g} s (timing "
+                                               "openEMS and its set-ups): stopped, its openEMS killed") from None
             raise RpcError(*_classify_error(e)) from None
         finally:
             timer.cancel()
@@ -1189,7 +1189,7 @@ class Server(Endpoint):
 
     def _fw_check(self, fj: _FwJob, exe: OpenEms, board: Board, job: _PdnJob) -> None:
         """The check (pdn.fullwave.run's job): its model, its estimate (the expected steps and speed for the ETA;
-        the calibration and time step usually cached by the estimate before), the runs within the time limit less
+        openEMS's speed and time step usually cached by the estimate before), the runs within the time limit less
         FINISH_S, counted from pdn.fullwave.run (fj.started: the wait for openEMS counts), then the FwResult, applied
         to its PDN job (run_pdn_rail with fullwave=: compared, a full check signing off) and its wire form; done in
         _fw_checked. Cancelled: FullwaveError(CANCELLED). Its PDN job's plane model is kept cached until it ends
