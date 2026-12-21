@@ -14,6 +14,7 @@ NetClass = Literal["power", "switching", "high_speed", "rf", "analog", "low_spee
 PLANE_AREA_MIN_M2 = 50e-6  # a net owning more zone fill than this is treated as a supply/reference net
 _REGULATOR = re.compile(r"(?i)(buck|reg|tps|lt|lm|mp|rt)\d")
 _SW_PIN = re.compile(r"(?i)(^|[^A-Z])(SW|LX|PH)\d*([^A-Z]|$)")
+_INDUCTOR_REF = re.compile(r"^L\d+$")
 _POWER_NAME = re.compile(r"(?i)(^\+?\d+V\d*)|((^|[^A-Z])(VDD|VCC|VBAT|VIN|VSYS|VBUS)([^A-Z]|$))")
 _RF_LIB = re.compile(r"(?i)u\.?fl|sma|ipex|antenna")
 _RF_NAME = re.compile(r"(?i)^RF_")
@@ -53,6 +54,9 @@ def classify(board: Board, overrides: dict[str, NetClass] | None = None,
     pads_by_net: dict[str, list] = {}
     for p in board.pads:
         pads_by_net.setdefault(p.net, []).append(p)
+    pad_count: dict[str, int] = {}
+    for p in board.pads:
+        pad_count[p.ref] = pad_count.get(p.ref, 0) + 1
     fill_area: dict[str, float] = {}
     for z in board.zones:
         fill_area[z.net] = fill_area.get(z.net, 0.0) + sum(_shoelace(r) for r in z.filled)
@@ -78,6 +82,12 @@ def classify(board: Board, overrides: dict[str, NetClass] | None = None,
             if fp and _SW_PIN.search(pin) and (_REGULATOR.search(fp.value) or _REGULATOR.search(fp.lib_id)):
                 c = Classification(net, "switching", 1, f"pin {p.ref}.{p.number} ({pin}) of regulator {fp.value}")
                 break
+        if c is None:  # rule 1, whatever the regulator is called: a switch pin that feeds an inductor
+            sw = next((p for p in pads if _SW_PIN.search(p.pin_function or p.number)), None)
+            ind = next((p.ref for p in pads if _INDUCTOR_REF.match(p.ref) and pad_count.get(p.ref) == 2), None)
+            if sw is not None and ind is not None and sw.ref != ind:
+                c = Classification(net, "switching", 1, f"pin {sw.ref}.{sw.number} ({sw.pin_function or sw.number}) "
+                                                        f"feeds inductor {ind}")
         if c is None and _POWER_NAME.search(net):
             c = Classification(net, "power", 2, "name looks like a supply rail")
         if c is None and fill_area.get(net, 0.0) > PLANE_AREA_MIN_M2:

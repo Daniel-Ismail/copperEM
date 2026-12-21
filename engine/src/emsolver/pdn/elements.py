@@ -63,10 +63,16 @@ def z_vrm(v: Vrm, f: np.ndarray) -> np.ndarray:
 
 _SI = {"p": 1e-12, "n": 1e-9, "u": 1e-6, "µ": 1e-6, "μ": 1e-6, "m": 1e-3, "": 1.0}
 _VAL = re.compile(r"^\s*(\d+(?:[.,]\d+)?)\s*([pnuµμm]?)(\d*)\s*F?(?![a-zA-Z])", re.IGNORECASE)
+_LIB_VAL = re.compile(r"^\s*C_([^_\s]+)(?:_|\s*$)")
 
 
 def parse_value(s: str) -> float | None:
-    """Capacitance from a footprint value such as '100nF', '22uF', '4u7', '0.1uF/16V'; None if not a value."""
+    """Capacitance from a footprint value such as '100nF', '22uF', '4u7', '0.1uF/16V'; None if not a value.
+    A library-style value that names the part, C_<value>[_<package>...] ('C_100n_0402', 'C_4u7_0402'), gives the
+    capacitance of its <value> token."""
+    lib = _LIB_VAL.match(s or "")
+    if lib:
+        s = lib.group(1)
     m = _VAL.match(s or "")
     if not m:
         return None
