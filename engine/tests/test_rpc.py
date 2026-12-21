@@ -975,6 +975,12 @@ PLANE_KEYS = {"model", "ports", "effectiveness", "quality", "legacy_z", "other_l
 DEMO_PORTS = ["C10", "C11", "C30", "C31", "C32", "C33", "U1", "U3"]  # Z_board's order: decaps, loads, the VRM
 
 
+def _row_approx(want: dict, **tol) -> dict:
+    """A row of the effectiveness table as pytest.approx takes it: the numbers within the tolerance, the rest (the
+    part's ref, a None) by equality (pytest 9.2 refuses a string under a relative tolerance)."""
+    return {k: v if v is None or isinstance(v, (str, bool)) else pytest.approx(v, **tol) for k, v in want.items()}
+
+
 def _job(srv, rail=RAIL, board_id=None):
     """(job_id, pdn.result) of a PDN job on the demo board (opened when board_id is None)."""
     bid = board_id or srv.m_board_open({"path": str(DEMO)})["board_id"]
@@ -1081,7 +1087,7 @@ def test_pdn_effectiveness_cursor(monkeypatch):
         same = srv.m_pdn_effectiveness({"job_id": job, "f_hz": cursor})
         assert same["f_hz"] == cursor and same["note"] is None
         for a, b in zip(same["effectiveness"], r["effectiveness"], strict=True):
-            assert a["ref"] == b["ref"] and a == pytest.approx(b, rel=1e-12)
+            assert a == _row_approx(b, rel=1e-12)
         t = time.perf_counter()
         at = srv.m_pdn_effectiveness({"job_id": job, "f_hz": 20e6})
         dt = time.perf_counter() - t
@@ -1090,7 +1096,7 @@ def test_pdn_effectiveness_cursor(monkeypatch):
         want = independent(result, 20e6)
         assert [x["ref"] for x in at["effectiveness"]] == [x["ref"] for x in want] == DEMO_PORTS[:6]
         for a, w in zip(at["effectiveness"], want):
-            assert a == pytest.approx(w, rel=1e-9)
+            assert a == _row_approx(w, rel=1e-9)
         for a, b in zip(at["effectiveness"], r["effectiveness"]):  # the cursor moves the share only
             assert (a["dist_mm"], a["l_eff_h"], a["dz_removed_ohm"]) == pytest.approx(
                 (b["dist_mm"], b["l_eff_h"], b["dz_removed_ohm"]), rel=1e-12)
@@ -1113,14 +1119,14 @@ def test_pdn_effectiveness_cursor(monkeypatch):
         assert f"({abs(off) * 100:.2g} % {'above' if off > 0 else 'below'} it; no plane solve)" in snap["note"]
         assert "of its" not in snap["note"]  # every frequency of the run held: nothing more to say
         for a, w in zip(snap["effectiveness"], independent(result, float(result.f[k]))):
-            assert a == pytest.approx(w, rel=1e-9)
+            assert a == _row_approx(w, rel=1e-9)
         monkeypatch.setattr(rpc, "curve_for", real)
         # above the 2D sweep's top (the cursor on an applied full check's longer sweep): the rows at the top, said so
         top = float(result.f[-1])
         up = srv.m_pdn_effectiveness({"job_id": job, "f_hz": 2e9})
         assert up["f_hz"] == top and f"its top, {top:.6g} Hz" in up["note"] and "2e+09 Hz asked for" in up["note"]
         for a, w in zip(up["effectiveness"], independent(result, top)):
-            assert a == pytest.approx(w, rel=1e-9)
+            assert a == _row_approx(w, rel=1e-9)
         for bad in ({"f_hz": 0}, {"f_hz": -1e6}, {"f_hz": "1e6"}, {"f_hz": True}, {"f_hz": 1e4}, {}):
             assert _rpc_error(srv.m_pdn_effectiveness, {"job_id": job, **bad}).code == -32602, bad
         low = _rpc_error(srv.m_pdn_effectiveness, {"job_id": job, "f_hz": 1e4}).message  # only below the start
@@ -1422,7 +1428,7 @@ def test_partly_held_direct_sweep_touchstone_refused_effectiveness_said(monkeypa
         want = effectiveness(curve.zb(f3, 1.0), z_elements(f3, curve.ports, curve.decaps, curve.vrm), f3, curve.load,
                              curve.ports, f_at, None)
         for a, w, own in zip(got["effectiveness"], want, r.effectiveness, strict=True):  # dz_removed_ohm: the job's
-            assert a == pytest.approx(dict(w, dz_removed_ohm=own["dz_removed_ohm"]), rel=1e-12)
+            assert a == _row_approx(dict(w, dz_removed_ohm=own["dz_removed_ohm"]), rel=1e-12)
             assert own["dz_removed_ohm"] is not None
 
 
