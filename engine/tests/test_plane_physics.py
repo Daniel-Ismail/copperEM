@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import sys
 from pathlib import Path
 
 import numpy as np
@@ -43,12 +42,10 @@ def test_series_shunt():
     assert y == pytest.approx(1j * 2 * np.pi * f * 8.8541878128e-12 * 4.0 * (1 - 0.02j) / 1e-4)
 
 
-def test_cavity_default_unchanged():  # bit-identical to main for the demo plane
-    z = z_cavity(P_DEMO, F)
-    if sys.platform == "linux":
-        assert np.array_equal(z, Z_MAIN)
-    else:  # Z_MAIN was captured on Linux x86-64; other platforms' libm differ in the last bits
-        np.testing.assert_allclose(z, Z_MAIN, rtol=1e-12, atol=0)
+def test_cavity_default_unchanged():  # main's numbers for the demo plane, to the last few bits
+    # not bit for bit: numpy picks its sin/cos/exp kernels by CPU (AVX-512 or not) and platform, which differ in the
+    # last bits (CI's Linux runners differ from one another); any change to the model moves z far more than 1e-12
+    np.testing.assert_allclose(z_cavity(P_DEMO, F), Z_MAIN, rtol=1e-12, atol=0)
 
 
 def test_full_zs_shifts_first_resonance_down_by_about_delta_over_2d():

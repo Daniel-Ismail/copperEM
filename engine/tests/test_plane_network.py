@@ -136,7 +136,10 @@ def test_z_board_is_the_branch_lift():  # the textbook (T^T W^-1 T)^-1 with expl
     ref = _lift(ports, branches, cols, zv)
     for k in range(len(F_CHECK)):  # the loop part too: Z_board less its (nearly rank-1) plane-capacitance part
         d = zb[k] - zb[k, LOAD, LOAD]
-        assert np.abs(zb[k] - ref[k]).max() <= 1e-9 * np.abs(zb[k]).max()
+        # 1e-9, or what Z_board's conditioning allows (10 cond eps: at 100 kHz cond is 3.7e7, so 4e-8; one CI runner's
+        # BLAS gave 1.3e-9 there, this machine's 3.8e-10)
+        tol = max(1e-9, 10 * np.linalg.cond(zb[k]) * np.finfo(float).eps)
+        assert np.abs(zb[k] - ref[k]).max() <= tol * np.abs(zb[k]).max()
         assert np.abs(d - (ref[k] - ref[k, LOAD, LOAD])).max() <= 1e-7 * np.abs(d).max()
 
 
