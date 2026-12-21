@@ -346,6 +346,33 @@ def test_dense_port_field_not_passive_noted(pitch_mm):
         assert model.ok and not model.notes
 
 
+@pytest.mark.parametrize("pitch_mm", [0.5, 1.5])
+def test_dense_modes_fall_back_to_divide_and_conquer(pitch_mm, monkeypatch):
+    """The dense path's eigh(..., subset_by_index) (LAPACK dsyevr) can fail with "Internal Error." on some builds
+    (scipy 1.17.1 on Windows): the modes are then taken from the full divide-and-conquer eigh (driver "evd"), the
+    largest n_op eigenpairs, in the same ascending order: the same ok, notes and z_vias."""
+    r = 0.2 * MM
+    ports = []
+    for k, xy in enumerate(_grid(pitch_mm * MM)):
+        node = ViaNode(f"V{k}", "VDD", 0, xy, r, 1)
+        ports.append(Port(f"P{k}", "decap", f"P{k}", xy, "F.Cu", (node,), (0.0,), ()))
+    s = build_system([_square(0, "In1.Cu", "In2.Cu", "In2.Cu", "In1.Cu")], ports, [], 1 * MM)
+    f = np.logspace(6, 9, 7)
+    want = build_modal(s, 1e9)
+    real, subset_calls = modal.eigh, []
+
+    def failing(a, *args, **kw):
+        if "subset_by_index" in kw:
+            subset_calls.append(kw["subset_by_index"])
+            raise np.linalg.LinAlgError("Internal Error.")
+        return real(a, *args, **kw)
+
+    monkeypatch.setattr(modal, "eigh", failing)
+    got = build_modal(s, 1e9)
+    assert subset_calls and got.ok == want.ok and [str(n) for n in got.notes] == [str(n) for n in want.notes]
+    assert np.allclose(got.z_vias(f), want.z_vias(f), rtol=1e-9, atol=0)
+
+
 def test_stitch_runs_not_positive_definite_noted():
     """GND In1 / VDD In2 / GND In3 with a 4 x 4 field of GND stitches at 0.5 mm pitch, r = 0.2 mm, and a near-zero
     via segment: the runs' inductance diag(run_l) + Λ_rr is indefinite: a CAUTION note, ok False."""

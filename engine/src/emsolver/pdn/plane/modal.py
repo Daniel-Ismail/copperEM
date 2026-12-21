@@ -32,7 +32,8 @@ below λ_cut is counted exactly first (the inertia of the augmented matrix shift
 eigsh's k; Lanczos can miss a copy of a multiple eigenvalue (a rectangle's lattice has them), so further rounds
 deflate the modes found and look for the rest until the count is met (a Weyl estimate, raised until the cut is
 passed, where the count is not available). λ_m is then the Rayleigh quotient of φ_m, and a system with few unknowns
-takes the whole spectrum densely.
+takes the whole spectrum densely (LAPACK's subset solver, dsyevr; where it fails with an internal error, as scipy 1.17.1
+does on some Windows builds, the full divide-and-conquer solver, dsyevd, whose largest eigenpairs are the same modes).
 
 Static responses, one per port column, the port's charge less its constant-mode part in the C metric (B~):
 - lossless, Ψ0 = Γ^+ B~ (with its run currents J0): the shifted solve, corrected to σ = 0 exactly along the modes
@@ -89,7 +90,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 import scipy.sparse as sp
-from scipy.linalg import eigh, null_space
+from scipy.linalg import LinAlgError, eigh, null_space
 from scipy.sparse.linalg import LinearOperator, eigsh, splu
 
 from ...constants import EPS0, MU0, RHO_CU_20
@@ -512,7 +513,12 @@ def _modes(sys: PlaneSystem, solve, cap: np.ndarray, phi0: np.ndarray, sigma: fl
         theta, y = np.zeros(0), np.zeros((n, 0))
     elif n_op <= DENSE_MAX:  # every mode
         s = apply(np.eye(n), np.zeros((n, 0)))
-        theta, y = eigh(0.5 * (s + s.T), subset_by_index=[n - n_op, n - 1])
+        sym = 0.5 * (s + s.T)
+        try:
+            theta, y = eigh(sym, subset_by_index=[n - n_op, n - 1])
+        except LinAlgError:  # LAPACK's dsyevr can report an internal error (scipy 1.17.1, Windows): the full D&C solve
+            theta, y = eigh(sym, driver="evd")
+            theta, y = theta[n - n_op:], y[:, n - n_op:]  # the largest n_op, ascending as the subset call gives them
     else:
         if expected is None:  # Weyl: modes up to k^2 = λ mu0 eps of a plane of area A ~ A k^2 / (4 pi), per cavity
             d = np.array([c.d for c in sys.cavities])
