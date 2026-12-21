@@ -333,12 +333,11 @@ const ROOT = path.resolve(APP, '..')
 const ENGINE = String.raw`import os, sys
 work = os.environ["E2E_FW_WORK"]
 sys.path[:0] = [os.path.join(os.environ["E2E_FW_ROOT"], d) for d in ("engine/tests", "validation")]
+from pathlib import Path
+from fake_exe import make_exe
 from test_fullwave_runner import FAKE
-exe = os.path.join(work, "bin", "openEMS")
-os.makedirs(os.path.dirname(exe), exist_ok=True)
-with open(exe, "w") as fh:
-    fh.write(FAKE.format(python=sys.executable))
-os.chmod(exe, 0o755)
+os.makedirs(os.path.join(work, "bin"), exist_ok=True)
+exe = str(make_exe(Path(work, "bin", "openEMS"), FAKE.format()))  # openEMS.exe on Windows
 for k in ("starts.log", "setups.log"):
     open(os.path.join(work, k), "w").close()
 os.environ.update(FAKE_OEMS_LOG=os.path.join(work, "starts.log"), FAKE_OEMS_SETUP_LOG=os.path.join(work, "setups.log"),
