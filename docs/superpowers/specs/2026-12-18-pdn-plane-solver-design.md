@@ -107,6 +107,8 @@ layer A and a reference-net fill on layer B, where A and B are the nearest such 
   its geometry) and case 7 (openEMS) measure what this costs.
 - Rail copper with no reference facing it is not a cavity (its area fraction is reported). A rail with no cavity at
   all uses the legacy lumped model, as today.
+- **CI-fix ruling R-CI.6 (2026-12-21):** a rail whose VRM has no port in the plane model (fed through traces) also
+  uses the legacy lumped model, with a note saying why, as a rail whose sign-off port is not in the plane model.
 - Edges are magnetic walls (PMC, no fringing). Fringing and plate-edge coupling into a GND-GND region are what the
   full-wave check measures. **Amended 2026-12-20 (R20.10, Task 20d):** each cavity is meshed on its outline grown by
   Hammerstad's (1975) microstrip edge extension Δ(d, εr) at its free edges (holes that are not filled-back antipads

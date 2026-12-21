@@ -25,7 +25,10 @@ The run.
 5. Sweep. Z_board (network.z_board, kept ports) at each εr scale of the corners, the elements attached per ESL and
    derate corner (network.z_elements, z_in), on pdn.run's grid with its peak refinement and corners (pdn.run._sweep,
    _refine_peaks: the legacy model's helpers, taking this model's z_of). The sign-off port is spec.port_ref; a
-   sign-off port left out of Z_board gives the legacy model with an UNVALIDATED note naming why.
+   sign-off port left out of Z_board gives the legacy model with an UNVALIDATED note naming why. So does the VRM
+   (spec.source_ref in its "vrm" role: not also a decap or load, _vrm_ref) left out of Z_board (CI-fix ruling R-CI.6):
+   a regulator fed through traces reaches the planes through copper the plane model does not include, and without
+   it the curve has no VRM at all.
 6. Guard (spec §5.4). Z_in at the sign-off port with the elements attached, and Z_board's self term there less the
    constant (plane-capacitance) modes as both solves carry them, lossy (direct.constant_part: 1 / (j w eps sum_c C_c
    (1 - j tan_d,c)) per constant-mode set, from the solves' own Y'), which leaves the spreading; from the modal model
@@ -317,6 +320,7 @@ class _Plane:
     legacy: tuple[CavityPlane | None, tuple[str, str] | None] = (None, None)  # the legacy model's rectangle, layers
     lock: threading.Lock = field(default_factory=threading.Lock)  # one run at a time (the guard's remedy changes it)
     signoff: _Field | None = None  # the mesh the last run signed off on (fine or finer; the plane maps use it)
+    vrm: str | None = None  # the VRM's ref in its "vrm" role (_vrm_ref; the key's roles name it), else None
 
 
 _CACHE: OrderedDict[str, _Plane] = OrderedDict()
@@ -382,9 +386,11 @@ def plane_entry(board: Board, spec: RailSpec, decaps: list[Decap], f_top: float 
 
 def signoff_mesh(plane: _Plane, port_ref: str) -> _Field | None:
     """The mesh run_pdn_plane signs off on with this entry: the last run's (_Plane.signoff), else, before any run,
-    the first pair's finer one; None where the run gives the legacy model instead (no cavity, or port_ref not in
-    Z_board there)."""
+    the first pair's finer one; None where the run gives the legacy model instead (no cavity, or port_ref or the
+    entry's VRM, _Plane.vrm, not in Z_board there)."""
     if not plane.cavities or not _has_port(plane.fine, plane, port_ref):
+        return None
+    if plane.vrm is not None and not _has_port(plane.fine, plane, plane.vrm):
         return None
     return plane.fine if plane.signoff is None else plane.signoff
 
@@ -411,7 +417,8 @@ def run_pdn_plane(board: Board, spec: RailSpec, decaps: list[Decap], vrm: Vrm, z
     """The rail's PDN result on the plane model (module docstring): Z_in at spec.port_ref with corners, markers, ports,
     effectiveness, run quality, the legacy curve, the other loads, the validation state. f: the sweep grid (default
     1e5..1e9 Hz, 80 per decade), refined around every peak. mounts / mount_warnings: pipeline.pdn_models', for the
-    legacy model where the run falls back to it (no cavity; the sign-off port not in the plane model). fullwave: the
+    legacy model where the run falls back to it (no cavity; the sign-off port or the VRM not in the plane model,
+    module docstring step 5). fullwave: the
     rail's full-wave check (compare.FwResult), compared and, a current full check, signing off with the 2D model
     (module docstring: Full-wave)."""
     t0 = time.perf_counter()
@@ -432,6 +439,11 @@ def run_pdn_plane(board: Board, spec: RailSpec, decaps: list[Decap], vrm: Vrm, z
         if not any(plane.ports[i].ref == spec.port_ref for i in kept):
             why = Note(f"{spec.port_ref}, the sign-off port, is not in the plane model (see the notes before): "
                        "legacy lumped model used", UNVALIDATED)
+            return _legacy(board, spec, decaps, vrm, z_target, f_max, f, [*plane.notes, *plane.fine.notes, *zb_notes,
+                                                                         why], mounts, mount_warnings)
+        if plane.vrm is not None and not any(plane.ports[i].ref == plane.vrm for i in kept):  # R-CI.6
+            why = Note(f"{plane.vrm}, the VRM, is not connected to the planes in the plane model (see the notes before; "
+                       "a regulator fed through traces is not modelled yet): legacy lumped model used", UNVALIDATED)
             return _legacy(board, spec, decaps, vrm, z_target, f_max, f, [*plane.notes, *plane.fine.notes, *zb_notes,
                                                                          why], mounts, mount_warnings)
         lo, hi = grid.min(), grid.max()
@@ -509,7 +521,7 @@ def _build(board: Board, spec: RailSpec, decap_refs: list[str], f_top: float, ke
         coarse, fine = (base, other) if hb is not None else (other, base)
     legacy, _, layers = find_plane_and_layers(board, net, ref_net, spec.port_ref)
     return _Plane(key, cavities, list(dict.fromkeys([*notes, *([skip] if skip else [])])), ports, stitches, branches,
-                  fine, coarse, h, floor, f_top, legacy=(legacy, layers), net=net)
+                  fine, coarse, h, floor, f_top, legacy=(legacy, layers), net=net, vrm=_vrm_ref(spec, decap_refs))
 
 
 def _too_fine(plan, cavities: list[Cavity], net: str, ref_net: str) -> Note:
@@ -547,6 +559,12 @@ def _limits(rho: float) -> tuple[float, float]:
     spec §5.6's CONV_DZ and CONV_PEAK at rho = 1/2, scaled by (1 - rho^2) / (3 rho^2)."""
     k = (1 - rho * rho) / (3 * rho * rho)
     return CONV_DZ * k, CONV_PEAK * k
+
+
+def _vrm_ref(spec: RailSpec, decap_refs: list[str]) -> str | None:
+    """spec.source_ref when it has the "vrm" role among the ports (_roles: not also a decap or load), else None (no
+    source_ref, or one that is also a decap or load: _vrm_note)."""
+    return spec.source_ref if spec.source_ref and dict(_roles(spec, decap_refs)).get(spec.source_ref) == "vrm" else None
 
 
 def _vrm_note(spec: RailSpec, decap_refs: list[str]) -> list[Note]:

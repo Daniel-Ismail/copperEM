@@ -15,14 +15,17 @@ import io
 import json
 import math
 import os
+from dataclasses import replace
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from emsolver.classify import classify
 from emsolver.io.kicad import load_kicad_pcb
+from emsolver.notes import UNVALIDATED
 from emsolver.pdn.decap_detect import detect_decaps
-from emsolver.pipeline import run_rail
+from emsolver.pipeline import run_pdn_rail, run_rail
 from emsolver.project import load_project
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -143,6 +146,27 @@ def test_reference_solve_of_every_rail(board, project):
     for spec, r in zip(project.rails, got):  # the headline physics, readable
         assert r["dc"]["converged"] and r["dc"]["passed"], r["net"]
         assert r["dc"]["i_source_a"] == pytest.approx(sum(c for _, c in spec.sinks), rel=1e-3)  # current is conserved
+
+
+def test_rails_fed_through_traces_run_on_the_legacy_model(board, project):
+    """Each rail's regulator, the 0R link (R161, R162, R156), reaches the planes only through traces, which the plane
+    model does not include: no via from its pads enters a cavity of the rail (R161, R162: where the planes do not
+    overlap; R156: none within 10 mm). Without it the 2D curve has no VRM at all, so the rail runs on the legacy model
+    on its default plane_model "2d", with a note naming the VRM after the plane model's note on its port (CI-fix
+    ruling R-CI.6), and its curve is the legacy model's (plane_model "cavity")."""
+    for spec in project.rails:
+        assert spec.plane_model == "2d", spec.net
+        r = run_pdn_rail(board, spec)
+        assert r.model == "cavity" and r.quality is None and r.ports == [], spec.net
+        why = (f"{spec.source_ref}, the VRM, is not connected to the planes in the plane model (see the notes before; "
+               "a regulator fed through traces is not modelled yet): legacy lumped model used")
+        at = r.warnings.index(why)
+        assert r.warnings[at].severity == UNVALIDATED
+        assert any(w.startswith(f"{spec.source_ref} (vrm) is not ") for w in r.warnings[:at]), spec.net
+        legacy = run_pdn_rail(board, replace(spec, plane_model="cavity"))
+        for name in ("f", "z", "z_lo", "z_hi"):
+            assert np.array_equal(getattr(r, name), getattr(legacy, name)), (spec.net, name)
+        assert r.markers == legacy.markers and r.z_target == legacy.z_target, spec.net
 
 
 def test_gnd_return_of_a_rail_fed_through_a_0r_link_is_refused_with_the_reason(board, project):

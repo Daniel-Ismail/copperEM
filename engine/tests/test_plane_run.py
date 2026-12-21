@@ -339,6 +339,68 @@ def test_signoff_port_not_in_model_falls_back(fresh):
                for w in r.warnings)
 
 
+def _trace_fed_vrm_board(vias: bool):
+    """The small board with its VRM U5 at (26, 5) mm fed through a 12 mm F.Cu VDD trace from its VDD pad at (25, 4.5)
+    to a VDD via at (13, 4.5) into the plane (as the Kria K26's regulators, through a 0R link and traces); vias: U5
+    also has a via in each pad, as _board's."""
+    from emsolver.model import Track, Via
+
+    parts = [_load("U1", 15, 10), _decap("C1", 19, 10), _decap("C2", 8, 15), _vrm("U5", 26, 5)]
+    if not vias:
+        parts[-1]["pins"] = [(dx, dy, net, False) for dx, dy, net, _ in parts[-1]["pins"]]
+    board = plane_pair_board(a=30 * MM, b=20 * MM, d=0.2e-3, parts=parts)
+    trace = Track("F.Cu", "VDD", (25 * MM, 4.5 * MM), (13 * MM, 4.5 * MM), 0.5 * MM)
+    feed = Via("VDD", (13 * MM, 4.5 * MM), 0.4 * MM, 0.2 * MM, ("F.Cu", "B.Cu"))
+    return dataclasses.replace(board, tracks=[*board.tracks, trace], vias=[*board.vias, feed])
+
+
+def test_vrm_not_in_plane_model_falls_back(fresh):
+    """CI-fix ruling R-CI.6: a rail whose regulator (spec.source_ref, role "vrm") is not in the plane model's port
+    matrix gets the legacy model, as one whose sign-off port is not: the plane notes first (U5 not locally
+    connected: its trace reaches a via only 12 mm away), then the note naming the VRM."""
+    board = _trace_fed_vrm_board(vias=False)
+    r = _run(board)
+    legacy = run_pdn(board, "VDD", "GND", "U1", DECAPS, VRM, Z_TARGET, 1.0, 1.0, F_MAX)
+    assert r.model == legacy.model == "cavity" and r.quality is None and r.z_board_key is None
+    for name in ("f", "z", "z_lo", "z_hi"):
+        assert np.array_equal(getattr(r, name), getattr(legacy, name)), name
+    assert r.markers == legacy.markers
+    why = ("U5, the VRM, is not connected to the planes in the plane model (see the notes before; a regulator fed "
+           "through traces is not modelled yet): legacy lumped model used")
+    at = r.warnings.index(why)
+    assert r.warnings[at].severity == UNVALIDATED
+    port = next(k for k, w in enumerate(r.warnings) if w.startswith("U5 (vrm) is not locally connected"))
+    assert port < at and r.warnings[port].severity == UNVALIDATED
+    assert r.warnings[at + 1:] == legacy.warnings  # then the legacy model's own, as with the sign-off port
+    # the plane map follows the curve: the legacy map (pdn.planemap.plane_map)
+    from emsolver.pdn.plane.planemap import plane_maps
+    from emsolver.pdn.planemap import plane_map
+
+    (m,) = plane_maps(board, _spec(), DECAPS, VRM, 2e7, 24)
+    ref = plane_map(board, _spec(), DECAPS, VRM, 2e7, 24)
+    assert np.array_equal(m.z_ohm, ref.z_ohm, equal_nan=True) and m.z_port_ohm == ref.z_port_ohm
+
+
+def test_vrm_with_vias_into_the_plane_runs_2d(fresh):
+    """The same board with a via in each of U5's pads: U5 is a port of the plane model and the 2D model runs."""
+    r = _run(_trace_fed_vrm_board(vias=True))
+    assert r.model == "2d" and r.quality is not None
+    assert [p["ref"] for p in r.ports] == ["C1", "C2", "U1", "U5"]
+    assert not any("the VRM, is not connected" in w for w in r.warnings)
+
+
+def test_vrm_rule_only_for_a_vrm_role(fresh):
+    """No source_ref, or a source_ref that is also a decap or load of the rail (its existing _vrm_note): no VRM port
+    is asked for, so the rule does not apply and the 2D model runs."""
+    board = _trace_fed_vrm_board(vias=False)
+    assert _run(board, _spec(source="")).model == "2d"
+    pr.clear_cache()  # the same ports' roles, so the same cache entry: the _vrm_note is made when it is built
+    both = _run(board, _spec(source="U1"))
+    assert both.model == "2d"
+    assert any("U1, the VRM, is also a load port of the rail" in w for w in both.warnings)
+    assert not any("the VRM, is not connected" in w for w in both.warnings)
+
+
 # ---- the run on the small board ------------------------------------------------------------------------------------
 
 @cache

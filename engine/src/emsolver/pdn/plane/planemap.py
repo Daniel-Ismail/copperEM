@@ -5,8 +5,8 @@ groups, run._element_decaps, and the VRM), each cavity's voltage V(rail plate) -
 outline, |V| in ohm.
 1. The rail's cache entry (run.plane_entry: run_pdn_plane's, else built as it builds it) and the mesh the last run
    signed off on (run.signoff_mesh: the first pair's finer mesh before any run). Where run_pdn_plane gives the legacy
-   model (no cavity, or the sign-off port not in Z_board) the map is the legacy one (pdn.planemap.plane_map),
-   as the curve is.
+   model (no cavity, or the sign-off port or the VRM not in Z_board) the map is the legacy one
+   (pdn.planemap.plane_map), as the curve is.
 2. The port currents: the via-level Z at f from the mesh's field model (its modal model, or direct solves where the run
    swept with them), lifted to Z_board (network.z_board); 1 A into the load, I_E = -(Z_EE + Z_el)^-1 Z_EL at the
    ports with an element, the other loads open (network.port_currents). The load's voltage is then Z_in, the curve's

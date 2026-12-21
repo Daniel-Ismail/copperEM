@@ -154,7 +154,10 @@ impedance at the rail's sign-off port (`port`). `"cavity"` is the legacy model (
 on one lumped node), every number, warning and finding as before. Anything else is -32602. `project.open` returns
 each rail with its `plane_model` and also `plane_model_defaulted: [net]`, the rails whose file has no `plane_model`
 (they now run on the plane model); `project.save` writes the key only when it is `"cavity"`. A rail on `"2d"` with no
-plane pair, or whose sign-off port is not on the planes, gets the legacy result, with a warning saying why.
+plane pair, or whose sign-off port is not on the planes, gets the legacy result, with a warning saying why. So does a
+rail whose regulator (`source`, when it is not also a decap or load of the rail) has no port on the planes, e.g. one
+fed through traces with no via from its pads into the planes (`unvalidated` warning `<ref>, the VRM, is not connected
+to the planes in the plane model (...): legacy lumped model used`).
 
 `model` is the model of the result: `"2d"` or `"cavity"`. On `"cavity"` the plane model's fields are empty:
 `ports` and `effectiveness` `[]`, `other_loads` `{}`, `quality`, `legacy_z` and `plane_validated` `null`. On `"2d"`:
