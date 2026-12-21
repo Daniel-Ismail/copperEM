@@ -206,10 +206,53 @@ def test_demo_element_only_rerun_under_half_second():  # R12.7: the kept Z_board
     assert _plane_timing("demo")["rerun_s"] < 0.5
 
 
+SERIAL_SHARE = 0.081  # the 8-layer run's serial share: T(p) = 7.1 + 80.9 / p s fits 88.0 / 47.8 / 27.3 s on 1 / 2 / 4 cores
+
+
+def physical_cores() -> int:
+    """The physical cores this process may run on: on Linux the distinct (physical_package_id, core_id) pairs of the
+    CPUs in its affinity set (SMT siblings share one), elsewhere, or if the topology cannot be read, os.cpu_count()."""
+    import os
+
+    try:
+        cores = set()
+        for cpu in os.sched_getaffinity(0):
+            top = f"/sys/devices/system/cpu/cpu{cpu}/topology"
+            with open(f"{top}/physical_package_id") as pk, open(f"{top}/core_id") as co:
+                cores.add((pk.read().strip(), co.read().strip()))
+        if cores:
+            return len(cores)
+    except (AttributeError, OSError, ValueError):
+        pass
+    return os.cpu_count() or 1
+
+
+def limit_8layer_s(p: int) -> float:
+    """30 s (spec §9: 8 layers, 100 x 80 mm, 60 decaps, on 4 cores) on 4 or more physical cores; on fewer the same speed
+    scaled by Amdahl's law with the serial share SERIAL_SHARE (p = 2: 52.2 s, p = 1: 96.5 s)."""
+    if p >= 4:
+        return 30.0
+    s = SERIAL_SHARE
+    return 30.0 * (s + (1 - s) / p) / (s + (1 - s) / 4)
+
+
 @pytest.mark.perf
-def test_8layer_100x80_60_decaps_under_30s():  # synthetic board from validation/cases.py; 26.7-29.3 s on 4 cores
+def test_8layer_100x80_60_decaps_under_30s():
+    """Synthetic board from validation/cases.py; 26.7-29.3 s on 4 physical cores. The target is for 4 physical cores:
+    GitHub's 4-vCPU runner is 2 cores with SMT (44 s), so on fewer cores the limit scales (limit_8layer_s)."""
+    import os
+
     got = _plane_timing("8layer")
-    assert got["model"] == "2d" and got["run_s"] < 30.0
+    p = physical_cores()
+    limit = limit_8layer_s(p)
+    print(f"8-layer 100x80: {got['run_s']:.1f} s on {p} physical / {os.cpu_count()} logical cores, limit {limit:.1f} s")
+    assert got["model"] == "2d" and got["run_s"] < limit
+
+
+def test_8layer_limit_scales_with_physical_cores():
+    assert limit_8layer_s(4) == limit_8layer_s(16) == 30.0
+    assert limit_8layer_s(2) == pytest.approx(52.2, abs=0.05) and limit_8layer_s(1) == pytest.approx(96.5, abs=0.05)
+    assert 1 <= physical_cores() <= (__import__("os").cpu_count() or 1)
 
 
 @pytest.mark.perf
