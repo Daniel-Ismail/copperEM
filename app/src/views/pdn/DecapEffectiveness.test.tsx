@@ -193,6 +193,21 @@ test('every cell carries a title tooltip with its full text; a missing ΔZ says 
   expect(missing.title).toBe('Not computed: the run kept no Z_board up to f_max')
 })
 
+test('a part with no conductive path to the load (l_eff_h null) shows a dash with a title and sorts last both ways', async () => {
+  const rows: EffectivenessRow[] = [...ROWS, { ref: 'C44', dist_mm: 2, l_eff_h: null, share: 0, dz_removed_ohm: 0 }]
+  await setup({ effectiveness: rows }); mount()
+  expect(col(0)).toEqual(['C40', 'C10', 'C20', 'C44']) // default: L_eff ascending, the missing loop last
+  const cell = body().find((r) => r.getAttribute('data-ref') === 'C44')!.children[3] as HTMLElement
+  expect(cell.textContent).toBe('—')
+  expect(cell.title).toBe('no conductive path to the load in the plane model')
+  fireEvent.click(header(/L_eff/))
+  expect(header(/L_eff/).getAttribute('aria-sort')).toBe('descending')
+  expect(col(0)).toEqual(['C20', 'C10', 'C40', 'C44']) // still last
+  expect(col(3)).toEqual(['300', '120', '60.0', '—'])
+  fireEvent.click(header(/Distance/)) // other columns sort it as any row
+  expect(col(0)).toEqual(['C40', 'C44', 'C10', 'C20'])
+})
+
 test('clearing the cursor returns to the rows own share and drops an in-flight answer', async () => {
   await setup(); mount()
   vi.useFakeTimers()

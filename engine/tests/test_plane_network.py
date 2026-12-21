@@ -453,6 +453,33 @@ def test_effectiveness_needs_its_frequencies_on_the_sweep():
         effectiveness(zb[1:], z_el[1:], F_CHECK[1:] * 1.5, LOAD, ports, F_CHECK[2] * 1.5, None)
 
 
+def test_effectiveness_no_conductive_path_has_no_l_eff():
+    """A decap port on a plane island of its own (no conductive path to the load in the plane model, e.g. a part
+    whose island reaches the rail only through traces) couples to the load at most capacitively: its loop reactance
+    Im(Z_LL - Z_LC - Z_CL + Z_CC) at F_LEFF is the two islands' plane capacitances, negative. Its l_eff_h is None,
+    not a negative inductance; share and dz_removed_ohm as for any part. A part on the load's island keeps its loop
+    inductance. Islands A (10 nF: U1, C1) and B (2 nF: C2), nothing between them."""
+    f = np.array([1e6, 1e7])
+    w = 2 * np.pi * f
+    za, zb_ = 1 / (1j * w * 10e-9), 1 / (1j * w * 2e-9)
+    zb = np.zeros((len(f), 3, 3), dtype=np.complex128)
+    zb[:, 0, 0] = za + 1j * w * 400e-12  # U1
+    zb[:, 1, 1] = za + 1j * w * 500e-12  # C1
+    zb[:, 0, 1] = zb[:, 1, 0] = za + 1j * w * 100e-12  # their mutual: loop 400 + 500 - 2 x 100 = 700 pH
+    zb[:, 2, 2] = zb_ + 1j * w * 500e-12  # C2, on island B
+    ports = [_fake_port("U1", "load"), _fake_port("C1", "decap", 2e-3), _fake_port("C2", "decap", 0.0, 8e-3)]
+    d = Decap("100n", 2, 100e-9, 10e-3, 0.5e-9, 1.0, "datasheet", True, ("C1", "C2"))
+    z_el = z_elements(f, ports, [d], Vrm(1e-3, 1e-9, "default"))
+    loop = (zb[0, 0, 0] + zb[0, 2, 2]).imag / w[0]
+    assert loop < 0  # what the row used to report: a "negative inductance"
+    c1, c2 = effectiveness(zb, z_el, f, 0, ports, 1e7, np.ones(len(f), dtype=bool))
+    assert c1["ref"] == "C1" and c1["l_eff_h"] == pytest.approx(700e-12, rel=1e-12) and c1["share"] > 0.5
+    assert c2["ref"] == "C2" and c2["l_eff_h"] is None
+    assert c2["share"] == 0.0 and c2["dz_removed_ohm"] == 0.0 and c2["dist_mm"] == pytest.approx(8.0)
+    (one,) = effectiveness(zb[:, :2, :2], z_el[:, :2], f, 0, ports[:2], 1e7, None)  # without C2: C1's row as before
+    assert one["l_eff_h"] == c1["l_eff_h"] and one["share"] == pytest.approx(c1["share"], rel=1e-12)
+
+
 def test_effectiveness_open_decap_row():  # a decap port with no element: no share, removing it changes nothing
     ports, zb, z_el = _attached()
     z_open = z_el.copy()

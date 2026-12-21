@@ -13,7 +13,9 @@ model's lumped node and rectangular cavity (no z_cavity, _z_total or plane_capac
   Z_EL: each part's pads and vias and the plane spreading): two limits of Z_in, not terms of it. The board alone needs
   Z_board at its frequency; without it, it is not computed and the text says so.
 - "Add k parts" adds them next to the group's part with the lowest loop to the load (effectiveness' l_eff_h), in
-  parallel with it: its element divided accordingly, Z_board unchanged (_GrownPlane). Z_board comes from the run's
+  parallel with it: its element divided accordingly, Z_board unchanged (_GrownPlane). A row with l_eff_h None (no
+  conductive path to the load in the plane model: capacitive coupling only) has no loop: it is never the best part,
+  never in DECAP-FAR (flagged or among the nearest caps) and not in the HF fix's range of loops. Z_board comes from the run's
   cache entry (pdn.plane.run.curve_for: no plane solve); once the entry is gone the count is not computed and the fix
   says so. On a run swept with direct solves (curve_for's grid_only curve) the count is checked at the frequencies the
   run evaluated only, not refined between them, and the fix says so.
@@ -472,9 +474,9 @@ class _Plane2d:
         return next(i for i, p in enumerate(self.curve.ports) if p.ref == ref)
 
     def best_part(self, d: Decap) -> dict | None:
-        """The effectiveness row of group d's part with the lowest loop to the load (None: no part of d in Z_board, or
-        d has no part)."""
-        rows = [e for e in self.r.effectiveness if e["ref"] in d.refs]
+        """The effectiveness row of group d's part with the lowest loop to the load (None: no part of d in Z_board with
+        a loop to the load, l_eff_h None being no conductive path, or d has no part)."""
+        rows = [e for e in _looped(self.r.effectiveness) if e["ref"] in d.refs]
         return min(rows, key=lambda e: e["l_eff_h"]) if rows and d.n > 0 else None
 
     def z_in(self, f: float) -> complex:
@@ -771,7 +773,9 @@ def _count_fix(r: PdnResult, spec: RailSpec, f: float, d: Decap, iv: _Interval, 
         if best is not None:
             where = (f" next to {best['ref']}, its part with the lowest loop to {_port(spec)} "
                      f"({eng(best['l_eff_h'], 'H')})")
-        if best is None:
+        if best is None and any(e["ref"] in d.refs for e in r.effectiveness):
+            missing = f"none of its parts has a conductive path to {_port(spec)} in the plane model (see the warnings)"
+        elif best is None:
             missing = "none of its parts is in the plane model's port matrix (see the warnings)"
         elif pm.curve is None:
             missing = _NO_MATRIX
@@ -924,9 +928,10 @@ def _hf_fix_plane(r: PdnResult, spec: RailSpec, f: float, pm: _Plane2d) -> str:
     else:
         text += (f" The board alone between the capacitors and {port} (each capacitor's pads and vias, the plane "
                  f"spreading) is not computed: {pm.no_board(f)}.")
-    if r.effectiveness:
-        lo = min(r.effectiveness, key=lambda e: e["l_eff_h"])
-        hi = max(r.effectiveness, key=lambda e: e["l_eff_h"])
+    looped = _looped(r.effectiveness)
+    if looped:
+        lo = min(looped, key=lambda e: e["l_eff_h"])
+        hi = max(looped, key=lambda e: e["l_eff_h"])
         text += (f" The capacitors' loops to {port} run from {eng(lo['l_eff_h'], 'H')} ({lo['ref']}, "
                  f"{lo['dist_mm']:.0f} mm away) to {eng(hi['l_eff_h'], 'H')} ({hi['ref']}, {hi['dist_mm']:.0f} mm).")
     text += (f" Lower it: place the capacitors closer to {port}, use via-in-pad and shorter, wider capacitor vias; "
@@ -1065,6 +1070,12 @@ def _named_refs(fix: str, decaps: list[Decap]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(ref for d in decaps if d.name in fix for ref in d.refs))
 
 
+def _looped(rows: list[dict]) -> list[dict]:
+    """The effectiveness rows with a loop to the load (l_eff_h not None: network.effectiveness gives None to a part
+    with no conductive path to it in the plane model)."""
+    return [e for e in rows if e["l_eff_h"] is not None]
+
+
 def _far_findings(spec: RailSpec, r: PdnResult) -> list[tuple[str, Finding]]:
     """DECAP-FAR (plane model): a decap part whose loop to the load (effectiveness' l_eff_h) is FAR_RATIO x or more
     the median of the FAR_NEAREST other parts nearest the load (by distance; none with no other part), and only where
@@ -1081,8 +1092,9 @@ def _far_findings(spec: RailSpec, r: PdnResult) -> list[tuple[str, Finding]]:
     group = {ref: d for d in r.decaps for ref in d.refs}
     band = r.f <= r.f_max * (1 + 1e-12)
     items = []
-    for e in r.effectiveness:
-        near = sorted((x for x in r.effectiveness if x is not e), key=lambda x: x["dist_mm"])[:FAR_NEAREST]
+    looped = _looped(r.effectiveness)  # a part with no conductive path to the load has no loop (module docstring)
+    for e in looped:
+        near = sorted((x for x in looped if x is not e), key=lambda x: x["dist_mm"])[:FAR_NEAREST]
         if not near:
             continue
         median, l = float(np.median([x["l_eff_h"] for x in near])), e["l_eff_h"]

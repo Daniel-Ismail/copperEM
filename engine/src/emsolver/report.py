@@ -336,7 +336,8 @@ def _count(n: int, word: str) -> str:
 
 def _plane_model(spec: RailSpec, r: PdnResult) -> str:
     """The plane model's section: cavities, ports, mesh and convergence, the modal sweep's guard, the validation state
-    and the decap effectiveness table at the cursor (M1, else f_max)."""
+    and the decap effectiveness table at the cursor (M1, else f_max; a part with no conductive path to the load,
+    l_eff_h None, reads "-" in L_eff and comes last)."""
     q = r.quality
     port = spec.port_ref or spec.sinks[0][0]
     cav = [[_e(f"{c['upper']}/{c['lower']}"), _e(f"{c['rail_layer']} / {c['ref_layer']}"), eng(c["d"], "m"),
@@ -368,14 +369,17 @@ def _plane_model(spec: RailSpec, r: PdnResult) -> str:
                   ("Plane model validation", f"{state}: {_e(why)}")]))
     m1 = r.markers.get("M1")
     cursor = m1[0] if m1 else r.f_max
-    rows = [[_e(e["ref"]), f"{e['dist_mm']:.1f} mm", eng(e["l_eff_h"], "H"), _share(e["share"]),
-             eng(e["dz_removed_ohm"], "Ω") if e["dz_removed_ohm"] is not None else "-"]
-            for e in sorted(r.effectiveness, key=lambda e: e["l_eff_h"])]
+    no_path = '<span title="no conductive path to the load in the plane model">-</span>'
+    rows = [[_e(e["ref"]), f"{e['dist_mm']:.1f} mm", no_path if e["l_eff_h"] is None else eng(e["l_eff_h"], "H"),
+             _share(e["share"]), eng(e["dz_removed_ohm"], "Ω") if e["dz_removed_ohm"] is not None else "-"]
+            for e in sorted(r.effectiveness, key=lambda e: (e["l_eff_h"] is None, e["l_eff_h"] or 0.0))]
+    none = (f" L_eff -: the part has no conductive path to {_e(port)} in the plane model (it couples to it only "
+            "through the plane capacitance)." if any(e["l_eff_h"] is None for e in r.effectiveness) else "")
     out += (f"<h3>Decap effectiveness</h3><p>L_eff: the loop inductance from {_e(port)}'s pads to the part's at 1 MHz; "
             f"share: the current through the part per 1 A drawn at {_e(port)} at {eng(cursor, 'Hz')} "
             f"({'M1' if m1 else 'f_max'}), in A/A (parts that ring against each other can carry more than the 1 A); "
             f"ΔZ: the change of the worst |Z_in| in the band (up to f_max, {eng(r.f_max, 'Hz')}) with the part "
-            "removed (positive: it helps).</p>"
+            f"removed (positive: it helps).{none}</p>"
             + _table(["Part", f"Distance to {_e(port)}", f"L_eff to {_e(port)}", f"Share at {eng(cursor, 'Hz')} (A/A)",
                       "Change of the worst |Z| in band if removed"], rows, (1, 2, 3, 4)))
     return out

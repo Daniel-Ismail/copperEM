@@ -345,6 +345,22 @@ def test_report_plane_section_not_converged_and_unvalidated(demo_board, demo_spe
     assert f"Share at {eng(r.f_max, 'Hz')}" in sec and '">-</td>' in sec  # no M1: the cursor is f_max
 
 
+def test_report_decap_table_with_no_conductive_path(demo_board, demo_spec_2d, demo_dc, demo_pdn_2d):
+    """A row with l_eff_h None (network.effectiveness: no conductive path to the load in the plane model) reads "-" in
+    the L_eff column, its title says why, and it sorts after every part with a loop; the text says what "-" means."""
+    r = demo_pdn_2d
+    first = min(r.effectiveness, key=lambda e: e["l_eff_h"])["ref"]
+    bad = replace(r, effectiveness=[dict(e, l_eff_h=None) if e["ref"] == first else e for e in r.effectiveness])
+    sec = _section(render_report(demo_board, "demo", demo_spec_2d, demo_dc, bad, NOW), "Plane model")
+    rows = sorted((e for e in bad.effectiveness if e["l_eff_h"] is not None), key=lambda e: e["l_eff_h"])
+    at = [sec.index(f">{e['ref']}</td>") for e in rows]
+    assert at == sorted(at) and sec.index(f">{first}</td>") > at[-1]  # last
+    row = sec[sec.index(f">{first}</td>"):].split("</tr>", 1)[0]
+    assert '<td class="n"><span title="no conductive path to the load in the plane model">-</span></td>' in row
+    assert ("L_eff -: the part has no conductive path to U1 in the plane model (it couples to it only through the "
+            "plane capacitance)") in sec
+
+
 def _fw_dict(r, mode="full", stale=False, passed=False, used=None):
     """A PdnResult.fullwave record as run_pdn_plane writes it: the full-wave set the curve from 20 MHz to 200 MHz."""
     n = len(r.f)

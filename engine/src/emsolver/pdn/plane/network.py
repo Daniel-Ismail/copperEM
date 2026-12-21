@@ -53,7 +53,10 @@ rest of the 1 A): the run's shares (PdnResult.shares, pdn.run's share); z_group 
 Effectiveness (spec §5.5), a row per decap port C against the load L:
 - l_eff_h: Im(Z_LL - Z_LC - Z_CL + Z_CC) / w of the bare Z_board at F_LEFF = 1 MHz: the loop inductance from the load's
   pads to the part's (PIPro's effective capacitor loop inductance). Static regime: the plane capacitance cancels in
-  it, the first resonance is far above, and the plates' resistance is its real part;
+  it, the first resonance is far above, and the plates' resistance is its real part. None where that reactance is
+  not positive: the plane capacitance cancels only between ports on one plane island; a part whose island has no
+  conductive path to the load's in the plane model (e.g. it reaches the rail through traces) couples to the load
+  only capacitively, and its loop is the islands' capacitances, not an inductance;
 - dist_mm: between the two ports' Port.xy;
 - share: |current through the part| per 1 A drawn at the load with every element attached, at f_cursor:
   |((Z_EE + Z_el)^-1 Z_EL)_C|. The elements' and the plane's currents add up to the 1 A as complex numbers, so the
@@ -429,10 +432,11 @@ def _removed(z: np.ndarray, z_e: np.ndarray, load: int, e: np.ndarray) -> np.nda
 def effectiveness(zb: np.ndarray, z_el: np.ndarray, f: np.ndarray, load: int, ports: list[Port], f_cursor: float,
                   band: np.ndarray | None) -> list[dict]:
     """Per decap port of `ports` (the kept ones, Z_board's order), in that order: {"ref", "dist_mm", "l_eff_h",
-    "share", "dz_removed_ohm"} against port `load`: L_eff at F_LEFF, the share at f_cursor, the change of the band's
-    worst |Z_in| with the part removed (None when band is None) (module docstring). zb (F, P, P) and z_el (F, P) are
-    at the frequencies f (Hz), which must include F_LEFF and f_cursor; band (F,) bool marks the band's frequencies
-    (the sweep up to f_max), at least one."""
+    "share", "dz_removed_ohm"} against port `load`: L_eff at F_LEFF (None where the loop reactance there is not
+    positive: capacitive coupling only, the part's plane island has no conductive path to the load in the plane
+    model), the share at f_cursor, the change of the band's worst |Z_in| with the part removed (None when band is
+    None) (module docstring). zb (F, P, P) and z_el (F, P) are at the frequencies f (Hz), which must include F_LEFF
+    and f_cursor; band (F,) bool marks the band's frequencies (the sweep up to f_max), at least one."""
     zb, z_el = np.asarray(zb), np.asarray(z_el)
     f = np.atleast_1d(np.asarray(f, dtype=np.float64))
     _check(zb, load, z_el)
@@ -456,9 +460,10 @@ def effectiveness(zb: np.ndarray, z_el: np.ndarray, f: np.ndarray, load: int, po
         if port.kind != "decap" or p == load:
             continue
         k = where.get(p)
+        loop = float((z1[load, load] - z1[load, p] - z1[p, load] + z1[p, p]).imag / w1)
         rows.append({"ref": port.ref,
                      "dist_mm": math.hypot(port.xy[0] - x0, port.xy[1] - y0) * 1e3,
-                     "l_eff_h": float((z1[load, load] - z1[load, p] - z1[p, load] + z1[p, p]).imag / w1),
+                     "l_eff_h": loop if loop > 0 else None,  # not positive: capacitive coupling only
                      "share": 0.0 if k is None else float(abs(x[0, k])),
                      "dz_removed_ohm": None if dz is None else (0.0 if k is None else float(dz[k]))})
     return rows

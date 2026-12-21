@@ -773,6 +773,43 @@ def test_far_cap_finding_text(strip):
                 if x.rule == "DECAP-FAR"]
 
 
+def test_2d_findings_with_a_part_with_no_conductive_path(strip):
+    """A row with l_eff_h None (network.effectiveness: no conductive path to the load in the plane model, capacitive
+    coupling only) has no loop to compare or to add parts next to: DECAP-FAR neither flags it nor counts it among the
+    nearest caps, the HF fix's loop range leaves it out, and a group whose parts all have none gets no count (the fix
+    says why)."""
+    no_c4 = replace(strip, effectiveness=[dict(e, l_eff_h=None) if e["ref"] == "C4" else e
+                                          for e in strip.effectiveness])
+    assert [x.parts for x in pdn_findings(STRIP_SPEC, no_c4) if x.rule == "DECAP-FAR"] == [("C5",)]
+    # C1, one of the three nearest caps, with none: C5's median is over C2, C3 and the next nearest with a loop
+    no_c1 = replace(strip, effectiveness=[dict(e, l_eff_h=None) if e["ref"] == "C1" else e
+                                          for e in strip.effectiveness])
+    rows = {e["ref"]: e for e in strip.effectiveness}
+    far = {x.parts: x for x in pdn_findings(STRIP_SPEC, no_c1) if x.rule == "DECAP-FAR"}
+    near = sorted((e for e in strip.effectiveness if e["ref"] not in ("C1", "C4")), key=lambda e: e["dist_mm"])[:3]
+    assert [e["ref"] for e in near] == ["C2", "C3", "C5"]  # C4's nearest caps with a loop
+    median = float(np.median([rows[ref]["l_eff_h"] for ref in ("C2", "C3", "C5")]))
+    assert far[("C4",)].limit == f"3 × {eng(median, 'H')}"
+    # no row with a loop: no DECAP-FAR, and the count of a group is not computed, saying why
+    none = replace(strip, effectiveness=[dict(e, l_eff_h=None) for e in strip.effectiveness])
+    fs = pdn_findings(STRIP_SPEC, none)
+    assert not [x for x in fs if x.rule == "DECAP-FAR"]
+    why = "none of its parts has a conductive path to U1 in the plane model (see the warnings)"
+    assert any(why in x.fix for x in fs if x.rule in ("PDN-TARGET", "PDN-FMAX")), [x.fix for x in fs]
+    # the HF fix's range of loops (test_2d_hf_fix_names_the_board_part_and_the_loops): without the lowest loop it
+    # starts at the next lowest; with no loop at all it is left out
+    hf = _strip(0.02, f_max=100e6)
+    best = min(hf.effectiveness, key=lambda e: e["l_eff_h"])["ref"]
+    no_best = replace(hf, effectiveness=[dict(e, l_eff_h=None) if e["ref"] == best else e for e in hf.effectiveness])
+    lo = min((e for e in no_best.effectiveness if e["l_eff_h"] is not None), key=lambda e: e["l_eff_h"])
+    assert lo["ref"] != best
+    fm = next(x for x in pdn_findings(STRIP_SPEC, no_best) if x.rule == "PDN-FMAX")
+    assert f"The capacitors' loops to U1 run from {eng(lo['l_eff_h'], 'H')} ({lo['ref']}," in fm.fix
+    none = replace(hf, effectiveness=[dict(e, l_eff_h=None) for e in hf.effectiveness])
+    fm = next(x for x in pdn_findings(STRIP_SPEC, none) if x.rule == "PDN-FMAX")
+    assert "The capacitors' loops to U1" not in fm.fix and "via-in-pad" in fm.fix
+
+
 def _loop_resonance(r, ref):
     """(f, |Z| of the rail's sign-off curve near it) of decap `ref`: 1 / (2 pi sqrt((l_eff + body ESL) C derate)), the
     worst |Z| within half an octave of it."""

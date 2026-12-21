@@ -286,7 +286,8 @@ export function pdnModel(r: Pick<PdnResult, 'model'> | undefined): PlaneModel {
 }
 
 export interface PdnPort { name: string; kind: 'decap' | 'load' | 'vrm'; ref: string; at_mm: [number, number]; layer: string; n_vias: number }
-export interface EffectivenessRow { ref: string; dist_mm: number; l_eff_h: number; share: number; dz_removed_ohm: number | null }
+/** `l_eff_h` null: the part has no conductive path to the load in the plane model (it couples only capacitively). */
+export interface EffectivenessRow { ref: string; dist_mm: number; l_eff_h: number | null; share: number; dz_removed_ohm: number | null }
 export interface PdnQuality {
   h_mm: number; h2_mm: number | null; delta: number | null; peak_shift: number | null; converged: boolean
   modes: number; guard_err: number; solve_s: number; unknowns: number

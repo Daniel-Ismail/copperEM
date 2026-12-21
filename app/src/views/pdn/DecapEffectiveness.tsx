@@ -39,6 +39,8 @@ export function sig3(x: number): string {
   return x.toFixed(Math.max(0, 2 - Math.floor(Math.log10(Math.abs(x)))))
 }
 const shareText = (v: number) => (v >= 10 ? v.toFixed(1) : v.toFixed(2))
+/** The L_eff cell's title where the row has none (`l_eff_h` null, docs/rpc.md). */
+export const NO_PATH = 'no conductive path to the load in the plane model'
 const ref = (a: string, b: string) => a.localeCompare(b, 'en', { numeric: true })
 
 interface Live { f_hz: number; share: Map<string, number>; note: string | null }
@@ -97,7 +99,7 @@ export function DecapEffectiveness({ r }: { r: PdnResult }) {
         case 'ref': return e.ref
         case 'value': return cap.get(e.ref) ?? NaN
         case 'dist': return e.dist_mm
-        case 'leff': return e.l_eff_h
+        case 'leff': return e.l_eff_h ?? NaN // no conductive path: last either way
         case 'share': return shareOf(e)
         default: return e.dz_removed_ohm ?? NaN
       }
@@ -157,7 +159,8 @@ export function DecapEffectiveness({ r }: { r: PdnResult }) {
               const sel = selected.includes(e.ref)
               const c = cap.get(e.ref)
               const dz = e.dz_removed_ohm
-              const valT = c === undefined ? '—' : eng(c, 'F'), distT = sig3(e.dist_mm), leffT = sig3(e.l_eff_h * 1e12), shareT = shareText(shareOf(e))
+              const valT = c === undefined ? '—' : eng(c, 'F'), distT = sig3(e.dist_mm), shareT = shareText(shareOf(e))
+              const leffT = e.l_eff_h === null ? '—' : sig3(e.l_eff_h * 1e12)
               const dzT = dz === null ? '—' : `${dz > 0 ? '+' : ''}${sig3(dz * 1e3)}`
               return (
                 <tr key={e.ref} data-ref={e.ref} aria-selected={sel} onClick={(ev) => click(ev, e.ref)}
@@ -165,7 +168,7 @@ export function DecapEffectiveness({ r }: { r: PdnResult }) {
                   <td style={TD} title={e.ref}>{e.ref}</td>
                   <td className="mono" style={{ ...TD, textAlign: 'right' }} title={valT}>{valT}</td>
                   <td className="mono" style={{ ...TD, textAlign: 'right' }} title={distT}>{distT}</td>
-                  <td className="mono" style={{ ...TD, textAlign: 'right' }} title={leffT}>{leffT}</td>
+                  <td className="mono" style={{ ...TD, textAlign: 'right' }} title={e.l_eff_h === null ? NO_PATH : leffT}>{leffT}</td>
                   <td className="mono" style={{ ...TD, textAlign: 'right' }} title={shareT}>{shareT}</td>
                   <td className="mono" style={{ ...TD, textAlign: 'right' }} title={dz === null ? 'Not computed: the run kept no Z_board up to f_max' : dzT}>{dzT}</td>
                 </tr>
