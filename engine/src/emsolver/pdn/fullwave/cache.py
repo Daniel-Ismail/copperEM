@@ -17,7 +17,9 @@ run to its bound keeps the key it had. Floats are hashed by their exact bits.
 
 Writes are atomic: the npz goes to a temp file in the same directory, then os.replace. Two puts of one excitation at
 once (two runs of it, each in its own work directory: runner.py) each write a whole file of their own, and the last
-rename stays: a reader sees one complete record or the other, never a mix. A file that cannot be read back whole
+rename stays: a reader sees one complete record or the other, never a mix. On Windows a rename and an open of the
+same file refuse each other for a moment (PermissionError): each side tries again for up to REPLACE_WAIT_S, so a put
+while a get reads is neither lost nor read as a miss. A file that cannot be read back whole
 (truncated, garbled) is a miss, never an error; the next put replaces it. A record with NaN or inf is refused."""
 
 from __future__ import annotations
@@ -143,16 +145,22 @@ class FwCache:
     def get(self, key: str, i: int) -> FwRun | None:
         """The cached run of excitation i, or None (not there, or unreadable)."""
         path = self.path(key, i)
-        try:
-            with np.load(path, allow_pickle=False) as z:
-                names = tuple(str(v) for v in z["names"])
-                run = FwRun(names, int(z["excite"]), z["t"].copy(), z["u"].copy(), z["i"].copy(), float(z["dt"]),
-                            int(z["steps"]), str(z["ended"]),
-                            bool(z["rung_down"]) if "rung_down" in z.files else True,
-                            float(z["f_fit"]) if "f_fit" in z.files else None,
-                            float(z["budget_s"]) if "budget_s" in z.files else None)
-        except (OSError, ValueError, KeyError, EOFError, zipfile.BadZipFile):
-            return None
+        for k in range(_REPLACE_TRIES):
+            try:
+                with np.load(path, allow_pickle=False) as z:
+                    names = tuple(str(v) for v in z["names"])
+                    run = FwRun(names, int(z["excite"]), z["t"].copy(), z["u"].copy(), z["i"].copy(),
+                                float(z["dt"]), int(z["steps"]), str(z["ended"]),
+                                bool(z["rung_down"]) if "rung_down" in z.files else True,
+                                float(z["f_fit"]) if "f_fit" in z.files else None,
+                                float(z["budget_s"]) if "budget_s" in z.files else None)
+                break
+            except PermissionError:  # Windows: a put's rename is replacing the file this moment (_replace)
+                if k == _REPLACE_TRIES - 1:
+                    return None
+                time.sleep(REPLACE_WAIT_S / _REPLACE_TRIES)
+            except (OSError, ValueError, KeyError, EOFError, zipfile.BadZipFile):
+                return None
         p, n = run.u.shape if run.u.ndim == 2 else (-1, -1)
         if run.excite != int(i) or len(names) != p or run.i.shape != (p, n) or run.t.shape != (n,) \
                 or run.ended not in _ENDED:

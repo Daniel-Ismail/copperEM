@@ -4,6 +4,7 @@ everything the run's result depends on; atomic writes; a corrupt file is a miss.
 from __future__ import annotations
 
 import threading
+import time
 from dataclasses import replace
 
 import numpy as np
@@ -153,8 +154,9 @@ def test_concurrent_puts_last_complete_write_wins(cache):
         except BaseException as e:  # noqa: BLE001 - asserted empty below
             errors.append(e)
 
-    def reader():
+    def reader():  # reads back to back with a 1 ms pause, as no real reader polls (a busy loop starves the renames)
         while not stop.is_set():
+            time.sleep(0.001)
             run = cache.get(key, 2)
             if run is None:
                 bad.append("miss")
@@ -215,3 +217,30 @@ def test_put_gives_up_when_the_replace_is_always_refused(cache, monkeypatch):
         _put_one(cache)
     d = cache.path("a" * 64, 0).parent
     assert list(d.iterdir()) == []  # no temp file left
+
+
+def test_get_retries_an_open_a_replace_blocks(cache, monkeypatch):
+    """Windows refuses to open a file for the moment a put's rename replaces it (PermissionError): get tries the open
+    again within REPLACE_WAIT_S instead of calling the record a miss (a miss costs a whole openEMS run). A file that
+    stays refused is a miss."""
+    from emsolver.pdn.fullwave import cache as cache_mod
+
+    _put_one(cache)
+    real, calls = cache_mod.np.load, []
+
+    def flaky(*a, **k):
+        calls.append(1)
+        if len(calls) <= 2:
+            raise PermissionError(13, "Access is denied")
+        return real(*a, **k)
+
+    monkeypatch.setattr(cache_mod.np, "load", flaky)
+    monkeypatch.setattr(cache_mod, "REPLACE_WAIT_S", 0.1)
+    assert cache.get("a" * 64, 0) is not None and len(calls) == 3
+
+    def refused(*a, **k):
+        raise PermissionError(13, "Access is denied")
+
+    monkeypatch.setattr(cache_mod.np, "load", refused)
+    t0 = time.monotonic()
+    assert cache.get("a" * 64, 0) is None and time.monotonic() - t0 < 1.0
