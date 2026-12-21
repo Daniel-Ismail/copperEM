@@ -443,6 +443,16 @@ def _speed_and_dt(exe: OpenEms, threads: int, m: FwModel, mesh: FwMesh, s: FwSet
         _remove_tree(tmp)  # a killed openEMS may hold its files a moment (Windows): tried again
 
 
+def _cached(cache: FwCache, key: str, k: int, s: FwSettings) -> FwRun | None:
+    """Excitation k's run in `cache` under `key` (FwCache.get), or None. A record cached before FwRun.f_fit was
+    stored has none: it takes s.f_lo, the Debye fit's band edge the key was made with (FwCache.key(f_lo=s.f_lo)), so
+    its f_lo is a fresh run's (post.f_lo_rule floors it there)."""
+    hit = cache.get(key, k)
+    if hit is not None and hit.f_fit is None:
+        hit = replace(hit, f_fit=s.f_lo)
+    return hit
+
+
 def _run_seconds(mesh: FwMesh, steps: int, mcps: float) -> float:
     """The wall time (s) of one run of `steps` steps on `mesh` at mcps MC/s, its openEMS set-ups included (_setup_s)."""
     return mesh.cells * steps / (mcps * 1e6) + _setup_s(mesh)
@@ -584,7 +594,7 @@ def estimate_check(exe: OpenEms, threads: int, m: FwModel, mesh: FwMesh, s: FwSe
                           stop_db=s.stop_db)
         names = tuple(n for n, _, _ in m.ports)
         for k in excite:
-            hit = cache.get(key, k)
+            hit = _cached(cache, key, k, s)
             if hit is not None and hit.names == names and hit.ended != "time_cap":
                 cached[k] = hit
     todo = [k for k in excite if k not in cached]
@@ -970,7 +980,7 @@ def run_excitations(exe: OpenEms, m: FwModel, mesh: FwMesh, s: FwSettings, excit
     base = (Path(workroot) if workroot is not None else cache.root / "work") / key[:16]
     out: list[FwRun] = []
     runs = len(excite)
-    hits = {k: cache.get(key, k) for k in excite}
+    hits = {k: _cached(cache, key, k, s) for k in excite}
     final = {k for k, h in hits.items() if h is not None and h.names == tuple(names) and h.ended != "time_cap"}
     per_est = None if estimate is None else max(1, int(estimate.steps))  # a run's steps by the estimate
     pace = (mesh.cells / (estimate.mcells_per_s * 1e6) if estimate is not None and estimate.mcells_per_s > 0

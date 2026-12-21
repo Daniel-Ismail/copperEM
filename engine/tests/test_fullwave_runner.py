@@ -527,6 +527,37 @@ def test_bad_record_not_cached(fake, tmp_path, monkeypatch, mode, why):
     assert _run_dirs(tmp_path / "runs") == []
 
 
+def test_cached_run_without_its_fit_edge_takes_the_checks(fake, tmp_path, monkeypatch):
+    """CI fix 3 (R-CI.4): a run cached before FwRun.f_fit was stored (its record has none) is served with f_fit =
+    s.f_lo, the Debye fit's band edge its cache key was made with (FwCache.key(f_lo=s.f_lo)), so its f_lo is a fresh
+    run's: here a run to its bound whose 5 / t_end is just under s.f_lo, floored at it (it read 299,998,741 Hz served
+    from such a record, 3e8 fresh). The estimate counts it at the same f_lo."""
+    exe, log = fake
+    monkeypatch.setenv("FAKE_OEMS", "diag:0.9")  # every step to NumberOfTimesteps: ended on its bound
+    monkeypatch.setenv("FAKE_OEMS_DT", "1e-11")
+    m, _ = _model(_board())
+    mesh = build_mesh(m, F_TOP)
+    s = FwSettings(r_t=0.5, f_top=F_TOP, f_lo=3e8, stop_db=None)
+    kw = {"threads": 1, "cancel": threading.Event(), "workroot": tmp_path / "runs", "time_limit_s": None}
+    (fresh,) = run_excitations(exe, m, mesh, s, [1], cache=FwCache(tmp_path / "new"), progress=lambda e: None, **kw)
+    assert fresh.ended == "max_steps" and fresh.f_fit == s.f_lo and 5 / fresh.t_end < s.f_lo
+    assert fresh.f_lo == s.f_lo
+    old = FwCache(tmp_path / "old")
+    key = FwCache.key(m, mesh, s.r_t, s.f_top, f_lo=s.f_lo, debye=s.debye, end_db=s.end_db, version=exe.version,
+                      stop_db=s.stop_db)
+    old.put(key, 1, fresh.u, fresh.i, t=fresh.t, names=fresh.names, dt=fresh.dt, steps=fresh.steps,
+            ended=fresh.ended, rung_down=fresh.rung_down)  # as the records cached before f_fit was stored
+    assert old.get(key, 1).f_fit is None and old.get(key, 1).f_lo < s.f_lo
+    n = len(_starts(log))
+    events: list = []
+    (served,) = run_excitations(exe, m, mesh, s, [1], cache=old, progress=events.append, **kw)
+    assert len(_starts(log)) == n and [e.get("cached") for e in events] == [True]
+    assert served.f_fit == s.f_lo and served.f_lo == fresh.f_lo == s.f_lo
+    monkeypatch.setattr(runner, "probe_run", probe_at(1000.0))
+    e = estimate_check(exe, 1, m, mesh, s, "quick", load=1, cache=old, time_limit_s=None)
+    assert e.cached_runs == 1 and e.f_lo == s.f_lo
+
+
 def test_run_not_rung_down_is_cached_with_its_flag(fake, tmp_path, monkeypatch):
     """Task 19 carry (PRIORITY): a run that ends on its max_steps still ringing (a high-Q board, a short t_end) after
     what can be hours of stepping is not refused: it is cached with rung_down False and comes back so (the comparison
