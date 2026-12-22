@@ -588,3 +588,38 @@ def test_partner_and_lone_builds_obey_the_cell_budget(monkeypatch):
     assert lone[0].reached and not lone[0].over_budget and lone[1].over_budget
     mine = [n for n in notes if n.startswith("R1")]
     assert len(mine) == 1 and "cell budget" in mine[0]
+
+
+def _two_sided_pair_board(w: float = 0.3):
+    """R3.15: C1 on B.Cu and C2 on F.Cu on one VDD island, C1's GND island its own. C1's loop runs in a GND track on
+    In1 over a VDD track on In2, both w wide, for 10.5 mm from C1 to the plates of the In1/In2 cavity (x 0..15): a
+    partner pair of equal widths."""
+    zones = [_zone("GND", "In1.Cu", 0, -10, 15, 10), _zone("VDD", "In2.Cu", 0, -10, 15, 10)]
+    tracks = [_track("VDD", "In2.Cu", (-11, 0), (1, 0), w), _track("VDD", "In2.Cu", (-5, 3), (-5, 0), w),
+              _track("GND", "In1.Cu", (-10.5, -1.5), (-10.5, 0), w), _track("GND", "In1.Cu", (-10.5, 0), (1, 0), w)]
+    vias = [Via(net, (x * MM, y * MM), 0.4 * MM, 0.2 * MM, layers) for net, x, y, layers in
+            (("VDD", -11, 0, ("In2.Cu", "B.Cu")), ("VDD", -5, 3, ("F.Cu", "In2.Cu")),
+             ("GND", -10.5, -1.5, ("In1.Cu", "B.Cu")))]
+    c1 = _part("C1", "B.Cu", [("1", "VDD", -11, 0, 0.5, 0.5), ("2", "GND", -10.5, -1.5, 0.5, 0.5)])
+    c2 = _part("C2", "F.Cu", [("1", "VDD", -5, 3, 0.5, 0.5), ("2", "GND", -6.5, 3, 0.5, 0.5)])
+    return _board(zones, tracks, [c1, c2], vias=vias)
+
+
+def test_equal_width_partner_pair_is_the_same_for_either_port_order():
+    """R3.15: the two partner islands of a pair are separate builds whose first ports may be mounted on opposite
+    sides (_two_sided_pair_board: the VDD island's is C1 or C2 by the decap order, the GND island's C1). The
+    equal-width tie-break is the pair's own, so C1's loop (its VDD and GND islands) does not depend on the order, and
+    one of the two tracks takes the pair's energy (with PATH_PAIR_FLOOR on both, the loop was 833 pH). Closed form,
+    within 10 %: the twin strip L' = 2 L'_ms(w, g / 2) over the 10.5 mm the tracks share, plus microstrip to the
+    farthest copper layer for the 2 mm with no copper facing it (the GND leg 1.5 mm, VDD past the pair 0.5 mm);
+    barrels and pads left out."""
+    st, w = _stackup(), 0.3 * MM
+    paired = 2 * microstrip_l_per_m(w, st.z_between("In1.Cu", "In2.Cu") / 2) * 10.5 * MM
+    alone = microstrip_l_per_m(w, st.z_between("In1.Cu", "B.Cu")) * 2.0 * MM  # = In2 to F.Cu
+    loops = []
+    for refs in (["C1", "C2"], ["C2", "C1"]):
+        islands, _, _ = _islands(_two_sided_pair_board(), RailSpec("VDD", 1.0, "", []), decap_refs=refs)
+        assert sorted((i.net, sorted(i.ports)) for i in islands) == [("GND", ["C1"]), ("VDD", ["C1", "C2"])]
+        loops.append(sum(i.port_l_h[i.ports.index("C1")] for i in islands if "C1" in i.ports))
+    assert loops[1] == pytest.approx(loops[0], rel=1e-9)
+    assert loops[0] == pytest.approx(paired + alone, rel=0.10)

@@ -74,9 +74,10 @@ in-plane links are dc.network's own (node_mask, inplane_links), not copies.
     rail trace over its port's GND pour) or of one of this island's port ties (a pad: an equipotential terminal, no
     link of the network), each the other's nearest copper, the return's gap is the pair's: the narrower of the two
     takes mu0 g F_pair, the other none (PATH_PAIR_FLOOR of it, a zero kept finite); of equal widths, the one on the
-    layer nearer the mounting layer of the island's first port. A tie taking it leaves that energy to the part's
-    mounting model, which holds its pads. The other net's island is its copper outside its plates joined to these
-    ports' pads of that net (layers as above), found in this island's window.
+    layer with the lower stackup index, nearer the top (ruling R3.15: the pair's own, so both partner builds agree,
+    whatever their ports' order). A tie taking it leaves that energy to the part's mounting model, which holds its
+    pads. The other net's island is its copper outside its plates joined to these ports' pads of that net (layers as
+    above), found in this island's window.
   * h_ret: the island gets a CAUTION note when the return gaps of its runs with no copper facing them hold at least
     PATH_NO_FACING_SHARE of its inductive energy in the share solve (below; ruling R3.4): the rims of via pads in
     their antipads hold next to none, a trace with no plane under it nearly all, an out-and-back pair with nothing
@@ -857,11 +858,9 @@ class _Build:
         """c = mu0 g F / phi of the gap between a run's link nearest its return (layer s, width w) and the return
         (layer r, g away; r = -1: none, g the farthest layer's): F the microstrip factor at (w, g); where the return is
         a cell of a pair (_pair_map) facing the link, R3.8's pair rule: the narrower of the two takes mu0 g F_pair /
-        phi, the other PATH_PAIR_FLOOR of it (equal widths: the one on the layer nearer the first port's mounting
-        layer takes it, a tie on that layer the energy its pad's mounting model holds)."""
-        zb = self._zb
+        phi, the other PATH_PAIR_FLOOR of it (equal widths: the one on the layer of lower stackup index takes it,
+        ruling R3.15; a tie on that layer the energy its pad's mounting model holds)."""
         c = MU0 * g * _f_strip(w, g) / phi
-        mount = self.ctx.st.index(self.group[0][0].layer)
         for lay in np.unique(r[r >= 0]).tolist():
             pm = self._pair_map(lay)
             if pm is None:
@@ -880,9 +879,8 @@ class _Build:
             if mine.any():
                 wp[mine] = self._local_width(name, self.net, jj[k][mine], ii[k][mine])
             wc = w[k]
-            zs, zr = zb[mount, s[k]], zb[mount, lay]
-            nearer = (zs < zr) | ((zs == zr) & (s[k] < lay))
-            take = np.where(np.isclose(wc, wp, rtol=1e-6) | (np.isinf(wc) & np.isinf(wp)), nearer, wc < wp)
+            upper = s[k] < lay  # R3.15: stackup positions, the same from either side of the pair
+            take = np.where(np.isclose(wc, wp, rtol=1e-6) | (np.isinf(wc) & np.isinf(wp)), upper, wc < wp)
             full = MU0 * g[k] * _f_pair(np.minimum(wc, wp), np.maximum(wc, wp), g[k]) / phi[k]
             c[k] = np.where(take, full, PATH_PAIR_FLOOR * full)
         return c
