@@ -96,6 +96,33 @@ def test_pdn_line_follows_the_verdict(tmp_path, capsys):
     assert "PDN  NOT SIGNED OFF: |Z| <= " in out and " mOhm up to 1 MHz" in out
 
 
+@pytest.mark.parametrize("relief, unconfirmed, word", [
+    (True, False, "NOT SIGNED OFF"), (False, True, "NOT SIGNED OFF"), (False, False, "PASS"),
+], ids=["relief-held", "unconfirmed-models", "clean"])
+def test_pdn_line_of_a_rail_that_fails_dc(tmp_path, capsys, monkeypatch, relief, unconfirmed, word):
+    """The PDN line gives the PDN part of the verdict: a DC failure turns it into neither PASS nor FAIL. A relief-held
+    or unconfirmed result within its target reads NOT SIGNED OFF though the rail's verdict is FAIL (DC), and only a
+    result with neither reads PASS."""
+    from emsolver import cli
+    load, run_rail = cli.load_kicad_pcb, cli.run_rail
+
+    def rail(board, spec):
+        dc, pdn = run_rail(board, spec)
+        rows = [{**pdn.ports[0], "relief": ["1"]}, *pdn.ports[1:]] if relief else pdn.ports
+        pending = pdn.unconfirmed if unconfirmed else []
+        return dc, replace(pdn, ports=rows, unconfirmed=pending, warnings=[])
+
+    monkeypatch.setattr(cli, "load_kicad_pcb", lambda p: replace(load(p), warnings=[]))
+    monkeypatch.setattr(cli, "run_rail", rail)
+    project = _passing_project(tmp_path, budget_pct=0.001)
+    text = project.read_text().replace("[classify.overrides]", '[classify.overrides]\n"+0V85_CORE" = "power"')
+    project.write_text(text)
+    assert main(["run", str(project), "-o", str(tmp_path / "out")]) == 1
+    out, _ = capsys.readouterr()
+    assert ": FAIL" in out.split("PDN  ")[0]  # the DC line
+    assert f"PDN  {word}: |Z| <= " in out
+
+
 def test_every_warning_is_printed(tmp_path, capsys):
     main(["run", str(_passing_project(tmp_path)), "-o", str(tmp_path / "out")])
     err = capsys.readouterr().err

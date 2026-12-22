@@ -161,6 +161,16 @@ def rail_class(board: Board, spec: RailSpec, overrides: dict[str, str] | None) -
     return classify(board, overrides or {}).get(spec.net)
 
 
+def pdn_held(board: Board, spec: RailSpec, pdn: PdnResult, overrides: dict[str, str] | None = None) -> bool:
+    """Whether the rail's PDN result cannot be signed off, within its target or not: `verdict`'s reasons that bear on
+    |Z| (a live board, a port in the relief form, unconfirmed models, a PDN result that is not validated, the rail
+    net's class unconfirmed). The DC check and its validation do not count."""
+    cls = rail_class(board, spec, overrides)
+    return bool(board.live or any(p.get("relief") for p in pdn.ports) or pdn.unconfirmed
+                or validation_status({}, {spec.net: pdn}, board.warnings) != "validated"
+                or not (cls and cls.confirmed))
+
+
 def assess(board: Board, spec: RailSpec, dc: DcResult, pdn: PdnResult,
            overrides: dict[str, str] | None = None, *, ret: ReturnResult | None = None,
            return_error: str | None = None) -> tuple[list[Finding], str, str, str]:

@@ -25,7 +25,7 @@ from .dc.return_net import run_return  # noqa: E402
 from .findings import budget_mode, budget_passed, load_totals  # noqa: E402
 from .pipeline import run_rail  # noqa: E402
 from .project import ProjectError, load_project  # noqa: E402
-from .report import assess, render_report  # noqa: E402
+from .report import pdn_held, render_report  # noqa: E402
 from .notes import severity_of  # noqa: E402
 from .results import save_results, validation_status  # noqa: E402
 
@@ -81,9 +81,8 @@ def cmd_run(args) -> int:
         print(f"{net}  DC   worst drop {_fmt_mv(d.solution.max_drop)} at {worst} "
               f"(band {_fmt_mv(d.band[0])} to {_fmt_mv(d.band[1])}), budget {_fmt_mv(d.budget_v)}: {verdict}  [{conv}]")
         m1, m3 = p.markers["M1"], p.markers["M3"]
-        if m1 is None:  # the check passes; the line says NOT SIGNED OFF where the rail's verdict does (report.verdict)
-            word = assess(board, specs[net], d, p, project.overrides, ret=r, return_error=err)[2]
-            word = "NOT SIGNED OFF" if word == "NOT SIGNED OFF" else "PASS"
+        if m1 is None:  # within the target; PASS only for a PDN result that can be signed off, whatever the DC check
+            word = "NOT SIGNED OFF" if pdn_held(board, specs[net], p, project.overrides) else "PASS"
             pv = f"{word}: |Z| <= {p.z_target * 1e3:.2f} mOhm up to {p.f_max / 1e6:.0f} MHz"
         else:
             failed = True

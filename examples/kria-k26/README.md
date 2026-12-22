@@ -49,8 +49,8 @@ PS_1V2  DC   worst drop 11.3 mV at U17 (band 10.3 mV to 12.6 mV), budget 36.0 mV
 ```
 
 Exit code 1: SOM_5V0's and PS_1V2's PDN fail their targets with default decap and VRM models. PS_3V3's |Z| is within
-its target, and its PDN line gives the rail's verdict, NOT SIGNED OFF (as its report does): its decap and VRM models
-and its net class are unconfirmed, and its result carries UNVALIDATED notes. Every rail runs on the
+its target, and its PDN line reads NOT SIGNED OFF (as its report does): its decap and VRM models and its net class are
+unconfirmed, and its result carries UNVALIDATED notes. Every rail runs on the
 2D plane model: each regulator link is a node of the F.Cu rail plate it is soldered to, and every decap is a port,
 through its own vias or through the copper paths outside the plates, including the three with vias on one net and
 only off-plate copper on the other (J_SOM240_1, C46, C56). J_SOM240_1's rail pads join their plate through thermal
