@@ -1540,6 +1540,7 @@ def test_relief_form_is_flagged_on_its_mixed_port(change, pads):
     assert note.severity == CAUTION
     assert note.startswith(f"C1 (decap): its VDD {words} the VDD plate on F.Cu only through a thermal relief")
     assert "not signed off" in note
+    assert "low against FastHenry on mixed ports (" in note and "without a FastHenry case" not in note
     for case, err in paths.RELIEF_MISS.items():
         assert f"{case} {100 * err:+.1f} %" in note
     assert set(paths.RELIEF_MISS) == {"path_mixed_rail_spokes", "path_mixed_rail_spokes_far"}
@@ -1752,6 +1753,8 @@ def test_relief_form_on_a_port_with_no_node_holds_the_rail(monkeypatch, demo_dc,
     assert note.severity == CAUTION and note.endswith("so the rail is not signed off on it")
     assert note.startswith("C1 (decap): its VDD pad 1 reaches the VDD plate on F.Cu only through a thermal relief")
     assert paths.relief_miss() in note
+    assert "low against FastHenry on mixed ports (" in note
+    assert "a part with no via is flagged by the same rule, without a FastHenry case of its own" in note
     (row,) = pr._port_rows(kept, islands, {})
     assert row["relief"] == ["1"] and row["connection"] == "path"
     dc = replace(demo_dc, passed=True)

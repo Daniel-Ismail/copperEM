@@ -1909,7 +1909,8 @@ def find_reliefs(board: Board, spec: RailSpec, cavities: list[Cavity], ports: li
     "path" on `islands`) with Port.relief set on each port on a path island (a mixed port: via nodes, an island of the
     other net; or a port with no node: an island on each net it has pads off the plates of) whose pads of an island's
     net include one that reaches its plate only through a thermal relief (_relief), and one CAUTION per such port
-    naming those pads, the FastHenry cases of the form and the 2D model's miss on each (relief_miss). Any other port,
+    naming those pads, the FastHenry cases of the form (mixed ports; a port with no node is flagged by the same rule,
+    its note saying it has no case of its own) and the 2D model's miss on each (relief_miss). Any other port,
     and a port on islands with no such pad, is returned as given. A classifier only: no port's nodes, branches or
     islands change."""
     ctx = _Ctx(board, spec, cavities, ports)
@@ -1922,14 +1923,16 @@ def find_reliefs(board: Board, spec: RailSpec, cavities: list[Cavity], ports: li
             out.append(port)
             continue
         out.append(replace(port, relief=tuple(n for f in found.values() for n in f)))
+        unmeasured = ("" if port.nodes else
+                      "; a part with no via is flagged by the same rule, without a FastHenry case of its own")
         how = " and ".join(f"its {net} {'pad' if len(f) == 1 else 'pads'} {', '.join(f)} "
                            f"{'reaches' if len(f) == 1 else 'reach'} the {net} plate on "
                            f"{', '.join(dict.fromkeys(f.values()))} only through a thermal relief"
                            for net, f in found.items())
         via = f"no {next(iter(found))} via" if len(found) == 1 else "no via of its net"
         notes.append(Note(f"{port.name} ({port.kind}): {how} (copper within {RELIEF_MAX_M * 1e3:g} mm of the plate, "
-                          f"{via}): the 2D model reads that form low against FastHenry ({relief_miss()}), so the rail "
-                          "is not signed off on it", CAUTION))
+                          f"{via}): the 2D model reads that form low against FastHenry on mixed ports ({relief_miss()})"
+                          f"{unmeasured}, so the rail is not signed off on it", CAUTION))
     return out, notes
 
 
