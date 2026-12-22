@@ -36,7 +36,8 @@ the conservative side, by about its last change: 5 pH is under 2 % of an 0402 de
   names its net, the layers of the copper searched and the window (and the budget, where it stopped the search).
 
 Network: the DC solver's cut-cell network (dc/grid.py, dc/network.py, dc/vias.py) on a PATH_H_M grid, one node per
-copper cell of each layer, links between neighbours from the copper on their shared face (L_face).
+copper cell of each layer, links between neighbours from the copper on their shared face (L_face): its node rule and
+in-plane links are dc.network's own (node_mask, inplane_links), not copies.
 - R: sigma t L_face / h (sigma = 1 / RHO_CU_20, t the layer's copper) and the DC solver's via attachments: barrel
   segments (via_segment_conductance) and its spreading terms for a barrel in solid copper (discs, boosted links,
   Peaceman nodes).
@@ -114,7 +115,14 @@ from shapely.ops import nearest_points, unary_union
 from ...arcs import arc_points
 from ...constants import MU0, PLATING_DEFAULT_M, RHO_CU_20
 from ...dc.grid import _column_lengths, _edges, _intervals, grid_shape, rasterize
-from ...dc.network import MIN_COVERAGE, MIN_FACE, _pad_cells, choose_sub
+from ...dc.network import (
+    _X_LINKS,
+    _Y_LINKS,
+    _pad_cells,
+    choose_sub,
+    inplane_links,
+    node_mask,
+)
 from ...dc.vias import via_attachments
 from ...geometry import (
     HAIRLINE,
@@ -154,8 +162,6 @@ PATH_MAX_NODES = 8  # entries per island
 PATH_BARREL_LN_MIN = 1e-3  # a barrel segment with no antipad term: mu0 z / (2 pi) times this (a short kept finite)
 PATH_NO_FACING_SHARE = 0.01  # the no-facing CAUTION: from this share of the island's inductive energy (ruling R3.4)
 _SIGMA = 1.0 / RHO_CU_20
-_X_LINKS = ((slice(None), slice(None, -1)), (slice(None), slice(1, None)))  # (j, i) - (j, i + 1), as dc.network
-_Y_LINKS = ((slice(None, -1), slice(None)), (slice(1, None), slice(None)))  # (j, i) - (j + 1, i)
 _INPLANE, _EXTRA, _BARREL = 0, 1, 2
 
 
@@ -453,12 +459,7 @@ class _Build:
             if full.is_empty:
                 continue
             g = rasterize(full, self.bounds, h, sub, c.name)
-            m = g.coverage >= MIN_COVERAGE  # as dc.network.solve_dc_once: every cell with copper on a face is a node
-            fx, fy = g.fx >= MIN_FACE, g.fy >= MIN_FACE
-            m[:, :-1] |= fx
-            m[:, 1:] |= fx
-            m[:-1, :] |= fy
-            m[1:, :] |= fy
+            m = node_mask(g)  # the DC solver's nodes
             n += int(m.sum())
             if self.budget is not None and n > self.budget:
                 self.over_budget = True
@@ -500,18 +501,14 @@ class _Build:
         a, b, face, li = [], [], [], []
         self.inplane = []  # (layer index, direction, mask, start, stop) per face array, for the current densities
         off = 0
-        for k, g in enumerate(self.grids):
-            idx = self.node_index[k]
-            for d, ((a_sl, b_sl), f) in enumerate(((_X_LINKS, g.fx), (_Y_LINKS, g.fy))):
-                ia, ib = idx[a_sl], idx[b_sl]
-                m = (ia >= 0) & (ib >= 0) & (f >= MIN_FACE)
-                cnt = int(m.sum())
-                a.append(ia[m])
-                b.append(ib[m])
-                face.append(f[m].astype(np.float64))
-                li.append(np.full(cnt, k))
-                self.inplane.append((k, d, m, off, off + cnt))
-                off += cnt
+        for q, (k, m, ia, ib, f) in enumerate(inplane_links(self.grids, self.node_index)):  # the DC solver's links
+            cnt = len(ia)
+            a.append(ia)
+            b.append(ib)
+            face.append(f)
+            li.append(np.full(cnt, k))
+            self.inplane.append((k, q % 2, m, off, off + cnt))
+            off += cnt
         self.n_inplane = off
         att = via_attachments(self.ctx.board, self.net, self.layers, self.grids, self.node_index, self.n_cells,
                               _SIGMA, RHO_CU_20)

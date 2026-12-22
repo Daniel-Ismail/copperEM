@@ -7,9 +7,7 @@ In1 to In2 and In2 to B.Cu 0.2 mm. Coordinates in mm below, metres in the board.
 
 from __future__ import annotations
 
-import json
 import math
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -41,11 +39,9 @@ from emsolver.pdn.plane.paths import (
 from emsolver.pdn.plane.physics import z_surface
 from emsolver.pdn.plane.ports import _Copper, _plate_segment_l, find_ports
 from emsolver.project import RailSpec
-from golden import assert_same_numbers
 
 MM = 1e-3
 T_CU = 35e-6
-ROOT = Path(__file__).resolve().parents[2]
 
 
 def _stackup(h: float = 0.2 * MM) -> Stackup:
@@ -245,24 +241,6 @@ def test_z_island_skin_scaling():
     assert s[1] == pytest.approx(zs, rel=1e-12) and zs > 10
     assert z.imag[:, 0, 0] == pytest.approx(2 * math.pi * f * isl.l[0, 0], rel=1e-12)
     assert isl.t_eff == pytest.approx(T_CU)
-
-
-def test_dc_results_unchanged():
-    """paths.py shares the DC solver's grid, link and via code without changing it: the demo rail's DC drops are
-    still the golden's (engine/tests/data/demo_dc_switch_off.golden.json, test_rpc.py
-    test_switch_off_keeps_todays_numbers)."""
-    from emsolver.dc.run import run_dc
-    from emsolver.io.kicad import load_kicad_pcb
-    from emsolver.pipeline import rail_of
-    from emsolver.project import load_project
-
-    golden = json.loads((ROOT / "engine" / "tests" / "data" / "demo_dc_switch_off.golden.json").read_text())
-    p = load_project(ROOT / "examples" / "demo" / "demo.project.toml")
-    spec = p.rails[0]
-    r = run_dc(load_kicad_pcb(p.board_path), rail_of(spec), budget_v=spec.voltage * spec.budget_pct / 100)
-    got = {"max_drop_v": r.solution.max_drop, "load_drops": r.solution.load_drops, "pad_drops": r.solution.pad_drops,
-           "h_mm": r.h_used * 1e3, "delta": r.delta}
-    assert_same_numbers(got, {k: golden[k] for k in got}, "dc")
 
 
 def test_window_stops_when_l_changes_by_under_the_absolute_tolerance(monkeypatch):
