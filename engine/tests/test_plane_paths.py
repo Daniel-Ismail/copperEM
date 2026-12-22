@@ -1667,6 +1667,57 @@ def test_mixed_port_coincident_legs_are_one_leg(monkeypatch):
     assert b.l[0, 0] == b.l[0, 1] == b.l[1, 0] == b.l[1, 1] == pytest.approx(1e-10, rel=1e-9)
 
 
+# ---- a mixed port's branch of no inductance -----------------------------------------------------------------------
+
+def _third_pad_mixed_c1():
+    """_mixed_board with a third pad on C1 (no two-pad part: no body strip), C1 mixed: its one VDD via at its VDD
+    pad's centre, F.Cu to its plate, its near plate In1 (h_v > 0), so its one leg is its via segment less the common
+    loop of that segment."""
+    board = _mixed_board()
+    third = Pad("C1", "3", "SW", ("F.Cu",), "rect", (-6 * MM, 1.5 * MM), (0.4 * MM, 0.4 * MM), 0.0)
+    board = replace(board, pads=[*board.pads, third])
+    spec = RailSpec("VDD", 1.0, "", [])
+    cavities, _ = find_cavities(board, "VDD", "GND")
+    (c1,), _, _ = find_ports(board, spec, cavities, ["C1"])
+    assert len(c1.nodes) == 1
+    return board, cavities, replace(c1, connection="path")
+
+
+@pytest.mark.parametrize("nudge", [0.0, 8e-16], ids=["as-computed", "rounds-negative"])
+def test_mixed_one_leg_less_its_common_loop_is_zero(monkeypatch, nudge):
+    """A one-leg block at h_v > 0 with no series term is 0: its via segment less the same segment's common loop. A
+    difference that rounds to a tiny negative (here the common loop nudged up by 8e-16 of itself) is that 0, not a
+    fallback (branch._own_side, ZERO_RTOL)."""
+    from emsolver.pdn.plane import branch
+    board, cavities, c1 = _third_pad_mixed_c1()
+    common = branch._common_loop
+    monkeypatch.setattr(branch, "_common_loop", lambda *a: common(*a) * (1.0 + nudge))
+    b = branch.port_branches(board, c1, "VDD", "GND", cavities)
+    assert not b.fallback and not b.tied and b.note is None and b.body_h == 0.0
+    assert b.l.shape == (1, 1) and b.l[0, 0] == 0.0 and not b.l.flags.writeable
+
+
+def test_mixed_one_leg_well_below_zero_falls_back(monkeypatch):
+    """Only rounding is clamped: a one-leg block negative by 1e-9 of its common loop is no inductance."""
+    from emsolver.pdn.plane import branch
+    board, cavities, c1 = _third_pad_mixed_c1()
+    common = branch._common_loop
+    monkeypatch.setattr(branch, "_common_loop", lambda *a: common(*a) * (1.0 + 1e-9))
+    b = branch.port_branches(board, c1, "VDD", "GND", cavities)
+    assert b.fallback and b.tied and "singular" in b.note
+
+
+def test_mixed_all_zero_block_of_two_legs_is_a_zero_branch(monkeypatch):
+    """A block of two legs that is all zero is a zero branch, as a pad on a plate is; one with any entry is checked."""
+    from emsolver.pdn.plane import branch
+    board = _spokes_board()
+    cavities, ports, _ = _kept(board, RailSpec("VDD", 1.0, "", []), ["C1"])
+    monkeypatch.setattr(branch, "_block", lambda *_a, **_k: np.zeros((2, 2)))
+    b = branch.port_branches(board, ports[0], "VDD", "GND", cavities)
+    assert not b.fallback and not b.tied and b.note is None
+    np.testing.assert_array_equal(b.l, np.zeros((2, 2)))
+
+
 # ---- the relief form on a port with no node (ruling R8.11) ------------------------------------------------------
 
 # the spokes case with C1's GND vias moved off its pad: its GND pad runs a 0.25 mm GND trace in a clearance channel

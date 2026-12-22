@@ -744,6 +744,32 @@ def test_mixed_port_whose_branch_falls_back_reads_as_a_vias_port(fresh):
     assert not [n for n in pr._reach_notes(board, plane.ports, plane, 1e8) if n.startswith("C1 reaches")]
 
 
+def test_mixed_port_whose_one_via_is_at_its_pad_centre_is_a_zero_branch(fresh):
+    """The spokes case with a third pad on C1 (no two-pad part) and one GND via at its GND pad's centre: its leg has no
+    escape, no pad run and no body strip, so its branch is l = [[0]], the island carrying the inductance, as a pad on a
+    plate's zero branch: no fallback, the island in series with it."""
+    from emsolver.pdn.mounting import load_cases
+    from emsolver.pdn.plane import validated
+    from emsolver.pdn.plane.network import port_columns
+    from emsolver.project import RailSpec
+
+    fresh.setattr(pr, "start", lambda fn: None)  # no path gate beside the build
+    geo = next(c for c in load_cases()["path_cases"]
+               if c["geometry"]["name"] == "path_mixed_rail_spokes")["geometry"]
+    geo = {**geo, "pads": [*geo["pads"], ["C1", "3", "SW", "F.Cu", -1, 3, 0.4, 0.4]],
+           "vias": [["GND", -1, 0, 0.2, 0.4, "F.Cu", "In1.Cu"]]}
+    board, spec = validated.path_board({"geometry": geo}), RailSpec("VDD", 1.0, "", [])
+    plane = pr._build(board, spec, ["C1"], 1e8, "mixed-zero-leg", lambda _: None)
+    (c1,), (br,) = plane.ports, plane.branches
+    assert len(c1.nodes) == 1 and c1.connection == "path"
+    assert not br.fallback and not br.tied and br.note is None
+    np.testing.assert_array_equal(br.l, [[0.0]])
+    kept, notes = pr._kept(plane.fine, plane)
+    assert kept == [0] and not [n for n in notes if "left open" in n]
+    (row,) = pr._port_rows(plane.ports, plane.islands, port_columns(plane.fine.sys))
+    assert row["connection"] == "path" and row["entries"]
+
+
 def test_element_only_rerun_reuses_islands(fresh):
     """R12.7 with islands: a second run with other decap values builds no island and no bridge again (one call each
     of find_islands and find_bridges), on the same cache entry."""

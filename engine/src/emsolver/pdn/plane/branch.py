@@ -60,7 +60,8 @@ port's nodes joined (Branches). It applies when
 - no return via reaches its near plate ("not locally connected");
 - an attached via touches a return via (decap_detect.COINCIDE: a short, no real loop);
 - l is not finite, not symmetric, or singular (not positive definite) once its coincident legs are one (below): a
-  vias port's and a mixed port's (_own_side) alike.
+  vias port's and a mixed port's (_own_side) alike, except a mixed port's block of one leg or of zeros only, which
+  may be a zero branch (_own_side).
 
 Coincident legs (ruling R8.6 (c)). Two nodes on one conductor give two equal rows of l: two vias drilled at one spot,
 or a part on its near plate (h_v = 0) with two vias in one pad and no escape, where nothing but the pad lies between
@@ -114,6 +115,7 @@ from .cavities import Cavity
 from .ports import Port, _axis_pad, _far_plate, _plate_net
 
 SPD_RTOL = 1e-12  # smallest eigenvalue of l over its largest below this: singular (two nodes on one conductor)
+ZERO_RTOL = 1e-12  # a mixed port's l no larger than this over its subtracted common loop is 0 (_own_side)
 TIE_RTOL = 1e-9  # rows of l this close (relative to its largest entry) are one leg (ruling R8.6 (c): _one_leg)
 
 
@@ -130,7 +132,8 @@ class Branches:
     the current among them. A port with no node (not locally connected) has no node for it to end on."""
 
     port: str
-    l: np.ndarray  # (k, k) loop inductance matrix, H; symmetric positive definite (zero on the plate), read-only
+    l: np.ndarray  # (k, k) loop inductance matrix, H; symmetric positive definite (zero on the plate, and a mixed
+    # port's where its legs hold nothing, _own_side), read-only
     fallback: bool  # True: no geometry; l = [[MOUNTING_L]], CAUTION note
     tied: bool  # True: l's one branch ends on all the port's nodes joined (the fallback); False: branch i on node i
     note: str | None  # the fallback's CAUTION Note, else None
@@ -328,9 +331,17 @@ def _own_side(port: Port, g: _Near, att: list[_Leg], mounts: dict[str, PadMount]
     alone (its segment's A less c is 0), with h_v = 0 (a part on N, as J_SOM240_1 on Kria) or not; the barrel from N
     to the far plate is the plane model's near-field term (Port.plate_l), as for every port.
 
-    l then goes through the checks of every computed branch (_checked: finite, symmetric, positive definite over one
-    row per leg once its coincident legs are one, _one_leg). One that fails is the flat fallback with its CAUTION
-    (_fallback), as any port's: z_board takes it as any fallback, its island's tie left open (network.py)."""
+    A finite block of zeros only is a valid zero branch, as a pad on a plate's (the island carries the inductance):
+    one via at its pad's centre with no escape, no pad run and no body strip is such a leg. At h_v > 0 that 0 is the
+    difference of two computations of one segment (_block and _common_loop), which rounding leaves a few ulps (about
+    1e-16 of the loop) either side of 0: entries no larger than ZERO_RTOL = 1e-12 of the subtracted common loop are
+    set to 0, far above that rounding and far below any copper's share (1e-12 of a nH loop is 1e-21 H). At h_v = 0
+    nothing is subtracted and only an exact 0 is one.
+
+    Any other l goes through the checks of every computed branch (_checked: finite, symmetric, positive definite over
+    one row per leg once its coincident legs are one, _one_leg; a positive one-leg block passes). One that fails is
+    the flat fallback with its CAUTION (_fallback), as any port's: z_board takes it as any fallback, its island's tie
+    left open (network.py)."""
     h_s = g.h_s
     if g.two_pad:
         other = {p.number: p.center for p in g.pads}
@@ -341,8 +352,14 @@ def _own_side(port: Port, g: _Near, att: list[_Leg], mounts: dict[str, PadMount]
         pad_h = {name: _pad_h(m, h_s) for name, m in mounts.items()}
     body_h = _body_h(g.pads, g.net, g.ref_net, h_s)
     mat = _block(att, [], h_v, pad_h, body_h)
+    loop = 0.0
     if h_v > 0:
-        mat = mat - _common_loop(att, [], h_v)
+        common = _common_loop(att, [], h_v)
+        mat, loop = mat - common, float(np.max(np.abs(common)))
+    if np.all(np.abs(mat) <= ZERO_RTOL * loop):  # False for a NaN: _checked names it
+        zero = np.zeros_like(mat)
+        zero.flags.writeable = False
+        return Branches(port.name, zero, False, False, None, body_h)
     mat, why = _checked(mat)
     if mat is None:
         return _fallback(port, why)
