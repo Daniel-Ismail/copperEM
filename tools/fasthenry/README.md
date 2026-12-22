@@ -18,6 +18,11 @@ footprints and the demo's C10, C30, U1 and U3. It gates case 5 and the near clos
 draw the decap the way the model draws it, so they cannot show an error in that drawing. See "Physical copper"
 below.
 
+A fifth set draws copper the plates do not hold (`PATH_CASES`, "path_cases", the copper-path plan's Task 5): traces,
+pours and pads that carry a part's current to the plane pair, the plane model's path islands and bridges
+(`engine/src/emsolver/pdn/plane/paths.py`). It gates case 9 (`validation/test_plane_paths.py`, `plane_model_validated`).
+See "Path islands and pads on plates" below.
+
 Committed here: this README, the generator `make_cases.py` and the generated inputs `cases/*.inp`. The solved values
 are in `engine/src/emsolver/pdn/mount_l_cases.json` (inside the engine package so the frozen sidecar ships it; see
 "Where the JSON lives"). The FastHenry source and binary are not committed (`.gitignore`).
@@ -63,12 +68,18 @@ python3 tools/fasthenry/make_cases.py --run --jobs 2 --only case7_0402_antipad1p
     case7_0402_abutting_tied case7_0402_abutting_near via_in_pad_0603_tied via_in_pad_0603_near   # its held-out set
 python3 tools/fasthenry/make_cases.py --run --jobs 1 --only case7_0402_ramp_tied case7_0402_ramp_near \
     via_tangent_0603_tied via_tangent_0603_near   # the final review's I2 pair: about 12 min and 3.7 GB each
+python3 tools/fasthenry/make_cases.py --run --jobs 4 --only path_strip_w{0.2,0.5,2}_h{0.1,0.2,0.4} path_l_via \
+    path_pour_4via path_pour_4via_dc path_far_ref path_two_decaps path_trace_over_own_gnd path_twin_narrow \
+    path_stacked_parallel path_out_and_back path_pad_over_own_pour path_bridge_split_plane path_both_nets \
+    path_bridge_two_nets   # the path cases (bash braces): a few minutes each, 19 min in all on 4 cores
 ```
 
 This rewrites `cases/*.inp` and `engine/src/emsolver/pdn/mount_l_cases.json` (geometry of each case, the solved
 L, the FastHenry version, frequency and mesh); with `--only` the solved cases are merged into the existing JSON and
 the others kept. Without `--run` it only writes the inputs. Each value is printed as it is solved; the JSON is
-written when every case of the run has been solved. The 10 x 10 mm plane-model cases take about 6.3 GB RAM per job
+written at the end of the run. A case FastHenry fails on (an error, or a solve that stops short of its tolerance) is
+printed as FAILED and named on stderr (exit status 1); the cases solved are still written, merged into the existing
+JSON. The 10 x 10 mm plane-model cases take about 6.3 GB RAM per job
 at the 0.05 mm mesh (the pairs 7 GB): two BGA jobs fit in 16 GB, two pair jobs (14 GB) were killed for lack of
 memory there.
 
@@ -297,6 +308,93 @@ The bracketed near values are case 7's own near deck. The fit-set variants and t
 0.3 mm drill decks are the ones Task 20d's study ran as scratch decks: their regenerated bodies are identical and
 FastHenry reproduces their values. The arbitration's hole on/off decks (task-20d-cavity-arbitration.md §2) put only
 4 pH of case 7's 0402 shortfall on the antipad; the rest stays with the hole filled.
+
+## Path islands and pads on plates (`PATH_CASES`, "path_cases", copper-path plan Task 5)
+
+Each case draws a part whose current reaches the plane pair through copper the plates do not hold (traces, pours,
+pads: the plane model's path islands and bridges, `engine/src/emsolver/pdn/plane/paths.py`), as the whole chain: the
+plates, the path copper, its vias, the part's pads, and the loop closed across the cavity by a short at one point of
+the plates (case 5's far closure, ruling R20.5: a barrel of 8 plating strips tied to both plates; the plane model's
+side is a zero-impedance short of that barrel's radius). The copper is listed in `make_cases.py` (mm): zones
+(rectangles on a layer, less the holes on that layer), tracks, rect pads, vias, the shorts. The plane model's harness
+builds its board from the same lists (`pdn/plane/validated.path_board`); the generator reads nothing from the engine.
+Stack F.Cu | h | In1 | 0.2 | In2 | 0.2 | B.Cu, 35 um copper, h 0.2 mm unless the case says otherwise. "Steer" fills are
+the plane model's only: a small GND fill beside the plates that keeps a layer the rail layer's nearest reference
+layer, so a pour stays a pour (the plane model pairs a rail fill layer with the nearest layer holding a reference
+fill); they carry no current and FastHenry does not draw them.
+
+**The drawing** (`inp_path`):
+- Zones as FastHenry non-uniform ground planes (`file=NONE`): the zones themselves when none overlaps another or is
+  cut by a hole, else the rectangles of the grid of their edges, two planes sharing an edge tied by point contacts
+  every 0.05 mm (`PATH_SEAM_MM`). Cells start at 0.5 mm (`PATH_BASE_MM`) and are halved under every track within
+  1 mm of the plane in z (`PATH_REACH_MM`; bands w/2 + d, 3d, 7d, 15d wide, d the dielectric between, cells from
+  min(w/4, d/2) doubling band by band) and round every contact (barrels r/2; pads, track ends and entries a quarter of
+  their size), decaying away.
+- Tracks: one segment each between its ends outside the pads and zones of its net and layer, 35 um thick,
+  `nhinc=3 rh=2`, 5-15 filaments across (`rw=2`). An end is tied to a pad's node, to the plane it enters (an
+  equipotential strip its width wide along the plane's edge and 4 um deep, `PATH_ENTRY_MM`), or to another track's
+  end.
+- Pads: one node each (`equiv_rect` over the pad on the planes of its net), as the plane model ties a pad. A pad on no
+  zone of its net is a 35 um plane of its own: pads are copper, and the copper under a pad faces it (the plane model's
+  R3.13). The first run drew such pads as bare nodes: path_pad_over_own_pour read 601.11 pH there and 517.86 pH as
+  copper, path_two_decaps' C1 5447.30 and 5375.87 pH (the other cases' pads lie on zones and did not change beyond
+  the entry fix's 0.1-0.4 %).
+- Vias and shorts: 8 plating strips (25 um) on the radius drill/2 + plating/2, between the outermost layers whose
+  copper of its net touches the barrel, each strip end tied to that copper.
+- The port: between the part's rail pad and its GND pad. A regulator's 0R link (no GND pad) is measured against the
+  copper under its rail pad on the layer named ("under"; the plane model refers its tie to the plane under it).
+- 100 MHz (`FREQ_HZ`); the DC deck at 1 Hz (`PATH_DC_HZ`, skin depth 66 mm). FastHenry runs with `-p seg -c 1000`
+  (`PATH_FH_OPTS`: the per-segment preconditioner, whose default takes many minutes to form here, and up to 1000
+  GMRES iterations); a solve that stops short of its tolerance fails the case.
+
+**FastHenry's non-uniform planes, two faults worked around.**
+- "get_new_x_y: Vector never hits edge of box": a refinement rectangle whose edge lies on a cell edge can make the
+  mesher fail. Refinement rectangles' edges are kept 0.07-0.13 um off the cells' edges (`PATH_NUDGE_MM`, `_clip`).
+- "No nodes inside equiv_rect": FastHenry clamps an `equiv_rect` to the plane's root cell, but a leaf cell's far edge
+  can land an ulp beyond the root's, so a zero-depth rectangle on a plane's high edge finds no node (seen on a plane
+  x -17 ... -10 mm). A track's entry is therefore the strip 4 um deep inside the edge, its cells refined to that depth.
+
+**The references** (pH at 100 MHz; the reference column is the JSON; "cells x 1/2" halves every cell and the seam
+pitch and adds filaments across the tracks, `inp_path(c, 0.5)`, a one-off study at 2.1-2.9 GB and 3-7 min per case):
+
+| Case | reference | cells x 1/2 |
+|---|---|---|
+| path_strip_w0.2_h0.1 | 5961.66 | |
+| path_strip_w0.2_h0.2 | 8315.50 | |
+| path_strip_w0.2_h0.4 | 11025.82 | |
+| path_strip_w0.5_h0.1 | 3506.29 | |
+| path_strip_w0.5_h0.2 | 5397.17 | 5388.56 (−0.16 %) |
+| path_strip_w0.5_h0.4 | 7860.47 | |
+| path_strip_w2_h0.1 | 1287.23 | |
+| path_strip_w2_h0.2 | 2226.12 | |
+| path_strip_w2_h0.4 | 3752.33 | |
+| path_l_via | 6974.63 | |
+| path_pour_4via | 1480.29 | 1477.97 (−0.16 %) |
+| path_pour_4via_dc (R, mΩ at 1 Hz, cells x 1/4) | 1.8981 | (x 1: 1.871, x 1/2: 1.887) |
+| path_far_ref | 7521.65 | |
+| path_two_decaps: C1, C1-C2, C2 | 5375.87, 2790.11, 2905.44 | 5359.26, 2781.44, 2894.18 (−0.31 ... −0.39 %) |
+| path_trace_over_own_gnd | 4497.24 | |
+| path_twin_narrow | 6577.09 | |
+| path_stacked_parallel | 2348.04 | |
+| path_out_and_back | 1267.22 | |
+| path_pad_over_own_pour | 517.86 | 511.24 (−1.28 %) |
+| path_bridge_split_plane | 3219.20 | (stopped unsolved after 47 min at 6.9 GB) |
+| path_both_nets | 2491.87 | |
+| path_bridge_two_nets (informational) | 7546.36 | |
+
+The cells x 1/2 deck of path_pad_over_own_pour stops FastHenry at "Contact equiv point not in plane!" (the pad
+plane's `equiv_rect` centre lands on a cell edge there); the value above is that deck with the centre moved 0.13 um
+off it and the rectangle widened to match. The reference deck is not affected.
+
+**Slope and ends** (a one-off study, not in the JSON: the strip cases with a 10 mm trace, the rest unchanged): the
+trace's L' is the difference between 20 and 10 mm, the ends (pad, entry, plate) what is left.
+
+| Strip | 10 mm (pH) | 20 mm (pH) | L' (pH/mm) | Hammerstad L' (pH/mm) | ends (pH) |
+|---|---|---|---|---|---|
+| w 0.5, h 0.2 | 2840.57 | 5397.17 | 255.66 | 261.35 | 284.0 |
+| w 0.2, h 0.4 | 5753.07 | 11025.82 | 527.28 | 556.07 | 480.3 |
+| w 2, h 0.1 | 713.05 | 1287.23 | 57.42 | 53.62 | 138.9 |
+
 
 ## Where the JSON lives
 

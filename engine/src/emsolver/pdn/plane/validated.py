@@ -1,7 +1,7 @@
 """plane_model_validated(): the plane model's results count for sign-off only while it reproduces its validation
-references (spec §8: cases 1-5b and 8), checked at run time, fail-closed, as mounting.mount_l_validated() gates the
-computed mounting inductance. Rulings P5 (reduced cases, cached per process, under 10 s) and R11.3 (the sidecar ships
-the references: it cannot import validation/).
+references (spec §8: cases 1-5b and 8; 9, the copper-path plan's path cases), checked at run time, fail-closed, as
+mounting.mount_l_validated() gates the computed mounting inductance. Rulings P5 (reduced cases, cached per process,
+under 10 s) and R11.3 (the sidecar ships the references: it cannot import validation/).
 
 What runs. Small fixed versions of the validation cases on the shipped solver, each against reference values that do
 not come from the 2D solver (geometry in CASE_GEOMETRY):
@@ -34,6 +34,14 @@ not come from the 2D solver (geometry in CASE_GEOMETRY):
 - 8: validation case 8's legacy equivalence: every element spread over the plane, the load a 3 mm square,
   network.z_elements / z_in, nominal and the (ESL x 1.2, derate x 0.8) corner; |Z_in| against the legacy model (its
   plane capacitance as lossy as its modal sum), 10 frequencies 0.1 MHz - 1 GHz. Tolerance 1 %.
+- 9: the FastHenry path cases (mount_l_cases.json "path_cases", copper-path plan Task 5: a part fed through copper
+  the plates do not hold, drawn whole by tools/fasthenry/make_cases.py: the plates, the path copper, its vias and
+  pads, the loop closed across the cavity by a short at one point, as case 5's far closure): the nine 20 mm strips
+  (w 0.2, 0.5 and 2 mm at h 0.1, 0.2 and 0.4 mm) from a regulator's pad into a plate's edge, the pour leaving
+  through four vias, two decaps on one trace (both loops and their transfer term), a split plate joined by a trace
+  (a bridge) and a decap on islands of both nets (controller addition 5: these two fit the time); path_l, the islands
+  and bridges of paths.find_islands / find_bridges in the network (path_z). REQUIRED_PATHS must be there. Tolerance
+  15 %.
 
 Reduced: fewer frequencies (each more than 5 % in f from every peak and dip of its reference, checked when the
 references are made), one port pair, one shape (the L) and no peak search; the mesh is the one the validation suite
@@ -43,17 +51,18 @@ the tolerances are the suite's (TOL), none looser. The convergence and the peaks
 References. Cases 1, 3, 4, 4b and 8 are in plane_cases.json (package data next to mount_l_cases.json), written by
 validation/make_plane_cases.py from the validation suite's own references for CASE_GEOMETRY, which the file repeats: a
 file for another geometry is refused. validation/test_plane_mount.py regenerates them and checks the file has not
-drifted; the generator also checks the hand-made cases 3 and 4 against the suite's boards (find_ports). Cases 5 and 5b
-read the FastHenry values in mount_l_cases.json (one copy; case 5 its "phys_cases"). Case 2's reference is computed
-here.
+drifted; the generator also checks the hand-made cases 3 and 4 against the suite's boards (find_ports). Cases 5, 5b
+and 9 read the FastHenry values in mount_l_cases.json (one copy; case 5 its "phys_cases", 9 its "path_cases"). Case
+2's reference is computed here.
 
 Fail closed: an unreadable or mismatched reference file, a reference or result that is not finite, a missing required
 FastHenry case, any exception while computing a case, or a case outside its tolerance gives (False, "case <n>:
 <reason>") for the first case that fails, in CASE_ORDER. Cached per process: the references and the solver do not
-change while the engine runs. About 1.3 s on an idle 4-core machine.
+change while the engine runs. About 5.5 s on an idle 4-core machine, 3.5 s of it case 9.
 
 The case 5 / 5b / pair harnesses (phys_board, composite_board, bga_board, phys_l, composite_l, bga_l, pair_l) are
-also what validation/test_plane_mount.py runs at full size.
+also what validation/test_plane_mount.py runs at full size; case 9's (path_board, path_z, path_l, path_rows) what
+validation/test_plane_paths.py runs on every path case.
 
 Units: SI (m, H, ohm, Hz); the FastHenry geometry in mm as mount_l_cases.json gives it.
 """
@@ -91,7 +100,9 @@ from .branch import port_branches
 from .cavities import Cavity, find_cavities
 from .direct import z_cells_direct, z_vias_direct
 from .mesh import PlaneSystem, auto_h, build_system
+from .nearfield import near_correction
 from .network import port_columns, z_board, z_elements, z_in
+from .paths import PathIsland, find_bridges, find_islands
 from .physics import y_shunt
 from .ports import Port, Stitch, ViaNode, find_ports
 
@@ -100,14 +111,21 @@ F_FASTHENRY = 1e8  # Hz: the FastHenry references' frequency (tools/fasthenry/ma
 F_TOP = 1e9  # Hz: the sweep's top, for auto_h
 H_FASTHENRY = 0.5e-3  # m: cases 5 and 5b's mesh (auto_h / 2 on their boards, where the suite applies its tolerance)
 MM = 1e-3
-TOL = {"1": 0.01, "2": 0.03, "3": 0.02, "4": 0.03, "4b": 0.15, "5": 0.20, "5b": 0.20, "8": 0.01}  # spec §8
+TOL = {"1": 0.01, "2": 0.03, "3": 0.02, "4": 0.03, "4b": 0.15, "5": 0.20, "5b": 0.20, "8": 0.01,  # spec §8
+       "9": 0.15}  # the copper-path plan's FastHenry path gate (Task 5)
 TIED_SECTION = "tied_cases"  # R11.11's barrel-tied FastHenry references (the model's own strips; the suite's)
 PHYS_SECTION = "phys_cases"  # case 5's FastHenry references on the physical copper in mount_l_cases.json (R20.5)
 # case 5: the decap cases the sign-off rests on (mount_l_validated's REQUIRED_CASES), tied and near, and the demo's
 REQUIRED_PHYS = (*(f"{name}_phys_{closure}" for closure in ("tied", "near") for name in REQUIRED_CASES),
                  "demo_C10_near", "demo_C30_near", "demo_U1_near", "demo_U3_near")
 REQUIRED_BGAS = ("bga_2x2", "bga_4x4", "bga_2x2_dogbone")  # case 5b
-CASE_ORDER = ("1", "2", "3", "4", "4b", "5", "5b", "8")
+PATH_SECTION = "path_cases"  # case 9's FastHenry references in mount_l_cases.json (copper-path plan Task 5)
+PATH_LAYERS = ("F.Cu", "In1.Cu", "In2.Cu", "B.Cu")  # a path case's stack (path_board)
+# case 9: the nine strips, the pour leaving through four vias, two decaps on one trace, a bridge and a port on islands
+# of both nets (controller addition 5: the last two fit in the gate's time)
+REQUIRED_PATHS = (*(f"path_strip_w{w:g}_h{h:g}" for w in (0.2, 0.5, 2.0) for h in (0.1, 0.2, 0.4)),
+                  "path_pour_4via", "path_two_decaps", "path_bridge_split_plane", "path_both_nets")
+CASE_ORDER = ("1", "2", "3", "4", "4b", "5", "5b", "8", "9")
 
 # The reduced cases' geometry (SI). plane_cases.json repeats each entry; the gate refuses a file for another one.
 CASE_GEOMETRY: dict[str, dict] = {
@@ -316,6 +334,16 @@ def _shorted(z: np.ndarray, k: int) -> np.ndarray:
     return z[:k, :k] - z[:k, k:] @ np.linalg.solve(z[k:, k:], z[k:, :k])
 
 
+def _shorted_at(z: np.ndarray, keep: list[int]) -> np.ndarray:
+    """The Z of the columns `keep` (in that order) with every other column shorted (zero voltage), as _shorted."""
+    s = [j for j in range(len(z)) if j not in set(keep)]
+    k = np.asarray(keep, dtype=np.int64)
+    if not s:
+        return z[np.ix_(k, k)]
+    s = np.asarray(s, dtype=np.int64)
+    return z[np.ix_(k, k)] - z[np.ix_(k, s)] @ np.linalg.solve(z[np.ix_(s, s)], z[np.ix_(s, k)])
+
+
 def _port_l(board: Board, ref: str, kind: str, shorts_at: list[tuple[float, float]], r_short: float,
             h: float | None) -> float:
     """L (H) at F_FASTHENRY of port `ref` of rail VDD over GND, with a zero-impedance short across the cavity at each
@@ -385,6 +413,111 @@ def pair_l(case: dict, h: float) -> float:
     z = _shorted(z_vias_direct(build_system([cav], ports, [], h), F_FASTHENRY), 1)[0, 0]
     plate = MU0 * t / (2 * math.pi) * math.log(der["antipad_r_mm"] / der["r_mm"])
     return float(z.imag / (2 * math.pi * F_FASTHENRY)) + plate
+
+
+def path_board(case: dict) -> Board:
+    """A path case of mount_l_cases.json ("path_cases", tools/fasthenry/make_cases.py) as a board: its zones and
+    steer fills (each rectangle less the holes listed on its layer), tracks, rect pads and vias as listed (mm, the
+    case's frame), on F.Cu | gaps[0] | In1.Cu | gaps[1] | In2.Cu | gaps[2] | B.Cu (copper t_mm, eps_r 4.3), each part's
+    footprint at its pads' centroid. The shorts (the far closure) are path_z's, not copper."""
+    geo = case["geometry"]
+    st = geo["stack"]
+    copper = [CopperLayer(n, k, st["t_mm"] * MM) for k, n in enumerate(PATH_LAYERS)]
+    stack = Stackup(copper, [Dielectric(g * MM, 4.3, 0.02) for g in st["gaps_mm"]])
+    holes: dict[str, list] = {}
+    for layer, *xy in geo["holes"]:
+        holes.setdefault(layer, []).append(box(*(v * MM for v in xy)))
+    rects = [(net, layer, box(*(v * MM for v in xy))) for net, layer, *xy in [*geo["zones"], *geo["steer"]]]
+    zones = [Zone(net, layer, _fractured(r.difference(shapely.union_all(holes.get(layer, [])))))
+             for net, layer, r in rects]
+    tracks = [Track(layer, net, (x0 * MM, y0 * MM), (x1 * MM, y1 * MM), w * MM)
+              for net, layer, x0, y0, x1, y1, w in geo["tracks"]]
+    pads = [Pad(ref, num, net, (layer,), "rect", (cx * MM, cy * MM), (sx * MM, sy * MM), 0.0)
+            for ref, num, net, layer, cx, cy, sx, sy in geo["pads"]]
+    vias = [Via(net, (x * MM, y * MM), d * MM, drill * MM, (la, lb)) for net, x, y, drill, d, la, lb in geo["vias"]]
+    fps = []
+    for ref in dict.fromkeys(p.ref for p in pads):
+        mine = [p for p in pads if p.ref == ref]
+        xy = (sum(p.center[0] for p in mine) / len(mine), sum(p.center[1] for p in mine) / len(mine))
+        fps.append(Footprint(ref, "", "", mine[0].layers[0], xy, 0.0))
+    x0, y0, x1, y1 = shapely.union_all([r for *_, r in rects]).bounds
+    return Board("<fasthenry path case>", "0" * 64, [(x0, y0), (x1, y0), (x1, y1), (x0, y1)], stack,
+                 ["VDD", "GND", "SW"], pads, tracks, [], vias, zones, fps, [])
+
+
+def _path_short(cavs: list[Cavity], k: int, short: list) -> Port:
+    """The far closure's short [x, y, drill, layer_a, layer_b] (mm) as port S<k>: one via node of the short barrel's
+    radius in the cavity between those layers that holds it (as _port_l's)."""
+    x, y, drill, la, lb = short
+    xy = (x * MM, y * MM)
+    cav = next(c for c in cavs if {c.upper, c.lower} == {la, lb} and c.poly.covers(Point(xy)))
+    node = ViaNode(f"S{k}", "GND", cav.index, xy, drill / 2 * MM + PLATING_DEFAULT_M, 1)
+    return Port(f"S{k}", "decap", f"S{k}", xy, "F.Cu", (node,), (0.0,), ())
+
+
+def path_z(case: dict, f, h: float = H_FASTHENRY) -> tuple[np.ndarray, list[PathIsland]]:
+    """(Z (F, P, P) ohm at the frequencies f (Hz), the islands and bridges attached) of a path case (path_board): rail
+    VDD over GND, the case's ports in its order (FastHenry's .external order: the VRM's or the decaps' refs), the
+    far closure a zero-impedance short across the cavity at each of its "shorts" (its column shorted, as _port_l),
+    the cavities as drawn (fringing off: FastHenry's plates end where they are drawn), at h. The islands
+    (find_islands) and bridges (find_bridges) are the plane model's for these ports and shorts; the sign-off port of
+    the bridge search is the first short, S0 (the load's far closure)."""
+    geo = case["geometry"]
+    board = path_board(case)
+    roles = geo["roles"]
+    names = [p[0] for p in geo["ports"]]
+    spec = RailSpec("VDD", 1.0, roles.get("vrm", ""), [], port_ref="S0")
+    cavs, _ = find_cavities(board, "VDD", "GND", fringing=False)  # FastHenry's plates end where they are drawn
+    found, stitches, notes = find_ports(board, spec, cavs, list(roles.get("decaps", ())))
+    by_name = {p.name: p for p in found}
+    if sorted(by_name) != sorted(names):
+        raise ValueError(f"{geo['name']}: ports {sorted(by_name)}, expected {names} ({notes})")
+    ports = [by_name[n] for n in names]
+    every = [*ports, *(_path_short(cavs, k, s) for k, s in enumerate(geo["shorts"]))]
+    islands, _ = find_islands(board, spec, cavs, every)
+    bridges, _ = find_bridges(board, spec, cavs, every, stitches, islands)
+    islands = [*islands, *bridges]
+    sys = build_system(cavs, every, stitches, h, islands=islands)
+    dl, _ = near_correction(sys)
+    f = np.atleast_1d(np.asarray(f, dtype=np.float64))
+    cols = port_columns(sys)
+    shorted = {cols[(p.nodes[0].key, p.nodes[0].cavity)] for p in every[len(ports):]}
+    keep = [j for j in range(int((sys.port_of >= 0).sum())) if j not in shorted]
+    zv = np.stack([_shorted_at(z_vias_direct(sys, x, dl=dl), keep) for x in f])
+    cols = {k: keep.index(j) for k, j in cols.items() if j in keep}
+    branches = [port_branches(board, p, "VDD", "GND", cavs) if p.nodes else None for p in ports]
+    zb, kept, notes = z_board(zv, f, ports, branches, cols, islands)
+    if kept != list(range(len(ports))):
+        raise ValueError(f"{geo['name']}: ports {[ports[i].name for i in kept]} in Z_board, expected {names} ({notes})")
+    return zb, islands
+
+
+def path_l(case: dict, h: float = H_FASTHENRY) -> np.ndarray:
+    """(P, P) L (H) at F_FASTHENRY of a path case's ports (path_z): Im Z / w."""
+    return path_z(case, [F_FASTHENRY], h)[0][0].imag / (2 * math.pi * F_FASTHENRY)
+
+
+def path_reference(case: dict) -> np.ndarray:
+    """(P, P) FastHenry L (H) of a path case: its reference_matrix_h (two or more ports), else [[reference_h]]; each
+    entry finite and > 0."""
+    ref = np.array(case.get("reference_matrix_h") or [[case["reference_h"]]], dtype=np.float64)
+    if not (np.all(np.isfinite(ref)) and np.all(ref > 0)):
+        raise ValueError(f"{case['geometry']['name']}: FastHenry reference {ref.tolist()} is not finite and > 0")
+    return ref
+
+
+def path_rows(case: dict, h: float = H_FASTHENRY) -> list[tuple[float, str, float, float]]:
+    """(|L_2D / L_FH - 1|, what, L_2D, L_FH) of a path case at h: each port's loop L and each pair's transfer term
+    (the upper triangle of path_l against path_reference)."""
+    name, ports = case["geometry"]["name"], [p[0] for p in case["geometry"]["ports"]]
+    ref, l2d = path_reference(case), path_l(case, h)
+    if l2d.shape != ref.shape:
+        raise ValueError(f"{name}: {l2d.shape} 2D ports for FastHenry's {ref.shape}")
+    rows = []
+    for i, j in zip(*np.triu_indices(len(ref))):
+        what = f"{name} {ports[i]}" if i == j else f"{name} {ports[i]}-{ports[j]}"
+        rows.append((abs(l2d[i, j] / ref[i, j] - 1), what, float(l2d[i, j]), float(ref[i, j])))
+    return rows
 
 
 # ---- the reduced cases ------------------------------------------------------------------------------------------
@@ -546,6 +679,16 @@ def case_5b(_refs: dict) -> tuple[float, str]:
     return _fasthenry(load_cases()["multi_pin_cases"], REQUIRED_BGAS, lambda c: bga_l(c, H_FASTHENRY))
 
 
+def case_9(_refs: dict) -> tuple[float, str]:
+    got = {c["geometry"]["name"]: c for c in load_cases().get(PATH_SECTION, [])}
+    missing = [n for n in REQUIRED_PATHS if n not in got]
+    if missing:
+        return math.inf, f"required FastHenry case(s) missing: {', '.join(missing)}"
+    rows = [r for n in REQUIRED_PATHS for r in path_rows(got[n], H_FASTHENRY)]
+    return _worst([(err, f"{what}: 2D {l2d * 1e12:.1f} pH vs FastHenry {ref * 1e12:.1f} pH")
+                   for err, what, l2d, ref in rows])
+
+
 def case_8(refs: dict) -> tuple[float, str]:
     g = CASE_GEOMETRY["8"]
     sys = build_system([_rect(g["a"], g["b"], g["d"], g["eps_r"], g["tan_d"], g["t_cu"])], [], [], g["h"])
@@ -573,7 +716,8 @@ def case_8(refs: dict) -> tuple[float, str]:
 
 
 CASES: dict[str, Callable[[dict], tuple[float, str]]] = {
-    "1": case_1, "2": case_2, "3": case_3, "4": case_4, "4b": case_4b, "5": case_5, "5b": case_5b, "8": case_8}
+    "1": case_1, "2": case_2, "3": case_3, "4": case_4, "4b": case_4b, "5": case_5, "5b": case_5b, "8": case_8,
+    "9": case_9}
 
 
 def _plain(x):
@@ -627,7 +771,7 @@ def plane_model_validated() -> tuple[bool, str]:
     for name in CASE_ORDER:
         try:
             entry = refs.get(name)
-            if entry is None and name not in ("2", "5", "5b"):
+            if entry is None and name not in ("2", "5", "5b", "9"):
                 raise ValueError(f"no reference in {CASES_FILE}")
             err, detail = CASES[name](_parse(entry) if entry is not None else {})
         except Exception as e:  # noqa: BLE001 - one bad case must not crash the engine or pass silently

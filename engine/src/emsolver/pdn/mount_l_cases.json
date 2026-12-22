@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "note": "Reference cases written by tools/fasthenry/make_cases.py; do not edit by hand. cases: decap mounting inductance (spec 6.4, mount_l_validated); tied_cases: the same decaps with the far closure tied to the far plane at the GND barrel and the port at the top, drawn as the plane model draws them (ruling R11.11; the suite's, no longer case 5's); multi_pin_cases: BGA via fields (case 5b); pair_cases: a via pair across a plane pair (ruling R11.1); phys_cases: the Task 11 and demo footprints as their physical copper, closed in the near plane or tied (spec 8 case 5, ruling R20.5). The last four check the plane model only.",
+ "note": "Reference cases written by tools/fasthenry/make_cases.py; do not edit by hand. cases: decap mounting inductance (spec 6.4, mount_l_validated); tied_cases: the same decaps with the far closure tied to the far plane at the GND barrel and the port at the top, drawn as the plane model draws them (ruling R11.11; the suite's, no longer case 5's); multi_pin_cases: BGA via fields (case 5b); pair_cases: a via pair across a plane pair (ruling R11.1); phys_cases: the Task 11 and demo footprints as their physical copper, closed in the near plane or tied (spec 8 case 5, ruling R20.5); path_cases: parts fed through copper outside the plates (path islands, bridges; copper-path plan Task 5), drawn whole (zones as non-uniform planes, tracks as segments), the loop closed across the cavity at one point. The last five check the plane model only.",
  "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 6 mm meshed at 0.05 mm (cases; the other sections give their own)",
  "tolerance": 0.2,
  "cases": [
@@ -4057,6 +4057,2779 @@
    "source": "FastHenry",
    "inp": "tools/fasthenry/cases/via_tangent_0603_near.inp",
    "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 6 mm meshed at 0.05 mm; top copper rasterised at 0.025 mm",
+   "derived": {}
+  }
+ ],
+ "path_cases": [
+  {
+   "geometry": {
+    "name": "path_strip_w0.2_h0.1",
+    "kind": "path",
+    "what": "a 0.2 mm VDD trace 20 mm over GND 0.1 mm below, into the edge of a VDD plate",
+    "stack": {
+     "t_mm": 0.035,
+     "gaps_mm": [
+      0.1,
+      0.2,
+      0.2
+     ]
+    },
+    "zones": [
+     [
+      "VDD",
+      "F.Cu",
+      0,
+      -5,
+      10,
+      5
+     ],
+     [
+      "GND",
+      "In1.Cu",
+      -23.5,
+      -5,
+      10,
+      5
+     ]
+    ],
+    "steer": [],
+    "holes": [],
+    "tracks": [
+     [
+      "VDD",
+      "F.Cu",
+      -20,
+      0,
+      1,
+      0,
+      0.2
+     ]
+    ],
+    "pads": [
+     [
+      "R1",
+      "2",
+      "VDD",
+      "F.Cu",
+      -20.5,
+      0.0,
+      1.0,
+      1.0
+     ],
+     [
+      "R1",
+      "1",
+      "SW",
+      "F.Cu",
+      -22.15,
+      0.0,
+      1.0,
+      1.0
+     ]
+    ],
+    "vias": [],
+    "shorts": [
+     [
+      5,
+      0,
+      0.3,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "ports": [
+     [
+      "R1",
+      [
+       "pad",
+       "R1",
+       "2"
+      ],
+      [
+       "under",
+       "R1",
+       "2",
+       "In1.Cu"
+      ]
+     ]
+    ],
+    "roles": {
+     "vrm": "R1"
+    }
+   },
+   "reference_h": 5.961657689324835e-09,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/path_strip_w0.2_h0.1.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9 -p seg -c 1000; 1e+08 Hz; zones as non-uniform planes from 0.5 mm cells, refined under tracks and round contacts; tracks as segments",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "path_strip_w0.2_h0.2",
+    "kind": "path",
+    "what": "a 0.2 mm VDD trace 20 mm over GND 0.2 mm below, into the edge of a VDD plate",
+    "stack": {
+     "t_mm": 0.035,
+     "gaps_mm": [
+      0.2,
+      0.2,
+      0.2
+     ]
+    },
+    "zones": [
+     [
+      "VDD",
+      "F.Cu",
+      0,
+      -5,
+      10,
+      5
+     ],
+     [
+      "GND",
+      "In1.Cu",
+      -23.5,
+      -5,
+      10,
+      5
+     ]
+    ],
+    "steer": [],
+    "holes": [],
+    "tracks": [
+     [
+      "VDD",
+      "F.Cu",
+      -20,
+      0,
+      1,
+      0,
+      0.2
+     ]
+    ],
+    "pads": [
+     [
+      "R1",
+      "2",
+      "VDD",
+      "F.Cu",
+      -20.5,
+      0.0,
+      1.0,
+      1.0
+     ],
+     [
+      "R1",
+      "1",
+      "SW",
+      "F.Cu",
+      -22.15,
+      0.0,
+      1.0,
+      1.0
+     ]
+    ],
+    "vias": [],
+    "shorts": [
+     [
+      5,
+      0,
+      0.3,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "ports": [
+     [
+      "R1",
+      [
+       "pad",
+       "R1",
+       "2"
+      ],
+      [
+       "under",
+       "R1",
+       "2",
+       "In1.Cu"
+      ]
+     ]
+    ],
+    "roles": {
+     "vrm": "R1"
+    }
+   },
+   "reference_h": 8.31549563567673e-09,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/path_strip_w0.2_h0.2.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9 -p seg -c 1000; 1e+08 Hz; zones as non-uniform planes from 0.5 mm cells, refined under tracks and round contacts; tracks as segments",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "path_strip_w0.2_h0.4",
+    "kind": "path",
+    "what": "a 0.2 mm VDD trace 20 mm over GND 0.4 mm below, into the edge of a VDD plate",
+    "stack": {
+     "t_mm": 0.035,
+     "gaps_mm": [
+      0.4,
+      0.2,
+      0.2
+     ]
+    },
+    "zones": [
+     [
+      "VDD",
+      "F.Cu",
+      0,
+      -5,
+      10,
+      5
+     ],
+     [
+      "GND",
+      "In1.Cu",
+      -23.5,
+      -5,
+      10,
+      5
+     ]
+    ],
+    "steer": [],
+    "holes": [],
+    "tracks": [
+     [
+      "VDD",
+      "F.Cu",
+      -20,
+      0,
+      1,
+      0,
+      0.2
+     ]
+    ],
+    "pads": [
+     [
+      "R1",
+      "2",
+      "VDD",
+      "F.Cu",
+      -20.5,
+      0.0,
+      1.0,
+      1.0
+     ],
+     [
+      "R1",
+      "1",
+      "SW",
+      "F.Cu",
+      -22.15,
+      0.0,
+      1.0,
+      1.0
+     ]
+    ],
+    "vias": [],
+    "shorts": [
+     [
+      5,
+      0,
+      0.3,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "ports": [
+     [
+      "R1",
+      [
+       "pad",
+       "R1",
+       "2"
+      ],
+      [
+       "under",
+       "R1",
+       "2",
+       "In1.Cu"
+      ]
+     ]
+    ],
+    "roles": {
+     "vrm": "R1"
+    }
+   },
+   "reference_h": 1.1025824739060163e-08,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/path_strip_w0.2_h0.4.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9 -p seg -c 1000; 1e+08 Hz; zones as non-uniform planes from 0.5 mm cells, refined under tracks and round contacts; tracks as segments",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "path_strip_w0.5_h0.1",
+    "kind": "path",
+    "what": "a 0.5 mm VDD trace 20 mm over GND 0.1 mm below, into the edge of a VDD plate",
+    "stack": {
+     "t_mm": 0.035,
+     "gaps_mm": [
+      0.1,
+      0.2,
+      0.2
+     ]
+    },
+    "zones": [
+     [
+      "VDD",
+      "F.Cu",
+      0,
+      -5,
+      10,
+      5
+     ],
+     [
+      "GND",
+      "In1.Cu",
+      -23.5,
+      -5,
+      10,
+      5
+     ]
+    ],
+    "steer": [],
+    "holes": [],
+    "tracks": [
+     [
+      "VDD",
+      "F.Cu",
+      -20,
+      0,
+      1,
+      0,
+      0.5
+     ]
+    ],
+    "pads": [
+     [
+      "R1",
+      "2",
+      "VDD",
+      "F.Cu",
+      -20.5,
+      0.0,
+      1.0,
+      1.0
+     ],
+     [
+      "R1",
+      "1",
+      "SW",
+      "F.Cu",
+      -22.15,
+      0.0,
+      1.0,
+      1.0
+     ]
+    ],
+    "vias": [],
+    "shorts": [
+     [
+      5,
+      0,
+      0.3,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "ports": [
+     [
+      "R1",
+      [
+       "pad",
+       "R1",
+       "2"
+      ],
+      [
+       "under",
+       "R1",
+       "2",
+       "In1.Cu"
+      ]
+     ]
+    ],
+    "roles": {
+     "vrm": "R1"
+    }
+   },
+   "reference_h": 3.5062948047746186e-09,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/path_strip_w0.5_h0.1.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9 -p seg -c 1000; 1e+08 Hz; zones as non-uniform planes from 0.5 mm cells, refined under tracks and round contacts; tracks as segments",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "path_strip_w0.5_h0.2",
+    "kind": "path",
+    "what": "a 0.5 mm VDD trace 20 mm over GND 0.2 mm below, into the edge of a VDD plate",
+    "stack": {
+     "t_mm": 0.035,
+     "gaps_mm": [
+      0.2,
+      0.2,
+      0.2
+     ]
+    },
+    "zones": [
+     [
+      "VDD",
+      "F.Cu",
+      0,
+      -5,
+      10,
+      5
+     ],
+     [
+      "GND",
+      "In1.Cu",
+      -23.5,
+      -5,
+      10,
+      5
+     ]
+    ],
+    "steer": [],
+    "holes": [],
+    "tracks": [
+     [
+      "VDD",
+      "F.Cu",
+      -20,
+      0,
+      1,
+      0,
+      0.5
+     ]
+    ],
+    "pads": [
+     [
+      "R1",
+      "2",
+      "VDD",
+      "F.Cu",
+      -20.5,
+      0.0,
+      1.0,
+      1.0
+     ],
+     [
+      "R1",
+      "1",
+      "SW",
+      "F.Cu",
+      -22.15,
+      0.0,
+      1.0,
+      1.0
+     ]
+    ],
+    "vias": [],
+    "shorts": [
+     [
+      5,
+      0,
+      0.3,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "ports": [
+     [
+      "R1",
+      [
+       "pad",
+       "R1",
+       "2"
+      ],
+      [
+       "under",
+       "R1",
+       "2",
+       "In1.Cu"
+      ]
+     ]
+    ],
+    "roles": {
+     "vrm": "R1"
+    }
+   },
+   "reference_h": 5.3971669371665e-09,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/path_strip_w0.5_h0.2.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9 -p seg -c 1000; 1e+08 Hz; zones as non-uniform planes from 0.5 mm cells, refined under tracks and round contacts; tracks as segments",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "path_strip_w0.5_h0.4",
+    "kind": "path",
+    "what": "a 0.5 mm VDD trace 20 mm over GND 0.4 mm below, into the edge of a VDD plate",
+    "stack": {
+     "t_mm": 0.035,
+     "gaps_mm": [
+      0.4,
+      0.2,
+      0.2
+     ]
+    },
+    "zones": [
+     [
+      "VDD",
+      "F.Cu",
+      0,
+      -5,
+      10,
+      5
+     ],
+     [
+      "GND",
+      "In1.Cu",
+      -23.5,
+      -5,
+      10,
+      5
+     ]
+    ],
+    "steer": [],
+    "holes": [],
+    "tracks": [
+     [
+      "VDD",
+      "F.Cu",
+      -20,
+      0,
+      1,
+      0,
+      0.5
+     ]
+    ],
+    "pads": [
+     [
+      "R1",
+      "2",
+      "VDD",
+      "F.Cu",
+      -20.5,
+      0.0,
+      1.0,
+      1.0
+     ],
+     [
+      "R1",
+      "1",
+      "SW",
+      "F.Cu",
+      -22.15,
+      0.0,
+      1.0,
+      1.0
+     ]
+    ],
+    "vias": [],
+    "shorts": [
+     [
+      5,
+      0,
+      0.3,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "ports": [
+     [
+      "R1",
+      [
+       "pad",
+       "R1",
+       "2"
+      ],
+      [
+       "under",
+       "R1",
+       "2",
+       "In1.Cu"
+      ]
+     ]
+    ],
+    "roles": {
+     "vrm": "R1"
+    }
+   },
+   "reference_h": 7.860471653377e-09,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/path_strip_w0.5_h0.4.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9 -p seg -c 1000; 1e+08 Hz; zones as non-uniform planes from 0.5 mm cells, refined under tracks and round contacts; tracks as segments",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "path_strip_w2_h0.1",
+    "kind": "path",
+    "what": "a 2 mm VDD trace 20 mm over GND 0.1 mm below, into the edge of a VDD plate",
+    "stack": {
+     "t_mm": 0.035,
+     "gaps_mm": [
+      0.1,
+      0.2,
+      0.2
+     ]
+    },
+    "zones": [
+     [
+      "VDD",
+      "F.Cu",
+      0,
+      -5,
+      10,
+      5
+     ],
+     [
+      "GND",
+      "In1.Cu",
+      -23.5,
+      -5,
+      10,
+      5
+     ]
+    ],
+    "steer": [],
+    "holes": [],
+    "tracks": [
+     [
+      "VDD",
+      "F.Cu",
+      -20,
+      0,
+      1,
+      0,
+      2.0
+     ]
+    ],
+    "pads": [
+     [
+      "R1",
+      "2",
+      "VDD",
+      "F.Cu",
+      -20.5,
+      0.0,
+      1.0,
+      2.0
+     ],
+     [
+      "R1",
+      "1",
+      "SW",
+      "F.Cu",
+      -22.15,
+      0.0,
+      1.0,
+      1.0
+     ]
+    ],
+    "vias": [],
+    "shorts": [
+     [
+      5,
+      0,
+      0.3,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "ports": [
+     [
+      "R1",
+      [
+       "pad",
+       "R1",
+       "2"
+      ],
+      [
+       "under",
+       "R1",
+       "2",
+       "In1.Cu"
+      ]
+     ]
+    ],
+    "roles": {
+     "vrm": "R1"
+    }
+   },
+   "reference_h": 1.2872324473318022e-09,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/path_strip_w2_h0.1.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9 -p seg -c 1000; 1e+08 Hz; zones as non-uniform planes from 0.5 mm cells, refined under tracks and round contacts; tracks as segments",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "path_strip_w2_h0.2",
+    "kind": "path",
+    "what": "a 2 mm VDD trace 20 mm over GND 0.2 mm below, into the edge of a VDD plate",
+    "stack": {
+     "t_mm": 0.035,
+     "gaps_mm": [
+      0.2,
+      0.2,
+      0.2
+     ]
+    },
+    "zones": [
+     [
+      "VDD",
+      "F.Cu",
+      0,
+      -5,
+      10,
+      5
+     ],
+     [
+      "GND",
+      "In1.Cu",
+      -23.5,
+      -5,
+      10,
+      5
+     ]
+    ],
+    "steer": [],
+    "holes": [],
+    "tracks": [
+     [
+      "VDD",
+      "F.Cu",
+      -20,
+      0,
+      1,
+      0,
+      2.0
+     ]
+    ],
+    "pads": [
+     [
+      "R1",
+      "2",
+      "VDD",
+      "F.Cu",
+      -20.5,
+      0.0,
+      1.0,
+      2.0
+     ],
+     [
+      "R1",
+      "1",
+      "SW",
+      "F.Cu",
+      -22.15,
+      0.0,
+      1.0,
+      1.0
+     ]
+    ],
+    "vias": [],
+    "shorts": [
+     [
+      5,
+      0,
+      0.3,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "ports": [
+     [
+      "R1",
+      [
+       "pad",
+       "R1",
+       "2"
+      ],
+      [
+       "under",
+       "R1",
+       "2",
+       "In1.Cu"
+      ]
+     ]
+    ],
+    "roles": {
+     "vrm": "R1"
+    }
+   },
+   "reference_h": 2.2261161045206493e-09,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/path_strip_w2_h0.2.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9 -p seg -c 1000; 1e+08 Hz; zones as non-uniform planes from 0.5 mm cells, refined under tracks and round contacts; tracks as segments",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "path_strip_w2_h0.4",
+    "kind": "path",
+    "what": "a 2 mm VDD trace 20 mm over GND 0.4 mm below, into the edge of a VDD plate",
+    "stack": {
+     "t_mm": 0.035,
+     "gaps_mm": [
+      0.4,
+      0.2,
+      0.2
+     ]
+    },
+    "zones": [
+     [
+      "VDD",
+      "F.Cu",
+      0,
+      -5,
+      10,
+      5
+     ],
+     [
+      "GND",
+      "In1.Cu",
+      -23.5,
+      -5,
+      10,
+      5
+     ]
+    ],
+    "steer": [],
+    "holes": [],
+    "tracks": [
+     [
+      "VDD",
+      "F.Cu",
+      -20,
+      0,
+      1,
+      0,
+      2.0
+     ]
+    ],
+    "pads": [
+     [
+      "R1",
+      "2",
+      "VDD",
+      "F.Cu",
+      -20.5,
+      0.0,
+      1.0,
+      2.0
+     ],
+     [
+      "R1",
+      "1",
+      "SW",
+      "F.Cu",
+      -22.15,
+      0.0,
+      1.0,
+      1.0
+     ]
+    ],
+    "vias": [],
+    "shorts": [
+     [
+      5,
+      0,
+      0.3,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "ports": [
+     [
+      "R1",
+      [
+       "pad",
+       "R1",
+       "2"
+      ],
+      [
+       "under",
+       "R1",
+       "2",
+       "In1.Cu"
+      ]
+     ]
+    ],
+    "roles": {
+     "vrm": "R1"
+    }
+   },
+   "reference_h": 3.75233243130038e-09,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/path_strip_w2_h0.4.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9 -p seg -c 1000; 1e+08 Hz; zones as non-uniform planes from 0.5 mm cells, refined under tracks and round contacts; tracks as segments",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "path_l_via",
+    "kind": "path",
+    "what": "an L-shaped 0.3 mm VDD trace (10 + 10 mm) over GND on In1 ending on a via into the VDD plate on In2",
+    "stack": {
+     "t_mm": 0.035,
+     "gaps_mm": [
+      0.2,
+      0.2,
+      0.2
+     ]
+    },
+    "zones": [
+     [
+      "GND",
+      "In1.Cu",
+      -13,
+      -3,
+      5,
+      18
+     ],
+     [
+      "VDD",
+      "In2.Cu",
+      -5,
+      8,
+      5,
+      18
+     ]
+    ],
+    "steer": [],
+    "holes": [
+     [
+      "In1.Cu",
+      -0.4,
+      9.6,
+      0.4,
+      10.4
+     ]
+    ],
+    "tracks": [
+     [
+      "VDD",
+      "F.Cu",
+      -10,
+      0,
+      0,
+      0,
+      0.3
+     ],
+     [
+      "VDD",
+      "F.Cu",
+      0,
+      0,
+      0,
+      10,
+      0.3
+     ]
+    ],
+    "pads": [
+     [
+      "R1",
+      "2",
+      "VDD",
+      "F.Cu",
+      -10.5,
+      0.0,
+      1.0,
+      1.0
+     ],
+     [
+      "R1",
+      "1",
+      "SW",
+      "F.Cu",
+      -12.15,
+      0.0,
+      1.0,
+      1.0
+     ]
+    ],
+    "vias": [
+     [
+      "VDD",
+      0,
+      10,
+      0.3,
+      0.6,
+      "F.Cu",
+      "B.Cu"
+     ]
+    ],
+    "shorts": [
+     [
+      0,
+      15,
+      0.3,
+      "In1.Cu",
+      "In2.Cu"
+     ]
+    ],
+    "ports": [
+     [
+      "R1",
+      [
+       "pad",
+       "R1",
+       "2"
+      ],
+      [
+       "under",
+       "R1",
+       "2",
+       "In1.Cu"
+      ]
+     ]
+    ],
+    "roles": {
+     "vrm": "R1"
+    }
+   },
+   "reference_h": 6.974631155621822e-09,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/path_l_via.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9 -p seg -c 1000; 1e+08 Hz; zones as non-uniform planes from 0.5 mm cells, refined under tracks and round contacts; tracks as segments",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "path_pour_4via",
+    "kind": "path",
+    "what": "a 5 x 10 mm VDD pour on F.Cu fed at one end through a 2 mm, 1 mm wide stub, leaving through 4 vias into the VDD plate on In1; GND on In2 under everything",
+    "stack": {
+     "t_mm": 0.035,
+     "gaps_mm": [
+      0.2,
+      0.2,
+      0.2
+     ]
+    },
+    "zones": [
+     [
+      "VDD",
+      "F.Cu",
+      -10,
+      -2.5,
+      -0.2,
+      2.5
+     ],
+     [
+      "VDD",
+      "In1.Cu",
+      -0.8,
+      -5,
+      10,
+      5
+     ],
+     [
+      "GND",
+      "In2.Cu",
+      -16,
+      -5,
+      10,
+      5
+     ]
+    ],
+    "steer": [
+     [
+      "GND",
+      "In1.Cu",
+      12,
+      -5,
+      14,
+      5
+     ]
+    ],
+    "holes": [],
+    "tracks": [
+     [
+      "VDD",
+      "F.Cu",
+      -11.5,
+      0,
+      -9.5,
+      0,
+      1.0
+     ]
+    ],
+    "pads": [
+     [
+      "R1",
+      "2",
+      "VDD",
+      "F.Cu",
+      -12.0,
+      0.0,
+      1.0,
+      1.0
+     ],
+     [
+      "R1",
+      "1",
+      "SW",
+      "F.Cu",
+      -13.65,
+      0.0,
+      1.0,
+      1.0
+     ]
+    ],
+    "vias": [
+     [
+      "VDD",
+      -0.5,
+      -1.875,
+      0.3,
+      0.6,
+      "F.Cu",
+      "In1.Cu"
+     ],
+     [
+      "VDD",
+      -0.5,
+      -0.625,
+      0.3,
+      0.6,
+      "F.Cu",
+      "In1.Cu"
+     ],
+     [
+      "VDD",
+      -0.5,
+      0.625,
+      0.3,
+      0.6,
+      "F.Cu",
+      "In1.Cu"
+     ],
+     [
+      "VDD",
+      -0.5,
+      1.875,
+      0.3,
+      0.6,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "shorts": [
+     [
+      5,
+      0,
+      0.3,
+      "In1.Cu",
+      "In2.Cu"
+     ]
+    ],
+    "ports": [
+     [
+      "R1",
+      [
+       "pad",
+       "R1",
+       "2"
+      ],
+      [
+       "under",
+       "R1",
+       "2",
+       "In2.Cu"
+      ]
+     ]
+    ],
+    "roles": {
+     "vrm": "R1"
+    }
+   },
+   "reference_h": 1.4802889848517022e-09,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/path_pour_4via.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9 -p seg -c 1000; 1e+08 Hz; zones as non-uniform planes from 0.5 mm cells, refined under tracks and round contacts; tracks as segments",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "path_pour_4via_dc",
+    "kind": "path",
+    "what": "path_pour_4via's VDD copper alone (pad, stub, pour, 4 barrels to In1 tied): its DC resistance",
+    "stack": {
+     "t_mm": 0.035,
+     "gaps_mm": [
+      0.2,
+      0.2,
+      0.2
+     ]
+    },
+    "zones": [
+     [
+      "VDD",
+      "F.Cu",
+      -10,
+      -2.5,
+      -0.2,
+      2.5
+     ]
+    ],
+    "steer": [],
+    "holes": [],
+    "tracks": [
+     [
+      "VDD",
+      "F.Cu",
+      -11.5,
+      0,
+      -9.5,
+      0,
+      1.0
+     ]
+    ],
+    "pads": [
+     [
+      "R1",
+      "2",
+      "VDD",
+      "F.Cu",
+      -12.0,
+      0.0,
+      1.0,
+      1.0
+     ],
+     [
+      "R1",
+      "1",
+      "SW",
+      "F.Cu",
+      -13.65,
+      0.0,
+      1.0,
+      1.0
+     ]
+    ],
+    "vias": [
+     [
+      "VDD",
+      -0.5,
+      -1.875,
+      0.3,
+      0.6,
+      "F.Cu",
+      "In1.Cu"
+     ],
+     [
+      "VDD",
+      -0.5,
+      -0.625,
+      0.3,
+      0.6,
+      "F.Cu",
+      "In1.Cu"
+     ],
+     [
+      "VDD",
+      -0.5,
+      0.625,
+      0.3,
+      0.6,
+      "F.Cu",
+      "In1.Cu"
+     ],
+     [
+      "VDD",
+      -0.5,
+      1.875,
+      0.3,
+      0.6,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "shorts": [],
+    "freq_hz": 1.0,
+    "fh_scale": 0.25,
+    "ports": [
+     [
+      "R1",
+      [
+       "pad",
+       "R1",
+       "2"
+      ],
+      [
+       "vias",
+       "In1.Cu"
+      ]
+     ]
+    ],
+    "roles": {
+     "vrm": "R1"
+    }
+   },
+   "reference_h": null,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/path_pour_4via_dc.inp",
+   "reference_r_ohm": 0.00189806,
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9 -p seg -c 1000; 1 Hz; zones as non-uniform planes from 0.125 mm cells, refined under tracks and round contacts (cells x 0.25); tracks as segments",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "path_far_ref",
+    "kind": "path",
+    "what": "a 0.3 mm VDD trace on F.Cu, 15 mm, with no copper under it on In1: its reference is the GND on In2; a via into the VDD plate on In1",
+    "stack": {
+     "t_mm": 0.035,
+     "gaps_mm": [
+      0.2,
+      0.2,
+      0.2
+     ]
+    },
+    "zones": [
+     [
+      "VDD",
+      "In1.Cu",
+      0,
+      -5,
+      10,
+      5
+     ],
+     [
+      "GND",
+      "In2.Cu",
+      -18.5,
+      -5,
+      10,
+      5
+     ]
+    ],
+    "steer": [],
+    "holes": [],
+    "tracks": [
+     [
+      "VDD",
+      "F.Cu",
+      -15,
+      0,
+      0.5,
+      0,
+      0.3
+     ]
+    ],
+    "pads": [
+     [
+      "R1",
+      "2",
+      "VDD",
+      "F.Cu",
+      -15.5,
+      0.0,
+      1.0,
+      1.0
+     ],
+     [
+      "R1",
+      "1",
+      "SW",
+      "F.Cu",
+      -17.15,
+      0.0,
+      1.0,
+      1.0
+     ]
+    ],
+    "vias": [
+     [
+      "VDD",
+      0.5,
+      0,
+      0.3,
+      0.6,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "shorts": [
+     [
+      5.5,
+      0,
+      0.3,
+      "In1.Cu",
+      "In2.Cu"
+     ]
+    ],
+    "ports": [
+     [
+      "R1",
+      [
+       "pad",
+       "R1",
+       "2"
+      ],
+      [
+       "under",
+       "R1",
+       "2",
+       "In2.Cu"
+      ]
+     ]
+    ],
+    "roles": {
+     "vrm": "R1"
+    }
+   },
+   "reference_h": 7.521646695028665e-09,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/path_far_ref.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9 -p seg -c 1000; 1e+08 Hz; zones as non-uniform planes from 0.5 mm cells, refined under tracks and round contacts; tracks as segments",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "path_two_decaps",
+    "kind": "path",
+    "what": "two 0402 decaps on one 0.5 mm VDD trace to the F.Cu VDD plate (C1 at its far end, 20 mm out, C2 halfway), each GND pad's via into the GND on In1 under everything",
+    "stack": {
+     "t_mm": 0.035,
+     "gaps_mm": [
+      0.2,
+      0.2,
+      0.2
+     ]
+    },
+    "zones": [
+     [
+      "VDD",
+      "F.Cu",
+      0,
+      -5,
+      10,
+      5
+     ],
+     [
+      "GND",
+      "In1.Cu",
+      -24,
+      -5,
+      10,
+      5
+     ]
+    ],
+    "steer": [],
+    "holes": [],
+    "tracks": [
+     [
+      "VDD",
+      "F.Cu",
+      -20.25,
+      0,
+      1,
+      0,
+      0.5
+     ]
+    ],
+    "pads": [
+     [
+      "C1",
+      "1",
+      "VDD",
+      "F.Cu",
+      -20.25,
+      0,
+      0.6,
+      0.5
+     ],
+     [
+      "C1",
+      "2",
+      "GND",
+      "F.Cu",
+      -20.25,
+      -1,
+      0.6,
+      0.5
+     ],
+     [
+      "C2",
+      "1",
+      "VDD",
+      "F.Cu",
+      -10,
+      0,
+      0.6,
+      0.5
+     ],
+     [
+      "C2",
+      "2",
+      "GND",
+      "F.Cu",
+      -10,
+      -1,
+      0.6,
+      0.5
+     ]
+    ],
+    "vias": [
+     [
+      "GND",
+      -20.25,
+      -1,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ],
+     [
+      "GND",
+      -10,
+      -1,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "shorts": [
+     [
+      5,
+      0,
+      0.3,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "ports": [
+     [
+      "C1",
+      [
+       "pad",
+       "C1",
+       "1"
+      ],
+      [
+       "pad",
+       "C1",
+       "2"
+      ]
+     ],
+     [
+      "C2",
+      [
+       "pad",
+       "C2",
+       "1"
+      ],
+      [
+       "pad",
+       "C2",
+       "2"
+      ]
+     ]
+    ],
+    "roles": {
+     "decaps": [
+      "C1",
+      "C2"
+     ]
+    }
+   },
+   "reference_h": 5.375872005780804e-09,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/path_two_decaps.inp",
+   "reference_matrix_h": [
+    [
+     5.375872005780804e-09,
+     2.790113476355399e-09
+    ],
+    [
+     2.7902248848155636e-09,
+     2.9054371481197864e-09
+    ]
+   ],
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9 -p seg -c 1000; 1e+08 Hz; zones as non-uniform planes from 0.5 mm cells, refined under tracks and round contacts; tracks as segments",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "path_trace_over_own_gnd",
+    "kind": "path",
+    "what": "a 0.2 mm, 10 mm VDD trace at h 0.2 mm over its own decap's GND pour island",
+    "stack": {
+     "t_mm": 0.035,
+     "gaps_mm": [
+      0.2,
+      0.2,
+      0.2
+     ]
+    },
+    "zones": [
+     [
+      "VDD",
+      "F.Cu",
+      0,
+      -5,
+      10,
+      5
+     ],
+     [
+      "GND",
+      "In1.Cu",
+      -16,
+      -5,
+      10,
+      5
+     ],
+     [
+      "GND",
+      "In2.Cu",
+      -16,
+      -5,
+      10,
+      5
+     ]
+    ],
+    "steer": [],
+    "holes": [],
+    "tracks": [
+     [
+      "VDD",
+      "F.Cu",
+      -10.25,
+      0,
+      1,
+      0,
+      0.2
+     ]
+    ],
+    "pads": [
+     [
+      "C1",
+      "1",
+      "VDD",
+      "F.Cu",
+      -10.25,
+      0,
+      0.5,
+      0.6
+     ],
+     [
+      "C1",
+      "2",
+      "GND",
+      "F.Cu",
+      -11.25,
+      0,
+      0.5,
+      0.6
+     ]
+    ],
+    "vias": [
+     [
+      "GND",
+      -11.25,
+      0,
+      0.2,
+      0.4,
+      "F.Cu",
+      "B.Cu"
+     ]
+    ],
+    "shorts": [
+     [
+      5,
+      0,
+      0.3,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "ports": [
+     [
+      "C1",
+      [
+       "pad",
+       "C1",
+       "1"
+      ],
+      [
+       "pad",
+       "C1",
+       "2"
+      ]
+     ]
+    ],
+    "roles": {
+     "decaps": [
+      "C1"
+     ]
+    }
+   },
+   "reference_h": 4.497241226947687e-09,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/path_trace_over_own_gnd.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9 -p seg -c 1000; 1e+08 Hz; zones as non-uniform planes from 0.5 mm cells, refined under tracks and round contacts; tracks as segments",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "path_twin_narrow",
+    "kind": "path",
+    "what": "a 0.2 mm VDD trace on F.Cu over a 0.2 mm GND trace on In1 (10 mm, C1's two islands), no plane beyond",
+    "stack": {
+     "t_mm": 0.035,
+     "gaps_mm": [
+      0.2,
+      0.2,
+      0.2
+     ]
+    },
+    "zones": [
+     [
+      "VDD",
+      "F.Cu",
+      0,
+      -5,
+      10,
+      5
+     ],
+     [
+      "GND",
+      "In1.Cu",
+      0,
+      -5,
+      10,
+      5
+     ]
+    ],
+    "steer": [],
+    "holes": [],
+    "tracks": [
+     [
+      "VDD",
+      "F.Cu",
+      -10.25,
+      0,
+      1,
+      0,
+      0.2
+     ],
+     [
+      "GND",
+      "In1.Cu",
+      -11.25,
+      0,
+      1,
+      0,
+      0.2
+     ]
+    ],
+    "pads": [
+     [
+      "C1",
+      "1",
+      "VDD",
+      "F.Cu",
+      -10.25,
+      0,
+      0.5,
+      0.6
+     ],
+     [
+      "C1",
+      "2",
+      "GND",
+      "F.Cu",
+      -11.25,
+      0,
+      0.5,
+      0.6
+     ]
+    ],
+    "vias": [
+     [
+      "GND",
+      -11.25,
+      0,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "shorts": [
+     [
+      5,
+      0,
+      0.3,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "ports": [
+     [
+      "C1",
+      [
+       "pad",
+       "C1",
+       "1"
+      ],
+      [
+       "pad",
+       "C1",
+       "2"
+      ]
+     ]
+    ],
+    "roles": {
+     "decaps": [
+      "C1"
+     ]
+    }
+   },
+   "reference_h": 6.577093938766885e-09,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/path_twin_narrow.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9 -p seg -c 1000; 1e+08 Hz; zones as non-uniform planes from 0.5 mm cells, refined under tracks and round contacts; tracks as segments",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "path_stacked_parallel",
+    "kind": "path",
+    "what": "GND pours A (F.Cu) and B (In1), 5 x 20 mm, stitched at both ends, carrying C1's GND current the same way into the In1 GND plate; C1's VDD current back on a VDD pour on B.Cu under them",
+    "stack": {
+     "t_mm": 0.035,
+     "gaps_mm": [
+      0.2,
+      0.2,
+      0.2
+     ]
+    },
+    "zones": [
+     [
+      "GND",
+      "F.Cu",
+      -21,
+      -2.5,
+      -1,
+      2.5
+     ],
+     [
+      "GND",
+      "In1.Cu",
+      -21,
+      -2.5,
+      0,
+      2.5
+     ],
+     [
+      "GND",
+      "In1.Cu",
+      0,
+      -5,
+      10,
+      5
+     ],
+     [
+      "VDD",
+      "In2.Cu",
+      0,
+      -5,
+      10,
+      5
+     ],
+     [
+      "VDD",
+      "B.Cu",
+      -23.5,
+      -3.5,
+      1.5,
+      3.5
+     ]
+    ],
+    "steer": [
+     [
+      "GND",
+      "In2.Cu",
+      12,
+      -5,
+      14,
+      5
+     ]
+    ],
+    "holes": [],
+    "tracks": [],
+    "pads": [
+     [
+      "C1",
+      "2",
+      "GND",
+      "F.Cu",
+      -20.5,
+      0,
+      1.0,
+      5.0
+     ],
+     [
+      "C1",
+      "1",
+      "VDD",
+      "F.Cu",
+      -22.5,
+      0,
+      1.0,
+      5.0
+     ]
+    ],
+    "vias": [
+     [
+      "GND",
+      -20.5,
+      -2,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ],
+     [
+      "GND",
+      -20.5,
+      0,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ],
+     [
+      "GND",
+      -20.5,
+      2,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ],
+     [
+      "GND",
+      -1.5,
+      -2,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ],
+     [
+      "GND",
+      -1.5,
+      0,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ],
+     [
+      "GND",
+      -1.5,
+      2,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ],
+     [
+      "VDD",
+      -22.5,
+      -2,
+      0.3,
+      0.6,
+      "F.Cu",
+      "B.Cu"
+     ],
+     [
+      "VDD",
+      -22.5,
+      0,
+      0.3,
+      0.6,
+      "F.Cu",
+      "B.Cu"
+     ],
+     [
+      "VDD",
+      -22.5,
+      2,
+      0.3,
+      0.6,
+      "F.Cu",
+      "B.Cu"
+     ],
+     [
+      "VDD",
+      1,
+      -2,
+      0.3,
+      0.6,
+      "In2.Cu",
+      "B.Cu"
+     ],
+     [
+      "VDD",
+      1,
+      0,
+      0.3,
+      0.6,
+      "In2.Cu",
+      "B.Cu"
+     ],
+     [
+      "VDD",
+      1,
+      2,
+      0.3,
+      0.6,
+      "In2.Cu",
+      "B.Cu"
+     ]
+    ],
+    "shorts": [
+     [
+      5,
+      0,
+      0.3,
+      "In1.Cu",
+      "In2.Cu"
+     ]
+    ],
+    "ports": [
+     [
+      "C1",
+      [
+       "pad",
+       "C1",
+       "1"
+      ],
+      [
+       "pad",
+       "C1",
+       "2"
+      ]
+     ]
+    ],
+    "roles": {
+     "decaps": [
+      "C1"
+     ]
+    }
+   },
+   "reference_h": 2.3480447064233506e-09,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/path_stacked_parallel.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9 -p seg -c 1000; 1e+08 Hz; zones as non-uniform planes from 0.5 mm cells, refined under tracks and round contacts; tracks as segments",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "path_out_and_back",
+    "kind": "path",
+    "what": "C1's GND current out 20 mm on a 5 mm GND pour on F.Cu to a row of vias, back on a 5 mm GND pour on In1 under it into the In1 GND plate; C1's VDD pad on the F.Cu VDD plate",
+    "stack": {
+     "t_mm": 0.035,
+     "gaps_mm": [
+      0.2,
+      0.2,
+      0.2
+     ]
+    },
+    "zones": [
+     [
+      "VDD",
+      "F.Cu",
+      0,
+      -5,
+      10,
+      5
+     ],
+     [
+      "GND",
+      "F.Cu",
+      -21,
+      -2.5,
+      -0.5,
+      2.5
+     ],
+     [
+      "GND",
+      "In1.Cu",
+      -21,
+      -2.5,
+      0,
+      2.5
+     ],
+     [
+      "GND",
+      "In1.Cu",
+      0,
+      -5,
+      10,
+      5
+     ]
+    ],
+    "steer": [],
+    "holes": [],
+    "tracks": [],
+    "pads": [
+     [
+      "C1",
+      "2",
+      "GND",
+      "F.Cu",
+      -1,
+      0,
+      1.0,
+      5.0
+     ],
+     [
+      "C1",
+      "1",
+      "VDD",
+      "F.Cu",
+      1,
+      0,
+      1.0,
+      5.0
+     ]
+    ],
+    "vias": [
+     [
+      "GND",
+      -20.5,
+      -2,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ],
+     [
+      "GND",
+      -20.5,
+      -1,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ],
+     [
+      "GND",
+      -20.5,
+      0,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ],
+     [
+      "GND",
+      -20.5,
+      1,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ],
+     [
+      "GND",
+      -20.5,
+      2,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "shorts": [
+     [
+      5,
+      0,
+      0.3,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "ports": [
+     [
+      "C1",
+      [
+       "pad",
+       "C1",
+       "1"
+      ],
+      [
+       "pad",
+       "C1",
+       "2"
+      ]
+     ]
+    ],
+    "roles": {
+     "decaps": [
+      "C1"
+     ]
+    }
+   },
+   "reference_h": 1.2672218963368582e-09,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/path_out_and_back.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9 -p seg -c 1000; 1e+08 Hz; zones as non-uniform planes from 0.5 mm cells, refined under tracks and round contacts; tracks as segments",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "path_pad_over_own_pour",
+    "kind": "path",
+    "what": "an 0603 decap at the edge of the F.Cu VDD plate, its VDD pad on the plate, its GND pad over its own GND pour island on In1, fed by a via at the pad's outer end, the pour running back under the pads into the In1 GND plate",
+    "stack": {
+     "t_mm": 0.035,
+     "gaps_mm": [
+      0.2,
+      0.2,
+      0.2
+     ]
+    },
+    "zones": [
+     [
+      "VDD",
+      "F.Cu",
+      0,
+      -5,
+      10,
+      5
+     ],
+     [
+      "GND",
+      "In1.Cu",
+      -3,
+      -1.5,
+      0,
+      1.5
+     ],
+     [
+      "GND",
+      "In1.Cu",
+      0,
+      -5,
+      10,
+      5
+     ]
+    ],
+    "steer": [],
+    "holes": [],
+    "tracks": [],
+    "pads": [
+     [
+      "C1",
+      "1",
+      "VDD",
+      "F.Cu",
+      0.55,
+      0,
+      0.9,
+      0.95
+     ],
+     [
+      "C1",
+      "2",
+      "GND",
+      "F.Cu",
+      -1.0,
+      0,
+      0.9,
+      0.95
+     ]
+    ],
+    "vias": [
+     [
+      "GND",
+      -1.3,
+      0,
+      0.3,
+      0.6,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "shorts": [
+     [
+      5,
+      0,
+      0.3,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "ports": [
+     [
+      "C1",
+      [
+       "pad",
+       "C1",
+       "1"
+      ],
+      [
+       "pad",
+       "C1",
+       "2"
+      ]
+     ]
+    ],
+    "roles": {
+     "decaps": [
+      "C1"
+     ]
+    }
+   },
+   "reference_h": 5.178615369312709e-10,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/path_pad_over_own_pour.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9 -p seg -c 1000; 1e+08 Hz; zones as non-uniform planes from 0.5 mm cells, refined under tracks and round contacts; tracks as segments",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "path_bridge_split_plane",
+    "kind": "path",
+    "what": "the F.Cu VDD plate split in two (A x -20..-10, B x 0..10), joined only by a 10 mm, 0.5 mm F.Cu trace; C1 on A, the loop closed across the cavity on B",
+    "stack": {
+     "t_mm": 0.035,
+     "gaps_mm": [
+      0.2,
+      0.2,
+      0.2
+     ]
+    },
+    "zones": [
+     [
+      "VDD",
+      "F.Cu",
+      -20,
+      -5,
+      -10,
+      5
+     ],
+     [
+      "VDD",
+      "F.Cu",
+      0,
+      -5,
+      10,
+      5
+     ],
+     [
+      "GND",
+      "In1.Cu",
+      -22,
+      -6,
+      12,
+      6
+     ]
+    ],
+    "steer": [],
+    "holes": [
+     [
+      "F.Cu",
+      -14.85,
+      -0.35,
+      -14.15,
+      0.35
+     ]
+    ],
+    "tracks": [
+     [
+      "VDD",
+      "F.Cu",
+      -11,
+      0,
+      1,
+      0,
+      0.5
+     ]
+    ],
+    "pads": [
+     [
+      "C1",
+      "1",
+      "VDD",
+      "F.Cu",
+      -15.5,
+      0,
+      0.5,
+      0.5
+     ],
+     [
+      "C1",
+      "2",
+      "GND",
+      "F.Cu",
+      -14.5,
+      0,
+      0.5,
+      0.5
+     ]
+    ],
+    "vias": [
+     [
+      "GND",
+      -14.5,
+      0,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "shorts": [
+     [
+      5,
+      0,
+      0.3,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "ports": [
+     [
+      "C1",
+      [
+       "pad",
+       "C1",
+       "1"
+      ],
+      [
+       "pad",
+       "C1",
+       "2"
+      ]
+     ]
+    ],
+    "roles": {
+     "decaps": [
+      "C1"
+     ]
+    }
+   },
+   "reference_h": 3.2191952029311488e-09,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/path_bridge_split_plane.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9 -p seg -c 1000; 1e+08 Hz; zones as non-uniform planes from 0.5 mm cells, refined under tracks and round contacts; tracks as segments",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "path_both_nets",
+    "kind": "path",
+    "what": "an 0603 decap whose VDD pad sits on a 0.3 mm VDD trace to the F.Cu plate and whose GND pad sits on a GND pour island on F.Cu, two vias into the GND on In1 under everything",
+    "stack": {
+     "t_mm": 0.035,
+     "gaps_mm": [
+      0.2,
+      0.2,
+      0.2
+     ]
+    },
+    "zones": [
+     [
+      "VDD",
+      "F.Cu",
+      0,
+      -5,
+      10,
+      5
+     ],
+     [
+      "GND",
+      "F.Cu",
+      -10,
+      -2,
+      -7.1,
+      2
+     ],
+     [
+      "GND",
+      "In1.Cu",
+      -12,
+      -5,
+      10,
+      5
+     ]
+    ],
+    "steer": [],
+    "holes": [],
+    "tracks": [
+     [
+      "VDD",
+      "F.Cu",
+      -6,
+      0,
+      1,
+      0,
+      0.3
+     ]
+    ],
+    "pads": [
+     [
+      "C1",
+      "1",
+      "VDD",
+      "F.Cu",
+      -6,
+      0,
+      0.9,
+      0.95
+     ],
+     [
+      "C1",
+      "2",
+      "GND",
+      "F.Cu",
+      -7.55,
+      0,
+      0.9,
+      0.95
+     ]
+    ],
+    "vias": [
+     [
+      "GND",
+      -9.5,
+      -1,
+      0.3,
+      0.6,
+      "F.Cu",
+      "In1.Cu"
+     ],
+     [
+      "GND",
+      -9.5,
+      1,
+      0.3,
+      0.6,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "shorts": [
+     [
+      5,
+      0,
+      0.3,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "ports": [
+     [
+      "C1",
+      [
+       "pad",
+       "C1",
+       "1"
+      ],
+      [
+       "pad",
+       "C1",
+       "2"
+      ]
+     ]
+    ],
+    "roles": {
+     "decaps": [
+      "C1"
+     ]
+    }
+   },
+   "reference_h": 2.4918730284954962e-09,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/path_both_nets.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9 -p seg -c 1000; 1e+08 Hz; zones as non-uniform planes from 0.5 mm cells, refined under tracks and round contacts; tracks as segments",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "path_bridge_two_nets",
+    "kind": "path",
+    "what": "the F.Cu VDD plate (A x -16..-10, B x 0..6, |y| <= 4) and the In1 GND under it both split at x -10..0, crossed by a 1 mm VDD trace (F.Cu, y -2.5) and a 1 mm GND trace (In1, y 2.5); GND on B.Cu under everything, joined to the GND piece of B; C1 on A, the loop closed on B",
+    "stack": {
+     "t_mm": 0.035,
+     "gaps_mm": [
+      0.2,
+      0.2,
+      0.2
+     ]
+    },
+    "zones": [
+     [
+      "VDD",
+      "F.Cu",
+      -16,
+      -4,
+      -10,
+      4
+     ],
+     [
+      "VDD",
+      "F.Cu",
+      0,
+      -4,
+      6,
+      4
+     ],
+     [
+      "GND",
+      "In1.Cu",
+      -17,
+      -4,
+      -10,
+      4
+     ],
+     [
+      "GND",
+      "In1.Cu",
+      0,
+      -4,
+      7,
+      4
+     ],
+     [
+      "GND",
+      "B.Cu",
+      -17,
+      -4,
+      7,
+      4
+     ]
+    ],
+    "steer": [],
+    "holes": [
+     [
+      "F.Cu",
+      -12.85,
+      -0.35,
+      -12.15,
+      0.35
+     ]
+    ],
+    "tracks": [
+     [
+      "VDD",
+      "F.Cu",
+      -11,
+      -2.5,
+      1,
+      -2.5,
+      1.0
+     ],
+     [
+      "GND",
+      "In1.Cu",
+      -11,
+      2.5,
+      1,
+      2.5,
+      1.0
+     ]
+    ],
+    "pads": [
+     [
+      "C1",
+      "1",
+      "VDD",
+      "F.Cu",
+      -13.5,
+      0,
+      0.5,
+      0.5
+     ],
+     [
+      "C1",
+      "2",
+      "GND",
+      "F.Cu",
+      -12.5,
+      0,
+      0.5,
+      0.5
+     ]
+    ],
+    "vias": [
+     [
+      "GND",
+      -12.5,
+      0,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ],
+     [
+      "GND",
+      6.5,
+      -3.5,
+      0.3,
+      0.6,
+      "In1.Cu",
+      "B.Cu"
+     ]
+    ],
+    "shorts": [
+     [
+      3.5,
+      0,
+      0.3,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "ports": [
+     [
+      "C1",
+      [
+       "pad",
+       "C1",
+       "1"
+      ],
+      [
+       "pad",
+       "C1",
+       "2"
+      ]
+     ]
+    ],
+    "roles": {
+     "decaps": [
+      "C1"
+     ]
+    }
+   },
+   "reference_h": 7.546363457690837e-09,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/path_bridge_two_nets.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9 -p seg -c 1000; 1e+08 Hz; zones as non-uniform planes from 0.5 mm cells, refined under tracks and round contacts; tracks as segments",
    "derived": {}
   }
  ]

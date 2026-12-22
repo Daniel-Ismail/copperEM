@@ -35,6 +35,7 @@ import sys
 import tempfile
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from itertools import pairwise
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -571,8 +572,603 @@ PHYS_CASES = ([dict(name=f"{c['name']}_{PHYS}_{TIED}", kind=PHYS, closure=TIED, 
                       footprint=f"validation case 7 0402, {what} (held out)" if name.startswith("case7") else
                       f"{what} (held out)", **fp)
                  for name, (fp, closures, what) in HELD_OUT.items() for closure in closures])
+# ---- path islands, bridges and pads on plates (copper-path plan, Task 5) ---------------------------------------------
+# PATH_CASES draw a part whose current reaches the plane model through copper the plates do not hold (path islands and
+# bridges, engine pdn/plane/paths.py), as the whole chain: the plates, the path copper, its vias, the part's pads, and
+# the loop closed across the cavity by a short at one point of the plates (case 5's far closure, ruling R20.5: a barrel
+# of 8 plating strips tied to both plates; the plane model's side is a zero-impedance short of that barrel's radius).
+# Each case lists its copper (mm, this file's frame: z up, the bottom of F.Cu at z = 0): zones (rectangles on a layer,
+# the holes listed on that layer cut out), tracks (round ends, as KiCad's), pads (rect), vias (barrel and annular
+# pad), the shorts; "steer" fills are the plane model's only (a small GND fill beside the plates that keeps the layer
+# the rail layer's nearest reference layer, so a pour stays a pour: the plane model pairs a rail fill layer with the
+# nearest layer holding a reference fill), carrying no current, and FastHenry does not draw them. The plane model's
+# harness builds its board from the same lists (pdn/plane/validated.path_board); nothing here reads emsolver.
+# - The port: each pad of the part tied (one node, as the plane model ties a pad), the port between the part's rail
+#   pad and its GND pad. A part with no GND pad (a regulator's 0R link) is measured against the copper under its rail
+#   pad on the layer named ("under"): the plane model refers its tie to the plane under it.
+# - FastHenry's copper: each (layer, net)'s zones less its holes as FastHenry non-uniform ground planes (file=NONE): the
+#   zones themselves when none overlaps another or is cut by a hole, else the rectangles of the grid of their edges;
+#   two such planes sharing an edge tied by point contacts every PATH_SEAM_MM along it; a pad on no zone of its net
+#   a plane of its own (pads are copper: as the plane model's, an equipotential tie that the copper under it faces).
+#   A plane's cells start at PATH_BASE_MM and are refined (halved) under every track within PATH_REACH_MM of it in z
+#   (bands w/2 + d, 3d, 7d, 15d wide across it, d the dielectric between, cells from min(w/4, d/2) doubling band by
+#   band) and round every contact (barrels: r/2; pads, a track's end and its entry into a plane: a quarter of their
+#   size), decaying away.
+#   A track is one segment between its ends outside the pads and zones of its net and layer (nwinc filaments across,
+#   denser at the edges: rw=2), its ends tied to a pad's node, to the plane it enters (an equipotential rectangle its
+#   width wide along the plane's edge and PATH_ENTRY_MM deep, equiv_rect) or to another track's end. A pad is an
+#   equiv_rect over it on the planes of its net (its own included), what touches it joined to that node (.equiv).
+# - A via's barrel (8 plating strips, as above) runs between the outermost layers whose copper of its net touches it,
+#   each strip end tied to that copper: a point contact on the plane, a pad's node, or the track end at the via.
+PATH = "path"
+LAYERS = ("F.Cu", "In1.Cu", "In2.Cu", "B.Cu")
+NET_TAG = {"VDD": "r", "GND": "g"}  # nets FastHenry draws (the other nets carry no current)
+PATH_BASE_MM = 0.5  # a plane's coarsest cell (its initial grid)
+PATH_SEAM_MM = 0.05  # the tie pitch along a seam between two planes of one copper piece, and its cells
+PATH_REACH_MM = 1.0  # a plane is refined for tracks and contacts at most this far from it in z
+PATH_NUDGE_MM = (1.3e-4, 0.7e-4)  # refinement rectangles' edges kept off the cells' edges (_clip)
+PATH_ENTRY_MM = 0.004  # the depth of a track's entry into a plane (_Plane.equiv_rect)
+PATH_FH_OPTS = ("-p", "seg", "-c", "1000")  # FastHenry's per-segment preconditioner (its default one takes many
+# minutes to form here) and up to 1000 GMRES iterations (a solve that stops short of its tolerance fails)
+PATH_DC_HZ = 1.0  # the DC resistance deck's frequency (skin depth 66 mm)
+PLATING_MM = 0.025
+
+
+def _stack(h: float, g2: float = 0.2, g3: float = 0.2) -> dict:
+    """F.Cu | h | In1.Cu | g2 | In2.Cu | g3 | B.Cu, 35 um copper (mm)."""
+    return {"t_mm": 0.035, "gaps_mm": [h, g2, g3]}
+
+
+def _link(x: float, w: float = 1.0) -> list:
+    """R1, a regulator's 0R link: its VDD pad (1 x w mm) at (x, 0) on F.Cu, its SW pad 1.65 mm to the left (SW is not
+    drawn by FastHenry)."""
+    return [["R1", "2", "VDD", "F.Cu", x, 0.0, 1.0, w], ["R1", "1", "SW", "F.Cu", x - 1.65, 0.0, 1.0, 1.0]]
+
+
+def _decap(ref: str, vdd: tuple[float, float], gnd: tuple[float, float], size: tuple[float, float]) -> list:
+    return [[ref, "1", "VDD", "F.Cu", *vdd, *size], [ref, "2", "GND", "F.Cu", *gnd, *size]]
+
+
+def _square(layer: str, x: float, y: float, side: float) -> list:
+    return [layer, x - side / 2, y - side / 2, x + side / 2, y + side / 2]
+
+
+def _path(name: str, what: str, gap: float = 0.2, **copper) -> dict:
+    """A path case: its copper (comment above; lists default to empty), stack F.Cu | gap | In1 | 0.2 | In2 | 0.2 |
+    B.Cu, the far closure's short at (5, 0) between F.Cu and In1 unless given."""
+    return {"name": name, "kind": PATH, "what": what, "stack": _stack(gap), "zones": [], "steer": [], "holes": [],
+            "tracks": [], "pads": [], "vias": [], "shorts": [[5, 0, 0.3, "F.Cu", "In1.Cu"]], **copper}
+
+
+VRM = {"ports": [["R1", ["pad", "R1", "2"], ["under", "R1", "2", "In1.Cu"]]], "roles": {"vrm": "R1"}}
+C1 = {"ports": [["C1", ["pad", "C1", "1"], ["pad", "C1", "2"]]], "roles": {"decaps": ["C1"]}}
+PLATE = ["VDD", "F.Cu", 0, -5, 10, 5]  # the VDD plate on F.Cu of most cases (the F.Cu/In1 cavity)
+POUR_VIAS = [-1.875, -0.625, 0.625, 1.875]
+
+
+def _strip(w: float, h: float) -> dict:
+    """R1's VDD pad feeds a w wide VDD trace on F.Cu, 20 mm from the pad's inner edge to the edge of the VDD plate on
+    F.Cu (x 0..10, |y| <= 5) over GND on In1 (under everything, h below): the plate pair F.Cu/In1."""
+    return _path(f"path_strip_w{w:g}_h{h:g}",
+                 f"a {w:g} mm VDD trace 20 mm over GND {h:g} mm below, into the edge of a VDD plate", gap=h,
+                 zones=[PLATE, ["GND", "In1.Cu", -23.5, -5, 10, 5]], tracks=[["VDD", "F.Cu", -20, 0, 1, 0, w]],
+                 pads=_link(-20.5, max(1.0, w)), **VRM)
+
+
+PATH_STRIPS = [_strip(w, h) for w in (0.2, 0.5, 2.0) for h in (0.1, 0.2, 0.4)]
+_POUR = {"tracks": [["VDD", "F.Cu", -11.5, 0, -9.5, 0, 1.0]], "pads": _link(-12.0)}
+PATH_OTHERS = [
+    _path("path_l_via", "an L-shaped 0.3 mm VDD trace (10 + 10 mm) over GND on In1 ending on a via into the VDD "
+          "plate on In2", zones=[["GND", "In1.Cu", -13, -3, 5, 18], ["VDD", "In2.Cu", -5, 8, 5, 18]],
+          holes=[_square("In1.Cu", 0, 10, 0.8)],
+          tracks=[["VDD", "F.Cu", -10, 0, 0, 0, 0.3], ["VDD", "F.Cu", 0, 0, 0, 10, 0.3]], pads=_link(-10.5),
+          vias=[["VDD", 0, 10, 0.3, 0.6, "F.Cu", "B.Cu"]], shorts=[[0, 15, 0.3, "In1.Cu", "In2.Cu"]], **VRM),
+    # the pour: a VDD fill on F.Cu with no GND under it on In1 (the steer fill keeps In1 the F.Cu rail's nearest
+    # reference layer, so the pour is no plate of a cavity with In2); its return is the GND on In2, two layers down
+    _path("path_pour_4via", "a 5 x 10 mm VDD pour on F.Cu fed at one end through a 2 mm, 1 mm wide stub, leaving "
+          "through 4 vias into the VDD plate on In1; GND on In2 under everything",
+          zones=[["VDD", "F.Cu", -10, -2.5, -0.2, 2.5], ["VDD", "In1.Cu", -0.8, -5, 10, 5],
+                 ["GND", "In2.Cu", -16, -5, 10, 5]], steer=[["GND", "In1.Cu", 12, -5, 14, 5]],
+          vias=[["VDD", -0.5, y, 0.3, 0.6, "F.Cu", "In1.Cu"] for y in POUR_VIAS],
+          shorts=[[5, 0, 0.3, "In1.Cu", "In2.Cu"]], ports=[["R1", ["pad", "R1", "2"], ["under", "R1", "2", "In2.Cu"]]],
+          roles={"vrm": "R1"}, **_POUR),
+    # its DC resistance: the same VDD copper on F.Cu and the 4 barrels, their In1 ends tied (the entries shorted), its
+    # cells a quarter of the others' (fh_scale; R 1.871, 1.887, 1.899 mOhm at 1, 1/2, 1/4: converging from below)
+    _path("path_pour_4via_dc", "path_pour_4via's VDD copper alone (pad, stub, pour, 4 barrels to In1 tied): its DC "
+          "resistance", zones=[["VDD", "F.Cu", -10, -2.5, -0.2, 2.5]],
+          vias=[["VDD", -0.5, y, 0.3, 0.6, "F.Cu", "In1.Cu"] for y in POUR_VIAS], shorts=[], freq_hz=PATH_DC_HZ,
+          fh_scale=0.25,
+          ports=[["R1", ["pad", "R1", "2"], ["vias", "In1.Cu"]]], roles={"vrm": "R1"}, **_POUR),
+    _path("path_far_ref", "a 0.3 mm VDD trace on F.Cu, 15 mm, with no copper under it on In1: its reference is the "
+          "GND on In2; a via into the VDD plate on In1",
+          zones=[["VDD", "In1.Cu", 0, -5, 10, 5], ["GND", "In2.Cu", -18.5, -5, 10, 5]],
+          tracks=[["VDD", "F.Cu", -15, 0, 0.5, 0, 0.3]], pads=_link(-15.5),
+          vias=[["VDD", 0.5, 0, 0.3, 0.6, "F.Cu", "In1.Cu"]], shorts=[[5.5, 0, 0.3, "In1.Cu", "In2.Cu"]],
+          ports=[["R1", ["pad", "R1", "2"], ["under", "R1", "2", "In2.Cu"]]], roles={"vrm": "R1"}),
+    _path("path_two_decaps", "two 0402 decaps on one 0.5 mm VDD trace to the F.Cu VDD plate (C1 at its far end, 20 "
+          "mm out, C2 halfway), each GND pad's via into the GND on In1 under everything",
+          zones=[PLATE, ["GND", "In1.Cu", -24, -5, 10, 5]], tracks=[["VDD", "F.Cu", -20.25, 0, 1, 0, 0.5]],
+          pads=_decap("C1", (-20.25, 0), (-20.25, -1), (0.6, 0.5)) + _decap("C2", (-10, 0), (-10, -1), (0.6, 0.5)),
+          vias=[["GND", x, -1, 0.2, 0.4, "F.Cu", "In1.Cu"] for x in (-20.25, -10)],
+          ports=[[r, ["pad", r, "1"], ["pad", r, "2"]] for r in ("C1", "C2")], roles={"decaps": ["C1", "C2"]}),
+]
+XV = -10.25  # path_trace_over_own_gnd's and path_twin_narrow's C1 VDD pad
+SPLIT = [["VDD", "F.Cu", -20, -5, -10, 5], PLATE]  # the F.Cu VDD plate split into A and B
+SPLIT_C1 = dict(holes=[["F.Cu", -14.85, -0.35, -14.15, 0.35]], pads=_decap("C1", (-15.5, 0), (-14.5, 0), (0.5, 0.5)),
+                **C1)
+PATH_RULINGS = [
+    # R3.8, R3.9: the reviewer's probe (engine tests: _decap_over_own_gnd_board); the In1 GND outside the plate is
+    # the port's own GND pour island under the trace, the In2 GND under everything faces it where F.Cu holds nothing
+    _path("path_trace_over_own_gnd", "a 0.2 mm, 10 mm VDD trace at h 0.2 mm over its own decap's GND pour island",
+          zones=[PLATE, ["GND", "In1.Cu", -16, -5, 10, 5], ["GND", "In2.Cu", -16, -5, 10, 5]],
+          tracks=[["VDD", "F.Cu", XV, 0, 1, 0, 0.2]], pads=_decap("C1", (XV, 0), (XV - 1, 0), (0.5, 0.6)),
+          vias=[["GND", XV - 1, 0, 0.2, 0.4, "F.Cu", "B.Cu"]], **C1),
+    # R3.8, R3.9: twin narrow strips, each the other's only return beyond the plates
+    _path("path_twin_narrow", "a 0.2 mm VDD trace on F.Cu over a 0.2 mm GND trace on In1 (10 mm, C1's two islands), "
+          "no plane beyond", zones=[PLATE, ["GND", "In1.Cu", 0, -5, 10, 5]],
+          tracks=[["VDD", "F.Cu", XV, 0, 1, 0, 0.2], ["GND", "In1.Cu", XV - 1, 0, 1, 0, 0.2]],
+          pads=_decap("C1", (XV, 0), (XV - 1, 0), (0.5, 0.6)), vias=[["GND", XV - 1, 0, 0.2, 0.4, "F.Cu", "In1.Cu"]],
+          **C1),
+    # R3.11, R3.12, R3.14: C1's GND current through two stitched GND pours the same way; its VDD current back on the
+    # B.Cu VDD pour under them (the loop's return plane), up into the In2 VDD plate (the In1/In2 cavity) at x = 1
+    _path("path_stacked_parallel", "GND pours A (F.Cu) and B (In1), 5 x 20 mm, stitched at both ends, carrying C1's "
+          "GND current the same way into the In1 GND plate; C1's VDD current back on a VDD pour on B.Cu under them",
+          zones=[["GND", "F.Cu", -21, -2.5, -1, 2.5], ["GND", "In1.Cu", -21, -2.5, 0, 2.5],
+                 ["GND", "In1.Cu", 0, -5, 10, 5], ["VDD", "In2.Cu", 0, -5, 10, 5],
+                 ["VDD", "B.Cu", -23.5, -3.5, 1.5, 3.5]],
+          steer=[["GND", "In2.Cu", 12, -5, 14, 5]],
+          pads=[["C1", "2", "GND", "F.Cu", -20.5, 0, 1.0, 5.0], ["C1", "1", "VDD", "F.Cu", -22.5, 0, 1.0, 5.0]],
+          vias=([["GND", x, y, 0.2, 0.4, "F.Cu", "In1.Cu"] for x in (-20.5, -1.5) for y in (-2, 0, 2)]
+                + [["VDD", -22.5, y, 0.3, 0.6, "F.Cu", "B.Cu"] for y in (-2, 0, 2)]
+                + [["VDD", 1, y, 0.3, 0.6, "In2.Cu", "B.Cu"] for y in (-2, 0, 2)]),
+          shorts=[[5, 0, 0.3, "In1.Cu", "In2.Cu"]], **C1),
+    # R3.11, R3.12: a GND hairpin of one island (engine tests: _hairpin_board with pours); C1's VDD pad on the F.Cu
+    # VDD plate, so its GND island alone carries the path
+    _path("path_out_and_back", "C1's GND current out 20 mm on a 5 mm GND pour on F.Cu to a row of vias, back on a 5 "
+          "mm GND pour on In1 under it into the In1 GND plate; C1's VDD pad on the F.Cu VDD plate",
+          zones=[PLATE, ["GND", "F.Cu", -21, -2.5, -0.5, 2.5], ["GND", "In1.Cu", -21, -2.5, 0, 2.5],
+                 ["GND", "In1.Cu", 0, -5, 10, 5]],
+          pads=[["C1", "2", "GND", "F.Cu", -1, 0, 1.0, 5.0], ["C1", "1", "VDD", "F.Cu", 1, 0, 1.0, 5.0]],
+          vias=[["GND", -20.5, y, 0.2, 0.4, "F.Cu", "In1.Cu"] for y in (-2, -1, 0, 1, 2)], **C1),
+    # R3.13, R3.14: the GND island's cells under C1's pads face the port's own pads (pair candidates)
+    _path("path_pad_over_own_pour", "an 0603 decap at the edge of the F.Cu VDD plate, its VDD pad on the plate, its "
+          "GND pad over its own GND pour island on In1, fed by a via at the pad's outer end, the pour running back "
+          "under the pads into the In1 GND plate",
+          zones=[PLATE, ["GND", "In1.Cu", -3, -1.5, 0, 1.5], ["GND", "In1.Cu", 0, -5, 10, 5]],
+          pads=_decap("C1", (0.55, 0), (-1.0, 0), (0.9, 0.95)), vias=[["GND", -1.3, 0, 0.3, 0.6, "F.Cu", "In1.Cu"]],
+          **C1),
+    # R2.5: C1 on piece A, the load's far closure on piece B
+    _path("path_bridge_split_plane", "the F.Cu VDD plate split in two (A x -20..-10, B x 0..10), joined only by a 10 "
+          "mm, 0.5 mm F.Cu trace; C1 on A, the loop closed across the cavity on B",
+          zones=[*SPLIT, ["GND", "In1.Cu", -22, -6, 12, 6]], tracks=[["VDD", "F.Cu", -11, 0, 1, 0, 0.5]],
+          vias=[["GND", -14.5, 0, 0.2, 0.4, "F.Cu", "In1.Cu"]], **SPLIT_C1),
+    # R4.1: a port on islands of both nets
+    _path("path_both_nets", "an 0603 decap whose VDD pad sits on a 0.3 mm VDD trace to the F.Cu plate and whose GND "
+          "pad sits on a GND pour island on F.Cu, two vias into the GND on In1 under everything",
+          zones=[PLATE, ["GND", "F.Cu", -10, -2, -7.1, 2], ["GND", "In1.Cu", -12, -5, 10, 5]],
+          tracks=[["VDD", "F.Cu", -6, 0, 1, 0, 0.3]], pads=_decap("C1", (-6, 0), (-7.55, 0), (0.9, 0.95)),
+          vias=[["GND", -9.5, y, 0.3, 0.6, "F.Cu", "In1.Cu"] for y in (-1, 1)], **C1),
+]
+# Informational, one-sided (R3b.7 (c)): both plates split at one place, crossed by one VDD trace and one GND trace 5 mm
+# apart; the plane model sums the two crossings in series, which errs high by design
+PATH_INFO = [
+    _path("path_bridge_two_nets", "the F.Cu VDD plate (A x -16..-10, B x 0..6, |y| <= 4) and the In1 GND under it "
+          "both split at x -10..0, crossed by a 1 mm VDD trace (F.Cu, y -2.5) and a 1 mm GND trace (In1, y 2.5); GND "
+          "on B.Cu under everything, joined to the GND piece of B; C1 on A, the loop closed on B",
+          zones=[["VDD", "F.Cu", -16, -4, -10, 4], ["VDD", "F.Cu", 0, -4, 6, 4], ["GND", "In1.Cu", -17, -4, -10, 4],
+                 ["GND", "In1.Cu", 0, -4, 7, 4], ["GND", "B.Cu", -17, -4, 7, 4]],
+          holes=[["F.Cu", -12.85, -0.35, -12.15, 0.35]], pads=_decap("C1", (-13.5, 0), (-12.5, 0), (0.5, 0.5)),
+          tracks=[["VDD", "F.Cu", -11, -2.5, 1, -2.5, 1.0], ["GND", "In1.Cu", -11, 2.5, 1, 2.5, 1.0]],
+          vias=[["GND", -12.5, 0, 0.2, 0.4, "F.Cu", "In1.Cu"], ["GND", 6.5, -3.5, 0.3, 0.6, "In1.Cu", "B.Cu"]],
+          shorts=[[3.5, 0, 0.3, "F.Cu", "In1.Cu"]], **C1),
+]
+PATH_CASES = PATH_STRIPS + PATH_OTHERS + PATH_RULINGS + PATH_INFO
+
+
+def path_z_mm(c: dict) -> dict[str, float]:
+    """Each layer's copper mid-plane z (mm; the bottom of F.Cu at 0)."""
+    t, gaps = c["stack"]["t_mm"], c["stack"]["gaps_mm"]
+    out, top = {}, t
+    for k, layer in enumerate(LAYERS):
+        out[layer] = top - t / 2
+        top -= t + (gaps[k] if k < len(gaps) else 0.0)
+    return out
+
+
+def path_copper(c: dict) -> dict[tuple[str, str], object]:
+    """{(layer, net): shapely geometry} of the copper FastHenry draws (NET_TAG's nets): zones less the holes on their
+    layer, tracks with round ends, pads, and each via's annular pad on a layer where other copper of its net touches
+    it."""
+    from shapely.geometry import LineString, Point, box
+    from shapely.ops import unary_union
+
+    parts: dict[tuple[str, str], list] = {}
+    holes: dict[str, list] = {}
+    for layer, *xy in c["holes"]:
+        holes.setdefault(layer, []).append(box(*xy))
+    for net, layer, *xy in c["zones"]:
+        cut = unary_union(holes.get(layer, []))
+        parts.setdefault((layer, net), []).append(box(*xy).difference(cut))
+    for net, layer, x0, y0, x1, y1, w in c["tracks"]:
+        parts.setdefault((layer, net), []).append(LineString([(x0, y0), (x1, y1)]).buffer(w / 2, quad_segs=16))
+    for _, _, net, layer, cx, cy, sx, sy in c["pads"]:
+        parts.setdefault((layer, net), []).append(box(cx - sx / 2, cy - sy / 2, cx + sx / 2, cy + sy / 2))
+    out = {k: unary_union(v) for k, v in parts.items() if k[1] in NET_TAG}
+    for net, x, y, _, d, la, lb in c["vias"]:
+        disc = Point(x, y).buffer(d / 2, quad_segs=16)
+        for layer in LAYERS[LAYERS.index(la):LAYERS.index(lb) + 1]:
+            have = out.get((layer, net))
+            if have is not None and have.intersects(disc):
+                out[(layer, net)] = have.union(disc)
+    return out
+
+
+def _plane_rects(zones: list[list[float]], holes: list[list[float]]) -> list[tuple[float, ...]]:
+    """Rectangles (x0, y0, x1, y1) covering the zones less the holes: the zones themselves when no two overlap and no
+    hole cuts one, else the grid of every zone and hole edge, each row's runs joined, equal runs of adjacent rows
+    joined."""
+    from shapely.geometry import box
+
+    zb, hb = [box(*z) for z in zones], [box(*h) for h in holes]
+    if (all(a.intersection(b).area < 1e-12 for i, a in enumerate(zb) for b in zb[i + 1:])
+            and all(z.intersection(h).area < 1e-12 for z in zb for h in hb)):
+        return [tuple(z) for z in zones]
+    xs = sorted({v for r in zones + holes for v in (r[0], r[2])})
+    ys = sorted({v for r in zones + holes for v in (r[1], r[3])})
+
+    def inside(x: float, y: float) -> bool:
+        return (any(z[0] < x < z[2] and z[1] < y < z[3] for z in zones)
+                and not any(h[0] < x < h[2] and h[1] < y < h[3] for h in holes))
+
+    out, active = [], {}  # active: run -> the y it started at
+    for y0, y1 in pairwise(ys):
+        runs = []
+        for x0, x1 in pairwise(xs):
+            if inside((x0 + x1) / 2, (y0 + y1) / 2):
+                if runs and runs[-1][1] == x0:
+                    runs[-1] = (runs[-1][0], x1)
+                else:
+                    runs.append((x0, x1))
+        for run in [r for r in active if r not in runs]:
+            out.append((run[0], active.pop(run), run[1], y0))
+        for run in runs:
+            active.setdefault(run, y0)
+    out += [(run[0], y, run[1], ys[-1]) for run, y in active.items()]
+    return out
+
+
+def _pad_rects(c: dict, net: str, layer: str, rects: list[tuple[float, ...]]) -> list[tuple[float, ...]]:
+    """The case's pads of `net` on `layer` that no rectangle of rects (its zones', _plane_rects) holds, as rectangles
+    (x0, y0, x1, y1) of copper of their own (no hole cuts a pad); a pad partly over one is refused."""
+    from shapely.geometry import box
+    from shapely.ops import unary_union
+
+    held = unary_union([box(*r) for r in rects]) if rects else None
+    out = []
+    for _, _, n, ly, cx, cy, sx, sy in c["pads"]:
+        if n != net or ly != layer:
+            continue
+        r = (cx - sx / 2, cy - sy / 2, cx + sx / 2, cy + sy / 2)
+        over = held.intersection(box(*r)).area if held is not None else 0.0
+        if over > sx * sy * (1 - 1e-9):
+            continue
+        if over > 1e-12:
+            raise ValueError(f"{c['name']}: pad at ({cx:g}, {cy:g}) on {layer} lies partly on a zone of {net}")
+        out.append(r)
+    return out
+
+
+def _seams(rects: list[tuple[float, ...]]) -> list[tuple[int, int, int, float, float, float]]:
+    """(i, j, axis, at, lo, hi): rects i and j share the edge axis = at (0: x, 1: y) over lo..hi of the other axis."""
+    out = []
+    for i, a in enumerate(rects):
+        for j, b in enumerate(rects):
+            for axis in (0, 1):
+                if i != j and abs(a[2 + axis] - b[axis]) < 1e-9:
+                    lo, hi = max(a[1 - axis], b[1 - axis]), min(a[3 - axis], b[3 - axis])
+                    if hi - lo > 1e-9:
+                        out.append((i, j, axis, a[2 + axis], lo, hi))
+    return out
+
+
+def _clip(rect: tuple[float, ...], x: float, y: float, sx: float, sy: float) -> tuple[float, ...] | None:
+    """(centre x, centre y, size x, size y) of the rectangle centred (x, y), sx by sy, within rect, its edges moved
+    inward by PATH_NUDGE_MM (FastHenry's refinement can fail on a rectangle whose edges lie on its cells' edges:
+    "get_new_x_y: Vector never hits edge of box"); None outside."""
+    x0, y0 = max(rect[0], x - sx / 2) + PATH_NUDGE_MM[0], max(rect[1], y - sy / 2) + PATH_NUDGE_MM[1]
+    x1, y1 = min(rect[2], x + sx / 2) - PATH_NUDGE_MM[1], min(rect[3], y + sy / 2) - PATH_NUDGE_MM[0]
+    if x1 - x0 < 1e-6 or y1 - y0 < 1e-6:
+        return None
+    return (x0 + x1) / 2, (y0 + y1) / 2, x1 - x0, y1 - y0
+
+
+class _Plane:
+    """One FastHenry non-uniform plane: a rectangle of a (layer, net)'s copper, its refinements, point contacts and
+    equipotential rectangles."""
+
+    def __init__(self, name: str, layer: str, net: str, rect: tuple[float, ...], z: float, t: float, base: float):
+        self.name, self.layer, self.net, self.rect, self.z, self.t, self.base = name, layer, net, rect, z, t, base
+        self.refine: list[str] = []
+        self.points: list[tuple[str, float, float]] = []
+        self.equivs: list[tuple[str, float, float, float, float]] = []
+
+    def holds(self, x: float, y: float, eps: float = 1e-9) -> bool:
+        r = self.rect
+        return r[0] - eps <= x <= r[2] + eps and r[1] - eps <= y <= r[3] + eps
+
+    def rect_cells(self, x: float, y: float, sx: float, sy: float, cx: float, cy: float) -> None:
+        at = _clip(self.rect, x, y, sx, sy)
+        if at is not None:
+            self.refine.append(f"+ contact rect ({at[0]:.5f},{at[1]:.5f},{self.z:g},{at[2]:.5f},{at[3]:.5f},"
+                               f"{min(cx, self.base):.5f},{min(cy, self.base):.5f})")
+
+    def decay(self, x: float, y: float, sx: float, sy: float, cell: float) -> None:
+        """Cells of at most `cell` in the rectangle, then rings three cells wide of cells twice as large, up to the
+        plane's base cell (nested rects: FastHenry's decay_rect fails where its rings meet the cells' edges)."""
+        while cell < self.base:
+            self.rect_cells(x, y, sx, sy, cell, cell)
+            sx, sy, cell = sx + 12 * cell, sy + 12 * cell, 2 * cell
+
+    def point(self, name: str, x: float, y: float) -> str:
+        r = self.rect  # a point on the edge is nudged inside
+        self.points.append((name, min(max(x, r[0] + 1e-4), r[2] - 1e-4), min(max(y, r[1] + 1e-4), r[3] - 1e-4)))
+        return name
+
+    def equiv_rect(self, name: str, x0: float, y0: float, x1: float, y1: float,
+                   cell: float | None = None) -> str | None:
+        """Every node of the plane in the rectangle (its bounds 1 um wider, so nodes on them are in; FastHenry clamps
+        it to the plane) at one potential, named `name`; the cells there refined to `cell` (default a quarter of its
+        smaller side). A line on the plane's edge (an entry) is the strip PATH_ENTRY_MM deep inside it, its cells that
+        deep across it: FastHenry finds no nodes on some planes' far edges (the clamped rectangle ends an ulp short of
+        their cells). None where the plane holds none of it."""
+        r = self.rect
+        x0, y0, x1, y1 = max(x0, r[0]), max(y0, r[1]), min(x1, r[2]), min(y1, r[3])
+        if x1 - x0 < -1e-9 or y1 - y0 < -1e-9 or (x1 - x0 < 1e-9 and y1 - y0 < 1e-9):
+            return None
+        if cell is None:
+            cell = min(x1 - x0, y1 - y0) / 4 * self.base / PATH_BASE_MM
+        self.decay((x0 + x1) / 2, (y0 + y1) / 2, max(x1 - x0, cell), max(y1 - y0, cell), cell)
+        d = PATH_ENTRY_MM
+        if x1 - x0 < 1e-9 and (abs(x0 - r[0]) < 1e-9 or abs(x0 - r[2]) < 1e-9):
+            x0, x1 = (r[0], r[0] + d) if abs(x0 - r[0]) < 1e-9 else (r[2] - d, r[2])
+            self.rect_cells((x0 + x1) / 2, (y0 + y1) / 2, d, y1 - y0, d, cell)
+        elif y1 - y0 < 1e-9 and (abs(y0 - r[1]) < 1e-9 or abs(y0 - r[3]) < 1e-9):
+            y0, y1 = (r[1], r[1] + d) if abs(y0 - r[1]) < 1e-9 else (r[3] - d, r[3])
+            self.rect_cells((x0 + x1) / 2, (y0 + y1) / 2, x1 - x0, d, cell, d)
+        x0, y0, x1, y1 = x0 - 1e-3, y0 - 1e-3, x1 + 1e-3, y1 + 1e-3
+        self.equivs.append((name, (x0 + x1) / 2, (y0 + y1) / 2, x1 - x0, y1 - y0))
+        return name
+
+    def lines(self) -> list[str]:
+        x0, y0, x1, y1 = self.rect
+        z = self.z
+        nx, ny = max(1, math.ceil((x1 - x0) / self.base - 1e-9)), max(1, math.ceil((y1 - y0) / self.base - 1e-9))
+        out = [f"* {self.net} copper on {self.layer}: ({x0:g}, {y0:g}) to ({x1:g}, {y1:g})",
+               f"{self.name} x1={x0:g} y1={y0:g} z1={z:g} x2={x1:g} y2={y0:g} z2={z:g} x3={x1:g} y3={y1:g} z3={z:g}",
+               f"+ thick={self.t:g} file=NONE nhinc=3 rh=2", f"+ contact initial_grid ({nx},{ny})"]
+        out += list(dict.fromkeys(self.refine))
+        out += [f"+ contact equiv_rect {n} ({x:.5f},{y:.5f},{z:g},{sx:.5f},{sy:.5f})"
+                for n, x, y, sx, sy in self.equivs]
+        out += [f"+ {n} ({x:.5f},{y:.5f},{z:g})" for n, x, y in self.points]
+        return out + [""]
+
+
+def _nwinc(w: float, scale: float = 1.0) -> int:
+    """Filaments across a track w wide (odd, 5 to 15 at scale 1)."""
+    n = min(round(15 / scale), max(5, round(w / (0.05 * scale))))
+    return n if n % 2 else n + 1
+
+
+def inp_path(c: dict, scale: float = 1.0) -> str:
+    """The FastHenry input of a path case (PATH_CASES, comment above): the zones as non-uniform planes, the tracks as
+    segments, the pads, the vias' and shorts' barrels, the port ties, one .external per port in the case's order, at
+    the case's frequency (FREQ_HZ; the DC deck's PATH_DC_HZ). scale < 1 shrinks every cell and the seam pitch by it,
+    and adds filaments across the tracks (a convergence study)."""
+    base, seam = PATH_BASE_MM * scale, PATH_SEAM_MM * scale
+    from shapely.geometry import LineString, Point, box
+    from shapely.ops import unary_union
+
+    z_of = path_z_mm(c)
+    t = c["stack"]["t_mm"]
+    copper = path_copper(c)
+    lines = [f"* path case {c['name']}: {c['what']} (tools/fasthenry/make_cases.py)", ".units mm",
+             f".default sigma={SIGMA_PER_MM:g}", ""]
+    body: list[str] = []
+    planes: list[_Plane] = []
+    holes = c["holes"]
+    for layer in LAYERS:
+        for net, tag in NET_TAG.items():
+            zones = [z[2:] for z in c["zones"] if z[0] == net and z[1] == layer]
+            rects = _plane_rects(zones, [h[1:] for h in holes if h[0] == layer]) if zones else []
+            rects += _pad_rects(c, net, layer, rects)
+            if not rects:
+                continue
+            mine = [_Plane(f"G{tag}{LAYERS.index(layer)}_{k}", layer, net, r, z_of[layer], t, base)
+                    for k, r in enumerate(rects)]
+            for i, j, axis, at, lo, hi in _seams(rects):  # i's high edge on j's low edge
+                n = max(1, round((hi - lo) / seam))
+                ties = []
+                for k in range(n):
+                    s = lo + (k + 0.5) * (hi - lo) / n
+                    xy = (at, s) if axis == 0 else (s, at)
+                    ties.append((mine[i].point(f"N{mine[i].name}s{j}_{k}", *xy),
+                                 mine[j].point(f"N{mine[j].name}s{i}_{k}", *xy)))
+                for p in (mine[i], mine[j]):
+                    m, d = ((at, (lo + hi) / 2), (4 * seam, hi - lo)) if axis == 0 else \
+                        (((lo + hi) / 2, at), (hi - lo, 4 * seam))
+                    p.rect_cells(*m, *d, seam, seam)
+                body += [f".equiv {a} {b}" for a, b in ties]
+            planes += mine
+
+    def planes_at(layer: str, net: str | None, x: float, y: float) -> list[_Plane]:
+        return [p for p in planes if p.layer == layer and (net is None or p.net == net) and p.holds(x, y)]
+
+    # pads: their attachments, joined at the end under the pad's name
+    pads = {(p[0], p[1]): p for p in c["pads"] if p[2] in NET_TAG}
+    pad_name = {k: f"Np{k[0]}_{k[1]}" for k in pads}
+    attach: dict[tuple[str, str], list[str]] = {k: [] for k in pads}
+    for k, (_, _, net, layer, cx, cy, sx, sy) in pads.items():
+        for q, p in enumerate(p for p in planes if p.layer == layer and p.net == net):
+            name = p.equiv_rect(f"{pad_name[k]}r{q}", cx - sx / 2, cy - sy / 2, cx + sx / 2, cy + sy / 2)
+            if name is not None:
+                attach[k].append(name)
+
+    def pad_at(layer: str, net: str, x: float, y: float, eps: float = 1e-9) -> tuple[str, str] | None:
+        for k, (_, _, n, ly, cx, cy, sx, sy) in pads.items():
+            if ly == layer and n == net and abs(x - cx) <= sx / 2 + eps and abs(y - cy) <= sy / 2 + eps:
+                return k
+        return None
+
+    # tracks: the pieces outside their net's pads and zones on their layer
+    ends: dict[tuple[str, float, float], str] = {}  # free ends: (layer, x, y) -> node
+    pieces = []  # (layer, net, w, (xa, ya), (xb, yb)) for the planes' refinement
+    for k, (net, layer, x0, y0, x1, y1, w) in enumerate(c["tracks"]):
+        if net not in NET_TAG:
+            continue
+        if x0 != x1 and y0 != y1:
+            raise ValueError(f"{c['name']}: track {k} is not along x or y")
+        cover = [box(*p.rect) for p in planes if p.layer == layer and p.net == net]
+        cover += [box(cx - sx / 2, cy - sy / 2, cx + sx / 2, cy + sy / 2)
+                  for _, _, n, ly, cx, cy, sx, sy in pads.values() if ly == layer and n == net]
+        rest = LineString([(x0, y0), (x1, y1)]).difference(unary_union(cover)) if cover else \
+            LineString([(x0, y0), (x1, y1)])
+        for q, piece in enumerate(getattr(rest, "geoms", [rest])):
+            if piece.is_empty or piece.length < 1e-6:
+                continue
+            (xa, ya), (xb, yb) = piece.coords[0], piece.coords[-1]
+            pieces.append((layer, net, w, (xa, ya), (xb, yb)))
+            seg_nodes = []
+            for e, ((x, y), (ox, oy)) in enumerate((((xa, ya), (xb, yb)), ((xb, yb), (xa, ya)))):
+                node = f"Nt{k}_{q}_{e}"
+                body.append(f"{node} x={x:.5f} y={y:.5f} z={z_of[layer]:g}")
+                seg_nodes.append(node)
+                pk = pad_at(layer, net, x, y)
+                into = planes_at(layer, net, x, y)
+                if pk is not None:
+                    attach[pk].append(node)
+                elif into:  # its entry: the plane's nodes on its edge across the track's width, at one potential
+                    (ex0, ex1), (ey0, ey1) = (((x, x), (y - w / 2, y + w / 2)) if y == oy else
+                                              ((x - w / 2, x + w / 2), (y, y)))
+                    names = [p.equiv_rect(f"Ne{k}_{q}_{e}_{i}", ex0, ey0, ex1, ey1, w / 4 * scale)
+                             for i, p in enumerate(into)]
+                    body.append(".equiv " + " ".join([node, *[n for n in names if n is not None]]))
+                else:
+                    key = (layer, round(x, 6), round(y, 6))
+                    if key in ends:
+                        body.append(f".equiv {ends[key]} {node}")
+                    else:
+                        ends[key] = node
+            body.append(f"Et{k}_{q} {seg_nodes[0]} {seg_nodes[1]} w={w:g} h={t:g} nwinc={_nwinc(w, scale)} nhinc=3 "
+                        "rw=2 rh=2")
+
+    # barrels: vias and the shorts
+    term_vias = {term[1] for port in c["ports"] for term in port[1:] if term[0] == "vias"}
+    via_ends: list[str] = []
+    barrels = [(f"v{k}", net, x, y, drill, d, la, lb) for k, (net, x, y, drill, d, la, lb) in enumerate(c["vias"])]
+    barrels += [(f"s{k}", None, x, y, drill, drill, la, lb) for k, (x, y, drill, la, lb) in enumerate(c["shorts"])]
+    contacts = []  # (layer, x, y, size, cell) for the planes' refinement
+    for vid, net, x, y, drill, dpad, la, lb in barrels:
+        span = LAYERS[LAYERS.index(la):LAYERS.index(lb) + 1]
+        if net is None:  # a short: tied to the copper of both its layers
+            tie = [la, lb]
+        else:
+            disc = Point(x, y).buffer(drill / 2 + PLATING_MM)
+            tie = [layer for layer in span if (layer, net) in copper and copper[(layer, net)].intersects(disc)]
+            tie += [layer for layer in span if layer in term_vias and layer not in tie]
+            tie.sort(key=LAYERS.index)
+        if len(tie) < 2:
+            raise ValueError(f"{c['name']}: via {vid} at ({x}, {y}) joins fewer than two layers")
+        r_mid = drill / 2 + PLATING_MM / 2
+        strip_w = 2 * r_mid * math.sin(math.pi / NSTRIP)
+        body.append(f"* {'short' if net is None else net + ' via'} {vid} at ({x:g}, {y:g}), {tie[0]} to {tie[-1]}")
+        contacts += [(layer, x, y, 2 * r_mid + 2 * PLATING_MM, r_mid / 2 * scale) for layer in tie]
+        for k in range(NSTRIP):
+            a = 2 * math.pi * (k + 0.5) / NSTRIP
+            xs_, ys_ = x + r_mid * math.cos(a), y + r_mid * math.sin(a)
+            segw = (f"w={strip_w:.5f} h={PLATING_MM:g} wx={-math.sin(a):.5f} wy={math.cos(a):.5f} wz=0 "
+                    "nwinc=1 nhinc=1")
+            prev = None
+            for q, layer in enumerate(tie):
+                node = f"N{vid}_{k}_{q}"
+                body.append(f"{node} x={xs_:.5f} y={ys_:.5f} z={z_of[layer]:g}")
+                pk = None if net is None else pad_at(layer, net, x, y)
+                on = planes_at(layer, net, xs_, ys_)
+                end = None if net is None else next(
+                    (n for (ly, ex, ey), n in ends.items() if ly == layer and math.hypot(ex - x, ey - y) <= dpad / 2),
+                    None)
+                if pk is not None:
+                    attach[pk].append(node)
+                elif on:
+                    body.append(f".equiv {node} {on[0].point(f'Ng{vid}_{k}_{q}', xs_, ys_)}")
+                elif end is not None:
+                    body.append(f".equiv {end} {node}")
+                elif layer in term_vias:
+                    via_ends.append(node)
+                else:
+                    raise ValueError(f"{c['name']}: via {vid} has no copper to tie to on {layer}")
+                if prev is not None:
+                    body.append(f"E{vid}_{k}_{q} {prev} {node} {segw}")
+                prev = node
+    body.append("")
+
+    # refinement: under every track and round every contact within reach
+    for (layer, net, w, (xa, ya), (xb, yb)) in pieces:
+        contacts += [(layer, xa, ya, w, w / 4 * scale), (layer, xb, yb, w, w / 4 * scale)]
+    for k, (_, _, net, layer, cx, cy, sx, sy) in pads.items():
+        contacts.append((layer, cx, cy, max(sx, sy), min(sx, sy) / 4 * scale))
+    for p in planes:
+        for layer, net, w, (xa, ya), (xb, yb) in pieces:
+            dz = abs(z_of[layer] - p.z)
+            if layer == p.layer or dz > PATH_REACH_MM:
+                continue
+            d = max(dz - t, PATH_SEAM_MM)
+            along = max(w, 2 * d) * scale
+            lo_x, hi_x, lo_y, hi_y = min(xa, xb), max(xa, xb), min(ya, yb), max(ya, yb)
+            for b in range(4):
+                half, cell = w / 2 + d * (2 ** (b + 1) - 1), min(w / 4, d / 2) * 2 ** b * scale
+                if cell >= base:
+                    break
+                if ya == yb:
+                    p.rect_cells((lo_x + hi_x) / 2, ya, hi_x - lo_x + 2 * half, 2 * half, along, cell)
+                else:
+                    p.rect_cells(xa, (lo_y + hi_y) / 2, 2 * half, hi_y - lo_y + 2 * half, cell, along)
+        for layer, x, y, size, cell in contacts:
+            dz = abs(z_of[layer] - p.z)
+            if dz <= PATH_REACH_MM and p.holds(x, y, size):
+                p.decay(x, y, size, size, max(cell, min(cell * 4, dz / 2)) if layer != p.layer else cell)
+
+    def terminal(term: list) -> str:
+        if term[0] == "vias":
+            group = via_ends
+        else:
+            k = (term[1], term[2])
+            if term[0] == "pad":
+                return pad_name[k]
+            _, _, _, _, cx, cy, sx, sy = pads[k]
+            group = [p.equiv_rect(f"Nu{term[1]}_{term[2]}_{i}", cx - sx / 2, cy - sy / 2, cx + sx / 2, cy + sy / 2)
+                     for i, p in enumerate(p for p in planes if p.layer == term[3])]
+            group = [g for g in group if g is not None]
+        if not group:
+            raise ValueError(f"{c['name']}: port terminal {term} has no copper")
+        body.extend(_equiv(group))
+        return group[0]
+
+    ext = [(name, terminal(plus), terminal(minus)) for name, plus, minus in c["ports"]]
+    body.append("* the pads")
+    for k, names in attach.items():
+        if not names:
+            raise ValueError(f"{c['name']}: pad {k} touches nothing")
+        body.append(".equiv " + " ".join([*names, pad_name[k]]))
+    for p in planes:
+        lines += p.lines()
+    lines += body + [""] + [f".external {p} {m} {name}" for name, p, m in ext]
+    f = c.get("freq_hz", FREQ_HZ)
+    lines += [f".freq fmin={f:g} fmax={f:g} ndec=1", ".end", ""]
+    return "\n".join(lines)
+
+
 SECTIONS = (("cases", CASES), ("tied_cases", TIED_CASES), ("multi_pin_cases", BGA_CASES), ("pair_cases", PAIR_CASES),
-            ("phys_cases", PHYS_CASES))
+            ("phys_cases", PHYS_CASES), ("path_cases", PATH_CASES))
 
 
 def phys_pad(pad: list):
@@ -801,18 +1397,39 @@ def case_inp(c: dict, mesh_mm: float, plane_mm: tuple[float, float] | None, clos
         if plane_mm is not None:
             raise ValueError(f"{c['name']}: a physical-copper case's planes are its window")
         return inp_phys(c, mesh_mm)
+    if kind == PATH:  # its own planes (inp_path): no plane mesh or size applies
+        if plane_mm is not None:
+            raise ValueError(f"{c['name']}: a path case's copper is its own drawing")
+        return inp_path(c, c.get("fh_scale", 1.0))
     return WRITERS[kind](c, mesh_mm, plane_mm or tuple(c["plane_mm"]))
+
+
+def solve_z(text: str, binary: Path, opts: tuple[str, ...] = ()) -> tuple[float, list[list[complex]]]:
+    """Run FastHenry on `text` (with options `opts`); return (its frequency, Hz; the port impedance matrix in ohm, the
+    .external order)."""
+    with tempfile.TemporaryDirectory(prefix="fh-") as tmp:
+        p = Path(tmp) / "case.inp"
+        p.write_text(text)
+        run = subprocess.run([str(binary), p.name, *opts], cwd=tmp, check=True, capture_output=True, text=True,
+                             stdin=subprocess.DEVNULL)
+        out = run.stdout + run.stderr
+        if "Convergence not reached" in out:
+            raise RuntimeError("FastHenry's iterative solve did not converge")
+        bad = [line for line in out.splitlines() if line.startswith("Error:") or "Internal error" in line]
+        if bad:
+            raise RuntimeError(f"FastHenry: {bad[0]}")
+        z = (Path(tmp) / "Zc.mat").read_text()
+    head = re.search(r"Impedance matrix for frequency = ([-+0-9.eE]+) (\d+) x (\d+)\n", z)
+    n = int(head.group(2))
+    rows = z[head.end():].strip().split("\n")[:n]
+    num = r"([-+]?[0-9.]+(?:[eE][-+]?\d+)?)\s*([-+][0-9.]+(?:[eE][-+]?\d+)?)j"
+    return float(head.group(1)), [[complex(float(a), float(b)) for a, b in re.findall(num, r)] for r in rows]
 
 
 def solve(text: str, binary: Path) -> float:
     """Run FastHenry on `text`; return the port inductance in H at FREQ_HZ (imag(Z) / omega)."""
-    with tempfile.TemporaryDirectory(prefix="fh-") as tmp:
-        p = Path(tmp) / "case.inp"
-        p.write_text(text)
-        subprocess.run([str(binary), p.name], cwd=tmp, check=True, capture_output=True)
-        z = (Path(tmp) / "Zc.mat").read_text()
-    m = re.search(r"([-+0-9.eE]+)\s*([-+][0-9.eE]+)j", z.split("\n", 2)[2])
-    return float(m.group(2)) / (2 * math.pi * FREQ_HZ)
+    f, z = solve_z(text, binary)
+    return z[0][0].imag / (2 * math.pi * f)
 
 
 def derived(c: dict) -> dict:
@@ -835,12 +1452,28 @@ def derived(c: dict) -> dict:
         return pair_geometry(c)
     if kind == PHYS:  # the copper is the geometry; tied: the vias tied to the far plane at their barrel (GND's)
         return {"far_ties_xy": [v[1:3] for v in c["vias"] if v[0] == "ret"]} if c["closure"] == TIED else {}
+    if kind == PATH:  # the copper is the geometry
+        return {}
     raise ValueError(f"{c['name']}: unknown kind {kind!r}")
 
 
-def _entry(c: dict, l_h: float, mesh_mm: float) -> dict:
+def _entry(c: dict, l_h: float, mesh_mm: float, z: tuple[float, list[list[complex]]] | None = None) -> dict:
+    """A case's JSON entry. A path case's (z: solve_z's): reference_h the first port's L at FREQ_HZ, with two or more
+    ports reference_matrix_h (their L matrix, the .external order); the DC deck's reference_r_ohm (Re Z) instead."""
     out = {"geometry": c, "reference_h": l_h, "source": "FastHenry", "inp": f"tools/fasthenry/cases/{c['name']}.inp"}
-    if c.get("kind") == PHYS:
+    if c.get("kind") == PATH:
+        f, zm = z
+        w = 2 * math.pi * f
+        if f < FREQ_HZ:
+            out["reference_h"] = None
+            out["reference_r_ohm"] = zm[0][0].real
+        elif len(zm) > 1:
+            out["reference_matrix_h"] = [[v.imag / w for v in row] for row in zm]
+        scale = c.get("fh_scale", 1.0)
+        out["reference"] = (f"{FH_VERSION} {' '.join(PATH_FH_OPTS)}; {f:g} Hz; zones as non-uniform planes from "
+                            f"{PATH_BASE_MM * scale:g} mm cells, refined under tracks and round contacts"
+                            f"{f' (cells x {scale:g})' if scale != 1 else ''}; tracks as segments")
+    elif c.get("kind") == PHYS:
         x0, y0, x1, y1 = c["window_mm"]
         out["reference"] = (f"{FH_VERSION}; {FREQ_HZ:g} Hz; planes {x1 - x0:g} x {y1 - y0:g} mm meshed at {mesh_mm:g} "
                             f"mm; top copper rasterised at {c['top_mesh_mm']:g} mm")
@@ -880,7 +1513,10 @@ def _merge(doc: dict | None, solved: dict[str, dict]) -> dict:
                         "model draws them (ruling R11.11; the suite's, no longer case 5's); multi_pin_cases: BGA via "
                         "fields (case 5b); pair_cases: a via pair across a plane pair (ruling R11.1); phys_cases: the Task 11 and demo "
                         "footprints as their physical copper, closed in the near plane or tied (spec 8 case 5, "
-                        "ruling R20.5). The last four check the plane model only.",
+                        "ruling R20.5); path_cases: parts fed through copper outside the plates (path islands, "
+                        "bridges; copper-path plan Task 5), drawn whole (zones as non-uniform planes, tracks as "
+                        "segments), the loop closed across the cavity at one point. The last five check the plane "
+                        "model only.",
                 "reference": f"{FH_VERSION}; {FREQ_HZ:g} Hz; planes {DECAP_PLANE[0]:g} x {DECAP_PLANE[1]:g} mm "
                              f"meshed at {MESH_MM:g} mm (cases; the other sections give their own)",
                 "tolerance": 0.20})
@@ -926,21 +1562,40 @@ def main(argv=None) -> int:
         for c, text in zip(todo, texts):
             (CASES_DIR / f"{c['name']}.inp").write_text(text)
     if a.run:
-        solved = []
+        solved, failed = [], []
         with ThreadPoolExecutor(max_workers=a.jobs) as pool:
-            # each value printed as it comes (in case order), so a run that fails later still shows the solved ones
-            for c, l_h in zip(todo, pool.map(lambda t: solve(t, a.binary), texts)):
-                solved.append(l_h)
+            # each value printed as it comes (in case order); a case that fails is reported and the others still solved
+            # and written
+            runs = [pool.submit(solve_z, text, a.binary, PATH_FH_OPTS if c.get("kind") == PATH else ())
+                    for c, text in zip(todo, texts)]
+            for c, run in zip(todo, runs):
+                try:
+                    f, z = run.result()
+                except RuntimeError as e:
+                    failed.append(c["name"])
+                    print(f"{c['name']:24s} FAILED: {e}", flush=True)
+                    continue
+                l_h = z[0][0].imag / (2 * math.pi * f)
+                solved.append((c, l_h, (f, z)))
+                if c.get("kind") == PATH:
+                    what = (f"R {z[0][0].real * 1e3:.4f} mOhm at {f:g} Hz" if f < FREQ_HZ else
+                            "L " + ", ".join(f"{v.imag / (2 * math.pi * f) * 1e12:.2f}" for row in z for v in row)
+                            + " pH")
+                    print(f"{c['name']:24s} {what} (path case)", flush=True)
+                    continue
                 plane = a.plane or c.get("plane_mm", DECAP_PLANE)
                 if c.get("kind") == PHYS:  # its window
                     plane = (c["window_mm"][2] - c["window_mm"][0], c["window_mm"][3] - c["window_mm"][1])
                 print(f"{c['name']:24s} {l_h * 1e12:8.2f} pH ({c.get('closure', a.closure)} closure, planes "
                       f"{plane[0]:g} x {plane[1]:g} mm, mesh {a.mesh:g} mm, {a.strips} strips per barrel)", flush=True)
-        if reference:
-            old = json.loads(JSON_PATH.read_text()) if a.only and JSON_PATH.is_file() else None
-            doc = _merge(old, {c["name"]: _entry(c, l_h, a.mesh) for c, l_h in zip(todo, solved)})
+        if reference and solved:
+            old = json.loads(JSON_PATH.read_text()) if (a.only or failed) and JSON_PATH.is_file() else None
+            doc = _merge(old, {c["name"]: _entry(c, l_h, a.mesh, z) for c, l_h, z in solved})
             JSON_PATH.write_text(json.dumps(doc, indent=1) + "\n")
             print(JSON_PATH)
+        if failed:
+            print(f"failed: {' '.join(failed)}", file=sys.stderr)
+            return 1
     return 0
 
 

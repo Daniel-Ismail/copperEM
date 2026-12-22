@@ -28,7 +28,7 @@ def stubbed(monkeypatch):
 
 def test_stubbed_cases_pass(stubbed):
     ok, why = plane_model_validated()
-    assert ok and why.startswith("cases 1, 2, 3, 4, 4b, 5, 5b, 8 within tolerance")
+    assert ok and why.startswith("cases 1, 2, 3, 4, 4b, 5, 5b, 8, 9 within tolerance")
 
 
 def test_shipped_references_are_for_the_gate_geometry():
@@ -81,6 +81,24 @@ def test_required_fasthenry_case_missing(stubbed):
     stubbed.setitem(validated.CASES, "5", validated.case_5)
     ok, why = plane_model_validated()
     assert not ok and why == "case 5: required FastHenry case(s) missing: short_escape_phys_tied"
+
+
+def test_required_path_case_missing(stubbed):
+    """Case 9 (the copper-path cases) fails closed without one of REQUIRED_PATHS in "path_cases"."""
+    doc = copy.deepcopy(mounting.load_cases())
+    sec = validated.PATH_SECTION
+    doc[sec] = [c for c in doc[sec] if c["geometry"]["name"] != "path_pour_4via"]
+    stubbed.setattr(validated, "load_cases", lambda: doc)
+    stubbed.setitem(validated.CASES, "9", validated.case_9)
+    ok, why = plane_model_validated()
+    assert not ok and why == "case 9: required FastHenry case(s) missing: path_pour_4via"
+
+
+def test_case_9_outside_its_tolerance_fails(stubbed):
+    """Case 9's tolerance is 15 % (TOL["9"]): a path case 16 % off fails the gate, naming it."""
+    stubbed.setitem(validated.CASES, "9", lambda _refs: (0.16, "path_pour_4via R1: 2D 1772.5 pH vs FastHenry 1528.0"))
+    ok, why = plane_model_validated()
+    assert validated.TOL["9"] == 0.15 and not ok and why.startswith("case 9: path_pour_4via R1") and "16.00 %" in why
 
 
 def test_case_5_reads_the_physical_copper_section_only(stubbed):

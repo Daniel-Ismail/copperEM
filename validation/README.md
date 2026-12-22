@@ -26,6 +26,9 @@ with an answer that does not come from the engine. Run with `pytest validation -
 | Plane model 5b: BGA via fields | FastHenry, 2 x 2 and 4 x 4 rail/GND via-in-pad fields, and the 2 x 2 with dogbone escapes | 20 % | Spec §8, §4.2, §4.3; table below. |
 | Plane model: via pair in 3D | FastHenry via pair across a plane pair, s/r 2.5 and 5 | 5 % at every h of case 2's set | Ruling R11.1; table below. pair_5 +0.1 ... +0.4 %; **pair_2p5 −8.9 ... −9.6 %: misses** (strict xfail, tolerance kept). |
 | Plane model 8: legacy equivalence | the legacy model (`pdn/run.py`) with its plane capacitance as lossy as its modal sum | 1 % \|Z_in\| | Spec §8. Measured 0.054 % (nominal), 0.060 % (ESL × 1.2, derate × 0.8). |
+| Plane model 9: copper paths | FastHenry on the whole chain (`path_cases`): nine 20 mm traces into a plate's edge (w 0.2, 0.5, 2 mm at h 0.1, 0.2, 0.4 mm), an L-shaped trace to a via, a pour leaving through four vias, a trace over a reference two layers away, two decaps on one trace, and the ruling cases (R3.8, R3.11, R3.13/R3.14, R2.5, R4.1) | 15 % each, mean \|error\| 8 % | Copper-path plan Task 5; section "Path islands and pads on plates". Measured −14.31 ... +14.60 %, mean 5.65 % over 22 rows (worst path_bridge_split_plane +14.60 %, +16.48 % at h = 0.25 mm); path_bridge_two_nets (informational, R3b.7 c) 0.975 x FastHenry, floor 0.95. Before Task 5's three fixes in `paths.py`: three cases outside 15 %, mean 10.70 %. |
+| Path R | ρl/(wt) (the strips; the L-shaped trace with its corner and barrel), FastHenry's DC R (the pour with four vias) | 2 % | Copper-path plan Task 5. Measured 0.00 %, +0.93 %, +1.73 %. |
+| Trace-fed regulator end to end | the DC solver's R (Check 1, 100 kHz); a lumped chain built by hand (Check 2, 100 kHz - 1 MHz) | 5 %; 10 % | Copper-path plan Task 5 (ruling P2: the lower-level pipeline). Measured +1.80 %; −1.86 ... +1.29 %. |
 | Plane model determinism | the same 2D run twice (6-layer GND/VDD/GND, two cavities, BGA load, VRM, three decaps) | bit-identical Z_board, Z_in, band, markers, quality | Sign-off results must be reproducible; one BLAS thread (conftest.py), the plane model's pool (threads.pmap) computes every value as a serial run. `test_plane_determinism.py`. |
 | Full-wave 6: rectangle vs analytic | analytic cavity (`segmentation.py` RectModel, PEC, the Debye ε(f) the full-wave sees) on Hammerstad's fringing-corrected dimensions; openEMS full check, terminated responses | resonances 2 %, \|Z\| 1 dB off resonance | Spec §8 case 6 (`-m openems`); section below. Measured: peaks within 1.26 %, 0.86 dB (raw dimensions: 2.33 %, 1.03 dB). Mesh presets Standard and Fast: within 1.23 % and 1.25 %, 0.76 dB; both pass. |
 | Full-wave 7: L and slot vs 2D | the 2D plane model, the same ports and R_t, openEMS full check end to end | §6.6: resonances 3 %, \|Z\| 2 dB off resonance | Spec §8 case 7 (`-m openems`); section below. Recorded per preset against the §6.6 thresholds as the 2D model's agreement with full-wave; a gap is reported as a known limit and the per-board comparison WARNs; it does not gate full-wave validation (case 6 does). Owner's card pending: recommended option (2026-12-20). Recorded now (Task 20e, from the cached runs; the L passes on every preset only with the fitted via-in-pad term, R20.11): fine L peaks −2.47 %, +0.96 %, +2.65 %, 1.39 dB, slot −3.60 %, 0.93 dB; standard L −2.42 %, +0.41 %, +2.36 %, 1.36 dB, slot −4.61 %, 1.41 dB; fast L −1.71 %, +0.45 %, +2.30 %, 1.04 dB, slot −3.37 %, 1.43 dB. The L passes on every preset, the slot's resonance is outside the 3 % limit on every preset (|Z| within 2 dB). |
@@ -396,22 +399,117 @@ with 32 strips and 3 filaments across the plating). At s/r = 5 the same barrel s
 0.4 %. The close-pair term itself is the exact two-cylinder form (case 2 checks it against acosh), so the open question
 is the 3D current at a gap smaller than the cavity, not the formula.
 
+## Path islands and pads on plates (test_plane_paths.py)
+
+The copper-path plan's Task 5 (spec "Validation"; rulings R2.5, R3.8-R3.15, R3b.7, R4.1, R4.4): parts whose current
+reaches the plane pair through copper the plates do not hold (traces, pours, pads: the plane model's path islands and
+bridges, `emsolver.pdn.plane.paths`).
+
+**FastHenry** (`test_path_l_against_fasthenry`). FastHenry 3.0.1 at 100 MHz draws the whole chain
+(`tools/fasthenry/make_cases.py` `PATH_CASES`, "path_cases" in `mount_l_cases.json`; `tools/fasthenry/README.md`,
+"Path islands and pads on plates"): the plates, the path copper, its vias and the part's pads as copper, the loop
+closed across the cavity by a short at one point of the plates (case 5's far closure, R20.5). The 2D side is
+`validated.path_l` on `validated.path_board`, the same copper as a board, through the plane model's own chain
+(find_cavities, find_ports, find_islands, find_bridges, build_system, near_correction, z_vias_direct, z_board), the
+short a zero-impedance via node of its barrel's radius, at h = 0.5 mm. Compared: the loop L at the part's pads,
+Im Z / ω. Every case within 15 %, the mean |error| within 8 %; path_bridge_two_nets is informational and one-sided
+(R3b.7 (c): the plane model sums the two crossings in series, high by design): the model at least 0.95 x FastHenry,
+not in the mean. Stack F.Cu | h | In1 | 0.2 | In2 | 0.2 | B.Cu, 35 um copper, h 0.2 mm unless named.
+
+| Case | Copper | FastHenry (pH) | plane model before Task 5 (pH) | error | plane model (pH) | error |
+|---|---|---|---|---|---|---|
+| path_strip_w0.2_h0.1 | 20 mm trace, w 0.2, h 0.1, into a plate edge | 5961.66 | 6180.5 | +3.67 % | 6176.1 | +3.60 % |
+| path_strip_w0.2_h0.2 | w 0.2, h 0.2 | 8315.50 | 8880.4 | +6.79 % | 8867.2 | +6.63 % |
+| path_strip_w0.2_h0.4 | w 0.2, h 0.4 | 11025.82 | 12002.2 | +8.86 % | 11964.2 | +8.51 % |
+| path_strip_w0.5_h0.1 | w 0.5, h 0.1 | 3506.29 | 3481.5 | −0.71 % | 3479.8 | −0.76 % |
+| path_strip_w0.5_h0.2 | w 0.5, h 0.2 | 5397.17 | 5599.0 | +3.74 % | 5593.7 | +3.64 % |
+| path_strip_w0.5_h0.4 | w 0.5, h 0.4 | 7860.47 | 8346.4 | +6.18 % | 8331.1 | +5.99 % |
+| path_strip_w2_h0.1 | w 2, h 0.1 | 1287.23 | 1222.9 | −5.00 % | 1222.6 | −5.02 % |
+| path_strip_w2_h0.2 | w 2, h 0.2 | 2226.12 | 2222.9 | −0.15 % | 2221.9 | −0.19 % |
+| path_strip_w2_h0.4 | w 2, h 0.4 | 3752.33 | 3868.3 | +3.09 % | 3865.4 | +3.01 % |
+| path_l_via | L-shaped 0.3 mm trace (10 + 10 mm), a via into an In2 plate | 6974.63 | 7518.8 | +7.80 % | 7263.3 | +4.14 % |
+| path_pour_4via | 5 x 10 mm pour fed at one end, 4 vias out; return two layers down | 1480.29 | 1931.5 | +30.48 % | 1661.7 | +12.26 % |
+| path_far_ref | 15 mm, 0.3 mm trace, its reference two layers away | 7521.65 | 8011.1 | +6.51 % | 7900.9 | +5.04 % |
+| path_two_decaps C1 | two 0402s on one 0.5 mm trace | 5375.87 | 5609.2 | +4.34 % | 5609.1 | +4.34 % |
+| path_two_decaps C1-C2 |  | 2790.11 | 2915.0 | +4.48 % | 2909.0 | +4.26 % |
+| path_two_decaps C2 |  | 2905.44 | 3050.1 | +4.98 % | 3062.0 | +5.39 % |
+| path_trace_over_own_gnd | 0.2 mm trace over its decap's own GND pour (R3.8) | 4497.24 | 4709.0 | +4.71 % | 4729.1 | +5.16 % |
+| path_twin_narrow | 0.2 mm VDD over 0.2 mm GND trace, no plane beyond (R3.8) | 6577.09 | 6934.4 | +5.43 % | 7041.0 | +7.05 % |
+| path_stacked_parallel | two stitched GND pours, current the same way, VDD pour below (R3.11) | 2348.04 | 4366.9 | +85.98 % | 2395.1 | +2.00 % |
+| path_out_and_back | GND out on F.Cu, back on In1 under it (R3.11) | 1267.22 | 1253.5 | −1.09 % | 1214.8 | −4.14 % |
+| path_pad_over_own_pour | 0603's GND pad over its own GND pour (R3.13, R3.14) | 517.86 | 409.2 | −20.99 % | 443.8 | −14.31 % |
+| path_bridge_split_plane | split VDD plate joined by a 10 mm, 0.5 mm trace (R2.5) | 3219.20 | 3691.5 | +14.67 % | 3689.3 | +14.60 % |
+| path_both_nets | 0603 on a VDD trace island and a GND pour island (R4.1) | 2491.87 | 2632.7 | +5.65 % | 2596.0 | +4.18 % |
+| path_bridge_two_nets | both plates split, crossed by a VDD and a GND trace (R3b.7 c; informational) | 7546.36 | 7357.6 | −2.50 % | 7355.3 | −2.53 % |
+
+Measured at h = 0.5 mm: −14.31 ... +14.60 %, mean |error| 5.65 % over the 22 gated rows (worst
+path_bridge_split_plane +14.60 %, then path_pad_over_own_pour −14.31 %); path_bridge_two_nets 0.975 x FastHenry
+(floor 0.95). "Before Task 5" is the plane model at the start of Task 5 (dd6a2bc) against the same references: three
+cases outside 15 % (path_stacked_parallel +86 %, path_pour_4via +30 %, path_pad_over_own_pour −21 %), mean 10.70 %.
+Task 5 fixed three things in `paths.py` (test-first, `engine/tests/test_plane_paths.py`), each case's error after each
+step (in order):
+
+| Fix | what it changes | the cases it moves |
+|---|---|---|
+| the local width of a pour, pad or via pad is its copper's chord through the cell (`_chord`), not inf (F = 1) | a pour strip w wide is the microstrip of its width | path_pour_4via +30.48 → +12.26 %, path_l_via +7.80 → +4.14 %, path_far_ref +6.51 → +5.04 %, path_stacked_parallel +85.98 → +59.36 %, path_pad_over_own_pour −20.99 → −28.58 %, path_out_and_back −1.09 → −7.64 %, path_twin_narrow +5.43 → +7.05 %, path_both_nets +5.65 → +3.15 %, path_trace_over_own_gnd +4.71 → +4.19 %, path_two_decaps C1 +4.34 → +3.51 %, C2 +4.98 → +4.15 %; the strips by 0.4 % or less |
+| a partner island's cell finds its facing past its own island's copper (`_facing(skip=)`) | a pour stacked over a partner cell no longer hides the pair and charges the gap twice | path_stacked_parallel +59.36 → −1.87 % |
+| against this island's own port tie (a pad) the island's cell takes the pair energy | a port on an island has no mounting branch: the energy handed to the pad was lost | path_pad_over_own_pour −28.58 → −14.31 %, path_out_and_back −7.64 → −4.14 %, path_stacked_parallel −1.87 → +2.00 %, path_trace_over_own_gnd +4.19 → +5.16 %, path_two_decaps C2 +4.15 → +5.39 %, C1 +3.51 → +4.34 %, path_both_nets +3.15 → +4.18 % |
+
+Convergence. FastHenry with every cell halved (`tools/fasthenry/README.md`): −0.16 % (path_strip_w0.5_h0.2,
+path_pour_4via), −0.31 ... −0.39 % (path_two_decaps), −1.28 % (path_pad_over_own_pour: the model's error there
+−13.2 %); path_bridge_split_plane's halved deck was stopped unsolved after 47 min at 6.9 GB. The plane model at
+h = 0.25 mm: path_bridge_split_plane +16.48 %, path_pad_over_own_pour
+−12.05 %, path_pour_4via +12.30 %, path_strip_w0.5_h0.2 +4.17 %, path_strip_w0.2_h0.4 +9.02 %: the tolerance holds on
+the suite's h = 0.5 mm (as cases 5 and 5b), and path_bridge_split_plane is outside it at h = 0.25 mm.
+
+Where the error is. The strips at 10 mm as well as 20 mm (`tools/fasthenry/README.md`, "Slope and ends") split each
+strip's error into the trace's L' and its ends. The plane model's L' is Hammerstad's microstrip (zero thickness, no
+internal inductance): +2.2 % (w 0.5, h 0.2), +5.5 % (w 0.2, h 0.4) and −6.6 % (w 2, h 0.1) against FastHenry's. Its
+ends (the pad, the entry into the plate's edge and the plate to the short) read +83, +362 and +11 pH over
+FastHenry's 284, 480 and 139 pH: high where the trace is narrow against h (the edge entry's spreading from a radius of
+w / 4). path_bridge_split_plane has two such entries.
+
+**R** (`test_path_r_closed_form_and_fasthenry_dc`, 2 %). The island R of the strips and of the L-shaped trace
+(`PathIsland.port_r_ohm`, the island's DC network with its entries shorted) against ρl/(wt) (the L counting its
+corner square as 0.56 squares and adding the via's barrel, `via_segment_conductance`); the pour fed at one end and
+leaving through four vias against FastHenry's DC R of the same copper (`path_pour_4via_dc`, 1 Hz, cells a quarter of
+the others', the barrels' far ends tied; FastHenry 1.871, 1.887, 1.899 mΩ at cells x 1, 1/2, 1/4).
+
+| Case | plane model | reference | error |
+|---|---|---|---|
+| path_strip_w0.2_h* (20 mm) | 49.1429 mΩ | 49.1429 mΩ | −0.00 % |
+| path_strip_w0.5_h* | 19.6571 mΩ | 19.6571 mΩ | −0.00 % |
+| path_strip_w2_h* | 4.9143 mΩ | 4.9143 mΩ | −0.00 % |
+| path_l_via (10 + 10 mm, 0.3 mm, via to In2) | 32.7316 mΩ | 32.4285 mΩ | +0.93 % |
+| path_pour_4via (FastHenry DC) | 1.9309 mΩ | 1.8981 mΩ | +1.73 % |
+
+**End to end** (`test_trace_fed_regulator_end_to_end`; ruling P2: the lower-level pipeline, as run_pdn_plane will
+wire it in Task 6). A 40 x 30 mm plane pair (GND In1, VDD In2, 0.2 mm), the VRM's 0R link reaching the VDD plate
+through a 20 mm, 0.5 mm F.Cu trace and a via, two 10 µF and four 100 nF decaps and the load with a via in each pad.
+Check 1 (5 %): |Z_in| at 100 kHz against R_vrm + the DC solver's R from the link's pad to the load and back to the
+entry: 22.524 against 22.125 mΩ, +1.80 %. Check 2 (10 %): |Z_in| from 100 kHz to 1 MHz against a lumped chain built by
+hand (the VRM branch R_vrm + jωL_vrm + R_path s(f) + jωL_path + R_plate in parallel with each decap's ESR + jω(ESL +
+its mounting L) + 1/(jωC), the plane capacitance at the load): −1.86 ... +1.29 % over 11 frequencies.
+
+Pads on plates (rule A): `test_pad_on_plate_case_1` stays in `test_plane_rect.py` (ruling P1).
+
 ## The plane model's run-time gate (plane_model_validated)
 
 `emsolver.pdn.plane.validated.plane_model_validated()` decides at run time whether the plane model's results may
 count for sign-off, as `mount_l_validated()` does for the computed mounting L (rulings P5, R11.3). It runs small,
-fixed versions of cases 1, 2, 3, 4, 4b, 5, 5b and 8 on the shipped solver at h = 0.5 mm (the grid on which this suite
+fixed versions of cases 1, 2, 3, 4, 4b, 5, 5b, 8 and 9 on the shipped solver at h = 0.5 mm (the grid on which this suite
 applies its tolerances) with the tolerances of this suite, fixed in code: fewer frequencies (each more than 5 % in f
 from every peak and dip of its reference), one port pair, one shape (the L of case 3). The references are in
 `engine/src/emsolver/pdn/plane_cases.json` (package data, shipped in the sidecar), written by
 `validation/make_plane_cases.py` from this suite's own reference code; `test_plane_cases_json_no_drift` regenerates
-them and checks the file. Cases 5 and 5b read `mount_l_cases.json`; case 2's acosh is computed in the engine. The
+them and checks the file. Cases 5, 5b and 9 read `mount_l_cases.json`; case 2's acosh is computed in the engine. The
 gate fails closed (a reference file for another geometry, a value that is not finite, a missing required FastHenry
 case or any exception gives "not validated" with the case named) and is cached per process.
 
-Measured on an idle 4-core machine: 1.3 s in all (0.3 s more for the import), the same with one BLAS thread or the
-default; a second call returns the cached answer. Under oversubscription (OpenBLAS at 4 threads while two other
-processes kept two cores busy) case 4 alone took 100-176 s; with one BLAS thread it stays at 0.6 s.
+Measured on an idle 4-core machine: about 5.5 s in all (4.7-5.8 s; 0.4 s more for the import), 3.4-3.7 s of it case
+9 (cases 1-8: 1.3 s when first measured, 2.1-2.4 s in the same runs), the same with one BLAS thread or the default; a
+second call returns the cached answer. Under oversubscription (OpenBLAS at 4 threads while two other processes kept two
+cores busy) case 4 alone took 100-176 s; with one BLAS thread it stays at 0.6 s.
 
 | Gate case | reduced to | worst error | tolerance | time |
 |---|---|---|---|---|
@@ -423,6 +521,7 @@ processes kept two cores busy) case 4 alone took 100-176 s; with one BLAS thread
 | 5 | the 39 physical-copper cases: Task 11's six tied (the short at each GND via barrel) and near, the demo's four near, case 7's 0402 tied and near, the via-in-pad term's 21 fit-set and held-out entries | 19.89 % (demo_U1_near) | 20 % | 0.18 s |
 | 5b | the three BGA fields (via-in-pad 2 x 2, 4 x 4; 2 x 2 dogbone) | 16.5 % (bga_2x2) | 20 % | 0.03 s |
 | 8 | 10 frequencies 0.1 MHz - 1 GHz, nominal and corner | 0.06 % | 1 % | 0.32 s |
+| 9 | the copper-path plan's 13 required FastHenry path cases: the nine strips, path_pour_4via, path_two_decaps (both loops and their transfer term), path_bridge_split_plane and path_both_nets (controller addition 5: they fit the time) | 14.60 % (path_bridge_split_plane) | 15 % | 3.4 s |
 
 The via pair cases (R11.1) are not in the gate.
 
