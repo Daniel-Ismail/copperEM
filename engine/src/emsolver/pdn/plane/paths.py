@@ -29,9 +29,13 @@ while some port's L (port_l_h: its own path, the other ports open, all entries s
 max(PATH_WINDOW_RTOL L, PATH_WINDOW_ATOL_H) (ruling R3.1), up to PATH_WINDOW_MAX_M; the island is the last window's
 (PathIsland.window_m). Removing copper can only raise the minimum-energy L (Thomson), so a truncated window errs on
 the conservative side, by about its last change: 5 pH is under 2 % of an 0402 decap's loop.
-- Cell budget (ruling R3.5): a doubling whose window holds more than PATH_MAX_CELLS copper cells (counted as its
-  layers are rasterized, before any network) is not taken. The island keeps the last window, with an INFO note
-  "search stopped at <W> mm: cell budget" (conservative, as above). The first window is always built.
+- Cell budget (rulings R3.5, R3.7): a doubling whose window holds more than PATH_MAX_CELLS copper cells (counted as
+  its layers are rasterized, before any network) is not taken. The island keeps the last window, with an INFO note
+  "search stopped at <W> mm: cell budget" (conservative, as above). The first window is always built; every other
+  build obeys the budget (ruling R3.10): the other net's island of a pair (below), over it, is not known (its pairs
+  keep their own weights, conservative), and a port's lone build after a joint search, over it, leaves the port out.
+- A port whose pads overlap another's at the path grid stops the search at the first window (no larger window clears
+  it; ruling R3.10): both are left out with a CAUTION note.
 - A port whose copper reaches no plate at the cap (or where the budget stopped the search) has no island: a note
   names its net, the layers of the copper searched and the window (and the budget, where it stopped the search).
 
@@ -49,13 +53,21 @@ in-plane links are dc.network's own (node_mask, inplane_links), not copies.
     least PATH_NO_FACING_SHARE of its inductive energy in the share solve (below; ruling R3.4), a link's energy
     g_l dv^2 being its two cells' in proportion to their Lsq: the rims of via pads in their antipads hold next to
     none, a trace with no plane under it nearly all.
-  * F: the microstrip fringing factor microstrip_l_per_m(w, h_ret) w / (mu0 h_ret) (Hammerstad, mounting.py) of a
-    track cell, w the width of its nearest track or arc; 1 for pours, pads and via pads (w >= 10 h_ret).
-  * Where the facing copper is a cell of the same island, or of an island of the other net that shares a port with
-    this one (ruling R3.3: a rail trace over its port's GND trace), the two carry the loop's out and back currents:
-    each cell takes half, mu0 h_ret F / 2, the pair's loop energy split between its two conductors. That other island
-    is the other net's copper outside its plates joined to these ports' pads of that net (layers as above), found in
-    this island's window.
+  * F: the microstrip fringing factor microstrip_l_per_m(w, h_ret) w / (mu0 h_ret) (Hammerstad, mounting.py), w the
+    cell's local copper width: its nearest track's or arc's where tracks hold most of its copper; pours, pads and
+    via pads are wide (w >= 10 h_ret, F = 1).
+  * A facing pair of in-loop copper (ruling R3.8, which replaces the half weight of the plan and of R3.3): two cells
+    facing each other (each the other's nearest copper), both of this island, or one of an island of the other net
+    that shares a port with this one (R3.3: a rail trace over its port's GND pour). They carry one loop's out and
+    back currents, and its energy goes to one of them, never split: the cell of the narrower local width takes
+    mu0 h_ret F_pair, the other none (PATH_PAIR_FLOOR of it, a zero kept finite); of equal widths, the cell on the
+    layer nearer the mounting layer of the island's first port takes it. F_pair is the microstrip factor at
+    (w_narrow, h_ret) where the other's width is at least 3 w_narrow (a plane-like return), else the twin strip's by
+    image theory, L' = 2 L'_ms(w_narrow, h_ret / 2) (exact for equal widths; mu0 h / w for wide pairs); 1 for two
+    wide coppers. Microstrip L' on the narrow conductor already holds the whole loop's energy over a plane-like
+    return: split, half of it went missing. A cell whose in-loop copper faces other copper keeps its own mu0 h_ret F.
+    The other net's island is its copper outside its plates joined to these ports' pads of that net (layers as
+    above), found in this island's window.
   * Via barrels, the mounting model's barrel term: between two layers it connects, the barrel's flux is the cells'
     (the sheets' L hold the field down to the barrel, as the near closure's strips: mount_inductance, R20.5); each
     plate of copper it passes in an antipad (copper within its pad radius + ANTIPAD_REACH_M) adds
@@ -79,8 +91,9 @@ entry: plate cells that island cells meet (a link) or that a barrel of the islan
 - Shares: the inductive solve with every port tie at 1 and every entry at 0. An entry under PATH_MIN_SHARE is folded
   into the nearest kept one (nodes' distance, stackup z included; cells merged into its terminal: every entry is at
   0 in that solve, so shares add exactly); with none kept, the smallest into its nearest until all are. Then the
-  PATH_MAX_NODES largest are kept and the rest folded the same way. Entries are in descending share: entries[0] has
-  the largest.
+  PATH_MAX_NODES largest are kept and every other one is folded into its nearest kept one (ruling R3.10; not the
+  smallest into its nearest one at a time, which can keep a merged pair in place of a larger entry). Entries are in
+  descending share: entries[0] has the largest.
 
 Reduction. Each network's interior cells are eliminated by a Schur complement onto the terminals (ports, then
 entries; one sparse LU and one solve per terminal), entries[0]'s row and column dropped and the rest inverted: r_dc
@@ -155,12 +168,13 @@ PATH_WINDOW0_M = 4e-3  # first window: this far beyond the island's port pads' b
 PATH_WINDOW_MAX_M = 32e-3  # the window doubles up to this
 PATH_WINDOW_RTOL = 0.02  # doubling stops when every port's path L changes by less than this
 PATH_WINDOW_ATOL_H = 5e-12  # or by less than this (ruling R3.1)
-PATH_MAX_CELLS = 400_000  # a doubling whose window holds more copper cells than this is not taken (ruling R3.5)
+PATH_MAX_CELLS = 200_000  # a doubling whose window holds more copper cells than this is not taken (R3.5, R3.7)
 PATH_EDGE_SEG_M = 1e-3  # a run of plate-edge contact is split into entries at most this long
 PATH_MIN_SHARE = 0.05  # an entry carrying less of the inductive current is folded into its nearest kept one
 PATH_MAX_NODES = 8  # entries per island
 PATH_BARREL_LN_MIN = 1e-3  # a barrel segment with no antipad term: mu0 z / (2 pi) times this (a short kept finite)
 PATH_NO_FACING_SHARE = 0.01  # the no-facing CAUTION: from this share of the island's inductive energy (ruling R3.4)
+PATH_PAIR_FLOOR = 1e-3  # the cell of a facing pair that takes none of its energy: this much, a zero kept finite (R3.8)
 _SIGMA = 1.0 / RHO_CU_20
 _INPLANE, _EXTRA, _BARREL = 0, 1, 2
 
@@ -423,6 +437,7 @@ class _Build:
         self.island_layers: list[str] = []
         self.error: str | None = None
         self.port_l: np.ndarray | None = None
+        self._width_cov: dict = {}  # _local_width's coverages of copper not on this build's grids
         self.ok = self._grid(bx)
         if self.ok:
             self._links()
@@ -660,6 +675,7 @@ class _Build:
         ctx, st, h = self.ctx, self.ctx.st, PATH_H_M
         other = ctx.other(self.net)
         names = [c.name for c in st.copper]
+        pos = {x: q for q, x in enumerate(names)}
         covs: dict[str, np.ndarray] = {}
 
         def any_cov(o: str) -> np.ndarray:  # rail and reference copper on layer o, looked up as the search needs it
@@ -669,41 +685,58 @@ class _Build:
                 covs[o] = own + _coverage(ctx.window(o, other, self.bx)[0], self.bounds, h, ctx.sub(other))
             return covs[o]
 
+        def facing(layer: str, jj: np.ndarray, ii: np.ndarray) -> np.ndarray:
+            """Per cell of `layer` at (jj, ii): the position in `names` of the nearest other layer holding rail or
+            reference copper there (coverage >= 1/2), -1 for none (module docstring: h_ret)."""
+            out = np.full(len(jj), -1, dtype=np.int64)
+            for o in sorted((x for x in names if x != layer), key=lambda x: (st.z_between(layer, x), pos[x])):
+                todo = out < 0
+                if not todo.any():
+                    break
+                out[todo & (any_cov(o)[jj, ii] >= 0.5)] = pos[o]
+            return out
+
         partner = self._partner()
         isl_node = self.g_island[self.grp]
+        mount = self.group[0][0].layer
+        far = {x: max(st.z_between(x, y) for y in names) for x in self.layers}
         lsq = np.zeros(self.n_cells)
         self.no_face = np.zeros(self.n_cells, dtype=bool)
         for k, layer in enumerate(self.layers):
             sel = np.flatnonzero(self.c_li == k)
             jj, ii = self.c_j[sel], self.c_i[sel]
-            hret = np.full(len(sel), np.nan)
-            same = np.zeros(len(sel), dtype=bool)
-            for o in sorted((x for x in names if x != layer), key=lambda x: (st.z_between(layer, x), st.index(x))):
-                if not np.isnan(hret).any():
-                    break
-                hit = np.isnan(hret) & (any_cov(o)[jj, ii] >= 0.5)
-                if not np.any(hit):
-                    continue
-                hret[hit] = st.z_between(layer, o)
-                if o in self.layers:
-                    nid = self.node_index[self.layers.index(o)][jj[hit], ii[hit]]
-                    same[hit] = (nid >= 0) & isl_node[np.maximum(nid, 0)]
-                if o in partner:
-                    same[hit] |= partner[o][jj[hit], ii[hit]]
-            none = np.isnan(hret)
+            fo = facing(layer, jj, ii)
+            none = fo < 0
             self.no_face[sel] = none
-            hret[none] = max(st.z_between(layer, x) for x in names)
-            f = np.ones(len(sel))
-            lines, widths = self.lines[k]
-            track = self.wide_cov[k][jj, ii] < 0.5 * np.maximum(self.c_cov[sel], 1e-12)
-            if lines and track.any():
-                pts = shapely.points(np.stack([self.bounds[0] + (ii[track] + 0.5) * h,
-                                               self.bounds[1] + (jj[track] + 0.5) * h], 1))
-                near = shapely.STRtree(lines).query_nearest(pts, all_matches=False)[1]
-                w = np.asarray(widths)[near]
-                hr = hret[track]
-                f[track] = [microstrip_l_per_m(wi, hi) * wi / (MU0 * hi) for wi, hi in zip(w, hr)]
-            lsq[sel] = MU0 * hret * f * np.where(same, 0.5, 1.0)
+            hret = np.full(len(sel), far[layer])
+            for o in np.unique(fo[~none]).tolist():
+                hret[fo == o] = st.z_between(layer, names[o])
+            w = self._local_width(layer, self.net, jj, ii)
+            lsq_k = MU0 * hret * _f_strip(w, hret)
+            # facing pairs of in-loop copper (ruling R3.8): one cell of the pair takes the loop's energy, the other none
+            for o in np.unique(fo[~none]).tolist():
+                on = names[o]
+                at = np.flatnonzero(fo == o)
+                pj, pi = jj[at], ii[at]
+                own = np.zeros(len(at), dtype=bool)
+                if on in self.layers:
+                    nid = self.node_index[self.layers.index(on)][pj, pi]
+                    own = (nid >= 0) & isl_node[np.maximum(nid, 0)]
+                theirs = partner[on][pj, pi] & ~own if on in partner else np.zeros(len(at), dtype=bool)
+                pair = (own | theirs) & (facing(on, pj, pi) == pos[layer])  # each cell facing the other
+                if not pair.any():
+                    continue
+                wf = np.full(len(at), np.inf)
+                for m, net in ((own & pair, self.net), (theirs & pair, other)):
+                    if m.any():
+                        wf[m] = self._local_width(on, net, pj[m], pi[m])
+                q = at[pair]
+                wc, wf = w[q], wf[pair]
+                near = (st.z_between(mount, layer), pos[layer]) < (st.z_between(mount, on), pos[on])
+                take = np.where(np.isclose(wc, wf, rtol=1e-6) | (np.isinf(wc) & np.isinf(wf)), near, wc < wf)
+                full = MU0 * hret[q] * _f_pair(np.minimum(wc, wf), np.maximum(wc, wf), hret[q])
+                lsq_k[q] = np.where(take, full, PATH_PAIR_FLOOR * full)
+            lsq[sel] = lsq_k
         self.lsq = lsq
         cell_a, cell_b = self.cell_of[self.a], self.cell_of[self.b]
         t_li = np.array([st.layer(x).thickness for x in self.layers])
@@ -728,14 +761,14 @@ class _Build:
     def _partner(self) -> dict[str, np.ndarray]:
         """Per layer, the cells (this window's grid) of the other net's islands that share a port with this one: the
         other net's copper outside its plates joined to these ports' pads of that net, as an island of their own would
-        hold it in this window (ruling R3.3)."""
+        hold it in this window (ruling R3.3); {} where that build passes PATH_MAX_CELLS (ruling R3.10)."""
         ctx = self.ctx
         other = ctx.other(self.net)
         group = [(p, pads) for p, _ in self.group if other != self.net and (pads := ctx.pads_off_plate(p, other))]
         if not group:
             return {}
-        b = _Build(ctx, other, group, self.w, bx=self.bx, component_only=True)
-        if not b.ok or b.error is not None or not b.g_island.any():
+        b = _Build(ctx, other, group, self.w, budget=PATH_MAX_CELLS, bx=self.bx, component_only=True)
+        if not b.ok or b.error is not None or not b.g_island.any():  # over the budget too: no pair known (R3.10)
             return {}
         cells = np.flatnonzero(b.g_island[b.grp[:b.n_cells]])
         out = {}
@@ -744,6 +777,29 @@ class _Build:
             mask = np.zeros(b.node_index.shape[1:], dtype=bool)
             mask[b.c_j[mine], b.c_i[mine]] = True
             out[layer] = mask
+        return out
+
+    def _local_width(self, layer: str, net: str, jj: np.ndarray, ii: np.ndarray) -> np.ndarray:
+        """Per cell of `net` on `layer` at (jj, ii): the local copper width, the width of its nearest track or arc where
+        tracks hold most of its copper, else inf (pours, pads, via pads: w >= 10 h_ret, F = 1)."""
+        h = PATH_H_M
+        if net == self.net and layer in self.layers and not self.component_only:
+            k = self.layers.index(layer)
+            cov, wide, (lines, widths) = self.grids[k].coverage, self.wide_cov[k], self.lines[k]
+        else:
+            key = (layer, net)
+            if key not in self._width_cov:
+                full, wide_g, lw = self.ctx.window(layer, net, self.bx)
+                sub = self.ctx.sub(net)
+                self._width_cov[key] = (_coverage(full, self.bounds, h, sub), _coverage(wide_g, self.bounds, h, sub),
+                                        lw)
+            cov, wide, (lines, widths) = self._width_cov[key]
+        out = np.full(len(jj), np.inf)
+        track = wide[jj, ii] < 0.5 * np.maximum(cov[jj, ii], 1e-12)
+        if lines and track.any():
+            pts = shapely.points(np.stack([self.bounds[0] + (ii[track] + 0.5) * h,
+                                           self.bounds[1] + (jj[track] + 0.5) * h], 1))
+            out[track] = np.asarray(widths)[shapely.STRtree(lines).query_nearest(pts, all_matches=False)[1]]
         return out
 
     def _edge_correction(self) -> np.ndarray:
@@ -1068,6 +1124,24 @@ def _inside(poly, xy) -> tuple[float, float]:
     return float(p.x), float(p.y)
 
 
+def _f_strip(w: np.ndarray, h: np.ndarray) -> np.ndarray:
+    """The microstrip fringing factor microstrip_l_per_m(w, h) w / (mu0 h) per cell; 1 where w is inf (wide copper)."""
+    out = np.ones(len(w))
+    for q in np.flatnonzero(np.isfinite(w)):
+        out[q] = microstrip_l_per_m(w[q], h[q]) * w[q] / (MU0 * h[q])
+    return out
+
+
+def _f_pair(w_n: np.ndarray, w_w: np.ndarray, h: np.ndarray) -> np.ndarray:
+    """F_pair of a facing pair of in-loop copper (ruling R3.8), w_n the narrower local width, w_w the wider, h their
+    distance: the microstrip factor at (w_n, h) where w_w >= 3 w_n (a plane-like return), else the twin strip's by
+    image theory, L' = 2 L'_ms(w_n, h / 2): 2 microstrip_l_per_m(w_n, h / 2) w_n / (mu0 h). 1 for two wide coppers."""
+    out = _f_strip(w_n, h)
+    for q in np.flatnonzero(np.isfinite(w_n) & (w_w < 3 * w_n)):
+        out[q] = 2 * microstrip_l_per_m(w_n[q], h[q] / 2) * w_n[q] / (MU0 * h[q])
+    return out
+
+
 def _fold(shares: np.ndarray, xyz: np.ndarray) -> list[tuple[int, list[int], float]]:
     """Entries folded (module docstring: Terminals, shares): [(kept entry, its members, share)], descending share.
     Every entry is at 0 in the share solve, so a merged terminal's share is its members' sum, exactly."""
@@ -1088,9 +1162,10 @@ def _fold(shares: np.ndarray, xyz: np.ndarray) -> list[tuple[int, list[int], flo
     while len(s) > 1 and min(s.values()) < PATH_MIN_SHARE:  # none kept: the smallest into its nearest, until all are
         j = min(s, key=lambda q: (s[q], q))
         merge(j, nearest(j, [q for q in s if q != j]))
-    while len(s) > PATH_MAX_NODES:
-        j = min(s, key=lambda q: (s[q], q))
-        merge(j, nearest(j, [q for q in s if q != j]))
+    if len(s) > PATH_MAX_NODES:  # the PATH_MAX_NODES largest kept, every other into its nearest kept one (R3.10)
+        top = sorted(s, key=lambda q: (-s[q], q))[:PATH_MAX_NODES]
+        for j in [q for q in s if q not in top]:
+            merge(j, nearest(j, top))
     return [(q, members[q], s[q]) for q in sorted(s, key=lambda q: (-s[q], q))]
 
 
@@ -1107,6 +1182,8 @@ def _grow(ctx: _Ctx, net: str, group, others) -> tuple[_Build | None, float, lis
             b.budget_stop = True
             return b, b.w, []
         b = nb
+        if b.error is not None:  # a pad overlap: no larger window clears it (ruling R3.10)
+            break
         hit = b.touches(others)
         if hit:
             return b, w, hit
@@ -1157,11 +1234,11 @@ def _net_islands(ctx: _Ctx, net: str, cands: list[tuple[Port, list[Pad]]]) -> tu
         if not b.reached:  # at the cap some of its ports reach no plate: those leave (noted), the rest restarts
             keep = []
             for port, pads in g:
-                lone = _Build(ctx, net, [(port, pads)], w)
+                lone = _Build(ctx, net, [(port, pads)], w, budget=PATH_MAX_CELLS)  # (ruling R3.10)
                 if lone.reached and lone.error is None and len(g) > 1:
                     keep.append((port, pads))
                 else:
-                    notes.append(_no_plate_note(port, net, lone.island_layers, w, stop))
+                    notes.append(_no_plate_note(port, net, lone.island_layers, w, stop or lone.over_budget))
             if len(keep) == len(g):  # each reaches a plate alone but not together: none can be placed
                 notes.extend(_no_plate_note(port, net, b.island_layers, w, stop) for port, _ in keep)
             elif keep:

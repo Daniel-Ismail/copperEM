@@ -7,6 +7,7 @@ In1 to In2 and In2 to B.Cu 0.2 mm. Coordinates in mm below, metres in the board.
 
 from __future__ import annotations
 
+import itertools
 import math
 
 import numpy as np
@@ -283,11 +284,13 @@ def test_reference_island_ends_at_its_first_plate():
     assert got[1] == got[0] and got[0][0] > 0
 
 
-def test_rail_island_over_its_own_gnd_island_takes_half_weight():
-    """R3.3: C1's VDD pad (F.Cu) and GND pad (In1, under it) feed 10 mm wide, 20 mm long traces, the VDD one on F.Cu
-    directly over the GND one on In1 (h = 0.03 mm), to the plates of the F.Cu/In1 cavity. The two islands are one loop,
-    each trace carrying half its energy: the port's L (its two islands in series) is mu0 h l / w within 3 % (Hammerstad
-    F at w / h = 333 is 0.985), each island's half of it; full weight on both gave 2x."""
+def test_rail_island_over_its_own_gnd_island_takes_the_loop_on_one_side():
+    """R3.3 and R3.8: C1's VDD pad (F.Cu) and GND pad (In1, under it) feed 10 mm wide, 20 mm long traces, the VDD one on
+    F.Cu directly over the GND one on In1 (h = 0.03 mm), to the plates of the F.Cu/In1 cavity. The two islands are one
+    loop, a facing pair of equal widths: the cell on the layer nearer the part (F.Cu, the VDD island) takes the loop's
+    energy, mu0 h F_pair (the twin-strip factor 2 L'(w, h / 2) w / (mu0 h) = 0.991 at w / h = 333), the GND one none.
+    The port's L (its two islands in series) is mu0 h l / w within 3 %, all of it in the VDD island; full weight on
+    both gave 2x, R3.3's half weight half in each."""
     length, w, h = 20.0, 10.0, 0.03
     zones = [_zone("VDD", "F.Cu", 0, -10, 15, 10), _zone("GND", "In1.Cu", 0, -10, 15, 10)]
     tracks = [_track("VDD", "F.Cu", (-length, 0), (1, 0), w), _track("GND", "In1.Cu", (-length, 0), (1, 0), w)]
@@ -299,7 +302,68 @@ def test_rail_island_over_its_own_gnd_island_takes_half_weight():
     assert [(i.net, i.ports) for i in islands] == [("VDD", ("C1",)), ("GND", ("C1",))]
     want = MU0 * h * length * MM / w
     assert sum(i.port_l_h[0] for i in islands) == pytest.approx(want, rel=0.03)
-    assert all(i.port_l_h[0] == pytest.approx(want / 2, rel=0.03) for i in islands)
+    assert islands[0].port_l_h[0] == pytest.approx(want, rel=0.03) and islands[1].port_l_h[0] < 0.01 * want
+
+
+def _decap_over_own_gnd_board(length: float = 10.0, w: float = 0.2):
+    """R3.8, the reviewer's probe: C1 (0.5 x 0.6 mm pads 1 mm apart on F.Cu) with its VDD pad (inner edge at x =
+    -length) feeding a w wide VDD trace on F.Cu to the VDD plate (F.Cu, x 0..10); its GND pad, 1 mm further out, has a
+    via to GND on In1 (x -16..10, h = 0.2 mm under F.Cu), whose part outside the cavity's plate is the port's own GND
+    pour island under the trace. GND on In2 under everything faces the pour where F.Cu holds nothing (under the gap
+    between C1's pads): without it those cells face no copper, and the GND island's L is mostly theirs."""
+    xv = -length - 0.25
+    zones = [_zone("VDD", "F.Cu", 0, -5, 10, 5), _zone("GND", "In1.Cu", -16, -5, 10, 5),
+             _zone("GND", "In2.Cu", -16, -5, 10, 5)]
+    vias = [Via("GND", ((xv - 1) * MM, 0.0), 0.4 * MM, 0.2 * MM, ("F.Cu", "B.Cu"))]
+    part = _part("C1", "F.Cu", [("1", "VDD", xv, 0, 0.5, 0.6), ("2", "GND", xv - 1, 0, 0.5, 0.6)])
+    return _board(zones, [_track("VDD", "F.Cu", (xv, 0), (1, 0), w)], [part], vias=vias)
+
+
+def test_rail_trace_over_its_own_gnd_pour_is_microstrip():
+    """R3.8: a 0.2 mm, 10 mm VDD trace at h = 0.2 mm over its port's own GND pour island. The narrow trace takes the
+    loop's whole energy (microstrip, the pour >= 3 w wide), the pour under it none: the port's L (its VDD and GND
+    islands in series) is the microstrip's within 5 %. R3.3's half weight on both gave 40 % less."""
+    islands, _, _ = _islands(_decap_over_own_gnd_board(), RailSpec("VDD", 1.0, "", []), decap_refs=["C1"])
+    assert sorted((i.net, i.ports) for i in islands) == [("GND", ("C1",)), ("VDD", ("C1",))]
+    assert sum(i.port_l_h[0] for i in islands) == pytest.approx(microstrip_l_per_m(0.2e-3, 0.2e-3) * 10e-3, rel=0.05)
+
+
+def _hairpin_board(w: float, length: float = 20.0, h: float = 0.2 * MM, pour: bool = False):
+    """R3.8: one GND island that is a loop of its own. J1's GND pad (F.Cu, x -p..0, p = 0.5 mm, or 1 mm for a pour)
+    feeds GND copper A on F.Cu `length` out from the pad to a via (a row of vias across a pour) down to GND copper B on
+    In1, which runs back under A into the GND plate of the In1/In2 cavity (x 0..15): A and B, w wide, carry the loop's
+    out and back currents. A and B are tracks, or pours with `pour`."""
+    p = 1.0 if pour else 0.5
+    far = -p - length
+    zones = [_zone("GND", "In1.Cu", 0, -10, 15, 10), _zone("VDD", "In2.Cu", 0, -10, 15, 10)]
+    tracks = []
+    if pour:
+        zones += [_zone("GND", "F.Cu", far - 0.5, -w / 2, -p / 2, w / 2),
+                  _zone("GND", "In1.Cu", far - 0.5, -w / 2, 0, w / 2)]
+        ys = np.arange(-w / 2 + 0.25, w / 2, 0.5)
+    else:
+        tracks = [_track("GND", "F.Cu", (-p / 2, 0), (far, 0), w), _track("GND", "In1.Cu", (far, 0), (1, 0), w)]
+        ys = [0.0]
+    vias = [Via("GND", ((far - 0.25 if pour else far) * MM, y * MM), 0.4 * MM, 0.2 * MM, ("F.Cu", "B.Cu")) for y in ys]
+    part = _part("J1", "F.Cu", [("1", "GND", -p / 2, 0, p, w if pour else 0.6), ("2", "SW", -p / 2, w / 2 + 3, 1, 1)])
+    return _board(zones, tracks, [part], vias=vias, h=h)
+
+
+def test_twin_narrow_strips_of_one_island_are_image_theory():
+    """R3.8: A and B 0.2 mm tracks at h = 0.2 mm, one island's loop: equal widths, so A (on J1's layer) takes the
+    twin-strip loop energy, L' = 2 L'_ms(w, h / 2) by image theory, and B none. R3.3's half weight gave L'_ms(w, h),
+    29 % less."""
+    islands, _, _ = _islands(_hairpin_board(0.2), SPEC_J1)
+    assert [(i.net, i.ports) for i in islands] == [("GND", ("J1",))]
+    assert islands[0].port_l_h[0] == pytest.approx(2 * microstrip_l_per_m(0.2e-3, 0.1e-3) * 20e-3, rel=0.05)
+
+
+def test_wide_twin_pair_of_one_island_is_mu0_h_l_over_w():
+    """R3.8: A and B 10 mm wide pours at h = 0.2 mm, one island's loop: the pair's energy once (F_pair = 1 for two
+    pours), mu0 h l / w within 3 %; full weight on both gives 2x."""
+    islands, _, _ = _islands(_hairpin_board(10.0, pour=True), SPEC_J1)
+    assert [(i.net, i.ports) for i in islands] == [("GND", ("J1",))]
+    assert islands[0].port_l_h[0] == pytest.approx(MU0 * 0.2e-3 * 20e-3 / 10e-3, rel=0.03)
 
 
 def _via_board(scraps: bool):
@@ -375,3 +439,89 @@ def test_cell_budget_stops_the_doubling(monkeypatch):
     assert islands == []
     mine = [n for n in notes if "R1" in n]
     assert len(mine) == 1 and "4 mm" in mine[0] and "cell budget" in mine[0]
+
+
+def _spy_builds(monkeypatch) -> list:
+    """Every network build of the search, recorded as it is made (its window w, ports, budget, over_budget)."""
+    built = []
+
+    class Spy(paths._Build):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            built.append(self)
+
+    monkeypatch.setattr(paths, "_Build", Spy)
+    return built
+
+
+def test_fold_keeps_the_largest_entries():
+    """R3.10 (M3a.2): ten entries all over PATH_MIN_SHARE; the PATH_MAX_NODES largest are kept and the two smallest
+    folded into their nearest kept one. Folding the smallest into its nearest one at a time merged entries 0 and 1
+    (0.13), which then outgrew entry 2 (0.08) and kept the pair in place of entry 2."""
+    shares = np.array([0.06, 0.07, 0.08] + [0.79 / 7] * 7)
+    xyz = np.array([[0, 0, 0], [0.5, 0, 0], [20, 0, 0]] + [[3 + 2 * k, 5, 0] for k in range(7)], dtype=float) * MM
+    folds = paths._fold(shares, xyz)
+    assert PATH_MAX_NODES == 8 and sorted(q for q, _, _ in folds) == list(range(2, 10))
+    assert sum(s for _, _, s in folds) == pytest.approx(1.0)
+    into = {m: q for q, members, _ in folds for m in members}
+    assert into[0] == into[1] == 3  # their nearest kept entry
+    assert [s for _, _, s in folds] == sorted((s for _, _, s in folds), reverse=True)
+
+
+def test_pad_overlap_stops_the_search_at_the_first_window(monkeypatch):
+    """R3.10 (M3a.5): R1's and R2's VDD pads lie on one another: their island's network cannot be built (the pads
+    overlap at the path grid), at any window. The search stops at the first one, with a CAUTION note for each port."""
+    built = _spy_builds(monkeypatch)
+    zones = [_zone("VDD", "F.Cu", 0, -5, 10, 5), _zone("GND", "In1.Cu", -60, -5, 10, 5)]
+    board = _board(zones, [_track("VDD", "F.Cu", (-40.4, 0), (1, 0), 0.5)],
+                   [_link("R1", -40.4), _link("R2", -40.4, sw_dy=1.65)])
+    islands, notes, _ = _islands(board, RailSpec("VDD", 1.0, "R1", [("R2", 1.0)]))
+    assert islands == []
+    both = [b for b in built if len(b.group) == 2]
+    assert both and all(b.error is not None for b in both)
+    assert [b.w for b in both] == [paths.PATH_WINDOW0_M]
+    for ref in ("R1", "R2"):
+        mine = [n for n in notes if n.startswith(ref)]
+        assert len(mine) == 1 and "overlap" in mine[0] and mine[0].severity == "caution"
+
+
+def _loop_board():
+    """R2's VDD pad (-2, 0) feeds a trace into the VDD plate (F.Cu, x 0..3, |y| <= 2; GND on In1 under all); R1's VDD
+    pad, 7.9 mm below it, joins R2's trace by a loop out to x = -7.5. VDD scraps on F.Cu and B.Cu next to R1 (x -6..2,
+    y -12..-9). R2's search meets R1's pads at 8 mm; their joint search reaches the plate from R2 alone at 4 mm, and
+    joins R1 to it only at 8 mm."""
+    zones = [_zone("VDD", "F.Cu", 0, -2, 3, 2), _zone("GND", "In1.Cu", -20, -20, 3, 5),
+             _zone("VDD", "F.Cu", -6, -12, 2, -9), _zone("VDD", "B.Cu", -6, -12, 2, -9)]
+    pts = [(-2, -7.9), (-7.5, -7.9), (-7.5, 0), (-2, 0), (1, 0)]
+    tracks = [_track("VDD", "F.Cu", a, b, 0.5) for a, b in itertools.pairwise(pts)]
+    return _board(zones, tracks, [_link("R2", -2, sw_dy=1.65), _link("R1", -2, -7.9, sw_dy=1.65)])
+
+
+def test_partner_and_lone_builds_obey_the_cell_budget(monkeypatch):
+    """R3.10 (M3a.10). The partner island's build (R3.3, R3.8): with a budget of one cell it stops over the budget, so
+    a pair with it is not known and the GND pour under the trace takes its own weight (conservative). The lone builds
+    of a joint search that a budget stopped before all its ports reached a plate (_loop_board, 4000 cells: R2's
+    search takes its 8 mm window, 2570 cells; the joint one does not, 7530): R2's alone (1400 cells) runs and reaches
+    the plate, R1's (5280) stops over the budget, and R1 is left out with a note naming it."""
+    spec = RailSpec("VDD", 1.0, "", [])
+    monkeypatch.setattr(paths, "PATH_WINDOW_MAX_M", paths.PATH_WINDOW0_M)
+    board = _decap_over_own_gnd_board(length=2.0)
+    l_free = {i.net: i.port_l_h[0] for i in _islands(board, spec, decap_refs=["C1"])[0]}
+    monkeypatch.setattr(paths, "PATH_MAX_CELLS", 1)
+    built = _spy_builds(monkeypatch)
+    l_budget = {i.net: i.port_l_h[0] for i in _islands(board, spec, decap_refs=["C1"])[0]}
+    partners = [b for b in built if b.component_only]
+    assert partners and all(b.over_budget for b in partners)
+    assert l_budget["VDD"] == pytest.approx(l_free["VDD"], rel=0.02) and l_budget["GND"] > 1.5 * l_free["GND"]
+    monkeypatch.undo()
+    monkeypatch.setattr(paths, "PATH_MAX_CELLS", 4000)
+    built = _spy_builds(monkeypatch)
+    islands, notes, _ = _islands(_loop_board(), RailSpec("VDD", 1.0, "R1", [("R2", 1.0)]))
+    assert [i.ports for i in islands] == [("R2",)]
+    joint = [k for k, b in enumerate(built) if len(b.group) == 2]
+    assert [built[k].w for k in joint] == [4e-3, 8e-3] and built[joint[0]].budget_stop
+    lone = built[joint[-1] + 1:joint[-1] + 3]
+    assert [b.group[0][0].name for b in lone] == ["R2", "R1"]
+    assert lone[0].reached and not lone[0].over_budget and lone[1].over_budget
+    mine = [n for n in notes if n.startswith("R1")]
+    assert len(mine) == 1 and "cell budget" in mine[0]
