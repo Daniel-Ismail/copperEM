@@ -11,7 +11,8 @@ z_vias_direct, z_board), the short a zero-impedance via node of its barrel's rad
 compared quantity is the loop L at the part's pads, Im Z / w (both pads' loops and their transfer term for the two
 decaps on one trace). Every case within 15 %, the mean |error| within 8 % (test_path_l_against_fasthenry; a table is
 printed). path_bridge_two_nets is informational and one-sided (R3b.7 (c): the plane model sums the two crossings in
-series, high by design): the model at least 0.95 x FastHenry, its ratio printed, not in the mean.
+series; ruling R5.2): the model at least 0.95 x FastHenry (the floor), its ratio printed, not in the mean. Measured
+0.975 x: 2.5 % below FastHenry, inside the floor.
 
 R. The strips' and the L-shaped trace's island R (PathIsland.port_r_ohm: the island's DC network, entries shorted)
 against rho l / (w t) within 2 %, the L counting its corner square as 0.56 squares and adding the via's barrel (the DC
@@ -23,11 +24,22 @@ VDD In2, 0.2 mm), the VRM's 0R link reaching the VDD plate through a 20 mm, 0.5 
 and four 100 nF decaps and the load with a via in each pad. Check 1: |Z_in| at the load at 100 kHz is R_vrm + the DC
 solver's R from the link's pad to the load (the trace, its via, the VDD plate) and back on the GND plate to the entry
 (barrels of the load and of the test point the DC solve needs taken out: the plane model's port branches carry no R)
-within 5 %. Check 2: |Z_in| from 100 kHz to 1 MHz within 10 % of a lumped chain built by hand: the VRM branch R_vrm +
-jw L_vrm + R_path s(f) + jw L_path + R_plate in parallel with each decap's ESR + jw (ESL + its mounting L) + 1 /
-(jw C), the plane capacitance at the load; R_path the island's, s(f) its skin rule (paths.z_island), R_plate the DC
-solver's rest, L_path and each decap's mounting L the loop L between its pads and the load's at 1 MHz (network's
-l_eff_h: the bare Z_board, the plane's share between them included).
+within 5 %. Check 2 (ruling R5.5): |Z_in| from 100 kHz to 1 MHz within 10 % of a lumped chain built by hand from
+references outside the plane solve, none read from its Z_board:
+- the plane: the analytic rectangular cavity Z matrix (validation/segmentation.py RectModel, the multi-port form of
+  pdn/cavity.py's modal sum that cases 1 and 4 compare against) of the 40 x 30 mm pair as drawn, full Z' (both plates'
+  surface impedance: their R) and its (0, 0) term (the plane capacitance), a square port of side via_square(r) (ruling
+  R10.1) at each port's rail via (E2E_VIAS: the ports' true positions, r the barrel's);
+- in series at each port, its branch to its pads: R1's path R_path s(f) + jw L_path from its PathIsland (r_dc, l and
+  the skin rule of paths.z_island; gated by FastHenry, test_path_l_against_fasthenry) plus the entry's barrel through
+  the near plate (PathIsland.plate_l); each decap's and the load's mounting L, its Branches' l plus its barrel and the
+  strip over the antipad (Port.plate_l; gated by validation cases 5 and 5b);
+- the elements as given: the VRM's R_vrm + jw L_vrm, each decap's ESR + jw ESL + 1 / (jw C), the load open;
+  Z_in = Z_LL - Z_LE (Z_EE + Z_el)^-1 Z_EL over that network (E: the VRM and the decaps).
+Before ruling R5.5 the chain took L_path and each decap's mounting L from the Z_board under test (a loop L read off
+it), so it could not fail on an error of the island's or the plane's inductance; it read -1.86 ... +1.29 %. The chain
+moves by -17 % at 1 MHz with the plane's inductance left out, and by about 6 % with the island's L 15 % off or the
+mounting L 20 % off.
 
 Pads on plates (rule A): test_pad_on_plate_case_1 stays in validation/test_plane_rect.py (ruling P1).
 """
@@ -35,11 +47,11 @@ Pads on plates (rule A): test_pad_on_plate_case_1 stays in validation/test_plane
 from __future__ import annotations
 
 import functools
-import math
+import time
 
 import numpy as np
 import shapely
-from emsolver.constants import EPS0, PLATING_DEFAULT_M, RHO_CU_20
+from emsolver.constants import PLATING_DEFAULT_M, RHO_CU_20
 from emsolver.dc import Rail, Terminal, run_dc
 from emsolver.dc.vias import via_segment_conductance
 from emsolver.model import (
@@ -67,6 +79,7 @@ from emsolver.pdn.plane.physics import z_surface
 from emsolver.pdn.plane.ports import find_ports
 from emsolver.pdn.plane.run import _element_decaps
 from emsolver.project import RailSpec
+from segmentation import Material, RectModel, via_square
 from shapely.geometry import Point, box
 
 MM = 1e-3
@@ -111,6 +124,21 @@ def test_path_l_against_fasthenry():
     assert all(l2d >= INFO_FLOOR * ref for _, _, l2d, ref in info), info
 
 
+def test_paths_validated_true():
+    """The path gate (case 9, paths_validated; ruling R5.3) passes on the shipped model and references, runs in under
+    10 s in a fresh cache (P5), and is cached per process."""
+    validated.paths_validated.cache_clear()
+    t0 = time.perf_counter()
+    ok, why = validated.paths_validated()
+    elapsed = time.perf_counter() - t0
+    print(f"\npaths_validated {elapsed:.2f} s: {why}")
+    assert ok and why.startswith("case 9 within tolerance"), why
+    assert elapsed < 10.0, elapsed
+    t1 = time.perf_counter()
+    assert validated.paths_validated() == (ok, why)
+    assert time.perf_counter() - t1 < 0.01
+
+
 def _island(case: dict):
     """The rail island of a path case's first port (validated.path_z's islands)."""
     _, islands = validated.path_z(case, [validated.F_FASTHENRY])
@@ -152,6 +180,10 @@ E2E_A, E2E_B = 40.0, 30.0  # mm, the plane pair
 E2E_DECAPS = {"C1": (31, 10), "C2": (31, 20), "C3": (37, 10), "C4": (37, 20), "C5": (37, 13), "C6": (37, 17)}
 E2E_ENTRY = (28.4, 15.0)  # the trace's via into the VDD plate (the trace runs 20 mm from R1's pad edge at x 8.4)
 E2E_TP = (28.4, 16.4)  # the DC solve's GND test point beside the entry
+E2E_LOAD = (34.0, 14.5)  # U1's VDD pad and via
+# each port's rail via into the cavity, mm (R1's: its trace's entry): where Check 2's analytic plane takes its current
+E2E_VIAS = {"R1": E2E_ENTRY, "U1": E2E_LOAD, **{ref: (x - 0.5, y) for ref, (x, y) in E2E_DECAPS.items()}}
+E2E_DRILL = 0.3  # mm, every via's
 
 
 def _e2e_board(test_point: bool = False) -> Board:
@@ -172,12 +204,13 @@ def _e2e_board(test_point: bool = False) -> Board:
                                                    sum(p.center[1] for p in ps) / len(ps)), 0.0))
 
     def via(net: str, x: float, y: float) -> None:
-        vias.append(Via(net, (x * MM, y * MM), 0.6 * MM, 0.3 * MM, ("F.Cu", "In2.Cu" if net == "VDD" else "In1.Cu")))
+        vias.append(Via(net, (x * MM, y * MM), 0.6 * MM, E2E_DRILL * MM,
+                        ("F.Cu", "In2.Cu" if net == "VDD" else "In1.Cu")))
 
     part("R1", [("1", "SW", 6.35, 15, 0.8, 0.95), ("2", "VDD", 8, 15, 0.8, 0.95)])
     via("VDD", *E2E_ENTRY)
-    part("U1", [("1", "VDD", 34, 14.5, 0.6, 0.6), ("2", "GND", 34, 15.5, 0.6, 0.6)])
-    via("VDD", 34, 14.5)
+    part("U1", [("1", "VDD", *E2E_LOAD, 0.6, 0.6), ("2", "GND", 34, 15.5, 0.6, 0.6)])
+    via("VDD", *E2E_LOAD)
     via("GND", 34, 15.5)
     for ref, (x, y) in E2E_DECAPS.items():
         part(ref, [("1", "VDD", x - 0.5, y, 0.6, 0.5), ("2", "GND", x + 0.5, y, 0.6, 0.5)])
@@ -194,6 +227,42 @@ def _e2e_board(test_point: bool = False) -> Board:
     outline = [(0.0, 0.0), (E2E_A * MM, 0.0), (E2E_A * MM, E2E_B * MM), (0.0, E2E_B * MM)]
     return Board("<trace-fed regulator>", "0" * 64, outline, stack, ["VDD", "GND", "SW"], pads, tracks, [], vias,
                  zones, fps, [])
+
+
+def _e2e_chain(f: np.ndarray, ports: list, branches: list, isl, decaps: list[Decap], vrm: Vrm) -> np.ndarray:
+    """Check 2's lumped chain (module docstring): Z_in (F,) at U1's pads from references outside the plane solve. The
+    plane: RectModel of the 40 x 30 mm pair (the board's stack: d 0.2 mm, eps_r 4.3, tan_d 0.02, 35 um plates, full
+    Z'), a square port of side via_square(r) at each port's E2E_VIAS via, r the barrel's (drill / 2 + plating). In
+    series at each port: R1's island (R_path s(f) + jw (L_path + its entry's barrel)), every other port's mounting
+    (jw (Branches.l + Port.plate_l)). Attached: the VRM at R1, each decap (ESR + jw esl_body + 1 / (jw C derate)) at
+    its ref, the load open."""
+    w = 2 * np.pi * f
+    r = E2E_DRILL / 2 * MM + PLATING_DEFAULT_M
+    side = via_square(r)
+    boxes = [[x * MM - side / 2, x * MM + side / 2, y * MM - side / 2, y * MM + side / 2]
+             for x, y in (E2E_VIAS[p.ref] for p in ports)]
+    z = RectModel(E2E_A * MM, E2E_B * MM, boxes, Material(0.2 * MM, 4.3, 0.02, 35e-6, full_zs=True)).z(f)
+    s = z_surface(f, RHO_CU_20, isl.t_eff).real / (RHO_CU_20 / isl.t_eff)  # paths.z_island's skin rule
+    (r_path,), (l_path,) = isl.r_dc[0], isl.l[0]
+    element = {ref: d for d in decaps for ref in d.refs}
+    names = [p.ref for p in ports]
+    for k, (p, br) in enumerate(zip(ports, branches)):
+        at = (p.nodes or isl.entries)[0]  # the model's column for the port: the via the reference puts its port on
+        assert np.allclose(at.xy, np.array(E2E_VIAS[p.ref]) * MM, atol=1e-9) and np.isclose(at.r, r, rtol=1e-9, atol=0)
+        if p.ref == "R1":  # its path: the island, then its entry's barrel through the near plate
+            assert isl.ports == ("R1",) and len(isl.entries) == 1 and not p.nodes
+            z[:, k, k] += r_path * s + 1j * w * (l_path + isl.plate_l[0])
+        else:  # its mounting: the branch network and the barrel (one via: one branch)
+            assert br.l.shape == (1, 1) and not br.fallback
+            z[:, k, k] += 1j * w * (br.l[0, 0] + p.plate_l[0])
+    el = {"R1": vrm.r + 1j * w * vrm.l}
+    for ref, d in element.items():
+        el[ref] = d.esr + 1j * w * d.esl_body + 1 / (1j * w * d.c * d.derate)
+    load = names.index("U1")
+    e = [k for k, n in enumerate(names) if n in el]  # the ports with an element: the VRM and the decaps
+    z_ee = z[:, e][:, :, e] + np.stack([np.diag([el[names[k]][i] for k in e]) for i in range(len(f))])
+    z_le, z_el = z[:, load, e], z[:, e, load]
+    return z[:, load, load] - np.einsum("fi,fi->f", z_le, np.linalg.solve(z_ee, z_el[:, :, None])[:, :, 0])
 
 
 def test_trace_fed_regulator_end_to_end():
@@ -214,9 +283,9 @@ def test_trace_fed_regulator_end_to_end():
     zv = np.stack([z_vias_direct(sys, x, dl=dl) for x in f])
     zb, kept, notes = z_board(zv, f, ports, branches, port_columns(sys), every)
     assert kept == list(range(len(ports))) and not notes
-    decaps = _element_decaps(board, spec, [
-        Decap("10u", 2, 10e-6, 0.005, 0.0, 1.0, "datasheet", True, ("C1", "C2"), esl_body=0.4e-9),
-        Decap("100n", 4, 100e-9, 0.02, 0.0, 1.0, "datasheet", True, ("C3", "C4", "C5", "C6"), esl_body=0.3e-9)])
+    given = [Decap("10u", 2, 10e-6, 0.005, 0.0, 1.0, "datasheet", True, ("C1", "C2"), esl_body=0.4e-9),
+             Decap("100n", 4, 100e-9, 0.02, 0.0, 1.0, "datasheet", True, ("C3", "C4", "C5", "C6"), esl_body=0.3e-9)]
+    decaps = _element_decaps(board, spec, given)
     vrm = Vrm(1e-3, 1e-9, "default")
     names = [p.ref for p in ports]
     load = names.index("U1")
@@ -233,23 +302,8 @@ def test_trace_fed_regulator_end_to_end():
           f"({100 * dc_err:+.2f} %)")
     assert abs(dc_err) <= TOL_E2E_DC
 
-    # Check 2: the lumped chain
-    zb1 = z_board(np.stack([z_vias_direct(sys, 1e6, dl=dl)]), np.array([1e6]), ports, branches, port_columns(sys),
-                  every)[0][0]
-
-    def loop_l(k: int) -> float:  # network.effectiveness's l_eff_h: the loop between port k's pads and the load's
-        return float((zb1[load, load] - zb1[load, k] - zb1[k, load] + zb1[k, k]).imag / (2 * math.pi * 1e6))
-
-    isl = islands[0]
-    w = 2 * np.pi * f
-    s = z_surface(f, RHO_CU_20, isl.t_eff).real / (RHO_CU_20 / isl.t_eff)
-    r_path = isl.port_r_ohm[0]
-    y = 1 / (vrm.r + 1j * w * vrm.l + r_path * s + 1j * w * loop_l(names.index("R1")) + (r_dc - r_path))
-    for d in decaps:
-        for ref in d.refs:
-            y = y + 1 / (d.esr + 1j * w * (d.esl_body + loop_l(names.index(ref))) + 1 / (1j * w * d.c * d.derate))
-    y = y + 1j * w * EPS0 * 4.3 * E2E_A * E2E_B * MM * MM / (0.2 * MM)
-    chain = 1 / y
+    # Check 2: the lumped chain from references outside the solve (ruling R5.5)
+    chain = _e2e_chain(f, ports, branches, islands[0], given, vrm)
     err = np.abs(zin) / np.abs(chain) - 1
     for fk, a, b, e in zip(f, zin, chain, err):
         print(f"  {fk / 1e3:8.1f} kHz |Z_in| {abs(a) * 1e3:7.3f} mOhm, chain {abs(b) * 1e3:7.3f} mOhm, "

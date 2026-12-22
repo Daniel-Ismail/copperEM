@@ -750,7 +750,8 @@ PATH_RULINGS = [
           vias=[["GND", -9.5, y, 0.3, 0.6, "F.Cu", "In1.Cu"] for y in (-1, 1)], **C1),
 ]
 # Informational, one-sided (R3b.7 (c)): both plates split at one place, crossed by one VDD trace and one GND trace 5 mm
-# apart; the plane model sums the two crossings in series, which errs high by design
+# apart; the plane model sums the two crossings in series. Held to a floor only (the model at least 0.95 x FastHenry,
+# validation/test_plane_paths.py); measured 0.975 x (ruling R5.2)
 PATH_INFO = [
     _path("path_bridge_two_nets", "the F.Cu VDD plate (A x -16..-10, B x 0..6, |y| <= 4) and the In1 GND under it "
           "both split at x -10..0, crossed by a 1 mm VDD trace (F.Cu, y -2.5) and a 1 mm GND trace (In1, y 2.5); GND "

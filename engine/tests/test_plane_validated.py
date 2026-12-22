@@ -1,7 +1,9 @@
-"""plane_model_validated() fails closed (pdn/plane/validated.py): an unreadable reference file, references for another
-geometry or not finite, a missing required FastHenry case, a case that raises or misses its tolerance all give
-(False, "case <n>: ...") or name the file. The cases themselves are stubbed here (they run for real in
-validation/test_plane_mount.py); the file and the FastHenry cases are the shipped ones unless a test changes them."""
+"""plane_model_validated() and paths_validated() fail closed (pdn/plane/validated.py): an unreadable reference file,
+references for another geometry or not finite, a missing required FastHenry case, a case that raises or misses its
+tolerance all give (False, "case <n>: ...") or name the file. plane_model_validated runs cases 1-8 (every run),
+paths_validated case 9 alone (a run with path islands or bridges; ruling R5.3). The cases themselves are stubbed here
+(they run for real in validation/test_plane_mount.py and validation/test_plane_paths.py); the file and the FastHenry
+cases are the shipped ones unless a test changes them."""
 
 from __future__ import annotations
 
@@ -12,23 +14,80 @@ import math
 import pytest
 from emsolver.pdn import mounting
 from emsolver.pdn.plane import validated
-from emsolver.pdn.plane.validated import CASE_ORDER, plane_model_validated
+from emsolver.pdn.plane.validated import (
+    CASE_ORDER,
+    PATH_CASE_ORDER,
+    paths_validated,
+    plane_model_validated,
+)
+
+
+def _clear() -> None:
+    plane_model_validated.cache_clear()
+    paths_validated.cache_clear()
 
 
 @pytest.fixture
 def stubbed(monkeypatch):
-    """Every case stubbed to pass (error 0), the gate's cache cleared before and after."""
-    for name in CASE_ORDER:
+    """Every case of both gates stubbed to pass (error 0), the gates' caches cleared before and after."""
+    for name in (*CASE_ORDER, *PATH_CASE_ORDER):
         monkeypatch.setitem(validated.CASES, name, lambda _refs: (0.0, "stub"))
-    plane_model_validated.cache_clear()
+    _clear()
     yield monkeypatch
     monkeypatch.undo()
-    plane_model_validated.cache_clear()
+    _clear()
 
 
 def test_stubbed_cases_pass(stubbed):
     ok, why = plane_model_validated()
-    assert ok and why.startswith("cases 1, 2, 3, 4, 4b, 5, 5b, 8, 9 within tolerance")
+    assert ok and why.startswith("cases 1, 2, 3, 4, 4b, 5, 5b, 8 within tolerance")
+    ok, why = paths_validated()
+    assert ok and why.startswith("case 9 within tolerance")
+
+
+def test_the_gate_splits_cases_1_to_8_from_case_9():
+    """Ruling R5.3: plane_model_validated (every run) holds cases 1-8; case 9, the copper-path cases, is
+    paths_validated's alone (a run waits on it only when it has path islands or bridges)."""
+    assert CASE_ORDER == ("1", "2", "3", "4", "4b", "5", "5b", "8")
+    assert PATH_CASE_ORDER == ("9",)
+    assert set(validated.CASES) == {*CASE_ORDER, *PATH_CASE_ORDER}
+
+
+def test_plane_gate_does_not_run_case_9(stubbed):
+    """A failing (or raising) case 9 leaves plane_model_validated True: it never runs case 9; paths_validated fails."""
+    calls = []
+
+    def boom(_refs):
+        calls.append(1)
+        raise RuntimeError("path case blew up")
+
+    stubbed.setitem(validated.CASES, "9", boom)
+    ok, why = plane_model_validated()
+    assert ok and "9" not in why.split(" within")[0] and not calls
+    ok, why = paths_validated()
+    assert not ok and why == "case 9: not computable (RuntimeError: path case blew up)" and calls == [1]
+
+
+def test_path_gate_runs_case_9_alone(stubbed):
+    """paths_validated runs case 9 and nothing else: cases 1-8 raising, or plane_cases.json unreadable (cases 1-8's
+    references), leave it True while plane_model_validated fails."""
+    def boom(_refs):
+        raise RuntimeError("plane case blew up")
+
+    for name in CASE_ORDER:
+        stubbed.setitem(validated.CASES, name, boom)
+    stubbed.setattr(validated, "CASES_FILE", "no_such_plane_cases.json")
+    assert not plane_model_validated()[0]
+    ok, why = paths_validated()
+    assert ok and why.startswith("case 9 within tolerance"), why
+
+
+def test_path_gate_cached_per_process(stubbed):
+    """paths_validated computes case 9 once per process (functools.cache, as plane_model_validated)."""
+    calls = []
+    stubbed.setitem(validated.CASES, "9", lambda _refs: (calls.append(1), (0.01, "row"))[1])
+    first = paths_validated()
+    assert first[0] and paths_validated() == first and calls == [1]
 
 
 def test_shipped_references_are_for_the_gate_geometry():
@@ -90,15 +149,21 @@ def test_required_path_case_missing(stubbed):
     doc[sec] = [c for c in doc[sec] if c["geometry"]["name"] != "path_pour_4via"]
     stubbed.setattr(validated, "load_cases", lambda: doc)
     stubbed.setitem(validated.CASES, "9", validated.case_9)
-    ok, why = plane_model_validated()
+    ok, why = paths_validated()
     assert not ok and why == "case 9: required FastHenry case(s) missing: path_pour_4via"
 
 
 def test_case_9_outside_its_tolerance_fails(stubbed):
-    """Case 9's tolerance is 15 % (TOL["9"]): a path case 16 % off fails the gate, naming it."""
+    """Case 9's tolerance is 15 % (TOL["9"]): a path case 16 % off fails the path gate, naming it."""
     stubbed.setitem(validated.CASES, "9", lambda _refs: (0.16, "path_pour_4via R1: 2D 1772.5 pH vs FastHenry 1528.0"))
-    ok, why = plane_model_validated()
+    ok, why = paths_validated()
     assert validated.TOL["9"] == 0.15 and not ok and why.startswith("case 9: path_pour_4via R1") and "16.00 %" in why
+
+
+def test_case_9_nan_fails(stubbed):
+    stubbed.setitem(validated.CASES, "9", lambda _refs: (math.nan, "path_strip_w2_h0.1 R1: 2D nan pH"))
+    ok, why = paths_validated()
+    assert not ok and why == "case 9: path_strip_w2_h0.1 R1: 2D nan pH"
 
 
 def test_case_5_reads_the_physical_copper_section_only(stubbed):

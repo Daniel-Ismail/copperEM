@@ -1,7 +1,11 @@
-"""plane_model_validated(): the plane model's results count for sign-off only while it reproduces its validation
-references (spec §8: cases 1-5b and 8; 9, the copper-path plan's path cases), checked at run time, fail-closed, as
-mounting.mount_l_validated() gates the computed mounting inductance. Rulings P5 (reduced cases, cached per process,
-under 10 s) and R11.3 (the sidecar ships the references: it cannot import validation/).
+"""plane_model_validated() and paths_validated(): the plane model's results count for sign-off only while it reproduces
+its validation references, checked at run time, fail-closed, as mounting.mount_l_validated() gates the computed
+mounting inductance. Rulings P5 (reduced cases, cached per process, under 10 s) and R11.3 (the sidecar ships the
+references: it cannot import validation/). Two gates (ruling R5.3), each cached once per process:
+
+- plane_model_validated: spec §8's cases 1-5b and 8 (CASE_ORDER). Every plane-model run waits on it.
+- paths_validated: case 9 alone (PATH_CASE_ORDER), the copper-path plan's path cases. Only a run with path islands or
+  bridges uses what it validates, so only such a run waits on it (run_pdn_plane wires that: ruling R5.4).
 
 What runs. Small fixed versions of the validation cases on the shipped solver, each against reference values that do
 not come from the 2D solver (geometry in CASE_GEOMETRY):
@@ -57,8 +61,9 @@ and 9 read the FastHenry values in mount_l_cases.json (one copy; case 5 its "phy
 
 Fail closed: an unreadable or mismatched reference file, a reference or result that is not finite, a missing required
 FastHenry case, any exception while computing a case, or a case outside its tolerance gives (False, "case <n>:
-<reason>") for the first case that fails, in CASE_ORDER. Cached per process: the references and the solver do not
-change while the engine runs. About 5.5 s on an idle 4-core machine, 3.5 s of it case 9.
+<reason>") for the first case that fails, in the gate's order. Cached per process: the references and the solver do
+not change while the engine runs. On an idle 4-core machine plane_model_validated takes about 2 s and
+paths_validated about 3.5 s.
 
 The case 5 / 5b / pair harnesses (phys_board, composite_board, bga_board, phys_l, composite_l, bga_l, pair_l) are
 also what validation/test_plane_mount.py runs at full size; case 9's (path_board, path_z, path_l, path_rows) what
@@ -125,7 +130,9 @@ PATH_LAYERS = ("F.Cu", "In1.Cu", "In2.Cu", "B.Cu")  # a path case's stack (path_
 # of both nets (controller addition 5: the last two fit in the gate's time)
 REQUIRED_PATHS = (*(f"path_strip_w{w:g}_h{h:g}" for w in (0.2, 0.5, 2.0) for h in (0.1, 0.2, 0.4)),
                   "path_pour_4via", "path_two_decaps", "path_bridge_split_plane", "path_both_nets")
-CASE_ORDER = ("1", "2", "3", "4", "4b", "5", "5b", "8", "9")
+CASE_ORDER = ("1", "2", "3", "4", "4b", "5", "5b", "8")  # plane_model_validated (every run)
+PATH_CASE_ORDER = ("9",)  # paths_validated (a run with path islands or bridges; ruling R5.3)
+NO_FILE_REFERENCE = ("2", "5", "5b", "9")  # cases whose references are not in plane_cases.json
 
 # The reduced cases' geometry (SI). plane_cases.json repeats each entry; the gate refuses a file for another one.
 CASE_GEOMETRY: dict[str, dict] = {
@@ -757,21 +764,15 @@ def _parse(entry: dict) -> dict:
     return out
 
 
-@functools.cache
-def plane_model_validated() -> tuple[bool, str]:
-    """(True, summary) while every reduced case (module docstring) is within its tolerance (TOL), else
-    (False, "case <n>: <reason>") for the first that is not, in CASE_ORDER. Fails closed: an unreadable reference
-    file, references for another geometry or not finite, a missing required FastHenry case, or any error while
-    computing a case is False with the case named. Cached per process."""
-    try:
-        refs = load_references()
-    except Exception as e:  # noqa: BLE001 - fail closed on anything
-        return False, f"plane-model validation references unreadable: {type(e).__name__}: {e}"
+def _gate(order: tuple[str, ...], refs: dict) -> tuple[bool, str]:
+    """(True, summary) while every case of `order` is within its tolerance (TOL), else (False, "case <n>: <reason>")
+    for the first that is not, in that order. refs: plane_cases.json's entries (load_references); a case not in
+    NO_FILE_REFERENCE without its entry fails. Any error while computing a case is False with the case named."""
     worst = []
-    for name in CASE_ORDER:
+    for name in order:
         try:
             entry = refs.get(name)
-            if entry is None and name not in ("2", "5", "5b", "9"):
+            if entry is None and name not in NO_FILE_REFERENCE:
                 raise ValueError(f"no reference in {CASES_FILE}")
             err, detail = CASES[name](_parse(entry) if entry is not None else {})
         except Exception as e:  # noqa: BLE001 - one bad case must not crash the engine or pass silently
@@ -783,8 +784,32 @@ def plane_model_validated() -> tuple[bool, str]:
             return False, f"case {name}: {detail} ({100 * err:.2f} %, tolerance {100 * tol:g} %)"
         worst.append((err / tol, name, err, detail))
     _, name, err, detail = max(worst)
-    return True, (f"cases {', '.join(CASE_ORDER)} within tolerance (reduced, h 0.5 mm); closest to its tolerance: "
+    which = f"cases {', '.join(order)}" if len(order) > 1 else f"case {order[0]}"
+    return True, (f"{which} within tolerance (reduced, h 0.5 mm); closest to its tolerance: "
                   f"case {name}, {detail} ({100 * err:.2f} %, tolerance {100 * TOL[name]:g} %)")
+
+
+@functools.cache
+def plane_model_validated() -> tuple[bool, str]:
+    """(True, summary) while every reduced case of CASE_ORDER (spec §8's cases 1-5b and 8, module docstring) is within
+    its tolerance (TOL), else (False, "case <n>: <reason>") for the first that is not, in CASE_ORDER. Fails closed: an
+    unreadable reference file, references for another geometry or not finite, a missing required FastHenry case, or
+    any error while computing a case is False with the case named. Cached per process. Case 9 is paths_validated's."""
+    try:
+        refs = load_references()
+    except Exception as e:  # noqa: BLE001 - fail closed on anything
+        return False, f"plane-model validation references unreadable: {type(e).__name__}: {e}"
+    return _gate(CASE_ORDER, refs)
+
+
+@functools.cache
+def paths_validated() -> tuple[bool, str]:
+    """(True, summary) while case 9 (PATH_CASE_ORDER: the copper-path plan's FastHenry path cases, REQUIRED_PATHS in
+    mount_l_cases.json "path_cases") is within its tolerance (TOL["9"]), else (False, "case 9: <reason>"). Fails
+    closed as plane_model_validated: a missing required case, a reference not finite and > 0, a result not finite, or
+    any error while computing it is False with the case named. It reads no plane_cases.json entry. Cached per
+    process. A run waits on it only when it has path islands or bridges (ruling R5.3)."""
+    return _gate(PATH_CASE_ORDER, {})
 
 
 # ---- fullwave_validated(): validation cases 6 and 7 as the openems job records them ---------------------------------

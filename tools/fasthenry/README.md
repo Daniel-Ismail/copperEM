@@ -20,7 +20,7 @@ below.
 
 A fifth set draws copper the plates do not hold (`PATH_CASES`, "path_cases", the copper-path plan's Task 5): traces,
 pours and pads that carry a part's current to the plane pair, the plane model's path islands and bridges
-(`engine/src/emsolver/pdn/plane/paths.py`). It gates case 9 (`validation/test_plane_paths.py`, `plane_model_validated`).
+(`engine/src/emsolver/pdn/plane/paths.py`). It gates case 9 (`validation/test_plane_paths.py`, `paths_validated`).
 See "Path islands and pads on plates" below.
 
 Committed here: this README, the generator `make_cases.py` and the generated inputs `cases/*.inp`. The solved values

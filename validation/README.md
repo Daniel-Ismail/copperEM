@@ -28,7 +28,7 @@ with an answer that does not come from the engine. Run with `pytest validation -
 | Plane model 8: legacy equivalence | the legacy model (`pdn/run.py`) with its plane capacitance as lossy as its modal sum | 1 % \|Z_in\| | Spec §8. Measured 0.054 % (nominal), 0.060 % (ESL × 1.2, derate × 0.8). |
 | Plane model 9: copper paths | FastHenry on the whole chain (`path_cases`): nine 20 mm traces into a plate's edge (w 0.2, 0.5, 2 mm at h 0.1, 0.2, 0.4 mm), an L-shaped trace to a via, a pour leaving through four vias, a trace over a reference two layers away, two decaps on one trace, and the ruling cases (R3.8, R3.11, R3.13/R3.14, R2.5, R4.1) | 15 % each, mean \|error\| 8 % | Copper-path plan Task 5; section "Path islands and pads on plates". Measured −14.31 ... +14.60 %, mean 5.65 % over 22 rows (worst path_bridge_split_plane +14.60 %, +16.48 % at h = 0.25 mm); path_bridge_two_nets (informational, R3b.7 c) 0.975 x FastHenry, floor 0.95. Before Task 5's three fixes in `paths.py`: three cases outside 15 %, mean 10.70 %. |
 | Path R | ρl/(wt) (the strips; the L-shaped trace with its corner and barrel), FastHenry's DC R (the pour with four vias) | 2 % | Copper-path plan Task 5. Measured 0.00 %, +0.93 %, +1.73 %. |
-| Trace-fed regulator end to end | the DC solver's R (Check 1, 100 kHz); a lumped chain built by hand (Check 2, 100 kHz - 1 MHz) | 5 %; 10 % | Copper-path plan Task 5 (ruling P2: the lower-level pipeline). Measured +1.80 %; −1.86 ... +1.29 %. |
+| Trace-fed regulator end to end | the DC solver's R (Check 1, 100 kHz); a lumped chain built by hand from references outside the solve: the analytic cavity Z matrix, the island's R and L, the mounting L (Check 2, 100 kHz - 1 MHz) | 5 %; 10 % | Copper-path plan Task 5 (rulings P2: the lower-level pipeline; R5.5: the chain). Measured +1.80 %; −0.03 ... +0.02 %. |
 | Plane model determinism | the same 2D run twice (6-layer GND/VDD/GND, two cavities, BGA load, VRM, three decaps) | bit-identical Z_board, Z_in, band, markers, quality | Sign-off results must be reproducible; one BLAS thread (conftest.py), the plane model's pool (threads.pmap) computes every value as a serial run. `test_plane_determinism.py`. |
 | Full-wave 6: rectangle vs analytic | analytic cavity (`segmentation.py` RectModel, PEC, the Debye ε(f) the full-wave sees) on Hammerstad's fringing-corrected dimensions; openEMS full check, terminated responses | resonances 2 %, \|Z\| 1 dB off resonance | Spec §8 case 6 (`-m openems`); section below. Measured: peaks within 1.26 %, 0.86 dB (raw dimensions: 2.33 %, 1.03 dB). Mesh presets Standard and Fast: within 1.23 % and 1.25 %, 0.76 dB; both pass. |
 | Full-wave 7: L and slot vs 2D | the 2D plane model, the same ports and R_t, openEMS full check end to end | §6.6: resonances 3 %, \|Z\| 2 dB off resonance | Spec §8 case 7 (`-m openems`); section below. Recorded per preset against the §6.6 thresholds as the 2D model's agreement with full-wave; a gap is reported as a known limit and the per-board comparison WARNs; it does not gate full-wave validation (case 6 does). Owner's card pending: recommended option (2026-12-20). Recorded now (Task 20e, from the cached runs; the L passes on every preset only with the fitted via-in-pad term, R20.11): fine L peaks −2.47 %, +0.96 %, +2.65 %, 1.39 dB, slot −3.60 %, 0.93 dB; standard L −2.42 %, +0.41 %, +2.36 %, 1.36 dB, slot −4.61 %, 1.41 dB; fast L −1.71 %, +0.45 %, +2.30 %, 1.04 dB, slot −3.37 %, 1.43 dB. The L passes on every preset, the slot's resonance is outside the 3 % limit on every preset (|Z| within 2 dB). |
@@ -413,8 +413,9 @@ closed across the cavity by a short at one point of the plates (case 5's far clo
 (find_cavities, find_ports, find_islands, find_bridges, build_system, near_correction, z_vias_direct, z_board), the
 short a zero-impedance via node of its barrel's radius, at h = 0.5 mm. Compared: the loop L at the part's pads,
 Im Z / ω. Every case within 15 %, the mean |error| within 8 %; path_bridge_two_nets is informational and one-sided
-(R3b.7 (c): the plane model sums the two crossings in series, high by design): the model at least 0.95 x FastHenry,
-not in the mean. Stack F.Cu | h | In1 | 0.2 | In2 | 0.2 | B.Cu, 35 um copper, h 0.2 mm unless named.
+(R3b.7 (c): the plane model sums the two crossings in series; ruling R5.2): the model at least 0.95 x FastHenry (the
+floor), not in the mean; measured 0.975 x, 2.5 % below FastHenry, inside the floor. Stack F.Cu | h | In1 | 0.2 | In2 |
+0.2 | B.Cu, 35 um copper, h 0.2 mm unless named.
 
 | Case | Copper | FastHenry (pH) | plane model before Task 5 (pH) | error | plane model (pH) | error |
 |---|---|---|---|---|---|---|
@@ -487,29 +488,41 @@ the others', the barrels' far ends tied; FastHenry 1.871, 1.887, 1.899 mΩ at ce
 wire it in Task 6). A 40 x 30 mm plane pair (GND In1, VDD In2, 0.2 mm), the VRM's 0R link reaching the VDD plate
 through a 20 mm, 0.5 mm F.Cu trace and a via, two 10 µF and four 100 nF decaps and the load with a via in each pad.
 Check 1 (5 %): |Z_in| at 100 kHz against R_vrm + the DC solver's R from the link's pad to the load and back to the
-entry: 22.524 against 22.125 mΩ, +1.80 %. Check 2 (10 %): |Z_in| from 100 kHz to 1 MHz against a lumped chain built by
-hand (the VRM branch R_vrm + jωL_vrm + R_path s(f) + jωL_path + R_plate in parallel with each decap's ESR + jω(ESL +
-its mounting L) + 1/(jωC), the plane capacitance at the load): −1.86 ... +1.29 % over 11 frequencies.
+entry: 22.524 against 22.125 mΩ, +1.80 %. Check 2 (10 %, ruling R5.5): |Z_in| from 100 kHz to 1 MHz against a lumped
+chain built by hand from references outside the plane solve, nothing read from its Z_board: the plane the analytic
+rectangular cavity Z matrix (`segmentation.RectModel`, the reference of cases 1 and 4: full Z', so the plates' R, and
+its (0, 0) term, the plane capacitance) of the 40 x 30 mm pair with a via port (side r / 0.447, R10.1) at each port's
+rail via; in series at R1 its path R_path s(f) + jωL_path from its `PathIsland` (gated by FastHenry above) and the
+entry's barrel; in series at each decap and the load its mounting L (`Branches` plus `Port.plate_l`, gated by cases 5
+and 5b); the VRM, the decaps (ESR + jωESL + 1/(jωC)) and the open load attached, Z_in = Z_LL − Z_LE (Z_EE +
+Z_el)⁻¹ Z_EL. Measured −0.03 ... +0.02 % over 11 frequencies. The first chain (Task 5 as committed) took the path's
+and each decap's loop L from the Z_board under test (−1.86 ... +1.29 %): it passes with the solve's island L scaled
+by 1.3 (−1.70 ... +1.56 %), where this one reads −1.64 ... +11.66 % and fails. This chain moves by −17 % at 1 MHz with
+the plane's inductance left out, and by about 6 % with the island's L 15 % off or the mounting L 20 % off.
 
 Pads on plates (rule A): `test_pad_on_plate_case_1` stays in `test_plane_rect.py` (ruling P1).
 
-## The plane model's run-time gate (plane_model_validated)
+## The plane model's run-time gates (plane_model_validated, paths_validated)
 
 `emsolver.pdn.plane.validated.plane_model_validated()` decides at run time whether the plane model's results may
 count for sign-off, as `mount_l_validated()` does for the computed mounting L (rulings P5, R11.3). It runs small,
-fixed versions of cases 1, 2, 3, 4, 4b, 5, 5b, 8 and 9 on the shipped solver at h = 0.5 mm (the grid on which this suite
+fixed versions of cases 1, 2, 3, 4, 4b, 5, 5b and 8 on the shipped solver at h = 0.5 mm (the grid on which this suite
 applies its tolerances) with the tolerances of this suite, fixed in code: fewer frequencies (each more than 5 % in f
-from every peak and dip of its reference), one port pair, one shape (the L of case 3). The references are in
+from every peak and dip of its reference), one port pair, one shape (the L of case 3). Every plane-model run waits on
+it. Case 9, the copper-path cases, is a gate of its own, `paths_validated()` (ruling R5.3): only a run with path
+islands or bridges uses what it validates, so only such a run waits on it (run_pdn_plane wires that in the copper-path
+plan's Task 6, ruling R5.4), and a run without islands keeps the time it had. The references are in
 `engine/src/emsolver/pdn/plane_cases.json` (package data, shipped in the sidecar), written by
 `validation/make_plane_cases.py` from this suite's own reference code; `test_plane_cases_json_no_drift` regenerates
-them and checks the file. Cases 5, 5b and 9 read `mount_l_cases.json`; case 2's acosh is computed in the engine. The
-gate fails closed (a reference file for another geometry, a value that is not finite, a missing required FastHenry
-case or any exception gives "not validated" with the case named) and is cached per process.
+them and checks the file. Cases 5, 5b and 9 read `mount_l_cases.json`; case 2's acosh is computed in the engine. Both
+gates fail closed (a reference file for another geometry, a value that is not finite, a missing required FastHenry
+case or any exception gives "not validated" with the case named) and each is cached per process.
 
-Measured on an idle 4-core machine: about 5.5 s in all (4.7-5.8 s; 0.4 s more for the import), 3.4-3.7 s of it case
-9 (cases 1-8: 1.3 s when first measured, 2.1-2.4 s in the same runs), the same with one BLAS thread or the default; a
-second call returns the cached answer. Under oversubscription (OpenBLAS at 4 threads while two other processes kept two
-cores busy) case 4 alone took 100-176 s; with one BLAS thread it stays at 0.6 s.
+Measured on an idle 4-core machine, one BLAS thread, each in a fresh process: plane_model_validated 1.8-2.9 s (0.3-0.5
+s more for the import; 1.3 s when first measured), paths_validated 3.3-3.6 s (alone or after the other); a second call
+returns the cached answer. The demo's cold 2D run (`engine/tests/test_perf.py::test_demo_2d_under_5s`, the gate
+included) takes 2.6-3.9 s. Under oversubscription (OpenBLAS at 4 threads while two other processes kept two cores busy)
+case 4 alone took 100-176 s; with one BLAS thread it stays at 0.6 s.
 
 | Gate case | reduced to | worst error | tolerance | time |
 |---|---|---|---|---|
@@ -521,9 +534,9 @@ cores busy) case 4 alone took 100-176 s; with one BLAS thread it stays at 0.6 s.
 | 5 | the 39 physical-copper cases: Task 11's six tied (the short at each GND via barrel) and near, the demo's four near, case 7's 0402 tied and near, the via-in-pad term's 21 fit-set and held-out entries | 19.89 % (demo_U1_near) | 20 % | 0.18 s |
 | 5b | the three BGA fields (via-in-pad 2 x 2, 4 x 4; 2 x 2 dogbone) | 16.5 % (bga_2x2) | 20 % | 0.03 s |
 | 8 | 10 frequencies 0.1 MHz - 1 GHz, nominal and corner | 0.06 % | 1 % | 0.32 s |
-| 9 | the copper-path plan's 13 required FastHenry path cases: the nine strips, path_pour_4via, path_two_decaps (both loops and their transfer term), path_bridge_split_plane and path_both_nets (controller addition 5: they fit the time) | 14.60 % (path_bridge_split_plane) | 15 % | 3.4 s |
+| 9 (paths_validated) | the copper-path plan's 13 required FastHenry path cases: the nine strips, path_pour_4via, path_two_decaps (both loops and their transfer term), path_bridge_split_plane and path_both_nets (controller addition 5) | 14.60 % (path_bridge_split_plane) | 15 % | 3.4 s |
 
-The via pair cases (R11.1) are not in the gate.
+The via pair cases (R11.1) are not in either gate.
 
 ## Full-wave against analytic and the 2D model (test_fullwave_rect.py, test_fullwave_vs_2d.py)
 

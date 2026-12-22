@@ -422,7 +422,7 @@ def test_plane_model_validated_true():
     t0 = time.perf_counter()
     ok, why = plane_model_validated()
     elapsed = time.perf_counter() - t0
-    assert ok, why
+    assert ok and why.startswith("cases 1, 2, 3, 4, 4b, 5, 5b, 8 within"), why  # case 9 is paths_validated's (R5.3)
     assert elapsed < 10.0, elapsed
     t1 = time.perf_counter()
     assert plane_model_validated() == (ok, why)  # cached per process
