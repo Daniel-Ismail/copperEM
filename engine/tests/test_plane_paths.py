@@ -1709,3 +1709,26 @@ def test_relief_form_on_a_port_with_no_node_holds_the_rail(monkeypatch, demo_dc,
     assert word == "NOT SIGNED OFF" and why.startswith("Checks pass, but C1 reaches its plate through a thermal relief")
     plain = {k: v for k, v in row.items() if k != "relief"}
     assert verdict([], dc, replace(pdn, ports=[plain]), "validated", class_confirmed=True)[0] == "PASS"
+
+
+def test_run_keeps_a_mixed_port_whose_island_search_failed(monkeypatch):
+    """The plane run's _paths never drops a mixed port (via nodes; module docstring of plane/run.py, step 2): on
+    _mixed_board, C4's GND stub meets no plate, so C4 has no island and stays a vias port with its flat mounting
+    fallback (the addendum's "When it fails"), find_islands' note saying so and its branch's CAUTION naming the flat
+    default; C1 and C3 are kept on their islands, C2 as it was."""
+    from emsolver.pdn.plane import run as pr
+    from emsolver.pdn.plane.branch import port_branches
+    monkeypatch.setattr(pr, "start", lambda fn: None)  # no path gate beside the build
+    board, cavities, ports, stitches = _mixed_ports()
+    spec = RailSpec("VDD", 1.0, "", [])
+    _, _, port_notes = find_ports(board, spec, cavities, list(MIXED_REFS))
+    kept, islands, _, _, notes = pr._paths(board, spec, cavities, ports, stitches, port_notes)
+    by = {p.name: p for p in kept}
+    assert list(by) == list(MIXED_REFS)
+    assert by["C4"].nodes and by["C4"].connection == "vias" and not any("C4" in isl.ports for isl in islands)
+    assert by["C1"].connection == by["C3"].connection == "path" and by["C2"].connection == "vias"
+    (c4,) = [n for n in notes if n.startswith("C4")]
+    assert "its GND copper outside the plates" in c4 and c4.endswith("its flat mounting branch kept")
+    b = port_branches(board, by["C4"], "VDD", "GND", cavities)
+    assert b.fallback and b.note.startswith("C4 (decap): branch to the planes not computed (not locally connected")
+    assert b.note.endswith("flat default 300 pH used") and b.note.severity == CAUTION
