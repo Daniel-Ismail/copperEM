@@ -102,8 +102,9 @@ entry: plate cells that island cells meet (a link) or that a barrel of the islan
   first chains join across its start), then each chain into segments of at most PATH_EDGE_SEG_M of contact length
   along it, each one entry: its cells at one potential, its node at their centre weighted by the inductive current,
   inside the cavity's poly; r = contact length / 4 (a strip's equivalent radius), key "E<island key>.<k>" (k its
-  place in entries), plate_l 0. No entry ties cells farther apart than PATH_EDGE_SEG_M plus one cell (a run round a
-  plate's corner or along both sides of a slot is not one strip).
+  place in entries), ViaNode.edge (a contact strip, not a barrel: nearfield.py, ruling R4.4), plate_l 0. No entry
+  ties cells farther apart than PATH_EDGE_SEG_M plus one cell (a run round a plate's corner or along both sides of a
+  slot is not one strip).
 - A via entry: the barrel's plate cells, the via's key ("V<board index>", "H<ref>.<pad>"), its node at the via, r the
   barrel radius; plate_l the barrel through the cavity's near plate (ports._plate_segment_l) where it passes that
   plate in its antipad, 0 where the island's copper holds it there. That plate's term is left out of the barrel.
@@ -1454,7 +1455,7 @@ class _Build:
             cav = self._cavity_of(e, e.xy)
             if e.key is None:
                 xy = _inside(cav.poly, e.xy)
-                nodes.append(ViaNode(f"E{key}.{q}", self.net, cav.index, xy, e.r, 1))
+                nodes.append(ViaNode(f"E{key}.{q}", self.net, cav.index, xy, e.r, 1, edge=True))
                 plate_l.append(0.0)
             else:
                 nodes.append(ViaNode(e.key, self.net, cav.index, (float(e.xy[0]), float(e.xy[1])), e.r, 1))
@@ -2286,7 +2287,7 @@ class _BridgeBuild(_Build):
                 e = kept[q]
                 cav, _, poly = pc.parts[e.part]
                 if e.key is None:  # its key, E<island key>.<k>, once the island has one (_assemble)
-                    nodes.append(ViaNode("", net, cav.index, _inside(poly, e.xy), e.r, 1))
+                    nodes.append(ViaNode("", net, cav.index, _inside(poly, e.xy), e.r, 1, edge=True))
                     plate_l.append(0.0)
                 else:
                     nodes.append(ViaNode(e.key, net, cav.index, (float(e.xy[0]), float(e.xy[1])), e.r, 1))

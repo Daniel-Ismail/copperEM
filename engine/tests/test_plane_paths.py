@@ -1298,3 +1298,20 @@ def test_polygon_joined_net_falls_back_over_budget(monkeypatch):
     assert mine == [("path island BVDD.0 (In2.Cu plate piece at (-7, 0) mm): its VDD crossing uses only the shared VDD "
                      "plate copper; the full VDD copper within 4 mm exceeds the cell budget")]
     assert mine[0].severity == INFO and mine[0] in bridges[0].notes
+
+
+def test_plate_edge_entries_are_marked_as_strips():
+    """R4.4: paths marks each plate-edge entry (key "E<island key>.<k>", a contact strip, r = contact length / 4)
+    ViaNode.edge, which nearfield.near_correction reads (its own near-field class, as a pad node's); a via entry (the
+    via's own key and barrel radius) is a barrel and is not marked. R1's trace island enters its plate at the edge,
+    the trace of test_via_entry_through_the_near_plate_carries_its_segment through its via V0, and the split board's
+    bridge enters both pieces at their edges."""
+    (trace,), _, _ = _islands(_trace_board(0.5), SPEC_R1)
+    assert [(e.key, e.edge) for e in trace.entries] == [(f"E{trace.key}.0", True)]
+    zones = [_zone("VDD", "In2.Cu", 0, -10, 15, 10), _zone("GND", "In1.Cu", -20, -10, 15, 10)]
+    vias = [Via("VDD", (2 * MM, 0.0), 0.4 * MM, 0.2 * MM, ("F.Cu", "B.Cu"))]
+    (through,), _, _ = _islands(_board(zones, [_track("VDD", "F.Cu", (-12, 0), (2, 0), 0.3)], [_link("R1", -12)],
+                                       vias=vias), SPEC_R1)
+    assert [(e.key, e.edge) for e in through.entries] == [("V0", False)]
+    (bridge,), _, _, _ = _bridges(_split_board(), SPEC_U1)
+    assert [(e.key, e.edge) for e in bridge.entries] == [(f"E{bridge.key}.{k}", True) for k in range(2)]

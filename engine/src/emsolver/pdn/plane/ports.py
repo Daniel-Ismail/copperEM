@@ -149,13 +149,16 @@ PAD_KEY = "P"  # the key prefix of a pad node, "P<ref>.<pad number>"
 
 @dataclass(frozen=True)
 class ViaNode:
-    key: str  # "V<board via index>", "H<ref>.<pad number>" (plated hole) or "P<ref>.<pad number>" (pad on a plate)
+    key: str  # "V<board via index>", "H<ref>.<pad number>" (plated hole) or "P<ref>.<pad number>" (pad on a plate);
+    # a path island's plate-edge entry "E<island key>.<k>" (paths.py)
     net: str
     cavity: int  # Cavity.index
     xy: tuple[float, float]
-    r: float  # barrel radius: drill / 2 + PLATING_DEFAULT_M; a pad node's equivalent radius (module docstring)
+    r: float  # barrel radius: drill / 2 + PLATING_DEFAULT_M; a pad node's equivalent radius (module docstring); a
+    # plate-edge entry's contact length / 4
     sign: int  # physical: +1 if +1 A into the port (stitch: along it, first to last) crosses the cavity ref -> rail
     pad: bool = False  # a pad lying on a plate (rule A, key "P<ref>.<pad number>"), not a via or plated hole
+    edge: bool = False  # a path island's plate-edge entry (paths.py: a contact strip), not a via (ruling R4.4)
 
 
 @dataclass(frozen=True)

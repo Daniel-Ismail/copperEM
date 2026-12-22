@@ -404,6 +404,70 @@ def test_via_in_a_pad_couples_at_the_pad_radius():
         near_correction(s2)
 
 
+def entry(key, cav, x_mm, y_mm, r, sign=1, net="VDD") -> ViaNode:
+    """A path island's plate-edge entry (paths.py: a contact strip, r = contact length / 4; ViaNode.edge)."""
+    return replace(node(key, cav, x_mm, y_mm, r=r, sign=sign, net=net), edge=True)
+
+
+def contact_mutual(p: ViaNode, q: ViaNode, h=1 * MM, d=D) -> float:
+    """σ_p σ_q µ0 d [-(1/2π) ln(s / h) + Σ w w D - c0] at s = max(s_pq, the larger contact radius of the pair: a pad
+    node's or an entry's), with no proximity term (rulings R2.3, R4.4)."""
+    s = max([math.dist(p.xy, q.xy), *(n.r for n in (p, q) if n.pad or n.edge)])
+    return p.sign * q.sign * MU0 * d * (-math.log(s / h) / (2 * math.pi) + lattice_part(p, q, h) - C0_LATTICE)
+
+
+def test_adjacent_entries_do_not_trip_the_overlap_guard():
+    """Ruling R4.4: the plate-edge entries of a path island (ViaNode.edge) are contact strips, not barrels, and
+    adjacent strips of one chain overlap by construction (Kria SOM_5V0: 0.275 mm apart, r 0.18 + 0.225 mm). Such a
+    pair raises no overlap error and gets no proximity term: its mutual is the thin-wire one at s = max(s_pq, the
+    larger entry radius), and each self term stays at its own r. Two pairs 10 mm apart, both closer than r_p + r_q:
+    A at 0.275 mm (past the larger r: the plain spacing) and B at 0.15 mm (inside r = 0.25 mm: s = r)."""
+    a = entry("EIVDD.0.0", 0, 5.3, 5.6, 0.18 * MM), entry("EIVDD.0.1", 0, 5.575, 5.6, 0.225 * MM)
+    b = entry("EIGND.0.0", 0, 15.2, 5.4, 0.25 * MM, net="GND"), entry("EIGND.0.4", 0, 15.2, 5.55, 0.25 * MM, net="GND")
+    assert all(math.dist(p.xy, q.xy) < p.r + q.r for p, q in (a, b))
+    vias = [*a, *b]
+    dl, notes = near_correction(system(vias))
+    dl = dl.toarray()
+    assert notes == []
+    for p, q in ((0, 1), (2, 3)):
+        assert dl[p, q] == dl[q, p] == pytest.approx(contact_mutual(vias[p], vias[q]), rel=1e-12, abs=0)
+    for k, v in enumerate(vias):
+        assert dl[k, k] == pytest.approx(lattice_correction(v, v), rel=1e-12, abs=0)
+    assert np.count_nonzero(dl) == 4 + 4  # the two pairs (beyond each other's reach) and the self terms
+
+
+def test_entry_self_term_keeps_its_strip_radius():
+    """R4.4: an entry's self term is (µ0 d / 2π) ln(r_e / r) at its own r, contact length / 4, never clamped (as a pad
+    node's, R2.2: a strip wider than the lattice node spreads its current over more than one cell): a 2.4 mm strip
+    (r = 0.6 mm, past H_FLOOR_R_MAX) at a cell centre, negative, with no note."""
+    r = 0.6 * MM
+    dl, notes = near_correction(system([entry("EIVDD.0.0", 0, 10.5, 10.5, r)]))
+    assert notes == [] and dl[0, 0] == pytest.approx(self_term(r), rel=1e-9, abs=0) and dl[0, 0] < 0
+
+
+def test_entry_near_a_via_uses_the_entry_radius():
+    """R4.4: an entry 0.02 mm from a real via (on Kria PS_3V3 a rail entry sits 0.022 mm from a GND entry) is no
+    overlap of barrels: their mutual is the thin-wire one at s = the entry's r (0.225 mm), with no proximity term, as
+    a via inside a pad (R2.3). Each self term is its own. The via has the other sign."""
+    e = entry("EIVDD.0.0", 0, 10.4, 10.3, 0.225 * MM)
+    v = node("V3", 0, 10.42, 10.3, sign=-1)
+    dl, notes = near_correction(system([e, v]))
+    dl = dl.toarray()
+    want = -MU0 * D * (-math.log(0.225 * MM / MM) / (2 * math.pi) + lattice_part(e, v) - C0_LATTICE)  # h = 1 mm
+    assert want == pytest.approx(contact_mutual(e, v), rel=1e-15, abs=0)
+    assert notes == [] and dl[0, 1] == dl[1, 0] == pytest.approx(want, rel=1e-12, abs=0)
+    assert dl[0, 0] == pytest.approx(lattice_correction(e, e), rel=1e-12, abs=0)
+    assert dl[1, 1] == pytest.approx(correction(v, v), rel=1e-12, abs=0)
+
+
+def test_two_real_vias_still_raise_on_overlap():
+    """R4.4: the overlap guard stands for two vias (different keys, neither a pad node nor an entry), entries around
+    them or not: V0 and V7, 0.2 mm apart with barrels of 0.15 mm, raise, naming both, though an entry lies on both."""
+    s = system([node("V0", 0, 10.5, 10.5), entry("EIVDD.0.0", 0, 10.6, 10.5, 0.225 * MM), node("V7", 0, 10.7, 10.5)])
+    with pytest.raises(ValueError, match=r"vias V0 and V7 overlap"):
+        near_correction(s)
+
+
 def test_no_vias():
     dl, notes = near_correction(build_system([cavity(box(0, 0, 5 * MM, 5 * MM))], [], [], 1 * MM))
     assert dl.shape == (0, 0) and notes == []
