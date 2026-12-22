@@ -10,20 +10,27 @@ from __future__ import annotations
 import dataclasses
 import math
 from functools import cache
+from pathlib import Path
 
 import numpy as np
 import pytest
 from cases import plane_pair_board
+from scipy.linalg import block_diag
+from shapely.geometry import MultiPolygon, box
 
+from emsolver.constants import EPS0
+from emsolver.io.kicad import load_kicad_pcb
 from emsolver.notes import CAUTION, UNVALIDATED
-from emsolver.pdn.decap_detect import ESL_BY_PKG, MOUNTING_L
+from emsolver.pdn.decap_detect import ESL_BY_PKG, MOUNTING_L, detect_decaps
 from emsolver.pdn.elements import Decap, Vrm, z_decap, z_vrm
+from emsolver.pdn.plane import network
 from emsolver.pdn.plane.branch import Branches, port_branches
-from emsolver.pdn.plane.cavities import find_cavities
-from emsolver.pdn.plane.direct import z_vias_direct
+from emsolver.pdn.plane.cavities import Cavity, find_cavities
+from emsolver.pdn.plane.direct import RHS_BYTES, z_vias_direct
 from emsolver.pdn.plane.mesh import build_system
 from emsolver.pdn.plane.nearfield import near_correction
 from emsolver.pdn.plane.network import (
+    column_currents,
     effectiveness,
     element_notes,
     port_columns,
@@ -32,9 +39,12 @@ from emsolver.pdn.plane.network import (
     z_in,
     z_terminated,
 )
-from emsolver.pdn.plane.ports import Port, find_ports
-from emsolver.project import RailSpec
+from emsolver.pdn.plane.paths import PathIsland, z_island
+from emsolver.pdn.plane.ports import Port, ViaNode, find_ports
+from emsolver.pdn.plane.run import default_grid, plane_entry
+from emsolver.project import RailSpec, load_project
 
+ROOT = Path(__file__).resolve().parents[2]
 MM = 1e-3
 F_CHECK = np.array([1e5, 1e6, 3e6, 1e7, 1e8, 1e9])
 DECAPS = ["C1", "C2", "C3", "C4"]
@@ -59,8 +69,8 @@ def _vrm(ref, x, y):  # two VDD pins left, two GND pins right, a via in each pad
 
 
 @cache
-def _board():
-    """(ports, branches, system, via-level Z at F_CHECK) of the test board (module docstring)."""
+def _base():
+    """(cavities, ports, stitches, branches) of the test board (module docstring)."""
     parts = [_load("U1", 30, 22), _decap("C1", 34, 22), _decap("C2", 52, 30), _decap("C3", 9, 8),
              _decap("C4", 70, 41), _vrm("U5", 72, 9)]
     board = plane_pair_board(a=80 * MM, b=50 * MM, d=0.2e-3, parts=parts)
@@ -70,6 +80,13 @@ def _board():
         *((c, "decap", 1) for c in DECAPS), ("U1", "load", 5), ("U5", "vrm", 2)]
     branches = [port_branches(board, p, "VDD", "GND", cavs) for p in ports]
     assert all(b is not None and not b.fallback for b in branches)
+    return cavs, ports, stitches, branches
+
+
+@cache
+def _board():
+    """(ports, branches, system, via-level Z at F_CHECK) of the test board (module docstring)."""
+    cavs, ports, stitches, branches = _base()
     s = build_system(cavs, ports, stitches, 1 * MM)
     dl, _ = near_correction(s)
     zv = np.stack([z_vias_direct(s, f, dl=dl) for f in F_CHECK])
@@ -486,3 +503,383 @@ def test_effectiveness_open_decap_row():  # a decap port with no element: no sha
     z_open[:, 2] = np.inf
     rows = effectiveness(zb, z_open, F_CHECK, LOAD, ports, 1e7, ALL)
     assert rows[2]["share"] == 0.0 and rows[2]["dz_removed_ohm"] == 0.0 and rows[2]["l_eff_h"] > 0
+
+
+# ---- path islands (Task 4) -------------------------------------------------------------------------------------------
+#
+# Synthetic islands (PathIsland as paths.find_islands makes one) on the test board's cavity (GND In1 over VDD In2,
+# Cavity.index 0): their entries are plate columns placed where the test wants them, their r_dc and l chosen, so each
+# lift is checked against a network assembled by hand. Coordinates in mm.
+
+T_ISL = 35e-6  # t_eff of the synthetic islands (z_island's skin rule)
+
+
+def _entry(key, x, y, net="VDD"):  # an entry column at (x, y) mm on the cavity, sign +1 as paths makes every entry
+    return ViaNode(key, net, 0, (x * MM, y * MM), 0.1 * MM, 1)
+
+
+def _path_port(ref, kind, x, y):  # a port with no node (its pads reach the planes through an island)
+    return Port(ref, kind, ref, (x * MM, y * MM), "F.Cu", (), (), (), "path")
+
+
+def _island(key, ports, entries, r, lh, plate_l=None):
+    """A PathIsland over `ports` (names) and `entries`: r_dc and l (T, T), T = len(ports) + len(entries) - 1, over the
+    ports' ties then entries[1:], referenced to entries[0]."""
+    r, lh = np.atleast_2d(np.asarray(r, dtype=float)), np.atleast_2d(np.asarray(lh, dtype=float))
+    k = len(ports)
+    return PathIsland(key, entries[0].net, tuple(ports), tuple(entries), tuple(plate_l or (0.0,) * len(entries)), r,
+                      lh, T_ISL, tuple(np.diag(r)[:k]), tuple(np.diag(lh)[:k]), (1.0,) * k, ())
+
+
+def _solve(ports, islands):
+    """(system, via-level Z at F_CHECK, port columns) of the test board's cavity with `ports`, the board's stitches
+    and `islands` attached."""
+    cavs, _, stitches, _ = _base()
+    s = build_system(cavs, ports, stitches, 1 * MM, islands=islands)
+    dl, _ = near_correction(s)
+    return s, np.stack([z_vias_direct(s, f, dl=dl) for f in F_CHECK]), port_columns(s)
+
+
+def _z_board_today(z_vias, f, ports, branches, cols):
+    """(Z_board, kept) as z_board computed it before path islands (commit cfbf32e), its arithmetic verbatim: the
+    reference of the bit-identity test."""
+    lb, col, tie, kept = [], [], [], []
+    for i, (port, br) in enumerate(zip(ports, branches)):
+        if br is None or not port.nodes:
+            continue
+        rows = [r for r, n in enumerate(port.nodes) if (n.key, n.cavity) in cols]
+        if not rows:
+            continue
+        m = len(rows)
+        lp = np.full((m, m), br.l[0, 0]) if br.tied else br.l[np.ix_(rows, rows)]
+        lb.append(lp + np.diag([port.plate_l[r] for r in rows]))
+        col += [cols[(port.nodes[r].key, port.nodes[r].cavity)] for r in rows]
+        tie += [len(kept)] * m
+        kept.append(i)
+    t = np.zeros((len(col), len(kept)))
+    t[np.arange(len(col)), tie] = 1.0
+    lmat = block_diag(*lb) if lb else np.zeros((0, 0))
+    c = np.asarray(col, dtype=np.int64)
+    nb, p = t.shape
+    n = nb + p
+    out = np.zeros((len(f), p, p), dtype=np.complex128)
+    step = max(1, RHS_BYTES // max(1, 16 * n * (n + p)))
+    for a in range(0, len(f), step):
+        fs = slice(a, min(a + step, len(f)))
+        jw = 2j * math.pi * f[fs][:, None, None]
+        m = np.zeros((len(f[fs]), n, n), dtype=np.complex128)
+        m[:, :nb, :nb] = z_vias[fs][:, c[:, None], c] + jw * lmat
+        m[:, :nb, nb:] = -t
+        m[:, nb:, :nb] = t.T
+        rhs = np.zeros((len(f[fs]), n, p), dtype=np.complex128)
+        rhs[:, nb:] = np.eye(p)
+        out[fs] = np.linalg.solve(m, rhs)[:, nb:]
+    return out, kept
+
+
+def test_no_islands_is_bit_identical():
+    """With islands=() (and with the argument left out) z_board is today's to 0 ulp: the demo board's plane entry
+    (examples/demo, its sign-off mesh's modal Z over the run's default sweep) and this module's board (direct solves
+    at F_CHECK)."""
+    project = load_project(ROOT / "examples" / "demo" / "demo.project.toml")
+    board = load_kicad_pcb(project.board_path)
+    spec = project.rails[0]
+    plane = plane_entry(board, spec, detect_decaps(board, spec.net, spec.ref_net))
+    f = default_grid()
+    zv = plane.fine.z_vias(f, 1.0)
+    cases = [(zv, f, plane.ports, plane.branches, port_columns(plane.fine.sys))]
+    ports, branches, s, zv0 = _board()
+    cases.append((zv0, F_CHECK, ports, branches, port_columns(s)))
+    for z, ff, pp, bb, cols in cases:
+        ref, ref_kept = _z_board_today(z, ff, pp, bb, cols)
+        for got, kept, _ in (z_board(z, ff, pp, bb, cols, islands=()), z_board(z, ff, pp, bb, cols)):
+            assert kept == ref_kept and np.array_equal(got, ref)
+        i, v = column_currents(z[2], float(ff[2]), pp, bb, cols, np.arange(1, len(ref_kept) + 1.0), islands=())
+        j, w = column_currents(z[2], float(ff[2]), pp, bb, cols, np.arange(1, len(ref_kept) + 1.0))
+        assert np.array_equal(i, j) and np.array_equal(v, w)
+
+
+def test_single_entry_island_adds_its_impedance():
+    """C9, a decap with no node, on an island with one entry: its tie branch runs to the entry's column, so
+    Z_board[f, C9, C9] is the island-free lift's at a port on that column (a zero branch; the other ports' ties stay in
+    the network, open) plus z_island(f)[0, 0] (1e-12 relative); alone, Z_v[f, e, e] + z_island. The other ports are
+    unchanged."""
+    ports, branches = _base()[1:4:2]
+    isl = _island("IVDD.0", ["C9"], [_entry("EIVDD.0.0", 62, 15)], [[5e-3]], [[2e-9]])
+    c9 = _path_port("C9", "decap", 60, 15)
+    _s, zv, cols = _solve([*ports, c9], [isl])
+    zb, kept, notes = z_board(zv, F_CHECK, [*ports, c9], [*branches, None], cols, islands=[isl])
+    assert kept == list(range(len(ports) + 1)) and notes == []
+    e = cols[("EIVDD.0.0", 0)]
+    pe = Port("Pe", "decap", "Pe", (62 * MM, 15 * MM), "F.Cu", (_entry("EIVDD.0.0", 62, 15),), (0.0,), ())
+    zp, _, _ = z_board(zv, F_CHECK, [*ports, pe], [*branches, Branches("Pe", np.zeros((1, 1)), False, False, None)],
+                       cols)
+    zi = z_island(isl, F_CHECK)[:, 0, 0]
+    np.testing.assert_allclose(zb[:, -1, -1], zp[:, -1, -1] + zi, rtol=1e-12)
+    alone, _, _ = z_board(zv, F_CHECK, [c9], [None], cols, islands=[isl])
+    np.testing.assert_allclose(alone[:, 0, 0], zv[:, e, e] + zi, rtol=1e-12)
+    bare, _, _ = z_board(zv, F_CHECK, ports, branches, cols)
+    np.testing.assert_allclose(zb[:, :-1, :-1], bare, rtol=1e-12, atol=1e-12 * np.abs(bare).max())
+
+
+def test_reference_entry_barrel_is_in_series():
+    """A via entry's plate_l (its barrel through the near plate in an antipad) is in series with the current through
+    it: entries[0]'s carries the whole island's current, so it adds j w plate_l[0] to every element of the island's
+    block (the same entry as a plate-edge one, plate_l 0, gives Z_v + z_island)."""
+    ports, _branches = _base()[1:4:2]
+    isl = _island("IVDD.0", ["C9"], [_entry("V77", 62, 15)], [[5e-3]], [[2e-9]], plate_l=[7e-12])
+    c9 = _path_port("C9", "decap", 60, 15)
+    s, zv, cols = _solve([*ports, c9], [isl])
+    zb, _, _ = z_board(zv, F_CHECK, [c9], [None], cols, islands=[isl])
+    e = cols[("V77", 0)]
+    expect = zv[:, e, e] + z_island(isl, F_CHECK)[:, 0, 0] + 2j * math.pi * F_CHECK * 7e-12
+    np.testing.assert_allclose(zb[:, 0, 0], expect, rtol=1e-12)
+    assert s.port_plate_l[e] == 7e-12 and s.port_of[e] == len(ports) + 1  # its column: a port column of island 0
+
+
+def _two_entry_hand(zv, cols, isl, keys, f):
+    """Z at the tie of a one-port island with two entries, from the island's own equations (V_t - V_0 and V_1 - V_0
+    against I_t = 1 and I_1, the current into the island at entry 1) with each entry's barrel in series and the
+    plane's two-port Z at the entries' columns: the hand-assembled network."""
+    c0, c1 = cols[(keys[0], 0)], cols[(keys[1], 0)]
+    zi = z_island(isl, f)
+    out = []
+    for k, w in enumerate(2 * math.pi * f):
+        zp = zv[k][np.ix_([c0, c1], [c0, c1])]
+        z = zi[k]
+        b0, b1 = 1j * w * isl.plate_l[0], 1j * w * isl.plate_l[1]
+        # into the plate: j0 = 1 + I_1 at entry 0, j1 = -I_1 at entry 1; island side of entry 0 is v0 + b0 j0, of
+        # entry 1 v1 - b1 I_1; the island: (v1 - b1 I_1) - (v0 + b0 j0) = z10 + z11 I_1
+        d0, d1 = zp[1, 0] - zp[0, 0], zp[1, 1] - zp[0, 1]  # v1 - v0 = d0 j0 + d1 j1
+        i1 = (z[1, 0] + b0 - d0) / (d0 - d1 - b0 - b1 - z[1, 1])
+        j0, j1 = 1 + i1, -i1
+        v0 = zp[0, 0] * j0 + zp[0, 1] * j1
+        out.append(v0 + b0 * j0 + z[0, 0] + z[0, 1] * i1)
+    return np.array(out)
+
+
+def test_two_entry_island_matches_its_reduced_network():
+    """A trace island with two entries on one plate (6 mm apart), barrels in both (plate_l 4 and 9 pH): the entry
+    branch runs from entry 1's column (-1) to entry 0's (+1), the tie's from the tie to entry 0's, the block z_island
+    + the barrels; Z_board (C9 alone: no other port's tie in the network) equals the network assembled by hand from
+    the island's own equations within 1e-9."""
+    ports, _branches = _base()[1:4:2]
+    entries = [_entry("EIVDD.0.0", 62, 15), _entry("V78", 66, 19)]
+    r = [[6e-3, 2e-3], [2e-3, 4e-3]]  # tie, entry 1; referenced to entry 0
+    lh = [[3e-9, 1.1e-9], [1.1e-9, 2.2e-9]]
+    isl = _island("IVDD.0", ["C9"], entries, r, lh, plate_l=[4e-12, 9e-12])
+    c9 = _path_port("C9", "decap", 60, 15)
+    _s, zv, cols = _solve([*ports, c9], [isl])
+    zb, _kept, _ = z_board(zv, F_CHECK, [c9], [None], cols, islands=[isl])
+    hand = _two_entry_hand(zv, cols, isl, ["EIVDD.0.0", "V78"], F_CHECK)
+    np.testing.assert_allclose(zb[:, -1, -1], hand, rtol=1e-9)
+    # the opposite entry sign is another network: the check pins it
+    flipped = _island("IVDD.0", ["C9"], entries, [[6e-3, -2e-3], [-2e-3, 4e-3]], [[3e-9, -1.1e-9], [-1.1e-9, 2.2e-9]],
+                      plate_l=[4e-12, 9e-12])
+    other = _two_entry_hand(zv, cols, flipped, ["EIVDD.0.0", "V78"], F_CHECK)
+    assert (np.abs(other - hand) / np.abs(hand)).max() > 0.1  # 41 % at 100 MHz, where the island's L shows
+
+
+def test_island_entry_not_in_the_mesh_is_opened():
+    """An entry with no column is left open, with a note: here entries[0], so the island is referenced to entry 1 (its
+    block M^T Z M: V_t - V_1 = (z_tt - z_t1 - z_1t + z_11) I_t, entry 1's barrel now carrying the whole current)."""
+    ports, _branches = _base()[1:4:2]
+    entries = [_entry("EIVDD.0.0", 62, 15), _entry("V78", 66, 19)]
+    isl = _island("IVDD.0", ["C9"], entries, [[6e-3, 2e-3], [2e-3, 4e-3]], [[3e-9, 1.1e-9], [1.1e-9, 2.2e-9]],
+                  plate_l=[4e-12, 9e-12])
+    c9 = _path_port("C9", "decap", 60, 15)
+    _s, zv, cols = _solve([*ports, c9], [isl])
+    part = {k: v for k, v in cols.items() if k != ("EIVDD.0.0", 0)}
+    zb, kept, notes = z_board(zv, F_CHECK, [c9], [None], part, islands=[isl])
+    z = z_island(isl, F_CHECK)
+    e = cols[("V78", 0)]
+    expect = zv[:, e, e] + z[:, 0, 0] - z[:, 0, 1] - z[:, 1, 0] + z[:, 1, 1] + 2j * math.pi * F_CHECK * 9e-12
+    np.testing.assert_allclose(zb[:, 0, 0], expect, rtol=1e-12)
+    assert kept == [0] and len(notes) == 1 and "IVDD.0" in notes[0] and "EIVDD.0.0" in notes[0]
+    assert notes[0].severity == CAUTION  # its one port is a decap: conservative
+    none = {k: v for k, v in part.items() if k != ("V78", 0)}  # no entry in the mesh: the port is left out
+    zb, kept, notes = z_board(zv, F_CHECK, [c9], [None], none, islands=[isl])
+    assert kept == [] and zb.shape == (len(F_CHECK), 0, 0) and any("C9" in n for n in notes)
+
+
+def test_two_ports_share_their_trace():
+    """Two decaps Ca, Cb on one trace island with one entry (shared R/L and each its own leg), their elements
+    attached, U1 the load: the island and the parts are one shunt at the entry's column, Z_shared + (Z_a + el_a) ||
+    (Z_b + el_b), so Z_in = Z_LL - Z_Le Z_eL / (Z_v,ee + that), Z' the island-free lift of U1 and a port on the
+    entry with no branch (1e-9)."""
+    ports, branches = _base()[1:4:2]
+    u1, b1 = ports[LOAD], branches[LOAD]
+    rs, ra, rb, ls, la, lb = 3e-3, 1e-3, 2e-3, 1.5e-9, 0.4e-9, 0.7e-9
+    e = _entry("EIVDD.0.0", 62, 15)
+    isl = _island("IVDD.0", ["Ca", "Cb"], [e], [[rs + ra, rs], [rs, rs + rb]], [[ls + la, ls], [ls, ls + lb]])
+    ca, cb = _path_port("Ca", "decap", 58, 14), _path_port("Cb", "decap", 58, 16)
+    _s, zv, cols = _solve([*ports, ca, cb], [isl])
+    decaps = [Decap("100n", 1, 100e-9, 0.02, 0.5e-9, 1.0, "datasheet", True, ("Ca",), esl_body=0.4e-9),
+              Decap("1u", 1, 1e-6, 0.01, 0.8e-9, 1.0, "datasheet", True, ("Cb",), esl_body=0.6e-9)]
+    vrm = Vrm(1e-3, 1e-9, "default")
+    sub = [u1, ca, cb]
+    zb, _kept, _ = z_board(zv, F_CHECK, sub, [b1, None, None], cols, islands=[isl])
+    el = z_elements(F_CHECK, sub, decaps, vrm)
+    got = z_in(zb, el, 0)
+    pe = Port("Pe", "decap", "Pe", e.xy, "F.Cu", (e,), (0.0,), ())
+    zero = Branches("Pe", np.zeros((1, 1)), False, False, None)
+    zp, _, _ = z_board(zv, F_CHECK, [u1, pe], [b1, zero], cols)  # the island-free lift: U1 and the entry's column
+    zi = z_island(isl, F_CHECK)
+    shared = zi[:, 0, 1]
+    legs = (zi[:, 0, 0] - shared + el[:, 1]) * (zi[:, 1, 1] - shared + el[:, 2]) / \
+        (zi[:, 0, 0] - shared + el[:, 1] + zi[:, 1, 1] - shared + el[:, 2])
+    hand = zp[:, 0, 0] - zp[:, 0, 1] * zp[:, 1, 0] / (zp[:, 1, 1] + shared + legs)
+    np.testing.assert_allclose(got, hand, rtol=1e-9)
+    alone, _, _ = z_board(zv, F_CHECK, [pe], [zero], cols)  # the entry's port alone: its column's own Z_v
+    np.testing.assert_allclose(alone[:, 0, 0], zv[:, cols[("EIVDD.0.0", 0)], cols[("EIVDD.0.0", 0)]], rtol=1e-12)
+
+
+def test_open_port_on_an_island_keeps_the_system_regular(monkeypatch):
+    """Review Focus 3. U1, the load (no element), has no node: its pads reach the plate through an island whose five
+    entries are its own via nodes (entries[0] the first). Z_in at U1 with the decaps and the VRM attached is finite.
+    With z_island set to 1e-9 I (the island a short) it matches the island-free board's, U1 directly on those five
+    columns (a zero branch), within 1e-6."""
+    ports, branches = _base()[1:4:2]
+    u1 = ports[LOAD]
+    entries = [ViaNode(n.key, n.net, n.cavity, n.xy, n.r, 1) for n in u1.nodes]
+    t = 1 + len(entries) - 1
+    rng = np.random.default_rng(4)
+    a = rng.standard_normal((t, t))
+    isl = _island("IVDD.0", ["U1"], entries, 1e-3 * (np.eye(t) + 0.1 * a @ a.T), 1e-10 * (np.eye(t) + 0.1 * a @ a.T))
+    nodeless = _path_port("U1", "load", *(np.array(u1.xy) / MM))
+    island_ports = [*ports[:LOAD], nodeless, *ports[LOAD + 1:]]
+    island_branches = [*branches[:LOAD], None, *branches[LOAD + 1:]]
+    _s, zv, cols = _solve(island_ports, [isl])
+    decaps, vrm = _elements()
+    el = z_elements(F_CHECK, ports, decaps, vrm)
+    zb, kept, notes = z_board(zv, F_CHECK, island_ports, island_branches, cols, islands=[isl])
+    assert kept == list(range(len(ports))) and notes == []
+    assert np.isfinite(z_in(zb, el, LOAD)).all()
+    monkeypatch.setattr(network, "z_island", lambda isl, f: 1e-9 * np.eye(len(isl.l))[None] *
+                        np.ones((len(np.atleast_1d(f)), 1, 1)))
+    short, _, _ = z_board(zv, F_CHECK, island_ports, island_branches, cols, islands=[isl])
+    flat = [*branches[:LOAD], Branches("U1", np.zeros((5, 5)), False, False, None), *branches[LOAD + 1:]]
+    direct = [*ports[:LOAD], dataclasses.replace(u1, plate_l=(0.0,) * 5), *ports[LOAD + 1:]]
+    bare, _, _ = z_board(zv, F_CHECK, direct, flat, cols)
+    np.testing.assert_allclose(z_in(short, el, LOAD), z_in(bare, el, LOAD), rtol=1e-6)
+
+
+def test_port_with_islands_on_both_nets():
+    """Review Focus 1. C9's rail pad sits on a VDD trace island and its GND pad on a GND pour island (one entry each):
+    its tie branch runs through both blocks in series (one branch current), and crosses the cavity half at each
+    island's entry (the odd mode of a current entering the rail plate at one point and leaving the reference plate at
+    another: network.py, Z_board): C9 alone, Z_board[C9, C9] = z_vdd + z_gnd + (Z_v,rr + Z_v,rg + Z_v,gr + Z_v,gg) / 4
+    (1e-12). So Re Z_in at 100 kHz, every port in and every other element attached, is at least r_vdd + r_gnd, where
+    two parallel branches would give less than either."""
+    ports, branches = _base()[1:4:2]
+    rail = _island("IVDD.0", ["C9"], [_entry("EIVDD.0.0", 62, 15)], [[20e-3]], [[6e-9]])
+    gnd = _island("IGND.0", ["C9"], [_entry("EIGND.0.0", 63, 13, net="GND")], [[8e-3]], [[1e-9]])
+    c9 = _path_port("C9", "decap", 60, 15)
+    _s, zv, cols = _solve([*ports, c9], [rail, gnd])
+    zb, kept, notes = z_board(zv, F_CHECK, [*ports, c9], [*branches, None], cols, islands=[rail, gnd])
+    assert kept == list(range(len(ports) + 1)) and notes == []
+    r, g = cols[("EIVDD.0.0", 0)], cols[("EIGND.0.0", 0)]
+    cross = (zv[:, r, r] + zv[:, r, g] + zv[:, g, r] + zv[:, g, g]) / 4
+    expect = z_island(rail, F_CHECK)[:, 0, 0] + z_island(gnd, F_CHECK)[:, 0, 0] + cross
+    alone, _, _ = z_board(zv, F_CHECK, [c9], [None], cols, islands=[rail, gnd])
+    np.testing.assert_allclose(alone[:, 0, 0], expect, rtol=1e-12)
+    decaps, vrm = _elements()
+    c9_group = Decap("C9 100n", 1, 100e-9, 0.02, 0.5e-9, 1.0, "datasheet", True, ("C9",), esl_body=0.4e-9)
+    el = z_elements(F_CHECK, [*ports, c9], [*decaps, c9_group], vrm)
+    zin = z_in(zb, el, len(ports))
+    assert np.isfinite(zin).all()
+    k = list(F_CHECK).index(1e5)
+    assert zin[k].real >= 20e-3 + 8e-3
+
+
+def test_column_currents_with_islands():
+    """column_currents with islands: the branch currents summed per column (the entry branches' -1 at their own
+    column, the series tie's halves) carry each port's current into the planes, so the per-column currents sum to the
+    port currents' sum, and V = Z_board I. 1 A at C9 alone: it splits between its two VDD entries and its GND entry's
+    column, summing to its 1 A; an open port's columns carry what circulates through its tie (summing to 0)."""
+    ports, branches = _base()[1:4:2]
+    rail = _island("IVDD.0", ["C9"], [_entry("EIVDD.0.0", 62, 15), _entry("V78", 66, 19)],
+                   [[6e-3, 2e-3], [2e-3, 4e-3]], [[3e-9, 1.1e-9], [1.1e-9, 2.2e-9]])
+    gnd = _island("IGND.0", ["C9"], [_entry("EIGND.0.0", 63, 13, net="GND")], [[8e-3]], [[1e-9]])
+    c9 = _path_port("C9", "decap", 60, 15)
+    pp, bb = [*ports, c9], [*branches, None]
+    _s, zv, cols = _solve(pp, [rail, gnd])
+    zb, _, _ = z_board(zv, F_CHECK, pp, bb, cols, islands=[rail, gnd])
+    k = list(F_CHECK).index(1e7)
+    i_port = np.random.default_rng(1).standard_normal(len(pp)) + 1j * np.random.default_rng(2).standard_normal(len(pp))
+    i, v = column_currents(zv[k], 1e7, pp, bb, cols, i_port, islands=[rail, gnd])
+    assert i.sum() == pytest.approx(i_port.sum(), rel=1e-12, abs=1e-12)
+    np.testing.assert_allclose(v, zb[k] @ i_port, rtol=1e-9)
+    one = np.zeros(len(pp), dtype=complex)
+    one[-1] = 1.0
+    i, _ = column_currents(zv[k], 1e7, pp, bb, cols, one, islands=[rail, gnd])
+    on = {cols[(key, 0)] for key in ("EIVDD.0.0", "V78", "EIGND.0.0")}
+    assert i.sum() == pytest.approx(1.0, rel=1e-12)
+    assert i[sorted(on)].sum() == pytest.approx(1.0, rel=1e-12)
+    for port in ports:  # open: what enters one via leaves through another
+        assert abs(i[[cols[(n.key, n.cavity)] for n in port.nodes]].sum()) < 1e-12
+    assert i[cols[("EIGND.0.0", 0)]] == 0.5  # the series tie's half at the GND island's entry
+
+
+def _split_board():
+    """A VDD plate split in two pieces 0.5 mm apart (20 x 20 mm each, one cavity of two parts, d 0.2 mm): the load
+    U1 on the left piece, the decap C1 on the right, each one via with a 0.3 / 0.4 nH branch, and a bridge island
+    BVDD.0 (no port) joining the pieces: entries[0] on the left piece, entry 1 on the right, 2 mOhm and 1 nH."""
+    cav = Cavity(0, "In1.Cu", "In2.Cu", "In2.Cu", "In1.Cu", 0.2e-3, 4.3, 0.02, 35e-6, 35e-6,
+                 MultiPolygon([box(0, 0, 20 * MM, 20 * MM), box(20.5 * MM, 0, 40.5 * MM, 20 * MM)]), 2 * 400 * MM ** 2,
+                 ())
+    u1 = Port("U1", "load", "U1", (10 * MM, 10 * MM), "F.Cu", (_entry("V0", 10, 10),), (0.0,), ())
+    c1 = Port("C1", "decap", "C1", (30 * MM, 10 * MM), "F.Cu", (_entry("V1", 30, 10),), (0.0,), ())
+    branches = [Branches("U1", np.array([[0.3e-9]]), False, False, None),
+                Branches("C1", np.array([[0.4e-9]]), False, False, None)]
+    bridge = _island("BVDD.0", [], [_entry("EBVDD.0.0", 19.8, 10), _entry("EBVDD.0.1", 20.7, 10)], [[2e-3]], [[1e-9]])
+    return cav, [u1, c1], branches, bridge
+
+
+def test_bridge_joins_split_plate():
+    """Controller addition 1 (R2.5): a bridge (ports ()) adds only its entry branches. Without it the decap on the
+    floating piece couples to the load not at all (two parts of one cavity: Z_in at U1 is Z_board's own, |Z_in| at
+    100 kHz the left piece's plate capacitance). With it Re Z_in at 100 kHz is at least the bridge's group-tied R
+    (r_dc[0, 0], its two entries), and |Z_in| follows the decap's 100 nF below its SRF (within 5 % at 100 kHz)."""
+    cav, ports, branches, bridge = _split_board()
+    s = build_system([cav], ports, [], 1 * MM, islands=[bridge])
+    dl, _ = near_correction(s)
+    f = np.array([1e5, 1e6])
+    zv = np.stack([z_vias_direct(s, x, dl=dl) for x in f])
+    cols = port_columns(s)
+    d = Decap("100n", 1, 100e-9, 0.01, 0.5e-9, 1.0, "datasheet", True, ("C1",), esl_body=0.4e-9)
+    el = z_elements(f, ports, [d], Vrm(1e-3, 1e-9, "default"))
+    apart, _, _ = z_board(zv, f, ports, branches, cols)
+    zin = z_in(apart, el, 0)
+    np.testing.assert_allclose(zin, apart[:, 0, 0], rtol=1e-12)
+    c_left = EPS0 * 4.3 * 400 * MM ** 2 / 0.2e-3
+    assert abs(zin[0]) == pytest.approx(1 / (2 * math.pi * 1e5 * c_left), rel=0.05)
+    joined, kept, _ = z_board(zv, f, ports, branches, cols, islands=[bridge])
+    zin = z_in(joined, el, 0)
+    assert kept == [0, 1] and zin[0].real >= bridge.r_dc[0, 0]
+    assert abs(zin[0]) == pytest.approx(1 / (2 * math.pi * 1e5 * 100e-9), rel=0.05)
+
+
+def test_portless_island_keeps_port_count():
+    """A bridge adds branches, never a port: Z_board is (F, P, P), P = len(ports), with it or without it."""
+    cav, ports, branches, bridge = _split_board()
+    s = build_system([cav], ports, [], 1 * MM, islands=[bridge])
+    zv = z_vias_direct(s, 1e6)[None]
+    zb, kept, notes = z_board(zv, np.array([1e6]), ports, branches, port_columns(s), islands=[bridge])
+    assert zb.shape == (1, 2, 2) and kept == [0, 1] and notes == []
+    assert list(s.port_of) == [0, 1, 2, 2]  # the bridge's entries: port columns of island 0 (len(ports) + 0)
+
+
+def test_z_board_rejects_mismatched_islands():
+    ports, branches = _base()[1:4:2]
+    e = [_entry("EIVDD.0.0", 62, 15)]
+    _s, zv, cols = _solve(ports, [])
+    with pytest.raises(ValueError, match="C1"):  # a port with nodes is never on an island (paths.find_islands)
+        z_board(zv, F_CHECK, ports, branches, cols, islands=[_island("IVDD.0", ["C1"], e, [[1e-3]], [[1e-9]])])
+    with pytest.raises(ValueError, match="IVDD.0"):  # r_dc / l not (T, T)
+        z_board(zv, F_CHECK, ports, branches, cols, islands=[_island("IVDD.0", ["C9"], e, [[1e-3, 0], [0, 1]],
+                                                                     [[1e-9, 0], [0, 1]])])
+    c9 = _path_port("C9", "decap", 60, 15)
+    two = [_island("IVDD.0", ["C9"], e, [[1e-3]], [[1e-9]]), _island("IVDD.1", ["C9"], e, [[1e-3]], [[1e-9]])]
+    with pytest.raises(ValueError, match="C9"):  # one island per net
+        z_board(zv, F_CHECK, [c9], [None], cols, islands=two)

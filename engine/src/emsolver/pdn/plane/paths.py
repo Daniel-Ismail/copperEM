@@ -260,7 +260,7 @@ from ...project import RailSpec
 from ..mounting import microstrip_l_per_m
 from .branch import SPD_RTOL
 from .cavities import Cavity
-from .mesh import _attached_polys, _nearest_part
+from .mesh import _attached_polys, _mm, _nearest_part
 from .physics import z_surface
 from .ports import (
     ANTIPAD_REACH_M,
@@ -1809,11 +1809,6 @@ def find_islands(board: Board, spec: RailSpec, cavities: list[Cavity], ports: li
 
 
 # ---- bridge islands (ruling R2.5) ------------------------------------------------------------------------------------
-
-def _mm(v: float) -> str:
-    """A coordinate in m as the notes give it: mm, 3 significant digits (rounding noise and -0 dropped)."""
-    return f"{round(v * 1e3, 4) + 0.0:.3g}"
-
 
 def _labels(n: int, pairs: list[tuple[int, int]]) -> np.ndarray:
     """(n,) the connected component of each of n nodes joined by `pairs`."""

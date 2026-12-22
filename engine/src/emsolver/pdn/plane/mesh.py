@@ -1,9 +1,10 @@
 """Cut-cell mesh of the plane cavities and the sparse assembly of the coupled system (spec §4.1, §5.1, §5.2).
 
 Mesh. Each cavity's polygon (Cavity.poly) first has its attached vias' antipads filled back (§4.1): every interior
-ring of the polygon that contains the centre of a via node attached to that cavity (a port's or a stitch's) and
-encloses less than ANTIPAD_MAX_AREA is filled. The polygon is the overlap of the two plates' fills, so that ring is the
-hole around the via in either plate (or in both, merged): the via then couples at its barrel radius (§5.3). Larger
+ring of the polygon that contains the centre of a via node attached to that cavity (a port's, a path island's entry or
+a stitch's) and encloses less than ANTIPAD_MAX_AREA is filled. The polygon is the overlap of the two plates' fills, so
+that ring is the hole around the via in either plate (or in both, merged): the via then couples at its barrel radius
+(§5.3). Larger
 holes (plane splits, slots) and holes with no attached via in them (other nets' vias) stay. The filled polygon is then
 grown by the cavity's fringing extension Cavity.edge_m (cavities.py; 0 for a cavity as drawn): each part's outer
 outline out by it, each remaining hole with no drill through it in by it (a via clearance, Cavity.drilled_holes, is
@@ -58,9 +59,13 @@ the material factors per cavity (cavity_of) applied by the caller, and the via n
   keeps I_k as an unknown (direct.py: the near-field correction reaches stitch columns only that way). Column k of
   run_cols (V x R, 0/1) marks the columns of run k's attached nodes, run_l[k] is its L_k; so U = b run_cols has the
   u_k as columns and couplings = U diag(1 / run_l) U^T.
-- vias: every attached via node, the ports' first (port order, Port.nodes order), then the stitches'; port_of[j] is
-  the index in `ports` of column j's port, -1 for a stitch node. port_plate_l[j] is Port.plate_l of a port node (its
-  barrel through the near plate, in series with its branch), 0 for a stitch node. A pad node (ports.py rule A: a
+- vias: every attached via node, the ports' first (port order, Port.nodes order), then the path islands' entries
+  (island order, PathIsland.entries order: paths.find_islands' port islands, then find_bridges' bridges), then the
+  stitches'; port_of[j] is the index in `ports` of column j's port, len(ports) + i for an entry of island i (a port
+  column: >= 0, so every consumer of the port columns, port_columns, direct.py, modal.py, counts it), -1 for a stitch
+  node. port_plate_l[j] is Port.plate_l of a port node (its barrel through the near plate, in series with its
+  branch), PathIsland.plate_l of an entry, 0 for a stitch node. An entry on a via that is also a port's or a
+  stitch's node in that cavity shares its node (below), with a column of its own. A pad node (ports.py rule A: a
   port's pad lying on the cavity's rail plate, ViaNode.pad, plate_l 0) is a column as a via node is, at the pad's
   centre: placed and spread the same way, and a hole of the plate around that centre (a thermal relief's knockout)
   filled back as an antipad is.
@@ -70,8 +75,16 @@ the material factors per cavity (cavity_of) applied by the caller, and the via n
   with its own column).
 
 Node placement. A via node is placed in the part of its cavity that contains its centre, else (a via in a split, or
-outside the overlap) in the nearest part (distance to the part's polygon; ties: the first part); everything below is on
-that part's grid: the via's cell, its offset in it and the cell centres are found on the cavity's lattice, then taken
+outside the overlap) in the nearest part (distance to the part's polygon); parts whose distances agree within
+NEAREST_TIE_M (1 um) are a tie, won by the largest part (ruling R3b.3: a sliver a few nm nearer than the plate beside
+it, or holding the point by a hair, does not take it); of parts of one area (compared on the AREA_TIE_M2 grid: mirrored
+antipad slivers differ by rounding) the nearest wins, then the first. The parts are the kept ones (a
+part with no unknown is left out). An island entry whose own piece (the part of the cavity's filled polygon that the
+same rule gives over every part, as paths._Pieces places it) was left out (a sliver below the mesh's resolution) is
+placed by that rule in the nearest kept part, with an INFO note "path island <key>: entry at (x, y) mm attaches to the
+nearest kept plate part (its own piece is below the mesh's resolution)" (ruling R3b.4), in place of the UNVALIDATED
+note below (it lies in the overlap; a port's or a stitch's node there keeps that note); everything below is on the
+part's grid: the via's cell, its offset in it and the cell centres are found on the cavity's lattice, then taken
 into the part's window (part_ij0); a cell outside the window is one with no unknown of the part. node_of: the cell
 containing the via's centre. Where that cell has no unknown (no copper of the part after the antipad fill-back: a via in
 a notch at the plate edge, or in a split), it maps to the nearest cell with one whose centre is within SNAP_CELLS * h of
@@ -110,7 +123,9 @@ Units: m, m^2, H.
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import numpy as np
 import scipy.sparse as sp
@@ -120,9 +135,12 @@ from shapely.geometry import MultiPolygon, Polygon
 from ...constants import C0
 from ...dc.grid import LayerGrid, grid_shape, rasterize
 from ...dc.network import MIN_COVERAGE, MIN_FACE
-from ...notes import CAUTION, UNVALIDATED, Note
+from ...notes import CAUTION, INFO, UNVALIDATED, Note
 from .cavities import Cavity, _polygons, hole_key
 from .ports import Port, Stitch, ViaNode, is_pad_node
+
+if TYPE_CHECKING:  # paths.py imports this module (its placement helpers): no import at run time
+    from .paths import PathIsland
 
 SUB = 16  # scanlines per cell row: partial-row coverage quantised to 1/16 (planes have no thin features)
 ANTIPAD_MAX_AREA = 4e-6  # m^2: a hole around an attached via below this is its antipad (filled back); above, a split
@@ -133,6 +151,8 @@ H_FLOOR_R_MAX = 0.5e-3  # m: vias up to this radius set the floor; larger plated
 H_MAX = 1e-3  # m: the largest auto_h cell (before the floor)
 H_MIN = 0.1e-3  # m: the smallest auto_h cell, whatever the necks and the floor
 NECK_MIN_AREA = 1e-6  # m^2: parts (islands) smaller than this do not set auto_h's neck (negligible capacitance)
+NEAREST_TIE_M = 1e-6  # m: parts whose distances to a point agree within this are a tie, won by the largest (R3b.3)
+AREA_TIE_M2 = 1e-15  # m^2: areas are compared on this grid (congruent parts' areas differ by rounding, ~1e-24 m^2)
 CELLS_PER_WAVELENGTH = 20
 CELLS_PER_NECK = 3
 
@@ -159,11 +179,12 @@ class PlaneSystem:
     run_cols: sp.csr_matrix  # (V, R) 0/1: the columns of each stitch run with >= 2 attached nodes (couplings' runs)
     run_l: np.ndarray  # (R,) L_run of each, H: couplings = U diag(1 / run_l) U^T, U = b @ run_cols
     node_of: dict[tuple[str, int], int]  # (via key, cavity index) -> unknown of its cell in its part (b: up to 4)
-    vias: list[ViaNode]  # every attached via node: ports first (port order), then stitches
-    port_of: np.ndarray  # (V,) index in `ports` of each column's port, -1 for a stitch node
-    port_plate_l: np.ndarray  # (V,) Port.plate_l of each port node, H; 0 for a stitch node
+    vias: list[ViaNode]  # every attached via node: ports first (port order), then island entries, then stitches
+    port_of: np.ndarray  # (V,) index in `ports` of each column's port, len(ports) + i for island i's entries, -1 for a
+    # stitch node
+    port_plate_l: np.ndarray  # (V,) Port.plate_l of each port node (PathIsland.plate_l of an entry), H; 0 for a stitch
     b: sp.csr_matrix  # (N, V) incidence: column j spreads vias[j].sign bilinearly over <= 4 linked unknowns of a part
-    notes: list[Note]  # vias attached at the nearest copper or left out
+    notes: list[Note]  # vias attached at the nearest copper or left out; island entries moved off a dropped piece
 
 
 def _fill_antipads(poly: MultiPolygon, xy: np.ndarray) -> MultiPolygon:
@@ -342,17 +363,35 @@ def _meshed(cavities: list[Cavity], polys: list[MultiPolygon]) -> tuple[list[Mul
 
 
 def _nearest_part(parts: list[Polygon], xy: np.ndarray) -> np.ndarray:
-    """Index in `parts` (not empty) of the part containing each point, else the nearest (ties: the first)."""
-    inp, hit = shapely.STRtree(parts).query_nearest(shapely.points(xy), all_matches=True)
-    out = np.full(len(xy), len(parts), dtype=np.int64)
-    np.minimum.at(out, inp, hit)
+    """Index in `parts` (not empty) of the part containing each point, else the nearest; parts whose distances to the
+    point agree within NEAREST_TIE_M are a tie, won by the largest (ruling R3b.3: a sliver a few nm nearer than the
+    plate beside it does not take the point); of equal areas (on the AREA_TIE_M2 grid), the nearest, then the first."""
+    xy = np.asarray(xy, dtype=float).reshape(-1, 2)
+    out = np.zeros(len(xy), dtype=np.int64)
+    if not len(xy):
+        return out
+    tree = shapely.STRtree(parts)
+    pts = shapely.points(xy)
+    (at, _), dist = tree.query_nearest(pts, return_distance=True, all_matches=False)  # one per point
+    d = np.empty(len(xy))
+    d[at] = dist
+    inp, hit = tree.query(pts, predicate="dwithin", distance=d + NEAREST_TIE_M)
+    geoms = np.asarray(parts, dtype=object)
+    area = np.round(shapely.area(geoms) / AREA_TIE_M2)
+    dist = shapely.distance(geoms[hit], pts[inp])
+    order = np.lexsort((hit, dist, -area[hit], inp))  # per point: the largest, then the nearest, then the first
+    inp, hit = inp[order], hit[order]
+    lead = np.r_[True, inp[1:] != inp[:-1]]
+    out[inp[lead]] = hit[lead]
     return out
 
 
-def build_system(cavities: list[Cavity], ports: list[Port], stitches: list[Stitch], h: float) -> PlaneSystem:
+def build_system(cavities: list[Cavity], ports: list[Port], stitches: list[Stitch], h: float,
+                 islands: Sequence[PathIsland] = ()) -> PlaneSystem:
     """The coupled sparse system of `cavities` (find_cavities) at cell size h (m), with the via nodes of `ports` and
-    `stitches` (find_ports) attached (module docstring). Cavity.index must be the cavity's position in `cavities`,
-    as find_cavities makes it."""
+    `stitches` (find_ports) and the entries of `islands` (paths.find_islands' port islands, then find_bridges'
+    bridges) attached (module docstring). Cavity.index must be the cavity's position in `cavities`, as find_cavities
+    makes it."""
     if [c.index for c in cavities] != list(range(len(cavities))):
         raise ValueError("build_system: Cavity.index must equal its position in cavities (find_cavities order)")
     cols: list[tuple[ViaNode, int, float]] = []  # (node, port index or -1, plate_l)
@@ -360,6 +399,13 @@ def build_system(cavities: list[Cavity], ports: list[Port], stitches: list[Stitc
         if len(p.plate_l) != len(p.nodes):
             raise ValueError(f"port {p.name}: {len(p.plate_l)} plate_l for {len(p.nodes)} nodes")
         cols.extend((n, pi, float(lp)) for n, lp in zip(p.nodes, p.plate_l))
+    entry_of: dict[tuple[str, int], list[str]] = {}  # (key, cavity) of each island entry -> its islands' keys
+    for ii, isl in enumerate(islands):
+        if len(isl.plate_l) != len(isl.entries) or not isl.entries:
+            raise ValueError(f"path island {isl.key}: {len(isl.plate_l)} plate_l for {len(isl.entries)} entries")
+        cols.extend((n, len(ports) + ii, float(lp)) for n, lp in zip(isl.entries, isl.plate_l))
+        for n in isl.entries:
+            entry_of.setdefault((n.key, n.cavity), []).append(isl.key)
     for s in stitches:
         if len(s.plate_l) != len(s.nodes) - 1:
             raise ValueError(f"stitch {s.key}: {len(s.plate_l)} plate_l for {len(s.nodes)} nodes")
@@ -368,6 +414,7 @@ def build_system(cavities: list[Cavity], ports: list[Port], stitches: list[Stitc
                              f"({len(s.nodes)} nodes)")
         cols.extend((n, -1, 0.0) for n in s.nodes)
     at: list[dict[str, tuple[float, float]]] = [{} for _ in cavities]  # per cavity: via key -> centre
+    plain = {(n.key, n.cavity) for n, pi, _ in cols if pi < len(ports)}  # a port's or a stitch's node
     for n, _, _ in cols:
         at[n.cavity].setdefault(n.key, n.xy)
 
@@ -377,6 +424,7 @@ def build_system(cavities: list[Cavity], ports: list[Port], stitches: list[Stitc
     grids: list[LayerGrid] = []
     node_index: list[np.ndarray] = []
     parts: list[list[Polygon]] = [[] for _ in cavities]  # per cavity: the polygon of each of its parts
+    part_geom: list[list[int]] = [[] for _ in cavities]  # per cavity: each kept part's position in polys[k].geoms
     first: list[int] = []  # per cavity: its first part
     origin: list[tuple[float, float]] = []  # per cavity: its lattice's lower-left corner
     part_cavity: list[int] = []
@@ -386,7 +434,7 @@ def build_system(cavities: list[Cavity], ports: list[Port], stitches: list[Stitc
         first.append(len(grids))
         lattice = _lattice(grown, anchor, h)
         origin.append(lattice[:2])
-        for part, gpart in zip(poly.geoms, grown.geoms):
+        for q, (part, gpart) in enumerate(zip(poly.geoms, grown.geoms)):
             g, ij0 = _rasterize_part(gpart, lattice, h, f"{c.upper}/{c.lower}")
             m = _unknown_cells(g)
             if not m.any():  # a sliver under MIN_COVERAGE with no face copper: nothing to attach to
@@ -396,6 +444,7 @@ def build_system(cavities: list[Cavity], ports: list[Port], stitches: list[Stitc
             grids.append(g)
             node_index.append(idx)
             parts[c.index].append(part)
+            part_geom[c.index].append(q)
             part_cavity.append(c.index)
             part_ij0.append(ij0)
             part_offsets.append(part_offsets[-1] + int(m.sum()))
@@ -425,20 +474,29 @@ def build_system(cavities: list[Cavity], ports: list[Port], stitches: list[Stitc
         moved = np.ones(len(keys), dtype=bool)
         cells = np.full((len(keys), 4), -1, dtype=np.int64)
         weights = np.zeros((len(keys), 4))
+        dropped = np.zeros(len(keys), dtype=bool)  # an island entry whose own piece has no unknown (R3b.4)
         if parts[c.index]:  # else no copper at all: every node left out, noted
             home = first[c.index] + _nearest_part(parts[c.index], xy)  # the part the via is in, else the nearest
+            entries = np.array([(key, c.index) in entry_of for key in keys])
+            if entries.any() and len(part_geom[c.index]) < len(polys[c.index].geoms):  # a piece was dropped
+                own = _nearest_part(list(polys[c.index].geoms), xy[entries])  # as paths._Pieces places the entry
+                dropped[entries] = ~np.isin(own, part_geom[c.index])
             for q in np.unique(home):
                 at_q = home == q
                 window = grids[q], node_index[q], part_ij0[q], origin[c.index]
                 unk[at_q], moved[at_q] = _place(*window, xy[at_q])
                 cells[at_q], weights[at_q] = _bilinear(*window, xy[at_q])
         pair = f"{c.upper}/{c.lower}"
-        for key, u, mv, cu, cw in zip(keys, unk, moved, cells, weights):
+        for key, p, u, mv, cu, cw, dr in zip(keys, xy, unk, moved, cells, weights, dropped):
             if u >= 0:
                 node_of[(key, c.index)] = int(u)
                 on = cw > 0
                 spread[(key, c.index)] = (cu[on], cw[on]) if on.any() else (np.array([u]), np.ones(1))
-                if mv:
+                if dr:
+                    notes += [Note(f"path island {ik}: entry at ({_mm(p[0])}, {_mm(p[1])}) mm attaches to the "
+                                   "nearest kept plate part (its own piece is below the mesh's resolution)", INFO)
+                              for ik in entry_of[(key, c.index)]]
+                if mv and not (dr and (key, c.index) not in plain):  # an entry alone: the INFO is its note
                     notes.append(Note(f"via {key} lies outside the {pair} plane overlap: attached at the nearest "
                                       "copper", UNVALIDATED))
             else:
@@ -456,7 +514,8 @@ def build_system(cavities: list[Cavity], ports: list[Port], stitches: list[Stitc
     ca, cb, cw = [], [], []
     run_rows: list[list[int]] = []  # per run with >= 2 attached nodes: their columns of b
     run_l: list[float] = []
-    col = sum(pi >= 0 for _, pi, _ in kept)  # the stitches' columns follow the ports', in stitch and node order
+    col = sum(pi >= 0 for _, pi, _ in kept)  # the stitches' columns follow the ports' and the island entries', in
+    # stitch and node order
     for s in stitches:
         run = s.run or (0,) * len(s.nodes)
         attached = [(n.key, n.cavity) in spread for n in s.nodes]
@@ -495,6 +554,11 @@ def build_system(cavities: list[Cavity], ports: list[Port], stitches: list[Stitc
         vias=[n for n, _, _ in kept],
         port_of=np.array([pi for _, pi, _ in kept], dtype=np.int64),
         port_plate_l=np.array([lp for _, _, lp in kept], dtype=np.float64), b=b, notes=notes)
+
+
+def _mm(v: float) -> str:
+    """A coordinate in m as the notes give it: mm, 3 significant digits (rounding noise and -0 dropped)."""
+    return f"{round(v * 1e3, 4) + 0.0:.3g}"
 
 
 def _neck(part: Polygon) -> float:

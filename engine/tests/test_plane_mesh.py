@@ -25,11 +25,13 @@ from shapely.ops import unary_union
 from emsolver.constants import C0, EPS0, MU0, PLATING_DEFAULT_M
 from emsolver.dc.grid import rasterize
 from emsolver.model import Via, Zone
-from emsolver.notes import CAUTION, UNVALIDATED
+from emsolver.notes import CAUTION, INFO, UNVALIDATED
 from emsolver.pdn.mounting import microstrip_l_per_m
 from emsolver.pdn.plane import mesh
 from emsolver.pdn.plane.cavities import Cavity, find_cavities
 from emsolver.pdn.plane.mesh import H_MIN, SUB, auto_h, build_system
+from emsolver.pdn.plane.network import port_columns
+from emsolver.pdn.plane.paths import PathIsland
 from emsolver.pdn.plane.ports import Port, Stitch, ViaNode, find_ports
 from emsolver.project import RailSpec
 
@@ -714,3 +716,103 @@ def test_ten_thousand_stitching_vias_sparse():  # 100 x 80 mm, 10 000 stitches: 
     assert abs(c - c.T).max() == 0
     x = np.random.default_rng(0).standard_normal(c.shape[0])
     assert x @ (c @ x) >= 0
+
+
+# ---- path islands (Task 4) -------------------------------------------------------------------------------------------
+
+def _island(key, ports, entries, plate_l=None):  # a PathIsland whose R and L do not matter here (diagonal)
+    t = len(ports) + len(entries) - 1
+    return PathIsland(key, entries[0].net, tuple(ports), tuple(entries), tuple(plate_l or (0.0,) * len(entries)),
+                      1e-3 * np.eye(t), 1e-9 * np.eye(t), T_CU, (1e-3,) * len(ports), (1e-9,) * len(ports),
+                      (1.0,) * len(ports), ())
+
+
+def _path_port(name):  # a port with no node: its pads reach the planes through a path island
+    return Port(name, "decap", name, (0.0, 0.0), "F.Cu", (), (), (), "path")
+
+
+def test_island_entries_are_port_columns():
+    """build_system(..., islands): each island's entries are columns after the ports' and before the stitches',
+    port_of len(ports) + its island's index (>= 0: every consumer of the port columns counts them), port_plate_l its
+    PathIsland.plate_l, in node_of, and placed and spread as any node; port_columns maps them. A bridge (ports ())
+    is an island like any. An entry on a via that is also a stitch's node in that cavity shares its node: one unknown
+    and one spread, two columns, the port column the one port_columns gives. An entry's antipad is filled back, as an
+    attached via's (paths._Pieces assumes so)."""
+    sq = box(0, 0, 10 * MM, 10 * MM)
+    holed = sq.difference(box(7.2 * MM, 7.2 * MM, 7.8 * MM, 7.8 * MM))  # V3's antipad in cavity 0
+    cavs = [cavity(holed), cavity(sq, 1, "In2.Cu", "In3.Cu")]
+    c1 = port("C1", node("V0", 0, 2.2, 2.2), plate_l=[3e-12])
+    isl = _island("IVDD.0", ["C2"], [node("EIVDD.0.0", 0, 5.3, 5.6), node("V3", 0, 7.5, 7.5)], plate_l=[0.0, 2e-12])
+    bridge = _island("BVDD.0", [], [node("EBVDD.0.0", 1, 1.5, 8.5), node("EBVDD.0.1", 1, 8.5, 1.5)])
+    st = Stitch("V3", (node("V3", 0, 7.5, 7.5), node("V3", 1, 7.5, 7.5, sign=-1)), (5e-12,))
+    s = build_system(cavs, [c1, _path_port("C2")], [st], 1 * MM, islands=[isl, bridge])
+    assert [(v.key, v.cavity) for v in s.vias] == [("V0", 0), ("EIVDD.0.0", 0), ("V3", 0), ("EBVDD.0.0", 1),
+                                                   ("EBVDD.0.1", 1), ("V3", 0), ("V3", 1)]
+    assert list(s.port_of) == [0, 2, 2, 3, 3, -1, -1]
+    assert list(s.port_plate_l) == [3e-12, 0.0, 2e-12, 0.0, 0.0, 0.0, 0.0]
+    assert {("EIVDD.0.0", 0), ("V3", 0), ("EBVDD.0.0", 1), ("EBVDD.0.1", 1), ("V3", 1)} <= set(s.node_of)
+    assert port_columns(s) == {("V0", 0): 0, ("EIVDD.0.0", 0): 1, ("V3", 0): 2, ("EBVDD.0.0", 1): 3,
+                               ("EBVDD.0.1", 1): 4}
+    b = s.b.toarray()
+    assert b.sum(axis=0) == pytest.approx([1, 1, 1, 1, 1, 1, -1], abs=1e-12)
+    assert np.array_equal(b[:, 2], b[:, 5])  # the entry and the stitch on V3 in cavity 0: one node
+    assert _column(s, 1) == pytest.approx(_bilinear(5.3 * MM, 5.6 * MM, 1 * MM), abs=1e-12)
+    assert s.run_cols.toarray()[:, 0].tolist() == [0, 0, 0, 0, 0, 1, 1]  # the stitch run: its own columns
+    assert cavity_area(s, 0) == pytest.approx(100 * MM ** 2, rel=1e-9) and s.notes == []
+    with pytest.raises(ValueError, match="IVDD.0"):
+        build_system(cavs, [c1], [st], 1 * MM, islands=[replace(isl, plate_l=(0.0,))])
+
+
+def test_nearest_part_tie_goes_to_the_largest_part():
+    """Ruling R3b.3: node placement's nearest part, where two parts' distances agree within 1 um, is the larger (a
+    tie no longer goes to the first part: Kria's C39 sat on a 0.0063 mm2 sliver by 0.3 nm). A 0.3 mm strip 0.2 mm
+    right of a 10 x 10 mm plate, the strip first: a node 0.8 um nearer the strip ties and takes the plate, one 1.2
+    um nearer takes the strip, one inside the strip takes it. build_system places the first in the plate's part (its
+    own cell has no copper of it: attached at the plate's nearest cell, noted) and the second in the strip's. Between
+    parts of one area (to AREA_TIE_M2: Kria's mirrored antipad slivers differ by rounding) the nearer wins, then the
+    first."""
+    plate = box(0, 0, 10 * MM, 10 * MM)
+    strip = box(10.2 * MM, 0, 10.5 * MM, 10 * MM)
+    x_mid = 10.1 * MM
+    xy = np.array([[x_mid + 0.4e-6, 5 * MM], [x_mid + 0.6e-6, 6 * MM], [x_mid - 0.6e-6, 4 * MM],
+                   [10.2 * MM + 0.1e-6, 3 * MM]])
+    assert list(mesh._nearest_part([strip, plate], xy)) == [1, 0, 1, 0]
+    assert list(mesh._nearest_part([plate, strip], xy)) == [0, 1, 0, 1]
+    exact = np.array([[x_mid, 5 * MM]])  # an exact tie: the larger part, whichever comes first
+    assert mesh._nearest_part([strip, plate], exact)[0] == 1 and mesh._nearest_part([plate, strip], exact)[0] == 0
+    # congruent slivers (equal areas but for rounding, as Kria's mirrored antipad slivers): the nearer, then the first
+    left = box(20 * MM, 0, 20.04 * MM, 0.07 * MM)
+    right = affinity.translate(left, 0.65 * MM)
+    near_right = np.array([[20.345 * MM + 0.3e-6, 0.035 * MM], [20.345 * MM - 0.3e-6, 0.035 * MM]])
+    assert list(mesh._nearest_part([left, right], near_right)) == [1, 0]
+    assert list(mesh._nearest_part([right, left], near_right)) == [0, 1]
+    assert mesh._nearest_part([left, right], np.array([[20.345 * MM, 0.035 * MM]]))[0] == 0  # exact: the first
+    vias = [node("V0", 0, *(xy[0] / MM)), node("V1", 0, *(xy[1] / MM))]
+    s = build_system([cavity(MultiPolygon([strip, plate]))], [port(f"P{k}", v) for k, v in enumerate(vias)], [],
+                     1 * MM)
+    assert len(s.grids) == 2 and s.grids[1].coverage.sum() > s.grids[0].coverage.sum()  # part 1: the plate
+    assert s.part_of[s.node_of[("V0", 0)]] == 1 and s.part_of[s.node_of[("V1", 0)]] == 0
+    attached = "via V0 lies outside the In1.Cu/In2.Cu plane overlap: attached at the nearest copper"
+    assert [n for n in s.notes if "V0" in n] == [attached]
+    assert not any("V1" in n for n in s.notes)
+
+
+def test_entry_on_a_dropped_piece_attaches_to_the_nearest_kept_part():
+    """Ruling R3b.4: an island entry whose own piece (the part of its cavity's polygon that holds it, by
+    mesh._nearest_part over every part, as paths._Pieces places it) is a sliver the mesh drops at its h (no cell at
+    MIN_COVERAGE, no face copper: a 0.5 um x 0.5 mm sliver at h = 1 mm) attaches to the nearest kept part by the same
+    rule, and an INFO note says so, naming the island and the entry's position. A port's node on that sliver is
+    placed the same way, without it."""
+    plate = box(0, 0, 10 * MM, 10 * MM)
+    sliver = box(10.2 * MM, 5 * MM, 10.2005 * MM, 5.5 * MM)
+    isl = _island("IVDD.0", ["C2"], [node("EIVDD.0.0", 0, 10.20025, 5.25)])
+    s = build_system([cavity(MultiPolygon([plate, sliver]))], [port("C1", node("V5", 0, 10.20025, 5.4)),
+                                                              _path_port("C2")], [], 1 * MM, islands=[isl])
+    assert len(s.grids) == 1  # the sliver has no unknown: dropped
+    assert {("EIVDD.0.0", 0), ("V5", 0)} <= set(s.node_of)
+    info = [n for n in s.notes if n.severity == INFO]
+    assert info == [("path island IVDD.0: entry at (10.2, 5.25) mm attaches to the nearest kept plate part (its own "
+                     "piece is below the mesh's resolution)")]
+    # the INFO is the entry's note (it lies in the overlap, on a piece too thin to mesh); the port's node keeps its own
+    assert not any("EIVDD.0.0" in n for n in s.notes) and any("via V5" in n and n.severity == UNVALIDATED
+                                                             for n in s.notes)

@@ -20,6 +20,34 @@ one dense solve of that system per frequency with the P unit port currents as ri
 stay in W: its tie still joins its vias (current may enter it through one via and leave through another). Two ports
 listing one node (R3.3) both end on its column, whose via carries the sum of their branch currents.
 
+Path islands (z_board's `islands`: paths.find_islands' port islands, then find_bridges' bridges, build_system's order).
+An island's entries are port columns (mesh.py: port_of len(ports) + its index). In general every branch runs from a
+"from" (a port's tie, or a column) to a column: A (Vp, n_b), the branches' column incidence, has +1 at its to-column
+and -1 at its from-column, and W = A^T Z_v A + Z_br. An island adds one branch per terminal (PathIsland: its ports'
+ties, then entries[1:], referenced to entries[0]): port k's tie -> entries[0]'s column, and entry e's column ->
+entries[0]'s column (+1 at entries[0], -1 at e: the island's own V_e - V_0 = sum_j Z_ej I_j, I_e the current into the
+island at e and out at entries[0], is that branch's KVL). Z_br is block diagonal: the ports' j w (l_p + diag(plate_l))
+and each island's z_island(f) + j w L_b over its terminals' branches, L_b its barrels (PathIsland.plate_l):
+entries[0]'s carries every terminal's current (plate_l[0] 1 1^T), entry e's its own (plate_l[e] on its diagonal). T
+keeps one +1 per tie branch (one per island port) and none on entry branches, and Z_board = (T^T W^-1 T)^-1 as above.
+Without islands every branch is +1 at its node's column alone (selection-only incidence): W = Z_v[c, c] + j w L, the
+system above, computed by the same arithmetic (to the bit). A bridge (ports ()) adds its entry branches alone:
+branches, never a port. A reference-net island stamps as a rail one, its currents and voltages counted from the pad
+(I' = -I, V' = -V: every entry has ViaNode.sign +1), so its tie's current is the port's.
+- A port on two islands (one per net: a nodeless decap with a rail trace and a GND pour) has one tie branch through
+  both blocks in series (its current is the port's in each), its incidence 1/2 at each island's entries[0] column:
+  the odd mode of a current entering the rail plate at one point and leaving the reference plate at another (the
+  even half, both plates' currents one way, is no cavity mode); where the two points coincide, the +1 of one column.
+  Two tie branches would put the nets' paths in parallel. The two islands' shared return energy is counted once
+  (paths.py, Pairs: R3.8).
+- A port on an island has no node (paths.find_islands; a port with nodes on one raises, as does a port on two islands
+  of one net) and is kept with none (its Branches are not read). An entry with no column (left out of the mesh, which
+  mesh.build_system noted) is left open with a note (CAUTION where every port of the island is a decap, else
+  UNVALIDATED): its terminal goes, the island's block M^T Z M, M selecting the kept terminals; where entries[0] has
+  none, the island is referenced to its first entry q with one (M's row of q: -1 under every kept terminal, so q's
+  barrel carries the whole current and entries[0]'s none). An island with no entry in the mesh is left out with a
+  note, and its ports with it. An island's port that is not in `ports` (or is left out) leaves its tie open.
+
 Left out of Z_board, with a note (CAUTION for a decap: leaving it out is conservative; UNVALIDATED for a load or the
 VRM): a port with no Branches (over no cavity, or no pad on the rail or its reference: find_ports noted it), a port with
 no node (not locally connected: R3.4, R4.7), and a port none of whose nodes has a column (its vias left out of the
@@ -47,7 +75,9 @@ voltages are V_o = r_t (Z_oo + r_t)^-1 Z_oe and V_e = Z_in = Z_ee - Z_eo (Z_oo +
 Currents (port_currents, column_currents: the plane map's, planemap.py). Per 1 A into the load with the elements
 attached, the ports carry I = 1 at the load, I_E = -(Z_EE + Z_el)^-1 Z_EL, 0 at the open ports; column_currents splits
 any port currents I over the branches with z_board's system ([0; I] on its right: the branch currents i, the port
-voltages V = Z_board I) and sums them per via column, the currents a direct solve of the planes takes.
+voltages V = Z_board I) and sums them per via column by each branch's incidence (an island's entry branch +1 at
+entries[0], -1 at its own entry; a series tie half at each island's entries[0]), the currents a direct solve of the
+planes takes.
 element_currents sums the elements' currents per element (the VRM, each decap group, the plane capacitance taking the
 rest of the 1 A): the run's shares (PdnResult.shares, pdn.run's share); z_group is a group alone (pdn.run's z_elem).
 
@@ -78,6 +108,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Iterator
+from dataclasses import dataclass
 
 import numpy as np
 from scipy.linalg import block_diag
@@ -88,6 +119,7 @@ from ..elements import Decap, Vrm, z_decap, z_vrm
 from .branch import Branches
 from .direct import RHS_BYTES
 from .mesh import PlaneSystem
+from .paths import PathIsland, z_island
 from .ports import Port
 
 F_LEFF = 1e6  # Hz: L_eff is read here (static regime)
@@ -96,8 +128,9 @@ _PKG_ESL = sorted({*ESL_BY_PKG.values(), ESL_UNKNOWN_PKG})  # detect_decaps' bod
 
 
 def port_columns(sys: PlaneSystem) -> dict[tuple[str, int], int]:
-    """(via key, cavity index) -> its column of the via-level Z of sys (the port columns, port_of >= 0; the first
-    where two ports list one node, R3.3): the map z_board takes a port's branch rows through (R9.1)."""
+    """(via key, cavity index) -> its column of the via-level Z of sys (the port columns, port_of >= 0: the ports'
+    nodes and the path islands' entries; the first where two ports or islands list one node, R3.3): the map z_board
+    takes a port's branch rows and an island's entries through (R9.1)."""
     cols: dict[tuple[str, int], int] = {}
     for j, (v, p) in enumerate(zip(sys.vias, sys.port_of)):
         if p >= 0:
@@ -120,25 +153,94 @@ def _left_out(port: Port, why: str) -> Note:
     return Note(f"{port.ref} ({port.kind}) is left out of the plane model's port matrix: {why}", _severity(port))
 
 
-def _lift(ports: list[Port], branches: list[Branches | None], cols: dict[tuple[str, int], int]
-          ) -> tuple[list[int], list[Note], np.ndarray, np.ndarray, np.ndarray]:
-    """(kept, notes, L, T, c) of z_board's system (module docstring): the kept ports (indices into ports) and the
-    notes on those left out, the branches' inductance blockdiag(l_p) (n_b, n_b) with plate_l on its diagonal, T
-    (n_b, P) the branch-to-port incidence, c (n_b,) each branch's via column."""
+@dataclass
+class _Lift:
+    """z_board's system (module docstring): per branch b its column incidence, w[b] at column c[b] plus v[b] at column
+    x[b] (v 0: none), and its row of T."""
+    kept: list[int]  # the ports in Z_board (indices into ports)
+    notes: list[Note]  # on the ports left out, the branches left open, the islands' entries left open
+    lmat: np.ndarray  # (n_b, n_b) H: the ports' l_p with their plate_l, the islands' barrels
+    t: np.ndarray  # (n_b, P) 0/1: each tie branch to its port
+    c: np.ndarray  # (n_b,) column of each branch's end (its node's; an island's reference entry's)
+    w: np.ndarray | None  # (n_b,) its weight there; None: every branch 1 at c alone (no island: today's system)
+    x: np.ndarray  # (n_b,) a second column (an entry branch's own entry; a series tie's other island's reference)
+    v: np.ndarray  # (n_b,) its weight there (-1, 1/2; 0: none)
+    stamps: list[tuple[np.ndarray, PathIsland, np.ndarray]]  # per island stamped: its branches, it, M (T, T')
+
+
+def _island_severity(isl: PathIsland, ports: list[Port]) -> str:
+    """CAUTION where every port of the island (of `ports`) is a decap (leaving its path open is conservative), else
+    UNVALIDATED (a load's, the VRM's, a bridge's)."""
+    kinds = [p.kind for p in ports if p.name in isl.ports]
+    return CAUTION if isl.ports and kinds and all(k == "decap" for k in kinds) else UNVALIDATED
+
+
+def _check_islands(ports: list[Port], islands: list[PathIsland]) -> dict[str, list[int]]:
+    """Port name -> the islands it is on (indices into islands), each island checked against PathIsland's shapes; a
+    port with via nodes on an island, or on two islands of one net, raises."""
+    on: dict[str, list[int]] = {}
+    for k, isl in enumerate(islands):
+        n_t = len(isl.ports) + len(isl.entries) - 1
+        if not isl.entries or len(isl.plate_l) != len(isl.entries):
+            raise ValueError(f"z_board: path island {isl.key} has {len(isl.entries)} entries and "
+                             f"{len(isl.plate_l)} plate_l")
+        if np.shape(isl.r_dc) != (n_t, n_t) or np.shape(isl.l) != (n_t, n_t):
+            raise ValueError(f"z_board: path island {isl.key} has r_dc {np.shape(isl.r_dc)} and l {np.shape(isl.l)} "
+                             f"for {n_t} terminals")
+        for name in isl.ports:
+            on.setdefault(name, []).append(k)
+    for port in ports:
+        at = on.get(port.name, [])
+        if at and port.nodes:
+            raise ValueError(f"z_board: port {port.name} has via nodes and is on path island "
+                             f"{islands[at[0]].key} (find_islands gives islands to ports with no node)")
+        if len(at) > 2 or len({islands[k].net for k in at}) < len(at):
+            raise ValueError(f"z_board: port {port.name} is on path islands "
+                             f"{', '.join(islands[k].key for k in at)}: at most one per net")
+    return on
+
+
+def _lift(ports: list[Port], branches: list[Branches | None], cols: dict[tuple[str, int], int],
+          islands: list[PathIsland] = ()) -> _Lift:
+    """z_board's system (module docstring): the kept ports (indices into ports) and the notes on what is left out,
+    the branches' inductance with plate_l on its diagonal and the islands' barrels, T (n_b, P) the branch-to-port
+    incidence, each branch's columns and weights, and each island's branches and terminal map."""
     if len(branches) != len(ports):
         raise ValueError(f"z_board: {len(branches)} branches for {len(ports)} ports")
+    islands = list(islands)
+    on = _check_islands(ports, islands)
+    ref: list[int | None] = []  # per island: its reference entry (its first with a column), None: none
+    for isl in islands:
+        ref.append(next((q for q, n in enumerate(isl.entries) if (n.key, n.cavity) in cols), None))
     kept: list[int] = []
     notes: list[Note] = []
-    col: list[int] = []  # per branch: its column
+    col: list[int] = []  # per branch: its column (c)
     tie: list[int] = []  # per branch: its port's position in kept
     blocks: list[np.ndarray] = []  # per kept port: its l_p, plate_l on the diagonal
+    tie_of: dict[str, int] = {}  # island port name -> its tie branch
+    half: dict[int, int] = {}  # tie branch of a port on two islands -> the second island's reference column
     for i, (port, br) in enumerate(zip(ports, branches)):
+        if br is not None and br.port != port.name:
+            raise ValueError(f"z_board: port {port.name} was given the branches of {br.port}")
+        if at := on.get(port.name):
+            if dead := [islands[k].key for k in at if ref[k] is None]:
+                notes.append(_left_out(port, f"none of the entries of its path island {dead[0]} is in the plane "
+                                             "mesh"))
+                continue
+            first = islands[at[0]]
+            tie_of[port.name] = len(col)
+            col.append(cols[(first.entries[ref[at[0]]].key, first.entries[ref[at[0]]].cavity)])
+            if len(at) == 2:
+                second = islands[at[1]].entries[ref[at[1]]]
+                half[len(col) - 1] = cols[(second.key, second.cavity)]
+            tie.append(len(kept))
+            blocks.append(np.zeros((1, 1)))
+            kept.append(i)
+            continue
         if br is None:
             notes.append(_left_out(port, "no branch to the planes (over no cavity, or no pad on the rail or its "
                                          "reference)"))
             continue
-        if br.port != port.name:
-            raise ValueError(f"z_board: port {port.name} was given the branches of {br.port}")
         if not port.nodes:
             notes.append(_left_out(port, "no via from its pads reaches a cavity (not locally connected)"))
             continue
@@ -158,27 +260,98 @@ def _lift(ports: list[Port], branches: list[Branches | None], cols: dict[tuple[s
         col += [cols[(port.nodes[r].key, port.nodes[r].cavity)] for r in rows]
         tie += [len(kept)] * m
         kept.append(i)
-    t = np.zeros((len(col), len(kept)))
-    t[np.arange(len(col)), tie] = 1.0
-    return kept, notes, block_diag(*blocks) if blocks else np.zeros((0, 0)), t, np.asarray(col, dtype=np.int64)
+    n_ties = len(col)
+    t = np.zeros((n_ties, len(kept)))
+    t[np.arange(n_ties), tie] = 1.0
+    lmat = block_diag(*blocks) if blocks else np.zeros((0, 0))
+    if not islands:
+        return _Lift(kept, notes, lmat, t, np.asarray(col, dtype=np.int64), None, np.zeros(0, dtype=np.int64),
+                     np.zeros(0), [])
+
+    w, x, v = [1.0] * n_ties, list(col), [0.0] * n_ties
+    for b, other in half.items():
+        w[b], x[b], v[b] = 0.5, other, 0.5
+    stamps: list[tuple[np.ndarray, PathIsland, np.ndarray]] = []
+    for isl, q in zip(islands, ref):
+        if q is None:
+            notes.append(Note(f"path island {isl.key}: none of its entries is in the plane mesh: left out",
+                              _island_severity(isl, ports)))
+            continue
+        n_p = len(isl.ports)
+        has = [(n.key, n.cavity) in cols for n in isl.entries]
+        notes += [Note(f"path island {isl.key}: entry {n.key} is not in the plane mesh: left open (the island's "
+                       "current leaves through its other entries)", _island_severity(isl, ports))
+                  for n, h in zip(isl.entries, has) if not h]
+        c_ref = cols[(isl.entries[q].key, isl.entries[q].cavity)]
+        idx: list[int] = []  # the branch of each kept terminal
+        rows: list[int] = []  # its row among the island's terminals (ties, then entries[1:])
+        for r, name in enumerate(isl.ports):
+            if name in tie_of:
+                idx.append(tie_of[name])
+                rows.append(r)
+        for e in range(1, len(isl.entries)):
+            if has[e] and e != q:
+                idx.append(len(w))
+                rows.append(n_p + e - 1)
+                n = isl.entries[e]
+                w.append(1.0)
+                col.append(c_ref)
+                x.append(cols[(n.key, n.cavity)])
+                v.append(-1.0)
+        if not idx:
+            continue
+        m = np.zeros((n_p + len(isl.entries) - 1, len(idx)))
+        m[rows, np.arange(len(idx))] = 1.0
+        if q:  # entries[0] left open: the current leaves through entries[q], the island re-referenced to it
+            m[n_p + q - 1] = -1.0
+        stamps.append((np.asarray(idx, dtype=np.int64), isl, m))
+    nb = len(col)
+    big = np.zeros((nb, nb))
+    big[:n_ties, :n_ties] = lmat
+    for idx, isl, m in stamps:
+        barrels = isl.plate_l[0] * np.ones((m.shape[0], m.shape[0]))  # entries[0]'s: every terminal's current
+        n_p = len(isl.ports)
+        barrels[np.arange(n_p, m.shape[0]), np.arange(n_p, m.shape[0])] += np.asarray(isl.plate_l[1:])
+        big[np.ix_(idx, idx)] += m.T @ barrels @ m
+    t_all = np.zeros((nb, len(kept)))
+    t_all[:n_ties] = t
+    return _Lift(kept, notes, big, t_all, np.asarray(col, dtype=np.int64), np.asarray(w),
+                 np.asarray(x, dtype=np.int64), np.asarray(v), stamps)
 
 
-def _system(z_vias: np.ndarray, f: np.ndarray, lmat: np.ndarray, t: np.ndarray, c: np.ndarray) -> np.ndarray:
-    """z_board's matrix [[W, -T], [T^T, 0]] (F, n_b + P, n_b + P) at the frequencies f, W = Z_v[c, c] + j w L."""
+def _system(z_vias: np.ndarray, f: np.ndarray, lift: _Lift) -> np.ndarray:
+    """z_board's matrix [[W, -T], [T^T, 0]] (F, n_b + P, n_b + P) at the frequencies f: W = A^T Z_v A + Z_br, A the
+    branches' column incidence (Z_v[c, c] alone without islands), Z_br = j w L plus each island's terminal block."""
+    t, c = lift.t, lift.c
     nb, p = t.shape
     jw = 2j * math.pi * f[:, None, None]
     a = np.zeros((len(f), nb + p, nb + p), dtype=np.complex128)
-    a[:, :nb, :nb] = z_vias[:, c[:, None], c] + jw * lmat
+    if lift.w is None:
+        a[:, :nb, :nb] = z_vias[:, c[:, None], c] + jw * lift.lmat
+    else:  # A^T Z_v A with A = w at c (+ v at x): the second columns' terms only over the branches that have one
+        w = lift.w
+        s = np.flatnonzero(lift.v)
+        x, v = lift.x[s], lift.v[s]
+        blk = a[:, :nb, :nb]
+        blk[...] = z_vias[:, c[:, None], c] * np.outer(w, w)
+        blk[:, :, s] += z_vias[:, c[:, None], x] * np.outer(w, v)
+        blk[:, s, :] += z_vias[:, x[:, None], c] * np.outer(v, w)
+        blk[:, s[:, None], s] += z_vias[:, x[:, None], x] * np.outer(v, v)
+        blk += jw * lift.lmat
+        for idx, isl, m in lift.stamps:
+            a[:, idx[:, None], idx] += np.einsum("ia,fij,jb->fab", m, z_island(isl, f), m)
     a[:, :nb, nb:] = -t
     a[:, nb:, :nb] = t.T
     return a
 
 
 def z_board(z_vias: np.ndarray, f: np.ndarray, ports: list[Port], branches: list[Branches | None],
-            cols: dict[tuple[str, int], int]) -> tuple[np.ndarray, list[int], list[Note]]:
+            cols: dict[tuple[str, int], int], islands: list[PathIsland] = ()
+            ) -> tuple[np.ndarray, list[int], list[Note]]:
     """(Z_board (F, P, P) at the pad ports, kept, notes): the via-level Z (F, Vp, Vp) at the frequencies f (Hz) lifted
     through each port's branch network (`branches[i]` of `ports[i]`, port_branches; rows to columns by `cols`,
-    port_columns); P = len(kept), kept the indices into ports of the ports in it (module docstring)."""
+    port_columns) and the path islands (paths.find_islands' port islands, then find_bridges' bridges; their entries
+    columns of the same Z); P = len(kept), kept the indices into ports of the ports in it (module docstring)."""
     z_vias = np.asarray(z_vias)
     f = np.atleast_1d(np.asarray(f, dtype=np.float64))
     if z_vias.ndim != 3 or z_vias.shape[1] != z_vias.shape[2]:
@@ -187,40 +360,47 @@ def z_board(z_vias: np.ndarray, f: np.ndarray, ports: list[Port], branches: list
         raise ValueError(f"z_board: {len(f)} frequencies for {len(z_vias)} via-level matrices")
     if not (f > 0).all():
         raise ValueError("z_board: frequencies must be > 0 Hz")
-    kept, notes, lmat, t, c = _lift(ports, branches, cols)
-    nb, p = t.shape
+    lift = _lift(ports, branches, cols, islands)
+    nb, p = lift.t.shape
     out = np.zeros((len(f), p, p), dtype=np.complex128)
     if not p:
-        return out, kept, notes
+        return out, lift.kept, lift.notes
     n = nb + p
     for fs in _blocks(len(f), 16 * n * (n + p)):
         rhs = np.zeros((len(f[fs]), n, p), dtype=np.complex128)
         rhs[:, nb:] = np.eye(p)
-        out[fs] = np.linalg.solve(_system(z_vias[fs], f[fs], lmat, t, c), rhs)[:, nb:]
-    return out, kept, notes
+        out[fs] = np.linalg.solve(_system(z_vias[fs], f[fs], lift), rhs)[:, nb:]
+    return out, lift.kept, lift.notes
 
 
 def column_currents(z_vias: np.ndarray, f: float, ports: list[Port], branches: list[Branches | None],
-                    cols: dict[tuple[str, int], int], i_port: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+                    cols: dict[tuple[str, int], int], i_port: np.ndarray, islands: list[PathIsland] = ()
+                    ) -> tuple[np.ndarray, np.ndarray]:
     """(i (Vp,), V (P,)) at one frequency f (Hz) for the port currents i_port (P,, into the board at the kept ports,
     z_board's order): each port's current split over its branches as z_board's network splits it (its system with
-    [0; I] on the right), summed per via column of z_vias (Vp, Vp) (a column with no branch carries none); V the port
-    voltages, Z_board I. ports, branches and cols as z_board."""
+    [0; I] on the right), each branch's current put on its columns by its incidence (an island's entry branch +1 at
+    its reference entry, -1 at its own; a series tie half at each island's reference) and summed per via column of
+    z_vias (Vp, Vp) (a column with no branch carries none); V the port voltages, Z_board I. ports, branches, cols and
+    islands as z_board."""
     z_vias = np.asarray(z_vias)
     if z_vias.ndim != 2 or z_vias.shape[0] != z_vias.shape[1]:
         raise ValueError(f"column_currents: the via-level Z must be (Vp, Vp), got {z_vias.shape}")
     if not f > 0:
         raise ValueError(f"column_currents: frequency must be > 0 Hz, got {f!r}")
-    _, _, lmat, t, c = _lift(ports, branches, cols)
-    nb, p = t.shape
+    lift = _lift(ports, branches, cols, islands)
+    nb, p = lift.t.shape
     i_port = np.asarray(i_port, dtype=np.complex128)
     if i_port.shape != (p,):
         raise ValueError(f"column_currents: {i_port.shape} port currents for {p} ports in Z_board")
     rhs = np.zeros(nb + p, dtype=np.complex128)
     rhs[nb:] = i_port
-    x = np.linalg.solve(_system(z_vias[None], np.array([float(f)]), lmat, t, c)[0], rhs)
+    x = np.linalg.solve(_system(z_vias[None], np.array([float(f)]), lift)[0], rhs)
     i = np.zeros(len(z_vias), dtype=np.complex128)
-    np.add.at(i, c, x[:nb])
+    if lift.w is None:
+        np.add.at(i, lift.c, x[:nb])
+    else:
+        np.add.at(i, lift.c, lift.w * x[:nb])
+        np.add.at(i, lift.x, lift.v * x[:nb])
     return i, x[nb:]
 
 
