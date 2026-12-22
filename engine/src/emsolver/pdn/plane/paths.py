@@ -15,11 +15,25 @@ window, less the plate region of each cavity whose plate of that net lies on tha
 that hold a via or plated hole of the net filled back (the antipads the other plate cuts around the net's own vias,
 which the mesh fills back for attached vias). The island is what connects to the ports' pads through that copper and
 the net's via barrels.
+- Reference-net islands (ruling R3.2) are made of the layers from each port's mounting layer inward to the first
+  layer that holds a plate of the net (a cavity's plate of it, anywhere on the board), that layer included; rail-net
+  islands of every layer. The loop closes on that plate: reference copper reached deeper only adds parallel paths of
+  larger loop area, and dropping them can only raise L (Thomson: the conservative side), where full-board reference
+  fills would otherwise make the island the whole board. Copper on the other layers still faces the island's (h_ret).
+- A via's pad is copper of a layer only where other copper of its net on that layer touches it, directly or through
+  such pads (ruling R3.4): a ring alone in its antipad is not a current path, the barrel carries the current past it
+  (and it is no facing copper, and no antipad copper of the barrel term, either).
 
 Window. The box around the island's port pads grown by PATH_WINDOW0_M, doubled while some port reaches no entry, or
 while some port's L (port_l_h: its own path, the other ports open, all entries shorted) changes by more than
-PATH_WINDOW_RTOL, up to PATH_WINDOW_MAX_M; the island is the last window's. A port whose copper reaches no plate at
-the cap has no island: a note names its net, the layers of the copper searched and the window.
+max(PATH_WINDOW_RTOL L, PATH_WINDOW_ATOL_H) (ruling R3.1), up to PATH_WINDOW_MAX_M; the island is the last window's
+(PathIsland.window_m). Removing copper can only raise the minimum-energy L (Thomson), so a truncated window errs on
+the conservative side, by about its last change: 5 pH is under 2 % of an 0402 decap's loop.
+- Cell budget (ruling R3.5): a doubling whose window holds more than PATH_MAX_CELLS copper cells (counted as its
+  layers are rasterized, before any network) is not taken. The island keeps the last window, with an INFO note
+  "search stopped at <W> mm: cell budget" (conservative, as above). The first window is always built.
+- A port whose copper reaches no plate at the cap (or where the budget stopped the search) has no island: a note
+  names its net, the layers of the copper searched and the window (and the budget, where it stopped the search).
 
 Network: the DC solver's cut-cell network (dc/grid.py, dc/network.py, dc/vias.py) on a PATH_H_M grid, one node per
 copper cell of each layer, links between neighbours from the copper on their shared face (L_face).
@@ -30,11 +44,17 @@ copper cell of each layer, links between neighbours from the copper on their sha
   takes its two cells' mean (each holds half of it), a spreading term its geometric factor over Lsq.
   * h_ret: Stackup.z_between from the cell's layer to the nearest other layer holding copper of the rail or the
     reference net at the cell (coverage >= 1/2): the closing current flows on whichever copper faces it. A cell with
-    none takes the distance to the farthest copper layer, and the island a CAUTION note.
+    none takes the distance to the farthest copper layer. The island gets a CAUTION note when those cells hold at
+    least PATH_NO_FACING_SHARE of its inductive energy in the share solve (below; ruling R3.4), a link's energy
+    g_l dv^2 being its two cells' in proportion to their Lsq: the rims of via pads in their antipads hold next to
+    none, a trace with no plane under it nearly all.
   * F: the microstrip fringing factor microstrip_l_per_m(w, h_ret) w / (mu0 h_ret) (Hammerstad, mounting.py) of a
     track cell, w the width of its nearest track or arc; 1 for pours, pads and via pads (w >= 10 h_ret).
-  * Where the facing copper is a cell of the same island (a pair carrying the loop's out and back currents), each
-    cell takes half, mu0 h_ret F / 2: the pair's loop energy is split between its two conductors.
+  * Where the facing copper is a cell of the same island, or of an island of the other net that shares a port with
+    this one (ruling R3.3: a rail trace over its port's GND trace), the two carry the loop's out and back currents:
+    each cell takes half, mu0 h_ret F / 2, the pair's loop energy split between its two conductors. That other island
+    is the other net's copper outside its plates joined to these ports' pads of that net (layers as above), found in
+    this island's window.
   * Via barrels, the mounting model's barrel term: between two layers it connects, the barrel's flux is the cells'
     (the sheets' L hold the field down to the barrel, as the near closure's strips: mount_inductance, R20.5); each
     plate of copper it passes in an antipad (copper within its pad radius + ANTIPAD_REACH_M) adds
@@ -71,7 +91,8 @@ Outputs per port: port_r_ohm and port_l_h its driving-point R and L with the oth
 shorted; port_mm its path length weighted by that inductive solve's current (the integral of |K| over the copper
 over the port current, K the sheet current, plus each barrel's length times its current). t_eff is the copper
 thickness weighted the same way in the share solve: z_island scales r_dc by the plates' skin rule at that
-thickness. CAUTION where a path is longer than lambda/10 at f_max is the run's (plane/run.py), which knows f_max.
+thickness. window_m is the search window the island was built in, cells its copper cells there (port ties included).
+CAUTION where a path is longer than lambda/10 at f_max is the run's (plane/run.py), which knows f_max.
 
 Units: m, ohm, H.
 """
@@ -105,7 +126,7 @@ from ...geometry import (
     pad_polygon,
 )
 from ...model import Board, Pad
-from ...notes import CAUTION, UNVALIDATED, Note
+from ...notes import CAUTION, INFO, UNVALIDATED, Note
 from ...project import RailSpec
 from ..mounting import microstrip_l_per_m
 from .branch import SPD_RTOL
@@ -125,10 +146,13 @@ PATH_H_M = 0.1e-3  # cut-cell size of path networks (faces carry narrow tracks e
 PATH_WINDOW0_M = 4e-3  # first window: this far beyond the island's port pads' bounding box
 PATH_WINDOW_MAX_M = 32e-3  # the window doubles up to this
 PATH_WINDOW_RTOL = 0.02  # doubling stops when every port's path L changes by less than this
+PATH_WINDOW_ATOL_H = 5e-12  # or by less than this (ruling R3.1)
+PATH_MAX_CELLS = 400_000  # a doubling whose window holds more copper cells than this is not taken (ruling R3.5)
 PATH_EDGE_SEG_M = 1e-3  # a run of plate-edge contact is split into entries at most this long
 PATH_MIN_SHARE = 0.05  # an entry carrying less of the inductive current is folded into its nearest kept one
 PATH_MAX_NODES = 8  # entries per island
 PATH_BARREL_LN_MIN = 1e-3  # a barrel segment with no antipad term: mu0 z / (2 pi) times this (a short kept finite)
+PATH_NO_FACING_SHARE = 0.01  # the no-facing CAUTION: from this share of the island's inductive energy (ruling R3.4)
 _SIGMA = 1.0 / RHO_CU_20
 _X_LINKS = ((slice(None), slice(None, -1)), (slice(None), slice(1, None)))  # (j, i) - (j, i + 1), as dc.network
 _Y_LINKS = ((slice(None, -1), slice(None)), (slice(1, None), slice(None)))  # (j, i) - (j + 1, i)
@@ -151,6 +175,8 @@ class PathIsland:
     port_mm: tuple[float, ...]  # per port: inductive-current-weighted path length
     notes: tuple[Note, ...]
     shares: tuple[float, ...] = ()  # per entry: its share of the inductive current, every port tie at 1 (descending)
+    window_m: float = 0.0  # the window of the search the island was built in (module docstring: Window)
+    cells: int = 0  # its copper cells in that window (port ties included)
 
 
 def z_island(isl: PathIsland, f: np.ndarray) -> np.ndarray:
@@ -192,6 +218,26 @@ def _filled_back(geom, pts: np.ndarray):
                          if i in drop else g for i, g in enumerate(parts)])
 
 
+def _touching(discs: list, others: list) -> list:
+    """The via pads of `discs` that other copper of their net on the layer (`others`) touches, directly or through
+    such pads (within 2 HAIRLINE, the gap window() closes). A pad alone in its antipad is not a sheet: the barrel
+    carries the current past it (ruling R3.4)."""
+    if not discs or not others:
+        return []
+    arr = np.empty(len(discs), dtype=object)
+    arr[:] = discs
+    oth = np.empty(len(others), dtype=object)
+    oth[:] = others
+    tree, keep = shapely.STRtree(arr), np.zeros(len(discs), dtype=bool)
+    keep[tree.query(oth, predicate="dwithin", distance=2 * HAIRLINE)[1]] = True  # each large polygon prepared once
+    new = np.flatnonzero(keep)
+    while len(new):
+        near = np.unique(tree.query(arr[new], predicate="dwithin", distance=2 * HAIRLINE)[1])
+        new = near[~keep[near]]
+        keep[new] = True
+    return [d for d, k in zip(discs, keep) if k]
+
+
 class _Ctx:
     """One find_islands call: the board, its cavities and the rail, with the copper looked up once."""
 
@@ -204,12 +250,41 @@ class _Ctx:
         self._zones: dict = {}
         self._plates: dict = {}
         self._subs: dict = {}
+        self._off_plate: dict = {}
+        self._windows: dict = {}  # window()'s results, by box (the last two boxes)
 
     def other(self, net: str) -> str:
         return self.ref_net if net == self.net else self.net
 
     def plate_layer(self, c: Cavity, net: str) -> str:
         return c.rail_layer if net == self.net else c.ref_layer
+
+    def pads_off_plate(self, port: Port, net: str) -> list[Pad]:
+        """The port's pads of `net` that do not lie on a plate of it (module docstring: Which ports)."""
+        key = (port.name, net)
+        if key not in self._off_plate:
+            self._off_plate[key] = [p for p in self.board.pads
+                                    if p.ref == port.ref and p.net == net and not _on_plate(self, p, net)]
+        return self._off_plate[key]
+
+    def layers_for(self, net: str, ports: list[Port]) -> set[str] | None:
+        """The copper layers an island of `net` holding these ports is made of (module docstring: Copper, ruling R3.2):
+        for the reference net each port's mounting layer and the layers inward from it to the first plate of the net
+        (included); None, every layer, for the rail."""
+        if net == self.net:
+            return None
+        names = [c.name for c in self.st.copper]
+        plates = {self.plate_layer(c, net) for c in self.cavities}
+        out: set[str] = set()
+        for p in ports:
+            k = self.st.index(p.layer)
+            step = 1 if 2 * k < len(names) - 1 else -1  # inward: toward the far side of the stackup
+            while 0 <= k < len(names):
+                out.add(names[k])
+                if names[k] in plates:
+                    break
+                k += step
+        return out
 
     def sub(self, net: str) -> int:
         if net not in self._subs:
@@ -229,9 +304,20 @@ class _Ctx:
         return self._zones[key]
 
     def window(self, layer: str, net: str, bx) -> tuple:
-        """The net's copper on `layer` inside the box bx (as geometry.copper: tracks, arcs, pads, fills, and via pads
-        where the net has copper on the layer; gaps under 2 HAIRLINE closed), its pads, fills and via pads alone,
-        and its tracks and arcs as (centre lines, widths)."""
+        """The net's copper on `layer` inside the box bx (as geometry.copper: tracks, arcs, pads, fills, and via pads;
+        gaps under 2 HAIRLINE closed), its pads, fills and via pads alone, and its tracks and arcs as (centre lines,
+        widths). A via's pad is copper only where other copper of the net touches it (ruling R3.4; _touching)."""
+        b = bx.bounds
+        if b not in self._windows:
+            if len(self._windows) >= 2:
+                del self._windows[next(iter(self._windows))]
+            self._windows[b] = {}
+        got = self._windows[b]
+        if (layer, net) not in got:
+            got[(layer, net)] = self._window(layer, net, bx)
+        return got[(layer, net)]
+
+    def _window(self, layer: str, net: str, bx) -> tuple:
         key, b = (layer, net), bx.bounds
         lines, widths, wide = [], [], []
         for t in self.idx.tracks.get(key, ()):
@@ -253,18 +339,20 @@ class _Ctx:
         for z in self._zone_polys(layer, net):
             if _near(z.bounds, b):
                 wide.append(z.intersection(bx))
-        if any(key in d for d in (self.idx.tracks, self.idx.arcs, self.idx.pads, self.idx.zones)):
+        arr = np.empty(len(lines), dtype=object)
+        arr[:] = lines
+        tracks = list(shapely.buffer(arr, np.asarray(widths) / 2, quad_segs=QUAD_SEGS)) if lines else []
+        if tracks or wide:
             li = self.st.index(layer)
+            discs = []
             for v in self.idx.vias.get(net, ()):
                 lo, hi = sorted((self.st.index(v.layers[0]), self.st.index(v.layers[1])))
                 r = v.diameter / 2
                 if lo <= li <= hi and _near((v.center[0] - r, v.center[1] - r, v.center[0] + r, v.center[1] + r), b):
-                    wide.append(_disc(self.idx, v))
+                    discs.append(_disc(self.idx, v))
+            wide += _touching(discs, [*tracks, *wide])
         if not lines and not wide:
             return MultiPolygon(), MultiPolygon(), ([], [])
-        arr = np.empty(len(lines), dtype=object)
-        arr[:] = lines
-        tracks = list(shapely.buffer(arr, np.asarray(widths) / 2, quad_segs=QUAD_SEGS)) if lines else []
         full = unary_union([*tracks, *wide])
         full = full.buffer(HAIRLINE, join_style="mitre").buffer(-HAIRLINE, join_style="mitre").intersection(bx)
         return _as_multi(full), _as_multi(unary_union(wide).intersection(bx)) if wide else MultiPolygon(), (
@@ -315,14 +403,21 @@ class _Entry:  # an entry candidate: plate groups held at one potential
 class _Build:
     """The R and L networks of one group of ports (one net) in one window, and their reduction (module docstring)."""
 
-    def __init__(self, ctx: _Ctx, net: str, group: list[tuple[Port, list[Pad]]], w: float):
+    def __init__(self, ctx: _Ctx, net: str, group: list[tuple[Port, list[Pad]]], w: float, *,
+                 budget: int | None = None, bx=None, component_only: bool = False):
+        """budget: PATH_MAX_CELLS for a doubling (over it the build stops at over_budget, ruling R3.5); bx: the
+        window's box when given (a partner build, _partner), else the ports' pads' box grown by w; component_only:
+        the island's copper alone, no entries, weights or reduction (_partner)."""
         self.ctx, self.net, self.group, self.w = ctx, net, group, w
+        self.budget, self.component_only = budget, component_only
+        self.over_budget = False
+        self.budget_stop = False  # set by _grow: the next doubling was over the budget (ruling R3.5)
         self.reached = False
         self.entries: list[_Entry] = []
         self.island_layers: list[str] = []
         self.error: str | None = None
         self.port_l: np.ndarray | None = None
-        self.ok = self._grid()
+        self.ok = self._grid(bx)
         if self.ok:
             self._links()
             self._groups()
@@ -333,52 +428,63 @@ class _Build:
                     self._reduce_l()
 
     # -- geometry and nodes
-    def _grid(self) -> bool:
+    def _grid(self, bx) -> bool:
         ctx, h = self.ctx, PATH_H_M
         pads = [p for _, ps in self.group for p in ps]
         polys = [pad_polygon(p) for p in pads]
-        x0 = min(g.bounds[0] for g in polys) - self.w
-        y0 = min(g.bounds[1] for g in polys) - self.w
-        x1 = max(g.bounds[2] for g in polys) + self.w
-        y1 = max(g.bounds[3] for g in polys) + self.w
-        self.bx = box(x0, y0, x1, y1)
+        if bx is None:
+            bx = box(min(g.bounds[0] for g in polys) - self.w, min(g.bounds[1] for g in polys) - self.w,
+                     max(g.bounds[2] for g in polys) + self.w, max(g.bounds[3] for g in polys) + self.w)
+        self.bx = bx
         self.bounds = self.bx.bounds
         nx, ny = grid_shape(self.bounds, h)
         sub = ctx.sub(self.net)
+        allowed = ctx.layers_for(self.net, [p for p, _ in self.group])
         self.layers, self.grids, self.wide_cov, self.plate_cov, self.lines, self.pad_cov = [], [], [], [], [], []
         pad_layers = {}
         for p, g in zip(pads, polys):
             for layer in p.layers:
                 pad_layers.setdefault(layer, []).append(g)
+        masks, n = [], 0
         for c in ctx.st.copper:
+            if allowed is not None and c.name not in allowed:
+                continue
             full, wide, lines = ctx.window(c.name, self.net, self.bx)
             if full.is_empty:
                 continue
-            self.layers.append(c.name)
-            self.grids.append(rasterize(full, self.bounds, h, sub, c.name))
-            self.wide_cov.append(_coverage(wide, self.bounds, h, sub))
-            pl = ctx.plate(c.name, self.net)
-            pl = pl.intersection(self.bx) if not pl.is_empty else pl
-            self.plate_cov.append(_coverage(pl, self.bounds, h, sub))
-            self.pad_cov.append(_coverage(unary_union(pad_layers[c.name]), self.bounds, h, sub)
-                                if c.name in pad_layers else np.zeros((ny, nx)))
-            self.lines.append(lines)
-        if not self.layers:
-            return False
-        nl = len(self.layers)
-        self.node_index = np.full((nl, ny, nx), -1, dtype=np.int64)
-        n = 0
-        for li, g in enumerate(self.grids):  # as dc.network.solve_dc_once: every cell with copper on a face is a node
-            m = g.coverage >= MIN_COVERAGE
+            g = rasterize(full, self.bounds, h, sub, c.name)
+            m = g.coverage >= MIN_COVERAGE  # as dc.network.solve_dc_once: every cell with copper on a face is a node
             fx, fy = g.fx >= MIN_FACE, g.fy >= MIN_FACE
             m[:, :-1] |= fx
             m[:, 1:] |= fx
             m[:-1, :] |= fy
             m[1:, :] |= fy
+            n += int(m.sum())
+            if self.budget is not None and n > self.budget:
+                self.over_budget = True
+                return False
+            masks.append(m)
+            self.layers.append(c.name)
+            self.grids.append(g)
+            pl = ctx.plate(c.name, self.net)
+            pl = pl.intersection(self.bx) if not pl.is_empty else pl
+            self.plate_cov.append(_coverage(pl, self.bounds, h, sub))
+            if self.component_only:
+                continue
+            self.wide_cov.append(_coverage(wide, self.bounds, h, sub))
+            self.pad_cov.append(_coverage(unary_union(pad_layers[c.name]), self.bounds, h, sub)
+                                if c.name in pad_layers else np.zeros((ny, nx)))
+            self.lines.append(lines)
+        if not self.layers:
+            return False
+        self.node_index = np.full((len(self.layers), ny, nx), -1, dtype=np.int64)
+        k = 0
+        for li, m in enumerate(masks):
             cnt = int(m.sum())
-            self.node_index[li][m] = np.arange(n, n + cnt)
-            n += cnt
+            self.node_index[li][m] = np.arange(k, k + cnt)
+            k += cnt
         self.n_cells = n
+        nl = len(self.layers)
         li_, jj, ii = np.nonzero(self.node_index >= 0)  # raw-major order: the k-th is node k
         self.c_li, self.c_j, self.c_i = li_, jj, ii
         self.c_cov = np.array([0.0]) if n == 0 else np.concatenate(
@@ -481,7 +587,7 @@ class _Build:
         self.island_layers = [self.layers[k] for k in sorted(isl_layers)]
         ci = self.live & ((self.g_island[ga] & self.g_plate[gb]) | (self.g_plate[ga] & self.g_island[gb]))
         self.contact = ci  # links from the island into a plate
-        if not ci.any():
+        if not ci.any() or self.component_only:
             return
         reach = set(np.where(self.g_island[ga[ci]], comp[ga[ci]], comp[gb[ci]]).tolist())
         self.reached = bool(len(pg) == len(self.group) and all(comp[g] in reach for g in pg))
@@ -557,30 +663,38 @@ class _Build:
         ctx, st, h = self.ctx, self.ctx.st, PATH_H_M
         other = ctx.other(self.net)
         names = [c.name for c in st.copper]
-        any_cov = {}
-        for c in names:
-            cov = self.grids[self.layers.index(c)].coverage.astype(np.float64) if c in self.layers else 0.0
-            oth = ctx.window(c, other, self.bx)[0]
-            any_cov[c] = cov + _coverage(oth, self.bounds, h, ctx.sub(other))
+        covs: dict[str, np.ndarray] = {}
+
+        def any_cov(o: str) -> np.ndarray:  # rail and reference copper on layer o, looked up as the search needs it
+            if o not in covs:
+                own = (self.grids[self.layers.index(o)].coverage.astype(np.float64) if o in self.layers
+                       else _coverage(ctx.window(o, self.net, self.bx)[0], self.bounds, h, ctx.sub(self.net)))
+                covs[o] = own + _coverage(ctx.window(o, other, self.bx)[0], self.bounds, h, ctx.sub(other))
+            return covs[o]
+
+        partner = self._partner()
         isl_node = self.g_island[self.grp]
         lsq = np.zeros(self.n_cells)
-        self.no_facing: list[str] = []
+        self.no_face = np.zeros(self.n_cells, dtype=bool)
         for k, layer in enumerate(self.layers):
             sel = np.flatnonzero(self.c_li == k)
             jj, ii = self.c_j[sel], self.c_i[sel]
             hret = np.full(len(sel), np.nan)
             same = np.zeros(len(sel), dtype=bool)
             for o in sorted((x for x in names if x != layer), key=lambda x: (st.z_between(layer, x), st.index(x))):
-                hit = np.isnan(hret) & (any_cov[o][jj, ii] >= 0.5)
+                if not np.isnan(hret).any():
+                    break
+                hit = np.isnan(hret) & (any_cov(o)[jj, ii] >= 0.5)
                 if not np.any(hit):
                     continue
                 hret[hit] = st.z_between(layer, o)
                 if o in self.layers:
                     nid = self.node_index[self.layers.index(o)][jj[hit], ii[hit]]
                     same[hit] = (nid >= 0) & isl_node[np.maximum(nid, 0)]
+                if o in partner:
+                    same[hit] |= partner[o][jj[hit], ii[hit]]
             none = np.isnan(hret)
-            if np.any(none & isl_node[sel]):
-                self.no_facing.append(layer)
+            self.no_face[sel] = none
             hret[none] = max(st.z_between(layer, x) for x in names)
             f = np.ones(len(sel))
             lines, widths = self.lines[k]
@@ -613,6 +727,27 @@ class _Build:
             skip = near_of.get((name, la, lb))
             g_l[k] = 1.0 / self._barrel_l((x, y), drill, la, lb, skip)
         self.g_l = g_l
+
+    def _partner(self) -> dict[str, np.ndarray]:
+        """Per layer, the cells (this window's grid) of the other net's islands that share a port with this one: the
+        other net's copper outside its plates joined to these ports' pads of that net, as an island of their own would
+        hold it in this window (ruling R3.3)."""
+        ctx = self.ctx
+        other = ctx.other(self.net)
+        group = [(p, pads) for p, _ in self.group if other != self.net and (pads := ctx.pads_off_plate(p, other))]
+        if not group:
+            return {}
+        b = _Build(ctx, other, group, self.w, bx=self.bx, component_only=True)
+        if not b.ok or b.error is not None or not b.g_island.any():
+            return {}
+        cells = np.flatnonzero(b.g_island[b.grp[:b.n_cells]])
+        out = {}
+        for k, layer in enumerate(b.layers):
+            mine = cells[b.c_li[cells] == k]
+            mask = np.zeros(b.node_index.shape[1:], dtype=bool)
+            mask[b.c_j[mine], b.c_i[mine]] = True
+            out[layer] = mask
+        return out
 
     def _edge_correction(self) -> np.ndarray:
         """Per in-plane link: h / (h - d), d its part inside the terminal's copper where exactly one end is a terminal
@@ -669,8 +804,8 @@ class _Build:
         for c in st.copper[lo + 1:hi]:
             if c.name == skip:
                 continue
-            d = min((shapely.distance(self.ctx.window(c.name, n, self.bx)[0], pt)
-                     for n in (self.net, self.ctx.other(self.net))), default=math.inf)
+            near = [self.ctx.window(c.name, n, self.bx)[0] for n in (self.net, self.ctx.other(self.net))]
+            d = min((shapely.distance(g, pt) for g in near if not g.is_empty), default=math.inf)  # none: no term
             if d <= drill / 2 + ANTIPAD_REACH_M:
                 out += MU0 * c.thickness / (2 * math.pi) * math.log(max(d, r + 0.2e-3) / r)
         return out
@@ -696,8 +831,13 @@ class _Build:
 
     @staticmethod
     def _factor(lap: sp.csc_matrix, n_i: int):
-        """Sparse LU of the interior block (symmetric ordering: the block is symmetric positive definite)."""
-        return splu(lap[:n_i, :n_i].tocsc(), permc_spec="MMD_AT_PLUS_A") if n_i else None
+        """Sparse LU of the interior block. The block is symmetric positive definite (every interior cell is joined to
+        a port's tie): a symmetric ordering and no pivoting, SuperLU's symmetric mode (on Kria's largest islands ten
+        times faster than its default threshold pivoting, the same fill)."""
+        if not n_i:
+            return None
+        return splu(lap[:n_i, :n_i].tocsc(), permc_spec="MMD_AT_PLUS_A", diag_pivot_thresh=0.0,
+                    options={"SymmetricMode": True})
 
     @staticmethod
     def _schur(lap, lu, n_i: int) -> tuple[np.ndarray, np.ndarray]:
@@ -785,16 +925,33 @@ class _Build:
         facing = [c for c in touching if (side < 0 and c.lower == layer) or (side > 0 and c.upper == layer)]
         return min(facing or touching, key=lambda c: (dist[c.index], c.index))
 
+    def _no_face_energy(self, v: np.ndarray) -> dict[str, float]:
+        """Per layer (stackup order), the share of the island's inductive energy that its cells with no copper facing
+        them hold, for the L network's node potentials v; {} when they hold under PATH_NO_FACING_SHARE in all (ruling
+        R3.4). A link's energy g_l dv^2 is its cells' in proportion to their Lsq (each holds its half of the link's
+        L); a barrel's is no cell's."""
+        dv = v[self.a] - v[self.b]
+        ok = self.live & np.isfinite(dv)
+        e = np.where(ok, self.g_l * np.where(ok, dv, 0.0) ** 2, 0.0)
+        total = float(e.sum())
+        cell = self.kind != _BARREL
+        ca, cb = self.cell_of[self.a[cell]], self.cell_of[self.b[cell]]
+        la, lb = self.lsq[ca], self.lsq[cb]
+        mine = e[cell] * (la * self.no_face[ca] + lb * self.no_face[cb]) / (la + lb)
+        if total <= 0 or mine.sum() < PATH_NO_FACING_SHARE * total:
+            return {}
+        per = np.bincount(self.c_li[ca], weights=mine, minlength=len(self.layers)) / total
+        return {self.layers[k]: float(x) for k, x in enumerate(per) if x > 0}
+
     def finish(self, key: str) -> tuple[PathIsland | None, list[Note]]:
         """The island of this window (module docstring: Terminals, Reduction, Outputs), or None and a note."""
         st, h = self.ctx.st, PATH_H_M
         k = len(self.group)
         names = [p.name for p, _ in self.group]
         notes: list[Note] = []
-        if self.no_facing:
-            notes.append(Note(f"path island {key} ({', '.join(names)}): {self.net} copper on "
-                              f"{', '.join(self.no_facing)} has no plane facing it: its inductance is approximate",
-                              CAUTION))
+        if self.budget_stop:
+            notes.append(Note(f"path island {key} ({', '.join(names)}): search stopped at {self.w * 1e3:.0f} mm: "
+                              f"cell budget", INFO))
         # share solve: every port tie at 1, every entry at 0
         n_i, x_p = self._n_i, self._x_p
         v_i = -x_p @ np.ones(k) if n_i else np.zeros(0)
@@ -803,6 +960,12 @@ class _Build:
         out = -(lap_e[n_i + k:, :] @ v_red)
         shares = out / out.sum() if out.sum() > 0 else np.full(len(out), 1.0 / len(out))
         v_raw = self._potentials(red, v_red)
+        no_face = self._no_face_energy(v_raw)
+        if no_face:
+            share = sum(no_face.values())
+            notes.append(Note(f"path island {key} ({', '.join(names)}): {self.net} copper on {', '.join(no_face)} "
+                              f"has no plane facing it ({share * 100:.0f} % of the island's inductive energy): its "
+                              f"inductance is approximate", CAUTION))
         # edge entries' centres: their plate cells weighted by the current into them
         i_link = self.g_l * (v_raw[self.a] - v_raw[self.b])
         into = np.zeros(self.n_cells)
@@ -871,7 +1034,8 @@ class _Build:
             arr.setflags(write=False)
         return PathIsland(key, self.net, tuple(names), tuple(nodes), tuple(plate_l), r_dc, l_mat, float(t_eff),
                           tuple(float(x) for x in np.diag(z_r)), tuple(float(x) for x in self.port_l),
-                          tuple(port_mm), tuple(notes), f_shares), notes
+                          tuple(port_mm), tuple(notes), f_shares, self.w,
+                          int(self.g_island[self.grp[:self.n_cells]].sum())), notes
 
     def _via_plate_l(self, e: _Entry, cav: Cavity) -> float:
         """A via entry's plate_l: its barrel through the near plate of its cavity (the cavity's other plate) where it
@@ -937,15 +1101,21 @@ def _fold(shares: np.ndarray, xyz: np.ndarray) -> list[tuple[int, list[int], flo
 
 def _grow(ctx: _Ctx, net: str, group, others) -> tuple[_Build | None, float, list]:
     """The window doubling (module docstring: Window) for one group of ports; stops early, returning the other
-    ports whose pads the island's copper reaches, when there are any (the caller merges them)."""
+    ports whose pads the island's copper reaches, when there are any (the caller merges them). A doubling over
+    PATH_MAX_CELLS is not taken: the last window's build is returned, its budget_stop set (ruling R3.5)."""
     w, prev, b = PATH_WINDOW0_M, None, None
     while True:
-        b = _Build(ctx, net, group, w)
+        nb = _Build(ctx, net, group, w, budget=None if b is None else PATH_MAX_CELLS)
+        if nb.over_budget:
+            b.budget_stop = True
+            return b, b.w, []
+        b = nb
         hit = b.touches(others)
         if hit:
             return b, w, hit
         if b.reached and b.error is None:
-            if prev is not None and np.all(np.abs(b.port_l - prev) <= PATH_WINDOW_RTOL * np.abs(prev)):
+            if prev is not None and np.all(np.abs(b.port_l - prev)
+                                           <= np.maximum(PATH_WINDOW_RTOL * np.abs(prev), PATH_WINDOW_ATOL_H)):
                 break
             prev = b.port_l
         if w >= PATH_WINDOW_MAX_M * (1 - 1e-9):
@@ -954,11 +1124,12 @@ def _grow(ctx: _Ctx, net: str, group, others) -> tuple[_Build | None, float, lis
     return b, w, []
 
 
-def _no_plate_note(port: Port, net: str, layers: list[str], w: float) -> Note:
+def _no_plate_note(port: Port, net: str, layers: list[str], w: float, budget: bool = False) -> Note:
     severity = CAUTION if port.kind == "decap" else UNVALIDATED  # as find_ports: a decap left out is conservative
     searched = ", ".join(layers) if layers else "its pads' layers"
+    stop = f" (search stopped at {w * 1e3:.0f} mm: cell budget)" if budget else ""
     return Note(f"{port.name} ({port.kind}): its {net} copper outside the plates ({searched}) meets no {net} plate "
-                f"within {w * 1e3:.0f} mm of its pads: not in the plane model", severity)
+                f"within {w * 1e3:.0f} mm of its pads{stop}: not in the plane model", severity)
 
 
 def _net_islands(ctx: _Ctx, net: str, cands: list[tuple[Port, list[Pad]]]) -> tuple[list[_Build], list[Note]]:
@@ -979,9 +1150,10 @@ def _net_islands(ctx: _Ctx, net: str, cands: list[tuple[Port, list[Pad]]]) -> tu
             done = [(grp, x) for grp, x in done if not any(c[0].name in names for c in grp)]
             pending.insert(0, sorted(g + joined, key=lambda c: order[c[0].name]))
             continue
+        stop = b is not None and b.budget_stop
         if b is None or not b.ok or b.error is not None or not b.entries:
             for port, _ in g:
-                notes.append(_no_plate_note(port, net, b.island_layers if b is not None and b.ok else [], w)
+                notes.append(_no_plate_note(port, net, b.island_layers if b is not None and b.ok else [], w, stop)
                              if b is None or b.error is None
                              else Note(f"{port.name} ({port.kind}): {b.error}: not in the plane model", CAUTION))
             continue
@@ -992,9 +1164,9 @@ def _net_islands(ctx: _Ctx, net: str, cands: list[tuple[Port, list[Pad]]]) -> tu
                 if lone.reached and lone.error is None and len(g) > 1:
                     keep.append((port, pads))
                 else:
-                    notes.append(_no_plate_note(port, net, lone.island_layers, w))
+                    notes.append(_no_plate_note(port, net, lone.island_layers, w, stop))
             if len(keep) == len(g):  # each reaches a plate alone but not together: none can be placed
-                notes.extend(_no_plate_note(port, net, b.island_layers, w) for port, _ in keep)
+                notes.extend(_no_plate_note(port, net, b.island_layers, w, stop) for port, _ in keep)
             elif keep:
                 pending.insert(0, keep)
             continue
@@ -1018,7 +1190,7 @@ def find_islands(board: Board, spec: RailSpec, cavities: list[Cavity], ports: li
         for p in ports:
             if p.nodes:
                 continue
-            pads = [pd for pd in board.pads if pd.ref == p.ref and pd.net == net and not _on_plate(ctx, pd, net)]
+            pads = ctx.pads_off_plate(p, net)
             if pads:
                 cands.append((p, pads))
         builds, net_notes = _net_islands(ctx, net, cands)

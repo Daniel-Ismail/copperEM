@@ -14,7 +14,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 from cases import board_with
-from emsolver.constants import MU0, RHO_CU_20
+from emsolver.constants import MU0, PLATING_DEFAULT_M, RHO_CU_20
 from emsolver.model import (
     CopperLayer,
     Dielectric,
@@ -25,12 +25,16 @@ from emsolver.model import (
     Via,
     Zone,
 )
+from emsolver.notes import INFO
 from emsolver.pdn.mounting import microstrip_l_per_m
+from emsolver.pdn.plane import paths
 from emsolver.pdn.plane.cavities import find_cavities
 from emsolver.pdn.plane.paths import (
     PATH_MAX_NODES,
     PATH_MIN_SHARE,
+    PATH_WINDOW_ATOL_H,
     PATH_WINDOW_MAX_M,
+    PATH_WINDOW_RTOL,
     find_islands,
     z_island,
 )
@@ -259,3 +263,137 @@ def test_dc_results_unchanged():
     got = {"max_drop_v": r.solution.max_drop, "load_drops": r.solution.load_drops, "pad_drops": r.solution.pad_drops,
            "h_mm": r.h_used * 1e3, "delta": r.delta}
     assert_same_numbers(got, {k: golden[k] for k in got}, "dc")
+
+
+def test_window_stops_when_l_changes_by_under_the_absolute_tolerance(monkeypatch):
+    """R3.1: J1's GND pad 2.2 mm from the plate edge of a 20 mm wide GND pour. Its L falls by about 3.9 pH (3 %) from
+    the 4 mm window to the 8 mm one: over PATH_WINDOW_RTOL, under PATH_WINDOW_ATOL_H. The search stops at 8 mm (the
+    2 % rule alone doubled on to 16 mm)."""
+    board = _gnd_strip_board(20.0, 2.2, (1.0, 1.0))
+    l_at = {}
+    for w in (4e-3, 8e-3):  # the island of each window: the search capped there
+        monkeypatch.setattr(paths, "PATH_WINDOW_MAX_M", w)
+        l_at[w] = _islands(board, SPEC_J1)[0][0].port_l_h[0]
+    monkeypatch.undo()
+    assert PATH_WINDOW_RTOL * l_at[4e-3] < abs(l_at[8e-3] - l_at[4e-3]) < PATH_WINDOW_ATOL_H  # the case
+    isl = _islands(board, SPEC_J1)[0][0]
+    assert isl.window_m == pytest.approx(8e-3)
+    assert isl.port_l_h[0] == pytest.approx(l_at[8e-3], rel=1e-12)
+
+
+def _shared_plate_board(side: str, zones=()):
+    """The board of test_shared_plate_entry_attaches_in_the_cavity_facing_the_parts, plus `zones`."""
+    zones = [_zone("VDD", "F.Cu", 0, -10, 15, 10), _zone("VDD", "In2.Cu", 0, -10, 15, 10),
+             _zone("GND", "In1.Cu", -10, -10, 15, 10), *zones]
+    vias = [Via("GND", (-2 * MM, 0.0), 0.4 * MM, 0.2 * MM, ("F.Cu", "B.Cu"))]
+    return _board(zones, parts=[_part("C1", side, [("1", "VDD", 1, 0, 0.5, 0.5), ("2", "GND", -2, 0, 0.5, 0.5)])],
+                  vias=vias)
+
+
+def test_reference_island_ends_at_its_first_plate():
+    """R3.2: C1 (top) of the shared-plate board. A GND fill on B.Cu under everything, reached by C1's GND through via,
+    lies beyond In1, the first GND plate from F.Cu (and makes an In2/B.Cu cavity, which the island would enter too).
+    The GND island (its cells, its entries) is the one without that fill."""
+    spec = RailSpec("VDD", 1.0, "", [])
+    got = []
+    for zones in ((), (_zone("GND", "B.Cu", -10, -10, 15, 10),)):
+        islands, _, cavities = _islands(_shared_plate_board("F.Cu", zones), spec, decap_refs=["C1"])
+        gnd = [i for i in islands if i.net == "GND"]
+        assert len(gnd) == 1 and gnd[0].ports == ("C1",)
+        layers = {c.index: (c.upper, c.lower) for c in cavities}
+        got.append((gnd[0].cells, [(e.key, layers[e.cavity], e.xy, e.r) for e in gnd[0].entries]))
+    assert got[1] == got[0] and got[0][0] > 0
+
+
+def test_rail_island_over_its_own_gnd_island_takes_half_weight():
+    """R3.3: C1's VDD pad (F.Cu) and GND pad (In1, under it) feed 10 mm wide, 20 mm long traces, the VDD one on F.Cu
+    directly over the GND one on In1 (h = 0.03 mm), to the plates of the F.Cu/In1 cavity. The two islands are one loop,
+    each trace carrying half its energy: the port's L (its two islands in series) is mu0 h l / w within 3 % (Hammerstad
+    F at w / h = 333 is 0.985), each island's half of it; full weight on both gave 2x."""
+    length, w, h = 20.0, 10.0, 0.03
+    zones = [_zone("VDD", "F.Cu", 0, -10, 15, 10), _zone("GND", "In1.Cu", 0, -10, 15, 10)]
+    tracks = [_track("VDD", "F.Cu", (-length, 0), (1, 0), w), _track("GND", "In1.Cu", (-length, 0), (1, 0), w)]
+    x = (-length - 0.5) * MM
+    pads = [Pad("C1", "1", "VDD", ("F.Cu",), "rect", (x, 0.0), (1 * MM, w * MM), 0.0),
+            Pad("C1", "2", "GND", ("In1.Cu",), "rect", (x, 0.0), (1 * MM, w * MM), 0.0)]
+    board = _board(zones, tracks, [(pads, Footprint("C1", "", "", "F.Cu", (x, 0.0), 0.0))], h=h * MM)
+    islands, _, _ = _islands(board, RailSpec("VDD", 1.0, "", []), decap_refs=["C1"])
+    assert [(i.net, i.ports) for i in islands] == [("VDD", ("C1",)), ("GND", ("C1",))]
+    want = MU0 * h * length * MM / w
+    assert sum(i.port_l_h[0] for i in islands) == pytest.approx(want, rel=0.03)
+    assert all(i.port_l_h[0] == pytest.approx(want / 2, rel=0.03) for i in islands)
+
+
+def _via_board(scraps: bool):
+    """R1's VDD pad (F.Cu, x -12) feeds a 0.3 mm trace to a through via at x 2 (0.45 mm pad), whose B.Cu trace runs
+    back under it into the VDD plate on B.Cu (x -10..-4). GND on In1 and In2 under everything, each with a 0.55 mm
+    square antipad around the via. With `scraps`, VDD copper far away on In1 and In2 gives the via a pad on both,
+    alone in its antipad."""
+    a = 0.275
+    rings = [(-20, -10, 2 - a, 10), (2 + a, -10, 15, 10), (2 - a, -10, 2 + a, -a), (2 - a, a, 2 + a, 10)]
+    gnd = [Zone("GND", layer, [[(x0 * MM, y0 * MM), (x1 * MM, y0 * MM), (x1 * MM, y1 * MM), (x0 * MM, y1 * MM)]
+                               for x0, y0, x1, y1 in rings]) for layer in ("In1.Cu", "In2.Cu")]
+    zones = [_zone("VDD", "B.Cu", -10, -10, -4, 10), *gnd]
+    if scraps:
+        zones += [_zone("VDD", "In1.Cu", 60, 0, 61, 1), _zone("VDD", "In2.Cu", 60, 0, 61, 1)]
+    tracks = [_track("VDD", "F.Cu", (-12, 0), (2, 0), 0.3), _track("VDD", "B.Cu", (2, 0), (-5, 0), 0.3)]
+    vias = [Via("VDD", (2 * MM, 0.0), 0.45 * MM, 0.2 * MM, ("F.Cu", "B.Cu"))]
+    return _board(zones, tracks, [_link("R1", -12)], vias=vias)
+
+
+def test_via_through_stacked_antipads_is_no_sheet_and_no_caution():
+    """R3.4: the via's pads alone in their antipads (In1, In2) are not sheet cells: the island is the same with or
+    without them. The cells with no copper facing them (the rims of the via's pads) carry under 1 % of the island's
+    inductive energy: no CAUTION."""
+    got = []
+    for scraps in (False, True):
+        islands, notes, _ = _islands(_via_board(scraps), SPEC_R1)
+        assert [i.ports for i in islands] == [("R1",)]
+        assert not [n for n in notes if "no plane facing" in n]
+        got.append(islands[0])
+    assert got[1].cells == got[0].cells
+    assert got[1].port_l_h[0] == pytest.approx(got[0].port_l_h[0], rel=1e-9)
+
+
+def test_barrel_term_holds_where_the_via_net_has_no_copper_on_the_layer():
+    """R3.4 leaves the via of _via_board no pad on In1 and In2, where VDD has no other copper: its F.Cu-B.Cu segment
+    still passes the GND plates of both in their antipads, each adding mu0 t / (2 pi) ln(r_a / r) (module docstring:
+    via barrels), r_a the 0.275 mm to the GND copper, held at r + 0.2 mm at least."""
+    board = _via_board(False)
+    cavities, _ = find_cavities(board, "VDD", "GND")
+    ports, _, _ = find_ports(board, SPEC_R1, cavities, [])
+    ctx = paths._Ctx(board, SPEC_R1, cavities, ports)
+    r1 = next(p for p in ports if p.name == "R1")
+    b = paths._Build(ctx, "VDD", [(r1, ctx.pads_off_plate(r1, "VDD"))], 16e-3)
+    assert b.layers == ["F.Cu", "B.Cu"]
+    r = 0.1 * MM + PLATING_DEFAULT_M
+    one = MU0 * T_CU / (2 * math.pi) * math.log(max(0.275 * MM, r + 0.2 * MM) / r)
+    floor = MU0 * board.stackup.z_center("F.Cu", "B.Cu") / (2 * math.pi) * paths.PATH_BARREL_LN_MIN
+    assert b._barrel_l((2 * MM, 0.0), 0.2 * MM, "F.Cu", "B.Cu", None) == pytest.approx(floor + 2 * one, rel=1e-9)
+
+
+def test_trace_with_no_plane_under_it_keeps_the_caution():
+    """R3.4: R1's 20 mm trace with GND only under the plate: the cells carrying the current face no copper, so the
+    island keeps its CAUTION."""
+    zones = [_zone("VDD", "F.Cu", 0, -5, 10, 5), _zone("GND", "In1.Cu", 0, -5, 10, 5)]
+    board = _board(zones, [_track("VDD", "F.Cu", (-20.4, 0), (1, 0), 0.5)], [_link("R1", -20.4)])
+    islands, notes, _ = _islands(board, SPEC_R1)
+    caution = [n for n in islands[0].notes if "no plane facing" in n]
+    assert len(caution) == 1 and caution[0].severity == "caution" and "F.Cu" in caution[0] and caution[0] in notes
+
+
+def test_cell_budget_stops_the_doubling(monkeypatch):
+    """R3.5: with a budget of one cell no doubling is taken: the R3.1 board's island keeps its first window, 4 mm,
+    with an INFO note; a trace that reaches no plate there is left out with a note naming the window and the
+    budget."""
+    monkeypatch.setattr(paths, "PATH_MAX_CELLS", 1)
+    islands, notes, _ = _islands(_gnd_strip_board(20.0, 2.2, (1.0, 1.0)), SPEC_J1)
+    isl = islands[0]
+    assert isl.window_m == pytest.approx(4e-3) and isl.cells > 1
+    info = [n for n in isl.notes if "cell budget" in n]
+    assert len(info) == 1 and info[0].severity == INFO and "search stopped at 4 mm: cell budget" in info[0]
+    assert info[0] in notes
+    islands, notes, _ = _islands(_trace_board(0.5), SPEC_R1)
+    assert islands == []
+    mine = [n for n in notes if "R1" in n]
+    assert len(mine) == 1 and "4 mm" in mine[0] and "cell budget" in mine[0]
