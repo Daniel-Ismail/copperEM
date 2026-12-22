@@ -15,15 +15,13 @@ import io
 import json
 import math
 import os
-from dataclasses import replace
+import time
 from pathlib import Path
 
-import numpy as np
 import pytest
 
 from emsolver.classify import classify
 from emsolver.io.kicad import load_kicad_pcb
-from emsolver.notes import UNVALIDATED
 from emsolver.pdn.decap_detect import detect_decaps
 from emsolver.pipeline import run_pdn_rail, run_rail
 from emsolver.project import load_project
@@ -33,6 +31,7 @@ KRIA = ROOT / "examples" / "kria-k26"
 PROJECT = KRIA / "kria-k26.project.toml"
 REFERENCE = Path(__file__).parent / "data" / "kria_k26_reference.json"
 RTOL = 1e-6  # iterative DC solve and logspace sweep: the last digits move between CPUs, BLAS builds and OSes
+ISLAND_BUILD_MAX_S = 5.0  # s, per path island or bridge build (Review Focus 4; rulings R3.6, R3b.6)
 
 _spec = importlib.util.spec_from_file_location("kria_unpack", KRIA / "unpack.py")
 unpack = importlib.util.module_from_spec(_spec)
@@ -148,25 +147,95 @@ def test_reference_solve_of_every_rail(board, project):
         assert r["dc"]["i_source_a"] == pytest.approx(sum(c for _, c in spec.sinks), rel=1e-3)  # current is conserved
 
 
-def test_rails_fed_through_traces_run_on_the_legacy_model(board, project):
-    """Each rail's regulator, the 0R link (R161, R162, R156), reaches the planes only through traces, which the plane
-    model does not include: no via from its pads enters a cavity of the rail (R161, R162: where the planes do not
-    overlap; R156: none within 10 mm). Without it the 2D curve has no VRM at all, so the rail runs on the legacy model
-    on its default plane_model "2d", with a note naming the VRM after the plane model's note on its port (CI-fix
-    ruling R-CI.6), and its curve is the legacy model's (plane_model "cavity")."""
+def test_every_regulator_and_decap_is_in_the_plane_model(board, project):
+    """Each rail runs on the plane model (copper-path plan Task 8): its regulator, the 0R link (R161, R162, R156), is a
+    node of the F.Cu rail plate it lies on, and every decap is a port of Z_board, through its own vias or through the
+    copper outside the plates (its path islands: SOM_5V0's C115-C118, C244 and C245, PS_3V3's C12, PS_1V2's C49).
+    No port is left out of the port matrix, so no rail falls back to the legacy model (R-CI.6)."""
+    links = {"SOM_5V0": "R161", "PS_3V3": "R162", "PS_1V2": "R156"}
     for spec in project.rails:
-        assert spec.plane_model == "2d", spec.net
+        assert spec.plane_model == "2d" and spec.source_ref == links[spec.net], spec.net
         r = run_pdn_rail(board, spec)
-        assert r.model == "cavity" and r.quality is None and r.ports == [], spec.net
-        why = (f"{spec.source_ref}, the VRM, is not connected to the planes in the plane model (see the notes before; "
-               "a regulator fed through traces is not modelled yet): legacy lumped model used")
-        at = r.warnings.index(why)
-        assert r.warnings[at].severity == UNVALIDATED
-        assert any(w.startswith(f"{spec.source_ref} (vrm) is not ") for w in r.warnings[:at]), spec.net
-        legacy = run_pdn_rail(board, replace(spec, plane_model="cavity"))
-        for name in ("f", "z", "z_lo", "z_hi"):
-            assert np.array_equal(getattr(r, name), getattr(legacy, name)), (spec.net, name)
-        assert r.markers == legacy.markers and r.z_target == legacy.z_target, spec.net
+        assert r.model == "2d", spec.net
+        kept = {p["ref"]: p for p in r.ports}
+        decaps = [ref for d in r.decaps for ref in d.refs]
+        assert decaps, spec.net
+        assert [ref for ref in (*decaps, spec.source_ref) if ref not in kept] == [], spec.net
+        assert kept[spec.source_ref]["connection"] in ("on_plate", "path"), spec.net
+        assert [w for w in r.warnings if "is left out of the plane model's port matrix" in w] == [], spec.net
+
+
+def test_island_build_time(board, project, monkeypatch):
+    """Every path island and every bridge of the three rails builds in under ISLAND_BUILD_MAX_S (Review Focus 4;
+    rulings R3.6 and R3b.6: 5 s), the reference-net islands of a board where GND is everywhere included. Timed as the
+    plane run builds them (plane/run.py _paths: find_islands, then find_bridges among the kept ports), with the path
+    gate not started beside them. An island's time is its search's top-level builds (every window step, before and
+    after merges, with the partner builds inside them, and lone builds) plus its finish; a bridge build's, its window
+    search (every merge into it included) plus its finish_bridges."""
+    from emsolver.pdn.plane import paths
+    from emsolver.pdn.plane import run as pr
+    from emsolver.pdn.plane.cavities import find_cavities
+    from emsolver.pdn.plane.ports import find_ports
+    from emsolver.pipeline import pdn_models
+
+    builds, finished, grows, bridged = [], {}, [], []
+    depth = [0]
+    build_init, finish = paths._Build.__init__, paths._Build.finish
+    grow_bridge, finish_bridges = paths._grow_bridge, paths._BridgeBuild.finish_bridges
+
+    def timed_init(self, ctx, net, group, w, **kw):
+        if isinstance(self, paths._BridgeBuild):  # timed by its window search (_grow_bridge)
+            return build_init(self, ctx, net, group, w, **kw)
+        depth[0] += 1
+        t = time.perf_counter()
+        try:
+            build_init(self, ctx, net, group, w, **kw)
+        finally:
+            depth[0] -= 1
+        if depth[0] == 0:  # a partner build inside counts in its caller's time
+            builds.append((net, {p.name for p, _ in group}, time.perf_counter() - t))
+
+    def timed_finish(self, key):
+        t = time.perf_counter()
+        got = finish(self, key)
+        finished[key] = time.perf_counter() - t
+        return got
+
+    def timed_grow(ctx, pieces, net, gids):
+        t = time.perf_counter()
+        got = grow_bridge(ctx, pieces, net, gids)
+        grows.append((net, set(gids), time.perf_counter() - t))
+        return got
+
+    def timed_finish_bridges(self, build):
+        t = time.perf_counter()
+        got = finish_bridges(self, build)
+        bridged.append((self.net, set(self.gids), time.perf_counter() - t))
+        return got
+
+    monkeypatch.setattr(paths._Build, "__init__", timed_init)
+    monkeypatch.setattr(paths._Build, "finish", timed_finish)
+    monkeypatch.setattr(paths, "_grow_bridge", timed_grow)
+    monkeypatch.setattr(paths._BridgeBuild, "finish_bridges", timed_finish_bridges)
+    monkeypatch.setattr(pr, "start", lambda fn: None)  # no path gate beside the builds
+    times = {}
+    for spec in project.rails:
+        builds.clear(), finished.clear(), grows.clear(), bridged.clear()
+        decaps, _, _, _ = pdn_models(board, spec)
+        cavities, _ = find_cavities(board, spec.net, spec.ref_net)
+        ports, stitches, port_notes = find_ports(board, spec, cavities, [ref for d in decaps for ref in d.refs])
+        _, islands, _, _, _ = pr._paths(board, spec, cavities, ports, stitches, port_notes)
+        for isl in islands:
+            if isl.ports:
+                times[f"{spec.net} {isl.key}"] = finished[isl.key] + sum(
+                    dt for net, names, dt in builds if net == isl.net and names <= set(isl.ports))
+        for k, (net, gids, dt) in enumerate(bridged):
+            times[f"{spec.net} bridge build {k} ({net})"] = dt + sum(
+                t for n, g, t in grows if n == net and g <= gids)
+    assert {k for k in times if " I" in k} >= {"SOM_5V0 IGND.0", "PS_3V3 IGND.0", "PS_1V2 IGND.0"}
+    assert any("bridge build" in k for k in times)  # PS_1V2's BGND.0
+    slowest = max(times, key=times.get)
+    assert times[slowest] < ISLAND_BUILD_MAX_S, "; ".join(f"{k} {v:.2f} s" for k, v in times.items())
 
 
 def test_regulator_links_are_nodes_of_the_f_cu_rail_plate(board, project):

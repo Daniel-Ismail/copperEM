@@ -36,8 +36,8 @@ jobs:
       - name: Demo project runs end to end
         run: python -m emsolver run examples/demo/demo.project.toml -o out/demo || test $? -eq 1
         shell: bash
-      # A real 8-layer board (Antmicro's Kria K26 devboard, examples/kria-k26). Exit 1: PS_1V2's PDN misses its target with
-      # default decap and VRM models (see the example's README).
+      # A real 8-layer board (Antmicro's Kria K26 devboard, examples/kria-k26). Exit 1: SOM_5V0's and PS_1V2's PDN miss
+      # their targets with default decap and VRM models (see the example's README).
       - name: Kria K26 devboard project runs end to end
         run: |
           python examples/kria-k26/unpack.py

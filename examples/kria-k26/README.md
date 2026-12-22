@@ -37,27 +37,30 @@ link, which has no GND pad, so the engine cannot place the GND return's source (
 
 ## Reference run
 
-Engine 0.1.0, 2026-12-19, Linux x86-64, Python 3.13 (load 7 s, three rails 2.5 s):
+Engine 0.1.0, 2026-12-22, Linux x86-64, Python 3.13, 4 cores (98.6 s, board load included):
 
 ```
 SOM_5V0  DC   worst drop 43.9 mV at J_SOM240_1 (band 39.9 mV to 48.7 mV), budget 100.0 mV: PASS  [converged, delta 0.6 %]
-         PDN  PASS: |Z| <= 66.67 mOhm up to 50 MHz; first plane mode 845 MHz
-PS_3V3   DC   worst drop 16.2 mV at J12 (band 14.7 mV to 18.0 mV), budget 99.0 mV: PASS  [converged, delta 0.8 %]
-         PDN  PASS: |Z| <= 165.00 mOhm up to 100 MHz; first plane mode 1087 MHz
-PS_1V2   DC   worst drop 11.3 mV at U17 (band 10.3 mV to 12.6 mV), budget 36.0 mV: PASS  [converged, delta 0.1 %]
-         PDN  FAIL: |Z| = 121.18 mOhm at 5.95 MHz exceeds Z_target 120.00 mOhm; first plane mode 3974 MHz
+         PDN  FAIL: |Z| = 145.76 mOhm at 50 MHz exceeds Z_target 66.67 mOhm; first plane mode 397 MHz
+PS_3V3  DC   worst drop 16.2 mV at J12 (band 14.7 mV to 18.0 mV), budget 99.0 mV: PASS  [converged, delta 0.8 %]
+        PDN  PASS: |Z| <= 165.00 mOhm up to 100 MHz; first plane mode 192 MHz
+PS_1V2  DC   worst drop 11.3 mV at U17 (band 10.3 mV to 12.6 mV), budget 36.0 mV: PASS  [converged, delta 0.1 %]
+        PDN  FAIL: |Z| = 217.78 mOhm at 100 MHz exceeds Z_target 120.00 mOhm; first plane mode 587 MHz
 ```
 
-Exit code 1 (PS_1V2's PDN fails its target by 1 % with default decap and VRM models). Four decaps fall back to the flat
-300 pH mounting L with a caution (C244, C12, C46, C56: no via to their plane within 10 mm), and each PDN warns that its
-plane is approximated by a rectangle (12 to 52 % of the bounding box is copper). The full numbers are locked in
-`engine/tests/data/kria_k26_reference.json`.
+Exit code 1: SOM_5V0's and PS_1V2's PDN fail their targets with default decap and VRM models. Every rail runs on the
+2D plane model: each regulator link is a node of the F.Cu rail plate it is soldered to, and every decap is a port,
+through its own vias or through the copper paths outside the plates. Three ports keep the flat 300 pH branch with a
+caution (J_SOM240_1, C46, C56: vias on one net, traces only on the other).
+[docs/kria-k26-plane-model.md](../../docs/kria-k26-plane-model.md) compares each rail with the legacy model and lists
+the limits that touch it. The full numbers are locked in `engine/tests/data/kria_k26_reference.json`.
 
 ## Tests on this board
 
-- `engine/tests/test_kria_k26.py` (default suite, ~30 s): parse counts and stackup, classification, decap detection,
-  the reference solve of every rail, computed mounting L, the GND-return refusal, and what the app asks the engine on
-  open (project.open, board.geometry of all 8 layers under 80 MB, 3D scene and plane map per rail).
+- `engine/tests/test_kria_k26.py` (default suite, about 2.5 min): parse counts and stackup, classification, decap
+  detection, the reference solve of every rail, every regulator and decap in the plane model, each path island and
+  bridge built in under 5 s, computed mounting L, the GND-return refusal, and what the app asks the engine on open
+  (project.open, board.geometry of all 8 layers under 80 MB, 3D scene and plane map per rail).
 - `engine/tests/test_kria_kicad.py` (`-m kicad`, real KiCad 10.0.9 in Docker): KiCad 10 opens the KiCad 7 board, the
   live snapshot is the same board as the file (nets, items, uuids, fills) and solves to the same DC drop within 0.1 %,
   net classes and stackup read from KiCad, decaps selected in KiCad by uuid.
