@@ -898,6 +898,31 @@ def test_mixed_port_column_currents_carry_half_on_each_side():
     np.testing.assert_allclose(v, zb[k] @ i_port, rtol=1e-9)
 
 
+def test_mixed_port_whose_branch_fell_back_is_its_flat_fallback():
+    """A mixed port whose branch fell back (branch.port_branches: the flat MOUNTING_L, tied, with its CAUTION, e.g.
+    an l singular once its coincident legs are one) is the flat fallback at its nodes, as any port whose branch fell
+    back, never an exception: its island is not in series with it (its tie left open), with a CAUTION naming the port
+    and the island. C1's island has one entry, so Z_board is the network without that island; column_currents runs
+    on it too."""
+    ports, branches, isl = _mixed()
+    _s, zv, cols = _solve(ports, isl)
+    flat = Branches("C1", np.array([[MOUNTING_L]]), True, True, None)
+    fell = [flat, *branches[1:]]
+    zb, kept, notes = z_board(zv, F_CHECK, ports, fell, cols, islands=isl)
+    want, kept_w, notes_w = z_board(zv, F_CHECK, ports, fell, cols, islands=isl[1:])
+    assert kept == kept_w == list(range(len(ports))) and notes_w == []
+    np.testing.assert_allclose(zb, want, rtol=1e-12)
+    assert notes == [("C1 (decap): its branch to the planes fell back to the flat default: its path island IGND.0 "
+                      "is left open (not in series with it)")]
+    assert notes[0].severity == CAUTION
+    k = list(F_CHECK).index(1e7)
+    one = np.zeros(len(ports), dtype=complex)
+    one[0] = 1.0
+    i, v = column_currents(zv[k], 1e7, ports, fell, cols, one, islands=isl)
+    assert i[cols[("V9", 0)]] == pytest.approx(1.0, rel=1e-12) and i[cols[("V91", 0)]] == 0
+    np.testing.assert_allclose(v, zb[k][:, 0], rtol=1e-9)
+
+
 def _split_board():
     """A VDD plate split in two pieces 0.5 mm apart (20 x 20 mm each, one cavity of two parts, d 0.2 mm): the load
     U1 on the left piece, the decap C1 on the right, each one via with a 0.3 / 0.4 nH branch, and a bridge island
@@ -962,8 +987,8 @@ def test_z_board_rejects_mismatched_islands():
     with pytest.raises(ValueError, match="C1"):  # a port with nodes of both nets on an island: never
         z_board(zv, F_CHECK, [both], [Branches("C1", np.eye(2) * 1e-10, False, False, None)], cols,
                 islands=[_island("IGND.0", ["C1"], g, [[1e-3]], [[1e-9]])])
-    with pytest.raises(ValueError, match="C1"):  # a mixed port's branches must be computed (not the flat fallback)
-        z_board(zv, F_CHECK, ports, [Branches("C1", np.array([[3e-10]]), True, True, None), *branches[1:]], cols,
+    with pytest.raises(ValueError, match="C1"):  # a mixed port has Branches (port_branches never gives it None)
+        z_board(zv, F_CHECK, ports, [None, *branches[1:]], cols,
                 islands=[_island("IGND.0", ["C1"], g, [[1e-3]], [[1e-9]])])
     with pytest.raises(ValueError, match="IVDD.0"):  # r_dc / l not (T, T)
         z_board(zv, F_CHECK, ports, branches, cols, islands=[_island("IVDD.0", ["C9"], e, [[1e-3, 0], [0, 1]],

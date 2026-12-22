@@ -45,8 +45,11 @@ branches, never a port. A reference-net island stamps as a rail one, its current
   and the part's body strip, branch.port_branches) and the island: the island's port terminal carries the sum of the
   node branches' currents (M's row of the port: 1 under each of them), and each node branch's incidence is 1/2 at its
   own column and 1/2 at the island's entries[0] column, so the cavity sees 1/2 over the via columns (split as the
-  branches split it) and 1/2 at the island. Any other port with nodes on an island raises (nodes of both nets, an
-  island of the nodes' net, two islands, or a fallback branch).
+  branches split it) and 1/2 at the island. A mixed port whose branch fell back (branch._fallback: its geometry
+  search failed or its l failed the checks) is a tied fallback at its nodes as any port's, not in series with its
+  island: its terminal on the island is left open (the island's other terminals stay), with a CAUTION note. Any
+  other port with nodes on an island raises (nodes of both nets, an island of the nodes' net, two islands, or no
+  Branches).
 - A nodeless port on an island (paths.find_islands; a port on two islands of one net raises) is kept with no node: its
   tie branch carries its Branches' body_h alone (the two-pad body strip, ruling R8.6 (b); none without Branches),
   in series with its islands. An entry with no column (left out of the mesh, which
@@ -84,8 +87,9 @@ Currents (port_currents, column_currents: the plane map's, planemap.py). Per 1 A
 attached, the ports carry I = 1 at the load, I_E = -(Z_EE + Z_el)^-1 Z_EL, 0 at the open ports; column_currents splits
 any port currents I over the branches with z_board's system ([0; I] on its right: the branch currents i, the port
 voltages V = Z_board I) and sums them per via column by each branch's incidence (an island's entry branch +1 at
-entries[0], -1 at its own entry; a series tie half at each island's entries[0]), the currents a direct solve of the
-planes takes.
+entries[0], -1 at its own entry; a series tie half at each end: a nodeless port's at each of its two islands'
+entries[0], a mixed port's at its via columns, as its branches split it, and at its island's entries[0]), the
+currents a direct solve of the planes takes.
 element_currents sums the elements' currents per element (the VRM, each decap group, the plane capacitance taking the
 rest of the 1 A): the run's shares (PdnResult.shares, pdn.run's share); z_group is a group alone (pdn.run's z_elem).
 
@@ -232,10 +236,15 @@ def _lift(ports: list[Port], branches: list[Branches | None], cols: dict[tuple[s
     for i, (port, br) in enumerate(zip(ports, branches)):
         if br is not None and br.port != port.name:
             raise ValueError(f"z_board: port {port.name} was given the branches of {br.port}")
-        if at := on.get(port.name):
-            if port.nodes and (br is None or br.tied):
-                raise ValueError(f"z_board: port {port.name} has via nodes and path island {islands[at[0]].key} "
-                                 "but no computed branches (port_branches of a \"path\" port)")
+        at = on.get(port.name, [])
+        if at and port.nodes and br is None:
+            raise ValueError(f"z_board: port {port.name} has via nodes and path island {islands[at[0]].key} "
+                             "but no branches (port_branches gives a \"path\" port with nodes Branches)")
+        if at and port.nodes and br.tied:  # a mixed port's fallback: a flat branch at its nodes, its island's tie open
+            notes.append(Note(f"{port.ref} ({port.kind}): its branch to the planes fell back to the flat default: "
+                              f"its path island {islands[at[0]].key} is left open (not in series with it)", CAUTION))
+            at = []
+        if at:
             if dead := [islands[k].key for k in at if ref[k] is None]:
                 notes.append(_left_out(port, f"none of the entries of its path island {dead[0]} is in the plane "
                                              "mesh"))
@@ -396,9 +405,10 @@ def column_currents(z_vias: np.ndarray, f: float, ports: list[Port], branches: l
     """(i (Vp,), V (P,)) at one frequency f (Hz) for the port currents i_port (P,, into the board at the kept ports,
     z_board's order): each port's current split over its branches as z_board's network splits it (its system with
     [0; I] on the right), each branch's current put on its columns by its incidence (an island's entry branch +1 at
-    its reference entry, -1 at its own; a series tie half at each island's reference) and summed per via column of
-    z_vias (Vp, Vp) (a column with no branch carries none); V the port voltages, Z_board I. ports, branches, cols and
-    islands as z_board."""
+    its reference entry, -1 at its own; a series tie half at each end: a nodeless port's at each of its two islands'
+    reference, a mixed port's at its via columns, as its branches split it, and at its island's reference) and summed
+    per via column of z_vias (Vp, Vp) (a column with no branch carries none); V the port voltages, Z_board I. ports,
+    branches, cols and islands as z_board."""
     z_vias = np.asarray(z_vias)
     if z_vias.ndim != 2 or z_vias.shape[0] != z_vias.shape[1]:
         raise ValueError(f"column_currents: the via-level Z must be (Vp, Vp), got {z_vias.shape}")

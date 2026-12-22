@@ -59,7 +59,8 @@ port's nodes joined (Branches). It applies when
   deeper cavity than the others): no single near plate;
 - no return via reaches its near plate ("not locally connected");
 - an attached via touches a return via (decap_detect.COINCIDE: a short, no real loop);
-- l is not finite, not symmetric, or singular (not positive definite) once its coincident legs are one (below).
+- l is not finite, not symmetric, or singular (not positive definite) once its coincident legs are one (below): a
+  vias port's and a mixed port's (_own_side) alike.
 
 Coincident legs (ruling R8.6 (c)). Two nodes on one conductor give two equal rows of l: two vias drilled at one spot,
 or a part on its near plate (h_v = 0) with two vias in one pad and no escape, where nothing but the pad lies between
@@ -309,7 +310,27 @@ def port_branches(board: Board, port: Port, net: str, ref_net: str, cavities: li
 
 
 def _own_side(port: Port, g: _Near, att: list[_Leg], mounts: dict[str, PadMount], h_v: float) -> Branches:
-    """The branch of a mixed port (Port.connection "path" with nodes: Task 8b): its far_net vias alone."""
+    """The branch of a mixed port (Port.connection "path" with nodes: vias of one net, g.far_net, while its pads of
+    the other reach the planes through a path island of that net; paths.py, Which ports): its far_net vias alone, a
+    leg from the tie to each node and no return leg. The return is the island, in series with these legs in Z_board
+    (network.py, Path islands).
+
+    Contract. l is (k, k), k = len(Port.nodes), V_tie - V_node_i = j omega sum_j l[i, j] i_j, as port_branches'. Leg
+    i holds its escape (series_h), its pad's run (the two-pad rule beyond the body, else the run in the pad, as
+    port_branches) and the body strip (body_h, every entry, _body_h), and the via segments from the mounting layer to
+    the near plate N (h_v) only as their partials relative to their common loop: _common_loop (the bare segments'
+    loop with every node tied, c 1 1^T) is subtracted for every part, two-pad or not (port_branches subtracts it for
+    two-pad parts only). It must be: with no return leg, _block's l is the attached legs' partial-inductance block A
+    alone (u empty, v = 0), whose segments keep the log-of-metres reference of P_ab = -(mu0 h_v / 2 pi) ln d_ab (only
+    a loop is free of it); less c 1 1^T, what stays is how the current splits among the vias, free of any unit. That
+    common loop, the height h_v between the pads' layer and N, closes through the island: its L is the other net's
+    copper over the planes (paths.py), in series. So one via's leg is its escape, its pad's run and the body strip
+    alone (its segment's A less c is 0), with h_v = 0 (a part on N, as J_SOM240_1 on Kria) or not; the barrel from N
+    to the far plate is the plane model's near-field term (Port.plate_l), as for every port.
+
+    l then goes through the checks of every computed branch (_checked: finite, symmetric, positive definite over one
+    row per leg once its coincident legs are one, _one_leg). One that fails is the flat fallback with its CAUTION
+    (_fallback), as any port's: z_board takes it as any fallback, its island's tie left open (network.py)."""
     h_s = g.h_s
     if g.two_pad:
         other = {p.number: p.center for p in g.pads}
@@ -322,8 +343,9 @@ def _own_side(port: Port, g: _Near, att: list[_Leg], mounts: dict[str, PadMount]
     mat = _block(att, [], h_v, pad_h, body_h)
     if h_v > 0:
         mat = mat - _common_loop(att, [], h_v)
-    mat = (mat + mat.T) / 2
-    mat.flags.writeable = False
+    mat, why = _checked(mat)
+    if mat is None:
+        return _fallback(port, why)
     return Branches(port.name, mat, False, False, None, body_h)
 
 

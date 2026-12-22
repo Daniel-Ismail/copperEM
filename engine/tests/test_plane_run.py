@@ -713,6 +713,37 @@ def test_relief_port_is_marked_through_the_run(fresh):
     assert "relief" not in plain
 
 
+def test_mixed_port_whose_branch_falls_back_reads_as_a_vias_port(fresh):
+    """A mixed port whose branch fails the checks of every computed branch (branch._own_side through _checked; here
+    an l that is singular) takes the documented fallback, never an exception: the flat MOUNTING_L branch at its nodes
+    with its CAUTION among the build's notes, as a mixed port whose island search failed. The build gives it
+    connection "vias" again, so its row has no path fields and no note says it reaches the plate through copper;
+    Z_board leaves its island's tie open, with a CAUTION naming the port and the island. Its relief flag stays (the
+    rail is not signed off on it either way)."""
+    from emsolver.pdn.mounting import load_cases
+    from emsolver.pdn.plane import branch, validated
+    from emsolver.pdn.plane.network import port_columns
+    from emsolver.project import RailSpec
+
+    fresh.setattr(pr, "start", lambda fn: None)  # no path gate beside the build
+    fresh.setattr(branch, "_block", lambda *_a, **_k: np.array([[1.0, 2.0], [2.0, 4.0]]) * 1e-10)
+    case = next(c for c in load_cases()["path_cases"] if c["geometry"]["name"] == "path_mixed_rail_spokes")
+    board, spec = validated.path_board(case), RailSpec("VDD", 1.0, "", [])
+    plane = pr._build(board, spec, ["C1"], 1e8, "mixed-fallback", lambda _: None)
+    (c1,), (br,) = plane.ports, plane.branches
+    assert c1.nodes and c1.connection == "vias" and c1.relief == ("1",)
+    assert br.fallback and br.note in plane.notes and "singular" in br.note
+    assert [isl.ports for isl in plane.islands] == [("C1",)]
+    kept, notes = pr._kept(plane.fine, plane)
+    assert kept == [0]
+    assert [n for n in notes if "left open" in n] == [
+        (f"C1 (decap): its branch to the planes fell back to the flat default: its path island "
+         f"{plane.islands[0].key} is left open (not in series with it)")]
+    (row,) = pr._port_rows(plane.ports, plane.islands, port_columns(plane.fine.sys))
+    assert row["connection"] == "vias" and "path_mm" not in row and "entries" not in row and row["relief"] == ["1"]
+    assert not [n for n in pr._reach_notes(board, plane.ports, plane, 1e8) if n.startswith("C1 reaches")]
+
+
 def test_element_only_rerun_reuses_islands(fresh):
     """R12.7 with islands: a second run with other decap values builds no island and no bridge again (one call each
     of find_islands and find_bridges), on the same cache entry."""

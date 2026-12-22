@@ -17,7 +17,10 @@ The run.
    addendum's "When it fails"): its flat mounting fallback, with that note and find_islands' naming the copper
    searched. A kept island port has connection "path" and no find_ports note; with no node it has no branch network
    (its island's R and L are its path), a mixed port has its vias' (port_branches: its own net's side alone, in
-   series with the island in Z_board). With islands or bridges, paths_validated (case 9) starts beside the
+   series with the island in Z_board). A mixed port whose branch falls back (port_branches' flat default: its
+   geometry search failed, or its l failed the checks every branch takes) has connection "vias" again: a vias port on
+   its flat branch, its island's tie left open (z_board's CAUTION note), no path in its row or its reach note
+   (_islands_of). With islands or bridges, paths_validated (case 9) starts beside the
    rest of the build (R5.4) and the run's validated flag is both gates': the first that fails, else both summaries;
    a run with none never calls it. Each other port's branch network (port_branches), the cell size h =
    auto_h(cavities, ports, stitches, f_top, islands) (f_top the sweep's top). A mesh at h estimated over
@@ -530,6 +533,8 @@ def _build(board: Board, spec: RailSpec, decap_refs: list[str], f_top: float, ke
     notes = [*notes, *port_notes, *_vrm_note(spec, decap_refs), *path_notes]
     branches = [port_branches(board, p, net, ref_net, cavities) for p in ports]
     notes += [b.note for b in branches if b is not None and b.note is not None]
+    ports = [replace(p, connection="vias") if p.nodes and p.connection == "path" and b is not None and b.fallback
+             else p for p, b in zip(ports, branches)]  # a mixed port whose branch fell back (module docstring, 2.)
     plan = auto_h_of(cavities, ports, stitches, f_top, islands)
     if plan.cells > BASE_UNKNOWN_CAP:  # before anything is meshed: no plane model (run_pdn_plane: the legacy model)
         return _Plane(key, [], [_too_fine(plan, cavities, net, ref_net), *notes])
@@ -1342,13 +1347,17 @@ def _fullwave(board: Board, spec: RailSpec, curve: _Curve, f: np.ndarray, zc: np
 
 def port_nodes(plane: _Plane, port: Port) -> tuple[ViaNode, ...]:
     """Where the port's current enters the planes: its nodes (find_ports), then (a "path" port) the entries of its
-    path islands (_Plane.islands; island order): a mixed port's (Task 8b) its vias' and its island's."""
-    return port.nodes + tuple(n for isl, _ in _islands_of(plane.islands, port.name) for n in isl.entries)
+    path islands (_Plane.islands; island order): a mixed port's its vias' and its island's."""
+    return port.nodes + tuple(n for isl, _ in _islands_of(plane.islands, port) for n in isl.entries)
 
 
-def _islands_of(islands: list[PathIsland], name: str) -> list[tuple[PathIsland, int]]:
-    """(island, the port's index in it) for each island carrying port `name` (at most one per net: spec.net's first)."""
-    return [(isl, isl.ports.index(name)) for isl in islands if name in isl.ports]
+def _islands_of(islands: list[PathIsland], port: Port) -> list[tuple[PathIsland, int]]:
+    """(island, the port's index in it) for each island carrying `port` (at most one per net: spec.net's first);
+    none for a port with nodes that is not a "path" port (a mixed port whose branch fell back: _build, its island's
+    tie left open in Z_board)."""
+    if port.nodes and port.connection != "path":
+        return []
+    return [(isl, isl.ports.index(port.name)) for isl in islands if port.name in isl.ports]
 
 
 def _port_rows(ports: list[Port], islands: list[PathIsland], cols: dict[tuple[str, int], int]) -> list[dict]:
@@ -1362,7 +1371,7 @@ def _port_rows(ports: list[Port], islands: list[PathIsland], cols: dict[tuple[st
     for p in ports:
         row = {"name": p.name, "kind": p.kind, "ref": p.ref, "xy_mm": [p.xy[0] * 1e3, p.xy[1] * 1e3], "layer": p.layer,
                "n_vias": sum((n.key, n.cavity) in cols for n in p.nodes), "connection": p.connection}
-        on = _islands_of(islands, p.name)
+        on = _islands_of(islands, p)
         if on:
             others = dict.fromkeys(q for isl, _ in on for q in isl.ports if q != p.name and q in refs)
             row.update(connection="path", path_mm=sum(isl.port_mm[k] for isl, k in on),
@@ -1394,7 +1403,7 @@ def _reach_notes(board: Board, ports: list[Port], plane: _Plane, f_max: float) -
     st = board.stackup
     out = []
     for p in ports:
-        on = _islands_of(plane.islands, p.name)
+        on = _islands_of(plane.islands, p)
         if not on:
             if p.connection == "on_plate" and p.nodes:
                 c = plane.cavities[p.nodes[0].cavity]

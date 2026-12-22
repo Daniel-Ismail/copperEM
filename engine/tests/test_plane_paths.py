@@ -1622,3 +1622,47 @@ def test_coincident_legs_are_one_leg_ending_on_all_their_columns():
     assert not b.fallback and not b.tied and b.note is None and b.l.shape == (2, 2)
     np.testing.assert_allclose(b.l, np.full((2, 2), leg.l[0, 0]), rtol=1e-9)
     assert b.l[0, 0] == b.l[0, 1] == b.l[1, 0] == b.l[1, 1]  # exactly one leg: its rows equal
+
+
+# ---- a mixed port's branch: the checks of every computed branch --------------------------------------------------
+
+@pytest.mark.parametrize("bad, why", [
+    (np.full((2, 2), np.nan), "not finite"),
+    (np.array([[1.0, 2.0], [0.5, 4.0]]) * 1e-10, "not symmetric"),
+    (np.array([[1.0, 2.0], [2.0, 4.0]]) * 1e-10, "singular"),
+], ids=["not-finite", "not-symmetric", "singular"])
+def test_mixed_port_branch_is_checked_as_every_branch(monkeypatch, bad, why):
+    """The branch of a mixed port (its own net's vias alone, branch._own_side) goes through the checks of every
+    computed branch (branch._checked): an l that is not finite, not symmetric, or singular once its coincident legs
+    are one is the flat fallback (MOUNTING_L, tied) with its CAUTION naming the port and the reason, never a matrix
+    passed on unchecked. The spokes case's C1 (its two GND vias in its GND pad on its near plate: h_v = 0, so _block
+    is called once, with no common loop)."""
+    from emsolver.pdn.decap_detect import MOUNTING_L
+    from emsolver.pdn.plane import branch
+    board = _spokes_board()
+    cavities, ports, _ = _kept(board, RailSpec("VDD", 1.0, "", []), ["C1"])
+    assert ports[0].connection == "path" and len(ports[0].nodes) == 2
+    monkeypatch.setattr(branch, "_block", lambda *_a, **_k: bad.copy())
+    b = branch.port_branches(board, ports[0], "VDD", "GND", cavities)
+    assert b.fallback and b.tied and b.l.shape == (1, 1) and b.l[0, 0] == MOUNTING_L
+    assert b.note.startswith("C1 (decap): branch to the planes not computed") and why in b.note
+    assert b.note.severity == CAUTION
+
+
+def test_mixed_port_coincident_legs_are_one_leg(monkeypatch):
+    """A mixed port's legs whose rows of l coincide to TIE_RTOL are one leg (branch._one_leg, ruling R8.6 (c)), as on
+    every computed branch: their rows and columns set to the group's mean, so the rows are equal. The spokes case's
+    C1 as drawn (two GND vias in its GND pad on its near plate, no escape) has two equal rows and no fallback; rows
+    apart by 1e-11 of l's scale are made one leg."""
+    from emsolver.pdn.plane import branch
+    board = _spokes_board()
+    cavities, ports, _ = _kept(board, RailSpec("VDD", 1.0, "", []), ["C1"])
+    drawn = branch.port_branches(board, ports[0], "VDD", "GND", cavities)
+    assert not drawn.fallback and drawn.l.shape == (2, 2) and drawn.l[0, 0] > 0
+    assert drawn.l[0, 0] == drawn.l[0, 1] == drawn.l[1, 0] == drawn.l[1, 1]
+    near = 1e-10 * np.array([[1.0, 1.0 + 1e-11], [1.0 + 1e-11, 1.0 + 2e-11]])
+    monkeypatch.setattr(branch, "_block", lambda *_a, **_k: near.copy())
+    b = branch.port_branches(board, ports[0], "VDD", "GND", cavities)
+    assert not b.fallback and not b.tied and b.note is None and not b.l.flags.writeable
+    assert b.l[0, 0] == b.l[0, 1] == b.l[1, 0] == b.l[1, 1] == pytest.approx(1e-10, rel=1e-9)
+
