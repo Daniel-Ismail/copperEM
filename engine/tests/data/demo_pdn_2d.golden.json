@@ -1614,6 +1614,7 @@
     17.225,
     15.0
    ],
+   "connection": "vias",
    "kind": "decap",
    "layer": "F.Cu",
    "n_vias": 1,
@@ -1625,6 +1626,7 @@
     17.225,
     25.0
    ],
+   "connection": "vias",
    "kind": "decap",
    "layer": "F.Cu",
    "n_vias": 1,
@@ -1636,6 +1638,7 @@
     65.68,
     10.0
    ],
+   "connection": "vias",
    "kind": "decap",
    "layer": "F.Cu",
    "n_vias": 1,
@@ -1647,6 +1650,7 @@
     65.68,
     12.0
    ],
+   "connection": "vias",
    "kind": "decap",
    "layer": "F.Cu",
    "n_vias": 1,
@@ -1658,6 +1662,7 @@
     65.68,
     16.0
    ],
+   "connection": "vias",
    "kind": "decap",
    "layer": "F.Cu",
    "n_vias": 1,
@@ -1669,6 +1674,7 @@
     65.68,
     18.000000000000004
    ],
+   "connection": "vias",
    "kind": "decap",
    "layer": "F.Cu",
    "n_vias": 1,
@@ -1680,6 +1686,7 @@
     72.00000000000001,
     14.0
    ],
+   "connection": "vias",
    "kind": "load",
    "layer": "F.Cu",
    "n_vias": 4,
@@ -1691,6 +1698,7 @@
     10.4,
     20.0
    ],
+   "connection": "vias",
    "kind": "vrm",
    "layer": "F.Cu",
    "n_vias": 6,
@@ -3975,12 +3983,8 @@
    "text": "U5 (load) is not locally connected: no via from its pads reaches a +0V85_CORE/GND cavity within 10 mm"
   },
   {
-   "severity": "caution",
-   "text": "U5 (load): branch to the planes not computed (not locally connected: no via from its pads reaches a +0V85_CORE/GND cavity within 10 mm): flat default 300 pH used"
-  },
-  {
    "severity": "unvalidated",
-   "text": "U5 (load) is left out of the plane model's port matrix: no via from its pads reaches a cavity (not locally connected)"
+   "text": "U5 (load): its GND copper outside the plates (B.Cu) meets no GND plate within 32 mm of its pads: not in the plane model"
   }
  ],
  "z": [

@@ -1376,8 +1376,8 @@ def _reach_notes(board: Board, ports: list[Port], plane: _Plane, f_max: float) -
       an island on each net "... through <mm_a> mm of <net_a> copper and <mm_b> mm of <net_b> copper: <R>, <L>" (R and
       L summed, in series), the plate that of its first island's first entry (the largest share); and a CAUTION where
       the path (summed) is longer than λ/10 at f_max, λ = c0 / (f_max sqrt(εr)), εr the dielectric's on the board's
-      inner side of the port's mounting layer (the island's main layer: its copper starts at the pads), where the
-      lumped R and L of the path are approximate."""
+      inner side of the island's main layer (PathIsland.main_layer; with an island on each net, of the one with the
+      longer path), where the lumped R and L of the path are approximate."""
     st = board.stackup
     out = []
     for p in ports:
@@ -1395,12 +1395,13 @@ def _reach_notes(board: Board, ports: list[Port], plane: _Plane, f_max: float) -
                " and ".join(f"{_num(isl.port_mm[k])} mm of {isl.net} copper" for isl, k in on))
         out.append(Note(f"{p.ref} reaches the {c.upper}/{c.lower} plate through {how}: {_num(r * 1e3)} mΩ, "
                         f"{_num(ll * 1e9)} nH", INFO))
-        k = st.index(p.layer)
-        eps = st.dielectrics[k if 2 * k < len(st.copper) - 1 else k - 1].eps_r  # inward of the mounting layer
+        main = max(on, key=lambda x: x[0].port_mm[x[1]])[0].main_layer
+        k = st.index(main)
+        eps = st.dielectrics[k if 2 * k < len(st.copper) - 1 else k - 1].eps_r  # inward of the main layer
         tenth = C0 / (f_max * math.sqrt(eps)) / 10 * 1e3  # mm
         if mm > tenth:
             out.append(Note(f"{p.ref} reaches the planes through {_num(mm)} mm of copper, longer than λ/10 at f_max "
-                            f"({_num(tenth)} mm at {f_max / 1e6:.4g} MHz, εr {eps:.3g} under {p.layer}): its path's "
+                            f"({_num(tenth)} mm at {f_max / 1e6:.4g} MHz, εr {eps:.3g} under {main}): its path's "
                             "lumped R and L are approximate there", CAUTION))
     return out
 

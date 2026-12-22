@@ -133,7 +133,8 @@ Outputs per port: port_r_ohm and port_l_h its driving-point R and L with the oth
 shorted; port_mm its path length weighted by that inductive solve's current (the integral of |K| over the copper
 over the port current, K the sheet current, plus each barrel's length times its current). t_eff is the copper
 thickness weighted the same way in the share solve: z_island scales r_dc by the plates' skin rule at that
-thickness. window_m is the search window the island was built in, cells its copper cells there (port ties included).
+thickness. window_m is the search window the island was built in, cells its copper cells there (port ties included),
+main_layer the copper layer holding most of that copper (by covered area).
 CAUTION where a path is longer than lambda/10 at f_max is the run's (plane/run.py), which knows f_max.
 
 Bridges (ruling R2.5; find_bridges). A plate piece is a part of a cavity's polygon as mesh.py makes it (attached vias'
@@ -318,6 +319,7 @@ class PathIsland:
     # a bridge's: the floating groups' entries at 1, the sign-off group's at 0, each side's summing to 1
     window_m: float = 0.0  # the window of the search the island was built in (module docstring: Window)
     cells: int = 0  # its copper cells in that window (port ties included)
+    main_layer: str = ""  # the layer holding most of its copper there (covered area); "" for a bridge
 
 
 def z_island(isl: PathIsland, f: np.ndarray) -> np.ndarray:
@@ -1486,10 +1488,12 @@ class _Build:
                 plate_l.append(self._via_plate_l(e, cav))
         for arr in (r_dc, l_mat):
             arr.setflags(write=False)
+        isl_cell = self.g_island[self.grp[:self.n_cells]]
+        area = np.bincount(self.c_li[isl_cell], weights=self.c_cov[isl_cell], minlength=len(self.layers))
         return PathIsland(key, self.net, tuple(names), tuple(nodes), tuple(plate_l), r_dc, l_mat, float(t_eff),
                           tuple(float(x) for x in np.diag(z_r)), tuple(float(x) for x in self.port_l),
                           tuple(port_mm), tuple(notes), f_shares, self.w,
-                          int(self.g_island[self.grp[:self.n_cells]].sum())), notes
+                          int(isl_cell.sum()), self.layers[int(np.argmax(area))]), notes
 
     def _entry_xyz(self, v_raw: np.ndarray) -> np.ndarray:
         """(E, 3) each entry's node position and its plate's z: an edge entry's centre is its plate cells' weighted by

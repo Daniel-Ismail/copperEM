@@ -268,3 +268,17 @@ pads or past the tangency on tracks as wide as before), and DECAP-FAR (I3) flags
   −4.64 %, near −13.57 → −5.69 % (the escape width now hands over at the tangency); two new held-out FastHenry cases
   pinned (case7_0402_ramp tied −4.53 %, near −4.99 %, cavity part −3.95 %; via_tangent_0603 tied −5.80 %, near
   −6.70 %, cavity part −4.69 %). Case 5's worst stays demo_U1_near, 19.89 %.
+
+## Path islands (copper-path plan Task 6): the port connection
+
+| File | Model | Change | Why |
+|---|---|---|---|
+| `engine/tests/data/demo_pdn_2d.golden.json` | plane model | rewritten | every port row has the new `connection` field (`"vias"` on all 8 ports), and U5 is dropped by ruling R4.8 (no GND copper of it reaches a plate) with one note instead of two. Numbers unchanged. Test: `test_pdn.py::test_pdn_run_2d_golden` |
+| `engine/tests/data/demo_pdn_switch_off.golden.json`, `demo_pdn_cavity.golden.json`, `demo_dc_switch_off.golden.json` | legacy, DC and report | unchanged | |
+
+Before: `U5 (load): branch to the planes not computed (...): flat default 300 pH used` (caution) and `U5 (load) is left
+out of the plane model's port matrix: no via from its pads reaches a cavity (not locally connected)` (unvalidated).
+After: `U5 (load): its GND copper outside the plates (B.Cu) meets no GND plate within 32 mm of its pads: not in the
+plane model` (unvalidated). U5 was not a port before either.
+
+**Verdicts that flip:** none.

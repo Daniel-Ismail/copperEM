@@ -536,6 +536,62 @@ def test_long_path_caution(fresh):
     assert f"{isl.port_mm[k]:.1f} mm" in long[0] and f"{tenth * 1e3:.1f} mm" in long[0]
 
 
+def _bottom_fed_vrm_board(eps_bottom: float):
+    """The end-to-end board with R1's run on B.Cu: a 1 mm F.Cu stub and a via down at x 9, the trace on B.Cu to the
+    entry's via up to the VDD plate, which starts at x 15 (the via at x 9 passes beside it). The dielectric under B.Cu
+    (toward In2) has eps_bottom, the one under F.Cu keeps 4.3."""
+    import shapely
+    from emsolver.model import Track, Via
+    from emsolver.pdn.plane.validated import _fractured
+    from shapely.geometry import box
+
+    board = trace_fed_vrm_board()
+    vias = [Via("VDD", v.center, v.diameter, v.drill, ("In2.Cu", "B.Cu")) if v.net == "VDD" and
+            v.center == (28.4 * MM, 15 * MM) else v for v in board.vias]
+    vias.append(Via("VDD", (9 * MM, 15 * MM), 0.6 * MM, 0.3 * MM, ("F.Cu", "B.Cu")))
+    holes = shapely.union_all([shapely.Point(v.center).buffer(0.4 * MM, quad_segs=16) for v in vias if v.net == "VDD"])
+    gnd = Zone("GND", "In1.Cu", _fractured(box(0, 0, 40 * MM, 30 * MM).difference(holes)))
+    vdd = Zone("VDD", "In2.Cu", _fractured(box(15 * MM, 0, 40 * MM, 30 * MM)))
+    tracks = [Track("F.Cu", "VDD", (8 * MM, 15 * MM), (9 * MM, 15 * MM), 0.5 * MM),
+              Track("B.Cu", "VDD", (9 * MM, 15 * MM), (28.4 * MM, 15 * MM), 0.5 * MM)]
+    st = board.stackup
+    dielectrics = [*st.dielectrics[:2], dataclasses.replace(st.dielectrics[2], eps_r=eps_bottom)]
+    return dataclasses.replace(board, vias=vias, tracks=tracks, zones=[gnd, vdd],
+                               stackup=dataclasses.replace(st, dielectrics=dielectrics))
+
+
+def test_long_path_caution_takes_the_islands_main_layer(fresh):
+    """R1 is mounted on F.Cu (εr 4.3 under it) and its path runs on B.Cu (εr 3.0): λ/10 is that of the dielectric
+    under the island's main layer, B.Cu: 17.3 mm at 1 GHz, not F.Cu's 14.5 mm."""
+    from emsolver.constants import C0
+
+    board = _bottom_fed_vrm_board(3.0)
+    _, islands = _islands(board)
+    ((isl, k),) = _on(islands, "R1")
+    assert isl.main_layer == "B.Cu"
+    tenth = C0 / (1e9 * math.sqrt(3.0)) / 10
+    assert isl.port_mm[k] > tenth * 1e3
+    r = _e2e(board, f_max=1e9, f=np.logspace(5, 9, 41))
+    (long,) = [w for w in r.warnings if "λ/10" in w]
+    assert f"({tenth * 1e3:.1f} mm at 1000 MHz, εr 3 under B.Cu)" in long
+
+
+def test_path_note_numbers_below_one():
+    """The INFO note's length, R and L: one decimal, two significant digits below 1 (a short path's mΩ and nH)."""
+    from types import SimpleNamespace
+
+    from emsolver.pdn.plane.ports import Port, ViaNode
+
+    board = trace_fed_vrm_board()
+    cavs, _ = pr.find_cavities(board, "VDD", "GND")
+    isl = dataclasses.replace(
+        _toy_island("IVDD.0", "VDD", ["C7"], [ViaNode("V1", "VDD", 0, (0.0, 0.0), 1e-4, 1)], [0.8], [0.447e-3],
+                    [0.318e-9]), main_layer="F.Cu")
+    port = Port("C7", "decap", "C7", (1e-3, 2e-3), "F.Cu", (), (), ())
+    (note,) = pr._reach_notes(board, [port], SimpleNamespace(islands=[isl], cavities=cavs), F_MAX)
+    assert note == "C7 reaches the In1.Cu/In2.Cu plate through 0.8 mm of copper: 0.45 mΩ, 0.32 nH"
+
+
 def test_vrm_with_no_reachable_plate_still_falls_back(fresh):
     """R-CI.6 when the regulator's trace meets no plate (the small board's U5 trace with no via at its end): no
     island, so the legacy model, with find_islands' note on U5's VDD copper before the R-CI.6 note."""
