@@ -19,7 +19,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from cases import plane_pair_board, rail_only_board, split_gnd_board
+from cases import plane_pair_board, rail_only_board, split_gnd_board, zero_ohm_link
 from golden import assert_same_numbers
 
 from emsolver.constants import MU0, RHO_CU_20
@@ -718,6 +718,68 @@ def test_non_passive_branch_check():
     fld = dataclasses.replace(plane.fine, dl=neg)
     assert pr._non_passive_branches(fld, plane.ports, plane.branches) == ["C1", "C2", "U1", "U5"]
     pr.clear_cache()
+
+
+H_PAIR = 0.625e-3  # the small board's convergence mesh: its via floor
+
+
+def _link_board(i: int, j: int):
+    """The small board with the rail on F.Cu over GND In1, U1, C1 and C2 on B.Cu (their vias reach the F.Cu plate),
+    and the VRM R5 a 0R link (zero_ohm_link: 0.8 x 0.95 mm pads, r_pad = 0.2235 (w + h) = 0.391 mm, ruling R2.1)
+    whose rail pad lies on the F.Cu plate (ports.py rule A), its centre on cell (i, j)'s centre of the H_PAIR lattice
+    (anchored at the grown outline's lower-left corner, -edge_m in x and y)."""
+    def board(x: float, y: float):
+        parts = [{**p, "layer": "B.Cu"} for p in (_load("U1", 15, 10), _decap("C1", 19, 10), _decap("C2", 8, 15))]
+        parts.append(zero_ohm_link("R5", (x - 1.65 * MM / 2, y)))  # pad 2, on VDD, at (x, y)
+        return plane_pair_board(a=30 * MM, b=20 * MM, d=0.2e-3, rail_layer="F.Cu", ref_layer="In1.Cu", parts=parts)
+
+    e = pr.find_cavities(board(25 * MM, 5 * MM), "VDD", "GND")[0][0].edge_m
+    return board(-e + (i + 0.5) * H_PAIR, -e + (j + 0.5) * H_PAIR)
+
+
+def _pad_column(fld) -> int:
+    return next(k for k, v in enumerate(fld.sys.vias) if v.pad)
+
+
+def test_pad_node_on_a_cell_centre_keeps_the_convergence_mesh(fresh):
+    """Ruling R2.2 in the convergence pair (Task 2 review, Important). R5's rail pad node sits on a cell centre of the
+    pair's finer mesh (H_PAIR, the floor of U1's and the decaps' vias), where its near-field self term is
+    (µ0 d / 2π) ln(r_e / r_pad) < 0 (r_pad = 0.391 mm over r_e = 0.1985 h = 0.124 mm), its branch zero and its
+    plate segment 0. That is the finite pad's own field, not a branch going non-passive: the mesh is kept, and the
+    pair compares (1 mm, 0.625 mm) with no "non-passive" skip."""
+    board, spec = _link_board(40, 8), _spec(source="R5")
+    cavities, _ = pr.find_cavities(board, "VDD", "GND")
+    ports, stitches, _ = pr.find_ports(board, spec, cavities, ["C1", "C2"])
+    r5 = next(p for p in ports if p.ref == "R5")
+    assert r5.connection == "on_plate" and [n.key for n in r5.nodes] == ["PR5.2"]
+    fld = pr._mesh(cavities, ports, stitches, H_PAIR, "VDD")
+    k, rp = _pad_column(fld), r5.nodes[0].r
+    assert fld.sys.b[:, k].nnz == 1  # on a cell centre
+    r_e = H_PAIR * math.exp(-np.euler_gamma) / (2 * math.sqrt(2))
+    assert rp > r_e and fld.dl[k, k] == pytest.approx(MU0 * cavities[0].d / (2 * math.pi) * math.log(r_e / rp))
+    branches = [pr.port_branches(board, p, "VDD", "GND", cavities) for p in ports]
+    assert pr._non_passive_branches(fld, ports, branches) == []
+
+    r = _run(board, spec)
+    assert r.model == "2d" and (r.quality.h, r.quality.h2) == pytest.approx((1e-3, H_PAIR))
+    assert not any("non-passive" in w for w in r.warnings)
+
+
+def test_pad_node_near_field_stays_in_the_modal_passivity_check(fresh):
+    """What does check an on-plate port's lifted impedance (its columns' own Z_v: the branch is zero): the static
+    via-loop inductance of the port columns, ΔL in it (modal.build_modal, M6.1). A pad term that outweighs the
+    lattice's own spreading inductance (here -1 µH) makes the modal model not passive, naming the pad."""
+    r = _run(_link_board(40, 8), _spec(source="R5"))
+    plane = pr._CACHE[r.z_board_key]
+    fld = plane.fine
+    k = _pad_column(fld)
+    assert fld.sys.vias[k].key == "PR5.2" and fld.model is not None
+    neg = fld.dl.tolil()
+    neg[k, k] = -1e-6
+    model = pr.build_modal(fld.sys, plane.f_top, pr.MODAL_TOL, dl=neg.tocsr())
+    assert not model.ok
+    note = next(n for n in model.notes if "static via-loop inductance is not passive" in n)
+    assert note.endswith("around vias PR5.2 (near-field terms of a dense via field): swept with direct solves")
 
 
 # ---- the guard's check (spec §5.4; fix round 2) -------------------------------------------------------------------

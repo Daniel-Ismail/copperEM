@@ -11,15 +11,17 @@ The run.
    mesh at h estimated over BASE_UNKNOWN_CAP unknowns (the meshed area / h^2, mesh.auto_h_of) is never built: the
    legacy lumped model, with an UNVALIDATED "mesh too fine" note first naming the island whose neck sets h (N3).
 3. Meshes: a convergence pair, both meshes at or above the via floor mesh.h_floor (5 x the largest attached via
-   radius: every near-field self correction >= 0, spec §5.2; R12.3): (h, h/2) when h/2 is at or above the floor, else
-   (h, floor) when the floor is at most CONV_RHO_MAX h, else (2h, h). build_system on each, with its near-field
-   correction computed once (near_correction; its notes kept, its ΔL passed to every solve; overlapping barrels are a
-   DcSetupError naming both vias). The pair's other mesh (not h) is skipped, with an UNVALIDATED note naming it and
-   its unknown count, when its unknowns would pass UNKNOWN_CAP (estimated from those at h first), when a port branch
-   would go non-passive (spec §5.2: the port's branch inductance, its plate segments and its columns' near-field
-   correction, l_p + diag(plate_l) + ΔL_pp, not positive definite), when the stitch runs' inductance diag(run_l) +
-   Λ_rr is not positive definite (modal.py's passivity condition), or when its modal model is not passive. The
-   sign-off mesh is the pair's finer one (the coarser only gives the convergence check); h alone when skipped.
+   radius: every via column's near-field self correction >= 0, spec §5.2; R12.3; pad nodes do not set it, ruling
+   R2.2): (h, h/2) when h/2 is at or above the floor, else (h, floor) when the floor is at most CONV_RHO_MAX h, else
+   (2h, h). build_system on each, with its near-field correction computed once (near_correction; its notes kept, its
+   ΔL passed to every solve; overlapping barrels are a DcSetupError naming both vias). The pair's other mesh (not h)
+   is skipped, with an UNVALIDATED note naming it and its unknown count, when its unknowns would pass UNKNOWN_CAP
+   (estimated from those at h first), when a port branch would go non-passive (spec §5.2: the port's branch
+   inductance, its plate segments and its columns' near-field correction, l_p + diag(plate_l) + ΔL_pp, not positive
+   definite, over its via nodes: a pad node has no branch, and its ΔL_pp is the pad's own field, checked with the
+   modal model, ruling R2.2, _non_passive_branches), when the stitch runs' inductance diag(run_l) + Λ_rr is not
+   positive definite (modal.py's passivity condition), or when its modal model is not passive. The sign-off mesh is
+   the pair's finer one (the coarser only gives the convergence check); h alone when skipped.
 4. The field model per mesh: modal.build_modal (tol MODAL_TOL); not passive (ModalModel.ok False): direct solves at
    every frequency (direct.z_vias_direct).
 5. Sweep. Z_board (network.z_board, kept ports) at each εr scale of the corners, the elements attached per ESL and
@@ -546,8 +548,9 @@ def _too_fine(plan, cavities: list[Cavity], net: str, ref_net: str) -> Note:
 
 
 def _finer_h(h: float, floor: float) -> float | None:
-    """The finer mesh of a convergence pair over h, at or above the via floor (R12.3: every near-field self correction
-    >= 0): h / 2, else the floor when it is at most CONV_RHO_MAX h, else None (the pair is then (2 h, h))."""
+    """The finer mesh of a convergence pair over h, at or above the via floor (R12.3: every via column's near-field
+    self correction >= 0; a pad node's may be negative, ruling R2.2: _non_passive_branches): h / 2, else the floor
+    when it is at most CONV_RHO_MAX h, else None (the pair is then (2 h, h))."""
     if h / 2 >= floor * (1 - 1e-9):
         return h / 2
     if floor <= CONV_RHO_MAX * h * (1 + 1e-9):
@@ -597,8 +600,9 @@ def _skipped(fld: _Field | float, why: str, n: int | None = None) -> Note:
 def _pair_mesh(cavities, ports, stitches, branches, h: float, ref: _Field, net: str) -> tuple[_Field | None,
                                                                                             Note | None]:
     """The mesh at h for a convergence pair with `ref`, or (None, the UNVALIDATED note why it is skipped): over
-    UNKNOWN_CAP (estimated from ref's unknowns first), a port branch non-passive with its near-field correction, or the
-    stitch runs' inductance not positive definite (module docstring, step 3)."""
+    UNKNOWN_CAP (estimated from ref's unknowns first), a port branch non-passive with its near-field correction (its
+    via nodes: _non_passive_branches), or the stitch runs' inductance not positive definite (module docstring, step
+    3)."""
     est = round(ref.unknowns * (ref.sys.h / h) ** 2)
     if est > UNKNOWN_CAP:
         return None, _skipped(h, f"over the cap of {UNKNOWN_CAP} unknowns (h = {ref.sys.h * 1e3:.3g} mm has "
@@ -643,11 +647,21 @@ def _finer(plane: _Plane, f_top: float, report) -> _Field | None:
 
 def _non_passive_branches(fld: _Field, ports: list[Port], branches: list[Branches | None]) -> list[str]:
     """Ports whose branch inductance with its plate segments and its columns' near-field correction, l_p +
-    diag(plate_l) + ΔL_pp, is not positive definite on this mesh (spec §5.2)."""
+    diag(plate_l) + ΔL_pp, is not positive definite on this mesh (spec §5.2), over the port's via nodes.
+
+    A via node's ΔL_pp, which can go negative on a mesh finer than the floor, sits in series with its branch, so a
+    sum not positive is a branch gone non-passive. A pad node (ViaNode.pad, ports.py rule A) is left out (ruling
+    R2.2): it has no branch (l_p and plate_l 0), and its ΔL_pp, (µ0 d / 2π) ln(r_e / r_pad) on a cell centre,
+    negative once r_pad > r_e = 0.1985 h (anywhere in a cell once r_pad > 0.72 h), is the finite pad's own field: the
+    lattice's near field inside the pad taken out, whatever the mesh. What must stay passive there is the column's
+    own Z_v, its lattice spreading inductance plus ΔL_pp, which is the port's whole lifted impedance: the modal
+    model's static check covers it (modal.build_modal, M6.1: the port columns' static inductance, ΔL included, on the
+    currents that charge no constant mode; not passive, the pair's mesh is skipped as "its modal model is not
+    passive", and the sign-off mesh is swept with direct solves). A port of pad nodes only is never named."""
     cols = port_columns(fld.sys)
     bad = []
     for port, br in zip(ports, branches):
-        rows = [r for r, n in enumerate(port.nodes) if (n.key, n.cavity) in cols]
+        rows = [r for r, n in enumerate(port.nodes) if not n.pad and (n.key, n.cavity) in cols]
         if br is None or not rows:
             continue
         c = [cols[(port.nodes[r].key, port.nodes[r].cavity)] for r in rows]
