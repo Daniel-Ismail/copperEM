@@ -45,29 +45,44 @@ in-plane links are dc.network's own (node_mask, inplane_links), not copies.
 - R: sigma t L_face / h (sigma = 1 / RHO_CU_20, t the layer's copper) and the DC solver's via attachments: barrel
   segments (via_segment_conductance) and its spreading terms for a barrel in solid copper (discs, boosted links,
   Peaceman nodes).
-- L, on the same links: the inverse inductance L_face / h / Lsq, Lsq = mu0 h_ret F per square of each cell; a link
-  takes its two cells' mean (each holds half of it), a spreading term its geometric factor over Lsq.
-  * h_ret: Stackup.z_between from the cell's layer to the nearest other layer holding copper of the rail or the
-    reference net at the cell (coverage >= 1/2): the closing current flows on whichever copper faces it. A cell with
-    none takes the distance to the farthest copper layer. The island gets a CAUTION note when those cells hold at
-    least PATH_NO_FACING_SHARE of its inductive energy in the share solve (below; ruling R3.4), a link's energy
-    g_l dv^2 being its two cells' in proportion to their Lsq: the rims of via pads in their antipads hold next to
-    none, a trace with no plane under it nearly all.
-  * F: the microstrip fringing factor microstrip_l_per_m(w, h_ret) w / (mu0 h_ret) (Hammerstad, mounting.py), w the
-    cell's local copper width: its nearest track's or arc's where tracks hold most of its copper; pours, pads and
-    via pads are wide (w >= 10 h_ret, F = 1).
-  * A facing pair of in-loop copper (ruling R3.8, which replaces the half weight of the plan and of R3.3): two cells
-    facing each other (each the other's nearest copper), both of this island, or one of an island of the other net
-    that shares a port with this one (R3.3: a rail trace over its port's GND pour). They carry one loop's out and
-    back currents, and its energy goes to one of them, never split: the cell of the narrower local width takes
-    mu0 h_ret F_pair, the other none (PATH_PAIR_FLOOR of it, a zero kept finite); of equal widths, the cell on the
-    layer nearer the mounting layer of the island's first port takes it. F_pair is the microstrip factor at
-    (w_narrow, h_ret) where the other's width is at least 3 w_narrow (a plane-like return), else the twin strip's by
-    image theory, L' = 2 L'_ms(w_narrow, h_ret / 2) (exact for equal widths; mu0 h / w for wide pairs); 1 for two
-    wide coppers. Microstrip L' on the narrow conductor already holds the whole loop's energy over a plane-like
-    return: split, half of it went missing. A cell whose in-loop copper faces other copper keeps its own mu0 h_ret F.
-    The other net's island is its copper outside its plates joined to these ports' pads of that net (layers as
-    above), found in this island's window.
+- L, on the same links: the parallel-plate stack energy (ruling R3.11, which replaces R3.8 for copper of one island).
+  The grid is every layer's, so the links at one lattice edge position (x or y, cell) on several layers stack: they
+  are that position's column (dc.vias' Peaceman terms are columns of their own; a boost is a parallel conductor of its
+  in-plane link, its width added to the link's). A column's energy is I^T M I / 2 (I its links' currents), M the mean
+  of its two half cells' stack matrices (each cell holds half of each link). M is block diagonal over the columns,
+  each block symmetric positive definite; w_l = M^-1 and the L Laplacian is B w_l B^T (sparse: it couples only
+  stacked links).
+  * One half cell. Return copper is rail or reference copper (coverage >= 1/2) at the cell on another layer that is
+    not this island's (its plates and its port ties are return copper). Return copper between two links of the column
+    splits it into runs. A run closes on the nearer of the nearest return copper above it and below it (equal: the one
+    above); with none, on the farthest copper layer (the side where that is farther), the run noted (h_ret below). Its
+    energy is the sum over its gaps (between two consecutive links of the run, and between its link nearest the
+    return and the return) of mu0 g F h / (2 f) |the current of the run's links on the gap's far side from the
+    return|^2, h / f = 1 / phi: g the gap (Stackup.z_between); phi its copper width over h (a link's: its face, edge
+    corrected (below); between two links, the narrower's; the return's gap, its near link's); F its fringing (the
+    return's gap: the microstrip factor at (w, g), w the near link's cell's local width; between two links: F_pair
+    of their widths at g, below). It is the exact 1D energy of any current through the stack. One link alone (one
+    layer, the common case) is mu0 h_ret F per square, h_ret the distance to its return: a link the mean of its two
+    cells, the plan's weight (a narrow trace over a plane: microstrip). Out and back (A over B, I and -I): all of it
+    in their gap, at the twin strip's factor; their return's distance holds none. The same way (stitched pours): the
+    sum goes to the return, and the least energy is the near layer's alone (it shields the far one): never below one
+    layer's, never above the equal split's (Thomson).
+  * F_pair of two facing conductors at distance g, widths w_n <= w_w: the microstrip factor at (w_n, g) where w_w >=
+    3 w_n (a plane-like return), else the twin strip's by image theory, L' = 2 L'_ms(w_n, g / 2) (exact for equal
+    widths; mu0 g / w for wide pairs); 1 for two wide coppers.
+  * Pairs (ruling R3.8, kept here): where a run's return is a cell of the other net's island of these ports (R3.3: a
+    rail trace over its port's GND pour) or of one of this island's port ties (a pad: an equipotential terminal, no
+    link of the network), each the other's nearest copper, the return's gap is the pair's: the narrower of the two
+    takes mu0 g F_pair, the other none (PATH_PAIR_FLOOR of it, a zero kept finite); of equal widths, the one on the
+    layer nearer the mounting layer of the island's first port. A tie taking it leaves that energy to the part's
+    mounting model, which holds its pads. The other net's island is its copper outside its plates joined to these
+    ports' pads of that net (layers as above), found in this island's window.
+  * h_ret: the island gets a CAUTION note when the return gaps of its runs with no copper facing them hold at least
+    PATH_NO_FACING_SHARE of its inductive energy in the share solve (below; ruling R3.4): the rims of via pads in
+    their antipads hold next to none, a trace with no plane under it nearly all, an out-and-back pair with nothing
+    beyond it none.
+  * Local width w: a cell's nearest track's or arc's width where tracks hold most of its copper; pours, pads and via
+    pads are wide (w >= 10 h_ret, F = 1).
   * Via barrels, the mounting model's barrel term: between two layers it connects, the barrel's flux is the cells'
     (the sheets' L hold the field down to the barrel, as the near closure's strips: mount_inductance, R20.5); each
     plate of copper it passes in an antipad (copper within its pad radius + ANTIPAD_REACH_M) adds
@@ -671,92 +686,290 @@ class _Build:
 
     # -- weights
     def _weights(self) -> None:
-        """Lsq per cell (module docstring: L) and the links' L weights; the terminal edge correction of both."""
-        ctx, st, h = self.ctx, self.ctx.st, PATH_H_M
-        other = ctx.other(self.net)
-        names = [c.name for c in st.copper]
-        pos = {x: q for q, x in enumerate(names)}
-        covs: dict[str, np.ndarray] = {}
-
-        def any_cov(o: str) -> np.ndarray:  # rail and reference copper on layer o, looked up as the search needs it
-            if o not in covs:
-                own = (self.grids[self.layers.index(o)].coverage.astype(np.float64) if o in self.layers
-                       else _coverage(ctx.window(o, self.net, self.bx)[0], self.bounds, h, ctx.sub(self.net)))
-                covs[o] = own + _coverage(ctx.window(o, other, self.bx)[0], self.bounds, h, ctx.sub(other))
-            return covs[o]
-
-        def facing(layer: str, jj: np.ndarray, ii: np.ndarray) -> np.ndarray:
-            """Per cell of `layer` at (jj, ii): the position in `names` of the nearest other layer holding rail or
-            reference copper there (coverage >= 1/2), -1 for none (module docstring: h_ret)."""
-            out = np.full(len(jj), -1, dtype=np.int64)
-            for o in sorted((x for x in names if x != layer), key=lambda x: (st.z_between(layer, x), pos[x])):
-                todo = out < 0
-                if not todo.any():
-                    break
-                out[todo & (any_cov(o)[jj, ii] >= 0.5)] = pos[o]
-            return out
-
-        partner = self._partner()
-        isl_node = self.g_island[self.grp]
-        mount = self.group[0][0].layer
-        far = {x: max(st.z_between(x, y) for y in names) for x in self.layers}
-        lsq = np.zeros(self.n_cells)
-        self.no_face = np.zeros(self.n_cells, dtype=bool)
+        """The L network (module docstring: L): the stack energy of each lattice edge position's column of island
+        links, inverted per column into w_l (sparse, links x links: B w_l B^T is the L Laplacian), the barrels'
+        inductances on its diagonal; the terminal edge correction of both networks."""
+        ctx, st = self.ctx, self.ctx.st
+        self._names = [c.name for c in st.copper]
+        self._pos = {x: q for q, x in enumerate(self._names)}
+        self._zb = np.array([[st.z_between(x, y) for y in self._names] for x in self._names])
+        self._covs: dict = {}
+        self._rets: dict = {}
+        self._pair_maps: dict = {}
+        self._pairs = self._partner()
+        self.w_cell = np.full(self.n_cells, np.inf)  # each cell's local copper width (module docstring: F)
         for k, layer in enumerate(self.layers):
             sel = np.flatnonzero(self.c_li == k)
-            jj, ii = self.c_j[sel], self.c_i[sel]
-            fo = facing(layer, jj, ii)
-            none = fo < 0
-            self.no_face[sel] = none
-            hret = np.full(len(sel), far[layer])
-            for o in np.unique(fo[~none]).tolist():
-                hret[fo == o] = st.z_between(layer, names[o])
-            w = self._local_width(layer, self.net, jj, ii)
-            lsq_k = MU0 * hret * _f_strip(w, hret)
-            # facing pairs of in-loop copper (ruling R3.8): one cell of the pair takes the loop's energy, the other none
-            for o in np.unique(fo[~none]).tolist():
-                on = names[o]
-                at = np.flatnonzero(fo == o)
-                pj, pi = jj[at], ii[at]
-                own = np.zeros(len(at), dtype=bool)
-                if on in self.layers:
-                    nid = self.node_index[self.layers.index(on)][pj, pi]
-                    own = (nid >= 0) & isl_node[np.maximum(nid, 0)]
-                theirs = partner[on][pj, pi] & ~own if on in partner else np.zeros(len(at), dtype=bool)
-                pair = (own | theirs) & (facing(on, pj, pi) == pos[layer])  # each cell facing the other
-                if not pair.any():
-                    continue
-                wf = np.full(len(at), np.inf)
-                for m, net in ((own & pair, self.net), (theirs & pair, other)):
-                    if m.any():
-                        wf[m] = self._local_width(on, net, pj[m], pi[m])
-                q = at[pair]
-                wc, wf = w[q], wf[pair]
-                near = (st.z_between(mount, layer), pos[layer]) < (st.z_between(mount, on), pos[on])
-                take = np.where(np.isclose(wc, wf, rtol=1e-6) | (np.isinf(wc) & np.isinf(wf)), near, wc < wf)
-                full = MU0 * hret[q] * _f_pair(np.minimum(wc, wf), np.maximum(wc, wf), hret[q])
-                lsq_k[q] = np.where(take, full, PATH_PAIR_FLOOR * full)
-            lsq[sel] = lsq_k
-        self.lsq = lsq
-        cell_a, cell_b = self.cell_of[self.a], self.cell_of[self.b]
-        t_li = np.array([st.layer(x).thickness for x in self.layers])
+            self.w_cell[sel] = self._local_width(layer, self.net, self.c_j[sel], self.c_i[sel])
+        cg = self.grp[:self.n_cells]
+        self._interior = self.g_island[cg] & (self.g_port[cg] < 0)  # island copper that is no port's tie
+        self._tie = self.g_port[cg] >= 0
         corr = self._edge_correction()
-        g_l = np.zeros(len(self.a))
-        inp = self.kind == _INPLANE
-        g_l[inp] = self.face * corr / (0.5 * (lsq[cell_a[inp]] + lsq[cell_b[inp]]))
         self.g_r = self.g_r.copy()
         self.g_r[:self.n_inplane] *= corr
-        ex = self.kind == _EXTRA
-        g_l[ex] = self.g_r[ex] / (_SIGMA * t_li[self.link_li[ex]]) / (0.5 * (lsq[cell_a[ex]] + lsq[cell_b[ex]]))
-        br = np.flatnonzero(self.kind == _BARREL)
-        first = len(self.a) - len(self.barrel_info)
+        n_l = len(self.a)
+        in_net = self.g_island.copy()
+        for e in self.entries:
+            in_net[e.groups] = True
+        ga, gb = self.grp[self.a], self.grp[self.b]
+        member = self.live & in_net[ga] & in_net[gb] & (ga != gb) & (self.kind != _BARREL)
+        t_li = np.array([st.layer(x).thickness for x in self.layers])
+        phi = np.zeros(n_l)  # a link's copper width over h, for its L: its face times the edge correction
+        phi[:self.n_inplane] = self.face * corr
+        ex = np.flatnonzero(self.kind == _EXTRA)
+        phi[ex] = self.g_r[ex] / (_SIGMA * t_li[self.link_li[ex]])
+        boost = ex[(self.a[ex] < self.n_cells) & (self.b[ex] < self.n_cells)]  # dc.vias' boosts: on in-plane links
+        if len(boost) and self.n_inplane:
+            key = np.minimum(self.a, self.b) * self.n + np.maximum(self.a, self.b)
+            order = np.argsort(key[:self.n_inplane], kind="stable")
+            sk = key[:self.n_inplane][order]
+            at = np.minimum(np.searchsorted(sk, key[boost]), len(sk) - 1)
+            hit = sk[at] == key[boost]
+            np.add.at(phi, order[at[hit]], phi[boost[hit]])  # a parallel conductor of its link: one member
+            member[boost[hit]] = False
+        rows, cols, vals, self._nf = self._columns(np.flatnonzero(member), phi)
+        first = n_l - len(self.barrel_info)
         near_of = self._entry_near_plates()
-        for k in br:
-            name, x, y, la, lb, _ = self.barrel_info[k - first]
-            _, drill = _via_key(ctx.board, name)
-            skip = near_of.get((name, la, lb))
-            g_l[k] = 1.0 / self._barrel_l((x, y), drill, la, lb, skip)
-        self.g_l = g_l
+        g_br = [1.0 / self._barrel_l((x, y), _via_key(ctx.board, name)[1], la, lb, near_of.get((name, la, lb)))
+                for name, x, y, la, lb, _ in self.barrel_info]
+        br = np.arange(first, n_l)
+        self.w_l = sp.csr_matrix((np.concatenate([vals, g_br]), (np.concatenate([rows, br]),
+                                                                  np.concatenate([cols, br]))), shape=(n_l, n_l))
+
+    def _columns(self, links: np.ndarray, phi: np.ndarray):
+        """(rows, cols, values) of M^-1 over the L network's links, and the runs with no copper facing them (rows of
+        their links, their gap's weight, their layer), module docstring: L (ruling R3.11). links: the island's
+        in-plane links, which form a column per lattice edge position, and its other spreading terms (dc.vias' Peaceman
+        links), each a column of its own; phi their copper widths over h. M of a column is the mean of its two half
+        cells' stack matrices (_stack)."""
+        ny, nx = self.node_index.shape[1:]
+        d = np.zeros(len(self.a), dtype=np.int64)
+        for _, q, _, s0, s1 in self.inplane:
+            d[s0:s1] = q
+        ca, cb = self.cell_of[self.a[links]], self.cell_of[self.b[links]]
+        key = np.where(self.kind[links] == _INPLANE, d[links] * ny * nx + self.c_j[ca] * nx + self.c_i[ca],
+                       2 * ny * nx + links)
+        s = np.array([self._pos[x] for x in self.layers], dtype=np.int64)[self.link_li[links]]
+        order = np.lexsort((s, key))
+        links, ca, cb, key, s = (x[order] for x in (links, ca, cb, key, s))
+        start = np.flatnonzero(np.r_[True, key[1:] != key[:-1]]) if len(key) else np.zeros(0, np.int64)
+        size = np.diff(np.r_[start, len(key)])
+        rows, cols, vals = [], [], []
+        nf_rows, nf_cols, nf_c, nf_layer = [], [], [], []
+        n_runs = 0
+        for n in np.unique(size).tolist():
+            idx = start[size == n][:, None] + np.arange(n)
+            lk, sn = links[idx], s[idx]
+            ph = phi[lk]
+            m = np.zeros((len(idx), n, n))
+            for cells in (ca, cb):
+                c0 = cells[idx[:, 0]]
+                mh, (none, rid, c_ret, near) = self._stack(sn, ph, self.w_cell[cells[idx]], self.c_j[c0],
+                                                           self.c_i[c0])
+                m += 0.5 * mh
+                if none.any():  # the runs of this half with no copper facing them (_no_face_energy)
+                    gid = np.arange(len(idx))[:, None] * n + rid
+                    uniq, inv = np.unique(gid[none], return_inverse=True)
+                    nf_rows.append(n_runs + inv.reshape(-1))
+                    nf_cols.append(lk[none])
+                    at = np.searchsorted(uniq, gid[none & near])
+                    c = np.zeros(len(uniq))
+                    c[at] = 0.5 * c_ret[none & near]
+                    lay = np.zeros(len(uniq), dtype=np.int64)
+                    lay[at] = sn[none & near]
+                    nf_c.append(c)
+                    nf_layer.append(lay)
+                    n_runs += len(uniq)
+            w = 1.0 / m if n == 1 else np.linalg.inv(m)
+            w = 0.5 * (w + np.swapaxes(w, 1, 2))
+            rows.append(np.repeat(lk, n, axis=1).reshape(-1))
+            cols.append(np.tile(lk, (1, n)).reshape(-1))
+            vals.append(w.reshape(-1))
+        nf = (sp.csr_matrix((np.ones(sum(len(x) for x in nf_rows)), (_cat(nf_rows, np.int64), _cat(nf_cols, np.int64))),
+                            shape=(n_runs, len(self.a))), _cat(nf_c), _cat(nf_layer, np.int64))
+        return _cat(rows, np.int64), _cat(cols, np.int64), _cat(vals), nf
+
+    def _stack(self, s: np.ndarray, phi: np.ndarray, w: np.ndarray, jj: np.ndarray, ii: np.ndarray):
+        """The stack matrices (N, n, n) of one half cell (jj, ii) of N columns of n links each: s their layers (stackup
+        positions, ascending), phi their copper widths over h, w their cells' local copper widths (module docstring:
+        L). A column is split into runs where return copper lies between two of its links; a run closes on the nearer
+        of the nearest return copper above it and below it (equal: the one above; none: the farthest copper layer,
+        and the run is noted). The gap between a run and its return holds the current of all its links, the gap
+        between two of its links the current of those on the far side from the return: the matrix is the sum over the
+        gaps of c u u^T, c = mu0 g F / phi of the gap, u the links on its far side. Also (none, run, c_ret, near) per
+        link: whether its run has no copper facing it, its run's label, its return gap's c (on the run's link nearest
+        the return), and whether it is that link."""
+        big, n = s.shape
+        nl, zb = len(self._names), self._zb
+        rows = np.arange(big)[:, None]
+        dn = np.stack([self._nearest(s[:, a], 1, jj, ii) for a in range(n)], 1)  # nl: none below
+        split = dn[:, :-1] < s[:, 1:]  # return copper between two links: two runs
+        is_top = np.ones((big, n), dtype=bool)
+        is_top[:, 1:] = split
+        is_bot = np.ones((big, n), dtype=bool)
+        is_bot[:, :-1] = split
+        rid = np.cumsum(is_top, axis=1) - 1
+        top = np.zeros((big, n), dtype=np.int64)
+        bot = np.full((big, n), n - 1, dtype=np.int64)
+        for a in range(1, n):
+            top[:, a] = np.where(is_top[:, a], a, top[:, a - 1])
+        for a in range(n - 2, -1, -1):
+            bot[:, a] = np.where(is_bot[:, a], a, bot[:, a + 1])
+        up = np.full((big, n), -1, dtype=np.int64)
+        for a in range(n):
+            t = np.flatnonzero(is_top[:, a])
+            up[t, a] = self._nearest(s[t, a], -1, jj[t], ii[t])
+        s_top, s_bot = s[rows, top], s[rows, bot]
+        r_up, r_dn = up[rows, top], dn[rows, bot]
+        d_up = np.where(r_up >= 0, zb[s_top, np.maximum(r_up, 0)], np.inf)
+        d_dn = np.where(r_dn < nl, zb[s_bot, np.minimum(r_dn, nl - 1)], np.inf)
+        none = np.isinf(d_up) & np.isinf(d_dn)
+        f_up = np.where(s_top > 0, zb[s_top, 0], 0.0)  # the farthest copper layer above, below
+        f_dn = np.where(s_bot < nl - 1, zb[s_bot, nl - 1], 0.0)
+        side_up = np.where(none, f_up > f_dn, d_up <= d_dn)
+        g = np.where(none, np.maximum(f_up, f_dn), np.where(side_up, d_up, d_dn))
+        g = np.where(g > 0, g, max(float(zb.max()), PATH_H_M))  # a column through every layer: kept finite
+        near = np.where(side_up, top, bot) == np.arange(n)
+        r_lay = np.where(side_up, r_up, r_dn)
+        c_ret = np.zeros((big, n))
+        q = np.nonzero(near)
+        c_ret[q] = self._return_gap(s[q], phi[q], w[q], g[q], np.where(none[q], -1, r_lay[q]), jj[q[0]], ii[q[0]])
+        c_below = np.where(near & ~side_up, c_ret, 0.0)
+        c_above = np.where(near & side_up, c_ret, 0.0)
+        for a in range(n - 1):  # the gap between two links of a run
+            gap = zb[s[:, a], s[:, a + 1]]
+            c = MU0 * gap * _f_pair(np.minimum(w[:, a], w[:, a + 1]), np.maximum(w[:, a], w[:, a + 1]), gap)
+            c = np.where(split[:, a], 0.0, c / np.minimum(phi[:, a], phi[:, a + 1]))
+            c_below[:, a] += c
+            c_above[:, a + 1] += c
+        s_dn, s_up = c_below.copy(), c_above.copy()  # within a run: below, the sum from a link down; above, up to it
+        for a in range(n - 2, -1, -1):
+            s_dn[:, a] += np.where(is_bot[:, a], 0.0, s_dn[:, a + 1])
+        for a in range(1, n):
+            s_up[:, a] += np.where(is_top[:, a], 0.0, s_up[:, a - 1])
+        x = np.arange(n)
+        lo, hi = np.minimum.outer(x, x), np.maximum.outer(x, x)
+        m = np.where(side_up[:, :, None], s_up[:, lo], s_dn[:, hi])
+        m = np.where(rid[:, :, None] == rid[:, None, :], m, 0.0)
+        return m, (none, rid, c_ret, near)
+
+    def _return_gap(self, s, phi, w, g, r, jj, ii) -> np.ndarray:
+        """c = mu0 g F / phi of the gap between a run's link nearest its return (layer s, width w) and the return
+        (layer r, g away; r = -1: none, g the farthest layer's): F the microstrip factor at (w, g); where the return is
+        a cell of a pair (_pair_map) facing the link, R3.8's pair rule: the narrower of the two takes mu0 g F_pair /
+        phi, the other PATH_PAIR_FLOOR of it (equal widths: the one on the layer nearer the first port's mounting
+        layer takes it, a tie on that layer the energy its pad's mounting model holds)."""
+        zb = self._zb
+        c = MU0 * g * _f_strip(w, g) / phi
+        mount = self.ctx.st.index(self.group[0][0].layer)
+        for lay in np.unique(r[r >= 0]).tolist():
+            pm = self._pair_map(lay)
+            if pm is None:
+                continue
+            k = np.flatnonzero((r == lay) & pm[jj, ii])
+            if not len(k):
+                continue
+            k = k[self._facing(lay, jj[k], ii[k]) == s[k]]  # each facing the other
+            if not len(k):
+                continue
+            name = self._names[lay]
+            wp = np.full(len(k), np.inf)
+            mine = self._tie_at(lay, jj[k], ii[k])
+            if (~mine).any():
+                wp[~mine] = self._local_width(name, self.ctx.other(self.net), jj[k][~mine], ii[k][~mine])
+            if mine.any():
+                wp[mine] = self._local_width(name, self.net, jj[k][mine], ii[k][mine])
+            wc = w[k]
+            zs, zr = zb[mount, s[k]], zb[mount, lay]
+            nearer = (zs < zr) | ((zs == zr) & (s[k] < lay))
+            take = np.where(np.isclose(wc, wp, rtol=1e-6) | (np.isinf(wc) & np.isinf(wp)), nearer, wc < wp)
+            full = MU0 * g[k] * _f_pair(np.minimum(wc, wp), np.maximum(wc, wp), g[k]) / phi[k]
+            c[k] = np.where(take, full, PATH_PAIR_FLOOR * full)
+        return c
+
+    def _cov(self, name: str, net: str) -> np.ndarray:
+        """Coverage of `net`'s copper on layer `name` over this build's grid (the build's own grid where it has one)."""
+        key = (name, net)
+        if key not in self._covs:
+            if net == self.net and name in self.layers:
+                self._covs[key] = self.grids[self.layers.index(name)].coverage.astype(np.float64)
+            else:
+                self._covs[key] = _coverage(self.ctx.window(name, net, self.bx)[0], self.bounds, PATH_H_M,
+                                            self.ctx.sub(net))
+        return self._covs[key]
+
+    def _ret_map(self, lay: int) -> np.ndarray:
+        """(ny, nx) where layer `lay` holds return copper (module docstring: L): rail or reference copper, coverage
+        >= 1/2, that is not this island's own (its ports' ties are: terminal copper, as the plates)."""
+        if lay not in self._rets:
+            name = self._names[lay]
+            own = self._cov(name, self.net)
+            if name in self.layers:
+                k = self.layers.index(name)
+                cells = np.flatnonzero((self.c_li == k) & self._interior)
+                own = own.copy()
+                own[self.c_j[cells], self.c_i[cells]] = 0.0
+            self._rets[lay] = own + self._cov(name, self.ctx.other(self.net)) >= 0.5
+        return self._rets[lay]
+
+    def _tie_at(self, lay: int, jj: np.ndarray, ii: np.ndarray) -> np.ndarray:
+        """Per cell of layer `lay` at (jj, ii): whether it is a cell of one of this island's port ties."""
+        name = self._names[lay]
+        if name not in self.layers:
+            return np.zeros(len(jj), dtype=bool)
+        nid = self.node_index[self.layers.index(name)][jj, ii]
+        return (nid >= 0) & self._tie[np.maximum(nid, 0)]
+
+    def _pair_map(self, lay: int) -> np.ndarray | None:
+        """(ny, nx) the cells of layer `lay` that a run's return pairs with (ruling R3.8): the other net's island of
+        these ports, and this island's port ties (module docstring: L); None for none."""
+        name = self._names[lay]
+        if name not in self._pair_maps:
+            out = self._pairs.get(name)
+            if name in self.layers:
+                k = self.layers.index(name)
+                cells = np.flatnonzero((self.c_li == k) & self._tie)
+                tie = np.zeros(self.node_index.shape[1:], dtype=bool)
+                tie[self.c_j[cells], self.c_i[cells]] = True
+                out = tie if out is None else out | tie
+            self._pair_maps[name] = out
+        return self._pair_maps[name]
+
+    def _nearest(self, s0: np.ndarray, step: int, jj: np.ndarray, ii: np.ndarray) -> np.ndarray:
+        """Per (s0, jj, ii): the nearest layer above (step -1) or below (step 1) s0 holding return copper at the cell;
+        -1 above, len(stackup) below, for none."""
+        nl = len(self._names)
+        out = np.full(len(s0), -1 if step < 0 else nl, dtype=np.int64)
+        todo = np.ones(len(s0), dtype=bool)
+        for t in range(1, nl):
+            cand = s0 + step * t
+            ok = todo & (cand >= 0) & (cand < nl)
+            if not ok.any():
+                break
+            for lay in np.unique(cand[ok]).tolist():
+                sel = np.flatnonzero(ok & (cand == lay))
+                hit = sel[self._ret_map(lay)[jj[sel], ii[sel]]]
+                out[hit] = lay
+                todo[hit] = False
+        return out
+
+    def _facing(self, lay: int, jj: np.ndarray, ii: np.ndarray) -> np.ndarray:
+        """Per cell of layer `lay` at (jj, ii): the stackup position of the nearest other layer holding rail or
+        reference copper there (coverage >= 1/2, any island's included), -1 for none (ruling R3.8's facing)."""
+        out = np.full(len(jj), -1, dtype=np.int64)
+        other = self.ctx.other(self.net)
+        for o in sorted((x for x in range(len(self._names)) if x != lay), key=lambda x: (self._zb[lay, x], x)):
+            todo = out < 0
+            if not todo.any():
+                break
+            name = self._names[o]
+            out[todo & (self._cov(name, self.net)[jj, ii] + self._cov(name, other)[jj, ii] >= 0.5)] = o
+        return out
+
+    def _currents(self, v: np.ndarray) -> np.ndarray:
+        """The L network's link currents for its node potentials v (NaN off the island: no current)."""
+        dv = v[self.a] - v[self.b]
+        return self.w_l @ np.where(self.live & np.isfinite(dv), dv, 0.0)
 
     def _partner(self) -> dict[str, np.ndarray]:
         """Per layer, the cells (this window's grid) of the other net's islands that share a port with this one: the
@@ -864,9 +1077,10 @@ class _Build:
         return out
 
     # -- reduction
-    def _lap(self, w: np.ndarray, entries: list[list[int]]) -> tuple[sp.csc_matrix, np.ndarray]:
-        """The Laplacian of link weights w over the reduced nodes (interior groups, the ports, then one terminal per
-        list of plate groups in `entries`) and each group's reduced index (-1: not in the island)."""
+    def _lap(self, w, entries: list[list[int]]) -> tuple[sp.csc_matrix, np.ndarray]:
+        """The Laplacian B w B^T over the reduced nodes (interior groups, the ports, then one terminal per list of plate
+        groups in `entries`) and each group's reduced index (-1: not in the island). w: the links' weights (the R
+        network), or a sparse links x links matrix (the L network's w_l, which couples the links of a column)."""
         red = np.full(self.n_groups, -1, dtype=np.int64)
         interior = np.flatnonzero(self.g_island & (self.g_port < 0))
         red[interior] = np.arange(len(interior))
@@ -877,6 +1091,13 @@ class _Build:
         n = n_i + k + len(entries)
         ra, rb = red[self.grp[self.a]], red[self.grp[self.b]]
         m = self.live & (ra >= 0) & (rb >= 0) & (ra != rb)
+        if sp.issparse(w):
+            c = w.tocoo()
+            ok = m[c.row] & m[c.col]
+            p, q, v = c.row[ok], c.col[ok], c.data[ok]
+            return sp.coo_matrix((np.concatenate([v, -v, -v, v]), (np.concatenate([ra[p], ra[p], rb[p], rb[p]]),
+                                                                    np.concatenate([ra[q], rb[q], ra[q], rb[q]]))),
+                                 shape=(n, n)).tocsc(), red
         ra, rb, wg = ra[m], rb[m], w[m]
         off = sp.coo_matrix((np.concatenate([-wg, -wg]), (np.concatenate([ra, rb]), np.concatenate([rb, ra]))),
                             shape=(n, n)).tocsc()
@@ -905,7 +1126,7 @@ class _Build:
     def _reduce_l(self) -> None:
         """Port L with every entry shorted (the window's convergence measure): the interior factorised once, one
         solve per port."""
-        lap, red = self._lap(self.g_l, [[g for e in self.entries for g in e.groups]])
+        lap, red = self._lap(self.w_l, [[g for e in self.entries for g in e.groups]])
         k = len(self.group)
         n_i = int(lap.shape[0]) - k - 1
         lu = self._factor(lap, n_i)
@@ -933,8 +1154,7 @@ class _Build:
         """(the integral of |K| over the island's cells plus each barrel's |I| z, the cells' part alone, the cells' part
         weighted by their copper thickness) for the node potentials v of the L network (module docstring: Outputs)."""
         h, st = PATH_H_M, self.ctx.st
-        i_link = self.g_l * (v[self.a] - v[self.b])
-        i_link = np.where(np.isfinite(i_link), i_link, 0.0)
+        i_link = self._currents(v)
         total = thick = 0.0
         isl_cell = self.g_island[self.grp[:self.n_cells]] & (self.g_port[self.grp[:self.n_cells]] < 0)
         for k, g in enumerate(self.grids):
@@ -979,22 +1199,19 @@ class _Build:
         return min(facing or touching, key=lambda c: (dist[c.index], c.index))
 
     def _no_face_energy(self, v: np.ndarray) -> dict[str, float]:
-        """Per layer (stackup order), the share of the island's inductive energy that its cells with no copper facing
-        them hold, for the L network's node potentials v; {} when they hold under PATH_NO_FACING_SHARE in all (ruling
-        R3.4). A link's energy g_l dv^2 is its cells' in proportion to their Lsq (each holds its half of the link's
-        L); a barrel's is no cell's."""
+        """Per layer (stackup order), the share of the island's inductive energy in the gaps between its runs with no
+        copper facing them and the farthest layer (_stack), for the L network's node potentials v; {} when they hold
+        under PATH_NO_FACING_SHARE in all (ruling R3.4). A run's is c (sum of its links' currents)^2 of its half cell,
+        on the layer of its link nearest that gap; the island's is the sum of I^T M I over its columns and barrels."""
+        i = self._currents(v)
         dv = v[self.a] - v[self.b]
-        ok = self.live & np.isfinite(dv)
-        e = np.where(ok, self.g_l * np.where(ok, dv, 0.0) ** 2, 0.0)
-        total = float(e.sum())
-        cell = self.kind != _BARREL
-        ca, cb = self.cell_of[self.a[cell]], self.cell_of[self.b[cell]]
-        la, lb = self.lsq[ca], self.lsq[cb]
-        mine = e[cell] * (la * self.no_face[ca] + lb * self.no_face[cb]) / (la + lb)
+        total = float(np.where(self.live & np.isfinite(dv), dv, 0.0) @ i)
+        runs, c, lay = self._nf
+        mine = c * (runs @ i) ** 2
         if total <= 0 or mine.sum() < PATH_NO_FACING_SHARE * total:
             return {}
-        per = np.bincount(self.c_li[ca], weights=mine, minlength=len(self.layers)) / total
-        return {self.layers[k]: float(x) for k, x in enumerate(per) if x > 0}
+        per = np.bincount(lay, weights=mine, minlength=len(self._names)) / total
+        return {self._names[k]: float(x) for k, x in enumerate(per) if x > 0}
 
     def finish(self, key: str) -> tuple[PathIsland | None, list[Note]]:
         """The island of this window (module docstring: Terminals, Reduction, Outputs), or None and a note."""
@@ -1008,7 +1225,7 @@ class _Build:
         # share solve: every port tie at 1, every entry at 0
         n_i, x_p = self._n_i, self._x_p
         v_i = -x_p @ np.ones(k) if n_i else np.zeros(0)
-        lap_e, red = self._lap(self.g_l, [e.groups for e in self.entries])
+        lap_e, red = self._lap(self.w_l, [e.groups for e in self.entries])
         v_red = np.concatenate([v_i, np.ones(k), np.zeros(len(self.entries))])
         out = -(lap_e[n_i + k:, :] @ v_red)
         shares = out / out.sum() if out.sum() > 0 else np.full(len(out), 1.0 / len(out))
@@ -1020,7 +1237,7 @@ class _Build:
                               f"has no plane facing it ({share * 100:.0f} % of the island's inductive energy): its "
                               f"inductance is approximate", CAUTION))
         # edge entries' centres: their plate cells weighted by the current into them
-        i_link = self.g_l * (v_raw[self.a] - v_raw[self.b])
+        i_link = self._currents(v_raw)
         into = np.zeros(self.n_cells)
         c = self.contact
         plate_end = np.where(self.g_plate[self.grp[self.a]], self.a, self.b)
@@ -1040,7 +1257,7 @@ class _Build:
         f_shares = tuple(float(s) for _, _, s in folds)
         # final reduction of both networks onto the ports and the kept entries
         mats = []
-        for w, lu in ((self.g_r, None), (self.g_l, self._lu_l)):  # the interior is the same: L's LU is reused
+        for w, lu in ((self.g_r, None), (self.w_l, self._lu_l)):  # the interior is the same: L's LU is reused
             lap_f, _ = self._lap(w, groups)
             s, _ = self._schur(lap_f, self._factor(lap_f, n_i) if lu is None else lu, n_i)
             mats.append(0.5 * (s + s.T))
@@ -1115,6 +1332,10 @@ def _via_key(board: Board, name: str) -> tuple[str, float]:
     return f"H{rest}", pad.drill
 
 
+def _cat(parts: list, dtype=np.float64) -> np.ndarray:
+    return np.concatenate(parts) if parts else np.zeros(0, dtype)
+
+
 def _inside(poly, xy) -> tuple[float, float]:
     """xy if it lies inside poly, else the nearest point a quarter cell inside it."""
     if shapely.contains_xy(poly, *xy):
@@ -1124,21 +1345,31 @@ def _inside(poly, xy) -> tuple[float, float]:
     return float(p.x), float(p.y)
 
 
-def _f_strip(w: np.ndarray, h: np.ndarray) -> np.ndarray:
-    """The microstrip fringing factor microstrip_l_per_m(w, h) w / (mu0 h) per cell; 1 where w is inf (wide copper)."""
+def _f_strip(w: np.ndarray, h) -> np.ndarray:
+    """The microstrip fringing factor microstrip_l_per_m(w, h) w / (mu0 h) per element; 1 where w is inf (wide
+    copper). Evaluated once per distinct (w, h)."""
+    w = np.asarray(w, dtype=np.float64).reshape(-1)
+    h = np.broadcast_to(np.asarray(h, dtype=np.float64), w.shape)
     out = np.ones(len(w))
-    for q in np.flatnonzero(np.isfinite(w)):
-        out[q] = microstrip_l_per_m(w[q], h[q]) * w[q] / (MU0 * h[q])
+    fin = np.flatnonzero(np.isfinite(w))
+    if len(fin):
+        pairs, inv = np.unique(np.stack([w[fin], h[fin]], 1), axis=0, return_inverse=True)
+        f = np.array([microstrip_l_per_m(x, y) * x / (MU0 * y) for x, y in pairs])
+        out[fin] = f[inv.reshape(-1)]
     return out
 
 
-def _f_pair(w_n: np.ndarray, w_w: np.ndarray, h: np.ndarray) -> np.ndarray:
-    """F_pair of a facing pair of in-loop copper (ruling R3.8), w_n the narrower local width, w_w the wider, h their
+def _f_pair(w_n: np.ndarray, w_w: np.ndarray, h) -> np.ndarray:
+    """F_pair of two facing conductors (rulings R3.8, R3.11), w_n the narrower local width, w_w the wider, h their
     distance: the microstrip factor at (w_n, h) where w_w >= 3 w_n (a plane-like return), else the twin strip's by
-    image theory, L' = 2 L'_ms(w_n, h / 2): 2 microstrip_l_per_m(w_n, h / 2) w_n / (mu0 h). 1 for two wide coppers."""
+    image theory, L' = 2 L'_ms(w_n, h / 2): 2 microstrip_l_per_m(w_n, h / 2) w_n / (mu0 h), the microstrip factor at
+    (w_n, h / 2). 1 for two wide coppers."""
+    w_n = np.asarray(w_n, dtype=np.float64).reshape(-1)
+    h = np.broadcast_to(np.asarray(h, dtype=np.float64), w_n.shape)
     out = _f_strip(w_n, h)
-    for q in np.flatnonzero(np.isfinite(w_n) & (w_w < 3 * w_n)):
-        out[q] = 2 * microstrip_l_per_m(w_n[q], h[q] / 2) * w_n[q] / (MU0 * h[q])
+    twin = np.flatnonzero(np.isfinite(w_n) & (np.asarray(w_w).reshape(-1) < 3 * w_n))
+    if len(twin):
+        out[twin] = _f_strip(w_n[twin], h[twin] / 2)
     return out
 
 

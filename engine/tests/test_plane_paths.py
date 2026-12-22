@@ -328,14 +328,17 @@ def test_rail_trace_over_its_own_gnd_pour_is_microstrip():
     assert sum(i.port_l_h[0] for i in islands) == pytest.approx(microstrip_l_per_m(0.2e-3, 0.2e-3) * 10e-3, rel=0.05)
 
 
-def _hairpin_board(w: float, length: float = 20.0, h: float = 0.2 * MM, pour: bool = False):
-    """R3.8: one GND island that is a loop of its own. J1's GND pad (F.Cu, x -p..0, p = 0.5 mm, or 1 mm for a pour)
-    feeds GND copper A on F.Cu `length` out from the pad to a via (a row of vias across a pour) down to GND copper B on
-    In1, which runs back under A into the GND plate of the In1/In2 cavity (x 0..15): A and B, w wide, carry the loop's
-    out and back currents. A and B are tracks, or pours with `pour`."""
+def _hairpin_board(w: float, length: float = 20.0, h: float = 0.2 * MM, pour: bool = False, ret: bool = False):
+    """R3.8, R3.11: one GND island that is a loop of its own. J1's GND pad (F.Cu, x -p..0, p = 0.5 mm, or 1 mm for a
+    pour) feeds GND copper A on F.Cu `length` out from the pad to a via (a row of vias across a pour) down to GND copper
+    B on In1, which runs back under A into the GND plate of the In1/In2 cavity (x 0..15): A and B, w wide, carry the
+    loop's out and back currents. A and B are tracks, or pours with `pour`. With `ret`, a GND plane on In2 under the
+    hairpin (up to 0.1 mm short of the cavity's VDD plate), and the vias blind (F.Cu-In1)."""
     p = 1.0 if pour else 0.5
     far = -p - length
     zones = [_zone("GND", "In1.Cu", 0, -10, 15, 10), _zone("VDD", "In2.Cu", 0, -10, 15, 10)]
+    if ret:
+        zones.append(_zone("GND", "In2.Cu", far - 5, -10, -0.1, 10))
     tracks = []
     if pour:
         zones += [_zone("GND", "F.Cu", far - 0.5, -w / 2, -p / 2, w / 2),
@@ -344,26 +347,86 @@ def _hairpin_board(w: float, length: float = 20.0, h: float = 0.2 * MM, pour: bo
     else:
         tracks = [_track("GND", "F.Cu", (-p / 2, 0), (far, 0), w), _track("GND", "In1.Cu", (far, 0), (1, 0), w)]
         ys = [0.0]
-    vias = [Via("GND", ((far - 0.25 if pour else far) * MM, y * MM), 0.4 * MM, 0.2 * MM, ("F.Cu", "B.Cu")) for y in ys]
+    span = ("F.Cu", "In1.Cu") if ret else ("F.Cu", "B.Cu")
+    vias = [Via("GND", ((far - 0.25 if pour else far) * MM, y * MM), 0.4 * MM, 0.2 * MM, span) for y in ys]
     part = _part("J1", "F.Cu", [("1", "GND", -p / 2, 0, p, w if pour else 0.6), ("2", "SW", -p / 2, w / 2 + 3, 1, 1)])
     return _board(zones, tracks, [part], vias=vias, h=h)
 
 
 def test_twin_narrow_strips_of_one_island_are_image_theory():
-    """R3.8: A and B 0.2 mm tracks at h = 0.2 mm, one island's loop: equal widths, so A (on J1's layer) takes the
-    twin-strip loop energy, L' = 2 L'_ms(w, h / 2) by image theory, and B none. R3.3's half weight gave L'_ms(w, h),
-    29 % less."""
-    islands, _, _ = _islands(_hairpin_board(0.2), SPEC_J1)
+    """R3.11: A and B 0.2 mm tracks at h = 0.2 mm, one island's loop. At each edge position along them A and B are one
+    column, carrying I and -I: the gap between them holds the loop's energy, at the twin strip's factor (equal widths;
+    image theory, L' = 2 L'_ms(w, h / 2)), and the gap to their return none (no copper faces the hairpin: the
+    farthest layer, which holds no energy, so no CAUTION). R3.3's half weight gave L'_ms(w, h), 29 % less."""
+    islands, notes, _ = _islands(_hairpin_board(0.2), SPEC_J1)
     assert [(i.net, i.ports) for i in islands] == [("GND", ("J1",))]
     assert islands[0].port_l_h[0] == pytest.approx(2 * microstrip_l_per_m(0.2e-3, 0.1e-3) * 20e-3, rel=0.05)
+    assert not [n for n in notes if "no plane facing" in n]
 
 
 def test_wide_twin_pair_of_one_island_is_mu0_h_l_over_w():
-    """R3.8: A and B 10 mm wide pours at h = 0.2 mm, one island's loop: the pair's energy once (F_pair = 1 for two
-    pours), mu0 h l / w within 3 %; full weight on both gives 2x."""
+    """R3.11: A and B 10 mm wide pours at h = 0.2 mm, one island's loop: the column's energy once, in the gap between
+    them (F = 1 for two pours), mu0 h l / w within 3 %; full weight on both gives 2x. Under J1's pad B faces the pad,
+    its port's tie: a pair (R3.8), the pad's side taking the energy, which the part's mounting model holds."""
     islands, _, _ = _islands(_hairpin_board(10.0, pour=True), SPEC_J1)
     assert [(i.net, i.ports) for i in islands] == [("GND", ("J1",))]
     assert islands[0].port_l_h[0] == pytest.approx(MU0 * 0.2e-3 * 20e-3 / 10e-3, rel=0.03)
+
+
+def test_out_and_back_pair_over_a_nearer_return_plane_is_mu0_g_l_over_w():
+    """R3.11: the hairpin of 10 mm pours, A and B g = 0.3 mm apart, over a GND plane on In2 h2 = 0.2 mm under B:
+    nearer to B than A is. At every edge position A and B form one column; its net current is 0 (out and back), so the
+    gap to the plane holds none of its energy: all of it is in the gap between A and B, mu0 g l / w over the
+    out-and-back length l = 20.25 mm (from J1's pad to the via row). The exact 1D value adds B's run under J1's pad
+    (x -1..0), where A is the pad: B closes on In2 (h2 < g) for 0.9 mm, and pairs with the pad (free, R3.8 for a
+    port's tie) for the last 0.1 mm, where In2 stops short of the cavity's VDD plate: L = mu0 (g l + h2 0.9 mm) / w,
+    within 5 % (mu0 g l / w alone is 3 % under it). R3.8 paired only mutually nearest cells: B faced In2, so A and B
+    each took their own full weight, (g + h2) / g = 1.67 times mu0 g l / w."""
+    g, h2 = 0.3, 0.2
+    islands, _, _ = _islands(_hairpin_board(10.0, h=g * MM, pour=True, ret=True), SPEC_J1)
+    assert [(i.net, i.ports) for i in islands] == [("GND", ("J1",))]
+    assert islands[0].port_l_h[0] == pytest.approx(MU0 * (g * 20.25 + h2 * 0.9) * MM / 10.0, rel=0.05)
+
+
+def _stacked_board(top: bool = True, length: float = 20.0, w: float = 10.0):
+    """R3.11: J1's GND pad (F.Cu, 1 mm x w, its inner edge at x = -length) on GND pour A (F.Cu, x -length-1..-0.5),
+    stacked g = 0.2 mm over GND pour B (In1, x -length-1..0, w wide), which runs into the GND plate of the In1/In2
+    cavity (In1 GND over In2 VDD, x 0..15). Rows of blind vias (F.Cu-In1, 0.5 mm pitch) stitch A to B at the pad's
+    inner edge and at x = -1: both can carry the current toward the plate, the same way. GND on B.Cu under everything
+    is the return plane, h_below = z(In1, B.Cu) = 0.435 mm under B. Without `top`: B alone (no A, no plate-end row)."""
+    zones = [_zone("GND", "In1.Cu", 0, -10, 15, 10), _zone("VDD", "In2.Cu", 0, -10, 15, 10),
+             _zone("GND", "In1.Cu", -length - 1, -w / 2, 0, w / 2), _zone("GND", "B.Cu", -length - 5, -10, 15, 10)]
+    if top:
+        zones.append(_zone("GND", "F.Cu", -length - 1, -w / 2, -0.5, w / 2))
+    ys = np.arange(-w / 2 + 0.25, w / 2, 0.5)
+    xs = (-length - 0.25, -1.0) if top else (-length - 0.25,)
+    vias = [Via("GND", (x * MM, y * MM), 0.4 * MM, 0.2 * MM, ("F.Cu", "In1.Cu")) for x in xs for y in ys]
+    part = _part("J1", "F.Cu", [("1", "GND", -length - 0.5, 0, 1, w), ("2", "SW", -length - 0.5, w / 2 + 3, 1, 1)])
+    return _board(zones, parts=[part], vias=vias)
+
+
+def test_stacked_stitched_pours_carry_their_sum_to_the_return():
+    """R3.11: two stitched pours of one island carrying the current the same way (_stacked_board), over a return plane.
+    The exact 1D value: per unit length and width, currents I_A (A, the far pour) and I_B (B, the near one), the stack's
+    energy is mu0 / 2 [h_below (I_A + I_B)^2 + g I_A^2] (the field under B carries both currents, the field between A
+    and B only A's). The inductive solve takes the split of least energy, I_A = 0 (B shields A): L = mu0 h_below l / w,
+    one pour's value (l = 20 mm, from the pad's inner edge to the plate), within 5 %. The equal split (I_A = I_B),
+    mu0 l / w (h_below + g / 4), 11 % more here, is the resistive split, not the inductive one: a current A and B can
+    carry, so L is at most that (Thomson). The bound: the energy is at least h_below (I_A + I_B)^2, one pour's energy
+    of the same total current, so L is never below B's alone (0.95 of it); and A, copper added, cannot raise it
+    (Thomson) but for the one row of cells at the pad's inner edge, where A's link from the pad joins B's column and
+    B's half there is charged in place of pairing with the pad: equal to B's alone within 1 %. R3.8 made the pair's
+    near pour (B) the side with no energy: 27 pH of 1093."""
+    h_below, g = _stackup().z_between("In1.Cu", "B.Cu"), 0.2 * MM
+    want = MU0 * h_below * 20e-3 / 10e-3
+    one = _islands(_stacked_board(top=False), SPEC_J1)[0]
+    two = _islands(_stacked_board(), SPEC_J1)[0]
+    assert [(i.net, i.ports) for i in one + two] == [("GND", ("J1",))] * 2
+    l_one, l_two = one[0].port_l_h[0], two[0].port_l_h[0]
+    assert l_one == pytest.approx(want, rel=0.05)
+    assert l_two == pytest.approx(want, rel=0.05)
+    assert l_two >= 0.95 * l_one and l_two == pytest.approx(l_one, rel=0.01)
+    assert l_two <= MU0 * (h_below + g / 4) * 20e-3 / 10e-3
 
 
 def _via_board(scraps: bool):
