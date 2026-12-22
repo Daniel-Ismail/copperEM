@@ -6,14 +6,18 @@ nearfield, direct, modal, network).
 The run.
 1. Cavities (find_cavities). None: the legacy lumped model (pdn.run.run_pdn) with its notes, find_cavities' note
    first (Review Focus 3).
-2. Ports and stitches (find_ports: decaps in the order of the groups' refs, loads, the VRM). Ports with no node
+2. Ports and stitches (find_ports: decaps in the order of the groups' refs, loads, the VRM). Ports with no node, and
+   ports with via nodes of one net whose pads of the other reach no via toward the near plate (mixed ports, Task 8b),
    reach the planes through copper outside the plates (copper-path plan Task 6, _paths): their path islands
    (paths.find_islands) and the bridges between plate pieces (paths.find_bridges), one list, port islands first, the
    entries port columns of every mesh (build_system, near_correction) and branches of Z_board (z_board). A port with
    no node is kept only with an island on each net it has pads off the plates of (paths.path_nets; ruling R4.8): one
    left out on either net is dropped before the mesh, with the islands it alone holds (find_islands' note names it;
-   a VRM so dropped takes R-CI.6 below). A kept island port has connection "path", no branch network (its island's
-   R and L are its path) and no find_ports note. With islands or bridges, paths_validated (case 9) starts beside the
+   a VRM so dropped takes R-CI.6 below). A mixed port whose island search fails keeps today's handling (the
+   addendum's "When it fails"): its flat mounting fallback, with that note and find_islands' naming the copper
+   searched. A kept island port has connection "path" and no find_ports note; with no node it has no branch network
+   (its island's R and L are its path), a mixed port has its vias' (port_branches: its own net's side alone, in
+   series with the island in Z_board). With islands or bridges, paths_validated (case 9) starts beside the
    rest of the build (R5.4) and the run's validated flag is both gates': the first that fails, else both summaries;
    a run with none never calls it. Each other port's branch network (port_branches), the cell size h =
    auto_h(cavities, ports, stitches, f_top, islands) (f_top the sweep's top). A mesh at h estimated over
@@ -223,7 +227,7 @@ from .network import (
     z_elements,
     z_in,
 )
-from .paths import PathIsland, find_bridges, find_islands, path_nets
+from .paths import PathIsland, find_bridges, find_islands, find_reliefs, path_nets
 from .ports import Port, Stitch, ViaNode, _roles, find_ports
 from .threads import capped, pmap, start, workers
 from .validated import fullwave_validated, paths_validated, plane_model_validated
@@ -524,7 +528,7 @@ def _build(board: Board, spec: RailSpec, decap_refs: list[str], f_top: float, ke
     ports, stitches, port_notes = find_ports(board, spec, cavities, decap_refs)
     ports, islands, gate, port_notes, path_notes = _paths(board, spec, cavities, ports, stitches, port_notes)
     notes = [*notes, *port_notes, *_vrm_note(spec, decap_refs), *path_notes]
-    branches = [None if p.connection == "path" else port_branches(board, p, net, ref_net, cavities) for p in ports]
+    branches = [port_branches(board, p, net, ref_net, cavities) for p in ports]
     notes += [b.note for b in branches if b is not None and b.note is not None]
     plan = auto_h_of(cavities, ports, stitches, f_top, islands)
     if plan.cells > BASE_UNKNOWN_CAP:  # before anything is meshed: no plane model (run_pdn_plane: the legacy model)
@@ -560,28 +564,33 @@ def _paths(board: Board, spec: RailSpec, cavities: list[Cavity], ports: list[Por
     the plate pieces left apart through bridges (find_bridges). (ports, islands, the path gate, port_notes, notes):
     - ruling R4.8: a port with no node is kept only with an island on each net it has pads off the plates of
       (paths.path_nets); one find_islands left out on either net is dropped with every island it alone holds (its
-      notes, find_islands' and find_ports', say why);
+      notes, find_islands' and find_ports', say why); a mixed port (via nodes, Task 8b) is never dropped here: with
+      no island it keeps its flat mounting fallback (the addendum's "When it fails"), find_islands' note saying so;
     - a port its islands connect has connection "path" and find_ports' note on it (not locally connected) is dropped;
+      a mixed port in the relief form has Port.relief (paths.find_reliefs, ruling R8.7: its rail is not signed off);
     - islands: the kept ports' islands, then the bridges among the kept ports and islands;
     - the path gate: paths_validated started beside the rest of the build (threads.start) where islands is not
       empty, else None (R5.4: an island-free run never calls it);
-    - notes: find_islands' and find_bridges' notes (every island's and bridge's)."""
+    - notes: find_islands', find_reliefs' and find_bridges' notes (every island's, relief port's and bridge's)."""
     found, notes = find_islands(board, spec, cavities, ports)
     need = path_nets(board, spec, cavities, ports)
     have: dict[str, set[str]] = {}
     for isl in found:
         for name in isl.ports:
             have.setdefault(name, set()).add(isl.net)
-    drop = {name for name, nets in need.items() if not set(nets) <= have.get(name, set())}
+    nodes = {p.name for p in ports if p.nodes}
+    drop = {name for name, nets in need.items() if name not in nodes and not set(nets) <= have.get(name, set())}
     on = set(have) - drop
     islands = [isl for isl in found if set(isl.ports) & on]
     gate = start(paths_validated) if islands else None
     said = {text for p in ports if p.name in on for text in p.notes}
     ports = [replace(p, connection="path") if p.name in on else p for p in ports if p.name not in drop]
+    ports, relief_notes = find_reliefs(board, spec, cavities, ports, islands)
     bridges, bridge_notes = find_bridges(board, spec, cavities, ports, stitches, islands)
     if bridges and gate is None:
         gate = start(paths_validated)
-    return ports, [*islands, *bridges], gate, [n for n in port_notes if n not in said], [*notes, *bridge_notes]
+    return (ports, [*islands, *bridges], gate, [n for n in port_notes if n not in said],
+            [*notes, *relief_notes, *bridge_notes])
 
 
 def _both(plane: tuple[bool, str], path: tuple[bool, str]) -> tuple[bool, str]:
@@ -1332,9 +1341,9 @@ def _fullwave(board: Board, spec: RailSpec, curve: _Curve, f: np.ndarray, zc: np
 
 
 def port_nodes(plane: _Plane, port: Port) -> tuple[ViaNode, ...]:
-    """Where the port's current enters the planes: its nodes (find_ports), else (a "path" port) the entries of its
-    path islands (_Plane.islands; island order)."""
-    return port.nodes or tuple(n for isl, _ in _islands_of(plane.islands, port.name) for n in isl.entries)
+    """Where the port's current enters the planes: its nodes (find_ports), then (a "path" port) the entries of its
+    path islands (_Plane.islands; island order): a mixed port's (Task 8b) its vias' and its island's."""
+    return port.nodes + tuple(n for isl, _ in _islands_of(plane.islands, port.name) for n in isl.entries)
 
 
 def _islands_of(islands: list[PathIsland], name: str) -> list[tuple[PathIsland, int]]:
@@ -1346,7 +1355,8 @@ def _port_rows(ports: list[Port], islands: list[PathIsland], cols: dict[tuple[st
     """PdnResult.ports: per port of the port matrix (`ports`, the kept ones) name, kind, ref, xy_mm, layer, n_vias
     (its nodes with a column) and connection ("vias", "on_plate": its pads on a plate, "path": through path islands);
     a path port also path_mm, path_r_ohm, path_l_h (over its islands, of either net: in series, so summed), entries
-    (its islands' entry keys, island order) and shared_with (the refs of the other ports of `ports` on its islands)."""
+    (its islands' entry keys, island order) and shared_with (the refs of the other ports of `ports` on its islands);
+    a port in the relief form (Port.relief, ruling R8.7) also relief, its relief pads (report.verdict reads it)."""
     refs = {p.name: p.ref for p in ports}
     rows = []
     for p in ports:
@@ -1359,6 +1369,8 @@ def _port_rows(ports: list[Port], islands: list[PathIsland], cols: dict[tuple[st
                        path_r_ohm=sum(isl.port_r_ohm[k] for isl, k in on),
                        path_l_h=sum(isl.port_l_h[k] for isl, k in on),
                        entries=[n.key for isl, _ in on for n in isl.entries], shared_with=[refs[q] for q in others])
+        if p.relief:
+            row["relief"] = list(p.relief)
         rows.append(row)
     return rows
 
@@ -1374,10 +1386,11 @@ def _reach_notes(board: Board, ports: list[Port], plane: _Plane, f_max: float) -
     - on a plate (ports.py rule A): INFO "<ref> reaches the <upper>/<lower> plate on its pad";
     - through path islands: INFO "<ref> reaches the <upper>/<lower> plate through <mm> mm of copper: <R>, <L>", or with
       an island on each net "... through <mm_a> mm of <net_a> copper and <mm_b> mm of <net_b> copper: <R>, <L>" (R and
-      L summed, in series), the plate that of its first island's first entry (the largest share); and a CAUTION where
-      the path (summed) is longer than λ/10 at f_max, λ = c0 / (f_max sqrt(εr)), εr the dielectric's on the board's
-      inner side of the island's main layer (PathIsland.main_layer; with an island on each net, of the one with the
-      longer path), where the lumped R and L of the path are approximate."""
+      L summed, in series), a mixed port (Task 8b) "... through <mm> mm of <net_b> copper and its <net_a> vias: <R>,
+      <L>" (its island's R and L), the plate that of its first island's first entry (the largest share); and a
+      CAUTION where the path (summed) is longer than λ/10 at f_max, λ = c0 / (f_max sqrt(εr)), εr the dielectric's
+      on the board's inner side of the island's main layer (PathIsland.main_layer; with an island on each net, of the
+      one with the longer path), where the lumped R and L of the path are approximate."""
     st = board.stackup
     out = []
     for p in ports:
@@ -1391,8 +1404,9 @@ def _reach_notes(board: Board, ports: list[Port], plane: _Plane, f_max: float) -
         mm = sum(isl.port_mm[k] for isl, k in on)
         r = sum(isl.port_r_ohm[k] for isl, k in on)
         ll = sum(isl.port_l_h[k] for isl, k in on)
-        how = (f"{_num(mm)} mm of copper" if len(on) == 1 else
-               " and ".join(f"{_num(isl.port_mm[k])} mm of {isl.net} copper" for isl, k in on))
+        how = (" and ".join(f"{_num(isl.port_mm[k])} mm of {isl.net} copper" for isl, k in on) if len(on) > 1
+               else f"{_num(mm)} mm of {on[0][0].net} copper and its {p.nodes[0].net} vias" if p.nodes
+               else f"{_num(mm)} mm of copper")
         out.append(Note(f"{p.ref} reaches the {c.upper}/{c.lower} plate through {how}: {_num(r * 1e3)} mΩ, "
                         f"{_num(ll * 1e9)} nH", INFO))
         main = max(on, key=lambda x: x[0].port_mm[x[1]])[0].main_layer

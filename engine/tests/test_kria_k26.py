@@ -151,8 +151,16 @@ def test_every_regulator_and_decap_is_in_the_plane_model(board, project):
     """Each rail runs on the plane model (copper-path plan Task 8): its regulator, the 0R link (R161, R162, R156), is a
     node of the F.Cu rail plate it lies on, and every decap is a port of Z_board, through its own vias or through the
     copper outside the plates (its path islands: SOM_5V0's C115-C118, C244 and C245, PS_3V3's C12, PS_1V2's C49).
-    No port is left out of the port matrix, so no rail falls back to the legacy model (R-CI.6)."""
+    No port is left out of the port matrix, so no rail falls back to the legacy model (R-CI.6). Task 8b (ruling R8.2):
+    no port keeps the flat "not locally connected" mounting fallback; the ports with vias of one net whose other net's
+    pads reach their plate through copper outside the plates (J_SOM240_1's SOM_5V0 spokes, C46's and C56's GND
+    tracks) are "path" ports, their vias in series with that island. Ruling R8.7: J_SOM240_1's rail pads C59, C60 and
+    D60 join the F.Cu SOM_5V0 fill only through thermal spokes (its pads A59, A60 and B60 sit on copper that holds
+    SOM_5V0 vias), the relief form the 2D model reads low against FastHenry: that port alone is flagged, with a CAUTION
+    (report.verdict then holds SOM_5V0 at NOT SIGNED OFF, never PASS); C46's and C56's GND tracks are not reliefs."""
     links = {"SOM_5V0": "R161", "PS_3V3": "R162", "PS_1V2": "R156"}
+    mixed = {"SOM_5V0": "J_SOM240_1", "PS_3V3": "C46", "PS_1V2": "C56"}
+    reliefs = {"SOM_5V0": {"J_SOM240_1": ["C59", "C60", "D60"]}, "PS_3V3": {}, "PS_1V2": {}}
     for spec in project.rails:
         assert spec.plane_model == "2d" and spec.source_ref == links[spec.net], spec.net
         r = run_pdn_rail(board, spec)
@@ -163,8 +171,14 @@ def test_every_regulator_and_decap_is_in_the_plane_model(board, project):
         assert [ref for ref in (*decaps, spec.source_ref) if ref not in kept] == [], spec.net
         assert kept[spec.source_ref]["connection"] in ("on_plate", "path"), spec.net
         assert [w for w in r.warnings if "is left out of the plane model's port matrix" in w] == [], spec.net
+        assert kept[mixed[spec.net]]["connection"] == "path" and kept[mixed[spec.net]]["n_vias"] > 0, spec.net
+        assert [w for w in r.warnings if "not locally connected" in w and "flat default" in w] == [], spec.net
+        assert {ref: p["relief"] for ref, p in kept.items() if p.get("relief")} == reliefs[spec.net], spec.net
+        flagged = [(w.severity, w.split(" ")[0]) for w in r.warnings if "only through a thermal relief" in w]
+        assert flagged == [("caution", ref) for ref in reliefs[spec.net]], spec.net
 
 
+@pytest.mark.perf  # ruling R8.3
 def test_island_build_time(board, project, monkeypatch):
     """Every path island and every bridge of the three rails builds in under ISLAND_BUILD_MAX_S (Review Focus 4;
     rulings R3.6 and R3b.6: 5 s), the reference-net islands of a board where GND is everywhere included. Timed as the

@@ -749,9 +749,67 @@ PATH_RULINGS = [
           tracks=[["VDD", "F.Cu", -6, 0, 1, 0, 0.3]], pads=_decap("C1", (-6, 0), (-7.55, 0), (0.9, 0.95)),
           vias=[["GND", -9.5, y, 0.3, 0.6, "F.Cu", "In1.Cu"] for y in (-1, 1)], **C1),
 ]
+# Mixed ports (ruling R8.2, Task 8b): vias on one net, a path island on the other. C46/C56 style: C1's VDD via in its
+# pad into the In2 VDD plate (the In1/In2 cavity); its GND pad on a 0.25 mm F.Cu trace (5.3 mm) that runs through R2's
+# GND pad (as Kria's runs through R51's and R50's: the mounting search stops there) to two GND vias into the In1 GND
+# plate. J_SOM240_1 style: C1's GND pad's two vias into the In1 GND plate under the F.Cu VDD plate; its VDD pad in a
+# hole of that plate 0.12 mm wider than the pad all round, joined to the plate by four 0.3 mm thermal spokes.
+MIXED_TRACE = [["GND", "F.Cu", -7, 0, -9.6, 0, 0.25], ["GND", "F.Cu", -9.9, 0, -12, 0, 0.25],
+               ["GND", "F.Cu", -12, 0, -12, 0.8, 0.25]]
+SPOKES = [["VDD", "F.Cu", -3, y0, -3, y1, 0.3] for y0, y1 in ((0.4, 0.75), (-0.4, -0.75))]
+SPOKES += [["VDD", "F.Cu", x0, 0, x1, 0, 0.3] for x0, x1 in ((-3.4, -3.75), (-2.6, -2.25))]
+PATH_MIXED = [
+    _path("path_mixed_gnd_trace", "an 0402 whose VDD via in its pad enters the In2 VDD plate and whose GND pad's "
+          "0.25 mm F.Cu trace (5.3 mm, through R2's GND pad) ends on two vias into the In1 GND plate",
+          zones=[["GND", "In1.Cu", -16, -5, 10, 5], ["VDD", "In2.Cu", -16, -5, 10, 5]],
+          holes=[_square("In1.Cu", -6, 0, 0.8)], tracks=MIXED_TRACE,
+          pads=[*_decap("C1", (-6, 0), (-7, 0), (0.59, 0.64)), ["R2", "1", "GND", "F.Cu", -9.75, 0, 0.59, 0.64],
+                ["R2", "2", "SW", "F.Cu", -9.75, 1.0, 0.59, 0.64]],
+          vias=[["VDD", -6, 0, 0.2, 0.4, "F.Cu", "In2.Cu"],
+                *(["GND", -12, y, 0.2, 0.4, "F.Cu", "In1.Cu"] for y in (0, 0.8))],
+          shorts=[[5, 0, 0.3, "In1.Cu", "In2.Cu"]], **C1),
+    _path("path_mixed_rail_spokes", "a decap on the F.Cu VDD plate over the In1 GND plate: its GND pad's two vias into "
+          "In1, its VDD pad 0.12 mm inside a hole of the F.Cu plate joined to it by four 0.3 mm spokes",
+          zones=[["VDD", "F.Cu", -10, -5, 10, 5], ["GND", "In1.Cu", -10, -5, 10, 5]],
+          holes=[["F.Cu", -3.62, -0.62, -2.38, 0.62], ["F.Cu", -1.62, -0.62, -0.38, 0.62]], tracks=SPOKES,
+          pads=_decap("C1", (-3, 0), (-1, 0), (1.0, 1.0)),
+          vias=[["GND", -1, y, 0.2, 0.4, "F.Cu", "In1.Cu"] for y in (-0.25, 0.25)], **C1),
+]
+# Held out (ruling R8.5; "(held out)" ends each one's description): written and solved before any fix for
+# path_mixed_rail_spokes was scored. Each clearance in the F.Cu VDD plate is 0.12 mm round the GND copper it holds (pad,
+# track, via pads), as the spokes case's pad holes.
+# H1, path_mixed_rail_spokes_far: the spokes case with its two GND vias 2 mm beyond the GND pad's outer edge, on a
+# 0.25 mm F.Cu track (a T to the two vias). H2, path_on_plate_gnd_vias: an 0402-like decap whose VDD pad lies in the
+# F.Cu VDD plate (no relief) and whose GND pad sits in a clearance of that plate, two vias beside it (the same T) into
+# the In1 GND plate. H3 (ruling R8.6), path_on_plate_via_in_pad: H2's pads, plate and clearance, its two GND vias inside
+# the GND pad (via in pad, no track), 0.26 mm apart across the pad (their barrels, drill / 2 + plating, clear of each
+# other: the plane model refuses overlapping barrels), their annular pads 0.01 mm past its edges.
+FAR_T = [["GND", "F.Cu", -1, 0, 1.5, 0, 0.25], *(["GND", "F.Cu", 1.5, 0, 1.5, y, 0.25] for y in (0.25, -0.25))]
+NEAR_T = [["GND", "F.Cu", -2, 0, -1.4, 0, 0.25], *(["GND", "F.Cu", -1.4, 0, -1.4, y, 0.25] for y in (0.25, -0.25))]
+PATH_HELD_OUT = [
+    _path("path_mixed_rail_spokes_far", "path_mixed_rail_spokes with its two GND vias 2 mm beyond the GND pad's outer "
+          "edge, on a 0.25 mm F.Cu track in a 0.12 mm clearance of the F.Cu VDD plate (held out)",
+          zones=[["VDD", "F.Cu", -10, -5, 10, 5], ["GND", "In1.Cu", -10, -5, 10, 5]],
+          holes=[["F.Cu", -3.62, -0.62, -2.38, 0.62], ["F.Cu", -1.62, -0.62, -0.38, 0.62],
+                 ["F.Cu", -0.38, -0.245, 1.18, 0.245], ["F.Cu", 1.18, -0.57, 1.82, 0.57]], tracks=[*SPOKES, *FAR_T],
+          pads=_decap("C1", (-3, 0), (-1, 0), (1.0, 1.0)),
+          vias=[["GND", 1.5, y, 0.2, 0.4, "F.Cu", "In1.Cu"] for y in (-0.25, 0.25)], **C1),
+    _path("path_on_plate_gnd_vias", "an 0402-like decap whose VDD pad lies in the F.Cu VDD plate (no relief) and whose "
+          "GND pad sits in a 0.12 mm clearance of that plate with two vias beside it into the In1 GND plate (held out)",
+          zones=[["VDD", "F.Cu", -10, -5, 10, 5], ["GND", "In1.Cu", -10, -5, 10, 5]],
+          holes=[["F.Cu", -2.415, -0.57, -1.08, 0.57]], tracks=NEAR_T,
+          pads=_decap("C1", (-3, 0), (-2, 0), (0.59, 0.64)),
+          vias=[["GND", -1.4, y, 0.2, 0.4, "F.Cu", "In1.Cu"] for y in (-0.25, 0.25)], **C1),
+    _path("path_on_plate_via_in_pad", "path_on_plate_gnd_vias (the same pads, plate and clearance) with its two GND "
+          "vias inside the GND pad (via in pad, no track) into the In1 GND plate (held out)",
+          zones=[["VDD", "F.Cu", -10, -5, 10, 5], ["GND", "In1.Cu", -10, -5, 10, 5]],
+          holes=[["F.Cu", -2.415, -0.57, -1.08, 0.57]],
+          pads=_decap("C1", (-3, 0), (-2, 0), (0.59, 0.64)),
+          vias=[["GND", -2, y, 0.2, 0.4, "F.Cu", "In1.Cu"] for y in (-0.13, 0.13)], **C1),
+]
 # Informational, one-sided (R3b.7 (c)): both plates split at one place, crossed by one VDD trace and one GND trace 5 mm
-# apart; the plane model sums the two crossings in series. Held to a floor only (the model at least 0.95 x FastHenry,
-# validation/test_plane_paths.py); measured 0.975 x (ruling R5.2)
+# apart; the plane model sums the two crossings in series. Held to a floor only (the model at least 0.85 x FastHenry,
+# validation/test_plane_paths.py; ruling R8.7); measured 0.940 x with the body strip left out (R8.6 (a); 0.975 x before)
 PATH_INFO = [
     _path("path_bridge_two_nets", "the F.Cu VDD plate (A x -16..-10, B x 0..6, |y| <= 4) and the In1 GND under it "
           "both split at x -10..0, crossed by a 1 mm VDD trace (F.Cu, y -2.5) and a 1 mm GND trace (In1, y 2.5); GND "
@@ -763,7 +821,7 @@ PATH_INFO = [
           vias=[["GND", -12.5, 0, 0.2, 0.4, "F.Cu", "In1.Cu"], ["GND", 6.5, -3.5, 0.3, 0.6, "In1.Cu", "B.Cu"]],
           shorts=[[3.5, 0, 0.3, "F.Cu", "In1.Cu"]], **C1),
 ]
-PATH_CASES = PATH_STRIPS + PATH_OTHERS + PATH_RULINGS + PATH_INFO
+PATH_CASES = PATH_STRIPS + PATH_OTHERS + PATH_RULINGS + PATH_MIXED + PATH_HELD_OUT + PATH_INFO
 
 
 def path_z_mm(c: dict) -> dict[str, float]:

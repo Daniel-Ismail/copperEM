@@ -7,10 +7,23 @@ Which ports. A port with no node after find_ports (not locally connected, or its
 not overlap) gets one island search per net of the pair it has pads on (spec.net, then spec.ref_net). Its pads of a
 net that lie on a plate of that net (the pad's copper within PAD_ON_PLATE_TOL_M of a cavity's poly, on that cavity's
 plate layer of the net) are that plate's copper: no series term, no search. Its other pads of the net start the
-search. Ports whose copper on one net is connected (outside the plates, inside the window of the search) share one
+search. A port with via nodes of one net whose pads of the other net reach no via of it toward its near plate (the
+mounting's "not locally connected" fallback: branch.unreturned) gets a search on that other net alone (ruling R8.2,
+a mixed port: network.py, Path islands); a port with nodes on both nets gets none. Ports whose copper on one net is
+connected (outside the plates, inside the window of the search) share one
 island, reduced with all its ports at once: the shared copper is in series with every one of them, where one port at
 a time with the others floating would give each its own copy of it. path_nets gives each such port's nets with pads
 off the plates: the plane run keeps a port only with an island on each of them (ruling R4.8; plane/run.py).
+
+Relief form (ruling R8.7; find_reliefs). A mixed port on its island is in the relief form where one of its pads of the
+island's net reaches its own plate on the pad's layer only through a thermal relief (_relief, ruling R8.5's detection
+kept as a classifier: the pad's connected copper of the net on that layer outside the plate touches the plate, lies
+wholly within RELIEF_MAX_M of it and holds no via of the net). The 2D model reads that form low against FastHenry
+(RELIEF_MISS: path_mixed_rail_spokes, path_mixed_rail_spokes_far, the known-limit rows of the path table), the
+optimistic side, and no physical fix was found: such a port keeps its vias and its island as any mixed port, carries
+Port.relief (its relief pads) and a CAUTION, and its rail is not signed off (report.verdict: NOT SIGNED OFF, FAIL
+stays FAIL). One relief pad is enough: that pad's share of the current is in the form. A pad of a mixed port with no
+plate of its net on its layer (the gnd_trace form: Kria's C46, C56) is no relief.
 
 Copper. The island's net on every copper layer (tracks, arcs, pads, fills and via pads, as geometry.copper) inside the
 window, less the plate region of each cavity whose plate of that net lies on that layer: Cavity.poly with its holes
@@ -266,7 +279,7 @@ from ...model import Board, Pad
 from ...notes import CAUTION, INFO, UNVALIDATED, Note
 from ...project import RailSpec
 from ..mounting import microstrip_l_per_m
-from .branch import SPD_RTOL
+from .branch import SPD_RTOL, unreturned
 from .cavities import Cavity
 from .mesh import _attached_polys, _mm, _nearest_part
 from .physics import z_surface
@@ -293,9 +306,13 @@ PATH_MAX_NODES = 8  # entries per island
 PATH_BARREL_LN_MIN = 1e-3  # a barrel segment with no antipad term: mu0 z / (2 pi) times this (a short kept finite)
 PATH_NO_FACING_SHARE = 0.01  # the no-facing CAUTION: from this share of the island's inductive energy (ruling R3.4)
 PATH_PAIR_FLOOR = 1e-3  # the cell of a facing pair that takes none of its energy: this much, a zero kept finite (R3.8)
+RELIEF_MAX_M = 1.0e-3  # a thermal relief's copper lies wholly this close to its plate (_relief; rulings R8.5, R8.7)
+# The relief form's FastHenry cases and the 2D chain's error on each at h = 0.5 mm (validated.path_rows; the
+# known-limit rows of validation/test_plane_paths.py, which pin these values): its notes and the verdict quote them
+RELIEF_MISS = {"path_mixed_rail_spokes": -0.3141, "path_mixed_rail_spokes_far": -0.3011}
 # The path model's version (port islands and bridges alike): the plane run's cache key holds it (plane/run.py), so a
 # changed island or bridge model never reuses an entry built with the old one. Change it with the model.
-PATH_MODEL_VERSION = "paths 1: port islands and bridges (copper-path plan Tasks 3-5)"
+PATH_MODEL_VERSION = "paths 2: port islands, mixed ports and bridges (copper-path plan Tasks 3-5, 8b)"
 _SIGMA = 1.0 / RHO_CU_20
 _INPLANE, _EXTRA, _BARREL = 0, 1, 2
 
@@ -394,6 +411,7 @@ class _Ctx:
         self._plates: dict = {}
         self._subs: dict = {}
         self._off_plate: dict = {}
+        self._searched: dict = {}  # searched()'s results, by port name
         self._windows: dict = {}  # window()'s results, by window (the last two)
 
     def other(self, net: str) -> str:
@@ -401,6 +419,16 @@ class _Ctx:
 
     def plate_layer(self, c: Cavity, net: str) -> str:
         return c.rail_layer if net == self.net else c.ref_layer
+
+    def searched(self, port: Port) -> tuple[str, ...]:
+        """The nets an island of `port` is searched on (module docstring: Which ports): with no node, each net of the
+        pair it has pads off the plates of; with via nodes of one net, the other net where its mounting finds no
+        return there (branch.unreturned) and it has pads off that net's plates; else none."""
+        if port.name not in self._searched:
+            nets = (self.net, self.ref_net) if not port.nodes else (unreturned(self.board, port, self.net,
+                                                                               self.ref_net, self.cavities),)
+            self._searched[port.name] = tuple(n for n in dict.fromkeys(nets) if n and self.pads_off_plate(port, n))
+        return self._searched[port.name]
 
     def pads_off_plate(self, port: Port, net: str) -> list[Pad]:
         """The port's pads of `net` that do not lie on a plate of it (module docstring: Which ports)."""
@@ -1464,7 +1492,8 @@ class _Build:
         if any(zz is None for zz in z):
             own = "; ".join(n for p, _ in self.group for n in p.notes)
             notes.append(Note(f"{', '.join(names)}: the {self.net} copper path to the planes (path island {key}) is "
-                              f"singular (not positive definite): not in the plane model" + (f"; {own}" if own else ""),
+                              f"singular (not positive definite): {_failed_all([q for q, _ in self.group])}"
+                              + (f"; {own}" if own else ""),
                               CAUTION))
             return None, notes
         r_dc, l_mat = z
@@ -1773,12 +1802,26 @@ def _grow(ctx: _Ctx, net: str, group, others) -> tuple[_Build | None, float, lis
     return b, w, []
 
 
+def _failed(port: Port) -> str:
+    """How a port whose island search failed stays (the addendum's "When it fails": today's handling): a mixed port
+    (via nodes) keeps its mounting's flat fallback branch, a port with no node leaves the plane model."""
+    return "its flat mounting branch kept" if port.nodes else "not in the plane model"
+
+
+def _failed_all(ports: list[Port]) -> str:
+    """_failed for the ports of one island: the mixed ones named where the island also holds ports with no node."""
+    kept = [p.name for p in ports if p.nodes]
+    if len(kept) == len(ports):
+        return _failed(ports[0])
+    return "not in the plane model" + (f" ({', '.join(kept)}: the flat mounting branch kept)" if kept else "")
+
+
 def _no_plate_note(port: Port, net: str, layers: list[str], w: float, budget: bool = False) -> Note:
     severity = CAUTION if port.kind == "decap" else UNVALIDATED  # as find_ports: a decap left out is conservative
     searched = ", ".join(layers) if layers else "its pads' layers"
     stop = f" (search stopped at {w * 1e3:.0f} mm: cell budget)" if budget else ""
     return Note(f"{port.name} ({port.kind}): its {net} copper outside the plates ({searched}) meets no {net} plate "
-                f"within {w * 1e3:.0f} mm of its pads{stop}: not in the plane model", severity)
+                f"within {w * 1e3:.0f} mm of its pads{stop}: {_failed(port)}", severity)
 
 
 def _net_islands(ctx: _Ctx, net: str, cands: list[tuple[Port, list[Pad]]]) -> tuple[list[_Build], list[Note]]:
@@ -1804,7 +1847,7 @@ def _net_islands(ctx: _Ctx, net: str, cands: list[tuple[Port, list[Pad]]]) -> tu
             for port, _ in g:
                 notes.append(_no_plate_note(port, net, b.island_layers if b is not None and b.ok else [], w, stop)
                              if b is None or b.error is None
-                             else Note(f"{port.name} ({port.kind}): {b.error}: not in the plane model", CAUTION))
+                             else Note(f"{port.name} ({port.kind}): {b.error}: {_failed(port)}", CAUTION))
             continue
         if not b.reached:  # at the cap some of its ports reach no plate: those leave (noted), the rest restarts
             keep = []
@@ -1835,13 +1878,7 @@ def find_islands(board: Board, spec: RailSpec, cavities: list[Cavity], ports: li
     islands: list[PathIsland] = []
     notes: list[Note] = []
     for net in dict.fromkeys((spec.net, spec.ref_net)):
-        cands = []
-        for p in ports:
-            if p.nodes:
-                continue
-            pads = ctx.pads_off_plate(p, net)
-            if pads:
-                cands.append((p, pads))
+        cands = [(p, ctx.pads_off_plate(p, net)) for p in ports if net in ctx.searched(p)]
         builds, net_notes = _net_islands(ctx, net, cands)
         notes.extend(net_notes)
         n = 0
@@ -1859,8 +1896,70 @@ def path_nets(board: Board, spec: RailSpec, cavities: list[Cavity], ports: list[
     the pads find_islands searches from (module docstring: Which ports). Such a port is in the plane model only with
     an island of each of these nets (ruling R4.8: the plane run leaves out a port find_islands left out on either)."""
     ctx = _Ctx(board, spec, cavities, ports)
-    nets = tuple(dict.fromkeys((spec.net, spec.ref_net)))
-    return {p.name: tuple(n for n in nets if ctx.pads_off_plate(p, n)) for p in ports if not p.nodes}
+    return {p.name: nets for p in ports if (nets := ctx.searched(p)) or not p.nodes}
+
+
+def find_reliefs(board: Board, spec: RailSpec, cavities: list[Cavity], ports: list[Port], islands: list[PathIsland]
+                 ) -> tuple[list[Port], list[Note]]:
+    """The relief form (module docstring; ruling R8.7): `ports` (the plane run's kept ports, connection "path" on
+    `islands`) with Port.relief set on each mixed port (via nodes, on a path island of the other net) whose pads of
+    the island's net include one that reaches its plate only through a thermal relief (_relief), and one CAUTION per
+    such port naming those pads, the FastHenry cases of the form and the 2D model's miss on each (relief_miss). Any
+    other port, and a mixed port with no such pad, is returned as given. A classifier only: no port's nodes, branches
+    or islands change."""
+    ctx = _Ctx(board, spec, cavities, ports)
+    out: list[Port] = []
+    notes: list[Note] = []
+    for port in ports:
+        nets = [isl.net for isl in islands if port.name in isl.ports]
+        found = {} if not port.nodes or len(nets) != 1 else {
+            q.number: layer for q in ctx.pads_off_plate(port, nets[0]) if (layer := _relief(ctx, q, nets[0]))}
+        if not found:
+            out.append(port)
+            continue
+        out.append(replace(port, relief=tuple(found)))
+        net, one, layers = nets[0], len(found) == 1, ", ".join(dict.fromkeys(found.values()))
+        notes.append(Note(f"{port.name} ({port.kind}): its {net} {'pad' if one else 'pads'} {', '.join(found)} "
+                          f"{'reaches' if one else 'reach'} the {net} plate on {layers} only through a thermal relief "
+                          f"(copper within {RELIEF_MAX_M * 1e3:g} mm of the plate, no {net} via): the 2D model reads "
+                          f"that form low against FastHenry ({relief_miss()}), so the rail is not signed off on it",
+                          CAUTION))
+    return out, notes
+
+
+def relief_miss() -> str:
+    """The relief form's FastHenry cases with the 2D model's error on each (RELIEF_MISS), as its notes and the
+    verdict quote them: "path_mixed_rail_spokes -31.4 %, ..."."""
+    return ", ".join(f"{case} {100 * err:+.1f} %" for case, err in RELIEF_MISS.items())
+
+
+def _relief(ctx: _Ctx, pad: Pad, net: str) -> str | None:
+    """The layer on which `pad` (off the plates of `net`) reaches the plate of its net only through a thermal relief
+    (module docstring, Relief form; ruling R8.5's detection), else None: on that layer, the connected copper of the net
+    outside the plate that holds the pad (inside a window of the pad's bounds grown by 2 RELIEF_MAX_M) touches the
+    plate (within 2 HAIRLINE), lies wholly within RELIEF_MAX_M of it (so it does not reach the window's edge) and holds
+    no via of the net through the layer."""
+    g = pad_polygon(pad)
+    x0, y0, x1, y1 = g.bounds
+    m = 2 * RELIEF_MAX_M
+    bx = box(x0 - m, y0 - m, x1 + m, y1 + m)
+    for layer in pad.layers:
+        plate = ctx.plate(layer, net)
+        if plate.is_empty:
+            continue
+        plate = plate.intersection(bx.buffer(RELIEF_MAX_M))
+        off = _as_multi(ctx.window(layer, net, bx)[0].difference(plate))
+        comp = next((q for q in off.geoms if q.intersects(g)), None)
+        if comp is None or comp.distance(plate) > 2 * HAIRLINE or comp.intersects(bx.exterior):
+            continue
+        if not plate.buffer(RELIEF_MAX_M).covers(comp):
+            continue
+        li = ctx.st.index(layer)
+        if any(_disc(ctx.idx, v).intersects(comp) for v in ctx.idx.vias.get(net, ())
+               if min(ctx.st.index(x) for x in v.layers) <= li <= max(ctx.st.index(x) for x in v.layers)):
+            continue
+        return layer
+    return None
 
 
 # ---- bridge islands (ruling R2.5) ------------------------------------------------------------------------------------

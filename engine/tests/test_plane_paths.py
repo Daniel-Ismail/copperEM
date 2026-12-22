@@ -11,6 +11,7 @@ import itertools
 import math
 import re
 import time
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -27,7 +28,7 @@ from emsolver.model import (
     Via,
     Zone,
 )
-from emsolver.notes import INFO
+from emsolver.notes import CAUTION, INFO
 from emsolver.pdn.mounting import microstrip_l_per_m
 from emsolver.pdn.plane import mesh, paths
 from emsolver.pdn.plane.cavities import find_cavities
@@ -1365,3 +1366,259 @@ def test_plate_edge_entries_are_marked_as_strips():
     assert [(e.key, e.edge) for e in through.entries] == [("V0", False)]
     (bridge,), _, _, _ = _bridges(_split_board(), SPEC_U1)
     assert [(e.key, e.edge) for e in bridge.entries] == [(f"E{bridge.key}.{k}", True) for k in range(2)]
+
+
+# ---- mixed ports (Task 8b, ruling R8.2) ---------------------------------------------------------------------------
+
+def _mixed_board():
+    """GND In1 over VDD In2 (x -16..10, y -6..5), 0402-like parts on F.Cu, every via F.Cu to its plate:
+    - C1, mixed: its VDD pad holds a via to In2; its GND pad (left) runs a 0.25 mm GND trace 5 mm to two GND vias,
+      through R2's GND pad (the mounting search stops at a pad, as Kria's C46 / C56 tracks through R51 / R50);
+    - C2: a via in each pad, the plain mounting;
+    - C3, no node: its VDD pad and its GND pad each reach a via of their net only through such a trace (R3, R4);
+    - C4, mixed, its GND pad on a 1 mm stub that meets nothing."""
+    zones = [_zone("GND", "In1.Cu", -16, -6, 10, 5), _zone("VDD", "In2.Cu", -16, -6, 10, 5)]
+    tracks = [_track("GND", "F.Cu", (-7, 0), (-9.6, 0), 0.25), _track("GND", "F.Cu", (-9.9, 0), (-12, 0), 0.25),
+              _track("GND", "F.Cu", (-12, 0), (-12, 0.8), 0.25),
+              _track("VDD", "F.Cu", (-1, -3), (-3.6, -3), 0.25), _track("VDD", "F.Cu", (-3.9, -3), (-6, -3), 0.25),
+              _track("GND", "F.Cu", (0, -3), (2.6, -3), 0.25), _track("GND", "F.Cu", (2.9, -3), (5, -3), 0.25),
+              _track("GND", "F.Cu", (5, 3), (6, 3), 0.25)]
+    pad = (0.59, 0.64)
+    parts = [_part("C1", "F.Cu", [("1", "VDD", -6, 0, *pad), ("2", "GND", -7, 0, *pad)]),
+             _part("R2", "F.Cu", [("1", "GND", -9.75, 0, *pad), ("2", "SW", -9.75, 1, *pad)]),
+             _part("C2", "F.Cu", [("1", "VDD", 4, 0, *pad), ("2", "GND", 5, 0, *pad)]),
+             _part("C3", "F.Cu", [("1", "VDD", -1, -3, *pad), ("2", "GND", 0, -3, *pad)]),
+             _part("R3", "F.Cu", [("1", "VDD", -3.75, -3, *pad), ("2", "SW", -3.75, -4, *pad)]),
+             _part("R4", "F.Cu", [("1", "GND", 2.75, -3, *pad), ("2", "SW", 2.75, -4, *pad)]),
+             _part("C4", "F.Cu", [("1", "VDD", 4, 3, *pad), ("2", "GND", 5, 3, *pad)])]
+    v = 0.4 * MM, 0.2 * MM
+    vias = [Via("VDD", (-6 * MM, 0.0), *v, ("F.Cu", "In2.Cu")),
+            *(Via("GND", (-12 * MM, y * MM), *v, ("F.Cu", "In1.Cu")) for y in (0, 0.8)),
+            Via("VDD", (4 * MM, 0.0), *v, ("F.Cu", "In2.Cu")), Via("GND", (5 * MM, 0.0), *v, ("F.Cu", "In1.Cu")),
+            Via("VDD", (-6 * MM, -3 * MM), *v, ("F.Cu", "In2.Cu")),
+            Via("GND", (5 * MM, -3 * MM), *v, ("F.Cu", "In1.Cu")),
+            Via("VDD", (4 * MM, 3 * MM), *v, ("F.Cu", "In2.Cu"))]
+    return _board(zones, tracks, parts, vias)
+
+
+MIXED_REFS = ("C1", "C2", "C3", "C4")
+
+
+def test_port_with_vias_on_one_net_is_searched_on_the_other_only():
+    """Task 8b item 1: a port with via nodes of one net (C1: VDD) whose pads of the other net (GND) reach no via
+    toward its near plate (the mounting's "not locally connected") and lie off the GND plates gets an island search
+    on GND alone, from its GND pads; a port whose mounting finds its return (C2) gets none; a port with no node (C3)
+    keeps today's rule, a search on each net it has pads off the plates on. path_nets lists the nets searched. A mixed
+    port whose search reaches no plate (C4) gets the search's note, and keeps today's flat branch (the addendum's
+    "When it fails": its mounting fallback, noted), so the note says so instead of "not in the plane model"."""
+    board = _mixed_board()
+    spec = RailSpec("VDD", 1.0, "", [])
+    islands, notes, cavities = _islands(board, spec, MIXED_REFS)
+    ports, _, _ = find_ports(board, spec, cavities, list(MIXED_REFS))
+    assert [(p.name, [n.net for n in p.nodes]) for p in ports] == [("C1", ["VDD"]), ("C2", ["VDD"]), ("C3", []),
+                                                                     ("C4", ["VDD"])]
+    assert sorted((isl.net, isl.ports) for isl in islands) == [("GND", ("C1",)), ("GND", ("C3",)), ("VDD", ("C3",))]
+    c1 = next(isl for isl in islands if isl.ports == ("C1",))
+    assert {e.net for e in c1.entries} == {"GND"} and c1.port_mm[0] == pytest.approx(5.4, abs=0.6)
+    assert paths.path_nets(board, spec, cavities, ports) == {"C1": ("GND",), "C3": ("VDD", "GND"), "C4": ("GND",)}
+    (c4,) = [n for n in notes if n.startswith("C4")]
+    assert "its GND copper outside the plates" in c4 and c4.endswith("its flat mounting branch kept")
+    assert not [n for n in notes if n.startswith(("C1", "C2", "C3"))]
+
+
+# ---- the two-pad body strip on every port (ruling R8.6 (b)) ---------------------------------------------------------
+
+def _mixed_ports(refs=MIXED_REFS):
+    board = _mixed_board()
+    spec = RailSpec("VDD", 1.0, "", [])
+    cavities, _ = find_cavities(board, "VDD", "GND")
+    ports, stitches, _ = find_ports(board, spec, cavities, list(refs))
+    return board, cavities, ports, stitches
+
+
+def test_body_strip_once_on_every_port_whatever_its_connection():
+    """Ruling R8.6 (b): every port carries its part's two-pad body strip once, whatever its connection: the mounting
+    model's L'(w, h_s) x pitch (mount_inductance: w the narrower pad's width across the pad-to-pad axis, h_s to the
+    nearest plane facing the pads), Branches.body_h. _mixed_board's parts are alike (0402-like pads 1 mm apart, GND
+    In1 0.2 mm below): C2 a vias port (a via in each pad: its branch is the strip alone), C1 mixed (its VDD via's leg,
+    in series with its GND island, carries the strip) and C3 with no node (no leg: the strip is on its tie)."""
+    from emsolver.pdn.plane.branch import port_branches
+    board, cavities, ports, _ = _mixed_ports()
+    by = {p.name: p for p in ports}
+    strip = microstrip_l_per_m(0.64 * MM, 0.2 * MM) * 1.0 * MM
+    c2 = port_branches(board, by["C2"], "VDD", "GND", cavities)
+    c1 = port_branches(board, replace(by["C1"], connection="path"), "VDD", "GND", cavities)
+    c3 = port_branches(board, replace(by["C3"], connection="path"), "VDD", "GND", cavities)
+    assert c2.body_h == c1.body_h == c3.body_h == pytest.approx(strip, rel=1e-12)
+    np.testing.assert_allclose(c2.l, [[strip]], rtol=1e-9)
+    np.testing.assert_allclose(c1.l, [[strip]], rtol=1e-9)  # its VDD via in its pad: its leg is the strip
+    assert c3.l.shape == (0, 0) and not c3.fallback and not c3.tied and c3.note is None
+
+
+def test_island_port_of_zero_length_copper_is_its_vias_port():
+    """Ruling R8.6 (b): one geometry, _mixed_board's C2, built as a vias port (its VDD via V3 in its pad, its GND via
+    the return) and as an island port of zero-length copper (no node: a VDD island with no R and no L entered at V3,
+    its barrel C2's): the body term is the same number in each (Branches.body_h) and the island port carries it in
+    series on its tie, so the two give one Z_board."""
+    from emsolver.pdn.plane.branch import port_branches
+    from emsolver.pdn.plane.direct import z_vias_direct
+    from emsolver.pdn.plane.mesh import build_system
+    from emsolver.pdn.plane.network import port_columns, z_board
+    board, cavities, (c2,), stitches = _mixed_ports(["C2"])
+    via = port_branches(board, c2, "VDD", "GND", cavities)
+    tie = replace(c2, nodes=(), plate_l=(), connection="path")
+    bare = port_branches(board, tie, "VDD", "GND", cavities)
+    assert bare.body_h == via.body_h > 0
+    isl = paths.PathIsland("IVDD.0", "VDD", ("C2",), c2.nodes, c2.plate_l, np.zeros((1, 1)), np.zeros((1, 1)), T_CU,
+                           (0.0,), (0.0,), (0.0,), ())
+    sys = build_system(cavities, [c2], stitches, 0.5 * MM)
+    f = np.array([1e6, 1e8])
+    zv = np.stack([z_vias_direct(sys, x) for x in f])
+    cols = port_columns(sys)
+    want, kept, _ = z_board(zv, f, [c2], [via], cols)
+    got, kept_i, notes = z_board(zv, f, [tie], [bare], cols, [isl])
+    assert kept == kept_i == [0] and notes == []
+    np.testing.assert_allclose(got, want, rtol=1e-12)
+
+
+# ---- the relief form (ruling R8.7: rulings R8.5's C2 detection, kept as a classifier) --------------------------------
+
+SPOKES = [["VDD", "F.Cu", -3, y0, -3, y1, 0.3] for y0, y1 in ((0.4, 0.75), (-0.4, -0.75))]
+SPOKES += [["VDD", "F.Cu", x0, 0, x1, 0, 0.3] for x0, x1 in ((-3.4, -3.75), (-2.6, -2.25))]
+
+
+def _spokes_board(**change):
+    """The FastHenry case path_mixed_rail_spokes (tools/fasthenry/make_cases.py) as validated.path_board builds it: C1
+    on the F.Cu VDD plate over the In1 GND plate, its GND pad (right) with two vias into In1 in a 0.12 mm clearance of
+    the plate, its VDD pad (left) in a hole 0.12 mm wider than the pad all round, joined to the plate by four 0.3 mm
+    spokes; `change` replaces entries of the geometry."""
+    from emsolver.pdn.plane.validated import path_board
+    geo = {"name": "spokes", "stack": {"t_mm": 0.035, "gaps_mm": [0.2, 0.2, 0.2]},
+           "zones": [["VDD", "F.Cu", -10, -5, 10, 5], ["GND", "In1.Cu", -10, -5, 10, 5]], "steer": [],
+           "holes": [["F.Cu", -3.62, -0.62, -2.38, 0.62], ["F.Cu", -1.62, -0.62, -0.38, 0.62]], "tracks": SPOKES,
+           "pads": [["C1", "1", "VDD", "F.Cu", -3, 0, 1.0, 1.0], ["C1", "2", "GND", "F.Cu", -1, 0, 1.0, 1.0]],
+           "vias": [["GND", -1, y, 0.2, 0.4, "F.Cu", "In1.Cu"] for y in (-0.25, 0.25)]}
+    return path_board({"geometry": {**geo, **change}})
+
+
+def _kept(board, spec, refs):
+    """(cavities, ports, islands) as the plane run keeps them (plane/run.py _paths): find_ports, find_islands, a port
+    on an island marked "path"."""
+    cavities, _ = find_cavities(board, spec.net, spec.ref_net, fringing=False)
+    ports, _, _ = find_ports(board, spec, cavities, list(refs))
+    islands, _ = find_islands(board, spec, cavities, ports)
+    on = {name for isl in islands for name in isl.ports}
+    return cavities, [replace(p, connection="path") if p.name in on else p for p in ports], islands
+
+
+# a second VDD pad of C1 above its first in a taller relief hole, joined to it by a VDD track and to the plate by a
+# spoke of its own: one relief piece holding two pads, all of it within 0.62 mm of the plate
+TWO_PADS = {"holes": [["F.Cu", -3.62, -0.62, -2.38, 1.32], ["F.Cu", -1.62, -0.62, -0.38, 0.62]],
+            "tracks": [*(t for t in SPOKES if t[4] != 0.75), ["VDD", "F.Cu", -3, 0.4, -3, 0.85, 0.3],
+                       ["VDD", "F.Cu", -3, 1.05, -3, 1.45, 0.3]],
+            "pads": [["C1", "1", "VDD", "F.Cu", -3, 0, 1.0, 1.0], ["C1", "3", "VDD", "F.Cu", -3, 0.95, 0.6, 0.4],
+                     ["C1", "2", "GND", "F.Cu", -1, 0, 1.0, 1.0]]}
+
+
+@pytest.mark.parametrize("change, pads", [({}, ("1",)), (TWO_PADS, ("1", "3"))], ids=["spokes", "two-pads"])
+def test_relief_form_is_flagged_on_its_mixed_port(change, pads):
+    """Ruling R8.7: C1's VDD pads reach their F.Cu plate only through spokes (their off-plate copper touches the plate,
+    lies wholly within RELIEF_MAX_M of it and holds no VDD via: paths._relief, ruling R8.5's C2 detection; as a
+    classifier one relief piece may hold two pads), and C1 is a mixed port (its GND vias, its VDD island):
+    paths.find_reliefs marks the port (Port.relief: the relief pads) and gives one CAUTION naming the pads, the two
+    FastHenry cases of that form and the 2D model's measured miss on each (paths.RELIEF_MISS). The port is otherwise
+    unchanged: its nodes, its island and connection "path" stay (a classifier only, no plate-node conversion)."""
+    board = _spokes_board(**change)
+    spec = RailSpec("VDD", 1.0, "", [])
+    cavities, ports, islands = _kept(board, spec, ["C1"])
+    assert [(isl.net, isl.ports) for isl in islands] == [("VDD", ("C1",))] and ports[0].connection == "path"
+    kept, notes = paths.find_reliefs(board, spec, cavities, ports, islands)
+    (c1,) = kept
+    assert c1.relief == pads and c1 == replace(ports[0], relief=pads)
+    (note,) = notes
+    words = "pad 1 reaches" if len(pads) == 1 else "pads 1, 3 reach"
+    assert note.severity == CAUTION
+    assert note.startswith(f"C1 (decap): its VDD {words} the VDD plate on F.Cu only through a thermal relief")
+    assert "not signed off" in note
+    for case, err in paths.RELIEF_MISS.items():
+        assert f"{case} {100 * err:+.1f} %" in note
+    assert set(paths.RELIEF_MISS) == {"path_mixed_rail_spokes", "path_mixed_rail_spokes_far"}
+    assert all(err < 0 for err in paths.RELIEF_MISS.values())  # 2D low: the optimistic side
+
+
+@pytest.mark.parametrize("change", [
+    # the pad in a hole 1.1 mm wider than it all round, joined by 1.25 mm spokes: its centre 1.6 mm from the plate
+    {"holes": [["F.Cu", -4.6, -1.6, -1.4, 1.6], ["F.Cu", -1.4, -0.62, -0.38, 0.62]],
+     "tracks": [["VDD", "F.Cu", -3, 0.4, -3, 1.75, 0.3], ["VDD", "F.Cu", -3, -0.4, -3, -1.75, 0.3]],
+     "pads": [["C1", "1", "VDD", "F.Cu", -3, 0, 1.0, 1.0], ["C1", "2", "GND", "F.Cu", -0.9, 0, 0.8, 1.0]],
+     "vias": [["GND", -0.9, y, 0.2, 0.4, "F.Cu", "In1.Cu"] for y in (-0.25, 0.25)]},
+], ids=["beyond-relief-max"])
+def test_mixed_port_beyond_a_relief_is_not_flagged(change):
+    """Ruling R8.7: a mixed port whose island-net pads reach their plate through copper that lies farther than
+    RELIEF_MAX_M from the plate is no relief form: on its island as before, no Port.relief, no note."""
+    board = _spokes_board(**change)
+    spec = RailSpec("VDD", 1.0, "", [])
+    cavities, ports, islands = _kept(board, spec, ["C1"])
+    assert [(isl.net, isl.ports) for isl in islands] == [("VDD", ("C1",))] and ports[0].nodes
+    kept, notes = paths.find_reliefs(board, spec, cavities, ports, islands)
+    assert kept == ports and kept[0].relief == () and notes == []
+
+
+def test_via_on_the_relief_copper_is_no_relief():
+    """C2's detection (paths._relief, ruling R8.5): a VDD via on the pad's copper (the pad's own via into B.Cu) means
+    its copper reaches more than its plate through a relief: no relief. With nothing of VDD on B.Cu the island search
+    fails, the port keeps its flat mounting fallback (noted) and find_reliefs marks nothing."""
+    via = [["GND", -1, y, 0.2, 0.4, "F.Cu", "In1.Cu"] for y in (-0.25, 0.25)] + [["VDD", -3, 0, 0.2, 0.4, "F.Cu",
+                                                                                   "B.Cu"]]
+    spec = RailSpec("VDD", 1.0, "", [])
+    for board, want in ((_spokes_board(), True), (_spokes_board(vias=via), False)):
+        cavities, ports, islands = _kept(board, spec, ["C1"])
+        ctx = paths._Ctx(board, spec, cavities, ports)
+        (pad,) = ctx.pads_off_plate(ports[0], "VDD")
+        assert paths._relief(ctx, pad, "VDD") == ("F.Cu" if want else None)
+        kept, notes = paths.find_reliefs(board, spec, cavities, ports, islands)
+        assert [p.relief for p in kept] == [("1",) if want else ()] and len(notes) == want
+
+
+def test_gnd_trace_mixed_port_is_not_flagged():
+    """Ruling R8.7: a mixed port of the gnd_trace form (_mixed_board's C1, as Kria's C46 and C56: its GND pad on a
+    trace to two GND vias, no GND plate on the pad's layer) is no relief: on its GND island, no Port.relief, no
+    note; nor is the port with no node (C3)."""
+    board = _mixed_board()
+    spec = RailSpec("VDD", 1.0, "", [])
+    cavities, ports, islands = _kept(board, spec, MIXED_REFS)
+    assert {p.name for p in ports if p.connection == "path"} == {"C1", "C3"}
+    kept, notes = paths.find_reliefs(board, spec, cavities, ports, islands)
+    assert kept == ports and all(p.relief == () for p in kept) and notes == []
+
+
+# ---- coincident legs (ruling R8.6 (c)) -------------------------------------------------------------------------------
+
+# the spokes case's GND pad clearance alone: its VDD pad on the plate
+SPOKE_HOLE = [["F.Cu", -1.62, -0.62, -0.38, 0.62]]
+
+
+def _relief_ports(board):
+    spec = RailSpec("VDD", 1.0, "", [])
+    cavities, _ = find_cavities(board, "VDD", "GND", fringing=False)
+    ports, _, _ = find_ports(board, spec, cavities, ["C1"])
+    return spec, cavities, ports
+
+
+def test_coincident_legs_are_one_leg_ending_on_all_their_columns():
+    """Ruling R8.6 (c): legs of one port whose rows of l coincide (relative 1e-9) are one leg ending on all their
+    columns (the pad joins them), not the flat fallback. The spokes geometry (path_mixed_rail_spokes) with its VDD pad
+    on the plate (no relief hole, no spokes): C1 on its near plate F.Cu (h_v = 0), its two GND vias in its GND pad
+    with no escape, so the two legs from the pad to the plate are one conductor: l = L 1 1^T, L the same part's with
+    one of the vias (the leg they make)."""
+    from emsolver.pdn.plane.branch import port_branches
+    one = _spokes_board(holes=SPOKE_HOLE, tracks=[], vias=[["GND", -1, 0.25, 0.2, 0.4, "F.Cu", "In1.Cu"]])
+    _, cav, (p1,) = _relief_ports(one)
+    leg = port_branches(one, p1, "VDD", "GND", cav)
+    assert not leg.fallback and leg.l.shape == (1, 1) and leg.l[0, 0] > 0
+    on = _spokes_board(holes=SPOKE_HOLE, tracks=[])
+    _, cav_on, (p_on,) = _relief_ports(on)
+    b = port_branches(on, p_on, "VDD", "GND", cav_on)
+    assert not b.fallback and not b.tied and b.note is None and b.l.shape == (2, 2)
+    np.testing.assert_allclose(b.l, np.full((2, 2), leg.l[0, 0]), rtol=1e-9)
+    assert b.l[0, 0] == b.l[0, 1] == b.l[1, 0] == b.l[1, 1]  # exactly one leg: its rows equal

@@ -29,6 +29,7 @@ from .pdn.fullwave.compare import source_ranges
 from .pdn.mounting import FORMULA_SOURCES
 from .pdn.fullwave.presets import PRESET_NAMES
 from .pdn.plane.run import GUARD_TOL
+from .pdn.plane.paths import relief_miss
 from .pdn.plane.validated import agreement_line, fullwave_agreement
 from .pdn.run import PdnResult
 from .pipeline import DEFAULT_VRM
@@ -99,7 +100,9 @@ def verdict(findings: list[Finding], dc: DcResult, pdn: PdnResult, status: str, 
     PDN-FMAX finding, nothing pending confirmation, a validated result and the rail net's class confirmed by the user
     (the app's rule, R27/R65: an automatic classification is not a sign-off). With budget_mode "rail+return" the DC
     check is every load's rail drop + own GND rise (`load_total_v`) against the budget; without a return result it is
-    not evaluated and the reason says why (`return_error`): never a silent fallback to the rail drop alone."""
+    not evaluated and the reason says why (`return_error`): never a silent fallback to the rail drop alone. A port of
+    the rail's port model in the relief form (a PdnResult.ports row with "relief": paths.find_reliefs, ruling R8.7; the
+    2D model reads that form low against FastHenry) makes it NOT SIGNED OFF unless FAIL, naming the port."""
     findings = [f for f in findings if f.rule != "GND-RISE-COMBINED"]  # information only, never in a verdict
     fails = [f for f in findings if f.severity == "fail"]
     pdn_fail = [f for f in findings if f.rule in ("PDN-TARGET", "PDN-FMAX")]
@@ -124,6 +127,9 @@ def verdict(findings: list[Finding], dc: DcResult, pdn: PdnResult, status: str, 
             parts.append(f"GND return not solved: {return_error or 'no return result'}")
         return "FAIL", "; ".join(parts) + "."
     reasons = [LIVE_REASON] if live else []
+    if relief := [p["ref"] for p in pdn.ports if p.get("relief")]:
+        reasons.append(f"{', '.join(relief)} {'reaches its plate' if len(relief) == 1 else 'reach their plates'} "
+                       f"through a thermal relief, a form the 2D model reads low against FastHenry ({relief_miss()})")
     if no_return:
         reasons.append(f"GND return not solved: {return_error or 'no return result'}")
     elif passed is not True:

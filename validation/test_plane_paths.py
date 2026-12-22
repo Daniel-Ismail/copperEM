@@ -9,10 +9,17 @@ vias and the part's pads drawn as copper, the loop closed across the cavity by a
 model's own chain (find_cavities, find_ports, find_islands, find_bridges, build_system, near_correction,
 z_vias_direct, z_board), the short a zero-impedance via node of its barrel's radius, at h = 0.5 mm (H_FASTHENRY); the
 compared quantity is the loop L at the part's pads, Im Z / w (both pads' loops and their transfer term for the two
-decaps on one trace). Every case within 15 %, the mean |error| within 8 % (test_path_l_against_fasthenry; a table is
-printed). path_bridge_two_nets is informational and one-sided (R3b.7 (c): the plane model sums the two crossings in
-series; ruling R5.2): the model at least 0.95 x FastHenry (the floor), its ratio printed, not in the mean. Measured
-0.975 x: 2.5 % below FastHenry, inside the floor.
+decaps on one trace). Every gated case within 15 %, the mean |error| within 8 % (test_path_l_against_fasthenry; a table
+is printed). The 2D side leaves the part's two-pad body strip out for every port of a deck (ruling R8.6 (a): the decks
+draw no body copper, their port is across the pad gap; validated._deck_branch). Gated: the 22 rows of Task 5's cases
+and Task 8b's path_mixed_gnd_trace (a mixed port: vias on one net, a path island on the other), path_on_plate_gnd_vias
+and path_on_plate_via_in_pad (held out, ruling R8.5 and R8.6): measured -14.31 ... +12.26 %, mean 5.67 % over 25 rows.
+Known limits (ruling R8.7; printed, not gated, test_relief_form_is_a_known_limit): path_mixed_rail_spokes and
+path_mixed_rail_spokes_far (held out), a mixed port whose rail pad joins its plate through a thermal relief, read
+-31.41 % and -30.11 %: the 2D model reads that form low and no physical fix was found, so the plane run flags such a
+port (paths.find_reliefs) and its rail is never signed off on it. path_bridge_two_nets is informational and one-sided
+(R3b.7 (c): the plane model sums the two crossings in series; ruling R5.2): the model at least 0.85 x FastHenry (the
+floor), its ratio printed, not in the mean. Measured 0.940 x: 6.0 % below FastHenry.
 
 R. The strips' and the L-shaped trace's island R (PathIsland.port_r_ohm: the island's DC network, entries shorted)
 against rho l / (w t) within 2 %, the L counting its corner square as 0.56 squares and adding the via's barrel (the DC
@@ -50,6 +57,7 @@ import functools
 import time
 
 import numpy as np
+import pytest
 from cases import E2E_A, E2E_B, E2E_DECAPS, E2E_DRILL, E2E_VIAS
 from cases import trace_fed_vrm_board as _e2e_board
 from emsolver.constants import PLATING_DEFAULT_M, RHO_CU_20
@@ -57,8 +65,8 @@ from emsolver.dc import Rail, Terminal, run_dc
 from emsolver.dc.vias import via_segment_conductance
 from emsolver.model import Board
 from emsolver.pdn.elements import Decap, Vrm
-from emsolver.pdn.mounting import load_cases
-from emsolver.pdn.plane import validated
+from emsolver.pdn.mounting import load_cases, microstrip_l_per_m
+from emsolver.pdn.plane import paths, validated
 from emsolver.pdn.plane.branch import port_branches
 from emsolver.pdn.plane.cavities import find_cavities
 from emsolver.pdn.plane.direct import z_vias_direct
@@ -76,42 +84,104 @@ MM = 1e-3
 PATHS = {c["geometry"]["name"]: c for c in load_cases().get(validated.PATH_SECTION, [])}
 INFO = "path_bridge_two_nets"  # controller addition 2: one-sided, not in the mean
 DC_DECK = "path_pour_4via_dc"  # FastHenry's DC R of path_pour_4via's copper (no L compared)
-GATED = [n for n in PATHS if n not in (INFO, DC_DECK)]
-TOL_CASE, TOL_MEAN, INFO_FLOOR = 0.15, 0.08, 0.95  # spec "Validation"; controller addition 2
+KNOWN_LIMIT = tuple(paths.RELIEF_MISS)  # ruling R8.7: the relief form, printed, not gated (flagged in the plane run)
+HELD_OUT = ("path_mixed_rail_spokes_far", "path_on_plate_gnd_vias", "path_on_plate_via_in_pad")  # R8.5, R8.6
+GATED = [n for n in PATHS if n not in (INFO, DC_DECK, *KNOWN_LIMIT)]
+# INFO_FLOOR (ruling R8.7): 0.95 was set while the 2D side carried the two-pad body strip the deck lacks; like for like
+# (R8.6 (a)) the row reads 0.940, so the floor is the gated band's lower bound, 1 - TOL_CASE. A two-net bridge's L can
+# read up to about 6 % low (Kria's R156 bridge: about 19 pH).
+TOL_CASE, TOL_MEAN, INFO_FLOOR = 0.15, 0.08, 0.85  # spec "Validation"; controller addition 2; ruling R8.7
+TOL_RELIEF_MISS = 5e-4  # the known-limit rows against paths.RELIEF_MISS, the miss the notes and the verdict quote
 TOL_R = 0.02
 TOL_E2E_DC, TOL_E2E_CHAIN = 0.05, 0.10
 
 
 @functools.cache
 def _rows() -> list[tuple[float, str, float, float]]:
-    """validated.path_rows of every gated case and of the informational one, at H_FASTHENRY."""
-    return [r for name in [*GATED, INFO] for r in validated.path_rows(PATHS[name])]
+    """validated.path_rows of every gated case, the known-limit ones and the informational one, at H_FASTHENRY."""
+    return [r for name in [*GATED, *KNOWN_LIMIT, INFO] for r in validated.path_rows(PATHS[name])]
+
+
+def _of(rows, names) -> list[tuple[float, str, float, float]]:
+    return [r for r in rows if r[1].split(" ")[0] in names]
 
 
 def test_path_cases_recorded():
     """Every case of make_cases.py's PATH_CASES is in the JSON with its FastHenry value (the drift of geometry and
-    inputs: test_plane_mount.test_fasthenry_cases_json_no_drift), the gate's required ones among them."""
+    inputs: test_plane_mount.test_fasthenry_cases_json_no_drift), the gate's required ones among them: Task 5's 20
+    gated cases, Task 8b's 3 (path_mixed_gnd_trace, and path_on_plate_gnd_vias and path_on_plate_via_in_pad held out),
+    the 2 known-limit ones (ruling R8.7), the informational one and the DC deck. The held-out cases (written and
+    solved before the fixes they test were scored: rulings R8.5, R8.6) say so in their description."""
     assert set(validated.REQUIRED_PATHS) <= set(GATED)
     assert INFO in PATHS and DC_DECK in PATHS and PATHS[DC_DECK]["reference_r_ohm"] > 0
-    assert len(GATED) == 9 + 4 + 7
+    assert set(KNOWN_LIMIT) <= set(PATHS) and set(HELD_OUT) <= set(PATHS)
+    assert len(GATED) == 9 + 4 + 7 + 3 and len(KNOWN_LIMIT) == 2
+    assert [n for n in PATHS if PATHS[n]["geometry"]["what"].endswith("(held out)")] == list(HELD_OUT)
 
 
 def test_path_l_against_fasthenry():
-    """Each path case's loop L (each pad's, and the two decaps' transfer term) within 15 % of FastHenry, the mean
-    |error| over them within 8 %; path_bridge_two_nets at least 0.95 x FastHenry (one-sided, its ratio printed)."""
+    """Each gated path case's loop L (each pad's, and the two decaps' transfer term) within 15 % of FastHenry, the mean
+    |error| over them within 8 %; the known-limit rows printed (test_relief_form_is_a_known_limit pins them);
+    path_bridge_two_nets at least 0.85 x FastHenry (one-sided, its ratio printed). Its floor (ruling R8.7) was 0.95,
+    set while the 2D side carried the part's two-pad body strip the deck does not draw; like for like (R8.6 (a)) the
+    row reads 0.940 x, so the floor is re-based to the gated band's lower bound, 1 - TOL_CASE. Cost if that is wrong: a
+    two-net bridge's L reads up to about 6 % low (Kria's R156 bridge: about 19 pH)."""
     rows = _rows()
     print(f"\n{'case':44s} {'2D pH':>10s} {'FastHenry pH':>13s} {'error':>8s}")
     for _, what, l2d, ref in rows:
-        print(f"{what:44s} {l2d * 1e12:10.1f} {ref * 1e12:13.1f} {100 * (l2d / ref - 1):+7.2f} %")
-    gated = [r for r in rows if not r[1].startswith(INFO)]
+        tag = " (known limit)" if what.split(" ")[0] in KNOWN_LIMIT else ""
+        print(f"{what:44s} {l2d * 1e12:10.1f} {ref * 1e12:13.1f} {100 * (l2d / ref - 1):+7.2f} %{tag}")
+    gated = _of(rows, GATED)
     mean = float(np.mean([r[0] for r in gated]))
     worst = max(gated)
     print(f"mean |error| {100 * mean:.2f} % over {len(gated)}; worst {worst[1]} {100 * worst[0]:.2f} %")
-    info = [r for r in rows if r[1].startswith(INFO)]
+    info = _of(rows, (INFO,))
     print("informational " + ", ".join(f"{w}: 2D / FastHenry {l2d / ref:.3f}" for _, w, l2d, ref in info))
+    assert len(gated) == len(rows) - len(KNOWN_LIMIT) - len(info) == 25
     assert all(err <= TOL_CASE for err, *_ in gated), [r for r in gated if r[0] > TOL_CASE]
     assert mean <= TOL_MEAN
     assert all(l2d >= INFO_FLOOR * ref for _, _, l2d, ref in info), info
+
+
+def test_relief_form_is_a_known_limit():
+    """Ruling R8.7: the relief form (a mixed port whose rail pad joins its plate through a thermal relief: C1 of
+    path_mixed_rail_spokes and of the held-out path_mixed_rail_spokes_far) is a known limit, not gated. Each of its
+    rows stays outside the gate on the low (optimistic) side, at the miss paths.RELIEF_MISS records (the plane run's
+    CAUTION and the verdict quote it); a fix that brings them within 15 % fails this test, which then moves them into
+    GATED and lifts the rule. The plane run's classifier (paths.find_reliefs) flags exactly these two decks' C1 among
+    every path deck, so the rows it flags are the rows that miss and no gated row is flagged."""
+    rows = {r[1].split(" ")[0]: r for r in _of(_rows(), KNOWN_LIMIT)}
+    assert sorted(rows) == sorted(KNOWN_LIMIT)
+    for name, (err, what, l2d, ref) in rows.items():
+        assert err > TOL_CASE and l2d < ref, what
+        assert l2d / ref - 1 == pytest.approx(paths.RELIEF_MISS[name], abs=TOL_RELIEF_MISS), what
+    flagged = {name: validated.path_reliefs(PATHS[name]) for name in PATHS if name != DC_DECK}
+    assert {name: got for name, got in flagged.items() if got} == {name: {"C1": ("1",)} for name in KNOWN_LIMIT}
+
+
+def _strip(name: str) -> float:
+    """The two-pad body strip of a path case's C1 (mounting.mount_inductance's): L'(w, h_s) x pitch, w the narrower
+    pad's width across the pad-to-pad axis (along x in these decks: the pads' y size), h_s 0.2 mm (F.Cu to the In1
+    plane under the pads)."""
+    pads = [p for p in PATHS[name]["geometry"]["pads"] if p[0] == "C1"]
+    (xa, ya), (xb, yb) = ((p[4], p[5]) for p in pads)
+    assert ya == yb and all(p[3] == "F.Cu" for p in pads)
+    return microstrip_l_per_m(min(p[7] for p in pads) * MM, 0.2 * MM) * abs(xb - xa) * MM
+
+
+def test_path_decks_leave_the_body_strip_out(monkeypatch):
+    """Ruling R8.6 (a): the 2D chain compared with a path deck (validated.path_z) is the plane run's less the two-pad
+    body strip, for every port of the deck alike (validated._deck_branch): the decks draw no body copper, their port
+    being across the gap between the part's pads. Against the run's chain (port_branches as the plane run builds them,
+    the strip on every port, R8.6 (b)), C1's loop L at its pads is lower by its strip exactly, for a vias port
+    (path_bridge_split_plane), a mixed port (path_mixed_gnd_trace) and a port on islands of both nets
+    (path_both_nets)."""
+    for name in ("path_bridge_split_plane", "path_mixed_gnd_trace", "path_both_nets"):
+        deck = validated.path_l(PATHS[name])[0, 0]
+        with monkeypatch.context() as m:
+            m.setattr(validated, "_deck_branch", lambda br: br)
+            run = validated.path_l(PATHS[name])[0, 0]
+        assert run - deck == pytest.approx(_strip(name), rel=1e-6), name
 
 
 def test_paths_validated_true():

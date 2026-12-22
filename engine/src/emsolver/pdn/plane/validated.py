@@ -78,6 +78,7 @@ import functools
 import json
 import math
 from collections.abc import Callable
+from dataclasses import replace
 from importlib import resources
 
 import numpy as np
@@ -101,13 +102,13 @@ from ...project import RailSpec
 from ..elements import Decap, Vrm
 from ..fullwave.presets import PRESET_NAMES
 from ..mounting import REQUIRED_CASES, load_cases
-from .branch import port_branches
+from .branch import Branches, port_branches
 from .cavities import Cavity, find_cavities
 from .direct import z_cells_direct, z_vias_direct
 from .mesh import PlaneSystem, auto_h, build_system
 from .nearfield import near_correction
 from .network import port_columns, z_board, z_elements, z_in
-from .paths import PathIsland, find_bridges, find_islands
+from .paths import PathIsland, find_bridges, find_islands, find_reliefs
 from .physics import y_shunt
 from .ports import Port, Stitch, ViaNode, find_ports
 
@@ -470,6 +471,32 @@ def path_z(case: dict, f, h: float = H_FASTHENRY) -> tuple[np.ndarray, list[Path
     (find_islands) and bridges (find_bridges) are the plane model's for these ports and shorts; the sign-off port of
     the bridge search is the first short, S0 (the load's far closure)."""
     geo = case["geometry"]
+    names = [p[0] for p in geo["ports"]]
+    board, spec, cavs, every, stitches, islands = _path_ports(case)
+    ports = every[:len(names)]
+    bridges, _ = find_bridges(board, spec, cavs, every, stitches, islands)
+    islands = [*islands, *bridges]
+    sys = build_system(cavs, every, stitches, h, islands=islands)
+    dl, _ = near_correction(sys)
+    f = np.atleast_1d(np.asarray(f, dtype=np.float64))
+    cols = port_columns(sys)
+    shorted = {cols[(p.nodes[0].key, p.nodes[0].cavity)] for p in every[len(ports):]}
+    keep = [j for j in range(int((sys.port_of >= 0).sum())) if j not in shorted]
+    zv = np.stack([_shorted_at(z_vias_direct(sys, x, dl=dl), keep) for x in f])
+    cols = {k: keep.index(j) for k, j in cols.items() if j in keep}
+    branches = [_deck_branch(port_branches(board, p, "VDD", "GND", cavs)) for p in ports]
+    zb, kept, notes = z_board(zv, f, ports, branches, cols, islands)
+    if kept != list(range(len(ports))):
+        raise ValueError(f"{geo['name']}: ports {[ports[i].name for i in kept]} in Z_board, expected {names} ({notes})")
+    return zb, islands
+
+
+def _path_ports(case: dict) -> tuple[Board, RailSpec, list[Cavity], list[Port], list[Stitch], list[PathIsland]]:
+    """(board, spec, cavities, every, stitches, islands) of a path case as path_z builds its chain: path_board, rail
+    VDD over GND, the cavities as drawn (fringing off), every port of the case in its order (connection "path" where
+    on an island, as run._paths: a mixed port's branch is then its vias' alone) then its shorts (_path_short), and
+    their path islands (find_islands)."""
+    geo = case["geometry"]
     board = path_board(case)
     roles = geo["roles"]
     names = [p[0] for p in geo["ports"]]
@@ -482,21 +509,30 @@ def path_z(case: dict, f, h: float = H_FASTHENRY) -> tuple[np.ndarray, list[Path
     ports = [by_name[n] for n in names]
     every = [*ports, *(_path_short(cavs, k, s) for k, s in enumerate(geo["shorts"]))]
     islands, _ = find_islands(board, spec, cavs, every)
-    bridges, _ = find_bridges(board, spec, cavs, every, stitches, islands)
-    islands = [*islands, *bridges]
-    sys = build_system(cavs, every, stitches, h, islands=islands)
-    dl, _ = near_correction(sys)
-    f = np.atleast_1d(np.asarray(f, dtype=np.float64))
-    cols = port_columns(sys)
-    shorted = {cols[(p.nodes[0].key, p.nodes[0].cavity)] for p in every[len(ports):]}
-    keep = [j for j in range(int((sys.port_of >= 0).sum())) if j not in shorted]
-    zv = np.stack([_shorted_at(z_vias_direct(sys, x, dl=dl), keep) for x in f])
-    cols = {k: keep.index(j) for k, j in cols.items() if j in keep}
-    branches = [port_branches(board, p, "VDD", "GND", cavs) if p.nodes else None for p in ports]
-    zb, kept, notes = z_board(zv, f, ports, branches, cols, islands)
-    if kept != list(range(len(ports))):
-        raise ValueError(f"{geo['name']}: ports {[ports[i].name for i in kept]} in Z_board, expected {names} ({notes})")
-    return zb, islands
+    on = {name for isl in islands for name in isl.ports}
+    ports = [replace(p, connection="path") if p.name in on else p for p in ports]
+    return board, spec, cavs, [*ports, *every[len(ports):]], stitches, islands
+
+
+def path_reliefs(case: dict) -> dict[str, tuple[str, ...]]:
+    """The ports of a path case in the relief form (paths.find_reliefs on path_z's ports and islands, as the plane run
+    classifies its own: ruling R8.7), each with its relief pads."""
+    board, spec, cavs, every, _, islands = _path_ports(case)
+    ports, _ = find_reliefs(board, spec, cavs, every[:len(case["geometry"]["ports"])], islands)
+    return {p.name: p.relief for p in ports if p.relief}
+
+
+def _deck_branch(br: Branches | None) -> Branches | None:
+    """A path deck's port branch (ruling R8.6 (a)): the plane run's (port_branches) less the part's two-pad body strip
+    (Branches.body_h), for every port of the deck alike (vias, mixed and island ports). The FastHenry path decks draw
+    no body copper: their port is across the gap between the part's pads, so the 2D chain compared with them (path_z;
+    validation/test_plane_paths.py, case 9) leaves the strip out. The mount_l harness (case 5, phys_l; validation/
+    test_plane_mount.py) keeps it: its decks fill the gap, and gate the strip itself."""
+    if br is None or not br.body_h:
+        return br
+    lp = br.l - br.body_h
+    lp.flags.writeable = False
+    return replace(br, l=lp, body_h=0.0)
 
 
 def path_l(case: dict, h: float = H_FASTHENRY) -> np.ndarray:

@@ -40,8 +40,16 @@ branches, never a port. A reference-net island stamps as a rail one, its current
   even half, both plates' currents one way, is no cavity mode); where the two points coincide, the +1 of one column.
   Two tie branches would put the nets' paths in parallel. The two islands' shared return energy is counted once
   (paths.py, Pairs: R3.8).
-- A port on an island has no node (paths.find_islands; a port with nodes on one raises, as does a port on two islands
-  of one net) and is kept with none (its Branches are not read). An entry with no column (left out of the mesh, which
+- A port with via nodes of one net on an island of the other (ruling R8.2: paths.find_islands searches only the net
+  with no node) has the same series tie through its node branches (its Branches: the vias of the nodes' net alone
+  and the part's body strip, branch.port_branches) and the island: the island's port terminal carries the sum of the
+  node branches' currents (M's row of the port: 1 under each of them), and each node branch's incidence is 1/2 at its
+  own column and 1/2 at the island's entries[0] column, so the cavity sees 1/2 over the via columns (split as the
+  branches split it) and 1/2 at the island. Any other port with nodes on an island raises (nodes of both nets, an
+  island of the nodes' net, two islands, or a fallback branch).
+- A nodeless port on an island (paths.find_islands; a port on two islands of one net raises) is kept with no node: its
+  tie branch carries its Branches' body_h alone (the two-pad body strip, ruling R8.6 (b); none without Branches),
+  in series with its islands. An entry with no column (left out of the mesh, which
   mesh.build_system noted) is left open with a note (CAUTION where every port of the island is a decap, else
   UNVALIDATED): its terminal goes, the island's block M^T Z M, M selecting the kept terminals; where entries[0] has
   none, the island is referenced to its first entry q with one (M's row of q: -1 under every kept terminal, so q's
@@ -191,9 +199,11 @@ def _check_islands(ports: list[Port], islands: list[PathIsland]) -> dict[str, li
             on.setdefault(name, []).append(k)
     for port in ports:
         at = on.get(port.name, [])
-        if at and port.nodes:
+        nets = {n.net for n in port.nodes}
+        if at and port.nodes and (len(at) > 1 or len(nets) > 1 or islands[at[0]].net in nets):
             raise ValueError(f"z_board: port {port.name} has via nodes and is on path island "
-                             f"{islands[at[0]].key} (find_islands gives islands to ports with no node)")
+                             f"{', '.join(islands[k].key for k in at)} (find_islands gives a port with nodes of one "
+                             "net at most one island, of the other net)")
         if len(at) > 2 or len({islands[k].net for k in at}) < len(at):
             raise ValueError(f"z_board: port {port.name} is on path islands "
                              f"{', '.join(islands[k].key for k in at)}: at most one per net")
@@ -217,26 +227,30 @@ def _lift(ports: list[Port], branches: list[Branches | None], cols: dict[tuple[s
     col: list[int] = []  # per branch: its column (c)
     tie: list[int] = []  # per branch: its port's position in kept
     blocks: list[np.ndarray] = []  # per kept port: its l_p, plate_l on the diagonal
-    tie_of: dict[str, int] = {}  # island port name -> its tie branch
-    half: dict[int, int] = {}  # tie branch of a port on two islands -> the second island's reference column
+    tie_of: dict[str, list[int]] = {}  # island port name -> its tie branches (a mixed port's: its via branches)
+    half: dict[int, int] = {}  # a series tie's branch -> the column of its other half (module docstring)
     for i, (port, br) in enumerate(zip(ports, branches)):
         if br is not None and br.port != port.name:
             raise ValueError(f"z_board: port {port.name} was given the branches of {br.port}")
         if at := on.get(port.name):
+            if port.nodes and (br is None or br.tied):
+                raise ValueError(f"z_board: port {port.name} has via nodes and path island {islands[at[0]].key} "
+                                 "but no computed branches (port_branches of a \"path\" port)")
             if dead := [islands[k].key for k in at if ref[k] is None]:
                 notes.append(_left_out(port, f"none of the entries of its path island {dead[0]} is in the plane "
                                              "mesh"))
                 continue
-            first = islands[at[0]]
-            tie_of[port.name] = len(col)
-            col.append(cols[(first.entries[ref[at[0]]].key, first.entries[ref[at[0]]].cavity)])
-            if len(at) == 2:
-                second = islands[at[1]].entries[ref[at[1]]]
-                half[len(col) - 1] = cols[(second.key, second.cavity)]
-            tie.append(len(kept))
-            blocks.append(np.zeros((1, 1)))
-            kept.append(i)
-            continue
+            first = islands[at[0]].entries[ref[at[0]]]
+            if not port.nodes:
+                tie_of[port.name] = [len(col)]
+                col.append(cols[(first.key, first.cavity)])
+                if len(at) == 2:
+                    second = islands[at[1]].entries[ref[at[1]]]
+                    half[len(col) - 1] = cols[(second.key, second.cavity)]
+                tie.append(len(kept))
+                blocks.append(np.full((1, 1), 0.0 if br is None else br.body_h))  # R8.6 (b): its body strip
+                kept.append(i)
+                continue
         if br is None:
             notes.append(_left_out(port, "no branch to the planes (over no cavity, or no pad on the rail or its "
                                          "reference)"))
@@ -257,6 +271,9 @@ def _lift(ports: list[Port], branches: list[Branches | None], cols: dict[tuple[s
         m = len(rows)
         lp = np.full((m, m), br.l[0, 0]) if br.tied else br.l[np.ix_(rows, rows)]
         blocks.append(lp + np.diag([port.plate_l[r] for r in rows]))
+        if at:  # a mixed port: its via branches are its series tie, each half at its via, half at the island
+            tie_of[port.name] = list(range(len(col), len(col) + m))
+            half.update((b, cols[(first.key, first.cavity)]) for b in tie_of[port.name])
         col += [cols[(port.nodes[r].key, port.nodes[r].cavity)] for r in rows]
         tie += [len(kept)] * m
         kept.append(i)
@@ -286,9 +303,9 @@ def _lift(ports: list[Port], branches: list[Branches | None], cols: dict[tuple[s
         idx: list[int] = []  # the branch of each kept terminal
         rows: list[int] = []  # its row among the island's terminals (ties, then entries[1:])
         for r, name in enumerate(isl.ports):
-            if name in tie_of:
-                idx.append(tie_of[name])
-                rows.append(r)
+            if name in tie_of:  # a mixed port's terminal current is the sum of its via branches'
+                idx += tie_of[name]
+                rows += [r] * len(tie_of[name])
         for e in range(1, len(isl.entries)):
             if has[e] and e != q:
                 idx.append(len(w))

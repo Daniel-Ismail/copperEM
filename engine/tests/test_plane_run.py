@@ -688,6 +688,31 @@ def test_path_rows_sum_and_share():
     assert rows[0]["xy_mm"] == [1.0, 2.0] and rows[0]["n_vias"] == 0
 
 
+def test_relief_port_is_marked_through_the_run(fresh):
+    """Ruling R8.7, the plane run's wiring: _paths classifies its kept mixed ports (paths.find_reliefs), so the
+    port of the spokes case (path_mixed_rail_spokes: C1's GND vias, its VDD pad in a thermal relief of the F.Cu VDD
+    plate) keeps its vias and island, carries Port.relief and its CAUTION is among the build's notes; _port_rows
+    gives its row "relief" (the pads), which report.verdict reads; a port with no relief has no such key."""
+    from emsolver.pdn.mounting import load_cases
+    from emsolver.pdn.plane import validated
+    from emsolver.project import RailSpec
+
+    fresh.setattr(pr, "start", lambda fn: None)  # no path gate beside the build
+    case = next(c for c in load_cases()["path_cases"] if c["geometry"]["name"] == "path_mixed_rail_spokes")
+    board, spec = validated.path_board(case), RailSpec("VDD", 1.0, "", [])
+    cavities, _ = pr.find_cavities(board, "VDD", "GND", fringing=False)
+    ports, stitches, port_notes = pr.find_ports(board, spec, cavities, ["C1"])
+    kept, islands, _, _, notes = pr._paths(board, spec, cavities, ports, stitches, port_notes)
+    (c1,) = kept
+    assert c1.connection == "path" and c1.nodes and c1.relief == ("1",)
+    assert [n for n in notes if "thermal relief" in n] == [n for n in notes if n.startswith("C1 (decap): its VDD pad")]
+    assert len([n for n in notes if "thermal relief" in n]) == 1
+    (row,) = pr._port_rows(kept, islands, {})
+    assert row["relief"] == ["1"] and row["connection"] == "path"
+    (plain,) = pr._port_rows([dataclasses.replace(c1, relief=())], islands, {})
+    assert "relief" not in plain
+
+
 def test_element_only_rerun_reuses_islands(fresh):
     """R12.7 with islands: a second run with other decap values builds no island and no bridge again (one call each
     of find_islands and find_bridges), on the same cache entry."""

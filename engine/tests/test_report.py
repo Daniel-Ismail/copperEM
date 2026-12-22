@@ -275,6 +275,29 @@ def test_live_fail_stays_fail(demo_board, demo_dc, demo_pdn):
     assert verdict([], replace(dc, passed=False), pdn, "validated", class_confirmed=True, live=True)[0] == "FAIL"
 
 
+def test_rail_with_a_relief_port_is_not_signed_off(demo_board, demo_dc, demo_pdn):
+    """Ruling R8.7: a rail whose port model holds a port in the relief form (a PdnResult.ports row with "relief": a
+    mixed port whose pads of its island's net reach their plate only through a thermal relief, paths.find_reliefs) is
+    never PASS: NOT SIGNED OFF, the reason naming the port, the form and the 2D model's measured miss on its FastHenry
+    cases (paths.relief_miss); a FAIL stays FAIL. The same rail with the port on ordinary path copper passes."""
+    from emsolver.pdn.plane.paths import relief_miss
+
+    _, dc, pdn = _clean(demo_board, demo_dc, demo_pdn)
+    row = {"name": "J1", "kind": "load", "ref": "J1", "xy_mm": [0.0, 0.0], "layer": "F.Cu", "n_vias": 5,
+           "connection": "path", "path_mm": 0.2, "path_r_ohm": 1e-4, "path_l_h": 1.7e-11, "entries": ["E0"],
+           "shared_with": []}
+    assert verdict([], dc, replace(pdn, ports=[row]), "validated", class_confirmed=True)[0] == "PASS"
+    relief = replace(pdn, ports=[row, {**row, "name": "C9", "ref": "C9", "kind": "decap"}, {**row, "relief": ["C59"]}])
+    w, why = verdict([], dc, relief, "validated", class_confirmed=True)
+    assert w == "NOT SIGNED OFF"
+    assert why == (f"Checks pass, but J1 reaches its plate through a thermal relief, a form the 2D model reads low "
+                   f"against FastHenry ({relief_miss()}).")
+    assert "path_mixed_rail_spokes" in relief_miss() and "path_mixed_rail_spokes_far" in relief_miss()
+    assert verdict([], replace(dc, passed=False), relief, "validated", class_confirmed=True)[0] == "FAIL"
+    over = replace(relief, markers={**relief.markers, "M1": (5e7, 0.07)})
+    assert verdict([], dc, over, "validated", class_confirmed=True)[0] == "FAIL"
+
+
 def test_report_names_live_source(demo_board, demo_spec, demo_dc, demo_pdn, monkeypatch):
     import emsolver.report as rep
     board, dc, pdn = _clean(demo_board, demo_dc, demo_pdn)

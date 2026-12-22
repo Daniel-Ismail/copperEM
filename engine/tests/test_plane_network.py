@@ -821,6 +821,83 @@ def test_column_currents_with_islands():
     assert i[cols[("EIGND.0.0", 0)]] == 0.5  # the series tie's half at the GND island's entry
 
 
+def _mixed():
+    """Ports with vias of one net and an island of the other (paths.py, Which ports: Task 8b): C1 (one VDD via) and
+    U1 (five VDD vias) of the test board, each with a GND island of one entry (entries[0]'s barrel 6 pH, C1's)."""
+    ports, branches = _base()[1:4:2]
+    g1 = _island("IGND.0", ["C1"], [_entry("V91", 36, 20, net="GND")], [[9e-3]], [[1.4e-9]], plate_l=[6e-12])
+    g2 = _island("IGND.1", ["U1"], [_entry("EIGND.1.0", 26, 18, net="GND")], [[3e-3]], [[0.2e-9]])
+    return ports, branches, [g1, g2]
+
+
+def _series(zv, f, port, br, cols, isl):
+    """The mixed port alone, by hand: its via branches in parallel, each through half its own column and half the
+    island's entries[0] column, all in series with the island (z_island plus entries[0]'s barrel): W over the via
+    branches = j w (l + diag(plate_l)) + A^T Z_v A / 4 + (z_island + j w plate_l[0]) 1 1^T, A the via columns and
+    the entry column, each 1; Z = 1 / (1^T W^-1 1), explicit inverses. A constant k = Z_v[x, x] taken out of Z_v
+    (each column of A sums to 1: W - k 1 1^T) and added back to Z keeps the inverse well conditioned where the plane
+    capacitance's 1 / (j w C) holds Z_v at low frequency."""
+    c = [cols[(n.key, n.cavity)] for n in port.nodes]
+    x = cols[(isl.entries[0].key, isl.entries[0].cavity)]
+    one = np.ones(len(c))
+    zi = z_island(isl, f)[:, 0, 0]
+    out = []
+    for k, (fk, z) in enumerate(zip(f, zv)):
+        jw = 2j * math.pi * fk
+        z = z - z[x, x]
+        cav = (z[np.ix_(c, c)] + np.outer(z[c, x], one) + np.outer(one, z[x, c]) + z[x, x]) / 4
+        w = jw * (br.l + np.diag(port.plate_l)) + cav + (zi[k] + jw * isl.plate_l[0]) * np.outer(one, one)
+        out.append(1 / (one @ np.linalg.inv(w) @ one) + zv[k][x, x])
+    return np.array(out)
+
+
+def test_port_with_vias_and_an_island_of_the_other_net_is_one_series_tie():
+    """Task 8b item 3 (the analogue of R4.1): a port with via nodes of VDD whose GND pads reach the planes through a
+    GND island has one series tie through its via branches and the island: the whole port current flows in each side,
+    the cavity takes half of it over the via columns (split as the branches split it) and half at the island's
+    entries[0] column. Alone, C1 (one via) and U1 (five) are their hand-assembled series networks (_series, 1e-9);
+    with every port in, nothing is left out and no note is made, and the other ports' rows are those of the network
+    with the islands' ports open."""
+    ports, branches, isl = _mixed()
+    _s, zv, cols = _solve(ports, isl)
+    for i, g in ((0, isl[0]), (LOAD, isl[1])):
+        alone, kept, notes = z_board(zv, F_CHECK, [ports[i]], [branches[i]], cols, islands=[g])
+        assert kept == [0] and notes == []
+        np.testing.assert_allclose(alone[:, 0, 0], _series(zv, F_CHECK, ports[i], branches[i], cols, g), rtol=1e-9)
+    c, x = cols[("V9", 0)], cols[("V91", 0)]
+    jw = 2j * math.pi * F_CHECK
+    one = (jw * (branches[0].l[0, 0] + ports[0].plate_l[0]) + z_island(isl[0], F_CHECK)[:, 0, 0]
+           + jw * 6e-12 + (zv[:, c, c] + zv[:, c, x] + zv[:, x, c] + zv[:, x, x]) / 4)
+    alone, _, _ = z_board(zv, F_CHECK, [ports[0]], [branches[0]], cols, islands=[isl[0]])
+    np.testing.assert_allclose(alone[:, 0, 0], one, rtol=1e-9)
+    zb, kept, notes = z_board(zv, F_CHECK, ports, branches, cols, islands=isl)
+    assert kept == list(range(len(ports))) and notes == []
+    np.testing.assert_allclose(zb, np.swapaxes(zb, 1, 2), rtol=1e-12, atol=1e-12 * np.abs(zb).max())
+
+
+def test_mixed_port_column_currents_carry_half_on_each_side():
+    """column_currents of a mixed port (Task 8b item 3): 1 A into U1 alone puts 1/2 A on its five via columns
+    together and 1/2 A at its GND island's entries[0] column; C1's one via column and its entry carry 1/2 A each.
+    Any port currents: the columns sum to the ports' sum, and V = Z_board I."""
+    ports, branches, isl = _mixed()
+    _s, zv, cols = _solve(ports, isl)
+    k = list(F_CHECK).index(1e7)
+    zb, _, _ = z_board(zv, F_CHECK, ports, branches, cols, islands=isl)
+    for p, key in ((0, "V91"), (LOAD, "EIGND.1.0")):
+        one = np.zeros(len(ports), dtype=complex)
+        one[p] = 1.0
+        i, v = column_currents(zv[k], 1e7, ports, branches, cols, one, islands=isl)
+        vias = [cols[(n.key, n.cavity)] for n in ports[p].nodes]
+        assert i[vias].sum() == pytest.approx(0.5, rel=1e-12)
+        assert i[cols[(key, 0)]] == pytest.approx(0.5, rel=1e-12)
+        np.testing.assert_allclose(v, zb[k][:, p], rtol=1e-9)
+    rng = np.random.default_rng(3)
+    i_port = rng.standard_normal(len(ports)) + 1j * rng.standard_normal(len(ports))
+    i, v = column_currents(zv[k], 1e7, ports, branches, cols, i_port, islands=isl)
+    assert i.sum() == pytest.approx(i_port.sum(), rel=1e-12)
+    np.testing.assert_allclose(v, zb[k] @ i_port, rtol=1e-9)
+
+
 def _split_board():
     """A VDD plate split in two pieces 0.5 mm apart (20 x 20 mm each, one cavity of two parts, d 0.2 mm): the load
     U1 on the left piece, the decap C1 on the right, each one via with a 0.3 / 0.4 nH branch, and a bridge island
@@ -874,8 +951,20 @@ def test_z_board_rejects_mismatched_islands():
     ports, branches = _base()[1:4:2]
     e = [_entry("EIVDD.0.0", 62, 15)]
     _s, zv, cols = _solve(ports, [])
-    with pytest.raises(ValueError, match="C1"):  # a port with nodes is never on an island (paths.find_islands)
+    with pytest.raises(ValueError, match="C1"):  # a port with nodes is on an island of its nodes' net: never
         z_board(zv, F_CHECK, ports, branches, cols, islands=[_island("IVDD.0", ["C1"], e, [[1e-3]], [[1e-9]])])
+    g = [_entry("EIGND.0.0", 63, 13, net="GND")]
+    with pytest.raises(ValueError, match="C1"):  # a port with nodes on two islands: never (Task 8b: one, the other net)
+        z_board(zv, F_CHECK, ports, branches, cols, islands=[_island("IVDD.0", ["C1"], e, [[1e-3]], [[1e-9]]),
+                                                             _island("IGND.0", ["C1"], g, [[1e-3]], [[1e-9]])])
+    both = dataclasses.replace(ports[0], nodes=(*ports[0].nodes, ViaNode("V99", "GND", 0, (35 * MM, 22 * MM),
+                                                                          0.1 * MM, 1)), plate_l=(0.0, 0.0))
+    with pytest.raises(ValueError, match="C1"):  # a port with nodes of both nets on an island: never
+        z_board(zv, F_CHECK, [both], [Branches("C1", np.eye(2) * 1e-10, False, False, None)], cols,
+                islands=[_island("IGND.0", ["C1"], g, [[1e-3]], [[1e-9]])])
+    with pytest.raises(ValueError, match="C1"):  # a mixed port's branches must be computed (not the flat fallback)
+        z_board(zv, F_CHECK, ports, [Branches("C1", np.array([[3e-10]]), True, True, None), *branches[1:]], cols,
+                islands=[_island("IGND.0", ["C1"], g, [[1e-3]], [[1e-9]])])
     with pytest.raises(ValueError, match="IVDD.0"):  # r_dc / l not (T, T)
         z_board(zv, F_CHECK, ports, branches, cols, islands=[_island("IVDD.0", ["C9"], e, [[1e-3, 0], [0, 1]],
                                                                      [[1e-9, 0], [0, 1]])])

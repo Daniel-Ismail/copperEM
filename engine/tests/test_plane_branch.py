@@ -359,10 +359,22 @@ def _on_its_near_plate():
 
 
 @pytest.mark.parametrize("make", [_same_spot, _on_its_near_plate])
-def test_singular_matrix_falls_back_naming_the_port(make):  # never a ValueError that stops the rail
+def test_coincident_legs_are_one_leg_not_a_fallback(make):  # ruling R8.6 (c)
+    """Two nodes on one conductor (two vias drilled at one spot; two vias in one pad on the near plate, no escape):
+    their rows of l coincide, so they are one leg ending on both columns (equal rows), not the flat fallback."""
     board = make()
     ports, _ = _ports(board)
     assert len(ports["C1"].nodes) == 2 and {n.cavity for n in ports["C1"].nodes} == {0}
+    b = _branches(board, "C1")
+    assert not b.fallback and not b.tied and b.note is None and b.l.shape == (2, 2) and b.l[0, 0] > 0
+    assert b.l[0, 0] == b.l[0, 1] == b.l[1, 0] == b.l[1, 1]
+
+
+def test_singular_matrix_falls_back_naming_the_port(monkeypatch):  # never a ValueError that stops the rail
+    """An l that stays singular once coincident legs are one (no two rows alike, R8.6 (c)): the flat fallback."""
+    from emsolver.pdn.plane import branch
+    board = _on_its_near_plate()
+    monkeypatch.setattr(branch, "_block", lambda *_a, **_k: np.array([[1.0, 2.0], [2.0, 4.0]]) * 1e-10)
     b = _branches(board, "C1")
     assert b.fallback and b.tied and b.l.shape == (1, 1) and b.l[0, 0] == MOUNTING_L
     assert "C1" in b.note and "singular" in b.note and b.note.severity == CAUTION
