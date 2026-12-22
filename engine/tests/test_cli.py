@@ -84,6 +84,18 @@ def test_exit_3_when_checks_pass_but_result_is_not_validated(tmp_path, capsys):
     assert "not validated" in err and "unconfirmed" in err
 
 
+def test_pdn_line_follows_the_verdict(tmp_path, capsys):
+    """The PDN line never reads PASS for a rail the report does not sign off: within its target here, the demo rail is
+    NOT SIGNED OFF (unconfirmed decap models, as a rail with a thermal-relief port is: report.verdict), so its PDN
+    line says NOT SIGNED OFF, with the |Z| check it passed."""
+    rc = main(["run", str(_passing_project(tmp_path)), "-o", str(tmp_path / "out")])
+    out, _ = capsys.readouterr()
+    html = next((tmp_path / "out").glob("report-*.html")).read_text(encoding="utf-8")
+    assert rc == 3 and '<div class="word">NOT SIGNED OFF</div>' in html
+    assert "PDN  PASS" not in out
+    assert "PDN  NOT SIGNED OFF: |Z| <= " in out and " mOhm up to 1 MHz" in out
+
+
 def test_every_warning_is_printed(tmp_path, capsys):
     main(["run", str(_passing_project(tmp_path)), "-o", str(tmp_path / "out")])
     err = capsys.readouterr().err
