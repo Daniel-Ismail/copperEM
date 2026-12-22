@@ -32,14 +32,18 @@ from functools import cache
 import numpy as np
 import pytest
 import scipy.sparse as sp
-from cases import plane_pair_board
+from cases import plane_pair_board, zero_ohm_link
 from scipy.optimize import minimize_scalar
 
 from emsolver.constants import EPS0, MU0
 from emsolver.pdn.cavity import CavityPlane, _full_zs, _k2, transfer_map, z_cavity
+from emsolver.pdn.plane.branch import port_branches
 from emsolver.pdn.plane.cavities import find_cavities
-from emsolver.pdn.plane.direct import z_cells_direct
+from emsolver.pdn.plane.direct import z_cells_direct, z_vias_direct
 from emsolver.pdn.plane.mesh import PlaneSystem, build_system
+from emsolver.pdn.plane.network import port_columns, z_board
+from emsolver.pdn.plane.ports import find_ports
+from emsolver.project import RailSpec
 
 A, B, D, EPS_R, TAN_D, T_CU = 93e-3, 34e-3, 75e-6, 4.2, 0.02, 35e-6
 PORT = (0.2 * A, 0.3 * B)
@@ -138,6 +142,53 @@ def test_rect_matches_modal_sum(full_zs, port_w):
                                    bounds=(lo, hi), options={"xatol": 1e-5 * f_ref}).x
             assert lo * 1.001 < f_2d < hi / 1.001  # a maximum inside the window, not its edge
             assert f_2d == pytest.approx(f_ref, rel=5e-3)
+
+
+W_PAD = 2e-3  # the pad ports of test_case_1_with_pad_ports_on_the_plate
+
+
+def test_case_1_with_pad_ports_on_the_plate():
+    """Case 1 with pad ports (copper-path ports Task 2, rule A; rulings R2.1, R2.4). Case 1's rectangle as a 2-layer
+    board, VDD on F.Cu over GND on B.Cu (d 75 um, eps_r 4.2, the cavity as drawn), its two ports 2 x 2 mm pads lying
+    on the F.Cu plate with no via: the rail pads of two 0R links, R1 (the VRM) at PORT and R2 (the load) at OBS, each
+    with its other pad on a net of its own. find_ports makes each pad a node of the plate (its equivalent radius for
+    uniform current, 0.2235 (w + h)) with a zero branch (port_branches), and network.z_board lifts
+    direct.z_vias_direct (its near-field correction included, full Z') at h = 0.5 mm (case 1's h / 2 for w = 2 mm).
+    Its self Z at R1 and transfer Z from R1 to R2, the (0, 0) term taken out as in test_rect_matches_modal_sum, are
+    within case 1's 1 % of cavity.py's modal sum with the port and the observation square the pad's 2 x 2 mm, off
+    resonance. Measured (40 frequencies off resonance): self 0.12 %, transfer 0.05 % at most (h = 1 mm: 0.27 %,
+    0.07 %). The radius min(w, h) / 2 gave -2.2 % on the self Z, and the near-field clamp of plated holes past 0.5 mm
+    +27 % (rulings R2.1, R2.2)."""
+    pitch = 3e-3  # each link's other pad 3 mm left of its rail pad
+    links = [zero_ohm_link(ref, (x - pitch / 2, y), kind=kind, other=f"SW{k}", pad=(W_PAD, W_PAD), pitch=pitch)
+             for k, (ref, kind, (x, y)) in enumerate((("R1", "vrm", PORT), ("R2", "load", OBS)))]
+    board = plane_pair_board(a=A, b=B, d=D, eps_r=EPS_R, tan_d=TAN_D, t_cu=T_CU, layers=2, rail_layer="F.Cu",
+                             ref_layer="B.Cu", parts=links)
+    cavs, _ = find_cavities(board, "VDD", "GND", fringing=False)
+    assert [(c.upper, c.lower, c.rail_layer) for c in cavs] == [("F.Cu", "B.Cu", "F.Cu")]
+    assert cavs[0].d == pytest.approx(D) and cavs[0].eps_r == pytest.approx(EPS_R)
+    ports, stitches, notes = find_ports(board, RailSpec("VDD", 1.0, "R1", [("R2", 1.0)], port_ref="R2"), cavs, [])
+    assert notes == [] and stitches == []
+    assert [(p.name, p.connection, [n.key for n in p.nodes]) for p in ports] == [("R2", "on_plate", ["PR2.2"]),
+                                                                                ("R1", "on_plate", ["PR1.2"])]
+    assert ports[1].nodes[0].xy == pytest.approx(PORT, abs=1e-12)
+    assert ports[1].nodes[0].r == pytest.approx(0.2235 * 2 * W_PAD, rel=1e-12)
+    branches = [port_branches(board, p, "VDD", "GND", cavs) for p in ports]
+    s = build_system(cavs, ports, stitches, min(H_MAX, W_PAD / 2) / 2)
+    zb, kept, zb_notes = z_board(np.array([z_vias_direct(s, f, full_zs=True) for f in F]), F, ports, branches,
+                                 port_columns(s))
+    assert kept == [0, 1] and zb_notes == []
+
+    p = CavityPlane(A, B, D, EPS_R, TAN_D, PORT, W_PAD, t_cu=T_CU)
+    ref, fine = _reference(p, F, True), _reference(p, FINE, True)
+    m00 = np.array([_mode00(p, f, True) for f in F])
+    plane = np.stack([zb[:, 1, 1] - m00, zb[:, 0, 1] - m00])  # self at R1 (PORT), transfer R1 -> R2 (OBS)
+    for k in (0, 1):
+        peaks, dips = _extrema(np.abs(fine[k]))
+        off = np.all([np.abs(F / FINE[i] - 1) > NEAR for i in (*peaks, *dips)], axis=0)
+        assert off.sum() >= 30
+        err = np.abs(plane[k]) / np.abs(ref[k]) - 1
+        assert np.abs(err[off]).max() < 0.01, (k, err)
 
 
 # Case 6's plane pair (validation/test_fullwave_rect.py): 20 x 20 mm, d 0.2 mm, FR-4, its ports' places

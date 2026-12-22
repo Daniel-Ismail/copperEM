@@ -299,6 +299,19 @@ def test_auto_h_floor():  # largest attached via r = 0.2 mm -> h >= 1.0 mm
     assert auto_h([c], [port("J1", node("H2", 0, 5, 5, r=0.5 * MM))], [], 1e9) == pytest.approx(2.5 * MM)
 
 
+def test_pad_nodes_do_not_set_the_floor():
+    """Ruling R2.2: a pad node's radius (find_ports' rule A: a pad's equivalent radius, 0.39 mm for an 0603 0R link's
+    0.8 x 0.95 mm pad) is a port's size, not a via's, so it does not set h_floor: the vias' 0.1 mm does (0.5 mm),
+    at 20 GHz too (lambda / 20 = 0.36 mm, under it)."""
+    c = cavity(box(0, 0, 50 * MM, 40 * MM))
+    pad = port("R1", replace(node("PR1.2", 0, 10, 10, r=0.2235 * 1.75 * MM), pad=True), plate_l=[0.0])
+    via = port("C1", node("V0", 0, 20, 10, r=0.1 * MM))
+    assert mesh.h_floor([port("R1", replace(pad.nodes[0], pad=False))], []) > 1.9 * MM  # a via of that radius sets it
+    assert mesh.h_floor([pad, via], []) == pytest.approx(0.5 * MM, rel=1e-12)
+    assert mesh.h_floor([pad], []) == H_MIN
+    assert auto_h([c], [pad, via], [], 20e9) == pytest.approx(0.5 * MM, rel=1e-12)
+
+
 def test_auto_h_wavelength_neck_and_cap():
     """min(lambda / 20 in the worst cavity's dielectric, the narrowest neck / 3, 1 mm); the neck proxy 2 A / P (a
     long strip's width), antipads (holes below 4 mm2) left out of it."""

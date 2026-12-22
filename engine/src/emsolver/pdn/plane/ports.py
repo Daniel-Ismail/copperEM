@@ -26,6 +26,23 @@ Port nodes: a port's current enters the planes in the first cavity it crosses, a
   In1, VDD In2, GND In3 a top decap's only node is its VDD via in In1/In2; its GND via, connected to In1 and In3, is
   a stitch over both cavities.
 
+Pads on a plate (rule A of the 2026-12-21 design addendum on copper-path ports; rulings R2.1-R2.4). A port whose
+vias give it no node and whose part has no pad on ref_net (a regulator's 0R link, its rail pad soldered onto an
+outer-layer rail pour: Kria's R161, R162, R156) enters the planes at its pads:
+- Each pad of `net` on the mounting layer whose copper (geometry.pad_polygon) comes within PAD_ON_PLATE_TOL_M of a
+  cavity's poly, the cavity's rail layer being the mounting layer (the pad lies on that cavity's rail plate), is a
+  node of that cavity: key "P<ref>.<pad number>", ViaNode.pad True (is_pad_node), at the pad's centre, sign +1 as
+  every port node (R2.4).
+- Its radius is the pad's equivalent radius for a uniform current, PAD_R_FACTOR (w + h) for the w x h pad
+  (Pad.size, whatever its shape; ruling R2.1): the geometric mean distance of a uniformly loaded rectangle (0.447 a
+  for an a x a square; Rosa's closed form within 0.1 % up to 10:1), the port model of pdn/cavity.py, so the column's
+  near-field self term is that pad's (validation case 1 with 2 x 2 mm pad ports, validation/test_plane_rect.py: the
+  self |Z| within 0.12 %, where min(w, h) / 2 gave -2.2 %).
+- Port.plate_l is 0 (no barrel through a near plate), Port.connection is "on_plate", and there is no note. Its branch
+  is zero (branch.py); its near field is a pad's, not a barrel's (nearfield.py, R2.2, R2.3), and it does not set the
+  mesh's floor (mesh.py, R2.2).
+A part with a pad on ref_net (a decap) keeps the handling above, and its note, whatever its rail pad lies on.
+
 Stitches: any via or plated hole of the rail or the reference net, a port's included, connected to two or more plates
 of its net. Its current comes from its outermost connected plates, so it is attached to each cavity between them
 whose plate of its own net it is connected to and that is there; with two or more such cavities it is a Stitch (a GND
@@ -111,6 +128,7 @@ import numpy as np
 import shapely
 
 from ...constants import MU0, PLATING_DEFAULT_M
+from ...geometry import pad_polygon
 from ...model import Board, Pad, Stackup
 from ...notes import CAUTION, UNVALIDATED, Note
 from ...project import RailSpec
@@ -124,16 +142,20 @@ ANTIPAD_FALLBACK_M = 0.2e-3  # r_antipad = r + this where the plate's fill reach
 VIP_RESIDUAL_M = 0.125e-3
 VIP_HOLE_FRACTION = 0.19
 STRIP_RAMP_MIN_M = 0.1e-3  # the via-in-pad term hands over to the escape term over r_a - r_pad, at least this
+PAD_ON_PLATE_TOL_M = 0.05e-3  # rule A: a pad whose copper comes this close to a cavity's poly lies on its plate
+PAD_R_FACTOR = 0.2235  # rule A (ruling R2.1): a w x h pad's equivalent radius for uniform current, this x (w + h)
+PAD_KEY = "P"  # the key prefix of a pad node, "P<ref>.<pad number>"
 
 
 @dataclass(frozen=True)
 class ViaNode:
-    key: str  # "V<board via index>" or "H<ref>.<pad number>" (plated hole)
+    key: str  # "V<board via index>", "H<ref>.<pad number>" (plated hole) or "P<ref>.<pad number>" (pad on a plate)
     net: str
     cavity: int  # Cavity.index
     xy: tuple[float, float]
-    r: float  # barrel radius: drill / 2 + PLATING_DEFAULT_M
+    r: float  # barrel radius: drill / 2 + PLATING_DEFAULT_M; a pad node's equivalent radius (module docstring)
     sign: int  # physical: +1 if +1 A into the port (stitch: along it, first to last) crosses the cavity ref -> rail
+    pad: bool = False  # a pad lying on a plate (rule A, key "P<ref>.<pad number>"), not a via or plated hole
 
 
 @dataclass(frozen=True)
@@ -146,6 +168,7 @@ class Port:
     nodes: tuple[ViaNode, ...]  # its vias where they enter their first cavity (cavity order; per pad, nearest first)
     plate_l: tuple[float, ...]  # per node: its barrel through the cavity's near plate, H (module docstring)
     notes: tuple[str, ...]  # why it has no node, if so
+    connection: str = "vias"  # how it reaches the planes: "vias", "on_plate" (its nodes are its pads: rule A), "path"
 
 
 @dataclass(frozen=True)
@@ -154,6 +177,11 @@ class Stitch:  # a via (a port's too) joining plates of its net, attached to >= 
     nodes: tuple[ViaNode, ...]  # one per cavity, stackup order
     plate_l: tuple[float, ...]  # plate-thickness segment inductances between consecutive cavities, H
     run: tuple[int, ...] = ()  # per node: its run between connected plates of its own net (docstring); () = one run
+
+
+def is_pad_node(node: ViaNode) -> bool:
+    """Whether `node` is a pad lying on a plate (rule A, module docstring: ViaNode.pad), not a via or plated hole."""
+    return node.pad
 
 
 class _Copper:
@@ -261,6 +289,11 @@ def _port(board: Board, net: str, ref_net: str, ref: str, kind: str, cavities: l
                 plate_l.append(_plate_segment_l(st, copper, near, near_net, (x, y), r)
                                + _strip_over_antipad_l(st.z_between(mount, near), st.z_between(mount, far), r_a, rp,
                                                        e, m.escape_width_m, w_pad))
+    connection = "vias"
+    if not nodes and not any(p.net == ref_net for p in pads):  # rule A (module docstring)
+        nodes = _pads_on_plates(pads, net, side, cavities)
+        plate_l = [0.0] * len(nodes)
+        connection = "on_plate" if nodes else connection
     note = None
     if not nodes:
         if found:
@@ -270,7 +303,17 @@ def _port(board: Board, net: str, ref_net: str, ref: str, kind: str, cavities: l
             text = (f"{ref} ({kind}) is not locally connected: no via from its pads reaches a {net}/{ref_net} "
                     "cavity within 10 mm")
         note = Note(text, severity)
-    return Port(ref, kind, ref, xy, side, tuple(nodes), tuple(plate_l), (note,) if note else ()), note
+    return Port(ref, kind, ref, xy, side, tuple(nodes), tuple(plate_l), (note,) if note else (), connection), note
+
+
+def _pads_on_plates(pads: list[Pad], net: str, side: str, cavities: list[Cavity]) -> list[ViaNode]:
+    """Rule A (module docstring): per cavity whose rail plate is the mounting layer `side` (cavity order), a node for
+    each pad of `net` on `side` whose copper comes within PAD_ON_PLATE_TOL_M of the cavity's poly."""
+    on = [(p, pad_polygon(p)) for p in pads if p.net == net and side in p.layers]
+    return [ViaNode(f"{PAD_KEY}{p.ref}.{p.number}", net, c.index, (float(p.center[0]), float(p.center[1])),
+                    PAD_R_FACTOR * (p.size[0] + p.size[1]), 1, pad=True)
+            for c in cavities if c.rail_layer == side
+            for p, copper in on if shapely.distance(c.poly, copper) <= PAD_ON_PLATE_TOL_M]
 
 
 def _antipad_r(copper: _Copper, layer: str, pnet: str, xy: tuple[float, float], r: float) -> float:

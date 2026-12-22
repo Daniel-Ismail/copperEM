@@ -7,10 +7,11 @@ of a PlaneSystem) gives the voltages v of the via columns (the cavity voltage at
 from their currents. Port p has one branch per node (branch.Branches): V_p - v_c(r) = j w sum_s l_p[r, s] i_s over its
 branches, V_p the voltage of its pads' tie, c(r) the column of node r; the node's barrel through the near plate
 (Port.plate_l, ruling R4.6) is added on l_p's diagonal (R9.2). Rows map to columns by the node's (key, cavity), through
-port_columns (R9.1), never by position. A tied fallback (R4.2: l = [[MOUNTING_L]] whatever the nodes) is one flat
-branch from the tie to the port's nodes joined, each node's plate_l in its own leg below the join (R9.2): the same
-equation with l_p = MOUNTING_L 1 1^T + diag(plate_l). With W = Z_v[c, c] + j w blockdiag(l_p) over all n_b branches,
-T (n_b, P) the 0/1 branch-to-port incidence and the port currents I = T^T i:
+port_columns (R9.1), never by position. A port on its plate (Port.connection "on_plate", ports.py rule A) has l_p = 0
+and plate_l 0: its tie is its pad nodes, W there the columns' own Z_v. A tied fallback (R4.2: l = [[MOUNTING_L]]
+whatever the nodes) is one flat branch from the tie to the port's nodes joined, each node's plate_l in its own leg below
+the join (R9.2): the same equation with l_p = MOUNTING_L 1 1^T + diag(plate_l). With W = Z_v[c, c] + j w blockdiag(l_p)
+over all n_b branches, T (n_b, P) the 0/1 branch-to-port incidence and the port currents I = T^T i:
 
     [ W    -T ] [ i ]   [ 0 ]
     [ T^T   0 ] [ V ] = [ I ],      so  Z_board = (T^T W^-1 T)^-1,

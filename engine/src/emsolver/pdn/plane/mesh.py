@@ -60,7 +60,10 @@ the material factors per cavity (cavity_of) applied by the caller, and the via n
   u_k as columns and couplings = U diag(1 / run_l) U^T.
 - vias: every attached via node, the ports' first (port order, Port.nodes order), then the stitches'; port_of[j] is
   the index in `ports` of column j's port, -1 for a stitch node. port_plate_l[j] is Port.plate_l of a port node (its
-  barrel through the near plate, in series with its branch), 0 for a stitch node.
+  barrel through the near plate, in series with its branch), 0 for a stitch node. A pad node (ports.py rule A: a
+  port's pad lying on the cavity's rail plate, ViaNode.pad, plate_l 0) is a column as a via node is, at the pad's
+  centre: placed and spread the same way, and a hole of the plate around that centre (a thermal relief's knockout)
+  filled back as an antipad is.
 - node_of: (via key, cavity index) -> the unknown of the via's cell in its part (Node placement), for anything that
   needs one unknown per node; b (and the couplings) spread the node over up to 4. (key, cavity) names one node
   (ports.py), shared by every column on it (two ports listing one via node share its unknown and its spread, each
@@ -89,7 +92,9 @@ accuracy matter, not a topology one, left to the h / h2 convergence check).
 auto_h (§5.2): the smallest of lambda / 20 in the dielectric at the top frequency (the cavity of highest eps_r), the
 narrowest neck / 3 and H_MAX (1 mm: a plain plane at 1 GHz would otherwise get ~7 mm cells), then floored at 5 x the
 largest radius of the port and stitch vias up to H_FLOOR_R_MAX (0.5 mm) and at H_MIN (0.1 mm); larger plated holes
-(mounting holes) do not set the floor. The floor applies after the cap, so it may exceed H_MAX. The neck proxy is
+(mounting holes) do not set the floor, nor do pad nodes (ruling R2.2: a pad's equivalent radius is a port's size, not a
+via's; its negative near-field self term is its physics, nearfield.py: a 0.6 x 0.8 mm 0R link pad, r = 0.31 mm, would
+take Kria's floor from 0.75 mm to 1.56 mm). The floor applies after the cap, so it may exceed H_MAX. The neck proxy is
 2 A / P per part (A its area, P its perimeter: the width of a long strip, half the side of a square), with holes below
 ANTIPAD_MAX_AREA left out of both (antipads are not necks; thousands of them would otherwise set the cell size); the
 smallest over the parts of all cavities, the parts as the mesh makes them (attached vias' antipads filled back, so
@@ -117,7 +122,7 @@ from ...dc.grid import LayerGrid, grid_shape, rasterize
 from ...dc.network import MIN_COVERAGE, MIN_FACE
 from ...notes import CAUTION, UNVALIDATED, Note
 from .cavities import Cavity, _polygons, hole_key
-from .ports import Port, Stitch, ViaNode
+from .ports import Port, Stitch, ViaNode, is_pad_node
 
 SUB = 16  # scanlines per cell row: partial-row coverage quantised to 1/16 (planes have no thin features)
 ANTIPAD_MAX_AREA = 4e-6  # m^2: a hole around an attached via below this is its antipad (filled back); above, a split
@@ -505,9 +510,11 @@ def _neck(part: Polygon) -> float:
 
 def h_floor(ports: list[Port], stitches: list[Stitch]) -> float:
     """The smallest cell size (m) auto_h gives: 5 x the largest radius up to H_FLOOR_R_MAX among the via nodes of
-    `ports` and `stitches` (every near-field self correction >= 0, spec §5.2), and at least H_MIN."""
+    `ports` and `stitches` (every near-field self correction >= 0, spec §5.2; pad nodes left out, ruling R2.2), and at
+    least H_MIN."""
     nodes = [n for p in ports for n in p.nodes] + [n for s in stitches for n in s.nodes]
-    return max(H_MIN, H_FLOOR_RADII * max((n.r for n in nodes if n.r <= H_FLOOR_R_MAX), default=0.0))
+    return max(H_MIN, H_FLOOR_RADII * max((n.r for n in nodes if n.r <= H_FLOOR_R_MAX and not is_pad_node(n)),
+                                          default=0.0))
 
 
 @dataclass(frozen=True)

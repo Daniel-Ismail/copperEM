@@ -367,6 +367,43 @@ def test_large_plated_hole_clamped():
     assert notes4 == [] and dl4[0, 0] == pytest.approx(self_term(0.6 * MM, 4 * MM), rel=1e-9, abs=0) and dl4[0, 0] > 0
 
 
+def test_pad_node_self_term_is_not_clamped():
+    """Ruling R2.2: a pad node (find_ports' rule A, ViaNode.pad: a pad lying on a plate) stands for a port's
+    pad, not a barrel: its self term is (µ0 d / 2π) ln(r_e / r) at its equivalent radius r, negative for a pad wider
+    than the lattice node, never clamped, with no note, though r (0.894 mm, a 2 x 2 mm pad) is past H_FLOOR_R_MAX."""
+    r = 0.2235 * 4 * MM
+    dl, notes = near_correction(system([replace(node("PR1.2", 0, 10.5, 10.5, r=r), pad=True)]))  # a cell centre
+    assert notes == [] and dl[0, 0] == pytest.approx(self_term(r), rel=1e-9, abs=0) and dl[0, 0] < 0
+
+
+def test_via_in_a_pad_couples_at_the_pad_radius():
+    """Ruling R2.3: a rail via inside a pad node's pad, a stitch with a node in the pad's cavity (a via in the rail pad
+    of a 0R link on the plate), is not an overlap of barrels: their mutual is the thin-wire one at max(s, r_pad) (the
+    field of the pad's ring is constant inside it), with no proximity term (that term is two barrels'; a pad's current
+    is spread over its copper). So is a via just past the pad's radius, still closer than r_pad + r_via, at its
+    centre spacing: the mutual is continuous at s = r_pad. Two vias that overlap still raise."""
+    r_pad = 0.2235 * 4 * MM  # a 2 x 2 mm pad
+    pad = replace(node("PR1.2", 0, 10.5, 10.5, r=r_pad), pad=True)
+    inside = node("V3", 0, 10.8, 10.5)  # 0.3 mm from the pad's centre
+    outside = node("V4", 0, 10.5, 11.5)  # 1.0 mm: past r_pad, inside r_pad + R_VIA = 1.044 mm
+    shape = box(0, 0, 20 * MM, 20 * MM)
+    cavs = [cavity(shape), cavity(shape, 1, "In2.Cu", "In3.Cu")]
+    stitches = [Stitch(v.key, (v, replace(v, cavity=1, sign=-1)), (5e-12,)) for v in (inside, outside)]
+    s = build_system(cavs, [port("R1", pad)], stitches, 1 * MM)
+    dl, notes = near_correction(s)
+    dl = dl.toarray()
+    col = {(v.key, v.cavity): k for k, v in enumerate(s.vias)}
+    p = col[("PR1.2", 0)]
+    assert notes == [] and dl[p, p] == pytest.approx(self_term(r_pad), rel=1e-9, abs=0)
+    for v, at in ((inside, r_pad), (outside, 1.0 * MM)):
+        q = col[(v.key, 0)]
+        want = v.sign * MU0 * D * (-math.log(at / MM) / (2 * math.pi) + lattice_part(pad, v) - C0_LATTICE)
+        assert dl[p, q] == dl[q, p] == pytest.approx(want, rel=1e-9, abs=0), v.key
+    s2 = build_system(cavs, [port("R1", pad), port("C1", node("V5", 0, 10.9, 10.5))], stitches, 1 * MM)
+    with pytest.raises(ValueError, match=r"(V3.*V5|V5.*V3) overlap"):  # 0.1 mm apart, barrels 0.15 mm
+        near_correction(s2)
+
+
 def test_no_vias():
     dl, notes = near_correction(build_system([cavity(box(0, 0, 5 * MM, 5 * MM))], [], [], 1 * MM))
     assert dl.shape == (0, 0) and notes == []

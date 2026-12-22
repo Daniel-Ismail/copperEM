@@ -8,20 +8,23 @@ through via in the pad (0.4 mm via pad, 0.2 mm drill: barrel radius 0.1 mm + pla
 from __future__ import annotations
 
 import itertools
+import json
 import math
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
-from cases import fill_around, plane_pair_board, six_layer_gnd_vdd_gnd, split_gnd_board
+from cases import fill_around, plane_pair_board, six_layer_gnd_vdd_gnd, split_gnd_board, zero_ohm_link
 
 from emsolver.constants import MU0, PLATING_DEFAULT_M
+from emsolver.io.kicad import load_kicad_pcb
 from emsolver.model import Footprint, Pad, Track, Via, Zone
 from emsolver.notes import CAUTION, UNVALIDATED
 from emsolver.pdn.decap_detect import detect_decaps
 from emsolver.pdn.mounting import microstrip_l_per_m
 from emsolver.pdn.plane.cavities import find_cavities
 from emsolver.pdn.plane.ports import find_ports
-from emsolver.project import RailSpec
+from emsolver.project import RailSpec, load_project
 
 MM = 1e-3
 R_BARREL = 0.1 * MM + PLATING_DEFAULT_M
@@ -309,3 +312,120 @@ def test_via_in_pad_field_every_via_a_node():  # a 3 x 3 mm VRM output pad with 
     first = len(board.vias) - 10
     assert sorted(n.key for n in u2.nodes) == sorted(f"V{first + k}" for k in range(9))
     assert u2.xy == pytest.approx((10 * MM, 10 * MM)) and {n.net for n in u2.nodes} == {"VDD"}
+
+
+# ---- Rule A (design addendum A; rulings R2.1-R2.4): a pad lying on a plate of its net is a node of that plate -------
+
+ROOT = Path(__file__).resolve().parents[2]
+DEMO_PORTS = Path(__file__).parent / "data" / "demo_plane_ports.json"  # find_ports on the demo, frozen at b01d5e7
+LINK_PAD = (0.8 * MM, 0.95 * MM)  # zero_ohm_link's pads (R_0603_1608Metric), 1.65 mm apart
+LINK_SPEC = RailSpec("VDD", 1.0, "R1", [])
+
+
+def _link_board(x_mm=20.0, parts=()):
+    """The rail on F.Cu over GND In1 (one cavity, F.Cu/In1.Cu, d 0.2 mm, over the 50 x 40 mm board) and the VRM R1, a
+    0R link centred at (x_mm, 20) mm: pad 1 on SW, pad 2 on VDD, no vias (Kria's R161, R162, R156)."""
+    return plane_pair_board(a=0.05, b=0.04, d=0.2e-3, rail_layer="F.Cu", ref_layer="In1.Cu",
+                            parts=[zero_ohm_link("R1", (x_mm * MM, 20 * MM)), *parts])
+
+
+def test_link_pad_on_the_rail_plate_is_a_node():
+    """R1 gets no node from vias (it has none) and has no GND pad: its VDD pad, on F.Cu and on the F.Cu rail plate, is
+    a node of the F.Cu/In1.Cu cavity at the pad's centre, of the pad's equivalent radius for uniform current (ruling
+    R2.1: 0.2235 (w + h)), sign +1 as every port node (R2.4), with a zero plate segment and no note."""
+    board = _link_board()
+    cavities, _ = find_cavities(board, "VDD", "GND")
+    assert [(c.index, c.upper, c.lower, c.rail_layer) for c in cavities] == [(0, "F.Cu", "In1.Cu", "F.Cu")]
+    ports, _, notes = find_ports(board, LINK_SPEC, cavities, [])
+    r1 = {p.name: p for p in ports}["R1"]
+    pad = next(p for p in board.pads if p.ref == "R1" and p.number == "2")
+    assert r1.kind == "vrm" and r1.connection == "on_plate"
+    assert [(n.key, n.net, n.cavity, n.sign, n.pad) for n in r1.nodes] == [("PR1.2", "VDD", 0, 1, True)]
+    assert r1.nodes[0].xy == pad.center
+    assert r1.nodes[0].r == pytest.approx(0.2235 * (LINK_PAD[0] + LINK_PAD[1]), rel=1e-12)
+    assert r1.plate_l == (0.0,)
+    assert r1.notes == () and notes == []  # no "not locally connected" note
+
+
+@pytest.mark.parametrize("gap_mm", [0.04, 0.06])
+def test_pad_off_the_plate_by_more_than_the_tolerance_is_not_a_node(gap_mm):
+    """R1 moved right until its VDD pad's copper is gap_mm beyond the plates' edge (x = 50 mm): measured from the
+    pad's copper to the cavity (ruling R2.4), within PAD_ON_PLATE_TOL (0.05 mm) it is still a node; 0.06 mm out it
+    is not, and the port keeps today's note."""
+    from emsolver.pdn.plane.ports import PAD_ON_PLATE_TOL_M
+
+    assert PAD_ON_PLATE_TOL_M == 0.05e-3
+    board = _link_board(50 + gap_mm - (1.65 - LINK_PAD[0] / MM) / 2)  # pad 2's left edge at 50 mm + gap_mm
+    pad = next(p for p in board.pads if p.ref == "R1" and p.number == "2")
+    assert pad.center[0] - LINK_PAD[0] / 2 == pytest.approx((50 + gap_mm) * MM, rel=1e-12)
+    cavities, _ = find_cavities(board, "VDD", "GND")
+    ports, _, notes = find_ports(board, LINK_SPEC, cavities, [])
+    r1 = ports[0]
+    if gap_mm < 0.05:
+        assert [n.key for n in r1.nodes] == ["PR1.2"] and r1.connection == "on_plate" and notes == []
+        return
+    assert r1.nodes == () and r1.plate_l == () and r1.connection == "vias"
+    assert notes == [("R1 (vrm) is not locally connected: no via from its pads reaches a VDD/GND cavity within 10 "
+                      "mm")]
+    assert notes[0].severity == UNVALIDATED and r1.notes == tuple(notes)
+
+
+def test_part_with_a_reference_pad_keeps_todays_handling():
+    """Rule A is only for a part with no pad on the reference net (the regulator's 0R link): a decap with no via whose
+    VDD pad lies on the F.Cu rail plate, but which has a GND pad, still has no node and today's note (Task 3's copper
+    paths connect it)."""
+    board = _link_board(parts=[_decap("C4", 30, 20, via=False)])
+    cavities, _ = find_cavities(board, "VDD", "GND")
+    ports, _, notes = find_ports(board, LINK_SPEC, cavities, ["C4"])
+    c4 = {p.name: p for p in ports}["C4"]
+    assert c4.nodes == () and c4.connection == "vias"
+    assert [str(n) for n in notes] == [("C4 (decap) is not locally connected: no via from its pads reaches a VDD/GND "
+                                        "cavity within 10 mm")]
+
+
+def _frozen(ports, stitches, notes) -> dict:
+    """find_ports' result as JSON data: every field of every port (but connection, new with rule A), stitch and note."""
+    def nodes(ns):
+        return [[n.key, n.net, n.cavity, list(n.xy), n.r, n.sign] for n in ns]
+
+    return {"ports": [{"name": p.name, "kind": p.kind, "ref": p.ref, "xy": list(p.xy), "layer": p.layer,
+                       "nodes": nodes(p.nodes), "plate_l": list(p.plate_l),
+                       "notes": [[str(n), n.severity] for n in p.notes]} for p in ports],
+            "stitches": [{"key": s.key, "nodes": nodes(s.nodes), "plate_l": list(s.plate_l), "run": list(s.run)}
+                         for s in stitches],
+            "notes": [[str(n), n.severity] for n in notes]}
+
+
+def _same(got, want, path="$"):
+    """got == want, floats to 1e-12 relative (the last digits of a log or a distance may move between platforms)."""
+    if isinstance(want, float):
+        assert isinstance(got, float) and math.isclose(got, want, rel_tol=1e-12, abs_tol=1e-18), (path, got, want)
+    elif isinstance(want, dict):
+        assert isinstance(got, dict) and list(got) == list(want), (path, list(got), list(want))
+        for k in want:
+            _same(got[k], want[k], f"{path}.{k}")
+    elif isinstance(want, list):
+        assert isinstance(got, list) and len(got) == len(want), (path, len(got), len(want))
+        for i, (g, w) in enumerate(zip(got, want)):
+            _same(g, w, f"{path}[{i}]")
+    else:
+        assert got == want, (path, got, want)
+
+
+def _demo_find_ports(decap_refs):
+    project = load_project(ROOT / "examples" / "demo" / "demo.project.toml")
+    board = load_kicad_pcb(project.board_path)
+    spec = project.rails[0]
+    cavities, _ = find_cavities(board, spec.net, spec.ref_net)
+    return find_ports(board, spec, cavities, decap_refs)
+
+
+def test_decap_with_a_via_node_is_unchanged():
+    """Rule A leaves a port that gets nodes from its vias as it was, and a port with a reference pad: on the demo
+    board (its decaps, U1 and the VRM U3 through vias; U5 on B.Cu with a GND pad and no via) find_ports gives what it
+    gave before rule A (DEMO_PORTS, frozen at b01d5e7 with the same decap refs), every port by its vias."""
+    frozen = json.loads(DEMO_PORTS.read_text())
+    ports, stitches, notes = _demo_find_ports(frozen["decap_refs"])
+    _same(_frozen(ports, stitches, notes), {k: frozen[k] for k in ("ports", "stitches", "notes")})
+    assert [p.connection for p in ports] == ["vias"] * len(ports)
+    assert not any(n.pad for p in ports for n in p.nodes)

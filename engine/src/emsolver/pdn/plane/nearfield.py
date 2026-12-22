@@ -50,6 +50,17 @@ each pair is evaluated once; pairs across parts are then left out of both terms.
 Plated holes larger than H_FLOOR_R_MAX (mounting holes: they do not set the h floor) may be larger than r_e: their
 self term (and that of other columns of the same hole) is clamped at >= 0, with an UNVALIDATED note.
 
+Pad nodes (ViaNode.pad, ports.is_pad_node: a pad lying on a plate, ports.py rule A; r its equivalent radius for a
+uniform current) are a port's pad, not a barrel:
+- Their self term is never clamped (ruling R2.2): a pad wider than the lattice node spreads its current over more
+  than one cell, and the negative correction is that physics (validation case 1 with 2 x 2 mm pad ports: clamped,
+  +27 % on the self |Z|; unclamped, within 0.12 %).
+- A pair with a pad node never overlaps and gets no proximity term (that term is two equipotential barrels'). Its
+  lattice correction takes s = max(s_pq, r_pad), r_pad the larger pad radius of the pair, at any distance under
+  r_pad as well as within radius_cells (ruling R2.3): a via inside the pad (a rail via in it that is a stitch of the
+  pad's cavity) sees the pad's ring field, which inside the ring is its value on it. The mutual is so continuous in
+  s, the thin-wire one at the centre spacing from s = r_pad out.
+
 Units: m, H.
 """
 
@@ -66,6 +77,7 @@ from scipy.spatial import cKDTree
 from ...constants import MU0
 from ...notes import UNVALIDATED, Note
 from .mesh import H_FLOOR_R_MAX, PlaneSystem
+from .ports import is_pad_node
 
 EXACT_MAX = 8  # D(m, n) by quadrature for |m|, |n| <= this; asymptote beyond
 PROXIMITY_RADII = 20.0  # the proximity term reaches pairs with s <= this x √(r_p r_q)
@@ -144,8 +156,8 @@ def _pairs(tree: cKDTree, reach: float, ball: np.ndarray) -> np.ndarray:
 def near_correction(sys: PlaneSystem, radius_cells: float = 3.0) -> tuple[sp.csr_matrix, list[Note]]:
     """(V, V) ΔL in H over the via columns of sys (module docstring): the lattice correction of the pairs within
     radius_cells and the proximity term of every pair of two vias within PROXIMITY_RADII √(r_p r_q), both for pairs in
-    one part (island) only, symmetric, and a note per plated hole whose self term was clamped at 0. ValueError for two
-    vias of one cavity whose barrels overlap."""
+    one part (island) only, symmetric, and a note per plated hole whose self term was clamped at 0; a pad node's pairs
+    as the module docstring says. ValueError for two vias of one cavity whose barrels overlap."""
     nv = len(sys.vias)
     rows: list[np.ndarray] = []
     cols: list[np.ndarray] = []
@@ -167,6 +179,7 @@ def near_correction(sys: PlaneSystem, radius_cells: float = 3.0) -> tuple[sp.csr
         xy = np.array([v.xy for v in vias], dtype=np.float64)
         r = np.array([v.r for v in vias], dtype=np.float64)
         sign = np.array([v.sign for v in vias], dtype=np.float64)
+        pad = np.array([is_pad_node(v) for v in vias], dtype=bool)
 
         # one tree, two searches: pairs within the radius (lattice correction) and each via's ball of 20 r (proximity
         # term; it holds every overlap too), merged: each pair once, then the self pairs. The overlap guard sees every
@@ -176,30 +189,32 @@ def near_correction(sys: PlaneSystem, radius_cells: float = 3.0) -> tuple[sp.csr
         q = np.r_[np.arange(len(mine)), pairs[:, 1]]
         same = key_id[p] == key_id[q]
         dist = np.hypot(*(xy[p] - xy[q]).T)
-        overlap = np.flatnonzero(~same & (dist < (r[p] + r[q]) * (1 + 1e-6)))
+        r_pad = np.maximum(np.where(pad[p], r[p], 0.0), np.where(pad[q], r[q], 0.0))  # 0: two vias (R2.3)
+        overlap = np.flatnonzero(~same & (r_pad == 0) & (dist < (r[p] + r[q]) * (1 + 1e-6)))
         if len(overlap):
             a, z = p[overlap[0]], q[overlap[0]]
             raise ValueError(f"vias {vias[a].key} and {vias[z].key} overlap in the {cav.upper}/{cav.lower} cavity: "
                              f"centres {dist[overlap[0]] * 1e3:.4g} mm apart, barrel radii {r[a] * 1e3:.4g} + "
                              f"{r[z] * 1e3:.4g} mm (overlapping barrels are a board error)")
         island = part[p] == part[q]
-        lat = island & (same | (dist <= reach))
-        prox = island & ~same & (dist <= PROXIMITY_RADII * np.sqrt(r[p] * r[q]) * (1 + 1e-9))
+        lat = island & (same | (dist <= reach) | (dist < r_pad))
+        prox = island & ~same & (r_pad == 0) & (dist <= PROXIMITY_RADII * np.sqrt(r[p] * r[q]) * (1 + 1e-9))
         keep = lat | prox
-        p, q, same, dist, lat, prox = p[keep], q[keep], same[keep], dist[keep], lat[keep], prox[keep]
+        p, q, same, dist, r_pad = p[keep], q[keep], same[keep], dist[keep], r_pad[keep]
+        lat, prox = lat[keep], prox[keep]
         dl = np.zeros(len(p))
 
-        # lattice correction (thin wire: the plain spacing; one conductor: its radius)
+        # lattice correction (thin wire: the plain spacing, at least a pad's radius; one conductor: its radius)
         at = np.flatnonzero(lat)
         pl, ql = p[at], q[at]
-        s = np.where(same[at], r[pl], dist[at])
+        s = np.where(same[at], r[pl], np.maximum(dist[at], r_pad[at]))
         off = np.abs(cells[pl][:, :, None, :] - cells[ql][:, None, :, :])  # (pairs, 4, 4, 2) cell offsets
         m = int(off.max(initial=0))
         table = np.array([[lattice_green(a, z) for z in range(m + 1)] for a in range(m + 1)])
         lattice = (w[pl][:, :, None] * w[ql][:, None, :] * table[off[..., 0], off[..., 1]]).sum(axis=(1, 2))
         dl[at] = MU0 * cav.d * (-np.log(s / h) / _TWO_PI + lattice - C0_LATTICE)
 
-        clamp = same & (r[p] > H_FLOOR_R_MAX) & (dl < 0)
+        clamp = same & ~pad[p] & (r[p] > H_FLOOR_R_MAX) & (dl < 0)  # a pad node's is never clamped (R2.2)
         for t in np.flatnonzero(clamp):
             clamped.setdefault(vias[p[t]].key, float(r[p[t]]))
         dl[clamp] = 0.0

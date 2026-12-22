@@ -46,6 +46,11 @@ geometry. On a bottom-side part the attached vias are the
 reference net's; V_tie, V_node and i all change sign against the physical frame (V(rail) - V(reference), current
 into the rail pads), so l is the same there: every port node has sign +1 (ports.py).
 
+On the plate (rule A of the copper-path ports addendum: Port.connection "on_plate", ports.py). A port whose pads lie
+on its cavity's rail plate, with no via and no reference pad (a regulator's 0R link), enters the plate at its pads:
+nothing lies between its pads and its nodes, so l is zero, (k, k) with k = len(Port.nodes), one branch per node, not
+tied, with no note. Its element (the regulator's R and L) closes from the pad to the reference plate under it.
+
 Fallback (§4.3). A port whose geometry search fails is one flat branch: l = [[MOUNTING_L]] (1 x 1 whatever its
 nodes), fallback and tied True, with a CAUTION note naming the port and the reason. The flat branch ends on all the
 port's nodes joined (Branches). It applies when
@@ -96,13 +101,14 @@ class Branches:
     """The branch network of one port (module docstring).
 
     Computed (fallback and tied False): l is (k, k), k = len(Port.nodes); branch i runs from the port's tie to node i
-    (Port.nodes order): V_tie - V_node_i = j omega sum_j l[i, j] i_j.
+    (Port.nodes order): V_tie - V_node_i = j omega sum_j l[i, j] i_j. A port on its plate (Port.connection
+    "on_plate") has l all zeros: its tie is its nodes.
     Fallback (fallback and tied True): l = [[MOUNTING_L]], one flat branch from the tie to every node of the port at
     once, the nodes joined (one voltage, V_node): V_tie - V_node = j omega MOUNTING_L sum_j i_j, the plane sharing
     the current among them. A port with no node (not locally connected) has no node for it to end on."""
 
     port: str
-    l: np.ndarray  # (k, k) loop inductance matrix, H; symmetric positive definite, read-only
+    l: np.ndarray  # (k, k) loop inductance matrix, H; symmetric positive definite (zero on the plate), read-only
     fallback: bool  # True: no geometry; l = [[MOUNTING_L]], CAUTION note
     tied: bool  # True: l's one branch ends on all the port's nodes joined (the fallback); False: branch i on node i
     note: str | None  # the fallback's CAUTION Note, else None
@@ -186,8 +192,12 @@ def _fallback(port: Port, reason: str) -> Branches:
 
 def port_branches(board: Board, port: Port, net: str, ref_net: str, cavities: list[Cavity]) -> Branches | None:
     """Branch inductance matrix of `port` (find_ports) of rail `net` over `ref_net` in `cavities` (find_cavities):
-    one branch per Port.nodes entry, or the flat fallback, or None for a port over no cavity (module docstring).
-    Never raises on degenerate geometry: that is a fallback with its note."""
+    one branch per Port.nodes entry (all zero for a port on its plate), or the flat fallback, or None for a port over
+    no cavity (module docstring). Never raises on degenerate geometry: that is a fallback with its note."""
+    if port.connection == "on_plate":  # its pads are its nodes: no branch to compute or check (module docstring)
+        zero = np.zeros((len(port.nodes), len(port.nodes)))
+        zero.flags.writeable = False
+        return Branches(port.name, zero, False, False, None)
     st = board.stackup
     side = port.layer
     pads = [p for p in board.pads if p.ref == port.ref]

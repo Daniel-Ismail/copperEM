@@ -169,6 +169,23 @@ def test_rails_fed_through_traces_run_on_the_legacy_model(board, project):
         assert r.markers == legacy.markers and r.z_target == legacy.z_target, spec.net
 
 
+def test_regulator_links_are_nodes_of_the_f_cu_rail_plate(board, project):
+    """Each rail's regulator, the 0R link (R161, R162, R156), has no GND pad, and its rail pad lies on the F.Cu rail
+    pour, the rail plate of the F.Cu/In1.Cu cavity: find_ports makes that pad a node of the plate (rule A of the
+    copper-path ports design: connection "on_plate"), and no note names the VRM."""
+    from emsolver.pdn.plane.cavities import find_cavities
+    from emsolver.pdn.plane.ports import find_ports
+
+    for spec in project.rails:
+        cavities, _ = find_cavities(board, spec.net, spec.ref_net)
+        ports, _, notes = find_ports(board, spec, cavities, [])
+        vrm = next(p for p in ports if p.kind == "vrm")
+        assert vrm.ref == spec.source_ref and vrm.connection == "on_plate", spec.net
+        planes = {c.index: (c.upper, c.lower, c.rail_layer) for c in cavities}
+        assert [(n.key, planes[n.cavity]) for n in vrm.nodes] == [(f"P{vrm.ref}.2", ("F.Cu", "In1.Cu", "F.Cu"))]
+        assert not any(vrm.ref in n for n in notes), spec.net
+
+
 def test_gnd_return_of_a_rail_fed_through_a_0r_link_is_refused_with_the_reason(board, project):
     """Every rail here is fed through a 0R link (R161, R162, R156), which has no GND pad: the GND return solve needs a
     source with one, so it says why instead of guessing. (A separate return source would lift this.)"""

@@ -337,9 +337,10 @@ def plane_pair_board(*, a: float, b: float, d: float, eps_r: float = 4.3, tan_d:
     """A rail (VDD) plane over a reference (GND) plane, d apart, on a 4 (F.Cu/In1/In2/B.Cu) or 6 (In1..In4) layer
     stack. Both planes fill `outline` (default the a x b rectangle at the origin) minus `holes`. `parts` are
     {"ref", "kind": "decap"|"load"|"vrm", "at": (x, y), "pins": [(dx, dy, net, via: bool)], "pkg"}, optionally
-    "value" (the footprint value, default pkg) and "layer" (the mounting side, "F.Cu" (default) or "B.Cu"; the pin
-    offsets are used as given, not mirrored): each pin is a 0.5 mm square pad on that layer, with a through via in the
-    pad (zero-length escape; 0.4 mm pad, 0.2 mm drill) when `via`."""
+    "value" (the footprint value, default pkg), "layer" (the mounting side, "F.Cu" (default) or "B.Cu"; the pin
+    offsets are used as given, not mirrored) and "pad" ((w, h), default 0.5 mm square): each pin is a rectangular pad
+    of that size on that layer, with a through via in the pad (zero-length escape; 0.4 mm pad, 0.2 mm drill) when
+    `via`. The board's nets are VDD, GND and any other net of a pin."""
     names = ["F.Cu", *(f"In{k}.Cu" for k in range(1, layers - 1)), "B.Cu"]
     copper = [CopperLayer(n, k, t_cu) for k, n in enumerate(names)]
     lo, hi = sorted((names.index(rail_layer), names.index(ref_layer)))
@@ -358,13 +359,23 @@ def plane_pair_board(*, a: float, b: float, d: float, eps_r: float = 4.3, tan_d:
         fps.append(Footprint(part["ref"], part.get("value", part.get("pkg", "")), part.get("pkg", ""), side, (x, y),
                              0.0))
         for n, (dx, dy, pnet, via) in enumerate(part["pins"], 1):
-            pads.append(Pad(part["ref"], str(n), pnet, (side,), "rect", (x + dx, y + dy), (0.5e-3, 0.5e-3), 0.0))
+            pads.append(Pad(part["ref"], str(n), pnet, (side,), "rect", (x + dx, y + dy),
+                            tuple(part.get("pad", (0.5e-3, 0.5e-3))), 0.0))
             if via:
                 all_vias.append(Via(pnet, (x + dx, y + dy), 0.4e-3, 0.2e-3, ("F.Cu", "B.Cu")))
-    board = board_with(pads=pads, vias=all_vias, zones=zones, footprints=fps, nets=["VDD", "GND"],
-                       stackup=Stackup(copper, diels))
+    board = board_with(pads=pads, vias=all_vias, zones=zones, footprints=fps,
+                       nets=list(dict.fromkeys(["VDD", "GND", *(p.net for p in pads)])), stackup=Stackup(copper, diels))
     return replace(board, outline=[tuple(p) for p in shape.exterior.coords][:-1]) if shape.geom_type == "Polygon" \
         else board
+
+
+def zero_ohm_link(ref: str, at: tuple[float, float], *, kind: str = "vrm", net: str = "VDD", other: str = "SW",
+                  pad: tuple[float, float] = (0.8e-3, 0.95e-3), pitch: float = 1.65e-3) -> dict:
+    """A plane_pair_board part: a 0R link (R_0603_1608Metric pads, a regulator's output link as Kria's R161) centred
+    at `at`, pad 1 on `other` at -pitch / 2 along x, pad 2 on `net` at +pitch / 2, no vias: its rail pad lies on
+    whatever copper of its layer is under it."""
+    return {"ref": ref, "kind": kind, "at": at, "pkg": "Resistor_SMD:R_0603_1608Metric", "value": "0R", "pad": pad,
+            "pins": [(-pitch / 2, 0.0, other, False), (pitch / 2, 0.0, net, False)]}
 
 
 def six_layer_gnd_vdd_gnd(a: float = 0.05, b: float = 0.04, d: float = 0.2e-3, eps_r: float = 4.3,

@@ -13,7 +13,7 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
-from cases import fill_around, plane_pair_board, six_layer_gnd_vdd_gnd, split_gnd_board
+from cases import fill_around, plane_pair_board, six_layer_gnd_vdd_gnd, split_gnd_board, zero_ohm_link
 
 from emsolver.constants import PLATING_DEFAULT_M
 from emsolver.model import Dielectric, Footprint, Pad, Stackup, Track, Via, Zone
@@ -269,6 +269,23 @@ def test_fallback_branch_flat_l():  # decap with no via reaching the pair
     b = _branches(board, "C4", decap_refs=("C4",))
     assert b.fallback and b.tied and b.l.shape == (1, 1) and b.l[0, 0] == MOUNTING_L
     assert "not locally connected" in b.note and "C4" in b.note and b.note.severity == CAUTION
+
+
+@pytest.mark.parametrize("rail_pads", [1, 2])
+def test_on_plate_port_has_a_zero_branch(rail_pads):
+    """A port whose rail pads lie on the rail plate (find_ports' rule A, connection "on_plate": a 0R link R1, the
+    VRM; with two VDD pads, k = 2) enters the plate at its pads: no escape, via or strip between the pads and the
+    plate, so its branch matrix is all zeros, (k, k), one branch per node (not tied), no fallback, no note."""
+    link = zero_ohm_link("R1", (20 * MM, 20 * MM))
+    if rail_pads == 2:
+        link["pins"].append((2 * 1.65 * MM, 0.0, "VDD", False))
+    board = plane_pair_board(a=0.05, b=0.04, d=0.2e-3, rail_layer="F.Cu", ref_layer="In1.Cu", parts=[link])
+    cavities, _ = find_cavities(board, "VDD", "GND")
+    (port,), _, _ = find_ports(board, RailSpec("VDD", 1.0, "R1", []), cavities, [])
+    assert port.connection == "on_plate" and len(port.nodes) == rail_pads
+    b = port_branches(board, port, "VDD", "GND", cavities)
+    assert b.port == "R1" and b.l.shape == (rail_pads, rail_pads) and not b.l.any()
+    assert not b.fallback and not b.tied and b.note is None and not b.l.flags.writeable
 
 
 def test_return_not_locally_connected_falls_back():  # VDD via attached, but no GND via from the GND pad
