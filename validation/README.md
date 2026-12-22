@@ -540,9 +540,10 @@ gates fail closed (a reference file for another geometry, a value that is not fi
 case or any exception gives "not validated" with the case named) and each is cached per process.
 
 Measured on an idle 4-core machine, one BLAS thread, each in a fresh process: plane_model_validated 1.8-2.9 s (0.3-0.5
-s more for the import; 1.3 s when first measured), paths_validated 3.3-3.6 s (alone or after the other); a second call
-returns the cached answer. The demo's cold 2D run (`engine/tests/test_perf.py::test_demo_2d_under_5s`, the gate
-included) takes 2.6-3.9 s. Under oversubscription (OpenBLAS at 4 threads while two other processes kept two cores busy)
+s more for the import; 1.3 s when first measured), paths_validated 3.3-3.6 s (alone or after the other; with
+path_mixed_gnd_trace added 2.9-4.8 s in ten of eleven fresh processes, one at 6.4 s, against 3.2-4.5 s in eight
+without it, same machine); a second call returns the cached answer. The demo's cold 2D run
+(`engine/tests/test_perf.py::test_demo_2d_under_5s`, the gate included) takes 2.6-3.9 s. Under oversubscription (OpenBLAS at 4 threads while two other processes kept two cores busy)
 case 4 alone took 100-176 s; with one BLAS thread it stays at 0.6 s.
 
 | Gate case | reduced to | worst error | tolerance | time |
@@ -555,7 +556,7 @@ case 4 alone took 100-176 s; with one BLAS thread it stays at 0.6 s.
 | 5 | the 39 physical-copper cases: Task 11's six tied (the short at each GND via barrel) and near, the demo's four near, case 7's 0402 tied and near, the via-in-pad term's 21 fit-set and held-out entries | 19.89 % (demo_U1_near) | 20 % | 0.18 s |
 | 5b | the three BGA fields (via-in-pad 2 x 2, 4 x 4; 2 x 2 dogbone) | 16.5 % (bga_2x2) | 20 % | 0.03 s |
 | 8 | 10 frequencies 0.1 MHz - 1 GHz, nominal and corner | 0.06 % | 1 % | 0.32 s |
-| 9 (paths_validated) | the copper-path plan's 13 required FastHenry path cases: the nine strips, path_pour_4via, path_two_decaps (both loops and their transfer term), path_bridge_split_plane and path_both_nets (controller addition 5) | 14.60 % (path_bridge_split_plane) | 15 % | 3.4 s |
+| 9 (paths_validated) | the copper-path plan's 14 required FastHenry path cases: the nine strips, path_pour_4via, path_two_decaps (both loops and their transfer term), path_bridge_split_plane and path_both_nets (controller addition 5), and the mixed port path_mixed_gnd_trace (ruling R8.9: +5.18 %, 0.10 s) | 12.26 % (path_pour_4via) | 15 % | 2.9-4.8 s |
 
 The via pair cases (R11.1) are not in either gate.
 

@@ -43,9 +43,10 @@ not come from the 2D solver (geometry in CASE_GEOMETRY):
   pads, the loop closed across the cavity by a short at one point, as case 5's far closure): the nine 20 mm strips
   (w 0.2, 0.5 and 2 mm at h 0.1, 0.2 and 0.4 mm) from a regulator's pad into a plate's edge, the pour leaving
   through four vias, two decaps on one trace (both loops and their transfer term), a split plate joined by a trace
-  (a bridge) and a decap on islands of both nets (controller addition 5: these two fit the time); path_l, the islands
-  and bridges of paths.find_islands / find_bridges in the network (path_z). REQUIRED_PATHS must be there. Tolerance
-  15 %.
+  (a bridge), a decap on islands of both nets (controller addition 5: these two fit the time) and a mixed port, a
+  decap with a VDD via whose GND pad reaches its plate through a track (path_mixed_gnd_trace, ruling R8.9); path_l,
+  the islands and bridges of paths.find_islands / find_bridges in the network (path_z). REQUIRED_PATHS must be
+  there. Tolerance 15 %.
 
 Reduced: fewer frequencies (each more than 5 % in f from every peak and dip of its reference, checked when the
 references are made), one port pair, one shape (the L) and no peak search; the mesh is the one the validation suite
@@ -127,10 +128,11 @@ REQUIRED_PHYS = (*(f"{name}_phys_{closure}" for closure in ("tied", "near") for 
 REQUIRED_BGAS = ("bga_2x2", "bga_4x4", "bga_2x2_dogbone")  # case 5b
 PATH_SECTION = "path_cases"  # case 9's FastHenry references in mount_l_cases.json (copper-path plan Task 5)
 PATH_LAYERS = ("F.Cu", "In1.Cu", "In2.Cu", "B.Cu")  # a path case's stack (path_board)
-# case 9: the nine strips, the pour leaving through four vias, two decaps on one trace, a bridge and a port on islands
-# of both nets (controller addition 5: the last two fit in the gate's time)
+# case 9: the nine strips, the pour leaving through four vias, two decaps on one trace, a bridge, a port on islands
+# of both nets (controller addition 5: these two fit in the gate's time) and a mixed port (ruling R8.9)
 REQUIRED_PATHS = (*(f"path_strip_w{w:g}_h{h:g}" for w in (0.2, 0.5, 2.0) for h in (0.1, 0.2, 0.4)),
-                  "path_pour_4via", "path_two_decaps", "path_bridge_split_plane", "path_both_nets")
+                  "path_pour_4via", "path_two_decaps", "path_bridge_split_plane", "path_both_nets",
+                  "path_mixed_gnd_trace")
 CASE_ORDER = ("1", "2", "3", "4", "4b", "5", "5b", "8")  # plane_model_validated (every run)
 PATH_CASE_ORDER = ("9",)  # paths_validated (a run with path islands or bridges; ruling R5.3)
 NO_FILE_REFERENCE = ("2", "5", "5b", "9")  # cases whose references are not in plane_cases.json
