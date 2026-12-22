@@ -6,13 +6,23 @@ nearfield, direct, modal, network).
 The run.
 1. Cavities (find_cavities). None: the legacy lumped model (pdn.run.run_pdn) with its notes, find_cavities' note
    first (Review Focus 3).
-2. Ports and stitches (find_ports: decaps in the order of the groups' refs, loads, the VRM), each port's branch
-   network (port_branches), the cell size h = auto_h(cavities, ports, stitches, f_top) (f_top the sweep's top). A
-   mesh at h estimated over BASE_UNKNOWN_CAP unknowns (the meshed area / h^2, mesh.auto_h_of) is never built: the
-   legacy lumped model, with an UNVALIDATED "mesh too fine" note first naming the island whose neck sets h (N3).
+2. Ports and stitches (find_ports: decaps in the order of the groups' refs, loads, the VRM). Ports with no node
+   reach the planes through copper outside the plates (copper-path plan Task 6, _paths): their path islands
+   (paths.find_islands) and the bridges between plate pieces (paths.find_bridges), one list, port islands first, the
+   entries port columns of every mesh (build_system, near_correction) and branches of Z_board (z_board). A port with
+   no node is kept only with an island on each net it has pads off the plates of (paths.path_nets; ruling R4.8): one
+   left out on either net is dropped before the mesh, with the islands it alone holds (find_islands' note names it;
+   a VRM so dropped takes R-CI.6 below). A kept island port has connection "path", no branch network (its island's
+   R and L are its path) and no find_ports note. With islands or bridges, paths_validated (case 9) starts beside the
+   rest of the build (R5.4) and the run's validated flag is both gates': the first that fails, else both summaries;
+   a run with none never calls it. Each other port's branch network (port_branches), the cell size h =
+   auto_h(cavities, ports, stitches, f_top, islands) (f_top the sweep's top). A mesh at h estimated over
+   BASE_UNKNOWN_CAP unknowns (the meshed area / h^2, mesh.auto_h_of) is never built: the legacy lumped model, with an
+   UNVALIDATED "mesh too fine" note first naming the island whose neck sets h (N3).
 3. Meshes: a convergence pair, both meshes at or above the via floor mesh.h_floor (5 x the largest attached via
-   radius: every via column's near-field self correction >= 0, spec §5.2; R12.3; pad nodes do not set it, ruling
-   R2.2): (h, h/2) when h/2 is at or above the floor, else (h, floor) when the floor is at most CONV_RHO_MAX h, else
+   radius: every via column's near-field self correction >= 0, spec §5.2; R12.3; pad nodes and plate-edge entries do
+   not set it, rulings R2.2, R4.10; an island's via entry does): (h, h/2) when h/2 is at or above the floor, else
+   (h, floor) when the floor is at most CONV_RHO_MAX h, else
    (2h, h). build_system on each, with its near-field correction computed once (near_correction; its notes kept, its
    ΔL passed to every solve; overlapping barrels are a DcSetupError naming both vias). The pair's other mesh (not h)
    is skipped, with an UNVALIDATED note naming it and its unknown count, when its unknowns would pass UNKNOWN_CAP
@@ -29,8 +39,13 @@ The run.
    _refine_peaks: the legacy model's helpers, taking this model's z_of). The sign-off port is spec.port_ref; a
    sign-off port left out of Z_board gives the legacy model with an UNVALIDATED note naming why. So does the VRM
    (spec.source_ref in its "vrm" role: not also a decap or load, _vrm_ref) left out of Z_board (CI-fix ruling R-CI.6):
-   a regulator fed through traces reaches the planes through copper the plane model does not include, and without
-   it the curve has no VRM at all.
+   "<ref>, the VRM, is not connected to the planes in the plane model (see the notes before): legacy lumped model
+   used", after the notes naming the copper searched (a regulator whose copper meets no plate of one of its nets:
+   without it the curve has no VRM at all). Ports that do not reach the planes through their own vias get an INFO
+   note each (_reach_notes): on a plate, "<ref> reaches the <upper>/<lower> plate on its pad"; through islands,
+   "<ref> reaches the <upper>/<lower> plate through <mm> mm of copper: <R>, <L>" (an island on each net: "through
+   <mm_a> mm of <net_a> copper and <mm_b> mm of <net_b> copper"), and a CAUTION where that path is longer than λ/10
+   at f_max (λ in the dielectric inward of the port's mounting layer: the lumped R and L are approximate there).
 6. Guard (spec §5.4). Z_in at the sign-off port with the elements attached, and Z_board's self term there less the
    constant (plane-capacitance) modes as both solves carry them, lossy (direct.constant_part: 1 / (j w eps sum_c C_c
    (1 - j tan_d,c)) per constant-mode set, from the solves' own Y'), which leaves the spreading; from the modal model
@@ -58,7 +73,8 @@ The run.
    many), the same with or without a full-wave check. other_loads: |Z_in| at every other kept load port.
    shares: per element (the VRM, each decap group, the plane capacitance), the current through it per 1 A into the
    load on the sign-off curve's frequencies (network.element_currents; pdn.run's share). legacy_z: the legacy model's
-   |Z| on the same frequencies (the A/B curve).
+   |Z| on the same frequencies (the A/B curve). ports (_port_rows): per kept port its connection ("vias", "on_plate",
+   "path") and a path port's length, R, L (its islands', summed), entries and the ports it shares its copper with.
 
 Full-wave (spec §6.4-§6.6, §7.3; fullwave.compare). With fullwave (a compare.FwResult) the run records it in
 PdnResult.fullwave, and:
@@ -95,14 +111,16 @@ PdnResult.fullwave, and:
   with the elements (what signs off); None where it is not compared (a full check: not used).
 
 Cache. A module-level LRU of CACHE_SIZE entries holds everything that does not depend on the elements: cavities,
-ports, stitches, branches, the meshes with their near-field corrections, modal models, the guard's direct solves and
-every Z_board value evaluated (per mesh, εr scale and frequency, up to ZB_MEMO_BYTES per mesh; dropped when the mesh's
-model changes), the legacy model's rectangle, the mount records. Key: a digest of the board's content (board sha256,
+ports, stitches, the path islands and bridges with the path gate, branches, the meshes with their near-field
+corrections, modal models, the guard's direct solves and every Z_board value evaluated (per mesh, εr scale and
+frequency, up to ZB_MEMO_BYTES per mesh; dropped when the mesh's model changes), the legacy model's rectangle, the
+mount records. Key: a digest of the board's content (board sha256,
 stackup, pads, tracks, arcs, vias, zones, footprints: a board changed in memory gets its own entry), net, ref_net, the
-ports' roles (ports._roles: decaps' refs, loads, VRM), spec.source_ref (its _vrm_note is kept in the entry), f_top and
-the fringing switch (cavities.FRINGING, when off).
+ports' roles (ports._roles: decaps' refs, loads, VRM), spec.source_ref (its _vrm_note is kept in the entry), f_top,
+the path model's version (paths.PATH_MODEL_VERSION: islands and bridges) and the fringing switch (cavities.FRINGING,
+when off).
 An element-only change (C, ESR, ESL, derate, n, VRM,
-the corners) reuses it (R12.7): no mesh and no modal model is built again, and Z_board is evaluated only at
+the corners) reuses it (R12.7): no island, bridge, mesh or modal model is built again, and Z_board is evaluated only at
 frequencies not seen before (the moved peaks), the elements attached to the kept values. z_board_key is the entry's
 key. The plane maps (planemap.py) take the entry through plane_entry (built as here when there is none) and the mesh
 the last run signed off on through signoff_mesh. The findings take a finished run's curve through curve_for: its
@@ -122,11 +140,11 @@ record (decap_detect.mount_dicts, the 3D view's loops), used_in_pdn False; mount
 
 Cores (R12.1). BLAS threads are capped (threads.capped) for the run and plane_model_validated (C12.3); the cores go
 to independent work side by side instead (threads.pmap, threads.start): plane_model_validated beside the cache
-entry's build, the pair's modal models, the Z_board evaluations a sweep step needs (every εr scale's missing
-frequencies split evenly over the workers; in this thread when the reduced system is below PARALLEL_MIN_N), the
-guard's direct solves, and the convergence check (step 7) beside the guard once the sign-off sweep is done (dropped
-and redone when a remedy follows). Every value is computed as in a serial run, so the result does not depend on the
-number of workers.
+entry's build (and paths_validated beside its meshes, where it has path islands or bridges), the pair's modal
+models, the Z_board evaluations a sweep step needs (every εr scale's missing frequencies split evenly over the
+workers; in this thread when the reduced system is below PARALLEL_MIN_N), the guard's direct solves, and the
+convergence check (step 7) beside the guard once the sign-off sweep is done (dropped and redone when a remedy
+follows). Every value is computed as in a serial run, so the result does not depend on the number of workers.
 
 Progress (run_pdn_plane's progress, when given) gets {"phase": "mesh" | "modes" | "sweep" | "converge", "step",
 "steps"}. It may raise to stop the run at that report (a full-wave check's warm-up rebuild cancelled or out of time:
@@ -156,6 +174,7 @@ import numpy as np
 import scipy.sparse as sp
 from scipy.spatial import cKDTree
 
+from ...constants import C0
 from ...dc import DcSetupError
 from ...model import Board
 from ...notes import CAUTION, INFO, UNVALIDATED, Note
@@ -186,7 +205,7 @@ from ..run import (
     find_plane_and_layers,
     run_pdn,
 )
-from . import cavities
+from . import cavities, paths
 from .branch import Branches, port_branches
 from .cavities import Cavity, find_cavities
 from .direct import constant_part, z_vias_direct
@@ -204,9 +223,10 @@ from .network import (
     z_elements,
     z_in,
 )
-from .ports import Port, Stitch, _roles, find_ports
+from .paths import PathIsland, find_bridges, find_islands, path_nets
+from .ports import Port, Stitch, ViaNode, _roles, find_ports
 from .threads import capped, pmap, start, workers
-from .validated import fullwave_validated, plane_model_validated
+from .validated import fullwave_validated, paths_validated, plane_model_validated
 
 UNKNOWN_CAP = 2_000_000  # a mesh of the convergence check is skipped above this many unknowns
 BASE_UNKNOWN_CAP = 500_000  # a rail whose mesh at auto_h would pass this many unknowns (estimated before meshing) gets
@@ -324,6 +344,8 @@ class _Plane:
     lock: threading.Lock = field(default_factory=threading.Lock)  # one run at a time (the guard's remedy changes it)
     signoff: _Field | None = None  # the mesh the last run signed off on (fine or finer; the plane maps use it)
     vrm: str | None = None  # the VRM's ref in its "vrm" role (_vrm_ref; the key's roles name it), else None
+    islands: list[PathIsland] = field(default_factory=list)  # the path islands of `ports`, then the bridges (step 2)
+    path_gate: Future | None = None  # paths_validated, started beside the build when `islands` is not empty (R5.4)
 
 
 _CACHE: OrderedDict[str, _Plane] = OrderedDict()
@@ -411,7 +433,8 @@ def _digest(board: Board) -> str:
 def _key(board: Board, spec: RailSpec, decap_refs: list[str], f_top: float) -> str:
     # source_ref as well as the roles: a source that is also a decap or load has no role, but the entry holds its note
     return hashlib.sha256(repr((_digest(board), spec.net, spec.ref_net, _roles(spec, decap_refs), spec.source_ref, f_top,
-                                *(() if cavities.FRINGING else ("no fringing",)))).encode()).hexdigest()
+                                paths.PATH_MODEL_VERSION, *(() if cavities.FRINGING else ("no fringing",))
+                                )).encode()).hexdigest()
 
 
 def run_pdn_plane(board: Board, spec: RailSpec, decaps: list[Decap], vrm: Vrm, z_target: float, f_max: float,
@@ -436,6 +459,8 @@ def run_pdn_plane(board: Board, spec: RailSpec, decaps: list[Decap], vrm: Vrm, z
         gate = start(plane_model_validated)  # once per process: beside the cache entry's build
         plane = _plane(board, spec, decap_refs, f_top, report)
         validated = gate.result()
+        if plane.path_gate is not None:  # R5.4: a run with path islands or bridges is validated by both gates
+            validated = _both(validated, plane.path_gate.result())
         if not plane.cavities:
             return _legacy(board, spec, decaps, vrm, z_target, f_max, f, plane.notes, mounts, mount_warnings)
         kept, zb_notes = _kept(plane.fine, plane)
@@ -446,8 +471,7 @@ def run_pdn_plane(board: Board, spec: RailSpec, decaps: list[Decap], vrm: Vrm, z
                                                                          why], mounts, mount_warnings)
         if plane.vrm is not None and not any(plane.ports[i].ref == plane.vrm for i in kept):  # R-CI.6
             why = Note(f"{plane.vrm}, the VRM, is not connected to the planes in the plane model (see the notes "
-                       "before; a regulator fed through traces is not modelled yet): legacy lumped model used",
-                       UNVALIDATED)
+                       "before): legacy lumped model used", UNVALIDATED)
             return _legacy(board, spec, decaps, vrm, z_target, f_max, f, [*plane.notes, *plane.fine.notes, *zb_notes,
                                                                          why], mounts, mount_warnings)
         lo, hi = grid.min(), grid.max()
@@ -498,19 +522,20 @@ def _build(board: Board, spec: RailSpec, decap_refs: list[str], f_top: float, ke
     if not cavities:
         return _Plane(key, [], list(notes))
     ports, stitches, port_notes = find_ports(board, spec, cavities, decap_refs)
-    notes = [*notes, *port_notes, *_vrm_note(spec, decap_refs)]
-    branches = [port_branches(board, p, net, ref_net, cavities) for p in ports]
+    ports, islands, gate, port_notes, path_notes = _paths(board, spec, cavities, ports, stitches, port_notes)
+    notes = [*notes, *port_notes, *_vrm_note(spec, decap_refs), *path_notes]
+    branches = [None if p.connection == "path" else port_branches(board, p, net, ref_net, cavities) for p in ports]
     notes += [b.note for b in branches if b is not None and b.note is not None]
-    plan = auto_h_of(cavities, ports, stitches, f_top)
+    plan = auto_h_of(cavities, ports, stitches, f_top, islands)
     if plan.cells > BASE_UNKNOWN_CAP:  # before anything is meshed: no plane model (run_pdn_plane: the legacy model)
         return _Plane(key, [], [_too_fine(plan, cavities, net, ref_net), *notes])
     h = plan.h
-    floor = h_floor(ports, stitches)
+    floor = h_floor(ports, stitches, islands)
     hb = _finer_h(h, floor)
     report({"phase": "mesh", "step": 0, "steps": 2})
-    base = _mesh(cavities, ports, stitches, h, net)
+    base = _mesh(cavities, ports, stitches, h, net, islands)
     report({"phase": "mesh", "step": 1, "steps": 2})
-    other, skip = _pair_mesh(cavities, ports, stitches, branches, 2 * h if hb is None else hb, base, net)
+    other, skip = _pair_mesh(cavities, ports, stitches, branches, 2 * h if hb is None else hb, base, net, islands)
     report({"phase": "mesh", "step": 2, "steps": 2})
     meshes = [base] if other is None else [base, other]
     report({"phase": "modes", "step": 0, "steps": len(meshes)})
@@ -525,7 +550,48 @@ def _build(board: Board, spec: RailSpec, decap_refs: list[str], f_top: float, ke
         coarse, fine = (base, other) if hb is not None else (other, base)
     legacy, _, layers = find_plane_and_layers(board, net, ref_net, spec.port_ref)
     return _Plane(key, cavities, list(dict.fromkeys([*notes, *([skip] if skip else [])])), ports, stitches, branches,
-                  fine, coarse, h, floor, f_top, legacy=(legacy, layers), net=net, vrm=_vrm_ref(spec, decap_refs))
+                  fine, coarse, h, floor, f_top, legacy=(legacy, layers), net=net, vrm=_vrm_ref(spec, decap_refs),
+                  islands=islands, path_gate=gate)
+
+
+def _paths(board: Board, spec: RailSpec, cavities: list[Cavity], ports: list[Port], stitches: list[Stitch],
+           port_notes: list[Note]) -> tuple[list[Port], list[PathIsland], Future | None, list[Note], list[Note]]:
+    """Module docstring, step 2: the ports with no node reach the planes through their path islands (find_islands),
+    the plate pieces left apart through bridges (find_bridges). (ports, islands, the path gate, port_notes, notes):
+    - ruling R4.8: a port with no node is kept only with an island on each net it has pads off the plates of
+      (paths.path_nets); one find_islands left out on either net is dropped with every island it alone holds (its
+      notes, find_islands' and find_ports', say why);
+    - a port its islands connect has connection "path" and find_ports' note on it (not locally connected) is dropped;
+    - islands: the kept ports' islands, then the bridges among the kept ports and islands;
+    - the path gate: paths_validated started beside the rest of the build (threads.start) where islands is not
+      empty, else None (R5.4: an island-free run never calls it);
+    - notes: find_islands' and find_bridges' notes (every island's and bridge's)."""
+    found, notes = find_islands(board, spec, cavities, ports)
+    need = path_nets(board, spec, cavities, ports)
+    have: dict[str, set[str]] = {}
+    for isl in found:
+        for name in isl.ports:
+            have.setdefault(name, set()).add(isl.net)
+    drop = {name for name, nets in need.items() if not set(nets) <= have.get(name, set())}
+    on = set(have) - drop
+    islands = [isl for isl in found if set(isl.ports) & on]
+    gate = start(paths_validated) if islands else None
+    said = {text for p in ports if p.name in on for text in p.notes}
+    ports = [replace(p, connection="path") if p.name in on else p for p in ports if p.name not in drop]
+    bridges, bridge_notes = find_bridges(board, spec, cavities, ports, stitches, islands)
+    if bridges and gate is None:
+        gate = start(paths_validated)
+    return ports, [*islands, *bridges], gate, [n for n in port_notes if n not in said], [*notes, *bridge_notes]
+
+
+def _both(plane: tuple[bool, str], path: tuple[bool, str]) -> tuple[bool, str]:
+    """The run's validated flag from the plane model's gate (cases 1-8) and the path gate (case 9): the first that
+    fails, else both summaries (R5.4)."""
+    if not plane[0]:
+        return plane
+    if not path[0]:
+        return path
+    return True, f"{plane[1]}; {path[1]}"
 
 
 def _too_fine(plan, cavities: list[Cavity], net: str, ref_net: str) -> Note:
@@ -581,8 +647,8 @@ def _vrm_note(spec: RailSpec, decap_refs: list[str]) -> list[Note]:
                  "model is not attached in the plane model", UNVALIDATED)]
 
 
-def _mesh(cavities, ports, stitches, h: float, net: str) -> _Field:
-    sys = build_system(cavities, ports, stitches, h)
+def _mesh(cavities, ports, stitches, h: float, net: str, islands=()) -> _Field:
+    sys = build_system(cavities, ports, stitches, h, islands)
     try:
         dl, notes = near_correction(sys)
     except ValueError as e:  # overlapping barrels: a board error (C12.2)
@@ -597,8 +663,8 @@ def _skipped(fld: _Field | float, why: str, n: int | None = None) -> Note:
                 "converged", UNVALIDATED)
 
 
-def _pair_mesh(cavities, ports, stitches, branches, h: float, ref: _Field, net: str) -> tuple[_Field | None,
-                                                                                            Note | None]:
+def _pair_mesh(cavities, ports, stitches, branches, h: float, ref: _Field, net: str, islands=()
+               ) -> tuple[_Field | None, Note | None]:
     """The mesh at h for a convergence pair with `ref`, or (None, the UNVALIDATED note why it is skipped): over
     UNKNOWN_CAP (estimated from ref's unknowns first), a port branch non-passive with its near-field correction (its
     via nodes: _non_passive_branches), or the stitch runs' inductance not positive definite (module docstring, step
@@ -607,7 +673,7 @@ def _pair_mesh(cavities, ports, stitches, branches, h: float, ref: _Field, net: 
     if est > UNKNOWN_CAP:
         return None, _skipped(h, f"over the cap of {UNKNOWN_CAP} unknowns (h = {ref.sys.h * 1e3:.3g} mm has "
                                  f"{ref.unknowns})", est)
-    fld = _mesh(cavities, ports, stitches, h, net)
+    fld = _mesh(cavities, ports, stitches, h, net, islands)
     if fld.unknowns > UNKNOWN_CAP:
         return None, _skipped(fld, f"over the cap of {UNKNOWN_CAP} unknowns")
     bad = _non_passive_branches(fld, ports, branches)
@@ -633,7 +699,7 @@ def _finer(plane: _Plane, f_top: float, report) -> _Field | None:
         else:
             report({"phase": "mesh", "step": 0, "steps": 1})
             fld, note = _pair_mesh(plane.cavities, plane.ports, plane.stitches, plane.branches, hc, plane.fine,
-                                   plane.net)
+                                   plane.net, plane.islands)
             report({"phase": "mesh", "step": 1, "steps": 1})
         if fld is not None:
             report({"phase": "modes", "step": 0, "steps": 1})
@@ -680,12 +746,13 @@ def _model(fld: _Field, f_top: float, tol: float) -> None:
 
 
 def _proximity_notes(sys: PlaneSystem) -> list[Note]:
-    """R11.4: same-cavity via pairs closer than PROXIMITY_MIN sqrt(r_p r_q) (proximity outside the validated range)."""
+    """R11.4: same-cavity via pairs closer than PROXIMITY_MIN sqrt(r_p r_q) (proximity outside the validated range).
+    A pair with a path island's plate-edge entry (ViaNode.edge: a contact strip, not a barrel) is left out (R4.7)."""
     pairs = []
     for c in range(len(sys.cavities)):
         nodes = {}
         for v in sys.vias:
-            if v.cavity == c:
+            if v.cavity == c and not v.edge:
                 nodes.setdefault(v.key, v)
         vs = list(nodes.values())
         if len(vs) < 2:
@@ -713,7 +780,7 @@ def _kept(fld: _Field, plane: _Plane) -> tuple[list[int], list[Note]]:
     """z_board's kept ports and notes on this mesh (no frequency evaluated)."""
     vp = int((fld.sys.port_of >= 0).sum())
     _, kept, notes = z_board(np.zeros((0, vp, vp)), np.zeros(0), plane.ports, plane.branches,
-                             port_columns(fld.sys))
+                             port_columns(fld.sys), plane.islands)
     return kept, notes
 
 
@@ -796,7 +863,7 @@ class _Curve:
         return {e: np.array(g).reshape(len(f), p, p) for e, g in got.items()}
 
     def _board(self, z_vias: np.ndarray, f: np.ndarray) -> np.ndarray:
-        zb, kept, _ = z_board(z_vias, f, self.plane.ports, self.plane.branches, self.cols)
+        zb, kept, _ = z_board(z_vias, f, self.plane.ports, self.plane.branches, self.cols, self.plane.islands)
         assert kept == self.kept
         return zb
 
@@ -844,8 +911,11 @@ class _Curve:
 
     def _pad_modes(self, g: np.ndarray) -> np.ndarray | None:
         """(P, n): the row of G (direct.constant_part) each kept port's columns share, or None when a port's columns
-        have different rows (a port over sets no stitch run joins): checked then takes the constant modes out at the
-        via level. G depends on the topology only, so this is worked out once."""
+        have different rows (a port over sets no stitch run joins), or the entry has path islands (their branches run
+        between entry columns, which may lie in sets of their own: a bridge's do): checked then takes the constant
+        modes out at the via level. G depends on the topology only, so this is worked out once."""
+        if self._gp is False and self.plane.islands:
+            self._gp = None
         if self._gp is False:
             rows = []
             for p in self.ports:
@@ -1041,7 +1111,9 @@ def _run(board, spec, given: list[Decap], vrm, z_target, f_max, grid, plane: _Pl
     delta, shift, rho, converged = pair
     plane.signoff = sign
     kept, zb_notes = _kept(sign, plane)
-    notes = [*plane.notes, *sign.notes, *zb_notes, *element_notes([plane.ports[i] for i in kept], decaps), *remedy]
+    in_model = [plane.ports[i] for i in kept]
+    notes = [*plane.notes, *sign.notes, *zb_notes, *_reach_notes(board, in_model, plane, f_max),
+             *element_notes(in_model, decaps), *remedy]
     if spec.computed_mount_l is False and any(d.refs for d in decaps):  # set off by the user (R12.9)
         notes.append(Note("plane model: the decaps' mounting is computed from the board (each port's branch network); "
                           "the switch computed_mount_l, off, applies to the legacy model only", INFO))
@@ -1100,8 +1172,7 @@ def _run(board, spec, given: list[Decap], vrm, z_target, f_max, grid, plane: _Pl
     quality = PlaneQuality(sign.sys.h if coarse is None else coarse.sys.h, None if coarse is None else sign.sys.h,
                            delta, shift, converged, 0 if model is None else len(model.k2), err,
                            time.perf_counter() - t0, sign.unknowns, rho)
-    ports = [{"name": p.name, "kind": p.kind, "ref": p.ref, "xy_mm": [p.xy[0] * 1e3, p.xy[1] * 1e3],
-              "layer": p.layer, "n_vias": sum((n.key, n.cavity) in curve.cols for n in p.nodes)} for p in curve.ports]
+    ports = _port_rows(curve.ports, plane.islands, curve.cols)
     return PdnResult(
         f, z, z_lo, z_hi, z_target, f_max, {"M1": m1, "M2": m2, "M3": m3}, unconfirmed,
         list(dict.fromkeys(notes)), zc, legacy_plane, spec.ref_net, list(decaps), vrm, layers,
@@ -1258,6 +1329,80 @@ def _fullwave(board: Board, spec: RailSpec, curve: _Curve, f: np.ndarray, zc: np
     if not ok:
         out.notes.append(Note(f"full-wave not validated: {why}", UNVALIDATED))
     return _Fw(f, zc, corners, fw_rows, zin, d, out.notes)
+
+
+def port_nodes(plane: _Plane, port: Port) -> tuple[ViaNode, ...]:
+    """Where the port's current enters the planes: its nodes (find_ports), else (a "path" port) the entries of its
+    path islands (_Plane.islands; island order)."""
+    return port.nodes or tuple(n for isl, _ in _islands_of(plane.islands, port.name) for n in isl.entries)
+
+
+def _islands_of(islands: list[PathIsland], name: str) -> list[tuple[PathIsland, int]]:
+    """(island, the port's index in it) for each island carrying port `name` (at most one per net: spec.net's first)."""
+    return [(isl, isl.ports.index(name)) for isl in islands if name in isl.ports]
+
+
+def _port_rows(ports: list[Port], islands: list[PathIsland], cols: dict[tuple[str, int], int]) -> list[dict]:
+    """PdnResult.ports: per port of the port matrix (`ports`, the kept ones) name, kind, ref, xy_mm, layer, n_vias
+    (its nodes with a column) and connection ("vias", "on_plate": its pads on a plate, "path": through path islands);
+    a path port also path_mm, path_r_ohm, path_l_h (over its islands, of either net: in series, so summed), entries
+    (its islands' entry keys, island order) and shared_with (the refs of the other ports of `ports` on its islands)."""
+    refs = {p.name: p.ref for p in ports}
+    rows = []
+    for p in ports:
+        row = {"name": p.name, "kind": p.kind, "ref": p.ref, "xy_mm": [p.xy[0] * 1e3, p.xy[1] * 1e3], "layer": p.layer,
+               "n_vias": sum((n.key, n.cavity) in cols for n in p.nodes), "connection": p.connection}
+        on = _islands_of(islands, p.name)
+        if on:
+            others = dict.fromkeys(q for isl, _ in on for q in isl.ports if q != p.name and q in refs)
+            row.update(connection="path", path_mm=sum(isl.port_mm[k] for isl, k in on),
+                       path_r_ohm=sum(isl.port_r_ohm[k] for isl, k in on),
+                       path_l_h=sum(isl.port_l_h[k] for isl, k in on),
+                       entries=[n.key for isl, _ in on for n in isl.entries], shared_with=[refs[q] for q in others])
+        rows.append(row)
+    return rows
+
+
+def _num(x: float) -> str:
+    """A path's length (mm), R (mOhm) or L (nH) in its notes: one decimal, two significant digits below 1."""
+    return f"{x:.1f}" if round(x, 1) >= 1 else f"{x:.2g}"
+
+
+def _reach_notes(board: Board, ports: list[Port], plane: _Plane, f_max: float) -> list[Note]:
+    """How each port of the port matrix (`ports`, the kept ones) that does not reach the planes through its own vias
+    gets there (copper-path plan Task 6):
+    - on a plate (ports.py rule A): INFO "<ref> reaches the <upper>/<lower> plate on its pad";
+    - through path islands: INFO "<ref> reaches the <upper>/<lower> plate through <mm> mm of copper: <R>, <L>", or with
+      an island on each net "... through <mm_a> mm of <net_a> copper and <mm_b> mm of <net_b> copper: <R>, <L>" (R and
+      L summed, in series), the plate that of its first island's first entry (the largest share); and a CAUTION where
+      the path (summed) is longer than λ/10 at f_max, λ = c0 / (f_max sqrt(εr)), εr the dielectric's on the board's
+      inner side of the port's mounting layer (the island's main layer: its copper starts at the pads), where the
+      lumped R and L of the path are approximate."""
+    st = board.stackup
+    out = []
+    for p in ports:
+        on = _islands_of(plane.islands, p.name)
+        if not on:
+            if p.connection == "on_plate" and p.nodes:
+                c = plane.cavities[p.nodes[0].cavity]
+                out.append(Note(f"{p.ref} reaches the {c.upper}/{c.lower} plate on its pad", INFO))
+            continue
+        c = plane.cavities[on[0][0].entries[0].cavity]
+        mm = sum(isl.port_mm[k] for isl, k in on)
+        r = sum(isl.port_r_ohm[k] for isl, k in on)
+        ll = sum(isl.port_l_h[k] for isl, k in on)
+        how = (f"{_num(mm)} mm of copper" if len(on) == 1 else
+               " and ".join(f"{_num(isl.port_mm[k])} mm of {isl.net} copper" for isl, k in on))
+        out.append(Note(f"{p.ref} reaches the {c.upper}/{c.lower} plate through {how}: {_num(r * 1e3)} mΩ, "
+                        f"{_num(ll * 1e9)} nH", INFO))
+        k = st.index(p.layer)
+        eps = st.dielectrics[k if 2 * k < len(st.copper) - 1 else k - 1].eps_r  # inward of the mounting layer
+        tenth = C0 / (f_max * math.sqrt(eps)) / 10 * 1e3  # mm
+        if mm > tenth:
+            out.append(Note(f"{p.ref} reaches the planes through {_num(mm)} mm of copper, longer than λ/10 at f_max "
+                            f"({_num(tenth)} mm at {f_max / 1e6:.4g} MHz, εr {eps:.3g} under {p.layer}): its path's "
+                            "lumped R and L are approximate there", CAUTION))
+    return out
 
 
 def _cavity_dict(c: Cavity) -> dict:

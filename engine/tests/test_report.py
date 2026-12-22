@@ -335,6 +335,30 @@ def test_report_plane_section(demo_board, demo_spec_2d, demo_dc, demo_pdn, demo_
     assert "<h2>Plane model</h2>" not in legacy and "body ESL" not in _section(legacy, "Model sources")
 
 
+def test_report_plane_port_table(demo_board, demo_spec_2d, demo_dc, demo_pdn_2d):
+    """The plane model's port table (copper-path plan Task 6): one row per port of the port matrix with its kind and
+    its Connection to the planes ("vias", "on its pad", "path"); a path port's length, R and L in the report's number
+    formats (eng), "-" for the others."""
+    r = demo_pdn_2d
+    rows = [dict(p) for p in r.ports]
+    rows[0] = {**rows[0], "connection": "path", "path_mm": 20.47, "path_r_ohm": 0.02, "path_l_h": 5.3e-9,
+               "entries": ["V0"], "shared_with": ["C11"]}
+    rows[1] = {**rows[1], "connection": "on_plate"}
+    sec = _section(render_report(demo_board, "demo", demo_spec_2d, demo_dc, replace(r, ports=rows), NOW),
+                   "Plane model")
+    table = sec[sec.index("<th>Connection</th>") - 200:]
+    assert "<th>Port</th>" in table and "<th>Path</th>" in table and "<th>Path R</th>" in table
+    assert "<th>Path L</th>" in table
+    path = table[table.index(f">{rows[0]['name']}</td>"):].split("</tr>", 1)[0]
+    assert ">path</td>" in path and "20.5 mm" in path and eng(0.02, "Ω") in path and eng(5.3e-9, "H") in path
+    assert "shared with C11" in path
+    plate = table[table.index(f">{rows[1]['name']}</td>"):].split("</tr>", 1)[0]
+    assert ">on its pad</td>" in plate and plate.count(">-</td>") == 3
+    for p in rows[2:]:
+        row = table[table.index(f">{p['name']}</td>"):].split("</tr>", 1)[0]
+        assert ">vias</td>" in row and row.count(">-</td>") == 3
+
+
 def test_report_plane_section_not_converged_and_unvalidated(demo_board, demo_spec_2d, demo_dc, demo_pdn_2d):
     r = demo_pdn_2d
     bad = replace(r, quality=replace(r.quality, converged=False), validated=(False, "case 3: off by 9 %"),

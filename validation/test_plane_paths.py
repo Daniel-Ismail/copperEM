@@ -50,21 +50,12 @@ import functools
 import time
 
 import numpy as np
-import shapely
+from cases import E2E_A, E2E_B, E2E_DECAPS, E2E_DRILL, E2E_VIAS
+from cases import trace_fed_vrm_board as _e2e_board
 from emsolver.constants import PLATING_DEFAULT_M, RHO_CU_20
 from emsolver.dc import Rail, Terminal, run_dc
 from emsolver.dc.vias import via_segment_conductance
-from emsolver.model import (
-    Board,
-    CopperLayer,
-    Dielectric,
-    Footprint,
-    Pad,
-    Stackup,
-    Track,
-    Via,
-    Zone,
-)
+from emsolver.model import Board
 from emsolver.pdn.elements import Decap, Vrm
 from emsolver.pdn.mounting import load_cases
 from emsolver.pdn.plane import validated
@@ -80,7 +71,6 @@ from emsolver.pdn.plane.ports import find_ports
 from emsolver.pdn.plane.run import _element_decaps
 from emsolver.project import RailSpec
 from segmentation import Material, RectModel, via_square
-from shapely.geometry import Point, box
 
 MM = 1e-3
 PATHS = {c["geometry"]["name"]: c for c in load_cases().get(validated.PATH_SECTION, [])}
@@ -175,59 +165,6 @@ def test_path_r_closed_form_and_fasthenry_dc():
 
 
 # ---- a regulator fed through a trace, end to end -------------------------------------------------------------------
-
-E2E_A, E2E_B = 40.0, 30.0  # mm, the plane pair
-E2E_DECAPS = {"C1": (31, 10), "C2": (31, 20), "C3": (37, 10), "C4": (37, 20), "C5": (37, 13), "C6": (37, 17)}
-E2E_ENTRY = (28.4, 15.0)  # the trace's via into the VDD plate (the trace runs 20 mm from R1's pad edge at x 8.4)
-E2E_TP = (28.4, 16.4)  # the DC solve's GND test point beside the entry
-E2E_LOAD = (34.0, 14.5)  # U1's VDD pad and via
-# each port's rail via into the cavity, mm (R1's: its trace's entry): where Check 2's analytic plane takes its current
-E2E_VIAS = {"R1": E2E_ENTRY, "U1": E2E_LOAD, **{ref: (x - 0.5, y) for ref, (x, y) in E2E_DECAPS.items()}}
-E2E_DRILL = 0.3  # mm, every via's
-
-
-def _e2e_board(test_point: bool = False) -> Board:
-    """The end-to-end board (module docstring): F.Cu | 0.2 | In1 GND | 0.2 | In2 VDD | 0.2 | B.Cu, the planes 40 x 30
-    mm with a 0.8 mm antipad round every via of the other net; R1 (0R link, VDD pad 0.8 x 0.95 mm at (8, 15), SW pad
-    beside it), its 0.5 mm trace to the via at E2E_ENTRY (F.Cu-In2); U1 (load) at (34, 15) and the six decaps (0402,
-    0.6 x 0.5 mm pads 1 mm apart) with a via in each pad (VDD F.Cu-In2, GND F.Cu-In1). test_point: TP1, a GND pad with
-    a via to In1 at E2E_TP, for the DC solve of the GND plate only."""
-    copper = [CopperLayer(n, k, 35e-6) for k, n in enumerate(("F.Cu", "In1.Cu", "In2.Cu", "B.Cu"))]
-    stack = Stackup(copper, [Dielectric(0.2 * MM, 4.3, 0.02) for _ in range(3)])
-    pads, vias, fps = [], [], []
-
-    def part(ref: str, items) -> None:
-        ps = [Pad(ref, num, net, ("F.Cu",), "rect", (x * MM, y * MM), (w * MM, h * MM), 0.0)
-              for num, net, x, y, w, h in items]
-        pads.extend(ps)
-        fps.append(Footprint(ref, "", "", "F.Cu", (sum(p.center[0] for p in ps) / len(ps),
-                                                   sum(p.center[1] for p in ps) / len(ps)), 0.0))
-
-    def via(net: str, x: float, y: float) -> None:
-        vias.append(Via(net, (x * MM, y * MM), 0.6 * MM, E2E_DRILL * MM,
-                        ("F.Cu", "In2.Cu" if net == "VDD" else "In1.Cu")))
-
-    part("R1", [("1", "SW", 6.35, 15, 0.8, 0.95), ("2", "VDD", 8, 15, 0.8, 0.95)])
-    via("VDD", *E2E_ENTRY)
-    part("U1", [("1", "VDD", *E2E_LOAD, 0.6, 0.6), ("2", "GND", 34, 15.5, 0.6, 0.6)])
-    via("VDD", *E2E_LOAD)
-    via("GND", 34, 15.5)
-    for ref, (x, y) in E2E_DECAPS.items():
-        part(ref, [("1", "VDD", x - 0.5, y, 0.6, 0.5), ("2", "GND", x + 0.5, y, 0.6, 0.5)])
-        via("VDD", x - 0.5, y)
-        via("GND", x + 0.5, y)
-    if test_point:
-        part("TP1", [("1", "GND", *E2E_TP, 0.6, 0.6)])
-        via("GND", *E2E_TP)
-    plane = box(0, 0, E2E_A * MM, E2E_B * MM)
-    zones = [Zone(net, layer, validated._fractured(plane.difference(shapely.union_all(
-        [Point(v.center).buffer(0.4 * MM, quad_segs=16) for v in vias if v.net != net]))))
-             for net, layer in (("GND", "In1.Cu"), ("VDD", "In2.Cu"))]
-    tracks = [Track("F.Cu", "VDD", (8 * MM, 15 * MM), (E2E_ENTRY[0] * MM, E2E_ENTRY[1] * MM), 0.5 * MM)]
-    outline = [(0.0, 0.0), (E2E_A * MM, 0.0), (E2E_A * MM, E2E_B * MM), (0.0, E2E_B * MM)]
-    return Board("<trace-fed regulator>", "0" * 64, outline, stack, ["VDD", "GND", "SW"], pads, tracks, [], vias,
-                 zones, fps, [])
-
 
 def _e2e_chain(f: np.ndarray, ports: list, branches: list, isl, decaps: list[Decap], vrm: Vrm) -> np.ndarray:
     """Check 2's lumped chain (module docstring): Z_in (F,) at U1's pads from references outside the plane solve. The

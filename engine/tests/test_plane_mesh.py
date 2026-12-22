@@ -314,6 +314,25 @@ def test_pad_nodes_do_not_set_the_floor():
     assert auto_h([c], [pad, via], [], 20e9) == pytest.approx(0.5 * MM, rel=1e-12)
 
 
+def test_island_via_entries_set_the_floor():
+    """Ruling R4.10: h_floor and auto_h_of take the path islands. A via entry is a real barrel (its radius sets the
+    floor as a port's via does); a plate-edge entry (ViaNode.edge: a contact strip, r its length / 4) does not. Every
+    entry's antipad is filled back in auto_h_of's estimate, as build_system fills it."""
+    c = cavity(box(0, 0, 50 * MM, 40 * MM))
+    via = port("C1", node("V0", 0, 20, 10, r=0.1 * MM))
+    barrel = _island("IVDD.0", ["R1"], [node("V7", 0, 10, 10, r=0.2 * MM)])
+    strip = _island("IVDD.1", ["R2"], [replace(node("EIVDD.1.0", 0, 30, 10, r=0.25 * MM), edge=True)])
+    assert mesh.h_floor([via], [], [barrel]) == pytest.approx(1.0 * MM, rel=1e-12)
+    assert mesh.h_floor([via], [], [strip]) == pytest.approx(0.5 * MM, rel=1e-12)
+    assert mesh.h_floor([via], [], [barrel, strip]) == pytest.approx(1.0 * MM, rel=1e-12)
+    assert auto_h([c], [via], [], 20e9, [barrel]) == pytest.approx(1.0 * MM, rel=1e-12)  # lambda / 20 = 0.36 mm
+    assert auto_h([c], [via], [], 20e9, [strip]) == pytest.approx(0.5 * MM, rel=1e-12)
+    hole = box(29.7 * MM, 9.7 * MM, 30.3 * MM, 10.3 * MM)  # the strip entry's antipad
+    holed = cavity(box(0, 0, 50 * MM, 40 * MM).difference(hole))
+    bare, filled = mesh.auto_h_of([holed], [via], [], 1e9), mesh.auto_h_of([holed], [via], [], 1e9, [strip])
+    assert filled.cells * filled.h ** 2 - bare.cells * bare.h ** 2 == pytest.approx(hole.area, rel=1e-9)
+
+
 def test_auto_h_wavelength_neck_and_cap():
     """min(lambda / 20 in the worst cavity's dielectric, the narrowest neck / 3, 1 mm); the neck proxy 2 A / P (a
     long strip's width), antipads (holes below 4 mm2) left out of it."""

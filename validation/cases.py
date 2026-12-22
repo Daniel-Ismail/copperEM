@@ -566,3 +566,72 @@ def pdn_8layer_board(*, bga: tuple[int, int] = (10, 10), pitch: float = 1.0e-3, 
     spec = RailSpec(net="VDD", voltage=0.9, source_ref="U2", sinks=[("U1", 20.0), ("U5", 2.0)], ref_net="GND",
                     load_step_a=10.0, fmax_hz=100e6, port_ref="U1", vrm=(0.5e-3, 1e-9, "user"))
     return board, spec
+
+
+# ---- a regulator fed through a trace, end to end (copper-path plan Tasks 5 and 6; ruling P2) ----------------------
+
+E2E_A, E2E_B = 40.0, 30.0  # mm, the plane pair
+E2E_DECAPS = {"C1": (31, 10), "C2": (31, 20), "C3": (37, 10), "C4": (37, 20), "C5": (37, 13), "C6": (37, 17)}
+E2E_ENTRY = (28.4, 15.0)  # the trace's via into the VDD plate (the trace runs 20 mm from R1's pad edge at x 8.4)
+E2E_TP = (28.4, 16.4)  # the DC solve's GND test point beside the entry
+E2E_LOAD = (34.0, 14.5)  # U1's VDD pad and via
+# each port's rail via into the cavity, mm (R1's: its trace's entry): where Check 2's analytic plane takes its current
+E2E_VIAS = {"R1": E2E_ENTRY, "U1": E2E_LOAD, **{ref: (x - 0.5, y) for ref, (x, y) in E2E_DECAPS.items()}}
+E2E_DRILL = 0.3  # mm, every via's
+
+
+def trace_fed_vrm_board(test_point: bool = False, parts=()) -> Board:
+    """The end-to-end board of validation/test_plane_paths.py (its module docstring): F.Cu | 0.2 | In1 GND | 0.2 | In2
+    VDD | 0.2 | B.Cu, the planes 40 x 30 mm with a 0.8 mm antipad round every via of the other net; R1 (0R link, VDD
+    pad 0.8 x 0.95 mm at (8, 15), SW pad beside it), its 0.5 mm trace to the via at E2E_ENTRY (F.Cu-In2); U1 (load) at
+    (34, 15) and the six decaps (0402, 0.6 x 0.5 mm pads 1 mm apart) with a via in each pad (VDD F.Cu-In2, GND
+    F.Cu-In1). test_point: TP1, a GND pad with a via to In1 at E2E_TP, for the DC solve of the GND plate only. parts:
+    more F.Cu parts, each (ref, pads [(number, net, x, y, w, h)], tracks [(net, (x0, y0), (x1, y1), w)], vias [(net,
+    x, y)]) in mm, their vias as the others (the planes' antipads cut round them too). Shared with the plane run's tests
+    (engine/tests/test_plane_run.py), which run it through run_pdn_plane."""
+    import shapely
+    from emsolver.model import Track
+    from emsolver.pdn.plane.validated import _fractured
+    from shapely.geometry import box
+
+    mm = 1e-3
+    copper = [CopperLayer(n, k, 35e-6) for k, n in enumerate(("F.Cu", "In1.Cu", "In2.Cu", "B.Cu"))]
+    stack = Stackup(copper, [Dielectric(0.2 * mm, 4.3, 0.02) for _ in range(3)])
+    pads, vias, fps = [], [], []
+
+    def part(ref: str, items) -> None:
+        ps = [Pad(ref, num, net, ("F.Cu",), "rect", (x * mm, y * mm), (w * mm, h * mm), 0.0)
+              for num, net, x, y, w, h in items]
+        pads.extend(ps)
+        fps.append(Footprint(ref, "", "", "F.Cu", (sum(p.center[0] for p in ps) / len(ps),
+                                                   sum(p.center[1] for p in ps) / len(ps)), 0.0))
+
+    def via(net: str, x: float, y: float) -> None:
+        vias.append(Via(net, (x * mm, y * mm), 0.6 * mm, E2E_DRILL * mm,
+                        ("F.Cu", "In2.Cu" if net == "VDD" else "In1.Cu")))
+
+    part("R1", [("1", "SW", 6.35, 15, 0.8, 0.95), ("2", "VDD", 8, 15, 0.8, 0.95)])
+    via("VDD", *E2E_ENTRY)
+    part("U1", [("1", "VDD", *E2E_LOAD, 0.6, 0.6), ("2", "GND", 34, 15.5, 0.6, 0.6)])
+    via("VDD", *E2E_LOAD)
+    via("GND", 34, 15.5)
+    for ref, (x, y) in E2E_DECAPS.items():
+        part(ref, [("1", "VDD", x - 0.5, y, 0.6, 0.5), ("2", "GND", x + 0.5, y, 0.6, 0.5)])
+        via("VDD", x - 0.5, y)
+        via("GND", x + 0.5, y)
+    if test_point:
+        part("TP1", [("1", "GND", *E2E_TP, 0.6, 0.6)])
+        via("GND", *E2E_TP)
+    tracks = [Track("F.Cu", "VDD", (8 * mm, 15 * mm), (E2E_ENTRY[0] * mm, E2E_ENTRY[1] * mm), 0.5 * mm)]
+    for ref, items, runs, holes in parts:
+        part(ref, items)
+        tracks += [Track("F.Cu", net, (a[0] * mm, a[1] * mm), (b[0] * mm, b[1] * mm), w * mm) for net, a, b, w in runs]
+        for net, x, y in holes:
+            via(net, x, y)
+    plane = box(0, 0, E2E_A * mm, E2E_B * mm)
+    zones = [Zone(net, layer, _fractured(plane.difference(shapely.union_all(
+        [Point(v.center).buffer(0.4 * mm, quad_segs=16) for v in vias if v.net != net]))))
+             for net, layer in (("GND", "In1.Cu"), ("VDD", "In2.Cu"))]
+    outline = [(0.0, 0.0), (E2E_A * mm, 0.0), (E2E_A * mm, E2E_B * mm), (0.0, E2E_B * mm)]
+    return Board("<trace-fed regulator>", "0" * 64, outline, stack, ["VDD", "GND", "SW"], pads, tracks, [], vias,
+                 zones, fps, [])

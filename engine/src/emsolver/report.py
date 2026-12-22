@@ -334,10 +334,25 @@ def _count(n: int, word: str) -> str:
     return f"{n} {word}" + ("s" if n != 1 and word != "VRM" else "")
 
 
+CONNECTION = {"vias": "vias", "on_plate": "on its pad", "path": "path"}  # PdnResult.ports' connection, as the report
+# names it
+
+
+def _port_row(p: dict) -> list[str]:
+    """A row of the plane model's port table: the port, its kind, how it reaches the planes (CONNECTION) and, for a
+    path port, its length (with the ports it shares its copper with), R and L; "-" in those for the others."""
+    if p.get("connection") != "path":
+        return [_e(p["name"]), _e(p["kind"]), CONNECTION.get(p.get("connection", "vias"), "vias"), "-", "-", "-"]
+    shared = f", shared with {_e(', '.join(p['shared_with']))}" if p["shared_with"] else ""
+    return [_e(p["name"]), _e(p["kind"]), "path", f"{p['path_mm']:.1f} mm{shared}", eng(p["path_r_ohm"], "Ω"),
+            eng(p["path_l_h"], "H")]
+
+
 def _plane_model(spec: RailSpec, r: PdnResult) -> str:
-    """The plane model's section: cavities, ports, mesh and convergence, the modal sweep's guard, the validation state
-    and the decap effectiveness table at the cursor (M1, else f_max; a part with no conductive path to the load,
-    l_eff_h None, reads "-" in L_eff and comes last)."""
+    """The plane model's section: cavities, ports, mesh and convergence, the modal sweep's guard, the validation state,
+    the decap effectiveness table at the cursor (M1, else f_max; a part with no conductive path to the load, l_eff_h
+    None, reads "-" in L_eff and comes last) and the port table (_port_row: how each port reaches the planes, its
+    vias, its pad on a plate, or a path through copper outside the plates with its length, R and L)."""
     q = r.quality
     port = spec.port_ref or spec.sinks[0][0]
     cav = [[_e(f"{c['upper']}/{c['lower']}"), _e(f"{c['rail_layer']} / {c['ref_layer']}"), eng(c["d"], "m"),
@@ -382,6 +397,11 @@ def _plane_model(spec: RailSpec, r: PdnResult) -> str:
             f"removed (positive: it helps).{none}</p>"
             + _table(["Part", f"Distance to {_e(port)}", f"L_eff to {_e(port)}", f"Share at {eng(cursor, 'Hz')} (A/A)",
                       "Change of the worst |Z| in band if removed"], rows, (1, 2, 3, 4)))
+    out += ("<h3>Ports</h3><p>Connection: how each port of the port matrix reaches the planes: its vias, its pad on a "
+            "plate, or a path through copper outside the plates (traces, pours and vias to the plates), its length "
+            "weighted by its current, and its R (DC) and L in series with the port.</p>"
+            + _table(["Port", "Kind", "Connection", "Path", "Path R", "Path L"], [_port_row(p) for p in r.ports],
+                     (3, 4, 5)))
     return out
 
 

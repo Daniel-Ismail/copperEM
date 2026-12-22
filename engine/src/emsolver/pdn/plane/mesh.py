@@ -104,10 +104,12 @@ accuracy matter, not a topology one, left to the h / h2 convergence check).
 
 auto_h (§5.2): the smallest of lambda / 20 in the dielectric at the top frequency (the cavity of highest eps_r), the
 narrowest neck / 3 and H_MAX (1 mm: a plain plane at 1 GHz would otherwise get ~7 mm cells), then floored at 5 x the
-largest radius of the port and stitch vias up to H_FLOOR_R_MAX (0.5 mm) and at H_MIN (0.1 mm); larger plated holes
-(mounting holes) do not set the floor, nor do pad nodes (ruling R2.2: a pad's equivalent radius is a port's size, not a
-via's; its negative near-field self term is its physics, nearfield.py: a 0.6 x 0.8 mm 0R link pad, r = 0.31 mm, would
-take Kria's floor from 0.75 mm to 1.56 mm). The floor applies after the cap, so it may exceed H_MAX. The neck proxy is
+largest radius of the port and stitch vias and the path islands' via entries (ruling R4.10: a real barrel) up to
+H_FLOOR_R_MAX (0.5 mm) and at H_MIN (0.1 mm); larger plated holes (mounting holes) do not set the floor, nor do pad
+nodes (ruling R2.2: a pad's equivalent radius is a port's size, not a via's; its negative near-field self term is its
+physics, nearfield.py: a 0.6 x 0.8 mm 0R link pad, r = 0.31 mm, would take Kria's floor from 0.75 mm to 1.56 mm) or
+plate-edge entries (a contact strip, ViaNode.edge). The floor applies after the cap, so it may exceed H_MAX. The parts'
+areas are build_system's, every attached node's antipad (the islands' entries too) filled back. The neck proxy is
 2 A / P per part (A its area, P its perimeter: the width of a long strip, half the side of a square), with holes below
 ANTIPAD_MAX_AREA left out of both (antipads are not necks; thousands of them would otherwise set the cell size); the
 smallest over the parts of all cavities, the parts as the mesh makes them (attached vias' antipads filled back, so
@@ -572,11 +574,13 @@ def _neck(part: Polygon) -> float:
     return 2 * area / perimeter
 
 
-def h_floor(ports: list[Port], stitches: list[Stitch]) -> float:
+def h_floor(ports: list[Port], stitches: list[Stitch], islands: Sequence[PathIsland] = ()) -> float:
     """The smallest cell size (m) auto_h gives: 5 x the largest radius up to H_FLOOR_R_MAX among the via nodes of
-    `ports` and `stitches` (every near-field self correction >= 0, spec §5.2; pad nodes left out, ruling R2.2), and at
-    least H_MIN."""
+    `ports` and `stitches` and the via entries of `islands` (every near-field self correction >= 0, spec §5.2; pad
+    nodes left out, ruling R2.2; a plate-edge entry, ViaNode.edge, is a contact strip, not a barrel, and is left out
+    too, ruling R4.10), and at least H_MIN."""
     nodes = [n for p in ports for n in p.nodes] + [n for s in stitches for n in s.nodes]
+    nodes += [n for isl in islands for n in isl.entries if not n.edge]
     return max(H_MIN, H_FLOOR_RADII * max((n.r for n in nodes if n.r <= H_FLOOR_R_MAX and not is_pad_node(n)),
                                           default=0.0))
 
@@ -590,16 +594,19 @@ class AutoH:
     why: str  # what set h: "neck", "floor" (h_floor), "wavelength" or "H_MAX"
 
 
-def auto_h(cavities: list[Cavity], ports: list[Port], stitches: list[Stitch], f_top: float) -> float:
+def auto_h(cavities: list[Cavity], ports: list[Port], stitches: list[Stitch], f_top: float,
+           islands: Sequence[PathIsland] = ()) -> float:
     """Cell size (m) for `cavities` up to f_top (Hz): min(lambda / 20 in the highest-eps_r dielectric, narrowest
-    neck / 3 over the parts of the cavities (as build_system makes them) of at least NECK_MIN_AREA that build_system
-    would mesh, H_MAX), floored at h_floor (spec §5.2; module docstring)."""
-    return auto_h_of(cavities, ports, stitches, f_top).h
+    neck / 3 over the parts of the cavities (as build_system makes them, the path islands' entries attached) of at
+    least NECK_MIN_AREA that build_system would mesh, H_MAX), floored at h_floor (spec §5.2; module docstring)."""
+    return auto_h_of(cavities, ports, stitches, f_top, islands).h
 
 
-def auto_h_of(cavities: list[Cavity], ports: list[Port], stitches: list[Stitch], f_top: float) -> AutoH:
+def auto_h_of(cavities: list[Cavity], ports: list[Port], stitches: list[Stitch], f_top: float,
+              islands: Sequence[PathIsland] = ()) -> AutoH:
     """auto_h with the island whose neck set it (if one did) and the mesh's unknowns estimated (AutoH)."""
     nodes = [n for p in ports for n in p.nodes] + [n for s in stitches for n in s.nodes]
+    nodes += [n for isl in islands for n in isl.entries]  # attached as build_system attaches them
     xy: dict[int, list[tuple[float, float]]] = {c.index: [] for c in cavities}
     for n in nodes:
         xy.get(n.cavity, []).append(n.xy)
@@ -608,7 +615,7 @@ def auto_h_of(cavities: list[Cavity], ports: list[Port], stitches: list[Stitch],
     area = sum(p.area for p in polys)
     lam = C0 / (f_top * math.sqrt(max(c.eps_r for c in cavities)))
     top = min(lam / CELLS_PER_WAVELENGTH, H_MAX)
-    floor = h_floor(ports, stitches)
+    floor = h_floor(ports, stitches, islands)
     necks = [(_neck(part), k, part) for k, poly in enumerate(polys) for part in poly.geoms
              if part.area >= NECK_MIN_AREA]
     for neck, k, part in sorted(necks, key=lambda e: e[0]):  # narrowest first

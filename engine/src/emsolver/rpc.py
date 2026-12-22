@@ -77,6 +77,7 @@ FILE_ERROR = 1002
 RESULT_GONE = 1004
 SCENE_TOO_LARGE = 1006
 MM = 1e3
+PATH_FIELDS = ("path_mm", "path_r_ohm", "path_l_h", "entries", "shared_with")  # a "path" port's, pdn.result ports[]
 KEEP_RESULTS = 2  # completed DC jobs kept, most recently finished or fetched; running jobs are always kept; the same
 # for PDN jobs (pdn.start), kept apart: neither kind evicts the other
 RETURN_SNAPS = 6  # kept GND returns per open board (least recently used rail dropped; tens of MB each)
@@ -1414,7 +1415,8 @@ def _pdn_wire(b: Board, spec: RailSpec, r: PdnResult, findings: list[dict], note
             "findings": findings,
             "model": r.model,
             "ports": [{"name": p["name"], "kind": p["kind"], "ref": p["ref"], "at_mm": list(p["xy_mm"]),
-                       "layer": p["layer"], "n_vias": p["n_vias"]} for p in r.ports],
+                       "layer": p["layer"], "n_vias": p["n_vias"], "connection": p["connection"],
+                       **{k: p[k] for k in PATH_FIELDS if k in p}} for p in r.ports],
             "effectiveness": [dict(e) for e in r.effectiveness],
             "quality": None if q is None else {
                 "h_mm": q.h * MM, "h2_mm": None if q.h2 is None else q.h2 * MM,

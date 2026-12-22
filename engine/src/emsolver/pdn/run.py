@@ -56,7 +56,9 @@ class PdnResult:
     mount_validated: tuple[bool, str] | None = None  # mounting.mount_l_validated() when the ESL is split
     # the plane model's (pdn.plane.run.run_pdn_plane); the legacy model leaves them at these defaults
     model: str = "cavity"  # "2d": the plane model; "cavity": this module's lumped node plus rectangular cavity
-    ports: list[dict] = field(default_factory=list)  # {name, kind, ref, xy_mm, layer, n_vias} per port in Z_board
+    # per port in Z_board: {name, kind, ref, xy_mm, layer, n_vias, connection: "vias" | "on_plate" | "path"}, a
+    # path port's also path_mm, path_r_ohm, path_l_h, entries, shared_with (plane/run.py _port_rows)
+    ports: list[dict] = field(default_factory=list)
     z_board_key: str | None = None  # cache key of the plane model behind Z_board (touchstone, plane map, full-wave)
     effectiveness: list[dict] = field(default_factory=list)  # network.effectiveness rows at the cursor (M1, or f_max)
     quality: PlaneQuality | None = None

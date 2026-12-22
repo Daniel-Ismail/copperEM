@@ -1019,6 +1019,26 @@ def test_pdn_start_result_progress():
     assert order.index("mesh") < order.index("modes") < order.index("sweep") < order.index("converge")
 
 
+def test_pdn_wire_ports_carry_the_connection(demo_board, demo_spec_2d, demo_pdn_2d):
+    """pdn.result's ports[] (docs/rpc.md): every row's connection ("vias" | "on_plate" | "path"); a path port's
+    path_mm, path_r_ohm, path_l_h, entries and shared_with (copper-path plan Task 6), the others none of them."""
+    from dataclasses import replace
+
+    from emsolver.rpc import _pdn_wire
+
+    rows = [dict(p) for p in demo_pdn_2d.ports]
+    rows[0] = {**rows[0], "connection": "path", "n_vias": 0, "path_mm": 20.47, "path_r_ohm": 0.02, "path_l_h": 5.3e-9,
+               "entries": ["V0", "EIVDD.0.1"], "shared_with": ["C11"]}
+    rows[1] = {**rows[1], "connection": "on_plate"}
+    got = json.loads(json.dumps(_pdn_wire(demo_board, demo_spec_2d, replace(demo_pdn_2d, ports=rows), [], [])))
+    path, plate, *rest = got["ports"]
+    assert path == {"name": rows[0]["name"], "kind": "decap", "ref": rows[0]["ref"], "at_mm": rows[0]["xy_mm"],
+                    "layer": rows[0]["layer"], "n_vias": 0, "connection": "path", "path_mm": 20.47,
+                    "path_r_ohm": 0.02, "path_l_h": 5.3e-9, "entries": ["V0", "EIVDD.0.1"], "shared_with": ["C11"]}
+    assert plate["connection"] == "on_plate" and "path_mm" not in plate
+    assert all(p["connection"] == "vias" and "entries" not in p for p in rest)
+
+
 def test_pdn_run_compat_fields():
     with Server() as s:
         b = s.call("board.open", path=str(DEMO))
@@ -1033,7 +1053,8 @@ def test_pdn_run_compat_fields():
     assert r["model"] == "2d" and len(r["z"]) == len(r["z_lo"]) == len(r["z_hi"]) == len(r["legacy_z"]) == n
     assert r["fullwave"] is None and r["plane_validated"][0] is True and r["plane_validated"][1]
     assert [p["name"] for p in r["ports"]] == DEMO_PORTS
-    assert all(set(p) == {"name", "kind", "ref", "at_mm", "layer", "n_vias"} for p in r["ports"])
+    assert all(set(p) == {"name", "kind", "ref", "at_mm", "layer", "n_vias", "connection"} for p in r["ports"])
+    assert all(p["connection"] == "vias" for p in r["ports"])  # the demo's ports reach the planes through vias
     assert [p["kind"] for p in r["ports"]] == ["decap"] * 6 + ["load", "vrm"]
     assert all(len(p["at_mm"]) == 2 and p["n_vias"] >= 1 for p in r["ports"])
     q = r["quality"]
@@ -1042,8 +1063,8 @@ def test_pdn_run_compat_fields():
     assert q["modes"] > 0 and q["unknowns"] > 3000 and 0 <= q["guard_err"] <= 5e-3 and q["solve_s"] > 0
     assert [e["ref"] for e in r["effectiveness"]] == DEMO_PORTS[:6]
     assert all(set(e) == {"ref", "dist_mm", "l_eff_h", "share", "dz_removed_ohm"} for e in r["effectiveness"])
-    assert r["other_loads"] == {}  # U5 has no via into the cavity: left out of Z_board, with a warning
-    assert any("U5 (load) is left out" in w["text"] for w in r["warnings"])
+    assert r["other_loads"] == {}  # U5 has no via into the cavity, nor GND copper to a GND plate: left out, noted
+    assert any(w["text"].startswith("U5 (load): its GND copper outside the plates") for w in r["warnings"])
     assert r["mount_validated"][0] is True and len(r["mounts"]) == 6 and not any(m["used_in_pdn"] for m in r["mounts"])
     assert {f["rule"] for f in r["findings"]} >= {"PDN-FMAX", "MODEL-UNCONFIRMED"}
     # share and z_elem: the plane model's elements (VRM, groups, Plane C), aligned with f

@@ -1,5 +1,6 @@
 """validation_status: "validated" only when no unvalidated-level condition applies (I5)."""
 
+import dataclasses
 import json
 from pathlib import Path
 
@@ -134,10 +135,20 @@ def test_manifest_plane_fields(tmp_path, demo_board, demo_dc, demo_pdn, demo_pdn
     q = demo_pdn_2d.quality
     assert e["plane_model"] == "2d" and e["h_m"] == q.h2 and e["converged"] is q.converged
     assert e["plane_validated"] == list(demo_pdn_2d.validated) and e["fullwave"] is None
+    # each port of the port matrix and how it reaches the planes (copper-path plan Task 6); a path port's fields
+    assert [(p["name"], p["kind"], p["connection"]) for p in e["ports"]] == [
+        (p["name"], p["kind"], p["connection"]) for p in demo_pdn_2d.ports]
+    path = {**demo_pdn_2d.ports[0], "connection": "path", "path_mm": 20.47, "path_r_ohm": 0.02, "path_l_h": 5.3e-9,
+            "entries": ["V0"], "shared_with": []}
+    two = dataclasses.replace(demo_pdn_2d, ports=[path, *demo_pdn_2d.ports[1:]])
+    m = json.loads(save_results(tmp_path / "path", project, demo_board, {net: demo_dc}, {net: two}).read_text())
+    got = m["rails"][net]["pdn"]["ports"][0]
+    assert got == {"name": path["name"], "kind": "decap", "ref": path["ref"], "connection": "path", "path_mm": 20.47,
+                   "path_r_ohm": 0.02, "path_l_h": 5.3e-9, "entries": ["V0"], "shared_with": []}
     # a legacy-model rail's entry has none of them: its manifest is as before
     m = json.loads(save_results(tmp_path / "cav", project, demo_board, {net: demo_dc}, {net: demo_pdn}).read_text())
     e = m["rails"][net]["pdn"]
-    assert not {"plane_model", "h_m", "converged", "plane_validated", "fullwave"} & set(e)
+    assert not {"plane_model", "h_m", "converged", "plane_validated", "fullwave", "ports"} & set(e)
 
 
 def test_manifest_fullwave_entry(tmp_path, demo_board, demo_dc, demo_pdn_2d):

@@ -9,7 +9,8 @@ net that lie on a plate of that net (the pad's copper within PAD_ON_PLATE_TOL_M 
 plate layer of the net) are that plate's copper: no series term, no search. Its other pads of the net start the
 search. Ports whose copper on one net is connected (outside the plates, inside the window of the search) share one
 island, reduced with all its ports at once: the shared copper is in series with every one of them, where one port at
-a time with the others floating would give each its own copy of it.
+a time with the others floating would give each its own copy of it. path_nets gives each such port's nets with pads
+off the plates: the plane run keeps a port only with an island on each of them (ruling R4.8; plane/run.py).
 
 Copper. The island's net on every copper layer (tracks, arcs, pads, fills and via pads, as geometry.copper) inside the
 window, less the plate region of each cavity whose plate of that net lies on that layer: Cavity.poly with its holes
@@ -291,6 +292,9 @@ PATH_MAX_NODES = 8  # entries per island
 PATH_BARREL_LN_MIN = 1e-3  # a barrel segment with no antipad term: mu0 z / (2 pi) times this (a short kept finite)
 PATH_NO_FACING_SHARE = 0.01  # the no-facing CAUTION: from this share of the island's inductive energy (ruling R3.4)
 PATH_PAIR_FLOOR = 1e-3  # the cell of a facing pair that takes none of its energy: this much, a zero kept finite (R3.8)
+# The path model's version (port islands and bridges alike): the plane run's cache key holds it (plane/run.py), so a
+# changed island or bridge model never reuses an entry built with the old one. Change it with the model.
+PATH_MODEL_VERSION = "paths 1: port islands and bridges (copper-path plan Tasks 3-5)"
 _SIGMA = 1.0 / RHO_CU_20
 _INPLANE, _EXTRA, _BARREL = 0, 1, 2
 
@@ -1844,6 +1848,15 @@ def find_islands(board: Board, spec: RailSpec, cavities: list[Cavity], ports: li
                 islands.append(isl)
                 n += 1
     return islands, notes
+
+
+def path_nets(board: Board, spec: RailSpec, cavities: list[Cavity], ports: list[Port]) -> dict[str, tuple[str, ...]]:
+    """Per port of `ports` with no node: the nets (spec.net, then spec.ref_net) on which it has pads off the plates,
+    the pads find_islands searches from (module docstring: Which ports). Such a port is in the plane model only with
+    an island of each of these nets (ruling R4.8: the plane run leaves out a port find_islands left out on either)."""
+    ctx = _Ctx(board, spec, cavities, ports)
+    nets = tuple(dict.fromkeys((spec.net, spec.ref_net)))
+    return {p.name: tuple(n for n in nets if ctx.pads_off_plate(p, n)) for p in ports if not p.nodes}
 
 
 # ---- bridge islands (ruling R2.5) ------------------------------------------------------------------------------------

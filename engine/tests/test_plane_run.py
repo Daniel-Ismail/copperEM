@@ -19,7 +19,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from cases import plane_pair_board, rail_only_board, split_gnd_board, zero_ohm_link
+from cases import E2E_DECAPS, plane_pair_board, rail_only_board, split_gnd_board, trace_fed_vrm_board, zero_ohm_link
 from golden import assert_same_numbers
 
 from emsolver.constants import MU0, RHO_CU_20
@@ -131,7 +131,9 @@ def test_demo_runs_2d():  # model "2d", ports include C* and the load, quality f
     assert [e["ref"] for e in r.effectiveness] == ["C10", "C11", "C30", "C31", "C32", "C33"]
     assert len(r.mounts) == 6 and not any(m["used_in_pdn"] for m in r.mounts) and r.mount_validated is None
     assert r.z_board_key is not None and r.other_loads == {}  # U5 has no via into the cavity
-    assert any("U5 (load) is left out" in w for w in r.warnings)
+    # nor GND copper to a GND plate (its VDD pads reach the VDD plate through 0.9 mm of copper): left out, R4.8
+    assert any(w.startswith("U5 (load): its GND copper outside the plates") for w in r.warnings)
+    assert all(p["connection"] == "vias" for p in r.ports) and not any(" reaches the " in w for w in r.warnings)
     order = [d["phase"] for d in phases]
     assert order.index("mesh") < order.index("modes") < order.index("sweep") < order.index("converge")
     assert all(set(d) == {"phase", "step", "steps"} for d in phases)
@@ -358,7 +360,8 @@ def _trace_fed_vrm_board(vias: bool):
 def test_vrm_not_in_plane_model_falls_back(fresh):
     """CI-fix ruling R-CI.6: a rail whose regulator (spec.source_ref, role "vrm") is not in the plane model's port
     matrix gets the legacy model, as one whose sign-off port is not: the plane notes first (U5 not locally
-    connected: its trace reaches a via only 12 mm away), then the note naming the VRM."""
+    connected: its trace reaches a via only 12 mm away; its GND pads reach no GND plate, so its VDD path island alone
+    does not connect it: ruling R4.8), then the note naming the VRM."""
     board = _trace_fed_vrm_board(vias=False)
     r = _run(board)
     legacy = run_pdn(board, "VDD", "GND", "U1", DECAPS, VRM, Z_TARGET, 1.0, 1.0, F_MAX)
@@ -366,8 +369,8 @@ def test_vrm_not_in_plane_model_falls_back(fresh):
     for name in ("f", "z", "z_lo", "z_hi"):
         assert np.array_equal(getattr(r, name), getattr(legacy, name)), name
     assert r.markers == legacy.markers
-    why = ("U5, the VRM, is not connected to the planes in the plane model (see the notes before; a regulator fed "
-           "through traces is not modelled yet): legacy lumped model used")
+    why = ("U5, the VRM, is not connected to the planes in the plane model (see the notes before): legacy lumped "
+           "model used")
     at = r.warnings.index(why)
     assert r.warnings[at].severity == UNVALIDATED
     port = next(k for k, w in enumerate(r.warnings) if w.startswith("U5 (vrm) is not locally connected"))
@@ -409,6 +412,290 @@ def test_vrm_note_survives_a_cached_entry_of_another_source(fresh):
     load = _run(spec=_spec(source="U1"))
     assert not any(note in w for w in none.warnings)
     assert any(note in w for w in load.warnings)
+
+
+# ---- ports fed through copper outside the plates: path islands in the run (copper-path plan Task 6) ----------------
+
+E2E_SPEC_ARGS = ("VDD", 1.0, "R1", [("U1", 1.0)])
+E2E_GROUPS = [Decap("10u", 2, 10e-6, 0.005, 0.0, 1.0, "datasheet", True, ("C1", "C2"), esl_body=0.4e-9),
+              Decap("100n", 4, 100e-9, 0.02, 0.0, 1.0, "datasheet", True, ("C3", "C4", "C5", "C6"), esl_body=0.3e-9)]
+# more F.Cu decaps on the end-to-end board (cases.trace_fed_vrm_board's parts), each fed through 0.3 mm traces: C7's
+# VDD pad to a VDD via (In2) and its GND pad to a GND via (In1), so an island on each net; C9's VDD pad to a VDD via
+# and its GND pad to nothing
+C7 = ("C7", [("1", "VDD", 4.5, 25, 0.6, 0.5), ("2", "GND", 5.5, 25, 0.6, 0.5)],
+      [("VDD", (4.5, 25), (4.5, 22), 0.3), ("VDD", (4.5, 22), (17, 22), 0.3), ("GND", (5.5, 25), (5.5, 28), 0.3),
+       ("GND", (5.5, 28), (18, 28), 0.3)], [("VDD", 17, 22), ("GND", 18, 28)])
+C9 = ("C9", [("1", "VDD", 4.5, 5, 0.6, 0.5), ("2", "GND", 5.5, 5, 0.6, 0.5)],
+      [("VDD", (4.5, 5), (4.5, 8), 0.3), ("VDD", (4.5, 8), (17, 8), 0.3)], [("VDD", 17, 8)])
+
+
+def _e2e_spec(**kw):
+    from emsolver.project import RailSpec
+
+    return RailSpec(*E2E_SPEC_ARGS, port_ref="U1", **kw)
+
+
+def _e2e(board=None, decaps=E2E_GROUPS, f_max=F_MAX, **kw):
+    """run_pdn_plane on the end-to-end board of validation/test_plane_paths.py (cases.trace_fed_vrm_board: the VRM R1,
+    a 0R link, fed through 20 mm of F.Cu trace to a via into the In2 VDD plate)."""
+    return pr.run_pdn_plane(board or trace_fed_vrm_board(), _e2e_spec(), decaps, VRM, Z_TARGET, f_max, **kw)
+
+
+def _islands(board, decap_refs=tuple(E2E_DECAPS)):
+    """(cavities, the board's path islands as find_islands gives them to the run's ports)."""
+    cavs, _ = pr.find_cavities(board, "VDD", "GND")
+    ports, _, _ = pr.find_ports(board, _e2e_spec(), cavs, list(decap_refs))
+    return cavs, pr.find_islands(board, _e2e_spec(), cavs, ports)[0]
+
+
+def _on(islands, name):
+    return [(isl, isl.ports.index(name)) for isl in islands if name in isl.ports]
+
+
+def test_trace_fed_vrm_runs_on_the_plane_model(fresh):
+    """Task 5's end-to-end board through run_pdn_plane: R1, the VRM, has no node (its trace meets a via 20 mm away),
+    find_islands gives it a VDD island, and the run is the plane model's with R1 a "path" port: its R and L the
+    island's (port_r_ohm, port_l_h), its length port_mm, its entries the island's, one INFO note "R1 reaches the
+    <upper>/<lower> plate through <mm> mm of copper: <R>, <L>" (in place of find_ports' note that it is not locally
+    connected), and the run waits on both validation gates (the path gate's case 9 named in validated)."""
+    board = trace_fed_vrm_board()
+    r = _e2e(board)
+    assert r.model == "2d" and r.quality is not None
+    cavs, islands = _islands(board)
+    ((isl, k),) = _on(islands, "R1")
+    rows = {p["ref"]: p for p in r.ports}
+    assert set(rows) == {*E2E_DECAPS, "U1", "R1"}
+    row = rows["R1"]
+    assert row["kind"] == "vrm" and row["connection"] == "path" and row["n_vias"] == 0
+    assert row["path_r_ohm"] == isl.port_r_ohm[k] and row["path_l_h"] == isl.port_l_h[k]
+    assert row["path_mm"] == isl.port_mm[k] and row["entries"] == [n.key for n in isl.entries]
+    assert row["shared_with"] == []
+    assert all(p["connection"] == "vias" and "path_mm" not in p for ref, p in rows.items() if ref != "R1")
+    c = cavs[isl.entries[0].cavity]
+    note = (f"R1 reaches the {c.upper}/{c.lower} plate through {isl.port_mm[k]:.1f} mm of copper: "
+            f"{isl.port_r_ohm[k] * 1e3:.1f} mΩ, {isl.port_l_h[k] * 1e9:.1f} nH")
+    assert note == "R1 reaches the In1.Cu/In2.Cu plate through 20.5 mm of copper: 20.0 mΩ, 5.3 nH"
+    reach = [w for w in r.warnings if w.startswith("R1 reaches")]
+    assert reach == [note] and reach[0].severity == INFO
+    assert not any(w.startswith("R1 (vrm) is not locally connected") for w in r.warnings)
+    assert not any("λ/10" in w for w in r.warnings)  # 20.5 mm against 145 mm at 100 MHz
+    assert not any("the VRM, is not connected" in w for w in r.warnings)
+    assert r.validated[0] and "case 9" in r.validated[1]  # both gates
+
+
+def test_island_ports_in_the_outputs(fresh, tmp_path):
+    """Controller addition 7: on the end-to-end board the outputs run with the island port R1 (its entry column a
+    port column, not a port): every decap gets an l_eff_h, the findings run, the Touchstone file holds one port per
+    kept port, and the plane map's |Z| at the sign-off port is the curve's there."""
+    from emsolver.findings import pdn_findings
+    from emsolver.pdn.plane.planemap import plane_maps
+    from emsolver.pdn.plane.touchstone import read_touchstone, write_touchstone
+
+    board = trace_fed_vrm_board()
+    r = _e2e(board)
+    assert [e["ref"] for e in r.effectiveness] == list(E2E_DECAPS)
+    assert all(e["l_eff_h"] is not None and e["l_eff_h"] > 0 for e in r.effectiveness)
+    pdn_findings(_e2e_spec(), r)
+    curve = pr.curve_for(r, "U1")
+    assert [p.ref for p in curve.ports] == [p["ref"] for p in r.ports]
+    f = r.f[:: len(r.f) // 4]
+    path = tmp_path / f"e2e.s{len(r.ports)}p"
+    write_touchstone(path, f, curve.zb(f, 1.0), r.ports)
+    _, z, names = read_touchstone(path)
+    assert z.shape[1:] == (len(r.ports), len(r.ports)) and names == [p["name"] for p in r.ports] and "R1" in names
+    (m,) = plane_maps(board, _e2e_spec(), E2E_GROUPS, VRM, 2e7, 24)
+    zin = abs(curve(np.array([2e7]), 1.0, 1.0, 1.0)[0])
+    assert m.z_port_ohm == pytest.approx(zin, rel=1e-9)
+    assert "R1" in [name for name, _, _ in m.ports_mm]  # its entry's cavity
+
+
+def test_on_plate_vrm_note(fresh):
+    """Task 2's board: R5's rail pad lies on the F.Cu plate (ports.py rule A): an "on_plate" port, with one INFO note
+    "R5 reaches the F.Cu/In1.Cu plate on its pad" and no path fields."""
+    r = _run(_link_board(40, 8), _spec(source="R5"))
+    assert r.model == "2d"
+    row = next(p for p in r.ports if p["ref"] == "R5")
+    assert row["connection"] == "on_plate" and "path_mm" not in row
+    reach = [w for w in r.warnings if w.startswith("R5 reaches")]
+    assert reach == ["R5 reaches the F.Cu/In1.Cu plate on its pad"] and reach[0].severity == INFO
+    assert not any(w.startswith(("U1 reaches", "C1 reaches")) for w in r.warnings)  # through vias: no note
+
+
+def test_long_path_caution(fresh):
+    """A path longer than λ/10 at f_max (λ = c0 / (f_max sqrt(εr)), εr of the dielectric under the island's main
+    layer: F.Cu's, 4.3) gets a CAUTION naming its length and λ/10: R1's 20.5 mm at 1 GHz (λ/10 = 14.5 mm)."""
+    from emsolver.constants import C0
+
+    board = trace_fed_vrm_board()
+    r = _e2e(board, f_max=1e9, f=np.logspace(5, 9, 41))
+    _, islands = _islands(board)
+    ((isl, k),) = _on(islands, "R1")
+    tenth = C0 / (1e9 * math.sqrt(4.3)) / 10
+    long = [w for w in r.warnings if "λ/10" in w]
+    assert len(long) == 1 and long[0].severity == CAUTION and long[0].startswith("R1")
+    assert f"{isl.port_mm[k]:.1f} mm" in long[0] and f"{tenth * 1e3:.1f} mm" in long[0]
+
+
+def test_vrm_with_no_reachable_plate_still_falls_back(fresh):
+    """R-CI.6 when the regulator's trace meets no plate (the small board's U5 trace with no via at its end): no
+    island, so the legacy model, with find_islands' note on U5's VDD copper before the R-CI.6 note."""
+    board = _trace_fed_vrm_board(vias=False)
+    board = dataclasses.replace(board, vias=board.vias[:-1])  # no feed via
+    r = _run(board)
+    assert r.model == "cavity"
+    why = ("U5, the VRM, is not connected to the planes in the plane model (see the notes before): legacy lumped "
+           "model used")
+    at = r.warnings.index(why)
+    assert r.warnings[at].severity == UNVALIDATED
+    vdd = next(k for k, w in enumerate(r.warnings) if w.startswith("U5 (vrm): its VDD copper outside the plates"))
+    assert vdd < at and "meets no VDD plate within 32 mm of its pads: not in the plane model" in r.warnings[vdd]
+
+
+def test_port_with_an_island_on_one_net_only_is_dropped(fresh):
+    """Ruling R4.8: a port needs a node, an on-plate pad or an island on both nets. C9's VDD trace reaches a VDD via,
+    its GND pad nothing: it is not kept (find_islands' note names it) and its VDD island goes with it. A VRM so
+    (the small board's U5: its trace reaches the VDD plate, its GND pads nothing) takes the R-CI.6 fallback."""
+    board = trace_fed_vrm_board(parts=[C9])
+    _, islands = _islands(board, (*E2E_DECAPS, "C9"))
+    assert [i.ports for i in islands] == [("C9",), ("R1",)]  # C9 has a VDD island
+    groups = [*E2E_GROUPS, Decap("1u", 1, 1e-6, 0.01, 0.0, 1.0, "datasheet", True, ("C9",), esl_body=0.3e-9)]
+    r = _e2e(board, groups)
+    assert r.model == "2d" and "C9" not in [p["ref"] for p in r.ports]
+    note = next(w for w in r.warnings if w.startswith("C9 (decap): its GND copper outside the plates"))
+    assert note.severity == CAUTION and note.endswith("not in the plane model")
+    assert [i.ports for i in pr._CACHE[r.z_board_key].islands] == [("R1",)]
+
+    small = _trace_fed_vrm_board(vias=False)
+    cavs, _ = pr.find_cavities(small, "VDD", "GND")
+    ports, _, _ = pr.find_ports(small, _spec(), cavs, ["C1", "C2"])
+    assert [i.ports for i in pr.find_islands(small, _spec(), cavs, ports)[0]] == [("U5",)]  # its VDD island
+    legacy = _run(small)
+    assert legacy.model == "cavity"
+    assert any(w.startswith("U5 (vrm): its GND copper outside the plates") for w in legacy.warnings)
+    assert ("U5, the VRM, is not connected to the planes in the plane model (see the notes before): legacy lumped "
+            "model used") in legacy.warnings
+
+
+def test_port_on_two_islands(fresh):
+    """Controller addition 6 (R4.1): C7 reaches the planes through a VDD trace and a GND trace, an island on each net:
+    its row sums them (in series), lists both islands' entries, and its INFO note names both nets' lengths."""
+    board = trace_fed_vrm_board(parts=[C7])
+    cavs, islands = _islands(board, (*E2E_DECAPS, "C7"))
+    on = _on(islands, "C7")
+    assert [isl.net for isl, _ in on] == ["VDD", "GND"]
+    groups = [*E2E_GROUPS, Decap("1u", 1, 1e-6, 0.01, 0.0, 1.0, "datasheet", True, ("C7",), esl_body=0.3e-9)]
+    r = _e2e(board, groups)
+    assert r.model == "2d"
+    row = next(p for p in r.ports if p["ref"] == "C7")
+    (va, a), (vb, b) = on
+    assert row["connection"] == "path"
+    assert row["path_mm"] == pytest.approx(va.port_mm[a] + vb.port_mm[b], rel=1e-12)
+    assert row["path_r_ohm"] == pytest.approx(va.port_r_ohm[a] + vb.port_r_ohm[b], rel=1e-12)
+    assert row["path_l_h"] == pytest.approx(va.port_l_h[a] + vb.port_l_h[b], rel=1e-12)
+    assert row["entries"] == [n.key for n in (*va.entries, *vb.entries)] and row["shared_with"] == []
+    c = cavs[va.entries[0].cavity]
+    note = (f"C7 reaches the {c.upper}/{c.lower} plate through {va.port_mm[a]:.1f} mm of VDD copper and "
+            f"{vb.port_mm[b]:.1f} mm of GND copper: {row['path_r_ohm'] * 1e3:.1f} mΩ, {row['path_l_h'] * 1e9:.1f} nH")
+    reach = [w for w in r.warnings if w.startswith("C7 reaches")]
+    assert reach == [note] and reach[0].severity == INFO
+    assert next(e for e in r.effectiveness if e["ref"] == "C7")["l_eff_h"] is not None
+
+
+def _toy_island(key, net, ports, entries, mm, r, ll):
+    from emsolver.pdn.plane.paths import PathIsland
+
+    t = len(ports) + len(entries) - 1
+    return PathIsland(key, net, tuple(ports), tuple(entries), (0.0,) * len(entries), 1e-3 * np.eye(t),
+                      1e-9 * np.eye(t), 35e-6, tuple(r), tuple(ll), tuple(mm), ())
+
+
+def test_path_rows_sum_and_share():
+    """_port_rows: a port's path fields over its islands (two nets: summed in series; entries of both), shared_with
+    the refs of the other ports of the run on its islands (a port the run does not hold is not listed)."""
+    from emsolver.pdn.plane.ports import Port, ViaNode
+
+    def path_port(name):
+        return Port(name, "decap", name, (1e-3, 2e-3), "F.Cu", (), (), ())
+
+    v = _toy_island("IVDD.0", "VDD", ["C7", "C8", "C9"], [ViaNode("V1", "VDD", 0, (0.0, 0.0), 1e-4, 1)],
+                    [3.0, 4.0, 5.0], [0.01, 0.02, 0.03], [1e-9, 2e-9, 3e-9])
+    g = _toy_island("IGND.0", "GND", ["C7"], [ViaNode("V2", "GND", 0, (0.0, 0.0), 1e-4, 1),
+                                              ViaNode("EIGND.0.1", "GND", 0, (0.0, 0.0), 1e-4, 1, edge=True)],
+                    [6.0], [0.04], [4e-9])
+    ports = [path_port("C7"), path_port("C8")]  # C9 is not in the run
+    rows = pr._port_rows(ports, [v, g], {})
+    assert rows[0]["connection"] == rows[1]["connection"] == "path"
+    assert rows[0]["path_mm"] == 9.0 and rows[0]["path_r_ohm"] == pytest.approx(0.05, rel=1e-12)
+    assert rows[0]["path_l_h"] == pytest.approx(5e-9, rel=1e-12)
+    assert rows[0]["entries"] == ["V1", "V2", "EIGND.0.1"] and rows[0]["shared_with"] == ["C8"]
+    assert rows[1]["path_mm"] == 4.0 and rows[1]["entries"] == ["V1"] and rows[1]["shared_with"] == ["C7"]
+    assert rows[0]["xy_mm"] == [1.0, 2.0] and rows[0]["n_vias"] == 0
+
+
+def test_element_only_rerun_reuses_islands(fresh):
+    """R12.7 with islands: a second run with other decap values builds no island and no bridge again (one call each
+    of find_islands and find_bridges), on the same cache entry."""
+    islands, bridges = _calls(fresh, "find_islands"), _calls(fresh, "find_bridges")
+    a = _e2e()
+    b = _e2e(decaps=[dataclasses.replace(E2E_GROUPS[0], c=22e-6), E2E_GROUPS[1]])
+    assert len(islands) == len(bridges) == 1 and a.z_board_key == b.z_board_key
+    assert not np.allclose(a.z, np.interp(a.f, b.f, b.z), rtol=1e-3)
+
+
+def test_cache_key_follows_the_path_model_version(fresh):
+    """Controller addition 8: the cache key holds paths.PATH_MODEL_VERSION (islands and bridges alike)."""
+    from emsolver.pdn.plane import paths
+
+    board, spec = _board(), _spec()
+    a = pr._key(board, spec, ["C1", "C2"], 1e9)
+    fresh.setattr(paths, "PATH_MODEL_VERSION", paths.PATH_MODEL_VERSION + " (changed)")
+    assert pr._key(board, spec, ["C1", "C2"], 1e9) != a
+
+
+def test_run_with_islands_waits_on_the_path_gate(fresh):
+    """R5.4: a run with path islands starts paths_validated beside the build and its validated flag is both gates':
+    a failing path gate reports the plane model as not validated, as a failing case 1-8 does."""
+    fresh.setattr(pr, "paths_validated", lambda: (False, "case 9: off by 20 %"))
+    r = _e2e()
+    assert r.model == "2d" and r.validated == (False, "case 9: off by 20 %")
+    assert any(w == "plane model not validated: case 9: off by 20 %" and w.severity == UNVALIDATED for w in r.warnings)
+
+
+def test_run_without_islands_skips_the_path_gate(fresh):
+    """R5.4: a run with no island and no bridge never calls paths_validated: the small board (every port has vias),
+    and the demo board, whose load U5 gets a VDD island that R4.8 drops (its GND pads reach no GND plate)."""
+    calls = []
+    fresh.setattr(pr, "paths_validated", lambda: calls.append(1) or (False, "case 9: never asked"))
+    r = _run()
+    assert r.model == "2d" and r.validated[0] and not calls
+    p = load_project(DEMO_PROJECT)
+    demo = run_pdn_rail(load_kicad_pcb(p.board_path), p.rails[0])
+    assert demo.model == "2d" and demo.validated[0] and not calls
+    assert not pr._CACHE[demo.z_board_key].islands
+
+
+def test_proximity_notes_leave_out_edge_entries():
+    """R4.7: _proximity_notes leaves out every pair with a plate-edge entry (ViaNode.edge: a contact strip, not a
+    barrel); the same pair of vias is noted."""
+    from emsolver.pdn.plane.cavities import Cavity
+    from emsolver.pdn.plane.mesh import build_system
+    from emsolver.pdn.plane.ports import Port, ViaNode
+    from shapely.geometry import MultiPolygon, box
+
+    sq = box(0, 0, 10 * MM, 10 * MM)
+    cav = Cavity(0, "In1.Cu", "In2.Cu", "In2.Cu", "In1.Cu", 0.2e-3, 4.3, 0.02, 35e-6, 35e-6, MultiPolygon([sq]),
+                 float(sq.area), ())
+    via = ViaNode("V0", "VDD", 0, (5 * MM, 5 * MM), 0.125 * MM, 1)
+    c1 = Port("C1", "decap", "C1", via.xy, "F.Cu", (via,), (1e-12,), ())
+    r2 = Port("R2", "vrm", "R2", (5.3 * MM, 5 * MM), "F.Cu", (), (), ())
+
+    def notes(edge):
+        entry = ViaNode("EIVDD.0.0", "VDD", 0, (5.3 * MM, 5 * MM), 0.25 * MM, 1, edge=edge)
+        isl = _toy_island("IVDD.0", "VDD", ["R2"], [entry], [1.0], [0.01], [1e-9])
+        return pr._proximity_notes(build_system([cav], [c1, r2], [], 1 * MM, islands=[isl]))
+
+    assert len(notes(False)) == 1 and "V0-EIVDD.0.0" in notes(False)[0]
+    assert notes(True) == []
 
 
 def test_capacitive_loop_decaps_are_named_in_one_caution(fresh):

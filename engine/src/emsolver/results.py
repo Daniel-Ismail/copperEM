@@ -61,12 +61,18 @@ def _pdn_entry(r: PdnResult) -> dict:
             **(_plane_entry(r) if r.model == "2d" else {})}
 
 
+PORT_FIELDS = ("name", "kind", "ref", "connection", "path_mm", "path_r_ohm", "path_l_h", "entries", "shared_with")
+
+
 def _plane_entry(r: PdnResult) -> dict:
     """The plane model's fields of a rail's PDN entry (a legacy-model entry has none): the model, the sign-off mesh's
-    h, convergence, the validation gate's state, and the full-wave check (_fullwave_entry; None without one)."""
+    h, convergence, the validation gate's state, the ports of its port matrix with how each reaches the planes
+    (PORT_FIELDS of PdnResult.ports: a path port's path fields too), and the full-wave check (_fullwave_entry; None
+    without one)."""
     q = r.quality
     return {"plane_model": r.model, "h_m": q.h if q.h2 is None else q.h2, "converged": q.converged,
             "plane_validated": list(r.validated) if r.validated is not None else None,
+            "ports": [{k: p[k] for k in PORT_FIELDS if k in p} for p in r.ports],
             "fullwave": None if r.fullwave is None else _fullwave_entry(r)}
 
 
