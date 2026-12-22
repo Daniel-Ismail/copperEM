@@ -15,15 +15,16 @@ island, reduced with all its ports at once: the shared copper is in series with 
 a time with the others floating would give each its own copy of it. path_nets gives each such port's nets with pads
 off the plates: the plane run keeps a port only with an island on each of them (ruling R4.8; plane/run.py).
 
-Relief form (ruling R8.7; find_reliefs). A mixed port on its island is in the relief form where one of its pads of the
-island's net reaches its own plate on the pad's layer only through a thermal relief (_relief, ruling R8.5's detection
-kept as a classifier: the pad's connected copper of the net on that layer outside the plate touches the plate, lies
-wholly within RELIEF_MAX_M of it and holds no via of the net). The 2D model reads that form low against FastHenry
-(RELIEF_MISS: path_mixed_rail_spokes, path_mixed_rail_spokes_far, the known-limit rows of the path table), the
-optimistic side, and no physical fix was found: such a port keeps its vias and its island as any mixed port, carries
-Port.relief (its relief pads) and a CAUTION, and its rail is not signed off (report.verdict: NOT SIGNED OFF, FAIL
-stays FAIL). One relief pad is enough: that pad's share of the current is in the form. A pad of a mixed port with no
-plate of its net on its layer (the gnd_trace form: Kria's C46, C56) is no relief.
+Relief form (rulings R8.7, R8.11; find_reliefs). A port on a path island (a mixed port, or a port with no node) is in
+the relief form where one of its pads of an island's net reaches its own plate on the pad's layer only through a
+thermal relief (_relief, ruling R8.5's detection kept as a classifier: the pad's connected copper of the net on that
+layer outside the plate touches the plate, lies wholly within RELIEF_MAX_M of it and holds no via of the net). The 2D
+model reads that form low against FastHenry (RELIEF_MISS: path_mixed_rail_spokes, path_mixed_rail_spokes_far, the
+known-limit rows of the path table), the optimistic side, and no physical fix was found: such a port keeps its nodes
+and its islands as any port on islands, carries Port.relief (its relief pads) and a CAUTION, and its rail is not
+signed off (report.verdict: NOT SIGNED OFF, FAIL stays FAIL). One relief pad is enough: that pad's share of the
+current is in the form. A pad with no plate of its net on its layer (the gnd_trace form: Kria's C46, C56) is no
+relief.
 
 Copper. The island's net on every copper layer (tracks, arcs, pads, fills and via pads, as geometry.copper) inside the
 window, less the plate region of each cavity whose plate of that net lies on that layer: Cavity.poly with its holes
@@ -1869,11 +1870,12 @@ def _net_islands(ctx: _Ctx, net: str, cands: list[tuple[Port, list[Pad]]]) -> tu
 
 def find_islands(board: Board, spec: RailSpec, cavities: list[Cavity], ports: list[Port]
                  ) -> tuple[list[PathIsland], list[Note]]:
-    """Path islands of the rail (module docstring): for every port of `ports` (find_ports) with no node, the copper
-    outside the plates from its pads of spec.net and of spec.ref_net (those not on a plate of their net) to the
-    plates, reduced jointly per island. Islands of spec.net first, then of spec.ref_net, each in the order of their
-    first port; notes for the ports left out (no plate within PATH_WINDOW_MAX_M, a singular network) and the
-    islands' own CAUTIONs, never an exception."""
+    """Path islands of the rail (module docstring): for every port of `ports` (find_ports) with no node, and every
+    mixed port (module docstring: Which ports), the copper outside the plates from its pads of each net it is searched
+    on (_Ctx.searched: spec.net and spec.ref_net with no node, the other net alone for a mixed port; those pads not on
+    a plate of their net) to the plates, reduced jointly per island. Islands of spec.net first, then of spec.ref_net,
+    each in the order of their first port; notes for the ports left out (no plate within PATH_WINDOW_MAX_M, a
+    singular network) and the islands' own CAUTIONs, never an exception."""
     ctx = _Ctx(board, spec, cavities, ports)
     islands: list[PathIsland] = []
     notes: list[Note] = []
@@ -1892,38 +1894,42 @@ def find_islands(board: Board, spec: RailSpec, cavities: list[Cavity], ports: li
 
 
 def path_nets(board: Board, spec: RailSpec, cavities: list[Cavity], ports: list[Port]) -> dict[str, tuple[str, ...]]:
-    """Per port of `ports` with no node: the nets (spec.net, then spec.ref_net) on which it has pads off the plates,
-    the pads find_islands searches from (module docstring: Which ports). Such a port is in the plane model only with
-    an island of each of these nets (ruling R4.8: the plane run leaves out a port find_islands left out on either)."""
+    """Per port of `ports` that find_islands searches (module docstring: Which ports), and every port with no node:
+    the nets (spec.net, then spec.ref_net) on which it has pads off the plates that the search starts from (with no
+    node, both nets' pads; a mixed port, the other net's alone; () for a port with no node and no pad off a plate). A
+    port with no node is in the plane model only with an island of each of these nets (ruling R4.8: the plane run
+    leaves out a port find_islands left out on either); a mixed port left out keeps its flat fallback (run._paths)."""
     ctx = _Ctx(board, spec, cavities, ports)
     return {p.name: nets for p in ports if (nets := ctx.searched(p)) or not p.nodes}
 
 
 def find_reliefs(board: Board, spec: RailSpec, cavities: list[Cavity], ports: list[Port], islands: list[PathIsland]
                  ) -> tuple[list[Port], list[Note]]:
-    """The relief form (module docstring; ruling R8.7): `ports` (the plane run's kept ports, connection "path" on
-    `islands`) with Port.relief set on each mixed port (via nodes, on a path island of the other net) whose pads of
-    the island's net include one that reaches its plate only through a thermal relief (_relief), and one CAUTION per
-    such port naming those pads, the FastHenry cases of the form and the 2D model's miss on each (relief_miss). Any
-    other port, and a mixed port with no such pad, is returned as given. A classifier only: no port's nodes, branches
-    or islands change."""
+    """The relief form (module docstring; rulings R8.7, R8.11): `ports` (the plane run's kept ports, connection
+    "path" on `islands`) with Port.relief set on each port on a path island (a mixed port: via nodes, an island of the
+    other net; or a port with no node: an island on each net it has pads off the plates of) whose pads of an island's
+    net include one that reaches its plate only through a thermal relief (_relief), and one CAUTION per such port
+    naming those pads, the FastHenry cases of the form and the 2D model's miss on each (relief_miss). Any other port,
+    and a port on islands with no such pad, is returned as given. A classifier only: no port's nodes, branches or
+    islands change."""
     ctx = _Ctx(board, spec, cavities, ports)
     out: list[Port] = []
     notes: list[Note] = []
     for port in ports:
-        nets = [isl.net for isl in islands if port.name in isl.ports]
-        found = {} if not port.nodes or len(nets) != 1 else {
-            q.number: layer for q in ctx.pads_off_plate(port, nets[0]) if (layer := _relief(ctx, q, nets[0]))}
+        found = {net: f for net in dict.fromkeys(isl.net for isl in islands if port.name in isl.ports)
+                 if (f := {q.number: layer for q in ctx.pads_off_plate(port, net) if (layer := _relief(ctx, q, net))})}
         if not found:
             out.append(port)
             continue
-        out.append(replace(port, relief=tuple(found)))
-        net, one, layers = nets[0], len(found) == 1, ", ".join(dict.fromkeys(found.values()))
-        notes.append(Note(f"{port.name} ({port.kind}): its {net} {'pad' if one else 'pads'} {', '.join(found)} "
-                          f"{'reaches' if one else 'reach'} the {net} plate on {layers} only through a thermal relief "
-                          f"(copper within {RELIEF_MAX_M * 1e3:g} mm of the plate, no {net} via): the 2D model reads "
-                          f"that form low against FastHenry ({relief_miss()}), so the rail is not signed off on it",
-                          CAUTION))
+        out.append(replace(port, relief=tuple(n for f in found.values() for n in f)))
+        how = " and ".join(f"its {net} {'pad' if len(f) == 1 else 'pads'} {', '.join(f)} "
+                           f"{'reaches' if len(f) == 1 else 'reach'} the {net} plate on "
+                           f"{', '.join(dict.fromkeys(f.values()))} only through a thermal relief"
+                           for net, f in found.items())
+        via = f"no {next(iter(found))} via" if len(found) == 1 else "no via of its net"
+        notes.append(Note(f"{port.name} ({port.kind}): {how} (copper within {RELIEF_MAX_M * 1e3:g} mm of the plate, "
+                          f"{via}): the 2D model reads that form low against FastHenry ({relief_miss()}), so the rail "
+                          "is not signed off on it", CAUTION))
     return out, notes
 
 

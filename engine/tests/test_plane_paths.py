@@ -1666,3 +1666,46 @@ def test_mixed_port_coincident_legs_are_one_leg(monkeypatch):
     assert not b.fallback and not b.tied and b.note is None and not b.l.flags.writeable
     assert b.l[0, 0] == b.l[0, 1] == b.l[1, 0] == b.l[1, 1] == pytest.approx(1e-10, rel=1e-9)
 
+
+# ---- the relief form on a port with no node (ruling R8.11) ------------------------------------------------------
+
+# the spokes case with C1's GND vias moved off its pad: its GND pad runs a 0.25 mm GND trace in a clearance channel
+# of the F.Cu plate through R2's GND pad (the mounting search stops at a pad) to two GND vias into In1, so C1 has no
+# node; its VDD pad stays in its thermal relief (four spokes)
+NODELESS = {"holes": [["F.Cu", -3.62, -0.62, -2.38, 0.62], ["F.Cu", -1.62, -0.62, 5.0, 0.62],
+                      ["F.Cu", 1.2, 0.62, 2.1, 1.9]],
+            "tracks": [*SPOKES, ["GND", "F.Cu", -1, 0, 1.35, 0, 0.25], ["GND", "F.Cu", 1.95, 0, 4.5, 0, 0.25]],
+            "pads": [["C1", "1", "VDD", "F.Cu", -3, 0, 1.0, 1.0], ["C1", "2", "GND", "F.Cu", -1, 0, 1.0, 1.0],
+                     ["R2", "1", "GND", "F.Cu", 1.65, 0, 0.6, 0.6], ["R2", "2", "SW", "F.Cu", 1.65, 1.3, 0.6, 0.6]],
+            "vias": [["GND", 4.5, y, 0.2, 0.4, "F.Cu", "In1.Cu"] for y in (-0.25, 0.25)]}
+
+
+def test_relief_form_on_a_port_with_no_node_holds_the_rail(monkeypatch, demo_dc, demo_pdn):
+    """Ruling R8.11: the relief rule covers every port with a relief island, not only a mixed one. C1 of NODELESS
+    has no node and reaches the planes through two islands, its VDD pad's thermal relief and its GND trace: the plane
+    run's _paths flags it (paths.find_reliefs: Port.relief, one CAUTION naming the pad, the FastHenry cases and the
+    miss), its row carries "relief", and a rail that would otherwise pass is NOT SIGNED OFF (report.verdict)."""
+    from emsolver.pdn.plane import run as pr
+    from emsolver.report import verdict
+    monkeypatch.setattr(pr, "start", lambda fn: None)  # no path gate beside the build
+    board = _spokes_board(**NODELESS)
+    spec = RailSpec("VDD", 1.0, "", [])
+    cavities, _ = find_cavities(board, "VDD", "GND")
+    ports, stitches, port_notes = find_ports(board, spec, cavities, ["C1"])
+    assert [(p.name, p.nodes) for p in ports] == [("C1", ())]
+    kept, islands, _, _, notes = pr._paths(board, spec, cavities, ports, stitches, port_notes)
+    assert sorted((isl.net, isl.ports) for isl in islands) == [("GND", ("C1",)), ("VDD", ("C1",))]
+    (c1,) = kept
+    assert c1.connection == "path" and not c1.nodes and c1.relief == ("1",)
+    (note,) = [n for n in notes if "thermal relief" in n]
+    assert note.severity == CAUTION and note.endswith("so the rail is not signed off on it")
+    assert note.startswith("C1 (decap): its VDD pad 1 reaches the VDD plate on F.Cu only through a thermal relief")
+    assert paths.relief_miss() in note
+    (row,) = pr._port_rows(kept, islands, {})
+    assert row["relief"] == ["1"] and row["connection"] == "path"
+    dc = replace(demo_dc, passed=True)
+    pdn = replace(demo_pdn, markers={**demo_pdn.markers, "M1": None}, unconfirmed=[], ports=[row])
+    word, why = verdict([], dc, pdn, "validated", class_confirmed=True)
+    assert word == "NOT SIGNED OFF" and why.startswith("Checks pass, but C1 reaches its plate through a thermal relief")
+    plain = {k: v for k, v in row.items() if k != "relief"}
+    assert verdict([], dc, replace(pdn, ports=[plain]), "validated", class_confirmed=True)[0] == "PASS"

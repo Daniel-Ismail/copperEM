@@ -101,8 +101,9 @@ def verdict(findings: list[Finding], dc: DcResult, pdn: PdnResult, status: str, 
     (the app's rule, R27/R65: an automatic classification is not a sign-off). With budget_mode "rail+return" the DC
     check is every load's rail drop + own GND rise (`load_total_v`) against the budget; without a return result it is
     not evaluated and the reason says why (`return_error`): never a silent fallback to the rail drop alone. A port of
-    the rail's port model in the relief form (a PdnResult.ports row with "relief": paths.find_reliefs, ruling R8.7; the
-    2D model reads that form low against FastHenry) makes it NOT SIGNED OFF unless FAIL, naming the port."""
+    the rail's port model in the relief form (a PdnResult.ports row with "relief": any port on path islands, mixed or
+    with no node, paths.find_reliefs, rulings R8.7, R8.11; the 2D model reads that form low against FastHenry) makes
+    it NOT SIGNED OFF unless FAIL, naming the port."""
     findings = [f for f in findings if f.rule != "GND-RISE-COMBINED"]  # information only, never in a verdict
     fails = [f for f in findings if f.severity == "fail"]
     pdn_fail = [f for f in findings if f.rule in ("PDN-TARGET", "PDN-FMAX")]

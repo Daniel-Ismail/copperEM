@@ -172,8 +172,8 @@ class Port:
     plate_l: tuple[float, ...]  # per node: its barrel through the cavity's near plate, H (module docstring)
     notes: tuple[str, ...]  # why it has no node, if so
     connection: str = "vias"  # how it reaches the planes: "vias", "on_plate" (its nodes are its pads: rule A), "path"
-    relief: tuple[str, ...] = ()  # a mixed port's pads (numbers) on a thermal relief of their plate: the relief form,
-    # not signed off (paths.find_reliefs, ruling R8.7)
+    relief: tuple[str, ...] = ()  # a port's pads (numbers) on a thermal relief of their plate (a port on path islands,
+    # mixed or with no node): the relief form, not signed off (paths.find_reliefs, rulings R8.7, R8.11)
 
 
 @dataclass(frozen=True)
