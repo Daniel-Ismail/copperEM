@@ -70,21 +70,26 @@ in-plane links are dc.network's own (node_mask, inplane_links), not copies.
     layer's, never above the equal split's (Thomson).
   * F_pair of two facing conductors at distance g, widths w_n <= w_w: the microstrip factor at (w_n, g) where w_w >=
     3 w_n (a plane-like return), else the twin strip's by image theory, L' = 2 L'_ms(w_n, g / 2) (exact for equal
-    widths; mu0 g / w for wide pairs); 1 for two wide coppers.
+    widths; mu0 g / w for wide pairs); 1 where w_n is inf (a cell holding no copper).
   * Pairs (ruling R3.8, kept here): where a run's return is a cell of the other net's island of these ports (R3.3: a
     rail trace over its port's GND pour) or of one of this island's port ties (a pad: an equipotential terminal, no
-    link of the network), each the other's nearest copper, the return's gap is the pair's: the narrower of the two
-    takes mu0 g F_pair, the other none (PATH_PAIR_FLOOR of it, a zero kept finite); of equal widths, the one on the
-    layer with the lower stackup index, nearer the top (ruling R3.15: the pair's own, so both partner builds agree,
-    whatever their ports' order). A tie taking it leaves that energy to the part's mounting model, which holds its
-    pads. The other net's island is its copper outside its plates joined to these ports' pads of that net (layers as
-    above), found in this island's window.
+    link of the network), each the other's nearest copper (the other island's cell past that island's own copper: its
+    run's return, as its own build finds it, so a pour stacked over a partner cell does not hide the pair; Task 5's
+    path_stacked_parallel charged the gap twice, +59 %), the return's gap is the pair's: the narrower of the two takes
+    mu0 g F_pair, the other none (PATH_PAIR_FLOOR of it, a zero kept finite); of equal widths, the one on the layer
+    with the lower stackup index, nearer the top (ruling R3.15: the pair's own, so both partner builds agree, whatever
+    their ports' order). Against one of this island's port ties the island's cell takes it, whatever the widths: a
+    port on an island has no mounting branch (network.z_board), so nothing else holds the gap under its pads (Task 5's
+    path_pad_over_own_pour read 29 % low with the pad's side taking it). The other net's island is its copper outside
+    its plates joined to these ports' pads of that net (layers as above), found in this island's window.
   * h_ret: the island gets a CAUTION note when the return gaps of its runs with no copper facing them hold at least
     PATH_NO_FACING_SHARE of its inductive energy in the share solve (below; ruling R3.4): the rims of via pads in
     their antipads hold next to none, a trace with no plane under it nearly all, an out-and-back pair with nothing
     beyond it none.
-  * Local width w: a cell's nearest track's or arc's width where tracks hold most of its copper; pours, pads and via
-    pads are wide (w >= 10 h_ret, F = 1).
+  * Local width w: a cell's nearest track's or arc's width where tracks hold most of its copper; else (pours, pads
+    and via pads) its copper's chord through it, the smaller of the copper's x and y runs through the cell (_chord):
+    a pour strip w wide is the microstrip of its width, as a track of that width (F = 1 read a 5 mm pour at h_ret
+    0.435 mm, F = 0.79, 30 % high: Task 5's path_pour_4via).
   * Via barrels, the mounting model's barrel term: between two layers it connects, the barrel's flux is the cells'
     (the sheets' L hold the field down to the barrel, as the near closure's strips: mount_inductance, R20.5); each
     plate of copper it passes in an antipad (copper within its pad radius + ANTIPAD_REACH_M) adds
@@ -555,6 +560,7 @@ class _Build:
         self.error: str | None = None
         self.port_l: np.ndarray | None = None
         self._width_cov: dict = {}  # _local_width's coverages of copper not on this build's grids
+        self._chords: dict = {}  # _local_width's chords per (layer, net)
         self.ok = self._grid(bx)
         if self.ok:
             self._links()
@@ -1048,7 +1054,7 @@ class _Build:
         (layer r, g away; r = -1: none, g the farthest layer's): F the microstrip factor at (w, g); where the return is
         a cell of a pair (_pair_map) facing the link, R3.8's pair rule: the narrower of the two takes mu0 g F_pair /
         phi, the other PATH_PAIR_FLOOR of it (equal widths: the one on the layer of lower stackup index takes it,
-        ruling R3.15; a tie on that layer the energy its pad's mounting model holds)."""
+        ruling R3.15); where the return is one of this island's port ties, the link takes it."""
         c = MU0 * g * _f_strip(w, g) / phi
         for lay in np.unique(r[r >= 0]).tolist():
             pm = self._pair_map(lay)
@@ -1057,12 +1063,16 @@ class _Build:
             k = np.flatnonzero((r == lay) & pm[jj, ii])
             if not len(k):
                 continue
-            k = k[self._facing(lay, jj[k], ii[k]) == s[k]]  # each facing the other
+            mine = self._tie_at(lay, jj[k], ii[k])
+            face = self._facing(lay, jj[k], ii[k])
+            if (~mine).any():  # a partner cell's return: beyond its own island's copper (its run's, R3.11)
+                face[~mine] = self._facing(lay, jj[k][~mine], ii[k][~mine], skip=self._pairs)
+            keep = face == s[k]  # each facing the other
+            k, mine = k[keep], mine[keep]
             if not len(k):
                 continue
             name = self._names[lay]
             wp = np.full(len(k), np.inf)
-            mine = self._tie_at(lay, jj[k], ii[k])
             if (~mine).any():
                 wp[~mine] = self._local_width(name, self.ctx.other(self.net), jj[k][~mine], ii[k][~mine])
             if mine.any():
@@ -1070,6 +1080,7 @@ class _Build:
             wc = w[k]
             upper = s[k] < lay  # R3.15: stackup positions, the same from either side of the pair
             take = np.where(np.isclose(wc, wp, rtol=1e-6) | (np.isinf(wc) & np.isinf(wp)), upper, wc < wp)
+            take |= mine  # a tie never takes it: its port, on an island, has no mounting branch to hold it
             full = MU0 * g[k] * _f_pair(np.minimum(wc, wp), np.maximum(wc, wp), g[k]) / phi[k]
             c[k] = np.where(take, full, PATH_PAIR_FLOOR * full)
         return c
@@ -1140,9 +1151,11 @@ class _Build:
                 todo[hit] = False
         return out
 
-    def _facing(self, lay: int, jj: np.ndarray, ii: np.ndarray) -> np.ndarray:
+    def _facing(self, lay: int, jj: np.ndarray, ii: np.ndarray, skip: dict | None = None) -> np.ndarray:
         """Per cell of layer `lay` at (jj, ii): the stackup position of the nearest other layer holding rail or
-        reference copper there (coverage >= 1/2, any island's included), -1 for none (ruling R3.8's facing)."""
+        reference copper there (coverage >= 1/2, any island's included), -1 for none (ruling R3.8's facing). With
+        `skip` (per layer name, (ny, nx) cells of the other net's island: _partner), that island's copper is passed
+        over: a partner cell's run is its island's copper stacked with it, and the run faces what lies beyond it."""
         out = np.full(len(jj), -1, dtype=np.int64)
         other = self.ctx.other(self.net)
         for o in sorted((x for x in range(len(self._names)) if x != lay), key=lambda x: (self._zb[lay, x], x)):
@@ -1150,7 +1163,10 @@ class _Build:
             if not todo.any():
                 break
             name = self._names[o]
-            out[todo & (self._cov(name, self.net)[jj, ii] + self._cov(name, other)[jj, ii] >= 0.5)] = o
+            theirs = self._cov(name, other)[jj, ii]
+            if skip is not None and name in skip:
+                theirs = np.where(skip[name][jj, ii], 0.0, theirs)
+            out[todo & (self._cov(name, self.net)[jj, ii] + theirs >= 0.5)] = o
         return out
 
     def _currents(self, v: np.ndarray) -> np.ndarray:
@@ -1180,21 +1196,25 @@ class _Build:
         return out
 
     def _local_width(self, layer: str, net: str, jj: np.ndarray, ii: np.ndarray) -> np.ndarray:
-        """Per cell of `net` on `layer` at (jj, ii): the local copper width, the width of its nearest track or arc where
-        tracks hold most of its copper, else inf (pours, pads, via pads: w >= 10 h_ret, F = 1)."""
+        """Per cell of `net` on `layer` at (jj, ii): the local copper width (module docstring: L), the width of its
+        nearest track or arc where tracks hold most of its copper, else its copper's chord through it (_chord: pours,
+        pads, via pads); inf where it holds none."""
         h = PATH_H_M
+        key = (layer, net)
         if net == self.net and layer in self.layers and not self.component_only:
             k = self.layers.index(layer)
             cov, wide, (lines, widths) = self.grids[k].coverage, self.wide_cov[k], self.lines[k]
         else:
-            key = (layer, net)
             if key not in self._width_cov:
                 full, wide_g, lw = self.ctx.window(layer, net, self.bx)
                 sub = self.ctx.sub(net)
                 self._width_cov[key] = (_coverage(full, self.bounds, h, sub), _coverage(wide_g, self.bounds, h, sub),
                                         lw)
             cov, wide, (lines, widths) = self._width_cov[key]
-        out = np.full(len(jj), np.inf)
+        if key not in self._chords:
+            self._chords[key] = _chord(np.asarray(cov, dtype=np.float64), h)
+        chord = self._chords[key][jj, ii]
+        out = np.where(chord > 0, chord, np.inf)
         track = wide[jj, ii] < 0.5 * np.maximum(cov[jj, ii], 1e-12)
         if lines and track.any():
             pts = shapely.points(np.stack([self.bounds[0] + (ii[track] + 0.5) * h,
@@ -1625,6 +1645,23 @@ def _inside(poly, xy) -> tuple[float, float]:
     return float(p.x), float(p.y)
 
 
+def _chord(cov: np.ndarray, h: float) -> np.ndarray:
+    """(ny, nx) per cell of a coverage grid: its copper's chord through it, the smaller of the copper's x and y runs
+    through the cell (a run: cells in a row (column) holding copper, unbroken; its length the sum of their coverages
+    times h); 0 where the cell holds none."""
+
+    def runs(c: np.ndarray) -> np.ndarray:  # along x (axis 1)
+        m = c > 0
+        start = m & ~np.pad(m, ((0, 0), (1, 0)))[:, :-1]
+        label = np.cumsum(start.reshape(-1)) - 1  # a row's first copper cell starts a run: no run spans two rows
+        on = m.reshape(-1)
+        out = np.zeros(c.size)
+        out[on] = np.bincount(label[on], weights=c.reshape(-1)[on])[label[on]]
+        return out.reshape(c.shape)
+
+    return np.minimum(runs(cov), runs(cov.T).T) * h
+
+
 def _f_strip(w: np.ndarray, h) -> np.ndarray:
     """The microstrip fringing factor microstrip_l_per_m(w, h) w / (mu0 h) per element; 1 where w is inf (wide
     copper). Evaluated once per distinct (w, h)."""
@@ -1643,7 +1680,7 @@ def _f_pair(w_n: np.ndarray, w_w: np.ndarray, h) -> np.ndarray:
     """F_pair of two facing conductors (rulings R3.8, R3.11), w_n the narrower local width, w_w the wider, h their
     distance: the microstrip factor at (w_n, h) where w_w >= 3 w_n (a plane-like return), else the twin strip's by
     image theory, L' = 2 L'_ms(w_n, h / 2): 2 microstrip_l_per_m(w_n, h / 2) w_n / (mu0 h), the microstrip factor at
-    (w_n, h / 2). 1 for two wide coppers."""
+    (w_n, h / 2). 1 where w_n is inf."""
     w_n = np.asarray(w_n, dtype=np.float64).reshape(-1)
     h = np.broadcast_to(np.asarray(h, dtype=np.float64), w_n.shape)
     out = _f_strip(w_n, h)
