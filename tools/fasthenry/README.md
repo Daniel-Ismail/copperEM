@@ -18,8 +18,8 @@ footprints and the demo's C10, C30, U1 and U3. It gates case 5 and the near clos
 draw the decap the way the model draws it, so they cannot show an error in that drawing. See "Physical copper"
 below.
 
-A fifth set draws copper the plates do not hold (`PATH_CASES`, "path_cases", the copper-path plan's Task 5): traces,
-pours and pads that carry a part's current to the plane pair, the plane model's path islands and bridges
+A fifth set draws copper the plates do not hold (`PATH_CASES`, "path_cases", the copper-path plan's Tasks 5 and 8b):
+traces, pours and pads that carry a part's current to the plane pair, the plane model's path islands and bridges
 (`engine/src/emsolver/pdn/plane/paths.py`). It gates case 9 (`validation/test_plane_paths.py`, `paths_validated`).
 See "Path islands and pads on plates" below.
 
@@ -72,6 +72,11 @@ python3 tools/fasthenry/make_cases.py --run --jobs 4 --only path_strip_w{0.2,0.5
     path_pour_4via path_pour_4via_dc path_far_ref path_two_decaps path_trace_over_own_gnd path_twin_narrow \
     path_stacked_parallel path_out_and_back path_pad_over_own_pour path_bridge_split_plane path_both_nets \
     path_bridge_two_nets   # the path cases (bash braces): a few minutes each, 19 min in all on 4 cores
+python3 tools/fasthenry/make_cases.py --run --jobs 2 --only path_mixed_gnd_trace path_mixed_rail_spokes
+    # Task 8b's mixed ports: 8 min 40 s for the pair
+python3 tools/fasthenry/make_cases.py --run --jobs 2 --only path_mixed_rail_spokes_far path_on_plate_gnd_vias
+    # held out (ruling R8.5): 13 min 29 s for the pair
+python3 tools/fasthenry/make_cases.py --run --only path_on_plate_via_in_pad   # held out (ruling R8.6): 11 min 9 s
 ```
 
 This rewrites `cases/*.inp` and `engine/src/emsolver/pdn/mount_l_cases.json` (geometry of each case, the solved
@@ -309,7 +314,7 @@ The bracketed near values are case 7's own near deck. The fit-set variants and t
 FastHenry reproduces their values. The arbitration's hole on/off decks (task-20d-cavity-arbitration.md §2) put only
 4 pH of case 7's 0402 shortfall on the antipad; the rest stays with the hole filled.
 
-## Path islands and pads on plates (`PATH_CASES`, "path_cases", copper-path plan Task 5)
+## Path islands and pads on plates (`PATH_CASES`, "path_cases", copper-path plan Tasks 5 and 8b)
 
 Each case draws a part whose current reaches the plane pair through copper the plates do not hold (traces, pours,
 pads: the plane model's path islands and bridges, `engine/src/emsolver/pdn/plane/paths.py`), as the whole chain: the
@@ -380,7 +385,26 @@ pitch and adds filaments across the tracks, `inp_path(c, 0.5)`, a one-off study 
 | path_pad_over_own_pour | 517.86 | 511.24 (−1.28 %) |
 | path_bridge_split_plane | 3219.20 | (stopped unsolved after 47 min at 6.9 GB) |
 | path_both_nets | 2491.87 | |
+| path_mixed_gnd_trace | 2119.96 | |
+| path_mixed_rail_spokes (known limit) | 474.20 | |
+| path_mixed_rail_spokes_far (held out; known limit) | 1093.58 | |
+| path_on_plate_gnd_vias (held out) | 536.08 | |
+| path_on_plate_via_in_pad (held out) | 433.79 | |
 | path_bridge_two_nets (informational) | 7546.36 | |
+
+**Mixed ports and the relief form** (copper-path plan Task 8b; rulings R8.2, R8.5-R8.7). A mixed port has vias on one
+net and only copper outside the plates on the other (Kria's C46 and C56: a GND pad on a track; J_SOM240_1: rail pads
+joined to the F.Cu rail fill by thermal spokes). path_mixed_gnd_trace is the track form: an 0402's VDD via in its pad
+into the In2 VDD plate, its GND pad's 0.25 mm F.Cu track (5.3 mm, through R2's GND pad) to two vias into the In1 GND
+plate. path_mixed_rail_spokes is the relief form: a decap's GND pad with two vias into In1 under the F.Cu VDD plate, its
+VDD pad 0.12 mm inside a hole of that plate joined to it by four 0.3 mm spokes. The held-out cases were written and
+solved before any fix they test was scored, and "(held out)" ends their description: path_mixed_rail_spokes_far (the
+spokes case with its GND vias 2 mm along a track beyond the GND pad, in a 0.12 mm clearance of the plate),
+path_on_plate_gnd_vias (an 0402-like decap whose VDD pad lies in the F.Cu VDD plate, no relief, its GND pad in a
+clearance of it with two vias beside it into In1) and path_on_plate_via_in_pad (the same with the two GND vias inside
+the GND pad, 0.26 mm apart: a first deck with them 0.24 mm apart read 435.04 pH, but the plane model refuses
+overlapping barrels). The two relief-form cases are known limits of the plane model (2D -31.41 % and -30.11 %:
+`validation/test_plane_paths.py`); the plane run flags a port in that form and its rail is not signed off.
 
 The cells x 1/2 deck of path_pad_over_own_pour stops FastHenry at "Contact equiv point not in plane!" (the pad
 plane's `equiv_rect` centre lands on a cell edge there); the value above is that deck with the centre moved 0.13 um
