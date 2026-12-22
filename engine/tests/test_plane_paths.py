@@ -10,6 +10,7 @@ from __future__ import annotations
 import itertools
 import math
 import re
+import time
 
 import numpy as np
 import pytest
@@ -28,7 +29,7 @@ from emsolver.model import (
 )
 from emsolver.notes import INFO
 from emsolver.pdn.mounting import microstrip_l_per_m
-from emsolver.pdn.plane import paths
+from emsolver.pdn.plane import mesh, paths
 from emsolver.pdn.plane.cavities import find_cavities
 from emsolver.pdn.plane.paths import (
     PATH_MAX_NODES,
@@ -648,10 +649,12 @@ def _piece(cavities, node) -> tuple[int, int]:
 def _load(ref: str, x: float, y: float = 0.0, vdd_layers=("F.Cu", "B.Cu"), gnd_layers=("In1.Cu", "B.Cu"),
           more: tuple[tuple[float, float], ...] = ()):
     """A load on B.Cu: its VDD pad at (x, y) (and one more at each point of `more`) with a via (vdd_layers) up into the
-    VDD plate above it, its GND pad 1.5 mm to the right with a via (gnd_layers) to the GND on In1."""
+    VDD plate above it (none for an empty vdd_layers), its GND pad 1.5 mm to the right with a via (gnd_layers) to the
+    GND on In1."""
     pads = [("1", "VDD", x, y, 0.6, 0.6), ("2", "GND", x + 1.5, y, 0.6, 0.6)]
     pads += [(str(3 + k), "VDD", px, py, 0.6, 0.6) for k, (px, py) in enumerate(more)]
-    vias = [Via("VDD", (px * MM, py * MM), 0.4 * MM, 0.2 * MM, vdd_layers) for px, py in ((x, y), *more)]
+    vias = [Via("VDD", (px * MM, py * MM), 0.4 * MM, 0.2 * MM, vdd_layers) for px, py in ((x, y), *more)
+            if vdd_layers]
     if gnd_layers:
         vias.append(Via("GND", ((x + 1.5) * MM, y * MM), 0.4 * MM, 0.2 * MM, gnd_layers))
     return _part(ref, "B.Cu", pads), vias
@@ -660,18 +663,20 @@ def _load(ref: str, x: float, y: float = 0.0, vdd_layers=("F.Cu", "B.Cu"), gnd_l
 SPEC_U1 = RailSpec("VDD", 1.0, "R1", [("U1", 1.0)], port_ref="U1")
 
 
-def _split_board(trace: bool = True, stitch: bool = False, c1: bool = False):
+def _split_board(trace: bool = True, stitch: bool = False, c1: bool = False, u1_via: bool = True, s: float = 10.0):
     """A VDD plate on F.Cu split into A (x -20..-10) and B (x 0..10, both |y| <= 5) over one GND fill on In1 (x
     -25..15, |y| <= 10): the F.Cu/In1 cavity's two pieces. R1's VDD pad (the regulator's 0R link) lies on A, the load
     U1 (B.Cu) has its VDD via up into B. With `trace`, a 10 mm, 0.5 mm VDD trace on F.Cu joins A and B (x -10..0,
     y = 0). With `stitch`, a VDD plate on In2 under everything and a VDD via F.Cu-In2 in each piece (the In1/In2
     cavity: a stitch joins each piece to it). With `c1`, the decap C1 has its VDD pad on the trace (x -5) and its GND
-    pad 1.5 mm off it, with a via to In1 5 mm from either piece (no node: its islands reach the plates)."""
-    zones = [_zone("VDD", "F.Cu", -20, -5, -10, 5), _zone("VDD", "F.Cu", 0, -5, 10, 5),
-             _zone("GND", "In1.Cu", -25, -10, 15, 10)]
+    pad 1.5 mm off it, with a via to In1 5 mm from either piece (no node: its islands reach the plates). Without
+    `u1_via`, U1's pads have no vias: no copper joins it to the planes. With `s`, pieces of s x s mm (A x -10-s..-10,
+    B x 0..s, |y| <= s / 2; GND 5 mm beyond them), R1 and U1 at their centres (R1's pad 2 mm off the axis)."""
+    zones = [_zone("VDD", "F.Cu", -10 - s, -s / 2, -10, s / 2), _zone("VDD", "F.Cu", 0, -s / 2, s, s / 2),
+             _zone("GND", "In1.Cu", -15 - s, -s / 2 - 5, s + 5, s / 2 + 5)]
     tracks = [_track("VDD", "F.Cu", (-11, 0), (1, 0), 0.5)] if trace else []
-    load, vias = _load("U1", 5)
-    parts = [_link("R1", -15, 2), load]
+    load, vias = _load("U1", s / 2) if u1_via else _load("U1", s / 2, vdd_layers=(), gnd_layers=())
+    parts = [_link("R1", -10 - s / 2, 2), load]
     if stitch:
         zones.append(_zone("VDD", "In2.Cu", -25, -10, 15, 10))
         vias += [Via("VDD", (x * MM, -3 * MM), 0.4 * MM, 0.2 * MM, ("F.Cu", "In2.Cu")) for x in (-15, 5)]
@@ -831,9 +836,9 @@ def test_portless_island_group_rule():
 
 
 def _slot_board():
-    """The bridge's net (module docstring): the VDD plate on In2 is whole (x -20..10, |y| <= 5) over GND on In1 (the
-    In1/In2 cavity, one piece P), and over GND on B.Cu with a slot (x -6..-4, |y| < 7) splitting its overlap with the
-    VDD in two (the In2/B.Cu cavity's pieces A and B); the B.Cu GND is one fill (around the slot's ends). R1 and U1
+    """A shared plate (module docstring: Bridges): the VDD plate on In2 is whole (x -20..10, |y| <= 5) over GND on In1
+    (the In1/In2 cavity, one piece P), and over GND on B.Cu with a slot (x -6..-4, |y| < 7) splitting its overlap with
+    the VDD in two (the In2/B.Cu cavity's pieces A and B); the B.Cu GND is one fill (around the slot's ends). R1 and U1
     sit on B.Cu with their VDD vias up into In2 (nodes in A and B); nothing stitches the cavities."""
     gnd_b = [(-25, -10, -6, 10), (-4, -10, 15, 10), (-6, 7, -4, 10), (-6, -10, -4, -7)]
     zones = [_zone("VDD", "In2.Cu", -20, -5, 10, 5), _zone("GND", "In1.Cu", -25, -10, 15, 10),
@@ -844,12 +849,254 @@ def _slot_board():
     return _board(zones, [], [r1, u1], vias=vias)
 
 
-def test_piece_on_a_shared_plate_bridges_on_the_other_net():
-    """The bridge's net: A and B are one VDD plate (both lie on the In2 VDD that P, the other cavity's piece, holds
-    whole), and both fills run on (the B.Cu GND around the slot): the plates' GND is what is split, so the bridge is
-    the B.Cu GND around the slot's ends, on GND (Kria's PS_1V2 C44). A VDD bridge has no copper here."""
+def test_piece_on_a_shared_plate_sums_both_crossings():
+    """R3b.7 (c), on _slot_board: A and B lie on one In2 VDD polygon (the plate P, the other cavity's piece, holds it
+    whole) and on one B.Cu GND polygon (the fill runs around the slot's ends): apart on neither net by their plates,
+    yet apart in the plane model. Both crossings, in series: the B.Cu GND around the slot's ends (the larger L, the
+    island stamped) and the In2 VDD over the slot (in P's region, which holds no node: copper a bridge may pass), with
+    the series CAUTION."""
     board = _slot_board()
-    bridges, _, cavities, _ = _bridges(board, SPEC_U1)
+    bridges, notes, cavities, _ = _bridges(board, SPEC_U1)
     assert [b.net for b in bridges] == ["GND"]
     want = {_piece(cavities, _ports_of(board, ref)[0]) for ref in ("R1", "U1")}
     assert len(want) == 2 and {_piece(cavities, e) for e in bridges[0].entries} == want
+    assert [n.severity for n in notes if "summed in series" in n] == ["caution"]
+    assert [n for n in notes if "of VDD copper and" in n and "of GND copper in series" in n]
+
+
+def test_pieces_place_nodes_by_the_mesh_rule():
+    """R3b.8: the plate piece holding a node is the mesh's own choice (mesh._nearest_part: the part containing it, else
+    the nearest, ties to the first), one function for both, so a change of the rule lands in both."""
+    assert paths._nearest_part is mesh._nearest_part
+
+
+def test_missing_sign_off_group_gives_the_caution():
+    """R3b.8: the sign-off port U1 has no node (its pads have no vias) and no island (no copper of it reaches a plate):
+    no group is the sign-off's, so no piece can be checked for a bridge. A CAUTION says so, where the search returned
+    nothing and said nothing before."""
+    bridges, notes, _, _ = _bridges(_split_board(u1_via=False), SPEC_U1)
+    assert bridges == []
+    mine = [n for n in notes if "sign-off" in n]
+    assert mine == ["VDD sign-off port U1 has no node on the planes: plate pieces were not checked for bridges"]
+    assert mine[0].severity == "caution"
+
+
+def _edge_spans(build) -> list[float]:
+    """The largest distance between two cell centres of each plate-edge entry of a build, before folding."""
+    h, out = paths.PATH_H_M, []
+    for e in build.entries:
+        if e.key is None:
+            xy = np.stack([build.c_i[e.cells], build.c_j[e.cells]], 1) * h
+            out.append(float(np.sqrt(((xy[:, None] - xy[None]) ** 2).sum(-1)).max()))
+    return out
+
+
+def test_contact_run_is_split_into_chains_along_the_plate_edge(monkeypatch):
+    """R3b.2: on _slot_board the free B.Cu GND wraps around piece A on three sides (y = 5, x = -20, y = -5): one contact
+    run, U-shaped. Ordered along its principal axis (x), its segments tied cells of the two long sides (y = -4.95 and
+    4.95 mm) into one entry, its node in the middle of the plate. Chains along the plate's edge first: no entry ties
+    cells farther apart than PATH_EDGE_SEG_M plus one cell."""
+    built = []
+
+    class Spy(paths._BridgeBuild):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            built.append(self)
+
+    monkeypatch.setattr(paths, "_BridgeBuild", Spy)
+    _bridges(_slot_board(), SPEC_U1)
+    gnd = [b for b in built if b.net == "GND" and b.reached]
+    assert gnd
+    for b in gnd:
+        spans = _edge_spans(b)
+        assert len(spans) > 20 and max(spans) <= paths.PATH_EDGE_SEG_M + paths.PATH_H_M + 1e-9
+
+
+def _spy_bridge_builds(monkeypatch) -> list:
+    """Every bridge build of the search, recorded as it is made."""
+    built = []
+
+    class Spy(paths._BridgeBuild):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            built.append(self)
+
+    monkeypatch.setattr(paths, "_BridgeBuild", Spy)
+    return built
+
+
+def test_bridge_between_large_pieces_keeps_its_window_and_values():
+    """R3b.6 (I1): _split_board with pieces of 60 x 60 mm: a bridge's plate cells are its terminals, not unknowns, so
+    its window is the floating piece buffered by w (not its box), the pieces' interiors are left out of the raster and
+    the budget counts the copper outside the plates. The bridge is found (it was not: the first window's plates alone
+    filled PATH_MAX_CELLS from 50 mm pieces on), its R and L within 1 % of the 10 mm pieces' (the trace's), in under 5 s
+    (ruling R3.6)."""
+    small, _, _, _ = _bridges(_split_board(), SPEC_U1)
+    t0 = time.perf_counter()
+    large, notes, _, _ = _bridges(_split_board(s=60.0), SPEC_U1)
+    dt = time.perf_counter() - t0
+    assert [b.key for b in small] == [b.key for b in large] == ["BVDD.0"]
+    assert large[0].r_dc.shape == (1, 1) and not [n for n in notes if n.severity == "caution"]
+    assert large[0].r_dc[0, 0] == pytest.approx(small[0].r_dc[0, 0], rel=0.01)
+    assert large[0].l[0, 0] == pytest.approx(small[0].l[0, 0], rel=0.01)
+    assert dt < 5.0
+
+
+def test_bridge_budget_counts_the_copper_outside_the_plates(monkeypatch):
+    """R3b.6: on _split_board, a budget above the trace's cells but below the plates' rims and the trace together finds
+    the bridge (the plate cells are not counted); a budget below the first window's own copper outside the plates
+    (the trace's first 4 mm) stops the search there, first window included: no bridge, and A's CAUTION names the
+    window and the budget."""
+    built = _spy_bridge_builds(monkeypatch)
+    monkeypatch.setattr(paths, "PATH_MAX_CELLS", 1000)
+    bridges, _, _, _ = _bridges(_split_board(), SPEC_U1)
+    assert [b.key for b in bridges] == ["BVDD.0"]
+    last = built[-1]
+    assert not last.over_budget and last.n_free <= 1000 < last.n_cells
+    built.clear()
+    monkeypatch.setattr(paths, "PATH_MAX_CELLS", 100)
+    bridges, notes, _, _ = _bridges(_split_board(), SPEC_U1)
+    assert bridges == [] and len(built) == 1 and built[0].over_budget and built[0].n_free > 100
+    mine = [n for n in notes if "plate piece" in n]
+    assert mine == [("F.Cu plate piece at (-15, 0) mm of VDD reaches no other piece of its planes within 4 mm "
+                     "(search stopped at 4 mm: cell budget): its ports couple to the rest only through the planes' "
+                     "capacitance")]
+    assert mine[0].severity == "caution"
+
+
+def _tied(isl, idx: list[int]) -> tuple[float, float]:
+    """(R, L) of a bridge with its entries `idx` tied together and every other entry at 0: 1 / the sum of their block
+    of the terminal admittance (the island's matrices are referenced to entries[0])."""
+    out = []
+    for z in (isl.r_dc, isl.l):
+        y = np.linalg.inv(z)
+        t = len(z) + 1
+        full = np.zeros((t, t))
+        full[1:, 1:], full[0, 1:], full[1:, 0], full[0, 0] = y, -y.sum(0), -y.sum(1), y.sum()
+        out.append(1.0 / full[np.ix_(idx, idx)].sum())
+    return out[0], out[1]
+
+
+def _force(monkeypatch, net: str) -> None:
+    """Every floating group's bridge on `net` alone (the net choice bypassed)."""
+    monkeypatch.setattr(paths._Pieces, "choose", lambda self, spec: {g: (net,) for g in self.floating})
+
+
+def _split_reference_board(half: float = 10.0, hy: float = 5.0):
+    """R3b.7 (I2; the review's probe big_split2.py 10 5): a whole VDD plate on F.Cu (|x| <= half, |y| <= hy) over GND
+    on In1 split at |x| < 1 (fills x <= -1 and >= 1, 5 mm beyond the VDD), GND planes on In2 and B.Cu under all; a GND
+    via In1-B.Cu in each half (x = -/+ half / 2, y = -hy / 2) and U1's GND via join each In1 half to them. R1's VDD
+    pad on the left piece, U1's vias into the right one."""
+    zones = [_zone("VDD", "F.Cu", -half, -hy, half, hy), _zone("GND", "In1.Cu", -half - 5, -hy - 5, -1, hy + 5),
+             _zone("GND", "In1.Cu", 1, -hy - 5, half + 5, hy + 5),
+             _zone("GND", "In2.Cu", -half - 5, -hy - 5, half + 5, hy + 5),
+             _zone("GND", "B.Cu", -half - 5, -hy - 5, half + 5, hy + 5)]
+    load, vias = _load("U1", half / 2, gnd_layers=("In1.Cu", "B.Cu"))
+    vias += [Via("GND", (x * MM, -hy / 2 * MM), 0.4 * MM, 0.2 * MM, ("In1.Cu", "B.Cu")) for x in (-half / 2, half / 2)]
+    return _board(zones, [], [_link("R1", -half / 2, 2), load], vias=vias)
+
+
+def test_split_reference_under_a_whole_rail_plate_bridges_on_its_net():
+    """R3b.7 (a, b): the pieces lie on one VDD polygon (F.Cu), so they are joined on VDD; their GND plates (In1) are two
+    polygons: apart on GND alone, the bridge is on GND (R3b.1's default put it on VDD: the VDD strip over the gap,
+    0.0983 mOhm, 0.108 nH, which leaves out the GND path between the In1 halves). Its R and L, R1's piece's entries tied
+    and the rest at 0, within 1 % of the review's probe with the net forced to GND at 6f12d00 (force_gnd.py 10 5:
+    0.881997 mOhm, 0.406431 nH): the In1 halves through the vias and the In2 and B.Cu planes. No series CAUTION."""
+    board = _split_reference_board()
+    bridges, notes, cavities, _ = _bridges(board, SPEC_U1)
+    assert [(b.key, b.net) for b in bridges] == [("BGND.0", "GND")]
+    a_piece = _piece(cavities, _ports_of(board, "R1")[0])
+    idx = [q for q, e in enumerate(bridges[0].entries) if _piece(cavities, e) == a_piece]
+    r, lh = _tied(bridges[0], idx)
+    assert r == pytest.approx(0.881997e-3, rel=0.01) and lh == pytest.approx(0.406431e-9, rel=0.01)
+    assert not [n for n in notes if "summed in series" in n]
+    info = [n for n in notes if n.severity == INFO and "joins the rest" in n]
+    m = re.fullmatch(r"In1\.Cu plate piece at \(-5\.5, 0\) mm joins the rest of the GND planes through (\S+) mm of "
+                     r"copper: (\S+) mOhm, (\S+) nH", info[0])
+    assert len(info) == 1 and m is not None and (m[2], m[3]) == (f"{r * 1e3:.3g}", f"{lh * 1e9:.3g}")
+
+
+def _both_split_board(gnd_trace: bool = True):
+    """R3b.7 (c): the VDD plate on F.Cu and the GND under it on In1 both split at x -10..0: VDD A (x -20..-10) and B (x
+    0..10, |y| <= 5) over GND fills x -25..-10 and 0..15 (|y| <= 10), the F.Cu/In1 cavity's pieces A and B, apart on
+    both nets; a GND plane on B.Cu under all (U1's GND via joins it to B). A 1 mm VDD trace on F.Cu (y = 0) crosses
+    the gap, and, with `gnd_trace`, a 0.25 mm GND trace under its middle on In1. R1's VDD pad lies on A, U1's vias
+    enter B."""
+    zones = [_zone("VDD", "F.Cu", -20, -5, -10, 5), _zone("VDD", "F.Cu", 0, -5, 10, 5),
+             _zone("GND", "In1.Cu", -25, -10, -10, 10), _zone("GND", "In1.Cu", 0, -10, 15, 10),
+             _zone("GND", "B.Cu", -25, -10, 15, 10)]
+    tracks = [_track("VDD", "F.Cu", (-11, 0), (1, 0), 1.0)]
+    if gnd_trace:
+        tracks.append(_track("GND", "In1.Cu", (-11, 0), (1, 0), 0.25))
+    load, vias = _load("U1", 5)
+    return _board(zones, tracks, [_link("R1", -15, 2), load], vias=vias)
+
+
+def test_both_nets_split_sum_their_crossings_in_series(monkeypatch):
+    """R3b.7 (c): A is apart from B on VDD and on GND: both crossings, in series. The bridge is the one of the larger L
+    (A's entries tied, the rest at 0), re-referenced to an entry on B, with the other net's R and L added to A's block:
+    its R and L, A tied, are the sums of the two one-net bridges' (each forced alone) within 1 %. The series INFO
+    replaces the one-net INFO, and a CAUTION says the loop is approximate."""
+    board = _both_split_board()
+    one = {}
+    for net in ("VDD", "GND"):
+        with monkeypatch.context() as m:
+            _force(m, net)
+            got, _, cavities, _ = _bridges(board, SPEC_U1)
+        assert [b.net for b in got] == [net]
+        a_piece = _piece(cavities, _ports_of(board, "R1")[0])
+        one[net] = (*_tied(got[0], [q for q, e in enumerate(got[0].entries) if _piece(cavities, e) == a_piece]),
+                    got[0])
+    stamped = max(("VDD", "GND"), key=lambda n: one[n][1])
+    bridges, notes, cavities, _ = _bridges(board, SPEC_U1)
+    assert [(b.key, b.net) for b in bridges] == [(f"B{stamped}.0", stamped)]
+    b = bridges[0]
+    a_piece = _piece(cavities, _ports_of(board, "R1")[0])
+    b_piece = _piece(cavities, _ports_of(board, "U1")[0])
+    assert _piece(cavities, b.entries[0]) == b_piece  # the reference: an entry on the sign-off's piece
+    r, lh = _tied(b, [q for q, e in enumerate(b.entries) if _piece(cavities, e) == a_piece])
+    assert r == pytest.approx(one["VDD"][0] + one["GND"][0], rel=0.01)
+    assert lh == pytest.approx(one["VDD"][1] + one["GND"][1], rel=0.01)
+    assert len(b.entries) == len(one[stamped][2].entries)
+    layer = "F.Cu" if stamped == "VDD" else "In1.Cu"
+    info = [n for n in b.notes if n.severity == INFO and "joins the rest" in n]
+    m = re.fullmatch(rf"{re.escape(layer)} plate piece at \(-15, 0\) mm joins the rest of its planes through (\S+) mm "
+                     r"of VDD copper and (\S+) mm of GND copper in series: (\S+) mOhm, (\S+) nH", info[0])
+    assert len(info) == 1 and m is not None and info[0] in notes
+    assert float(m[1]) == pytest.approx(10.0, rel=0.1) and float(m[2]) == pytest.approx(10.0, rel=0.1)
+    assert m[3] == f"{r * 1e3:.3g}" and m[4] == f"{lh * 1e9:.3g}"
+    caution = [n for n in notes if "summed in series" in n]
+    assert caution == [(f"path island B{stamped}.0 ({layer} plate piece at (-15, 0) mm): its VDD and GND crossings are "
+                        f"summed in series; their loop is approximate")]
+    assert caution[0].severity == "caution" and caution[0] in b.notes
+
+
+def test_series_bridge_keeps_the_notes_of_the_crossing_it_carries(monkeypatch):
+    """R3b.7 (c): the island that carries the other net's crossing in series carries that crossing's build notes too:
+    with the VDD search stopped by the cell budget (forced here), the GND bridge (the larger L, the one stamped) has
+    the VDD build's budget INFO, under its own key."""
+    grow = paths._grow_bridge
+
+    def stopped(ctx, pieces, net, gids):
+        b, w, hit = grow(ctx, pieces, net, gids)
+        b.budget_stop = b.budget_stop or net == "VDD"
+        return b, w, hit
+
+    monkeypatch.setattr(paths, "_grow_bridge", stopped)
+    bridges, notes, _, _ = _bridges(_both_split_board(), SPEC_U1)
+    assert [b.key for b in bridges] == ["BGND.0"]
+    stop = [n for n in notes if "cell budget" in n]
+    assert len(stop) == 1 and stop[0].severity == INFO and stop[0] in bridges[0].notes
+    assert re.fullmatch(r"path island BGND\.0 \(F\.Cu plate piece at \(-15, 0\) mm\): search stopped at \d+ mm: cell "
+                        r"budget", stop[0])
+
+
+def test_series_bridge_needs_both_nets():
+    """R3b.7 (c): without the GND trace no GND copper joins A to B within the cap: no bridge at all (the VDD trace alone
+    would leave the GND gap out of the loop), and the unreached CAUTION names GND."""
+    bridges, notes, _, _ = _bridges(_both_split_board(gnd_trace=False), SPEC_U1)
+    assert bridges == [] and not [n for n in notes if "joins the rest" in n]
+    mine = [n for n in notes if "plate piece" in n]
+    assert mine == [("In1.Cu plate piece at (-15, 0) mm of GND reaches no other piece of its planes within 32 mm: its "
+                     "ports couple to the rest only through the planes' capacitance")]
+    assert mine[0].severity == "caution"

@@ -96,10 +96,14 @@ in-plane links are dc.network's own (node_mask, inplane_links), not copies.
 
 Terminals. A port's tie: the cells under its pads of the net (dc.network._pad_cells), one equipotential group. An
 entry: plate cells that island cells meet (a link) or that a barrel of the island lands on (a via entry).
-- A plate-edge contact run (contact cells joined on one layer) is split into segments of at most PATH_EDGE_SEG_M of
-  contact length along it, each one entry: its cells at one potential, its node at their centre weighted by the
-  inductive current, inside the cavity's poly; r = contact length / 4 (a strip's equivalent radius), key
-  "E<island key>.<k>" (k its place in entries), plate_l 0.
+- A plate-edge contact run (contact cells joined on one layer) is first split into chains of cells adjacent along the
+  plate's outline (ruling R3b.2: each cell placed on the outline ring nearest it, in order along that ring; a chain
+  breaks where the next cell is not a neighbour, diagonals included, or lies on another ring, and a ring's last and
+  first chains join across its start), then each chain into segments of at most PATH_EDGE_SEG_M of contact length
+  along it, each one entry: its cells at one potential, its node at their centre weighted by the inductive current,
+  inside the cavity's poly; r = contact length / 4 (a strip's equivalent radius), key "E<island key>.<k>" (k its
+  place in entries), plate_l 0. No entry ties cells farther apart than PATH_EDGE_SEG_M plus one cell (a run round a
+  plate's corner or along both sides of a slot is not one strip).
 - A via entry: the barrel's plate cells, the via's key ("V<board index>", "H<ref>.<pad>"), its node at the via, r the
   barrel radius; plate_l the barrel through the cavity's near plate (ports._plate_segment_l) where it passes that
   plate in its antipad, 0 where the island's copper holds it there. That plate's term is left out of the barrel.
@@ -126,36 +130,44 @@ thickness. window_m is the search window the island was built in, cells its copp
 CAUTION where a path is longer than lambda/10 at f_max is the run's (plane/run.py), which knows f_max.
 
 Bridges (ruling R2.5; find_bridges). A plate piece is a part of a cavity's polygon as mesh.py makes it (attached vias'
-antipads filled back; a node lies in the part that contains it, else the nearest, as the mesh places it). The plane
+antipads filled back; a node lies in the part mesh._nearest_part gives, the mesh's own rule: ruling R3b.8). The plane
 model joins two pieces only where they are one part, through a stitch run with two or more nodes on them, through one
 port's nodes (its tie), or through a path island (its entries, and the ties of its ports: the islands of one port, of
 either net, are one tie). Pieces so joined are a group. The sign-off group holds spec.port_ref's nodes or its islands'
 entries; a floating group holds some port's node or island entry and is not the sign-off group. Pieces of no such
 group (joined to no port) are not plates in a bridge build: copper a bridge may pass. Without a bridge a floating
-group's ports couple to the rest only through the planes' capacitance (Kria: PS_1V2's R156, PS_3V3's C39).
-- The bridge's net: one per floating group, since a bridge stamps as a loop element between entry columns whatever its
-  net (two would be parallel). With the groups joined further where pieces of two cavities overlap or touch (within 2
-  HAIRLINE) on a plate layer of a net they share (one plate of copper, which the model holds as two), where the group
-  and the sign-off group are apart on one net alone, that net (Kria's PS_1V2 C44: its In6 rail plate lies on the
-  sign-off group's, the bridge is on GND). Else the net whose zone fills (per layer, joined by its vias and plated
-  holes; no tracks) hold the group's pieces apart from the sign-off group's, where exactly one does; else spec.net.
-  The groups are those of all nets: read per net N alone (joins by one polygon or a stitch of N), Kria's three rails
-  leave 13 pieces apart (18 piece-net pairs), nearly all of them joined in the model through the other net's
-  stitches or a port's tie.
+group's ports couple to the rest only through the planes' capacitance (Kria: PS_1V2's R156, PS_3V3's C39). Where no
+group holds the sign-off port's nodes or entries there is nothing to join the others to: a CAUTION "<net> sign-off
+port <ref> has no node on the planes: plate pieces were not checked for bridges" (R3b.8), no bridge.
+- The bridge's nets (ruling R3b.7): (a) pieces whose plate of a net N lies on one connected polygon of N's zone fills
+  on that layer (fills within 2 HAIRLINE of one another are one) are joined on N, of one cavity or not, as are the
+  pieces of one group; (b) a floating group apart from the sign-off group on exactly one net so gets that net's
+  bridge; (c) a group apart on both nets, or on neither, gets both nets' bridges in series (assembly, below). A
+  bridge stamps as a loop element between entry columns whatever its net: one per group, its other net's crossing
+  in its terminal block. Kria's floating groups (PS_1V2's R156 and C44, PS_3V3's C39) are apart on neither: (c).
 - The island: the net's copper on every layer (R3.2 does not apply: a bridge has no port) outside the plates of the
   live pieces (the sign-off group's, every floating group's; holes filled back as Copper), joined to the floating
-  group's plates without passing a plate of the sign-off group. A plate cell belongs to one piece (of the live pieces
+  group's plates without passing a plate of the sign-off group. Plate cells are terminals, not unknowns (ruling
+  R3b.6): the raster leaves out a live plate's interior farther than 2 cells from its outline and from every barrel
+  of the net through the layer (pad radius plus 2 cells), where no copper outside the plates can meet it; the copper
+  under it still faces the island (return coverage from the copper itself). A plate cell belongs to one piece (of the
+  live pieces
   covering at least half of it: the sign-off group's first, then the build's floating groups', then the others',
   pieces holding a node first; a piece narrower than a cell, a sliver, makes the copper cell it covers most a plate
   cell of its own). Copper that reaches another floating group merges the two into one build, restarted at
-  PATH_WINDOW0_M (as ports merge). Groups are built spec.net's first, then spec.ref_net's; a group that a bridge
-  joins to the sign-off group counts as the sign-off group's from then on.
-- Window: the box around the floating groups' pieces grown by w, doubled as Window while some group reaches no
-  sign-off piece, or while the L of some group (its entries tied together, the sign-off group's grounded, the other
-  groups open) changes by more than max(PATH_WINDOW_RTOL L, PATH_WINDOW_ATOL_H) (R3.1); the budget as Window. A
-  group that reaches no sign-off piece at the cap gets a CAUTION note, "<plate layer> plate piece at (x, y) mm of
-  <net> reaches no other piece of its planes within <W> mm: its ports couple to the rest only through the planes'
-  capacitance" (its largest piece holding a node, on its plate of the net, at the piece's centroid).
+  PATH_WINDOW0_M (as ports merge). Builds are spec.net's first, then spec.ref_net's, each over the groups that need
+  that net; the sign-off side of a net's builds is the sign-off group, the groups that do not need the net (their
+  plate of it lies on the sign-off's polygon, (a)) and the groups a bridge of the net has joined to it.
+- Window: the floating groups' pieces (their outlines, holes filled) buffered by w (ruling R3b.6: not their box, so a
+  large piece's window is its rim), doubled as Window while some group reaches no sign-off piece, or while the L of
+  some group (its entries tied together, the sign-off group's grounded, the other groups open) changes by more than
+  max(PATH_WINDOW_RTOL L, PATH_WINDOW_ATOL_H) (R3.1). The budget as Window, counting only copper cells outside the
+  plates, and the first window too (R3b.6): a first window over it stops the search with nothing found. A group not
+  joined on a net it needs at the cap (or where the budget stopped the search) gets no bridge: its entries are open
+  in every island, and a CAUTION note per net it is not joined on, "<plate layer> plate piece at (x, y) mm of <net>
+  reaches no other piece of its planes within <W> mm[ (search stopped at <W> mm: cell budget)]: its ports couple to
+  the rest only through the planes' capacitance" (its largest piece holding a node, on its plate of the net, at the
+  piece's centroid). So do the groups joined only through such a group.
 - Entries as Terminals, a plate-edge run split where it passes from one piece to another. Each attaches in the cavity
   of the piece it joins (the group[0][0] carry: a port island's first port's mounting layer picks the cavity of a
   shared plate; a bridge's entry takes its piece's, where a shared plate holds a cell in a piece of each cavity the
@@ -168,18 +180,30 @@ group's ports couple to the rest only through the planes' capacitance (Kria: PS_
   separate piece of copper) is a bridge of its own, kept where it joins two groups; entries[0] is its largest share.
   ports, port_r_ohm, port_l_h and port_mm are (); key f"B<net>.<n>"; cells its copper cells; t_eff the copper
   thickness weighted by its first floating group's solve below.
+- Assembly, two nets (R3b.7 (c)): per group, each net's group-tied R and L (its entries tied, every other entry at 0;
+  over several islands of a net, in parallel). The island stamped is the one of the larger L (of the net's islands,
+  the largest L's); the group's entries are opened in the others. It is re-referenced to an entry on the sign-off
+  group where it has one (else on the sign-off side, else another group's), and the other net's R and L are added to
+  every element of the group's terminal block: the crossings in series, so the group-tied R and L are the sums. This
+  errs high where the two crossings share return energy (the safe side for sign-off), flagged by a CAUTION.
 - Notes: one INFO per floating group of a bridge, "<plate layer> plate piece at (x, y) mm joins the rest of the <net>
   planes through <mm> mm of copper: <R> mOhm, <L> nH": R and L of the group's entries tied together, every other entry
   of the bridge at 0 (1 / the sum of the group's block of the reduced conductance and inverse-L matrices); mm the
-  path length of that inductive solve at 1 A (as port_mm). The no-facing CAUTION and the budget INFO as an island's.
+  path length of that inductive solve at 1 A (as port_mm). A group of two nets has in its place "<plate layer> plate
+  piece at (x, y) mm joins the rest of its planes through <mm_a> mm of <net_a> copper and <mm_b> mm of <net_b> copper
+  in series: <R> mOhm, <L> nH" (spec.net first; R and L the sums) and a CAUTION "path island <key> (<plate layer>
+  plate piece at (x, y) mm): its <net_a> and <net_b> crossings are summed in series; their loop is approximate" (the
+  plate layer of the stamped net). The no-facing CAUTION and the budget INFO as an island's, of every build whose
+  crossing the island holds (its own and the ones it carries in series).
 
 Units: m, ohm, H.
 """
 
 from __future__ import annotations
 
+import itertools
 import math
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 import scipy.sparse as sp
@@ -214,10 +238,10 @@ from ...geometry import (
 from ...model import Board, Pad
 from ...notes import CAUTION, INFO, UNVALIDATED, Note
 from ...project import RailSpec
-from ..mounting import SNAP_M, microstrip_l_per_m
+from ..mounting import microstrip_l_per_m
 from .branch import SPD_RTOL
-from .cavities import Cavity, _fill
-from .mesh import _attached_polys
+from .cavities import Cavity
+from .mesh import _attached_polys, _nearest_part
 from .physics import z_surface
 from .ports import (
     ANTIPAD_REACH_M,
@@ -339,7 +363,7 @@ class _Ctx:
         self._plates: dict = {}
         self._subs: dict = {}
         self._off_plate: dict = {}
-        self._windows: dict = {}  # window()'s results, by box (the last two boxes)
+        self._windows: dict = {}  # window()'s results, by window (the last two)
 
     def other(self, net: str) -> str:
         return self.ref_net if net == self.net else self.net
@@ -395,7 +419,7 @@ class _Ctx:
         """The net's copper on `layer` inside the box bx (as geometry.copper: tracks, arcs, pads, fills, and via pads;
         gaps under 2 HAIRLINE closed), its pads, fills and via pads alone, and its tracks and arcs as (centre lines,
         widths). A via's pad is copper only where other copper of the net touches it (ruling R3.4; _touching)."""
-        b = bx.bounds
+        b = bx.wkb  # a window is a box (a port island's) or a polygon (a bridge's)
         if b not in self._windows:
             if len(self._windows) >= 2:
                 del self._windows[next(iter(self._windows))]
@@ -535,29 +559,35 @@ class _Build:
         sub = ctx.sub(self.net)
         allowed = self._layers_allowed()
         self.layers, self.grids, self.wide_cov, self.plate_cov, self.lines, self.pad_cov = [], [], [], [], [], []
+        self.plate_geoms: list = []  # per layer: the plate region in the window (its outline orders contact runs)
+        self._outlines: dict = {}
         pad_layers = {}
         for p, g in zip(pads, polys):
             for layer in p.layers:
                 pad_layers.setdefault(layer, []).append(g)
         masks, n = [], 0
+        self.n_free = 0  # the cells counted against the budget (_counted)
         for c in ctx.st.copper:
             if allowed is not None and c.name not in allowed:
                 continue
             full, wide, lines = ctx.window(c.name, self.net, self.bx)
             if full.is_empty:
                 continue
-            g = rasterize(full, self.bounds, h, sub, c.name)
+            pl = self._plate_geom(c.name)
+            pl = pl.intersection(self.bx) if not pl.is_empty else pl
+            g = rasterize(self._raster_geom(c.name, full, pl), self.bounds, h, sub, c.name)
             m = node_mask(g)  # the DC solver's nodes
+            plate_cov = _coverage(pl, self.bounds, h, sub)
             n += int(m.sum())
-            if self.budget is not None and n > self.budget:
+            self.n_free += self._counted(m, plate_cov)
+            if self.budget is not None and self.n_free > self.budget:
                 self.over_budget = True
                 return False
             masks.append(m)
             self.layers.append(c.name)
             self.grids.append(g)
-            pl = self._plate_geom(c.name)
-            pl = pl.intersection(self.bx) if not pl.is_empty else pl
-            self.plate_cov.append(_coverage(pl, self.bounds, h, sub))
+            self.plate_geoms.append(pl)
+            self.plate_cov.append(plate_cov)
             if self.component_only:
                 continue
             self.wide_cov.append(_coverage(wide, self.bounds, h, sub))
@@ -591,6 +621,17 @@ class _Build:
     def _plate_geom(self, layer: str):
         """The plate region of the build's net on `layer` (module docstring: Copper)."""
         return self.ctx.plate(layer, self.net)
+
+    def _raster_geom(self, layer: str, full, plate):
+        """The copper of `layer` the network is made of: `full`, the net's copper in the window (a bridge leaves out
+        its plates' interiors)."""
+        return full
+
+    @staticmethod
+    def _counted(mask: np.ndarray, plate_cov: np.ndarray) -> int:
+        """The cells of a layer (its node mask, its plate coverage) counted against PATH_MAX_CELLS: every copper cell
+        (rulings R3.5, R3.7; a bridge counts its copper outside the plates)."""
+        return int(mask.sum())
 
     def _links(self) -> None:
         st = self.ctx.st
@@ -724,7 +765,8 @@ class _Build:
             run_of = lab[self.c_j[mine], self.c_i[mine]]
             for r in range(1, n_run + 1):
                 for cells in self._split_run(mine[run_of == r]):
-                    entries.extend(self._segments(cells, contact, li))
+                    for chain in self._chains(cells, li):
+                        entries.extend(self._segments(chain, contact, li))
         self.entries = entries
 
     def _split_run(self, cells: np.ndarray) -> list[np.ndarray]:
@@ -732,15 +774,71 @@ class _Build:
         where it passes from one plate piece to another)."""
         return [cells]
 
-    def _segments(self, cells: np.ndarray, contact: np.ndarray, li: int) -> list[_Entry]:
-        """A plate-edge contact run (its cells) split into segments of at most PATH_EDGE_SEG_M of contact, ordered
-        along the run's principal axis."""
+    def _outline(self, li: int):
+        """The outline of layer li's plate region in the window, as its segments: (an STRtree of them, each one's ring,
+        its distance from its ring's start, its start point, its unit direction, its length); None for no plate."""
+        if li not in self._outlines:
+            geom = self.plate_geoms[li]
+            rings = [r for g in getattr(geom, "geoms", [geom]) if g.geom_type == "Polygon" and not g.is_empty
+                     for r in (g.exterior, *g.interiors)]
+            parts = []
+            for k, r in enumerate(rings):
+                xy = np.asarray(r.coords, dtype=np.float64)
+                a, b = xy[:-1], xy[1:]
+                length = np.hypot(*(b - a).T)
+                ok = length > 0
+                start = np.concatenate([[0.0], np.cumsum(length)[:-1]])
+                parts.append((np.full(int(ok.sum()), k), start[ok], a[ok], b[ok], length[ok]))
+            if not parts or not sum(len(x[0]) for x in parts):
+                self._outlines[li] = None
+            else:
+                ring, start, a, b, length = (np.concatenate(x) for x in zip(*parts))
+                tree = shapely.STRtree(shapely.linestrings(np.stack([a, b], axis=1)))
+                self._outlines[li] = (tree, ring, start, a, (b - a) / length[:, None], length)
+        return self._outlines[li]
+
+    def _chains(self, cells: np.ndarray, li: int) -> list[np.ndarray]:
+        """A plate-edge contact run's cells as chains along the plate's outline (ruling R3b.2): each cell at the point
+        of the outline nearest its centre (its ring, and its distance along the ring), in that order; a chain ends
+        where the next cell is no neighbour of it (8-connected) or lies on another ring, and a ring's last chain and
+        its first are one where they meet across the ring's start."""
+        outline = self._outline(li)
+        if outline is None or len(cells) < 2:
+            return [cells]
+        tree, ring, start, a, u, length = outline
         h = PATH_H_M
-        xy = np.stack([self.bounds[0] + (self.c_i[cells] + 0.5) * h, self.bounds[1] + (self.c_j[cells] + 0.5) * h], 1)
-        d = xy - xy.mean(axis=0)
-        axis = np.linalg.svd(d, full_matrices=False)[2][0] if len(cells) > 1 else np.array([1.0, 0.0])
-        order = np.argsort(d @ axis, kind="stable")
-        cells, lens = cells[order], contact[cells[order]]
+        pts = np.stack([self.bounds[0] + (self.c_i[cells] + 0.5) * h, self.bounds[1] + (self.c_j[cells] + 0.5) * h], 1)
+        inp, hit = tree.query_nearest(shapely.points(pts), all_matches=False)
+        seg = np.empty(len(cells), dtype=np.int64)
+        seg[inp] = hit
+        pos = start[seg] + np.clip(((pts - a[seg]) * u[seg]).sum(axis=1), 0.0, length[seg])
+        rid = ring[seg]
+        order = np.lexsort((cells, pos, rid))
+        cells, rid = cells[order], rid[order]
+        jj, ii = self.c_j[cells], self.c_i[cells]
+
+        def touch(p: int, q: int) -> bool:
+            return max(abs(int(jj[p]) - int(jj[q])), abs(int(ii[p]) - int(ii[q]))) <= 1
+
+        cut = [0, *(k for k in range(1, len(cells)) if rid[k] != rid[k - 1] or not touch(k - 1, k)), len(cells)]
+        spans = [(p, q) for p, q in itertools.pairwise(cut)]
+        by_ring: dict[int, list[int]] = {}
+        for k, (p, _) in enumerate(spans):
+            by_ring.setdefault(int(rid[p]), []).append(k)
+        chains = []
+        for ks in by_ring.values():
+            first, last = spans[ks[0]], spans[ks[-1]]
+            if len(ks) > 1 and touch(last[1] - 1, first[0]):  # across the ring's start: one chain
+                chains.append(np.concatenate([cells[last[0]:last[1]], cells[first[0]:first[1]]]))
+                ks = ks[1:-1]
+            chains += [cells[spans[k][0]:spans[k][1]] for k in ks]
+        return chains
+
+    def _segments(self, cells: np.ndarray, contact: np.ndarray, li: int) -> list[_Entry]:
+        """A chain of plate-edge contact cells (_chains, in its order) split into segments of at most PATH_EDGE_SEG_M
+        of contact along it."""
+        h = PATH_H_M
+        lens = contact[cells]
         total = float(lens.sum())
         n_seg = max(1, math.ceil(total / PATH_EDGE_SEG_M - 1e-9))
         mid = np.cumsum(lens) - lens / 2
@@ -1406,6 +1504,94 @@ def _ref_inv(sub: np.ndarray) -> np.ndarray | None:
     return zz if np.all(np.isfinite(zz)) and ev.min() > SPD_RTOL * max(ev.max(), 0.0) else None
 
 
+def _full(z: np.ndarray) -> np.ndarray:
+    """(E, E) terminal admittance of a reduced matrix referenced to its first entry ((E - 1, E - 1), module docstring:
+    Reduction): every entry's row, the reference's included; rows sum to 0."""
+    y = np.linalg.inv(z)
+    out = np.empty((len(z) + 1,) * 2)
+    out[1:, 1:], out[0, 1:], out[1:, 0], out[0, 0] = y, -y.sum(axis=0), -y.sum(axis=1), y.sum()
+    return out
+
+
+def _ref_to(z: np.ndarray, keep: list[int]) -> np.ndarray | None:
+    """The reduced matrix over the entries `keep` (positions; keep[0] the reference), the others open (no current in
+    them), from z referenced to entry 0; None where it is not symmetric positive definite (_ref_inv)."""
+    if keep[0] != 0:
+        rest = [q for q in range(len(z) + 1) if q != keep[0]]
+        y = _full(z)
+        z = _ref_inv(y[np.ix_(rest, rest)])
+        if z is None:
+            return None
+        at = {q: k for k, q in enumerate(rest)}
+    else:
+        at = {q: q - 1 for q in range(1, len(z) + 1)}
+    rows = [at[q] for q in keep[1:]]
+    return np.ascontiguousarray(z[np.ix_(rows, rows)])
+
+
+@dataclass
+class _Made:
+    """A bridge island under assembly (find_bridges, module docstring: Bridges): as one build made it, and changed by
+    _assemble (entries opened, its reference moved, a two-net group's other crossing in series)."""
+    net: str
+    build: int  # index of its build (its budget and no-facing notes)
+    entries: list[ViaNode]  # an edge entry's key is "" until the island has one
+    plate_l: list[float]
+    shares: list[float]
+    group: list[int]  # per entry: the group of the piece it joins (_Pieces.mg)
+    sign: list[bool]  # per entry: on the sign-off's side in its build (the sign-off's group or one joined to it)
+    path: dict[int, float]  # per floating group it joins: its path length (m) at 1 A, its entries tied, the rest at 0
+    r: np.ndarray  # as PathIsland.r_dc and l: referenced to entries[0]
+    l: np.ndarray
+    t_eff: float
+    window: float
+    cells: int
+    series: dict[int, dict[str, float]] = field(default_factory=dict)  # a two-net group it carries: path per net
+    also: tuple[int, ...] = ()  # the builds of the crossings it carries in series (their budget and no-facing notes)
+
+    def tied(self, g: int) -> tuple[float, float]:
+        """(R, L) of group g's entries tied together, every other entry at 0."""
+        idx = [q for q, x in enumerate(self.group) if x == g]
+        return tuple(1.0 / float(_full(z)[np.ix_(idx, idx)].sum()) for z in (self.r, self.l))
+
+    def select(self, keep: list[int]) -> _Made | None:
+        """The island over the entries `keep` (positions; keep[0] the reference), the others open."""
+        r, lm = _ref_to(self.r, keep), _ref_to(self.l, keep)
+        if r is None or lm is None:
+            return None
+        left = {self.group[q] for q in keep}
+        return replace(self, entries=[self.entries[q] for q in keep], plate_l=[self.plate_l[q] for q in keep],
+                       shares=[self.shares[q] for q in keep], group=[self.group[q] for q in keep],
+                       sign=[self.sign[q] for q in keep], path={g: v for g, v in self.path.items() if g in left},
+                       series={g: v for g, v in self.series.items() if g in left}, r=r, l=lm)
+
+    def without(self, drop: set[int]) -> _Made | None:
+        """The island with the entries `drop` (positions) open, referenced to its largest-share entry on the sign-off's
+        side where entries[0] is one of them; None where fewer than two groups are left."""
+        if not drop:
+            return self
+        keep = [q for q in range(len(self.entries)) if q not in drop]
+        if len({self.group[q] for q in keep}) < 2:
+            return None
+        ref = 0 if 0 in keep else max(keep, key=lambda q: (self.sign[q], self.shares[q], -q))
+        return self.select([ref, *(q for q in keep if q != ref)])
+
+    def in_series(self, g: int, sign: int, r: float, lh: float, path: dict[str, float], builds: tuple[int, ...]
+                  ) -> _Made:
+        """The island with R r and L lh added to every element of group g's terminal block (ruling R3b.7 (c)), once
+        referenced to an entry on the sign-off's group where it has one (else on its side, else another group's):
+        the other net's crossing (made by `builds`) in series with g's."""
+        ref = max(range(len(self.entries)), key=lambda q: (self.group[q] != g, self.group[q] == sign, self.sign[q],
+                                                             self.shares[q], -q))
+        m = self.select([ref, *(q for q in range(len(self.entries)) if q != ref)]) if ref else self
+        gi = [q - 1 for q, x in enumerate(m.group) if x == g]
+        rr, ll = m.r.copy(), m.l.copy()
+        rr[np.ix_(gi, gi)] += r
+        ll[np.ix_(gi, gi)] += lh
+        also = tuple(dict.fromkeys((*m.also, *(k for k in builds if k != m.build))))
+        return replace(m, r=rr, l=ll, series={**m.series, g: path}, also=also)
+
+
 def _cat(parts: list, dtype=np.float64) -> np.ndarray:
     return np.concatenate(parts) if parts else np.zeros(0, dtype)
 
@@ -1632,12 +1818,16 @@ class _Pieces:
             at[pos[v.cavity]].setdefault(v.key, v.xy)
         polys = _attached_polys(ctx.cavities, [list(xy.values()) for xy in at])  # the mesh's parts
         self.parts = [(c, k, g) for c, poly in zip(ctx.cavities, polys) for k, g in enumerate(poly.geoms)]
-        self._trees, first = {}, 0
+        self._geoms, first = {}, 0
         for c, poly in zip(ctx.cavities, polys):
-            if len(poly.geoms):
-                self._trees[c.index] = (shapely.STRtree(list(poly.geoms)), first)
+            self._geoms[c.index] = (list(poly.geoms), first)
             first += len(poly.geoms)
         self._at: dict = {}
+        for c in ctx.cavities:  # every node placed at once per cavity, by the mesh's own rule
+            xys = list(dict.fromkeys(v.xy for v in nodes if v.cavity == c.index))
+            if xys and self._geoms[c.index][0]:
+                home = _nearest_part(self._geoms[c.index][0], np.asarray(xys, dtype=float))
+                self._at.update({(c.index, xy): self._geoms[c.index][1] + int(k) for xy, k in zip(xys, home)})
         n = len(self.parts)
         pairs: list[tuple[int, int]] = []
         tie: dict[str, list[int]] = {}
@@ -1658,7 +1848,7 @@ class _Pieces:
             pairs += [(ps[0], q) for q in ps[1:]]
             self.holder[ps] = True
         self.mg = _labels(n, pairs)  # each piece's group: the pieces the plane model joins
-        ref = spec.port_ref or (spec.sinks[0][0] if spec.sinks else "")
+        self.ref = ref = spec.port_ref or (spec.sinks[0][0] if spec.sinks else "")
         sign = [q for p in ports if ref and ref in (p.ref, p.name) for q in tie.get(p.name, [])]
         self.sign = int(self.mg[sign[0]]) if sign else -1  # the sign-off port's group
         self.main: set[int] = {self.sign} if sign else set()  # it and the groups bridges have joined to it
@@ -1667,12 +1857,12 @@ class _Pieces:
         self._plates: dict = {}
 
     def at(self, v: ViaNode) -> int:
-        """The piece holding a node: the part of its cavity that contains it, else the nearest (ties: the first), as
-        mesh.py places it."""
+        """The piece holding a node: the part of its cavity that contains it, else the nearest (ties: the first), by
+        mesh.py's own rule (mesh._nearest_part; ruling R3b.8)."""
         key = (v.cavity, v.xy)
         if key not in self._at:
-            tree, first = self._trees[v.cavity]
-            self._at[key] = first + int(tree.query_nearest(Point(v.xy), all_matches=True).min())
+            geoms, first = self._geoms[v.cavity]
+            self._at[key] = first + int(_nearest_part(geoms, np.asarray([v.xy], dtype=float))[0])
         return self._at[key]
 
     def members(self, g: int) -> list[int]:
@@ -1714,82 +1904,45 @@ class _Pieces:
             return role, not self.holder[i], self.parts[i][0].index, self.parts[i][1]
         return sorted(live, key=key)
 
-    def bounds(self, gids: list[int]) -> tuple[float, float, float, float]:
-        b = np.array([self.parts[i][2].bounds for g in gids for i in self.members(g)])
-        return float(b[:, 0].min()), float(b[:, 1].min()), float(b[:, 2].max()), float(b[:, 3].max())
-
-    def choose(self, spec: RailSpec) -> dict[int, str]:
-        """Each floating group's bridge net (module docstring: Bridges, the bridge's net)."""
-        nets = list(dict.fromkeys((spec.net, spec.ref_net)))
-        if self.sign < 0:
-            return {}
-        m0 = self.members(self.sign)
-        plate = {net: self._plate_joined(net) for net in nets}
-        fill: dict[str, np.ndarray] = {}
+    def choose(self, spec: RailSpec) -> dict[int, tuple[str, ...]]:
+        """Each floating group's bridge nets (module docstring: Bridges, ruling R3b.7): with the pieces whose plate of
+        a net lies on one connected polygon of that net's copper joined on it (_plate_joined), the one net on which it
+        is apart from the sign-off's group; both nets, their crossings in series, where it is apart on both or on
+        neither."""
+        nets = tuple(dict.fromkeys((spec.net, spec.ref_net)))
+        s0 = self.members(self.sign)[0]
+        lab = {net: self._plate_joined(net) for net in nets}
         out = {}
         for g in self.floating:
-            mine = self.members(g)
-            split = [net for net in nets if plate[net][mine[0]] != plate[net][m0[0]]]
-            if len(split) == 1:
-                out[g] = split[0]
-                continue
-            cut = []
-            for net in split or nets:
-                if net not in fill:
-                    fill[net] = self._fill_joined(net)
-                lab = fill[net]
-                if not {lab[i] for i in mine if lab[i] >= 0} & {lab[i] for i in m0 if lab[i] >= 0}:
-                    cut.append(net)
-            out[g] = cut[0] if len(cut) == 1 else spec.net
+            i = self.members(g)[0]
+            apart = [net for net in nets if lab[net][i] != lab[net][s0]]
+            out[g] = (apart[0],) if len(apart) == 1 else nets
         return out
 
     def _plate_joined(self, net: str) -> np.ndarray:
-        """Per piece, its group joined further where pieces of two cavities overlap or touch on a plate layer of
-        `net` they share (one plate of copper, which the plane model holds as two)."""
+        """Per piece, its group joined further on `net` (ruling R3b.7 (a)): pieces whose plate of `net` lies on one
+        connected polygon of the net's zone fills on that layer (fills within 2 HAIRLINE of one another are one, as
+        cavities._fill closes them), of one cavity or not."""
         n = len(self.parts)
-        pairs = [(i, j) for g in set(self.mg.tolist()) for i, j in zip(self.members(g)[:-1], self.members(g)[1:])]
+        pairs = [(i, j) for g in set(self.mg.tolist()) for i, j in itertools.pairwise(self.members(g))]
         by_layer: dict[str, list[int]] = {}
         for i in range(n):
             by_layer.setdefault(self.layer(i, net), []).append(i)
-        for ids in by_layer.values():
-            tree = shapely.STRtree([self.parts[i][2] for i in ids])
-            a, b = tree.query([self.parts[i][2] for i in ids], predicate="dwithin", distance=2 * HAIRLINE)
-            pairs += [(ids[x], ids[y]) for x, y in zip(a.tolist(), b.tolist())
-                      if self.parts[ids[x]][0].index != self.parts[ids[y]][0].index]
+        for layer, ids in by_layer.items():
+            polys = self.ctx._zone_polys(layer, net)
+            if not polys:
+                continue
+            tree = shapely.STRtree(polys)
+            a, b = tree.query(polys, predicate="dwithin", distance=2 * HAIRLINE)
+            comp = _labels(len(polys), list(zip(a.tolist(), b.tolist())))
+            first: dict[int, int] = {}
+            for x, k in zip(*(q.tolist() for q in tree.query([self.parts[i][2] for i in ids], predicate="intersects"))):
+                c = int(comp[k])
+                if c in first:
+                    pairs.append((first[c], ids[x]))
+                else:
+                    first[c] = ids[x]
         return _labels(n, pairs)
-
-    def _fill_joined(self, net: str) -> np.ndarray:
-        """Per piece, the group of `net`'s zone fills holding it on its plate of `net` (-1: none): fills of all layers
-        joined by the net's vias and plated holes (its pads and fills alone, no tracks)."""
-        board, st = self.ctx.board, self.ctx.st
-        fills = _fill(board, net)
-        pieces = [(layer, g) for layer, geom in fills.items() for g in getattr(geom, "geoms", [geom])
-                  if g.geom_type == "Polygon"]
-        trees = {}
-        for layer in fills:
-            ids = [i for i, (x, _) in enumerate(pieces) if x == layer]
-            trees[layer] = (ids, shapely.STRtree([pieces[i][1] for i in ids]))
-        barrels = [(v.center, v.diameter / 2, v.layers) for v in board.vias if v.net == net]
-        barrels += [(p.center, max(p.size) / 2, p.layers) for p in board.pads if p.net == net and p.drill > 0]
-        pairs = []
-        for xy, r, ends in barrels:
-            lo, hi = sorted((st.index(ends[0]), st.index(ends[-1])))
-            hit = []
-            for c in st.copper[lo:hi + 1]:
-                if c.name in trees:
-                    ids, tree = trees[c.name]
-                    hit += [ids[k] for k in tree.query(Point(xy), predicate="dwithin", distance=r + SNAP_M).tolist()]
-            pairs += [(hit[0], q) for q in hit[1:]]
-        lab = _labels(len(pieces), pairs) if pieces else np.zeros(0, np.int64)
-        out = np.full(len(self.parts), -1, dtype=np.int64)
-        for i, (_, _, g) in enumerate(self.parts):
-            layer = self.layer(i, net)
-            if layer in trees:
-                ids, tree = trees[layer]
-                near = tree.query(g, predicate="intersects").tolist()
-                if near:
-                    out[i] = lab[ids[max(near, key=lambda k: pieces[ids[k]][1].intersection(g).area)]]
-        return out
 
 
 class _BridgeBuild(_Build):
@@ -1802,14 +1955,48 @@ class _BridgeBuild(_Build):
         self.f_groups: list[int] = []  # the groups of gids the island joins to the sign-off's
         self.all_reached = False
         self._live = pieces.live()
-        b = pieces.bounds(gids)
-        super().__init__(ctx, net, [], w, budget=budget, bx=box(b[0] - w, b[1] - w, b[2] + w, b[3] + w))
+        outline = shapely.union_all([Polygon(pieces.parts[i][2].exterior) for g in gids for i in pieces.members(g)])
+        super().__init__(ctx, net, [], w, budget=budget, bx=outline.buffer(w))
 
     def _layers_allowed(self) -> set[str] | None:
         return None  # a bridge has no port: ruling R3.2 does not apply
 
     def _plate_geom(self, layer: str):
         return self.pieces.plate(layer, self.net, self._live)
+
+    def _raster_geom(self, layer: str, full, plate):
+        """The net's copper less its plates' interiors: the plate region farther than 2 cells from its outline and
+        from every barrel of the net through the layer (a via's or plated hole's pad radius, 2 cells more), where no
+        copper outside the plates can meet it (ruling R3b.6: plate cells are terminals, not unknowns)."""
+        if plate.is_empty:
+            return full
+        h, ctx = PATH_H_M, self.ctx
+        deep = plate.buffer(-2 * h, join_style="mitre")
+        if deep.is_empty:
+            return full
+        li, (x0, y0, x1, y1) = ctx.st.index(layer), self.bounds
+        keep = [(v.center, v.diameter / 2) for v in ctx.idx.vias.get(self.net, ())
+                if min(ctx.st.index(x) for x in v.layers) <= li <= max(ctx.st.index(x) for x in v.layers)]
+        keep += [(p.center, max(max(p.size), p.drill) / 2) for p in ctx.idx.pads.get((layer, self.net), ())
+                 if p.drill > 0]
+        keep = [Point(xy).buffer(r + 2 * h, quad_segs=4) for xy, r in keep
+                if x0 - r <= xy[0] <= x1 + r and y0 - r <= xy[1] <= y1 + r]
+        if keep:
+            deep = deep.difference(shapely.union_all(keep))
+        return full.difference(deep)
+
+    @staticmethod
+    def _counted(mask: np.ndarray, plate_cov: np.ndarray) -> int:
+        return int((mask & (plate_cov < 0.5)).sum())  # ruling R3b.6: the copper outside the plates alone
+
+    def _cov(self, name: str, net: str) -> np.ndarray:
+        """As _Build._cov, from the copper itself: the build's grid leaves out its plates' interiors (_raster_geom),
+        which are return copper all the same."""
+        key = (name, net)
+        if key not in self._covs:
+            self._covs[key] = _coverage(self.ctx.window(name, net, self.bx)[0], self.bounds, PATH_H_M,
+                                        self.ctx.sub(net))
+        return self._covs[key]
 
     def _grid(self, bx) -> bool:
         ok = super()._grid(bx)
@@ -1946,9 +2133,10 @@ class _BridgeBuild(_Build):
         self.port_l = np.diag(self.z_pp).copy()
         self._lu_l, self._n_i = lu, n_i
 
-    def finish_bridges(self, n0: int) -> tuple[list[PathIsland], list[Note], set[int]]:
-        """The bridges of this window (module docstring: Bridges), keys f"B<net>.<n>" from n0, their notes, and the
-        floating groups they join to the sign-off's group."""
+    def finish_bridges(self, build: int) -> tuple[list[_Made], list[Note], set[int]]:
+        """The bridges of this window (module docstring: Bridges) as islands under assembly (_Made, of build index
+        `build`), a CAUTION for each singular one, and the floating groups they join to the sign-off's group. Sets
+        no_face, the share solve's no-facing energy per layer (_no_face_energy)."""
         pc, st, net, n_i = self.pieces, self.ctx.st, self.net, self._n_i
         mg = np.array([self._mg(e) for e in self.entries])
         flo = mg != -2
@@ -1962,7 +2150,7 @@ class _BridgeBuild(_Build):
             tot = out[side].sum()
             shares[side] = out[side] / tot if tot > 0 else 1.0 / max(int(side.sum()), 1)
         v_raw = self._potentials(red, v_red)
-        no_face = self._no_face_energy(v_raw)
+        self.no_face = self._no_face_energy(v_raw)
         folds = _fold(shares, self._entry_xyz(v_raw), [e.part for e in self.entries])
         kept = [self.entries[q] for q, _, _ in folds]
         groups = [[g for m in members for g in self.entries[m].groups] for _, members, _ in folds]
@@ -1982,70 +2170,51 @@ class _BridgeBuild(_Build):
         cell_comp = self.comp[self.grp[:self.n_cells]]
         isl_cell = self.g_island[self.grp[:self.n_cells]]
         t_mg = [self._mg(e) for e in kept]
-        islands, notes, joins = [], [], []
+        made, notes, joins = [], [], []
         for cl in dict.fromkeys(lab[:nt].tolist()):
             idx = [q for q in range(nt) if lab[q] == cl]
             sides = sorted({t_mg[q] for q in idx if t_mg[q] != -2})
             if len({t_mg[q] for q in idx}) < 2:
                 continue  # copper that joins pieces of one group only: no bridge
-            key = f"B{net}.{n0 + len(islands)}"
-            where = "; ".join(pc.where(g, net) for g in sides)
             sr, sl = (m[np.ix_(idx, idx)] for m in mats)
             r_dc, l_mat = _ref_inv(sr[1:, 1:]), _ref_inv(sl[1:, 1:])
             if r_dc is None or l_mat is None:
-                notes.append(Note(f"{where}: the {net} copper joining it to the rest of the planes (path island {key}) "
-                                  f"is singular (not positive definite): not in the plane model", CAUTION))
+                notes.append(Note(f"{'; '.join(pc.where(g, net) for g in sides)}: the {net} copper joining it to the "
+                                  f"rest of the planes is singular (not positive definite): not in the plane model",
+                                  CAUTION, net=net))
                 continue
-            isl_notes, t_eff = [], None
-            for g in sides:  # 1 A into the group's entries tied together, the rest grounded
+            path, t_eff = {}, None
+            for g in sides:  # 1 A into the group's entries tied together, the rest grounded: its path length
                 gi = [p for p, q in enumerate(idx) if t_mg[q] == g]
-                r_g, l_g = 1.0 / float(sr[np.ix_(gi, gi)].sum()), 1.0 / float(sl[np.ix_(gi, gi)].sum())
                 v_t = np.zeros(nt)
-                v_t[[idx[p] for p in gi]] = l_g
+                v_t[[idx[p] for p in gi]] = 1.0 / float(sl[np.ix_(gi, gi)].sum())
                 total, cells, thick = self._flow(self._potentials(red_f, np.concatenate([-x_l @ v_t, v_t])))
                 if t_eff is None and cells > 0:
                     t_eff = thick / cells
-                isl_notes.append(Note(f"{pc.where(g, net)} joins the rest of the {net} planes through "
-                                      f"{total * 1e3:.3g} mm of copper: {r_g * 1e3:.3g} mOhm, {l_g * 1e9:.3g} nH",
-                                      INFO, net=net))
+                path[g] = total
             nodes, plate_l = [], []
-            for q_, q in enumerate(idx):
+            for q in idx:
                 e = kept[q]
                 cav, _, poly = pc.parts[e.part]
-                if e.key is None:
-                    nodes.append(ViaNode(f"E{key}.{q_}", net, cav.index, _inside(poly, e.xy), e.r, 1))
+                if e.key is None:  # its key, E<island key>.<k>, once the island has one (_assemble)
+                    nodes.append(ViaNode("", net, cav.index, _inside(poly, e.xy), e.r, 1))
                     plate_l.append(0.0)
                 else:
                     nodes.append(ViaNode(e.key, net, cav.index, (float(e.xy[0]), float(e.xy[1])), e.r, 1))
                     plate_l.append(self._via_plate_l(e, cav))
             if t_eff is None:  # a path of barrels alone
                 t_eff = st.layer(self.layers[kept[idx[0]].li]).thickness
-            for arr in (r_dc, l_mat):
-                arr.setflags(write=False)
             comps = cu[lab[nt:] == cl]
-            cells_n = int((isl_cell & np.isin(cell_comp, comps)).sum())
-            islands.append(PathIsland(key, net, (), tuple(nodes), tuple(plate_l), r_dc, l_mat, float(t_eff), (), (),
-                                      (), tuple(isl_notes), tuple(float(folds[q][2]) for q in idx), self.w, cells_n))
+            made.append(_Made(net, build, nodes, plate_l, [float(folds[q][2]) for q in idx],
+                              [int(pc.mg[kept[q].part]) for q in idx], [t_mg[q] == -2 for q in idx], path, r_dc,
+                              l_mat, float(t_eff), self.w, int((isl_cell & np.isin(cell_comp, comps)).sum())))
             joins.append({t_mg[q] for q in idx})
-        keys = ", ".join(b.key for b in islands)
-        label = "; ".join(pc.where(g, net) for g in self.f_groups)
-        common = []
-        if islands and self.budget_stop:
-            common.append(Note(f"path island {keys} ({label}): search stopped at {self.w * 1e3:.0f} mm: cell budget",
-                               INFO))
-        if islands and no_face:
-            share = sum(no_face.values())
-            common.append(Note(f"path island {keys} ({label}): {net} copper on {', '.join(no_face)} has no plane "
-                               f"facing it ({share * 100:.0f} % of the island's inductive energy): its inductance is "
-                               f"approximate", CAUTION))
-        out = [replace(b, notes=(*common, *b.notes)) for b in islands]
-        notes = [*notes, *common, *(x for b in islands for x in b.notes)]
         # the floating groups now joined to the sign-off's: through the bridges, directly or through each other
         names = sorted({g for j in joins for g in j})
         pos = {g: q for q, g in enumerate(names)}
         lab_g = _labels(len(names), [(pos[min(j)], pos[g]) for j in joins for g in j])
         done = {g for g in names if g != -2 and -2 in pos and lab_g[pos[g]] == lab_g[pos[-2]]}
-        return out, notes, done
+        return made, notes, done
 
 
 def _grow_bridge(ctx: _Ctx, pieces: _Pieces, net: str, gids: list[int]) -> tuple[_BridgeBuild, float, list[int]]:
@@ -2053,8 +2222,9 @@ def _grow_bridge(ctx: _Ctx, pieces: _Pieces, net: str, gids: list[int]) -> tuple
     floating groups the island's copper reaches, when there are any (the caller merges them)."""
     w, prev, b = PATH_WINDOW0_M, None, None
     while True:
-        nb = _BridgeBuild(ctx, pieces, net, gids, w, budget=None if b is None else PATH_MAX_CELLS)
+        nb = _BridgeBuild(ctx, pieces, net, gids, w, budget=PATH_MAX_CELLS)  # the first window too (ruling R3b.6)
         if nb.over_budget:
+            b = b or nb
             b.budget_stop = True
             return b, b.w, []
         b = nb
@@ -2073,22 +2243,32 @@ def _grow_bridge(ctx: _Ctx, pieces: _Pieces, net: str, gids: list[int]) -> tuple
 
 def find_bridges(board: Board, spec: RailSpec, cavities: list[Cavity], ports: list[Port], stitches: list[Stitch],
                  islands: list[PathIsland]) -> tuple[list[PathIsland], list[Note]]:
-    """Bridge islands of the rail (module docstring: Bridges, ruling R2.5): the copper outside the plates that joins
-    the plate pieces holding ports' nodes or islands' entries (find_ports, find_islands) that the plane model leaves
-    apart from the sign-off port's, reduced per piece of copper; ports == (), key f"B{net}.{n}", T = len(entries) -
-    1 terminals. Bridges of spec.net first, then of spec.ref_net; a CAUTION note for each group no copper joins
-    within PATH_WINDOW_MAX_M, never an exception."""
+    """Bridge islands of the rail (module docstring: Bridges, rulings R2.5, R3b.6-R3b.8): the copper outside the
+    plates that joins the plate pieces holding ports' nodes or islands' entries (find_ports, find_islands) that the
+    plane model leaves apart from the sign-off port's, reduced per piece of copper; ports == (), key f"B{net}.{n}",
+    T = len(entries) - 1 terminals. Bridges of spec.net first, then of spec.ref_net; a CAUTION note for each group no
+    copper joins within PATH_WINDOW_MAX_M (on each net it needs), never an exception."""
     if not any(len(c.poly.geoms) for c in cavities):
         return [], []
     ctx = _Ctx(board, spec, cavities, ports)
     pieces = _Pieces(ctx, spec, ports, stitches, islands)
+    if pieces.sign < 0:  # no group to join the others to (ruling R3b.8)
+        return [], [Note(f"{spec.net} sign-off port {pieces.ref} has no node on the planes: plate pieces were not "
+                         f"checked for bridges", CAUTION, net=spec.net)] if pieces.floating else []
+    if not pieces.floating:
+        return [], []
     nets = pieces.choose(spec)
-    bridges: list[PathIsland] = []
+    order = tuple(dict.fromkeys((spec.net, spec.ref_net)))
+    made: list[_Made] = []
+    builds: list[tuple] = []  # per build that reached: (net, its floating groups, window, budget stop, no-facing)
     notes: list[Note] = []
-    left: dict[int, Note] = {}  # the CAUTION of each group not (yet) joined
-    for net in dict.fromkeys((spec.net, spec.ref_net)):
-        pending = [[g] for g in pieces.floating if nets.get(g) == net]
-        n = 0
+    last: dict[tuple[int, str], tuple[float, bool]] = {}  # (group, net): its last search's window and budget stop
+    joined: dict[str, set[int]] = {net: set() for net in order}  # the groups a bridge of the net joins
+    for net in order:
+        # the sign-off's side: its group, the one-net groups of the other net (their plate of this net lies on the
+        # sign-off's polygon) and the groups a bridge of this net has joined to it
+        pieces.main = {pieces.sign} | {g for g in pieces.floating if net not in nets[g]}
+        pending = [[g] for g in pieces.floating if net in nets[g]]
         while pending:
             gids = [g for g in pending.pop(0) if g not in pieces.main]
             if not gids:
@@ -2098,18 +2278,114 @@ def find_bridges(board: Board, spec: RailSpec, cavities: list[Cavity], ports: li
                 pending = [grp for grp in pending if not set(grp) & set(hit)]
                 pending.insert(0, sorted(set(gids) | set(hit), key=pieces.floating.index))
                 continue
-            done: set[int] = set()
-            if b.ok and b.reached:
-                isls, isl_notes, done = b.finish_bridges(n)
-                bridges += isls
-                notes += isl_notes
-                n += len(isls)
-                pieces.main |= done
-            stop = f" (search stopped at {w * 1e3:.0f} mm: cell budget)" if b.budget_stop else ""
             for g in gids:
-                if g not in done:
-                    left[g] = Note(f"{pieces.where(g, net)} of {net} reaches no other piece of its planes within "
-                                   f"{w * 1e3:.0f} mm{stop}: its ports couple to the rest only through the planes' "
-                                   f"capacitance", CAUTION, net=net)
-    notes += [left[g] for g in pieces.floating if g in left and g not in pieces.main]
-    return bridges, notes
+                last[(g, net)] = (w, b.budget_stop)
+            if b.ok and b.reached:
+                got, sing, done = b.finish_bridges(len(builds))
+                builds.append((net, list(b.f_groups), b.w, b.budget_stop, b.no_face))
+                made += got
+                notes += sing
+                joined[net] |= done
+                pieces.main |= done
+    return _assemble(pieces, nets, order, made, builds, joined, last, notes)
+
+
+def _assemble(pieces: _Pieces, nets: dict[int, tuple[str, ...]], order: tuple[str, ...], made: list[_Made],
+              builds: list[tuple], joined: dict[str, set[int]], last: dict, notes: list[Note]
+              ) -> tuple[list[PathIsland], list[Note]]:
+    """The bridges and their notes from every build's islands (module docstring: Bridges, assembly): groups left apart
+    on a net they need (or joined only through groups left apart) have their entries opened; each group of two nets
+    has its crossings put in series on one island; keys and notes last."""
+    sign, n_g = pieces.sign, int(pieces.mg.max()) + 1
+
+    def settle(made: list[_Made], bad: set[int]) -> tuple[list[_Made], set[int]]:
+        while True:
+            made = [m for m in (x.without({q for q, g in enumerate(x.group) if g in bad}) for x in made) if m]
+            lab = _labels(n_g, [(m.group[0], g) for m in made for g in m.group])
+            new = bad | {g for g in pieces.floating if lab[g] != lab[sign]}
+            if new == bad:
+                return made, bad
+            bad = new
+
+    made, bad = settle(made, {g for g in pieces.floating if not all(g in joined[n] for n in nets[g])})
+    for g in pieces.floating:  # two nets: the larger L's island carries the other net's R and L in series
+        if g in bad or len(nets[g]) < 2:
+            continue
+        on = {net: [k for k, m in enumerate(made) if m and m.net == net and g in m.path] for net in nets[g]}
+        if not all(on.values()):
+            bad.add(g)
+            continue
+        vals = {}
+        for net, ks in on.items():
+            tied = [(made[k].tied(g), made[k].path[g], k) for k in ks]
+            y_r, y_l = sum(1 / rl[0] for rl, _, _ in tied), sum(1 / rl[1] for rl, _, _ in tied)
+            vals[net] = (1 / y_r, 1 / y_l, sum(p / rl[1] for rl, p, _ in tied) / y_l,
+                         max(tied, key=lambda x: (x[0][1], -x[2]))[2])  # in parallel; the largest L's island
+        stamped = max(nets[g], key=lambda n: vals[n][1])
+        other = next(n for n in nets[g] if n != stamped)
+        carrier = vals[stamped][3]
+        carried = tuple(k for i in on[other] for k in (made[i].build, *made[i].also))
+        for ks in on.values():
+            for k in ks:
+                if k != carrier:
+                    made[k] = made[k].without({q for q, x in enumerate(made[k].group) if x == g})
+        made[carrier] = made[carrier].in_series(g, sign, vals[other][0], vals[other][1],
+                                                {n: vals[n][2] for n in nets[g]}, carried)
+    made, bad = settle([m for m in made if m], bad)
+    # keys, notes
+    count = dict.fromkeys(order, 0)
+    final = []
+    for m in made:
+        key = f"B{m.net}.{count[m.net]}"
+        count[m.net] += 1
+        own = []
+        for g in sorted(m.path, key=pieces.floating.index):
+            r, lh = m.tied(g)
+            where = pieces.where(g, m.net)
+            if g in m.series:
+                (na, nb), mm = order, m.series[g]
+                own.append(Note(f"{where} joins the rest of its planes through {mm[na] * 1e3:.3g} mm of {na} copper "
+                                f"and {mm[nb] * 1e3:.3g} mm of {nb} copper in series: {r * 1e3:.3g} mOhm, "
+                                f"{lh * 1e9:.3g} nH", INFO, net=m.net))
+                own.append(Note(f"path island {key} ({where}): its {na} and {nb} crossings are summed in series; their "
+                                f"loop is approximate", CAUTION, net=m.net))
+            else:
+                own.append(Note(f"{where} joins the rest of the {m.net} planes through {m.path[g] * 1e3:.3g} mm of "
+                                f"copper: {r * 1e3:.3g} mOhm, {lh * 1e9:.3g} nH", INFO, net=m.net))
+        final.append((m, key, own))
+    keys: dict[int, list[str]] = {}
+    for m, key, _ in final:
+        for k in (m.build, *m.also):
+            keys.setdefault(k, []).append(key)
+    common = {}
+    for k, ks in keys.items():  # a build's notes, over the islands left that it made or that carry its crossing
+        net, f_groups, w, stop, no_face = builds[k]
+        label = "; ".join(pieces.where(g, net) for g in f_groups)
+        common[k] = [Note(f"path island {', '.join(ks)} ({label}): search stopped at {w * 1e3:.0f} mm: cell budget",
+                          INFO)] if stop else []
+        if no_face:
+            common[k].append(Note(f"path island {', '.join(ks)} ({label}): {net} copper on {', '.join(no_face)} has no "
+                                  f"plane facing it ({sum(no_face.values()) * 100:.0f} % of the island's inductive "
+                                  f"energy): its inductance is approximate", CAUTION))
+    out, seen = [], set()
+    for m, key, own in final:
+        mine = [x for k in (m.build, *m.also) for x in common[k]]
+        for k in (m.build, *m.also):
+            if k not in seen:
+                seen.add(k)
+                notes += common[k]
+        notes += own
+        for arr in (m.r, m.l):
+            arr.setflags(write=False)
+        entries = tuple(replace(v, key=f"E{key}.{q}") if not v.key else v for q, v in enumerate(m.entries))
+        out.append(PathIsland(key, m.net, (), entries, tuple(m.plate_l), m.r, m.l, m.t_eff, (), (), (),
+                              (*mine, *own), tuple(m.shares), m.window, m.cells))
+    for g in pieces.floating:
+        if g in bad:
+            for net in [n for n in nets[g] if g not in joined[n]] or nets[g]:
+                w, stop = last.get((g, net), (PATH_WINDOW_MAX_M, False))
+                budget = f" (search stopped at {w * 1e3:.0f} mm: cell budget)" if stop else ""
+                notes.append(Note(f"{pieces.where(g, net)} of {net} reaches no other piece of its planes within "
+                                  f"{w * 1e3:.0f} mm{budget}: its ports couple to the rest only through the planes' "
+                                  f"capacitance", CAUTION, net=net))
+    return out, notes
