@@ -152,7 +152,7 @@ test('File > Export Touchstone… sits next to the report export, needs a kept P
   platform.save = '/o/vdd'
   ts().onSelect!()
   await vi.waitFor(() => expect(client.count('pdn.touchstone')).toBe(1))
-  expect(platform.saveFileDialog).toHaveBeenLastCalledWith('touchstone', 2)
+  expect(platform.saveFileDialog).toHaveBeenLastCalledWith('touchstone', 4)
   store.setState({ running: 'dc' })
   expect(ts().disabled).toBe(true)
 })

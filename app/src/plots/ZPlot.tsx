@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode }
 import { useShallow } from 'zustand/react/shallow'
 import { Tag } from '../board/overlays/Tag'
 import { pdnModel, type PdnResult } from '../engine/types'
+import { connectionText } from '../nets/connection'
 import { useApp, useAppStore } from '../store/context'
 import { MARGIN, fmtEng, logScale, logTicks, nearestIndex, yRange } from './axes'
 import { BANK, LEGACY, SIGNOFF, mainLabel } from './curves'
@@ -223,6 +224,7 @@ export function ZPlot({ result, tags }: { result: PdnResult; tags: string[] }) {
   const store = useAppStore()
   const { cursorF, canExport } = useApp(useShallow((s) => ({ cursorF: s.cursorF, canExport: !!s.pdn.jobId && s.running === null })))
   const port = useShownPort(result)
+  const shownPort = result.ports?.find((p) => p.kind === 'load' && p.ref === port.ref)
   const fullwave = useFullwaveCurve()
   const twoDCurve = useTwoDCurve()
   const [showBand, setBand] = useState(true)
@@ -318,7 +320,7 @@ export function ZPlot({ result, tags }: { result: PdnResult; tags: string[] }) {
       }}>
         {/* fits a 1280 px window; were it ever too narrow, the target value is cut (its tooltip says it), never a control */}
         <label style={{ display: 'flex', alignItems: 'center', gap: 8, color: 'var(--muted)', flex: '0 0 auto' }}>Port
-          <select aria-label="Port" className="sel mono" value={port.ref} title="The load port whose |Z| is shown; the sign-off port first"
+          <select aria-label="Port" className="sel mono" value={port.ref} title={shownPort ? connectionText(shownPort) : 'The load port whose |Z| is shown; the sign-off port first'}
             onChange={(e) => store.getState().setPdnPort(e.target.value === port.signoffRef ? null : e.target.value)}>
             <option value={port.signoffRef}>{`${port.signoffRef} · sign-off`}</option>
             {port.others.map((o) => <option key={o} value={o}>{o}</option>)}

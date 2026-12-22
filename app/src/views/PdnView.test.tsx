@@ -479,11 +479,11 @@ test('the body ESL is entered and confirmed in the table as a user override (esl
 // ---- Task 22: plane-model curves, port selector, run quality, Touchstone, plane map per cavity ------------------------
 
 const PORTS: PdnPort[] = [
-  { name: 'U1', kind: 'load', ref: 'U1', at_mm: [2, 1.5], layer: 'F.Cu', n_vias: 4 },
-  { name: 'C10', kind: 'decap', ref: 'C10', at_mm: [0.5, 0.5], layer: 'F.Cu', n_vias: 1 },
-  { name: 'U3', kind: 'vrm', ref: 'U3', at_mm: [3.5, 2.5], layer: 'F.Cu', n_vias: 6 },
-  { name: 'U5', kind: 'load', ref: 'U5', at_mm: [1, 1], layer: 'F.Cu', n_vias: 2 },
-  { name: 'C40', kind: 'decap', ref: 'C40', at_mm: [1, 1], layer: 'B.Cu', n_vias: 1 },
+  { name: 'U1', kind: 'load', ref: 'U1', at_mm: [2, 1.5], layer: 'F.Cu', n_vias: 4, connection: 'vias' },
+  { name: 'C10', kind: 'decap', ref: 'C10', at_mm: [0.5, 0.5], layer: 'F.Cu', n_vias: 1, connection: 'vias' },
+  { name: 'U3', kind: 'vrm', ref: 'U3', at_mm: [3.5, 2.5], layer: 'F.Cu', n_vias: 6, connection: 'vias' },
+  { name: 'U5', kind: 'load', ref: 'U5', at_mm: [1, 1], layer: 'F.Cu', n_vias: 2, connection: 'vias' },
+  { name: 'C40', kind: 'decap', ref: 'C40', at_mm: [1, 1], layer: 'B.Cu', n_vias: 1, connection: 'vias' },
 ]
 const QUALITY = { h_mm: 1, h2_mm: 0.5, delta: 0.012, peak_shift: 0.002, converged: true, modes: 40, guard_err: 0.001, solve_s: 1.2, unknowns: 900 }
 /** A result on the plane model: the legacy curve beside it, one other load port (U5). */
@@ -588,6 +588,18 @@ test('port selector switches curve', async () => {
   fireEvent.change(sel, { target: { value: 'U1' } })
   expect(store.getState().pdnPort).toBeNull()
   expect(region('Cursor').textContent).toContain('4.00 mΩ')
+})
+
+test('the port selector tooltip says how the shown load port reaches the planes', async () => {
+  const path: Partial<PdnPort> = { connection: 'path', n_vias: 0, path_mm: 20, path_r_ohm: 0.0221, path_l_h: 9.4e-9, entries: ['V3'], shared_with: ['C116', 'C117'] }
+  const ports = PORTS.map((p) => (p.ref === 'U5' ? { ...p, ...path } : p))
+  await setup(plane({ ports })); mount()
+  const sel = () => screen.getByRole('combobox', { name: 'Port' }) as HTMLSelectElement
+  expect(sel().title).toBe('through vias') // U1, the sign-off port
+  fireEvent.change(sel(), { target: { value: 'U5' } })
+  expect(sel().title).toBe('through 20.0 mm of copper (22.1 mΩ, 9.4 nH), shared with C116, C117')
+  act(() => { store.setState((s) => ({ pdn: { ...s.pdn, result: { ...s.pdn.result!, ports: ports.map((p) => (p.ref === 'U5' ? { ...p, connection: 'on_plate' as const } : p)) } } })) })
+  expect(sel().title).toBe('on its pad')
 })
 
 test('run quality shows h and converged', async () => {

@@ -158,7 +158,7 @@ test('pdn.progress and pdn.fullwave.progress notifications reach their own subsc
 test('the fake pdn.* answers follow docs/rpc.md: eviction is 1004, Touchstone gets its .s<P>p extension', async () => {
   const t = new FakeTransport(); const c = new EngineClient(t)
   await c.call('pdn.start', { board_id: 'b', rail })
-  expect(await c.call('pdn.touchstone', { job_id: 'p1', path: '/o/z' })).toMatchObject({ path: '/o/z.s2p' })
+  expect(await c.call('pdn.touchstone', { job_id: 'p1', path: '/o/z' })).toMatchObject({ path: '/o/z.s4p' })
   t.pdnJobs.evict('p1')
   await expect(c.call('pdn.result', { job_id: 'p1' })).rejects.toMatchObject({ code: 1004 })
   await expect(c.call('pdn.effectiveness', { job_id: 'p1', f_hz: 1e6 })).rejects.toMatchObject({ code: 1004 })

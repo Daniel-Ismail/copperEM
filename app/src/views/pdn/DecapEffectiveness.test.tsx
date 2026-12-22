@@ -3,7 +3,7 @@ import { FakeClient } from '../../store/fakeClient'
 import { createAppStore, type AppStore } from '../../store/store'
 import { StoreProvider } from '../../store/context'
 import type { Platform } from '../../platform/platform'
-import type { DecapGroup, EffectivenessRow, Rail } from '../../engine/types'
+import type { DecapGroup, EffectivenessRow, PdnPort, Rail } from '../../engine/types'
 import { DecapEffectiveness } from './DecapEffectiveness'
 
 const platform: Platform = {
@@ -21,13 +21,21 @@ const ROWS: EffectivenessRow[] = [
   { ref: 'C40', dist_mm: 1.5, l_eff_h: 60e-12, share: 1.63, dz_removed_ohm: null },
   { ref: 'C20', dist_mm: 9, l_eff_h: 300e-12, share: 0.3, dz_removed_ohm: -0.0004 },
 ]
+const port = (ref: string, over: Partial<PdnPort> = {}): PdnPort => ({
+  name: ref, kind: 'decap', ref, at_mm: [1, 1], layer: 'F.Cu', n_vias: 2, connection: 'vias', ...over,
+})
+const PATH: Partial<PdnPort> = {
+  n_vias: 0, connection: 'path', path_mm: 20, path_r_ohm: 0.0221, path_l_h: 9.4e-9, entries: ['V3'], shared_with: ['C116', 'C117'],
+}
+const PORTS: PdnPort[] = [port('C10'), port('C40', { connection: 'on_plate', n_vias: 0 }), port('C20', PATH)]
+const PATH_TEXT = 'through 20.0 mm of copper (22.1 mΩ, 9.4 nH), shared with C116, C117'
 const F = [1e5, 1e6, 1e7, 1e8, 1e9]
 const wire = (over: Record<string, unknown> = {}) => ({
   f: F, z: [0.02, 0.004, 0.006, 0.009, 0.5], z_lo: F.map(() => 0.01), z_hi: F.map(() => 0.6), z_target: 0.0085, f_max: 100e6,
   markers: { M1: [1e6, 0.004], M2: [1e8, 0.009], M3: null }, unconfirmed: [], warnings: [],
   decaps: [group('22uF 0603', 22e-6, ['C10']), group('100nF', 1e-7, ['C20', 'C40'])],
   share: {}, z_elem: { VRM: F.map(() => 0.1) }, findings: [],
-  model: '2d', ports: [], effectiveness: ROWS, quality: null, legacy_z: null, other_loads: {}, plane_validated: null, fullwave: null, ...over,
+  model: '2d', ports: PORTS, effectiveness: ROWS, quality: null, legacy_z: null, other_loads: {}, plane_validated: null, fullwave: null, ...over,
 })
 let store: AppStore
 async function setup(over: Record<string, unknown> = {}) {
@@ -55,7 +63,7 @@ afterEach(() => { vi.useRealTimers() })
 test('columns, one row per decap port, value from the bank, null dz is a dash, share is A/A with no percent', async () => {
   await setup(); mount()
   expect(within(table()).getAllByRole('columnheader').map((h) => h.textContent?.replace(/[▲▼]/g, '').trim()))
-    .toEqual(['Ref', 'Value', 'Distance (mm)', 'L_eff to load (pH)', 'Share (A/A)', 'ΔZ max if removed (mΩ)'])
+    .toEqual(['Ref', 'Value', 'Distance (mm)', 'L_eff to load (pH)', 'Share (A/A)', 'ΔZ max if removed (mΩ)', 'Connection'])
   // final review I1: the change of the band's worst |Z|, not |Z| at M1
   expect(header(/ΔZ max/).title).toBe('Change of the worst |Z| in band (up to f_max) with the part removed; positive: the part helps')
   expect(body()).toHaveLength(3)
@@ -65,6 +73,20 @@ test('columns, one row per decap port, value from the bank, null dz is a dash, s
   expect(col(5)).toEqual(['—', '+2.10', '-0.400'])
   expect(table().textContent).not.toContain('%')
   expect(screen.getByRole('table', { name: 'Decap effectiveness' }).closest('[data-decap-eff]')!.textContent).toContain('A/A at U1')
+})
+
+test('the Connection column: short text, the full text in the cell title', async () => {
+  await setup(); mount()
+  expect(col(0)).toEqual(['C40', 'C10', 'C20'])
+  expect(col(6)).toEqual(['on plate', 'vias', 'path 20.0 mm'])
+  expect(body().map((r) => (r.children[6] as HTMLElement).title)).toEqual(['on its pad', 'through vias', PATH_TEXT])
+  fireEvent.click(header(/Connection/)) // vias, on plate, then paths by length
+  expect(col(6)).toEqual(['vias', 'on plate', 'path 20.0 mm'])
+})
+
+test('a part with no port in the result has a dash for its connection', async () => {
+  await setup({ ports: [] }); mount()
+  expect(col(6)).toEqual(['—', '—', '—'])
 })
 
 test('sorts by L_eff', async () => {
@@ -186,6 +208,7 @@ test('every cell carries a title tooltip with its full text; a missing ΔZ says 
   await setup(); mount()
   for (const r of body()) for (const td of Array.from(r.children)) {
     if (r.getAttribute('data-ref') === 'C40' && td === r.children[5]) continue
+    if (td === r.children[6]) continue // the Connection cell's title is the long text
     expect((td as HTMLElement).title).toBe(td.textContent)
   }
   const missing = body().find((r) => r.getAttribute('data-ref') === 'C40')!.children[5] as HTMLElement

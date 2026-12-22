@@ -273,9 +273,12 @@ test.describe('Task 22: PDN tab on the plane model at 1600 x 1000 (device scale 
     await page.getByRole('tab', { name: 'Decap effectiveness' }).click()
     const table = page.getByRole('table', { name: 'Decap effectiveness' })
     await expect(table).toBeVisible()
-    await expect(table.getByRole('columnheader')).toHaveText([/^Ref/, /^Value/, /^Distance \(mm\)/, /^L_eff to load \(pH\)/, /^Share \(A\/A\)/, /^ΔZ max if removed \(mΩ\)/])
+    await expect(table.getByRole('columnheader')).toHaveText([/^Ref/, /^Value/, /^Distance \(mm\)/, /^L_eff to load \(pH\)/, /^Share \(A\/A\)/, /^ΔZ max if removed \(mΩ\)/, /^Connection/])
     const rows = table.locator('tbody tr')
     await expect(rows).toHaveCount(6) // the demo's six decap ports
+    // every demo decap reaches the planes through its own vias
+    await expect(rows.locator('td:nth-child(7)')).toHaveText(Array(6).fill('vias'))
+    await expect(rows.locator('td:nth-child(7)').first()).toHaveAttribute('title', 'through vias')
     const caption = page.getByTestId('decap-eff-caption')
     await expect(caption).toContainText('A/A at U1')
     await expect(caption).toContainText('share at M1')

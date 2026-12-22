@@ -3,6 +3,7 @@ import { useShallow } from 'zustand/react/shallow'
 import { Tag } from '../../board/overlays/Tag'
 import type { EffectivenessRow, PdnResult } from '../../engine/types'
 import { eng } from '../../format'
+import { connectionShort, connectionText } from '../../nets/connection'
 import { pdnTags } from '../../nets/status'
 import { fmtEng } from '../../plots/axes'
 import { useShownPort } from '../../plots/port'
@@ -12,14 +13,15 @@ import { signoffPdn } from '../../store/fullwave'
 /** Wait after the last cursor move before asking the engine for the share at that frequency. */
 export const SHARE_DEBOUNCE_MS = 120
 
-type Key = 'ref' | 'value' | 'dist' | 'leff' | 'share' | 'dz'
+type Key = 'ref' | 'value' | 'dist' | 'leff' | 'share' | 'dz' | 'conn'
 const COLS: { key: Key; label: string; unit: string; num: boolean; width: number | string; title: string }[] = [
-  { key: 'ref', label: 'Ref', unit: '', num: false, width: '14%', title: 'Reference designator of the decap' },
-  { key: 'value', label: 'Value', unit: '', num: true, width: '14%', title: 'Capacitance of the decap\'s bank' },
-  { key: 'dist', label: 'Distance', unit: '(mm)', num: true, width: '16%', title: 'Distance of the part\'s port from the sign-off load port' },
-  { key: 'leff', label: 'L_eff to load', unit: '(pH)', num: true, width: '19%', title: 'Loop inductance between the part and the load through the planes' },
-  { key: 'share', label: 'Share', unit: '(A/A)', num: true, width: '16%', title: '|Current through the part| per 1 A into the load; can sum past 1 when parts ring against each other' },
-  { key: 'dz', label: 'ΔZ max if removed', unit: '(mΩ)', num: true, width: '21%', title: 'Change of the worst |Z| in band (up to f_max) with the part removed; positive: the part helps' },
+  { key: 'ref', label: 'Ref', unit: '', num: false, width: '10%', title: 'Reference designator of the decap' },
+  { key: 'value', label: 'Value', unit: '', num: true, width: '12%', title: 'Capacitance of the decap\'s bank' },
+  { key: 'dist', label: 'Distance', unit: '(mm)', num: true, width: '14%', title: 'Distance of the part\'s port from the sign-off load port' },
+  { key: 'leff', label: 'L_eff to load', unit: '(pH)', num: true, width: '17%', title: 'Loop inductance between the part and the load through the planes' },
+  { key: 'share', label: 'Share', unit: '(A/A)', num: true, width: '13%', title: '|Current through the part| per 1 A into the load; can sum past 1 when parts ring against each other' },
+  { key: 'dz', label: 'ΔZ max if removed', unit: '(mΩ)', num: true, width: '19%', title: 'Change of the worst |Z| in band (up to f_max) with the part removed; positive: the part helps' },
+  { key: 'conn', label: 'Connection', unit: '', num: false, width: '15%', title: 'How the part\'s port reaches the planes: through its vias, on its pad, or through a copper path' },
 ]
 
 const TH: React.CSSProperties = {
@@ -92,6 +94,7 @@ export function DecapEffectiveness({ r }: { r: PdnResult }) {
     for (const g of r.decaps) for (const x of g.refs) m.set(x, g.c)
     return m
   }, [r.decaps])
+  const ports = useMemo(() => new Map((r.ports ?? []).filter((p) => p.kind === 'decap').map((p) => [p.ref, p])), [r.ports])
   const shareOf = (e: EffectivenessRow) => live?.share.get(e.ref) ?? e.share
   const sorted = useMemo(() => {
     const val = (e: EffectivenessRow): number | string => {
@@ -101,6 +104,10 @@ export function DecapEffectiveness({ r }: { r: PdnResult }) {
         case 'dist': return e.dist_mm
         case 'leff': return e.l_eff_h ?? NaN // no conductive path: last either way
         case 'share': return shareOf(e)
+        case 'conn': { // vias, on plate, then paths by length
+          const p = ports.get(e.ref)
+          return !p ? NaN : p.connection === 'vias' ? 0 : p.connection === 'on_plate' ? 1 : 2 + p.path_mm!
+        }
         default: return e.dz_removed_ohm ?? NaN
       }
     }
@@ -111,7 +118,7 @@ export function DecapEffectiveness({ r }: { r: PdnResult }) {
       if (nx || ny) return nx === ny ? ref(a.ref, b.ref) : nx ? 1 : -1 // missing values last either way
       return sort.dir * ((x as number) - (y as number)) || ref(a.ref, b.ref)
     })
-  }, [rows, sort, cap, live])
+  }, [rows, sort, cap, ports, live])
 
   if (!rows.length) {
     return (
@@ -159,6 +166,8 @@ export function DecapEffectiveness({ r }: { r: PdnResult }) {
               const sel = selected.includes(e.ref)
               const c = cap.get(e.ref)
               const dz = e.dz_removed_ohm
+              const port = ports.get(e.ref)
+              const connT = port ? connectionShort(port) : '—'
               const valT = c === undefined ? '—' : eng(c, 'F'), distT = sig3(e.dist_mm), shareT = shareText(shareOf(e))
               const leffT = e.l_eff_h === null ? '—' : sig3(e.l_eff_h * 1e12)
               const dzT = dz === null ? '—' : `${dz > 0 ? '+' : ''}${sig3(dz * 1e3)}`
@@ -171,6 +180,7 @@ export function DecapEffectiveness({ r }: { r: PdnResult }) {
                   <td className="mono" style={{ ...TD, textAlign: 'right' }} title={e.l_eff_h === null ? NO_PATH : leffT}>{leffT}</td>
                   <td className="mono" style={{ ...TD, textAlign: 'right' }} title={shareT}>{shareT}</td>
                   <td className="mono" style={{ ...TD, textAlign: 'right' }} title={dz === null ? 'Not computed: the run kept no Z_board up to f_max' : dzT}>{dzT}</td>
+                  <td className="mono" style={TD} title={port ? connectionText(port) : connT}>{connT}</td>
                 </tr>
               )
             })}

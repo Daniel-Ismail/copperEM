@@ -285,7 +285,19 @@ export function pdnModel(r: Pick<PdnResult, 'model'> | undefined): PlaneModel {
   return r?.model ?? 'cavity'
 }
 
-export interface PdnPort { name: string; kind: 'decap' | 'load' | 'vrm'; ref: string; at_mm: [number, number]; layer: string; n_vias: number }
+export interface PdnPort {
+  name: string; kind: 'decap' | 'load' | 'vrm'; ref: string; at_mm: [number, number]; layer: string; n_vias: number
+  /** how it reaches the planes: its own vias, its pad lying on a plate, or a copper path outside the plates */
+  connection: 'vias' | 'on_plate' | 'path'
+  /** a `"path"` port only, down to `shared_with`: the path's length (mm), DC resistance and inductance */
+  path_mm?: number
+  path_r_ohm?: number
+  path_l_h?: number
+  /** keys of the via columns or plate-edge strips where the path meets the plates */
+  entries?: string[]
+  /** refs of the other ports on the same copper */
+  shared_with?: string[]
+}
 /** `l_eff_h` null: the part has no conductive path to the load in the plane model (it couples only capacitively). */
 export interface EffectivenessRow { ref: string; dist_mm: number; l_eff_h: number | null; share: number; dz_removed_ohm: number | null }
 export interface PdnQuality {

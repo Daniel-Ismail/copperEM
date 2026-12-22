@@ -276,10 +276,19 @@ export function fakePdnResult(over: Partial<PdnResult> = {}): PdnResult {
     findings: [], mounts: [], mount_validated: [true, ''],
     model: '2d',
     ports: [
-      { name: 'U1.VDD', kind: 'load', ref: 'U1', at_mm: [5, 5], layer: 'F.Cu', n_vias: 2 },
-      { name: 'C1.1', kind: 'decap', ref: 'C1', at_mm: [3, 2], layer: 'F.Cu', n_vias: 1 },
+      { name: 'U1.VDD', kind: 'load', ref: 'U1', at_mm: [5, 5], layer: 'F.Cu', n_vias: 2, connection: 'vias' },
+      { name: 'C1.1', kind: 'decap', ref: 'C1', at_mm: [3, 2], layer: 'F.Cu', n_vias: 1, connection: 'vias' },
+      {
+        name: 'C2.1', kind: 'decap', ref: 'C2', at_mm: [8, 2], layer: 'F.Cu', n_vias: 0, connection: 'path',
+        path_mm: 20, path_r_ohm: 0.0221, path_l_h: 9.4e-9, entries: ['V3'], shared_with: [],
+      },
+      { name: 'C3.1', kind: 'decap', ref: 'C3', at_mm: [6, 6], layer: 'F.Cu', n_vias: 0, connection: 'on_plate' },
     ],
-    effectiveness: [{ ref: 'C1', dist_mm: 3.6, l_eff_h: 6e-10, share: 0.4, dz_removed_ohm: 0.002 }],
+    effectiveness: [
+      { ref: 'C1', dist_mm: 3.6, l_eff_h: 6e-10, share: 0.4, dz_removed_ohm: 0.002 },
+      { ref: 'C2', dist_mm: 4.2, l_eff_h: 9.9e-9, share: 0.05, dz_removed_ohm: 0 },
+      { ref: 'C3', dist_mm: 1.4, l_eff_h: 5e-10, share: 0.35, dz_removed_ohm: 0.001 },
+    ],
     quality: { h_mm: 1, h2_mm: 0.5, delta: 0.01, peak_shift: 0.002, converged: true, modes: 40, guard_err: 0.001, solve_s: 1.2, unknowns: 900 },
     legacy_z: [0.002, 0.004, 0.011, 0.03, 0.2], other_loads: {}, plane_validated: [true, 'ok'], fullwave: null,
     ...over,
