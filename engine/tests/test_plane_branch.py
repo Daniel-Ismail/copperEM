@@ -9,6 +9,7 @@ tools/fasthenry/make_cases.py draws them: rail pad left, return pad right, escap
 from __future__ import annotations
 
 import dataclasses
+import math
 from dataclasses import replace
 
 import numpy as np
@@ -416,3 +417,39 @@ def test_branches_do_not_depend_on_the_via_order(order):  # R12.5: the same vias
     assert sorted(perm) == list(range(6))
     assert np.allclose(b1.l[np.ix_(perm, perm)], b0.l, rtol=1e-12, atol=0)
     assert _ptied(b1) == pytest.approx(_ptied(b0), rel=1e-12)
+
+
+def _rotated_part(angle_deg: float):
+    """C1, a two-pad part rotated by angle_deg (KiCad's convention: pad_polygon turns each pad by -angle_deg) at AT on
+    plane_pair_board: its pads asymmetric (VDD 0.5 x 0.64 mm, GND 0.6 x 0.5 mm, the first size along the pad-to-pad
+    axis), 1 mm apart along the rotated axis, a via in the centre of each."""
+    board = plane_pair_board(a=0.05, b=0.04, d=0.2e-3)
+    t = math.radians(-angle_deg)
+    ux, uy = math.cos(t), math.sin(t)
+    pads, vias = [], []
+    for n, (sign, net, size) in enumerate(((-1, "VDD", (0.5, 0.64)), (1, "GND", (0.6, 0.5))), 1):
+        c = (AT[0] + sign * 0.5 * MM * ux, AT[1] + sign * 0.5 * MM * uy)
+        pads.append(Pad("C1", str(n), net, ("F.Cu",), "rect", c, (size[0] * MM, size[1] * MM), angle_deg))
+        vias.append(Via(net, c, 0.4 * MM, 0.2 * MM, ("F.Cu", "B.Cu")))
+    fp = Footprint("C1", "100n", "Capacitor_SMD:C_0402_1005Metric", "F.Cu", AT, angle_deg)
+    return replace(board, pads=pads, vias=vias, footprints=[fp])
+
+
+@pytest.mark.parametrize("angle", [0.0, 30.0, 90.0])
+def test_body_strip_is_one_number_in_every_port_form(angle):
+    """Ruling R8.6 (b): the two-pad body strip (Branches.body_h) is computed one way whatever the port's connection:
+    L'(w, h_s) x pad pitch, w the narrower pad's width across the pad-to-pad axis (here 0.5 mm, the GND pad's: the
+    VDD pad's is 0.64 mm, wider than its 0.5 mm along the axis), h_s to the nearest plane facing the pads (In1, 0.1
+    mm). One rotated, asymmetric part read as a vias port (a via in each pad), as a mixed port (its VDD via's leg, in
+    series with an island of GND) and as a port with no node on islands: the same number in each, to the bit."""
+    board = _rotated_part(angle)
+    ports, cavities = _ports(board)
+    c1 = ports["C1"]
+    h_s = board.stackup.z_between("F.Cu", "In1.Cu")
+    strip = microstrip_l_per_m(0.5 * MM, h_s) * 1.0 * MM
+    vias = port_branches(board, c1, "VDD", "GND", cavities)
+    mixed = port_branches(board, replace(c1, connection="path"), "VDD", "GND", cavities)
+    island = port_branches(board, replace(c1, nodes=(), plate_l=(), connection="path"), "VDD", "GND", cavities)
+    assert not vias.fallback and not mixed.fallback and island.l.shape == (0, 0)
+    assert vias.body_h == mixed.body_h == island.body_h
+    assert vias.body_h == pytest.approx(strip, rel=1e-9)

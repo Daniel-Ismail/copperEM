@@ -72,11 +72,11 @@ be positive definite over one row per leg; the flat fallback stays for an l that
 
 Body (ruling R8.6 (b)). A two-pad part (one pad on the rail, one on its reference) carries its body strip once,
 on the port's tie: L'(w, h_s) x pad pitch (microstrip_l_per_m), w the narrower pad's width across the pad-to-pad
-axis, as mounting.mount_inductance's body. It is Branches.body_h, whatever the port's connection: a vias port's
-and a mixed port's (Task 8b) l hold it in every entry (_block); a port with no node on path islands has l (0, 0)
-and its tie carries body_h alone (network.py), with h_s from its pads' layer to the nearest plane facing them
-(_facing_h). The FastHenry path decks have no body copper (their port is across the pad gap): their 2D side
-takes the strip out (validated._deck_branch).
+axis, as mounting.mount_inductance's body. It is Branches.body_h, whatever the port's connection, and one helper
+computes it for every form (_body_h): a vias port's and a mixed port's l hold it in every entry (_block); a port
+with no node on path islands has l (0, 0) and its tie carries body_h alone (network.py), with h_s from its pads'
+layer to the nearest plane facing them (_facing_h). The FastHenry path decks have no body copper (their port is
+across the pad gap): their 2D side takes the strip out (validated._deck_branch).
 
 A port with no node because its vias meet the planes where they do not overlap ("not over a cavity", noted by
 find_ports), or a part with no pad on the rail or its reference, gets None: it is not in Z_board.
@@ -292,11 +292,7 @@ def port_branches(board: Board, port: Port, net: str, ref_net: str, cavities: li
     if any(math.hypot(a.xy[0] - b.xy[0], a.xy[1] - b.xy[1]) <= a.r + b.r for a in att for b in ret):
         return _fallback(port, COINCIDE)
     mounts.update(ret_mounts)
-    body_h = 0.0
-    if two_pad:
-        w_body = min(m.pad_w_m or m.escape_width_m for m in mounts.values())
-        (x0, y0), (x1, y1) = (p.center for p in g.pads)
-        body_h = microstrip_l_per_m(w_body, h_s) * math.hypot(x1 - x0, y1 - y0)
+    body_h = _body_h(g.pads, net, ref_net, h_s)
     if two_pad:  # R20.5: only the run beyond the body (none for a sideways escape), the other pad's centre away
         centre = {name: m.path_mm[0] for name, m in mounts.items()}
         pad_h = {name: microstrip_l_per_m(m.pad_w_m or m.escape_width_m, h_s)
@@ -333,7 +329,9 @@ def _own_side(port: Port, g: _Near, att: list[_Leg], mounts: dict[str, PadMount]
 
 def _body_h(pads: list[Pad], net: str, ref_net: str, h_s: float) -> float:
     """The two-pad body strip of a part with pads `pads` (module docstring, Body): L'(w, h_s) x pad pitch, w the
-    narrower pad's width across the pad-to-pad axis (mounting._pad_mount's pad width); 0 for any other part."""
+    narrower pad's width across the pad-to-pad axis (mounting._pad_mount's pad width); 0 for any other part. The one
+    computation of it for every port form (a vias port's and a mixed port's at their _Near.h_s, a port with no node's
+    at _facing_h)."""
     if len(pads) != 2 or {p.net for p in pads} != {net, ref_net}:
         return 0.0
     (x0, y0), (x1, y1) = (p.center for p in pads)
