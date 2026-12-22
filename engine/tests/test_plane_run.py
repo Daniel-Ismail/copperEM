@@ -25,6 +25,7 @@ from golden import assert_same_numbers
 from emsolver.constants import MU0, RHO_CU_20
 from emsolver.dc import DcSetupError
 from emsolver.io.kicad import load_kicad_pcb
+from emsolver.model import Zone
 from emsolver.notes import CAUTION, INFO, UNVALIDATED, note_dict
 from emsolver.pdn.elements import Decap, Vrm
 from emsolver.pdn.plane import run as pr
@@ -394,11 +395,38 @@ def test_vrm_rule_only_for_a_vrm_role(fresh):
     is asked for, so the rule does not apply and the 2D model runs."""
     board = _trace_fed_vrm_board(vias=False)
     assert _run(board, _spec(source="")).model == "2d"
-    pr.clear_cache()  # the same ports' roles, so the same cache entry: the _vrm_note is made when it is built
     both = _run(board, _spec(source="U1"))
     assert both.model == "2d"
     assert any("U1, the VRM, is also a load port of the rail" in w for w in both.warnings)
     assert not any("the VRM, is not connected" in w for w in both.warnings)
+
+
+def test_vrm_note_survives_a_cached_entry_of_another_source(fresh):
+    """No source_ref, and a source_ref that is the load, give the ports the same roles: their cache entries are still
+    two, since the entry holds the _vrm_note."""
+    note = "U1, the VRM, is also a load port of the rail"
+    none = _run(spec=_spec(source=None))
+    load = _run(spec=_spec(source="U1"))
+    assert not any(note in w for w in none.warnings)
+    assert any(note in w for w in load.warnings)
+
+
+def test_capacitive_loop_decaps_are_named_in_one_caution(fresh):
+    """C2 and C3 sit on a VDD island of their own, so they couple to the load only through the plane capacitance
+    (l_eff_h None): one CAUTION names both."""
+    parts = [_load("U1", 15, 10), _decap("C1", 19, 10), _decap("C2", 5, 15), _decap("C3", 5, 5), _vrm("U5", 26, 5)]
+    board = plane_pair_board(a=30 * MM, b=20 * MM, d=0.2e-3, parts=parts)
+    rings = [[(x0, 0.0), (x1, 0.0), (x1, 20 * MM), (x0, 20 * MM)] for x0, x1 in ((0.0, 9 * MM), (11 * MM, 30 * MM))]
+    zones = [Zone("VDD", board.zones[0].layer, rings), board.zones[1]]
+    decaps = [dataclasses.replace(DECAPS[0], n=3, refs=("C1", "C2", "C3"))]
+    r = _run(dataclasses.replace(board, zones=zones), decaps=decaps)
+    assert r.model == "2d"
+    assert [e["ref"] for e in r.effectiveness if e["l_eff_h"] is None] == ["C2", "C3"]
+    said = [w for w in r.warnings if "only capacitively" in w]
+    assert said == [("C2, C3 reach the load only capacitively in the plane model (no conductive path to it on the "
+                     "planes): no loop inductance")]
+    assert said[0].severity == CAUTION
+    assert not any("only capacitively" in w for w in _run().warnings)  # every part has a path: no note
 
 
 # ---- the run on the small board ------------------------------------------------------------------------------------

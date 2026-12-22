@@ -971,6 +971,7 @@ def test_gnd_rise_finding_carries_its_load_and_items():
 RAIL_CAVITY = {**RAIL, "plane_model": "cavity"}  # the legacy lumped model (RAIL: the plane model, the default)
 PDN_KEYS = {"f", "z", "z_lo", "z_hi", "z_target", "f_max", "markers", "unconfirmed", "warnings", "decaps", "mounts",
             "mount_validated", "share", "z_elem", "findings"}  # pdn.run before the plane model
+LEGACY_WHY = "or a fallback to the legacy model (see the job's warnings)"  # ends every legacy-model job's refusal
 PLANE_KEYS = {"model", "ports", "effectiveness", "quality", "legacy_z", "other_loads", "plane_validated", "fullwave"}
 DEMO_PORTS = ["C10", "C11", "C30", "C31", "C32", "C33", "U1", "U3"]  # Z_board's order: decaps, loads, the VRM
 
@@ -1134,7 +1135,10 @@ def test_pdn_effectiveness_cursor(monkeypatch):
                        "(above its top, the rows are at the top)"), low
         legacy, _ = _job(srv, RAIL_CAVITY, bid)
         e = _rpc_error(srv.m_pdn_effectiveness, {"job_id": legacy, "f_hz": 20e6})
-        assert e.code == -32602 and "legacy" in e.message
+        assert e.code == -32602 and e.message.endswith(LEGACY_WHY), e.message
+        for method in (srv.m_pdn_fullwave_estimate, srv.m_pdn_fullwave_run):  # refused before openEMS is looked for
+            e = _rpc_error(method, {"job_id": legacy, "mode": "quick"})
+            assert e.code == -32602 and e.message.endswith(LEGACY_WHY), e.message
         pr.clear_cache()  # the job is kept, its plane model no longer cached
         e = _rpc_error(srv.m_pdn_effectiveness, {"job_id": job, "f_hz": 20e6})
         assert e.code == 1004 and "no longer cached" in e.message
@@ -1171,7 +1175,7 @@ def test_pdn_touchstone_written(tmp_path):
         assert np.allclose(zin, result.z_complex, rtol=1e-8, atol=0)
         legacy, _ = _job(srv, RAIL_CAVITY, bid)
         e = _rpc_error(srv.m_pdn_touchstone, {"job_id": legacy, "path": str(tmp_path / "l")})
-        assert e.code == -32602 and "legacy" in e.message
+        assert e.code == -32602 and e.message.endswith(LEGACY_WHY), e.message
         blocker = tmp_path / "file"
         blocker.write_text("x")
         e = _rpc_error(srv.m_pdn_touchstone, {"job_id": job, "path": str(blocker / "t")})

@@ -170,7 +170,8 @@ to the planes in the plane model (...): legacy lumped model used`).
   distance, `l_eff_h` the loop inductance between the two ports through the planes (H, from Z_board at 1 MHz:
   `Im(Z_LL - Z_LD - Z_DL + Z_DD) / ω`; `null` where that is not positive: the part has no conductive path to the
   load in the plane model, e.g. its plane island reaches the rail only through traces, and couples to it only
-  through the plane capacitance), `share` |current through it| per 1 A into the load at the cursor (M1, else
+  through the plane capacitance; one `caution` warning names all such parts), `share` |current through it| per 1 A
+  into the load at the cursor (M1, else
   `f_max`; `pdn.effectiveness` gives it at another frequency), `dz_removed_ohm` the change of the worst |Z| in band
   when the part is removed (Ω): the largest |Z_in| up to `f_max` without the part less the largest with it, evaluated
   at every frequency of the 2D sweep up to `f_max` where Z_board is kept (positive: the part helps; the same with or

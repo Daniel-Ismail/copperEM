@@ -94,6 +94,9 @@ ESTIMATE_LIMIT_S = 300.0  # pdn.fullwave.estimate: its timings of openEMS (once 
 KEEP_FW = 2  # finished full-wave checks kept, most recently finished or fetched; a running one is always kept
 KEEP_APPLIED = 4  # per kept check: the PDN results it was applied to (pdn.result / report.export with its fw_job_id)
 FW_VERSION_TTL_S = 10.0  # s: _fw_version looks openEMS up again (a probe: a process started) at most this often
+# why a kept PDN job has the legacy model's result: the end of its refusals by what needs the plane model
+LEGACY_WHY = ('plane_model "cavity", no plane pair for the rail, or a fallback to the legacy model '
+              "(see the job's warnings)")
 KEEP_DEFAULTS = 16  # the latest estimates' default presets kept for pdn.fullwave.run without a preset
 PLANEMAP_N, PLANEMAP_N_MAX = 96, 1024  # pdn.planemap cells across the plane's longer side: default, largest
 
@@ -741,8 +744,8 @@ class Server(Endpoint):
         """The plane-model curve of a kept job (pdn.plane.run.curve_for: Z_board at its ports from the cache, no plane
         solve): -32602 for a legacy-model result, 1004 when its plane model is no longer cached."""
         if job.result.model != "2d":
-            raise RpcError(INVALID_PARAMS, f"job {job_id!r} has no port matrix: its result is the legacy model's "
-                                           "(plane_model \"cavity\", or no plane pair for the rail)")
+            raise RpcError(INVALID_PARAMS, f"job {job_id!r} has no port matrix: its result is the legacy model's: "
+                                           f"{LEGACY_WHY}")
         curve = curve_for(job.result, job.spec.port_ref)
         if curve is None:
             raise RpcError(RESULT_GONE, f"job {job_id!r}: its plane model is no longer cached (other rails or boards "
@@ -987,8 +990,8 @@ class Server(Endpoint):
         """The open board of a kept PDN job the check is for: -32602 for a legacy-model result (the check compares
         with the 2D plane model) or a board closed since."""
         if job.result.model != "2d":
-            raise RpcError(INVALID_PARAMS, f"job {job_id!r} is the legacy model's (plane_model \"cavity\", or no plane "
-                                           "pair for the rail): the full-wave check compares with the 2D plane model")
+            raise RpcError(INVALID_PARAMS, f"job {job_id!r} is the legacy model's and the full-wave check compares "
+                                           f"with the 2D plane model: {LEGACY_WHY}")
         b = self.boards.get(job.board_id)
         if b is None:
             raise RpcError(INVALID_PARAMS, f"the board of job {job_id!r} was closed: open it and run the rail again")

@@ -97,7 +97,8 @@ ports, stitches, branches, the meshes with their near-field corrections, modal m
 every Z_board value evaluated (per mesh, εr scale and frequency, up to ZB_MEMO_BYTES per mesh; dropped when the mesh's
 model changes), the legacy model's rectangle, the mount records. Key: a digest of the board's content (board sha256,
 stackup, pads, tracks, arcs, vias, zones, footprints: a board changed in memory gets its own entry), net, ref_net, the
-ports' roles (ports._roles: decaps' refs, loads, VRM), f_top and the fringing switch (cavities.FRINGING, when off).
+ports' roles (ports._roles: decaps' refs, loads, VRM), spec.source_ref (its _vrm_note is kept in the entry), f_top and
+the fringing switch (cavities.FRINGING, when off).
 An element-only change (C, ESR, ESL, derate, n, VRM,
 the corners) reuses it (R12.7): no mesh and no modal model is built again, and Z_board is evaluated only at
 frequencies not seen before (the moved peaks), the elements attached to the kept values. z_board_key is the entry's
@@ -406,7 +407,8 @@ def _digest(board: Board) -> str:
 
 
 def _key(board: Board, spec: RailSpec, decap_refs: list[str], f_top: float) -> str:
-    return hashlib.sha256(repr((_digest(board), spec.net, spec.ref_net, _roles(spec, decap_refs), f_top,
+    # source_ref as well as the roles: a source that is also a decap or load has no role, but the entry holds its note
+    return hashlib.sha256(repr((_digest(board), spec.net, spec.ref_net, _roles(spec, decap_refs), spec.source_ref, f_top,
                                 *(() if cavities.FRINGING else ("no fringing",)))).encode()).hexdigest()
 
 
@@ -1068,6 +1070,10 @@ def _run(board, spec, given: list[Decap], vrm, z_target, f_max, grid, plane: _Pl
     zb3 = curve.zb(f3, 1.0)
     rows = effectiveness(zb3, z_elements(f3, curve.ports, decaps, vrm), f3, curve.load, curve.ports, cursor,
                          np.isin(f3, held) if len(held) else None)
+    apart = [e["ref"] for e in rows if e["l_eff_h"] is None]
+    if apart:
+        notes.append(Note(f"{', '.join(apart)} reach the load only capacitively in the plane model (no conductive path "
+                          "to it on the planes): no loop inductance", CAUTION))
     others = {curve.ports[k].ref: np.abs(np.array([curve.other_z[float(x)][i] for x in f]))
               for i, k in enumerate(curve.others)}
     shares = {k: np.array([curve.shares[float(x)][k] for x in f]) for k in curve.shares[float(f[0])]}
