@@ -1122,11 +1122,14 @@ def _joined_split_board():
 
 
 def test_shared_plate_polygon_crossing_uses_only_that_polygon(monkeypatch):
-    """R3b.9 (a'): A and B lie on one VDD polygon (F.Cu) and one GND polygon (In1), so each net crosses on that
-    polygon's own copper alone: the GND crossing's cells all lie on In1 (the B.Cu pour, which the vias join to both
-    pieces, is left out of it and faces it as return copper), the VDD crossing's on F.Cu. Both crossings in series
-    (R3b.7 (c)): A's group-tied R and L are the sums of the two polygon-only crossings (each net forced alone) within
-    1 %."""
+    """R3b.9 (a'), the fallback of R3b.10: A and B lie on one VDD polygon (F.Cu) and one GND polygon (In1). With
+    PATH_MAX_CELLS below every layer's GND copper in the first window (In1 and the B.Cu pour, which the vias join to
+    both pieces: 47,837 cells outside the plates) and above the In1 polygon's own in every window (47,000 at 32 mm),
+    GND crosses on that polygon's copper alone: its cells all lie on In1 (the B.Cu pour is left out of it and faces it
+    as return copper). VDD's first window fits (800 cells), so it crosses on every layer's copper, which is the F.Cu
+    polygon's alone (U1's B.Cu pad, in its 16 mm window, joins no piece to another). Both crossings in series (R3b.7
+    (c)): A's group-tied R and L are the sums of the two crossings (each net forced alone) within 1 %."""
+    monkeypatch.setattr(paths, "PATH_MAX_CELLS", 47_400)
     board = _joined_split_board()
     one = {}
     for net, layer in (("VDD", "F.Cu"), ("GND", "In1.Cu")):
@@ -1136,7 +1139,9 @@ def test_shared_plate_polygon_crossing_uses_only_that_polygon(monkeypatch):
             got, _, cavities, _ = _bridges(board, SPEC_U1)
         assert [b.net for b in got] == [net]
         reached = [b for b in built if b.reached]
-        assert reached and all(b.island_layers == [layer] and b.layers == [layer] for b in reached)
+        assert reached and all(b.island_layers == [layer] for b in reached)
+        assert all((b.fallback is not None) == (net == "GND") for b in reached)
+        assert all(b.layers == [layer] for b in reached if b.fallback is not None)
         a_piece = _piece(cavities, _ports_of(board, "R1")[0])
         one[net] = _tied(got[0], [q for q, e in enumerate(got[0].entries) if _piece(cavities, e) == a_piece])
     built = _spy_bridge_builds(monkeypatch)
@@ -1218,3 +1223,78 @@ def test_group_at_zero_length_on_both_nets_is_joined(monkeypatch):
     assert not [n for n in notes if n.severity == "caution"]
     assert [n for n in notes if "joins the rest" in n] == [n for n in bridges[0].notes if "joins the rest" in n]
     assert len([n for n in notes if "joins the rest" in n]) == 1
+
+
+def _parallel_board():
+    """R3b.10: the In1/In2 cavity's pieces A (x -12..-2) and B (x 0..10, |y| <= 5) of one VDD polygon on In2, joined by
+    its strip x -2..0, y 4.6..5 (2 x 0.4 mm, under a notch of the In1 GND, x -2..0, y >= 3.6: outside the cavity), and
+    of one GND polygon on In1 (x -17..15, |y| <= 10, less the notch): apart on neither net. A 0.5 mm VDD trace on F.Cu
+    (y = -3, over the In1 GND) runs from a VDD via F.Cu-In2 in A (x -3) to one in B (x 1): a path in parallel with the
+    strip, on another layer. R1's VDD pad (x -7) has a via into A; U1's vias enter B."""
+    zones = [_ring_zone("VDD", "In2.Cu", [(-12, -5), (-2, -5), (-2, 4.6), (0, 4.6), (0, -5), (10, -5), (10, 5),
+                                          (-12, 5)]),
+             _ring_zone("GND", "In1.Cu", [(-17, -10), (15, -10), (15, 10), (0, 10), (0, 3.6), (-2, 3.6), (-2, 10),
+                                          (-17, 10)])]
+    vias = [Via("VDD", (x * MM, y * MM), 0.4 * MM, 0.2 * MM, ("F.Cu", "In2.Cu"))
+            for x, y in ((-3, -3), (1, -3), (-7, 0))]
+    load, more = _load("U1", 5)
+    return _board(zones, [_track("VDD", "F.Cu", (-3, -3), (1, -3), 0.5)], [_link("R1", -7), load], vias=vias + more)
+
+
+# _parallel_board's VDD crossing on the In2 polygon's copper alone, as the round-2 build (ruling R3b.9 (a'), 56615ce)
+# gives it: (R, L) with R1's piece's entries tied and the rest at 0 (_tied); R is rho l / (w t) of the strip
+PARALLEL_POLYGON_ONLY = (2.457142857142839e-3, 2.6962718964112414e-9)
+
+
+def test_polygon_joined_net_uses_every_layer_when_affordable(monkeypatch):
+    """R3b.10: A and B are joined on VDD by their In2 polygon, and the F.Cu trace joins them in parallel. The
+    every-layer build's first window fits PATH_MAX_CELLS (non-plate cells), so the VDD crossing (forced alone) is made
+    of every layer's copper: its island holds the trace's F.Cu cells as well as the strip's In2 ones. The trace and its
+    vias are a piece of copper apart from the strip, so a bridge of their own, in parallel with the strip's (which is
+    the round-2 crossing unchanged, within 1e-9). Together, A's entries tied, their R and L are below the polygon-only
+    crossing's (Thomson: copper added only lowers L). No fallback note."""
+    built = _spy_bridge_builds(monkeypatch)
+    _force(monkeypatch, "VDD")
+    board = _parallel_board()
+    bridges, notes, cavities, _ = _bridges(board, SPEC_U1)
+    reached = [b for b in built if b.reached]
+    cells = [b.c_li[b.cell_of[np.flatnonzero(b.g_island[b.grp])]] for b in reached]
+    assert reached and all({b.layers[k] for k in c.tolist()} == {"F.Cu", "In2.Cu"} for b, c in zip(reached, cells))
+    assert [b.net for b in bridges] == ["VDD", "VDD"]
+    a_piece = _piece(cavities, _ports_of(board, "R1")[0])
+    tied = [_tied(b, [q for q, e in enumerate(b.entries) if _piece(cavities, e) == a_piece]) for b in bridges]
+    strip = [k for k, (_, lh) in enumerate(tied) if lh == pytest.approx(PARALLEL_POLYGON_ONLY[1], rel=1e-9)]
+    assert len(strip) == 1 and tied[strip[0]][0] == pytest.approx(PARALLEL_POLYGON_ONLY[0], rel=1e-9)
+    trace = bridges[1 - strip[0]]
+    assert all(e.key.startswith("V") for e in trace.entries)  # it enters A and B through its vias
+    r = 1.0 / sum(1.0 / x for x, _ in tied)
+    lh = 1.0 / sum(1.0 / x for _, x in tied)
+    assert r < PARALLEL_POLYGON_ONLY[0] and lh < PARALLEL_POLYGON_ONLY[1]
+    assert not [n for n in notes if "plate copper" in n]
+
+
+def test_polygon_joined_net_falls_back_over_budget(monkeypatch):
+    """R3b.10: _parallel_board with PATH_MAX_CELLS below the every-layer build's first window (the trace, its vias,
+    R1's pad and the strip outside the plates: 432 cells) and above every window of the strip alone (80): the VDD
+    crossing (forced alone) falls back to the shared In2 polygon's own copper (ruling R3b.9 (a')). Its cells all lie on
+    In2, its value is the round-2 build's (PARALLEL_POLYGON_ONLY) within 1e-9, and an INFO note on the bridge says
+    the full copper was over the budget."""
+    built = _spy_bridge_builds(monkeypatch)
+    _force(monkeypatch, "VDD")
+    monkeypatch.setattr(paths, "PATH_MAX_CELLS", 200)
+    board = _parallel_board()
+    bridges, notes, cavities, _ = _bridges(board, SPEC_U1)
+    assert built[0].over_budget and built[0].w == paths.PATH_WINDOW0_M and built[0].n_free > 200
+    reached = [b for b in built if b.reached]
+    cells = [b.c_li[b.cell_of[np.flatnonzero(b.g_island[b.grp])]] for b in reached]
+    assert reached and all(b.layers == b.island_layers == ["In2.Cu"] for b in reached)
+    assert all(len(c) and {b.layers[k] for k in c.tolist()} == {"In2.Cu"} for b, c in zip(reached, cells))
+    assert [(b.key, b.net) for b in bridges] == [("BVDD.0", "VDD")]
+    a_piece = _piece(cavities, _ports_of(board, "R1")[0])
+    r, lh = _tied(bridges[0], [q for q, e in enumerate(bridges[0].entries) if _piece(cavities, e) == a_piece])
+    assert r == pytest.approx(PARALLEL_POLYGON_ONLY[0], rel=1e-9)
+    assert lh == pytest.approx(PARALLEL_POLYGON_ONLY[1], rel=1e-9)
+    mine = [n for n in notes if "plate copper" in n]
+    assert mine == [("path island BVDD.0 (In2.Cu plate piece at (-7, 0) mm): its VDD crossing uses only the shared VDD "
+                     "plate copper; the full VDD copper within 4 mm exceeds the cell budget")]
+    assert mine[0].severity == INFO and mine[0] in bridges[0].notes

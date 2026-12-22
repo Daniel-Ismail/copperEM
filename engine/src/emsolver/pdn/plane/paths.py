@@ -152,35 +152,39 @@ port <ref> has no node on the planes: plate pieces were not checked for bridges"
   sign-off piece's In6 plate, gets its GND crossing alone (c').
 - The island: the net's copper outside the plates of the live pieces (the sign-off group's, every floating group's;
   holes filled back as Copper), joined to the floating group's plates without passing a plate of the sign-off group.
-  Its copper (ruling R3b.9 (a')): on a net on which the group is joined under (a), the plate polygons that join it
-  to the sign-off group alone, on their layers: those on a shortest chain from the group to the sign-off group of
-  polygons and the groups whose plates meet them (the polygons both groups' plates meet, where there are any; one
-  polygon's fills closed as Copper); the copper they hold is the copper joining the pieces on that net, where every
-  layer's would spend the budget on copper that carries little of the crossing (Kria: every GND layer around R156's
-  123 mm^2 F.Cu piece). A shortcut through other copper is left out (the conservative side, Thomson). Every layer's
-  copper on a net on which the group is apart (R3.2 does not apply: a bridge has no port), and in a build holding a
-  group apart on it (merged, below). Either way the stack energy sees all the copper facing the island (return
-  coverage from every layer's copper of both nets). Plate cells are terminals, not unknowns (ruling R3b.6): the
-  raster leaves out a live plate's interior farther than 2 cells from its outline and from every barrel of the net
-  through the layer (pad radius plus 2 cells), where no copper outside the plates can meet it; the copper under it
-  still faces the island (return coverage from the copper itself). A plate cell belongs to one piece (of the live
-  pieces covering at least half of it: the sign-off group's first, then the build's floating groups', then the
-  others', pieces holding a node first; a piece narrower than a cell, a sliver, makes the copper cell it covers most a
-  plate cell of its own). Copper that reaches another floating group merges the two into one build, restarted at
-  PATH_WINDOW0_M (as ports merge). Builds are spec.net's first, then spec.ref_net's, each over the groups that need
-  that net; the sign-off side of a net's builds is the sign-off group, the groups that do not need the net (their
-  plate of it lies on the sign-off's polygon, (a), or on its plate, (b')) and the groups a bridge of the net has
-  joined to it.
+  Its copper is every layer's (R3.2 does not apply: a bridge has no port). On a net on which the build's groups are
+  all joined under (a), that holds where the every-layer build's first window fits PATH_MAX_CELLS (its cells outside
+  the plates; ruling R3b.10: copper left out only raises L, Thomson, so every layer's is the nearer the truth wherever
+  it is affordable). Where it does not, the build falls back (ruling R3b.9 (a')) to the plate polygons that join the
+  groups to the sign-off group alone, on their layers, in every window: those on a shortest chain from a group to the
+  sign-off group of polygons and the groups whose plates meet them (the polygons both groups' plates meet, where there
+  are any; one polygon's fills closed as Copper). The copper they hold is the copper joining the pieces on that net,
+  where every layer's would spend the budget on copper that carries little of the crossing (Kria: every GND layer
+  around R156's 123 mm^2 F.Cu piece, 234,535 cells in the first window). A shortcut through other copper is then left
+  out (the conservative side), and an INFO note says so (Notes). On a net on which a group is apart, and in a build
+  holding a group apart on it (merged, below), every layer's, whatever the first window holds. Either way the stack
+  energy sees all the copper facing the island (return coverage from every layer's copper of both nets). Plate cells
+  are terminals, not unknowns (ruling R3b.6): the raster leaves out a live plate's interior farther than 2 cells from
+  its outline and from every barrel of the net through the layer (pad radius plus 2 cells), where no copper outside
+  the plates can meet it; the copper under it still faces the island (return coverage from the copper itself). A plate
+  cell belongs to one piece (of the live pieces covering at least half of it: the sign-off group's first, then the
+  build's floating groups', then the others', pieces holding a node first; a piece narrower than a cell, a sliver,
+  makes the copper cell it covers most a plate cell of its own). Copper that reaches another floating group merges the
+  two into one build, restarted at PATH_WINDOW0_M (as ports merge). Builds are spec.net's first, then spec.ref_net's,
+  each over the groups that need that net; the sign-off side of a net's builds is the sign-off group, the groups that
+  do not need the net (their plate of it lies on the sign-off's polygon, (a), or on its plate, (b')) and the groups a
+  bridge of the net has joined to it.
 - Window: the floating groups' pieces (their outlines, holes filled) buffered by w (ruling R3b.6: not their box, so a
   large piece's window is its rim), doubled as Window while some group reaches no sign-off piece, or while the L of
   some group (its entries tied together, the sign-off group's grounded, the other groups open) changes by more than
   max(PATH_WINDOW_RTOL L, PATH_WINDOW_ATOL_H) (R3.1). The budget as Window, counting only copper cells outside the
-  plates, and the first window too (R3b.6): a first window over it stops the search with nothing found. A group not
-  joined on a net it needs at the cap (or where the budget stopped the search) gets no bridge: its entries are open
-  in every island, and a CAUTION note per net it is not joined on, "<plate layer> plate piece at (x, y) mm of <net>
-  reaches no other piece of its planes within <W> mm[ (search stopped at <W> mm: cell budget)]: its ports couple to
-  the rest only through the planes' capacitance" (its largest piece holding a node, on its plate of the net, at the
-  piece's centroid). So do the groups joined only through such a group.
+  plates, and the first window too (R3b.6): a first window over it stops the search with nothing found (where the
+  polygons' fallback applies, R3b.10, the fallback's first window). A group not joined on a net it needs at the cap
+  (or where the budget stopped the search) gets no bridge: its entries are open in every island, and a CAUTION note
+  per net it is not joined on, "<plate layer> plate piece at (x, y) mm of <net> reaches no other piece of its planes
+  within <W> mm[ (search stopped at <W> mm: cell budget)]: its ports couple to the rest only through the planes'
+  capacitance" (its largest piece holding a node, on its plate of the net, at the piece's centroid). So do the groups
+  joined only through such a group.
 - Entries as Terminals, a plate-edge run split where it passes from one piece to another. Each attaches in the cavity
   of the piece it joins (the group[0][0] carry: a port island's first port's mounting layer picks the cavity of a
   shared plate; a bridge's entry takes its piece's, where a shared plate holds a cell in a piece of each cavity the
@@ -206,8 +210,10 @@ port <ref> has no node on the planes: plate pieces were not checked for bridges"
   piece at (x, y) mm joins the rest of its planes through <mm_a> mm of <net_a> copper and <mm_b> mm of <net_b> copper
   in series: <R> mOhm, <L> nH" (spec.net first; R and L the sums) and a CAUTION "path island <key> (<plate layer>
   plate piece at (x, y) mm): its <net_a> and <net_b> crossings are summed in series; their loop is approximate" (the
-  plate layer of the stamped net). The no-facing CAUTION and the budget INFO as an island's, of every build whose
-  crossing the island holds (its own and the ones it carries in series).
+  plate layer of the stamped net). A build on the polygons' fallback (R3b.10) has an INFO "path island <key> (<plate
+  layer> plate piece at (x, y) mm): its <net> crossing uses only the shared <net> plate copper; the full <net> copper
+  within <W> mm exceeds the cell budget" (W the first window). It, the no-facing CAUTION and the budget INFO are an
+  island's, of every build whose crossing the island holds (its own and the ones it carries in series).
 
 Units: m, ohm, H.
 """
@@ -2027,27 +2033,31 @@ class _BridgeBuild(_Build):
     """The R and L networks of a bridge (module docstring: Bridges) from the floating groups `gids` of `pieces`, on
     one net, in one window: the net's copper outside the live pieces, from the groups' pieces to the sign-off's."""
 
-    def __init__(self, ctx: _Ctx, pieces: _Pieces, net: str, gids: list[int], w: float, *, budget: int | None = None):
-        self.pieces, self.gids = pieces, list(gids)
+    def __init__(self, ctx: _Ctx, pieces: _Pieces, net: str, gids: list[int], w: float, *, budget: int | None = None,
+                 fallback: float | None = None):
+        """fallback: the first window (m) in which every layer's copper of `net` exceeded PATH_MAX_CELLS, where the
+        groups are joined on it by plate polygons: the build is made of those polygons' copper alone (rulings R3b.9
+        (a'), R3b.10); None: every layer's."""
+        self.pieces, self.gids, self.fallback = pieces, list(gids), fallback
         self.hit: list[int] = []  # other floating groups the island's copper reaches (the caller merges them)
         self.f_groups: list[int] = []  # the groups of gids the island joins to the sign-off's
         self.all_reached = False
         self._live = pieces.live()
-        self.only = pieces.only(net, self.gids)  # ruling R3b.9 (a'): the plate polygons joining them, or None
+        self.only = None if fallback is None else pieces.only(net, self.gids)  # the plate polygons joining them
         outline = shapely.union_all([Polygon(pieces.parts[i][2].exterior) for g in gids for i in pieces.members(g)])
         super().__init__(ctx, net, [], w, budget=budget, bx=outline.buffer(w))
 
     def _layers_allowed(self) -> set[str] | None:
-        """Every layer (a bridge has no port: ruling R3.2 does not apply), or the layers of the plate polygons that
-        join its groups to the sign-off's (ruling R3b.9 (a'))."""
+        """Every layer (a bridge has no port: ruling R3.2 does not apply), or, in the fallback, the layers of the plate
+        polygons that join its groups to the sign-off's (rulings R3b.9 (a'), R3b.10)."""
         return None if self.only is None else set(self.only)
 
     def _plate_geom(self, layer: str):
         return self.pieces.plate(layer, self.net, self._live)
 
     def _raster_geom(self, layer: str, full, plate):
-        """The net's copper (of the plate polygons joining the groups to the sign-off's alone, where they are joined
-        so: ruling R3b.9 (a')) less its plates' interiors: the plate region farther than 2 cells from its outline and
+        """The net's copper (in the fallback, of the plate polygons joining the groups to the sign-off's alone: rulings
+        R3b.9 (a'), R3b.10) less its plates' interiors: the plate region farther than 2 cells from its outline and
         from every barrel of the net through the layer (a via's or plated hole's pad radius, 2 cells more), where no
         copper outside the plates can meet it (ruling R3b.6: plate cells are terminals, not unknowns)."""
         if self.only is not None:
@@ -2303,10 +2313,15 @@ class _BridgeBuild(_Build):
 
 def _grow_bridge(ctx: _Ctx, pieces: _Pieces, net: str, gids: list[int]) -> tuple[_BridgeBuild, float, list[int]]:
     """The window doubling (module docstring: Bridges, Window) of one bridge build; stops early, returning the other
-    floating groups the island's copper reaches, when there are any (the caller merges them)."""
-    w, prev, b = PATH_WINDOW0_M, None, None
+    floating groups the island's copper reaches, when there are any (the caller merges them). Every layer's copper;
+    where the groups are joined on `net` by plate polygons and that build's first window exceeds PATH_MAX_CELLS, those
+    polygons' copper alone, in every window (ruling R3b.10: the build's fallback)."""
+    w, prev, b, fallback = PATH_WINDOW0_M, None, None, None
     while True:
-        nb = _BridgeBuild(ctx, pieces, net, gids, w, budget=PATH_MAX_CELLS)  # the first window too (ruling R3b.6)
+        nb = _BridgeBuild(ctx, pieces, net, gids, w, budget=PATH_MAX_CELLS, fallback=fallback)  # R3b.6: the first too
+        if nb.over_budget and b is None and fallback is None and pieces.only(net, gids) is not None:
+            fallback = w  # ruling R3b.10: the first window of every layer's copper is over the budget
+            continue
         if nb.over_budget:
             b = b or nb
             b.budget_stop = True
@@ -2327,7 +2342,7 @@ def _grow_bridge(ctx: _Ctx, pieces: _Pieces, net: str, gids: list[int]) -> tuple
 
 def find_bridges(board: Board, spec: RailSpec, cavities: list[Cavity], ports: list[Port], stitches: list[Stitch],
                  islands: list[PathIsland]) -> tuple[list[PathIsland], list[Note]]:
-    """Bridge islands of the rail (module docstring: Bridges, rulings R2.5, R3b.6-R3b.9): the copper outside the
+    """Bridge islands of the rail (module docstring: Bridges, rulings R2.5, R3b.6-R3b.10): the copper outside the
     plates that joins the plate pieces holding ports' nodes or islands' entries (find_ports, find_islands) that the
     plane model leaves apart from the sign-off port's, reduced per piece of copper; ports == (), key f"B{net}.{n}",
     T = len(entries) - 1 terminals. Bridges of spec.net first, then of spec.ref_net; a CAUTION note for each group no
@@ -2344,7 +2359,9 @@ def find_bridges(board: Board, spec: RailSpec, cavities: list[Cavity], ports: li
     nets = pieces.choose(spec)
     order = tuple(dict.fromkeys((spec.net, spec.ref_net)))
     made: list[_Made] = []
-    builds: list[tuple] = []  # per build that reached: (net, its floating groups, window, budget stop, no-facing)
+    # per build that reached: (net, its floating groups, window, budget stop, no-facing, fallback: the first window
+    # in which every layer's copper exceeded PATH_MAX_CELLS, or None; ruling R3b.10)
+    builds: list[tuple] = []
     notes: list[Note] = []
     last: dict[tuple[int, str], tuple[float, bool]] = {}  # (group, net): its last search's window and budget stop
     joined: dict[str, set[int]] = {net: set() for net in order}  # the groups a bridge of the net joins
@@ -2366,7 +2383,7 @@ def find_bridges(board: Board, spec: RailSpec, cavities: list[Cavity], ports: li
                 last[(g, net)] = (w, b.budget_stop)
             if b.ok and b.reached:
                 got, sing, done = b.finish_bridges(len(builds))
-                builds.append((net, list(b.f_groups), b.w, b.budget_stop, b.no_face))
+                builds.append((net, list(b.f_groups), b.w, b.budget_stop, b.no_face, b.fallback))
                 made += got
                 notes += sing
                 joined[net] |= done
@@ -2444,10 +2461,14 @@ def _assemble(pieces: _Pieces, nets: dict[int, tuple[str, ...]], order: tuple[st
             keys.setdefault(k, []).append(key)
     common = {}
     for k, ks in keys.items():  # a build's notes, over the islands left that it made or that carry its crossing
-        net, f_groups, w, stop, no_face = builds[k]
+        net, f_groups, w, stop, no_face, fallback = builds[k]
         label = "; ".join(pieces.where(g, net) for g in f_groups)
-        common[k] = [Note(f"path island {', '.join(ks)} ({label}): search stopped at {w * 1e3:.0f} mm: cell budget",
-                          INFO)] if stop else []
+        common[k] = [Note(f"path island {', '.join(ks)} ({label}): its {net} crossing uses only the shared {net} plate "
+                          f"copper; the full {net} copper within {fallback * 1e3:.3g} mm exceeds the cell budget", INFO,
+                          net=net)] if fallback is not None else []
+        if stop:
+            common[k].append(Note(f"path island {', '.join(ks)} ({label}): search stopped at {w * 1e3:.0f} mm: cell "
+                                  f"budget", INFO))
         if no_face:
             common[k].append(Note(f"path island {', '.join(ks)} ({label}): {net} copper on {', '.join(no_face)} has no "
                                   f"plane facing it ({sum(no_face.values()) * 100:.0f} % of the island's inductive "
