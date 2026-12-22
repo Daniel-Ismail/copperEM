@@ -62,9 +62,11 @@ the limits that touch it. The full numbers are locked in `engine/tests/data/kria
 ## Tests on this board
 
 - `engine/tests/test_kria_k26.py` (default suite, about 2.5 min): parse counts and stackup, classification, decap
-  detection, the reference solve of every rail, every regulator and decap in the plane model, each path island and
-  bridge built in under 5 s, computed mounting L, the GND-return refusal, and what the app asks the engine on open
-  (project.open, board.geometry of all 8 layers under 80 MB, 3D scene and plane map per rail).
+  detection, the reference solve of every rail, every regulator and decap in the plane model, computed mounting L,
+  the GND-return refusal, and what the app asks the engine on open (project.open, board.geometry of all 8 layers under
+  80 MB, 3D scene and plane map per rail). Its timing check, each path island and bridge built in under 5 s
+  (`test_island_build_time`), is marked `perf`: the default suite deselects it and the CI perf job
+  (`python -m pytest -m perf`) runs it.
 - `engine/tests/test_kria_kicad.py` (`-m kicad`, real KiCad 10.0.9 in Docker): KiCad 10 opens the KiCad 7 board, the
   live snapshot is the same board as the file (nets, items, uuids, fills) and solves to the same DC drop within 0.1 %,
   net classes and stackup read from KiCad, decaps selected in KiCad by uuid.
