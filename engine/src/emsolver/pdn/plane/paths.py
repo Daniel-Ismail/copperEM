@@ -139,25 +139,38 @@ group (joined to no port) are not plates in a bridge build: copper a bridge may 
 group's ports couple to the rest only through the planes' capacitance (Kria: PS_1V2's R156, PS_3V3's C39). Where no
 group holds the sign-off port's nodes or entries there is nothing to join the others to: a CAUTION "<net> sign-off
 port <ref> has no node on the planes: plate pieces were not checked for bridges" (R3b.8), no bridge.
-- The bridge's nets (ruling R3b.7): (a) pieces whose plate of a net N lies on one connected polygon of N's zone fills
-  on that layer (fills within 2 HAIRLINE of one another are one) are joined on N, of one cavity or not, as are the
-  pieces of one group; (b) a floating group apart from the sign-off group on exactly one net so gets that net's
-  bridge; (c) a group apart on both nets, or on neither, gets both nets' bridges in series (assembly, below). A
-  bridge stamps as a loop element between entry columns whatever its net: one per group, its other net's crossing
-  in its terminal block. Kria's floating groups (PS_1V2's R156 and C44, PS_3V3's C39) are apart on neither: (c).
-- The island: the net's copper on every layer (R3.2 does not apply: a bridge has no port) outside the plates of the
-  live pieces (the sign-off group's, every floating group's; holes filled back as Copper), joined to the floating
-  group's plates without passing a plate of the sign-off group. Plate cells are terminals, not unknowns (ruling
-  R3b.6): the raster leaves out a live plate's interior farther than 2 cells from its outline and from every barrel
-  of the net through the layer (pad radius plus 2 cells), where no copper outside the plates can meet it; the copper
-  under it still faces the island (return coverage from the copper itself). A plate cell belongs to one piece (of the
-  live pieces
-  covering at least half of it: the sign-off group's first, then the build's floating groups', then the others',
-  pieces holding a node first; a piece narrower than a cell, a sliver, makes the copper cell it covers most a plate
-  cell of its own). Copper that reaches another floating group merges the two into one build, restarted at
+- The bridge's nets (rulings R3b.7, R3b.9): (a) pieces whose plate of a net N lies on one connected polygon of N's
+  zone fills on that layer (fills within 2 HAIRLINE of one another are one) are joined on N, of one cavity or not, as
+  are the pieces of one group; (b) a floating group apart from the sign-off group on exactly one net so gets that
+  net's bridge; (c) a group apart on both nets, or on neither, gets both nets' bridges in series (assembly, below).
+  (b') A net on which a plate of the group's pieces overlaps a sign-off piece's plate of it on the same layer by at
+  least one cell of area (PATH_H_M^2) is joined at zero length (one sheet of copper): no crossing on it, and no
+  CAUTION for it; (c') so a group with one net at zero length gets the other net's crossing alone, with the one-net
+  INFO, and one with both at zero length is joined, no bridge. A bridge stamps as a loop element between entry
+  columns whatever its net: one per group, its other net's crossing in its terminal block. Kria's floating groups
+  are apart on neither net: PS_1V2's R156 and PS_3V3's C39 get (c); PS_1V2's C44, whose In6 plate lies on the
+  sign-off piece's In6 plate, gets its GND crossing alone (c').
+- The island: the net's copper outside the plates of the live pieces (the sign-off group's, every floating group's;
+  holes filled back as Copper), joined to the floating group's plates without passing a plate of the sign-off group.
+  Its copper (ruling R3b.9 (a')): on a net on which the group is joined under (a), the plate polygons that join it
+  to the sign-off group alone, on their layers: those on a shortest chain from the group to the sign-off group of
+  polygons and the groups whose plates meet them (the polygons both groups' plates meet, where there are any; one
+  polygon's fills closed as Copper); the copper they hold is the copper joining the pieces on that net, where every
+  layer's would spend the budget on copper that carries little of the crossing (Kria: every GND layer around R156's
+  123 mm^2 F.Cu piece). A shortcut through other copper is left out (the conservative side, Thomson). Every layer's
+  copper on a net on which the group is apart (R3.2 does not apply: a bridge has no port), and in a build holding a
+  group apart on it (merged, below). Either way the stack energy sees all the copper facing the island (return
+  coverage from every layer's copper of both nets). Plate cells are terminals, not unknowns (ruling R3b.6): the
+  raster leaves out a live plate's interior farther than 2 cells from its outline and from every barrel of the net
+  through the layer (pad radius plus 2 cells), where no copper outside the plates can meet it; the copper under it
+  still faces the island (return coverage from the copper itself). A plate cell belongs to one piece (of the live
+  pieces covering at least half of it: the sign-off group's first, then the build's floating groups', then the
+  others', pieces holding a node first; a piece narrower than a cell, a sliver, makes the copper cell it covers most a
+  plate cell of its own). Copper that reaches another floating group merges the two into one build, restarted at
   PATH_WINDOW0_M (as ports merge). Builds are spec.net's first, then spec.ref_net's, each over the groups that need
   that net; the sign-off side of a net's builds is the sign-off group, the groups that do not need the net (their
-  plate of it lies on the sign-off's polygon, (a)) and the groups a bridge of the net has joined to it.
+  plate of it lies on the sign-off's polygon, (a), or on its plate, (b')) and the groups a bridge of the net has
+  joined to it.
 - Window: the floating groups' pieces (their outlines, holes filled) buffered by w (ruling R3b.6: not their box, so a
   large piece's window is its rim), doubled as Window while some group reaches no sign-off piece, or while the L of
   some group (its entries tied together, the sign-off group's grounded, the other groups open) changes by more than
@@ -209,7 +222,7 @@ import numpy as np
 import scipy.sparse as sp
 import shapely
 from scipy import ndimage
-from scipy.sparse.csgraph import connected_components
+from scipy.sparse.csgraph import connected_components, shortest_path
 from scipy.sparse.linalg import splu
 from shapely.geometry import LineString, MultiPolygon, Point, Polygon, box
 from shapely.ops import nearest_points, unary_union
@@ -1855,6 +1868,10 @@ class _Pieces:
         self.floating = sorted({int(self.mg[i]) for i in np.flatnonzero(self.holder)} - self.main,
                                key=lambda g: int(np.flatnonzero(self.mg == g)[0]))
         self._plates: dict = {}
+        self._fills: dict = {}  # per net: _fill_polys's polygons and the pieces on them
+        self._joined: dict = {}  # per net: _plate_joined's labels
+        self._shared: dict = {}  # per (group, net): shared's polygons
+        self._only: dict = {}  # per (net, groups): only's copper
 
     def at(self, v: ViaNode) -> int:
         """The piece holding a node: the part of its cavity that contains it, else the nearest (ties: the first), by
@@ -1905,44 +1922,105 @@ class _Pieces:
         return sorted(live, key=key)
 
     def choose(self, spec: RailSpec) -> dict[int, tuple[str, ...]]:
-        """Each floating group's bridge nets (module docstring: Bridges, ruling R3b.7): with the pieces whose plate of
-        a net lies on one connected polygon of that net's copper joined on it (_plate_joined), the one net on which it
-        is apart from the sign-off's group; both nets, their crossings in series, where it is apart on both or on
-        neither."""
+        """Each floating group's bridge nets (module docstring: Bridges, rulings R3b.7, R3b.9): with the pieces whose
+        plate of a net lies on one connected polygon of that net's copper joined on it (_plate_joined), the one net on
+        which it is apart from the sign-off's group; both nets, their crossings in series, where it is apart on both or
+        on neither; less a net on which its plate overlaps a sign-off piece's (zero: joined at zero length). No net:
+        joined, no bridge."""
         nets = tuple(dict.fromkeys((spec.net, spec.ref_net)))
-        s0 = self.members(self.sign)[0]
-        lab = {net: self._plate_joined(net) for net in nets}
         out = {}
         for g in self.floating:
-            i = self.members(g)[0]
-            apart = [net for net in nets if lab[net][i] != lab[net][s0]]
-            out[g] = (apart[0],) if len(apart) == 1 else nets
+            apart = [net for net in nets if not self.joined(g, net)]
+            out[g] = tuple(net for net in ((apart[0],) if len(apart) == 1 else nets) if not self.zero(g, net))
         return out
+
+    def joined(self, g: int, net: str) -> bool:
+        """Whether group g is joined to the sign-off's group on `net` by its plate polygons (ruling R3b.7 (a))."""
+        if net not in self._joined:
+            self._joined[net] = self._plate_joined(net)
+        lab = self._joined[net]
+        return bool(lab[self.members(g)[0]] == lab[self.members(self.sign)[0]])
+
+    def zero(self, g: int, net: str) -> bool:
+        """Whether a plate of `net` of group g's pieces overlaps a sign-off piece's on the same layer by at least one
+        path cell of area (ruling R3b.9 (b'): one sheet of copper, joined at zero length)."""
+        sign = self.members(self.sign)
+        return any(self.layer(i, net) == self.layer(j, net) and _near(self.parts[i][2].bounds, self.parts[j][2].bounds)
+                   and self.parts[i][2].intersection(self.parts[j][2]).area >= PATH_H_M ** 2
+                   for i in self.members(g) for j in sign)
+
+    def _fill_polys(self, net: str) -> tuple[list[tuple[str, list]], list[tuple[int, int]]]:
+        """The connected polygons of `net`'s zone fills on the pieces' plate layers of it, each as (layer, its fills;
+        fills within 2 HAIRLINE of one another are one, as cavities._fill closes them), and (piece, polygon) for each
+        piece whose plate of `net` meets one."""
+        if net not in self._fills:
+            comps: list[tuple[str, list]] = []
+            hits: list[tuple[int, int]] = []
+            by_layer: dict[str, list[int]] = {}
+            for i in range(len(self.parts)):
+                by_layer.setdefault(self.layer(i, net), []).append(i)
+            for layer, ids in by_layer.items():
+                polys = self.ctx._zone_polys(layer, net)
+                if not polys:
+                    continue
+                tree = shapely.STRtree(polys)
+                a, b = tree.query(polys, predicate="dwithin", distance=2 * HAIRLINE)
+                comp = _labels(len(polys), list(zip(a.tolist(), b.tolist())))
+                first = len(comps)
+                comps += [(layer, [polys[k] for k in np.flatnonzero(comp == c)]) for c in range(int(comp.max()) + 1)]
+                x, k = tree.query([self.parts[i][2] for i in ids], predicate="intersects")
+                hits += [(ids[p], first + int(comp[q])) for p, q in zip(x.tolist(), k.tolist())]
+            self._fills[net] = (comps, hits)
+        return self._fills[net]
 
     def _plate_joined(self, net: str) -> np.ndarray:
         """Per piece, its group joined further on `net` (ruling R3b.7 (a)): pieces whose plate of `net` lies on one
-        connected polygon of the net's zone fills on that layer (fills within 2 HAIRLINE of one another are one, as
-        cavities._fill closes them), of one cavity or not."""
-        n = len(self.parts)
+        connected polygon of the net's zone fills on that layer (_fill_polys), of one cavity or not."""
         pairs = [(i, j) for g in set(self.mg.tolist()) for i, j in itertools.pairwise(self.members(g))]
-        by_layer: dict[str, list[int]] = {}
-        for i in range(n):
-            by_layer.setdefault(self.layer(i, net), []).append(i)
-        for layer, ids in by_layer.items():
-            polys = self.ctx._zone_polys(layer, net)
-            if not polys:
-                continue
-            tree = shapely.STRtree(polys)
-            a, b = tree.query(polys, predicate="dwithin", distance=2 * HAIRLINE)
-            comp = _labels(len(polys), list(zip(a.tolist(), b.tolist())))
-            first: dict[int, int] = {}
-            for x, k in zip(*(q.tolist() for q in tree.query([self.parts[i][2] for i in ids], predicate="intersects"))):
-                c = int(comp[k])
-                if c in first:
-                    pairs.append((first[c], ids[x]))
-                else:
-                    first[c] = ids[x]
-        return _labels(n, pairs)
+        first: dict[int, int] = {}
+        for i, c in self._fill_polys(net)[1]:
+            if c in first:
+                pairs.append((first[c], i))
+            else:
+                first[c] = i
+        return _labels(len(self.parts), pairs)
+
+    def shared(self, g: int, net: str) -> dict[str, list] | None:
+        """The plate polygons of `net` that join group g to the sign-off's group (ruling R3b.9 (a')), per layer: those
+        on a shortest chain from g to the sign-off's group of polygons and the groups whose plates meet them (the
+        polygons both groups' plates meet, where there are any); None where g is apart from it on `net`."""
+        if (g, net) not in self._shared:
+            comps, hits = self._fill_polys(net)
+            n_g = int(self.mg.max()) + 1
+            edges = sorted({(int(self.mg[i]), n_g + c) for i, c in hits})
+            adj = sp.coo_matrix((np.ones(len(edges)), tuple(np.array(edges, dtype=np.int64).reshape(-1, 2).T)),
+                                shape=(n_g + len(comps),) * 2)
+            d_g, d_s = shortest_path(adj, directed=False, unweighted=True, indices=[g, self.sign])
+            out = None
+            if np.isfinite(d_g[self.sign]):
+                out = {}
+                for c in np.flatnonzero(d_g[n_g:] + d_s[n_g:] == d_g[self.sign]).tolist():
+                    out.setdefault(comps[c][0], []).extend(comps[c][1])
+            self._shared[(g, net)] = out
+        return self._shared[(g, net)]
+
+    def only(self, net: str, gids: list[int]) -> dict | None:
+        """The copper a bridge build of `net` for the groups `gids` is made of (ruling R3b.9 (a')): per layer, the
+        plate polygons that join them to the sign-off's group (shared), closed as _Ctx.window closes copper; None,
+        every layer's copper, where one of them is apart from it on `net`."""
+        key = (net, tuple(sorted(gids)))
+        if key not in self._only:
+            out: dict[str, list] = {}
+            for g in gids:
+                s = self.shared(g, net)
+                if s is None:
+                    out = None
+                    break
+                for layer, polys in s.items():
+                    out.setdefault(layer, []).extend(polys)
+            self._only[key] = None if out is None else {
+                layer: unary_union(polys).buffer(HAIRLINE, join_style="mitre") for layer, polys in out.items()}
+        return self._only[key]
 
 
 class _BridgeBuild(_Build):
@@ -1955,19 +2033,25 @@ class _BridgeBuild(_Build):
         self.f_groups: list[int] = []  # the groups of gids the island joins to the sign-off's
         self.all_reached = False
         self._live = pieces.live()
+        self.only = pieces.only(net, self.gids)  # ruling R3b.9 (a'): the plate polygons joining them, or None
         outline = shapely.union_all([Polygon(pieces.parts[i][2].exterior) for g in gids for i in pieces.members(g)])
         super().__init__(ctx, net, [], w, budget=budget, bx=outline.buffer(w))
 
     def _layers_allowed(self) -> set[str] | None:
-        return None  # a bridge has no port: ruling R3.2 does not apply
+        """Every layer (a bridge has no port: ruling R3.2 does not apply), or the layers of the plate polygons that
+        join its groups to the sign-off's (ruling R3b.9 (a'))."""
+        return None if self.only is None else set(self.only)
 
     def _plate_geom(self, layer: str):
         return self.pieces.plate(layer, self.net, self._live)
 
     def _raster_geom(self, layer: str, full, plate):
-        """The net's copper less its plates' interiors: the plate region farther than 2 cells from its outline and
+        """The net's copper (of the plate polygons joining the groups to the sign-off's alone, where they are joined
+        so: ruling R3b.9 (a')) less its plates' interiors: the plate region farther than 2 cells from its outline and
         from every barrel of the net through the layer (a via's or plated hole's pad radius, 2 cells more), where no
         copper outside the plates can meet it (ruling R3b.6: plate cells are terminals, not unknowns)."""
+        if self.only is not None:
+            full = full.intersection(self.only[layer])
         if plate.is_empty:
             return full
         h, ctx = PATH_H_M, self.ctx
@@ -2243,7 +2327,7 @@ def _grow_bridge(ctx: _Ctx, pieces: _Pieces, net: str, gids: list[int]) -> tuple
 
 def find_bridges(board: Board, spec: RailSpec, cavities: list[Cavity], ports: list[Port], stitches: list[Stitch],
                  islands: list[PathIsland]) -> tuple[list[PathIsland], list[Note]]:
-    """Bridge islands of the rail (module docstring: Bridges, rulings R2.5, R3b.6-R3b.8): the copper outside the
+    """Bridge islands of the rail (module docstring: Bridges, rulings R2.5, R3b.6-R3b.9): the copper outside the
     plates that joins the plate pieces holding ports' nodes or islands' entries (find_ports, find_islands) that the
     plane model leaves apart from the sign-off port's, reduced per piece of copper; ports == (), key f"B{net}.{n}",
     T = len(entries) - 1 terminals. Bridges of spec.net first, then of spec.ref_net; a CAUTION note for each group no
@@ -2297,11 +2381,12 @@ def _assemble(pieces: _Pieces, nets: dict[int, tuple[str, ...]], order: tuple[st
     on a net they need (or joined only through groups left apart) have their entries opened; each group of two nets
     has its crossings put in series on one island; keys and notes last."""
     sign, n_g = pieces.sign, int(pieces.mg.max()) + 1
+    zero = [(sign, g) for g in pieces.floating if not nets[g]]  # joined at zero length on both nets (R3b.9 (c'))
 
     def settle(made: list[_Made], bad: set[int]) -> tuple[list[_Made], set[int]]:
         while True:
             made = [m for m in (x.without({q for q, g in enumerate(x.group) if g in bad}) for x in made) if m]
-            lab = _labels(n_g, [(m.group[0], g) for m in made for g in m.group])
+            lab = _labels(n_g, [*zero, *((m.group[0], g) for m in made for g in m.group)])
             new = bad | {g for g in pieces.floating if lab[g] != lab[sign]}
             if new == bad:
                 return made, bad

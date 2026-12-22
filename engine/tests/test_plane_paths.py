@@ -1100,3 +1100,121 @@ def test_series_bridge_needs_both_nets():
     assert mine == [("In1.Cu plate piece at (-15, 0) mm of GND reaches no other piece of its planes within 32 mm: its "
                      "ports couple to the rest only through the planes' capacitance")]
     assert mine[0].severity == "caution"
+
+
+def _ring_zone(net: str, layer: str, pts: list[tuple[float, float]]) -> Zone:
+    return Zone(net, layer, [[(x * MM, y * MM) for x, y in pts]])
+
+
+def _joined_split_board():
+    """R3b.9 (a'): the F.Cu/In1 cavity's pieces A (x -20..-10) and B (x 0..10, |y| <= 5) of one VDD polygon on F.Cu
+    (joined by its strip x -10..0, y 3..5, over a cut-out of the GND) and one GND polygon on In1 (x -25..15, |y| <= 10,
+    joined by its strip x -10..0, y -10..-3, under a cut-out of the VDD): apart on neither net. A solid GND pour on
+    B.Cu under all, a GND via In1-B.Cu in A (x -15, y -3) and U1's GND via in B join it to both GND plates. R1's VDD
+    pad lies on A, U1's vias enter B."""
+    zones = [_ring_zone("VDD", "F.Cu", [(-20, -5), (-10, -5), (-10, 3), (0, 3), (0, -5), (10, -5), (10, 5), (-20, 5)]),
+             _ring_zone("GND", "In1.Cu", [(-25, -10), (15, -10), (15, 10), (0, 10), (0, -3), (-10, -3), (-10, 10),
+                                          (-25, 10)]),
+             _zone("GND", "B.Cu", -25, -10, 15, 10)]
+    load, vias = _load("U1", 5)
+    vias.append(Via("GND", (-15 * MM, -3 * MM), 0.4 * MM, 0.2 * MM, ("In1.Cu", "B.Cu")))
+    return _board(zones, [], [_link("R1", -15, 2), load], vias=vias)
+
+
+def test_shared_plate_polygon_crossing_uses_only_that_polygon(monkeypatch):
+    """R3b.9 (a'): A and B lie on one VDD polygon (F.Cu) and one GND polygon (In1), so each net crosses on that
+    polygon's own copper alone: the GND crossing's cells all lie on In1 (the B.Cu pour, which the vias join to both
+    pieces, is left out of it and faces it as return copper), the VDD crossing's on F.Cu. Both crossings in series
+    (R3b.7 (c)): A's group-tied R and L are the sums of the two polygon-only crossings (each net forced alone) within
+    1 %."""
+    board = _joined_split_board()
+    one = {}
+    for net, layer in (("VDD", "F.Cu"), ("GND", "In1.Cu")):
+        with monkeypatch.context() as m:
+            _force(m, net)
+            built = _spy_bridge_builds(m)
+            got, _, cavities, _ = _bridges(board, SPEC_U1)
+        assert [b.net for b in got] == [net]
+        reached = [b for b in built if b.reached]
+        assert reached and all(b.island_layers == [layer] and b.layers == [layer] for b in reached)
+        a_piece = _piece(cavities, _ports_of(board, "R1")[0])
+        one[net] = _tied(got[0], [q for q, e in enumerate(got[0].entries) if _piece(cavities, e) == a_piece])
+    built = _spy_bridge_builds(monkeypatch)
+    bridges, notes, cavities, _ = _bridges(board, SPEC_U1)
+    gnd = [b for b in built if b.net == "GND" and b.reached]
+    assert gnd and all(set(b.island_layers) == {"In1.Cu"} for b in gnd)
+    cells = [b.c_li[b.cell_of[np.flatnonzero(b.g_island[b.grp])]] for b in gnd]
+    assert all(len(c) and {b.layers[k] for k in c.tolist()} == {"In1.Cu"} for b, c in zip(gnd, cells))
+    assert len(bridges) == 1
+    a_piece = _piece(cavities, _ports_of(board, "R1")[0])
+    r, lh = _tied(bridges[0], [q for q, e in enumerate(bridges[0].entries) if _piece(cavities, e) == a_piece])
+    assert r == pytest.approx(one["VDD"][0] + one["GND"][0], rel=0.01)
+    assert lh == pytest.approx(one["VDD"][1] + one["GND"][1], rel=0.01)
+    assert [n.severity for n in notes if "summed in series" in n] == ["caution"]
+
+
+def _overlap_board():
+    """R3b.9 (b'): the VDD plate on In2 is whole (x -20..10, |y| <= 5) over GND on In1 (the In1/In2 cavity, one piece
+    P), and over GND on B.Cu with a slot (x -6..-4, |y| < 7) splitting its overlap with the VDD in two (the In2/B.Cu
+    cavity's pieces A and B; the B.Cu GND is one fill around the slot's ends). A GND via In1-B.Cu in B (a stitch)
+    joins P to B; U1's VDD via enters B, R1's enters A. A's VDD plate lies on P's (the same In2 copper)."""
+    vias = [Via("VDD", (x * MM, y * MM), 0.4 * MM, 0.2 * MM, ("In2.Cu", "B.Cu")) for x, y in ((-15, 2), (5, 0))]
+    vias.append(Via("GND", (5 * MM, -3 * MM), 0.4 * MM, 0.2 * MM, ("In1.Cu", "B.Cu")))
+    gnd_b = [(-25, -10, -6, 10), (-4, -10, 15, 10), (-6, 7, -4, 10), (-6, -10, -4, -7)]
+    zones = [_zone("VDD", "In2.Cu", -20, -5, 10, 5), _zone("GND", "In1.Cu", -25, -10, 15, 10),
+             *(_zone("GND", "B.Cu", *r) for r in gnd_b)]
+    r1 = _part("R1", "B.Cu", [("1", "SW", -16.65, 2, 0.8, 0.95), ("2", "VDD", -15, 2, 0.8, 0.95)])
+    u1 = _part("U1", "B.Cu", [("1", "VDD", 5, 0, 0.6, 0.6)])
+    return _board(zones, [], [r1, u1], vias=vias)
+
+
+def test_overlapping_plates_join_at_zero_length(monkeypatch):
+    """R3b.9 (b', c'): A's VDD plate (In2) overlaps the sign-off piece P's VDD plate on In2 (one sheet): VDD joins them
+    at zero length, no crossing and no CAUTION for it. A is apart from B on neither net, so its bridge is the GND
+    crossing alone (around the slot's ends on B.Cu), with the one-net INFO: the same island as GND forced alone."""
+    board = _overlap_board()
+    cavities, _ = find_cavities(board, "VDD", "GND")
+    _, stitches, _ = find_ports(board, SPEC_U1, cavities, [])
+    assert [s for s in stitches if s.nodes[0].net == "GND" and len({n.cavity for n in s.nodes}) == 2]
+    with monkeypatch.context() as m:
+        _force(m, "GND")
+        forced, _, _, _ = _bridges(board, SPEC_U1)
+    bridges, notes, cavities, _ = _bridges(board, SPEC_U1)
+    assert [(b.key, b.net) for b in bridges] == [("BGND.0", "GND")] == [(b.key, b.net) for b in forced]
+    a_piece = _piece(cavities, _ports_of(board, "R1")[0])
+    idx = [q for q, e in enumerate(bridges[0].entries) if _piece(cavities, e) == a_piece]
+    r, lh = _tied(bridges[0], idx)
+    r0, l0 = _tied(forced[0], [q for q, e in enumerate(forced[0].entries) if _piece(cavities, e) == a_piece])
+    assert idx and r == pytest.approx(r0, rel=1e-6) and lh == pytest.approx(l0, rel=1e-6)
+    assert not [n for n in notes if "of VDD reaches no other piece" in n or "summed in series" in n]
+    info = [n for n in notes if n.severity == INFO and "joins the rest" in n]
+    m = re.fullmatch(r"B\.Cu plate piece at \(-13, 0\) mm joins the rest of the GND planes through (\S+) mm of copper: "
+                     r"(\S+) mOhm, (\S+) nH", info[0]) if len(info) == 1 else None
+    assert m is not None and (m[2], m[3]) == (f"{r * 1e3:.3g}", f"{lh * 1e9:.3g}")
+
+
+def test_group_at_zero_length_on_both_nets_is_joined(monkeypatch):
+    """R3b.9 (c'): a group at zero length on both nets is joined, no bridge, and the others join through it. On
+    _split_board with a third VDD piece D (x -40..-30, |y| <= 5) where the decap C2 sits, a 0.5 mm trace joining D to A
+    alone, A's group taken at zero length on both nets: A gets no bridge and no note, and D's bridge lands on A (the
+    sign-off's side), kept: where A counted as apart from the sign-off's group, D's bridge was dropped with A's and D
+    got the unreached CAUTION."""
+    board = _split_board()
+    board.zones.append(_zone("VDD", "F.Cu", -40, -5, -30, 5))
+    board.zones.append(_zone("GND", "In1.Cu", -45, -10, -25, 10))
+    board.tracks.append(_track("VDD", "F.Cu", (-31, 0), (-19, 0), 0.5))
+    c2, _ = _part("C2", "F.Cu", [("1", "VDD", -35, 0, 0.5, 0.5), ("2", "GND", -35, 1.5, 0.5, 0.5)])
+    board.pads.extend(c2)
+    board.vias.append(Via("GND", (-35 * MM, 1.5 * MM), 0.4 * MM, 0.2 * MM, ("F.Cu", "In1.Cu")))
+    a_xy = shapely.Point(-15 * MM, 0)
+    monkeypatch.setattr(paths._Pieces, "zero",
+                        lambda self, g, net: any(self.parts[i][2].contains(a_xy) for i in self.members(g)))
+    bridges, notes, cavities, _ = _bridges(board, SPEC_U1, decap_refs=["C2"])
+    assert [(b.key, b.net) for b in bridges] == [("BVDD.0", "VDD")]
+    a_piece = _piece(cavities, _ports_of(board, "R1")[0])
+    ports, _, _ = find_ports(board, SPEC_U1, cavities, ["C2"])
+    d_piece = _piece(cavities, next(p for p in ports if p.ref == "C2").nodes[0])
+    assert {_piece(cavities, e) for e in bridges[0].entries} == {a_piece, d_piece}
+    assert not [n for n in notes if n.severity == "caution"]
+    assert [n for n in notes if "joins the rest" in n] == [n for n in bridges[0].notes if "joins the rest" in n]
+    assert len([n for n in notes if "joins the rest" in n]) == 1
