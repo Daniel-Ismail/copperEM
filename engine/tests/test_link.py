@@ -550,6 +550,27 @@ def test_stdin_eof_disconnects_and_stops():
     assert not [th for th in threading.enumerate() if th.name == "link-poller"]
 
 
+def test_non_string_method_is_an_invalid_request():
+    """A request whose method is not a string (a JSON array or object included: unhashable) is -32600, and the link
+    goes on serving (Endpoint.submit's inline check took a hash of it on the reader's thread: TypeError)."""
+    out = io.StringIO()
+    lines = [json.dumps({"jsonrpc": "2.0", "id": i, "method": m}) + "\n" for i, m in enumerate(([], {}, 5), 1)]
+    lines.append(json.dumps({"jsonrpc": "2.0", "id": 4, "method": "link.status"}) + "\n")
+
+    def stdin():  # the four requests, then EOF only once all four are answered (EOF cancels requests still queued)
+        yield from lines
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            if {m.get("id") for m in map(json.loads, out.getvalue().splitlines())} >= {1, 2, 3, 4}:
+                break
+            time.sleep(0.005)
+
+    assert run(stdin(), out, FakePort(), err=io.StringIO(), selection_interval=0.01) == 0
+    got = {m["id"]: m for m in map(json.loads, out.getvalue().splitlines()) if "id" in m}
+    assert [got[i]["error"]["code"] for i in (1, 2, 3)] == [-32600] * 3
+    assert "result" in got[4]
+
+
 def test_link_cli_serves_stdio_and_exits_on_eof(tmp_path):
     env = {**os.environ, "EMSOLVER_KICAD_TOKEN": TOKEN}
     with subprocess.Popen([sys.executable, "-m", "emsolver", "link"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,

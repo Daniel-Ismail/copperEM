@@ -115,6 +115,35 @@ _X_LINKS = ((slice(None), slice(None, -1)), (slice(None), slice(1, None)))  # (j
 _Y_LINKS = ((slice(None, -1), slice(None)), (slice(1, None), slice(None)))  # (j, i) - (j + 1, i)
 
 
+def node_mask(g: LayerGrid) -> np.ndarray:
+    """(ny, nx) the cells of one layer's grid that are nodes of the cut-cell network: coverage >= MIN_COVERAGE, or
+    copper (>= MIN_FACE) on one of the cell's faces. Shared with pdn/plane/paths.py."""
+    m = g.coverage >= MIN_COVERAGE
+    # every cell with copper on a face is a node: a thin track crossing a cell corner leaves
+    # only a sliver in the corner cells, and dropping them would break the track
+    fx, fy = g.fx >= MIN_FACE, g.fy >= MIN_FACE
+    m[:, :-1] |= fx
+    m[:, 1:] |= fx
+    m[:-1, :] |= fy
+    m[1:, :] |= fy
+    return m
+
+
+def inplane_links(grids: list[LayerGrid], node_index: np.ndarray
+                  ) -> list[tuple[int, np.ndarray, np.ndarray, np.ndarray, np.ndarray]]:
+    """The in-plane links of the cut-cell network, per layer its x-links then its y-links (_X_LINKS, _Y_LINKS):
+    (layer index, mask over the faces, raw node ids a, b of each link's two cells, its face copper / h as float64).
+    A link joins two node cells whose shared face holds copper >= MIN_FACE. Shared with pdn/plane/paths.py."""
+    out = []
+    for li, g in enumerate(grids):
+        idx = node_index[li]
+        for (a_sl, b_sl), face in ((_X_LINKS, g.fx), (_Y_LINKS, g.fy)):
+            ia, ib = idx[a_sl], idx[b_sl]
+            m = (ia >= 0) & (ib >= 0) & (face >= MIN_FACE)
+            out.append((li, m, ia[m], ib[m], face[m].astype(np.float64)))
+    return out
+
+
 def rho_at(temp_c: float) -> float:
     return RHO_CU_20 * (1.0 + ALPHA_CU * (temp_c - 20.0))
 
@@ -206,14 +235,7 @@ def solve_dc_once(board: Board, rail: Rail, h: float, sigma_scale: float = 1.0,
     node_index = np.full((len(layers), ny, nx), -1, dtype=np.int64)
     n = 0
     for li, g in enumerate(grids):
-        m = g.coverage >= MIN_COVERAGE
-        # every cell with copper on a face is a node: a thin track crossing a cell corner leaves
-        # only a sliver in the corner cells, and dropping them would break the track
-        fx, fy = g.fx >= MIN_FACE, g.fy >= MIN_FACE
-        m[:, :-1] |= fx
-        m[:, 1:] |= fx
-        m[:-1, :] |= fy
-        m[1:, :] |= fy
+        m = node_mask(g)
         cnt = int(m.sum())
         node_index[li][m] = np.arange(n, n + cnt)
         n += cnt
@@ -227,16 +249,12 @@ def solve_dc_once(board: Board, rail: Rail, h: float, sigma_scale: float = 1.0,
     # in-plane links: G = sigma t L_face / h, per layer x-links then y-links (link_masks keeps the order)
     la, lb, lg = [], [], []
     link_masks = []
-    for li, g in enumerate(grids):
+    for li, m, ia, ib, face in inplane_links(grids, node_index):
         t = board.stackup.layer(layers[li]).thickness
-        idx = node_index[li]
-        for (a_sl, b_sl), face in ((_X_LINKS, g.fx), (_Y_LINKS, g.fy)):
-            ia, ib = idx[a_sl], idx[b_sl]
-            m = (ia >= 0) & (ib >= 0) & (face >= MIN_FACE)
-            link_masks.append(m)
-            la.append(ia[m])
-            lb.append(ib[m])
-            lg.append(sigma * t * face[m].astype(np.float64))
+        link_masks.append(m)
+        la.append(ia)
+        lb.append(ib)
+        lg.append(sigma * t * face)
     n_inplane = sum(len(x) for x in la)
     att = via_attachments(board, net, layers, grids, node_index, n, sigma, rho / sigma_scale)
     n += att.n_aux  # aux nodes (Peaceman via attachments) follow the cells

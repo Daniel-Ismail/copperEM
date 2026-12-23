@@ -79,7 +79,7 @@ function gndRiseLoads(d: DcResult, n: number): string {
   return refs.length ? refs.join(', ') : `${n} load${n === 1 ? '' : 's'}`
 }
 
-/** Ruling R27 for the active rail's net. */
+/** Ruling R27 for the active rail's net; any of the engine's PDN hold reasons (`PdnResult.hold`) holds it too. */
 export function railStatus(cls: ClassifiedNet | undefined, dc: DcState, pdn: PdnState): StatusResult {
   const d = dc.result, p = pdn.result
   const fails: string[] = []
@@ -107,11 +107,14 @@ export function railStatus(cls: ClassifiedNet | undefined, dc: DcState, pdn: Pdn
   else {
     if (p.warnings.some((w) => w.severity === 'unvalidated')) why.push('PDN result has unvalidated warnings')
     if (pdnUnconfirmed(p)) why.push('model values pending confirmation')
+    // the engine's own hold reasons, in the report's words (docs/rpc.md `hold`: a port in the relief form among them),
+    // so the app never reads Pass where the report reads NOT SIGNED OFF
+    why.push(...(p.hold ?? []))
   }
   if (isStale(dc) || isStale(pdn)) why.push('results are stale')
   if ((d && isLive(dc)) || (p && isLive(pdn))) why.push(LIVE_REASON)
   if (!cls?.confirmed) why.push('net class not confirmed')
-  if (why.length) return { status: 'Not signed off', reason: why.join('; ') }
+  if (why.length) return { status: 'Not signed off', reason: [...new Set(why)].join('; ') }
   const warns = [...d!.findings, ...p!.findings].filter((f) => f.severity === 'warn').length
   const label = passLabel(warns)
   return label ? { status: 'Pass', label, reason: `${warns} warn finding${warns === 1 ? '' : 's'}: see Findings` } : { status: 'Pass' }

@@ -1,5 +1,6 @@
 """validation_status: "validated" only when no unvalidated-level condition applies (I5)."""
 
+import dataclasses
 import json
 from pathlib import Path
 
@@ -122,3 +123,74 @@ def test_via_currents_saved_and_max_is_from_connected_vias(tmp_path):
     assert set(z[key + "from_layer"]) <= {"F.Cu", "In2.Cu"} and z[key + "connected"].all()
     assert m["rails"]["+0V85_CORE"]["dc"]["via_current_max_a"] == pytest.approx(float(np.abs(cur).max()))
     assert np.abs(cur).max() > 1.0  # the VRM vias carry the 11.5 A load current between them
+
+
+def test_manifest_plane_fields(tmp_path, demo_board, demo_dc, demo_pdn, demo_pdn_2d):
+    from emsolver.results import save_results
+
+    project = load_project(ROOT / "examples" / "demo" / "demo.project.toml")
+    net = project.rails[0].net
+    m = json.loads(save_results(tmp_path / "2d", project, demo_board, {net: demo_dc}, {net: demo_pdn_2d}).read_text())
+    e = m["rails"][net]["pdn"]
+    q = demo_pdn_2d.quality
+    assert e["plane_model"] == "2d" and e["h_m"] == q.h2 and e["converged"] is q.converged
+    assert e["plane_validated"] == list(demo_pdn_2d.validated) and e["fullwave"] is None
+    # each port of the port matrix and how it reaches the planes (copper-path plan Task 6); a path port's fields
+    assert [(p["name"], p["kind"], p["connection"]) for p in e["ports"]] == [
+        (p["name"], p["kind"], p["connection"]) for p in demo_pdn_2d.ports]
+    path = {**demo_pdn_2d.ports[0], "connection": "path", "path_mm": 20.47, "path_r_ohm": 0.02, "path_l_h": 5.3e-9,
+            "entries": ["V0"], "shared_with": []}
+    two = dataclasses.replace(demo_pdn_2d, ports=[path, *demo_pdn_2d.ports[1:]])
+    m = json.loads(save_results(tmp_path / "path", project, demo_board, {net: demo_dc}, {net: two}).read_text())
+    got = m["rails"][net]["pdn"]["ports"][0]
+    assert got == {"name": path["name"], "kind": "decap", "ref": path["ref"], "connection": "path", "path_mm": 20.47,
+                   "path_r_ohm": 0.02, "path_l_h": 5.3e-9, "entries": ["V0"], "shared_with": []}
+    # a port in the relief form (ruling R10.3): its relief pads, and the manifest's status holds on it
+    held = dataclasses.replace(demo_pdn_2d, ports=[{**demo_pdn_2d.ports[0], "relief": ["1"]}, *demo_pdn_2d.ports[1:]])
+    m = json.loads(save_results(tmp_path / "relief", project, demo_board, {net: demo_dc}, {net: held}).read_text())
+    assert m["rails"][net]["pdn"]["ports"][0]["relief"] == ["1"]
+    assert all("relief" not in p for p in m["rails"][net]["pdn"]["ports"][1:])
+    ref = demo_pdn_2d.ports[0]["ref"]
+    assert f"PDN {net}: {ref} reaches its plate through a thermal relief" in m["validation_status"]
+    # a legacy-model rail's entry has none of them: its manifest is as before
+    m = json.loads(save_results(tmp_path / "cav", project, demo_board, {net: demo_dc}, {net: demo_pdn}).read_text())
+    e = m["rails"][net]["pdn"]
+    assert not {"plane_model", "h_m", "converged", "plane_validated", "fullwave", "ports"} & set(e)
+
+
+def test_relief_port_holds_validation(demo_pdn_2d):
+    """Ruling R10.3: a PDN result with a port in the relief form (a PdnResult.ports row with "relief") is not
+    validated: the reason names the net and the parts, once however many of their ports hold relief pads."""
+    rows = [dict(p) for p in demo_pdn_2d.ports]
+    clean = dataclasses.replace(demo_pdn_2d, ports=rows, unconfirmed=[], warnings=[])
+    assert validation_status({}, {"VDD": clean}) == "validated"
+    held = dataclasses.replace(clean, ports=[{**rows[0], "relief": ["1"]}, {**rows[1], "relief": ["2"]}, *rows[2:]])
+    refs = ", ".join(dict.fromkeys(r["ref"] for r in rows[:2]))
+    verb = "reaches its plate" if len({r["ref"] for r in rows[:2]}) == 1 else "reach their plates"
+    assert validation_status({}, {"VDD": held}) == f"unvalidated: PDN VDD: {refs} {verb} through a thermal relief"
+
+
+def test_manifest_fullwave_entry(tmp_path, demo_board, demo_dc, demo_pdn_2d):
+    """Spec §6.6, §10: the manifest records the full-wave check's hash and verdict: mode, stale, whether it set the
+    sign-off curve (and which engine did where, as frequency ranges), f_lo, the comparison (pass/flag, peaks, worst
+    |Z| difference, causes) and the full-wave validation state."""
+    import dataclasses
+
+    from emsolver.results import save_results
+    from test_report import _fw_dict
+
+    project = load_project(ROOT / "examples" / "demo" / "demo.project.toml")
+    net = project.rails[0].net
+    r = dataclasses.replace(demo_pdn_2d, fullwave=_fw_dict(demo_pdn_2d))
+    m = json.loads(save_results(tmp_path / "fw", project, demo_board, {net: demo_dc}, {net: r}).read_text())
+    e = m["rails"][net]["pdn"]["fullwave"]
+    fw = r.fullwave
+    assert e["key"] == fw["key"] and e["mode"] == "full" and e["stale"] is False and e["used"] is True
+    assert e["f_lo_hz"] == 2e7 and e["f_top_hz"] == 1e9 and e["validated"] == [True, "full-wave cases 6 pass"]
+    c = e["comparison"]
+    assert c["passed"] is False and c["max_db"] == 2.6 and c["at_hz"] == 1.2e8
+    assert c["peaks"] == fw["comparison"]["peaks"]
+    assert c["causes"] == fw["comparison"]["causes"] and c["compared"] is True and c["reason"] == ""
+    kinds = [s[0] for s in e["sources"]]
+    assert kinds == ["2d", "fullwave", "2d"] and e["sources"][0][1] == float(r.f[0])
+    assert "source" not in e and "notes" not in e

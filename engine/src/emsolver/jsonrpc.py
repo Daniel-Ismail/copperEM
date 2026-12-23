@@ -1,8 +1,10 @@
 """JSON-RPC 2.0 over a text stream, one JSON object per line: the transport of `emsolver serve` and `emsolver link`.
 
 An Endpoint parses each line, runs the request on its worker pool (so a slow method never blocks the reader) by
-calling the method `m_<name>` of itself (`board.open` -> `m_board_open`), and writes the result or error. Every line,
-response or notification, is written whole under one lock, so lines from different threads never interleave.
+calling the method `m_<name>` of itself (`board.open` -> `m_board_open`), and writes the result or error. A method
+named in Endpoint.inline (one that never blocks, such as a cancel) runs on the reader's thread instead, so it is
+never queued behind workers that are all waiting. Every line, response or notification, is written whole under one
+lock, so lines from different threads never interleave.
 """
 
 from __future__ import annotations
@@ -50,6 +52,8 @@ def need(params: dict, key: str, typ=str):
 
 
 class Endpoint:
+    inline: frozenset[str] = frozenset()  # methods run on the reader's thread (they must never block): never queued
+
     def __init__(self, out: TextIO, workers: int, json_default: Callable[[Any], Any] | None = None):
         self.out = out
         self.lock = threading.Lock()  # one line at a time on `out`
@@ -80,6 +84,10 @@ class Endpoint:
         if not isinstance(msg, dict):
             self.send({"jsonrpc": "2.0", "id": None,
                        "error": {"code": INVALID_REQUEST, "message": "a request must be a JSON object"}})
+            return
+        method = msg.get("method")  # any JSON value: _handle answers a non-string with INVALID_REQUEST
+        if isinstance(method, str) and method in self.inline:  # never queued behind the workers (module docstring)
+            self._handle(msg)
             return
         self.pool.submit(self._handle, msg)
 

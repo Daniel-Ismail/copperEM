@@ -73,13 +73,18 @@ export function lineLabelBoxes(r: PdnResult, w: number, h: number, yr: [number, 
   return out
 }
 
-/** The samples (px) of |Z| and, when shown, of the per-bank curves. */
-export function curvePoints(r: PdnResult, w: number, h: number, yr: [number, number], banks: boolean): [number, number][] {
+/**
+ * The samples (px) of |Z| (`main`: the curve drawn for the port shown, the result's own by default), of the per-bank
+ * curves when shown, and of `extra` curves on their own frequencies (the legacy and full-wave curves).
+ */
+export function curvePoints(r: PdnResult, w: number, h: number, yr: [number, number], banks: boolean,
+  extra: { f: number[]; z: number[] }[] = [], main: number[] = r.z): [number, number][] {
   if (r.f.length < 2) return []
   const { X, Y } = scales(r, w, h, yr)
   const out: [number, number][] = []
-  const add = (z: number[]) => { if (z.length === r.f.length) z.forEach((v, i) => { if (v > 0) out.push([X(r.f[i]), Y(v)]) }) }
-  add(r.z)
-  if (banks) for (const z of Object.values(r.z_elem ?? {})) add(z)
+  const add = (f: number[], z: number[]) => { if (z.length === f.length) z.forEach((v, i) => { if (v > 0) out.push([X(f[i]), Y(v)]) }) }
+  add(r.f, main)
+  if (banks) for (const z of Object.values(r.z_elem ?? {})) add(r.f, z)
+  for (const c of extra) add(c.f, c.z)
   return out
 }

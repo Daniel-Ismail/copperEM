@@ -108,7 +108,10 @@ export interface Rail {
   gnd_in_budget?: boolean
   /** decap mounting inductance from the board geometry instead of the flat default; absent = off */
   computed_mount_l?: boolean
+  /** `"2d"` (plane-pair field solve, the default and what an absent key means) or `"cavity"` (the legacy rectangular cavity) */
+  plane_model?: PlaneModel
 }
+export type PlaneModel = '2d' | 'cavity'
 
 export interface GridInfo { x0_mm: number; y0_mm: number; h_mm: number; nx: number; ny: number }
 /** The two solves of one DC job: the rail and, beside it, its GND return. */
@@ -254,7 +257,66 @@ export interface PdnResult {
   mounts: MountRecord[]
   /** the mounting-L self-check: [ok, reason] */
   mount_validated: [boolean, string]
+  /**
+   * The model of the result. Absent (an older engine, a stored result) means the legacy `"cavity"` model: read it with
+   * `pdnModel`. The fields below are filled for `"2d"` only (`[]` / `{}` / `null` on `"cavity"`).
+   */
+  model?: PlaneModel
+  /** the port matrix's ports in its order (the order `pdn.touchstone` writes) */
+  ports?: PdnPort[]
+  /** one row per decap port, against the sign-off port */
+  effectiveness?: EffectivenessRow[]
+  quality?: PdnQuality | null
+  /** |Z| of the legacy model on the same `f` */
+  legacy_z?: number[] | null
+  /** |Z| on `f` at each other load port of the rail, by ref */
+  other_loads?: Record<string, number[]>
+  /** `[ok, reason]` from the plane model's validation cases */
+  plane_validated?: [boolean, string] | null
+  /**
+   * `null`, except in a result with a full-wave check applied (`pdn.result` with `fw_job_id`): the check as it applies to
+   * this PDN job, whose curve, markers and findings are then those of the sign-off curve (store/fullwave.ts `signoffPdn`)
+   */
+  fullwave?: FullwaveApplied | null
+  /**
+   * The engine's reasons that hold this PDN result from a sign-off, in the report's words (a live board, a port in the
+   * relief form, unconfirmed models, a result that is not validated); `[]` when none. The rail net's class is not among
+   * them (the app holds on it itself). Absent from an older engine or a stored result. `railStatus` holds on any.
+   */
+  hold?: string[]
 }
+
+/** The model of a PDN result: a result without `model` is the legacy cavity model (docs/rpc.md). */
+export function pdnModel(r: Pick<PdnResult, 'model'> | undefined): PlaneModel {
+  return r?.model ?? 'cavity'
+}
+
+export interface PdnPort {
+  name: string; kind: 'decap' | 'load' | 'vrm'; ref: string; at_mm: [number, number]; layer: string; n_vias: number
+  /** how it reaches the planes: its own vias, its pad lying on a plate, or a copper path outside the plates */
+  connection: 'vias' | 'on_plate' | 'path'
+  /** a `"path"` port only, down to `shared_with`: the path's length (mm), DC resistance and inductance */
+  path_mm?: number
+  path_r_ohm?: number
+  path_l_h?: number
+  /** keys of the via columns or plate-edge strips where the path meets the plates */
+  entries?: string[]
+  /** refs of the other ports on the same copper */
+  shared_with?: string[]
+  /**
+   * the numbers of its pads that reach their plate only through a thermal relief (the relief form, which the 2D model
+   * reads low: the rail is not signed off on it); `[]` when none. Absent from an older engine or a stored result.
+   */
+  relief?: string[]
+}
+/** `l_eff_h` null: the part has no conductive path to the load in the plane model (it couples only capacitively). */
+export interface EffectivenessRow { ref: string; dist_mm: number; l_eff_h: number | null; share: number; dz_removed_ohm: number | null }
+export interface PdnQuality {
+  h_mm: number; h2_mm: number | null; delta: number | null; peak_shift: number | null; converged: boolean
+  modes: number; guard_err: number; solve_s: number; unknowns: number
+}
+/** `pdn.progress` notification: each `phase` (`mesh`, `modes`, `sweep`, `converge`) counts its own `step` of `steps`. */
+export interface PdnProgress { job_id: string; phase: 'mesh' | 'modes' | 'sweep' | 'converge' | string; step: number; steps: number }
 
 export interface PlaneMapWire extends GridInfo {
   f_hz: number
@@ -262,6 +324,15 @@ export interface PlaneMapWire extends GridInfo {
   z_ohm: string
   port_mm: [number, number]
   z_port_ohm: number
+  /** one map per cavity (the legacy model: one, `cavity` `""`); the fields above are those of `maps[0]` */
+  maps?: PlaneMapCavityWire[]
+}
+export interface PlaneMapCavityWire extends GridInfo {
+  cavity: string
+  z_ohm: string
+  port_mm: [number, number]
+  z_port_ohm: number
+  ports_mm: { name: string; at_mm: [number, number] }[]
 }
 
 /** The project's `[view3d]` table as on the wire; keys the engine does not know are kept as they are. */
@@ -332,6 +403,156 @@ export interface SceneWire {
   bytes: number
 }
 
+// ---- full-wave check (`pdn.fullwave.*`, docs/rpc.md "Full-wave check") -----------------------------------------------
+export type FullwaveMode = 'quick' | 'full'
+/** The mesh presets, coarse to fine (spec §6.7). */
+export type FullwavePreset = 'fast' | 'standard' | 'fine'
+/**
+ * The engine's default time limit of a check (s, 45 min): docs/rpc.md, `pdn.fullwave.estimate` `time_limit_s` "default
+ * 2700". The app's one copy of it: every estimate says the limit the engine used (`time_limit_s`), and the panel's limit
+ * field shows that; this value is shown only before the first estimate (and used by the fake engine).
+ */
+export const FULLWAVE_DEFAULT_LIMIT_S = 2700
+export interface FullwaveLocate { found: boolean; path: string | null; version: string | null }
+/** One preset's row of `pdn.fullwave.estimate`. */
+export interface FullwaveEstimateRow {
+  preset: FullwavePreset
+  /** `fullwave_validated(preset)`: a preset not validated is labelled UNVALIDATED wherever it is used */
+  validated: [boolean, string]
+  cells: number
+  /** per run (the longest) */
+  steps: number
+  runs: number
+  cached_runs: number
+  /** wall time of the runs not cached (s; their openEMS set-ups included, no margin) */
+  seconds: number
+  /** every run, 1.25 x its estimate, fits its share of the time limit */
+  fits: boolean
+  capped: boolean
+  /** the lowest frequency the check is trusted at within the limit; `null` when none is reachable */
+  f_lo_hz: number | null
+  /** why the row stands on each run's bound instead of a predicted ring-down; `null` otherwise */
+  note: string | null
+}
+/** A preset whose model or mesh the engine refused (e.g. a short its coarser mesh would make). */
+export interface FullwaveRefusedRow { preset: FullwavePreset; refused: string }
+export type FullwavePresetRow = FullwaveEstimateRow | FullwaveRefusedRow
+export const isRefused = (r: FullwavePresetRow): r is FullwaveRefusedRow => 'refused' in r
+/** `pdn.fullwave.estimate`: a row per preset; the top-level numbers are the default's row's, `null` when `default` is. */
+export interface FullwaveEstimate {
+  job_id: string
+  mode: FullwaveMode
+  time_limit_s: number
+  /** the preset preselected: the finest validated one that fits; `null` when none fits (nothing preselected) */
+  default: FullwavePreset | null
+  /** names the default, or says why there is none */
+  why: string
+  presets: FullwavePresetRow[]
+  cells: number | null
+  steps: number | null
+  runs: number | null
+  seconds: number | null
+  f_lo_hz: number | null
+  cached_runs: number | null
+}
+export type FullwavePhase = 'estimate' | 'setup' | 'run' | 'compare'
+/** `pdn.fullwave.progress` notification: every key present, `null` where it does not apply. */
+export interface FullwaveProgress {
+  fw_job_id: string
+  preset: FullwavePreset
+  phase: FullwavePhase
+  run: number | null
+  runs: number | null
+  /** the port excited (by name) */
+  excite: string | null
+  step: number | null
+  steps: number | null
+  /** s to the end of the runs; `null` while a run is past the estimate's steps (and where it does not apply) */
+  eta_s: number | null
+  /** a run the cache served */
+  cached: boolean
+}
+/** §6.6 comparison: `peaks` are `[f_2d, f_fw, rel]`, `null` where a peak has no partner. */
+export interface FullwaveComparison {
+  peaks: [number | null, number | null, number | null][]
+  max_db: number
+  at_hz: number
+  passed: boolean
+  /** likely causes, most likely first, when it failed */
+  causes: string[]
+  band: [number, number]
+  judged: [number, number]
+  /** which response the worst |Z| difference is in (`Z_in at U1`) */
+  worst: string
+  peak_tol: number
+  db_tol: number
+  compared: boolean
+  reason: string
+}
+/**
+ * A PDN result's `fullwave` with a check applied (`pdn.result` / `report.export` with `fw_job_id`, docs/rpc.md, spec §7.3).
+ * Its result's `f`, `z`, `z_lo`, `z_hi`, markers and findings are those of the sign-off curve: with a current full check
+ * the worse of the 2D and full-wave |Z_in| from `f_lo` up (`used`), else the 2D curve (a quick check's disagreement is a
+ * warning finding).
+ */
+export interface FullwaveApplied {
+  fw_job_id: string
+  key: string
+  mode: FullwaveMode
+  preset: FullwavePreset
+  /** the check is not current for this PDN job (its model differs now): not used, shown as stale */
+  stale: boolean
+  /** the full-wave signs off: a current, compared full check */
+  used: boolean
+  capped: boolean
+  f_lo: number
+  f_top: number
+  r_t: number
+  ports: string[]
+  runs: number
+  cells: number
+  rung_down: boolean
+  validated: [boolean, string]
+  comparison: FullwaveComparison | null
+  /** per `f`, the engine that sets the sign-off curve there; `null` when not used */
+  source: ('2d' | 'fullwave')[] | null
+  /** the full-wave curve on the result's frequencies in [f_lo, top]; `null` when not compared */
+  f_fw: number[] | null
+  z_fw: number[] | null
+  notes: string[]
+}
+/** `pdn.fullwave.result`. */
+export interface FullwaveResultWire {
+  fw_job_id: string
+  job_id: string
+  mode: FullwaveMode
+  preset: FullwavePreset
+  time_limit_s: number
+  /** a run was stopped by the time limit: trusted only above `f_lo_hz` */
+  capped: boolean
+  /** every run's record ends 10 dB or more below its peak */
+  rung_down: boolean
+  /** reached: the full-wave is trusted from there up (§6.5) */
+  f_lo_hz: number
+  f_top_hz: number
+  ports: string[]
+  runs: number
+  cells: number
+  r_t: number
+  /** the full-wave curve from `f_lo_hz` up (`[]` when not compared, or a full check not used) */
+  f: number[]
+  z_fw: number[]
+  /** `null` when it could not be compared (the notes say why) */
+  comparison: FullwaveComparison | null
+  signoff: { f: number[]; z: number[]; z_lo: number[]; z_hi: number[]; source: ('2d' | 'fullwave')[] }
+  validated: [boolean, string]
+  /** the full-wave signs off (a current, compared full check) */
+  used: boolean
+  notes: string[]
+  /** the check's wall time from the run call (s) */
+  seconds: number
+}
+
 export interface ProjectInfo {
   path: string
   /** absolute board path; the value project.save takes as `board` */
@@ -341,6 +562,8 @@ export interface ProjectInfo {
   overrides: Record<string, NetClass>
   /** the project's `[view3d]` table, `null` without one */
   view3d?: View3dWire | null
+  /** the rails (by net) whose file had no `plane_model`: they now run on the plane model (one-time note) */
+  plane_model_defaulted?: string[]
 }
 
 export type Verdict = 'PASS' | 'FAIL' | 'NOT SIGNED OFF'
@@ -369,12 +592,34 @@ export interface Methods {
     result: SceneWire
   }
   'pdn.run': { params: { board_id: string; rail: Rail }; result: PdnResult }
+  /** a kept background job; `pdn.progress` notifications follow, `pdn.result` waits and returns the `pdn.run` result */
+  'pdn.start': { params: { board_id: string; rail: Rail }; result: { job_id: string } }
+  /** with `fw_job_id`: the result with that full-wave check applied (spec §7.3; its `fullwave` says how) */
+  'pdn.result': { params: { job_id: string; fw_job_id?: string }; result: PdnResult }
+  'pdn.effectiveness': {
+    params: { job_id: string; f_hz: number }
+    result: { f_hz: number; effectiveness: EffectivenessRow[]; note: string | null }
+  }
+  'pdn.touchstone': { params: { job_id: string; path: string }; result: { path: string; ports: PdnPort[] } }
+  'pdn.fullwave.locate': { params: { path?: string; remember?: boolean }; result: FullwaveLocate }
+  'pdn.fullwave.estimate': {
+    params: { job_id: string; mode: FullwaveMode; time_limit_s?: number; region_mm?: [number, number, number, number] }; result: FullwaveEstimate
+  }
+  'pdn.fullwave.run': {
+    params: { job_id: string; mode: FullwaveMode; preset?: FullwavePreset; time_limit_s?: number; region_mm?: [number, number, number, number] }
+    result: { fw_job_id: string }
+  }
+  'pdn.fullwave.cancel': { params: { fw_job_id: string }; result: { cancelled: boolean } }
+  'pdn.fullwave.result': { params: { fw_job_id: string }; result: FullwaveResultWire }
   'pdn.planemap': {
     params: { board_id: string; rail: Rail; f_hz: number; n?: number }
     result: PlaneMapWire
   }
   'report.export': {
-    params: { board_id: string; rail: Rail; dc_job_id: string; path: string; project_name?: string; overrides?: Record<string, NetClass> }
+    params: {
+      board_id: string; rail: Rail; dc_job_id: string; pdn_job_id?: string; fw_job_id?: string; path: string; project_name?: string
+      overrides?: Record<string, NetClass>
+    }
     result: { path: string; verdict: Verdict; warn_findings?: number }
   }
 }

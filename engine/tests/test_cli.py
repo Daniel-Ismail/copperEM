@@ -40,9 +40,10 @@ def test_run_demo(tmp_path):
     assert rail["dc"]["converged"] is True and rail["dc"]["max_drop_v"] > 0
     assert m["input_sha256"] == hashlib.sha256(DEMO.read_bytes()).hexdigest()
     assert "C30 group 100nF 0201" in rail["pdn"]["unconfirmed"]
-    # the project gives C10's ESR and derating but not its ESL: the group stays unconfirmed (M4)
+    # the project gives C10's ESR and derating but not its ESL: the group stays unconfirmed (M4); the plane model
+    # (the default) attaches the body ESL, the mounting being the branch network (R12.6)
     c10 = next(d for d in rail["pdn"]["decaps"] if d["name"] == "C10 group 22uF 0603")
-    assert c10["unconfirmed_fields"] == ["esl"] and "C10 group 22uF 0603" in rail["pdn"]["unconfirmed"]
+    assert c10["unconfirmed_fields"] == ["esl_body"] and "C10 group 22uF 0603" in rail["pdn"]["unconfirmed"]
     assert m["validation_status"].startswith("unvalidated:")  # unconfirmed decap models
     assert (tmp_path / "results.npz").exists()
 
@@ -81,6 +82,45 @@ def test_exit_3_when_checks_pass_but_result_is_not_validated(tmp_path, capsys):
     out, err = capsys.readouterr()
     assert "FAIL" not in out and rc == 3
     assert "not validated" in err and "unconfirmed" in err
+
+
+def test_pdn_line_follows_the_verdict(tmp_path, capsys):
+    """The PDN line never reads PASS for a rail the report does not sign off: within its target here, the demo rail is
+    NOT SIGNED OFF (unconfirmed decap models, as a rail with a thermal-relief port is: report.verdict), so its PDN
+    line says NOT SIGNED OFF, with the |Z| check it passed."""
+    rc = main(["run", str(_passing_project(tmp_path)), "-o", str(tmp_path / "out")])
+    out, _ = capsys.readouterr()
+    html = next((tmp_path / "out").glob("report-*.html")).read_text(encoding="utf-8")
+    assert rc == 3 and '<div class="word">NOT SIGNED OFF</div>' in html
+    assert "PDN  PASS" not in out
+    assert "PDN  NOT SIGNED OFF: |Z| <= " in out and " mOhm up to 1 MHz" in out
+
+
+@pytest.mark.parametrize("relief, unconfirmed, word", [
+    (True, False, "NOT SIGNED OFF"), (False, True, "NOT SIGNED OFF"), (False, False, "PASS"),
+], ids=["relief-held", "unconfirmed-models", "clean"])
+def test_pdn_line_of_a_rail_that_fails_dc(tmp_path, capsys, monkeypatch, relief, unconfirmed, word):
+    """The PDN line gives the PDN part of the verdict: a DC failure turns it into neither PASS nor FAIL. A relief-held
+    or unconfirmed result within its target reads NOT SIGNED OFF though the rail's verdict is FAIL (DC), and only a
+    result with neither reads PASS."""
+    from emsolver import cli
+    load, run_rail = cli.load_kicad_pcb, cli.run_rail
+
+    def rail(board, spec):
+        dc, pdn = run_rail(board, spec)
+        rows = [{**pdn.ports[0], "relief": ["1"]}, *pdn.ports[1:]] if relief else pdn.ports
+        pending = pdn.unconfirmed if unconfirmed else []
+        return dc, replace(pdn, ports=rows, unconfirmed=pending, warnings=[])
+
+    monkeypatch.setattr(cli, "load_kicad_pcb", lambda p: replace(load(p), warnings=[]))
+    monkeypatch.setattr(cli, "run_rail", rail)
+    project = _passing_project(tmp_path, budget_pct=0.001)
+    text = project.read_text().replace("[classify.overrides]", '[classify.overrides]\n"+0V85_CORE" = "power"')
+    project.write_text(text)
+    assert main(["run", str(project), "-o", str(tmp_path / "out")]) == 1
+    out, _ = capsys.readouterr()
+    assert ": FAIL" in out.split("PDN  ")[0]  # the DC line
+    assert f"PDN  {word}: |Z| <= " in out
 
 
 def test_every_warning_is_printed(tmp_path, capsys):

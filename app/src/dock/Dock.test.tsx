@@ -62,7 +62,7 @@ beforeEach(async () => {
   client.on('nets.classify', () => NETS.map((n) => ({ net: n, cls: 'power', rule: 6, reason: 'x', confirmed: true })))
   client.on('dc.run', (_p: unknown, n: number) => ({ job_id: `j${n}` }))
   client.on('dc.result', dcWire([12.34, 20], [0.42, 1.5]))
-  client.on('pdn.run', pdnWire())
+  client.onPdn(pdnWire())
   client.on('pdn.planemap', { f_hz: 9.9e5, x0_mm: 0, y0_mm: 0, h_mm: 1, nx: 1, ny: 1, z_ohm: b64([1]), port_mm: [0, 0], z_port_ohm: 1 })
   store = createAppStore(client.asClient(), platform)
   await store.getState().openProject('/p/demo.project.toml')
@@ -167,7 +167,7 @@ test('a DC finding on a hidden layer makes that layer visible', async () => {
 
 test('finding values carry their provenance: STALE, NOT CONVERGED, UNVALIDATED, pending confirmation', async () => {
   client.on('dc.result', dcWire([12.34, 20], [0.42, 1.5], { converged: false, warnings: [{ text: 'cell cap', severity: 'unvalidated' }] }))
-  client.on('pdn.run', pdnWire({ unconfirmed: ['VRM model'] }))
+  client.onPdn(pdnWire({ unconfirmed: ['VRM model'] }))
   await act(() => store.getState().runAll())
   act(() => { store.getState().updateRail(0, { voltage: 0.9 }) }) // results are stale now
   mount()

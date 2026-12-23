@@ -153,6 +153,9 @@ test('PDN column at 1280x720 with a stale result: the derivation keeps the solve
   })
   expect(out.n).toBeGreaterThanOrEqual(7) // 5 derivation rows + plane-map lo and hi
   expect(out.cut).toBe(0)
+  // the plot header (port selector, target, toggles, Export Touchstone…) fits its strip at this width too (Task 22)
+  const strip = await page.getByRole('toolbar', { name: 'Plot options' }).evaluate((e) => ({ sw: e.scrollWidth, cw: e.clientWidth }))
+  expect(strip.sw).toBeLessThanOrEqual(strip.cw)
   await noPageScroll(page)
   expect(await wrapped(page)).toEqual([])
   await shot(page, 'final-pdn-stale')
@@ -163,13 +166,14 @@ test('a Pass with warn findings reads "Pass · N warnings" in full in the Status
   await openDemo(page)
   await runAll(page)
   // the demo fails its IR budget: make the solved results a clean pass with two warn findings, as a passing board would be
+  // (the engine then sends no PDN hold reason)
   await page.evaluate(() => {
     const st = (window as any).__emsolver.store
     const s = st.getState(), d = s.dc.result, p = s.pdn.result
     const warn = d.findings.find((f: any) => f.severity !== 'fail') ?? d.findings[0]
     st.setState({
       dc: { ...s.dc, result: { ...d, passed: true, converged: true, warnings: [], findings: [{ ...warn, severity: 'warn', rule: 'VIA-CURRENT' }, { ...warn, severity: 'warn', rule: 'DC-BAND' }] } },
-      pdn: { ...s.pdn, result: { ...p, findings: [], warnings: [], unconfirmed: [], markers: { ...p.markers, M1: null }, decaps: p.decaps.map((g: any) => ({ ...g, confirmed: true })) } },
+      pdn: { ...s.pdn, result: { ...p, findings: [], warnings: [], unconfirmed: [], hold: [], markers: { ...p.markers, M1: null }, decaps: p.decaps.map((g: any) => ({ ...g, confirmed: true })) } },
     })
   })
   await page.getByRole('tab', { name: 'Net classification' }).click()

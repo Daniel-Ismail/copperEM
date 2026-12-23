@@ -25,11 +25,16 @@ from .findings import RAIL, RAIL_RETURN, Finding, band_note, budget_mode, budget
 from .model import Board
 from .notes import UNVALIDATED, severity_of
 from .pdn.decap_detect import MOUNTING_L
+from .pdn.fullwave.compare import source_ranges
 from .pdn.mounting import FORMULA_SOURCES
+from .pdn.fullwave.presets import PRESET_NAMES
+from .pdn.plane.run import GUARD_TOL
+from .pdn.plane.paths import relief_miss
+from .pdn.plane.validated import agreement_line, fullwave_agreement
 from .pdn.run import PdnResult
 from .pipeline import DEFAULT_VRM
 from .project import RailSpec
-from .results import validation_status
+from .results import relief_held, validation_status
 
 MM = 1e3
 PENDING = "pending confirmation"
@@ -95,7 +100,10 @@ def verdict(findings: list[Finding], dc: DcResult, pdn: PdnResult, status: str, 
     PDN-FMAX finding, nothing pending confirmation, a validated result and the rail net's class confirmed by the user
     (the app's rule, R27/R65: an automatic classification is not a sign-off). With budget_mode "rail+return" the DC
     check is every load's rail drop + own GND rise (`load_total_v`) against the budget; without a return result it is
-    not evaluated and the reason says why (`return_error`): never a silent fallback to the rail drop alone."""
+    not evaluated and the reason says why (`return_error`): never a silent fallback to the rail drop alone. A port of
+    the rail's port model in the relief form (a PdnResult.ports row with "relief": a port with a pad that reaches its
+    plate only through a thermal relief, whatever its connection form, paths.find_reliefs, rulings R8.7, R8.11, R10.2;
+    the 2D model reads that form low against FastHenry) makes it NOT SIGNED OFF unless FAIL, naming the port."""
     findings = [f for f in findings if f.rule != "GND-RISE-COMBINED"]  # information only, never in a verdict
     fails = [f for f in findings if f.severity == "fail"]
     pdn_fail = [f for f in findings if f.rule in ("PDN-TARGET", "PDN-FMAX")]
@@ -119,17 +127,9 @@ def verdict(findings: list[Finding], dc: DcResult, pdn: PdnResult, status: str, 
         if no_return:
             parts.append(f"GND return not solved: {return_error or 'no return result'}")
         return "FAIL", "; ".join(parts) + "."
-    reasons = [LIVE_REASON] if live else []
-    if no_return:
-        reasons.append(f"GND return not solved: {return_error or 'no return result'}")
-    elif passed is not True:
-        reasons.append("the DC budget was not evaluated")
-    if pdn.unconfirmed:
-        reasons.append(f"{PENDING}: {', '.join(pdn.unconfirmed)}")
-    if status != "validated":
-        reasons.append(status if status.startswith("unvalidated") else f"unvalidated: {status}")
-    if not class_confirmed:
-        reasons.append("net class not confirmed (classified automatically)")
+    dc_why = ((f"GND return not solved: {return_error or 'no return result'}",) if no_return
+              else () if passed is True else ("the DC budget was not evaluated",))
+    reasons = _reasons(pdn, status, live=live, dc=dc_why, class_confirmed=class_confirmed)
     if reasons:
         return "NOT SIGNED OFF", "Checks pass, but " + "; ".join(reasons) + "."
     dc_part = (f"DC drop + GND rise {eng(max(load_total_v.values()), 'V')}" if with_rise
@@ -148,6 +148,41 @@ def verdict_label(word: str, findings: list[Finding]) -> str:
 def rail_class(board: Board, spec: RailSpec, overrides: dict[str, str] | None) -> Classification | None:
     """The rail net's classification with the project's overrides (an override is the user's confirmation)."""
     return classify(board, overrides or {}).get(spec.net)
+
+
+def _reasons(pdn: PdnResult, status: str, *, live: bool, dc: tuple[str, ...] = (),
+             class_confirmed: bool = True) -> list[str]:
+    """verdict's NOT SIGNED OFF reasons, in its order: a live board, the ports in the relief form, the DC check's
+    (`dc`), unconfirmed models, a status that is not validated, the rail net's class unconfirmed."""
+    reasons = [LIVE_REASON] if live else []
+    if relief := [p["ref"] for p in pdn.ports if p.get("relief")]:
+        reasons.append(f"{relief_held(relief)}, a form the 2D model reads low against FastHenry ({relief_miss()})")
+    reasons += dc
+    if pdn.unconfirmed:
+        reasons.append(f"{PENDING}: {', '.join(pdn.unconfirmed)}")
+    if status != "validated":
+        reasons.append(status if status.startswith("unvalidated") else f"unvalidated: {status}")
+    if not class_confirmed:
+        reasons.append("net class not confirmed (classified automatically)")
+    return reasons
+
+
+def pdn_hold_reasons(pdn: PdnResult, status: str, *, live: bool = False) -> list[str]:
+    """The reasons that hold the rail's PDN result from a sign-off, within its target or not, in verdict's own words
+    and order: a live board, the ports in the relief form, unconfirmed models, a status (validation_status of the PDN
+    result alone) that is not validated. The DC check and the rail net's class are not among them (the app confirms
+    the class itself). Empty for a result that can be signed off; the pdn wire sends it as `hold` (docs/rpc.md, ruling
+    R10.3), so the app holds a rail on the report's reasons."""
+    return _reasons(pdn, status, live=live)
+
+
+def pdn_held(board: Board, spec: RailSpec, pdn: PdnResult, overrides: dict[str, str] | None = None) -> bool:
+    """Whether the rail's PDN result cannot be signed off, within its target or not: a reason of pdn_hold_reasons (a
+    live board, a port in the relief form, unconfirmed models, a PDN result that is not validated) or the rail net's
+    class unconfirmed. The DC check and its validation do not count."""
+    cls = rail_class(board, spec, overrides)
+    status = validation_status({}, {spec.net: pdn}, board.warnings)
+    return bool(pdn_hold_reasons(pdn, status, live=board.live)) or not (cls and cls.confirmed)
 
 
 def assess(board: Board, spec: RailSpec, dc: DcResult, pdn: PdnResult,
@@ -304,7 +339,182 @@ def _split_cells(r: PdnResult, d) -> list[str]:
     return ["total given", f"not used (computed {_mount_range(computed)})" if computed else "not used"]
 
 
+def _model_sources_plane(r: PdnResult) -> str:
+    """The decap groups as the plane model attaches them: each part's body ESL (a typed total ESL used whole, noted
+    in the warnings); the mounting is the board's (Plane model section)."""
+    rows = []
+    for d in r.decaps:
+        state = ("confirmed" if d.confirmed else
+                 f'<span class="pending">{PENDING}</span>: {_e(", ".join(d.unconfirmed_fields) or "model")}')
+        body = eng(d.esl_body, "H") if d.esl_body is not None else f"{eng(d.esl, 'H')} total, used whole"
+        rows.append([_e(d.name), str(d.n), eng(d.c, "F"), eng(d.esr, "Ω"), body, f"{d.derate:.2f}", _e(d.source),
+                     state])
+    vrm = r.vrm or DEFAULT_VRM
+    vstate = f'<span class="pending">{PENDING}</span>' if "VRM model" in r.unconfirmed else "confirmed"
+    return (_table(["Decap group", "n", "C", "ESR", "body ESL", "derate", "source", "status"], rows, (1, 2, 3, 4, 5))
+            + _kv([("Mounting L model", ("computed from the board for every part: each port's branch network (pads, "
+                                         "escapes and vias down to the near plane) in the plane model's port matrix "
+                                         "(see Plane model); a part whose search failed takes the flat "
+                                         f"{eng(MOUNTING_L, 'H')} (see warnings). Element per part: ESR + body ESL + "
+                                         "C × derate.")),
+                   ("VRM model", (f'<span class="n">{eng(vrm.r, "Ω")}, {eng(vrm.l, "H")}</span>, source '
+                                  f'{_e(vrm.source)}: {vstate}'))]))
+
+
+def _count(n: int, word: str) -> str:
+    return f"{n} {word}" + ("s" if n != 1 and word != "VRM" else "")
+
+
+CONNECTION = {"vias": "vias", "on_plate": "on its pad", "path": "path"}  # PdnResult.ports' connection, as the report
+# names it
+
+
+def _port_row(p: dict) -> list[str]:
+    """A row of the plane model's port table: the port, its kind, how it reaches the planes (CONNECTION) and, for a
+    path port, its length (with the ports it shares its copper with), R and L; "-" in those for the others."""
+    if p.get("connection") != "path":
+        return [_e(p["name"]), _e(p["kind"]), CONNECTION.get(p.get("connection", "vias"), "vias"), "-", "-", "-"]
+    shared = f", shared with {_e(', '.join(p['shared_with']))}" if p["shared_with"] else ""
+    return [_e(p["name"]), _e(p["kind"]), "path", f"{p['path_mm']:.1f} mm{shared}", eng(p["path_r_ohm"], "Ω"),
+            eng(p["path_l_h"], "H")]
+
+
+def _plane_model(spec: RailSpec, r: PdnResult) -> str:
+    """The plane model's section: cavities, ports, mesh and convergence, the modal sweep's guard, the validation state,
+    the decap effectiveness table at the cursor (M1, else f_max; a part with no conductive path to the load, l_eff_h
+    None, reads "-" in L_eff and comes last) and the port table (_port_row: how each port reaches the planes, its
+    vias, its pad on a plate, or a path through copper outside the plates with its length, R and L)."""
+    q = r.quality
+    port = spec.port_ref or spec.sinks[0][0]
+    cav = [[_e(f"{c['upper']}/{c['lower']}"), _e(f"{c['rail_layer']} / {c['ref_layer']}"), eng(c["d"], "m"),
+            f"{c['eps_r']:.2f}", f"{c['tan_d']:.3g}", f"{c['area'] * 1e6:.1f} mm²"] for c in r.cavities]
+    kinds = [p["kind"] for p in r.ports]
+    bad = '<span class="bad">NOT CONVERGED</span>'
+    if q.h2 is None:
+        conv = f"no convergence pair (h = {eng(q.h, 'm')} only): {bad}"
+    elif q.delta is None:
+        conv = f"h = {eng(q.h, 'm')} against {eng(q.h2, 'm')}: {_e(port)} is not in the coarser mesh: {bad}"
+    else:
+        shift = f"{q.peak_shift * 100:.3f} %" if math.isfinite(q.peak_shift) else "peaks in one mesh only"
+        conv = (f"h = {eng(q.h, 'm')} against {eng(q.h2, 'm')} (ρ = {q.rho:.3g}): Δ|Z_in| {q.delta * 100:.2f} %, "
+                f"peak shift {shift}: " + ("converged" if q.converged else bad))
+    guard = (f"{q.modes} modes, worst difference from the direct solves {q.guard_err * 100:.2g} % (tolerance "
+             f"{GUARD_TOL * 100:g} %)" if q.modes else "direct solves at every frequency")
+    ok, why = r.validated or (False, "not evaluated")
+    state = "confirmed (validation cases pass)" if ok else f'<span class="pending">{PENDING}</span>: validation fails'
+    out = ("<p>Z(f) is Z_in at the sign-off port from the 2D plane-pair model of the real plane shapes: the board's "
+           "port matrix at every decap, load and VRM pad, the parts attached as circuits.</p>"
+           + _table(["Cavity", "Rail / reference plate", "d", "εr", "tan δ", "Area"], cav, (2, 3, 4, 5))
+           + _kv([("Ports", (f"{len(r.ports)} in the port matrix ({_count(kinds.count('decap'), 'decap')}, "
+                             f"{_count(kinds.count('load'), 'load')}, {_count(kinds.count('vrm'), 'VRM')}); sign-off "
+                             f"port {_e(port)}")),
+                  ("Mesh", (f'<span class="n">h = {eng(q.h if q.h2 is None else q.h2, "m")}</span> (sign-off), '
+                            f"{q.unknowns} unknowns; solve time {q.solve_s:.1f} s")),
+                  ("Convergence", f'<span class="n">{conv}</span>'),
+                  ("Modal sweep guard", f'<span class="n">{guard}</span>'),
+                  ("Plane model validation", f"{state}: {_e(why)}")]))
+    m1 = r.markers.get("M1")
+    cursor = m1[0] if m1 else r.f_max
+    no_path = '<span title="no conductive path to the load in the plane model">-</span>'
+    rows = [[_e(e["ref"]), f"{e['dist_mm']:.1f} mm", no_path if e["l_eff_h"] is None else eng(e["l_eff_h"], "H"),
+             _share(e["share"]), eng(e["dz_removed_ohm"], "Ω") if e["dz_removed_ohm"] is not None else "-"]
+            for e in sorted(r.effectiveness, key=lambda e: (e["l_eff_h"] is None, e["l_eff_h"] or 0.0))]
+    none = (f" L_eff -: the part has no conductive path to {_e(port)} in the plane model (it couples to it only "
+            "through the plane capacitance)." if any(e["l_eff_h"] is None for e in r.effectiveness) else "")
+    out += (f"<h3>Decap effectiveness</h3><p>L_eff: the loop inductance from {_e(port)}'s pads to the part's at 1 MHz; "
+            f"share: the current through the part per 1 A drawn at {_e(port)} at {eng(cursor, 'Hz')} "
+            f"({'M1' if m1 else 'f_max'}), in A/A (parts that ring against each other can carry more than the 1 A); "
+            f"ΔZ: the change of the worst |Z_in| in the band (up to f_max, {eng(r.f_max, 'Hz')}) with the part "
+            f"removed (positive: it helps).{none}</p>"
+            + _table(["Part", f"Distance to {_e(port)}", f"L_eff to {_e(port)}", f"Share at {eng(cursor, 'Hz')} (A/A)",
+                      "Change of the worst |Z| in band if removed"], rows, (1, 2, 3, 4)))
+    out += ("<h3>Ports</h3><p>Connection: how each port of the port matrix reaches the planes: its vias, its pad on a "
+            "plate, or a path through copper outside the plates (traces, pours and vias to the plates), its length "
+            "weighted by its current, and its R (DC) and L in series with the port.</p>"
+            + _table(["Port", "Kind", "Connection", "Path", "Path R", "Path L"], [_port_row(p) for p in r.ports],
+                     (3, 4, 5)))
+    return out
+
+
+def _share(x: float) -> str:
+    """A share in A/A as the app's decap table shows it (R9.8): two decimals, one from 10 A/A."""
+    return f"{x:.1f}" if x >= 10 else f"{x:.2f}"
+
+
+def _judged(c: dict) -> str:
+    """" (|Z| judged over a – b)" where rule 3 of the comparison trimmed the band's ends (compare.py), "" where it did
+    not; where it left none of the band (an empty range), that |Z| was not judged: the resonances alone."""
+    j = c.get("judged")
+    if not j or (math.isclose(j[0], c["band"][0], rel_tol=1e-9) and math.isclose(j[1], c["band"][1], rel_tol=1e-9)):
+        return ""
+    if j[1] <= j[0]:
+        return " (|Z| not judged: rule 3 leaves none of the band, so the resonances alone)"
+    return f" (|Z| judged over {eng(j[0], 'Hz')} – {eng(j[1], 'Hz')})"
+
+
+def _fullwave(r: PdnResult) -> str:
+    """The full-wave section (spec §7.2, §7.3): the check, its mesh, runs and f_lo, the comparison with the 2D model
+    and its verdict and causes, the full-wave validation state, and which engine set each part of the sign-off curve."""
+    fw = r.fullwave
+    full = fw["mode"] == "full"
+    what = (f"full check ({_count(fw['runs'], 'run')}, every port excited)" if full else
+            f"quick check ({_count(fw['runs'], 'run')}, the sign-off load excited, every other port terminated)")
+    rows = [("Check", f"{what}; R_t {eng(fw['r_t'], 'Ω')} on every port"),
+            ("Mesh", f'<span class="n">{fw["cells"]:,} cells</span>, {len(fw["ports"])} ports'),
+            ("Band", f'<span class="n">from f_lo {eng(fw["f_lo"], "Hz")} to {eng(fw["f_top"], "Hz")}</span>'
+                     + ("" if fw["rung_down"] else ' <span class="pending">(a run did not ring down)</span>'))]
+    if fw["stale"]:
+        rows.append(("State", '<span class="bad">STALE</span>: the board changed since the full-wave ran; not used'))
+        return "<p>openEMS full-wave check of the same ports (spec §6).</p>" + _kv(rows)
+    c = fw["comparison"]
+    if c is None:
+        rows.append(("Comparison", "not compared (see the notes)"))
+    elif c.get("compared") is False:
+        rows.append(("Comparison", f'<span class="pending">not compared</span>: {_e(c.get("reason") or "")}'))
+        c = None
+    else:
+        word = "agree" if c["passed"] else '<span class="bad">DISAGREE</span>'
+        rows.append(("Comparison", (f'{word}: off the resonances |Z| differs by up to <span class="n">'
+                                    f'{c["max_db"]:.1f} dB</span> at {eng(c["at_hz"], "Hz")} '
+                                    f'({_e(c["worst"] or "Z_in")}'
+                                    f'; limit {c["db_tol"]:g} dB), the resonance frequencies by the table below (limit '
+                                    f'{c["peak_tol"] * 100:g} %), over {eng(c["band"][0], "Hz")} – '
+                                    f'{eng(c["band"][1], "Hz")}' + _judged(c))))
+    ok, why = fw["validated"]
+    rows.append(("Full-wave validation", ("confirmed: " if ok else f'<span class="pending">{PENDING}</span>: ')
+                 + _e(why)))
+    lines = [f"{preset}: {agreement_line(row)}" for preset in PRESET_NAMES[::-1] for row in fullwave_agreement(preset)]
+    if lines:  # R20.15: the 2D model's agreement with full-wave is a known limit, not a gate (validation case 7)
+        rows.append(("2D vs full-wave (known limit)", "<br>".join(_e(x) for x in lines)))
+    if fw["used"]:
+        parts = [f"{'full-wave' if k == 'fullwave' else '2D plane model'} {eng(a, 'Hz')} – {eng(b, 'Hz')}"
+                 for k, a, b in source_ranges(r.f, fw["source"])]
+        sign = "the worse of the two models from f_lo up: " + "; ".join(_e(x) for x in parts)
+    elif full:
+        sign = "the 2D plane model signs off (the full check was not compared: see the notes)"
+    else:
+        sign = ("the 2D plane model signs off (a quick check only: run the full check for a verdict on the worse of "
+                "the two models)")
+    rows.append(("Sign-off curve", sign))
+    out = "<p>openEMS full-wave check of the same ports (spec §6).</p>" + _kv(rows)
+    if c is not None and c["peaks"]:
+        def hz(x):
+            return eng(x, "Hz") if x is not None else "none"
+
+        prow = [[hz(a), hz(b), f"{x * 100:+.2f} %" if x is not None else "no partner"]
+                for a, b, x in c["peaks"]]
+        out += "<h3>Resonances</h3>" + _table(["2D", "Full-wave", "Difference"], prow, (0, 1, 2))
+    if c is not None and c["causes"]:
+        out += "<h3>Likely causes, most likely first</h3><ol>" + "".join(f"<li>{_e(x)}</li>" for x in c["causes"])
+        out += "</ol>"
+    if fw.get("notes"):
+        out += "<h3>Notes</h3>" + _warning_list(fw["notes"])
+    return out
+
+
 def _model_sources(r: PdnResult) -> str:
+    if r.model == "2d":
+        return _model_sources_plane(r)
     split = r.mount_validated is not None  # switch computed_mount_l: ESL = body + computed mounting L
     rows = []
     for d in r.decaps:
@@ -511,6 +721,9 @@ def render_report(board: Board, project_name: str, spec: RailSpec, dc: DcResult,
              f"M2 at {eng(pdn.f_max, 'Hz')}: {eng(m2[1], 'Ω')}" if m2 else "M2: none",
              "M3 first plane mode: " + (f"{eng(m3[0], 'Hz')} ({eng(m3[1], 'Ω')})" if m3 else "no plane model")]
     cls = word.replace(" ", "-")
+    plane = f"<h2>Plane model</h2>{_plane_model(spec, pdn)}\n" if pdn.model == "2d" else ""
+    if pdn.fullwave is not None:
+        plane += f"<h2>Full-wave check</h2>{_fullwave(pdn)}\n"
     body = f"""<h1>EM Solver sign-off report</h1>
 <div class="meta"><span>Project <b>{_e(project_name)}</b></span><span>Rail <b class="n">{_e(spec.net)}</b></span><span>Generated {_e(generated_at)}</span></div>
 {_kv([("Source", _e(source)), ("Board file", _e(board_file)), ("Input SHA-256", f'<span class="n">{_e(board.sha256)}</span>'),
@@ -520,7 +733,7 @@ def render_report(board: Board, project_name: str, spec: RailSpec, dc: DcResult,
 <h2>Assumptions</h2>{_assumptions(board, spec, rail_class(board, spec, overrides))}
 <h2>Model sources</h2>{_model_sources(pdn)}
 <h2>Convergence</h2>{_convergence(dc, pdn)}{_return_convergence(spec, ret, return_error)}
-<h2>Validation status</h2>{status_html}{unval_html}
+{plane}<h2>Validation status</h2>{status_html}{unval_html}
 <h2>Results</h2><h3>DC IR drop</h3>{dc_line}{_drop_maps(dc, board)}
 <h3>PDN impedance</h3><p class="n">Z target {eng(pdn.z_target, 'Ω')}, solid up to {eng(pdn.f_max, 'Hz')} and dashed beyond; band = tolerance corners (ESL, derating, εr). {_e(' · '.join(marks))}.</p>{z_plot_svg(pdn)}
 <h2>Findings</h2>{_findings(findings)}

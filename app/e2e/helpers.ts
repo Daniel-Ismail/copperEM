@@ -4,9 +4,12 @@ import { fileURLToPath } from 'node:url'
 /** The demo project (read only: tests that write work on a copy). */
 export const DEMO = fileURLToPath(new URL('../../examples/demo/demo.project.toml', import.meta.url))
 
-/** Open the real app on the demo project and wait until the engine, the project and the geometry are in. */
-export async function openDemo(page: Page, path = DEMO) {
-  await page.goto(`/?project=${encodeURIComponent(path)}`)
+/**
+ * Open the real app on the demo project and wait until the engine, the project and the geometry are in. `query` adds
+ * to the URL (`&bridge=8766`: another dev bridge's engine).
+ */
+export async function openDemo(page: Page, path = DEMO, query = '') {
+  await page.goto(`/?project=${encodeURIComponent(path)}${query}`)
   await page.waitForFunction(() => {
     const s = (window as any).__emsolver?.store?.getState()
     return !!s && s.engine.status === 'ready' && !!s.project && Object.keys(s.geometry).length > 0 && !!s.camera

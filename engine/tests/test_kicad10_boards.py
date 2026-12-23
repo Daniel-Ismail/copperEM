@@ -1,3 +1,4 @@
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -19,11 +20,12 @@ def test_demo_kicad10_is_kicad_written():
     assert text.count('(uuid "') >= 100
 
 
-def test_demo_kicad10_solves_like_the_synthetic_demo():
+@pytest.mark.parametrize("plane_model", ["cavity", "2d"])  # 2d: the files list the same vias in another order
+def test_demo_kicad10_solves_like_the_synthetic_demo(plane_model):
     results = []
     for d in (ROOT / "examples" / "demo", K10):
         p = load_project(d / "demo.project.toml")
-        dc, pdn = run_rail(load_kicad_pcb(p.board_path), p.rails[0])
+        dc, pdn = run_rail(load_kicad_pcb(p.board_path), replace(p.rails[0], plane_model=plane_model))
         results.append((dc.solution.max_drop, float(pdn.z[abs(pdn.f - 1e6).argmin()])))
         assert abs(pdn.f - 1e6).min() / 1e6 < 1e-6  # the sweep hits 1 MHz exactly
     (d0, z0), (d1, z1) = results

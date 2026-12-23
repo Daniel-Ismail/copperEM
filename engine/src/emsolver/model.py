@@ -79,6 +79,9 @@ class Pad:
     # centre), anchor included; each polygon is (exterior ring, *hole rings). Empty otherwise.
     custom: tuple[tuple[tuple[Pt, ...], ...], ...] = ()
     uuid: str = ""  # KiCad item uuid ("" when the file has none)
+    # how the pad joins zones of its net, overriding theirs (KiCad's zone_connect, the pad's own else its
+    # footprint's): "thermal", "solid", "none" or "thermal_tht" (ZoneConnect); "" takes the zone's
+    zone_connect: str = ""
 
 
 @dataclass(frozen=True)
@@ -113,6 +116,26 @@ class Via:
 
 
 @dataclass(frozen=True)
+class ZoneConnect:
+    """How a zone joins the pads of its net (KiCad's zone pad connection, `connect_pads`): mode "thermal" (thermal
+    reliefs: KiCad's default, written with no word), "solid" (`yes`), "none" (`no`) or "thermal_tht" (`thru_hole_only`:
+    reliefs for plated through-hole pads, solid for SMD pads); gap and spoke the relief's (the zone fill's thermal_gap
+    and thermal_bridge_width, m; 0 where the file gives none)."""
+    mode: str
+    gap: float = 0.0
+    spoke: float = 0.0
+
+    def for_pad(self, pad: Pad) -> str:
+        """The connection KiCad makes between this zone and `pad`: "thermal", "solid" or "none". The pad's own
+        override (Pad.zone_connect) wins over the zone's mode; "thermal_tht" is a relief for a pad with a drill, solid
+        for an SMD pad."""
+        mode = pad.zone_connect or self.mode
+        if mode == "thermal_tht":
+            return "thermal" if pad.drill > 0 else "solid"
+        return mode
+
+
+@dataclass(frozen=True)
 class Zone:
     net: str
     layer: str
@@ -120,6 +143,9 @@ class Zone:
     # the outline of each zone of this net on this layer: [outer ring, cutout rings...] (KiCad's first `polygon` is the
     # outline, the others are its holes); empty when unknown (a board built in code), which skips the outline check
     outlines: list[list[list[Pt]]] = field(default_factory=list)
+    # per entry of outlines, that zone's pad connection; empty when unknown (a board built in code, a format without
+    # it): the plane model then judges a pad's joint to its plate from the copper alone (pdn/plane/paths.py)
+    connects: list[ZoneConnect] = field(default_factory=list)
 
 
 @dataclass(frozen=True)

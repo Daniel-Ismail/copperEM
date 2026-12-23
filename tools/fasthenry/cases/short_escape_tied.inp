@@ -1,0 +1,160 @@
+* decap mounting loop, case short_escape_tied (tools/fasthenry/make_cases.py)
+.units mm
+.default sigma=58000
+
+Gnear x1=-5 y1=-3 z1=-0.1175 x2=5 y2=-3 z2=-0.1175 x3=5 y3=3 z3=-0.1175
++ thick=0.035 seg1=200 seg2=120 nhinc=3 rh=2
++ Ngv2b0 (1.45013,0.06219,-0.1175)
++ Ngv2b1 (1.36219,0.15013,-0.1175)
++ Ngv2b2 (1.23781,0.15013,-0.1175)
++ Ngv2b3 (1.14987,0.06219,-0.1175)
++ Ngv2b4 (1.14987,-0.06219,-0.1175)
++ Ngv2b5 (1.23781,-0.15013,-0.1175)
++ Ngv2b6 (1.36219,-0.15013,-0.1175)
++ Ngv2b7 (1.45013,-0.06219,-0.1175)
++ hole circle (-1.3,0,-0.1175,0.4)
+
+Gfar x1=-5 y1=-3 z1=-0.2275 x2=5 y2=-3 z2=-0.2275 x3=5 y3=3 z3=-0.2275
++ thick=0.035 seg1=200 seg2=120 nhinc=3 rh=2
++ Ngv1b0 (-1.14987,0.06219,-0.2275)
++ Ngv1b1 (-1.23781,0.15013,-0.2275)
++ Ngv1b2 (-1.36219,0.15013,-0.2275)
++ Ngv1b3 (-1.45013,0.06219,-0.2275)
++ Ngv1b4 (-1.45013,-0.06219,-0.2275)
++ Ngv1b5 (-1.36219,-0.15013,-0.2275)
++ Ngv1b6 (-1.23781,-0.15013,-0.2275)
++ Ngv1b7 (-1.14987,-0.06219,-0.2275)
++ Ngv2x0 (1.45013,0.06219,-0.2275)
++ Ngv2x1 (1.36219,0.15013,-0.2275)
++ Ngv2x2 (1.23781,0.15013,-0.2275)
++ Ngv2x3 (1.14987,0.06219,-0.2275)
++ Ngv2x4 (1.14987,-0.06219,-0.2275)
++ Ngv2x5 (1.23781,-0.15013,-0.2275)
++ Ngv2x6 (1.36219,-0.15013,-0.2275)
++ Ngv2x7 (1.45013,-0.06219,-0.2275)
+
+* via 1 at (-1.3, 0) to the far plane
+Nv1 x=-1.3 y=0 z=0.0175
+Nv1t0 x=-1.14987 y=0.06219 z=0.0175
+Nv1b0 x=-1.14987 y=0.06219 z=-0.2275
+Ev1s0 Nv1t0 Nv1b0 w=0.12437 h=0.025 wx=-0.38268 wy=0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv1 Nv1t0
+.equiv Nv1b0 Ngv1b0
+Nv1t1 x=-1.23781 y=0.15013 z=0.0175
+Nv1b1 x=-1.23781 y=0.15013 z=-0.2275
+Ev1s1 Nv1t1 Nv1b1 w=0.12437 h=0.025 wx=-0.92388 wy=0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv1 Nv1t1
+.equiv Nv1b1 Ngv1b1
+Nv1t2 x=-1.36219 y=0.15013 z=0.0175
+Nv1b2 x=-1.36219 y=0.15013 z=-0.2275
+Ev1s2 Nv1t2 Nv1b2 w=0.12437 h=0.025 wx=-0.92388 wy=-0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv1 Nv1t2
+.equiv Nv1b2 Ngv1b2
+Nv1t3 x=-1.45013 y=0.06219 z=0.0175
+Nv1b3 x=-1.45013 y=0.06219 z=-0.2275
+Ev1s3 Nv1t3 Nv1b3 w=0.12437 h=0.025 wx=-0.38268 wy=-0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv1 Nv1t3
+.equiv Nv1b3 Ngv1b3
+Nv1t4 x=-1.45013 y=-0.06219 z=0.0175
+Nv1b4 x=-1.45013 y=-0.06219 z=-0.2275
+Ev1s4 Nv1t4 Nv1b4 w=0.12437 h=0.025 wx=0.38268 wy=-0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv1 Nv1t4
+.equiv Nv1b4 Ngv1b4
+Nv1t5 x=-1.36219 y=-0.15013 z=0.0175
+Nv1b5 x=-1.36219 y=-0.15013 z=-0.2275
+Ev1s5 Nv1t5 Nv1b5 w=0.12437 h=0.025 wx=0.92388 wy=-0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv1 Nv1t5
+.equiv Nv1b5 Ngv1b5
+Nv1t6 x=-1.23781 y=-0.15013 z=0.0175
+Nv1b6 x=-1.23781 y=-0.15013 z=-0.2275
+Ev1s6 Nv1t6 Nv1b6 w=0.12437 h=0.025 wx=0.92388 wy=0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv1 Nv1t6
+.equiv Nv1b6 Ngv1b6
+Nv1t7 x=-1.14987 y=-0.06219 z=0.0175
+Nv1b7 x=-1.14987 y=-0.06219 z=-0.2275
+Ev1s7 Nv1t7 Nv1b7 w=0.12437 h=0.025 wx=0.38268 wy=0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv1 Nv1t7
+.equiv Nv1b7 Ngv1b7
+* via 2 at (1.3, 0) to the near plane, continued to the far plane and tied to it at the barrel (closure)
+Nv2 x=1.3 y=0 z=0.0175
+Nv2t0 x=1.45013 y=0.06219 z=0.0175
+Nv2b0 x=1.45013 y=0.06219 z=-0.1175
+Ev2s0 Nv2t0 Nv2b0 w=0.12437 h=0.025 wx=-0.38268 wy=0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv2 Nv2t0
+.equiv Nv2b0 Ngv2b0
+Nv2x0 x=1.45013 y=0.06219 z=-0.2275
+Ev2x0 Nv2b0 Nv2x0 w=0.12437 h=0.025 wx=-0.38268 wy=0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv2x0 Ngv2x0
+Nv2t1 x=1.36219 y=0.15013 z=0.0175
+Nv2b1 x=1.36219 y=0.15013 z=-0.1175
+Ev2s1 Nv2t1 Nv2b1 w=0.12437 h=0.025 wx=-0.92388 wy=0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv2 Nv2t1
+.equiv Nv2b1 Ngv2b1
+Nv2x1 x=1.36219 y=0.15013 z=-0.2275
+Ev2x1 Nv2b1 Nv2x1 w=0.12437 h=0.025 wx=-0.92388 wy=0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv2x1 Ngv2x1
+Nv2t2 x=1.23781 y=0.15013 z=0.0175
+Nv2b2 x=1.23781 y=0.15013 z=-0.1175
+Ev2s2 Nv2t2 Nv2b2 w=0.12437 h=0.025 wx=-0.92388 wy=-0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv2 Nv2t2
+.equiv Nv2b2 Ngv2b2
+Nv2x2 x=1.23781 y=0.15013 z=-0.2275
+Ev2x2 Nv2b2 Nv2x2 w=0.12437 h=0.025 wx=-0.92388 wy=-0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv2x2 Ngv2x2
+Nv2t3 x=1.14987 y=0.06219 z=0.0175
+Nv2b3 x=1.14987 y=0.06219 z=-0.1175
+Ev2s3 Nv2t3 Nv2b3 w=0.12437 h=0.025 wx=-0.38268 wy=-0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv2 Nv2t3
+.equiv Nv2b3 Ngv2b3
+Nv2x3 x=1.14987 y=0.06219 z=-0.2275
+Ev2x3 Nv2b3 Nv2x3 w=0.12437 h=0.025 wx=-0.38268 wy=-0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv2x3 Ngv2x3
+Nv2t4 x=1.14987 y=-0.06219 z=0.0175
+Nv2b4 x=1.14987 y=-0.06219 z=-0.1175
+Ev2s4 Nv2t4 Nv2b4 w=0.12437 h=0.025 wx=0.38268 wy=-0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv2 Nv2t4
+.equiv Nv2b4 Ngv2b4
+Nv2x4 x=1.14987 y=-0.06219 z=-0.2275
+Ev2x4 Nv2b4 Nv2x4 w=0.12437 h=0.025 wx=0.38268 wy=-0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv2x4 Ngv2x4
+Nv2t5 x=1.23781 y=-0.15013 z=0.0175
+Nv2b5 x=1.23781 y=-0.15013 z=-0.1175
+Ev2s5 Nv2t5 Nv2b5 w=0.12437 h=0.025 wx=0.92388 wy=-0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv2 Nv2t5
+.equiv Nv2b5 Ngv2b5
+Nv2x5 x=1.23781 y=-0.15013 z=-0.2275
+Ev2x5 Nv2b5 Nv2x5 w=0.12437 h=0.025 wx=0.92388 wy=-0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv2x5 Ngv2x5
+Nv2t6 x=1.36219 y=-0.15013 z=0.0175
+Nv2b6 x=1.36219 y=-0.15013 z=-0.1175
+Ev2s6 Nv2t6 Nv2b6 w=0.12437 h=0.025 wx=0.92388 wy=0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv2 Nv2t6
+.equiv Nv2b6 Ngv2b6
+Nv2x6 x=1.36219 y=-0.15013 z=-0.2275
+Ev2x6 Nv2b6 Nv2x6 w=0.12437 h=0.025 wx=0.92388 wy=0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv2x6 Ngv2x6
+Nv2t7 x=1.45013 y=-0.06219 z=0.0175
+Nv2b7 x=1.45013 y=-0.06219 z=-0.1175
+Ev2s7 Nv2t7 Nv2b7 w=0.12437 h=0.025 wx=0.38268 wy=0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv2 Nv2t7
+.equiv Nv2b7 Ngv2b7
+Nv2x7 x=1.45013 y=-0.06219 z=-0.2275
+Ev2x7 Nv2b7 Nv2x7 w=0.12437 h=0.025 wx=0.38268 wy=0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv2x7 Ngv2x7
+
+Npr x=-0.5 y=0 z=0.0175
+Npg x=0.5 y=0 z=0.0175
+Nbr x=0 y=0 z=0.0175
+Nbg x=0 y=0 z=0.0175
+Ebodyr Npr Nbr w=0.6 h=0.035 nhinc=3 rh=2 rw=2 nwinc=7
+Ebodyg Nbg Npg w=0.6 h=0.035 nhinc=3 rh=2 rw=2 nwinc=7
+Ner x=-0.8 y=0 z=0.0175
+Neg x=0.8 y=0 z=0.0175
+Epadr Ner Npr w=0.6 h=0.035 nhinc=3 rh=2 rw=2 nwinc=7
+Epadg Npg Neg w=0.6 h=0.035 nhinc=3 rh=2 rw=2 nwinc=7
+Eescr0 Nv1 Ner w=0.25 h=0.035 nhinc=3 rh=2 rw=2 nwinc=5
+Eescg0 Neg Nv2 w=0.25 h=0.035 nhinc=3 rh=2 rw=2 nwinc=5
+
+.external Nbr Nbg
+.freq fmin=1e+08 fmax=1e+08 ndec=1
+.end

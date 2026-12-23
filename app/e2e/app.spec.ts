@@ -1,4 +1,7 @@
 import { test, expect, type Page } from '@playwright/test'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { shot } from './shots'
 import { yRange } from '../src/plots/axes'
@@ -185,6 +188,139 @@ test('PDN tab at 1600 x 900 after run all; provenance never cut in the classific
     expect(l.x1 <= m.x0 || l.x0 >= m.x1 || l.y1 <= m.y0 || l.y0 >= m.y1, `legend ${JSON.stringify(l)} vs marker ${JSON.stringify(m)}`).toBe(true)
   }
   await shot(page, 'task-16b-pdn')
+})
+
+test.describe('Task 22: PDN tab on the plane model at 1600 x 1000 (device scale 2)', () => {
+  test.use({ viewport: { width: 1600, height: 1000 }, deviceScaleFactor: 2 })
+
+  test('PDN plane model: legacy curve, port selector, run quality, plane map per cavity, Touchstone export', async ({ page }) => {
+    const errors: string[] = []
+    page.on('pageerror', (e) => errors.push(String(e)))
+    page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()) })
+    await openApp(page)
+    await runAll(page)
+    await page.getByRole('tab', { name: /PDN impedance/ }).click()
+    const result = await page.evaluate(() => (window as any).__emsolver.store.getState().pdn.result)
+    expect(result.model).toBe('2d')
+    // the demo project has no plane_model: the one-time note says the numbers changed
+    await expect(page.getByRole('note', { name: 'Plane model note' }))
+      .toContainText('PDN numbers now come from the plane model; the legacy curve is shown for comparison')
+
+    const plot = page.getByRole('application', { name: 'Z(f) plot' })
+    await expect(plot).toBeVisible()
+    const box = (await plot.boundingBox())!
+    const f = result.f as number[]
+    const x = 64 + ((Math.log10(12e6) - Math.log10(f[0])) / (Math.log10(f[f.length - 1]) - Math.log10(f[0]))) * (box.width - 80)
+    await page.mouse.move(box.x + x, box.y + box.height / 2)
+    const card = page.getByRole('region', { name: 'Plane map at cursor' })
+    await expect(card.locator('canvas')).toBeVisible({ timeout: 10_000 })
+
+    // curves: the sign-off curve and the legacy model's dashed A/B curve, named in the legend
+    const legend = page.locator('[data-legend]')
+    await expect(legend).toContainText('U1 · plane model (2D)')
+    await expect(legend).toContainText('Legacy (lumped + rectangle)')
+    // the port selector lists the load ports, the sign-off port first and marked
+    const port = page.getByRole('toolbar', { name: 'Plot options' }).getByRole('combobox', { name: 'Port' })
+    await expect(port.locator('option').first()).toHaveText('U1 · sign-off')
+    // run quality of the plane model
+    const q = page.getByRole('region', { name: 'Run quality' })
+    await expect(q).toContainText('2D plane model')
+    await expect(q).toContainText('✓ converged')
+    await expect(q.getByText('h/2', { exact: true })).toBeVisible()
+    // the plane map of the cavity, with a marker per port of its kind from the result's ports
+    await expect(card.getByRole('combobox', { name: 'Cavity' })).toHaveValue('In1.Cu/In2.Cu')
+    const kinds = await card.locator('[data-port]').evaluateAll((els) => els.map((e) => e.getAttribute('data-kind')).sort())
+    expect(kinds).toEqual(['decap', 'decap', 'decap', 'decap', 'decap', 'decap', 'load', 'vrm'])
+    await expect(card).toContainText('at the pads')
+
+    // docked layout: no page scroll, nothing wraps, the plot header fits its strip
+    await noPageScroll(page)
+    expect(await wrapped(page)).toEqual([])
+    const strip = await page.getByRole('toolbar', { name: 'Plot options' }).evaluate((e) => ({ sw: e.scrollWidth, cw: e.clientWidth }))
+    expect(strip.sw).toBeLessThanOrEqual(strip.cw)
+    expect(await cutTags(page, 'section[aria-label="Run quality"]')).toEqual([])
+    // every pill of the PDN column (cursor, plane map scale and pads value, derivation, run quality) stays inside it
+    const pills = await page.evaluate(() => {
+      const aside = document.querySelector('aside[aria-label="PDN panel"]') as HTMLElement
+      const right = aside.getBoundingClientRect().left + aside.clientWidth
+      return [...aside.querySelectorAll('span')].filter((e) => /^(STALE|UNVALIDATED|LIVE)( \+\d)?$/.test(e.textContent ?? ''))
+        .map((e) => e.getBoundingClientRect()).filter((r) => r.width < 1 || r.right > right + 0.5).length
+    })
+    expect(pills).toBe(0)
+    await page.waitForTimeout(200)
+    await shot(page, 'task-22-pdn-plane')
+
+    // Export Touchstone…: the path dialog, then the engine writes the job's port matrix (8 ports on the demo rail)
+    const dir = await mkdtemp(path.join(tmpdir(), 'copperem-touchstone-'))
+    try {
+      await page.getByRole('button', { name: 'Export Touchstone…' }).click()
+      await page.getByRole('dialog').getByLabel('Path').fill(path.join(dir, 'vdd'))
+      await page.getByRole('dialog').getByLabel('Path').press('Enter')
+      const out = path.join(dir, 'vdd.s8p')
+      await expect.poll(() => readFile(out, 'utf8').then((t) => t.length, () => 0), { timeout: 60_000 }).toBeGreaterThan(1000)
+      expect(await readFile(out, 'utf8')).toContain('# Hz Z RI R 1')
+    } finally { await rm(dir, { recursive: true, force: true }) }
+    expect(errors).toEqual([])
+  })
+
+  test('PDN decap effectiveness table: a row per decap port, the share follows the cursor, a row click selects the part', async ({ page }) => {
+    const errors: string[] = []
+    page.on('pageerror', (e) => errors.push(String(e)))
+    page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()) })
+    await openApp(page)
+    await runAll(page)
+    await page.getByRole('tab', { name: /PDN impedance/ }).click()
+    await page.getByRole('tab', { name: 'Decap effectiveness' }).click()
+    const table = page.getByRole('table', { name: 'Decap effectiveness' })
+    await expect(table).toBeVisible()
+    await expect(table.getByRole('columnheader')).toHaveText([/^Ref/, /^Value/, /^Distance \(mm\)/, /^L_eff to load \(pH\)/, /^Share \(A\/A\)/, /^ΔZ max if removed \(mΩ\)/, /^Connection/])
+    const rows = table.locator('tbody tr')
+    await expect(rows).toHaveCount(6) // the demo's six decap ports
+    // every demo decap reaches the planes through its own vias
+    await expect(rows.locator('td:nth-child(7)')).toHaveText(Array(6).fill('vias'))
+    await expect(rows.locator('td:nth-child(7)').first()).toHaveAttribute('title', 'through vias')
+    // the engine's relief pads and hold reasons reach the app (docs/rpc.md `relief`, `hold`): no demo port is in the
+    // relief form, and the demo's models pending confirmation hold its PDN result in the report's words
+    const wire = await page.evaluate(() => {
+      const r = (window as any).__emsolver.store.getState().pdn.result
+      return { relief: r.ports.map((p: any) => p.relief), hold: r.hold as string[] }
+    })
+    expect(wire.relief.length).toBeGreaterThan(0)
+    expect(wire.relief.every((r: unknown) => Array.isArray(r) && r.length === 0)).toBe(true)
+    expect(wire.hold[0]).toMatch(/^pending confirmation: /)
+    expect(wire.hold.some((h) => h.includes('thermal relief'))).toBe(false)
+    const caption = page.getByTestId('decap-eff-caption')
+    await expect(caption).toContainText('A/A at U1')
+    await expect(caption).toContainText('share at M1')
+    const own = (await caption.textContent())!
+
+    // hover 12 MHz on the plot: the share header's frequency follows the cursor (nearest sample to 12 MHz)
+    const plot = page.getByRole('application', { name: 'Z(f) plot' })
+    const box = (await plot.boundingBox())!
+    const f = await page.evaluate(() => (window as any).__emsolver.store.getState().pdn.result.f as number[])
+    const x = 64 + ((Math.log10(12e6) - Math.log10(f[0])) / (Math.log10(f[f.length - 1]) - Math.log10(f[0]))) * (box.width - 80)
+    await page.mouse.move(box.x + x, box.y + box.height / 2)
+    await expect(caption).toContainText(/share at 1\d\.\d MHz|share at 1\d\.\d+ MHz/, { timeout: 15_000 })
+    expect(await caption.textContent()).not.toBe(own)
+    const shares = await rows.locator('td:nth-child(5)').allTextContents()
+    expect(shares.every((t) => /^\d+\.\d+$/.test(t))).toBe(true)
+    expect(await table.textContent()).not.toContain('%')
+
+    // a row click selects the part (the board's selection)
+    const ref = (await rows.nth(2).locator('td').first().textContent())!
+    await rows.nth(2).click()
+    await expect(rows.nth(2)).toHaveAttribute('aria-selected', 'true')
+    expect(await page.evaluate(() => (window as any).__emsolver.store.getState().selection.parts)).toEqual([ref])
+
+    // docked layout: no page scroll, nothing wraps, the header and every cell stay on one line
+    await noPageScroll(page)
+    expect(await wrapped(page)).toEqual([])
+    const tall = await table.evaluate((t) => [...t.querySelectorAll('th, td')].filter((e) => e.getBoundingClientRect().height > 27).length)
+    expect(tall).toBe(0)
+    await page.waitForTimeout(200)
+    await shot(page, 'task-23-decap-table')
+    expect(errors).toEqual([])
+  })
 })
 
 test('classification at 1280 x 720 after run all: Status, every tag and the row actions stay inside the net list', async ({ page }) => {

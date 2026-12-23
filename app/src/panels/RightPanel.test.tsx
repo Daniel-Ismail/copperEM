@@ -101,7 +101,7 @@ async function setup(r: Rail = rail) {
   })))
   client.on('dc.run', { job_id: 'j1' })
   client.on('dc.result', dcWire())
-  client.on('pdn.run', pdnWire())
+  client.onPdn(pdnWire())
   store = createAppStore(client.asClient(), platform)
   await store.getState().openProject('/p/x.project.toml')
 }
@@ -198,7 +198,7 @@ test('UNVALIDATED label whenever a warning is unvalidated', async () => {
 
 test('Run quality shows validated, mesh, convergence, band and the unvalidated pdn warnings', async () => {
   await setup()
-  client.on('pdn.run', pdnWire([OKGROUP], { warnings: [{ severity: 'unvalidated', text: 'VRM model is the default' }] }))
+  client.onPdn(pdnWire([OKGROUP], { warnings: [{ severity: 'unvalidated', text: 'VRM model is the default' }] }))
   mount()
   await runDc()
   let rq = within(section('Run quality'))
@@ -334,12 +334,12 @@ test('Run buttons call the store actions and are disabled while a run is in prog
   expect(client.count('dc.run')).toBe(1)
   fireEvent.click(screen.getByRole('button', { name: 'Run PDN' }))
   await act(async () => { await new Promise((r) => setTimeout(r, 0)) })
-  expect(client.count('pdn.run')).toBe(1)
+  expect(client.count('pdn.start')).toBe(1)
   client.on('dc.result', dcWire())
   fireEvent.click(screen.getByRole('button', { name: 'Run all' }))
   await act(async () => { await new Promise((r) => setTimeout(r, 0)) })
   expect(client.count('dc.run')).toBe(2)
-  expect(client.count('pdn.run')).toBe(2)
+  expect(client.count('pdn.start')).toBe(2)
 })
 
 // ---- the controller's rulings ---------------------------------------------------------------------------------------
@@ -690,7 +690,7 @@ test('a selected load shows its GND rise and the total with the return in the bu
 test('Confirm writes the body ESL as esl_body_h; a pending computed mount says why and is not confirmed by hand', async () => {
   await setup({ ...rail, computed_mount_l: true })
   const split: DecapGroup = { ...GROUP, esl_body: 2e-10, mounts: [3e-10, 3e-10, 3e-10, 3e-10], unconfirmed_fields: ['esr', 'esl_body', 'mount'] }
-  client.on('pdn.run', pdnWire([split], {
+  client.onPdn(pdnWire([split], {
     mounts: [{ ref: 'C13', group: GROUP.name, mount_h: null, surface_h: null, via_h: null, dominant: null, formula: null, path_mm: null, error: 'not locally connected', used_in_pdn: false }],
     mount_validated: [true, 'ok'],
   }))
@@ -706,7 +706,7 @@ test('Confirm writes the body ESL as esl_body_h; a pending computed mount says w
 test('a group whose only pending field is the computed mount has no Confirm and writes nothing', async () => {
   await setup({ ...rail, computed_mount_l: true })
   const onlyMount: DecapGroup = { ...GROUP, esl_body: 2e-10, mounts: [3e-10, 3e-10, 3e-10, 3e-10], unconfirmed_fields: ['mount'] }
-  client.on('pdn.run', pdnWire([onlyMount], { mount_validated: [false, 'case 2 off by 30 %'] }))
+  client.onPdn(pdnWire([onlyMount], { mount_validated: [false, 'case 2 off by 30 %'] }))
   mount()
   await runPdn()
   const pending = screen.getByRole('group', { name: 'Pending confirmation' })

@@ -30,6 +30,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from ..constants import EPS0, MU0, RHO_CU_20
+from .plane.physics import y_shunt, z_series, z_surface
 
 MODES_PER_PORT = 4  # m_max >= 4 a / w_port, n_max >= 4 b / w_port
 M_MIN, N_MIN = 14, 8
@@ -86,11 +87,24 @@ def _k2(p: CavityPlane, f: np.ndarray, eps: float) -> np.ndarray:
     return (2 * np.pi * f) ** 2 * MU0 * eps * (1 - 1j * (p.tan_d + delta_s / p.d))
 
 
-def z_cavity(p: CavityPlane, f: np.ndarray, eps_scale: float = 1.0) -> np.ndarray:
+def _full_zs(p: CavityPlane, f: np.ndarray, eps_scale: float) -> tuple[np.ndarray, np.ndarray]:
+    """Series impedance Z' per square (both plates of thickness p.t_cu, RHO_CU_20) and k^2 = -Z' Y'."""
+    zs = z_surface(f, RHO_CU_20, p.t_cu)
+    zp = z_series(f, p.d, zs, zs)
+    return zp, -zp * y_shunt(f, p.eps_r * eps_scale, p.tan_d, p.d)
+
+
+def z_cavity(p: CavityPlane, f: np.ndarray, eps_scale: float = 1.0, *, full_zs: bool = False) -> np.ndarray:
+    """Self-impedance at the port. full_zs=True replaces the lossy-wavenumber shortcut by the full per-square
+    Z' = j w mu0 d + 2 Z_s (finite-thickness plates, RHO_CU_20), Y', k^2 = -Z' Y' and the prefactor
+    Z' / (a b); the default is unchanged (it is the reference the legacy model is pinned to)."""
     f = np.asarray(f, dtype=np.float64)
     w = 2 * np.pi * f
     eps = EPS0 * p.eps_r * eps_scale
-    k2 = _k2(p, f, eps)
+    if full_zs:
+        zp, k2 = _full_zs(p, f, eps_scale)
+    else:
+        zp, k2 = 1j * w * MU0 * p.d, _k2(p, f, eps)
     m_max, n_max = mode_counts(p)
     wm, km = _axis(p, m_max, p.a, p.port[0])
     wn, kn = _axis(p, n_max, p.b, p.port[1])
@@ -106,7 +120,7 @@ def z_cavity(p: CavityPlane, f: np.ndarray, eps_scale: float = 1.0) -> np.ndarra
     wt = (wm[mi, None] * wn[None, ni])[sel]
     kk = kmn2[sel]
     s1 = ((wt / kk)[:, None] / (kk[:, None] - k2[None, :])).sum(axis=0)
-    return 1j * w * MU0 * p.d / (p.a * p.b) * (s0 + k2 * s1)
+    return zp / (p.a * p.b) * (s0 + k2 * s1)
 
 
 def _cos_sinc(count: int, length: float, pos: np.ndarray, width: float) -> np.ndarray:
@@ -116,14 +130,19 @@ def _cos_sinc(count: int, length: float, pos: np.ndarray, width: float) -> np.nd
 
 
 def transfer_map(p: CavityPlane, f: float, xs: np.ndarray, ys: np.ndarray, obs_w: float,
-                 eps_scale: float = 1.0) -> np.ndarray:
+                 eps_scale: float = 1.0, *, full_zs: bool = False) -> np.ndarray:
     """Cavity transfer impedance (V at each point per 1 A into the port), shape (len(ys), len(xs)):
     xs and ys in m from the plane's min corner. The (0, 0) term is left out as in z_cavity; the
     port keeps its sinc factors, each observation point gets one of width obs_w, so at the port
     with obs_w = port_w this is z_cavity. Evaluated as Cy . C^T . Cx^T over every mode up to
-    mode_counts(p), with C[m, n] = chi_m^2 chi_n^2 N_m(port) N_n(port) / (k_mn^2 - k^2)."""
+    mode_counts(p) (full_zs as in z_cavity), with C[m, n] = chi_m^2 chi_n^2 N_m(port) N_n(port) / (k_mn^2 - k^2)."""
     eps = EPS0 * p.eps_r * eps_scale
-    k2 = complex(_k2(p, np.array([f], dtype=np.float64), eps)[0])
+    fa = np.array([f], dtype=np.float64)
+    if full_zs:
+        zp, k2a = _full_zs(p, fa, eps_scale)
+        zp, k2 = complex(zp[0]), complex(k2a[0])
+    else:
+        zp, k2 = 1j * 2 * np.pi * f * MU0 * p.d, complex(_k2(p, fa, eps)[0])
     m_max, n_max = mode_counts(p)
     chi_m = np.where(np.arange(m_max + 1) > 0, 2.0, 1.0)
     chi_n = np.where(np.arange(n_max + 1) > 0, 2.0, 1.0)
@@ -137,4 +156,4 @@ def transfer_map(p: CavityPlane, f: float, xs: np.ndarray, ys: np.ndarray, obs_w
     c[0, 0] = 0.0  # no (0, 0) term: the plane capacitance is lumped by the caller
     cx = _cos_sinc(m_max, p.a, np.asarray(xs, dtype=np.float64), obs_w)
     cy = _cos_sinc(n_max, p.b, np.asarray(ys, dtype=np.float64), obs_w)
-    return 1j * 2 * np.pi * f * MU0 * p.d / (p.a * p.b) * ((cy @ c.T) @ cx.T)
+    return zp / (p.a * p.b) * ((cy @ c.T) @ cx.T)

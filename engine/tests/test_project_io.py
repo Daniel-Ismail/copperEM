@@ -64,7 +64,7 @@ def test_old_project_switches_default_off():
     p = load_project(DEMO_PROJECT)
     assert p.view3d == {}
     for r in p.rails:
-        assert r.gnd_in_budget is False and r.computed_mount_l is False
+        assert r.gnd_in_budget is False and r.computed_mount_l is None  # not set: off (R12.9 tells it from set off)
         s = r.settings()
         assert s["gnd_in_budget"] is False and s["computed_mount_l"] is False
 

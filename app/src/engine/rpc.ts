@@ -1,4 +1,4 @@
-import type { DcProgress, LogLine, Methods, Rail } from './types'
+import type { DcProgress, FullwaveProgress, LogLine, Methods, PdnProgress, Rail } from './types'
 import type { Box } from '../board/camera'
 import { decodeGndCombined, decodeScene, type GndCombined, type Scene3D } from './decode'
 import { ClosedTransport, type Transport } from './transport'
@@ -26,15 +26,28 @@ export function sceneParams(p: SceneRequest): Methods['view3d.scene']['params'] 
   }
 }
 
+/** The engine's notifications by method (docs/rpc.md). */
+export interface Notifications {
+  'dc.progress': DcProgress
+  'pdn.progress': PdnProgress
+  'pdn.fullwave.progress': FullwaveProgress
+}
+export type NotifyMethod = keyof Notifications
+
 export class EngineClient {
   private core: RpcCore
-  private progressCbs = new Set<(p: DcProgress) => void>()
+  private progressCbs: { [M in NotifyMethod]: Set<(p: Notifications[M]) => void> } = {
+    'dc.progress': new Set(), 'pdn.progress': new Set(), 'pdn.fullwave.progress': new Set(),
+  }
 
   constructor(t: Transport, log: (l: LogLine) => void = () => {}) {
     this.core = new RpcCore(t, {
       label: 'engine', log,
       makeError: (code, message) => new EngineError(code, message),
-      onNotification: (m, params) => { if (m === 'dc.progress') for (const cb of [...this.progressCbs]) cb(params) },
+      onNotification: (m, params) => {
+        const cbs = (this.progressCbs as Record<string, Set<(p: unknown) => void> | undefined>)[m]
+        if (cbs) for (const cb of [...cbs]) cb(params)
+      },
     })
   }
 
@@ -63,10 +76,10 @@ export class EngineClient {
     return decodeGndCombined(await this.call('dc.gnd_combined', { board_id, job_ids }))
   }
 
-  onNotify(m: 'dc.progress', cb: (p: DcProgress) => void): () => void {
-    void m
-    this.progressCbs.add(cb)
-    return () => { this.progressCbs.delete(cb) }
+  onNotify<M extends NotifyMethod>(m: M, cb: (p: Notifications[M]) => void): () => void {
+    const set = this.progressCbs[m] as Set<(p: Notifications[M]) => void>
+    set.add(cb)
+    return () => { set.delete(cb) }
   }
 
   /** Fires once when the transport closes. Returns an unsubscribe function. */

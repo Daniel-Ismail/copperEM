@@ -1,9 +1,27 @@
-# FastHenry reference cases for the decap mounting inductance
+# FastHenry reference cases for the decap mounting inductance and the plane model
 
 The engine computes each decap's mounting inductance with a closed-form loop model
 (`engine/src/emsolver/pdn/mounting.py`, `mount_inductance`, spec 6.4). These cases check it against an independent
 3D magnetoquasistatic solve with FastHenry. The computed mounting L counts as confirmed for the sign-off verdict only
 while every case is within 20 % (`mount_l_validated`, `validation/test_mount_l.py`).
+
+Three more sets check the 2D plane model's port inductance (spec 8 cases 5 and 5b, rulings R11.1, R11.11;
+`validation/test_plane_mount.py`, the run-time gate `plane_model_validated` in `engine/src/emsolver/pdn/plane/
+validated.py`): the six decap cases drawn again with a barrel-tied far closure (`TIED_CASES`, "tied_cases" in the
+JSON, named `<case>_tied`) for case 5, three BGA via fields (`BGA_CASES`, "multi_pin_cases": two via-in-pad, one with
+dogbone escapes, R11.9) for case 5b, and two via pairs across a plane pair (`PAIR_CASES`, "pair_cases"), the
+independent check of the close-pair proximity term in the plane model's via near-field correction. See "Plane-model
+cases" below.
+
+A fourth set draws the copper as it is on the board (`PHYS_CASES`, "phys_cases", ruling R20.5). It covers the Task 11
+footprints and the demo's C10, C30, U1 and U3. It gates case 5 and the near closure of the mounting L. The sets above
+draw the decap the way the model draws it, so they cannot show an error in that drawing. See "Physical copper"
+below.
+
+A fifth set draws copper the plates do not hold (`PATH_CASES`, "path_cases", the copper-path plan's Tasks 5 and 8b):
+traces, pours and pads that carry a part's current to the plane pair, the plane model's path islands and bridges
+(`engine/src/emsolver/pdn/plane/paths.py`). It gates case 9 (`validation/test_path_cases.py`, `paths_validated`).
+See "Path islands and pads on plates" below.
 
 Committed here: this README, the generator `make_cases.py` and the generated inputs `cases/*.inp`. The solved values
 are in `engine/src/emsolver/pdn/mount_l_cases.json` (inside the engine package so the frozen sidecar ships it; see
@@ -26,13 +44,60 @@ repository Makefile's own `CFLAGS`. Implicit-declaration warnings are expected.
 ## Regenerate the references
 
 ```sh
-python3 tools/fasthenry/make_cases.py --run --jobs 3   # 19 min on 4 cores, under 3 GB RAM per job
+python3 tools/fasthenry/make_cases.py --run --only via_in_pad short_escape long_escape via_in_pad_thick \
+    short_escape_thick two_vias_short_escape --jobs 3   # the decap cases: 19 min on 4 cores, < 3 GB RAM per job
+for c in via_in_pad short_escape long_escape via_in_pad_thick short_escape_thick two_vias_short_escape; do
+    python3 tools/fasthenry/make_cases.py --run --only ${c}_tied   # the tied cases, one at a time: 4-7 min, <= 3.4 GB
+done                                                             # each, 33 min in all
+python3 tools/fasthenry/make_cases.py --run --only bga_2x2 bga_4x4 --jobs 2   # 18 min, about 6 GB RAM per job
+python3 tools/fasthenry/make_cases.py --run --only bga_2x2_dogbone   # 14 min, 5.7 GB
+python3 tools/fasthenry/make_cases.py --run --only pair_2p5   # 20 min, 7 GB
+python3 tools/fasthenry/make_cases.py --run --only pair_5     # 19 min, 7 GB
+python3 tools/fasthenry/make_cases.py --run --jobs 2 --only via_in_pad_phys_near short_escape_phys_near \
+    long_escape_phys_near via_in_pad_thick_phys_near short_escape_thick_phys_near two_vias_short_escape_phys_near \
+    demo_C10_near demo_C30_near demo_U1_near demo_U3_near   # physical copper, near: 1-3 min and <= 2 GB each
+python3 tools/fasthenry/make_cases.py --run --jobs 2 --only via_in_pad_phys_tied short_escape_phys_tied \
+    long_escape_phys_tied via_in_pad_thick_phys_tied short_escape_thick_phys_tied two_vias_short_escape_phys_tied
+    # physical copper, tied: 6-10 min and <= 3.5 GB each (45 min in all with an openEMS run beside them)
+python3 tools/fasthenry/make_cases.py --run --jobs 2 --only case7_0402_tied case7_0402_near
+python3 tools/fasthenry/make_cases.py --run --jobs 2 --only case7_0402_cavity0p4_tied case7_0402_depth0p05_tied \
+    case7_0402_depth0p05_near case7_0402_depth0p2_tied case7_0402_depth0p2_near case7_0402_pads0p35_tied \
+    case7_0402_pads0p35_near   # the via-in-pad term's fit set: 8-12 min and <= 4.1 GB per tied case
+python3 tools/fasthenry/make_cases.py --run --jobs 2 --only case7_0402_antipad1p0_tied case7_0402_cavity0p1_tied \
+    case7_0402_drill0p3_tied case7_0402_drill0p3_near case7_0402_half_in_pad_tied case7_0402_half_in_pad_near \
+    case7_0402_abutting_tied case7_0402_abutting_near via_in_pad_0603_tied via_in_pad_0603_near   # its held-out set
+python3 tools/fasthenry/make_cases.py --run --jobs 1 --only case7_0402_ramp_tied case7_0402_ramp_near \
+    via_tangent_0603_tied via_tangent_0603_near   # the final review's I2 pair: about 12 min and 3.7 GB each
+python3 tools/fasthenry/make_cases.py --run --jobs 4 --only path_strip_w{0.2,0.5,2}_h{0.1,0.2,0.4} path_l_via \
+    path_pour_4via path_pour_4via_dc path_far_ref path_two_decaps path_trace_over_own_gnd path_twin_narrow \
+    path_stacked_parallel path_out_and_back path_pad_over_own_pour path_bridge_split_plane path_both_nets \
+    path_bridge_two_nets   # the path cases (bash braces): a few minutes each, 19 min in all on 4 cores
+python3 tools/fasthenry/make_cases.py --run --jobs 2 --only path_mixed_gnd_trace path_mixed_rail_spokes
+    # Task 8b's mixed ports: 8 min 40 s for the pair
+python3 tools/fasthenry/make_cases.py --run --jobs 2 --only path_mixed_rail_spokes_far path_on_plate_gnd_vias
+    # held out (ruling R8.5): 13 min 29 s for the pair
+python3 tools/fasthenry/make_cases.py --run --only path_on_plate_via_in_pad   # held out (ruling R8.6): 11 min 9 s
 ```
 
 This rewrites `cases/*.inp` and `engine/src/emsolver/pdn/mount_l_cases.json` (geometry of each case, the solved
-L, the FastHenry version, frequency and mesh). Without `--run` it only writes the inputs. `--closure rail-via`
-(comparison only, see "How the loop is drawn") prints the solved L and writes nothing. Then run
-`pytest validation/test_mount_l.py` and update the table in `validation/README.md`.
+L, the FastHenry version, frequency and mesh); with `--only` the solved cases are merged into the existing JSON and
+the others kept. Without `--run` it only writes the inputs. Each value is printed as it is solved; the JSON is
+written at the end of the run. A case FastHenry fails on (an error, or a solve that stops short of its tolerance) is
+printed as FAILED and named on stderr (exit status 1); the cases solved are still written, merged into the existing
+JSON. The 10 x 10 mm plane-model cases take about 6.3 GB RAM per job
+at the 0.05 mm mesh (the pairs 7 GB): two BGA jobs fit in 16 GB, two pair jobs (14 GB) were killed for lack of
+memory there.
+
+`--derived` rewrites only the JSON's "derived" entries from `make_cases.py` (no FastHenry run, the solved values
+kept; a case whose geometry `make_cases.py` no longer defines is refused). `test_fasthenry_cases_json_no_drift`
+(`validation/test_plane_mount.py`) checks the JSON's geometry and "derived" entries, and the inputs in `cases/`,
+against `make_cases.py`.
+
+Otherwise only the reference set-up writes anything: each case's own closure (the far closure; the tied cases'
+`"tied"`), the 0.05 mm mesh (`--mesh`), each case's own planes (`--plane`) and 8 strips per barrel (`--strips`).
+Anything else is a study and prints the solved L only: `--closure rail-via` (comparison, spec-6.4 decap cases only,
+see "How the loop is drawn"), `--mesh 0.1`, `--plane 2.5 2.5`, `--strips 16` (pair cases only). Then run
+`pytest validation/test_mount_l.py validation/test_plane_mount.py` and update the tables in `validation/README.md`.
 
 ## How the loop is drawn (make_cases.py)
 
@@ -50,12 +115,15 @@ Units mm, z up, the bottom surface of the mounting copper at z = 0.
   crowding). The body is a strip of pad width between the pad centres: the loop under the part. The part's own
   loop above its pads is its body ESL (package table or datasheet), not the mounting L, as in the model.
 - **Closure** (spec 6.4: via pair to "the far plane of the pair"): the loop closes in the far plane. The via(s) of
-  the net whose plane is nearer are continued through the cavity to the far plane, and the port is the small gap at
-  the far plane between the end of that continuation and the edge of its antipad. The cavity's own spreading
-  inductance from the decap to the load is not part of the mounting L (the PDN lumps decaps at one node).
-  This is a definitional boundary, not a solver result (controller ruling R6: keep it). On thick cores most of
-  the computed L is the via through the cavity (via_in_pad_thick: 861 of 1094 pH in the model), so whether that
-  term belongs to the mounting L or to the plane-pair spreading decides the number. The comparison closure
+  the net whose plane is nearer are continued through the cavity, inside an antipad of the far plane, and the port is
+  the small gap at the far plane between the end of that continuation (all its strips tied to one node) and the far
+  plane's mesh node one pitch outside the antipad, on the side facing the other pad: 0.45 mm from the via's centre,
+  toward the rail via (`far_contact_xy`, recorded as "far_contact_xy" in each decap case's "derived" entry; with two
+  vias per pad, beside the first). The cavity's own spreading inductance from the decap to the load is not part of
+  the mounting L (the PDN lumps decaps at one node). This is a definitional boundary, not a solver result
+  (controller ruling R6: keep it). On thick cores most of the computed L is the via through the cavity
+  (via_in_pad_thick: 861 of 1094 pH in the model), so whether that term belongs to the mounting L or to the
+  plane-pair spreading decides the number. The comparison closure
   `--closure rail-via` stops the near-plane net's via at the near plane and puts the port across the cavity at the
   rail via (between the far and the near plane, at the edge of the rail via's antipad facing the other pad); it
   prints L and writes neither `cases/` nor the JSON. Numbers: see the closure table in `validation/README.md`.
@@ -69,6 +137,294 @@ Cases (`CASES`): an 0402-size part (pads 0.6 x 0.6 mm, 1.0 mm apart), 0.25 mm es
 stack like `examples/demo` (0.1 mm to the near plane, 0.075 mm cavity) and on a 1.6 mm 4-layer stack (0.2 mm
 prepreg, 1.0 mm core): via-in-pad, 0.5 mm and 2.0 mm escapes, and two vias per pad. A mirrored case with the rail
 plane nearer gave the same L as long_escape (1493.2 vs 1493.1 pH at 0.1 mm) and was dropped as redundant.
+
+## Plane-model cases (make_cases.py)
+
+Same FastHenry build, frequency, copper, plane model (uniform planes, 0.05 mm mesh, `nhinc=3 rh=2`) and barrels (8
+plating strips) as the decap cases; planes 10 x 10 mm.
+
+- **Case 5 (composite), the tied decap cases** (`TIED_CASES`, closure `"tied"` in `inp()`, ruling R11.11): each of
+  the six decap cases above with the same pads, body, escapes, vias, planes and mesh, and only the far closure and the
+  port drawn differently. "Tied" means the far closure is drawn as for the BGA fields (`inp_bga`): the GND via(s)
+  (the near plane's net) are continued through the cavity to the far plane and each strip's end is tied to the far
+  plane's node under it (`.equiv`), so the GND barrel lands on a solid far plane all round (no far-plane antipad round
+  it, no port gap there). The port is at the top: the body strip is drawn in two halves, pad centre to x = 0 and x = 0
+  to pad centre, and the port is across the cut between them (nodes `Nbr`, `Nbg`). The JSON's "derived" entry
+  ("far_ties_xy") lists the centres of the tied vias. The plane model computes the decap's port L with its own chain
+  (branch network to the near plate, the near plate's barrel segment, the cavity) and the far closure as a
+  zero-impedance short across the cavity at each tied via, of its own barrel radius: the same drawing on both sides.
+  The spec-6.4 entries ("cases") are not used for case 5: their port meets the far plane at a single mesh node 0.45 mm
+  from the continued GND via, beside its far-plane antipad (see Closure above). No 2D short is that drawing, and the
+  2D value moved by -16.7 ... +28 % with the radius chosen for it (`validation/README.md`, case 5). They still gate the
+  mounting L (`mount_l_validated`) and are unchanged.
+- **Case 5b, BGA via fields** (`BGA_CASES`, `inp_bga`): an n x n via-in-pad field (n = 2 and 4), 1.0 mm pitch, rail
+  (VDD) and GND alternating (checkerboard, rail where i + j is even), 0.3 mm drill, 25 um plating, the thin stack
+  (0.1 mm to the near GND plane, 0.075 mm cavity), a 0.8 mm antipad round each rail via in the near plane. Pads are
+  not drawn: every rail via's top is tied (`.equiv`) and every GND via's top is tied, the port between the two ties:
+  the port of a multi-pin part (spec 4.2) with ideal straps. Far closure: each GND via is continued through the
+  cavity and tied to the far plane at its barrel (no far-plane antipad here, unlike the decap cases), so the plane
+  model's short is at each GND via. The JSON's "derived" entry lists the vias.
+- **Case 5b, dogbone** (`bga_2x2_dogbone`, ruling R11.9: the multi-pin branch network's escapes and pad runs): the
+  bga_2x2 field with round 0.5 mm pads (`pad_d_mm`), each escaping 0.5 mm from its edge (`escape_mm`) on a 0.2 mm
+  trace (`escape_w_mm`) diagonally, all the same way (+x, +y: a dogbone fan-out, the vias in the interstitial sites),
+  to its via (`bga_layout`: pads and vias drawn centred on the planes). Each pad is a strip of the pad's diameter
+  from its centre to its edge toward the via (as the decap cases' pads), then the trace to the via top, 35 um strips
+  on the mounting layer as the decap cases'. The straps tie the pad centres. The JSON's "derived" entry lists the pads
+  and the vias; the plane model draws the same round pads and traces.
+- **Via pairs** (`PAIR_CASES`, `inp_pair`, ruling R11.1): barrels r = 0.15 mm (0.25 mm drill + 25 um plating),
+  centres s = 2.5 r and 5 r apart, 0.1 mm cavity, 35 um plates. The return via shorts the two plates (strips
+  between their centre lines, tied to both at the barrel). The port via runs from the far plane (tied) up through an
+  antipad in the near plane to the near plane's top surface; the port is between its top and the antipad's rim
+  (every near-plane mesh node within one mesh pitch outside the antipad, tied together). The antipad is 0.8 mm across
+  at s / r = 5. At s / r = 2.5 the return barrel lies 0.225-0.525 mm from the port via's centre, inside a 0.8 mm
+  antipad, so the antipad radius is s - r - 0.05 mm = 0.175 mm there (`pair_geometry`; the JSON's "derived" entry
+  records it, and the plane model's plate segment uses the same radius).
+
+Mesh and plane size, L in pH (8 strips per barrel unless stated; the reference row is the JSON):
+
+| Set-up | bga_2x2 | bga_4x4 | bga_2x2_dogbone | pair_2p5 | pair_5 |
+|---|---|---|---|---|---|
+| 10 x 10 mm, mesh 0.1 mm | 56.09 | 11.61 | 229.66 | 39.12 | 68.84 |
+| 10 x 10 mm, mesh 0.05 mm (reference) | 63.29 | 13.15 | 227.17 | 33.75 | 73.80 |
+| 4 x 4 mm, mesh 0.05 mm | 64.40 | | 228.45 | | |
+| 4 x 4 mm, mesh 0.025 mm | 64.27 | | 228.26 | | |
+| 2.5 x 2.5 mm, mesh 0.05 mm | | | | 34.2 | 78.4 |
+| 2.5 x 2.5 mm, mesh 0.025 mm | | | | 34.2 | 81.3 |
+| 2.5 x 2.5 mm, mesh 0.025 mm, 16 strips | | | | 36.22 | 81.07 |
+| 2.5 x 2.5 mm, mesh 0.025 mm, 32 strips | | | | 36.87 | |
+| 2.5 x 2.5 mm, mesh 0.025 mm, 16 strips, 3 filaments across the plating | | | | 35.46 | 80.61 |
+| 2.5 x 2.5 mm, mesh 0.025 mm, 32 strips, 3 filaments across the plating | | | | 36.00 | |
+
+The strip and filament rows are one-off studies (`--strips`; the radial filaments by editing the barrel strips'
+`nhinc=1` to `nhinc=3 rh=2` in the written input). The 0.1 mm mesh is too coarse for these cases: the via-in-pad BGA
+values move 13 % from 0.1 to 0.05 mm, then 0.2 % from 0.05 to 0.025 mm (bga_2x2 on a 4 x 4 mm plane), and the s / r =
+2.5 pair's antipad (0.175 mm radius) spans under two pitches. The dogbone, whose L is mostly its pads and escapes,
+moves -1.1 % from 0.1 to 0.05 mm and -0.1 % from 0.05 to 0.025 mm (4 x 4 mm plane); 10 -> 4 mm plane: +0.6 %. Its
+4 x 4 mm runs took 1.5 min (0.05 mm) and 10 min at 4.3 GB (0.025 mm). At s / r = 2.5 the gap between the barrels
+(0.075 mm) is three plating thicknesses, and the barrel discretisation is not converged at 8 strips (+5.9 % to 16
+strips, +1.8 % more to 32); letting the current crowd across the plating lowers L by 2.1-2.4 %. At s / r = 5 these
+changes stay under 0.6 %. The decap and BGA cases have barrel gaps of 0.65 mm and more (the strip study was not run on
+them).
+
+The tied decap cases (R11.11), L in pH; the reference row is the JSON. Each run was one job at a time: 4-7 min and
+2.4-3.4 GB at 10 x 6 mm and 0.05 mm, about 5 min and 2.4 GB on the 5 x 3 mm plane at 0.025 mm for the 1.0 mm core,
+10 min and 4.3 GB for the thin via_in_pad_tied there.
+
+| Set-up | via_in_pad_tied | short_escape_tied | long_escape_tied | via_in_pad_thick_tied | short_escape_thick_tied | two_vias_short_escape_tied |
+|---|---|---|---|---|---|---|
+| 10 x 6 mm, mesh 0.1 mm | | | | 987.07 | | |
+| 10 x 6 mm, mesh 0.05 mm (reference) | 240.74 | 627.33 | 1457.44 | 1002.58 | 1964.16 | 525.68 |
+| 5 x 3 mm, mesh 0.05 mm | 243.98 | | | 1021.38 | 2087.43 | |
+| 5 x 3 mm, mesh 0.025 mm | 240.24 | | | 1022.19 | 2089.34 | |
+
+On the 1.0 mm core the reference mesh is converged: from 0.05 to 0.025 mm on the 5 x 3 mm plane, via_in_pad_thick_tied
+moves +0.08 % and short_escape_thick_tied +0.09 %. From 0.1 to 0.05 mm on the reference plane it moved +1.6 %. The thin
+via_in_pad_tied moves -1.5 % from 0.05 to 0.025 mm, so its reference may read about 1.5 % high. Halving the plane
+(10 x 6 -> 5 x 3 mm) adds +1.3 % (via_in_pad_tied), +1.9 % (via_in_pad_thick_tied) and +6.3 %
+(short_escape_thick_tied, whose vias come within 1.2 mm of the small plane's edge): the reference planes stay 10 x 6 mm.
+
+## Physical copper (`PHYS_CASES`, "phys_cases", ruling R20.5)
+
+Task 20a's arbitration drew each footprint's own copper and found the plane model's decap ports +34 ... +77 % high
+(`.superpowers/sdd/2026-12-18-pdn-plane-solver/task-20a-fasthenry-arbitration.md`). `inp_phys` is that drawing, from
+explicit copper lists (mm), with nothing taken from the engine.
+
+**The copper.**
+- Pads (rect, roundrect, circle outlines), tracks (round ends, as KiCad draws them) and through vias (annular pad and
+  barrel). The Task 11 cases come from `phys_decap`: rect pads, a via pad of drill + 0.15 mm, each escape from the
+  middle of the outer pad edge.
+- The demo footprints are in `DEMO_FOOTPRINTS`, copied from `examples/demo/demo.kicad_pcb`.
+  `validation/test_plane_mount.py::test_demo_footprints_are_the_demo_copper` checks the board still has exactly that
+  copper.
+- Each net's top copper is the union of its shapes, rasterised on a lattice of pitch `top_mesh_mm`, with nodes at
+  (k + 1/2) p. A node is kept where at least half its cell is copper. Each connected piece is one FastHenry plane with
+  hole points (`_Lattice`). The pitch is 0.025 mm; U3 uses 0.05 mm because its large pads have no tracks.
+- No drill holes are cut: the via is capped, as the full-wave's PEC prism is.
+
+**The vias.** 8 plating strips on the radius drill/2 + plating/2. Each strip's top is tied to the nearest top-copper
+node of its net, and its bottom to the plane node under it.
+
+**The planes.** The case's window, meshed at 0.05 mm with corners on the window.
+- "near": both nets' vias end on the near plane (In1, solid). This is spec §4.3's mounting L, the plane model's
+  branch network alone.
+- "tied": the rail vias run to the far plane (In2) through an antipad in In1. The GND vias end on In1 and are
+  continued, tied, to In2 at the barrel: case 5's closure, as `TIED_CASES`.
+
+**The port.**
+- A two-pad part (one rail pad, one GND pad): the gap between the pads is filled with copper over their common width
+  and cut at its middle (`_two_pad_gap`). Each cut edge's nodes are tied. This is the full-wave's lumped port across
+  the gap.
+- Any other part (U1, U3: U3 has its SW pad as an "other" pad, not drawn): every node over its rail pads is tied, and
+  every node over its GND pads (spec §4.2's ideal ties).
+
+**Convergence on the 0201 (demo_C30_near, 285.96 pH).**
+
+| Change | L (pH) | vs reference |
+|---|---|---|
+| top copper raster 0.025 → 0.0125 mm | 287.39 | +0.50 % |
+| plane mesh 0.05 → 0.025 mm | 286.38 | +0.15 % |
+
+**Studies on the drawing** (one-off, by editing the case; not in the JSON):
+
+| Study | L (pH) | Shows |
+|---|---|---|
+| C30 with rect pads and no via pads | 293.86 | the arbitration's 293.8 |
+| C30 with no via pads | 303.02 | the via pads take 17 pH off the 0201 |
+| C30, U-shaped (GND escape mirrored to the rail side) | 268.28 | against the Z shape's 285.96 |
+| C30, escapes 0.2 mm longer each | 401.89 | 290 nH/m against Hammerstad's 298 |
+| C10, escapes 0.5 mm longer each | 637.31 | 228 nH/m against 233 |
+
+The escape slope is the microstrip L'. The ends are not: an escape ends about half a barrel radius short of its via's
+centre (0.47 r on short_escape, 0.56 r on the 0201 without via pads). This is the end term the plane model now draws
+(`mounting.escape_strip_m`).
+
+**Validation case 7's 0402 (`case7_0402_tied`, `case7_0402_near`, Task 20d).** The footprint of case 7's U1 and C1
+(`validation/test_fullwave_vs_2d.py`): 0.5 mm square pads at ±0.5 mm, a via in each pad (0.2 mm drill, 0.4 mm pad),
+F.Cu | 0.1 mm | In1 | 0.2 mm | In2, 35 µm copper, the plane model's fallback antipad (barrel radius + 0.2 mm, 0.65 mm
+across) since case 7's board draws none. Tied 375.35 pH (openEMS on case 7's copper, Fine: 373.9), near 168.34 pH.
+
+**The via-in-pad term's fit and held-out cases (`FIT_VARIANTS`, `HELD_OUT`, in "phys_cases"; Task 20d fix round 1,
+ruling R20.11).** The plane model's via-in-pad term (`ports.py`) is empirical, fitted on FastHenry's physical copper
+(`validation/README.md`, "The via-in-pad term"). Its fit set is via_in_pad_phys, via_in_pad_thick_phys, case7_0402
+and four variants of case 7's 0402 with one parameter changed; its held-out set, declared before the fit, is three
+more variants and three new geometries (the vias half out of their pads, abutting them, an 0603 via-in-pad); the
+final review's fix wave (I2, M20d.13) added two more held-out geometries before choosing the escape width's hand-over
+at the via/pad tangency (the vias in the strip term's ramp, the 0603's vias abutting its pads). Where
+the near deck would be case 7's own (the antipad and the cavity are not drawn in it), only the tied closure is run.
+pH, 100 MHz, planes 10 x 6 mm at 0.05 mm, top copper at 0.025 mm:
+
+| Case | Set | Changed from case 7's 0402 | tied | near |
+|---|---|---|---|---|
+| case7_0402 | fit | (cavity 0.2, depth 0.1, antipad 0.65, drill 0.2 / via pad 0.4, 0.5 mm pads) | 375.35 | 168.34 |
+| case7_0402_cavity0p4 | fit | cavity 0.4 mm | 548.26 | (168.34) |
+| case7_0402_depth0p05 | fit | F.Cu to In1 0.05 mm | 313.27 | 101.61 |
+| case7_0402_depth0p2 | fit | F.Cu to In1 0.2 mm | 485.18 | 282.61 |
+| case7_0402_pads0p35 | fit | 0.35 mm pads | 408.77 | 197.05 |
+| case7_0402_antipad1p0 | held out | antipad 1.0 mm | 388.77 | (168.34) |
+| case7_0402_cavity0p1 | held out | cavity 0.1 mm | 285.88 | (168.34) |
+| case7_0402_drill0p3 | held out | drill 0.3 mm, via pad 0.5 mm | 314.62 | 143.32 |
+| case7_0402_half_in_pad | held out | vias at ∓0.85 mm: 0.1 mm beyond the pad edge, the via pad overlapping the pad | 555.99 | 290.23 |
+| case7_0402_abutting | held out | vias at ∓0.95 mm: the via pad touching the pad edge, a 0.25 mm track joining them | 619.17 | 337.97 |
+| via_in_pad_0603 | held out | 0603 (C_0603_1608Metric: 0.9 x 0.95 mm roundrect pads at ∓0.775 mm, ratio 0.25), a via in each pad (0.3 mm drill, 0.6 mm pad), antipad 0.9 mm | 390.47 | 175.26 |
+| case7_0402_ramp | held out (I2) | vias at ∓1.0 mm: 0.25 mm beyond the pad edge (r_pad 0.2 < e < r_a 0.325 mm, the strip term's ramp), a 0.25 mm track joining them | 651.48 | 362.98 |
+| via_tangent_0603 | held out (I2) | the 0603 above with its vias at ∓1.525 mm: each via pad tangent to its pad (e = r_pad = 0.3 mm), a 0.25 mm track joining them | 694.73 | 383.28 |
+
+The bracketed near values are case 7's own near deck. The fit-set variants and the 1.0 mm antipad, 0.1 mm cavity and
+0.3 mm drill decks are the ones Task 20d's study ran as scratch decks: their regenerated bodies are identical and
+FastHenry reproduces their values. The arbitration's hole on/off decks (task-20d-cavity-arbitration.md §2) put only
+4 pH of case 7's 0402 shortfall on the antipad; the rest stays with the hole filled.
+
+## Path islands and pads on plates (`PATH_CASES`, "path_cases", copper-path plan Tasks 5 and 8b)
+
+Each case draws a part whose current reaches the plane pair through copper the plates do not hold (traces, pours,
+pads: the plane model's path islands and bridges, `engine/src/emsolver/pdn/plane/paths.py`), as the whole chain: the
+plates, the path copper, its vias, the part's pads, and the loop closed across the cavity by a short at one point of
+the plates (case 5's far closure, ruling R20.5: a barrel of 8 plating strips tied to both plates; the plane model's
+side is a zero-impedance short of that barrel's radius). The copper is listed in `make_cases.py` (mm): zones
+(rectangles on a layer, less the holes on that layer), tracks, rect pads, vias, the shorts. The plane model's harness
+builds its board from the same lists (`pdn/plane/validated.path_board`); the generator reads nothing from the engine.
+Stack F.Cu | h | In1 | 0.2 | In2 | 0.2 | B.Cu, 35 um copper, h 0.2 mm unless the case says otherwise. "Steer" fills are
+the plane model's only: a small GND fill beside the plates that keeps a layer the rail layer's nearest reference
+layer, so a pour stays a pour (the plane model pairs a rail fill layer with the nearest layer holding a reference
+fill); they carry no current and FastHenry does not draw them.
+
+**The drawing** (`inp_path`):
+- Zones as FastHenry non-uniform ground planes (`file=NONE`): the zones themselves when none overlaps another or is
+  cut by a hole, else the rectangles of the grid of their edges, two planes sharing an edge tied by point contacts
+  every 0.05 mm (`PATH_SEAM_MM`). Cells start at 0.5 mm (`PATH_BASE_MM`) and are halved under every track within
+  1 mm of the plane in z (`PATH_REACH_MM`; bands w/2 + d, 3d, 7d, 15d wide, d the dielectric between, cells from
+  min(w/4, d/2) doubling band by band) and round every contact (barrels r/2; pads, track ends and entries a quarter of
+  their size), decaying away.
+- Tracks: one segment each between its ends outside the pads and zones of its net and layer, 35 um thick,
+  `nhinc=3 rh=2`, 5-15 filaments across (`rw=2`). An end is tied to a pad's node, to the plane it enters (an
+  equipotential strip its width wide along the plane's edge and 4 um deep, `PATH_ENTRY_MM`), or to another track's
+  end.
+- Pads: one node each (`equiv_rect` over the pad on the planes of its net), as the plane model ties a pad. A pad on no
+  zone of its net is a 35 um plane of its own: pads are copper, and the copper under a pad faces it (the plane model's
+  R3.13). The first run drew such pads as bare nodes: path_pad_over_own_pour read 601.11 pH there and 517.86 pH as
+  copper, path_two_decaps' C1 5447.30 and 5375.87 pH (the other cases' pads lie on zones and did not change beyond
+  the entry fix's 0.1-0.4 %).
+- Vias and shorts: 8 plating strips (25 um) on the radius drill/2 + plating/2, between the outermost layers whose
+  copper of its net touches the barrel, each strip end tied to that copper.
+- The port: between the part's rail pad and its GND pad. A regulator's 0R link (no GND pad) is measured against the
+  copper under its rail pad on the layer named ("under"; the plane model refers its tie to the plane under it).
+- 100 MHz (`FREQ_HZ`); the DC deck at 1 Hz (`PATH_DC_HZ`, skin depth 66 mm). FastHenry runs with `-p seg -c 1000`
+  (`PATH_FH_OPTS`: the per-segment preconditioner, whose default takes many minutes to form here, and up to 1000
+  GMRES iterations); a solve that stops short of its tolerance fails the case.
+
+**FastHenry's non-uniform planes, two faults worked around.**
+- "get_new_x_y: Vector never hits edge of box": a refinement rectangle whose edge lies on a cell edge can make the
+  mesher fail. Refinement rectangles' edges are kept 0.07-0.13 um off the cells' edges (`PATH_NUDGE_MM`, `_clip`).
+- "No nodes inside equiv_rect": FastHenry clamps an `equiv_rect` to the plane's root cell, but a leaf cell's far edge
+  can land an ulp beyond the root's, so a zero-depth rectangle on a plane's high edge finds no node (seen on a plane
+  x -17 ... -10 mm). A track's entry is therefore the strip 4 um deep inside the edge, its cells refined to that depth.
+
+**The references** (pH at 100 MHz; the reference column is the JSON; "cells x 1/2" halves every cell and the seam
+pitch and adds filaments across the tracks, `inp_path(c, 0.5)`, a one-off study at 2.1-2.9 GB and 3-7 min per case):
+
+| Case | reference | cells x 1/2 |
+|---|---|---|
+| path_strip_w0.2_h0.1 | 5961.66 | |
+| path_strip_w0.2_h0.2 | 8315.50 | |
+| path_strip_w0.2_h0.4 | 11025.82 | |
+| path_strip_w0.5_h0.1 | 3506.29 | |
+| path_strip_w0.5_h0.2 | 5397.17 | 5388.56 (−0.16 %) |
+| path_strip_w0.5_h0.4 | 7860.47 | |
+| path_strip_w2_h0.1 | 1287.23 | |
+| path_strip_w2_h0.2 | 2226.12 | |
+| path_strip_w2_h0.4 | 3752.33 | |
+| path_l_via | 6974.63 | |
+| path_pour_4via | 1480.29 | 1477.97 (−0.16 %) |
+| path_pour_4via_dc (R, mΩ at 1 Hz, cells x 1/4) | 1.8981 | (x 1: 1.871, x 1/2: 1.887) |
+| path_far_ref | 7521.65 | |
+| path_two_decaps: C1, C1-C2, C2 | 5375.87, 2790.11, 2905.44 | 5359.26, 2781.44, 2894.18 (−0.31 ... −0.39 %) |
+| path_trace_over_own_gnd | 4497.24 | |
+| path_twin_narrow | 6577.09 | |
+| path_stacked_parallel | 2348.04 | |
+| path_out_and_back | 1267.22 | |
+| path_pad_over_own_pour | 517.86 | 511.24 (−1.28 %) |
+| path_bridge_split_plane | 3219.20 | (stopped unsolved after 47 min at 6.9 GB) |
+| path_both_nets | 2491.87 | |
+| path_mixed_gnd_trace | 2119.96 | |
+| path_mixed_rail_spokes (known limit) | 474.20 | |
+| path_mixed_rail_spokes_far (held out; known limit) | 1093.58 | |
+| path_rail_spokes_in_fill (path_mixed_rail_spokes' deck; known limit) | 474.20 | |
+| path_rail_spokes_far_in_fill (path_mixed_rail_spokes_far's deck; known limit) | 1093.58 | |
+| path_on_plate_gnd_vias (held out) | 536.08 | |
+| path_on_plate_via_in_pad (held out) | 433.79 | |
+| path_bridge_two_nets | 7546.36 | |
+
+**Mixed ports and the relief form** (copper-path plan Task 8b; rulings R8.2, R8.5-R8.7). A mixed port has vias on one
+net and only copper outside the plates on the other (Kria's C46 and C56: a GND pad on a track; J_SOM240_1: rail pads
+joined to the F.Cu rail fill by thermal spokes). path_mixed_gnd_trace is the track form: an 0402's VDD via in its pad
+into the In2 VDD plate, its GND pad's 0.25 mm F.Cu track (5.3 mm, through R2's GND pad) to two vias into the In1 GND
+plate. path_mixed_rail_spokes is the relief form: a decap's GND pad with two vias into In1 under the F.Cu VDD plate, its
+VDD pad 0.12 mm inside a hole of that plate joined to it by four 0.3 mm spokes. The held-out cases were written and
+solved before any fix they test was scored, and "(held out)" ends their description: path_mixed_rail_spokes_far (the
+spokes case with its GND vias 2 mm along a track beyond the GND pad, in a 0.12 mm clearance of the plate),
+path_on_plate_gnd_vias (an 0402-like decap whose VDD pad lies in the F.Cu VDD plate, no relief, its GND pad in a
+clearance of it with two vias beside it into In1) and path_on_plate_via_in_pad (the same with the two GND vias inside
+the GND pad, 0.26 mm apart: a first deck with them 0.24 mm apart read 435.04 pH, but the plane model refuses
+overlapping barrels). path_rail_spokes_in_fill and path_rail_spokes_far_in_fill are the two spokes cases with the
+spokes in the F.Cu VDD plate's fill instead of tracks, as KiCad stores a thermal relief (`same_deck` in
+`make_cases.py`): the same copper, so their decks are the base cases' but for the title line and their references
+are the base cases' (`--run` skips them). The four relief-form cases are known limits of the plane model (2D -31.41,
+-30.11, -30.72 and -31.22 %: `validation/test_path_cases.py`); the plane run flags a port in that form and its rail is
+not signed off.
+
+The cells x 1/2 deck of path_pad_over_own_pour stops FastHenry at "Contact equiv point not in plane!" (the pad
+plane's `equiv_rect` centre lands on a cell edge there); the value above is that deck with the centre moved 0.13 um
+off it and the rectangle widened to match. The reference deck is not affected.
+
+**Slope and ends** (a one-off study, not in the JSON: the strip cases with a 10 mm trace, the rest unchanged): the
+trace's L' is the difference between 20 and 10 mm, the ends (pad, entry, plate) what is left.
+
+| Strip | 10 mm (pH) | 20 mm (pH) | L' (pH/mm) | Hammerstad L' (pH/mm) | ends (pH) |
+|---|---|---|---|---|---|
+| w 0.5, h 0.2 | 2840.57 | 5397.17 | 255.66 | 261.35 | 284.0 |
+| w 0.2, h 0.4 | 5753.07 | 11025.82 | 527.28 | 556.07 | 480.3 |
+| w 2, h 0.1 | 713.05 | 1287.23 | 57.42 | 53.62 | 138.9 |
+
 
 ## Where the JSON lives
 

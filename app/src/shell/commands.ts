@@ -46,6 +46,7 @@ export function makeCommands(store: AppStore, platform: Platform, createClient: 
     save: () => quiet(st().saveProject()),
     saveAs: () => quiet((async () => { const p = await platform.saveFileDialog('project'); if (p) await st().saveProject(p) })()),
     exportReport: (kind: 'html' | 'pdf') => quiet(st().exportReport(kind)),
+    exportTouchstone: () => quiet(st().saveTouchstone()),
     runDc: () => quiet(st().runDc()),
     runPdn: () => quiet(st().runPdn()),
     runAll: () => quiet(st().runAll()),
@@ -79,6 +80,8 @@ export function menuState(s: AppState) {
     hasProject: s.project !== null,
     canRun: !!s.project?.rails[s.activeRail]?.net,
     running: s.running !== null,
+    /** a kept PDN job is on screen: its port matrix can be exported as Touchstone */
+    hasPdnJob: !!s.pdn.result && !!s.pdn.jobId,
     linkState: s.link.state,
     plugin: s.plugin,
     refilling: s.refilling,
@@ -110,6 +113,7 @@ export function buildMenus(m: MenuState, c: Commands, about: () => void, install
       'separator',
       { label: 'Export report (HTML)…', onSelect: () => c.exportReport('html'), disabled: busy },
       { label: 'Export report (PDF)…', onSelect: () => c.exportReport('pdf'), disabled: busy },
+      { label: 'Export Touchstone…', onSelect: c.exportTouchstone, disabled: m.running || !m.hasPdnJob },
     ] },
     { label: 'Edit', items: [
       { label: 'Clear selection', shortcut: 'Esc', onSelect: c.clearSelection, disabled: !m.hasSelection },

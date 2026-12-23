@@ -24,9 +24,11 @@ Paths longer than 10 mm are not searched: the decap is then "not locally connect
 is used by both.
 
 Several targets per pad: the nearest one sets escape_m / escape_width_m / path_mm; targets whose escape lies within one
-diameter of the nearest target of it are listed with it (at most 4, nearest first), each with its own escape in
+diameter of the nearest target of it are listed with it (at most 4, nearest first; the plane model's ports lift the cap,
+_pad_mount group_max), each with its own escape in
 escapes_m (Task 6 combines each target's escape + barrel as parallel branches). Ties: vias before plated holes, then
-board index (vias) or "REF.NUM" (holes).
+board index (vias) or "REF.NUM" (holes); the plane model's whole group (group_max None) breaks them by position (the
+target nearest the pad centre first), so it does not depend on the order the board lists its vias.
 
 Units: metres in the model; path_mm is in mm, z = depth below the top surface of the top copper layer (positive
 down, Stackup.z_top / z_mid), each point at the mid-plane of its copper layer.
@@ -56,6 +58,7 @@ SEARCH_CUT_M = 10e-3  # spec 6.4: the escape search stops at 10 mm of path
 SNAP_M = 1e-6  # endpoints closer than this are one node
 GROUP_MAX = 4  # at most this many targets (vias + plated holes) listed per pad
 _FILLS_KEY = "_emsolver_mount_fills"
+_PAD_MOUNT_KEY = "_emsolver_pad_mounts"
 
 
 @dataclass(frozen=True)
@@ -223,8 +226,24 @@ def _outside_len(pts, pad_poly) -> float:
     return line.difference(pad_poly).length
 
 
-def _search(board: Board, pad: Pad, other: Pad, layer: str, plane: str):
-    """Candidate targets: {key: (escape_m, width_m, polyline_xy, radius_m)} within the 10 mm cut."""
+def _neck_w(esc: float, radius: float, pad_w: float, track_w: float) -> float:
+    """The escape width of a via whose pad (radius) overlaps the part's pad with its centre esc > 0 outside it (the
+    plane model's, final review I2): the neck where the via's pad crosses the pad's edge, its chord
+    2 sqrt(radius^2 - esc^2), or the widest track joining the pad to the via's pad (track_w, 0: none) where that is
+    wider, never wider than the pad across the path (pad_w). Where the via's pad is tangent to the pad it is the
+    track's width, the one the search takes once the via's pad is clear of the pad, so the escape's width does not
+    step as a via moves out of its pad (before, it went from the pad's width to the track's there: +26 pH on case 7's
+    0402, on the optimistic side of FastHenry). A tangent via with no track touches at a point: the chord at SNAP_M
+    inside the tangency, the search's own tolerance, is the floor."""
+    floor = 2 * math.sqrt(max(0.0, radius * radius - (radius - SNAP_M) ** 2))
+    chord = 2 * math.sqrt(max(0.0, radius * radius - esc * esc))
+    return min(pad_w, max(chord, track_w, floor))
+
+
+def _search(board: Board, pad: Pad, other: Pad, layer: str, plane: str, neck: bool = False):
+    """Candidate targets: {key: (escape_m, width_m, polyline_xy, radius_m)} within the 10 mm cut. neck (the plane
+    model's search): a via whose pad overlaps the pad, its centre outside it and no pour joining them, takes the
+    neck's width (_neck_w) in place of the pad's width across the path."""
     poly = pad_polygon(pad)
     reach = SEARCH_CUT_M + max(pad.size)  # no node of a path within the cut lies farther from the pad centre
     cx, cy = pad.center
@@ -233,6 +252,7 @@ def _search(board: Board, pad: Pad, other: Pad, layer: str, plane: str):
     axis = (pad.center[0] - other.center[0], pad.center[1] - other.center[1])
     pad_w = _width_across(poly, axis) if math.hypot(*axis) > 0 else min(pad.size)
     found: dict[tuple, tuple[float, float, list, float]] = {}
+    overlap: dict[tuple, float] = {}  # via pads overlapping the pad, centre outside it -> the pad's width across
 
     def offer(t: _Target, esc: float, width: float, xy: list):
         if esc <= SEARCH_CUT_M and (t.key not in found or esc < found[t.key][0]):
@@ -247,6 +267,8 @@ def _search(board: Board, pad: Pad, other: Pad, layer: str, plane: str):
     for t in targets:  # via disk overlapping the pad (via-in-pad when the centre is inside): reached directly
         if poly.distance(Point(t.at)) <= t.radius + SNAP_M:
             straight(t)
+            if found[t.key][0] > 0:
+                overlap[t.key] = found[t.key][1]
 
     for fill in _fills(board, layer, pad.net):  # pour-connected: targets inside the filled polygon the pad touches
         if fill.distance(poly) > SNAP_M:
@@ -254,6 +276,7 @@ def _search(board: Board, pad: Pad, other: Pad, layer: str, plane: str):
         for t in targets:
             if fill.distance(Point(t.at)) <= SNAP_M:
                 straight(t)
+                overlap.pop(t.key, None)  # the pour, not the via's pad, joins them
 
     g = _Graph(board, layer, pad.net, pad.center, reach)
     dist: dict[int, float] = {}
@@ -290,10 +313,38 @@ def _search(board: Board, pad: Pad, other: Pad, layer: str, plane: str):
                 dist[m] = nd
                 prev[m] = (k, pts, w, cost)
                 heapq.heappush(heap, (nd, m))
+    if neck and overlap:
+        idx = _shapes(board)
+        lines = [(LineString([tr.start, tr.end]), tr.width) for tr in idx.tracks.get((layer, pad.net), ())]
+        lines += [(LineString(arc_points(a.start, a.mid, a.end)), a.width) for a in idx.arcs.get((layer, pad.net), ())]
+        for t in targets:
+            if t.key in overlap:  # a track joins them when its centreline enters the via's pad and its copper the pad
+                esc, _, xy, radius = found[t.key]
+                at = Point(t.at)
+                joins = [w for line, w in lines
+                         if line.distance(at) <= t.radius and line.distance(poly) <= w / 2 + SNAP_M]
+                found[t.key] = (esc, _neck_w(esc, radius, overlap[t.key], max(joins, default=0.0)), xy, radius)
     return found
 
 
-def _pad_mount(board: Board, pad: Pad, other: Pad, layer: str, plane: str) -> tuple[PadMount | None, str | None]:
+def _pad_mount(board: Board, pad: Pad, other: Pad, layer: str, plane: str, group_max: int | None = GROUP_MAX
+               ) -> tuple[PadMount | None, str | None]:
+    """Mounting of one pad through its nearest target group (module docstring); group_max None lists the whole
+    group (the plane model: every via of a via-in-pad field is its own node). Cached on the board per arguments
+    (Board is frozen: the cache goes with the instance), so the plane model's port search and branch networks share
+    one search per pad and plane."""
+    cache = board.__dict__.get(_PAD_MOUNT_KEY)
+    if cache is None:
+        cache = board.__dict__.setdefault(_PAD_MOUNT_KEY, {})
+    key = (pad, other, layer, plane, group_max)
+    got = cache.get(key)
+    if got is None:
+        got = cache[key] = _pad_mount_search(board, pad, other, layer, plane, group_max)
+    return got
+
+
+def _pad_mount_search(board: Board, pad: Pad, other: Pad, layer: str, plane: str, group_max: int | None
+                      ) -> tuple[PadMount | None, str | None]:
     st = board.stackup
     name = f"{pad.ref}.{pad.number}"
     z_side, z_plane = z_mid_mm(st, layer), z_mid_mm(st, plane)
@@ -305,13 +356,23 @@ def _pad_mount(board: Board, pad: Pad, other: Pad, layer: str, plane: str) -> tu
             x, y = pad.center[0] * 1e3, pad.center[1] * 1e3
             return PadMount(name, pad.net, 0.0, min(pad.size), (), (), ((x, y, z_side),), (), (), pad_w), None
         return None, f"not locally connected: no via to {plane} within 10 mm of {name}"
-    found = _search(board, pad, other, layer, plane)
+    found = _search(board, pad, other, layer, plane, neck=group_max is None)  # the plane model's search
     if not found:
         return None, f"not locally connected: no via to {plane} within 10 mm of {name}"
-    # nearest first; ties: vias before plated holes, then board index (vias) / "REF.NUM" (holes)
-    order = sorted(found, key=lambda key: (found[key][0], key[0] != "via", key[1]))
+    # nearest first; ties: vias before plated holes, then board index (vias) / "REF.NUM" (holes). The plane model's
+    # whole group (group_max None) breaks ties by position instead, the target nearest the pad centre first (then x,
+    # y): the nearest target sets the pad's run (_in_pad_m) and the escape width, and in a via-in-pad field every via
+    # ties at escape 0, so the board's listing order must not pick it. The legacy listing (group_max set) is unchanged.
+    if group_max is None:
+        def rank(key):
+            (x, y) = found[key][2][-1]
+            return found[key][0], key[0] != "via", math.hypot(x - pad.center[0], y - pad.center[1]), x, y, key[1]
+    else:
+        def rank(key):
+            return found[key][0], key[0] != "via", key[1]
+    order = sorted(found, key=rank)
     esc, width, xy, radius = found[order[0]]
-    chosen = [k for k in order if found[k][0] <= esc + 2 * radius][:GROUP_MAX]
+    chosen = [k for k in order if found[k][0] <= esc + 2 * radius][:group_max]
     via_keys = [k for k in chosen if k[0] == "via"]
     hole_keys = [k for k in chosen if k[0] == "hole"]
     pts: list[tuple[float, float]] = []
@@ -429,13 +490,46 @@ def _in_pad_m(p: PadMount) -> float:
     return max(0.0, run - p.escape_m)
 
 
+def _run_out_m(p: PadMount, other_mm: tuple[float, ...]) -> float:
+    """A two-pad part's pad run beyond the body (the near closure, R20.5): the point where the escape leaves the pad
+    (_in_pad_m along the path from the pad centre), projected on the pad-to-pad axis pointing away from the other
+    pad's centre `other_mm` (mm), never negative. The body strip (pad centre to pad centre, at the pad width) already
+    holds the copper from the centre inward and across: an escape leaving the pad sideways or toward the body has no
+    run; one leaving from the outer edge (the Task 11 layout) has the pad's outer half."""
+    pts = [q for q in p.path_mm if abs(q[2] - p.path_mm[0][2]) < 1e-9]
+    left = _in_pad_m(p) * 1e3
+    (cx, cy), (ex, ey) = pts[0][:2], pts[0][:2]
+    for a, b in itertools.pairwise(pts):
+        seg = math.hypot(b[0] - a[0], b[1] - a[1])
+        t = 1.0 if seg <= left or seg == 0 else left / seg
+        ex, ey = a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])
+        left -= seg
+        if left <= 0:
+            break
+    ux, uy = cx - other_mm[0], cy - other_mm[1]
+    n = math.hypot(ux, uy)
+    return 0.0 if n == 0 else max(0.0, ((ex - cx) * ux + (ey - cy) * uy) / n) * 1e-3
+
+
+def escape_strip_m(escape_m: float, r: float) -> float:
+    """An escape's strip length in the near closure (R20.5): to half a barrel radius r short of the via centre. The
+    loop closes down the barrel's wall, not its axis (FastHenry on the physical copper: 0.47 r for Task 11's
+    short_escape, 0.56 r for the demo's 0201 without via pads). 0 for a via in the pad (no escape)."""
+    return max(0.0, escape_m - r / 2) if escape_m > 0 else 0.0
+
+
+def _parallel(ls: list[float]) -> float:
+    """Inductances in parallel, no mutuals (0 when any is 0)."""
+    return 0.0 if any(x == 0 for x in ls) else 1.0 / sum(1.0 / x for x in ls)
+
+
 def pad_pitch_m(g: MountGeometry) -> float:
     """Pad-centre to pad-centre distance of the part (the body length mount_inductance expects)."""
     a, b = g.rail.path_mm[0], g.ret.path_mm[0]
     return math.hypot(a[0] - b[0], a[1] - b[1]) * 1e-3
 
 
-def mount_inductance(g: MountGeometry, body_len_m: float) -> MountL:
+def mount_inductance(g: MountGeometry, body_len_m: float, closure: str = "far") -> MountL:
     """Mounting inductance of one decap: the loop from the capacitor body down to the plane pair (spec 6.4).
 
     Sum of two parts, each a closed form from PI practice (sources in FORMULA_SOURCES and in MountL.formula):
@@ -447,43 +541,68 @@ def mount_inductance(g: MountGeometry, body_len_m: float) -> MountL:
        body_len_m (pad centre to pad centre, pad_pitch_m) and each pad's run from its centre to the pad edge at the
        pad width (PadMount.pad_w_m), and each target's own escape (PadMount.escapes_m) at the escape width. The body
        is taken at pad level: the part's internal loop above the pads is its body ESL.
-    2. Via pairs (via_h): every target of both pads as a vertical branch of height h_v = pair_h_m (mounting layer
-       to the far plane, Stackup.z_between; spec 6.4 "h = via length to the far plane of the pair"), radius r =
+    2. Via pairs (via_h): every target of both pads as a vertical branch of height h_v, radius r =
        drill / 2 + plating (PadMount.targets_m), the rail and return targets in parallel with every mutual
        (_via_network): (mu0 h / pi) ln(s / r) for one pair. Same-net targets within one barrel radius of each
        other (a via stacked on a via-in-pad, a via on a plated hole) are one branch (_merge_coincident). A pad on
        the plane layer itself (no via, no hole) has no via: its branch is the pad (r = half its width).
+       closure "far" (the legacy PDN model, the default): h_v = pair_h_m, mounting layer to the far plane
+       (Stackup.z_between; spec 6.4 "h = via length to the far plane of the pair"). closure "near" (the plane
+       model, which owns the barrel inside the cavity): h_v = depth_m, mounting layer to the near plane; with
+       depth_m == 0 (the part on the near plane) there is no via segment and each side's targets are their escapes
+       in parallel.
 
     Each target's escape is in series with its own via, so the escape share of the parallel network is
     total - (network without escapes); surface_h = pads + body + that share, via_h = the network without escapes,
-    total_h = surface_h + via_h. Not modelled: spreading inductance in the plane pair from the decap to the load
-    (the PDN lumps every decap at one node; spec 6.4 item 3). Validated against FastHenry: mount_l_validated."""
+    total_h = surface_h + via_h.
+
+    The near closure draws the surface loop as the copper is (R20.5, FastHenry on the physical copper,
+    validation/test_mount_l.py): the strips run to the via centres and hold the loop down to the near plane, the
+    via pair's flux, so via_h = 0 and total_h = surface_h (the via network still sets how the escapes share the
+    current); each pad's run is only its part beyond the body (_run_out_m: none for an escape leaving the pad
+    sideways); each escape ends half a barrel radius short of its via's centre (escape_strip_m). The far closure
+    (legacy) keeps the drawing above, bit for bit. Not modelled: spreading inductance in the plane pair from the
+    decap to the load (the PDN lumps every decap at one node; spec 6.4 item 3). Validated against FastHenry:
+    mount_l_validated."""
+    if closure not in ("far", "near"):
+        raise ValueError(f"closure {closure!r} is not 'far' or 'near'")
     h_s = g.depth_m if g.depth_m > 0 else g.pair_h_m
-    h_v = g.pair_h_m
+    far = closure == "far"
+    h_v = g.pair_h_m if far else g.depth_m
     pads_h = 0.0
     branches = []
     for p, sign in ((g.rail, 1), (g.ret, -1)):
         w_pad = p.pad_w_m or p.escape_width_m
-        pads_h += microstrip_l_per_m(w_pad, h_s) * _in_pad_m(p)
+        other = (g.ret if sign > 0 else g.rail).path_mm[0]
+        pads_h += microstrip_l_per_m(w_pad, h_s) * (_in_pad_m(p) if far else _run_out_m(p, other))
         l_esc = microstrip_l_per_m(p.escape_width_m, h_s)
         if p.vias or p.holes:
             n_t = len(p.vias) + len(p.holes)
             if not (len(p.targets_m) == len(p.escapes_m) == n_t):
                 raise ValueError(f"{p.pad}: {n_t} vias/holes but {len(p.targets_m)} targets_m and "
                                  f"{len(p.escapes_m)} escapes_m (must be parallel)")
-            branches += [(x, y, r, l_esc * e, sign)
+            branches += [(x, y, r, l_esc * (e if far else escape_strip_m(e, r)), sign)
                          for x, y, r, e in _merge_coincident(p.targets_m, p.escapes_m)]
         else:  # mounted on the plane layer (no via or hole): the pad itself is the branch
             c = p.path_mm[0]
             branches.append((c[0] * 1e-3, c[1] * 1e-3, w_pad / 2, 0.0, sign))
     w_body = min(g.rail.pad_w_m or g.rail.escape_width_m, g.ret.pad_w_m or g.ret.escape_width_m)
     pads_h += microstrip_l_per_m(w_body, h_s) * body_len_m
-    via_h = _via_network([(*b[:3], 0.0, b[4]) for b in branches], h_v)
-    escape_h = _via_network(branches, h_v) - via_h
-    parts = {"escape length": escape_h, "via count": via_h, "depth": pads_h}
+    if far or h_v > 0:
+        via_h = _via_network([(*b[:3], 0.0, b[4]) for b in branches], h_v)
+        escape_h = _via_network(branches, h_v) - via_h
+    else:  # near closure on the near plane itself: no barrel above it, no mutuals; escapes in parallel per side
+        via_h = 0.0
+        escape_h = sum(_parallel([b[3] for b in branches if b[4] == sign]) for sign in (1, -1))
     n_rail, n_ret = (len(_merge_coincident(p.targets_m, p.escapes_m)) or 1 for p in (g.rail, g.ret))
-    formula = (f"L = L'(w, h={h_s * 1e3:.3g} mm) x (body + pads + escapes) + (mu0 h/pi) ln(s/r) "
-               f"(h={h_v * 1e3:.3g} mm, {n_rail}+{n_ret} vias in parallel with mutuals); {FORMULA_SOURCES}")
+    if far:
+        formula = (f"L = L'(w, h={h_s * 1e3:.3g} mm) x (body + pads + escapes) + (mu0 h/pi) ln(s/r) "
+                   f"(h={h_v * 1e3:.3g} mm, {n_rail}+{n_ret} vias in parallel with mutuals); {FORMULA_SOURCES}")
+    else:  # R20.5: the strips hold the via pair's loop down to the near plane
+        via_h = 0.0
+        formula = (f"L = L'(w, h={h_s * 1e3:.3g} mm) x (body + pad runs beyond it + escapes to r/2 short of the "
+                   f"via), closed in the near plane ({n_rail}+{n_ret} vias in parallel); {FORMULA_SOURCES}")
+    parts = {"escape length": escape_h, "via count": via_h, "depth": pads_h}
     return MountL(pads_h + escape_h + via_h, pads_h + escape_h, via_h, max(parts, key=parts.get), formula)
 
 

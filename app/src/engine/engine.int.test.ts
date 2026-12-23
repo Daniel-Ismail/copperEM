@@ -9,7 +9,7 @@ import WebSocket from 'ws'
 import { EngineClient, EngineError } from './rpc'
 import { WebSocketTransport } from './transport'
 import { decodeDcResult, decodeF32 } from './decode'
-import type { Rail } from './types'
+import { pdnModel, type Rail } from './types'
 import { dcTags, pdnTags, railStatus } from '../nets/status'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
@@ -114,6 +114,22 @@ test('pdn.run markers match the wire: M2 is [f_max, |Z|]', async () => {
   expect(M2[0]).toBe(r.f_max)
   if (M3 !== null) { expect(M3).toHaveLength(2); expect(M3.every(Number.isFinite)).toBe(true) }
 }, 60_000)
+
+test('pdn.start + pdn.result on the demo: the plane model fields of docs/rpc.md reach the app types', async () => {
+  const c = new EngineClient(new WebSocketTransport(url))
+  const b = await c.call('board.open', { path: DEMO })
+  const progress: string[] = []
+  c.onNotify('pdn.progress', p => progress.push(p.phase))
+  const { job_id } = await c.call('pdn.start', { board_id: b.board_id, rail: DEMO_RAIL })
+  const r = await c.call('pdn.result', { job_id })
+  expect(pdnModel(r)).toBe('2d')
+  expect(r.ports!.length).toBeGreaterThan(1); expect(r.ports![0]).toMatchObject({ kind: expect.any(String), at_mm: expect.any(Array) })
+  expect(r.quality).toMatchObject({ converged: expect.any(Boolean) }); expect(r.fullwave).toBeNull()
+  expect(r.effectiveness!.length).toBeGreaterThan(0)
+  const e = await c.call('pdn.effectiveness', { job_id, f_hz: r.f[Math.floor(r.f.length / 2)] })
+  expect(e.effectiveness).toHaveLength(r.effectiveness!.length)
+  if (progress.length) expect(progress.every(ph => typeof ph === 'string')).toBe(true)
+}, 120_000)
 
 test('a dying engine: last unterminated line is delivered, socket closes with the exit code, pending calls reject', async () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'fake-engine-'))

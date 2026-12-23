@@ -1,7 +1,7 @@
 {
  "schema": 1,
- "note": "Decap mounting-inductance reference cases (spec 6.4). Written by tools/fasthenry/make_cases.py; do not edit by hand.",
- "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 6 mm meshed at 0.05 mm",
+ "note": "Reference cases written by tools/fasthenry/make_cases.py; do not edit by hand. cases: decap mounting inductance (spec 6.4, mount_l_validated); tied_cases: the same decaps with the far closure tied to the far plane at the GND barrel and the port at the top, drawn as the plane model draws them (ruling R11.11; the suite's, no longer case 5's); multi_pin_cases: BGA via fields (case 5b); pair_cases: a via pair across a plane pair (ruling R11.1); phys_cases: the Task 11 and demo footprints as their physical copper, closed in the near plane or tied (spec 8 case 5, ruling R20.5); path_cases: parts fed through copper outside the plates (path islands, bridges; copper-path plan Task 5), drawn whole (zones as non-uniform planes, tracks as segments), the loop closed across the cavity at one point. The last five check the plane model only.",
+ "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 6 mm meshed at 0.05 mm (cases; the other sections give their own)",
  "tolerance": 0.2,
  "cases": [
   {
@@ -25,7 +25,13 @@
    },
    "reference_h": 2.5977588121345344e-10,
    "source": "FastHenry",
-   "inp": "tools/fasthenry/cases/via_in_pad.inp"
+   "inp": "tools/fasthenry/cases/via_in_pad.inp",
+   "derived": {
+    "far_contact_xy": [
+     0.04999999999999999,
+     0.0
+    ]
+   }
   },
   {
    "geometry": {
@@ -48,7 +54,13 @@
    },
    "reference_h": 6.631906901167733e-10,
    "source": "FastHenry",
-   "inp": "tools/fasthenry/cases/short_escape.inp"
+   "inp": "tools/fasthenry/cases/short_escape.inp",
+   "derived": {
+    "far_contact_xy": [
+     0.8500000000000001,
+     0.0
+    ]
+   }
   },
   {
    "geometry": {
@@ -71,7 +83,13 @@
    },
    "reference_h": 1.4951047185041267e-09,
    "source": "FastHenry",
-   "inp": "tools/fasthenry/cases/long_escape.inp"
+   "inp": "tools/fasthenry/cases/long_escape.inp",
+   "derived": {
+    "far_contact_xy": [
+     2.3499999999999996,
+     0.0
+    ]
+   }
   },
   {
    "geometry": {
@@ -94,7 +112,13 @@
    },
    "reference_h": 9.698090541810335e-10,
    "source": "FastHenry",
-   "inp": "tools/fasthenry/cases/via_in_pad_thick.inp"
+   "inp": "tools/fasthenry/cases/via_in_pad_thick.inp",
+   "derived": {
+    "far_contact_xy": [
+     0.04999999999999999,
+     0.0
+    ]
+   }
   },
   {
    "geometry": {
@@ -117,7 +141,13 @@
    },
    "reference_h": 1.9536587574416337e-09,
    "source": "FastHenry",
-   "inp": "tools/fasthenry/cases/short_escape_thick.inp"
+   "inp": "tools/fasthenry/cases/short_escape_thick.inp",
+   "derived": {
+    "far_contact_xy": [
+     0.8500000000000001,
+     0.0
+    ]
+   }
   },
   {
    "geometry": {
@@ -140,7 +170,7855 @@
    },
    "reference_h": 5.660170480625857e-10,
    "source": "FastHenry",
-   "inp": "tools/fasthenry/cases/two_vias_short_escape.inp"
+   "inp": "tools/fasthenry/cases/two_vias_short_escape.inp",
+   "derived": {
+    "far_contact_xy": [
+     0.8500000000000001,
+     -0.35
+    ]
+   }
+  }
+ ],
+ "multi_pin_cases": [
+  {
+   "geometry": {
+    "name": "bga_2x2",
+    "n": 2,
+    "kind": "bga",
+    "pitch_mm": 1.0,
+    "via_drill_mm": 0.3,
+    "plating_mm": 0.025,
+    "antipad_mm": 0.8,
+    "top_t_mm": 0.035,
+    "plane_t_mm": 0.035,
+    "near": "ret",
+    "plane_mm": [
+     10.0,
+     10.0
+    ],
+    "depth_mm": 0.1,
+    "cavity_mm": 0.075
+   },
+   "reference_h": 6.32878039655491e-11,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/bga_2x2.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 10 mm meshed at 0.05 mm",
+   "derived": {
+    "vias": [
+     [
+      -0.5,
+      -0.5,
+      "rail"
+     ],
+     [
+      -0.5,
+      0.5,
+      "ret"
+     ],
+     [
+      0.5,
+      -0.5,
+      "ret"
+     ],
+     [
+      0.5,
+      0.5,
+      "rail"
+     ]
+    ]
+   }
+  },
+  {
+   "geometry": {
+    "name": "bga_4x4",
+    "n": 4,
+    "kind": "bga",
+    "pitch_mm": 1.0,
+    "via_drill_mm": 0.3,
+    "plating_mm": 0.025,
+    "antipad_mm": 0.8,
+    "top_t_mm": 0.035,
+    "plane_t_mm": 0.035,
+    "near": "ret",
+    "plane_mm": [
+     10.0,
+     10.0
+    ],
+    "depth_mm": 0.1,
+    "cavity_mm": 0.075
+   },
+   "reference_h": 1.3146070975436083e-11,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/bga_4x4.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 10 mm meshed at 0.05 mm",
+   "derived": {
+    "vias": [
+     [
+      -1.5,
+      -1.5,
+      "rail"
+     ],
+     [
+      -1.5,
+      -0.5,
+      "ret"
+     ],
+     [
+      -1.5,
+      0.5,
+      "rail"
+     ],
+     [
+      -1.5,
+      1.5,
+      "ret"
+     ],
+     [
+      -0.5,
+      -1.5,
+      "ret"
+     ],
+     [
+      -0.5,
+      -0.5,
+      "rail"
+     ],
+     [
+      -0.5,
+      0.5,
+      "ret"
+     ],
+     [
+      -0.5,
+      1.5,
+      "rail"
+     ],
+     [
+      0.5,
+      -1.5,
+      "rail"
+     ],
+     [
+      0.5,
+      -0.5,
+      "ret"
+     ],
+     [
+      0.5,
+      0.5,
+      "rail"
+     ],
+     [
+      0.5,
+      1.5,
+      "ret"
+     ],
+     [
+      1.5,
+      -1.5,
+      "ret"
+     ],
+     [
+      1.5,
+      -0.5,
+      "rail"
+     ],
+     [
+      1.5,
+      0.5,
+      "ret"
+     ],
+     [
+      1.5,
+      1.5,
+      "rail"
+     ]
+    ]
+   }
+  },
+  {
+   "geometry": {
+    "name": "bga_2x2_dogbone",
+    "n": 2,
+    "pad_d_mm": 0.5,
+    "escape_mm": 0.5,
+    "escape_w_mm": 0.2,
+    "kind": "bga",
+    "pitch_mm": 1.0,
+    "via_drill_mm": 0.3,
+    "plating_mm": 0.025,
+    "antipad_mm": 0.8,
+    "top_t_mm": 0.035,
+    "plane_t_mm": 0.035,
+    "near": "ret",
+    "plane_mm": [
+     10.0,
+     10.0
+    ],
+    "depth_mm": 0.1,
+    "cavity_mm": 0.075
+   },
+   "reference_h": 2.271745826705096e-10,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/bga_2x2_dogbone.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 10 mm meshed at 0.05 mm",
+   "derived": {
+    "vias": [
+     [
+      -0.2348349570550447,
+      -0.2348349570550447,
+      "rail"
+     ],
+     [
+      -0.2348349570550447,
+      0.7651650429449552,
+      "ret"
+     ],
+     [
+      0.7651650429449552,
+      -0.2348349570550447,
+      "ret"
+     ],
+     [
+      0.7651650429449552,
+      0.7651650429449552,
+      "rail"
+     ]
+    ],
+    "pads": [
+     [
+      -0.7651650429449552,
+      -0.7651650429449552,
+      "rail"
+     ],
+     [
+      -0.7651650429449552,
+      0.2348349570550447,
+      "ret"
+     ],
+     [
+      0.2348349570550447,
+      -0.7651650429449552,
+      "ret"
+     ],
+     [
+      0.2348349570550447,
+      0.2348349570550447,
+      "rail"
+     ]
+    ]
+   }
+  }
+ ],
+ "pair_cases": [
+  {
+   "geometry": {
+    "name": "pair_2p5",
+    "s_over_r": 2.5,
+    "kind": "pair",
+    "via_drill_mm": 0.25,
+    "plating_mm": 0.025,
+    "antipad_mm": 0.8,
+    "plane_t_mm": 0.035,
+    "cavity_mm": 0.1,
+    "plane_mm": [
+     10.0,
+     10.0
+    ]
+   },
+   "reference_h": 3.374530427388839e-11,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/pair_2p5.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 10 mm meshed at 0.05 mm",
+   "derived": {
+    "r_mm": 0.15,
+    "s_mm": 0.375,
+    "antipad_r_mm": 0.175,
+    "port_xy": [
+     -0.1875,
+     0.0
+    ],
+    "return_xy": [
+     0.1875,
+     0.0
+    ]
+   }
+  },
+  {
+   "geometry": {
+    "name": "pair_5",
+    "s_over_r": 5.0,
+    "kind": "pair",
+    "via_drill_mm": 0.25,
+    "plating_mm": 0.025,
+    "antipad_mm": 0.8,
+    "plane_t_mm": 0.035,
+    "cavity_mm": 0.1,
+    "plane_mm": [
+     10.0,
+     10.0
+    ]
+   },
+   "reference_h": 7.37996696468826e-11,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/pair_5.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 10 mm meshed at 0.05 mm",
+   "derived": {
+    "r_mm": 0.15,
+    "s_mm": 0.75,
+    "antipad_r_mm": 0.4,
+    "port_xy": [
+     -0.375,
+     0.0
+    ],
+    "return_xy": [
+     0.375,
+     0.0
+    ]
+   }
+  }
+ ],
+ "tied_cases": [
+  {
+   "geometry": {
+    "pad_pitch_mm": 1.0,
+    "pad_len_mm": 0.6,
+    "pad_w_mm": 0.6,
+    "escape_w_mm": 0.25,
+    "via_drill_mm": 0.3,
+    "plating_mm": 0.025,
+    "antipad_mm": 0.8,
+    "top_t_mm": 0.035,
+    "plane_t_mm": 0.035,
+    "vias_per_pad": 1,
+    "via_pitch_mm": 0.0,
+    "near": "ret",
+    "name": "via_in_pad_tied",
+    "escape_mm": 0.0,
+    "depth_mm": 0.1,
+    "cavity_mm": 0.075,
+    "closure": "tied"
+   },
+   "reference_h": 2.4074254156909367e-10,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/via_in_pad_tied.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 6 mm meshed at 0.05 mm",
+   "derived": {
+    "far_ties_xy": [
+     [
+      0.5,
+      0.0
+     ]
+    ]
+   }
+  },
+  {
+   "geometry": {
+    "pad_pitch_mm": 1.0,
+    "pad_len_mm": 0.6,
+    "pad_w_mm": 0.6,
+    "escape_w_mm": 0.25,
+    "via_drill_mm": 0.3,
+    "plating_mm": 0.025,
+    "antipad_mm": 0.8,
+    "top_t_mm": 0.035,
+    "plane_t_mm": 0.035,
+    "vias_per_pad": 1,
+    "via_pitch_mm": 0.0,
+    "near": "ret",
+    "name": "short_escape_tied",
+    "escape_mm": 0.5,
+    "depth_mm": 0.1,
+    "cavity_mm": 0.075,
+    "closure": "tied"
+   },
+   "reference_h": 6.273283067898766e-10,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/short_escape_tied.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 6 mm meshed at 0.05 mm",
+   "derived": {
+    "far_ties_xy": [
+     [
+      1.3,
+      0.0
+     ]
+    ]
+   }
+  },
+  {
+   "geometry": {
+    "pad_pitch_mm": 1.0,
+    "pad_len_mm": 0.6,
+    "pad_w_mm": 0.6,
+    "escape_w_mm": 0.25,
+    "via_drill_mm": 0.3,
+    "plating_mm": 0.025,
+    "antipad_mm": 0.8,
+    "top_t_mm": 0.035,
+    "plane_t_mm": 0.035,
+    "vias_per_pad": 1,
+    "via_pitch_mm": 0.0,
+    "near": "ret",
+    "name": "long_escape_tied",
+    "escape_mm": 2.0,
+    "depth_mm": 0.1,
+    "cavity_mm": 0.075,
+    "closure": "tied"
+   },
+   "reference_h": 1.4574422927708608e-09,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/long_escape_tied.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 6 mm meshed at 0.05 mm",
+   "derived": {
+    "far_ties_xy": [
+     [
+      2.8,
+      0.0
+     ]
+    ]
+   }
+  },
+  {
+   "geometry": {
+    "pad_pitch_mm": 1.0,
+    "pad_len_mm": 0.6,
+    "pad_w_mm": 0.6,
+    "escape_w_mm": 0.25,
+    "via_drill_mm": 0.3,
+    "plating_mm": 0.025,
+    "antipad_mm": 0.8,
+    "top_t_mm": 0.035,
+    "plane_t_mm": 0.035,
+    "vias_per_pad": 1,
+    "via_pitch_mm": 0.0,
+    "near": "ret",
+    "name": "via_in_pad_thick_tied",
+    "escape_mm": 0.0,
+    "depth_mm": 0.2,
+    "cavity_mm": 1.0,
+    "closure": "tied"
+   },
+   "reference_h": 1.0025790569636547e-09,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/via_in_pad_thick_tied.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 6 mm meshed at 0.05 mm",
+   "derived": {
+    "far_ties_xy": [
+     [
+      0.5,
+      0.0
+     ]
+    ]
+   }
+  },
+  {
+   "geometry": {
+    "pad_pitch_mm": 1.0,
+    "pad_len_mm": 0.6,
+    "pad_w_mm": 0.6,
+    "escape_w_mm": 0.25,
+    "via_drill_mm": 0.3,
+    "plating_mm": 0.025,
+    "antipad_mm": 0.8,
+    "top_t_mm": 0.035,
+    "plane_t_mm": 0.035,
+    "vias_per_pad": 1,
+    "via_pitch_mm": 0.0,
+    "near": "ret",
+    "name": "short_escape_thick_tied",
+    "escape_mm": 0.5,
+    "depth_mm": 0.2,
+    "cavity_mm": 1.0,
+    "closure": "tied"
+   },
+   "reference_h": 1.9641629836856993e-09,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/short_escape_thick_tied.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 6 mm meshed at 0.05 mm",
+   "derived": {
+    "far_ties_xy": [
+     [
+      1.3,
+      0.0
+     ]
+    ]
+   }
+  },
+  {
+   "geometry": {
+    "pad_pitch_mm": 1.0,
+    "pad_len_mm": 0.6,
+    "pad_w_mm": 0.6,
+    "escape_w_mm": 0.25,
+    "via_drill_mm": 0.3,
+    "plating_mm": 0.025,
+    "antipad_mm": 0.8,
+    "top_t_mm": 0.035,
+    "plane_t_mm": 0.035,
+    "vias_per_pad": 2,
+    "via_pitch_mm": 0.7,
+    "near": "ret",
+    "name": "two_vias_short_escape_tied",
+    "escape_mm": 0.5,
+    "depth_mm": 0.1,
+    "cavity_mm": 0.075,
+    "closure": "tied"
+   },
+   "reference_h": 5.256808192853757e-10,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/two_vias_short_escape_tied.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 6 mm meshed at 0.05 mm",
+   "derived": {
+    "far_ties_xy": [
+     [
+      1.3,
+      -0.35
+     ],
+     [
+      1.3,
+      0.35
+     ]
+    ]
+   }
+  }
+ ],
+ "phys_cases": [
+  {
+   "geometry": {
+    "name": "via_in_pad_phys_tied",
+    "kind": "phys",
+    "closure": "tied",
+    "footprint": "via_in_pad",
+    "stack": {
+     "top_t_mm": 0.035,
+     "depth_mm": 0.1,
+     "near_t_mm": 0.035,
+     "cavity_mm": 0.075,
+     "far_t_mm": 0.035
+    },
+    "window_mm": [
+     -5.0,
+     -3.0,
+     5.0,
+     3.0
+    ],
+    "antipad_mm": 0.8,
+    "plating_mm": 0.025,
+    "top_mesh_mm": 0.025,
+    "pads": [
+     [
+      "rail",
+      "rect",
+      -0.5,
+      0.0,
+      0.6,
+      0.6,
+      0.0
+     ],
+     [
+      "ret",
+      "rect",
+      0.5,
+      0.0,
+      0.6,
+      0.6,
+      0.0
+     ]
+    ],
+    "tracks": [],
+    "vias": [
+     [
+      "rail",
+      -0.5,
+      0.0,
+      0.3,
+      0.45
+     ],
+     [
+      "ret",
+      0.5,
+      0.0,
+      0.3,
+      0.45
+     ]
+    ]
+   },
+   "reference_h": 2.117938489701088e-10,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/via_in_pad_phys_tied.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 6 mm meshed at 0.05 mm; top copper rasterised at 0.025 mm",
+   "derived": {
+    "far_ties_xy": [
+     [
+      0.5,
+      0.0
+     ]
+    ]
+   }
+  },
+  {
+   "geometry": {
+    "name": "short_escape_phys_tied",
+    "kind": "phys",
+    "closure": "tied",
+    "footprint": "short_escape",
+    "stack": {
+     "top_t_mm": 0.035,
+     "depth_mm": 0.1,
+     "near_t_mm": 0.035,
+     "cavity_mm": 0.075,
+     "far_t_mm": 0.035
+    },
+    "window_mm": [
+     -5.0,
+     -3.0,
+     5.0,
+     3.0
+    ],
+    "antipad_mm": 0.8,
+    "plating_mm": 0.025,
+    "top_mesh_mm": 0.025,
+    "pads": [
+     [
+      "rail",
+      "rect",
+      -0.5,
+      0.0,
+      0.6,
+      0.6,
+      0.0
+     ],
+     [
+      "ret",
+      "rect",
+      0.5,
+      0.0,
+      0.6,
+      0.6,
+      0.0
+     ]
+    ],
+    "tracks": [
+     [
+      "rail",
+      -0.8,
+      0.0,
+      -1.3,
+      0.0,
+      0.25
+     ],
+     [
+      "ret",
+      0.8,
+      0.0,
+      1.3,
+      0.0,
+      0.25
+     ]
+    ],
+    "vias": [
+     [
+      "rail",
+      -1.3,
+      0.0,
+      0.3,
+      0.45
+     ],
+     [
+      "ret",
+      1.3,
+      0.0,
+      0.3,
+      0.45
+     ]
+    ]
+   },
+   "reference_h": 5.850137820700343e-10,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/short_escape_phys_tied.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 6 mm meshed at 0.05 mm; top copper rasterised at 0.025 mm",
+   "derived": {
+    "far_ties_xy": [
+     [
+      1.3,
+      0.0
+     ]
+    ]
+   }
+  },
+  {
+   "geometry": {
+    "name": "long_escape_phys_tied",
+    "kind": "phys",
+    "closure": "tied",
+    "footprint": "long_escape",
+    "stack": {
+     "top_t_mm": 0.035,
+     "depth_mm": 0.1,
+     "near_t_mm": 0.035,
+     "cavity_mm": 0.075,
+     "far_t_mm": 0.035
+    },
+    "window_mm": [
+     -5.0,
+     -3.0,
+     5.0,
+     3.0
+    ],
+    "antipad_mm": 0.8,
+    "plating_mm": 0.025,
+    "top_mesh_mm": 0.025,
+    "pads": [
+     [
+      "rail",
+      "rect",
+      -0.5,
+      0.0,
+      0.6,
+      0.6,
+      0.0
+     ],
+     [
+      "ret",
+      "rect",
+      0.5,
+      0.0,
+      0.6,
+      0.6,
+      0.0
+     ]
+    ],
+    "tracks": [
+     [
+      "rail",
+      -0.8,
+      0.0,
+      -2.8,
+      0.0,
+      0.25
+     ],
+     [
+      "ret",
+      0.8,
+      0.0,
+      2.8,
+      0.0,
+      0.25
+     ]
+    ],
+    "vias": [
+     [
+      "rail",
+      -2.8,
+      0.0,
+      0.3,
+      0.45
+     ],
+     [
+      "ret",
+      2.8,
+      0.0,
+      0.3,
+      0.45
+     ]
+    ]
+   },
+   "reference_h": 1.4133993453690404e-09,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/long_escape_phys_tied.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 6 mm meshed at 0.05 mm; top copper rasterised at 0.025 mm",
+   "derived": {
+    "far_ties_xy": [
+     [
+      2.8,
+      0.0
+     ]
+    ]
+   }
+  },
+  {
+   "geometry": {
+    "name": "via_in_pad_thick_phys_tied",
+    "kind": "phys",
+    "closure": "tied",
+    "footprint": "via_in_pad_thick",
+    "stack": {
+     "top_t_mm": 0.035,
+     "depth_mm": 0.2,
+     "near_t_mm": 0.035,
+     "cavity_mm": 1.0,
+     "far_t_mm": 0.035
+    },
+    "window_mm": [
+     -5.0,
+     -3.0,
+     5.0,
+     3.0
+    ],
+    "antipad_mm": 0.8,
+    "plating_mm": 0.025,
+    "top_mesh_mm": 0.025,
+    "pads": [
+     [
+      "rail",
+      "rect",
+      -0.5,
+      0.0,
+      0.6,
+      0.6,
+      0.0
+     ],
+     [
+      "ret",
+      "rect",
+      0.5,
+      0.0,
+      0.6,
+      0.6,
+      0.0
+     ]
+    ],
+    "tracks": [],
+    "vias": [
+     [
+      "rail",
+      -0.5,
+      0.0,
+      0.3,
+      0.45
+     ],
+     [
+      "ret",
+      0.5,
+      0.0,
+      0.3,
+      0.45
+     ]
+    ]
+   },
+   "reference_h": 9.59309602585261e-10,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/via_in_pad_thick_phys_tied.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 6 mm meshed at 0.05 mm; top copper rasterised at 0.025 mm",
+   "derived": {
+    "far_ties_xy": [
+     [
+      0.5,
+      0.0
+     ]
+    ]
+   }
+  },
+  {
+   "geometry": {
+    "name": "short_escape_thick_phys_tied",
+    "kind": "phys",
+    "closure": "tied",
+    "footprint": "short_escape_thick",
+    "stack": {
+     "top_t_mm": 0.035,
+     "depth_mm": 0.2,
+     "near_t_mm": 0.035,
+     "cavity_mm": 1.0,
+     "far_t_mm": 0.035
+    },
+    "window_mm": [
+     -5.0,
+     -3.0,
+     5.0,
+     3.0
+    ],
+    "antipad_mm": 0.8,
+    "plating_mm": 0.025,
+    "top_mesh_mm": 0.025,
+    "pads": [
+     [
+      "rail",
+      "rect",
+      -0.5,
+      0.0,
+      0.6,
+      0.6,
+      0.0
+     ],
+     [
+      "ret",
+      "rect",
+      0.5,
+      0.0,
+      0.6,
+      0.6,
+      0.0
+     ]
+    ],
+    "tracks": [
+     [
+      "rail",
+      -0.8,
+      0.0,
+      -1.3,
+      0.0,
+      0.25
+     ],
+     [
+      "ret",
+      0.8,
+      0.0,
+      1.3,
+      0.0,
+      0.25
+     ]
+    ],
+    "vias": [
+     [
+      "rail",
+      -1.3,
+      0.0,
+      0.3,
+      0.45
+     ],
+     [
+      "ret",
+      1.3,
+      0.0,
+      0.3,
+      0.45
+     ]
+    ]
+   },
+   "reference_h": 1.9158594584573087e-09,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/short_escape_thick_phys_tied.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 6 mm meshed at 0.05 mm; top copper rasterised at 0.025 mm",
+   "derived": {
+    "far_ties_xy": [
+     [
+      1.3,
+      0.0
+     ]
+    ]
+   }
+  },
+  {
+   "geometry": {
+    "name": "two_vias_short_escape_phys_tied",
+    "kind": "phys",
+    "closure": "tied",
+    "footprint": "two_vias_short_escape",
+    "stack": {
+     "top_t_mm": 0.035,
+     "depth_mm": 0.1,
+     "near_t_mm": 0.035,
+     "cavity_mm": 0.075,
+     "far_t_mm": 0.035
+    },
+    "window_mm": [
+     -5.0,
+     -3.0,
+     5.0,
+     3.0
+    ],
+    "antipad_mm": 0.8,
+    "plating_mm": 0.025,
+    "top_mesh_mm": 0.025,
+    "pads": [
+     [
+      "rail",
+      "rect",
+      -0.5,
+      0.0,
+      0.6,
+      0.6,
+      0.0
+     ],
+     [
+      "ret",
+      "rect",
+      0.5,
+      0.0,
+      0.6,
+      0.6,
+      0.0
+     ]
+    ],
+    "tracks": [
+     [
+      "rail",
+      -0.8,
+      0.0,
+      -1.3,
+      -0.35,
+      0.25
+     ],
+     [
+      "rail",
+      -0.8,
+      0.0,
+      -1.3,
+      0.35,
+      0.25
+     ],
+     [
+      "ret",
+      0.8,
+      0.0,
+      1.3,
+      -0.35,
+      0.25
+     ],
+     [
+      "ret",
+      0.8,
+      0.0,
+      1.3,
+      0.35,
+      0.25
+     ]
+    ],
+    "vias": [
+     [
+      "rail",
+      -1.3,
+      -0.35,
+      0.3,
+      0.45
+     ],
+     [
+      "rail",
+      -1.3,
+      0.35,
+      0.3,
+      0.45
+     ],
+     [
+      "ret",
+      1.3,
+      -0.35,
+      0.3,
+      0.45
+     ],
+     [
+      "ret",
+      1.3,
+      0.35,
+      0.3,
+      0.45
+     ]
+    ]
+   },
+   "reference_h": 4.92606830561449e-10,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/two_vias_short_escape_phys_tied.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 6 mm meshed at 0.05 mm; top copper rasterised at 0.025 mm",
+   "derived": {
+    "far_ties_xy": [
+     [
+      1.3,
+      -0.35
+     ],
+     [
+      1.3,
+      0.35
+     ]
+    ]
+   }
+  },
+  {
+   "geometry": {
+    "name": "via_in_pad_phys_near",
+    "kind": "phys",
+    "closure": "near",
+    "footprint": "via_in_pad",
+    "stack": {
+     "top_t_mm": 0.035,
+     "depth_mm": 0.1,
+     "near_t_mm": 0.035,
+     "cavity_mm": 0.075,
+     "far_t_mm": 0.035
+    },
+    "window_mm": [
+     -5.0,
+     -3.0,
+     5.0,
+     3.0
+    ],
+    "antipad_mm": 0.8,
+    "plating_mm": 0.025,
+    "top_mesh_mm": 0.025,
+    "pads": [
+     [
+      "rail",
+      "rect",
+      -0.5,
+      0.0,
+      0.6,
+      0.6,
+      0.0
+     ],
+     [
+      "ret",
+      "rect",
+      0.5,
+      0.0,
+      0.6,
+      0.6,
+      0.0
+     ]
+    ],
+    "tracks": [],
+    "vias": [
+     [
+      "rail",
+      -0.5,
+      0.0,
+      0.3,
+      0.45
+     ],
+     [
+      "ret",
+      0.5,
+      0.0,
+      0.3,
+      0.45
+     ]
+    ]
+   },
+   "reference_h": 1.3209080417406166e-10,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/via_in_pad_phys_near.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 6 mm meshed at 0.05 mm; top copper rasterised at 0.025 mm",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "short_escape_phys_near",
+    "kind": "phys",
+    "closure": "near",
+    "footprint": "short_escape",
+    "stack": {
+     "top_t_mm": 0.035,
+     "depth_mm": 0.1,
+     "near_t_mm": 0.035,
+     "cavity_mm": 0.075,
+     "far_t_mm": 0.035
+    },
+    "window_mm": [
+     -5.0,
+     -3.0,
+     5.0,
+     3.0
+    ],
+    "antipad_mm": 0.8,
+    "plating_mm": 0.025,
+    "top_mesh_mm": 0.025,
+    "pads": [
+     [
+      "rail",
+      "rect",
+      -0.5,
+      0.0,
+      0.6,
+      0.6,
+      0.0
+     ],
+     [
+      "ret",
+      "rect",
+      0.5,
+      0.0,
+      0.6,
+      0.6,
+      0.0
+     ]
+    ],
+    "tracks": [
+     [
+      "rail",
+      -0.8,
+      0.0,
+      -1.3,
+      0.0,
+      0.25
+     ],
+     [
+      "ret",
+      0.8,
+      0.0,
+      1.3,
+      0.0,
+      0.25
+     ]
+    ],
+    "vias": [
+     [
+      "rail",
+      -1.3,
+      0.0,
+      0.3,
+      0.45
+     ],
+     [
+      "ret",
+      1.3,
+      0.0,
+      0.3,
+      0.45
+     ]
+    ]
+   },
+   "reference_h": 4.486243620380037e-10,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/short_escape_phys_near.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 6 mm meshed at 0.05 mm; top copper rasterised at 0.025 mm",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "long_escape_phys_near",
+    "kind": "phys",
+    "closure": "near",
+    "footprint": "long_escape",
+    "stack": {
+     "top_t_mm": 0.035,
+     "depth_mm": 0.1,
+     "near_t_mm": 0.035,
+     "cavity_mm": 0.075,
+     "far_t_mm": 0.035
+    },
+    "window_mm": [
+     -5.0,
+     -3.0,
+     5.0,
+     3.0
+    ],
+    "antipad_mm": 0.8,
+    "plating_mm": 0.025,
+    "top_mesh_mm": 0.025,
+    "pads": [
+     [
+      "rail",
+      "rect",
+      -0.5,
+      0.0,
+      0.6,
+      0.6,
+      0.0
+     ],
+     [
+      "ret",
+      "rect",
+      0.5,
+      0.0,
+      0.6,
+      0.6,
+      0.0
+     ]
+    ],
+    "tracks": [
+     [
+      "rail",
+      -0.8,
+      0.0,
+      -2.8,
+      0.0,
+      0.25
+     ],
+     [
+      "ret",
+      0.8,
+      0.0,
+      2.8,
+      0.0,
+      0.25
+     ]
+    ],
+    "vias": [
+     [
+      "rail",
+      -2.8,
+      0.0,
+      0.3,
+      0.45
+     ],
+     [
+      "ret",
+      2.8,
+      0.0,
+      0.3,
+      0.45
+     ]
+    ]
+   },
+   "reference_h": 1.2227189911495024e-09,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/long_escape_phys_near.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 6 mm meshed at 0.05 mm; top copper rasterised at 0.025 mm",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "via_in_pad_thick_phys_near",
+    "kind": "phys",
+    "closure": "near",
+    "footprint": "via_in_pad_thick",
+    "stack": {
+     "top_t_mm": 0.035,
+     "depth_mm": 0.2,
+     "near_t_mm": 0.035,
+     "cavity_mm": 1.0,
+     "far_t_mm": 0.035
+    },
+    "window_mm": [
+     -5.0,
+     -3.0,
+     5.0,
+     3.0
+    ],
+    "antipad_mm": 0.8,
+    "plating_mm": 0.025,
+    "top_mesh_mm": 0.025,
+    "pads": [
+     [
+      "rail",
+      "rect",
+      -0.5,
+      0.0,
+      0.6,
+      0.6,
+      0.0
+     ],
+     [
+      "ret",
+      "rect",
+      0.5,
+      0.0,
+      0.6,
+      0.6,
+      0.0
+     ]
+    ],
+    "tracks": [],
+    "vias": [
+     [
+      "rail",
+      -0.5,
+      0.0,
+      0.3,
+      0.45
+     ],
+     [
+      "ret",
+      0.5,
+      0.0,
+      0.3,
+      0.45
+     ]
+    ]
+   },
+   "reference_h": 2.2517877968413722e-10,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/via_in_pad_thick_phys_near.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 6 mm meshed at 0.05 mm; top copper rasterised at 0.025 mm",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "short_escape_thick_phys_near",
+    "kind": "phys",
+    "closure": "near",
+    "footprint": "short_escape_thick",
+    "stack": {
+     "top_t_mm": 0.035,
+     "depth_mm": 0.2,
+     "near_t_mm": 0.035,
+     "cavity_mm": 1.0,
+     "far_t_mm": 0.035
+    },
+    "window_mm": [
+     -5.0,
+     -3.0,
+     5.0,
+     3.0
+    ],
+    "antipad_mm": 0.8,
+    "plating_mm": 0.025,
+    "top_mesh_mm": 0.025,
+    "pads": [
+     [
+      "rail",
+      "rect",
+      -0.5,
+      0.0,
+      0.6,
+      0.6,
+      0.0
+     ],
+     [
+      "ret",
+      "rect",
+      0.5,
+      0.0,
+      0.6,
+      0.6,
+      0.0
+     ]
+    ],
+    "tracks": [
+     [
+      "rail",
+      -0.8,
+      0.0,
+      -1.3,
+      0.0,
+      0.25
+     ],
+     [
+      "ret",
+      0.8,
+      0.0,
+      1.3,
+      0.0,
+      0.25
+     ]
+    ],
+    "vias": [
+     [
+      "rail",
+      -1.3,
+      0.0,
+      0.3,
+      0.45
+     ],
+     [
+      "ret",
+      1.3,
+      0.0,
+      0.3,
+      0.45
+     ]
+    ]
+   },
+   "reference_h": 6.968678760750184e-10,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/short_escape_thick_phys_near.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 6 mm meshed at 0.05 mm; top copper rasterised at 0.025 mm",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "two_vias_short_escape_phys_near",
+    "kind": "phys",
+    "closure": "near",
+    "footprint": "two_vias_short_escape",
+    "stack": {
+     "top_t_mm": 0.035,
+     "depth_mm": 0.1,
+     "near_t_mm": 0.035,
+     "cavity_mm": 0.075,
+     "far_t_mm": 0.035
+    },
+    "window_mm": [
+     -5.0,
+     -3.0,
+     5.0,
+     3.0
+    ],
+    "antipad_mm": 0.8,
+    "plating_mm": 0.025,
+    "top_mesh_mm": 0.025,
+    "pads": [
+     [
+      "rail",
+      "rect",
+      -0.5,
+      0.0,
+      0.6,
+      0.6,
+      0.0
+     ],
+     [
+      "ret",
+      "rect",
+      0.5,
+      0.0,
+      0.6,
+      0.6,
+      0.0
+     ]
+    ],
+    "tracks": [
+     [
+      "rail",
+      -0.8,
+      0.0,
+      -1.3,
+      -0.35,
+      0.25
+     ],
+     [
+      "rail",
+      -0.8,
+      0.0,
+      -1.3,
+      0.35,
+      0.25
+     ],
+     [
+      "ret",
+      0.8,
+      0.0,
+      1.3,
+      -0.35,
+      0.25
+     ],
+     [
+      "ret",
+      0.8,
+      0.0,
+      1.3,
+      0.35,
+      0.25
+     ]
+    ],
+    "vias": [
+     [
+      "rail",
+      -1.3,
+      -0.35,
+      0.3,
+      0.45
+     ],
+     [
+      "rail",
+      -1.3,
+      0.35,
+      0.3,
+      0.45
+     ],
+     [
+      "ret",
+      1.3,
+      -0.35,
+      0.3,
+      0.45
+     ],
+     [
+      "ret",
+      1.3,
+      0.35,
+      0.3,
+      0.45
+     ]
+    ]
+   },
+   "reference_h": 3.8329921564593524e-10,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/two_vias_short_escape_phys_near.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 6 mm meshed at 0.05 mm; top copper rasterised at 0.025 mm",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "demo_C10_near",
+    "kind": "phys",
+    "closure": "near",
+    "footprint": "examples/demo C10",
+    "stack": {
+     "top_t_mm": 0.035,
+     "depth_mm": 0.1,
+     "near_t_mm": 0.017,
+     "cavity_mm": 0.075,
+     "far_t_mm": 0.017
+    },
+    "antipad_mm": 1.0,
+    "plating_mm": 0.025,
+    "window_mm": [
+     15.0,
+     12.5,
+     21.0,
+     18.5
+    ],
+    "top_mesh_mm": 0.025,
+    "pads": [
+     [
+      "rail",
+      "roundrect",
+      17.225,
+      15.0,
+      0.9,
+      0.95,
+      0.25
+     ],
+     [
+      "ret",
+      "roundrect",
+      18.775,
+      15.0,
+      0.9,
+      0.95,
+      0.25
+     ]
+    ],
+    "tracks": [
+     [
+      "rail",
+      17.225,
+      15.0,
+      17.225,
+      16.0,
+      0.3
+     ],
+     [
+      "ret",
+      18.775,
+      15.0,
+      18.775,
+      16.0,
+      0.3
+     ]
+    ],
+    "vias": [
+     [
+      "rail",
+      17.225,
+      16.0,
+      0.3,
+      0.6
+     ],
+     [
+      "ret",
+      18.775,
+      16.0,
+      0.3,
+      0.6
+     ]
+    ]
+   },
+   "reference_h": 4.0934651363235485e-10,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/demo_C10_near.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 6 x 6 mm meshed at 0.05 mm; top copper rasterised at 0.025 mm",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "demo_C30_near",
+    "kind": "phys",
+    "closure": "near",
+    "footprint": "examples/demo C30",
+    "stack": {
+     "top_t_mm": 0.035,
+     "depth_mm": 0.1,
+     "near_t_mm": 0.017,
+     "cavity_mm": 0.075,
+     "far_t_mm": 0.017
+    },
+    "antipad_mm": 1.0,
+    "plating_mm": 0.025,
+    "window_mm": [
+     63.0,
+     6.5,
+     69.0,
+     11.0
+    ],
+    "top_mesh_mm": 0.025,
+    "pads": [
+     [
+      "rail",
+      "roundrect",
+      65.68,
+      10.0,
+      0.46,
+      0.4,
+      0.25
+     ],
+     [
+      "ret",
+      "roundrect",
+      66.32,
+      10.0,
+      0.46,
+      0.4,
+      0.25
+     ]
+    ],
+    "tracks": [
+     [
+      "rail",
+      65.68,
+      10.0,
+      65.68,
+      9.4,
+      0.2
+     ],
+     [
+      "ret",
+      66.32,
+      10.0,
+      66.32,
+      10.6,
+      0.2
+     ]
+    ],
+    "vias": [
+     [
+      "rail",
+      65.68,
+      9.4,
+      0.3,
+      0.6
+     ],
+     [
+      "ret",
+      66.32,
+      10.6,
+      0.3,
+      0.6
+     ]
+    ]
+   },
+   "reference_h": 2.859632355497939e-10,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/demo_C30_near.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 6 x 4.5 mm meshed at 0.05 mm; top copper rasterised at 0.025 mm",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "demo_U1_near",
+    "kind": "phys",
+    "closure": "near",
+    "footprint": "examples/demo U1",
+    "stack": {
+     "top_t_mm": 0.035,
+     "depth_mm": 0.1,
+     "near_t_mm": 0.017,
+     "cavity_mm": 0.075,
+     "far_t_mm": 0.017
+    },
+    "antipad_mm": 1.0,
+    "plating_mm": 0.025,
+    "window_mm": [
+     68.5,
+     10.5,
+     76.5,
+     18.5
+    ],
+    "top_mesh_mm": 0.025,
+    "pads": [
+     [
+      "rail",
+      "circle",
+      71.0,
+      15.0,
+      0.5,
+      0.5,
+      0.0
+     ],
+     [
+      "rail",
+      "circle",
+      71.0,
+      14.0,
+      0.5,
+      0.5,
+      0.0
+     ],
+     [
+      "rail",
+      "circle",
+      71.0,
+      13.0,
+      0.5,
+      0.5,
+      0.0
+     ],
+     [
+      "rail",
+      "circle",
+      72.0,
+      15.0,
+      0.5,
+      0.5,
+      0.0
+     ],
+     [
+      "rail",
+      "circle",
+      72.0,
+      14.0,
+      0.5,
+      0.5,
+      0.0
+     ],
+     [
+      "rail",
+      "circle",
+      72.0,
+      13.0,
+      0.5,
+      0.5,
+      0.0
+     ],
+     [
+      "rail",
+      "circle",
+      73.0,
+      15.0,
+      0.5,
+      0.5,
+      0.0
+     ],
+     [
+      "rail",
+      "circle",
+      73.0,
+      14.0,
+      0.5,
+      0.5,
+      0.0
+     ],
+     [
+      "rail",
+      "circle",
+      73.0,
+      13.0,
+      0.5,
+      0.5,
+      0.0
+     ],
+     [
+      "ret",
+      "circle",
+      74.0,
+      15.0,
+      0.5,
+      0.5,
+      0.0
+     ],
+     [
+      "ret",
+      "circle",
+      74.0,
+      13.0,
+      0.5,
+      0.5,
+      0.0
+     ]
+    ],
+    "tracks": [
+     [
+      "rail",
+      71.5,
+      14.5,
+      71.0,
+      15.0,
+      0.2
+     ],
+     [
+      "rail",
+      71.5,
+      14.5,
+      72.0,
+      15.0,
+      0.2
+     ],
+     [
+      "rail",
+      71.5,
+      14.5,
+      71.0,
+      14.0,
+      0.2
+     ],
+     [
+      "rail",
+      71.5,
+      14.5,
+      72.0,
+      14.0,
+      0.2
+     ],
+     [
+      "rail",
+      72.5,
+      14.5,
+      72.0,
+      15.0,
+      0.2
+     ],
+     [
+      "rail",
+      72.5,
+      14.5,
+      73.0,
+      15.0,
+      0.2
+     ],
+     [
+      "rail",
+      72.5,
+      14.5,
+      72.0,
+      14.0,
+      0.2
+     ],
+     [
+      "rail",
+      72.5,
+      14.5,
+      73.0,
+      14.0,
+      0.2
+     ],
+     [
+      "rail",
+      71.5,
+      13.5,
+      71.0,
+      14.0,
+      0.2
+     ],
+     [
+      "rail",
+      71.5,
+      13.5,
+      72.0,
+      14.0,
+      0.2
+     ],
+     [
+      "rail",
+      71.5,
+      13.5,
+      71.0,
+      13.0,
+      0.2
+     ],
+     [
+      "rail",
+      71.5,
+      13.5,
+      72.0,
+      13.0,
+      0.2
+     ],
+     [
+      "rail",
+      72.5,
+      13.5,
+      72.0,
+      14.0,
+      0.2
+     ],
+     [
+      "rail",
+      72.5,
+      13.5,
+      73.0,
+      14.0,
+      0.2
+     ],
+     [
+      "rail",
+      72.5,
+      13.5,
+      72.0,
+      13.0,
+      0.2
+     ],
+     [
+      "rail",
+      72.5,
+      13.5,
+      73.0,
+      13.0,
+      0.2
+     ],
+     [
+      "ret",
+      74.0,
+      15.0,
+      74.0,
+      15.9,
+      0.25
+     ],
+     [
+      "ret",
+      74.0,
+      13.0,
+      74.0,
+      13.9,
+      0.25
+     ]
+    ],
+    "vias": [
+     [
+      "rail",
+      71.5,
+      14.5,
+      0.3,
+      0.6
+     ],
+     [
+      "rail",
+      72.5,
+      14.5,
+      0.3,
+      0.6
+     ],
+     [
+      "rail",
+      71.5,
+      13.5,
+      0.3,
+      0.6
+     ],
+     [
+      "rail",
+      72.5,
+      13.5,
+      0.3,
+      0.6
+     ],
+     [
+      "ret",
+      74.0,
+      15.9,
+      0.3,
+      0.6
+     ],
+     [
+      "ret",
+      74.0,
+      13.9,
+      0.3,
+      0.6
+     ]
+    ]
+   },
+   "reference_h": 1.6782252129267997e-10,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/demo_U1_near.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 8 x 8 mm meshed at 0.05 mm; top copper rasterised at 0.025 mm",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "demo_U3_near",
+    "kind": "phys",
+    "closure": "near",
+    "footprint": "examples/demo U3",
+    "stack": {
+     "top_t_mm": 0.035,
+     "depth_mm": 0.1,
+     "near_t_mm": 0.017,
+     "cavity_mm": 0.075,
+     "far_t_mm": 0.017
+    },
+    "antipad_mm": 1.0,
+    "plating_mm": 0.025,
+    "window_mm": [
+     8.0,
+     16.0,
+     16.0,
+     24.0
+    ],
+    "top_mesh_mm": 0.05,
+    "pads": [
+     [
+      "rail",
+      "rect",
+      10.4,
+      20.0,
+      2.4,
+      3.0,
+      0.0
+     ],
+     [
+      "ret",
+      "rect",
+      13.6,
+      20.0,
+      2.4,
+      3.0,
+      0.0
+     ],
+     [
+      "other",
+      "rect",
+      12.0,
+      17.4,
+      1.0,
+      0.8,
+      0.0
+     ]
+    ],
+    "tracks": [],
+    "vias": [
+     [
+      "rail",
+      9.9,
+      19.0,
+      0.3,
+      0.6
+     ],
+     [
+      "rail",
+      9.9,
+      20.0,
+      0.3,
+      0.6
+     ],
+     [
+      "rail",
+      9.9,
+      21.0,
+      0.3,
+      0.6
+     ],
+     [
+      "rail",
+      10.9,
+      19.0,
+      0.3,
+      0.6
+     ],
+     [
+      "rail",
+      10.9,
+      20.0,
+      0.3,
+      0.6
+     ],
+     [
+      "rail",
+      10.9,
+      21.0,
+      0.3,
+      0.6
+     ],
+     [
+      "ret",
+      13.1,
+      19.0,
+      0.3,
+      0.6
+     ],
+     [
+      "ret",
+      13.1,
+      20.0,
+      0.3,
+      0.6
+     ],
+     [
+      "ret",
+      13.1,
+      21.0,
+      0.3,
+      0.6
+     ],
+     [
+      "ret",
+      14.1,
+      19.0,
+      0.3,
+      0.6
+     ],
+     [
+      "ret",
+      14.1,
+      20.0,
+      0.3,
+      0.6
+     ],
+     [
+      "ret",
+      14.1,
+      21.0,
+      0.3,
+      0.6
+     ]
+    ]
+   },
+   "reference_h": 1.124873715235467e-10,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/demo_U3_near.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 8 x 8 mm meshed at 0.05 mm; top copper rasterised at 0.05 mm",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "case7_0402_tied",
+    "kind": "phys",
+    "closure": "tied",
+    "footprint": "validation case 7 0402",
+    "stack": {
+     "top_t_mm": 0.035,
+     "depth_mm": 0.1,
+     "near_t_mm": 0.035,
+     "cavity_mm": 0.2,
+     "far_t_mm": 0.035
+    },
+    "window_mm": [
+     -5.0,
+     -3.0,
+     5.0,
+     3.0
+    ],
+    "antipad_mm": 0.65,
+    "plating_mm": 0.025,
+    "top_mesh_mm": 0.025,
+    "pads": [
+     [
+      "rail",
+      "rect",
+      -0.5,
+      0.0,
+      0.5,
+      0.5,
+      0.0
+     ],
+     [
+      "ret",
+      "rect",
+      0.5,
+      0.0,
+      0.5,
+      0.5,
+      0.0
+     ]
+    ],
+    "tracks": [],
+    "vias": [
+     [
+      "rail",
+      -0.5,
+      0.0,
+      0.2,
+      0.4
+     ],
+     [
+      "ret",
+      0.5,
+      0.0,
+      0.2,
+      0.4
+     ]
+    ]
+   },
+   "reference_h": 3.7534624313963324e-10,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/case7_0402_tied.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 6 mm meshed at 0.05 mm; top copper rasterised at 0.025 mm",
+   "derived": {
+    "far_ties_xy": [
+     [
+      0.5,
+      0.0
+     ]
+    ]
+   }
+  },
+  {
+   "geometry": {
+    "name": "case7_0402_near",
+    "kind": "phys",
+    "closure": "near",
+    "footprint": "validation case 7 0402",
+    "stack": {
+     "top_t_mm": 0.035,
+     "depth_mm": 0.1,
+     "near_t_mm": 0.035,
+     "cavity_mm": 0.2,
+     "far_t_mm": 0.035
+    },
+    "window_mm": [
+     -5.0,
+     -3.0,
+     5.0,
+     3.0
+    ],
+    "antipad_mm": 0.65,
+    "plating_mm": 0.025,
+    "top_mesh_mm": 0.025,
+    "pads": [
+     [
+      "rail",
+      "rect",
+      -0.5,
+      0.0,
+      0.5,
+      0.5,
+      0.0
+     ],
+     [
+      "ret",
+      "rect",
+      0.5,
+      0.0,
+      0.5,
+      0.5,
+      0.0
+     ]
+    ],
+    "tracks": [],
+    "vias": [
+     [
+      "rail",
+      -0.5,
+      0.0,
+      0.2,
+      0.4
+     ],
+     [
+      "ret",
+      0.5,
+      0.0,
+      0.2,
+      0.4
+     ]
+    ]
+   },
+   "reference_h": 1.683445495060214e-10,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/case7_0402_near.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 6 mm meshed at 0.05 mm; top copper rasterised at 0.025 mm",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "case7_0402_cavity0p4_tied",
+    "kind": "phys",
+    "closure": "tied",
+    "footprint": "validation case 7 0402, cavity 0.4 mm (via-in-pad fit set)",
+    "stack": {
+     "top_t_mm": 0.035,
+     "depth_mm": 0.1,
+     "near_t_mm": 0.035,
+     "cavity_mm": 0.4,
+     "far_t_mm": 0.035
+    },
+    "window_mm": [
+     -5.0,
+     -3.0,
+     5.0,
+     3.0
+    ],
+    "antipad_mm": 0.65,
+    "plating_mm": 0.025,
+    "top_mesh_mm": 0.025,
+    "pads": [
+     [
+      "rail",
+      "rect",
+      -0.5,
+      0.0,
+      0.5,
+      0.5,
+      0.0
+     ],
+     [
+      "ret",
+      "rect",
+      0.5,
+      0.0,
+      0.5,
+      0.5,
+      0.0
+     ]
+    ],
+    "tracks": [],
+    "vias": [
+     [
+      "rail",
+      -0.5,
+      0.0,
+      0.2,
+      0.4
+     ],
+     [
+      "ret",
+      0.5,
+      0.0,
+      0.2,
+      0.4
+     ]
+    ]
+   },
+   "reference_h": 5.482585395123921e-10,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/case7_0402_cavity0p4_tied.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 6 mm meshed at 0.05 mm; top copper rasterised at 0.025 mm",
+   "derived": {
+    "far_ties_xy": [
+     [
+      0.5,
+      0.0
+     ]
+    ]
+   }
+  },
+  {
+   "geometry": {
+    "name": "case7_0402_depth0p05_tied",
+    "kind": "phys",
+    "closure": "tied",
+    "footprint": "validation case 7 0402, depth 0.05 mm (via-in-pad fit set)",
+    "stack": {
+     "top_t_mm": 0.035,
+     "depth_mm": 0.05,
+     "near_t_mm": 0.035,
+     "cavity_mm": 0.2,
+     "far_t_mm": 0.035
+    },
+    "window_mm": [
+     -5.0,
+     -3.0,
+     5.0,
+     3.0
+    ],
+    "antipad_mm": 0.65,
+    "plating_mm": 0.025,
+    "top_mesh_mm": 0.025,
+    "pads": [
+     [
+      "rail",
+      "rect",
+      -0.5,
+      0.0,
+      0.5,
+      0.5,
+      0.0
+     ],
+     [
+      "ret",
+      "rect",
+      0.5,
+      0.0,
+      0.5,
+      0.5,
+      0.0
+     ]
+    ],
+    "tracks": [],
+    "vias": [
+     [
+      "rail",
+      -0.5,
+      0.0,
+      0.2,
+      0.4
+     ],
+     [
+      "ret",
+      0.5,
+      0.0,
+      0.2,
+      0.4
+     ]
+    ]
+   },
+   "reference_h": 3.1327422378436317e-10,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/case7_0402_depth0p05_tied.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 6 mm meshed at 0.05 mm; top copper rasterised at 0.025 mm",
+   "derived": {
+    "far_ties_xy": [
+     [
+      0.5,
+      0.0
+     ]
+    ]
+   }
+  },
+  {
+   "geometry": {
+    "name": "case7_0402_depth0p05_near",
+    "kind": "phys",
+    "closure": "near",
+    "footprint": "validation case 7 0402, depth 0.05 mm (via-in-pad fit set)",
+    "stack": {
+     "top_t_mm": 0.035,
+     "depth_mm": 0.05,
+     "near_t_mm": 0.035,
+     "cavity_mm": 0.2,
+     "far_t_mm": 0.035
+    },
+    "window_mm": [
+     -5.0,
+     -3.0,
+     5.0,
+     3.0
+    ],
+    "antipad_mm": 0.65,
+    "plating_mm": 0.025,
+    "top_mesh_mm": 0.025,
+    "pads": [
+     [
+      "rail",
+      "rect",
+      -0.5,
+      0.0,
+      0.5,
+      0.5,
+      0.0
+     ],
+     [
+      "ret",
+      "rect",
+      0.5,
+      0.0,
+      0.5,
+      0.5,
+      0.0
+     ]
+    ],
+    "tracks": [],
+    "vias": [
+     [
+      "rail",
+      -0.5,
+      0.0,
+      0.2,
+      0.4
+     ],
+     [
+      "ret",
+      0.5,
+      0.0,
+      0.2,
+      0.4
+     ]
+    ]
+   },
+   "reference_h": 1.016123142620775e-10,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/case7_0402_depth0p05_near.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 6 mm meshed at 0.05 mm; top copper rasterised at 0.025 mm",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "case7_0402_depth0p2_tied",
+    "kind": "phys",
+    "closure": "tied",
+    "footprint": "validation case 7 0402, depth 0.2 mm (via-in-pad fit set)",
+    "stack": {
+     "top_t_mm": 0.035,
+     "depth_mm": 0.2,
+     "near_t_mm": 0.035,
+     "cavity_mm": 0.2,
+     "far_t_mm": 0.035
+    },
+    "window_mm": [
+     -5.0,
+     -3.0,
+     5.0,
+     3.0
+    ],
+    "antipad_mm": 0.65,
+    "plating_mm": 0.025,
+    "top_mesh_mm": 0.025,
+    "pads": [
+     [
+      "rail",
+      "rect",
+      -0.5,
+      0.0,
+      0.5,
+      0.5,
+      0.0
+     ],
+     [
+      "ret",
+      "rect",
+      0.5,
+      0.0,
+      0.5,
+      0.5,
+      0.0
+     ]
+    ],
+    "tracks": [],
+    "vias": [
+     [
+      "rail",
+      -0.5,
+      0.0,
+      0.2,
+      0.4
+     ],
+     [
+      "ret",
+      0.5,
+      0.0,
+      0.2,
+      0.4
+     ]
+    ]
+   },
+   "reference_h": 4.851806609167811e-10,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/case7_0402_depth0p2_tied.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 6 mm meshed at 0.05 mm; top copper rasterised at 0.025 mm",
+   "derived": {
+    "far_ties_xy": [
+     [
+      0.5,
+      0.0
+     ]
+    ]
+   }
+  },
+  {
+   "geometry": {
+    "name": "case7_0402_depth0p2_near",
+    "kind": "phys",
+    "closure": "near",
+    "footprint": "validation case 7 0402, depth 0.2 mm (via-in-pad fit set)",
+    "stack": {
+     "top_t_mm": 0.035,
+     "depth_mm": 0.2,
+     "near_t_mm": 0.035,
+     "cavity_mm": 0.2,
+     "far_t_mm": 0.035
+    },
+    "window_mm": [
+     -5.0,
+     -3.0,
+     5.0,
+     3.0
+    ],
+    "antipad_mm": 0.65,
+    "plating_mm": 0.025,
+    "top_mesh_mm": 0.025,
+    "pads": [
+     [
+      "rail",
+      "rect",
+      -0.5,
+      0.0,
+      0.5,
+      0.5,
+      0.0
+     ],
+     [
+      "ret",
+      "rect",
+      0.5,
+      0.0,
+      0.5,
+      0.5,
+      0.0
+     ]
+    ],
+    "tracks": [],
+    "vias": [
+     [
+      "rail",
+      -0.5,
+      0.0,
+      0.2,
+      0.4
+     ],
+     [
+      "ret",
+      0.5,
+      0.0,
+      0.2,
+      0.4
+     ]
+    ]
+   },
+   "reference_h": 2.826066577999858e-10,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/case7_0402_depth0p2_near.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 6 mm meshed at 0.05 mm; top copper rasterised at 0.025 mm",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "case7_0402_pads0p35_tied",
+    "kind": "phys",
+    "closure": "tied",
+    "footprint": "validation case 7 0402, pads 0.35 mm (via-in-pad fit set)",
+    "stack": {
+     "top_t_mm": 0.035,
+     "depth_mm": 0.1,
+     "near_t_mm": 0.035,
+     "cavity_mm": 0.2,
+     "far_t_mm": 0.035
+    },
+    "window_mm": [
+     -5.0,
+     -3.0,
+     5.0,
+     3.0
+    ],
+    "antipad_mm": 0.65,
+    "plating_mm": 0.025,
+    "top_mesh_mm": 0.025,
+    "pads": [
+     [
+      "rail",
+      "rect",
+      -0.5,
+      0.0,
+      0.35,
+      0.35,
+      0.0
+     ],
+     [
+      "ret",
+      "rect",
+      0.5,
+      0.0,
+      0.35,
+      0.35,
+      0.0
+     ]
+    ],
+    "tracks": [],
+    "vias": [
+     [
+      "rail",
+      -0.5,
+      0.0,
+      0.2,
+      0.4
+     ],
+     [
+      "ret",
+      0.5,
+      0.0,
+      0.2,
+      0.4
+     ]
+    ]
+   },
+   "reference_h": 4.087655980900694e-10,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/case7_0402_pads0p35_tied.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 6 mm meshed at 0.05 mm; top copper rasterised at 0.025 mm",
+   "derived": {
+    "far_ties_xy": [
+     [
+      0.5,
+      0.0
+     ]
+    ]
+   }
+  },
+  {
+   "geometry": {
+    "name": "case7_0402_pads0p35_near",
+    "kind": "phys",
+    "closure": "near",
+    "footprint": "validation case 7 0402, pads 0.35 mm (via-in-pad fit set)",
+    "stack": {
+     "top_t_mm": 0.035,
+     "depth_mm": 0.1,
+     "near_t_mm": 0.035,
+     "cavity_mm": 0.2,
+     "far_t_mm": 0.035
+    },
+    "window_mm": [
+     -5.0,
+     -3.0,
+     5.0,
+     3.0
+    ],
+    "antipad_mm": 0.65,
+    "plating_mm": 0.025,
+    "top_mesh_mm": 0.025,
+    "pads": [
+     [
+      "rail",
+      "rect",
+      -0.5,
+      0.0,
+      0.35,
+      0.35,
+      0.0
+     ],
+     [
+      "ret",
+      "rect",
+      0.5,
+      0.0,
+      0.35,
+      0.35,
+      0.0
+     ]
+    ],
+    "tracks": [],
+    "vias": [
+     [
+      "rail",
+      -0.5,
+      0.0,
+      0.2,
+      0.4
+     ],
+     [
+      "ret",
+      0.5,
+      0.0,
+      0.2,
+      0.4
+     ]
+    ]
+   },
+   "reference_h": 1.970465519432138e-10,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/case7_0402_pads0p35_near.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 6 mm meshed at 0.05 mm; top copper rasterised at 0.025 mm",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "case7_0402_antipad1p0_tied",
+    "kind": "phys",
+    "closure": "tied",
+    "footprint": "validation case 7 0402, antipad 1.0 mm (held out)",
+    "stack": {
+     "top_t_mm": 0.035,
+     "depth_mm": 0.1,
+     "near_t_mm": 0.035,
+     "cavity_mm": 0.2,
+     "far_t_mm": 0.035
+    },
+    "window_mm": [
+     -5.0,
+     -3.0,
+     5.0,
+     3.0
+    ],
+    "antipad_mm": 1.0,
+    "plating_mm": 0.025,
+    "top_mesh_mm": 0.025,
+    "pads": [
+     [
+      "rail",
+      "rect",
+      -0.5,
+      0.0,
+      0.5,
+      0.5,
+      0.0
+     ],
+     [
+      "ret",
+      "rect",
+      0.5,
+      0.0,
+      0.5,
+      0.5,
+      0.0
+     ]
+    ],
+    "tracks": [],
+    "vias": [
+     [
+      "rail",
+      -0.5,
+      0.0,
+      0.2,
+      0.4
+     ],
+     [
+      "ret",
+      0.5,
+      0.0,
+      0.2,
+      0.4
+     ]
+    ]
+   },
+   "reference_h": 3.8877255413886554e-10,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/case7_0402_antipad1p0_tied.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 6 mm meshed at 0.05 mm; top copper rasterised at 0.025 mm",
+   "derived": {
+    "far_ties_xy": [
+     [
+      0.5,
+      0.0
+     ]
+    ]
+   }
+  },
+  {
+   "geometry": {
+    "name": "case7_0402_cavity0p1_tied",
+    "kind": "phys",
+    "closure": "tied",
+    "footprint": "validation case 7 0402, cavity 0.1 mm (held out)",
+    "stack": {
+     "top_t_mm": 0.035,
+     "depth_mm": 0.1,
+     "near_t_mm": 0.035,
+     "cavity_mm": 0.1,
+     "far_t_mm": 0.035
+    },
+    "window_mm": [
+     -5.0,
+     -3.0,
+     5.0,
+     3.0
+    ],
+    "antipad_mm": 0.65,
+    "plating_mm": 0.025,
+    "top_mesh_mm": 0.025,
+    "pads": [
+     [
+      "rail",
+      "rect",
+      -0.5,
+      0.0,
+      0.5,
+      0.5,
+      0.0
+     ],
+     [
+      "ret",
+      "rect",
+      0.5,
+      0.0,
+      0.5,
+      0.5,
+      0.0
+     ]
+    ],
+    "tracks": [],
+    "vias": [
+     [
+      "rail",
+      -0.5,
+      0.0,
+      0.2,
+      0.4
+     ],
+     [
+      "ret",
+      0.5,
+      0.0,
+      0.2,
+      0.4
+     ]
+    ]
+   },
+   "reference_h": 2.8587729188052427e-10,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/case7_0402_cavity0p1_tied.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 6 mm meshed at 0.05 mm; top copper rasterised at 0.025 mm",
+   "derived": {
+    "far_ties_xy": [
+     [
+      0.5,
+      0.0
+     ]
+    ]
+   }
+  },
+  {
+   "geometry": {
+    "name": "case7_0402_drill0p3_tied",
+    "kind": "phys",
+    "closure": "tied",
+    "footprint": "validation case 7 0402, drill 0.3 mm, via pad 0.5 mm (held out)",
+    "stack": {
+     "top_t_mm": 0.035,
+     "depth_mm": 0.1,
+     "near_t_mm": 0.035,
+     "cavity_mm": 0.2,
+     "far_t_mm": 0.035
+    },
+    "window_mm": [
+     -5.0,
+     -3.0,
+     5.0,
+     3.0
+    ],
+    "antipad_mm": 0.65,
+    "plating_mm": 0.025,
+    "top_mesh_mm": 0.025,
+    "pads": [
+     [
+      "rail",
+      "rect",
+      -0.5,
+      0.0,
+      0.5,
+      0.5,
+      0.0
+     ],
+     [
+      "ret",
+      "rect",
+      0.5,
+      0.0,
+      0.5,
+      0.5,
+      0.0
+     ]
+    ],
+    "tracks": [],
+    "vias": [
+     [
+      "rail",
+      -0.5,
+      0.0,
+      0.3,
+      0.5
+     ],
+     [
+      "ret",
+      0.5,
+      0.0,
+      0.3,
+      0.5
+     ]
+    ]
+   },
+   "reference_h": 3.1462226615235147e-10,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/case7_0402_drill0p3_tied.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 6 mm meshed at 0.05 mm; top copper rasterised at 0.025 mm",
+   "derived": {
+    "far_ties_xy": [
+     [
+      0.5,
+      0.0
+     ]
+    ]
+   }
+  },
+  {
+   "geometry": {
+    "name": "case7_0402_drill0p3_near",
+    "kind": "phys",
+    "closure": "near",
+    "footprint": "validation case 7 0402, drill 0.3 mm, via pad 0.5 mm (held out)",
+    "stack": {
+     "top_t_mm": 0.035,
+     "depth_mm": 0.1,
+     "near_t_mm": 0.035,
+     "cavity_mm": 0.2,
+     "far_t_mm": 0.035
+    },
+    "window_mm": [
+     -5.0,
+     -3.0,
+     5.0,
+     3.0
+    ],
+    "antipad_mm": 0.65,
+    "plating_mm": 0.025,
+    "top_mesh_mm": 0.025,
+    "pads": [
+     [
+      "rail",
+      "rect",
+      -0.5,
+      0.0,
+      0.5,
+      0.5,
+      0.0
+     ],
+     [
+      "ret",
+      "rect",
+      0.5,
+      0.0,
+      0.5,
+      0.5,
+      0.0
+     ]
+    ],
+    "tracks": [],
+    "vias": [
+     [
+      "rail",
+      -0.5,
+      0.0,
+      0.3,
+      0.5
+     ],
+     [
+      "ret",
+      0.5,
+      0.0,
+      0.3,
+      0.5
+     ]
+    ]
+   },
+   "reference_h": 1.4332093611356887e-10,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/case7_0402_drill0p3_near.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 6 mm meshed at 0.05 mm; top copper rasterised at 0.025 mm",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "case7_0402_half_in_pad_tied",
+    "kind": "phys",
+    "closure": "tied",
+    "footprint": "validation case 7 0402, vias half out of the pads (escape 0.1 mm) (held out)",
+    "stack": {
+     "top_t_mm": 0.035,
+     "depth_mm": 0.1,
+     "near_t_mm": 0.035,
+     "cavity_mm": 0.2,
+     "far_t_mm": 0.035
+    },
+    "window_mm": [
+     -5.0,
+     -3.0,
+     5.0,
+     3.0
+    ],
+    "antipad_mm": 0.65,
+    "plating_mm": 0.025,
+    "top_mesh_mm": 0.025,
+    "pads": [
+     [
+      "rail",
+      "rect",
+      -0.5,
+      0.0,
+      0.5,
+      0.5,
+      0.0
+     ],
+     [
+      "ret",
+      "rect",
+      0.5,
+      0.0,
+      0.5,
+      0.5,
+      0.0
+     ]
+    ],
+    "tracks": [],
+    "vias": [
+     [
+      "rail",
+      -0.85,
+      0.0,
+      0.2,
+      0.4
+     ],
+     [
+      "ret",
+      0.85,
+      0.0,
+      0.2,
+      0.4
+     ]
+    ]
+   },
+   "reference_h": 5.559918781972272e-10,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/case7_0402_half_in_pad_tied.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 6 mm meshed at 0.05 mm; top copper rasterised at 0.025 mm",
+   "derived": {
+    "far_ties_xy": [
+     [
+      0.85,
+      0.0
+     ]
+    ]
+   }
+  },
+  {
+   "geometry": {
+    "name": "case7_0402_half_in_pad_near",
+    "kind": "phys",
+    "closure": "near",
+    "footprint": "validation case 7 0402, vias half out of the pads (escape 0.1 mm) (held out)",
+    "stack": {
+     "top_t_mm": 0.035,
+     "depth_mm": 0.1,
+     "near_t_mm": 0.035,
+     "cavity_mm": 0.2,
+     "far_t_mm": 0.035
+    },
+    "window_mm": [
+     -5.0,
+     -3.0,
+     5.0,
+     3.0
+    ],
+    "antipad_mm": 0.65,
+    "plating_mm": 0.025,
+    "top_mesh_mm": 0.025,
+    "pads": [
+     [
+      "rail",
+      "rect",
+      -0.5,
+      0.0,
+      0.5,
+      0.5,
+      0.0
+     ],
+     [
+      "ret",
+      "rect",
+      0.5,
+      0.0,
+      0.5,
+      0.5,
+      0.0
+     ]
+    ],
+    "tracks": [],
+    "vias": [
+     [
+      "rail",
+      -0.85,
+      0.0,
+      0.2,
+      0.4
+     ],
+     [
+      "ret",
+      0.85,
+      0.0,
+      0.2,
+      0.4
+     ]
+    ]
+   },
+   "reference_h": 2.9022540492579486e-10,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/case7_0402_half_in_pad_near.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 6 mm meshed at 0.05 mm; top copper rasterised at 0.025 mm",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "case7_0402_abutting_tied",
+    "kind": "phys",
+    "closure": "tied",
+    "footprint": "validation case 7 0402, vias abutting the pads (escape 0.2 mm) (held out)",
+    "stack": {
+     "top_t_mm": 0.035,
+     "depth_mm": 0.1,
+     "near_t_mm": 0.035,
+     "cavity_mm": 0.2,
+     "far_t_mm": 0.035
+    },
+    "window_mm": [
+     -5.0,
+     -3.0,
+     5.0,
+     3.0
+    ],
+    "antipad_mm": 0.65,
+    "plating_mm": 0.025,
+    "top_mesh_mm": 0.025,
+    "pads": [
+     [
+      "rail",
+      "rect",
+      -0.5,
+      0.0,
+      0.5,
+      0.5,
+      0.0
+     ],
+     [
+      "ret",
+      "rect",
+      0.5,
+      0.0,
+      0.5,
+      0.5,
+      0.0
+     ]
+    ],
+    "tracks": [
+     [
+      "rail",
+      -0.75,
+      0.0,
+      -0.95,
+      0.0,
+      0.25
+     ],
+     [
+      "ret",
+      0.75,
+      0.0,
+      0.95,
+      0.0,
+      0.25
+     ]
+    ],
+    "vias": [
+     [
+      "rail",
+      -0.95,
+      0.0,
+      0.2,
+      0.4
+     ],
+     [
+      "ret",
+      0.95,
+      0.0,
+      0.2,
+      0.4
+     ]
+    ]
+   },
+   "reference_h": 6.191668413081241e-10,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/case7_0402_abutting_tied.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 6 mm meshed at 0.05 mm; top copper rasterised at 0.025 mm",
+   "derived": {
+    "far_ties_xy": [
+     [
+      0.95,
+      0.0
+     ]
+    ]
+   }
+  },
+  {
+   "geometry": {
+    "name": "case7_0402_abutting_near",
+    "kind": "phys",
+    "closure": "near",
+    "footprint": "validation case 7 0402, vias abutting the pads (escape 0.2 mm) (held out)",
+    "stack": {
+     "top_t_mm": 0.035,
+     "depth_mm": 0.1,
+     "near_t_mm": 0.035,
+     "cavity_mm": 0.2,
+     "far_t_mm": 0.035
+    },
+    "window_mm": [
+     -5.0,
+     -3.0,
+     5.0,
+     3.0
+    ],
+    "antipad_mm": 0.65,
+    "plating_mm": 0.025,
+    "top_mesh_mm": 0.025,
+    "pads": [
+     [
+      "rail",
+      "rect",
+      -0.5,
+      0.0,
+      0.5,
+      0.5,
+      0.0
+     ],
+     [
+      "ret",
+      "rect",
+      0.5,
+      0.0,
+      0.5,
+      0.5,
+      0.0
+     ]
+    ],
+    "tracks": [
+     [
+      "rail",
+      -0.75,
+      0.0,
+      -0.95,
+      0.0,
+      0.25
+     ],
+     [
+      "ret",
+      0.75,
+      0.0,
+      0.95,
+      0.0,
+      0.25
+     ]
+    ],
+    "vias": [
+     [
+      "rail",
+      -0.95,
+      0.0,
+      0.2,
+      0.4
+     ],
+     [
+      "ret",
+      0.95,
+      0.0,
+      0.2,
+      0.4
+     ]
+    ]
+   },
+   "reference_h": 3.379655216556398e-10,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/case7_0402_abutting_near.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 6 mm meshed at 0.05 mm; top copper rasterised at 0.025 mm",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "via_in_pad_0603_tied",
+    "kind": "phys",
+    "closure": "tied",
+    "footprint": "0603, a via in each pad (held out)",
+    "stack": {
+     "top_t_mm": 0.035,
+     "depth_mm": 0.1,
+     "near_t_mm": 0.035,
+     "cavity_mm": 0.2,
+     "far_t_mm": 0.035
+    },
+    "window_mm": [
+     -5.0,
+     -3.0,
+     5.0,
+     3.0
+    ],
+    "antipad_mm": 0.9,
+    "plating_mm": 0.025,
+    "top_mesh_mm": 0.025,
+    "pads": [
+     [
+      "rail",
+      "roundrect",
+      -0.775,
+      0.0,
+      0.9,
+      0.95,
+      0.25
+     ],
+     [
+      "ret",
+      "roundrect",
+      0.775,
+      0.0,
+      0.9,
+      0.95,
+      0.25
+     ]
+    ],
+    "tracks": [],
+    "vias": [
+     [
+      "rail",
+      -0.775,
+      0.0,
+      0.3,
+      0.6
+     ],
+     [
+      "ret",
+      0.775,
+      0.0,
+      0.3,
+      0.6
+     ]
+    ]
+   },
+   "reference_h": 3.904739204805179e-10,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/via_in_pad_0603_tied.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 6 mm meshed at 0.05 mm; top copper rasterised at 0.025 mm",
+   "derived": {
+    "far_ties_xy": [
+     [
+      0.775,
+      0.0
+     ]
+    ]
+   }
+  },
+  {
+   "geometry": {
+    "name": "via_in_pad_0603_near",
+    "kind": "phys",
+    "closure": "near",
+    "footprint": "0603, a via in each pad (held out)",
+    "stack": {
+     "top_t_mm": 0.035,
+     "depth_mm": 0.1,
+     "near_t_mm": 0.035,
+     "cavity_mm": 0.2,
+     "far_t_mm": 0.035
+    },
+    "window_mm": [
+     -5.0,
+     -3.0,
+     5.0,
+     3.0
+    ],
+    "antipad_mm": 0.9,
+    "plating_mm": 0.025,
+    "top_mesh_mm": 0.025,
+    "pads": [
+     [
+      "rail",
+      "roundrect",
+      -0.775,
+      0.0,
+      0.9,
+      0.95,
+      0.25
+     ],
+     [
+      "ret",
+      "roundrect",
+      0.775,
+      0.0,
+      0.9,
+      0.95,
+      0.25
+     ]
+    ],
+    "tracks": [],
+    "vias": [
+     [
+      "rail",
+      -0.775,
+      0.0,
+      0.3,
+      0.6
+     ],
+     [
+      "ret",
+      0.775,
+      0.0,
+      0.3,
+      0.6
+     ]
+    ]
+   },
+   "reference_h": 1.75264606431657e-10,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/via_in_pad_0603_near.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 6 mm meshed at 0.05 mm; top copper rasterised at 0.025 mm",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "case7_0402_ramp_tied",
+    "kind": "phys",
+    "closure": "tied",
+    "footprint": "validation case 7 0402, vias 0.25 mm out of the pads, in the strip term's ramp (held out)",
+    "stack": {
+     "top_t_mm": 0.035,
+     "depth_mm": 0.1,
+     "near_t_mm": 0.035,
+     "cavity_mm": 0.2,
+     "far_t_mm": 0.035
+    },
+    "window_mm": [
+     -5.0,
+     -3.0,
+     5.0,
+     3.0
+    ],
+    "antipad_mm": 0.65,
+    "plating_mm": 0.025,
+    "top_mesh_mm": 0.025,
+    "pads": [
+     [
+      "rail",
+      "rect",
+      -0.5,
+      0.0,
+      0.5,
+      0.5,
+      0.0
+     ],
+     [
+      "ret",
+      "rect",
+      0.5,
+      0.0,
+      0.5,
+      0.5,
+      0.0
+     ]
+    ],
+    "tracks": [
+     [
+      "rail",
+      -0.75,
+      0.0,
+      -1.0,
+      0.0,
+      0.25
+     ],
+     [
+      "ret",
+      0.75,
+      0.0,
+      1.0,
+      0.0,
+      0.25
+     ]
+    ],
+    "vias": [
+     [
+      "rail",
+      -1.0,
+      0.0,
+      0.2,
+      0.4
+     ],
+     [
+      "ret",
+      1.0,
+      0.0,
+      0.2,
+      0.4
+     ]
+    ]
+   },
+   "reference_h": 6.514768863052098e-10,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/case7_0402_ramp_tied.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 6 mm meshed at 0.05 mm; top copper rasterised at 0.025 mm",
+   "derived": {
+    "far_ties_xy": [
+     [
+      1.0,
+      0.0
+     ]
+    ]
+   }
+  },
+  {
+   "geometry": {
+    "name": "case7_0402_ramp_near",
+    "kind": "phys",
+    "closure": "near",
+    "footprint": "validation case 7 0402, vias 0.25 mm out of the pads, in the strip term's ramp (held out)",
+    "stack": {
+     "top_t_mm": 0.035,
+     "depth_mm": 0.1,
+     "near_t_mm": 0.035,
+     "cavity_mm": 0.2,
+     "far_t_mm": 0.035
+    },
+    "window_mm": [
+     -5.0,
+     -3.0,
+     5.0,
+     3.0
+    ],
+    "antipad_mm": 0.65,
+    "plating_mm": 0.025,
+    "top_mesh_mm": 0.025,
+    "pads": [
+     [
+      "rail",
+      "rect",
+      -0.5,
+      0.0,
+      0.5,
+      0.5,
+      0.0
+     ],
+     [
+      "ret",
+      "rect",
+      0.5,
+      0.0,
+      0.5,
+      0.5,
+      0.0
+     ]
+    ],
+    "tracks": [
+     [
+      "rail",
+      -0.75,
+      0.0,
+      -1.0,
+      0.0,
+      0.25
+     ],
+     [
+      "ret",
+      0.75,
+      0.0,
+      1.0,
+      0.0,
+      0.25
+     ]
+    ],
+    "vias": [
+     [
+      "rail",
+      -1.0,
+      0.0,
+      0.2,
+      0.4
+     ],
+     [
+      "ret",
+      1.0,
+      0.0,
+      0.2,
+      0.4
+     ]
+    ]
+   },
+   "reference_h": 3.629751294131002e-10,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/case7_0402_ramp_near.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 6 mm meshed at 0.05 mm; top copper rasterised at 0.025 mm",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "via_tangent_0603_tied",
+    "kind": "phys",
+    "closure": "tied",
+    "footprint": "0603, each via's pad tangent to its pad (escape 0.3 mm) on a 0.25 mm track (held out)",
+    "stack": {
+     "top_t_mm": 0.035,
+     "depth_mm": 0.1,
+     "near_t_mm": 0.035,
+     "cavity_mm": 0.2,
+     "far_t_mm": 0.035
+    },
+    "window_mm": [
+     -5.0,
+     -3.0,
+     5.0,
+     3.0
+    ],
+    "antipad_mm": 0.9,
+    "plating_mm": 0.025,
+    "top_mesh_mm": 0.025,
+    "pads": [
+     [
+      "rail",
+      "roundrect",
+      -0.775,
+      0.0,
+      0.9,
+      0.95,
+      0.25
+     ],
+     [
+      "ret",
+      "roundrect",
+      0.775,
+      0.0,
+      0.9,
+      0.95,
+      0.25
+     ]
+    ],
+    "tracks": [
+     [
+      "rail",
+      -1.225,
+      0.0,
+      -1.525,
+      0.0,
+      0.25
+     ],
+     [
+      "ret",
+      1.225,
+      0.0,
+      1.525,
+      0.0,
+      0.25
+     ]
+    ],
+    "vias": [
+     [
+      "rail",
+      -1.525,
+      0.0,
+      0.3,
+      0.6
+     ],
+     [
+      "ret",
+      1.525,
+      0.0,
+      0.3,
+      0.6
+     ]
+    ]
+   },
+   "reference_h": 6.947256505410015e-10,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/via_tangent_0603_tied.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 6 mm meshed at 0.05 mm; top copper rasterised at 0.025 mm",
+   "derived": {
+    "far_ties_xy": [
+     [
+      1.525,
+      0.0
+     ]
+    ]
+   }
+  },
+  {
+   "geometry": {
+    "name": "via_tangent_0603_near",
+    "kind": "phys",
+    "closure": "near",
+    "footprint": "0603, each via's pad tangent to its pad (escape 0.3 mm) on a 0.25 mm track (held out)",
+    "stack": {
+     "top_t_mm": 0.035,
+     "depth_mm": 0.1,
+     "near_t_mm": 0.035,
+     "cavity_mm": 0.2,
+     "far_t_mm": 0.035
+    },
+    "window_mm": [
+     -5.0,
+     -3.0,
+     5.0,
+     3.0
+    ],
+    "antipad_mm": 0.9,
+    "plating_mm": 0.025,
+    "top_mesh_mm": 0.025,
+    "pads": [
+     [
+      "rail",
+      "roundrect",
+      -0.775,
+      0.0,
+      0.9,
+      0.95,
+      0.25
+     ],
+     [
+      "ret",
+      "roundrect",
+      0.775,
+      0.0,
+      0.9,
+      0.95,
+      0.25
+     ]
+    ],
+    "tracks": [
+     [
+      "rail",
+      -1.225,
+      0.0,
+      -1.525,
+      0.0,
+      0.25
+     ],
+     [
+      "ret",
+      1.225,
+      0.0,
+      1.525,
+      0.0,
+      0.25
+     ]
+    ],
+    "vias": [
+     [
+      "rail",
+      -1.525,
+      0.0,
+      0.3,
+      0.6
+     ],
+     [
+      "ret",
+      1.525,
+      0.0,
+      0.3,
+      0.6
+     ]
+    ]
+   },
+   "reference_h": 3.8327534240447147e-10,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/via_tangent_0603_near.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 6 mm meshed at 0.05 mm; top copper rasterised at 0.025 mm",
+   "derived": {}
+  }
+ ],
+ "path_cases": [
+  {
+   "geometry": {
+    "name": "path_strip_w0.2_h0.1",
+    "kind": "path",
+    "what": "a 0.2 mm VDD trace 20 mm over GND 0.1 mm below, into the edge of a VDD plate",
+    "stack": {
+     "t_mm": 0.035,
+     "gaps_mm": [
+      0.1,
+      0.2,
+      0.2
+     ]
+    },
+    "zones": [
+     [
+      "VDD",
+      "F.Cu",
+      0,
+      -5,
+      10,
+      5
+     ],
+     [
+      "GND",
+      "In1.Cu",
+      -23.5,
+      -5,
+      10,
+      5
+     ]
+    ],
+    "steer": [],
+    "holes": [],
+    "tracks": [
+     [
+      "VDD",
+      "F.Cu",
+      -20,
+      0,
+      1,
+      0,
+      0.2
+     ]
+    ],
+    "pads": [
+     [
+      "R1",
+      "2",
+      "VDD",
+      "F.Cu",
+      -20.5,
+      0.0,
+      1.0,
+      1.0
+     ],
+     [
+      "R1",
+      "1",
+      "SW",
+      "F.Cu",
+      -22.15,
+      0.0,
+      1.0,
+      1.0
+     ]
+    ],
+    "vias": [],
+    "shorts": [
+     [
+      5,
+      0,
+      0.3,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "ports": [
+     [
+      "R1",
+      [
+       "pad",
+       "R1",
+       "2"
+      ],
+      [
+       "under",
+       "R1",
+       "2",
+       "In1.Cu"
+      ]
+     ]
+    ],
+    "roles": {
+     "vrm": "R1"
+    }
+   },
+   "reference_h": 5.961657689324835e-09,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/path_strip_w0.2_h0.1.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9 -p seg -c 1000; 1e+08 Hz; zones as non-uniform planes from 0.5 mm cells, refined under tracks and round contacts; tracks as segments",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "path_strip_w0.2_h0.2",
+    "kind": "path",
+    "what": "a 0.2 mm VDD trace 20 mm over GND 0.2 mm below, into the edge of a VDD plate",
+    "stack": {
+     "t_mm": 0.035,
+     "gaps_mm": [
+      0.2,
+      0.2,
+      0.2
+     ]
+    },
+    "zones": [
+     [
+      "VDD",
+      "F.Cu",
+      0,
+      -5,
+      10,
+      5
+     ],
+     [
+      "GND",
+      "In1.Cu",
+      -23.5,
+      -5,
+      10,
+      5
+     ]
+    ],
+    "steer": [],
+    "holes": [],
+    "tracks": [
+     [
+      "VDD",
+      "F.Cu",
+      -20,
+      0,
+      1,
+      0,
+      0.2
+     ]
+    ],
+    "pads": [
+     [
+      "R1",
+      "2",
+      "VDD",
+      "F.Cu",
+      -20.5,
+      0.0,
+      1.0,
+      1.0
+     ],
+     [
+      "R1",
+      "1",
+      "SW",
+      "F.Cu",
+      -22.15,
+      0.0,
+      1.0,
+      1.0
+     ]
+    ],
+    "vias": [],
+    "shorts": [
+     [
+      5,
+      0,
+      0.3,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "ports": [
+     [
+      "R1",
+      [
+       "pad",
+       "R1",
+       "2"
+      ],
+      [
+       "under",
+       "R1",
+       "2",
+       "In1.Cu"
+      ]
+     ]
+    ],
+    "roles": {
+     "vrm": "R1"
+    }
+   },
+   "reference_h": 8.31549563567673e-09,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/path_strip_w0.2_h0.2.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9 -p seg -c 1000; 1e+08 Hz; zones as non-uniform planes from 0.5 mm cells, refined under tracks and round contacts; tracks as segments",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "path_strip_w0.2_h0.4",
+    "kind": "path",
+    "what": "a 0.2 mm VDD trace 20 mm over GND 0.4 mm below, into the edge of a VDD plate",
+    "stack": {
+     "t_mm": 0.035,
+     "gaps_mm": [
+      0.4,
+      0.2,
+      0.2
+     ]
+    },
+    "zones": [
+     [
+      "VDD",
+      "F.Cu",
+      0,
+      -5,
+      10,
+      5
+     ],
+     [
+      "GND",
+      "In1.Cu",
+      -23.5,
+      -5,
+      10,
+      5
+     ]
+    ],
+    "steer": [],
+    "holes": [],
+    "tracks": [
+     [
+      "VDD",
+      "F.Cu",
+      -20,
+      0,
+      1,
+      0,
+      0.2
+     ]
+    ],
+    "pads": [
+     [
+      "R1",
+      "2",
+      "VDD",
+      "F.Cu",
+      -20.5,
+      0.0,
+      1.0,
+      1.0
+     ],
+     [
+      "R1",
+      "1",
+      "SW",
+      "F.Cu",
+      -22.15,
+      0.0,
+      1.0,
+      1.0
+     ]
+    ],
+    "vias": [],
+    "shorts": [
+     [
+      5,
+      0,
+      0.3,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "ports": [
+     [
+      "R1",
+      [
+       "pad",
+       "R1",
+       "2"
+      ],
+      [
+       "under",
+       "R1",
+       "2",
+       "In1.Cu"
+      ]
+     ]
+    ],
+    "roles": {
+     "vrm": "R1"
+    }
+   },
+   "reference_h": 1.1025824739060163e-08,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/path_strip_w0.2_h0.4.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9 -p seg -c 1000; 1e+08 Hz; zones as non-uniform planes from 0.5 mm cells, refined under tracks and round contacts; tracks as segments",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "path_strip_w0.5_h0.1",
+    "kind": "path",
+    "what": "a 0.5 mm VDD trace 20 mm over GND 0.1 mm below, into the edge of a VDD plate",
+    "stack": {
+     "t_mm": 0.035,
+     "gaps_mm": [
+      0.1,
+      0.2,
+      0.2
+     ]
+    },
+    "zones": [
+     [
+      "VDD",
+      "F.Cu",
+      0,
+      -5,
+      10,
+      5
+     ],
+     [
+      "GND",
+      "In1.Cu",
+      -23.5,
+      -5,
+      10,
+      5
+     ]
+    ],
+    "steer": [],
+    "holes": [],
+    "tracks": [
+     [
+      "VDD",
+      "F.Cu",
+      -20,
+      0,
+      1,
+      0,
+      0.5
+     ]
+    ],
+    "pads": [
+     [
+      "R1",
+      "2",
+      "VDD",
+      "F.Cu",
+      -20.5,
+      0.0,
+      1.0,
+      1.0
+     ],
+     [
+      "R1",
+      "1",
+      "SW",
+      "F.Cu",
+      -22.15,
+      0.0,
+      1.0,
+      1.0
+     ]
+    ],
+    "vias": [],
+    "shorts": [
+     [
+      5,
+      0,
+      0.3,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "ports": [
+     [
+      "R1",
+      [
+       "pad",
+       "R1",
+       "2"
+      ],
+      [
+       "under",
+       "R1",
+       "2",
+       "In1.Cu"
+      ]
+     ]
+    ],
+    "roles": {
+     "vrm": "R1"
+    }
+   },
+   "reference_h": 3.5062948047746186e-09,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/path_strip_w0.5_h0.1.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9 -p seg -c 1000; 1e+08 Hz; zones as non-uniform planes from 0.5 mm cells, refined under tracks and round contacts; tracks as segments",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "path_strip_w0.5_h0.2",
+    "kind": "path",
+    "what": "a 0.5 mm VDD trace 20 mm over GND 0.2 mm below, into the edge of a VDD plate",
+    "stack": {
+     "t_mm": 0.035,
+     "gaps_mm": [
+      0.2,
+      0.2,
+      0.2
+     ]
+    },
+    "zones": [
+     [
+      "VDD",
+      "F.Cu",
+      0,
+      -5,
+      10,
+      5
+     ],
+     [
+      "GND",
+      "In1.Cu",
+      -23.5,
+      -5,
+      10,
+      5
+     ]
+    ],
+    "steer": [],
+    "holes": [],
+    "tracks": [
+     [
+      "VDD",
+      "F.Cu",
+      -20,
+      0,
+      1,
+      0,
+      0.5
+     ]
+    ],
+    "pads": [
+     [
+      "R1",
+      "2",
+      "VDD",
+      "F.Cu",
+      -20.5,
+      0.0,
+      1.0,
+      1.0
+     ],
+     [
+      "R1",
+      "1",
+      "SW",
+      "F.Cu",
+      -22.15,
+      0.0,
+      1.0,
+      1.0
+     ]
+    ],
+    "vias": [],
+    "shorts": [
+     [
+      5,
+      0,
+      0.3,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "ports": [
+     [
+      "R1",
+      [
+       "pad",
+       "R1",
+       "2"
+      ],
+      [
+       "under",
+       "R1",
+       "2",
+       "In1.Cu"
+      ]
+     ]
+    ],
+    "roles": {
+     "vrm": "R1"
+    }
+   },
+   "reference_h": 5.3971669371665e-09,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/path_strip_w0.5_h0.2.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9 -p seg -c 1000; 1e+08 Hz; zones as non-uniform planes from 0.5 mm cells, refined under tracks and round contacts; tracks as segments",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "path_strip_w0.5_h0.4",
+    "kind": "path",
+    "what": "a 0.5 mm VDD trace 20 mm over GND 0.4 mm below, into the edge of a VDD plate",
+    "stack": {
+     "t_mm": 0.035,
+     "gaps_mm": [
+      0.4,
+      0.2,
+      0.2
+     ]
+    },
+    "zones": [
+     [
+      "VDD",
+      "F.Cu",
+      0,
+      -5,
+      10,
+      5
+     ],
+     [
+      "GND",
+      "In1.Cu",
+      -23.5,
+      -5,
+      10,
+      5
+     ]
+    ],
+    "steer": [],
+    "holes": [],
+    "tracks": [
+     [
+      "VDD",
+      "F.Cu",
+      -20,
+      0,
+      1,
+      0,
+      0.5
+     ]
+    ],
+    "pads": [
+     [
+      "R1",
+      "2",
+      "VDD",
+      "F.Cu",
+      -20.5,
+      0.0,
+      1.0,
+      1.0
+     ],
+     [
+      "R1",
+      "1",
+      "SW",
+      "F.Cu",
+      -22.15,
+      0.0,
+      1.0,
+      1.0
+     ]
+    ],
+    "vias": [],
+    "shorts": [
+     [
+      5,
+      0,
+      0.3,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "ports": [
+     [
+      "R1",
+      [
+       "pad",
+       "R1",
+       "2"
+      ],
+      [
+       "under",
+       "R1",
+       "2",
+       "In1.Cu"
+      ]
+     ]
+    ],
+    "roles": {
+     "vrm": "R1"
+    }
+   },
+   "reference_h": 7.860471653377e-09,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/path_strip_w0.5_h0.4.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9 -p seg -c 1000; 1e+08 Hz; zones as non-uniform planes from 0.5 mm cells, refined under tracks and round contacts; tracks as segments",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "path_strip_w2_h0.1",
+    "kind": "path",
+    "what": "a 2 mm VDD trace 20 mm over GND 0.1 mm below, into the edge of a VDD plate",
+    "stack": {
+     "t_mm": 0.035,
+     "gaps_mm": [
+      0.1,
+      0.2,
+      0.2
+     ]
+    },
+    "zones": [
+     [
+      "VDD",
+      "F.Cu",
+      0,
+      -5,
+      10,
+      5
+     ],
+     [
+      "GND",
+      "In1.Cu",
+      -23.5,
+      -5,
+      10,
+      5
+     ]
+    ],
+    "steer": [],
+    "holes": [],
+    "tracks": [
+     [
+      "VDD",
+      "F.Cu",
+      -20,
+      0,
+      1,
+      0,
+      2.0
+     ]
+    ],
+    "pads": [
+     [
+      "R1",
+      "2",
+      "VDD",
+      "F.Cu",
+      -20.5,
+      0.0,
+      1.0,
+      2.0
+     ],
+     [
+      "R1",
+      "1",
+      "SW",
+      "F.Cu",
+      -22.15,
+      0.0,
+      1.0,
+      1.0
+     ]
+    ],
+    "vias": [],
+    "shorts": [
+     [
+      5,
+      0,
+      0.3,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "ports": [
+     [
+      "R1",
+      [
+       "pad",
+       "R1",
+       "2"
+      ],
+      [
+       "under",
+       "R1",
+       "2",
+       "In1.Cu"
+      ]
+     ]
+    ],
+    "roles": {
+     "vrm": "R1"
+    }
+   },
+   "reference_h": 1.2872324473318022e-09,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/path_strip_w2_h0.1.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9 -p seg -c 1000; 1e+08 Hz; zones as non-uniform planes from 0.5 mm cells, refined under tracks and round contacts; tracks as segments",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "path_strip_w2_h0.2",
+    "kind": "path",
+    "what": "a 2 mm VDD trace 20 mm over GND 0.2 mm below, into the edge of a VDD plate",
+    "stack": {
+     "t_mm": 0.035,
+     "gaps_mm": [
+      0.2,
+      0.2,
+      0.2
+     ]
+    },
+    "zones": [
+     [
+      "VDD",
+      "F.Cu",
+      0,
+      -5,
+      10,
+      5
+     ],
+     [
+      "GND",
+      "In1.Cu",
+      -23.5,
+      -5,
+      10,
+      5
+     ]
+    ],
+    "steer": [],
+    "holes": [],
+    "tracks": [
+     [
+      "VDD",
+      "F.Cu",
+      -20,
+      0,
+      1,
+      0,
+      2.0
+     ]
+    ],
+    "pads": [
+     [
+      "R1",
+      "2",
+      "VDD",
+      "F.Cu",
+      -20.5,
+      0.0,
+      1.0,
+      2.0
+     ],
+     [
+      "R1",
+      "1",
+      "SW",
+      "F.Cu",
+      -22.15,
+      0.0,
+      1.0,
+      1.0
+     ]
+    ],
+    "vias": [],
+    "shorts": [
+     [
+      5,
+      0,
+      0.3,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "ports": [
+     [
+      "R1",
+      [
+       "pad",
+       "R1",
+       "2"
+      ],
+      [
+       "under",
+       "R1",
+       "2",
+       "In1.Cu"
+      ]
+     ]
+    ],
+    "roles": {
+     "vrm": "R1"
+    }
+   },
+   "reference_h": 2.2261161045206493e-09,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/path_strip_w2_h0.2.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9 -p seg -c 1000; 1e+08 Hz; zones as non-uniform planes from 0.5 mm cells, refined under tracks and round contacts; tracks as segments",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "path_strip_w2_h0.4",
+    "kind": "path",
+    "what": "a 2 mm VDD trace 20 mm over GND 0.4 mm below, into the edge of a VDD plate",
+    "stack": {
+     "t_mm": 0.035,
+     "gaps_mm": [
+      0.4,
+      0.2,
+      0.2
+     ]
+    },
+    "zones": [
+     [
+      "VDD",
+      "F.Cu",
+      0,
+      -5,
+      10,
+      5
+     ],
+     [
+      "GND",
+      "In1.Cu",
+      -23.5,
+      -5,
+      10,
+      5
+     ]
+    ],
+    "steer": [],
+    "holes": [],
+    "tracks": [
+     [
+      "VDD",
+      "F.Cu",
+      -20,
+      0,
+      1,
+      0,
+      2.0
+     ]
+    ],
+    "pads": [
+     [
+      "R1",
+      "2",
+      "VDD",
+      "F.Cu",
+      -20.5,
+      0.0,
+      1.0,
+      2.0
+     ],
+     [
+      "R1",
+      "1",
+      "SW",
+      "F.Cu",
+      -22.15,
+      0.0,
+      1.0,
+      1.0
+     ]
+    ],
+    "vias": [],
+    "shorts": [
+     [
+      5,
+      0,
+      0.3,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "ports": [
+     [
+      "R1",
+      [
+       "pad",
+       "R1",
+       "2"
+      ],
+      [
+       "under",
+       "R1",
+       "2",
+       "In1.Cu"
+      ]
+     ]
+    ],
+    "roles": {
+     "vrm": "R1"
+    }
+   },
+   "reference_h": 3.75233243130038e-09,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/path_strip_w2_h0.4.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9 -p seg -c 1000; 1e+08 Hz; zones as non-uniform planes from 0.5 mm cells, refined under tracks and round contacts; tracks as segments",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "path_l_via",
+    "kind": "path",
+    "what": "an L-shaped 0.3 mm VDD trace (10 + 10 mm) over GND on In1 ending on a via into the VDD plate on In2",
+    "stack": {
+     "t_mm": 0.035,
+     "gaps_mm": [
+      0.2,
+      0.2,
+      0.2
+     ]
+    },
+    "zones": [
+     [
+      "GND",
+      "In1.Cu",
+      -13,
+      -3,
+      5,
+      18
+     ],
+     [
+      "VDD",
+      "In2.Cu",
+      -5,
+      8,
+      5,
+      18
+     ]
+    ],
+    "steer": [],
+    "holes": [
+     [
+      "In1.Cu",
+      -0.4,
+      9.6,
+      0.4,
+      10.4
+     ]
+    ],
+    "tracks": [
+     [
+      "VDD",
+      "F.Cu",
+      -10,
+      0,
+      0,
+      0,
+      0.3
+     ],
+     [
+      "VDD",
+      "F.Cu",
+      0,
+      0,
+      0,
+      10,
+      0.3
+     ]
+    ],
+    "pads": [
+     [
+      "R1",
+      "2",
+      "VDD",
+      "F.Cu",
+      -10.5,
+      0.0,
+      1.0,
+      1.0
+     ],
+     [
+      "R1",
+      "1",
+      "SW",
+      "F.Cu",
+      -12.15,
+      0.0,
+      1.0,
+      1.0
+     ]
+    ],
+    "vias": [
+     [
+      "VDD",
+      0,
+      10,
+      0.3,
+      0.6,
+      "F.Cu",
+      "B.Cu"
+     ]
+    ],
+    "shorts": [
+     [
+      0,
+      15,
+      0.3,
+      "In1.Cu",
+      "In2.Cu"
+     ]
+    ],
+    "ports": [
+     [
+      "R1",
+      [
+       "pad",
+       "R1",
+       "2"
+      ],
+      [
+       "under",
+       "R1",
+       "2",
+       "In1.Cu"
+      ]
+     ]
+    ],
+    "roles": {
+     "vrm": "R1"
+    }
+   },
+   "reference_h": 6.974631155621822e-09,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/path_l_via.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9 -p seg -c 1000; 1e+08 Hz; zones as non-uniform planes from 0.5 mm cells, refined under tracks and round contacts; tracks as segments",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "path_pour_4via",
+    "kind": "path",
+    "what": "a 5 x 10 mm VDD pour on F.Cu fed at one end through a 2 mm, 1 mm wide stub, leaving through 4 vias into the VDD plate on In1; GND on In2 under everything",
+    "stack": {
+     "t_mm": 0.035,
+     "gaps_mm": [
+      0.2,
+      0.2,
+      0.2
+     ]
+    },
+    "zones": [
+     [
+      "VDD",
+      "F.Cu",
+      -10,
+      -2.5,
+      -0.2,
+      2.5
+     ],
+     [
+      "VDD",
+      "In1.Cu",
+      -0.8,
+      -5,
+      10,
+      5
+     ],
+     [
+      "GND",
+      "In2.Cu",
+      -16,
+      -5,
+      10,
+      5
+     ]
+    ],
+    "steer": [
+     [
+      "GND",
+      "In1.Cu",
+      12,
+      -5,
+      14,
+      5
+     ]
+    ],
+    "holes": [],
+    "tracks": [
+     [
+      "VDD",
+      "F.Cu",
+      -11.5,
+      0,
+      -9.5,
+      0,
+      1.0
+     ]
+    ],
+    "pads": [
+     [
+      "R1",
+      "2",
+      "VDD",
+      "F.Cu",
+      -12.0,
+      0.0,
+      1.0,
+      1.0
+     ],
+     [
+      "R1",
+      "1",
+      "SW",
+      "F.Cu",
+      -13.65,
+      0.0,
+      1.0,
+      1.0
+     ]
+    ],
+    "vias": [
+     [
+      "VDD",
+      -0.5,
+      -1.875,
+      0.3,
+      0.6,
+      "F.Cu",
+      "In1.Cu"
+     ],
+     [
+      "VDD",
+      -0.5,
+      -0.625,
+      0.3,
+      0.6,
+      "F.Cu",
+      "In1.Cu"
+     ],
+     [
+      "VDD",
+      -0.5,
+      0.625,
+      0.3,
+      0.6,
+      "F.Cu",
+      "In1.Cu"
+     ],
+     [
+      "VDD",
+      -0.5,
+      1.875,
+      0.3,
+      0.6,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "shorts": [
+     [
+      5,
+      0,
+      0.3,
+      "In1.Cu",
+      "In2.Cu"
+     ]
+    ],
+    "ports": [
+     [
+      "R1",
+      [
+       "pad",
+       "R1",
+       "2"
+      ],
+      [
+       "under",
+       "R1",
+       "2",
+       "In2.Cu"
+      ]
+     ]
+    ],
+    "roles": {
+     "vrm": "R1"
+    }
+   },
+   "reference_h": 1.4802889848517022e-09,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/path_pour_4via.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9 -p seg -c 1000; 1e+08 Hz; zones as non-uniform planes from 0.5 mm cells, refined under tracks and round contacts; tracks as segments",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "path_pour_4via_dc",
+    "kind": "path",
+    "what": "path_pour_4via's VDD copper alone (pad, stub, pour, 4 barrels to In1 tied): its DC resistance",
+    "stack": {
+     "t_mm": 0.035,
+     "gaps_mm": [
+      0.2,
+      0.2,
+      0.2
+     ]
+    },
+    "zones": [
+     [
+      "VDD",
+      "F.Cu",
+      -10,
+      -2.5,
+      -0.2,
+      2.5
+     ]
+    ],
+    "steer": [],
+    "holes": [],
+    "tracks": [
+     [
+      "VDD",
+      "F.Cu",
+      -11.5,
+      0,
+      -9.5,
+      0,
+      1.0
+     ]
+    ],
+    "pads": [
+     [
+      "R1",
+      "2",
+      "VDD",
+      "F.Cu",
+      -12.0,
+      0.0,
+      1.0,
+      1.0
+     ],
+     [
+      "R1",
+      "1",
+      "SW",
+      "F.Cu",
+      -13.65,
+      0.0,
+      1.0,
+      1.0
+     ]
+    ],
+    "vias": [
+     [
+      "VDD",
+      -0.5,
+      -1.875,
+      0.3,
+      0.6,
+      "F.Cu",
+      "In1.Cu"
+     ],
+     [
+      "VDD",
+      -0.5,
+      -0.625,
+      0.3,
+      0.6,
+      "F.Cu",
+      "In1.Cu"
+     ],
+     [
+      "VDD",
+      -0.5,
+      0.625,
+      0.3,
+      0.6,
+      "F.Cu",
+      "In1.Cu"
+     ],
+     [
+      "VDD",
+      -0.5,
+      1.875,
+      0.3,
+      0.6,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "shorts": [],
+    "freq_hz": 1.0,
+    "fh_scale": 0.25,
+    "ports": [
+     [
+      "R1",
+      [
+       "pad",
+       "R1",
+       "2"
+      ],
+      [
+       "vias",
+       "In1.Cu"
+      ]
+     ]
+    ],
+    "roles": {
+     "vrm": "R1"
+    }
+   },
+   "reference_h": null,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/path_pour_4via_dc.inp",
+   "reference_r_ohm": 0.00189806,
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9 -p seg -c 1000; 1 Hz; zones as non-uniform planes from 0.125 mm cells, refined under tracks and round contacts (cells x 0.25); tracks as segments",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "path_far_ref",
+    "kind": "path",
+    "what": "a 0.3 mm VDD trace on F.Cu, 15 mm, with no copper under it on In1: its reference is the GND on In2; a via into the VDD plate on In1",
+    "stack": {
+     "t_mm": 0.035,
+     "gaps_mm": [
+      0.2,
+      0.2,
+      0.2
+     ]
+    },
+    "zones": [
+     [
+      "VDD",
+      "In1.Cu",
+      0,
+      -5,
+      10,
+      5
+     ],
+     [
+      "GND",
+      "In2.Cu",
+      -18.5,
+      -5,
+      10,
+      5
+     ]
+    ],
+    "steer": [],
+    "holes": [],
+    "tracks": [
+     [
+      "VDD",
+      "F.Cu",
+      -15,
+      0,
+      0.5,
+      0,
+      0.3
+     ]
+    ],
+    "pads": [
+     [
+      "R1",
+      "2",
+      "VDD",
+      "F.Cu",
+      -15.5,
+      0.0,
+      1.0,
+      1.0
+     ],
+     [
+      "R1",
+      "1",
+      "SW",
+      "F.Cu",
+      -17.15,
+      0.0,
+      1.0,
+      1.0
+     ]
+    ],
+    "vias": [
+     [
+      "VDD",
+      0.5,
+      0,
+      0.3,
+      0.6,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "shorts": [
+     [
+      5.5,
+      0,
+      0.3,
+      "In1.Cu",
+      "In2.Cu"
+     ]
+    ],
+    "ports": [
+     [
+      "R1",
+      [
+       "pad",
+       "R1",
+       "2"
+      ],
+      [
+       "under",
+       "R1",
+       "2",
+       "In2.Cu"
+      ]
+     ]
+    ],
+    "roles": {
+     "vrm": "R1"
+    }
+   },
+   "reference_h": 7.521646695028665e-09,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/path_far_ref.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9 -p seg -c 1000; 1e+08 Hz; zones as non-uniform planes from 0.5 mm cells, refined under tracks and round contacts; tracks as segments",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "path_two_decaps",
+    "kind": "path",
+    "what": "two 0402 decaps on one 0.5 mm VDD trace to the F.Cu VDD plate (C1 at its far end, 20 mm out, C2 halfway), each GND pad's via into the GND on In1 under everything",
+    "stack": {
+     "t_mm": 0.035,
+     "gaps_mm": [
+      0.2,
+      0.2,
+      0.2
+     ]
+    },
+    "zones": [
+     [
+      "VDD",
+      "F.Cu",
+      0,
+      -5,
+      10,
+      5
+     ],
+     [
+      "GND",
+      "In1.Cu",
+      -24,
+      -5,
+      10,
+      5
+     ]
+    ],
+    "steer": [],
+    "holes": [],
+    "tracks": [
+     [
+      "VDD",
+      "F.Cu",
+      -20.25,
+      0,
+      1,
+      0,
+      0.5
+     ]
+    ],
+    "pads": [
+     [
+      "C1",
+      "1",
+      "VDD",
+      "F.Cu",
+      -20.25,
+      0,
+      0.6,
+      0.5
+     ],
+     [
+      "C1",
+      "2",
+      "GND",
+      "F.Cu",
+      -20.25,
+      -1,
+      0.6,
+      0.5
+     ],
+     [
+      "C2",
+      "1",
+      "VDD",
+      "F.Cu",
+      -10,
+      0,
+      0.6,
+      0.5
+     ],
+     [
+      "C2",
+      "2",
+      "GND",
+      "F.Cu",
+      -10,
+      -1,
+      0.6,
+      0.5
+     ]
+    ],
+    "vias": [
+     [
+      "GND",
+      -20.25,
+      -1,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ],
+     [
+      "GND",
+      -10,
+      -1,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "shorts": [
+     [
+      5,
+      0,
+      0.3,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "ports": [
+     [
+      "C1",
+      [
+       "pad",
+       "C1",
+       "1"
+      ],
+      [
+       "pad",
+       "C1",
+       "2"
+      ]
+     ],
+     [
+      "C2",
+      [
+       "pad",
+       "C2",
+       "1"
+      ],
+      [
+       "pad",
+       "C2",
+       "2"
+      ]
+     ]
+    ],
+    "roles": {
+     "decaps": [
+      "C1",
+      "C2"
+     ]
+    }
+   },
+   "reference_h": 5.375872005780804e-09,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/path_two_decaps.inp",
+   "reference_matrix_h": [
+    [
+     5.375872005780804e-09,
+     2.790113476355399e-09
+    ],
+    [
+     2.7902248848155636e-09,
+     2.9054371481197864e-09
+    ]
+   ],
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9 -p seg -c 1000; 1e+08 Hz; zones as non-uniform planes from 0.5 mm cells, refined under tracks and round contacts; tracks as segments",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "path_trace_over_own_gnd",
+    "kind": "path",
+    "what": "a 0.2 mm, 10 mm VDD trace at h 0.2 mm over its own decap's GND pour island",
+    "stack": {
+     "t_mm": 0.035,
+     "gaps_mm": [
+      0.2,
+      0.2,
+      0.2
+     ]
+    },
+    "zones": [
+     [
+      "VDD",
+      "F.Cu",
+      0,
+      -5,
+      10,
+      5
+     ],
+     [
+      "GND",
+      "In1.Cu",
+      -16,
+      -5,
+      10,
+      5
+     ],
+     [
+      "GND",
+      "In2.Cu",
+      -16,
+      -5,
+      10,
+      5
+     ]
+    ],
+    "steer": [],
+    "holes": [],
+    "tracks": [
+     [
+      "VDD",
+      "F.Cu",
+      -10.25,
+      0,
+      1,
+      0,
+      0.2
+     ]
+    ],
+    "pads": [
+     [
+      "C1",
+      "1",
+      "VDD",
+      "F.Cu",
+      -10.25,
+      0,
+      0.5,
+      0.6
+     ],
+     [
+      "C1",
+      "2",
+      "GND",
+      "F.Cu",
+      -11.25,
+      0,
+      0.5,
+      0.6
+     ]
+    ],
+    "vias": [
+     [
+      "GND",
+      -11.25,
+      0,
+      0.2,
+      0.4,
+      "F.Cu",
+      "B.Cu"
+     ]
+    ],
+    "shorts": [
+     [
+      5,
+      0,
+      0.3,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "ports": [
+     [
+      "C1",
+      [
+       "pad",
+       "C1",
+       "1"
+      ],
+      [
+       "pad",
+       "C1",
+       "2"
+      ]
+     ]
+    ],
+    "roles": {
+     "decaps": [
+      "C1"
+     ]
+    }
+   },
+   "reference_h": 4.497241226947687e-09,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/path_trace_over_own_gnd.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9 -p seg -c 1000; 1e+08 Hz; zones as non-uniform planes from 0.5 mm cells, refined under tracks and round contacts; tracks as segments",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "path_twin_narrow",
+    "kind": "path",
+    "what": "a 0.2 mm VDD trace on F.Cu over a 0.2 mm GND trace on In1 (10 mm, C1's two islands), no plane beyond",
+    "stack": {
+     "t_mm": 0.035,
+     "gaps_mm": [
+      0.2,
+      0.2,
+      0.2
+     ]
+    },
+    "zones": [
+     [
+      "VDD",
+      "F.Cu",
+      0,
+      -5,
+      10,
+      5
+     ],
+     [
+      "GND",
+      "In1.Cu",
+      0,
+      -5,
+      10,
+      5
+     ]
+    ],
+    "steer": [],
+    "holes": [],
+    "tracks": [
+     [
+      "VDD",
+      "F.Cu",
+      -10.25,
+      0,
+      1,
+      0,
+      0.2
+     ],
+     [
+      "GND",
+      "In1.Cu",
+      -11.25,
+      0,
+      1,
+      0,
+      0.2
+     ]
+    ],
+    "pads": [
+     [
+      "C1",
+      "1",
+      "VDD",
+      "F.Cu",
+      -10.25,
+      0,
+      0.5,
+      0.6
+     ],
+     [
+      "C1",
+      "2",
+      "GND",
+      "F.Cu",
+      -11.25,
+      0,
+      0.5,
+      0.6
+     ]
+    ],
+    "vias": [
+     [
+      "GND",
+      -11.25,
+      0,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "shorts": [
+     [
+      5,
+      0,
+      0.3,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "ports": [
+     [
+      "C1",
+      [
+       "pad",
+       "C1",
+       "1"
+      ],
+      [
+       "pad",
+       "C1",
+       "2"
+      ]
+     ]
+    ],
+    "roles": {
+     "decaps": [
+      "C1"
+     ]
+    }
+   },
+   "reference_h": 6.577093938766885e-09,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/path_twin_narrow.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9 -p seg -c 1000; 1e+08 Hz; zones as non-uniform planes from 0.5 mm cells, refined under tracks and round contacts; tracks as segments",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "path_stacked_parallel",
+    "kind": "path",
+    "what": "GND pours A (F.Cu) and B (In1), 5 x 20 mm, stitched at both ends, carrying C1's GND current the same way into the In1 GND plate; C1's VDD current back on a VDD pour on B.Cu under them",
+    "stack": {
+     "t_mm": 0.035,
+     "gaps_mm": [
+      0.2,
+      0.2,
+      0.2
+     ]
+    },
+    "zones": [
+     [
+      "GND",
+      "F.Cu",
+      -21,
+      -2.5,
+      -1,
+      2.5
+     ],
+     [
+      "GND",
+      "In1.Cu",
+      -21,
+      -2.5,
+      0,
+      2.5
+     ],
+     [
+      "GND",
+      "In1.Cu",
+      0,
+      -5,
+      10,
+      5
+     ],
+     [
+      "VDD",
+      "In2.Cu",
+      0,
+      -5,
+      10,
+      5
+     ],
+     [
+      "VDD",
+      "B.Cu",
+      -23.5,
+      -3.5,
+      1.5,
+      3.5
+     ]
+    ],
+    "steer": [
+     [
+      "GND",
+      "In2.Cu",
+      12,
+      -5,
+      14,
+      5
+     ]
+    ],
+    "holes": [],
+    "tracks": [],
+    "pads": [
+     [
+      "C1",
+      "2",
+      "GND",
+      "F.Cu",
+      -20.5,
+      0,
+      1.0,
+      5.0
+     ],
+     [
+      "C1",
+      "1",
+      "VDD",
+      "F.Cu",
+      -22.5,
+      0,
+      1.0,
+      5.0
+     ]
+    ],
+    "vias": [
+     [
+      "GND",
+      -20.5,
+      -2,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ],
+     [
+      "GND",
+      -20.5,
+      0,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ],
+     [
+      "GND",
+      -20.5,
+      2,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ],
+     [
+      "GND",
+      -1.5,
+      -2,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ],
+     [
+      "GND",
+      -1.5,
+      0,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ],
+     [
+      "GND",
+      -1.5,
+      2,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ],
+     [
+      "VDD",
+      -22.5,
+      -2,
+      0.3,
+      0.6,
+      "F.Cu",
+      "B.Cu"
+     ],
+     [
+      "VDD",
+      -22.5,
+      0,
+      0.3,
+      0.6,
+      "F.Cu",
+      "B.Cu"
+     ],
+     [
+      "VDD",
+      -22.5,
+      2,
+      0.3,
+      0.6,
+      "F.Cu",
+      "B.Cu"
+     ],
+     [
+      "VDD",
+      1,
+      -2,
+      0.3,
+      0.6,
+      "In2.Cu",
+      "B.Cu"
+     ],
+     [
+      "VDD",
+      1,
+      0,
+      0.3,
+      0.6,
+      "In2.Cu",
+      "B.Cu"
+     ],
+     [
+      "VDD",
+      1,
+      2,
+      0.3,
+      0.6,
+      "In2.Cu",
+      "B.Cu"
+     ]
+    ],
+    "shorts": [
+     [
+      5,
+      0,
+      0.3,
+      "In1.Cu",
+      "In2.Cu"
+     ]
+    ],
+    "ports": [
+     [
+      "C1",
+      [
+       "pad",
+       "C1",
+       "1"
+      ],
+      [
+       "pad",
+       "C1",
+       "2"
+      ]
+     ]
+    ],
+    "roles": {
+     "decaps": [
+      "C1"
+     ]
+    }
+   },
+   "reference_h": 2.3480447064233506e-09,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/path_stacked_parallel.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9 -p seg -c 1000; 1e+08 Hz; zones as non-uniform planes from 0.5 mm cells, refined under tracks and round contacts; tracks as segments",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "path_out_and_back",
+    "kind": "path",
+    "what": "C1's GND current out 20 mm on a 5 mm GND pour on F.Cu to a row of vias, back on a 5 mm GND pour on In1 under it into the In1 GND plate; C1's VDD pad on the F.Cu VDD plate",
+    "stack": {
+     "t_mm": 0.035,
+     "gaps_mm": [
+      0.2,
+      0.2,
+      0.2
+     ]
+    },
+    "zones": [
+     [
+      "VDD",
+      "F.Cu",
+      0,
+      -5,
+      10,
+      5
+     ],
+     [
+      "GND",
+      "F.Cu",
+      -21,
+      -2.5,
+      -0.5,
+      2.5
+     ],
+     [
+      "GND",
+      "In1.Cu",
+      -21,
+      -2.5,
+      0,
+      2.5
+     ],
+     [
+      "GND",
+      "In1.Cu",
+      0,
+      -5,
+      10,
+      5
+     ]
+    ],
+    "steer": [],
+    "holes": [],
+    "tracks": [],
+    "pads": [
+     [
+      "C1",
+      "2",
+      "GND",
+      "F.Cu",
+      -1,
+      0,
+      1.0,
+      5.0
+     ],
+     [
+      "C1",
+      "1",
+      "VDD",
+      "F.Cu",
+      1,
+      0,
+      1.0,
+      5.0
+     ]
+    ],
+    "vias": [
+     [
+      "GND",
+      -20.5,
+      -2,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ],
+     [
+      "GND",
+      -20.5,
+      -1,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ],
+     [
+      "GND",
+      -20.5,
+      0,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ],
+     [
+      "GND",
+      -20.5,
+      1,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ],
+     [
+      "GND",
+      -20.5,
+      2,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "shorts": [
+     [
+      5,
+      0,
+      0.3,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "ports": [
+     [
+      "C1",
+      [
+       "pad",
+       "C1",
+       "1"
+      ],
+      [
+       "pad",
+       "C1",
+       "2"
+      ]
+     ]
+    ],
+    "roles": {
+     "decaps": [
+      "C1"
+     ]
+    }
+   },
+   "reference_h": 1.2672218963368582e-09,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/path_out_and_back.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9 -p seg -c 1000; 1e+08 Hz; zones as non-uniform planes from 0.5 mm cells, refined under tracks and round contacts; tracks as segments",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "path_pad_over_own_pour",
+    "kind": "path",
+    "what": "an 0603 decap at the edge of the F.Cu VDD plate, its VDD pad on the plate, its GND pad over its own GND pour island on In1, fed by a via at the pad's outer end, the pour running back under the pads into the In1 GND plate",
+    "stack": {
+     "t_mm": 0.035,
+     "gaps_mm": [
+      0.2,
+      0.2,
+      0.2
+     ]
+    },
+    "zones": [
+     [
+      "VDD",
+      "F.Cu",
+      0,
+      -5,
+      10,
+      5
+     ],
+     [
+      "GND",
+      "In1.Cu",
+      -3,
+      -1.5,
+      0,
+      1.5
+     ],
+     [
+      "GND",
+      "In1.Cu",
+      0,
+      -5,
+      10,
+      5
+     ]
+    ],
+    "steer": [],
+    "holes": [],
+    "tracks": [],
+    "pads": [
+     [
+      "C1",
+      "1",
+      "VDD",
+      "F.Cu",
+      0.55,
+      0,
+      0.9,
+      0.95
+     ],
+     [
+      "C1",
+      "2",
+      "GND",
+      "F.Cu",
+      -1.0,
+      0,
+      0.9,
+      0.95
+     ]
+    ],
+    "vias": [
+     [
+      "GND",
+      -1.3,
+      0,
+      0.3,
+      0.6,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "shorts": [
+     [
+      5,
+      0,
+      0.3,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "ports": [
+     [
+      "C1",
+      [
+       "pad",
+       "C1",
+       "1"
+      ],
+      [
+       "pad",
+       "C1",
+       "2"
+      ]
+     ]
+    ],
+    "roles": {
+     "decaps": [
+      "C1"
+     ]
+    }
+   },
+   "reference_h": 5.178615369312709e-10,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/path_pad_over_own_pour.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9 -p seg -c 1000; 1e+08 Hz; zones as non-uniform planes from 0.5 mm cells, refined under tracks and round contacts; tracks as segments",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "path_bridge_split_plane",
+    "kind": "path",
+    "what": "the F.Cu VDD plate split in two (A x -20..-10, B x 0..10), joined only by a 10 mm, 0.5 mm F.Cu trace; C1 on A, the loop closed across the cavity on B",
+    "stack": {
+     "t_mm": 0.035,
+     "gaps_mm": [
+      0.2,
+      0.2,
+      0.2
+     ]
+    },
+    "zones": [
+     [
+      "VDD",
+      "F.Cu",
+      -20,
+      -5,
+      -10,
+      5
+     ],
+     [
+      "VDD",
+      "F.Cu",
+      0,
+      -5,
+      10,
+      5
+     ],
+     [
+      "GND",
+      "In1.Cu",
+      -22,
+      -6,
+      12,
+      6
+     ]
+    ],
+    "steer": [],
+    "holes": [
+     [
+      "F.Cu",
+      -14.85,
+      -0.35,
+      -14.15,
+      0.35
+     ]
+    ],
+    "tracks": [
+     [
+      "VDD",
+      "F.Cu",
+      -11,
+      0,
+      1,
+      0,
+      0.5
+     ]
+    ],
+    "pads": [
+     [
+      "C1",
+      "1",
+      "VDD",
+      "F.Cu",
+      -15.5,
+      0,
+      0.5,
+      0.5
+     ],
+     [
+      "C1",
+      "2",
+      "GND",
+      "F.Cu",
+      -14.5,
+      0,
+      0.5,
+      0.5
+     ]
+    ],
+    "vias": [
+     [
+      "GND",
+      -14.5,
+      0,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "shorts": [
+     [
+      5,
+      0,
+      0.3,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "ports": [
+     [
+      "C1",
+      [
+       "pad",
+       "C1",
+       "1"
+      ],
+      [
+       "pad",
+       "C1",
+       "2"
+      ]
+     ]
+    ],
+    "roles": {
+     "decaps": [
+      "C1"
+     ]
+    }
+   },
+   "reference_h": 3.2191952029311488e-09,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/path_bridge_split_plane.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9 -p seg -c 1000; 1e+08 Hz; zones as non-uniform planes from 0.5 mm cells, refined under tracks and round contacts; tracks as segments",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "path_both_nets",
+    "kind": "path",
+    "what": "an 0603 decap whose VDD pad sits on a 0.3 mm VDD trace to the F.Cu plate and whose GND pad sits on a GND pour island on F.Cu, two vias into the GND on In1 under everything",
+    "stack": {
+     "t_mm": 0.035,
+     "gaps_mm": [
+      0.2,
+      0.2,
+      0.2
+     ]
+    },
+    "zones": [
+     [
+      "VDD",
+      "F.Cu",
+      0,
+      -5,
+      10,
+      5
+     ],
+     [
+      "GND",
+      "F.Cu",
+      -10,
+      -2,
+      -7.1,
+      2
+     ],
+     [
+      "GND",
+      "In1.Cu",
+      -12,
+      -5,
+      10,
+      5
+     ]
+    ],
+    "steer": [],
+    "holes": [],
+    "tracks": [
+     [
+      "VDD",
+      "F.Cu",
+      -6,
+      0,
+      1,
+      0,
+      0.3
+     ]
+    ],
+    "pads": [
+     [
+      "C1",
+      "1",
+      "VDD",
+      "F.Cu",
+      -6,
+      0,
+      0.9,
+      0.95
+     ],
+     [
+      "C1",
+      "2",
+      "GND",
+      "F.Cu",
+      -7.55,
+      0,
+      0.9,
+      0.95
+     ]
+    ],
+    "vias": [
+     [
+      "GND",
+      -9.5,
+      -1,
+      0.3,
+      0.6,
+      "F.Cu",
+      "In1.Cu"
+     ],
+     [
+      "GND",
+      -9.5,
+      1,
+      0.3,
+      0.6,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "shorts": [
+     [
+      5,
+      0,
+      0.3,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "ports": [
+     [
+      "C1",
+      [
+       "pad",
+       "C1",
+       "1"
+      ],
+      [
+       "pad",
+       "C1",
+       "2"
+      ]
+     ]
+    ],
+    "roles": {
+     "decaps": [
+      "C1"
+     ]
+    }
+   },
+   "reference_h": 2.4918730284954962e-09,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/path_both_nets.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9 -p seg -c 1000; 1e+08 Hz; zones as non-uniform planes from 0.5 mm cells, refined under tracks and round contacts; tracks as segments",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "path_mixed_gnd_trace",
+    "kind": "path",
+    "what": "an 0402 whose VDD via in its pad enters the In2 VDD plate and whose GND pad's 0.25 mm F.Cu trace (5.3 mm, through R2's GND pad) ends on two vias into the In1 GND plate",
+    "stack": {
+     "t_mm": 0.035,
+     "gaps_mm": [
+      0.2,
+      0.2,
+      0.2
+     ]
+    },
+    "zones": [
+     [
+      "GND",
+      "In1.Cu",
+      -16,
+      -5,
+      10,
+      5
+     ],
+     [
+      "VDD",
+      "In2.Cu",
+      -16,
+      -5,
+      10,
+      5
+     ]
+    ],
+    "steer": [],
+    "holes": [
+     [
+      "In1.Cu",
+      -6.4,
+      -0.4,
+      -5.6,
+      0.4
+     ]
+    ],
+    "tracks": [
+     [
+      "GND",
+      "F.Cu",
+      -7,
+      0,
+      -9.6,
+      0,
+      0.25
+     ],
+     [
+      "GND",
+      "F.Cu",
+      -9.9,
+      0,
+      -12,
+      0,
+      0.25
+     ],
+     [
+      "GND",
+      "F.Cu",
+      -12,
+      0,
+      -12,
+      0.8,
+      0.25
+     ]
+    ],
+    "pads": [
+     [
+      "C1",
+      "1",
+      "VDD",
+      "F.Cu",
+      -6,
+      0,
+      0.59,
+      0.64
+     ],
+     [
+      "C1",
+      "2",
+      "GND",
+      "F.Cu",
+      -7,
+      0,
+      0.59,
+      0.64
+     ],
+     [
+      "R2",
+      "1",
+      "GND",
+      "F.Cu",
+      -9.75,
+      0,
+      0.59,
+      0.64
+     ],
+     [
+      "R2",
+      "2",
+      "SW",
+      "F.Cu",
+      -9.75,
+      1.0,
+      0.59,
+      0.64
+     ]
+    ],
+    "vias": [
+     [
+      "VDD",
+      -6,
+      0,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In2.Cu"
+     ],
+     [
+      "GND",
+      -12,
+      0,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ],
+     [
+      "GND",
+      -12,
+      0.8,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "shorts": [
+     [
+      5,
+      0,
+      0.3,
+      "In1.Cu",
+      "In2.Cu"
+     ]
+    ],
+    "ports": [
+     [
+      "C1",
+      [
+       "pad",
+       "C1",
+       "1"
+      ],
+      [
+       "pad",
+       "C1",
+       "2"
+      ]
+     ]
+    ],
+    "roles": {
+     "decaps": [
+      "C1"
+     ]
+    }
+   },
+   "reference_h": 2.119959757478355e-09,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/path_mixed_gnd_trace.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9 -p seg -c 1000; 1e+08 Hz; zones as non-uniform planes from 0.5 mm cells, refined under tracks and round contacts; tracks as segments",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "path_mixed_rail_spokes",
+    "kind": "path",
+    "what": "a decap on the F.Cu VDD plate over the In1 GND plate: its GND pad's two vias into In1, its VDD pad 0.12 mm inside a hole of the F.Cu plate joined to it by four 0.3 mm spokes",
+    "stack": {
+     "t_mm": 0.035,
+     "gaps_mm": [
+      0.2,
+      0.2,
+      0.2
+     ]
+    },
+    "zones": [
+     [
+      "VDD",
+      "F.Cu",
+      -10,
+      -5,
+      10,
+      5
+     ],
+     [
+      "GND",
+      "In1.Cu",
+      -10,
+      -5,
+      10,
+      5
+     ]
+    ],
+    "steer": [],
+    "holes": [
+     [
+      "F.Cu",
+      -3.62,
+      -0.62,
+      -2.38,
+      0.62
+     ],
+     [
+      "F.Cu",
+      -1.62,
+      -0.62,
+      -0.38,
+      0.62
+     ]
+    ],
+    "tracks": [
+     [
+      "VDD",
+      "F.Cu",
+      -3,
+      0.4,
+      -3,
+      0.75,
+      0.3
+     ],
+     [
+      "VDD",
+      "F.Cu",
+      -3,
+      -0.4,
+      -3,
+      -0.75,
+      0.3
+     ],
+     [
+      "VDD",
+      "F.Cu",
+      -3.4,
+      0,
+      -3.75,
+      0,
+      0.3
+     ],
+     [
+      "VDD",
+      "F.Cu",
+      -2.6,
+      0,
+      -2.25,
+      0,
+      0.3
+     ]
+    ],
+    "pads": [
+     [
+      "C1",
+      "1",
+      "VDD",
+      "F.Cu",
+      -3,
+      0,
+      1.0,
+      1.0
+     ],
+     [
+      "C1",
+      "2",
+      "GND",
+      "F.Cu",
+      -1,
+      0,
+      1.0,
+      1.0
+     ]
+    ],
+    "vias": [
+     [
+      "GND",
+      -1,
+      -0.25,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ],
+     [
+      "GND",
+      -1,
+      0.25,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "shorts": [
+     [
+      5,
+      0,
+      0.3,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "ports": [
+     [
+      "C1",
+      [
+       "pad",
+       "C1",
+       "1"
+      ],
+      [
+       "pad",
+       "C1",
+       "2"
+      ]
+     ]
+    ],
+    "roles": {
+     "decaps": [
+      "C1"
+     ]
+    }
+   },
+   "reference_h": 4.742005613928713e-10,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/path_mixed_rail_spokes.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9 -p seg -c 1000; 1e+08 Hz; zones as non-uniform planes from 0.5 mm cells, refined under tracks and round contacts; tracks as segments",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "path_mixed_rail_spokes_far",
+    "kind": "path",
+    "what": "path_mixed_rail_spokes with its two GND vias 2 mm beyond the GND pad's outer edge, on a 0.25 mm F.Cu track in a 0.12 mm clearance of the F.Cu VDD plate (held out)",
+    "stack": {
+     "t_mm": 0.035,
+     "gaps_mm": [
+      0.2,
+      0.2,
+      0.2
+     ]
+    },
+    "zones": [
+     [
+      "VDD",
+      "F.Cu",
+      -10,
+      -5,
+      10,
+      5
+     ],
+     [
+      "GND",
+      "In1.Cu",
+      -10,
+      -5,
+      10,
+      5
+     ]
+    ],
+    "steer": [],
+    "holes": [
+     [
+      "F.Cu",
+      -3.62,
+      -0.62,
+      -2.38,
+      0.62
+     ],
+     [
+      "F.Cu",
+      -1.62,
+      -0.62,
+      -0.38,
+      0.62
+     ],
+     [
+      "F.Cu",
+      -0.38,
+      -0.245,
+      1.18,
+      0.245
+     ],
+     [
+      "F.Cu",
+      1.18,
+      -0.57,
+      1.82,
+      0.57
+     ]
+    ],
+    "tracks": [
+     [
+      "VDD",
+      "F.Cu",
+      -3,
+      0.4,
+      -3,
+      0.75,
+      0.3
+     ],
+     [
+      "VDD",
+      "F.Cu",
+      -3,
+      -0.4,
+      -3,
+      -0.75,
+      0.3
+     ],
+     [
+      "VDD",
+      "F.Cu",
+      -3.4,
+      0,
+      -3.75,
+      0,
+      0.3
+     ],
+     [
+      "VDD",
+      "F.Cu",
+      -2.6,
+      0,
+      -2.25,
+      0,
+      0.3
+     ],
+     [
+      "GND",
+      "F.Cu",
+      -1,
+      0,
+      1.5,
+      0,
+      0.25
+     ],
+     [
+      "GND",
+      "F.Cu",
+      1.5,
+      0,
+      1.5,
+      0.25,
+      0.25
+     ],
+     [
+      "GND",
+      "F.Cu",
+      1.5,
+      0,
+      1.5,
+      -0.25,
+      0.25
+     ]
+    ],
+    "pads": [
+     [
+      "C1",
+      "1",
+      "VDD",
+      "F.Cu",
+      -3,
+      0,
+      1.0,
+      1.0
+     ],
+     [
+      "C1",
+      "2",
+      "GND",
+      "F.Cu",
+      -1,
+      0,
+      1.0,
+      1.0
+     ]
+    ],
+    "vias": [
+     [
+      "GND",
+      1.5,
+      -0.25,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ],
+     [
+      "GND",
+      1.5,
+      0.25,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "shorts": [
+     [
+      5,
+      0,
+      0.3,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "ports": [
+     [
+      "C1",
+      [
+       "pad",
+       "C1",
+       "1"
+      ],
+      [
+       "pad",
+       "C1",
+       "2"
+      ]
+     ]
+    ],
+    "roles": {
+     "decaps": [
+      "C1"
+     ]
+    }
+   },
+   "reference_h": 1.0935758956764458e-09,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/path_mixed_rail_spokes_far.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9 -p seg -c 1000; 1e+08 Hz; zones as non-uniform planes from 0.5 mm cells, refined under tracks and round contacts; tracks as segments",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "path_on_plate_gnd_vias",
+    "kind": "path",
+    "what": "an 0402-like decap whose VDD pad lies in the F.Cu VDD plate (no relief) and whose GND pad sits in a 0.12 mm clearance of that plate with two vias beside it into the In1 GND plate (held out)",
+    "stack": {
+     "t_mm": 0.035,
+     "gaps_mm": [
+      0.2,
+      0.2,
+      0.2
+     ]
+    },
+    "zones": [
+     [
+      "VDD",
+      "F.Cu",
+      -10,
+      -5,
+      10,
+      5
+     ],
+     [
+      "GND",
+      "In1.Cu",
+      -10,
+      -5,
+      10,
+      5
+     ]
+    ],
+    "steer": [],
+    "holes": [
+     [
+      "F.Cu",
+      -2.415,
+      -0.57,
+      -1.08,
+      0.57
+     ]
+    ],
+    "tracks": [
+     [
+      "GND",
+      "F.Cu",
+      -2,
+      0,
+      -1.4,
+      0,
+      0.25
+     ],
+     [
+      "GND",
+      "F.Cu",
+      -1.4,
+      0,
+      -1.4,
+      0.25,
+      0.25
+     ],
+     [
+      "GND",
+      "F.Cu",
+      -1.4,
+      0,
+      -1.4,
+      -0.25,
+      0.25
+     ]
+    ],
+    "pads": [
+     [
+      "C1",
+      "1",
+      "VDD",
+      "F.Cu",
+      -3,
+      0,
+      0.59,
+      0.64
+     ],
+     [
+      "C1",
+      "2",
+      "GND",
+      "F.Cu",
+      -2,
+      0,
+      0.59,
+      0.64
+     ]
+    ],
+    "vias": [
+     [
+      "GND",
+      -1.4,
+      -0.25,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ],
+     [
+      "GND",
+      -1.4,
+      0.25,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "shorts": [
+     [
+      5,
+      0,
+      0.3,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "ports": [
+     [
+      "C1",
+      [
+       "pad",
+       "C1",
+       "1"
+      ],
+      [
+       "pad",
+       "C1",
+       "2"
+      ]
+     ]
+    ],
+    "roles": {
+     "decaps": [
+      "C1"
+     ]
+    }
+   },
+   "reference_h": 5.360768201681384e-10,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/path_on_plate_gnd_vias.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9 -p seg -c 1000; 1e+08 Hz; zones as non-uniform planes from 0.5 mm cells, refined under tracks and round contacts; tracks as segments",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "path_on_plate_via_in_pad",
+    "kind": "path",
+    "what": "path_on_plate_gnd_vias (the same pads, plate and clearance) with its two GND vias inside the GND pad (via in pad, no track) into the In1 GND plate (held out)",
+    "stack": {
+     "t_mm": 0.035,
+     "gaps_mm": [
+      0.2,
+      0.2,
+      0.2
+     ]
+    },
+    "zones": [
+     [
+      "VDD",
+      "F.Cu",
+      -10,
+      -5,
+      10,
+      5
+     ],
+     [
+      "GND",
+      "In1.Cu",
+      -10,
+      -5,
+      10,
+      5
+     ]
+    ],
+    "steer": [],
+    "holes": [
+     [
+      "F.Cu",
+      -2.415,
+      -0.57,
+      -1.08,
+      0.57
+     ]
+    ],
+    "tracks": [],
+    "pads": [
+     [
+      "C1",
+      "1",
+      "VDD",
+      "F.Cu",
+      -3,
+      0,
+      0.59,
+      0.64
+     ],
+     [
+      "C1",
+      "2",
+      "GND",
+      "F.Cu",
+      -2,
+      0,
+      0.59,
+      0.64
+     ]
+    ],
+    "vias": [
+     [
+      "GND",
+      -2,
+      -0.13,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ],
+     [
+      "GND",
+      -2,
+      0.13,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "shorts": [
+     [
+      5,
+      0,
+      0.3,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "ports": [
+     [
+      "C1",
+      [
+       "pad",
+       "C1",
+       "1"
+      ],
+      [
+       "pad",
+       "C1",
+       "2"
+      ]
+     ]
+    ],
+    "roles": {
+     "decaps": [
+      "C1"
+     ]
+    }
+   },
+   "reference_h": 4.337879382429772e-10,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/path_on_plate_via_in_pad.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9 -p seg -c 1000; 1e+08 Hz; zones as non-uniform planes from 0.5 mm cells, refined under tracks and round contacts; tracks as segments",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "path_rail_spokes_in_fill",
+    "kind": "path",
+    "what": "path_mixed_rail_spokes with its four spokes in the F.Cu VDD plate's fill (KiCad's form of a thermal relief): the same copper and FastHenry deck",
+    "stack": {
+     "t_mm": 0.035,
+     "gaps_mm": [
+      0.2,
+      0.2,
+      0.2
+     ]
+    },
+    "zones": [
+     [
+      "VDD",
+      "F.Cu",
+      -10,
+      -5,
+      10,
+      5
+     ],
+     [
+      "GND",
+      "In1.Cu",
+      -10,
+      -5,
+      10,
+      5
+     ]
+    ],
+    "steer": [],
+    "holes": [
+     [
+      "F.Cu",
+      -3.62,
+      -0.62,
+      -2.38,
+      0.62
+     ],
+     [
+      "F.Cu",
+      -1.62,
+      -0.62,
+      -0.38,
+      0.62
+     ]
+    ],
+    "tracks": [],
+    "pads": [
+     [
+      "C1",
+      "1",
+      "VDD",
+      "F.Cu",
+      -3,
+      0,
+      1.0,
+      1.0
+     ],
+     [
+      "C1",
+      "2",
+      "GND",
+      "F.Cu",
+      -1,
+      0,
+      1.0,
+      1.0
+     ]
+    ],
+    "vias": [
+     [
+      "GND",
+      -1,
+      -0.25,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ],
+     [
+      "GND",
+      -1,
+      0.25,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "shorts": [
+     [
+      5,
+      0,
+      0.3,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "same_deck": "path_mixed_rail_spokes",
+    "ports": [
+     [
+      "C1",
+      [
+       "pad",
+       "C1",
+       "1"
+      ],
+      [
+       "pad",
+       "C1",
+       "2"
+      ]
+     ]
+    ],
+    "roles": {
+     "decaps": [
+      "C1"
+     ]
+    },
+    "fill_tracks": [
+     [
+      "VDD",
+      "F.Cu",
+      -3,
+      0.4,
+      -3,
+      0.75,
+      0.3
+     ],
+     [
+      "VDD",
+      "F.Cu",
+      -3,
+      -0.4,
+      -3,
+      -0.75,
+      0.3
+     ],
+     [
+      "VDD",
+      "F.Cu",
+      -3.4,
+      0,
+      -3.75,
+      0,
+      0.3
+     ],
+     [
+      "VDD",
+      "F.Cu",
+      -2.6,
+      0,
+      -2.25,
+      0,
+      0.3
+     ]
+    ]
+   },
+   "reference_h": 4.742005613928713e-10,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/path_rail_spokes_in_fill.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9 -p seg -c 1000; 1e+08 Hz; zones as non-uniform planes from 0.5 mm cells, refined under tracks and round contacts; tracks as segments; the deck of path_mixed_rail_spokes (the same copper)",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "path_rail_spokes_far_in_fill",
+    "kind": "path",
+    "what": "path_mixed_rail_spokes_far with its four spokes in the F.Cu VDD plate's fill (KiCad's form of a thermal relief): the same copper and FastHenry deck",
+    "stack": {
+     "t_mm": 0.035,
+     "gaps_mm": [
+      0.2,
+      0.2,
+      0.2
+     ]
+    },
+    "zones": [
+     [
+      "VDD",
+      "F.Cu",
+      -10,
+      -5,
+      10,
+      5
+     ],
+     [
+      "GND",
+      "In1.Cu",
+      -10,
+      -5,
+      10,
+      5
+     ]
+    ],
+    "steer": [],
+    "holes": [
+     [
+      "F.Cu",
+      -3.62,
+      -0.62,
+      -2.38,
+      0.62
+     ],
+     [
+      "F.Cu",
+      -1.62,
+      -0.62,
+      -0.38,
+      0.62
+     ],
+     [
+      "F.Cu",
+      -0.38,
+      -0.245,
+      1.18,
+      0.245
+     ],
+     [
+      "F.Cu",
+      1.18,
+      -0.57,
+      1.82,
+      0.57
+     ]
+    ],
+    "tracks": [
+     [
+      "GND",
+      "F.Cu",
+      -1,
+      0,
+      1.5,
+      0,
+      0.25
+     ],
+     [
+      "GND",
+      "F.Cu",
+      1.5,
+      0,
+      1.5,
+      0.25,
+      0.25
+     ],
+     [
+      "GND",
+      "F.Cu",
+      1.5,
+      0,
+      1.5,
+      -0.25,
+      0.25
+     ]
+    ],
+    "pads": [
+     [
+      "C1",
+      "1",
+      "VDD",
+      "F.Cu",
+      -3,
+      0,
+      1.0,
+      1.0
+     ],
+     [
+      "C1",
+      "2",
+      "GND",
+      "F.Cu",
+      -1,
+      0,
+      1.0,
+      1.0
+     ]
+    ],
+    "vias": [
+     [
+      "GND",
+      1.5,
+      -0.25,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ],
+     [
+      "GND",
+      1.5,
+      0.25,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "shorts": [
+     [
+      5,
+      0,
+      0.3,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "same_deck": "path_mixed_rail_spokes_far",
+    "ports": [
+     [
+      "C1",
+      [
+       "pad",
+       "C1",
+       "1"
+      ],
+      [
+       "pad",
+       "C1",
+       "2"
+      ]
+     ]
+    ],
+    "roles": {
+     "decaps": [
+      "C1"
+     ]
+    },
+    "fill_tracks": [
+     [
+      "VDD",
+      "F.Cu",
+      -3,
+      0.4,
+      -3,
+      0.75,
+      0.3
+     ],
+     [
+      "VDD",
+      "F.Cu",
+      -3,
+      -0.4,
+      -3,
+      -0.75,
+      0.3
+     ],
+     [
+      "VDD",
+      "F.Cu",
+      -3.4,
+      0,
+      -3.75,
+      0,
+      0.3
+     ],
+     [
+      "VDD",
+      "F.Cu",
+      -2.6,
+      0,
+      -2.25,
+      0,
+      0.3
+     ]
+    ]
+   },
+   "reference_h": 1.0935758956764458e-09,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/path_rail_spokes_far_in_fill.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9 -p seg -c 1000; 1e+08 Hz; zones as non-uniform planes from 0.5 mm cells, refined under tracks and round contacts; tracks as segments; the deck of path_mixed_rail_spokes_far (the same copper)",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "path_bridge_two_nets",
+    "kind": "path",
+    "what": "the F.Cu VDD plate (A x -16..-10, B x 0..6, |y| <= 4) and the In1 GND under it both split at x -10..0, crossed by a 1 mm VDD trace (F.Cu, y -2.5) and a 1 mm GND trace (In1, y 2.5); GND on B.Cu under everything, joined to the GND piece of B; C1 on A, the loop closed on B",
+    "stack": {
+     "t_mm": 0.035,
+     "gaps_mm": [
+      0.2,
+      0.2,
+      0.2
+     ]
+    },
+    "zones": [
+     [
+      "VDD",
+      "F.Cu",
+      -16,
+      -4,
+      -10,
+      4
+     ],
+     [
+      "VDD",
+      "F.Cu",
+      0,
+      -4,
+      6,
+      4
+     ],
+     [
+      "GND",
+      "In1.Cu",
+      -17,
+      -4,
+      -10,
+      4
+     ],
+     [
+      "GND",
+      "In1.Cu",
+      0,
+      -4,
+      7,
+      4
+     ],
+     [
+      "GND",
+      "B.Cu",
+      -17,
+      -4,
+      7,
+      4
+     ]
+    ],
+    "steer": [],
+    "holes": [
+     [
+      "F.Cu",
+      -12.85,
+      -0.35,
+      -12.15,
+      0.35
+     ]
+    ],
+    "tracks": [
+     [
+      "VDD",
+      "F.Cu",
+      -11,
+      -2.5,
+      1,
+      -2.5,
+      1.0
+     ],
+     [
+      "GND",
+      "In1.Cu",
+      -11,
+      2.5,
+      1,
+      2.5,
+      1.0
+     ]
+    ],
+    "pads": [
+     [
+      "C1",
+      "1",
+      "VDD",
+      "F.Cu",
+      -13.5,
+      0,
+      0.5,
+      0.5
+     ],
+     [
+      "C1",
+      "2",
+      "GND",
+      "F.Cu",
+      -12.5,
+      0,
+      0.5,
+      0.5
+     ]
+    ],
+    "vias": [
+     [
+      "GND",
+      -12.5,
+      0,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ],
+     [
+      "GND",
+      6.5,
+      -3.5,
+      0.3,
+      0.6,
+      "In1.Cu",
+      "B.Cu"
+     ]
+    ],
+    "shorts": [
+     [
+      3.5,
+      0,
+      0.3,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "ports": [
+     [
+      "C1",
+      [
+       "pad",
+       "C1",
+       "1"
+      ],
+      [
+       "pad",
+       "C1",
+       "2"
+      ]
+     ]
+    ],
+    "roles": {
+     "decaps": [
+      "C1"
+     ]
+    }
+   },
+   "reference_h": 7.546363457690837e-09,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/path_bridge_two_nets.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9 -p seg -c 1000; 1e+08 Hz; zones as non-uniform planes from 0.5 mm cells, refined under tracks and round contacts; tracks as segments",
+   "derived": {}
   }
  ]
 }

@@ -10,7 +10,7 @@ requires-python = ">=3.11"
 dependencies = ["numpy>=1.26", "scipy>=1.12", "shapely>=2.0", "pyamg>=5.0", "zstandard>=0.25", "kicad-python==0.9.3"]
 
 [project.optional-dependencies]
-dev = ["pytest>=8"]
+dev = ["pytest>=8", "distlib>=0.3.8; sys_platform == 'win32'"]
 
 [project.scripts]
 emsolver = "emsolver.cli:main"
@@ -19,4 +19,5 @@ emsolver = "emsolver.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-"emsolver.pdn" = ["mount_l_cases.json"]
+"emsolver.pdn" = ["mount_l_cases.json", "plane_cases.json"]
+"emsolver.pdn.fullwave" = ["fw_cases.json"]

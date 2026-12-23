@@ -28,7 +28,7 @@ from shapely.ops import polygonize, unary_union
 from ..arcs import arc_points
 from ..fills import fill_notes
 from ..geometry import QUAD_SEGS
-from ..model import Arc, Board, CopperLayer, Dielectric, Footprint, Keepout, Pad, Stackup, Track, Via, Zone
+from ..model import Arc, Board, CopperLayer, Dielectric, Footprint, Keepout, Pad, Stackup, Track, Via, Zone, ZoneConnect
 from ..notes import CAUTION, INFO, UNVALIDATED, Note
 from .sexpr import QStr, find, find_all, parse_sexpr
 
@@ -39,6 +39,10 @@ DEFAULT_INNER_CU = 17.5e-6
 DEFAULT_EPS_R = 4.5
 DEFAULT_TAN_D = 0.02
 _INNER = re.compile(r"^In(\d+)\.Cu$")
+# KiCad's pad connection words: a zone's `(connect_pads <word> ...)` (no word: thermal reliefs, the default) and a pad's
+# or footprint's `(zone_connect <n>)` (ZONE_CONNECTION; -1, inherit, is never written)
+_ZONE_MODE = {"yes": "solid", "no": "none", "thru_hole_only": "thermal_tht"}
+_PAD_MODE = {"0": "none", "1": "thermal", "2": "solid", "3": "thermal_tht"}
 
 
 class KicadFormatError(ValueError):
@@ -304,15 +308,17 @@ class _Loader:
                     elif txt[1] == "value" and not value:
                         value = str(txt[2])
             fps.append(Footprint(ref, value, lib, layer, pos, ang, _uuid(fp)))
+            fp_connect = _pad_mode(fp)
             for p in find_all(fp, "pad"):
                 what = f"pad {ref or lib}.{p[1] if len(p) > 1 else '?'}"
                 with _item(what):
-                    pad = self._pad(p, what, ref, pos, ang, cu)
+                    pad = self._pad(p, what, ref, pos, ang, cu, fp_connect)
                 if pad is not None:
                     pads.append(pad)
         return pads, fps
 
-    def _pad(self, p: list, what: str, ref: str, pos: tuple[float, float], ang: float, cu: list[str]) -> Pad | None:
+    def _pad(self, p: list, what: str, ref: str, pos: tuple[float, float], ang: float, cu: list[str],
+             fp_connect: str = "") -> Pad | None:
         kind = str(p[2])
         if kind == "np_thru_hole":
             return None
@@ -337,7 +343,7 @@ class _Loader:
                                       "layer", UNVALIDATED))
         return Pad(ref, str(p[1]), net, self.expand_layers(lay[1:] if lay else [], cu), str(p[3]),
                    (pos[0] + dx, pos[1] + dy), (w, h), pang, float(rr[1]) if rr else 0.0, drill,
-                   str(pf[1]) if pf else "", custom, _uuid(p))
+                   str(pf[1]) if pf else "", custom, _uuid(p), _pad_mode(p) or fp_connect)
 
     def custom_pad(self, p: list, ref: str, net: str, size: tuple[float, float]) -> tuple:
         """Copper of a custom pad in its own frame: the anchor (rect or circle of the pad size)
@@ -438,6 +444,7 @@ class _Loader:
     def zones(self, cu: list[str]) -> list[Zone]:
         out: dict[tuple[str, str], list] = {}
         outlines: dict[tuple[str, str], list] = {}
+        connects: dict[tuple[str, str], list] = {}
         for z in find_all(self.t, "zone"):
             if find(z, "keepout") is not None:
                 continue
@@ -449,8 +456,10 @@ class _Loader:
             filled_layers = set()
             outline = self.outline_rings(z, f"zone {net}")
             if outline:
+                connect = _zone_connect(z)
                 for layer in zone_layers:
                     outlines.setdefault((net, layer), []).append(outline)
+                    connects.setdefault((net, layer), []).append(connect)
             for fpoly in fills:
                 fl = find(fpoly, "layer")
                 layer = str(fl[1]) if fl and len(fl) > 1 else (zone_layers[0] if zone_layers else "")
@@ -467,7 +476,8 @@ class _Loader:
                     self.warnings.append(Note(
                         f"zone {net}/{layer} has no fill: refill zones in KiCad (B) and save before solving",
                         UNVALIDATED, net, "ZONE-UNFILLED", layer))
-        return [Zone(net, layer, rings, outlines.get((net, layer), [])) for (net, layer), rings in out.items()]
+        return [Zone(net, layer, rings, outlines.get((net, layer), []), connects.get((net, layer), []))
+                for (net, layer), rings in out.items()]
 
     def outline(self) -> list[tuple[float, float]]:
         lines = []
@@ -504,6 +514,23 @@ class _Loader:
 
 
 MAX_BOARD_BYTES = 512 * 1024 * 1024  # decompressed size cap: a hostile or corrupt .zst cannot exhaust memory
+
+
+def _zone_connect(z: list) -> ZoneConnect:
+    """A zone's pad connection (model.ZoneConnect): its `connect_pads` word (none written, or no `connect_pads` at
+    all: KiCad's default, thermal reliefs) and its fill's thermal_gap and thermal_bridge_width."""
+    cp = find(z, "connect_pads")
+    word = next((str(x) for x in cp[1:] if not isinstance(x, list)), "") if cp is not None else ""
+    fill = find(z, "fill")
+    gap = find(fill, "thermal_gap") if fill is not None else None
+    spoke = find(fill, "thermal_bridge_width") if fill is not None else None
+    return ZoneConnect(_ZONE_MODE.get(word, "thermal"), _f(gap, 1, 0.0) * MM, _f(spoke, 1, 0.0) * MM)
+
+
+def _pad_mode(node: list) -> str:
+    """A pad's or footprint's own pad connection to zones (`(zone_connect <n>)`), "" where it has none."""
+    zc = find(node, "zone_connect")
+    return _PAD_MODE.get(str(zc[1]), "") if zc is not None and len(zc) > 1 else ""
 
 
 def _read_board_text(path: Path) -> str:

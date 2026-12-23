@@ -5,6 +5,7 @@ import { StoreProvider } from '../store/context'
 import type { Platform } from '../platform/platform'
 import type { ClassifiedNet, NetClass, PdnResult, Rail } from '../engine/types'
 import { ClassificationView } from './ClassificationView'
+import { fakeFullwaveResult, fakeWithCheck } from '../engine/fakeTransport'
 
 class FakeResizeObserver {
   constructor(private cb: ResizeObserverCallback) {}
@@ -168,6 +169,22 @@ test('a Pass with warn findings reads "Pass · N warnings", as the report verdic
   const st = statusOf('+0V85_CORE')
   expect(st.textContent).toBe('Pass · 2 warnings')
   expect(st.getAttribute('title')).toMatch(/2 warn findings/)
+})
+
+test('a full-wave check applied sets the rail verdict; a stale one does not', async () => {
+  await setup(NETS, NETS)
+  await solve()
+  // a full check of the PDN job on screen: from f_lo up the sign-off curve is the full-wave's, over the target at f_max
+  const check = fakeFullwaveResult('full', { job_id: 'p1' })
+  act(() => {
+    store.setState((s) => ({
+      pdn: { ...s.pdn, jobId: 'p1' }, fullwave: { ...s.fullwave, result: check, forPdnJob: 'p1', applied: fakeWithCheck(s.pdn.result!, check) },
+    }))
+  })
+  mount()
+  expect((statusOf('+0V85_CORE')).textContent).toContain('Fail')
+  act(() => { store.setState((s) => ({ fullwave: { ...s.fullwave, stale: true } })) })
+  expect((statusOf('+0V85_CORE')).textContent).toContain('Pass')
 })
 
 test('failing rail shows Fail', async () => {

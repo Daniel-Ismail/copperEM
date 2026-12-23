@@ -1,0 +1,1082 @@
+* BGA via field, case bga_4x4 (tools/fasthenry/make_cases.py)
+.units mm
+.default sigma=58000
+
+Gnear x1=-5 y1=-5 z1=-0.1175 x2=5 y2=-5 z2=-0.1175 x3=5 y3=5 z3=-0.1175
++ thick=0.035 seg1=200 seg2=200 nhinc=3 rh=2
++ Ngv2b0 (-1.34987,-0.43781,-0.1175)
++ Ngv2b1 (-1.43781,-0.34987,-0.1175)
++ Ngv2b2 (-1.56219,-0.34987,-0.1175)
++ Ngv2b3 (-1.65013,-0.43781,-0.1175)
++ Ngv2b4 (-1.65013,-0.56219,-0.1175)
++ Ngv2b5 (-1.56219,-0.65013,-0.1175)
++ Ngv2b6 (-1.43781,-0.65013,-0.1175)
++ Ngv2b7 (-1.34987,-0.56219,-0.1175)
++ Ngv4b0 (-1.34987,1.56219,-0.1175)
++ Ngv4b1 (-1.43781,1.65013,-0.1175)
++ Ngv4b2 (-1.56219,1.65013,-0.1175)
++ Ngv4b3 (-1.65013,1.56219,-0.1175)
++ Ngv4b4 (-1.65013,1.43781,-0.1175)
++ Ngv4b5 (-1.56219,1.34987,-0.1175)
++ Ngv4b6 (-1.43781,1.34987,-0.1175)
++ Ngv4b7 (-1.34987,1.43781,-0.1175)
++ Ngv5b0 (-0.34987,-1.43781,-0.1175)
++ Ngv5b1 (-0.43781,-1.34987,-0.1175)
++ Ngv5b2 (-0.56219,-1.34987,-0.1175)
++ Ngv5b3 (-0.65013,-1.43781,-0.1175)
++ Ngv5b4 (-0.65013,-1.56219,-0.1175)
++ Ngv5b5 (-0.56219,-1.65013,-0.1175)
++ Ngv5b6 (-0.43781,-1.65013,-0.1175)
++ Ngv5b7 (-0.34987,-1.56219,-0.1175)
++ Ngv7b0 (-0.34987,0.56219,-0.1175)
++ Ngv7b1 (-0.43781,0.65013,-0.1175)
++ Ngv7b2 (-0.56219,0.65013,-0.1175)
++ Ngv7b3 (-0.65013,0.56219,-0.1175)
++ Ngv7b4 (-0.65013,0.43781,-0.1175)
++ Ngv7b5 (-0.56219,0.34987,-0.1175)
++ Ngv7b6 (-0.43781,0.34987,-0.1175)
++ Ngv7b7 (-0.34987,0.43781,-0.1175)
++ Ngv10b0 (0.65013,-0.43781,-0.1175)
++ Ngv10b1 (0.56219,-0.34987,-0.1175)
++ Ngv10b2 (0.43781,-0.34987,-0.1175)
++ Ngv10b3 (0.34987,-0.43781,-0.1175)
++ Ngv10b4 (0.34987,-0.56219,-0.1175)
++ Ngv10b5 (0.43781,-0.65013,-0.1175)
++ Ngv10b6 (0.56219,-0.65013,-0.1175)
++ Ngv10b7 (0.65013,-0.56219,-0.1175)
++ Ngv12b0 (0.65013,1.56219,-0.1175)
++ Ngv12b1 (0.56219,1.65013,-0.1175)
++ Ngv12b2 (0.43781,1.65013,-0.1175)
++ Ngv12b3 (0.34987,1.56219,-0.1175)
++ Ngv12b4 (0.34987,1.43781,-0.1175)
++ Ngv12b5 (0.43781,1.34987,-0.1175)
++ Ngv12b6 (0.56219,1.34987,-0.1175)
++ Ngv12b7 (0.65013,1.43781,-0.1175)
++ Ngv13b0 (1.65013,-1.43781,-0.1175)
++ Ngv13b1 (1.56219,-1.34987,-0.1175)
++ Ngv13b2 (1.43781,-1.34987,-0.1175)
++ Ngv13b3 (1.34987,-1.43781,-0.1175)
++ Ngv13b4 (1.34987,-1.56219,-0.1175)
++ Ngv13b5 (1.43781,-1.65013,-0.1175)
++ Ngv13b6 (1.56219,-1.65013,-0.1175)
++ Ngv13b7 (1.65013,-1.56219,-0.1175)
++ Ngv15b0 (1.65013,0.56219,-0.1175)
++ Ngv15b1 (1.56219,0.65013,-0.1175)
++ Ngv15b2 (1.43781,0.65013,-0.1175)
++ Ngv15b3 (1.34987,0.56219,-0.1175)
++ Ngv15b4 (1.34987,0.43781,-0.1175)
++ Ngv15b5 (1.43781,0.34987,-0.1175)
++ Ngv15b6 (1.56219,0.34987,-0.1175)
++ Ngv15b7 (1.65013,0.43781,-0.1175)
++ hole circle (-1.5,-1.5,-0.1175,0.4)
++ hole circle (-1.5,0.5,-0.1175,0.4)
++ hole circle (-0.5,-0.5,-0.1175,0.4)
++ hole circle (-0.5,1.5,-0.1175,0.4)
++ hole circle (0.5,-1.5,-0.1175,0.4)
++ hole circle (0.5,0.5,-0.1175,0.4)
++ hole circle (1.5,-0.5,-0.1175,0.4)
++ hole circle (1.5,1.5,-0.1175,0.4)
+
+Gfar x1=-5 y1=-5 z1=-0.2275 x2=5 y2=-5 z2=-0.2275 x3=5 y3=5 z3=-0.2275
++ thick=0.035 seg1=200 seg2=200 nhinc=3 rh=2
++ Ngv1b0 (-1.34987,-1.43781,-0.2275)
++ Ngv1b1 (-1.43781,-1.34987,-0.2275)
++ Ngv1b2 (-1.56219,-1.34987,-0.2275)
++ Ngv1b3 (-1.65013,-1.43781,-0.2275)
++ Ngv1b4 (-1.65013,-1.56219,-0.2275)
++ Ngv1b5 (-1.56219,-1.65013,-0.2275)
++ Ngv1b6 (-1.43781,-1.65013,-0.2275)
++ Ngv1b7 (-1.34987,-1.56219,-0.2275)
++ Ngv2x0 (-1.34987,-0.43781,-0.2275)
++ Ngv2x1 (-1.43781,-0.34987,-0.2275)
++ Ngv2x2 (-1.56219,-0.34987,-0.2275)
++ Ngv2x3 (-1.65013,-0.43781,-0.2275)
++ Ngv2x4 (-1.65013,-0.56219,-0.2275)
++ Ngv2x5 (-1.56219,-0.65013,-0.2275)
++ Ngv2x6 (-1.43781,-0.65013,-0.2275)
++ Ngv2x7 (-1.34987,-0.56219,-0.2275)
++ Ngv3b0 (-1.34987,0.56219,-0.2275)
++ Ngv3b1 (-1.43781,0.65013,-0.2275)
++ Ngv3b2 (-1.56219,0.65013,-0.2275)
++ Ngv3b3 (-1.65013,0.56219,-0.2275)
++ Ngv3b4 (-1.65013,0.43781,-0.2275)
++ Ngv3b5 (-1.56219,0.34987,-0.2275)
++ Ngv3b6 (-1.43781,0.34987,-0.2275)
++ Ngv3b7 (-1.34987,0.43781,-0.2275)
++ Ngv4x0 (-1.34987,1.56219,-0.2275)
++ Ngv4x1 (-1.43781,1.65013,-0.2275)
++ Ngv4x2 (-1.56219,1.65013,-0.2275)
++ Ngv4x3 (-1.65013,1.56219,-0.2275)
++ Ngv4x4 (-1.65013,1.43781,-0.2275)
++ Ngv4x5 (-1.56219,1.34987,-0.2275)
++ Ngv4x6 (-1.43781,1.34987,-0.2275)
++ Ngv4x7 (-1.34987,1.43781,-0.2275)
++ Ngv5x0 (-0.34987,-1.43781,-0.2275)
++ Ngv5x1 (-0.43781,-1.34987,-0.2275)
++ Ngv5x2 (-0.56219,-1.34987,-0.2275)
++ Ngv5x3 (-0.65013,-1.43781,-0.2275)
++ Ngv5x4 (-0.65013,-1.56219,-0.2275)
++ Ngv5x5 (-0.56219,-1.65013,-0.2275)
++ Ngv5x6 (-0.43781,-1.65013,-0.2275)
++ Ngv5x7 (-0.34987,-1.56219,-0.2275)
++ Ngv6b0 (-0.34987,-0.43781,-0.2275)
++ Ngv6b1 (-0.43781,-0.34987,-0.2275)
++ Ngv6b2 (-0.56219,-0.34987,-0.2275)
++ Ngv6b3 (-0.65013,-0.43781,-0.2275)
++ Ngv6b4 (-0.65013,-0.56219,-0.2275)
++ Ngv6b5 (-0.56219,-0.65013,-0.2275)
++ Ngv6b6 (-0.43781,-0.65013,-0.2275)
++ Ngv6b7 (-0.34987,-0.56219,-0.2275)
++ Ngv7x0 (-0.34987,0.56219,-0.2275)
++ Ngv7x1 (-0.43781,0.65013,-0.2275)
++ Ngv7x2 (-0.56219,0.65013,-0.2275)
++ Ngv7x3 (-0.65013,0.56219,-0.2275)
++ Ngv7x4 (-0.65013,0.43781,-0.2275)
++ Ngv7x5 (-0.56219,0.34987,-0.2275)
++ Ngv7x6 (-0.43781,0.34987,-0.2275)
++ Ngv7x7 (-0.34987,0.43781,-0.2275)
++ Ngv8b0 (-0.34987,1.56219,-0.2275)
++ Ngv8b1 (-0.43781,1.65013,-0.2275)
++ Ngv8b2 (-0.56219,1.65013,-0.2275)
++ Ngv8b3 (-0.65013,1.56219,-0.2275)
++ Ngv8b4 (-0.65013,1.43781,-0.2275)
++ Ngv8b5 (-0.56219,1.34987,-0.2275)
++ Ngv8b6 (-0.43781,1.34987,-0.2275)
++ Ngv8b7 (-0.34987,1.43781,-0.2275)
++ Ngv9b0 (0.65013,-1.43781,-0.2275)
++ Ngv9b1 (0.56219,-1.34987,-0.2275)
++ Ngv9b2 (0.43781,-1.34987,-0.2275)
++ Ngv9b3 (0.34987,-1.43781,-0.2275)
++ Ngv9b4 (0.34987,-1.56219,-0.2275)
++ Ngv9b5 (0.43781,-1.65013,-0.2275)
++ Ngv9b6 (0.56219,-1.65013,-0.2275)
++ Ngv9b7 (0.65013,-1.56219,-0.2275)
++ Ngv10x0 (0.65013,-0.43781,-0.2275)
++ Ngv10x1 (0.56219,-0.34987,-0.2275)
++ Ngv10x2 (0.43781,-0.34987,-0.2275)
++ Ngv10x3 (0.34987,-0.43781,-0.2275)
++ Ngv10x4 (0.34987,-0.56219,-0.2275)
++ Ngv10x5 (0.43781,-0.65013,-0.2275)
++ Ngv10x6 (0.56219,-0.65013,-0.2275)
++ Ngv10x7 (0.65013,-0.56219,-0.2275)
++ Ngv11b0 (0.65013,0.56219,-0.2275)
++ Ngv11b1 (0.56219,0.65013,-0.2275)
++ Ngv11b2 (0.43781,0.65013,-0.2275)
++ Ngv11b3 (0.34987,0.56219,-0.2275)
++ Ngv11b4 (0.34987,0.43781,-0.2275)
++ Ngv11b5 (0.43781,0.34987,-0.2275)
++ Ngv11b6 (0.56219,0.34987,-0.2275)
++ Ngv11b7 (0.65013,0.43781,-0.2275)
++ Ngv12x0 (0.65013,1.56219,-0.2275)
++ Ngv12x1 (0.56219,1.65013,-0.2275)
++ Ngv12x2 (0.43781,1.65013,-0.2275)
++ Ngv12x3 (0.34987,1.56219,-0.2275)
++ Ngv12x4 (0.34987,1.43781,-0.2275)
++ Ngv12x5 (0.43781,1.34987,-0.2275)
++ Ngv12x6 (0.56219,1.34987,-0.2275)
++ Ngv12x7 (0.65013,1.43781,-0.2275)
++ Ngv13x0 (1.65013,-1.43781,-0.2275)
++ Ngv13x1 (1.56219,-1.34987,-0.2275)
++ Ngv13x2 (1.43781,-1.34987,-0.2275)
++ Ngv13x3 (1.34987,-1.43781,-0.2275)
++ Ngv13x4 (1.34987,-1.56219,-0.2275)
++ Ngv13x5 (1.43781,-1.65013,-0.2275)
++ Ngv13x6 (1.56219,-1.65013,-0.2275)
++ Ngv13x7 (1.65013,-1.56219,-0.2275)
++ Ngv14b0 (1.65013,-0.43781,-0.2275)
++ Ngv14b1 (1.56219,-0.34987,-0.2275)
++ Ngv14b2 (1.43781,-0.34987,-0.2275)
++ Ngv14b3 (1.34987,-0.43781,-0.2275)
++ Ngv14b4 (1.34987,-0.56219,-0.2275)
++ Ngv14b5 (1.43781,-0.65013,-0.2275)
++ Ngv14b6 (1.56219,-0.65013,-0.2275)
++ Ngv14b7 (1.65013,-0.56219,-0.2275)
++ Ngv15x0 (1.65013,0.56219,-0.2275)
++ Ngv15x1 (1.56219,0.65013,-0.2275)
++ Ngv15x2 (1.43781,0.65013,-0.2275)
++ Ngv15x3 (1.34987,0.56219,-0.2275)
++ Ngv15x4 (1.34987,0.43781,-0.2275)
++ Ngv15x5 (1.43781,0.34987,-0.2275)
++ Ngv15x6 (1.56219,0.34987,-0.2275)
++ Ngv15x7 (1.65013,0.43781,-0.2275)
++ Ngv16b0 (1.65013,1.56219,-0.2275)
++ Ngv16b1 (1.56219,1.65013,-0.2275)
++ Ngv16b2 (1.43781,1.65013,-0.2275)
++ Ngv16b3 (1.34987,1.56219,-0.2275)
++ Ngv16b4 (1.34987,1.43781,-0.2275)
++ Ngv16b5 (1.43781,1.34987,-0.2275)
++ Ngv16b6 (1.56219,1.34987,-0.2275)
++ Ngv16b7 (1.65013,1.43781,-0.2275)
+
+* via 1 at (-1.5, -1.5): rail, to the far plane
+Nv1 x=-1.5 y=-1.5 z=0.0175
+Nv1t0 x=-1.34987 y=-1.43781 z=0.0175
+Nv1b0 x=-1.34987 y=-1.43781 z=-0.2275
+Ev1s0 Nv1t0 Nv1b0 w=0.12437 h=0.025 wx=-0.38268 wy=0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv1 Nv1t0
+Nv1t1 x=-1.43781 y=-1.34987 z=0.0175
+Nv1b1 x=-1.43781 y=-1.34987 z=-0.2275
+Ev1s1 Nv1t1 Nv1b1 w=0.12437 h=0.025 wx=-0.92388 wy=0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv1 Nv1t1
+Nv1t2 x=-1.56219 y=-1.34987 z=0.0175
+Nv1b2 x=-1.56219 y=-1.34987 z=-0.2275
+Ev1s2 Nv1t2 Nv1b2 w=0.12437 h=0.025 wx=-0.92388 wy=-0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv1 Nv1t2
+Nv1t3 x=-1.65013 y=-1.43781 z=0.0175
+Nv1b3 x=-1.65013 y=-1.43781 z=-0.2275
+Ev1s3 Nv1t3 Nv1b3 w=0.12437 h=0.025 wx=-0.38268 wy=-0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv1 Nv1t3
+Nv1t4 x=-1.65013 y=-1.56219 z=0.0175
+Nv1b4 x=-1.65013 y=-1.56219 z=-0.2275
+Ev1s4 Nv1t4 Nv1b4 w=0.12437 h=0.025 wx=0.38268 wy=-0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv1 Nv1t4
+Nv1t5 x=-1.56219 y=-1.65013 z=0.0175
+Nv1b5 x=-1.56219 y=-1.65013 z=-0.2275
+Ev1s5 Nv1t5 Nv1b5 w=0.12437 h=0.025 wx=0.92388 wy=-0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv1 Nv1t5
+Nv1t6 x=-1.43781 y=-1.65013 z=0.0175
+Nv1b6 x=-1.43781 y=-1.65013 z=-0.2275
+Ev1s6 Nv1t6 Nv1b6 w=0.12437 h=0.025 wx=0.92388 wy=0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv1 Nv1t6
+Nv1t7 x=-1.34987 y=-1.56219 z=0.0175
+Nv1b7 x=-1.34987 y=-1.56219 z=-0.2275
+Ev1s7 Nv1t7 Nv1b7 w=0.12437 h=0.025 wx=0.38268 wy=0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv1 Nv1t7
+.equiv Nv1b0 Ngv1b0
+.equiv Nv1b1 Ngv1b1
+.equiv Nv1b2 Ngv1b2
+.equiv Nv1b3 Ngv1b3
+.equiv Nv1b4 Ngv1b4
+.equiv Nv1b5 Ngv1b5
+.equiv Nv1b6 Ngv1b6
+.equiv Nv1b7 Ngv1b7
+* via 2 at (-1.5, -0.5): GND, to the near plane, continued to the far plane (closure)
+Nv2 x=-1.5 y=-0.5 z=0.0175
+Nv2t0 x=-1.34987 y=-0.43781 z=0.0175
+Nv2b0 x=-1.34987 y=-0.43781 z=-0.1175
+Ev2s0 Nv2t0 Nv2b0 w=0.12437 h=0.025 wx=-0.38268 wy=0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv2 Nv2t0
+Nv2t1 x=-1.43781 y=-0.34987 z=0.0175
+Nv2b1 x=-1.43781 y=-0.34987 z=-0.1175
+Ev2s1 Nv2t1 Nv2b1 w=0.12437 h=0.025 wx=-0.92388 wy=0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv2 Nv2t1
+Nv2t2 x=-1.56219 y=-0.34987 z=0.0175
+Nv2b2 x=-1.56219 y=-0.34987 z=-0.1175
+Ev2s2 Nv2t2 Nv2b2 w=0.12437 h=0.025 wx=-0.92388 wy=-0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv2 Nv2t2
+Nv2t3 x=-1.65013 y=-0.43781 z=0.0175
+Nv2b3 x=-1.65013 y=-0.43781 z=-0.1175
+Ev2s3 Nv2t3 Nv2b3 w=0.12437 h=0.025 wx=-0.38268 wy=-0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv2 Nv2t3
+Nv2t4 x=-1.65013 y=-0.56219 z=0.0175
+Nv2b4 x=-1.65013 y=-0.56219 z=-0.1175
+Ev2s4 Nv2t4 Nv2b4 w=0.12437 h=0.025 wx=0.38268 wy=-0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv2 Nv2t4
+Nv2t5 x=-1.56219 y=-0.65013 z=0.0175
+Nv2b5 x=-1.56219 y=-0.65013 z=-0.1175
+Ev2s5 Nv2t5 Nv2b5 w=0.12437 h=0.025 wx=0.92388 wy=-0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv2 Nv2t5
+Nv2t6 x=-1.43781 y=-0.65013 z=0.0175
+Nv2b6 x=-1.43781 y=-0.65013 z=-0.1175
+Ev2s6 Nv2t6 Nv2b6 w=0.12437 h=0.025 wx=0.92388 wy=0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv2 Nv2t6
+Nv2t7 x=-1.34987 y=-0.56219 z=0.0175
+Nv2b7 x=-1.34987 y=-0.56219 z=-0.1175
+Ev2s7 Nv2t7 Nv2b7 w=0.12437 h=0.025 wx=0.38268 wy=0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv2 Nv2t7
+.equiv Nv2b0 Ngv2b0
+.equiv Nv2b1 Ngv2b1
+.equiv Nv2b2 Ngv2b2
+.equiv Nv2b3 Ngv2b3
+.equiv Nv2b4 Ngv2b4
+.equiv Nv2b5 Ngv2b5
+.equiv Nv2b6 Ngv2b6
+.equiv Nv2b7 Ngv2b7
+Nv2x0 x=-1.34987 y=-0.43781 z=-0.2275
+Ev2x0 Nv2b0 Nv2x0 w=0.12437 h=0.025 wx=-0.38268 wy=0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv2x0 Ngv2x0
+Nv2x1 x=-1.43781 y=-0.34987 z=-0.2275
+Ev2x1 Nv2b1 Nv2x1 w=0.12437 h=0.025 wx=-0.92388 wy=0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv2x1 Ngv2x1
+Nv2x2 x=-1.56219 y=-0.34987 z=-0.2275
+Ev2x2 Nv2b2 Nv2x2 w=0.12437 h=0.025 wx=-0.92388 wy=-0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv2x2 Ngv2x2
+Nv2x3 x=-1.65013 y=-0.43781 z=-0.2275
+Ev2x3 Nv2b3 Nv2x3 w=0.12437 h=0.025 wx=-0.38268 wy=-0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv2x3 Ngv2x3
+Nv2x4 x=-1.65013 y=-0.56219 z=-0.2275
+Ev2x4 Nv2b4 Nv2x4 w=0.12437 h=0.025 wx=0.38268 wy=-0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv2x4 Ngv2x4
+Nv2x5 x=-1.56219 y=-0.65013 z=-0.2275
+Ev2x5 Nv2b5 Nv2x5 w=0.12437 h=0.025 wx=0.92388 wy=-0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv2x5 Ngv2x5
+Nv2x6 x=-1.43781 y=-0.65013 z=-0.2275
+Ev2x6 Nv2b6 Nv2x6 w=0.12437 h=0.025 wx=0.92388 wy=0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv2x6 Ngv2x6
+Nv2x7 x=-1.34987 y=-0.56219 z=-0.2275
+Ev2x7 Nv2b7 Nv2x7 w=0.12437 h=0.025 wx=0.38268 wy=0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv2x7 Ngv2x7
+* via 3 at (-1.5, 0.5): rail, to the far plane
+Nv3 x=-1.5 y=0.5 z=0.0175
+Nv3t0 x=-1.34987 y=0.56219 z=0.0175
+Nv3b0 x=-1.34987 y=0.56219 z=-0.2275
+Ev3s0 Nv3t0 Nv3b0 w=0.12437 h=0.025 wx=-0.38268 wy=0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv3 Nv3t0
+Nv3t1 x=-1.43781 y=0.65013 z=0.0175
+Nv3b1 x=-1.43781 y=0.65013 z=-0.2275
+Ev3s1 Nv3t1 Nv3b1 w=0.12437 h=0.025 wx=-0.92388 wy=0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv3 Nv3t1
+Nv3t2 x=-1.56219 y=0.65013 z=0.0175
+Nv3b2 x=-1.56219 y=0.65013 z=-0.2275
+Ev3s2 Nv3t2 Nv3b2 w=0.12437 h=0.025 wx=-0.92388 wy=-0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv3 Nv3t2
+Nv3t3 x=-1.65013 y=0.56219 z=0.0175
+Nv3b3 x=-1.65013 y=0.56219 z=-0.2275
+Ev3s3 Nv3t3 Nv3b3 w=0.12437 h=0.025 wx=-0.38268 wy=-0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv3 Nv3t3
+Nv3t4 x=-1.65013 y=0.43781 z=0.0175
+Nv3b4 x=-1.65013 y=0.43781 z=-0.2275
+Ev3s4 Nv3t4 Nv3b4 w=0.12437 h=0.025 wx=0.38268 wy=-0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv3 Nv3t4
+Nv3t5 x=-1.56219 y=0.34987 z=0.0175
+Nv3b5 x=-1.56219 y=0.34987 z=-0.2275
+Ev3s5 Nv3t5 Nv3b5 w=0.12437 h=0.025 wx=0.92388 wy=-0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv3 Nv3t5
+Nv3t6 x=-1.43781 y=0.34987 z=0.0175
+Nv3b6 x=-1.43781 y=0.34987 z=-0.2275
+Ev3s6 Nv3t6 Nv3b6 w=0.12437 h=0.025 wx=0.92388 wy=0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv3 Nv3t6
+Nv3t7 x=-1.34987 y=0.43781 z=0.0175
+Nv3b7 x=-1.34987 y=0.43781 z=-0.2275
+Ev3s7 Nv3t7 Nv3b7 w=0.12437 h=0.025 wx=0.38268 wy=0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv3 Nv3t7
+.equiv Nv3b0 Ngv3b0
+.equiv Nv3b1 Ngv3b1
+.equiv Nv3b2 Ngv3b2
+.equiv Nv3b3 Ngv3b3
+.equiv Nv3b4 Ngv3b4
+.equiv Nv3b5 Ngv3b5
+.equiv Nv3b6 Ngv3b6
+.equiv Nv3b7 Ngv3b7
+* via 4 at (-1.5, 1.5): GND, to the near plane, continued to the far plane (closure)
+Nv4 x=-1.5 y=1.5 z=0.0175
+Nv4t0 x=-1.34987 y=1.56219 z=0.0175
+Nv4b0 x=-1.34987 y=1.56219 z=-0.1175
+Ev4s0 Nv4t0 Nv4b0 w=0.12437 h=0.025 wx=-0.38268 wy=0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv4 Nv4t0
+Nv4t1 x=-1.43781 y=1.65013 z=0.0175
+Nv4b1 x=-1.43781 y=1.65013 z=-0.1175
+Ev4s1 Nv4t1 Nv4b1 w=0.12437 h=0.025 wx=-0.92388 wy=0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv4 Nv4t1
+Nv4t2 x=-1.56219 y=1.65013 z=0.0175
+Nv4b2 x=-1.56219 y=1.65013 z=-0.1175
+Ev4s2 Nv4t2 Nv4b2 w=0.12437 h=0.025 wx=-0.92388 wy=-0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv4 Nv4t2
+Nv4t3 x=-1.65013 y=1.56219 z=0.0175
+Nv4b3 x=-1.65013 y=1.56219 z=-0.1175
+Ev4s3 Nv4t3 Nv4b3 w=0.12437 h=0.025 wx=-0.38268 wy=-0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv4 Nv4t3
+Nv4t4 x=-1.65013 y=1.43781 z=0.0175
+Nv4b4 x=-1.65013 y=1.43781 z=-0.1175
+Ev4s4 Nv4t4 Nv4b4 w=0.12437 h=0.025 wx=0.38268 wy=-0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv4 Nv4t4
+Nv4t5 x=-1.56219 y=1.34987 z=0.0175
+Nv4b5 x=-1.56219 y=1.34987 z=-0.1175
+Ev4s5 Nv4t5 Nv4b5 w=0.12437 h=0.025 wx=0.92388 wy=-0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv4 Nv4t5
+Nv4t6 x=-1.43781 y=1.34987 z=0.0175
+Nv4b6 x=-1.43781 y=1.34987 z=-0.1175
+Ev4s6 Nv4t6 Nv4b6 w=0.12437 h=0.025 wx=0.92388 wy=0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv4 Nv4t6
+Nv4t7 x=-1.34987 y=1.43781 z=0.0175
+Nv4b7 x=-1.34987 y=1.43781 z=-0.1175
+Ev4s7 Nv4t7 Nv4b7 w=0.12437 h=0.025 wx=0.38268 wy=0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv4 Nv4t7
+.equiv Nv4b0 Ngv4b0
+.equiv Nv4b1 Ngv4b1
+.equiv Nv4b2 Ngv4b2
+.equiv Nv4b3 Ngv4b3
+.equiv Nv4b4 Ngv4b4
+.equiv Nv4b5 Ngv4b5
+.equiv Nv4b6 Ngv4b6
+.equiv Nv4b7 Ngv4b7
+Nv4x0 x=-1.34987 y=1.56219 z=-0.2275
+Ev4x0 Nv4b0 Nv4x0 w=0.12437 h=0.025 wx=-0.38268 wy=0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv4x0 Ngv4x0
+Nv4x1 x=-1.43781 y=1.65013 z=-0.2275
+Ev4x1 Nv4b1 Nv4x1 w=0.12437 h=0.025 wx=-0.92388 wy=0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv4x1 Ngv4x1
+Nv4x2 x=-1.56219 y=1.65013 z=-0.2275
+Ev4x2 Nv4b2 Nv4x2 w=0.12437 h=0.025 wx=-0.92388 wy=-0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv4x2 Ngv4x2
+Nv4x3 x=-1.65013 y=1.56219 z=-0.2275
+Ev4x3 Nv4b3 Nv4x3 w=0.12437 h=0.025 wx=-0.38268 wy=-0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv4x3 Ngv4x3
+Nv4x4 x=-1.65013 y=1.43781 z=-0.2275
+Ev4x4 Nv4b4 Nv4x4 w=0.12437 h=0.025 wx=0.38268 wy=-0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv4x4 Ngv4x4
+Nv4x5 x=-1.56219 y=1.34987 z=-0.2275
+Ev4x5 Nv4b5 Nv4x5 w=0.12437 h=0.025 wx=0.92388 wy=-0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv4x5 Ngv4x5
+Nv4x6 x=-1.43781 y=1.34987 z=-0.2275
+Ev4x6 Nv4b6 Nv4x6 w=0.12437 h=0.025 wx=0.92388 wy=0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv4x6 Ngv4x6
+Nv4x7 x=-1.34987 y=1.43781 z=-0.2275
+Ev4x7 Nv4b7 Nv4x7 w=0.12437 h=0.025 wx=0.38268 wy=0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv4x7 Ngv4x7
+* via 5 at (-0.5, -1.5): GND, to the near plane, continued to the far plane (closure)
+Nv5 x=-0.5 y=-1.5 z=0.0175
+Nv5t0 x=-0.34987 y=-1.43781 z=0.0175
+Nv5b0 x=-0.34987 y=-1.43781 z=-0.1175
+Ev5s0 Nv5t0 Nv5b0 w=0.12437 h=0.025 wx=-0.38268 wy=0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv5 Nv5t0
+Nv5t1 x=-0.43781 y=-1.34987 z=0.0175
+Nv5b1 x=-0.43781 y=-1.34987 z=-0.1175
+Ev5s1 Nv5t1 Nv5b1 w=0.12437 h=0.025 wx=-0.92388 wy=0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv5 Nv5t1
+Nv5t2 x=-0.56219 y=-1.34987 z=0.0175
+Nv5b2 x=-0.56219 y=-1.34987 z=-0.1175
+Ev5s2 Nv5t2 Nv5b2 w=0.12437 h=0.025 wx=-0.92388 wy=-0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv5 Nv5t2
+Nv5t3 x=-0.65013 y=-1.43781 z=0.0175
+Nv5b3 x=-0.65013 y=-1.43781 z=-0.1175
+Ev5s3 Nv5t3 Nv5b3 w=0.12437 h=0.025 wx=-0.38268 wy=-0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv5 Nv5t3
+Nv5t4 x=-0.65013 y=-1.56219 z=0.0175
+Nv5b4 x=-0.65013 y=-1.56219 z=-0.1175
+Ev5s4 Nv5t4 Nv5b4 w=0.12437 h=0.025 wx=0.38268 wy=-0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv5 Nv5t4
+Nv5t5 x=-0.56219 y=-1.65013 z=0.0175
+Nv5b5 x=-0.56219 y=-1.65013 z=-0.1175
+Ev5s5 Nv5t5 Nv5b5 w=0.12437 h=0.025 wx=0.92388 wy=-0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv5 Nv5t5
+Nv5t6 x=-0.43781 y=-1.65013 z=0.0175
+Nv5b6 x=-0.43781 y=-1.65013 z=-0.1175
+Ev5s6 Nv5t6 Nv5b6 w=0.12437 h=0.025 wx=0.92388 wy=0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv5 Nv5t6
+Nv5t7 x=-0.34987 y=-1.56219 z=0.0175
+Nv5b7 x=-0.34987 y=-1.56219 z=-0.1175
+Ev5s7 Nv5t7 Nv5b7 w=0.12437 h=0.025 wx=0.38268 wy=0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv5 Nv5t7
+.equiv Nv5b0 Ngv5b0
+.equiv Nv5b1 Ngv5b1
+.equiv Nv5b2 Ngv5b2
+.equiv Nv5b3 Ngv5b3
+.equiv Nv5b4 Ngv5b4
+.equiv Nv5b5 Ngv5b5
+.equiv Nv5b6 Ngv5b6
+.equiv Nv5b7 Ngv5b7
+Nv5x0 x=-0.34987 y=-1.43781 z=-0.2275
+Ev5x0 Nv5b0 Nv5x0 w=0.12437 h=0.025 wx=-0.38268 wy=0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv5x0 Ngv5x0
+Nv5x1 x=-0.43781 y=-1.34987 z=-0.2275
+Ev5x1 Nv5b1 Nv5x1 w=0.12437 h=0.025 wx=-0.92388 wy=0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv5x1 Ngv5x1
+Nv5x2 x=-0.56219 y=-1.34987 z=-0.2275
+Ev5x2 Nv5b2 Nv5x2 w=0.12437 h=0.025 wx=-0.92388 wy=-0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv5x2 Ngv5x2
+Nv5x3 x=-0.65013 y=-1.43781 z=-0.2275
+Ev5x3 Nv5b3 Nv5x3 w=0.12437 h=0.025 wx=-0.38268 wy=-0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv5x3 Ngv5x3
+Nv5x4 x=-0.65013 y=-1.56219 z=-0.2275
+Ev5x4 Nv5b4 Nv5x4 w=0.12437 h=0.025 wx=0.38268 wy=-0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv5x4 Ngv5x4
+Nv5x5 x=-0.56219 y=-1.65013 z=-0.2275
+Ev5x5 Nv5b5 Nv5x5 w=0.12437 h=0.025 wx=0.92388 wy=-0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv5x5 Ngv5x5
+Nv5x6 x=-0.43781 y=-1.65013 z=-0.2275
+Ev5x6 Nv5b6 Nv5x6 w=0.12437 h=0.025 wx=0.92388 wy=0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv5x6 Ngv5x6
+Nv5x7 x=-0.34987 y=-1.56219 z=-0.2275
+Ev5x7 Nv5b7 Nv5x7 w=0.12437 h=0.025 wx=0.38268 wy=0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv5x7 Ngv5x7
+* via 6 at (-0.5, -0.5): rail, to the far plane
+Nv6 x=-0.5 y=-0.5 z=0.0175
+Nv6t0 x=-0.34987 y=-0.43781 z=0.0175
+Nv6b0 x=-0.34987 y=-0.43781 z=-0.2275
+Ev6s0 Nv6t0 Nv6b0 w=0.12437 h=0.025 wx=-0.38268 wy=0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv6 Nv6t0
+Nv6t1 x=-0.43781 y=-0.34987 z=0.0175
+Nv6b1 x=-0.43781 y=-0.34987 z=-0.2275
+Ev6s1 Nv6t1 Nv6b1 w=0.12437 h=0.025 wx=-0.92388 wy=0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv6 Nv6t1
+Nv6t2 x=-0.56219 y=-0.34987 z=0.0175
+Nv6b2 x=-0.56219 y=-0.34987 z=-0.2275
+Ev6s2 Nv6t2 Nv6b2 w=0.12437 h=0.025 wx=-0.92388 wy=-0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv6 Nv6t2
+Nv6t3 x=-0.65013 y=-0.43781 z=0.0175
+Nv6b3 x=-0.65013 y=-0.43781 z=-0.2275
+Ev6s3 Nv6t3 Nv6b3 w=0.12437 h=0.025 wx=-0.38268 wy=-0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv6 Nv6t3
+Nv6t4 x=-0.65013 y=-0.56219 z=0.0175
+Nv6b4 x=-0.65013 y=-0.56219 z=-0.2275
+Ev6s4 Nv6t4 Nv6b4 w=0.12437 h=0.025 wx=0.38268 wy=-0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv6 Nv6t4
+Nv6t5 x=-0.56219 y=-0.65013 z=0.0175
+Nv6b5 x=-0.56219 y=-0.65013 z=-0.2275
+Ev6s5 Nv6t5 Nv6b5 w=0.12437 h=0.025 wx=0.92388 wy=-0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv6 Nv6t5
+Nv6t6 x=-0.43781 y=-0.65013 z=0.0175
+Nv6b6 x=-0.43781 y=-0.65013 z=-0.2275
+Ev6s6 Nv6t6 Nv6b6 w=0.12437 h=0.025 wx=0.92388 wy=0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv6 Nv6t6
+Nv6t7 x=-0.34987 y=-0.56219 z=0.0175
+Nv6b7 x=-0.34987 y=-0.56219 z=-0.2275
+Ev6s7 Nv6t7 Nv6b7 w=0.12437 h=0.025 wx=0.38268 wy=0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv6 Nv6t7
+.equiv Nv6b0 Ngv6b0
+.equiv Nv6b1 Ngv6b1
+.equiv Nv6b2 Ngv6b2
+.equiv Nv6b3 Ngv6b3
+.equiv Nv6b4 Ngv6b4
+.equiv Nv6b5 Ngv6b5
+.equiv Nv6b6 Ngv6b6
+.equiv Nv6b7 Ngv6b7
+* via 7 at (-0.5, 0.5): GND, to the near plane, continued to the far plane (closure)
+Nv7 x=-0.5 y=0.5 z=0.0175
+Nv7t0 x=-0.34987 y=0.56219 z=0.0175
+Nv7b0 x=-0.34987 y=0.56219 z=-0.1175
+Ev7s0 Nv7t0 Nv7b0 w=0.12437 h=0.025 wx=-0.38268 wy=0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv7 Nv7t0
+Nv7t1 x=-0.43781 y=0.65013 z=0.0175
+Nv7b1 x=-0.43781 y=0.65013 z=-0.1175
+Ev7s1 Nv7t1 Nv7b1 w=0.12437 h=0.025 wx=-0.92388 wy=0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv7 Nv7t1
+Nv7t2 x=-0.56219 y=0.65013 z=0.0175
+Nv7b2 x=-0.56219 y=0.65013 z=-0.1175
+Ev7s2 Nv7t2 Nv7b2 w=0.12437 h=0.025 wx=-0.92388 wy=-0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv7 Nv7t2
+Nv7t3 x=-0.65013 y=0.56219 z=0.0175
+Nv7b3 x=-0.65013 y=0.56219 z=-0.1175
+Ev7s3 Nv7t3 Nv7b3 w=0.12437 h=0.025 wx=-0.38268 wy=-0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv7 Nv7t3
+Nv7t4 x=-0.65013 y=0.43781 z=0.0175
+Nv7b4 x=-0.65013 y=0.43781 z=-0.1175
+Ev7s4 Nv7t4 Nv7b4 w=0.12437 h=0.025 wx=0.38268 wy=-0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv7 Nv7t4
+Nv7t5 x=-0.56219 y=0.34987 z=0.0175
+Nv7b5 x=-0.56219 y=0.34987 z=-0.1175
+Ev7s5 Nv7t5 Nv7b5 w=0.12437 h=0.025 wx=0.92388 wy=-0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv7 Nv7t5
+Nv7t6 x=-0.43781 y=0.34987 z=0.0175
+Nv7b6 x=-0.43781 y=0.34987 z=-0.1175
+Ev7s6 Nv7t6 Nv7b6 w=0.12437 h=0.025 wx=0.92388 wy=0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv7 Nv7t6
+Nv7t7 x=-0.34987 y=0.43781 z=0.0175
+Nv7b7 x=-0.34987 y=0.43781 z=-0.1175
+Ev7s7 Nv7t7 Nv7b7 w=0.12437 h=0.025 wx=0.38268 wy=0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv7 Nv7t7
+.equiv Nv7b0 Ngv7b0
+.equiv Nv7b1 Ngv7b1
+.equiv Nv7b2 Ngv7b2
+.equiv Nv7b3 Ngv7b3
+.equiv Nv7b4 Ngv7b4
+.equiv Nv7b5 Ngv7b5
+.equiv Nv7b6 Ngv7b6
+.equiv Nv7b7 Ngv7b7
+Nv7x0 x=-0.34987 y=0.56219 z=-0.2275
+Ev7x0 Nv7b0 Nv7x0 w=0.12437 h=0.025 wx=-0.38268 wy=0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv7x0 Ngv7x0
+Nv7x1 x=-0.43781 y=0.65013 z=-0.2275
+Ev7x1 Nv7b1 Nv7x1 w=0.12437 h=0.025 wx=-0.92388 wy=0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv7x1 Ngv7x1
+Nv7x2 x=-0.56219 y=0.65013 z=-0.2275
+Ev7x2 Nv7b2 Nv7x2 w=0.12437 h=0.025 wx=-0.92388 wy=-0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv7x2 Ngv7x2
+Nv7x3 x=-0.65013 y=0.56219 z=-0.2275
+Ev7x3 Nv7b3 Nv7x3 w=0.12437 h=0.025 wx=-0.38268 wy=-0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv7x3 Ngv7x3
+Nv7x4 x=-0.65013 y=0.43781 z=-0.2275
+Ev7x4 Nv7b4 Nv7x4 w=0.12437 h=0.025 wx=0.38268 wy=-0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv7x4 Ngv7x4
+Nv7x5 x=-0.56219 y=0.34987 z=-0.2275
+Ev7x5 Nv7b5 Nv7x5 w=0.12437 h=0.025 wx=0.92388 wy=-0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv7x5 Ngv7x5
+Nv7x6 x=-0.43781 y=0.34987 z=-0.2275
+Ev7x6 Nv7b6 Nv7x6 w=0.12437 h=0.025 wx=0.92388 wy=0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv7x6 Ngv7x6
+Nv7x7 x=-0.34987 y=0.43781 z=-0.2275
+Ev7x7 Nv7b7 Nv7x7 w=0.12437 h=0.025 wx=0.38268 wy=0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv7x7 Ngv7x7
+* via 8 at (-0.5, 1.5): rail, to the far plane
+Nv8 x=-0.5 y=1.5 z=0.0175
+Nv8t0 x=-0.34987 y=1.56219 z=0.0175
+Nv8b0 x=-0.34987 y=1.56219 z=-0.2275
+Ev8s0 Nv8t0 Nv8b0 w=0.12437 h=0.025 wx=-0.38268 wy=0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv8 Nv8t0
+Nv8t1 x=-0.43781 y=1.65013 z=0.0175
+Nv8b1 x=-0.43781 y=1.65013 z=-0.2275
+Ev8s1 Nv8t1 Nv8b1 w=0.12437 h=0.025 wx=-0.92388 wy=0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv8 Nv8t1
+Nv8t2 x=-0.56219 y=1.65013 z=0.0175
+Nv8b2 x=-0.56219 y=1.65013 z=-0.2275
+Ev8s2 Nv8t2 Nv8b2 w=0.12437 h=0.025 wx=-0.92388 wy=-0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv8 Nv8t2
+Nv8t3 x=-0.65013 y=1.56219 z=0.0175
+Nv8b3 x=-0.65013 y=1.56219 z=-0.2275
+Ev8s3 Nv8t3 Nv8b3 w=0.12437 h=0.025 wx=-0.38268 wy=-0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv8 Nv8t3
+Nv8t4 x=-0.65013 y=1.43781 z=0.0175
+Nv8b4 x=-0.65013 y=1.43781 z=-0.2275
+Ev8s4 Nv8t4 Nv8b4 w=0.12437 h=0.025 wx=0.38268 wy=-0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv8 Nv8t4
+Nv8t5 x=-0.56219 y=1.34987 z=0.0175
+Nv8b5 x=-0.56219 y=1.34987 z=-0.2275
+Ev8s5 Nv8t5 Nv8b5 w=0.12437 h=0.025 wx=0.92388 wy=-0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv8 Nv8t5
+Nv8t6 x=-0.43781 y=1.34987 z=0.0175
+Nv8b6 x=-0.43781 y=1.34987 z=-0.2275
+Ev8s6 Nv8t6 Nv8b6 w=0.12437 h=0.025 wx=0.92388 wy=0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv8 Nv8t6
+Nv8t7 x=-0.34987 y=1.43781 z=0.0175
+Nv8b7 x=-0.34987 y=1.43781 z=-0.2275
+Ev8s7 Nv8t7 Nv8b7 w=0.12437 h=0.025 wx=0.38268 wy=0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv8 Nv8t7
+.equiv Nv8b0 Ngv8b0
+.equiv Nv8b1 Ngv8b1
+.equiv Nv8b2 Ngv8b2
+.equiv Nv8b3 Ngv8b3
+.equiv Nv8b4 Ngv8b4
+.equiv Nv8b5 Ngv8b5
+.equiv Nv8b6 Ngv8b6
+.equiv Nv8b7 Ngv8b7
+* via 9 at (0.5, -1.5): rail, to the far plane
+Nv9 x=0.5 y=-1.5 z=0.0175
+Nv9t0 x=0.65013 y=-1.43781 z=0.0175
+Nv9b0 x=0.65013 y=-1.43781 z=-0.2275
+Ev9s0 Nv9t0 Nv9b0 w=0.12437 h=0.025 wx=-0.38268 wy=0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv9 Nv9t0
+Nv9t1 x=0.56219 y=-1.34987 z=0.0175
+Nv9b1 x=0.56219 y=-1.34987 z=-0.2275
+Ev9s1 Nv9t1 Nv9b1 w=0.12437 h=0.025 wx=-0.92388 wy=0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv9 Nv9t1
+Nv9t2 x=0.43781 y=-1.34987 z=0.0175
+Nv9b2 x=0.43781 y=-1.34987 z=-0.2275
+Ev9s2 Nv9t2 Nv9b2 w=0.12437 h=0.025 wx=-0.92388 wy=-0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv9 Nv9t2
+Nv9t3 x=0.34987 y=-1.43781 z=0.0175
+Nv9b3 x=0.34987 y=-1.43781 z=-0.2275
+Ev9s3 Nv9t3 Nv9b3 w=0.12437 h=0.025 wx=-0.38268 wy=-0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv9 Nv9t3
+Nv9t4 x=0.34987 y=-1.56219 z=0.0175
+Nv9b4 x=0.34987 y=-1.56219 z=-0.2275
+Ev9s4 Nv9t4 Nv9b4 w=0.12437 h=0.025 wx=0.38268 wy=-0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv9 Nv9t4
+Nv9t5 x=0.43781 y=-1.65013 z=0.0175
+Nv9b5 x=0.43781 y=-1.65013 z=-0.2275
+Ev9s5 Nv9t5 Nv9b5 w=0.12437 h=0.025 wx=0.92388 wy=-0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv9 Nv9t5
+Nv9t6 x=0.56219 y=-1.65013 z=0.0175
+Nv9b6 x=0.56219 y=-1.65013 z=-0.2275
+Ev9s6 Nv9t6 Nv9b6 w=0.12437 h=0.025 wx=0.92388 wy=0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv9 Nv9t6
+Nv9t7 x=0.65013 y=-1.56219 z=0.0175
+Nv9b7 x=0.65013 y=-1.56219 z=-0.2275
+Ev9s7 Nv9t7 Nv9b7 w=0.12437 h=0.025 wx=0.38268 wy=0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv9 Nv9t7
+.equiv Nv9b0 Ngv9b0
+.equiv Nv9b1 Ngv9b1
+.equiv Nv9b2 Ngv9b2
+.equiv Nv9b3 Ngv9b3
+.equiv Nv9b4 Ngv9b4
+.equiv Nv9b5 Ngv9b5
+.equiv Nv9b6 Ngv9b6
+.equiv Nv9b7 Ngv9b7
+* via 10 at (0.5, -0.5): GND, to the near plane, continued to the far plane (closure)
+Nv10 x=0.5 y=-0.5 z=0.0175
+Nv10t0 x=0.65013 y=-0.43781 z=0.0175
+Nv10b0 x=0.65013 y=-0.43781 z=-0.1175
+Ev10s0 Nv10t0 Nv10b0 w=0.12437 h=0.025 wx=-0.38268 wy=0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv10 Nv10t0
+Nv10t1 x=0.56219 y=-0.34987 z=0.0175
+Nv10b1 x=0.56219 y=-0.34987 z=-0.1175
+Ev10s1 Nv10t1 Nv10b1 w=0.12437 h=0.025 wx=-0.92388 wy=0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv10 Nv10t1
+Nv10t2 x=0.43781 y=-0.34987 z=0.0175
+Nv10b2 x=0.43781 y=-0.34987 z=-0.1175
+Ev10s2 Nv10t2 Nv10b2 w=0.12437 h=0.025 wx=-0.92388 wy=-0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv10 Nv10t2
+Nv10t3 x=0.34987 y=-0.43781 z=0.0175
+Nv10b3 x=0.34987 y=-0.43781 z=-0.1175
+Ev10s3 Nv10t3 Nv10b3 w=0.12437 h=0.025 wx=-0.38268 wy=-0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv10 Nv10t3
+Nv10t4 x=0.34987 y=-0.56219 z=0.0175
+Nv10b4 x=0.34987 y=-0.56219 z=-0.1175
+Ev10s4 Nv10t4 Nv10b4 w=0.12437 h=0.025 wx=0.38268 wy=-0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv10 Nv10t4
+Nv10t5 x=0.43781 y=-0.65013 z=0.0175
+Nv10b5 x=0.43781 y=-0.65013 z=-0.1175
+Ev10s5 Nv10t5 Nv10b5 w=0.12437 h=0.025 wx=0.92388 wy=-0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv10 Nv10t5
+Nv10t6 x=0.56219 y=-0.65013 z=0.0175
+Nv10b6 x=0.56219 y=-0.65013 z=-0.1175
+Ev10s6 Nv10t6 Nv10b6 w=0.12437 h=0.025 wx=0.92388 wy=0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv10 Nv10t6
+Nv10t7 x=0.65013 y=-0.56219 z=0.0175
+Nv10b7 x=0.65013 y=-0.56219 z=-0.1175
+Ev10s7 Nv10t7 Nv10b7 w=0.12437 h=0.025 wx=0.38268 wy=0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv10 Nv10t7
+.equiv Nv10b0 Ngv10b0
+.equiv Nv10b1 Ngv10b1
+.equiv Nv10b2 Ngv10b2
+.equiv Nv10b3 Ngv10b3
+.equiv Nv10b4 Ngv10b4
+.equiv Nv10b5 Ngv10b5
+.equiv Nv10b6 Ngv10b6
+.equiv Nv10b7 Ngv10b7
+Nv10x0 x=0.65013 y=-0.43781 z=-0.2275
+Ev10x0 Nv10b0 Nv10x0 w=0.12437 h=0.025 wx=-0.38268 wy=0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv10x0 Ngv10x0
+Nv10x1 x=0.56219 y=-0.34987 z=-0.2275
+Ev10x1 Nv10b1 Nv10x1 w=0.12437 h=0.025 wx=-0.92388 wy=0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv10x1 Ngv10x1
+Nv10x2 x=0.43781 y=-0.34987 z=-0.2275
+Ev10x2 Nv10b2 Nv10x2 w=0.12437 h=0.025 wx=-0.92388 wy=-0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv10x2 Ngv10x2
+Nv10x3 x=0.34987 y=-0.43781 z=-0.2275
+Ev10x3 Nv10b3 Nv10x3 w=0.12437 h=0.025 wx=-0.38268 wy=-0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv10x3 Ngv10x3
+Nv10x4 x=0.34987 y=-0.56219 z=-0.2275
+Ev10x4 Nv10b4 Nv10x4 w=0.12437 h=0.025 wx=0.38268 wy=-0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv10x4 Ngv10x4
+Nv10x5 x=0.43781 y=-0.65013 z=-0.2275
+Ev10x5 Nv10b5 Nv10x5 w=0.12437 h=0.025 wx=0.92388 wy=-0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv10x5 Ngv10x5
+Nv10x6 x=0.56219 y=-0.65013 z=-0.2275
+Ev10x6 Nv10b6 Nv10x6 w=0.12437 h=0.025 wx=0.92388 wy=0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv10x6 Ngv10x6
+Nv10x7 x=0.65013 y=-0.56219 z=-0.2275
+Ev10x7 Nv10b7 Nv10x7 w=0.12437 h=0.025 wx=0.38268 wy=0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv10x7 Ngv10x7
+* via 11 at (0.5, 0.5): rail, to the far plane
+Nv11 x=0.5 y=0.5 z=0.0175
+Nv11t0 x=0.65013 y=0.56219 z=0.0175
+Nv11b0 x=0.65013 y=0.56219 z=-0.2275
+Ev11s0 Nv11t0 Nv11b0 w=0.12437 h=0.025 wx=-0.38268 wy=0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv11 Nv11t0
+Nv11t1 x=0.56219 y=0.65013 z=0.0175
+Nv11b1 x=0.56219 y=0.65013 z=-0.2275
+Ev11s1 Nv11t1 Nv11b1 w=0.12437 h=0.025 wx=-0.92388 wy=0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv11 Nv11t1
+Nv11t2 x=0.43781 y=0.65013 z=0.0175
+Nv11b2 x=0.43781 y=0.65013 z=-0.2275
+Ev11s2 Nv11t2 Nv11b2 w=0.12437 h=0.025 wx=-0.92388 wy=-0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv11 Nv11t2
+Nv11t3 x=0.34987 y=0.56219 z=0.0175
+Nv11b3 x=0.34987 y=0.56219 z=-0.2275
+Ev11s3 Nv11t3 Nv11b3 w=0.12437 h=0.025 wx=-0.38268 wy=-0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv11 Nv11t3
+Nv11t4 x=0.34987 y=0.43781 z=0.0175
+Nv11b4 x=0.34987 y=0.43781 z=-0.2275
+Ev11s4 Nv11t4 Nv11b4 w=0.12437 h=0.025 wx=0.38268 wy=-0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv11 Nv11t4
+Nv11t5 x=0.43781 y=0.34987 z=0.0175
+Nv11b5 x=0.43781 y=0.34987 z=-0.2275
+Ev11s5 Nv11t5 Nv11b5 w=0.12437 h=0.025 wx=0.92388 wy=-0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv11 Nv11t5
+Nv11t6 x=0.56219 y=0.34987 z=0.0175
+Nv11b6 x=0.56219 y=0.34987 z=-0.2275
+Ev11s6 Nv11t6 Nv11b6 w=0.12437 h=0.025 wx=0.92388 wy=0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv11 Nv11t6
+Nv11t7 x=0.65013 y=0.43781 z=0.0175
+Nv11b7 x=0.65013 y=0.43781 z=-0.2275
+Ev11s7 Nv11t7 Nv11b7 w=0.12437 h=0.025 wx=0.38268 wy=0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv11 Nv11t7
+.equiv Nv11b0 Ngv11b0
+.equiv Nv11b1 Ngv11b1
+.equiv Nv11b2 Ngv11b2
+.equiv Nv11b3 Ngv11b3
+.equiv Nv11b4 Ngv11b4
+.equiv Nv11b5 Ngv11b5
+.equiv Nv11b6 Ngv11b6
+.equiv Nv11b7 Ngv11b7
+* via 12 at (0.5, 1.5): GND, to the near plane, continued to the far plane (closure)
+Nv12 x=0.5 y=1.5 z=0.0175
+Nv12t0 x=0.65013 y=1.56219 z=0.0175
+Nv12b0 x=0.65013 y=1.56219 z=-0.1175
+Ev12s0 Nv12t0 Nv12b0 w=0.12437 h=0.025 wx=-0.38268 wy=0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv12 Nv12t0
+Nv12t1 x=0.56219 y=1.65013 z=0.0175
+Nv12b1 x=0.56219 y=1.65013 z=-0.1175
+Ev12s1 Nv12t1 Nv12b1 w=0.12437 h=0.025 wx=-0.92388 wy=0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv12 Nv12t1
+Nv12t2 x=0.43781 y=1.65013 z=0.0175
+Nv12b2 x=0.43781 y=1.65013 z=-0.1175
+Ev12s2 Nv12t2 Nv12b2 w=0.12437 h=0.025 wx=-0.92388 wy=-0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv12 Nv12t2
+Nv12t3 x=0.34987 y=1.56219 z=0.0175
+Nv12b3 x=0.34987 y=1.56219 z=-0.1175
+Ev12s3 Nv12t3 Nv12b3 w=0.12437 h=0.025 wx=-0.38268 wy=-0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv12 Nv12t3
+Nv12t4 x=0.34987 y=1.43781 z=0.0175
+Nv12b4 x=0.34987 y=1.43781 z=-0.1175
+Ev12s4 Nv12t4 Nv12b4 w=0.12437 h=0.025 wx=0.38268 wy=-0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv12 Nv12t4
+Nv12t5 x=0.43781 y=1.34987 z=0.0175
+Nv12b5 x=0.43781 y=1.34987 z=-0.1175
+Ev12s5 Nv12t5 Nv12b5 w=0.12437 h=0.025 wx=0.92388 wy=-0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv12 Nv12t5
+Nv12t6 x=0.56219 y=1.34987 z=0.0175
+Nv12b6 x=0.56219 y=1.34987 z=-0.1175
+Ev12s6 Nv12t6 Nv12b6 w=0.12437 h=0.025 wx=0.92388 wy=0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv12 Nv12t6
+Nv12t7 x=0.65013 y=1.43781 z=0.0175
+Nv12b7 x=0.65013 y=1.43781 z=-0.1175
+Ev12s7 Nv12t7 Nv12b7 w=0.12437 h=0.025 wx=0.38268 wy=0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv12 Nv12t7
+.equiv Nv12b0 Ngv12b0
+.equiv Nv12b1 Ngv12b1
+.equiv Nv12b2 Ngv12b2
+.equiv Nv12b3 Ngv12b3
+.equiv Nv12b4 Ngv12b4
+.equiv Nv12b5 Ngv12b5
+.equiv Nv12b6 Ngv12b6
+.equiv Nv12b7 Ngv12b7
+Nv12x0 x=0.65013 y=1.56219 z=-0.2275
+Ev12x0 Nv12b0 Nv12x0 w=0.12437 h=0.025 wx=-0.38268 wy=0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv12x0 Ngv12x0
+Nv12x1 x=0.56219 y=1.65013 z=-0.2275
+Ev12x1 Nv12b1 Nv12x1 w=0.12437 h=0.025 wx=-0.92388 wy=0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv12x1 Ngv12x1
+Nv12x2 x=0.43781 y=1.65013 z=-0.2275
+Ev12x2 Nv12b2 Nv12x2 w=0.12437 h=0.025 wx=-0.92388 wy=-0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv12x2 Ngv12x2
+Nv12x3 x=0.34987 y=1.56219 z=-0.2275
+Ev12x3 Nv12b3 Nv12x3 w=0.12437 h=0.025 wx=-0.38268 wy=-0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv12x3 Ngv12x3
+Nv12x4 x=0.34987 y=1.43781 z=-0.2275
+Ev12x4 Nv12b4 Nv12x4 w=0.12437 h=0.025 wx=0.38268 wy=-0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv12x4 Ngv12x4
+Nv12x5 x=0.43781 y=1.34987 z=-0.2275
+Ev12x5 Nv12b5 Nv12x5 w=0.12437 h=0.025 wx=0.92388 wy=-0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv12x5 Ngv12x5
+Nv12x6 x=0.56219 y=1.34987 z=-0.2275
+Ev12x6 Nv12b6 Nv12x6 w=0.12437 h=0.025 wx=0.92388 wy=0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv12x6 Ngv12x6
+Nv12x7 x=0.65013 y=1.43781 z=-0.2275
+Ev12x7 Nv12b7 Nv12x7 w=0.12437 h=0.025 wx=0.38268 wy=0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv12x7 Ngv12x7
+* via 13 at (1.5, -1.5): GND, to the near plane, continued to the far plane (closure)
+Nv13 x=1.5 y=-1.5 z=0.0175
+Nv13t0 x=1.65013 y=-1.43781 z=0.0175
+Nv13b0 x=1.65013 y=-1.43781 z=-0.1175
+Ev13s0 Nv13t0 Nv13b0 w=0.12437 h=0.025 wx=-0.38268 wy=0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv13 Nv13t0
+Nv13t1 x=1.56219 y=-1.34987 z=0.0175
+Nv13b1 x=1.56219 y=-1.34987 z=-0.1175
+Ev13s1 Nv13t1 Nv13b1 w=0.12437 h=0.025 wx=-0.92388 wy=0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv13 Nv13t1
+Nv13t2 x=1.43781 y=-1.34987 z=0.0175
+Nv13b2 x=1.43781 y=-1.34987 z=-0.1175
+Ev13s2 Nv13t2 Nv13b2 w=0.12437 h=0.025 wx=-0.92388 wy=-0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv13 Nv13t2
+Nv13t3 x=1.34987 y=-1.43781 z=0.0175
+Nv13b3 x=1.34987 y=-1.43781 z=-0.1175
+Ev13s3 Nv13t3 Nv13b3 w=0.12437 h=0.025 wx=-0.38268 wy=-0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv13 Nv13t3
+Nv13t4 x=1.34987 y=-1.56219 z=0.0175
+Nv13b4 x=1.34987 y=-1.56219 z=-0.1175
+Ev13s4 Nv13t4 Nv13b4 w=0.12437 h=0.025 wx=0.38268 wy=-0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv13 Nv13t4
+Nv13t5 x=1.43781 y=-1.65013 z=0.0175
+Nv13b5 x=1.43781 y=-1.65013 z=-0.1175
+Ev13s5 Nv13t5 Nv13b5 w=0.12437 h=0.025 wx=0.92388 wy=-0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv13 Nv13t5
+Nv13t6 x=1.56219 y=-1.65013 z=0.0175
+Nv13b6 x=1.56219 y=-1.65013 z=-0.1175
+Ev13s6 Nv13t6 Nv13b6 w=0.12437 h=0.025 wx=0.92388 wy=0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv13 Nv13t6
+Nv13t7 x=1.65013 y=-1.56219 z=0.0175
+Nv13b7 x=1.65013 y=-1.56219 z=-0.1175
+Ev13s7 Nv13t7 Nv13b7 w=0.12437 h=0.025 wx=0.38268 wy=0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv13 Nv13t7
+.equiv Nv13b0 Ngv13b0
+.equiv Nv13b1 Ngv13b1
+.equiv Nv13b2 Ngv13b2
+.equiv Nv13b3 Ngv13b3
+.equiv Nv13b4 Ngv13b4
+.equiv Nv13b5 Ngv13b5
+.equiv Nv13b6 Ngv13b6
+.equiv Nv13b7 Ngv13b7
+Nv13x0 x=1.65013 y=-1.43781 z=-0.2275
+Ev13x0 Nv13b0 Nv13x0 w=0.12437 h=0.025 wx=-0.38268 wy=0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv13x0 Ngv13x0
+Nv13x1 x=1.56219 y=-1.34987 z=-0.2275
+Ev13x1 Nv13b1 Nv13x1 w=0.12437 h=0.025 wx=-0.92388 wy=0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv13x1 Ngv13x1
+Nv13x2 x=1.43781 y=-1.34987 z=-0.2275
+Ev13x2 Nv13b2 Nv13x2 w=0.12437 h=0.025 wx=-0.92388 wy=-0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv13x2 Ngv13x2
+Nv13x3 x=1.34987 y=-1.43781 z=-0.2275
+Ev13x3 Nv13b3 Nv13x3 w=0.12437 h=0.025 wx=-0.38268 wy=-0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv13x3 Ngv13x3
+Nv13x4 x=1.34987 y=-1.56219 z=-0.2275
+Ev13x4 Nv13b4 Nv13x4 w=0.12437 h=0.025 wx=0.38268 wy=-0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv13x4 Ngv13x4
+Nv13x5 x=1.43781 y=-1.65013 z=-0.2275
+Ev13x5 Nv13b5 Nv13x5 w=0.12437 h=0.025 wx=0.92388 wy=-0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv13x5 Ngv13x5
+Nv13x6 x=1.56219 y=-1.65013 z=-0.2275
+Ev13x6 Nv13b6 Nv13x6 w=0.12437 h=0.025 wx=0.92388 wy=0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv13x6 Ngv13x6
+Nv13x7 x=1.65013 y=-1.56219 z=-0.2275
+Ev13x7 Nv13b7 Nv13x7 w=0.12437 h=0.025 wx=0.38268 wy=0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv13x7 Ngv13x7
+* via 14 at (1.5, -0.5): rail, to the far plane
+Nv14 x=1.5 y=-0.5 z=0.0175
+Nv14t0 x=1.65013 y=-0.43781 z=0.0175
+Nv14b0 x=1.65013 y=-0.43781 z=-0.2275
+Ev14s0 Nv14t0 Nv14b0 w=0.12437 h=0.025 wx=-0.38268 wy=0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv14 Nv14t0
+Nv14t1 x=1.56219 y=-0.34987 z=0.0175
+Nv14b1 x=1.56219 y=-0.34987 z=-0.2275
+Ev14s1 Nv14t1 Nv14b1 w=0.12437 h=0.025 wx=-0.92388 wy=0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv14 Nv14t1
+Nv14t2 x=1.43781 y=-0.34987 z=0.0175
+Nv14b2 x=1.43781 y=-0.34987 z=-0.2275
+Ev14s2 Nv14t2 Nv14b2 w=0.12437 h=0.025 wx=-0.92388 wy=-0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv14 Nv14t2
+Nv14t3 x=1.34987 y=-0.43781 z=0.0175
+Nv14b3 x=1.34987 y=-0.43781 z=-0.2275
+Ev14s3 Nv14t3 Nv14b3 w=0.12437 h=0.025 wx=-0.38268 wy=-0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv14 Nv14t3
+Nv14t4 x=1.34987 y=-0.56219 z=0.0175
+Nv14b4 x=1.34987 y=-0.56219 z=-0.2275
+Ev14s4 Nv14t4 Nv14b4 w=0.12437 h=0.025 wx=0.38268 wy=-0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv14 Nv14t4
+Nv14t5 x=1.43781 y=-0.65013 z=0.0175
+Nv14b5 x=1.43781 y=-0.65013 z=-0.2275
+Ev14s5 Nv14t5 Nv14b5 w=0.12437 h=0.025 wx=0.92388 wy=-0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv14 Nv14t5
+Nv14t6 x=1.56219 y=-0.65013 z=0.0175
+Nv14b6 x=1.56219 y=-0.65013 z=-0.2275
+Ev14s6 Nv14t6 Nv14b6 w=0.12437 h=0.025 wx=0.92388 wy=0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv14 Nv14t6
+Nv14t7 x=1.65013 y=-0.56219 z=0.0175
+Nv14b7 x=1.65013 y=-0.56219 z=-0.2275
+Ev14s7 Nv14t7 Nv14b7 w=0.12437 h=0.025 wx=0.38268 wy=0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv14 Nv14t7
+.equiv Nv14b0 Ngv14b0
+.equiv Nv14b1 Ngv14b1
+.equiv Nv14b2 Ngv14b2
+.equiv Nv14b3 Ngv14b3
+.equiv Nv14b4 Ngv14b4
+.equiv Nv14b5 Ngv14b5
+.equiv Nv14b6 Ngv14b6
+.equiv Nv14b7 Ngv14b7
+* via 15 at (1.5, 0.5): GND, to the near plane, continued to the far plane (closure)
+Nv15 x=1.5 y=0.5 z=0.0175
+Nv15t0 x=1.65013 y=0.56219 z=0.0175
+Nv15b0 x=1.65013 y=0.56219 z=-0.1175
+Ev15s0 Nv15t0 Nv15b0 w=0.12437 h=0.025 wx=-0.38268 wy=0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv15 Nv15t0
+Nv15t1 x=1.56219 y=0.65013 z=0.0175
+Nv15b1 x=1.56219 y=0.65013 z=-0.1175
+Ev15s1 Nv15t1 Nv15b1 w=0.12437 h=0.025 wx=-0.92388 wy=0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv15 Nv15t1
+Nv15t2 x=1.43781 y=0.65013 z=0.0175
+Nv15b2 x=1.43781 y=0.65013 z=-0.1175
+Ev15s2 Nv15t2 Nv15b2 w=0.12437 h=0.025 wx=-0.92388 wy=-0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv15 Nv15t2
+Nv15t3 x=1.34987 y=0.56219 z=0.0175
+Nv15b3 x=1.34987 y=0.56219 z=-0.1175
+Ev15s3 Nv15t3 Nv15b3 w=0.12437 h=0.025 wx=-0.38268 wy=-0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv15 Nv15t3
+Nv15t4 x=1.34987 y=0.43781 z=0.0175
+Nv15b4 x=1.34987 y=0.43781 z=-0.1175
+Ev15s4 Nv15t4 Nv15b4 w=0.12437 h=0.025 wx=0.38268 wy=-0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv15 Nv15t4
+Nv15t5 x=1.43781 y=0.34987 z=0.0175
+Nv15b5 x=1.43781 y=0.34987 z=-0.1175
+Ev15s5 Nv15t5 Nv15b5 w=0.12437 h=0.025 wx=0.92388 wy=-0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv15 Nv15t5
+Nv15t6 x=1.56219 y=0.34987 z=0.0175
+Nv15b6 x=1.56219 y=0.34987 z=-0.1175
+Ev15s6 Nv15t6 Nv15b6 w=0.12437 h=0.025 wx=0.92388 wy=0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv15 Nv15t6
+Nv15t7 x=1.65013 y=0.43781 z=0.0175
+Nv15b7 x=1.65013 y=0.43781 z=-0.1175
+Ev15s7 Nv15t7 Nv15b7 w=0.12437 h=0.025 wx=0.38268 wy=0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv15 Nv15t7
+.equiv Nv15b0 Ngv15b0
+.equiv Nv15b1 Ngv15b1
+.equiv Nv15b2 Ngv15b2
+.equiv Nv15b3 Ngv15b3
+.equiv Nv15b4 Ngv15b4
+.equiv Nv15b5 Ngv15b5
+.equiv Nv15b6 Ngv15b6
+.equiv Nv15b7 Ngv15b7
+Nv15x0 x=1.65013 y=0.56219 z=-0.2275
+Ev15x0 Nv15b0 Nv15x0 w=0.12437 h=0.025 wx=-0.38268 wy=0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv15x0 Ngv15x0
+Nv15x1 x=1.56219 y=0.65013 z=-0.2275
+Ev15x1 Nv15b1 Nv15x1 w=0.12437 h=0.025 wx=-0.92388 wy=0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv15x1 Ngv15x1
+Nv15x2 x=1.43781 y=0.65013 z=-0.2275
+Ev15x2 Nv15b2 Nv15x2 w=0.12437 h=0.025 wx=-0.92388 wy=-0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv15x2 Ngv15x2
+Nv15x3 x=1.34987 y=0.56219 z=-0.2275
+Ev15x3 Nv15b3 Nv15x3 w=0.12437 h=0.025 wx=-0.38268 wy=-0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv15x3 Ngv15x3
+Nv15x4 x=1.34987 y=0.43781 z=-0.2275
+Ev15x4 Nv15b4 Nv15x4 w=0.12437 h=0.025 wx=0.38268 wy=-0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv15x4 Ngv15x4
+Nv15x5 x=1.43781 y=0.34987 z=-0.2275
+Ev15x5 Nv15b5 Nv15x5 w=0.12437 h=0.025 wx=0.92388 wy=-0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv15x5 Ngv15x5
+Nv15x6 x=1.56219 y=0.34987 z=-0.2275
+Ev15x6 Nv15b6 Nv15x6 w=0.12437 h=0.025 wx=0.92388 wy=0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv15x6 Ngv15x6
+Nv15x7 x=1.65013 y=0.43781 z=-0.2275
+Ev15x7 Nv15b7 Nv15x7 w=0.12437 h=0.025 wx=0.38268 wy=0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv15x7 Ngv15x7
+* via 16 at (1.5, 1.5): rail, to the far plane
+Nv16 x=1.5 y=1.5 z=0.0175
+Nv16t0 x=1.65013 y=1.56219 z=0.0175
+Nv16b0 x=1.65013 y=1.56219 z=-0.2275
+Ev16s0 Nv16t0 Nv16b0 w=0.12437 h=0.025 wx=-0.38268 wy=0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv16 Nv16t0
+Nv16t1 x=1.56219 y=1.65013 z=0.0175
+Nv16b1 x=1.56219 y=1.65013 z=-0.2275
+Ev16s1 Nv16t1 Nv16b1 w=0.12437 h=0.025 wx=-0.92388 wy=0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv16 Nv16t1
+Nv16t2 x=1.43781 y=1.65013 z=0.0175
+Nv16b2 x=1.43781 y=1.65013 z=-0.2275
+Ev16s2 Nv16t2 Nv16b2 w=0.12437 h=0.025 wx=-0.92388 wy=-0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv16 Nv16t2
+Nv16t3 x=1.34987 y=1.56219 z=0.0175
+Nv16b3 x=1.34987 y=1.56219 z=-0.2275
+Ev16s3 Nv16t3 Nv16b3 w=0.12437 h=0.025 wx=-0.38268 wy=-0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv16 Nv16t3
+Nv16t4 x=1.34987 y=1.43781 z=0.0175
+Nv16b4 x=1.34987 y=1.43781 z=-0.2275
+Ev16s4 Nv16t4 Nv16b4 w=0.12437 h=0.025 wx=0.38268 wy=-0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv16 Nv16t4
+Nv16t5 x=1.43781 y=1.34987 z=0.0175
+Nv16b5 x=1.43781 y=1.34987 z=-0.2275
+Ev16s5 Nv16t5 Nv16b5 w=0.12437 h=0.025 wx=0.92388 wy=-0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv16 Nv16t5
+Nv16t6 x=1.56219 y=1.34987 z=0.0175
+Nv16b6 x=1.56219 y=1.34987 z=-0.2275
+Ev16s6 Nv16t6 Nv16b6 w=0.12437 h=0.025 wx=0.92388 wy=0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nv16 Nv16t6
+Nv16t7 x=1.65013 y=1.43781 z=0.0175
+Nv16b7 x=1.65013 y=1.43781 z=-0.2275
+Ev16s7 Nv16t7 Nv16b7 w=0.12437 h=0.025 wx=0.38268 wy=0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nv16 Nv16t7
+.equiv Nv16b0 Ngv16b0
+.equiv Nv16b1 Ngv16b1
+.equiv Nv16b2 Ngv16b2
+.equiv Nv16b3 Ngv16b3
+.equiv Nv16b4 Ngv16b4
+.equiv Nv16b5 Ngv16b5
+.equiv Nv16b6 Ngv16b6
+.equiv Nv16b7 Ngv16b7
+
+* the straps: every rail pad tied, every GND pad tied (ideal, at the pad level)
+.equiv Nv1 Nv3 Nv6 Nv8 Nv9 Nv11 Nv14 Nv16
+.equiv Nv2 Nv4 Nv5 Nv7 Nv10 Nv12 Nv13 Nv15
+
+.external Nv1 Nv2
+.freq fmin=1e+08 fmax=1e+08 ndec=1
+.end

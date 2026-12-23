@@ -33,6 +33,29 @@ test('a failing rail whose GND return was not solved names that too (FAIL with t
   expect(r.reason).toBe("PDN impedance exceeds its target; GND return not solved: return net 'GND': no pad of U5")
 })
 
+describe('the engine holds a rail on its own reasons (docs/rpc.md `hold`)', () => {
+  const relief = 'C1 reaches its plate through a thermal relief, a form the 2D model reads low against FastHenry (path_mixed_rail_spokes -31.4 %)'
+  const port = { name: 'C1', kind: 'decap', ref: 'C1', at_mm: [3, 2], layer: 'F.Cu', n_vias: 2, connection: 'vias' }
+  const pdnHeld = (hold: string[] | undefined, reliefPads: string[]) => ({
+    stale: false,
+    result: { findings: [], markers: { M1: null }, warnings: [], decaps: [], unconfirmed: [], ports: [{ ...port, relief: reliefPads }], ...(hold && { hold }) },
+  }) as never
+
+  test('a rail with a port in the relief form that would pass reads Not signed off, with the engine\'s reason', () => {
+    expect(railStatus(cls, dcState, pdnHeld([], []))).toEqual({ status: 'Pass' })
+    expect(railStatus(cls, dcState, pdnHeld(undefined, []))).toEqual({ status: 'Pass' })  // an older engine: no `hold`
+    expect(railStatus(cls, dcState, pdnHeld([relief], ['1']))).toEqual({ status: 'Not signed off', reason: relief })
+  })
+
+  test('every engine reason is shown once, after the app\'s own, and a FAIL stays a FAIL', () => {
+    const live = { sha256: 'a'.repeat(64), snapshotPath: '/s/x.kicad_pcb.zst', stale: false }
+    const r = railStatus({ ...(cls as object), confirmed: false } as never, dcState, { ...(pdnHeld([relief, 'solved live from KiCad (board not saved)'], ['1']) as object), live } as never)
+    expect(r).toEqual({ status: 'Not signed off', reason: `${relief}; solved live from KiCad (board not saved); net class not confirmed` })
+    const over = { stale: false, result: { ...(pdnHeld([relief], ['1']) as { result: object }).result, markers: { M1: [1e7, 0.05] } } } as never
+    expect(railStatus(cls, dcState, over)).toEqual({ status: 'Fail', reason: 'PDN impedance exceeds its target' })
+  })
+})
+
 import { dcTags, pdnTags } from './status'
 
 const w = (severity: string) => [{ severity, text: 'x' }]

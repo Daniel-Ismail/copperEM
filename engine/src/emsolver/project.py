@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 SUPPORTED_VERSION = 1
+PLANE_MODELS = ("2d", "cavity")  # per rail: the 2D plane model (default) or the legacy lumped node + rectangle cavity
 
 
 class ProjectError(ValueError):
@@ -32,7 +33,10 @@ class RailSpec:
     vrm: tuple[float, float, str] | None = None  # (R ohm, L H, source)
     decap_overrides: list[dict] = field(default_factory=list)
     gnd_in_budget: bool = False  # budget = rail drop + GND rise of this rail's own return
-    computed_mount_l: bool = False  # decap mounting inductance from geometry instead of the flat default
+    # decap mounting inductance from geometry instead of the flat default (the legacy model's switch); None: not set
+    # (off), False: set off by the user (the plane model then notes that the switch does not apply to it, R12.9)
+    computed_mount_l: bool | None = None
+    plane_model: str = "2d"  # PLANE_MODELS: "2d" the plane model, "cavity" the legacy model (and its switches)
 
     def settings(self) -> dict:
         return {"net": self.net, "ref_net": self.ref_net, "voltage": self.voltage, "ripple_pct": self.ripple_pct,
@@ -40,7 +44,7 @@ class RailSpec:
                 "temp_c": self.temp_c, "source": self.source_ref, "sinks": [list(s) for s in self.sinks],
                 "port": self.port_ref, "vrm": list(self.vrm) if self.vrm else None,
                 "decap_overrides": self.decap_overrides, "gnd_in_budget": self.gnd_in_budget,
-                "computed_mount_l": self.computed_mount_l}
+                "computed_mount_l": bool(self.computed_mount_l), "plane_model": self.plane_model}
 
 
 @dataclass(frozen=True)
@@ -51,6 +55,7 @@ class Project:
     rails: list[RailSpec]
     overrides: dict[str, str]
     view3d: dict = field(default_factory=dict)  # the optional [view3d] table; the app owns it
+    plane_model_defaulted: list[str] = field(default_factory=list)  # nets of the rails whose file has no plane_model
 
 
 def _num(d: dict, key: str, where: str, default=None) -> float:
@@ -88,10 +93,12 @@ def load_project(path: str | Path) -> Project:
     if not isinstance(data.get("board"), str):
         raise ProjectError(f"{path.name}: missing 'board' (path to the .kicad_pcb file)")
     board_path = (path.parent / data["board"]).resolve()
-    rails = [rail_spec_from_dict(r, i) for i, r in enumerate(data.get("rail", []), start=1)]
+    raw_rails = data.get("rail", [])
+    rails = [rail_spec_from_dict(r, i) for i, r in enumerate(raw_rails, start=1)]
     overrides = dict(data.get("classify", {}).get("overrides", {}))
     view3d = parse_view3d(data["view3d"]) if "view3d" in data else {}
-    return Project(path, hashlib.sha256(raw).hexdigest(), board_path, rails, overrides, view3d)
+    defaulted = [spec.net for spec, r in zip(rails, raw_rails) if "plane_model" not in r]
+    return Project(path, hashlib.sha256(raw).hexdigest(), board_path, rails, overrides, view3d, defaulted)
 
 
 _VIEW3D_SHOW = ("current", "return", "loops")
@@ -153,7 +160,7 @@ def rail_spec_from_dict(r: dict, i: int = 1) -> RailSpec:
     for k in ("gnd_in_budget", "computed_mount_l"):
         if k in r and not isinstance(r[k], bool):
             raise ProjectError(f"{where}: '{k}' must be true or false, got {r[k]!r}")
-        flags[k] = r.get(k, False)
+        flags[k] = r.get(k, None if k == "computed_mount_l" else False)  # computed_mount_l: None when not given
     vrm = None
     if "vrm" in r:
         v = r["vrm"]
@@ -161,17 +168,20 @@ def rail_spec_from_dict(r: dict, i: int = 1) -> RailSpec:
     load_step = _num(r, "load_step_a", where, 0.5 * total)
     if load_step <= 0:
         raise ProjectError(f"{where}: 'load_step_a' must be > 0 (it sets Z_target = voltage x ripple / step)")
+    plane_model = r.get("plane_model", "2d")
+    if plane_model not in PLANE_MODELS:
+        raise ProjectError(f"{where}: 'plane_model' must be \"2d\" or \"cavity\", got {plane_model!r}")
     return RailSpec(
         net=r["net"], voltage=voltage, source_ref=src, sinks=sinks, ref_net=str(r.get("ref_net", "GND")),
         ripple_pct=_num(r, "ripple_pct", where, 3.0), budget_pct=_num(r, "budget_pct", where, 3.0),
         load_step_a=load_step, fmax_hz=_num(r, "fmax_hz", where, 100e6),
         temp_c=_num(r, "temp_c", where, 20.0), port_ref=_ref(r, "port", where, required=False) or sinks[0][0],
-        vrm=vrm, decap_overrides=_decap_overrides(r.get("decap", []), where), **flags)
+        vrm=vrm, decap_overrides=_decap_overrides(r.get("decap", []), where), plane_model=plane_model, **flags)
 
 
 def _decap_overrides(raw, where: str) -> list[dict]:
-    """The [[rail.decap]] list, kept as written. esl_body_h (body ESL of one part, H; used only with the switch
-    computed_mount_l) must be a positive finite number."""
+    """The [[rail.decap]] list, kept as written. esl_body_h (body ESL of one part, H; used by the legacy model with the
+    switch computed_mount_l, by the plane model always) must be a positive finite number."""
     if not isinstance(raw, list):
         raise ProjectError(f"{where}: 'decap' must be a list of tables")
     for o in raw:
@@ -193,8 +203,10 @@ def board_ref(board: Path, project_dir: Path) -> str:
 
 
 def project_to_dict(p: Project) -> dict:
-    """Plain-dict form of a project: the board path relative to the project file, rails in RPC shape, overrides."""
-    return {"board": board_ref(p.board_path, p.path.parent), "rails": [_rail_to_dict(r) for r in p.rails],
+    """Plain-dict form of a project: the board path relative to the project file, rails in RPC shape (each with its
+    plane_model, the default included), overrides."""
+    return {"board": board_ref(p.board_path, p.path.parent),
+            "rails": [dict(_rail_to_dict(r), plane_model=r.plane_model) for r in p.rails],
             "overrides": dict(p.overrides), "view3d": dict(p.view3d) if p.view3d else None}
 
 
@@ -207,6 +219,8 @@ def _rail_to_dict(r: RailSpec) -> dict:
         d["gnd_in_budget"] = True
     if r.computed_mount_l:
         d["computed_mount_l"] = True
+    if r.plane_model != "2d":  # written only when not the default
+        d["plane_model"] = r.plane_model
     if r.vrm:
         d["vrm"] = {"r_ohm": r.vrm[0], "l_h": r.vrm[1], "source": r.vrm[2]}
     if r.decap_overrides:

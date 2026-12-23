@@ -1,6 +1,7 @@
 import importlib.util
 import json
 import math
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -122,8 +123,89 @@ def test_truncated_file_is_a_format_error(tmp_path):
         load_kicad_pcb(f)
 
 
+# How a zone joins its net's pads, as KiCad writes it. The two PS_1V2 zones are Kria's (examples/kria-k26, KiCad 7):
+# `(connect_pads (clearance 0.1))` is a thermal relief (KiCad's default, no word written), `(connect_pads yes ...)`
+# solid; `no` (none) and `thru_hole_only` (reliefs for plated through-hole pads) are KiCad's other two words. The
+# relief's gap and spoke width are the zone fill's thermal_gap and thermal_bridge_width. A pad's or its footprint's
+# `(zone_connect N)` overrides the zone's (0 none, 1 thermal, 2 solid, 3 reliefs for plated through-hole pads); the
+# pad's own wins.
+PAD_CONNECT = """(kicad_pcb (version 20221018) (generator pcbnew)
+  (general (thickness 1.6))
+  (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (44 "Edge.Cuts" user))
+  (net 0 "") (net 1 "GND") (net 18 "PS_1V2")
+  (footprint "R:R_0402" (layer "F.Cu") (at 140 96.6) (zone_connect 3)
+    (fp_text reference "R156" (at 0 0) (layer "F.SilkS"))
+    (pad "1" smd rect (at -0.5 0) (size 0.6 0.8) (layers "F.Cu") (net 18 "PS_1V2") (zone_connect 2))
+    (pad "2" smd rect (at 0.5 0) (size 0.6 0.8) (layers "F.Cu") (net 18 "PS_1V2"))
+    (pad "3" thru_hole circle (at 1.5 0) (size 0.8 0.8) (drill 0.4) (layers "*.Cu") (net 1 "GND") (zone_connect 0))
+    (pad "4" smd rect (at 2.5 0) (size 0.6 0.8) (layers "F.Cu") (net 1 "GND") (zone_connect 1)))
+  (footprint "R:R_0402" (layer "F.Cu") (at 120 96.6)
+    (fp_text reference "R157" (at 0 0) (layer "F.SilkS"))
+    (pad "1" smd rect (at -0.5 0) (size 0.6 0.8) (layers "F.Cu") (net 18 "PS_1V2")))
+  (zone (net 18) (net_name "PS_1V2") (layer "F.Cu") (tstamp 00000000-0000-0000-0000-0000628f3d20) (hatch edge 0.508)
+    (connect_pads (clearance 0.1))
+    (min_thickness 0.1) (filled_areas_thickness no)
+    (fill yes (thermal_gap 0.254) (thermal_bridge_width 0.254) (smoothing fillet) (radius 0.127))
+    (polygon (pts (xy 133.2 96.5) (xy 155.1 96.5) (xy 155.1 98.18) (xy 129.57 98.18) (xy 129.57 95.1) (xy 131.8 95.1)))
+    (filled_polygon (layer "F.Cu") (pts (xy 133.2 96.5) (xy 155.1 96.5) (xy 155.1 98.18) (xy 129.57 98.18))))
+  (zone (net 18) (net_name "PS_1V2") (layer "F.Cu") (tstamp 00000000-0000-0000-0000-0000628f3cb1) (hatch edge 0.508)
+    (priority 2)
+    (connect_pads yes (clearance 0.254))
+    (min_thickness 0.254) (filled_areas_thickness no)
+    (fill yes (thermal_gap 0.508) (thermal_bridge_width 0.508) (smoothing fillet) (radius 0.127))
+    (polygon (pts (xy 163.7 113.8) (xy 164.9 115) (xy 165.58 115) (xy 165.58 116)))
+    (filled_polygon (layer "F.Cu") (pts (xy 163.7 113.8) (xy 164.9 115) (xy 165.58 115) (xy 165.58 116))))
+  (zone (net 1) (net_name "GND") (layer "B.Cu") (hatch edge 0.508)
+    (connect_pads no (clearance 0.2))
+    (fill yes (thermal_gap 0.3) (thermal_bridge_width 0.4))
+    (polygon (pts (xy 0 0) (xy 10 0) (xy 10 10) (xy 0 10)))
+    (filled_polygon (layer "B.Cu") (pts (xy 0 0) (xy 10 0) (xy 10 10) (xy 0 10))))
+  (zone (net 1) (net_name "GND") (layer "B.Cu") (hatch edge 0.508)
+    (connect_pads thru_hole_only (clearance 0.2))
+    (fill yes)
+    (polygon (pts (xy 20 0) (xy 30 0) (xy 30 10) (xy 20 10)))
+    (filled_polygon (layer "B.Cu") (pts (xy 20 0) (xy 30 0) (xy 30 10) (xy 20 10))))
+)"""
 
-CUSTOM_PAD = """(kicad_pcb (version 20240108) (generator "pcbnew")
+
+def test_zone_and_pad_connection_modes(tmp_path):
+    """The KiCad 7 forms (PAD_CONNECT): each zone of a net on a layer keeps its pad connection beside its outline
+    (Zone.connects, one per Zone.outlines entry, in file order), with the relief's gap and spoke width (0 where the
+    file gives none); each pad keeps its own override, else its footprint's (Pad.zone_connect, "" where neither has
+    one). ZoneConnect.for_pad resolves KiCad's rule: the pad's override first, "thermal_tht" a relief for a pad with
+    a drill and solid for an SMD pad."""
+    from emsolver.model import ZoneConnect
+    f = tmp_path / "connect.kicad_pcb"
+    f.write_text(PAD_CONNECT)
+    b = load_kicad_pcb(f)
+    zones = {(z.net, z.layer): z for z in b.zones}
+    rail, gnd = zones[("PS_1V2", "F.Cu")], zones[("GND", "B.Cu")]
+    assert len(rail.outlines) == 2 and rail.connects == [ZoneConnect("thermal", 0.254e-3, 0.254e-3),
+                                                         ZoneConnect("solid", 0.508e-3, 0.508e-3)]
+    assert len(gnd.outlines) == 2 and gnd.connects == [ZoneConnect("none", 0.3e-3, 0.4e-3),
+                                                       ZoneConnect("thermal_tht", 0.0, 0.0)]
+    got = {f"{p.ref}.{p.number}": p.zone_connect for p in b.pads}
+    assert got == {"R156.1": "solid", "R156.2": "thermal_tht", "R156.3": "none", "R156.4": "thermal", "R157.1": ""}
+    pads = {f"{p.ref}.{p.number}": p for p in b.pads}
+    thermal, tht = rail.connects[0], gnd.connects[1]
+    assert [thermal.for_pad(pads[k]) for k in ("R156.1", "R156.2", "R156.3", "R156.4", "R157.1")] == [
+        "solid", "solid", "none", "thermal", "thermal"]
+    assert [tht.for_pad(pads[k]) for k in ("R156.3", "R157.1")] == ["none", "solid"]
+    assert ZoneConnect("thermal_tht").for_pad(replace(pads["R157.1"], drill=0.4e-3)) == "thermal"
+
+
+def test_kicad10_zone_connection_is_read():
+    """KiCad 10's multi-line form (examples/demo-kicad10, written by pcbnew 10): `(connect_pads (clearance 0.3))` with
+    no word is a thermal relief, its fill's `(thermal_gap 0.5)` and `(thermal_bridge_width 0.5)` the relief's gap and
+    spokes; a board built in code has no connection (Zone.connects empty, Pad.zone_connect "")."""
+    from emsolver.model import Zone, ZoneConnect
+    b = load_kicad_pcb(ROOT / "examples" / "demo-kicad10" / "demo.kicad_pcb")
+    assert b.zones and all(z.connects == [ZoneConnect("thermal", 0.5e-3, 0.5e-3)] * len(z.outlines) for z in b.zones)
+    assert all(p.zone_connect == "" for p in b.pads)
+    assert Zone("GND", "F.Cu", []).connects == [] and B.pads[0].zone_connect == ""
+
+
+CUSTOM_PAD ="""(kicad_pcb (version 20240108) (generator "pcbnew")
   (general (thickness 1.6))
   (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (44 "Edge.Cuts" user))
   (net 0 "") (net 1 "VOUT")

@@ -2,6 +2,7 @@ import { FakeClient } from '../store/fakeClient'
 import { createAppStore, type AppStore } from '../store/store'
 import type { Platform } from '../platform/platform'
 import type { Rail } from '../engine/types'
+import { fakePdnResult } from '../engine/fakeTransport'
 import { buildMenus, makeCommands, menuState, type UnsavedAnswer } from './commands'
 import type { Menu, MenuItem } from './MenuBar'
 
@@ -135,6 +136,25 @@ test('Run all, Export and Solve live are disabled while solve live is in progres
   const menus = buildMenus(menuState(store.getState()), c, () => {})
   const item = (top: string, label: string) => menus.find(x => x.label === top)!.items.find((i): i is MenuItem => i !== 'separator' && i.label === label)!
   for (const [top, label] of [['Analysis', 'Run all'], ['Analysis', 'Solve live board'], ['File', 'Export report (HTML)…']]) expect(item(top, label).disabled).toBe(true)
+})
+
+test('File > Export Touchstone… sits next to the report export, needs a kept PDN job and exports through the store', async () => {
+  const c = cmds()
+  const file = () => buildMenus(menuState(store.getState()), c, () => {}).find(x => x.label === 'File')!.items
+    .filter((i): i is MenuItem => i !== 'separator').map(i => i.label)
+  const ts = () => item(buildMenus(menuState(store.getState()), c, () => {}), 'File', /Touchstone/)
+  expect(file().indexOf('Export Touchstone…')).toBe(file().indexOf('Export report (PDF)…') + 1)
+  expect(ts().disabled).toBe(true) // no PDN result
+  client.onPdn(fakePdnResult())
+  await store.getState().runPdn()
+  expect(ts().disabled).toBeFalsy()
+  client.on('pdn.touchstone', (p: { path: string }) => ({ path: `${p.path}.s2p`, ports: [] }))
+  platform.save = '/o/vdd'
+  ts().onSelect!()
+  await vi.waitFor(() => expect(client.count('pdn.touchstone')).toBe(1))
+  expect(platform.saveFileDialog).toHaveBeenLastCalledWith('touchstone', 4)
+  store.setState({ running: 'dc' })
+  expect(ts().disabled).toBe(true)
 })
 
 test('the unsaved prompt Save on an unsaved KiCad board writes nothing and counts as Cancel', async () => {

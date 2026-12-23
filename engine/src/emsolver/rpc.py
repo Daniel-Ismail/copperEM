@@ -13,11 +13,14 @@ import itertools
 from dataclasses import replace
 import math
 import os
+import re
 import threading
+import time
 import traceback
 import uuid
 from collections import OrderedDict
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from datetime import datetime, timezone
 from pathlib import Path
@@ -40,18 +43,34 @@ from .jsonrpc import INTERNAL, INVALID_PARAMS, Endpoint, RpcError, need as _need
 from .model import Board, Pad
 from .stackup_compare import compare_stackup
 from .notes import UNVALIDATED, Note, concerns, note_dict, severity_of
-from .pdn import run_pdn
 from .pdn.decap_detect import mount_dicts
+from .pdn.fullwave import FullwaveError
+from .pdn.fullwave import runner as fw_runner
+from .pdn.fullwave.cache import FwCache
+from .pdn.fullwave.compare import FwResult, fw_result
+from .pdn.fullwave.csx import F_LO_RATIO
+from .pdn.fullwave.geometry import FwModel, build_fw_model
+from .pdn.fullwave.locate import OpenEms, locate_openems, remember_openems
+from .pdn.fullwave.mesh import FwMesh, build_mesh
+from .pdn.fullwave.presets import PRESET_NAMES
 from .pdn.mounting import mount_l_validated
-from .pdn.planemap import current_shares, element_impedances, plane_map
-from .pipeline import check_spec, pdn_models, rail_of
-from .report import assess, render_report
+from .pdn.plane import run as plane_run
+from .pdn.plane.cavities import find_cavities
+from .pdn.plane.ports import find_ports
+from .pdn.plane.validated import fullwave_validated
+from .pdn.plane.network import F_LEFF, effectiveness, z_elements
+from .pdn.plane.run import curve_for
+from .pdn.plane.threads import capped
+from .pdn.plane.touchstone import write_touchstone
+from .pdn.planemap import PlaneMap, current_shares, element_impedances, plane_element_impedances, plane_maps
+from .pipeline import check_spec, pdn_models, rail_of, run_pdn_rail
+from .report import assess, pdn_hold_reasons, render_report
+from .results import validation_status
 from .project import (ProjectError, RailSpec, board_ref, load_project, project_to_dict, rail_spec_from_dict,
                       save_project)
 from .dc.combined import combine_returns, compact
 from .dc.return_net import ReturnResult, run_return
 from .dc.run import DcResult, run_dc
-from .pdn import Decap
 from .pdn.run import PdnResult
 
 SETUP_ERROR = 1001
@@ -59,9 +78,28 @@ FILE_ERROR = 1002
 RESULT_GONE = 1004
 SCENE_TOO_LARGE = 1006
 MM = 1e3
-KEEP_RESULTS = 2  # completed DC jobs kept, most recently finished or fetched; running jobs are always kept
+PATH_FIELDS = ("path_mm", "path_r_ohm", "path_l_h", "entries", "shared_with")  # a "path" port's, pdn.result ports[]
+KEEP_RESULTS = 2  # completed DC jobs kept, most recently finished or fetched; running jobs are always kept; the same
+# for PDN jobs (pdn.start), kept apart: neither kind evicts the other
 RETURN_SNAPS = 6  # kept GND returns per open board (least recently used rail dropped; tens of MB each)
 KEEP_TRANSIENT = 2  # finished, never-fetched transient DC jobs kept (oldest dropped)
+# the full-wave check (pdn.fullwave.*, spec §6.7; docs/rpc.md)
+FULLWAVE_ERROR = 1007  # openEMS missing or failing, a model refused, a time limit used up, an estimate past its bound
+FULLWAVE_CANCELLED = 1008  # a check stopped by pdn.fullwave.cancel: its error is "cancelled"
+FW_F_TOP = 1e9  # Hz: the check's pulse top (the 2D sweep's default top); its runs bounded for f_lo f_top / F_LO_RATIO
+FINISH_S = 30.0  # s of a check's time limit kept for its comparison and sign-off after the runs (estimate and run):
+# a reserve, not enforced; the finishing work fits it (it evaluates the PDN job's cached plane model: test_perf.py)
+FW_RUNS_MIN_S = 60.0  # s: the least time limit less FINISH_S a check is given (pdn.fullwave.estimate / run refuse
+# a shorter limit, naming FINISH_S + this): a run stopped at its deadline keeps its tail inside its share
+# (runner.tail_s(), 37 s) and its openEMS set-up (seconds on the presets), so a shorter one could not stop one run
+ESTIMATE_LIMIT_S = 300.0  # pdn.fullwave.estimate: its timings of openEMS (once per preset, cached) stopped then
+KEEP_FW = 2  # finished full-wave checks kept, most recently finished or fetched; a running one is always kept
+KEEP_APPLIED = 4  # per kept check: the PDN results it was applied to (pdn.result / report.export with its fw_job_id)
+FW_VERSION_TTL_S = 10.0  # s: _fw_version looks openEMS up again (a probe: a process started) at most this often
+# why a kept PDN job has the legacy model's result: the end of its refusals by what needs the plane model
+LEGACY_WHY = ('plane_model "cavity", no plane pair for the rail, or a fallback to the legacy model '
+              "(see the job's warnings)")
+KEEP_DEFAULTS = 16  # the latest estimates' default presets kept for pdn.fullwave.run without a preset
 PLANEMAP_N, PLANEMAP_N_MAX = 96, 1024  # pdn.planemap cells across the plane's longer side: default, largest
 
 
@@ -142,6 +180,57 @@ def _rings_mm(geoms: dict[str, Any], decimals: int | None = None) -> dict[str, l
     return out
 
 
+@dataclass
+class _PdnJob:
+    """A finished PDN run (pdn.start's job, pdn.run, report.export): the engine's result, the rail it was solved for,
+    its wire form (pdn.result's result), and the board and rail settings it was solved on (report.export checks a
+    pdn_job_id against them, as a dc_job_id)."""
+    result: PdnResult
+    spec: RailSpec
+    wire: dict
+    board_id: str
+    settings: dict  # spec.settings()
+
+
+@dataclass
+class _FwSetup:
+    """A check's model for one PDN job on one mesh preset (Server._fw_setup): the model, its mesh, the settings, the
+    full-wave ports' names (FwModel.ports order), the sign-off load's index among them and the run cache's key."""
+    m: FwModel
+    mesh: FwMesh
+    s: fw_runner.FwSettings
+    names: list[str]
+    load: int
+    key: str
+
+
+@dataclass
+class _FwJob:
+    """A full-wave check (pdn.fullwave.run): what it was asked for, its cancel, and once it has finished its
+    FwResult, cache key and executable version (for staleness on other PDN jobs), its wire form (pdn.fullwave.result's
+    result) and the PDN results it was applied to (pdn.result / report.export with its fw_job_id): its own PDN job's,
+    and others' by PDN job and openEMS version."""
+    fw_job_id: str
+    pdn_job_id: str
+    board_id: str
+    spec: RailSpec
+    mode: str
+    preset: str
+    region: tuple[float, float, float, float] | None
+    time_limit_s: float
+    cancel: threading.Event
+    started: float  # runner._clock() at pdn.fullwave.run: its time limit and its result's seconds run from then
+    future: Future | None = None
+    fw: FwResult | None = None
+    key: str = ""
+    version: str = ""
+    wire: dict | None = None
+    own: _PdnJob | None = None  # the check's own PDN job with the check applied (what the check computed)
+    # (another PDN job's id, the openEMS version its currency was judged with) -> the result applied there
+    applied: OrderedDict[tuple[str, str], _PdnJob] = field(default_factory=OrderedDict)
+    done: bool = False  # set under Server.jobs_lock as it finishes: a cancel after it is too late
+
+
 class _ReturnAborted(Exception):
     """Raised in the return's progress callback once the rail solve of its job has failed."""
 
@@ -176,6 +265,8 @@ class _ReturnSnap:
 
 
 class Server(Endpoint):
+    inline = frozenset({"pdn.fullwave.cancel"})  # never queued behind waits for a check (jsonrpc.Endpoint.inline)
+
     def __init__(self, out: TextIO):
         super().__init__(out, workers=4, json_default=_json_default)  # self.pool: requests
         self.boards: dict[str, Board] = {}
@@ -191,12 +282,46 @@ class Server(Endpoint):
         # transient DC jobs (dc.run transient: true): served once by dc.result, never kept (no KEEP_RESULTS slot, no
         # kept return), so a read-only comparison cannot evict the results the app holds
         self.transient: OrderedDict[str, Future] = OrderedDict()  # oldest first; KEEP_TRANSIENT finished ones
+        # PDN jobs (pdn.start), kept as the DC jobs are (KEEP_RESULTS) but apart from them; evicted ids in pdn_gone
+        self.pdn_jobs: OrderedDict[str, Future] = OrderedDict()  # least recently finished or fetched first
+        self.pdn_gone: set[str] = set()
         self.jobs_lock = threading.Lock()
         self.job_pool = ThreadPoolExecutor(max_workers=2)  # long solves: separate, so waits cannot starve them
         self.return_pool = ThreadPoolExecutor(max_workers=2)  # each DC job's return solve, beside its rail solve
+        # full-wave checks (pdn.fullwave.run): one at a time (fw_active, its id), on their own worker; kept as the PDN
+        # jobs are (KEEP_FW finished ones), evicted ids in fw_gone. fw_lock: one user of openEMS at a time (a check,
+        # or an estimate's timing of openEMS). fw_cancels: every running check's and estimate's cancel (close).
+        self.fw_jobs: OrderedDict[str, _FwJob] = OrderedDict()  # least recently finished or fetched first
+        self.fw_gone: set[str] = set()
+        self.fw_active: str | None = None
+        self.fw_lock = threading.Lock()
+        self.fw_cancels: set[threading.Event] = set()
+        self.fw_closing = False  # set by close() (jobs_lock): no check or estimate starts from then on
+        self.fw_pool = ThreadPoolExecutor(max_workers=1)
+        self.fw_path: str | None = None  # the openEMS pdn.fullwave.locate was given a path to (this engine's)
+        # _fw_version's last lookup: (time.monotonic() then, the version found, None for none); reused for
+        # FW_VERSION_TTL_S, dropped when pdn.fullwave.locate is given another path
+        self.fw_seen: tuple[float, str | None] | None = None
+        # (pdn job, mode, region, time limit) -> estimate's (default preset, why): pdn.fullwave.run without a preset
+        # (the KEEP_DEFAULTS latest estimates)
+        self.fw_defaults: OrderedDict[tuple, tuple[str | None, str]] = OrderedDict()
 
     def classify_error(self, e: Exception) -> tuple[int, str]:
         return _classify_error(e)
+
+    def close(self) -> None:
+        """Stop every full-wave check and estimate (their openEMS killed: no process outlives the engine), then wait
+        for the requests and jobs (serve(), at the end of its input). From then on no check or estimate starts: one
+        still in the request pool (waiting for its PDN job, say) is refused (FULLWAVE_CANCELLED, "the engine is
+        shutting down"), so the wait for the requests is never one for a check."""
+        with self.jobs_lock:
+            self.fw_closing = True
+            for ev in list(self.fw_cancels):
+                ev.set()
+        self.pool.shutdown(wait=True)
+        self.fw_pool.shutdown(wait=True)
+        self.job_pool.shutdown(wait=True)
+        self.return_pool.shutdown(wait=True)
 
     # ---- helpers ----------------------------------------------------------------------
     def board(self, params: dict) -> Board:
@@ -246,7 +371,8 @@ class Server(Endpoint):
         p = load_project(path)
         d = project_to_dict(p)
         return {"path": str(p.path), "board": self._open_board(str(p.board_path)), "board_path": str(p.board_path),
-                "rails": d["rails"], "overrides": d["overrides"], "view3d": d["view3d"]}
+                "rails": d["rails"], "overrides": d["overrides"], "view3d": d["view3d"],
+                "plane_model_defaulted": p.plane_model_defaulted}
 
     def m_project_save(self, params: dict) -> dict:
         path = Path(_need(params, "path"))
@@ -543,37 +669,199 @@ class Server(Endpoint):
                           "connected": v.connected} for v in comb.vias],
                 "findings": findings}
 
-    def _pdn(self, b: Board, spec: RailSpec) -> tuple[PdnResult, list[Decap]]:
-        decaps, vrm, mounts, mount_warnings = pdn_models(b, spec)
-        r = run_pdn(b, spec.net, spec.ref_net, spec.port_ref, decaps, vrm, spec.voltage, spec.ripple_pct / 100,
-                    spec.load_step_a, spec.fmax_hz, mounts=mounts, mount_warnings=mount_warnings)
-        return r, decaps
+    def _pdn_job(self, board_id: str, b: Board, spec: RailSpec, progress=None) -> _PdnJob:
+        """The rail's PDN run on its plane_model (pipeline.run_pdn_rail: "2d" the plane model, "cavity" the legacy
+        one), its findings and its wire form: what pdn.start's job, pdn.run and report.export without a pdn_job_id
+        compute. progress: the plane model's phase reports."""
+        return self._pdn_job_of(board_id, b, spec, run_pdn_rail(b, spec, progress))
 
-    def m_pdn_run(self, params: dict) -> dict:
-        b = self.board(params)
-        spec = self.spec(b, params)
-        r, decaps = self._pdn(b, spec)
+    @staticmethod
+    def _pdn_job_of(board_id: str, b: Board, spec: RailSpec, r: PdnResult) -> _PdnJob:
+        """The _PdnJob of a finished PDN run r: its findings (none, and a note saying why, when they fail: the sweep
+        is kept) and its wire form."""
         try:
             findings, notes = [_with_items(b, f) for f in pdn_findings(spec, r)], []
         except Exception as e:  # keep the completed sweep
             findings, notes = [], [_findings_unavailable(e)]
-        return {"f": r.f.tolist(), "z": r.z.tolist(), "z_lo": r.z_lo.tolist(), "z_hi": r.z_hi.tolist(),
-                "z_target": r.z_target, "f_max": r.f_max, "markers": r.markers, "unconfirmed": r.unconfirmed,
-                "warnings": _rail_notes(b, spec) + [note_dict(w) for w in r.warnings] + [note_dict(w) for w in notes],
-                "decaps": [{"name": d.name, "n": d.n, "c": d.c, "esr": d.esr, "esl": d.esl, "derate": d.derate,
-                            "source": d.source, "confirmed": d.confirmed, "unconfirmed_fields": list(d.unconfirmed_fields),
-                            "refs": list(d.refs), "esl_body": d.esl_body, "mounts": list(d.mounts)} for d in decaps],
-                "mounts": r.mounts, "mount_validated": list(r.mount_validated or mount_l_validated()),
-                "share": {k: np.abs(v).tolist() for k, v in current_shares(r.f, r.decaps, r.vrm, r.plane).items()},
-                "z_elem": {k: np.abs(v).tolist() for k, v in element_impedances(r.f, r.decaps, r.vrm, r.plane).items()},
-                "findings": findings}
+        return _PdnJob(r, spec, _pdn_wire(b, spec, r, findings, notes), board_id, spec.settings())
+
+    def m_pdn_start(self, params: dict) -> dict:
+        b = self.board(params)
+        spec = self.spec(b, params)  # setup errors come back on this call, not later
+        job_id = uuid.uuid4().hex[:12]
+
+        def progress(p: dict) -> None:
+            self.notify("pdn.progress", {"job_id": job_id, "phase": p["phase"], "step": p["step"], "steps": p["steps"]})
+
+        fut = self.job_pool.submit(self._pdn_job, params["board_id"], b, spec, progress)
+        with self.jobs_lock:
+            self.pdn_jobs[job_id] = fut
+        fut.add_done_callback(lambda _: self._pdn_used(job_id))  # after registering: may run right here
+        return {"job_id": job_id}
+
+    def _pdn_used(self, job_id: str) -> None:
+        """Mark a PDN job as just finished or fetched and drop the least recently used completed ones beyond
+        KEEP_RESULTS (as _used does for the DC jobs)."""
+        with self.jobs_lock:
+            if job_id in self.pdn_jobs:
+                self.pdn_jobs.move_to_end(job_id)
+            done = [j for j, f in self.pdn_jobs.items() if f.done()]
+            for j in done[:max(0, len(done) - KEEP_RESULTS)]:
+                del self.pdn_jobs[j]
+                self.pdn_gone.add(j)
+
+    def _pdn_future(self, job_id: str) -> Future:
+        """The future of a kept PDN job: 1004 if it was evicted, -32602 if unknown."""
+        with self.jobs_lock:
+            fut = self.pdn_jobs.get(job_id)
+            gone = fut is None and job_id in self.pdn_gone
+        if gone:
+            raise RpcError(RESULT_GONE, f"job {job_id!r}: result no longer available; run again")
+        if fut is None:
+            raise RpcError(INVALID_PARAMS, f"unknown job_id {job_id!r}")
+        return fut
+
+    def _pdn_kept(self, params: dict) -> tuple[str, _PdnJob]:
+        """(job_id, job) of the kept PDN job params["job_id"], waited for and marked used: 1004 if it was evicted,
+        -32602 if unknown; a job that failed raises its error."""
+        job_id = _need(params, "job_id")
+        job: _PdnJob = self._pdn_future(job_id).result()
+        self._pdn_used(job_id)
+        return job_id, job
+
+    def m_pdn_result(self, params: dict) -> dict:
+        """The kept PDN job's result; with fw_job_id, the result with that full-wave check applied (spec §7.3:
+        _with_fullwave)."""
+        job_id, job = self._pdn_kept(params)
+        fw_job_id = _fw_job_param(params)
+        return job.wire if fw_job_id is None else self._with_fullwave(job_id, job, fw_job_id).wire
+
+    def m_pdn_run(self, params: dict) -> dict:
+        """pdn.start + pdn.result in one call (the same run and result), its job not kept: it evicts no kept job."""
+        b = self.board(params)
+        spec = self.spec(b, params)
+        return self._pdn_job(params["board_id"], b, spec).wire
+
+    def _plane_curve(self, job_id: str, job: _PdnJob):
+        """The plane-model curve of a kept job (pdn.plane.run.curve_for: Z_board at its ports from the cache, no plane
+        solve): -32602 for a legacy-model result, 1004 when its plane model is no longer cached."""
+        if job.result.model != "2d":
+            raise RpcError(INVALID_PARAMS, f"job {job_id!r} has no port matrix: its result is the legacy model's: "
+                                           f"{LEGACY_WHY}")
+        curve = curve_for(job.result, job.spec.port_ref)
+        if curve is None:
+            raise RpcError(RESULT_GONE, f"job {job_id!r}: its plane model is no longer cached (other rails or boards "
+                                        "were solved since, or a later run of the rail changed it); run again")
+        return curve
+
+    def m_pdn_effectiveness(self, params: dict) -> dict:
+        """The job's decap effectiveness rows with the share at another cursor frequency f_hz: Z_board from the run's
+        cached plane model, no plane solve; dz_removed_ohm (the change of the band's worst |Z|, independent of the
+        cursor) is the run's own. An f_hz above the 2D sweep's top (the cursor on an applied full check's longer
+        sweep) gives the rows at the top, with a note; below its start it is refused (-32602). On a run swept with
+        direct solves Z_board is at hand only where the run evaluated and kept it: the rows are at the nearest such
+        frequency (the note says which and how far it is), and without Z_board at 1 MHz (past the memo's limit,
+        _held) there are none (-32602, saying why)."""
+        f = _need(params, "f_hz", (int, float))
+        if isinstance(f, bool) or not (math.isfinite(f) and f > 0):
+            raise RpcError(INVALID_PARAMS, "parameter 'f_hz' must be a frequency > 0")
+        job_id, job = self._pdn_kept(params)
+        r = job.result
+        if r.model == "2d" and not r.f[0] <= f:
+            raise RpcError(INVALID_PARAMS, f"parameter 'f_hz' must not lie below the run's sweep, which starts at "
+                                           f"{r.f[0]:g} Hz (above its top, the rows are at the top)")
+        curve = self._plane_curve(job_id, job)
+        held = curve.at_hand(r.f)
+        f_at, notes = float(f), []
+        if f_at > r.f[-1]:  # e.g. the cursor on an applied full check's sweep, which runs past the 2D one
+            f_at = float(r.f[-1])
+            notes.append(f"the run's 2D sweep ends below the {float(f):.6g} Hz asked for: the rows are at its top, "
+                         f"{f_at:.6g} Hz")
+        if not curve.at_hand(np.array([f_at]))[0]:  # grid_only: Z_board only where the sweep evaluated and kept it
+            grid = r.f[held]
+            ask, f_at = f_at, float(grid[np.argmin(np.abs(np.log(grid / f_at)))])
+            off = f_at / ask - 1
+            kept = "" if held.all() else f" and kept ({int(held.sum())} of its {len(r.f)}: {_memo_limit()})"
+            notes.append(f"the run's plane model was swept with direct solves, which give Z_board only at the "
+                         f"frequencies the run evaluated{kept}: the rows are at {f_at:.6g} Hz, the nearest of them to "
+                         f"the {ask:.6g} Hz asked for ({abs(off) * 100:.2g} % {'above' if off > 0 else 'below'} it; "
+                         "no plane solve)")
+        note = "; ".join(notes) or None
+        if not curve.at_hand(np.array([F_LEFF]))[0]:
+            raise RpcError(INVALID_PARAMS, f"job {job_id!r}: its Z_board was swept with direct solves and "
+                                           f"{_held(r, held)}, not at {F_LEFF / 1e6:g} MHz (l_eff_h), where the rows "
+                                           "need it: that would be a plane solve. Running it again does not help: it "
+                                           "keeps the same frequencies")
+        f3 = np.unique([F_LEFF, f_at])
+        with capped():
+            zb = curve.zb(f3, 1.0)
+        rows = effectiveness(zb, z_elements(f3, curve.ports, curve.decaps, curve.vrm), f3, curve.load, curve.ports,
+                             f_at, None)
+        own = {e["ref"]: e["dz_removed_ohm"] for e in r.effectiveness}
+        rows = [dict(e, dz_removed_ohm=own.get(e["ref"])) for e in rows]
+        return {"f_hz": f_at, "effectiveness": rows, "note": note}
+
+    def m_pdn_touchstone(self, params: dict) -> dict:
+        """Writes the job's port matrix Z_board on the run's frequencies as a Touchstone file `.s<P>p`, its ports in
+        Z_board's order (pdn.result's ports). A run swept with direct solves whose Z_board is held at only some of its
+        frequencies (past the memo's limit, _held) gets no file: -32602, saying so."""
+        path = _need(params, "path")
+        if not path:
+            raise RpcError(INVALID_PARAMS, "parameter 'path' must name a file")
+        job_id, job = self._pdn_kept(params)
+        curve = self._plane_curve(job_id, job)
+        r, ports = job.result, job.wire["ports"]
+        if [p.name for p in curve.ports] != [p["name"] for p in ports]:  # the matrix and the records: one order
+            raise RpcError(INTERNAL, f"job {job_id!r}: its port matrix and its ports disagree")
+        held = curve.at_hand(r.f)
+        if not held.all():
+            raise RpcError(INVALID_PARAMS, f"job {job_id!r}: its Z_board was swept with direct solves and "
+                                           f"{_held(r, held)}: the others would be plane solves, so no Touchstone file "
+                                           "is written. Running it again does not help: it keeps the same frequencies")
+        f = r.f
+        with capped():
+            zb = curve.zb(f, 1.0)
+        out = _touchstone_path(path, len(ports))
+        tmp = out.with_name(out.name[:-len(out.suffix)] + ".tmp" + out.suffix)  # write_touchstone wants the .s<P>p
+        try:
+            out.parent.mkdir(parents=True, exist_ok=True)
+            write_touchstone(tmp, f, zb, r.ports)
+            os.replace(tmp, out)
+        except OSError as e:
+            raise RpcError(FILE_ERROR, f"cannot write '{out}': {e.strerror or e}") from e
+        finally:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass  # e.g. the directory never existed; keep the original error
+        return {"path": str(out), "ports": ports}
+
+    def _pdn_of_rail(self, job_id: str, board_id: str, settings: dict) -> _PdnJob:
+        """The kept PDN job `job_id` (report.export's pdn_job_id), waited for, checked to be of board_id and of a rail
+        with these settings as a dc_job_id is (-32602 naming the board or the keys that differ; 1004 if evicted), then
+        marked used."""
+        job: _PdnJob = self._pdn_future(job_id).result()
+        if job.board_id != board_id:
+            raise RpcError(INVALID_PARAMS, f"pdn_job_id {job_id!r} was solved on board {job.board_id!r}, "
+                                           f"not {board_id!r}")
+        diff = sorted(k for k in settings if settings[k] != job.settings.get(k))
+        if diff:
+            raise RpcError(INVALID_PARAMS, f"pdn_job_id {job_id!r} was solved for a different rail: "
+                                           f"{', '.join(diff)} differ; pass the rail that produced the job")
+        self._pdn_used(job_id)
+        return job
 
     def m_report_export(self, params: dict) -> dict:
-        """Write the sign-off report of the rail: its kept DC result (1004 if evicted) and a fresh PDN run."""
+        """Write the sign-off report of the rail: its kept DC result (1004 if evicted) and its kept PDN job's result
+        (pdn_job_id; spec §5.7), else, with no pdn_job_id, a PDN run as pdn.run's."""
         b = self.board(params)
         spec = self.spec(b, params)
         path = _need(params, "path")
         job_id = _need(params, "dc_job_id")
+        pdn_job_id = params.get("pdn_job_id")
+        if pdn_job_id is not None and not isinstance(pdn_job_id, str):
+            raise RpcError(INVALID_PARAMS, "parameter 'pdn_job_id' has the wrong type")
+        fw_job_id = _fw_job_param(params)
         fut, (job_board, job_settings) = self._kept_job(job_id)
         mine = spec.settings()
         if job_board != params["board_id"]:
@@ -585,7 +873,11 @@ class Server(Endpoint):
         job: _DcJob = fut.result()
         dc, ret = job.dc, {"ret": job.ret, "return_error": job.return_error}
         self._used(job_id)
-        pdn, _ = self._pdn(b, spec)
+        if pdn_job_id is None:
+            pj = self._pdn_job(params["board_id"], b, spec)  # as pdn.run solves it, not kept as a job
+        else:
+            pj = self._pdn_of_rail(pdn_job_id, params["board_id"], mine)
+        pdn = pj.result if fw_job_id is None else self._with_fullwave(pdn_job_id, pj, fw_job_id).result
         name = params.get("project_name")
         name = name if isinstance(name, str) and name else Path(b.source_path).stem
         overrides = params.get("overrides") or {}
@@ -656,9 +948,597 @@ class Server(Endpoint):
             raise RpcError(INVALID_PARAMS, f"parameter 'n' must be an integer from 1 to {PLANEMAP_N_MAX}")
         spec = self.spec(b, params)
         decaps, vrm, _, _ = pdn_models(b, spec)
-        m = plane_map(b, spec, decaps, vrm, float(f), n)
-        return {"f_hz": float(f), "x0_mm": m.x0_mm, "y0_mm": m.y0_mm, "h_mm": m.h_mm, "nx": m.nx, "ny": m.ny,
-                "z_ohm": _b64(m.z_ohm), "port_mm": list(m.port_mm), "z_port_ohm": m.z_port_ohm}
+        maps = [_map(m) for m in plane_maps(b, spec, decaps, vrm, float(f), n)]  # the model pdn.run's curve is from
+        return {"f_hz": float(f), **{k: v for k, v in maps[0].items() if k not in ("cavity", "ports_mm")}, "maps": maps}
+
+    # ---- the full-wave check (pdn.fullwave.*, spec §6.7, §7.3; docs/rpc.md) ------------------------------------
+    def _openems(self) -> OpenEms:
+        """The openEMS this engine checks with: the one pdn.fullwave.locate was given a path to, else the first that
+        locate_openems finds; FULLWAVE_ERROR when there is none."""
+        exe = (locate_openems(self.fw_path) if self.fw_path else None) or locate_openems()
+        if exe is None:
+            raise RpcError(FULLWAVE_ERROR, "openEMS not found: give its path with pdn.fullwave.locate (or set "
+                                           "EMSOLVER_OPENEMS); tools/openems/README.md says how to build it")
+        return exe
+
+    def m_pdn_fullwave_locate(self, params: dict) -> dict:
+        """Find openEMS (locate_openems: the path given, else EMSOLVER_OPENEMS, the remembered setting, PATH); a path
+        given is the one this engine checks with from then on, and with remember the path found is stored in the
+        settings."""
+        path = params.get("path")
+        if path is not None and (not isinstance(path, str) or not path):
+            raise RpcError(INVALID_PARAMS, "parameter 'path' must be a non-empty string")
+        remember = params.get("remember", False)
+        if not isinstance(remember, bool):
+            raise RpcError(INVALID_PARAMS, "parameter 'remember' must be true or false")
+        if path is not None:
+            exe = locate_openems(path)
+        else:
+            exe = (locate_openems(self.fw_path) if self.fw_path else None) or locate_openems()
+        if exe is None:
+            return {"found": False, "path": None, "version": None}
+        if path is not None:
+            with self.jobs_lock:
+                self.fw_path = str(exe.path)
+                self.fw_seen = None  # _fw_version: the openEMS this engine checks with may be another now
+        if remember:
+            try:
+                remember_openems(exe.path)
+            except OSError as e:
+                raise RpcError(FILE_ERROR, f"cannot store the openEMS path in the settings: {e.strerror or e}") from e
+        return {"found": True, "path": str(exe.path), "version": exe.version}
+
+    def _fw_board(self, job_id: str, job: _PdnJob) -> Board:
+        """The open board of a kept PDN job the check is for: -32602 for a legacy-model result (the check compares
+        with the 2D plane model) or a board closed since."""
+        if job.result.model != "2d":
+            raise RpcError(INVALID_PARAMS, f"job {job_id!r} is the legacy model's and the full-wave check compares "
+                                           f"with the 2D plane model: {LEGACY_WHY}")
+        b = self.boards.get(job.board_id)
+        if b is None:
+            raise RpcError(INVALID_PARAMS, f"the board of job {job_id!r} was closed: open it and run the rail again")
+        return b
+
+    @staticmethod
+    def _fw_ports(board: Board, job: _PdnJob) -> list:
+        """The 2D model's ports of the job's result (find_ports with its decaps, those the run kept, by name, each with
+        the connection the run gave it: "path" for a port it reaches through traces or pours, which refuses the check,
+        geometry._refusal): the full-wave model's, as the validation builds it (validation/test_fullwave_vs_2d.py)."""
+        spec, r = job.spec, job.result
+        cavities, _ = find_cavities(board, spec.net, spec.ref_net)
+        kept = {p["name"]: p["connection"] for p in r.ports}
+        return [replace(p, connection=kept[p.name])
+                for p in find_ports(board, spec, cavities, [ref for d in r.decaps for ref in d.refs])[0]
+                if p.name in kept]
+
+    @staticmethod
+    def _fw_setup(board: Board, job: _PdnJob, ports: list, preset: str, region, version: str) -> _FwSetup:
+        """The check's model on `preset` (build_fw_model, build_mesh up to FW_F_TOP: FullwaveError when refused), its
+        settings (default_r_t, f_lo FW_F_TOP / F_LO_RATIO, the ring-down stop) and run cache key."""
+        spec = job.spec
+        m = build_fw_model(board, spec, ports, region, preset=preset)
+        mesh = build_mesh(m, FW_F_TOP)
+        s = fw_runner.FwSettings(r_t=fw_runner.default_r_t(m), f_top=FW_F_TOP, f_lo=FW_F_TOP / F_LO_RATIO)
+        names = [n for n, _, _ in m.ports]
+        if spec.port_ref not in names:
+            raise FullwaveError(f"{spec.port_ref}, the sign-off load, is not in the full-wave model (outside "
+                                "region_mm?): nothing to excite")
+        key = FwCache.key(m, mesh, s.r_t, s.f_top, f_lo=s.f_lo, end_db=s.end_db, debye=s.debye, version=version,
+                          stop_db=s.stop_db)
+        return _FwSetup(m, mesh, s, names, names.index(spec.port_ref), key)
+
+    @staticmethod
+    def _zb_2d(job: _PdnJob, names: list[str]) -> tuple[Callable[[np.ndarray], np.ndarray] | None, str | None]:
+        """(the 2D Z_board at the full-wave ports `names` (their order) for the ring-down prediction: f -> (F, P, P),
+        from the job's cached curve (curve_for), None) when there is one; else (None, why not): the curve no longer
+        at hand, swept with direct solves (no new frequencies), or without a port. The estimate then takes each run's
+        bound (runner.estimate_check) and says so (_bound_note)."""
+        curve = curve_for(job.result, job.spec.port_ref)
+        if curve is None:
+            return None, ("the PDN job's 2D model is no longer at hand (evicted from the engine's plane model cache, "
+                          "or changed since by another run): run the PDN analysis again for a prediction")
+        if curve.grid_only:
+            return None, "the PDN job's 2D model was swept with direct solves: it has no Z_board at new frequencies"
+        have = [p.name for p in curve.ports]
+        missing = [n for n in names if n not in have]
+        if missing:
+            return None, f"the PDN job's 2D model has no port at {', '.join(missing)}"
+        idx = [have.index(n) for n in names]
+        return (lambda f: curve.zb(np.asarray(f, dtype=np.float64), 1.0)[:, idx][:, :, idx]), None
+
+    def _fw_refuse_if_running(self, what: str) -> None:
+        with self.jobs_lock:
+            active = self.fw_active
+        if active is not None:
+            raise RpcError(INVALID_PARAMS, f"a full-wave check is already running ({active}): {what}")
+
+    def _fw_acquire(self, cancel: threading.Event, refuse: bool) -> None:
+        """Take fw_lock (one user of openEMS at a time), waiting while another holds it; FullwaveError(CANCELLED)
+        once `cancel` is set, and with `refuse` (an estimate) -32602 once a check is running."""
+        while not self.fw_lock.acquire(timeout=0.05):
+            if cancel.is_set():
+                raise FullwaveError(fw_runner.CANCELLED)
+            if refuse:
+                self._fw_refuse_if_running("estimate when it has ended")
+        if cancel.is_set():  # cancelled before it got the lock (close(), a check queued behind another)
+            self.fw_lock.release()
+            raise FullwaveError(fw_runner.CANCELLED)
+
+    def m_pdn_fullwave_estimate(self, params: dict) -> dict:
+        """The check's estimate per preset before it runs (spec §6.7; docs/rpc.md): runner.estimate_check of each
+        preset's model (a row {preset, refused} when it is refused), runner.default_preset over them, the default's
+        fields at the top level. It times openEMS on the board in this request (bounded by ESTIMATE_LIMIT_S, its
+        openEMS killed then); -32602 while a check runs."""
+        mode, limit, region = _fw_mode(params), _fw_limit(params), _region_m(params.get("region_mm"))
+        job_id, job = self._pdn_kept(params)
+        board = self._fw_board(job_id, job)
+        exe = self._openems()
+        self._fw_refuse_if_running("estimate when it has ended, or cancel it (pdn.fullwave.cancel)")
+        cancel = threading.Event()
+        timer = threading.Timer(ESTIMATE_LIMIT_S, cancel.set)
+        timer.daemon = True
+        with self.jobs_lock:
+            if self.fw_closing:
+                raise _shutting_down()
+            self.fw_cancels.add(cancel)
+        timer.start()
+        rows, ests = [], {}
+        waited = True  # still waiting for openEMS (fw_lock): the timer's message says so
+        try:
+            self._fw_acquire(cancel, refuse=True)
+            waited = False
+            try:
+                ports = self._fw_ports(board, job)
+                zbs: dict[tuple[str, ...], Any] = {}
+                for preset in PRESET_NAMES:
+                    try:
+                        st = self._fw_setup(board, job, ports, preset, region, exe.version)
+                    except FullwaveError as e:
+                        rows.append({"preset": preset, "refused": str(e)})
+                        ests[preset] = str(e)
+                        continue
+                    names = tuple(st.names)
+                    if names not in zbs:
+                        zbs[names] = self._zb_2d(job, st.names)
+                    zb, no_zb = zbs[names]
+                    e = fw_runner.estimate_check(exe, fw_runner.cores(), st.m, st.mesh, st.s, mode, load=st.load,
+                                                 zb=zb, time_limit_s=limit - FINISH_S, cache=FwCache(),
+                                                 cancel=cancel)
+                    ests[preset] = e
+                    rows.append(_estimate_row(e, None if no_zb is None else _bound_note(no_zb)))
+            finally:
+                self.fw_lock.release()
+        except FullwaveError as e:
+            if str(e) == fw_runner.CANCELLED and cancel.is_set():
+                with self.jobs_lock:
+                    closing = self.fw_closing
+                if closing:
+                    raise _shutting_down() from None
+                if waited:
+                    raise RpcError(FULLWAVE_ERROR, f"the estimate waited {ESTIMATE_LIMIT_S:g} s for openEMS, which "
+                                                   "another estimate was using (a running check is refused at once): "
+                                                   "stopped before timing openEMS itself; estimate again when that one "
+                                                   "has ended") from None
+                raise RpcError(FULLWAVE_ERROR, f"the estimate took longer than {ESTIMATE_LIMIT_S:g} s (timing "
+                                               "openEMS and its set-ups): stopped, its openEMS killed") from None
+            raise RpcError(*_classify_error(e)) from None
+        finally:
+            timer.cancel()
+            with self.jobs_lock:
+                self.fw_cancels.discard(cancel)
+        default, why = fw_runner.default_preset(ests)
+        bounded = [r["preset"] for r in rows if r.get("note")]
+        if bounded:  # the steps of these presets are bounds, not predictions: the why says so with its rows
+            why = f"{why}; {', '.join(bounded)}: {next(r['note'] for r in rows if r.get('note'))}"
+        with self.jobs_lock:
+            self.fw_defaults[(job_id, mode, region, limit)] = (default, why)
+            self.fw_defaults.move_to_end((job_id, mode, region, limit))
+            while len(self.fw_defaults) > KEEP_DEFAULTS:
+                self.fw_defaults.popitem(last=False)
+        top = next((r for r in rows if r["preset"] == default), None)
+        return {"job_id": job_id, "mode": mode, "time_limit_s": limit, "default": default, "why": why,
+                "presets": rows, **{k: None if top is None else top[k]
+                                    for k in ("cells", "steps", "runs", "seconds", "f_lo_hz", "cached_runs")}}
+
+    def m_pdn_fullwave_run(self, params: dict) -> dict:
+        """Start a full-wave check of a kept PDN job's rail (docs/rpc.md): its preset (else the default of an
+        estimate of the same check; -32602 when that is none), checked here; one check at a time per engine. Its time
+        limit runs from this call (docs/rpc.md): a wait for its PDN job or for openEMS (an estimate using it) counts."""
+        started = fw_runner._clock()
+        mode, limit, region = _fw_mode(params), _fw_limit(params), _region_m(params.get("region_mm"))
+        preset = params.get("preset")
+        if preset is not None and preset not in PRESET_NAMES:
+            raise RpcError(INVALID_PARAMS, f"parameter 'preset' must be one of {', '.join(PRESET_NAMES)}")
+        job_id, job = self._pdn_kept(params)
+        board = self._fw_board(job_id, job)
+        exe = self._openems()
+        if preset is None:
+            with self.jobs_lock:
+                got = self.fw_defaults.get((job_id, mode, region, limit))
+            if got is None:
+                raise RpcError(INVALID_PARAMS, "pass 'preset' (fast, standard or fine), or call pdn.fullwave.estimate "
+                                               "with the same job_id, mode, region_mm and time_limit_s first: its "
+                                               "default is then run")
+            if got[0] is None:
+                raise RpcError(INVALID_PARAMS, f"pass 'preset' to run one anyway: {got[1]}")
+            preset = got[0]
+        fw_job_id = uuid.uuid4().hex[:12]
+        fj = _FwJob(fw_job_id, job_id, job.board_id, job.spec, mode, preset, region, limit, threading.Event(), started)
+        with self.jobs_lock:
+            if self.fw_closing:
+                raise _shutting_down()
+            if self.fw_active is not None:
+                raise RpcError(INVALID_PARAMS, f"a full-wave check is already running ({self.fw_active}): cancel it "
+                                               "(pdn.fullwave.cancel) or wait for its result")
+            self.fw_active = fw_job_id
+            self.fw_jobs[fw_job_id] = fj
+            self.fw_cancels.add(fj.cancel)
+        try:
+            fj.future = self.fw_pool.submit(self._fw_check, fj, exe, board, job)
+        except RuntimeError:  # the engine is shutting down: nothing of the check is left behind
+            with self.jobs_lock:
+                self.fw_active = None
+                del self.fw_jobs[fw_job_id]
+                self.fw_cancels.discard(fj.cancel)
+            raise _shutting_down() from None
+        fj.future.add_done_callback(lambda _: self._fw_used(fw_job_id))
+        return {"fw_job_id": fw_job_id}
+
+    def _fw_progress(self, fj: _FwJob, **kw) -> None:
+        """A pdn.fullwave.progress notification of the check (docs/rpc.md: every field, null where unknown)."""
+        if fj.cancel.is_set():
+            return
+        self.notify("pdn.fullwave.progress", {"fw_job_id": fj.fw_job_id, "preset": fj.preset, "phase": kw["phase"],
+                                              "run": kw.get("run"), "runs": kw.get("runs"),
+                                              "excite": kw.get("excite"), "step": kw.get("step"),
+                                              "steps": kw.get("steps"), "eta_s": _finite_or_none(kw.get("eta_s")),
+                                              "cached": bool(kw.get("cached", False))})
+
+    def _fw_check(self, fj: _FwJob, exe: OpenEms, board: Board, job: _PdnJob) -> None:
+        """The check (pdn.fullwave.run's job): its model, its estimate (the expected steps and speed for the ETA;
+        openEMS's speed and time step usually cached by the estimate before), the runs within the time limit less
+        FINISH_S, counted from pdn.fullwave.run (fj.started: the wait for openEMS counts), then the FwResult, applied
+        to its PDN job (run_pdn_rail with fullwave=: compared, a full check signing off) and its wire form; done in
+        _fw_checked. Cancelled: FullwaveError(CANCELLED). Its PDN job's plane model is kept cached until it ends
+        (plane_run.pinned: other PDN runs meanwhile do not evict it), so the finishing evaluates that model, no
+        re-mesh: FINISH_S is a reserve it fits, not a stop. A model evicted before the check started is built again
+        at its start (_fw_checked), in the runs' time."""
+        try:
+            with plane_run.pinned(job.result.z_board_key):
+                self._fw_checked(fj, exe, board, job)
+        finally:
+            with self.jobs_lock:
+                fj.done = True
+                if self.fw_active == fj.fw_job_id:
+                    self.fw_active = None
+                self.fw_cancels.discard(fj.cancel)
+
+    def _fw_checked(self, fj: _FwJob, exe: OpenEms, board: Board, job: _PdnJob) -> None:
+        """_fw_check's work, its PDN job's plane model pinned: that model built again first when it is no longer
+        cached (evicted before the check started, e.g. by plane maps of other rails; the PDN job's own run, so the
+        finishing does not build it), then the estimate, the runs, the FwResult applied and the wire form."""
+        self._fw_progress(fj, phase="estimate")
+        if not fj.cancel.is_set() and not plane_run.cached(job.result.z_board_key):
+            run_pdn_rail(board, job.spec, lambda _: self._fw_rebuilding(fj))  # in the runs' time, not FINISH_S
+        self._fw_acquire(fj.cancel, refuse=False)
+        try:
+            started = fj.started
+            limit = fj.time_limit_s - FINISH_S
+            st = self._fw_setup(board, job, self._fw_ports(board, job), fj.preset, fj.region, exe.version)
+            excite = [st.load] if fj.mode == "quick" else list(range(len(st.names)))
+            cache = FwCache()
+            threads = fw_runner.cores()
+            est = fw_runner.estimate_check(exe, threads, st.m, st.mesh, st.s, fj.mode, load=st.load,
+                                           zb=self._zb_2d(job, st.names)[0], time_limit_s=limit, cache=cache,
+                                           started=started, cancel=fj.cancel)
+            left = max(0.0, limit - (fw_runner._clock() - started))
+            self._fw_progress(fj, phase="estimate", run=0, runs=len(excite), steps=est.steps,
+                              eta_s=min(est.seconds, left))
+
+            def progress(ev: dict) -> None:
+                phase = "run" if ev.get("cached") else ev.get("phase", "run")
+                self._fw_progress(fj, **{**ev, "phase": phase})
+
+            runs = fw_runner.run_excitations(exe, st.m, st.mesh, st.s, excite, cache=cache, threads=threads,
+                                             progress=progress, cancel=fj.cancel, time_limit_s=limit,
+                                             started=started, estimate=est)
+        finally:
+            self.fw_lock.release()
+        self._fw_progress(fj, phase="compare", run=len(excite), runs=len(excite))
+        f_lo = max(r.f_lo for r in runs)
+        grid = np.geomspace(min(f_lo, FW_F_TOP / 1.01), FW_F_TOP, 201)
+        fw = fw_result(runs, key=st.key, mode=fj.mode, f=grid, r_t=st.s.r_t, f_top=st.s.f_top,
+                       strap_l=st.m.strap_l, preset=fj.preset, cells=st.mesh.cells, notes=st.m.notes)
+        pj = self._apply_fullwave(job.board_id, board, job.spec, fw, fj.fw_job_id)
+        with self.jobs_lock:
+            if fj.cancel.is_set():  # cancelled while it compared: a cancel is never a result
+                raise FullwaveError(fw_runner.CANCELLED)
+            fj.fw, fj.key, fj.version = fw, st.key, exe.version
+            fj.own = pj
+            fj.wire = _fw_wire(fj, pj.result, fw_runner._clock() - fj.started)  # from the run call
+            fj.done = True
+
+    @staticmethod
+    def _fw_rebuilding(fj: _FwJob) -> None:
+        """The progress callback of a check's warm-up rebuild (_fw_checked): the plane build reports at each of its
+        phases (mesh, modes, sweep, convergence), so a cancel, or the runs' share of the time limit (the limit less
+        FINISH_S) used up, stops it at the next one (FullwaveError: CANCELLED, or one naming the limit) and nothing is
+        cached half-built: the plane model is cached once built whole, its extra convergence refinement once built
+        (a stop within it leaves it to the next run), and a convergence check under way is waited for (plane.run's
+        module docstring, Progress). A phase itself (one meshing, one modal solve, one sweep) is not interrupted: it
+        holds no cancel point (scipy's eigensolver and LU run to their end), so a cancel waits for the phase under
+        way."""
+        if fj.cancel.is_set():
+            raise FullwaveError(fw_runner.CANCELLED)
+        spent = fw_runner._clock() - fj.started
+        if spent > fj.time_limit_s - FINISH_S:
+            raise FullwaveError(f"the time limit of {fj.time_limit_s:.0f} s is used up building the PDN job's plane "
+                                f"model again ({spent:.0f} s; it was no longer cached): no run is left time; raise "
+                                "the limit, or run the PDN analysis again and then the check")
+
+    def _apply_fullwave(self, board_id: str, b: Board, spec: RailSpec, fw: FwResult, fw_job_id: str) -> _PdnJob:
+        """The rail's PDN run with the check applied (run_pdn_rail with fullwave=: spec §7.3), its findings and wire
+        form (its fullwave block with the fw_job_id), as _pdn_job's."""
+        pj = self._pdn_job_of(board_id, b, spec, run_pdn_rail(b, spec, fullwave=fw))
+        if pj.wire["fullwave"] is not None:
+            pj.wire["fullwave"]["fw_job_id"] = fw_job_id
+        return pj
+
+    def _fw_used(self, fw_job_id: str) -> None:
+        """Mark a check as just finished or fetched and drop the least recently used finished ones beyond KEEP_FW."""
+        with self.jobs_lock:
+            if fw_job_id in self.fw_jobs:
+                self.fw_jobs.move_to_end(fw_job_id)
+            done = [j for j, x in self.fw_jobs.items() if x.future is not None and x.future.done()]
+            for j in done[:max(0, len(done) - KEEP_FW)]:
+                del self.fw_jobs[j]
+                self.fw_gone.add(j)
+
+    def _fw_job(self, fw_job_id: str) -> _FwJob:
+        """A kept check: 1004 if it was evicted, -32602 if unknown."""
+        with self.jobs_lock:
+            fj = self.fw_jobs.get(fw_job_id)
+            gone = fj is None and fw_job_id in self.fw_gone
+        if gone:
+            raise RpcError(RESULT_GONE, f"fw_job_id {fw_job_id!r}: result no longer available; run the check again")
+        if fj is None:
+            raise RpcError(INVALID_PARAMS, f"unknown fw_job_id {fw_job_id!r}")
+        return fj
+
+    def _fw_finished(self, fw_job_id: str) -> _FwJob:
+        """A kept check, waited for (its error raised: FULLWAVE_ERROR, or FULLWAVE_CANCELLED "cancelled") and
+        marked used."""
+        fj = self._fw_job(fw_job_id)
+        try:
+            fj.future.result()
+        except FullwaveError as e:
+            raise RpcError(*_classify_error(e)) from None
+        self._fw_used(fw_job_id)
+        return fj
+
+    def m_pdn_fullwave_cancel(self, params: dict) -> dict:
+        """Cancel a check: {cancelled: true} when it was still running (its result is then the error "cancelled"),
+        false when it had finished."""
+        fj = self._fw_job(_need(params, "fw_job_id"))
+        with self.jobs_lock:
+            if fj.done or (fj.future is not None and fj.future.done()):
+                return {"cancelled": False}
+            fj.cancel.set()
+        return {"cancelled": True}
+
+    def m_pdn_fullwave_result(self, params: dict) -> dict:
+        """A check's result (docs/rpc.md), waited for."""
+        return self._fw_finished(_need(params, "fw_job_id")).wire
+
+    def _fw_version(self, fj: _FwJob) -> str:
+        """The openEMS version a check's currency is judged against: the openEMS this engine checks with now
+        (_openems: pdn.fullwave.locate's); the check's own when none is found (nothing could run it again). The lookup
+        starts openEMS (locate_openems's probe), so it is reused for FW_VERSION_TTL_S: a run of pdn.result or
+        report.export calls (memo hits) starts nothing, and an upgrade is seen within that time."""
+        now = time.monotonic()
+        with self.jobs_lock:
+            seen, path = self.fw_seen, self.fw_path
+        if seen is None or now - seen[0] >= FW_VERSION_TTL_S:
+            try:
+                version = self._openems().version
+            except RpcError:
+                version = None
+            seen = (now, version)
+            with self.jobs_lock:
+                if self.fw_path == path:  # not another openEMS given meanwhile (pdn.fullwave.locate)
+                    self.fw_seen = seen
+        return fj.version if seen[1] is None else seen[1]
+
+    def _fw_current(self, fj: _FwJob, board: Board, job: _PdnJob, version: str) -> bool:
+        """Whether the check is current for another PDN job (spec §7.3): its model rebuilt for that job's board and
+        rail on the check's preset and region, with openEMS `version` (_fw_version), has the check's key (geometry,
+        stackup, mesh, ports, R_t, openEMS); False when it cannot be built there."""
+        try:
+            st = self._fw_setup(board, job, self._fw_ports(board, job), fj.preset, fj.region, version)
+        except FullwaveError:
+            return False
+        return st.key == fj.key
+
+    def _with_fullwave(self, job_id: str | None, job: _PdnJob, fw_job_id: str) -> _PdnJob:
+        """The PDN job's result with the check applied (pdn.result / report.export with fw_job_id; spec §7.3): the
+        check's own PDN job its stored one; another of the same rail net, re-run with the check, stale (not used)
+        unless it is current there (_fw_current). -32602 for a check of another net or a legacy-model job."""
+        fj = self._fw_finished(fw_job_id)
+        if (fj.spec.net, fj.spec.ref_net) != (job.spec.net, job.spec.ref_net):
+            raise RpcError(INVALID_PARAMS, f"fw_job_id {fw_job_id!r} is a check of {fj.spec.net} over "
+                                           f"{fj.spec.ref_net}, not of this rail ({job.spec.net} over "
+                                           f"{job.spec.ref_net})")
+        if job_id == fj.pdn_job_id and fj.own is not None:  # the check's own PDN job: what the check computed
+            return fj.own
+        version = self._fw_version(fj)
+        memo = (job_id, version)  # another PDN job: its currency with the openEMS found now
+        with self.jobs_lock:
+            hit = fj.applied.get(memo) if job_id is not None else None
+            if hit is not None:
+                fj.applied.move_to_end(memo)
+                return hit
+        board = self._fw_board(job_id or "(pdn.run)", job)
+        current = self._fw_current(fj, board, job, version)
+        pj = self._apply_fullwave(job.board_id, board, job.spec, replace(fj.fw, stale=not current), fw_job_id)
+        if job_id is not None:
+            with self.jobs_lock:
+                fj.applied[memo] = pj
+                while len(fj.applied) > KEEP_APPLIED:
+                    fj.applied.popitem(last=False)
+        return pj
+
+
+def _map(m: PlaneMap) -> dict:
+    """One entry of pdn.planemap's maps (a cavity's map; the legacy model's one map)."""
+    return {"cavity": m.cavity, "x0_mm": m.x0_mm, "y0_mm": m.y0_mm, "h_mm": m.h_mm, "nx": m.nx, "ny": m.ny,
+            "z_ohm": _b64(m.z_ohm), "port_mm": list(m.port_mm), "z_port_ohm": m.z_port_ohm,
+            "ports_mm": [{"name": name, "at_mm": [x, y]} for name, x, y in m.ports_mm]}
+
+
+def _pdn_wire(b: Board, spec: RailSpec, r: PdnResult, findings: list[dict], notes: list[Note]) -> dict:
+    """pdn.run's and pdn.result's result for r (docs/rpc.md): the fields of either model, then the plane model's (empty
+    or null for the legacy model). share and z_elem are the result's model's: the plane model's elements and its own
+    current shares (PdnResult.shares), or the legacy lumped network's. `hold` is report.pdn_hold_reasons of r on the
+    board (the report's own reasons and words, ruling R10.3), each port's `relief` its pads in the relief form."""
+    if r.model == "2d":
+        share = r.shares
+        z_elem = plane_element_impedances(r.f, r.decaps, r.vrm, r.cavities)
+    else:
+        share = current_shares(r.f, r.decaps, r.vrm, r.plane)
+        z_elem = element_impedances(r.f, r.decaps, r.vrm, r.plane)
+    q = r.quality
+    return {"f": r.f.tolist(), "z": r.z.tolist(), "z_lo": r.z_lo.tolist(), "z_hi": r.z_hi.tolist(),
+            "z_target": r.z_target, "f_max": r.f_max, "markers": r.markers, "unconfirmed": r.unconfirmed,
+            "hold": pdn_hold_reasons(r, validation_status({}, {spec.net: r}, b.warnings), live=b.live),
+            "warnings": _rail_notes(b, spec) + [note_dict(w) for w in r.warnings] + [note_dict(w) for w in notes],
+            "decaps": [{"name": d.name, "n": d.n, "c": d.c, "esr": d.esr, "esl": d.esl, "derate": d.derate,
+                        "source": d.source, "confirmed": d.confirmed, "unconfirmed_fields": list(d.unconfirmed_fields),
+                        "refs": list(d.refs), "esl_body": d.esl_body, "mounts": list(d.mounts)} for d in r.decaps],
+            "mounts": r.mounts, "mount_validated": list(r.mount_validated or mount_l_validated()),
+            "share": {k: np.abs(v).tolist() for k, v in share.items()},
+            "z_elem": {k: np.abs(v).tolist() for k, v in z_elem.items()},
+            "findings": findings,
+            "model": r.model,
+            "ports": [{"name": p["name"], "kind": p["kind"], "ref": p["ref"], "at_mm": list(p["xy_mm"]),
+                       "layer": p["layer"], "n_vias": p["n_vias"], "connection": p["connection"],
+                       "relief": list(p.get("relief", ())), **{k: p[k] for k in PATH_FIELDS if k in p}}
+                      for p in r.ports],
+            "effectiveness": [dict(e) for e in r.effectiveness],
+            "quality": None if q is None else {
+                "h_mm": q.h * MM, "h2_mm": None if q.h2 is None else q.h2 * MM,
+                "delta": None if q.delta is None else _finite(q.delta),
+                "peak_shift": None if q.peak_shift is None else _finite(q.peak_shift),
+                "converged": q.converged, "modes": q.modes, "guard_err": q.guard_err, "solve_s": q.solve_s,
+                "unknowns": q.unknowns},
+            "legacy_z": None if r.legacy_z is None else r.legacy_z.tolist(),
+            "other_loads": {k: np.asarray(v).tolist() for k, v in r.other_loads.items()},
+            "plane_validated": None if r.validated is None else list(r.validated),
+            "fullwave": None if r.fullwave is None else _json_safe(dict(r.fullwave))}
+
+
+def _shutting_down() -> RpcError:
+    """The error of a check or estimate the engine does not start because it is closing (Server.close)."""
+    return RpcError(FULLWAVE_CANCELLED, "cancelled: the engine is shutting down")
+
+
+def _fw_job_param(params: dict) -> str | None:
+    """pdn.result's and report.export's optional fw_job_id."""
+    v = params.get("fw_job_id")
+    if v is not None and not isinstance(v, str):
+        raise RpcError(INVALID_PARAMS, "parameter 'fw_job_id' has the wrong type")
+    return v
+
+
+def _fw_mode(params: dict) -> str:
+    mode = _need(params, "mode")
+    if mode not in ("quick", "full"):
+        raise RpcError(INVALID_PARAMS, "parameter 'mode' must be \"quick\" or \"full\"")
+    return mode
+
+
+def _fw_limit(params: dict) -> float:
+    """The check's wall-clock time limit, s (runner.TIME_LIMIT_S unless given): a number of at least FINISH_S +
+    FW_RUNS_MIN_S (-32602 naming that minimum below it)."""
+    v = params.get("time_limit_s")
+    if v is None:
+        return fw_runner.TIME_LIMIT_S
+    least = FINISH_S + FW_RUNS_MIN_S
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not (math.isfinite(v) and v > 0):
+        raise RpcError(INVALID_PARAMS, f"parameter 'time_limit_s' must be a number of seconds, at least {least:g} s")
+    if v < least:
+        raise RpcError(INVALID_PARAMS, f"parameter 'time_limit_s' must be at least {least:g} s ({FINISH_S:g} s kept "
+                                       f"for the comparison after the runs and {FW_RUNS_MIN_S:g} s for the runs, "
+                                       f"which stop with a tail of {fw_runner.tail_s():g} s): {v:g} s is too short")
+    return float(v)
+
+
+def _finite_or_none(x) -> float | None:
+    return None if x is None or not math.isfinite(x) else float(x)
+
+
+def _json_safe(x):
+    """x with every float that is not finite as None and numpy values as Python ones (the transport refuses NaN)."""
+    if isinstance(x, dict):
+        return {k: _json_safe(v) for k, v in x.items()}
+    if isinstance(x, (list, tuple)):
+        return [_json_safe(v) for v in x]
+    if isinstance(x, np.ndarray):
+        return _json_safe(x.tolist())
+    if isinstance(x, (bool, np.bool_)):
+        return bool(x)
+    if isinstance(x, (int, np.integer)):
+        return int(x)
+    if isinstance(x, (float, np.floating)):
+        return float(x) if math.isfinite(x) else None
+    return x
+
+
+def _estimate_row(e: fw_runner.CheckEstimate, note: str | None = None) -> dict:
+    """pdn.fullwave.estimate's row of a preset (docs/rpc.md); f_lo_hz null when no frequency is reachable; note
+    (null when none) what the row's numbers stand on when it is not the 2D model's prediction (_bound_note)."""
+    return {"preset": e.preset, "validated": list(fullwave_validated(e.preset)), "cells": int(e.cells),
+            "steps": int(e.steps), "runs": int(e.runs), "cached_runs": int(e.cached_runs), "seconds": float(e.seconds),
+            "fits": bool(e.fits), "capped": bool(e.capped), "f_lo_hz": _finite_or_none(e.f_lo), "note": note}
+
+
+def _bound_note(why: str) -> str:
+    """An estimate row's note when there is no 2D Z_board to predict the ring-down from (Server._zb_2d's why)."""
+    return (f"no ring-down predicted ({why}): each run's steps are its bound, the most it may take, so seconds is an "
+            "upper bound")
+
+
+def _fw_wire(fj: _FwJob, r: PdnResult, seconds: float) -> dict:
+    """pdn.fullwave.result's result (docs/rpc.md) from the check's PDN result r (run_pdn_rail with it applied)."""
+    d, fw = r.fullwave, fj.fw
+    n = len(r.f)
+    return _json_safe({
+        "fw_job_id": fj.fw_job_id, "job_id": fj.pdn_job_id, "mode": fj.mode, "preset": fj.preset,
+        "time_limit_s": fj.time_limit_s, "capped": fw.capped, "rung_down": fw.rung_down, "f_lo_hz": fw.f_lo,
+        "f_top_hz": fw.f_top, "ports": list(fw.names), "runs": fw.runs, "cells": fw.cells, "r_t": fw.r_t,
+        "f": d["f_fw"] or [], "z_fw": d["z_fw"] or [], "comparison": d["comparison"],
+        "signoff": {"f": r.f, "z": r.z, "z_lo": r.z_lo, "z_hi": r.z_hi,
+                    "source": d["source"] if d["source"] is not None else ["2d"] * n},
+        "validated": d["validated"], "used": d["used"], "notes": d["notes"], "seconds": seconds})
+
+
+def _memo_limit() -> str:
+    return f"the engine keeps at most {plane_run.ZB_MEMO_BYTES / 2**20:g} MB of Z_board per mesh"
+
+
+def _held(r: PdnResult, held: np.ndarray) -> str:
+    """How many of the run's frequencies the curve of a run swept with direct solves holds Z_board at (held: its
+    at_hand on r.f), and why not all: run_pdn_plane keeps at most ZB_MEMO_BYTES of Z_board per mesh, and a finished
+    run's curve evaluates none (that would be a plane solve), so a run again holds the same ones."""
+    return f"only {int(held.sum())} of its {len(r.f)} frequencies are held ({_memo_limit()})"
+
+
+def _touchstone_path(path: str, ports: int) -> Path:
+    """The Touchstone file for `path` with `ports` ports: a `.s<n>p` extension set to `.s<ports>p`, added when the
+    name has none."""
+    out = Path(path)
+    if re.fullmatch(r"\.s\d+p", out.suffix, re.IGNORECASE):
+        return out.with_suffix(f".s{ports}p")
+    return out.with_name(f"{out.name}.s{ports}p")
 
 
 def _region_m(v) -> tuple[float, float, float, float] | None:
@@ -786,16 +1666,21 @@ def _classify_error(e: Exception) -> tuple[int, str]:
         return SETUP_ERROR, str(e)
     if isinstance(e, ProjectError):
         return INVALID_PARAMS, str(e)
+    if isinstance(e, FullwaveError):
+        return (FULLWAVE_CANCELLED, str(e)) if str(e) == fw_runner.CANCELLED else (FULLWAVE_ERROR, str(e))
     if isinstance(e, (FileNotFoundError, KicadFormatError, IsADirectoryError, PermissionError, UnicodeDecodeError)):
         return FILE_ERROR, str(e)
     return INTERNAL, f"{type(e).__name__}: {e}\n{traceback.format_exc(limit=3)}"
 
 
 def serve(stdin: TextIO, stdout: TextIO) -> int:
+    """Serve JSON-RPC on stdin/stdout until stdin ends, then close the engine (Server.close: every full-wave check
+    cancelled, its openEMS killed). It closes however the input ends: an exception while reading (a line that is not
+    UTF-8, say) still closes it before it leaves serve()."""
     server = Server(stdout)
-    for line in stdin:
-        server.submit(line)
-    server.pool.shutdown(wait=True)
-    server.job_pool.shutdown(wait=True)
-    server.return_pool.shutdown(wait=True)
+    try:
+        for line in stdin:
+            server.submit(line)
+    finally:
+        server.close()
     return 0

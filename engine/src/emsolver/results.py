@@ -13,8 +13,9 @@ from pathlib import Path
 import numpy as np
 
 from . import __version__
-from .notes import UNVALIDATED, concerns, note_dict, severity_of
 from .dc.run import CELLS_ACROSS, CONVERGENCE_TOL, CU_THICKNESS_TOL, DcResult
+from .notes import UNVALIDATED, concerns, note_dict, severity_of
+from .pdn.fullwave.compare import source_ranges
 from .pdn.run import DERATE_CORNERS, EPS_CORNERS, ESL_CORNERS, PdnResult
 
 
@@ -56,13 +57,57 @@ def _pdn_entry(r: PdnResult) -> dict:
                else {}),
             "vrm": None if r.vrm is None else {"r": r.vrm.r, "l": r.vrm.l, "source": r.vrm.source},
             "plane": None if p is None else {"a": p.a, "b": p.b, "d": p.d, "eps_r": p.eps_r, "tan_d": p.tan_d,
-                                             "port": list(p.port), "area": p.area}}
+                                             "port": list(p.port), "area": p.area},
+            **(_plane_entry(r) if r.model == "2d" else {})}
+
+
+PORT_FIELDS = ("name", "kind", "ref", "connection", "path_mm", "path_r_ohm", "path_l_h", "entries", "shared_with",
+               "relief")
+
+
+def relief_held(refs) -> str:
+    """The parts whose ports are in the relief form (a pad that reaches its plate only through a thermal relief,
+    paths.find_reliefs), named once each in their order, as a hold reason: report.verdict's words, ruling R10.3."""
+    refs = list(dict.fromkeys(refs))
+    verb = "reaches its plate" if len(refs) == 1 else "reach their plates"
+    return f"{', '.join(refs)} {verb} through a thermal relief"
+
+
+def _plane_entry(r: PdnResult) -> dict:
+    """The plane model's fields of a rail's PDN entry (a legacy-model entry has none): the model, the sign-off mesh's
+    h, convergence, the validation gate's state, the ports of its port matrix with how each reaches the planes
+    (PORT_FIELDS of PdnResult.ports: a path port's path fields too), and the full-wave check (_fullwave_entry; None
+    without one)."""
+    q = r.quality
+    return {"plane_model": r.model, "h_m": q.h if q.h2 is None else q.h2, "converged": q.converged,
+            "plane_validated": list(r.validated) if r.validated is not None else None,
+            "ports": [{k: p[k] for k in PORT_FIELDS if k in p} for p in r.ports],
+            "fullwave": None if r.fullwave is None else _fullwave_entry(r)}
+
+
+def _fullwave_entry(r: PdnResult) -> dict:
+    """The full-wave check in the manifest (spec §6.6, §7.3): its hash (key), mode, whether it is stale and whether it
+    set the sign-off curve (used), its band, terminations, ports, runs, cells, ring-down, the full-wave validation
+    state, the comparison's pass/flag with its peaks, worst |Z| difference and causes (compared False with the reason
+    when it could not be: an empty band; judged, where |Z| was judged), and the engine behind each part of the
+    sign-off curve as frequency ranges [kind, f_from, f_to] ("2d" | "fullwave")."""
+    fw = r.fullwave
+    c = fw["comparison"]
+    return {"key": fw["key"], "mode": fw["mode"], "stale": fw["stale"], "used": fw["used"], "f_lo_hz": fw["f_lo"],
+            "f_top_hz": fw["f_top"], "r_t_ohm": fw["r_t"], "ports": list(fw["ports"]), "runs": fw["runs"],
+            "cells": fw["cells"], "rung_down": fw["rung_down"], "validated": list(fw["validated"]),
+            "comparison": None if c is None else {**{k: c[k] for k in ("passed", "max_db", "at_hz", "peaks", "band",
+                                                                        "worst", "peak_tol", "db_tol", "causes")},
+                                                   "compared": c.get("compared", True), "reason": c.get("reason", ""),
+                                                   "judged": c.get("judged")},
+            "sources": [[k, a, b] for k, a, b in source_ranges(r.f, fw["source"] if fw["used"] else None)]}
 
 
 def validation_status(dc: dict[str, DcResult], pdn: dict[str, PdnResult], board_warnings=()) -> str:
     """"validated" only when no unvalidated-level condition applies; otherwise "unvalidated: "
     and every reason. Board warnings that concern one net (unfilled zones) count when that net is
-    solved: a rail's net or its PDN reference net."""
+    solved: a rail's net or its PDN reference net. A PDN result with a port in the relief form (a ports row with
+    "relief") is not validated either (ruling R10.3: the 2D model reads that form low against FastHenry)."""
     reasons = []
     solved = set(dc) | set(pdn) | {r.ref_net for r in pdn.values() if r.ref_net}
     for w in board_warnings:
@@ -77,9 +122,11 @@ def validation_status(dc: dict[str, DcResult], pdn: dict[str, PdnResult], board_
         if r.unconfirmed:
             reasons.append(f"PDN {net}: {len(r.unconfirmed)} unconfirmed model input(s) ({', '.join(r.unconfirmed)})")
         flagged = [w for w in r.warnings if severity_of(w) == UNVALIDATED]
-        if r.plane is None and not flagged:
+        if r.plane is None and r.model != "2d" and not flagged:
             reasons.append(f"PDN {net}: no plane cavity model")
         reasons += [f"PDN {net}: {w}" for w in flagged]
+        if relief := [p["ref"] for p in r.ports if p.get("relief")]:
+            reasons.append(f"PDN {net}: {relief_held(relief)}")
     reasons = list(dict.fromkeys(reasons))
     return "validated" if not reasons else "unvalidated: " + "; ".join(reasons)
 

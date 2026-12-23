@@ -1,11 +1,18 @@
+import os
 import sys
 from pathlib import Path
+
+# BLAS threads capped before numpy loads, as the engine process caps them (cli.py; pdn/plane/threads.py): the plane
+# model's small dense solves only contend for the cores with more (on busy cores the validation gate's case 4 took
+# 100-176 s with 4 threads, against about 1 s).
+for _var in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
+    os.environ.setdefault(_var, "1")
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "validation"))  # synthetic board builders live in validation/cases.py
 
+import dataclasses
 import importlib.util
-import os
 
 import pytest
 from board_text import IN1_GND_ZONE, strip_zone_fill
@@ -19,7 +26,9 @@ def _demo_run():
 
     p = load_project(ROOT / "examples" / "demo" / "demo.project.toml")
     board = load_kicad_pcb(p.board_path)
-    spec = p.rails[0]
+    # the legacy PDN model: the findings and report tests that use these fixtures are written for it (the plan's
+    # Task 14 moves them to the plane model, keeping these with plane_model = "cavity")
+    spec = dataclasses.replace(p.rails[0], plane_model="cavity")
     dc, pdn = run_rail(board, spec)
     return board, spec, dc, pdn
 
@@ -47,6 +56,21 @@ def demo_pdn(_demo_run):
 @pytest.fixture(scope="session")
 def demo_plane(demo_pdn):
     return demo_pdn.plane
+
+
+@pytest.fixture(scope="session")
+def demo_spec_2d(demo_spec):
+    """The demo rail on the plane model (its project's default)."""
+    return dataclasses.replace(demo_spec, plane_model="2d")
+
+
+@pytest.fixture(scope="session")
+def demo_pdn_2d(demo_board, demo_spec_2d):
+    from emsolver.pipeline import run_pdn_rail
+
+    r = run_pdn_rail(demo_board, demo_spec_2d)
+    assert r.model == "2d"
+    return r
 
 
 def pytest_collection_modifyitems(config, items):

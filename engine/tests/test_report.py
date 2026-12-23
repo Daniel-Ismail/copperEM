@@ -2,6 +2,7 @@ import re
 import struct
 import zlib
 from dataclasses import replace
+from html import escape
 
 import numpy as np
 import pytest
@@ -274,6 +275,59 @@ def test_live_fail_stays_fail(demo_board, demo_dc, demo_pdn):
     assert verdict([], replace(dc, passed=False), pdn, "validated", class_confirmed=True, live=True)[0] == "FAIL"
 
 
+def test_rail_with_a_relief_port_is_not_signed_off(demo_board, demo_dc, demo_pdn):
+    """Ruling R8.7: a rail whose port model holds a port in the relief form (a PdnResult.ports row with "relief": a
+    mixed port whose pads of its island's net reach their plate only through a thermal relief, paths.find_reliefs) is
+    never PASS: NOT SIGNED OFF, the reason naming the port, the form and the 2D model's measured miss on its FastHenry
+    cases (paths.relief_miss); a FAIL stays FAIL. The same rail with the port on ordinary path copper passes."""
+    from emsolver.pdn.plane.paths import relief_miss
+
+    _, dc, pdn = _clean(demo_board, demo_dc, demo_pdn)
+    row = {"name": "J1", "kind": "load", "ref": "J1", "xy_mm": [0.0, 0.0], "layer": "F.Cu", "n_vias": 5,
+           "connection": "path", "path_mm": 0.2, "path_r_ohm": 1e-4, "path_l_h": 1.7e-11, "entries": ["E0"],
+           "shared_with": []}
+    assert verdict([], dc, replace(pdn, ports=[row]), "validated", class_confirmed=True)[0] == "PASS"
+    relief = replace(pdn, ports=[row, {**row, "name": "C9", "ref": "C9", "kind": "decap"}, {**row, "relief": ["C59"]}])
+    w, why = verdict([], dc, relief, "validated", class_confirmed=True)
+    assert w == "NOT SIGNED OFF"
+    assert why == (f"Checks pass, but J1 reaches its plate through a thermal relief, a form the 2D model reads low "
+                   f"against FastHenry ({relief_miss()}).")
+    assert "path_mixed_rail_spokes" in relief_miss() and "path_mixed_rail_spokes_far" in relief_miss()
+    assert verdict([], replace(dc, passed=False), relief, "validated", class_confirmed=True)[0] == "FAIL"
+    over = replace(relief, markers={**relief.markers, "M1": (5e7, 0.07)})
+    assert verdict([], dc, over, "validated", class_confirmed=True)[0] == "FAIL"
+
+
+def test_pdn_hold_reasons_are_the_verdicts_words(demo_board, demo_spec, demo_dc, demo_pdn):
+    """Ruling R10.3: report.pdn_hold_reasons gives the reasons that hold a rail's PDN result from a sign-off in
+    verdict's own words and order (the pdn wire sends them as `hold`, so the app cannot drift from the report): a live
+    board, a port in the relief form, unconfirmed models, a status that is not validated; none for a clean result. The
+    rail net's class is not among them (the user confirms it in the app). verdict's NOT SIGNED OFF reason is these with
+    the DC check's after the relief one and the class's last; pdn_held is whether there is one or the class is not
+    confirmed."""
+    from emsolver.pdn.plane.paths import relief_miss
+    from emsolver.report import LIVE_REASON, PENDING, pdn_held, pdn_hold_reasons
+
+    board, dc, pdn = _clean(demo_board, demo_dc, demo_pdn)
+    assert pdn_hold_reasons(pdn, "validated") == []
+    row = {"name": "J1", "kind": "load", "ref": "J1", "xy_mm": [0.0, 0.0], "layer": "F.Cu", "n_vias": 5,
+           "connection": "vias", "relief": ["C59"]}
+    relief = replace(pdn, ports=[row])
+    words = ("J1 reaches its plate through a thermal relief, a form the 2D model reads low against FastHenry "
+             f"({relief_miss()})")
+    assert pdn_hold_reasons(relief, "validated") == [words]
+    held = replace(relief, unconfirmed=["C1 group"])
+    want = [LIVE_REASON, words, f"{PENDING}: C1 group", "unvalidated: x"]
+    assert pdn_hold_reasons(held, "unvalidated: x", live=True) == want
+    word, why = verdict([], replace(dc, passed=None), held, "unvalidated: x", class_confirmed=False, live=True)
+    assert word == "NOT SIGNED OFF"
+    assert why == "Checks pass, but " + "; ".join([*want[:2], "the DC budget was not evaluated", *want[2:],
+                                                   "net class not confirmed (classified automatically)"]) + "."
+    confirmed = {demo_spec.net: "power"}
+    assert not pdn_held(board, demo_spec, pdn, confirmed) and pdn_held(board, demo_spec, pdn)
+    assert pdn_held(board, demo_spec, relief, confirmed)
+
+
 def test_report_names_live_source(demo_board, demo_spec, demo_dc, demo_pdn, monkeypatch):
     import emsolver.report as rep
     board, dc, pdn = _clean(demo_board, demo_dc, demo_pdn)
@@ -287,3 +341,167 @@ def test_report_names_live_source(demo_board, demo_spec, demo_dc, demo_pdn, monk
     html = render_report(live, "demo", demo_spec, dc, pdn, NOW, ov)
     assert "LIVE from KiCad (unsaved edits possible), snapshot abc123.kicad_pcb.zst" in html
     assert '<div class="word">NOT SIGNED OFF</div>' in html and "solved live from KiCad (board not saved)" in html
+
+
+def _section(html: str, name: str) -> str:
+    return html.split(f"<h2>{name}</h2>", 1)[1].split("<h2>", 1)[0]
+
+
+def test_report_plane_section(demo_board, demo_spec_2d, demo_dc, demo_pdn, demo_pdn_2d):
+    r = demo_pdn_2d
+    html = render_report(demo_board, "demo", demo_spec_2d, demo_dc, r, NOW)
+    assert html.count("<h2>Plane model</h2>") == 1
+    sec = _section(html, "Plane model")
+    assert r.cavities
+    for c in r.cavities:  # cavities with layers, d, εr, area
+        assert f"{c['upper']}/{c['lower']}" in sec and f"{c['rail_layer']} / {c['ref_layer']}" in sec
+        assert eng(c["d"], "m") in sec and f"{c['eps_r']:.2f}" in sec and f"{c['area'] * 1e6:.1f} mm²" in sec
+    kinds = [p["kind"] for p in r.ports]
+    assert (f"{len(r.ports)} in the port matrix ({kinds.count('decap')} decaps, {kinds.count('load')} load, "
+            f"{kinds.count('vrm')} VRM); sign-off port U1") in sec
+    q = r.quality
+    assert f"h = {eng(q.h2, 'm')}" in sec and f"{q.unknowns} unknowns" in sec
+    assert (f"h = {eng(q.h, 'm')} against {eng(q.h2, 'm')} (ρ = {q.rho:.3g}): Δ|Z_in| {q.delta * 100:.2f} %, "
+            f"peak shift {q.peak_shift * 100:.3f} %: converged") in sec
+    assert f"{q.modes} modes, worst difference from the direct solves {q.guard_err * 100:.2g} %" in sec
+    ok, why = r.validated
+    assert ("confirmed (validation cases pass)" if ok else "pending confirmation") in sec and escape(why) in sec
+    # the decap table: every port's row, lowest loop first
+    m1 = r.markers["M1"]
+    # final review I1: ΔZ is the change of the band's worst |Z|; N1: the share in A/A, as the app shows it (R9.8)
+    assert f"Share at {eng(m1[0], 'Hz')} (A/A)" in sec and "Change of the worst |Z| in band if removed" in sec
+    assert f"the change of the worst |Z_in| in the band (up to f_max, {eng(r.f_max, 'Hz')})" in sec
+    assert "ΔZ if removed (M1)" not in sec and "at M1 with the part removed" not in sec
+    rows = sorted(r.effectiveness, key=lambda e: e["l_eff_h"])
+    at = [sec.index(f">{e['ref']}</td>") for e in rows]
+    assert at == sorted(at)
+    for e in rows:
+        share = f"{e['share']:.1f}" if e["share"] >= 10 else f"{e['share']:.2f}"
+        assert f"{e['dist_mm']:.1f} mm" in sec and eng(e["l_eff_h"], "H") in sec and f">{share}</td>" in sec
+        assert eng(e["dz_removed_ohm"], "Ω") in sec
+    assert not any(f"{e['share'] * 100:.1f} %" in sec for e in rows)
+    # the decap groups list the ESL the plane model attaches (the body's; the mounting is the board's)
+    src = _section(html, "Model sources")
+    assert "body ESL" in src and all(eng(d.esl_body, "H") in src for d in r.decaps if d.esl_body is not None)
+    # the legacy model's report has no such section, and its model sources are as before
+    legacy = render_report(demo_board, "demo", demo_spec_2d, demo_dc, demo_pdn, NOW)
+    assert "<h2>Plane model</h2>" not in legacy and "body ESL" not in _section(legacy, "Model sources")
+
+
+def test_report_plane_port_table(demo_board, demo_spec_2d, demo_dc, demo_pdn_2d):
+    """The plane model's port table (copper-path plan Task 6): one row per port of the port matrix with its kind and
+    its Connection to the planes ("vias", "on its pad", "path"); a path port's length, R and L in the report's number
+    formats (eng), "-" for the others."""
+    r = demo_pdn_2d
+    rows = [dict(p) for p in r.ports]
+    rows[0] = {**rows[0], "connection": "path", "path_mm": 20.47, "path_r_ohm": 0.02, "path_l_h": 5.3e-9,
+               "entries": ["V0"], "shared_with": ["C11"]}
+    rows[1] = {**rows[1], "connection": "on_plate"}
+    sec = _section(render_report(demo_board, "demo", demo_spec_2d, demo_dc, replace(r, ports=rows), NOW),
+                   "Plane model")
+    table = sec[sec.index("<th>Connection</th>") - 200:]
+    assert "<th>Port</th>" in table and "<th>Path</th>" in table and "<th>Path R</th>" in table
+    assert "<th>Path L</th>" in table
+    path = table[table.index(f">{rows[0]['name']}</td>"):].split("</tr>", 1)[0]
+    assert ">path</td>" in path and "20.5 mm" in path and eng(0.02, "Ω") in path and eng(5.3e-9, "H") in path
+    assert "shared with C11" in path
+    plate = table[table.index(f">{rows[1]['name']}</td>"):].split("</tr>", 1)[0]
+    assert ">on its pad</td>" in plate and plate.count(">-</td>") == 3
+    for p in rows[2:]:
+        row = table[table.index(f">{p['name']}</td>"):].split("</tr>", 1)[0]
+        assert ">vias</td>" in row and row.count(">-</td>") == 3
+
+
+def test_report_plane_section_not_converged_and_unvalidated(demo_board, demo_spec_2d, demo_dc, demo_pdn_2d):
+    r = demo_pdn_2d
+    bad = replace(r, quality=replace(r.quality, converged=False), validated=(False, "case 3: off by 9 %"),
+                  markers={**r.markers, "M1": None},
+                  effectiveness=[dict(e, dz_removed_ohm=None) for e in r.effectiveness])
+    sec = _section(render_report(demo_board, "demo", demo_spec_2d, demo_dc, bad, NOW), "Plane model")
+    assert "NOT CONVERGED" in sec and "pending confirmation" in sec and "case 3: off by 9 %" in sec
+    assert f"Share at {eng(r.f_max, 'Hz')}" in sec and '">-</td>' in sec  # no M1: the cursor is f_max
+
+
+def test_report_decap_table_with_no_conductive_path(demo_board, demo_spec_2d, demo_dc, demo_pdn_2d):
+    """A row with l_eff_h None (network.effectiveness: no conductive path to the load in the plane model) reads "-" in
+    the L_eff column, its title says why, and it sorts after every part with a loop; the text says what "-" means."""
+    r = demo_pdn_2d
+    first = min(r.effectiveness, key=lambda e: e["l_eff_h"])["ref"]
+    bad = replace(r, effectiveness=[dict(e, l_eff_h=None) if e["ref"] == first else e for e in r.effectiveness])
+    sec = _section(render_report(demo_board, "demo", demo_spec_2d, demo_dc, bad, NOW), "Plane model")
+    rows = sorted((e for e in bad.effectiveness if e["l_eff_h"] is not None), key=lambda e: e["l_eff_h"])
+    at = [sec.index(f">{e['ref']}</td>") for e in rows]
+    assert at == sorted(at) and sec.index(f">{first}</td>") > at[-1]  # last
+    row = sec[sec.index(f">{first}</td>"):].split("</tr>", 1)[0]
+    assert '<td class="n"><span title="no conductive path to the load in the plane model">-</span></td>' in row
+    assert ("L_eff -: the part has no conductive path to U1 in the plane model (it couples to it only through the "
+            "plane capacitance)") in sec
+
+
+def _fw_dict(r, mode="full", stale=False, passed=False, used=None):
+    """A PdnResult.fullwave record as run_pdn_plane writes it: the full-wave set the curve from 20 MHz to 200 MHz."""
+    n = len(r.f)
+    lo, hi = int(np.searchsorted(r.f, 20e6)), int(np.searchsorted(r.f, 200e6))
+    used = (mode == "full" and not stale) if used is None else used
+    src = ["2d"] * lo + ["fullwave"] * (hi - lo) + ["2d"] * (n - hi) if used else None
+    cmp = None if stale else {
+        "peaks": [[3.61e8, 3.55e8, -0.0166]], "max_db": 2.6, "at_hz": 1.2e8, "passed": passed, "band": [2e7, 1e9],
+        "worst": "Z_in at U1", "peak_tol": 0.03, "db_tol": 2.0,
+        "causes": ["edge fringing on a small plane (about 2.1 % capacitance)", "mounting closed forms (...)",
+                   "conductor loss (the full-wave copper is lossless)", "mesh"]}
+    return {"key": "ab" * 32, "mode": mode, "stale": stale, "used": used, "f_lo": 2e7, "f_top": 1e9, "r_t": 0.5,
+            "ports": ["C10", "U1"], "runs": 2 if mode == "full" else 1, "cells": 4_100_000, "rung_down": True,
+            "validated": [True, "full-wave cases 6 pass"], "comparison": cmp, "source": src, "notes": []}
+
+
+def test_report_fullwave_section_names_the_sources(demo_board, demo_spec_2d, demo_dc, demo_pdn_2d):
+    """Spec §7.2, §7.3: with a full-wave result the report has a Full-wave check section (mode, runs, mesh, f_lo, the
+    comparison and its verdict, the causes) and names which engine set each part of the sign-off curve."""
+    r = replace(demo_pdn_2d, fullwave=_fw_dict(demo_pdn_2d))
+    html = render_report(demo_board, "demo", demo_spec_2d, demo_dc, r, NOW)
+    assert html.count("<h2>Full-wave check</h2>") == 1
+    sec = _section(html, "Full-wave check")
+    lo, hi = int(np.searchsorted(r.f, 20e6)), int(np.searchsorted(r.f, 200e6))
+    assert "full check" in sec and "2 runs" in sec and "4,100,000 cells" in sec and eng(2e7, "Hz") in sec
+    assert "DISAGREE" in sec and "2.6 dB" in sec and eng(1.2e8, "Hz") in sec and "-1.66 %" in sec
+    assert sec.index("edge fringing") < sec.index("mounting closed forms") < sec.index("mesh")
+    parts = [f"2D plane model {eng(r.f[0], 'Hz')} – {eng(r.f[lo - 1], 'Hz')}",
+             f"full-wave {eng(r.f[lo], 'Hz')} – {eng(r.f[hi - 1], 'Hz')}",
+             f"2D plane model {eng(r.f[hi], 'Hz')} – {eng(r.f[-1], 'Hz')}"]
+    at = [sec.index(escape(p)) for p in parts]
+    assert at == sorted(at)
+    assert "<h2>Full-wave check</h2>" not in render_report(demo_board, "demo", demo_spec_2d, demo_dc, demo_pdn_2d, NOW)
+
+
+def test_report_fullwave_lists_the_2d_agreement_per_preset(demo_board, demo_spec_2d, demo_dc, demo_pdn_2d,
+                                                          monkeypatch):
+    """R20.15: the 2D model's agreement with full-wave (validation case 7) is a known limit, listed per preset in the
+    full-wave section, one line per case: resonance, |Z|, within / outside the limits."""
+    from emsolver import report as rep
+
+    def rows(preset):
+        slot = {"case": "7_slot", "passed": False, "resonance_pct": -3.37, "max_db": 1.43, "peak_tol": 0.03,
+                "db_tol": 2.0, "unpartnered": False}
+        return [{**slot, "case": "7_lshape", "passed": True, "resonance_pct": -1.71, "max_db": 1.04}, slot]
+
+    monkeypatch.setattr(rep, "fullwave_agreement", rows)
+    r = replace(demo_pdn_2d, fullwave=_fw_dict(demo_pdn_2d))
+    sec = _section(render_report(demo_board, "demo", demo_spec_2d, demo_dc, r, NOW), "Full-wave check")
+    order = [sec.index(f"{p}: 2D vs full-wave on the slotted plane") for p in ("fine", "standard", "fast")]
+    assert order == sorted(order)
+    for preset in ("fast", "standard", "fine"):
+        assert f"{preset}: 2D vs full-wave on the slotted plane: resonance -3.4 %, |Z| 1.43 dB, outside the 3 % / 2 dB limits" in sec
+        assert f"{preset}: 2D vs full-wave on the L-shaped plane: resonance -1.7 %, |Z| 1.04 dB, within the 3 % / 2 dB limits" in sec
+
+
+def test_report_fullwave_quick_and_stale(demo_board, demo_spec_2d, demo_dc, demo_pdn_2d):
+    """A quick check only: the 2D model signs off, the report says so and to run the full check; a stale result is
+    shown as stale and not used."""
+    quick = _section(render_report(demo_board, "demo", demo_spec_2d, demo_dc,
+                                   replace(demo_pdn_2d, fullwave=_fw_dict(demo_pdn_2d, mode="quick")), NOW),
+                     "Full-wave check")
+    assert "quick check" in quick and "2D plane model signs off" in quick and "full check" in quick
+    stale = _section(render_report(demo_board, "demo", demo_spec_2d, demo_dc,
+                                   replace(demo_pdn_2d, fullwave=_fw_dict(demo_pdn_2d, stale=True)), NOW),
+                     "Full-wave check")
+    assert "STALE" in stale and "not used" in stale and "DISAGREE" not in stale

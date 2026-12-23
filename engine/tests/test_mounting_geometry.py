@@ -362,3 +362,37 @@ def test_tht_decap_own_plated_pad_is_the_hole():
     assert why is None
     assert g.rail.holes == ("C1.1",) and g.rail.vias == () and g.rail.escape_m == 0.0 and g.rail.escapes_m == (0.0,)
     assert g.ret.holes == ("C1.2",) and g.ret.escape_m == 0.0
+
+
+def _out_of_pad(x_mm: float, track: bool = True):
+    """C1 with its GND via in pad 2 and its VDD via (0.45 mm pad, r 0.225 mm) at x_mm left of pad 1 (pad edge at
+    -0.8 mm), on a 0.25 mm track from the pad edge when `track`."""
+    pads, fp = _decap()
+    tracks = [_track("VDD", (-0.8, 0), (x_mm, 0), w=0.25)] if track else []
+    return _board(pads, [fp], tracks, [_via("VDD", x_mm, 0), _via("GND", 0.5, 0)])
+
+
+def test_plane_model_escape_width_hands_over_at_the_tangency():
+    """Final review I2 (M20d.15): a via whose pad overlaps the part's pad is reached directly; the plane model's
+    search (group_max None) takes as its escape width the neck where the via's pad crosses the pad's edge, the chord
+    2 sqrt(r_pad^2 - e^2), widened by a track that runs the same way and capped at the pad's width across: the track's
+    width when the via's pad is tangent to the pad, as just beyond it. The legacy search keeps the pad's width."""
+    from emsolver.pdn.mounting import GROUP_MAX, _pad_mount
+
+    def widths(x_mm, track=True):
+        b = _out_of_pad(x_mm, track)
+        pad, other = (next(p for p in b.pads if p.number == n) for n in ("1", "2"))
+        plane, legacy = (_pad_mount(b, pad, other, "F.Cu", "In2.Cu", group_max=g)[0] for g in (None, GROUP_MAX))
+        assert plane.escape_m == legacy.escape_m and plane.path_mm == legacy.path_mm
+        return plane.escape_width_m, legacy.escape_width_m
+
+    r = 0.225
+    for e in (0.05, 0.1, 0.15, 0.2):
+        plane, legacy = widths(-0.8 - e)
+        assert legacy == pytest.approx(0.5 * MM)  # the pad's width across the path: unchanged
+        assert plane == pytest.approx(min(0.5, max(0.25, 2 * (r * r - e * e) ** 0.5)) * MM, rel=1e-6), e
+    tangent, _ = widths(-0.8 - r)
+    beyond, _ = widths(-0.8 - r - 0.05)
+    assert tangent == pytest.approx(0.25 * MM, rel=1e-6) and beyond == pytest.approx(0.25 * MM, rel=1e-6)
+    plane, legacy = widths(-0.8 - 0.1, track=False)  # no track: the chord alone
+    assert plane == pytest.approx(2 * (r * r - 0.01) ** 0.5 * MM, rel=1e-6) and legacy == pytest.approx(0.5 * MM)

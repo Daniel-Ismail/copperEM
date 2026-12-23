@@ -15,6 +15,7 @@ import io
 import json
 import math
 import os
+import time
 from pathlib import Path
 
 import pytest
@@ -22,7 +23,7 @@ import pytest
 from emsolver.classify import classify
 from emsolver.io.kicad import load_kicad_pcb
 from emsolver.pdn.decap_detect import detect_decaps
-from emsolver.pipeline import run_rail
+from emsolver.pipeline import run_pdn_rail, run_rail
 from emsolver.project import load_project
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -30,6 +31,13 @@ KRIA = ROOT / "examples" / "kria-k26"
 PROJECT = KRIA / "kria-k26.project.toml"
 REFERENCE = Path(__file__).parent / "data" / "kria_k26_reference.json"
 RTOL = 1e-6  # iterative DC solve and logspace sweep: the last digits move between CPUs, BLAS builds and OSes
+# The refined sweep's size, compared within 10 %. PS_1V2's peak near 167 kHz is flat to 1e-8 over its refined
+# points, so its local maxima there, and the points refinement adds around them, follow rounding noise: four CI
+# runners counted 478, 481, 490 and 509 against 486 here, with every other field within RTOL. The demo goldens
+# (engine/tests/data/demo_pdn_*.golden.json) lock the whole refined grid exactly; 10 % still fails a sweep that
+# lost its refinement (321 points on PS_1V2).
+N_POINTS_RTOL = 0.10
+ISLAND_BUILD_MAX_S = 5.0  # s, per path island or bridge build (Review Focus 4; rulings R3.6, R3b.6)
 
 _spec = importlib.util.spec_from_file_location("kria_unpack", KRIA / "unpack.py")
 unpack = importlib.util.module_from_spec(_spec)
@@ -128,21 +136,199 @@ def _close(got, want, path="$"):
         assert isinstance(got, list) and len(got) == len(want), f"{path}: {len(got)} items != {len(want)}"
         for i, (g, w) in enumerate(zip(got, want)):
             _close(g, w, f"{path}[{i}]")
+    elif path.endswith(".n_points"):
+        assert abs(got - want) <= N_POINTS_RTOL * want, f"{path}: {got!r} not within {N_POINTS_RTOL:.0%} of {want!r}"
     else:
         assert got == want, f"{path}: {got!r} != {want!r}"
 
 
-def test_reference_solve_of_every_rail(board, project):
-    got = [_summary(spec, *run_rail(board, spec)) for spec in project.rails]
+def test_point_count_is_compared_within_its_band():
+    _close({"n_points": 509}, {"n_points": 486})  # a CI runner's PS_1V2 count (Ubuntu, 2026-12-23)
+    with pytest.raises(AssertionError, match="n_points"):
+        _close({"n_points": 321}, {"n_points": 486})  # the unrefined 80-per-decade grid: refinement lost
+
+
+@pytest.fixture(scope="module")
+def rail_runs(board, project):
+    """(spec, DcResult, PdnResult) of each rail of the project, run once for the module."""
+    return [(spec, *run_rail(board, spec)) for spec in project.rails]
+
+
+def test_reference_solve_of_every_rail(rail_runs):
+    got = [_summary(spec, dc, pdn) for spec, dc, pdn in rail_runs]
     got = json.loads(json.dumps(got))  # tuples -> lists, numpy floats -> float
     if os.environ.get("EMSOLVER_REGEN_KRIA") == "1":
         REFERENCE.write_text(json.dumps({"_source": "engine/tests/test_kria_k26.py, board sha256 "
                                                     + unpack.BOARD_SHA256, "rails": got}, indent=1) + "\n")
         pytest.skip("reference regenerated: review its diff")
     _close(got, json.loads(REFERENCE.read_text())["rails"])
-    for spec, r in zip(project.rails, got):  # the headline physics, readable
+    for (spec, _, _), r in zip(rail_runs, got):  # the headline physics, readable
         assert r["dc"]["converged"] and r["dc"]["passed"], r["net"]
         assert r["dc"]["i_source_a"] == pytest.approx(sum(c for _, c in spec.sinks), rel=1e-3)  # current is conserved
+
+
+def test_convergence_check_runs_on_every_rail(rail_runs):
+    """Task 9. Every rail compares its convergence pair, (1.5 mm, 0.75 mm) on SOM_5V0 and PS_3V3 and (1.25 mm,
+    0.625 mm) on PS_1V2 (the via floor is the finer), on the modal sweep: the stitch runs' inductance is positive
+    definite on both meshes now that a stitch attached at the nearest copper, or spread over a cut cell, gets no
+    near-field pair term (nearfield.py). Before, SOM_5V0 and PS_3V3 swept with direct solves (M's lowest eigenvalue
+    -222 pH and -73 pH) and every rail skipped its pair: "convergence not checked". The check's answer is the board's:
+    none converges at the via floor (|Z_in| moves 8 to 33 % between the meshes), an UNVALIDATED note each."""
+    pairs = {"SOM_5V0": (1.5e-3, 0.75e-3), "PS_3V3": (1.5e-3, 0.75e-3), "PS_1V2": (1.25e-3, 0.625e-3)}
+    for spec, _, r in rail_runs:
+        q = r.quality
+        assert r.model == "2d" and (q.h, q.h2) == pytest.approx(pairs[spec.net]), spec.net
+        assert q.delta is not None and q.peak_shift is not None and q.rho == pytest.approx(0.5), spec.net
+        assert q.modes > 0 and q.guard_err > 0, spec.net  # the modal sweep, guarded
+        assert not any("not positive definite" in w or "direct solves" in w or "convergence mesh" in w
+                       for w in r.warnings), spec.net
+        assert any(w.startswith("plane model not converged") for w in r.warnings) == (not q.converged), spec.net
+
+
+def test_every_regulator_and_decap_is_in_the_plane_model(board, project):
+    """Each rail runs on the plane model (copper-path plan Task 8): its regulator, the 0R link (R161, R162, R156), is a
+    node of the F.Cu rail plate it lies on, and every decap is a port of Z_board, through its own vias or through the
+    copper outside the plates (its path islands: SOM_5V0's C115-C118, C244 and C245, PS_3V3's C12, PS_1V2's C49).
+    No port is left out of the port matrix, so no rail falls back to the legacy model (R-CI.6). Task 8b (ruling R8.2):
+    no port keeps the flat "not locally connected" mounting fallback; the ports with vias of one net whose other net's
+    pads reach their plate through copper outside the plates (J_SOM240_1's SOM_5V0 spokes, C46's and C56's GND
+    tracks) are "path" ports, their vias in series with that island. Ruling R8.7: J_SOM240_1's rail pads C59, C60 and
+    D60 join the F.Cu SOM_5V0 fill only through thermal spokes (its pads A59, A60 and B60 sit on copper that holds
+    SOM_5V0 vias), the relief form the 2D model reads low against FastHenry: that port alone is flagged, with a CAUTION
+    (report.verdict then holds SOM_5V0 at NOT SIGNED OFF, never PASS); C46's and C56's GND tracks are not reliefs."""
+    links = {"SOM_5V0": "R161", "PS_3V3": "R162", "PS_1V2": "R156"}
+    mixed = {"SOM_5V0": "J_SOM240_1", "PS_3V3": "C46", "PS_1V2": "C56"}
+    reliefs = {"SOM_5V0": {"J_SOM240_1": ["C59", "C60", "D60"]}, "PS_3V3": {}, "PS_1V2": {}}
+    for spec in project.rails:
+        assert spec.plane_model == "2d" and spec.source_ref == links[spec.net], spec.net
+        r = run_pdn_rail(board, spec)
+        assert r.model == "2d", spec.net
+        kept = {p["ref"]: p for p in r.ports}
+        decaps = [ref for d in r.decaps for ref in d.refs]
+        assert decaps, spec.net
+        assert [ref for ref in (*decaps, spec.source_ref) if ref not in kept] == [], spec.net
+        assert kept[spec.source_ref]["connection"] in ("on_plate", "path"), spec.net
+        assert [w for w in r.warnings if "is left out of the plane model's port matrix" in w] == [], spec.net
+        assert kept[mixed[spec.net]]["connection"] == "path" and kept[mixed[spec.net]]["n_vias"] > 0, spec.net
+        assert [w for w in r.warnings if "not locally connected" in w and "flat default" in w] == [], spec.net
+        assert {ref: p["relief"] for ref, p in kept.items() if p.get("relief")} == reliefs[spec.net], spec.net
+        flagged = [(w.severity, w.split(" ")[0]) for w in r.warnings if "only through a thermal relief" in w]
+        assert flagged == [("caution", ref) for ref in reliefs[spec.net]], spec.net
+
+
+@pytest.mark.perf  # ruling R8.3
+def test_island_build_time(board, project, monkeypatch):
+    """Every path island and every bridge of the three rails builds in under ISLAND_BUILD_MAX_S (Review Focus 4;
+    rulings R3.6 and R3b.6: 5 s), the reference-net islands of a board where GND is everywhere included. Timed as the
+    plane run builds them (plane/run.py _paths: find_islands, then find_bridges among the kept ports), with the path
+    gate not started beside them. An island's time is its search's top-level builds (every window step, before and
+    after merges, with the partner builds inside them, and lone builds) plus its finish; a bridge build's, its window
+    search (every merge into it included) plus its finish_bridges."""
+    from emsolver.pdn.plane import paths
+    from emsolver.pdn.plane import run as pr
+    from emsolver.pdn.plane.cavities import find_cavities
+    from emsolver.pdn.plane.ports import find_ports
+    from emsolver.pipeline import pdn_models
+
+    builds, finished, grows, bridged = [], {}, [], []
+    depth = [0]
+    build_init, finish = paths._Build.__init__, paths._Build.finish
+    grow_bridge, finish_bridges = paths._grow_bridge, paths._BridgeBuild.finish_bridges
+
+    def timed_init(self, ctx, net, group, w, **kw):
+        if isinstance(self, paths._BridgeBuild):  # timed by its window search (_grow_bridge)
+            return build_init(self, ctx, net, group, w, **kw)
+        depth[0] += 1
+        t = time.perf_counter()
+        try:
+            build_init(self, ctx, net, group, w, **kw)
+        finally:
+            depth[0] -= 1
+        if depth[0] == 0:  # a partner build inside counts in its caller's time
+            builds.append((net, {p.name for p, _ in group}, time.perf_counter() - t))
+
+    def timed_finish(self, key):
+        t = time.perf_counter()
+        got = finish(self, key)
+        finished[key] = time.perf_counter() - t
+        return got
+
+    def timed_grow(ctx, pieces, net, gids):
+        t = time.perf_counter()
+        got = grow_bridge(ctx, pieces, net, gids)
+        grows.append((net, set(gids), time.perf_counter() - t))
+        return got
+
+    def timed_finish_bridges(self, build):
+        t = time.perf_counter()
+        got = finish_bridges(self, build)
+        bridged.append((self.net, set(self.gids), time.perf_counter() - t))
+        return got
+
+    monkeypatch.setattr(paths._Build, "__init__", timed_init)
+    monkeypatch.setattr(paths._Build, "finish", timed_finish)
+    monkeypatch.setattr(paths, "_grow_bridge", timed_grow)
+    monkeypatch.setattr(paths._BridgeBuild, "finish_bridges", timed_finish_bridges)
+    monkeypatch.setattr(pr, "start", lambda fn: None)  # no path gate beside the builds
+    times = {}
+    for spec in project.rails:
+        builds.clear(), finished.clear(), grows.clear(), bridged.clear()
+        decaps, _, _, _ = pdn_models(board, spec)
+        cavities, _ = find_cavities(board, spec.net, spec.ref_net)
+        ports, stitches, port_notes = find_ports(board, spec, cavities, [ref for d in decaps for ref in d.refs])
+        _, islands, _, _, _ = pr._paths(board, spec, cavities, ports, stitches, port_notes)
+        for isl in islands:
+            if isl.ports:
+                times[f"{spec.net} {isl.key}"] = finished[isl.key] + sum(
+                    dt for net, names, dt in builds if net == isl.net and names <= set(isl.ports))
+        for k, (net, gids, dt) in enumerate(bridged):
+            times[f"{spec.net} bridge build {k} ({net})"] = dt + sum(
+                t for n, g, t in grows if n == net and g <= gids)
+    assert {k for k in times if " I" in k} >= {"SOM_5V0 IGND.0", "PS_3V3 IGND.0", "PS_1V2 IGND.0"}
+    assert any("bridge build" in k for k in times)  # PS_1V2's BGND.0
+    slowest = max(times, key=times.get)
+    assert times[slowest] < ISLAND_BUILD_MAX_S, "; ".join(f"{k} {v:.2f} s" for k, v in times.items())
+
+
+
+def test_fullwave_check_is_refused_with_the_reason(board, rail_runs):
+    """Task 9 (C): the full-wave check refuses every rail here, with a reason that names the parts it cannot draw and
+    says the sign-off uses the 2D result: the regulator, a 0R link (R161, R162, R156), has no ground pad, and each
+    port the 2D run reaches through traces or pours (its path ports, as pdn.fullwave passes the ports on: rpc's
+    _fw_ports) is named too."""
+    from types import SimpleNamespace
+
+    from emsolver import rpc
+    from emsolver.pdn.fullwave import FullwaveError
+    from emsolver.pdn.fullwave.geometry import build_fw_model
+
+    for spec, _, pdn in rail_runs:
+        ports = rpc.Server._fw_ports(board, SimpleNamespace(spec=spec, result=pdn))
+        with pytest.raises(FullwaveError) as e:
+            build_fw_model(board, spec, ports)
+        msg = str(e.value)
+        assert msg.startswith(f"no full-wave check of {spec.net}: {spec.source_ref} has no ground pad (GND) on "
+                              "F.Cu"), msg
+        assert msg.endswith("; the sign-off uses the 2D result"), msg
+        path = [p["name"] for p in pdn.ports if p["connection"] == "path" and p["name"] != spec.source_ref]
+        assert all(name in msg for name in path) and ("traces or pours" in msg) == bool(path), (spec.net, path, msg)
+
+
+def test_regulator_links_are_nodes_of_the_f_cu_rail_plate(board, project):
+    """Each rail's regulator, the 0R link (R161, R162, R156), has no GND pad, and its rail pad lies on the F.Cu rail
+    pour, the rail plate of the F.Cu/In1.Cu cavity: find_ports makes that pad a node of the plate (rule A of the
+    copper-path ports design: connection "on_plate"), and no note names the VRM."""
+    from emsolver.pdn.plane.cavities import find_cavities
+    from emsolver.pdn.plane.ports import find_ports
+
+    for spec in project.rails:
+        cavities, _ = find_cavities(board, spec.net, spec.ref_net)
+        ports, _, notes = find_ports(board, spec, cavities, [])
+        vrm = next(p for p in ports if p.kind == "vrm")
+        assert vrm.ref == spec.source_ref and vrm.connection == "on_plate", spec.net
+        planes = {c.index: (c.upper, c.lower, c.rail_layer) for c in cavities}
+        assert [(n.key, planes[n.cavity]) for n in vrm.nodes] == [(f"P{vrm.ref}.2", ("F.Cu", "In1.Cu", "F.Cu"))]
+        assert not any(vrm.ref in n for n in notes), spec.net
 
 
 def test_gnd_return_of_a_rail_fed_through_a_0r_link_is_refused_with_the_reason(board, project):

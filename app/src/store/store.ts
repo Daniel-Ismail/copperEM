@@ -2,10 +2,14 @@ import { createStore, type StoreApi } from 'zustand/vanilla'
 import { EngineError, type EngineClient } from '../engine/rpc'
 import { decodeDcResult, decodeF32, type DcResult, type GndCombined, type Scene3D } from '../engine/decode'
 import type {
-  BoardInfo, ClassifiedNet, DcProgress, LayerGeometry, LiveProvenance, LogLine, NetClass,
-  PdnResult, PlaneMapWire, Rail, View3dWire, Warning,
+  BoardInfo, ClassifiedNet, DcProgress, EffectivenessRow, LayerGeometry, LiveProvenance, LogLine, NetClass,
+  PdnProgress, PdnResult, PdnPort, PlaneMapWire, Rail, View3dWire, Warning,
 } from '../engine/types'
+import { pdnModel } from '../engine/types'
 import { eng } from '../format'
+import {
+  appliedCheck, createFullwaveActions, freshFullwave, FULLWAVE_INITIAL, signoffPdn, staleFullwave, type FullwaveActions, type FullwaveState,
+} from './fullwave'
 import type { Platform } from '../platform/platform'
 import type { Box, Camera } from '../board/camera'
 import { groupBuses, type Bus } from '../nets/buses'
@@ -85,7 +89,11 @@ export interface DcState {
   live?: LiveProvenance
 }
 export interface PdnState {
-  result?: PdnResult; error?: string; stale: boolean; /** wall time of the pdn.run call (ms) */ durationMs?: number
+  result?: PdnResult; error?: string; stale: boolean; /** wall time of the pdn.start + pdn.result calls (ms) */ durationMs?: number
+  /** the engine's kept job of `result` (`pdn.start`): effectiveness, Touchstone and the report name it */
+  jobId?: string
+  /** the latest `pdn.progress` of the run in flight (each phase counts its own step of steps) */
+  progress?: PdnProgress
   /** The rail settings the result was solved with. */
   forRail?: Rail
   /** The `geometry` object the result was solved on: its findings' positions belong to that board. */
@@ -159,7 +167,7 @@ export interface RailResults { dc: DcState; pdn: PdnState }
  */
 export type Cursor = { x: number; y: number; layer: string; net?: string; netLayer?: string }
 
-export interface AppState {
+export interface AppState extends FullwaveActions {
   engine: { status: 'starting' | 'ready' | 'stopped'; version?: string }
   project: ProjectState | null
   geometry: Record<string, LayerGeometry>
@@ -181,12 +189,22 @@ export interface AppState {
   activeRail: number
   dc: DcState
   pdn: PdnState
+  /** The full-wave check (`pdn.fullwave.*`): its own slice, see `store/fullwave.ts`. */
+  fullwave: FullwaveState
+  /**
+   * The rails (by net) `project.open` reported without a `plane_model` in the file (they now run on the plane model), while the
+   * one-time note about it is still to be shown: empty once `markPlaneNoteShown` ran, and for a project that already did.
+   * The note's text is the UI's.
+   */
+  planeModelDefaulted: string[]
   /** The results of the other rails, by rail index (the active rail's entry is unused: its results are `dc` / `pdn`). */
   railResults: (RailResults | undefined)[]
   planemap?: PlaneMap
   /** The engine's message when the last `pdn.planemap` call failed (e.g. `no plane pair for VDD/GND`); cleared by the next success. */
   planemapError?: string
   cursorF?: number
+  /** The load port whose |Z| the PDN tab shows (a ref of `pdn.result.other_loads`); `null`: the sign-off port. */
+  pdnPort: string | null
   probes: Probe[]
   log: LogLine[]
   staleBanner: boolean
@@ -268,6 +286,20 @@ export interface AppState {
   confirmClasses(nets: string[]): Promise<void>
   runDc(): Promise<void>
   runPdn(): Promise<void>
+  /**
+   * The current PDN job's effectiveness rows at `f_hz` (`pdn.effectiveness`). An evicted job (1004) is re-run once and the call
+   * repeated; rejects with the engine's message otherwise.
+   */
+  pdnEffectiveness(f_hz: number): Promise<{ f_hz: number; effectiveness: EffectivenessRow[]; note: string | null }>
+  /** Writes the current PDN job's port matrix as Touchstone (`pdn.touchstone`); an evicted job is re-run once. */
+  exportTouchstone(path: string): Promise<{ path: string; ports: PdnPort[] }>
+  /**
+   * Export Touchstone…: asks where (the platform's save dialog), then `exportTouchstone`. The outcome goes to the solver
+   * log; the engine's refusal (a legacy-model job, a run that did not keep every frequency) is also shown as a notice.
+   */
+  saveTouchstone(): Promise<void>
+  /** Records that the plane-model-defaulted note was shown: saved with the project (`[view3d] plane_note_shown`). */
+  markPlaneNoteShown(): void
   runAll(): Promise<void>
   /**
    * Solve live board: snapshot KiCad's open board through the link, open the snapshot as a live board and run all for the
@@ -284,6 +316,8 @@ export interface AppState {
    */
   fetchEngineVersion(): Promise<void>
   setCursorF(f: number): void
+  /** Shows load port `ref`'s |Z| on the PDN tab; `null` the sign-off port's. */
+  setPdnPort(ref: string | null): void
   setTab(t: Tab): void
   setLayout(l: Layout): void
   setView(patch: Partial<ViewState>): void
@@ -583,7 +617,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       e && { dc: { ...e.dc, stale: true }, pdn: { ...e.pdn, stale: true } }
     /** Every rail's results stale (a board change: none was solved on this copper). */
     const allStale = (s: AppState) => (compareGen++, {
-      dc: { ...s.dc, stale: true }, pdn: { ...s.pdn, stale: true }, railResults: s.railResults.map(staleOf), staleBanner: true,
+      dc: { ...s.dc, stale: true }, pdn: { ...s.pdn, stale: true }, fullwave: staleFullwave(s.fullwave), railResults: s.railResults.map(staleOf), staleBanner: true,
       view3d: { ...s.view3d, stale: true }, switchCompare: {},
     })
     const liveStale = <T extends { live?: LiveProvenance }>(x: T): T => (x.live && !x.live.stale ? { ...x, live: { ...x.live, stale: true } } : x)
@@ -591,14 +625,18 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
     const liveAllStale = (s: AppState, a: ReturnType<typeof allStale>) => ({
       ...a, dc: liveStale(a.dc), pdn: liveStale(a.pdn), railResults: a.railResults.map(e => e && { dc: liveStale(e.dc), pdn: liveStale(e.pdn) }),
     })
+    const fw = createFullwaveActions({
+      get, set: f => set(f), client: () => client, epoch: () => epoch, call, log, retired: c => retired.has(c), askOpenEms: () => platform.openFileDialog('openems'),
+    })
     /** Shows rail `i` with `results` as its own; the plane map and cursor frequency belonged to the rail shown before. */
     const show = (i: number, results: RailResults, stash: (RailResults | undefined)[]) => {
       clearTimeout(planeTimer)
       stash[i] = undefined
+      fw.dropFullwaveRun() // the check of the rail left is cancelled in the engine at once
       set(s => ({
-        activeRail: i, railResults: stash, dc: results.dc, pdn: results.pdn,
+        activeRail: i, railResults: stash, dc: results.dc, pdn: results.pdn, fullwave: freshFullwave(s.fullwave), // a check belongs to the PDN job of the rail it ran on
         staleBanner: results.dc.stale || results.pdn.stale,
-        planemap: undefined, planemapError: undefined, cursorF: undefined,
+        planemap: undefined, planemapError: undefined, cursorF: undefined, pdnPort: null,
         // the rail's plane, as on open; a rail without a net has none, and the layer stays
         view: s.project?.rails[i]?.net ? { ...s.view, activeLayer: planeLayer(s.project.board.layers, s.geometry, s.project.rails[i].net) } : s.view,
       }))
@@ -626,16 +664,17 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       epoch++
       liveStaleFlag = false
       clearTimeout(planeTimer)
+      fw.dropFullwaveRun()
       set({
         geometry: {}, classes: [], classifying: false, buses: [], selection: EMPTY_SELECTION, probes: [], camera: null, activeRail: 0, railResults: [],
-        running: null, phase: null, dc: { stale: false }, pdn: { stale: false }, planemap: undefined, planemapError: undefined, cursorF: undefined, staleBanner: false, staleReason: 'edit',
+        running: null, phase: null, dc: { stale: false }, pdn: { stale: false }, fullwave: freshFullwave(get().fullwave), planemap: undefined, planemapError: undefined, cursorF: undefined, pdnPort: null, staleBanner: false, staleReason: 'edit',
         cursor: null, switchCompare: {}, stackupDiffers: false,
       })
     }
 
     interface Opened {
       board: BoardInfo; boardPath: string; path: string | undefined; rails: Rail[]; overrides: Record<string, NetClass>
-      view3d: View3dWire | null; liveSourcePath?: string
+      view3d: View3dWire | null; liveSourcePath?: string; planeModelDefaulted?: string[]
     }
     /**
      * I1: an open fetches everything first (`fetch` and then every layer and the classes) and swaps the state only on
@@ -654,6 +693,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
           project: { path: o.path, boardPath: o.boardPath, board: o.board, rails: o.rails, overrides: o.overrides, dirty: false, ...(o.liveSourcePath !== undefined ? { liveSourcePath: o.liveSourcePath } : {}) },
           geometry, classes, buses: groupBuses(o.board.nets), view3d: view3dFromWire(o.view3d),
           switchNote: o.path === undefined ? [] : switchNoteRails(o.rails, o.view3d),
+          planeModelDefaulted: o.path === undefined || o.view3d?.plane_note_shown === true ? [] : [...(o.planeModelDefaulted ?? [])],
           view: {
             ...s.view,
             activeLayer: planeLayer(o.board.layers, geometry, o.rails[0]?.net ?? ''),
@@ -685,7 +725,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       if (my !== epoch) return
       // a live re-open replaces the results' board: whatever was in flight for the old one (a run, a hash answer) is dropped,
       // and the snapshot is not a file that changes on disk (a change seen on the KiCad file before is no longer pending)
-      if (to) { epoch++; setReopen(false); stopWatching() }
+      if (to) { epoch++; setReopen(false); stopWatching(); fw.dropFullwaveRun() }
       set(s => {
         const nets = new Set(board.nets), parts = new Set(board.footprints.map(f => f.ref)), layers = new Set(board.layers)
         const view = !changed ? s.view : {
@@ -791,26 +831,62 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
     const runPdnInner = async (): Promise<boolean> => {
       const p = get().project, r = rail(), my = epoch, c = client
       if (!p || !r) return false
-      set(s => ({ phase: 'pdn', pdn: { stale: s.pdn.stale, result: s.pdn.result, durationMs: s.pdn.durationMs, forGeometry: s.pdn.forGeometry, live: s.pdn.live } }))
+      set(s => ({
+        phase: 'pdn',
+        pdn: { stale: s.pdn.stale, jobId: undefined, progress: undefined, result: s.pdn.result, durationMs: s.pdn.durationMs, forGeometry: s.pdn.forGeometry, live: s.pdn.live },
+      }))
       log('info', `PDN sweep started · ${r.net}`)
       const t0 = performance.now()
+      let off: (() => void) | undefined
       try {
-        const result = await call(() => c.call('pdn.run', { board_id: p.board.board_id, rail: r }))
+        off = c.onNotify('pdn.progress', pr => {
+          const id = get().pdn.jobId
+          if (my === epoch && (id === undefined || pr.job_id === id)) {
+            set(s => ({ pdn: { ...s.pdn, progress: pr } }))
+            log('info', `PDN ${pr.phase} step ${pr.step}/${pr.steps}`)
+          }
+        })
+        const { job_id } = await call(() => c.call('pdn.start', { board_id: p.board.board_id, rail: r }))
+        if (my !== epoch) return false
+        set(s => ({ pdn: { ...s.pdn, jobId: job_id } }))
+        const result = await call(() => c.call('pdn.result', { job_id }))
         if (my !== epoch) return false
         const durationMs = Math.round(performance.now() - t0)
-        set(s => ({ pdn: { result, stale: false, durationMs, forRail: r, forGeometry: s.geometry, live: liveOf(p) } }))
+        // a new job: a full-wave result belongs to the job it ran on, and a running check is cancelled at once
+        fw.dropFullwaveRun()
+        set(s => ({ pdn: { result, jobId: job_id, stale: false, durationMs, forRail: r, forGeometry: s.geometry, live: liveOf(p) }, fullwave: freshFullwave(s.fullwave) }))
         set(s => ({ staleBanner: s.staleBanner && (s.dc.stale || s.pdn.stale) }))
-        log('info', `PDN sweep done in ${durationMs} ms · ${result.f.length} points to ${eng(result.f_max, 'Hz')}`)
+        log('info', `PDN sweep done in ${durationMs} ms · ${result.f.length} points to ${eng(result.f_max, 'Hz')}${pdnModel(result) === 'cavity' ? ' · cavity model' : ''}`)
         logWarnings('PDN', result.warnings)
         return true
       } catch (e) {
         if (my === epoch) {
           const error = runFailed(c, 'PDN run', e)
-          set({ pdn: { stale: get().pdn.stale, result: undefined, error } })
+          fw.dropFullwaveRun()
+          set(s => ({ pdn: { stale: s.pdn.stale, result: undefined, error }, fullwave: freshFullwave(s.fullwave) }))
         }
         return false
       } finally {
+        off?.()
         if (my === epoch) set({ phase: null })
+      }
+    }
+
+    /**
+     * A call on the current PDN job (effectiveness, Touchstone). The job is kept by the engine for a while only: an evicted job
+     * (1004) is run again, as the DC path does for its job, and the call repeated once with the new job.
+     */
+    const onPdnJob = async <T,>(what: string, f: (jobId: string) => Promise<T>): Promise<T> => {
+      const c = client
+      const jobId = get().pdn.jobId
+      if (!jobId || !get().pdn.result) throw new Error('run the PDN analysis first')
+      try { return await call(() => f(jobId)) } catch (e) {
+        if (!(e instanceof EngineError && e.code === DC_EVICTED)) throw e
+        log('info', `PDN job was evicted by the engine; re-running PDN and retrying ${what}`)
+        await exclusive('pdn', async () => { await runPdnInner() })
+        const again = get().pdn.jobId
+        if (!again || again === jobId || client !== c) throw new Error(`${what}: the PDN job was evicted and could not be re-run`)
+        return call(() => f(again))
       }
     }
 
@@ -1108,13 +1184,13 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       },
       camera: null, fitZoom: null, zoomRequest: null, tool: 'select', selection: EMPTY_SELECTION, activeRail: 0, railResults: [],
       dc: { stale: false }, pdn: { stale: false }, probes: [], log: [], staleBanner: false, staleReason: 'edit', cursor: null, hint: '', link: { state: 'off', unsupported: [] }, crossProbe: true,
-      refilling: false, stackupDiffers: false, notice: null,
+      refilling: false, stackupDiffers: false, notice: null, pdnPort: null,
       plugin: platform.kicad && platform.kicad.desktop !== false ? null : { desktop: false, installed: [] }, // the platform is known at once
-      diskChange: false, opening: false, view3d: view3dFromWire(null), switchNote: [], switchCompare: {},
+      diskChange: false, opening: false, view3d: view3dFromWire(null), switchNote: [], switchCompare: {}, fullwave: FULLWAVE_INITIAL, planeModelDefaulted: [],
 
       openProject: path => opened('open project', openWith(async () => {
         const info = await call(() => client.call('project.open', { path }))
-        return { board: info.board, boardPath: info.board_path, path: info.path ?? path, rails: info.rails, overrides: info.overrides, view3d: info.view3d ?? null }
+        return { board: info.board, boardPath: info.board_path, path: info.path ?? path, rails: info.rails, overrides: info.overrides, view3d: info.view3d ?? null, planeModelDefaulted: info.plane_model_defaulted }
       })),
 
       openBoard: path => opened('open board', openWith(async () => {
@@ -1166,7 +1242,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
           else if (v.forJob) set(s => ({ view3d: { ...s.view3d, stale: true } })) // same copper, currents of the old settings: greyed
         }
         // R16, per rail (I8): the results computed for this rail's earlier inputs must not read as current
-        if (i === get().activeRail) set(s => ({ dc: { ...s.dc, stale: true }, pdn: { ...s.pdn, stale: true }, staleBanner: true, staleReason: 'edit' }))
+        if (i === get().activeRail) set(s => ({ dc: { ...s.dc, stale: true }, pdn: { ...s.pdn, stale: true }, fullwave: staleFullwave(s.fullwave), staleBanner: true, staleReason: 'edit' }))
         else set(s => ({ railResults: s.railResults.map((e, k) => (k === i ? staleOf(e) : e)) }))
         // Return "all rails": the sum leaves stale rails out, so a rail's edit changes it
         if (get().view3d.returnMode === 'all' && get().view3d.scene) void get().loadGndCombined()
@@ -1251,6 +1327,31 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       runDc: () => exclusive('dc', async () => { await runDcInner() }),
       runPdn: () => exclusive('pdn', async () => { await runPdnInner() }),
       runAll: () => exclusive('all', async () => { await runDcInner(); await runPdnInner() }),
+      pdnEffectiveness: f_hz => onPdnJob('effectiveness', id => client.call('pdn.effectiveness', { job_id: id, f_hz })),
+      exportTouchstone: path => onPdnJob('the Touchstone export', id => client.call('pdn.touchstone', { job_id: id, path })),
+      async saveTouchstone() {
+        const r = get().pdn.result
+        if (!r || !get().pdn.jobId || get().running) return
+        const path = await platform.saveFileDialog('touchstone', r.ports?.length)
+        if (!path) return
+        try {
+          const out = await get().exportTouchstone(path)
+          log('info', `Touchstone written to ${out.path} (${out.ports.length} ports)`)
+        } catch (e) {
+          log('error', `Touchstone export failed: ${msg(e)}`)
+          set({ notice: { title: 'Export Touchstone', text: msg(e) } })
+        }
+      },
+      ...fw,
+
+      markPlaneNoteShown() {
+        if (!get().planeModelDefaulted.length) return
+        const st = get()
+        applyView3d({ extra: { ...st.view3d.extra, plane_note_shown: true } })
+        set({ planeModelDefaulted: [] })
+      },
+
+      setPdnPort: ref => set({ pdnPort: ref }),
 
       setCursorF(f) {
         set({ cursorF: f })
@@ -1335,21 +1436,55 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         if (!get().dc.result || !get().dc.jobId || get().dc.stale) {
           if (!await runDcInner()) return
         }
-        let verdict: string | undefined
+        let verdict: string | undefined, passedPdn = false, passedFw: string | undefined
         const doExport = async () => {
           set({ phase: 'report' })
           try {
+            // the kept PDN job of the result on screen: the engine writes the report from it, nothing solved again; without
+            // one (no PDN run, or a stale result) the engine runs the rail's PDN itself
+            const pdn = get().pdn
+            const pdn_job_id = pdn.result && pdn.jobId && !pdn.stale ? pdn.jobId : undefined
+            passedPdn = pdn_job_id !== undefined
+            // the full-wave check applied to that result signs off in the report as on screen (spec §7.3): its fw_job_id
+            const fw_job_id = pdn_job_id ? appliedCheck(get())?.fullwave?.fw_job_id : undefined
+            passedFw = fw_job_id
             // the project's class overrides: the report signs off only a rail whose net class is confirmed, as the app (R65)
-            const out = await call(() => c.call('report.export', { board_id: p.board.board_id, rail: r, dc_job_id: get().dc.jobId!, path, overrides: get().project?.overrides ?? p.overrides }))
+            const out = await call(() => c.call('report.export', {
+              board_id: p.board.board_id, rail: r, dc_job_id: get().dc.jobId!, ...(pdn_job_id ? { pdn_job_id } : {}), ...(fw_job_id ? { fw_job_id } : {}),
+              path, overrides: get().project?.overrides ?? p.overrides,
+            }))
             verdict = out.verdict === 'PASS' && out.warn_findings ? `PASS · ${out.warn_findings} warning${out.warn_findings === 1 ? '' : 's'}` : out.verdict
           } finally { set({ phase: null }) }
         }
         try {
-          try { await doExport() } catch (e) {
-            if (!(e instanceof EngineError && e.code === DC_EVICTED)) throw e
-            log('info', 'DC result was evicted by the engine; re-running DC and retrying the export')
-            if (!await runDcInner()) return
-            await doExport()
+          // 1004 quotes the evicted job's id (`job 'abc': result no longer available; run again`, DC and PDN alike): only that job is
+          // run again, then the export retried. The engine checks the DC job first, so a second 1004 for the PDN job can follow;
+          // at most three re-runs, and an id that is neither job is answered once by running both.
+          let unnamed = false
+          for (let attempt = 0; ; attempt++) {
+            try { await doExport(); break } catch (e) {
+              if (!(e instanceof EngineError && e.code === DC_EVICTED) || attempt >= 3) throw e
+              // the full-wave check is no longer kept: it is no longer applied (on screen too), and the report is written
+              // from the PDN job alone; the check is run again only when the person asks
+              if (passedFw !== undefined && /fw_job_id '([^']*)'/.exec(e.message)?.[1] === passedFw) {
+                fw.dropAppliedFullwave('the engine no longer keeps the check, run it again')
+                log('info', 'the full-wave check was evicted by the engine: the report is written without it (run the check again to apply it)')
+                continue
+              }
+              const id = /job '([^']*)'/.exec(e.message)?.[1]
+              const isDc = id !== undefined && id === get().dc.jobId, isPdn = id !== undefined && id === get().pdn.jobId
+              if (!isDc && !isPdn) { if (unnamed) throw e; unnamed = true }
+              log('info', `${isDc ? 'DC' : isPdn ? 'PDN' : 'DC and PDN'} result was evicted by the engine; re-running it and retrying the export`)
+              if ((isDc || !isPdn) && !await runDcInner()) return
+              if ((isPdn || !isDc) && passedPdn) {
+                if (!await runPdnInner()) return
+                // the new PDN job has no check: the one applied is dropped with the old job (freshFullwave), as on screen
+                if (passedFw !== undefined) {
+                  log('info', 'the full-wave check applied to the PDN result no longer applies: the PDN analysis was run again, so the report is written without it (run the check again to apply it)')
+                  passedFw = undefined
+                }
+              }
+            }
           }
           log('info', `report written to ${path}${verdict ? `: ${verdict}` : ''}`)
           if (kind === 'pdf') await platform.printReport(path)
@@ -1580,7 +1715,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       async placeMarkers() {
         const c = kicadReady()
         if (!c) return
-        const { dc, pdn, geometry } = get()
+        const { dc, geometry } = get(), pdn = signoffPdn(get())
         // never the findings of a result drawn for other geometry: their positions are not on this board
         const findings = (x: DcState | PdnState) => (x.result && x.forGeometry === geometry ? x.result.findings : [])
         const markers = markersOf([...findings(dc), ...findings(pdn)])

@@ -53,6 +53,15 @@ test('tauri dialogs filter by kind and return the picked path or null', async ()
   expect(save.mock.calls[1][0]).toMatchObject({ filters: [{ name: 'CopperEM project', extensions: ['toml'] }] })
 })
 
+test('the openEMS executable: the in-app path dialog in a browser, the native open dialog with no filter on the desktop', async () => {
+  void browserPlatform.openFileDialog('openems')
+  expect(currentPathRequest()?.message).toBe('Locate openEMS (absolute path of the openEMS executable)')
+  answerPath(currentPathRequest()!.id, null)
+  open.mockResolvedValueOnce('/opt/openems/bin/openEMS')
+  expect(await tauriPlatform.openFileDialog('openems')).toBe('/opt/openems/bin/openEMS')
+  expect(open.mock.calls[0][0]).toEqual({ multiple: false, directory: false })
+})
+
 test('watchFile is a thin wrapper: the shell watches, the board://changed event calls back, the unsubscribe stops the shell', async () => {
   const cb = vi.fn()
   const stop = await tauriPlatform.watchFile('/p/demo.kicad_pcb', cb)
@@ -124,6 +133,18 @@ test('a save path picked without its extension gets it (GTK does not add it) (I1
   const p = browserPlatform.saveFileDialog('report-html')
   answerPath(currentPathRequest()!.id, '/o/typed')
   expect(await p).toBe('/o/typed.html')
+})
+
+test('the Touchstone save dialog filters by the port count and leaves the extension to the engine', async () => {
+  save.mockResolvedValueOnce('/o/vdd')
+  expect(await tauriPlatform.saveFileDialog('touchstone', 8)).toBe('/o/vdd')
+  expect(save.mock.calls.at(-1)![0]).toMatchObject({ filters: [{ name: 'Touchstone', extensions: ['s8p'] }] })
+  save.mockResolvedValueOnce(null)
+  expect(await tauriPlatform.saveFileDialog('touchstone', 8)).toBeNull()
+  const p = browserPlatform.saveFileDialog('touchstone', 8)
+  expect(currentPathRequest()!.message).toContain('.s8p')
+  answerPath(currentPathRequest()!.id, '/o/typed')
+  expect(await p).toBe('/o/typed')
 })
 
 test('board://changed carries the watch generation; a late event of an earlier watch is ignored (I15)', async () => {

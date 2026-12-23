@@ -9,7 +9,9 @@ or in the manifest; a full multi-port plane model is later work.
 from __future__ import annotations
 
 import itertools
+from collections.abc import Callable
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 import numpy as np
 
@@ -20,9 +22,13 @@ from .cavity import CavityPlane, plane_capacitance, z_cavity
 from .elements import Decap, Vrm, z_decap, z_vrm
 from .mounting import mount_l_validated
 
+if TYPE_CHECKING:
+    from .plane.run import PlaneQuality
+
 ESL_CORNERS = (0.8, 1.2)
 DERATE_CORNERS = (0.8, 1.1)
 EPS_CORNERS = (0.95, 1.05)
+CORNERS = tuple(itertools.product(ESL_CORNERS, DERATE_CORNERS, EPS_CORNERS))  # (ESL, derate, εr) scales per corner
 IRREGULAR_FILL = 0.90
 PEAK_RTOL = 1e-4  # every local maximum of |Z| and of the band's upper edge is refined to this frequency step
 MAX_REFINE_ROUNDS = 60  # each round halves the step around every maximum: 2.9 % -> 1e-4 takes 9
@@ -48,6 +54,30 @@ class PdnResult:
     plane_adjacent: bool | None = None  # no other copper layer between the two plane layers in the stackup
     mounts: list[dict] = field(default_factory=list)  # per-ref mounting L records (decap_detect.mount_dicts)
     mount_validated: tuple[bool, str] | None = None  # mounting.mount_l_validated() when the ESL is split
+    # the plane model's (pdn.plane.run.run_pdn_plane); the legacy model leaves them at these defaults
+    model: str = "cavity"  # "2d": the plane model; "cavity": this module's lumped node plus rectangular cavity
+    # per port in Z_board: {name, kind, ref, xy_mm, layer, n_vias, connection: "vias" | "on_plate" | "path"}, a
+    # path port's also path_mm, path_r_ohm, path_l_h, entries, shared_with (plane/run.py _port_rows)
+    ports: list[dict] = field(default_factory=list)
+    z_board_key: str | None = None  # cache key of the plane model behind Z_board (touchstone, plane map, full-wave)
+    effectiveness: list[dict] = field(default_factory=list)  # network.effectiveness rows at the cursor (M1, or f_max)
+    quality: PlaneQuality | None = None
+    legacy_z: np.ndarray | None = None  # |Z| of the legacy model on f (the A/B curve)
+    other_loads: dict[str, np.ndarray] = field(default_factory=dict)  # |Z| at the other load ports on f
+    # plane.validated.plane_model_validated(), and paths_validated() with it for a run with path islands or bridges
+    # (plane/run.py: both must hold, _both)
+    validated: tuple[bool, str] | None = None
+    # the plane model's cavities, {upper, lower, rail_layer, ref_layer, d, eps_r, tan_d, area, bbox: [x0, y0, x1, y1]}
+    # (m, m^2), for the findings and the report without the cache
+    cavities: list[dict] = field(default_factory=list)
+    # complex current through each element per 1 A into the load on f ("VRM", each decap group by name, "Plane C": they
+    # sum to 1): the plane model's (network.element_currents); the legacy model's come from pdn.planemap.current_shares
+    shares: dict[str, np.ndarray] = field(default_factory=dict)
+    # the full-wave check behind the run (plane.run._fullwave, spec §6.4-§6.6, §7.3), None without one: {key, mode,
+    # stale, used, f_lo, f_top, r_t, ports, runs, cells, rung_down, validated: [ok, why], comparison: None | {peaks,
+    # max_db, at_hz, passed, band, worst, peak_tol, db_tol, causes}, source: per f "2d" | "fullwave" (None unless used),
+    # notes}
+    fullwave: dict | None = None
 
 
 def _shoelace(ring) -> float:
@@ -170,11 +200,19 @@ def _z_total(f, decaps, vrm, plane, esl_s=1.0, der_s=1.0, eps_s=1.0):
     return z + z_cavity(plane, f, eps_scale=eps_s) if plane is not None else z
 
 
-def _sweep(f, decaps, vrm, plane) -> tuple[np.ndarray, np.ndarray]:
-    """Nominal Z and |Z| at every tolerance corner (rows), at frequencies f."""
-    corners = [np.abs(_z_total(f, decaps, vrm, plane, e, dr, ep))
-               for e, dr, ep in itertools.product(ESL_CORNERS, DERATE_CORNERS, EPS_CORNERS)]
-    return _z_total(f, decaps, vrm, plane), np.vstack(corners)
+ZOf = Callable[[np.ndarray, float, float, float], np.ndarray]  # z_of(f, esl_scale, derate_scale, eps_scale) -> Z (f,)
+
+
+def legacy_z_of(decaps, vrm, plane) -> ZOf:
+    """The legacy model's Z(f) at a tolerance corner, as _sweep and _refine_peaks take it."""
+    return lambda f, esl_s, der_s, eps_s: _z_total(f, decaps, vrm, plane, esl_s, der_s, eps_s)
+
+
+def _sweep(f, z_of: ZOf, corners=CORNERS) -> tuple[np.ndarray, np.ndarray]:
+    """Nominal Z and |Z| at every tolerance corner (rows: `corners`, (ESL, derate, εr) scales; none gives (0, len(f))),
+    at frequencies f, from z_of (either model)."""
+    rows = [np.abs(z_of(f, e, dr, ep)) for e, dr, ep in corners]
+    return z_of(f, 1.0, 1.0, 1.0), (np.vstack(rows) if rows else np.zeros((0, len(f))))
 
 
 def _local_maxima(z: np.ndarray) -> np.ndarray:
@@ -183,23 +221,25 @@ def _local_maxima(z: np.ndarray) -> np.ndarray:
     return np.flatnonzero((c >= lo) & (c >= hi) & ((c > lo) | (c > hi))) + 1
 
 
-def _refine_peaks(f, zc, corners, decaps, vrm, plane):
+def _refine_peaks(f, zc, corners, z_of: ZOf, scales=CORNERS):
     """Add points around every local maximum of |Z| and of the band's upper edge until the
     frequency step there is below PEAK_RTOL. A grid of fixed density misses high-Q
     anti-resonances (a Q = 50 peak midway between two 80/decade points reads 44 % low), which
     would turn a violation into a pass. Each round puts a point midway (in log f) on each side of
     every maximum, so a maximum is bracketed ever tighter; new maxima that appear (two peaks
-    closer than the grid step) are refined in turn."""
+    closer than the grid step) are refined in turn. z_of and the corner `scales` as _sweep (corners its rows);
+    with no corners the maxima are those of |Z| alone."""
     step = np.log1p(PEAK_RTOL)
     lf = np.log(f)
     for _ in range(MAX_REFINE_ROUNDS):
         z = np.abs(zc)
-        peaks = np.union1d(_local_maxima(z), _local_maxima(np.maximum(z, corners.max(axis=0))))
+        upper = np.maximum(z, corners.max(axis=0)) if len(corners) else z
+        peaks = np.union1d(_local_maxima(z), _local_maxima(upper))
         new = [(lf[i] + lf[j]) / 2 for i in peaks for j in (i - 1, i + 1) if abs(lf[j] - lf[i]) > step]
         if not new:
             break
         fn = np.exp(np.unique(new))
-        zc_n, corners_n = _sweep(fn, decaps, vrm, plane)
+        zc_n, corners_n = _sweep(fn, z_of, scales)
         order = np.argsort(np.concatenate([f, fn]), kind="stable")
         f = np.concatenate([f, fn])[order]
         lf = np.log(f)
@@ -231,7 +271,8 @@ def run_pdn(board: Board, net: str, ref_net: str, port_ref: str, decaps: list[De
     f = np.logspace(5, 9, 321) if f is None else np.unique(np.asarray(f, dtype=np.float64))
     plane, warnings, layers = find_plane_and_layers(board, net, ref_net, port_ref)
     z_target = v_rail * ripple / load_step
-    f, zc, corners = _refine_peaks(f, *_sweep(f, decaps, vrm, plane), decaps, vrm, plane)
+    z_of = legacy_z_of(decaps, vrm, plane)
+    f, zc, corners = _refine_peaks(f, *_sweep(f, z_of), z_of)
     z = np.abs(zc)
     stack = np.vstack([z, corners])
     m1 = _first_violation(f, z, z_target, f_max)

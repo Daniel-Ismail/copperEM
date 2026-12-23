@@ -89,10 +89,10 @@ def test_dc_job_with_progress_and_maps():
 def test_pdn_run_and_geometry():
     with Server() as s:
         b = s.call("board.open", path=str(DEMO))
-        p = s.call("pdn.run", board_id=b["board_id"], rail=RAIL)
+        p = s.call("pdn.run", board_id=b["board_id"], rail={**RAIL, "plane_model": "cavity"})
         assert len(p["f"]) == len(p["z"]) == len(p["z_hi"]) > 321 and p["z_target"] == pytest.approx(0.0085)
         assert np.all(np.diff(p["f"]) > 0)  # 80/decade grid plus the points refined around each peak
-        assert p["markers"]["M3"][0] == pytest.approx(786.5e6, rel=1e-3)
+        assert p["markers"]["M3"][0] == pytest.approx(786.5e6, rel=1e-3)  # the legacy model's first cavity mode
         geo = s.call("board.geometry", board_id=b["board_id"], layer="In2.Cu")
         assert "+0V85_CORE" in geo["nets"] and len(geo["vias"]) == 32
 
@@ -100,7 +100,7 @@ def test_pdn_run_and_geometry():
 def test_bad_ref_net_and_port_are_setup_errors():
     with Server() as s:
         b = s.call("board.open", path=str(DEMO))
-        for method in ("pdn.run", "dc.run"):
+        for method in ("pdn.run", "dc.run", "pdn.start"):
             err = s.call_err(method, board_id=b["board_id"], rail={**RAIL, "ref_net": "GDN"})
             assert err["code"] == 1001 and "did you mean GND" in err["message"]
         err = s.call_err("pdn.run", board_id=b["board_id"], rail={**RAIL, "port": {"ref": "U11"}})
@@ -199,7 +199,8 @@ def test_only_the_two_most_recent_dc_results_are_kept(monkeypatch):
 
 def test_non_object_message_is_an_invalid_request():
     with Server() as s:
-        for line in ("[1, 2]", '"dc.run"', "3", '{"jsonrpc": "2.0", "id": 7, "method": 5}'):
+        for line in ("[1, 2]", '"dc.run"', "3", '{"jsonrpc": "2.0", "id": 7, "method": 5}',
+                     '{"jsonrpc": "2.0", "id": 7, "method": []}', '{"jsonrpc": "2.0", "id": 7, "method": {}}'):
             s.p.stdin.write(line + "\n")
             s.p.stdin.flush()
             msg = json.loads(s.p.stdout.readline())
@@ -374,7 +375,8 @@ def test_results_carry_findings_and_via_limits():
     for f in r["findings"] + p["findings"]:
         assert set(f) == FINDING_KEYS and f["why"] and f["fix"] and f["severity"] in ("fail", "warn", "info")
     assert r["findings"][0]["rule"] == "DC-DROP" and r["findings"][0]["at_mm"] and len(r["findings"][0]["at_mm"]) == 2
-    assert {f["rule"] for f in p["findings"]} >= {"PDN-TARGET", "PDN-FMAX", "MODEL-UNCONFIRMED"}
+    # the plane model: |Z| is over the target from below 1 MHz up to f_max, one interval that PDN-FMAX reports alone
+    assert {f["rule"] for f in p["findings"]} >= {"PDN-FMAX", "MODEL-UNCONFIRMED"}
     assert all(v["limit_a"] == pytest.approx(1.795, abs=0.01) for v in r["vias"])  # 0.3 mm drills, 25 um plating
 
 
@@ -564,7 +566,9 @@ def test_demo_full_rail_return_error_keeps_the_rail_result():
 
 def test_switch_off_keeps_todays_numbers(tmp_path):
     """Golden captured from the engine at main (615ba81, recaptured when main was merged into view3d) for
-    examples/demo (see the fixture's _source)."""
+    examples/demo (see the fixture's _source). Its report fields (report.export's verdict and warn count) now come
+    with the rail's PDN on the plane model (plane_model absent: "2d"): checked at plan Task 15, the same as on the
+    legacy model (FAIL on the DC drop, 11 warn findings), so the golden did not change."""
     golden = json.loads(GOLDEN.read_text())
     with Server() as s:
         p = s.call("project.open", path=str(ROOT / "examples" / "demo" / "demo.project.toml"))
@@ -776,7 +780,7 @@ def test_rail_failure_stops_the_return_solve(monkeypatch):
 def test_pdn_run_with_computed_mount_l_reports_mounts():
     with Server() as s:
         p = s.call("project.open", path=str(ROOT / "examples" / "demo" / "demo.project.toml"))
-        rail = dict(p["rails"][0], computed_mount_l=True)
+        rail = dict(p["rails"][0], computed_mount_l=True, plane_model="cavity")  # the switch is the legacy model's
         r = s.call("pdn.run", board_id=p["board"]["board_id"], rail=rail)
     assert r["mount_validated"][0] is True and "FastHenry" in r["mount_validated"][1]
     assert {m["ref"] for m in r["mounts"]} == {"C10", "C11", "C30", "C31", "C32", "C33"}
@@ -961,3 +965,545 @@ def test_gnd_rise_finding_carries_its_load_and_items():
     rise = [f for f in on["findings"] if f["rule"] == "GND-RISE"]
     assert len(rise) == 1 and rise[0]["parts"] == ["U1"] and rise[0]["vias"] == [] and isinstance(rise[0]["items"], list)
     assert all({"parts", "vias", "items"} <= set(f) for f in on["findings"])
+
+
+# ---- PDN jobs on the plane model (plan Task 15) ---------------------------------------------------------------------
+RAIL_CAVITY = {**RAIL, "plane_model": "cavity"}  # the legacy lumped model (RAIL: the plane model, the default)
+PDN_KEYS = {"f", "z", "z_lo", "z_hi", "z_target", "f_max", "markers", "unconfirmed", "warnings", "decaps", "mounts",
+            "mount_validated", "share", "z_elem", "findings", "hold"}  # pdn.run before the plane model, and its hold
+LEGACY_WHY = "or a fallback to the legacy model (see the job's warnings)"  # ends every legacy-model job's refusal
+PLANE_KEYS = {"model", "ports", "effectiveness", "quality", "legacy_z", "other_loads", "plane_validated", "fullwave"}
+DEMO_PORTS = ["C10", "C11", "C30", "C31", "C32", "C33", "U1", "U3"]  # Z_board's order: decaps, loads, the VRM
+
+
+def _row_approx(want: dict, **tol) -> dict:
+    """A row of the effectiveness table as pytest.approx takes it: the numbers within the tolerance, the rest (the
+    part's ref, a None) by equality (pytest 9.2 refuses a string under a relative tolerance)."""
+    return {k: v if v is None or isinstance(v, (str, bool)) else pytest.approx(v, **tol) for k, v in want.items()}
+
+
+def _job(srv, rail=RAIL, board_id=None):
+    """(job_id, pdn.result) of a PDN job on the demo board (opened when board_id is None)."""
+    bid = board_id or srv.m_board_open({"path": str(DEMO)})["board_id"]
+    job = srv.m_pdn_start({"board_id": bid, "rail": rail})["job_id"]
+    return job, srv.m_pdn_result({"job_id": job})
+
+
+def _kept_result(srv, job):
+    """The engine's PdnResult of a kept PDN job (in-process tests only)."""
+    return srv.pdn_jobs[job].result().result
+
+
+def _rpc_error(fn, params):
+    from emsolver.rpc import RpcError
+    with pytest.raises(RpcError) as e:
+        fn(params)
+    return e.value
+
+
+def test_pdn_start_result_progress():
+    with Server() as s:
+        b = s.call("board.open", path=str(DEMO))
+        job = s.call("pdn.start", board_id=b["board_id"], rail=RAIL)
+        r = s.call("pdn.result", job_id=job["job_id"])
+        again = s.call("pdn.result", job_id=job["job_id"])  # kept: fetched again
+        err = s.call_err("pdn.start", board_id=b["board_id"], rail={**RAIL, "ref_net": "GDN"})
+    assert set(job) == {"job_id"} and err["code"] == 1001  # a setup error comes back on the call itself
+    assert set(r) == PDN_KEYS | PLANE_KEYS and r["model"] == "2d" and again == r
+    prog = [n["params"] for n in s.notes if n.get("method") == "pdn.progress"]
+    assert prog and all(set(p) == {"job_id", "phase", "step", "steps"} for p in prog)
+    assert {p["job_id"] for p in prog} == {job["job_id"]}
+    assert {p["phase"] for p in prog} == {"mesh", "modes", "sweep", "converge"}  # a cold engine: every phase
+    assert all(isinstance(p["step"], int) and 0 <= p["step"] <= p["steps"] for p in prog)
+    order = [p["phase"] for p in prog]
+    assert order.index("mesh") < order.index("modes") < order.index("sweep") < order.index("converge")
+
+
+def test_pdn_wire_ports_carry_the_connection(demo_board, demo_spec_2d, demo_pdn_2d):
+    """pdn.result's ports[] (docs/rpc.md): every row's connection ("vias" | "on_plate" | "path"); a path port's
+    path_mm, path_r_ohm, path_l_h, entries and shared_with (copper-path plan Task 6), the others none of them."""
+    from dataclasses import replace
+
+    from emsolver.rpc import _pdn_wire
+
+    rows = [dict(p) for p in demo_pdn_2d.ports]
+    rows[0] = {**rows[0], "connection": "path", "n_vias": 0, "path_mm": 20.47, "path_r_ohm": 0.02, "path_l_h": 5.3e-9,
+               "entries": ["V0", "EIVDD.0.1"], "shared_with": ["C11"]}
+    rows[1] = {**rows[1], "connection": "on_plate"}
+    got = json.loads(json.dumps(_pdn_wire(demo_board, demo_spec_2d, replace(demo_pdn_2d, ports=rows), [], [])))
+    path, plate, *rest = got["ports"]
+    assert path == {"name": rows[0]["name"], "kind": "decap", "ref": rows[0]["ref"], "at_mm": rows[0]["xy_mm"],
+                    "layer": rows[0]["layer"], "n_vias": 0, "connection": "path", "path_mm": 20.47,
+                    "path_r_ohm": 0.02, "path_l_h": 5.3e-9, "entries": ["V0", "EIVDD.0.1"], "shared_with": ["C11"],
+                    "relief": []}
+    assert plate["connection"] == "on_plate" and "path_mm" not in plate
+    assert all(p["connection"] == "vias" and "entries" not in p for p in rest)
+
+
+def test_pdn_wire_carries_relief_and_the_reports_hold_reasons(demo_board, demo_spec_2d, demo_pdn_2d):
+    """Ruling R10.3 (docs/rpc.md): every port of pdn.result's ports[] carries `relief` (its pads in the relief form,
+    [] when none) and the rail carries `hold`, the report's own PDN hold reasons in its words
+    (report.pdn_hold_reasons with the rail's validation status and the board's live flag): a port in the relief form
+    is among them, so the app holds the rail as the report does."""
+    from dataclasses import replace
+
+    from emsolver.report import pdn_hold_reasons
+    from emsolver.results import validation_status
+    from emsolver.rpc import _pdn_wire
+
+    clean = replace(demo_pdn_2d, unconfirmed=[], warnings=[])
+    board = replace(demo_board, warnings=[])
+    got = json.loads(json.dumps(_pdn_wire(board, demo_spec_2d, clean, [], [])))
+    assert got["hold"] == [] and all(p["relief"] == [] for p in got["ports"])
+    rows = [dict(p) for p in clean.ports]
+    rows[0] = {**rows[0], "relief": ["1"]}
+    held = replace(clean, ports=rows)
+    got = json.loads(json.dumps(_pdn_wire(board, demo_spec_2d, held, [], [])))
+    assert got["ports"][0]["relief"] == ["1"] and all(p["relief"] == [] for p in got["ports"][1:])
+    status = validation_status({}, {demo_spec_2d.net: held}, board.warnings)
+    assert got["hold"] == pdn_hold_reasons(held, status) and len(got["hold"]) == 2
+    assert got["hold"][0].startswith(f"{rows[0]['ref']} reaches its plate through a thermal relief, a form the 2D "
+                                     "model reads low against FastHenry (path_mixed_rail_spokes -31.4 %")
+    assert got["hold"][1] == status
+    live = json.loads(json.dumps(_pdn_wire(replace(board, live=True), demo_spec_2d, clean, [], [])))
+    assert live["hold"] == ["solved live from KiCad (board not saved)"]
+
+
+def test_pdn_run_compat_fields():
+    with Server() as s:
+        b = s.call("board.open", path=str(DEMO))
+        r = s.call("pdn.run", board_id=b["board_id"], rail=RAIL)
+        c = s.call("pdn.run", board_id=b["board_id"], rail=RAIL_CAVITY)
+        res = s.call("pdn.result", job_id=s.call("pdn.start", board_id=b["board_id"], rail=RAIL)["job_id"])
+    assert set(r) == set(c) == set(res) == PDN_KEYS | PLANE_KEYS  # pdn.run = pdn.start + pdn.result
+    for k in ("f", "z", "z_lo", "z_hi", "legacy_z"):
+        assert r[k] == pytest.approx(res[k], rel=1e-12, abs=0), k
+    assert r["markers"] == res["markers"] and r["effectiveness"] == res["effectiveness"]
+    n = len(r["f"])
+    assert r["model"] == "2d" and len(r["z"]) == len(r["z_lo"]) == len(r["z_hi"]) == len(r["legacy_z"]) == n
+    assert r["fullwave"] is None and r["plane_validated"][0] is True and r["plane_validated"][1]
+    assert [p["name"] for p in r["ports"]] == DEMO_PORTS
+    keys = {"name", "kind", "ref", "at_mm", "layer", "n_vias", "connection", "relief"}
+    assert all(set(p) == keys for p in r["ports"])
+    assert all(p["relief"] == [] for p in r["ports"]) and all(isinstance(x["hold"], list) for x in (r, c, res))
+    assert all(p["connection"] == "vias" for p in r["ports"])  # the demo's ports reach the planes through vias
+    assert [p["kind"] for p in r["ports"]] == ["decap"] * 6 + ["load", "vrm"]
+    assert all(len(p["at_mm"]) == 2 and p["n_vias"] >= 1 for p in r["ports"])
+    q = r["quality"]
+    assert set(q) == {"h_mm", "h2_mm", "delta", "peak_shift", "converged", "modes", "guard_err", "solve_s", "unknowns"}
+    assert q["converged"] is True and q["h_mm"] == pytest.approx(2.0) and q["h2_mm"] == pytest.approx(1.0)
+    assert q["modes"] > 0 and q["unknowns"] > 3000 and 0 <= q["guard_err"] <= 5e-3 and q["solve_s"] > 0
+    assert [e["ref"] for e in r["effectiveness"]] == DEMO_PORTS[:6]
+    assert all(set(e) == {"ref", "dist_mm", "l_eff_h", "share", "dz_removed_ohm"} for e in r["effectiveness"])
+    assert r["other_loads"] == {}  # U5 has no via into the cavity, nor GND copper to a GND plate: left out, noted
+    assert any(w["text"].startswith("U5 (load): its GND copper outside the plates") for w in r["warnings"])
+    assert r["mount_validated"][0] is True and len(r["mounts"]) == 6 and not any(m["used_in_pdn"] for m in r["mounts"])
+    assert {f["rule"] for f in r["findings"]} >= {"PDN-FMAX", "MODEL-UNCONFIRMED"}
+    # share and z_elem: the plane model's elements (VRM, groups, Plane C), aligned with f
+    names = ["VRM", *[d["name"] for d in r["decaps"]], "Plane C"]
+    assert list(r["share"]) == list(r["z_elem"]) == names
+    assert all(len(r["share"][k]) == len(r["z_elem"][k]) == n for k in names)
+    f = np.array(r["f"])
+    for d in r["decaps"]:  # a group alone: its n parts in parallel, each with the body ESL the plane model attaches
+        w = 2 * np.pi * f
+        one = d["esr"] + 1j * w * d["esl_body"] + 1 / (1j * w * d["c"] * d["derate"])
+        assert r["z_elem"][d["name"]] == pytest.approx(np.abs(one / d["n"]), rel=1e-12)
+    assert r["share"]["VRM"][0] == pytest.approx(1.0, abs=0.05)  # 100 kHz: the VRM carries the load current
+    # the legacy model: its numbers as before, and the plane-model fields empty
+    assert c["model"] == "cavity" and c["ports"] == [] and c["effectiveness"] == [] and c["quality"] is None
+    assert c["legacy_z"] is None and c["other_loads"] == {} and c["plane_validated"] is None and c["fullwave"] is None
+    assert c["markers"]["M3"][0] == pytest.approx(786.5e6, rel=1e-3)
+    assert list(c["share"]) == list(c["z_elem"]) == names
+    # legacy_z is the legacy model's |Z| on the plane model's frequencies
+    both, i, j = np.intersect1d(r["f"], c["f"], return_indices=True)
+    assert len(both) > 300 and np.array(r["legacy_z"])[i] == pytest.approx(np.array(c["z"])[j], rel=1e-12)
+
+
+def test_pdn_effectiveness_cursor(monkeypatch):
+    import time
+
+    from emsolver import rpc
+    from emsolver.pdn.plane import run as pr
+    from emsolver.pdn.plane.network import effectiveness, z_elements
+
+    def independent(result, f_cursor):  # network.effectiveness on the run's own port matrix at f_cursor and its band
+        curve = pr.curve_for(result, "U1")
+        band = result.f[result.f <= result.f_max]
+        f3 = np.unique([1e6, f_cursor, *band])
+        return effectiveness(curve.zb(f3, 1.0), z_elements(f3, curve.ports, curve.decaps, curve.vrm), f3, curve.load,
+                             curve.ports, f_cursor, np.isin(f3, band))
+
+    with InProc() as srv:
+        bid = srv.m_board_open({"path": str(DEMO)})["board_id"]
+        job, r = _job(srv, board_id=bid)
+        result = _kept_result(srv, job)
+        cursor = r["markers"]["M1"][0]  # the run's own cursor: the run's own rows
+        same = srv.m_pdn_effectiveness({"job_id": job, "f_hz": cursor})
+        assert same["f_hz"] == cursor and same["note"] is None
+        for a, b in zip(same["effectiveness"], r["effectiveness"], strict=True):
+            assert a == _row_approx(b, rel=1e-12)
+        t = time.perf_counter()
+        at = srv.m_pdn_effectiveness({"job_id": job, "f_hz": 20e6})
+        dt = time.perf_counter() - t
+        assert dt <= 0.5, f"pdn.effectiveness took {dt:.3f} s"
+        assert at["f_hz"] == 20e6 and at["note"] is None
+        want = independent(result, 20e6)
+        assert [x["ref"] for x in at["effectiveness"]] == [x["ref"] for x in want] == DEMO_PORTS[:6]
+        for a, w in zip(at["effectiveness"], want):
+            assert a == _row_approx(w, rel=1e-9)
+        for a, b in zip(at["effectiveness"], r["effectiveness"]):  # the cursor moves the share only
+            assert (a["dist_mm"], a["l_eff_h"], a["dz_removed_ohm"]) == pytest.approx(
+                (b["dist_mm"], b["l_eff_h"], b["dz_removed_ohm"]), rel=1e-12)
+        assert any(abs(a["share"] / b["share"] - 1) > 0.01 for a, b in zip(at["effectiveness"], r["effectiveness"]))
+        # a run swept with direct solves (grid_only): no plane solve, the nearest frequency of its sweep, said so
+        real = pr.curve_for
+
+        def grid_only(res, port):
+            c = real(res, port)
+            if c is not None:
+                c.grid_only = True
+            return c
+
+        monkeypatch.setattr(rpc, "curve_for", grid_only)
+        snap = srv.m_pdn_effectiveness({"job_id": job, "f_hz": 20e6})
+        k = int(np.argmin(np.abs(np.log(result.f / 20e6))))
+        assert snap["f_hz"] == result.f[k] != 20e6 and "nearest" in snap["note"]
+        off = result.f[k] / 20e6 - 1  # which frequency, and how far from the one asked for
+        assert f"rows are at {result.f[k]:.6g} Hz, the nearest of them to the 2e+07 Hz asked for" in snap["note"]
+        assert f"({abs(off) * 100:.2g} % {'above' if off > 0 else 'below'} it; no plane solve)" in snap["note"]
+        assert "of its" not in snap["note"]  # every frequency of the run held: nothing more to say
+        for a, w in zip(snap["effectiveness"], independent(result, float(result.f[k]))):
+            assert a == _row_approx(w, rel=1e-9)
+        monkeypatch.setattr(rpc, "curve_for", real)
+        # above the 2D sweep's top (the cursor on an applied full check's longer sweep): the rows at the top, said so
+        top = float(result.f[-1])
+        up = srv.m_pdn_effectiveness({"job_id": job, "f_hz": 2e9})
+        assert up["f_hz"] == top and f"its top, {top:.6g} Hz" in up["note"] and "2e+09 Hz asked for" in up["note"]
+        for a, w in zip(up["effectiveness"], independent(result, top)):
+            assert a == _row_approx(w, rel=1e-9)
+        for bad in ({"f_hz": 0}, {"f_hz": -1e6}, {"f_hz": "1e6"}, {"f_hz": True}, {"f_hz": 1e4}, {}):
+            assert _rpc_error(srv.m_pdn_effectiveness, {"job_id": job, **bad}).code == -32602, bad
+        low = _rpc_error(srv.m_pdn_effectiveness, {"job_id": job, "f_hz": 1e4}).message  # only below the start
+        assert low == (f"parameter 'f_hz' must not lie below the run's sweep, which starts at {result.f[0]:g} Hz "
+                       "(above its top, the rows are at the top)"), low
+        legacy, _ = _job(srv, RAIL_CAVITY, bid)
+        e = _rpc_error(srv.m_pdn_effectiveness, {"job_id": legacy, "f_hz": 20e6})
+        assert e.code == -32602 and e.message.endswith(LEGACY_WHY), e.message
+        for method in (srv.m_pdn_fullwave_estimate, srv.m_pdn_fullwave_run):  # refused before openEMS is looked for
+            e = _rpc_error(method, {"job_id": legacy, "mode": "quick"})
+            assert e.code == -32602 and e.message.endswith(LEGACY_WHY), e.message
+        pr.clear_cache()  # the job is kept, its plane model no longer cached
+        e = _rpc_error(srv.m_pdn_effectiveness, {"job_id": job, "f_hz": 20e6})
+        assert e.code == 1004 and "no longer cached" in e.message
+
+
+def test_pdn_touchstone_written(tmp_path):
+    from emsolver.pdn.plane import run as pr
+    from emsolver.pdn.plane.network import z_elements, z_in
+    from emsolver.pdn.plane.touchstone import read_touchstone
+
+    with InProc() as srv:
+        bid = srv.m_board_open({"path": str(DEMO)})["board_id"]
+        job, r = _job(srv, board_id=bid)
+        result = _kept_result(srv, job)
+        p = len(r["ports"])
+        out = srv.m_pdn_touchstone({"job_id": job, "path": str(tmp_path / "sub" / "demo")})
+        assert out == {"path": str(tmp_path / "sub" / f"demo.s{p}p"), "ports": r["ports"]}
+        renamed = srv.m_pdn_touchstone({"job_id": job, "path": str(tmp_path / "x.s2p")})["path"]
+        assert renamed == str(tmp_path / f"x.s{p}p") and not list(tmp_path.rglob("*.tmp*"))
+        text = Path(out["path"]).read_text(encoding="utf-8")
+        lines = [ln.split() for ln in text.splitlines() if ln.startswith("! port ")]
+        assert [ln[2:4] for ln in lines] == [[str(i), q["name"]] for i, q in enumerate(r["ports"], 1)]  # Z_board order
+        for ln, q in zip(lines, r["ports"]):
+            assert ln[4] == q["kind"] and ln[7] == q["layer"]
+            assert [float(ln[5]), float(ln[6])] == pytest.approx(q["at_mm"], abs=1e-4)
+        assert "# Hz Z RI R 1" in text.splitlines()
+        f, zb, names = read_touchstone(Path(out["path"]))  # 15 significant digits (spec §5.5)
+        assert names == [q["name"] for q in r["ports"]] and np.allclose(f, result.f, rtol=1e-14, atol=0)
+        curve = pr.curve_for(result, "U1")
+        assert np.allclose(zb, curve.zb(result.f, 1.0), rtol=1e-13, atol=0)
+        # the file is the run's matrix in the run's port order: the run's elements attached to it give its Z_in (to the
+        # file's digits, less what attaching milliohm elements to a matrix of hundreds of ohms cancels at 100 kHz)
+        zin = z_in(zb, z_elements(f, curve.ports, curve.decaps, curve.vrm), names.index("U1"))
+        assert np.allclose(zin, result.z_complex, rtol=1e-8, atol=0)
+        legacy, _ = _job(srv, RAIL_CAVITY, bid)
+        e = _rpc_error(srv.m_pdn_touchstone, {"job_id": legacy, "path": str(tmp_path / "l")})
+        assert e.code == -32602 and e.message.endswith(LEGACY_WHY), e.message
+        blocker = tmp_path / "file"
+        blocker.write_text("x")
+        e = _rpc_error(srv.m_pdn_touchstone, {"job_id": job, "path": str(blocker / "t")})
+        assert e.code == 1002 and str(blocker) in e.message
+        assert _rpc_error(srv.m_pdn_touchstone, {"job_id": job}).code == -32602
+        pr.clear_cache()
+        e = _rpc_error(srv.m_pdn_touchstone, {"job_id": job, "path": str(tmp_path / "gone")})
+        assert e.code == 1004 and "no longer cached" in e.message and not list(tmp_path.glob("gone*"))
+
+
+def test_planemap_maps_per_cavity():
+    from cases import six_layer_gnd_vdd_gnd
+
+    mm = 1e-3
+
+    def two_pin(ref, x, y):  # VDD pad left, GND pad right, a via in each
+        return {"ref": ref, "kind": "decap", "at": (x * mm, y * mm), "pkg": "Capacitor_SMD:C_0402_1005Metric",
+                "value": "100n", "pins": [(-0.5 * mm, 0.0, "VDD", True), (0.5 * mm, 0.0, "GND", True)]}
+
+    vrm = {"ref": "U5", "kind": "vrm", "at": (8 * mm, 8 * mm), "pkg": "QFN",
+           "pins": [(-mm, -0.5 * mm, "VDD", True), (-mm, 0.5 * mm, "VDD", True), (mm, -0.5 * mm, "GND", True),
+                    (mm, 0.5 * mm, "GND", True)]}
+    board = six_layer_gnd_vdd_gnd(stitch=[(x * mm, y * mm) for x in (5, 25, 45) for y in (5, 35)],
+                                  parts=[{**two_pin("U1", 20, 20), "kind": "load"}, two_pin("C1", 35, 25), vrm])
+    rail = {"net": "VDD", "ref_net": "GND", "voltage": 1.0, "source": {"ref": "U5"},
+            "sinks": [{"ref": "U1", "current_a": 1.0}], "port": {"ref": "U1"}}
+    top = ("x0_mm", "y0_mm", "h_mm", "nx", "ny", "z_ohm", "port_mm", "z_port_ohm")
+    with InProc() as srv:
+        srv.boards["six"] = board
+        for model, cavities in (("2d", ["In1.Cu/In2.Cu", "In2.Cu/In3.Cu"]), ("cavity", ["In1.Cu/In2.Cu"])):
+            r = srv.m_pdn_run({"board_id": "six", "rail": {**rail, "plane_model": model}})
+            k = int(np.argmin(np.abs(np.log(np.array(r["f"]) / 50e6))))  # a frequency of the run's curve
+            m = srv.m_pdn_planemap({"board_id": "six", "rail": {**rail, "plane_model": model}, "f_hz": r["f"][k]})
+            assert set(m) == {"f_hz", *top, "maps"} and [x["cavity"] for x in m["maps"]] == cavities, model
+            for x in m["maps"]:
+                assert set(x) == {*top, "cavity", "ports_mm"}
+                assert _b64f(x["z_ohm"]).size == x["nx"] * x["ny"]
+                assert all(set(p) == {"name", "at_mm"} and len(p["at_mm"]) == 2 for p in x["ports_mm"])
+            assert all(m[key] == m["maps"][0][key] for key in top)  # the old fields: the first cavity's map
+            # the map and the curve come from the same model: |V| at the port is the run's |Z| there
+            assert m["z_port_ohm"] == pytest.approx(r["z"][k], rel=1e-6), model
+        names = {p["name"] for x in m["maps"] for p in x["ports_mm"]}
+        assert names == {"U1"}  # the legacy map: its one port
+        m2 = srv.m_pdn_planemap({"board_id": "six", "rail": rail, "f_hz": 50e6})
+        on = [{p["name"] for p in x["ports_mm"]} for x in m2["maps"]]
+        assert len(on) == 2 and set().union(*on) == {"U1", "C1", "U5"}  # each port on the cavity its current enters
+
+
+def test_pdn_job_evicted_1004(monkeypatch, tmp_path):
+    from emsolver import rpc
+    from emsolver.dc.run import run_dc
+
+    monkeypatch.setattr(rpc, "run_dc", lambda b, rail, **kw: run_dc(b, rail, h0=1e-3, **kw))  # coarse: fast
+    with InProc() as srv:
+        bid = srv.m_board_open({"path": str(DEMO)})["board_id"]
+        dc = srv.m_dc_run({"board_id": bid, "rail": RAIL})["job_id"]
+        srv.m_dc_result({"job_id": dc})
+        jobs = [_job(srv, board_id=bid)[0] for _ in range(3)]
+        for method in (srv.m_pdn_result, srv.m_pdn_effectiveness, srv.m_pdn_touchstone):
+            e = _rpc_error(method, {"job_id": jobs[0], "f_hz": 20e6, "path": str(tmp_path / "t")})
+            assert e.code == 1004 and "no longer available; run again" in e.message, method
+        assert srv.m_pdn_result({"job_id": jobs[1]})["model"] == "2d"  # touched: now the most recent
+        jobs.append(_job(srv, board_id=bid)[0])
+        assert _rpc_error(srv.m_pdn_result, {"job_id": jobs[2]}).code == 1004  # least recently used
+        assert srv.m_pdn_result({"job_id": jobs[1]}) and len(srv.pdn_jobs) == 2
+        srv.m_pdn_run({"board_id": bid, "rail": RAIL})  # pdn.run's job is not kept: it evicts nothing
+        assert set(srv.pdn_jobs) == {jobs[1], jobs[3]}
+        assert srv.m_dc_result({"job_id": dc})["max_drop_v"] > 0  # DC and PDN jobs are kept apart
+        assert _rpc_error(srv.m_pdn_result, {"job_id": dc}).code == -32602
+        assert _rpc_error(srv.m_dc_result, {"job_id": jobs[3]}).code == -32602
+        assert _rpc_error(srv.m_pdn_result, {"job_id": "nope"}).code == -32602
+
+
+def test_report_export_runs_the_rails_plane_model(tmp_path):
+    """report.export solves the PDN as pdn.run does: the plane model by default, the legacy one for "cavity"."""
+    with InProc() as srv:
+        bid = srv.m_board_open({"path": str(DEMO)})["board_id"]
+        for rail, section in ((RAIL, True), (RAIL_CAVITY, False)):
+            job = srv.m_dc_run({"board_id": bid, "rail": rail})["job_id"]
+            srv.m_dc_result({"job_id": job})
+            out = tmp_path / f"{rail.get('plane_model', '2d')}.html"
+            srv.m_report_export({"board_id": bid, "rail": rail, "dc_job_id": job, "path": str(out)})
+            assert ("Plane model" in out.read_text(encoding="utf-8")) is section
+        assert not srv.pdn_jobs  # the report's PDN run is not kept as a job
+
+
+def _no_pdn_solve(monkeypatch):
+    """Any PDN solve from here on fails the test (the plane model's and the legacy model's, as pipeline calls them)."""
+    from emsolver import pipeline
+
+    def solve(*a, **kw):
+        raise AssertionError("the PDN was solved again")
+    monkeypatch.setattr(pipeline, "run_pdn_plane", solve)
+    monkeypatch.setattr(pipeline, "run_pdn", solve)
+
+
+def test_report_export_reuses_the_kept_pdn_job(monkeypatch, tmp_path):
+    """Spec §5.7 (ruling R15.1): report.export with pdn_job_id writes the kept PDN job's result, solving nothing: the
+    report is the one rendered from the job's own result (its solve time included), and the job counts as fetched."""
+    import re
+
+    from emsolver import rpc
+    from emsolver.dc.run import run_dc
+    from emsolver.project import rail_spec_from_dict
+    from emsolver.report import render_report
+
+    monkeypatch.setattr(rpc, "run_dc", lambda b, rail, **kw: run_dc(b, rail, h0=1e-3, **kw))  # coarse: fast
+    stamp = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ")
+    with InProc() as srv:
+        bid = srv.m_board_open({"path": str(DEMO)})["board_id"]
+        dc = srv.m_dc_run({"board_id": bid, "rail": RAIL})["job_id"]
+        srv.m_dc_result({"job_id": dc})
+        job, _ = _job(srv, board_id=bid)
+        other, _ = _job(srv, board_id=bid)  # now the most recently fetched
+        result, dc_job = _kept_result(srv, job), srv.jobs[dc].result()
+        _no_pdn_solve(monkeypatch)
+        out = tmp_path / "r.html"
+        got = srv.m_report_export({"board_id": bid, "rail": RAIL, "dc_job_id": dc, "pdn_job_id": job,
+                                   "path": str(out)})
+        assert list(srv.pdn_jobs) == [other, job]  # report.export fetched it
+        want = render_report(srv.boards[bid], "demo", rail_spec_from_dict(RAIL), dc_job.dc, result, "T", None,
+                             ret=dc_job.ret, return_error=dc_job.return_error)
+    html = out.read_text(encoding="utf-8")
+    assert got["path"] == str(out) and got["verdict"] == "FAIL"
+    assert stamp.sub("T", html) == want
+    assert "<h2>Plane model</h2>" in html and f"solve time {result.quality.solve_s:.1f} s" in html
+
+
+def test_report_export_pdn_job_evicted_unknown_or_of_another_rail(monkeypatch, tmp_path):
+    from emsolver import rpc
+    from emsolver.dc.run import run_dc
+
+    monkeypatch.setattr(rpc, "run_dc", lambda b, rail, **kw: run_dc(b, rail, h0=1e-3, **kw))  # coarse: fast
+    out = tmp_path / "r.html"
+    with InProc() as srv:
+        bid = srv.m_board_open({"path": str(DEMO)})["board_id"]
+        other_path = tmp_path / "other.kicad_pcb"  # board_id is the content hash: change one byte
+        other_path.write_bytes(Path(DEMO).read_bytes() + b"\n")
+        bid2 = srv.m_board_open({"path": str(other_path)})["board_id"]
+
+        def dc_job(board, rail):
+            job = srv.m_dc_run({"board_id": board, "rail": rail})["job_id"]
+            srv.m_dc_result({"job_id": job})
+            return job
+
+        def export(**kw):
+            return _rpc_error(srv.m_report_export, {"board_id": bid, "rail": RAIL, "path": str(out), **kw})
+        dc = dc_job(bid, RAIL)
+        jobs = [_job(srv, board_id=bid)[0] for _ in range(3)]  # the first is evicted
+        _no_pdn_solve(monkeypatch)
+        e = export(dc_job_id=dc, pdn_job_id=jobs[0])
+        assert e.code == 1004 and f"job {jobs[0]!r}: result no longer available" in e.message
+        e = export(dc_job_id=dc, pdn_job_id="nope")
+        assert e.code == -32602 and "'nope'" in e.message
+        assert export(dc_job_id=dc, pdn_job_id=7).code == -32602
+        e = export(rail={**RAIL, "budget_pct": 5.0}, dc_job_id=dc, pdn_job_id=jobs[1])  # the DC job's check first
+        assert e.code == -32602 and "dc_job_id" in e.message and "budget_pct" in e.message
+        cavity = dc_job(bid, RAIL_CAVITY)  # the DC job of the rail passed, the PDN job of another
+        e = export(rail=RAIL_CAVITY, dc_job_id=cavity, pdn_job_id=jobs[1])
+        assert e.code == -32602 and f"pdn_job_id {jobs[1]!r}" in e.message and "plane_model differ" in e.message
+        other = dc_job(bid2, RAIL)  # another board's DC job, the PDN job of this one
+        e = export(board_id=bid2, dc_job_id=other, pdn_job_id=jobs[2])
+        assert e.code == -32602 and f"pdn_job_id {jobs[2]!r} was solved on board {bid!r}, not {bid2!r}" in e.message
+        assert set(srv.pdn_jobs) == {jobs[1], jobs[2]}  # a rejected job stays kept
+    assert not out.exists()
+
+
+# ---- a run swept with direct solves whose Z_board memo overflowed (plane.run.ZB_MEMO_BYTES) -----------------------
+SMALL_RAIL = {"net": "VDD", "ref_net": "GND", "voltage": 1.0, "source": {"ref": "U5"},
+              "sinks": [{"ref": "U1", "current_a": 1.0}], "port": {"ref": "U1"}}
+
+
+def _small_plane_pair():
+    """30 x 20 mm plane pair, 0.2 mm apart: a 3 x 3-pin load U1, two 0402 decaps, a VRM U5 (4 ports), a via in every
+    pad (test_plane_run's board)."""
+    from cases import plane_pair_board
+
+    mm = 1e-3
+
+    def decap(ref, x, y):
+        return {"ref": ref, "kind": "decap", "at": (x * mm, y * mm), "pkg": "Capacitor_SMD:C_0402_1005Metric",
+                "value": "100n", "pins": [(-0.5 * mm, 0.0, "VDD", True), (0.5 * mm, 0.0, "GND", True)]}
+    load = {"ref": "U1", "kind": "load", "at": (15 * mm, 10 * mm), "pkg": "BGA",
+            "pins": [((i - 1) * mm, (j - 1) * mm, "VDD" if (i + j) % 2 == 0 else "GND", True)
+                     for i in range(3) for j in range(3)]}
+    vrm = {"ref": "U5", "kind": "vrm", "at": (26 * mm, 5 * mm), "pkg": "QFN",
+           "pins": [(-mm, -0.5 * mm, "VDD", True), (-mm, 0.5 * mm, "VDD", True), (mm, -0.5 * mm, "GND", True),
+                    (mm, 0.5 * mm, "GND", True)]}
+    return plane_pair_board(a=30 * mm, b=20 * mm, d=0.2e-3, parts=[load, decap("C1", 19, 10), decap("C2", 8, 15), vrm])
+
+
+def _direct_swept_job(srv, monkeypatch, entries):
+    """(job_id, PdnResult, curve, held) of a PDN job on _small_plane_pair swept with direct solves (its modal model
+    reported not passive, so its curve is grid_only) on a 33-point grid and its peaks, with the Z_board memo limited
+    to `entries` 4 x 4 matrices (ZB_MEMO_BYTES): past them nothing evaluated is kept. held: where the curve has
+    Z_board on the run's frequencies."""
+    import dataclasses
+
+    from emsolver import pipeline
+    from emsolver.pdn.plane import run as pr
+
+    real_build, real_run = pr.build_modal, pipeline.run_pdn_plane
+    monkeypatch.setattr(pr, "build_modal", lambda sys, f_top, tol, *, dl: dataclasses.replace(
+        real_build(sys, f_top, tol, dl=dl), ok=False))
+    monkeypatch.setattr(pipeline, "run_pdn_plane", lambda *a, **kw: real_run(*a, f=np.logspace(5, 9, 33), **kw))
+    monkeypatch.setattr(pr, "ZB_MEMO_BYTES", entries * 4 * 4 * 16)
+    pr.clear_cache()  # a new cache entry: its memo fills from empty
+    srv.boards["small"] = _small_plane_pair()
+    job = srv.m_pdn_start({"board_id": "small", "rail": SMALL_RAIL})["job_id"]
+    srv.m_pdn_result({"job_id": job})
+    r = _kept_result(srv, job)
+    curve = pr.curve_for(r, "U1")
+    assert r.quality.modes == 0 and curve is not None and curve.grid_only
+    return job, r, curve, curve.at_hand(r.f)
+
+
+@pytest.fixture
+def cold_plane_cache():
+    from emsolver.pdn.plane import run as pr
+
+    yield
+    pr.clear_cache()  # no entry built with a patched memo limit outlives the test
+
+
+def test_partly_held_direct_sweep_touchstone_refused_effectiveness_said(monkeypatch, tmp_path, cold_plane_cache):
+    """Past the memo's limit a direct sweep keeps Z_board at only some of its frequencies: pdn.touchstone writes no
+    file on a subset of them, and says so; pdn.effectiveness gives its rows at the nearest frequency it holds and the
+    note says which and how far it is from the one asked for."""
+    from emsolver.pdn.plane.network import effectiveness, z_elements
+
+    with InProc() as srv:
+        # 440 entries: fewer than this case evaluates (since Task 20d fix round 1's via-in-pad term moved its peaks,
+        # 430 do not hold M1 and 460 hold them all)
+        job, r, curve, held = _direct_swept_job(srv, monkeypatch, 440)
+        n, m = int(held.sum()), len(r.f)
+        m1 = r.markers["M1"][0]
+        assert 0 < n < m and curve.at_hand(np.array([1e6, m1])).all()  # this case: 1 MHz and M1 held, not all
+        e = _rpc_error(srv.m_pdn_touchstone, {"job_id": job, "path": str(tmp_path / "t")})
+        assert e.code == -32602 and "swept with direct solves" in e.message
+        assert f"only {n} of its {m} frequencies are held" in e.message and "run again" not in e.message
+        assert not list(tmp_path.iterdir())
+        # the frequency asked for: the one not held farthest from any that is
+        have = r.f[held]
+        gap = [np.min(np.abs(np.log(have / x))) for x in r.f[~held]]
+        ask = float(r.f[~held][int(np.argmax(gap))])
+        got = srv.m_pdn_effectiveness({"job_id": job, "f_hz": ask})
+        f_at = float(have[np.argmin(np.abs(np.log(have / ask)))])
+        off = f_at / ask - 1
+        assert got["f_hz"] == f_at != ask
+        assert f"{f_at:.6g} Hz, the nearest of them to the {ask:.6g} Hz asked for" in got["note"]
+        assert f"{abs(off) * 100:.2g} % {'above' if off > 0 else 'below'} it" in got["note"]
+        assert f"{n} of its {m}" in got["note"]
+        f3 = np.unique([1e6, f_at])
+        want = effectiveness(curve.zb(f3, 1.0), z_elements(f3, curve.ports, curve.decaps, curve.vrm), f3, curve.load,
+                             curve.ports, f_at, None)
+        for a, w, own in zip(got["effectiveness"], want, r.effectiveness, strict=True):  # dz_removed_ohm: the job's
+            assert a == _row_approx(dict(w, dz_removed_ohm=own["dz_removed_ohm"]), rel=1e-12)
+            assert own["dz_removed_ohm"] is not None
+
+
+def test_direct_sweep_without_1mhz_or_m1_refuses_effectiveness_and_touchstone(monkeypatch, tmp_path,
+                                                                                cold_plane_cache):
+    """A memo so small that neither 1 MHz (l_eff_h) nor M1, nor f_max, is held: the job still has its curve (checked
+    at the run's frequencies it holds), pdn.effectiveness and pdn.touchstone refuse, saying why, and do not advise a
+    run again (it would hold the same frequencies). dz_removed_ohm is the run's own (its band), so it needs no
+    frequency here: the refusal names 1 MHz only."""
+    with InProc() as srv:
+        job, r, curve, held = _direct_swept_job(srv, monkeypatch, 40)
+        n, m = int(held.sum()), len(r.f)
+        m1 = r.markers["M1"][0]
+        assert 0 < n < m and not curve.at_hand(np.array([1e6, m1, r.f_max])).any()  # this case
+        for ask in (float(r.f[held][0]), 20e6):
+            e = _rpc_error(srv.m_pdn_effectiveness, {"job_id": job, "f_hz": ask})
+            assert e.code == -32602 and f"only {n} of its {m} frequencies are held" in e.message
+            assert "1 MHz" in e.message and "M1" not in e.message and "run again" not in e.message
+        e = _rpc_error(srv.m_pdn_touchstone, {"job_id": job, "path": str(tmp_path / "t")})
+        assert e.code == -32602 and f"only {n} of its {m} frequencies are held" in e.message
+    assert not list(tmp_path.iterdir())
