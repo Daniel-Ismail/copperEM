@@ -15,16 +15,23 @@ island, reduced with all its ports at once: the shared copper is in series with 
 a time with the others floating would give each its own copy of it. path_nets gives each such port's nets with pads
 off the plates: the plane run keeps a port only with an island on each of them (ruling R4.8; plane/run.py).
 
-Relief form (rulings R8.7, R8.11; find_reliefs). A port on a path island (a mixed port, or a port with no node) is in
-the relief form where one of its pads of an island's net reaches its own plate on the pad's layer only through a
-thermal relief (_relief, ruling R8.5's detection kept as a classifier: the pad's connected copper of the net on that
-layer outside the plate touches the plate, lies wholly within RELIEF_MAX_M of it and holds no via of the net). The 2D
-model reads that form low against FastHenry (RELIEF_MISS: path_mixed_rail_spokes, path_mixed_rail_spokes_far, the
-known-limit rows of the path table), the optimistic side, and no physical fix was found: such a port keeps its nodes
-and its islands as any port on islands, carries Port.relief (its relief pads) and a CAUTION, and its rail is not
-signed off (report.verdict: NOT SIGNED OFF, FAIL stays FAIL). One relief pad is enough: that pad's share of the
-current is in the form. A pad with no plate of its net on its layer (the gnd_trace form: Kria's C46, C56) is no
-relief.
+Relief form (rulings R8.7, R8.11, R10.2; find_reliefs). A port is in the relief form where one of its pads reaches its
+own plate on the pad's layer only through a thermal relief, whatever its connection form:
+- a pad off the plates on a path island of its net (a mixed port, or a port with no node): the pad's connected copper
+  of the net on that layer outside the plate touches the plate, lies wholly within RELIEF_MAX_M of it and holds no via
+  of the net (_relief, ruling R8.5's detection kept as a classifier: spokes drawn as tracks, Kria's J_SOM240_1);
+- a pad on a plate of its net on the port's mounting layer (a vias port's pad on its near plate, a rule-A pad node, an
+  island port's pad on a plate): its joint to the plate is a relief by the board file's pad connection (a KiCad zone's
+  thermal-relief mode, or the pad's own override: model.ZoneConnect) or by the copper (the plate covers under
+  RELIEF_COVER_MAX of a RELIEF_RING_M ring just outside the pad, relative to RELIEF_MAX_M out) (_joint). KiCad stores a
+  relief's spokes in the zone's fill, so such a pad touches its plate and the plane model takes it as on the plate.
+The 2D model reads that form low against FastHenry (RELIEF_MISS: path_mixed_rail_spokes, path_mixed_rail_spokes_far
+with the spokes as tracks, path_rail_spokes_in_fill and path_rail_spokes_far_in_fill with the same copper's spokes in
+the fill; the known-limit rows of the path table), the optimistic side, and no physical fix was found: such a port
+keeps its nodes and its islands, carries Port.relief (its relief pads) and a CAUTION, and its rail is not signed off
+(report.verdict: NOT SIGNED OFF, FAIL stays FAIL). One relief pad is enough: that pad's share of the current is in
+the form. A pad with no plate of its net on its layer (the gnd_trace form: Kria's C46, C56) is no relief, nor is a
+pad at a pour's edge (the plate's edge through the pad covers the ring at least as the plate farther out does).
 
 Copper. The island's net on every copper layer (tracks, arcs, pads, fills and via pads, as geometry.copper) inside the
 window, less the plate region of each cavity whose plate of that net lies on that layer: Cavity.poly with its holes
@@ -308,9 +315,25 @@ PATH_BARREL_LN_MIN = 1e-3  # a barrel segment with no antipad term: mu0 z / (2 p
 PATH_NO_FACING_SHARE = 0.01  # the no-facing CAUTION: from this share of the island's inductive energy (ruling R3.4)
 PATH_PAIR_FLOOR = 1e-3  # the cell of a facing pair that takes none of its energy: this much, a zero kept finite (R3.8)
 RELIEF_MAX_M = 1.0e-3  # a thermal relief's copper lies wholly this close to its plate (_relief; rulings R8.5, R8.7)
+# A pad's joint to its plate from the copper (_joint, ruling R10.2): the plate copper in a ring this wide just outside
+# the pad. Narrower than any relief gap a board draws (KiCad's default 0.5 mm, Kria's 0.254 and 0.508 mm, the FastHenry
+# decks' 0.12 mm), so on a relief the ring holds the spokes alone; as wide as PAD_ON_PLATE_TOL_M, the reach of a pad
+# on its plate.
+RELIEF_RING_M = 0.05e-3
+# The joint is a relief where the plate copper covers less than this share of that ring, relative to the share it
+# covers of a ring as wide RELIEF_MAX_M out (the plate round the pad beyond any relief's reach). Spokes cover their
+# widths' share of the pad's edge: four 0.3 mm spokes 0.28 of a 1 mm pad's ring, two 0.14, against about 0.9 beyond
+# (path_rail_spokes_in_fill). A pad on solid copper has the ring covered as the plate is; a pad at a pour's edge
+# (Kria's C245, R156, C122, C123, C31: 0.22 to 0.64 of the ring) has it covered at least as much as the plate farther
+# out, since the edge runs past the pad. A relief whose spokes cover more of the edge than this is not caught by the
+# copper; the board file's pad connection still catches it on a KiCad board.
+RELIEF_COVER_MAX = 0.5
 # The relief form's FastHenry cases and the 2D chain's error on each at h = 0.5 mm (validated.path_rows; the
-# known-limit rows of validation/test_plane_paths.py, which pin these values): its notes and the verdict quote them
-RELIEF_MISS = {"path_mixed_rail_spokes": -0.3141, "path_mixed_rail_spokes_far": -0.3011}
+# known-limit rows of validation/test_plane_paths.py, which pin these values): its notes and the verdict quote them.
+# The first two draw the spokes as tracks (C1 a mixed port), the last two the same copper with the spokes in the
+# plate's fill, as KiCad stores a thermal relief (C1 a vias port on its near plate; ruling R10.2)
+RELIEF_MISS = {"path_mixed_rail_spokes": -0.3141, "path_mixed_rail_spokes_far": -0.3011,
+               "path_rail_spokes_in_fill": -0.3072, "path_rail_spokes_far_in_fill": -0.3122}
 # The path model's version (port islands and bridges alike): the plane run's cache key holds it (plane/run.py), so a
 # changed island or bridge model never reuses an entry built with the old one. Change it with the model.
 PATH_MODEL_VERSION = "paths 2: port islands, mixed ports and bridges (copper-path plan Tasks 3-5, 8b)"
@@ -474,6 +497,25 @@ class _Ctx:
                         polys.append(p if p.is_valid else p.buffer(0))
             self._zones[key] = polys
         return self._zones[key]
+
+    def outlines(self, layer: str, net: str) -> list:
+        """(outline polygon, model.ZoneConnect) of each zone of `net` on `layer` whose pad connection the board gives
+        (Zone.connects; none for a board built in code)."""
+        key = ("outline", layer, net)
+        if key not in self._zones:
+            out = []
+            for z in self.idx.zones.get((layer, net), ()):
+                for rings, zc in zip(z.outlines, z.connects):
+                    if len(rings[0]) >= 3:
+                        p = Polygon(rings[0], [r for r in rings[1:] if len(r) >= 3])
+                        out.append((p if p.is_valid else p.buffer(0), zc))
+            self._zones[key] = out
+        return self._zones[key]
+
+    def fill_near(self, layer: str, net: str, bounds) -> object:
+        """The union of the net's fills on `layer` clipped to the box `bounds` (x0, y0, x1, y1)."""
+        parts = [shapely.clip_by_rect(p, *bounds) for p in self._zone_polys(layer, net) if _near(p.bounds, bounds)]
+        return unary_union(parts) if parts else Polygon()
 
     def window(self, layer: str, net: str, bx) -> tuple:
         """The net's copper on `layer` inside the box bx (as geometry.copper: tracks, arcs, pads, fills, and via pads;
@@ -1905,34 +1947,52 @@ def path_nets(board: Board, spec: RailSpec, cavities: list[Cavity], ports: list[
 
 def find_reliefs(board: Board, spec: RailSpec, cavities: list[Cavity], ports: list[Port], islands: list[PathIsland]
                  ) -> tuple[list[Port], list[Note]]:
-    """The relief form (module docstring; rulings R8.7, R8.11): `ports` (the plane run's kept ports, connection
-    "path" on `islands`) with Port.relief set on each port on a path island (a mixed port: via nodes, an island of the
-    other net; or a port with no node: an island on each net it has pads off the plates of) whose pads of an island's
-    net include one that reaches its plate only through a thermal relief (_relief), and one CAUTION per such port
-    naming those pads, the FastHenry cases of the form (mixed ports; a port with no node is flagged by the same rule,
-    its note saying it has no case of its own) and the 2D model's miss on each (relief_miss). Any other port,
-    and a port on islands with no such pad, is returned as given. A classifier only: no port's nodes, branches or
-    islands change."""
+    """The relief form (module docstring; rulings R8.7, R8.11, R10.2): `ports` (the plane run's kept ports, connection
+    "path" on `islands`) with Port.relief set on each port with a pad that reaches its plate only through a thermal
+    relief, and one CAUTION per such port naming those pads, the FastHenry cases of the form and the 2D model's miss
+    on each (relief_miss); a port with no via node (a pad on a plate, rule A, or no node at all) is flagged by the same
+    rules, its note saying it has no FastHenry case of its own. A pad is in the form where
+    - it is a pad of an island's net of a port on that island (a mixed port: via nodes, an island of the other net; or
+      a port with no node: an island on each net it has pads off the plates of), off the plates, and its copper reaches
+      its plate through a relief island (_relief: the copper outside the plate, all within RELIEF_MAX_M of it);
+    - or it is a pad of spec.net or spec.ref_net on the port's mounting layer that lies on a plate of its net there (any
+      connection form: a vias port's pad on its near plate, a rule-A pad node, an island port's pad on a plate), and its
+      joint to the plate is a relief (_joint: by the board file's pad connection, or by the plate copper round it:
+      KiCad stores a relief's spokes in the zone's fill, so the pad touches its plate).
+    Any other port is returned as given. A classifier only: no port's nodes, branches or islands change."""
     ctx = _Ctx(board, spec, cavities, ports)
     out: list[Port] = []
     notes: list[Note] = []
     for port in ports:
-        found = {net: f for net in dict.fromkeys(isl.net for isl in islands if port.name in isl.ports)
-                 if (f := {q.number: layer for q in ctx.pads_off_plate(port, net) if (layer := _relief(ctx, q, net))})}
+        found: dict[str, dict[str, tuple[str, str]]] = {}  # net -> pad number -> (layer, why)
+        for net in dict.fromkeys(isl.net for isl in islands if port.name in isl.ports):
+            for q in ctx.pads_off_plate(port, net):
+                if layer := _relief(ctx, q, net):
+                    why = f"copper within {RELIEF_MAX_M * 1e3:g} mm of the plate, no {net} via"
+                    found.setdefault(net, {})[q.number] = (layer, why)
+        for net in dict.fromkeys((spec.net, spec.ref_net)):
+            for q in board.pads:
+                if (q.ref == port.ref and q.net == net and port.layer in q.layers
+                        and _plate_at(ctx, q, net, port.layer) and (why := _joint(ctx, q, net, port.layer))):
+                    found.setdefault(net, {}).setdefault(q.number, (port.layer, why))
         if not found:
             out.append(port)
             continue
+        found = {net: found[net] for net in dict.fromkeys((spec.net, spec.ref_net)) if net in found}
         out.append(replace(port, relief=tuple(n for f in found.values() for n in f)))
-        unmeasured = ("" if port.nodes else
-                      "; a part with no via is flagged by the same rule, without a FastHenry case of its own")
-        how = " and ".join(f"its {net} {'pad' if len(f) == 1 else 'pads'} {', '.join(f)} "
-                           f"{'reaches' if len(f) == 1 else 'reach'} the {net} plate on "
-                           f"{', '.join(dict.fromkeys(f.values()))} only through a thermal relief"
-                           for net, f in found.items())
-        via = f"no {next(iter(found))} via" if len(found) == 1 else "no via of its net"
-        notes.append(Note(f"{port.name} ({port.kind}): {how} (copper within {RELIEF_MAX_M * 1e3:g} mm of the plate, "
-                          f"{via}): the 2D model reads that form low against FastHenry on mixed ports ({relief_miss()})"
-                          f"{unmeasured}, so the rail is not signed off on it", CAUTION))
+        unmeasured = ("" if any(not n.pad for n in port.nodes) else
+                      "; a part with no via is flagged by the same rules, without a FastHenry case of its own")
+        clauses = []
+        for net, f in found.items():
+            for why in dict.fromkeys(w for _, w in f.values()):
+                nums = [n for n, (_, w) in f.items() if w == why]
+                layers = ", ".join(dict.fromkeys(f[n][0] for n in nums))
+                clauses.append(f"its {net} {'pad' if len(nums) == 1 else 'pads'} {', '.join(nums)} "
+                               f"{'reaches' if len(nums) == 1 else 'reach'} the {net} plate on {layers} only through "
+                               f"a thermal relief ({why})")
+        notes.append(Note(f"{port.name} ({port.kind}): {' and '.join(clauses)}: the 2D model reads that form low "
+                          f"against FastHenry ({relief_miss()}){unmeasured}, so the rail is not signed off on it",
+                          CAUTION))
     return out, notes
 
 
@@ -1968,6 +2028,44 @@ def _relief(ctx: _Ctx, pad: Pad, net: str) -> str | None:
                if min(ctx.st.index(x) for x in v.layers) <= li <= max(ctx.st.index(x) for x in v.layers)):
             continue
         return layer
+    return None
+
+
+def _plate_at(ctx: _Ctx, pad: Pad, net: str, layer: str) -> bool:
+    """Whether `pad` lies on a plate of `net` on `layer`: its copper within PAD_ON_PLATE_TOL_M of the poly of a cavity
+    whose plate of `net` is that layer (as _on_plate, on one layer)."""
+    g = pad_polygon(pad)
+    return any(ctx.plate_layer(c, net) == layer and shapely.distance(c.poly, g) <= PAD_ON_PLATE_TOL_M
+               for c in ctx.cavities)
+
+
+def _joint(ctx: _Ctx, pad: Pad, net: str, layer: str) -> str | None:
+    """Why the joint of `pad` (on a plate of `net` on `layer`: _plate_at) to that plate is a thermal relief (ruling
+    R10.2), else None. Either signal flags it:
+    - the board file: every zone of `net` on `layer` whose outline meets the pad and that joins it at all joins it by a
+      thermal relief (model.ZoneConnect.for_pad: the pad's own override first; a zone that joins it solidly makes the
+      joint solid, one of mode "none" does not join it): "the board file's pad connection" (with the zones' relief
+      gap and spokes where the file gives them);
+    - the copper (for a board without the mode, a Gerber or a board built in code, and on every board): the plate
+      copper (the net's fills on `layer`) covers less than RELIEF_COVER_MAX of a ring RELIEF_RING_M wide just outside
+      the pad, relative to what it covers of a ring as wide RELIEF_MAX_M out: "the plate covers <a> % of a <w> mm ring
+      round the pad, <b> % <d> mm out"."""
+    g = pad_polygon(pad)
+    zones = [zc for poly, zc in ctx.outlines(layer, net) if poly.intersects(g)]
+    modes = {zc.for_pad(pad) for zc in zones} - {"none"}
+    if modes == {"thermal"}:
+        thermal = [zc for zc in zones if zc.for_pad(pad) == "thermal" and zc.gap > 0 and zc.spoke > 0]
+        spec = ", ".join(dict.fromkeys(f"{zc.gap * 1e3:g} mm gap, {zc.spoke * 1e3:g} mm spokes" for zc in thermal))
+        return f"the board file's pad connection{f': {spec}' if spec else ''}"
+    inner = g.buffer(RELIEF_RING_M, quad_segs=QUAD_SEGS).difference(g)
+    outer = g.buffer(RELIEF_MAX_M + RELIEF_RING_M, quad_segs=QUAD_SEGS).difference(
+        g.buffer(RELIEF_MAX_M, quad_segs=QUAD_SEGS))
+    fill = ctx.fill_near(layer, net, outer.bounds)
+    c_in = fill.intersection(inner).area / inner.area
+    c_out = fill.intersection(outer).area / outer.area
+    if c_in < RELIEF_COVER_MAX * c_out:
+        return (f"the plate covers {100 * c_in:.0f} % of a {RELIEF_RING_M * 1e3:g} mm ring round the pad, "
+                f"{100 * c_out:.0f} % {RELIEF_MAX_M * 1e3:g} mm out")
     return None
 
 

@@ -26,7 +26,7 @@ with an answer that does not come from the engine. Run with `pytest validation -
 | Plane model 5b: BGA via fields | FastHenry, 2 x 2 and 4 x 4 rail/GND via-in-pad fields, and the 2 x 2 with dogbone escapes | 20 % | Spec §8, §4.2, §4.3; table below. |
 | Plane model: via pair in 3D | FastHenry via pair across a plane pair, s/r 2.5 and 5 | 5 % at every h of case 2's set | Ruling R11.1; table below. pair_5 +0.1 ... +0.4 %; **pair_2p5 −8.9 ... −9.6 %: misses** (strict xfail, tolerance kept). |
 | Plane model 8: legacy equivalence | the legacy model (`pdn/run.py`) with its plane capacitance as lossy as its modal sum | 1 % \|Z_in\| | Spec §8. Measured 0.054 % (nominal), 0.060 % (ESL × 1.2, derate × 0.8). |
-| Plane model 9: copper paths | FastHenry on the whole chain (`path_cases`): nine 20 mm traces into a plate's edge (w 0.2, 0.5, 2 mm at h 0.1, 0.2, 0.4 mm), an L-shaped trace to a via, a pour leaving through four vias, a trace over a reference two layers away, two decaps on one trace, the ruling cases (R3.8, R3.11, R3.13/R3.14, R2.5, R4.1), and Task 8b's mixed ports and pads on plates (R8.5-R8.7; three held out) | 15 % each, mean \|error\| 8 % | Copper-path plan Tasks 5 and 8b; section "Path islands and pads on plates". Measured −14.31 ... +12.26 %, mean 5.67 % over 25 rows (worst path_pad_over_own_pour −14.31 %): Task 5's 22 and Task 8b's mixed port path_mixed_gnd_trace and held-out path_on_plate_gnd_vias, path_on_plate_via_in_pad. Known limits (R8.7, not gated): the relief form, path_mixed_rail_spokes −31.41 %, held-out path_mixed_rail_spokes_far −30.11 % (the plane run flags it and the rail is not signed off). path_bridge_two_nets (informational, R3b.7 c) 0.940 x FastHenry, floor 0.85 (R8.7). Before Task 5's three fixes in `paths.py`: three cases outside 15 %, mean 10.70 %. |
+| Plane model 9: copper paths | FastHenry on the whole chain (`path_cases`): nine 20 mm traces into a plate's edge (w 0.2, 0.5, 2 mm at h 0.1, 0.2, 0.4 mm), an L-shaped trace to a via, a pour leaving through four vias, a trace over a reference two layers away, two decaps on one trace, the ruling cases (R3.8, R3.11, R3.13/R3.14, R2.5, R4.1), and Task 8b's mixed ports and pads on plates (R8.5-R8.7; three held out) | 15 % each, mean \|error\| 8 % | Copper-path plan Tasks 5 and 8b; section "Path islands and pads on plates". Measured −14.31 ... +12.26 %, mean 5.67 % over 25 rows (worst path_pad_over_own_pour −14.31 %): Task 5's 22 and Task 8b's mixed port path_mixed_gnd_trace and held-out path_on_plate_gnd_vias, path_on_plate_via_in_pad. Known limits (R8.7, R10.2, not gated): the relief form, path_mixed_rail_spokes −31.41 %, held-out path_mixed_rail_spokes_far −30.11 % (spokes as tracks), path_rail_spokes_in_fill −30.72 %, path_rail_spokes_far_in_fill −31.22 % (the same copper with the spokes in the plate's fill, as KiCad stores them; the plane run flags it and the rail is not signed off). path_bridge_two_nets (informational, R3b.7 c) 0.940 x FastHenry, floor 0.85 (R8.7). Before Task 5's three fixes in `paths.py`: three cases outside 15 %, mean 10.70 %. |
 | Path R | ρl/(wt) (the strips; the L-shaped trace with its corner and barrel), FastHenry's DC R (the pour with four vias) | 2 % | Copper-path plan Task 5. Measured 0.00 %, +0.93 %, +1.73 %. |
 | Trace-fed regulator end to end | the DC solver's R (Check 1, 100 kHz); a lumped chain built by hand from references outside the solve: the analytic cavity Z matrix, the island's R and L, the mounting L (Check 2, 100 kHz - 1 MHz) | 5 %; 10 % | Copper-path plan Task 5 (rulings P2: the lower-level pipeline; R5.5: the chain). Measured +1.80 %; −0.03 ... +0.02 %. |
 | Plane model determinism | the same 2D run twice (6-layer GND/VDD/GND, two cavities, BGA load, VRM, three decaps) | bit-identical Z_board, Z_in, band, markers, quality | Sign-off results must be reproducible; one BLAS thread (conftest.py), the plane model's pool (threads.pmap) computes every value as a serial run. `test_plane_determinism.py`. |
@@ -417,11 +417,15 @@ Im Z / ω. The 2D side leaves the part's two-pad body strip out for every port o
 decks fill it and gate the strip). Every gated case within 15 %, the mean |error| within 8 %. Gated: Task 5's 22 rows,
 Task 8b's path_mixed_gnd_trace (a mixed port: vias on one net, only off-plate copper on the other) and the held-out
 path_on_plate_gnd_vias and path_on_plate_via_in_pad (written and solved before the fixes they test were scored: R8.5,
-R8.6; "(held out)" ends their description in `mount_l_cases.json`). Known limits (ruling R8.7; printed, not gated,
-`test_relief_form_is_a_known_limit` pins them): path_mixed_rail_spokes and the held-out path_mixed_rail_spokes_far,
-the relief form (a mixed port whose rail pad joins its plate only through a thermal relief), which the plane model
-reads about 30 % low; no physical fix was found, so the plane run flags such a port (`paths.find_reliefs`, a CAUTION
-naming the miss) and its rail's verdict is NOT SIGNED OFF, never PASS (FAIL stays FAIL). path_bridge_two_nets is
+R8.6; "(held out)" ends their description in `mount_l_cases.json`). Known limits (rulings R8.7, R10.2; printed, not
+gated, `test_relief_form_is_a_known_limit` pins them): the relief form (a part whose rail pad joins its plate only
+through a thermal relief), which the plane model reads about 30 % low: path_mixed_rail_spokes and the held-out
+path_mixed_rail_spokes_far draw the spokes as tracks (C1 a mixed port), path_rail_spokes_in_fill and
+path_rail_spokes_far_in_fill the same copper with the spokes in the plate's fill, as KiCad stores a relief (C1 a vias
+port on its near plate; the same FastHenry deck and reference). No physical fix was found, so the plane run flags such
+a port, whatever its connection form (`paths.find_reliefs`: the board file's pad connection, the plate copper round a
+pad on its plate, or copper within 1 mm of the plate off it; a CAUTION naming the miss), and its rail's verdict is NOT
+SIGNED OFF, never PASS (FAIL stays FAIL). path_bridge_two_nets is
 informational and one-sided (R3b.7 (c): the plane model sums the two crossings in series; ruling R5.2): the model at
 least 0.85 x FastHenry (the floor), not in the mean; measured 0.940 x, 6.0 % below FastHenry. The floor was 0.95 while
 the 2D side carried the body strip the deck lacks (0.975 x then); like for like the row reads 0.940 x, and ruling R8.7
@@ -457,10 +461,13 @@ R156 bridge about 19 pH). Stack F.Cu | h | In1 | 0.2 | In2 | 0.2 | B.Cu, 35 um c
 | path_on_plate_via_in_pad | the same, the two GND vias in the GND pad (held out) | 433.79 | | | 376.2 | −13.27 % |
 | path_mixed_rail_spokes | decap: GND pad's two vias into In1, VDD pad joined to the F.Cu VDD plate by four spokes (known limit, R8.7) | 474.20 | | | 325.3 | −31.41 % |
 | path_mixed_rail_spokes_far | the same, its GND vias 2 mm along a track beyond the pad (held out; known limit, R8.7) | 1093.58 | | | 764.3 | −30.11 % |
+| path_rail_spokes_in_fill | path_mixed_rail_spokes with its spokes in the plate's fill (its deck; known limit, R10.2) | 474.20 | | | 328.5 | −30.72 % |
+| path_rail_spokes_far_in_fill | path_mixed_rail_spokes_far with its spokes in the plate's fill (its deck; known limit, R10.2) | 1093.58 | | | 752.2 | −31.22 % |
 | path_bridge_two_nets | both plates split, crossed by a VDD and a GND trace (R3b.7 c; informational) | 7546.36 | 7357.6 | −2.50 % | 7093.9 | −6.00 % |
 
 Measured at h = 0.5 mm: −14.31 ... +12.26 %, mean |error| 5.67 % over the 25 gated rows (worst
-path_pad_over_own_pour −14.31 %, then path_on_plate_via_in_pad −13.27 %); the known limits −31.41 % and −30.11 %;
+path_pad_over_own_pour −14.31 %, then path_on_plate_via_in_pad −13.27 %); the known limits −31.41, −30.11, −30.72 and
+−31.22 %;
 path_bridge_two_nets 0.940 x FastHenry (floor 0.85). Task 8b's body-strip exclusion (R8.6 (a)) moved two rows, the
 ones whose port is on vias: path_bridge_split_plane 3689.3 → 3428.0 pH (+14.60 → +6.49 %) and path_bridge_two_nets
 7355.3 → 7093.9 pH (0.975 → 0.940 x); the island ports' rows did not move (they carried no strip before Task 8b and

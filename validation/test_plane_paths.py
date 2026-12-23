@@ -14,12 +14,15 @@ is printed). The 2D side leaves the part's two-pad body strip out for every port
 draw no body copper, their port is across the pad gap; validated._deck_branch). Gated: the 22 rows of Task 5's cases
 and Task 8b's path_mixed_gnd_trace (a mixed port: vias on one net, a path island on the other), path_on_plate_gnd_vias
 and path_on_plate_via_in_pad (held out, ruling R8.5 and R8.6): measured -14.31 ... +12.26 %, mean 5.67 % over 25 rows.
-Known limits (ruling R8.7; printed, not gated, test_relief_form_is_a_known_limit): path_mixed_rail_spokes and
-path_mixed_rail_spokes_far (held out), a mixed port whose rail pad joins its plate through a thermal relief, read
--31.41 % and -30.11 %: the 2D model reads that form low and no physical fix was found, so the plane run flags such a
-port (paths.find_reliefs) and its rail is never signed off on it. path_bridge_two_nets is informational and one-sided
-(R3b.7 (c): the plane model sums the two crossings in series; ruling R5.2): the model at least 0.85 x FastHenry (the
-floor), its ratio printed, not in the mean. Measured 0.940 x: 6.0 % below FastHenry.
+Known limits (rulings R8.7, R10.2; printed, not gated, test_relief_form_is_a_known_limit): a part whose rail pad joins
+its plate through a thermal relief. path_mixed_rail_spokes and path_mixed_rail_spokes_far (held out) draw the spokes
+as tracks (C1 a mixed port), path_rail_spokes_in_fill and path_rail_spokes_far_in_fill the same copper with the
+spokes in the plate's fill, as KiCad stores a relief (C1 a vias port on its near plate; FastHenry's deck is the
+same): they read -31.41, -30.11, -30.72 and -31.22 %. The 2D model reads that form low and no physical fix was found,
+so the plane run flags such a port (paths.find_reliefs) and its rail is never signed off on it.
+path_bridge_two_nets is informational and one-sided (R3b.7 (c): the plane model sums the two crossings in series;
+ruling R5.2): the model at least 0.85 x FastHenry (the floor), its ratio printed, not in the mean. Measured 0.940 x:
+6.0 % below FastHenry.
 
 R. The strips' and the L-shaped trace's island R (PathIsland.port_r_ohm: the island's DC network, entries shorted)
 against rho l / (w t) within 2 %, the L counting its corner square as 0.56 squares and adding the via's barrel (the DC
@@ -84,7 +87,7 @@ MM = 1e-3
 PATHS = {c["geometry"]["name"]: c for c in load_cases().get(validated.PATH_SECTION, [])}
 INFO = "path_bridge_two_nets"  # controller addition 2: one-sided, not in the mean
 DC_DECK = "path_pour_4via_dc"  # FastHenry's DC R of path_pour_4via's copper (no L compared)
-KNOWN_LIMIT = tuple(paths.RELIEF_MISS)  # ruling R8.7: the relief form, printed, not gated (flagged in the plane run)
+KNOWN_LIMIT = tuple(paths.RELIEF_MISS)  # rulings R8.7, R10.2: the relief form, printed, not gated (flagged in the run)
 HELD_OUT = ("path_mixed_rail_spokes_far", "path_on_plate_gnd_vias", "path_on_plate_via_in_pad")  # R8.5, R8.6
 GATED = [n for n in PATHS if n not in (INFO, DC_DECK, *KNOWN_LIMIT)]
 # INFO_FLOOR (ruling R8.7): 0.95 was set while the 2D side carried the two-pad body strip the deck lacks; like for like
@@ -110,12 +113,12 @@ def test_path_cases_recorded():
     """Every case of make_cases.py's PATH_CASES is in the JSON with its FastHenry value (the drift of geometry and
     inputs: test_plane_mount.test_fasthenry_cases_json_no_drift), the gate's required ones among them: Task 5's 20
     gated cases, Task 8b's 3 (path_mixed_gnd_trace, and path_on_plate_gnd_vias and path_on_plate_via_in_pad held out),
-    the 2 known-limit ones (ruling R8.7), the informational one and the DC deck. The held-out cases (written and
+    the 4 known-limit ones (rulings R8.7, R10.2), the informational one and the DC deck. The held-out cases (written and
     solved before the fixes they test were scored: rulings R8.5, R8.6) say so in their description."""
     assert set(validated.REQUIRED_PATHS) <= set(GATED)
     assert INFO in PATHS and DC_DECK in PATHS and PATHS[DC_DECK]["reference_r_ohm"] > 0
     assert set(KNOWN_LIMIT) <= set(PATHS) and set(HELD_OUT) <= set(PATHS)
-    assert len(GATED) == 9 + 4 + 7 + 3 and len(KNOWN_LIMIT) == 2
+    assert len(GATED) == 9 + 4 + 7 + 3 and len(KNOWN_LIMIT) == 4
     assert [n for n in PATHS if PATHS[n]["geometry"]["what"].endswith("(held out)")] == list(HELD_OUT)
 
 
@@ -144,12 +147,14 @@ def test_path_l_against_fasthenry():
 
 
 def test_relief_form_is_a_known_limit():
-    """Ruling R8.7: the relief form (a mixed port whose rail pad joins its plate through a thermal relief: C1 of
-    path_mixed_rail_spokes and of the held-out path_mixed_rail_spokes_far) is a known limit, not gated. Each of its
-    rows stays outside the gate on the low (optimistic) side, at the miss paths.RELIEF_MISS records (the plane run's
-    CAUTION and the verdict quote it); a fix that brings them within 15 % fails this test, which then moves them into
-    GATED and lifts the rule. The plane run's classifier (paths.find_reliefs) flags exactly these two decks' C1 among
-    every path deck, so the rows it flags are the rows that miss and no gated row is flagged."""
+    """Rulings R8.7, R10.2: the relief form (a part whose rail pad joins its plate through a thermal relief: C1 of
+    path_mixed_rail_spokes and of the held-out path_mixed_rail_spokes_far, spokes drawn as tracks, a mixed port; and of
+    path_rail_spokes_in_fill and path_rail_spokes_far_in_fill, the same copper and FastHenry deck with the spokes in
+    the plate's fill, a vias port on its near plate) is a known limit, not gated. Each of its rows stays outside the
+    gate on the low (optimistic) side, at the miss paths.RELIEF_MISS records (the plane run's CAUTION and the verdict
+    quote it); a fix that brings them within 15 % fails this test, which then moves them into GATED and lifts the
+    rule. The plane run's classifier (paths.find_reliefs) flags exactly these four decks' C1 among every path deck, so
+    the rows it flags are the rows that miss and no gated row is flagged."""
     rows = {r[1].split(" ")[0]: r for r in _of(_rows(), KNOWN_LIMIT)}
     assert sorted(rows) == sorted(KNOWN_LIMIT)
     for name, (err, what, l2d, ref) in rows.items():

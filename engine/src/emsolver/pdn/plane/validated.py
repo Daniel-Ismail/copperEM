@@ -85,7 +85,7 @@ from importlib import resources
 import numpy as np
 import scipy.sparse as sp
 import shapely
-from shapely.geometry import MultiPolygon, Point, Polygon, box
+from shapely.geometry import LineString, MultiPolygon, Point, Polygon, box
 
 from ...constants import MU0, PLATING_DEFAULT_M
 from ...model import (
@@ -427,9 +427,10 @@ def pair_l(case: dict, h: float) -> float:
 
 def path_board(case: dict) -> Board:
     """A path case of mount_l_cases.json ("path_cases", tools/fasthenry/make_cases.py) as a board: its zones and
-    steer fills (each rectangle less the holes listed on its layer), tracks, rect pads and vias as listed (mm, the
-    case's frame), on F.Cu | gaps[0] | In1.Cu | gaps[1] | In2.Cu | gaps[2] | B.Cu (copper t_mm, eps_r 4.3), each part's
-    footprint at its pads' centroid. The shorts (the far closure) are path_z's, not copper."""
+    steer fills (each rectangle less the holes listed on its layer, with its "fill_tracks" of its net and layer that
+    meet it in its fill: a thermal relief's spokes as KiCad stores them), tracks, rect pads and vias as listed (mm,
+    the case's frame), on F.Cu | gaps[0] | In1.Cu | gaps[1] | In2.Cu | gaps[2] | B.Cu (copper t_mm, eps_r 4.3), each
+    part's footprint at its pads' centroid. The shorts (the far closure) are path_z's, not copper."""
     geo = case["geometry"]
     st = geo["stack"]
     copper = [CopperLayer(n, k, st["t_mm"] * MM) for k, n in enumerate(PATH_LAYERS)]
@@ -438,8 +439,14 @@ def path_board(case: dict) -> Board:
     for layer, *xy in geo["holes"]:
         holes.setdefault(layer, []).append(box(*(v * MM for v in xy)))
     rects = [(net, layer, box(*(v * MM for v in xy))) for net, layer, *xy in [*geo["zones"], *geo["steer"]]]
-    zones = [Zone(net, layer, _fractured(r.difference(shapely.union_all(holes.get(layer, [])))))
-             for net, layer, r in rects]
+    spokes = [(net, layer, LineString([(x0 * MM, y0 * MM), (x1 * MM, y1 * MM)]).buffer(w / 2 * MM))
+              for net, layer, x0, y0, x1, y1, w in geo.get("fill_tracks", ())]
+    zones = []
+    for net, layer, r in rects:
+        fill = r.difference(shapely.union_all(holes.get(layer, [])))
+        if mine := [t for n, la, t in spokes if (n, la) == (net, layer) and t.intersects(fill)]:
+            fill = shapely.union_all([fill, *mine])
+        zones.append(Zone(net, layer, _fractured(fill)))
     tracks = [Track(layer, net, (x0 * MM, y0 * MM), (x1 * MM, y1 * MM), w * MM)
               for net, layer, x0, y0, x1, y1, w in geo["tracks"]]
     pads = [Pad(ref, num, net, (layer,), "rect", (cx * MM, cy * MM), (sx * MM, sy * MM), 0.0)

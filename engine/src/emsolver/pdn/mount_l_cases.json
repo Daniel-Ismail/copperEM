@@ -7485,6 +7485,380 @@
   },
   {
    "geometry": {
+    "name": "path_rail_spokes_in_fill",
+    "kind": "path",
+    "what": "path_mixed_rail_spokes with its four spokes in the F.Cu VDD plate's fill (KiCad's form of a thermal relief): the same copper and FastHenry deck",
+    "stack": {
+     "t_mm": 0.035,
+     "gaps_mm": [
+      0.2,
+      0.2,
+      0.2
+     ]
+    },
+    "zones": [
+     [
+      "VDD",
+      "F.Cu",
+      -10,
+      -5,
+      10,
+      5
+     ],
+     [
+      "GND",
+      "In1.Cu",
+      -10,
+      -5,
+      10,
+      5
+     ]
+    ],
+    "steer": [],
+    "holes": [
+     [
+      "F.Cu",
+      -3.62,
+      -0.62,
+      -2.38,
+      0.62
+     ],
+     [
+      "F.Cu",
+      -1.62,
+      -0.62,
+      -0.38,
+      0.62
+     ]
+    ],
+    "tracks": [],
+    "pads": [
+     [
+      "C1",
+      "1",
+      "VDD",
+      "F.Cu",
+      -3,
+      0,
+      1.0,
+      1.0
+     ],
+     [
+      "C1",
+      "2",
+      "GND",
+      "F.Cu",
+      -1,
+      0,
+      1.0,
+      1.0
+     ]
+    ],
+    "vias": [
+     [
+      "GND",
+      -1,
+      -0.25,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ],
+     [
+      "GND",
+      -1,
+      0.25,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "shorts": [
+     [
+      5,
+      0,
+      0.3,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "same_deck": "path_mixed_rail_spokes",
+    "ports": [
+     [
+      "C1",
+      [
+       "pad",
+       "C1",
+       "1"
+      ],
+      [
+       "pad",
+       "C1",
+       "2"
+      ]
+     ]
+    ],
+    "roles": {
+     "decaps": [
+      "C1"
+     ]
+    },
+    "fill_tracks": [
+     [
+      "VDD",
+      "F.Cu",
+      -3,
+      0.4,
+      -3,
+      0.75,
+      0.3
+     ],
+     [
+      "VDD",
+      "F.Cu",
+      -3,
+      -0.4,
+      -3,
+      -0.75,
+      0.3
+     ],
+     [
+      "VDD",
+      "F.Cu",
+      -3.4,
+      0,
+      -3.75,
+      0,
+      0.3
+     ],
+     [
+      "VDD",
+      "F.Cu",
+      -2.6,
+      0,
+      -2.25,
+      0,
+      0.3
+     ]
+    ]
+   },
+   "reference_h": 4.742005613928713e-10,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/path_rail_spokes_in_fill.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9 -p seg -c 1000; 1e+08 Hz; zones as non-uniform planes from 0.5 mm cells, refined under tracks and round contacts; tracks as segments; the deck of path_mixed_rail_spokes (the same copper)",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "path_rail_spokes_far_in_fill",
+    "kind": "path",
+    "what": "path_mixed_rail_spokes_far with its four spokes in the F.Cu VDD plate's fill (KiCad's form of a thermal relief): the same copper and FastHenry deck",
+    "stack": {
+     "t_mm": 0.035,
+     "gaps_mm": [
+      0.2,
+      0.2,
+      0.2
+     ]
+    },
+    "zones": [
+     [
+      "VDD",
+      "F.Cu",
+      -10,
+      -5,
+      10,
+      5
+     ],
+     [
+      "GND",
+      "In1.Cu",
+      -10,
+      -5,
+      10,
+      5
+     ]
+    ],
+    "steer": [],
+    "holes": [
+     [
+      "F.Cu",
+      -3.62,
+      -0.62,
+      -2.38,
+      0.62
+     ],
+     [
+      "F.Cu",
+      -1.62,
+      -0.62,
+      -0.38,
+      0.62
+     ],
+     [
+      "F.Cu",
+      -0.38,
+      -0.245,
+      1.18,
+      0.245
+     ],
+     [
+      "F.Cu",
+      1.18,
+      -0.57,
+      1.82,
+      0.57
+     ]
+    ],
+    "tracks": [
+     [
+      "GND",
+      "F.Cu",
+      -1,
+      0,
+      1.5,
+      0,
+      0.25
+     ],
+     [
+      "GND",
+      "F.Cu",
+      1.5,
+      0,
+      1.5,
+      0.25,
+      0.25
+     ],
+     [
+      "GND",
+      "F.Cu",
+      1.5,
+      0,
+      1.5,
+      -0.25,
+      0.25
+     ]
+    ],
+    "pads": [
+     [
+      "C1",
+      "1",
+      "VDD",
+      "F.Cu",
+      -3,
+      0,
+      1.0,
+      1.0
+     ],
+     [
+      "C1",
+      "2",
+      "GND",
+      "F.Cu",
+      -1,
+      0,
+      1.0,
+      1.0
+     ]
+    ],
+    "vias": [
+     [
+      "GND",
+      1.5,
+      -0.25,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ],
+     [
+      "GND",
+      1.5,
+      0.25,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "shorts": [
+     [
+      5,
+      0,
+      0.3,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "same_deck": "path_mixed_rail_spokes_far",
+    "ports": [
+     [
+      "C1",
+      [
+       "pad",
+       "C1",
+       "1"
+      ],
+      [
+       "pad",
+       "C1",
+       "2"
+      ]
+     ]
+    ],
+    "roles": {
+     "decaps": [
+      "C1"
+     ]
+    },
+    "fill_tracks": [
+     [
+      "VDD",
+      "F.Cu",
+      -3,
+      0.4,
+      -3,
+      0.75,
+      0.3
+     ],
+     [
+      "VDD",
+      "F.Cu",
+      -3,
+      -0.4,
+      -3,
+      -0.75,
+      0.3
+     ],
+     [
+      "VDD",
+      "F.Cu",
+      -3.4,
+      0,
+      -3.75,
+      0,
+      0.3
+     ],
+     [
+      "VDD",
+      "F.Cu",
+      -2.6,
+      0,
+      -2.25,
+      0,
+      0.3
+     ]
+    ]
+   },
+   "reference_h": 1.0935758956764458e-09,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/path_rail_spokes_far_in_fill.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9 -p seg -c 1000; 1e+08 Hz; zones as non-uniform planes from 0.5 mm cells, refined under tracks and round contacts; tracks as segments; the deck of path_mixed_rail_spokes_far (the same copper)",
+   "derived": {}
+  },
+  {
+   "geometry": {
     "name": "path_bridge_two_nets",
     "kind": "path",
     "what": "the F.Cu VDD plate (A x -16..-10, B x 0..6, |y| <= 4) and the In1 GND under it both split at x -10..0, crossed by a 1 mm VDD trace (F.Cu, y -2.5) and a 1 mm GND trace (In1, y 2.5); GND on B.Cu under everything, joined to the GND piece of B; C1 on A, the loop closed on B",

@@ -714,6 +714,61 @@ def test_relief_port_is_marked_through_the_run(fresh):
     assert "relief" not in plain
 
 
+# the spokes case (path_rail_spokes_in_fill: C1's VDD pad in a relief whose four 0.3 mm spokes lie in the F.Cu VDD
+# plate's fill, as KiCad stores them) as a rail: load U1 and VRM U5 beside it, each with its VDD pad on solid plate
+# copper and its GND pad's two vias into the In1 GND plate
+IN_FILL_SPOKES = [["VDD", "F.Cu", -3, y0, -3, y1, 0.3] for y0, y1 in ((0.4, 0.75), (-0.4, -0.75))]
+IN_FILL_SPOKES += [["VDD", "F.Cu", x0, 0, x1, 0, 0.3] for x0, x1 in ((-3.4, -3.75), (-2.6, -2.25))]
+
+
+def _in_fill_rail(relief=True):
+    from emsolver.pdn.plane import validated
+
+    parts = [("C1", -3, 0, -1, 0), ("U1", 4, 0, 5.5, 0), ("U5", 4, 3, 5.5, 3)]  # ref, VDD pad xy, GND pad xy
+    geo = {"name": "rail_in_fill", "stack": {"t_mm": 0.035, "gaps_mm": [0.2, 0.2, 0.2]},
+           "zones": [["VDD", "F.Cu", -10, -5, 10, 5], ["GND", "In1.Cu", -10, -5, 10, 5]], "steer": [],
+           "holes": [["F.Cu", gx - 0.62, gy - 0.62, gx + 0.62, gy + 0.62] for _, _, _, gx, gy in parts],
+           "tracks": [], "fill_tracks": IN_FILL_SPOKES if relief else [],
+           "pads": [p for ref, vx, vy, gx, gy in parts for p in ([ref, "1", "VDD", "F.Cu", vx, vy, 1.0, 1.0],
+                                                     [ref, "2", "GND", "F.Cu", gx, gy, 1.0, 1.0])],
+           "vias": [["GND", gx, gy + dy, 0.2, 0.4, "F.Cu", "In1.Cu"] for *_, gx, gy in parts for dy in (-0.25, 0.25)]}
+    if relief:
+        geo["holes"].append(["F.Cu", -3.62, -0.62, -2.38, 0.62])
+    return validated.path_board({"geometry": geo})
+
+
+def test_relief_in_the_fill_holds_the_rail_through_the_run(fresh, demo_dc):
+    """Ruling R10.2 end to end: a rail whose decap C1 reaches its F.Cu plate only through a relief stored in the
+    plate's fill (C1 a vias port on its near plate, no island) runs on the plane model with C1's row carrying
+    "relief" and its CAUTION among the run's warnings, and report.verdict reads NOT SIGNED OFF naming C1, where the
+    same rail with C1's joint solid reads PASS (every other hold reason cleared alike: a clean DC check, the models
+    confirmed, a validated result, the class confirmed)."""
+    from emsolver.pdn.plane.paths import relief_miss
+    from emsolver.project import RailSpec
+    from emsolver.report import verdict
+
+    spec = RailSpec("VDD", 1.0, "U5", [("U1", 1.0)], port_ref="U1")
+    decaps = [Decap("C1 100n 0402", 1, 100e-9, 0.02, 0.5e-9, 0.9, "datasheet", True, ("C1",))]
+    dc = dataclasses.replace(demo_dc, passed=True)
+    got = {}
+    for relief in (True, False):
+        r = pr.run_pdn_plane(_in_fill_rail(relief), spec, decaps, VRM, 10.0, F_MAX)
+        assert r.model == "2d" and {p["ref"]: p["connection"] for p in r.ports} == {"C1": "vias", "U1": "vias",
+                                                                                      "U5": "vias"}
+        rows = {p["ref"]: p for p in r.ports}
+        assert [ref for ref, p in rows.items() if p.get("relief")] == (["C1"] if relief else [])
+        assert (rows["C1"].get("relief") == ["1"]) == relief
+        assert any(w.startswith("C1 (decap): its VDD pad 1 reaches the VDD plate on F.Cu only through a thermal "
+                                "relief (the plate covers 29 %") for w in r.warnings) == relief
+        assert r.markers.get("M1") is None
+        got[relief] = verdict([], dc, dataclasses.replace(r, unconfirmed=[]), "validated", class_confirmed=True)
+    word, why = got[True]
+    assert word == "NOT SIGNED OFF"
+    assert why == ("Checks pass, but C1 reaches its plate through a thermal relief, a form the 2D model reads low "
+                   f"against FastHenry ({relief_miss()}).")
+    assert got[False][0] == "PASS"
+
+
 def test_mixed_port_whose_branch_falls_back_reads_as_a_vias_port(fresh):
     """A mixed port whose branch fails the checks of every computed branch (branch._own_side through _checked; here
     an l that is singular) takes the documented fallback, never an exception: the flat MOUNTING_L branch at its nodes

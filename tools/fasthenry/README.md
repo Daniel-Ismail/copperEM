@@ -388,6 +388,8 @@ pitch and adds filaments across the tracks, `inp_path(c, 0.5)`, a one-off study 
 | path_mixed_gnd_trace | 2119.96 | |
 | path_mixed_rail_spokes (known limit) | 474.20 | |
 | path_mixed_rail_spokes_far (held out; known limit) | 1093.58 | |
+| path_rail_spokes_in_fill (path_mixed_rail_spokes' deck; known limit) | 474.20 | |
+| path_rail_spokes_far_in_fill (path_mixed_rail_spokes_far's deck; known limit) | 1093.58 | |
 | path_on_plate_gnd_vias (held out) | 536.08 | |
 | path_on_plate_via_in_pad (held out) | 433.79 | |
 | path_bridge_two_nets (informational) | 7546.36 | |
@@ -403,8 +405,12 @@ spokes case with its GND vias 2 mm along a track beyond the GND pad, in a 0.12 m
 path_on_plate_gnd_vias (an 0402-like decap whose VDD pad lies in the F.Cu VDD plate, no relief, its GND pad in a
 clearance of it with two vias beside it into In1) and path_on_plate_via_in_pad (the same with the two GND vias inside
 the GND pad, 0.26 mm apart: a first deck with them 0.24 mm apart read 435.04 pH, but the plane model refuses
-overlapping barrels). The two relief-form cases are known limits of the plane model (2D -31.41 % and -30.11 %:
-`validation/test_plane_paths.py`); the plane run flags a port in that form and its rail is not signed off.
+overlapping barrels). path_rail_spokes_in_fill and path_rail_spokes_far_in_fill are the two spokes cases with the
+spokes in the F.Cu VDD plate's fill instead of tracks, as KiCad stores a thermal relief (`same_deck` in
+`make_cases.py`): the same copper, so their decks are the base cases' but for the title line and their references
+are the base cases' (`--run` skips them). The four relief-form cases are known limits of the plane model (2D -31.41,
+-30.11, -30.72 and -31.22 %: `validation/test_plane_paths.py`); the plane run flags a port in that form and its rail is
+not signed off.
 
 The cells x 1/2 deck of path_pad_over_own_pour stops FastHenry at "Contact equiv point not in plane!" (the pad
 plane's `equiv_rect` centre lands on a cell edge there); the value above is that deck with the centre moved 0.13 um

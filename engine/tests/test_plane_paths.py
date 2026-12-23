@@ -27,6 +27,7 @@ from emsolver.model import (
     Track,
     Via,
     Zone,
+    ZoneConnect,
 )
 from emsolver.notes import CAUTION, INFO
 from emsolver.pdn.mounting import microstrip_l_per_m
@@ -1540,10 +1541,12 @@ def test_relief_form_is_flagged_on_its_mixed_port(change, pads):
     assert note.severity == CAUTION
     assert note.startswith(f"C1 (decap): its VDD {words} the VDD plate on F.Cu only through a thermal relief")
     assert "not signed off" in note
-    assert "low against FastHenry on mixed ports (" in note and "without a FastHenry case" not in note
+    assert "(copper within 1 mm of the plate, no VDD via): the 2D model reads that form low against FastHenry (" in note
+    assert "without a FastHenry case" not in note
     for case, err in paths.RELIEF_MISS.items():
         assert f"{case} {100 * err:+.1f} %" in note
-    assert set(paths.RELIEF_MISS) == {"path_mixed_rail_spokes", "path_mixed_rail_spokes_far"}
+    assert set(paths.RELIEF_MISS) == {"path_mixed_rail_spokes", "path_mixed_rail_spokes_far",
+                                      "path_rail_spokes_in_fill", "path_rail_spokes_far_in_fill"}
     assert all(err < 0 for err in paths.RELIEF_MISS.values())  # 2D low: the optimistic side
 
 
@@ -1623,6 +1626,152 @@ def test_coincident_legs_are_one_leg_ending_on_all_their_columns():
     assert not b.fallback and not b.tied and b.note is None and b.l.shape == (2, 2)
     np.testing.assert_allclose(b.l, np.full((2, 2), leg.l[0, 0]), rtol=1e-9)
     assert b.l[0, 0] == b.l[0, 1] == b.l[1, 0] == b.l[1, 1]  # exactly one leg: its rows equal
+
+
+# ---- the relief form at a pad's joint to its plate (ruling R10.2) ---------------------------------------------------
+
+# the spokes case with its spokes in the F.Cu VDD plate's fill, as KiCad stores a thermal relief (the FastHenry cases
+# path_rail_spokes_in_fill and path_rail_spokes_far_in_fill draw the four): C1's VDD pad touches its plate, so C1 is a
+# vias port on its near plate (its two GND vias), with no island
+IN_FILL = {"tracks": [], "fill_tracks": SPOKES}
+TWO_IN_FILL = {"tracks": [], "fill_tracks": SPOKES[:2]}  # the upper and lower spokes alone
+SOLID_JOINT = {"holes": SPOKE_HOLE, "tracks": []}  # the VDD pad on solid plate copper
+GND_IN1 = ["GND", "In1.Cu", -10, -5, 10, 5]
+RELIEF_TAIL = "the 2D model reads that form low against FastHenry ({}){}, so the rail is not signed off on it"
+NO_CASE = "; a part with no via is flagged by the same rules, without a FastHenry case of its own"
+
+
+def _flagged(board, spec, refs):
+    """(ports as kept, find_reliefs' ports, its notes)."""
+    cavities, ports, islands = _kept(board, spec, refs)
+    return (ports, *paths.find_reliefs(board, spec, cavities, ports, islands))
+
+
+@pytest.mark.parametrize("change, ring", [(IN_FILL, 29), (TWO_IN_FILL, 14)], ids=["four-spokes", "two-spokes"])
+def test_relief_in_the_fill_is_flagged_on_a_vias_port(change, ring):
+    """Ruling R10.2: with the spokes in the plate's fill C1's VDD pad lies on its plate (a vias port: no island, so
+    the island rule never sees it), but its joint to the plate is a relief: the plate covers `ring` % of a
+    RELIEF_RING_M ring just outside the pad (the spokes' share of its edge), under RELIEF_COVER_MAX of the 88 % it
+    covers RELIEF_MAX_M out. find_reliefs marks the port and gives the relief CAUTION with that reason; C1 has via
+    nodes, so no "without a FastHenry case" clause (path_rail_spokes_in_fill is its case)."""
+    board = _spokes_board(**change)
+    spec = RailSpec("VDD", 1.0, "", [])
+    ports, kept, notes = _flagged(board, spec, ["C1"])
+    (c1,) = ports
+    assert c1.connection == "vias" and [n.net for n in c1.nodes] == ["GND", "GND"]
+    assert paths.RELIEF_RING_M == 0.05e-3 and paths.RELIEF_COVER_MAX == 0.5
+    assert kept == [replace(c1, relief=("1",))]
+    assert notes == [f"C1 (decap): its VDD pad 1 reaches the VDD plate on F.Cu only through a thermal relief (the "
+                     f"plate covers {ring} % of a 0.05 mm ring round the pad, 88 % 1 mm out): "
+                     + RELIEF_TAIL.format(paths.relief_miss(), "")]
+    assert notes[0].severity == CAUTION
+
+
+@pytest.mark.parametrize("change", [
+    SOLID_JOINT,
+    {**SOLID_JOINT, "zones": [["VDD", "F.Cu", -3, -5, 10, 5], GND_IN1]},  # the plate's edge through the pad's middle
+    {**SOLID_JOINT, "zones": [["VDD", "F.Cu", -2.7, -5, 10, 5], GND_IN1]},  # a fifth of the pad on the plate
+    {**SOLID_JOINT, "zones": [["VDD", "F.Cu", -3.2, -0.3, 10, 5], GND_IN1]},  # the plate's corner inside the pad
+], ids=["solid", "edge-half", "edge-fifth", "corner"])
+def test_solid_joint_or_pad_at_a_pour_edge_is_no_relief(change):
+    """Ruling R10.2: a pad on solid plate copper, or at a pour's edge (the plate's edge or corner through the pad, as
+    Kria's C245, R156, C122, C123 and C31 sit: the plate covers 0.22 to 0.64 of the ring round them, at least what it
+    covers farther out), is on its plate with a solid joint: find_reliefs marks nothing."""
+    board = _spokes_board(**change)
+    spec = RailSpec("VDD", 1.0, "", [])
+    cavities, ports, islands = _kept(board, spec, ["C1"])
+    assert [p.connection for p in ports] == ["vias"] and islands == []
+    ctx = paths._Ctx(board, spec, cavities, ports)
+    pad = next(p for p in board.pads if p.number == "1")
+    assert paths._plate_at(ctx, pad, "VDD", "F.Cu") and paths._joint(ctx, pad, "VDD", "F.Cu") is None
+    assert paths.find_reliefs(board, spec, cavities, ports, islands) == (ports, [])
+
+
+THERMAL = ZoneConnect("thermal", 0.5e-3, 0.5e-3)
+SOLID = ZoneConnect("solid", 0.5e-3, 0.5e-3)
+NO_PADS = ZoneConnect("none")
+BY_FILE = "the board file's pad connection"
+
+
+def _with_connect(board, connects, pad=""):
+    """`board` with its F.Cu VDD plate drawn by one zone per entry of `connects` (each outline the plate's rectangle,
+    with that pad connection: Zone.connects as a KiCad board gives it) and C1's VDD pad's own override `pad`."""
+    ring = [(-10 * MM, -5 * MM), (10 * MM, -5 * MM), (10 * MM, 5 * MM), (-10 * MM, 5 * MM)]
+    zones = [replace(z, outlines=[[ring]] * len(connects), connects=list(connects))
+             if (z.net, z.layer) == ("VDD", "F.Cu") else z for z in board.zones]
+    pads = [replace(p, zone_connect=pad) if (p.ref, p.number) == ("C1", "1") else p for p in board.pads]
+    return replace(board, zones=zones, pads=pads)
+
+
+@pytest.mark.parametrize("connects, pad, why", [
+    ([THERMAL], "", f"{BY_FILE}: 0.5 mm gap, 0.5 mm spokes"),
+    ([THERMAL, NO_PADS], "", f"{BY_FILE}: 0.5 mm gap, 0.5 mm spokes"),  # a zone that does not join the pad: no say
+    ([ZoneConnect("solid")], "thermal", BY_FILE),  # the pad's override wins; that zone gives no gap or spokes
+    ([SOLID], "", None),
+    ([THERMAL, SOLID], "", None),  # a zone joining the pad solidly makes the joint solid
+    ([THERMAL], "solid", None),
+    ([ZoneConnect("thermal_tht", 0.5e-3, 0.5e-3)], "", None),  # reliefs for plated holes alone: C1's pad is SMD
+    ([NO_PADS], "", None),
+], ids=["thermal", "thermal-and-none", "pad-thermal", "solid", "thermal-and-solid", "pad-solid", "tht-only", "none"])
+def test_board_files_pad_connection_flags_a_relief(connects, pad, why):
+    """Ruling R10.2: on a KiCad board the file says how each zone joins each pad (model.ZoneConnect.for_pad: the pad's
+    override first). With C1's VDD pad on solid copper (the copper check sees no relief), the joint is a relief
+    exactly where every zone of the plate's net and layer over the pad that joins it at all joins it by a thermal
+    relief; the note gives the zones' relief gap and spokes where the file has them."""
+    board = _with_connect(_spokes_board(**SOLID_JOINT), connects, pad)
+    spec = RailSpec("VDD", 1.0, "", [])
+    ports, kept, notes = _flagged(board, spec, ["C1"])
+    if why is None:
+        assert kept == ports and notes == []
+        return
+    assert kept == [replace(ports[0], relief=("1",))]
+    assert notes == [f"C1 (decap): its VDD pad 1 reaches the VDD plate on F.Cu only through a thermal relief ({why}): "
+                     + RELIEF_TAIL.format(paths.relief_miss(), "")]
+
+
+def test_relief_of_a_pad_node_is_flagged():
+    """Ruling R10.2, rule A: R1 (a link: no via, no GND pad) enters the plate at its VDD pad (connection "on_plate",
+    node PR1.1), and that pad's joint is the spokes in the fill: R1 is marked and its note says a part with no via
+    has no FastHenry case of its own. The same part with its pad on solid copper is not."""
+    spec = RailSpec("VDD", 1.0, "R1", [])
+    link = {"vias": [],
+            "pads": [["R1", "1", "VDD", "F.Cu", -3, 0, 1.0, 1.0], ["R1", "2", "VIN", "F.Cu", -1, 0, 1.0, 1.0]]}
+    ports, kept, notes = _flagged(_spokes_board(**IN_FILL, **link), spec, [])
+    (r1,) = ports
+    assert (r1.kind, r1.connection, [n.key for n in r1.nodes]) == ("vrm", "on_plate", ["PR1.1"])
+    assert kept == [replace(r1, relief=("1",))]
+    assert notes == ["R1 (vrm): its VDD pad 1 reaches the VDD plate on F.Cu only through a thermal relief (the plate "
+                     "covers 29 % of a 0.05 mm ring round the pad, 88 % 1 mm out): "
+                     + RELIEF_TAIL.format(paths.relief_miss(), NO_CASE)]
+    ports, kept, notes = _flagged(_spokes_board(**SOLID_JOINT, **link), spec, [])
+    assert ports[0].connection == "on_plate" and kept == ports and notes == []
+
+
+# path_both_nets (tools/fasthenry/make_cases.py) with C1's VDD pad on the plate through four spokes in its fill: its
+# GND pad on a F.Cu GND pour island fed by two vias into In1, so C1 is a port with no node on a GND island
+BOTH_SPOKES = [["VDD", "F.Cu", -6, y0, -6, y1, 0.3] for y0, y1 in ((0.4, 0.75), (-0.4, -0.75))]
+BOTH_SPOKES += [["VDD", "F.Cu", x0, 0, x1, 0, 0.3] for x0, x1 in ((-6.4, -6.75), (-5.6, -5.25))]
+BOTH_IN_FILL = {"zones": [["VDD", "F.Cu", -6.9, -5, 10, 5], ["GND", "F.Cu", -10, -2, -7.1, 2],
+                          ["GND", "In1.Cu", -12, -5, 10, 5]],
+                "holes": [["F.Cu", -6.57, -0.595, -5.43, 0.595]], "tracks": [], "fill_tracks": BOTH_SPOKES,
+                "pads": [["C1", "1", "VDD", "F.Cu", -6, 0, 0.9, 0.95], ["C1", "2", "GND", "F.Cu", -7.55, 0, 0.9, 0.95]],
+                "vias": [["GND", -9.5, y, 0.3, 0.6, "F.Cu", "In1.Cu"] for y in (-1, 1)]}
+
+
+def test_relief_of_an_island_ports_plate_pad_is_flagged():
+    """Ruling R10.2: C1 has no via node; its GND pad is on a GND island, its VDD pad on the VDD plate (no search on
+    VDD: plate copper) through a relief in the fill. That pad's joint flags C1 (no via node: the "without a
+    FastHenry case" clause); the same port with its VDD pad on solid copper is not flagged."""
+    spec = RailSpec("VDD", 1.0, "", [])
+    ports, kept, notes = _flagged(_spokes_board(**BOTH_IN_FILL), spec, ["C1"])
+    (c1,) = ports
+    assert c1.connection == "path" and c1.nodes == ()
+    assert kept == [replace(c1, relief=("1",))]
+    assert notes == ["C1 (decap): its VDD pad 1 reaches the VDD plate on F.Cu only through a thermal relief (the plate "
+                     "covers 31 % of a 0.05 mm ring round the pad, 68 % 1 mm out): "
+                     + RELIEF_TAIL.format(paths.relief_miss(), NO_CASE)]
+    ports, kept, notes = _flagged(_spokes_board(**{**BOTH_IN_FILL, "holes": [], "fill_tracks": []}), spec, ["C1"])
+    assert ports[0].connection == "path" and kept == ports and notes == []
 
 
 # ---- a mixed port's branch: the checks of every computed branch --------------------------------------------------
@@ -1753,8 +1902,7 @@ def test_relief_form_on_a_port_with_no_node_holds_the_rail(monkeypatch, demo_dc,
     assert note.severity == CAUTION and note.endswith("so the rail is not signed off on it")
     assert note.startswith("C1 (decap): its VDD pad 1 reaches the VDD plate on F.Cu only through a thermal relief")
     assert paths.relief_miss() in note
-    assert "low against FastHenry on mixed ports (" in note
-    assert "a part with no via is flagged by the same rule, without a FastHenry case of its own" in note
+    assert "low against FastHenry (" in note and NO_CASE in note
     (row,) = pr._port_rows(kept, islands, {})
     assert row["relief"] == ["1"] and row["connection"] == "path"
     dc = replace(demo_dc, passed=True)

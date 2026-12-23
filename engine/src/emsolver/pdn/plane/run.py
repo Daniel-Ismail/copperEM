@@ -572,8 +572,8 @@ def _paths(board: Board, spec: RailSpec, cavities: list[Cavity], ports: list[Por
       notes, find_islands' and find_ports', say why); a mixed port (via nodes, Task 8b) is never dropped here: with
       no island it keeps its flat mounting fallback (the addendum's "When it fails"), find_islands' note saying so;
     - a port its islands connect has connection "path" and find_ports' note on it (not locally connected) is dropped;
-      a port on islands in the relief form (mixed or with no node) has Port.relief (paths.find_reliefs, rulings
-      R8.7, R8.11: its rail is not signed off);
+      a port in the relief form (any connection form: a pad on a relief island, or a pad on its plate whose joint
+      is a relief) has Port.relief (paths.find_reliefs, rulings R8.7, R8.11, R10.2: its rail is not signed off);
     - islands: the kept ports' islands, then the bridges among the kept ports and islands;
     - the path gate: paths_validated started beside the rest of the build (threads.start) where islands is not
       empty, else None (R5.4: an island-free run never calls it);

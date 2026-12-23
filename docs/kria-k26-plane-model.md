@@ -211,17 +211,32 @@ the real plates of every cavity of the rail. All three are above f_max.
 
 ## Known limits that touch these rails
 
-1. **The relief form reads low, and a rail that holds it is not signed off.** A port that reaches a plate through copper
-   outside the plates (a mixed path port, or a part fed through path islands alone) and whose pads reach their plate
-   only through a thermal relief (copper within 1 mm of the plate, no via of that net on it) is in the relief form. The
-   form was measured on mixed path ports, which the model reads 30 to 31 % low against FastHenry (path_mixed_rail_spokes
-   −31.4 %, the held-out path_mixed_rail_spokes_far −30.1 %; `validation/test_plane_paths.py`), and no physical fix was
-   found. A part fed through path islands alone (no via) in relief has the same copper and is flagged by the same rule,
-   without a FastHenry case of its own. The run flags either with a CAUTION that names the measured miss, and its rail
-   is never PASS: NOT SIGNED OFF with that reason, unless it fails. On Kria that is the SOM connector J_SOM240_1,
-   SOM_5V0's load, and SOM_5V0 fails its target. The track form (C46, C56) and pads on their own plate are within the
-   gate. Earlier versions kept these three ports on the flat 300 pH default instead (the error went both ways: SOM_5V0
-   read high above 10 MHz, C46 and C56 read better than they are).
+1. **The relief form reads low, and a rail that holds it is not signed off.** A part with a pad that reaches its plate
+   only through a thermal relief is in the relief form, however the part reaches the planes: a decap on vias whose
+   rail pad sits in a relief of its plate, a link's pad on its plate, a part fed through copper outside the plates.
+   The run finds a relief three ways:
+   - the board file's pad connection: a KiCad zone set to thermal reliefs (KiCad's default), or a pad's own override;
+   - the copper round a pad on its plate: the plate covers less than half as much of a 0.05 mm ring just outside the
+     pad as of a ring 1 mm out. This catches spokes stored in the zone's fill, as KiCad stores them, on a board whose
+     file does not say;
+   - a pad off its plate: its copper outside the plate lies within 1 mm of the plate, with no via of that net on it.
+     This catches spokes drawn as tracks.
+
+   The model reads that form 30 to 31 % low against FastHenry (`validation/test_plane_paths.py`):
+   path_mixed_rail_spokes −31.4 % and the held-out path_mixed_rail_spokes_far −30.1 % with the spokes as tracks,
+   path_rail_spokes_in_fill −30.7 % and path_rail_spokes_far_in_fill −31.2 % with the same copper's spokes in the
+   fill. No physical fix was found. A part with no via in relief has the same copper and is flagged by the same rules,
+   without a FastHenry case of its own. The run flags any of them with a CAUTION that names the measured miss, and its
+   rail is never PASS: NOT SIGNED OFF with that reason, unless it fails.
+
+   On Kria the only relief is the SOM connector J_SOM240_1, SOM_5V0's load. Its 5 V pads C59, C60 and D60 are joined
+   to the F.Cu plate by spokes drawn as 0.2 mm tracks, which the third rule catches, and SOM_5V0 fails its target.
+   Every other pad on its plate on the three rails (C115, C116, C117, C118, C245 and R161 on SOM_5V0; C235 to C238
+   and R162 on PS_3V3; R156 and the GND pads of C41, C45, C48, C57, C60 and C61 on PS_1V2) sits in a zone that joins
+   pads solidly. Where such a pad is at a pour's edge (C245, R156, C115), the plate covers at least as much of the ring
+   round it as farther out, so the copper rule does not flag it either. The track form (C46, C56) is within the gate.
+   Earlier versions kept these three ports on the flat 300 pH default instead (the error went both ways: SOM_5V0 read
+   high above 10 MHz, C46 and C56 read better than they are).
 2. **Narrow-trace edge entries read up to about 15 to 17 % high on fine meshes.** Where a path is a trace narrower
    than the plate spacing, its entry into the plate spreads in 2D from a strip, which the sheet model does not resolve
    in 3D. The error is on the safe side (the path's L reads high).

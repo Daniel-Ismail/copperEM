@@ -807,6 +807,19 @@ PATH_HELD_OUT = [
           pads=_decap("C1", (-3, 0), (-2, 0), (0.59, 0.64)),
           vias=[["GND", -2, y, 0.2, 0.4, "F.Cu", "In1.Cu"] for y in (-0.13, 0.13)], **C1),
 ]
+# KiCad's form of a thermal relief (ruling R10.2): the spokes cases with their four spokes stored in the F.Cu VDD
+# plate's fill ("fill_tracks": copper of the fill of their net and layer, as KiCad stores a relief's spokes in the
+# zone's filled_polygon) in place of tracks, so C1's VDD pad touches its plate. The same copper: FastHenry draws fill
+# tracks as tracks, so each deck is its spokes case's but for its first line, and its reference is that case's solve
+# ("same_deck": no FastHenry run of its own; _merge copies it).
+PATH_FILL = [
+    _path(name, f"{base} with its four spokes in the F.Cu VDD plate's fill (KiCad's form of a thermal relief): the same "
+          "copper and FastHenry deck", same_deck=base,
+          **{**{k: v for k, v in c.items() if k not in ("name", "kind", "what")},
+             "tracks": [t for t in c["tracks"] if t not in SPOKES], "fill_tracks": SPOKES})
+    for name, base in (("path_rail_spokes_in_fill", "path_mixed_rail_spokes"),
+                       ("path_rail_spokes_far_in_fill", "path_mixed_rail_spokes_far"))
+    for c in PATH_MIXED + PATH_HELD_OUT if c["name"] == base]
 # Informational, one-sided (R3b.7 (c)): both plates split at one place, crossed by one VDD trace and one GND trace 5 mm
 # apart; the plane model sums the two crossings in series. Held to a floor only (the model at least 0.85 x FastHenry,
 # validation/test_plane_paths.py; ruling R8.7); measured 0.940 x with the body strip left out (R8.6 (a); 0.975 x before)
@@ -821,7 +834,7 @@ PATH_INFO = [
           vias=[["GND", -12.5, 0, 0.2, 0.4, "F.Cu", "In1.Cu"], ["GND", 6.5, -3.5, 0.3, 0.6, "In1.Cu", "B.Cu"]],
           shorts=[[3.5, 0, 0.3, "F.Cu", "In1.Cu"]], **C1),
 ]
-PATH_CASES = PATH_STRIPS + PATH_OTHERS + PATH_RULINGS + PATH_MIXED + PATH_HELD_OUT + PATH_INFO
+PATH_CASES = PATH_STRIPS + PATH_OTHERS + PATH_RULINGS + PATH_MIXED + PATH_HELD_OUT + PATH_FILL + PATH_INFO
 
 
 def path_z_mm(c: dict) -> dict[str, float]:
@@ -832,6 +845,12 @@ def path_z_mm(c: dict) -> dict[str, float]:
         out[layer] = top - t / 2
         top -= t + (gaps[k] if k < len(gaps) else 0.0)
     return out
+
+
+def path_tracks(c: dict) -> list[list]:
+    """The tracks FastHenry draws of a path case: its fill tracks (a thermal relief's spokes in a zone's fill, PATH_FILL)
+    then its tracks. Copper is copper: a spoke in the fill is the same conductor as the track it replaces."""
+    return [*c.get("fill_tracks", ()), *c["tracks"]]
 
 
 def path_copper(c: dict) -> dict[tuple[str, str], object]:
@@ -848,7 +867,7 @@ def path_copper(c: dict) -> dict[tuple[str, str], object]:
     for net, layer, *xy in c["zones"]:
         cut = unary_union(holes.get(layer, []))
         parts.setdefault((layer, net), []).append(box(*xy).difference(cut))
-    for net, layer, x0, y0, x1, y1, w in c["tracks"]:
+    for net, layer, x0, y0, x1, y1, w in path_tracks(c):
         parts.setdefault((layer, net), []).append(LineString([(x0, y0), (x1, y1)]).buffer(w / 2, quad_segs=16))
     for _, _, net, layer, cx, cy, sx, sy in c["pads"]:
         parts.setdefault((layer, net), []).append(box(cx - sx / 2, cy - sy / 2, cx + sx / 2, cy + sy / 2))
@@ -1081,7 +1100,7 @@ def inp_path(c: dict, scale: float = 1.0) -> str:
     # tracks: the pieces outside their net's pads and zones on their layer
     ends: dict[tuple[str, float, float], str] = {}  # free ends: (layer, x, y) -> node
     pieces = []  # (layer, net, w, (xa, ya), (xb, yb)) for the planes' refinement
-    for k, (net, layer, x0, y0, x1, y1, w) in enumerate(c["tracks"]):
+    for k, (net, layer, x0, y0, x1, y1, w) in enumerate(path_tracks(c)):
         if net not in NET_TAG:
             continue
         if x0 != x1 and y0 != y1:
@@ -1582,6 +1601,12 @@ def _merge(doc: dict | None, solved: dict[str, dict]) -> dict:
     for key, defs in SECTIONS:
         have = {e["geometry"]["name"]: e for e in doc.get(key, [])}
         have.update({n: e for n, e in solved.items() if n in {c["name"] for c in defs}})
+        for c in defs:  # a case drawn as another's deck (PATH_FILL) takes that case's solve
+            if c.get("same_deck") in have:
+                base = have[c["same_deck"]]
+                have[c["name"]] = {**base, "geometry": _plain(full(c)), "inp": f"tools/fasthenry/cases/{c['name']}.inp",
+                                   "reference": f"{base['reference']}; the deck of {c['same_deck']} (the same copper)",
+                                   "derived": _plain(derived(full(c)))}
         doc[key] = [have[c["name"]] for c in defs if c["name"] in have]
     return doc
 
@@ -1625,9 +1650,10 @@ def main(argv=None) -> int:
         with ThreadPoolExecutor(max_workers=a.jobs) as pool:
             # each value printed as it comes (in case order); a case that fails is reported and the others still solved
             # and written
+            solve = [(c, text) for c, text in zip(todo, texts) if not c.get("same_deck")]  # _merge copies those
             runs = [pool.submit(solve_z, text, a.binary, PATH_FH_OPTS if c.get("kind") == PATH else ())
-                    for c, text in zip(todo, texts)]
-            for c, run in zip(todo, runs):
+                    for c, text in solve]
+            for (c, _), run in zip(solve, runs):
                 try:
                     f, z = run.result()
                 except RuntimeError as e:
