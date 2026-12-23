@@ -189,23 +189,23 @@ traces to a via into the planes has a port: its path is a series R and L (below)
   the form), a pad in `relief` aside, on a part with no body strip, one with more than two pads such as an IC, a
   connector or a regulator with GND pins; the
   2D model has no term for the plate copper from such a pad to where the return current enters the planes and reads
-  that form 15 to 55 % low against FastHenry, with or without a via in the pad, so the rail is never signed off on it and `hold` names the part; a
-  `caution` warning `<ref> (<kind>): its <net> pad <n> lies on the <net> plate on <layer> and
-  the part has no body strip: ...` gives the pads; a part with exactly two pads, one on each net, carries its body
+  that form 15 to 55 % low against FastHenry, with or without a via in the pad, so the rail is never signed off on it
+  and `hold` names the part; a `caution` warning `<ref> (<kind>): its <net> pad <n> lies on the <net> plate on <layer>
+  and the part has no body strip: ...` gives the pads; a part with exactly two pads, one on each net, carries its body
   strip, which covers the form, and a part with no pad on the reference net, a 0R link, is never in it) and
-  `connection`, how it reaches the planes: `"vias"` (its own vias),
-  `"on_plate"` (its rail pad lies on a plate: a regulator's 0R link on an outer-layer pour; an `info` warning
-  `<ref> reaches the <upper>/<lower> plate on its pad`) or `"path"` (no via of its own: copper outside the plates,
-  traces, pours and vias, carries its current to the plates, a path island reduced to R and L in series with the
-  port). A `"path"` port also has `path_mm` (the path's length, mm, weighted by its current), `path_r_ohm` (Ω, DC)
-  and `path_l_h` (H) of its path (with an island on each net, both in series: their sums), `entries` (the keys of
-  the via columns or plate-edge strips where its islands meet the plates, `"V<n>"`, `"H<ref>.<pad>"` or
-  `"E<island>.<k>"`) and `shared_with` (the refs of the other ports whose copper it shares: one island carries
-  them all, reduced together); an `info` warning `<ref> reaches the <upper>/<lower> plate through <mm> mm of copper:
-  <R> mΩ, <L> nH` (with an island on each net: `through <mm_a> mm of <net_a> copper and <mm_b> mm of <net_b>
-  copper`), and a `caution` warning where the path is longer than λ/10 at `f_max` (its lumped R and L are
-  approximate there). A part with no via, pad or path reaching the planes on each of its nets has no port, and a
-  warning names the copper searched (`caution` for a decap, `unvalidated` for a load or the regulator).
+  `connection`, how it reaches the planes: `"vias"` (its own vias), `"on_plate"` (its rail pad lies on a plate: a
+  regulator's 0R link on an outer-layer pour; an `info` warning `<ref> reaches the <upper>/<lower> plate on its pad`)
+  or `"path"` (no via of its own: copper outside the plates, traces, pours and vias, carries its current to the
+  plates, a path island reduced to R and L in series with the port). A `"path"` port also has `path_mm` (the path's
+  length, mm, weighted by its current), `path_r_ohm` (Ω, DC) and `path_l_h` (H) of its path (with an island on each
+  net, both in series: their sums), `entries` (the keys of the via columns or plate-edge strips where its islands meet
+  the plates, `"V<n>"`, `"H<ref>.<pad>"` or `"E<island>.<k>"`) and `shared_with` (the refs of the other ports whose
+  copper it shares: one island carries them all, reduced together); an `info` warning `<ref> reaches the
+  <upper>/<lower> plate through <mm> mm of copper: <R> mΩ, <L> nH` (with an island on each net: `through <mm_a> mm of
+  <net_a> copper and <mm_b> mm of <net_b> copper`), and a `caution` warning where the path is longer than λ/10 at
+  `f_max` (its lumped R and L are approximate there). A part with no via, pad or path reaching the planes on each of
+  its nets has no port, and a warning names the copper searched (`caution` for a decap, `unvalidated` for a load or
+  the regulator).
 - `effectiveness`: one row per decap port, in `ports` order, against the sign-off port: `dist_mm` its centre
   distance, `l_eff_h` the loop inductance between the two ports through the planes (H, from Z_board at 1 MHz:
   `Im(Z_LL - Z_LD - Z_DL + Z_DD) / ω`; `null` where that is not positive: the part has no conductive path to the

@@ -4,6 +4,8 @@
 
 **Goal:** Flag, with a CAUTION and never PASS, every plane-model port of a part with no body strip (more than two pads, an IC, a connector, a regulator with GND pins) that has a rail or reference pad lying on its plate on the mounting layer with no via of its own: the 2D model reads that form low.
 
+Superseded in part by rulings T2.1-T2.6 (fix rounds): a pad on its plate is flagged whatever its vias; the Goal's, Review Focus 2's and Task 2's via exception no longer holds.
+
 **Architecture:** A classifier like paths.find_reliefs (no node, branch or island changes): Port.plate_pads, a CAUTION note, a ports-row field, a NOT SIGNED OFF reason in report.verdict and a not-validated reason in results.validation_status, exactly as the relief form does. Four new FastHenry path decks record the miss as known-limit rows.
 
 **Tech Stack:** Python engine (emsolver), shapely, pytest; FastHenry 3.0.1 (tools/fasthenry, validation only, never shipped).

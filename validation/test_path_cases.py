@@ -127,16 +127,15 @@ def test_path_cases_recorded():
     path_on_plate_gnd_vias and path_on_plate_via_in_pad held out), the 9 known-limit ones (the relief form's 4,
     rulings R8.7, R10.2; the plate-pad form's 5, its held-out copper with a via into a deeper plate among them) and the
     DC deck. The held-out cases (written and solved before the
-    fixes they test were scored: rulings R8.5, R8.6) say so in their description, the plate-pad pitch
+    fixes they test were scored: rulings R8.5, R8.6) say so in their description, the plate-pad form's
     cases that they are a known limit of that form."""
     assert set(validated.REQUIRED_PATHS) <= set(GATED) and validated.TOL_MEAN["9"] == TOL_MEAN  # the gate's mean
     assert validated.ON_PLATE_PATHS == ("path_on_plate_gnd_vias",) and set(validated.ON_PLATE_PATHS) <= set(GATED)
     assert "path_bridge_two_nets" in GATED and DC_DECK in PATHS and PATHS[DC_DECK]["reference_r_ohm"] > 0
     assert set(KNOWN_LIMIT) <= set(PATHS) and set(HELD_OUT) <= set(PATHS)
     assert len(GATED) == 9 + 4 + 8 + 3 and len(RELIEF) == 4 and len(PLATE_PAD) == 5 and len(KNOWN_LIMIT) == 9
-    assert [n for n in PATHS if PATHS[n]["geometry"]["what"].endswith("(held out)")] == list(HELD_OUT)
-    assert [n for n in PATHS if "known limit of the plate-pad form" in PATHS[n]["geometry"]["what"]] == [n for n in PLATE_PAD
-                                                                                               if n not in HELD_OUT]
+    assert [n for n in PATHS if "(held out)" in PATHS[n]["geometry"]["what"]] == list(HELD_OUT)
+    assert [n for n in PATHS if "known limit of the plate-pad form" in PATHS[n]["geometry"]["what"]] == list(PLATE_PAD)
 
 
 def test_path_l_against_fasthenry():
@@ -217,6 +216,23 @@ def test_plate_pad_dead_end_via_is_still_flagged():
     assert validated.path_l(case)[0, 0] == pytest.approx(validated.path_l(base)[0, 0], rel=1e-2)
     pads = [*geo["pads"], ["C1", "3", "SW", "F.Cu", x, y + 2, 1.0, 1.0]]
     assert validated.path_plate_pads({**base, "geometry": {**via, "pads": pads}}) == {"C1": ("1",)}
+
+
+def test_plate_pad_small_pad_dead_end_via_is_still_flagged():
+    """A pad smaller than the antipad of its own via is on its plate all the same: path_plate_pad_p4 with C1's VDD pad
+    0.5 mm and a third pad on C1 (SW, undrawn), with a dead-end VDD via in the pad (F.Cu to B.Cu) through a 0.8 mm
+    antipad of the In1 GND plate, reads what it does with no via and is in the form as it is with none."""
+    base = PATHS["path_plate_pad_p4"]
+    geo = base["geometry"]
+    (x, y), = [(p[4], p[5]) for p in geo["pads"] if p[1] == "1"]
+    pads = [[*p[:6], 0.5, 0.5] if p[1] == "1" else p for p in geo["pads"]]
+    bare = {**geo, "pads": [*pads, ["C1", "3", "SW", "F.Cu", x, y + 2, 1.0, 1.0]]}
+    via = {**bare, "holes": [*geo["holes"], ["In1.Cu", x - 0.4, y - 0.4, x + 0.4, y + 0.4]],
+           "vias": [*geo["vias"], ["VDD", x, y, 0.2, 0.4, "F.Cu", "B.Cu"]]}
+    none, dead = ({**base, "geometry": g} for g in (bare, via))
+    assert validated.path_l(dead)[0, 0] == pytest.approx(validated.path_l(none)[0, 0], rel=1e-2)
+    assert validated.path_plate_pads(none) == {"C1": ("1",)}
+    assert validated.path_plate_pads(dead) == {"C1": ("1",)}
 
 
 def _strip(name: str) -> float:

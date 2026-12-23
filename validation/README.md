@@ -429,23 +429,23 @@ pad connection, the plate copper round a pad on its plate, or copper within 1 mm
 the miss), and its rail's verdict is NOT SIGNED OFF, never PASS (FAIL stays FAIL). Known limits too
 (`test_plate_pad_form_is_a_known_limit` pins them): the plate-pad form, a rail pad lying on its plate, the return
 entering the planes at the other pad's vias (path_plate_pad_p112, _p2, _p3 and _p4: C1's VDD pad in the F.Cu VDD plate
-1.12, 2, 3 and 4 mm from its GND pad, whose two vias enter In1; and the held-out path_plate_pad_p4_via_in2). The 2D chain has no term for
-the plate copper between such a pad and the return's entry, so it reads 327.4 pH at every pitch against FastHenry's
-384 to 729 pH; path_plate_pad_p112 (−14.78 %) is inside 15 %, the other three outside. A two-pad part carries its
-body strip in every run (L'(w, h_s) x the pad pitch, `branch.py` `_body_h`), which more than covers the form: with
-the strip kept (`validated.path_l_with_body`) the 2D chain reads 33 to 82 % above FastHenry on each, so a two-pad part
-is not flagged; a part with more than two pads carries no strip and reads low, so the plane run flags such a port
-(`paths.find_plate_pads`: a part with pads on the rail and its reference other than a two-pad part, one with exactly two
-pads, one on each net, whose pad of either net lies on its plate on the part's layer, whatever its vias or plated
-hole, a relief pad aside; a CAUTION naming the miss), and its rail's verdict is NOT SIGNED OFF, never PASS (FAIL stays FAIL). It flags no
-port of any path deck, as every deck's C1 is a two-pad part. No measured via clears the form:
-path_plate_pad_p4_via_in2 (held out; p4 with a VDD via in the VDD pad into an In2 VDD plate and a second one by the far
-short) reads 293.9 pH against FastHenry's 522.0, −43.69 %, a known-limit row like the other four.
-path_bridge_two_nets (R3b.7 (c): the plane model sums the two crossings in series) is gated like every other row (ruling
-R10.1): it reads 0.940 x FastHenry, 6.0 % low (0.975 x while the 2D side carried the body strip the deck lacks), so a
-two-net bridge's L reads about 6 % low (Kria's R156 bridge about 19 pH). At run time `paths_validated` (case 9) holds
-the 14 required cases to the same 15 % and 8 % mean, and `plane_model_validated` (case 9a, every run) holds
-path_on_plate_gnd_vias, the pad on its own plate.
+1.12, 2, 3 and 4 mm from its GND pad, whose two vias enter In1; and the held-out path_plate_pad_p4_via_in2). The 2D
+chain has no term for the plate copper between such a pad and the return's entry, so it reads 327.4 pH at every pitch
+against FastHenry's 384 to 729 pH; path_plate_pad_p112 (−14.78 %) is inside 15 %, the other three outside. A two-pad
+part carries its body strip in every run (L'(w, h_s) x the pad pitch, `branch.py` `_body_h`), which more than covers
+the form: with the strip kept (`validated.path_l_with_body`) the 2D chain reads 33 to 82 % above FastHenry on each, so
+a two-pad part is not flagged; a part with more than two pads carries no strip and reads low, so the plane run flags
+such a port (`paths.find_plate_pads`: a part with pads on the rail and its reference other than a two-pad part, one
+with exactly two pads, one on each net, whose pad of either net lies on its plate on the part's layer, whatever its
+vias or plated hole, a relief pad aside; a CAUTION naming the miss), and its rail's verdict is NOT SIGNED OFF, never
+PASS (FAIL stays FAIL). It flags no port of any path deck, as every deck's C1 is a two-pad part. No measured via
+clears the form: path_plate_pad_p4_via_in2 (held out; p4 with a VDD via in the VDD pad into an In2 VDD plate and a
+second one by the far short) reads 293.9 pH against FastHenry's 522.0, −43.69 %, a known-limit row like the other
+four. path_bridge_two_nets (R3b.7 (c): the plane model sums the two crossings in series) is gated like every other row
+(ruling R10.1): it reads 0.940 x FastHenry, 6.0 % low (0.975 x while the 2D side carried the body strip the deck
+lacks), so a two-net bridge's L reads about 6 % low (Kria's R156 bridge about 19 pH). At run time `paths_validated`
+(case 9) holds the 14 required cases to the same 15 % and 8 % mean, and `plane_model_validated` (case 9a, every run)
+holds path_on_plate_gnd_vias, the pad on its own plate.
 Stack F.Cu | h | In1 | 0.2 | In2 | 0.2 | B.Cu, 35 um copper, h 0.2 mm unless named.
 
 | Case | Copper | FastHenry (pH) | plane model before Task 5 (pH) | error | plane model (pH) | error |

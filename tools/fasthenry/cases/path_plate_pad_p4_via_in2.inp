@@ -1,4 +1,4 @@
-* path case path_plate_pad_p4_via_in2: path_plate_pad_p4 with a VDD plate on In2, a via in C1's VDD pad into it through a clearance of the In1 GND plate, and a second such via beside the far short (held out) (tools/fasthenry/make_cases.py)
+* path case path_plate_pad_p4_via_in2: path_plate_pad_p4 with a VDD plate on In2, a via in C1's VDD pad into it through a clearance of the In1 GND plate, and a second such via beside the far short (held out): a known limit of the plate-pad form (tools/fasthenry/make_cases.py)
 .units mm
 .default sigma=58000
 

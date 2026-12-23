@@ -1926,23 +1926,30 @@ def _deep(x0=-10.0):
                       ["VDD", "In2.Cu", x0, -5, 10, 5]]}
 
 
-@pytest.mark.parametrize("vias, holes, tht, change", [
-    ([_via("VDD", -3, 0, "F.Cu", "B.Cu")], [_antipad(-3, 0)], False, {}),  # no other VDD plate: a dead end
-    ([], [_antipad(-3, 0)], True, {}),  # the pin's own plated hole, a dead end too
-    ([_via("VDD", -3, 0, "F.Cu", "In2.Cu")], [_antipad(-3, 0)], False, _deep()),  # into a deeper VDD plate over it
-    ([_via("VDD", -3, 0, "F.Cu", "In2.Cu")], [_antipad(-3, 0)], False, _deep(0.0)),  # that plate not there
-    ([_via("VDD", -3, 0.8, "F.Cu", "In2.Cu")], [_antipad(-3, 0.8)], False, _deep()),  # beside the pin
-    ([_via("VDD", -3, 0, "In2.Cu", "B.Cu")], [], False, _deep()),  # under the pin, not reaching F.Cu
+_THT = {"drill": 0.3 * MM, "layers": ("F.Cu", "In1.Cu", "In2.Cu", "B.Cu")}
+
+
+@pytest.mark.parametrize("vias, holes, pin, change", [
+    ([_via("VDD", -3, 0, "F.Cu", "B.Cu")], [_antipad(-3, 0)], {}, {}),  # no other VDD plate: a dead end
+    ([], [_antipad(-3, 0)], _THT, {}),  # the pin's own plated hole, a dead end too
+    ([_via("VDD", -3, 0, "F.Cu", "In2.Cu")], [_antipad(-3, 0)], {}, _deep()),  # into a deeper VDD plate over it
+    ([_via("VDD", -3, 0, "F.Cu", "In2.Cu")], [_antipad(-3, 0)], {}, _deep(0.0)),  # that plate not there
+    ([_via("VDD", -3, 0.8, "F.Cu", "In2.Cu")], [_antipad(-3, 0.8)], {}, _deep()),  # beside the pin
+    ([_via("VDD", -3, 0, "In2.Cu", "B.Cu")], [], {}, _deep()),  # under the pin, not reaching F.Cu
+    # a 0.5 mm pin inside its own via's 0.8 mm antipad of the facing GND plate
+    ([_via("VDD", -3, 0, "F.Cu", "In2.Cu")], [_antipad(-3, 0)], {"size": (0.5 * MM, 0.5 * MM)}, _deep()),
+    # a through-hole pin, 1.7 mm pad and 1.0 mm drill, in a 2.1 mm antipad of the facing GND plate
+    ([], [["In1.Cu", -4.05, -1.05, -1.95, 1.05]], {**_THT, "size": (1.7 * MM, 1.7 * MM), "drill": 1.0 * MM}, {}),
 ], ids=["via-in-pad", "plated-hole", "via-into-deeper-plate", "deeper-plate-elsewhere",
-        "via-beside-pad", "via-below-its-layer"])
-def test_plate_pad_pin_is_flagged_whatever_its_via(vias, holes, tht, change):
+        "via-beside-pad", "via-below-its-layer", "pad-inside-its-antipad", "through-hole-in-wide-antipad"])
+def test_plate_pad_pin_is_flagged_whatever_its_via(vias, holes, pin, change):
     """A pin of a multi-pin part lying on its plate is flagged whatever its vias or plated hole: a dead end, a via
     into a deeper plate of its net that covers it (a second cavity of that net: path_plate_pad_p4_via_in2 reads as
-    low with one), a via beside the pin or one that does not pass its layer. No measured via clears the form."""
+    low with one), a via beside the pin or one that does not pass its layer. No measured via clears the form. Nor does
+    a pin smaller than the antipad the facing plate cuts round its own via or barrel: that antipad is no hole of the
+    pin's plate."""
     board = _pins_board(holes=holes, vias=vias, **change)
-    if tht:
-        board = replace(board, pads=[replace(p, drill=0.3 * MM, layers=("F.Cu", "In1.Cu", "In2.Cu", "B.Cu"))
-                                     if p.number == "1" else p for p in board.pads])
+    board = replace(board, pads=[replace(p, **pin) if p.number == "1" else p for p in board.pads])
     ports, kept, notes = _plate_flagged(board, PINS_SPEC)
     (u1,) = ports
     assert u1.kind == "load" and u1.nodes

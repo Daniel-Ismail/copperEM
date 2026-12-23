@@ -8504,7 +8504,7 @@
    "geometry": {
     "name": "path_plate_pad_p4_via_in2",
     "kind": "path",
-    "what": "path_plate_pad_p4 with a VDD plate on In2, a via in C1's VDD pad into it through a clearance of the In1 GND plate, and a second such via beside the far short (held out)",
+    "what": "path_plate_pad_p4 with a VDD plate on In2, a via in C1's VDD pad into it through a clearance of the In1 GND plate, and a second such via beside the far short (held out): a known limit of the plate-pad form",
     "stack": {
      "t_mm": 0.035,
      "gaps_mm": [

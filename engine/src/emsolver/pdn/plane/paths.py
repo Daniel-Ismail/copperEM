@@ -53,7 +53,9 @@ convention) and reads low. The misses that the notes and the verdict quote are t
 body strip; a part with more pins reads its own figure (path_plate_pad_p4 with a third SW pad reads 368.6 pH, -49 %).
 A local field solve is to replace these figures. So a port is in the form where its part has a pad on spec.net and one
 on spec.ref_net, is not a two-pad part, and has a pad of either net on the port's mounting layer that lies on a plate
-of its net there (_plate_at), whatever its vias or plated hole. A part with pads of one net alone (a 0R link on its
+of its net there, whatever its vias or plated hole. That plate is taken with the pad's own via antipads filled back:
+the copper within PAD_ON_PLATE_TOL_M of _Ctx.plate (every hole that holds a via or plated hole of the net filled), not
+of Cavity.poly, which carries the antipad the facing plate cuts round the pad's own via or barrel. A part with pads of one net alone (a 0R link on its
 plate, rule A: Kria's R161, R162, R156) takes its return under its pad and is not in the form; one rail pin on its plate
 is enough (that pin's share of the current is in the form: conservative). A pad in Port.relief is the relief form's
 alone, named once. Such a port keeps its nodes and islands, carries Port.plate_pads and a CAUTION, and its rail is not
@@ -2049,9 +2051,11 @@ def find_plate_pads(board: Board, spec: RailSpec, cavities: list[Cavity], ports:
     - has a pad on spec.net and one on spec.ref_net (a part with pads of one net alone, a 0R link on its plate, rule A,
       takes its return under its pad);
     - is not a two-pad part (branch.is_two_pad, _body_h's rule: such a part carries its body strip);
-    - and has a pad of spec.net or spec.ref_net on the port's mounting layer that lies on a plate of its net there
-      (_plate_at), whatever its vias or plated hole, and that is not in Port.relief (a relief pad is the relief form's,
-      named once, by its note).
+    - and has a pad of spec.net or spec.ref_net on the port's mounting layer that lies on a plate of its net there,
+      whatever its vias or plated hole, and that is not in Port.relief (a relief pad is the relief form's, named once,
+      by its note). That plate is _Ctx.plate's, with the holes that hold a via or plated hole of the net filled back:
+      the pad's own via antipads are no holes of its plate, however wide (Cavity.poly, _plate_at's, has the facing
+      plate's).
     Any other port is returned as given. A classifier only: no port's nodes, branches or islands change."""
     ctx = _Ctx(board, spec, cavities, ports)
     out: list[Port] = []
@@ -2061,8 +2065,10 @@ def find_plate_pads(board: Board, spec: RailSpec, cavities: list[Cavity], ports:
         found: dict[str, list[str]] = {}  # net -> pad numbers
         if {spec.net, spec.ref_net} <= {q.net for q in pads} and not is_two_pad(pads, spec.net, spec.ref_net):
             for net in dict.fromkeys((spec.net, spec.ref_net)):
+                plate = ctx.plate(port.layer, net)
                 nums = [q.number for q in pads if q.net == net and port.layer in q.layers
-                        and q.number not in port.relief and _plate_at(ctx, q, net, port.layer)]
+                        and q.number not in port.relief
+                        and shapely.distance(plate, pad_polygon(q)) <= PAD_ON_PLATE_TOL_M]
                 if nums:
                     found[net] = list(dict.fromkeys(nums))
         if not found:
