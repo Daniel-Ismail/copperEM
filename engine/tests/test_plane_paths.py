@@ -1122,6 +1122,48 @@ def test_both_nets_split_sum_their_crossings_in_series(monkeypatch):
     assert caution[0].severity == "caution" and caution[0] in b.notes
 
 
+def _series_not_spd(monkeypatch):
+    """_Made.select gives None inside _Made.in_series alone, as _ref_to does where the moved reference leaves a matrix
+    that is not symmetric positive definite: the two-net group's series step meets such a reference."""
+    select, in_series, inside = paths._Made.select, paths._Made.in_series, []
+
+    def not_spd(self, keep):
+        return None if inside else select(self, keep)
+
+    def series(self, *args, **kw):
+        inside.append(1)
+        try:
+            return in_series(self, *args, **kw)
+        finally:
+            inside.pop()
+
+    monkeypatch.setattr(paths._Made, "select", not_spd)
+    monkeypatch.setattr(paths._Made, "in_series", series)
+
+
+def test_series_bridge_whose_moved_reference_is_not_spd_is_left_out(monkeypatch):
+    """M3b.11: where the two-net group's series step cannot move the carrier's reference (the reduced matrix is not
+    symmetric positive definite, _Made.select None), the group's bridge is left out with a CAUTION saying why, as a
+    group that reaches no other piece is: no exception, no series bridge, its ports coupled to the rest only through
+    the planes' capacitance; and the rail still runs on the plane model."""
+    from emsolver.pdn.elements import Vrm
+    from emsolver.pdn.plane import run as pr
+
+    board = _joined_split_board()  # its carrier's reference moves to B: the series step selects
+    assert len(_bridges(board, SPEC_U1)[0]) == 1
+    _series_not_spd(monkeypatch)
+    bridges, notes, _, _ = _bridges(board, SPEC_U1)
+    assert bridges == []
+    assert not [n for n in notes if "summed in series" in n or "in series:" in n or "reaches no other piece" in n]
+    left = [n for n in notes if "series reduction" in n]
+    assert len(left) == 1 and left[0].severity == CAUTION
+    assert re.fullmatch(r"(F\.Cu|In1\.Cu) plate piece at \(-15, 0\) mm joins the rest of its planes through its VDD "
+                        r"and GND crossings, but their series reduction is not positive definite: the bridge is left "
+                        r"out, and its ports couple to the rest only through the planes' capacitance", left[0])
+    r = pr.run_pdn_plane(board, SPEC_U1, [], Vrm(1e-3, 1e-9, "default"), 10.0, 100e6)
+    assert r.model == "2d" and np.all(np.isfinite(r.z)) and any("series reduction" in w for w in r.warnings)
+
+
 def test_series_bridge_keeps_the_notes_of_the_crossing_it_carries(monkeypatch):
     """R3b.7 (c): the island that carries the other net's crossing in series carries that crossing's build notes too:
     with the VDD search stopped by the cell budget (forced here), the GND bridge (the larger L, the one stamped) has

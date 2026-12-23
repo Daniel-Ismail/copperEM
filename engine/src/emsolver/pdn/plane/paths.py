@@ -232,7 +232,12 @@ port <ref> has no node on the planes: plate pieces were not checked for bridges"
   group where it has one (else on the sign-off side, else another group's), and the other net's R and L are added to
   every element of the group's terminal block: the crossings in series, so the group-tied R and L are the sums. This
   reads about 6 % low against FastHenry (path_bridge_two_nets: 0.940 x, a gated row, ruling R10.1), the optimistic
-  side for sign-off, flagged by a CAUTION.
+  side for sign-off, flagged by a CAUTION. Where moving the reference leaves a matrix that is not symmetric positive
+  definite (_Made.in_series None), the group gets no bridge, as one not joined: its entries are open in every island
+  (so are the groups joined only through it), with a CAUTION "<plate layer> plate piece at (x, y) mm joins the rest
+  of its planes through its <net_a> and <net_b> crossings, but their series reduction is not positive definite: the
+  bridge is left out, and its ports couple to the rest only through the planes' capacitance" (the stamped net's
+  plate layer) in place of the not-joined one.
 - Notes: one INFO per floating group of a bridge, "<plate layer> plate piece at (x, y) mm joins the rest of the <net>
   planes through <mm> mm of copper: <R> mOhm, <L> nH": R and L of the group's entries tied together, every other entry
   of the bridge at 0 (1 / the sum of the group's block of the reduced conductance and inverse-L matrices); mm the
@@ -1698,13 +1703,16 @@ class _Made:
         return self.select([ref, *(q for q in keep if q != ref)])
 
     def in_series(self, g: int, sign: int, r: float, lh: float, path: dict[str, float], builds: tuple[int, ...]
-                  ) -> _Made:
+                  ) -> _Made | None:
         """The island with R r and L lh added to every element of group g's terminal block (ruling R3b.7 (c)), once
         referenced to an entry on the sign-off's group where it has one (else on its side, else another group's):
-        the other net's crossing (made by `builds`) in series with g's."""
+        the other net's crossing (made by `builds`) in series with g's. None where that reference leaves a matrix that
+        is not symmetric positive definite (select): _assemble then leaves the group out."""
         ref = max(range(len(self.entries)), key=lambda q: (self.group[q] != g, self.group[q] == sign, self.sign[q],
                                                              self.shares[q], -q))
         m = self.select([ref, *(q for q in range(len(self.entries)) if q != ref)]) if ref else self
+        if m is None:
+            return None
         gi = [q - 1 for q, x in enumerate(m.group) if x == g]
         rr, ll = m.r.copy(), m.l.copy()
         rr[np.ix_(gi, gi)] += r
@@ -2667,6 +2675,7 @@ def _assemble(pieces: _Pieces, nets: dict[int, tuple[str, ...]], order: tuple[st
             bad = new
 
     made, bad = settle(made, {g for g in pieces.floating if not all(g in joined[n] for n in nets[g])})
+    unreduced: dict[int, str] = {}  # a two-net group whose series step failed (in_series None): its stamped net
     for g in pieces.floating:  # two nets: the larger L's island carries the other net's R and L in series
         if g in bad or len(nets[g]) < 2:
             continue
@@ -2688,8 +2697,13 @@ def _assemble(pieces: _Pieces, nets: dict[int, tuple[str, ...]], order: tuple[st
             for k in ks:
                 if k != carrier:
                     made[k] = made[k].without({q for q, x in enumerate(made[k].group) if x == g})
-        made[carrier] = made[carrier].in_series(g, sign, vals[other][0], vals[other][1],
-                                                {n: vals[n][2] for n in nets[g]}, carried)
+        joined_up = made[carrier].in_series(g, sign, vals[other][0], vals[other][1],
+                                            {n: vals[n][2] for n in nets[g]}, carried)
+        if joined_up is None:  # its entries are opened with the bad groups' below
+            bad.add(g)
+            unreduced[g] = stamped
+            continue
+        made[carrier] = joined_up
     made, bad = settle([m for m in made if m], bad)
     # keys, notes
     count = dict.fromkeys(order, 0)
@@ -2744,7 +2758,13 @@ def _assemble(pieces: _Pieces, nets: dict[int, tuple[str, ...]], order: tuple[st
         out.append(PathIsland(key, m.net, (), entries, tuple(m.plate_l), m.r, m.l, m.t_eff, (), (), (),
                               (*mine, *own), tuple(m.shares), m.window, m.cells))
     for g in pieces.floating:
-        if g in bad:
+        if g in unreduced:
+            na, nb = order
+            notes.append(Note(f"{pieces.where(g, unreduced[g])} joins the rest of its planes through its {na} and {nb} "
+                              f"crossings, but their series reduction is not positive definite: the bridge is left "
+                              f"out, and its ports couple to the rest only through the planes' capacitance", CAUTION,
+                              net=unreduced[g]))
+        elif g in bad:
             for net in [n for n in nets[g] if g not in joined[n]] or nets[g]:
                 w, stop = last.get((g, net), (PATH_WINDOW_MAX_M, False))
                 budget = f" (search stopped at {w * 1e3:.0f} mm: cell budget)" if stop else ""
