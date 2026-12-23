@@ -52,6 +52,16 @@ P4 = CASES["path_plate_pad_p4"]
 P4_GEO = P4["geometry"]
 
 
+def _zero_ohm(other: str) -> dict:
+    """p4's copper with C1 replaced by R1, a 0R link with no via: its pad 1 on the F.Cu VDD plate, its pad 2 of net
+    `other` where C1's GND pad was (VDD: on the plate too, p4's holes left out; SW: in p4's hole there), its port
+    across pad 1 and the In1 plate under it (the VRM's)."""
+    return _case("path_plate_pad_p4", pads=[["R1", "1", "VDD", "F.Cu", -5, 0, 1.0, 1.0],
+                                            ["R1", "2", other, "F.Cu", -1, 0, 1.0, 1.0]],
+                 vias=[], ports=[["R1", ["pad", "R1", "1"], ["under", "In1.Cu"]]], roles={"vrm": "R1"},
+                 holes=P4_GEO["holes"] if other == "SW" else [])
+
+
 def test_constants_are_the_plans():
     assert (window.R_RET_M, window.MARGIN_MIN_M, window.MARGIN_PER_D) == (3e-3, 2e-3, 10.0)
     assert (window.RING_PITCH_M, window.RING_DRILL_M) == (0.5e-3, 0.3e-3)
@@ -92,6 +102,20 @@ def test_window_refuses_what_it_cannot_draw():
     board, spec, cavs, ports, islands = _deck(CASES["path_strip_w0.2_h0.1"])
     with pytest.raises(ValueError, match="on its plate"):
         window.window_board(board, spec, cavs, ports[0], False, islands=islands)
+
+
+@pytest.mark.parametrize("other", ["SW", "VDD"])
+def test_window_refuses_a_part_without_both_nets(other):
+    """A port whose window holds no pad of spec.net or none of spec.ref_net has no window problem (ruling R1.2): the
+    0R link of test_local_ports (_zero_ohm), its pad 1 on the F.Cu VDD plate and no GND pad. window_board and
+    whole_board both refuse it, naming the part and the missing net."""
+    board, spec, cavs, ports, islands = _deck(_zero_ohm(other))
+    with pytest.raises(ValueError) as got:
+        window.window_board(board, spec, cavs, ports[0], False, islands=islands)
+    assert str(got.value) == "R1: the window holds no GND pad"
+    with pytest.raises(ValueError) as got:
+        window.whole_board(board, spec, cavs, ports[0], False, ())
+    assert str(got.value) == "R1: the window holds no GND pad"
 
 
 def _ring_rules(w) -> None:
@@ -162,6 +186,23 @@ def test_window_holds_the_islands():
     assert not all(box(*alone.bbox).covers(p) for p in entries)
 
 
+def test_window_reaches_the_plate_of_a_via_in_the_pad():
+    """path_plate_pad_p4_via_in2: C1's VDD pad holds V2, a VDD via from F.Cu to the In2 VDD plate through a clearance
+    of the In1 GND plate. V2 is a stitch, not a port node (the port's nodes are its GND vias, on the F.Cu/In1 cavity),
+    yet the port's current enters In2 there (ruling R1.1): W's layers reach In2, the window holds the In2 VDD plate
+    inside W, and V2 keeps its real span. p4, with no via in that pad, stays on F.Cu and In1."""
+    case = CASES["path_plate_pad_p4_via_in2"]
+    _, _, _, ports, _ = _deck(case)
+    assert {n.cavity for n in ports[0].nodes} == {0}
+    board, _, wboard, w = _window(case)
+    assert w.layers == ("F.Cu", "In1.Cu", "In2.Cu")
+    want = copper(board, "In2.Cu", "VDD").intersection(box(*w.bbox)).area
+    assert want > 0 and copper(wboard, "In2.Cu", "VDD").area == pytest.approx(want, abs=1e-12)
+    v2 = [v for v in board.vias if v.net == "VDD" and v.center == pytest.approx((-5e-3, 0.0))]
+    assert len(v2) == 1 and v2[0].layers == ("F.Cu", "In2.Cu") and v2[0] in wboard.vias
+    assert _window(P4)[3].layers == ("F.Cu", "In1.Cu")
+
+
 # p4's copper with copper of both nets across W's right edge (x = 1.5 mm): a VDD track on In1 in a channel of the GND
 # plate, a GND via whose centre is in W and whose pad is not, one whose centre is outside and whose pad reaches in
 # (each in a clearance of the F.Cu VDD plate), a pad of another part crossing the edge with its centre in W, and one
@@ -228,10 +269,7 @@ def test_local_ports():
                         holes=[*P4_GEO["holes"], ["F.Cu", -5.62, 0.88, -4.38, 2.12]]))
     assert paths.local_ports(*third[:4]) == paths.local_ports(*third[:4], two_pad=False) == {"C1": "multi_pin"}
     for other in ("SW", "VDD"):
-        link = _deck(_case("path_plate_pad_p4", pads=[["R1", "1", "VDD", "F.Cu", -5, 0, 1.0, 1.0],
-                                                      ["R1", "2", other, "F.Cu", -1, 0, 1.0, 1.0]],
-                           vias=[], ports=[["R1", ["pad", "R1", "1"], ["under", "In1.Cu"]]], roles={"vrm": "R1"},
-                           holes=P4_GEO["holes"] if other == "SW" else []))
+        link = _deck(_zero_ohm(other))
         assert link[3][0].connection == "on_plate" and paths.local_ports(*link[:4]) == {}, other
     assert paths.local_ports(*_deck(CASES["path_strip_w0.2_h0.1"])[:4]) == {}
 

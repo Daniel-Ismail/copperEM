@@ -13,7 +13,11 @@ grown by the margin m = max(MARGIN_MIN_M, MARGIN_PER_D d_max) (or the margin giv
 the board's outline. d_max is the largest Cavity.d of the cavities the port's current enters: its nodes' cavities and
 its islands' entries'.
 
-Layers. Every copper layer from the mounting layer to the farthest plate of those cavities, in stack order.
+Layers. Every copper layer from the mounting layer to the farthest plate of those cavities and of the plates entered
+by the vias in the family pads, in stack order (ruling R1.1: such a via is where the port's current enters, a port
+node or not; path_plate_pad_p4_via_in2's via in C1's VDD pad, to the In2 VDD plate, is a stitch). A via in a pad: one
+of spec.net or spec.ref_net whose centre comes within PAD_ON_PLATE_TOL_M of the pad's polygon (geometry.pad_polygon);
+it enters each plate of its net (_Ctx.plate) on a layer of its span that its pad comes within PAD_ON_PLATE_TOL_M of.
 
 Contents (the window Board). The copper of spec.net and spec.ref_net on those layers, clipped to W: for each such
 (layer, net), geometry.copper of the window Board is the board's geometry.copper inside W (the area test of
@@ -25,7 +29,9 @@ engine/tests/test_local_window.py bounds this), and nothing of the window Board 
   WindowSpec.plus and minus; any other part's are copper); one that crosses W's edge is clipped (a custom pad, its
   polygon inside W in its own frame; its size, angle and drill kept). A pad whose centre lies outside W is edge
   copper, no pad: a multi-pin part's pads outside W are left out of the window problem, so its pads in W carry all
-  of the port's current there (§5: the conservative side where ΔL > 0);
+  of the port's current there (§5: the conservative side where ΔL > 0). A window that holds none of the part's pads
+  of spec.net, or none of spec.ref_net, is refused (ruling R1.2: a part with pads of one net alone, a 0R link in the
+  relief form);
 - vias and plated holes (pads with a drill) of the two nets whose centres lie in W and whose span meets W's layers,
   with their real spans (geometry.copper draws a via's pad only on a layer where its net has copper, so a span past
   W's layers draws nothing there). A via whose pad crosses W's edge keeps its centre, drill and span; its pad shrinks
@@ -83,7 +89,7 @@ from ...mounting import _width_across
 from ..branch import is_two_pad
 from ..cavities import Cavity, _polygons, hole_key
 from ..paths import PathIsland, _Ctx, _on_its_plate
-from ..ports import Port
+from ..ports import PAD_ON_PLATE_TOL_M, Port
 
 # The window's constants (§5, §11). They are the design's values; the convergence gate (§8.5: ΔL's change with m and
 # R_RET doubled, within 3 % of L_2D(W)) is the measurement that holds them, recorded with its rows.
@@ -126,7 +132,8 @@ def window_board(board: Board, spec: RailSpec, cavities: list[Cavity], port: Por
     """The window problem of `port` (a kept port of the plane run in the local correction set, as find_reliefs
     returns it) on `board` (module docstring): its window Board and WindowSpec. islands: the run's path islands (the
     port's own are found among them); margin None: max(MARGIN_MIN_M, MARGIN_PER_D d_max). ValueError where body is
-    set and the part is no two-pad part, where the port has no family pad, or where it enters no cavity."""
+    set and the part is no two-pad part, where the port has no family pad, where it enters no cavity, or where W
+    holds none of the part's pads of spec.net or none of spec.ref_net."""
     ctx = _Ctx(board, spec, cavities, [port])
     pads = [q for q in board.pads if q.ref == port.ref]
     two = _two_pad(port, pads, spec, body)
@@ -150,7 +157,8 @@ def window_board(board: Board, spec: RailSpec, cavities: list[Cavity], port: Por
         ox, oy = np.asarray(board.outline, dtype=np.float64).T
         bbox = (max(bbox[0], float(ox.min())), max(bbox[1], float(oy.min())),
                 min(bbox[2], float(ox.max())), min(bbox[3], float(oy.max())))
-    layers = _span(board.stackup, [port.layer, *(n for c in entered for n in (c.upper, c.lower))])
+    layers = _span(board.stackup, [port.layer, *(n for c in entered for n in (c.upper, c.lower)),
+                                   *_via_plates(ctx, family)])
     return _window(board, spec, cavities, port, pads, body, bbox, layers, None, d_max, m, r_ret, clip=True)
 
 
@@ -158,7 +166,8 @@ def whole_board(board: Board, spec: RailSpec, cavities: list[Cavity], port: Port
                 shorts: Sequence[Short]) -> tuple[Board, WindowSpec]:
     """A deck solved whole (module docstring): `board`'s copper of the two nets on every layer from the port's
     mounting layer to the farthest cavity plate or copper of them, not clipped; bbox the outline's bounding box; the
-    closure `shorts`, the deck's own. d_max is the largest Cavity.d of the cavities in those layers."""
+    closure `shorts`, the deck's own. d_max is the largest Cavity.d of the cavities in those layers. ValueError
+    where it holds none of the part's pads of spec.net or none of spec.ref_net (window_board's refusal)."""
     pads = [q for q in board.pads if q.ref == port.ref]
     _two_pad(port, pads, spec, body)
     st = board.stackup
@@ -253,6 +262,27 @@ def _held(ctx: _Ctx, board: Board, port: Port, pads: list[Pad], family: list[Pad
     return held
 
 
+def _via_plates(ctx: _Ctx, family: list[Pad]) -> list[str]:
+    """The plate layers entered by the vias in the family pads (module docstring: Layers; ruling R1.1)."""
+    st = ctx.st
+    polys = [pad_polygon(q) for q in family]
+    out: list[str] = []
+    for net in dict.fromkeys((ctx.net, ctx.ref_net)):
+        vias = ctx.idx.vias.get(net, ())
+        if not vias:
+            continue
+        xy = shapely.points(np.asarray([v.center for v in vias], dtype=np.float64))
+        held = np.zeros(len(vias), dtype=bool)
+        for g in polys:
+            held |= shapely.distance(g, xy) <= PAD_ON_PLATE_TOL_M
+        plates = dict.fromkeys(ctx.plate_layer(c, net) for c in ctx.cavities)
+        for k in np.flatnonzero(held):
+            lo, hi = sorted(st.index(n) for n in vias[k].layers)
+            out += [n for n in plates if lo <= st.index(n) <= hi and n not in out
+                    and shapely.distance(ctx.plate(n, net), xy[k]) <= vias[k].diameter / 2 + PAD_ON_PLATE_TOL_M]
+    return out
+
+
 def _span(st: Stackup, names: list[str]) -> tuple[str, ...]:
     """Every copper layer from the nearest to the farthest of `names` (stackup indices), in stack order."""
     k = [st.index(n) for n in names]
@@ -274,6 +304,9 @@ def _window(board: Board, spec: RailSpec, cavities: list[Cavity], port: Port, pa
     wboard = replace(wboard, sha256=_sha(_board_part(wboard)))
     keys = {net: tuple(dict.fromkeys(f"{q.ref}:{q.number}" for q in wpads if q.ref == port.ref and q.net == net))
             for net in nets}
+    for net in nets:
+        if not keys[net]:
+            raise ValueError(f"{port.ref}: the window holds no {net} pad")
     strip = None
     if body:
         a, b = (next(q for q in pads if q.net == net) for net in nets)
