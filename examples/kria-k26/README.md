@@ -54,8 +54,9 @@ unconfirmed, and its result carries UNVALIDATED notes. Every rail runs on the
 2D plane model: each regulator link is a node of the F.Cu rail plate it is soldered to, and every decap is a port,
 through its own vias or through the copper paths outside the plates, including the three with vias on one net and
 only off-plate copper on the other (J_SOM240_1, C46, C56). J_SOM240_1's rail pads join their plate through thermal
-spokes, a form the 2D model reads low: it carries a caution, and SOM_5V0 would not be signed off on it even if its
-checks passed.
+spokes drawn as 0.2 mm tracks, a form the 2D model reads low. The run flags it by that copper (it flags spokes stored
+in a zone's fill too, by the zone's pad connection or the plate copper round the pad): it carries a caution, and
+SOM_5V0 would not be signed off on it even if its checks passed.
 [docs/kria-k26-plane-model.md](../../docs/kria-k26-plane-model.md) compares each rail with the legacy model and lists
 the limits that touch it. The full numbers are locked in `engine/tests/data/kria_k26_reference.json`.
 

@@ -22,8 +22,8 @@ reads low.
   and the elements attached at their ports. The resistance of the plates and paths is in the model.
 - **Plane model, flat branch**: the plane model as it was before the mixed path ports, with the SOM connector
   J_SOM240_1, C46 and C56 each on the flat 300 pH default branch instead of its copper. Everything else is as in the
-  plane model of that time, which also predates the near-field change for stitches attached at the nearest copper
-  (Known limits, item 4): that change moves the plane model's |Z| here by 1 % at most.
+  plane model of that time, which also predates the near-field change for vias (stitches or port vias) whose spread
+  the mesh moved or cut (Known limits, item 4): that change moves the plane model's |Z| here by 1 % at most.
 - |Z| is |Z_in| at the rail's sign-off load (J_SOM240_1, U17, U17), both models on the same frequencies. The 1, 10,
   50 and 100 MHz values are the reference's points (its "50 MHz" point is 50.12 MHz on PS_3V3 and PS_1V2, the sweep's
   nearest); 100 kHz is from the same runs.
@@ -93,11 +93,14 @@ node (C115-C118, C244, C245, C12, C49) now carry their body strip on their tie a
 their path R and L above are unchanged.
 
 **The SOM connector J_SOM240_1 is in the relief form, so SOM_5V0 is not signed off on it.** Its SOM_5V0 pads C59,
-C60 and D60 reach the F.Cu fill only through thermal spokes. That relief copper, the three pads and their spokes, is
-0.38 mm² of F.Cu copper over the In1.Cu GND plane, within 1 mm of the plate, holding no SOM_5V0 via and lying outside
-the SOM_5V0 fill (its pads A59, A60 and B60 sit on copper that holds SOM_5V0 vias). It is the copper the model reads
-about 30 % low: against FastHenry the plane model reads that form 31.4 % low (path_mixed_rail_spokes) and 30.1 % low
-(the held-out path_mixed_rail_spokes_far), and no physical fix was found. The run adds a CAUTION on the port, and the
+C60 and D60 reach the F.Cu fill only through thermal spokes drawn as 0.2 mm tracks, not as spokes of the zone's own
+fill. That relief copper, the three pads and their spokes, is 0.38 mm² of F.Cu copper over the In1.Cu GND plane,
+within 1 mm of the plate, holding no SOM_5V0 via and lying outside the SOM_5V0 fill (its pads A59, A60 and B60 sit on
+copper that holds SOM_5V0 vias): the run flags it by that copper (the rule for spokes drawn as tracks; spokes stored
+in the zone's fill are flagged by the zone's pad connection or by the plate copper round the pad, Known limits, item
+1). It is the copper the model reads about 30 % low: against FastHenry the plane model reads that form 31.4 % low
+(path_mixed_rail_spokes) and 30.1 % low (the held-out path_mixed_rail_spokes_far), the same copper with its spokes in
+the fill 30.7 and 31.2 % low, and no physical fix was found. The run adds a CAUTION on the port, and the
 report never gives such a rail PASS: NOT SIGNED OFF with that reason, unless it fails. SOM_5V0 fails (75.1 mΩ at
 50 MHz against 66.7 mΩ), and since the form reads low, a model without the miss would read the load's loop higher,
 not lower. C46's and C56's GND tracks are the track form, which the model holds within the gate (path_mixed_gnd_trace
@@ -158,7 +161,7 @@ Path port: C12, 12.1 mm of PS_3V3 and 13.8 mm of GND copper, 16.7 mΩ, 2.88 nH, 
 ports").
 
 Why the curves differ:
-- **100 kHz and 1 MHz: the plates' resistance.** R162 is 72 mm from U17 through 46.8 mΩ of plate, and the rail's 27.5
+- **100 kHz and 1 MHz: the plates' resistance.** R162 is 72 mm from U17 through 46.7 mΩ of plate, and the rail's 27.5
   µF of decaps cannot bypass that at 100 kHz, so Z_in is the plates and the regulator: 46.76 − j4.96 mΩ. At 1 MHz the
   decaps start to carry the current (23.1 − j12.0 mΩ).
 - **10 MHz: spreading.** Most of the legacy model's 8.61 mΩ is its bounding rectangle's spreading term (j9.0 mΩ,
@@ -256,11 +259,13 @@ the real plates of every cavity of the rail. All three are above f_max.
    one the via floor (no mesh below it is built). Between the two, |Z_in| up to f_max moves by up to 7.9 % on SOM_5V0
    (its peaks by 3.7 %), 26.5 % on PS_3V3 (9.3 %; most at 3.2 MHz) and 33.1 % on PS_1V2 (11.6 %; most at 11.2 MHz),
    against limits of 3 % and 1 %, so each rail reports "not converged" with an UNVALIDATED note and signs off on the
-   finer mesh. Earlier versions did not run the check at all: the near field of two stitches that the mesh attached to
-   one copper cell (a stitch outside the plane overlap is attached at the nearest copper) was taken at their true
-   0.7 mm spacing, which made the stitch runs' inductance indefinite (lowest eigenvalue −222 pH on SOM_5V0, −73 pH on
-   PS_3V3). Such a stitch now keeps only its own near field, the runs' inductance is positive definite on every mesh,
-   and SOM_5V0 and PS_3V3 are swept with the modal model instead of a direct solve at every frequency.
+   finer mesh. Earlier versions did not run the check at all: the pair terms of the near field were taken at the vias'
+   true spacing even for a via whose spread the mesh moved or cut (a via outside the plane overlap is attached at the
+   nearest copper; a spread beside a face with no copper is cut), which the mesh holds at its spread. Two stitches
+   attached to one copper cell 0.7 mm apart made the stitch runs' inductance indefinite (lowest eigenvalue −222 pH on
+   SOM_5V0, −73 pH on PS_3V3). Such a via, stitch or port via, now keeps only its own near field, the runs'
+   inductance is positive definite on every mesh, and SOM_5V0 and PS_3V3 are swept with the modal model instead of a
+   direct solve at every frequency.
 5. **Plate resistance below about 15 MHz is overestimated up to 1.5× where a plate is shared by two cavities**
    (SOM_5V0's In4.Cu and In6.Cu, PS_3V3's In2.Cu, In4.Cu and In6.Cu, PS_1V2's In6.Cu; an UNVALIDATED note on each). The
    low-frequency values above lean high.
