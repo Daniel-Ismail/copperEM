@@ -52,7 +52,8 @@ The run.
    note each (_reach_notes): on a plate, "<ref> reaches the <upper>/<lower> plate on its pad"; through islands,
    "<ref> reaches the <upper>/<lower> plate through <mm> mm of copper: <R>, <L>" (an island on each net: "through
    <mm_a> mm of <net_a> copper and <mm_b> mm of <net_b> copper"), and a CAUTION where that path is longer than λ/10
-   at f_max (λ in the dielectric inward of the port's mounting layer: the lumped R and L are approximate there).
+   at f_max (λ in the dielectric on the board's inner side of the island's main layer, PathIsland.main_layer: the
+   lumped R and L are approximate there).
 6. Guard (spec §5.4). Z_in at the sign-off port with the elements attached, and Z_board's self term there less the
    constant (plane-capacitance) modes as both solves carry them, lossy (direct.constant_part: 1 / (j w eps sum_c C_c
    (1 - j tan_d,c)) per constant-mode set, from the solves' own Y'), which leaves the spreading; from the modal model
