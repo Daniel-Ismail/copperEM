@@ -27,6 +27,7 @@ with an answer that does not come from the engine. Run with `pytest validation -
 | Plane model: via pair in 3D | FastHenry via pair across a plane pair, s/r 2.5 and 5 | 5 % at every h of case 2's set | Ruling R11.1; table below. pair_5 +0.1 ... +0.4 %; **pair_2p5 −8.9 ... −9.6 %: misses** (strict xfail, tolerance kept). |
 | Plane model 8: legacy equivalence | the legacy model (`pdn/run.py`) with its plane capacitance as lossy as its modal sum | 1 % \|Z_in\| | Spec §8. Measured 0.054 % (nominal), 0.060 % (ESL × 1.2, derate × 0.8). |
 | Plane model 9: copper paths | FastHenry on the whole chain (`path_cases`): nine 20 mm traces into a plate's edge (w 0.2, 0.5, 2 mm at h 0.1, 0.2, 0.4 mm), an L-shaped trace to a via, a pour leaving through four vias, a trace over a reference two layers away, two decaps on one trace, the ruling cases (R3.8, R3.11, R3.13/R3.14, R2.5, R4.1), and Task 8b's mixed ports and pads on plates (R8.5-R8.7; three held out) | 15 % each, mean \|error\| 8 % | Copper-path plan Tasks 5 and 8b; section "Path islands and pads on plates". Measured −14.31 ... +12.26 %, mean 5.68 % over 26 rows (worst path_pad_over_own_pour −14.31 %): Task 5's 23 (path_bridge_two_nets among them, −6.00 %, ruling R10.1) and Task 8b's mixed port path_mixed_gnd_trace and held-out path_on_plate_gnd_vias, path_on_plate_via_in_pad. Known limits (R8.7, R10.2, not gated): the relief form, path_mixed_rail_spokes −31.41 %, held-out path_mixed_rail_spokes_far −30.11 % (spokes as tracks), path_rail_spokes_in_fill −30.72 %, path_rail_spokes_far_in_fill −31.22 % (the same copper with the spokes in the plate's fill, as KiCad stores them; the plane run flags it and the rail is not signed off). Before Task 5's three fixes in `paths.py`: three cases outside 15 %, mean 10.70 %. |
+| Plane model: via pairs with cut spreads | the same pair on a mesh fine enough that no spread is cut (h = 0.05 mm) | 15 % each (informational rows) | `test_plane_nearfield_cut.py`; section "Via pairs with cut spreads". Measured −13.47 ... +1.33 % (worst: the pair along a slot's side at h = 1 mm). |
 | Path R | ρl/(wt) (the strips; the L-shaped trace with its corner and barrel), FastHenry's DC R (the pour with four vias) | 2 % | Copper-path plan Task 5. Measured 0.00 %, +0.93 %, +1.73 %. |
 | Trace-fed regulator end to end | the DC solver's R (Check 1, 100 kHz); a lumped chain built by hand from references outside the solve: the analytic cavity Z matrix, the island's R and L, the mounting L (Check 2, 100 kHz - 1 MHz) | 5 %; 10 % | Copper-path plan Task 5 (rulings P2: the lower-level pipeline; R5.5: the chain). Measured +1.80 %; −0.03 ... +0.02 %. |
 | Plane model determinism | the same 2D run twice (6-layer GND/VDD/GND, two cavities, BGA load, VRM, three decaps) | bit-identical Z_board, Z_in, band, markers, quality | Sign-off results must be reproducible; one BLAS thread (conftest.py), the plane model's pool (threads.pmap) computes every value as a serial run. `test_plane_determinism.py`. |
@@ -526,6 +527,32 @@ by 1.3 (−1.70 ... +1.56 %), where this one reads −1.64 ... +11.66 % and fail
 the plane's inductance left out, and by about 6 % with the island's L 15 % off or the mounting L 20 % off.
 
 Pads on plates (rule A): `test_pad_on_plate_case_1` stays in `test_plane_rect.py` (ruling P1).
+
+## Via pairs with cut spreads (test_plane_nearfield_cut.py)
+
+A via beside a face with no copper (a hole, a slot, the plate's edge) has its bilinear spread cut on a coarse mesh, or
+is attached at the nearest copper, and the lattice holds its current at the spread, off the via's centre. Such a barrel
+keeps its self term and gets no pair term with another key (`nearfield.py`, "Spreads off their via"): the pair's
+mutual is the lattice's, between the spreads as placed. These rows measure what that costs on the sign-off meshes.
+A 20 x 20 mm plane pair (d 0.1 mm, ideal plates), two port vias of radius 0.01 mm, the loop L at 1 MHz, in five shapes
+round a 1 x 1 mm square hole, a 0.6 x 4 mm slot and the plate's edge. The reference is the same pair at h = 0.05 mm,
+where neither spread is cut (h = 0.0625 mm reads within 0.5 % of it): the model's own converged answer, not an
+outside solver. Each row is printed and held to the common 15 % band; a row with a cut spread must have no pair term,
+and every shape has one at h = 1 mm.
+
+| Shape | Spacing | h 1 mm (cut) | h 0.5 mm | Pair term at the true spacing (before), h 1 / 0.5 mm |
+|---|---|---|---|---|
+| corner of the hole | 0.99 mm | −0.22 % | −2.81 % (cut) | −6.77 / −4.16 % |
+| along the hole's side | 0.6 mm | −6.97 % | −3.57 % (cut) | −7.69 / −1.96 % |
+| across the slot | 1.1 mm | −3.46 % | +1.33 % (whole) | −5.98 / +1.33 % |
+| along the slot's side | 0.9 mm | −13.47 % | −0.40 % (whole) | −9.26 / −0.40 % |
+| along the plate's edge | 0.9 mm | −11.39 % | +0.61 % (whole) | −7.11 / +0.61 % |
+
+Reference loop L: 239.88, 180.19, 339.39, 206.91 and 203.72 pH. With the rule, three of the five h = 1 mm rows read
+closer to the reference than with the pair term at the true spacing, and two read lower (along the slot's side and the
+plate's edge, within the band); at 0.5 mm the cut rows move by about 1.5 % either way. The rule is kept for the
+reason `nearfield.py` gives (a pair term at the true spacing made the stitch runs' inductance indefinite on the Kria
+K26), and these rows hold its cost on cut spreads within the band. The convergence check reports the rest on a board.
 
 ## The plane model's run-time gates (plane_model_validated, paths_validated)
 

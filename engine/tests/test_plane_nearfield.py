@@ -528,6 +528,30 @@ def test_cut_spread_gets_no_pair_correction():
     assert dl[1, 2] == dl[2, 1] == pytest.approx(correction(v1, v2), rel=1e-9, abs=0)
 
 
+def test_pad_nodes_pair_with_a_cut_via_gets_no_term():
+    """A contact's pair with a barrel whose spread is off its centre gets no term (module docstring: Spreads off their
+    via), as two barrels' does: V3 lies inside the pad of PR1.2 (a pad node, r 0.894 mm) 0.2 mm left of a 0.2 mm slot,
+    so its spread is cut (weights 0.8, 0.2), and dl[pad, V3] is 0. The pad's other pairs are as before: with V4, also
+    inside the pad but with its whole spread, the thin-wire mutual at max(s, r_pad) (ruling R2.3), and its self term
+    (µ0 d / 2π) ln(r_e / r_pad)."""
+    r_pad = 0.2235 * 4 * MM
+    pad = replace(node("PR1.2", 0, 8.5, 10.5, r=r_pad), pad=True)  # on a cell centre
+    v3, v4 = node("V3", 0, 8.7, 10.3), node("V4", 0, 7.9, 11.0)
+    assert math.dist(pad.xy, v3.xy) < r_pad and math.dist(pad.xy, v4.xy) < r_pad
+    s = build_system([cavity(_holed(box(8.9 * MM, 6 * MM, 9.1 * MM, 14 * MM)))],
+                     [port("R1", pad), port("C3", v3), port("C4", v4)], [], 1 * MM)
+    col = {v.key: k for k, v in enumerate(s.vias)}
+    w3 = np.sort(np.abs(s.b[:, col["V3"]].toarray().ravel()))[::-1]
+    assert w3[:2] == pytest.approx([0.8, 0.2], abs=1e-12) and np.count_nonzero(w3) == 2
+    assert s.b[:, [col["V4"]]].nnz == 4
+    dl, notes = near_correction(s)
+    dl = dl.toarray()
+    p, q3, q4 = col["PR1.2"], col["V3"], col["V4"]
+    assert notes == [] and dl[p, q3] == dl[q3, p] == 0.0 and dl[q3, q4] == 0.0
+    assert dl[p, q4] == dl[q4, p] == pytest.approx(contact_mutual(pad, v4), rel=1e-9, abs=0)
+    assert dl[p, p] == pytest.approx(self_term(r_pad), rel=1e-9, abs=0)
+
+
 def test_no_vias():
     dl, notes = near_correction(build_system([cavity(box(0, 0, 5 * MM, 5 * MM))], [], [], 1 * MM))
     assert dl.shape == (0, 0) and notes == []
