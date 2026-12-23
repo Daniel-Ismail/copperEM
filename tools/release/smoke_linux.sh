@@ -15,7 +15,9 @@ case "$file" in
     app=(/usr/bin/em-solver-app); engine=/usr/lib/CopperEM/engine/emsolver ;;
   *.AppImage)
     # Unpacked: containers have no FUSE. The system libraries an AppImage leaves to the desktop come from apt.
-    apt-get install -y -qq --no-install-recommends libgl1 libegl1 libgles2 libgbm1 libfontconfig1 libfribidi0 libharfbuzz0b libgpg-error0 libasound2 > /dev/null
+    # Ubuntu 24.04 renamed libasound2 to libasound2t64 and leaves the old name without a candidate.
+    alsa=libasound2; if apt-cache show libasound2t64 > /dev/null 2>&1; then alsa=libasound2t64; fi
+    apt-get install -y -qq --no-install-recommends libgl1 libegl1 libgles2 libgbm1 libfontconfig1 libfribidi0 libharfbuzz0b libgpg-error0 "$alsa" > /dev/null
     cd "$(mktemp -d)"; cp "$file" app.AppImage; chmod +x app.AppImage; ./app.AppImage --appimage-extract > /dev/null
     app=("$PWD/squashfs-root/AppRun"); engine=$PWD/squashfs-root/usr/lib/CopperEM/engine/emsolver ;;
   *) echo "not an installer: $file" >&2; exit 2 ;;
