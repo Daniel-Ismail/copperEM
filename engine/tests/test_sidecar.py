@@ -55,7 +55,7 @@ def test_build_wrote_a_manifest_that_matches_the_tree(sidecar):
 def test_the_lgpl_libraries_are_separate_replaceable_files(sidecar):
     """R55: GEOS is one shared library each for libgeos and libgeos_c, once, and the engine really loads that file."""
     libs = [p for p in sidecar.parent.rglob("*") if p.is_file() and p.name.startswith(("libgeos", "geos"))]
-    assert len(libs) == 2 and all(p.parent.name == "shapely.libs" and not p.is_symlink() for p in libs), libs
+    assert len(libs) == 2 and all(p.parent.name.lower() == "shapely.libs" and not p.is_symlink() for p in libs), libs
     moved = libs[0].with_name("moved.bak")
     libs[0].rename(moved)
     try:
