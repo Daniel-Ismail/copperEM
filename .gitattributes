@@ -2,3 +2,4 @@
 # (Windows checks text out with CRLF).
 app/kicad-plugin/plugin.json -text
 app/kicad-plugin/schema/api.v1.schema.json -text
+tools/fasthenry/windows/*.json -text

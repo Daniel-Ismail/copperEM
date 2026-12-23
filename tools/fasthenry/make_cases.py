@@ -250,10 +250,11 @@ def inp(c: dict, mesh_mm: float, plane_mm: tuple[float, float], closure: str = "
 
 
 def _barrel(vid: str, xy: tuple[float, float], r_mid: float, plating: float, z0: float, z1: float, tag: str,
-            nstrip: int = NSTRIP) -> tuple[list[str], list[tuple[str, float, float]], list[str]]:
+            nstrip: int = NSTRIP, join: bool = True) -> tuple[list[str], list[tuple[str, float, float]], list[str]]:
     """A via barrel as nstrip plating strips on the circle r_mid around xy from z0 to z1 (as inp()): (lines, the
-    strips' (x, y) at z1 as (name, x, y), the strips' end-node names at z1). The strips' z0 ends are tied to node
-    N<vid>."""
+    strips' (x, y) at z1 as (name, x, y), the strips' end-node names at z1). Strip k's z0 end is node N<vid><tag>t<k>,
+    at the same (x, y); the z0 ends are tied to node N<vid>, unless join is False (the caller ties each end: the
+    window writer)."""
     strip_w = 2 * r_mid * math.sin(math.pi / nstrip)
     x0, y0 = xy
     lines, ends, names = [], [], []
@@ -264,8 +265,9 @@ def _barrel(vid: str, xy: tuple[float, float], r_mid: float, plating: float, z0:
                "nwinc=1 nhinc=1")
         lines += [f"N{vid}{tag}t{k} x={xs:.5f} y={ys:.5f} z={z0:g}",
                   f"N{vid}{tag}b{k} x={xs:.5f} y={ys:.5f} z={z1:g}",
-                  f"E{vid}{tag}s{k} N{vid}{tag}t{k} N{vid}{tag}b{k} {seg}",
-                  f".equiv N{vid} N{vid}{tag}t{k}"]
+                  f"E{vid}{tag}s{k} N{vid}{tag}t{k} N{vid}{tag}b{k} {seg}"]
+        if join:
+            lines.append(f".equiv N{vid} N{vid}{tag}t{k}")
         ends.append((f"N{vid}{tag}b{k}", xs, ys))
         names.append(f"N{vid}{tag}b{k}")
     return lines, ends, names
@@ -900,10 +902,44 @@ def _base(name: str) -> dict:
     return next(c for c in PATH_CASES if c["name"] == name)
 
 
-BODY_WHAT = ("with C1's body strip drawn: 1 mm wide at pad level on top of the F.Cu copper, insulated from it, from "
-             "pad centre to pad centre, the port across a cut at its middle")
-LOCAL_BODY = [_path(f"{c['name']}_body", f"{c['name']} {BODY_WHAT}", **{**_base_copper(c), "body": "C1"})
-              for c in [*PATH_PLATE_PAD_VIA, *PATH_PLATE_PAD, _base("path_mixed_rail_spokes")]]
+def _across(sx: float, sy: float, d: tuple[float, float]) -> float:
+    """The size across direction d of an axis-aligned sx x sy rectangle (its extent perpendicular to d)."""
+    n = math.hypot(*d)
+    return abs(sx * d[1] / n) + abs(sy * d[0] / n)
+
+
+def _body_port(c: dict) -> list:
+    """The port of a path case with "body": ref: the one across two pads of that ref."""
+    ref = c["body"]
+    got = [p for p in c["ports"] if p[1][:2] == ["pad", ref] and p[2][:2] == ["pad", ref]]
+    if len(got) != 1:
+        raise ValueError(f"{c['name']}: {len(got)} ports across two pads of {ref}, the body's part")
+    return got[0]
+
+
+def body_width(c: dict) -> float:
+    """The width w of the body strip of a path case with "body": ref (body_lines): the narrower of the port's two pads'
+    sizes across the pad-to-pad axis."""
+    port = _body_port(c)
+    pads = {(q[0], q[1]): q for q in c["pads"]}
+    v, g = pads[tuple(port[1][1:3])], pads[tuple(port[2][1:3])]
+    d = (g[4] - v[4], g[5] - v[5])
+    return min(_across(q[6], q[7], d) for q in (v, g))
+
+
+BODY_WHAT = ("with C1's body strip drawn: {w:g} mm wide at pad level on top of the F.Cu copper, insulated from it, "
+             "from pad centre to pad centre, the port across a cut at its middle")
+
+
+def _with_body(c: dict, tail: str = "") -> dict:
+    """Path case c with C1's body strip drawn ("body": "C1"), named <c>_body, described by c's name, BODY_WHAT (the
+    strip's width, body_width) and tail."""
+    copper = {**_base_copper(c), "body": "C1"}
+    what = BODY_WHAT.format(w=body_width({"name": f"{c['name']}_body", **copper}))
+    return _path(f"{c['name']}_body", f"{c['name']} {what}{tail}", **copper)
+
+
+LOCAL_BODY = [_with_body(c) for c in [*PATH_PLATE_PAD_VIA, *PATH_PLATE_PAD, _base("path_mixed_rail_spokes")]]
 _P2 = _base_copper(_base("path_plate_pad_p2"))
 _P2_WHAT = ("a decap whose VDD pad lies in the F.Cu VDD plate (no relief, no via) {pitch} mm from its GND pad, which "
             "sits in a 0.12 mm clearance of that plate with two vias in it into the In1 GND plate")
@@ -915,8 +951,7 @@ _LOCAL_PATHS = [
     _path("local_p6", f"the plate-pad copper of path_plate_pad_p2 at a 6 mm pitch ({_P2_WHAT.format(pitch=6)}): C1's "
           "VDD pad at (-7, 0) (held out)", **{**_P2, "pads": _decap("C1", (-7, 0), (-1, 0), (1.0, 1.0))}),
 ]
-_LOCAL_PATHS += [_path(f"{c['name']}_body", f"{c['name']} {BODY_WHAT} (held out)",
-                       **{**_base_copper(c), "body": "C1"}) for c in list(_LOCAL_PATHS)]
+_LOCAL_PATHS += [_with_body(c, " (held out)") for c in list(_LOCAL_PATHS)]
 # the 0402 relief (§8.4: "an 0402 with a relief and its body"): 0.59 x 0.64 mm pads 1 mm apart, the VDD pad 0.12 mm
 # inside a hole of the F.Cu VDD plate joined to it by four 0.2 mm spokes from the pad's edge to the hole's, the GND
 # pad in a 0.12 mm clearance of the plate with a via in the pad into the In1 GND plate
@@ -942,25 +977,25 @@ def _window(name: str, what: str, sha256: str) -> dict:
 # the descriptions are the JSON files' "what" (validation/make_local_windows.py WINDOWS), word for word
 LOCAL_HELD_OUT = _LOCAL_PATHS + [
     _window("local_qfn16_ep", "a 16-pin QFN-like part (U1) whose 1.6 mm GND exposed pad lies on an F.Cu GND plate over "
-            "an In1 VDD plate, its VDD pins 2 and 10 each on a 0.25 mm track to a via 0.5 mm outward into In1, solved "
-            "whole (held out)",
-            "090cf04c3c13ed675b70816c0386777f6deefb1dc175eb932b225c727fd671b6"),
+            "an In1 VDD plate, its GND pins 4, 8, 12 and 16 joined solid to that plate, its VDD pins 2 and 10 each on a "
+            "0.25 mm track to a via 0.5 mm outward into In1, solved whole (held out)",
+            "9452eb8fe7cc0951c978e78bca408673adfb43ea8080f6dedfbf481e654b52cd"),
     _window("local_th_connector", "a 1 x 3 through-hole header (J1, 2.54 mm pitch, 1.7 mm pads, 1.0 mm holes) whose "
             "VDD pin 1 is joined solid to an F.Cu VDD plate and whose GND pins 2 and 3 are joined solid to the In1 GND "
             "plate, solved whole (held out)",
-            "15cb67b2e343d6c97cdfbb543e7e220a12666b46c6e13930f8b761a82d6d335d"),
+            "1a9720d6dd25038ea1b38479d72da55619284aefb78da3c004e620dada3cb62f"),
     _window("local_three_pad_via_in2", "a three-pad part (U2, 1 x 1 mm pads) whose VDD pad lies on the F.Cu VDD plate "
             "with a via in it into an In2 VDD plate, its GND pad in a clearance with two vias into the In1 GND plate, "
             "a second VDD via F.Cu to In2 by the far short, solved whole (held out)",
-            "dc3b81a6dd6dc76b961deb7bd052d793edde1bb8e4b4fd7c9178ad5b8cb06f7b"),
+            "03bd9cb6465dde4d425fdf979e3960b7e5a6491ab16aa345b55e8571c4b6c6a1"),
 ]
 LOCAL_KRIA = [
     _window("local_kria_c115", "Kria K26 devboard C115 on SOM_5V0 over GND: the window of a two-pad decap on its plate "
             "reached through a path island, with its body strip, closed by the window's ring of shorts",
-            "be29370d19cbe25930f7b3a906606b2358696f0e74409f4e2c82a9cdb80a5839"),
+            "89d2a65d0e56ce24d93092587637a396bb43d7961871adb9224c08c67d37cb64"),
     _window("local_kria_j_som240_1", "Kria K26 devboard J_SOM240_1 on SOM_5V0 over GND: the window of its relief pins "
             "and their GND pins and vias, no body strip, closed by the window's ring of shorts",
-            "4b8dde314b978f245b81d8fe14d54cb7584620bb8ca90ba1c2512e56386c454e"),
+            "4daa58f27d03dafe54859d3345f23c225a183511858c04ac8ecedd979d088857"),
 ]
 LOCAL_CASES = LOCAL_BODY + LOCAL_HELD_OUT + LOCAL_KRIA
 # Defined decks whose FastHenry reference is not recorded yet (no entry in the JSON; their inputs are committed and
@@ -1171,12 +1206,6 @@ def _nwinc(w: float, scale: float = 1.0) -> int:
 BODY_NWINC = 7  # filaments across a body strip: the decap decks' body (inp: Ebody ... nwinc=7), as the measured decks
 
 
-def _across(sx: float, sy: float, d: tuple[float, float]) -> float:
-    """The size across direction d of an axis-aligned sx x sy rectangle (its extent perpendicular to d)."""
-    n = math.hypot(*d)
-    return abs(sx * d[1] / n) + abs(sy * d[0] / n)
-
-
 def _body(v: tuple[float, float], g: tuple[float, float], z: float, w: float, t: float, plus: str, minus: str,
           port: str, face: str) -> list[str]:
     """A part's body (the plate-field-solve design's §2 and §5: the project convention, as the measured decks drew
@@ -1194,20 +1223,11 @@ def _body(v: tuple[float, float], g: tuple[float, float], z: float, w: float, t:
             f".equiv NbodyV {plus}", f".equiv NbodyG {minus}", f".external NcutR NcutG {port}"]
 
 
-def _body_port(c: dict) -> list:
-    """The port of a path case with "body": ref: the one across two pads of that ref."""
-    ref = c["body"]
-    got = [p for p in c["ports"] if p[1][:2] == ["pad", ref] and p[2][:2] == ["pad", ref]]
-    if len(got) != 1:
-        raise ValueError(f"{c['name']}: {len(got)} ports across two pads of {ref}, the body's part")
-    return got[0]
-
-
 def body_lines(c: dict, pad_name: dict) -> list[str]:
     """The body lines of a path case with "body": ref (inp_path draws them in place of that port's .external line):
     _body on the part's VDD pad and GND pad, the port's terminals ["pad", ref, n1] and ["pad", ref, n2], at z the
-    top of the F.Cu copper plus t/2 (the strip lies on it), w the narrower pad's size across the pad-to-pad axis, t
-    the stack's copper. pad_name: inp_path's pad nodes, by (ref, number)."""
+    top of the F.Cu copper plus t/2 (the strip lies on it), w the narrower pad's size across the pad-to-pad axis
+    (body_width), t the stack's copper. pad_name: inp_path's pad nodes, by (ref, number)."""
     port = _body_port(c)
     (_, ref, n1), (_, _, n2) = port[1], port[2]
     pads = {(q[0], q[1]): q for q in c["pads"]}
@@ -1215,9 +1235,7 @@ def body_lines(c: dict, pad_name: dict) -> list[str]:
     if (v[2], g[2]) != ("VDD", "GND") or v[3] != "F.Cu" or g[3] != "F.Cu":
         raise ValueError(f"{c['name']}: the body joins {ref}'s VDD and GND pads on F.Cu")
     t = c["stack"]["t_mm"]
-    d = (g[4] - v[4], g[5] - v[5])
-    w = min(_across(q[6], q[7], d) for q in (v, g))
-    return _body((v[4], v[5]), (g[4], g[5]), path_z_mm(c)["F.Cu"] + t, w, t, pad_name[(ref, n1)],
+    return _body((v[4], v[5]), (g[4], g[5]), path_z_mm(c)["F.Cu"] + t, body_width(c), t, pad_name[(ref, n1)],
                  pad_name[(ref, n2)], port[0], "on top of the F.Cu copper")
 
 
@@ -1644,6 +1662,13 @@ def inp_phys(c: dict, mesh_mm: float = MESH_MM, top_mm: float | None = None) -> 
 # ---- window decks (WINDOW: the local field solve's real-board and whole-board windows) ---------------------------
 WINDOW_SCHEMA = 1  # the engine's window JSON schema (emsolver pdn/plane/local/window.py SCHEMA)
 FH_LINE = 1000  # FastHenry reads a deck line into a 1000-character buffer (readGeom.c MAXLINE): longer lines split
+# A barrel strip's end is tied to the kept lattice node of its copper nearest it within this many lattice pitches p
+# (ValueError past it; replaces the old reaches r + 2p and drill/2 + PLATING_MM + 2p from the hole's centre). A strip
+# on copper whose cell is kept lies within p/sqrt(2) = 0.71 p of a node. Set by the five window decks (measured on
+# their JSONs, ruling R2.4): the farthest strip tie is 0.70 p at 0.05 mm (C115's ring short 4; J_SOM240_1's via 13
+# 0.67 p; C115's three GND vias that the window's edge cuts, their strips up to 0.013 mm off the clipped copper,
+# 0.69 p) and 0.93 p at fh_scale 0.5's 0.025 mm (those C115 vias). 2 p leaves twice that.
+TIE_REACH_P = 2.0
 
 
 def window_doc(c: dict) -> dict:
@@ -1657,6 +1682,50 @@ def window_doc(c: dict) -> dict:
     if doc.get("schema") != WINDOW_SCHEMA:
         raise ValueError(f"{c['name']}: window JSON schema {doc.get('schema')!r}, expected {WINDOW_SCHEMA}")
     return doc
+
+
+def open_ports(text: str) -> list[str]:
+    """The ports of a deck (its .external lines, in order) whose two terminals its conductors do not join: the nodes
+    joined through its segments (E lines), its .equiv lines and its planes, each plane one conductor with its named
+    points (+ N... and + contact equiv_rect N...; true of the window writer's planes, each a 4-connected group of
+    lattice nodes), names folded to lower case as FastHenry folds them. The .external lines join nothing."""
+    parent: dict[str, str] = {}
+
+    def find(a: str) -> str:
+        root = a
+        while parent.setdefault(root, root) != root:
+            root = parent[root]
+        while parent[a] != root:
+            parent[a], a = root, parent[a]
+        return root
+
+    def join(a: str, b: str) -> None:
+        parent[find(a)] = find(b)
+
+    plane, ports = None, []
+    for line in text.splitlines():
+        words = line.split()
+        if not words or words[0].startswith("*"):
+            continue
+        low = [w.lower() for w in words]
+        if low[0] == "+":
+            if plane is not None and len(low) > 1 and low[1].startswith("n"):
+                join(low[1], plane)
+            elif plane is not None and low[1:3] == ["contact", "equiv_rect"] and len(low) > 3:
+                join(low[3], plane)
+            continue
+        plane = None
+        if low[0].startswith("g"):
+            plane = low[0]
+            find(plane)
+        elif low[0].startswith("e") and len(low) >= 3:
+            join(low[1], low[2])
+        elif low[0] == ".equiv":
+            for name in low[2:]:
+                join(name, low[1])
+        elif low[0] == ".external" and len(low) >= 3:
+            ports.append((words[3] if len(words) > 3 else "", low[1], low[2]))
+    return [port for port, a, b in ports if find(a) != find(b)]
 
 
 def _hole_rects(mask) -> list[tuple[int, int, int, int]]:
@@ -1796,40 +1865,44 @@ def _window_deck(c: dict, scale: float = 1.0) -> tuple[list[str], dict]:
         copper[(e["layer"], e["net"])] = (_Raster(f"c{k}", geom, z_of[e["layer"]], p, t_of[e["layer"]]), geom)
     body: list[str] = []
     barrels = 0
+    reach = TIE_REACH_P * p
+
+    def strips(vid: str, xy: tuple[float, float], drill: float, upper: tuple[str, str], lower: tuple[str, str],
+               what: str) -> None:
+        """A barrel (_barrel) between the copper upper and lower ((layer, net) each), each strip tied at each end, at
+        its own place, to the kept node of that copper nearest it (as inp_path ties each strip to the plate under
+        it)."""
+        nonlocal barrels
+        (ra, _), (rb, _) = copper[upper], copper[lower]
+        seg, ends, _ = _barrel(vid, xy, drill / 2 + PLATING_MM / 2, PLATING_MM, ra.z, rb.z, "", join=False)
+        body.extend(seg)
+        for k, (end, xs, ys) in enumerate(ends):
+            body.extend([f".equiv {ra.tie(xs, ys, reach, f'{what} strip {k} on {upper[0]}')} N{vid}t{k}",
+                         f".equiv {rb.tie(xs, ys, reach, f'{what} strip {k} on {lower[0]}')} {end}"])
+        barrels += 1
+
     for n, v in enumerate(doc["vias"]):  # vias and plated holes: tied where their net's copper meets the barrel
         x, y, net = v["x"], v["y"], v["net"]
-        r = v["drill"] / 2 + PLATING_MM
-        disc = Point(x, y).buffer(r, quad_segs=16)
+        disc = Point(x, y).buffer(v["drill"] / 2 + PLATING_MM, quad_segs=16)
         span = order[order.index(v["from"]):order.index(v["to"]) + 1]
         tie = [layer for layer in span if (layer, net) in copper and copper[(layer, net)][1].intersects(disc)]
         if len(tie) < 2:
             body.append(f"* {net} via {n} at ({x:g}, {y:g}): its net's copper meets it on {len(tie)} layer of the "
                         "window, left out (no current)")
             continue
-        nodes = [copper[(layer, net)][0].tie(x, y, r + 2 * p, f"{c['name']}: {net} via {n} on {layer}")
-                 for layer in tie]
         body.append(f"* {net} via {n} at ({x:g}, {y:g}), {tie[0]} to {tie[-1]}")
-        for s, (a, b) in enumerate(pairwise(range(len(tie)))):
-            vid = f"v{n}_{s}"
-            seg, _, ends = _barrel(vid, (x, y), v["drill"] / 2 + PLATING_MM / 2, PLATING_MM, z_of[tie[a]],
-                                   z_of[tie[b]], "")
-            body += [*seg, f".equiv {nodes[a]} N{vid}", ".equiv " + " ".join([nodes[b], *ends])]
-            barrels += 1
+        for s, (a, b) in enumerate(pairwise(tie)):
+            strips(f"v{n}_{s}", (x, y), v["drill"], (a, net), (b, net), f"{c['name']}: {net} via {n}")
     for n, sh in enumerate(doc["shorts"]):  # the closure: each a barrel between its cavity's two plates
         x, y = sh["x"], sh["y"]
-        ends = []
+        nets = []
         for layer in (sh["upper"], sh["lower"]):
             on = [net for (ly, net), (_, g) in copper.items() if ly == layer and g.covers(Point(x, y))]
             if len(on) != 1:
                 raise ValueError(f"{c['name']}: short {n} at ({x:g}, {y:g}) meets {len(on)} plates on {layer}")
-            ends.append((on[0], copper[(layer, on[0])][0].tie(x, y, sh["drill"] / 2 + PLATING_MM + 2 * p,
-                                                             f"{c['name']}: short {n} on {layer}")))
-        vid = f"s{n}"
-        seg, _, names = _barrel(vid, (x, y), sh["drill"] / 2 + PLATING_MM / 2, PLATING_MM, z_of[sh["upper"]],
-                                z_of[sh["lower"]], "")
-        body += [f"* short {n} at ({x:g}, {y:g}): {ends[0][0]} on {sh['upper']} to {ends[1][0]} on {sh['lower']}",
-                 *seg, f".equiv {ends[0][1]} N{vid}", ".equiv " + " ".join([ends[1][1], *names])]
-        barrels += 1
+            nets.append(on[0])
+        body.append(f"* short {n} at ({x:g}, {y:g}): {nets[0]} on {sh['upper']} to {nets[1]} on {sh['lower']}")
+        strips(f"s{n}", (x, y), sh["drill"], (sh["upper"], nets[0]), (sh["lower"], nets[1]), f"{c['name']}: short {n}")
     # the pads: each an equipotential contact (every kept node of its copper under it at one node, Npad<k>), one
     # per pad and layer (a pad clipped into several polygons is one contact)
     contact: dict[tuple[str, str], list[str]] = {}
@@ -1843,8 +1916,13 @@ def _window_deck(c: dict, scale: float = 1.0) -> tuple[list[str], dict]:
         pad_node[key] = f"Npad{k}"
         ties += _equiv([pad_node[key], *dict.fromkeys(names)])
     # the port: the part's spec.net pads tied (plus), its spec.ref_net pads tied (minus), on its mounting layer (a
-    # plated hole's pad on the other layers is copper its barrel joins, not the port's tie)
+    # plated hole's pad on the other layers is copper its barrel joins, not the port's tie): the window's first layer
+    # or its last (layers in stack order)
     mount = doc["mount"]
+    if mount not in (order[0], order[-1]):
+        raise ValueError(f"{c['name']}: the mounting layer {mount} is neither the first nor the last of the window's "
+                         f"layers {order}")
+    top = mount == order[0]
     ends = []
     for side in ("plus", "minus"):
         missing = [key for key in doc[side] if (key, mount) not in pad_node]
@@ -1857,7 +1935,6 @@ def _window_deck(c: dict, scale: float = 1.0) -> tuple[list[str], dict]:
         port = [f".external {ends[0]} {ends[1]} {doc['port']}"]
     else:  # on the mounting copper's outer face: above the window's top layer, below its bottom one
         t = t_of[mount]
-        top = z_of[mount] >= max(z_of.values())
         z = z_of[mount] + t if top else z_of[mount] - t
         port = _body(tuple(doc["body"]["from"]), tuple(doc["body"]["to"]), z, doc["body"]["w"], t, ends[0], ends[1],
                      doc["port"], f"{'on top of' if top else 'below'} the {mount} copper")
@@ -1871,11 +1948,14 @@ def _window_deck(c: dict, scale: float = 1.0) -> tuple[list[str], dict]:
     long = [k for k, line in enumerate(lines) if len(line) >= FH_LINE - 1]
     if long:
         raise ValueError(f"{c['name']}: deck line {long[0] + 1} is {len(lines[long[0]])} characters long")
+    if open_ := open_ports("\n".join(lines)):
+        raise ValueError(f"{c['name']}: the plus and minus terminals of port {open_[0]} are not joined through the "
+                         "deck's conductors (its planes, barrels, shorts and pad contacts): an open circuit")
     per = {f"{layer} {net}": raster.counts() for (layer, net), (raster, _) in copper.items()}
     segs = sum(s for _, s in per.values())
-    strips = NSTRIP * barrels + (2 if doc["body"] is not None else 0)
+    extra = NSTRIP * barrels + (2 if doc["body"] is not None else 0)  # the strips and the body's two segments
     counts = {"copper": {k: n for k, (n, _) in per.items()}, "nodes": sum(n for n, _ in per.values()),
-              "segments": segs + strips, "filaments": 3 * segs + NSTRIP * barrels
+              "segments": segs + extra, "filaments": 3 * segs + NSTRIP * barrels
               + (2 * 3 * BODY_NWINC if doc["body"] is not None else 0),
               "planes": sum(len(r.groups) for r, _ in copper.values())}
     return lines, counts
@@ -1883,13 +1963,15 @@ def _window_deck(c: dict, scale: float = 1.0) -> tuple[list[str], dict]:
 
 def inp_window(c: dict, scale: float = 1.0) -> str:
     """The FastHenry input of a window case (WINDOW; its window JSON, window_doc): each (layer, net)'s copper of the
-    JSON rasterised (_Raster) at lattice_mm x scale, 35 um (the layer's t_mm) at the layer's mid-plane; each pad an
-    equipotential contact on its layer; each via or plated hole a barrel (_barrel: NSTRIP plating strips of
-    PLATING_MM on the radius drill/2 + PLATING_MM/2) between the layers of its span where its net's copper meets the
-    barrel, tied there to that copper's kept node nearest its centre; each short a barrel between its cavity's two
-    plates, tied alike; the port between the part's plus pads (tied) and its minus pads (tied) on its mounting layer,
-    or across the body's cut (_body, on the mounting copper's outer face) where the JSON has a body; FastHenry's
-    default options, as the phys lattices. scale < 1 refines the lattice (a convergence study)."""
+    JSON rasterised (_Raster) at lattice_mm x scale, as thick as its layer's copper (the JSON's t_mm for that layer)
+    at the layer's mid-plane; each pad an equipotential contact on its layer; each via or plated hole a barrel
+    (_barrel: NSTRIP plating strips of PLATING_MM on the radius drill/2 + PLATING_MM/2) between the layers of its span
+    where its net's copper meets the barrel, each strip tied there, at its own place, to that copper's kept node
+    nearest it (within TIE_REACH_P pitches); each short a barrel between its cavity's two plates, tied alike; the port
+    between the part's plus pads (tied) and its minus pads (tied) on its mounting layer, or across the body's cut
+    (_body, on the mounting copper's outer face) where the JSON has a body; refused where the deck's conductors do not
+    join the port's terminals (open_ports); FastHenry's default options, as the phys lattices. scale < 1 refines the
+    lattice (a convergence study)."""
     return "\n".join(_window_deck(c, scale)[0])
 
 

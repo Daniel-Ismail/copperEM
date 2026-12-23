@@ -107,6 +107,8 @@ def test_body_decks_cover_the_family():
     assert len(set(local)) == len(local) and len(set(DEFS)) == sum(len(cs) for _, cs in mc.SECTIONS)
     assert len(set(mc.PENDING)) == len(mc.PENDING) and set(mc.PENDING) <= set(local)
     assert not any("body" in c for _, cs in mc.SECTIONS[:-1] for c in cs)  # no existing deck changes
+    for c in mc.LOCAL_BODY + [c for c in mc.LOCAL_HELD_OUT if c.get("body")]:  # the description gives the width
+        assert f"{mc.body_width(c):g} mm wide" in c["what"], c["name"]
 
 
 @pytest.mark.parametrize("name", [c["name"] for c in mc.LOCAL_CASES
@@ -309,18 +311,115 @@ def test_window_deck_refuses_another_json(tmp_path):
         mc.inp_window({**c, "sha256": "0" * 64})
 
 
+def test_window_deck_refuses_an_open_deck(tmp_path):
+    """A deck whose conductors do not join its port's plus and minus terminals is refused, not written: here the In1
+    GND plate is two pieces, the GND via landing on one and the shorts on the other."""
+    doc = _hand_json()
+    doc["copper"][2]["polygons"] = [[_ring(1, 0, 1.9, 2)], [_ring(2.1, 0, 3, 2)]]
+    c = _hand_case(tmp_path, doc)
+    with pytest.raises(ValueError, match="not joined"):
+        mc.inp_window(c)
+
+
+def _ties(text: str) -> dict[str, str]:
+    """Each second name of the deck's two-name .equiv lines mapped to the first (a strip end to its lattice node)."""
+    out = {}
+    for line in text.splitlines():
+        parts = line.split()
+        if parts[:1] == [".equiv"] and len(parts) == 3:
+            out[parts[2]] = parts[1]
+    return out
+
+
+def test_window_barrels_tie_each_strip_at_its_place(tmp_path):
+    """Each plating strip of a via and of a short is tied at each end, at its own place (_barrel's), to the kept
+    lattice node of its copper nearest that place on that layer, as inp_path ties each strip to the plate under it:
+    here NSTRIP distinct nodes per end (every node round these barrels is kept, so the nearest is the lattice's)."""
+    import math
+
+    c = _hand_case(tmp_path, _hand_json())
+    text = mc.inp_window(c)
+    at = {n: (x, y, z) for n, x, y, z in _points(text)}
+    ties = _ties(text)
+    p, z_top, z_bottom = 0.05, 0.0175, -0.2175
+    for vid, xy, drill in (("v0_0", (2.4, 1.0), 0.2), ("s0", (1.5, 0.5), 0.3), ("s1", (1.5, 1.5), 0.3)):
+        _, ends, _ = mc._barrel(vid, xy, drill / 2 + mc.PLATING_MM / 2, mc.PLATING_MM, z_top, z_bottom, "")
+        assert len(ends) == mc.NSTRIP
+        for end, z in (("t", z_top), ("b", z_bottom)):
+            nodes = []
+            for k, (_, xs, ys) in enumerate(ends):
+                node = ties[f"N{vid}{end}{k}"]
+                x, y, zz = at[node]
+                want = ((math.floor(xs / p) + 0.5) * p, (math.floor(ys / p) + 0.5) * p)
+                assert (x, y, zz) == pytest.approx((*want, z), abs=1e-9), (vid, end, k)
+                nodes.append(node)
+            assert len(set(nodes)) == mc.NSTRIP, (vid, end)
+
+
+def test_window_deck_refuses_a_middle_mount(tmp_path):
+    """The mounting face is the window's first layer (the body above it) or its last (below it), by the layers'
+    order; a mounting layer between them is refused."""
+    doc = _hand_json()
+    doc["layers"] = [*doc["layers"], {"name": "In2.Cu", "z_mm": -0.47, "t_mm": 0.035}]
+    c = _hand_case(tmp_path, {**doc, "mount": "In1.Cu"})
+    with pytest.raises(ValueError, match="neither the first nor the last"):
+        mc.inp_window(c)
+
+
+@pytest.mark.parametrize("name", WINDOW_NAMES)
+def test_window_decks_are_closed(name):
+    """Each committed window deck's conductors (its planes, segments and .equiv lines) join its port's two terminals:
+    FastHenry would otherwise solve an open circuit."""
+    assert mc.open_ports((CASES_DIR / f"{name}.inp").read_text()) == []
+
+
+def _numbers(x):
+    if isinstance(x, dict):
+        for v in x.values():
+            yield from _numbers(v)
+    elif isinstance(x, list):
+        for v in x:
+            yield from _numbers(v)
+    elif isinstance(x, float):
+        yield x
+
+
+def _same(a, b, where: str = "$") -> None:
+    """a and b (parsed window JSON) alike: the same structure, keys (in order), strings and counts, ints exact, every
+    float within 1e-6 mm (one step of the grid make_local_windows rounds to)."""
+    if isinstance(a, dict):
+        assert isinstance(b, dict) and list(a) == list(b), where
+        for k in a:
+            _same(a[k], b[k], f"{where}.{k}")
+    elif isinstance(a, list):
+        assert isinstance(b, list) and len(a) == len(b), where
+        for k, (u, v) in enumerate(zip(a, b)):
+            _same(u, v, f"{where}[{k}]")
+    elif type(a) is float:
+        assert type(b) is float and abs(round(a * 1e6) - round(b * 1e6)) <= 1, (where, a, b)
+    else:
+        assert type(a) is type(b) and a == b, (where, a, b)
+
+
 @pytest.mark.parametrize("name", WINDOW_NAMES)
 def test_window_jsons_are_the_engines(name):
-    """Each window deck's committed JSON is the engine's window JSON of its board now (make_local_windows), and the
-    case records its path, its sha256, its description and the 0.05 mm lattice."""
+    """Each window deck's committed JSON is the engine's window JSON of its board now (make_local_windows, every
+    coordinate and length rounded to 1e-6 mm), compared parsed: structure, keys, strings and counts exact, numbers
+    within 1e-6 mm (a shapely or GEOS build may move the last digits). The committed bytes are the ones the case
+    records by sha256, kept LF on every checkout (.gitattributes -text). The case records its path, its description
+    and the 0.05 mm lattice."""
     import make_local_windows
 
     c = DEFS[name]
     path = ROOT / c["window"]
     assert c["window"] == f"tools/fasthenry/windows/{name}.json"
-    assert path.read_text() == make_local_windows.text(name)
     assert c["sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
-    doc = json.loads(path.read_text())
+    assert "tools/fasthenry/windows/*.json -text" in (ROOT / ".gitattributes").read_text().splitlines()
+    doc = json.loads(path.read_bytes())
+    now = json.loads(make_local_windows.text(name))
+    for d in (doc, now):
+        assert all(v == round(v, 6) for v in _numbers(d))
+    _same(doc, now)
     assert doc["name"] == name and doc["what"] == c["what"] and c["lattice_mm"] == 0.05
 
 
@@ -365,10 +464,21 @@ def _common(board, shorts, layers):
     assert layers[:2] == ("F.Cu", "In1.Cu")
 
 
+def _zone(board, layer, net):
+    """The fill of `net`'s zones on `layer` (no pads or tracks), as one geometry."""
+    from shapely.geometry import Polygon
+    from shapely.ops import unary_union
+
+    return unary_union([Polygon(r) for z in board.zones if (z.layer, z.net) == (layer, net) for r in z.filled])
+
+
 def test_qfn16_board():
     """local_qfn16_ep's board: U1's 1.6 mm GND exposed pad lying on the F.Cu GND plate (no hole round it), 16 pins
-    0.25 x 0.7 mm at 0.5 mm pitch 1.45 mm from the part's centre (-3, 0), each in a 0.12 mm clearance of that plate;
-    pins 2 and 10 VDD, each on a 0.25 mm track to a VDD via 0.5 mm beyond its outer end into the In1 VDD plate."""
+    0.25 x 0.7 mm at 0.5 mm pitch 1.45 mm from the part's centre (-3, 0); pins 4, 8, 12 and 16 (each side's last) GND,
+    joined solid to that plate, the others each in a 0.12 mm clearance of it; pins 2 and 10 VDD, each on a 0.25 mm
+    track to a VDD via 0.5 mm beyond its outer end into the In1 VDD plate. The plate keeps no copper narrower than
+    0.1 mm (opened by 0.05 mm, as a zone fill's minimum width), and the GND pins join the exposed pad's copper to the
+    plate round the part, where the far short lands (ruling R2.1)."""
     import local_boards
     from emsolver.geometry import pad_polygon
     from shapely.geometry import Point, box
@@ -379,19 +489,29 @@ def test_qfn16_board():
     pads = {q.number: q for q in board.pads if q.ref == "U1"}
     assert len(pads) == 17
     assert {n for n, q in pads.items() if q.net == "VDD"} == {"2", "10"}
-    assert {n for n, q in pads.items() if q.net == "GND"} == {"17"}
+    assert {n for n, q in pads.items() if q.net == "GND"} == {"4", "8", "12", "16", "17"}
     ep = pads["17"]
     assert ep.center == pytest.approx((-3e-3, 0.0)) and ep.size == pytest.approx((1.6e-3, 1.6e-3))
     from emsolver.geometry import copper
 
-    assert copper(board, "F.Cu", "GND").covers(pad_polygon(ep).buffer(0.1e-3))  # no hole round the pad
+    plate = _zone(board, "F.Cu", "GND")
+    assert plate.covers(pad_polygon(ep).buffer(0.1e-3))  # no hole round the pad
     for n in map(str, range(1, 17)):
         q = pads[n]
         dx, dy = (q.center[0] + 3e-3) / MM, q.center[1] / MM
         assert max(abs(dx), abs(dy)) == pytest.approx(1.45)
         long, short = (q.size[0], q.size[1]) if abs(dx) > abs(dy) else (q.size[1], q.size[0])
         assert (long, short) == pytest.approx((0.7e-3, 0.25e-3))
-        assert _gap(board, "F.Cu", "GND", pad_polygon(q)) == pytest.approx(0.12, abs=1e-6)
+        if q.net == "GND":  # joined solid: the plate under the whole pin
+            assert plate.covers(pad_polygon(q)), n
+        else:
+            assert _gap(board, "F.Cu", "GND", pad_polygon(q)) == pytest.approx(0.12, abs=1e-6), n
+    corners = ((-4.45e-3, 0.75e-3), (-2.25e-3, 1.45e-3), (-1.55e-3, -0.75e-3), (-3.75e-3, -1.45e-3))
+    assert [pads[n].center for n in ("4", "8", "12", "16")] == [pytest.approx(xy) for xy in corners]
+    opened = plate.buffer(-0.05 * MM, join_style="mitre").buffer(0.05 * MM, join_style="mitre")
+    assert plate.symmetric_difference(opened).area < 1e-14  # m^2: no copper narrower than 0.1 mm
+    piece = next(g for g in getattr(plate, "geoms", [plate]) if g.covers(pad_polygon(ep)))
+    assert piece.covers(Point(local_boards.SHORT_XY).buffer(local_boards.SHORT_DRILL))  # the pad's plate is closed
     assert pads["2"].center == pytest.approx((-4.45e-3, -0.25e-3))
     assert pads["10"].center == pytest.approx((-1.55e-3, 0.25e-3))
     vias = sorted((v.center, v.drill, v.diameter, v.layers) for v in board.vias)
@@ -403,7 +523,7 @@ def test_qfn16_board():
     for v in board.vias:
         assert _gap(board, "F.Cu", "GND", Point(v.center).buffer(v.diameter / 2)) == pytest.approx(0.12, abs=2e-3)
     assert copper(board, "In1.Cu", "VDD").covers(box(-7e-3, -3e-3, 3e-3, 3e-3).buffer(-1e-9))
-    assert (w.plus, w.minus) == (("U1:2", "U1:10"), ("U1:17",))
+    assert w.plus == ("U1:2", "U1:10") and set(w.minus) == {"U1:4", "U1:8", "U1:12", "U1:16", "U1:17"}
 
 
 def test_th_connector_board():

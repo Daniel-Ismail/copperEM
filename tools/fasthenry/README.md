@@ -467,7 +467,8 @@ The references of the local field solve (`engine/src/emsolver/pdn/plane/local/`,
   cavity 0.1 and 0.4 mm thick (`local_p2_gap0p1`, `local_p2_gap0p4`), its plate-pad copper at a 6 mm pitch
   (`local_p6`), each also with its body (`_body`); an 0402 on a four-spoke relief with its body
   (`local_0402_relief_body`); and three windows of whole synthetic boards (`validation/local_boards.py`): a 16-pin
-  QFN-like part with its GND exposed pad on an F.Cu GND plate over an In1 VDD plate (`local_qfn16_ep`), a 1 x 3
+  QFN-like part with its GND exposed pad on an F.Cu GND plate over an In1 VDD plate, its four corner GND pins joined
+  solid to that plate (`local_qfn16_ep`), a 1 x 3
   through-hole header on four layers (`local_th_connector`), a three-pad part with a via in its VDD pad into an In2
   VDD plate (`local_three_pad_via_in2`). They were committed before any of them was run, and nothing is chosen on
   them.
@@ -482,7 +483,7 @@ The references of the local field solve (`engine/src/emsolver/pdn/plane/local/`,
 | path_mixed_rail_spokes_body | path | no | F.Cu VDD, In1 GND | 8 | (non-uniform) | | | <= 3.5 GB |
 | local_p2_gap0p1, local_p2_gap0p4, local_p6 and their _body | path | yes | F.Cu VDD, In1 GND | 6 | (non-uniform) | | | <= 3.5 GB |
 | local_0402_relief_body | path | yes | F.Cu VDD, In1 GND | 8 | (non-uniform) | | | <= 3.5 GB |
-| local_qfn16_ep | window | yes | F.Cu VDD and GND, In1 VDD | 5 | 45168 | 89384 | 268104 | about 3.5 GB |
+| local_qfn16_ep | window | yes | F.Cu VDD and GND, In1 VDD | 4 | 45892 | 90872 | 272568 | about 3.5 GB |
 | local_th_connector | window | yes | F.Cu, In1, In2, B.Cu, VDD and GND | 11 | 51176 | 100904 | 302552 | about 4 GB |
 | local_three_pad_via_in2 | window | yes | F.Cu VDD and GND, In1 GND, In2 VDD | 4 | 71024 | 140944 | 422752 | about 5.5 GB |
 | local_kria_c115 | window | no | F.Cu SOM_5V0 and GND, In1 GND | 34 | 155363 | 307737 | 922543 | about 12 GB |
@@ -507,18 +508,23 @@ for a part mounted on B.Cu. A body deck is its base deck with the base's `.exter
 JSON, nothing from the engine.
 - Copper: each (layer, net) of the JSON rasterised on a uniform lattice of 0.05 mm (`LATTICE_MM`, the field solver's
   default grid; the phys decks' U3 pitch) anchored at 0, as `_Lattice` does it (node centres at (k + 1/2) p, a node
-  kept where at least half its cell is copper), 35 um at the layer's mid-plane, adjacent kept nodes joined
+  kept where at least half its cell is copper), as thick as its layer's copper (the JSON's `t_mm`) at the layer's
+  mid-plane, adjacent kept nodes joined
   (`nhinc=3 rh=2`). One FastHenry plane per 4-connected group of two or more kept nodes, the rest of its index box as
   merged `hole rect`s (a group one node wide gets a row or column of holes beside it).
 - Vias and plated holes: a barrel of 8 plating strips (`_barrel`) between each pair of successive layers of its span
-  where its net's copper meets the barrel (drill/2 + 25 um), tied there to the kept node nearest its centre; a via
-  whose net's copper it meets on fewer than two layers of the window carries no current and is left out (a comment
-  line says so).
+  where its net's copper meets the barrel (drill/2 + 25 um), each strip tied at each end, at its own place, to the
+  kept node of that copper nearest it, as `inp_path` ties each strip to the plate under it (within `TIE_REACH_P`, 2
+  pitches; the farthest tie of the five decks is 0.70 pitch at 0.05 mm, 0.93 at 0.025 mm); a via whose net's copper
+  it meets on fewer than two layers of the window carries no current and is left out (a comment line says so).
 - The closure: each of the window's shorts a barrel between its cavity's two plates, tied alike.
 - Pads: each pad an equipotential contact on its layer (every kept node under it at one node `Npad<k>`).
 - The port: the part's plus pads tied together and its minus pads tied together, on its mounting layer (a plated
   hole's pad on another layer is copper its barrel joins, not the port), or across the body's cut where the JSON has
-  a body. FastHenry's default options (not `PATH_FH_OPTS`), 100 MHz.
+  a body; its layer must be the window's first (the body above it) or its last (below it). FastHenry's default
+  options (not `PATH_FH_OPTS`), 100 MHz.
+- Refused: a deck whose conductors (its planes, segments and `.equiv` lines) do not join the port's two terminals, an
+  open circuit (`open_ports`; `test_window_decks_are_closed` runs it on the committed decks).
 - Node names differ case-insensitively (FastHenry folds case; `test_node_names_differ_case_insensitively`) and every
   line is under FastHenry's 1000 characters.
 
@@ -534,8 +540,11 @@ python3 tools/fasthenry/make_cases.py --only path_plate_pad_p4_via_in2_body path
     local_kria_j_som240_1   # the inputs only (no --run)
 ```
 
-`test_window_jsons_are_the_engines` (`validation/test_local_decks.py`) checks the committed JSONs are what the engine
-writes now. Their polygons come from shapely and GEOS; a GEOS version that rounds differently changes the bytes.
+`make_local_windows.py` writes every coordinate and length rounded to 1e-6 mm. `test_window_jsons_are_the_engines`
+(`validation/test_local_decks.py`) checks the committed JSONs are what the engine writes now, parsed: structure, keys,
+strings and counts exact, numbers within 1e-6 mm (a shapely or GEOS build may move the last digits), and the committed
+bytes against the case's sha256. The JSONs are `-text` in the repository's `.gitattributes`, so a Windows checkout
+keeps them LF and their sha256.
 
 **The runs** (not yet run; batches back to back, `--only` runs in definition order):
 

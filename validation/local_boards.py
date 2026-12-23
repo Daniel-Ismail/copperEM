@@ -11,10 +11,15 @@ outline or pad connection: the plane model then judges a pad's joint to its plat
 
 - qfn16_board: U1, a 16-pin QFN-like part centred at (-3, 0). Its GND exposed pad (pad 17, 1.6 x 1.6 mm) lies on an
   F.Cu GND plate (no hole round it); 16 pins 0.25 x 0.7 mm at 0.5 mm pitch, 4 per side, their centres 1.45 mm from the
-  part's centre (pin 1 at the left side's top, counter-clockwise as KiCad numbers a QFN in its y-down frame), each in
-  a 0.12 mm clearance of that plate. Pins 2 and 10 are VDD, each on a 0.25 mm F.Cu track from the middle of its outer
-  edge to a VDD via (drill 0.2, pad 0.4) 0.5 mm beyond that edge into an In1 VDD plate, the clearance 0.12 mm round the
-  track and the via's pad too; the other 14 pins are on SW. The nets mirror the other decks' (spec §8.4).
+  part's centre (pin 1 at the left side's top, counter-clockwise as KiCad numbers a QFN in its y-down frame). Pins 4,
+  8, 12 and 16 (each side's last) are GND, joined solid to that plate (no clearance), as a real QFN's GND pins tied to
+  the top pour: they join the plate inside the pin ring, under the exposed pad, to the plate round the part (ruling
+  R2.1). Pins 2 and 10 are VDD, each on a 0.25 mm F.Cu track from the middle of its outer edge to a VDD via (drill
+  0.2, pad 0.4) 0.5 mm beyond that edge into an In1 VDD plate; the other 10 pins are on SW. Every pin but the GND ones
+  sits in a 0.12 mm clearance of the plate, and so do the VDD tracks and the vias' pads. The plate is then opened by
+  0.05 mm (QFN_MIN_WIDTH / 2), so that no copper narrower than 0.1 mm remains, as a zone fill's minimum width: the
+  0.01 mm slivers that 0.25 mm pins at 0.5 mm pitch in 0.12 mm clearances leave between their clearances go. The nets
+  mirror the other decks' (spec §8.4).
 - th_connector_board: J1, a 1 x 3 header at 2.54 mm pitch, pins at (-5.54, 0), (-3, 0), (-0.46, 0): round pads 1.7 mm
   and plated holes drill 1.0 mm through all four layers (the pad on each). Pin 1 is VDD, joined solid to an F.Cu VDD
   plate, in a 0.3 mm antipad (clearance round its pad) of the In1 GND plate; pins 2 and 3 are GND, each in a 0.3 mm
@@ -57,6 +62,9 @@ OUTLINE = (-7 * MM, -3 * MM, 3 * MM, 3 * MM)  # x0, y0, x1, y1
 SHORT_XY, SHORT_DRILL = (2 * MM, 0.0), 0.3 * MM  # the far short across the F.Cu/In1 cavity
 VIA_DRILL, VIA_PAD = 0.2 * MM, 0.4 * MM
 GAP = 0.12 * MM  # the SMD pads' and the QFN's tracks' and vias' clearance
+QFN_GND_PINS = ("4", "8", "12", "16")  # each side's last pin: GND, joined solid to the F.Cu GND plate (ruling R2.1)
+QFN_MIN_WIDTH = 0.1 * MM  # the QFN's F.Cu GND plate keeps no copper narrower than this (ruling R2.1: a zone fill's
+# minimum width; it removes the 0.01 mm slivers between the pins' clearances)
 
 
 def _stack() -> Stackup:
@@ -69,9 +77,13 @@ def _clear(geom, gap: float):
     return geom.buffer(gap, quad_segs=QUAD_SEGS, join_style="mitre")
 
 
-def _plate(net: str, layer: str, holes: list) -> Zone:
-    """A plate of net on layer over the whole outline less the holes."""
-    return Zone(net, layer, _fractured(box(*OUTLINE).difference(unary_union(holes)) if holes else box(*OUTLINE)))
+def _plate(net: str, layer: str, holes: list, min_width: float = 0.0) -> Zone:
+    """A plate of net on layer over the whole outline less the holes; with min_width, opened by min_width / 2
+    (shrunk, then grown back, square-cornered as the clearances) so that no copper narrower than min_width remains."""
+    geom = box(*OUTLINE).difference(unary_union(holes)) if holes else box(*OUTLINE)
+    if min_width > 0:
+        geom = geom.buffer(-min_width / 2, join_style="mitre").buffer(min_width / 2, join_style="mitre")
+    return Zone(net, layer, _fractured(geom))
 
 
 def _disc(xy: tuple[float, float], d: float):
@@ -105,9 +117,11 @@ def qfn16_board() -> tuple[Board, RailSpec, list[Short]]:
             number = str(4 * side + k + 1)
             x, y = cx + ux * r + abs(uy) * s, cy + uy * r + abs(ux) * s
             size = (long, short) if ux else (short, long)
-            net = "VDD" if number in ("2", "10") else "SW"
+            net = "VDD" if number in ("2", "10") else "GND" if number in QFN_GND_PINS else "SW"
             q = Pad("U1", number, net, ("F.Cu",), "rect", (x, y), size, 0.0)
             pads.append(q)
+            if net == "GND":  # joined solid: no clearance
+                continue
             held = [pad_polygon(q)]
             if net == "VDD":  # a track from the middle of the pin's outer edge to a via 0.5 mm beyond it
                 ex, ey = x + ux * long / 2, y + uy * long / 2
@@ -118,7 +132,7 @@ def qfn16_board() -> tuple[Board, RailSpec, list[Short]]:
                          _disc((vx, vy), VIA_PAD)]
             holes.append(_clear(unary_union(held), GAP))
     pads.append(Pad("U1", "17", "GND", ("F.Cu",), "rect", (cx, cy), (1.6 * MM, 1.6 * MM), 0.0))
-    zones = [_plate("GND", "F.Cu", holes), _plate("VDD", "In1.Cu", [])]
+    zones = [_plate("GND", "F.Cu", holes, QFN_MIN_WIDTH), _plate("VDD", "In1.Cu", [])]
     return _board("qfn16", "U1", pads, tracks, vias, zones)
 
 

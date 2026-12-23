@@ -5,9 +5,11 @@ tools/fasthenry/make_cases.py's window writer (inp_window), which reads nothing 
     python3 validation/make_local_windows.py            # every window
     python3 validation/make_local_windows.py local_kria_c115   # those named
 
-Each file is the engine's local/window.window_json of a window problem, in mm. Its sha256 goes into make_cases.py's
-case (LOCAL_HELD_OUT, LOCAL_KRIA), so a deck is written only from the JSON it was defined on, and
-validation/test_local_decks.py checks that each committed file is what this script writes now.
+Each file is the engine's local/window.window_json of a window problem, in mm, every coordinate and length rounded to
+1e-6 mm (DECIMALS), so that the last digits a shapely or GEOS build gives do not reach the file. Its sha256 goes into
+make_cases.py's case (LOCAL_HELD_OUT, LOCAL_KRIA), so a deck is written only from the JSON it was defined on, and
+validation/test_local_decks.py checks that each committed file is what this script writes now (parsed, its numbers
+within 1e-6 mm) and that its bytes are the ones the case records.
 
 - The held-out synthetic boards (validation/local_boards.py), solved whole: window_json(*whole_board(board, spec,
   cavities, port, body=False, shorts)), the cavities find_cavities' with fringing off (the decks' plates end where
@@ -42,6 +44,7 @@ from emsolver.pdn.plane.ports import find_ports
 ROOT = Path(__file__).resolve().parents[1]
 WINDOWS_DIR = ROOT / "tools" / "fasthenry" / "windows"
 KRIA = ROOT / "examples" / "kria-k26"
+DECIMALS = 6  # every float of a window JSON is a coordinate or a length in mm, written rounded to 1e-6 mm (ruling R2.3)
 
 
 def _whole(make: Callable, ref: str, what: str) -> tuple[Board, WindowSpec, str]:
@@ -88,8 +91,8 @@ def _kria(ref: str, body: bool, what: str) -> tuple[Board, WindowSpec, str]:
 WINDOWS: dict[str, Callable[[], tuple[Board, WindowSpec, str]]] = {
     "local_qfn16_ep": lambda: _whole(
         local_boards.qfn16_board, "U1", "a 16-pin QFN-like part (U1) whose 1.6 mm GND exposed pad lies on an F.Cu "
-        "GND plate over an In1 VDD plate, its VDD pins 2 and 10 each on a 0.25 mm track to a via 0.5 mm outward into "
-        "In1, solved whole (held out)"),
+        "GND plate over an In1 VDD plate, its GND pins 4, 8, 12 and 16 joined solid to that plate, its VDD pins 2 and "
+        "10 each on a 0.25 mm track to a via 0.5 mm outward into In1, solved whole (held out)"),
     "local_th_connector": lambda: _whole(
         local_boards.th_connector_board, "J1", "a 1 x 3 through-hole header (J1, 2.54 mm pitch, 1.7 mm pads, 1.0 mm "
         "holes) whose VDD pin 1 is joined solid to an F.Cu VDD plate and whose GND pins 2 and 3 are joined solid to the "
@@ -107,10 +110,21 @@ WINDOWS: dict[str, Callable[[], tuple[Board, WindowSpec, str]]] = {
 }
 
 
+def _rounded(x):
+    """x with every float rounded to DECIMALS places (-0.0 written as 0.0)."""
+    if isinstance(x, dict):
+        return {k: _rounded(v) for k, v in x.items()}
+    if isinstance(x, (list, tuple)):
+        return [_rounded(v) for v in x]
+    if isinstance(x, float):
+        return float(round(x, DECIMALS)) + 0.0
+    return x
+
+
 def text(name: str) -> str:
-    """The window JSON of `name` as written (indent 1, as mount_l_cases.json)."""
+    """The window JSON of `name` as written (indent 1, as mount_l_cases.json), its numbers rounded (_rounded)."""
     wboard, wspec, what = WINDOWS[name]()
-    return json.dumps(window_json(wboard, wspec, name, what), indent=1) + "\n"
+    return json.dumps(_rounded(window_json(wboard, wspec, name, what)), indent=1) + "\n"
 
 
 def write(name: str) -> Path:
