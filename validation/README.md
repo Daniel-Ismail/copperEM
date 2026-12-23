@@ -429,7 +429,9 @@ pad connection, the plate copper round a pad on its plate, or copper within 1 mm
 the miss), and its rail's verdict is NOT SIGNED OFF, never PASS (FAIL stays FAIL). path_bridge_two_nets (R3b.7 (c): the
 plane model sums the two crossings in series) is gated like every other row (ruling R10.1): it reads 0.940 x FastHenry,
 6.0 % low (0.975 x while the 2D side carried the body strip the deck lacks), so a two-net bridge's L reads about 6 % low
-(Kria's R156 bridge about 19 pH). Stack F.Cu | h | In1 | 0.2 | In2 | 0.2 | B.Cu, 35 um copper, h 0.2 mm unless named.
+(Kria's R156 bridge about 19 pH). At run time `paths_validated` (case 9) holds the 14 required cases to the same 15 %
+and 8 % mean, and `plane_model_validated` (case 9a, every run) holds path_on_plate_gnd_vias, the pad on its own plate.
+Stack F.Cu | h | In1 | 0.2 | In2 | 0.2 | B.Cu, 35 um copper, h 0.2 mm unless named.
 
 | Case | Copper | FastHenry (pH) | plane model before Task 5 (pH) | error | plane model (pH) | error |
 |---|---|---|---|---|---|---|
@@ -556,22 +558,25 @@ K26), and these rows hold its cost on cut spreads within the band. The convergen
 
 ## The plane model's run-time gates (plane_model_validated, paths_validated)
 
-`emsolver.pdn.plane.validated.plane_model_validated()` decides at run time whether the plane model's results may
-count for sign-off, as `mount_l_validated()` does for the computed mounting L (rulings P5, R11.3). It runs small,
-fixed versions of cases 1, 2, 3, 4, 4b, 5, 5b and 8 on the shipped solver at h = 0.5 mm (the grid on which this suite
+`emsolver.pdn.plane.validated.plane_model_validated()` decides at run time whether the plane model's results may count
+for sign-off, as `mount_l_validated()` does for the computed mounting L (rulings P5, R11.3). It runs small, fixed
+versions of cases 1, 2, 3, 4, 4b, 5, 5b, 8 and 9a on the shipped solver at h = 0.5 mm (the grid on which this suite
 applies its tolerances) with the tolerances of this suite, fixed in code: fewer frequencies (each more than 5 % in f
 from every peak and dip of its reference), one port pair, one shape (the L of case 3). Every plane-model run waits on
-it. Case 9, the copper-path cases, is a gate of its own, `paths_validated()` (ruling R5.3): only a run with path
-islands or bridges uses what it validates, so only such a run waits on it (run_pdn_plane wires that in the copper-path
-plan's Task 6, ruling R5.4), and a run without islands keeps the time it had. The references are in
-`engine/src/emsolver/pdn/plane_cases.json` (package data, shipped in the sidecar), written by
-`validation/make_plane_cases.py` from this suite's own reference code; `test_plane_cases_json_no_drift` regenerates
-them and checks the file. Cases 5, 5b and 9 read `mount_l_cases.json`; case 2's acosh is computed in the engine. Both
-gates fail closed (a reference file for another geometry, a value that is not finite, a missing required FastHenry
-case or any exception gives "not validated" with the case named) and each is cached per process.
+it. Case 9a is the pad that lies on its own plate (rule A: every Kria K26 regulator's port has this form), which a run
+uses with or without path islands: FastHenry's path_on_plate_gnd_vias within 15 % (7.20 %). Case 9, the copper-path
+cases, is a gate of its own, `paths_validated()` (ruling R5.3): only a run with path islands or bridges uses what it
+validates, so only such a run waits on it (run_pdn_plane wires that in the copper-path plan's Task 6, ruling R5.4), and
+a run without islands keeps the time it had. The references are in `engine/src/emsolver/pdn/plane_cases.json` (package
+data, shipped in the sidecar), written by `validation/make_plane_cases.py` from this suite's own reference code;
+`test_plane_cases_json_no_drift` regenerates them and checks the file. Cases 5, 5b, 9 and 9a read `mount_l_cases.json`;
+case 2's acosh is computed in the engine. Both gates fail closed (a reference file for another geometry, a value that is
+not finite, a missing required FastHenry case or any exception gives "not validated" with the case named) and each is
+cached per process.
 
 Measured on an idle 4-core machine, one BLAS thread, each in a fresh process: plane_model_validated 1.8-2.9 s (0.3-0.5
-s more for the import; 1.3 s when first measured), paths_validated 3.3-3.6 s (alone or after the other; with
+s more for the import; 1.3 s when first measured; 1.8-2.7 s in five processes with case 9a, 0.02 s of it, against
+2.0-2.5 s in three without it), paths_validated 3.3-3.6 s (alone or after the other; with
 path_mixed_gnd_trace added 2.9-4.8 s in ten of eleven fresh processes, one at 6.4 s, against 3.2-4.5 s in eight
 without it, same machine); a second call returns the cached answer. The demo's cold 2D run
 (`engine/tests/test_perf.py::test_demo_2d_under_5s`, the gate included) takes 2.6-3.9 s. Under oversubscription (OpenBLAS at 4 threads while two other processes kept two cores busy)
@@ -587,6 +592,7 @@ case 4 alone took 100-176 s; with one BLAS thread it stays at 0.6 s.
 | 5 | the 39 physical-copper cases: Task 11's six tied (the short at each GND via barrel) and near, the demo's four near, case 7's 0402 tied and near, the via-in-pad term's 21 fit-set and held-out entries | 19.89 % (demo_U1_near) | 20 % | 0.18 s |
 | 5b | the three BGA fields (via-in-pad 2 x 2, 4 x 4; 2 x 2 dogbone) | 16.5 % (bga_2x2) | 20 % | 0.03 s |
 | 8 | 10 frequencies 0.1 MHz - 1 GHz, nominal and corner | 0.06 % | 1 % | 0.32 s |
+| 9a | path_on_plate_gnd_vias: an 0402-like decap, its VDD pad in the F.Cu VDD plate, its GND pad in a clearance with two vias beside it into the In1 GND plate | 7.20 % | 15 % | 0.02 s |
 | 9 (paths_validated) | the copper-path plan's 14 required FastHenry path cases: the nine strips, path_pour_4via, path_two_decaps (both loops and their transfer term), path_bridge_split_plane and path_both_nets (controller addition 5), and the mixed port path_mixed_gnd_trace (ruling R8.9: +5.18 %, 0.10 s) | 12.26 % (path_pour_4via); mean 4.97 % over 16 rows | 15 %; mean 8 % | 2.9-4.8 s |
 
 The via pair cases (R11.1) are not in either gate.

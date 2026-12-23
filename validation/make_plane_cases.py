@@ -13,8 +13,8 @@ cases 1, 3, 4, 4b, 8; rulings P5, R11.3), from this suite's own references, for 
 
 Every gate frequency must lie more than NEAR (5 %) in f from every peak and dip of its reference |Z| (on a fine grid):
 asserted here. validation/test_plane_mount.py regenerates these values and checks the file has not drifted.
-Complex values are [re, im] pairs. Cases 2 (closed form), 5, 5b and 9 (FastHenry, mount_l_cases.json: 9 the
-copper-path cases, "path_cases") are not here.
+Complex values are [re, im] pairs. Cases 2 (closed form), 5, 5b, 9 and 9a (FastHenry, mount_l_cases.json: 9 and 9a
+the copper-path cases, "path_cases") are not here.
 """
 
 from __future__ import annotations
@@ -183,7 +183,7 @@ def references() -> dict:
     return {"schema": 1,
             "note": "References of plane_model_validated()'s reduced cases (emsolver.pdn.plane.validated). Written by "
                     "validation/make_plane_cases.py from the validation suite's references; do not edit by hand. "
-                    "Cases 2 (closed form), 5, 5b and 9 (FastHenry: mount_l_cases.json) are not here.",
+                    "Cases 2 (closed form), 5, 5b, 9 and 9a (FastHenry: mount_l_cases.json) are not here.",
             "cases": cases}
 
 

@@ -1,9 +1,9 @@
 """plane_model_validated() and paths_validated() fail closed (pdn/plane/validated.py): an unreadable reference file,
 references for another geometry or not finite, a missing required FastHenry case, a case that raises or misses its
-tolerance all give (False, "case <n>: ...") or name the file. plane_model_validated runs cases 1-8 (every run),
-paths_validated case 9 alone (a run with path islands or bridges; ruling R5.3). The cases themselves are stubbed here
-(they run for real in validation/test_plane_mount.py and validation/test_plane_paths.py); the file and the FastHenry
-cases are the shipped ones unless a test changes them."""
+tolerance all give (False, "case <n>: ...") or name the file. plane_model_validated runs cases 1-8 and 9a (every
+run), paths_validated case 9 alone (a run with path islands or bridges; ruling R5.3). The cases themselves are stubbed
+here (they run for real in validation/test_plane_mount.py and validation/test_plane_paths.py); the file and the
+FastHenry cases are the shipped ones unless a test changes them."""
 
 from __future__ import annotations
 
@@ -40,15 +40,16 @@ def stubbed(monkeypatch):
 
 def test_stubbed_cases_pass(stubbed):
     ok, why = plane_model_validated()
-    assert ok and why.startswith("cases 1, 2, 3, 4, 4b, 5, 5b, 8 within tolerance")
+    assert ok and why.startswith("cases 1, 2, 3, 4, 4b, 5, 5b, 8, 9a within tolerance")
     ok, why = paths_validated()
     assert ok and why.startswith("case 9 within tolerance")
 
 
 def test_the_gate_splits_cases_1_to_8_from_case_9():
-    """Ruling R5.3: plane_model_validated (every run) holds cases 1-8; case 9, the copper-path cases, is
-    paths_validated's alone (a run waits on it only when it has path islands or bridges)."""
-    assert CASE_ORDER == ("1", "2", "3", "4", "4b", "5", "5b", "8")
+    """Ruling R5.3: plane_model_validated (every run) holds cases 1-8 and 9a (the pad on its plate, which a run uses
+    with or without path islands); case 9, the copper-path cases, is paths_validated's alone (a run waits on it only
+    when it has path islands or bridges)."""
+    assert CASE_ORDER == ("1", "2", "3", "4", "4b", "5", "5b", "8", "9a")
     assert PATH_CASE_ORDER == ("9",)
     assert set(validated.CASES) == {*CASE_ORDER, *PATH_CASE_ORDER}
 
@@ -63,7 +64,7 @@ def test_plane_gate_does_not_run_case_9(stubbed):
 
     stubbed.setitem(validated.CASES, "9", boom)
     ok, why = plane_model_validated()
-    assert ok and "9" not in why.split(" within")[0] and not calls
+    assert ok and why.split(" within")[0] == "cases 1, 2, 3, 4, 4b, 5, 5b, 8, 9a" and not calls
     ok, why = paths_validated()
     assert not ok and why == "case 9: not computable (RuntimeError: path case blew up)" and calls == [1]
 
@@ -151,6 +152,27 @@ def test_required_path_case_missing(stubbed):
     stubbed.setitem(validated.CASES, "9", validated.case_9)
     ok, why = paths_validated()
     assert not ok and why == "case 9: required FastHenry case(s) missing: path_pour_4via"
+
+
+def test_case_9a_gates_the_pad_on_its_plate_in_every_run(stubbed):
+    """Case 9a: the on_plate form (rule A: a pad lying on its own plate, as every Kria K26 regulator's port does) is
+    in plane_model_validated, the gate every plane run waits on, not only in the suite: path_on_plate_gnd_vias
+    from "path_cases" within 15 %. Without that case the gate fails closed; a row 16 % off fails it; paths_validated
+    does not run it."""
+    assert validated.ON_PLATE_PATHS == ("path_on_plate_gnd_vias",) and validated.TOL["9a"] == 0.15
+    doc = copy.deepcopy(mounting.load_cases())
+    sec = validated.PATH_SECTION
+    doc[sec] = [c for c in doc[sec] if c["geometry"]["name"] != "path_on_plate_gnd_vias"]
+    stubbed.setattr(validated, "load_cases", lambda: doc)
+    stubbed.setitem(validated.CASES, "9a", validated.case_9a)
+    ok, why = plane_model_validated()
+    assert not ok and why == "case 9a: required FastHenry case(s) missing: path_on_plate_gnd_vias", why
+    assert paths_validated()[0]
+    _clear()
+    stubbed.setattr(validated, "path_rows", lambda case, _h: [(0.16, f"{case['geometry']['name']} C1", 1.0, 1.0)])
+    stubbed.setattr(validated, "load_cases", mounting.load_cases)
+    ok, why = plane_model_validated()
+    assert not ok and why.startswith("case 9a: path_on_plate_gnd_vias C1") and "16.00 %, tolerance 15 %" in why, why
 
 
 def test_case_9_outside_its_tolerance_fails(stubbed):

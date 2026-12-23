@@ -1610,7 +1610,7 @@
  "other_loads": {},
  "plane_validated": [
   true,
-  "cases 1, 2, 3, 4, 4b, 5, 5b, 8 within tolerance (reduced, h 0.5 mm); closest to its tolerance: case 5, demo_U1_near: 2D 201.2 pH vs FastHenry 167.8 pH (19.89 %, tolerance 20 %)"
+  "cases 1, 2, 3, 4, 4b, 5, 5b, 8, 9a within tolerance (reduced, h 0.5 mm); closest to its tolerance: case 5, demo_U1_near: 2D 201.2 pH vs FastHenry 167.8 pH (19.89 %, tolerance 20 %)"
  ],
  "ports": [
   {

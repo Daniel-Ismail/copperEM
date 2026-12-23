@@ -600,7 +600,7 @@ def _paths(board: Board, spec: RailSpec, cavities: list[Cavity], ports: list[Por
 
 
 def _both(plane: tuple[bool, str], path: tuple[bool, str]) -> tuple[bool, str]:
-    """The run's validated flag from the plane model's gate (cases 1-8) and the path gate (case 9): the first that
+    """The run's validated flag from the plane model's gate (cases 1-8, 9a) and the path gate (case 9): the first that
     fails, else both summaries (R5.4)."""
     if not plane[0]:
         return plane

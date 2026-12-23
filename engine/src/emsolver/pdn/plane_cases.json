@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "note": "References of plane_model_validated()'s reduced cases (emsolver.pdn.plane.validated). Written by validation/make_plane_cases.py from the validation suite's references; do not edit by hand. Cases 2 (closed form), 5, 5b and 9 (FastHenry: mount_l_cases.json) are not here.",
+ "note": "References of plane_model_validated()'s reduced cases (emsolver.pdn.plane.validated). Written by validation/make_plane_cases.py from the validation suite's references; do not edit by hand. Cases 2 (closed form), 5, 5b, 9 and 9a (FastHenry: mount_l_cases.json) are not here.",
  "cases": {
   "1": {
    "geometry": {

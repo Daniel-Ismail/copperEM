@@ -39,7 +39,7 @@ z_vias_direct with the return column shorted, plus the near plate's barrel segme
 return barrel would lie inside a 0.8 mm antipad). Every h of case 2's set {s/4, s/2, s, 2s} (<= 1 mm) within 5 %.
 Measured: pair_5 +0.1 ... +0.4 %; pair_2p5 -8.9 ... -9.6 %, a miss, marked xfail (strict) with the numbers.
 
-The gate (P5, R11.3): plane_model_validated() runs reduced versions of cases 1-5b and 8 against
+The gate (P5, R11.3): plane_model_validated() runs reduced versions of cases 1-5b, 8 and 9a against
 engine/src/emsolver/pdn/plane_cases.json (written by validation/make_plane_cases.py from the references of this
 suite) and the FastHenry values, cached per process, under 10 s; any failure or error is (False, "case <n>: ...").
 """
@@ -422,7 +422,7 @@ def test_plane_model_validated_true():
     t0 = time.perf_counter()
     ok, why = plane_model_validated()
     elapsed = time.perf_counter() - t0
-    assert ok and why.startswith("cases 1, 2, 3, 4, 4b, 5, 5b, 8 within"), why  # case 9 is paths_validated's (R5.3)
+    assert ok and why.startswith("cases 1, 2, 3, 4, 4b, 5, 5b, 8, 9a within"), why  # 9 is paths_validated's (R5.3)
     assert elapsed < 10.0, elapsed
     t1 = time.perf_counter()
     assert plane_model_validated() == (ok, why)  # cached per process
@@ -460,7 +460,7 @@ def test_gate_tolerances_fixed_in_code():
     """The gate's tolerances equal this suite's (spec §8; case 9 the copper-path plan's, test_plane_paths.py): the
     reduced cases use no looser one; the FastHenry cases it requires."""
     assert validated.TOL == {"1": 0.01, "2": 0.03, "3": 0.02, "4": 0.03, "4b": 0.15, "5": 0.20, "5b": 0.20,
-                             "8": 0.01, "9": 0.15}
+                             "8": 0.01, "9": 0.15, "9a": 0.15}
     assert validated.TOL_MEAN == {"9": 0.08}  # case 9's mean |error|, as test_plane_paths.py's TOL_MEAN
     assert validated.REQUIRED_PATHS == (  # Task 5 step 3, controller addition 5 and ruling R8.9 (the mixed port)
         *(f"path_strip_w{w}_h{h}" for w in ("0.2", "0.5", "2") for h in ("0.1", "0.2", "0.4")), "path_pour_4via",

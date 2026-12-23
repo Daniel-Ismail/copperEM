@@ -3,7 +3,7 @@ its validation references, checked at run time, fail-closed, as mounting.mount_l
 mounting inductance. Rulings P5 (reduced cases, cached per process, under 10 s) and R11.3 (the sidecar ships the
 references: it cannot import validation/). Two gates (ruling R5.3), each cached once per process:
 
-- plane_model_validated: spec §8's cases 1-5b and 8 (CASE_ORDER). Every plane-model run waits on it.
+- plane_model_validated: spec §8's cases 1-5b and 8, and 9a (CASE_ORDER). Every plane-model run waits on it.
 - paths_validated: case 9 alone (PATH_CASE_ORDER), the copper-path plan's path cases. Only a run with path islands or
   bridges uses what it validates, so only such a run waits on it (run_pdn_plane wires that: ruling R5.4).
 
@@ -47,6 +47,10 @@ not come from the 2D solver (geometry in CASE_GEOMETRY):
   decap with a VDD via whose GND pad reaches its plate through a track (path_mixed_gnd_trace, ruling R8.9); path_l,
   the islands and bridges of paths.find_islands / find_bridges in the network (path_z). REQUIRED_PATHS must be
   there. Tolerance 15 % per row and, as the suite, 8 % on the mean |error| of the rows (TOL_MEAN).
+- 9a: the on_plate form (rule A: a pad lying on its own plate, its node the pad; ports.py), which a run uses with or
+  without path islands, so in plane_model_validated: case 9's FastHenry deck path_on_plate_gnd_vias (ON_PLATE_PATHS:
+  an 0402-like decap whose VDD pad lies in the F.Cu VDD plate and whose GND pad reaches the In1 GND plate through two
+  vias beside it), path_rows as case 9. Tolerance 15 %.
 
 Reduced: fewer frequencies (each more than 5 % in f from every peak and dip of its reference, checked when the
 references are made), one port pair, one shape (the L) and no peak search; the mesh is the one the validation suite
@@ -56,9 +60,9 @@ the tolerances are the suite's (TOL), none looser. The convergence and the peaks
 References. Cases 1, 3, 4, 4b and 8 are in plane_cases.json (package data next to mount_l_cases.json), written by
 validation/make_plane_cases.py from the validation suite's own references for CASE_GEOMETRY, which the file repeats: a
 file for another geometry is refused. validation/test_plane_mount.py regenerates them and checks the file has not
-drifted; the generator also checks the hand-made cases 3 and 4 against the suite's boards (find_ports). Cases 5, 5b
-and 9 read the FastHenry values in mount_l_cases.json (one copy; case 5 its "phys_cases", 9 its "path_cases"). Case
-2's reference is computed here.
+drifted; the generator also checks the hand-made cases 3 and 4 against the suite's boards (find_ports). Cases 5, 5b,
+9 and 9a read the FastHenry values in mount_l_cases.json (one copy; case 5 its "phys_cases", 9 and 9a its
+"path_cases"). Case 2's reference is computed here.
 
 Fail closed: an unreadable or mismatched reference file, a reference or result that is not finite, a missing required
 FastHenry case, any exception while computing a case, or a case outside its tolerance gives (False, "case <n>:
@@ -119,7 +123,7 @@ F_TOP = 1e9  # Hz: the sweep's top, for auto_h
 H_FASTHENRY = 0.5e-3  # m: cases 5 and 5b's mesh (auto_h / 2 on their boards, where the suite applies its tolerance)
 MM = 1e-3
 TOL = {"1": 0.01, "2": 0.03, "3": 0.02, "4": 0.03, "4b": 0.15, "5": 0.20, "5b": 0.20, "8": 0.01,  # spec §8
-       "9": 0.15}  # the copper-path plan's FastHenry path gate (Task 5)
+       "9": 0.15, "9a": 0.15}  # the copper-path plan's FastHenry path cases (Task 5), the suite's band
 TOL_MEAN = {"9": 0.08}  # case 9's mean |error| over its rows: validation/test_plane_paths.py's TOL_MEAN
 TIED_SECTION = "tied_cases"  # R11.11's barrel-tied FastHenry references (the model's own strips; the suite's)
 PHYS_SECTION = "phys_cases"  # case 5's FastHenry references on the physical copper in mount_l_cases.json (R20.5)
@@ -134,9 +138,11 @@ PATH_LAYERS = ("F.Cu", "In1.Cu", "In2.Cu", "B.Cu")  # a path case's stack (path_
 REQUIRED_PATHS = (*(f"path_strip_w{w:g}_h{h:g}" for w in (0.2, 0.5, 2.0) for h in (0.1, 0.2, 0.4)),
                   "path_pour_4via", "path_two_decaps", "path_bridge_split_plane", "path_both_nets",
                   "path_mixed_gnd_trace")
-CASE_ORDER = ("1", "2", "3", "4", "4b", "5", "5b", "8")  # plane_model_validated (every run)
+# case 9a: the on_plate form (rule A, a pad lying on its own plate), which a run uses with or without path islands
+ON_PLATE_PATHS = ("path_on_plate_gnd_vias",)
+CASE_ORDER = ("1", "2", "3", "4", "4b", "5", "5b", "8", "9a")  # plane_model_validated (every run)
 PATH_CASE_ORDER = ("9",)  # paths_validated (a run with path islands or bridges; ruling R5.3)
-NO_FILE_REFERENCE = ("2", "5", "5b", "9")  # cases whose references are not in plane_cases.json
+NO_FILE_REFERENCE = ("2", "5", "5b", "9", "9a")  # cases whose references are not in plane_cases.json
 
 # The reduced cases' geometry (SI). plane_cases.json repeats each entry; the gate refuses a file for another one.
 CASE_GEOMETRY: dict[str, dict] = {
@@ -732,19 +738,29 @@ def case_5b(_refs: dict) -> tuple[float, str]:
     return _fasthenry(load_cases()["multi_pin_cases"], REQUIRED_BGAS, lambda c: bga_l(c, H_FASTHENRY))
 
 
-def case_9(_refs: dict) -> tuple[float, str]:
+def _path_cases(required: tuple[str, ...], tol: float, tol_mean: float | None = None) -> tuple[float, str]:
+    """The worst row (path_rows) of the FastHenry path cases `required` ("path_cases"); (inf, reason) for one of them
+    missing or, with tol_mean, for a mean |error| over the rows past it while every row is within tol."""
     got = {c["geometry"]["name"]: c for c in load_cases().get(PATH_SECTION, [])}
-    missing = [n for n in REQUIRED_PATHS if n not in got]
+    missing = [n for n in required if n not in got]
     if missing:
         return math.inf, f"required FastHenry case(s) missing: {', '.join(missing)}"
-    rows = [r for n in REQUIRED_PATHS for r in path_rows(got[n], H_FASTHENRY)]
+    rows = [r for n in required for r in path_rows(got[n], H_FASTHENRY)]
     worst = _worst([(err, f"{what}: 2D {l2d * 1e12:.1f} pH vs FastHenry {ref * 1e12:.1f} pH")
                     for err, what, l2d, ref in rows])
     mean = float(np.mean([r[0] for r in rows]))
-    if worst[0] <= TOL["9"] and mean > TOL_MEAN["9"]:  # every row within the band (a NaN row fails as itself)
+    if tol_mean is not None and worst[0] <= tol and mean > tol_mean:  # a row past the band (or NaN) fails as itself
         return math.inf, (f"mean |error| {100 * mean:.2f} % over the {len(rows)} rows of the required path cases, "
-                          f"tolerance {100 * TOL_MEAN['9']:g} %")
+                          f"tolerance {100 * tol_mean:g} %")
     return worst
+
+
+def case_9(_refs: dict) -> tuple[float, str]:
+    return _path_cases(REQUIRED_PATHS, TOL["9"], TOL_MEAN["9"])
+
+
+def case_9a(_refs: dict) -> tuple[float, str]:
+    return _path_cases(ON_PLATE_PATHS, TOL["9a"])
 
 
 def case_8(refs: dict) -> tuple[float, str]:
@@ -775,7 +791,7 @@ def case_8(refs: dict) -> tuple[float, str]:
 
 CASES: dict[str, Callable[[dict], tuple[float, str]]] = {
     "1": case_1, "2": case_2, "3": case_3, "4": case_4, "4b": case_4b, "5": case_5, "5b": case_5b, "8": case_8,
-    "9": case_9}
+    "9": case_9, "9a": case_9a}
 
 
 def _plain(x):
@@ -842,10 +858,11 @@ def _gate(order: tuple[str, ...], refs: dict) -> tuple[bool, str]:
 
 @functools.cache
 def plane_model_validated() -> tuple[bool, str]:
-    """(True, summary) while every reduced case of CASE_ORDER (spec §8's cases 1-5b and 8, module docstring) is within
-    its tolerance (TOL), else (False, "case <n>: <reason>") for the first that is not, in CASE_ORDER. Fails closed: an
-    unreadable reference file, references for another geometry or not finite, a missing required FastHenry case, or
-    any error while computing a case is False with the case named. Cached per process. Case 9 is paths_validated's."""
+    """(True, summary) while every reduced case of CASE_ORDER (spec §8's cases 1-5b and 8, and 9a, the pad on its
+    plate: module docstring) is within its tolerance (TOL), else (False, "case <n>: <reason>") for the first that is
+    not, in CASE_ORDER. Fails closed: an unreadable reference file, references for another geometry or not finite, a
+    missing required FastHenry case, or any error while computing a case is False with the case named. Cached per
+    process. Case 9 is paths_validated's."""
     try:
         refs = load_references()
     except Exception as e:  # noqa: BLE001 - fail closed on anything

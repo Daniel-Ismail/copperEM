@@ -212,9 +212,9 @@ traces to a via into the planes has a port: its path is a series R and L (below)
   the run's wall time (s); `unknowns` the sign-off mesh's.
 - `legacy_z`: |Z| of the legacy model on the same `f`, for an A/B comparison.
 - `other_loads`: |Z| on `f` at each other load port of the rail, by `ref`.
-- `plane_validated`: `[ok, reason]` from the plane model's validation cases (cases 1-8; in a run with path ports or
-  bridges also case 9, the copper paths against FastHenry: `ok` only when both pass, `reason` the failing gate's,
-  else both summaries); `fullwave`: `null`, except in a result
+- `plane_validated`: `[ok, reason]` from the plane model's validation cases (cases 1-8 and 9a, a pad on its own
+  plate against FastHenry; in a run with path ports or bridges also case 9, the copper paths against FastHenry: `ok`
+  only when both pass, `reason` the failing gate's, else both summaries); `fullwave`: `null`, except in a result
   with a full-wave check applied (`pdn.result` or `report.export` with `fw_job_id`, see "Full-wave check" below).
 - `decaps`: the groups as the plane model attaches them: a group with parts on the board uses its body ESL
   (`esl_body`, the package's unless the project gives `esl_body_h`, whatever `computed_mount_l` says), the mounting

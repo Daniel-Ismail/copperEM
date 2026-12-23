@@ -327,3 +327,14 @@ Recaptured on purpose with `EMSOLVER_RECAPTURE_GOLDENS=1` after the new code pas
 | `engine/tests/data/demo_pdn_switch_off.golden.json`, `demo_pdn_cavity.golden.json`, `demo_dc_switch_off.golden.json` | legacy, DC and report | unchanged | |
 
 **Verdicts that flip:** none.
+
+## The pad on its own plate in the run-time gate (copper-path final review, m2)
+
+Recaptured on purpose with `EMSOLVER_RECAPTURE_GOLDENS=1` after the new code passed.
+
+| File | Model | Change | Why |
+|---|---|---|---|
+| `engine/tests/data/demo_pdn_2d.golden.json` | plane model | rewritten | `plane_validated`'s summary names the gate's new case 9a (FastHenry's path_on_plate_gnd_vias, the on_plate form, in `plane_model_validated`): "cases 1, 2, 3, 4, 4b, 5, 5b, 8, 9a within tolerance ..."; the closest case is unchanged (case 5, demo_U1_near 19.89 %; 9a reads 7.20 % of its 15 %). Numbers unchanged, bit for bit. Test: `test_pdn.py::test_pdn_run_2d_golden` |
+| `engine/tests/data/demo_pdn_switch_off.golden.json`, `demo_pdn_cavity.golden.json`, `demo_dc_switch_off.golden.json` | legacy, DC and report | unchanged | |
+
+**Verdicts that flip:** none.
