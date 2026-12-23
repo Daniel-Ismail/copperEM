@@ -325,6 +325,57 @@ def test_som_connector_window(board, project, monkeypatch):
     assert w.kind == "multi_pin" and w.layers[0] == som.layer
 
 
+def _som_rail(board, project, monkeypatch, net: str = "SOM_5V0"):
+    """(spec, cavities, ports, islands) of a rail as the plane run builds them (plane/run.py _build), its path gate
+    not started beside the build."""
+    from emsolver.pdn.plane import run as pr
+    from emsolver.pdn.plane.cavities import find_cavities
+    from emsolver.pdn.plane.ports import find_ports
+    from emsolver.pipeline import pdn_models
+
+    monkeypatch.setattr(pr, "start", lambda fn: None)
+    spec = next(s for s in project.rails if s.net == net)
+    decaps, _, _, _ = pdn_models(board, spec)
+    cavities, _ = find_cavities(board, spec.net, spec.ref_net)
+    ports, stitches, port_notes = find_ports(board, spec, cavities, [ref for d in decaps for ref in d.refs])
+    ports, islands, _, _, _ = pr._paths(board, spec, cavities, ports, stitches, port_notes)
+    return spec, cavities, ports, islands
+
+
+# The information solve's cap: C115's window at its pitch (0.0125 mm, 2.5 M cells, 14.9 M branches) took the solve
+# past 14 GB on this 16 GB machine and was killed.
+_INFO_CELLS = 200_000
+
+
+@pytest.mark.perf
+def test_local_som_connector_window_under_budget(board, project, monkeypatch):
+    """The local field solve's budget (design 2026-12-23-plate-field-solve §6, §3: 5 s and 400 MB a port) on
+    J_SOM240_1's window (test_som_connector_window's, no body) at its grid_pitch, on 4 cores: the window, its pitch
+    and the solve timed (test_perf._local_budget). Also printed, for information (not a gate: a window past MAX_CELLS
+    is out of envelope): SOM_5V0's C115, a two-pad decap on the island IGND.0, with its body."""
+    from emsolver.pdn.plane.local import peec
+    from emsolver.pdn.plane.local.window import window_board
+    from test_perf import _local_budget
+
+    spec, cavities, ports, islands = _som_rail(board, project, monkeypatch)
+    som = next(p for p in ports if p.name == "J_SOM240_1")
+    got = _local_budget(lambda: window_board(board, spec, cavities, som, False, islands=islands))
+    c115 = next((p for p in ports if p.name == "C115"), None)
+    if c115 is not None:
+        try:
+            wb, ws = window_board(board, spec, cavities, c115, True, islands=islands)
+            g = peec.grid_pitch(wb, ws)
+            n = None if g is None else peec.cells(wb, ws, g)
+            if n is None or n > _INFO_CELLS:
+                print(f"C115 (information): pitch {g}, cells {n}: not solved (past {_INFO_CELLS} cells)")
+            else:
+                info = _local_budget(lambda: (wb, ws))
+                print(f"C115 (information): {info}")
+        except Exception as e:  # noqa: BLE001 -- information only
+            print(f"C115 (information): {type(e).__name__}: {e}")
+    assert got["wall"] <= 5.0 and got["peak"] <= 400e6, got
+
+
 def test_b_cu_decap_window(board, project, monkeypatch):
     """The window of a part on B.Cu (design 2026-12-23-plate-field-solve §5; rulings R1.3, R1.5, R1.6): PS_1V2's C41,
     a two-pad decap on the bottom side over the In6/B.Cu cavity. WindowSpec.mount names its mounting layer; its

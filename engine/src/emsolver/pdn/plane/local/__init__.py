@@ -17,11 +17,13 @@ current along their length, their partial self and mutual inductances and resist
 (loop) analysis at one frequency, the port across an open gap (M. Kamon, M. J. Tsuk and J. K. White, "FASTHENRY: a
 multipole-accelerated 3-D inductance extraction program", IEEE Trans. Microwave Theory Tech. 42(9), 1994, pp.
 1750-1758). Here the filaments lie on uniform per-layer grids, so every partial-inductance kernel is
-translation-invariant and is applied by FFT in place of FastHenry's multipole expansion. The partial inductances of
-rectangular bars are the closed forms of C. Hoer and C. Love, "Exact inductance equations for rectangular conductors
-with applications to more complicated geometries", J. Res. Natl. Bur. Stand. 69C(2), 1965, pp. 127-137, in the
-partial-inductance formulation of A. E. Ruehli, "Inductance calculations in a complex integrated circuit
-environment", IBM J. Res. Dev. 16(5), 1972, pp. 470-481.
+translation-invariant and is applied by FFT in place of FastHenry's multipole expansion. The partial inductances
+(the formulation of A. E. Ruehli, "Inductance calculations in a complex integrated circuit environment", IBM J. Res.
+Dev. 16(5), 1972, pp. 470-481) of two rectangular bars are exact (peec.py): the closed form of C. Hoer and C. Love,
+"Exact inductance equations for rectangular conductors with applications to more complicated geometries", J. Res.
+Natl. Bur. Stand. 69C(2), 1965, pp. 127-137, for bars less than 2 cross-section sizes apart (QUAD_GAP), the same
+integral by exact quadrature of Grover's filament form over both cross-sections beyond (F. W. Grover, Inductance
+Calculations, 1946); from K_NEAR cells apart, Grover's filament formula between the bars' centre lines.
 
 Conventions, the FastHenry decks' (tools/fasthenry/make_cases.py), so that a window and a deck describe one problem:
 - units: m, ohm and H in the engine; the window JSON (window.window_json, the deck writer's input) in mm;

@@ -396,3 +396,51 @@ def test_8layer_fullwave_finish_within_its_reserve():
         assert r["top"] >= 1.15e9 * 0.999 and r["same_cache"] and r["compared"] is True, r
         assert r["s"] < FINISH_S, r
     assert got["full"]["used"] is True
+
+
+def _local_budget(build) -> dict:
+    """Run build() -> (window Board, WindowSpec), then the field solve at the window's grid_pitch (peec.field_solve),
+    with threads.WORKERS = 4 and tracemalloc started: the window problem's size, iterations, wall time (window, pitch
+    and solve) and peak traced memory. Task 5 adds the 2D side to the same budget."""
+    import tracemalloc
+
+    from emsolver.pdn.plane import threads
+    from emsolver.pdn.plane.local import peec
+
+    workers = threads.WORKERS
+    threads.WORKERS = 4
+    tracemalloc.start()
+    try:
+        t = time.perf_counter()
+        wboard, wspec = build()
+        g = peec.grid_pitch(wboard, wspec)
+        sol = peec.field_solve(wboard, wspec, g)
+        wall = time.perf_counter() - t
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+        threads.WORKERS = workers
+    got = {"cells": sol.cells, "filaments": sol.filaments, "iterations": sol.iterations, "seconds": round(wall, 2),
+           "peak_mb": round(peak / 1e6, 1), "g_mm": g * 1e3, "l_ph": round(sol.l * 1e12, 2)}
+    print(f"local field solve: {got}")
+    return {**got, "wall": wall, "peak": peak}
+
+
+@pytest.mark.perf
+def test_local_p4_window_under_budget():
+    """The local field solve's budget (design 2026-12-23-plate-field-solve §6, §3: 5 s and 400 MB a port) on the p4
+    deck's window (path_plate_pad_p4, C1's port, window_board with its body) at its grid_pitch, on 4 cores."""
+    from emsolver.pdn.mounting import load_cases
+    from emsolver.pdn.plane import paths
+    from emsolver.pdn.plane.local import window
+    from emsolver.pdn.plane.validated import _path_ports
+
+    case = next(c for c in load_cases()["path_cases"] if c["geometry"]["name"] == "path_plate_pad_p4")
+
+    def build():
+        board, spec, cavs, every, _, islands = _path_ports(case)
+        ports, _ = paths.find_reliefs(board, spec, cavs, every[:len(case["geometry"]["ports"])], islands)
+        return window.window_board(board, spec, cavs, ports[0], True, islands=islands)
+
+    got = _local_budget(build)
+    assert got["wall"] <= 5.0 and got["peak"] <= 400e6, got
