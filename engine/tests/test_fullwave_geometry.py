@@ -140,7 +140,9 @@ def test_floating_pad_port_left_out():
     """Task 19 carry: a port whose reference pads reach no reference plate in the full-wave copper (no via, no fill:
     the demo's U5) would be an open port, a near-singular column of V I^-1: it is left out of the full-wave ports
     (its pads stay as copper), with a note naming it and why. The same for a port whose rail pads reach no rail
-    plate. The 2D model keeps both, with its flat mounting L and a CAUTION note."""
+    plate. The 2D model leaves such a part out too (no copper of it reaches a plate: the plane run's ruling R4.8);
+    one it reaches through traces or pours is a path port, which refuses the check (the tests below), so the note no
+    longer says the 2D model keeps it with a flat mounting L (Task 9)."""
     c2 = {**_decap("C2", 10, 4), "pins": [(-0.5 * MM, 0.0, "VDD", True), (0.5 * MM, 0.0, "GND", False)]}
     c3 = {**_decap("C3", 10, 12), "pins": [(-0.5 * MM, 0.0, "VDD", False), (0.5 * MM, 0.0, "GND", True)]}
     board = plane_pair_board(a=A, b=B, d=D, parts=[_decap("C1", 5, 8), _ic("U1", 14, 8), _vrm("U2", 3, 3), c2, c3])
@@ -152,9 +154,59 @@ def test_floating_pad_port_left_out():
     note3 = next(n for n in m.notes if n.startswith("C3:"))
     assert "GND pads reach no GND plate" in note2 and "open port" in note2 and "left out" in note2
     assert "VDD pads reach no VDD plate" in note3
+    for note in (note2, note3):
+        assert "flat mounting L" not in note and "the 2D model leaves it out too" in note
     top = _metal(m, "F.Cu")
     pad = next(q for q in board.pads if q.ref == "C2" and q.net == "GND")
     assert top.covers(Point(pad.center))  # its copper stays
+
+
+
+def _link(ref, x, y, layer="F.Cu"):  # a regulator's 0R link (the Kria K26's R161): a VDD pad with a via, a VIN pad
+    return {"ref": ref, "kind": "vrm", "at": (x * MM, y * MM), "pkg": "R_0402", "value": "0R", "layer": layer,
+            "pins": [(-0.5 * MM, 0.0, "VDD", True), (0.5 * MM, 0.0, "VIN", False)]}
+
+
+def test_parts_with_no_ground_pad_refuse_the_check():
+    """Task 9 (C): a port the full-wave model cannot draw refuses the whole check, with one user-facing reason that
+    names every such part and says the sign-off uses the 2D result (not a port left out, which would compare the 2D
+    model with a check that lacks it). A regulator fed through a 0R link (R5: a VDD pad and a VIN pad) has no ground
+    pad, and neither has U3, a load with VDD pads only: neither has a full-wave port."""
+    u3 = {"ref": "U3", "kind": "load", "at": (14 * MM, 12 * MM), "pkg": "SOT",
+          "pins": [(-0.5 * MM, 0.0, "VDD", True), (0.5 * MM, 0.0, "VDD", True)]}
+    board = plane_pair_board(a=A, b=B, d=D, parts=[_decap("C1", 5, 8), _ic("U1", 14, 8), _link("R5", 3, 3), u3])
+    spec = RailSpec("VDD", 1.0, "R5", [("U1", 2.0), ("U3", 0.5)], port_ref="U1")
+    cavities, _ = find_cavities(board, "VDD", "GND")
+    ports, _, _ = find_ports(board, spec, cavities, ["C1"])
+    assert {"R5", "U3"} <= {p.name for p in ports}
+    with pytest.raises(FullwaveError) as e:
+        build_fw_model(board, spec, ports)
+    msg = str(e.value)
+    assert "R5 and U3 have no ground pad (GND) on F.Cu" in msg, msg
+    assert "the sign-off uses the 2D result" in msg and "traces or pours" not in msg, msg
+
+
+def test_parts_reached_through_traces_or_pours_refuse_the_check():
+    """Task 9 (C): a port the 2D model reaches through traces or pours (connection "path": its path islands, as the
+    plane run gives it and pdn.fullwave passes it on) refuses the check, with one reason naming the parts and saying
+    the sign-off uses the 2D result: the full-wave model draws the two nets' fills, their vias and the ports' pads and
+    escapes, not a path's traces and pours. A part with no ground pad is named under that reason alone."""
+    board = plane_pair_board(a=A, b=B, d=D, parts=[_decap("C1", 5, 8), _decap("C2", 10, 4), _ic("U1", 14, 8),
+                                                   _link("R5", 3, 3)])
+    spec = replace(SPEC, source_ref="R5")
+    cavities, _ = find_cavities(board, "VDD", "GND")
+    ports, _, _ = find_ports(board, spec, cavities, ["C1", "C2"])
+    with pytest.raises(FullwaveError) as e:
+        build_fw_model(board, spec, [replace(p, connection="path") if p.name in ("C1", "C2", "R5") else p
+                                     for p in ports])
+    msg = str(e.value)
+    assert "C1 and C2 reach the planes through traces or pours" in msg, msg
+    assert "R5 has no ground pad (GND) on F.Cu" in msg and msg.count("R5") == 1, msg
+    assert "the sign-off uses the 2D result" in msg, msg
+    _, ports = _model(_board())  # drawn as it is
+    with pytest.raises(FullwaveError, match=r"^no full-wave check of VDD: C1 reaches the planes through traces or "
+                                            r"pours, .*; the sign-off uses the 2D result$"):
+        build_fw_model(_board(), SPEC, [replace(p, connection="path") if p.name == "C1" else p for p in ports])
 
 
 def test_two_pad_port_spans_the_gap_between_the_pads():

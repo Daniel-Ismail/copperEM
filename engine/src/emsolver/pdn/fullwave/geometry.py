@@ -39,11 +39,18 @@ PEC strap, its reference pads by another, and the lumped port is the box between
   The rule before (mu0 STRAP_GAP_M per square over the centre distance, 83.8 pH on U3) doubled it. Noted per part
   with the sheets' plate capacitance (FwModel.notes); the comparison with the 2D model adds it to the 2D port (it is
   the full-wave port's, not the board's).
+A port the full-wave model cannot draw refuses the whole check (FullwaveError, one reason naming every such part and
+saying that the sign-off uses the 2D result; _refusal), rather than a check without it beside a 2D model with it:
+- a port with no pad of one of the two nets on its mounting layer, so no full-wave port: a regulator fed through a 0R
+  link has no ground pad (the Kria K26's R161, R162, R156);
+- a port the 2D model reaches through traces or pours (Port.connection "path": its path islands, plane/paths.py),
+  which the full-wave model does not draw (it draws the two nets' fills, their vias, and the ports' pads and escapes).
 A port whose rail pads, or whose reference pads, reach no plate of their net (no via from them to a cavity plate
 layer within 10 mm and no fill under them there: the mounting search of the 2D ports; the demo's U5, whose GND pad
 reaches nothing) would be an open port, a singular column of V I^-1: it is left out of the full-wave ports, noted, and
-its pads stay as copper. The 2D model keeps it with its flat mounting L (branch.py's fallback); the comparison runs on
-the ports both models have (compare.py).
+its pads stay as copper. The 2D model leaves such a part out too (no copper of it reaches a plate: the plane run's
+ruling R4.8; one it reaches through traces or pours is a path port, refused above), and the comparison runs on the
+ports both models have (compare.py).
 FwModel.cavities are the z spans of the rail/reference cavities (plane.cavities.find_cavities: between the facing
 plate faces), where the 2D model has its dielectrics (csx.write_xml's debye="cavity").
 A port box is (x_start, y_start, z_start, x_stop, y_stop, z_stop) with start on the reference strap and stop on the rail
@@ -67,6 +74,7 @@ from ...constants import MU0, PLATING_DEFAULT_M
 from ...geometry import QUAD_SEGS, _shapes, pad_polygon
 from ...model import Board, Pad, Stackup
 from ...project import RailSpec
+from ..decap_detect import _natural
 from ..mounting import SNAP_M, _pad_mount
 from ..plane.cavities import _fill, _polygons, find_cavities
 from ..plane.ports import ANTIPAD_FALLBACK_M, Port, _axis_pad
@@ -244,19 +252,59 @@ def _check_strap(part: str, net: str, sheet: MultiPolygon, posts: list[Polygon],
                         "min_space)")
 
 
+def _names(names: list[str]) -> str:
+    """'A', 'A and B', 'A, B and C'."""
+    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
+
+
+def _refusal(board: Board, ports: list[Port], net: str, ref_net: str) -> str | None:
+    """Why the check of rail `net` is refused (module docstring), or None when the full-wave model can draw every port:
+    the ports with no pad of one of the two nets on their mounting layer ("no ground pad"), then those the 2D model
+    reaches through traces or pours (connection "path"), each named once, in natural order, and that the sign-off uses
+    the 2D result."""
+    nets: dict[tuple[str, str], set[str]] = {}  # (ref, layer) -> the nets of its pads there
+    for q in board.pads:
+        for layer in q.layers:
+            nets.setdefault((q.ref, layer), set()).add(q.net)
+    lacking: dict[tuple[str, str], list[str]] = {}  # (what is missing, layer) -> port names
+    for p in ports:
+        gone = [n for n in (net, ref_net) if n not in nets.get((p.ref, p.layer), ())]
+        if gone:
+            what = f"no ground pad ({ref_net})" if gone == [ref_net] else f"no {' or '.join(gone)} pad"
+            lacking.setdefault((what, p.layer), []).append(p.name)
+    named = {name for names in lacking.values() for name in names}
+    path = sorted((p.name for p in ports if p.connection == "path" and p.name not in named), key=_natural)
+    why = []
+    for (what, layer), names in sorted(lacking.items(), key=lambda kv: _natural(min(kv[1], key=_natural))):
+        names = sorted(names, key=_natural)
+        one = len(names) == 1
+        why.append(f"{_names(names)} {'has' if one else 'have'} {what} on {layer}: no full-wave port for "
+                   f"{'it' if one else 'them'}")
+    if path:
+        why.append(f"{_names(path)} {'reaches' if len(path) == 1 else 'reach'} the planes through traces or pours, "
+                   "which the full-wave model does not draw")
+    if not why:
+        return None
+    return f"no full-wave check of {net}: {'; '.join(why)}; the sign-off uses the 2D result"
+
+
 def build_fw_model(board: Board, spec: RailSpec, ports: list[Port], region=None, *, preset: str = DEFAULT_PRESET,
                    min_space: float | None = None) -> FwModel:
     """The full-wave model of rail spec.net over spec.ref_net with the 2D model's `ports` (find_ports, in its order);
     `region` (x0, y0, x1, y1) in m crops the copper and the outline to that box, and ports not wholly inside it are
     left out (noted). preset: the mesh preset (presets.py) it is built for: its min_space (the mesh's line merge
     distance, build_mesh: the stacked straps are checked at that resolution; min_space given overrides it) and, on
-    Standard and Fast, the copper as zero-thickness sheets (_sheets). Raises FullwaveError when a port has no pads
-    of both nets on its mounting layer, when the two nets' copper touch on a layer (a short), when a port's stacked
-    strap does not tie its pads at the mesh's resolution, or when nothing is left to simulate."""
+    Standard and Fast, the copper as zero-thickness sheets (_sheets). Raises FullwaveError when a port cannot be drawn
+    (no pad of one of the two nets on its mounting layer, or reached through traces or pours: _refusal, naming every
+    such port), when the two nets' copper touch on a layer (a short), when a port's stacked strap does not tie its pads
+    at the mesh's resolution, or when nothing is left to simulate."""
     pre = get_preset(preset)
     if min_space is None:
         min_space = pre.min_space
     net, ref_net = spec.net, spec.ref_net
+    why = _refusal(board, ports, net, ref_net)
+    if why:
+        raise FullwaveError(why)
     st = board.stackup
     faces = _faces(st)
     clip = box(*region) if region is not None else None
@@ -282,9 +330,7 @@ def build_fw_model(board: Board, spec: RailSpec, ports: list[Port], region=None,
     for p in ports:
         pads = [q for q in board.pads if q.ref == p.ref]
         mine = [q for q in pads if p.layer in q.layers and q.net in (net, ref_net)]
-        rail, ref = [q for q in mine if q.net == net], [q for q in mine if q.net == ref_net]
-        if not rail or not ref:
-            raise FullwaveError(f"{p.name} has no {net} and {ref_net} pads on {p.layer}: no full-wave port for it")
+        rail, ref = [q for q in mine if q.net == net], [q for q in mine if q.net == ref_net]  # both: _refusal
         port_pads[p.name] = (rail, ref, _two_pad(pads, net, ref_net))
         off = [n for n, side in ((net, rail), (ref_net, ref)) if not _reaches_plate(board, pads, side, p.layer,
                                                                                   plates[n], net, ref_net)]
@@ -294,7 +340,7 @@ def build_fw_model(board: Board, spec: RailSpec, ports: list[Port], region=None,
                                                           for n in off)
                          + " through a via within 10 mm (the 2D model's mounting search): an open port, a singular "
                          "column of V I^-1; left out of the full-wave ports, its pads kept as copper (the 2D model "
-                         "keeps it, with its flat mounting L)")
+                         "leaves it out too: no copper of it reaches a plate)")
         for q in mine:
             planes = [layer for layer in fills[q.net] if layer != p.layer]
             polys, segs = _escapes(board, pads, q, p.layer, planes, net, ref_net)

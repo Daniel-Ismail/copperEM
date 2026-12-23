@@ -149,6 +149,20 @@ test('a refused preset shows why and cannot be picked; a row note is shown', asy
   expect(row('standard').textContent).toContain('no ring-down predicted')
 })
 
+test('a rail with parts the full-wave model cannot draw: every preset refused with the engine\'s reason, nothing runs', async () => {
+  // the engine's refusal on the Kria K26 (geometry._refusal): the parts named, and the 2D result signs off
+  const why = 'no full-wave check of PS_3V3: R162 has no ground pad (GND) on F.Cu: no full-wave port for it; C12 and C46 reach the planes through traces or pours, which the full-wave model does not draw; the sign-off uses the 2D result'
+  await setup({}, (f) => { f.refused = { fast: why, standard: why, fine: why } })
+  await mount()
+  await click('Estimate')
+  for (const p of ['fast', 'standard', 'fine']) {
+    expect(row(p).textContent).toContain(why)
+    expect(within(row(p)).getAllByTitle(why).length).toBeGreaterThan(0) // the whole reason on hover: the cell is cut
+  }
+  for (const name of ['Fast', 'Standard', 'Fine']) expect(radio(name).disabled).toBe(true)
+  expect(button('Run').disabled).toBe(true)
+})
+
 test('no default preselects nothing and shows why', async () => {
   await setup()
   await mount()

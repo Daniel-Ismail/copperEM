@@ -21,8 +21,10 @@ from emsolver.pdn.fullwave.presets import PRESET_NAMES
 from emsolver.pdn.plane.validated import fullwave_validated
 from fake_exe import alive, make_exe
 from test_fullwave_controls import FakeClock
+from cases import trace_fed_vrm_board
 from test_fullwave_geometry import _board
 from test_fullwave_runner import _starts, make_fake, probe_at
+from test_plane_run import C7
 
 RAIL = {"net": "VDD", "ref_net": "GND", "voltage": 1.0, "source": {"ref": "U2"},
         "sinks": [{"ref": "U1", "current_a": 2.0}], "port": {"ref": "U1"}}
@@ -678,6 +680,35 @@ def test_region_without_the_signoff_port(fake, speed):
         fw = srv.m_pdn_fullwave_run({"job_id": job, "mode": "quick", "preset": "fast", "region_mm": region})
         err = _err(srv.m_pdn_fullwave_result, fw)
         assert err.code == rpc.FULLWAVE_ERROR and "U1" in err.message and "region_mm" in err.message
+        again = _err(srv.m_pdn_result, {"job_id": job, **fw})
+        assert (again.code, again.message) == (err.code, err.message)
+
+
+
+def test_parts_the_full_wave_model_cannot_draw_refuse_the_check(fake, speed):
+    """Task 9 (C): a rail whose 2D port model holds parts the full-wave model cannot draw is refused over RPC, with
+    the reason naming them and saying the sign-off uses the 2D result. On the end-to-end board
+    (cases.trace_fed_vrm_board, its decaps given a value so pdn.start finds them) the VRM R1 is a 0R link (no ground
+    pad) and C7 reaches the planes through 0.3 mm traces: both are path ports of the 2D run. Every preset's estimate
+    row is refused with that text (no default), a check started anyway fails with FULLWAVE_ERROR and the same text,
+    and pdn.result with its fw_job_id returns the same error. The app's full-wave panel shows a refused row's text as
+    the engine gives it (FullwavePanel.test.tsx, "a refused preset shows why")."""
+    board = trace_fed_vrm_board(parts=[C7])
+    board = replace(board, footprints=[replace(f, value="100n") if f.ref.startswith("C") else f
+                                       for f in board.footprints])
+    rail = {**RAIL, "source": {"ref": "R1"}}
+    why = ("no full-wave check of VDD: R1 has no ground pad (GND) on F.Cu: no full-wave port for it; C7 reaches the "
+           "planes through traces or pours, which the full-wave model does not draw; the sign-off uses the 2D result")
+    with Engine() as srv:
+        srv.boards["e2e"] = board
+        job = _pdn(srv, "e2e", rail)
+        rows = {p["name"]: p["connection"] for p in srv.m_pdn_result({"job_id": job})["ports"]}
+        assert rows["R1"] == rows["C7"] == "path" and rows["C1"] == "vias"
+        e = srv.m_pdn_fullwave_estimate({"job_id": job, "mode": "quick"})
+        assert e["default"] is None and e["presets"] == [{"preset": p, "refused": why} for p in PRESET_NAMES]
+        fw = srv.m_pdn_fullwave_run({"job_id": job, "mode": "quick", "preset": "fast"})
+        err = _err(srv.m_pdn_fullwave_result, fw)
+        assert (err.code, err.message) == (rpc.FULLWAVE_ERROR, why)
         again = _err(srv.m_pdn_result, {"job_id": job, **fw})
         assert (again.code, again.message) == (err.code, err.message)
 

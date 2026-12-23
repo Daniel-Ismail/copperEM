@@ -276,6 +276,30 @@ def test_island_build_time(board, project, monkeypatch):
     assert times[slowest] < ISLAND_BUILD_MAX_S, "; ".join(f"{k} {v:.2f} s" for k, v in times.items())
 
 
+
+def test_fullwave_check_is_refused_with_the_reason(board, rail_runs):
+    """Task 9 (C): the full-wave check refuses every rail here, with a reason that names the parts it cannot draw and
+    says the sign-off uses the 2D result: the regulator, a 0R link (R161, R162, R156), has no ground pad, and each
+    port the 2D run reaches through traces or pours (its path ports, as pdn.fullwave passes the ports on: rpc's
+    _fw_ports) is named too."""
+    from types import SimpleNamespace
+
+    from emsolver import rpc
+    from emsolver.pdn.fullwave import FullwaveError
+    from emsolver.pdn.fullwave.geometry import build_fw_model
+
+    for spec, _, pdn in rail_runs:
+        ports = rpc.Server._fw_ports(board, SimpleNamespace(spec=spec, result=pdn))
+        with pytest.raises(FullwaveError) as e:
+            build_fw_model(board, spec, ports)
+        msg = str(e.value)
+        assert msg.startswith(f"no full-wave check of {spec.net}: {spec.source_ref} has no ground pad (GND) on "
+                              "F.Cu"), msg
+        assert msg.endswith("; the sign-off uses the 2D result"), msg
+        path = [p["name"] for p in pdn.ports if p["connection"] == "path" and p["name"] != spec.source_ref]
+        assert all(name in msg for name in path) and ("traces or pours" in msg) == bool(path), (spec.net, path, msg)
+
+
 def test_regulator_links_are_nodes_of_the_f_cu_rail_plate(board, project):
     """Each rail's regulator, the 0R link (R161, R162, R156), has no GND pad, and its rail pad lies on the F.Cu rail
     pour, the rail plate of the F.Cu/In1.Cu cavity: find_ports makes that pad a node of the plate (rule A of the

@@ -1000,12 +1000,14 @@ class Server(Endpoint):
 
     @staticmethod
     def _fw_ports(board: Board, job: _PdnJob) -> list:
-        """The 2D model's ports of the job's result (find_ports with its decaps, those the run kept, by name): the
-        full-wave model's, as the validation builds it (validation/test_fullwave_vs_2d.py)."""
+        """The 2D model's ports of the job's result (find_ports with its decaps, those the run kept, by name, each with
+        the connection the run gave it: "path" for a port it reaches through traces or pours, which refuses the check,
+        geometry._refusal): the full-wave model's, as the validation builds it (validation/test_fullwave_vs_2d.py)."""
         spec, r = job.spec, job.result
         cavities, _ = find_cavities(board, spec.net, spec.ref_net)
-        kept = {p["name"] for p in r.ports}
-        return [p for p in find_ports(board, spec, cavities, [ref for d in r.decaps for ref in d.refs])[0]
+        kept = {p["name"]: p["connection"] for p in r.ports}
+        return [replace(p, connection=kept[p.name])
+                for p in find_ports(board, spec, cavities, [ref for d in r.decaps for ref in d.refs])[0]
                 if p.name in kept]
 
     @staticmethod

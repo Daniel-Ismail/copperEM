@@ -225,12 +225,17 @@ the real plates of every cavity of the rail. All three are above f_max.
 2. **Narrow-trace edge entries read up to about 15 to 17 % high on fine meshes.** Where a path is a trace narrower
    than the plate spacing, its entry into the plate spreads in 2D from a strip, which the sheet model does not resolve
    in 3D. The error is on the safe side (the path's L reads high).
-3. **The full-wave check does not cover these rails yet.** It needs a rail pad and a GND pad of each port on the same
-   layer. A 0R-link regulator has no GND pad, so the check refuses all three Kria rails: "R161 has no SOM_5V0 and GND
-   pads on F.Cu: no full-wave port for it" (R162 and R156 the same). A part fed through traces only is not a port of
-   the full-wave model either: where its pads reach no plate through a via within 10 mm (C56 on PS_1V2), it is left
-   out as an open port. The sign-off of these rails is the 2D result. Whether the check will cover such parts is an
-   open decision; this is how it behaves today.
+3. **The full-wave check does not cover these rails.** It refuses a rail whose port model holds a part it cannot
+   draw: a part with no rail pad or no GND pad on its mounting layer (each rail's regulator is a 0R link with no GND
+   pad), or a part the 2D model reaches through traces or pours (its path ports: the full-wave model draws the rail
+   and GND fills, their vias and the ports' pads and escapes, not a path's traces). It names the parts and says that
+   the sign-off uses the 2D result, on all three rails:
+   - SOM_5V0: "no full-wave check of SOM_5V0: R161 has no ground pad (GND) on F.Cu: no full-wave port for it; C115,
+     C116, C117, C118, C244, C245 and J_SOM240_1 reach the planes through traces or pours, which the full-wave model
+     does not draw; the sign-off uses the 2D result";
+   - PS_3V3: R162 (no ground pad), C12 and C46 (traces or pours);
+   - PS_1V2: R156 (no ground pad), C49 and C56 (traces or pours).
+   Covering such parts in the full-wave model is a follow-up.
 4. **No rail converges at the via floor.** Each rail compares its convergence pair on the modal sweep (SOM_5V0 14
    modes, PS_3V3 28, PS_1V2 7): h = 1.5 and 0.75 mm on SOM_5V0 and PS_3V3, 1.25 and 0.625 mm on PS_1V2, the finer
    one the via floor (no mesh below it is built). Between the two, |Z_in| up to f_max moves by up to 7.9 % on SOM_5V0
