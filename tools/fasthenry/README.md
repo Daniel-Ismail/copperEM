@@ -20,7 +20,7 @@ below.
 
 A fifth set draws copper the plates do not hold (`PATH_CASES`, "path_cases", the copper-path plan's Tasks 5 and 8b):
 traces, pours and pads that carry a part's current to the plane pair, the plane model's path islands and bridges
-(`engine/src/emsolver/pdn/plane/paths.py`). It gates case 9 (`validation/test_plane_paths.py`, `paths_validated`).
+(`engine/src/emsolver/pdn/plane/paths.py`). It gates case 9 (`validation/test_path_cases.py`, `paths_validated`).
 See "Path islands and pads on plates" below.
 
 Committed here: this README, the generator `make_cases.py` and the generated inputs `cases/*.inp`. The solved values
@@ -409,7 +409,7 @@ overlapping barrels). path_rail_spokes_in_fill and path_rail_spokes_far_in_fill 
 spokes in the F.Cu VDD plate's fill instead of tracks, as KiCad stores a thermal relief (`same_deck` in
 `make_cases.py`): the same copper, so their decks are the base cases' but for the title line and their references
 are the base cases' (`--run` skips them). The four relief-form cases are known limits of the plane model (2D -31.41,
--30.11, -30.72 and -31.22 %: `validation/test_plane_paths.py`); the plane run flags a port in that form and its rail is
+-30.11, -30.72 and -31.22 %: `validation/test_path_cases.py`); the plane run flags a port in that form and its rail is
 not signed off.
 
 The cells x 1/2 deck of path_pad_over_own_pour stops FastHenry at "Contact equiv point not in plane!" (the pad

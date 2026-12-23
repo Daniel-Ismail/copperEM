@@ -400,7 +400,7 @@ with 32 strips and 3 filaments across the plating). At s/r = 5 the same barrel s
 0.4 %. The close-pair term itself is the exact two-cylinder form (case 2 checks it against acosh), so the open question
 is the 3D current at a gap smaller than the cavity, not the formula.
 
-## Path islands and pads on plates (test_plane_paths.py)
+## Path islands and pads on plates (test_path_cases.py)
 
 The copper-path plan's Task 5 (spec "Validation"; rulings R2.5, R3.8-R3.15, R3b.7, R4.1, R4.4) and Task 8b (mixed
 ports; rulings R8.1-R8.7): parts whose current reaches the plane pair through copper the plates do not hold (traces,

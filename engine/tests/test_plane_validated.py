@@ -2,7 +2,7 @@
 references for another geometry or not finite, a missing required FastHenry case, a case that raises or misses its
 tolerance all give (False, "case <n>: ...") or name the file. plane_model_validated runs cases 1-8 and 9a (every
 run), paths_validated case 9 alone (a run with path islands or bridges; ruling R5.3). The cases themselves are stubbed
-here (they run for real in validation/test_plane_mount.py and validation/test_plane_paths.py); the file and the
+here (they run for real in validation/test_plane_mount.py and validation/test_path_cases.py); the file and the
 FastHenry cases are the shipped ones unless a test changes them."""
 
 from __future__ import annotations
@@ -189,7 +189,7 @@ def _path_rows(stubbed, err: float) -> None:
 
 
 def test_case_9_holds_the_suites_mean(stubbed):
-    """Case 9 holds the suite's mean |error| too (TOL_MEAN["9"], 8 %, validation/test_plane_paths.py's), over the rows
+    """Case 9 holds the suite's mean |error| too (TOL_MEAN["9"], 8 %, validation/test_path_cases.py's), over the rows
     of REQUIRED_PATHS: every row 10 % off (each within the 15 % band) fails the path gate, naming the mean; 7 %
     passes; a row past the band fails as itself."""
     assert validated.TOL_MEAN == {"9": 0.08}

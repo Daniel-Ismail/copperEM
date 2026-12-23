@@ -335,7 +335,7 @@ RELIEF_RING_M = 0.05e-3
 # copper; the board file's pad connection still catches it on a KiCad board.
 RELIEF_COVER_MAX = 0.5
 # The relief form's FastHenry cases and the 2D chain's error on each at h = 0.5 mm (validated.path_rows; the
-# known-limit rows of validation/test_plane_paths.py, which pin these values): its notes and the verdict quote them.
+# known-limit rows of validation/test_path_cases.py, which pin these values): its notes and the verdict quote them.
 # The first two draw the spokes as tracks (C1 a mixed port), the last two the same copper with the spokes in the
 # plate's fill, as KiCad stores a thermal relief (C1 a vias port on its near plate; ruling R10.2)
 RELIEF_MISS = {"path_mixed_rail_spokes": -0.3141, "path_mixed_rail_spokes_far": -0.3011,

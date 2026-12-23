@@ -437,7 +437,7 @@ def _e2e_spec(**kw):
 
 
 def _e2e(board=None, decaps=E2E_GROUPS, f_max=F_MAX, **kw):
-    """run_pdn_plane on the end-to-end board of validation/test_plane_paths.py (cases.trace_fed_vrm_board: the VRM R1,
+    """run_pdn_plane on the end-to-end board of validation/test_path_cases.py (cases.trace_fed_vrm_board: the VRM R1,
     a 0R link, fed through 20 mm of F.Cu trace to a via into the In2 VDD plate)."""
     return pr.run_pdn_plane(board or trace_fed_vrm_board(), _e2e_spec(), decaps, VRM, Z_TARGET, f_max, **kw)
 

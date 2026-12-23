@@ -44,7 +44,7 @@ MM = 1e-3
 D, EPS_R, TAN_D, T_CU, F = 0.1e-3, 4.3, 0.02, 35e-6, 1e6
 R_VIA, SIDE = 0.01e-3, 20e-3
 H_COARSE, H_REF = (1e-3, 0.5e-3), 0.05e-3
-TOL = 0.15  # the common band (validation/test_plane_paths.py TOL_CASE)
+TOL = 0.15  # the common band (validation/test_path_cases.py TOL_CASE)
 LOOP = np.array([1.0, -1.0])
 SHAPES = {  # hole (x0, y0, x1, y1) or None, via A, via B (m)
     "corner": ((10e-3, 10e-3, 11e-3, 11e-3), (9.8e-3, 10.5e-3), (10.5e-3, 9.8e-3)),

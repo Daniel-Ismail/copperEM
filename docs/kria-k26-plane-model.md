@@ -225,7 +225,7 @@ the real plates of every cavity of the rail. All three are above f_max.
    - a pad off its plate: its copper outside the plate lies within 1 mm of the plate, with no via of that net on it.
      This catches spokes drawn as tracks.
 
-   The model reads that form 30 to 31 % low against FastHenry (`validation/test_plane_paths.py`):
+   The model reads that form 30 to 31 % low against FastHenry (`validation/test_path_cases.py`):
    path_mixed_rail_spokes −31.4 % and the held-out path_mixed_rail_spokes_far −30.1 % with the spokes as tracks,
    path_rail_spokes_in_fill −30.7 % and path_rail_spokes_far_in_fill −31.2 % with the same copper's spokes in the
    fill. No physical fix was found. A part with no via in relief has the same copper and is flagged by the same rules,

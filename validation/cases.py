@@ -581,7 +581,7 @@ E2E_DRILL = 0.3  # mm, every via's
 
 
 def trace_fed_vrm_board(test_point: bool = False, parts=()) -> Board:
-    """The end-to-end board of validation/test_plane_paths.py (its module docstring): F.Cu | 0.2 | In1 GND | 0.2 | In2
+    """The end-to-end board of validation/test_path_cases.py (its module docstring): F.Cu | 0.2 | In1 GND | 0.2 | In2
     VDD | 0.2 | B.Cu, the planes 40 x 30 mm with a 0.8 mm antipad round every via of the other net; R1 (0R link, VDD
     pad 0.8 x 0.95 mm at (8, 15), SW pad beside it), its 0.5 mm trace to the via at E2E_ENTRY (F.Cu-In2); U1 (load) at
     (34, 15) and the six decaps (0402, 0.6 x 0.5 mm pads 1 mm apart) with a via in each pad (VDD F.Cu-In2, GND

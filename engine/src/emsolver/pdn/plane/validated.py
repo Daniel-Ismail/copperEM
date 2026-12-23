@@ -72,7 +72,7 @@ paths_validated about 3.5 s.
 
 The case 5 / 5b / pair harnesses (phys_board, composite_board, bga_board, phys_l, composite_l, bga_l, pair_l) are
 also what validation/test_plane_mount.py runs at full size; case 9's (path_board, path_z, path_l, path_rows) what
-validation/test_plane_paths.py runs on every path case.
+validation/test_path_cases.py runs on every path case.
 
 Units: SI (m, H, ohm, Hz); the FastHenry geometry in mm as mount_l_cases.json gives it.
 """
@@ -124,7 +124,7 @@ H_FASTHENRY = 0.5e-3  # m: cases 5 and 5b's mesh (auto_h / 2 on their boards, wh
 MM = 1e-3
 TOL = {"1": 0.01, "2": 0.03, "3": 0.02, "4": 0.03, "4b": 0.15, "5": 0.20, "5b": 0.20, "8": 0.01,  # spec §8
        "9": 0.15, "9a": 0.15}  # the copper-path plan's FastHenry path cases (Task 5), the suite's band
-TOL_MEAN = {"9": 0.08}  # case 9's mean |error| over its rows: validation/test_plane_paths.py's TOL_MEAN
+TOL_MEAN = {"9": 0.08}  # case 9's mean |error| over its rows: validation/test_path_cases.py's TOL_MEAN
 TIED_SECTION = "tied_cases"  # R11.11's barrel-tied FastHenry references (the model's own strips; the suite's)
 PHYS_SECTION = "phys_cases"  # case 5's FastHenry references on the physical copper in mount_l_cases.json (R20.5)
 # case 5: the decap cases the sign-off rests on (mount_l_validated's REQUIRED_CASES), tied and near, and the demo's
@@ -542,7 +542,7 @@ def _deck_branch(br: Branches | None) -> Branches | None:
     """A path deck's port branch (ruling R8.6 (a)): the plane run's (port_branches) less the part's two-pad body strip
     (Branches.body_h), for every port of the deck alike (vias, mixed and island ports). The FastHenry path decks draw
     no body copper: their port is across the gap between the part's pads, so the 2D chain compared with them (path_z;
-    validation/test_plane_paths.py, case 9) leaves the strip out. The mount_l harness (case 5, phys_l; validation/
+    validation/test_path_cases.py, case 9) leaves the strip out. The mount_l harness (case 5, phys_l; validation/
     test_plane_mount.py) keeps it: its decks fill the gap, and gate the strip itself."""
     if br is None or not br.body_h:
         return br
