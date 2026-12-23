@@ -61,6 +61,17 @@ is enough (that pin's share of the current is in the form: conservative). A pad 
 alone, named once. Such a port keeps its nodes and islands, carries Port.plate_pads and a CAUTION, and its rail is not
 signed off (report.verdict: NOT SIGNED OFF, FAIL stays FAIL).
 
+Local correction set (local_ports; design 2026-12-23-plate-field-solve §7, §10). The ports a local field solve of a
+window round the part corrects (pdn/plane/local): the plate-pad rule without its two-pad exemption, relief pads
+counted, plus every relief port. A port is in the set where its part has a pad on spec.net and one on spec.ref_net
+and a pad of either net on the port's mounting layer lies on that net's plate there (within PAD_ON_PLATE_TOL_M of
+_Ctx.plate, its own via holes filled back, as find_plate_pads has it: _on_its_plate), whatever its vias, a pad in
+Port.relief included; or where it has Port.relief (find_reliefs), whatever its part. A two-pad part (branch.is_two_pad)
+is of kind "two_pad": on its own plate its body strip overstates the loop (FastHenry with a body drawn, design §2:
+path_plate_pad_p112 +31.7 %, path_plate_pad_p4 +134.9 %), and the correction replaces it. Any other part is
+"multi_pin". The project's switch for two-pad parts (two_pad=False) leaves a two-pad part out of the set unless it is
+a relief port.
+
 Copper. The island's net on every copper layer (tracks, arcs, pads, fills and via pads, as geometry.copper) inside the
 window, less the plate region of each cavity whose plate of that net lies on that layer: Cavity.poly with its holes
 that hold a via or plated hole of the net filled back (the antipads the other plate cuts around the net's own vias,
@@ -2083,6 +2094,36 @@ def find_plate_pads(board: Board, spec: RailSpec, cavities: list[Cavity], ports:
                           "planes and reads that form low against FastHenry, with or without a via in the pad "
                           f"({plate_pad_miss()}), so the rail is not signed off on it", CAUTION))
     return out, notes
+
+
+def _on_its_plate(ctx: _Ctx, port: Port, pads: list[Pad]) -> list[Pad]:
+    """The pads of `pads` (a part's) of spec.net or spec.ref_net on the port's mounting layer that lie on their net's
+    plate there: within PAD_ON_PLATE_TOL_M of _Ctx.plate (the net's via and plated holes filled back), find_plate_pads'
+    test, a pad in Port.relief included (module docstring: Local correction set). In `pads` order."""
+    plates = {net: ctx.plate(port.layer, net) for net in dict.fromkeys((ctx.net, ctx.ref_net))}
+    return [q for q in pads if q.net in plates and port.layer in q.layers
+            and shapely.distance(plates[q.net], pad_polygon(q)) <= PAD_ON_PLATE_TOL_M]
+
+
+def local_ports(board: Board, spec: RailSpec, cavities: list[Cavity], ports: list[Port], two_pad: bool = True
+                ) -> dict[str, str]:
+    """The local correction set (module docstring): port name -> "two_pad" (branch.is_two_pad) or "multi_pin", in
+    `ports` order (the plane run's kept ports, as find_reliefs returns them). A port is in it where its part (the
+    board's pads of port.ref) has a pad on spec.net and one on spec.ref_net and a pad of either net on the port's
+    mounting layer lying on its plate there (_on_its_plate), or where it has Port.relief. With two_pad False a
+    two-pad part is left out unless it has Port.relief."""
+    ctx = _Ctx(board, spec, cavities, ports)
+    out: dict[str, str] = {}
+    for port in ports:
+        pads = [q for q in board.pads if q.ref == port.ref]
+        both = {spec.net, spec.ref_net} <= {q.net for q in pads}
+        if not port.relief and not (both and _on_its_plate(ctx, port, pads)):
+            continue
+        two = is_two_pad(pads, spec.net, spec.ref_net)
+        if two and not two_pad and not port.relief:
+            continue
+        out[port.name] = "two_pad" if two else "multi_pin"
+    return out
 
 
 def relief_miss() -> str:

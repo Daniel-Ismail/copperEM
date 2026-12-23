@@ -295,6 +295,36 @@ def test_island_build_time(board, project, monkeypatch):
     assert times[slowest] < ISLAND_BUILD_MAX_S, "; ".join(f"{k} {v:.2f} s" for k, v in times.items())
 
 
+def test_som_connector_window(board, project, monkeypatch):
+    """The local field solve's window of J_SOM240_1 on SOM_5V0 (design 2026-12-23-plate-field-solve §5): a multi-pin
+    part in the relief form (its SOM_5V0 pins C59, C60 and D60), so in the correction set (paths.local_ports). W is
+    its relief pins, the GND pins and vias within R_RET of them and its SOM_5V0 island's pads and entries, grown by
+    the margin: its pads in W are the window problem's port, a part of the connector's 240, each centred in W. Ports
+    and islands are the plane run's (plane/run.py _build: find_cavities, find_ports, then _paths)."""
+    from emsolver.pdn.plane import paths
+    from emsolver.pdn.plane import run as pr
+    from emsolver.pdn.plane.cavities import find_cavities
+    from emsolver.pdn.plane.local.window import window_board
+    from emsolver.pdn.plane.ports import find_ports
+    from emsolver.pipeline import pdn_models
+    from shapely.geometry import Point, box
+
+    monkeypatch.setattr(pr, "start", lambda fn: None)  # no path gate beside the build
+    spec = next(s for s in project.rails if s.net == "SOM_5V0")
+    decaps, _, _, _ = pdn_models(board, spec)
+    cavities, _ = find_cavities(board, spec.net, spec.ref_net)
+    ports, stitches, port_notes = find_ports(board, spec, cavities, [ref for d in decaps for ref in d.refs])
+    ports, islands, _, _, _ = pr._paths(board, spec, cavities, ports, stitches, port_notes)
+    som = next(p for p in ports if p.name == "J_SOM240_1")
+    assert paths.local_ports(board, spec, cavities, ports)["J_SOM240_1"] == "multi_pin"
+    _, w = window_board(board, spec, cavities, som, False, islands=islands)
+    assert {"J_SOM240_1:C59", "J_SOM240_1:C60", "J_SOM240_1:D60"} <= set(w.plus)
+    assert len(w.plus) + len(w.minus) < 240
+    centres = {f"{p.ref}:{p.number}": p.center for p in board.pads if p.ref == "J_SOM240_1"}
+    assert all(box(*w.bbox).covers(Point(centres[k])) for k in (*w.plus, *w.minus))
+    assert w.kind == "multi_pin" and w.layers[0] == som.layer
+
+
 
 def test_fullwave_check_is_refused_with_the_reason(board, rail_runs):
     """Task 9 (C): the full-wave check refuses every rail here, with a reason that names the parts it cannot draw and
