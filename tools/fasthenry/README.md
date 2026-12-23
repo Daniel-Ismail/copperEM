@@ -23,7 +23,13 @@ traces, pours and pads that carry a part's current to the plane pair, the plane 
 (`engine/src/emsolver/pdn/plane/paths.py`). It gates case 9 (`validation/test_path_cases.py`, `paths_validated`).
 See "Path islands and pads on plates" below.
 
-Committed here: this README, the generator `make_cases.py` and the generated inputs `cases/*.inp`. The solved values
+A sixth set holds the references of the local field solve (`LOCAL_CASES`, "local_cases", the plate-field-solve
+plan's Task 2): the plate-pad path cases with the part's body strip drawn, held-out decks, and windows of whole
+synthetic boards and of two Kria ports, their copper read from window JSON files (`windows/*.json`). Their inputs are
+committed; their solves are recorded batch by batch. See "Local field-solve decks" below.
+
+Committed here: this README, the generator `make_cases.py`, the generated inputs `cases/*.inp` and the window JSON
+files `windows/*.json`. The solved values
 are in `engine/src/emsolver/pdn/mount_l_cases.json` (inside the engine package so the frozen sidecar ships it; see
 "Where the JSON lives"). The FastHenry source and binary are not committed (`.gitignore`).
 
@@ -80,6 +86,8 @@ python3 tools/fasthenry/make_cases.py --run --only path_on_plate_via_in_pad   # 
 python3 tools/fasthenry/make_cases.py --run --only path_plate_pad_p4_via_in2   # held out, three plates: about 50 min,
     # about 5 GB
 ```
+
+The local field-solve decks have their own commands and schedule: see "Local field-solve decks".
 
 This rewrites `cases/*.inp` and `engine/src/emsolver/pdn/mount_l_cases.json` (geometry of each case, the solved
 L, the FastHenry version, frequency and mesh); with `--only` the solved cases are merged into the existing JSON and
@@ -447,6 +455,109 @@ trace's L' is the difference between 20 and 10 mm, the ends (pad, entry, plate) 
 | w 0.2, h 0.4 | 5753.07 | 11025.82 | 527.28 | 556.07 | 480.3 |
 | w 2, h 0.1 | 713.05 | 1287.23 | 57.42 | 53.62 | 138.9 |
 
+
+## Local field-solve decks (`LOCAL_CASES`, "local_cases", plate-field-solve plan Task 2)
+
+The references of the local field solve (`engine/src/emsolver/pdn/plane/local/`, design
+`docs/superpowers/specs/2026-12-23-plate-field-solve-design.md`). Three groups, in this order:
+- **Body decks** (`LOCAL_BODY`, `<case>_body`): path_plate_pad_p4_via_in2, _p112, _p2, _p3, _p4 and
+  path_mixed_rail_spokes again, their copper the base case's line for line (`"body": "C1"` is the only new key), with
+  C1's body strip drawn.
+- **Held out** (`LOCAL_HELD_OUT`, "(held out)" in each description): path_plate_pad_p2's copper with the F.Cu/In1
+  cavity 0.1 and 0.4 mm thick (`local_p2_gap0p1`, `local_p2_gap0p4`), its plate-pad copper at a 6 mm pitch
+  (`local_p6`), each also with its body (`_body`); an 0402 on a four-spoke relief with its body
+  (`local_0402_relief_body`); and three windows of whole synthetic boards (`validation/local_boards.py`): a 16-pin
+  QFN-like part with its GND exposed pad on an F.Cu GND plate over an In1 VDD plate (`local_qfn16_ep`), a 1 x 3
+  through-hole header on four layers (`local_th_connector`), a three-pad part with a via in its VDD pad into an In2
+  VDD plate (`local_three_pad_via_in2`). They were committed before any of them was run, and nothing is chosen on
+  them.
+- **Kria** (`LOCAL_KRIA`): the windows of two Kria K26 devboard ports on SOM_5V0, C115 (a two-pad decap on its plate
+  reached through a path island, with its body) and J_SOM240_1 (its relief pins, no body), as the plane run finds the
+  ports (`find_ports`, `run._paths`).
+
+| Deck | Kind | Held out | Copper (plates) | FastHenry planes | Lattice nodes | Segments | Filaments | RAM (estimate) |
+|---|---|---|---|---|---|---|---|---|
+| path_plate_pad_p4_via_in2_body | path | no | F.Cu VDD, In1 GND, In2 VDD | 13 | (non-uniform) | | | about 5 GB, as the base |
+| path_plate_pad_p112_body, _p2_body, _p3_body, _p4_body | path | no | F.Cu VDD, In1 GND | 6 | (non-uniform) | | | <= 3.5 GB |
+| path_mixed_rail_spokes_body | path | no | F.Cu VDD, In1 GND | 8 | (non-uniform) | | | <= 3.5 GB |
+| local_p2_gap0p1, local_p2_gap0p4, local_p6 and their _body | path | yes | F.Cu VDD, In1 GND | 6 | (non-uniform) | | | <= 3.5 GB |
+| local_0402_relief_body | path | yes | F.Cu VDD, In1 GND | 8 | (non-uniform) | | | <= 3.5 GB |
+| local_qfn16_ep | window | yes | F.Cu VDD and GND, In1 VDD | 5 | 45168 | 89384 | 268104 | about 3.5 GB |
+| local_th_connector | window | yes | F.Cu, In1, In2, B.Cu, VDD and GND | 11 | 51176 | 100904 | 302552 | about 4 GB |
+| local_three_pad_via_in2 | window | yes | F.Cu VDD and GND, In1 GND, In2 VDD | 4 | 71024 | 140944 | 422752 | about 5.5 GB |
+| local_kria_c115 | window | no | F.Cu SOM_5V0 and GND, In1 GND | 34 | 155363 | 307737 | 922543 | about 12 GB |
+| local_kria_j_som240_1 | window | no | F.Cu SOM_5V0 and GND, In1 GND | 18 | 45765 | 89969 | 269075 | about 3.5 GB |
+
+The window counts are `window_counts(case)`. The RAM column of the window decks scales the BGA decks' 6.3 GB at about
+482,000 filaments (13 kB a filament) and is not a measurement: Task 2 Step 9 measures local_kria_c115 under
+`/usr/bin/time -v` and scales its peak by segment count. A deck estimated above 12 GB is not run.
+
+**The body strip** (`_body`, `body_lines`; design §2 and §5, the project convention, as the measured decks drew it):
+a strip as wide as the narrower pad across the pad-to-pad axis (1 mm for the 1 x 1 mm pads, 0.64 mm for the 0402,
+the JSON's `w` in a window), one copper thickness thick (`nhinc=3 rh=2 rw=2 nwinc=7`), from the rail pad's centre to
+the return pad's centre, insulated from the copper under it, joined to the two pad nodes at its ends (`.equiv`), the
+port across a cut at its middle (`.external NcutR NcutG <ref>`). It lies at pad level on the mounting copper's outer
+face, its centre half a copper thickness off that face: on top of F.Cu (z = 0.0525 mm in the path decks), below B.Cu
+for a part mounted on B.Cu. A body deck is its base deck with the base's `.external` line replaced by these ten lines
+(and its own title line); `validation/test_local_decks.py` checks it.
+
+**The window writer** (`inp_window`, `_Raster`, `window_doc`). A window case names its JSON file
+(`windows/<case>.json`, schema 1, written by `validation/make_local_windows.py` from the engine's
+`pdn/plane/local/window.window_json`) and its sha256; the writer refuses any other file. make_cases.py reads only the
+JSON, nothing from the engine.
+- Copper: each (layer, net) of the JSON rasterised on a uniform lattice of 0.05 mm (`LATTICE_MM`, the field solver's
+  default grid; the phys decks' U3 pitch) anchored at 0, as `_Lattice` does it (node centres at (k + 1/2) p, a node
+  kept where at least half its cell is copper), 35 um at the layer's mid-plane, adjacent kept nodes joined
+  (`nhinc=3 rh=2`). One FastHenry plane per 4-connected group of two or more kept nodes, the rest of its index box as
+  merged `hole rect`s (a group one node wide gets a row or column of holes beside it).
+- Vias and plated holes: a barrel of 8 plating strips (`_barrel`) between each pair of successive layers of its span
+  where its net's copper meets the barrel (drill/2 + 25 um), tied there to the kept node nearest its centre; a via
+  whose net's copper it meets on fewer than two layers of the window carries no current and is left out (a comment
+  line says so).
+- The closure: each of the window's shorts a barrel between its cavity's two plates, tied alike.
+- Pads: each pad an equipotential contact on its layer (every kept node under it at one node `Npad<k>`).
+- The port: the part's plus pads tied together and its minus pads tied together, on its mounting layer (a plated
+  hole's pad on another layer is copper its barrel joins, not the port), or across the body's cut where the JSON has
+  a body. FastHenry's default options (not `PATH_FH_OPTS`), 100 MHz.
+- Node names differ case-insensitively (FastHenry folds case; `test_node_names_differ_case_insensitively`) and every
+  line is under FastHenry's 1000 characters.
+
+**Regenerate.**
+
+```sh
+python3 validation/make_local_windows.py   # the five window JSONs (about 20 s; needs the engine and examples/kria-k26)
+# then put their sha256s (printed) into the window cases of make_cases.py
+python3 tools/fasthenry/make_cases.py --only path_plate_pad_p4_via_in2_body path_plate_pad_p112_body \
+    path_plate_pad_p2_body path_plate_pad_p3_body path_plate_pad_p4_body path_mixed_rail_spokes_body \
+    local_p2_gap0p1 local_p2_gap0p4 local_p6 local_p2_gap0p1_body local_p2_gap0p4_body local_p6_body \
+    local_0402_relief_body local_qfn16_ep local_th_connector local_three_pad_via_in2 local_kria_c115 \
+    local_kria_j_som240_1   # the inputs only (no --run)
+```
+
+`test_window_jsons_are_the_engines` (`validation/test_local_decks.py`) checks the committed JSONs are what the engine
+writes now. Their polygons come from shapely and GEOS; a GEOS version that rounds differently changes the bytes.
+
+**The runs** (not yet run; batches back to back, `--only` runs in definition order):
+
+```sh
+# A, body: about 60 min (the three-plate deck about 50 min, about 5 GB)
+python3 tools/fasthenry/make_cases.py --run --only path_plate_pad_p4_via_in2_body path_plate_pad_p112_body \
+    path_plate_pad_p2_body path_plate_pad_p3_body path_plate_pad_p4_body path_mixed_rail_spokes_body \
+    --jobs 2 > out/fasthenry/local_a.log 2>&1
+# B, held-out path decks: about 30 min, <= 3.5 GB each
+python3 tools/fasthenry/make_cases.py --run --only local_p2_gap0p1 local_p2_gap0p4 local_p6 local_p2_gap0p1_body \
+    local_p2_gap0p4_body local_p6_body local_0402_relief_body --jobs 2 > out/fasthenry/local_b.log 2>&1
+# C, windows: the largest alone first, as the memory probe, then the rest (two at a time where the estimates
+# sum to <= 13 GB)
+/usr/bin/time -v python3 tools/fasthenry/make_cases.py --run --only local_kria_c115 > out/fasthenry/local_c115.log 2>&1
+python3 tools/fasthenry/make_cases.py --run --only local_qfn16_ep local_th_connector local_three_pad_via_in2 \
+    local_kria_j_som240_1 --jobs 2 > out/fasthenry/local_c.log 2>&1
+```
+
+Until a deck's solve is recorded its name is in `PENDING` (make_cases.py): the drift test checks its committed input
+but expects no JSON entry. Recording a batch: no `FAILED` in its log; take its names out of `PENDING`; run
+`python3 -m pytest -q validation/test_plane_mount.py -k drift validation/test_local_decks.py`; commit only
+mount_l_cases.json, make_cases.py and this README's rows.
 
 ## Where the JSON lives
 

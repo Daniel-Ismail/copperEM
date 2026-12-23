@@ -353,17 +353,24 @@ def test_fasthenry_cases_json_no_drift():
     """mount_l_cases.json holds every case tools/fasthenry/make_cases.py defines, with its geometry and the "derived"
     entries (the far-closure contact, the tied cases' far-plane ties, the BGA pads and vias, the pair geometry)
     make_cases.py computes now (the harnesses here and in the gate read them), and the committed FastHenry inputs are
-    what it writes now: the spec-6.4 cases' inputs and entries unchanged by the tied variants (R11.11)."""
+    what it writes now: the spec-6.4 cases' inputs and entries unchanged by the tied variants (R11.11). A deck in
+    make_cases.PENDING (defined, its input committed, its FastHenry reference not recorded yet: plate-field-solve
+    plan Task 2) has no entry yet, but its committed input is checked all the same."""
     mc = _make_cases()
+    pending = set(mc.PENDING)
+    assert pending <= {c["name"] for _, defs in mc.SECTIONS for c in defs}
     for key, defs in mc.SECTIONS:
-        shipped = {c["geometry"]["name"]: c for c in DOC[key]}
-        assert list(shipped) == [c["name"] for c in defs], key
+        shipped = {c["geometry"]["name"]: c for c in DOC.get(key, [])}
+        assert list(shipped) == [c["name"] for c in defs if c["name"] not in pending], key
         for c in defs:
+            inp = f"tools/fasthenry/cases/{c['name']}.inp"
+            assert (MAKE_CASES.parents[2] / inp).read_text() == mc.case_inp(mc.full(c), mc.MESH_MM, None), c["name"]
+            if c["name"] in pending:
+                continue
             entry = shipped[c["name"]]
             assert entry["geometry"] == mc._plain(mc.full(c))
             assert entry["derived"] == mc._plain(mc.derived(mc.full(c)))
-            assert entry["inp"] == f"tools/fasthenry/cases/{c['name']}.inp"
-            assert (MAKE_CASES.parents[2] / entry["inp"]).read_text() == mc.case_inp(mc.full(c), mc.MESH_MM, None)
+            assert entry["inp"] == inp
 
 
 DEMO_NET = {"+0V85_CORE": "rail", "GND": "ret"}
