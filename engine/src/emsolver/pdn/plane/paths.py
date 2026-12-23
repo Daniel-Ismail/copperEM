@@ -46,8 +46,14 @@ than covers it: 511.7, 656.5, 821.1 and 985.7 pH, 33 to 42 % above FastHenry (va
 is never flagged. A part with more than two pads (an IC, a connector, a regulator with GND pins) has no body strip
 (its pins are tied ideally, the FastHenry multi-pin convention) and reads low. So a port is in the form where its part
 has a pad on spec.net and one on spec.ref_net, is not a two-pad part, and has a pad of either net on the port's
-mounting layer that lies on a plate of its net there (_plate_at) with no via of its own: no plated hole of its own (a
-through-hole pin) and no via of its net through that layer whose centre lies inside its copper (_own_via). A part with
+mounting layer that lies on a plate of its net there (_plate_at) with no via of its own (_own_via): neither a plated
+hole of its own (a through-hole pin) nor a via of its net through that layer whose centre lies inside its copper counts
+unless it reaches another plate of the net, on another layer, that covers its centre. A dead-end stub carries no loop
+current, so the pad reads as with no via (path_plate_pad_p2 and _p4 with a VDD via in the VDD pad that ends in no other
+VDD plate: 327.8 and 327.5 pH against 327.4 pH with none). A via that does reach one counts, though that does not make
+the 2D model read the form right: path_plate_pad_p4 with a VDD via in the VDD pad into an In2 VDD plate, and a second
+one by the far short (path_plate_pad_p4_via_in2, held out), is 522.0 pH in FastHenry against the 2D chain's 293.9,
+-43.7 %. A part with
 pads of one net alone (a 0R link on its plate, rule A: Kria's R161, R162, R156) takes its return under its pad and is
 not in the form; one rail pin with no via is enough (that pin's share of the current is in the form: conservative). A
 pad in Port.relief is the relief form's alone, named once. Such a port keeps its nodes and islands, carries
@@ -2074,15 +2080,25 @@ def find_plate_pads(board: Board, spec: RailSpec, cavities: list[Cavity], ports:
 
 
 def _own_via(ctx: _Ctx, pad: Pad, layer: str) -> bool:
-    """Whether `pad` has a via of its own on `layer` (module docstring, Plate-pad form): a plated hole of the pad itself
-    (a through-hole pin), or a via of its net through that layer whose centre lies inside its copper
-    (geometry.pad_polygon)."""
-    if pad.drill > 0:
+    """Whether `pad`, on `layer`, has a via of its own (module docstring, Plate-pad form): the pad's own plated hole
+    (a through-hole pin: the pad's layers, at its centre), or a via of its net through `layer` whose centre lies inside
+    its copper (geometry.pad_polygon), that reaches another plate of the net: a layer of its span, other than `layer`,
+    that is a cavity's plate of the net and covers the hole's or via's centre (within PAD_ON_PLATE_TOL_M, the antipads
+    the other plate cuts round the net's vias filled back: _Ctx.plate). One that reaches no other plate is a dead end:
+    it carries no loop current."""
+    def reaches(layers, at: tuple[float, float]) -> bool:
+        first, last = sorted((ctx.st.index(layers[0]), ctx.st.index(layers[-1])))
+        return any(shapely.distance(ctx.plate(other, pad.net), Point(at)) <= PAD_ON_PLATE_TOL_M
+                   for other in dict.fromkeys(ctx.plate_layer(c, pad.net) for c in ctx.cavities)
+                   if other != layer and first <= ctx.st.index(other) <= last)
+
+    if pad.drill > 0 and reaches(sorted(pad.layers, key=ctx.st.index), pad.center):
         return True
     g = pad_polygon(pad)
     li = ctx.st.index(layer)
     return any(min(ctx.st.index(x) for x in v.layers) <= li <= max(ctx.st.index(x) for x in v.layers)
-               and shapely.contains_xy(g, *v.center) for v in ctx.idx.vias.get(pad.net, ()))
+               and shapely.contains_xy(g, *v.center) and reaches(v.layers, v.center)
+               for v in ctx.idx.vias.get(pad.net, ()))
 
 
 def relief_miss() -> str:

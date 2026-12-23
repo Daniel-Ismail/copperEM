@@ -8499,6 +8499,166 @@
    "inp": "tools/fasthenry/cases/path_plate_pad_p4.inp",
    "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9 -p seg -c 1000; 1e+08 Hz; zones as non-uniform planes from 0.5 mm cells, refined under tracks and round contacts; tracks as segments",
    "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "path_plate_pad_p4_via_in2",
+    "kind": "path",
+    "what": "path_plate_pad_p4 with a VDD plate on In2, a via in C1's VDD pad into it through a clearance of the In1 GND plate, and a second such via beside the far short (held out)",
+    "stack": {
+     "t_mm": 0.035,
+     "gaps_mm": [
+      0.2,
+      0.2,
+      0.2
+     ]
+    },
+    "zones": [
+     [
+      "VDD",
+      "F.Cu",
+      -10,
+      -5,
+      10,
+      5
+     ],
+     [
+      "GND",
+      "In1.Cu",
+      -10,
+      -5,
+      10,
+      5
+     ],
+     [
+      "VDD",
+      "In2.Cu",
+      -10,
+      -5,
+      10,
+      5
+     ]
+    ],
+    "steer": [],
+    "holes": [
+     [
+      "F.Cu",
+      -1.62,
+      -0.62,
+      -0.38,
+      0.62
+     ],
+     [
+      "In1.Cu",
+      -5.3,
+      -0.3,
+      -4.7,
+      0.3
+     ],
+     [
+      "In1.Cu",
+      4.7,
+      0.7,
+      5.3,
+      1.3
+     ]
+    ],
+    "tracks": [],
+    "pads": [
+     [
+      "C1",
+      "1",
+      "VDD",
+      "F.Cu",
+      -5.0,
+      0,
+      1.0,
+      1.0
+     ],
+     [
+      "C1",
+      "2",
+      "GND",
+      "F.Cu",
+      -1,
+      0,
+      1.0,
+      1.0
+     ]
+    ],
+    "vias": [
+     [
+      "GND",
+      -1,
+      -0.25,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ],
+     [
+      "GND",
+      -1,
+      0.25,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ],
+     [
+      "VDD",
+      -5,
+      0,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In2.Cu"
+     ],
+     [
+      "VDD",
+      5,
+      1,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In2.Cu"
+     ]
+    ],
+    "shorts": [
+     [
+      5,
+      0,
+      0.3,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "ports": [
+     [
+      "C1",
+      [
+       "pad",
+       "C1",
+       "1"
+      ],
+      [
+       "pad",
+       "C1",
+       "2"
+      ]
+     ]
+    ],
+    "roles": {
+     "decaps": [
+      "C1"
+     ]
+    }
+   },
+   "reference_h": 5.220075231988148e-10,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/path_plate_pad_p4_via_in2.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9 -p seg -c 1000; 1e+08 Hz; zones as non-uniform planes from 0.5 mm cells, refined under tracks and round contacts; tracks as segments",
+   "derived": {}
   }
  ]
 }

@@ -185,8 +185,9 @@ traces to a via into the planes has a port: its path is a series R and L (below)
   its <net> pad <n> reaches the <net> plate on <layer> only through a thermal relief (<why>): ...` gives the pads and
   how the relief was found: the board file's pad connection, the plate copper round the pad, or copper within 1 mm
   of the plate), `plate_pads` (only on a port in the plate-pad form: the numbers of its pads of the rail or its
-  reference that lie on their plate on its mounting layer with no via of their own, a pad in `relief` aside, on a
-  part with no body strip, one with more than two pads such as an IC, a connector or a regulator with GND pins; the
+  reference that lie on their plate on its mounting layer with no via of their own (a via in the pad, or the pad's
+  plated hole, counts only where it reaches another plate of its net: a dead end carries no loop current), a pad in
+  `relief` aside, on a part with no body strip, one with more than two pads such as an IC, a connector or a regulator with GND pins; the
   2D model has no term for the plate copper from such a pad to where the return current enters the planes and reads
   that form 15 to 55 % low against FastHenry, so the rail is never signed off on it and `hold` names the part; a
   `caution` warning `<ref> (<kind>): its <net> pad <n> lies on the <net> plate on <layer> with no via of its own and

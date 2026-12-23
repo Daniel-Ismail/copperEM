@@ -308,6 +308,13 @@ export interface PdnPort {
    * reads low: the rail is not signed off on it); `[]` when none. Absent from an older engine or a stored result.
    */
   relief?: string[]
+  /**
+   * only on a port in the plate-pad form: the numbers of its pads of the rail or its reference that lie on their plate
+   * on its mounting layer with no via of their own (a via or plated hole that reaches another plate of the net), a pad
+   * in `relief` aside, on a part with no body strip (more than two pads). The 2D model reads that form low: the rail is
+   * not signed off on it.
+   */
+  plate_pads?: string[]
 }
 /** `l_eff_h` null: the part has no conductive path to the load in the plane model (it couples only capacitively). */
 export interface EffectivenessRow { ref: string; dist_mm: number; l_eff_h: number | null; share: number; dz_removed_ohm: number | null }

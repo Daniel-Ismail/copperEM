@@ -274,7 +274,8 @@ the real plates of every cavity of the rail. All three are above f_max.
    and PS_3V3's B.Cu copper, and 2 to 5 % of the copper on other layers.
 7. **The plate-pad form reads low, and a rail that holds it is not signed off; no Kria port is in it.** A part with
    no body strip (more than two pads: an IC, a connector, a regulator with GND pins) whose rail or GND pad lies on its
-   plate on the part's mounting layer with no via of its own reads 15 to 55 % low against FastHenry
+   plate on the part's mounting layer with no via of its own (a via in the pad, or its plated hole, counts only where
+   it reaches another plate of its net) reads 15 to 55 % low against FastHenry
    (`validation/test_path_cases.py`: path_plate_pad_p112 −14.8 %, path_plate_pad_p2 −29.2 %, path_plate_pad_p3
    −44.3 %, path_plate_pad_p4 −55.1 %): the 2D model has no term for the plate copper from such a pad to where the
    return current enters the planes. The run flags such a part with a CAUTION that names the miss (`plate_pads` on

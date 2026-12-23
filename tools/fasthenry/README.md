@@ -77,6 +77,8 @@ python3 tools/fasthenry/make_cases.py --run --jobs 2 --only path_mixed_gnd_trace
 python3 tools/fasthenry/make_cases.py --run --jobs 2 --only path_mixed_rail_spokes_far path_on_plate_gnd_vias
     # held out (ruling R8.5): 13 min 29 s for the pair
 python3 tools/fasthenry/make_cases.py --run --only path_on_plate_via_in_pad   # held out (ruling R8.6): 11 min 9 s
+python3 tools/fasthenry/make_cases.py --run --only path_plate_pad_p4_via_in2   # held out, three plates: about 50 min,
+    # about 5 GB
 ```
 
 This rewrites `cases/*.inp` and `engine/src/emsolver/pdn/mount_l_cases.json` (geometry of each case, the solved
@@ -397,6 +399,7 @@ pitch and adds filaments across the tracks, `inp_path(c, 0.5)`, a one-off study 
 | path_plate_pad_p2 (known limit) | 462.39 | |
 | path_plate_pad_p3 (known limit) | 588.20 | |
 | path_plate_pad_p4 (known limit) | 729.21 | |
+| path_plate_pad_p4_via_in2 (held out; known limit) | 522.01 | |
 
 **Mixed ports and the relief form** (copper-path plan Task 8b; rulings R8.2, R8.5-R8.7). A mixed port has vias on one
 net and only copper outside the plates on the other (Kria's C46 and C56: a GND pad on a track; J_SOM240_1: rail pads
@@ -424,7 +427,10 @@ the pitch (the plate copper between the rail pad and where the return enters the
 no body strip has no term for it and reads 327.4 pH at every pitch, -14.78, -29.18, -44.33 and -55.10 %
 (`validation/test_path_cases.py`). With the two-pad body strip kept (a two-pad part carries it in every run) it reads
 511.8, 656.6, 821.2 and 985.7 pH, +33 to +42 % above FastHenry: a part with more than two pads carries no strip and
-reads low. The thermal spokes are not what the relief form misses: path_mixed_rail_spokes with its relief removed (its
+reads low. path_plate_pad_p4_via_in2 (held out; `PATH_PLATE_PAD_VIA`) is p4 with a VDD plate on In2, a via (drill
+0.2, pad 0.4) in the VDD pad into it through a 0.6 mm square clearance of the In1 plate, and a second one at (5, 1),
+beside the far short: FastHenry 522.01 pH against the chain's 293.9, -43.7 %, and the plane run does not flag a pad
+with a via into another plate. The thermal spokes are not what the relief form misses: path_mixed_rail_spokes with its relief removed (its
 VDD pad solid in the plate) is path_plate_pad_p2, 462.39 pH against the relief's 474.20.
 
 The cells x 1/2 deck of path_pad_over_own_pour stops FastHenry at "Contact equiv point not in plane!" (the pad

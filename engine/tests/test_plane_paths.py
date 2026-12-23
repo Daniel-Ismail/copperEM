@@ -1834,8 +1834,8 @@ def _via(net, x, y, a="F.Cu", b="In1.Cu"):
 
 
 # U1, a part with more than two pads: its VDD pin 1 in the F.Cu VDD plate (no hole, no via), its GND pins 2 and 3 each
-# in a clearance of the plate with a GND via into In1 (the return enters the planes there); a VDD via of its own goes
-# F.Cu to B.Cu through an antipad of the In1 GND plate
+# in a clearance of the plate with a GND via into In1 (the return enters the planes there); a VDD via goes on through
+# an antipad of the In1 GND plate
 U1_PINS = [_pin("U1", "1", "VDD", -3, 0), _pin("U1", "2", "GND", -1, 0), _pin("U1", "3", "GND", -1, 1.5)]
 U1_HOLES = [_clear(-1, 0), _clear(-1, 1.5)]
 U1_VIAS = [_via("GND", -1, 0), _via("GND", -1, 1.5)]
@@ -1920,27 +1920,32 @@ def test_plate_pad_link_not_flagged(third):
     assert kept == ports and notes == []
 
 
-@pytest.mark.parametrize("vias, holes, tht, flagged", [
-    ([_via("VDD", -3, 0, "F.Cu", "B.Cu")], [_antipad(-3, 0)], False, False),  # a via in the pin
-    ([], [_antipad(-3, 0)], True, False),  # a plated hole of the pin itself (a through-hole pin)
-    ([_via("VDD", -3, 0.8, "F.Cu", "B.Cu")], [_antipad(-3, 0.8)], False, True),  # its centre beside the pin
-    ([_via("VDD", -3, 0, "In2.Cu", "B.Cu")], [], False, True),  # a via under the pin that does not reach F.Cu
-], ids=["via-in-pad", "plated-hole", "via-beside-pad", "via-below-its-layer"])
-def test_plate_pad_pin_with_via_in_pad_not_flagged(vias, holes, tht, flagged):
-    """Review Focus 2: a multi-pin part whose rail pins all have vias of their own is not flagged (the multi-pin
-    FastHenry cases gate that form): a via of the pin's net through its layer whose centre lies inside its copper,
-    or the pin's own plated hole. A via whose centre lies beside the pin, or one that does not pass its layer, is no
-    via of its own: U1 is flagged as with none."""
-    board = _pins_board(holes=holes, vias=vias)
+def _deep(x0=-10.0):
+    """The spokes board's zones with a VDD plate on In2 too (x0..10): a second cavity, In1/In2."""
+    return {"zones": [["VDD", "F.Cu", -10, -5, 10, 5], ["GND", "In1.Cu", -10, -5, 10, 5],
+                      ["VDD", "In2.Cu", x0, -5, 10, 5]]}
+
+
+@pytest.mark.parametrize("vias, holes, tht, change", [
+    ([_via("VDD", -3, 0, "F.Cu", "B.Cu")], [_antipad(-3, 0)], False, {}),  # no other VDD plate: a dead end
+    ([], [_antipad(-3, 0)], True, {}),  # the pin's own plated hole, a dead end too
+    ([_via("VDD", -3, 0, "F.Cu", "In2.Cu")], [_antipad(-3, 0)], False, _deep(0.0)),  # that plate not there
+    ([_via("VDD", -3, 0.8, "F.Cu", "In2.Cu")], [_antipad(-3, 0.8)], False, _deep()),  # beside the pin
+    ([_via("VDD", -3, 0, "In2.Cu", "B.Cu")], [], False, _deep()),  # under the pin, not reaching F.Cu
+], ids=["via-in-pad", "plated-hole", "deeper-plate-elsewhere",
+        "via-beside-pad", "via-below-its-layer"])
+def test_plate_pad_pin_with_no_via_of_its_own_flagged(vias, holes, tht, change):
+    """Review Focus 2: a via of the pin's net through its layer whose centre lies inside its copper, or the pin's own
+    plated hole, is a via of its own only where it reaches another plate of the pin's net, on another layer, covering
+    its centre: a dead end carries no loop current, so U1 is flagged as with none. So it is with a via whose centre
+    lies beside the pin, or one that does not pass its layer."""
+    board = _pins_board(holes=holes, vias=vias, **change)
     if tht:
         board = replace(board, pads=[replace(p, drill=0.3 * MM, layers=("F.Cu", "In1.Cu", "In2.Cu", "B.Cu"))
                                      if p.number == "1" else p for p in board.pads])
     ports, kept, notes = _plate_flagged(board, PINS_SPEC)
     (u1,) = ports
     assert u1.kind == "load" and u1.nodes
-    if not flagged:
-        assert kept == ports and notes == []
-        return
     assert kept == [replace(u1, plate_pads=("1",))]
     assert notes == ["U1 (load): its VDD pad 1 lies on the VDD plate on F.Cu with no via of its own "
                      + PLATE_TAIL.format(paths.plate_pad_miss())]
@@ -1948,9 +1953,10 @@ def test_plate_pad_pin_with_via_in_pad_not_flagged(vias, holes, tht, flagged):
 
 def test_plate_pad_mixed_pins_flagged():
     """Review Focus 3: a multi-pin part with one rail pin on the plate without a via and another rail pin with one
-    is flagged (conservative: that pin's share of the current is in the form), the note naming the pin with none."""
+    is flagged (conservative: that pin's share of the current is in the form), the note naming the pin with none. Pin 4's
+    via goes into the In2 VDD plate; pin 5 has none."""
     pins = [*U1_PINS, _pin("U1", "4", "VDD", -3, 1.5), _pin("U1", "5", "VDD", -3, -1.5)]
-    board = _pins_board(pins, holes=[_antipad(-3, 1.5)], vias=[_via("VDD", -3, 1.5, "F.Cu", "B.Cu")])
+    board = _pins_board(pins, holes=[_antipad(-3, 1.5)], vias=[_via("VDD", -3, 1.5, "F.Cu", "In2.Cu")], **_deep())
     ports, kept, notes = _plate_flagged(board, PINS_SPEC)
     (u1,) = ports
     assert kept == [replace(u1, plate_pads=("1", "5"))]
