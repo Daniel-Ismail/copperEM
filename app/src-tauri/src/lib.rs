@@ -19,7 +19,7 @@ use tauri::{Manager, RunEvent, WindowEvent};
 use watch::BoardWatcher;
 
 pub fn run() {
-    // Windows: the app and everything it starts (the engine, the KiCad link and the PyInstaller bootloader's child) die
+    // Windows: the app and everything it starts (the engine, the KiCad link and their children) die
     // with the app, even after a crash. The job lives until the process ends; the OS closes the handle then.
     // A failure is reported to the solver log (through the engine's log relay) as well as stderr.
     let engine = Engine::default();

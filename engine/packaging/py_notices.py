@@ -1,11 +1,12 @@
 """Licence inventory of the Python packages frozen into the engine sidecar (R53a).
 
-    python engine/packaging/py_notices.py > python-notices.json
+    python engine/packaging/py_notices.py [--engine app/src-tauri/binaries/engine] > python-notices.json
     python engine/packaging/py_notices.py --check      licence gate: one line per offender, exit 1; silent, exit 0 if clean
 
 Starts at the engine's runtime dependencies (numpy, scipy, shapely, pyamg, zstandard, kicad-python), follows `Requires-Dist` transitively in the
 current environment and prints, per distribution: name, version, declared licence and the licence texts that its files
-carry. PyInstaller itself (a build tool; its bootloader is in the binary) and the Python runtime are listed separately.
+carry. PyInstaller itself (a build tool; its bootloader is in the binary) and the Python runtime are listed separately, and
+so are the native libraries (native-libs.json): those found in the frozen engine given with --engine, else all known ones.
 """
 from __future__ import annotations
 
@@ -15,6 +16,9 @@ import re
 import sys
 from importlib import metadata
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import native_libs  # noqa: E402  (a sibling script, not a package)
 
 HERE = Path(__file__).resolve().parent
 ROOTS = ["numpy", "scipy", "shapely", "pyamg", "zstandard", "kicad-python"]
@@ -94,15 +98,35 @@ def collect() -> list[dict]:
 
 
 def runtime_and_tools() -> list[dict]:
-    py = Path(os.__file__).parent / "LICENSE.txt"
+    # Linux and macOS keep it in the standard library's folder, Windows in the installation's root.
+    py = next((p for p in (Path(os.__file__).parent / "LICENSE.txt", Path(sys.base_prefix) / "LICENSE.txt") if p.is_file()), None)
     out = [{"name": "python", "version": ".".join(map(str, sys.version_info[:3])), "license": "PSF-2.0",
-            "texts": [{"file": "LICENSE.txt", "text": py.read_text(encoding="utf-8", errors="replace")}] if py.is_file() else []}]
+            "texts": [{"file": "LICENSE.txt", "text": py.read_text(encoding="utf-8", errors="replace")}] if py else []}]
     try:
         out.append(_entry(metadata.distribution("pyinstaller")) | {
             "note": "build tool; its bootloader is part of the sidecar binary (GPL-2.0-or-later with the bootloader exception: "
                     "the exception lets the frozen program carry any licence)"})
     except metadata.PackageNotFoundError:
         pass
+    return out
+
+
+def native(engine: Path | None) -> list[dict]:
+    """The native libraries of the frozen engine and what is compiled into the wheels, as notices entries."""
+    out = []
+    for c in native_libs.shipped(engine) + [e for e in native_libs.TABLE["embedded"] if "name" in e]:
+        note = [c["note"]] if c.get("note") else []
+        if c.get("found"):
+            note.append("files: " + ", ".join(Path(f).name for f in c["found"]))
+        if c.get("in_package"):
+            note.append(f"licence text: see {c['in_package']}")
+        entry = {"name": c["name"], "version": c.get("version", ""), "license": c["license"], "url": c["url"],
+                 "note": "; ".join(note), "texts": [{"file": f, "text": (HERE / "licenses" / f).read_text(encoding="utf-8")}
+                                                    for f in c.get("text", [])]}
+        for key in ("in_package", "replaceable"):
+            if c.get(key):
+                entry[key] = c[key]
+        out.append(entry)
     return out
 
 
@@ -217,7 +241,8 @@ def main(argv: list[str]) -> int:
         for name, version, lic in bad:
             print(f"{name} {version}: {lic}")
         return 1 if bad else 0
-    json.dump({"packages": collect(), "runtime": runtime_and_tools()}, sys.stdout, indent=1)
+    engine = Path(argv[argv.index("--engine") + 1]) if "--engine" in argv else None
+    json.dump({"packages": collect(), "runtime": runtime_and_tools(), "native": native(engine)}, sys.stdout, indent=1)
     return 0
 
 

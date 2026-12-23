@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest'
-import { ALLOWED, renderNotices, spdxAllowed, violations } from '../scripts/notices.mjs'
+import { ALLOWED, ENGINE_LINE, missingTexts, parseCrate, renderNotices, spdxAllowed, violations } from '../scripts/notices.mjs'
 
 describe('licence gate (R53a)', () => {
   it('allows the permissive list and rejects everything else', () => {
@@ -34,5 +34,28 @@ describe('licence gate (R53a)', () => {
     expect(out.match(/MIT text X/g)).toHaveLength(1)
     expect(out).toMatch(/a 1\.0\.0, b 2\.0\.0/)
     expect(out).toContain('BSD text Y')
+    expect(out).not.toContain('LGPL LIBRARIES')
+    expect(out).not.toContain(ENGINE_LINE)
+  })
+
+  it('tells how to replace an LGPL library and names the engine it was written for', () => {
+    const out = renderNotices([{ eco: 'native', name: 'GEOS', version: '3.14.1', license: 'LGPL-2.1-only', texts: [], in_package: 'shapely',
+      url: 'https://libgeos.org', replaceable: '_internal/shapely.libs' }], 'abc123')
+    expect(out).toContain('GEOS 3.14.1  engine/_internal/shapely.libs/')
+    expect(out).toContain('_lgpl-sources.tar.gz')
+    expect(out).toContain(`\n${ENGINE_LINE}abc123\n`)
+  })
+
+  it('refuses a component without a licence text, unless its package carries it', () => {
+    const e = { version: '1', texts: [] }
+    expect(missingTexts([{ ...e, name: 'bare' }, { ...e, name: 'geos', in_package: 'shapely' }, { ...e, name: 'ok', texts: [{}] }])).toEqual(['bare 1'])
+  })
+
+  it("reads cargo tree lines and leaves out the app's own crate on every OS", () => {
+    expect(parseCrate('serde v1.0.2|MIT OR Apache-2.0 (*)', 'app')).toEqual({ name: 'serde', version: '1.0.2', license: 'MIT OR Apache-2.0' })
+    expect(parseCrate('serde_derive v1.0.2 (proc-macro)|MIT', 'app')).toEqual({ name: 'serde_derive', version: '1.0.2', license: 'MIT' })
+    expect(parseCrate('app v0.1.0 (/home/u/app)|', 'app')).toBeNull()
+    expect(parseCrate('app v0.1.0 (D:\\a\\app)|', 'app')).toBeNull()
+    expect(parseCrate('', 'app')).toBeNull()
   })
 })

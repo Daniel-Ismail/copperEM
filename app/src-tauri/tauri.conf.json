@@ -28,9 +28,14 @@
   },
   "bundle": {
     "active": true,
+    "publisher": "CopperEM",
+    "category": "DeveloperTool",
+    "shortDescription": "DC IR drop and PDN impedance checks for KiCad boards",
+    "longDescription": "CopperEM checks the power integrity of KiCad boards: DC IR drop and PDN impedance, with a sign-off report for each rail.",
     "targets": ["deb", "appimage", "nsis", "msi"],
-    "externalBin": ["binaries/emsolver", "binaries/copperem-kicad"],
+    "externalBin": ["binaries/copperem-kicad"],
     "resources": {
+      "binaries/engine/": "engine/",
       "resources/THIRD_PARTY_NOTICES.txt": "THIRD_PARTY_NOTICES.txt",
       "../kicad-plugin/plugin.json": "kicad-plugin/plugin.json",
       "../kicad-plugin/icons/*.png": "kicad-plugin/icons"
@@ -41,6 +46,9 @@
       "icons/128x128@2x.png",
       "icons/icon.icns",
       "icons/icon.ico"
-    ]
+    ],
+    "windows": {
+      "nsis": { "installerHooks": "windows/hooks.nsh" }
+    }
   }
 }

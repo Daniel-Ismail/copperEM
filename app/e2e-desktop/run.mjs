@@ -7,7 +7,7 @@
 // The native GTK file dialog cannot be driven by WebDriver: xdotool types the path into it on the private display.
 //
 // Prerequisites: `cargo install tauri-driver --locked`, apt `webkit2gtk-driver xvfb xdotool`, a debug app built with
-// `npx tauri build --debug --no-bundle` (src-tauri/binaries/ holds the frozen sidecar from engine/packaging/build_sidecar.py).
+// `npx tauri build --debug --no-bundle` (src-tauri/binaries/engine/ is the frozen sidecar from engine/packaging/build_sidecar.py).
 // Only processes started here are stopped, by pid; the display number is a free one, never an existing display.
 // Process hygiene: the app (and through it the engine) and WebKitWebDriver are grandchildren of the processes spawned
 // here, so the descendants of tauri-driver are recorded as they appear (/proc ppid links, pid + start time) and, with
@@ -26,7 +26,7 @@ const here = dirname(fileURLToPath(import.meta.url))
 const app = resolve(here, '..')
 const repo = resolve(app, '..')
 const APP_BIN = process.env.COPPEREM_APP || join(app, 'src-tauri', 'target', 'debug', 'em-solver-app')
-const SIDECAR = process.env.COPPEREM_SIDECAR || join(app, 'src-tauri', 'target', 'debug', 'emsolver')
+const SIDECAR = process.env.COPPEREM_SIDECAR || join(app, 'src-tauri', 'target', 'debug', 'engine', 'emsolver')
 const SHOTS = join(app, 'test-results', 'desktop')
 const PERF = join(SHOTS, 'perf-view3d-desktop.json')
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))

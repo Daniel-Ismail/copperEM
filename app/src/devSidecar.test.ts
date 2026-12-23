@@ -1,10 +1,10 @@
 // @vitest-environment node
-import { createHash } from 'node:crypto'
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { MARKER, constraintPins, constraintsHash, manifestPath, releaseCheck, sidecarPath, sourceHash, targetTriple } from '../scripts/dev-sidecar.mjs'
+import { ENGINE_LINE } from '../scripts/notices.mjs'
+import { MARKER, constraintPins, constraintsHash, manifestPath, releaseCheck, sidecarPath, sourceHash, targetTriple, treeHash } from '../scripts/dev-sidecar.mjs'
 
 describe('dev sidecar release check (R53b)', () => {
   it('uses TAURI_ENV_TARGET_TRIPLE when set and the host triple otherwise', () => {
@@ -14,9 +14,9 @@ describe('dev sidecar release check (R53b)', () => {
     expect(targetTriple({ TAURI_ENV_TARGET_TRIPLE: '' }, host)).toBe('x86_64-unknown-linux-gnu')
   })
 
-  it('names the binary after the triple, with .exe for windows targets', () => {
-    expect(sidecarPath('/b', 'x86_64-pc-windows-msvc')).toBe(join('/b', 'emsolver-x86_64-pc-windows-msvc.exe'))
-    expect(sidecarPath('/b', 'aarch64-apple-darwin')).toBe(join('/b', 'emsolver-aarch64-apple-darwin'))
+  it('finds the engine in its folder, with .exe for windows targets', () => {
+    expect(sidecarPath('/b', 'x86_64-pc-windows-msvc')).toBe(join('/b', 'engine', 'emsolver.exe'))
+    expect(sidecarPath('/b', 'aarch64-apple-darwin')).toBe(join('/b', 'engine', 'emsolver'))
   })
 
   // The same fixture and digests as engine/tests/test_packaging.py: the two implementations must agree.
@@ -33,24 +33,35 @@ describe('dev sidecar release check (R53b)', () => {
     writeFileSync(join(root, 'engine', 'src', 'pkg', 'sub', 'b.py'), 'b = 2\n')
     writeFileSync(join(root, 'engine', 'src', 'pkg', '__pycache__', 'a.pyc'), 'junk')
     writeFileSync(join(root, 'engine', 'packaging', 'sidecar-constraints.txt'), 'numpy==1.0\n')
-    const dir = join(root, 'bin')
-    mkdirSync(dir)
+    const dir = join(root, 'binaries')
+    mkdirSync(join(dir, 'engine', '_internal'), { recursive: true })
+    mkdirSync(join(root, 'resources'))
+    writeFileSync(join(dir, 'engine', '_internal', 'lib.so'), 'lib')
     return { root, dir }
   }
   const ELF = Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0, 0])
-  const writeManifest = (dir: string, root: string, patch: Record<string, unknown> = {}) =>
-    writeFileSync(manifestPath(dir, T), JSON.stringify({
+  const writeNotices = (dir: string, hash: string) => writeFileSync(join(dir, '..', 'resources', 'THIRD_PARTY_NOTICES.txt'), `NOTICES\n\n${ENGINE_LINE}${hash}\n`)
+  const writeManifest = (dir: string, root: string, patch: Record<string, unknown> = {}) => {
+    writeNotices(dir, treeHash(join(dir, 'engine')))
+    writeFileSync(manifestPath(dir), JSON.stringify({
+      triple: T,
       source_sha256: sourceHash(root),
       constraints_sha256: constraintsHash(root),
-      binary_sha256: createHash('sha256').update(readFileSync(sidecarPath(dir, T))).digest('hex'),
+      tree_sha256: treeHash(join(dir, 'engine')),
       dependencies: { numpy: '1.0' },
       ...patch,
     }))
+  }
 
   it('hashes the tree exactly like build_sidecar.py', () => {
     const { root } = repo()
     expect(sourceHash(root)).toBe(SRC_SHA)
     expect(constraintsHash(root)).toBe(CONSTRAINTS_SHA)
+  })
+
+  it('hashes the frozen folder exactly like build_sidecar.py', () => {
+    const { dir } = repo()
+    expect(treeHash(join(dir, 'engine'))).toBe('b43d6c55fd47d27d04d9e0e633dc962aef438e6f8cd92da185be938567221eef')
   })
 
   it('refuses a missing sidecar and the dev shim', () => {
@@ -83,24 +94,33 @@ describe('dev sidecar release check (R53b)', () => {
     expect(releaseCheck(dir, T, root)).toBeNull()
     writeFileSync(join(root, 'engine', 'packaging', 'sidecar-constraints.txt'), 'numpy==2.0\n')
     expect(releaseCheck(dir, T, root)).toMatch(/sidecar constraints.*changed/)
-    writeFileSync(manifestPath(dir, T), '{not json')
+    writeFileSync(manifestPath(dir), '{not json')
     expect(releaseCheck(dir, T, root)).toMatch(/manifest.*unreadable/)
   })
 
-  it('refuses a binary that is not the one the manifest describes', () => {
+  it('refuses an engine folder that is not the one the manifest describes', () => {
     const { root, dir } = repo()
     writeFileSync(sidecarPath(dir, T), ELF)
-    writeManifest(dir, root, { binary_sha256: '0'.repeat(64) })
-    expect(releaseCheck(dir, T, root)).toMatch(/binary does not match/)
+    writeManifest(dir, root)
+    writeFileSync(join(dir, 'engine', '_internal', 'lib.so'), 'another')
+    expect(releaseCheck(dir, T, root)).toMatch(/does not match/)
+    writeManifest(dir, root, { tree_sha256: '' })
+    expect(releaseCheck(dir, T, root)).toMatch(/tree_sha256/)
   })
 
-  it('refuses a manifest without binary_sha256', () => {
+  it('refuses an engine built for another target', () => {
     const { root, dir } = repo()
     writeFileSync(sidecarPath(dir, T), ELF)
-    writeManifest(dir, root, { binary_sha256: undefined })
-    expect(releaseCheck(dir, T, root)).toMatch(/binary_sha256/)
-    writeManifest(dir, root, { binary_sha256: '' })
-    expect(releaseCheck(dir, T, root)).toMatch(/binary_sha256/)
+    writeManifest(dir, root, { triple: 'x86_64-pc-windows-msvc' })
+    expect(releaseCheck(dir, T, root)).toMatch(/built for x86_64-pc-windows-msvc/)
+  })
+
+  it('refuses notices written for another engine', () => {
+    const { root, dir } = repo()
+    writeFileSync(sidecarPath(dir, T), ELF)
+    writeManifest(dir, root)
+    writeNotices(dir, '0'.repeat(64))
+    expect(releaseCheck(dir, T, root)).toMatch(/THIRD_PARTY_NOTICES.*not written for this engine/)
   })
 
   it('refuses installed dependencies that differ from the pins, or a pinned package that is missing', () => {

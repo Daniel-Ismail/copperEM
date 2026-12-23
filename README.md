@@ -74,14 +74,15 @@ repo's `.venv` engine, and point the shell at it:
 
 ```bash
 cd app
-npm run sidecar:dev                                   # writes src-tauri/binaries/emsolver-<triple> (unix only; never bundled)
+npm run sidecar:dev                                   # writes src-tauri/binaries/engine/emsolver (unix only; never bundled)
 EMSOLVER_DEV_CMD="../.venv/bin/python -m emsolver serve" npm run tauri dev
 ```
 
 `EMSOLVER_DEV_CMD` is honoured by debug builds only. Installers refuse to bundle the shim.
 
-**The real sidecar.** PyInstaller freezes the engine into one file, `app/src-tauri/binaries/emsolver-<target triple>[.exe]`
-(numpy, scipy, shapely and pyamg inside, about 60 MB):
+**The real sidecar.** PyInstaller freezes the engine into the folder `app/src-tauri/binaries/engine/` (`emsolver[.exe]` and its
+libraries: numpy, scipy, shapely and pyamg, about 200 MB), which the installers ship as the resource `engine/`. It is
+a folder and not one file so that the LGPL libraries in it can be replaced:
 
 ```bash
 .venv/bin/pip install -c engine/packaging/sidecar-constraints.txt -e engine pyinstaller   # exact versions, PyInstaller included
@@ -89,10 +90,13 @@ npm --prefix app run build:sidecar                          # = .venv/bin/python
 .venv/bin/python -m pytest engine/tests/test_sidecar.py -m sidecar -q   # builds it again; selftest + the demo through it
 ```
 
+The build fails on a native library that `engine/packaging/native-libs.json` does not list, so none ships without a look at its
+licence.
+
 `build:sidecar` uses the repo's `.venv` python; set `EMSOLVER_PY=<python>` to use another interpreter (CI uses `python`).
 `engine/packaging/sidecar-constraints.txt` pins every package frozen into the binary (plain `==` pins: pip's hash mode
-refuses `-e engine`). Next to the binary the build writes `emsolver-<triple>.manifest.json` (engine source hash, constraints
-hash, binary hash, installed versions, Python). The manifest is not bundled; `tauri build` refuses a sidecar whose manifest
+refuses `-e engine`). Next to the folder the build writes `engine.manifest.json` (engine source hash, constraints hash, hash
+of the folder, target, installed versions, Python). The manifest is not bundled; `tauri build` refuses a sidecar whose manifest
 is missing or no longer matches `engine/src` and the constraints file. `emsolver selftest` (hidden) runs a pyamg solve, a scipy
 solve and a shapely operation and prints one JSON line with the versions; it exits non-zero on any failure.
 
@@ -100,10 +104,13 @@ solve and a shapely operation and prints one JSON line with the versions; it exi
 
 ```bash
 cd app
-npm run notices                                  # regenerates src-tauri/resources/THIRD_PARTY_NOTICES.txt
+npm run build:launcher                           # the KiCad launcher
+npm run notices                                  # THIRD_PARTY_NOTICES.txt for this engine (after build:sidecar; else refused)
 npm run tauri build -- --bundles deb,appimage    # Linux: src-tauri/target/release/bundle/{deb,appimage}
 npm run tauri build -- --bundles nsis,msi        # Windows
 ```
+
+**Releases.** A tag `v<version>` publishes the installers: see [`docs/releasing.md`](docs/releasing.md).
 
 Linux needs `libwebkit2gtk-4.1-dev libgtk-3-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf`
 (and FUSE 2 to run AppImages). Each bundle carries `THIRD_PARTY_NOTICES.txt` (shown in Help > About). Build outputs, the
@@ -114,9 +121,9 @@ frozen binaries and `examples/demo/results/` are git-ignored.
 `npm --prefix app run notices -- --check` for the npm production dependencies.
 
 **CI** (`.github/workflows/ci.yml`, job `app`, on ubuntu-24.04 and windows-latest): engine tests, typecheck, unit tests,
-Playwright (Linux), licence gate, frozen-engine test, `cargo test` (on Windows this includes the Job object test), installers,
-upload of `app/src-tauri/target/release/bundle/**`. On Windows the app puts itself in a kill-on-close Job object, so the
-engine and the PyInstaller bootloader's child die with the app even after a crash.
+Playwright (Linux), licence gate, frozen-engine test and `cargo test` (on Windows this includes the Job object test). Job `installers`
+(`installers.yml`) builds the installers, Linux in an Ubuntu 22.04 container, then installs and starts each on clean systems. On Windows the app puts itself in a kill-on-close Job object, so the
+engine and anything it starts die with the app even after a crash.
 
 **3D view.** The "3D view" tab shows one rail (the whole rail, or a box drawn with the Board tab's Region tool, R, then
 Open in 3D) as exploded copper sheets, via barrels (|I| / limit, over 100 % flashing) and decap mounting loops labelled with

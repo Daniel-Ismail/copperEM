@@ -30,7 +30,7 @@ def sidecar(tmp_path_factory):
                           capture_output=True, text=True, timeout=1800)
     assert done.returncode == 0, done.stderr[-3000:]
     path = Path(done.stdout.strip().splitlines()[-1])
-    assert path.parent == out and path.is_file()
+    assert path.parent == out / "engine" and path.is_file()
     return path
 
 
@@ -45,11 +45,24 @@ def test_frozen_engine_selftest_passes(sidecar):
 
 
 def test_build_wrote_a_manifest_that_matches_the_tree(sidecar):
-    triple = sidecar.name.removeprefix("emsolver-").removesuffix(".exe")
-    m = json.loads((sidecar.parent / f"emsolver-{triple}.manifest.json").read_text())
+    m = json.loads((sidecar.parents[1] / "engine.manifest.json").read_text())
+    assert m["tree_sha256"] == bs.tree_hash(sidecar.parent)
     assert m["source_sha256"] == bs.source_hash() and m["constraints_sha256"] == bs.constraints_hash()
     deps = {k.lower(): v for k, v in m["dependencies"].items()}
     assert deps["pyamg"] and deps["pyinstaller"]
+
+
+def test_the_lgpl_libraries_are_separate_replaceable_files(sidecar):
+    """R55: GEOS is one shared library each for libgeos and libgeos_c, once, and the engine really loads that file."""
+    libs = [p for p in sidecar.parent.rglob("*") if p.is_file() and p.name.startswith(("libgeos", "geos"))]
+    assert len(libs) == 2 and all(p.parent.name == "shapely.libs" and not p.is_symlink() for p in libs), libs
+    moved = libs[0].with_name("moved.bak")
+    libs[0].rename(moved)
+    try:
+        done = subprocess.run([str(sidecar), "selftest"], capture_output=True, text=True, timeout=120)
+        assert done.returncode != 0, "the engine runs without the GEOS in shapely.libs, so replacing it would do nothing"
+    finally:
+        moved.rename(libs[0])
 
 
 class Rpc:

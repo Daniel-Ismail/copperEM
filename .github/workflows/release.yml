@@ -1,0 +1,62 @@
+name: release
+
+# A tag `v<version>` publishes that version's installers as a GitHub Release, which the website's download page lists.
+# How to make one: docs/releasing.md.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+      - name: The tag is this tree's version, and its commit is on main
+        run: |
+          python3 tools/release/check_version.py "$GITHUB_REF_NAME"
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "$GITHUB_REF_NAME is not on main" >&2; exit 1; }
+
+  installers:
+    needs: check
+    uses: ./.github/workflows/installers.yml
+
+  # The only job that may write to the repository, and it runs no code from the build: it uploads files.
+  publish:
+    needs: installers
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: installers-*
+          path: artifacts
+      - name: Collect the files and their checksums
+        run: |
+          mkdir dist
+          find artifacts -type f -exec mv -t dist {} +
+          version="${GITHUB_REF_NAME#v}"
+          cd dist
+          for f in "CopperEM_${version}_x64-setup.exe" "CopperEM_${version}_x64_en-US.msi" "CopperEM_${version}_amd64.deb" \
+                   "CopperEM_${version}_amd64.AppImage" "CopperEM_${version}_lgpl-sources.tar.gz" "CopperEM_${version}_appimage-sources.tar"; do
+            test -s "$f" || { echo "missing: $f" >&2; ls -l >&2; exit 1; }
+          done
+          sha256sum CopperEM_* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      # A draft until every file is up: the download page must never see half a release.
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --verify-tag --draft --title "CopperEM ${GITHUB_REF_NAME#v}" \
+            --notes-file docs/release-notes.md dist/*
+          gh release edit "$GITHUB_REF_NAME" --draft=false --latest
