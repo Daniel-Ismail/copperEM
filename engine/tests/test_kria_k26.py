@@ -31,6 +31,12 @@ KRIA = ROOT / "examples" / "kria-k26"
 PROJECT = KRIA / "kria-k26.project.toml"
 REFERENCE = Path(__file__).parent / "data" / "kria_k26_reference.json"
 RTOL = 1e-6  # iterative DC solve and logspace sweep: the last digits move between CPUs, BLAS builds and OSes
+# The refined sweep's size, compared within 10 %. PS_1V2's peak near 167 kHz is flat to 1e-8 over its refined
+# points, so its local maxima there, and the points refinement adds around them, follow rounding noise: four CI
+# runners counted 478, 481, 490 and 509 against 486 here, with every other field within RTOL. The demo goldens
+# (engine/tests/data/demo_pdn_*.golden.json) lock the whole refined grid exactly; 10 % still fails a sweep that
+# lost its refinement (321 points on PS_1V2).
+N_POINTS_RTOL = 0.10
 ISLAND_BUILD_MAX_S = 5.0  # s, per path island or bridge build (Review Focus 4; rulings R3.6, R3b.6)
 
 _spec = importlib.util.spec_from_file_location("kria_unpack", KRIA / "unpack.py")
@@ -130,8 +136,16 @@ def _close(got, want, path="$"):
         assert isinstance(got, list) and len(got) == len(want), f"{path}: {len(got)} items != {len(want)}"
         for i, (g, w) in enumerate(zip(got, want)):
             _close(g, w, f"{path}[{i}]")
+    elif path.endswith(".n_points"):
+        assert abs(got - want) <= N_POINTS_RTOL * want, f"{path}: {got!r} not within {N_POINTS_RTOL:.0%} of {want!r}"
     else:
         assert got == want, f"{path}: {got!r} != {want!r}"
+
+
+def test_point_count_is_compared_within_its_band():
+    _close({"n_points": 509}, {"n_points": 486})  # a CI runner's PS_1V2 count (Ubuntu, 2026-12-23)
+    with pytest.raises(AssertionError, match="n_points"):
+        _close({"n_points": 321}, {"n_points": 486})  # the unrefined 80-per-decade grid: refinement lost
 
 
 @pytest.fixture(scope="module")
