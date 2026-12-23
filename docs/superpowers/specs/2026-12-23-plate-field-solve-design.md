@@ -203,7 +203,7 @@ Docstrings carry the references and conventions, as the rest of the plane packag
 
 - **Which ports.** run.py runs the correction, after find_reliefs and find_plate_pads, on every kept port that has a
   pad of spec.net or spec.ref_net lying on its plate on its mounting layer. That set is the plate-pad rule without its
-  two-pad exemption (open question §10), plus every relief port. Its own-net via holes are filled back, as PR 9's rule
+  two-pad exemption (§10, behind `local_two_pad`), plus every relief port. Its own-net via holes are filled back, as PR 9's rule
   has them.
 - **Branches.** Branches gains `local_h: float = 0.0` (H), in series on the port's tie, placed exactly as body_h is:
   in every entry of Branches.l for a port with nodes (branch.py, _block), and on the tie for a port with no node
@@ -269,8 +269,8 @@ Docstrings carry the references and conventions, as the rest of the plane packag
      - its layer count and cavity separations are within the range of the validated cases.
    - A port outside the envelope keeps its flag, with the reason.
 6. **A real board.** Write Kria J_SOM240_1's window (its relief pins, SOM_5V0) as a deck with the new writer, run
-   FastHenry offline and record it. It must be within 15 % before Kria's relief flag is lifted. If two-pad parts are
-   corrected (§10), add the same for one Kria two-pad decap in the form (C115, a path-island port).
+   FastHenry offline and record it. It must be within 15 % before Kria's relief flag is lifted. Add the same for one
+   Kria two-pad decap in the form (C115, a path-island port), which gates the decap correction on Kria.
 7. **Boards.**
    - Regenerate the Kria reference and the demo goldens, with a before/after table per corrected port (ΔL, the rail's
      worst |Z| and its verdict).
@@ -280,18 +280,25 @@ Docstrings carry the references and conventions, as the rest of the plane packag
 ## 9. What changes for users
 
 - **Relief and multi-pin plate-pad ports** read higher (they were low) and stop blocking sign-off, once validated.
-- **Two-pad decaps on their plate**, if included (§10), read lower (they were up to 2.3× too high). A rail can then
-  move from FAIL to PASS on real evidence.
+- **Two-pad decaps on their plate** read lower (they were up to 2.3× too high), unless `local_two_pad` is off (§10).
+  A rail can then move from FAIL to PASS on real evidence, and the PR lists every such rail.
 - **Kria** has J_SOM240_1 (relief) and 15 two-pad decaps in the family: 5 on SOM_5V0, 4 on PS_3V3 and 6 on PS_1V2.
 
-## 10. Open question for Daniel
+## 10. Two-pad decaps on their plate
 
-Should the solve also correct two-pad decaps that sit on their plate, including two-pad parts in the relief form?
-They read 32 % to 135 % high today. That is safe, but it hides real margin. Correcting them is the accurate answer,
-but it lowers their |Z| and can turn a FAIL into a PASS.
+Decided provisionally on 2026-12-23 while Daniel was away. It can be reversed before anything merges.
 
-The alternative corrects only multi-pin parts (relief and plate-pad). Two-pad parts then keep today's conservative
-reading, and two-pad relief parts keep their flag. On Kria that is 16 corrected ports against 1.
+**They are corrected.** This includes two-pad parts in the relief form. Today they read 32 % to 135 % high. That is
+safe, but it hides real margin. Correcting them is the accurate answer.
+
+**What makes it safe to undo.** The correction stays easy to undo:
+- **A separate switch.** A project override, `[pdn] local_two_pad` (default true), turns the decap correction off
+  without touching the multi-pin correction. With it off, two-pad parts read exactly as today, and two-pad relief
+  parts keep their flag. docs/rpc.md and the project file docs describe it.
+- **Evidence first.** A two-pad reading is lowered only where the decap correction passes its gates, including the
+  held-out body decks of §8.4. This is a separate gate from the multi-pin one, so either can pass alone.
+- **Listed in the PR.** The PR lists every rail whose verdict moves from FAIL to PASS because of the decap correction,
+  on Kria and the demos, so Daniel can judge them before merging. On Kria, 16 ports are corrected instead of 1.
 
 ## 11. Left to the builder
 
