@@ -820,10 +820,10 @@ PATH_FILL = [
     for name, base in (("path_rail_spokes_in_fill", "path_mixed_rail_spokes"),
                        ("path_rail_spokes_far_in_fill", "path_mixed_rail_spokes_far"))
     for c in PATH_MIXED + PATH_HELD_OUT if c["name"] == base]
-# Informational, one-sided (R3b.7 (c)): both plates split at one place, crossed by one VDD trace and one GND trace 5 mm
-# apart; the plane model sums the two crossings in series. Held to a floor only (the model at least 0.85 x FastHenry,
-# validation/test_plane_paths.py; ruling R8.7); measured 0.940 x with the body strip left out (R8.6 (a); 0.975 x before)
-PATH_INFO = [
+# The two-net bridge (R3b.7 (c)): both plates split at one place, crossed by one VDD trace and one GND trace 5 mm
+# apart; the plane model sums the two crossings in series. Gated like every other path case (ruling R10.1); measured
+# 0.940 x FastHenry with the body strip left out (R8.6 (a); 0.975 x before), the model low
+PATH_TWO_NETS = [
     _path("path_bridge_two_nets", "the F.Cu VDD plate (A x -16..-10, B x 0..6, |y| <= 4) and the In1 GND under it "
           "both split at x -10..0, crossed by a 1 mm VDD trace (F.Cu, y -2.5) and a 1 mm GND trace (In1, y 2.5); GND "
           "on B.Cu under everything, joined to the GND piece of B; C1 on A, the loop closed on B",
@@ -834,7 +834,7 @@ PATH_INFO = [
           vias=[["GND", -12.5, 0, 0.2, 0.4, "F.Cu", "In1.Cu"], ["GND", 6.5, -3.5, 0.3, 0.6, "In1.Cu", "B.Cu"]],
           shorts=[[3.5, 0, 0.3, "F.Cu", "In1.Cu"]], **C1),
 ]
-PATH_CASES = PATH_STRIPS + PATH_OTHERS + PATH_RULINGS + PATH_MIXED + PATH_HELD_OUT + PATH_FILL + PATH_INFO
+PATH_CASES = PATH_STRIPS + PATH_OTHERS + PATH_RULINGS + PATH_MIXED + PATH_HELD_OUT + PATH_FILL + PATH_TWO_NETS
 
 
 def path_z_mm(c: dict) -> dict[str, float]:

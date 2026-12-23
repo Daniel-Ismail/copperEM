@@ -392,7 +392,7 @@ pitch and adds filaments across the tracks, `inp_path(c, 0.5)`, a one-off study 
 | path_rail_spokes_far_in_fill (path_mixed_rail_spokes_far's deck; known limit) | 1093.58 | |
 | path_on_plate_gnd_vias (held out) | 536.08 | |
 | path_on_plate_via_in_pad (held out) | 433.79 | |
-| path_bridge_two_nets (informational) | 7546.36 | |
+| path_bridge_two_nets | 7546.36 | |
 
 **Mixed ports and the relief form** (copper-path plan Task 8b; rulings R8.2, R8.5-R8.7). A mixed port has vias on one
 net and only copper outside the plates on the other (Kria's C46 and C56: a GND pad on a track; J_SOM240_1: rail pads

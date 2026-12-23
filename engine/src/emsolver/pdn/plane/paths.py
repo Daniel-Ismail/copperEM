@@ -231,7 +231,8 @@ port <ref> has no node on the planes: plate pieces were not checked for bridges"
   the largest L's); the group's entries are opened in the others. It is re-referenced to an entry on the sign-off
   group where it has one (else on the sign-off side, else another group's), and the other net's R and L are added to
   every element of the group's terminal block: the crossings in series, so the group-tied R and L are the sums. This
-  errs high where the two crossings share return energy (the safe side for sign-off), flagged by a CAUTION.
+  reads about 6 % low against FastHenry (path_bridge_two_nets: 0.940 x, a gated row, ruling R10.1), the optimistic
+  side for sign-off, flagged by a CAUTION.
 - Notes: one INFO per floating group of a bridge, "<plate layer> plate piece at (x, y) mm joins the rest of the <net>
   planes through <mm> mm of copper: <R> mOhm, <L> nH": R and L of the group's entries tied together, every other entry
   of the bridge at 0 (1 / the sum of the group's block of the reduced conductance and inverse-L matrices); mm the
