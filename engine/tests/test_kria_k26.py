@@ -325,6 +325,39 @@ def test_som_connector_window(board, project, monkeypatch):
     assert w.kind == "multi_pin" and w.layers[0] == som.layer
 
 
+def test_b_cu_decap_window(board, project, monkeypatch):
+    """The window of a part on B.Cu (design 2026-12-23-plate-field-solve §5; rulings R1.3, R1.5, R1.6): PS_1V2's C41,
+    a two-pad decap on the bottom side over the In6/B.Cu cavity. WindowSpec.mount names its mounting layer; its
+    layers run in stack order, B.Cu last. The run's other cavities (F.Cu/In1, In5/In6) lie outside those layers: each
+    keeps its position and index, empty. Ports and islands as test_som_connector_window finds them."""
+    from emsolver.pdn.plane import paths
+    from emsolver.pdn.plane import run as pr
+    from emsolver.pdn.plane.cavities import find_cavities
+    from emsolver.pdn.plane.local.window import window_board
+    from emsolver.pdn.plane.ports import find_ports
+    from emsolver.pipeline import pdn_models
+    from shapely.geometry import box
+
+    monkeypatch.setattr(pr, "start", lambda fn: None)  # no path gate beside the build
+    spec = next(s for s in project.rails if s.net == "PS_1V2")
+    decaps, _, _, _ = pdn_models(board, spec)
+    cavities, _ = find_cavities(board, spec.net, spec.ref_net)
+    ports, stitches, port_notes = find_ports(board, spec, cavities, [ref for d in decaps for ref in d.refs])
+    ports, islands, _, _, _ = pr._paths(board, spec, cavities, ports, stitches, port_notes)
+    c41 = next(p for p in ports if p.name == "C41")
+    assert c41.layer == "B.Cu" and paths.local_ports(board, spec, cavities, ports)["C41"] == "two_pad"
+    _, w = window_board(board, spec, cavities, c41, True, islands=islands)
+    st = board.stackup
+    assert w.mount == "B.Cu" and w.layers == ("In6.Cu", "B.Cu") and w.layers[-1] == w.mount
+    assert [st.index(n) for n in w.layers] == sorted(st.index(n) for n in w.layers)
+    assert [c.index for c in w.cavities] == [c.index for c in cavities]
+    inside = [c.upper in w.layers and c.lower in w.layers for c in w.cavities]
+    assert inside == [False, False, True]
+    for c, kept in zip(w.cavities, inside):
+        assert c.poly.is_empty != kept and (c.area > 0) == kept
+        assert not kept or box(*w.bbox).covers(c.poly)
+
+
 
 def test_fullwave_check_is_refused_with_the_reason(board, rail_runs):
     """Task 9 (C): the full-wave check refuses every rail here, with a reason that names the parts it cannot draw and

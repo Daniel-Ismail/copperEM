@@ -17,8 +17,11 @@ from emsolver.constants import PLATING_DEFAULT_M
 from emsolver.geometry import copper, pad_polygon
 from emsolver.pdn import mounting
 from emsolver.pdn.plane import paths
+from emsolver.pdn.plane.cavities import find_cavities
 from emsolver.pdn.plane.local import LOCAL_SOURCES, window
+from emsolver.pdn.plane.ports import find_ports
 from emsolver.pdn.plane.validated import _path_ports, path_board
+from emsolver.project import RailSpec
 from shapely.geometry import LineString, Point, Polygon, box
 
 MM = 1e-3
@@ -80,6 +83,7 @@ def test_window_of_the_p4_deck():
     assert w.body[0] == pytest.approx((-5e-3, 0.0)) and w.body[1] == pytest.approx((-1e-3, 0.0))
     assert w.body[2] == pytest.approx(1e-3)
     assert w.d_max == pytest.approx(0.2e-3) and w.margin == 2e-3 and w.r_ret == window.R_RET_M
+    assert w.mount == "F.Cu"
     gnd = [v for v in board.vias if v.net == "GND"]
     assert len(gnd) == 2 and all(v in wboard.vias for v in gnd)
     assert [p.ref for p in wboard.pads] == ["C1", "C1"]
@@ -203,6 +207,69 @@ def test_window_reaches_the_plate_of_a_via_in_the_pad():
     assert _window(P4)[3].layers == ("F.Cu", "In1.Cu")
 
 
+def test_margin_counts_the_via_in_pad_cavity():
+    """d_max counts every cavity the port's current enters (ruling R1.4), the cavities between the mounting layer and
+    the plate a via in a family pad enters included: path_plate_pad_p4_via_in2's copper with the In1/In2 gap at
+    0.4 mm. The port's nodes are on the F.Cu/In1 cavity (d 0.2 mm), but V2, in C1's VDD pad, crosses the In1/In2
+    cavity to the In2 plate: d_max 0.4 mm and the margin 10 d = 4 mm round C1's pads."""
+    geo = CASES["path_plate_pad_p4_via_in2"]["geometry"]
+    case = _case("path_plate_pad_p4_via_in2", stack={**geo["stack"], "gaps_mm": [0.2, 0.4, 0.2]})
+    _, _, _, ports, _ = _deck(case)
+    assert {n.cavity for n in ports[0].nodes} == {0}
+    _, cavs, _, w = _window(case)
+    assert [c.d for c in cavs] == pytest.approx([0.2e-3, 0.4e-3])
+    assert w.layers == ("F.Cu", "In1.Cu", "In2.Cu")
+    assert w.d_max == pytest.approx(0.4e-3) and w.margin == pytest.approx(4e-3)
+    assert w.bbox == pytest.approx((-9.5e-3, -4.5e-3, 3.5e-3, 4.5e-3), abs=1e-9)
+
+
+def test_window_reaches_the_plate_of_a_plated_pad():
+    """A family pad's own plated hole (a through-hole part's barrel) counts as a via in the pad, for layers and for
+    d_max (ruling R1.4): path_plate_pad_p4_via_in2's copper without V2, C1's VDD pad a plated pad (drill 0.3 mm, on
+    every copper layer, its In1 clearance grown to 0.2 mm round it) and the In1/In2 gap at 0.4 mm. Its barrel joins
+    the F.Cu VDD plate to the In2 one, a stitch and no port node, so W's layers reach In2 and the margin is 4 mm."""
+    geo = CASES["path_plate_pad_p4_via_in2"]["geometry"]
+    case = _case("path_plate_pad_p4_via_in2", stack={**geo["stack"], "gaps_mm": [0.2, 0.4, 0.2]},
+                 vias=[*geo["vias"][:2], geo["vias"][3]],  # V2, at (-5, 0), left out
+                 holes=[geo["holes"][0], ["In1.Cu", -5.7, -0.7, -4.3, 0.7], geo["holes"][2]])
+    board = path_board(case)
+    every = tuple(c.name for c in board.stackup.copper)
+    board = replace(board, pads=[replace(q, layers=every, drill=0.3e-3) if (q.ref, q.number) == ("C1", "1") else q
+                                 for q in board.pads])
+    spec = RailSpec("VDD", 1.0, "", [], port_ref="S0")
+    cavs, _ = find_cavities(board, "VDD", "GND", fringing=False)
+    ports, stitches, _ = find_ports(board, spec, cavs, ["C1"])
+    assert [v.center for v in board.vias if v.net == "VDD"] == [pytest.approx((5e-3, 1e-3))]
+    assert {n.cavity for n in ports[0].nodes} == {0} and "HC1.1" in {s.key for s in stitches}
+    wboard, w = window.window_board(board, spec, cavs, ports[0], True)
+    assert w.layers == ("F.Cu", "In1.Cu", "In2.Cu")
+    assert w.d_max == pytest.approx(0.4e-3) and w.margin == pytest.approx(4e-3)
+    assert [q.layers for q in wboard.pads if (q.ref, q.number) == ("C1", "1")] == [w.layers]
+
+
+def test_out_of_layer_cavities_are_empty():
+    """WindowSpec.cavities holds every run cavity at its position and with its index; one whose two plates are not
+    both layers of W is empty, area 0 (ruling R1.5): path_plate_pad_p4's copper with a VDD plate on In2 that nothing
+    of C1's reaches. W stays on F.Cu and In1, so the In1/In2 cavity (45 mm2 of it inside W) is empty there, and the
+    F.Cu/In1 cavity keeps its poly clipped to W."""
+    case = _case("path_plate_pad_p4", zones=[*P4_GEO["zones"], ["VDD", "In2.Cu", -10, -5, 10, 5]])
+    _, cavs, _, w = _window(case)
+    assert [(c.index, c.upper, c.lower) for c in cavs] == [(0, "F.Cu", "In1.Cu"), (1, "In1.Cu", "In2.Cu")]
+    assert w.layers == ("F.Cu", "In1.Cu")
+    assert [c.index for c in w.cavities] == [c.index for c in cavs]
+    bx = box(*w.bbox)
+    assert cavs[1].poly.intersection(bx).area > 0
+    out = w.cavities[1]
+    assert out.poly.is_empty and out.poly.geom_type == "MultiPolygon" and out.area == 0
+    assert out.drilled_holes == frozenset()
+    kept = w.cavities[0]
+    assert not kept.poly.is_empty and bx.covers(kept.poly)
+    assert kept.area == pytest.approx(cavs[0].poly.intersection(bx).area, abs=1e-15)
+    for c, run in zip(w.cavities, cavs):
+        assert (c.d, c.edge_m, c.upper, c.lower) == (run.d, run.edge_m, run.upper, run.lower)
+    assert {s.cavity for s in w.shorts} == {0}
+
+
 # p4's copper with copper of both nets across W's right edge (x = 1.5 mm): a VDD track on In1 in a channel of the GND
 # plate, a GND via whose centre is in W and whose pad is not, one whose centre is outside and whose pad reaches in
 # (each in a clearance of the F.Cu VDD plate), a pad of another part crossing the edge with its centre in W, and one
@@ -291,6 +358,7 @@ def test_whole_board_is_the_deck(name):
     assert w.shorts == shorts and w.cavities == tuple(cavs) and w.body[2] == pytest.approx(1e-3)
     assert (w.plus, w.minus, w.kind) == (("C1:1",), ("C1:2",), "two_pad")
     assert w.layers == (("F.Cu", "In1.Cu") if name == "path_plate_pad_p4" else ("F.Cu", "In1.Cu", "In2.Cu"))
+    assert w.mount == "F.Cu"
 
 
 def test_window_json_round_trip():
@@ -300,6 +368,7 @@ def test_window_json_round_trip():
     got = json.loads(json.dumps(window.window_json(wboard, w, "local_p4", "path_plate_pad_p4's window")))
     assert (got["schema"], got["name"], got["what"], got["port"]) == (1, "local_p4", "path_plate_pad_p4's window",
                                                                       "C1")
+    assert got["mount"] == "F.Cu" == w.mount
     assert got["layers"] == [{"name": "F.Cu", "z_mm": 0.0, "t_mm": pytest.approx(0.035)},
                              {"name": "In1.Cu", "z_mm": pytest.approx(-0.235), "t_mm": pytest.approx(0.035)}]
     held = {(c["layer"], c["net"]) for c in got["copper"]}

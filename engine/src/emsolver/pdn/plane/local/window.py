@@ -10,14 +10,18 @@ Window (window_board). W is axis-aligned: the bounding box of
 - the port's path islands (those whose ports hold it): their port ties (the part's pads of the island's net off the
   plates, _Ctx.pads_off_plate) and their entries' xy, without which the 2D on W would drop the port (paths.path_nets);
 grown by the margin m = max(MARGIN_MIN_M, MARGIN_PER_D d_max) (or the margin given) and clipped to the bounding box of
-the board's outline. d_max is the largest Cavity.d of the cavities the port's current enters: its nodes' cavities and
-its islands' entries'.
+the board's outline. d_max is the largest Cavity.d of the cavities the port's current enters (ruling R1.4): its nodes'
+cavities, its islands' entries', and every cavity between the mounting layer and each plate entered by a via in a
+family pad (Layers).
 
 Layers. Every copper layer from the mounting layer to the farthest plate of those cavities and of the plates entered
 by the vias in the family pads, in stack order (ruling R1.1: such a via is where the port's current enters, a port
 node or not; path_plate_pad_p4_via_in2's via in C1's VDD pad, to the In2 VDD plate, is a stitch). A via in a pad: one
 of spec.net or spec.ref_net whose centre comes within PAD_ON_PLATE_TOL_M of the pad's polygon (geometry.pad_polygon);
 it enters each plate of its net (_Ctx.plate) on a layer of its span that its pad comes within PAD_ON_PLATE_TOL_M of.
+A family pad's own plated hole (a through-hole part's barrel) counts as a via in the pad (ruling R1.4): its span the
+pad's layers', its pad the pad's polygon on each layer of that span (ports._stitches likewise takes a plated hole's
+pad on every layer of its span).
 
 Contents (the window Board). The copper of spec.net and spec.ref_net on those layers, clipped to W: for each such
 (layer, net), geometry.copper of the window Board is the board's geometry.copper inside W (the area test of
@@ -46,8 +50,12 @@ engine/tests/test_local_window.py bounds this), and nothing of the window Board 
 Body (body set: a two-pad part alone). (the spec.net pad's centre, the spec.ref_net pad's centre, the narrower pad's
 width across the pad-to-pad axis: branch._body_h's strip), the project convention (§5).
 
-Cavities. The run's, every one in its order (Cavity.index), each clipped to W: poly inside W, its area, and the
-drilled holes the clip leaves whole; d, eps_r and edge_m (the run's fringing) as they are.
+Cavities. The run's, every one at its position in the run's list and with its index (Cavity.index: run.py and mesh.py
+index cavities by position), d, eps_r and edge_m (the run's fringing) as they are (ruling R1.5):
+- a cavity both of whose plates are layers of W is clipped to W: poly inside W, its area, and the drilled holes the
+  clip leaves whole;
+- any other is empty: an empty poly (MultiPolygon(), Cavity.poly's type), area 0, no drilled holes. The window Board
+  has no copper of its plates, so W's problem has no plate pair there, in either solver.
 
 Closure (the ring, §5). On each cavity both of whose plates are layers of W: shorts of radius r = RING_DRILL_M / 2 +
 PLATING_DEFAULT_M along W's rectangle inset by r (each side cut into equal steps of at most RING_PITCH_M, its corners
@@ -76,7 +84,7 @@ from dataclasses import dataclass, fields, is_dataclass, replace
 import numpy as np
 import shapely
 from shapely import affinity
-from shapely.geometry import LineString, Point, Polygon, box
+from shapely.geometry import LineString, MultiPolygon, Point, Polygon, box
 from shapely.geometry.base import BaseGeometry
 from shapely.ops import unary_union
 
@@ -120,10 +128,13 @@ class WindowSpec:
     minus: tuple[str, ...]  # the same for spec.ref_net
     body: tuple[tuple[float, float], tuple[float, float], float] | None  # pad centre, pad centre, width
     shorts: tuple[Short, ...]
-    cavities: tuple[Cavity, ...]  # the run's, clipped to bbox
+    # the run's, each at its position with its index: clipped to bbox where both its plates are in layers, else empty
+    # (MultiPolygon(), area 0; ruling R1.5, module docstring: Cavities)
+    cavities: tuple[Cavity, ...]
     d_max: float
     margin: float
     r_ret: float
+    mount: str  # the port's mounting layer (Port.layer): an end of layers, which stay in stack order (ruling R1.6)
 
 
 def window_board(board: Board, spec: RailSpec, cavities: list[Cavity], port: Port, body: bool, *,
@@ -145,10 +156,15 @@ def window_board(board: Board, spec: RailSpec, cavities: list[Cavity], port: Por
                          "relief pad: not in the local correction set (paths.local_ports)")
     mine = [isl for isl in islands if port.name in isl.ports]
     by = {c.index: c for c in cavities}
-    entered = [by[k] for k in dict.fromkeys([*(n.cavity for n in port.nodes),
-                                             *(e.cavity for isl in mine for e in isl.entries)])]
-    if not entered:
+    keys = dict.fromkeys([*(n.cavity for n in port.nodes), *(e.cavity for isl in mine for e in isl.entries)])
+    if not keys:
         raise ValueError(f"{port.name} enters no cavity: it has no node and no path island")
+    st = board.stackup
+    plates = _via_plates(ctx, family)
+    for n in plates:  # the cavities between the mounting layer and a plate a via in a family pad enters (R1.4)
+        lo, hi = sorted((st.index(port.layer), st.index(n)))
+        keys.update(dict.fromkeys(c.index for c in cavities if lo <= st.index(c.upper) and st.index(c.lower) <= hi))
+    entered = [by[k] for k in keys]
     d_max = max(c.d for c in entered)
     m = max(MARGIN_MIN_M, MARGIN_PER_D * d_max) if margin is None else float(margin)
     x0, y0, x1, y1 = shapely.total_bounds(_held(ctx, board, port, pads, family, mine, r_ret))
@@ -157,8 +173,7 @@ def window_board(board: Board, spec: RailSpec, cavities: list[Cavity], port: Por
         ox, oy = np.asarray(board.outline, dtype=np.float64).T
         bbox = (max(bbox[0], float(ox.min())), max(bbox[1], float(oy.min())),
                 min(bbox[2], float(ox.max())), min(bbox[3], float(oy.max())))
-    layers = _span(board.stackup, [port.layer, *(n for c in entered for n in (c.upper, c.lower)),
-                                   *_via_plates(ctx, family)])
+    layers = _span(st, [port.layer, *(n for c in entered for n in (c.upper, c.lower)), *plates])
     return _window(board, spec, cavities, port, pads, body, bbox, layers, None, d_max, m, r_ret, clip=True)
 
 
@@ -190,7 +205,7 @@ def window_digest(wboard: Board, wspec: WindowSpec) -> str:
 def window_json(wboard: Board, wspec: WindowSpec, name: str, what: str) -> dict:
     """The deck writer's input for the window (tools/fasthenry/make_cases.py, run offline; it reads no emsolver), in
     mm, in the board's frame (x, y as the board's; z up, the bottom of the top copper layer at 0). Schema 1:
-    - name, what, port;
+    - name, what, port, mount (WindowSpec.mount: the port's mounting layer, an end of layers);
     - layers [{name, z_mm, t_mm}]: W's layers, z_mm the copper's bottom;
     - copper [{layer, net, polygons: [[exterior, *holes], ...]}]: geometry.copper of each (layer, net) of W with any;
     - vias [{net, x, y, drill, from, to}]: vias and plated holes alike, each span clamped to W's layers (past them its
@@ -213,7 +228,7 @@ def window_json(wboard: Board, wspec: WindowSpec, name: str, what: str) -> dict:
               "to": s[1]} for q in wboard.pads if q.drill > 0 and (s := span(q.layers[0], q.layers[-1]))]
     cav = {c.index: c for c in wspec.cavities}
     return {
-        "schema": SCHEMA, "name": name, "what": what, "port": wspec.port,
+        "schema": SCHEMA, "name": name, "what": what, "port": wspec.port, "mount": wspec.mount,
         "layers": [{"name": n, "z_mm": (top - st.z_top(n) - st.layer(n).thickness) / MM,
                     "t_mm": st.layer(n).thickness / MM} for n in wspec.layers],
         "copper": [{"layer": n, "net": net, "polygons": _mm(g)} for n in wspec.layers for net in wboard.nets
@@ -263,10 +278,17 @@ def _held(ctx: _Ctx, board: Board, port: Port, pads: list[Pad], family: list[Pad
 
 
 def _via_plates(ctx: _Ctx, family: list[Pad]) -> list[str]:
-    """The plate layers entered by the vias in the family pads (module docstring: Layers; ruling R1.1)."""
+    """The plate layers entered by the vias in the family pads and by the family pads' own plated holes (module
+    docstring: Layers; rulings R1.1, R1.4)."""
     st = ctx.st
     polys = [pad_polygon(q) for q in family]
     out: list[str] = []
+    for q, g in zip(family, polys):  # a family pad's plated hole: a via in the pad, its pad the pad's polygon (R1.4)
+        if q.drill > 0:
+            span = [st.index(n) for n in q.layers]
+            out += [n for n in dict.fromkeys(ctx.plate_layer(c, q.net) for c in ctx.cavities)
+                    if min(span) <= st.index(n) <= max(span) and n not in out
+                    and shapely.distance(ctx.plate(n, q.net), g) <= PAD_ON_PLATE_TOL_M]
     for net in dict.fromkeys((ctx.net, ctx.ref_net)):
         vias = ctx.idx.vias.get(net, ())
         if not vias:
@@ -313,11 +335,12 @@ def _window(board: Board, spec: RailSpec, cavities: list[Cavity], port: Port, pa
         axis = (b.center[0] - a.center[0], b.center[1] - a.center[1])
         strip = (tuple(a.center), tuple(b.center), min(_width_across(pad_polygon(q), axis) for q in (a, b)))
     bx = box(*bbox)
-    cavs = tuple(_cut_cavity(c, bx) for c in cavities) if clip else tuple(cavities)
+    cavs = tuple(((_cut_cavity(c, bx) if clip else c) if c.upper in layers and c.lower in layers
+                  else replace(c, poly=MultiPolygon(), area=0.0, drilled_holes=frozenset())) for c in cavities)
     shorts = _ring(cavs, layers, bbox) if closure is None else closure
     return wboard, WindowSpec(port.name, "two_pad" if body else "multi_pin", tuple(float(v) for v in bbox), layers,
                               keys[spec.net], keys[spec.ref_net], strip, shorts, cavs, float(d_max), float(margin),
-                              float(r_ret))
+                              float(r_ret), port.layer)
 
 
 def _inside(b, bbox) -> bool:
