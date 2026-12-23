@@ -45,6 +45,8 @@ saying that the sign-off uses the 2D result; _refusal), rather than a check with
   link has no ground pad (the Kria K26's R161, R162, R156);
 - a port the 2D model reaches through traces or pours (Port.connection "path": its path islands, plane/paths.py),
   which the full-wave model does not draw (it draws the two nets' fills, their vias, and the ports' pads and escapes).
+Only the ports a region holds count (_inside: a port not wholly inside it gets no full-wave port and is noted), so a
+region that leaves every such part out runs the check on the ports it holds.
 A port whose rail pads, or whose reference pads, reach no plate of their net (no via from them to a cavity plate
 layer within 10 mm and no fill under them there: the mounting search of the 2D ports; the demo's U5, whose GND pad
 reaches nothing) would be an open port, a singular column of V I^-1: it is left out of the full-wave ports, noted, and
@@ -257,6 +259,13 @@ def _names(names: list[str]) -> str:
     return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
 
 
+def _inside(board: Board, p: Port, net: str, ref_net: str, clip: Polygon) -> bool:
+    """Whether port p is wholly inside the region `clip`: its pads of the two nets on its mounting layer (those it is
+    drawn with) all in it; its location (Port.xy) when it has none there."""
+    polys = [pad_polygon(q) for q in board.pads if q.ref == p.ref and p.layer in q.layers and q.net in (net, ref_net)]
+    return all(clip.covers(g) for g in polys) if polys else clip.covers(Point(p.xy))
+
+
 def _refusal(board: Board, ports: list[Port], net: str, ref_net: str) -> str | None:
     """Why the check of rail `net` is refused (module docstring), or None when the full-wave model can draw every port:
     the ports with no pad of one of the two nets on their mounting layer ("no ground pad"), then those the 2D model
@@ -294,20 +303,21 @@ def build_fw_model(board: Board, spec: RailSpec, ports: list[Port], region=None,
     `region` (x0, y0, x1, y1) in m crops the copper and the outline to that box, and ports not wholly inside it are
     left out (noted). preset: the mesh preset (presets.py) it is built for: its min_space (the mesh's line merge
     distance, build_mesh: the stacked straps are checked at that resolution; min_space given overrides it) and, on
-    Standard and Fast, the copper as zero-thickness sheets (_sheets). Raises FullwaveError when a port cannot be drawn
-    (no pad of one of the two nets on its mounting layer, or reached through traces or pours: _refusal, naming every
-    such port), when the two nets' copper touch on a layer (a short), when a port's stacked strap does not tie its pads
-    at the mesh's resolution, or when nothing is left to simulate."""
+    Standard and Fast, the copper as zero-thickness sheets (_sheets). Raises FullwaveError when a port inside the
+    region cannot be drawn (no pad of one of the two nets on its mounting layer, or reached through traces or pours:
+    _refusal, naming every such port), when the two nets' copper touch on a layer (a short), when a port's stacked
+    strap does not tie its pads at the mesh's resolution, or when nothing is left to simulate."""
     pre = get_preset(preset)
     if min_space is None:
         min_space = pre.min_space
     net, ref_net = spec.net, spec.ref_net
-    why = _refusal(board, ports, net, ref_net)
+    clip = box(*region) if region is not None else None
+    outside = {p.name for p in ports if clip is not None and not _inside(board, p, net, ref_net, clip)}
+    why = _refusal(board, [p for p in ports if p.name not in outside], net, ref_net)  # the ports the region holds
     if why:
         raise FullwaveError(why)
     st = board.stackup
     faces = _faces(st)
-    clip = box(*region) if region is not None else None
     notes = [(f"other nets' copper is left out: only the {net} and {ref_net} fills on every layer, their vias and "
               "plated holes, and the pads and escape tracks of the ports are simulated, as perfect conductors")]
 
@@ -330,10 +340,11 @@ def build_fw_model(board: Board, spec: RailSpec, ports: list[Port], region=None,
     for p in ports:
         pads = [q for q in board.pads if q.ref == p.ref]
         mine = [q for q in pads if p.layer in q.layers and q.net in (net, ref_net)]
-        rail, ref = [q for q in mine if q.net == net], [q for q in mine if q.net == ref_net]  # both: _refusal
+        rail, ref = [q for q in mine if q.net == net], [q for q in mine if q.net == ref_net]  # both, inside: _refusal
         port_pads[p.name] = (rail, ref, _two_pad(pads, net, ref_net))
-        off = [n for n, side in ((net, rail), (ref_net, ref)) if not _reaches_plate(board, pads, side, p.layer,
-                                                                                  plates[n], net, ref_net)]
+        off = [] if p.name in outside else [
+            n for n, side in ((net, rail), (ref_net, ref))
+            if not _reaches_plate(board, pads, side, p.layer, plates[n], net, ref_net)]
         if off:
             floating.add(p.name)
             notes.append(f"{p.name}: its " + " and ".join(f"{n} pads reach no {n} plate ({', '.join(plates[n])})"
@@ -389,7 +400,7 @@ def build_fw_model(board: Board, spec: RailSpec, ports: list[Port], region=None,
             continue
         rail, ref, two_pad = port_pads[p.name]
         rail_polys, ref_polys = [pad_polygon(q) for q in rail], [pad_polygon(q) for q in ref]
-        if clip is not None and not all(clip.covers(g) for g in (*rail_polys, *ref_polys)):
+        if p.name in outside:
             notes.append(f"{p.name} is not wholly inside the region: no full-wave port for it")
             continue
         li = st.index(p.layer)

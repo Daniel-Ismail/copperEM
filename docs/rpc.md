@@ -283,7 +283,8 @@ or `"full"` (one run per port: the full-wave port matrix, which signs off, §7.3
 characteristic impedance (0.1-1 Ω); a pulse up to `f_top_hz` 1 GHz; each run bounded by the simulated time that a
 low-frequency limit of 10 MHz needs, and stopped earlier once its ports have rung down 50 dB. `region_mm` (`[x0, y0, x1,
 y1]`, as `view3d.scene`) crops the model to a box (ports not wholly inside are left out; the sign-off port must stay in
-it). Mesh presets, coarse to fine: `"fast"`, `"standard"`, `"fine"` (§6.7; each validated on its own: `validated` is
+it; a part the full-wave model cannot draw refuses the check only when the box holds it). Mesh presets, coarse to
+fine: `"fast"`, `"standard"`, `"fine"` (§6.7; each validated on its own: `validated` is
 `fullwave_validated(preset)`, `[ok, reason]`). `time_limit_s` (default 2700, 45 min; at least 90 s, else -32602 naming
 that minimum: the 30 s below and 60 s for the runs, which hold a stopped run's 37 s tail and its openEMS set-up) is a
 hard wall-clock limit for the whole check from the `pdn.fullwave.run` call (a wait for its PDN job, or for openEMS while

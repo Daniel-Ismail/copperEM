@@ -253,7 +253,8 @@ the real plates of every cavity of the rail. All three are above f_max.
      does not draw; the sign-off uses the 2D result";
    - PS_3V3: R162 (no ground pad), C12 and C46 (traces or pours);
    - PS_1V2: R156 (no ground pad), C49 and C56 (traces or pours).
-   Covering such parts in the full-wave model is a follow-up.
+   A check over a region that holds none of these parts runs on the ports it holds (a part not wholly inside the
+   region gets no full-wave port). Covering such parts in the full-wave model is a follow-up.
 4. **No rail converges at the via floor.** Each rail compares its convergence pair on the modal sweep (SOM_5V0 14
    modes, PS_3V3 28, PS_1V2 7): h = 1.5 and 0.75 mm on SOM_5V0 and PS_3V3, 1.25 and 0.625 mm on PS_1V2, the finer
    one the via floor (no mesh below it is built). Between the two, |Z_in| up to f_max moves by up to 7.9 % on SOM_5V0

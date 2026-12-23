@@ -209,6 +209,28 @@ def test_parts_reached_through_traces_or_pours_refuse_the_check():
         build_fw_model(_board(), SPEC, [replace(p, connection="path") if p.name == "C1" else p for p in ports])
 
 
+def test_a_region_that_leaves_the_refused_parts_out_runs():
+    """A port not wholly inside the region gets no full-wave port, so it refuses nothing: a region that leaves out
+    every part the model cannot draw (C1, reached through traces or pours, and R5, with no ground pad) builds the
+    check on the ports it holds, noting the others; a region that holds one of them is refused, naming it alone."""
+    board = plane_pair_board(a=A, b=B, d=D, parts=[_decap("C1", 5, 8), _decap("C2", 10, 4), _ic("U1", 14, 8),
+                                                   _link("R5", 3, 3)])
+    spec = replace(SPEC, source_ref="R5")
+    cavities, _ = find_cavities(board, "VDD", "GND")
+    ports, _, _ = find_ports(board, spec, cavities, ["C1", "C2"])
+    ports = [replace(p, connection="path") if p.name == "C1" else p for p in ports]
+    m = build_fw_model(board, spec, ports, region=(8 * MM, 0.0, A, B))  # C2 and U1 inside, C1 and R5 out
+    assert sorted(name for name, _, _ in m.ports) == ["C2", "U1"]
+    assert all(any(n.startswith(f"{ref} is not wholly inside the region") for n in m.notes) for ref in ("C1", "R5"))
+    with pytest.raises(FullwaveError) as e:
+        build_fw_model(board, spec, ports, region=(0.0, 6 * MM, A, B))  # C1 inside, R5 out
+    msg = str(e.value)
+    assert msg.startswith("no full-wave check of VDD: C1 reaches the planes through traces or pours"), msg
+    assert "R5" not in msg, msg
+    with pytest.raises(FullwaveError, match="R5 has no ground pad"):
+        build_fw_model(board, spec, ports, region=(0.0, 0.0, 8 * MM, B))  # C1 and R5 inside
+
+
 def test_two_pad_port_spans_the_gap_between_the_pads():
     """C1: VDD pad [4.25, 4.75] mm, GND pad [5.25, 5.75] mm in x, both [7.75, 8.25] mm in y. The port runs from the
     reference strap (start) to the rail strap (stop) across the gap, on the pads' top face; the straps are the pads."""
