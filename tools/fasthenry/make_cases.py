@@ -813,8 +813,8 @@ PATH_HELD_OUT = [
 # tracks as tracks, so each deck is its spokes case's but for its first line, and its reference is that case's solve
 # ("same_deck": no FastHenry run of its own; _merge copies it).
 PATH_FILL = [
-    _path(name, f"{base} with its four spokes in the F.Cu VDD plate's fill (KiCad's form of a thermal relief): the same "
-          "copper and FastHenry deck", same_deck=base,
+    _path(name, f"{base} with its four spokes in the F.Cu VDD plate's fill (KiCad's form of a thermal relief): the "
+          "same copper and FastHenry deck", same_deck=base,
           **{**{k: v for k, v in c.items() if k not in ("name", "kind", "what")},
              "tracks": [t for t in c["tracks"] if t not in SPOKES], "fill_tracks": SPOKES})
     for name, base in (("path_rail_spokes_in_fill", "path_mixed_rail_spokes"),
@@ -848,8 +848,8 @@ def path_z_mm(c: dict) -> dict[str, float]:
 
 
 def path_tracks(c: dict) -> list[list]:
-    """The tracks FastHenry draws of a path case: its fill tracks (a thermal relief's spokes in a zone's fill, PATH_FILL)
-    then its tracks. Copper is copper: a spoke in the fill is the same conductor as the track it replaces."""
+    """The tracks FastHenry draws of a path case: its fill tracks (a thermal relief's spokes in a zone's fill,
+    PATH_FILL) then its tracks. Copper is copper: a spoke in the fill is the same conductor as the track it replaces."""
     return [*c.get("fill_tracks", ()), *c["tracks"]]
 
 
