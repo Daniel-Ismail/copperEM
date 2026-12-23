@@ -426,7 +426,15 @@ mixed port), path_rail_spokes_in_fill and path_rail_spokes_far_in_fill the same 
 fill, as KiCad stores a relief (C1 a vias port on its near plate; the same FastHenry deck and reference). No physical
 fix was found, so the plane run flags such a port, whatever its connection form (`paths.find_reliefs`: the board file's
 pad connection, the plate copper round a pad on its plate, or copper within 1 mm of the plate off it; a CAUTION naming
-the miss), and its rail's verdict is NOT SIGNED OFF, never PASS (FAIL stays FAIL). path_bridge_two_nets (R3b.7 (c): the
+the miss), and its rail's verdict is NOT SIGNED OFF, never PASS (FAIL stays FAIL). Known limits too
+(`test_plate_pad_form_is_a_known_limit` pins them): the plate-pad form, a rail pad lying on its plate with no via of
+its own, the return entering the planes at the other pad's vias (path_plate_pad_p112, _p2, _p3 and _p4: C1's VDD pad
+in the F.Cu VDD plate 1.12, 2, 3 and 4 mm from its GND pad, whose two vias enter In1). The 2D chain has no term for
+the plate copper between such a pad and the return's entry, so it reads 327.4 pH at every pitch against FastHenry's
+384 to 729 pH; path_plate_pad_p112 (−14.78 %) is inside 15 %, the other three outside. A two-pad part carries its
+body strip in every run (L'(w, h_s) x the pad pitch, `branch.py` `_body_h`), which more than covers the form: with
+the strip kept (`validated.path_l_with_body`) the 2D chain reads 33 to 42 % above FastHenry on each, so a two-pad part
+is not flagged; a part with more than two pads carries no strip and reads low. path_bridge_two_nets (R3b.7 (c): the
 plane model sums the two crossings in series) is gated like every other row (ruling R10.1): it reads 0.940 x FastHenry,
 6.0 % low (0.975 x while the 2D side carried the body strip the deck lacks), so a two-net bridge's L reads about 6 % low
 (Kria's R156 bridge about 19 pH). At run time `paths_validated` (case 9) holds the 14 required cases to the same 15 %
@@ -465,15 +473,20 @@ Stack F.Cu | h | In1 | 0.2 | In2 | 0.2 | B.Cu, 35 um copper, h 0.2 mm unless nam
 | path_rail_spokes_in_fill | path_mixed_rail_spokes with its spokes in the plate's fill (its deck; known limit, R10.2) | 474.20 | | | 328.5 | −30.72 % |
 | path_rail_spokes_far_in_fill | path_mixed_rail_spokes_far with its spokes in the plate's fill (its deck; known limit, R10.2) | 1093.58 | | | 752.2 | −31.22 % |
 | path_bridge_two_nets | both plates split, crossed by a VDD and a GND trace (R3b.7 c) | 7546.36 | 7357.6 | −2.50 % | 7093.9 | −6.00 % |
+| path_plate_pad_p112 | decap: VDD pad lying in the F.Cu VDD plate (no via) 1.12 mm from its GND pad, whose two vias enter In1 (known limit, plate-pad form) | 384.24 | | | 327.4 | −14.78 % |
+| path_plate_pad_p2 | the same, 2 mm (known limit, plate-pad form) | 462.39 | | | 327.4 | −29.18 % |
+| path_plate_pad_p3 | the same, 3 mm (known limit, plate-pad form) | 588.20 | | | 327.4 | −44.33 % |
+| path_plate_pad_p4 | the same, 4 mm (known limit, plate-pad form) | 729.21 | | | 327.4 | −55.10 % |
 
 Measured at h = 0.5 mm: −14.31 ... +12.26 %, mean |error| 5.68 % over the 26 gated rows (worst
 path_pad_over_own_pour −14.31 %, then path_on_plate_via_in_pad −13.27 %; path_bridge_two_nets −6.00 %); the known
-limits −31.41, −30.11, −30.72 and −31.22 %. Task 8b's body-strip exclusion (R8.6 (a)) moved two rows, the
-ones whose port is on vias: path_bridge_split_plane 3689.3 → 3428.0 pH (+14.60 → +6.49 %) and path_bridge_two_nets
-7355.3 → 7093.9 pH (0.975 → 0.940 x); the island ports' rows did not move (they carried no strip before Task 8b and
-the decks leave it out now). "Before Task 5" is the plane model at the start of Task 5 (dd6a2bc) against the same
-references: three cases outside 15 % (path_stacked_parallel +86 %, path_pour_4via +30 %, path_pad_over_own_pour
-−21 %), mean 10.70 %.
+limits −31.41, −30.11, −30.72 and −31.22 % (relief form) and −14.78, −29.18, −44.33 and −55.10 % (plate-pad form;
+with the body strip kept +33.19, +42.00, +39.61 and +35.18 %). Task 8b's body-strip exclusion (R8.6 (a)) moved two
+rows, the ones whose port is on vias: path_bridge_split_plane 3689.3 → 3428.0 pH (+14.60 → +6.49 %) and
+path_bridge_two_nets 7355.3 → 7093.9 pH (0.975 → 0.940 x); the island ports' rows did not move (they carried no
+strip before Task 8b and the decks leave it out now). "Before Task 5" is the plane model at the start of Task 5
+(dd6a2bc) against the same references: three cases outside 15 % (path_stacked_parallel +86 %, path_pour_4via +30 %,
+path_pad_over_own_pour −21 %), mean 10.70 %.
 Task 5 fixed three things in `paths.py` (test-first, `engine/tests/test_plane_paths.py`), each case's error after each
 step (in order):
 

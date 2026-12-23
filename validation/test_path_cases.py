@@ -21,6 +21,12 @@ as tracks (C1 a mixed port), path_rail_spokes_in_fill and path_rail_spokes_far_i
 spokes in the plate's fill, as KiCad stores a relief (C1 a vias port on its near plate; FastHenry's deck is the
 same): they read -31.41, -30.11, -30.72 and -31.22 %. The 2D model reads that form low and no physical fix was found,
 so the plane run flags such a port (paths.find_reliefs) and its rail is never signed off on it.
+Known limits too (printed, not gated, test_plate_pad_form_is_a_known_limit): the plate-pad form, a rail pad lying on
+its plate with no via of its own, the return entering the planes at the other pad's vias. path_plate_pad_p112, _p2,
+_p3 and _p4 draw C1's VDD pad 1.12, 2, 3 and 4 mm from its GND pad: FastHenry's L grows with the pitch, the 2D chain
+with no body strip reads the same at every pitch (no term for the plate copper between the pad and the return's
+entry), -14.8, -29.2, -44.3 and -55.1 %. A two-pad part carries its body strip in every run, which more than covers it
+(validated.path_l_with_body: above FastHenry on each), so it is not flagged; a part with no body strip reads low.
 path_bridge_two_nets (R3b.7 (c): the plane model sums the two crossings in series) is an ordinary gated row (ruling
 R10.1): measured -6.0 %, the model low.
 
@@ -86,11 +92,16 @@ from segmentation import Material, RectModel, via_square
 MM = 1e-3
 PATHS = {c["geometry"]["name"]: c for c in load_cases().get(validated.PATH_SECTION, [])}
 DC_DECK = "path_pour_4via_dc"  # FastHenry's DC R of path_pour_4via's copper (no L compared)
-KNOWN_LIMIT = tuple(paths.RELIEF_MISS)  # rulings R8.7, R10.2: the relief form, printed, not gated (flagged in the run)
+RELIEF = tuple(paths.RELIEF_MISS)  # rulings R8.7, R10.2: the relief form (flagged in the run)
+PLATE_PAD = tuple(paths.PLATE_PAD_MISS)  # the plate-pad form
+PLATE_PAD_IN_BAND = ("path_plate_pad_p112",)  # the closest pitch reads -14.8 %, just inside 15 %: a known limit all
+# the same (the form reads low at every pitch, more so as the pitch grows), and no plate-pad row is gated
+KNOWN_LIMIT = (*RELIEF, *PLATE_PAD)  # printed, not gated
 HELD_OUT = ("path_mixed_rail_spokes_far", "path_on_plate_gnd_vias", "path_on_plate_via_in_pad")  # R8.5, R8.6
 GATED = [n for n in PATHS if n not in (DC_DECK, *KNOWN_LIMIT)]
 TOL_CASE, TOL_MEAN = 0.15, 0.08  # spec "Validation"
-TOL_RELIEF_MISS = 5e-4  # the known-limit rows against paths.RELIEF_MISS, the miss the notes and the verdict quote
+TOL_RELIEF_MISS = 5e-4  # the known-limit rows against paths.RELIEF_MISS and PLATE_PAD_MISS, the miss the notes and
+# the verdict quote
 TOL_R = 0.02
 TOL_E2E_DC, TOL_E2E_CHAIN = 0.05, 0.10
 
@@ -109,20 +120,23 @@ def test_path_cases_recorded():
     """Every case of make_cases.py's PATH_CASES is in the JSON with its FastHenry value (the drift of geometry and
     inputs: test_plane_mount.test_fasthenry_cases_json_no_drift), the gate's required ones among them: Task 5's 21
     gated cases (path_bridge_two_nets among them, ruling R10.1), Task 8b's 3 (path_mixed_gnd_trace, and
-    path_on_plate_gnd_vias and path_on_plate_via_in_pad held out), the 4 known-limit ones (rulings R8.7, R10.2) and the
-    DC deck. The held-out cases (written and
-    solved before the fixes they test were scored: rulings R8.5, R8.6) say so in their description."""
+    path_on_plate_gnd_vias and path_on_plate_via_in_pad held out), the 8 known-limit ones (the relief form's 4,
+    rulings R8.7, R10.2; the plate-pad form's 4) and the DC deck. The held-out cases (written and solved before the
+    fixes they test were scored: rulings R8.5, R8.6) say so in their description, the plate-pad cases that they are a
+    known limit of that form."""
     assert set(validated.REQUIRED_PATHS) <= set(GATED) and validated.TOL_MEAN["9"] == TOL_MEAN  # the gate's mean
     assert validated.ON_PLATE_PATHS == ("path_on_plate_gnd_vias",) and set(validated.ON_PLATE_PATHS) <= set(GATED)
     assert "path_bridge_two_nets" in GATED and DC_DECK in PATHS and PATHS[DC_DECK]["reference_r_ohm"] > 0
     assert set(KNOWN_LIMIT) <= set(PATHS) and set(HELD_OUT) <= set(PATHS)
-    assert len(GATED) == 9 + 4 + 8 + 3 and len(KNOWN_LIMIT) == 4
+    assert len(GATED) == 9 + 4 + 8 + 3 and len(RELIEF) == len(PLATE_PAD) == 4 and len(KNOWN_LIMIT) == 8
     assert [n for n in PATHS if PATHS[n]["geometry"]["what"].endswith("(held out)")] == list(HELD_OUT)
+    assert [n for n in PATHS if "known limit of the plate-pad form" in PATHS[n]["geometry"]["what"]] == list(PLATE_PAD)
 
 
 def test_path_l_against_fasthenry():
     """Each gated path case's loop L (each pad's, and the two decaps' transfer term) within 15 % of FastHenry, the mean
-    |error| over them within 8 %; the known-limit rows printed (test_relief_form_is_a_known_limit pins them).
+    |error| over them within 8 %; the known-limit rows printed (test_relief_form_is_a_known_limit and
+    test_plate_pad_form_is_a_known_limit pin them).
     path_bridge_two_nets is gated like every other row (ruling R10.1; it reads 0.940 x FastHenry, the model low)."""
     rows = _rows()
     print(f"\n{'case':44s} {'2D pH':>10s} {'FastHenry pH':>13s} {'error':>8s}")
@@ -147,13 +161,35 @@ def test_relief_form_is_a_known_limit():
     quote it); a fix that brings them within 15 % fails this test, which then moves them into GATED and lifts the
     rule. The plane run's classifier (paths.find_reliefs) flags exactly these four decks' C1 among every path deck, so
     the rows it flags are the rows that miss and no gated row is flagged."""
-    rows = {r[1].split(" ")[0]: r for r in _of(_rows(), KNOWN_LIMIT)}
-    assert sorted(rows) == sorted(KNOWN_LIMIT)
+    rows = {r[1].split(" ")[0]: r for r in _of(_rows(), RELIEF)}
+    assert sorted(rows) == sorted(RELIEF)
     for name, (err, what, l2d, ref) in rows.items():
         assert err > TOL_CASE and l2d < ref, what
         assert l2d / ref - 1 == pytest.approx(paths.RELIEF_MISS[name], abs=TOL_RELIEF_MISS), what
     flagged = {name: validated.path_reliefs(PATHS[name]) for name in PATHS if name != DC_DECK}
-    assert {name: got for name, got in flagged.items() if got} == {name: {"C1": ("1",)} for name in KNOWN_LIMIT}
+    assert {name: got for name, got in flagged.items() if got} == {name: {"C1": ("1",)} for name in RELIEF}
+
+
+def test_plate_pad_form_is_a_known_limit():
+    """The plate-pad form (a rail pad lying on its plate with no via of its own, the return entering the planes at
+    the other pad's vias: C1 of path_plate_pad_p112, _p2, _p3 and _p4, its VDD pad in the F.Cu VDD plate 1.12, 2, 3
+    and 4 mm from its GND pad, whose two vias enter the In1 GND plate) is a known limit, not gated. The deck's chain
+    (no body strip, validated._deck_branch) has no term for the plate copper between the pad and where the return
+    enters the planes: each row reads low (the optimistic side), at the miss paths.PLATE_PAD_MISS records, every one
+    but the closest pitch's (PLATE_PAD_IN_BAND) outside the gate. A fix that moves them fails this test. A two-pad
+    part carries its body strip in every run (branch.py _body_h), which more than covers the form: with the strip kept
+    (validated.path_l_with_body) the 2D chain is at or above FastHenry on each, so such a part is not flagged (the
+    relief classifier does not flag these decks either: test_relief_form_is_a_known_limit)."""
+    rows = {r[1].split(" ")[0]: r for r in _of(_rows(), PLATE_PAD)}
+    assert sorted(rows) == sorted(PLATE_PAD)
+    print()
+    for name, (err, what, l2d, ref) in rows.items():
+        kept = validated.path_l_with_body(PATHS[name])[0, 0]
+        print(f"{what:44s} 2D {l2d * 1e12:7.1f} pH ({100 * (l2d / ref - 1):+.2f} %), body strip kept "
+              f"{kept * 1e12:7.1f} pH ({100 * (kept / ref - 1):+.2f} %), FastHenry {ref * 1e12:7.1f} pH")
+        assert l2d < ref and (err > TOL_CASE) == (name not in PLATE_PAD_IN_BAND), what
+        assert l2d / ref - 1 == pytest.approx(paths.PLATE_PAD_MISS[name], abs=TOL_RELIEF_MISS), what
+        assert kept >= ref, what
 
 
 def _strip(name: str) -> float:

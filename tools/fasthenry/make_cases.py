@@ -834,7 +834,21 @@ PATH_TWO_NETS = [
           vias=[["GND", -12.5, 0, 0.2, 0.4, "F.Cu", "In1.Cu"], ["GND", 6.5, -3.5, 0.3, 0.6, "In1.Cu", "B.Cu"]],
           shorts=[[3.5, 0, 0.3, "F.Cu", "In1.Cu"]], **C1),
 ]
-PATH_CASES = PATH_STRIPS + PATH_OTHERS + PATH_RULINGS + PATH_MIXED + PATH_HELD_OUT + PATH_FILL + PATH_TWO_NETS
+# The plate-pad form (known limit): a rail pad lying on its plate with no via of its own, the return entering the
+# planes at the other pad's vias. FastHenry's L grows with the pitch (the plate copper between the pads); the 2D chain
+# with no body strip reads the same at every pitch, 15 to 55 % low; with the two-pad body strip kept, above it.
+PATH_PLATE_PAD = [
+    _path(name, f"a decap whose VDD pad lies in the F.Cu VDD plate (no relief, no via) {pitch:g} mm from its GND pad, "
+          "which sits in a 0.12 mm clearance of that plate with two vias in it into the In1 GND plate: a known limit "
+          "of the plate-pad form",
+          zones=[["VDD", "F.Cu", -10, -5, 10, 5], ["GND", "In1.Cu", -10, -5, 10, 5]],
+          holes=[["F.Cu", -1.62, -0.62, -0.38, 0.62]],
+          pads=_decap("C1", (-1 - pitch, 0), (-1, 0), (1.0, 1.0)),
+          vias=[["GND", -1, y, 0.2, 0.4, "F.Cu", "In1.Cu"] for y in (-0.25, 0.25)], **C1)
+    for name, pitch in (("path_plate_pad_p112", 1.12), ("path_plate_pad_p2", 2.0), ("path_plate_pad_p3", 3.0),
+                        ("path_plate_pad_p4", 4.0))]
+PATH_CASES = (PATH_STRIPS + PATH_OTHERS + PATH_RULINGS + PATH_MIXED + PATH_HELD_OUT + PATH_FILL + PATH_TWO_NETS
+              + PATH_PLATE_PAD)
 
 
 def path_z_mm(c: dict) -> dict[str, float]:

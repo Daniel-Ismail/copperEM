@@ -485,7 +485,22 @@ def path_z(case: dict, f, h: float = H_FASTHENRY) -> tuple[np.ndarray, list[Path
     far closure a zero-impedance short across the cavity at each of its "shorts" (its column shorted, as _port_l),
     the cavities as drawn (fringing off: FastHenry's plates end where they are drawn), at h. The islands
     (find_islands) and bridges (find_bridges) are the plane model's for these ports and shorts; the sign-off port of
-    the bridge search is the first short, S0 (the load's far closure)."""
+    the bridge search is the first short, S0 (the load's far closure). Each port's branch is the deck's
+    (_deck_branch: the two-pad body strip left out)."""
+    return _path_chain(case, f, h, _deck_branch)
+
+
+def path_l_with_body(case: dict, h: float = H_FASTHENRY) -> np.ndarray:
+    """(P, P) L (H) at F_FASTHENRY of a path case's ports on path_z's chain with each port's branch as the plane run
+    builds it (port_branches, no _deck_branch: the two-pad body strip kept, ruling R8.6 (b)): Im Z / w. The plate-pad
+    known-limit rows (validation/test_path_cases.py) compare it with FastHenry: a two-pad part, which carries the
+    strip in every run, reads at or above it."""
+    return _path_chain(case, [F_FASTHENRY], h, lambda br: br)[0][0].imag / (2 * math.pi * F_FASTHENRY)
+
+
+def _path_chain(case: dict, f, h: float, branch: Callable[[Branches | None], Branches | None]
+                ) -> tuple[np.ndarray, list[PathIsland]]:
+    """path_z's chain with `branch` applied to each port's port_branches."""
     geo = case["geometry"]
     names = [p[0] for p in geo["ports"]]
     board, spec, cavs, every, stitches, islands = _path_ports(case)
@@ -500,7 +515,7 @@ def path_z(case: dict, f, h: float = H_FASTHENRY) -> tuple[np.ndarray, list[Path
     keep = [j for j in range(int((sys.port_of >= 0).sum())) if j not in shorted]
     zv = np.stack([_shorted_at(z_vias_direct(sys, x, dl=dl), keep) for x in f])
     cols = {k: keep.index(j) for k, j in cols.items() if j in keep}
-    branches = [_deck_branch(port_branches(board, p, "VDD", "GND", cavs)) for p in ports]
+    branches = [branch(port_branches(board, p, "VDD", "GND", cavs)) for p in ports]
     zb, kept, notes = z_board(zv, f, ports, branches, cols, islands)
     if kept != list(range(len(ports))):
         raise ValueError(f"{geo['name']}: ports {[ports[i].name for i in kept]} in Z_board, expected {names} ({notes})")

@@ -340,6 +340,14 @@ RELIEF_COVER_MAX = 0.5
 # plate's fill, as KiCad stores a thermal relief (C1 a vias port on its near plate; ruling R10.2)
 RELIEF_MISS = {"path_mixed_rail_spokes": -0.3141, "path_mixed_rail_spokes_far": -0.3011,
                "path_rail_spokes_in_fill": -0.3072, "path_rail_spokes_far_in_fill": -0.3122}
+# The plate-pad form's FastHenry cases (tools/fasthenry/make_cases.py PATH_PLATE_PAD: C1's VDD pad lying in the F.Cu
+# VDD plate with no via of its own, its centre 1.12, 2, 3 and 4 mm from its GND pad's, whose two vias enter the In1 GND
+# plate) and the 2D chain's error on each with no body strip at h = 0.5 mm (validated.path_rows; the known-limit rows
+# of validation/test_path_cases.py, which pin these values): the 2D chain has no term for the plate copper between such
+# a pad and where the return enters the planes, so it reads the same at every pitch. A two-pad part's body strip more
+# than covers it (validated.path_l_with_body: above FastHenry on each); a part with no body strip reads low.
+PLATE_PAD_MISS = {"path_plate_pad_p112": -0.1478, "path_plate_pad_p2": -0.2918, "path_plate_pad_p3": -0.4433,
+                  "path_plate_pad_p4": -0.5510}
 # The path model's version (port islands and bridges alike): the plane run's cache key holds it (plane/run.py), so a
 # changed island or bridge model never reuses an entry built with the old one. Change it with the model.
 PATH_MODEL_VERSION = "paths 2: port islands, mixed ports and bridges (copper-path plan Tasks 3-5, 8b)"
@@ -2009,6 +2017,12 @@ def relief_miss() -> str:
     """The relief form's FastHenry cases with the 2D model's error on each (RELIEF_MISS), as its notes and the
     verdict quote them: "path_mixed_rail_spokes -31.4 %, ..."."""
     return ", ".join(f"{case} {100 * err:+.1f} %" for case, err in RELIEF_MISS.items())
+
+
+def plate_pad_miss() -> str:
+    """The plate-pad form's FastHenry cases with the 2D model's error on each (PLATE_PAD_MISS), as relief_miss formats
+    them: "path_plate_pad_p112 -14.8 %, ..."."""
+    return ", ".join(f"{case} {100 * err:+.1f} %" for case, err in PLATE_PAD_MISS.items())
 
 
 def _relief(ctx: _Ctx, pad: Pad, net: str) -> str | None:
