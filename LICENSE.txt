@@ -1,0 +1,32 @@
+CopperEM Licence
+
+Copyright (c) 2026 Daniel Ismail. All rights reserved.
+
+"CopperEM" below means the CopperEM application, its engine, its command line program and its KiCad plugin, in the form
+published by the copyright holder.
+
+1. What you may do. You may install and use CopperEM free of charge, on any number of computers, for any purpose,
+   commercial work included. The results you make with it (reports, plots, numbers) are yours.
+
+2. What you may not do. You may not sell, rent, sublicense or redistribute CopperEM or a modified version of it, or remove
+   its copyright and licence notices. You may link to the official download page. The source code can be read in the public
+   repository, but that gives no right to use it in other software. Rights that the terms of the hosting service give its
+   users (such as viewing and forking) are not affected.
+
+3. Third-party software. CopperEM includes software of others under their own licences, listed in THIRD_PARTY_NOTICES.txt.
+   Nothing here limits the rights those licences give you. In particular, you may modify CopperEM for your own use in order
+   to replace the LGPL libraries in it, and reverse engineer it to debug such modifications. The example boards in the
+   repository are under the licences stated next to them.
+
+4. Results need checking. CopperEM computes approximations. It is not certified for safety-critical use, and it does not
+   replace measurement or the judgement of a qualified engineer.
+
+5. No warranty. CopperEM is provided "as is", without warranty of any kind, express or implied, including the warranties of
+   merchantability, fitness for a particular purpose and non-infringement.
+
+6. Liability. To the extent the law allows, the copyright holder is not liable for any damages arising from CopperEM or
+   its use, including damage to hardware, lost profits and lost data. Nothing here limits liability that cannot be limited by
+   law.
+
+7. End. These permissions end if you break these terms. Later versions may come under other terms; the version you have
+   stays under these.

@@ -27,19 +27,22 @@
 //! Both processes die with the app: the window close and app exit kill them (`lib.rs`), and on Windows they are members
 //! of the app's kill-on-close job (`job.rs`) from their creation.
 
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{sync_channel, SyncSender, TrySendError};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
 use tauri::ipc::{Channel, InvokeResponseBody};
-use tauri::AppHandle;
+use tauri::path::BaseDirectory;
+use tauri::{AppHandle, Manager};
 use tauri_plugin_shell::process::{Command, CommandEvent};
 use tauri_plugin_shell::ShellExt;
 use tauri::async_runtime::Receiver;
 
-/// Name of the bundled sidecar: `bundle.externalBin` is `binaries/emsolver`, the bundler installs it next to the app binary.
-pub const SIDECAR: &str = "emsolver";
+/// The frozen engine inside the app's resources: the bundle maps `binaries/engine/` (engine/packaging/build_sidecar.py) to
+/// `engine/`. It is a folder, not one file, so the LGPL libraries in it stay replaceable (R55).
+pub const SIDECAR: &str = if cfg!(windows) { "engine/emsolver.exe" } else { "engine/emsolver" };
 /// Environment variable that replaces the sidecar with another command line (debug builds only).
 pub const DEV_CMD_VAR: &str = "EMSOLVER_DEV_CMD";
 
@@ -136,7 +139,7 @@ pub fn channel_emit(channel: Channel<InvokeResponseBody>) -> Emit {
 /// Sends the kill signal to a pid / process group id.
 pub type Signal = Arc<dyn Fn(u32) + Send + Sync>;
 
-/// The platform's kill: SIGKILL to the process group (a PyInstaller one-file sidecar is a bootloader plus a child), or
+/// The platform's kill: SIGKILL to the process group (whatever the engine started dies with it), or
 /// the whole process tree on Windows.
 fn platform_signal() -> Signal {
     Arc::new(|pid| {
@@ -342,8 +345,20 @@ pub fn sidecar_command(app: &AppHandle, who: ProcName, subcommand: &str) -> Resu
     Ok(match dev_override() {
         // The override replaces the whole command line of the engine only: the link always runs the sidecar.
         Some((program, args)) if who == ENGINE => shell.command(program).args(args),
-        _ => shell.sidecar(SIDECAR).map_err(|e| spawn_error(who.name, format!("sidecar not found: {e}")))?.arg(subcommand),
+        _ => {
+            let path = app.path().resolve(SIDECAR, BaseDirectory::Resource).map_err(|e| spawn_error(who.name, format!("sidecar not found: {e}")))?;
+            shell.command(sidecar_file(&path).map_err(|e| spawn_error(who.name, e))?).arg(subcommand)
+        }
     })
+}
+
+/// The engine's executable as a plain path (no `\\?\` prefix, which the PyInstaller bootloader does not expect), or an
+/// error that names the missing file: a damaged installation then says so instead of failing with a bare OS error.
+fn sidecar_file(path: &Path) -> Result<PathBuf, String> {
+    if !path.is_file() {
+        return Err(format!("{} is missing; reinstall CopperEM", path.display()));
+    }
+    Ok(dunce::simplified(path).to_path_buf())
 }
 
 impl Engine {
@@ -435,6 +450,16 @@ mod tests {
             InvokeResponseBody::Raw(bytes) => assert_eq!(bytes, big.into_bytes()),
             InvokeResponseBody::Json(_) => panic!("a big line must not go through JSON (and the webview's script eval)"),
         }
+    }
+
+    #[test]
+    fn a_missing_engine_file_is_named_in_the_error() {
+        let exe = std::env::current_exe().unwrap();
+        assert!(sidecar_file(&exe).unwrap().is_file());
+        let gone = exe.with_file_name("no-such-engine");
+        let err = sidecar_file(&gone).unwrap_err();
+        assert!(err.contains("no-such-engine") && err.contains("reinstall CopperEM"), "{err}");
+        assert!(sidecar_file(exe.parent().unwrap()).is_err(), "a folder is not the engine");
     }
 
     #[test]

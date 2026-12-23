@@ -1,0 +1,38 @@
+{
+  "_comment": "Every native library that may be in the frozen engine (native_libs.py). A library that is not listed here fails the build, so a new one cannot ship without a look at its licence. Patterns are fnmatch, lower case, on the file name. `text`: files in engine/packaging/licenses; `in_package`: the text is in that Python package's own licence files.",
+  "refused": [
+    {"files": ["libreadline*", "readline.*"], "reason": "GNU Readline is GPL-3.0: the whole engine would have to be. Keep `readline` in build_sidecar.py's EXCLUDE."},
+    {"files": ["libgdbm*", "_gdbm.*", "_dbm.*"], "reason": "GNU dbm is GPL-3.0."}
+  ],
+  "extension_modules": {
+    "_comment": "Folder below _internal (or the module's own name) -> the Python package whose licence covers its compiled modules.",
+    "numpy": "numpy", "scipy": "scipy", "shapely": "shapely", "pyamg": "pyamg", "google": "protobuf", "pynng": "pynng",
+    "zstandard": "zstandard", "rpds": "rpds-py", "_cffi_backend": "cffi", "python3.13": "python"
+  },
+  "components": [
+    {"name": "GEOS", "version": "3.14.1", "license": "LGPL-2.1-only", "files": ["libgeos-*.so*", "libgeos_c-*.so*", "geos-*.dll", "geos_c-*.dll"],
+      "in_package": "shapely", "url": "https://libgeos.org", "replaceable": "_internal/shapely.libs"},
+    {"name": "libquadmath", "version": "8.5.0", "license": "LGPL-2.1-or-later", "files": ["libquadmath-*.so*"], "text": ["lgpl-2.1.txt"],
+      "url": "https://gcc.gnu.org", "replaceable": "_internal/scipy.libs"},
+    {"name": "OpenBLAS (with LAPACK)", "license": "BSD-3-Clause", "files": ["libscipy_openblas*"], "in_package": "scipy", "url": "https://github.com/OpenMathLib/OpenBLAS"},
+    {"name": "GCC runtime libraries", "license": "GPL-3.0-or-later WITH GCC-exception-3.1", "files": ["libgcc_s.so*", "libstdc++.so*", "libgfortran-*.so*"],
+      "text": ["gcc-runtime.txt"], "url": "https://gcc.gnu.org"},
+    {"name": "Python shared library", "license": "PSF-2.0", "files": ["libpython3*.so*", "python3.dll", "python313.dll"], "in_package": "python", "url": "https://www.python.org"},
+    {"name": "OpenSSL", "license": "Apache-2.0", "files": ["libssl.so.3", "libcrypto.so.3", "libssl-3*.dll", "libcrypto-3*.dll"], "text": ["openssl.txt"], "url": "https://www.openssl.org"},
+    {"name": "zlib", "license": "Zlib", "files": ["libz.so*", "zlib1.dll"], "text": ["zlib.txt"], "url": "https://zlib.net"},
+    {"name": "bzip2", "license": "bzip2-1.0.6", "files": ["libbz2.so*"], "text": ["bzip2.txt"], "url": "https://sourceware.org/bzip2/"},
+    {"name": "liblzma", "license": "0BSD", "files": ["liblzma.so*"], "text": ["liblzma.txt"], "url": "https://tukaani.org/xz/"},
+    {"name": "libffi", "license": "MIT", "files": ["libffi.so*", "libffi-*.dll"], "text": ["libffi.txt"], "url": "https://sourceware.org/libffi/"},
+    {"name": "libuuid", "license": "BSD-3-Clause", "files": ["libuuid.so*"], "text": ["libuuid.txt"], "url": "https://github.com/util-linux/util-linux"},
+    {"name": "Microsoft Visual C++ and Universal C runtime", "license": "Microsoft Visual Studio Distributable Code",
+      "files": ["vcruntime140*.dll", "msvcp140*.dll", "ucrtbase.dll", "api-ms-win-*.dll"], "text": ["msvc-runtime.txt"], "url": "https://visualstudio.microsoft.com/license-terms/"}
+  ],
+  "embedded": [
+    {"_comment": "Compiled into an extension module, so no file of their own; the wheels do not carry these texts."},
+    {"name": "nng (in pynng)", "license": "MIT", "text": ["nng.txt"], "url": "https://nng.nanomsg.org"},
+    {"name": "Mbed TLS (in pynng)", "license": "Apache-2.0 OR GPL-2.0-or-later", "note": "used under Apache-2.0", "text": ["mbedtls.txt"], "url": "https://github.com/Mbed-TLS/mbedtls"},
+    {"name": "Zstandard (in zstandard)", "license": "BSD-3-Clause", "text": ["zstd.txt"], "url": "https://github.com/facebook/zstd"},
+    {"name": "libffi (in cffi)", "license": "MIT", "text": ["libffi.txt"], "url": "https://sourceware.org/libffi/"},
+    {"name": "Software incorporated in Python", "license": "various permissive", "text": ["python-incorporated.txt"], "url": "https://docs.python.org/3.13/license.html"}
+  ]
+}

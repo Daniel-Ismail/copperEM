@@ -45,26 +45,26 @@ access (its capability is event listening and the open/save dialogs).
 
 ## Sidecar binary
 
-`bundle.externalBin` is `binaries/emsolver` and `binaries/copperem-kicad` (the KiCad launcher, `npm run build:launcher`): the
-bundler (and `cargo test` / `tauri build`, through `build.rs`) needs `src-tauri/binaries/emsolver-<target-triple>` and
-`copperem-kicad-<target-triple>` to exist. That directory is git-ignored.
+The engine is the resource folder `engine/` (from `binaries/engine/`), and `bundle.externalBin` is `binaries/copperem-kicad` (the
+KiCad launcher, `npm run build:launcher`): the bundler (and `cargo test` / `tauri build`, through `build.rs`) needs
+`src-tauri/binaries/engine/` and `copperem-kicad-<target-triple>` to exist. That directory is git-ignored.
 
 - Development: `npm run sidecar:dev` writes a shell shim that runs the repo's `.venv` engine
   (`.venv/bin/python -m emsolver "$@"`). It is unix-only and carries a marker line.
 - Debug build: `npm run sidecar:dev && EMSOLVER_DEV_CMD="../.venv/bin/python -m emsolver serve" npm run tauri build -- --debug --no-bundle`.
   `EMSOLVER_DEV_CMD` (debug builds only; quotes respected) replaces the sidecar at run time.
-- Release: `npm run build:sidecar` (`engine/packaging/build_sidecar.py`) freezes the engine with PyInstaller and writes the
-  one-file binary to `binaries/emsolver-<triple>[.exe]`; `dev-sidecar.mjs` never overwrites a real binary.
+- Release: `npm run build:sidecar` (`engine/packaging/build_sidecar.py`) freezes the engine with PyInstaller into the folder
+  `binaries/engine/`; `dev-sidecar.mjs` never overwrites a real binary.
   `tauri.conf.json` runs `node scripts/dev-sidecar.mjs --check-release` as `beforeBundleCommand`: it fails while the sidecar
   for the target being built is missing or is the shim. The target is `TAURI_ENV_TARGET_TRIPLE` (set by the Tauri CLI, also
   for `--target` cross builds) and the host triple when that is unset. It also refuses a real sidecar whose
-  `emsolver-<triple>.manifest.json` (written by the build, never bundled) is missing or whose engine source / constraints
-  hashes differ from the working tree (R57).
+  `binaries/engine.manifest.json` (written by the build, never bundled) is missing or whose engine source / constraints
+  hashes differ from the working tree (R57), and third-party notices that were written for another engine.
 
 ## Windows process job
 
 `job.rs` (Windows only) puts the app process into a Job object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` at start-up. The
-engine, the PyInstaller bootloader's child and anything else the app starts inherit the membership, so a crashed app never
+engine and anything else the app starts inherit the membership, so a crashed app never
 orphans them; the KiCad link is started the same way and dies with the app too. The plugin's own job (from `set_process_group`) is private and has no such limit. The job also allows breakaway
 (`JOB_OBJECT_LIMIT_BREAKAWAY_OK`): a process started later with `CREATE_BREAKAWAY_FROM_JOB` (a browser, KiCad) outlives the
 app. A job that cannot be created is reported to the solver log with the first engine's output. Tests (they run only in the

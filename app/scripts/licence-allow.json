@@ -7,7 +7,7 @@
     {
       "name": "shapely",
       "license": "BSD-3-Clause",
-      "reason": "R55: the Shapely wheel bundles a shared GEOS (LGPL-2.1), loaded dynamically and shipped unmodified with its licence text in THIRD_PARTY_NOTICES.txt; Shapely itself is BSD-3-Clause. Known exception, not an allow-list entry."
+      "reason": "R55: the Shapely wheel bundles a shared GEOS (LGPL-2.1), loaded dynamically and shipped unmodified with its licence text and replacement steps in THIRD_PARTY_NOTICES.txt; its source is attached to every release (engine/packaging/lgpl_sources.py); Shapely itself is BSD-3-Clause. Known exception, not an allow-list entry."
     }
   ]
 }

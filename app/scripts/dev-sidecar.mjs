@@ -1,20 +1,22 @@
-// The sidecar binary Tauri bundles is `src-tauri/binaries/emsolver-<target-triple>[.exe]`. Two ways to get one:
+// The engine Tauri bundles is the folder `src-tauri/binaries/engine/`: `emsolver[.exe]` and its libraries (the resource
+// `engine/` of the installed app). Two ways to get one:
 //
 //   real (installers, CI):  python engine/packaging/build_sidecar.py        freezes the engine with PyInstaller
 //   dev  (fast loops):      npm run sidecar:dev                             writes a tiny launcher for the repo's .venv (R44)
 //
-// The Tauri bundler requires the file to exist even for `tauri build --debug --no-bundle` and `cargo test`. The dev shim
-// carries a marker so `--check-release` (the tauri `beforeBundleCommand`) refuses to bundle it: it can never ship.
+// Tauri requires the folder to exist even for `tauri build --debug --no-bundle` and `cargo test`. The dev shim carries a
+// marker so `--check-release` (the tauri `beforeBundleCommand`) refuses to bundle it: it can never ship.
 // The check uses TAURI_ENV_TARGET_TRIPLE (set by the Tauri CLI for the target being built, also when cross-building) and
-// falls back to the host triple from `rustc -vV`.
+// falls back to the host triple from `rustc -vV`; the engine's manifest must name the same triple.
 //
 //   node scripts/dev-sidecar.mjs                 write the shim (unix; skipped when a real binary is already there)
-//   node scripts/dev-sidecar.mjs --check-release fail when the sidecar is missing or is the shim
+//   node scripts/dev-sidecar.mjs --check-release fail when the engine is missing, stale or the shim
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { ENGINE_LINE } from './notices.mjs'
 
 export const MARKER = 'COPPEREM-DEV-SHIM'
 const here = dirname(fileURLToPath(import.meta.url))
@@ -33,13 +35,13 @@ export function targetTriple(env = process.env, host = hostTriple) {
 }
 
 export function sidecarPath(dir, triple) {
-  return join(dir, `emsolver-${triple}${triple.includes('windows') ? '.exe' : ''}`)
+  return join(dir, 'engine', triple.includes('windows') ? 'emsolver.exe' : 'emsolver')
 }
 
 const isShim = (p) => { try { return readFileSync(p, 'latin1').slice(0, 4096).includes(MARKER) } catch { return false } }
 
-export function manifestPath(dir, triple) {
-  return join(dir, `emsolver-${triple}.manifest.json`)
+export function manifestPath(dir) {
+  return join(dir, 'engine.manifest.json')
 }
 
 const sha256 = (data) => createHash('sha256').update(data).digest('hex')
@@ -61,6 +63,24 @@ export function sourceHash(root = repoRoot) {
   files.sort((a, b) => (Buffer.from(a).compare(Buffer.from(b))))
   const h = createHash('sha256')
   for (const r of files) { h.update(Buffer.from(r)); h.update(Buffer.from([0])); h.update(readFileSync(join(src, r))); h.update(Buffer.from([0])) }
+  return h.digest('hex')
+}
+
+/** sha256 of the frozen folder, the same digest as build_sidecar.py's tree_hash: every file in sorted POSIX path order, each
+ *  fed as `<relative path>\0<sha256 hex>\0`. */
+export function treeHash(folder) {
+  const files = []
+  const walk = (dir, rel) => {
+    for (const name of readdirSync(dir)) {
+      const p = join(dir, name), r = rel ? `${rel}/${name}` : name
+      if (statSync(p).isDirectory()) walk(p, r)
+      else files.push(r)
+    }
+  }
+  walk(folder, '')
+  files.sort((a, b) => Buffer.from(a).compare(Buffer.from(b)))
+  const h = createHash('sha256')
+  for (const r of files) h.update(`${r}\0${sha256(readFileSync(join(folder, r)))}\0`)
   return h.digest('hex')
 }
 
@@ -91,15 +111,18 @@ export function releaseCheck(dir, triple, root = repoRoot) {
   const p = sidecarPath(dir, triple)
   if (!existsSync(p)) return `release bundle refused: ${p} is missing (build it with engine/packaging/build_sidecar.py)`
   if (isShim(p)) return `release bundle refused: ${p} is the dev shim; build the real sidecar with engine/packaging/build_sidecar.py`
-  const mp = manifestPath(dir, triple)
+  const mp = manifestPath(dir)
   const rebuild = 'rebuild with engine/packaging/build_sidecar.py'
   if (!existsSync(mp)) return `release bundle refused: the manifest ${mp} is missing (${rebuild})`
   let m
   try { m = JSON.parse(readFileSync(mp, 'utf8')) } catch { return `release bundle refused: the manifest ${mp} is unreadable (${rebuild})` }
   if (m.source_sha256 !== sourceHash(root)) return `release bundle refused: the engine source changed since ${p} was built (${rebuild})`
   if (m.constraints_sha256 !== constraintsHash(root)) return `release bundle refused: the sidecar constraints (engine/packaging/sidecar-constraints.txt) changed since ${p} was built (${rebuild})`
-  if (typeof m.binary_sha256 !== 'string' || !m.binary_sha256) return `release bundle refused: the manifest ${mp} has no binary_sha256 (${rebuild})`
-  if (m.binary_sha256 !== sha256(readFileSync(p))) return `release bundle refused: the binary does not match its manifest ${mp} (${rebuild})`
+  if (m.triple !== triple) return `release bundle refused: the engine was built for ${m.triple}, not ${triple} (${rebuild})`
+  if (typeof m.tree_sha256 !== 'string' || !m.tree_sha256) return `release bundle refused: the manifest ${mp} has no tree_sha256 (${rebuild})`
+  if (m.tree_sha256 !== treeHash(dirname(p))) return `release bundle refused: the engine folder does not match its manifest ${mp} (${rebuild})`
+  const notices = join(dirname(dir), 'resources', 'THIRD_PARTY_NOTICES.txt')
+  if (!existsSync(notices) || !readFileSync(notices, 'utf8').includes(`\n${ENGINE_LINE}${m.tree_sha256}\n`)) return `release bundle refused: ${notices} was not written for this engine (run npm run notices after build_sidecar.py)`
   if (!m.dependencies || typeof m.dependencies !== 'object') return `release bundle refused: the manifest ${mp} lists no dependencies (${rebuild})`
   const installed = {}
   for (const [name, version] of Object.entries(m.dependencies)) installed[normName(name)] = version
@@ -118,9 +141,10 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   } else {
     if (process.platform === 'win32') { console.error('the dev shim is unix-only; build the real sidecar with engine/packaging/build_sidecar.py'); process.exit(1) }
     const p = sidecarPath(bin, hostTriple())
-    if (existsSync(p) && !isShim(p)) console.log(`${p} is a real sidecar binary; left alone`)
+    if (existsSync(p) && !isShim(p)) console.log(`${p} is a real frozen engine; left alone`)
     else {
-      mkdirSync(bin, { recursive: true })
+      rmSync(dirname(p), { recursive: true, force: true }) // the shim's folder holds nothing but the shim
+      mkdirSync(dirname(p), { recursive: true })
       const python = resolve(here, '..', '..', '.venv', 'bin', 'python')
       writeFileSync(p, `#!/bin/sh\n# ${MARKER}: generated by app/scripts/dev-sidecar.mjs, never bundled\nexec "${python}" -m emsolver "$@"\n`)
       chmodSync(p, 0o755)

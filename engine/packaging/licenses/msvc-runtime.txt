@@ -1,0 +1,8 @@
+Microsoft Visual C++ Runtime and Universal C Runtime
+
+Copyright (c) Microsoft Corporation. All rights reserved.
+
+These files are Distributable Code of Microsoft Visual Studio. They are shipped unmodified, as part of CopperEM and only to
+run it, under the Microsoft Software Licence Terms for Visual Studio
+(https://visualstudio.microsoft.com/license-terms/, list of files: https://learn.microsoft.com/visualstudio/releases/2022/redistribution).
+You may not use them apart from CopperEM except as those terms allow.

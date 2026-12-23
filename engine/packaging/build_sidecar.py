@@ -1,10 +1,14 @@
-"""Freezes the engine with PyInstaller into the Tauri `externalBin` sidecar.
+"""Freezes the engine with PyInstaller into the folder that the installers ship as the Tauri resource `engine/`.
 
     python engine/packaging/build_sidecar.py [--out app/src-tauri/binaries]
 
-Writes `<out>/emsolver-<target triple>[.exe]` and prints its path on the last line. The triple is the `host:` line of
-`rustc -vV` (Tauri's naming), or --target when cross-building for a toolchain that PyInstaller can run on (it cannot
-cross-compile, so --target only renames and must match the host in practice; CI builds natively on each OS).
+Writes `<out>/engine/` (the executable `emsolver[.exe]` and its libraries in `_internal/`) and `<out>/engine.manifest.json`,
+and prints the executable's path on the last line. The manifest records the target triple: the `host:` line of `rustc -vV`,
+or --target (PyInstaller cannot cross-compile, so it must match the host in practice; CI builds natively on each OS).
+
+A folder, not one file (R55): GEOS (inside shapely) and libquadmath (inside scipy) are LGPL-2.1. Its section 6(b) asks that
+a user can run the program with their own build of the library, so each one stays a separate shared library that can be
+replaced in the installed folder. It also starts faster: a one-file binary unpacks itself to a temp folder on every start.
 PyInstaller is a build tool (GPL with the bootloader exception); it is not linked into the engine.
 """
 from __future__ import annotations
@@ -21,6 +25,9 @@ import sys
 import tempfile
 from importlib import metadata
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import native_libs  # noqa: E402  (a sibling script, not a package)
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -40,8 +47,9 @@ COPY_METADATA = ["kicad-python", "pynng", "zstandard", "protobuf"]
 DATA = [("emsolver/pdn/mount_l_cases.json", "emsolver/pdn"),  # mounting-L validation cases (pdn/mounting.py)
         ("emsolver/pdn/plane_cases.json", "emsolver/pdn"),  # plane-model gate references (pdn/plane/validated.py)
         ("emsolver/pdn/fullwave/fw_cases.json", "emsolver/pdn/fullwave")]  # full-wave cases 6, 7 (fullwave_validated)
-# Never imported by the engine; keeps the one-file binary smaller.
-EXCLUDE = ["tkinter", "matplotlib", "PIL", "IPython", "pytest", "setuptools", "pandas"]
+# Never imported by the engine; keeps the folder smaller. readline must stay out whatever its size: it links GNU Readline,
+# which is GPL-3.0 (native_libs.py refuses a build that contains it).
+EXCLUDE = ["readline", "rlcompleter", "tkinter", "matplotlib", "PIL", "IPython", "pytest", "setuptools", "pandas"]
 
 
 def host_triple() -> str:
@@ -75,30 +83,55 @@ def constraints_hash(root: Path = ROOT) -> str:
     return _sha256((root / CONSTRAINTS).read_bytes())
 
 
-def manifest_path(binary: Path, triple: str) -> Path:
-    return binary.with_name(f"emsolver-{triple}.manifest.json")
+def exe_name(triple: str) -> str:
+    return "emsolver.exe" if "windows" in triple else "emsolver"
 
 
-def write_manifest(binary: Path, triple: str, root: Path = ROOT) -> Path:
-    """`<out>/emsolver-<triple>.manifest.json`: what this binary was built from. Not a bundle resource (Tauri bundles
-    only the externalBin file); the release check reads it from the build tree."""
+def manifest_path(out: Path) -> Path:
+    return out / "engine.manifest.json"
+
+
+def tree_hash(folder: Path) -> str:
+    """sha256 over every file below `folder` in sorted POSIX path order, each fed as `<relative path>\0<sha256 hex>\0`.
+    app/scripts/dev-sidecar.mjs computes the same digest."""
+    h = hashlib.sha256()
+    files = {p.relative_to(folder).as_posix(): p for p in folder.rglob("*") if p.is_file()}
+    for rel in sorted(files):
+        h.update(rel.encode() + b"\0" + _sha256(files[rel].read_bytes()).encode() + b"\0")
+    return h.hexdigest()
+
+
+def drop_library_links(internal: Path) -> list[str]:
+    """Removes the top-level symlinks PyInstaller makes on Linux to libraries that sit in a wheel's own folder
+    (`libgeos.so -> shapely.libs/libgeos.so`). The bundlers follow links, so each would ship as a second full copy, and a
+    user who replaces the library in `shapely.libs/` could still be running the copy. The wheels' modules find their
+    libraries through their own rpath ($ORIGIN/../shapely.libs); `selftest` proves it for every build."""
+    links = [p for p in internal.iterdir() if p.is_symlink()]
+    for p in links:
+        p.unlink()
+    return sorted(p.name for p in links)
+
+
+def write_manifest(out: Path, triple: str, root: Path = ROOT) -> Path:
+    """`<out>/engine.manifest.json`: what `<out>/engine/` was built from. It is not bundled; the release check reads it
+    from the build tree."""
     deps = {d.metadata["Name"]: d.version for d in metadata.distributions()}
     manifest = {
-        "schema": 1,
+        "schema": 2,
         "triple": triple,
         "python": platform.python_version(),
         "source_sha256": source_hash(root),
         "constraints_sha256": constraints_hash(root),
-        "binary_sha256": _sha256(binary.read_bytes()),
+        "tree_sha256": tree_hash(out / "engine"),
         "dependencies": dict(sorted(deps.items(), key=lambda kv: kv[0].lower())),
     }
-    path = manifest_path(binary, triple)
+    path = manifest_path(out)
     path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     return path
 
 
 def pyinstaller_args(work: Path) -> list[str]:
-    args = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--onefile", "--name", "emsolver",
+    args = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--onedir", "--name", "emsolver",
             "--paths", str(SRC), "--distpath", str(work / "dist"), "--workpath", str(work / "build"),
             "--specpath", str(work)]
     for h in HIDDEN:
@@ -120,16 +153,24 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--target", help="target triple for the file name (default: rustc host)")
     a = ap.parse_args(argv)
     triple = a.target or host_triple()
-    exe = ".exe" if "windows" in triple else ""
+    dest = a.out / "engine"
     with tempfile.TemporaryDirectory(prefix="emsolver-pyi-") as tmp:
         work = Path(tmp)
         subprocess.run(pyinstaller_args(work), check=True, stdout=sys.stderr)
-        built = work / "dist" / f"emsolver{exe}"
+        built = work / "dist" / "emsolver"
+        drop_library_links(built / "_internal")
+        # Before the folder replaces the last good one: every native library is a known one, and the engine works.
+        problems = native_libs.check(built)
+        if problems:
+            raise SystemExit("native library check failed (engine/packaging/native-libs.json):\n  " + "\n  ".join(problems))
+        subprocess.run([str(built / exe_name(triple)), "selftest"], check=True, stdout=sys.stderr)
         a.out.mkdir(parents=True, exist_ok=True)
-        dest = a.out / f"emsolver-{triple}{exe}"
-        shutil.copy2(built, dest)
-    write_manifest(dest, triple)
-    print(dest)
+        manifest_path(a.out).unlink(missing_ok=True)
+        if dest.exists():
+            shutil.rmtree(dest)
+        shutil.copytree(built, dest)
+    write_manifest(a.out, triple)
+    print(dest / exe_name(triple))
     return 0
 
 

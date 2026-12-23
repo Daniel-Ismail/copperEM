@@ -1,9 +1,9 @@
 //! Windows: a Job object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` that owns the app's process tree (R53c).
 //!
-//! A PyInstaller one-file engine is a bootloader plus the real engine as its child. If the app dies without running its
-//! shutdown code (crash, task manager, power-off of the session), nothing would signal them and the engine would be
-//! orphaned. A job whose last handle is the app's own closes when the app process ends, and Windows then terminates
-//! every process still in it.
+//! The app starts the engine and the KiCad link, and a PyInstaller bootloader may start a child of its own. If the app
+//! dies without running its shutdown code (crash, task manager, power-off of the session), nothing would signal them and
+//! they would be orphaned. A job whose last handle is the app's own closes when the app process ends, and Windows then
+//! terminates every process still in it.
 //!
 //! `tauri-plugin-shell`'s own job object (from `set_process_group`) is private and has no kill-on-close limit, and
 //! putting the engine into a job after spawn would race with the bootloader starting its child. So the app puts

@@ -49,16 +49,32 @@ def test_manifest_records_hashes_and_installed_versions(tmp_path, monkeypatch):
                  _Dist("Shapely", "2.1.2"), _Dist("pyamg", "5.3.0")]
     monkeypatch.setattr(bs.metadata, "distributions", lambda: iter(installed))
     fixture(tmp_path)
-    binary = tmp_path / "emsolver-x86_64-unknown-linux-gnu"
-    binary.write_bytes(b"binary")
-    m = bs.write_manifest(binary, "x86_64-unknown-linux-gnu", tmp_path)
-    assert m == binary.with_name("emsolver-x86_64-unknown-linux-gnu.manifest.json")
+    (tmp_path / "engine_out" / "engine").mkdir(parents=True)
+    (tmp_path / "engine_out" / "engine" / "emsolver").write_bytes(b"binary")
+    m = bs.write_manifest(tmp_path / "engine_out", "x86_64-unknown-linux-gnu", tmp_path)
+    assert m == tmp_path / "engine_out" / "engine.manifest.json"
     d = json.loads(m.read_text())
     assert d["source_sha256"] == SRC_SHA and d["constraints_sha256"] == CONSTRAINTS_SHA
-    assert d["triple"] == "x86_64-unknown-linux-gnu" and d["binary_sha256"]
+    assert d["triple"] == "x86_64-unknown-linux-gnu" and d["tree_sha256"] == bs.tree_hash(tmp_path / "engine_out" / "engine")
     assert list(d["dependencies"].items()) == [("numpy", "2.3.5"), ("pyamg", "5.3.0"), ("pyinstaller", "6.17.0"),
                                                ("scipy", "1.16.3"), ("Shapely", "2.1.2")]
     assert d["python"].count(".") == 2
+
+
+def test_tree_hash_matches_the_app_side(tmp_path):
+    """The digest dev-sidecar.mjs computes (app/src/devSidecar.test.ts has the same fixture and value)."""
+    (tmp_path / "_internal").mkdir()
+    (tmp_path / "_internal" / "lib.so").write_bytes(b"lib")
+    assert bs.tree_hash(tmp_path) == "b43d6c55fd47d27d04d9e0e633dc962aef438e6f8cd92da185be938567221eef"
+    (tmp_path / "_internal" / "lib.so").write_bytes(b"other")
+    assert bs.tree_hash(tmp_path) != "b43d6c55fd47d27d04d9e0e633dc962aef438e6f8cd92da185be938567221eef"
+
+
+def test_the_engine_is_a_folder_without_readline():
+    args = bs.pyinstaller_args(Path("/tmp/w"))
+    assert "--onedir" in args and "--onefile" not in args  # R55: the LGPL libraries stay replaceable files
+    excluded = [args[i + 1] for i, a in enumerate(args) if a == "--exclude-module"]
+    assert "readline" in excluded  # GPL-3.0
 
 
 def test_pyinstaller_ships_the_package_data_files():

@@ -295,33 +295,10 @@ jobs:
         run: |
           python engine/packaging/build_sidecar.py
           python -m pytest engine/tests/test_sidecar.py -m sidecar -q
-      - name: Third-party notices
-        run: npm --prefix app run notices
-        env:
-          EMSOLVER_PY: python
       - name: Shell tests (the Windows job also runs the Job object test)
         run: cargo test --manifest-path app/src-tauri/Cargo.toml
 
-      - name: Build the installers (Linux)
-        if: runner.os == 'Linux'
-        working-directory: app
-        run: npm run tauri build -- --bundles deb,appimage
-      - name: Build the installers (Windows)
-        if: runner.os == 'Windows'
-        working-directory: app
-        run: npm run tauri build -- --bundles nsis,msi
-
-      # Pushes to main only: one run's installers (~340 MB) fill most of the 500 MB of Actions storage a free account has,
-      # so pull requests build and test them without keeping them, and main keeps its own for 2 days.
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: github.event_name == 'push'
-        with:
-          name: copperem-${{ runner.os }}
-          retention-days: 2
-          # installers only, not the AppDir or other staging trees under bundle/
-          path: |
-            app/src-tauri/target/release/bundle/deb/*.deb
-            app/src-tauri/target/release/bundle/appimage/*.AppImage
-            app/src-tauri/target/release/bundle/msi/*.msi
-            app/src-tauri/target/release/bundle/nsis/*-setup.exe
-          if-no-files-found: error
+  # The installers, built and then installed on clean systems. release.yml publishes the same build for a tag.
+  installers:
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
+    uses: ./.github/workflows/installers.yml
