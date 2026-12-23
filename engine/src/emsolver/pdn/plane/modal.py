@@ -35,7 +35,13 @@ passed, where the count is not available). λ_m is then the Rayleigh quotient of
 takes the whole spectrum densely (LAPACK's subset solver, dsyevr; where it fails with an internal error, as scipy 1.17.1
 does on some Windows builds, the full divide-and-conquer solver, dsyevd, whose largest eigenpairs are the same modes).
 
-Static responses, one per port column, the port's charge less its constant-mode part in the C metric (B~):
+Static responses, one per port column, the port's charge less its constant-mode part in the C metric (B~). A column
+whose charge is all on its constant mode (B~ at rounding, under PERP_RTOL of the column: a via on a piece of plate of
+one unknown, as an island entry on a 0.07 mm^2 sliver of Kria's GND plate at h = 1.5 mm) has no static response: its
+B~ is zero. The rounding left in it would come back from the shifted solves magnified by 1 / σ on that one unknown,
+the constant mode itself, and SVQB (below) would make a basis direction of it; the constant mode then entered the
+reduced model twice and its Schur complement was singular (Z_vias up to 1e34 times too high at some frequencies;
+Task 9). The two responses:
 - lossless, Ψ0 = Γ^+ B~ (with its run currents J0): the shifted solve, corrected to σ = 0 exactly along the modes
   found (1/λ = 1/(λ - σ) - σ / (λ (λ - σ))), then one fixed-point step Ψ = Ψ_σ - σ (Γ - σC)^-1 C Ψ for the rest
   (error |σ| / λ_cut ~ 1e-6 before it, its square after); static_l = B_p^T Ψ0 + Λpp - Λpr J0 is the lossless static
@@ -111,6 +117,7 @@ PSD_RTOL = 1e-9  # an eigenvalue below -PSD_RTOL x the largest is negative (roun
 CLUSTER_SHARE = 0.25  # a non-passive direction names the via columns where it is at least this share of its peak
 DC_STEPS = 2  # fixed-point steps of the resistive static solve (each multiplies its shift error by <= SHIFT_FRAC)
 RANK_RTOL = 1e-13  # a basis direction with a Gram eigenvalue below this x the largest is dependent (~3e-7 in norm)
+PERP_RTOL = 1e-12  # a port column's B~ below this x the column (max norm) is rounding: all its charge is constant mode
 
 
 @dataclass
@@ -361,6 +368,8 @@ def build_modal(sys: PlaneSystem, f_top: float, tol: float = 1e-3, *, dl: sp.spm
 
     # lossless static response: shifted solve, corrected to σ = 0 along the modes, one fixed-point step
     b_perp = b_p.toarray() - cap[:, None] * (phi0 @ const_g.T)
+    if vp:  # a column whose charge is all constant mode: B~ is rounding, and no static response (module docstring)
+        b_perp[:, np.abs(b_perp).max(axis=0) <= PERP_RTOL * abs(b_p).max(axis=0).toarray().ravel()] = 0.0
     psi_s, j_s = solve(b_perp, -lam_rp)
     psi = psi_s - sigma * (phi @ (g / (lam * (lam - sigma))).T)
     dpsi, dj = solve(cap[:, None] * psi)

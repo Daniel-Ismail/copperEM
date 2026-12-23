@@ -134,17 +134,41 @@ def _close(got, want, path="$"):
         assert got == want, f"{path}: {got!r} != {want!r}"
 
 
-def test_reference_solve_of_every_rail(board, project):
-    got = [_summary(spec, *run_rail(board, spec)) for spec in project.rails]
+@pytest.fixture(scope="module")
+def rail_runs(board, project):
+    """(spec, DcResult, PdnResult) of each rail of the project, run once for the module."""
+    return [(spec, *run_rail(board, spec)) for spec in project.rails]
+
+
+def test_reference_solve_of_every_rail(rail_runs):
+    got = [_summary(spec, dc, pdn) for spec, dc, pdn in rail_runs]
     got = json.loads(json.dumps(got))  # tuples -> lists, numpy floats -> float
     if os.environ.get("EMSOLVER_REGEN_KRIA") == "1":
         REFERENCE.write_text(json.dumps({"_source": "engine/tests/test_kria_k26.py, board sha256 "
                                                     + unpack.BOARD_SHA256, "rails": got}, indent=1) + "\n")
         pytest.skip("reference regenerated: review its diff")
     _close(got, json.loads(REFERENCE.read_text())["rails"])
-    for spec, r in zip(project.rails, got):  # the headline physics, readable
+    for (spec, _, _), r in zip(rail_runs, got):  # the headline physics, readable
         assert r["dc"]["converged"] and r["dc"]["passed"], r["net"]
         assert r["dc"]["i_source_a"] == pytest.approx(sum(c for _, c in spec.sinks), rel=1e-3)  # current is conserved
+
+
+def test_convergence_check_runs_on_every_rail(rail_runs):
+    """Task 9. Every rail compares its convergence pair, (1.5 mm, 0.75 mm) on SOM_5V0 and PS_3V3 and (1.25 mm,
+    0.625 mm) on PS_1V2 (the via floor is the finer), on the modal sweep: the stitch runs' inductance is positive
+    definite on both meshes now that a stitch attached at the nearest copper, or spread over a cut cell, gets no
+    near-field pair term (nearfield.py). Before, SOM_5V0 and PS_3V3 swept with direct solves (M's lowest eigenvalue
+    -222 pH and -73 pH) and every rail skipped its pair: "convergence not checked". The check's answer is the board's:
+    none converges at the via floor (|Z_in| moves 8 to 33 % between the meshes), an UNVALIDATED note each."""
+    pairs = {"SOM_5V0": (1.5e-3, 0.75e-3), "PS_3V3": (1.5e-3, 0.75e-3), "PS_1V2": (1.25e-3, 0.625e-3)}
+    for spec, _, r in rail_runs:
+        q = r.quality
+        assert r.model == "2d" and (q.h, q.h2) == pytest.approx(pairs[spec.net]), spec.net
+        assert q.delta is not None and q.peak_shift is not None and q.rho == pytest.approx(0.5), spec.net
+        assert q.modes > 0 and q.guard_err > 0, spec.net  # the modal sweep, guarded
+        assert not any("not positive definite" in w or "direct solves" in w or "convergence mesh" in w
+                       for w in r.warnings), spec.net
+        assert any(w.startswith("plane model not converged") for w in r.warnings) == (not q.converged), spec.net
 
 
 def test_every_regulator_and_decap_is_in_the_plane_model(board, project):

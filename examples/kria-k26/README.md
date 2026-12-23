@@ -37,15 +37,15 @@ link, which has no GND pad, so the engine cannot place the GND return's source (
 
 ## Reference run
 
-Engine 0.1.0, 2026-12-22, Linux x86-64, Python 3.13, 4 cores (107.1 s, board load included):
+Engine 0.1.0, 2026-12-22, Linux x86-64, Python 3.13, 4 cores (54.9 s, board load included):
 
 ```
 SOM_5V0  DC   worst drop 43.9 mV at J_SOM240_1 (band 39.9 mV to 48.7 mV), budget 100.0 mV: PASS  [converged, delta 0.6 %]
-         PDN  FAIL: |Z| = 75.57 mOhm at 50 MHz exceeds Z_target 66.67 mOhm; first plane mode 397 MHz
+         PDN  FAIL: |Z| = 75.10 mOhm at 50 MHz exceeds Z_target 66.67 mOhm; first plane mode 398 MHz
 PS_3V3  DC   worst drop 16.2 mV at J12 (band 14.7 mV to 18.0 mV), budget 99.0 mV: PASS  [converged, delta 0.8 %]
         PDN  NOT SIGNED OFF: |Z| <= 165.00 mOhm up to 100 MHz; first plane mode 192 MHz
 PS_1V2  DC   worst drop 11.3 mV at U17 (band 10.3 mV to 12.6 mV), budget 36.0 mV: PASS  [converged, delta 0.1 %]
-        PDN  FAIL: |Z| = 230.40 mOhm at 100 MHz exceeds Z_target 120.00 mOhm; first plane mode 597 MHz
+        PDN  FAIL: |Z| = 229.97 mOhm at 100 MHz exceeds Z_target 120.00 mOhm; first plane mode 597 MHz
 ```
 
 Exit code 1: SOM_5V0's and PS_1V2's PDN fail their targets with default decap and VRM models. PS_3V3's |Z| is within

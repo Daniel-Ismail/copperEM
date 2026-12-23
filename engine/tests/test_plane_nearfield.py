@@ -468,6 +468,66 @@ def test_two_real_vias_still_raise_on_overlap():
         near_correction(s)
 
 
+# ---- barrels whose spread is not centred on them (Task 9) --------------------------------------------------------
+
+def _holed(hole) -> MultiPolygon:
+    """The 20 x 20 mm square less `hole` (a shapely box, mm x MM)."""
+    return MultiPolygon([box(0, 0, 20 * MM, 20 * MM).difference(hole)])
+
+
+def test_vias_moved_into_one_cell_get_no_pair_correction():
+    """Two GND stitches 0.6 mm apart (In1 to In3 through VDD In2) inside a 4.5 x 12 mm hole of both cavities (a
+    split, larger than ANTIPAD_MAX_AREA: not filled back), 0.8 mm from its edge at x = 8.5 mm: in each cavity their
+    own cell (x 9-10 mm) has no copper, so mesh.py attaches both at the one copper cell nearest them, (8, 10), and the
+    lattice holds their currents at one point. Their near field is not that of two barrels 0.6 mm apart: no pair
+    correction (corrected at their spacing, the pair was -0.18 µ0 d against self terms of +0.045 µ0 d, and the runs'
+    inductance diag(run_l) + Λ_rr had a -28 pH eigenvalue: Kria SOM_5V0's -221.6 pH, reduced to two vias). Each
+    keeps its self term (its barrel about its own spread, here a cell centre), and the runs' inductance is
+    positive definite."""
+    cavs = [cavity(_holed(box(8.5 * MM, 4 * MM, 13 * MM, 16 * MM))),
+            cavity(_holed(box(8.5 * MM, 4 * MM, 13 * MM, 16 * MM)), 1, "In2.Cu", "In3.Cu")]
+    stitches = [Stitch(k, (node(k, 0, 9.3, y, net="GND"), node(k, 1, 9.3, y, sign=-1, net="GND")), (5e-12,))
+                for k, y in (("V0", 10.2), ("V1", 10.8))]
+    s = build_system(cavs, [], stitches, 1 * MM)
+    col = {(v.key, v.cavity): k for k, v in enumerate(s.vias)}
+    for c in (0, 1):
+        assert s.node_of[("V0", c)] == s.node_of[("V1", c)] == s.node_index[s.part_of[s.node_of[("V0", c)]]][10, 8]
+        assert s.b[:, [col[("V0", c)]]].nnz == s.b[:, [col[("V1", c)]]].nnz == 1
+    assert sum("attached at the nearest copper" in n for n in s.notes) == 4
+    dl, notes = near_correction(s)
+    dl = dl.toarray()
+    assert notes == []
+    for c in (0, 1):
+        p, q = col[("V0", c)], col[("V1", c)]
+        assert dl[p, q] == dl[q, p] == 0.0
+        assert dl[p, p] == dl[q, q] == pytest.approx(self_term(R_VIA), rel=1e-9, abs=0)
+    m = np.diag(s.run_l) + (s.run_cols.T @ dl @ s.run_cols)
+    assert np.linalg.eigvalsh(m)[0] > 0
+
+
+def test_cut_spread_gets_no_pair_correction():
+    """V0 sits 0.2 mm left of a 0.2 mm slot (x 8.9-9.1 mm): the faces across x = 9 mm have no copper, so its
+    bilinear spread keeps its own cell and the one below it (weights 0.8, 0.2, renormalised), and the lattice holds
+    its current 0.2 cells left of the via. V1, 0.94 mm away on the same side, has its whole spread. The pair's
+    correction (the thin-wire mutual at the vias' centres against the lattice's mutual of spreads centred on them) does
+    not hold for V0: none, and no proximity term. V0's self term is its barrel about its own spread (cut), V1's
+    unchanged, and V1's pairs with vias whose spreads are whole keep the full correction (V2)."""
+    v0, v1, v2 = node("V0", 0, 8.7, 10.3), node("V1", 0, 8.2, 11.1), node("V2", 0, 7.6, 11.6, sign=-1)
+    s = build_system([cavity(_holed(box(8.9 * MM, 6 * MM, 9.1 * MM, 14 * MM)))],
+                     [port("C0", v0), port("C1", v1), port("C2", v2)], [], 1 * MM)
+    w0 = np.sort(np.abs(s.b[:, 0].toarray().ravel()))[::-1]
+    assert w0[:2] == pytest.approx([0.8, 0.2], abs=1e-12) and np.count_nonzero(w0) == 2
+    assert s.b[:, [1]].nnz == s.b[:, [2]].nnz == 4
+    assert close(v0, v1) and math.dist(v0.xy, v1.xy) < 3 * MM
+    dl, notes = near_correction(s)
+    dl = dl.toarray()
+    assert notes == [] and dl[0, 1] == dl[1, 0] == 0.0 and dl[0, 2] == dl[2, 0] == 0.0
+    cut = MU0 * D * (0.8 * 0.2 * 2 * lattice_green(0, 1))  # Σ w w D over its two cells
+    assert dl[0, 0] == pytest.approx(self_term(R_VIA) + cut, rel=1e-9, abs=0)
+    assert dl[1, 1] == pytest.approx(correction(v1, v1), rel=1e-9, abs=0)
+    assert dl[1, 2] == dl[2, 1] == pytest.approx(correction(v1, v2), rel=1e-9, abs=0)
+
+
 def test_no_vias():
     dl, notes = near_correction(build_system([cavity(box(0, 0, 5 * MM, 5 * MM))], [], [], 1 * MM))
     assert dl.shape == (0, 0) and notes == []

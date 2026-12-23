@@ -269,6 +269,36 @@ def test_zero_capacitance_cut_cells():
     _assert_guard(s, model, f_check, (1.0,))
 
 
+def test_port_column_on_a_one_cell_piece_of_plate():
+    """Task 9 (Kria PS_3V3's 1.5 mm mesh: C46's GND entry on a 0.07 mm^2 sliver of GND plate). A piece of plate
+    0.3 mm square inside one cell of the 1 mm lattice is a part of one unknown, its own constant-mode set; C0's GND via
+    on it puts all of that column's charge on its constant mode (B_p^T Φ0), and the static responses to the rest are
+    rounding (b_perp is b less itself), which the solves' shifts magnify into the constant mode itself. The basis Q
+    stays C-orthogonal to Φ0 (sum over c of Φ0^T C_c Q under 1e-6 of 1 / w_top, the constant mode's own once it was a
+    direction of Q) and the model is z_vias_direct's at every frequency (it once read 1e34 times too high at some)."""
+    sq = 0.3 * MM
+    cav = _square(0, "In1.Cu", "In2.Cu", "In2.Cu", "In1.Cu")
+    poly = MultiPolygon([box(0, 0, 10 * MM, 10 * MM), box(12.1 * MM, 7.5 * MM, 12.1 * MM + sq, 7.5 * MM + sq)])
+    cav = dataclasses.replace(cav, poly=poly, area=poly.area)
+    vias = [ViaNode("A", "VDD", 0, (3.3 * MM, 4.1 * MM), 0.15 * MM, 1),
+            ViaNode("B", "GND", 0, (12.25 * MM, 7.65 * MM), 0.15 * MM, -1),
+            ViaNode("C", "VDD", 0, (6.2 * MM, 6.7 * MM), 0.15 * MM, 1),
+            ViaNode("D", "GND", 0, (7.1 * MM, 6.7 * MM), 0.15 * MM, -1)]
+    ports = [Port(name, "decap", name, a.xy, "F.Cu", (a, b), (0.0, 0.0), ())
+             for name, a, b in (("C0", vias[0], vias[1]), ("C1", vias[2], vias[3]))]
+    s = build_system([cav], ports, [], 1 * MM)
+    one, col = np.flatnonzero(np.diff(s.part_offsets) == 1), s.b.tocsc()[:, 1]
+    assert len(one) == 1 and col.nnz == 1 and s.part_of[col.indices[0]] == one[0]  # B's own cell: the piece
+    model = build_modal(s, F_TOP)
+    assert model.ok and model.const_g.shape[1] == 2
+    assert np.abs(model.red_c0.sum(axis=0)).max() < 1e-6 / (2 * math.pi * F_TOP)  # a C-cosine to Φ0 under 1e-6
+    f = np.geomspace(1e5, 1e9, 41)
+    want = np.array([z_vias_direct(s, float(x), 1.0, dl=model.dl) for x in f])
+    got = model.z_vias(f)
+    for i in range(len(f)):
+        assert np.abs(got[i] - want[i]).max() <= 1e-6 * np.abs(want[i]).max(), f[i]
+
+
 def test_dense_spectrum_equals_eigsh(monkeypatch):
     """A small system takes its whole spectrum densely; forced through eigsh it gives the same modes (the ones up to
     the cut) and the same Z."""

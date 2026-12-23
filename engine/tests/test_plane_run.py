@@ -19,7 +19,8 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from cases import E2E_DECAPS, plane_pair_board, rail_only_board, split_gnd_board, trace_fed_vrm_board, zero_ohm_link
+from cases import (E2E_DECAPS, fill_around, plane_pair_board, rail_only_board, six_layer_gnd_vdd_gnd, split_gnd_board,
+                   trace_fed_vrm_board, zero_ohm_link)
 from golden import assert_same_numbers
 
 from emsolver.constants import MU0, RHO_CU_20
@@ -1131,6 +1132,31 @@ def test_half_h_skipped_when_a_branch_goes_non_passive(fresh):
     r = _run()
     assert r.quality.h2 is None and not r.quality.converged
     assert any("branch of U1 non-passive" in w and w.severity == UNVALIDATED for w in r.warnings)
+
+
+def _stitched_hole_board():
+    """GND In1, VDD In2, GND In3 (30 x 20 mm, d 0.2 mm; U1 at (10, 10) mm, C1, C2 and U5 as the small board) with a
+    4 x 4 mm hole in the VDD plane at (19..23, 8..12) mm and two GND stitches V17, V18 0.7 mm apart inside it, 0.3 mm
+    from its edge: on the 0.625 mm convergence mesh both stitches are attached to one copper cell beside the hole in
+    each cavity (the near-field pair term then once read them 0.7 mm apart while the lattice holds them in one cell)."""
+    parts = [_load("U1", 10, 10), _decap("C1", 14, 10), _decap("C2", 8, 15), _vrm("U5", 26, 5)]
+    board = six_layer_gnd_vdd_gnd(a=30 * MM, b=20 * MM, stitch=[(19.3 * MM, 10 * MM), (19.795 * MM, 10.495 * MM)],
+                                  parts=parts)
+    hole = fill_around(19 * MM, 8 * MM, 23 * MM, 12 * MM, 30 * MM, 20 * MM)
+    return dataclasses.replace(board, zones=[dataclasses.replace(z, filled=hole) if z.net == "VDD" else z
+                                             for z in board.zones])
+
+
+def test_stitches_attached_to_one_cell_keep_the_convergence_mesh(fresh):
+    """Task 9. Two stitch runs moved onto one copper cell of the 0.625 mm mesh have no pair near-field term, so the
+    stitch runs' inductance stays positive definite and the pair (1 mm, 0.625 mm) is compared (it once skipped the
+    0.625 mm mesh as "not positive definite"), on the modal sweep."""
+    r = _run(_stitched_hole_board())
+    q = r.quality
+    assert r.model == "2d" and (q.h, q.h2) == pytest.approx((1e-3, 0.625e-3))
+    assert q.delta is not None and q.peak_shift is not None and q.modes > 0
+    assert sum("attached at the nearest copper" in w for w in r.warnings) == 4
+    assert not any("not positive definite" in w or "direct solves" in w for w in r.warnings)
 
 
 def test_non_passive_branch_check():

@@ -282,3 +282,37 @@ After: `U5 (load): its GND copper outside the plates (B.Cu) meets no GND plate w
 plane model` (unvalidated). U5 was not a port before either.
 
 **Verdicts that flip:** none.
+
+## Spreads off their via (copper-path plan Task 9): no pair terms
+
+Recaptured on purpose with `EMSOLVER_RECAPTURE_GOLDENS=1` after the new code passed. Only
+`engine/tests/data/demo_pdn_2d.golden.json` changed; the legacy goldens (`demo_pdn_switch_off`, `demo_pdn_cavity`,
+`demo_dc_switch_off`) are unchanged and their tests pass as they were.
+
+### Before and after: examples/demo, rail +0V85_CORE, plane model
+
+| | Before (50e6758) | After |
+|---|---|---|
+| M1 | 881.2 kHz, 14.889 mΩ | 883.1 kHz, 14.959 mΩ (+0.47 %) |
+| M2 (100 MHz) | 240.652 mΩ | 240.641 mΩ (−0.005 %) |
+| M3 (712.0 MHz) | 1.42344 Ω | 1.42312 Ω (−0.02 %) |
+| `z`, `z_lo`, `z_hi` at the frequencies both runs kept (513 of 560) | | within 0.68 %, 0.68 %, 0.74 % |
+| `share` at those frequencies | | within 2.3 % of each share (C10's at 100 kHz) |
+| Finding "exceeds target" | 501 kHz to 1.19 MHz, 14.9 mΩ at 881 kHz | 516 kHz to 1.19 MHz, 15.0 mΩ at 883 kHz |
+| ΔZ if removed, C10 / C11 | +5.312 / +5.270 mΩ | +5.307 / +5.265 mΩ |
+| ΔZ if removed, C30 / C31 / C32 / C33 | +20.007 / +19.657 / +20.059 / +20.365 mΩ | 6.3 to 6.5 µΩ less each |
+| L_eff | | within 3e-6 |
+| quality.delta, peak_shift (pair 2 / 1 mm) | 0.72 %, 0.039 % | 1.20 %, 0.180 % (converged) |
+| quality.guard_err, modes, unknowns | 1.113e-5, 20, 3157 | 1.113e-5, 20, 3157 |
+| 47 refined frequencies of 560 | | moved with the peaks they refine |
+
+Why the numbers move: the near-field correction no longer gives a pair term to a barrel whose spread is off its
+centre (nearfield.py, "Spreads off their via"). On the sign-off mesh (h = 1 mm) the six vias of the VRM U3 (x 9.9 and
+10.9 mm, y 19 to 21 mm, r 0.175 mm) have spreads cut by the faces with no copper between them, and their 15 mutual
+terms (0.04 to 7.97 pH, at the true spacing while the lattice holds each current at its cut spread) are dropped; their
+self terms stay. No other column of either mesh is off its centre, and the 2 mm mesh has none, so its numbers are as
+before and the convergence check reads the change (delta 0.72 % to 1.20 %, within its limit). The modal model's
+change (modal.py: a port column whose charge is all constant mode keeps no static response) changes nothing on the
+demo, bit for bit.
+
+**Verdicts that flip:** none.

@@ -11,7 +11,8 @@ asymptote beyond.
 
 Correction. A lattice node looks like a via of radius r_e = h e^(-γ) / (2 √2) ≈ 0.1985 h (Peaceman's well model).
 Column p of sys.b spreads its via's current over up to 4 cell centres a around the via's true centre with bilinear
-weights w_pa (summing to 1; mesh.py), times σ_p = ViaNode.sign, so the lattice part of columns p, q is
+weights w_pa (summing to 1; mesh.py; a spread off its centre: below), times σ_p = ViaNode.sign, so the lattice part of
+columns p, q is
 µ0 d σ_p σ_q Σ_a Σ_b w_pa w_qb (G(0,0) - D(Δ_ab)), Δ_ab the cell offset between cell a of p and cell b of q (on the
 cavity's lattice: a part's grid is its window of it, from cell part_ij0). ΔL over the via columns p, q of sys.vias in
 one part (island) of a cavity c (plate separation d_c) is the sum of two terms, each at most once per pair. Pairs in
@@ -68,6 +69,24 @@ Their columns:
   cavity) sees the pad's ring field, which inside the ring is its value on it, and a node on a strip the strip's. The
   mutual is so continuous in s, the thin-wire one at the centre spacing from s = r_c out.
 
+Spreads off their via (Task 9). Both pair terms take the lattice to hold each column's current where its via is:
+the bilinear weights' centroid Σ_a w_pa (a + 1/2) is then the via's true centre on the lattice, and the correction
+only swaps the near field of two spreads at the true spacing for the analytic one. Two kinds of spread are off it:
+- a via whose own cell has no copper, attached at the nearest copper cell centre (mesh.py: weight 1, up to
+  SNAP_CELLS h away; an UNVALIDATED note);
+- a spread cut by faces with no copper, renormalised over the cells still linked to the via's own (its centroid moves
+  into the copper, up to half a cell's diagonal: 0.65 h on the Kria K26).
+The lattice holds such a column's current at its spread, and a pair term at the true spacing would move it back for
+that one pair only, against a self term and every other mutual that leave it where it is. On the Kria K26 two GND
+stitches 0.72 mm apart were both attached to one cell beside a rail-plane hole: the pair term read them 0.72 mm apart
+(-0.24 µ0 d) while their selves at that cell were -0.001 µ0 d, and the stitch runs' inductance (diag(run_l) plus ΔL
+over the runs, the modal model's M: modal.py) had a negative eigenvalue (SOM_5V0 -222 pH, PS_3V3 -73 pH): a spurious
+mode, swept with direct solves and with no convergence mesh. A barrel whose centroid is more than DISPLACED_CELLS
+cells off its centre therefore keeps its self term (r at its own spread, as any via's) and gets neither pair term,
+with any column of another key: its mutuals are the lattice's, between the spreads as placed, the model the mesh
+built (thin wires at their spreads). The overlap guard still reads the true centres. A contact node's own spread is
+not tested (its pair term already takes s >= r_c, its patch), but its pair with such a barrel gets no term either.
+
 Units: m, H.
 """
 
@@ -88,6 +107,7 @@ from .ports import is_pad_node
 
 EXACT_MAX = 8  # D(m, n) by quadrature for |m|, |n| <= this; asymptote beyond
 PROXIMITY_RADII = 20.0  # the proximity term reaches pairs with s <= this x √(r_p r_q)
+DISPLACED_CELLS = 1e-6  # a barrel whose spread's centroid is further than this (cells) off its centre: no pair terms
 C0_LATTICE = (np.euler_gamma + 1.5 * math.log(2)) / (2 * math.pi)  # D(m, n) - ln(r) / 2π for r -> infinity
 _TWO_PI = 2 * math.pi
 
@@ -146,6 +166,17 @@ def _spread(sys: PlaneSystem, b: sp.csc_matrix, k: int) -> tuple[np.ndarray, np.
     return cells, w
 
 
+def _displaced(sys: PlaneSystem, k: int, cells: np.ndarray, w: np.ndarray, xy: np.ndarray) -> np.ndarray:
+    """(n,) whether each of n columns of cavity k (cells and weights as _spread, true centres xy) has its spread's
+    centroid Σ w (cell + 1/2) more than DISPLACED_CELLS cells off its centre on the cavity's lattice (module
+    docstring): a via attached at the nearest copper, or a spread cut by faces with no copper."""
+    part = int(np.flatnonzero(sys.part_cavity == k)[0])
+    g = sys.grids[part]
+    origin = np.array([g.x0, g.y0]) - sys.part_ij0[part] * sys.h  # the lattice's lower-left corner
+    centroid = (w[:, :, None] * (cells + 0.5)).sum(axis=1)
+    return np.hypot(*(centroid - (xy - origin) / sys.h).T) > DISPLACED_CELLS
+
+
 def _pairs(tree: cKDTree, reach: float, ball: np.ndarray) -> np.ndarray:
     """(n, 2) pairs p < q of the tree's points that are within `reach` of each other, or within ball[p] of p or
     ball[q] of q, each once."""
@@ -164,8 +195,9 @@ def near_correction(sys: PlaneSystem, radius_cells: float = 3.0) -> tuple[sp.csr
     """(V, V) ΔL in H over the via columns of sys (module docstring): the lattice correction of the pairs within
     radius_cells and the proximity term of every pair of two vias within PROXIMITY_RADII √(r_p r_q), both for pairs in
     one part (island) only, symmetric, and a note per plated hole whose self term was clamped at 0; a contact node's
-    (a pad node's, a plate-edge entry's) pairs as the module docstring says. ValueError for two vias of one cavity
-    whose barrels overlap."""
+    (a pad node's, a plate-edge entry's) pairs as the module docstring says; a barrel whose spread is off its centre
+    (attached at the nearest copper, or cut) its self term only, no pair term with another key. ValueError for two
+    vias of one cavity whose barrels overlap."""
     nv = len(sys.vias)
     rows: list[np.ndarray] = []
     cols: list[np.ndarray] = []
@@ -188,6 +220,7 @@ def near_correction(sys: PlaneSystem, radius_cells: float = 3.0) -> tuple[sp.csr
         r = np.array([v.r for v in vias], dtype=np.float64)
         sign = np.array([v.sign for v in vias], dtype=np.float64)
         contact = np.array([is_pad_node(v) or v.edge for v in vias], dtype=bool)  # a pad node, a plate-edge entry
+        loose = ~contact & _displaced(sys, k, cells, w, xy)  # a barrel whose spread is off its centre: self term only
 
         # one tree, two searches: pairs within the radius (lattice correction) and each via's ball of 20 r (proximity
         # term; it holds every overlap too), merged: each pair once, then the self pairs. The overlap guard sees every
@@ -206,8 +239,10 @@ def near_correction(sys: PlaneSystem, radius_cells: float = 3.0) -> tuple[sp.csr
                              f"centres {dist[overlap[0]] * 1e3:.4g} mm apart, barrel radii {r[a] * 1e3:.4g} + "
                              f"{r[z] * 1e3:.4g} mm (overlapping barrels are a board error)")
         island = part[p] == part[q]
-        lat = island & (same | (dist <= reach) | (dist < r_con))
-        prox = island & ~same & (r_con == 0) & (dist <= PROXIMITY_RADII * np.sqrt(r[p] * r[q]) * (1 + 1e-9))
+        placed = ~(loose[p] | loose[q])  # both spreads on their vias: the pair terms apply
+        lat = island & (same | (placed & ((dist <= reach) | (dist < r_con))))
+        prox = (island & placed & ~same & (r_con == 0)
+                & (dist <= PROXIMITY_RADII * np.sqrt(r[p] * r[q]) * (1 + 1e-9)))
         keep = lat | prox
         p, q, same, dist, r_con = p[keep], q[keep], same[keep], dist[keep], r_con[keep]
         lat, prox = lat[keep], prox[keep]
