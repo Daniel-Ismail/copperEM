@@ -772,7 +772,6 @@ def test_relief_in_the_fill_holds_the_rail_through_the_run(fresh, demo_dc):
 # the plate-pad form as a rail: the parts of _in_fill_rail with no relief (C1 and the VRM U5 two-pad parts, each with
 # its VDD pad on solid F.Cu VDD plate copper and its GND pad's two vias into the In1 GND plate) and the load U1 with a
 # third pad, a GND pad with two vias of its own (`third`): U1 then has no body strip, and its VDD pad lies on the plate
-# with no via of its own
 def _plate_pad_rail(third=True):
     from emsolver.pdn.plane import validated
 
@@ -794,7 +793,7 @@ PLATE_PAD_DECAPS = [Decap("C1 100n 0402", 1, 100e-9, 0.02, 0.5e-9, 0.9, "datashe
 
 def test_plate_pad_port_is_marked_through_the_run(fresh, demo_dc):
     """The plane run's wiring of the plate-pad form: _paths classifies its kept ports after the relief form
-    (paths.find_plate_pads), so U1 (three pads: no body strip; its VDD pad on the plate with no via of its own)
+    (paths.find_plate_pads), so U1 (three pads: no body strip; its VDD pad on the plate)
     keeps its vias, carries Port.plate_pads and its CAUTION is among the run's warnings; _port_rows gives its row
     "plate_pads" (a row with none has no such key), and report.verdict reads NOT SIGNED OFF naming U1 where the same
     rail with U1 a two-pad part reads PASS (every other hold reason cleared alike)."""
@@ -811,10 +810,11 @@ def test_plate_pad_port_is_marked_through_the_run(fresh, demo_dc):
     by = {p.ref: p for p in kept}
     assert {ref: p.plate_pads for ref, p in by.items()} == {"C1": (), "U1": ("1",), "U5": ()}
     assert by["U1"] == dataclasses.replace(next(p for p in ports if p.ref == "U1"), plate_pads=("1",))
-    assert [n for n in notes if "with no via of its own" in n] == [(
-        "U1 (load): its VDD pad 1 lies on the VDD plate on F.Cu with no via of its own and the part has no body strip: "
+    assert [n for n in notes if "has no body strip" in n] == [(
+        "U1 (load): its VDD pad 1 lies on the VDD plate on F.Cu and the part has no body strip: "
         "the 2D model leaves out the plate copper from such a pad to where the return current enters the planes and "
-        f"reads that form low against FastHenry ({plate_pad_miss()}), so the rail is not signed off on it")]
+        "reads that form low against FastHenry, with or without a via in the pad "
+        f"({plate_pad_miss()}), so the rail is not signed off on it")]
     rows = {r["ref"]: r for r in pr._port_rows(kept, islands, {})}
     assert rows["U1"]["plate_pads"] == ["1"] and "plate_pads" not in rows["C1"] and "plate_pads" not in rows["U5"]
     dc = dataclasses.replace(demo_dc, passed=True)
@@ -824,10 +824,10 @@ def test_plate_pad_port_is_marked_through_the_run(fresh, demo_dc):
         rows = {p["ref"]: p for p in r.ports}
         assert r.model == "2d" and set(rows) == {"C1", "U1", "U5"} and r.markers.get("M1") is None
         assert [ref for ref, p in rows.items() if p.get("plate_pads")] == (["U1"] if third else [])
-        assert any(w.startswith("U1 (load): its VDD pad 1 lies on the VDD plate on F.Cu with no via of its own")
+        assert any(w.startswith("U1 (load): its VDD pad 1 lies on the VDD plate on F.Cu and the part has no body")
                    and w.severity == CAUTION for w in r.warnings) == third
         got[third] = verdict([], dc, dataclasses.replace(r, unconfirmed=[]), "validated", class_confirmed=True)
-    assert got[True] == ("NOT SIGNED OFF", ("Checks pass, but U1 has a pad on its plate with no via of its own, a "
+    assert got[True] == ("NOT SIGNED OFF", ("Checks pass, but U1 has a pad on its plate, a "
                                             f"form the 2D model reads low against FastHenry ({plate_pad_miss()})."))
     assert got[False][0] == "PASS"
 
@@ -851,7 +851,7 @@ def test_plate_pad_changes_no_z(fresh):
     for k in ("f", "z", "z_lo", "z_hi"):
         assert np.array_equal(getattr(flagged, k), getattr(plain, k)), k
     assert [{k: v for k, v in p.items() if k != "plate_pads"} for p in flagged.ports] == plain.ports
-    assert [w for w in flagged.warnings if "no via of its own" not in w] == plain.warnings
+    assert [w for w in flagged.warnings if "has no body strip" not in w] == plain.warnings
     assert len(flagged.warnings) == len(plain.warnings) + 1
 
 

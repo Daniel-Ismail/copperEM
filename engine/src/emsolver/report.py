@@ -104,8 +104,8 @@ def verdict(findings: list[Finding], dc: DcResult, pdn: PdnResult, status: str, 
     the rail's port model in the relief form (a PdnResult.ports row with "relief": a port with a pad that reaches its
     plate only through a thermal relief, whatever its connection form, paths.find_reliefs, rulings R8.7, R8.11, R10.2;
     the 2D model reads that form low against FastHenry) makes it NOT SIGNED OFF unless FAIL, naming the port; so does
-    a port in the plate-pad form (a row with "plate_pads": a part with no body strip whose pad lies on its plate with
-    no via of its own, paths.find_plate_pads; read low as well), its reason after the relief form's."""
+    a port in the plate-pad form (a row with "plate_pads": a part with no body strip whose pad lies on its plate,
+    paths.find_plate_pads; read low as well), its reason after the relief form's."""
     findings = [f for f in findings if f.rule != "GND-RISE-COMBINED"]  # information only, never in a verdict
     fails = [f for f in findings if f.severity == "fail"]
     pdn_fail = [f for f in findings if f.rule in ("PDN-TARGET", "PDN-FMAX")]

@@ -74,13 +74,13 @@ def relief_held(refs) -> str:
 
 
 def plate_pad_held(refs) -> str:
-    """The parts whose ports are in the plate-pad form (a part with no body strip whose pad lies on its plate with no
-    via of its own, paths.find_plate_pads), named once each in their order, as a hold reason: report.verdict's words,
+    """The parts whose ports are in the plate-pad form (a part with no body strip whose pad lies on its plate,
+    paths.find_plate_pads), named once each in their order, as a hold reason: report.verdict's words,
     as relief_held."""
     refs = list(dict.fromkeys(refs))
     if len(refs) == 1:
-        return f"{refs[0]} has a pad on its plate with no via of its own"
-    return f"{', '.join(refs)} have pads on their plates with no via of their own"
+        return f"{refs[0]} has a pad on its plate"
+    return f"{', '.join(refs)} have pads on their plates"
 
 
 def _plane_entry(r: PdnResult) -> dict:

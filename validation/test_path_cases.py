@@ -22,15 +22,14 @@ spokes in the plate's fill, as KiCad stores a relief (C1 a vias port on its near
 same): they read -31.41, -30.11, -30.72 and -31.22 %. The 2D model reads that form low and no physical fix was found,
 so the plane run flags such a port (paths.find_reliefs) and its rail is never signed off on it.
 Known limits too (printed, not gated, test_plate_pad_form_is_a_known_limit): the plate-pad form, a rail pad lying on
-its plate with no via of its own, the return entering the planes at the other pad's vias. path_plate_pad_p112, _p2,
+its plate, the return entering the planes at the other pad's vias. path_plate_pad_p112, _p2,
 _p3 and _p4 draw C1's VDD pad 1.12, 2, 3 and 4 mm from its GND pad: FastHenry's L grows with the pitch, the 2D chain
 with no body strip reads the same at every pitch (no term for the plate copper between the pad and the return's
 entry), -14.8, -29.2, -44.3 and -55.1 %. A two-pad part carries its body strip in every run, which more than covers it
 (validated.path_l_with_body: above FastHenry on each), so it is not flagged; a part with no body strip reads low, so
 the plane run flags such a port (paths.find_plate_pads) and its rail is never signed off on it.
-Not gated and not flagged: path_plate_pad_p4_via_in2 (held out), p4 with a via in C1's VDD pad into an In2 VDD plate
-and a second one by the far short. That via reaches another plate of its net, so by the rule it is the pad's own, yet
-the 2D chain reads -43.7 % (293.9 against 522.0 pH).
+A via in the pad does not clear the form: path_plate_pad_p4_via_in2 (held out), p4 with a via in C1's VDD pad into an
+In2 VDD plate and a second one by the far short, reads -43.7 % (293.9 against 522.0 pH).
 path_bridge_two_nets (R3b.7 (c): the plane model sums the two crossings in series) is an ordinary gated row (ruling
 R10.1): measured -6.0 %, the model low.
 
@@ -100,10 +99,9 @@ RELIEF = tuple(paths.RELIEF_MISS)  # rulings R8.7, R10.2: the relief form (flagg
 PLATE_PAD = tuple(paths.PLATE_PAD_MISS)  # the plate-pad form
 PLATE_PAD_IN_BAND = ("path_plate_pad_p112",)  # the closest pitch reads -14.8 %, just inside 15 %: a known limit all
 # the same (the form reads low at every pitch, more so as the pitch grows), and no plate-pad row is gated
-DEEP_VIA = ("path_plate_pad_p4_via_in2",)  # p4 with its VDD pad stitched to an In2 VDD plate: reads low, not flagged
-KNOWN_LIMIT = (*RELIEF, *PLATE_PAD, *DEEP_VIA)  # printed, not gated
+KNOWN_LIMIT = (*RELIEF, *PLATE_PAD)  # printed, not gated
 HELD_OUT = ("path_mixed_rail_spokes_far", "path_on_plate_gnd_vias", "path_on_plate_via_in_pad",  # R8.5, R8.6
-            *DEEP_VIA)
+            "path_plate_pad_p4_via_in2")
 GATED = [n for n in PATHS if n not in (DC_DECK, *KNOWN_LIMIT)]
 TOL_CASE, TOL_MEAN = 0.15, 0.08  # spec "Validation"
 TOL_RELIEF_MISS = 5e-4  # the known-limit rows against paths.RELIEF_MISS and PLATE_PAD_MISS, the miss the notes and
@@ -127,17 +125,18 @@ def test_path_cases_recorded():
     inputs: test_plane_mount.test_fasthenry_cases_json_no_drift), the gate's required ones among them: Task 5's 21
     gated cases (path_bridge_two_nets among them, ruling R10.1), Task 8b's 3 (path_mixed_gnd_trace, and
     path_on_plate_gnd_vias and path_on_plate_via_in_pad held out), the 9 known-limit ones (the relief form's 4,
-    rulings R8.7, R10.2; the plate-pad form's 4; the plate-pad copper with a via into a deeper plate) and the DC
-    deck. The held-out cases (written and solved before the
-    fixes they test were scored: rulings R8.5, R8.6) say so in their description, the plate-pad cases that they are a
-    known limit of that form."""
+    rulings R8.7, R10.2; the plate-pad form's 5, its held-out copper with a via into a deeper plate among them) and the
+    DC deck. The held-out cases (written and solved before the
+    fixes they test were scored: rulings R8.5, R8.6) say so in their description, the plate-pad pitch
+    cases that they are a known limit of that form."""
     assert set(validated.REQUIRED_PATHS) <= set(GATED) and validated.TOL_MEAN["9"] == TOL_MEAN  # the gate's mean
     assert validated.ON_PLATE_PATHS == ("path_on_plate_gnd_vias",) and set(validated.ON_PLATE_PATHS) <= set(GATED)
     assert "path_bridge_two_nets" in GATED and DC_DECK in PATHS and PATHS[DC_DECK]["reference_r_ohm"] > 0
     assert set(KNOWN_LIMIT) <= set(PATHS) and set(HELD_OUT) <= set(PATHS)
-    assert len(GATED) == 9 + 4 + 8 + 3 and len(RELIEF) == len(PLATE_PAD) == 4 and len(KNOWN_LIMIT) == 9
+    assert len(GATED) == 9 + 4 + 8 + 3 and len(RELIEF) == 4 and len(PLATE_PAD) == 5 and len(KNOWN_LIMIT) == 9
     assert [n for n in PATHS if PATHS[n]["geometry"]["what"].endswith("(held out)")] == list(HELD_OUT)
-    assert [n for n in PATHS if "known limit of the plate-pad form" in PATHS[n]["geometry"]["what"]] == list(PLATE_PAD)
+    assert [n for n in PATHS if "known limit of the plate-pad form" in PATHS[n]["geometry"]["what"]] == [n for n in PLATE_PAD
+                                                                                               if n not in HELD_OUT]
 
 
 def test_path_l_against_fasthenry():
@@ -178,9 +177,10 @@ def test_relief_form_is_a_known_limit():
 
 
 def test_plate_pad_form_is_a_known_limit():
-    """The plate-pad form (a rail pad lying on its plate with no via of its own, the return entering the planes at
-    the other pad's vias: C1 of path_plate_pad_p112, _p2, _p3 and _p4, its VDD pad in the F.Cu VDD plate 1.12, 2, 3
-    and 4 mm from its GND pad, whose two vias enter the In1 GND plate) is a known limit, not gated. The deck's chain
+    """The plate-pad form (a rail pad lying on its plate, the return entering the planes at the other pad's vias: C1 of
+    path_plate_pad_p112, _p2, _p3 and _p4, its VDD pad in the F.Cu VDD plate 1.12, 2, 3 and 4 mm from its GND pad,
+    whose two vias enter the In1 GND plate; and of the held-out path_plate_pad_p4_via_in2, p4 with a via in the VDD pad
+    into an In2 VDD plate) is a known limit, not gated. The deck's chain
     (no body strip, validated._deck_branch) has no term for the plate copper between the pad and where the return
     enters the planes: each row reads low (the optimistic side), at the miss paths.PLATE_PAD_MISS records, every one
     but the closest pitch's (PLATE_PAD_IN_BAND) outside the gate. A fix that moves them fails this test. A two-pad

@@ -310,8 +310,7 @@ export interface PdnPort {
   relief?: string[]
   /**
    * only on a port in the plate-pad form: the numbers of its pads of the rail or its reference that lie on their plate
-   * on its mounting layer with no via of their own (a via or plated hole that reaches another plate of the net), a pad
-   * in `relief` aside, on a part with no body strip (more than two pads). The 2D model reads that form low: the rail is
+   * on its mounting layer, whatever their vias or plated hole, a pad in `relief` aside, on a part with no body strip (more than two pads). The 2D model reads that form low: the rail is
    * not signed off on it.
    */
   plate_pads?: string[]

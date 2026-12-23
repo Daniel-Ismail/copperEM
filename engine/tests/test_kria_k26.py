@@ -218,7 +218,7 @@ def test_every_regulator_and_decap_is_in_the_plane_model(board, project):
         flagged = [(w.severity, w.split(" ")[0]) for w in r.warnings if "only through a thermal relief" in w]
         assert flagged == [("caution", ref) for ref in reliefs[spec.net]], spec.net
         assert [ref for ref, p in kept.items() if p.get("plate_pads")] == [], spec.net
-        assert [w for w in r.warnings if "with no via of its own" in w or "with no via of their own" in w] == []
+        assert [w for w in r.warnings if "has no body strip" in w] == []
 
 
 @pytest.mark.perf  # ruling R8.3

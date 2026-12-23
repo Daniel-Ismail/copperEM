@@ -150,8 +150,8 @@ in the words and order of the report's verdict (`report.export.verdict`, `NOT SI
 `[]` when there is none: a board read live from KiCad (`solved live from KiCad (board not saved)`), a port in the
 relief form (`<refs> reaches its plate through a thermal relief, a form the 2D model reads low against FastHenry
 (<case> <error> %, ...)`: see `relief` in "PDN jobs and the plane model"), a port in the plate-pad form (`<ref> has a
-pad on its plate with no via of its own, a form the 2D model reads low against FastHenry (<case> <error> %, ...)`, or
-`<refs> have pads on their plates with no via of their own, ...` for two or more parts: see `plate_pads`), models
+pad on its plate, a form the 2D model reads low against FastHenry (<case> <error> %, ...)`, or
+`<refs> have pads on their plates, ...` for two or more parts: see `plate_pads`), models
 pending confirmation (`pending confirmation: <names>`) and a result that is not validated (`unvalidated: <reasons>`,
 the rail's validation status: its unvalidated warnings, the board's notes on its nets, its unconfirmed models, its
 relief ports and its plate-pad ports). The DC check and the rail net's class are not among them: the app holds a
@@ -185,12 +185,12 @@ traces to a via into the planes has a port: its path is a series R and L (below)
   its <net> pad <n> reaches the <net> plate on <layer> only through a thermal relief (<why>): ...` gives the pads and
   how the relief was found: the board file's pad connection, the plate copper round the pad, or copper within 1 mm
   of the plate), `plate_pads` (only on a port in the plate-pad form: the numbers of its pads of the rail or its
-  reference that lie on their plate on its mounting layer with no via of their own (a via in the pad, or the pad's
-  plated hole, counts only where it reaches another plate of its net: a dead end carries no loop current), a pad in
-  `relief` aside, on a part with no body strip, one with more than two pads such as an IC, a connector or a regulator with GND pins; the
+  reference that lie on their plate on its mounting layer, whatever their vias or plated hole (no measured via clears
+  the form), a pad in `relief` aside, on a part with no body strip, one with more than two pads such as an IC, a
+  connector or a regulator with GND pins; the
   2D model has no term for the plate copper from such a pad to where the return current enters the planes and reads
-  that form 15 to 55 % low against FastHenry, so the rail is never signed off on it and `hold` names the part; a
-  `caution` warning `<ref> (<kind>): its <net> pad <n> lies on the <net> plate on <layer> with no via of its own and
+  that form 15 to 55 % low against FastHenry, with or without a via in the pad, so the rail is never signed off on it and `hold` names the part; a
+  `caution` warning `<ref> (<kind>): its <net> pad <n> lies on the <net> plate on <layer> and
   the part has no body strip: ...` gives the pads; a part with exactly two pads, one on each net, carries its body
   strip, which covers the form, and a part with no pad on the reference net, a 0R link, is never in it) and
   `connection`, how it reaches the planes: `"vias"` (its own vias),

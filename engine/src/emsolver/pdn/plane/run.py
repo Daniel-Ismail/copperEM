@@ -581,8 +581,8 @@ def _paths(board: Board, spec: RailSpec, cavities: list[Cavity], ports: list[Por
     - a port its islands connect has connection "path" and find_ports' note on it (not locally connected) is dropped;
       a port in the relief form (any connection form: a pad on a relief island, or a pad on its plate whose joint
       is a relief) has Port.relief (paths.find_reliefs, rulings R8.7, R8.11, R10.2: its rail is not signed off),
-      and then a port in the plate-pad form (a part with no body strip whose pad lies on its plate with no via of its
-      own, a relief pad aside) has Port.plate_pads (paths.find_plate_pads: its rail is not signed off either);
+      and then a port in the plate-pad form (a part with no body strip whose pad lies on its plate, a relief pad
+      aside) has Port.plate_pads (paths.find_plate_pads: its rail is not signed off either);
     - islands: the kept ports' islands, then the bridges among the kept ports and islands;
     - the path gate: paths_validated started beside the rest of the build (threads.start) where islands is not
       empty, else None (R5.4: an island-free run never calls it);

@@ -369,8 +369,7 @@ def _own_side(port: Port, g: _Near, att: list[_Leg], mounts: dict[str, PadMount]
 def is_two_pad(pads: list[Pad], net: str, ref_net: str) -> bool:
     """Whether a part with pads `pads` (all of them) is a two-pad part: exactly two pads, one on `net` and one on
     `ref_net` (module docstring, Body). Such a part carries its body strip (_body_h) and the two-pad mounting (_Near);
-    any other part has neither (and paths.find_plate_pads flags it where a pad of it lies on its plate with no via of
-    its own)."""
+    any other part has neither (and paths.find_plate_pads flags it where a pad of it lies on its plate)."""
     return len(pads) == 2 and {p.net for p in pads} == {net, ref_net}
 
 

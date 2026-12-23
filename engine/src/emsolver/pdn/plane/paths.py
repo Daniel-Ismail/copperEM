@@ -36,28 +36,28 @@ pad at a pour's edge (the plate's edge through the pad covers the ring at least 
 Plate-pad form (find_plate_pads). A pad lying on its plate (rule A) is that plate's copper: the plane model has no
 term for the plate copper between such a pad and where the return current enters the planes (the other net's vias), so
 it reads the same at every distance between them. FastHenry 3.0.1 at 100 MHz on a decap's copper, its VDD pad lying in
-the F.Cu VDD plate with no via of its own and its GND pad's two vias into the In1 GND plate, the pads 1.12, 2, 3 and 4
-mm apart (PLATE_PAD_MISS: path_plate_pad_p112, _p2, _p3, _p4, the known-limit rows of the path table): 384.24, 462.39,
-588.20 and 729.21 pH, against 327.4 pH at every pitch from the 2D chain with no body strip, -14.8 to -55.1 %, the
-optimistic side (a relief's spokes are not the cause: path_mixed_rail_spokes, 474.20 pH in FastHenry, is 462.39 pH
-with its pad solid in the plate, the pitch-2 row). A two-pad part (exactly two pads, one on the rail, one on its
-reference: branch.is_two_pad) carries its body strip in every run (branch._body_h, L'(w, h_s) x pad pitch), which more
-than covers it: 511.7, 656.5, 821.1 and 985.7 pH, 33 to 42 % above FastHenry (validated.path_l_with_body); such a part
-is never flagged. A part with more than two pads (an IC, a connector, a regulator with GND pins) has no body strip
-(its pins are tied ideally, the FastHenry multi-pin convention) and reads low. So a port is in the form where its part
-has a pad on spec.net and one on spec.ref_net, is not a two-pad part, and has a pad of either net on the port's
-mounting layer that lies on a plate of its net there (_plate_at) with no via of its own (_own_via): neither a plated
-hole of its own (a through-hole pin) nor a via of its net through that layer whose centre lies inside its copper counts
-unless it reaches another plate of the net, on another layer, that covers its centre. A dead-end stub carries no loop
-current, so the pad reads as with no via (path_plate_pad_p2 and _p4 with a VDD via in the VDD pad that ends in no other
-VDD plate: 327.8 and 327.5 pH against 327.4 pH with none). A via that does reach one counts, though that does not make
-the 2D model read the form right: path_plate_pad_p4 with a VDD via in the VDD pad into an In2 VDD plate, and a second
-one by the far short (path_plate_pad_p4_via_in2, held out), is 522.0 pH in FastHenry against the 2D chain's 293.9,
--43.7 %. A part with
-pads of one net alone (a 0R link on its plate, rule A: Kria's R161, R162, R156) takes its return under its pad and is
-not in the form; one rail pin with no via is enough (that pin's share of the current is in the form: conservative). A
-pad in Port.relief is the relief form's alone, named once. Such a port keeps its nodes and islands, carries
-Port.plate_pads and a CAUTION, and its rail is not signed off (report.verdict: NOT SIGNED OFF, FAIL stays FAIL).
+the F.Cu VDD plate with no via and its GND pad's two vias into the In1 GND plate, the pads 1.12, 2, 3 and 4 mm apart
+(PLATE_PAD_MISS: path_plate_pad_p112, _p2, _p3, _p4, known-limit rows of the path table): 384.24, 462.39, 588.20 and
+729.21 pH, against 327.4 pH at every pitch from the 2D chain with no body strip, -14.8 to -55.1 %, the optimistic side
+(a relief's spokes are not the cause: path_mixed_rail_spokes, 474.20 pH in FastHenry, is 462.39 pH with its pad solid
+in the plate, the pitch-2 row). A via in the pad does not clear the miss: one that ends in no other plate of its net is
+a dead end and changes nothing (path_plate_pad_p2 and _p4 with a VDD via in the VDD pad: 327.6 and 327.5 pH against
+327.4 pH with none), and path_plate_pad_p4 with a VDD via in the VDD pad into an In2 VDD plate, and a second one by the
+far short (path_plate_pad_p4_via_in2, held out, the fifth row), is 522.0 pH in FastHenry against the 2D chain's 293.9,
+-43.7 %. No measured via clears it. A two-pad part (exactly two pads, one on the rail, one on its reference:
+branch.is_two_pad) carries its body strip in every run (branch._body_h, L'(w, h_s) x pad pitch), which more than covers
+the form: with the strip kept (validated.path_l_with_body) the 2D chain reads 511.7, 656.5, 821.1, 985.7 and 952.2 pH
+on the five rows, 33 to 82 % above FastHenry; such a part is never flagged. A part with more than two pads (an IC, a
+connector, a regulator with GND pins) has no body strip (its pins are tied ideally, the FastHenry multi-pin
+convention) and reads low. The misses that the notes and the verdict quote are the two-pad deck's chain read with no
+body strip; a part with more pins reads its own figure (path_plate_pad_p4 with a third SW pad reads 368.6 pH, -49 %).
+A local field solve is to replace these figures. So a port is in the form where its part has a pad on spec.net and one
+on spec.ref_net, is not a two-pad part, and has a pad of either net on the port's mounting layer that lies on a plate
+of its net there (_plate_at), whatever its vias or plated hole. A part with pads of one net alone (a 0R link on its
+plate, rule A: Kria's R161, R162, R156) takes its return under its pad and is not in the form; one rail pin on its plate
+is enough (that pin's share of the current is in the form: conservative). A pad in Port.relief is the relief form's
+alone, named once. Such a port keeps its nodes and islands, carries Port.plate_pads and a CAUTION, and its rail is not
+signed off (report.verdict: NOT SIGNED OFF, FAIL stays FAIL).
 
 Copper. The island's net on every copper layer (tracks, arcs, pads, fills and via pads, as geometry.copper) inside the
 window, less the plate region of each cavity whose plate of that net lies on that layer: Cavity.poly with its holes
@@ -367,13 +367,14 @@ RELIEF_COVER_MAX = 0.5
 RELIEF_MISS = {"path_mixed_rail_spokes": -0.3141, "path_mixed_rail_spokes_far": -0.3011,
                "path_rail_spokes_in_fill": -0.3072, "path_rail_spokes_far_in_fill": -0.3122}
 # The plate-pad form's FastHenry cases (tools/fasthenry/make_cases.py PATH_PLATE_PAD: C1's VDD pad lying in the F.Cu
-# VDD plate with no via of its own, its centre 1.12, 2, 3 and 4 mm from its GND pad's, whose two vias enter the In1 GND
-# plate) and the 2D chain's error on each with no body strip at h = 0.5 mm (validated.path_rows; the known-limit rows
-# of validation/test_path_cases.py, which pin these values): the 2D chain has no term for the plate copper between such
-# a pad and where the return enters the planes, so it reads the same at every pitch. A two-pad part's body strip more
-# than covers it (validated.path_l_with_body: above FastHenry on each); a part with no body strip reads low.
+# VDD plate with no via, its centre 1.12, 2, 3 and 4 mm from its GND pad's, whose two vias enter the In1 GND plate; and
+# PATH_PLATE_PAD_VIA: the 4 mm copper with a via in the VDD pad into an In2 VDD plate) and the 2D chain's error on each
+# with no body strip at h = 0.5 mm (validated.path_rows; the known-limit rows of validation/test_path_cases.py, which
+# pin these values): the 2D chain has no term for the plate copper between such a pad and where the return enters the
+# planes. A two-pad part's body strip more than covers it (validated.path_l_with_body: above FastHenry on each); a part
+# with no body strip reads low.
 PLATE_PAD_MISS = {"path_plate_pad_p112": -0.1478, "path_plate_pad_p2": -0.2918, "path_plate_pad_p3": -0.4433,
-                  "path_plate_pad_p4": -0.5510}
+                  "path_plate_pad_p4": -0.5510, "path_plate_pad_p4_via_in2": -0.4369}
 # The path model's version (port islands and bridges alike): the plane run's cache key holds it (plane/run.py), so a
 # changed island or bridge model never reuses an entry built with the old one. Change it with the model.
 PATH_MODEL_VERSION = "paths 2: port islands, mixed ports and bridges (copper-path plan Tasks 3-5, 8b)"
@@ -2049,7 +2050,7 @@ def find_plate_pads(board: Board, spec: RailSpec, cavities: list[Cavity], ports:
       takes its return under its pad);
     - is not a two-pad part (branch.is_two_pad, _body_h's rule: such a part carries its body strip);
     - and has a pad of spec.net or spec.ref_net on the port's mounting layer that lies on a plate of its net there
-      (_plate_at) with no via of its own (_own_via), and that is not in Port.relief (a relief pad is the relief form's,
+      (_plate_at), whatever its vias or plated hole, and that is not in Port.relief (a relief pad is the relief form's,
       named once, by its note).
     Any other port is returned as given. A classifier only: no port's nodes, branches or islands change."""
     ctx = _Ctx(board, spec, cavities, ports)
@@ -2061,8 +2062,7 @@ def find_plate_pads(board: Board, spec: RailSpec, cavities: list[Cavity], ports:
         if {spec.net, spec.ref_net} <= {q.net for q in pads} and not is_two_pad(pads, spec.net, spec.ref_net):
             for net in dict.fromkeys((spec.net, spec.ref_net)):
                 nums = [q.number for q in pads if q.net == net and port.layer in q.layers
-                        and q.number not in port.relief and _plate_at(ctx, q, net, port.layer)
-                        and not _own_via(ctx, q, port.layer)]
+                        and q.number not in port.relief and _plate_at(ctx, q, net, port.layer)]
                 if nums:
                     found[net] = list(dict.fromkeys(nums))
         if not found:
@@ -2070,35 +2070,13 @@ def find_plate_pads(board: Board, spec: RailSpec, cavities: list[Cavity], ports:
             continue
         out.append(replace(port, plate_pads=tuple(n for f in found.values() for n in f)))
         clauses = [f"its {net} {'pad' if len(f) == 1 else 'pads'} {', '.join(f)} {'lies' if len(f) == 1 else 'lie'} "
-                   f"on the {net} plate on {port.layer} with no via of {'its' if len(f) == 1 else 'their'} own"
+                   f"on the {net} plate on {port.layer}"
                    for net, f in found.items()]
         notes.append(Note(f"{port.name} ({port.kind}): {' and '.join(clauses)} and the part has no body strip: the 2D "
                           "model leaves out the plate copper from such a pad to where the return current enters the "
-                          f"planes and reads that form low against FastHenry ({plate_pad_miss()}), so the rail is not "
-                          "signed off on it", CAUTION))
+                          "planes and reads that form low against FastHenry, with or without a via in the pad "
+                          f"({plate_pad_miss()}), so the rail is not signed off on it", CAUTION))
     return out, notes
-
-
-def _own_via(ctx: _Ctx, pad: Pad, layer: str) -> bool:
-    """Whether `pad`, on `layer`, has a via of its own (module docstring, Plate-pad form): the pad's own plated hole
-    (a through-hole pin: the pad's layers, at its centre), or a via of its net through `layer` whose centre lies inside
-    its copper (geometry.pad_polygon), that reaches another plate of the net: a layer of its span, other than `layer`,
-    that is a cavity's plate of the net and covers the hole's or via's centre (within PAD_ON_PLATE_TOL_M, the antipads
-    the other plate cuts round the net's vias filled back: _Ctx.plate). One that reaches no other plate is a dead end:
-    it carries no loop current."""
-    def reaches(layers, at: tuple[float, float]) -> bool:
-        first, last = sorted((ctx.st.index(layers[0]), ctx.st.index(layers[-1])))
-        return any(shapely.distance(ctx.plate(other, pad.net), Point(at)) <= PAD_ON_PLATE_TOL_M
-                   for other in dict.fromkeys(ctx.plate_layer(c, pad.net) for c in ctx.cavities)
-                   if other != layer and first <= ctx.st.index(other) <= last)
-
-    if pad.drill > 0 and reaches(sorted(pad.layers, key=ctx.st.index), pad.center):
-        return True
-    g = pad_polygon(pad)
-    li = ctx.st.index(layer)
-    return any(min(ctx.st.index(x) for x in v.layers) <= li <= max(ctx.st.index(x) for x in v.layers)
-               and shapely.contains_xy(g, *v.center) and reaches(v.layers, v.center)
-               for v in ctx.idx.vias.get(pad.net, ()))
 
 
 def relief_miss() -> str:

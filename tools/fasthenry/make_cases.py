@@ -834,7 +834,7 @@ PATH_TWO_NETS = [
           vias=[["GND", -12.5, 0, 0.2, 0.4, "F.Cu", "In1.Cu"], ["GND", 6.5, -3.5, 0.3, 0.6, "In1.Cu", "B.Cu"]],
           shorts=[[3.5, 0, 0.3, "F.Cu", "In1.Cu"]], **C1),
 ]
-# The plate-pad form (known limit): a rail pad lying on its plate with no via of its own, the return entering the
+# The plate-pad form (known limit): a rail pad lying on its plate, the return entering the
 # planes at the other pad's vias. FastHenry's L grows with the pitch (the plate copper between the pads); the 2D chain
 # with no body strip reads the same at every pitch, 15 to 55 % low; with the two-pad body strip kept, above it.
 PATH_PLATE_PAD = [

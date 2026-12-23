@@ -1816,7 +1816,7 @@ def test_relief_of_an_island_ports_plate_pad_is_flagged():
     assert ports[0].connection == "path" and kept == ports and notes == []
 
 
-# ---- the plate-pad form (a part with no body strip whose pad lies on its plate with no via of its own) -------------
+# ---- the plate-pad form (a part with no body strip whose pad lies on its plate) ----------------------------------
 
 # the plate-pad decks' copper (tools/fasthenry/make_cases.py PATH_PLATE_PAD, at pitch 2: path_plate_pad_p2) on the
 # spokes board's F.Cu VDD plate over the In1 GND plate: a pad at (x, y) 1 x 1 mm, a pad of another net than the F.Cu
@@ -1841,8 +1841,8 @@ U1_HOLES = [_clear(-1, 0), _clear(-1, 1.5)]
 U1_VIAS = [_via("GND", -1, 0), _via("GND", -1, 1.5)]
 PINS_SPEC = RailSpec("VDD", 1.0, "", [("U1", 1.0)])
 PLATE_TAIL = ("and the part has no body strip: the 2D model leaves out the plate copper from such a pad to where the "
-              "return current enters the planes and reads that form low against FastHenry ({}), so the rail is not "
-              "signed off on it")
+              "return current enters the planes and reads that form low against FastHenry, with or without a via in "
+              "the pad ({}), so the rail is not signed off on it")
 
 
 def _antipad(x, y):
@@ -1864,7 +1864,7 @@ def _plate_flagged(board, spec, refs=()):
 
 def test_plate_pad_multi_pin_rail_pin_on_plate_flagged():
     """The plate-pad form: U1 (three pads, so no body strip: branch.is_two_pad, branch._body_h) has its VDD pin 1
-    lying in the F.Cu VDD plate with no via of its own and its GND pins' vias into In1, where the return enters the
+    lying in the F.Cu VDD plate and its GND pins' vias into In1, where the return enters the
     planes. find_plate_pads marks the port (Port.plate_pads: the pad) and gives one CAUTION naming the pad, that the
     part has no body strip, the form's FastHenry cases and the 2D model's miss on each (paths.PLATE_PAD_MISS). The
     port is otherwise unchanged (a classifier only), and it is no relief (its pin sits on solid plate copper)."""
@@ -1873,7 +1873,7 @@ def test_plate_pad_multi_pin_rail_pin_on_plate_flagged():
     (u1,) = ports
     assert (u1.kind, u1.connection, [n.net for n in u1.nodes], u1.relief) == ("load", "vias", ["GND", "GND"], ())
     assert kept == [replace(u1, plate_pads=("1",))]
-    assert notes == ["U1 (load): its VDD pad 1 lies on the VDD plate on F.Cu with no via of its own "
+    assert notes == ["U1 (load): its VDD pad 1 lies on the VDD plate on F.Cu "
                      + PLATE_TAIL.format(paths.plate_pad_miss())]
     (note,) = notes
     assert note.severity == CAUTION and "no body strip" in note
@@ -1903,7 +1903,7 @@ def test_plate_pad_two_pad_part_not_flagged(third, flagged):
         assert kept == ports and notes == []
         return
     assert kept == [replace(c1, plate_pads=("1",))]
-    assert notes == ["C1 (decap): its VDD pad 1 lies on the VDD plate on F.Cu with no via of its own "
+    assert notes == ["C1 (decap): its VDD pad 1 lies on the VDD plate on F.Cu "
                      + PLATE_TAIL.format(paths.plate_pad_miss())]
 
 
@@ -1929,16 +1929,16 @@ def _deep(x0=-10.0):
 @pytest.mark.parametrize("vias, holes, tht, change", [
     ([_via("VDD", -3, 0, "F.Cu", "B.Cu")], [_antipad(-3, 0)], False, {}),  # no other VDD plate: a dead end
     ([], [_antipad(-3, 0)], True, {}),  # the pin's own plated hole, a dead end too
+    ([_via("VDD", -3, 0, "F.Cu", "In2.Cu")], [_antipad(-3, 0)], False, _deep()),  # into a deeper VDD plate over it
     ([_via("VDD", -3, 0, "F.Cu", "In2.Cu")], [_antipad(-3, 0)], False, _deep(0.0)),  # that plate not there
     ([_via("VDD", -3, 0.8, "F.Cu", "In2.Cu")], [_antipad(-3, 0.8)], False, _deep()),  # beside the pin
     ([_via("VDD", -3, 0, "In2.Cu", "B.Cu")], [], False, _deep()),  # under the pin, not reaching F.Cu
-], ids=["via-in-pad", "plated-hole", "deeper-plate-elsewhere",
+], ids=["via-in-pad", "plated-hole", "via-into-deeper-plate", "deeper-plate-elsewhere",
         "via-beside-pad", "via-below-its-layer"])
-def test_plate_pad_pin_with_no_via_of_its_own_flagged(vias, holes, tht, change):
-    """Review Focus 2: a via of the pin's net through its layer whose centre lies inside its copper, or the pin's own
-    plated hole, is a via of its own only where it reaches another plate of the pin's net, on another layer, covering
-    its centre: a dead end carries no loop current, so U1 is flagged as with none. So it is with a via whose centre
-    lies beside the pin, or one that does not pass its layer."""
+def test_plate_pad_pin_is_flagged_whatever_its_via(vias, holes, tht, change):
+    """A pin of a multi-pin part lying on its plate is flagged whatever its vias or plated hole: a dead end, a via
+    into a deeper plate of its net that covers it (a second cavity of that net: path_plate_pad_p4_via_in2 reads as
+    low with one), a via beside the pin or one that does not pass its layer. No measured via clears the form."""
     board = _pins_board(holes=holes, vias=vias, **change)
     if tht:
         board = replace(board, pads=[replace(p, drill=0.3 * MM, layers=("F.Cu", "In1.Cu", "In2.Cu", "B.Cu"))
@@ -1947,28 +1947,28 @@ def test_plate_pad_pin_with_no_via_of_its_own_flagged(vias, holes, tht, change):
     (u1,) = ports
     assert u1.kind == "load" and u1.nodes
     assert kept == [replace(u1, plate_pads=("1",))]
-    assert notes == ["U1 (load): its VDD pad 1 lies on the VDD plate on F.Cu with no via of its own "
+    assert notes == ["U1 (load): its VDD pad 1 lies on the VDD plate on F.Cu "
                      + PLATE_TAIL.format(paths.plate_pad_miss())]
 
 
 def test_plate_pad_mixed_pins_flagged():
-    """Review Focus 3: a multi-pin part with one rail pin on the plate without a via and another rail pin with one
-    is flagged (conservative: that pin's share of the current is in the form), the note naming the pin with none. Pin 4's
-    via goes into the In2 VDD plate; pin 5 has none."""
+    """Review Focus 3, as it now stands: every rail pin of a multi-pin part lying on its plate is named, with a via or
+    without. Pin 4's via goes into the In2 VDD plate and it is named with pins 1 and 5, which have none: a via does not
+    clear the form."""
     pins = [*U1_PINS, _pin("U1", "4", "VDD", -3, 1.5), _pin("U1", "5", "VDD", -3, -1.5)]
     board = _pins_board(pins, holes=[_antipad(-3, 1.5)], vias=[_via("VDD", -3, 1.5, "F.Cu", "In2.Cu")], **_deep())
     ports, kept, notes = _plate_flagged(board, PINS_SPEC)
     (u1,) = ports
-    assert kept == [replace(u1, plate_pads=("1", "5"))]
-    assert notes == ["U1 (load): its VDD pads 1, 5 lie on the VDD plate on F.Cu with no via of their own "
+    assert kept == [replace(u1, plate_pads=("1", "4", "5"))]
+    assert notes == ["U1 (load): its VDD pads 1, 4, 5 lie on the VDD plate on F.Cu "
                      + PLATE_TAIL.format(paths.plate_pad_miss())]
 
 
 @pytest.mark.parametrize("other", [False, True], ids=["relief-pad-alone", "and-a-pad-on-solid-copper"])
 def test_plate_pad_relief_pad_named_once(other):
     """Review Focus 4: a pad already in the relief form (U1's VDD pin 1 in a thermal relief stored in the plate's
-    fill: it touches its plate, with no via of its own) is named once, by the relief CAUTION alone: no plate-pad note
-    for it. Another VDD pin of U1 on solid plate copper with no via is the plate-pad form's, named by its note alone."""
+    fill: it touches its plate) is named once, by the relief CAUTION alone: no plate-pad note
+    for it. Another VDD pin of U1 on solid plate copper is the plate-pad form's, named by its note alone."""
     pins = [*U1_PINS, *([_pin("U1", "4", "VDD", -3, 2.0)] if other else [])]
     board = _pins_board(pins, holes=[["F.Cu", -3.62, -0.62, -2.38, 0.62]], fill_tracks=SPOKES)
     ports, kept, notes = _plate_flagged(board, PINS_SPEC)
@@ -1978,13 +1978,13 @@ def test_plate_pad_relief_pad_named_once(other):
         assert kept == ports and notes == []
         return
     assert kept == [replace(u1, plate_pads=("4",))]
-    assert notes == ["U1 (load): its VDD pad 4 lies on the VDD plate on F.Cu with no via of its own "
+    assert notes == ["U1 (load): its VDD pad 4 lies on the VDD plate on F.Cu "
                      + PLATE_TAIL.format(paths.plate_pad_miss())]
 
 
 def test_plate_pad_ref_pin_on_ref_plate_flagged():
-    """Review Focus 5: a reference-net pin of a multi-pin part lying on a reference plate on its mounting layer with
-    no via of its own is flagged like a rail pin. The F.Cu GND plate over the In1 VDD plate: U1's GND pin 1 lies in
+    """Review Focus 5: a reference-net pin of a multi-pin part lying on a reference plate on its mounting layer is
+    flagged like a rail pin. The F.Cu GND plate over the In1 VDD plate: U1's GND pin 1 lies in
     the GND plate, its VDD pins 2 and 3 each in a clearance of it with a VDD via into In1."""
     pins = [_pin("U1", "1", "GND", -3, 0), _pin("U1", "2", "VDD", -1, 0), _pin("U1", "3", "VDD", -1, 1.5)]
     board = _spokes_board(zones=[["GND", "F.Cu", -10, -5, 10, 5], ["VDD", "In1.Cu", -10, -5, 10, 5]], tracks=[],
@@ -1993,14 +1993,14 @@ def test_plate_pad_ref_pin_on_ref_plate_flagged():
     (u1,) = ports
     assert u1.kind == "load" and [n.net for n in u1.nodes] == ["VDD", "VDD"]
     assert kept == [replace(u1, plate_pads=("1",))]
-    assert notes == ["U1 (load): its GND pad 1 lies on the GND plate on F.Cu with no via of its own "
+    assert notes == ["U1 (load): its GND pad 1 lies on the GND plate on F.Cu "
                      + PLATE_TAIL.format(paths.plate_pad_miss())]
 
 
 def test_plate_pad_one_clause_per_net():
     """A port with pads of both nets in the form gets one CAUTION, one clause per net (spec.net first) joined with
     "and", as the relief form's: F.Cu holds a VDD plate (x < 0, over In1 GND) and a GND plate (x > 0.2 mm, over In1
-    VDD); U1's VDD pin 1 lies on the first, its GND pin 2 on the second, neither with a via of its own, and its GND pin
+    VDD); U1's VDD pin 1 lies on the first, its GND pin 2 on the second, and its GND pin
     3 (in a clearance of the VDD plate) has a GND via into In1."""
     zones = [["VDD", "F.Cu", -10, -5, 0, 5], ["GND", "F.Cu", 0.2, -5, 10, 5], ["GND", "In1.Cu", -10, -5, 0, 5],
              ["VDD", "In1.Cu", 0.2, -5, 10, 5]]
@@ -2009,8 +2009,8 @@ def test_plate_pad_one_clause_per_net():
     ports, kept, notes = _plate_flagged(board, PINS_SPEC)
     (u1,) = ports
     assert kept == [replace(u1, plate_pads=("1", "2"))]
-    assert notes == ["U1 (load): its VDD pad 1 lies on the VDD plate on F.Cu with no via of its own and its GND pad 2 "
-                     "lies on the GND plate on F.Cu with no via of its own "
+    assert notes == ["U1 (load): its VDD pad 1 lies on the VDD plate on F.Cu and its GND pad 2 "
+                     "lies on the GND plate on F.Cu "
                      + PLATE_TAIL.format(paths.plate_pad_miss())]
 
 
