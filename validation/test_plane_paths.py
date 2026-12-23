@@ -112,7 +112,7 @@ def test_path_cases_recorded():
     path_on_plate_gnd_vias and path_on_plate_via_in_pad held out), the 4 known-limit ones (rulings R8.7, R10.2) and the
     DC deck. The held-out cases (written and
     solved before the fixes they test were scored: rulings R8.5, R8.6) say so in their description."""
-    assert set(validated.REQUIRED_PATHS) <= set(GATED)
+    assert set(validated.REQUIRED_PATHS) <= set(GATED) and validated.TOL_MEAN["9"] == TOL_MEAN  # the gate's mean
     assert "path_bridge_two_nets" in GATED and DC_DECK in PATHS and PATHS[DC_DECK]["reference_r_ohm"] > 0
     assert set(KNOWN_LIMIT) <= set(PATHS) and set(HELD_OUT) <= set(PATHS)
     assert len(GATED) == 9 + 4 + 8 + 3 and len(KNOWN_LIMIT) == 4

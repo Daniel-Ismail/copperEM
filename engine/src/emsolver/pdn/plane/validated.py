@@ -46,7 +46,7 @@ not come from the 2D solver (geometry in CASE_GEOMETRY):
   (a bridge), a decap on islands of both nets (controller addition 5: these two fit the time) and a mixed port, a
   decap with a VDD via whose GND pad reaches its plate through a track (path_mixed_gnd_trace, ruling R8.9); path_l,
   the islands and bridges of paths.find_islands / find_bridges in the network (path_z). REQUIRED_PATHS must be
-  there. Tolerance 15 %.
+  there. Tolerance 15 % per row and, as the suite, 8 % on the mean |error| of the rows (TOL_MEAN).
 
 Reduced: fewer frequencies (each more than 5 % in f from every peak and dip of its reference, checked when the
 references are made), one port pair, one shape (the L) and no peak search; the mesh is the one the validation suite
@@ -120,6 +120,7 @@ H_FASTHENRY = 0.5e-3  # m: cases 5 and 5b's mesh (auto_h / 2 on their boards, wh
 MM = 1e-3
 TOL = {"1": 0.01, "2": 0.03, "3": 0.02, "4": 0.03, "4b": 0.15, "5": 0.20, "5b": 0.20, "8": 0.01,  # spec §8
        "9": 0.15}  # the copper-path plan's FastHenry path gate (Task 5)
+TOL_MEAN = {"9": 0.08}  # case 9's mean |error| over its rows: validation/test_plane_paths.py's TOL_MEAN
 TIED_SECTION = "tied_cases"  # R11.11's barrel-tied FastHenry references (the model's own strips; the suite's)
 PHYS_SECTION = "phys_cases"  # case 5's FastHenry references on the physical copper in mount_l_cases.json (R20.5)
 # case 5: the decap cases the sign-off rests on (mount_l_validated's REQUIRED_CASES), tied and near, and the demo's
@@ -737,8 +738,13 @@ def case_9(_refs: dict) -> tuple[float, str]:
     if missing:
         return math.inf, f"required FastHenry case(s) missing: {', '.join(missing)}"
     rows = [r for n in REQUIRED_PATHS for r in path_rows(got[n], H_FASTHENRY)]
-    return _worst([(err, f"{what}: 2D {l2d * 1e12:.1f} pH vs FastHenry {ref * 1e12:.1f} pH")
-                   for err, what, l2d, ref in rows])
+    worst = _worst([(err, f"{what}: 2D {l2d * 1e12:.1f} pH vs FastHenry {ref * 1e12:.1f} pH")
+                    for err, what, l2d, ref in rows])
+    mean = float(np.mean([r[0] for r in rows]))
+    if worst[0] <= TOL["9"] and mean > TOL_MEAN["9"]:  # every row within the band (a NaN row fails as itself)
+        return math.inf, (f"mean |error| {100 * mean:.2f} % over the {len(rows)} rows of the required path cases, "
+                          f"tolerance {100 * TOL_MEAN['9']:g} %")
+    return worst
 
 
 def case_8(refs: dict) -> tuple[float, str]:
@@ -850,10 +856,11 @@ def plane_model_validated() -> tuple[bool, str]:
 @functools.cache
 def paths_validated() -> tuple[bool, str]:
     """(True, summary) while case 9 (PATH_CASE_ORDER: the copper-path plan's FastHenry path cases, REQUIRED_PATHS in
-    mount_l_cases.json "path_cases") is within its tolerance (TOL["9"]), else (False, "case 9: <reason>"). Fails
-    closed as plane_model_validated: a missing required case, a reference not finite and > 0, a result not finite, or
-    any error while computing it is False with the case named. It reads no plane_cases.json entry. Cached per
-    process. A run waits on it only when it has path islands or bridges (ruling R5.3)."""
+    mount_l_cases.json "path_cases") is within its tolerance (TOL["9"] per row, TOL_MEAN["9"] on their mean), else
+    (False, "case 9: <reason>"). Fails closed as plane_model_validated: a missing required case, a reference not
+    finite and > 0, a result not finite, or any error while computing it is False with the case named. It reads no
+    plane_cases.json entry. Cached per process. A run waits on it only when it has path islands or bridges (ruling
+    R5.3)."""
     return _gate(PATH_CASE_ORDER, {})
 
 

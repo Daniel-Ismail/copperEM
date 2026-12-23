@@ -461,6 +461,7 @@ def test_gate_tolerances_fixed_in_code():
     reduced cases use no looser one; the FastHenry cases it requires."""
     assert validated.TOL == {"1": 0.01, "2": 0.03, "3": 0.02, "4": 0.03, "4b": 0.15, "5": 0.20, "5b": 0.20,
                              "8": 0.01, "9": 0.15}
+    assert validated.TOL_MEAN == {"9": 0.08}  # case 9's mean |error|, as test_plane_paths.py's TOL_MEAN
     assert validated.REQUIRED_PATHS == (  # Task 5 step 3, controller addition 5 and ruling R8.9 (the mixed port)
         *(f"path_strip_w{w}_h{h}" for w in ("0.2", "0.5", "2") for h in ("0.1", "0.2", "0.4")), "path_pour_4via",
         "path_two_decaps", "path_bridge_split_plane", "path_both_nets", "path_mixed_gnd_trace")

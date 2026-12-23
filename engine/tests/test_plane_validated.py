@@ -160,6 +160,32 @@ def test_case_9_outside_its_tolerance_fails(stubbed):
     assert validated.TOL["9"] == 0.15 and not ok and why.startswith("case 9: path_pour_4via R1") and "16.00 %" in why
 
 
+def _path_rows(stubbed, err: float) -> None:
+    """Case 9 for real on stubbed path rows: each required path case one row `err` off."""
+    stubbed.setattr(validated, "path_rows", lambda case, _h: [(err, f"{case['geometry']['name']} R1", 1.0, 1.0)])
+    stubbed.setitem(validated.CASES, "9", validated.case_9)
+
+
+def test_case_9_holds_the_suites_mean(stubbed):
+    """Case 9 holds the suite's mean |error| too (TOL_MEAN["9"], 8 %, validation/test_plane_paths.py's), over the rows
+    of REQUIRED_PATHS: every row 10 % off (each within the 15 % band) fails the path gate, naming the mean; 7 %
+    passes; a row past the band fails as itself."""
+    assert validated.TOL_MEAN == {"9": 0.08}
+    _path_rows(stubbed, 0.10)
+    ok, why = paths_validated()
+    n = len(validated.REQUIRED_PATHS)
+    want = f"case 9: mean |error| 10.00 % over the {n} rows of the required path cases, tolerance 8 %"
+    assert not ok and why == want, why
+    _clear()
+    _path_rows(stubbed, 0.07)
+    ok, why = paths_validated()
+    assert ok and why.startswith("case 9 within tolerance") and "(7.00 %, tolerance 15 %)" in why, why
+    _clear()
+    _path_rows(stubbed, 0.16)  # a row past the band fails on itself, before the mean
+    ok, why = paths_validated()
+    assert not ok and why.startswith("case 9: path_") and why.endswith("(16.00 %, tolerance 15 %)"), why
+
+
 def test_case_9_nan_fails(stubbed):
     stubbed.setitem(validated.CASES, "9", lambda _refs: (math.nan, "path_strip_w2_h0.1 R1: 2D nan pH"))
     ok, why = paths_validated()
