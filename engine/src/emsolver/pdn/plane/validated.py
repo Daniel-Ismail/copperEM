@@ -113,7 +113,7 @@ from .direct import z_cells_direct, z_vias_direct
 from .mesh import PlaneSystem, auto_h, build_system
 from .nearfield import near_correction
 from .network import port_columns, z_board, z_elements, z_in
-from .paths import PathIsland, find_bridges, find_islands, find_reliefs
+from .paths import PathIsland, find_bridges, find_islands, find_plate_pads, find_reliefs
 from .physics import y_shunt
 from .ports import Port, Stitch, ViaNode, find_ports
 
@@ -551,6 +551,15 @@ def path_reliefs(case: dict) -> dict[str, tuple[str, ...]]:
     board, spec, cavs, every, _, islands = _path_ports(case)
     ports, _ = find_reliefs(board, spec, cavs, every[:len(case["geometry"]["ports"])], islands)
     return {p.name: p.relief for p in ports if p.relief}
+
+
+def path_plate_pads(case: dict) -> dict[str, tuple[str, ...]]:
+    """The ports of a path case in the plate-pad form (paths.find_plate_pads on find_reliefs' ports, as the plane run
+    classifies its own), each with its plate pads."""
+    board, spec, cavs, every, _, islands = _path_ports(case)
+    ports, _ = find_reliefs(board, spec, cavs, every[:len(case["geometry"]["ports"])], islands)
+    ports, _ = find_plate_pads(board, spec, cavs, ports)
+    return {p.name: p.plate_pads for p in ports if p.plate_pads}
 
 
 def _deck_branch(br: Branches | None) -> Branches | None:

@@ -769,6 +769,92 @@ def test_relief_in_the_fill_holds_the_rail_through_the_run(fresh, demo_dc):
     assert got[False][0] == "PASS"
 
 
+# the plate-pad form as a rail: the parts of _in_fill_rail with no relief (C1 and the VRM U5 two-pad parts, each with
+# its VDD pad on solid F.Cu VDD plate copper and its GND pad's two vias into the In1 GND plate) and the load U1 with a
+# third pad, a GND pad with two vias of its own (`third`): U1 then has no body strip, and its VDD pad lies on the plate
+# with no via of its own
+def _plate_pad_rail(third=True):
+    from emsolver.pdn.plane import validated
+
+    parts = [("C1", -3, 0, -1, 0), ("U1", 4, 0, 5.5, 0), ("U5", 4, 3, 5.5, 3)]  # ref, VDD pad xy, GND pad xy
+    gnd = [(gx, gy) for *_, gx, gy in parts] + ([(5.5, -1.5)] if third else [])
+    geo = {"name": "rail_plate_pad", "stack": {"t_mm": 0.035, "gaps_mm": [0.2, 0.2, 0.2]},
+           "zones": [["VDD", "F.Cu", -10, -5, 10, 5], ["GND", "In1.Cu", -10, -5, 10, 5]], "steer": [],
+           "holes": [["F.Cu", gx - 0.62, gy - 0.62, gx + 0.62, gy + 0.62] for gx, gy in gnd], "tracks": [],
+           "pads": [p for ref, vx, vy, gx, gy in parts for p in ([ref, "1", "VDD", "F.Cu", vx, vy, 1.0, 1.0],
+                                                     [ref, "2", "GND", "F.Cu", gx, gy, 1.0, 1.0])]
+           + ([["U1", "3", "GND", "F.Cu", 5.5, -1.5, 1.0, 1.0]] if third else []),
+           "vias": [["GND", gx, gy + dy, 0.2, 0.4, "F.Cu", "In1.Cu"] for gx, gy in gnd for dy in (-0.25, 0.25)]}
+    return validated.path_board({"geometry": geo})
+
+
+PLATE_PAD_SPEC_ARGS = ("VDD", 1.0, "U5", [("U1", 1.0)])
+PLATE_PAD_DECAPS = [Decap("C1 100n 0402", 1, 100e-9, 0.02, 0.5e-9, 0.9, "datasheet", True, ("C1",))]
+
+
+def test_plate_pad_port_is_marked_through_the_run(fresh, demo_dc):
+    """The plane run's wiring of the plate-pad form: _paths classifies its kept ports after the relief form
+    (paths.find_plate_pads), so U1 (three pads: no body strip; its VDD pad on the plate with no via of its own)
+    keeps its vias, carries Port.plate_pads and its CAUTION is among the run's warnings; _port_rows gives its row
+    "plate_pads" (a row with none has no such key), and report.verdict reads NOT SIGNED OFF naming U1 where the same
+    rail with U1 a two-pad part reads PASS (every other hold reason cleared alike)."""
+    from emsolver.pdn.plane.paths import plate_pad_miss
+    from emsolver.project import RailSpec
+    from emsolver.report import verdict
+
+    spec = RailSpec(*PLATE_PAD_SPEC_ARGS, port_ref="U1")
+    board = _plate_pad_rail()
+    cavities, _ = pr.find_cavities(board, "VDD", "GND")
+    ports, stitches, port_notes = pr.find_ports(board, spec, cavities, ["C1"])
+    kept, islands, gate, _, notes = pr._paths(board, spec, cavities, ports, stitches, port_notes)
+    assert islands == [] and gate is None  # every port on its own vias: no island, no path gate
+    by = {p.ref: p for p in kept}
+    assert {ref: p.plate_pads for ref, p in by.items()} == {"C1": (), "U1": ("1",), "U5": ()}
+    assert by["U1"] == dataclasses.replace(next(p for p in ports if p.ref == "U1"), plate_pads=("1",))
+    assert [n for n in notes if "with no via of its own" in n] == [(
+        "U1 (load): its VDD pad 1 lies on the VDD plate on F.Cu with no via of its own and the part has no body strip: "
+        "the 2D model leaves out the plate copper from such a pad to where the return current enters the planes and "
+        f"reads that form low against FastHenry ({plate_pad_miss()}), so the rail is not signed off on it")]
+    rows = {r["ref"]: r for r in pr._port_rows(kept, islands, {})}
+    assert rows["U1"]["plate_pads"] == ["1"] and "plate_pads" not in rows["C1"] and "plate_pads" not in rows["U5"]
+    dc = dataclasses.replace(demo_dc, passed=True)
+    got = {}
+    for third in (True, False):
+        r = pr.run_pdn_plane(_plate_pad_rail(third), spec, PLATE_PAD_DECAPS, VRM, 10.0, F_MAX)
+        rows = {p["ref"]: p for p in r.ports}
+        assert r.model == "2d" and set(rows) == {"C1", "U1", "U5"} and r.markers.get("M1") is None
+        assert [ref for ref, p in rows.items() if p.get("plate_pads")] == (["U1"] if third else [])
+        assert any(w.startswith("U1 (load): its VDD pad 1 lies on the VDD plate on F.Cu with no via of its own")
+                   and w.severity == CAUTION for w in r.warnings) == third
+        got[third] = verdict([], dc, dataclasses.replace(r, unconfirmed=[]), "validated", class_confirmed=True)
+    assert got[True] == ("NOT SIGNED OFF", ("Checks pass, but U1 has a pad on its plate with no via of its own, a "
+                                            f"form the 2D model reads low against FastHenry ({plate_pad_miss()})."))
+    assert got[False][0] == "PASS"
+
+
+def test_plate_pad_changes_no_z(fresh):
+    """The plate-pad rule is a classifier only (Global Constraints): the flagged rail's Z_board, Z_in and its band
+    are bit-identical with find_plate_pads run and with it replaced by one that flags nothing, and so is every port
+    row but for U1's "plate_pads" and every warning but for its CAUTION."""
+    from emsolver.project import RailSpec
+
+    spec = RailSpec(*PLATE_PAD_SPEC_ARGS, port_ref="U1")
+    f = np.array([1e6, 3e7, 1e8])
+    flagged = pr.run_pdn_plane(_plate_pad_rail(), spec, PLATE_PAD_DECAPS, VRM, 10.0, F_MAX)
+    zb_flagged = pr.curve_for(flagged, "U1").zb_at(f, (1.0,))[1.0]
+    pr.clear_cache()
+    fresh.setattr(pr, "find_plate_pads", lambda board, spec, cavities, ports: (ports, []))
+    plain = pr.run_pdn_plane(_plate_pad_rail(), spec, PLATE_PAD_DECAPS, VRM, 10.0, F_MAX)
+    zb_plain = pr.curve_for(plain, "U1").zb_at(f, (1.0,))[1.0]
+    assert [(p["ref"], p.get("plate_pads")) for p in flagged.ports] == [("C1", None), ("U1", ["1"]), ("U5", None)]
+    assert zb_flagged.shape == (3, 3, 3) and np.array_equal(zb_flagged, zb_plain)
+    for k in ("f", "z", "z_lo", "z_hi"):
+        assert np.array_equal(getattr(flagged, k), getattr(plain, k)), k
+    assert [{k: v for k, v in p.items() if k != "plate_pads"} for p in flagged.ports] == plain.ports
+    assert [w for w in flagged.warnings if "no via of its own" not in w] == plain.warnings
+    assert len(flagged.warnings) == len(plain.warnings) + 1
+
+
 def test_mixed_port_whose_branch_falls_back_reads_as_a_vias_port(fresh):
     """A mixed port whose branch fails the checks of every computed branch (branch._own_side through _checked; here
     an l that is singular) takes the documented fallback, never an exception: the flat MOUNTING_L branch at its nodes

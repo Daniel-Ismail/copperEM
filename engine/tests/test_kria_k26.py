@@ -195,7 +195,10 @@ def test_every_regulator_and_decap_is_in_the_plane_model(board, project):
     tracks) are "path" ports, their vias in series with that island. Ruling R8.7: J_SOM240_1's rail pads C59, C60 and
     D60 join the F.Cu SOM_5V0 fill only through thermal spokes (its pads A59, A60 and B60 sit on copper that holds
     SOM_5V0 vias), the relief form the 2D model reads low against FastHenry: that port alone is flagged, with a CAUTION
-    (report.verdict then holds SOM_5V0 at NOT SIGNED OFF, never PASS); C46's and C56's GND tracks are not reliefs."""
+    (report.verdict then holds SOM_5V0 at NOT SIGNED OFF, never PASS); C46's and C56's GND tracks are not reliefs. No
+    port is in the plate-pad form (paths.find_plate_pads): the parts with no body strip, J_SOM240_1, U17 and J12, have
+    no pad of the rail or GND lying on its plate on their mounting layer, and the links R161, R162 and R156 have no
+    GND pad (their return enters the planes under their pads)."""
     links = {"SOM_5V0": "R161", "PS_3V3": "R162", "PS_1V2": "R156"}
     mixed = {"SOM_5V0": "J_SOM240_1", "PS_3V3": "C46", "PS_1V2": "C56"}
     reliefs = {"SOM_5V0": {"J_SOM240_1": ["C59", "C60", "D60"]}, "PS_3V3": {}, "PS_1V2": {}}
@@ -214,6 +217,8 @@ def test_every_regulator_and_decap_is_in_the_plane_model(board, project):
         assert {ref: p["relief"] for ref, p in kept.items() if p.get("relief")} == reliefs[spec.net], spec.net
         flagged = [(w.severity, w.split(" ")[0]) for w in r.warnings if "only through a thermal relief" in w]
         assert flagged == [("caution", ref) for ref in reliefs[spec.net]], spec.net
+        assert [ref for ref, p in kept.items() if p.get("plate_pads")] == [], spec.net
+        assert [w for w in r.warnings if "with no via of its own" in w or "with no via of their own" in w] == []
 
 
 @pytest.mark.perf  # ruling R8.3

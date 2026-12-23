@@ -170,6 +170,30 @@ def test_relief_port_holds_validation(demo_pdn_2d):
     assert validation_status({}, {"VDD": held}) == f"unvalidated: PDN VDD: {refs} {verb} through a thermal relief"
 
 
+def test_plate_pad_port_holds_validation(tmp_path, demo_board, demo_dc, demo_pdn_2d):
+    """A PDN result with a port in the plate-pad form (a PdnResult.ports row with "plate_pads",
+    paths.find_plate_pads) is not validated: the reason names the net and the parts once each (plate_pad_held), after
+    the relief form's. The manifest's ports rows carry "plate_pads" only where it is set (PORT_FIELDS)."""
+    from emsolver.results import PORT_FIELDS, plate_pad_held, save_results
+
+    project = load_project(ROOT / "examples" / "demo" / "demo.project.toml")
+    net = project.rails[0].net
+    rows = [dict(p) for p in demo_pdn_2d.ports]
+    clean = dataclasses.replace(demo_pdn_2d, ports=rows, unconfirmed=[], warnings=[])
+    assert "plate_pads" in PORT_FIELDS and validation_status({}, {"VDD": clean}) == "validated"
+    refs = list(dict.fromkeys(r["ref"] for r in rows[:2]))
+    held = dataclasses.replace(clean, ports=[{**rows[0], "plate_pads": ["1"]}, {**rows[1], "plate_pads": ["2"]},
+                                             *rows[2:]])
+    assert validation_status({}, {"VDD": held}) == f"unvalidated: PDN VDD: {plate_pad_held(refs)}"
+    both = dataclasses.replace(held, ports=[{**held.ports[0], "relief": ["3"]}, *held.ports[1:]])
+    assert validation_status({}, {"VDD": both}) == (f"unvalidated: PDN VDD: {rows[0]['ref']} reaches its plate "
+                                                    f"through a thermal relief; PDN VDD: {plate_pad_held(refs)}")
+    m = json.loads(save_results(tmp_path / "plate", project, demo_board, {net: demo_dc}, {net: held}).read_text())
+    got = m["rails"][net]["pdn"]["ports"]
+    assert [p.get("plate_pads") for p in got[:2]] == [["1"], ["2"]] and all("plate_pads" not in p for p in got[2:])
+    assert f"PDN {net}: {plate_pad_held(refs)}" in m["validation_status"]
+
+
 def test_manifest_fullwave_entry(tmp_path, demo_board, demo_dc, demo_pdn_2d):
     """Spec §6.6, §10: the manifest records the full-wave check's hash and verdict: mode, stale, whether it set the
     sign-off curve (and which engine did where, as frequency ranges), f_lo, the comparison (pass/flag, peaks, worst

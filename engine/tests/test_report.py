@@ -298,6 +298,47 @@ def test_rail_with_a_relief_port_is_not_signed_off(demo_board, demo_dc, demo_pdn
     assert verdict([], dc, over, "validated", class_confirmed=True)[0] == "FAIL"
 
 
+def test_plate_pad_row_and_verdict(demo_board, demo_dc, demo_pdn):
+    """The plate-pad form (a PdnResult.ports row with "plate_pads": a part with no body strip whose pad lies on its
+    plate with no via of its own, paths.find_plate_pads) is never PASS: NOT SIGNED OFF, the reason naming the parts
+    (results.plate_pad_held, once each) and the 2D model's miss on the form's FastHenry cases (paths.plate_pad_miss),
+    after the relief form's reason; a FAIL stays FAIL. validation_status is not validated, naming the net and the
+    parts; pdn_hold_reasons holds the verdict's words. The same rail with no such row passes."""
+    from emsolver.pdn.plane.paths import plate_pad_miss, relief_miss
+    from emsolver.report import pdn_hold_reasons
+    from emsolver.results import plate_pad_held, validation_status
+
+    assert plate_pad_held(["U1"]) == plate_pad_held(["U1", "U1"]) == "U1 has a pad on its plate with no via of its own"
+    assert plate_pad_held(["U1", "J2", "U1"]) == "U1, J2 have pads on their plates with no via of their own"
+    _, dc, pdn = _clean(demo_board, demo_dc, demo_pdn)
+    row = {"name": "U1", "kind": "load", "ref": "U1", "xy_mm": [0.0, 0.0], "layer": "F.Cu", "n_vias": 4,
+           "connection": "vias"}
+    assert verdict([], dc, replace(pdn, ports=[row]), "validated", class_confirmed=True)[0] == "PASS"
+    assert validation_status({}, {"VDD": replace(pdn, ports=[row])}) == "validated"
+    held = replace(pdn, ports=[{**row, "plate_pads": ["1"]}, {**row, "name": "C9", "ref": "C9", "kind": "decap"},
+                               {**row, "name": "J2", "ref": "J2", "plate_pads": ["3", "4"]}])
+    words = ("U1, J2 have pads on their plates with no via of their own, a form the 2D model reads low against "
+             f"FastHenry ({plate_pad_miss()})")
+    w, why = verdict([], dc, held, "validated", class_confirmed=True)
+    assert (w, why) == ("NOT SIGNED OFF", f"Checks pass, but {words}.")
+    assert pdn_hold_reasons(held, "validated") == [words]
+    assert validation_status({}, {"VDD": held}) == ("unvalidated: PDN VDD: U1, J2 have pads on their plates with no "
+                                                    "via of their own")
+    one = replace(pdn, ports=[{**row, "plate_pads": ["1"]}])
+    one_words = ("U1 has a pad on its plate with no via of its own, a form the 2D model reads low against FastHenry "
+                 f"({plate_pad_miss()})")
+    assert verdict([], dc, one, "validated", class_confirmed=True)[1] == f"Checks pass, but {one_words}."
+    both = replace(pdn, ports=[{**row, "name": "J1", "ref": "J1", "relief": ["C59"]}, {**row, "plate_pads": ["1"]}])
+    relief_words = ("J1 reaches its plate through a thermal relief, a form the 2D model reads low against FastHenry "
+                    f"({relief_miss()})")
+    assert pdn_hold_reasons(both, "validated") == [relief_words, one_words]
+    assert validation_status({}, {"VDD": both}) == ("unvalidated: PDN VDD: J1 reaches its plate through a thermal "
+                                                    "relief; PDN VDD: U1 has a pad on its plate with no via of its own")
+    assert verdict([], replace(dc, passed=False), held, "validated", class_confirmed=True)[0] == "FAIL"
+    over = replace(held, markers={**held.markers, "M1": (5e7, 0.07)})
+    assert verdict([], dc, over, "validated", class_confirmed=True)[0] == "FAIL"
+
+
 def test_pdn_hold_reasons_are_the_verdicts_words(demo_board, demo_spec, demo_dc, demo_pdn):
     """Ruling R10.3: report.pdn_hold_reasons gives the reasons that hold a rail's PDN result from a sign-off in
     verdict's own words and order (the pdn wire sends them as `hold`, so the app cannot drift from the report): a live

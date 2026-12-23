@@ -230,7 +230,14 @@ from .network import (
     z_elements,
     z_in,
 )
-from .paths import PathIsland, find_bridges, find_islands, find_reliefs, path_nets
+from .paths import (
+    PathIsland,
+    find_bridges,
+    find_islands,
+    find_plate_pads,
+    find_reliefs,
+    path_nets,
+)
 from .ports import Port, Stitch, ViaNode, _roles, find_ports
 from .threads import capped, pmap, start, workers
 from .validated import fullwave_validated, paths_validated, plane_model_validated
@@ -573,11 +580,14 @@ def _paths(board: Board, spec: RailSpec, cavities: list[Cavity], ports: list[Por
       no island it keeps its flat mounting fallback (the addendum's "When it fails"), find_islands' note saying so;
     - a port its islands connect has connection "path" and find_ports' note on it (not locally connected) is dropped;
       a port in the relief form (any connection form: a pad on a relief island, or a pad on its plate whose joint
-      is a relief) has Port.relief (paths.find_reliefs, rulings R8.7, R8.11, R10.2: its rail is not signed off);
+      is a relief) has Port.relief (paths.find_reliefs, rulings R8.7, R8.11, R10.2: its rail is not signed off),
+      and then a port in the plate-pad form (a part with no body strip whose pad lies on its plate with no via of its
+      own, a relief pad aside) has Port.plate_pads (paths.find_plate_pads: its rail is not signed off either);
     - islands: the kept ports' islands, then the bridges among the kept ports and islands;
     - the path gate: paths_validated started beside the rest of the build (threads.start) where islands is not
       empty, else None (R5.4: an island-free run never calls it);
-    - notes: find_islands', find_reliefs' and find_bridges' notes (every island's, relief port's and bridge's)."""
+    - notes: find_islands', find_reliefs', find_plate_pads' and find_bridges' notes (every island's, relief port's,
+      plate-pad port's and bridge's)."""
     found, notes = find_islands(board, spec, cavities, ports)
     need = path_nets(board, spec, cavities, ports)
     have: dict[str, set[str]] = {}
@@ -592,11 +602,12 @@ def _paths(board: Board, spec: RailSpec, cavities: list[Cavity], ports: list[Por
     said = {text for p in ports if p.name in on for text in p.notes}
     ports = [replace(p, connection="path") if p.name in on else p for p in ports if p.name not in drop]
     ports, relief_notes = find_reliefs(board, spec, cavities, ports, islands)
+    ports, plate_notes = find_plate_pads(board, spec, cavities, ports)
     bridges, bridge_notes = find_bridges(board, spec, cavities, ports, stitches, islands)
     if bridges and gate is None:
         gate = start(paths_validated)
     return (ports, [*islands, *bridges], gate, [n for n in port_notes if n not in said],
-            [*notes, *relief_notes, *bridge_notes])
+            [*notes, *relief_notes, *plate_notes, *bridge_notes])
 
 
 def _both(plane: tuple[bool, str], path: tuple[bool, str]) -> tuple[bool, str]:
@@ -1354,7 +1365,8 @@ def _port_rows(ports: list[Port], islands: list[PathIsland], cols: dict[tuple[st
     (its nodes with a column) and connection ("vias", "on_plate": its pads on a plate, "path": through path islands);
     a path port also path_mm, path_r_ohm, path_l_h (over its islands, of either net: in series, so summed), entries
     (its islands' entry keys, island order) and shared_with (the refs of the other ports of `ports` on its islands);
-    a port in the relief form (Port.relief, ruling R8.7) also relief, its relief pads (report.verdict reads it)."""
+    a port in the relief form (Port.relief, ruling R8.7) also relief, its relief pads, and a port in the plate-pad
+    form (Port.plate_pads, paths.find_plate_pads) also plate_pads, those pads (report.verdict reads both)."""
     refs = {p.name: p.ref for p in ports}
     rows = []
     for p in ports:
@@ -1369,6 +1381,8 @@ def _port_rows(ports: list[Port], islands: list[PathIsland], cols: dict[tuple[st
                        entries=[n.key for isl, _ in on for n in isl.entries], shared_with=[refs[q] for q in others])
         if p.relief:
             row["relief"] = list(p.relief)
+        if p.plate_pads:
+            row["plate_pads"] = list(p.plate_pads)
         rows.append(row)
     return rows
 

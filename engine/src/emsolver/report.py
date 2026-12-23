@@ -29,12 +29,12 @@ from .pdn.fullwave.compare import source_ranges
 from .pdn.mounting import FORMULA_SOURCES
 from .pdn.fullwave.presets import PRESET_NAMES
 from .pdn.plane.run import GUARD_TOL
-from .pdn.plane.paths import relief_miss
+from .pdn.plane.paths import plate_pad_miss, relief_miss
 from .pdn.plane.validated import agreement_line, fullwave_agreement
 from .pdn.run import PdnResult
 from .pipeline import DEFAULT_VRM
 from .project import RailSpec
-from .results import relief_held, validation_status
+from .results import plate_pad_held, relief_held, validation_status
 
 MM = 1e3
 PENDING = "pending confirmation"
@@ -103,7 +103,9 @@ def verdict(findings: list[Finding], dc: DcResult, pdn: PdnResult, status: str, 
     not evaluated and the reason says why (`return_error`): never a silent fallback to the rail drop alone. A port of
     the rail's port model in the relief form (a PdnResult.ports row with "relief": a port with a pad that reaches its
     plate only through a thermal relief, whatever its connection form, paths.find_reliefs, rulings R8.7, R8.11, R10.2;
-    the 2D model reads that form low against FastHenry) makes it NOT SIGNED OFF unless FAIL, naming the port."""
+    the 2D model reads that form low against FastHenry) makes it NOT SIGNED OFF unless FAIL, naming the port; so does
+    a port in the plate-pad form (a row with "plate_pads": a part with no body strip whose pad lies on its plate with
+    no via of its own, paths.find_plate_pads; read low as well), its reason after the relief form's."""
     findings = [f for f in findings if f.rule != "GND-RISE-COMBINED"]  # information only, never in a verdict
     fails = [f for f in findings if f.severity == "fail"]
     pdn_fail = [f for f in findings if f.rule in ("PDN-TARGET", "PDN-FMAX")]
@@ -152,11 +154,14 @@ def rail_class(board: Board, spec: RailSpec, overrides: dict[str, str] | None) -
 
 def _reasons(pdn: PdnResult, status: str, *, live: bool, dc: tuple[str, ...] = (),
              class_confirmed: bool = True) -> list[str]:
-    """verdict's NOT SIGNED OFF reasons, in its order: a live board, the ports in the relief form, the DC check's
-    (`dc`), unconfirmed models, a status that is not validated, the rail net's class unconfirmed."""
+    """verdict's NOT SIGNED OFF reasons, in its order: a live board, the ports in the relief form, those in the
+    plate-pad form, the DC check's (`dc`), unconfirmed models, a status that is not validated, the rail net's class
+    unconfirmed."""
     reasons = [LIVE_REASON] if live else []
     if relief := [p["ref"] for p in pdn.ports if p.get("relief")]:
         reasons.append(f"{relief_held(relief)}, a form the 2D model reads low against FastHenry ({relief_miss()})")
+    if plate := [p["ref"] for p in pdn.ports if p.get("plate_pads")]:
+        reasons.append(f"{plate_pad_held(plate)}, a form the 2D model reads low against FastHenry ({plate_pad_miss()})")
     reasons += dc
     if pdn.unconfirmed:
         reasons.append(f"{PENDING}: {', '.join(pdn.unconfirmed)}")
@@ -169,17 +174,17 @@ def _reasons(pdn: PdnResult, status: str, *, live: bool, dc: tuple[str, ...] = (
 
 def pdn_hold_reasons(pdn: PdnResult, status: str, *, live: bool = False) -> list[str]:
     """The reasons that hold the rail's PDN result from a sign-off, within its target or not, in verdict's own words
-    and order: a live board, the ports in the relief form, unconfirmed models, a status (validation_status of the PDN
-    result alone) that is not validated. The DC check and the rail net's class are not among them (the app confirms
-    the class itself). Empty for a result that can be signed off; the pdn wire sends it as `hold` (docs/rpc.md, ruling
-    R10.3), so the app holds a rail on the report's reasons."""
+    and order: a live board, the ports in the relief form and in the plate-pad form, unconfirmed models, a status
+    (validation_status of the PDN result alone) that is not validated. The DC check and the rail net's class are not
+    among them (the app confirms the class itself). Empty for a result that can be signed off; the pdn wire sends it
+    as `hold` (docs/rpc.md, ruling R10.3), so the app holds a rail on the report's reasons."""
     return _reasons(pdn, status, live=live)
 
 
 def pdn_held(board: Board, spec: RailSpec, pdn: PdnResult, overrides: dict[str, str] | None = None) -> bool:
     """Whether the rail's PDN result cannot be signed off, within its target or not: a reason of pdn_hold_reasons (a
-    live board, a port in the relief form, unconfirmed models, a PDN result that is not validated) or the rail net's
-    class unconfirmed. The DC check and its validation do not count."""
+    live board, a port in the relief form or the plate-pad form, unconfirmed models, a PDN result that is not
+    validated) or the rail net's class unconfirmed. The DC check and its validation do not count."""
     cls = rail_class(board, spec, overrides)
     status = validation_status({}, {spec.net: pdn}, board.warnings)
     return bool(pdn_hold_reasons(pdn, status, live=board.live)) or not (cls and cls.confirmed)

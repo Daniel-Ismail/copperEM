@@ -33,6 +33,26 @@ keeps its nodes and its islands, carries Port.relief (its relief pads) and a CAU
 the form. A pad with no plate of its net on its layer (the gnd_trace form: Kria's C46, C56) is no relief, nor is a
 pad at a pour's edge (the plate's edge through the pad covers the ring at least as the plate farther out does).
 
+Plate-pad form (find_plate_pads). A pad lying on its plate (rule A) is that plate's copper: the plane model has no
+term for the plate copper between such a pad and where the return current enters the planes (the other net's vias), so
+it reads the same at every distance between them. FastHenry 3.0.1 at 100 MHz on a decap's copper, its VDD pad lying in
+the F.Cu VDD plate with no via of its own and its GND pad's two vias into the In1 GND plate, the pads 1.12, 2, 3 and 4
+mm apart (PLATE_PAD_MISS: path_plate_pad_p112, _p2, _p3, _p4, the known-limit rows of the path table): 384.24, 462.39,
+588.20 and 729.21 pH, against 327.4 pH at every pitch from the 2D chain with no body strip, -14.8 to -55.1 %, the
+optimistic side (a relief's spokes are not the cause: path_mixed_rail_spokes, 474.20 pH in FastHenry, is 462.39 pH
+with its pad solid in the plate, the pitch-2 row). A two-pad part (exactly two pads, one on the rail, one on its
+reference: branch.is_two_pad) carries its body strip in every run (branch._body_h, L'(w, h_s) x pad pitch), which more
+than covers it: 511.7, 656.5, 821.1 and 985.7 pH, 33 to 42 % above FastHenry (validated.path_l_with_body); such a part
+is never flagged. A part with more than two pads (an IC, a connector, a regulator with GND pins) has no body strip
+(its pins are tied ideally, the FastHenry multi-pin convention) and reads low. So a port is in the form where its part
+has a pad on spec.net and one on spec.ref_net, is not a two-pad part, and has a pad of either net on the port's
+mounting layer that lies on a plate of its net there (_plate_at) with no via of its own: no plated hole of its own (a
+through-hole pin) and no via of its net through that layer whose centre lies inside its copper (_own_via). A part with
+pads of one net alone (a 0R link on its plate, rule A: Kria's R161, R162, R156) takes its return under its pad and is
+not in the form; one rail pin with no via is enough (that pin's share of the current is in the form: conservative). A
+pad in Port.relief is the relief form's alone, named once. Such a port keeps its nodes and islands, carries
+Port.plate_pads and a CAUTION, and its rail is not signed off (report.verdict: NOT SIGNED OFF, FAIL stays FAIL).
+
 Copper. The island's net on every copper layer (tracks, arcs, pads, fills and via pads, as geometry.copper) inside the
 window, less the plate region of each cavity whose plate of that net lies on that layer: Cavity.poly with its holes
 that hold a via or plated hole of the net filled back (the antipads the other plate cuts around the net's own vias,
@@ -293,7 +313,7 @@ from ...model import Board, Pad
 from ...notes import CAUTION, INFO, UNVALIDATED, Note
 from ...project import RailSpec
 from ..mounting import microstrip_l_per_m
-from .branch import SPD_RTOL, unreturned
+from .branch import SPD_RTOL, is_two_pad, unreturned
 from .cavities import Cavity
 from .mesh import _attached_polys, _mm, _nearest_part
 from .physics import z_surface
@@ -2011,6 +2031,58 @@ def find_reliefs(board: Board, spec: RailSpec, cavities: list[Cavity], ports: li
                           f"against FastHenry ({relief_miss()}){unmeasured}, so the rail is not signed off on it",
                           CAUTION))
     return out, notes
+
+
+def find_plate_pads(board: Board, spec: RailSpec, cavities: list[Cavity], ports: list[Port]
+                    ) -> tuple[list[Port], list[Note]]:
+    """The plate-pad form (module docstring): `ports` (the plane run's kept ports, as find_reliefs returns them) with
+    Port.plate_pads set on each port in the form, and one CAUTION per such port naming those pads, that the part has
+    no body strip, the form's FastHenry cases and the 2D model's miss on each (plate_pad_miss). A port is in the form
+    where its part (the board's pads of port.ref)
+    - has a pad on spec.net and one on spec.ref_net (a part with pads of one net alone, a 0R link on its plate, rule A,
+      takes its return under its pad);
+    - is not a two-pad part (branch.is_two_pad, _body_h's rule: such a part carries its body strip);
+    - and has a pad of spec.net or spec.ref_net on the port's mounting layer that lies on a plate of its net there
+      (_plate_at) with no via of its own (_own_via), and that is not in Port.relief (a relief pad is the relief form's,
+      named once, by its note).
+    Any other port is returned as given. A classifier only: no port's nodes, branches or islands change."""
+    ctx = _Ctx(board, spec, cavities, ports)
+    out: list[Port] = []
+    notes: list[Note] = []
+    for port in ports:
+        pads = [q for q in board.pads if q.ref == port.ref]
+        found: dict[str, list[str]] = {}  # net -> pad numbers
+        if {spec.net, spec.ref_net} <= {q.net for q in pads} and not is_two_pad(pads, spec.net, spec.ref_net):
+            for net in dict.fromkeys((spec.net, spec.ref_net)):
+                nums = [q.number for q in pads if q.net == net and port.layer in q.layers
+                        and q.number not in port.relief and _plate_at(ctx, q, net, port.layer)
+                        and not _own_via(ctx, q, port.layer)]
+                if nums:
+                    found[net] = list(dict.fromkeys(nums))
+        if not found:
+            out.append(port)
+            continue
+        out.append(replace(port, plate_pads=tuple(n for f in found.values() for n in f)))
+        clauses = [f"its {net} {'pad' if len(f) == 1 else 'pads'} {', '.join(f)} {'lies' if len(f) == 1 else 'lie'} "
+                   f"on the {net} plate on {port.layer} with no via of {'its' if len(f) == 1 else 'their'} own"
+                   for net, f in found.items()]
+        notes.append(Note(f"{port.name} ({port.kind}): {' and '.join(clauses)} and the part has no body strip: the 2D "
+                          "model leaves out the plate copper from such a pad to where the return current enters the "
+                          f"planes and reads that form low against FastHenry ({plate_pad_miss()}), so the rail is not "
+                          "signed off on it", CAUTION))
+    return out, notes
+
+
+def _own_via(ctx: _Ctx, pad: Pad, layer: str) -> bool:
+    """Whether `pad` has a via of its own on `layer` (module docstring, Plate-pad form): a plated hole of the pad itself
+    (a through-hole pin), or a via of its net through that layer whose centre lies inside its copper
+    (geometry.pad_polygon)."""
+    if pad.drill > 0:
+        return True
+    g = pad_polygon(pad)
+    li = ctx.st.index(layer)
+    return any(min(ctx.st.index(x) for x in v.layers) <= li <= max(ctx.st.index(x) for x in v.layers)
+               and shapely.contains_xy(g, *v.center) for v in ctx.idx.vias.get(pad.net, ()))
 
 
 def relief_miss() -> str:

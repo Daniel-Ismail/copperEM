@@ -1069,6 +1069,32 @@ def test_pdn_wire_carries_relief_and_the_reports_hold_reasons(demo_board, demo_s
     assert live["hold"] == ["solved live from KiCad (board not saved)"]
 
 
+def test_pdn_wire_carries_plate_pads_and_their_hold_reason(demo_board, demo_spec_2d, demo_pdn_2d):
+    """docs/rpc.md: a port in the plate-pad form (paths.find_plate_pads) carries `plate_pads` on pdn.result's ports[]
+    (its pads lying on their plate with no via of their own; present only where set, as in the PdnResult row, so a
+    result with none is as before) and `hold` holds the report's reason for it, in its words."""
+    from dataclasses import replace
+
+    from emsolver.pdn.plane.paths import plate_pad_miss
+    from emsolver.report import pdn_hold_reasons
+    from emsolver.results import validation_status
+    from emsolver.rpc import _pdn_wire
+
+    clean = replace(demo_pdn_2d, unconfirmed=[], warnings=[])
+    board = replace(demo_board, warnings=[])
+    got = json.loads(json.dumps(_pdn_wire(board, demo_spec_2d, clean, [], [])))
+    assert got["hold"] == [] and all("plate_pads" not in p for p in got["ports"])
+    rows = [dict(p) for p in clean.ports]
+    rows[0] = {**rows[0], "plate_pads": ["1", "3"]}
+    held = replace(clean, ports=rows)
+    got = json.loads(json.dumps(_pdn_wire(board, demo_spec_2d, held, [], [])))
+    assert got["ports"][0]["plate_pads"] == ["1", "3"] and all("plate_pads" not in p for p in got["ports"][1:])
+    status = validation_status({}, {demo_spec_2d.net: held}, board.warnings)
+    words = (f"{rows[0]['ref']} has a pad on its plate with no via of its own, a form the 2D model reads low against "
+             f"FastHenry ({plate_pad_miss()})")
+    assert got["hold"] == pdn_hold_reasons(held, status) == [words, status]
+
+
 def test_pdn_run_compat_fields():
     with Server() as s:
         b = s.call("board.open", path=str(DEMO))

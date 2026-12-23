@@ -62,7 +62,7 @@ def _pdn_entry(r: PdnResult) -> dict:
 
 
 PORT_FIELDS = ("name", "kind", "ref", "connection", "path_mm", "path_r_ohm", "path_l_h", "entries", "shared_with",
-               "relief")
+               "relief", "plate_pads")
 
 
 def relief_held(refs) -> str:
@@ -71,6 +71,16 @@ def relief_held(refs) -> str:
     refs = list(dict.fromkeys(refs))
     verb = "reaches its plate" if len(refs) == 1 else "reach their plates"
     return f"{', '.join(refs)} {verb} through a thermal relief"
+
+
+def plate_pad_held(refs) -> str:
+    """The parts whose ports are in the plate-pad form (a part with no body strip whose pad lies on its plate with no
+    via of its own, paths.find_plate_pads), named once each in their order, as a hold reason: report.verdict's words,
+    as relief_held."""
+    refs = list(dict.fromkeys(refs))
+    if len(refs) == 1:
+        return f"{refs[0]} has a pad on its plate with no via of its own"
+    return f"{', '.join(refs)} have pads on their plates with no via of their own"
 
 
 def _plane_entry(r: PdnResult) -> dict:
@@ -107,7 +117,8 @@ def validation_status(dc: dict[str, DcResult], pdn: dict[str, PdnResult], board_
     """"validated" only when no unvalidated-level condition applies; otherwise "unvalidated: "
     and every reason. Board warnings that concern one net (unfilled zones) count when that net is
     solved: a rail's net or its PDN reference net. A PDN result with a port in the relief form (a ports row with
-    "relief") is not validated either (ruling R10.3: the 2D model reads that form low against FastHenry)."""
+    "relief") is not validated either (ruling R10.3: the 2D model reads that form low against FastHenry), nor one with
+    a port in the plate-pad form (a ports row with "plate_pads", paths.find_plate_pads: read low as well)."""
     reasons = []
     solved = set(dc) | set(pdn) | {r.ref_net for r in pdn.values() if r.ref_net}
     for w in board_warnings:
@@ -127,6 +138,8 @@ def validation_status(dc: dict[str, DcResult], pdn: dict[str, PdnResult], board_
         reasons += [f"PDN {net}: {w}" for w in flagged]
         if relief := [p["ref"] for p in r.ports if p.get("relief")]:
             reasons.append(f"PDN {net}: {relief_held(relief)}")
+        if plate := [p["ref"] for p in r.ports if p.get("plate_pads")]:
+            reasons.append(f"PDN {net}: {plate_pad_held(plate)}")
     reasons = list(dict.fromkeys(reasons))
     return "validated" if not reasons else "unvalidated: " + "; ".join(reasons)
 

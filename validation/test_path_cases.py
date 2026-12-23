@@ -26,7 +26,8 @@ its plate with no via of its own, the return entering the planes at the other pa
 _p3 and _p4 draw C1's VDD pad 1.12, 2, 3 and 4 mm from its GND pad: FastHenry's L grows with the pitch, the 2D chain
 with no body strip reads the same at every pitch (no term for the plate copper between the pad and the return's
 entry), -14.8, -29.2, -44.3 and -55.1 %. A two-pad part carries its body strip in every run, which more than covers it
-(validated.path_l_with_body: above FastHenry on each), so it is not flagged; a part with no body strip reads low.
+(validated.path_l_with_body: above FastHenry on each), so it is not flagged; a part with no body strip reads low, so
+the plane run flags such a port (paths.find_plate_pads) and its rail is never signed off on it.
 path_bridge_two_nets (R3b.7 (c): the plane model sums the two crossings in series) is an ordinary gated row (ruling
 R10.1): measured -6.0 %, the model low.
 
@@ -159,8 +160,8 @@ def test_relief_form_is_a_known_limit():
     the plate's fill, a vias port on its near plate) is a known limit, not gated. Each of its rows stays outside the
     gate on the low (optimistic) side, at the miss paths.RELIEF_MISS records (the plane run's CAUTION and the verdict
     quote it); a fix that brings them within 15 % fails this test, which then moves them into GATED and lifts the
-    rule. The plane run's classifier (paths.find_reliefs) flags exactly these four decks' C1 among every path deck, so
-    the rows it flags are the rows that miss and no gated row is flagged."""
+    rule. The plane run's classifier (paths.find_reliefs) flags exactly these four decks' C1 among every path deck: it
+    flags exactly the relief rows that miss, and no gated row."""
     rows = {r[1].split(" ")[0]: r for r in _of(_rows(), RELIEF)}
     assert sorted(rows) == sorted(RELIEF)
     for name, (err, what, l2d, ref) in rows.items():
@@ -178,8 +179,10 @@ def test_plate_pad_form_is_a_known_limit():
     enters the planes: each row reads low (the optimistic side), at the miss paths.PLATE_PAD_MISS records, every one
     but the closest pitch's (PLATE_PAD_IN_BAND) outside the gate. A fix that moves them fails this test. A two-pad
     part carries its body strip in every run (branch.py _body_h), which more than covers the form: with the strip kept
-    (validated.path_l_with_body) the 2D chain is at or above FastHenry on each, so such a part is not flagged (the
-    relief classifier does not flag these decks either: test_relief_form_is_a_known_limit)."""
+    (validated.path_l_with_body) the 2D chain is at or above FastHenry on each, so such a part is not flagged: the
+    plane run's classifier of the form (paths.find_plate_pads, run after find_reliefs as the plane run runs them)
+    flags no port of any path deck, every deck's C1 being a two-pad part (nor does the relief classifier flag these
+    decks: test_relief_form_is_a_known_limit)."""
     rows = {r[1].split(" ")[0]: r for r in _of(_rows(), PLATE_PAD)}
     assert sorted(rows) == sorted(PLATE_PAD)
     print()
@@ -190,6 +193,8 @@ def test_plate_pad_form_is_a_known_limit():
         assert l2d < ref and (err > TOL_CASE) == (name not in PLATE_PAD_IN_BAND), what
         assert l2d / ref - 1 == pytest.approx(paths.PLATE_PAD_MISS[name], abs=TOL_RELIEF_MISS), what
         assert kept >= ref, what
+    flagged = {name: validated.path_plate_pads(PATHS[name]) for name in PATHS if name != DC_DECK}
+    assert {name: got for name, got in flagged.items() if got} == {}
 
 
 def _strip(name: str) -> float:
