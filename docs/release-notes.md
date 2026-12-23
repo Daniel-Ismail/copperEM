@@ -19,5 +19,7 @@ For the KiCad 10 plugin, start CopperEM and choose *Tools > Install KiCad plugin
 
 ### Licences
 
+CopperEM is free to use, also for commercial work, but may not be resold or redistributed: see `LICENSE.txt`.
+
 *Help > About* lists the third-party software in CopperEM. The `lgpl-sources` and `appimage-sources` files are the source code of
 the LGPL libraries it uses; you do not need them to run CopperEM.

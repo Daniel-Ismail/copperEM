@@ -23,6 +23,9 @@ case "$file" in
   *) echo "not an installer: $file" >&2; exit 2 ;;
 esac
 
+for f in LICENSE.txt THIRD_PARTY_NOTICES.txt; do
+  [ -s "$(dirname "$engine")/../$f" ] || { echo "smoke: $f was not installed" >&2; exit 1; }
+done
 "$engine" selftest
 echo "smoke: engine self-test passed"
 

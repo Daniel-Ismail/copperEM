@@ -17,7 +17,7 @@ if ($msi) { Run 'msiexec.exe' "/i `"$file`" /qn /norestart"; $dir = Join-Path $e
 else { Run $file '/S'; $dir = Join-Path $env:LOCALAPPDATA 'CopperEM' }
 $app = Join-Path $dir 'em-solver-app.exe'
 $engine = Join-Path $dir 'engine\emsolver.exe'
-foreach ($f in $app, $engine, (Join-Path $dir 'copperem-kicad.exe'), (Join-Path $dir 'THIRD_PARTY_NOTICES.txt')) {
+foreach ($f in $app, $engine, (Join-Path $dir 'copperem-kicad.exe'), (Join-Path $dir 'THIRD_PARTY_NOTICES.txt'), (Join-Path $dir 'LICENSE.txt')) {
   if (-not (Test-Path $f)) { Get-ChildItem $dir -ErrorAction SilentlyContinue | Out-Host; throw "$f was not installed" }
 }
 

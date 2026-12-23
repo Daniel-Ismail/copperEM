@@ -250,3 +250,8 @@ over the target.
 
 To be decided before release. The engine links only permissive libraries (NumPy, SciPy,
 Shapely, pyamg). GPL tools are never linked; they will only run as separate processes.
+
+## Licence
+
+CopperEM is free to use, also for commercial work, but it is not open source: see [`LICENSE.txt`](LICENSE.txt). Third-party
+software in it keeps its own licences (`THIRD_PARTY_NOTICES.txt` in every installation, Help > About).
