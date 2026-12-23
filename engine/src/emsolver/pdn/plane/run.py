@@ -179,7 +179,6 @@ from dataclasses import dataclass, field, replace
 
 import numpy as np
 import scipy.sparse as sp
-from scipy.spatial import cKDTree
 
 from ...constants import C0
 from ...dc import DcSetupError
@@ -218,7 +217,7 @@ from .cavities import Cavity, find_cavities
 from .direct import constant_part, z_vias_direct
 from .mesh import PlaneSystem, auto_h_of, build_system, h_floor
 from .modal import ModalModel, _positive_definite, build_modal
-from .nearfield import near_correction
+from .nearfield import near_correction, proximity_pairs
 from .network import (
     F_LEFF,
     effectiveness,
@@ -761,23 +760,11 @@ def _model(fld: _Field, f_top: float, tol: float) -> None:
 
 
 def _proximity_notes(sys: PlaneSystem) -> list[Note]:
-    """R11.4: same-cavity via pairs closer than PROXIMITY_MIN sqrt(r_p r_q) (proximity outside the validated range).
-    A pair with a path island's plate-edge entry (ViaNode.edge: a contact strip, not a barrel) is left out (R4.7)."""
-    pairs = []
-    for c in range(len(sys.cavities)):
-        nodes = {}
-        for v in sys.vias:
-            if v.cavity == c and not v.edge:
-                nodes.setdefault(v.key, v)
-        vs = list(nodes.values())
-        if len(vs) < 2:
-            continue
-        xy = np.array([v.xy for v in vs])
-        r = np.array([v.r for v in vs])
-        for p, q in sorted(cKDTree(xy).query_pairs(PROXIMITY_MIN * float(r.max()))):
-            s = math.hypot(*(xy[p] - xy[q]))
-            if s < PROXIMITY_MIN * math.sqrt(r[p] * r[q]):
-                pairs.append(f"{vs[p].key}-{vs[q].key}")
+    """R11.4: via pairs closer than PROXIMITY_MIN sqrt(r_p r_q) whose proximity term is outside the validated range:
+    only pairs that get the term (nearfield.proximity_pairs: two barrels in one part of a cavity, both spreads on their
+    vias). A pair with a contact node (a pad node, a path island's plate-edge entry: R4.7) or with a barrel whose
+    spread is off its centre gets none, so it is left out (M2.1, M9.5)."""
+    pairs = [f"{a}-{z}" for a, z in proximity_pairs(sys, PROXIMITY_MIN)]
     if not pairs:
         return []
     return [Note(f"plane model: via pairs closer than {PROXIMITY_MIN:g} x their radii ({_names(pairs)}): their "

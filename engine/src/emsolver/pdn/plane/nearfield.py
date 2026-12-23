@@ -191,6 +191,32 @@ def _pairs(tree: cKDTree, reach: float, ball: np.ndarray) -> np.ndarray:
     return pairs[pairs[:, 0] != pairs[:, 1]]
 
 
+def proximity_pairs(sys: PlaneSystem, factor: float) -> list[tuple[str, str]]:
+    """The pairs, by key, that near_correction gives the proximity term and whose centres are under factor √(r_p r_q)
+    apart: two vias of different keys in one part (island) of a cavity, neither a contact node (a pad node, a
+    plate-edge entry) nor a barrel whose spread is off its centre. Each once, per cavity in the order of sys.vias."""
+    out: dict[tuple[str, str], None] = {}
+    b_all = sys.b.tocsc()
+    for k in sorted({v.cavity for v in sys.vias}):
+        mine = np.array([c for c, v in enumerate(sys.vias) if v.cavity == k], dtype=np.int64)
+        vias = [sys.vias[c] for c in mine]
+        b_k = b_all[:, mine]
+        cells, w = _spread(sys, b_k, k)
+        xy = np.array([v.xy for v in vias], dtype=np.float64)
+        contact = np.array([is_pad_node(v) or v.edge for v in vias], dtype=bool)
+        barrel = np.flatnonzero(~contact & ~_displaced(sys, k, cells, w, xy))
+        if len(barrel) < 2:
+            continue
+        part = sys.part_of[b_k.indices[b_k.indptr[:-1]]]
+        r = np.array([vias[t].r for t in barrel])
+        for a, z in sorted(cKDTree(xy[barrel]).query_pairs(factor * float(r.max()))):
+            p, q = vias[barrel[a]], vias[barrel[z]]
+            if (p.key != q.key and part[barrel[a]] == part[barrel[z]]
+                    and math.dist(p.xy, q.xy) < factor * math.sqrt(p.r * q.r)):
+                out.setdefault((p.key, q.key), None)
+    return list(out)
+
+
 def near_correction(sys: PlaneSystem, radius_cells: float = 3.0) -> tuple[sp.csr_matrix, list[Note]]:
     """(V, V) ΔL in H over the via columns of sys (module docstring): the lattice correction of the pairs within
     radius_cells and the proximity term of every pair of two vias within PROXIMITY_RADII √(r_p r_q), both for pairs in

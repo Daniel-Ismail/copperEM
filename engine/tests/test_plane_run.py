@@ -892,6 +892,39 @@ def test_proximity_notes_leave_out_edge_entries():
     assert notes(True) == []
 
 
+def test_proximity_notes_name_only_pairs_that_get_the_term():
+    """M9.5, M2.1: the UNVALIDATED proximity note names only pairs that get the proximity term (nearfield.py: two
+    barrels in one part of the cavity, neither a contact node, both spreads on their vias). Two vias 0.4 mm apart (r
+    0.15 mm, under 4 x their radii) are named where their cells hold copper; inside a hole of the plate (each attached
+    at the nearest copper: no pair term) they are not, nor is a via inside a pad node's pad (a contact: no proximity
+    term), nor a pair in two parts of the cavity."""
+    from emsolver.pdn.plane.cavities import Cavity
+    from emsolver.pdn.plane.mesh import build_system
+    from emsolver.pdn.plane.ports import Port, ViaNode
+    from shapely.geometry import MultiPolygon, box
+
+    def cav(poly):
+        return Cavity(0, "In1.Cu", "In2.Cu", "In2.Cu", "In1.Cu", 0.1e-3, 4.3, 0.02, 35e-6, 35e-6, MultiPolygon(poly),
+                      float(sum(g.area for g in poly)), ())
+
+    def notes(shape, nodes):
+        ports = [Port(v.key, "decap", v.key, v.xy, "F.Cu", (v,), (1e-12,), ()) for v in nodes]
+        return pr._proximity_notes(build_system([cav(shape)], ports, [], 1 * MM))
+
+    def via(key, x, y, r=0.15):
+        return ViaNode(key, "VDD", 0, (x * MM, y * MM), r * MM, 1)
+
+    square = [box(0, 0, 20 * MM, 20 * MM)]
+    holed = [box(0, 0, 20 * MM, 20 * MM).difference(box(8.5 * MM, 4 * MM, 13 * MM, 16 * MM))]
+    halves = [box(0, 0, 9.5 * MM, 20 * MM), box(9.7 * MM, 0, 20 * MM, 20 * MM)]
+    placed = notes(square, [via("V0", 5.3, 10.2), via("V1", 5.3, 10.6)])
+    assert len(placed) == 1 and "(V0-V1)" in placed[0] and placed[0].severity == UNVALIDATED
+    assert notes(holed, [via("V0", 9.3, 10.2), via("V1", 9.3, 10.6)]) == [], "holed"
+    pad = dataclasses.replace(via("PR1.2", 10.5, 10.5, r=0.894), pad=True)
+    assert notes(square, [pad, via("V3", 10.8, 10.5)]) == []
+    assert notes(halves, [via("V0", 9.3, 10.2), via("V1", 9.8, 10.2)]) == []
+
+
 def test_capacitive_loop_decaps_are_named_in_one_caution(fresh):
     """C2 and C3 sit on a VDD island of their own, so they couple to the load only through the plane capacitance
     (l_eff_h None): one CAUTION names both."""
