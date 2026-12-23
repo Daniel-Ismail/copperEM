@@ -738,6 +738,10 @@
   }
  ],
  "fullwave": null,
+ "hold": [
+  "pending confirmation: C10 group 22uF 0603, C30 group 100nF 0201",
+  "unvalidated: input: zone GND/B.Cu has no fill: refill zones in KiCad (B) and save before solving; PDN +0V85_CORE: 2 unconfirmed model input(s) (C10 group 22uF 0603, C30 group 100nF 0201); PDN +0V85_CORE: U5 (load) is not locally connected: no via from its pads reaches a +0V85_CORE/GND cavity within 10 mm; PDN +0V85_CORE: U5 (load): its GND copper outside the plates (B.Cu) meets no GND plate within 32 mm of its pads: not in the plane model"
+ ],
  "legacy_z": [
   0.000743294202964695,
   0.0007554014296470266,
@@ -1619,7 +1623,8 @@
    "layer": "F.Cu",
    "n_vias": 1,
    "name": "C10",
-   "ref": "C10"
+   "ref": "C10",
+   "relief": []
   },
   {
    "at_mm": [
@@ -1631,7 +1636,8 @@
    "layer": "F.Cu",
    "n_vias": 1,
    "name": "C11",
-   "ref": "C11"
+   "ref": "C11",
+   "relief": []
   },
   {
    "at_mm": [
@@ -1643,7 +1649,8 @@
    "layer": "F.Cu",
    "n_vias": 1,
    "name": "C30",
-   "ref": "C30"
+   "ref": "C30",
+   "relief": []
   },
   {
    "at_mm": [
@@ -1655,7 +1662,8 @@
    "layer": "F.Cu",
    "n_vias": 1,
    "name": "C31",
-   "ref": "C31"
+   "ref": "C31",
+   "relief": []
   },
   {
    "at_mm": [
@@ -1667,7 +1675,8 @@
    "layer": "F.Cu",
    "n_vias": 1,
    "name": "C32",
-   "ref": "C32"
+   "ref": "C32",
+   "relief": []
   },
   {
    "at_mm": [
@@ -1679,7 +1688,8 @@
    "layer": "F.Cu",
    "n_vias": 1,
    "name": "C33",
-   "ref": "C33"
+   "ref": "C33",
+   "relief": []
   },
   {
    "at_mm": [
@@ -1691,7 +1701,8 @@
    "layer": "F.Cu",
    "n_vias": 4,
    "name": "U1",
-   "ref": "U1"
+   "ref": "U1",
+   "relief": []
   },
   {
    "at_mm": [
@@ -1703,7 +1714,8 @@
    "layer": "F.Cu",
    "n_vias": 6,
    "name": "U3",
-   "ref": "U3"
+   "ref": "U3",
+   "relief": []
   }
  ],
  "quality": {

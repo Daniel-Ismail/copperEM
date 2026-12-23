@@ -145,10 +145,29 @@ def test_manifest_plane_fields(tmp_path, demo_board, demo_dc, demo_pdn, demo_pdn
     got = m["rails"][net]["pdn"]["ports"][0]
     assert got == {"name": path["name"], "kind": "decap", "ref": path["ref"], "connection": "path", "path_mm": 20.47,
                    "path_r_ohm": 0.02, "path_l_h": 5.3e-9, "entries": ["V0"], "shared_with": []}
+    # a port in the relief form (ruling R10.3): its relief pads, and the manifest's status holds on it
+    held = dataclasses.replace(demo_pdn_2d, ports=[{**demo_pdn_2d.ports[0], "relief": ["1"]}, *demo_pdn_2d.ports[1:]])
+    m = json.loads(save_results(tmp_path / "relief", project, demo_board, {net: demo_dc}, {net: held}).read_text())
+    assert m["rails"][net]["pdn"]["ports"][0]["relief"] == ["1"]
+    assert all("relief" not in p for p in m["rails"][net]["pdn"]["ports"][1:])
+    ref = demo_pdn_2d.ports[0]["ref"]
+    assert f"PDN {net}: {ref} reaches its plate through a thermal relief" in m["validation_status"]
     # a legacy-model rail's entry has none of them: its manifest is as before
     m = json.loads(save_results(tmp_path / "cav", project, demo_board, {net: demo_dc}, {net: demo_pdn}).read_text())
     e = m["rails"][net]["pdn"]
     assert not {"plane_model", "h_m", "converged", "plane_validated", "fullwave", "ports"} & set(e)
+
+
+def test_relief_port_holds_validation(demo_pdn_2d):
+    """Ruling R10.3: a PDN result with a port in the relief form (a PdnResult.ports row with "relief") is not
+    validated: the reason names the net and the parts, once however many of their ports hold relief pads."""
+    rows = [dict(p) for p in demo_pdn_2d.ports]
+    clean = dataclasses.replace(demo_pdn_2d, ports=rows, unconfirmed=[], warnings=[])
+    assert validation_status({}, {"VDD": clean}) == "validated"
+    held = dataclasses.replace(clean, ports=[{**rows[0], "relief": ["1"]}, {**rows[1], "relief": ["2"]}, *rows[2:]])
+    refs = ", ".join(dict.fromkeys(r["ref"] for r in rows[:2]))
+    verb = "reaches its plate" if len({r["ref"] for r in rows[:2]}) == 1 else "reach their plates"
+    assert validation_status({}, {"VDD": held}) == f"unvalidated: PDN VDD: {refs} {verb} through a thermal relief"
 
 
 def test_manifest_fullwave_entry(tmp_path, demo_board, demo_dc, demo_pdn_2d):

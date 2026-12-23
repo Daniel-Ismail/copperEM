@@ -64,7 +64,8 @@ from .pdn.plane.threads import capped
 from .pdn.plane.touchstone import write_touchstone
 from .pdn.planemap import PlaneMap, current_shares, element_impedances, plane_element_impedances, plane_maps
 from .pipeline import check_spec, pdn_models, rail_of, run_pdn_rail
-from .report import assess, render_report
+from .report import assess, pdn_hold_reasons, render_report
+from .results import validation_status
 from .project import (ProjectError, RailSpec, board_ref, load_project, project_to_dict, rail_spec_from_dict,
                       save_project)
 from .dc.combined import combine_returns, compact
@@ -1397,7 +1398,8 @@ def _map(m: PlaneMap) -> dict:
 def _pdn_wire(b: Board, spec: RailSpec, r: PdnResult, findings: list[dict], notes: list[Note]) -> dict:
     """pdn.run's and pdn.result's result for r (docs/rpc.md): the fields of either model, then the plane model's (empty
     or null for the legacy model). share and z_elem are the result's model's: the plane model's elements and its own
-    current shares (PdnResult.shares), or the legacy lumped network's."""
+    current shares (PdnResult.shares), or the legacy lumped network's. `hold` is report.pdn_hold_reasons of r on the
+    board (the report's own reasons and words, ruling R10.3), each port's `relief` its pads in the relief form."""
     if r.model == "2d":
         share = r.shares
         z_elem = plane_element_impedances(r.f, r.decaps, r.vrm, r.cavities)
@@ -1407,6 +1409,7 @@ def _pdn_wire(b: Board, spec: RailSpec, r: PdnResult, findings: list[dict], note
     q = r.quality
     return {"f": r.f.tolist(), "z": r.z.tolist(), "z_lo": r.z_lo.tolist(), "z_hi": r.z_hi.tolist(),
             "z_target": r.z_target, "f_max": r.f_max, "markers": r.markers, "unconfirmed": r.unconfirmed,
+            "hold": pdn_hold_reasons(r, validation_status({}, {spec.net: r}, b.warnings), live=b.live),
             "warnings": _rail_notes(b, spec) + [note_dict(w) for w in r.warnings] + [note_dict(w) for w in notes],
             "decaps": [{"name": d.name, "n": d.n, "c": d.c, "esr": d.esr, "esl": d.esl, "derate": d.derate,
                         "source": d.source, "confirmed": d.confirmed, "unconfirmed_fields": list(d.unconfirmed_fields),
@@ -1418,7 +1421,8 @@ def _pdn_wire(b: Board, spec: RailSpec, r: PdnResult, findings: list[dict], note
             "model": r.model,
             "ports": [{"name": p["name"], "kind": p["kind"], "ref": p["ref"], "at_mm": list(p["xy_mm"]),
                        "layer": p["layer"], "n_vias": p["n_vias"], "connection": p["connection"],
-                       **{k: p[k] for k in PATH_FIELDS if k in p}} for p in r.ports],
+                       "relief": list(p.get("relief", ())), **{k: p[k] for k in PATH_FIELDS if k in p}}
+                      for p in r.ports],
             "effectiveness": [dict(e) for e in r.effectiveness],
             "quality": None if q is None else {
                 "h_mm": q.h * MM, "h2_mm": None if q.h2 is None else q.h2 * MM,

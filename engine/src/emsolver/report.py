@@ -34,7 +34,7 @@ from .pdn.plane.validated import agreement_line, fullwave_agreement
 from .pdn.run import PdnResult
 from .pipeline import DEFAULT_VRM
 from .project import RailSpec
-from .results import validation_status
+from .results import relief_held, validation_status
 
 MM = 1e3
 PENDING = "pending confirmation"
@@ -127,20 +127,9 @@ def verdict(findings: list[Finding], dc: DcResult, pdn: PdnResult, status: str, 
         if no_return:
             parts.append(f"GND return not solved: {return_error or 'no return result'}")
         return "FAIL", "; ".join(parts) + "."
-    reasons = [LIVE_REASON] if live else []
-    if relief := [p["ref"] for p in pdn.ports if p.get("relief")]:
-        reasons.append(f"{', '.join(relief)} {'reaches its plate' if len(relief) == 1 else 'reach their plates'} "
-                       f"through a thermal relief, a form the 2D model reads low against FastHenry ({relief_miss()})")
-    if no_return:
-        reasons.append(f"GND return not solved: {return_error or 'no return result'}")
-    elif passed is not True:
-        reasons.append("the DC budget was not evaluated")
-    if pdn.unconfirmed:
-        reasons.append(f"{PENDING}: {', '.join(pdn.unconfirmed)}")
-    if status != "validated":
-        reasons.append(status if status.startswith("unvalidated") else f"unvalidated: {status}")
-    if not class_confirmed:
-        reasons.append("net class not confirmed (classified automatically)")
+    dc_why = ((f"GND return not solved: {return_error or 'no return result'}",) if no_return
+              else () if passed is True else ("the DC budget was not evaluated",))
+    reasons = _reasons(pdn, status, live=live, dc=dc_why, class_confirmed=class_confirmed)
     if reasons:
         return "NOT SIGNED OFF", "Checks pass, but " + "; ".join(reasons) + "."
     dc_part = (f"DC drop + GND rise {eng(max(load_total_v.values()), 'V')}" if with_rise
@@ -161,14 +150,39 @@ def rail_class(board: Board, spec: RailSpec, overrides: dict[str, str] | None) -
     return classify(board, overrides or {}).get(spec.net)
 
 
+def _reasons(pdn: PdnResult, status: str, *, live: bool, dc: tuple[str, ...] = (),
+             class_confirmed: bool = True) -> list[str]:
+    """verdict's NOT SIGNED OFF reasons, in its order: a live board, the ports in the relief form, the DC check's
+    (`dc`), unconfirmed models, a status that is not validated, the rail net's class unconfirmed."""
+    reasons = [LIVE_REASON] if live else []
+    if relief := [p["ref"] for p in pdn.ports if p.get("relief")]:
+        reasons.append(f"{relief_held(relief)}, a form the 2D model reads low against FastHenry ({relief_miss()})")
+    reasons += dc
+    if pdn.unconfirmed:
+        reasons.append(f"{PENDING}: {', '.join(pdn.unconfirmed)}")
+    if status != "validated":
+        reasons.append(status if status.startswith("unvalidated") else f"unvalidated: {status}")
+    if not class_confirmed:
+        reasons.append("net class not confirmed (classified automatically)")
+    return reasons
+
+
+def pdn_hold_reasons(pdn: PdnResult, status: str, *, live: bool = False) -> list[str]:
+    """The reasons that hold the rail's PDN result from a sign-off, within its target or not, in verdict's own words
+    and order: a live board, the ports in the relief form, unconfirmed models, a status (validation_status of the PDN
+    result alone) that is not validated. The DC check and the rail net's class are not among them (the app confirms
+    the class itself). Empty for a result that can be signed off; the pdn wire sends it as `hold` (docs/rpc.md, ruling
+    R10.3), so the app holds a rail on the report's reasons."""
+    return _reasons(pdn, status, live=live)
+
+
 def pdn_held(board: Board, spec: RailSpec, pdn: PdnResult, overrides: dict[str, str] | None = None) -> bool:
-    """Whether the rail's PDN result cannot be signed off, within its target or not: `verdict`'s reasons that bear on
-    |Z| (a live board, a port in the relief form, unconfirmed models, a PDN result that is not validated, the rail
-    net's class unconfirmed). The DC check and its validation do not count."""
+    """Whether the rail's PDN result cannot be signed off, within its target or not: a reason of pdn_hold_reasons (a
+    live board, a port in the relief form, unconfirmed models, a PDN result that is not validated) or the rail net's
+    class unconfirmed. The DC check and its validation do not count."""
     cls = rail_class(board, spec, overrides)
-    return bool(board.live or any(p.get("relief") for p in pdn.ports) or pdn.unconfirmed
-                or validation_status({}, {spec.net: pdn}, board.warnings) != "validated"
-                or not (cls and cls.confirmed))
+    status = validation_status({}, {spec.net: pdn}, board.warnings)
+    return bool(pdn_hold_reasons(pdn, status, live=board.live)) or not (cls and cls.confirmed)
 
 
 def assess(board: Board, spec: RailSpec, dc: DcResult, pdn: PdnResult,

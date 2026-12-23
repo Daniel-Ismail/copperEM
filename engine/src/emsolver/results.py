@@ -61,7 +61,16 @@ def _pdn_entry(r: PdnResult) -> dict:
             **(_plane_entry(r) if r.model == "2d" else {})}
 
 
-PORT_FIELDS = ("name", "kind", "ref", "connection", "path_mm", "path_r_ohm", "path_l_h", "entries", "shared_with")
+PORT_FIELDS = ("name", "kind", "ref", "connection", "path_mm", "path_r_ohm", "path_l_h", "entries", "shared_with",
+               "relief")
+
+
+def relief_held(refs) -> str:
+    """The parts whose ports are in the relief form (a pad that reaches its plate only through a thermal relief,
+    paths.find_reliefs), named once each in their order, as a hold reason: report.verdict's words, ruling R10.3."""
+    refs = list(dict.fromkeys(refs))
+    verb = "reaches its plate" if len(refs) == 1 else "reach their plates"
+    return f"{', '.join(refs)} {verb} through a thermal relief"
 
 
 def _plane_entry(r: PdnResult) -> dict:
@@ -97,7 +106,8 @@ def _fullwave_entry(r: PdnResult) -> dict:
 def validation_status(dc: dict[str, DcResult], pdn: dict[str, PdnResult], board_warnings=()) -> str:
     """"validated" only when no unvalidated-level condition applies; otherwise "unvalidated: "
     and every reason. Board warnings that concern one net (unfilled zones) count when that net is
-    solved: a rail's net or its PDN reference net."""
+    solved: a rail's net or its PDN reference net. A PDN result with a port in the relief form (a ports row with
+    "relief") is not validated either (ruling R10.3: the 2D model reads that form low against FastHenry)."""
     reasons = []
     solved = set(dc) | set(pdn) | {r.ref_net for r in pdn.values() if r.ref_net}
     for w in board_warnings:
@@ -115,6 +125,8 @@ def validation_status(dc: dict[str, DcResult], pdn: dict[str, PdnResult], board_
         if r.plane is None and r.model != "2d" and not flagged:
             reasons.append(f"PDN {net}: no plane cavity model")
         reasons += [f"PDN {net}: {w}" for w in flagged]
+        if relief := [p["ref"] for p in r.ports if p.get("relief")]:
+            reasons.append(f"PDN {net}: {relief_held(relief)}")
     reasons = list(dict.fromkeys(reasons))
     return "validated" if not reasons else "unvalidated: " + "; ".join(reasons)
 

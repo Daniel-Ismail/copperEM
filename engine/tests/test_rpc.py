@@ -970,7 +970,7 @@ def test_gnd_rise_finding_carries_its_load_and_items():
 # ---- PDN jobs on the plane model (plan Task 15) ---------------------------------------------------------------------
 RAIL_CAVITY = {**RAIL, "plane_model": "cavity"}  # the legacy lumped model (RAIL: the plane model, the default)
 PDN_KEYS = {"f", "z", "z_lo", "z_hi", "z_target", "f_max", "markers", "unconfirmed", "warnings", "decaps", "mounts",
-            "mount_validated", "share", "z_elem", "findings"}  # pdn.run before the plane model
+            "mount_validated", "share", "z_elem", "findings", "hold"}  # pdn.run before the plane model, and its hold
 LEGACY_WHY = "or a fallback to the legacy model (see the job's warnings)"  # ends every legacy-model job's refusal
 PLANE_KEYS = {"model", "ports", "effectiveness", "quality", "legacy_z", "other_loads", "plane_validated", "fullwave"}
 DEMO_PORTS = ["C10", "C11", "C30", "C31", "C32", "C33", "U1", "U3"]  # Z_board's order: decaps, loads, the VRM
@@ -1034,9 +1034,39 @@ def test_pdn_wire_ports_carry_the_connection(demo_board, demo_spec_2d, demo_pdn_
     path, plate, *rest = got["ports"]
     assert path == {"name": rows[0]["name"], "kind": "decap", "ref": rows[0]["ref"], "at_mm": rows[0]["xy_mm"],
                     "layer": rows[0]["layer"], "n_vias": 0, "connection": "path", "path_mm": 20.47,
-                    "path_r_ohm": 0.02, "path_l_h": 5.3e-9, "entries": ["V0", "EIVDD.0.1"], "shared_with": ["C11"]}
+                    "path_r_ohm": 0.02, "path_l_h": 5.3e-9, "entries": ["V0", "EIVDD.0.1"], "shared_with": ["C11"],
+                    "relief": []}
     assert plate["connection"] == "on_plate" and "path_mm" not in plate
     assert all(p["connection"] == "vias" and "entries" not in p for p in rest)
+
+
+def test_pdn_wire_carries_relief_and_the_reports_hold_reasons(demo_board, demo_spec_2d, demo_pdn_2d):
+    """Ruling R10.3 (docs/rpc.md): every port of pdn.result's ports[] carries `relief` (its pads in the relief form,
+    [] when none) and the rail carries `hold`, the report's own PDN hold reasons in its words
+    (report.pdn_hold_reasons with the rail's validation status and the board's live flag): a port in the relief form
+    is among them, so the app holds the rail as the report does."""
+    from dataclasses import replace
+
+    from emsolver.report import pdn_hold_reasons
+    from emsolver.results import validation_status
+    from emsolver.rpc import _pdn_wire
+
+    clean = replace(demo_pdn_2d, unconfirmed=[], warnings=[])
+    board = replace(demo_board, warnings=[])
+    got = json.loads(json.dumps(_pdn_wire(board, demo_spec_2d, clean, [], [])))
+    assert got["hold"] == [] and all(p["relief"] == [] for p in got["ports"])
+    rows = [dict(p) for p in clean.ports]
+    rows[0] = {**rows[0], "relief": ["1"]}
+    held = replace(clean, ports=rows)
+    got = json.loads(json.dumps(_pdn_wire(board, demo_spec_2d, held, [], [])))
+    assert got["ports"][0]["relief"] == ["1"] and all(p["relief"] == [] for p in got["ports"][1:])
+    status = validation_status({}, {demo_spec_2d.net: held}, board.warnings)
+    assert got["hold"] == pdn_hold_reasons(held, status) and len(got["hold"]) == 2
+    assert got["hold"][0].startswith(f"{rows[0]['ref']} reaches its plate through a thermal relief, a form the 2D "
+                                     "model reads low against FastHenry (path_mixed_rail_spokes -31.4 %")
+    assert got["hold"][1] == status
+    live = json.loads(json.dumps(_pdn_wire(replace(board, live=True), demo_spec_2d, clean, [], [])))
+    assert live["hold"] == ["solved live from KiCad (board not saved)"]
 
 
 def test_pdn_run_compat_fields():
@@ -1053,7 +1083,9 @@ def test_pdn_run_compat_fields():
     assert r["model"] == "2d" and len(r["z"]) == len(r["z_lo"]) == len(r["z_hi"]) == len(r["legacy_z"]) == n
     assert r["fullwave"] is None and r["plane_validated"][0] is True and r["plane_validated"][1]
     assert [p["name"] for p in r["ports"]] == DEMO_PORTS
-    assert all(set(p) == {"name", "kind", "ref", "at_mm", "layer", "n_vias", "connection"} for p in r["ports"])
+    keys = {"name", "kind", "ref", "at_mm", "layer", "n_vias", "connection", "relief"}
+    assert all(set(p) == keys for p in r["ports"])
+    assert all(p["relief"] == [] for p in r["ports"]) and all(isinstance(x["hold"], list) for x in (r, c, res))
     assert all(p["connection"] == "vias" for p in r["ports"])  # the demo's ports reach the planes through vias
     assert [p["kind"] for p in r["ports"]] == ["decap"] * 6 + ["load", "vrm"]
     assert all(len(p["at_mm"]) == 2 and p["n_vias"] >= 1 for p in r["ports"])

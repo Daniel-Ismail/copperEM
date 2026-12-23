@@ -316,3 +316,14 @@ change (modal.py: a port column whose charge is all constant mode keeps no stati
 demo, bit for bit.
 
 **Verdicts that flip:** none.
+
+## Hold reasons on the pdn wire (copper-path final review, C2)
+
+Recaptured on purpose with `EMSOLVER_RECAPTURE_GOLDENS=1` after the new code passed.
+
+| File | Model | Change | Why |
+|---|---|---|---|
+| `engine/tests/data/demo_pdn_2d.golden.json` | plane model | rewritten | the result has the new `hold` field (the report's PDN hold reasons: `pending confirmation: C10 group 22uF 0603, C30 group 100nF 0201` and the rail's `unvalidated: ...` status, as the report's verdict words them) and every port row the new `relief` field (`[]` on all 8 ports: no demo pad reaches its plate through a thermal relief). Numbers unchanged, bit for bit. Test: `test_pdn.py::test_pdn_run_2d_golden` |
+| `engine/tests/data/demo_pdn_switch_off.golden.json`, `demo_pdn_cavity.golden.json`, `demo_dc_switch_off.golden.json` | legacy, DC and report | unchanged | |
+
+**Verdicts that flip:** none.

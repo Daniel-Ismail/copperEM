@@ -278,6 +278,12 @@ export interface PdnResult {
    * this PDN job, whose curve, markers and findings are then those of the sign-off curve (store/fullwave.ts `signoffPdn`)
    */
   fullwave?: FullwaveApplied | null
+  /**
+   * The engine's reasons that hold this PDN result from a sign-off, in the report's words (a live board, a port in the
+   * relief form, unconfirmed models, a result that is not validated); `[]` when none. The rail net's class is not among
+   * them (the app holds on it itself). Absent from an older engine or a stored result. `railStatus` holds on any.
+   */
+  hold?: string[]
 }
 
 /** The model of a PDN result: a result without `model` is the legacy cavity model (docs/rpc.md). */
@@ -297,6 +303,11 @@ export interface PdnPort {
   entries?: string[]
   /** refs of the other ports on the same copper */
   shared_with?: string[]
+  /**
+   * the numbers of its pads that reach their plate only through a thermal relief (the relief form, which the 2D model
+   * reads low: the rail is not signed off on it); `[]` when none. Absent from an older engine or a stored result.
+   */
+  relief?: string[]
 }
 /** `l_eff_h` null: the part has no conductive path to the load in the plane model (it couples only capacitively). */
 export interface EffectivenessRow { ref: string; dist_mm: number; l_eff_h: number | null; share: number; dz_removed_ohm: number | null }

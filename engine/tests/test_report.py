@@ -298,6 +298,36 @@ def test_rail_with_a_relief_port_is_not_signed_off(demo_board, demo_dc, demo_pdn
     assert verdict([], dc, over, "validated", class_confirmed=True)[0] == "FAIL"
 
 
+def test_pdn_hold_reasons_are_the_verdicts_words(demo_board, demo_spec, demo_dc, demo_pdn):
+    """Ruling R10.3: report.pdn_hold_reasons gives the reasons that hold a rail's PDN result from a sign-off in
+    verdict's own words and order (the pdn wire sends them as `hold`, so the app cannot drift from the report): a live
+    board, a port in the relief form, unconfirmed models, a status that is not validated; none for a clean result. The
+    rail net's class is not among them (the user confirms it in the app). verdict's NOT SIGNED OFF reason is these with
+    the DC check's after the relief one and the class's last; pdn_held is whether there is one or the class is not
+    confirmed."""
+    from emsolver.pdn.plane.paths import relief_miss
+    from emsolver.report import LIVE_REASON, PENDING, pdn_held, pdn_hold_reasons
+
+    board, dc, pdn = _clean(demo_board, demo_dc, demo_pdn)
+    assert pdn_hold_reasons(pdn, "validated") == []
+    row = {"name": "J1", "kind": "load", "ref": "J1", "xy_mm": [0.0, 0.0], "layer": "F.Cu", "n_vias": 5,
+           "connection": "vias", "relief": ["C59"]}
+    relief = replace(pdn, ports=[row])
+    words = ("J1 reaches its plate through a thermal relief, a form the 2D model reads low against FastHenry "
+             f"({relief_miss()})")
+    assert pdn_hold_reasons(relief, "validated") == [words]
+    held = replace(relief, unconfirmed=["C1 group"])
+    want = [LIVE_REASON, words, f"{PENDING}: C1 group", "unvalidated: x"]
+    assert pdn_hold_reasons(held, "unvalidated: x", live=True) == want
+    word, why = verdict([], replace(dc, passed=None), held, "unvalidated: x", class_confirmed=False, live=True)
+    assert word == "NOT SIGNED OFF"
+    assert why == "Checks pass, but " + "; ".join([*want[:2], "the DC budget was not evaluated", *want[2:],
+                                                   "net class not confirmed (classified automatically)"]) + "."
+    confirmed = {demo_spec.net: "power"}
+    assert not pdn_held(board, demo_spec, pdn, confirmed) and pdn_held(board, demo_spec, pdn)
+    assert pdn_held(board, demo_spec, relief, confirmed)
+
+
 def test_report_names_live_source(demo_board, demo_spec, demo_dc, demo_pdn, monkeypatch):
     import emsolver.report as rep
     board, dc, pdn = _clean(demo_board, demo_dc, demo_pdn)

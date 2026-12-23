@@ -279,6 +279,16 @@ test.describe('Task 22: PDN tab on the plane model at 1600 x 1000 (device scale 
     // every demo decap reaches the planes through its own vias
     await expect(rows.locator('td:nth-child(7)')).toHaveText(Array(6).fill('vias'))
     await expect(rows.locator('td:nth-child(7)').first()).toHaveAttribute('title', 'through vias')
+    // the engine's relief pads and hold reasons reach the app (docs/rpc.md `relief`, `hold`): no demo port is in the
+    // relief form, and the demo's models pending confirmation hold its PDN result in the report's words
+    const wire = await page.evaluate(() => {
+      const r = (window as any).__emsolver.store.getState().pdn.result
+      return { relief: r.ports.map((p: any) => p.relief), hold: r.hold as string[] }
+    })
+    expect(wire.relief.length).toBeGreaterThan(0)
+    expect(wire.relief.every((r: unknown) => Array.isArray(r) && r.length === 0)).toBe(true)
+    expect(wire.hold[0]).toMatch(/^pending confirmation: /)
+    expect(wire.hold.some((h) => h.includes('thermal relief'))).toBe(false)
     const caption = page.getByTestId('decap-eff-caption')
     await expect(caption).toContainText('A/A at U1')
     await expect(caption).toContainText('share at M1')
