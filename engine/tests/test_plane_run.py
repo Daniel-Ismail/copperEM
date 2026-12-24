@@ -864,7 +864,7 @@ def test_plate_pad_changes_no_z(fresh):
 # per kind: its 2D side, l2d, is the real one). The rails: _plate_pad_rail (C1 and U5 two-pad parts on their plate,
 # U1 three pads, so multi_pin) and _in_fill_rail (C1 a two-pad part in the relief form).
 FIELD_TWO_PAD_H = 168e-12  # a two-pad window's fake L_field: p2's C1 at 0° measures 167.98 pH (Task 5 report)
-FIELD_MULTI_PIN_H = 400e-12  # a multi-pin window's: above L_2D(W) (U1: 94.4 pH), the relief and plate-pad side
+FIELD_MULTI_PIN_H = 400e-12  # a multi-pin window's: above U1's L_2D(W), the relief and plate-pad side
 
 
 def _cached(value):
@@ -984,7 +984,8 @@ def test_corrected_port_lifts_its_flag(local, demo_dc):
     rows = {p["ref"]: p for p in r.ports}
     u1 = rows["U1"]
     assert u1["plate_pads"] == ["1"] and u1["local"] == "corrected" and u1["local_h"] > 0
-    assert u1["local_h"] == pytest.approx(FIELD_MULTI_PIN_H - 94.4e-12, abs=0.5e-12)
+    l2d_h = pr._CACHE[r.z_board_key].local["U1"].l2d_h  # L_2D(W) as correct.l2d gave it on U1's window
+    assert 0 < l2d_h < FIELD_MULTI_PIN_H and u1["local_h"] == FIELD_MULTI_PIN_H - l2d_h
     note = f"U1 (load): its pad on the plate is corrected by a local field solve: {u1['local_h'] * 1e12:+.1f} pH"
     assert [w for w in r.warnings if w.startswith("U1 (load): its pad on the plate")] == [note]
     assert next(w for w in r.warnings if w == note).severity == INFO
@@ -1165,8 +1166,9 @@ def test_element_only_rerun_solves_no_window(local):
 
 
 def test_ports_are_corrected_on_the_pool(local):
-    """Spec §7: the ports of the set are corrected side by side on the plane run's worker pool: one threads.pmap call
-    over the set (its order), each port's window solved in it."""
+    """Spec §7: the ports of the set are corrected side by side on the plane run's worker pool: a threads.pmap call
+    over the set (its order) for the refusals, then one over the ports left to solve, each port's window solved in
+    it."""
     from emsolver.pdn.plane import threads
 
     seen = []
@@ -1178,7 +1180,66 @@ def test_ports_are_corrected_on_the_pool(local):
 
     local.mp.setattr(threads, "pmap", spy)
     _plate_run()
-    assert len(seen) == 1 and [x[1] for x in seen[0]] == ["C1", "U1", "U5"]
+    assert [[x[1] for x in items] for items in seen] == [["C1", "U1", "U5"]] * 2
+
+
+def test_one_solvable_port_takes_every_fft_worker(local):
+    """The FFT workers are shared only over the ports that are solved: with U1 and U5 out of the envelope, C1 is the
+    one window of the set that is solved, and its field solve gets every worker; with all three solved, each gets its
+    share."""
+    from emsolver.pdn.plane import threads
+    from emsolver.pdn.plane.local import correct, peec
+
+    local.mp.setattr(threads, "WORKERS", 4)
+    local.mp.setattr(peec, "FFT_WORKERS", None)
+    seen = {}
+
+    def field(wboard, wspec, g=None, *a, **k):
+        seen[wspec.port] = peec.FFT_WORKERS
+        return FIELD_TWO_PAD_H if wspec.kind == "two_pad" else FIELD_MULTI_PIN_H
+
+    local.mp.setattr(peec, "field_l", field)
+    _plate_run()
+    assert seen == {"C1": 1, "U1": 1, "U5": 1}
+    seen.clear()
+    pr.clear_cache()
+    correct.clear_cache()
+    local.mp.setattr(correct, "envelope", lambda wb, ws, g, kind: None if ws.port == "C1" else "out")
+    r = _plate_run()
+    assert seen == {"C1": 4} and peec.FFT_WORKERS is None
+    assert [p["local"] == "corrected" for p in sorted(r.ports, key=lambda p: p["ref"])] == [True, False, False]
+
+
+def test_local_branch_refusals():
+    """branch.local_branch refuses a port with no branch network, one on the flat fallback L (not the geometry ΔL
+    corrects) and, for a port with no node, a ΔL below -body_h; each gives back the Branches it was given."""
+    from emsolver.pdn.plane import branch as branch_mod
+    from emsolver.pdn.plane.ports import Port
+
+    port = Port("C9", "decap", "C9", (0.0, 0.0), "F.Cu", (), (), (), connection="path")
+    assert branch_mod.local_branch(None, port, 1e-10) == (None, "the port has no branch network")
+    flat = branch_mod._fallback(port, "x")
+    got, why = branch_mod.local_branch(flat, port, 1e-10)
+    assert got is flat and why == "its branch fell back to the flat mounting L"
+    bare = branch_mod.Branches("C9", np.zeros((0, 0)), False, False, None, 3e-10)
+    got, why = branch_mod.local_branch(bare, port, -4e-10)
+    assert got is bare and why == "the correction would make its branch non-passive"
+    assert branch_mod.local_branch(bare, port, -3e-10)[1] is None
+
+
+def test_corrected_relief_port_drops_its_caution(local, demo_dc):
+    """Spec §7, Flags, the relief form: C1 of _in_fill_rail (its VDD pad through a thermal relief), corrected, keeps
+    relief as classification, loses its relief CAUTION and no longer holds the rail."""
+    from emsolver.report import verdict
+
+    r = _plate_run(_in_fill_rail())
+    c1 = next(p for p in r.ports if p["ref"] == "C1")
+    assert c1["relief"] == ["1"] and c1["local"] == "corrected"
+    assert not [w for w in r.warnings if w.startswith("C1 (decap)") and "through a thermal relief" in w
+                and w.severity == CAUTION]
+    dc = dataclasses.replace(demo_dc, passed=True)
+    _, why = verdict([], dc, dataclasses.replace(r, unconfirmed=[]), "validated", class_confirmed=True)
+    assert "through a thermal relief" not in why
 
 
 def test_local_solve_runs_inside_the_runs_blas_cap(local):

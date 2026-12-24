@@ -57,7 +57,8 @@ no coarser than that one, and its cells at the solve's pitch are within peec.MAX
 also out of it where a bridge of the run enters its window (bridged): W holds no bridge, the run's Z_board does.
 
 The plane run's correction (correct_ports, §7): the ports of the set (paths.local_ports) side by side on the run's
-pool (threads.pmap, each window's FFTs then on its share of the cores, _fft_workers), inside run_pdn_plane's BLAS cap
+pool (threads.pmap: first which of them are to be solved, then those, each window's FFTs on its share of the cores,
+_fft_workers), inside run_pdn_plane's BLAS cap
 (threads.capped). A port's reason not to be corrected is the first that holds: the two-pad switch off (a relief
 port), the gate (checked before any window is built: a closed gate costs no solve), the envelope, the solve's
 NotConverged or any other exception, branch.local_branch's refusal; never an exception out of the run. A corrected
@@ -418,8 +419,8 @@ _fft_saved: int | None = None
 def _fft_workers(n: int) -> Iterator[None]:
     """peec.FFT_WORKERS at n inside the block where it is None (threads.workers()), restored when the last block ends
     (blocks of rails solved at once share the first one's n): the field solves of ports solved side by side
-    (threads.pmap) share the cores instead of each taking them all (peec docstring: Threads). The FFT results do not
-    depend on it."""
+    (threads.pmap) share the cores instead of each taking them all (peec docstring: Threads). The FFT results move by
+    about 1e-13 relative with it (L_field of the p4 window: 4e-14 from 1 to 4 workers), far under any tolerance."""
     global _fft_runs, _fft_saved
     with _fft_lock:
         if _fft_runs == 0:
@@ -436,13 +437,19 @@ def _fft_workers(n: int) -> Iterator[None]:
                 peec.FFT_WORKERS = _fft_saved
 
 
-def _correct_one(board: Board, spec: RailSpec, cavities: list[Cavity], port: Port, kind: str,
-                 islands: Sequence[PathIsland], br: Branches | None, h: float) -> tuple[Branches | None, LocalResult]:
-    """One port of correct_ports: (its Branches, corrected or as given, and its LocalResult). Never raises."""
+def _failure(e: Exception) -> str:
+    """The reason of a port whose window or solve raised `e`."""
+    if isinstance(e, peec.NotConverged):
+        return "the local solve did not converge"
+    return f"the local solve failed: {str(e) or type(e).__name__}"
+
+
+def _refusal(board: Board, spec: RailSpec, cavities: list[Cavity], port: Port, kind: str,
+             islands: Sequence[PathIsland]) -> tuple[str | None, float]:
+    """(why the port is not solved, or None; the seconds it took to tell): the two-pad switch, the gate, then the
+    envelope on the port's window. Never raises."""
     t0 = time.perf_counter()
-    field_h = l2d_h = None
     why = None
-    got = br
     try:
         if kind == "two_pad" and not spec.local_two_pad:
             why = OFF
@@ -453,16 +460,27 @@ def _correct_one(board: Board, spec: RailSpec, cavities: list[Cavity], port: Por
         if why is None:
             wboard, wspec = window_board(board, spec, cavities, port, kind == "two_pad", islands=islands)
             why = envelope(wboard, wspec, None, kind) or bridged(wspec, islands)
-        if why is None:
-            field_h, l2d_h, _, _ = solve_window(board, spec, cavities, port, kind=kind, h=h, islands=islands)
-            if not math.isfinite(field_h - l2d_h):
-                why = f"the local solve failed: ΔL is not finite (L_field {field_h!r} H, L_2D {l2d_h!r} H)"
-            else:
-                got, why = local_branch(br, port, field_h - l2d_h)
-    except peec.NotConverged:
-        why = "the local solve did not converge"
+    except Exception as e:  # noqa: BLE001 -- the port reads as today, whatever the window raises
+        why = _failure(e)
+    return why, time.perf_counter() - t0
+
+
+def _correct_one(board: Board, spec: RailSpec, cavities: list[Cavity], port: Port, kind: str,
+                 islands: Sequence[PathIsland], br: Branches | None, h: float) -> tuple[Branches | None, LocalResult]:
+    """One port that _refusal lets through: (its Branches, corrected or as given, and its LocalResult). Never
+    raises."""
+    t0 = time.perf_counter()
+    field_h = l2d_h = None
+    why = None
+    got = br
+    try:
+        field_h, l2d_h, _, _ = solve_window(board, spec, cavities, port, kind=kind, h=h, islands=islands)
+        if not math.isfinite(field_h - l2d_h):
+            why = f"the local solve failed: ΔL is not finite (L_field {field_h!r} H, L_2D {l2d_h!r} H)"
+        else:
+            got, why = local_branch(br, port, field_h - l2d_h)
     except Exception as e:  # noqa: BLE001 -- the port reads as today, whatever the window or its solve raises
-        why = f"the local solve failed: {str(e) or type(e).__name__}"
+        why = _failure(e)
     seconds = time.perf_counter() - t0
     if why is not None:
         return br, LocalResult(port.name, kind, 0.0, f"not corrected: {why}", field_h, l2d_h, seconds)
@@ -475,7 +493,9 @@ def correct_ports(board: Board, spec: RailSpec, cavities: list[Cavity], ports: l
     """The plane run's local correction (design §7): (branches, each port of the correction set
     (paths.local_ports, two-pad parts per spec.local_two_pad) with ΔL on its tie where corrected (branch.local_branch)
     and the others as given; LocalResult per port of the set; an INFO note per port of the set). The ports of the set
-    run side by side (threads.pmap, one call over the set in its order). A port's reason not to be corrected is the
+    run side by side in two threads.pmap calls, both in the set's order: the refusals that need no solve (the switch,
+    the gate, the envelope) over the whole set, then the solves over the ports left, whose FFTs share the cores among
+    those alone. A port's reason not to be corrected is the
     first that holds of: a two-pad relief port with the switch off (OFF); its kind's gate (local_validated: checked
     before any window is built); the envelope (envelope, then bridged); the solve not converging; any other
     exception of the window or its solve; local_branch's refusal. A port not corrected reads exactly as today
@@ -492,13 +512,26 @@ def correct_ports(board: Board, spec: RailSpec, cavities: list[Cavity], ports: l
     if not items:
         return out, {}, []
 
-    def one(item):
+    def check(item):
+        i, _, kind = item
+        return _refusal(board, spec, cavities, ports[i], kind, islands)
+
+    def solve(item):
         i, _, kind = item
         return _correct_one(board, spec, cavities, ports[i], kind, islands, branches[i], h)
 
+    checked = threads.pmap(check, items)
+    solvable = [item for item, (why, _) in zip(items, checked) if why is None]
     n = threads.workers()
-    with _fft_workers(max(1, n // max(1, min(len(items), n)))):
-        done = threads.pmap(one, items)
+    with _fft_workers(max(1, n // max(1, min(len(solvable), n)))):
+        solved = iter(threads.pmap(solve, solvable))
+    done = []
+    for (i, name, kind), (why, seconds) in zip(items, checked):
+        if why is None:
+            br, res = next(solved)
+            done.append((br, replace(res, seconds=seconds + res.seconds)))
+        else:
+            done.append((branches[i], LocalResult(name, kind, 0.0, f"not corrected: {why}", None, None, seconds)))
     local: dict[str, LocalResult] = {}
     notes: list[Note] = []
     for (i, name, _), (br, res) in zip(items, done):
