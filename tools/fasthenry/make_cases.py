@@ -1001,10 +1001,29 @@ LOCAL_KRIA = [
             "and their GND pins and vias, no body strip, closed by the window's ring of shorts",
             "4daa58f27d03dafe54859d3345f23c225a183511858c04ac8ecedd979d088857"),
 ]
-LOCAL_CASES = LOCAL_BODY + LOCAL_HELD_OUT + LOCAL_KRIA
+# plate-field-solve Task 4 Step 8 (design §8.2), the decks' own convergence: each family deck the field solve missed by
+# more than 5 % drawn again at fh_scale 0.5 (inp_path: every cell and the seam pitch halved, filaments added across the
+# tracks), named <case>_fine; the fill decks' are their spokes decks' (same_deck, as PATH_FILL). Measured (Task 4
+# report, round 2: the field solve whole at g 0.05 mm against the deck): +6.32 % (path_mixed_rail_spokes), +8.88 %
+# (path_mixed_rail_spokes_far), +14.82, +24.74 and +59.02 % (path_plate_pad_p3, p4, p4_via_in2)
+FINE_WHAT = "{base} drawn finer (fh_scale 0.5: every cell and the seam pitch halved): the deck's convergence"
+
+
+def _fine(name: str, same_deck: str | None = None) -> dict:
+    """Path case `name` at fh_scale 0.5, named <name>_fine (same_deck: the deck it is drawn as)."""
+    extra = {"same_deck": same_deck} if same_deck else {}
+    return _path(f"{name}_fine", FINE_WHAT.format(base=name), **{**_base_copper(_base(name)), "fh_scale": 0.5, **extra})
+
+
+LOCAL_FINE = [_fine(n) for n in ("path_mixed_rail_spokes", "path_mixed_rail_spokes_far", "path_plate_pad_p3",
+                                 "path_plate_pad_p4", "path_plate_pad_p4_via_in2")]
+LOCAL_FINE += [_fine(n, f"{base}_fine") for n, base in (("path_rail_spokes_in_fill", "path_mixed_rail_spokes"),
+                                                       ("path_rail_spokes_far_in_fill", "path_mixed_rail_spokes_far"))]
+LOCAL_CASES = LOCAL_BODY + LOCAL_HELD_OUT + LOCAL_KRIA + LOCAL_FINE
 # Defined decks whose FastHenry reference is not recorded yet (no entry in the JSON; their inputs are committed and
 # checked). A recording commit takes its batch's names out (README: "Local field-solve decks").
-# the local decks (Task 2) and pair_5_fine (Task 4, R4.3: the pair deck's convergence, for the controller to run)
+# the local decks (Task 2; Task 4's LOCAL_FINE) and pair_5_fine (Task 4, R4.3: the pair deck's convergence), for the
+# controller to run
 PENDING: tuple[str, ...] = tuple(c["name"] for c in LOCAL_CASES) + ("pair_5_fine",)
 
 

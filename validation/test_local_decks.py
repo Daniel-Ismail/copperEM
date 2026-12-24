@@ -93,16 +93,16 @@ def _copper(c: dict) -> dict:
 
 def test_body_decks_cover_the_family():
     """LOCAL_BODY: the five plate-pad decks and path_mixed_rail_spokes, each with its base's copper and "body": "C1"
-    (batch A's run order: the three-plate deck first); LOCAL_CASES is the three lists, the last section of the JSON;
-    PENDING names local decks and the pair decks' convergence decks (Task 4, R4.3: a pair case at fh_scale 0.5, named
-    <case>_fine) only, each once."""
+    (batch A's run order: the three-plate deck first); LOCAL_CASES is the four lists (LOCAL_FINE: Task 4 Step 8's
+    convergence decks), the last section of the JSON; PENDING names local decks and the pair decks' convergence decks
+    (Task 4, R4.3: a pair case at fh_scale 0.5, named <case>_fine) only, each once."""
     assert [c["name"] for c in mc.LOCAL_BODY] == BODY_ORDER
     for c in mc.LOCAL_BODY:
         base = DEFS[c["name"].removesuffix("_body")]
         assert c["kind"] == mc.PATH and c["body"] == "C1" and "body" not in base
         assert _copper(c) == _copper(base), c["name"]
         assert not c["what"].endswith("(held out)")
-    assert mc.LOCAL_CASES == mc.LOCAL_BODY + mc.LOCAL_HELD_OUT + mc.LOCAL_KRIA
+    assert mc.LOCAL_CASES == mc.LOCAL_BODY + mc.LOCAL_HELD_OUT + mc.LOCAL_KRIA + mc.LOCAL_FINE
     assert mc.SECTIONS[-1] == ("local_cases", mc.LOCAL_CASES)
     local = [c["name"] for c in mc.LOCAL_CASES]
     assert len(set(local)) == len(local) and len(set(DEFS)) == sum(len(cs) for _, cs in mc.SECTIONS)
@@ -148,6 +148,24 @@ def test_held_out_says_so():
         "local_p2_gap0p1", "local_p2_gap0p4", "local_p6", "local_p2_gap0p1_body", "local_p2_gap0p4_body",
         "local_p6_body", "local_0402_relief_body", "local_qfn16_ep", "local_th_connector", "local_three_pad_via_in2"}
     assert [c["name"] for c in mc.LOCAL_KRIA] == ["local_kria_c115", "local_kria_j_som240_1"]
+
+
+def test_fine_decks_are_their_base_finer():
+    """LOCAL_FINE (Task 4 Step 8, design §8.2): each <case>_fine deck is path case <case>'s copper at fh_scale 0.5;
+    the fill decks' are drawn as their spokes decks' _fine (same_deck), as PATH_FILL draws them. Its input is its
+    base's at that scale but for the title line."""
+    assert [c["name"] for c in mc.LOCAL_FINE] == [
+        "path_mixed_rail_spokes_fine", "path_mixed_rail_spokes_far_fine", "path_plate_pad_p3_fine",
+        "path_plate_pad_p4_fine", "path_plate_pad_p4_via_in2_fine", "path_rail_spokes_in_fill_fine",
+        "path_rail_spokes_far_in_fill_fine"]
+    for c in mc.LOCAL_FINE:
+        base = DEFS[c["name"].removesuffix("_fine")]
+        assert c["kind"] == mc.PATH and c["fh_scale"] == 0.5 and "body" not in c
+        assert c.get("same_deck") == (f"{base['same_deck']}_fine" if "same_deck" in base else None)
+        assert _copper({k: v for k, v in c.items() if k not in ("fh_scale", "same_deck")}) == \
+            _copper({k: v for k, v in base.items() if k != "same_deck"}), c["name"]
+        assert mc.case_inp(mc.full(c), mc.MESH_MM, None).splitlines()[1:] == \
+            mc.inp_path(mc.full(base), 0.5).splitlines()[1:], c["name"]
 
 
 def test_held_out_path_decks():

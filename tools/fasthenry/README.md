@@ -477,6 +477,11 @@ The references of the local field solve (`engine/src/emsolver/pdn/plane/local/`,
 - **Kria** (`LOCAL_KRIA`): the windows of two Kria K26 devboard ports on SOM_5V0, C115 (a two-pad decap on its plate
   reached through a path island, with its body) and J_SOM240_1 (its relief pins, no body), as the plane run finds the
   ports (`find_ports`, `run._paths`).
+- **Fine** (`LOCAL_FINE`, `<case>_fine`; plate-field-solve plan Task 4 Step 8, design §8.2): the family decks the
+  field solver missed by more than 5 % (`validation/test_local_cases.py`), drawn again at `fh_scale` 0.5 (every cell
+  and the seam pitch halved, filaments added across the tracks: the "cells x 1/2" study's drawing): the decks' own
+  convergence. path_mixed_rail_spokes, _far, path_plate_pad_p3, _p4, _p4_via_in2; the two fill decks are drawn as
+  their spokes decks' (`same_deck`). Where FastHenry moves by more than 2 %, the finer value is the case's reference.
 
 | Deck | Kind | Held out | Copper (plates) | FastHenry planes | Lattice nodes | Segments | Filaments | RAM (estimate) |
 |---|---|---|---|---|---|---|---|---|
@@ -563,6 +568,11 @@ python3 tools/fasthenry/make_cases.py --run --only local_p2_gap0p1 local_p2_gap0
 /usr/bin/time -v python3 tools/fasthenry/make_cases.py --run --only local_kria_c115 > out/fasthenry/local_c115.log 2>&1
 python3 tools/fasthenry/make_cases.py --run --only local_qfn16_ep local_th_connector local_three_pad_via_in2 \
     local_kria_j_som240_1 --jobs 2 > out/fasthenry/local_c.log 2>&1
+# D, the fine decks (Task 4 Step 8): the "cells x 1/2" study took 2.1-2.9 GB and 3-7 min a deck; the three-plate deck
+# is about twice the others' input. The fill decks need no run of their own (same_deck).
+python3 tools/fasthenry/make_cases.py --run --only path_mixed_rail_spokes_fine path_mixed_rail_spokes_far_fine \
+    path_plate_pad_p3_fine path_plate_pad_p4_fine path_plate_pad_p4_via_in2_fine path_rail_spokes_in_fill_fine \
+    path_rail_spokes_far_in_fill_fine > out/fasthenry/local_d.log 2>&1
 ```
 
 Until a deck's solve is recorded its name is in `PENDING` (make_cases.py): the drift test checks its committed input
