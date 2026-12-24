@@ -1,0 +1,16 @@
+name: scratch-store-smoke
+on: { push: { branches: [scratch-store-smoke] } }
+permissions: { contents: read, actions: read }
+concurrency: { group: scratch, cancel-in-progress: true }
+jobs:
+  smoke:
+    runs-on: windows-latest
+    strategy: { fail-fast: false, matrix: { kind: [exe, msi] } }
+    name: smoke ${{ matrix.kind }}
+    env: { CI: "true", GH_TOKEN: "${{ github.token }}" }
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with: { name: installers-windows, path: dist, run-id: 51642599982, github-token: "${{ github.token }}" }
+      - shell: pwsh
+        run: ./scratch.ps1 ${{ matrix.kind }}
