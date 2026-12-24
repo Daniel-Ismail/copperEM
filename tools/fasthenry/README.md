@@ -29,7 +29,8 @@ synthetic boards and of two Kria ports, their copper read from window JSON files
 committed; their solves are recorded batch by batch. See "Local field-solve decks" below.
 
 Committed here: this README, the generator `make_cases.py`, the generated inputs `cases/*.inp` and the window JSON
-files `windows/*.json`. The solved values
+files `windows/*.json`; and solver study 1's driver `solver_study.py`, its decks `study/*.inp` and its results
+`solver_study.json` (see "Solver study 1" below). The solved values
 are in `engine/src/emsolver/pdn/mount_l_cases.json` (inside the engine package so the frozen sidecar ships it; see
 "Where the JSON lives"). The FastHenry source and binary are not committed (`.gitignore`).
 
@@ -581,6 +582,140 @@ Until a deck's solve is recorded its name is in `PENDING` (make_cases.py): the d
 but expects no JSON entry. Recording a batch: no `FAILED` in its log; take its names out of `PENDING`; run
 `python3 -m pytest -q validation/test_plane_mount.py -k drift validation/test_local_decks.py`; commit only
 mount_l_cases.json, make_cases.py and this README's rows.
+
+## Solver study 1: the field solver against FastHenry on a pad far along its plate (`solver_study.py`, ruling R4.8)
+
+The local field solver (`engine/src/emsolver/pdn/plane/local/`, `field_l`) read above the plate-pad family decks,
+more so the farther the port's two pads lie apart along the plate (path_plate_pad_p3 +14.8 %, _p4 +24.7 %,
+_p4_via_in2 +59.0 %), and path_plate_pad_p4_fine moved FastHenry by +5.4 %, so the reference itself was unsettled.
+The study draws two cases identically for both solvers, solves each at three levels with each solver, and
+extrapolates each solver's levels. Its decision rule was fixed before any run: the two extrapolations within 5 % on
+both cases means the field solver is right on this physics and the family decks' references are what is off; more
+than 5 % on either case means blocked.
+
+**The geometry** (`STUDY_CASES`, mm, the study frame: the deck frame shifted by (+7.5, +2.5)). Stack and copper as
+path_plate_pad_p4: F.Cu VDD plate over the In1 GND plane, 35 um copper, mid-planes at z 0.0175 and -0.2175 (0.235 mm
+apart), In2 at -0.4525; sigma 5.8e7 S/m, 100 MHz. Every copper edge lies on a 0.2 mm lattice anchored at the board's
+corner, and every via and short centre at one of its vertices, so each level refines the one before exactly.
+
+| | study_p4 | study_p4_via_in2 (adds) | the family decks |
+|---|---|---|---|
+| Board, each plate whole | 14 x 5 | | 20 x 10 |
+| C1's VDD pad (in the F.Cu plate) | 1 x 1 at (2.5, 2.5) | | (-5, 0) |
+| C1's GND pad (F.Cu GND island) | 1 x 1 at (6.5, 2.5), 4 mm on | | (-1, 0) |
+| Its clearance in the F.Cu plate | 0.2 all round (5.8-7.2 x 1.8-3.2) | | 0.12 |
+| GND vias, F.Cu to In1 (drill 0.2) | (6.4, 2.2), (6.4, 2.8) | | (-1, -0.25), (-1, 0.25) |
+| The far short, F.Cu VDD to In1 GND (drill 0.3) | (12.6, 2.6), 6.1 mm beyond the GND pad | | (5, 0), 6 mm |
+| In2 VDD plane | | 14 x 5 | 20 x 10 |
+| VDD vias, F.Cu to In2 (drill 0.2) | | (2.4, 2.6) in C1's VDD pad, (12.6, 3.6) beside the short | (-5, 0), (5, 1) |
+| Their In1 clearances | | 0.8 squares | 0.6 |
+| The port | open gap across the two pads | | |
+
+study_p4_via_in2 keeps path_plate_pad_p4_via_in2's second VDD via, beside the short: without it the In2 plate is a
+dead end that carries no loop current.
+
+**The decks** (`tools/fasthenry/study/<name>.inp`, written by `python3 tools/fasthenry/solver_study.py`):
+- Conforming, `<case>_c0p2`, `_c0p1`, `_c0p05` (the lattice pitch 0.2, 0.1, 0.05 mm): each (layer, net) of copper one
+  uniform FastHenry plane, nodes at the cell centres (`_Raster`), the clearances as holes, `nhinc=3 rh=2`; each pad
+  one `.equiv` over its nodes; each via and the short a barrel of 8 plating strips (`_barrel`) tied at each end to
+  the nearest node of its copper. FastHenry's defaults and `-c 300`. This is the field solver's grid and network link
+  for link (`validation/test_solver_study.py` checks cells, pad cells, strip ends and filament count at every level):
+  FastHenry counts the same filaments before its multipole refinement, which then splits a few barrel strips across
+  its cubes (20,238 drawn, 20,262 after at 0.2 mm).
+- Deck style, `<case>_deck1`, `_deck0p5`: `inp_path` on the same case at `fh_scale` 1 and 0.5 (the family decks'
+  seamed pieces, 0.5 mm base cells and contact refinement), `PATH_FH_OPTS`.
+- The field solver (`validation/solver_study.py <case> <g>`): the board built as `validation/test_local_cases.py`
+  builds a deck's (`path_board`, `whole_board`, the far short), solved by `peec.field_solve` at g 0.1, 0.05 and
+  0.025 mm.
+
+**Running it.** One process a deck or level, each recorded under a lock into `solver_study.json` (never
+mount_l_cases.json); a run that dies is run again. FastHenry runs in `out/fasthenry/study/<deck>/` under
+`ulimit -v 11500000`, one at a time; nothing of its output is committed.
+
+```sh
+python3 tools/fasthenry/solver_study.py                         # the decks (and their sizes)
+(ulimit -v 11500000; python3 tools/fasthenry/solver_study.py --run study_p4_c0p05 --budget-gb 6.5)
+python3 validation/solver_study.py study_p4 0.025 --budget-gb 3.5
+python3 tools/fasthenry/solver_study.py --status                # the tables below and the verdict
+```
+
+`--run` refuses a deck whose estimate (its filaments at the largest per-filament peak of its case's coarser levels,
+x 1.25) passes the budget or the memory free, and stops one whose resident memory passes the budget (recorded under
+"stopped"). FastHenry's GMRES reserves its whole Krylov space at the start (iteration cap + 1 vectors of the mesh
+count, 16 bytes each): at `-c 1000` that is 6.6 GB on study_p4_via_in2_c0p05 (412,460 meshes), which passed the
+11.5 GB address-space limit before the first iteration, hence `-c 300` for the conforming decks (they converge in 37 to
+92 iterations).
+
+**The runs** (L in pH; peak resident MB; seconds on 4 cores, other runs alongside; FastHenry's filaments after its
+multipole refinement, the field solver's cells and filaments):
+
+| Run | Level | Cells / filaments | Iterations | Seconds | Peak MB | L (pH) |
+|---|---|---|---|---|---|---|
+| FastHenry conforming, study_p4 | 0.2 mm | 20,262 filaments | 37 | 7 | 169 | 1170.84 |
+| FastHenry conforming, study_p4 | 0.1 mm | 82,236 filaments | 51 | 58 | 874 | 1125.98 |
+| FastHenry conforming, study_p4 | 0.05 mm | 331,320 filaments | 71 | 627 | 3,400 | 1103.20 |
+| FastHenry conforming, study_p4_via_in2 | 0.2 mm | 30,301 filaments | 39 | 22 | 355 | 1018.66 |
+| FastHenry conforming, study_p4_via_in2 | 0.1 mm | 122,930 filaments | 57 | 143 | 1,677 | 978.94 |
+| FastHenry conforming, study_p4_via_in2 | 0.05 mm | 495,172 filaments | 92 | 1217 | 6,000 | 960.37 |
+| FastHenry deck style, study_p4 | fh_scale 1 | 64,896 filaments | 45 | 43 | 784 | 923.72 |
+| FastHenry deck style, study_p4 | fh_scale 0.5 | 138,603 filaments | 54 | 102 | 1,641 | 951.07 |
+| FastHenry deck style, study_p4_via_in2 | fh_scale 1 | 163,723 filaments | 65 | 189 | 1,684 | 644.64 |
+| FastHenry deck style, study_p4_via_in2 | fh_scale 0.5 | 330,749 filaments | 456 | 2328 | 5,607 | 647.93 |
+| field, study_p4 | 0.1 mm | 13,904 cells (82,164 filaments) | 46 | 26 | 208 | 1129.51 |
+| field, study_p4 | 0.05 mm | 55,616 cells (331,152 filaments) | 57 | 170 | 519 | 1107.37 |
+| field, study_p4 | 0.025 mm | 222,464 cells (1,329,672 filaments) | 89 | 1038 | 1,822 | 1099.09 |
+| field, study_p4_via_in2 | 0.1 mm | 20,776 cells (122,746 filaments) | 52 | 64 | 298 | 980.79 |
+| field, study_p4_via_in2 | 0.05 mm | 83,104 cells (494,764 filaments) | 71 | 476 | 875 | 963.19 |
+| field, study_p4_via_in2 | 0.025 mm | 332,416 cells (1,986,736 filaments) | 130 | 1904 | 3,451 | 956.86 |
+
+At the same grid the field solver reads +0.31 % (0.1 mm) and +0.38 % (0.05 mm) over FastHenry's conforming deck on
+study_p4, +0.19 % and +0.29 % on study_p4_via_in2.
+
+**FastHenry's own settings**, checked on study_p4_c0p2 and study_p4_via_in2_c0p1 (`--extra-opts`, "fasthenry_checks"):
+GMRES tolerance 1e-5 for 1e-3: no change; multipole order 3 and 4 for 2: +0.05 % and +0.07 %; the per-segment,
+diagonal and local-inversion preconditioners for the default: within 2e-6.
+
+**The extrapolation** (Richardson on the three levels, the observed order p = log2((L1 - L2) / (L2 - L3)), value
+L3 + (L3 - L2) / (2^p - 1)):
+
+| Case | Solver | Levels (pH) | Order p | Extrapolated (pH) |
+|---|---|---|---|---|
+| study_p4 | FastHenry conforming, 0.2 / 0.1 / 0.05 mm | 1170.84, 1125.98, 1103.20 | 0.978 | 1079.70 |
+| study_p4 | field, 0.1 / 0.05 / 0.025 mm | 1129.51, 1107.37, 1099.09 | 1.421 | 1094.16 (+1.34 %) |
+| study_p4_via_in2 | FastHenry conforming, 0.2 / 0.1 / 0.05 mm | 1018.66, 978.94, 960.37 | 1.098 | 944.09 |
+| study_p4_via_in2 | field, 0.1 / 0.05 / 0.025 mm | 980.79, 963.19, 956.86 | 1.476 | 953.31 (+0.98 %) |
+
+Both orders are inside 0.3 to 3. With each solver at the other's order the four values stay within 1.4 % of each
+other.
+
+**The deck style on the same geometry** (informative, outside the rule), against the extrapolations:
+
+| Case | fh_scale | L (pH) | Against FastHenry's extrapolation | Against the field solver's |
+|---|---|---|---|---|
+| study_p4 | 1 | 923.72 | -14.45 % | -15.58 % |
+| study_p4 | 0.5 | 951.07 (+2.96 %) | -11.91 % | -13.08 % |
+| study_p4_via_in2 | 1 | 644.64 | -31.72 % | -32.38 % |
+| study_p4_via_in2 | 0.5 | 647.93 (+0.51 %) | -31.37 % | -32.03 % |
+
+The deck style converges from below, slowly; the conforming solves from above. Only the deck-style logs carry
+FastHenry's warnings ("Mesh ... contains the same filament multiple times", and at fh_scale 0.5 "Filaments meeting at
+a point, case 4": non-orthogonal overlapping segments); the conforming decks carry none.
+
+**The family decks against the study's trend.** Each family deck's field-solver values on its own board
+(task-4-report R7 and R8: g 0.1 and 0.05 mm) extrapolated at the study's observed field order for its case (p3: its
+0.05 mm value times study_p4's ratio of extrapolation to 0.05 mm level, 0.98807, as it has no 0.1 mm level), and the
+family's FastHenry values against that:
+
+| Family deck | Field g 0.1 / 0.05 mm | Trend | Base (fh_scale 1) | Fine (fh_scale 0.5) |
+|---|---|---|---|---|
+| path_plate_pad_p3 | - / 675.35 | 667.30 | 588.20 (-11.85 %) | 610.56 (-8.50 %) |
+| path_plate_pad_p4 | 929.97 / 909.58 | 897.42 | 729.21 (-18.74 %) | 768.69 (-14.34 %) |
+| path_plate_pad_p4_via_in2 | 847.29 / 830.09 | 820.44 | 522.01 (-36.37 %) | (not run) |
+
+The study's own deck-style offsets (above) have the same sign and about the same size: the family references read low
+because of their drawing, and their fine decks' +3.8 % and +5.4 % moves are that drawing's slow convergence.
+
+**Verdict under the rule: agree: the extrapolations differ by +1.34 % (study_p4) and +0.98 % (study_p4_via_in2), inside 5 % on both. On this physics the field solver is right, and the family decks' references (base and fine) are what is off, by the amounts above.**
 
 ## Where the JSON lives
 

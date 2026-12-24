@@ -1,0 +1,820 @@
+{
+ "schema": 1,
+ "note": "solver study 1 (plate-field-solve, ruling R4.8): tools/fasthenry/solver_study.py and validation/solver_study.py write it; L in pH, peak resident memory in MB, wall seconds",
+ "geometry": {
+  "cases": {
+   "study_p4": {
+    "name": "study_p4",
+    "kind": "path",
+    "what": "solver study 1: path_plate_pad_p4's physics on a 14 x 5 mm board, every edge on a 0.2 mm lattice (tools/fasthenry/solver_study.py)",
+    "stack": {
+     "t_mm": 0.035,
+     "gaps_mm": [
+      0.2,
+      0.2,
+      0.2
+     ]
+    },
+    "zones": [
+     [
+      "VDD",
+      "F.Cu",
+      0.0,
+      0.0,
+      14.0,
+      5.0
+     ],
+     [
+      "GND",
+      "In1.Cu",
+      0.0,
+      0.0,
+      14.0,
+      5.0
+     ]
+    ],
+    "steer": [],
+    "holes": [
+     [
+      "F.Cu",
+      5.8,
+      1.8,
+      7.2,
+      3.2
+     ]
+    ],
+    "tracks": [],
+    "pads": [
+     [
+      "C1",
+      "1",
+      "VDD",
+      "F.Cu",
+      2.5,
+      2.5,
+      1.0,
+      1.0
+     ],
+     [
+      "C1",
+      "2",
+      "GND",
+      "F.Cu",
+      6.5,
+      2.5,
+      1.0,
+      1.0
+     ]
+    ],
+    "vias": [
+     [
+      "GND",
+      6.4,
+      2.2,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ],
+     [
+      "GND",
+      6.4,
+      2.8,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "shorts": [
+     [
+      12.6,
+      2.6,
+      0.3,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "ports": [
+     [
+      "C1",
+      [
+       "pad",
+       "C1",
+       "1"
+      ],
+      [
+       "pad",
+       "C1",
+       "2"
+      ]
+     ]
+    ],
+    "roles": {
+     "decaps": [
+      "C1"
+     ]
+    }
+   },
+   "study_p4_via_in2": {
+    "name": "study_p4_via_in2",
+    "kind": "path",
+    "what": "solver study 1: study_p4 with path_plate_pad_p4_via_in2's In2 VDD plane, its via in C1's VDD pad and its via beside the far short (tools/fasthenry/solver_study.py)",
+    "stack": {
+     "t_mm": 0.035,
+     "gaps_mm": [
+      0.2,
+      0.2,
+      0.2
+     ]
+    },
+    "zones": [
+     [
+      "VDD",
+      "F.Cu",
+      0.0,
+      0.0,
+      14.0,
+      5.0
+     ],
+     [
+      "GND",
+      "In1.Cu",
+      0.0,
+      0.0,
+      14.0,
+      5.0
+     ],
+     [
+      "VDD",
+      "In2.Cu",
+      0.0,
+      0.0,
+      14.0,
+      5.0
+     ]
+    ],
+    "steer": [],
+    "holes": [
+     [
+      "F.Cu",
+      5.8,
+      1.8,
+      7.2,
+      3.2
+     ],
+     [
+      "In1.Cu",
+      2.0,
+      2.2,
+      2.8,
+      3.0
+     ],
+     [
+      "In1.Cu",
+      12.2,
+      3.2,
+      13.0,
+      4.0
+     ]
+    ],
+    "tracks": [],
+    "pads": [
+     [
+      "C1",
+      "1",
+      "VDD",
+      "F.Cu",
+      2.5,
+      2.5,
+      1.0,
+      1.0
+     ],
+     [
+      "C1",
+      "2",
+      "GND",
+      "F.Cu",
+      6.5,
+      2.5,
+      1.0,
+      1.0
+     ]
+    ],
+    "vias": [
+     [
+      "GND",
+      6.4,
+      2.2,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ],
+     [
+      "GND",
+      6.4,
+      2.8,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ],
+     [
+      "VDD",
+      2.4,
+      2.6,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In2.Cu"
+     ],
+     [
+      "VDD",
+      12.6,
+      3.6,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In2.Cu"
+     ]
+    ],
+    "shorts": [
+     [
+      12.6,
+      2.6,
+      0.3,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "ports": [
+     [
+      "C1",
+      [
+       "pad",
+       "C1",
+       "1"
+      ],
+      [
+       "pad",
+       "C1",
+       "2"
+      ]
+     ]
+    ],
+    "roles": {
+     "decaps": [
+      "C1"
+     ]
+    }
+   }
+  },
+  "coarse_mm": 0.2,
+  "rounded": {
+   "frame": "the study frame is the deck frame shifted by (+7.5, +2.5) mm",
+   "board": "14 x 5 mm (deck frame x -7.5 to 6.5, y -2.5 to 2.5) against the decks' 20 x 10 mm",
+   "clearance": "the GND pad's F.Cu clearance 0.2 mm against the decks' 0.12 mm",
+   "gnd_vias": "(-1.1, -0.3) and (-1.1, 0.3) in the deck frame against the decks' (-1, -0.25) and (-1, 0.25)",
+   "short": "(5.1, 0.1) in the deck frame against the decks' (5, 0)",
+   "vdd_vias": "(-5.1, 0.1) and (5.1, 1.1) in the deck frame against the decks' (-5, 0) and (5, 1), in 0.8 mm square In1 clearances against the decks' 0.6 mm"
+  }
+ },
+ "fasthenry": {
+  "study_p4_c0p05": {
+   "case": "study_p4",
+   "style": "conforming",
+   "level_mm": 0.05,
+   "opts": "-c 300",
+   "estimate_mb": 4399,
+   "filaments": 331320,
+   "segments": 110568,
+   "nodes": 56616,
+   "meshes": 277177,
+   "fh_memory_kb": 2897186,
+   "iterations": 71,
+   "seconds": 627.1,
+   "peak_mb": 3400,
+   "f_hz": 100000000.0,
+   "z_ohm": [
+    0.0103466,
+    0.693163
+   ],
+   "l_ph": 1103.2031781840747,
+   "finished": "2026-12-24T08:00Z"
+  },
+  "study_p4_c0p1": {
+   "case": "study_p4",
+   "style": "conforming",
+   "level_mm": 0.1,
+   "opts": "-c 300",
+   "estimate_mb": 1113,
+   "filaments": 82236,
+   "segments": 27476,
+   "nodes": 14220,
+   "meshes": 68685,
+   "fh_memory_kb": 776019,
+   "iterations": 51,
+   "seconds": 58.2,
+   "peak_mb": 874,
+   "f_hz": 100000000.0,
+   "z_ohm": [
+    0.00990676,
+    0.707475
+   ],
+   "l_ph": 1125.9814336393868,
+   "finished": "2026-12-24T07:47Z"
+  },
+  "study_p4_c0p2": {
+   "case": "study_p4",
+   "style": "conforming",
+   "level_mm": 0.2,
+   "opts": "-c 300",
+   "estimate_mb": 274,
+   "filaments": 20262,
+   "segments": 6786,
+   "nodes": 3597,
+   "meshes": 16876,
+   "fh_memory_kb": 145315,
+   "iterations": 37,
+   "seconds": 7.1,
+   "peak_mb": 169,
+   "f_hz": 100000000.0,
+   "z_ohm": [
+    0.00968455,
+    0.735659
+   ],
+   "l_ph": 1170.8376628004064,
+   "finished": "2026-12-24T07:46Z"
+  },
+  "study_p4_deck0p5": {
+   "case": "study_p4",
+   "style": "deck",
+   "fh_scale": 0.5,
+   "opts": "-p seg -c 1000",
+   "estimate_mb": 2093,
+   "filaments": 138603,
+   "segments": 46329,
+   "nodes": 96006,
+   "meshes": 115990,
+   "fh_memory_kb": 1480505,
+   "iterations": 54,
+   "seconds": 102.1,
+   "peak_mb": 1641,
+   "f_hz": 100000000.0,
+   "z_ohm": [
+    0.0859138,
+    0.597575
+   ],
+   "l_ph": 951.0701511813936,
+   "finished": "2026-12-24T04:47Z"
+  },
+  "study_p4_deck1": {
+   "case": "study_p4",
+   "style": "deck",
+   "fh_scale": 1.0,
+   "opts": "-p seg -c 1000",
+   "estimate_mb": 805,
+   "filaments": 64896,
+   "segments": 21696,
+   "nodes": 44818,
+   "meshes": 54030,
+   "fh_memory_kb": 682539,
+   "iterations": 45,
+   "seconds": 43.0,
+   "peak_mb": 784,
+   "f_hz": 100000000.0,
+   "z_ohm": [
+    0.0509694,
+    0.58039
+   ],
+   "l_ph": 923.7193742110513,
+   "finished": "2026-12-24T04:37Z"
+  },
+  "study_p4_via_in2_c0p05": {
+   "case": "study_p4_via_in2",
+   "style": "conforming",
+   "level_mm": 0.05,
+   "opts": "-c 300",
+   "estimate_mb": 8522,
+   "filaments": 495172,
+   "segments": 165356,
+   "nodes": 84888,
+   "meshes": 413879,
+   "fh_memory_kb": 5124622,
+   "iterations": 92,
+   "seconds": 1216.6,
+   "peak_mb": 6000,
+   "f_hz": 100000000.0,
+   "z_ohm": [
+    0.00790809,
+    0.603421
+   ],
+   "l_ph": 960.3743491545459,
+   "finished": "2026-12-24T07:05Z"
+  },
+  "study_p4_via_in2_c0p1": {
+   "case": "study_p4_via_in2",
+   "style": "conforming",
+   "level_mm": 0.1,
+   "opts": "-c 300",
+   "estimate_mb": 2114,
+   "filaments": 122930,
+   "segments": 41126,
+   "nodes": 21364,
+   "meshes": 102557,
+   "fh_memory_kb": 1527823,
+   "iterations": 57,
+   "seconds": 143.3,
+   "peak_mb": 1677,
+   "f_hz": 100000000.0,
+   "z_ohm": [
+    0.00747466,
+    0.615084
+   ],
+   "l_ph": 978.9365901673535,
+   "finished": "2026-12-24T07:50Z"
+  },
+  "study_p4_via_in2_c0p2": {
+   "case": "study_p4_via_in2",
+   "style": "conforming",
+   "level_mm": 0.2,
+   "opts": "-c 300",
+   "estimate_mb": 521,
+   "filaments": 30301,
+   "segments": 10175,
+   "nodes": 5427,
+   "meshes": 25199,
+   "fh_memory_kb": 322490,
+   "iterations": 39,
+   "seconds": 22.1,
+   "peak_mb": 355,
+   "f_hz": 100000000.0,
+   "z_ohm": [
+    0.00727454,
+    0.640045
+   ],
+   "l_ph": 1018.6632555125216,
+   "finished": "2026-12-24T07:46Z"
+  },
+  "study_p4_via_in2_deck0p5": {
+   "case": "study_p4_via_in2",
+   "style": "deck",
+   "fh_scale": 0.5,
+   "opts": "-p seg -c 1000",
+   "estimate_mb": 5841,
+   "filaments": 330749,
+   "segments": 110847,
+   "nodes": 229516,
+   "meshes": 275230,
+   "fh_memory_kb": 3723836,
+   "iterations": 456,
+   "seconds": 2327.9,
+   "peak_mb": 5607,
+   "f_hz": 100000000.0,
+   "z_ohm": [
+    0.0883329,
+    0.407109
+   ],
+   "l_ph": 647.9340972719843,
+   "finished": "2026-12-24T07:46Z"
+  },
+  "study_p4_via_in2_deck1": {
+   "case": "study_p4_via_in2",
+   "style": "deck",
+   "fh_scale": 1.0,
+   "opts": "-p seg -c 1000",
+   "estimate_mb": 2030,
+   "filaments": 163723,
+   "segments": 54873,
+   "nodes": 113300,
+   "meshes": 135954,
+   "fh_memory_kb": 1445426,
+   "iterations": 65,
+   "seconds": 189.1,
+   "peak_mb": 1684,
+   "f_hz": 100000000.0,
+   "z_ohm": [
+    0.0511128,
+    0.405038
+   ],
+   "l_ph": 644.637998400551,
+   "finished": "2026-12-24T05:18Z"
+  }
+ },
+ "field": {
+  "study_p4_g0p025": {
+   "case": "study_p4",
+   "g_mm": 0.025,
+   "cells": 222464,
+   "filaments": 1329672,
+   "nodes": 219266,
+   "loops": 1110408,
+   "iterations": 89,
+   "residual": 9.197513082433122e-07,
+   "precond": "two_level",
+   "coarse": 1731,
+   "seconds": 1037.9,
+   "board_seconds": 0.0,
+   "peak_mb": 1822,
+   "estimate_mb": 2554,
+   "fft_workers": 4,
+   "z_ohm": [
+    0.01085341670445907,
+    0.6905802572467461
+   ],
+   "l_ph": 1099.0926154249232,
+   "finished": "2026-12-24T05:35Z"
+  },
+  "study_p4_g0p05": {
+   "case": "study_p4",
+   "g_mm": 0.05,
+   "cells": 55616,
+   "filaments": 331152,
+   "nodes": 54818,
+   "loops": 276336,
+   "iterations": 57,
+   "residual": 9.246334059921116e-07,
+   "precond": "two_level",
+   "coarse": 512,
+   "seconds": 170.1,
+   "board_seconds": 0.0,
+   "peak_mb": 519,
+   "estimate_mb": 538,
+   "fft_workers": 4,
+   "z_ohm": [
+    0.010275945058960139,
+    0.6957781792065469
+   ],
+   "l_ph": 1107.3653651620054,
+   "finished": "2026-12-24T05:15Z"
+  },
+  "study_p4_g0p1": {
+   "case": "study_p4",
+   "g_mm": 0.1,
+   "cells": 13904,
+   "filaments": 82164,
+   "nodes": 13706,
+   "loops": 68460,
+   "iterations": 46,
+   "residual": 9.229827891810924e-07,
+   "precond": "two_level",
+   "coarse": 143,
+   "seconds": 26.3,
+   "board_seconds": 0.0,
+   "peak_mb": 208,
+   "estimate_mb": 264,
+   "fft_workers": 4,
+   "z_ohm": [
+    0.009909638322797471,
+    0.7096921265969501
+   ],
+   "l_ph": 1129.510100213038,
+   "finished": "2026-12-24T04:34Z"
+  },
+  "study_p4_via_in2_g0p025": {
+   "case": "study_p4_via_in2",
+   "g_mm": 0.025,
+   "cells": 332416,
+   "filaments": 1986736,
+   "nodes": 329218,
+   "loops": 1657520,
+   "iterations": 130,
+   "residual": 9.310656105026686e-07,
+   "precond": "two_level",
+   "coarse": 764,
+   "seconds": 1903.6,
+   "board_seconds": 0.0,
+   "peak_mb": 3451,
+   "estimate_mb": 4329,
+   "fft_workers": 4,
+   "z_ohm": [
+    0.008386041096997266,
+    0.6012129645378715
+   ],
+   "l_ph": 956.8601515713464,
+   "finished": "2026-12-24T06:07Z"
+  },
+  "study_p4_via_in2_g0p05": {
+   "case": "study_p4_via_in2",
+   "g_mm": 0.05,
+   "cells": 83104,
+   "filaments": 494764,
+   "nodes": 82306,
+   "loops": 412460,
+   "iterations": 71,
+   "residual": 9.063589961816042e-07,
+   "precond": "two_level",
+   "coarse": 764,
+   "seconds": 475.6,
+   "board_seconds": 0.0,
+   "peak_mb": 875,
+   "estimate_mb": 829,
+   "fft_workers": 4,
+   "z_ohm": [
+    0.00787016061136961,
+    0.6051885723497313
+   ],
+   "l_ph": 963.1875279218688,
+   "finished": "2026-12-24T04:52Z"
+  },
+  "study_p4_via_in2_g0p1": {
+   "case": "study_p4_via_in2",
+   "g_mm": 0.1,
+   "cells": 20776,
+   "filaments": 122746,
+   "nodes": 20578,
+   "loops": 102170,
+   "iterations": 52,
+   "residual": 8.081143697037449e-07,
+   "precond": "two_level",
+   "coarse": 210,
+   "seconds": 63.7,
+   "board_seconds": 0.0,
+   "peak_mb": 298,
+   "estimate_mb": 305,
+   "fft_workers": 4,
+   "z_ohm": [
+    0.007492561146411124,
+    0.616251407223077
+   ],
+   "l_ph": 980.7945764688925,
+   "finished": "2026-12-24T04:35Z"
+  }
+ },
+ "fasthenry_checks": {
+  "study_p4_c0p2 [-o 3 -t 1e-4]": {
+   "case": "study_p4",
+   "style": "conforming",
+   "level_mm": 0.2,
+   "opts": "-c 1000 -o 3 -t 1e-4",
+   "estimate_mb": 274,
+   "filaments": 20262,
+   "segments": 6786,
+   "nodes": 3597,
+   "meshes": 16876,
+   "fh_memory_kb": 177224,
+   "iterations": 44,
+   "seconds": 10.1,
+   "peak_mb": 219,
+   "f_hz": 100000000.0,
+   "z_ohm": [
+    0.00968844,
+    0.736022
+   ],
+   "l_ph": 1171.41539524383,
+   "finished": "2026-12-24T05:19Z"
+  },
+  "study_p4_c0p2 [-o 3]": {
+   "case": "study_p4",
+   "style": "conforming",
+   "level_mm": 0.2,
+   "opts": "-c 1000 -o 3",
+   "estimate_mb": 274,
+   "filaments": 20262,
+   "segments": 6786,
+   "nodes": 3597,
+   "meshes": 16876,
+   "fh_memory_kb": 177224,
+   "iterations": 37,
+   "seconds": 9.1,
+   "peak_mb": 217,
+   "f_hz": 100000000.0,
+   "z_ohm": [
+    0.00968834,
+    0.736023
+   ],
+   "l_ph": 1171.416986793261,
+   "finished": "2026-12-24T04:54Z"
+  },
+  "study_p4_c0p2 [-o 4]": {
+   "case": "study_p4",
+   "style": "conforming",
+   "level_mm": 0.2,
+   "opts": "-c 1000 -o 4",
+   "estimate_mb": 274,
+   "filaments": 20262,
+   "segments": 6786,
+   "nodes": 3597,
+   "meshes": 16876,
+   "fh_memory_kb": 225524,
+   "iterations": 37,
+   "seconds": 13.1,
+   "peak_mb": 265,
+   "f_hz": 100000000.0,
+   "z_ohm": [
+    0.00969594,
+    0.736187
+   ],
+   "l_ph": 1171.6780008999317,
+   "finished": "2026-12-24T04:55Z"
+  },
+  "study_p4_c0p2 [-t 1e-5]": {
+   "case": "study_p4",
+   "style": "conforming",
+   "level_mm": 0.2,
+   "opts": "-c 1000 -t 1e-5",
+   "estimate_mb": 274,
+   "filaments": 20262,
+   "segments": 6786,
+   "nodes": 3597,
+   "meshes": 16876,
+   "fh_memory_kb": 145332,
+   "iterations": 51,
+   "seconds": 8.1,
+   "peak_mb": 190,
+   "f_hz": 100000000.0,
+   "z_ohm": [
+    0.00968464,
+    0.735659
+   ],
+   "l_ph": 1170.8376628004064,
+   "finished": "2026-12-24T04:54Z"
+  },
+  "study_p4_via_in2_c0p1 [-p diag]": {
+   "case": "study_p4_via_in2",
+   "style": "conforming",
+   "level_mm": 0.1,
+   "opts": "-c 1000 -p diag",
+   "estimate_mb": 2114,
+   "filaments": 122930,
+   "segments": 41126,
+   "nodes": 21364,
+   "meshes": 102557,
+   "fh_memory_kb": 1527840,
+   "iterations": 90,
+   "seconds": 230.4,
+   "peak_mb": 1720,
+   "f_hz": 100000000.0,
+   "z_ohm": [
+    0.00747479,
+    0.615084
+   ],
+   "l_ph": 978.9365901673535,
+   "finished": "2026-12-24T06:34Z"
+  },
+  "study_p4_via_in2_c0p1 [-p loc]": {
+   "case": "study_p4_via_in2",
+   "style": "conforming",
+   "level_mm": 0.1,
+   "opts": "-c 1000 -p loc",
+   "estimate_mb": 2114,
+   "filaments": 122930,
+   "segments": 41126,
+   "nodes": 21364,
+   "meshes": 102557,
+   "fh_memory_kb": 1527840,
+   "iterations": 137,
+   "seconds": 268.4,
+   "peak_mb": 1895,
+   "f_hz": 100000000.0,
+   "z_ohm": [
+    0.00747445,
+    0.615083
+   ],
+   "l_ph": 978.9349986179228,
+   "finished": "2026-12-24T06:39Z"
+  },
+  "study_p4_via_in2_c0p1 [-p seg]": {
+   "case": "study_p4_via_in2",
+   "style": "conforming",
+   "level_mm": 0.1,
+   "opts": "-c 1000 -p seg",
+   "estimate_mb": 2114,
+   "filaments": 122930,
+   "segments": 41126,
+   "nodes": 21364,
+   "meshes": 102557,
+   "fh_memory_kb": 1527840,
+   "iterations": 57,
+   "seconds": 164.4,
+   "peak_mb": 1676,
+   "f_hz": 100000000.0,
+   "z_ohm": [
+    0.00747453,
+    0.615084
+   ],
+   "l_ph": 978.9365901673535,
+   "finished": "2026-12-24T06:29Z"
+  }
+ },
+ "stopped": {
+  "study_p4_via_in2_deck0p5": {
+   "case": "study_p4_via_in2",
+   "style": "deck",
+   "fh_scale": 0.5,
+   "opts": "-p seg -c 1000",
+   "filaments": 330749,
+   "segments": 110847,
+   "nodes": 229516,
+   "meshes": 275230,
+   "fh_memory_kb": 3723836,
+   "iterations": 233,
+   "estimate_mb": 4101,
+   "budget_gb": 4.9,
+   "seconds": 1063.0,
+   "peak_mb": 4673,
+   "finished": "2026-12-24T05:11Z"
+  }
+ }
+}
