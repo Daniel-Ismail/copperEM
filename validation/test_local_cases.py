@@ -1,14 +1,23 @@
 """The local field solve on the FastHenry decks (plate-field-solve plan Task 4 Step 7; design
-2026-12-23-plate-field-solve §8.2): peec.field_l alone, each deck of the family solved whole (its own copper, its far
+2026-12-23-plate-field-solve §8.2; ruling R4.9): peec.field_l alone, each deck solved whole (its own copper, its far
 shorts, no window: window.whole_board), within 5 % of FastHenry.
 
-- The family: every relief and fill deck (path_mixed_rail_spokes, its far variant and the two fill decks), the five
-  plate-pad decks, path_on_plate_gnd_vias and path_on_plate_via_in_pad, at their grid_pitch, no body strip; and the
-  body decks (make_cases LOCAL_BODY, "body": C1) whose reference is recorded (not in make_cases.PENDING), with it.
-- The two do not share a discretisation (the decks' non-uniform planes against a uniform grid), so a miss is first
-  checked against the deck's own convergence (Step 8): the deck is defined again at fh_scale 0.5 (<case>_fine, make_cases
-  LOCAL_FINE). Once that is recorded and FastHenry moved by more than 2 % (deck_references.FINE_MOVE), the finer value
-  is the case's reference. The 5 % is not widened.
+The gate set (R4.9):
+- solver study 1's two conforming cases (study-1-report.md; tools/fasthenry/solver_study.json): the field solver's
+  extrapolation from its three levels (0.1, 0.05, 0.025 mm) against FastHenry's from its conforming decks, as the
+  study recorded them;
+- every family deck the harness builds: the relief and fill decks (path_mixed_rail_spokes, its far variant and the two
+  fill decks), path_plate_pad_p112 and p2, path_on_plate_gnd_vias and path_on_plate_via_in_pad, at their grid_pitch,
+  no body strip; the body decks (make_cases LOCAL_BODY, "body": C1) whose reference is recorded (not in
+  make_cases.PENDING), with it; and the path cases audit 1 solved (PATHS, by port).
+- Reference-limited, informative (REFERENCE_LIMITED): path_plate_pad_p3, p4 and p4_via_in2. Study 1 shows the family
+  decks' drawing reads 12 to 36 % low where a pad sits far along its plate; they gate nothing.
+- Not built (UNBUILT): the path cases whose port the harness cannot build, each with why.
+
+The two solvers do not share a discretisation on the family decks (the decks' non-uniform planes against a uniform
+grid), so a miss is first checked against the deck's own convergence (Step 8): the deck is defined again at fh_scale
+0.5 (<case>_fine, make_cases LOCAL_FINE). Once that is recorded and FastHenry moved by more than 2 %
+(deck_references.FINE_MOVE), the finer value is the case's reference. The 5 % is not widened.
 """
 
 from __future__ import annotations
@@ -47,45 +56,68 @@ FAMILY = ["path_mixed_rail_spokes", "path_mixed_rail_spokes_far", "path_rail_spo
           "path_plate_pad_p4", "path_plate_pad_p4_via_in2", "path_on_plate_gnd_vias", "path_on_plate_via_in_pad"]
 BODY = [c["name"] for c in mc.LOCAL_BODY if c["name"] not in mc.PENDING]
 
-# Step 8, the decks' convergence first: the field solve (g 0.05 mm, 4 cores; Task 4 report, round 2) missed these by
+# Ruling R4.9: informative, reference-limited (solver study 1, study-1-report.md section 5: the family decks' drawing
+# reads 12 to 36 % low where a pad sits far along its plate). Field at 0.05 mm against the deck's own FastHenry
+# (fix round 2): p3 +14.82 % (675.35 against 588.20 pH), p4 +24.73 % (909.58 against 729.21), p4_via_in2 +59.02 %
+# (830.09 against 522.01).
+REFERENCE_LIMITED = ("path_plate_pad_p3", "path_plate_pad_p4", "path_plate_pad_p4_via_in2")
+GATED_FAMILY = [n for n in FAMILY if n not in REFERENCE_LIMITED]
+
+# The path cases audit 1 solved with this harness (audit-1-report.md), by (case, port index): gated (R4.9). The
+# second port of path_two_decaps is C2's, the other decap's pads left open; its reference is the deck's L matrix's
+# second diagonal entry.
+PATHS = [("path_two_decaps", 0), ("path_two_decaps", 1), ("path_trace_over_own_gnd", 0),
+         ("path_stacked_parallel", 0), ("path_out_and_back", 0), ("path_pad_over_own_pour", 0),
+         ("path_bridge_split_plane", 0), ("path_both_nets", 0), ("path_mixed_gnd_trace", 0),
+         ("path_bridge_two_nets", 0)]
+
+# The path cases this harness does not build, and why (audit 1, checked again in fix round 2).
+_NO_GND_PAD = ("its port is R1's pad against the plane under it ([\"under\", ...]); window.whole_board needs a part pad "
+               "on each net: ValueError R1: the window holds no GND pad")
+UNBUILT = {**{f"path_strip_w{w}_h{h}": _NO_GND_PAD for w in ("0.2", "0.5", "2") for h in ("0.1", "0.2", "0.4")},
+           "path_l_via": _NO_GND_PAD, "path_pour_4via": _NO_GND_PAD, "path_far_ref": _NO_GND_PAD,
+           "path_pour_4via_dc": "a DC resistance deck: no L reference",
+           "path_twin_narrow": "validated.path_board takes the outline from the zones (x 0 to 10 mm) and C1's pads and "
+                               "traces lie at x < 0, off the grid: ValueError the port's plus pads hold no copper cell"}
+
+# Step 8, the decks' convergence first: the field solve (g 0.05 mm, 4 cores; fix round 2) misses these gated decks by
 # more than 5 %; each has its <case>_fine deck (make_cases LOCAL_FINE) defined and pending. A case's mark comes off by
-# itself once its _fine deck is recorded: the case then passes or fails the gate. Its own grid's convergence:
-# path_plate_pad_p4 929.97 pH at g 0.1 mm, 909.58 at 0.05 (-2.2 %); p4_via_in2 847.29 and 830.09 (-2.0 %).
+# itself once its _fine deck is recorded: the case then passes or fails the gate. path_bridge_two_nets (+5.50 %,
+# 7961.57 against 7546.36 pH) misses with no _fine deck defined: it is not marked, and fails.
 MISSED = {
     "path_mixed_rail_spokes": "+6.32 % (504.17 against 474.20 pH)",
-    "path_mixed_rail_spokes_far": "+8.88 % (1190.68 against 1093.58 pH)",
     "path_rail_spokes_in_fill": "+6.32 % (504.17 against 474.20 pH)",
-    "path_rail_spokes_far_in_fill": "+8.88 % (1190.68 against 1093.58 pH)",
-    "path_plate_pad_p3": "+14.82 % (675.35 against 588.20 pH)",
-    "path_plate_pad_p4": "+24.74 % (909.58 against 729.21 pH)",
-    "path_plate_pad_p4_via_in2": "+59.02 % (830.09 against 522.01 pH)",
 }
 
 
-def _param(name: str):
-    if name not in MISSED:
-        return name
+def _param(name: str, port: int = 0):
+    label = name if not port else f"{name}[{port}]"
+    if name not in MISSED or port:
+        return pytest.param(name, port, id=label)
     fine = f"{name}_fine"
-    return pytest.param(name, marks=pytest.mark.xfail(
+    return pytest.param(name, port, id=label, marks=pytest.mark.xfail(
         fine not in REFS, strict=True, reason=f"Step 8: {MISSED[name]} (5 % allowed); the deck's convergence awaits "
                                               f"{fine}"))
 
 
-def _reference(name: str) -> tuple[float, str]:
+def _reference(name: str, port: int = 0) -> tuple[float, str]:
     """(FastHenry's L (H), the deck it is from): the case's own, or its _fine deck's where that is recorded and moved
-    FastHenry by more than FINE_MOVE (deck_references.reference)."""
+    FastHenry by more than FINE_MOVE (deck_references.reference); a second port's, the deck's L matrix's diagonal."""
+    if port:
+        return REFS[name]["reference_matrix_h"][port][port], f"{name} L[{port}][{port}]"
     return reference({n: c["reference_h"] for n, c in REFS.items()}, name)
 
 
-def _deck(case: dict):
-    """The deck solved whole: whole_board(path_board(case)) over its spec and cavities, its first port (C1's, as the
-    plane run classifies it: _path_ports, find_reliefs), the body strip where the deck draws one, its far shorts."""
+def _deck(case: dict, port: int = 0):
+    """The deck solved whole: whole_board(path_board(case)) over its spec and cavities, its port `port` (the first,
+    C1's, by default, as the plane run classifies it: _path_ports, find_reliefs; the other decaps' pads left open), the
+    body strip where the deck draws one, its far shorts."""
     board, spec, cavs, every, _, islands = _path_ports(case)
     ports, _ = paths.find_reliefs(board, spec, cavs, every[:len(case["geometry"]["ports"])], islands)
     shorts = tuple(window.Short((x * MM, y * MM), next(c.index for c in cavs if {c.upper, c.lower} == {la, lb}),
                                 drill / 2 * MM + PLATING_DEFAULT_M)
                    for x, y, drill, la, lb in case["geometry"]["shorts"])
-    return window.whole_board(path_board(case), spec, cavs, ports[0], "body" in case["geometry"], shorts)
+    return window.whole_board(path_board(case), spec, cavs, ports[port], "body" in case["geometry"], shorts)
 
 
 # Audit 1's table (fix round 2, F1): the decks' tracks as the strict centre rule drew them, mm across at 0.1, 0.05 and
@@ -180,12 +212,67 @@ def test_the_family_is_defined():
             {k: v for k, v in defs[name].items() if k not in ("name", "what", "same_deck")}, name
 
 
-@pytest.mark.parametrize("name", [_param(n) for n in FAMILY + BODY])
-def test_field_solver_on_the_decks(name):
-    """field_l on the deck solved whole (_deck), at its grid_pitch, within TOL of FastHenry (_reference)."""
+@pytest.mark.parametrize(("name", "port"), [_param(n) for n in GATED_FAMILY + BODY] + [_param(n, p) for n, p in PATHS])
+def test_field_solver_on_the_decks(name, port):
+    """field_l on the deck solved whole (_deck, at the port), at its grid_pitch, within TOL of FastHenry
+    (_reference)."""
     case = REFS[name]
-    wboard, wspec = _deck(case)
-    want, ref = _reference(name)
+    wboard, wspec = _deck(case, port)
+    want, ref = _reference(name, port)
     got = peec.field_l(wboard, wspec)
-    print(f"{name}: field {got * 1e12:.2f} pH, FastHenry ({ref}) {want * 1e12:.2f} pH, {(got / want - 1) * 100:+.2f} %")
-    assert abs(got / want - 1) <= TOL, (name, got, want)
+    print(f"{name} [{port}]: field {got * 1e12:.2f} pH, FastHenry ({ref}) {want * 1e12:.2f} pH, "
+          f"{(got / want - 1) * 100:+.2f} %")
+    assert abs(got / want - 1) <= TOL, (name, port, got, want)
+
+
+@pytest.mark.parametrize("name", REFERENCE_LIMITED)
+def test_reference_limited_decks(name):
+    """Informative (R4.9): the deck solved as test_field_solver_on_the_decks solves it and printed against the
+    deck's own FastHenry and the reference rule's (_reference); reference-limited (solver study 1: the family decks'
+    drawing reads 12 to 36 % low where a pad sits far along its plate), so nothing is gated but the solve itself."""
+    wboard, wspec = _deck(REFS[name])
+    got = peec.field_solve(wboard, wspec)
+    own = REFS[name]["reference_h"]
+    want, ref = _reference(name)
+    print(f"{name} (reference-limited, study 1): field {got.l * 1e12:.2f} pH in {got.iterations} iterations; "
+          f"FastHenry {own * 1e12:.2f} pH ({(got.l / own - 1) * 100:+.2f} %), the rule's ({ref}) {want * 1e12:.2f} pH "
+          f"({(got.l / want - 1) * 100:+.2f} %)")
+    assert got.residual <= peec.RESID_TOL
+
+
+@pytest.mark.parametrize("case", ["study_p4", "study_p4_via_in2"])
+def test_solver_study_cases(case):
+    """R4.9: solver study 1's conforming cases, scored as the study recorded them (tools/fasthenry/solver_study.json,
+    solver_study.verdict): the field solver's Richardson extrapolation from its three levels within TOL of
+    FastHenry's from its conforming decks. The field's levels are this solver's drawing to the cell
+    (test_solver_study: the conforming decks are the field grid), unchanged by fix round 2's lattice."""
+    from solver_study import study
+
+    assert case in study.STUDY_CASES
+    row = study.verdict()[case]
+    fh, field = row["fasthenry"]["value"], row["field"]["value"]
+    levels = ", ".join(f"{v:.2f}" for v in row["field"]["levels"])
+    print(f"{case}: field {field:.2f} pH (levels {levels} at 0.1, 0.05, 0.025 mm), FastHenry {fh:.2f} pH "
+          f"(extrapolated), {(field / fh - 1) * 100:+.2f} %")
+    assert abs(field / fh - 1) <= TOL, (case, field, fh)
+
+
+@pytest.mark.parametrize("name", list(UNBUILT))
+def test_unbuilt_cases_say_why(name):
+    """The path cases not built here (UNBUILT) fail as UNBUILT says, and no other path case with an L reference is
+    left out of the gate set."""
+    case = REFS[name]
+    if name == "path_pour_4via_dc":
+        assert case["reference_h"] is None and case["reference_r_ohm"] > 0
+    elif name == "path_twin_narrow":
+        wboard, wspec = _deck(case)
+        x0 = wspec.bbox[0]
+        assert max(p[4] for p in case["geometry"]["pads"] if p[0] == "C1") * MM < x0
+        grid = peec._grid(wboard, wspec, peec.grid_pitch(wboard, wspec))
+        with pytest.raises(ValueError, match="hold no copper cell"):
+            peec._network(wboard, wspec, grid)
+    else:
+        with pytest.raises(ValueError, match="R1: the window holds no GND pad"):
+            _deck(case)
+    paths_with_l = {c["geometry"]["name"] for c in DOC["path_cases"] if c.get("reference_h") is not None}
+    assert paths_with_l <= set(FAMILY) | {n for n, _ in PATHS} | set(UNBUILT)
