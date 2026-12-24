@@ -110,6 +110,7 @@ from ..mounting import REQUIRED_CASES, load_cases
 from .branch import Branches, port_branches
 from .cavities import Cavity, find_cavities
 from .direct import z_cells_direct, z_vias_direct
+from .local.window import Short
 from .mesh import PlaneSystem, auto_h, build_system
 from .nearfield import near_correction
 from .network import port_columns, z_board, z_elements, z_in
@@ -470,13 +471,21 @@ def path_board(case: dict) -> Board:
 
 
 def _path_short(cavs: list[Cavity], k: int, short: list) -> Port:
-    """The far closure's short [x, y, drill, layer_a, layer_b] (mm) as port S<k>: one via node of the short barrel's
-    radius in the cavity between those layers that holds it (as _port_l's)."""
+    """The far closure's short [x, y, drill, layer_a, layer_b] (mm) as port S<k> (short_port): one via node of the
+    short barrel's radius in the cavity between those layers that holds it (as _port_l's)."""
     x, y, drill, la, lb = short
     xy = (x * MM, y * MM)
     cav = next(c for c in cavs if {c.upper, c.lower} == {la, lb} and c.poly.covers(Point(xy)))
-    node = ViaNode(f"S{k}", "GND", cav.index, xy, drill / 2 * MM + PLATING_DEFAULT_M, 1)
-    return Port(f"S{k}", "decap", f"S{k}", xy, "F.Cu", (node,), (0.0,), ())
+    return short_port(k, Short(xy, cav.index, drill / 2 * MM + PLATING_DEFAULT_M))
+
+
+def short_port(k: int, s: Short) -> Port:
+    """A short across a cavity (a path deck's far closure, _path_short; a window's ring, local/window.py's Short) as
+    port S<k>: one via node of the short's barrel radius s.r in cavity s.cavity at s.xy, which chain_z shorts (its
+    column at zero voltage). The node's net, "GND" as the path decks' reference, is read by nothing: a short joins
+    both plates, and network.z_board reads the nets of the ports it keeps alone."""
+    node = ViaNode(f"S{k}", "GND", s.cavity, s.xy, s.r, 1)
+    return Port(f"S{k}", "decap", f"S{k}", s.xy, "F.Cu", (node,), (0.0,), ())
 
 
 def path_z(case: dict, f, h: float = H_FASTHENRY) -> tuple[np.ndarray, list[PathIsland]]:
@@ -500,25 +509,41 @@ def path_l_with_body(case: dict, h: float = H_FASTHENRY) -> np.ndarray:
 
 def _path_chain(case: dict, f, h: float, branch: Callable[[Branches | None], Branches | None]
                 ) -> tuple[np.ndarray, list[PathIsland]]:
-    """path_z's chain with `branch` applied to each port's port_branches."""
+    """path_z's chain with `branch` applied to each port's port_branches: chain_z on _path_ports' case."""
     geo = case["geometry"]
-    names = [p[0] for p in geo["ports"]]
+    n = len(geo["ports"])
     board, spec, cavs, every, stitches, islands = _path_ports(case)
-    ports = every[:len(names)]
-    bridges, _ = find_bridges(board, spec, cavs, every, stitches, islands)
+    try:
+        return chain_z(board, spec, cavs, every[:n], every[n:], stitches, islands, f, h, branch)
+    except ValueError as e:
+        raise ValueError(f"{geo['name']}: {e}") from e
+
+
+def chain_z(board: Board, spec: RailSpec, cavities: list[Cavity], ports: list[Port], shorts: list[Port],
+            stitches: list[Stitch], islands: list[PathIsland], f, h: float,
+            branch: Callable[[Branches | None], Branches | None]) -> tuple[np.ndarray, list[PathIsland]]:
+    """(Z (F, P, P) ohm at the frequencies f (Hz) of `ports`, the islands and bridges attached): the plane model's 2D
+    chain of rail spec.net over spec.ref_net on `cavities` at mesh h, with each of `shorts` (short_port: one node
+    each) a zero-impedance short across its cavity (its column shorted). The bridges are find_bridges' for `ports`,
+    `shorts`, `stitches` and `islands` (find_islands'), the sign-off port of the search spec.port_ref; each port's
+    branch is `branch` of its port_branches. ValueError where Z_board leaves out a port. path_z's chain on a path
+    case (_path_chain) and l2d's on a window (local/correct.py)."""
+    every = [*ports, *shorts]
+    bridges, _ = find_bridges(board, spec, cavities, every, stitches, islands)
     islands = [*islands, *bridges]
-    sys = build_system(cavs, every, stitches, h, islands=islands)
+    sys = build_system(cavities, every, stitches, h, islands=islands)
     dl, _ = near_correction(sys)
     f = np.atleast_1d(np.asarray(f, dtype=np.float64))
     cols = port_columns(sys)
-    shorted = {cols[(p.nodes[0].key, p.nodes[0].cavity)] for p in every[len(ports):]}
+    shorted = {cols[(p.nodes[0].key, p.nodes[0].cavity)] for p in shorts}
     keep = [j for j in range(int((sys.port_of >= 0).sum())) if j not in shorted]
     zv = np.stack([_shorted_at(z_vias_direct(sys, x, dl=dl), keep) for x in f])
     cols = {k: keep.index(j) for k, j in cols.items() if j in keep}
-    branches = [branch(port_branches(board, p, "VDD", "GND", cavs)) for p in ports]
+    branches = [branch(port_branches(board, p, spec.net, spec.ref_net, cavities)) for p in ports]
     zb, kept, notes = z_board(zv, f, ports, branches, cols, islands)
     if kept != list(range(len(ports))):
-        raise ValueError(f"{geo['name']}: ports {[ports[i].name for i in kept]} in Z_board, expected {names} ({notes})")
+        raise ValueError(f"ports {[ports[i].name for i in kept]} in Z_board, expected {[p.name for p in ports]} "
+                         f"({notes})")
     return zb, islands
 
 

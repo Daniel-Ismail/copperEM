@@ -46,7 +46,11 @@ COPY_METADATA = ["kicad-python", "pynng", "zstandard", "protobuf"]
 # Package data files the engine reads at run time with importlib.resources: (path under engine/src, package dir).
 DATA = [("emsolver/pdn/mount_l_cases.json", "emsolver/pdn"),  # mounting-L validation cases (pdn/mounting.py)
         ("emsolver/pdn/plane_cases.json", "emsolver/pdn"),  # plane-model gate references (pdn/plane/validated.py)
-        ("emsolver/pdn/fullwave/fw_cases.json", "emsolver/pdn/fullwave")]  # full-wave cases 6, 7 (fullwave_validated)
+        ("emsolver/pdn/fullwave/fw_cases.json", "emsolver/pdn/fullwave"),  # full-wave cases 6, 7 (fullwave_validated)
+        # the local solver's sources, which its gate's stamp reads as data (pdn/plane/local/correct.py local_version):
+        # each of LOCAL_SOURCES (engine/tests/test_packaging.py checks that this list holds them)
+        *((f"emsolver/pdn/plane/local/{name}", "emsolver/pdn/plane/local")
+          for name in ("__init__.py", "window.py", "kernels.py", "krylov.py", "peec.py", "correct.py"))]
 # Never imported by the engine; keeps the folder smaller. readline must stay out whatever its size: it links GNU Readline,
 # which is GPL-3.0 (native_libs.py refuses a build that contains it).
 EXCLUDE = ["readline", "rlcompleter", "tkinter", "matplotlib", "PIL", "IPython", "pytest", "setuptools", "pandas"]

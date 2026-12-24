@@ -1,0 +1,496 @@
+"""ΔL of a port on its plate (pdn/plane/local/correct.py; design 2026-12-23-plate-field-solve §5, §7, §8.5): the 2D side
+on the window (l2d, on validated.chain_z, the path decks' chain factored out), solve_window and its cache, the
+validated envelope and the recorded gate (local_validated, local_cases.json).
+
+The boards are the FastHenry path decks (tools/fasthenry/make_cases.py) as validated.path_board builds them, or the
+p2 deck's copper built here as a Board and turned about C1's centre. Coordinates in mm below, metres in the boards.
+"""
+
+from __future__ import annotations
+
+import copy
+import importlib.resources
+import math
+import re
+import sys
+from dataclasses import replace
+
+import pytest
+from emsolver.model import (
+    Board,
+    CopperLayer,
+    Dielectric,
+    Footprint,
+    Pad,
+    Stackup,
+    Via,
+    Zone,
+)
+from emsolver.pdn import mounting
+from emsolver.pdn.plane import cavities as cavities_module
+from emsolver.pdn.plane import paths, validated
+from emsolver.pdn.plane.branch import port_branches
+from emsolver.pdn.plane.cavities import find_cavities
+from emsolver.pdn.plane.local import correct, peec, window
+from emsolver.pdn.plane.ports import find_ports
+from emsolver.project import RailSpec
+from shapely import affinity
+from shapely.geometry import Point, box
+
+MM = 1e-3
+CASES = {c["geometry"]["name"]: c for c in mounting.load_cases()["path_cases"]}
+P4 = CASES["path_plate_pad_p4"]
+
+# Step 1 of the plan's Task 5: float.hex of validated.path_l(case)[0, 0] (and of path_l_with_body for p4), printed on
+# this machine before chain_z was factored out of _path_chain. The refactor must leave them to the last bit.
+PATH_L_HEX = {"path_plate_pad_p4": "0x1.68083a40336f9p-32", "path_mixed_rail_spokes": "0x1.65a2cd9e3c532p-32",
+              "path_bridge_two_nets": "0x1.e77d9b0372907p-28", "path_on_plate_via_in_pad": "0x1.9da5b0f1c94b3p-32"}
+P4_WITH_BODY_HEX = "0x1.0ef55ef6a2f08p-30"
+
+
+@pytest.fixture(autouse=True)
+def _fresh():
+    """Each test starts with no cached window solve and no cached gate (local_validated is cached per process)."""
+    correct.clear_cache()
+    correct.local_validated.cache_clear()
+    yield
+    correct.clear_cache()
+    correct.local_validated.cache_clear()
+
+
+def _case(name: str, **change) -> dict:
+    case = copy.deepcopy(CASES[name])
+    case["geometry"].update(change)
+    return case
+
+
+def _deck(case: dict):
+    """(board, spec, cavities, ports, islands) of a path case as the plane run classifies its ports (find_reliefs)."""
+    board, spec, cavs, every, _, islands = validated._path_ports(case)
+    ports, _ = paths.find_reliefs(board, spec, cavs, every[:len(case["geometry"]["ports"])], islands)
+    return board, spec, cavs, ports, islands
+
+
+def _window(case: dict, body: bool):
+    board, spec, cavs, ports, islands = _deck(case)
+    return window.window_board(board, spec, cavs, ports[0], body, islands=islands)
+
+
+def _fake_field(monkeypatch, value: float = 1e-9) -> list:
+    """peec.field_l replaced by a constant; the list collects each call's (window Board, WindowSpec, g)."""
+    calls = []
+
+    def fake(wboard, wspec, g=None, *a, **k):
+        calls.append((wboard, wspec, g))
+        return value
+
+    monkeypatch.setattr(peec, "field_l", fake)
+    return calls
+
+
+# ---- the 2D side --------------------------------------------------------------------------------------------------
+
+def test_chain_refactor_is_bit_identical():
+    """validated.chain_z is _path_chain's body after _path_ports: path_l and path_l_with_body read as they did before
+    it was factored out, to the last bit (the plan's Global Constraints)."""
+    for name, hexed in PATH_L_HEX.items():
+        assert float(validated.path_l(CASES[name])[0, 0]) == float.fromhex(hexed), name
+    assert float(validated.path_l_with_body(P4)[0, 0]) == float.fromhex(P4_WITH_BODY_HEX)
+
+
+def test_short_port_is_the_path_short():
+    """short_port of a Short is _path_short's port of the same far short: one via node of its barrel's radius in
+    its cavity."""
+    _, _, cavs, _, _ = _deck(P4)
+    x, y, drill, _, _ = P4["geometry"]["shorts"][0]
+    got = validated._path_short(cavs, 0, P4["geometry"]["shorts"][0])
+    s = window.Short((x * MM, y * MM), 0, drill / 2 * MM + window.PLATING_DEFAULT_M)
+    assert validated.short_port(0, s) == got
+    assert got.nodes[0].cavity == 0 and got.nodes[0].r == s.r and got.name == "S0"
+
+
+def test_l2d_uses_the_runs_cavities(monkeypatch):
+    """l2d takes the window's cavities (WindowSpec.cavities: the run's, clipped to W) and finds none again."""
+    wboard, wspec = _window(P4, False)
+    real = cavities_module.find_cavities
+
+    def boom(*a, **k):
+        raise AssertionError("find_cavities called")
+
+    for mod in list(sys.modules.values()):
+        if getattr(mod, "find_cavities", None) is real:
+            monkeypatch.setattr(mod, "find_cavities", boom)
+    got = correct.l2d(wboard, wspec, correct.H_W_MAX_M, False)
+    assert math.isfinite(got) and got > 0
+
+
+@pytest.mark.parametrize("h, h_w", [(0.5e-3, 0.25e-3), (0.1e-3, 0.1e-3)])
+def test_h_w(monkeypatch, h, h_w):
+    """solve_window meshes W at h_W = min(run h, H_W_MAX_M) (§5)."""
+    seen = []
+    real = validated.build_system
+
+    def spy(*a, **k):
+        seen.append(a[3])
+        return real(*a, **k)
+
+    monkeypatch.setattr(validated, "build_system", spy)
+    _fake_field(monkeypatch)
+    board, spec, cavs, ports, islands = _deck(P4)
+    correct.solve_window(board, spec, cavs, ports[0], kind="multi_pin", h=h, islands=islands)
+    assert seen == [h_w]
+    assert correct.H_W_MAX_M == 0.25e-3
+
+
+def test_l2d_body_follows_the_run():
+    """With body l2d keeps the two-pad body strip as the run carries it (port_branches' Branches.body_h, in series on
+    the tie); without, the strip is out (validated._deck_branch): the two differ by body_h."""
+    wboard, wspec = _window(P4, True)
+    with_body = correct.l2d(wboard, wspec, correct.H_W_MAX_M, True)
+    without = correct.l2d(wboard, wspec, correct.H_W_MAX_M, False)
+    spec = RailSpec("VDD", 1.0, "", [], port_ref="C1")
+    found, _, _ = find_ports(wboard, spec, list(wspec.cavities), ["C1"])
+    br = port_branches(wboard, found[0], "VDD", "GND", list(wspec.cavities))
+    assert br.body_h > 0
+    assert with_body - without == pytest.approx(br.body_h, rel=1e-9)
+
+
+def test_l2d_closes_the_cut_edges_with_the_ring(monkeypatch):
+    """W's cut edges keep the run's edge_m (fringing), so the 2D sees them as free edges: l2d closes each cavity of W
+    with the ring (WindowSpec.shorts) as the field side does, one short across the cavity at each short's barrel
+    (short_port, its column shorted), and with no ring the window is an open plate pair (a capacitance at 100 MHz)."""
+    seen = []
+    real = validated.build_system
+
+    def spy(cavs, ports, stitches, h, islands=()):
+        seen.append(ports)
+        return real(cavs, ports, stitches, h, islands=islands)
+
+    monkeypatch.setattr(validated, "build_system", spy)
+    board, spec, cavs, ports, islands = _deck(P4)
+    cavs = [replace(c, edge_m=0.2 * MM) for c in cavs]  # the run's fringing, kept at W's cut edges
+    wboard, wspec = window.window_board(board, spec, cavs, ports[0], False, islands=islands)
+    assert len(wspec.shorts) > 20 and all(c.edge_m == 0.2 * MM for c in wspec.cavities)
+    closed = correct.l2d(wboard, wspec, correct.H_W_MAX_M, False)
+    (got,) = seen
+    assert [p.name for p in got] == ["C1", *(f"S{k}" for k in range(len(wspec.shorts)))]
+    assert [(p.nodes[0].xy, p.nodes[0].cavity, p.nodes[0].r) for p in got[1:]] == [
+        (s.xy, s.cavity, s.r) for s in wspec.shorts]
+    assert closed > 0
+    assert correct.l2d(wboard, replace(wspec, shorts=()), correct.H_W_MAX_M, False) < 0
+
+
+def _three_plates(with_in2: bool) -> dict:
+    """The p2 deck with an In2 VDD plate under its In1 GND plate (with_in2) or as it is."""
+    geo = CASES["path_plate_pad_p2"]["geometry"]
+    zones = [*geo["zones"], ["VDD", "In2.Cu", -10, -5, 10, 5]] if with_in2 else geo["zones"]
+    return _case("path_plate_pad_p2", zones=zones)
+
+
+def test_l2d_takes_the_empty_cavities():
+    """Ruling R1.5: WindowSpec.cavities keeps every run cavity at its index, one whose plates are not both W's layers
+    empty. The 2D chain on W takes them as they are: with an In2 VDD plate below the In1 GND plate (a cavity the
+    port's current does not enter, empty in W) l2d reads as without it."""
+    wb3, ws3 = _window(_three_plates(True), True)
+    wb2, ws2 = _window(_three_plates(False), True)
+    assert len(ws3.cavities) == 2 and ws3.cavities[1].poly.is_empty and ws3.layers == ("F.Cu", "In1.Cu")
+    assert correct.l2d(wb3, ws3, correct.H_W_MAX_M, True) == pytest.approx(
+        correct.l2d(wb2, ws2, correct.H_W_MAX_M, True), rel=1e-9)
+
+
+# ---- ΔL -----------------------------------------------------------------------------------------------------------
+
+def test_delta_l_signs_on_the_p4_deck():
+    """The p4 deck's window (§2): the multi-pin correction (no body: the 2D drops the plate between the VDD pad and
+    the vias) raises the port, ΔL > 0; the two-pad one (the body strip, which the 2D overstates) lowers it, ΔL < 0."""
+    board, spec, cavs, ports, islands = _deck(P4)
+    lf, l2, _, ws = correct.solve_window(board, spec, cavs, ports[0], kind="multi_pin", h=validated.H_FASTHENRY,
+                                         islands=islands)
+    assert ws.kind == "multi_pin" and ws.body is None
+    print(f"p4 multi_pin: L_field {lf * 1e12:.2f} pH, L_2D {l2 * 1e12:.2f} pH, ΔL {(lf - l2) * 1e12:+.2f} pH")
+    assert lf - l2 > 0
+    lf, l2, _, ws = correct.solve_window(board, spec, cavs, ports[0], kind="two_pad", h=validated.H_FASTHENRY,
+                                         islands=islands)
+    assert ws.kind == "two_pad" and ws.body is not None
+    print(f"p4 two_pad: L_field {lf * 1e12:.2f} pH, L_2D {l2 * 1e12:.2f} pH, ΔL {(lf - l2) * 1e12:+.2f} pH")
+    assert lf - l2 < 0
+
+
+P2_CENTRE_MM = (-2.0, 0.0)  # C1's centre on the p2 deck (its pads at x = -3 and -1 mm)
+
+
+def _p2_board(turn_deg: float) -> Board:
+    """The p2 deck's copper (path_plate_pad_p2, read from its geometry as validated.path_board reads it: the F.Cu VDD
+    plate less its clearance hole, the In1 GND plate, C1's two rect pads, its two GND vias) as a Board, every
+    coordinate turned by turn_deg (counter-clockwise in these axes) about C1's centre, each pad's angle_deg with it
+    (pad_polygon turns a pad by -angle_deg), on path_board's stack."""
+    geo = CASES["path_plate_pad_p2"]["geometry"]
+    centre = (P2_CENTRE_MM[0] * MM, P2_CENTRE_MM[1] * MM)
+
+    def turn(g):
+        return affinity.rotate(g, turn_deg, origin=centre)
+
+    def at(x: float, y: float) -> tuple[float, float]:
+        p = turn(Point(x * MM, y * MM))
+        return (p.x, p.y)
+
+    st = geo["stack"]
+    stack = Stackup([CopperLayer(n, k, st["t_mm"] * MM) for k, n in enumerate(validated.PATH_LAYERS)],
+                    [Dielectric(g * MM, 4.3, 0.02) for g in st["gaps_mm"]])
+    holes = {}
+    for layer, *xy in geo["holes"]:
+        holes.setdefault(layer, []).append(box(*(v * MM for v in xy)))
+    zones, plates = [], []
+    for net, layer, *xy in geo["zones"]:
+        plate = box(*(v * MM for v in xy))
+        plates.append(plate)
+        fill = plate
+        for h in holes.get(layer, ()):
+            fill = fill.difference(h)
+        zones.append(Zone(net, layer, validated._fractured(turn(fill))))
+    pads = [Pad(ref, num, net, (layer,), "rect", at(cx, cy), (sx * MM, sy * MM), -turn_deg)
+            for ref, num, net, layer, cx, cy, sx, sy in geo["pads"]]
+    vias = [Via(net, at(x, y), d * MM, drill * MM, (la, lb)) for net, x, y, drill, d, la, lb in geo["vias"]]
+    x0, y0, x1, y1 = plates[0].bounds
+    outline = list(turn(box(x0, y0, x1, y1)).exterior.coords)[:-1]
+    fps = [Footprint("C1", "", "", "F.Cu", centre, -turn_deg)]
+    return Board("<p2 turned>", "0" * 64, outline, stack, ["VDD", "GND"], pads, [], [], vias, zones, fps, [])
+
+
+def _turned_delta_l(turn_deg: float, kind: str) -> tuple[float, float, float, window.WindowSpec]:
+    """(ΔL, L_field, L_2D, WindowSpec) of C1 on the turned p2 board, as a plane run finds its cavities (fringing as
+    the run's) and its port."""
+    board = _p2_board(turn_deg)
+    spec = RailSpec("VDD", 1.0, "", [], port_ref="C1")
+    cavs, _ = find_cavities(board, "VDD", "GND")
+    ports, _, notes = find_ports(board, spec, cavs, ["C1"])
+    assert [p.name for p in ports] == ["C1"] and not notes
+    lf, l2, _, ws = correct.solve_window(board, spec, cavs, ports[0], kind=kind, h=validated.H_FASTHENRY)
+    return lf - l2, lf, l2, ws
+
+
+def test_rotated_decap():
+    """Review Focus 1: a decap turned off the grid axes. The field side rasterises it, body strip included, on the
+    axis-aligned grid; the 2D on its own lattice. ΔL of the two-pad correction at 90 degrees reads as at 0 within
+    1e-4 relative, at 45 degrees within 3 %."""
+    got = {deg: _turned_delta_l(deg, "two_pad") for deg in (0.0, 90.0, 45.0)}
+    for deg, (dl, lf, l2, ws) in got.items():
+        print(f"p2 turned {deg:g} deg: ΔL {dl * 1e12:+.3f} pH (L_field {lf * 1e12:.3f}, L_2D {l2 * 1e12:.3f} pH), "
+              f"W {tuple(round(v * 1e3, 3) for v in ws.bbox)} mm, ratio to 0 deg {dl / got[0.0][0] - 1:+.2e}")
+    base = got[0.0][0]
+    assert base < 0
+    assert got[90.0][0] == pytest.approx(base, rel=1e-4)
+    assert got[45.0][0] == pytest.approx(base, rel=0.03)
+
+
+def test_cache_reuses_the_window(monkeypatch):
+    """solve_window caches by (window_digest, g, h_W, body): a second call on the same window solves nothing; a via
+    moved inside W is another window."""
+    calls = _fake_field(monkeypatch)
+    l2d_calls = []
+    real = correct.l2d
+    monkeypatch.setattr(correct, "l2d", lambda *a: l2d_calls.append(a) or real(*a))
+    board, spec, cavs, ports, islands = _deck(P4)
+    first = correct.solve_window(board, spec, cavs, ports[0], kind="multi_pin", h=0.5e-3, islands=islands)
+    again = correct.solve_window(board, spec, cavs, ports[0], kind="multi_pin", h=0.5e-3, islands=islands)
+    assert len(calls) == 1 and len(l2d_calls) == 1 and first[:2] == again[:2]
+    v = board.vias[0]
+    moved = replace(board, vias=[replace(v, center=(v.center[0], v.center[1] - 0.05 * MM)), *board.vias[1:]])
+    correct.solve_window(moved, spec, cavs, ports[0], kind="multi_pin", h=0.5e-3, islands=islands)
+    assert len(calls) == 2
+    correct.solve_window(board, spec, cavs, ports[0], kind="multi_pin", h=0.5e-3, islands=islands, g=0.025e-3)
+    assert len(calls) == 3  # another pitch is another solve
+    correct.clear_cache()
+    correct.solve_window(board, spec, cavs, ports[0], kind="multi_pin", h=0.5e-3, islands=islands)
+    assert len(calls) == 4
+    assert correct.CACHE_SIZE == 256
+
+
+def test_cache_is_bounded(monkeypatch):
+    """At most CACHE_SIZE windows are kept, the least recently used dropped first."""
+    calls = _fake_field(monkeypatch)
+    monkeypatch.setattr(correct, "CACHE_SIZE", 2)
+    monkeypatch.setattr(correct, "l2d", lambda *a: 1e-10)
+    board, spec, cavs, ports, islands = _deck(P4)
+
+    def solve(h_w):
+        correct.solve_window(board, spec, cavs, ports[0], kind="multi_pin", h=0.5e-3, islands=islands, h_w=h_w)
+
+    for h_w in (0.25e-3, 0.2e-3, 0.25e-3, 0.15e-3, 0.25e-3, 0.2e-3):
+        solve(h_w)
+    assert len(calls) == 4  # 0.25, 0.2, (0.25 kept), 0.15 drops 0.2, (0.25 kept), 0.2 again
+
+
+# ---- the envelope -------------------------------------------------------------------------------------------------
+
+def _row(case: str, kind: str, *, error: float = 0.02, field_error: float = 0.01, kria: bool = False,
+         conv: dict | None = None) -> dict:
+    """A local_cases.json row (correct.py's schema) that passes every tolerance unless told otherwise."""
+    return {"case": case, "kind": kind, "held_out": False, "kria": kria, "reference": case,
+            "fasthenry_h": 5e-10, "field_h": 5.05e-10, "field_error": field_error, "l2d_h": 1e-10,
+            "dl_h": 4e-10, "corrected_h": 5.1e-10, "error": error,
+            "conv": {"g": 0.01, "m": 0.01, "r_ret": 0.01, "h_w": 0.01, **(conv or {})},
+            "layers": 2, "d_m": [0.2e-3], "min_feature_m": 0.12e-3, "g_m": 0.05e-3, "cells": 37424}
+
+
+def _record(rows: list[dict], version: str | None = None, envelope: dict | None = None) -> dict:
+    env = {kind: {"layers": [2, 3], "d_m": [0.1e-3, 0.4e-3]} for kind in correct.KINDS}
+    return {"schema": 1, "version": correct.local_version() if version is None else version,
+            "tolerances": dict(correct.TOLERANCES), "rows": rows, "envelope": env if envelope is None else envelope}
+
+
+def _load(monkeypatch, data) -> None:
+    """The gate's loader (correct.load_local_cases) returns `data`, or raises it when it is an exception."""
+    def load():
+        if isinstance(data, Exception):
+            raise data
+        return copy.deepcopy(data)
+
+    monkeypatch.setattr(correct, "load_local_cases", load)
+
+
+def test_envelope_reasons(monkeypatch):
+    """envelope: None inside the validated envelope (§8.5), else its reason (exact copy): the layer count and every
+    cavity separation of W within the recorded range of the kind, a pitch of peec.G_STEPS (its smallest copper
+    feature at least 2 G_MIN_M), the cells within peec.MAX_CELLS."""
+    wboard, wspec = _window(P4, False)
+    _load(monkeypatch, _record([_row("a", "multi_pin")]))
+    assert correct.envelope(wboard, wspec, None, "multi_pin") is None
+    _load(monkeypatch, _record([_row("a", "multi_pin")], envelope={"multi_pin": {"layers": [3, 4],
+                                                                                "d_m": [0.1e-3, 0.4e-3]}}))
+    assert correct.envelope(wboard, wspec, None, "multi_pin") == (
+        "outside the validated envelope: 2 copper layers (validated 3 to 4)")
+    assert correct.envelope(wboard, wspec, None, "two_pad") == "no recorded case of the two_pad correction"
+    _load(monkeypatch, _record([_row("a", "multi_pin")], envelope={"multi_pin": {"layers": [2, 3],
+                                                                                "d_m": [0.1e-3, 0.15e-3]}}))
+    assert correct.envelope(wboard, wspec, None, "multi_pin") == (
+        "outside the validated envelope: cavity separation 0.2 mm (validated 0.1 to 0.15 mm)")
+    _load(monkeypatch, _record([_row("a", "multi_pin")]))
+    narrow = _case("path_plate_pad_p4", holes=[["F.Cu", -1.51, -0.51, -0.49, 0.51]])  # a 0.01 mm clearance
+    nb, ns = _window(narrow, False)
+    assert peec.grid_pitch(nb, ns) is None
+    x = correct.smallest_feature(nb, ns)
+    assert x == pytest.approx(0.01 * MM, rel=1e-3)
+    assert correct.envelope(nb, ns, None, "multi_pin") == (
+        f"outside the validated envelope: its smallest copper feature is {x * 1e3:.3g} mm, below 2 x 0.0125 mm")
+    assert f"{x * 1e3:.3g}" == "0.01"
+    monkeypatch.setattr(peec, "MAX_CELLS", 1000)
+    assert correct.envelope(wboard, wspec, None, "multi_pin") == "window too large for the local solve"
+    monkeypatch.setattr(peec, "MAX_CELLS", peec.cells(wboard, wspec, peec.G_DEFAULT_M))
+    assert correct.envelope(wboard, wspec, None, "multi_pin") is None
+    assert correct.envelope(wboard, wspec, peec.G_DEFAULT_M / 2, "multi_pin") == "window too large for the local solve"
+
+
+def test_envelope_fails_closed_without_a_record(monkeypatch):
+    wboard, wspec = _window(P4, False)
+    _load(monkeypatch, FileNotFoundError("local_cases.json"))
+    assert correct.envelope(wboard, wspec, None, "multi_pin") == "local_cases.json is missing"
+
+
+def test_smallest_feature_of_the_p4_window():
+    """The p4 window's smallest feature or gap: its 0.12 mm clearance round C1's GND pad."""
+    wboard, wspec = _window(P4, False)
+    assert correct.smallest_feature(wboard, wspec) == pytest.approx(0.12 * MM, rel=1e-3)
+
+
+# ---- the recorded gate --------------------------------------------------------------------------------------------
+
+def test_local_version():
+    """The stamp: sha256 over the package's sources (LOCAL_SOURCES, read as package data) and the constants it rests
+    on, paths.PATH_MODEL_VERSION among them; stable within a process, another for another PATH_MODEL_VERSION."""
+    v = correct.local_version()
+    assert re.fullmatch(r"[0-9a-f]{64}", v) and correct.local_version() == v
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(paths, "PATH_MODEL_VERSION", paths.PATH_MODEL_VERSION + " (changed)")
+        assert correct.local_version() != v
+    assert correct.local_version() == v
+
+
+def test_local_validated_fails_closed(monkeypatch):
+    """Review Focus 4: local_validated reads the recorded rows (local_cases.json) and fails closed, each kind on its
+    own, with its reason (exact copy)."""
+    gate = correct.local_validated
+
+    def check(data, kind="multi_pin"):
+        _load(monkeypatch, data)
+        gate.cache_clear()
+        return gate(kind)
+
+    good = [_row("p4", "multi_pin"), _row("spokes", "multi_pin"), _row("p4_body", "two_pad")]
+    assert check(_record(good)) == (True, "")
+    assert check(_record(good), "two_pad") == (True, "")
+    assert check(FileNotFoundError("local_cases.json")) == (False, "local_cases.json is missing")
+    assert check(_record(good, version="0" * 64)) == (
+        False, "local_cases.json was recorded by another version of the local solver")
+    assert check(_record([r for r in good if r["kind"] == "multi_pin"]), "two_pad") == (
+        False, "no recorded case of the two_pad correction")
+    assert check(_record([_row("p4", "multi_pin", error=0.16), *good[1:]])) == (
+        False, "p4: corrected 2D +16.0 % vs FastHenry, tolerance 15 %")
+    assert check(_record([_row("kria_c115", "multi_pin", error=-0.151, kria=True)])) == (
+        False, "kria_c115: corrected 2D -15.1 % vs FastHenry, tolerance 15 %")
+    assert check(_record([_row("p4", "multi_pin", field_error=-0.06)])) == (
+        False, "p4: field solve -6.0 % vs FastHenry, tolerance 5 %")
+    assert check(_record([_row("kria", "multi_pin", field_error=0.2, kria=True)])) == (True, "")  # Kria: no field gate
+    assert check(_record([_row("p4", "multi_pin", conv={"r_ret": -0.041})])) == (
+        False, "p4: ΔL moves 4.1 % of L_2D(W) under R_RET to 1.5 R_RET, tolerance 3 %")
+    assert check(_record([_row("p4", "multi_pin", conv={"g": 0.031})])) == (
+        False, "p4: ΔL moves 3.1 % of L_2D(W) under g to g / 2, tolerance 3 %")
+    assert check(_record([_row("p4", "multi_pin", error=0.09), _row("p2", "multi_pin", error=-0.08)])) == (
+        False, "mean |error| 8.50 % over the 2 multi_pin cases, tolerance 8 %")
+    assert check(_record([_row("p4", "multi_pin", error=float("nan"))])) == (
+        False, "p4: corrected 2D +nan % vs FastHenry, tolerance 15 %")
+    bad_body = [*good[:2], _row("p4_body", "two_pad", error=0.2)]
+    assert check(_record(bad_body), "two_pad") == (False, "p4_body: corrected 2D +20.0 % vs FastHenry, tolerance 15 %")
+    assert check(_record(bad_body), "multi_pin") == (True, "")
+    assert check({"schema": 2})[0] is False
+    assert check({"schema": 1, "version": correct.local_version(), "rows": [{"case": "x"}]})[1].startswith(
+        "local_cases.json cannot be read: ")
+
+
+def test_local_validated_reads_the_package_data(monkeypatch):
+    """The loader reads LOCAL_CASES_FILE among emsolver.pdn's package data: a name the package does not hold is a
+    missing record."""
+    monkeypatch.setattr(correct, "LOCAL_CASES_FILE", "no_such_local_cases.json")
+    assert correct.local_validated("multi_pin") == (False, "local_cases.json is missing")
+
+
+def test_local_validated_fails_closed_without_a_stamp(monkeypatch):
+    """The stamp cannot be computed (the sources cannot be read as data, as a sidecar that does not ship them):
+    nothing is corrected."""
+    record = _record([_row("p4", "multi_pin")])
+    _load(monkeypatch, record)
+
+    def boom(*a, **k):
+        raise OSError("no sources here")
+
+    monkeypatch.setattr(importlib.resources, "files", boom)
+    assert correct.local_version() is None
+    assert correct.local_validated("multi_pin") == (
+        False, "the local solver's version stamp cannot be computed: OSError: no sources here")
+
+
+def test_local_validated_is_cached(monkeypatch):
+    """It reads the record once per process and kind (functools.cache)."""
+    reads = []
+    record = _record([_row("p4", "multi_pin")])
+    monkeypatch.setattr(correct, "load_local_cases", lambda: reads.append(1) or copy.deepcopy(record))
+    assert correct.local_validated("multi_pin") == (True, "")
+    assert correct.local_validated("multi_pin") == (True, "")
+    assert len(reads) == 1
+
+
+def test_the_package_has_no_record_yet():
+    """Task 7 records local_cases.json; until then the gate fails closed on both kinds."""
+    assert correct.LOCAL_CASES_FILE == "local_cases.json"
+    if importlib.resources.files("emsolver.pdn").joinpath(correct.LOCAL_CASES_FILE).is_file():
+        pytest.skip("local_cases.json is recorded (Task 7)")
+    for kind in correct.KINDS:
+        assert correct.local_validated(kind) == (False, "local_cases.json is missing")
+
+
+def test_local_result_fields():
+    r = correct.LocalResult("C1", "two_pad", 0.0, "not corrected: why", None, None, 0.0)
+    assert (r.port, r.kind, r.local_h, r.local, r.field_h, r.l2d_h, r.seconds) == (
+        "C1", "two_pad", 0.0, "not corrected: why", None, None, 0.0)
+    with pytest.raises(AttributeError):
+        r.local_h = 1.0

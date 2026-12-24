@@ -90,6 +90,16 @@ def test_pyinstaller_ships_the_package_data_files():
         assert Path(src).parent.as_posix() == dest  # same place inside the bundle as in the package
 
 
+def test_packaging_ships_the_local_sources():
+    """The local solver's gate stamps its sources (correct.local_version reads each LOCAL_SOURCES file with
+    importlib.resources): the frozen sidecar holds them as data, where a frozen module's source is not, or the gate
+    fails closed there."""
+    from emsolver.pdn.plane.local import LOCAL_SOURCES
+
+    for name in LOCAL_SOURCES:
+        assert (f"emsolver/pdn/plane/local/{name}", "emsolver/pdn/plane/local") in bs.DATA, name
+
+
 def test_constraints_pin_kicad_python_closure():
     """Every distribution in kicad-python's closure (markers evaluated for this interpreter) has an exact pin."""
     spec = importlib.util.spec_from_file_location("py_notices", ROOT / "engine" / "packaging" / "py_notices.py")
