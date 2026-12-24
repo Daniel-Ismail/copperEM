@@ -477,6 +477,39 @@ def test_window_decks_are_closed(name):
     assert mc.open_ports((CASES_DIR / f"{name}.inp").read_text()) == []
 
 
+def test_window_decks_run_options(tmp_path, monkeypatch):
+    """Window decks run under WINDOW_FH_OPTS (Task 2b finish, ruling R2b.2), as path decks run under PATH_FH_OPTS:
+    no preconditioner, up to 1500 GMRES iterations. On the Kria windows FastHenry's mesh basis holds duplicate meshes
+    (a plane cell beside a notch of holes drawn twice), so every sparse preconditioner (the default cube one, -p seg,
+    -p diag) fails to factor ("Error on factor: 3", singular: local_kria_j_som240_1 exited 1), and the local one
+    converges slower than none; unpreconditioned GMRES solves the consistent system. The other kinds keep FastHenry's
+    defaults. main() passes a window deck's options to FastHenry, and its entry names them."""
+    assert mc.WINDOW_FH_OPTS == ("-p", "off", "-c", "1500")
+    kinds = {c["kind"] for c in mc.LOCAL_CASES}
+    assert kinds == {mc.PATH, mc.WINDOW}
+    for c in mc.LOCAL_CASES:
+        assert mc.fh_opts(mc.full(c)) == {mc.PATH: mc.PATH_FH_OPTS, mc.WINDOW: mc.WINDOW_FH_OPTS}[c["kind"]], c["name"]
+    assert mc.fh_opts(mc.full(mc.CASES[0])) == () and mc.fh_opts(mc.full(mc.PHYS_CASES[0])) == ()
+
+    c = _hand_case(tmp_path, _hand_json())
+    seen = []
+
+    def fake_solve_z(text, binary, opts=()):
+        seen.append(tuple(opts))
+        return 1e8, [[complex(1e-3, 2 * math.pi * 1e8 * 3e-10)]]
+
+    monkeypatch.setattr(mc, "solve_z", fake_solve_z)
+    monkeypatch.setattr(mc, "SECTIONS", (("local_cases", [c]),))
+    monkeypatch.setattr(mc, "CASES_DIR", tmp_path / "cases")
+    monkeypatch.setattr(mc, "JSON_PATH", tmp_path / "cases.json")
+    assert mc.main(["--run", "--only", "hand"]) == 0
+    assert seen == [mc.WINDOW_FH_OPTS]
+    entry = json.loads((tmp_path / "cases.json").read_text())["local_cases"][0]
+    assert entry["geometry"]["name"] == "hand" and entry["reference_h"] == pytest.approx(3e-10)
+    assert f"{mc.FH_VERSION} {' '.join(mc.WINDOW_FH_OPTS)};" in entry["reference"]
+    assert "default options" not in entry["reference"]
+
+
 def _numbers(x):
     if isinstance(x, dict):
         for v in x.values():

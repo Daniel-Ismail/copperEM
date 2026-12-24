@@ -531,8 +531,8 @@ JSON, nothing from the engine.
 - Pads: each pad an equipotential contact on its layer (every kept node under it at one node `Npad<k>`).
 - The port: the part's plus pads tied together and its minus pads tied together, on its mounting layer (a plated
   hole's pad on another layer is copper its barrel joins, not the port), or across the body's cut where the JSON has
-  a body; its layer must be the window's first (the body above it) or its last (below it). FastHenry's default
-  options (not `PATH_FH_OPTS`), 100 MHz.
+  a body; its layer must be the window's first (the body above it) or its last (below it). 100 MHz, under
+  `WINDOW_FH_OPTS` (`-p off -c 1500`, no preconditioner: "The window decks' options" below).
 - Refused: a deck whose conductors (its planes, segments and `.equiv` lines) do not join the port's two terminals, an
   open circuit (`open_ports`; `test_window_decks_are_closed` runs it on the committed decks).
 - Node names differ case-insensitively (FastHenry folds case; `test_node_names_differ_case_insensitively`) and every
@@ -549,6 +549,20 @@ python3 tools/fasthenry/make_cases.py --only path_plate_pad_p4_via_in2_body path
     local_0402_relief_body local_qfn16_ep local_th_connector local_three_pad_via_in2 local_kria_c115 \
     local_kria_j_som240_1   # the inputs only (no --run)
 ```
+
+**The window decks' options** (`WINDOW_FH_OPTS`, `fh_opts`; plate-field-solve Task 2b, ruling R2b.2). Under
+FastHenry's default options local_kria_j_som240_1 exited 1 after 472 s at a 2.9 GB peak, far under its 11.5 GB limit:
+"Error on factor: 3", its sparse preconditioner singular. The Kria windows' mesh basis holds duplicate meshes:
+FastHenry draws some plane cells beside a notch of holes twice, once as a cell and once as a tree mesh (`-d m` on the
+0.1 mm form of the deck, `inp_window(case, 2)`: 8 identical and 2 opposite pairs, each a 4-filament cell;
+local_kria_c115's 0.1 mm form: 7 and 1). Two equal rows make every sparse preconditioner singular. The default cube
+one failed to factor at 0.05 and 0.1 mm (and on c115's 0.1 mm form), `-p seg` at 0.05 mm, `-p diag` at 0.1 mm.
+On the 0.1 mm form `-p loc` had not converged
+after 700 iterations, where no preconditioner (`-p off`) took 456. The system is consistent (the duplicate rows are
+equal equations), so unpreconditioned GMRES solves it. The cap of 1500 iterations bounds the Krylov space FastHenry
+reserves when GMRES starts: 1501 vectors of the mesh count, 5.4 GB at local_kria_j_som240_1's 225,957 meshes.
+local_qfn16_ep, local_th_connector and local_three_pad_via_in2 ran under the defaults before this change. They
+converged, their entries say so, and they were not rerun.
 
 `make_local_windows.py` writes every coordinate and length rounded to 1e-6 mm. `test_window_jsons_are_the_engines`
 (`validation/test_local_decks.py`) checks the committed JSONs are what the engine writes now, parsed: structure, keys,

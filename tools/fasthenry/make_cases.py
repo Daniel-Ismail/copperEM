@@ -625,6 +625,13 @@ PATH_NUDGE_MM = (1.3e-4, 0.7e-4)  # refinement rectangles' edges kept off the ce
 PATH_ENTRY_MM = 0.004  # the depth of a track's entry into a plane (_Plane.equiv_rect)
 PATH_FH_OPTS = ("-p", "seg", "-c", "1000")  # FastHenry's per-segment preconditioner (its default one takes many
 # minutes to form here) and up to 1000 GMRES iterations (a solve that stops short of its tolerance fails)
+WINDOW_FH_OPTS = ("-p", "off", "-c", "1500")  # the window decks' (Task 2b, ruling R2b.2): no preconditioner. On
+# the Kria windows FastHenry's mesh basis holds duplicate meshes (a plane cell beside a notch of holes is drawn twice,
+# once as a cell, once as a tree mesh), so every sparse preconditioner (the default cube one, -p seg, -p diag) is
+# singular: "Error on factor: 3", exit 1 (local_kria_j_som240_1, after about 8 min); the local one (-p loc) converges
+# slower than none. Unpreconditioned GMRES solves the consistent system, in more iterations (456 on that window at
+# 0.1 mm): up to 1500, whose Krylov space (cap + 1 vectors of the mesh count, reserved at GMRES's start) is 5.4 GB at
+# that window's 226,000 meshes
 PATH_DC_HZ = 1.0  # the DC resistance deck's frequency (skin depth 66 mm)
 PLATING_MM = 0.025
 
@@ -2014,8 +2021,8 @@ def inp_window(c: dict, scale: float = 1.0) -> str:
     nearest it (within TIE_REACH_P pitches); each short a barrel between its cavity's two plates, tied alike; the port
     between the part's plus pads (tied) and its minus pads (tied) on its mounting layer, or across the body's cut
     (_body, on the mounting copper's outer face) where the JSON has a body; refused where the deck's conductors do not
-    join the port's terminals (open_ports); FastHenry's default options, as the phys lattices. scale < 1 refines the
-    lattice (a convergence study)."""
+    join the port's terminals (open_ports); run under WINDOW_FH_OPTS (fh_opts). scale < 1 refines the lattice (a
+    convergence study)."""
     return "\n".join(_window_deck(c, scale)[0])
 
 
@@ -2057,6 +2064,12 @@ def case_inp(c: dict, mesh_mm: float, plane_mm: tuple[float, float] | None, clos
             raise ValueError(f"{c['name']}: a window case's copper is its window JSON's")
         return inp_window(c, c.get("fh_scale", 1.0))
     return WRITERS[kind](c, mesh_mm, plane_mm or tuple(c["plane_mm"]))
+
+
+def fh_opts(c: dict) -> tuple[str, ...]:
+    """FastHenry's options for a case's deck: PATH_FH_OPTS for a path case, WINDOW_FH_OPTS for a window case,
+    FastHenry's defaults for the others."""
+    return {PATH: PATH_FH_OPTS, WINDOW: WINDOW_FH_OPTS}.get(c.get("kind"), ())
 
 
 def solve_z(text: str, binary: Path, opts: tuple[str, ...] = ()) -> tuple[float, list[list[complex]]]:
@@ -2132,7 +2145,7 @@ def _entry(c: dict, l_h: float, mesh_mm: float, z: tuple[float, list[list[comple
                             f"{f' (cells x {scale:g})' if scale != 1 else ''}; tracks as segments{body}")
     elif c.get("kind") == WINDOW:
         f, _ = z
-        out["reference"] = (f"{FH_VERSION}, FastHenry's default options; {f:g} Hz; {c['window']} (sha256 "
+        out["reference"] = (f"{FH_VERSION} {' '.join(WINDOW_FH_OPTS)}; {f:g} Hz; {c['window']} (sha256 "
                             f"{c['sha256']}) rasterised on a {c['lattice_mm'] * c.get('fh_scale', 1.0):g} mm lattice")
     elif c.get("kind") == PHYS:
         x0, y0, x1, y1 = c["window_mm"]
@@ -2238,8 +2251,7 @@ def main(argv=None) -> int:
             # each value printed as it comes (in case order); a case that fails is reported and the others still solved
             # and written
             solve = [(c, text) for c, text in zip(todo, texts) if not c.get("same_deck")]  # _merge copies those
-            runs = [pool.submit(solve_z, text, a.binary, PATH_FH_OPTS if c.get("kind") == PATH else ())
-                    for c, text in solve]
+            runs = [pool.submit(solve_z, text, a.binary, fh_opts(c)) for c, text in solve]
             for (c, _), run in zip(solve, runs):
                 try:
                     f, z = run.result()
