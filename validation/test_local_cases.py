@@ -10,7 +10,8 @@ The gate set (rulings R4.9 and R4.14):
 - every family deck the harness builds: the far relief and fill decks (path_mixed_rail_spokes_far,
   path_rail_spokes_far_in_fill), path_plate_pad_p112 and p2, path_on_plate_gnd_vias and path_on_plate_via_in_pad, at
   their grid_pitch, no body strip; the body decks (make_cases LOCAL_BODY, "body": C1) whose reference is recorded
-  (not in make_cases.PENDING), with it; and the path cases audit 1 solved (PATHS, by port).
+  (not in make_cases.PENDING, nor in make_cases.SUPERSEDED: ruling R4.17 replaced the others by conforming decks),
+  with it; and the path cases audit 1 solved (PATHS, by port).
 - Reference-limited, informative (REFERENCE_LIMITED), each with the study that shows it: path_plate_pad_p3, p4 and
   p4_via_in2 (study 1: the family decks' drawing reads 12 to 36 % low where a pad sits far along its plate);
   path_mixed_rail_spokes, path_rail_spokes_in_fill and path_bridge_two_nets (study 2: the two solvers agree on the
@@ -62,7 +63,8 @@ REFS = {c["geometry"]["name"]: c for key in ("path_cases", "local_cases") for c 
 FAMILY = ["path_mixed_rail_spokes", "path_mixed_rail_spokes_far", "path_rail_spokes_in_fill",
           "path_rail_spokes_far_in_fill", "path_plate_pad_p112", "path_plate_pad_p2", "path_plate_pad_p3",
           "path_plate_pad_p4", "path_plate_pad_p4_via_in2", "path_on_plate_gnd_vias", "path_on_plate_via_in_pad"]
-BODY = [c["name"] for c in mc.LOCAL_BODY if c["name"] not in mc.PENDING]
+BODY = [c["name"] for c in mc.LOCAL_BODY  # recorded: neither pending nor superseded (ruling R4.17)
+        if c["name"] not in mc.PENDING and c["name"] not in {n for n, _ in mc.SUPERSEDED}]
 
 # Informative, reference-limited, each with the solver study that shows it. Field at 0.05 mm against the deck's own
 # FastHenry (fix rounds 2 and 3).

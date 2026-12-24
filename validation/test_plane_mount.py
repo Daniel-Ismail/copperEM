@@ -355,9 +355,10 @@ def test_fasthenry_cases_json_no_drift():
     make_cases.py computes now (the harnesses here and in the gate read them), and the committed FastHenry inputs are
     what it writes now: the spec-6.4 cases' inputs and entries unchanged by the tied variants (R11.11). A deck in
     make_cases.PENDING (defined, its input committed, its FastHenry reference not recorded yet: plate-field-solve
-    plan Task 2) has no entry yet, but its committed input is checked all the same."""
+    plan Task 2) has no entry yet, but its committed input is checked all the same; so does a deck in
+    make_cases.SUPERSEDED (ruling R4.17: replaced by a conforming deck, never run, its definition and input kept)."""
     mc = _make_cases()
-    pending = set(mc.PENDING)
+    pending = set(mc.PENDING) | {name for name, _ in mc.SUPERSEDED}
     assert pending <= {c["name"] for _, defs in mc.SECTIONS for c in defs}
     for key, defs in mc.SECTIONS:
         shipped = {c["geometry"]["name"]: c for c in DOC.get(key, [])}

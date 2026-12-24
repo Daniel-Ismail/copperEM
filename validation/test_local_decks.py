@@ -187,6 +187,41 @@ def test_local_inputs_fit_fasthenry():
         assert max(len(line) for line in text.splitlines()) < mc.FH_LINE - 1, c["name"]
 
 
+SUPERSEDED_NAMES = {
+    # LOCAL_BODY's family-style decks but the recorded p112_body
+    "path_plate_pad_p4_via_in2_body", "path_plate_pad_p2_body", "path_plate_pad_p3_body", "path_plate_pad_p4_body",
+    "path_mixed_rail_spokes_body",
+    # LOCAL_HELD_OUT's path-kind decks
+    "local_p2_gap0p1", "local_p2_gap0p4", "local_p6", "local_p2_gap0p1_body", "local_p2_gap0p4_body", "local_p6_body",
+    "local_0402_relief_body",
+    # LOCAL_FINE's unrun decks, and pair_5's
+    "path_mixed_rail_spokes_fine", "path_mixed_rail_spokes_far_fine", "path_plate_pad_p4_via_in2_fine",
+    "path_rail_spokes_in_fill_fine", "path_rail_spokes_far_in_fill_fine", "pair_5_fine"}
+WINDOW_PENDING = {"local_qfn16_ep", "local_th_connector", "local_three_pad_via_in2", "local_kria_c115",
+                  "local_kria_j_som240_1"}
+
+
+def test_superseded_decks():
+    """Ruling R4.17 (Task 2b): the family-style decks that conforming decks replace (studies 1 and 2: the family drawing
+    reads 4 to 36 % low where a pad lies on its plate) leave PENDING into SUPERSEDED, (name, reason) pairs with a
+    one-line reason each that names the ruling; their definitions and committed inputs stay (the drift test and
+    test_local_inputs_fit_fasthenry still check them), and none has a JSON entry. PENDING keeps the window decks
+    alone, which run as they are."""
+    assert isinstance(mc.SUPERSEDED, tuple) and all(isinstance(e, tuple) and len(e) == 2 for e in mc.SUPERSEDED)
+    names = [n for n, _ in mc.SUPERSEDED]
+    assert len(set(names)) == len(names) and set(names) == SUPERSEDED_NAMES
+    for name, why in mc.SUPERSEDED:
+        assert why and "\n" not in why and "R4.17" in why and why == why.strip(), name
+        assert name in DEFS, name
+        text = (CASES_DIR / f"{name}.inp").read_text()
+        assert text == mc.case_inp(mc.full(DEFS[name]), mc.MESH_MM, None), name
+    doc = json.loads((ROOT / "engine" / "src" / "emsolver" / "pdn" / "mount_l_cases.json").read_text())
+    recorded = {e["geometry"]["name"] for key, _ in mc.SECTIONS for e in doc.get(key, [])}
+    assert set(mc.PENDING) <= WINDOW_PENDING <= set(mc.PENDING) | recorded  # a recording commit takes names out
+    assert not recorded & set(names)
+    assert set(mc.RECORDED_LOCAL) <= recorded
+
+
 def test_held_out_says_so():
     """The local decks whose description ends "(held out)" are exactly LOCAL_HELD_OUT."""
     held = {c["name"] for c in mc.LOCAL_CASES if c["what"].endswith("(held out)")}

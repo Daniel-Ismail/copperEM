@@ -1029,7 +1029,22 @@ LOCAL_CASES = LOCAL_BODY + LOCAL_HELD_OUT + LOCAL_KRIA + LOCAL_FINE
 # controller to run, less those recorded (Task 2b: path_plate_pad_p112_body 388.65 pH, the §2 throwaway deck's 388.65;
 # path_plate_pad_p3_fine 610.56 and _p4_fine 768.69 pH, +3.80 and +5.41 % over their base decks)
 RECORDED_LOCAL = ("path_plate_pad_p112_body", "path_plate_pad_p3_fine", "path_plate_pad_p4_fine")
-PENDING: tuple[str, ...] = tuple(c["name"] for c in LOCAL_CASES if c["name"] not in RECORDED_LOCAL) + ("pair_5_fine",)
+# Ruling R4.17 (plate-field-solve Task 2b): decks replaced, before any run, by conforming decks of the same physics
+# (tools/fasthenry/solver_study.py: <name>_c, each plate one uniform plane on a lattice that every edge lies on, three
+# or two nested levels, extrapolated), never run. Their definitions and inputs stay as committed (the drift test still
+# checks them); none has a JSON entry. (name, why) pairs.
+_FAMILY_LOW = ("the family drawing reads 4 to 36 % low where a pad lies on its plate (solver studies 1 and 2, ruling "
+               "R4.17): redrawn conforming as {name}_c (tools/fasthenry/solver_study.py)")
+_FINE_SLOW = ("a family deck's own convergence: the family drawing creeps up slowly on refinement (solver study 1, "
+              "ruling R4.17), so its fh_scale 0.5 deck cannot settle the reference; the conforming decks do")
+SUPERSEDED: tuple[tuple[str, str], ...] = (
+    *((c["name"], _FAMILY_LOW.format(name=c["name"])) for c in LOCAL_BODY if c["name"] not in RECORDED_LOCAL),
+    *((c["name"], _FAMILY_LOW.format(name=c["name"])) for c in LOCAL_HELD_OUT if c["kind"] == PATH),
+    *((c["name"], _FINE_SLOW) for c in LOCAL_FINE if c["name"] not in RECORDED_LOCAL),
+    ("pair_5_fine", ("pair_5's own convergence (ruling R4.3): replaced by the conforming pair_5_c, three nested levels "
+                     "extrapolated (ruling R4.17, tools/fasthenry/solver_study.py)")))
+PENDING: tuple[str, ...] = tuple(c["name"] for c in LOCAL_CASES if c["name"] not in RECORDED_LOCAL
+                                 and c["name"] not in {n for n, _ in SUPERSEDED})
 
 
 def path_z_mm(c: dict) -> dict[str, float]:

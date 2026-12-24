@@ -586,6 +586,13 @@ python3 tools/fasthenry/make_cases.py --run --only path_mixed_rail_spokes_fine p
 | path_plate_pad_p3_fine | 610.56 | path_plate_pad_p3 588.20: +3.80 % |
 | path_plate_pad_p4_fine | 768.69 | path_plate_pad_p4 729.21: +5.41 % |
 
+**Superseded** (`SUPERSEDED`, ruling R4.17, plate-field-solve Task 2b). Solver studies 1 and 2 showed the family drawing (seamed pieces, contact refinement) reads 4 to 36 % low wherever a pad lies on its plate, and creeps up only slowly on refinement, while conforming decks and the field solver agree. So the decks below are replaced, before any run, by conforming decks of the same physics (`solver_study.py`, "Conforming references of the local gate" below) and are never run; their definitions and inputs stay as committed, and the drift test still checks them:
+- LOCAL_BODY's family decks but the recorded path_plate_pad_p112_body: path_plate_pad_p4_via_in2_body, _p2_body, _p3_body, _p4_body, path_mixed_rail_spokes_body;
+- LOCAL_HELD_OUT's path decks: local_p2_gap0p1, local_p2_gap0p4, local_p6, their _body forms, local_0402_relief_body;
+- LOCAL_FINE's unrun decks (path_mixed_rail_spokes_fine, _far_fine, path_plate_pad_p4_via_in2_fine and the two fill decks' _fine) and pair_5_fine: a family deck's fine form cannot settle its reference.
+
+`PENDING` now holds the five window decks alone, which run as they are.
+
 Until a deck's solve is recorded its name is in `PENDING` (make_cases.py): the drift test checks its committed input
 but expects no JSON entry. Recording a batch: no `FAILED` in its log; take its names out of `PENDING`; run
 `python3 -m pytest -q validation/test_plane_mount.py -k drift validation/test_local_decks.py`; commit only
