@@ -430,11 +430,12 @@ def _local_budget(solve) -> dict:
 
 
 # Ruling R4.2: the 5 s target is missed. solve_window's measured median on this window (the deck, the window, its pitch,
-# the field solve and its 2D side) sets a regression ceiling of 1.5 times it in its place; 400 MB stays. 4 runs on 4
-# cores, BLAS at one thread (conftest), a FastHenry reference solve running beside them (one core, 6.5 GB): 15.53,
-# 13.65, 14.22, 14.95 s, 14.59 (37424 cells, 271.5 MB); the field solve alone the same hour 13.77, 14.14 s. Task 4 timed
+# the field solve and its 2D side) sets a regression ceiling of 1.5 times it in its place; 400 MB stays. Ruling R7.4
+# (plate-field-solve Task 7, Step 0): 4 runs on 4 cores of an idle machine (no FastHenry), BLAS at one thread
+# (conftest), one pytest process each: 11.05, 10.58, 10.70, 10.61 s, median 10.66 (37424 cells, 271.7 MB). Task 5's
+# 14.59 s was timed beside a FastHenry reference solve (one core, 6.5 GB): 15.53, 13.65, 14.22, 14.95 s. Task 4 timed
 # the field solve alone with FastHenry not running: 7.48, 7.58, 7.71, 7.77 s, 7.65.
-LOCAL_P4_MEDIAN_S = 14.59
+LOCAL_P4_MEDIAN_S = 10.66
 
 
 @pytest.mark.perf

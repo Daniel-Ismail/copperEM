@@ -387,11 +387,12 @@ _INFO_CELLS = 200_000
 
 # Ruling R4.2: the 5 s target is missed. solve_window's measured median on this window (the window, its pitch, the
 # field solve and its 2D side at the run's h, 0.75 mm, so h_W 0.25 mm) sets a regression ceiling of 1.5 times it in its
-# place; 400 MB stays. 4 runs on 4 cores, BLAS at one thread (conftest), a FastHenry reference solve running beside
-# them (one core, 6.5 GB): 23.96, 20.19, 24.45, 20.44 s, 22.20 (45774 cells, 307.8 MB); the field solve alone the same
-# hour 20.61, 22.13 s. Task 4 timed the field solve alone with FastHenry not running, at 0.05 mm on the board's lattice
-# (45774 cells, 83 iterations, 307.8 MB): 12.59, 12.91, 13.17, 13.32 s, 13.04 (fix round 3).
-LOCAL_SOM_MEDIAN_S = 22.20
+# place; 400 MB stays. Ruling R7.4 (plate-field-solve Task 7, Step 0): 4 runs on 4 cores of an idle machine (no
+# FastHenry), BLAS at one thread (conftest), one pytest process each: 17.90, 19.29, 19.72, 17.95 s, median 18.62
+# (45774 cells, 307.8 MB). Task 5's 22.20 s was timed beside a FastHenry reference solve (one core, 6.5 GB): 23.96,
+# 20.19, 24.45, 20.44 s. Task 4 timed the field solve alone with FastHenry not running, at 0.05 mm on the board's
+# lattice (45774 cells, 83 iterations, 307.8 MB): 12.59, 12.91, 13.17, 13.32 s, 13.04 (fix round 3).
+LOCAL_SOM_MEDIAN_S = 18.62
 
 
 def _run_h(board, spec, cavities, ports, islands) -> float:
