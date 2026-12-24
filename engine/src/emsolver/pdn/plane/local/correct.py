@@ -39,13 +39,15 @@ in local_cases.json, package data of emsolver.pdn, schema 1:
                "d_m": [...], "min_feature_m", "g_m", "cells"}, ...],
      "envelope": {kind: {"layers": [lo, hi], "d_m": [lo, hi]}, ...}}
 error: the corrected 2D (L_2D of the deck plus ΔL) against FastHenry, relative; field_error: the field solve alone
-against FastHenry (§8.2); conv: ΔL's change, as a fraction of L_2D(W), from g to g / 2, m to 1.5 m, R_RET to 1.5 R_RET
-and h_W to h_W / 2 (§8.5). A kind passes when the file parses, its version is local_version(), the kind has a row,
-each row of it is within its tolerances (TOLERANCES: |error| within "kria" on a Kria window, "case" otherwise;
-|field_error| within "field" on every row but a Kria window's, which has no field-solver deck of its own; every |conv|
-within "convergence"), and the mean |error| over its rows within "mean". The two kinds pass or fail on their own; any
-other outcome, an unreadable file or stamp included, fails closed with its reason. The tolerances are the code's (the
-spec's), not the file's: a record cannot widen them.
+against FastHenry (§8.2), a number, or null on a Kria window's row (kria true), which has no field-solver deck of its
+own (any other null makes the record unreadable); conv: ΔL's change, as a fraction of L_2D(W), from g to g / 2, m to
+1.5 m, R_RET to 1.5 R_RET and h_W to h_W / 2 (§8.5). A kind passes when the file parses, its version is
+local_version(), the kind has a row, each of its REQUIRED_CASES has a row of the kind (ruling R5.2), each row of it is
+within its tolerances (TOLERANCES: |error| within "kria" on a Kria window, "case" otherwise; |field_error| within
+"field" on every row but a Kria window's; every |conv| within "convergence"), and the mean |error| over its rows
+within "mean". The two kinds pass or fail on their own; any other outcome, an unreadable file or stamp included, fails
+closed with its reason. The tolerances are the code's (the spec's), not the file's: a record cannot widen them. The
+record is read once per process (clear_cache drops it), by the gate and the envelope alike.
 
 The envelope (envelope, §8.5): a port is corrected only where its window's copper layer count and each separation of
 its cavities lie within the range of its kind's validated cases (the record's "envelope"), the window resolves at a
@@ -83,6 +85,16 @@ LOCAL_CASES_FILE = "local_cases.json"  # in emsolver.pdn, written by validation/
 CACHE_SIZE = 256  # windows kept by solve_window's cache (two floats each, keyed by a digest)
 SCHEMA = 1  # local_cases.json's schema
 KINDS = ("multi_pin", "two_pad")  # the corrections (paths.local_ports' kinds), gated each on its own
+# The cases each kind's gate rests on (ruling R5.2; spec §8.4: the held-out decks, a failing one fails the gate; §8.6:
+# the Kria window, within 15 % before Kria's flag is lifted), as validation/make_local_cases.py records them: a record
+# without one fails the kind closed. Written out here, since the engine imports nothing from tools/. Task 7 may rename
+# a row to its conforming deck (ruling R4.17) and then updates this before the freeze.
+REQUIRED_CASES = {
+    "multi_pin": ("local_p2_gap0p1", "local_p2_gap0p4", "local_p6", "local_qfn16_ep", "local_th_connector",
+                  "local_three_pad_via_in2", "local_kria_j_som240_1"),
+    "two_pad": ("local_p2_gap0p1_body", "local_p2_gap0p4_body", "local_p6_body", "local_0402_relief_body",
+                "local_kria_c115"),
+}
 # The gate's tolerances (§8; the plan's Global Constraints): the field solve alone against FastHenry, the corrected 2D
 # per case, its mean |error| over a kind's cases, a Kria window's corrected 2D, and ΔL's convergence (of L_2D(W))
 TOLERANCES = {"field": 0.05, "case": 0.15, "mean": 0.08, "kria": 0.15, "convergence": 0.03}
@@ -147,9 +159,12 @@ _lock = threading.Lock()
 
 
 def clear_cache() -> None:
-    """Drop every cached window solve."""
+    """Drop every cached window solve, the cached record (local_cases.json, as local_validated and envelope read it)
+    and the gate's cached verdicts (local_validated)."""
     with _lock:
         _cache.clear()
+    _recorded.cache_clear()
+    local_validated.cache_clear()
 
 
 def solve_window(board: Board, spec: RailSpec, cavities: list[Cavity], port: Port, *, kind: str, h: float,
@@ -231,7 +246,8 @@ def _malformed(data) -> str:
         return "no version or no rows"
     for k, r in enumerate(data["rows"]):
         if not (isinstance(r, dict) and isinstance(r.get("case"), str) and r.get("kind") in KINDS
-                and isinstance(r.get("kria"), bool) and _number(r.get("error")) and _number(r.get("field_error"))
+                and isinstance(r.get("kria"), bool) and _number(r.get("error"))
+                and (_number(r.get("field_error")) or (r["kria"] and r.get("field_error") is None))
                 and isinstance(r.get("conv"), dict) and all(_number(r["conv"].get(c)) for c in _CONV)):
             return f"row {k} is not a gate row"
     env = data.get("envelope")
@@ -244,8 +260,10 @@ def _malformed(data) -> str:
     return ""
 
 
+@functools.cache
 def _recorded() -> tuple[dict | None, str]:
-    """(the record, "") or (None, why it cannot be read)."""
+    """(the record, "") or (None, why it cannot be read): read once per process, by the gate and the envelope alike
+    (clear_cache drops it). The record is shared: read it, never change it."""
     try:
         data = load_local_cases()
     except FileNotFoundError:
@@ -260,7 +278,7 @@ def _recorded() -> tuple[dict | None, str]:
 def local_validated(kind: str) -> tuple[bool, str]:
     """Whether the `kind` correction ("multi_pin" or "two_pad") passes its recorded gate (module docstring), with the
     reason where it does not: (True, "") or (False, reason). Fails closed. Cached per process and kind: the record and
-    the code do not change while the engine runs."""
+    the code do not change while the engine runs (clear_cache drops it)."""
     data, why = _recorded()
     if data is None:
         return False, why
@@ -272,6 +290,10 @@ def local_validated(kind: str) -> tuple[bool, str]:
     rows = [r for r in data["rows"] if r["kind"] == kind]
     if not rows:
         return False, f"no recorded case of the {kind} correction"
+    recorded = {r["case"] for r in rows}
+    for case in REQUIRED_CASES.get(kind, ()):
+        if case not in recorded:
+            return False, f"{case}: a required case of the {kind} correction is not recorded"
     for r in rows:
         case, error = r["case"], r["error"]
         tol = TOLERANCES["kria"] if r["kria"] else TOLERANCES["case"]

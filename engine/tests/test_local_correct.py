@@ -399,14 +399,28 @@ def _record(rows: list[dict], version: str | None = None, envelope: dict | None 
             "tolerances": dict(correct.TOLERANCES), "rows": rows, "envelope": env if envelope is None else envelope}
 
 
+def _good() -> list[dict]:
+    """A passing row of each required case of both kinds (correct.REQUIRED_CASES), the Kria windows' marked so."""
+    return [_row(case, kind, kria=case.startswith("local_kria_"))
+            for kind, cases in correct.REQUIRED_CASES.items() for case in cases]
+
+
+def _with(rows: list[dict], case: str, **change) -> list[dict]:
+    """rows with the row of `case` changed (_row's keywords; its kind and Kria mark kept)."""
+    return [_row(case, r["kind"], kria=r["kria"], **change) if r["case"] == case else r for r in rows]
+
+
 def _load(monkeypatch, data) -> None:
-    """The gate's loader (correct.load_local_cases) returns `data`, or raises it when it is an exception."""
+    """The gate's loader (correct.load_local_cases) returns `data`, or raises it when it is an exception; nothing
+    read before is kept (the record and the gate's verdicts are cached)."""
     def load():
         if isinstance(data, Exception):
             raise data
         return copy.deepcopy(data)
 
     monkeypatch.setattr(correct, "load_local_cases", load)
+    correct.clear_cache()
+    correct.local_validated.cache_clear()
 
 
 def test_envelope_reasons(monkeypatch):
@@ -509,14 +523,11 @@ def test_local_version_follows_the_sources(tmp_path, source):
 def test_local_validated_fails_closed(monkeypatch):
     """Review Focus 4: local_validated reads the recorded rows (local_cases.json) and fails closed, each kind on its
     own, with its reason (exact copy)."""
-    gate = correct.local_validated
-
     def check(data, kind="multi_pin"):
         _load(monkeypatch, data)
-        gate.cache_clear()
-        return gate(kind)
+        return correct.local_validated(kind)
 
-    good = [_row("p4", "multi_pin"), _row("spokes", "multi_pin"), _row("p4_body", "two_pad")]
+    good = _good()
     assert check(_record(good)) == (True, "")
     assert check(_record(good), "two_pad") == (True, "")
     assert check(FileNotFoundError("local_cases.json")) == (False, "local_cases.json is missing")
@@ -524,27 +535,98 @@ def test_local_validated_fails_closed(monkeypatch):
         False, "local_cases.json was recorded by another version of the local solver")
     assert check(_record([r for r in good if r["kind"] == "multi_pin"]), "two_pad") == (
         False, "no recorded case of the two_pad correction")
-    assert check(_record([_row("p4", "multi_pin", error=0.16), *good[1:]])) == (
-        False, "p4: corrected 2D +16.0 % vs FastHenry, tolerance 15 %")
-    assert check(_record([_row("kria_c115", "multi_pin", error=-0.151, kria=True)])) == (
-        False, "kria_c115: corrected 2D -15.1 % vs FastHenry, tolerance 15 %")
-    assert check(_record([_row("p4", "multi_pin", field_error=-0.06)])) == (
-        False, "p4: field solve -6.0 % vs FastHenry, tolerance 5 %")
-    assert check(_record([_row("kria", "multi_pin", field_error=0.2, kria=True)])) == (True, "")  # Kria: no field gate
-    assert check(_record([_row("p4", "multi_pin", conv={"r_ret": -0.041})])) == (
-        False, "p4: ΔL moves 4.1 % of L_2D(W) under R_RET to 1.5 R_RET, tolerance 3 %")
-    assert check(_record([_row("p4", "multi_pin", conv={"g": 0.031})])) == (
-        False, "p4: ΔL moves 3.1 % of L_2D(W) under g to g / 2, tolerance 3 %")
-    assert check(_record([_row("p4", "multi_pin", error=0.09), _row("p2", "multi_pin", error=-0.08)])) == (
-        False, "mean |error| 8.50 % over the 2 multi_pin cases, tolerance 8 %")
-    assert check(_record([_row("p4", "multi_pin", error=float("nan"))])) == (
-        False, "p4: corrected 2D +nan % vs FastHenry, tolerance 15 %")
-    bad_body = [*good[:2], _row("p4_body", "two_pad", error=0.2)]
-    assert check(_record(bad_body), "two_pad") == (False, "p4_body: corrected 2D +20.0 % vs FastHenry, tolerance 15 %")
+    assert check(_record(_with(good, "local_p6", error=0.16))) == (
+        False, "local_p6: corrected 2D +16.0 % vs FastHenry, tolerance 15 %")
+    assert check(_record(_with(good, "local_kria_j_som240_1", error=-0.151))) == (
+        False, "local_kria_j_som240_1: corrected 2D -15.1 % vs FastHenry, tolerance 15 %")
+    assert check(_record(_with(good, "local_p6", field_error=-0.06))) == (
+        False, "local_p6: field solve -6.0 % vs FastHenry, tolerance 5 %")
+    assert check(_record(_with(good, "local_kria_j_som240_1", field_error=0.2))) == (True, "")  # Kria: no field gate
+    assert check(_record(_with(good, "local_p6", conv={"r_ret": -0.041}))) == (
+        False, "local_p6: ΔL moves 4.1 % of L_2D(W) under R_RET to 1.5 R_RET, tolerance 3 %")
+    assert check(_record(_with(good, "local_p6", conv={"g": 0.031}))) == (
+        False, "local_p6: ΔL moves 3.1 % of L_2D(W) under g to g / 2, tolerance 3 %")
+    near = [_row(r["case"], r["kind"], kria=r["kria"], error=0.09 if k % 2 else -0.08) for k, r in enumerate(good)]
+    assert check(_record(near)) == (False, "mean |error| 8.43 % over the 7 multi_pin cases, tolerance 8 %")
+    assert check(_record(_with(good, "local_p6", error=float("nan")))) == (
+        False, "local_p6: corrected 2D +nan % vs FastHenry, tolerance 15 %")
+    bad_body = _with(good, "local_p6_body", error=0.2)
+    assert check(_record(bad_body), "two_pad") == (False, "local_p6_body: corrected 2D +20.0 % vs FastHenry, tolerance 15 %")
     assert check(_record(bad_body), "multi_pin") == (True, "")
+    assert check(_record([*good, _row("an_extra_case", "multi_pin", error=0.2)])) == (
+        False, "an_extra_case: corrected 2D +20.0 % vs FastHenry, tolerance 15 %")  # a row beyond the required: gated
     assert check({"schema": 2})[0] is False
     assert check({"schema": 1, "version": correct.local_version(), "rows": [{"case": "x"}]})[1].startswith(
         "local_cases.json cannot be read: ")
+
+
+def test_required_cases():
+    """Ruling R5.2: the cases each kind's gate rests on (spec §8.4: the held-out decks; §8.6: the Kria windows), as
+    the validation suite records them, written out in the engine (which imports nothing from tools/)."""
+    assert correct.REQUIRED_CASES == {
+        "multi_pin": ("local_p2_gap0p1", "local_p2_gap0p4", "local_p6", "local_qfn16_ep", "local_th_connector",
+                      "local_three_pad_via_in2", "local_kria_j_som240_1"),
+        "two_pad": ("local_p2_gap0p1_body", "local_p2_gap0p4_body", "local_p6_body", "local_0402_relief_body",
+                    "local_kria_c115"),
+    }
+    assert set(correct.REQUIRED_CASES) == set(correct.KINDS)
+
+
+@pytest.mark.parametrize("kind, case", [(k, c) for k, cases in correct.REQUIRED_CASES.items() for c in cases])
+def test_local_validated_requires_its_cases(monkeypatch, kind, case):
+    """Review I3, ruling R5.2: a record without a required case of a kind fails that kind closed, with its reason
+    (a deck dropped by the recorder, the Kria window that §8.6 makes a precondition), the other kind as it was. A row
+    of the case under the other kind does not stand for it."""
+    other = next(k for k in correct.KINDS if k != kind)
+    rows = [r for r in _good() if r["case"] != case]
+    why = f"{case}: a required case of the {kind} correction is not recorded"
+    _load(monkeypatch, _record(rows))
+    assert correct.local_validated(kind) == (False, why)
+    assert correct.local_validated(other) == (True, "")
+    _load(monkeypatch, _record([*rows, _row(case, other, kria=case.startswith("local_kria_"))]))
+    assert correct.local_validated(kind) == (False, why)
+    assert correct.local_validated(other) == (True, "")
+
+
+def test_kria_rows_take_a_null_field_error(monkeypatch):
+    """Review M7: a Kria window has no field-solver deck of its own (§8.6), so its row's field_error may be null; on
+    any other row null is not a gate row, and the record cannot be read."""
+    rows = [{**r, "field_error": None} if r["kria"] else r for r in _good()]
+    assert sorted(r["case"] for r in rows if r["kria"]) == ["local_kria_c115", "local_kria_j_som240_1"]
+    _load(monkeypatch, _record(rows))
+    assert correct.local_validated("multi_pin") == (True, "")
+    assert correct.local_validated("two_pad") == (True, "")
+    k = next(k for k, r in enumerate(rows) if r["case"] == "local_p6")
+    rows[k]["field_error"] = None
+    _load(monkeypatch, _record(rows))
+    assert correct.local_validated("multi_pin") == (False, f"local_cases.json cannot be read: row {k} is not a gate row")
+    assert correct.local_validated("two_pad") == (False, f"local_cases.json cannot be read: row {k} is not a gate row")
+
+
+def test_envelope_reads_the_gates_record(monkeypatch):
+    """Review M8: envelope reads the record through the gate's cache: one read for any number of envelope and
+    local_validated calls. clear_cache drops it with the windows and the gate's verdicts, so that the next call reads
+    the record again."""
+    reads = []
+    record = _record(_good())
+    monkeypatch.setattr(correct, "load_local_cases", lambda: reads.append(1) or copy.deepcopy(record))
+    wboard, wspec = _window(P4, False)
+    assert correct.envelope(wboard, wspec, None, "multi_pin") is None
+    assert correct.local_validated("multi_pin") == (True, "")
+    assert correct.envelope(wboard, wspec, None, "multi_pin") is None
+    assert correct.local_validated("two_pad") == (True, "")
+    assert len(reads) == 1
+    record["version"] = "0" * 64
+    assert correct.local_validated("multi_pin") == (True, "")  # cached until cleared
+    correct.clear_cache()
+    assert correct.local_validated("multi_pin") == (
+        False, "local_cases.json was recorded by another version of the local solver")
+    assert len(reads) == 2
+    record["envelope"]["multi_pin"]["layers"] = [3, 4]
+    correct.clear_cache()
+    assert correct.envelope(wboard, wspec, None, "multi_pin") == (
+        "outside the validated envelope: 2 copper layers (validated 3 to 4)")
+    assert len(reads) == 3
 
 
 def test_local_validated_reads_the_package_data(monkeypatch):
@@ -572,7 +654,7 @@ def test_local_validated_fails_closed_without_a_stamp(monkeypatch):
 def test_local_validated_is_cached(monkeypatch):
     """It reads the record once per process and kind (functools.cache)."""
     reads = []
-    record = _record([_row("p4", "multi_pin")])
+    record = _record(_good())
     monkeypatch.setattr(correct, "load_local_cases", lambda: reads.append(1) or copy.deepcopy(record))
     assert correct.local_validated("multi_pin") == (True, "")
     assert correct.local_validated("multi_pin") == (True, "")
