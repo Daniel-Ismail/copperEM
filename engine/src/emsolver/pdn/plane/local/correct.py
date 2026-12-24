@@ -187,7 +187,8 @@ def _stamp() -> tuple[str | None, str]:
         root = resources.files("emsolver.pdn.plane.local")
         digest = hashlib.sha256()
         for name in LOCAL_SOURCES:
-            digest.update(name.encode() + b"\0" + root.joinpath(name).read_bytes() + b"\0")
+            text = root.joinpath(name).read_bytes().replace(b"\r\n", b"\n")  # a CRLF checkout stamps as LF
+            digest.update(name.encode() + b"\0" + text + b"\0")
     except Exception as e:  # noqa: BLE001 -- fail closed, whatever the resource reader raises
         return None, f"{type(e).__name__}: {e}"
     digest.update(repr((F_FASTHENRY, peec.SIGMA_CU, PLATING_DEFAULT_M, MU0, paths.PATH_MODEL_VERSION)).encode())
@@ -197,8 +198,10 @@ def _stamp() -> tuple[str | None, str]:
 def local_version() -> str | None:
     """The local solver's version stamp (§7): sha256 over each LOCAL_SOURCES file, read as package data
     (importlib.resources: the frozen sidecar ships them as data, build_sidecar.DATA), each fed as
-    `<name>\\0<bytes>\\0`, then the repr of the constants it rests on from outside the package (the decks' frequency,
-    copper's sigma, the barrels' plating, mu0, paths.PATH_MODEL_VERSION). None when a source cannot be read.
+    `<name>\\0<bytes>\\0` with its CRLF line ends read as LF (a Windows checkout, text there by default, stamps
+    as the LF checkout that recorded the rows), then the repr of the constants it rests on from outside the package
+    (the decks' frequency, copper's sigma, the barrels' plating, mu0, paths.PATH_MODEL_VERSION). None when a source
+    cannot be read.
 
     What it does not cover: the 2D chain it is compared with (validated.chain_z and the plane model under it) and
     paths._on_its_plate, the correction set's rule that window.py reads (window's family pads), lie outside this

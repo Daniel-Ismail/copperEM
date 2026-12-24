@@ -31,7 +31,7 @@ from emsolver.pdn.plane import cavities as cavities_module
 from emsolver.pdn.plane import paths, validated
 from emsolver.pdn.plane.branch import port_branches
 from emsolver.pdn.plane.cavities import find_cavities
-from emsolver.pdn.plane.local import correct, peec, window
+from emsolver.pdn.plane.local import LOCAL_SOURCES, correct, peec, window
 from emsolver.pdn.plane.ports import find_ports
 from emsolver.project import RailSpec
 from shapely import affinity
@@ -404,6 +404,46 @@ def test_local_version():
         mp.setattr(paths, "PATH_MODEL_VERSION", paths.PATH_MODEL_VERSION + " (changed)")
         assert correct.local_version() != v
     assert correct.local_version() == v
+
+
+def _sources(tmp_path, name: str, edit=lambda f, b: b):
+    """A copy of the package's sources (LOCAL_SOURCES, as read by the stamp) in tmp_path / name, with LF line ends,
+    each file's bytes passed through edit(file name, bytes)."""
+    root = importlib.resources.files("emsolver.pdn.plane.local")
+    d = tmp_path / name
+    d.mkdir()
+    for f in LOCAL_SOURCES:
+        (d / f).write_bytes(edit(f, root.joinpath(f).read_bytes().replace(b"\r\n", b"\n")))
+    return d
+
+
+def _stamp_of(sources) -> str | None:
+    """local_version() with the package's sources read from the directory `sources`."""
+    def files(package):
+        assert package == "emsolver.pdn.plane.local"
+        return sources
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(importlib.resources, "files", files)
+        return correct.local_version()
+
+
+def test_local_version_reads_crlf_as_lf(tmp_path):
+    """Review I1: a checkout with CRLF line ends (Windows' default for text) stamps as an LF one: the stamp reads
+    each source with CRLF taken as LF, so the record made on one platform holds on the other."""
+    lf = _sources(tmp_path, "lf")
+    crlf = _sources(tmp_path, "crlf", lambda f, b: b.replace(b"\n", b"\r\n"))
+    assert all(b"\r\n" in (crlf / f).read_bytes() and b"\r\n" not in (lf / f).read_bytes() for f in LOCAL_SOURCES)
+    assert _stamp_of(lf) == _stamp_of(crlf) == correct.local_version()
+
+
+@pytest.mark.parametrize("source", LOCAL_SOURCES)
+def test_local_version_follows_the_sources(tmp_path, source):
+    """Review M4: the stamp is the sources' (the freeze after Task 7 rests on it): the same bytes give the package's
+    stamp, an edit of any one source another."""
+    assert _stamp_of(_sources(tmp_path, "same")) == correct.local_version()
+    edited = _sources(tmp_path, "edited", lambda f, b: b + b"# edited\n" if f == source else b)
+    assert _stamp_of(edited) not in (None, correct.local_version())
 
 
 def test_local_validated_fails_closed(monkeypatch):
