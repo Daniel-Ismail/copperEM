@@ -27,7 +27,8 @@ residual (test_preconditioners_agree).
 Measured (Task 4 report, round 2), to RESID_TOL on 4 cores: the p4 window (37424 cells) 106 iterations with "near",
 65 with "two_level" (365 coarse functions), 7.65 s with the window's build; J_SOM240_1's (45552 cells) 117 and 83
 (546), 11.77 s; an iteration about 52 ms of matvec, 39 of the preconditioner and 21 of Gram-Schmidt there. The 5 s
-budget of §3 is missed (ruling R4.2: MAX_CELLS).
+budget of §3 is missed (ruling R4.2: MAX_CELLS). Fix round 2: the width rule refines J_SOM240_1's window to 0.025 mm
+(two 0.182 mm GND runs drawn -7.84 % at 0.05 mm): 182288 cells, past MAX_CELLS, 185 iterations, 113.87 s, 1097 MB.
 
 Strips (_strip_l; its rule measured against test_strip_l's converged references, engine/tests/test_local_peec.py,
 worst over strips 47.8 to 163 um wide, spans 50 to 235 um and every relative turn and direction). Gauss-Legendre on

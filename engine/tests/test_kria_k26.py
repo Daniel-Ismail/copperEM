@@ -347,17 +347,20 @@ def _som_rail(board, project, monkeypatch, net: str = "SOM_5V0"):
 _INFO_CELLS = 200_000
 
 
-# Ruling R4.2: the 5 s target is missed. The window's measured median (4 runs on 4 cores, FastHenry not running: 11.72,
-# 11.75, 11.79, 12.05 s) sets a regression ceiling of 1.5 times it in its place; 400 MB stays.
-LOCAL_SOM_MEDIAN_S = 11.77
+# Ruling R4.2: the 5 s target is missed. The window's measured median (4 runs on 4 cores, FastHenry not running) sets a
+# regression ceiling of 1.5 times it in its place; 400 MB stays. Round 2, at 0.05 mm (45552 cells): 11.72, 11.75,
+# 11.79, 12.05 s, 11.77. Fix round 2: grid_pitch's width rule refines the window to 0.025 mm (two 0.182 mm GND runs
+# drawn -7.84 % at 0.05 mm), 182288 cells: 112.53, 113.45, 114.28, 116.70 s, 113.87; its peak, 1097 MB, is past 400 MB.
+LOCAL_SOM_MEDIAN_S = 113.87
 
 
 @pytest.mark.perf
 def test_local_som_connector_window_under_budget(board, project, monkeypatch):
     """The local field solve's budget (design 2026-12-23-plate-field-solve §6, §3: 5 s and 400 MB a port) on
     J_SOM240_1's window (test_som_connector_window's, no body) at its grid_pitch, on 4 cores: the window, its pitch
-    and the solve timed (test_perf._local_budget). Target 5 s missed: measured 11.77 s (LOCAL_SOM_MEDIAN_S: 45552
-    cells, 83 iterations, 304 MB); the wall time is held to 1.5 times that (ruling R4.2), the peak to 400 MB. Also
+    and the solve timed (test_perf._local_budget). Target 5 s missed: measured 113.87 s (LOCAL_SOM_MEDIAN_S: 0.025 mm,
+    182288 cells, 185 iterations, 1097 MB); the wall time is held to 1.5 times that (ruling R4.2), the peak to 400 MB,
+    which the window now misses (fix round 2: at 0.05 mm it was 45552 cells, 304 MB). Also
     printed, for information (not a gate: a window past MAX_CELLS is out of envelope): SOM_5V0's C115, a two-pad
     decap on the island IGND.0, with its body."""
     from emsolver.pdn.plane.local import peec
