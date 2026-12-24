@@ -51,13 +51,14 @@ branches, never a port. A reference-net island stamps as a rail one, its current
   other port with nodes on an island raises (nodes of both nets, an island of the nodes' net, two islands, or no
   Branches).
 - A nodeless port on an island (paths.find_islands; a port on two islands of one net raises) is kept with no node: its
-  tie branch carries its Branches' body_h alone (the two-pad body strip, ruling R8.6 (b); none without Branches),
-  in series with its islands. An entry with no column (left out of the mesh, which
-  mesh.build_system noted) is left open with a note (CAUTION where every port of the island is a decap, else
-  UNVALIDATED): its terminal goes, the island's block M^T Z M, M selecting the kept terminals; where entries[0] has
-  none, the island is referenced to its first entry q with one (M's row of q: -1 under every kept terminal, so q's
-  barrel carries the whole current and entries[0]'s none). An island with no entry in the mesh is left out with a
-  note, and its ports with it. An island's port that is not in `ports` (or is left out) leaves its tie open.
+  tie branch carries its Branches' body_h (the two-pad body strip, ruling R8.6 (b); none without Branches) and its
+  local_h (ΔL of the local field solve, branch.local_branch: 0 unless corrected), in series with its islands. An entry
+  with no column (left out of the mesh, which mesh.build_system noted) is left open with a note (CAUTION where every
+  port of the island is a decap, else UNVALIDATED): its terminal goes, the island's block M^T Z M, M selecting the kept
+  terminals; where entries[0] has none, the island is referenced to its first entry q with one (M's row of q: -1 under
+  every kept terminal, so q's barrel carries the whole current and entries[0]'s none). An island with no entry in the
+  mesh is left out with a note, and its ports with it. An island's port that is not in `ports` (or is left out) leaves
+  its tie open.
 
 Left out of Z_board, with a note (CAUTION for a decap: leaving it out is conservative; UNVALIDATED for a load or the
 VRM): a port with no Branches (over no cavity, or no pad on the rail or its reference: find_ports noted it), a port with
@@ -257,7 +258,7 @@ def _lift(ports: list[Port], branches: list[Branches | None], cols: dict[tuple[s
                     second = islands[at[1]].entries[ref[at[1]]]
                     half[len(col) - 1] = cols[(second.key, second.cavity)]
                 tie.append(len(kept))
-                blocks.append(np.full((1, 1), 0.0 if br is None else br.body_h))  # R8.6 (b): its body strip
+                blocks.append(np.full((1, 1), 0.0 if br is None else br.body_h + br.local_h))  # R8.6 (b), its ΔL
                 kept.append(i)
                 continue
         if br is None:

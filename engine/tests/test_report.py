@@ -338,6 +338,32 @@ def test_plate_pad_row_and_verdict(demo_board, demo_dc, demo_pdn):
     assert verdict([], dc, over, "validated", class_confirmed=True)[0] == "FAIL"
 
 
+
+def test_corrected_port_is_not_held(demo_board, demo_dc, demo_pdn):
+    """Spec §7, Flags: a port whose pad on its plate the local field solve corrected (local "corrected") holds the
+    rail for neither form (verdict, pdn_hold_reasons); one not corrected (local its reason) holds as before, in the
+    same words."""
+    from emsolver.pdn.plane.paths import plate_pad_miss, relief_miss
+    from emsolver.report import pdn_hold_reasons
+
+    _, dc, pdn = _clean(demo_board, demo_dc, demo_pdn)
+    row = {"name": "U1", "kind": "load", "ref": "U1", "xy_mm": [0.0, 0.0], "layer": "F.Cu", "n_vias": 4,
+           "connection": "vias"}
+    fixed = {"local": "corrected", "local_h": 6.2e-11}
+    done = replace(pdn, ports=[{**row, "plate_pads": ["1"], **fixed},
+                               {**row, "name": "J1", "ref": "J1", "relief": ["C59"], **fixed}])
+    assert verdict([], dc, done, "validated", class_confirmed=True)[0] == "PASS"
+    assert pdn_hold_reasons(done, "validated") == []
+    left = {"local": "not corrected: the local gate has not passed (x)", "local_h": 0.0}
+    held = replace(pdn, ports=[{**row, "plate_pads": ["1"], **left},
+                               {**row, "name": "J1", "ref": "J1", "relief": ["C59"], **left}])
+    relief_words = ("J1 reaches its plate through a thermal relief, a form the 2D model reads low against FastHenry "
+                    f"({relief_miss()})")
+    plate_words = f"U1 has a pad on its plate, a form the 2D model reads low against FastHenry ({plate_pad_miss()})"
+    assert verdict([], dc, held, "validated", class_confirmed=True) == (
+        "NOT SIGNED OFF", f"Checks pass, but {relief_words}; {plate_words}.")
+    assert pdn_hold_reasons(held, "validated") == [relief_words, plate_words]
+
 def test_pdn_hold_reasons_are_the_verdicts_words(demo_board, demo_spec, demo_dc, demo_pdn):
     """Ruling R10.3: report.pdn_hold_reasons gives the reasons that hold a rail's PDN result from a sign-off in
     verdict's own words and order (the pdn wire sends them as `hold`, so the app cannot drift from the report): a live

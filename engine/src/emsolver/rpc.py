@@ -1423,7 +1423,8 @@ def _pdn_wire(b: Board, spec: RailSpec, r: PdnResult, findings: list[dict], note
             "ports": [{"name": p["name"], "kind": p["kind"], "ref": p["ref"], "at_mm": list(p["xy_mm"]),
                        "layer": p["layer"], "n_vias": p["n_vias"], "connection": p["connection"],
                        "relief": list(p.get("relief", ())), **{k: p[k] for k in PATH_FIELDS if k in p},
-                       **({"plate_pads": list(p["plate_pads"])} if p.get("plate_pads") else {})}
+                       **({"plate_pads": list(p["plate_pads"])} if p.get("plate_pads") else {}),
+                       **{k: p[k] for k in ("local_h", "local") if k in p}}
                       for p in r.ports],
             "effectiveness": [dict(e) for e in r.effectiveness],
             "quality": None if q is None else {

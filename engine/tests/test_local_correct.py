@@ -757,3 +757,60 @@ def test_local_result_fields():
         "C1", "two_pad", 0.0, "not corrected: why", None, None, 0.0)
     with pytest.raises(AttributeError):
         r.local_h = 1.0
+
+
+# ---- the Kria rows' flag and the bridges (Task 6, pre-freeze) -------------------------------------------------------
+
+def test_kria_cases():
+    """The Kria windows (spec §8.6) written out in the engine: a gate row is a Kria row exactly where its case is one
+    of them."""
+    assert correct.KRIA_CASES == ("local_kria_j_som240_1", "local_kria_c115")
+    assert {c for cases in correct.REQUIRED_CASES.values() for c in cases if c.startswith("local_kria_")} == set(
+        correct.KRIA_CASES)
+
+
+@pytest.mark.parametrize("case, kria", [("local_p6", True), ("local_kria_c115", False)])
+def test_a_rows_kria_flag_follows_kria_cases(monkeypatch, case, kria):
+    """Task 5 re-review: the gate trusted a row's own `kria` flag, so a held-out deck marked kria with a null
+    field_error skipped its field gate. A row whose flag disagrees with KRIA_CASES makes the record unreadable: both
+    kinds fail closed, as any malformed record."""
+    rows = [{**r, "kria": kria, "field_error": None if kria else 0.01} if r["case"] == case else r for r in _good()]
+    k = next(k for k, r in enumerate(rows) if r["case"] == case)
+    why = (f"local_cases.json cannot be read: row {k} ({case}) has kria {kria}, but {case} is "
+           f"{'not ' if kria else ''}a Kria window (KRIA_CASES)")
+    _load(monkeypatch, _record(rows))
+    assert correct.local_validated("multi_pin") == (False, why)
+    assert correct.local_validated("two_pad") == (False, why)
+    wboard, wspec = _window(P4, False)
+    assert correct.envelope(wboard, wspec, None, "multi_pin") == why
+
+
+def _bridge(key: str, *entries, ports=()):
+    from emsolver.pdn.plane.paths import PathIsland
+
+    t = len(ports) + len(entries) - 1
+    return PathIsland(key, "GND", tuple(ports), tuple(entries), (0.0,) * len(entries), 1e-3 * np.eye(t),
+                      1e-9 * np.eye(t), 35e-6, (0.0,) * len(ports), (0.0,) * len(ports), (0.0,) * len(ports), ())
+
+
+def test_a_bridge_entering_the_window_is_out_of_the_envelope():
+    """Task 1's carry: W holds no bridge (window.py), so neither side of ΔL sees one, though the run's Z_board carries
+    it: a port whose window a bridge of the run enters (an entry inside W on one of W's cavities, its plates W's
+    layers) is out of the envelope (PS_1V2's C48 and C61 on Kria, BGND.0). A bridge whose entries lie outside W, or
+    on a cavity W does not hold, and a port island (its ports are W's own business) leave it in."""
+    _, wspec = _window(P4, False)
+    x0, y0, x1, y1 = wspec.bbox
+    (cav,) = [c.index for c in wspec.cavities]
+
+    def node(key, xy, cavity=cav):
+        return ViaNode(key, "GND", cavity, xy, 1e-4, 1, edge=True)
+
+    inside, outside = node("EBGND.0.1", ((x0 + x1) / 2, (y0 + y1) / 2)), node("EBGND.0.0", (x1 + MM, y1 + MM))
+    assert correct.bridged(wspec, []) is None
+    assert correct.bridged(wspec, [_bridge("BGND.0", outside, outside)]) is None
+    assert correct.bridged(wspec, [_bridge("BGND.0", outside, node("EBGND.0.1", inside.xy, cav + 1))]) is None
+    assert correct.bridged(wspec, [_bridge("IGND.0", outside, inside, ports=("C1",))]) is None
+    why = "outside the validated envelope: the bridge BGND.1 enters its window (no validated case has one)"
+    assert correct.bridged(wspec, [_bridge("BGND.0", outside, outside), _bridge("BGND.1", outside, inside)]) == why
+    edge = node("EBGND.1.1", (x1, y1))  # on W's edge: in it
+    assert correct.bridged(wspec, [_bridge("BGND.1", outside, edge)]) == why

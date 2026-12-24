@@ -34,7 +34,7 @@ from .pdn.plane.validated import agreement_line, fullwave_agreement
 from .pdn.run import PdnResult
 from .pipeline import DEFAULT_VRM
 from .project import RailSpec
-from .results import plate_pad_held, relief_held, validation_status
+from .results import held, plate_pad_held, relief_held, validation_status
 
 MM = 1e3
 PENDING = "pending confirmation"
@@ -155,12 +155,12 @@ def rail_class(board: Board, spec: RailSpec, overrides: dict[str, str] | None) -
 def _reasons(pdn: PdnResult, status: str, *, live: bool, dc: tuple[str, ...] = (),
              class_confirmed: bool = True) -> list[str]:
     """verdict's NOT SIGNED OFF reasons, in its order: a live board, the ports in the relief form, those in the
-    plate-pad form, the DC check's (`dc`), unconfirmed models, a status that is not validated, the rail net's class
+    plate-pad form (neither where the local field solve corrected the port: results.held), the DC check's (`dc`), unconfirmed models, a status that is not validated, the rail net's class
     unconfirmed."""
     reasons = [LIVE_REASON] if live else []
-    if relief := [p["ref"] for p in pdn.ports if p.get("relief")]:
+    if relief := [p["ref"] for p in pdn.ports if p.get("relief") and held(p)]:
         reasons.append(f"{relief_held(relief)}, a form the 2D model reads low against FastHenry ({relief_miss()})")
-    if plate := [p["ref"] for p in pdn.ports if p.get("plate_pads")]:
+    if plate := [p["ref"] for p in pdn.ports if p.get("plate_pads") and held(p)]:
         reasons.append(f"{plate_pad_held(plate)}, a form the 2D model reads low against FastHenry ({plate_pad_miss()})")
     reasons += dc
     if pdn.unconfirmed:

@@ -39,8 +39,9 @@ in local_cases.json, package data of emsolver.pdn, schema 1:
                "d_m": [...], "min_feature_m", "g_m", "cells"}, ...],
      "envelope": {kind: {"layers": [lo, hi], "d_m": [lo, hi]}, ...}}
 error: the corrected 2D (L_2D of the deck plus ΔL) against FastHenry, relative; field_error: the field solve alone
-against FastHenry (§8.2), a number, or null on a Kria window's row (kria true), which has no field-solver deck of its
-own (any other null makes the record unreadable); conv: ΔL's change, as a fraction of L_2D(W), from g to g / 2, m to
+against FastHenry (§8.2), a number, or null on a Kria window's row (kria true, exactly where its case is one of
+KRIA_CASES: a flag that says otherwise makes the record unreadable), which has no field-solver deck of its own (any
+other null makes the record unreadable); conv: ΔL's change, as a fraction of L_2D(W), from g to g / 2, m to
 1.5 m, R_RET to 1.5 R_RET and h_W to h_W / 2 (§8.5). A kind passes when the file parses, its version is
 local_version(), the kind has a row, each of its REQUIRED_CASES has a row of the kind (ruling R5.2), each row of it is
 within its tolerances (TOLERANCES: |error| within "kria" on a Kria window, "case" otherwise; |field_error| within
@@ -52,7 +53,15 @@ record is read once per process (clear_cache drops it), by the gate and the enve
 The envelope (envelope, §8.5): a port is corrected only where its window's copper layer count and each separation of
 its cavities lie within the range of its kind's validated cases (the record's "envelope"), the window resolves at a
 pitch of peec.G_STEPS (its smallest copper feature or gap at least 2 G_MIN_M: peec.grid_pitch), the solve's pitch is
-no coarser than that one, and its cells at the solve's pitch are within peec.MAX_CELLS.
+no coarser than that one, and its cells at the solve's pitch are within peec.MAX_CELLS. In the plane run a port is
+also out of it where a bridge of the run enters its window (bridged): W holds no bridge, the run's Z_board does.
+
+The plane run's correction (correct_ports, §7): the ports of the set (paths.local_ports) side by side on the run's
+pool (threads.pmap, each window's FFTs then on its share of the cores, _fft_workers), inside run_pdn_plane's BLAS cap
+(threads.capped). A port's reason not to be corrected is the first that holds: the two-pad switch off (a relief
+port), the gate (checked before any window is built: a closed gate costs no solve), the envelope, the solve's
+NotConverged or any other exception, branch.local_branch's refusal; never an exception out of the run. A corrected
+port carries ΔL on its tie (Branches.local_h); one not corrected reads exactly as without the correction.
 
 Units: m, H.
 """
@@ -64,15 +73,19 @@ import hashlib
 import json
 import math
 import threading
+import time
 from collections import OrderedDict
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from importlib import resources
 
 from ....constants import MU0, PLATING_DEFAULT_M
 from ....model import Board
+from ....notes import INFO, Note
 from ....project import RailSpec
-from .. import paths
+from .. import paths, threads
+from ..branch import Branches, local_branch
 from ..cavities import Cavity
 from ..paths import PathIsland, find_islands
 from ..ports import Port, find_ports
@@ -98,6 +111,10 @@ REQUIRED_CASES = {
 # The gate's tolerances (§8; the plan's Global Constraints): the field solve alone against FastHenry, the corrected 2D
 # per case, its mean |error| over a kind's cases, a Kria window's corrected 2D, and ΔL's convergence (of L_2D(W))
 TOLERANCES = {"field": 0.05, "case": 0.15, "mean": 0.08, "kria": 0.15, "convergence": 0.03}
+# The Kria windows (§8.6) among REQUIRED_CASES: a row is a Kria row (its "kria" flag, which lifts its field gate) where
+# its case is one of them, and a record whose flag says otherwise cannot be read (Task 5 re-review)
+KRIA_CASES = ("local_kria_j_som240_1", "local_kria_c115")
+OFF = "the decap correction is off ([pdn] local_two_pad = false)"  # correct_ports' reason for a two-pad relief port
 _CONV = {"g": "g to g / 2", "m": "m to 1.5 m", "r_ret": "R_RET to 1.5 R_RET", "h_w": "h_W to h_W / 2"}  # §8.5
 _ROUND = 1e-9  # relative: a cavity separation this close to the validated range's end lies on it (float rounding of
 #   a stack's sums of dielectric thicknesses, about 1e-16 relative; KiCad's 1 nm is 1e-5 of a 0.1 mm separation)
@@ -250,6 +267,9 @@ def _malformed(data) -> str:
                 and (_number(r.get("field_error")) or (r["kria"] and r.get("field_error") is None))
                 and isinstance(r.get("conv"), dict) and all(_number(r["conv"].get(c)) for c in _CONV)):
             return f"row {k} is not a gate row"
+        if r["kria"] != (r["case"] in KRIA_CASES):
+            return (f"row {k} ({r['case']}) has kria {r['kria']}, but {r['case']} is "
+                    f"{'' if r['case'] in KRIA_CASES else 'not '}a Kria window (KRIA_CASES)")
     env = data.get("envelope")
     if not isinstance(env, dict):
         return "no envelope"
@@ -370,3 +390,124 @@ def envelope(wboard: Board, wspec: WindowSpec, g: float | None, kind: str) -> st
     if peec.cells(wboard, wspec, pitch if g is None else g) > peec.MAX_CELLS:
         return "window too large for the local solve"
     return None
+
+
+def bridged(wspec: WindowSpec, islands: Sequence[PathIsland]) -> str | None:
+    """The envelope's reason where a bridge of the run (an island of `islands` with no port, paths.find_bridges)
+    enters the window, else None: an entry of it inside W (its bbox, edges included) on one of W's cavities (both
+    plates W's layers, copper in W). W holds no bridge (window.py), so neither side of ΔL sees it, though the run's
+    Z_board carries it there (Task 1's carry; PS_1V2's C48 and C61 on Kria, BGND.0), and no validated case has one."""
+    held = {c.index for c in wspec.cavities
+            if c.upper in wspec.layers and c.lower in wspec.layers and not c.poly.is_empty}
+    x0, y0, x1, y1 = wspec.bbox
+    for isl in islands:
+        if not isl.ports and any(e.cavity in held and x0 <= e.xy[0] <= x1 and y0 <= e.xy[1] <= y1
+                                 for e in isl.entries):
+            return f"outside the validated envelope: the bridge {isl.key} enters its window (no validated case has one)"
+    return None
+
+
+# ---- the plane run's correction -----------------------------------------------------------------------------------
+
+_fft_lock = threading.Lock()
+_fft_runs = 0  # correct_ports calls solving ports side by side now
+_fft_saved: int | None = None
+
+
+@contextmanager
+def _fft_workers(n: int) -> Iterator[None]:
+    """peec.FFT_WORKERS at n inside the block where it is None (threads.workers()), restored when the last block ends
+    (blocks of rails solved at once share the first one's n): the field solves of ports solved side by side
+    (threads.pmap) share the cores instead of each taking them all (peec docstring: Threads). The FFT results do not
+    depend on it."""
+    global _fft_runs, _fft_saved
+    with _fft_lock:
+        if _fft_runs == 0:
+            _fft_saved = peec.FFT_WORKERS
+            if _fft_saved is None:
+                peec.FFT_WORKERS = n
+        _fft_runs += 1
+    try:
+        yield
+    finally:
+        with _fft_lock:
+            _fft_runs -= 1
+            if _fft_runs == 0:
+                peec.FFT_WORKERS = _fft_saved
+
+
+def _correct_one(board: Board, spec: RailSpec, cavities: list[Cavity], port: Port, kind: str,
+                 islands: Sequence[PathIsland], br: Branches | None, h: float) -> tuple[Branches | None, LocalResult]:
+    """One port of correct_ports: (its Branches, corrected or as given, and its LocalResult). Never raises."""
+    t0 = time.perf_counter()
+    field_h = l2d_h = None
+    why = None
+    got = br
+    try:
+        if kind == "two_pad" and not spec.local_two_pad:
+            why = OFF
+        else:
+            ok, gate = local_validated(kind)
+            if not ok:
+                why = f"the local gate has not passed ({gate})"  # before any window: a closed gate costs nothing
+        if why is None:
+            wboard, wspec = window_board(board, spec, cavities, port, kind == "two_pad", islands=islands)
+            why = envelope(wboard, wspec, None, kind) or bridged(wspec, islands)
+        if why is None:
+            field_h, l2d_h, _, _ = solve_window(board, spec, cavities, port, kind=kind, h=h, islands=islands)
+            if not math.isfinite(field_h - l2d_h):
+                why = f"the local solve failed: ΔL is not finite (L_field {field_h!r} H, L_2D {l2d_h!r} H)"
+            else:
+                got, why = local_branch(br, port, field_h - l2d_h)
+    except peec.NotConverged:
+        why = "the local solve did not converge"
+    except Exception as e:  # noqa: BLE001 -- the port reads as today, whatever the window or its solve raises
+        why = f"the local solve failed: {str(e) or type(e).__name__}"
+    seconds = time.perf_counter() - t0
+    if why is not None:
+        return br, LocalResult(port.name, kind, 0.0, f"not corrected: {why}", field_h, l2d_h, seconds)
+    return got, LocalResult(port.name, kind, got.local_h, "corrected", field_h, l2d_h, seconds)
+
+
+def correct_ports(board: Board, spec: RailSpec, cavities: list[Cavity], ports: list[Port],
+                  islands: Sequence[PathIsland], branches: Sequence[Branches | None], h: float
+                  ) -> tuple[list[Branches | None], dict[str, LocalResult], list[Note]]:
+    """The plane run's local correction (design §7): (branches, each port of the correction set
+    (paths.local_ports, two-pad parts per spec.local_two_pad) with ΔL on its tie where corrected (branch.local_branch)
+    and the others as given; LocalResult per port of the set; an INFO note per port of the set). The ports of the set
+    run side by side (threads.pmap, one call over the set in its order). A port's reason not to be corrected is the
+    first that holds of: a two-pad relief port with the switch off (OFF); its kind's gate (local_validated: checked
+    before any window is built); the envelope (envelope, then bridged); the solve not converging; any other
+    exception of the window or its solve; local_branch's refusal. A port not corrected reads exactly as today
+    (local_h 0, its Branches as given). Never raises: run_pdn_plane completes whatever a window does. h: the run's
+    mesh h (solve_window's h_W = min(h, H_W_MAX_M))."""
+    out = list(branches)
+    try:
+        chosen = paths.local_ports(board, spec, cavities, ports, two_pad=spec.local_two_pad)
+    except Exception as e:  # noqa: BLE001 -- no port is corrected; the flags stand
+        return out, {}, [Note(f"no port is corrected by a local field solve: the correction set cannot be found "
+                              f"({type(e).__name__}: {e})", INFO)]
+    index = {p.name: i for i, p in enumerate(ports)}
+    items = [(index[name], name, kind) for name, kind in chosen.items()]
+    if not items:
+        return out, {}, []
+
+    def one(item):
+        i, _, kind = item
+        return _correct_one(board, spec, cavities, ports[i], kind, islands, branches[i], h)
+
+    n = threads.workers()
+    with _fft_workers(max(1, n // max(1, min(len(items), n)))):
+        done = threads.pmap(one, items)
+    local: dict[str, LocalResult] = {}
+    notes: list[Note] = []
+    for (i, name, _), (br, res) in zip(items, done):
+        out[i] = br
+        local[name] = res
+        p = ports[i]
+        if res.local == "corrected":
+            text = f"its pad on the plate is corrected by a local field solve: {res.local_h * 1e12:+.1f} pH"
+        else:
+            text = f"its pad on the plate is not corrected by a local field solve: {res.local[len('not corrected: '):]}"
+        notes.append(Note(f"{p.name} ({p.kind}): {text}", INFO))
+    return out, local, notes

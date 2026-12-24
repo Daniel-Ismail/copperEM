@@ -6,7 +6,9 @@ are cached for the module."""
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
+import functools
 import itertools
 import json
 import math
@@ -16,6 +18,7 @@ import sys
 import time
 from functools import cache
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -853,6 +856,386 @@ def test_plate_pad_changes_no_z(fresh):
     assert [{k: v for k, v in p.items() if k != "plate_pads"} for p in flagged.ports] == plain.ports
     assert [w for w in flagged.warnings if "has no body strip" not in w] == plain.warnings
     assert len(flagged.warnings) == len(plain.warnings) + 1
+
+
+# ---- the local correction on the port's tie (design 2026-12-23-plate-field-solve §7; plan Task 6) ------------------
+# The gate (local.correct.local_validated) is closed until Task 7 records local_cases.json: these tests open it
+# (_local_gate) with a record whose envelope holds the rails' windows and a fake field solve (peec.field_l, a constant
+# per kind: its 2D side, l2d, is the real one). The rails: _plate_pad_rail (C1 and U5 two-pad parts on their plate,
+# U1 three pads, so multi_pin) and _in_fill_rail (C1 a two-pad part in the relief form).
+FIELD_TWO_PAD_H = 168e-12  # a two-pad window's fake L_field: p2's C1 at 0° measures 167.98 pH (Task 5 report)
+FIELD_MULTI_PIN_H = 400e-12  # a multi-pin window's: above L_2D(W) (U1: 94.4 pH), the relief and plate-pad side
+
+
+def _cached(value):
+    """A stand-in for local.correct.local_validated (functools.cache'd there, so clear_cache can drop it)."""
+    return functools.cache(lambda kind: value)
+
+
+def _wide_record() -> dict:
+    """A readable local_cases.json whose envelope holds every window of these rails (local.correct._malformed)."""
+    from emsolver.pdn.plane.local import correct
+
+    return {"schema": 1, "version": "test", "rows": [],
+            "envelope": {k: {"layers": [1, 64], "d_m": [0.0, 1.0]} for k in correct.KINDS}}
+
+
+@pytest.fixture
+def local(fresh):
+    """The local gate open (_cached (True, "") for both kinds, _wide_record), the window cache empty, peec.field_l
+    the fake (FIELD_TWO_PAD_H on a two-pad window, else FIELD_MULTI_PIN_H) recording each call's WindowSpec.port."""
+    from emsolver.pdn.plane.local import correct, peec
+
+    correct.clear_cache()
+    fresh.setattr(correct, "local_validated", _cached((True, "")))
+    fresh.setattr(correct, "load_local_cases", _wide_record)
+    calls = []
+
+    def field(wboard, wspec, g=None, *a, **k):
+        calls.append(wspec.port)
+        return FIELD_TWO_PAD_H if wspec.kind == "two_pad" else FIELD_MULTI_PIN_H
+
+    fresh.setattr(peec, "field_l", field)
+    yield SimpleNamespace(mp=fresh, calls=calls)
+    correct.clear_cache()
+
+
+def _closed(fresh, why="x"):
+    """The local gate closed with `why` from now on; the plane and window caches empty (a fresh run)."""
+    from emsolver.pdn.plane.local import correct
+
+    pr.clear_cache()
+    correct.clear_cache()
+    fresh.setattr(correct, "local_validated", _cached((False, why)))
+
+
+def _plate_run(board=None, spec=None, decaps=PLATE_PAD_DECAPS):
+    from emsolver.project import RailSpec
+
+    return pr.run_pdn_plane(board or _plate_pad_rail(), spec or RailSpec(*PLATE_PAD_SPEC_ARGS, port_ref="U1"),
+                            decaps, VRM, 10.0, F_MAX)
+
+
+def _snap(r) -> dict:
+    """A run's curves and its Z_board at the sign-off load (U1) on three frequencies, taken now (from the plane
+    cache, which a later run of the same key replaces)."""
+    f = np.array([1e6, 3e7, 1e8])
+    return {**{k: getattr(r, k) for k in ("f", "z", "z_lo", "z_hi", "z_complex")},
+            "z_board": pr.curve_for(r, "U1").zb_at(f, (1.0,))[1.0]}
+
+
+def _same(a: dict, b: dict) -> None:
+    assert a.keys() == b.keys()
+    for k, v in a.items():
+        assert np.array_equal(v, b[k]), k
+
+
+def test_local_h_is_placed_as_body_h(local):
+    """Branches.local_h rides on the port's tie as body_h does (spec §7): in every entry of l for a port with nodes
+    (C1, a vias port: l is its uncorrected l plus local_h), on the tie for a port with no node (network._lift: the tie
+    block body_h + local_h), and Z_board is the uncorrected one with a series inductor at each corrected port: Z_pp
+    plus j omega local_h, every other entry as it was (the hand stamp, on one mesh)."""
+    from emsolver.pdn.plane import branch as branch_mod
+    from emsolver.pdn.plane.network import _lift, port_columns, z_board
+    from emsolver.pdn.plane.ports import Port, ViaNode
+
+    board = _plate_pad_rail()
+    r = _plate_run(board)
+    plane = pr._CACHE[r.z_board_key]
+    assert {k: v.local for k, v in plane.local.items()} == {"C1": "corrected", "U1": "corrected", "U5": "corrected"}
+    plain = [branch_mod.port_branches(board, p, "VDD", "GND", plane.cavities) for p in plane.ports]
+    for p, br, before in zip(plane.ports, plane.branches, plain):
+        dl = plane.local[p.name].local_h
+        assert br.local_h == dl and br.body_h == before.body_h and br.fallback is False
+        assert np.array_equal(br.l, before.l + dl) and not br.l.flags.writeable
+    c1 = plane.local["C1"]
+    assert c1.local_h == pytest.approx(c1.field_h - c1.l2d_h, rel=1e-12) and c1.field_h == FIELD_TWO_PAD_H
+    # a port with no node: its tie block is body_h + local_h
+    node = ViaNode("V0", "VDD", 0, (0.0, 0.0), 1e-4, 1)
+    tie = Port("C9", "decap", "C9", (1e-3, 0.0), "F.Cu", (), (), (), connection="path")
+    isl = _toy_island("IVDD.0", "VDD", ["C9"], [node], [1.0], [0.01], [1e-9])
+    bare = branch_mod.Branches("C9", np.zeros((0, 0)), False, False, None, 3e-10)
+    got, why = branch_mod.local_branch(bare, tie, -1e-10)
+    assert why is None and got.local_h == -1e-10 and got.l.shape == (0, 0) and got.body_h == 3e-10
+    lift = _lift([tie], [got], {("V0", 0): 0}, [isl])
+    assert lift.lmat[0, 0] == pytest.approx(2e-10, rel=1e-15)
+    # Z_board: the hand stamp of a series inductor on each corrected port's tie
+    fld = plane.signoff
+    f = np.array([1e6, 3e7, 1e8])
+    zv = fld.z_vias(f, 1.0)
+    cols = port_columns(fld.sys)
+    zc, kept, _ = z_board(zv, f, plane.ports, plane.branches, cols, plane.islands)
+    zu, kept_u, _ = z_board(zv, f, plane.ports, plain, cols, plane.islands)
+    assert kept == kept_u == [0, 1, 2]
+    stamp = np.array([plane.local[plane.ports[i].name].local_h for i in kept])
+    want = zu + (2j * math.pi * f)[:, None, None] * np.diag(stamp)[None]
+    assert np.allclose(zc, want, rtol=0, atol=1e-9 * np.abs(zu).max())
+
+
+def test_corrected_port_lifts_its_flag(local, demo_dc):
+    """A port of the correction set corrected where the gate passes and it lies in the envelope (spec §7, Flags):
+    U1 (three pads, multi_pin, its VDD pad on the plate) keeps plate_pads as classification, its row says local
+    "corrected" with local_h > 0, its INFO note gives ΔL (exact copy), its plate-pad CAUTION is gone, and neither
+    report.verdict nor results.validation_status holds the rail on it."""
+    from emsolver.report import verdict
+    from emsolver.results import validation_status
+
+    r = _plate_run()
+    rows = {p["ref"]: p for p in r.ports}
+    u1 = rows["U1"]
+    assert u1["plate_pads"] == ["1"] and u1["local"] == "corrected" and u1["local_h"] > 0
+    assert u1["local_h"] == pytest.approx(FIELD_MULTI_PIN_H - 94.4e-12, abs=0.5e-12)
+    note = f"U1 (load): its pad on the plate is corrected by a local field solve: {u1['local_h'] * 1e12:+.1f} pH"
+    assert [w for w in r.warnings if w.startswith("U1 (load): its pad on the plate")] == [note]
+    assert next(w for w in r.warnings if w == note).severity == INFO
+    assert not [w for w in r.warnings if "has no body strip" in w]
+    dc = dataclasses.replace(demo_dc, passed=True)
+    word, why = verdict([], dc, dataclasses.replace(r, unconfirmed=[]), "validated", class_confirmed=True)
+    assert word == "PASS" and "U1" not in why
+    assert "has a pad on its plate" not in validation_status({}, {"VDD": r})
+    assert all(p["local"] == "corrected" for p in r.ports)
+
+
+def test_unvalidated_correction_is_never_applied(local, demo_dc):
+    """Spec §7: with the gate failing (local_validated (False, "x")) nothing is applied: every curve, Z_board and
+    verdict equals the run's with correct_ports passing the branches through unchanged, bit for bit; each port of
+    the set says why in its row (and an INFO note), and U1's plate-pad CAUTION and its NOT SIGNED OFF stand. No
+    window is solved."""
+    from emsolver.pdn.plane.local import correct
+    from emsolver.report import verdict
+
+    dc = dataclasses.replace(demo_dc, passed=True)
+    _closed(local.mp)
+    built = []
+    real = correct.window_board
+    local.mp.setattr(correct, "window_board", lambda *a, **k: built.append(a[3].name) or real(*a, **k))
+    shut = _plate_run()
+    snap = _snap(shut)
+    assert local.calls == [] and built == []  # a closed gate costs no window (the 30 s perf gate)
+    rows = {p["ref"]: p for p in shut.ports}
+    assert {ref: (p["local"], p["local_h"]) for ref, p in rows.items()} == {
+        ref: ("not corrected: the local gate has not passed (x)", 0.0) for ref in ("C1", "U1", "U5")}
+    assert ("U1 (load): its pad on the plate is not corrected by a local field solve: the local gate has not passed "
+            "(x)") in shut.warnings
+    assert [w for w in shut.warnings if "has no body strip" in w and w.severity == CAUTION]
+    pr.clear_cache()
+    local.mp.setattr(pr, "correct_ports", lambda board, spec, cavities, ports, islands, branches, h: (
+        list(branches), {}, []))
+    plain = _plate_run()
+    _same(snap, _snap(plain))
+    got = [verdict([], dc, dataclasses.replace(x, unconfirmed=[]), "validated", class_confirmed=True)
+           for x in (shut, plain)]
+    assert got[0] == got[1] and got[0][0] == "NOT SIGNED OFF" and "U1 has a pad on its plate" in got[0][1]
+
+
+def test_two_pad_decap_reads_lower_when_corrected(local):
+    """A two-pad decap on its plate (C1 of _plate_pad_rail, not flagged) gets ΔL < 0 where its body strip overstates
+    the loop (spec §2, §10), and its loop to the load (the effectiveness table's l_eff_h) reads lower than
+    uncorrected, by about that ΔL. C1 alone is corrected here (the other windows' solves fail): the loop to U1 holds
+    U1's tie too, which a correction of U1 would move."""
+    from emsolver.pdn.plane.local import peec
+
+    def field(wboard, wspec, g=None, *a, **k):
+        if wspec.port != "C1":
+            raise ValueError("not this one")
+        return FIELD_TWO_PAD_H
+
+    local.mp.setattr(peec, "field_l", field)
+    r = _plate_run()
+    assert {p["ref"]: p["local"] == "corrected" for p in r.ports} == {"C1": True, "U1": False, "U5": False}
+    c1 = next(p for p in r.ports if p["ref"] == "C1")
+    assert c1["local"] == "corrected" and c1["local_h"] < 0 and "plate_pads" not in c1 and "relief" not in c1
+    _closed(local.mp)
+    plain = _plate_run()
+    before = next(e for e in plain.effectiveness if e["ref"] == "C1")["l_eff_h"]
+    after = next(e for e in r.effectiveness if e["ref"] == "C1")["l_eff_h"]
+    assert after < before
+    assert after - before == pytest.approx(c1["local_h"], rel=0.05)
+
+
+def test_local_two_pad_off_reads_as_today(local):
+    """[pdn] local_two_pad = false (RailSpec.local_two_pad False, §10): the two-pad parts are out of the set, so a rail
+    of two-pad decaps on their plate (_plate_pad_rail(third=False): C1, U1 and U5) reads exactly as the gate-off run,
+    with no `local` in any row and no window solved; a two-pad part in the relief form (_in_fill_rail's C1) stays in
+    the set, not corrected, and keeps its relief flag and CAUTION. The switch is part of the plane cache's key."""
+    from emsolver.pdn.plane.local import correct
+    from emsolver.project import RailSpec
+
+    off = RailSpec(*PLATE_PAD_SPEC_ARGS, port_ref="U1", local_two_pad=False)
+    on = RailSpec(*PLATE_PAD_SPEC_ARGS, port_ref="U1")
+    assert pr._key(_plate_pad_rail(False), off, ["C1"], 1e9) != pr._key(_plate_pad_rail(False), on, ["C1"], 1e9)
+    assert pr._key(_plate_pad_rail(False), on, ["C1"], 1e9) == pr._key(
+        _plate_pad_rail(False), dataclasses.replace(on, local_two_pad=True), ["C1"], 1e9)
+    corrected = _plate_run(_plate_pad_rail(False), on)
+    assert [p.get("local") for p in corrected.ports] == ["corrected"] * 3
+    pr.clear_cache()
+    del local.calls[:]
+    switched = _plate_run(_plate_pad_rail(False), off)
+    snap = _snap(switched)
+    assert local.calls == [] and all("local" not in p and "local_h" not in p for p in switched.ports)
+    assert not [w for w in switched.warnings if "local field solve" in w]
+    _closed(local.mp)
+    _same(snap, _snap(_plate_run(_plate_pad_rail(False), off)))
+    local.mp.setattr(correct, "local_validated", _cached((True, "")))
+    pr.clear_cache()
+    relief = _plate_run(_in_fill_rail(), off)
+    rows = {p["ref"]: p for p in relief.ports}
+    why = "the decap correction is off ([pdn] local_two_pad = false)"
+    assert rows["C1"]["relief"] == ["1"] and rows["C1"]["local"] == f"not corrected: {why}"
+    assert rows["C1"]["local_h"] == 0.0 and "local" not in rows["U1"] and "local" not in rows["U5"]
+    assert any(w.startswith("C1 (decap): its VDD pad 1 reaches the VDD plate on F.Cu only through a thermal relief")
+               and w.severity == CAUTION for w in relief.warnings)
+    assert f"C1 (decap): its pad on the plate is not corrected by a local field solve: {why}" in relief.warnings
+
+
+def test_non_passive_correction_is_refused(local):
+    """Review Focus 2: a ΔL so negative that the branch would go non-passive (here -10 x the largest entry of the
+    port's l, on every port of the set) is refused (branch.local_branch): each row says so, and Z reads exactly as the
+    gate-off run."""
+    from emsolver.pdn.plane.branch import port_branches
+    from emsolver.pdn.plane.local import correct
+    from emsolver.project import RailSpec
+
+    board = _plate_pad_rail()
+    cavities, _ = pr.find_cavities(board, "VDD", "GND")
+    ports, _, _ = pr.find_ports(board, RailSpec(*PLATE_PAD_SPEC_ARGS, port_ref="U1"), cavities, ["C1"])
+    big = {p.name: float(np.max(np.abs(port_branches(board, p, "VDD", "GND", cavities).l))) for p in ports}
+    local.mp.setattr(correct, "solve_window", lambda board, spec, cavities, port, **k: (
+        -10 * big[port.name], 0.0, None, None))
+    r = _plate_run(board)
+    snap = _snap(r)
+    assert {p["ref"]: p["local"] for p in r.ports} == {
+        ref: "not corrected: the correction would make its branch non-passive" for ref in ("C1", "U1", "U5")}
+    assert all(p["local_h"] == 0.0 for p in r.ports)
+    _closed(local.mp)
+    _same(snap, _snap(_plate_run(board)))
+
+
+def test_failed_local_solve_reads_as_today(local):
+    """Review Focus 3: a local solve that fails, of whatever exception, or does not converge leaves the port as today
+    with the reason (exact copy), and the run completes: nothing raises out of run_pdn_plane. peec.field_l raising
+    NotConverged for C1 and ValueError("x") for U1; then solve_window raising MemoryError and KeyError, and
+    window_board R1.2's one-net refusal. Z reads exactly as the gate-off run."""
+    from emsolver.pdn.plane.local import correct, peec
+
+    def field(wboard, wspec, g=None, *a, **k):
+        raise {"C1": peec.NotConverged("no"), "U1": ValueError("x")}.get(wspec.port, ValueError("y"))
+
+    local.mp.setattr(peec, "field_l", field)
+    r = _plate_run()
+    snap = _snap(r)
+    assert {p["ref"]: p["local"] for p in r.ports} == {
+        "C1": "not corrected: the local solve did not converge", "U1": "not corrected: the local solve failed: x",
+        "U5": "not corrected: the local solve failed: y"}
+    _closed(local.mp)
+    plain = _snap(_plate_run())
+    _same(snap, plain)
+    pr.clear_cache()
+    local.mp.setattr(correct, "local_validated", _cached((True, "")))
+
+    def solve(board, spec, cavities, port, **k):
+        raise {"C1": MemoryError(), "U1": KeyError("k")}[port.name]
+
+    real = correct.window_board
+
+    def window(board, spec, cavities, port, body, **k):
+        if port.name == "U5":
+            raise ValueError("U5: the window holds no GND pad")
+        return real(board, spec, cavities, port, body, **k)
+
+    local.mp.setattr(correct, "solve_window", solve)
+    local.mp.setattr(correct, "window_board", window)
+    r = _plate_run()
+    assert {p["ref"]: p["local"] for p in r.ports} == {
+        "C1": "not corrected: the local solve failed: MemoryError",
+        "U1": "not corrected: the local solve failed: 'k'",
+        "U5": "not corrected: the local solve failed: U5: the window holds no GND pad"}
+    _same(_snap(r), plain)
+
+
+def test_element_only_rerun_solves_no_window(local):
+    """Spec §7, Cache: an element-only rerun (a decap's C changed) reuses the plane cache entry and its corrections:
+    no window is solved again, and the rows carry the same correction."""
+    first = _plate_run()
+    n = len(local.calls)
+    assert sorted(local.calls) == ["C1", "U1", "U5"]
+    again = _plate_run(decaps=[dataclasses.replace(PLATE_PAD_DECAPS[0], c=47e-9)])
+    assert len(local.calls) == n
+    assert [(p["local"], p["local_h"]) for p in again.ports] == [(p["local"], p["local_h"]) for p in first.ports]
+
+
+def test_ports_are_corrected_on_the_pool(local):
+    """Spec §7: the ports of the set are corrected side by side on the plane run's worker pool: one threads.pmap call
+    over the set (its order), each port's window solved in it."""
+    from emsolver.pdn.plane import threads
+
+    seen = []
+    real = threads.pmap
+
+    def spy(fn, items):
+        seen.append(list(items))
+        return real(fn, items)
+
+    local.mp.setattr(threads, "pmap", spy)
+    _plate_run()
+    assert len(seen) == 1 and [x[1] for x in seen[0]] == ["C1", "U1", "U5"]
+
+
+def test_local_solve_runs_inside_the_runs_blas_cap(local):
+    """Task 5's measurement: the local solve is about 9 times slower with BLAS uncapped beside other work. It runs
+    inside run_pdn_plane's capped() block (threads.capped: threadpoolctl's limit where importable; the engine's entry
+    points cap the BLAS threads before numpy loads, test_entry_points_cap_blas_threads_before_numpy_loads), from the
+    pool's threads as well: every field solve and every 2D side of a window sees the block open."""
+    from emsolver.pdn.plane.local import correct
+
+    inside = []
+    seen = []
+
+    @contextlib.contextmanager
+    def capped():
+        inside.append(1)
+        try:
+            yield
+        finally:
+            inside.pop()
+
+    def field(wboard, wspec, g=None, *a, **k):
+        seen.append(("field", bool(inside)))
+        return FIELD_TWO_PAD_H
+
+    real = correct.l2d
+    local.mp.setattr(pr, "capped", capped)
+    local.mp.setattr(correct.peec, "field_l", field)
+    local.mp.setattr(correct, "l2d", lambda *a: seen.append(("l2d", bool(inside))) or real(*a))
+    _plate_run()
+    assert sorted(seen) == [("field", True)] * 3 + [("l2d", True)] * 3
+
+
+def test_side_by_side_solves_share_the_fft_workers(local):
+    """peec's Threads: field_l never calls pmap, and a caller that runs it inside pmap sets FFT_WORKERS there. The
+    ports of the set solved side by side (three on four workers) each take one FFT worker, and FFT_WORKERS is back to
+    its default (None: threads.workers()) after the run; one port alone keeps them all."""
+    from emsolver.pdn.plane import threads
+    from emsolver.pdn.plane.local import correct, peec
+    from emsolver.project import RailSpec
+
+    seen = []
+
+    def field(wboard, wspec, g=None, *a, **k):
+        seen.append(peec.FFT_WORKERS)
+        return FIELD_TWO_PAD_H
+
+    local.mp.setattr(threads, "WORKERS", 4)
+    local.mp.setattr(peec, "field_l", field)
+    assert peec.FFT_WORKERS is None
+    _plate_run()
+    assert seen == [1, 1, 1] and peec.FFT_WORKERS is None
+    pr.clear_cache()
+    correct.clear_cache()
+    del seen[:]
+    _plate_run(_plate_pad_rail(), dataclasses.replace(RailSpec(*PLATE_PAD_SPEC_ARGS, port_ref="U1"),
+                                                      local_two_pad=False))
+    assert seen == [4] and peec.FFT_WORKERS is None  # U1 alone: the two-pad parts are out of the set
 
 
 def test_mixed_port_whose_branch_falls_back_reads_as_a_vias_port(fresh):

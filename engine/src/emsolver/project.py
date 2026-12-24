@@ -6,7 +6,7 @@ import hashlib
 import math
 import os
 import tomllib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 SUPPORTED_VERSION = 1
@@ -37,6 +37,10 @@ class RailSpec:
     # (off), False: set off by the user (the plane model then notes that the switch does not apply to it, R12.9)
     computed_mount_l: bool | None = None
     plane_model: str = "2d"  # PLANE_MODELS: "2d" the plane model, "cavity" the legacy model (and its switches)
+    # the plane model's local field solve of two-pad decaps on their plate (design 2026-12-23-plate-field-solve §10):
+    # the project's [pdn] local_two_pad, given to every rail (load_project); a two-pad part in the relief form is in
+    # the correction set either way, and is not corrected with it off
+    local_two_pad: bool = True
 
     def settings(self) -> dict:
         return {"net": self.net, "ref_net": self.ref_net, "voltage": self.voltage, "ripple_pct": self.ripple_pct,
@@ -44,7 +48,8 @@ class RailSpec:
                 "temp_c": self.temp_c, "source": self.source_ref, "sinks": [list(s) for s in self.sinks],
                 "port": self.port_ref, "vrm": list(self.vrm) if self.vrm else None,
                 "decap_overrides": self.decap_overrides, "gnd_in_budget": self.gnd_in_budget,
-                "computed_mount_l": bool(self.computed_mount_l), "plane_model": self.plane_model}
+                "computed_mount_l": bool(self.computed_mount_l), "plane_model": self.plane_model,
+                **({} if self.local_two_pad else {"local_two_pad": False})}  # only when off: settings as before
 
 
 @dataclass(frozen=True)
@@ -94,11 +99,29 @@ def load_project(path: str | Path) -> Project:
         raise ProjectError(f"{path.name}: missing 'board' (path to the .kicad_pcb file)")
     board_path = (path.parent / data["board"]).resolve()
     raw_rails = data.get("rail", [])
-    rails = [rail_spec_from_dict(r, i) for i, r in enumerate(raw_rails, start=1)]
+    for i, r in enumerate(raw_rails, start=1):
+        if isinstance(r, dict) and "local_two_pad" in r:
+            raise ProjectError(f"rail {i} ({r.get('net', '?')}): 'local_two_pad' is a project setting: put it in "
+                               "the [pdn] table")
+    two_pad = _pdn_table(data.get("pdn", {}))
+    rails = [replace(rail_spec_from_dict(r, i), local_two_pad=two_pad) for i, r in enumerate(raw_rails, start=1)]
     overrides = dict(data.get("classify", {}).get("overrides", {}))
     view3d = parse_view3d(data["view3d"]) if "view3d" in data else {}
     defaulted = [spec.net for spec, r in zip(rails, raw_rails) if "plane_model" not in r]
     return Project(path, hashlib.sha256(raw).hexdigest(), board_path, rails, overrides, view3d, defaulted)
+
+
+def _pdn_table(v) -> bool:
+    """The [pdn] table's local_two_pad (default true): its only key, a bool."""
+    if not isinstance(v, dict):
+        raise ProjectError("[pdn]: must be a table")
+    for k in v:
+        if k != "local_two_pad":
+            raise ProjectError(f"[pdn]: unknown setting {k!r}")
+    two_pad = v.get("local_two_pad", True)
+    if not isinstance(two_pad, bool):
+        raise ProjectError(f"[pdn]: 'local_two_pad' must be true or false, got {two_pad!r}")
+    return two_pad
 
 
 _VIEW3D_SHOW = ("current", "return", "loops")
@@ -157,10 +180,11 @@ def rail_spec_from_dict(r: dict, i: int = 1) -> RailSpec:
     if total <= 0:
         raise ProjectError(f"{where}: every sink current is 0 A: give each load its current_a (A)")
     flags = {}
-    for k in ("gnd_in_budget", "computed_mount_l"):
+    # computed_mount_l: None when not given; local_two_pad: the RPC shape's (a project file's is its [pdn] table's)
+    for k, default in (("gnd_in_budget", False), ("computed_mount_l", None), ("local_two_pad", True)):
         if k in r and not isinstance(r[k], bool):
             raise ProjectError(f"{where}: '{k}' must be true or false, got {r[k]!r}")
-        flags[k] = r.get(k, None if k == "computed_mount_l" else False)  # computed_mount_l: None when not given
+        flags[k] = r.get(k, default)
     vrm = None
     if "vrm" in r:
         v = r["vrm"]
@@ -221,6 +245,8 @@ def _rail_to_dict(r: RailSpec) -> dict:
         d["computed_mount_l"] = True
     if r.plane_model != "2d":  # written only when not the default
         d["plane_model"] = r.plane_model
+    if not r.local_two_pad:  # the RPC shape only: save_project writes it to the [pdn] table
+        d["local_two_pad"] = False
     if r.vrm:
         d["vrm"] = {"r_ohm": r.vrm[0], "l_h": r.vrm[1], "source": r.vrm[2]}
     if r.decap_overrides:
@@ -277,9 +303,12 @@ def save_project(path: str | Path, board: str, rails: list[dict], overrides: dic
     v3 = parse_view3d(view3d) if view3d else {}
     lines = [f"version = {SUPPORTED_VERSION}", f"board = {_toml_str(board)}", "", "[classify.overrides]"]
     _toml_table(lines, overrides)
+    if not all(spec.local_two_pad for spec in specs):  # a project setting: any rail off turns it off
+        lines += ["", "[pdn]", "local_two_pad = false"]
     for r, spec in zip(rails, specs):
         d = _rail_to_dict(spec)
         vrm, decap = d.pop("vrm", None), d.pop("decap", [])
+        d.pop("local_two_pad", None)  # in [pdn]
         lines += ["", "[[rail]]"]
         _toml_table(lines, d)
         if vrm:

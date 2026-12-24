@@ -1095,6 +1095,29 @@ def test_pdn_wire_carries_plate_pads_and_their_hold_reason(demo_board, demo_spec
     assert got["hold"] == pdn_hold_reasons(held, status) == [words, status]
 
 
+def test_pdn_wire_carries_the_local_correction(demo_board, demo_spec_2d, demo_pdn_2d):
+    """docs/rpc.md: a port of the local correction set carries `local_h` (H) and `local` ("corrected" or
+    "not corrected: <reason>") on pdn.result's ports[] (present only where set, as in the PdnResult row); a corrected
+    port's plate_pads stay, and `hold` holds nothing for it."""
+    from dataclasses import replace
+
+    from emsolver.rpc import _pdn_wire
+
+    clean = replace(demo_pdn_2d, unconfirmed=[], warnings=[])
+    board = replace(demo_board, warnings=[])
+    got = json.loads(json.dumps(_pdn_wire(board, demo_spec_2d, clean, [], [])))
+    assert all("local" not in p and "local_h" not in p for p in got["ports"])
+    rows = [dict(p) for p in clean.ports]
+    rows[0] = {**rows[0], "plate_pads": ["1"], "local": "corrected", "local_h": -1.5e-11}
+    rows[1] = {**rows[1], "local": "not corrected: the local solve did not converge", "local_h": 0.0}
+    got = json.loads(json.dumps(_pdn_wire(board, demo_spec_2d, replace(clean, ports=rows), [], [])))
+    assert {k: got["ports"][0][k] for k in ("plate_pads", "local", "local_h")} == {
+        "plate_pads": ["1"], "local": "corrected", "local_h": -1.5e-11}
+    assert (got["ports"][1]["local"], got["ports"][1]["local_h"]) == (
+        "not corrected: the local solve did not converge", 0.0)
+    assert all("local" not in p for p in got["ports"][2:]) and got["hold"] == []
+
+
 def test_pdn_run_compat_fields():
     with Server() as s:
         b = s.call("board.open", path=str(DEMO))

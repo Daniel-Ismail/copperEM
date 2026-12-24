@@ -25,7 +25,13 @@ The run.
    a run with none never calls it. Each other port's branch network (port_branches), the cell size h =
    auto_h(cavities, ports, stitches, f_top, islands) (f_top the sweep's top). A mesh at h estimated over
    BASE_UNKNOWN_CAP unknowns (the meshed area / h^2, mesh.auto_h_of) is never built: the legacy lumped model, with an
-   UNVALIDATED "mesh too fine" note first naming the island whose neck sets h (N3).
+   UNVALIDATED "mesh too fine" note first naming the island whose neck sets h (N3). The local correction
+   (local.correct.correct_ports, design 2026-12-23-plate-field-solve §7) then runs on the ports of its set
+   (paths.local_ports, two-pad parts with spec.local_two_pad), side by side, before anything is meshed: where the
+   kind's recorded gate passes and the window lies in the validated envelope, ΔL = L_field(W) - L_2D(W) goes on the
+   port's tie (Branches.local_h, placed as body_h) and the port's relief and plate-pad CAUTIONs are dropped
+   (_flag_notes); every port of the set has an INFO note and its row local_h and local (_Plane.local). A port not
+   corrected, for whatever reason (a closed gate builds no window), reads exactly as without it.
 3. Meshes: a convergence pair, both meshes at or above the via floor mesh.h_floor (5 x the largest attached via
    radius: every via column's near-field self correction >= 0, spec §5.2; R12.3; pad nodes and plate-edge entries do
    not set it, rulings R2.2, R4.10; an island's via entry does): (h, h/2) when h/2 is at or above the floor, else
@@ -216,6 +222,7 @@ from . import cavities, paths
 from .branch import Branches, port_branches
 from .cavities import Cavity, find_cavities
 from .direct import constant_part, z_vias_direct
+from .local.correct import LocalResult, correct_ports
 from .mesh import PlaneSystem, auto_h_of, build_system, h_floor
 from .modal import ModalModel, _positive_definite, build_modal
 from .nearfield import near_correction, proximity_pairs
@@ -360,6 +367,8 @@ class _Plane:
     vrm: str | None = None  # the VRM's ref in its "vrm" role (_vrm_ref; the key's roles name it), else None
     islands: list[PathIsland] = field(default_factory=list)  # the path islands of `ports`, then the bridges (step 2)
     path_gate: Future | None = None  # paths_validated, started beside the build when `islands` is not empty (R5.4)
+    local: dict[str, LocalResult] = field(default_factory=dict)  # the local correction of each port of its set
+    # (local.correct.correct_ports, by Port.name; branches carry the ΔL applied)
 
 
 _CACHE: OrderedDict[str, _Plane] = OrderedDict()
@@ -447,8 +456,8 @@ def _digest(board: Board) -> str:
 def _key(board: Board, spec: RailSpec, decap_refs: list[str], f_top: float) -> str:
     # source_ref as well as the roles: a source that is also a decap or load has no role, but the entry holds its note
     return hashlib.sha256(repr((_digest(board), spec.net, spec.ref_net, _roles(spec, decap_refs), spec.source_ref, f_top,
-                                paths.PATH_MODEL_VERSION, *(() if cavities.FRINGING else ("no fringing",))
-                                )).encode()).hexdigest()
+                                paths.PATH_MODEL_VERSION, *(() if cavities.FRINGING else ("no fringing",)),
+                                *(() if spec.local_two_pad else ("no two-pad correction",)))).encode()).hexdigest()
 
 
 def run_pdn_plane(board: Board, spec: RailSpec, decaps: list[Decap], vrm: Vrm, z_target: float, f_max: float,
@@ -546,6 +555,10 @@ def _build(board: Board, spec: RailSpec, decap_refs: list[str], f_top: float, ke
     if plan.cells > BASE_UNKNOWN_CAP:  # before anything is meshed: no plane model (run_pdn_plane: the legacy model)
         return _Plane(key, [], [_too_fine(plan, cavities, net, ref_net), *notes])
     h = plan.h
+    branches, local, local_notes = correct_ports(board, spec, cavities, ports, islands, branches, h)
+    flags = _flag_notes(ports, notes)
+    lifted = {n for name, r in local.items() if r.local == "corrected" for n in flags.get(name, ())}
+    notes = [*(n for n in notes if n not in lifted), *local_notes]
     floor = h_floor(ports, stitches, islands)
     hb = _finer_h(h, floor)
     report({"phase": "mesh", "step": 0, "steps": 2})
@@ -567,7 +580,21 @@ def _build(board: Board, spec: RailSpec, decap_refs: list[str], f_top: float, ke
     legacy, _, layers = find_plane_and_layers(board, net, ref_net, spec.port_ref)
     return _Plane(key, cavities, list(dict.fromkeys([*notes, *([skip] if skip else [])])), ports, stitches, branches,
                   fine, coarse, h, floor, f_top, legacy=(legacy, layers), net=net, vrm=_vrm_ref(spec, decap_refs),
-                  islands=islands, path_gate=gate)
+                  islands=islands, path_gate=gate, local=local)
+
+
+def _flag_notes(ports: list[Port], notes: list[Note]) -> dict[str, list[Note]]:
+    """Each port's relief and plate-pad CAUTIONs among `notes` (paths.find_reliefs', find_plate_pads'), by Port.name:
+    a CAUTION that starts with "<name> (<kind>): " and says "through a thermal relief" or "the part has no body
+    strip". The local correction lifts them for a port it corrects (design §7, Flags): its rail is no longer held."""
+    out: dict[str, list[Note]] = {}
+    for p in ports:
+        head = f"{p.name} ({p.kind}): "
+        mine = [n for n in notes if getattr(n, "severity", None) == CAUTION and n.startswith(head)
+                and ("through a thermal relief" in n or "the part has no body strip" in n)]
+        if mine:
+            out[p.name] = mine
+    return out
 
 
 def _paths(board: Board, spec: RailSpec, cavities: list[Cavity], ports: list[Port], stitches: list[Stitch],
@@ -1186,7 +1213,7 @@ def _run(board, spec, given: list[Decap], vrm, z_target, f_max, grid, plane: _Pl
     quality = PlaneQuality(sign.sys.h if coarse is None else coarse.sys.h, None if coarse is None else sign.sys.h,
                            delta, shift, converged, 0 if model is None else len(model.k2), err,
                            time.perf_counter() - t0, sign.unknowns, rho)
-    ports = _port_rows(curve.ports, plane.islands, curve.cols)
+    ports = _port_rows(curve.ports, plane.islands, curve.cols, plane.local)
     return PdnResult(
         f, z, z_lo, z_hi, z_target, f_max, {"M1": m1, "M2": m2, "M3": m3}, unconfirmed,
         list(dict.fromkeys(notes)), zc, legacy_plane, spec.ref_net, list(decaps), vrm, layers,
@@ -1360,13 +1387,16 @@ def _islands_of(islands: list[PathIsland], port: Port) -> list[tuple[PathIsland,
     return [(isl, isl.ports.index(port.name)) for isl in islands if port.name in isl.ports]
 
 
-def _port_rows(ports: list[Port], islands: list[PathIsland], cols: dict[tuple[str, int], int]) -> list[dict]:
+def _port_rows(ports: list[Port], islands: list[PathIsland], cols: dict[tuple[str, int], int],
+               local: dict[str, LocalResult] | None = None) -> list[dict]:
     """PdnResult.ports: per port of the port matrix (`ports`, the kept ones) name, kind, ref, xy_mm, layer, n_vias
     (its nodes with a column) and connection ("vias", "on_plate": its pads on a plate, "path": through path islands);
     a path port also path_mm, path_r_ohm, path_l_h (over its islands, of either net: in series, so summed), entries
     (its islands' entry keys, island order) and shared_with (the refs of the other ports of `ports` on its islands);
     a port in the relief form (Port.relief, ruling R8.7) also relief, its relief pads, and a port in the plate-pad
-    form (Port.plate_pads, paths.find_plate_pads) also plate_pads, those pads (report.verdict reads both)."""
+    form (Port.plate_pads, paths.find_plate_pads) also plate_pads, those pads (report.verdict reads both, unless the
+    port is corrected); a port of the local correction set (`local`, _Plane.local) also local_h (H, ΔL on its tie, 0
+    unless corrected) and local ("corrected" or "not corrected: <reason>")."""
     refs = {p.name: p.ref for p in ports}
     rows = []
     for p in ports:
@@ -1383,6 +1413,8 @@ def _port_rows(ports: list[Port], islands: list[PathIsland], cols: dict[tuple[st
             row["relief"] = list(p.relief)
         if p.plate_pads:
             row["plate_pads"] = list(p.plate_pads)
+        if local and p.name in local:
+            row.update(local_h=local[p.name].local_h, local=local[p.name].local)
         rows.append(row)
     return rows
 

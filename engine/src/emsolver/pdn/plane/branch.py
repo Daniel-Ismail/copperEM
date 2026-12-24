@@ -80,6 +80,14 @@ with no node on path islands has l (0, 0) and its tie carries body_h alone (netw
 layer to the nearest plane facing them (_facing_h). The FastHenry path decks have no body copper (their port is
 across the pad gap): their 2D side takes the strip out (validated._deck_branch).
 
+Local correction (design 2026-12-23-plate-field-solve §7). A port of the local correction set (paths.local_ports)
+whose correction passes its gate and lies in its envelope carries ΔL = L_field(W) - L_2D(W) (local.correct) in series
+on its tie, as Branches.local_h, placed exactly as body_h: added to every entry of l for a port with nodes, on the
+tie of a port with no node (network.py: its tie block body_h + local_h). local_branch applies it, or refuses it with
+its reason: no branch network, the flat fallback (its L is the default, not the geometry ΔL corrects), or a ΔL that
+would make the branch non-passive (with nodes: l + local_h + diag(plate_l), the legs with their barrels through the
+near plate, not positive semidefinite to SPD_RTOL of its largest entry; with no node: body_h + local_h < 0).
+
 A port with no node because its vias meet the planes where they do not overlap ("not over a cavity", noted by
 find_ports), or a part with no pad on the rail or its reference, gets None: it is not in Z_board.
 
@@ -89,7 +97,7 @@ Units: m, H.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 import shapely
@@ -139,6 +147,9 @@ class Branches:
     note: str | None  # the fallback's CAUTION Note, else None
     body_h: float = 0.0  # H: the two-pad body strip on the port's tie (module docstring, Body); in l, every entry, for
     # a port with nodes; a port with no node (on path islands) has l (0, 0) and its tie carries body_h alone
+    local_h: float = 0.0  # H: ΔL of the local field solve in series on the port's tie (module docstring, Local
+    # correction; local_branch), placed as body_h: in l, every entry, or on the tie of a port with no node; 0 unless
+    # corrected
 
 
 @dataclass(frozen=True)
@@ -231,6 +242,26 @@ def _checked(mat: np.ndarray) -> tuple[np.ndarray | None, str]:
                       "on one conductor?")
     mat.flags.writeable = False
     return mat, ""
+
+
+def local_branch(br: Branches | None, port: Port, local_h: float) -> tuple[Branches | None, str | None]:
+    """`br` (port_branches' Branches of `port`) with ΔL = local_h (H) in series on the port's tie (module docstring,
+    Local correction): (the corrected Branches, its l read-only, None), or (br unchanged, why it is refused)."""
+    if br is None:
+        return br, "the port has no branch network"
+    if br.fallback:
+        return br, "its branch fell back to the flat mounting L"
+    if br.l.size:
+        legs = br.l + local_h + np.diag(np.asarray(port.plate_l, dtype=float))
+        w = np.linalg.eigvalsh((legs + legs.T) / 2)
+        passive = bool(w[0] >= -SPD_RTOL * np.max(np.abs(legs)))  # False for a NaN
+    else:
+        passive = bool(br.body_h + local_h >= 0)
+    if not passive:
+        return br, "the correction would make its branch non-passive"
+    mat = br.l + local_h
+    mat.flags.writeable = False
+    return replace(br, l=mat, local_h=float(local_h)), None
 
 
 def _fallback(port: Port, reason: str) -> Branches:

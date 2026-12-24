@@ -62,7 +62,13 @@ def _pdn_entry(r: PdnResult) -> dict:
 
 
 PORT_FIELDS = ("name", "kind", "ref", "connection", "path_mm", "path_r_ohm", "path_l_h", "entries", "shared_with",
-               "relief", "plate_pads")
+               "relief", "plate_pads", "local_h", "local")
+
+
+def held(p: dict) -> bool:
+    """Whether a PdnResult.ports row's relief and plate_pads hold its rail: unless the local field solve corrected
+    the port (local "corrected", design 2026-12-23-plate-field-solve §7, Flags), they stand as classification only."""
+    return p.get("local") != "corrected"
 
 
 def relief_held(refs) -> str:
@@ -118,7 +124,8 @@ def validation_status(dc: dict[str, DcResult], pdn: dict[str, PdnResult], board_
     and every reason. Board warnings that concern one net (unfilled zones) count when that net is
     solved: a rail's net or its PDN reference net. A PDN result with a port in the relief form (a ports row with
     "relief") is not validated either (ruling R10.3: the 2D model reads that form low against FastHenry), nor one with
-    a port in the plate-pad form (a ports row with "plate_pads", paths.find_plate_pads: read low as well)."""
+    a port in the plate-pad form (a ports row with "plate_pads", paths.find_plate_pads: read low as well), unless the
+    local field solve corrected the port (held)."""
     reasons = []
     solved = set(dc) | set(pdn) | {r.ref_net for r in pdn.values() if r.ref_net}
     for w in board_warnings:
@@ -136,9 +143,9 @@ def validation_status(dc: dict[str, DcResult], pdn: dict[str, PdnResult], board_
         if r.plane is None and r.model != "2d" and not flagged:
             reasons.append(f"PDN {net}: no plane cavity model")
         reasons += [f"PDN {net}: {w}" for w in flagged]
-        if relief := [p["ref"] for p in r.ports if p.get("relief")]:
+        if relief := [p["ref"] for p in r.ports if p.get("relief") and held(p)]:
             reasons.append(f"PDN {net}: {relief_held(relief)}")
-        if plate := [p["ref"] for p in r.ports if p.get("plate_pads")]:
+        if plate := [p["ref"] for p in r.ports if p.get("plate_pads") and held(p)]:
             reasons.append(f"PDN {net}: {plate_pad_held(plate)}")
     reasons = list(dict.fromkeys(reasons))
     return "validated" if not reasons else "unvalidated: " + "; ".join(reasons)

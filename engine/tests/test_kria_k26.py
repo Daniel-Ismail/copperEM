@@ -359,6 +359,27 @@ def test_local_windows_take_the_spec_pitch(board, project, monkeypatch):
     assert peec.grid_pitch(*_p4_window()) == peec.G_DEFAULT_M
 
 
+def test_a_bridge_in_a_window_is_out_of_the_envelope(board, project, monkeypatch):
+    """Task 1's carry, found on PS_1V2 (Task 6 report): no port of the set (C41, C45, C48, C57, C60, C61, two-pad
+    decaps on B.Cu) needs the bridge BGND.0 to reach the sign-off (their nodes are in its group), but the bridge
+    enters C48's and C61's windows (entries on the In6/B.Cu cavity), where the run's Z_board carries it and W, which
+    holds no bridge (window.py), does not: their ΔL would be taken without copper the run has, so they are out of the
+    envelope (correct.bridged), the others not."""
+    from emsolver.pdn.plane.local import correct
+    from emsolver.pdn.plane.local.window import window_board
+    from emsolver.pdn.plane.paths import local_ports
+
+    spec, cavities, ports, islands = _som_rail(board, project, monkeypatch, "PS_1V2")
+    assert [isl.key for isl in islands if not isl.ports] == ["BGND.0"]
+    got = {}
+    by = {p.name: p for p in ports}
+    for name, kind in local_ports(board, spec, cavities, ports).items():
+        _, ws = window_board(board, spec, cavities, by[name], kind == "two_pad", islands=islands)
+        got[name] = correct.bridged(ws, islands)
+    why = "outside the validated envelope: the bridge BGND.0 enters its window (no validated case has one)"
+    assert got == {"C41": None, "C45": None, "C48": why, "C57": None, "C60": None, "C61": why}
+
+
 # The information solve's cap: C115's window at its pitch (0.0125 mm, 2.5 M cells, 14.9 M branches) took the solve
 # past 14 GB on this 16 GB machine and was killed.
 _INFO_CELLS = 200_000

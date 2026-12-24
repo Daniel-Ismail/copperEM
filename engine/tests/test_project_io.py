@@ -143,3 +143,126 @@ def test_esl_body_override_must_be_positive_finite(tmp_path, val):
     with pytest.raises(ProjectError, match=r"C10 group 22uF 0603.*esl_body_h"):
         _save_demo(tmp_path, "x.toml", _with_body_esl(d, val))
     assert not (tmp_path / "x.toml").exists()
+
+
+# ---- [pdn] local_two_pad: the decap correction's project switch (design 2026-12-23-plate-field-solve §10) -----------
+
+def _demo_with(tmp_path, name, text):
+    shutil.copy(DEMO_BOARD, tmp_path / "demo.kicad_pcb")
+    (tmp_path / name).write_text(text)
+    return tmp_path / name
+
+
+def test_pdn_local_two_pad(tmp_path):
+    """[pdn] local_two_pad (a bool, default true) is a project setting: load_project gives it to every rail
+    (RailSpec.local_two_pad), settings() and the RPC shape carry it only when off, save_project writes the [pdn] table
+    after [classify.overrides] when any rail is off and none otherwise (a default project saves as before). A [[rail]]
+    holding the key, an unknown [pdn] key and a non-bool value are refused (exact messages)."""
+    from emsolver.project import rail_spec_from_dict
+
+    demo = DEMO_PROJECT.read_text()
+    p = load_project(DEMO_PROJECT)
+    assert p.rails and all(r.local_two_pad is True and "local_two_pad" not in r.settings() for r in p.rails)
+    assert all("local_two_pad" not in r for r in project_to_dict(p)["rails"])
+    d = _save_demo(tmp_path, "a.toml")
+    text = (tmp_path / "a.toml").read_text()
+    assert "[pdn]" not in text and "local_two_pad" not in text
+    # off: every rail, in settings() and the RPC shape
+    off = load_project(_demo_with(tmp_path, "off.toml", demo + "\n[pdn]\nlocal_two_pad = false\n"))
+    assert all(r.local_two_pad is False and r.settings()["local_two_pad"] is False for r in off.rails)
+    rails = project_to_dict(off)["rails"]
+    assert all(r["local_two_pad"] is False for r in rails)
+    on = load_project(_demo_with(tmp_path, "on.toml", demo + "\n[pdn]\nlocal_two_pad = true\n"))
+    assert [r.settings() for r in on.rails] == [r.settings() for r in p.rails]
+    # saved: [pdn] after [classify.overrides], before the rails; no [[rail]] holds the key
+    save_project(tmp_path / "b.toml", d["board"], rails, d["overrides"])
+    text = (tmp_path / "b.toml").read_text()
+    head, _, tail = text.partition("\n[[rail]]\n")
+    assert head.endswith("\n[pdn]\nlocal_two_pad = false\n") and "[classify.overrides]" in head
+    assert "local_two_pad" not in tail
+    assert all(r.local_two_pad is False for r in load_project(tmp_path / "b.toml").rails)
+    one = [dict(d["rails"][0], local_two_pad=False), *d["rails"][1:]]
+    save_project(tmp_path / "c.toml", d["board"], one, d["overrides"])
+    assert "\n[pdn]\nlocal_two_pad = false\n" in (tmp_path / "c.toml").read_text()
+    # the RPC shape: a bool
+    assert rail_spec_from_dict(dict(d["rails"][0], local_two_pad=False)).local_two_pad is False
+    assert rail_spec_from_dict(d["rails"][0]).local_two_pad is True
+    net = p.rails[0].net
+    with pytest.raises(ProjectError) as e:
+        rail_spec_from_dict(dict(d["rails"][0], local_two_pad="no"))
+    assert str(e.value) == f"rail 1 ({net}): 'local_two_pad' must be true or false, got 'no'"
+    # refusals
+    in_rail = demo.replace('port = { ref = "U1" }\n', 'port = { ref = "U1" }\nlocal_two_pad = false\n', 1)
+    assert in_rail != demo
+    for text, why in [
+            (in_rail, f"rail 1 ({net}): 'local_two_pad' is a project setting: put it in the [pdn] table"),
+            (demo + "\n[pdn]\nlocal_two_pads = false\n", "[pdn]: unknown setting 'local_two_pads'"),
+            (demo + '\n[pdn]\nlocal_two_pad = "no"\n', "[pdn]: 'local_two_pad' must be true or false, got 'no'"),
+            (demo + "\n[pdn]\nlocal_two_pad = 0\n", "[pdn]: 'local_two_pad' must be true or false, got 0")]:
+        with pytest.raises(ProjectError) as e:
+            load_project(_demo_with(tmp_path, "bad.toml", text))
+        assert str(e.value) == why
+
+
+
+def test_local_two_pad_round_trips_through_the_rpc(tmp_path, monkeypatch):
+    """Review Focus 5: a project with [pdn] local_two_pad = false, opened and saved through the RPC with its rails
+    passed back as project.open returned them: project.open's rails carry local_two_pad false, project.save writes
+    [pdn], reopened every rail is off, and pdn.run on such a rail reads its two-pad decap (C1 on its plate,
+    test_plane_run._plate_pad_rail) as today: no `local` on its row and the gate-off run's Z, where the same rail with
+    the switch on is corrected (the gate held open, a fake field solve)."""
+    import dataclasses
+    import functools
+    import io
+
+    from emsolver import rpc
+    from emsolver.pdn.plane import run as pr
+    from emsolver.pdn.plane.local import correct, peec
+    from test_plane_run import _plate_pad_rail
+
+    board = _plate_pad_rail(third=False)
+    fps = [dataclasses.replace(f, value="100n", lib_id="Capacitor_SMD:C_0402_1005Metric") if f.ref == "C1" else f
+           for f in board.footprints]
+    board = dataclasses.replace(board, footprints=fps, sha256="1" * 64)
+    real = rpc.load_kicad_pcb
+    monkeypatch.setattr(rpc, "load_kicad_pcb", lambda path: board if path.endswith("plate.kicad_pcb") else real(path))
+    (tmp_path / "plate.kicad_pcb").write_text("")
+    rail = ('[[rail]]\nnet = "VDD"\nref_net = "GND"\nvoltage = 1.0\nload_step_a = 0.1\nsource = { ref = "U5" }\n'
+            'sinks = [ { ref = "U1", current_a = 1.0 } ]\nport = { ref = "U1" }')
+    (tmp_path / "p.toml").write_text(f'version = 1\nboard = "plate.kicad_pcb"\n\n{rail}\n\n[pdn]\nlocal_two_pad = false\n')
+
+    def gate(value):
+        correct.clear_cache()
+        pr.clear_cache()
+        monkeypatch.setattr(correct, "local_validated", functools.cache(lambda kind: value))
+
+    monkeypatch.setattr(correct, "load_local_cases", lambda: {
+        "schema": 1, "version": "test", "rows": [],
+        "envelope": {k: {"layers": [1, 64], "d_m": [0.0, 1.0]} for k in correct.KINDS}})
+    monkeypatch.setattr(peec, "field_l", lambda wboard, wspec, g=None, *a, **k: 168e-12)
+    srv = rpc.Server(io.StringIO())
+    try:
+        got = srv.m_project_open({"path": str(tmp_path / "p.toml")})
+        assert [r["local_two_pad"] for r in got["rails"]] == [False]
+        srv.m_project_save({"path": str(tmp_path / "q.toml"), "board": got["board_path"], "rails": got["rails"],
+                            "overrides": got["overrides"]})
+        assert "\n[pdn]\nlocal_two_pad = false\n" in (tmp_path / "q.toml").read_text()
+        again = srv.m_project_open({"path": str(tmp_path / "q.toml")})
+        assert [r["local_two_pad"] for r in again["rails"]] == [False]
+        bid, (off,) = again["board"]["board_id"], again["rails"]
+        gate((True, ""))
+        switched = srv.m_pdn_run({"board_id": bid, "rail": off})
+        assert {p["ref"] for p in switched["ports"]} == {"C1", "U1", "U5"}
+        assert all("local" not in p and "local_h" not in p for p in switched["ports"])
+        gate((False, "x"))
+        shut = srv.m_pdn_run({"board_id": bid, "rail": off})
+        assert switched["z"] == shut["z"] and switched["z_lo"] == shut["z_lo"] and switched["z_hi"] == shut["z_hi"]
+        gate((True, ""))
+        on = srv.m_pdn_run({"board_id": bid, "rail": {k: v for k, v in off.items() if k != "local_two_pad"}})
+        assert {p["ref"]: p["local"] for p in on["ports"]} == {"C1": "corrected", "U1": "corrected", "U5": "corrected"}
+        assert on["z"] != shut["z"]
+    finally:
+        correct.clear_cache()
+        pr.clear_cache()
+        for pool in (srv.pool, srv.job_pool, srv.return_pool):
+            pool.shutdown(wait=True)

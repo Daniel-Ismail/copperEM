@@ -194,6 +194,34 @@ def test_plate_pad_port_holds_validation(tmp_path, demo_board, demo_dc, demo_pdn
     assert f"PDN {net}: {plate_pad_held(refs)}" in m["validation_status"]
 
 
+def test_corrected_port_holds_nothing(tmp_path, demo_board, demo_dc, demo_pdn_2d):
+    """Spec §7, Flags: a port whose pad on its plate the local field solve corrected (a row with local "corrected")
+    holds the rail for neither form, its relief and plate_pads kept as classification; a row not corrected (its
+    local the reason) holds as before. The manifest's ports rows carry local_h and local where set (PORT_FIELDS)."""
+    from emsolver.results import PORT_FIELDS, plate_pad_held, save_results
+
+    project = load_project(ROOT / "examples" / "demo" / "demo.project.toml")
+    net = project.rails[0].net
+    rows = [dict(p) for p in demo_pdn_2d.ports]
+    clean = dataclasses.replace(demo_pdn_2d, ports=rows, unconfirmed=[], warnings=[])
+    assert {"local_h", "local"} <= set(PORT_FIELDS)
+    fixed = {"local": "corrected", "local_h": 6.2e-11}
+    done = dataclasses.replace(clean, ports=[{**rows[0], "relief": ["1"], **fixed},
+                                             {**rows[1], "plate_pads": ["2"], **fixed}, *rows[2:]])
+    assert validation_status({}, {"VDD": done}) == "validated"
+    left = {"local": "not corrected: the local gate has not passed (x)", "local_h": 0.0}
+    held = dataclasses.replace(clean, ports=[{**rows[0], "relief": ["1"], **left},
+                                             {**rows[1], "plate_pads": ["2"], **left}, *rows[2:]])
+    assert validation_status({}, {"VDD": held}) == (
+        f"unvalidated: PDN VDD: {rows[0]['ref']} reaches its plate through a thermal relief; "
+        f"PDN VDD: {plate_pad_held([rows[1]['ref']])}")
+    m = json.loads(save_results(tmp_path / "local", project, demo_board, {net: demo_dc}, {net: done}).read_text())
+    got = m["rails"][net]["pdn"]["ports"]
+    assert [(p.get("local"), p.get("local_h")) for p in got[:2]] == [("corrected", 6.2e-11)] * 2
+    assert got[0]["relief"] == ["1"] and got[1]["plate_pads"] == ["2"]
+    assert all("local" not in p and "local_h" not in p for p in got[2:])
+
+
 def test_manifest_fullwave_entry(tmp_path, demo_board, demo_dc, demo_pdn_2d):
     """Spec §6.6, §10: the manifest records the full-wave check's hash and verdict: mode, stale, whether it set the
     sign-off curve (and which engine did where, as frequency ranges), f_lo, the comparison (pass/flag, peaks, worst
