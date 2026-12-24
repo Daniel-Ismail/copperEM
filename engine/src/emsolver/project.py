@@ -85,6 +85,11 @@ def _ref(d: dict, key: str, where: str, required: bool = True) -> str:
     return v["ref"]
 
 
+def _rail_where(r: dict, i: int) -> str:
+    """How a refusal names the i-th [[rail]] table, from 1."""
+    return f"rail {i} ({r.get('net', '?')})"
+
+
 def load_project(path: str | Path) -> Project:
     path = Path(path).resolve()
     raw = path.read_bytes()
@@ -101,8 +106,8 @@ def load_project(path: str | Path) -> Project:
     raw_rails = data.get("rail", [])
     for i, r in enumerate(raw_rails, start=1):
         if isinstance(r, dict) and "local_two_pad" in r:
-            raise ProjectError(f"rail {i} ({r.get('net', '?')}): 'local_two_pad' is a project setting: put it in "
-                               "the [pdn] table")
+            raise ProjectError(f"{_rail_where(r, i)}: 'local_two_pad' is a project setting: put it in the [pdn] "
+                               "table")
     two_pad = _pdn_table(data.get("pdn", {}))
     rails = [replace(rail_spec_from_dict(r, i), local_two_pad=two_pad) for i, r in enumerate(raw_rails, start=1)]
     overrides = dict(data.get("classify", {}).get("overrides", {}))
@@ -161,7 +166,7 @@ def parse_view3d(v) -> dict:
 
 def rail_spec_from_dict(r: dict, i: int = 1) -> RailSpec:
     """One [[rail]] table (also the JSON shape the RPC server accepts)."""
-    where = f"rail {i} ({r.get('net', '?')})"
+    where = _rail_where(r, i)
     if not isinstance(r.get("net"), str):
         raise ProjectError(f"{where}: missing 'net'")
     voltage = _num(r, "voltage", where)

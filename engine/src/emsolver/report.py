@@ -155,8 +155,8 @@ def rail_class(board: Board, spec: RailSpec, overrides: dict[str, str] | None) -
 def _reasons(pdn: PdnResult, status: str, *, live: bool, dc: tuple[str, ...] = (),
              class_confirmed: bool = True) -> list[str]:
     """verdict's NOT SIGNED OFF reasons, in its order: a live board, the ports in the relief form, those in the
-    plate-pad form (neither where the local field solve corrected the port: results.held), the DC check's (`dc`), unconfirmed models, a status that is not validated, the rail net's class
-    unconfirmed."""
+    plate-pad form (neither where the local field solve corrected the port: results.held), the DC check's (`dc`),
+    unconfirmed models, a status that is not validated, the rail net's class unconfirmed."""
     reasons = [LIVE_REASON] if live else []
     if relief := [p["ref"] for p in pdn.ports if p.get("relief") and held(p)]:
         reasons.append(f"{relief_held(relief)}, a form the 2D model reads low against FastHenry ({relief_miss()})")

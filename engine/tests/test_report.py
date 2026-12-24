@@ -338,7 +338,6 @@ def test_plate_pad_row_and_verdict(demo_board, demo_dc, demo_pdn):
     assert verdict([], dc, over, "validated", class_confirmed=True)[0] == "FAIL"
 
 
-
 def test_corrected_port_is_not_held(demo_board, demo_dc, demo_pdn):
     """Spec §7, Flags: a port whose pad on its plate the local field solve corrected (local "corrected") holds the
     rail for neither form (verdict, pdn_hold_reasons); one not corrected (local its reason) holds as before, in the
@@ -363,6 +362,7 @@ def test_corrected_port_is_not_held(demo_board, demo_dc, demo_pdn):
     assert verdict([], dc, held, "validated", class_confirmed=True) == (
         "NOT SIGNED OFF", f"Checks pass, but {relief_words}; {plate_words}.")
     assert pdn_hold_reasons(held, "validated") == [relief_words, plate_words]
+
 
 def test_pdn_hold_reasons_are_the_verdicts_words(demo_board, demo_spec, demo_dc, demo_pdn):
     """Ruling R10.3: report.pdn_hold_reasons gives the reasons that hold a rail's PDN result from a sign-off in

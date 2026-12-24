@@ -204,7 +204,6 @@ def test_pdn_local_two_pad(tmp_path):
         assert str(e.value) == why
 
 
-
 def test_local_two_pad_round_trips_through_the_rpc(tmp_path, monkeypatch):
     """Review Focus 5: a project with [pdn] local_two_pad = false, opened and saved through the RPC with its rails
     passed back as project.open returned them: project.open's rails carry local_two_pad false, project.save writes
@@ -229,7 +228,8 @@ def test_local_two_pad_round_trips_through_the_rpc(tmp_path, monkeypatch):
     (tmp_path / "plate.kicad_pcb").write_text("")
     rail = ('[[rail]]\nnet = "VDD"\nref_net = "GND"\nvoltage = 1.0\nload_step_a = 0.1\nsource = { ref = "U5" }\n'
             'sinks = [ { ref = "U1", current_a = 1.0 } ]\nport = { ref = "U1" }')
-    (tmp_path / "p.toml").write_text(f'version = 1\nboard = "plate.kicad_pcb"\n\n{rail}\n\n[pdn]\nlocal_two_pad = false\n')
+    (tmp_path / "p.toml").write_text(f'version = 1\nboard = "plate.kicad_pcb"\n\n{rail}\n\n'
+                                     '[pdn]\nlocal_two_pad = false\n')
 
     def gate(value):
         correct.clear_cache()
