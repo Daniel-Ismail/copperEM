@@ -1,7 +1,7 @@
-"""Solver study 1 (plate-field-solve, ruling R4.8): on a pad far along its plate, is the field solver right or the
-FastHenry family decks? Two cases drawn identically for both solvers, each solved at three levels by each, both
-extrapolated (Richardson, observed order); the decision rule is the brief's
-(.superpowers/sdd/2026-12-23-plate-field-solve/study-1-brief.md), fixed before any run.
+"""Solver studies 1 and 2 (plate-field-solve, rulings R4.8 and R4.13): where a pad lies on its plate, is the field
+solver right or the FastHenry family decks? Each study two cases (STUDIES) drawn identically for both solvers, each
+solved at three levels by each, both extrapolated (Richardson, observed order); the decision rules are the briefs'
+(.superpowers/sdd/2026-12-23-plate-field-solve/study-1-brief.md, study-2-brief.md), fixed before any run.
 
     python3 tools/fasthenry/solver_study.py                 # write the decks (tools/fasthenry/study/*.inp), print sizes
     python3 tools/fasthenry/solver_study.py --probe DECK    # FastHenry's filament count of one deck (stopped there)
@@ -15,6 +15,13 @@ The cases (STUDY_CASES, path-case dicts as make_cases.py's, in the study frame: 
   In1 6.1 mm beyond the GND pad (the deck's 6 mm, rounded to the grid), the port an open gap across the two pads.
 - study_p4_via_in2: the same with path_plate_pad_p4_via_in2's In2 VDD plane, its via in C1's VDD pad and its second
   via beside the far short, each through a clearance of In1.
+- study_spokes (study 2): path_mixed_rail_spokes' physics on a 12 x 5 mm board (SPOKES_BOARD_MM): study_p4's plates,
+  C1's 1 x 1 mm VDD pad in a square relief of the F.Cu plate (a 0.2 mm ring) joined to it by four 0.2 mm spokes on
+  the pad's axes, its GND pad 2 mm on in a clearance with two GND vias into In1, the far short 6.1 mm beyond.
+- study_bridge (study 2): path_bridge_two_nets' physics on a 14 x 7.2 mm board: the F.Cu VDD plate and the In1 GND
+  plane both split by a 6 mm gap (BRIDGE_A_MM, BRIDGE_B_MM), crossed by a 1 mm VDD trace on F.Cu and a 1 mm GND
+  trace on In1 5 mm apart; GND on B.Cu under everything, joined to In1's piece B by one via; C1's 0.4 x 0.4 mm VDD
+  pad on plate A, its GND pad 1 mm on in a clearance with a via in the pad into In1; the far short on plate B.
 Every copper edge lies on the coarsest lattice (COARSE_MM, anchored at the board's corner), so each level refines the
 one before exactly; every via and short centre is a vertex of that lattice, so its strips sit alike at every level.
 What was rounded against the decks is in ROUNDED.
@@ -110,7 +117,102 @@ def _study(via_in2: bool) -> dict:
                     vias=vias, shorts=[[*SHORT, 0.3, "F.Cu", "In1.Cu"]], **mc.C1)
 
 
-STUDY_CASES = {c["name"]: c for c in (_study(False), _study(True))}
+# Solver study 2 (ruling R4.13; .superpowers/sdd/2026-12-23-plate-field-solve/study-2-brief.md): the same lattice.
+# study_spokes, path_mixed_rail_spokes' physics: the F.Cu VDD plate over the In1 GND plane, C1's VDD pad in a square
+# relief of the plate joined to it by four spokes, its GND pad 2 mm on in a clearance with two GND vias into In1, the
+# far short 6.1 mm beyond the GND pad (study_p4's), the deck frame shifted by (+5.5, +2.5).
+SPOKES_BOARD_MM = (12.0, 5.0)  # the crop (the deck's 20 x 10 mm)
+SPOKES_VDD_PAD = (2.5, 2.5)  # C1's VDD pad centre, 1 x 1 mm (the deck's (-3, 0))
+SPOKES_GND_PAD = (4.5, 2.5)  # C1's GND pad centre, 2 mm on (the deck's (-1, 0))
+RELIEF_GAP_MM = 0.2  # the relief's gap round the VDD pad (the deck's 0.12, rounded up to the lattice): a square ring
+SPOKE_W_MM = 0.2  # each spoke's width (the deck's 0.3: off the lattice, 1.5 cells; 0.2 keeps each spoke on its pad's
+#   axis, as the deck's, since a centred spoke on a 1 mm pad on this lattice is an odd number of 0.2 mm cells wide)
+SPOKES_CLEARANCE_MM = 0.2  # the GND pad's clearance in the F.Cu plate (the deck's 0.12)
+SPOKES_GND_VIAS = ((4.4, 2.2), (4.4, 2.8))  # drill 0.2, pad 0.4, F.Cu to In1 (the deck's (-1, +-0.25))
+SPOKES_SHORT = (10.6, 2.6)  # the far short, drill 0.3, F.Cu to In1 (the deck's (5, 0))
+# study_bridge, path_bridge_two_nets' physics: the F.Cu VDD plate and the In1 GND under it both split, plate A (C1's)
+# and plate B (the far short's) crossed by a 1 mm VDD trace on F.Cu and a 1 mm GND trace on In1 5 mm apart, each 1 mm
+# into both pieces; GND on B.Cu under everything, joined to In1's piece B by one via; C1's VDD pad on plate A, its GND
+# pad in a clearance of it with a via in the pad into In1. Cropped piece by piece (no one shift of the deck frame):
+# the gap 6 mm against the deck's 10, the pieces shorter and lower (ROUNDED).
+BRIDGE_H_MM = 7.2  # every piece's height (the deck's 8: |y| <= 4)
+BRIDGE_A_MM = (0.0, 3.6)  # plate A, on F.Cu and In1 alike (the deck's F.Cu -16..-10 and In1 -17..-10)
+BRIDGE_B_MM = (9.6, 14.0)  # plate B, on F.Cu and In1 alike (the deck's F.Cu 0..6 and In1 0..7); B.Cu 0..14
+BRIDGE_TRACE_Y = (1.1, 6.1)  # the VDD trace's (F.Cu) and the GND trace's (In1) centre lines (the deck's -2.5, 2.5)
+BRIDGE_TRACE_W_MM = 1.0  # both traces (the deck's)
+BRIDGE_PAD_MM = 0.4  # C1's pads, square (the deck's 0.5: off the lattice)
+BRIDGE_VDD_PAD = (1.2, 3.6)  # C1's VDD pad centre (the deck's (-13.5, 0))
+BRIDGE_GND_PAD = (2.2, 3.6)  # C1's GND pad centre, 1 mm on (the deck's (-12.5, 0)); its via at its centre
+BRIDGE_CLEARANCE_MM = 0.2  # the GND pad's clearance in plate A (the deck's 0.1)
+BRIDGE_SHORT = (13.0, 3.6)  # the far short, drill 0.3, F.Cu to In1, 3.4 mm into plate B (the deck's (3.5, 0): 3.5)
+BRIDGE_BCU_VIA = (13.4, 0.6)  # the GND via In1 to B.Cu, drill 0.3, pad 0.6 (the deck's (6.5, -3.5))
+ROUNDED.update({
+    "study_spokes frame": "the deck frame shifted by (+5.5, +2.5) mm",
+    "study_spokes board": "12 x 5 mm (deck frame x -5.5 to 6.5, y -2.5 to 2.5) against the deck's 20 x 10 mm",
+    "study_spokes relief": "C1's VDD pad in a 1.4 mm square hole of the F.Cu plate (a 0.2 mm square ring) against the "
+                           "deck's 1.24 mm (0.12 mm), cut by four spokes 0.2 mm wide on the pad's axes against the "
+                           "deck's 0.3 mm, each from 0.1 mm inside the pad's edge to 0.1 mm into the plate (the deck's "
+                           "0.1 and 0.13 mm)",
+    "study_spokes clearance": "the GND pad's F.Cu clearance 0.2 mm against the deck's 0.12 mm",
+    "study_spokes gnd_vias": "(-1.1, -0.3) and (-1.1, 0.3) in the deck frame against the deck's (-1, -0.25) and "
+                             "(-1, 0.25)",
+    "study_spokes short": "(5.1, 0.1) in the deck frame against the deck's (5, 0)",
+    "study_bridge frame": "no one shift of the deck frame: each piece cropped; y 3.6 is the deck's y 0 (C1's pads, "
+                          "the short), the traces 2.5 mm either side of it as the deck's",
+    "study_bridge pieces": "plates A x 0 to 3.6 and B x 9.6 to 14 on F.Cu and In1 alike, y 0 to 7.2, B.Cu x 0 to 14, "
+                           "against the deck's F.Cu A 6 and B 6 mm long, In1 A and B 7 mm (1 mm past F.Cu at the "
+                           "outer ends), B.Cu 24 mm, all 8 mm high",
+    "study_bridge gap": "6 mm (x 3.6 to 9.6) against the deck's 10 mm; the traces 8 mm long against 12 mm",
+    "study_bridge pads": "C1's pads 0.4 x 0.4 mm at x 1.2 and 2.2 (1 mm apart, as the deck's) against the deck's "
+                         "0.5 x 0.5 mm; the GND pad's clearance 0.2 mm against 0.1 mm (the plate between the VDD pad "
+                         "and the clearance 0.4 mm, as the deck's); the VDD pad's edge 1 mm from plate A's outer edge "
+                         "and the clearance's 1 mm from the gap, against the deck's 2.25 and 2.15 mm",
+    "study_bridge short": "3.4 mm into plate B, 1 mm from its far edge, against the deck's 3.5 and 2.5 mm",
+    "study_bridge bcu_via": "(13.4, 0.6), 0.6 mm in from plate B's far corner under F.Cu B, against the deck's "
+                            "(6.5, -3.5), in In1's 1 mm past F.Cu B",
+})
+
+
+def _spokes() -> dict:
+    """study_spokes (above): path_mixed_rail_spokes' copper, each spoke a track from 0.1 mm inside the pad's edge to
+    0.1 mm into the plate (its round ends inside the pad and the plate, so that the copper's edges stay on the
+    lattice)."""
+    w, h = SPOKES_BOARD_MM
+    (vx, vy), half = SPOKES_VDD_PAD, PAD_MM / 2
+    zones = [["VDD", "F.Cu", 0.0, 0.0, w, h], ["GND", "In1.Cu", 0.0, 0.0, w, h]]
+    holes = [_square("F.Cu", SPOKES_VDD_PAD, PAD_MM + 2 * RELIEF_GAP_MM),
+             _square("F.Cu", SPOKES_GND_PAD, PAD_MM + 2 * SPOKES_CLEARANCE_MM)]
+    a, b = half - 0.1, half + RELIEF_GAP_MM + 0.1  # each spoke's ends, from the pad's centre
+    tracks = [["VDD", "F.Cu", vx + sx * a, vy + sy * a, vx + sx * b, vy + sy * b, SPOKE_W_MM]
+              for sx, sy in ((0, 1), (0, -1), (-1, 0), (1, 0))]
+    return mc._path("study_spokes", "solver study 2: path_mixed_rail_spokes' physics on a 12 x 5 mm board, its relief "
+                    "a square ring cut by four 0.2 mm spokes, every edge on a 0.2 mm lattice "
+                    "(tools/fasthenry/solver_study.py)", zones=zones, holes=holes, tracks=tracks,
+                    pads=mc._decap("C1", SPOKES_VDD_PAD, SPOKES_GND_PAD, (PAD_MM, PAD_MM)),
+                    vias=[["GND", x, y, 0.2, 0.4, "F.Cu", "In1.Cu"] for x, y in SPOKES_GND_VIAS],
+                    shorts=[[*SPOKES_SHORT, 0.3, "F.Cu", "In1.Cu"]], **mc.C1)
+
+
+def _bridge() -> dict:
+    """study_bridge (above): path_bridge_two_nets' copper, each trace from 1 mm inside plate A to 1 mm into plate B
+    (its round ends inside the plates)."""
+    h, (a0, a1), (b0, b1) = BRIDGE_H_MM, BRIDGE_A_MM, BRIDGE_B_MM
+    zones = [["VDD", "F.Cu", a0, 0.0, a1, h], ["VDD", "F.Cu", b0, 0.0, b1, h], ["GND", "In1.Cu", a0, 0.0, a1, h],
+             ["GND", "In1.Cu", b0, 0.0, b1, h], ["GND", "B.Cu", a0, 0.0, b1, h]]
+    holes = [_square("F.Cu", BRIDGE_GND_PAD, BRIDGE_PAD_MM + 2 * BRIDGE_CLEARANCE_MM)]
+    (yv, yg), w = BRIDGE_TRACE_Y, BRIDGE_TRACE_W_MM
+    tracks = [["VDD", "F.Cu", a1 - 1.0, yv, b0 + 1.0, yv, w], ["GND", "In1.Cu", a1 - 1.0, yg, b0 + 1.0, yg, w]]
+    vias = [["GND", *BRIDGE_GND_PAD, 0.2, 0.4, "F.Cu", "In1.Cu"], ["GND", *BRIDGE_BCU_VIA, 0.3, 0.6, "In1.Cu", "B.Cu"]]
+    return mc._path("study_bridge", "solver study 2: path_bridge_two_nets' physics, the gap 6 mm, on a 14 x 7.2 mm "
+                    "board, every edge on a 0.2 mm lattice (tools/fasthenry/solver_study.py)", zones=zones,
+                    holes=holes, tracks=tracks,
+                    pads=mc._decap("C1", BRIDGE_VDD_PAD, BRIDGE_GND_PAD, (BRIDGE_PAD_MM, BRIDGE_PAD_MM)), vias=vias,
+                    shorts=[[*BRIDGE_SHORT, 0.3, "F.Cu", "In1.Cu"]], **mc.C1)
+
+
+STUDIES = {1: ("study_p4", "study_p4_via_in2"), 2: ("study_spokes", "study_bridge")}  # each study's cases
+STUDY_CASES = {c["name"]: c for c in (_study(False), _study(True), _spokes(), _bridge())}
+STUDY_OF = {name: n for n, names in STUDIES.items() for name in names}
 CONFORMING_MM = (0.2, 0.1, 0.05)  # FastHenry's conforming levels, each cell halved
 DECK_SCALES = (1.0, 0.5)  # the deck style's fh_scale
 FIELD_MM = (0.1, 0.05, 0.025)  # the field solver's levels (validation/solver_study.py)
@@ -195,7 +297,8 @@ def conforming(c: dict, p: float) -> tuple[list[str], dict, dict]:
         ties += mc._equiv([pad_node[(ref, num)], *names])
         pads[(f"{ref}:{num} {layer}", (layer, net))] = names
     (port, plus, minus), = c["ports"]
-    lines = [f"* solver study 1, conforming deck: {c['name']} on a {p:g} mm lattice (tools/fasthenry/solver_study.py)",
+    lines = [(f"* solver study {STUDY_OF[c['name']]}, conforming deck: {c['name']} on a {p:g} mm lattice "
+              "(tools/fasthenry/solver_study.py)"),
              f"* {c['what']}", ".units mm", f".default sigma={mc.SIGMA_PER_MM:g}", ""]
     for r in rasters.values():
         lines += r.lines()
@@ -223,15 +326,19 @@ def deck_text(name: str) -> str:
     if d["style"] == "conforming":
         return "\n".join(conforming(c, d["level_mm"])[0])
     text = mc.inp_path(c, d["fh_scale"])
-    head = f"* solver study 1, deck style: {c['name']} at fh_scale {d['fh_scale']:g} (tools/fasthenry/solver_study.py)"
+    head = (f"* solver study {STUDY_OF[c['name']]}, deck style: {c['name']} at fh_scale {d['fh_scale']:g} "
+            "(tools/fasthenry/solver_study.py)")
     return head + "\n" + text
 
 
 def write() -> dict[str, str]:
+    """The decks written (and the JSON's geometry made current, where the JSON is there)."""
     STUDY_DIR.mkdir(exist_ok=True)
     texts = {name: deck_text(name) for name in DECKS}
     for name, text in texts.items():
         (STUDY_DIR / f"{name}.inp").write_text(text)
+    if JSON_PATH.is_file():
+        record(None)
     return texts
 
 
@@ -241,22 +348,23 @@ def fh_opts(name: str) -> tuple[str, ...]:
 
 # ---- the JSON ----------------------------------------------------------------------------------------------------------
 
-def record(section: str, key: str, entry: dict) -> None:
+def record(section: str | None, key: str = "", entry: dict | None = None) -> None:
     """Set JSON_PATH[section][key] = entry under an exclusive lock (the FastHenry and field runs write the same
-    file), the geometry kept current."""
+    file), the geometry kept current (section None: the geometry alone, as write() keeps it)."""
     OUT.mkdir(parents=True, exist_ok=True)
     lock = OUT / "solver_study.lock"  # out/ is not committed
     with open(lock, "w") as fh:
         fcntl.flock(fh, fcntl.LOCK_EX)
         doc = json.loads(JSON_PATH.read_text()) if JSON_PATH.is_file() else {}
-        doc.update({"schema": 1, "note": ("solver study 1 (plate-field-solve, ruling R4.8): "
+        doc.update({"schema": 1, "note": ("solver studies 1 and 2 (plate-field-solve, rulings R4.8 and R4.13): "
                                           "tools/fasthenry/solver_study.py and validation/solver_study.py write it; "
                                           "L in pH, peak resident memory in MB, wall seconds"),
                     "geometry": {"cases": STUDY_CASES, "coarse_mm": COARSE_MM, "rounded": ROUNDED}})
         for part in ("fasthenry", "fasthenry_checks", "field", "stopped"):
             doc.setdefault(part, {})
-        doc[section][key] = entry
-        doc[section] = dict(sorted(doc[section].items()))
+        if section is not None:
+            doc[section][key] = entry
+            doc[section] = dict(sorted(doc[section].items()))
         tmp = JSON_PATH.with_suffix(".tmp")
         tmp.write_text(json.dumps(doc, indent=1) + "\n")
         os.replace(tmp, JSON_PATH)
@@ -455,11 +563,12 @@ AGREE = 0.05  # the decision rule: the two solvers' extrapolated L within 5 % (o
 
 def verdict(doc: dict | None = None) -> dict:
     """Each case's extrapolations (richardson) of FastHenry's conforming levels and the field solver's, their
-    difference against FastHenry's, the deck style's levels against both (informative), and the rule's verdict
-    ("agree", "disagree", or None while a level is missing)."""
+    difference against FastHenry's, whether the two agree (within AGREE; None while a level is missing), and the deck
+    style's levels against both (informative); under "verdict" each study's (STUDIES): "agree" where every case of it
+    agrees, "disagree" where any does not, None while a level is missing."""
     doc = recorded() if doc is None else doc
     fh, field = doc.get("fasthenry", {}), doc.get("field", {})
-    out, every = {}, []
+    out = {}
     for case in STUDY_CASES:
         c = [fh.get(f"{case}_c{_tag(p)}", {}).get("l_ph") for p in CONFORMING_MM]
         g = [field.get(f"{case}_g{_tag(v)}", {}).get("l_ph") for v in FIELD_MM]
@@ -468,13 +577,13 @@ def verdict(doc: dict | None = None) -> dict:
             a, b = row["fasthenry"], row["field"]
             if a["value"] is not None and b["value"] is not None:
                 row["difference"] = b["value"] / a["value"] - 1
-                every.append(abs(row["difference"]) <= AGREE)
+                row["agree"] = abs(row["difference"]) <= AGREE
             else:  # a bracket: agree only where every pairing of the two ranges is within AGREE
                 ra = a["bracket"] or [a["value"]] * 2
                 rb = b["bracket"] or [b["value"]] * 2
                 worst = max(abs(y / x - 1) for x in ra for y in rb)
                 row["difference_bound"] = worst
-                every.append(worst <= AGREE)
+                row["agree"] = worst <= AGREE
         # the deck style on the same geometry (not in the rule): each level against each extrapolation
         row["deck_style"] = {}
         for scale in DECK_SCALES:
@@ -483,7 +592,9 @@ def verdict(doc: dict | None = None) -> dict:
                     "l_ph": e["l_ph"], **{f"against_{k}": e["l_ph"] / row[k]["value"] - 1 for k in ("fasthenry", "field")
                                           if row[k] and row[k]["value"] is not None}}
         out[case] = row
-    out["verdict"] = (None if len(every) < len(STUDY_CASES) else "agree" if all(every) else "disagree")
+    every = {n: [out[case].get("agree") for case in names] for n, names in STUDIES.items()}
+    out["verdict"] = {f"study {n}": None if None in got else "agree" if all(got) else "disagree"
+                      for n, got in every.items()}
     return out
 
 

@@ -1,8 +1,11 @@
-"""Solver study 1 (tools/fasthenry/solver_study.py, validation/solver_study.py): the two solvers see one geometry.
+"""Solver studies 1 and 2 (tools/fasthenry/solver_study.py, validation/solver_study.py): the two solvers see one
+geometry.
 
 - The study decks committed under tools/fasthenry/study/ are what the driver writes.
 - Every copper edge of the study cases lies on the coarsest lattice and every via and short centre on one of its
-  vertices, so that each level refines the one before exactly.
+  vertices, so that each level refines the one before exactly; so does every vertex of the copper drawn (the tracks'
+  round ends and the via pads inside other copper of their net), and study_spokes' relief is a square ring cut by
+  four spokes one coarse cell wide.
 - Each conforming FastHenry deck is the field solver's grid at the same pitch: the same copper cells on every layer
   and net, the same cells in each pad's contact, and each barrel strip's two ends tied to the same cells.
 - The JSON's geometry is the driver's.
@@ -14,6 +17,7 @@ import json
 
 import numpy as np
 import pytest
+import shapely
 from emsolver.geometry import pad_polygon
 from emsolver.pdn.plane.local import peec
 from solver_study import board, study
@@ -40,6 +44,32 @@ def test_every_edge_is_on_the_coarsest_lattice(name):
     centres = [v for _, x, y, *_ in c["vias"] for v in (x, y)] + [v for x, y, *_ in c["shorts"] for v in (x, y)]
     assert all(_on(v, p) for v in centres), name
     assert all(min(z[2:4]) == 0.0 for z in c["zones"])  # the lattice's anchor, the field grid's bbox corner
+
+
+@pytest.mark.parametrize("name", sorted(study.STUDY_CASES))
+def test_the_copper_drawn_is_on_the_coarsest_lattice(name):
+    """Every vertex of each (layer, net)'s copper as both solvers draw it (make_cases.path_copper: the zones less the
+    holes, the tracks with their round ends, the pads, the via pads) lies on the coarsest lattice: the round ends and
+    the via pads lie inside other copper of their net, so each level draws the copper exactly."""
+    p = study.COARSE_MM
+    for key, geom in study.mc.path_copper(study.STUDY_CASES[name]).items():
+        xy = shapely.get_coordinates(geom)
+        assert all(_on(x, p) and _on(y, p) for x, y in xy), (name, key)
+
+
+def test_the_relief_is_a_square_ring_cut_by_four_spokes():
+    """study_spokes at the coarsest lattice: round C1's VDD pad, the ring of cells RELIEF_GAP_MM wide holds VDD copper
+    in four cells alone, one on each of the pad's axes (the spokes, SPOKE_W_MM = one cell wide)."""
+    p, gap = study.COARSE_MM, study.RELIEF_GAP_MM
+    _, _, deck = study.conforming(study.STUDY_CASES["study_spokes"], p)
+    (cx, cy), half = study.SPOKES_VDD_PAD, study.PAD_MM / 2
+    lo, hi = round((cx - half - gap) / p), round((cx + half + gap) / p)  # the ring's outer cells, x (and y: cx == cy)
+    assert cx == cy and study.SPOKE_W_MM == p == gap
+    ring = {(i, j) for i in range(lo, hi) for j in range(lo, hi)
+            if not (lo + 1 <= i < hi - 1 and lo + 1 <= j < hi - 1)}
+    mid = round((cx - p / 2) / p)
+    assert {tuple(ij) for ij in deck["cells"]["F.Cu VDD"]} & ring == {(mid, lo), (mid, hi - 1), (lo, mid),
+                                                                    (hi - 1, mid)}
 
 
 def _field_drawing(name: str, p_mm: float) -> dict:

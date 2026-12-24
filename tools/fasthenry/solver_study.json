@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "note": "solver study 1 (plate-field-solve, ruling R4.8): tools/fasthenry/solver_study.py and validation/solver_study.py write it; L in pH, peak resident memory in MB, wall seconds",
+ "note": "solver studies 1 and 2 (plate-field-solve, rulings R4.8 and R4.13): tools/fasthenry/solver_study.py and validation/solver_study.py write it; L in pH, peak resident memory in MB, wall seconds",
  "geometry": {
   "cases": {
    "study_p4": {
@@ -268,6 +268,319 @@
       "C1"
      ]
     }
+   },
+   "study_spokes": {
+    "name": "study_spokes",
+    "kind": "path",
+    "what": "solver study 2: path_mixed_rail_spokes' physics on a 12 x 5 mm board, its relief a square ring cut by four 0.2 mm spokes, every edge on a 0.2 mm lattice (tools/fasthenry/solver_study.py)",
+    "stack": {
+     "t_mm": 0.035,
+     "gaps_mm": [
+      0.2,
+      0.2,
+      0.2
+     ]
+    },
+    "zones": [
+     [
+      "VDD",
+      "F.Cu",
+      0.0,
+      0.0,
+      12.0,
+      5.0
+     ],
+     [
+      "GND",
+      "In1.Cu",
+      0.0,
+      0.0,
+      12.0,
+      5.0
+     ]
+    ],
+    "steer": [],
+    "holes": [
+     [
+      "F.Cu",
+      1.8,
+      1.8,
+      3.2,
+      3.2
+     ],
+     [
+      "F.Cu",
+      3.8,
+      1.8,
+      5.2,
+      3.2
+     ]
+    ],
+    "tracks": [
+     [
+      "VDD",
+      "F.Cu",
+      2.5,
+      2.9,
+      2.5,
+      3.3,
+      0.2
+     ],
+     [
+      "VDD",
+      "F.Cu",
+      2.5,
+      2.1,
+      2.5,
+      1.7000000000000002,
+      0.2
+     ],
+     [
+      "VDD",
+      "F.Cu",
+      2.1,
+      2.5,
+      1.7000000000000002,
+      2.5,
+      0.2
+     ],
+     [
+      "VDD",
+      "F.Cu",
+      2.9,
+      2.5,
+      3.3,
+      2.5,
+      0.2
+     ]
+    ],
+    "pads": [
+     [
+      "C1",
+      "1",
+      "VDD",
+      "F.Cu",
+      2.5,
+      2.5,
+      1.0,
+      1.0
+     ],
+     [
+      "C1",
+      "2",
+      "GND",
+      "F.Cu",
+      4.5,
+      2.5,
+      1.0,
+      1.0
+     ]
+    ],
+    "vias": [
+     [
+      "GND",
+      4.4,
+      2.2,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ],
+     [
+      "GND",
+      4.4,
+      2.8,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "shorts": [
+     [
+      10.6,
+      2.6,
+      0.3,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "ports": [
+     [
+      "C1",
+      [
+       "pad",
+       "C1",
+       "1"
+      ],
+      [
+       "pad",
+       "C1",
+       "2"
+      ]
+     ]
+    ],
+    "roles": {
+     "decaps": [
+      "C1"
+     ]
+    }
+   },
+   "study_bridge": {
+    "name": "study_bridge",
+    "kind": "path",
+    "what": "solver study 2: path_bridge_two_nets' physics, the gap 6 mm, on a 14 x 7.2 mm board, every edge on a 0.2 mm lattice (tools/fasthenry/solver_study.py)",
+    "stack": {
+     "t_mm": 0.035,
+     "gaps_mm": [
+      0.2,
+      0.2,
+      0.2
+     ]
+    },
+    "zones": [
+     [
+      "VDD",
+      "F.Cu",
+      0.0,
+      0.0,
+      3.6,
+      7.2
+     ],
+     [
+      "VDD",
+      "F.Cu",
+      9.6,
+      0.0,
+      14.0,
+      7.2
+     ],
+     [
+      "GND",
+      "In1.Cu",
+      0.0,
+      0.0,
+      3.6,
+      7.2
+     ],
+     [
+      "GND",
+      "In1.Cu",
+      9.6,
+      0.0,
+      14.0,
+      7.2
+     ],
+     [
+      "GND",
+      "B.Cu",
+      0.0,
+      0.0,
+      14.0,
+      7.2
+     ]
+    ],
+    "steer": [],
+    "holes": [
+     [
+      "F.Cu",
+      1.8000000000000003,
+      3.2,
+      2.6,
+      4.0
+     ]
+    ],
+    "tracks": [
+     [
+      "VDD",
+      "F.Cu",
+      2.6,
+      1.1,
+      10.6,
+      1.1,
+      1.0
+     ],
+     [
+      "GND",
+      "In1.Cu",
+      2.6,
+      6.1,
+      10.6,
+      6.1,
+      1.0
+     ]
+    ],
+    "pads": [
+     [
+      "C1",
+      "1",
+      "VDD",
+      "F.Cu",
+      1.2,
+      3.6,
+      0.4,
+      0.4
+     ],
+     [
+      "C1",
+      "2",
+      "GND",
+      "F.Cu",
+      2.2,
+      3.6,
+      0.4,
+      0.4
+     ]
+    ],
+    "vias": [
+     [
+      "GND",
+      2.2,
+      3.6,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ],
+     [
+      "GND",
+      13.4,
+      0.6,
+      0.3,
+      0.6,
+      "In1.Cu",
+      "B.Cu"
+     ]
+    ],
+    "shorts": [
+     [
+      13.0,
+      3.6,
+      0.3,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "ports": [
+     [
+      "C1",
+      [
+       "pad",
+       "C1",
+       "1"
+      ],
+      [
+       "pad",
+       "C1",
+       "2"
+      ]
+     ]
+    ],
+    "roles": {
+     "decaps": [
+      "C1"
+     ]
+    }
    }
   },
   "coarse_mm": 0.2,
@@ -277,7 +590,19 @@
    "clearance": "the GND pad's F.Cu clearance 0.2 mm against the decks' 0.12 mm",
    "gnd_vias": "(-1.1, -0.3) and (-1.1, 0.3) in the deck frame against the decks' (-1, -0.25) and (-1, 0.25)",
    "short": "(5.1, 0.1) in the deck frame against the decks' (5, 0)",
-   "vdd_vias": "(-5.1, 0.1) and (5.1, 1.1) in the deck frame against the decks' (-5, 0) and (5, 1), in 0.8 mm square In1 clearances against the decks' 0.6 mm"
+   "vdd_vias": "(-5.1, 0.1) and (5.1, 1.1) in the deck frame against the decks' (-5, 0) and (5, 1), in 0.8 mm square In1 clearances against the decks' 0.6 mm",
+   "study_spokes frame": "the deck frame shifted by (+5.5, +2.5) mm",
+   "study_spokes board": "12 x 5 mm (deck frame x -5.5 to 6.5, y -2.5 to 2.5) against the deck's 20 x 10 mm",
+   "study_spokes relief": "C1's VDD pad in a 1.4 mm square hole of the F.Cu plate (a 0.2 mm square ring) against the deck's 1.24 mm (0.12 mm), cut by four spokes 0.2 mm wide on the pad's axes against the deck's 0.3 mm, each from 0.1 mm inside the pad's edge to 0.1 mm into the plate (the deck's 0.1 and 0.13 mm)",
+   "study_spokes clearance": "the GND pad's F.Cu clearance 0.2 mm against the deck's 0.12 mm",
+   "study_spokes gnd_vias": "(-1.1, -0.3) and (-1.1, 0.3) in the deck frame against the deck's (-1, -0.25) and (-1, 0.25)",
+   "study_spokes short": "(5.1, 0.1) in the deck frame against the deck's (5, 0)",
+   "study_bridge frame": "no one shift of the deck frame: each piece cropped; y 3.6 is the deck's y 0 (C1's pads, the short), the traces 2.5 mm either side of it as the deck's",
+   "study_bridge pieces": "plates A x 0 to 3.6 and B x 9.6 to 14 on F.Cu and In1 alike, y 0 to 7.2, B.Cu x 0 to 14, against the deck's F.Cu A 6 and B 6 mm long, In1 A and B 7 mm (1 mm past F.Cu at the outer ends), B.Cu 24 mm, all 8 mm high",
+   "study_bridge gap": "6 mm (x 3.6 to 9.6) against the deck's 10 mm; the traces 8 mm long against 12 mm",
+   "study_bridge pads": "C1's pads 0.4 x 0.4 mm at x 1.2 and 2.2 (1 mm apart, as the deck's) against the deck's 0.5 x 0.5 mm; the GND pad's clearance 0.2 mm against 0.1 mm (the plate between the VDD pad and the clearance 0.4 mm, as the deck's); the VDD pad's edge 1 mm from plate A's outer edge and the clearance's 1 mm from the gap, against the deck's 2.25 and 2.15 mm",
+   "study_bridge short": "3.4 mm into plate B, 1 mm from its far edge, against the deck's 3.5 and 2.5 mm",
+   "study_bridge bcu_via": "(13.4, 0.6), 0.6 mm in from plate B's far corner under F.Cu B, against the deck's (6.5, -3.5), in In1's 1 mm past F.Cu B"
   }
  },
  "fasthenry": {

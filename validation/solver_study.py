@@ -1,10 +1,12 @@
-"""Solver study 1, the field solver's side (plate-field-solve, ruling R4.8; the cases, the FastHenry decks and the
-decision rule are tools/fasthenry/solver_study.py's): each study case built as validation/test_local_cases.py builds
+"""Solver studies 1 and 2, the field solver's side (plate-field-solve, rulings R4.8 and R4.13; the cases, the FastHenry
+decks and the decision rules are tools/fasthenry/solver_study.py's): each study case built as
+validation/test_local_cases.py builds
 a deck's board (path_board, its first port as the plane run classifies it, window.whole_board with its far short, no
 body strip) and solved by peec.field_solve at the levels FIELD_MM, one level per invocation, each recorded in
 tools/fasthenry/solver_study.json under "field" (<case>_g<g>: g, cells, filaments, iterations, seconds, peak MB, L).
 
     python3 validation/solver_study.py study_p4 0.1 --budget-gb 2    # one case at one level (mm)
+    python3 validation/solver_study.py study_bridge 0.025 --budget-gb 6  # study 2's cases alike
 """
 
 from __future__ import annotations
