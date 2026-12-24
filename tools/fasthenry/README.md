@@ -570,7 +570,8 @@ strings and counts exact, numbers within 1e-6 mm (a shapely or GEOS build may mo
 bytes against the case's sha256. The JSONs are `-text` in the repository's `.gitattributes`, so a Windows checkout
 keeps them LF and their sha256.
 
-**The runs** (not yet run; batches back to back, `--only` runs in definition order):
+**The runs** as planned before ruling R4.17 (batches back to back, `--only` runs in definition order). What ran is
+under "Recorded" and "Recorded windows" below; the rest was superseded:
 
 ```sh
 # A, body: about 60 min (the three-plate deck about 50 min, about 5 GB)
@@ -600,12 +601,30 @@ python3 tools/fasthenry/make_cases.py --run --only path_mixed_rail_spokes_fine p
 | path_plate_pad_p3_fine | 610.56 | path_plate_pad_p3 588.20: +3.80 % |
 | path_plate_pad_p4_fine | 768.69 | path_plate_pad_p4 729.21: +5.41 % |
 
+**Recorded windows** (pH at 100 MHz, the JSON's "local_cases"; plate-field-solve Task 2b, ruling R2b.2). Each ran
+alone, under `ulimit -v 11500000` unless its row says otherwise. Times are on 4 cores; the peak is resident memory:
+
+| Deck | FastHenry | Options | Seconds | Peak MB |
+|---|---|---|---|---|
+| local_qfn16_ep | 347.42 | FastHenry's defaults | 716 | 3,400 |
+| local_th_connector | 532.42 | FastHenry's defaults | 811 | 4,745 |
+| local_three_pad_via_in2 | 848.74 | FastHenry's defaults | 1,627 | 6,842 |
+| local_kria_j_som240_1 | 110.01 | `WINDOW_FH_OPTS` (`-p off -c 1500`) | 4,751 | 5,849 |
+| local_kria_c115 | not recorded | `WINDOW_FH_OPTS`, under `ulimit -v 14000000` | 153 (exit 1) | 8,433 |
+
+local_kria_c115 has 922,543 filaments and 794,947 meshes after its holes. FastHenry's setup took 8.6 GB, and GMRES then
+could not reserve its Krylov space: "MattAlloc: Couldn't get space", 1501 vectors of 12.7 MB, 19.1 GB. A cap that fits
+in 14 GB (about 400 iterations) is under the 456 that local_kria_j_som240_1's coarser 0.1 mm form needed. Its mesh
+basis holds duplicate meshes too, and its 0.1 mm form failed under the defaults as local_kria_j_som240_1 did ("Error
+on factor: 3" after 565 s). It stays in `PENDING`; the two-pad correction, whose required cases include it, fails closed
+(`correct.REQUIRED_CASES`, ruling R2b.2).
+
 **Superseded** (`SUPERSEDED`, ruling R4.17, plate-field-solve Task 2b). Solver studies 1 and 2 showed the family drawing (seamed pieces, contact refinement) reads 4 to 36 % low wherever a pad lies on its plate, and creeps up only slowly on refinement, while conforming decks and the field solver agree. So the decks below are replaced, before any run, by conforming decks of the same physics (`solver_study.py`, "Conforming references of the local gate" below) and are never run; their definitions and inputs stay as committed, and the drift test still checks them:
 - LOCAL_BODY's family decks but the recorded path_plate_pad_p112_body: path_plate_pad_p4_via_in2_body, _p2_body, _p3_body, _p4_body, path_mixed_rail_spokes_body;
 - LOCAL_HELD_OUT's path decks: local_p2_gap0p1, local_p2_gap0p4, local_p6, their _body forms, local_0402_relief_body;
 - LOCAL_FINE's unrun decks (path_mixed_rail_spokes_fine, _far_fine, path_plate_pad_p4_via_in2_fine and the two fill decks' _fine) and pair_5_fine: a family deck's fine form cannot settle its reference.
 
-`PENDING` now holds the five window decks alone, which run as they are.
+`PENDING` now holds local_kria_c115 alone ("Recorded windows" above).
 
 Until a deck's solve is recorded its name is in `PENDING` (make_cases.py): the drift test checks its committed input
 but expects no JSON entry. Recording a batch: no `FAILED` in its log; take its names out of `PENDING`; run
@@ -912,6 +931,32 @@ on it). They run under `-c 300` (`CONFORMING_OPTS`), deferred (`--run DECK --bud
 its own result file under out/fasthenry/study/results/), and one recorder merges them into `solver_study.json`
 (`--record`); `--status` prints each gate case's levels and extrapolation. No 2D or field-solver value is computed on
 a gate case before Task 7 scores them (held out).
+
+**Recorded** (plate-field-solve Task 2b; `solver_study.json` "fasthenry", L in pH at 100 MHz, as `--status` prints it).
+All 38 decks exited 0, each converging in 29 to 141 iterations (cap 300), with peaks of 0.16 to 6.8 GB. Richardson
+gives a value only where the observed order lies in 0.3 to 3 (`ORDER_RANGE`); outside it, the bracket at the range's
+two orders (with the finest level) is given instead:
+
+| Gate case | Levels (mm) | FastHenry per level | Order p | Extrapolated |
+|---|---|---|---|---|
+| path_plate_pad_p4_via_in2_body_c | 0.2 / 0.1 / 0.05 | 513.06 / 487.28 / 481.15 | 2.07 | 479.25 |
+| path_plate_pad_p112_body_c | 0.14 / 0.07 / 0.035 | 531.61 / 521.84 / 520.86 | 3.32 | none: bracket 516.62 to 520.86 |
+| path_plate_pad_p2_body_c | 0.2 / 0.1 / 0.05 | 581.10 / 562.57 / 547.26 | 0.28 | none: bracket 481.03 to 547.26 |
+| path_plate_pad_p3_body_c | 0.2 / 0.1 / 0.05 | 589.54 / 569.46 / 560.23 | 1.12 | 552.37 |
+| path_plate_pad_p4_body_c | 0.2 / 0.1 / 0.05 | 598.93 / 573.21 / 569.85 | 2.94 | 569.34 |
+| path_mixed_rail_spokes_body_c | 0.1 / 0.05 | 555.15 / 544.30 | 1 (assumed) | 533.46 |
+| local_p2_gap0p1_c | 0.1 / 0.05 | 406.49 / 392.32 | 1 (assumed) | 378.16 |
+| local_p2_gap0p1_body_c | 0.1 / 0.05 | 313.25 / 300.83 | 1 (assumed) | 288.41 |
+| local_p2_gap0p4_c | 0.2 / 0.1 / 0.05 | 1043.95 / 1015.54 / 999.51 | 0.82 | 978.72 |
+| local_p2_gap0p4_body_c | 0.2 / 0.1 / 0.05 | 989.47 / 965.26 / 946.96 | 0.40 | 890.33 |
+| local_p6_c | 0.2 / 0.1 / 0.05 | 1878.60 / 1818.63 / 1788.92 | 1.01 | 1759.73 |
+| local_p6_body_c | 0.2 / 0.1 / 0.05 | 617.29 / 603.85 / 583.79 | -0.58 | none: bracket 497.00 to 583.79 |
+| local_0402_relief_body_c | 0.1 / 0.05 | 537.53 / 525.36 | 1 (assumed) | 513.18 |
+| pair_5_c | 0.05 / 0.025 / 0.0125 | 76.20 / 73.85 / 75.18 | none (the differences change sign) | none: bracket 75.18 to 80.97 |
+
+Of the three-level cases, local_p2_gap0p4_c, local_p6_c and path_plate_pad_p3_body_c converge at or near the studies'
+order (0.87 to 1.21): 0.82, 1.01 and 1.12. The other body cases' orders spread from 0.40 to 2.94, and pair_5_c's finest
+level turns back up. Four cases have no value; Task 7 decides how they count.
 
 ## Where the JSON lives
 

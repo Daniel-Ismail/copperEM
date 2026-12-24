@@ -1034,8 +1034,12 @@ LOCAL_CASES = LOCAL_BODY + LOCAL_HELD_OUT + LOCAL_KRIA + LOCAL_FINE
 # checked). A recording commit takes its batch's names out (README: "Local field-solve decks").
 # the local decks (Task 2; Task 4's LOCAL_FINE) and pair_5_fine (Task 4, R4.3: the pair deck's convergence), for the
 # controller to run, less those recorded (Task 2b: path_plate_pad_p112_body 388.65 pH, the §2 throwaway deck's 388.65;
-# path_plate_pad_p3_fine 610.56 and _p4_fine 768.69 pH, +3.80 and +5.41 % over their base decks)
-RECORDED_LOCAL = ("path_plate_pad_p112_body", "path_plate_pad_p3_fine", "path_plate_pad_p4_fine")
+# path_plate_pad_p3_fine 610.56 and _p4_fine 768.69 pH, +3.80 and +5.41 % over their base decks; the windows
+# local_qfn16_ep 347.42, local_th_connector 532.42 and local_three_pad_via_in2 848.74 pH under FastHenry's defaults,
+# local_kria_j_som240_1 110.01 pH under WINDOW_FH_OPTS). local_kria_c115 stays: under WINDOW_FH_OPTS its GMRES could
+# not reserve its Krylov space within 14 GB (ruling R2b.2; README "Recorded windows")
+RECORDED_LOCAL = ("path_plate_pad_p112_body", "path_plate_pad_p3_fine", "path_plate_pad_p4_fine", "local_qfn16_ep",
+                  "local_th_connector", "local_three_pad_via_in2", "local_kria_j_som240_1")
 # Ruling R4.17 (plate-field-solve Task 2b): decks replaced, before any run, by conforming decks of the same physics
 # (tools/fasthenry/solver_study.py: <name>_c, each plate one uniform plane on a lattice that every edge lies on, three
 # or two nested levels, extrapolated), never run. Their definitions and inputs stay as committed (the drift test still

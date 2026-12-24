@@ -205,8 +205,8 @@ def test_superseded_decks():
     """Ruling R4.17 (Task 2b): the family-style decks that conforming decks replace (studies 1 and 2: the family drawing
     reads 4 to 36 % low where a pad lies on its plate) leave PENDING into SUPERSEDED, (name, reason) pairs with a
     one-line reason each that names the ruling; their definitions and committed inputs stay (the drift test and
-    test_local_inputs_fit_fasthenry still check them), and none has a JSON entry. PENDING keeps the window decks
-    alone, which run as they are."""
+    test_local_inputs_fit_fasthenry still check them), and none has a JSON entry. PENDING keeps only window decks,
+    those not recorded yet."""
     assert isinstance(mc.SUPERSEDED, tuple) and all(isinstance(e, tuple) and len(e) == 2 for e in mc.SUPERSEDED)
     names = [n for n, _ in mc.SUPERSEDED]
     assert len(set(names)) == len(names) and set(names) == SUPERSEDED_NAMES

@@ -8785,6 +8785,66 @@
   },
   {
    "geometry": {
+    "name": "local_qfn16_ep",
+    "kind": "window",
+    "what": "a 16-pin QFN-like part (U1) whose 1.6 mm GND exposed pad lies on an F.Cu GND plate over an In1 VDD plate, its GND pins 4, 8, 12 and 16 joined solid to that plate, its VDD pins 2 and 10 each on a 0.25 mm track to a via 0.5 mm outward into In1, solved whole (held out)",
+    "window": "tools/fasthenry/windows/local_qfn16_ep.json",
+    "sha256": "9452eb8fe7cc0951c978e78bca408673adfb43ea8080f6dedfbf481e654b52cd",
+    "lattice_mm": 0.05
+   },
+   "reference_h": 3.4741773372586746e-10,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/local_qfn16_ep.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9, FastHenry's default options; 1e+08 Hz; tools/fasthenry/windows/local_qfn16_ep.json (sha256 9452eb8fe7cc0951c978e78bca408673adfb43ea8080f6dedfbf481e654b52cd) rasterised on a 0.05 mm lattice",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "local_th_connector",
+    "kind": "window",
+    "what": "a 1 x 3 through-hole header (J1, 2.54 mm pitch, 1.7 mm pads, 1.0 mm holes) whose VDD pin 1 is joined solid to an F.Cu VDD plate and whose GND pins 2 and 3 are joined solid to the In1 GND plate, solved whole (held out)",
+    "window": "tools/fasthenry/windows/local_th_connector.json",
+    "sha256": "1a9720d6dd25038ea1b38479d72da55619284aefb78da3c004e620dada3cb62f",
+    "lattice_mm": 0.05
+   },
+   "reference_h": 5.324178480264557e-10,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/local_th_connector.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9, FastHenry's default options; 1e+08 Hz; tools/fasthenry/windows/local_th_connector.json (sha256 1a9720d6dd25038ea1b38479d72da55619284aefb78da3c004e620dada3cb62f) rasterised on a 0.05 mm lattice",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "local_three_pad_via_in2",
+    "kind": "window",
+    "what": "a three-pad part (U2, 1 x 1 mm pads) whose VDD pad lies on the F.Cu VDD plate with a via in it into an In2 VDD plate, its GND pad in a clearance with two vias into the In1 GND plate, a second VDD via F.Cu to In2 by the far short, solved whole (held out)",
+    "window": "tools/fasthenry/windows/local_three_pad_via_in2.json",
+    "sha256": "03bd9cb6465dde4d425fdf979e3960b7e5a6491ab16aa345b55e8571c4b6c6a1",
+    "lattice_mm": 0.05
+   },
+   "reference_h": 8.487382974215978e-10,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/local_three_pad_via_in2.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9, FastHenry's default options; 1e+08 Hz; tools/fasthenry/windows/local_three_pad_via_in2.json (sha256 03bd9cb6465dde4d425fdf979e3960b7e5a6491ab16aa345b55e8571c4b6c6a1) rasterised on a 0.05 mm lattice",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "local_kria_j_som240_1",
+    "kind": "window",
+    "what": "Kria K26 devboard J_SOM240_1 on SOM_5V0 over GND: the window of its relief pins and their GND pins and vias, no body strip, closed by the window's ring of shorts",
+    "window": "tools/fasthenry/windows/local_kria_j_som240_1.json",
+    "sha256": "4daa58f27d03dafe54859d3345f23c225a183511858c04ac8ecedd979d088857",
+    "lattice_mm": 0.05
+   },
+   "reference_h": 1.1000678258051642e-10,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/local_kria_j_som240_1.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9 -p off -c 1500; 1e+08 Hz; tools/fasthenry/windows/local_kria_j_som240_1.json (sha256 4daa58f27d03dafe54859d3345f23c225a183511858c04ac8ecedd979d088857) rasterised on a 0.05 mm lattice",
+   "derived": {}
+  },
+  {
+   "geometry": {
     "name": "path_plate_pad_p3_fine",
     "kind": "path",
     "what": "path_plate_pad_p3 drawn finer (fh_scale 0.5: every cell and the seam pitch halved): the deck's convergence",
