@@ -7,6 +7,7 @@ mod image;
 #[cfg(windows)]
 mod job;
 mod notices;
+mod package;
 mod report;
 mod watch;
 

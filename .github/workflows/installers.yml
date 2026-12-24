@@ -130,6 +130,20 @@ jobs:
             app/src-tauri/target/release/bundle/portable/*.zip
           if-no-files-found: error
           compression-level: 0
+      # The Microsoft Store package. Not an installer: Windows refuses it until the Store has signed it, so it is kept apart
+      # from the files a release publishes. docs/microsoft-store.md says how to submit it.
+      - name: Store package
+        shell: pwsh
+        run: >-
+          tools/release/msix_windows.ps1 (Get-Item app/src-tauri/target/release/bundle/portable/*.zip).FullName
+          "app/src-tauri/target/release/bundle/msix/CopperEM_$(python tools/release/check_version.py)_x64-store.msix"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: store-package
+          retention-days: 30
+          path: app/src-tauri/target/release/bundle/msix/*.msix
+          if-no-files-found: error
+          compression-level: 0
 
   # Clean systems without a compiler, Python or our build's libraries: the oldest ones we promise, and the current LTS.
   smoke-linux:
@@ -171,3 +185,20 @@ jobs:
       - name: Install, self-test, start, uninstall
         shell: pwsh
         run: tools/release/smoke_windows.ps1 (Get-ChildItem dist -Recurse -Filter "*.${{ matrix.kind }}" | Select-Object -First 1).FullName
+
+  smoke-store:
+    needs: windows
+    name: smoke (windows, store package)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: store-package
+          path: dist
+      - name: Sign for this machine, install, solve, KiCad hand-off, uninstall
+        shell: pwsh
+        run: tools/release/smoke_msix.ps1 (Get-Item dist/*.msix).FullName
