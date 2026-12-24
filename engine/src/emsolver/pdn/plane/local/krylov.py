@@ -18,9 +18,10 @@ W the coarse space's divergence-free branch currents (_coarse_space), each on on
 filaments as at DC (1/4, 1/2, 1/4): bilinear stream-function hats of pitch COARSE_K cells (_hats: the curl of a hat
 on the present plaquettes, a self-loop link dropped), one function a hole of the copper (_voids: the stream function
 1 on the void, falling to 0 over the hats' pitch), and three a pad's self-loops (1, x, y over each pad's links of one
-direction). A_c is the Galerkin operator of the same kernels, assembled by the FFT operator (_galerkin); A~_c the
-same of the near-field blocks, whose share P1 already holds (COARSE_ALPHA, 0.9 of it, taken out: the two would
-count it twice). Both preconditioners solve one system: the two give one L to the residual
+direction), the correction taken on an orthonormal basis of their span (_basis: hats restricted to little copper
+can depend on one another). A_c is the Galerkin operator of the same kernels, assembled by the FFT operator
+(_galerkin); A~_c the same of the near-field blocks, whose share P1 already holds (COARSE_ALPHA, 0.9 of it, taken
+out: the two would count it twice). Both preconditioners solve one system: the two give one L to the residual
 (test_preconditioners_agree).
 
 Units: m, ohm and H.
@@ -56,6 +57,8 @@ COARSE_ALPHA = 0.9  # the share of the near-field blocks' coarse part the correc
 COARSE_MAX = 2000  # coarse functions at most (a dense complex LU of 2000 takes 0.33 s, of 1000 0.05): the pitch doubles
 #   past it
 _REORTH = 1 / math.sqrt(2)  # GMRES's second Gram-Schmidt pass, where the first leaves less than this of the vector
+_GRAM_TOL = 1e-10  # the coarse functions' Gram eigenvalues kept, of the largest (_basis): those below it are their
+#   dependence (rounding: 1e-16 on path_pad_over_own_pour at 0.05 mm, against 5e-4 for its smallest kept)
 
 
 class NotConverged(RuntimeError):
@@ -377,6 +380,20 @@ def _galerkin(sysm: _System, cx: sp.csc_matrix, cy: sp.csc_matrix, lay: np.ndarr
     return out
 
 
+def _basis(cx: sp.csc_matrix, cy: sp.csc_matrix) -> np.ndarray:
+    """T (n, r): an orthonormal basis W T of the coarse space span W (W: the functions' link currents cx, cy over the
+    filaments as _W_F), from the eigenvectors of the Gram matrix W^T W whose eigenvalues pass _GRAM_TOL of the
+    largest, each scaled by its eigenvalue^-1/2. The hats restricted to the copper can coincide or depend on one
+    another where little copper lies under several of them (path_pad_over_own_pour at 0.05 mm: two hats on the one
+    plaquette of a via disc's sliver past its pad carry the same three link currents), and the Galerkin operator of
+    dependent functions is singular; that of a basis of the same span is the same correction, Q T (T^T A_c T)^-1
+    T^T Q^T = Q A_c^-1 Q^T where the functions are independent."""
+    gram = (cx.T @ cx + cy.T @ cy).toarray() * float(_W_F @ _W_F)
+    ev, v = np.linalg.eigh(gram)
+    keep = ev > _GRAM_TOL * ev[-1]
+    return v[:, keep] / np.sqrt(ev[keep])
+
+
 class _TwoLevel:
     """The two-level preconditioner: the near-field blocks' P1 (_Precond) and a Galerkin coarse correction,
     P = P1 + Q (A_c^-1 - COARSE_ALPHA At_c^-1) Q^T, Q = W[cot] the coarse functions' loop currents (W = M Q: they are
@@ -384,24 +401,30 @@ class _TwoLevel:
     near-field blocks (_near), whose loop-space inverse P1 is. P1 alone over-weights the smooth, long-range modes (it
     leaves out the kernel's far part: the Ritz values of P1 A reach about 100 on the p4 window, on layer-balanced
     sheet currents), and adding A_c^-1 cannot take that back; the difference replaces P1's coarse part (the share
-    COARSE_ALPHA of At_c^-1) by the exact one, one matvec an iteration. The coarse functions: _coarse_space."""
+    COARSE_ALPHA of At_c^-1) by the exact one, one matvec an iteration. The coarse functions: _coarse_space, the
+    correction taken on an orthonormal basis of their span (_basis; coarse: its size)."""
 
     def __init__(self, sysm: _System, near: _Precond):
         self.near = near
         self.loops = sysm.loops
         cx, cy, lay, self.k = _coarse_space(sysm)
-        self.coarse = lay.size
+        self._n = lay.size
+        self.coarse = 0
         self._cx, self._cy = cx.tocsr(), cy.tocsr()
         self._cxt, self._cyt = cx.T.tocsr(), cy.T.tocsr()
         self._nlx, self._nly = cx.shape[0], cy.shape[0]
         z = near.z if near.z is not None else _near(sysm, True)[1]
         near.z = None
-        if not self.coarse:
+        if not self._n:
             return
+        self._t = _basis(cx, cy)
+        self.coarse = self._t.shape[1]
         ac = _galerkin(sysm, cx, cy, lay)
         wz = self.w[:-1]
         at = (wz.T @ (z @ wz)).toarray()
         del z, wz
+        t = self._t
+        ac, at = t.T @ ac @ t, t.T @ at @ t
         self._lu, self._lut = lu_factor(ac, check_finite=False), lu_factor(at, check_finite=False)
 
     @property
@@ -409,7 +432,7 @@ class _TwoLevel:
         """W (branches, coarse functions): the coarse functions' branch currents."""
         wf = sp.csr_matrix(_W_F[:, None])
         rest = self.loops.nb - 3 * (self._nlx + self._nly)
-        return sp.vstack([sp.kron(self._cx, wf), sp.kron(self._cy, wf), sp.csr_matrix((rest, self.coarse))],
+        return sp.vstack([sp.kron(self._cx, wf), sp.kron(self._cy, wf), sp.csr_matrix((rest, self._n))],
                          format="csr")
 
     def apply(self, r: np.ndarray) -> np.ndarray:
@@ -420,8 +443,9 @@ class _TwoLevel:
         x = self.near.apply_branches(s)
         if self.coarse:
             a, b = 3 * self._nlx, 3 * (self._nlx + self._nly)
-            rc = self._cxt @ (s[:a].reshape(-1, 3) @ _W_F) + self._cyt @ (s[a:b].reshape(-1, 3) @ _W_F)
+            rc = self._t.T @ (self._cxt @ (s[:a].reshape(-1, 3) @ _W_F) + self._cyt @ (s[a:b].reshape(-1, 3) @ _W_F))
             y = lu_solve(self._lu, rc, check_finite=False) - COARSE_ALPHA * lu_solve(self._lut, rc, check_finite=False)
+            y = self._t @ y
             x[:a] += ((self._cx @ y)[:, None] * _W_F).ravel()
             x[a:b] += ((self._cy @ y)[:, None] * _W_F).ravel()
         return x

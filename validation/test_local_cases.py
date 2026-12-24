@@ -140,6 +140,22 @@ def test_the_audit_tracks_are_drawn_at_their_width(key):
     assert all(abs(d.error) <= peec.WIDTH_TOL for d in peec.drawn_widths(wboard, wspec, peec.G_DEFAULT_M)), key
 
 
+def test_pad_over_own_pour_coarse_functions_depend():
+    """Fix round 2, F2: path_pad_over_own_pour at 0.05 mm raised NotConverged (the true residual 1e9 after 400
+    iterations) because two of its coarse functions coincide: hats on the one plaquette of the GND via disc's sliver
+    past C1:2's left edge (F.Cu, x -1.475 mm, y -0.2 mm) carry the same three link currents, so the Galerkin A_c of
+    the functions is singular (krylov._basis: the correction is taken on a basis of their span)."""
+    from emsolver.pdn.plane.local import krylov
+
+    wboard, wspec = _deck(REFS["path_pad_over_own_pour"])
+    grid = peec._grid(wboard, wspec, peec.G_DEFAULT_M)
+    sysm = peec._System(grid, peec._network(wboard, wspec, grid), 2 * math.pi * peec.F_FASTHENRY)
+    cx, cy, lay, _ = krylov._coarse_space(sysm)
+    ev = np.linalg.eigvalsh((cx.T @ cx + cy.T @ cy).toarray())
+    assert ev[0] < 1e-12 * ev[-1] < ev[1]
+    assert krylov._basis(cx, cy).shape[1] == lay.size - 1
+
+
 def test_the_reference_rule():
     """design §8.2 (deck_references.reference): a case's reference is its _fine deck's value only where that is
     recorded and moved FastHenry by more than FINE_MOVE against the deck's own, the deck's own otherwise."""

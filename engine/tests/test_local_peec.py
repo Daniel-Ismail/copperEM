@@ -27,7 +27,7 @@ from emsolver.model import (
     Zone,
 )
 from emsolver.pdn.plane.cavities import find_cavities
-from emsolver.pdn.plane.local import kernels, peec, window
+from emsolver.pdn.plane.local import kernels, krylov, peec, window
 from scipy.special import roots_legendre
 from shapely import affinity
 from shapely.geometry import Point, Polygon, box
@@ -688,6 +688,38 @@ def test_two_level_preconditioner_is_divergence_free():
     rng = np.random.default_rng(1)
     xp = pre.apply(rng.standard_normal(lp.n) + 1j * rng.standard_normal(lp.n))
     assert np.abs(a @ xp).max() <= 1e-12 * np.abs(xp).max()
+
+
+def test_two_level_coarse_space_is_a_basis(monkeypatch):
+    """The coarse correction is that of the coarse space, span W, whatever functions span it: the hats restricted to
+    the copper can coincide (path_pad_over_own_pour at 0.05 mm: two hats on the one plaquette of a via disc's sliver
+    past its pad carry the same three link currents), and the Galerkin A_c = W^T Z W of dependent functions is
+    singular (its LU's pivots 1e-19 of the largest there; the solve's true residual 1e6 after 400 iterations). With
+    every function given twice, the preconditioner is the same as with each once, its coarse space as large, and
+    the solve converges to the same L."""
+    board, spec = _relief(0.12)
+    once = peec.field_solve(board, spec, G)
+    grid = peec._grid(board, spec, G)
+    net = peec._network(board, spec, grid)
+    sysm = peec._System(grid, net, 2 * math.pi * peec.F_FASTHENRY)
+    pre1 = peec._TwoLevel(sysm, peec._Precond(sysm, blocks=True))
+    real = krylov._coarse_space
+
+    def twice(s):
+        cx, cy, lay, k = real(s)
+        return sp.hstack([cx, cx], format="csc"), sp.hstack([cy, cy], format="csc"), np.concatenate([lay, lay]), k
+
+    monkeypatch.setattr(krylov, "_coarse_space", twice)
+    pre2 = peec._TwoLevel(sysm, peec._Precond(sysm, blocks=True))
+    assert pre2.coarse == pre1.coarse > 0
+    rng = np.random.default_rng(2)
+    r = rng.standard_normal(sysm.loops.n) + 1j * rng.standard_normal(sysm.loops.n)
+    x1, x2 = pre1.apply(r), pre2.apply(r)
+    assert np.isfinite(x2).all()
+    assert np.abs(x2 - x1).max() <= 1e-8 * np.abs(x1).max()
+    two = peec.field_solve(board, spec, G)
+    assert two.coarse == once.coarse
+    assert abs(two.l - once.l) <= 10 * peec.RESID_TOL * abs(once.l)
 
 
 def _big_plates(size_mm: float):
