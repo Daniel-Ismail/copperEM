@@ -174,6 +174,9 @@ class Port:
     connection: str = "vias"  # how it reaches the planes: "vias", "on_plate" (its nodes are its pads: rule A), "path"
     relief: tuple[str, ...] = ()  # a port's pads (numbers) on a thermal relief of their plate (any connection form):
     # the relief form, not signed off (paths.find_reliefs, rulings R8.7, R8.11, R10.2)
+    plate_pads: tuple[str, ...] = ()  # a part with no body strip: its pads (numbers) lying on their plate on its
+    # mounting layer, not in `relief`: the plate-pad form, not signed off
+    # (paths.find_plate_pads)
 
 
 @dataclass(frozen=True)

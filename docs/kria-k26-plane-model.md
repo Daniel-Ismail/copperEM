@@ -272,6 +272,20 @@ the real plates of every cavity of the rail. All three are above f_max.
    low-frequency values above lean high.
 6. **Rail copper with no GND plane facing it is not in the plane model** (an UNVALIDATED note each): all of SOM_5V0's
    and PS_3V3's B.Cu copper, and 2 to 5 % of the copper on other layers.
+7. **The plate-pad form reads low, and a rail that holds it is not signed off; no Kria port is in it.** A part with
+   no body strip (more than two pads: an IC, a connector, a regulator with GND pins) whose rail or GND pad lies on its
+   plate on the part's mounting layer, whatever its vias or plated hole, reads 15 to 55 % low against FastHenry
+   (`validation/test_path_cases.py`: path_plate_pad_p112 −14.8 %, path_plate_pad_p2 −29.2 %, path_plate_pad_p3
+   −44.3 %, path_plate_pad_p4 −55.1 %, and path_plate_pad_p4_via_in2 −43.7 %, p4 with a via in the pad into a deeper
+   plate of its net: no measured via clears the form): the 2D model has no term for the plate copper from such a pad
+   to where the return current enters the planes. The run flags such a part with a CAUTION that names the miss
+   (`plate_pads` on its port), and its rail is never PASS: NOT SIGNED OFF with that reason, unless it fails. A part
+   with exactly two pads, one on each net, carries its body strip, which covers the form, and is not flagged. On Kria
+   the parts with more than two pads that the plane run keeps are J_SOM240_1 (SOM_5V0's load, whose 5 V pads C59, C60
+   and D60 are off the plate, in the relief form, item 1), U17 (the load of PS_3V3 and of PS_1V2) and J12 (PS_3V3's
+   load, on B.Cu): none of them has a rail or GND pad lying on its plate on its layer, and `test_kria_k26.py` pins
+   that no port is flagged. The regulators' links R161, R162 and R156 have no GND pad, so the form does not apply to
+   them.
 
 ## Pours over a facing plane that the model treats as islands
 

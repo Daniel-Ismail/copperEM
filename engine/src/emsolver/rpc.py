@@ -1399,7 +1399,8 @@ def _pdn_wire(b: Board, spec: RailSpec, r: PdnResult, findings: list[dict], note
     """pdn.run's and pdn.result's result for r (docs/rpc.md): the fields of either model, then the plane model's (empty
     or null for the legacy model). share and z_elem are the result's model's: the plane model's elements and its own
     current shares (PdnResult.shares), or the legacy lumped network's. `hold` is report.pdn_hold_reasons of r on the
-    board (the report's own reasons and words, ruling R10.3), each port's `relief` its pads in the relief form."""
+    board (the report's own reasons and words, ruling R10.3), each port's `relief` its pads in the relief form and, on
+    a port in the plate-pad form only (as its PdnResult row), `plate_pads` those pads."""
     if r.model == "2d":
         share = r.shares
         z_elem = plane_element_impedances(r.f, r.decaps, r.vrm, r.cavities)
@@ -1421,7 +1422,8 @@ def _pdn_wire(b: Board, spec: RailSpec, r: PdnResult, findings: list[dict], note
             "model": r.model,
             "ports": [{"name": p["name"], "kind": p["kind"], "ref": p["ref"], "at_mm": list(p["xy_mm"]),
                        "layer": p["layer"], "n_vias": p["n_vias"], "connection": p["connection"],
-                       "relief": list(p.get("relief", ())), **{k: p[k] for k in PATH_FIELDS if k in p}}
+                       "relief": list(p.get("relief", ())), **{k: p[k] for k in PATH_FIELDS if k in p},
+                       **({"plate_pads": list(p["plate_pads"])} if p.get("plate_pads") else {})}
                       for p in r.ports],
             "effectiveness": [dict(e) for e in r.effectiveness],
             "quality": None if q is None else {

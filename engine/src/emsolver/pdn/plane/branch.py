@@ -366,12 +366,19 @@ def _own_side(port: Port, g: _Near, att: list[_Leg], mounts: dict[str, PadMount]
     return Branches(port.name, mat, False, False, None, body_h)
 
 
+def is_two_pad(pads: list[Pad], net: str, ref_net: str) -> bool:
+    """Whether a part with pads `pads` (all of them) is a two-pad part: exactly two pads, one on `net` and one on
+    `ref_net` (module docstring, Body). Such a part carries its body strip (_body_h) and the two-pad mounting (_Near);
+    any other part has neither (and paths.find_plate_pads flags it where a pad of it lies on its plate)."""
+    return len(pads) == 2 and {p.net for p in pads} == {net, ref_net}
+
+
 def _body_h(pads: list[Pad], net: str, ref_net: str, h_s: float) -> float:
     """The two-pad body strip of a part with pads `pads` (module docstring, Body): L'(w, h_s) x pad pitch, w the
-    narrower pad's width across the pad-to-pad axis (mounting._pad_mount's pad width); 0 for any other part. The one
-    computation of it for every port form (a vias port's and a mixed port's at their _Near.h_s, a port with no node's
-    at _facing_h)."""
-    if len(pads) != 2 or {p.net for p in pads} != {net, ref_net}:
+    narrower pad's width across the pad-to-pad axis (mounting._pad_mount's pad width); 0 for any other part
+    (is_two_pad). The one computation of it for every port form (a vias port's and a mixed port's at their _Near.h_s,
+    a port with no node's at _facing_h)."""
+    if not is_two_pad(pads, net, ref_net):
         return 0.0
     (x0, y0), (x1, y1) = (p.center for p in pads)
     axis = (x1 - x0, y1 - y0)
@@ -417,7 +424,7 @@ class _Near:
         self.near = c.upper if self.far == c.lower else c.lower
         self.far_net, self.near_net = _plate_net(c, self.far, net, ref_net), _plate_net(c, self.near, net, ref_net)
         self.h_s = st.z_between(self.side, self.near) or st.z_between(self.side, self.far)
-        self.two_pad = len(self.pads) == 2 and {p.net for p in self.pads} == {net, ref_net}
+        self.two_pad = is_two_pad(self.pads, net, ref_net)
         # R20.5: a two-pad part's escape ends half a barrel radius short of its via's centre (escape_strip_m)
         self.strip = escape_strip_m if self.two_pad else (lambda e, _r: e)
 
