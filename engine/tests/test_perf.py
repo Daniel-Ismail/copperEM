@@ -426,10 +426,17 @@ def _local_budget(build) -> dict:
     return {**got, "wall": wall, "peak": peak}
 
 
+# Ruling R4.2: the 5 s target is missed. The window's measured median (4 runs on 4 cores, FastHenry not running: 7.48,
+# 7.58, 7.71, 7.77 s) sets a regression ceiling of 1.5 times it in its place; 400 MB stays.
+LOCAL_P4_MEDIAN_S = 7.65
+
+
 @pytest.mark.perf
 def test_local_p4_window_under_budget():
     """The local field solve's budget (design 2026-12-23-plate-field-solve §6, §3: 5 s and 400 MB a port) on the p4
-    deck's window (path_plate_pad_p4, C1's port, window_board with its body) at its grid_pitch, on 4 cores."""
+    deck's window (path_plate_pad_p4, C1's port, window_board with its body) at its grid_pitch, on 4 cores. Target 5 s
+    missed: measured 7.65 s (LOCAL_P4_MEDIAN_S: 37424 cells, 65 iterations, 271 MB); the wall time is held to 1.5
+    times that (ruling R4.2), the peak to 400 MB."""
     from emsolver.pdn.mounting import load_cases
     from emsolver.pdn.plane import paths
     from emsolver.pdn.plane.local import window
@@ -443,4 +450,5 @@ def test_local_p4_window_under_budget():
         return window.window_board(board, spec, cavs, ports[0], True, islands=islands)
 
     got = _local_budget(build)
-    assert got["wall"] <= 5.0 and got["peak"] <= 400e6, got
+    print(f"target 5 s missed: measured {got['wall']:.2f} s")
+    assert got["wall"] <= 1.5 * LOCAL_P4_MEDIAN_S and got["peak"] <= 400e6, got

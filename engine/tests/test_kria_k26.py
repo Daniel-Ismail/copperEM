@@ -347,12 +347,19 @@ def _som_rail(board, project, monkeypatch, net: str = "SOM_5V0"):
 _INFO_CELLS = 200_000
 
 
+# Ruling R4.2: the 5 s target is missed. The window's measured median (4 runs on 4 cores, FastHenry not running: 11.72,
+# 11.75, 11.79, 12.05 s) sets a regression ceiling of 1.5 times it in its place; 400 MB stays.
+LOCAL_SOM_MEDIAN_S = 11.77
+
+
 @pytest.mark.perf
 def test_local_som_connector_window_under_budget(board, project, monkeypatch):
     """The local field solve's budget (design 2026-12-23-plate-field-solve §6, §3: 5 s and 400 MB a port) on
     J_SOM240_1's window (test_som_connector_window's, no body) at its grid_pitch, on 4 cores: the window, its pitch
-    and the solve timed (test_perf._local_budget). Also printed, for information (not a gate: a window past MAX_CELLS
-    is out of envelope): SOM_5V0's C115, a two-pad decap on the island IGND.0, with its body."""
+    and the solve timed (test_perf._local_budget). Target 5 s missed: measured 11.77 s (LOCAL_SOM_MEDIAN_S: 45552
+    cells, 83 iterations, 304 MB); the wall time is held to 1.5 times that (ruling R4.2), the peak to 400 MB. Also
+    printed, for information (not a gate: a window past MAX_CELLS is out of envelope): SOM_5V0's C115, a two-pad
+    decap on the island IGND.0, with its body."""
     from emsolver.pdn.plane.local import peec
     from emsolver.pdn.plane.local.window import window_board
     from test_perf import _local_budget
@@ -373,7 +380,27 @@ def test_local_som_connector_window_under_budget(board, project, monkeypatch):
                 print(f"C115 (information): {info}")
         except Exception as e:  # noqa: BLE001 -- information only
             print(f"C115 (information): {type(e).__name__}: {e}")
-    assert got["wall"] <= 5.0 and got["peak"] <= 400e6, got
+    print(f"target 5 s missed: measured {got['wall']:.2f} s")
+    assert got["wall"] <= 1.5 * LOCAL_SOM_MEDIAN_S and got["peak"] <= 400e6, got
+
+
+def test_preconditioners_agree(board, project, monkeypatch):
+    """J_SOM240_1's window (test_local_som_connector_window_under_budget's) solved with the two-level preconditioner
+    (the default) and with the near-field blocks alone (precond="near", the reference): the same L within 10
+    RESID_TOL, the two-level in fewer iterations."""
+    from emsolver.pdn.plane.local import peec
+    from emsolver.pdn.plane.local.window import window_board
+
+    spec, cavities, ports, islands = _som_rail(board, project, monkeypatch)
+    som = next(p for p in ports if p.name == "J_SOM240_1")
+    wb, ws = window_board(board, spec, cavities, som, False, islands=islands)
+    g = peec.grid_pitch(wb, ws)
+    near = peec.field_solve(wb, ws, g, precond="near")
+    two = peec.field_solve(wb, ws, g)
+    print(f"J_SOM240_1: near {near.l * 1e12:.6f} pH in {near.iterations}, two-level {two.l * 1e12:.6f} pH in "
+          f"{two.iterations} ({two.coarse} coarse functions)")
+    assert abs(two.l - near.l) <= 10 * peec.RESID_TOL * abs(near.l)
+    assert two.iterations < near.iterations
 
 
 def test_b_cu_decap_window(board, project, monkeypatch):

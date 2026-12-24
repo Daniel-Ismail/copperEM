@@ -13,6 +13,7 @@ import math
 
 import numpy as np
 import pytest
+import scipy.sparse as sp
 import shapely
 from emsolver.constants import C0, MU0, PLATING_DEFAULT_M
 from emsolver.model import (
@@ -470,7 +471,7 @@ def _microstrip(w: float, h: float, length: float):
     return board, _spec(board, ["C1:1"], ["C1:2"], ["F.Cu", "In1.Cu"], shorts=[short], cavities=cavs)
 
 
-@pytest.mark.xfail(strict=True, reason="BLOCKED, Task 4 report: at g = 0.05 mm with 35 um copper L' reads +10.1, +7.5, +6.1, +5.2 % over Hammerstad-Jensen (w/h 0.5, 1, 2, 5). The share the 3-filament thickness split (filament_split, the decks' nhinc=3 rh=2) adds, t / 4 to the separation (+4.4 %), and the width's discretisation: at 10 GHz +4.2 % (w/h 5); 10 um copper +2.3 % (w/h 5), +4.4 % at g 0.05 and +2.9 % at g 0.025 (w/h 1). The tolerance is the brief's; the comparison awaits a decision")
+@pytest.mark.xfail(strict=True, reason="Ruling R4.3, a measured gap, the tolerance kept: at g = 0.05 mm with 35 um copper L' reads +10.1, +7.5, +6.1, +5.2 % over Hammerstad-Jensen (w/h 0.5, 1, 2, 5). The cause is the decks' discretisation, which this solve shares: their 3-filament thickness split (filament_split, nhinc=3 rh=2) puts t / 4 on the separation (+4.4 %), the grid across the width the rest (10 um copper +2.3 % at w/h 5; w/h 1 +4.4 % at g 0.05, +2.9 % at g 0.025). FastHenry's own pair decks, of the same split, read +17.8 and +21.7 % over the via pair's closed form (test_via_pair_in_a_plate_pair)")
 @pytest.mark.parametrize("w_over_h", [0.5, 1, 2, 5])
 def test_microstrip_over_a_plane(w_over_h):
     """L' of a microstrip h = 0.2 mm over a plane (_microstrip), w / h in {0.5, 1, 2, 5}: (L(20 mm) - L(10 mm)) / 10
@@ -512,7 +513,7 @@ def _via_pair(s_over_r: float):
     return board, _spec(board, ["V1:1"], ["R1:1"], ["F.Cu", "In1.Cu"], shorts=[short], cavities=cavs), s * MM, r * MM
 
 
-@pytest.mark.xfail(strict=True, reason="BLOCKED, Task 4 report: 35.39 and 69.82 pH (s/r 2.5, 5) against the closed form's 27.73 and 62.67 (+27.6, +11.4 %); FastHenry's pair decks of this geometry (pair_2p5, pair_5) read 33.75 and 73.80 pH (+21.7, +17.8 % over it): the closed form leaves out the plates' thickness, the antipad and the ring contact. The tolerance is the brief's; the comparison awaits a decision")
+@pytest.mark.xfail(strict=True, reason="Ruling R4.3, a measured gap, the tolerance kept: 35.39 and 69.82 pH (s/r 2.5, 5, g = 0.05 mm) against the closed form's 27.73 and 62.67 (+27.6, +11.4 %). The cause is the decks' discretisation, which this solve shares: the plates' 3-filament thickness split and the grid at the antipad and the ring contact, none of them in the closed form. FastHenry's own decks of this geometry (pair_2p5, pair_5) share them and read 33.75 and 73.80 pH, +21.7 and +17.8 % over it; test_via_pair_against_fasthenry holds this solve to them")
 @pytest.mark.parametrize("s_over_r", [2.5, 5.0])
 def test_via_pair_in_a_plate_pair(s_over_r):
     """A via pair across a plate pair (_via_pair) against the two-cylinder (mu0 d / pi) acosh(s / 2r), d the cavity,
@@ -520,6 +521,43 @@ def test_via_pair_in_a_plate_pair(s_over_r):
     board, spec, s, r = _via_pair(s_over_r)
     want = MU0 * PAIR["cavity_mm"] * MM / math.pi * math.acosh(s / (2 * r))
     assert peec.field_l(board, spec, peec.G_DEFAULT_M) == _approx(want, rel=0.02)
+
+
+def _pair_reference(name: str) -> float:
+    """FastHenry's recorded L (H) of make_cases' pair deck `name` (mount_l_cases.json "pair_cases"): its <name>_fine
+    deck's (fh_scale 0.5) where that is recorded, the deck's own otherwise."""
+    from emsolver.pdn.mounting import load_cases
+
+    got = {c["geometry"]["name"]: c["reference_h"] for c in load_cases()["pair_cases"]}
+    return got.get(f"{name}_fine", got[name])
+
+
+def _recorded_pairs() -> set[str]:
+    from emsolver.pdn.mounting import load_cases
+
+    return {c["geometry"]["name"] for c in load_cases()["pair_cases"]}
+
+
+# Ruling R4.3, a measured miss, the tolerance kept: pair_5 reads -5.39 % at g = 0.05 mm (69.82 against 73.80 pH) and
+# -4.60 % at 0.025 mm (70.41 pH, 120 iterations, 114 s): the solve moves +0.84 % a halving of g. The deck's own
+# convergence is pair_5_fine (make_cases.PENDING: pair_5 at a 0.025 mm mesh), which the test reads once it is recorded;
+# the mark then comes off by itself. strict: it has to come off when the case passes.
+PAIR_5_PENDING = pytest.mark.xfail("pair_5_fine" not in _recorded_pairs(), strict=True,
+                                   reason="R4.3 pair_5: -5.39 % at g 0.05 mm, -4.60 % at 0.025 mm (5 % allowed); "
+                                          "the deck's convergence awaits pair_5_fine")
+
+
+@pytest.mark.parametrize("name, s_over_r", [("pair_2p5", 2.5), pytest.param("pair_5", 5.0, marks=PAIR_5_PENDING)])
+def test_via_pair_against_fasthenry(name, s_over_r):
+    """The via pair (_via_pair: make_cases' PAIR_COMMON geometry in 10 x 10 mm plates) against FastHenry's recorded
+    pair decks of that geometry (pair_2p5, pair_5; their _fine deck where recorded), within 5 % (the field solver
+    against the decks, design §8.2), at G_DEFAULT_M, the decks' mesh. Measured: pair_2p5 +4.87 % (35.39 against
+    33.75 pH; -0.77 % at 0.025 mm, where the 0.175 mm antipad and the 0.05 mm gap to the return barrel are resolved:
+    grid_pitch has no pitch for it, a feature below 2 G_MIN_M); pair_5 -5.39 % (PAIR_5_PENDING)."""
+    board, spec, _, _ = _via_pair(s_over_r)
+    got, want = peec.field_l(board, spec, peec.G_DEFAULT_M), _pair_reference(name)
+    print(f"{name}: field {got * 1e12:.3f} pH, FastHenry {want * 1e12:.3f} pH ({(got / want - 1) * 100:+.2f} %)")
+    assert got == _approx(want, rel=0.05)
 
 
 def _relief(gap: float) -> tuple[Board, window.WindowSpec]:
@@ -540,6 +578,147 @@ def _relief(gap: float) -> tuple[Board, window.WindowSpec]:
     cavs, _ = find_cavities(board, "VDD", "GND", fringing=False)
     short = window.Short((-3 * MM, 0.0), cavs[0].index, 0.15 * MM + PLATING_DEFAULT_M)
     return board, _spec(board, ["C1:1"], ["C1:2"], ["F.Cu", "In1.Cu"], shorts=[short], cavities=cavs)
+
+
+def _loop_board():
+    """test_rectangular_loop's loop (its board and spec)."""
+    w = 0.2
+    outer, inner = box(-w / 2, -w / 2, 10 + w / 2, 5 + w / 2), box(w / 2, w / 2, 10 - w / 2, 5 - w / 2)
+    loop = affinity.scale(outer.difference(inner).difference(box(4.95, -1, 5.05, 1)), MM, MM, origin=(0, 0))
+    board = _board(_stack(("F.Cu", T_CU)), (-0.5, -0.5, 10.5, 5.5), ["VDD"], [_fill("VDD", "F.Cu", loop)],
+                   [_rect_pad("P1", "1", "VDD", "F.Cu", 4.925, 0, 0.05, w),
+                    _rect_pad("P1", "2", "VDD", "F.Cu", 5.075, 0, 0.05, w)])
+    return board, _spec(board, ["P1:1"], ["P1:2"], ["F.Cu"])
+
+
+def _p4_window():
+    """The p4 deck's window (path_plate_pad_p4, C1's port, window_board with its body): test_perf's budget window."""
+    from emsolver.pdn.mounting import load_cases
+    from emsolver.pdn.plane import paths
+    from emsolver.pdn.plane.validated import _path_ports
+
+    case = next(c for c in load_cases()["path_cases"] if c["geometry"]["name"] == "path_plate_pad_p4")
+    board, spec, cavs, every, _, islands = _path_ports(case)
+    ports, _ = paths.find_reliefs(board, spec, cavs, every[:len(case["geometry"]["ports"])], islands)
+    return window.window_board(board, spec, cavs, ports[0], True, islands=islands)
+
+
+_AGREE = {
+    "loop": (lambda: _loop_board(), 1e3),
+    "microstrip": (lambda: _microstrip(0.2, 0.2, 10), peec.F_FASTHENRY),
+    "via_pair": (lambda: _via_pair(2.5)[:2], peec.F_FASTHENRY),
+    "relief": (lambda: _relief(0.12), peec.F_FASTHENRY),
+    "p4": (_p4_window, peec.F_FASTHENRY),
+}
+
+
+@pytest.mark.parametrize("case", list(_AGREE))
+def test_preconditioners_agree(case):
+    """The two-level preconditioner (the default, PRECONDITIONER) and the near-field blocks alone (precond="near",
+    the reference) solve one system: the same L within 10 RESID_TOL on the unit cases and the p4 window; on the p4
+    window the two-level in fewer iterations (at 1 kHz the loop's near-field blocks, its resistance, take 2
+    iterations alone and 3 with the correction)."""
+    build, f = _AGREE[case]
+    board, spec = build()
+    assert peec.PRECONDITIONER == "two_level"
+    near = peec.field_solve(board, spec, peec.G_DEFAULT_M, f, precond="near")
+    two = peec.field_solve(board, spec, peec.G_DEFAULT_M, f)
+    print(f"{case}: near {near.l * 1e12:.6f} pH in {near.iterations}, two-level {two.l * 1e12:.6f} pH in "
+          f"{two.iterations} ({two.coarse} coarse functions)")
+    assert (near.precond, two.precond) == ("near", "two_level")
+    assert abs(two.l - near.l) <= 10 * peec.RESID_TOL * abs(near.l)
+    assert case != "p4" or two.iterations < near.iterations
+
+
+def test_preconditioner_is_checked():
+    board, spec = _loop_board()
+    with pytest.raises(ValueError, match="preconditioner"):
+        peec.field_solve(board, spec, peec.G_DEFAULT_M, 1e3, precond="multigrid")
+
+
+def test_two_level_preconditioner_is_divergence_free():
+    """The coarse correction's branch currents (W y: stream-function hats, hole loops, pad loops) satisfy KCL, so the
+    two-level preconditioner's do; its restriction is W's transpose on the cotree (the Galerkin pair of M W[cot] =
+    W)."""
+    board, spec = _relief(0.12)
+    grid = peec._grid(board, spec, G)
+    net = peec._network(board, spec, grid)
+    sysm = peec._System(grid, net, 2 * math.pi * peec.F_FASTHENRY)
+    pre = peec._TwoLevel(sysm, peec._Precond(sysm))
+    assert pre.coarse > 0
+    lp = sysm.loops
+    nb = net.n_branches
+    a = sp.csr_matrix((np.concatenate([np.ones(nb), -np.ones(nb)]),
+                       (np.concatenate([net.tail, net.head]), np.concatenate([np.arange(nb)] * 2))),
+                      shape=(net.n_nodes, nb))
+    w = pre.w.toarray()
+    assert np.abs(a @ w).max() <= 1e-12 * np.abs(w).max()
+    m = np.column_stack([lp.currents(w[lp.cot, k]) for k in range(0, w.shape[1], max(1, w.shape[1] // 7))])
+    assert np.abs(m - w[:, ::max(1, w.shape[1] // 7)]).max() <= 1e-12 * np.abs(w).max()
+    rng = np.random.default_rng(1)
+    xp = pre.apply(rng.standard_normal(lp.n) + 1j * rng.standard_normal(lp.n))
+    assert np.abs(a @ xp).max() <= 1e-12 * np.abs(xp).max()
+
+
+def _big_plates(size_mm: float):
+    """Two size_mm square plates 0.1 mm apart (VDD on F.Cu, GND on In1), a 0.4 mm pad pair at the centre, a short
+    1 mm away: a window far past the memory limit at G_MIN_M."""
+    h = size_mm / 2
+    board = _board(_stack(("F.Cu", T_CU), ("In1.Cu", T_CU), gaps=(0.1 * MM,)), (-h, -h, h, h), ["VDD", "GND"],
+                   [_fill("VDD", "F.Cu", box(-h * MM, -h * MM, h * MM, h * MM).difference(
+                       box(0.6 * MM, -0.2 * MM, 1.2 * MM, 0.2 * MM))),
+                    _fill("GND", "In1.Cu", box(-h * MM, -h * MM, h * MM, h * MM))],
+                   [_rect_pad("C1", "1", "VDD", "F.Cu", 0, 0, 0.4, 0.4),
+                    _rect_pad("C1", "2", "GND", "F.Cu", 0.9, 0, 0.2, 0.2)],
+                   [Via("GND", (0.9 * MM, 0.0), 0.2 * MM, 0.1 * MM, ("F.Cu", "In1.Cu"))])
+    cavs, _ = find_cavities(board, "VDD", "GND", fringing=False)
+    short = window.Short((-1 * MM, 0.0), cavs[0].index, 0.15 * MM + PLATING_DEFAULT_M)
+    return board, _spec(board, ["C1:1"], ["C1:2"], ["F.Cu", "In1.Cu"], shorts=[short], cavities=cavs)
+
+
+def test_memory_limit_refuses_before_allocating():
+    """R4.4: a window whose estimated peak memory passes MEM_LIMIT (6 GB) is refused with ValueError naming the
+    estimate, before its grid is drawn (100 x 100 mm plates at G_MIN_M: 1.3e8 cells; traced memory stays under 50 MB);
+    so is a kernel table, a dense operator or a Convolver of a grid that large."""
+    import tracemalloc
+
+    assert peec.MEM_LIMIT == 6e9
+    board, spec = _big_plates(100.0)
+    tracemalloc.start()
+    try:
+        with pytest.raises(ValueError, match=r"estimated peak memory [0-9.]+ GB.*6 GB"):
+            peec.field_solve(board, spec, peec.G_MIN_M)
+        with pytest.raises(ValueError, match="estimated peak memory"):
+            peec.field_l(board, spec, peec.G_MIN_M)
+        fz, ft = np.array([0.0, -0.1 * MM]), np.array([T_CU, T_CU])
+        with pytest.raises(ValueError, match="estimated peak memory"):
+            peec.kernel_table(G, (8000, 8000), fz, ft)
+        big = np.broadcast_to(np.float64(1.0), (2, 2, 2 * 6000 - 1, 2 * 6000 - 1))
+        with pytest.raises(ValueError, match="estimated peak memory"):
+            peec.Convolver(big, (6000, 6000))
+        with pytest.raises(ValueError, match="estimated peak memory"):
+            peec.dense(np.broadcast_to(np.float64(1.0), (2, 2, 599, 599)), (300, 300))
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert peak < 50e6, peak
+
+
+def test_memory_estimate_covers_the_solve():
+    """The estimate (peak_bytes) bounds the solve's traced peak memory on the relief window, and is within 4 times
+    of it (a useful bound, not a blanket refusal)."""
+    import tracemalloc
+
+    board, spec = _relief(0.12)
+    est = peec.peak_bytes(board, spec, G)
+    tracemalloc.start()
+    try:
+        peec.field_solve(board, spec, G)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    print(f"relief window: estimate {est / 1e6:.1f} MB, traced peak {peak / 1e6:.1f} MB")
+    assert peak <= est <= 4 * peak
 
 
 def test_grid_pitch():
