@@ -398,6 +398,17 @@ def _resolves(geoms: list, bbox, r: float) -> bool:
     return True
 
 
+def features(wboard: Board, wspec: WindowSpec) -> list[list]:
+    """The window's copper as grid_pitch tests it (_resolves): per layer of W, its copper of each net (in the board's
+    net order), and the body's strip (wspec.body) as a layer of its own. The one collection of it: the envelope's
+    smallest feature (correct.smallest_feature) reads it too."""
+    geoms = _layer_copper(wboard, wspec)
+    layers = [[geoms[(n, net)] for net in wboard.nets if (n, net) in geoms] for n in wspec.layers]
+    if wspec.body is not None:
+        layers.append([_body_strip(wspec)])
+    return layers
+
+
 def grid_pitch(wboard: Board, wspec: WindowSpec) -> float | None:
     """The largest of G_STEPS at most half the smallest copper feature or gap in W (§6): a relief gap, a clearance,
     a spoke, the body's width; None where G_MIN_M is not (the port is out of envelope). A feature or gap narrower
@@ -409,10 +420,7 @@ def grid_pitch(wboard: Board, wspec: WindowSpec) -> float | None:
     only where it lies on a cell centre), so a width off it up to one cell off, under g (a track of 2.5 cells is
     drawn 2 or 3). What that costs is checked offline, not here: §8.5's convergence gate
     (on every validation case, dL moves at most 3 % of L_2D(W) from g to g / 2; Task 7)."""
-    geoms = _layer_copper(wboard, wspec)
-    layers = [[geoms[(n, net)] for net in wboard.nets if (n, net) in geoms] for n in wspec.layers]
-    if wspec.body is not None:
-        layers.append([_body_strip(wspec)])
+    layers = features(wboard, wspec)
     for g in G_STEPS:
         if _resolves(layers, wspec.bbox, g * (1 - 1e-6)):
             return g

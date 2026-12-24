@@ -51,8 +51,8 @@ record is read once per process (clear_cache drops it), by the gate and the enve
 
 The envelope (envelope, §8.5): a port is corrected only where its window's copper layer count and each separation of
 its cavities lie within the range of its kind's validated cases (the record's "envelope"), the window resolves at a
-pitch of peec.G_STEPS (its smallest copper feature or gap at least 2 G_MIN_M: peec.grid_pitch) and its cells at the
-solve's pitch are within peec.MAX_CELLS.
+pitch of peec.G_STEPS (its smallest copper feature or gap at least 2 G_MIN_M: peec.grid_pitch), the solve's pitch is
+no coarser than that one, and its cells at the solve's pitch are within peec.MAX_CELLS.
 
 Units: m, H.
 """
@@ -317,20 +317,11 @@ def local_validated(kind: str) -> tuple[bool, str]:
 
 # ---- the envelope -------------------------------------------------------------------------------------------------
 
-def _features(wboard: Board, wspec: WindowSpec) -> list:
-    """The window's copper per layer (and the body's strip), as peec.grid_pitch tests it."""
-    geoms = peec._layer_copper(wboard, wspec)
-    layers = [[geoms[(n, net)] for net in wboard.nets if (n, net) in geoms] for n in wspec.layers]
-    if wspec.body is not None:
-        layers.append([peec._body_strip(wspec)])
-    return layers
-
-
 def smallest_feature(wboard: Board, wspec: WindowSpec) -> float:
     """The window's smallest copper feature or gap (m): 2 r for the largest r at which peec.grid_pitch's test holds
-    (peec._resolves: an opening or closing by r changes no topology), found by FEATURE_STEPS bisections of a bracket
-    doubled from G_MIN_M until the test fails."""
-    layers = _features(wboard, wspec)
+    (peec._resolves on peec.features' copper, grid_pitch's own: an opening or closing by r changes no topology),
+    found by FEATURE_STEPS bisections of a bracket doubled from G_MIN_M until the test fails."""
+    layers = peec.features(wboard, wspec)
     x0, y0, x1, y1 = wspec.bbox
     lo, hi = 0.0, peec.G_MIN_M
     while peec._resolves(layers, wspec.bbox, hi):
@@ -350,8 +341,9 @@ def separations(wspec: WindowSpec) -> list[float]:
 
 def envelope(wboard: Board, wspec: WindowSpec, g: float | None, kind: str) -> str | None:
     """None where the port's window lies in the `kind` correction's validated envelope (module docstring), else the
-    reason; g the solve's pitch (None: grid_pitch's). The record unreadable, or without the kind's envelope: its
-    reason, as local_validated gives it."""
+    reason; g the solve's pitch (None: grid_pitch's; one coarser than grid_pitch's is out, review M2: §8.5 asks the
+    smallest feature to be at least 2 g). The record unreadable, or without the kind's envelope: its reason, as
+    local_validated gives it."""
     data, why = _recorded()
     if data is None:
         return why
@@ -372,6 +364,9 @@ def envelope(wboard: Board, wspec: WindowSpec, g: float | None, kind: str) -> st
         x = smallest_feature(wboard, wspec)
         return (f"outside the validated envelope: its smallest copper feature is {x * 1e3:.3g} mm, below 2 x "
                 f"{peec.G_MIN_M * 1e3:g} mm")
+    if g is not None and g > pitch:
+        return (f"outside the validated envelope: pitch {g * 1e3:g} mm, coarser than the {pitch * 1e3:g} mm its "
+                f"smallest copper feature allows")
     if peec.cells(wboard, wspec, pitch if g is None else g) > peec.MAX_CELLS:
         return "window too large for the local solve"
     return None

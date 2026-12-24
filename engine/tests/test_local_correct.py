@@ -455,6 +455,36 @@ def test_envelope_reasons(monkeypatch):
     assert correct.envelope(wboard, wspec, peec.G_DEFAULT_M / 2, "multi_pin") == "window too large for the local solve"
 
 
+def test_envelope_refuses_a_coarser_pitch(monkeypatch):
+    """Review M2: a solve's pitch g past grid_pitch's (§8.5: the smallest copper feature at least 2 g) is out of the
+    envelope, though the cells at g fit; g at or under it is in."""
+    _load(monkeypatch, _record([_row("a", "multi_pin")]))
+    monkeypatch.setattr(peec, "MAX_CELLS", 10**7)
+    fine = _case("path_plate_pad_p4", holes=[["F.Cu", -1.56, -0.56, -0.44, 0.56]])  # a 0.06 mm clearance
+    wboard, wspec = _window(fine, False)
+    assert peec.grid_pitch(wboard, wspec) == 0.025e-3
+    assert correct.envelope(wboard, wspec, None, "multi_pin") is None
+    assert correct.envelope(wboard, wspec, 0.025e-3, "multi_pin") is None
+    assert correct.envelope(wboard, wspec, 0.0125e-3, "multi_pin") is None
+    assert correct.envelope(wboard, wspec, 0.05e-3, "multi_pin") == (
+        "outside the validated envelope: pitch 0.05 mm, coarser than the 0.025 mm its smallest copper feature allows")
+
+
+def test_one_copper_collection(monkeypatch):
+    """Review M1: grid_pitch and smallest_feature test one collection of the window's copper, peec.features': each
+    layer's copper of each net, the body's strip as a layer of its own."""
+    wboard, wspec = _window(P4, True)
+    real = peec.features
+    seen = []
+    monkeypatch.setattr(peec, "features", lambda wb, ws: seen.append((wb, ws)) or real(wb, ws))
+    assert peec.grid_pitch(wboard, wspec) == peec.G_DEFAULT_M
+    assert correct.smallest_feature(wboard, wspec) == pytest.approx(0.12 * MM, rel=1e-3)
+    assert len(seen) == 2 and all(wb is wboard and ws is wspec for wb, ws in seen)
+    layers = real(wboard, wspec)
+    assert len(layers) == len(wspec.layers) + 1 and len(layers[-1]) == 1  # the body's strip
+    assert not hasattr(correct, "_features")
+
+
 def test_envelope_fails_closed_without_a_record(monkeypatch):
     wboard, wspec = _window(P4, False)
     _load(monkeypatch, FileNotFoundError("local_cases.json"))
