@@ -85,4 +85,7 @@ else {
 }
 if (Test-Path $dir) { Get-ChildItem $dir -Recurse | Out-Host; throw "the uninstaller left $dir behind" }
 if (-not $zip -and ((Entry) -or (Shortcuts))) { throw 'the uninstaller left its entry in Settings > Apps or the Start menu' }
+foreach ($key in 'HKCU:\Software\Daniel Ismail', 'HKLM:\Software\Daniel Ismail', 'HKCU:\Software\CopperEM', 'HKLM:\Software\CopperEM') {
+  if (Test-Path $key) { throw "the uninstaller left $key behind" }
+}
 'smoke: uninstalled'
