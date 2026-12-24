@@ -195,6 +195,26 @@ def test_gate_edges_are_on_their_coarsest_lattice(name):
         assert all(_on(x, p) and _on(y, p) for x, y in shapely.get_coordinates(geom)), (name, key)
 
 
+@pytest.mark.parametrize(("name", "p_mm"), [(n, p) for n in GATE for p in study.GATE_LEVELS[n]])
+def test_gate_decks_are_the_field_grid(name, p_mm):
+    """Task 2b review M1 (plate-field-solve Task 7, before any scoring): each gate case's conforming deck at each of
+    its levels is the field solver's grid of the case's Board (validation/solver_study.board) at that pitch, as
+    test_conforming_decks_are_the_field_grid has it for the study cases: the same copper cells on every layer and net,
+    the same cells in each pad's contact, each barrel strip's two ends tied to the same cells. The field grid's body
+    layer is left out (the deck draws the body as make_cases.body_lines' strip, test_gate_decks_draw_the_port), and so
+    is the filament total (the body's). Geometry and connectivity only: the grid, its barrels and its network are
+    built, nothing is solved (the held-out decks are scored once, by validation/make_local_cases.py)."""
+    _, _, deck = study.conforming(study.GATE_CASES[name], p_mm)
+    field = _field_drawing(name, p_mm)
+    cells = {k: v for k, v in field["cells"].items() if not k.startswith("body ")}
+    assert deck["cells"].keys() == cells.keys(), name
+    for key in deck["cells"]:
+        assert deck["cells"][key] == cells[key], (name, p_mm, key)
+    assert deck["pads"] == field["pads"], (name, p_mm)
+    assert deck["strips"] == field["strips"], (name, p_mm)
+    assert (len(field["cells"]) > len(cells)) == ("body" in study.GATE_CASES[name]), name
+
+
 @pytest.mark.parametrize("name", GATE)
 def test_gate_cases_keep_their_defining_parameters(name):
     """Round only as far as the lattice needs, never through a defining parameter: the pitch between C1's pads and
