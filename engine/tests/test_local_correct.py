@@ -616,23 +616,23 @@ def test_local_validated_fails_closed(monkeypatch):
         False, "local_cases.json was recorded by another version of the local solver")
     assert check(_record([r for r in good if r["kind"] == "multi_pin"]), "two_pad") == (
         False, "no recorded case of the two_pad correction")
-    assert check(_record(_with(good, "local_p6", error=0.16))) == (
-        False, "local_p6: corrected 2D +16.0 % vs FastHenry, tolerance 15 %")
+    assert check(_record(_with(good, "local_p6_c", error=0.16))) == (
+        False, "local_p6_c: corrected 2D +16.0 % vs FastHenry, tolerance 15 %")
     assert check(_record(_with(good, "local_kria_j_som240_1", error=-0.151))) == (
         False, "local_kria_j_som240_1: corrected 2D -15.1 % vs FastHenry, tolerance 15 %")
-    assert check(_record(_with(good, "local_p6", field_error=-0.06))) == (
-        False, "local_p6: field solve -6.0 % vs FastHenry, tolerance 5 %")
+    assert check(_record(_with(good, "local_p6_c", field_error=-0.06))) == (
+        False, "local_p6_c: field solve -6.0 % vs FastHenry, tolerance 5 %")
     assert check(_record(_with(good, "local_kria_j_som240_1", field_error=0.2))) == (True, "")  # Kria: no field gate
-    assert check(_record(_with(good, "local_p6", conv={"r_ret": -0.041}))) == (
-        False, "local_p6: ΔL moves 4.1 % of L_2D(W) under R_RET to 1.5 R_RET, tolerance 3 %")
-    assert check(_record(_with(good, "local_p6", conv={"g": 0.031}))) == (
-        False, "local_p6: ΔL moves 3.1 % of L_2D(W) under g to g / 2, tolerance 3 %")
+    assert check(_record(_with(good, "local_p6_c", conv={"r_ret": -0.041}))) == (
+        False, "local_p6_c: ΔL moves 4.1 % of L_2D(W) under R_RET to 1.5 R_RET, tolerance 3 %")
+    assert check(_record(_with(good, "local_p6_c", conv={"g": 0.031}))) == (
+        False, "local_p6_c: ΔL moves 3.1 % of L_2D(W) under g to g / 2, tolerance 3 %")
     near = [_row(r["case"], r["kind"], kria=r["kria"], error=0.09 if k % 2 else -0.08) for k, r in enumerate(good)]
     assert check(_record(near)) == (False, "mean |error| 8.43 % over the 7 multi_pin cases, tolerance 8 %")
-    assert check(_record(_with(good, "local_p6", error=float("nan")))) == (
-        False, "local_p6: corrected 2D +nan % vs FastHenry, tolerance 15 %")
-    bad_body = _with(good, "local_p6_body", error=0.2)
-    assert check(_record(bad_body), "two_pad") == (False, "local_p6_body: corrected 2D +20.0 % vs FastHenry, tolerance 15 %")
+    assert check(_record(_with(good, "local_p6_c", error=float("nan")))) == (
+        False, "local_p6_c: corrected 2D +nan % vs FastHenry, tolerance 15 %")
+    bad_body = _with(good, "local_p6_body_c", error=0.2)
+    assert check(_record(bad_body), "two_pad") == (False, "local_p6_body_c: corrected 2D +20.0 % vs FastHenry, tolerance 15 %")
     assert check(_record(bad_body), "multi_pin") == (True, "")
     assert check(_record([*good, _row("an_extra_case", "multi_pin", error=0.2)])) == (
         False, "an_extra_case: corrected 2D +20.0 % vs FastHenry, tolerance 15 %")  # a row beyond the required: gated
@@ -643,11 +643,13 @@ def test_local_validated_fails_closed(monkeypatch):
 
 def test_required_cases():
     """Ruling R5.2: the cases each kind's gate rests on (spec §8.4: the held-out decks; §8.6: the Kria windows), as
-    the validation suite records them, written out in the engine (which imports nothing from tools/)."""
+    the validation suite records them, written out in the engine (which imports nothing from tools/). Ruling R7.2:
+    the held-out path decks by their conforming redrawings' names (ruling R4.17: <name>_c,
+    tools/fasthenry/solver_study.py GATE_CASES), the same cases; the window decks and the Kria windows as they are."""
     assert correct.REQUIRED_CASES == {
-        "multi_pin": ("local_p2_gap0p1", "local_p2_gap0p4", "local_p6", "local_qfn16_ep", "local_th_connector",
+        "multi_pin": ("local_p2_gap0p1_c", "local_p2_gap0p4_c", "local_p6_c", "local_qfn16_ep", "local_th_connector",
                       "local_three_pad_via_in2", "local_kria_j_som240_1"),
-        "two_pad": ("local_p2_gap0p1_body", "local_p2_gap0p4_body", "local_p6_body", "local_0402_relief_body",
+        "two_pad": ("local_p2_gap0p1_body_c", "local_p2_gap0p4_body_c", "local_p6_body_c", "local_0402_relief_body_c",
                     "local_kria_c115"),
     }
     assert set(correct.REQUIRED_CASES) == set(correct.KINDS)
@@ -677,7 +679,7 @@ def test_kria_rows_take_a_null_field_error(monkeypatch):
     _load(monkeypatch, _record(rows))
     assert correct.local_validated("multi_pin") == (True, "")
     assert correct.local_validated("two_pad") == (True, "")
-    k = next(k for k, r in enumerate(rows) if r["case"] == "local_p6")
+    k = next(k for k, r in enumerate(rows) if r["case"] == "local_p6_c")
     rows[k]["field_error"] = None
     _load(monkeypatch, _record(rows))
     assert correct.local_validated("multi_pin") == (False, f"local_cases.json cannot be read: row {k} is not a gate row")
@@ -769,7 +771,7 @@ def test_kria_cases():
         correct.KRIA_CASES)
 
 
-@pytest.mark.parametrize("case, kria", [("local_p6", True), ("local_kria_c115", False)])
+@pytest.mark.parametrize("case, kria", [("local_p6_c", True), ("local_kria_c115", False)])
 def test_a_rows_kria_flag_follows_kria_cases(monkeypatch, case, kria):
     """Task 5 re-review: the gate trusted a row's own `kria` flag, so a held-out deck marked kria with a null
     field_error skipped its field gate. A row whose flag disagrees with KRIA_CASES makes the record unreadable: both

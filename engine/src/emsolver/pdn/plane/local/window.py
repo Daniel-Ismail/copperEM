@@ -100,7 +100,8 @@ from ..paths import PathIsland, _Ctx, _on_its_plate
 from ..ports import PAD_ON_PLATE_TOL_M, Port
 
 # The window's constants (§5, §11). They are the design's values; the convergence gate (§8.5: ΔL's change with m and
-# R_RET doubled, within 3 % of L_2D(W)) is the measurement that holds them, recorded with its rows.
+# R_RET each grown by half, within 3 % of L_2D(W)) is the measurement that holds them, recorded with its rows
+# (emsolver/pdn/local_cases.json, each row's conv "m" and "r_ret": validation/make_local_cases.py).
 R_RET_M = 3e-3  # the return's entry: the other net's pads and vias this close to a family pad (§5)
 MARGIN_MIN_M = 2e-3  # the margin round W's contents: at least this (§5)
 MARGIN_PER_D = 10.0  # and this many times the largest separation d of the cavities the port's current enters (§5)

@@ -101,12 +101,13 @@ SCHEMA = 1  # local_cases.json's schema
 KINDS = ("multi_pin", "two_pad")  # the corrections (paths.local_ports' kinds), gated each on its own
 # The cases each kind's gate rests on (ruling R5.2; spec §8.4: the held-out decks, a failing one fails the gate; §8.6:
 # the Kria window, within 15 % before Kria's flag is lifted), as validation/make_local_cases.py records them: a record
-# without one fails the kind closed. Written out here, since the engine imports nothing from tools/. Task 7 may rename
-# a row to its conforming deck (ruling R4.17) and then updates this before the freeze.
+# without one fails the kind closed. Written out here, since the engine imports nothing from tools/. The held-out path
+# decks by their conforming redrawings' names (ruling R7.2; ruling R4.17: <name>_c, tools/fasthenry/solver_study.py),
+# the same cases; the window decks and the Kria windows as make_cases.py names them.
 REQUIRED_CASES = {
-    "multi_pin": ("local_p2_gap0p1", "local_p2_gap0p4", "local_p6", "local_qfn16_ep", "local_th_connector",
+    "multi_pin": ("local_p2_gap0p1_c", "local_p2_gap0p4_c", "local_p6_c", "local_qfn16_ep", "local_th_connector",
                   "local_three_pad_via_in2", "local_kria_j_som240_1"),
-    "two_pad": ("local_p2_gap0p1_body", "local_p2_gap0p4_body", "local_p6_body", "local_0402_relief_body",
+    "two_pad": ("local_p2_gap0p1_body_c", "local_p2_gap0p4_body_c", "local_p6_body_c", "local_0402_relief_body_c",
                 "local_kria_c115"),
 }
 # The gate's tolerances (§8; the plan's Global Constraints): the field solve alone against FastHenry, the corrected 2D
