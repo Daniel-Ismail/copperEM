@@ -69,7 +69,10 @@ FastHenry's 4 pi 1e-7 differs from it by 5.5e-10.
 
 Parallel filaments of unequal spans (_parallel): the Neumann integral of two parallel filaments on [a1, b1] and
 [a2, b2] along their direction, Grover's sum of +-F(u); _xs_rule: a Gauss-Legendre rule over a w x t cross-section.
-peec.py's strips (vertical bars) take their mutual partial inductances from them.
+peec.py's strips (vertical bars) take their mutual partial inductances from them. Where two strips' cross-sections
+meet or nearly meet, the kernel is split (_span_split) into an analytic part (_smooth_part) and -c ln(rho) + e rho,
+whose integrals over both cross-sections are a rectangle's exact potentials (_rect_potentials: corner sums of
+antiderivatives of ln r and r) integrated over the other, cut along the rectangle's sides (_singular_means).
 
 Memory (MEM_LIMIT): kernel_table, Convolver and dense refuse, before allocating, a table or operator whose estimated
 size passes MEM_LIMIT (_check_memory: ValueError with the estimate); peec.py's solve takes the same guard.
@@ -554,3 +557,119 @@ def _xs_rule(w: float, t: float, nw: int, nt: int) -> tuple[np.ndarray, np.ndarr
     xv, wv = roots_legendre(nt)
     u, v = np.meshgrid(xu * w / 2, xv * t / 2, indexing="ij")
     return u.ravel(), v.ravel(), (np.outer(wu, wv) / 4).ravel()
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# Parallel bars whose cross-sections meet or nearly meet (peec.py's strips of one barrel): the kernel's singular part
+# in closed form
+
+_SG4 = np.array([1.0, -1.0, -1.0, 1.0])  # _parallel's signs of u = b2 - a1, b2 - b1, a2 - a1, a2 - b1
+
+
+def _span_split(a1, b1, a2, b2) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """_parallel(a1, b1, a2, b2, rho) split as smooth(rho) - c ln(rho) + e rho, elementwise over the spans: (au, zero,
+    c, e) with au (4, ...) the |u| of _parallel's four offsets (0 where zero), zero (4, ...) the offsets that vanish
+    (the spans share an end, or are equal: |u| within 1e-12 of the spans' lengths), c the sum of +-|u| and e minus the
+    sum of the vanishing offsets' signs. smooth (_smooth_part), the sum over the other offsets of +-(|u| ln(|u| + R) -
+    R), R = hypot(u, rho), is analytic in rho^2 for rho^2 > -min |u|^2: the cross-sections' integral of it converges
+    geometrically however near the bars, and only the singular part -c ln(rho) + e rho needs their geometry."""
+    us = np.stack(np.broadcast_arrays(*(np.asarray(v, dtype=float) for v in (b2 - a1, b2 - b1, a2 - a1, a2 - b1))))
+    zero = np.abs(us) <= 1e-12 * (np.abs(b1 - a1) + np.abs(b2 - a2))
+    au = np.where(zero, 0.0, np.abs(us))
+    sg = _SG4.reshape((4,) + (1,) * (us.ndim - 1))
+    return au, zero, np.sum(sg * au, axis=0), -np.sum(np.where(zero, sg, 0.0), axis=0)
+
+
+def _smooth_part(au: np.ndarray, zero: np.ndarray, rho: np.ndarray) -> np.ndarray:
+    """_span_split's smooth part at rho: au and zero (4, P) of P pairs, rho (P, ...)."""
+    rho = np.asarray(rho, dtype=float)
+    out = np.zeros(rho.shape)
+    tail = (1,) * (rho.ndim - 1)
+    for k in range(4):
+        a = au[k].reshape(au.shape[1:] + tail)
+        r = np.hypot(a, rho)
+        out += np.where(zero[k].reshape(zero.shape[1:] + tail), 0.0, _SG4[k] * (xlogy(a, a + r) - r))
+    return out
+
+
+def _g_ln(x: np.ndarray, y: np.ndarray) -> np.ndarray:
+    """An antiderivative G of ln(r) (d2G / dx dy = ln hypot(x, y)), odd in x and in y: x y (ln r - 3/2) + x^2 / 2
+    atan(y / x) + y^2 / 2 atan(x / y)."""
+    r2 = x * x + y * y
+    with np.errstate(divide="ignore", invalid="ignore"):
+        lg = 0.5 * np.log(np.where(r2 > 0, r2, 1.0))
+        ax = np.where(x != 0, x * x * np.arctan(y / np.where(x != 0, x, 1.0)), 0.0)
+        ay = np.where(y != 0, y * y * np.arctan(x / np.where(y != 0, y, 1.0)), 0.0)
+    return x * y * (lg - 1.5) + 0.5 * (ax + ay)
+
+
+def _g_r(x: np.ndarray, y: np.ndarray) -> np.ndarray:
+    """An antiderivative G of r (d2G / dx dy = hypot(x, y)), odd in x and in y: x y r / 3 + x^3 / 6 asinh(y / |x|) +
+    y^3 / 6 asinh(x / |y|)."""
+    ax, ay = np.abs(x), np.abs(y)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        sx = np.where(ax > 0, x ** 3 * np.arcsinh(y / np.where(ax > 0, ax, 1.0)), 0.0)
+        sy = np.where(ay > 0, y ** 3 * np.arcsinh(x / np.where(ay > 0, ay, 1.0)), 0.0)
+    return x * y * np.hypot(x, y) / 3.0 + (sx + sy) / 6.0
+
+
+def _rect_potentials(u: np.ndarray, v: np.ndarray, w, t) -> tuple[np.ndarray, np.ndarray]:
+    """The integrals of ln|p - q| and of |p - q| over q in the rectangle [-w/2, w/2] x [-t/2, t/2], at p = (u, v) in
+    its frame: the corner sums of _g_ln and _g_r, exact."""
+    w = np.asarray(w, dtype=float)
+    t = np.asarray(t, dtype=float)
+    out = []
+    for g in (_g_ln, _g_r):
+        acc = np.zeros(np.broadcast(u, v, w, t).shape)
+        for sx in (1.0, -1.0):
+            for sy in (1.0, -1.0):
+                acc += sx * sy * g(sx * w / 2 - u, sy * t / 2 - v)
+        out.append(acc)
+    return out[0], out[1]
+
+
+def _clip(poly: list[np.ndarray], n: np.ndarray, off: float) -> list[np.ndarray]:
+    """The convex polygon poly (its vertices in order) where n . p <= off."""
+    out = []
+    for k, p in enumerate(poly):
+        q = poly[(k + 1) % len(poly)]
+        fp, fq = float(n @ p) - off, float(n @ q) - off
+        if fp <= 0:
+            out.append(p)
+        if fp * fq < 0:
+            out.append(p + (q - p) * (fp / (fp - fq)))
+    return out
+
+
+@functools.lru_cache(maxsize=8)
+def _triangle_rule(n: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """n x n Gauss-Legendre on the unit square collapsed onto a triangle (Duffy): p = v0 + s (v1 - v0) + s r (v2 -
+    v1), weights (s ds dr) to be scaled by twice the triangle's area."""
+    x, wx = roots_legendre(n)
+    x, wx = (x + 1) / 2, wx / 2
+    s, r = np.meshgrid(x, x, indexing="ij")
+    return s.ravel(), r.ravel(), (np.outer(wx, wx) * s).ravel()
+
+
+def _singular_means(corners_a: np.ndarray, w_b: float, t_b: float, n: int) -> tuple[float, float]:
+    """The means over p in polygon A (corners_a, (4, 2), in the frame of rectangle B: B is [-w_b/2, w_b/2] x
+    [-t_b/2, t_b/2]) and q in B of ln|p - q| and |p - q|: B's potentials (_rect_potentials, exact) integrated over A,
+    A cut by the four lines of B's sides into convex cells (the potentials are smooth on each: their second
+    derivatives jump on B's sides), each cell a fan of triangles taking _triangle_rule(n)."""
+    cells = [list(corners_a)]
+    for nrm, off in ((np.array([1.0, 0.0]), w_b / 2), (np.array([1.0, 0.0]), -w_b / 2),
+                     (np.array([0.0, 1.0]), t_b / 2), (np.array([0.0, 1.0]), -t_b / 2)):
+        cells = [q for c in cells for sg in (1.0, -1.0) if len(q := _clip(c, sg * nrm, sg * off)) >= 3]
+    s, r, wt = _triangle_rule(n)
+    pts, wts = [], []
+    for c in cells:
+        for k in range(1, len(c) - 1):
+            e1, e2 = c[k] - c[0], c[k + 1] - c[k]
+            area2 = abs(e1[0] * (c[k + 1] - c[0])[1] - e1[1] * (c[k + 1] - c[0])[0])
+            if area2 > 0:
+                pts.append(c[0] + s[:, None] * e1 + (s * r)[:, None] * e2)
+                wts.append(area2 * wt)
+    p, wq = np.concatenate(pts), np.concatenate(wts)
+    phi_ln, phi_r = _rect_potentials(p[:, 0], p[:, 1], w_b, t_b)
+    area = wq.sum() * w_b * t_b
+    return float(wq @ phi_ln) / area, float(wq @ phi_r) / area

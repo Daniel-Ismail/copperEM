@@ -25,6 +25,29 @@ Measured (Task 4 report, round 2), to RESID_TOL on 4 cores: the p4 window (37424
 (546), 11.77 s; an iteration about 52 ms of matvec, 39 of the preconditioner and 21 of Gram-Schmidt there. The 5 s
 budget of §3 is missed (ruling R4.2: MAX_CELLS).
 
+Strips (_strip_l; its rule measured against test_strip_l's converged references, engine/tests/test_local_peec.py,
+worst over strips 47.8 to 163 um wide, spans 50 to 235 um and every relative turn and direction). Gauss-Legendre on
+an analytic integrand whose nearest singularity lies x cross-section sizes off misses by about (k x)^(-2 n) with n
+nodes a direction, so _strip_nodes takes n = ceil(digits / (2 log10(k x))):
+- the plain rule (pairs from _STRIP_NEAR = 1.5 strip sizes apart: the singularity is the kernel's ln(rho), the centre
+  distance d away): k = 3, x = d / w and d / PLATING_M; misses measured a direction, against (3 x)^(-2 n): 2 nodes
+  7e-8 at x = 20 and 4e-9 at 40, 3 nodes 7e-10 at 10, 4 nodes 6e-9 at 3, 5 nodes 3e-9 at 2, 6 nodes 3e-9 at 1.5;
+  through the thickness 2 nodes 1e-8 at x = 30, 3 nodes 7e-9 at 7.5, 4 nodes 1e-8 at 2.9, 1 node 1e-6 at 400 (the
+  old 3 x 1 and centre-line rules: 1.8e-4 at 3.5 and 21 strip sizes). _STRIP_DIGITS = 8: 1e-8 a direction.
+- the split kernel's smooth part (closer pairs: S(rho), singular at rho^2 = -u^2, u the spans' shortest offset that
+  does not vanish): k = 10, x = u / w and u / PLATING_M; misses a direction: 4 nodes 4e-8 and 5 nodes 5e-10 at x = 1,
+  6 nodes 1e-8 at 0.5, 10 nodes 8e-9 at 0.3; through the thickness 3 nodes 9e-9 at 3.2, 4 nodes 9e-9 at 1.3.
+  _SMOOTH_DIGITS = 8.7 (5 (10 x)^(-2 n) <= 1e-8).
+- the split kernel's ln and rho integrals: strip j's potentials over strip i by _STRIP_OUTER = 24 x 12 nodes where
+  the two are apart, 8e-9 at most down to a gap of 0.1 um (2.4 um gap, 47.8 um strips: 16 x 6 nodes 3e-7, 24 x 8
+  4e-8); _STRIP_TRI = 20 nodes a triangle's side where they meet (a barrel's neighbours 9e-12 to 1e-10, a column's
+  strips 6e-12 to 3e-10; 16 nodes up to 8e-10 and 2e-9). Where they meet, uncut, the same integral misses by 4e-8.
+- _STRIP_NEAR = 1.5: below it the plain rule takes 7 nodes a direction and more; the old near rule (8 x 2) missed by
+  1.2e-4 on a 0.25 mm barrel's neighbours and 2.5e-3 on a 0.1 mm one's.
+_strip_l against the references: 1.4e-8 at most (a column's strips), 8.7e-9 on a barrel, 5.4e-9 on two barrels (the
+old rule: 2.5e-3, 1.5e-3 and 5.5e-4). Time: 380 and 258 ms on the p4 and J_SOM240_1 windows' 464 and 416 strips, against
+the old rule's 136 and 119 ms: 3.3 and 1.2 % more on their solves (7.4 and 11.8 s).
+
 Memory (MEM_LIMIT, the guard of kernels.py): field_solve and the FFT operator, as kernel_table, Convolver and dense,
 refuse, before allocating, a problem whose estimated peak memory (peak_bytes, _field_bytes) passes MEM_LIMIT:
 ValueError with the estimate.
@@ -62,7 +85,11 @@ from emsolver.pdn.plane.local.kernels import (
     _irfft2_pruned,
     _neumann,
     _parallel,
+    _rect_potentials,
     _rfft2_pruned,
+    _singular_means,
+    _smooth_part,
+    _span_split,
     _xs_rule,
     bar_self,
     filament_split,
@@ -100,7 +127,9 @@ G_DEFAULT_M = 0.05e-3  # the grid's default pitch (§6)
 G_MIN_M = 0.0125e-3  # the finest pitch: below it the port is out of envelope (§6)
 G_STEPS = (0.05e-3, 0.025e-3, 0.0125e-3)  # the pitches grid_pitch chooses from, coarsest first
 RESID_TOL = 1e-6  # the iterative solve's relative residual (§6)
-MAX_ITER = 400  # the iterative solve's cap: past it, NotConverged
+MAX_ITER = 400  # the iterative solve's cap: past it, NotConverged. Measured, the most iterations to RESID_TOL: 176
+#   with "near" (the via pair s/r 2.5, g 0.05 mm), 120 with "two_level" (pair_5 at g 0.025 mm, 319 k cells; pair_2p5
+#   113): 400 is 2.3 and 3.3 times those
 MAX_CELLS = 57_000  # the cell budget (§6; ruling R4.2: the 5 s target missed). Measured (Task 4 report, round 2;
 #   median of 4 runs on 4 cores): the p4 window 37424 cells 7.65 s 271 MB, J_SOM240_1's 45552 cells 11.77 s 304 MB.
 #   Scaled linearly from the two (507 us and 4.1 kB a cell past them), the time stays within the timing tests' 1.5 x
@@ -111,13 +140,23 @@ NSTRIP = 8  # strips per barrel (make_cases NSTRIP)
 PLATING_M = PLATING_DEFAULT_M  # a barrel's plating (make_cases PLATING_MM)
 TIE_REACH = 2.0  # pitches: a strip's end ties to the nearest cell of its copper this close (make_cases TIE_REACH_P)
 FFT_WORKERS: int | None = None  # scipy.fft workers of the operator; None: threads.workers()
-KRYLOV_MB = 120.0  # MB of Arnoldi vectors a GMRES cycle may keep (the restart length: KRYLOV_MB / 16 B per loop)
-KRYLOV_MIN = 20  # the shortest cycle
+KRYLOV_MB = 120.0  # MB of Arnoldi vectors a GMRES cycle may keep (the restart length: KRYLOV_MB / 16 B per loop).
+#   Measured, "two_level", FastHenry running alongside: at 60, 120 and 240 MB the p4 window's cycle is 20, 40 and 80
+#   vectors, 72, 65 and 60 iterations, 8.89, 8.84 and 8.49 s; J_SOM240_1's 20, 33 and 66, 97, 83 and 65, 13.99, 12.45
+#   and 11.28 s. 240 MB would take J_SOM240_1's peak (304 MB at 120, Task 4 report) past the timing tests' 400 MB
+KRYLOV_MIN = 20  # the shortest cycle. Measured: a 10-vector cycle takes the p4 window 99 iterations and 11.45 s, a
+#   20-vector one 72 and 8.89 s (the round 1 GMRES(m) table, "near": GMRES(30) 113, GMRES(40) 106, GMRES(50) 97)
 PRECONDITIONER = "two_level"  # the solve's preconditioner: "two_level" (_TwoLevel: the near-field blocks and the
 #   coarse correction) or "near" (_Precond: the near-field blocks alone, the reference: test_preconditioners_agree)
 _PRECONDS = ("two_level", "near")
-_STRIP_FAR = 20.0  # strip sizes: strips farther apart couple as filaments (their centre lines)
-_STRIP_NEAR = 3.0  # strip sizes: strips closer than this (a barrel's own) take the fine cross-section rule
+# The strips' rule (_strip_l), each constant measured in the module docstring's Strips:
+_STRIP_NEAR = 1.5  # strip sizes: closer strips, and strips whose cross-sections meet, take the split kernel
+_STRIP_DIGITS = 8.0  # the plain rule's nodes a direction, for 1e-8 (_strip_nodes, k = 3)
+_SMOOTH_DIGITS = 8.7  # the split kernel's smooth part, for 1e-8 (_strip_nodes, k = 10)
+_STRIP_OUTER = (24, 12)  # nodes over strip i for strip j's potentials, the two apart
+_STRIP_TRI = 20  # nodes a side of each triangle for strip j's potentials, the two meeting
+_STRIP_N_MAX = 16  # _strip_nodes' cap: the plain rule takes 7 at 1.5 strip sizes, the smooth part 10 at a span of
+#   0.3 strip widths (measured there 8e-9; module docstring, Strips)
 
 
 def _fft_workers() -> int:
@@ -139,6 +178,16 @@ _BRANCH_REF = 2.5e5  # (the near-field factor's fill grows faster than the branc
 #   the solve's resident peak less peak_bytes' other terms, per branch, 0 on the microstrip (177 k branches), about
 #   300 on the relief, p4 and J_SOM240_1 windows (223 to 268 k), 484 and 825 on the via pair at g 0.05 and 0.025 mm
 #   (477 k, 1.9 M: 2.66 GB resident); the rule gives 600, 600, 829 and 1654: twice the measured or more
+
+
+_GRID_BYTES = 40.0  # peak_bytes' share a grid cell (each layer's, copper or not). Measured (tracemalloc): _grid's
+#   peak 14.7, 11.9 and 10.5 B a cell on the p4, J_SOM240_1 and pair_5 windows (the cell centres' coordinates, its
+#   int8 labels kept), and _grid with _network 11.4, 13.5 and 22.9 MB in all, within this share and _BRANCH_BYTES'
+#   (136, 163 and 290 MB)
+_GALERKIN_BYTES = 80e6  # peak_bytes' fixed share of the coarse space: krylov._galerkin's batch of about 32 MB of
+#   spectra, its transforms and products. Measured (tracemalloc): _galerkin's peak less its n_c^2 output and its
+#   plane-pair spectra, 68, 69 and 75 MB on the p4, J_SOM240_1 and pair_5 windows (64 MB before this measurement).
+#   W^T Z~ W, its other transient, about 450 B a branch (406 to 455 measured), is within _BRANCH_BYTES' share
 
 
 def peak_bytes(wboard: Board, wspec: WindowSpec, g: float, geoms: dict | None = None) -> float:
@@ -164,10 +213,10 @@ def peak_bytes(wboard: Board, wspec: WindowSpec, g: float, geoms: dict | None = 
     fs = _fft_shape(nx, ny)
     nb = fs[0] * (fs[1] // 2 + 1)
     n_c = min(COARSE_MAX, 2 * cells / COARSE_K ** 2 + 100)  # measured: 1.4 to 1.7 cells / COARSE_K^2
-    coarse = 4 * 16.0 * n_c ** 2 + 2.0 * nl * nl * nb * 8 + 64e6
+    coarse = 4 * 16.0 * n_c ** 2 + 2.0 * nl * nl * nb * 8 + _GALERKIN_BYTES
     branches = 6.0 * cells
     network = branches * _BRANCH_BYTES * max(1.0, math.sqrt(branches / _BRANCH_REF))
-    return 40.0 * nl * nx * ny + _field_bytes(3 * nl, fs) + network + krylov + coarse
+    return _GRID_BYTES * nl * nx * ny + _field_bytes(3 * nl, fs) + network + krylov + coarse
 
 
 @dataclass
@@ -579,7 +628,8 @@ class _GridField:
     quarter, kernel_table's recipe). The planes are the last axis (bins-major): each frequency bin's F x F real
     spectrum matrix applied to the bin's F complex values by one batched matrix product per block of bins."""
 
-    _CHUNK = 4096  # bins per batched product
+    _CHUNK = 4096  # bins per batched product. Measured, apply_parts on the p4 window (median of 7): 15.3, 13.8, 13.7,
+    #   13.0, 12.9, 13.5 and 14.9 ms at 512, 1024, 2048, 4096, 8192, 16384 and 65536 bins
 
     def __init__(self, grid: _Grid):
         g, nx, ny = grid.g, grid.nx, grid.ny
@@ -662,40 +712,128 @@ class _GridField:
         return _irfft2_pruned(back, fs, (nx, ny), w)
 
 
+def _strip_nodes(x: np.ndarray, k: float, digits: float) -> np.ndarray:
+    """Gauss-Legendre nodes a direction for an error of 10^-digits, the integrand's nearest singularity x of the
+    cross-section's size away (k x its Bernstein ellipse's parameter; measured: module docstring, Strips):
+    ceil(digits / (2 log10(k x))), 1 to _STRIP_N_MAX."""
+    kx = np.maximum(k * np.asarray(x, dtype=float), 1.0 + 1e-9)
+    return np.clip(np.ceil(digits / (2.0 * np.log10(kx))), 1, _STRIP_N_MAX).astype(int)
+
+
+def _strip_points(s: _Strips, k: np.ndarray, nw: int, nt: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Gauss-Legendre nodes (x, y: (len(k), nw nt)) and weights (summing to 1) over the cross-sections of strips k."""
+    u, v, wt = _xs_rule(1.0, 1.0, nw, nt)
+    ca, sa = np.cos(s.a[k])[:, None], np.sin(s.a[k])[:, None]
+    uu, vv = u[None, :] * s.w[k][:, None], v[None, :] * PLATING_M
+    return s.x[k][:, None] - uu * sa + vv * ca, s.y[k][:, None] + uu * ca + vv * sa, wt
+
+
+def _strip_mean(s: _Strips, i: np.ndarray, j: np.ndarray, nw: np.ndarray, nt: np.ndarray, kernel) -> np.ndarray:
+    """The mean of kernel(sel, rho) over both cross-sections of each pair (i, j) by Gauss-Legendre, nw x nt nodes a
+    cross-section (the pair's own), pairs of one rule taken together, in blocks of about 4 M node pairs."""
+    out = np.empty(i.size)
+    for a, b in {(int(p), int(q)) for p, q in zip(nw, nt)}:
+        sel = np.flatnonzero((nw == a) & (nt == b))
+        for c in range(0, sel.size, max(1, 4_000_000 // (a * b) ** 2)):
+            blk = sel[c:c + max(1, 4_000_000 // (a * b) ** 2)]
+            xi, yi, wt = _strip_points(s, i[blk], a, b)
+            xj, yj, _ = _strip_points(s, j[blk], a, b)
+            rho = np.hypot(xi[:, :, None] - xj[:, None, :], yi[:, :, None] - yj[:, None, :])
+            out[blk] = (kernel(blk, rho) @ wt) @ wt
+    return out
+
+
+def _strip_corners(s: _Strips, i: int, j: int) -> np.ndarray:
+    """Strip i's cross-section corners (4, 2) in strip j's frame (its tangent, its radial direction)."""
+    ci, ti, ri = np.array([s.x[i], s.y[i]]), np.array([-math.sin(s.a[i]), math.cos(s.a[i])]), \
+        np.array([math.cos(s.a[i]), math.sin(s.a[i])])
+    cj, tj, rj = np.array([s.x[j], s.y[j]]), np.array([-math.sin(s.a[j]), math.cos(s.a[j])]), \
+        np.array([math.cos(s.a[j]), math.sin(s.a[j])])
+    pts = [ci + sx * s.w[i] / 2 * ti + sy * PLATING_M / 2 * ri - cj for sx, sy in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
+    return np.array([[p @ tj, p @ rj] for p in pts])
+
+
+def _strips_meet(s: _Strips, i: np.ndarray, j: np.ndarray) -> np.ndarray:
+    """Whether the cross-sections of strips i and j meet (overlap or touch, within 1e-12 of their reach): the
+    separating-axis test on the directions of their sides (each strip's tangent and radial direction)."""
+    meet = np.ones(i.size, dtype=bool)
+    dx, dy = s.x[j] - s.x[i], s.y[j] - s.y[i]
+    for k in (i, j):
+        for ang in (s.a[k] + math.pi / 2, s.a[k]):
+            nx, ny = np.cos(ang), np.sin(ang)
+            reach = 0.0
+            for m in (i, j):  # each rectangle's half extent along (nx, ny): its tangent (-sin a, cos a), radial
+                tang = np.abs(-np.sin(s.a[m]) * nx + np.cos(s.a[m]) * ny)
+                rad = np.abs(np.cos(s.a[m]) * nx + np.sin(s.a[m]) * ny)
+                reach = reach + s.w[m] / 2 * tang + PLATING_M / 2 * rad
+            meet &= np.abs(dx * nx + dy * ny) <= reach * (1 + 1e-12)
+    return meet
+
+
 def _strip_l(s: _Strips) -> np.ndarray:
     """The strips' partial inductances (H), (n, n): each a vertical bar (make_cases._barrel's strip: w wide along its
-    tangent, PLATING_M thick radially). Self terms bar_self; a pair the Neumann integral of _parallel over both
-    cross-sections, by Gauss-Legendre (8 x 2 nodes a strip for strips closer than _STRIP_NEAR strip sizes, a barrel's
-    own, 3 x 1 to _STRIP_FAR, their centre lines beyond)."""
+    tangent, PLATING_M thick radially), a pair's the Neumann kernel of their spans (_parallel) over both
+    cross-sections. Self terms bar_self. Pairs closer than _STRIP_NEAR strip sizes (a barrel's neighbours, whose
+    cross-sections overlap at their inner corners; a column's strips, which coincide; strips of two barrels nearly
+    touching) split the kernel (_span_split) as S(rho) - c ln(rho) + e rho: S, analytic, by Gauss-Legendre at nodes
+    set from the spans' shortest offset (_strip_nodes, _SMOOTH_DIGITS); the ln(rho) and rho integrals as strip j's
+    exact potentials over strip i (_singular_means where the cross-sections meet, cut along strip j's sides; else
+    _STRIP_OUTER Gauss-Legendre nodes over strip i). Other pairs: Gauss-Legendre at nodes set a direction from the
+    centre distance over the strips' width and over their thickness (_strip_nodes, _STRIP_DIGITS)."""
     n = s.n
     out = np.empty((n, n))
     if n == 0:
         return out
-    size = max(float(s.w.max()), PLATING_M)
-    d = np.hypot(s.x[:, None] - s.x[None, :], s.y[:, None] - s.y[None, :])
     iu, ju = np.triu_indices(n, 1)
-    dd = d[iu, ju]
-    rules = ((dd < _STRIP_NEAR * size, 8, 2), ((dd >= _STRIP_NEAR * size) & (dd < _STRIP_FAR * size), 3, 1),
-             (dd >= _STRIP_FAR * size, 1, 1))
-    for sel, nw, nt in rules:
-        if not sel.any():
-            continue
-        i, j = iu[sel], ju[sel]
-        pts = []
-        for k in (i, j):
-            u, v, wt = _xs_rule(1.0, 1.0, nw, nt)
-            ca, sa = np.cos(s.a[k])[:, None], np.sin(s.a[k])[:, None]
-            uu, vv = u[None, :] * s.w[k][:, None], v[None, :] * PLATING_M
-            pts.append((s.x[k][:, None] - uu * sa + vv * ca, s.y[k][:, None] + uu * ca + vv * sa, wt))
-        (xi, yi, wi), (xj, yj, wj) = pts
-        rho = np.hypot(xi[:, :, None] - xj[:, None, :], yi[:, :, None] - yj[:, None, :])
-        val = _parallel(s.z_lo[i][:, None, None], s.z_hi[i][:, None, None], s.z_lo[j][:, None, None],
-                        s.z_hi[j][:, None, None], rho)
-        m = _MU_4PI * np.einsum("pab,a,b->p", val, wi, wj)
-        out[i, j] = m
-        out[j, i] = m
+    size = np.maximum(np.maximum(s.w[iu], s.w[ju]), PLATING_M)
+    d = np.hypot(s.x[iu] - s.x[ju], s.y[iu] - s.y[ju])
+    meet = np.zeros(iu.size, dtype=bool)
+    close = d < (np.hypot(s.w[iu], PLATING_M) + np.hypot(s.w[ju], PLATING_M)) / 2
+    meet[close] = _strips_meet(s, iu[close], ju[close])
+    near = meet | (d < _STRIP_NEAR * size)
+    val = np.empty(iu.size)
+    far = np.flatnonzero(~near)
+    if far.size:
+        i, j = iu[far], ju[far]
+        val[far] = _MU_4PI * _strip_mean(
+            s, i, j, _strip_nodes(d[far] / size[far], 3.0, _STRIP_DIGITS),
+            _strip_nodes(d[far] / PLATING_M, 3.0, _STRIP_DIGITS),
+            lambda b, rho: _parallel(s.z_lo[i[b]][:, None, None], s.z_hi[i[b]][:, None, None],
+                                     s.z_lo[j[b]][:, None, None], s.z_hi[j[b]][:, None, None], rho))
+    close_ = np.flatnonzero(near)
+    if close_.size:
+        i, j = iu[close_], ju[close_]
+        au, zero, c, e = _span_split(s.z_lo[i], s.z_hi[i], s.z_lo[j], s.z_hi[j])
+        u_min = np.where(zero, np.inf, au).min(axis=0)
+        sm = _strip_mean(s, i, j, _strip_nodes(u_min / size[close_], 10.0, _SMOOTH_DIGITS),
+                         _strip_nodes(u_min / PLATING_M, 10.0, _SMOOTH_DIGITS),
+                         lambda b, rho: _smooth_part(au[:, b], zero[:, b], rho))
+        m_ln, m_r = np.zeros(i.size), np.zeros(i.size)
+        sing = (c != 0) | (e != 0)
+        apart = np.flatnonzero(sing & ~meet[close_])
+        if apart.size:
+            xi, yi, wt = _strip_points(s, i[apart], *_STRIP_OUTER)
+            cj, sj = np.cos(s.a[j[apart]])[:, None], np.sin(s.a[j[apart]])[:, None]
+            ox, oy = xi - s.x[j[apart]][:, None], yi - s.y[j[apart]][:, None]
+            phi_ln, phi_r = _rect_potentials(-ox * sj + oy * cj, ox * cj + oy * sj, s.w[j[apart]][:, None], PLATING_M)
+            area = s.w[j[apart]] * PLATING_M
+            m_ln[apart], m_r[apart] = phi_ln @ wt / area, phi_r @ wt / area
+        memo: dict[tuple, tuple[float, float]] = {}
+        for k in np.flatnonzero(sing & meet[close_]):
+            corners = _strip_corners(s, int(i[k]), int(j[k]))
+            key = (round(float(s.w[j[k]]) * 1e15), *np.round(corners.ravel() * 1e15).astype(np.int64).tolist())
+            if key not in memo:
+                memo[key] = _singular_means(corners, float(s.w[j[k]]), PLATING_M, _STRIP_TRI)
+            m_ln[k], m_r[k] = memo[key]
+        val[close_] = _MU_4PI * (sm - c * m_ln + e * m_r)
+    out[iu, ju] = val
+    out[ju, iu] = val
+    selfs: dict[tuple[float, float], float] = {}
     for k in range(n):
-        out[k, k] = bar_self(float(s.z_hi[k] - s.z_lo[k]), float(s.w[k]), PLATING_M)
+        key = (float(s.z_hi[k] - s.z_lo[k]), float(s.w[k]))
+        if key not in selfs:
+            selfs[key] = bar_self(*key, PLATING_M)
+        out[k, k] = selfs[key]
     return out
 
 

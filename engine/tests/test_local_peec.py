@@ -27,7 +27,7 @@ from emsolver.model import (
     Zone,
 )
 from emsolver.pdn.plane.cavities import find_cavities
-from emsolver.pdn.plane.local import peec, window
+from emsolver.pdn.plane.local import kernels, peec, window
 from scipy.special import roots_legendre
 from shapely import affinity
 from shapely.geometry import Point, Polygon, box
@@ -852,3 +852,193 @@ def test_loop_basis_past_int32_node_products():
     assert np.abs(kcl).max() <= 1e-12 * np.abs(x).max()
     wv = rng.standard_normal(x.size) + 1j * rng.standard_normal(x.size)
     assert abs(wv @ x - lp.project(wv) @ j) <= 1e-12 * abs(wv @ x)
+
+
+# ---- the strips (peec._strip_l): a barrel's NSTRIP vertical bars and their partial inductances
+
+P_M = peec.PLATING_M
+
+
+def _barrel_strips(*barrels: tuple[float, float, float, float, float]) -> peec._Strips:
+    """Strips as peec._barrels lays them: each barrel (x, y, drill, z_lo, z_hi) gives NSTRIP strips on the radius
+    drill / 2 + PLATING_M / 2, strip k at the angle 2 pi (k + 1/2) / NSTRIP, w = 2 r sin(pi / NSTRIP)."""
+    cols: dict[str, list] = {k: [] for k in ("x", "y", "a", "w", "z_lo", "z_hi", "seg")}
+    for n, (x, y, drill, z_lo, z_hi) in enumerate(barrels):
+        r = drill / 2 + P_M / 2
+        for k in range(peec.NSTRIP):
+            a = 2 * math.pi * (k + 0.5) / peec.NSTRIP
+            w = 2 * r * math.sin(math.pi / peec.NSTRIP)
+            for key, v in zip(cols, (x + r * math.cos(a), y + r * math.sin(a), a, w, z_lo, z_hi, n)):
+                cols[key].append(v)
+    z = np.zeros(len(cols["x"]), dtype=np.int64)
+    return peec._Strips(*(np.array(cols[k], dtype=float) for k in ("x", "y", "a", "w", "z_lo", "z_hi")), z, z,
+                        np.array(cols["seg"], dtype=np.int64))
+
+
+def _strip_frame(s: peec._Strips, k: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Strip k's centre, tangent (along its width) and radial (along its thickness) unit vectors."""
+    a = s.a[k]
+    return np.array([s.x[k], s.y[k]]), np.array([-math.sin(a), math.cos(a)]), np.array([math.cos(a), math.sin(a)])
+
+
+def _strip_gl(s: peec._Strips, i: int, j: int, nw: int, nt: int) -> float:
+    """The partial inductance of strips i and j by Gauss-Legendre, nw x nt nodes over each cross-section, of the
+    Neumann kernel of the two spans (peec's _parallel)."""
+    pts = []
+    for k in (i, j):
+        c, tu, ru = _strip_frame(s, k)
+        xu, wu = roots_legendre(nw)
+        xv, wv = roots_legendre(nt)
+        u, v = np.meshgrid(xu * s.w[k] / 2, xv * P_M / 2, indexing="ij")
+        pts.append((c + u.ravel()[:, None] * tu + v.ravel()[:, None] * ru, (np.outer(wu, wv) / 4).ravel()))
+    (pi, wi), (pj, wj) = pts
+    rho = np.hypot(pi[:, None, 0] - pj[None, :, 0], pi[:, None, 1] - pj[None, :, 1])
+    val = peec._parallel(s.z_lo[i], s.z_hi[i], s.z_lo[j], s.z_hi[j], rho)
+    return MU0 / (4 * math.pi) * float(wi @ val @ wj)
+
+
+def _strip_split(s: peec._Strips, i: int, j: int, n: int) -> float:
+    """The partial inductance of strips i and j whose cross-sections meet (a barrel's neighbours overlap at their
+    inner corners; a column's strips coincide): the spans' kernel K(rho) = S(rho) - c ln(rho) + e rho (c the sum of
+    +-|u| over its four length offsets u, e minus the sum of the signs of those that vanish). S, the sum over the
+    offsets u that do not vanish of +-(|u| ln(|u| + R) - R), R = hypot(u, rho), is analytic for rho^2 > -u^2: by
+    Gauss-Legendre, 16 x 8 nodes a cross-section. The integrals of ln|p - q| and |p - q| over both cross-sections:
+    strip j's exact potentials (kernels._rect_potentials) integrated over strip i, cut by the lines of strip j's
+    sides into convex cells (shapely), each a fan of triangles taking n x n Gauss-Legendre nodes on the collapsed
+    square."""
+    us = np.array([s.z_hi[j] - s.z_lo[i], s.z_hi[j] - s.z_hi[i], s.z_lo[j] - s.z_lo[i], s.z_lo[j] - s.z_hi[i]])
+    sg = np.array([1.0, -1.0, -1.0, 1.0])
+    zero = np.abs(us) <= 1e-12 * (s.z_hi[i] - s.z_lo[i] + s.z_hi[j] - s.z_lo[j])
+    c, e = float(sg @ np.abs(us)), float(-sg[zero].sum())
+    smooth = []
+    for k in (i, j):
+        cc, tu, ru = _strip_frame(s, k)
+        xu, wu = roots_legendre(16)
+        xv, wv = roots_legendre(8)
+        u, v = np.meshgrid(xu * s.w[k] / 2, xv * P_M / 2, indexing="ij")
+        smooth.append((cc + u.ravel()[:, None] * tu + v.ravel()[:, None] * ru, (np.outer(wu, wv) / 4).ravel()))
+    (pi, wi), (pj, wj) = smooth
+    rho = np.hypot(pi[:, None, 0] - pj[None, :, 0], pi[:, None, 1] - pj[None, :, 1])
+    k_s = sum(g * (abs(u) * np.log(abs(u) + np.hypot(u, rho)) - np.hypot(u, rho))
+              for u, g, z in zip(us, sg, zero) if not z)
+    cj, tj, rj = _strip_frame(s, j)
+    ci, ti, ri = _strip_frame(s, i)
+    a_poly = Polygon([((ci + sx * s.w[i] / 2 * ti + sy * P_M / 2 * ri - cj) @ tj,
+                       (ci + sx * s.w[i] / 2 * ti + sy * P_M / 2 * ri - cj) @ rj)
+                      for sx, sy in ((-1, -1), (1, -1), (1, 1), (-1, 1))])
+    big, hw, ht = 1.0, s.w[j] / 2, P_M / 2
+    x, wx = roots_legendre(n)
+    x, wx = (x + 1) / 2, wx / 2
+    q, r = (m.ravel() for m in np.meshgrid(x, x, indexing="ij"))
+    wq = (np.outer(wx, wx) * np.meshgrid(x, x, indexing="ij")[0]).ravel()
+    m_ln = m_r = area = 0.0
+    for u0, u1 in ((-big, -hw), (-hw, hw), (hw, big)):
+        for v0, v1 in ((-big, -ht), (-ht, ht), (ht, big)):
+            cell = a_poly.intersection(box(u0, v0, u1, v1))
+            if cell.area <= 0 or cell.geom_type != "Polygon":
+                continue
+            vx = np.array(cell.exterior.coords)[:-1]
+            for k in range(1, len(vx) - 1):
+                e1, e2 = vx[k] - vx[0], vx[k + 1] - vx[k]
+                a2 = abs(e1[0] * (vx[k + 1] - vx[0])[1] - e1[1] * (vx[k + 1] - vx[0])[0])
+                p = vx[0] + q[:, None] * e1 + (q * r)[:, None] * e2
+                phi_ln, phi_r = kernels._rect_potentials(p[:, 0], p[:, 1], s.w[j], P_M)
+                m_ln += a2 * float(wq @ phi_ln)
+                m_r += a2 * float(wq @ phi_r)
+                area += a2 * float(wq.sum())
+    norm = area * s.w[j] * P_M
+    return MU0 / (4 * math.pi) * (float(wi @ k_s @ wj) - c * m_ln / norm + e * m_r / norm)
+
+
+def _strip_reference(s: peec._Strips, i: int, j: int) -> float:
+    """A converged reference for the partial inductance of strips i and j (test_strip_references_converge):
+    _strip_split where their cross-sections meet, _strip_gl (24 x 10 nodes) where they do not."""
+    corners = ((-1, -1), (1, -1), (1, 1), (-1, 1))
+    a, b = (Polygon([tuple(c + sx * s.w[k] / 2 * tu + sy * P_M / 2 * ru) for sx, sy in corners])
+            for k in (i, j) for c, tu, ru in [_strip_frame(s, k)])
+    return _strip_split(s, i, j, 24) if a.intersects(b) else _strip_gl(s, i, j, 24, 10)
+
+
+def test_rect_potentials_are_the_rectangles_integrals():
+    """The potentials of a w x t rectangle (ln|p - q| and |p - q| integrated over q in it), a corner sum, against
+    400 x 400-node Gauss-Legendre outside the rectangle and 4 x (400 x 400) on its quarters about a point inside it:
+    within 1e-12."""
+    w, t = 0.105 * MM, P_M
+    x, wx = roots_legendre(400)
+    for px, py, inside in ((0.3 * MM, 0.04 * MM, False), (0.06 * MM, 0.02 * MM, False), (0.01 * MM, 3e-6, True)):
+        parts = ([((-w / 2, px), (-t / 2, py)), ((px, w / 2), (-t / 2, py)), ((-w / 2, px), (py, t / 2)),
+                  ((px, w / 2), (py, t / 2))] if inside else [((-w / 2, w / 2), (-t / 2, t / 2))])
+        ref_ln = ref_r = 0.0
+        for (a, b), (c, d) in parts:
+            u, v = np.meshgrid(a + (x + 1) / 2 * (b - a), c + (x + 1) / 2 * (d - c), indexing="ij")
+            wt = np.outer(wx, wx) * (b - a) * (d - c) / 4
+            r = np.hypot(u - px, v - py)
+            ref_ln += float(np.sum(wt * np.log(r)))
+            ref_r += float(np.sum(wt * r))
+        phi_ln, phi_r = kernels._rect_potentials(np.array(px), np.array(py), w, t)
+        assert float(phi_ln) == _approx(ref_ln, 1e-12)
+        assert float(phi_r) == _approx(ref_r, 1e-12)
+
+
+def test_strip_references_converge():
+    """The references of test_strip_l are converged and exact: _strip_split at 24 nodes against 32 within 1e-10
+    (measured 2.8e-11 at most) on a barrel's neighbours and on a column's two strips, _strip_gl at 24 x 10 against
+    32 x 14 within 1e-12 (2.2e-16) on the closest strips of the via pair (s / r 2.5) and on a barrel's farther strips;
+    and both meet Hoer and Love's closed form (bar_mutual) where the strips are axis-aligned bars: a column's two
+    strips end to end (the kernel's singular part alone, e rho) and a barrel's opposite and quarter-turn strips,
+    _strip_split within 1e-10 (2.1e-11), _strip_gl within 1e-12 (6.0e-14)."""
+    l = 0.135 * MM
+    for drill in (0.1 * MM, 0.25 * MM, 0.4 * MM):
+        s = _barrel_strips((0.0, 0.0, drill, 0.0, l), (0.0, 0.0, drill, l, 2 * l))
+        w = s.w[0]
+        for j in (1, 8, 9):
+            assert _strip_split(s, 0, j, 24) == _approx(_strip_split(s, 0, j, 32), 1e-10)
+        stacked = peec.bar_mutual(l, w, P_M, w, P_M, l, 0.0, 0.0)
+        assert _strip_split(s, 0, 8, 24) == _approx(stacked, 1e-10)
+        for j, (wj, tj) in ((4, (w, P_M)), (2, (P_M, w))):
+            c0, t0, r0 = _strip_frame(s, 0)
+            cj, _, _ = _strip_frame(s, j)
+            hl = peec.bar_mutual(l, w, P_M, wj, tj, 0.0, (cj - c0) @ t0, (cj - c0) @ r0)
+            assert _strip_gl(s, 0, j, 24, 10) == _approx(hl, 1e-12)
+            assert _strip_split(s, 0, j, 24) == _approx(hl, 1e-10)
+    _, _, sep, _ = _via_pair(2.5)
+    s = _barrel_strips((-sep / 2, 0.0, 0.25 * MM, 0.0, l), (sep / 2, 0.0, 0.25 * MM, 0.0, l))
+    for i, j in ((0, 11), (7, 12), (0, 12), (0, 3)):
+        assert _strip_gl(s, i, j, 24, 10) == _approx(_strip_gl(s, i, j, 32, 14), 1e-12)
+
+
+def _strip_cases() -> dict[str, tuple[peec._Strips, list[tuple[int, int]]]]:
+    """test_strip_l's strip sets and the pairs checked: one barrel of each window drill (0.1, 0.25 and 0.3 mm: the
+    p4 and J_SOM240_1 windows' 47.8, 86.1, 105.2 and 124.4 um strips) and of 0.4 mm, at their spans; a via of two
+    segments (end to end, and apart by one); the via pair at s / r 2.5 and 5; and two barrels at 0.6 to 6 mm, whose
+    pairs cross the rule's bands (1.5 to 60 strip widths apart)."""
+    l = 0.135 * MM
+    one = [(0, j) for j in range(1, peec.NSTRIP)]
+    cases = {}
+    for drill, span in ((0.1 * MM, 0.1465 * MM), (0.2 * MM, 0.235 * MM), (0.25 * MM, l), (0.3 * MM, 0.235 * MM),
+                        (0.4 * MM, 0.1 * MM)):
+        cases[f"barrel {drill / MM:g} mm"] = (_barrel_strips((0.0, 0.0, drill, 0.0, span)), one)
+    col = _barrel_strips(*((0.0, 0.0, 0.25 * MM, k * l, (k + 1) * l) for k in range(3)))
+    cases["column"] = (col, [(0, j) for j in range(8, 24)] + [(1, j) for j in range(8, 24)])
+    cross = [(i, j) for i in (0, 1) for j in range(8, 16)]
+    for s_over_r in (2.5, 5.0):
+        _, _, sep, _ = _via_pair(s_over_r)
+        pair = _barrel_strips((-sep / 2, 0.0, 0.25 * MM, 0.0, l), (sep / 2, 0.0, 0.25 * MM, 0.0, l))
+        cases[f"pair {s_over_r:g}"] = (pair, [(i, j) for i in range(8) for j in range(8, 16)])
+    for dist in (0.6, 1.0, 2.5, 5.0):
+        other = (dist * MM * 0.8, dist * MM * 0.6, 0.3 * MM, 0.0, 0.235 * MM)
+        two = _barrel_strips((0.0, 0.0, 0.25 * MM, 0.0, l), other)
+        cases[f"barrels {dist:g} mm"] = (two, cross)
+    return cases
+
+
+@pytest.mark.parametrize("case", list(_strip_cases()))
+def test_strip_l(case):
+    """_strip_l against the converged references (_strip_reference): every partial inductance checked within the
+    spec's 1e-6 (§8.1). Measured: 1.4e-8 at most (a column's strips), 8.7e-9 on a barrel, 5.4e-9 on two; the rule
+    before this test (8 x 2 nodes below 3 strip sizes, 3 x 1 to 20, the centre lines beyond) missed by 2.5e-3 (a 0.1
+    mm barrel's strips), 1.5e-3 (a column's) and 5.5e-4 (the via pair's)."""
+    s, pairs = _strip_cases()[case]
+    got = peec._strip_l(s)
+    worst = max(abs(got[i, j] / _strip_reference(s, i, j) - 1) for i, j in pairs)
+    assert worst <= 1e-6, f"{case}: worst relative miss {worst:.2e}"
