@@ -94,7 +94,8 @@ def _copper(c: dict) -> dict:
 def test_body_decks_cover_the_family():
     """LOCAL_BODY: the five plate-pad decks and path_mixed_rail_spokes, each with its base's copper and "body": "C1"
     (batch A's run order: the three-plate deck first); LOCAL_CASES is the three lists, the last section of the JSON;
-    PENDING names local decks only, each once."""
+    PENDING names local decks and the pair decks' convergence decks (Task 4, R4.3: a pair case at fh_scale 0.5, named
+    <case>_fine) only, each once."""
     assert [c["name"] for c in mc.LOCAL_BODY] == BODY_ORDER
     for c in mc.LOCAL_BODY:
         base = DEFS[c["name"].removesuffix("_body")]
@@ -105,7 +106,10 @@ def test_body_decks_cover_the_family():
     assert mc.SECTIONS[-1] == ("local_cases", mc.LOCAL_CASES)
     local = [c["name"] for c in mc.LOCAL_CASES]
     assert len(set(local)) == len(local) and len(set(DEFS)) == sum(len(cs) for _, cs in mc.SECTIONS)
-    assert len(set(mc.PENDING)) == len(mc.PENDING) and set(mc.PENDING) <= set(local)
+    fine = {c["name"] for c in mc.PAIR_CASES if c.get("fh_scale") == 0.5 and c["name"].endswith("_fine")}
+    assert len(set(mc.PENDING)) == len(mc.PENDING) and set(mc.PENDING) <= set(local) | fine
+    for name in fine:  # its case's geometry at half the mesh
+        assert {**DEFS[name], "name": name.removesuffix("_fine")} == {**DEFS[name.removesuffix("_fine")], "fh_scale": 0.5}
     assert not any("body" in c for _, cs in mc.SECTIONS[:-1] for c in cs)  # no existing deck changes
     for c in mc.LOCAL_BODY + [c for c in mc.LOCAL_HELD_OUT if c.get("body")]:  # the description gives the width
         assert f"{mc.body_width(c):g} mm wide" in c["what"], c["name"]

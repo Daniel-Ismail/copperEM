@@ -1,0 +1,233 @@
+* via pair across a plane pair, case pair_5_fine (tools/fasthenry/make_cases.py)
+.units mm
+.default sigma=58000
+
+Gnear x1=-5 y1=-5 z1=-0.0175 x2=5 y2=-5 z2=-0.0175 x3=5 y3=5 z3=-0.0175
++ thick=0.035 seg1=400 seg2=400 nhinc=3 rh=2
++ Ngrett0 (0.50203,0.05262,-0.0175)
++ Ngrett1 (0.42762,0.12703,-0.0175)
++ Ngrett2 (0.32238,0.12703,-0.0175)
++ Ngrett3 (0.24797,0.05262,-0.0175)
++ Ngrett4 (0.24797,-0.05262,-0.0175)
++ Ngrett5 (0.32238,-0.12703,-0.0175)
++ Ngrett6 (0.42762,-0.12703,-0.0175)
++ Ngrett7 (0.50203,-0.05262,-0.0175)
++ Nring0 (-0.80000,0.00000,-0.0175)
++ Nring1 (-0.77500,-0.12500,-0.0175)
++ Nring2 (-0.77500,-0.10000,-0.0175)
++ Nring3 (-0.77500,-0.07500,-0.0175)
++ Nring4 (-0.77500,-0.05000,-0.0175)
++ Nring5 (-0.77500,-0.02500,-0.0175)
++ Nring6 (-0.77500,0.00000,-0.0175)
++ Nring7 (-0.77500,0.02500,-0.0175)
++ Nring8 (-0.77500,0.05000,-0.0175)
++ Nring9 (-0.77500,0.07500,-0.0175)
++ Nring10 (-0.77500,0.10000,-0.0175)
++ Nring11 (-0.77500,0.12500,-0.0175)
++ Nring12 (-0.75000,-0.17500,-0.0175)
++ Nring13 (-0.75000,-0.15000,-0.0175)
++ Nring14 (-0.75000,0.15000,-0.0175)
++ Nring15 (-0.75000,0.17500,-0.0175)
++ Nring16 (-0.72500,-0.22500,-0.0175)
++ Nring17 (-0.72500,-0.20000,-0.0175)
++ Nring18 (-0.72500,0.20000,-0.0175)
++ Nring19 (-0.72500,0.22500,-0.0175)
++ Nring20 (-0.70000,-0.25000,-0.0175)
++ Nring21 (-0.70000,0.25000,-0.0175)
++ Nring22 (-0.67500,-0.30000,-0.0175)
++ Nring23 (-0.67500,-0.27500,-0.0175)
++ Nring24 (-0.67500,0.27500,-0.0175)
++ Nring25 (-0.67500,0.30000,-0.0175)
++ Nring26 (-0.65000,-0.30000,-0.0175)
++ Nring27 (-0.65000,0.30000,-0.0175)
++ Nring28 (-0.62500,-0.32500,-0.0175)
++ Nring29 (-0.62500,0.32500,-0.0175)
++ Nring30 (-0.60000,-0.35000,-0.0175)
++ Nring31 (-0.60000,0.35000,-0.0175)
++ Nring32 (-0.57500,-0.35000,-0.0175)
++ Nring33 (-0.57500,0.35000,-0.0175)
++ Nring34 (-0.55000,-0.37500,-0.0175)
++ Nring35 (-0.55000,0.37500,-0.0175)
++ Nring36 (-0.52500,-0.37500,-0.0175)
++ Nring37 (-0.52500,0.37500,-0.0175)
++ Nring38 (-0.50000,-0.40000,-0.0175)
++ Nring39 (-0.50000,0.40000,-0.0175)
++ Nring40 (-0.47500,-0.40000,-0.0175)
++ Nring41 (-0.47500,0.40000,-0.0175)
++ Nring42 (-0.45000,-0.40000,-0.0175)
++ Nring43 (-0.45000,0.40000,-0.0175)
++ Nring44 (-0.42500,-0.40000,-0.0175)
++ Nring45 (-0.42500,0.40000,-0.0175)
++ Nring46 (-0.40000,-0.40000,-0.0175)
++ Nring47 (-0.40000,0.40000,-0.0175)
++ Nring48 (-0.37500,-0.42500,-0.0175)
++ Nring49 (-0.37500,-0.40000,-0.0175)
++ Nring50 (-0.37500,0.40000,-0.0175)
++ Nring51 (-0.37500,0.42500,-0.0175)
++ Nring52 (-0.35000,-0.40000,-0.0175)
++ Nring53 (-0.35000,0.40000,-0.0175)
++ Nring54 (-0.32500,-0.40000,-0.0175)
++ Nring55 (-0.32500,0.40000,-0.0175)
++ Nring56 (-0.30000,-0.40000,-0.0175)
++ Nring57 (-0.30000,0.40000,-0.0175)
++ Nring58 (-0.27500,-0.40000,-0.0175)
++ Nring59 (-0.27500,0.40000,-0.0175)
++ Nring60 (-0.25000,-0.40000,-0.0175)
++ Nring61 (-0.25000,0.40000,-0.0175)
++ Nring62 (-0.22500,-0.37500,-0.0175)
++ Nring63 (-0.22500,0.37500,-0.0175)
++ Nring64 (-0.20000,-0.37500,-0.0175)
++ Nring65 (-0.20000,0.37500,-0.0175)
++ Nring66 (-0.17500,-0.35000,-0.0175)
++ Nring67 (-0.17500,0.35000,-0.0175)
++ Nring68 (-0.15000,-0.35000,-0.0175)
++ Nring69 (-0.15000,0.35000,-0.0175)
++ Nring70 (-0.12500,-0.32500,-0.0175)
++ Nring71 (-0.12500,0.32500,-0.0175)
++ Nring72 (-0.10000,-0.30000,-0.0175)
++ Nring73 (-0.10000,0.30000,-0.0175)
++ Nring74 (-0.07500,-0.30000,-0.0175)
++ Nring75 (-0.07500,-0.27500,-0.0175)
++ Nring76 (-0.07500,0.27500,-0.0175)
++ Nring77 (-0.07500,0.30000,-0.0175)
++ Nring78 (-0.05000,-0.25000,-0.0175)
++ Nring79 (-0.05000,0.25000,-0.0175)
++ Nring80 (-0.02500,-0.22500,-0.0175)
++ Nring81 (-0.02500,-0.20000,-0.0175)
++ Nring82 (-0.02500,0.20000,-0.0175)
++ Nring83 (-0.02500,0.22500,-0.0175)
++ Nring84 (0.00000,-0.17500,-0.0175)
++ Nring85 (0.00000,-0.15000,-0.0175)
++ Nring86 (0.00000,0.15000,-0.0175)
++ Nring87 (0.00000,0.17500,-0.0175)
++ Nring88 (0.02500,-0.12500,-0.0175)
++ Nring89 (0.02500,-0.10000,-0.0175)
++ Nring90 (0.02500,-0.07500,-0.0175)
++ Nring91 (0.02500,-0.05000,-0.0175)
++ Nring92 (0.02500,-0.02500,-0.0175)
++ Nring93 (0.02500,0.00000,-0.0175)
++ Nring94 (0.02500,0.02500,-0.0175)
++ Nring95 (0.02500,0.05000,-0.0175)
++ Nring96 (0.02500,0.07500,-0.0175)
++ Nring97 (0.02500,0.10000,-0.0175)
++ Nring98 (0.02500,0.12500,-0.0175)
++ Nring99 (0.05000,0.00000,-0.0175)
++ hole circle (-0.375,0,-0.0175,0.4)
+
+Gfar x1=-5 y1=-5 z1=-0.1525 x2=5 y2=-5 z2=-0.1525 x3=5 y3=5 z3=-0.1525
++ thick=0.035 seg1=400 seg2=400 nhinc=3 rh=2
++ Ngretb0 (0.50203,0.05262,-0.1525)
++ Ngretb1 (0.42762,0.12703,-0.1525)
++ Ngretb2 (0.32238,0.12703,-0.1525)
++ Ngretb3 (0.24797,0.05262,-0.1525)
++ Ngretb4 (0.24797,-0.05262,-0.1525)
++ Ngretb5 (0.32238,-0.12703,-0.1525)
++ Ngretb6 (0.42762,-0.12703,-0.1525)
++ Ngretb7 (0.50203,-0.05262,-0.1525)
++ Ngtopb0 (-0.24797,0.05262,-0.1525)
++ Ngtopb1 (-0.32238,0.12703,-0.1525)
++ Ngtopb2 (-0.42762,0.12703,-0.1525)
++ Ngtopb3 (-0.50203,0.05262,-0.1525)
++ Ngtopb4 (-0.50203,-0.05262,-0.1525)
++ Ngtopb5 (-0.42762,-0.12703,-0.1525)
++ Ngtopb6 (-0.32238,-0.12703,-0.1525)
++ Ngtopb7 (-0.24797,-0.05262,-0.1525)
+
+* return via at (0.375, 0): shorts both planes
+Nret x=0.375 y=0 z=-0.0175
+Nrett0 x=0.50203 y=0.05262 z=-0.0175
+Nretb0 x=0.50203 y=0.05262 z=-0.1525
+Erets0 Nrett0 Nretb0 w=0.10524 h=0.025 wx=-0.38268 wy=0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nret Nrett0
+Nrett1 x=0.42762 y=0.12703 z=-0.0175
+Nretb1 x=0.42762 y=0.12703 z=-0.1525
+Erets1 Nrett1 Nretb1 w=0.10524 h=0.025 wx=-0.92388 wy=0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nret Nrett1
+Nrett2 x=0.32238 y=0.12703 z=-0.0175
+Nretb2 x=0.32238 y=0.12703 z=-0.1525
+Erets2 Nrett2 Nretb2 w=0.10524 h=0.025 wx=-0.92388 wy=-0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nret Nrett2
+Nrett3 x=0.24797 y=0.05262 z=-0.0175
+Nretb3 x=0.24797 y=0.05262 z=-0.1525
+Erets3 Nrett3 Nretb3 w=0.10524 h=0.025 wx=-0.38268 wy=-0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nret Nrett3
+Nrett4 x=0.24797 y=-0.05262 z=-0.0175
+Nretb4 x=0.24797 y=-0.05262 z=-0.1525
+Erets4 Nrett4 Nretb4 w=0.10524 h=0.025 wx=0.38268 wy=-0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nret Nrett4
+Nrett5 x=0.32238 y=-0.12703 z=-0.0175
+Nretb5 x=0.32238 y=-0.12703 z=-0.1525
+Erets5 Nrett5 Nretb5 w=0.10524 h=0.025 wx=0.92388 wy=-0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nret Nrett5
+Nrett6 x=0.42762 y=-0.12703 z=-0.0175
+Nretb6 x=0.42762 y=-0.12703 z=-0.1525
+Erets6 Nrett6 Nretb6 w=0.10524 h=0.025 wx=0.92388 wy=0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Nret Nrett6
+Nrett7 x=0.50203 y=-0.05262 z=-0.0175
+Nretb7 x=0.50203 y=-0.05262 z=-0.1525
+Erets7 Nrett7 Nretb7 w=0.10524 h=0.025 wx=0.38268 wy=0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Nret Nrett7
+.equiv Nretb0 Ngretb0
+.equiv Nretb1 Ngretb1
+.equiv Nretb2 Ngretb2
+.equiv Nretb3 Ngretb3
+.equiv Nretb4 Ngretb4
+.equiv Nretb5 Ngretb5
+.equiv Nretb6 Ngretb6
+.equiv Nretb7 Ngretb7
+.equiv Nrett0 Ngrett0
+.equiv Nrett1 Ngrett1
+.equiv Nrett2 Ngrett2
+.equiv Nrett3 Ngrett3
+.equiv Nrett4 Ngrett4
+.equiv Nrett5 Ngrett5
+.equiv Nrett6 Ngrett6
+.equiv Nrett7 Ngrett7
+* port via at (-0.375, 0): from the far plane up through the near plane's antipad
+Ntop x=-0.375 y=0 z=0
+Ntopt0 x=-0.24797 y=0.05262 z=0
+Ntopb0 x=-0.24797 y=0.05262 z=-0.1525
+Etops0 Ntopt0 Ntopb0 w=0.10524 h=0.025 wx=-0.38268 wy=0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Ntop Ntopt0
+Ntopt1 x=-0.32238 y=0.12703 z=0
+Ntopb1 x=-0.32238 y=0.12703 z=-0.1525
+Etops1 Ntopt1 Ntopb1 w=0.10524 h=0.025 wx=-0.92388 wy=0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Ntop Ntopt1
+Ntopt2 x=-0.42762 y=0.12703 z=0
+Ntopb2 x=-0.42762 y=0.12703 z=-0.1525
+Etops2 Ntopt2 Ntopb2 w=0.10524 h=0.025 wx=-0.92388 wy=-0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Ntop Ntopt2
+Ntopt3 x=-0.50203 y=0.05262 z=0
+Ntopb3 x=-0.50203 y=0.05262 z=-0.1525
+Etops3 Ntopt3 Ntopb3 w=0.10524 h=0.025 wx=-0.38268 wy=-0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Ntop Ntopt3
+Ntopt4 x=-0.50203 y=-0.05262 z=0
+Ntopb4 x=-0.50203 y=-0.05262 z=-0.1525
+Etops4 Ntopt4 Ntopb4 w=0.10524 h=0.025 wx=0.38268 wy=-0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Ntop Ntopt4
+Ntopt5 x=-0.42762 y=-0.12703 z=0
+Ntopb5 x=-0.42762 y=-0.12703 z=-0.1525
+Etops5 Ntopt5 Ntopb5 w=0.10524 h=0.025 wx=0.92388 wy=-0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Ntop Ntopt5
+Ntopt6 x=-0.32238 y=-0.12703 z=0
+Ntopb6 x=-0.32238 y=-0.12703 z=-0.1525
+Etops6 Ntopt6 Ntopb6 w=0.10524 h=0.025 wx=0.92388 wy=0.38268 wz=0 nwinc=1 nhinc=1
+.equiv Ntop Ntopt6
+Ntopt7 x=-0.24797 y=-0.05262 z=0
+Ntopb7 x=-0.24797 y=-0.05262 z=-0.1525
+Etops7 Ntopt7 Ntopb7 w=0.10524 h=0.025 wx=0.38268 wy=0.92388 wz=0 nwinc=1 nhinc=1
+.equiv Ntop Ntopt7
+.equiv Ntopb0 Ngtopb0
+.equiv Ntopb1 Ngtopb1
+.equiv Ntopb2 Ngtopb2
+.equiv Ntopb3 Ngtopb3
+.equiv Ntopb4 Ngtopb4
+.equiv Ntopb5 Ngtopb5
+.equiv Ntopb6 Ngtopb6
+.equiv Ntopb7 Ngtopb7
+
+.equiv Nring0 Nring1 Nring2 Nring3 Nring4 Nring5 Nring6 Nring7 Nring8 Nring9 Nring10 Nring11 Nring12 Nring13 Nring14 Nring15 Nring16 Nring17 Nring18 Nring19 Nring20 Nring21 Nring22 Nring23 Nring24 Nring25 Nring26 Nring27 Nring28 Nring29 Nring30 Nring31 Nring32 Nring33 Nring34 Nring35 Nring36 Nring37 Nring38 Nring39 Nring40 Nring41 Nring42 Nring43 Nring44 Nring45 Nring46 Nring47 Nring48 Nring49 Nring50 Nring51 Nring52 Nring53 Nring54 Nring55 Nring56 Nring57 Nring58 Nring59 Nring60 Nring61 Nring62 Nring63 Nring64 Nring65 Nring66 Nring67 Nring68 Nring69 Nring70 Nring71 Nring72 Nring73 Nring74 Nring75 Nring76 Nring77 Nring78 Nring79 Nring80 Nring81 Nring82 Nring83 Nring84 Nring85 Nring86 Nring87 Nring88 Nring89 Nring90 Nring91 Nring92 Nring93 Nring94 Nring95 Nring96 Nring97 Nring98 Nring99
+
+.external Ntop Nring0
+.freq fmin=1e+08 fmax=1e+08 ndec=1
+.end

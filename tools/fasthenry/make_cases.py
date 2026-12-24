@@ -94,7 +94,11 @@ BGA_CASES = [dict(name="bga_2x2", n=2, **BGA_COMMON), dict(name="bga_4x4", n=4, 
 # the near plate's top surface; the port is between its top and the near plate (a ring contact on the antipad's rim).
 PAIR_COMMON = {"kind": "pair", "via_drill_mm": 0.25, "plating_mm": 0.025, "antipad_mm": 0.8, "plane_t_mm": 0.035,
                "cavity_mm": 0.1, "plane_mm": PLANE_10X10}
-PAIR_CASES = [dict(name="pair_2p5", s_over_r=2.5, **PAIR_COMMON), dict(name="pair_5", s_over_r=5.0, **PAIR_COMMON)]
+PAIR_CASES = [dict(name="pair_2p5", s_over_r=2.5, **PAIR_COMMON), dict(name="pair_5", s_over_r=5.0, **PAIR_COMMON),
+              # plate-field-solve Task 4 (ruling R4.3), the deck's convergence: pair_5 at half the mesh (fh_scale:
+              # 0.025 mm cells, the ring contact one such pitch wide), the field solver reading 69.82 and 70.41 pH
+              # at its 0.05 and 0.025 mm grids against pair_5's 73.80 pH (-5.39, -4.60 %)
+              dict(name="pair_5_fine", s_over_r=5.0, fh_scale=0.5, **PAIR_COMMON)]
 ANTIPAD_GAP_MM = 0.05  # pair cases: the antipad stops this far short of the return via's barrel (copper to tie it)
 
 
@@ -1000,7 +1004,8 @@ LOCAL_KRIA = [
 LOCAL_CASES = LOCAL_BODY + LOCAL_HELD_OUT + LOCAL_KRIA
 # Defined decks whose FastHenry reference is not recorded yet (no entry in the JSON; their inputs are committed and
 # checked). A recording commit takes its batch's names out (README: "Local field-solve decks").
-PENDING: tuple[str, ...] = tuple(c["name"] for c in LOCAL_CASES)
+# the local decks (Task 2) and pair_5_fine (Task 4, R4.3: the pair deck's convergence, for the controller to run)
+PENDING: tuple[str, ...] = tuple(c["name"] for c in LOCAL_CASES) + ("pair_5_fine",)
 
 
 def path_z_mm(c: dict) -> dict[str, float]:
@@ -1999,7 +2004,7 @@ def case_inp(c: dict, mesh_mm: float, plane_mm: tuple[float, float] | None, clos
     if kind == "decap":
         return inp(c, mesh_mm, plane_mm or DECAP_PLANE, own or closure)
     if kind == "pair":
-        return inp_pair(c, mesh_mm, plane_mm or tuple(c["plane_mm"]), nstrip)
+        return inp_pair(c, mesh_mm * c.get("fh_scale", 1.0), plane_mm or tuple(c["plane_mm"]), nstrip)
     if kind == PHYS:
         if plane_mm is not None:
             raise ValueError(f"{c['name']}: a physical-copper case's planes are its window")
@@ -2096,7 +2101,8 @@ def _entry(c: dict, l_h: float, mesh_mm: float, z: tuple[float, list[list[comple
                             f"mm; top copper rasterised at {c['top_mesh_mm']:g} mm")
     elif c.get("kind", "decap") != "decap" or c.get("closure"):  # "cases": in the document's "reference"
         px, py = c.get("plane_mm", DECAP_PLANE)
-        out["reference"] = f"{FH_VERSION}; {FREQ_HZ:g} Hz; planes {px:g} x {py:g} mm meshed at {mesh_mm:g} mm"
+        out["reference"] = (f"{FH_VERSION}; {FREQ_HZ:g} Hz; planes {px:g} x {py:g} mm meshed at "
+                            f"{mesh_mm * c.get('fh_scale', 1.0):g} mm")
     out["derived"] = derived(c)
     return out
 
@@ -2214,7 +2220,8 @@ def main(argv=None) -> int:
                 if c.get("kind") == PHYS:  # its window
                     plane = (c["window_mm"][2] - c["window_mm"][0], c["window_mm"][3] - c["window_mm"][1])
                 print(f"{c['name']:24s} {l_h * 1e12:8.2f} pH ({c.get('closure', a.closure)} closure, planes "
-                      f"{plane[0]:g} x {plane[1]:g} mm, mesh {a.mesh:g} mm, {a.strips} strips per barrel)", flush=True)
+                      f"{plane[0]:g} x {plane[1]:g} mm, mesh {a.mesh * c.get('fh_scale', 1.0):g} mm, {a.strips} strips "
+                      "per barrel)", flush=True)
         if reference and solved:
             old = json.loads(JSON_PATH.read_text()) if (a.only or failed) and JSON_PATH.is_file() else None
             doc = _merge(old, {c["name"]: _entry(c, l_h, a.mesh, z) for c, l_h, z in solved})

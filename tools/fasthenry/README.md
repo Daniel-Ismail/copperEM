@@ -59,6 +59,8 @@ python3 tools/fasthenry/make_cases.py --run --only bga_2x2 bga_4x4 --jobs 2   # 
 python3 tools/fasthenry/make_cases.py --run --only bga_2x2_dogbone   # 14 min, 5.7 GB
 python3 tools/fasthenry/make_cases.py --run --only pair_2p5   # 20 min, 7 GB
 python3 tools/fasthenry/make_cases.py --run --only pair_5     # 19 min, 7 GB
+python3 tools/fasthenry/make_cases.py --run --only pair_5_fine   # plate-field-solve Task 4 (R4.3), pair_5 at a
+    # 0.025 mm mesh (fh_scale 0.5): four times pair_5's plane cells, not run yet (in PENDING)
 python3 tools/fasthenry/make_cases.py --run --jobs 2 --only via_in_pad_phys_near short_escape_phys_near \
     long_escape_phys_near via_in_pad_thick_phys_near short_escape_thick_phys_near two_vias_short_escape_phys_near \
     demo_C10_near demo_C30_near demo_U1_near demo_U3_near   # physical copper, near: 1-3 min and <= 2 GB each
