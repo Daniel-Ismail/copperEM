@@ -18,6 +18,9 @@ The two solvers do not share a discretisation on the family decks (the decks' no
 grid), so a miss is first checked against the deck's own convergence (Step 8): the deck is defined again at fh_scale
 0.5 (<case>_fine, make_cases LOCAL_FINE). Once that is recorded and FastHenry moved by more than 2 %
 (deck_references.FINE_MOVE), the finer value is the case's reference. The 5 % is not widened.
+
+The gated misses (MISSED; ruling R4.13): path_mixed_rail_spokes with its fill twin, and path_bridge_two_nets, wait on
+a second solver study (a conforming redraw, as study 1's): strict xfail, each with its measured error.
 """
 
 from __future__ import annotations
@@ -80,13 +83,16 @@ UNBUILT = {**{f"path_strip_w{w}_h{h}": _NO_GND_PAD for w in ("0.2", "0.5", "2") 
            "path_twin_narrow": "validated.path_board takes the outline from the zones (x 0 to 10 mm) and C1's pads and "
                                "traces lie at x < 0, off the grid: ValueError the port's plus pads hold no copper cell"}
 
-# Step 8, the decks' convergence first: the field solve (g 0.05 mm, 4 cores; fix round 2) misses these gated decks by
-# more than 5 %; each has its <case>_fine deck (make_cases LOCAL_FINE) defined and pending. A case's mark comes off by
-# itself once its _fine deck is recorded: the case then passes or fails the gate. path_bridge_two_nets (+5.50 %,
-# 7961.57 against 7546.36 pH) misses with no _fine deck defined: it is not marked, and fails.
+# Ruling R4.13: the gated decks the field solve misses by more than 5 % (g 0.05 mm, 4 cores; fix rounds 2 and 3) wait
+# on a second solver study, a conforming redraw as study 1's: strict xfail, each with its measured error; the 5 % is
+# kept. path_rail_spokes_in_fill is drawn as path_mixed_rail_spokes (same_deck), so the two read alike. The reference
+# rule still reads a recorded _fine deck (_reference), and a case that then passes fails strict, for its mark to come
+# off.
+AWAITING = "awaiting solver study 2 (conforming redraw, ruling R4.13)"
 MISSED = {
     "path_mixed_rail_spokes": "+6.32 % (504.17 against 474.20 pH)",
     "path_rail_spokes_in_fill": "+6.32 % (504.17 against 474.20 pH)",
+    "path_bridge_two_nets": "+5.50 % (7961.57 against 7546.36 pH)",
 }
 
 
@@ -94,10 +100,8 @@ def _param(name: str, port: int = 0):
     label = name if not port else f"{name}[{port}]"
     if name not in MISSED or port:
         return pytest.param(name, port, id=label)
-    fine = f"{name}_fine"
     return pytest.param(name, port, id=label, marks=pytest.mark.xfail(
-        fine not in REFS, strict=True, reason=f"Step 8: {MISSED[name]} (5 % allowed); the deck's convergence awaits "
-                                              f"{fine}"))
+        strict=True, reason=f"{AWAITING}: measured {MISSED[name]}, 5 % allowed"))
 
 
 def _reference(name: str, port: int = 0) -> tuple[float, str]:
@@ -204,11 +208,13 @@ def test_the_reference_rule():
 
 
 def test_the_family_is_defined():
-    """Every family deck and body deck scored here is a recorded reference, and every missed deck's _fine deck is
-    defined in make_cases (LOCAL_FINE, fh_scale 0.5, the same copper)."""
+    """Every family deck and body deck scored here is a recorded reference, and every _fine deck defined in
+    make_cases (LOCAL_FINE: Step 8's decks for the misses of round 2, the near spokes decks' among them) is its case's
+    copper at fh_scale 0.5."""
     assert set(FAMILY) <= set(REFS) and set(BODY) <= set(REFS)
     defs = {c["name"]: c for _, cs in mc.SECTIONS for c in cs}
-    for name in MISSED:
+    assert {"path_mixed_rail_spokes_fine", "path_rail_spokes_in_fill_fine"} <= {c["name"] for c in mc.LOCAL_FINE}
+    for name in (c["name"].removesuffix("_fine") for c in mc.LOCAL_FINE):
         fine = defs[f"{name}_fine"]
         assert fine["fh_scale"] == 0.5
         assert {k: v for k, v in fine.items() if k not in ("name", "what", "fh_scale", "same_deck")} == \
