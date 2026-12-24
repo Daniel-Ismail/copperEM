@@ -1,11 +1,12 @@
-# Installs a Windows installer silently, runs the engine's self-test and the app (which must start its engine and keep both
-# running), then uninstalls it. For a throwaway machine (a CI runner).
+# Installs a Windows installer silently (or extracts the portable zip), runs the engine's self-test and the app (which must
+# start its engine and keep both running), then uninstalls it. For a throwaway machine (a CI runner).
 #
-#   tools\release\smoke_windows.ps1 <CopperEM_*-setup.exe | CopperEM_*.msi>
+#   tools\release\smoke_windows.ps1 <CopperEM_*-setup.exe | CopperEM_*.msi | CopperEM_*_x64-portable.zip>
 param([Parameter(Mandatory)][string]$Installer)
 $ErrorActionPreference = 'Stop'
 $file = (Resolve-Path $Installer).Path
 $msi = $file.EndsWith('.msi')
+$zip = $file.EndsWith('.zip')
 
 function Run([string]$exe, [string]$arguments) {
   $p = Start-Process -FilePath $exe -ArgumentList $arguments -Wait -PassThru
@@ -14,14 +15,21 @@ function Run([string]$exe, [string]$arguments) {
 function EngineProcess([string]$engine) { Get-Process -Name emsolver -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $engine } }
 
 if ($msi) { Run 'msiexec.exe' "/i `"$file`" /qn /norestart"; $dir = Join-Path $env:ProgramFiles 'CopperEM' }
+elseif ($zip) {
+  # A path with a space and a non-ASCII letter, as in a user's own folder. Not in TEMP: that is a short 8.3 path on the
+  # runners, which would not match the process's path below.
+  $parent = Join-Path $env:USERPROFILE "copperem smoke $([char]0xE9)"
+  Expand-Archive $file $parent
+  $dir = Join-Path $parent 'CopperEM'
+}
 else { Run $file '/S'; $dir = Join-Path $env:LOCALAPPDATA 'CopperEM' }
-$app = Join-Path $dir 'em-solver-app.exe'
+$app = Join-Path $dir $(if ($zip) { 'CopperEM.exe' } else { 'em-solver-app.exe' })
 $engine = Join-Path $dir 'engine\emsolver.exe'
 foreach ($f in $app, $engine, (Join-Path $dir 'copperem-kicad.exe'), (Join-Path $dir 'THIRD_PARTY_NOTICES.txt'), (Join-Path $dir 'LICENSE.txt')) {
   if (-not (Test-Path $f)) { Get-ChildItem $dir -ErrorAction SilentlyContinue | Out-Host; throw "$f was not installed" }
 }
 
-if (-not $msi) {
+if (-not $msi -and -not $zip) {
   # An update must not keep files of the old engine (windows/hooks.nsh).
   $stale = Join-Path $dir 'engine\_internal\stale-from-an-old-version.dll'
   Set-Content $stale 'x'
@@ -50,6 +58,10 @@ while (EngineProcess $engine) { if ((Get-Date) -gt $deadline) { throw 'the engin
 'smoke: the engine ended with the app'
 
 if ($msi) { Run 'msiexec.exe' "/x `"$file`" /qn /norestart" }
+elseif ($zip) {
+  # nothing holds the folder once the app has ended: deleting it is the uninstall
+  Remove-Item $parent -Recurse -Force
+}
 else {
   Run (Join-Path $dir 'uninstall.exe') '/S'
   # the NSIS uninstaller continues in a copy of itself

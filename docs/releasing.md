@@ -21,6 +21,7 @@ itself within ten minutes.
 |---|---|
 | `CopperEM_<v>_x64-setup.exe` | Windows 10 and 11, per-user installer |
 | `CopperEM_<v>_x64_en-US.msi` | Windows, managed deployment |
+| `CopperEM_<v>_x64-portable.zip` | Windows without installation: the files of the `.msi`, as a folder |
 | `CopperEM_<v>_amd64.AppImage` | Linux without installation |
 | `CopperEM_<v>_amd64.deb` | Ubuntu 22.04+ and Debian 12+ |
 | `CopperEM_<v>_lgpl-sources.tar.gz` | Source of GEOS and libquadmath, which the engine loads |
@@ -29,6 +30,10 @@ itself within ten minutes.
 
 The AppImage is packed twice: linuxdeploy (inside Tauri) strips and re-links the engine's libraries, so
 `tools/release/repack_appimage.sh` puts the built engine back and checks it byte for byte.
+
+The portable zip is unpacked from the finished `.msi` (`tools/release/portable_windows.ps1`), so the two cannot differ. It is
+portable in the sense of "no installation": settings stay in `%LOCALAPPDATA%\dev.copperem.app`, shared with an installed version.
+It does not avoid the SmartScreen warning, because Windows marks files extracted from a downloaded zip as downloaded too.
 
 The two source archives are a licence condition (LGPL-2.1 section 4), not a courtesy: keep them on the release as long as the
 installers are there.
