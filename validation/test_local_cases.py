@@ -14,8 +14,10 @@ shorts, no window: window.whole_board), within 5 % of FastHenry.
 from __future__ import annotations
 
 import importlib.util
+import math
 from pathlib import Path
 
+import numpy as np
 import pytest
 from deck_references import FINE_MOVE, reference
 from emsolver.constants import PLATING_DEFAULT_M
@@ -84,6 +86,58 @@ def _deck(case: dict):
                                 drill / 2 * MM + PLATING_DEFAULT_M)
                    for x, y, drill, la, lb in case["geometry"]["shorts"])
     return window.whole_board(path_board(case), spec, cavs, ports[0], "body" in case["geometry"], shorts)
+
+
+# Audit 1's table (fix round 2, F1): the decks' tracks as the strict centre rule drew them, mm across at 0.1, 0.05 and
+# 0.025 mm; each deck's track named by its case, net and width (mm)
+AUDIT_TRACKS = {
+    ("path_mixed_gnd_trace", "GND", 0.25): (0.20, 0.20, 0.25),
+    ("path_mixed_rail_spokes_far", "GND", 0.25): (0.20, 0.20, 0.25),
+    ("path_two_decaps", "VDD", 0.5): (0.40, 0.50, 0.50),
+    ("path_bridge_split_plane", "VDD", 0.5): (0.40, 0.50, 0.50),
+    ("path_both_nets", "VDD", 0.3): (0.40, 0.30, 0.30),
+}
+AUDIT_PITCHES_MM = (0.1, 0.05, 0.025)
+
+
+def _across(wboard, wspec, net: str, x: float, y: float, along_x: bool, g: float) -> float:
+    """The width (m) of `net`'s copper drawn on F.Cu across the lattice line through (x, y): its run of cells there."""
+    grid = peec._grid(wboard, wspec, g)
+    m, k = grid.nets.index(net), grid.names.index("F.Cu")
+    xc, yc = (o + (np.arange(n) + 0.5) * g for o, n in ((grid.x0, grid.nx), (grid.y0, grid.ny)))
+    if along_x:
+        line, at = grid.lab[k, int(np.argmin(np.abs(xc - x))), :] == m, int(np.argmin(np.abs(yc - y)))
+    else:
+        line, at = grid.lab[k, :, int(np.argmin(np.abs(yc - y)))] == m, int(np.argmin(np.abs(xc - x)))
+    lo = hi = at
+    while lo > 0 and line[lo - 1]:
+        lo -= 1
+    while hi + 1 < line.size and line[hi + 1]:
+        hi += 1
+    return (hi - lo + 1) * g if line[at] else 0.0
+
+
+@pytest.mark.parametrize("key", list(AUDIT_TRACKS))
+def test_the_audit_tracks_are_drawn_at_their_width(key):
+    """Audit 1's tracks, drawn on their decks (_deck) at 0.1, 0.05 and 0.025 mm and read across their middle: a width
+    of n g (0.25 mm at 0.05 and 0.025, 0.5 and 0.3 mm at all three) is drawn n cells wide; 0.25 mm at 0.1 mm (2.5
+    cells), off that lattice, is drawn 2 cells (its centres at +-0.05 mm; the half-open count). The strict centre rule
+    drew them as AUDIT_TRACKS lists. At 0.05 mm, every track of the deck is within the pitch rule's WIDTH_TOL."""
+    name, net, w = key
+    case = REFS[name]
+    wboard, wspec = _deck(case)
+    tracks = [t for t in case["geometry"]["tracks"] if t[0] == net and t[1] == "F.Cu" and t[6] == w]
+    assert tracks, key
+    for g_mm, was in zip(AUDIT_PITCHES_MM, AUDIT_TRACKS[key]):
+        for _, _, x0, y0, x1, y1, _ in tracks:
+            if math.hypot(x1 - x0, y1 - y0) < 1.0:
+                continue  # a stub (the T's short leg): no cross-section clear of its ends
+            got = _across(wboard, wspec, net, (x0 + x1) / 2 * MM, (y0 + y1) / 2 * MM, y0 == y1, g_mm * MM)
+            k = w / g_mm
+            want = w if abs(k - round(k)) < 1e-9 else math.floor(k) * g_mm
+            print(f"{name} {net} {w} mm at {g_mm} mm: drawn {got / MM:.3f} mm (strict rule {was} mm)")
+            assert got == pytest.approx(want * MM, rel=1e-9), (key, g_mm, got)
+    assert all(abs(d.error) <= peec.WIDTH_TOL for d in peec.drawn_widths(wboard, wspec, peec.G_DEFAULT_M)), key
 
 
 def test_the_reference_rule():

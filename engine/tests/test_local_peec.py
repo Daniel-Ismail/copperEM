@@ -761,6 +761,198 @@ def test_grid_pitch():
     assert peec.grid_pitch(*_relief(0.02)) is None
 
 
+# ---- the rasterisation (fix round 2, F1): the board's lattice, half-open ties, the pitch rule's width measure
+
+def _track_window(width_mm: float, edges_mm: tuple[float, float], axis: str = "x", plate: bool = False,
+                  bbox_mm=(-3.0, -1.5, 3.0, 1.5)):
+    """A VDD track `width_mm` wide on F.Cu between two VDD pads at its ends (0.6 mm square, 2 mm either side of the
+    middle), running along `axis`, its edges across at edges_mm (lo, lo + width); with plate, the track runs from
+    the first pad into a 1 x 3 mm VDD fill (x 1.5..2.5 or y likewise) in place of the second pad."""
+    lo, hi = edges_mm
+    assert abs(hi - lo - width_mm) < 1e-12
+    c = (lo + hi) / 2
+
+    def xy(u: float, v: float) -> tuple[float, float]:
+        return (u, v) if axis == "x" else (v, u)
+
+    track = Track("F.Cu", "VDD", tuple(v * MM for v in xy(-2.0, c)), tuple(v * MM for v in xy(2.0, c)), width_mm * MM)
+    pads = [Pad("P1", "1", "VDD", ("F.Cu",), "rect", tuple(v * MM for v in xy(-2.0, c)), (0.6 * MM, 0.6 * MM), 0.0)]
+    zones = []
+    if plate:
+        x0, y0 = xy(1.5, c - 1.5)
+        x1, y1 = xy(2.5, c + 1.5)
+        zones.append(_fill("VDD", "F.Cu", box(x0 * MM, y0 * MM, x1 * MM, y1 * MM)))
+        pads.append(Pad("P1", "2", "VDD", ("F.Cu",), "rect", tuple(v * MM for v in xy(2.2, c)), (0.4 * MM, 0.4 * MM),
+                        0.0))
+    else:
+        pads.append(Pad("P1", "2", "VDD", ("F.Cu",), "rect", tuple(v * MM for v in xy(2.0, c)),
+                        (0.6 * MM, 0.6 * MM), 0.0))
+    if axis == "y":
+        bbox_mm = (bbox_mm[1], bbox_mm[0], bbox_mm[3], bbox_mm[2])
+    board = _board(_stack(("F.Cu", T_CU)), bbox_mm, ["VDD"], zones, pads, tracks=[track])
+    return board, _spec(board, ["P1:1"], ["P1:2"], ["F.Cu"])
+
+
+def _across(board, spec, g: float, axis: str = "x") -> int:
+    """The track's drawn width in cells: the copper cells across it on the lattice line through its middle."""
+    grid = peec._grid(board, spec, g)
+    X, Y = grid.xy()
+    if axis == "x":
+        i = int(np.argmin(np.abs(X[:, 0])))
+        return int(np.count_nonzero(grid.lab[0, i, :] >= 0))
+    j = int(np.argmin(np.abs(Y[0, :])))
+    return int(np.count_nonzero(grid.lab[0, :, j] >= 0))
+
+
+def _half_open_count(lo: float, hi: float, g: float) -> int:
+    """Cell centres (m + 1/2) g in [lo, hi) (mm, the pitch g mm): the half-open rule's count, by exact rationals."""
+    from fractions import Fraction
+
+    a, b, p = Fraction(str(lo)), Fraction(str(hi)), Fraction(str(g))
+    return math.ceil(b / p - Fraction(1, 2)) - math.ceil(a / p - Fraction(1, 2))
+
+
+def test_grid_cells_lie_on_the_board_lattice():
+    """The grid's cells are the board's lattice of pitch g, [i g, (i + 1) g) in board coordinates, whatever W's
+    bounding box: its first cell's corner a multiple of g, the cells covering the box. A 1 mm square on that lattice
+    is drawn (1 mm / g)^2 cells at every pitch, its edges on cell boundaries."""
+    sq = box(-0.5 * MM, -0.25 * MM, 0.5 * MM, 0.75 * MM)
+    board = _board(_stack(("F.Cu", T_CU)), (-1.013, -0.987, 1.0071, 1.033), ["VDD"], [_fill("VDD", "F.Cu", sq)],
+                   [_rect_pad("P1", "1", "VDD", "F.Cu", -0.3, 0, 0.2, 0.2),
+                    _rect_pad("P1", "2", "VDD", "F.Cu", 0.3, 0, 0.2, 0.2)])
+    spec = _spec(board, ["P1:1"], ["P1:2"], ["F.Cu"])
+    x0, y0, x1, y1 = spec.bbox
+    for g in (0.1 * MM, *peec.G_STEPS):
+        grid = peec._grid(board, spec, g)
+        for o in (grid.x0, grid.y0):
+            assert abs(o / g - round(o / g)) < 1e-9, (g, o)
+        assert grid.x0 <= x0 < grid.x0 + g and grid.y0 <= y0 < grid.y0 + g
+        assert grid.x0 + (grid.nx - 1) * g < x1 <= grid.x0 + grid.nx * g
+        assert grid.y0 + (grid.ny - 1) * g < y1 <= grid.y0 + grid.ny * g
+        n = round(1 * MM / g)
+        assert np.count_nonzero(grid.lab >= 0) == n * n, g
+        assert peec.cells(board, spec, g) == n * n
+
+
+def test_ties_are_half_open():
+    """A cell centre on a copper edge is a tie, settled half-open: a fill [a, b) x [c, d) whose edges all lie on cell
+    centres holds the centres x in [a, b), y in [c, d), (b - a) / g by (d - c) / g cells, not two fewer each way (the
+    strict rule dropped both edge rows); the same at a board offset of 1e-15 m either way (an edge's rounding)."""
+    g = peec.G_DEFAULT_M
+    for eps in (0.0, 1e-15, -1e-15):
+        rect = box(-0.125 * MM + eps, -0.375 * MM - eps, 0.125 * MM - eps, 0.375 * MM + eps)
+        board = _board(_stack(("F.Cu", T_CU)), (-1, -1, 1, 1), ["VDD"], [_fill("VDD", "F.Cu", rect)],
+                       [_rect_pad("P1", "1", "VDD", "F.Cu", 0, -0.2, 0.1, 0.1),
+                        _rect_pad("P1", "2", "VDD", "F.Cu", 0, 0.2, 0.1, 0.1)])
+        grid = peec._grid(board, _spec(board, ["P1:1"], ["P1:2"], ["F.Cu"]), g)
+        ii, jj = np.nonzero(grid.lab[0] >= 0)
+        assert (ii.max() - ii.min() + 1, jj.max() - jj.min() + 1) == (5, 15), eps
+        assert ii.size == 75, eps
+        X, _ = grid.xy()
+        assert X[ii, jj].min() == pytest.approx(-0.125 * MM, abs=1e-12)  # the tie on the low edge is in
+        assert X[ii, jj].max() == pytest.approx(0.075 * MM, abs=1e-12)  # the one on the high edge out
+
+
+@pytest.mark.parametrize("g_mm", [0.1, 0.05, 0.025])
+@pytest.mark.parametrize("width_mm", [0.25, 0.3, 0.5])
+@pytest.mark.parametrize("axis", ["x", "y"])
+@pytest.mark.parametrize("place", ["centred", "lattice"])
+def test_tracks_are_drawn_at_their_width(g_mm, width_mm, axis, place):
+    """Audit 1's widths (0.25, 0.3 and 0.5 mm tracks) at 0.1, 0.05 and 0.025 mm, along x and y, centred on a round
+    coordinate (the audit's decks: the edges at +-w/2, on cell centres where w / g is odd) or with an edge on a lattice
+    line. A width of n g is drawn n cells across wherever it lies; any other width the half-open count of its
+    centres, floor or ceil of w / g and never a cell more (the strict rule drew 0.25 as 0.20 at 0.05 mm, 0.5 as 0.40
+    at 0.1 mm). drawn_widths, the pitch rule's measure, reads that drawing: its error is the drawn over the true
+    width, less 1."""
+    lo = -width_mm / 2 if place == "centred" else 0.0
+    board, spec = _track_window(width_mm, (lo, lo + width_mm), axis)
+    g = g_mm * MM
+    n = _across(board, spec, g, axis)
+    want = _half_open_count(lo, lo + width_mm, g_mm)
+    assert n == want
+    k = width_mm / g_mm
+    if abs(k - round(k)) < 1e-9:
+        assert n == round(k)
+    else:
+        assert n in (math.floor(k), math.ceil(k))
+    (got,) = peec.drawn_widths(board, spec, g)
+    assert (got.layer, got.net, got.what) == ("F.Cu", "VDD", "track")
+    assert got.width == pytest.approx(width_mm * MM, rel=1e-12)
+    assert got.drawn == pytest.approx(n * g, rel=1e-9)
+    assert got.error == pytest.approx(n * g_mm / width_mm - 1, abs=1e-9)
+
+
+def test_pitch_rule_refuses_a_track_drawn_off_its_width():
+    """grid_pitch refines a pitch at which a track's drawn width misses its width by more than WIDTH_TOL (5 %), the
+    measure drawn_widths': a 0.26 mm track centred on a round coordinate is 6 cells at 0.05 mm (+15.4 %), so 0.025 mm
+    (10 cells, -3.8 %); the same track with an edge on the lattice is 5 cells at 0.05 (-3.8 %), so 0.05 mm stays; a
+    0.275 mm track, 5 or 6 cells at 0.05 (-9 or +9 %), takes 0.025 (11). The centred 0.26 mm track run into a plate is
+    refused alike (its plate does not dilute it), along x or y."""
+    assert peec.WIDTH_TOL == 0.05
+    g0, g1 = peec.G_STEPS[:2]
+    assert peec.grid_pitch(*_track_window(0.26, (-0.13, 0.13))) == g1
+    errs = [d.error for d in peec.drawn_widths(*_track_window(0.26, (-0.13, 0.13)), g0)]
+    assert errs == [pytest.approx(0.3 / 0.26 - 1, abs=1e-9)]
+    assert peec.grid_pitch(*_track_window(0.26, (0.0, 0.26))) == g0
+    assert peec.grid_pitch(*_track_window(0.275, (-0.1375, 0.1375))) == g1
+    assert peec.grid_pitch(*_track_window(0.275, (0.0, 0.275))) == g1
+    for axis in ("x", "y"):
+        board, spec = _track_window(0.26, (-0.13, 0.13), axis, plate=True)
+        assert peec.grid_pitch(board, spec) == g1, axis
+        assert [round(d.error, 6) for d in peec.drawn_widths(board, spec, g0)] == [round(0.3 / 0.26 - 1, 6)]
+
+
+def test_pitch_rule_on_a_track_at_45_degrees():
+    """A 0.3 mm track at 45 degrees: its drawn width (the cells across each lattice line, projected on its normal)
+    is within the diagonal lattice's resolution, g / sqrt(2), of its width at each pitch, and grid_pitch takes the
+    coarsest pitch at which it is within WIDTH_TOL."""
+    w = 0.3
+    track = Track("F.Cu", "VDD", (-1.5 * MM, -1.5 * MM), (1.5 * MM, 1.5 * MM), w * MM)
+    pads = [_rect_pad("P1", "1", "VDD", "F.Cu", -1.5, -1.5, 0.6, 0.6), _rect_pad("P1", "2", "VDD", "F.Cu", 1.5, 1.5,
+                                                                                0.6, 0.6)]
+    board = _board(_stack(("F.Cu", T_CU)), (-2.5, -2.5, 2.5, 2.5), ["VDD"], [], pads, tracks=[track])
+    spec = _spec(board, ["P1:1"], ["P1:2"], ["F.Cu"])
+    errs = {}
+    for g in peec.G_STEPS:
+        (d,) = peec.drawn_widths(board, spec, g)
+        errs[g] = d.error
+        assert abs(d.drawn - w * MM) <= g / math.sqrt(2) * (1 + 1e-9), (g, d)
+    want = next((g for g in peec.G_STEPS if abs(errs[g]) <= peec.WIDTH_TOL), None)
+    print({round(g * 1e3, 4): f"{e * 100:+.2f} %" for g, e in errs.items()})
+    assert peec.grid_pitch(board, spec) == want
+
+
+def _stub_window(exposed_mm: float, width_mm: float = 0.26, pieces: int = 1):
+    """A VDD track width_mm wide, centred on y = 0 (drawn 6 cells at 0.05 mm, +15.4 %, for 0.26 mm), from the
+    centre of one 0.6 mm square VDD pad to the centre of another, the pads exposed_mm apart edge to edge: the track's
+    exposed run (the part no pad covers) exposed_mm long; drawn as `pieces` collinear tracks end to end."""
+    s = exposed_mm / 2 + 0.3
+    xs = np.linspace(-s, s, pieces + 1)
+    tracks = [Track("F.Cu", "VDD", (a * MM, 0.0), (b * MM, 0.0), width_mm * MM) for a, b in itertools.pairwise(xs)]
+    pads = [_rect_pad("P1", "1", "VDD", "F.Cu", -s, 0, 0.6, 0.6), _rect_pad("P1", "2", "VDD", "F.Cu", s, 0, 0.6, 0.6)]
+    board = _board(_stack(("F.Cu", T_CU)), (-s - 1, -1, s + 1, 1), ["VDD"], [], pads, tracks=tracks)
+    return board, _spec(board, ["P1:1"], ["P1:2"], ["F.Cu"])
+
+
+def test_pitch_rule_holds_a_conductor_only_where_it_is_longer_than_wide():
+    """A track is a conductor of its width where its exposed run (the part of it that no pad, via or fill of its net
+    covers; tracks and arcs of its net joined end to end are one run) is at least as long as it is wide: there its
+    width is its narrow dimension. A 0.26 mm track (+15.4 % at 0.05 mm) exposed 0.2 mm between two pads is a
+    junction, not held (0.05 mm kept, no width read); exposed 0.4 mm it is held (0.025 mm); the same track drawn as 7
+    tracks end to end, each 0.14 mm long and so shorter than wide, is one run, held alike."""
+    g0, g1 = peec.G_STEPS[:2]
+    board, spec = _stub_window(0.2)
+    assert peec.drawn_widths(board, spec, g0) == []
+    assert peec.grid_pitch(board, spec) == g0
+    board, spec = _stub_window(0.4)
+    assert [round(d.error, 6) for d in peec.drawn_widths(board, spec, g0)] == [round(0.3 / 0.26 - 1, 6)]
+    assert peec.grid_pitch(board, spec) == g1
+    board, spec = _stub_window(0.4, pieces=7)
+    errs = [d.error for d in peec.drawn_widths(board, spec, g0)]
+    assert errs and all(e == pytest.approx(0.3 / 0.26 - 1, abs=1e-9) for e in errs)
+    assert peec.grid_pitch(board, spec) == g1
+
+
 def test_not_converged_raises(monkeypatch):
     """The iterative solve stops at its cap: past it without RESID_TOL, NotConverged."""
     monkeypatch.setattr(peec, "RESID_TOL", 1e-30)

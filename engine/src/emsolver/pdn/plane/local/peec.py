@@ -2,8 +2,12 @@
 network, the loop basis, the memory model and the field solve (field_solve, field_l). The partial-inductance kernels
 are kernels.py's, the preconditioners and the GMRES solve krylov.py's; their names are importable from here too.
 
-The solve (field_solve, field_l; §6). Cells by their centre (shapely.contains_xy, _grid), the body (§5) a grid layer
-of its own; x- and y-links between adjacent cells of one net, each three filaments (filament_split); each pad one
+The solve (field_solve, field_l; §6). The cells are the board's lattice of pitch g, [i g, (i + 1) g) in board
+coordinates whatever the window's corner, so that copper on round coordinates has its edges on cell boundaries
+(_lattice, _grid); a cell is copper where its centre is drawn in it, a centre on an edge settled half-open (_drawn_xy:
+a width of n g is n cells wherever it lies, no tie adds or drops one); the pitch is the coarsest of G_STEPS that
+resolves the copper's features and gaps and draws every conductor within WIDTH_TOL of its width (grid_pitch,
+drawn_widths); the body (§5) a grid layer of its own; x- and y-links between adjacent cells of one net, each three filaments (filament_split); each pad one
 node on each of its layers, the port's plus and minus pads on the mounting layer one node each, the port an open gap
 between them or across the body's cut (_network). Vias, plated holes and shorts are NSTRIP strips each (make_cases'
 _barrel), each strip's ends tied at its own position to the nearest cell of its net on its layer (_barrels, R2.6),
@@ -72,10 +76,12 @@ import shapely
 from scipy import fft as sfft
 from scipy.sparse import csgraph
 from scipy.sparse.linalg import splu
-from shapely.geometry import LineString, Point
+from shapely.geometry import LineString, Point, Polygon
+from shapely.ops import unary_union
 
+from emsolver.arcs import arc_points
 from emsolver.constants import PLATING_DEFAULT_M
-from emsolver.geometry import copper, pad_polygon
+from emsolver.geometry import QUAD_SEGS, copper, pad_polygon
 from emsolver.pdn.plane import threads
 from emsolver.pdn.plane.local.kernels import (
     _MU_4PI,
@@ -126,6 +132,14 @@ SIGMA_CU = 5.8e7  # S/m: the decks' SIGMA_PER_MM, 5.8e4 S/mm
 G_DEFAULT_M = 0.05e-3  # the grid's default pitch (§6)
 G_MIN_M = 0.0125e-3  # the finest pitch: below it the port is out of envelope (§6)
 G_STEPS = (0.05e-3, 0.025e-3, 0.0125e-3)  # the pitches grid_pitch chooses from, coarsest first
+TIE_M = 1e-10  # m: a cell centre this close to a copper edge lies on it, a tie (_cells_in: settled half-open). A tenth
+#   of KiCad's 1 nm resolution, and far above the rounding of the board's coordinates and of the copper's computed
+#   edges (about 1e-16 m at 0.3 m): on audit 1's decks that rounding put both edge cells of a 0.3 mm track in at
+#   0.1 mm and both of a 0.25 mm track out at 0.05 mm
+_TIE_XY = (TIE_M * math.cos(math.pi / 8), TIE_M * math.sin(math.pi / 8))  # the tie's move: up and to the right, at
+#   an irrational slope (tan 22.5 deg = sqrt 2 - 1), so that no edge through cell centres (slope 0, 1, 2, 1/2, ...;
+#   vertical) runs along it
+WIDTH_TOL = 0.05  # grid_pitch: the most a conductor's drawn width may miss its width by (drawn_widths)
 RESID_TOL = 1e-6  # the iterative solve's relative residual (§6)
 MAX_ITER = 400  # the iterative solve's cap: past it, NotConverged. Measured, the most iterations to RESID_TOL: 176
 #   with "near" (the via pair s/r 2.5, g 0.05 mm), 120 with "two_level" (pair_5 at g 0.025 mm, 319 k cells; pair_2p5
@@ -200,8 +214,7 @@ def peak_bytes(wboard: Board, wspec: WindowSpec, g: float, geoms: dict | None = 
     grid's."""
     geoms = _layer_copper(wboard, wspec) if geoms is None else geoms
     x0, y0, x1, y1 = wspec.bbox
-    nx = max(1, math.ceil((x1 - x0) / g - 1e-9))
-    ny = max(1, math.ceil((y1 - y0) / g - 1e-9))
+    _, _, nx, ny = _lattice(wspec.bbox, g)
     nl = len(wspec.layers) + (wspec.body is not None)
     win = shapely.box(x0, y0, x1, y1)
     parts = [geoms[key].intersection(win) for key in geoms if key[0] in wspec.layers]
@@ -264,8 +277,25 @@ class _Grid:
         return np.meshgrid(xc, yc, indexing="ij")
 
 
+def _lattice(bbox, g: float) -> tuple[int, int, int, int]:
+    """(i0, j0, nx, ny): the cells of the board's lattice of pitch g (cell (i, j) is [i g, (i + 1) g) x [j g,
+    (j + 1) g) in board coordinates) that cover W's bounding box, from cell (i0, j0); a box edge within TIE_M of a
+    lattice line lies on it."""
+    x0, y0, x1, y1 = bbox
+    t = TIE_M / g
+    i0, j0 = math.floor(x0 / g + t), math.floor(y0 / g + t)
+    return i0, j0, max(1, math.ceil(x1 / g - t) - i0), max(1, math.ceil(y1 / g - t) - j0)
+
+
+def _drawn_xy(geom, x: np.ndarray, y: np.ndarray) -> np.ndarray:
+    """Whether the cell centres (x, y) are drawn in geom (prepared): in its interior, a centre on its boundary (within
+    TIE_M) settled half-open, to the side the move _TIE_XY points into. A feature [a, b) x [c, d) thus holds the
+    centres a <= x < b, c <= y < d: one whose edges lie on centres is drawn (b - a) / g by (d - c) / g cells."""
+    return shapely.contains_xy(geom, x + _TIE_XY[0], y + _TIE_XY[1])
+
+
 def _cells_in(geom, grid: _Grid, X: np.ndarray, Y: np.ndarray) -> np.ndarray:
-    """(nx, ny) bool: the cells whose centres lie in geom (shapely.contains_xy), tested within geom's bounds."""
+    """(nx, ny) bool: the cells drawn in geom (_drawn_xy, by their centres), tested within geom's bounds."""
     out = np.zeros((grid.nx, grid.ny), dtype=bool)
     if geom.is_empty:
         return out
@@ -276,7 +306,7 @@ def _cells_in(geom, grid: _Grid, X: np.ndarray, Y: np.ndarray) -> np.ndarray:
     if i0 >= i1 or j0 >= j1:
         return out
     shapely.prepare(geom)
-    out[i0:i1, j0:j1] = shapely.contains_xy(geom, X[i0:i1, j0:j1], Y[i0:i1, j0:j1])
+    out[i0:i1, j0:j1] = _drawn_xy(geom, X[i0:i1, j0:j1], Y[i0:i1, j0:j1])
     return out
 
 
@@ -291,16 +321,18 @@ def _body_strip(wspec: WindowSpec):
 
 
 def _grid(wboard: Board, wspec: WindowSpec, g: float, geoms: dict | None = None) -> _Grid:
-    """The window's grid at pitch g: over W's bbox, the cell centres at x0 + (i + 1/2) g; a cell is copper of a net
-    where its centre lies in that net's copper (§6); the body (wspec.body) on a grid layer of its own, as thick as
-    the mounting copper, on the mounting copper's outer face (§5)."""
+    """The window's grid at pitch g: the cells of the board's lattice of pitch g that cover W's bbox (_lattice: the
+    cell boundaries on the multiples of g in board coordinates, whatever W's corner, so that copper on round
+    coordinates has its edges on cell boundaries), the centres at (i + 1/2) g; a cell is copper of a net where its
+    centre is drawn in that net's copper (§6; _drawn_xy: a centre on an edge settled half-open); the body
+    (wspec.body) on a grid layer of its own, as thick as the mounting copper, on the mounting copper's outer face
+    (§5)."""
     if wspec.mount not in (wspec.layers[0], wspec.layers[-1]):
         raise ValueError(f"field solve: the mounting layer {wspec.mount} is not an end of the window's layers "
                          f"{wspec.layers}")
     geoms = _layer_copper(wboard, wspec) if geoms is None else geoms
-    x0, y0, x1, y1 = wspec.bbox
-    nx = max(1, math.ceil((x1 - x0) / g - 1e-9))
-    ny = max(1, math.ceil((y1 - y0) / g - 1e-9))
+    i0, j0, nx, ny = _lattice(wspec.bbox, g)
+    x0, y0 = i0 * g, j0 * g
     st = wboard.stackup
     names = tuple(wspec.layers) + (("body",) if wspec.body is not None else ())
     t = [st.layer(n).thickness for n in wspec.layers]
@@ -364,17 +396,206 @@ def _resolves(geoms: list, bbox, r: float) -> bool:
     return True
 
 
+@dataclass(frozen=True)
+class DrawnWidth:
+    """A conductor's width as the grid draws it at a pitch (drawn_widths): what it is ("track", "arc" or "body"),
+    its layer and net, its width (m), its drawn width (m: the mean over its cross-sections) and the cross-sections
+    (lattice lines) read."""
+    what: str
+    layer: str
+    net: str
+    width: float
+    drawn: float
+    lines: int
+
+    @property
+    def error(self) -> float:
+        """The drawn width against the width, less 1."""
+        return self.drawn / self.width - 1.0
+
+
+def _conductors(wboard: Board, wspec: WindowSpec, geoms: dict) -> list[tuple[str, str, str, float, list, object]]:
+    """(what, layer, net, width, centre line (points), the copper it is drawn in) of each track and arc of a drawn
+    net on W's layers, and of the body strip (§5, its own grid layer)."""
+    out = []
+    for t in wboard.tracks:
+        if (t.layer, t.net) in geoms and t.start != t.end and t.width > 0:
+            out.append(("track", t.layer, t.net, t.width, [t.start, t.end], geoms[(t.layer, t.net)]))
+    for a in wboard.arcs:
+        if (a.layer, a.net) in geoms and a.width > 0:
+            out.append(("arc", a.layer, a.net, a.width, arc_points(a.start, a.mid, a.end),
+                        geoms[(a.layer, a.net)]))
+    if wspec.body is not None:
+        (ax, ay), (bx, by), w = wspec.body
+        out.append(("body", "body", "", w, [(ax, ay), (bx, by)], _body_strip(wspec)))
+    return out
+
+
+def _runs(wboard: Board, layer: str, net: str, w: float) -> np.ndarray:
+    """The exposed runs of the net's tracks and arcs w wide on the layer: their union (round caps, as copper() draws
+    them) less the net's other copper there (its pads, via discs and fills, and its tracks and arcs of other widths),
+    split into its connected parts. Tracks and arcs of one width joined end to end are one run."""
+    def same(width: float) -> bool:
+        return math.isclose(width, w, rel_tol=1e-9)
+
+    mine, rest = [], []
+    for t in wboard.tracks:
+        if t.layer == layer and t.net == net and t.start != t.end and t.width > 0:
+            (mine if same(t.width) else rest).append(
+                LineString([t.start, t.end]).buffer(t.width / 2, quad_segs=QUAD_SEGS))
+    for a in wboard.arcs:
+        if a.layer == layer and a.net == net and a.width > 0:
+            (mine if same(a.width) else rest).append(
+                LineString(arc_points(a.start, a.mid, a.end)).buffer(a.width / 2, quad_segs=QUAD_SEGS))
+    if not mine:
+        return np.array([], dtype=object)
+    st = wboard.stackup
+    k = st.index(layer)
+    rest += [pad_polygon(q) for q in wboard.pads if q.net == net and layer in q.layers]
+    for v in wboard.vias:
+        a, b = sorted((st.index(v.layers[0]), st.index(v.layers[1])))
+        if v.net == net and a <= k <= b:
+            rest.append(Point(v.center).buffer(v.diameter / 2, quad_segs=QUAD_SEGS))
+    for z in wboard.zones:
+        if z.layer == layer and z.net == net:
+            for ring in z.filled:
+                poly = Polygon(ring)
+                rest.append(poly if poly.is_valid else poly.buffer(0))
+    exposed = unary_union(mine)
+    if rest:
+        exposed = exposed.difference(unary_union(rest))
+    return shapely.get_parts(exposed)
+
+
+def _cross_sections(copper, line: list, w: float, g: float, win, held) -> tuple[float, float, int]:
+    """(the true and the drawn lengths summed over its cross-sections, their number) of a conductor w wide along the
+    centre line `line` (points), drawn in `copper` at pitch g. Its cross-sections are the lattice lines through the
+    cell centres ((m + 1/2) g) that cross each of its segments' flat-ended body from side to side, along y where the
+    segment runs closer to x than to y and along x otherwise: on each, its run of copper (the part of the line in
+    the conductor's band, the line ∩ its flat-ended buffer, through the segment's body), true length the run's, drawn
+    length g times the cell centres drawn in the copper (_drawn_xy) within g / 2 of the run. A line is read only where
+    the run is the copper's whole run there (no other copper, a pad, a fill, another track, within g of its ends
+    along the line, and the run within W) and where it crosses `held` (the conductor's runs that are held to its
+    width, drawn_widths): elsewhere the conductor's width is not what the line crosses."""
+    band = LineString(line).buffer(w / 2, cap_style="flat", quad_segs=QUAD_SEGS)
+    seen: set[tuple[int, int]] = set()
+    rows: list[tuple[int, float, object]] = []  # (axis of the line: 0 along y at x = c, 1 along x at y = c; c; body)
+    for p, q in itertools.pairwise(line):
+        dx, dy = q[0] - p[0], q[1] - p[1]
+        if dx == 0 and dy == 0:
+            continue
+        ax = 0 if abs(dx) >= abs(dy) else 1
+        body = LineString([p, q]).buffer(w / 2, cap_style="flat")
+        lo, hi = sorted((p[ax], q[ax]))
+        for m in range(math.ceil(lo / g - 0.5), math.floor(hi / g - 0.5) + 1):
+            if (ax, m) not in seen:
+                seen.add((ax, m))
+                rows.append((ax, (m + 0.5) * g, body))
+    if not rows:
+        return 0.0, 0.0, 0
+    bx0, by0, bx1, by1 = band.bounds
+    ax = np.array([r[0] for r in rows])
+    c = np.array([r[1] for r in rows])
+    a0 = np.where(ax == 0, by0, bx0) - 2 * g
+    a1 = np.where(ax == 0, by1, bx1) + 2 * g
+    pts = np.stack([np.where(ax == 0, c, a0), np.where(ax == 0, a0, c), np.where(ax == 0, c, a1),
+                    np.where(ax == 0, a1, c)], axis=1).reshape(-1, 2, 2)
+    lines = shapely.linestrings(pts)
+    mids = shapely.line_interpolate_point(shapely.intersection(lines, np.array([r[2] for r in rows])), 0.5,
+                                          normalized=True)
+    runs, idx = shapely.get_parts(shapely.intersection(lines, band), return_index=True)
+    hit = shapely.dwithin(runs, mids[idx], TIE_M)
+    run = np.full(len(rows), None, dtype=object)
+    run[idx[hit]] = runs[hit]
+    ok = np.array([r is not None and r.geom_type == "LineString" and not r.is_empty for r in run])
+    ok &= shapely.dwithin(held, mids, TIE_M)
+    if not ok.any():
+        return 0.0, 0.0, 0
+    ax, c, run = ax[ok], c[ok], run[ok]
+    b = shapely.bounds(run)  # the run's ends along its line: y for the lines along y (axis 0), x for the others
+    s0, s1 = np.where(ax == 0, b[:, 1], b[:, 0]), np.where(ax == 0, b[:, 3], b[:, 2])
+    e0, e1 = s0 - g, s1 + g
+    ext = shapely.linestrings(np.stack([np.where(ax == 0, c, e0), np.where(ax == 0, e0, c), np.where(ax == 0, c, e1),
+                                        np.where(ax == 0, e1, c)], axis=1).reshape(-1, 2, 2))
+    shapely.prepare(copper)
+    alone = np.abs(shapely.length(shapely.intersection(ext, copper)) - (s1 - s0)) <= 4 * TIE_M
+    keep = alone & shapely.covers(win, ext)
+    if not keep.any():
+        return 0.0, 0.0, 0
+    ax, c, s0, s1 = ax[keep], c[keep], s0[keep], s1[keep]
+    n0 = np.ceil((s0 - g / 2) / g - 0.5).astype(np.int64)  # the centres within g / 2 of the run
+    n1 = np.floor((s1 + g / 2) / g - 0.5).astype(np.int64)
+    cnt = n1 - n0 + 1
+    line_of = np.repeat(np.arange(ax.size), cnt)
+    n = np.arange(cnt.sum()) - np.repeat(np.cumsum(cnt) - cnt, cnt) + np.repeat(n0, cnt)
+    across = (n + 0.5) * g
+    at = c[line_of]
+    hor = ax[line_of] == 0
+    drawn = _drawn_xy(copper, np.where(hor, at, across), np.where(hor, across, at))
+    return float((s1 - s0).sum()), float(g * np.count_nonzero(drawn)), int(ax.size)
+
+
+def drawn_widths(wboard: Board, wspec: WindowSpec, g: float, geoms: dict | None = None) -> list[DrawnWidth]:
+    """Each conductor's drawn width at pitch g: every track and arc of W's drawn copper and the body strip
+    (_conductors), its width as the grid draws it read across its cross-sections (_cross_sections), the mean drawn
+    width w times the drawn over the true length of its runs. The pitch rule's measure (grid_pitch, WIDTH_TOL).
+
+    Why this measure: a conductor's width is what its cross-section holds, and the lattice lines that cross it are
+    its cross-sections as the grid draws it; read there, nothing but its two edges enters. The drawn area of each
+    conductor piece against its true area mixes in the piece's ends and junctions: a piece joined to a plate is
+    diluted by the plate (audit 1's 0.5 mm track into the F.Cu plate missed by 20 % at 0.1 mm and read about -2 % as
+    a piece), and a short piece reads its junction cells (on J_SOM240_1's window, fill pieces of 3 to 17 cells read
+    -13 to +8 % at 0.05 mm, refusing every pitch to 0.0125 mm, with no width drawn off). On an axis-aligned conductor
+    the measure is exact: a width of n g is n cells wherever it lies, any other the half-open count of its centres;
+    at another angle it is the mean over its lines, within g / sqrt(2) at 45 deg.
+
+    Where it holds: a track or arc is a conductor of its width only along an exposed run (_runs: the part of the
+    net's tracks and arcs of its width on its layer that no other copper of the net covers, no pad, via disc, fill or
+    track of another width; tracks of one width end to end one run) at least as long as it is wide, its area at
+    least w^2 (its mean length, area / w, at least w). There its width is its
+    narrow dimension, the one that sets its resistance and inductance per length. A shorter run is a junction, its
+    narrow dimension its length: current spreads across it in two dimensions as in a pad, and its width does not set
+    what it adds (J_SOM240_1's window: its 0.4 mm GND stubs, runs 0.09 to 0.28 mm long between pads and fill, read
+    -7.3 to +5.9 % at 0.05 mm on one to seven lattice lines, and are not held; its two 0.182 mm GND runs 0.193 mm
+    long are, and refine it to 0.025 mm). The body strip is one run on its own layer, held alike. Fills and pads
+    are not conductors of a stated width here: a fill's narrow features and gaps are held to 2 g by the topology rule
+    (_resolves) and its edges, as every edge, are drawn to within g / 2 (_lattice, _drawn_xy); a pad is a contact,
+    one node."""
+    geoms = _layer_copper(wboard, wspec) if geoms is None else geoms
+    x0, y0, x1, y1 = wspec.bbox
+    win = shapely.box(x0, y0, x1, y1)
+    runs: dict[tuple[str, str, float], np.ndarray] = {}
+    out = []
+    for what, layer, net, w, line, copper_ in _conductors(wboard, wspec, geoms):
+        if what == "body":
+            parts = np.array([copper_], dtype=object)
+        else:
+            if (layer, net, w) not in runs:
+                runs[(layer, net, w)] = _runs(wboard, layer, net, w)
+            parts = runs[(layer, net, w)]
+        held = parts[shapely.area(parts) >= w * w * (1 - 1e-9)] if parts.size else parts
+        if not held.size:
+            continue
+        true, drawn, n = _cross_sections(copper_, line, w, g, win, shapely.union_all(held))
+        if n:
+            out.append(DrawnWidth(what, layer, net, w, w * drawn / true, n))
+    return out
+
+
 def grid_pitch(wboard: Board, wspec: WindowSpec) -> float | None:
-    """The largest of G_STEPS at most half the smallest copper feature or gap in W (§6): a relief gap, a clearance,
-    a spoke, the body's width; None where G_MIN_M is not (the port is out of envelope). A feature or gap narrower
-    than 2 g is one that a morphological opening or closing by g changes the topology of (_resolves: the test that
-    stands for "half the smallest feature": a spoke cut, a gap closed, an island lost)."""
+    """The largest of G_STEPS at most half the smallest copper feature or gap in W (§6), at which every conductor is
+    drawn at its width within WIDTH_TOL: a relief gap, a clearance, a spoke, the body's width; None where G_MIN_M is
+    not (the port is out of envelope). A feature or gap narrower than 2 g is one that a morphological opening or
+    closing by g changes the topology of (_resolves: the test that stands for "half the smallest feature": a spoke
+    cut, a gap closed, an island lost). A conductor's drawn width is drawn_widths' (a track of 2.5 cells is drawn 2
+    or 3 cells, 20 % off: refined)."""
     geoms = _layer_copper(wboard, wspec)
     layers = [[geoms[(n, net)] for net in wboard.nets if (n, net) in geoms] for n in wspec.layers]
     if wspec.body is not None:
         layers.append([_body_strip(wspec)])
     for g in G_STEPS:
-        if _resolves(layers, wspec.bbox, g * (1 - 1e-6)):
+        if _resolves(layers, wspec.bbox, g * (1 - 1e-6)) and all(
+                abs(d.error) <= WIDTH_TOL for d in drawn_widths(wboard, wspec, g, geoms)):
             return g
     return None
 
