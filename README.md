@@ -135,7 +135,7 @@ return in budget, Use computed mounting L), off for projects saved before them, 
 
 **Desktop acceptance (Linux, not in CI).** `npm --prefix app run e2e:desktop` drives the real window: `tauri-driver` ->
 `WebKitWebDriver` -> the debug app with the frozen sidecar, under a private Xvfb display (the first free number from :140; no
-existing display is touched, and only processes the script started are stopped, by pid). It covers launch (Ready, engine 0.1.0),
+existing display is touched, and only processes the script started are stopped, by pid). It covers launch (Ready, engine version),
 open the demo project from a temp copy and Run DC, the 3D view of the DC rail (canvas not blank, no console errors, and a
 performance record in `app/test-results/desktop/perf-view3d-desktop.json`: payload size, first frame, a scripted 60-frame
 360° orbit), a write-temp-then-rename of the board (one stale banner, Re-solve re-opens
