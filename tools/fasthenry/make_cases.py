@@ -96,8 +96,9 @@ PAIR_COMMON = {"kind": "pair", "via_drill_mm": 0.25, "plating_mm": 0.025, "antip
                "cavity_mm": 0.1, "plane_mm": PLANE_10X10}
 PAIR_CASES = [dict(name="pair_2p5", s_over_r=2.5, **PAIR_COMMON), dict(name="pair_5", s_over_r=5.0, **PAIR_COMMON),
               # plate-field-solve Task 4 (ruling R4.3), the deck's convergence: pair_5 at half the mesh (fh_scale:
-              # 0.025 mm cells, the ring contact one such pitch wide), the field solver reading 69.82 and 70.41 pH
-              # at its 0.05 and 0.025 mm grids against pair_5's 73.80 pH (-5.39, -4.60 %)
+              # 0.025 mm cells; the ring contact pair_5's, 0.05 mm wide, as the field test's: review I2), the field
+              # solver reading 69.82 and 70.41 pH at its 0.05 and 0.025 mm grids against pair_5's 73.80 pH (-5.39,
+              # -4.60 %)
               dict(name="pair_5_fine", s_over_r=5.0, fh_scale=0.5, **PAIR_COMMON)]
 ANTIPAD_GAP_MM = 0.05  # pair cases: the antipad stops this far short of the return via's barrel (copper to tie it)
 
@@ -386,13 +387,15 @@ def pair_geometry(c: dict) -> dict:
     return {"r_mm": r, "s_mm": s, "antipad_r_mm": r_a, "port_xy": (-s / 2, 0.0), "return_xy": (s / 2, 0.0)}
 
 
-def inp_pair(c: dict, mesh_mm: float, plane_mm: tuple[float, float], nstrip: int = NSTRIP) -> str:
+def inp_pair(c: dict, mesh_mm: float, plane_mm: tuple[float, float], nstrip: int = NSTRIP,
+             ring_mm: float | None = None) -> str:
     """FastHenry input of a via pair (ruling R11.1): planes at z = -tp / 2 (near, top surface at 0) and below the
     cavity (far). The return via runs between the two planes' centre lines, tied to both at its barrel. The port via
     runs from the far plane's centre line, tied there, up through the near plane's antipad to the near plane's top
     surface (z = 0), its strips joined at node Ntop. The port's other terminal is the antipad's rim: every near-plane
-    mesh node within one mesh pitch outside the antipad, tied together (the plate all round the via):
-    .external Ntop Nring0."""
+    mesh node within ring_mm (None: one mesh pitch) outside the antipad, tied together (the plate all round the via):
+    .external Ntop Nring0. case_inp gives ring_mm the unscaled mesh, so that fh_scale refines the mesh alone and the
+    ring keeps its width (plate-field-solve Task 4, review I2)."""
     g = pair_geometry(c)
     tp = c["plane_t_mm"]
     z_near = -tp / 2
@@ -413,10 +416,10 @@ def inp_pair(c: dict, mesh_mm: float, plane_mm: tuple[float, float], nstrip: int
     nodes, ties = _tie(ends)
     far_nodes += nodes
     body += seg + ties
-    # the ring contact: every plane mesh node within one pitch outside the antipad's rim, tied together
+    # the ring contact: every plane mesh node within ring_mm (one pitch) outside the antipad's rim, tied together
     ax, ay = plane_mm
     nx, ny = round(ax / mesh_mm), round(ay / mesh_mm)
-    reach = g["antipad_r_mm"] + mesh_mm
+    reach = g["antipad_r_mm"] + (mesh_mm if ring_mm is None else ring_mm)
     ring = []
     for i in range(math.floor((px - reach + ax / 2) / mesh_mm), math.ceil((px + reach + ax / 2) / mesh_mm) + 1):
         for j in range(math.floor((py - reach + ay / 2) / mesh_mm), math.ceil((py + reach + ay / 2) / mesh_mm) + 1):
@@ -2023,7 +2026,7 @@ def case_inp(c: dict, mesh_mm: float, plane_mm: tuple[float, float] | None, clos
     if kind == "decap":
         return inp(c, mesh_mm, plane_mm or DECAP_PLANE, own or closure)
     if kind == "pair":
-        return inp_pair(c, mesh_mm * c.get("fh_scale", 1.0), plane_mm or tuple(c["plane_mm"]), nstrip)
+        return inp_pair(c, mesh_mm * c.get("fh_scale", 1.0), plane_mm or tuple(c["plane_mm"]), nstrip, mesh_mm)
     if kind == PHYS:
         if plane_mm is not None:
             raise ValueError(f"{c['name']}: a physical-copper case's planes are its window")

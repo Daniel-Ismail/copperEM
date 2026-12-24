@@ -60,7 +60,8 @@ python3 tools/fasthenry/make_cases.py --run --only bga_2x2_dogbone   # 14 min, 5
 python3 tools/fasthenry/make_cases.py --run --only pair_2p5   # 20 min, 7 GB
 python3 tools/fasthenry/make_cases.py --run --only pair_5     # 19 min, 7 GB
 python3 tools/fasthenry/make_cases.py --run --only pair_5_fine   # plate-field-solve Task 4 (R4.3), pair_5 at a
-    # 0.025 mm mesh (fh_scale 0.5): four times pair_5's plane cells, not run yet (in PENDING)
+    # 0.025 mm mesh (fh_scale 0.5; the ring contact pair_5's, 0.05 mm wide: fh_scale refines the mesh alone): four
+    # times pair_5's plane cells, not run yet (in PENDING)
 python3 tools/fasthenry/make_cases.py --run --jobs 2 --only via_in_pad_phys_near short_escape_phys_near \
     long_escape_phys_near via_in_pad_thick_phys_near short_escape_thick_phys_near two_vias_short_escape_phys_near \
     demo_C10_near demo_C30_near demo_U1_near demo_U3_near   # physical copper, near: 1-3 min and <= 2 GB each
@@ -479,8 +480,9 @@ The references of the local field solve (`engine/src/emsolver/pdn/plane/local/`,
   ports (`find_ports`, `run._paths`).
 - **Fine** (`LOCAL_FINE`, `<case>_fine`; plate-field-solve plan Task 4 Step 8, design §8.2): the family decks the
   field solver missed by more than 5 % (`validation/test_local_cases.py`), drawn again at `fh_scale` 0.5 (every cell
-  and the seam pitch halved, filaments added across the tracks: the "cells x 1/2" study's drawing): the decks' own
-  convergence. path_mixed_rail_spokes, _far, path_plate_pad_p3, _p4, _p4_via_in2; the two fill decks are drawn as
+  and the seam pitch halved, filaments added across the tracks: the "cells x 1/2" study's drawing; every pad, track
+  entry and port contact, every segment's cross-section and every barrel node as in the base deck:
+  `test_fine_path_decks_change_the_mesh_alone`): the decks' own convergence. path_mixed_rail_spokes, _far, path_plate_pad_p3, _p4, _p4_via_in2; the two fill decks are drawn as
   their spokes decks' (`same_deck`). Where FastHenry moves by more than 2 %, the finer value is the case's reference.
 
 | Deck | Kind | Held out | Copper (plates) | FastHenry planes | Lattice nodes | Segments | Filaments | RAM (estimate) |

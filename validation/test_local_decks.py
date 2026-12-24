@@ -21,6 +21,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import math
 import re
 from collections import Counter
 from pathlib import Path
@@ -113,6 +114,52 @@ def test_body_decks_cover_the_family():
     assert not any("body" in c for _, cs in mc.SECTIONS[:-1] for c in cs)  # no existing deck changes
     for c in mc.LOCAL_BODY + [c for c in mc.LOCAL_HELD_OUT if c.get("body")]:  # the description gives the width
         assert f"{mc.body_width(c):g} mm wide" in c["what"], c["name"]
+
+
+def _ring_nodes(text: str) -> set[tuple[float, float]]:
+    """The (x, y) of a pair deck's ring-contact nodes (Nring<k>, the port's plate terminal)."""
+    return {(float(m[1]), float(m[2])) for m in re.finditer(r"^\+ Nring\d+ \(([-0-9.]+),([-0-9.]+),", text, re.MULTILINE)}
+
+
+@pytest.mark.parametrize("name", [c["name"] for c in mc.PAIR_CASES if c.get("fh_scale") == 0.5])
+def test_pair_fine_deck_keeps_the_ring_contact(name):
+    """A pair deck's _fine form (ruling R4.3: the deck's convergence) changes the mesh alone: its ring contact is its
+    base deck's, every plane node within one base mesh pitch (MESH_MM) outside the antipad's rim, now on the finer
+    lattice (the base deck's ring nodes among them), not one finer pitch wide (review I2: the field test's ring is
+    MESH_MM wide). Its plane mesh is fh_scale times the base's."""
+    c, base = mc.full(DEFS[name]), mc.full(DEFS[name.removesuffix("_fine")])
+    g = mc.pair_geometry(c)
+    (px, py), r_a = g["port_xy"], g["antipad_r_mm"]
+    ax, ay = c["plane_mm"]
+    pitch = mc.MESH_MM * c["fh_scale"]
+    nx, ny = round(ax / pitch), round(ay / pitch)
+    band = {(round(i * ax / nx - ax / 2, 5), round(j * ay / ny - ay / 2, 5)) for i in range(nx + 1)
+            for j in range(ny + 1)
+            if r_a < math.hypot(i * ax / nx - ax / 2 - px, j * ay / ny - ay / 2 - py) <= r_a + mc.MESH_MM}
+    fine = _ring_nodes((CASES_DIR / f"{name}.inp").read_text())
+    assert fine == _ring_nodes(mc.case_inp(c, mc.MESH_MM, None))
+    assert fine == band
+    assert _ring_nodes(mc.case_inp(base, mc.MESH_MM, None)) <= fine
+    assert f"seg1={nx} seg2={ny}" in mc.case_inp(c, mc.MESH_MM, None)
+
+
+def _contacts(text: str) -> tuple[list, list, list, list]:
+    """What a path deck's mesh does not set: its equipotential rectangles (pads, track entries, port terminals), its
+    .external lines, its segments but for their filaments across (nwinc), and its free nodes (track ends, barrels)."""
+    lines = text.splitlines()
+    return (sorted(re.findall(r"^\+ contact equiv_rect (\S+ \([^)]*\))", text, re.MULTILINE)),
+            [line for line in lines if line.startswith(".external ")],
+            sorted(re.sub(r"nwinc=\d+", "", line) for line in lines if re.match(r"^E\S+ \S+ \S+ ", line)),
+            sorted(line for line in lines if re.match(r"^N\S+ x=", line)))
+
+
+@pytest.mark.parametrize("name", [c["name"] for c in mc.LOCAL_FINE])
+def test_fine_path_decks_change_the_mesh_alone(name):
+    """A LOCAL_FINE deck (fh_scale 0.5) refines its base deck's mesh alone (review I2): its cells, its seam ties and
+    its filaments across the tracks; every contact rectangle (pads, track entries, port terminals), port, segment
+    cross-section and free node is its base deck's."""
+    base = mc.inp_path(mc.full(DEFS[name.removesuffix("_fine")]))
+    assert _contacts(mc.case_inp(mc.full(DEFS[name]), mc.MESH_MM, None)) == _contacts(base)
 
 
 @pytest.mark.parametrize("name", [c["name"] for c in mc.LOCAL_CASES
