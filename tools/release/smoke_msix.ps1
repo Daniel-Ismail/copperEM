@@ -14,7 +14,11 @@ function WaitFor([string]$what, [int]$seconds, [scriptblock]$test) {
 function InPackage([string]$name) { @(Get-CimInstance Win32_Process -Filter "Name = '$name'" | Where-Object { $_.ExecutablePath -like "$dir\*" }) }
 function Page([string]$what, [string]$argument = '') {
   $r = & node (Join-Path $PSScriptRoot 'smoke_page.mjs') $what $argument
-  if ($LASTEXITCODE -ne 0) { throw "smoke_page.mjs $what failed" }
+  if ($LASTEXITCODE -ne 0) {
+    Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'copperem|emsolver|webview2' } |
+      Format-List ProcessId, ParentProcessId, Name, ExecutablePath, CommandLine | Out-String -Width 1000 | Out-Host
+    throw "smoke_page.mjs $what failed"
+  }
   $r
 }
 
@@ -45,7 +49,7 @@ $family = $package.PackageFamilyName
 # The solver libraries load and compute inside the package. The command has no exit code of its own, so it writes one.
 $log = Join-Path $work 'selftest.txt'
 $cmd = Join-Path $work 'selftest.cmd'
-Set-Content $cmd "@`"$dir\engine\emsolver.exe`" selftest > `"$log`" 2>&1`r`n@echo exit code %errorlevel%>> `"$log`""
+Set-Content $cmd "@`"$dir\engine\emsolver.exe`" selftest > `"$log`" 2>&1`r`n@>> `"$log`" echo exit code %errorlevel%"
 Invoke-CommandInDesktopPackage -PackageFamilyName $family -AppId CopperEM -Command cmd.exe -Args "/c `"$cmd`""
 WaitFor 'the engine self-test' 120 { (Test-Path $log) -and ((Get-Content $log -Raw) -match 'exit code \d') }
 Get-Content $log | Out-Host
@@ -53,7 +57,10 @@ if ((Get-Content $log -Raw) -notmatch 'exit code 0\b') { throw 'the engine self-
 'smoke: engine self-test passed inside the package'
 
 # Start it as the KiCad launcher will. The debugging port lets smoke_page.mjs read the window and press its buttons.
-$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9333 --remote-allow-origins=*'
+# By policy: the environment variable for this did not reach the packaged app.
+$policy = 'HKLM:\Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
+New-Item $policy -Force | Out-Null
+Set-ItemProperty $policy 'CopperEM.exe' '--remote-debugging-port=9333 --remote-allow-origins=*'
 $alias = Join-Path $env:LOCALAPPDATA "Microsoft\WindowsApps\$family\copperem.exe"
 Start-Process $alias
 Page 'wait' 'Ready · engine'
@@ -67,7 +74,7 @@ if ($launch.app -ne $alias) { throw "launch.json starts $($launch.app), not $ali
 'smoke: the KiCad plugin is installed'
 
 # KiCad's button, without KiCad: the launcher gets a socket nobody listens on. A hand-off that arrives is read and deleted at
-# once, and the app then runs a link process for that socket.
+# once, and the app then runs a link process for that socket. KiCad starts the launcher in the plugin folder, so this does too.
 function HandOff([string]$state) {
   $env:KICAD_API_SOCKET = 'ipc://copperem-smoke-nobody-listens'
   $env:KICAD_API_TOKEN = 'smoke-token'
