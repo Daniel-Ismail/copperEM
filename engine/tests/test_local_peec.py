@@ -784,8 +784,8 @@ def test_memory_estimate_covers_the_solve():
 
 
 def test_grid_pitch():
-    """The largest of G_STEPS at most half the smallest copper feature or gap: 0.3 mm spokes in 0.12 mm gaps give
-    0.05 mm; a 0.04 mm gap 0.0125 mm (0.025 mm is more than half of it); a 0.02 mm gap none (below G_MIN_M)."""
+    """The largest of G_STEPS at most half the smallest copper feature or gap (§6): 0.3 mm spokes in 0.12 mm gaps
+    give 0.05 mm; a 0.04 mm gap 0.0125 mm (0.025 mm is more than half of it); a 0.02 mm gap none (below G_MIN_M)."""
     assert peec.G_STEPS == (0.05e-3, 0.025e-3, 0.0125e-3)
     assert (peec.G_DEFAULT_M, peec.G_MIN_M) == (0.05e-3, 0.0125e-3)
     assert peec.grid_pitch(*_relief(0.12)) == 0.05e-3
@@ -793,7 +793,8 @@ def test_grid_pitch():
     assert peec.grid_pitch(*_relief(0.02)) is None
 
 
-# ---- the rasterisation (fix round 2, F1): the board's lattice, half-open ties, the pitch rule's width measure
+# ---- the rasterisation (fix round 2, F1): the board's lattice, half-open ties, the drawn widths; the pitch is the
+# feature rule alone (fix round 3, ruling R4.12)
 
 def _track_window(width_mm: float, edges_mm: tuple[float, float], axis: str = "x", plate: bool = False,
                   bbox_mm=(-3.0, -1.5, 3.0, 1.5)):
@@ -894,8 +895,7 @@ def test_tracks_are_drawn_at_their_width(g_mm, width_mm, axis, place):
     coordinate (the audit's decks: the edges at +-w/2, on cell centres where w / g is odd) or with an edge on a lattice
     line. A width of n g is drawn n cells across wherever it lies; any other width the half-open count of its
     centres, floor or ceil of w / g and never a cell more (the strict rule drew 0.25 as 0.20 at 0.05 mm, 0.5 as 0.40
-    at 0.1 mm). drawn_widths, the pitch rule's measure, reads that drawing: its error is the drawn over the true
-    width, less 1."""
+    at 0.1 mm). drawn_widths reads that drawing: its error is the drawn over the true width, less 1."""
     lo = -width_mm / 2 if place == "centred" else 0.0
     board, spec = _track_window(width_mm, (lo, lo + width_mm), axis)
     g = g_mm * MM
@@ -914,30 +914,52 @@ def test_tracks_are_drawn_at_their_width(g_mm, width_mm, axis, place):
     assert got.error == pytest.approx(n * g_mm / width_mm - 1, abs=1e-9)
 
 
-def test_pitch_rule_refuses_a_track_drawn_off_its_width():
-    """grid_pitch refines a pitch at which a track's drawn width misses its width by more than WIDTH_TOL (5 %), the
-    measure drawn_widths': a 0.26 mm track centred on a round coordinate is 6 cells at 0.05 mm (+15.4 %), so 0.025 mm
-    (10 cells, -3.8 %); the same track with an edge on the lattice is 5 cells at 0.05 (-3.8 %), so 0.05 mm stays; a
-    0.275 mm track, 5 or 6 cells at 0.05 (-9 or +9 %), takes 0.025 (11). The centred 0.26 mm track run into a plate is
-    refused alike (its plate does not dilute it), along x or y."""
-    assert peec.WIDTH_TOL == 0.05
-    g0, g1 = peec.G_STEPS[:2]
-    assert peec.grid_pitch(*_track_window(0.26, (-0.13, 0.13))) == g1
-    errs = [d.error for d in peec.drawn_widths(*_track_window(0.26, (-0.13, 0.13)), g0)]
-    assert errs == [pytest.approx(0.3 / 0.26 - 1, abs=1e-9)]
-    assert peec.grid_pitch(*_track_window(0.26, (0.0, 0.26))) == g0
-    assert peec.grid_pitch(*_track_window(0.275, (-0.1375, 0.1375))) == g1
-    assert peec.grid_pitch(*_track_window(0.275, (0.0, 0.275))) == g1
+def _edges_across(board, spec, g: float, axis: str = "x") -> tuple[float, float]:
+    """The track's drawn edges (m) across it on the lattice line through its middle: the low edge of its first copper
+    cell there and the high edge of its last."""
+    grid = peec._grid(board, spec, g)
+    X, Y = grid.xy()
+    if axis == "x":
+        line, o = grid.lab[0, int(np.argmin(np.abs(X[:, 0]))), :] >= 0, grid.y0
+    else:
+        line, o = grid.lab[0, :, int(np.argmin(np.abs(Y[0, :])))] >= 0, grid.x0
+    (k,) = np.nonzero(line)
+    assert k.size and k[-1] - k[0] + 1 == k.size  # one run of cells
+    return o + k[0] * g, o + (k[-1] + 1) * g
+
+
+def test_grid_pitch_is_the_feature_rule_alone():
+    """Ruling R4.12: grid_pitch is the rule of §6 alone, the largest of G_STEPS at most half the smallest copper
+    feature or gap in W. A conductor drawn off its width does not refine it: a 0.26 mm track centred on a round
+    coordinate is 6 cells at 0.05 mm (+15.4 %), a 0.275 mm one 5 or 6 (-9 or +9 %), with an edge on the lattice or
+    not, alone or run into a plate, along x or y, and each takes 0.05 mm (each is wider than 2 g). The bound that
+    remains off the lattice: each edge is drawn within g / 2 of its place (half-open: exactly g / 2 only where it
+    lies on a cell centre), so a width within one cell, under g, at every pitch. What that costs is left to the
+    offline convergence gate of §8.5 (dL moves at most 3 % of L_2D(W) from g to g / 2; Task 7)."""
+    g0 = peec.G_DEFAULT_M
+    tracks = [(0.26, -0.13), (0.26, 0.0), (0.275, -0.1375), (0.275, 0.0)]
+    for w, lo in tracks:
+        for axis in ("x", "y"):
+            board, spec = _track_window(w, (lo, lo + w), axis)
+            assert peec.grid_pitch(board, spec) == g0, (w, lo, axis)
+            for g in peec.G_STEPS:
+                a, b = _edges_across(board, spec, g, axis)
+                assert abs(a - lo * MM) <= g / 2 * (1 + 1e-9) and abs(b - (lo + w) * MM) <= g / 2 * (1 + 1e-9)
+                assert abs(b - a - w * MM) < g, (w, lo, axis, g)
+                (d,) = peec.drawn_widths(board, spec, g)
+                assert abs(d.drawn - w * MM) < g, (w, lo, axis, g)
+    board, spec = _track_window(0.26, (-0.13, 0.13))
+    assert [d.error for d in peec.drawn_widths(board, spec, g0)] == [pytest.approx(0.3 / 0.26 - 1, abs=1e-9)]
     for axis in ("x", "y"):
         board, spec = _track_window(0.26, (-0.13, 0.13), axis, plate=True)
-        assert peec.grid_pitch(board, spec) == g1, axis
+        assert peec.grid_pitch(board, spec) == g0, axis
         assert [round(d.error, 6) for d in peec.drawn_widths(board, spec, g0)] == [round(0.3 / 0.26 - 1, 6)]
 
 
-def test_pitch_rule_on_a_track_at_45_degrees():
-    """A 0.3 mm track at 45 degrees: its drawn width (the cells across each lattice line, projected on its normal)
-    is within the diagonal lattice's resolution, g / sqrt(2), of its width at each pitch, and grid_pitch takes the
-    coarsest pitch at which it is within WIDTH_TOL."""
+def test_a_track_at_45_degrees_is_drawn_within_the_diagonal_resolution():
+    """A 0.3 mm track at 45 degrees: its drawn width (drawn_widths: the cells across each lattice line, projected on
+    its normal) is within the diagonal lattice's resolution, g / sqrt(2), of its width at each pitch, and grid_pitch
+    keeps 0.05 mm (ruling R4.12: the drawn width does not refine the pitch)."""
     w = 0.3
     track = Track("F.Cu", "VDD", (-1.5 * MM, -1.5 * MM), (1.5 * MM, 1.5 * MM), w * MM)
     pads = [_rect_pad("P1", "1", "VDD", "F.Cu", -1.5, -1.5, 0.6, 0.6), _rect_pad("P1", "2", "VDD", "F.Cu", 1.5, 1.5,
@@ -949,9 +971,8 @@ def test_pitch_rule_on_a_track_at_45_degrees():
         (d,) = peec.drawn_widths(board, spec, g)
         errs[g] = d.error
         assert abs(d.drawn - w * MM) <= g / math.sqrt(2) * (1 + 1e-9), (g, d)
-    want = next((g for g in peec.G_STEPS if abs(errs[g]) <= peec.WIDTH_TOL), None)
     print({round(g * 1e3, 4): f"{e * 100:+.2f} %" for g, e in errs.items()})
-    assert peec.grid_pitch(board, spec) == want
+    assert peec.grid_pitch(board, spec) == peec.G_DEFAULT_M
 
 
 def _stub_window(exposed_mm: float, width_mm: float = 0.26, pieces: int = 1):
@@ -966,23 +987,23 @@ def _stub_window(exposed_mm: float, width_mm: float = 0.26, pieces: int = 1):
     return board, _spec(board, ["P1:1"], ["P1:2"], ["F.Cu"])
 
 
-def test_pitch_rule_holds_a_conductor_only_where_it_is_longer_than_wide():
-    """A track is a conductor of its width where its exposed run (the part of it that no pad, via or fill of its net
-    covers; tracks and arcs of its net joined end to end are one run) is at least as long as it is wide: there its
-    width is its narrow dimension. A 0.26 mm track (+15.4 % at 0.05 mm) exposed 0.2 mm between two pads is a
-    junction, not held (0.05 mm kept, no width read); exposed 0.4 mm it is held (0.025 mm); the same track drawn as 7
-    tracks end to end, each 0.14 mm long and so shorter than wide, is one run, held alike."""
-    g0, g1 = peec.G_STEPS[:2]
+def test_drawn_widths_read_a_conductor_only_where_it_is_longer_than_wide():
+    """drawn_widths reads a track as a conductor of its width where its exposed run (the part of it that no pad, via
+    or fill of its net covers; tracks and arcs of its net joined end to end are one run) is at least as long as it is
+    wide: there its width is its narrow dimension. A 0.26 mm track (+15.4 % at 0.05 mm) exposed 0.2 mm between two
+    pads is a junction, not read; exposed 0.4 mm it is read; the same track drawn as 7 tracks end to end, each 0.14 mm
+    long and so shorter than wide, is one run, read alike. None of the three refines the pitch (ruling R4.12)."""
+    g0 = peec.G_DEFAULT_M
     board, spec = _stub_window(0.2)
     assert peec.drawn_widths(board, spec, g0) == []
     assert peec.grid_pitch(board, spec) == g0
     board, spec = _stub_window(0.4)
     assert [round(d.error, 6) for d in peec.drawn_widths(board, spec, g0)] == [round(0.3 / 0.26 - 1, 6)]
-    assert peec.grid_pitch(board, spec) == g1
+    assert peec.grid_pitch(board, spec) == g0
     board, spec = _stub_window(0.4, pieces=7)
     errs = [d.error for d in peec.drawn_widths(board, spec, g0)]
     assert errs and all(e == pytest.approx(0.3 / 0.26 - 1, abs=1e-9) for e in errs)
-    assert peec.grid_pitch(board, spec) == g1
+    assert peec.grid_pitch(board, spec) == g0
 
 
 def test_not_converged_raises(monkeypatch):

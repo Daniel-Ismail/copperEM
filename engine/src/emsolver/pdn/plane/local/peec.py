@@ -5,19 +5,20 @@ are kernels.py's, the preconditioners and the GMRES solve krylov.py's; their nam
 The solve (field_solve, field_l; §6). The cells are the board's lattice of pitch g, [i g, (i + 1) g) in board
 coordinates whatever the window's corner, so that copper on round coordinates has its edges on cell boundaries
 (_lattice, _grid); a cell is copper where its centre is drawn in it, a centre on an edge settled half-open (_drawn_xy:
-a width of n g is n cells wherever it lies, no tie adds or drops one); the pitch is the coarsest of G_STEPS that
-resolves the copper's features and gaps and draws every conductor within WIDTH_TOL of its width (grid_pitch,
-drawn_widths); the body (§5) a grid layer of its own; x- and y-links between adjacent cells of one net, each three filaments (filament_split); each pad one
-node on each of its layers, the port's plus and minus pads on the mounting layer one node each, the port an open gap
-between them or across the body's cut (_network). Vias, plated holes and shorts are NSTRIP strips each (make_cases'
-_barrel), each strip's ends tied at its own position to the nearest cell of its net on its layer (_barrels, R2.6),
-coupled among themselves (_strip_l) and not to the horizontal filaments. A tree-cotree loop basis (_Loops). The
-branch impedance Z = R + j omega L: the grid's L by the FFT operator (_GridField: one real spectrum per kind of
-plane pair shared by every pair of that kind, all planes' currents transformed at once and pruned, rfft along y on
-the y-padded parts and fft along x, so that no transform runs over the padding's zeros; the multiply-accumulate a
-matmul per frequency bin, its spectra taken by bin), the strips' dense. (M^T Z M) J = M^T v by restarted GMRES
-(krylov._solve: right preconditioned, classical Gram-Schmidt with a second pass where the first cancels (DGKS),
-the cycle as long as KRYLOV_MB of Arnoldi vectors allows).
+a width of n g is n cells wherever it lies, no tie adds or drops one; an edge off the lattice is drawn within g / 2, a
+width off it under a cell off, drawn_widths); the pitch is the coarsest of G_STEPS at most half the smallest copper
+feature or gap (grid_pitch: it holds no width, ruling R4.12; what an edge off the lattice costs is §8.5's offline
+convergence gate's); the body (§5) a grid layer of its own; x- and y-links between adjacent cells of one net, each
+three filaments (filament_split); each pad one node on each of its layers, the port's plus and minus pads on the
+mounting layer one node each, the port an open gap between them or across the body's cut (_network). Vias, plated
+holes and shorts are NSTRIP strips each (make_cases' _barrel), each strip's ends tied at its own position to the
+nearest cell of its net on its layer (_barrels, R2.6), coupled among themselves (_strip_l) and not to the horizontal
+filaments. A tree-cotree loop basis (_Loops). The branch impedance Z = R + j omega L: the grid's L by the FFT operator
+(_GridField: one real spectrum per kind of plane pair shared by every pair of that kind, all planes' currents
+transformed at once and pruned, rfft along y on the y-padded parts and fft along x, so that no transform runs over the
+padding's zeros; the multiply-accumulate a matmul per frequency bin, its spectra taken by bin), the strips' dense.
+(M^T Z M) J = M^T v by restarted GMRES (krylov._solve: right preconditioned, classical Gram-Schmidt with a second pass
+where the first cancels (DGKS), the cycle as long as KRYLOV_MB of Arnoldi vectors allows).
 
 Preconditioners (PRECONDITIONER; field_solve's precond): "two_level", the default (krylov._TwoLevel: the near-field
 blocks and a coarse-space correction for the kernel's long range), or "near" (krylov._Precond: the near-field blocks
@@ -27,8 +28,10 @@ residual (test_preconditioners_agree).
 Measured (Task 4 report, round 2), to RESID_TOL on 4 cores: the p4 window (37424 cells) 106 iterations with "near",
 65 with "two_level" (365 coarse functions), 7.65 s with the window's build; J_SOM240_1's (45552 cells) 117 and 83
 (546), 11.77 s; an iteration about 52 ms of matvec, 39 of the preconditioner and 21 of Gram-Schmidt there. The 5 s
-budget of §3 is missed (ruling R4.2: MAX_CELLS). Fix round 2: the width rule refines J_SOM240_1's window to 0.025 mm
-(two 0.182 mm GND runs drawn -7.84 % at 0.05 mm): 182288 cells, past MAX_CELLS, 185 iterations, 113.87 s, 1097 MB.
+budget of §3 is missed (ruling R4.2: MAX_CELLS). Fix round 3 (ruling R4.12: grid_pitch the feature rule alone; fix
+round 2's width rule had taken J_SOM240_1's window to 0.025 mm, 182288 cells, 113.87 s, 1097 MB): on the board's
+lattice at 0.05 mm, the p4 window 37424 cells, 65 iterations, 8.35 s, 271.7 MB; J_SOM240_1's 45774 cells, 83
+iterations, 13.04 s, 307.8 MB (medians of 4 runs, the same hour).
 
 Strips (_strip_l; its rule measured against test_strip_l's converged references, engine/tests/test_local_peec.py,
 worst over strips 47.8 to 163 um wide, spans 50 to 235 um and every relative turn and direction). Gauss-Legendre on
@@ -140,7 +143,6 @@ TIE_M = 1e-10  # m: a cell centre this close to a copper edge lies on it, a tie 
 _TIE_XY = (TIE_M * math.cos(math.pi / 8), TIE_M * math.sin(math.pi / 8))  # the tie's move: up and to the right, at
 #   an irrational slope (tan 22.5 deg = sqrt 2 - 1), so that no edge through cell centres (slope 0, 1, 2, 1/2, ...;
 #   vertical) runs along it
-WIDTH_TOL = 0.05  # grid_pitch: the most a conductor's drawn width may miss its width by (drawn_widths)
 RESID_TOL = 1e-6  # the iterative solve's relative residual (§6)
 MAX_ITER = 400  # the iterative solve's cap: past it, NotConverged. Measured, the most iterations to RESID_TOL: 176
 #   with "near" (the via pair s/r 2.5, g 0.05 mm), 120 with "two_level" (pair_5 at g 0.025 mm, 319 k cells; pair_2p5
@@ -476,7 +478,7 @@ def _cross_sections(copper, line: list, w: float, g: float, win, held) -> tuple[
     the conductor's band, the line ∩ its flat-ended buffer, through the segment's body), true length the run's, drawn
     length g times the cell centres drawn in the copper (_drawn_xy) within g / 2 of the run. A line is read only where
     the run is the copper's whole run there (no other copper, a pad, a fill, another track, within g of its ends
-    along the line, and the run within W) and where it crosses `held` (the conductor's runs that are held to its
+    along the line, and the run within W) and where it crosses `held` (the conductor's runs that are read at its
     width, drawn_widths): elsewhere the conductor's width is not what the line crosses."""
     band = LineString(line).buffer(w / 2, cap_style="flat", quad_segs=QUAD_SEGS)
     seen: set[tuple[int, int]] = set()
@@ -539,29 +541,30 @@ def _cross_sections(copper, line: list, w: float, g: float, win, held) -> tuple[
 def drawn_widths(wboard: Board, wspec: WindowSpec, g: float, geoms: dict | None = None) -> list[DrawnWidth]:
     """Each conductor's drawn width at pitch g: every track and arc of W's drawn copper and the body strip
     (_conductors), its width as the grid draws it read across its cross-sections (_cross_sections), the mean drawn
-    width w times the drawn over the true length of its runs. The pitch rule's measure (grid_pitch, WIDTH_TOL).
+    width w times the drawn over the true length of its runs. A measure, not a rule: grid_pitch does not read it
+    (ruling R4.12). Off the lattice a width is drawn under one cell, g, off (each edge within g / 2 along each
+    lattice line); what that costs dL is checked by §8.5's offline convergence gate (g to g / 2; Task 7).
 
     Why this measure: a conductor's width is what its cross-section holds, and the lattice lines that cross it are
     its cross-sections as the grid draws it; read there, nothing but its two edges enters. The drawn area of each
     conductor piece against its true area mixes in the piece's ends and junctions: a piece joined to a plate is
     diluted by the plate (audit 1's 0.5 mm track into the F.Cu plate missed by 20 % at 0.1 mm and read about -2 % as
     a piece), and a short piece reads its junction cells (on J_SOM240_1's window, fill pieces of 3 to 17 cells read
-    -13 to +8 % at 0.05 mm, refusing every pitch to 0.0125 mm, with no width drawn off). On an axis-aligned conductor
-    the measure is exact: a width of n g is n cells wherever it lies, any other the half-open count of its centres;
-    at another angle it is the mean over its lines, within g / sqrt(2) at 45 deg.
+    -13 to +8 % at 0.05 mm with no width drawn off). On an axis-aligned conductor the measure is exact: a width of
+    n g is n cells wherever it lies, any other the half-open count of its centres; at another angle it is the mean
+    over its lines, within g / sqrt(2) at 45 deg.
 
-    Where it holds: a track or arc is a conductor of its width only along an exposed run (_runs: the part of the
+    Where it reads: a track or arc is a conductor of its width only along an exposed run (_runs: the part of the
     net's tracks and arcs of its width on its layer that no other copper of the net covers, no pad, via disc, fill or
     track of another width; tracks of one width end to end one run) at least as long as it is wide, its area at
-    least w^2 (its mean length, area / w, at least w). There its width is its
-    narrow dimension, the one that sets its resistance and inductance per length. A shorter run is a junction, its
-    narrow dimension its length: current spreads across it in two dimensions as in a pad, and its width does not set
-    what it adds (J_SOM240_1's window: its 0.4 mm GND stubs, runs 0.09 to 0.28 mm long between pads and fill, read
-    -7.3 to +5.9 % at 0.05 mm on one to seven lattice lines, and are not held; its two 0.182 mm GND runs 0.193 mm
-    long are, and refine it to 0.025 mm). The body strip is one run on its own layer, held alike. Fills and pads
-    are not conductors of a stated width here: a fill's narrow features and gaps are held to 2 g by the topology rule
-    (_resolves) and its edges, as every edge, are drawn to within g / 2 (_lattice, _drawn_xy); a pad is a contact,
-    one node."""
+    least w^2 (its mean length, area / w, at least w). There its width is its narrow dimension, the one that sets its
+    resistance and inductance per length. A shorter run is a junction, its narrow dimension its length: current
+    spreads across it in two dimensions as in a pad, and its width does not set what it adds (J_SOM240_1's window:
+    its 0.4 mm GND stubs, runs 0.09 to 0.28 mm long between pads and fill, would read -7.3 to +5.9 % at 0.05 mm on
+    one to seven lattice lines, and are not read; its two 0.182 mm GND runs 0.193 mm long are, -7.84 % at 0.05 mm).
+    The body strip is one run on its own layer, read alike. Fills and pads are not conductors of a stated width
+    here: a fill's narrow features and gaps are held to 2 g by the topology rule (_resolves, grid_pitch) and its
+    edges, as every edge, are drawn to within g / 2 (_lattice, _drawn_xy); a pad is a contact, one node."""
     geoms = _layer_copper(wboard, wspec) if geoms is None else geoms
     x0, y0, x1, y1 = wspec.bbox
     win = shapely.box(x0, y0, x1, y1)
@@ -584,19 +587,22 @@ def drawn_widths(wboard: Board, wspec: WindowSpec, g: float, geoms: dict | None 
 
 
 def grid_pitch(wboard: Board, wspec: WindowSpec) -> float | None:
-    """The largest of G_STEPS at most half the smallest copper feature or gap in W (§6), at which every conductor is
-    drawn at its width within WIDTH_TOL: a relief gap, a clearance, a spoke, the body's width; None where G_MIN_M is
-    not (the port is out of envelope). A feature or gap narrower than 2 g is one that a morphological opening or
-    closing by g changes the topology of (_resolves: the test that stands for "half the smallest feature": a spoke
-    cut, a gap closed, an island lost). A conductor's drawn width is drawn_widths' (a track of 2.5 cells is drawn 2
-    or 3 cells, 20 % off: refined)."""
+    """The largest of G_STEPS at most half the smallest copper feature or gap in W (§6): a relief gap, a clearance,
+    a spoke, the body's width; None where G_MIN_M is not (the port is out of envelope). A feature or gap narrower
+    than 2 g is one that a morphological opening or closing by g changes the topology of (_resolves: the test that
+    stands for "half the smallest feature": a spoke cut, a gap closed, an island lost).
+
+    The pitch holds no width (ruling R4.12). Copper on the board's lattice is drawn exactly (_lattice, _drawn_xy: a
+    width of n g is n cells). An edge off it is drawn within g / 2 of its place along each lattice line (exactly g / 2
+    only where it lies on a cell centre), so a width off it up to one cell off, under g (a track of 2.5 cells is
+    drawn 2 or 3; drawn_widths measures it). What that costs is checked offline, not here: §8.5's convergence gate
+    (on every validation case, dL moves at most 3 % of L_2D(W) from g to g / 2; Task 7)."""
     geoms = _layer_copper(wboard, wspec)
     layers = [[geoms[(n, net)] for net in wboard.nets if (n, net) in geoms] for n in wspec.layers]
     if wspec.body is not None:
         layers.append([_body_strip(wspec)])
     for g in G_STEPS:
-        if _resolves(layers, wspec.bbox, g * (1 - 1e-6)) and all(
-                abs(d.error) <= WIDTH_TOL for d in drawn_widths(wboard, wspec, g, geoms)):
+        if _resolves(layers, wspec.bbox, g * (1 - 1e-6)):
             return g
     return None
 

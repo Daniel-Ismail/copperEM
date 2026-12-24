@@ -154,7 +154,9 @@ def test_the_audit_tracks_are_drawn_at_their_width(key):
     """Audit 1's tracks, drawn on their decks (_deck) at 0.1, 0.05 and 0.025 mm and read across their middle: a width
     of n g (0.25 mm at 0.05 and 0.025, 0.5 and 0.3 mm at all three) is drawn n cells wide; 0.25 mm at 0.1 mm (2.5
     cells), off that lattice, is drawn 2 cells (its centres at +-0.05 mm; the half-open count). The strict centre rule
-    drew them as AUDIT_TRACKS lists. At 0.05 mm, every track of the deck is within the pitch rule's WIDTH_TOL."""
+    drew them as AUDIT_TRACKS lists. At 0.05 mm, every track of the deck is drawn within one cell, under g, of its
+    width (drawn_widths): the bound that remains off the lattice (ruling R4.12: grid_pitch holds no width; what it
+    costs is the offline convergence gate's, design §8.5)."""
     name, net, w = key
     case = REFS[name]
     wboard, wspec = _deck(case)
@@ -169,7 +171,8 @@ def test_the_audit_tracks_are_drawn_at_their_width(key):
             want = w if abs(k - round(k)) < 1e-9 else math.floor(k) * g_mm
             print(f"{name} {net} {w} mm at {g_mm} mm: drawn {got / MM:.3f} mm (strict rule {was} mm)")
             assert got == pytest.approx(want * MM, rel=1e-9), (key, g_mm, got)
-    assert all(abs(d.error) <= peec.WIDTH_TOL for d in peec.drawn_widths(wboard, wspec, peec.G_DEFAULT_M)), key
+    g = peec.G_DEFAULT_M
+    assert all(abs(d.drawn - d.width) < g for d in peec.drawn_widths(wboard, wspec, g)), key
 
 
 def test_pad_over_own_pour_coarse_functions_depend():
