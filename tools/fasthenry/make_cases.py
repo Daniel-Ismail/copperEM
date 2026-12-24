@@ -1026,8 +1026,10 @@ LOCAL_CASES = LOCAL_BODY + LOCAL_HELD_OUT + LOCAL_KRIA + LOCAL_FINE
 # Defined decks whose FastHenry reference is not recorded yet (no entry in the JSON; their inputs are committed and
 # checked). A recording commit takes its batch's names out (README: "Local field-solve decks").
 # the local decks (Task 2; Task 4's LOCAL_FINE) and pair_5_fine (Task 4, R4.3: the pair deck's convergence), for the
-# controller to run
-PENDING: tuple[str, ...] = tuple(c["name"] for c in LOCAL_CASES) + ("pair_5_fine",)
+# controller to run, less those recorded (Task 2b: path_plate_pad_p112_body 388.65 pH, the §2 throwaway deck's 388.65;
+# path_plate_pad_p3_fine 610.56 and _p4_fine 768.69 pH, +3.80 and +5.41 % over their base decks)
+RECORDED_LOCAL = ("path_plate_pad_p112_body", "path_plate_pad_p3_fine", "path_plate_pad_p4_fine")
+PENDING: tuple[str, ...] = tuple(c["name"] for c in LOCAL_CASES if c["name"] not in RECORDED_LOCAL) + ("pair_5_fine",)
 
 
 def path_z_mm(c: dict) -> dict[str, float]:

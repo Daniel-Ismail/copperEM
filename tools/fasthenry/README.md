@@ -409,8 +409,8 @@ pitch and adds filaments across the tracks, `inp_path(c, 0.5)`, a one-off study 
 | path_bridge_two_nets | 7546.36 | |
 | path_plate_pad_p112 (known limit) | 384.24 | |
 | path_plate_pad_p2 (known limit) | 462.39 | |
-| path_plate_pad_p3 (known limit) | 588.20 | |
-| path_plate_pad_p4 (known limit) | 729.21 | |
+| path_plate_pad_p3 (known limit) | 588.20 | 610.56 (+3.80 %; path_plate_pad_p3_fine, "local_cases") |
+| path_plate_pad_p4 (known limit) | 729.21 | 768.69 (+5.41 %; path_plate_pad_p4_fine, "local_cases") |
 | path_plate_pad_p4_via_in2 (held out; known limit) | 522.01 | |
 
 **Mixed ports and the relief form** (copper-path plan Task 8b; rulings R8.2, R8.5-R8.7). A mixed port has vias on one
@@ -577,6 +577,14 @@ python3 tools/fasthenry/make_cases.py --run --only path_mixed_rail_spokes_fine p
     path_plate_pad_p3_fine path_plate_pad_p4_fine path_plate_pad_p4_via_in2_fine path_rail_spokes_in_fill_fine \
     path_rail_spokes_far_in_fill_fine > out/fasthenry/local_d.log 2>&1
 ```
+
+**Recorded** (pH at 100 MHz, the JSON's "local_cases"; `-p seg -c 1000`, as every path deck):
+
+| Deck | FastHenry | Against |
+|---|---|---|
+| path_plate_pad_p112_body | 388.65 | the §2 throwaway deck (FastHenry's default options) 388.65: -0.001 % |
+| path_plate_pad_p3_fine | 610.56 | path_plate_pad_p3 588.20: +3.80 % |
+| path_plate_pad_p4_fine | 768.69 | path_plate_pad_p4 729.21: +5.41 % |
 
 Until a deck's solve is recorded its name is in `PENDING` (make_cases.py): the drift test checks its committed input
 but expects no JSON entry. Recording a batch: no `FAILED` in its log; take its names out of `PENDING`; run

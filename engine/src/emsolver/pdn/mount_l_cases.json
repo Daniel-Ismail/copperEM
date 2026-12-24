@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "note": "Reference cases written by tools/fasthenry/make_cases.py; do not edit by hand. cases: decap mounting inductance (spec 6.4, mount_l_validated); tied_cases: the same decaps with the far closure tied to the far plane at the GND barrel and the port at the top, drawn as the plane model draws them (ruling R11.11; the suite's, no longer case 5's); multi_pin_cases: BGA via fields (case 5b); pair_cases: a via pair across a plane pair (ruling R11.1); phys_cases: the Task 11 and demo footprints as their physical copper, closed in the near plane or tied (spec 8 case 5, ruling R20.5); path_cases: parts fed through copper outside the plates (path islands, bridges; copper-path plan Task 5), drawn whole (zones as non-uniform planes, tracks as segments), the loop closed across the cavity at one point. The last five check the plane model only.",
+ "note": "Reference cases written by tools/fasthenry/make_cases.py; do not edit by hand. cases: decap mounting inductance (spec 6.4, mount_l_validated); tied_cases: the same decaps with the far closure tied to the far plane at the GND barrel and the port at the top, drawn as the plane model draws them (ruling R11.11; the suite's, no longer case 5's); multi_pin_cases: BGA via fields (case 5b); pair_cases: a via pair across a plane pair (ruling R11.1); phys_cases: the Task 11 and demo footprints as their physical copper, closed in the near plane or tied (spec 8 case 5, ruling R20.5); path_cases: parts fed through copper outside the plates (path islands, bridges; copper-path plan Task 5), drawn whole (zones as non-uniform planes, tracks as segments), the loop closed across the cavity at one point. Those five check the plane model only. local_cases: the local field solve's references (plate-field-solve plan Task 2): the plate-pad and relief path decks with the part's body strip drawn, held-out decks, and windows of whole synthetic boards and of Kria ports, their copper read from window JSON files (tools/fasthenry/windows) and rasterised on a uniform lattice.",
  "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9; 1e+08 Hz; planes 10 x 6 mm meshed at 0.05 mm (cases; the other sections give their own)",
  "tolerance": 0.2,
  "cases": [
@@ -8658,6 +8658,371 @@
    "source": "FastHenry",
    "inp": "tools/fasthenry/cases/path_plate_pad_p4_via_in2.inp",
    "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9 -p seg -c 1000; 1e+08 Hz; zones as non-uniform planes from 0.5 mm cells, refined under tracks and round contacts; tracks as segments",
+   "derived": {}
+  }
+ ],
+ "local_cases": [
+  {
+   "geometry": {
+    "name": "path_plate_pad_p112_body",
+    "kind": "path",
+    "what": "path_plate_pad_p112 with C1's body strip drawn: 1 mm wide at pad level on top of the F.Cu copper, insulated from it, from pad centre to pad centre, the port across a cut at its middle",
+    "stack": {
+     "t_mm": 0.035,
+     "gaps_mm": [
+      0.2,
+      0.2,
+      0.2
+     ]
+    },
+    "zones": [
+     [
+      "VDD",
+      "F.Cu",
+      -10,
+      -5,
+      10,
+      5
+     ],
+     [
+      "GND",
+      "In1.Cu",
+      -10,
+      -5,
+      10,
+      5
+     ]
+    ],
+    "steer": [],
+    "holes": [
+     [
+      "F.Cu",
+      -1.62,
+      -0.62,
+      -0.38,
+      0.62
+     ]
+    ],
+    "tracks": [],
+    "pads": [
+     [
+      "C1",
+      "1",
+      "VDD",
+      "F.Cu",
+      -2.12,
+      0,
+      1.0,
+      1.0
+     ],
+     [
+      "C1",
+      "2",
+      "GND",
+      "F.Cu",
+      -1,
+      0,
+      1.0,
+      1.0
+     ]
+    ],
+    "vias": [
+     [
+      "GND",
+      -1,
+      -0.25,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ],
+     [
+      "GND",
+      -1,
+      0.25,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "shorts": [
+     [
+      5,
+      0,
+      0.3,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "ports": [
+     [
+      "C1",
+      [
+       "pad",
+       "C1",
+       "1"
+      ],
+      [
+       "pad",
+       "C1",
+       "2"
+      ]
+     ]
+    ],
+    "roles": {
+     "decaps": [
+      "C1"
+     ]
+    },
+    "body": "C1"
+   },
+   "reference_h": 3.88645230184392e-10,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/path_plate_pad_p112_body.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9 -p seg -c 1000; 1e+08 Hz; zones as non-uniform planes from 0.5 mm cells, refined under tracks and round contacts; tracks as segments; C1's body strip drawn (body_lines)",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "path_plate_pad_p3_fine",
+    "kind": "path",
+    "what": "path_plate_pad_p3 drawn finer (fh_scale 0.5: every cell and the seam pitch halved): the deck's convergence",
+    "stack": {
+     "t_mm": 0.035,
+     "gaps_mm": [
+      0.2,
+      0.2,
+      0.2
+     ]
+    },
+    "zones": [
+     [
+      "VDD",
+      "F.Cu",
+      -10,
+      -5,
+      10,
+      5
+     ],
+     [
+      "GND",
+      "In1.Cu",
+      -10,
+      -5,
+      10,
+      5
+     ]
+    ],
+    "steer": [],
+    "holes": [
+     [
+      "F.Cu",
+      -1.62,
+      -0.62,
+      -0.38,
+      0.62
+     ]
+    ],
+    "tracks": [],
+    "pads": [
+     [
+      "C1",
+      "1",
+      "VDD",
+      "F.Cu",
+      -4.0,
+      0,
+      1.0,
+      1.0
+     ],
+     [
+      "C1",
+      "2",
+      "GND",
+      "F.Cu",
+      -1,
+      0,
+      1.0,
+      1.0
+     ]
+    ],
+    "vias": [
+     [
+      "GND",
+      -1,
+      -0.25,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ],
+     [
+      "GND",
+      -1,
+      0.25,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "shorts": [
+     [
+      5,
+      0,
+      0.3,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "ports": [
+     [
+      "C1",
+      [
+       "pad",
+       "C1",
+       "1"
+      ],
+      [
+       "pad",
+       "C1",
+       "2"
+      ]
+     ]
+    ],
+    "roles": {
+     "decaps": [
+      "C1"
+     ]
+    },
+    "fh_scale": 0.5
+   },
+   "reference_h": 6.105613335351454e-10,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/path_plate_pad_p3_fine.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9 -p seg -c 1000; 1e+08 Hz; zones as non-uniform planes from 0.25 mm cells, refined under tracks and round contacts (cells x 0.5); tracks as segments",
+   "derived": {}
+  },
+  {
+   "geometry": {
+    "name": "path_plate_pad_p4_fine",
+    "kind": "path",
+    "what": "path_plate_pad_p4 drawn finer (fh_scale 0.5: every cell and the seam pitch halved): the deck's convergence",
+    "stack": {
+     "t_mm": 0.035,
+     "gaps_mm": [
+      0.2,
+      0.2,
+      0.2
+     ]
+    },
+    "zones": [
+     [
+      "VDD",
+      "F.Cu",
+      -10,
+      -5,
+      10,
+      5
+     ],
+     [
+      "GND",
+      "In1.Cu",
+      -10,
+      -5,
+      10,
+      5
+     ]
+    ],
+    "steer": [],
+    "holes": [
+     [
+      "F.Cu",
+      -1.62,
+      -0.62,
+      -0.38,
+      0.62
+     ]
+    ],
+    "tracks": [],
+    "pads": [
+     [
+      "C1",
+      "1",
+      "VDD",
+      "F.Cu",
+      -5.0,
+      0,
+      1.0,
+      1.0
+     ],
+     [
+      "C1",
+      "2",
+      "GND",
+      "F.Cu",
+      -1,
+      0,
+      1.0,
+      1.0
+     ]
+    ],
+    "vias": [
+     [
+      "GND",
+      -1,
+      -0.25,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ],
+     [
+      "GND",
+      -1,
+      0.25,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "shorts": [
+     [
+      5,
+      0,
+      0.3,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "ports": [
+     [
+      "C1",
+      [
+       "pad",
+       "C1",
+       "1"
+      ],
+      [
+       "pad",
+       "C1",
+       "2"
+      ]
+     ]
+    ],
+    "roles": {
+     "decaps": [
+      "C1"
+     ]
+    },
+    "fh_scale": 0.5
+   },
+   "reference_h": 7.686929103429599e-10,
+   "source": "FastHenry",
+   "inp": "tools/fasthenry/cases/path_plate_pad_p4_fine.inp",
+   "reference": "FastHenry 3.0.1 (28May12), github.com/ediloren/FastHenry2 master @ 363e43ed57ad3b9affa11cba5a86624fad0edaa9 -p seg -c 1000; 1e+08 Hz; zones as non-uniform planes from 0.25 mm cells, refined under tracks and round contacts (cells x 0.5); tracks as segments",
    "derived": {}
   }
  ]
