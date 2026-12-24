@@ -258,6 +258,55 @@ def test_l2d_takes_the_empty_cavities():
         correct.l2d(wb2, ws2, correct.H_W_MAX_M, True), rel=1e-9)
 
 
+_FLIP = dict(zip(validated.PATH_LAYERS, reversed(validated.PATH_LAYERS)))  # F.Cu <-> B.Cu, In1.Cu <-> In2.Cu
+
+
+def _flipped(case: dict) -> dict:
+    """The path case turned over: each layer's copper on its mirror layer (_FLIP), so that a part on F.Cu is on B.Cu,
+    its plates below the others. The stack is its own mirror (every gap and copper alike)."""
+    case = copy.deepcopy(case)
+    geo = case["geometry"]
+    assert len(set(geo["stack"]["gaps_mm"])) == 1
+    assert not (geo["steer"] or geo["tracks"] or geo.get("fill_tracks"))
+
+    def span(a: str, b: str) -> list[str]:
+        return sorted((_FLIP[a], _FLIP[b]), key=validated.PATH_LAYERS.index)
+
+    geo["zones"] = [[net, _FLIP[layer], *xy] for net, layer, *xy in geo["zones"]]
+    geo["holes"] = [[_FLIP[layer], *xy] for layer, *xy in geo["holes"]]
+    geo["pads"] = [[ref, num, net, _FLIP[layer], *rest] for ref, num, net, layer, *rest in geo["pads"]]
+    geo["vias"] = [[net, x, y, drill, d, *span(a, b)] for net, x, y, drill, d, a, b in geo["vias"]]
+    geo["shorts"] = [[x, y, drill, *span(a, b)] for x, y, drill, a, b in geo["shorts"]]
+    return case
+
+
+def test_l2d_takes_the_empty_cavities_of_a_bottom_part():
+    """Review M5 (ruling R1.5): a part on B.Cu, the p2 deck turned over, with an In1 VDD plate over its In2 GND plate.
+    The cavity the port's current does not enter (In1 over In2, empty in W) comes before the one it does, so l2d
+    numbers the held cavity 0 and the ring's shorts, at index 1 in WindowSpec.cavities, with it. It reads as without
+    the In1 plate, and as the same part on F.Cu."""
+    wb3, ws3 = _window(_flipped(_three_plates(True)), True)
+    wb2, ws2 = _window(_flipped(_three_plates(False)), True)
+    assert ws3.mount == "B.Cu" and ws3.layers == ("In2.Cu", "B.Cu")
+    assert len(ws3.cavities) == 2 and ws3.cavities[0].poly.is_empty and not ws3.cavities[1].poly.is_empty
+    assert ws3.shorts and {s.cavity for s in ws3.shorts} == {1}
+    seen = []
+    real = validated.build_system
+
+    def spy(cavs, ports, stitches, h, islands=()):
+        seen.append(([c.index for c in cavs], {p.nodes[0].cavity for p in ports[1:]}))
+        return real(cavs, ports, stitches, h, islands=islands)
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(validated, "build_system", spy)
+        bottom = correct.l2d(wb3, ws3, correct.H_W_MAX_M, True)
+    assert seen == [([0], {0})]
+    assert bottom == pytest.approx(correct.l2d(wb2, ws2, correct.H_W_MAX_M, True), rel=1e-9)
+    wbf, wsf = _window(_three_plates(False), True)
+    assert wsf.mount == "F.Cu"
+    assert bottom == pytest.approx(correct.l2d(wbf, wsf, correct.H_W_MAX_M, True), rel=1e-6)
+
+
 # ---- ΔL -----------------------------------------------------------------------------------------------------------
 
 def test_delta_l_signs_on_the_p4_deck():
@@ -354,6 +403,8 @@ def test_cache_reuses_the_window(monkeypatch):
     first = correct.solve_window(board, spec, cavs, ports[0], kind="multi_pin", h=0.5e-3, islands=islands)
     again = correct.solve_window(board, spec, cavs, ports[0], kind="multi_pin", h=0.5e-3, islands=islands)
     assert len(calls) == 1 and len(l2d_calls) == 1 and first[:2] == again[:2]
+    # carry (a), review M6: both sides solve the one window Board (its vias at W's edge shrunk alike) and WindowSpec
+    assert l2d_calls[0][0] is calls[0][0] and l2d_calls[0][1] is calls[0][1]
     v = board.vias[0]
     moved = replace(board, vias=[replace(v, center=(v.center[0], v.center[1] - 0.05 * MM)), *board.vias[1:]])
     correct.solve_window(moved, spec, cavs, ports[0], kind="multi_pin", h=0.5e-3, islands=islands)
