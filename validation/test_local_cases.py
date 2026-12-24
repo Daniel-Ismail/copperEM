@@ -7,8 +7,8 @@ shorts, no window: window.whole_board), within 5 % of FastHenry.
   body decks (make_cases LOCAL_BODY, "body": C1) whose reference is recorded (not in make_cases.PENDING), with it.
 - The two do not share a discretisation (the decks' non-uniform planes against a uniform grid), so a miss is first
   checked against the deck's own convergence (Step 8): the deck is defined again at fh_scale 0.5 (<case>_fine, make_cases
-  LOCAL_FINE). Once that is recorded and FastHenry moved by more than 2 % (FINE_MOVE), the finer value is the case's
-  reference. The 5 % is not widened.
+  LOCAL_FINE). Once that is recorded and FastHenry moved by more than 2 % (deck_references.FINE_MOVE), the finer value
+  is the case's reference. The 5 % is not widened.
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ import importlib.util
 from pathlib import Path
 
 import pytest
+from deck_references import FINE_MOVE, reference
 from emsolver.constants import PLATING_DEFAULT_M
 from emsolver.pdn import mounting
 from emsolver.pdn.plane import paths
@@ -27,7 +28,6 @@ ROOT = Path(__file__).resolve().parents[1]
 MAKE_CASES = ROOT / "tools" / "fasthenry" / "make_cases.py"
 MM = 1e-3
 TOL = 0.05  # design §8.2
-FINE_MOVE = 0.02  # design §8.2: a _fine deck that moved FastHenry by more than this is the case's reference
 
 
 def _make_cases():
@@ -71,12 +71,8 @@ def _param(name: str):
 
 def _reference(name: str) -> tuple[float, str]:
     """(FastHenry's L (H), the deck it is from): the case's own, or its _fine deck's where that is recorded and moved
-    FastHenry by more than FINE_MOVE."""
-    base = REFS[name]["reference_h"]
-    fine = REFS.get(f"{name}_fine")
-    if fine is not None and abs(fine["reference_h"] / base - 1) > FINE_MOVE:
-        return fine["reference_h"], f"{name}_fine"
-    return base, name
+    FastHenry by more than FINE_MOVE (deck_references.reference)."""
+    return reference({n: c["reference_h"] for n, c in REFS.items()}, name)
 
 
 def _deck(case: dict):
@@ -88,6 +84,18 @@ def _deck(case: dict):
                                 drill / 2 * MM + PLATING_DEFAULT_M)
                    for x, y, drill, la, lb in case["geometry"]["shorts"])
     return window.whole_board(path_board(case), spec, cavs, ports[0], "body" in case["geometry"], shorts)
+
+
+def test_the_reference_rule():
+    """design §8.2 (deck_references.reference): a case's reference is its _fine deck's value only where that is
+    recorded and moved FastHenry by more than FINE_MOVE against the deck's own, the deck's own otherwise."""
+    assert FINE_MOVE == 0.02
+    assert reference({"a": 100.0}, "a") == (100.0, "a")
+    assert reference({"a": 100.0, "a_fine": 101.9}, "a") == (100.0, "a")
+    assert reference({"a": 100.0, "a_fine": 98.1}, "a") == (100.0, "a")
+    assert reference({"a": 100.0, "a_fine": 102.1}, "a") == (102.1, "a_fine")
+    assert reference({"a": 100.0, "a_fine": 97.9}, "a") == (97.9, "a_fine")
+    assert reference({"a": 100.0, "b_fine": 50.0}, "a") == (100.0, "a")
 
 
 def test_the_family_is_defined():

@@ -525,17 +525,34 @@ def test_via_pair_in_a_plate_pair(s_over_r):
 
 def _pair_reference(name: str) -> float:
     """FastHenry's recorded L (H) of make_cases' pair deck `name` (mount_l_cases.json "pair_cases"): its <name>_fine
-    deck's (fh_scale 0.5) where that is recorded, the deck's own otherwise."""
+    deck's (fh_scale 0.5) where that is recorded and moved FastHenry by more than 2 % against the deck's own, the
+    deck's own otherwise (design §8.2: validation/deck_references.reference, the rule test_local_cases reads)."""
+    from deck_references import reference
     from emsolver.pdn.mounting import load_cases
 
-    got = {c["geometry"]["name"]: c["reference_h"] for c in load_cases()["pair_cases"]}
-    return got.get(f"{name}_fine", got[name])
+    return reference({c["geometry"]["name"]: c["reference_h"] for c in load_cases()["pair_cases"]}, name)[0]
 
 
 def _recorded_pairs() -> set[str]:
     from emsolver.pdn.mounting import load_cases
 
     return {c["geometry"]["name"] for c in load_cases()["pair_cases"]}
+
+
+def test_pair_reference_takes_fine_only_where_it_moved(monkeypatch):
+    """The pair gate's reference follows design §8.2 (review I1): <name>_fine's value only where that deck is
+    recorded and moved FastHenry by more than 2 % against the deck's own value, the deck's own otherwise."""
+    from emsolver.pdn import mounting
+
+    def doc(**refs):
+        return {"pair_cases": [{"geometry": {"name": n}, "reference_h": v} for n, v in refs.items()]}
+
+    for refs, want in (({"pair_5": 73.8e-12}, 73.8e-12), ({"pair_5": 73.8e-12, "pair_5_fine": 74.9e-12}, 73.8e-12),
+                       ({"pair_5": 73.8e-12, "pair_5_fine": 72.4e-12}, 73.8e-12),
+                       ({"pair_5": 73.8e-12, "pair_5_fine": 75.4e-12}, 75.4e-12),
+                       ({"pair_5": 73.8e-12, "pair_5_fine": 72.2e-12}, 72.2e-12)):
+        monkeypatch.setattr(mounting, "load_cases", lambda refs=refs: doc(**refs))
+        assert _pair_reference("pair_5") == want, refs
 
 
 # Ruling R4.3, a measured miss, the tolerance kept: pair_5 reads -5.39 % at g = 0.05 mm (69.82 against 73.80 pH) and
