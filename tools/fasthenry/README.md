@@ -29,8 +29,8 @@ synthetic boards and of two Kria ports, their copper read from window JSON files
 committed; their solves are recorded batch by batch. See "Local field-solve decks" below.
 
 Committed here: this README, the generator `make_cases.py`, the generated inputs `cases/*.inp` and the window JSON
-files `windows/*.json`; and solver study 1's driver `solver_study.py`, its decks `study/*.inp` and its results
-`solver_study.json` (see "Solver study 1" below). The solved values
+files `windows/*.json`; and solver studies 1 and 2's driver `solver_study.py`, their decks `study/*.inp` and their
+results `solver_study.json` (see "Solver study 1" and "Solver study 2" below). The solved values
 are in `engine/src/emsolver/pdn/mount_l_cases.json` (inside the engine package so the frozen sidecar ships it; see
 "Where the JSON lives"). The FastHenry source and binary are not committed (`.gitignore`).
 
@@ -716,6 +716,128 @@ The study's own deck-style offsets (above) have the same sign and about the same
 because of their drawing, and their fine decks' +3.8 % and +5.4 % moves are that drawing's slow convergence.
 
 **Verdict under the rule: agree: the extrapolations differ by +1.34 % (study_p4) and +0.98 % (study_p4_via_in2), inside 5 % on both. On this physics the field solver is right, and the family decks' references (base and fine) are what is off, by the amounts above.**
+
+## Solver study 2: the relief and the two-net bridge (`solver_study.py`, ruling R4.13)
+
+After Task 4's fix rounds the field solver met 5 % against every buildable family deck but path_mixed_rail_spokes
+(with path_rail_spokes_in_fill, the same deck: +6.32 %, 504.17 against 474.20 pH) and path_bridge_two_nets (+5.50 %,
+7961.57 against 7546.36 pH), both with a pad on its plate and no fine deck. Study 2 repeats study 1's method on their
+physics: two cases drawn identically for both solvers, three levels each, each solver extrapolated. Its rule was
+fixed before any run: the two extrapolations within 5 % on a case means that case's family row is reference-limited;
+more than 5 % on either case means blocked.
+
+**The geometry** (`STUDY_CASES`, mm, the board's lower-left corner at 0, every copper edge on the 0.2 mm lattice and
+every via and short centre at one of its vertices; the stacks, copper, sigma and frequency the decks'; what was
+rounded is in the JSON's `geometry.rounded`):
+
+| | study_spokes | path_mixed_rail_spokes |
+|---|---|---|
+| Board, F.Cu VDD plate over In1 GND, each whole | 12 x 5 (the deck frame shifted by (+5.5, +2.5)) | 20 x 10 |
+| C1's VDD pad, in a relief of the plate (port +) | 1 x 1 at (2.5, 2.5) | (-3, 0) |
+| The relief | a square ring 0.2 wide (hole 1.8-3.2 x 1.8-3.2) | 0.12 |
+| Its four spokes, on the pad's axes | 0.2 wide, from 0.1 inside the pad to 0.1 into the plate | 0.3 wide; 0.1 and 0.13 |
+| C1's GND pad (port -), in a clearance | 1 x 1 at (4.5, 2.5), 2 mm on; clearance 0.2 | (-1, 0); 0.12 |
+| GND vias, F.Cu to In1, drill 0.2 / pad 0.4 | (4.4, 2.2), (4.4, 2.8) | (-1, -0.25), (-1, 0.25) |
+| The far short, F.Cu VDD to In1 GND, drill 0.3 | (10.6, 2.6): 6.1 beyond the GND pad | (5, 0): 6 |
+
+The deck's spokes, 0.3 mm, are 1.5 cells of the lattice: a spoke centred on a 1 mm pad there is an odd number of
+0.2 mm cells wide, so 0.2 mm keeps each on its pad's axis.
+
+| | study_bridge | path_bridge_two_nets |
+|---|---|---|
+| Plate A (C1's), F.Cu VDD and In1 GND alike | x 0-3.6, y 0-7.2 | F.Cu -16..-10, In1 -17..-10, \|y\| <= 4 |
+| The gap, both layers | 3.6-9.6 (6 mm) | -10..0 (10 mm) |
+| Plate B (the short's), F.Cu VDD and In1 GND alike | x 9.6-14 | F.Cu 0..6, In1 0..7 |
+| B.Cu GND, under everything | 0-14 x 0-7.2 | -17..7, \|y\| <= 4 |
+| The VDD trace (F.Cu) and the GND trace (In1), 1 wide | y 1.1 and 6.1, x 2.6 to 10.6 (1 mm into each plate) | y -2.5 and 2.5 |
+| C1's VDD pad, on plate A (port +) | 0.4 x 0.4 at (1.2, 3.6) | 0.5 x 0.5 at (-13.5, 0) |
+| C1's GND pad (port -), in a clearance of plate A | 0.4 x 0.4 at (2.2, 3.6); clearance 0.2 | (-12.5, 0); 0.1 |
+| GND via in the GND pad, F.Cu to In1, drill 0.2 / pad 0.4 | (2.2, 3.6) | (-12.5, 0) |
+| GND via In1 to B.Cu (B.Cu's one join), drill 0.3 / pad 0.6 | (13.4, 0.6) | (6.5, -3.5) |
+| The far short, F.Cu VDD to In1 GND, drill 0.3 | (13, 3.6): 3.4 into plate B | (3.5, 0): 3.5 |
+
+As in the deck, B.Cu is joined to In1's piece B by one via alone, so it carries no current between the pieces, only
+the eddy currents the loop induces in it.
+
+**The decks and runs**: as study 1 (conforming `<case>_c0p2`, `_c0p1`, `_c0p05` at `-c 300`; deck style `_deck1`,
+`_deck0p5`; the field solver at 0.1, 0.05 and 0.025 mm). `validation/test_solver_study.py` checks, on these cases too,
+that each conforming deck is the field solver's grid link for link at every level, that every vertex of the copper
+drawn (the tracks' round ends and the via pads included) lies on the lattice, and that the relief is a square ring cut
+by four one-cell spokes. The coarsest level of every solve ran first, then the middle, then the finest, one process
+each, one FastHenry deck at a time under `ulimit -v 11500000` (11:13 to 12:25Z on 2026-12-24, the field solver as of
+30992da):
+
+```sh
+(ulimit -v 11500000; python3 tools/fasthenry/solver_study.py --run study_bridge_c0p05 --budget-gb 11)
+python3 validation/solver_study.py study_bridge 0.025 --budget-gb 6
+```
+
+| Run | Level | Cells / filaments | Iterations | Seconds | Peak MB | L (pH) |
+|---|---|---|---|---|---|---|
+| FastHenry conforming, study_spokes | 0.2 mm | 17,106 filaments | 26 | 7 | 190 | 702.49 |
+| FastHenry conforming, study_spokes | 0.1 mm | 69,684 filaments | 37 | 41 | 841 | 668.56 |
+| FastHenry conforming, study_spokes | 0.05 mm | 281,256 filaments | 53 | 449 | 3,820 | 650.03 |
+| FastHenry deck style, study_spokes | fh_scale 1 | 71,589 filaments | 62 | 81 | 855 | 599.28 |
+| FastHenry deck style, study_spokes | fh_scale 0.5 | 175,749 filaments | 410 | 1047 | 2,785 | 604.98 |
+| FastHenry conforming, study_bridge | 0.2 mm | 33,016 filaments | 36 | 16 | 353 | 5789.40 |
+| FastHenry conforming, study_bridge | 0.1 mm | 134,288 filaments | 47 | 116 | 1,432 | 5669.05 |
+| FastHenry conforming, study_bridge | 0.05 mm | 541,600 filaments | 85 | 1157 | 5,510 | 5616.96 |
+| FastHenry deck style, study_bridge | fh_scale 1 | 44,741 filaments | 218 | 344 | 2,019 | 5249.79 |
+| FastHenry deck style, study_bridge | fh_scale 0.5 | 107,074 filaments | 250 | 750 | 3,538 | 5334.83 |
+| field, study_spokes | 0.1 mm | 11,824 cells (69,660 filaments) | 47 | 2 | 192 | 670.49 |
+| field, study_spokes | 0.05 mm | 47,296 cells (281,184 filaments) | 58 | 9 | 457 | 652.57 |
+| field, study_spokes | 0.025 mm | 189,184 cells (1,129,896 filaments) | 98 | 94 | 1,544 | 646.91 |
+| field, study_bridge | 0.1 mm | 22,752 cells (134,184 filaments) | 45 | 4 | 319 | 5702.10 |
+| field, study_bridge | 0.05 mm | 91,008 cells (541,368 filaments) | 58 | 26 | 888 | 5642.53 |
+| field, study_bridge | 0.025 mm | 364,032 cells (2,174,808 filaments) | 108 | 150 | 3,372 | 5613.98 |
+
+At the same grid the field solver reads +0.29 % (0.1 mm) and +0.39 % (0.05 mm) over FastHenry's conforming deck on
+study_spokes, +0.58 % and +0.46 % on study_bridge. FastHenry's multipole order explains most of the bridge's gap
+("fasthenry_checks"): study_bridge_c0p2 reads +0.27 % at order 3 and +0.34 % at order 4 over the default order 2
+(study_spokes_c0p2 +0.02 % at order 3), against the field solver's +0.50 % at 0.2 mm (a scratch solve, not recorded).
+Only the deck-style logs carry FastHenry's warnings ("Filaments meeting at a point": 828 lines on study_spokes_deck0p5,
+180 on study_bridge_deck1), none the conforming decks.
+
+**The extrapolation** (study 1's: Richardson on the three levels, the observed order p):
+
+| Case | Solver | Levels (pH) | Order p | Extrapolated (pH) |
+|---|---|---|---|---|
+| study_spokes | FastHenry conforming, 0.2 / 0.1 / 0.05 mm | 702.49, 668.56, 650.03 | 0.873 | 627.74 |
+| study_spokes | field, 0.1 / 0.05 / 0.025 mm | 670.49, 652.57, 646.91 | 1.666 | 644.31 (+2.64 %) |
+| study_bridge | FastHenry conforming, 0.2 / 0.1 / 0.05 mm | 5789.40, 5669.05, 5616.96 | 1.208 | 5577.21 |
+| study_bridge | field, 0.1 / 0.05 / 0.025 mm | 5702.10, 5642.53, 5613.98 | 1.061 | 5587.71 (+0.19 %) |
+
+Every order is inside 0.3 to 3. With each solver at the other's order the four values stay within 2.64 % of each other
+on study_spokes (FastHenry 641.51 at p 1.666, the field 640.11 at p 0.873) and 0.42 % on study_bridge. study_spokes'
+2.64 % comes from the level ranges, not the solvers: over FastHenry's own levels (0.2, 0.1, 0.05 mm, its 0.2 mm level
+the scratch solve above) the field solver's order is 0.871 and its extrapolation 630.93 pH, +0.51 % over FastHenry's;
+at 0.2 mm each spoke is one cell.
+
+**The deck style on the same geometry** (informative, outside the rule):
+
+| Case | fh_scale | L (pH) | Against FastHenry's extrapolation | Against the field solver's |
+|---|---|---|---|---|
+| study_spokes | 1 | 599.28 | -4.53 % | -6.99 % |
+| study_spokes | 0.5 | 604.98 (+0.95 %) | -3.63 % | -6.11 % |
+| study_bridge | 1 | 5249.79 | -5.87 % | -6.05 % |
+| study_bridge | 0.5 | 5334.83 (+1.62 %) | -4.35 % | -4.53 % |
+
+As in study 1, the deck style reads low and converges from below, slowly; the conforming solves from above.
+
+**The family decks against the study's trend.** Each family deck's field-solver values on its own board (as
+`validation/test_local_cases.py` builds it, at HEAD: g 0.1 and 0.05 mm) extrapolated at the study's observed field
+order for its case, and the family's FastHenry value against that:
+
+| Family deck | Field g 0.1 / 0.05 mm | Trend | FastHenry (fh_scale 1) | Field g 0.05 mm against the trend |
+|---|---|---|---|---|
+| path_mixed_rail_spokes | 522.34 / 504.17 | 495.81 | 474.20 (-4.36 %) | +1.69 % |
+| path_bridge_two_nets | 8041.11 / 7961.57 | 7888.37 | 7546.36 (-4.34 %) | +0.93 % |
+
+The study's own deck-style offsets (-4.5 to -7.0 % at fh_scale 1) have the same sign and about the same size.
+
+**Verdict under the rule: agree on both cases: the extrapolations differ by +2.64 % (study_spokes) and +0.19 %
+(study_bridge), inside 5 %. path_mixed_rail_spokes (and path_rail_spokes_in_fill) and path_bridge_two_nets are
+reference-limited: their family references read low by about 4 %, as their drawing does on the study geometry.**
 
 ## Where the JSON lives
 
