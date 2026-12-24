@@ -265,7 +265,8 @@ class _Grid:
     lab: np.ndarray  # (L, nx, ny): index into nets of the cell's copper, -1 none (the body's cells: 0)
     nets: tuple[str, ...]
     geoms: dict  # (layer, net) -> its copper (geometry.copper of the window Board), where it has any
-    s: np.ndarray | None  # (nx, ny): the cell centres' distance along the body's axis from its plus end
+    s: np.ndarray | None  # (nx, ny): the cell centres' distance along the body's axis from its plus end, each centre
+    #   at the tie's move (_TIE_XY, as _drawn_xy draws it), so that _network settles the body's parts half-open
     length: float  # the body's length
 
     @property
@@ -358,7 +359,7 @@ def _grid(wboard: Board, wspec: WindowSpec, g: float, geoms: dict | None = None)
         lab[-1][_cells_in(_body_strip(wspec), grid, X, Y)] = 0
         (ax, ay), (bx, by), _ = wspec.body
         grid.length = math.hypot(bx - ax, by - ay)
-        grid.s = ((X - ax) * (bx - ax) + (Y - ay) * (by - ay)) / grid.length
+        grid.s = ((X + _TIE_XY[0] - ax) * (bx - ax) + (Y + _TIE_XY[1] - ay) * (by - ay)) / grid.length
     grid.t, grid.z = np.array(t), np.array(z)
     return grid
 
@@ -558,7 +559,15 @@ def _network(wboard: Board, wspec: WindowSpec, grid: _Grid) -> _Net:
     equipotential contact on each of its layers (its cells of its net, one node: make_cases' contacts); the port's
     plus pads on the mounting layer one node, its minus pads another; the port between them, or, with a body,
     across the body's cut at its middle (its links across the cut removed, the cells within g of the cut on each side
-    one node), the body's ends (its cells within g of each) joined to the plus and the minus node."""
+    one node), the body's ends (its cells within g of each) joined to the plus and the minus node.
+
+    The body's parts are settled half-open on the lattice (ruling R4.16), by s (grid.s: each cell centre's distance
+    along the body from its plus end, at the tie's move, as _drawn_xy draws the cells), half the body's length and
+    its length l: the plus side s < half; the plus cut [half - g, half), the minus cut [half, half + g); the plus end
+    s < g, the minus end s >= l - g. A centre on the middle (an odd body with its ends on lattice lines) or on an end
+    (a body with its ends on cell centres) thus falls to one side whatever the rounding of its coordinates: along a
+    lattice axis each part is one column of the body's cells, the plus end its first and the minus end its last,
+    wherever the body lies."""
     L, nx, ny = grid.lab.shape
     lab = grid.lab
     lx = np.zeros((L, nx, ny), dtype=bool)
@@ -602,8 +611,8 @@ def _network(wboard: Board, wspec: WindowSpec, grid: _Grid) -> _Net:
         side = s < half
         lx[kb, :-1, :] &= side[:-1, :] == side[1:, :]
         ly[kb, :, :-1] &= side[:, :-1] == side[:, 1:]
-        parts = {"plus end": on & (s < g), "minus end": on & (s > grid.length - g),
-                 "plus cut": on & side & (s > half - g), "minus cut": on & ~side & (s < half + g)}
+        parts = {"plus end": on & (s < g), "minus end": on & (s >= grid.length - g),
+                 "plus cut": on & side & (s >= half - g), "minus cut": on & ~side & (s < half + g)}
         for what, mask in parts.items():
             if not mask.any():
                 raise ValueError(f"field solve: the body's {what} holds no cell at pitch {g:g}")

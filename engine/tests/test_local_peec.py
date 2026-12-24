@@ -8,6 +8,8 @@ The references are independent of the closed forms under test: Gauss-Legendre in
 
 from __future__ import annotations
 
+import collections
+import dataclasses
 import itertools
 import math
 
@@ -1011,6 +1013,115 @@ def test_the_package_holds_no_width_measure():
     tests measure a drawn width from the cells themselves (_across, _edges_across, _diagonal_width)."""
     for name in ("drawn_widths", "DrawnWidth", "_conductors", "_runs", "_cross_sections"):
         assert not hasattr(peec, name), name
+
+
+_BODY_SHIFTS = ((0, 0), (7, 3), (-13, 11), (101, -37), (-240, 155), (1999, 1003))  # cells (i, j) a board moves by
+
+
+def _body_window(n: int, on_centres: bool, turns: int, shift: tuple[int, int] = (0, 0)):
+    """A two-pad decap with its body (§5), the body n cells of G long from pad centre to pad centre: C1:1 (VDD, 0.4
+    mm square) on the F.Cu VDD plate, C1:2 (GND) in a 0.1 mm clearance of it with its via into the In1 GND plate, a
+    short between the plates 1.8 mm past C1:2, the body 0.3 mm (6 cells) wide. The pad centres on lattice lines, or
+    on cell centres (on_centres); the board turned `turns` quarter turns about C1:1 (the body along +x, +y, -x, -y)
+    and moved by `shift` cells."""
+    g, length = G / MM, n * G / MM
+    o = g / 2 if on_centres else 0.0
+
+    def at(x: float, y: float) -> tuple[float, float]:
+        for _ in range(turns):
+            x, y = -y, x
+        return x + shift[0] * g + o, y + shift[1] * g + o
+
+    def rect(x0: float, y0: float, x1: float, y1: float) -> tuple[float, float, float, float]:
+        (a, b), (c, d) = at(x0, y0), at(x1, y1)
+        return min(a, c), min(b, d), max(a, c), max(b, d)
+
+    bb = rect(-1.5, -1.0, length + 2.5, 1.0)
+    plate = box(*bb).difference(box(*rect(length - 0.3, -0.3, length + 0.3, 0.3)))
+    (vx, vy), (gx, gy), (sx, sy) = at(0.0, 0.0), at(length, 0.0), at(length + 1.8, 0.0)
+    board = _board(_stack(("F.Cu", T_CU), ("In1.Cu", T_CU), gaps=(0.2 * MM,)), bb, ["VDD", "GND"],
+                   [_fill("VDD", "F.Cu", affinity.scale(plate, MM, MM, origin=(0, 0))),
+                    _fill("GND", "In1.Cu", affinity.scale(box(*bb), MM, MM, origin=(0, 0)))],
+                   [_rect_pad("C1", "1", "VDD", "F.Cu", vx, vy, 0.4, 0.4),
+                    _rect_pad("C1", "2", "GND", "F.Cu", gx, gy, 0.4, 0.4)],
+                   [Via("GND", (gx * MM, gy * MM), 0.3 * MM, 0.15 * MM, ("F.Cu", "In1.Cu"))])
+    cavs, _ = find_cavities(board, "VDD", "GND", fringing=False)
+    short = window.Short((sx * MM, sy * MM), cavs[0].index, 0.15 * MM + PLATING_DEFAULT_M)
+    spec = dataclasses.replace(_spec(board, ["C1:1"], ["C1:2"], ["F.Cu", "In1.Cu"], shorts=[short], cavities=cavs),
+                               kind="two_pad", body=((vx * MM, vy * MM), (gx * MM, gy * MM), 0.3 * MM))
+    return board, spec
+
+
+def _body_parts(board, spec, shift: tuple[int, int]) -> tuple[dict, dict, set]:
+    """The body's parts at G as _network settles them, on the board's lattice less `shift` (cell (i, j) its cell (i
+    + shift[0], j + shift[1])): ({cell: part}, {cell: its centre's distance along the body from its plus end, in
+    cells} over all the body's cells, the body's links (i, j, "x" or "y") from a cell to the next). A part is "plus
+    cut" or "minus cut" (the cells of the port's two nodes), "plus end" or "minus end" (the body's cells joined to
+    C1:1's or C1:2's node on F.Cu)."""
+    grid = peec._grid(board, spec, G)
+    net = peec._network(board, spec, grid)
+    nl, nx, ny = grid.lab.shape
+    node = net.node.reshape(nl, nx, ny)
+    i0, j0 = round(grid.x0 / G) - shift[0], round(grid.y0 / G) - shift[1]
+
+    def pad_node(q: Pad) -> int:
+        return int(node[0, math.floor((q.center[0] - grid.x0) / G), math.floor((q.center[1] - grid.y0) / G)])
+
+    names = {int(net.tail[-1]): "plus cut", int(net.head[-1]): "minus cut",
+             pad_node(board.pads[0]): "plus end", pad_node(board.pads[1]): "minus end"}
+    (ax, ay), (bx, by), _ = spec.body
+    ux, uy = (bx - ax) / math.hypot(bx - ax, by - ay), (by - ay) / math.hypot(bx - ax, by - ay)
+    a = (ax / G - shift[0], ay / G - shift[1])
+    parts, along = {}, {}
+    for i, j in zip(*np.nonzero(grid.lab[-1] >= 0)):
+        cell = (int(i) + i0, int(j) + j0)
+        along[cell] = round((cell[0] + 0.5 - a[0]) * ux + (cell[1] + 0.5 - a[1]) * uy, 6)
+        if int(node[-1, i, j]) in names:
+            parts[cell] = names[int(node[-1, i, j])]
+    links = {(int(i) + i0, int(j) + j0, d) for d, m in (("x", net.lx[-1]), ("y", net.ly[-1]))
+             for i, j in zip(*np.nonzero(m))}
+    return parts, along, links
+
+
+@pytest.mark.parametrize("turns", [0, 1, 2, 3])
+@pytest.mark.parametrize("on_centres", [False, True], ids=["ends_on_lines", "ends_on_centres"])
+@pytest.mark.parametrize("n", [19, 20])
+def test_the_body_cut_is_half_open_on_the_lattice(n, on_centres, turns):
+    """Ruling R4.16: the body's cut and ends (_network) are settled half-open on the lattice. A body of an odd (19)
+    or even (20) number of cells, its ends (the pad centres) on lattice lines or on cell centres, along +x, +y, -x or
+    -y, moved by whole cells (_BODY_SHIFTS): each of its four parts is one column of its 6 cells across; the two cut
+    columns adjacent, with no link between them, and the cut within g / 2 of the body's middle; the plus end its
+    first column and the minus end its last; and every part and link is the same at every shift. (Before the ruling
+    a centre on the middle, an odd body with its ends on lattice lines, or on an end, a body with its ends on cell
+    centres, fell to either side by the rounding of its coordinates: a cut of 0, 1 or 2 columns, an empty end,
+    ValueError.)"""
+    seen = []
+    for shift in _BODY_SHIFTS:
+        parts, along, links = _body_parts(*_body_window(n, on_centres, turns, shift), shift)
+        col: dict[str, set] = {}
+        for cell, part in parts.items():
+            col.setdefault(part, set()).add(along[cell])
+        assert {p: len(c) for p, c in col.items()} == dict.fromkeys(
+            ("plus end", "plus cut", "minus cut", "minus end"), 1), (shift, col)
+        assert sorted(collections.Counter(parts.values()).values()) == [6, 6, 6, 6], shift
+        (pe,), (pc,), (mc,), (me,) = (col[p] for p in ("plus end", "plus cut", "minus cut", "minus end"))
+        assert (pe, me) == (min(along.values()), max(along.values())), (shift, pe, me)
+        assert mc == pytest.approx(pc + 1) and abs((pc + mc) / 2 - n / 2) <= 0.5 + 1e-9, (shift, pc, mc)
+        for i, j, d in links:
+            ends = {parts.get((i, j)), parts.get((i + 1, j) if d == "x" else (i, j + 1))}
+            assert ends != {"plus cut", "minus cut"}, (shift, i, j, d)
+        seen.append((frozenset(parts.items()), frozenset(links)))
+    assert len(set(seen)) == 1, (n, on_centres, turns)
+
+
+@pytest.mark.parametrize("on_centres", [False, True], ids=["ends_on_lines", "ends_on_centres"])
+@pytest.mark.parametrize("n", [19, 20])
+def test_a_body_reads_one_l_wherever_it_lies(n, on_centres):
+    """Ruling R4.16: the decap of _body_window, moved by whole cells, reads one L to round-off (field_l at G), odd and
+    even bodies, their ends on lattice lines or on cell centres."""
+    got = [peec.field_l(*_body_window(n, on_centres, 0, shift), G) for shift in _BODY_SHIFTS[:3]]
+    print(n, on_centres, [f"{v * 1e12:.9f}" for v in got])
+    assert max(got) - min(got) <= 1e-9 * abs(got[0]), got
 
 
 def test_not_converged_raises(monkeypatch):
