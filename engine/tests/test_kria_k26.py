@@ -364,29 +364,45 @@ def test_local_windows_take_the_spec_pitch(board, project, monkeypatch):
 _INFO_CELLS = 200_000
 
 
-# Ruling R4.2: the 5 s target is missed. The window's measured median (4 runs on 4 cores, FastHenry not running) sets a
-# regression ceiling of 1.5 times it in its place; 400 MB stays. Round 2, at 0.05 mm (45552 cells): 11.72, 11.75,
-# 11.79, 12.05 s, 11.77. Fix round 2's width rule took it to 0.025 mm (182288 cells, 113.87 s, 1097 MB). Fix round 3
-# (ruling R4.12: grid_pitch the feature rule alone), at its spec pitch, 0.05 mm, on the board's lattice (45774 cells,
-# 83 iterations, 307.8 MB): 12.59, 12.91, 13.17, 13.32 s, 13.04 (the p4 window the same hour: 8.35 against 7.65).
-LOCAL_SOM_MEDIAN_S = 13.04
+# Ruling R4.2: the 5 s target is missed. solve_window's measured median on this window (the window, its pitch, the
+# field solve and its 2D side at the run's h, 0.75 mm, so h_W 0.25 mm) sets a regression ceiling of 1.5 times it in its
+# place; 400 MB stays. 4 runs on 4 cores, BLAS at one thread (conftest), a FastHenry reference solve running beside
+# them (one core, 6.5 GB): 23.96, 20.19, 24.45, 20.44 s, 22.20 (45774 cells, 307.8 MB); the field solve alone the same
+# hour 20.61, 22.13 s. Task 4 timed the field solve alone with FastHenry not running, at 0.05 mm on the board's lattice
+# (45774 cells, 83 iterations, 307.8 MB): 12.59, 12.91, 13.17, 13.32 s, 13.04 (fix round 3).
+LOCAL_SOM_MEDIAN_S = 22.20
+
+
+def _run_h(board, spec, cavities, ports, islands) -> float:
+    """The plane run's mesh h on the rail (run._build: auto_h_of at run_pdn_plane's default sweep top)."""
+    from emsolver.pdn.plane import run as pr
+    from emsolver.pdn.plane.mesh import auto_h_of
+    from emsolver.pdn.plane.ports import find_ports
+    from emsolver.pipeline import pdn_models
+
+    decaps, _, _, _ = pdn_models(board, spec)
+    _, stitches, _ = find_ports(board, spec, cavities, [ref for d in decaps for ref in d.refs])
+    return auto_h_of(cavities, ports, stitches, float(pr.default_grid().max()), islands).h
 
 
 @pytest.mark.perf
 def test_local_som_connector_window_under_budget(board, project, monkeypatch):
-    """The local field solve's budget (design 2026-12-23-plate-field-solve §6, §3: 5 s and 400 MB a port) on
-    J_SOM240_1's window (test_som_connector_window's, no body) at its grid_pitch, on 4 cores: the window, its pitch
-    and the solve timed (test_perf._local_budget). Target 5 s missed: measured 13.04 s (LOCAL_SOM_MEDIAN_S: 0.05 mm,
-    45774 cells, 83 iterations, 307.8 MB); the wall time is held to 1.5 times that (ruling R4.2), the peak to 400 MB.
-    Also printed, for information (not a gate: a window past MAX_CELLS is out of envelope): SOM_5V0's C115, a two-pad
-    decap on the island IGND.0, with its body."""
-    from emsolver.pdn.plane.local import peec
+    """The local correction's budget (design 2026-12-23-plate-field-solve §6, §3: 5 s and 400 MB a port, the field
+    solve and its 2D side) on J_SOM240_1's window (test_som_connector_window's: the multi-pin correction, no body)
+    through local.correct.solve_window at the window's grid_pitch and the run's h, on 4 cores (test_perf.
+    _local_budget). Target 5 s missed (LOCAL_SOM_MEDIAN_S); the wall time is held to 1.5 times that (ruling R4.2), the
+    peak to 400 MB. Also printed, for information (not a gate: a window past MAX_CELLS is out of envelope): SOM_5V0's
+    C115, a two-pad decap on the island IGND.0, with its body."""
+    from emsolver.pdn.plane.local import correct, peec
     from emsolver.pdn.plane.local.window import window_board
     from test_perf import _local_budget
 
     spec, cavities, ports, islands = _som_rail(board, project, monkeypatch)
+    h = _run_h(board, spec, cavities, ports, islands)
+    print(f"SOM_5V0's run h {h * 1e3:.4g} mm: h_W {min(h, correct.H_W_MAX_M) * 1e3:.4g} mm")
     som = next(p for p in ports if p.name == "J_SOM240_1")
-    got = _local_budget(lambda: window_board(board, spec, cavities, som, False, islands=islands))
+    got = _local_budget(lambda: correct.solve_window(board, spec, cavities, som, kind="multi_pin", h=h,
+                                                     islands=islands))
     c115 = next((p for p in ports if p.name == "C115"), None)
     if c115 is not None:
         try:
@@ -396,12 +412,15 @@ def test_local_som_connector_window_under_budget(board, project, monkeypatch):
             if n is None or n > _INFO_CELLS:
                 print(f"C115 (information): pitch {g}, cells {n}: not solved (past {_INFO_CELLS} cells)")
             else:
-                info = _local_budget(lambda: (wb, ws))
+                info = _local_budget(lambda: correct.solve_window(board, spec, cavities, c115, kind="two_pad", h=h,
+                                                                  islands=islands))
                 print(f"C115 (information): {info}")
         except Exception as e:  # noqa: BLE001 -- information only
             print(f"C115 (information): {type(e).__name__}: {e}")
-    print(f"target 5 s missed: measured {got['wall']:.2f} s")
-    assert got["wall"] <= 1.5 * LOCAL_SOM_MEDIAN_S and got["peak"] <= 400e6, got
+    ceiling = 1.5 * LOCAL_SOM_MEDIAN_S
+    print(f"target 5 s missed: measured {LOCAL_SOM_MEDIAN_S:.2f} s (median); ceiling {ceiling:.2f} s; this run "
+          f"{got['wall']:.2f} s")
+    assert got["wall"] <= ceiling and got["peak"] <= 400e6, got
 
 
 def test_preconditioners_agree(board, project, monkeypatch):
