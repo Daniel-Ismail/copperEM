@@ -11,11 +11,14 @@ from __future__ import annotations
 import copy
 import importlib.resources
 import math
+import os
 import re
 import sys
 from dataclasses import replace
 
+import numpy as np
 import pytest
+from emsolver.constants import PLATING_DEFAULT_M
 from emsolver.model import (
     Board,
     CopperLayer,
@@ -32,7 +35,7 @@ from emsolver.pdn.plane import paths, validated
 from emsolver.pdn.plane.branch import port_branches
 from emsolver.pdn.plane.cavities import find_cavities
 from emsolver.pdn.plane.local import LOCAL_SOURCES, correct, peec, window
-from emsolver.pdn.plane.ports import find_ports
+from emsolver.pdn.plane.ports import Port, ViaNode, find_ports
 from emsolver.project import RailSpec
 from shapely import affinity
 from shapely.geometry import Point, box
@@ -42,10 +45,13 @@ CASES = {c["geometry"]["name"]: c for c in mounting.load_cases()["path_cases"]}
 P4 = CASES["path_plate_pad_p4"]
 
 # Step 1 of the plan's Task 5: float.hex of validated.path_l(case)[0, 0] (and of path_l_with_body for p4), printed on
-# this machine before chain_z was factored out of _path_chain. The refactor must leave them to the last bit.
+# the recording machine before chain_z was factored out of _path_chain: the record. Ruling R5.1: asserted exactly only
+# there (EMSOLVER_BIT_RECORD=1), at 1e-12 relative elsewhere (another BLAS or CPU kernel may move the last bits); the
+# refactor's bit identity is shown on every machine against the frozen chain below.
 PATH_L_HEX = {"path_plate_pad_p4": "0x1.68083a40336f9p-32", "path_mixed_rail_spokes": "0x1.65a2cd9e3c532p-32",
               "path_bridge_two_nets": "0x1.e77d9b0372907p-28", "path_on_plate_via_in_pad": "0x1.9da5b0f1c94b3p-32"}
 P4_WITH_BODY_HEX = "0x1.0ef55ef6a2f08p-30"
+BIT_RECORD = os.environ.get("EMSOLVER_BIT_RECORD") == "1"  # the recording machine: the literals hold to the bit
 
 
 @pytest.fixture(autouse=True)
@@ -90,12 +96,66 @@ def _fake_field(monkeypatch, value: float = 1e-9) -> list:
 
 # ---- the 2D side --------------------------------------------------------------------------------------------------
 
-def test_chain_refactor_is_bit_identical():
-    """validated.chain_z is _path_chain's body after _path_ports: path_l and path_l_with_body read as they did before
-    it was factored out, to the last bit (the plan's Global Constraints)."""
-    for name, hexed in PATH_L_HEX.items():
-        assert float(validated.path_l(CASES[name])[0, 0]) == float.fromhex(hexed), name
-    assert float(validated.path_l_with_body(P4)[0, 0]) == float.fromhex(P4_WITH_BODY_HEX)
+def _path_short_21ec8ab(cavs, k: int, short: list):
+    """validated._path_short as of 21ec8ab, before short_port was factored out of it (a frozen copy: do not edit)."""
+    x, y, drill, la, lb = short
+    xy = (x * MM, y * MM)
+    cav = next(c for c in cavs if {c.upper, c.lower} == {la, lb} and c.poly.covers(Point(xy)))
+    node = ViaNode(f"S{k}", "GND", cav.index, xy, drill / 2 * MM + PLATING_DEFAULT_M, 1)
+    return Port(f"S{k}", "decap", f"S{k}", xy, "F.Cu", (node,), (0.0,), ())
+
+
+def _path_chain_21ec8ab(case: dict, f, h: float, branch):
+    """validated._path_chain's body as of 21ec8ab, before chain_z was factored out of it (a frozen copy: do not
+    edit), on validated's own helpers, which the refactor left as they were."""
+    v = validated
+    geo = case["geometry"]
+    names = [p[0] for p in geo["ports"]]
+    board, spec, cavs, every, stitches, islands = v._path_ports(case)
+    ports = every[:len(names)]
+    bridges, _ = v.find_bridges(board, spec, cavs, every, stitches, islands)
+    islands = [*islands, *bridges]
+    sys = v.build_system(cavs, every, stitches, h, islands=islands)
+    dl, _ = v.near_correction(sys)
+    f = np.atleast_1d(np.asarray(f, dtype=np.float64))
+    cols = v.port_columns(sys)
+    shorted = {cols[(p.nodes[0].key, p.nodes[0].cavity)] for p in every[len(ports):]}
+    keep = [j for j in range(int((sys.port_of >= 0).sum())) if j not in shorted]
+    zv = np.stack([v._shorted_at(v.z_vias_direct(sys, x, dl=dl), keep) for x in f])
+    cols = {k: keep.index(j) for k, j in cols.items() if j in keep}
+    branches = [branch(v.port_branches(board, p, "VDD", "GND", cavs)) for p in ports]
+    zb, kept, notes = v.z_board(zv, f, ports, branches, cols, islands)
+    if kept != list(range(len(ports))):
+        raise ValueError(f"{geo['name']}: ports {[ports[i].name for i in kept]} in Z_board, expected {names} ({notes})")
+    return zb, islands
+
+
+def _frozen_l(case: dict, body: bool, monkeypatch) -> np.ndarray:
+    """path_l (path_l_with_body where body) of a case on the frozen chain of 21ec8ab, its shorts built as then."""
+    with monkeypatch.context() as mp:
+        mp.setattr(validated, "_path_short", _path_short_21ec8ab)
+        zb, _ = _path_chain_21ec8ab(case, [validated.F_FASTHENRY], validated.H_FASTHENRY,
+                                    (lambda br: br) if body else validated._deck_branch)
+    return zb[0].imag / (2 * math.pi * validated.F_FASTHENRY)
+
+
+@pytest.mark.parametrize("name, body, hexed", [*((n, False, x) for n, x in PATH_L_HEX.items()),
+                                               ("path_plate_pad_p4", True, P4_WITH_BODY_HEX)])
+def test_chain_refactor_is_bit_identical(monkeypatch, name, body, hexed):
+    """validated.chain_z is _path_chain's body after _path_ports (and short_port _path_short's node): path_l and
+    path_l_with_body read as on the frozen chain of 21ec8ab, before they were factored out, every entry to the last
+    bit on whatever machine runs it (the plan's Global Constraints; ruling R5.1). The Step 1 record of [0, 0]: to the
+    bit on the recording machine (EMSOLVER_BIT_RECORD=1), at 1e-12 relative elsewhere."""
+    case = CASES[name]
+    got = (validated.path_l_with_body if body else validated.path_l)(case)
+    frozen = _frozen_l(case, body, monkeypatch)
+    assert got.shape == frozen.shape and got.dtype == frozen.dtype
+    assert np.array_equal(got, frozen), (got - frozen).tolist()
+    want = float.fromhex(hexed)
+    if BIT_RECORD:
+        assert float(got[0, 0]) == want
+    else:
+        assert float(got[0, 0]) == pytest.approx(want, rel=1e-12, abs=0.0)
 
 
 def test_short_port_is_the_path_short():
