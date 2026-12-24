@@ -121,6 +121,19 @@ def _xs_reference(l, w1, t1, w2, t2, dx, dy, dz, n: int) -> float:
 # Constants and the filament split
 
 
+def test_split_modules_are_importable_from_peec():
+    """peec.py's kernels (kernels.py) and its preconditioners and GMRES solve (krylov.py) moved out of it (review I4)
+    are the same objects under peec's names, and each module is in LOCAL_SOURCES (the gate's stamp)."""
+    from emsolver.pdn.plane.local import LOCAL_SOURCES, kernels, krylov
+
+    for name in ("filament_split", "filament_mutual", "bar_mutual", "bar_self", "kernel_table", "Convolver", "dense",
+                 "K_NEAR", "QUAD_GAP", "LEN_SPLIT", "MEM_LIMIT", "_hoer_love", "_xs_quadrature"):
+        assert getattr(peec, name) is getattr(kernels, name), name
+    for name in ("NotConverged", "COARSE_K", "COARSE_ALPHA", "COARSE_MAX", "_Precond", "_TwoLevel"):
+        assert getattr(peec, name) is getattr(krylov, name), name
+    assert {"kernels.py", "krylov.py", "peec.py"} <= set(LOCAL_SOURCES)
+
+
 def test_sigma_is_the_decks():
     assert peec.SIGMA_CU == 5.8e7  # the decks' SIGMA_PER_MM, 5.8e4 S/mm
 

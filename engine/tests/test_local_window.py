@@ -68,7 +68,7 @@ def _zero_ohm(other: str) -> dict:
 def test_constants_are_the_plans():
     assert (window.R_RET_M, window.MARGIN_MIN_M, window.MARGIN_PER_D) == (3e-3, 2e-3, 10.0)
     assert (window.RING_PITCH_M, window.RING_DRILL_M) == (0.5e-3, 0.3e-3)
-    assert LOCAL_SOURCES == ("__init__.py", "window.py", "peec.py", "correct.py")
+    assert LOCAL_SOURCES == ("__init__.py", "window.py", "kernels.py", "krylov.py", "peec.py", "correct.py")
 
 
 def test_window_of_the_p4_deck():
