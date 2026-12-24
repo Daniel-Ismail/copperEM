@@ -6,6 +6,8 @@ solved at three levels by each, both extrapolated (Richardson, observed order); 
     python3 tools/fasthenry/solver_study.py                 # write the decks (tools/fasthenry/study/*.inp), print sizes
     python3 tools/fasthenry/solver_study.py --probe DECK    # FastHenry's filament count of one deck (stopped there)
     python3 tools/fasthenry/solver_study.py --run DECK --budget-gb B   # solve one deck, record it in the JSON
+    python3 tools/fasthenry/solver_study.py --run DECK --budget-gb B --defer   # ... into its own result file
+    python3 tools/fasthenry/solver_study.py --record        # merge the result files into the JSON (one recorder)
     python3 tools/fasthenry/solver_study.py --status        # the recorded runs and the extrapolations
 
 The cases (STUDY_CASES, path-case dicts as make_cases.py's, in the study frame: the board's lower-left corner at 0):
@@ -35,11 +37,19 @@ The decks (DECKS, tools/fasthenry/study/<name>.inp):
 - deck style (<case>_deck<s>): make_cases.inp_path on the same case at fh_scale s (DECK_SCALES): the family decks'
   drawing (seamed pieces, 0.5 mm base cells, refinement round contacts), FastHenry's PATH_FH_OPTS.
 
-The JSON (JSON_PATH, never make_cases' mount_l_cases.json): "geometry" the cases, "fasthenry" one entry per deck
-run (this file's --run), "field" one per field-solver level (validation/solver_study.py). Each run is one process
-and one entry, written under a lock (record): a run that dies is run again. FastHenry runs in OUT/<deck>/, its output
-in OUT/<deck>.log; nothing of it is committed (FastHenry's licence: internal noncommercial use, a validation tool).
-This file reads nothing from emsolver.
+The local gate's conforming references (ruling R4.17, plate-field-solve Task 2b; GATE_CASES): each LOCAL_BODY deck
+and each path-kind held-out deck of make_cases.py (their family decks SUPERSEDED there), and pair_5, redrawn as a
+conforming case <base>_c in the study frame on its own coarsest lattice (coarse_mm), its levels GATE_LEVELS (three
+nested, or two with FastHenry's order assumed 1: gate_extrapolation), its decks <base>_c<p>; what was rounded and
+cropped against each base deck is in ROUNDED[<base>_c]. FastHenry only: their 2D and field-solver values are Task 7's
+(held out), and validation/solver_study.py builds them (board) but solves none.
+
+The JSON (JSON_PATH, never make_cases' mount_l_cases.json): "geometry" the cases (with each one's levels), "fasthenry"
+one entry per deck run (this file's --run), "field" one per field-solver level (validation/solver_study.py). Each run
+is one process and one entry, written under a lock (record): a run that dies is run again; a run with --defer writes
+its entry to a result file of its own (OUT/results/), merged by one recorder (--record), so that two FastHenry runs
+never write the JSON at once. FastHenry runs in OUT/<deck>/, its output in OUT/<deck>.log; nothing of it is committed
+(FastHenry's licence: internal noncommercial use, a validation tool). This file reads nothing from emsolver.
 """
 from __future__ import annotations
 
@@ -230,6 +240,262 @@ def _tag(v: float) -> str:
     return f"{v:g}".replace(".", "p")
 
 
+# ---- the local gate's conforming references (ruling R4.17, plate-field-solve Task 2b) -----------------------------
+# Task 7 scores the corrected 2D against FastHenry on make_cases' LOCAL_BODY decks and its held-out decks; the family
+# drawing reads 4 to 36 % low where a pad lies on its plate (studies 1 and 2), so each path deck of those is redrawn
+# here as a conforming case <base>_c, drawn as the study cases are: the study frame (the board's lower-left corner at
+# 0), every copper edge on the case's own coarsest lattice (GATE_LEVELS[name][0]), every via and short centre at one
+# of its vertices, the board cropped for memory (the same crop at every level). Each keeps its base's defining
+# parameters: the pitch between C1's pads and the stack (the cavity gap) exactly, its GND pad's clearance and its
+# relief's gap within half a coarse cell (local_p2_gap0p1's 0.1 mm cavity on a 0.1 mm lattice, no coarser than its
+# gap), the via in the pad, the relief's four spokes at the deck's width on the pad's axes, the body strip
+# (make_cases.body_lines on the pads' contact nodes). What the lattice needs rounded, and each crop, is in
+# ROUNDED[<name>]. pair_5_c is pair_5 (ruling R11.1's via pair, s / r = 5; R4.3) on a 0.05 mm lattice.
+# Held out (binding, task-2b-brief.md): nothing here or in its tests computes a 2D or field-solver value on a gate
+# case; they are written, run, recorded and committed before Task 7 scores them once.
+
+DEFS = {c["name"]: c for _, cs in mc.SECTIONS for c in cs}  # make_cases' case definitions, by name
+GATE_MAX_BYTES = 11e9  # the brief's: three nested levels where the finest's planning estimate fits this, else two
+
+
+def _r(v: float) -> float:
+    """v rounded off its floating-point noise (every coordinate here is a multiple of a lattice pitch)."""
+    return round(v + 0.0, 9) + 0.0
+
+
+def _pt(xy) -> str:
+    return f"({_r(xy[0]):g}, {_r(xy[1]):g})"
+
+
+def _held(base: dict) -> bool:
+    return base.get("what", "").endswith("(held out)")
+
+
+def _gate_what(base: dict, p: float, board: tuple[float, float], body_w: float | None, extra: str = "") -> str:
+    body = f", {mc.BODY_WHAT.format(w=body_w)}" if body_w is not None else ""
+    return (f"the local gate's conforming redrawing of {base['name']} (ruling R4.17){extra}: its copper on a "
+            f"{board[0]:g} x {board[1]:g} mm board, every edge on a {p:g} mm lattice{body} "
+            f"(tools/fasthenry/solver_study.py; rounded: ROUNDED){' (held out)' if _held(base) else ''}")
+
+
+def _base_pads(base: dict) -> tuple[list, list]:
+    pads = {q[1]: q for q in base["pads"] if q[0] == "C1"}
+    return pads["1"], pads["2"]
+
+
+def _gate_plate_pad(base_name: str, p: float, board: tuple[float, float], vdd: tuple[float, float],
+                    pad: tuple[float, float], clearance: float, gnd_vias: tuple, short: tuple[float, float],
+                    relief: tuple[float, float, float] | None = None, vdd_vias: tuple = (),
+                    in1_clearance: float = 0.0) -> tuple[dict, list[str]]:
+    """(the gate case of the plate-pad deck base_name, its rounded values). The base's plates over the whole board;
+    C1's VDD pad at vdd and its GND pad at the base's offset from it (the pitch exact), both pad x pad mm; the GND
+    pad in a clearance of the F.Cu plate `clearance` wide, its GND vias at gnd_vias; the far short at `short`.
+    relief (gap, a, b): the VDD pad in a hole of its plate `gap` wide, joined by four spokes of the base's width on the
+    pad's axes, each from a to b mm from the pad's centre (round ends inside the pad and the plate). vdd_vias: the
+    base's VDD vias F.Cu to In2 there, each in an in1_clearance square of In1."""
+    base = DEFS[base_name]
+    bv, bg = _base_pads(base)
+    shift = (vdd[0] - bv[4], vdd[1] - bv[5])
+    gnd = (_r(vdd[0] + bg[4] - bv[4]), _r(vdd[1] + bg[5] - bv[5]))
+
+    def deck(xy) -> tuple[float, float]:  # a point in the deck frame
+        return _r(xy[0] - shift[0]), _r(xy[1] - shift[1])
+
+    w, h = board
+    zones = [[net, layer, 0.0, 0.0, w, h] for net, layer, *_ in base["zones"]]
+    holes = [["F.Cu", _r(gnd[0] - pad[0] / 2 - clearance), _r(gnd[1] - pad[1] / 2 - clearance),
+              _r(gnd[0] + pad[0] / 2 + clearance), _r(gnd[1] + pad[1] / 2 + clearance)]]
+    (_, _, _, gdrill, gpad, gla, glb), *_ = [v for v in base["vias"] if v[0] == "GND"]
+    vias = [["GND", _r(x), _r(y), gdrill, gpad, gla, glb] for x, y in gnd_vias]
+    (_, _, sdrill, sla, slb), = base["shorts"]
+    tracks = []
+    rounded = [f"the deck frame shifted by ({shift[0]:+g}, {shift[1]:+g}) mm",
+               (f"board {w:g} x {h:g} mm (deck frame x {-shift[0]:g} to {_r(w - shift[0]):g}, y {-shift[1]:g} to "
+                f"{_r(h - shift[1]):g}) against the deck's 20 x 10 mm; the far short {_r(short[0] - gnd[0]):g} mm "
+                f"beyond the GND pad's centre against the deck's {_r(base['shorts'][0][0] - bg[4]):g} mm")]
+    if (pad[0], pad[1]) != (bv[6], bv[7]) or (pad[0], pad[1]) != (bg[6], bg[7]):
+        rounded.append(f"C1's pads {pad[0]:g} x {pad[1]:g} mm against the deck's {bv[6]:g} x {bv[7]:g} mm (the pitch "
+                       f"between their centres the deck's, {_r(math.hypot(bg[4] - bv[4], bg[5] - bv[5])):g} mm)")
+    bclr = next(hl for hl in base["holes"] if hl[0] == "F.Cu" and hl[1] < bg[4] < hl[3] and hl[2] < bg[5] < hl[4])
+    bcl = _r((bclr[3] - bclr[1] - bg[6]) / 2)
+    if clearance != bcl:
+        rounded.append(f"the GND pad's F.Cu clearance {clearance:g} mm against the deck's {bcl:g} mm")
+    base_gv = [(v[1], v[2]) for v in base["vias"] if v[0] == "GND"]
+    if [deck(xy) for xy in gnd_vias] != [(_r(x), _r(y)) for x, y in base_gv]:
+        rounded.append(f"the GND vias at {', '.join(_pt(deck(xy)) for xy in gnd_vias)} in the deck frame against the "
+                       f"deck's {', '.join(_pt(xy) for xy in base_gv)}")
+    if deck(short) != (_r(base["shorts"][0][0]), _r(base["shorts"][0][1])):
+        rounded.append(f"the far short at {_pt(deck(short))} in the deck frame against the deck's "
+                       f"{_pt(base['shorts'][0][:2])}")
+    if relief is not None:
+        gap, a, b = relief
+        holes.insert(0, ["F.Cu", _r(vdd[0] - pad[0] / 2 - gap), _r(vdd[1] - pad[1] / 2 - gap),
+                         _r(vdd[0] + pad[0] / 2 + gap), _r(vdd[1] + pad[1] / 2 + gap)])
+        spokes = [t for t in base["tracks"] if t[:2] == ["VDD", "F.Cu"]]
+        sw = spokes[0][6]
+        tracks = [["VDD", "F.Cu", _r(vdd[0] + sx * a), _r(vdd[1] + sy * a), _r(vdd[0] + sx * b),
+                   _r(vdd[1] + sy * b), sw] for sx, sy in ((0, 1), (0, -1), (-1, 0), (1, 0))]
+        brel = next(hl for hl in base["holes"] if hl[0] == "F.Cu" and hl[1] < bv[4] < hl[3] and hl[2] < bv[5] < hl[4])
+        bgap = _r((brel[3] - brel[1] - bv[6]) / 2)
+        reach = sorted({_r(abs(x - bv[4]) + abs(y - bv[5])) for t in spokes for x, y in (t[2:4], t[4:6])})
+        rounded.append(f"C1's VDD pad in a {_r(pad[0] + 2 * gap):g} x {_r(pad[1] + 2 * gap):g} mm hole of the F.Cu plate "
+                       f"(a {gap:g} mm ring) against the deck's {_r(brel[3] - brel[1]):g} x {_r(brel[4] - brel[2]):g} "
+                       f"mm ({bgap:g} mm), cut by four spokes {sw:g} mm wide (the deck's) on the pad's axes, each from "
+                       f"{a:g} to {b:g} mm from the pad's centre (round ends inside the pad and the plate) against the "
+                       f"deck's spoke ends at {', '.join(f'{v:g}' for v in reach)} mm from it")
+    if vdd_vias:
+        (_, _, _, vdrill, vpad, vla, vlb), *_ = [v for v in base["vias"] if v[0] == "VDD"]
+        vias += [["VDD", _r(x), _r(y), vdrill, vpad, vla, vlb] for x, y in vdd_vias]
+        holes += [_square("In1.Cu", xy, in1_clearance) for xy in vdd_vias]
+        base_vv = [(v[1], v[2]) for v in base["vias"] if v[0] == "VDD"]
+        bside = _r(next(hl[3] - hl[1] for hl in base["holes"] if hl[0] == "In1.Cu"))
+        rounded.append(f"the VDD vias at {', '.join(_pt(deck(xy)) for xy in vdd_vias)} in the deck frame against the "
+                       f"deck's {', '.join(_pt(xy) for xy in base_vv)}, in {in1_clearance:g} mm square In1 clearances "
+                       f"against the deck's {bside:g} mm")
+    pads = mc._decap("C1", (_r(vdd[0]), _r(vdd[1])), gnd, pad)
+    copper = dict(zones=zones, holes=holes, tracks=tracks, pads=pads, vias=vias,
+                  shorts=[[_r(short[0]), _r(short[1]), sdrill, sla, slb]], **mc.C1)
+    if "body" in base:
+        copper["body"] = base["body"]
+    name = f"{base_name}_c"
+    probe = {"name": name, **copper}
+    body_w = mc.body_width(probe) if "body" in base else None
+    if body_w is not None and body_w != mc.body_width(base):
+        rounded.append(f"the body strip {body_w:g} mm wide (C1's pads) against the deck's {mc.body_width(base):g} mm")
+    c = mc._path(name, _gate_what(base, p, board, body_w), gap=base["stack"]["gaps_mm"][0], **copper)
+    if c["stack"] != base["stack"]:
+        raise ValueError(f"{name}: the stack is not {base_name}'s")
+    return c, rounded
+
+
+def _cell_rects(cells: set[tuple[int, int]], p: float) -> list[list[float]]:
+    """Cells (i, j) of pitch p merged into rectangles [x0, y0, x1, y1]: each row's runs, equal runs of consecutive rows
+    joined."""
+    runs = []
+    for j in sorted({j for _, j in cells}):
+        row = sorted(i for i, jj in cells if jj == j)
+        start = prev = row[0]
+        for i in [*row[1:], None]:
+            if i is None or i != prev + 1:
+                runs.append((start, prev, j))
+                start = i
+            prev = i if i is not None else prev
+    open_, done = {}, []
+    for a, b, j in runs:
+        if (a, b) in open_ and open_[(a, b)][1] == j - 1:
+            open_[(a, b)] = (open_[(a, b)][0], j)
+            continue
+        if (a, b) in open_:
+            done.append((a, b, *open_[(a, b)]))
+        open_[(a, b)] = (j, j)
+    done += [(a, b, *v) for (a, b), v in open_.items()]
+    return [[_r(a * p), _r(j0 * p), _r((b + 1) * p), _r((j1 + 1) * p)] for a, b, j0, j1 in sorted(done, key=lambda r:
+                                                                                                    (r[2], r[0]))]
+
+
+PAIR_MM = 0.05  # pair_5_c's coarsest lattice (pair_5's mesh)
+PAIR_BOARD_MM = (2.55, 2.5)  # the crop of pair_5's 10 x 10 mm plates
+PAIR_PORT = (0.9, 1.25)  # the port via's centre, a vertex; the return via s on along x, the board symmetric about both
+
+
+def _gate_pair() -> tuple[dict, list[str]]:
+    """pair_5_c: pair_5's plates (F.Cu the near plate, GND, with the antipad; In1 the far plate, VDD; 35 um copper,
+    the 0.1 mm cavity), its port via VDD F.Cu to In1 (drill 0.25 mm, its pad the barrel's outer diameter) under C1's
+    VDD pad (a square over the via's pad: the port's plus terminal at the near plate's level, as the via's top in
+    pair_5), its return via a short of the same barrel s on. The antipad: the coarse cells whose centres lie within
+    pair_5's radius of the port via (holes of the F.Cu plate); the ring contact: the cells within one coarse cell
+    beyond (pair_5's ring, one mesh pitch), C1's GND pads, tied as the port's minus terminal."""
+    base = mc.full(DEFS["pair_5"])
+    g = mc.pair_geometry(base)
+    p, (w, h), (px, py) = PAIR_MM, PAIR_BOARD_MM, PAIR_PORT
+    r_a, r, s = g["antipad_r_mm"], g["r_mm"], g["s_mm"]
+    rx = _r(px + s)
+    cells = [(i, j) for i in range(round(w / p)) for j in range(round(h / p))]
+    dist = {(i, j): math.hypot((i + 0.5) * p - px, (j + 0.5) * p - py) for i, j in cells}
+    anti = {ij for ij, d in dist.items() if d <= r_a}
+    ring = {ij for ij, d in dist.items() if r_a < d <= r_a + p}
+    holes = [["F.Cu", *rect] for rect in _cell_rects(anti, p)]
+    ring_rects = _cell_rects(ring, p)
+    pads = [["C1", "1", "VDD", "F.Cu", px, py, _r(2 * r), _r(2 * r)]]
+    pads += [["C1", str(k + 2), "GND", "F.Cu", _r((x0 + x1) / 2), _r((y0 + y1) / 2), _r(x1 - x0), _r(y1 - y0)]
+             for k, (x0, y0, x1, y1) in enumerate(ring_rects)]
+    drill = base["via_drill_mm"]
+    copper = {"zones": [["GND", "F.Cu", 0.0, 0.0, w, h], ["VDD", "In1.Cu", 0.0, 0.0, w, h]], "holes": holes,
+              "pads": pads, "vias": [["VDD", px, py, drill, _r(2 * r), "F.Cu", "In1.Cu"]],
+              "shorts": [[rx, py, drill, "F.Cu", "In1.Cu"]], **mc.C1}
+    what = _gate_what(base, p, (w, h), None, extra=f" (ruling R11.1's via pair, s / r = {base['s_over_r']:g}, R4.3)")
+    c = mc._path("pair_5_c", what, gap=base["cavity_mm"], **copper)
+    rounded = [(f"pair_5's 10 x 10 mm plates cropped to {w:g} x {h:g} mm, the port via at {_pt(PAIR_PORT)} and the "
+                f"return via at {_pt((rx, py))} ({s:g} mm apart, as pair_5's), each {px:g} mm from its end of the "
+                f"board and {py:g} mm from its sides"),
+               (f"the antipad (pair_5's radius {r_a:g} mm about the port via) the {len(anti)} cells of {p:g} mm whose "
+                f"centres lie within it, drawn as {len(holes)} rectangular holes of the F.Cu plate (a staircase "
+                f"against pair_5's circle)"),
+               (f"the ring contact (pair_5's: the near plate's mesh nodes within one mesh pitch, {p:g} mm, outside the "
+                f"antipad) the {len(ring)} cells whose centres lie between {r_a:g} and {_r(r_a + p):g} mm of the port "
+                f"via, drawn as {len(ring_rects)} rectangular GND pads of C1 (C1:2 to C1:{len(ring_rects) + 1}), tied "
+                "together as the port's minus terminal, the same cells at every level"),
+               (f"the port's plus terminal C1's VDD pad, {_r(2 * r):g} x {_r(2 * r):g} mm on F.Cu over the port via "
+                f"(its pad {_r(2 * r):g} mm, the barrel's outer diameter), against pair_5's via top (its strips joined "
+                "at the near plate's top surface)"),
+               f"the return via a short of the same barrel (drill {drill:g} mm) F.Cu to In1, as pair_5's"]
+    return c, rounded
+
+
+# each gate case: its base deck (make_cases) and its builder's arguments; 0.2 mm cases as the study cases
+_P_SERIES = {"p": 0.2, "pad": (1.0, 1.0), "clearance": 0.2}
+_P2_FRAME = {"board": (12.0, 5.0), "vdd": (2.5, 2.5), "gnd_vias": ((4.4, 2.2), (4.4, 2.8)), "short": (10.6, 2.6)}
+_P2_GAP0P1 = {"p": 0.1, "pad": (1.0, 1.0), "clearance": 0.1, "board": (12.0, 5.0), "vdd": (2.5, 2.5),
+              "gnd_vias": ((4.5, 2.2), (4.5, 2.8)), "short": (10.5, 2.5)}
+_P6_FRAME = {"board": (16.0, 5.0), "vdd": (2.5, 2.5), "gnd_vias": ((8.4, 2.2), (8.4, 2.8)), "short": (14.6, 2.6)}
+_GATE_PLATE_PAD = {
+    "path_plate_pad_p4_via_in2_body": {"board": BOARD_MM, "vdd": VDD_PAD, "gnd_vias": GND_VIAS, "short": SHORT,
+                                       "vdd_vias": VDD_VIAS, "in1_clearance": IN1_CLEARANCE_MM, **_P_SERIES},
+    "path_plate_pad_p112_body": {"p": 0.14, "pad": (0.98, 0.98), "clearance": 0.14, "board": (11.06, 4.9),
+                                 "vdd": (2.45, 2.45), "gnd_vias": ((3.5, 2.24), (3.5, 2.66)), "short": (9.66, 2.52)},
+    "path_plate_pad_p2_body": {**_P2_FRAME, **_P_SERIES},
+    "path_plate_pad_p3_body": {"board": (13.0, 5.0), "vdd": (2.5, 2.5), "gnd_vias": ((5.4, 2.2), (5.4, 2.8)),
+                               "short": (11.6, 2.6), **_P_SERIES},
+    "path_plate_pad_p4_body": {"board": BOARD_MM, "vdd": VDD_PAD, "gnd_vias": GND_VIAS, "short": SHORT, **_P_SERIES},
+    "path_mixed_rail_spokes_body": {"p": 0.1, "pad": (1.1, 1.1), "clearance": 0.1, "board": (12.0, 4.9),
+                                    "vdd": (2.45, 2.45), "gnd_vias": ((4.4, 2.2), (4.4, 2.7)), "short": (10.5, 2.5),
+                                    "relief": (0.1, 0.45, 0.75)},
+    "local_p2_gap0p1": _P2_GAP0P1,
+    "local_p2_gap0p1_body": _P2_GAP0P1,
+    "local_p2_gap0p4": {**_P2_FRAME, **_P_SERIES},
+    "local_p2_gap0p4_body": {**_P2_FRAME, **_P_SERIES},
+    "local_p6": {**_P6_FRAME, **_P_SERIES},
+    "local_p6_body": {**_P6_FRAME, **_P_SERIES},
+    "local_0402_relief_body": {"p": 0.1, "pad": (0.6, 0.6), "clearance": 0.1, "board": (10.4, 5.0), "vdd": (2.0, 2.5),
+                               "gnd_vias": ((3.0, 2.5),), "short": (9.0, 2.5), "relief": (0.1, 0.2, 0.5)},
+}
+_built = {f"{b}_c": _gate_plate_pad(b, **kw) for b, kw in _GATE_PLATE_PAD.items()} | {"pair_5_c": _gate_pair()}
+GATE_CASES = {name: c for name, (c, _) in _built.items()}
+GATE_BASE = {name: name[:-2] for name in GATE_CASES}  # each gate case's base deck (make_cases)
+ROUNDED.update({name: "; ".join(rounded) for name, (_, rounded) in _built.items()})
+# each case's levels, coarsest first, each cell halved: three where the finest fits GATE_MAX_BYTES (planning_bytes),
+# else two (FastHenry's order then assumed 1: gate_extrapolation); the 0.1 mm cases' third level (0.025 mm) would not
+_TWO_LEVELS = ("path_mixed_rail_spokes_body", "local_p2_gap0p1", "local_p2_gap0p1_body", "local_0402_relief_body")
+_COARSEST = {b: kw["p"] for b, kw in _GATE_PLATE_PAD.items()} | {"pair_5": PAIR_MM}
+GATE_LEVELS = {name: tuple(_r(_COARSEST[b] / 2 ** k) for k in range(2 if b in _TWO_LEVELS else 3))
+               for name, b in GATE_BASE.items()}
+# the study case each gate case's copper is like (its per-filament rate plans the gate case's memory)
+GATE_LIKE = {name: ("study_p4_via_in2" if "via_in2" in name else
+                    "study_spokes" if "spokes" in name or "relief" in name else "study_p4") for name in GATE_CASES}
+CASES = {**STUDY_CASES, **GATE_CASES}
+LEVELS_MM = {**{name: CONFORMING_MM for name in STUDY_CASES}, **GATE_LEVELS}  # each case's conforming levels
+
+
+def coarse_mm(name: str) -> float:
+    """Case `name`'s coarsest lattice: every copper edge on it, every via and short centre at one of its vertices."""
+    return LEVELS_MM[name][0]
+
+
+def conforming_deck(name: str, p: float) -> str:
+    """The conforming deck of case `name` at pitch p: <case>_c<p> (a gate case's name already ends in _c)."""
+    return f"{name}{_tag(p)}" if name in GATE_CASES else f"{name}_c{_tag(p)}"
+
+
 def _decks() -> dict[str, dict]:
     out = {}
     for name in STUDY_CASES:
@@ -237,6 +503,9 @@ def _decks() -> dict[str, dict]:
             out[f"{name}_c{_tag(p)}"] = {"case": name, "style": "conforming", "level_mm": p}
         for s in DECK_SCALES:
             out[f"{name}_deck{_tag(s)}"] = {"case": name, "style": "deck", "fh_scale": s}
+    for name in GATE_CASES:
+        for p in GATE_LEVELS[name]:
+            out[conforming_deck(name, p)] = {"case": name, "style": "conforming", "level_mm": p}
     return out
 
 
@@ -297,14 +566,28 @@ def conforming(c: dict, p: float) -> tuple[list[str], dict, dict]:
         ties += mc._equiv([pad_node[(ref, num)], *names])
         pads[(f"{ref}:{num} {layer}", (layer, net))] = names
     (port, plus, minus), = c["ports"]
-    lines = [(f"* solver study {STUDY_OF[c['name']]}, conforming deck: {c['name']} on a {p:g} mm lattice "
-              "(tools/fasthenry/solver_study.py)"),
-             f"* {c['what']}", ".units mm", f".default sigma={mc.SIGMA_PER_MM:g}", ""]
+    # a terminal on a part with more pads of its net (pair_5_c's ring): every such pad tied to it, one node
+    for end, which in ((plus, "plus"), (minus, "minus")):
+        ref, num = end[1:]
+        net = next(q[2] for q in c["pads"] if (q[0], q[1]) == (ref, num))
+        more = [pad_node[(q[0], q[1])] for q in c["pads"] if q[0] == ref and q[2] == net and q[1] != num]
+        if more:
+            ties += [f"* the port's {which} terminal: {ref}'s {net} pads", *mc._equiv([pad_node[(ref, num)], *more])]
+    if c["name"] in GATE_CASES:
+        head = (f"* local gate reference (ruling R4.17), conforming deck: {c['name']} on a {p:g} mm lattice "
+                "(tools/fasthenry/solver_study.py)")
+    else:
+        head = (f"* solver study {STUDY_OF[c['name']]}, conforming deck: {c['name']} on a {p:g} mm lattice "
+                "(tools/fasthenry/solver_study.py)")
+    lines = [head, f"* {c['what']}", ".units mm", f".default sigma={mc.SIGMA_PER_MM:g}", ""]
     for r in rasters.values():
         lines += r.lines()
     lines += body + [""] + ties + [""]
-    lines += [f".external {pad_node[tuple(plus[1:])]} {pad_node[tuple(minus[1:])]} {port}",
-              f".freq fmin={mc.FREQ_HZ:g} fmax={mc.FREQ_HZ:g} ndec=1", ".end", ""]
+    if "body" in c:  # the family decks' body strip (make_cases.body_lines) in place of the port's .external line
+        lines += mc.body_lines(c, pad_node)
+    else:
+        lines.append(f".external {pad_node[tuple(plus[1:])]} {pad_node[tuple(minus[1:])]} {port}")
+    lines += [f".freq fmin={mc.FREQ_HZ:g} fmax={mc.FREQ_HZ:g} ndec=1", ".end", ""]
     if bad := [k for k, line in enumerate(lines) if len(line) >= mc.FH_LINE - 1]:
         raise ValueError(f"{c['name']}: deck line {bad[0] + 1} is too long")
     if mc.open_ports("\n".join(lines)):
@@ -313,6 +596,9 @@ def conforming(c: dict, p: float) -> tuple[list[str], dict, dict]:
     segs = sum(s for _, s in per.values())
     counts = {"nodes": sum(n for n, _ in per.values()), "segments": segs + mc.NSTRIP * barrels,
               "filaments": 3 * segs + mc.NSTRIP * barrels, "planes": sum(len(r.groups) for r in rasters.values())}
+    if "body" in c:  # its 2 segments, each nhinc 3 x nwinc BODY_NWINC filaments, and 4 nodes
+        counts = {**counts, "nodes": counts["nodes"] + 4, "segments": counts["segments"] + 2,
+                  "filaments": counts["filaments"] + 2 * 3 * mc.BODY_NWINC}
     ij = {k: {n: list(v) for v, n in r.names.items()} for k, r in rasters.items()}
     drawing = {"cells": {f"{k[0]} {k[1]}": sorted(map(list, r.ij.tolist())) for k, r in rasters.items()},
                "pads": {key: sorted(ij[k][n] for n in names) for (key, k), names in pads.items()},
@@ -322,7 +608,7 @@ def conforming(c: dict, p: float) -> tuple[list[str], dict, dict]:
 
 def deck_text(name: str) -> str:
     d = DECKS[name]
-    c = STUDY_CASES[d["case"]]
+    c = CASES[d["case"]]
     if d["style"] == "conforming":
         return "\n".join(conforming(c, d["level_mm"])[0])
     text = mc.inp_path(c, d["fh_scale"])
@@ -348,30 +634,81 @@ def fh_opts(name: str) -> tuple[str, ...]:
 
 # ---- the JSON ----------------------------------------------------------------------------------------------------------
 
-def record(section: str | None, key: str = "", entry: dict | None = None) -> None:
-    """Set JSON_PATH[section][key] = entry under an exclusive lock (the FastHenry and field runs write the same
-    file), the geometry kept current (section None: the geometry alone, as write() keeps it)."""
+def _update(change) -> None:
+    """change(doc) applied to JSON_PATH under an exclusive lock (the FastHenry and field runs write the same file),
+    the geometry kept current."""
     OUT.mkdir(parents=True, exist_ok=True)
     lock = OUT / "solver_study.lock"  # out/ is not committed
     with open(lock, "w") as fh:
         fcntl.flock(fh, fcntl.LOCK_EX)
         doc = json.loads(JSON_PATH.read_text()) if JSON_PATH.is_file() else {}
-        doc.update({"schema": 1, "note": ("solver studies 1 and 2 (plate-field-solve, rulings R4.8 and R4.13): "
+        doc.update({"schema": 1, "note": ("solver studies 1 and 2 (plate-field-solve, rulings R4.8 and R4.13) and the "
+                                          "local gate's conforming references (ruling R4.17, FastHenry only): "
                                           "tools/fasthenry/solver_study.py and validation/solver_study.py write it; "
                                           "L in pH, peak resident memory in MB, wall seconds"),
-                    "geometry": {"cases": STUDY_CASES, "coarse_mm": COARSE_MM, "rounded": ROUNDED}})
+                    "geometry": {"cases": CASES, "coarse_mm": COARSE_MM, "rounded": ROUNDED,
+                                 "levels_mm": {name: list(v) for name, v in LEVELS_MM.items()}}})
         for part in ("fasthenry", "fasthenry_checks", "field", "stopped"):
             doc.setdefault(part, {})
-        if section is not None:
-            doc[section][key] = entry
-            doc[section] = dict(sorted(doc[section].items()))
+        change(doc)
         tmp = JSON_PATH.with_suffix(".tmp")
         tmp.write_text(json.dumps(doc, indent=1) + "\n")
         os.replace(tmp, JSON_PATH)
 
 
-def recorded() -> dict:
-    return json.loads(JSON_PATH.read_text()) if JSON_PATH.is_file() else {"fasthenry": {}, "field": {}}
+def _set(doc: dict, section: str, key: str, entry: dict) -> None:
+    doc.setdefault(section, {})[key] = entry
+    doc[section] = dict(sorted(doc[section].items()))
+
+
+def record(section: str | None, key: str = "", entry: dict | None = None) -> None:
+    """Set JSON_PATH[section][key] = entry under the lock (_update), the geometry kept current (section None: the
+    geometry alone, as write() keeps it)."""
+    _update(lambda doc: None if section is None else _set(doc, section, key, entry))
+
+
+# A run started with defer (--run DECK --defer: the chain's) writes its entry to a result file of its own, never the
+# JSON; one recorder (record_results, --record) merges them, so that two FastHenry runs never write one JSON at once.
+
+def _results_dir() -> Path:
+    return OUT / "results"
+
+
+def write_result(section: str, key: str, entry: dict) -> Path:
+    """The entry JSON_PATH[section][key] would get, written to OUT/results/<section>.<key>.json (atomically)."""
+    d = _results_dir()
+    d.mkdir(parents=True, exist_ok=True)
+    path = d / f"{section}.{key.replace(' ', '_').replace('[', '').replace(']', '')}.json"
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps({"section": section, "key": key, "entry": entry}, indent=1) + "\n")
+    os.replace(tmp, path)
+    return path
+
+
+def _results() -> list[tuple[Path, dict]]:
+    d = _results_dir()
+    return [(f, json.loads(f.read_text())) for f in sorted(d.glob("*.json"))] if d.is_dir() else []
+
+
+def recorded(pending: bool = False) -> dict:
+    """The JSON (pending: with the result files not merged yet laid over it)."""
+    doc = json.loads(JSON_PATH.read_text()) if JSON_PATH.is_file() else {"fasthenry": {}, "field": {}}
+    if pending:
+        for _, r in _results():
+            doc.setdefault(r["section"], {})[r["key"]] = r["entry"]
+    return doc
+
+
+def record_results() -> int:
+    """Merge every result file into JSON_PATH (each entry at its key, the geometry current), then move the files to
+    OUT/results/merged/; the number merged."""
+    got = _results()
+    _update(lambda doc: [_set(doc, r["section"], r["key"], r["entry"]) for _, r in got])
+    done = _results_dir() / "merged"
+    done.mkdir(parents=True, exist_ok=True)
+    for f, _ in got:
+        os.replace(f, done / f.name)
+    return len(got)
 
 
 # ---- running FastHenry ------------------------------------------------------------------------------------------------
@@ -476,15 +813,28 @@ def estimate_bytes(name: str, filaments: int) -> float:
     the same deck stopped at its budget (FastHenry's GMRES keeps every iteration's vector, so a deck that converges
     slowly passes the per-filament rate)."""
     d = DECKS[name]
+    doc = recorded(pending=True)
     rate = BYTES_PER_FILAMENT
-    for other, e in recorded().get("fasthenry", {}).items():
+    for other, e in doc.get("fasthenry", {}).items():
         od = DECKS.get(other)
         if od and od["case"] == d["case"] and od["style"] == d["style"] and e.get("filaments") and e.get("peak_mb"):
             rate = max(rate, BYTES_SLACK * e["peak_mb"] * 2 ** 20 / e["filaments"])
     # a run of this deck stopped at its budget needed more than that budget (its GMRES had not converged)
-    floor = max((BYTES_SLACK * e["peak_mb"] * 2 ** 20 for key, e in recorded().get("stopped", {}).items()
+    floor = max((BYTES_SLACK * e["peak_mb"] * 2 ** 20 for key, e in doc.get("stopped", {}).items()
                  if key == name), default=0.0)
+    if d["case"] in GATE_CASES:  # a gate case's planning estimate is its floor (planning_bytes)
+        floor = max(floor, planning_bytes(d["case"], filaments))
     return max(rate * filaments, floor)
+
+
+def planning_bytes(name: str, filaments: int) -> float:
+    """A gate case's planned peak memory at `filaments`: BYTES_SLACK over the largest per-filament rate measured on
+    the conforming levels of the study case its copper is like (GATE_LIKE), at least BYTES_PER_FILAMENT."""
+    like = GATE_LIKE[name]
+    rates = [e["peak_mb"] * 2 ** 20 / e["filaments"] for key, e in recorded().get("fasthenry", {}).items()
+             if DECKS.get(key, {}).get("case") == like and DECKS[key]["style"] == "conforming"
+             and e.get("filaments") and e.get("peak_mb")]
+    return max(BYTES_PER_FILAMENT, BYTES_SLACK * max(rates, default=0.0)) * filaments
 
 
 def _available_bytes() -> float:
@@ -494,14 +844,16 @@ def _available_bytes() -> float:
     return 0.0
 
 
-def run(name: str, budget_gb: float, extra: tuple[str, ...] = ()) -> dict:
+def run(name: str, budget_gb: float, extra: tuple[str, ...] = (), defer: bool = False) -> dict:
     """Solve deck `name` (one FastHenry run in OUT/<name>/), record it under "fasthenry" ("fasthenry_checks" with extra
-    FastHenry options: a check of FastHenry's own settings). Refused before it starts where its estimate
-    (estimate_bytes: the conforming decks' filaments counted here, the deck style's by probe) passes budget_gb or the
-    memory available; stopped where its resident memory passes budget_gb."""
+    FastHenry options: a check of FastHenry's own settings); defer: write its result file instead (write_result), for
+    the one recorder (record_results). Refused before it starts where its estimate (estimate_bytes: the conforming
+    decks' filaments counted here, the deck style's by probe) passes budget_gb or the memory available; stopped where
+    its resident memory passes budget_gb."""
     d = DECKS[name]
+    put = write_result if defer else record
     if d["style"] == "conforming":
-        filaments = conforming(STUDY_CASES[d["case"]], d["level_mm"])[1]["filaments"]
+        filaments = conforming(CASES[d["case"]], d["level_mm"])[1]["filaments"]
     else:
         filaments = probe(name)["filaments"]
     est = estimate_bytes(name, filaments)
@@ -516,10 +868,10 @@ def run(name: str, budget_gb: float, extra: tuple[str, ...] = ()) -> dict:
     seconds = time.time() - t0
     text = log.read_text(errors="replace")
     if over:  # kept, so that a re-run's estimate starts from it
-        record("stopped", _key(name, extra), {**d, "opts": " ".join([*fh_opts(name), *extra]), **_counts(text),
-                                             "estimate_mb": round(est / 2 ** 20), "budget_gb": budget_gb,
-                                             "seconds": round(seconds, 1), "peak_mb": peak_kb // 1024,
-                                             "finished": time.strftime("%Y-%m-%dT%H:%MZ", time.gmtime())})
+        put("stopped", _key(name, extra), {**d, "opts": " ".join([*fh_opts(name), *extra]), **_counts(text),
+                                          "estimate_mb": round(est / 2 ** 20), "budget_gb": budget_gb,
+                                          "seconds": round(seconds, 1), "peak_mb": peak_kb // 1024,
+                                          "finished": time.strftime("%Y-%m-%dT%H:%MZ", time.gmtime())})
         raise SystemExit(f"{name}: stopped at the budget ({budget_gb:g} GB) after {seconds:.0f} s")
     if code != 0 or "Convergence not reached" in text or not (work / "Zc.mat").is_file():
         raise SystemExit(f"{name}: FastHenry failed (exit {code}) after {seconds:.0f} s; see {log}")
@@ -531,7 +883,7 @@ def run(name: str, budget_gb: float, extra: tuple[str, ...] = ()) -> dict:
     entry = {**d, "opts": " ".join([*fh_opts(name), *extra]), "estimate_mb": round(est / 2 ** 20), **_counts(text),
              "seconds": round(seconds, 1), "peak_mb": peak_kb // 1024, "f_hz": f, "z_ohm": [re_z, im_z],
              "l_ph": im_z / (2 * math.pi * f) * 1e12, "finished": time.strftime("%Y-%m-%dT%H:%MZ", time.gmtime())}
-    record("fasthenry_checks" if extra else "fasthenry", _key(name, extra), entry)
+    put("fasthenry_checks" if extra else "fasthenry", _key(name, extra), entry)
     print(f"{_key(name, extra)}: L {entry['l_ph']:.3f} pH, {seconds:.0f} s, peak {entry['peak_mb']} MB", flush=True)
     return entry
 
@@ -555,6 +907,28 @@ def richardson(coarse: float, middle: float, fine: float, ratio: float = 2.0) ->
     else:
         lo, hi = sorted([at(ORDER_RANGE[0]), at(ORDER_RANGE[1]), fine])[::2]
         out.update(value=None, bracket=[lo, hi])
+    return out
+
+
+def gate_extrapolation(levels: list[float]) -> dict:
+    """A gate case's FastHenry levels (coarsest first, each cell halved) extrapolated: three by richardson (the
+    observed order); two by order 1 assumed, said so (the studies measured FastHenry's conforming order 0.87 to
+    1.21): fine + (fine - coarse)."""
+    levels = [float(v) for v in levels]
+    if len(levels) == 3:
+        return {**richardson(*levels), "order_assumed": False}
+    coarse, fine = levels
+    return {"levels": levels, "order": 1.0, "order_assumed": True, "value": 2 * fine - coarse, "bracket": None}
+
+
+def gate(doc: dict | None = None) -> dict:
+    """Each gate case's FastHenry levels and their extrapolation (gate_extrapolation; None while a level is missing):
+    the local gate's references (no field-solver value: held out)."""
+    fh = (recorded() if doc is None else doc).get("fasthenry", {})
+    out = {}
+    for name, levels in GATE_LEVELS.items():
+        got = [fh.get(conforming_deck(name, p), {}).get("l_ph") for p in levels]
+        out[name] = gate_extrapolation(got) if None not in got else {"levels": got, "value": None}
     return out
 
 
@@ -622,6 +996,14 @@ def status() -> None:
     v = verdict(doc)
     print()
     print(json.dumps(v, indent=1))
+    print()
+    print("| Gate case | Levels (mm) | L per level (pH) | Order | L extrapolated (pH) |")
+    print("|---|---|---|---|---|")
+    for name, g in gate(doc).items():
+        ls = ", ".join("-" if v is None else f"{v:.2f}" for v in g["levels"])
+        order = "" if g["value"] is None else f"{g['order']:.2f}" + (" (assumed)" if g["order_assumed"] else "")
+        value = "" if g["value"] is None else f"{g['value']:.2f}"
+        print(f"| {name} | {', '.join(f'{p:g}' for p in GATE_LEVELS[name])} | {ls} | {order} | {value} |")
 
 
 def main(argv=None) -> int:
@@ -630,10 +1012,16 @@ def main(argv=None) -> int:
     ap.add_argument("--probe", metavar="DECK", help="print one deck's FastHenry counts")
     ap.add_argument("--budget-gb", type=float, help="--run: the most memory the run may take")
     ap.add_argument("--extra-opts", default="", help="--run: FastHenry options added (a check run, recorded apart)")
+    ap.add_argument("--defer", action="store_true",
+                    help="--run: write the run's result file (out/fasthenry/study/results/), not the JSON")
+    ap.add_argument("--record", action="store_true", help="merge the deferred runs' result files into the JSON")
     ap.add_argument("--status", action="store_true", help="print the recorded runs and the extrapolations")
     a = ap.parse_args(argv)
     if a.status:
         status()
+        return 0
+    if a.record:
+        print(f"{record_results()} result file(s) merged into {JSON_PATH}")
         return 0
     if a.probe:
         print(json.dumps(probe(a.probe)))
@@ -643,12 +1031,12 @@ def main(argv=None) -> int:
             ap.error(f"unknown deck {a.run}: one of {', '.join(DECKS)}")
         if a.budget_gb is None:
             ap.error("--run needs --budget-gb")
-        run(a.run, a.budget_gb, tuple(a.extra_opts.split()))
+        run(a.run, a.budget_gb, tuple(a.extra_opts.split()), defer=a.defer)
         return 0
     texts = write()
     for name, d in DECKS.items():
         if d["style"] == "conforming":
-            n = conforming(STUDY_CASES[d["case"]], d["level_mm"])[1]
+            n = conforming(CASES[d["case"]], d["level_mm"])[1]
             print(f"{name:28s} {n['filaments']:>8} filaments, estimate {estimate_bytes(name, n['filaments']) / 1e9:.2f}"
                   " GB")
         else:

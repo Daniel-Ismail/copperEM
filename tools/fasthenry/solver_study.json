@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "note": "solver studies 1 and 2 (plate-field-solve, rulings R4.8 and R4.13): tools/fasthenry/solver_study.py and validation/solver_study.py write it; L in pH, peak resident memory in MB, wall seconds",
+ "note": "solver studies 1 and 2 (plate-field-solve, rulings R4.8 and R4.13) and the local gate's conforming references (ruling R4.17, FastHenry only): tools/fasthenry/solver_study.py and validation/solver_study.py write it; L in pH, peak resident memory in MB, wall seconds",
  "geometry": {
   "cases": {
    "study_p4": {
@@ -581,6 +581,1954 @@
       "C1"
      ]
     }
+   },
+   "path_plate_pad_p4_via_in2_body_c": {
+    "name": "path_plate_pad_p4_via_in2_body_c",
+    "kind": "path",
+    "what": "the local gate's conforming redrawing of path_plate_pad_p4_via_in2_body (ruling R4.17): its copper on a 14 x 5 mm board, every edge on a 0.2 mm lattice, with C1's body strip drawn: 1 mm wide at pad level on top of the F.Cu copper, insulated from it, from pad centre to pad centre, the port across a cut at its middle (tools/fasthenry/solver_study.py; rounded: ROUNDED)",
+    "stack": {
+     "t_mm": 0.035,
+     "gaps_mm": [
+      0.2,
+      0.2,
+      0.2
+     ]
+    },
+    "zones": [
+     [
+      "VDD",
+      "F.Cu",
+      0.0,
+      0.0,
+      14.0,
+      5.0
+     ],
+     [
+      "GND",
+      "In1.Cu",
+      0.0,
+      0.0,
+      14.0,
+      5.0
+     ],
+     [
+      "VDD",
+      "In2.Cu",
+      0.0,
+      0.0,
+      14.0,
+      5.0
+     ]
+    ],
+    "steer": [],
+    "holes": [
+     [
+      "F.Cu",
+      5.8,
+      1.8,
+      7.2,
+      3.2
+     ],
+     [
+      "In1.Cu",
+      2.0,
+      2.2,
+      2.8,
+      3.0
+     ],
+     [
+      "In1.Cu",
+      12.2,
+      3.2,
+      13.0,
+      4.0
+     ]
+    ],
+    "tracks": [],
+    "pads": [
+     [
+      "C1",
+      "1",
+      "VDD",
+      "F.Cu",
+      2.5,
+      2.5,
+      1.0,
+      1.0
+     ],
+     [
+      "C1",
+      "2",
+      "GND",
+      "F.Cu",
+      6.5,
+      2.5,
+      1.0,
+      1.0
+     ]
+    ],
+    "vias": [
+     [
+      "GND",
+      6.4,
+      2.2,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ],
+     [
+      "GND",
+      6.4,
+      2.8,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ],
+     [
+      "VDD",
+      2.4,
+      2.6,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In2.Cu"
+     ],
+     [
+      "VDD",
+      12.6,
+      3.6,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In2.Cu"
+     ]
+    ],
+    "shorts": [
+     [
+      12.6,
+      2.6,
+      0.3,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "ports": [
+     [
+      "C1",
+      [
+       "pad",
+       "C1",
+       "1"
+      ],
+      [
+       "pad",
+       "C1",
+       "2"
+      ]
+     ]
+    ],
+    "roles": {
+     "decaps": [
+      "C1"
+     ]
+    },
+    "body": "C1"
+   },
+   "path_plate_pad_p112_body_c": {
+    "name": "path_plate_pad_p112_body_c",
+    "kind": "path",
+    "what": "the local gate's conforming redrawing of path_plate_pad_p112_body (ruling R4.17): its copper on a 11.06 x 4.9 mm board, every edge on a 0.14 mm lattice, with C1's body strip drawn: 0.98 mm wide at pad level on top of the F.Cu copper, insulated from it, from pad centre to pad centre, the port across a cut at its middle (tools/fasthenry/solver_study.py; rounded: ROUNDED)",
+    "stack": {
+     "t_mm": 0.035,
+     "gaps_mm": [
+      0.2,
+      0.2,
+      0.2
+     ]
+    },
+    "zones": [
+     [
+      "VDD",
+      "F.Cu",
+      0.0,
+      0.0,
+      11.06,
+      4.9
+     ],
+     [
+      "GND",
+      "In1.Cu",
+      0.0,
+      0.0,
+      11.06,
+      4.9
+     ]
+    ],
+    "steer": [],
+    "holes": [
+     [
+      "F.Cu",
+      2.94,
+      1.82,
+      4.2,
+      3.08
+     ]
+    ],
+    "tracks": [],
+    "pads": [
+     [
+      "C1",
+      "1",
+      "VDD",
+      "F.Cu",
+      2.45,
+      2.45,
+      0.98,
+      0.98
+     ],
+     [
+      "C1",
+      "2",
+      "GND",
+      "F.Cu",
+      3.57,
+      2.45,
+      0.98,
+      0.98
+     ]
+    ],
+    "vias": [
+     [
+      "GND",
+      3.5,
+      2.24,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ],
+     [
+      "GND",
+      3.5,
+      2.66,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "shorts": [
+     [
+      9.66,
+      2.52,
+      0.3,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "ports": [
+     [
+      "C1",
+      [
+       "pad",
+       "C1",
+       "1"
+      ],
+      [
+       "pad",
+       "C1",
+       "2"
+      ]
+     ]
+    ],
+    "roles": {
+     "decaps": [
+      "C1"
+     ]
+    },
+    "body": "C1"
+   },
+   "path_plate_pad_p2_body_c": {
+    "name": "path_plate_pad_p2_body_c",
+    "kind": "path",
+    "what": "the local gate's conforming redrawing of path_plate_pad_p2_body (ruling R4.17): its copper on a 12 x 5 mm board, every edge on a 0.2 mm lattice, with C1's body strip drawn: 1 mm wide at pad level on top of the F.Cu copper, insulated from it, from pad centre to pad centre, the port across a cut at its middle (tools/fasthenry/solver_study.py; rounded: ROUNDED)",
+    "stack": {
+     "t_mm": 0.035,
+     "gaps_mm": [
+      0.2,
+      0.2,
+      0.2
+     ]
+    },
+    "zones": [
+     [
+      "VDD",
+      "F.Cu",
+      0.0,
+      0.0,
+      12.0,
+      5.0
+     ],
+     [
+      "GND",
+      "In1.Cu",
+      0.0,
+      0.0,
+      12.0,
+      5.0
+     ]
+    ],
+    "steer": [],
+    "holes": [
+     [
+      "F.Cu",
+      3.8,
+      1.8,
+      5.2,
+      3.2
+     ]
+    ],
+    "tracks": [],
+    "pads": [
+     [
+      "C1",
+      "1",
+      "VDD",
+      "F.Cu",
+      2.5,
+      2.5,
+      1.0,
+      1.0
+     ],
+     [
+      "C1",
+      "2",
+      "GND",
+      "F.Cu",
+      4.5,
+      2.5,
+      1.0,
+      1.0
+     ]
+    ],
+    "vias": [
+     [
+      "GND",
+      4.4,
+      2.2,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ],
+     [
+      "GND",
+      4.4,
+      2.8,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "shorts": [
+     [
+      10.6,
+      2.6,
+      0.3,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "ports": [
+     [
+      "C1",
+      [
+       "pad",
+       "C1",
+       "1"
+      ],
+      [
+       "pad",
+       "C1",
+       "2"
+      ]
+     ]
+    ],
+    "roles": {
+     "decaps": [
+      "C1"
+     ]
+    },
+    "body": "C1"
+   },
+   "path_plate_pad_p3_body_c": {
+    "name": "path_plate_pad_p3_body_c",
+    "kind": "path",
+    "what": "the local gate's conforming redrawing of path_plate_pad_p3_body (ruling R4.17): its copper on a 13 x 5 mm board, every edge on a 0.2 mm lattice, with C1's body strip drawn: 1 mm wide at pad level on top of the F.Cu copper, insulated from it, from pad centre to pad centre, the port across a cut at its middle (tools/fasthenry/solver_study.py; rounded: ROUNDED)",
+    "stack": {
+     "t_mm": 0.035,
+     "gaps_mm": [
+      0.2,
+      0.2,
+      0.2
+     ]
+    },
+    "zones": [
+     [
+      "VDD",
+      "F.Cu",
+      0.0,
+      0.0,
+      13.0,
+      5.0
+     ],
+     [
+      "GND",
+      "In1.Cu",
+      0.0,
+      0.0,
+      13.0,
+      5.0
+     ]
+    ],
+    "steer": [],
+    "holes": [
+     [
+      "F.Cu",
+      4.8,
+      1.8,
+      6.2,
+      3.2
+     ]
+    ],
+    "tracks": [],
+    "pads": [
+     [
+      "C1",
+      "1",
+      "VDD",
+      "F.Cu",
+      2.5,
+      2.5,
+      1.0,
+      1.0
+     ],
+     [
+      "C1",
+      "2",
+      "GND",
+      "F.Cu",
+      5.5,
+      2.5,
+      1.0,
+      1.0
+     ]
+    ],
+    "vias": [
+     [
+      "GND",
+      5.4,
+      2.2,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ],
+     [
+      "GND",
+      5.4,
+      2.8,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "shorts": [
+     [
+      11.6,
+      2.6,
+      0.3,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "ports": [
+     [
+      "C1",
+      [
+       "pad",
+       "C1",
+       "1"
+      ],
+      [
+       "pad",
+       "C1",
+       "2"
+      ]
+     ]
+    ],
+    "roles": {
+     "decaps": [
+      "C1"
+     ]
+    },
+    "body": "C1"
+   },
+   "path_plate_pad_p4_body_c": {
+    "name": "path_plate_pad_p4_body_c",
+    "kind": "path",
+    "what": "the local gate's conforming redrawing of path_plate_pad_p4_body (ruling R4.17): its copper on a 14 x 5 mm board, every edge on a 0.2 mm lattice, with C1's body strip drawn: 1 mm wide at pad level on top of the F.Cu copper, insulated from it, from pad centre to pad centre, the port across a cut at its middle (tools/fasthenry/solver_study.py; rounded: ROUNDED)",
+    "stack": {
+     "t_mm": 0.035,
+     "gaps_mm": [
+      0.2,
+      0.2,
+      0.2
+     ]
+    },
+    "zones": [
+     [
+      "VDD",
+      "F.Cu",
+      0.0,
+      0.0,
+      14.0,
+      5.0
+     ],
+     [
+      "GND",
+      "In1.Cu",
+      0.0,
+      0.0,
+      14.0,
+      5.0
+     ]
+    ],
+    "steer": [],
+    "holes": [
+     [
+      "F.Cu",
+      5.8,
+      1.8,
+      7.2,
+      3.2
+     ]
+    ],
+    "tracks": [],
+    "pads": [
+     [
+      "C1",
+      "1",
+      "VDD",
+      "F.Cu",
+      2.5,
+      2.5,
+      1.0,
+      1.0
+     ],
+     [
+      "C1",
+      "2",
+      "GND",
+      "F.Cu",
+      6.5,
+      2.5,
+      1.0,
+      1.0
+     ]
+    ],
+    "vias": [
+     [
+      "GND",
+      6.4,
+      2.2,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ],
+     [
+      "GND",
+      6.4,
+      2.8,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "shorts": [
+     [
+      12.6,
+      2.6,
+      0.3,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "ports": [
+     [
+      "C1",
+      [
+       "pad",
+       "C1",
+       "1"
+      ],
+      [
+       "pad",
+       "C1",
+       "2"
+      ]
+     ]
+    ],
+    "roles": {
+     "decaps": [
+      "C1"
+     ]
+    },
+    "body": "C1"
+   },
+   "path_mixed_rail_spokes_body_c": {
+    "name": "path_mixed_rail_spokes_body_c",
+    "kind": "path",
+    "what": "the local gate's conforming redrawing of path_mixed_rail_spokes_body (ruling R4.17): its copper on a 12 x 4.9 mm board, every edge on a 0.1 mm lattice, with C1's body strip drawn: 1.1 mm wide at pad level on top of the F.Cu copper, insulated from it, from pad centre to pad centre, the port across a cut at its middle (tools/fasthenry/solver_study.py; rounded: ROUNDED)",
+    "stack": {
+     "t_mm": 0.035,
+     "gaps_mm": [
+      0.2,
+      0.2,
+      0.2
+     ]
+    },
+    "zones": [
+     [
+      "VDD",
+      "F.Cu",
+      0.0,
+      0.0,
+      12.0,
+      4.9
+     ],
+     [
+      "GND",
+      "In1.Cu",
+      0.0,
+      0.0,
+      12.0,
+      4.9
+     ]
+    ],
+    "steer": [],
+    "holes": [
+     [
+      "F.Cu",
+      1.8,
+      1.8,
+      3.1,
+      3.1
+     ],
+     [
+      "F.Cu",
+      3.8,
+      1.8,
+      5.1,
+      3.1
+     ]
+    ],
+    "tracks": [
+     [
+      "VDD",
+      "F.Cu",
+      2.45,
+      2.9,
+      2.45,
+      3.2,
+      0.3
+     ],
+     [
+      "VDD",
+      "F.Cu",
+      2.45,
+      2.0,
+      2.45,
+      1.7,
+      0.3
+     ],
+     [
+      "VDD",
+      "F.Cu",
+      2.0,
+      2.45,
+      1.7,
+      2.45,
+      0.3
+     ],
+     [
+      "VDD",
+      "F.Cu",
+      2.9,
+      2.45,
+      3.2,
+      2.45,
+      0.3
+     ]
+    ],
+    "pads": [
+     [
+      "C1",
+      "1",
+      "VDD",
+      "F.Cu",
+      2.45,
+      2.45,
+      1.1,
+      1.1
+     ],
+     [
+      "C1",
+      "2",
+      "GND",
+      "F.Cu",
+      4.45,
+      2.45,
+      1.1,
+      1.1
+     ]
+    ],
+    "vias": [
+     [
+      "GND",
+      4.4,
+      2.2,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ],
+     [
+      "GND",
+      4.4,
+      2.7,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "shorts": [
+     [
+      10.5,
+      2.5,
+      0.3,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "ports": [
+     [
+      "C1",
+      [
+       "pad",
+       "C1",
+       "1"
+      ],
+      [
+       "pad",
+       "C1",
+       "2"
+      ]
+     ]
+    ],
+    "roles": {
+     "decaps": [
+      "C1"
+     ]
+    },
+    "body": "C1"
+   },
+   "local_p2_gap0p1_c": {
+    "name": "local_p2_gap0p1_c",
+    "kind": "path",
+    "what": "the local gate's conforming redrawing of local_p2_gap0p1 (ruling R4.17): its copper on a 12 x 5 mm board, every edge on a 0.1 mm lattice (tools/fasthenry/solver_study.py; rounded: ROUNDED) (held out)",
+    "stack": {
+     "t_mm": 0.035,
+     "gaps_mm": [
+      0.1,
+      0.2,
+      0.2
+     ]
+    },
+    "zones": [
+     [
+      "VDD",
+      "F.Cu",
+      0.0,
+      0.0,
+      12.0,
+      5.0
+     ],
+     [
+      "GND",
+      "In1.Cu",
+      0.0,
+      0.0,
+      12.0,
+      5.0
+     ]
+    ],
+    "steer": [],
+    "holes": [
+     [
+      "F.Cu",
+      3.9,
+      1.9,
+      5.1,
+      3.1
+     ]
+    ],
+    "tracks": [],
+    "pads": [
+     [
+      "C1",
+      "1",
+      "VDD",
+      "F.Cu",
+      2.5,
+      2.5,
+      1.0,
+      1.0
+     ],
+     [
+      "C1",
+      "2",
+      "GND",
+      "F.Cu",
+      4.5,
+      2.5,
+      1.0,
+      1.0
+     ]
+    ],
+    "vias": [
+     [
+      "GND",
+      4.5,
+      2.2,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ],
+     [
+      "GND",
+      4.5,
+      2.8,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "shorts": [
+     [
+      10.5,
+      2.5,
+      0.3,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "ports": [
+     [
+      "C1",
+      [
+       "pad",
+       "C1",
+       "1"
+      ],
+      [
+       "pad",
+       "C1",
+       "2"
+      ]
+     ]
+    ],
+    "roles": {
+     "decaps": [
+      "C1"
+     ]
+    }
+   },
+   "local_p2_gap0p1_body_c": {
+    "name": "local_p2_gap0p1_body_c",
+    "kind": "path",
+    "what": "the local gate's conforming redrawing of local_p2_gap0p1_body (ruling R4.17): its copper on a 12 x 5 mm board, every edge on a 0.1 mm lattice, with C1's body strip drawn: 1 mm wide at pad level on top of the F.Cu copper, insulated from it, from pad centre to pad centre, the port across a cut at its middle (tools/fasthenry/solver_study.py; rounded: ROUNDED) (held out)",
+    "stack": {
+     "t_mm": 0.035,
+     "gaps_mm": [
+      0.1,
+      0.2,
+      0.2
+     ]
+    },
+    "zones": [
+     [
+      "VDD",
+      "F.Cu",
+      0.0,
+      0.0,
+      12.0,
+      5.0
+     ],
+     [
+      "GND",
+      "In1.Cu",
+      0.0,
+      0.0,
+      12.0,
+      5.0
+     ]
+    ],
+    "steer": [],
+    "holes": [
+     [
+      "F.Cu",
+      3.9,
+      1.9,
+      5.1,
+      3.1
+     ]
+    ],
+    "tracks": [],
+    "pads": [
+     [
+      "C1",
+      "1",
+      "VDD",
+      "F.Cu",
+      2.5,
+      2.5,
+      1.0,
+      1.0
+     ],
+     [
+      "C1",
+      "2",
+      "GND",
+      "F.Cu",
+      4.5,
+      2.5,
+      1.0,
+      1.0
+     ]
+    ],
+    "vias": [
+     [
+      "GND",
+      4.5,
+      2.2,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ],
+     [
+      "GND",
+      4.5,
+      2.8,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "shorts": [
+     [
+      10.5,
+      2.5,
+      0.3,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "ports": [
+     [
+      "C1",
+      [
+       "pad",
+       "C1",
+       "1"
+      ],
+      [
+       "pad",
+       "C1",
+       "2"
+      ]
+     ]
+    ],
+    "roles": {
+     "decaps": [
+      "C1"
+     ]
+    },
+    "body": "C1"
+   },
+   "local_p2_gap0p4_c": {
+    "name": "local_p2_gap0p4_c",
+    "kind": "path",
+    "what": "the local gate's conforming redrawing of local_p2_gap0p4 (ruling R4.17): its copper on a 12 x 5 mm board, every edge on a 0.2 mm lattice (tools/fasthenry/solver_study.py; rounded: ROUNDED) (held out)",
+    "stack": {
+     "t_mm": 0.035,
+     "gaps_mm": [
+      0.4,
+      0.2,
+      0.2
+     ]
+    },
+    "zones": [
+     [
+      "VDD",
+      "F.Cu",
+      0.0,
+      0.0,
+      12.0,
+      5.0
+     ],
+     [
+      "GND",
+      "In1.Cu",
+      0.0,
+      0.0,
+      12.0,
+      5.0
+     ]
+    ],
+    "steer": [],
+    "holes": [
+     [
+      "F.Cu",
+      3.8,
+      1.8,
+      5.2,
+      3.2
+     ]
+    ],
+    "tracks": [],
+    "pads": [
+     [
+      "C1",
+      "1",
+      "VDD",
+      "F.Cu",
+      2.5,
+      2.5,
+      1.0,
+      1.0
+     ],
+     [
+      "C1",
+      "2",
+      "GND",
+      "F.Cu",
+      4.5,
+      2.5,
+      1.0,
+      1.0
+     ]
+    ],
+    "vias": [
+     [
+      "GND",
+      4.4,
+      2.2,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ],
+     [
+      "GND",
+      4.4,
+      2.8,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "shorts": [
+     [
+      10.6,
+      2.6,
+      0.3,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "ports": [
+     [
+      "C1",
+      [
+       "pad",
+       "C1",
+       "1"
+      ],
+      [
+       "pad",
+       "C1",
+       "2"
+      ]
+     ]
+    ],
+    "roles": {
+     "decaps": [
+      "C1"
+     ]
+    }
+   },
+   "local_p2_gap0p4_body_c": {
+    "name": "local_p2_gap0p4_body_c",
+    "kind": "path",
+    "what": "the local gate's conforming redrawing of local_p2_gap0p4_body (ruling R4.17): its copper on a 12 x 5 mm board, every edge on a 0.2 mm lattice, with C1's body strip drawn: 1 mm wide at pad level on top of the F.Cu copper, insulated from it, from pad centre to pad centre, the port across a cut at its middle (tools/fasthenry/solver_study.py; rounded: ROUNDED) (held out)",
+    "stack": {
+     "t_mm": 0.035,
+     "gaps_mm": [
+      0.4,
+      0.2,
+      0.2
+     ]
+    },
+    "zones": [
+     [
+      "VDD",
+      "F.Cu",
+      0.0,
+      0.0,
+      12.0,
+      5.0
+     ],
+     [
+      "GND",
+      "In1.Cu",
+      0.0,
+      0.0,
+      12.0,
+      5.0
+     ]
+    ],
+    "steer": [],
+    "holes": [
+     [
+      "F.Cu",
+      3.8,
+      1.8,
+      5.2,
+      3.2
+     ]
+    ],
+    "tracks": [],
+    "pads": [
+     [
+      "C1",
+      "1",
+      "VDD",
+      "F.Cu",
+      2.5,
+      2.5,
+      1.0,
+      1.0
+     ],
+     [
+      "C1",
+      "2",
+      "GND",
+      "F.Cu",
+      4.5,
+      2.5,
+      1.0,
+      1.0
+     ]
+    ],
+    "vias": [
+     [
+      "GND",
+      4.4,
+      2.2,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ],
+     [
+      "GND",
+      4.4,
+      2.8,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "shorts": [
+     [
+      10.6,
+      2.6,
+      0.3,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "ports": [
+     [
+      "C1",
+      [
+       "pad",
+       "C1",
+       "1"
+      ],
+      [
+       "pad",
+       "C1",
+       "2"
+      ]
+     ]
+    ],
+    "roles": {
+     "decaps": [
+      "C1"
+     ]
+    },
+    "body": "C1"
+   },
+   "local_p6_c": {
+    "name": "local_p6_c",
+    "kind": "path",
+    "what": "the local gate's conforming redrawing of local_p6 (ruling R4.17): its copper on a 16 x 5 mm board, every edge on a 0.2 mm lattice (tools/fasthenry/solver_study.py; rounded: ROUNDED) (held out)",
+    "stack": {
+     "t_mm": 0.035,
+     "gaps_mm": [
+      0.2,
+      0.2,
+      0.2
+     ]
+    },
+    "zones": [
+     [
+      "VDD",
+      "F.Cu",
+      0.0,
+      0.0,
+      16.0,
+      5.0
+     ],
+     [
+      "GND",
+      "In1.Cu",
+      0.0,
+      0.0,
+      16.0,
+      5.0
+     ]
+    ],
+    "steer": [],
+    "holes": [
+     [
+      "F.Cu",
+      7.8,
+      1.8,
+      9.2,
+      3.2
+     ]
+    ],
+    "tracks": [],
+    "pads": [
+     [
+      "C1",
+      "1",
+      "VDD",
+      "F.Cu",
+      2.5,
+      2.5,
+      1.0,
+      1.0
+     ],
+     [
+      "C1",
+      "2",
+      "GND",
+      "F.Cu",
+      8.5,
+      2.5,
+      1.0,
+      1.0
+     ]
+    ],
+    "vias": [
+     [
+      "GND",
+      8.4,
+      2.2,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ],
+     [
+      "GND",
+      8.4,
+      2.8,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "shorts": [
+     [
+      14.6,
+      2.6,
+      0.3,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "ports": [
+     [
+      "C1",
+      [
+       "pad",
+       "C1",
+       "1"
+      ],
+      [
+       "pad",
+       "C1",
+       "2"
+      ]
+     ]
+    ],
+    "roles": {
+     "decaps": [
+      "C1"
+     ]
+    }
+   },
+   "local_p6_body_c": {
+    "name": "local_p6_body_c",
+    "kind": "path",
+    "what": "the local gate's conforming redrawing of local_p6_body (ruling R4.17): its copper on a 16 x 5 mm board, every edge on a 0.2 mm lattice, with C1's body strip drawn: 1 mm wide at pad level on top of the F.Cu copper, insulated from it, from pad centre to pad centre, the port across a cut at its middle (tools/fasthenry/solver_study.py; rounded: ROUNDED) (held out)",
+    "stack": {
+     "t_mm": 0.035,
+     "gaps_mm": [
+      0.2,
+      0.2,
+      0.2
+     ]
+    },
+    "zones": [
+     [
+      "VDD",
+      "F.Cu",
+      0.0,
+      0.0,
+      16.0,
+      5.0
+     ],
+     [
+      "GND",
+      "In1.Cu",
+      0.0,
+      0.0,
+      16.0,
+      5.0
+     ]
+    ],
+    "steer": [],
+    "holes": [
+     [
+      "F.Cu",
+      7.8,
+      1.8,
+      9.2,
+      3.2
+     ]
+    ],
+    "tracks": [],
+    "pads": [
+     [
+      "C1",
+      "1",
+      "VDD",
+      "F.Cu",
+      2.5,
+      2.5,
+      1.0,
+      1.0
+     ],
+     [
+      "C1",
+      "2",
+      "GND",
+      "F.Cu",
+      8.5,
+      2.5,
+      1.0,
+      1.0
+     ]
+    ],
+    "vias": [
+     [
+      "GND",
+      8.4,
+      2.2,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ],
+     [
+      "GND",
+      8.4,
+      2.8,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "shorts": [
+     [
+      14.6,
+      2.6,
+      0.3,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "ports": [
+     [
+      "C1",
+      [
+       "pad",
+       "C1",
+       "1"
+      ],
+      [
+       "pad",
+       "C1",
+       "2"
+      ]
+     ]
+    ],
+    "roles": {
+     "decaps": [
+      "C1"
+     ]
+    },
+    "body": "C1"
+   },
+   "local_0402_relief_body_c": {
+    "name": "local_0402_relief_body_c",
+    "kind": "path",
+    "what": "the local gate's conforming redrawing of local_0402_relief_body (ruling R4.17): its copper on a 10.4 x 5 mm board, every edge on a 0.1 mm lattice, with C1's body strip drawn: 0.6 mm wide at pad level on top of the F.Cu copper, insulated from it, from pad centre to pad centre, the port across a cut at its middle (tools/fasthenry/solver_study.py; rounded: ROUNDED) (held out)",
+    "stack": {
+     "t_mm": 0.035,
+     "gaps_mm": [
+      0.2,
+      0.2,
+      0.2
+     ]
+    },
+    "zones": [
+     [
+      "VDD",
+      "F.Cu",
+      0.0,
+      0.0,
+      10.4,
+      5.0
+     ],
+     [
+      "GND",
+      "In1.Cu",
+      0.0,
+      0.0,
+      10.4,
+      5.0
+     ]
+    ],
+    "steer": [],
+    "holes": [
+     [
+      "F.Cu",
+      1.6,
+      2.1,
+      2.4,
+      2.9
+     ],
+     [
+      "F.Cu",
+      2.6,
+      2.1,
+      3.4,
+      2.9
+     ]
+    ],
+    "tracks": [
+     [
+      "VDD",
+      "F.Cu",
+      2.0,
+      2.7,
+      2.0,
+      3.0,
+      0.2
+     ],
+     [
+      "VDD",
+      "F.Cu",
+      2.0,
+      2.3,
+      2.0,
+      2.0,
+      0.2
+     ],
+     [
+      "VDD",
+      "F.Cu",
+      1.8,
+      2.5,
+      1.5,
+      2.5,
+      0.2
+     ],
+     [
+      "VDD",
+      "F.Cu",
+      2.2,
+      2.5,
+      2.5,
+      2.5,
+      0.2
+     ]
+    ],
+    "pads": [
+     [
+      "C1",
+      "1",
+      "VDD",
+      "F.Cu",
+      2.0,
+      2.5,
+      0.6,
+      0.6
+     ],
+     [
+      "C1",
+      "2",
+      "GND",
+      "F.Cu",
+      3.0,
+      2.5,
+      0.6,
+      0.6
+     ]
+    ],
+    "vias": [
+     [
+      "GND",
+      3.0,
+      2.5,
+      0.2,
+      0.4,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "shorts": [
+     [
+      9.0,
+      2.5,
+      0.3,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "ports": [
+     [
+      "C1",
+      [
+       "pad",
+       "C1",
+       "1"
+      ],
+      [
+       "pad",
+       "C1",
+       "2"
+      ]
+     ]
+    ],
+    "roles": {
+     "decaps": [
+      "C1"
+     ]
+    },
+    "body": "C1"
+   },
+   "pair_5_c": {
+    "name": "pair_5_c",
+    "kind": "path",
+    "what": "the local gate's conforming redrawing of pair_5 (ruling R4.17) (ruling R11.1's via pair, s / r = 5, R4.3): its copper on a 2.55 x 2.5 mm board, every edge on a 0.05 mm lattice (tools/fasthenry/solver_study.py; rounded: ROUNDED)",
+    "stack": {
+     "t_mm": 0.035,
+     "gaps_mm": [
+      0.1,
+      0.2,
+      0.2
+     ]
+    },
+    "zones": [
+     [
+      "GND",
+      "F.Cu",
+      0.0,
+      0.0,
+      2.55,
+      2.5
+     ],
+     [
+      "VDD",
+      "In1.Cu",
+      0.0,
+      0.0,
+      2.55,
+      2.5
+     ]
+    ],
+    "steer": [],
+    "holes": [
+     [
+      "F.Cu",
+      0.75,
+      0.85,
+      1.05,
+      0.9
+     ],
+     [
+      "F.Cu",
+      0.65,
+      0.9,
+      1.15,
+      0.95
+     ],
+     [
+      "F.Cu",
+      0.6,
+      0.95,
+      1.2,
+      1.0
+     ],
+     [
+      "F.Cu",
+      0.55,
+      1.0,
+      1.25,
+      1.1
+     ],
+     [
+      "F.Cu",
+      0.5,
+      1.1,
+      1.3,
+      1.4
+     ],
+     [
+      "F.Cu",
+      0.55,
+      1.4,
+      1.25,
+      1.5
+     ],
+     [
+      "F.Cu",
+      0.6,
+      1.5,
+      1.2,
+      1.55
+     ],
+     [
+      "F.Cu",
+      0.65,
+      1.55,
+      1.15,
+      1.6
+     ],
+     [
+      "F.Cu",
+      0.75,
+      1.6,
+      1.05,
+      1.65
+     ]
+    ],
+    "tracks": [],
+    "pads": [
+     [
+      "C1",
+      "1",
+      "VDD",
+      "F.Cu",
+      0.9,
+      1.25,
+      0.3,
+      0.3
+     ],
+     [
+      "C1",
+      "2",
+      "GND",
+      "F.Cu",
+      0.9,
+      0.825,
+      0.3,
+      0.05
+     ],
+     [
+      "C1",
+      "3",
+      "GND",
+      "F.Cu",
+      0.7,
+      0.875,
+      0.1,
+      0.05
+     ],
+     [
+      "C1",
+      "4",
+      "GND",
+      "F.Cu",
+      1.1,
+      0.875,
+      0.1,
+      0.05
+     ],
+     [
+      "C1",
+      "5",
+      "GND",
+      "F.Cu",
+      0.625,
+      0.925,
+      0.05,
+      0.05
+     ],
+     [
+      "C1",
+      "6",
+      "GND",
+      "F.Cu",
+      1.175,
+      0.925,
+      0.05,
+      0.05
+     ],
+     [
+      "C1",
+      "7",
+      "GND",
+      "F.Cu",
+      0.575,
+      0.975,
+      0.05,
+      0.05
+     ],
+     [
+      "C1",
+      "8",
+      "GND",
+      "F.Cu",
+      1.225,
+      0.975,
+      0.05,
+      0.05
+     ],
+     [
+      "C1",
+      "9",
+      "GND",
+      "F.Cu",
+      0.525,
+      1.05,
+      0.05,
+      0.1
+     ],
+     [
+      "C1",
+      "10",
+      "GND",
+      "F.Cu",
+      1.275,
+      1.05,
+      0.05,
+      0.1
+     ],
+     [
+      "C1",
+      "11",
+      "GND",
+      "F.Cu",
+      0.475,
+      1.25,
+      0.05,
+      0.3
+     ],
+     [
+      "C1",
+      "12",
+      "GND",
+      "F.Cu",
+      1.325,
+      1.25,
+      0.05,
+      0.3
+     ],
+     [
+      "C1",
+      "13",
+      "GND",
+      "F.Cu",
+      0.525,
+      1.45,
+      0.05,
+      0.1
+     ],
+     [
+      "C1",
+      "14",
+      "GND",
+      "F.Cu",
+      1.275,
+      1.45,
+      0.05,
+      0.1
+     ],
+     [
+      "C1",
+      "15",
+      "GND",
+      "F.Cu",
+      0.575,
+      1.525,
+      0.05,
+      0.05
+     ],
+     [
+      "C1",
+      "16",
+      "GND",
+      "F.Cu",
+      1.225,
+      1.525,
+      0.05,
+      0.05
+     ],
+     [
+      "C1",
+      "17",
+      "GND",
+      "F.Cu",
+      0.625,
+      1.575,
+      0.05,
+      0.05
+     ],
+     [
+      "C1",
+      "18",
+      "GND",
+      "F.Cu",
+      1.175,
+      1.575,
+      0.05,
+      0.05
+     ],
+     [
+      "C1",
+      "19",
+      "GND",
+      "F.Cu",
+      0.7,
+      1.625,
+      0.1,
+      0.05
+     ],
+     [
+      "C1",
+      "20",
+      "GND",
+      "F.Cu",
+      1.1,
+      1.625,
+      0.1,
+      0.05
+     ],
+     [
+      "C1",
+      "21",
+      "GND",
+      "F.Cu",
+      0.9,
+      1.675,
+      0.3,
+      0.05
+     ]
+    ],
+    "vias": [
+     [
+      "VDD",
+      0.9,
+      1.25,
+      0.25,
+      0.3,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "shorts": [
+     [
+      1.65,
+      1.25,
+      0.25,
+      "F.Cu",
+      "In1.Cu"
+     ]
+    ],
+    "ports": [
+     [
+      "C1",
+      [
+       "pad",
+       "C1",
+       "1"
+      ],
+      [
+       "pad",
+       "C1",
+       "2"
+      ]
+     ]
+    ],
+    "roles": {
+     "decaps": [
+      "C1"
+     ]
+    }
    }
   },
   "coarse_mm": 0.2,
@@ -602,7 +2550,109 @@
    "study_bridge gap": "6 mm (x 3.6 to 9.6) against the deck's 10 mm; the traces 8 mm long against 12 mm",
    "study_bridge pads": "C1's pads 0.4 x 0.4 mm at x 1.2 and 2.2 (1 mm apart, as the deck's) against the deck's 0.5 x 0.5 mm; the GND pad's clearance 0.2 mm against 0.1 mm (the plate between the VDD pad and the clearance 0.4 mm, as the deck's); the VDD pad's edge 1 mm from plate A's outer edge and the clearance's 1 mm from the gap, against the deck's 2.25 and 2.15 mm",
    "study_bridge short": "3.4 mm into plate B, 1 mm from its far edge, against the deck's 3.5 and 2.5 mm",
-   "study_bridge bcu_via": "(13.4, 0.6), 0.6 mm in from plate B's far corner under F.Cu B, against the deck's (6.5, -3.5), in In1's 1 mm past F.Cu B"
+   "study_bridge bcu_via": "(13.4, 0.6), 0.6 mm in from plate B's far corner under F.Cu B, against the deck's (6.5, -3.5), in In1's 1 mm past F.Cu B",
+   "path_plate_pad_p4_via_in2_body_c": "the deck frame shifted by (+7.5, +2.5) mm; board 14 x 5 mm (deck frame x -7.5 to 6.5, y -2.5 to 2.5) against the deck's 20 x 10 mm; the far short 6.1 mm beyond the GND pad's centre against the deck's 6 mm; the GND pad's F.Cu clearance 0.2 mm against the deck's 0.12 mm; the GND vias at (-1.1, -0.3), (-1.1, 0.3) in the deck frame against the deck's (-1, -0.25), (-1, 0.25); the far short at (5.1, 0.1) in the deck frame against the deck's (5, 0); the VDD vias at (-5.1, 0.1), (5.1, 1.1) in the deck frame against the deck's (-5, 0), (5, 1), in 0.8 mm square In1 clearances against the deck's 0.6 mm",
+   "path_plate_pad_p112_body_c": "the deck frame shifted by (+4.57, +2.45) mm; board 11.06 x 4.9 mm (deck frame x -4.57 to 6.49, y -2.45 to 2.45) against the deck's 20 x 10 mm; the far short 6.09 mm beyond the GND pad's centre against the deck's 6 mm; C1's pads 0.98 x 0.98 mm against the deck's 1 x 1 mm (the pitch between their centres the deck's, 1.12 mm); the GND pad's F.Cu clearance 0.14 mm against the deck's 0.12 mm; the GND vias at (-1.07, -0.21), (-1.07, 0.21) in the deck frame against the deck's (-1, -0.25), (-1, 0.25); the far short at (5.09, 0.07) in the deck frame against the deck's (5, 0); the body strip 0.98 mm wide (C1's pads) against the deck's 1 mm",
+   "path_plate_pad_p2_body_c": "the deck frame shifted by (+5.5, +2.5) mm; board 12 x 5 mm (deck frame x -5.5 to 6.5, y -2.5 to 2.5) against the deck's 20 x 10 mm; the far short 6.1 mm beyond the GND pad's centre against the deck's 6 mm; the GND pad's F.Cu clearance 0.2 mm against the deck's 0.12 mm; the GND vias at (-1.1, -0.3), (-1.1, 0.3) in the deck frame against the deck's (-1, -0.25), (-1, 0.25); the far short at (5.1, 0.1) in the deck frame against the deck's (5, 0)",
+   "path_plate_pad_p3_body_c": "the deck frame shifted by (+6.5, +2.5) mm; board 13 x 5 mm (deck frame x -6.5 to 6.5, y -2.5 to 2.5) against the deck's 20 x 10 mm; the far short 6.1 mm beyond the GND pad's centre against the deck's 6 mm; the GND pad's F.Cu clearance 0.2 mm against the deck's 0.12 mm; the GND vias at (-1.1, -0.3), (-1.1, 0.3) in the deck frame against the deck's (-1, -0.25), (-1, 0.25); the far short at (5.1, 0.1) in the deck frame against the deck's (5, 0)",
+   "path_plate_pad_p4_body_c": "the deck frame shifted by (+7.5, +2.5) mm; board 14 x 5 mm (deck frame x -7.5 to 6.5, y -2.5 to 2.5) against the deck's 20 x 10 mm; the far short 6.1 mm beyond the GND pad's centre against the deck's 6 mm; the GND pad's F.Cu clearance 0.2 mm against the deck's 0.12 mm; the GND vias at (-1.1, -0.3), (-1.1, 0.3) in the deck frame against the deck's (-1, -0.25), (-1, 0.25); the far short at (5.1, 0.1) in the deck frame against the deck's (5, 0)",
+   "path_mixed_rail_spokes_body_c": "the deck frame shifted by (+5.45, +2.45) mm; board 12 x 4.9 mm (deck frame x -5.45 to 6.55, y -2.45 to 2.45) against the deck's 20 x 10 mm; the far short 6.05 mm beyond the GND pad's centre against the deck's 6 mm; C1's pads 1.1 x 1.1 mm against the deck's 1 x 1 mm (the pitch between their centres the deck's, 2 mm); the GND pad's F.Cu clearance 0.1 mm against the deck's 0.12 mm; the GND vias at (-1.05, -0.25), (-1.05, 0.25) in the deck frame against the deck's (-1, -0.25), (-1, 0.25); the far short at (5.05, 0.05) in the deck frame against the deck's (5, 0); C1's VDD pad in a 1.3 x 1.3 mm hole of the F.Cu plate (a 0.1 mm ring) against the deck's 1.24 x 1.24 mm (0.12 mm), cut by four spokes 0.3 mm wide (the deck's) on the pad's axes, each from 0.45 to 0.75 mm from the pad's centre (round ends inside the pad and the plate) against the deck's spoke ends at 0.4, 0.75 mm from it; the body strip 1.1 mm wide (C1's pads) against the deck's 1 mm",
+   "local_p2_gap0p1_c": "the deck frame shifted by (+5.5, +2.5) mm; board 12 x 5 mm (deck frame x -5.5 to 6.5, y -2.5 to 2.5) against the deck's 20 x 10 mm; the far short 6 mm beyond the GND pad's centre against the deck's 6 mm; the GND pad's F.Cu clearance 0.1 mm against the deck's 0.12 mm; the GND vias at (-1, -0.3), (-1, 0.3) in the deck frame against the deck's (-1, -0.25), (-1, 0.25)",
+   "local_p2_gap0p1_body_c": "the deck frame shifted by (+5.5, +2.5) mm; board 12 x 5 mm (deck frame x -5.5 to 6.5, y -2.5 to 2.5) against the deck's 20 x 10 mm; the far short 6 mm beyond the GND pad's centre against the deck's 6 mm; the GND pad's F.Cu clearance 0.1 mm against the deck's 0.12 mm; the GND vias at (-1, -0.3), (-1, 0.3) in the deck frame against the deck's (-1, -0.25), (-1, 0.25)",
+   "local_p2_gap0p4_c": "the deck frame shifted by (+5.5, +2.5) mm; board 12 x 5 mm (deck frame x -5.5 to 6.5, y -2.5 to 2.5) against the deck's 20 x 10 mm; the far short 6.1 mm beyond the GND pad's centre against the deck's 6 mm; the GND pad's F.Cu clearance 0.2 mm against the deck's 0.12 mm; the GND vias at (-1.1, -0.3), (-1.1, 0.3) in the deck frame against the deck's (-1, -0.25), (-1, 0.25); the far short at (5.1, 0.1) in the deck frame against the deck's (5, 0)",
+   "local_p2_gap0p4_body_c": "the deck frame shifted by (+5.5, +2.5) mm; board 12 x 5 mm (deck frame x -5.5 to 6.5, y -2.5 to 2.5) against the deck's 20 x 10 mm; the far short 6.1 mm beyond the GND pad's centre against the deck's 6 mm; the GND pad's F.Cu clearance 0.2 mm against the deck's 0.12 mm; the GND vias at (-1.1, -0.3), (-1.1, 0.3) in the deck frame against the deck's (-1, -0.25), (-1, 0.25); the far short at (5.1, 0.1) in the deck frame against the deck's (5, 0)",
+   "local_p6_c": "the deck frame shifted by (+9.5, +2.5) mm; board 16 x 5 mm (deck frame x -9.5 to 6.5, y -2.5 to 2.5) against the deck's 20 x 10 mm; the far short 6.1 mm beyond the GND pad's centre against the deck's 6 mm; the GND pad's F.Cu clearance 0.2 mm against the deck's 0.12 mm; the GND vias at (-1.1, -0.3), (-1.1, 0.3) in the deck frame against the deck's (-1, -0.25), (-1, 0.25); the far short at (5.1, 0.1) in the deck frame against the deck's (5, 0)",
+   "local_p6_body_c": "the deck frame shifted by (+9.5, +2.5) mm; board 16 x 5 mm (deck frame x -9.5 to 6.5, y -2.5 to 2.5) against the deck's 20 x 10 mm; the far short 6.1 mm beyond the GND pad's centre against the deck's 6 mm; the GND pad's F.Cu clearance 0.2 mm against the deck's 0.12 mm; the GND vias at (-1.1, -0.3), (-1.1, 0.3) in the deck frame against the deck's (-1, -0.25), (-1, 0.25); the far short at (5.1, 0.1) in the deck frame against the deck's (5, 0)",
+   "local_0402_relief_body_c": "the deck frame shifted by (+4, +2.5) mm; board 10.4 x 5 mm (deck frame x -4 to 6.4, y -2.5 to 2.5) against the deck's 20 x 10 mm; the far short 6 mm beyond the GND pad's centre against the deck's 6 mm; C1's pads 0.6 x 0.6 mm against the deck's 0.59 x 0.64 mm (the pitch between their centres the deck's, 1 mm); the GND pad's F.Cu clearance 0.1 mm against the deck's 0.12 mm; C1's VDD pad in a 0.8 x 0.8 mm hole of the F.Cu plate (a 0.1 mm ring) against the deck's 0.83 x 0.88 mm (0.12 mm), cut by four spokes 0.2 mm wide (the deck's) on the pad's axes, each from 0.2 to 0.5 mm from the pad's centre (round ends inside the pad and the plate) against the deck's spoke ends at 0.295, 0.32, 0.415, 0.44 mm from it; the body strip 0.6 mm wide (C1's pads) against the deck's 0.64 mm",
+   "pair_5_c": "pair_5's 10 x 10 mm plates cropped to 2.55 x 2.5 mm, the port via at (0.9, 1.25) and the return via at (1.65, 1.25) (0.75 mm apart, as pair_5's), each 0.9 mm from its end of the board and 1.25 mm from its sides; the antipad (pair_5's radius 0.4 mm about the port via) the 208 cells of 0.05 mm whose centres lie within it, drawn as 9 rectangular holes of the F.Cu plate (a staircase against pair_5's circle); the ring contact (pair_5's: the near plate's mesh nodes within one mesh pitch, 0.05 mm, outside the antipad) the 48 cells whose centres lie between 0.4 and 0.45 mm of the port via, drawn as 20 rectangular GND pads of C1 (C1:2 to C1:21), tied together as the port's minus terminal, the same cells at every level; the port's plus terminal C1's VDD pad, 0.3 x 0.3 mm on F.Cu over the port via (its pad 0.3 mm, the barrel's outer diameter), against pair_5's via top (its strips joined at the near plate's top surface); the return via a short of the same barrel (drill 0.25 mm) F.Cu to In1, as pair_5's"
+  },
+  "levels_mm": {
+   "study_p4": [
+    0.2,
+    0.1,
+    0.05
+   ],
+   "study_p4_via_in2": [
+    0.2,
+    0.1,
+    0.05
+   ],
+   "study_spokes": [
+    0.2,
+    0.1,
+    0.05
+   ],
+   "study_bridge": [
+    0.2,
+    0.1,
+    0.05
+   ],
+   "path_plate_pad_p4_via_in2_body_c": [
+    0.2,
+    0.1,
+    0.05
+   ],
+   "path_plate_pad_p112_body_c": [
+    0.14,
+    0.07,
+    0.035
+   ],
+   "path_plate_pad_p2_body_c": [
+    0.2,
+    0.1,
+    0.05
+   ],
+   "path_plate_pad_p3_body_c": [
+    0.2,
+    0.1,
+    0.05
+   ],
+   "path_plate_pad_p4_body_c": [
+    0.2,
+    0.1,
+    0.05
+   ],
+   "path_mixed_rail_spokes_body_c": [
+    0.1,
+    0.05
+   ],
+   "local_p2_gap0p1_c": [
+    0.1,
+    0.05
+   ],
+   "local_p2_gap0p1_body_c": [
+    0.1,
+    0.05
+   ],
+   "local_p2_gap0p4_c": [
+    0.2,
+    0.1,
+    0.05
+   ],
+   "local_p2_gap0p4_body_c": [
+    0.2,
+    0.1,
+    0.05
+   ],
+   "local_p6_c": [
+    0.2,
+    0.1,
+    0.05
+   ],
+   "local_p6_body_c": [
+    0.2,
+    0.1,
+    0.05
+   ],
+   "local_0402_relief_body_c": [
+    0.1,
+    0.05
+   ],
+   "pair_5_c": [
+    0.05,
+    0.025,
+    0.0125
+   ]
   }
  },
  "fasthenry": {

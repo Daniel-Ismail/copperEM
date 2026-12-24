@@ -39,14 +39,16 @@ study = _driver()
 
 
 def board(name: str):
-    """(window Board, WindowSpec) of study case `name`, solved whole: test_local_cases._deck's construction."""
-    case = {"geometry": study.STUDY_CASES[name]}
+    """(window Board, WindowSpec) of study case `name`, solved whole: test_local_cases._deck's construction (the body
+    strip where the case draws one). A gate case's (tools/fasthenry/solver_study.py GATE_CASES) builds alike, for
+    Task 7: this file solves none (held out; its command line takes the study cases alone)."""
+    case = {"geometry": study.CASES[name]}
     brd, spec, cavs, every, _, islands = _path_ports(case)
     ports, _ = paths.find_reliefs(brd, spec, cavs, every[:len(case["geometry"]["ports"])], islands)
     shorts = tuple(window.Short((x * MM, y * MM), next(c.index for c in cavs if {c.upper, c.lower} == {la, lb}),
                                 drill / 2 * MM + PLATING_DEFAULT_M)
                    for x, y, drill, la, lb in case["geometry"]["shorts"])
-    return window.whole_board(path_board(case), spec, cavs, ports[0], False, shorts)
+    return window.whole_board(path_board(case), spec, cavs, ports[0], "body" in case["geometry"], shorts)
 
 
 def _available_bytes() -> float:

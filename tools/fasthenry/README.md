@@ -854,6 +854,51 @@ The study's own deck-style offsets (-4.5 to -7.0 % at fh_scale 1) have the same 
 (study_bridge), inside 5 %. path_mixed_rail_spokes (and path_rail_spokes_in_fill) and path_bridge_two_nets are
 reference-limited: their family references read low by about 4 %, as their drawing does on the study geometry.**
 
+## Conforming references of the local gate (`solver_study.py` `GATE_CASES`, ruling R4.17, plate-field-solve Task 2b)
+
+Task 7 scores the corrected 2D against FastHenry on LOCAL_BODY and the held-out decks. Their family decks read low
+where a pad lies on its plate (studies 1 and 2), so each path deck of them, and pair_5, is redrawn in the studies'
+conforming style as `<base>_c`: the study frame (the board's lower-left corner at 0), each (layer, net) one uniform
+plane with holes on the case's own coarsest lattice, every copper edge on it, every via and short centre at one of
+its vertices, the board cropped for memory (the same crop at every level), the body strip drawn as the family decks
+draw it (`make_cases.body_lines` on the pads' contact nodes). Each keeps its base's pitch between C1's pads and its
+stack (the cavity gap) exactly, its via in the pad, its spokes' count, width and axes; its GND pad's clearance and its
+relief's gap round to the lattice (within half a coarse cell of the deck's 0.12 mm). local_p2_gap0p1's 0.1 mm cavity
+sits on a 0.1 mm lattice, no coarser than its gap. Every rounded value and crop is in `ROUNDED["<base>_c"]`
+(`solver_study.json` "geometry" "rounded"); the levels are in "geometry" "levels_mm".
+
+Levels: three nested (cells halved) where the finest level's planning estimate fits 11 GB; else two, with FastHenry's
+order assumed 1 (`gate_extrapolation`; the studies measured 0.87 to 1.21): the 0.1 mm cases, whose third level
+(0.025 mm, about 1.0 to 1.1 M filaments) would need about 15 to 20 GB. Planning estimate (`planning_bytes`): 1.25 x
+the largest per-filament peak measured on the study case the copper is like (study_p4: 13.9 kB; study_p4_via_in2:
+17.9 kB; study_spokes, for the relief cases: 17.8 kB), at least 13 kB. Time: t = 1400 s x (filaments /
+550,000)^1.6, which the studies' measured runs fit within -3 to +18 % at 0.05 mm and -11 to +26 % at 0.1 mm.
+
+| Gate case | Board (mm) | Levels (mm) | Filaments | Planned peak (GB) | Planned minutes |
+|---|---|---|---|---|---|
+| path_plate_pad_p4_via_in2_body_c | 14 x 5 | 0.2 / 0.1 / 0.05 | 30,271 / 122,788 / 494,806 | 0.54 / 2.20 / 8.85 | 0.2 / 2.1 / 20 |
+| path_plate_pad_p112_body_c | 11.06 x 4.9 | 0.14 / 0.07 / 0.035 | 32,274 / 130,458 / 524,754 | 0.45 / 1.82 / 7.31 | 0.2 / 2.3 / 22 |
+| path_plate_pad_p2_body_c | 12 x 5 | 0.2 / 0.1 / 0.05 | 17,340 / 70,326 / 283,434 | 0.24 / 0.98 / 3.95 | 0.1 / 0.9 / 8.1 |
+| path_plate_pad_p3_body_c | 13 x 5 | 0.2 / 0.1 / 0.05 | 18,810 / 76,266 / 307,314 | 0.26 / 1.06 / 4.28 | 0.1 / 1.0 / 9.2 |
+| path_plate_pad_p4_body_c | 14 x 5 | 0.2 / 0.1 / 0.05 | 20,280 / 82,206 / 331,194 | 0.28 / 1.15 / 4.61 | 0.1 / 1.1 / 10 |
+| path_mixed_rail_spokes_body_c | 12 x 4.9 | 0.1 / 0.05 | 68,844 / 277,734 | 1.23 / 4.94 | 0.8 / 7.8 |
+| local_p2_gap0p1_c | 12 x 5 | 0.1 / 0.05 | 70,608 / 284,664 | 0.98 / 3.97 | 0.9 / 8.1 |
+| local_p2_gap0p1_body_c | 12 x 5 | 0.1 / 0.05 | 70,650 / 284,706 | 0.98 / 3.97 | 0.9 / 8.1 |
+| local_p2_gap0p4_c | 12 x 5 | 0.2 / 0.1 / 0.05 | 17,298 / 70,284 / 283,392 | 0.24 / 0.98 / 3.95 | 0.1 / 0.9 / 8.1 |
+| local_p2_gap0p4_body_c | 12 x 5 | 0.2 / 0.1 / 0.05 | 17,340 / 70,326 / 283,434 | 0.24 / 0.98 / 3.95 | 0.1 / 0.9 / 8.1 |
+| local_p6_c | 16 x 5 | 0.2 / 0.1 / 0.05 | 23,178 / 94,044 / 378,912 | 0.32 / 1.31 / 5.28 | 0.1 / 1.4 / 13 |
+| local_p6_body_c | 16 x 5 | 0.2 / 0.1 / 0.05 | 23,220 / 94,086 / 378,954 | 0.32 / 1.31 / 5.28 | 0.1 / 1.4 / 13 |
+| local_0402_relief_body_c | 10.4 x 5 | 0.1 / 0.05 | 61,090 / 246,346 | 1.09 / 4.39 | 0.7 / 6.5 |
+| pair_5_c | 2.55 x 2.5 | 0.05 / 0.025 / 0.0125 | 28,846 / 116,812 / 470,152 | 0.40 / 1.63 / 6.55 | 0.2 / 2.0 / 18 |
+
+The decks are tools/fasthenry/study/`<base>_c<p>`.inp, written and committed before any run (the held-out decks'
+provenance), checked by `validation/test_solver_study.py` (written deterministically; every edge on the coarsest
+lattice; the defining parameters kept; each builds as a Board through `validation/solver_study.board`, nothing solved
+on it). They run under `-c 300` (`CONFORMING_OPTS`), deferred (`--run DECK --budget-gb B --defer`: each run writes
+its own result file under out/fasthenry/study/results/), and one recorder merges them into `solver_study.json`
+(`--record`); `--status` prints each gate case's levels and extrapolation. No 2D or field-solver value is computed on
+a gate case before Task 7 scores them (held out).
+
 ## Where the JSON lives
 
 The engine has no other runtime data files. `mount_l_validated()` must work in a source checkout and in the
