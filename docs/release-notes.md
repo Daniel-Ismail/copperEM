@@ -8,8 +8,8 @@ says `NOT SIGNED OFF`, with the reason, whenever a result is not validated.
 - **Portable Windows version**: extract a zip and start CopperEM, without installing.
 - **Fixed**: when KiCad had started CopperEM on Windows, *Tools > Install* and *Remove KiCad plugin* failed because the plugin's
   folder was in use. After updating, start CopperEM from the Start menu once and choose *Tools > Install KiCad plugin…*.
-- The Windows installers no longer download anything: Microsoft's WebView2 is inside them, so they also work offline. That makes
-  them larger.
+- The Windows installers no longer download anything. CopperEM needs Microsoft's WebView2, which Windows 11 and most Windows 10
+  PCs have; when it is missing, CopperEM says so and shows the download link.
 - Windows now shows the publisher as Daniel Ismail. If you installed 0.1.0 into a folder of your own, uninstall it first.
 
 ### Install

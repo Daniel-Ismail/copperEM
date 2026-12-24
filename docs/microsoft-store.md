@@ -17,7 +17,9 @@ unsigned `.msix`. The test also runs Microsoft's Windows App Certification Kit o
 3. Open *Product identity* and copy *Package/Identity/Name*, *Package/Identity/Publisher* and *PublisherDisplayName* into
    `app/src-tauri/windows/store.json`. They are public values, not secrets. Merge that to `main`: the next `store-package`
    artifact is the one to upload.
-4. Fill in the submission: price *Free*, the category, the age rating questionnaire, a description and screenshots. Privacy policy:
+4. Fill in the submission: price *Free*, the category, the age rating questionnaire, a description and screenshots. Start the
+   description with *Requires the Microsoft Edge WebView2 Runtime, which is part of Windows 11* (policy 10.2.4: dependencies come
+   first), and mention that the KiCad link needs KiCad 10. Privacy policy:
    `https://copperem.com/privacy/` (Store policy 10.5.1 asks every desktop app for one). The page must be online.
 5. `runFullTrust` needs a reason. For example: *CopperEM is a desktop application (Win32) that runs its solver as a separate local
    process and reads the board files the user opens.*
@@ -33,13 +35,17 @@ does not take a zip, so the portable version only shares the files. "CI" means a
 | Rule | Store `.msix` | `.exe` | `.msi` | Portable |
 |---|---|---|---|---|
 | Signed by a trusted authority | the Store signs it | **no** | **no** | **no** |
-| Nothing is downloaded during setup | yes | yes, WebView2 is inside | yes, WebView2 is inside | no setup |
+| Nothing is downloaded during setup | yes | yes | yes | no setup |
 | Installs silently | yes (CI) | yes, `/S` (CI) | yes, `/qn` (CI) | no setup |
 | Installs without administrator rights | yes | yes, per user | no, Windows asks | yes |
 | Name, version and publisher in Settings > Apps, and a Start menu entry | yes | yes (CI) | yes (CI) | none |
 | Uninstalls cleanly | yes (CI) | yes (CI) | yes (CI) | delete the folder (CI) |
-| No other software, drivers or services | yes | yes, except WebView2 | yes, except WebView2 | yes |
+| No other software, drivers or services | yes | yes | yes | yes |
 | Passes the Windows App Certification Kit | yes (CI) | the kit tests packages only | the kit tests packages only | the kit tests packages only |
+
+CopperEM needs Microsoft's WebView2. The installers used to download it when it was missing, which the Store does not allow, and
+including it makes each of them about 300 MB larger. So they leave it alone (`webviewInstallMode: skip`): Windows 11 and most
+Windows 10 PCs have it, and on the others CopperEM shows a message with the download link when it starts.
 
 The missing signature needs a paid certificate, so the `.exe` and `.msi` cannot be submitted to the Store and show the SmartScreen
 warning outside it. Everything else is in place for the day there is one. Uninstalling the `.exe` or `.msi` version keeps the

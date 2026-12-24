@@ -39,7 +39,7 @@ if (-not $msi -and -not $zip) {
 }
 
 # What Windows shows in Settings > Apps, and the Start menu entry: Store certification looks for both.
-function Entry { @(Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' |
+function Entry { @(Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue |
   Where-Object { $_.PSObject.Properties['DisplayName'] -and $_.DisplayName -eq 'CopperEM' }) }
 function Shortcuts { @(Get-ChildItem "$env:APPDATA\Microsoft\Windows\Start Menu", "$env:ProgramData\Microsoft\Windows\Start Menu" -Recurse -Filter 'CopperEM*.lnk') }
 if (-not $zip) {
