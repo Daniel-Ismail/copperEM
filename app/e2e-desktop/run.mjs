@@ -268,8 +268,9 @@ async function main() {
   snapshot()
 
   try {
-    await step('1. launch: status bar Ready with engine 0.1.0', async () => {
-      await waitFor('Ready · engine 0.1.0', async () => /Ready · engine 0\.1\.0/.test(await statusText()), 60_000)
+    await step('1. launch: status bar Ready with the engine version', async () => {
+      const ready = `Ready · engine ${JSON.parse(readFileSync(join(app, 'package.json'), 'utf8')).version}`
+      await waitFor(ready, async () => (await statusText()).includes(ready), 60_000)
       await shot('1-ready')
     })
 

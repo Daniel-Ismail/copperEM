@@ -22,6 +22,20 @@ function Page([string]$what, [string]$argument = '') {
   $r
 }
 
+# Microsoft's own pre-submission check. Its one optional finding is about Windows in S mode: CopperEM starts its engine.
+$kit = "${env:ProgramFiles(x86)}\Windows Kits\10\App Certification Kit\appcert.exe"
+$report = Join-Path ([IO.Path]::GetTempPath()) 'copperem-certification.xml'
+& $kit reset | Out-Null
+& $kit test -appxpackagepath (Resolve-Path $Msix).Path -reportoutputpath $report | Select-Object -Last 1
+$result = ([xml](Get-Content $report -Raw)).REPORT
+foreach ($test in $result.SelectNodes('//TEST')) {
+  if ($test.RESULT.InnerText -eq 'PASS') { continue }
+  "  $($test.RESULT.InnerText) (optional: $($test.OPTIONAL)): $($test.NAME)"
+  $test.SelectNodes('.//MESSAGE') | Select-Object -First 10 | ForEach-Object { "    $($_.TEXT)" }
+}
+if ($result.OVERALL_RESULT -ne 'PASS') { throw "the Windows App Certification Kit says $($result.OVERALL_RESULT)" }
+'smoke: the Windows App Certification Kit passes the package'
+
 # Windows installs only signed packages: sign a copy with a certificate made here, as the Store does with its own.
 $work = New-Item -ItemType Directory (Join-Path $env:USERPROFILE 'copperem-msix-smoke')
 $file = Join-Path $work 'CopperEM.msix'

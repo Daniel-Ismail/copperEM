@@ -38,6 +38,21 @@ if (-not $msi -and -not $zip) {
   'smoke: an update replaces the whole engine'
 }
 
+# What Windows shows in Settings > Apps, and the Start menu entry: Store certification looks for both.
+function Entry { @(Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' |
+  Where-Object { $_.PSObject.Properties['DisplayName'] -and $_.DisplayName -eq 'CopperEM' }) }
+function Shortcuts { @(Get-ChildItem "$env:APPDATA\Microsoft\Windows\Start Menu", "$env:ProgramData\Microsoft\Windows\Start Menu" -Recurse -Filter 'CopperEM*.lnk') }
+if (-not $zip) {
+  $conf = Get-Content (Join-Path $PSScriptRoot '..\..\app\src-tauri\tauri.conf.json') -Raw | ConvertFrom-Json
+  $entry = Entry
+  if ($entry.Count -ne 1) { throw "expected one entry in Settings > Apps, found $($entry.Count)" }
+  if ($entry[0].DisplayVersion -ne $conf.version) { throw "Settings > Apps shows version $($entry[0].DisplayVersion)" }
+  if ($entry[0].Publisher -ne $conf.bundle.publisher) { throw "Settings > Apps shows publisher $($entry[0].Publisher)" }
+  if (-not $entry[0].UninstallString) { throw 'Settings > Apps has no uninstall command' }
+  if (-not (Shortcuts)) { throw 'no Start menu entry' }
+  "smoke: Settings > Apps shows CopperEM $($entry[0].DisplayVersion) by $($entry[0].Publisher), and the Start menu has it"
+}
+
 & $engine selftest
 if ($LASTEXITCODE -ne 0) { throw 'the engine self-test failed' }
 'smoke: engine self-test passed'
@@ -66,7 +81,8 @@ else {
   Run (Join-Path $dir 'uninstall.exe') '/S'
   # the NSIS uninstaller continues in a copy of itself
   $deadline = (Get-Date).AddSeconds(60)
-  while ((Test-Path $engine) -and (Get-Date) -lt $deadline) { Start-Sleep 1 }
+  while ((Test-Path $dir) -and (Get-Date) -lt $deadline) { Start-Sleep 1 }
 }
-if (Test-Path $engine) { throw 'the uninstaller left the engine behind' }
+if (Test-Path $dir) { Get-ChildItem $dir -Recurse | Out-Host; throw "the uninstaller left $dir behind" }
+if (-not $zip -and ((Entry) -or (Shortcuts))) { throw 'the uninstaller left its entry in Settings > Apps or the Start menu' }
 'smoke: uninstalled'

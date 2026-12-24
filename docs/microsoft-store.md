@@ -7,7 +7,7 @@ An `.exe` or `.msi` in the Store would still need our own certificate, and so wo
 CI builds the package on every change (`tools/release/msix_windows.ps1`) and tests it (`smoke_msix.ps1`): it signs a copy with a
 throwaway certificate, installs it, runs the engine self-test inside the package, installs the KiCad plugin, passes hand-offs from
 the plugin's launcher to the app and uninstalls everything. The artifact `store-package` of the `ci` or `release` run holds the
-unsigned `.msix`. It is not on the GitHub Release, because Windows does not install it before the Store has signed it.
+unsigned `.msix`. The test also runs Microsoft's Windows App Certification Kit on it. It is not on the GitHub Release, because Windows does not install it before the Store has signed it.
 
 ## First submission (account owner only)
 
@@ -22,6 +22,28 @@ unsigned `.msix`. It is not on the GitHub Release, because Windows does not inst
 5. `runFullTrust` needs a reason. For example: *CopperEM is a desktop application (Win32) that runs its solver as a separate local
    process and reads the board files the user opens.*
 6. Upload the `.msix` and submit it for certification.
+
+## How our Windows files meet the Store's rules
+
+The rules for [MSIX](https://learn.microsoft.com/en-us/windows/apps/publish/publish-your-app/msix/app-package-requirements) and for
+[`.exe` and `.msi`](https://learn.microsoft.com/en-us/windows/apps/publish/publish-your-app/msi/app-package-requirements), with the
+[certification tests](https://learn.microsoft.com/en-us/windows/apps/publish/publish-your-app/msi/app-certification-process). The Store
+does not take a zip, so the portable version only shares the files. "CI" means a smoke test fails when it stops being true.
+
+| Rule | Store `.msix` | `.exe` | `.msi` | Portable |
+|---|---|---|---|---|
+| Signed by a trusted authority | the Store signs it | **no** | **no** | **no** |
+| Nothing is downloaded during setup | yes | yes, WebView2 is inside | yes, WebView2 is inside | no setup |
+| Installs silently | yes (CI) | yes, `/S` (CI) | yes, `/qn` (CI) | no setup |
+| Installs without administrator rights | yes | yes, per user | no, Windows asks | yes |
+| Name, version and publisher in Settings > Apps, and a Start menu entry | yes | yes (CI) | yes (CI) | none |
+| Uninstalls cleanly | yes (CI) | yes (CI) | yes (CI) | delete the folder (CI) |
+| No other software, drivers or services | yes | yes, except WebView2 | yes, except WebView2 | yes |
+| Passes the Windows App Certification Kit | yes (CI) | the kit tests packages only | the kit tests packages only | the kit tests packages only |
+
+The missing signature needs a paid certificate, so the `.exe` and `.msi` cannot be submitted to the Store and show the SmartScreen
+warning outside it. Everything else is in place for the day there is one. Uninstalling the `.exe` or `.msi` version keeps the
+settings in `%LOCALAPPDATA%\dev.copperem.app`; the `.exe` version's uninstaller has a box that deletes them.
 
 ## What differs from the installers
 
