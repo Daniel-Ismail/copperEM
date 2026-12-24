@@ -35,6 +35,8 @@ The portable zip is unpacked from the finished `.msi` (`tools/release/portable_w
 portable in the sense of "no installation": settings stay in `%LOCALAPPDATA%\dev.copperem.app`, shared with an installed version.
 It does not avoid the SmartScreen warning, because Windows marks files extracted from a downloaded zip as downloaded too.
 
+The same run builds the Microsoft Store package, which is submitted by hand: see [`microsoft-store.md`](microsoft-store.md).
+
 The two source archives are a licence condition (LGPL-2.1 section 4), not a courtesy: keep them on the release as long as the
 installers are there.
 

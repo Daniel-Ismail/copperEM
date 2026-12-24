@@ -25,7 +25,8 @@ bar and the Solver log only.
 
 The add-on folder holds `plugin.json`, the button's icons, a small launcher program (`copperem-kicad`,
 `copperem-kicad.exe` on Windows) and `launch.json`, which says which CopperEM to start. If you move, reinstall or
-update CopperEM, install the plugin again. A plugin installed by a CopperEM older than this version hands off through
+update CopperEM, install the plugin again (not after an update from the Microsoft Store: Windows keeps the Store version's
+start command at one path). A plugin installed by a CopperEM older than this version hands off through
 the roaming app data folder on Windows, which CopperEM no longer reads: install the plugin again after updating.
 
 ## Open in CopperEM
