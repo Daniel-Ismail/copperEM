@@ -8,12 +8,13 @@ says `NOT SIGNED OFF`, with the reason, whenever a result is not validated.
 | System | File |
 |---|---|
 | Windows 10 and 11 | `CopperEM_*_x64-setup.exe` (or the `.msi` for managed PCs) |
+| Windows, without installing | `CopperEM_*_x64-portable.zip`: extract the whole zip, then start `CopperEM.exe` |
 | Ubuntu 22.04+, Debian 12+ | `CopperEM_*_amd64.deb` |
 | Other 64-bit Linux | `CopperEM_*_amd64.AppImage` (needs FUSE 2) |
 
-The installers are **not code-signed yet**, so Windows may show "Windows protected your PC". Compare the file's SHA-256 with
-`SHA256SUMS.txt` first (`Get-FileHash <file>` in PowerShell, `sha256sum <file>` on Linux), then choose *More info* and
-*Run anyway*.
+The Windows files are **not code-signed yet**, the portable version included, so Windows may show "Windows
+protected your PC". Compare the file's SHA-256 with `SHA256SUMS.txt` first (`Get-FileHash <file>` in PowerShell,
+`sha256sum <file>` on Linux), then choose *More info* and *Run anyway*.
 
 For the KiCad 10 plugin, start CopperEM and choose *Tools > Install KiCad plugin…*.
 

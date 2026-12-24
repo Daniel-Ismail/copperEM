@@ -115,6 +115,11 @@ jobs:
       - name: Installers
         working-directory: app
         run: npm run tauri build -- --bundles nsis,msi
+      - name: Portable version
+        shell: pwsh
+        run: >-
+          tools/release/portable_windows.ps1 (Get-Item app/src-tauri/target/release/bundle/msi/*.msi).FullName
+          "app/src-tauri/target/release/bundle/portable/CopperEM_$(python tools/release/check_version.py)_x64-portable.zip"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: installers-windows
@@ -122,6 +127,7 @@ jobs:
           path: |
             app/src-tauri/target/release/bundle/msi/*.msi
             app/src-tauri/target/release/bundle/nsis/*-setup.exe
+            app/src-tauri/target/release/bundle/portable/*.zip
           if-no-files-found: error
           compression-level: 0
 
@@ -153,7 +159,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        kind: [exe, msi]
+        kind: [exe, msi, zip]
     name: smoke (windows, ${{ matrix.kind }})
     runs-on: windows-latest
     steps:
