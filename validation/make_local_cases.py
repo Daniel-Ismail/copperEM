@@ -21,7 +21,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import resource
 import sys
 import time
 from pathlib import Path
@@ -55,6 +54,10 @@ def _pc(v: float | None) -> str:
 
 
 def _peak_mb() -> int:
+    try:
+        import resource  # Unix only: imported here so that Windows can import this file
+    except ImportError as e:
+        raise RuntimeError("FastHenry recording runs on Linux or macOS only") from e
     return int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // 1024)
 
 

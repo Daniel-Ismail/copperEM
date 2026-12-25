@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
-import resource
 import sys
 import time
 from pathlib import Path
@@ -61,6 +60,10 @@ def _available_bytes() -> float:
 def solve(name: str, g_mm: float, budget_gb: float) -> dict:
     """field_solve of case `name` at pitch g_mm (two-level preconditioner, RESID_TOL), recorded. Refused before it
     starts where peak_bytes' estimate passes budget_gb or the memory available."""
+    try:
+        import resource  # Unix only: imported here so that Windows can import this file
+    except ImportError as e:
+        raise RuntimeError("FastHenry recording runs on Linux or macOS only") from e
     t0 = time.time()
     wb, ws = board(name)
     built = time.time() - t0

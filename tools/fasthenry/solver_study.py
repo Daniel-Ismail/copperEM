@@ -54,13 +54,11 @@ never write the JSON at once. FastHenry runs in OUT/<deck>/, its output in OUT/<
 from __future__ import annotations
 
 import argparse
-import fcntl
 import importlib.util
 import json
 import math
 import os
 import re
-import resource
 import subprocess
 import sys
 import time
@@ -637,6 +635,10 @@ def fh_opts(name: str) -> tuple[str, ...]:
 def _update(change) -> None:
     """change(doc) applied to JSON_PATH under an exclusive lock (the FastHenry and field runs write the same file),
     the geometry kept current."""
+    try:
+        import fcntl  # Unix only: imported here so that Windows can import this file
+    except ImportError as e:
+        raise RuntimeError("FastHenry recording runs on Linux or macOS only") from e
     OUT.mkdir(parents=True, exist_ok=True)
     lock = OUT / "solver_study.lock"  # out/ is not committed
     with open(lock, "w") as fh:
@@ -735,7 +737,17 @@ def _rss_kb(pid: int) -> int:
     return 0
 
 
+def _resource():
+    """The resource module (Unix only: imported on use so that Windows can import this file)."""
+    try:
+        import resource
+    except ImportError as e:
+        raise RuntimeError("FastHenry recording runs on Linux or macOS only") from e
+    return resource
+
+
 def _limit() -> None:
+    resource = _resource()
     resource.setrlimit(resource.RLIMIT_AS, (AS_LIMIT_KB * 1024, AS_LIMIT_KB * 1024))
 
 
@@ -760,6 +772,7 @@ def _start(name: str, extra: tuple[str, ...] = ()) -> tuple[subprocess.Popen, Pa
         f.unlink()
     (work / "case.inp").write_text(_deck_file(name).read_text())
     log = OUT / f"{tag}.log"
+    _resource()  # here, not only in _limit: Windows refuses preexec_fn with an error of its own
     with open(log, "w") as out:
         proc = subprocess.Popen([str(mc.BINARY), "case.inp", *fh_opts(name), *extra], cwd=work, stdout=out,
                                 stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,

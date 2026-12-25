@@ -14,6 +14,7 @@ geometry.
 from __future__ import annotations
 
 import json
+import sys
 from itertools import pairwise
 
 import numpy as np
@@ -334,6 +335,7 @@ def test_two_level_extrapolation_assumes_order_one():
     assert two == {"levels": [100.0, 90.0], "order": 1.0, "order_assumed": True, "value": 80.0, "bracket": None}
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="FastHenry recording runs on Linux or macOS only (fcntl lock)")
 def test_results_are_merged_by_one_recorder(tmp_path, monkeypatch):
     """A deferred run writes its entry to a result file of its own (OUT/results/<key>.json), never the JSON;
     record_results, one process, merges every result file into the JSON (each entry at its key, the geometry
