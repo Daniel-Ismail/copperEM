@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import math
+import sys
 import threading
 import time
 from dataclasses import replace
@@ -161,21 +162,20 @@ def test_run_stops_on_ringdown(fake, tmp_path, monkeypatch, quick):
 
 
 class FakeClock:
-    """runner._clock for the time-limit tests: a fake time that moves `step` s at every reading of the thread that runs
-    the check. The runner reads it at every poll of a run (about every 50 ms), so a limit of minutes passes in about a
-    second of real time whatever the machine's speed, and the bounds below hold exactly in fake time (Task 20a's
-    review, Minor 10: real 1.5-4 s budgets with +-0.3-1 s tolerances could flake on CI). A reading of another thread
-    (the reader of openEMS's output, at every progress line) does not move it: a stalled machine hands over many lines
-    between two polls, which would count as minutes that never passed."""
+    """runner._clock for the time-limit tests: a fake time that moves `step` s at every reading but those of the threads
+    that read openEMS's output. The runner reads it at every poll of a run (about every 50 ms), so a limit of minutes
+    passes in about a second of real time whatever the machine's speed, and the bounds below hold exactly in fake time
+    (Task 20a's review, Minor 10: real 1.5-4 s budgets with +-0.3-1 s tolerances could flake on CI). The output's
+    readers (runner._run_child's `pump` threads, at every progress line) do not move it: a stalled machine hands over
+    many lines between two polls, which would count as minutes that never passed."""
 
     def __init__(self, step: float = 5.0, start: float = 1000.0):
         self.t, self.step = start, step
-        self._runs = threading.get_ident()
         self._lock = threading.Lock()
 
     def __call__(self) -> float:
         with self._lock:
-            if threading.get_ident() == self._runs:
+            if not threading.current_thread().name.endswith("(pump)"):  # Python names a thread by its target
                 self.t += self.step
             return self.t
 
@@ -195,6 +195,19 @@ def clock(monkeypatch):
     monkeypatch.setattr(runner, "ABORT_GRACE_S", 30.0)
     monkeypatch.setattr(runner, "POST_S", 20.0)
     return c
+
+
+def test_the_fake_clock_stands_still_for_openems_output(tmp_path):
+    """FakeClock moves for the thread that runs a check, whichever it is, and not for the lines openEMS prints: a
+    burst of them between two polls leaves the time limit's tests as they are."""
+    c, read = FakeClock(), []
+    cmd = [sys.executable, "-c", "for k in range(50): print(k)"]
+    rc, _out, _err = runner._run_child(cmd, tmp_path, threading.Event(), lambda _line: read.append(c()), None, None)
+    assert rc == 0 and len(read) == 50 and c.now() == 1000.0
+    worker = threading.Thread(target=c)
+    worker.start()
+    worker.join()
+    assert c.now() == 1005.0 and c() == 1010.0
 
 
 def test_run_stopped_by_its_share_of_the_time_limit(fake, tmp_path, monkeypatch, quick, clock):
