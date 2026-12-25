@@ -25,4 +25,7 @@ answer suggested from the board and the reason for it.
    rail at a time.
 3. Looking currents up in datasheets: needs the datasheet reader planned for a later milestone.
 
-**Not included.** Solving every rail in one run, and hints in the existing form.
+**Labels and hints.** Fields carry the professional term (Source, Sinks, Impedance port); an `i` beside each explains what it is, what
+to enter and an example. Analysis setup and the window share the texts (`app/src/panels/hints.ts`).
+
+**Not included.** Solving every rail in one run.

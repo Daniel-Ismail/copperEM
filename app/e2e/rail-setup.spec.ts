@@ -29,7 +29,7 @@ test('a board without a project: the guided setup makes a rail that solves', asy
   await expect(dialog.getByRole('button', { name: 'Add rail' })).toBeDisabled()
   await dialog.getByLabel('U1 current A').fill('9')
   await dialog.getByLabel('U5 current A').fill('2500m')
-  await expect(dialog.getByLabel('Impedance port')).toHaveValue('U1')
+  await expect(dialog.getByRole('combobox', { name: 'Impedance port' })).toHaveValue('U1')
   await page.screenshot({ path: 'test-results/rail-setup/demo.png' })
   await noPageScroll(page)
   await dialog.getByRole('button', { name: 'Add +0V85_CORE' }).click()

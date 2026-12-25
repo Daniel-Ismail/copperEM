@@ -3,6 +3,8 @@ import { useShallow } from 'zustand/react/shallow'
 import type { RailSuggestion, RailSuggestions } from '../engine/types'
 import { eng } from '../format'
 import { useApp, useAppStore } from '../store/context'
+import { Hint } from './Hint'
+import type { HintKey } from './hints'
 import { activeLoads, draftOf, loadsOf, missing, parseCurrent, parseVoltage, portOf, setupOf, type RailDraft } from './railSetup'
 
 const input = {
@@ -65,7 +67,7 @@ function Dialog() {
       }}>
         <div id={titleId} className="ph" style={{ height: 30, flex: '0 0 30px' }}>Set up rails for me</div>
         <div style={{ ...help, padding: '8px 14px', borderBottom: '1px solid var(--line)' }}>
-          Pick a supply, check the suggestions from your board, and enter the load currents. Set up only the supplies you want to analyse.
+          Pick a supply, check the suggestions from your board, and enter the load currents. Set up only the supplies you want to analyse. Point at an i for an explanation.
         </div>
         {error !== null ? <div role="alert" style={{ flex: '1 1 0', padding: 14, color: 'var(--fail-text)', whiteSpace: 'normal' }}>{`The board could not be read for suggestions: ${error}`}</div>
           : !found ? <div role="status" style={{ flex: '1 1 0', padding: 14, color: 'var(--muted)' }}>Reading the board…</div>
@@ -135,32 +137,22 @@ function NoRails({ found }: { found: RailSuggestions }) {
   )
 }
 
-/** One question in plain words, with the professional term beside it. */
-function Step({ n, title, term, done, children }: { n: number; title: string; term: string; done: boolean; children: ReactNode }) {
+/** One field group: the professional term, its hint, and in a few words what is wanted. */
+function Step({ n, title, ask, hint, done, children }: { n: number; title: string; ask: string; hint: HintKey; done: boolean; children: ReactNode }) {
   return (
-    <section aria-label={title} style={{ display: 'flex', gap: 10 }}>
+    <section aria-label={`Step ${n}`} style={{ display: 'flex', gap: 10 }}>
       <span aria-hidden="true" data-done={done || undefined} style={{
         flex: '0 0 18px', height: 18, borderRadius: 9, fontSize: 10.5, lineHeight: '18px', textAlign: 'center',
         background: done ? '#23402B' : '#2F4A66', color: done ? 'var(--ok)' : '#EAF4FF',
       }}>{done ? '✓' : n}</span>
       <div style={{ flex: '1 1 0', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 5 }}>
-        <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, fontSize: 12, lineHeight: '18px' }}>
-          <span style={{ color: 'var(--text)', fontWeight: 600 }}>{title}</span>
-          <span style={{ color: 'var(--muted)', fontSize: 11 }}>{term}</span>
+        <div style={{ display: 'flex', alignItems: 'center', fontSize: 12, lineHeight: '18px' }}>
+          <span style={{ color: 'var(--text)', fontWeight: 600 }}>{title}</span><Hint k={hint} />
+          <span style={{ ...oneLine, minWidth: 0, marginLeft: 10, color: 'var(--muted)', fontSize: 11 }}>{ask}</span>
         </div>
         {children}
       </div>
     </section>
-  )
-}
-
-/** The longer explanation, opened only by who wants it. */
-function More({ title, children }: { title: string; children: ReactNode }) {
-  return (
-    <details style={help}>
-      <summary style={{ cursor: 'pointer', color: 'var(--accent)' }}>{title}</summary>
-      <div style={{ padding: '4px 0 2px 12px', maxWidth: 560 }}>{children}</div>
-    </details>
   )
 }
 
@@ -202,7 +194,7 @@ function RailForm({ s, d, inProject, edit }: { s: RailSuggestion; d: RailDraft; 
         {inProject && <div style={{ ...warn, marginTop: 6 }}>This rail is already in the project. If you change it here, its source, loads and port are replaced.</div>}
       </div>
 
-      <Step n={1} title="What voltage is it?" term="Voltage" done={parseVoltage(d.voltage) !== null}>
+      <Step n={1} title="Voltage" ask="Nominal voltage of this supply" hint="voltage" done={parseVoltage(d.voltage) !== null}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
           <input aria-label="Rail voltage" aria-invalid={badVoltage || undefined} value={d.voltage} spellCheck={false} style={{ ...input, width: 90 }} onChange={(e) => edit({ voltage: e.target.value })} />
           <span style={{ color: 'var(--muted)' }}>V</span>
@@ -210,7 +202,7 @@ function RailForm({ s, d, inProject, edit }: { s: RailSuggestion; d: RailDraft; 
         </div>
       </Step>
 
-      <Step n={2} title="Where does the power come in?" term="Source" done={!!source}>
+      <Step n={2} title="Source" ask="The part that feeds this net" hint="source" done={!!source}>
         <select className="sel" aria-label="Power source" value={d.source} style={{ width: 340, maxWidth: '100%' }} onChange={(e) => edit({ source: e.target.value })}>
           {!source && <option value="" disabled>Choose a part</option>}
           {s.sources.map((o) => <option key={o.ref} value={o.ref}>{label(o)}</option>)}
@@ -219,8 +211,8 @@ function RailForm({ s, d, inProject, edit }: { s: RailSuggestion; d: RailDraft; 
 </div>
       </Step>
 
-      <Step n={3} title="Which parts draw current, and how much?" term="Loads, or sinks" done={on.length > 0 && on.every((l) => parseCurrent(d.current[l.ref] ?? '') !== null)}>
-        <div style={help}>Type amps (0.5) or milliamps (500m). Untick a part that draws almost nothing.</div>
+      <Step n={3} title="Sinks (loads)" ask="The parts that draw current, with their maximum supply current" hint="sinks" done={on.length > 0 && on.every((l) => parseCurrent(d.current[l.ref] ?? '') !== null)}>
+        <div style={help}>Enter amps (0.5) or milliamps (500m). Untick a part that draws almost nothing.</div>
         <div role="table" aria-label="Loads" style={{ border: '1px solid var(--line)', borderRadius: 3 }}>
           {loads.map((l) => {
             const text = d.current[l.ref] ?? '', bad = !!d.on[l.ref] && text.trim() !== '' && parseCurrent(text) === null
@@ -236,11 +228,6 @@ function RailForm({ s, d, inProject, edit }: { s: RailSuggestion; d: RailDraft; 
             )
           })}
         </div>
-        <More title="Where do I find the current?">
-          In the part's datasheet, look for "maximum supply current" (I<sub>CC</sub> or I<sub>DD</sub>). For a regulator input, calculate
-          it: output voltage × output current ÷ (input voltage × efficiency). For a connector, use what the board or cable behind it draws.
-          A part you leave out counts as 0 A, which makes the result look better than the real board.
-        </More>
         {empty.length > 0 && empty.length < on.length && (
           <button type="button" className="btn" style={{ alignSelf: 'flex-start', height: 22 }}
             onClick={() => edit({ on: { ...d.on, ...Object.fromEntries(empty.map((l) => [l.ref, false])) } })}>
@@ -252,15 +239,10 @@ function RailForm({ s, d, inProject, edit }: { s: RailSuggestion; d: RailDraft; 
         {total > 0 && <div style={help}>{`The impedance target assumes a load step of half the total, ${eng(total / 2, 'A')}. You can change it in Analysis setup.`}</div>}
       </Step>
 
-      <Step n={4} title="Which chip needs the cleanest supply?" term="Impedance port" done={!!port}>
+      <Step n={4} title="Impedance port" ask="The chip at which the supply impedance is checked" hint="port" done={!!port}>
         <select className="sel" aria-label="Impedance port" value={port} disabled={!on.length} style={{ width: 340, maxWidth: '100%' }} onChange={(e) => edit({ port: e.target.value })}>
           {on.map((l) => <option key={l.ref} value={l.ref}>{label(l)}</option>)}
         </select>
-        <div style={help}>Usually the main processor or FPGA. The supply impedance is computed as this part sees it.</div>
-        <More title="Why does it matter?">
-          When a chip suddenly draws more current, its supply voltage dips by that current × the supply impedance at the chip. Checking it at
-          the connector or regulator would hide the copper and capacitors in between. ADS calls this point a port too.
-        </More>
         {portLoad && !portLoad.on_ref_net && s.ref_net !== null && <div style={warn}>{`${portLoad.ref} has no pad on ${s.ref_net}: its ground connection has to be estimated. Choose a part that has one if you can.`}</div>}
       </Step>
     </div>

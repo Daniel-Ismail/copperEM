@@ -187,6 +187,24 @@ test('the overview follows what is entered', async () => {
   expect(glance()).toContain('2 parts'); expect(glance()).toContain('2.00 A in total')
 })
 
+test('every field has a hint: hover or focus shows what to enter, Esc hides only the hint', async () => {
+  await open()
+  const dialog = screen.getByRole('dialog')
+  for (const t of ['Voltage', 'Source', 'Sinks (loads)', 'Impedance port']) expect(within(dialog).getByRole('button', { name: `About ${t}` })).toBeTruthy()
+  const hint = within(dialog).getByRole('button', { name: 'About Source' })
+  fireEvent.mouseEnter(hint)
+  expect(screen.getByRole('tooltip').textContent).toContain('Enter: ')
+  fireEvent.mouseLeave(hint)
+  expect(screen.queryByRole('tooltip')).toBeNull()
+  fireEvent.focus(hint)
+  fireEvent.keyDown(hint, { key: 'Escape' })
+  expect(screen.queryByRole('tooltip')).toBeNull()
+  expect(screen.getByRole('dialog')).toBeTruthy()
+  fireEvent.keyDown(document, { key: 'Escape' })
+  const setup = screen.getByRole('region', { name: 'Analysis setup' })
+  expect(within(setup).getAllByRole('button', { name: /^About / })).toHaveLength(12) // Rail and its eleven fields
+})
+
 test('power nets without a suggestion are listed with the reason', async () => {
   await open()
   expect(screen.getByText('1 power net not suggested')).toBeTruthy()

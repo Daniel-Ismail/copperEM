@@ -5,6 +5,7 @@ import { eng } from '../format'
 import type { Rail } from '../engine/types'
 import type { SwitchCompare } from '../store/store'
 import { Section, useRail } from './common'
+import { Hint } from './Hint'
 import { setupErrorField, type FieldKey } from './setupErrors'
 
 const POSITIVE = 'must be a positive number'
@@ -124,12 +125,14 @@ const SPECS: Spec[] = [
   refField('port', 'Port', 'Port ref', (r) => r.port?.ref ?? r.sinks[0]?.ref ?? '', (ref) => ({ port: { ref } })),
   refField('refNet', 'Return net', 'Return net', (r) => r.ref_net ?? 'GND', (ref_net) => ({ ref_net })),
 ]
+/** What an empty field expects, by example. */
+const PLACEHOLDER: Partial<Record<FieldKey, string>> = { voltage: 'e.g. 3.3', source: 'e.g. J1 or L1', load: 'e.g. 0.5', port: 'e.g. U1' }
 const SPEC = Object.fromEntries(SPECS.map((s) => [s.key, s])) as Record<string, Spec>
 
 function Row({ k, label, errors, children, unit }: { k: FieldKey; label: string; errors: string[]; children: ReactNode; unit?: ReactNode }) {
   return (
     <div data-field={k} style={{ display: 'contents' }}>
-      <span style={{ color: 'var(--muted)', paddingTop: 3, whiteSpace: 'nowrap' }}>{label}</span>
+      <span style={{ color: 'var(--muted)', paddingTop: 3, whiteSpace: 'nowrap' }}>{label}<Hint k={k} /></span>
       <div style={{ minWidth: 0 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>{children}{unit}</div>
         {errors.map((e, i) => (
@@ -221,7 +224,7 @@ function AnalysisSetupBody() {
     <Row key={s.key} k={s.key} label={s.label} errors={errs(s.key)}
       unit={s.key === 'budget' && v !== null && budget !== null ? <span className="mono" style={{ color: 'var(--muted)', whiteSpace: 'nowrap' }}>{`= ${eng((v * budget) / 100, 'V')}`}</span>
         : s.unit ? <span style={{ color: 'var(--muted)', width: 24 }}>{s.unit}</span> : undefined}>
-      <input aria-label={s.aria} aria-invalid={errs(s.key).length > 0 || undefined} value={fieldVal(s)} spellCheck={false}
+      <input aria-label={s.aria} aria-invalid={errs(s.key).length > 0 || undefined} value={fieldVal(s)} spellCheck={false} placeholder={PLACEHOLDER[s.key]}
         style={{ ...inputStyle, ...(s.key === 'budget' ? { width: 56, flex: '0 0 auto' } : {}), ...(errs(s.key).length ? { borderColor: 'var(--fail)' } : {}) }}
         onChange={(e) => setDraft(s.key, e.target.value)} onBlur={() => commit(s)} onKeyDown={onKey(() => commit(s))} />
     </Row>
@@ -241,7 +244,7 @@ function AnalysisSetupBody() {
       <div style={{ display: 'grid', gridTemplateColumns: 'auto minmax(0, 1fr)', gap: '4px 10px', padding: '8px 12px', fontSize: 11.5 }}>
         {/* I8: the project's rails; switching shows that rail's setup and its own results. Fixed while a run is in progress. */}
         <div data-field="rail" style={{ display: 'contents' }}>
-          <span style={{ color: 'var(--muted)', paddingTop: 3, whiteSpace: 'nowrap' }}>Rail</span>
+          <span style={{ color: 'var(--muted)', paddingTop: 3, whiteSpace: 'nowrap' }}>Rail<Hint k="rail" /></span>
           <div style={{ display: 'flex', alignItems: 'center', gap: 4, minWidth: 0 }}>
             <select className="sel" aria-label="Rail" value={String(activeRail)} disabled={running} style={{ flex: '1 1 0', minWidth: 0 }}
               onChange={(e) => {
@@ -268,7 +271,7 @@ function AnalysisSetupBody() {
           <div style={{ display: 'flex', flexDirection: 'column', gap: 3, width: '100%' }}>
             {rail.sinks.map((_, i) => (
               <div key={i} style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                <input aria-label={`Sink ${i + 1} ref`} value={sinkVal(i, 'ref')} spellCheck={false} style={{ ...inputStyle, flex: '1 1 0' }}
+                <input aria-label={`Sink ${i + 1} ref`} value={sinkVal(i, 'ref')} spellCheck={false} placeholder="e.g. U1" style={{ ...inputStyle, flex: '1 1 0' }}
                   onChange={(e) => setDraft(`sink.${i}.ref`, e.target.value)} onBlur={() => commitSink(i)} onKeyDown={onKey(() => commitSink(i))} />
                 <input aria-label={`Sink ${i + 1} current A`} value={sinkVal(i, 'current')} spellCheck={false} style={{ ...inputStyle, flex: '1 1 0' }}
                   onChange={(e) => setDraft(`sink.${i}.current`, e.target.value)} onBlur={() => commitSink(i)} onKeyDown={onKey(() => commitSink(i))} />
