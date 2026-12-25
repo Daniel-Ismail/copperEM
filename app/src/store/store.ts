@@ -3,7 +3,7 @@ import { EngineError, type EngineClient } from '../engine/rpc'
 import { decodeDcResult, decodeF32, type DcResult, type GndCombined, type Scene3D } from '../engine/decode'
 import type {
   BoardInfo, ClassifiedNet, DcProgress, EffectivenessRow, LayerGeometry, LiveProvenance, LogLine, NetClass,
-  PdnProgress, PdnResult, PdnPort, PlaneMapWire, Rail, View3dWire, Warning,
+  PdnProgress, PdnResult, PdnPort, PlaneMapWire, Rail, RailSuggestions, View3dWire, Warning,
 } from '../engine/types'
 import { pdnModel } from '../engine/types'
 import { eng } from '../format'
@@ -48,6 +48,8 @@ export interface ProjectState {
   /** A live board (`board_id` starts with `live-`): the path of the KiCad board it was read from (set by Solve live board). */
   liveSourcePath?: string
 }
+/** What the guided rail setup fills in; everything else keeps its default (or, for a rail of the project, its value). */
+export type RailSetup = Required<Pick<Rail, 'net' | 'ref_net' | 'voltage' | 'source' | 'sinks' | 'port'>>
 export type PlaneMap = Omit<PlaneMapWire, 'z_ohm'> & { z: Float32Array }
 export interface Probe { id: number; layer: string; x: number; y: number }
 /** `vias` holds board-geometry via indices as strings (R29): the position in `LayerGeometry.vias` of the first layer that lists them. */
@@ -277,6 +279,16 @@ export interface AppState extends FullwaveActions {
   setActiveRail(i: number): void
   /** Adds a rail for a power net no rail uses yet (none left: no net) and shows it. Not while a run is in progress. */
   addRail(): void
+  /** The guided rail setup window. */
+  railSetupOpen: boolean
+  setRailSetupOpen(open: boolean): void
+  /** Rail setups read from the board, for the user to check (`rails.suggest`). Rejects when the engine does. */
+  suggestRails(): Promise<RailSuggestions>
+  /**
+   * Puts rails set up in the guided window into the project and shows the first. A net that has a rail keeps that rail's
+   * other settings; an empty rail (no net) is dropped. Not while a run is in progress.
+   */
+  applyRails(rails: RailSetup[]): void
   /** Removes rail `i` and its results; the last rail stays. Not while a run is in progress. */
   removeRail(i: number): void
   classify(): Promise<void>
@@ -1264,6 +1276,29 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         const net = st.classes.find(c => c.cls === 'power' && !used.has(c.net) && c.net !== ref)?.net ?? ''
         mutate(q => ({ ...q, rails: [...q.rails, { ...EMPTY_RAIL, net, ref_net: ref }] }))
         get().setActiveRail(p.rails.length)
+      },
+
+      railSetupOpen: false,
+      setRailSetupOpen: open => set({ railSetupOpen: open }),
+
+      async suggestRails() {
+        const p = get().project
+        if (!p) return { rails: [], skipped: [] }
+        return call(() => client.call('rails.suggest', { board_id: p.board.board_id, overrides: p.overrides, ...ncArg(p.board.board_id) }))
+      },
+
+      applyRails(list) {
+        if (get().running || !get().project || !list.length) return
+        for (const r of list) {
+          const rails = get().project!.rails, i = rails.findIndex(x => x.net === r.net)
+          if (i < 0) { mutate(q => ({ ...q, rails: [...q.rails, { ...EMPTY_RAIL, ...r }] })); continue }
+          // a load step that was only the default (half the total current) follows the new currents
+          const old = rails[i], total = old.sinks.reduce((s, k) => s + k.current_a, 0)
+          const stepIsDefault = old.load_step_a !== undefined && Math.abs(old.load_step_a - 0.5 * total) <= 1e-9 * total
+          get().updateRail(i, stepIsDefault ? { ...r, load_step_a: undefined } : r)
+        }
+        for (let i = get().project!.rails.length - 1; i >= 0; i--) if (get().project!.rails[i].net === '') get().removeRail(i)
+        get().setActiveRail(get().project!.rails.findIndex(r => r.net === list[0].net))
       },
 
       removeRail(i) {
