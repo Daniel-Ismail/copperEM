@@ -266,11 +266,12 @@ L_2D(W)):
 - **Two-pad parts.** The required Kria case, decap C115's window, has no FastHenry reference: FastHenry needed
   19.1 GB for its Krylov vectors (794,947 meshes) on a 15 GB machine. The scored cases read −7.36 to +3.07 % after
   correction (mean |error| 4.49 %) and ΔL converges (at most 1.12 %), but the field solve misses 5 % on two held-out
-  decks, +5.36 % (local_p2_gap0p1_body_c) and +6.02 % (local_p2_gap0p4_body_c), against FastHenry values
-  extrapolated from two levels (+1.01 % and −0.32 % against their finest levels). Three of the 10 scored cases have
-  FastHenry references that are not converged, and their finest level was used (path_plate_pad_p112_body_c,
-  path_plate_pad_p2_body_c, brackets 481.03 to 547.26 pH, and the held-out local_p6_body_c, 497.00 to 583.79 pH). Most corrected two-pad cases read
-  low (−7.4 to −3.2 %): within tolerance, but on the optimistic side.
+  decks, +5.36 % (local_p2_gap0p1_body_c) and +6.02 % (local_p2_gap0p4_body_c), against extrapolated FastHenry values
+  (gap0p1 from two levels, order 1 assumed; gap0p4 from three, observed order 0.40; +1.01 % and −0.32 % against their
+  finest levels). Three of the 10 scored cases have FastHenry references that are not converged, and their finest level
+  was used (path_plate_pad_p112_body_c, bracket 516.62 to 520.86 pH; path_plate_pad_p2_body_c, 481.03 to 547.26 pH; and
+  the held-out local_p6_body_c, 497.00 to 583.79 pH). Most corrected two-pad cases read low (−7.4 to −3.2 %): within
+  tolerance, but on the optimistic side.
 
 What it would take to open them:
 

@@ -44,7 +44,7 @@ The two "with body" values came from a throwaway generator (/tmp/body/mk.py, whi
 
 ## Global Constraints
 
-- Every commit is authored and committed as Daniel-Ismail <57634463+Daniel-Ismail@users.noreply.github.com> (the repo config sets it). Commits carry no Co-Authored-By, Claude-Session or any other trailer. Claude, Anthropic and AI are not mentioned in code, docs or commits.
+- Every commit is authored and committed as Daniel-Ismail <57634463+Daniel-Ismail@users.noreply.github.com> (the repo config sets it). Commits carry no co-author, session or other trailer, and no tool attribution of any kind, in code, docs or commits.
 - Never widen a validation tolerance. A known-optimistic model must never yield PASS. The tolerances, as the spec fixes them:
   - the field solver alone vs FastHenry: 5 % per deck;
   - the deck's own convergence: 2 % (fh_scale 0.5);

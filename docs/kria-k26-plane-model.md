@@ -232,7 +232,8 @@ before.** The reference (`engine/tests/data/kria_k26_reference.json`) regenerate
   |error| 4.49 %) and converge (at most 1.12 %), but two held-out field solves miss 5 % against extrapolated FastHenry
   values (+5.36 % and +6.02 %), and most corrected cases read low (−7.4 to −3.2 %). Three of its 10 scored cases have
   FastHenry references that are not converged, and their finest level was used (path_plate_pad_p112_body_c,
-  path_plate_pad_p2_body_c, brackets 481.03 to 547.26 pH, and the held-out local_p6_body_c, 497.00 to 583.79 pH).
+  bracket 516.62 to 520.86 pH; path_plate_pad_p2_body_c, 481.03 to 547.26 pH; and the held-out local_p6_body_c,
+  497.00 to 583.79 pH).
 - **Kria's windows.** The field solve of a window meshes all copper of both nets in W, while the 2D side of W finds
   only the part's own islands. Where other ports' path islands enter W (J_SOM240_1's window, and C115 to C118 and
   C245 on SOM_5V0) the two sides see different copper, which may account for part of J_SOM240_1's ΔL of −152.9 pH

@@ -170,10 +170,14 @@ FastHenry-equivalent PEEC.
 - Skin is captured by that subdivision, at FREQ_HZ, with σ = 5.8e7 S/m.
 - Vias and plated holes are vertical bars between the cells at their centre on each layer they join, drawn the way
   make_cases draws a barrel. The builder matches that representation exactly.
+- (as built) Barrels: each via or short barrel strip is tied at its own position to the nearest kept cell of its net
+  on each layer, as the decks tie it (R2.6). This supersedes "between the cells at their centre" for barrels.
 
 **Partial inductances.**
 - Parallel filaments within K_NEAR cells (builder's constant, about 4) use the exact rectangular-bar formula (Hoer and
   Love); beyond that, the filament formula.
+- (as built) K_NEAR = 41 cells, not about 4: the smallest offset from which the filament formula was measured within
+  1e-4 of the bar formula (on a g = 0.05 mm grid with 35 um copper).
 - Orthogonal pairs couple by zero.
 - On a uniform grid each kernel depends only on the cell offset and the (layer, filament, direction) pair. So it is
   tabulated once per window and applied by zero-padded FFT convolution.
