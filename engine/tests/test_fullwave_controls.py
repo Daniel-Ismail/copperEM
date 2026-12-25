@@ -161,18 +161,22 @@ def test_run_stops_on_ringdown(fake, tmp_path, monkeypatch, quick):
 
 
 class FakeClock:
-    """runner._clock for the time-limit tests: a fake time that moves `step` s at every reading. The runner reads it
-    at every poll of a run (about every 50 ms) and at every progress line, so a limit of minutes passes in about a
+    """runner._clock for the time-limit tests: a fake time that moves `step` s at every reading of the thread that runs
+    the check. The runner reads it at every poll of a run (about every 50 ms), so a limit of minutes passes in about a
     second of real time whatever the machine's speed, and the bounds below hold exactly in fake time (Task 20a's
-    review, Minor 10: real 1.5-4 s budgets with +-0.3-1 s tolerances could flake on CI)."""
+    review, Minor 10: real 1.5-4 s budgets with +-0.3-1 s tolerances could flake on CI). A reading of another thread
+    (the reader of openEMS's output, at every progress line) does not move it: a stalled machine hands over many lines
+    between two polls, which would count as minutes that never passed."""
 
     def __init__(self, step: float = 5.0, start: float = 1000.0):
         self.t, self.step = start, step
+        self._runs = threading.get_ident()
         self._lock = threading.Lock()
 
     def __call__(self) -> float:
         with self._lock:
-            self.t += self.step
+            if threading.get_ident() == self._runs:
+                self.t += self.step
             return self.t
 
     def now(self) -> float:
