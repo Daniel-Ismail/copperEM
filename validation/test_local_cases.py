@@ -46,6 +46,7 @@ import local_harness as harness
 import make_local_cases
 import numpy as np
 import pytest
+import recorded_windows
 from deck_references import FINE_MOVE, reference
 from emsolver.constants import PLATING_DEFAULT_M
 from emsolver.pdn import mounting
@@ -53,6 +54,8 @@ from emsolver.pdn.plane import paths
 from emsolver.pdn.plane.local import correct, peec, window
 from emsolver.pdn.plane.local.krylov import NotConverged
 from emsolver.pdn.plane.validated import _path_ports, path_board
+from shapely.affinity import translate
+from shapely.geometry import box
 from solver_study import board as study_board
 from solver_study import study
 
@@ -482,6 +485,33 @@ def _same(got, want, where: str = "$") -> None:
         assert got == want, (where, got, want)
 
 
+def test_recorded_windows_are_the_records():
+    """recorded_windows.json.zst holds the contents of exactly the windows local_cases.json was scored on for its
+    cases (load: each hashes to its digest), and matches contents to TOL alone: a number or a coordinate moved by the
+    rounding is the same window; one moved by 2 TOL, a string or a count changed, is another."""
+    got = recorded_windows.load()
+    assert tuple(got) == recorded_windows.CASES
+    for case, entries in got.items():
+        row = next(r for r in _recorded()["rows"] if r["case"] == case)
+        assert set(entries) == {s["digest"] for s in row["field_solves"]}
+    c = next(iter(got["local_kria_j_som240_1"].values()))
+    board, spec = c
+    bbox = next(i for i, (k, _) in enumerate(spec) if k == "bbox")
+
+    def moved(by: float) -> list:
+        x0, *rest = spec[bbox][1]
+        return [board, [*spec[:bbox], ["bbox", [x0 + by, *rest]], *spec[bbox + 1:]]]
+
+    same, tol = recorded_windows.same, recorded_windows.TOL
+    assert same(c, c) and same(moved(1e-17 * 2), c) and same(moved(tol / 2), c)
+    assert not same(moved(2 * tol), c)
+    assert not same([board[:-1], spec], c)
+    a = box(0, 0, 1e-2, 2e-2)
+    wkb = [window._plain(g) for g in (a, translate(a, tol / 2), translate(a, 2 * tol), a.buffer(1e-3))]
+    assert same(wkb[1], wkb[0]) and not same(wkb[2], wkb[0]) and not same(wkb[3], wkb[0])
+    assert not same("F.Cu", "B.Cu") and not same(1, 1.0) and not same(1, 2) and not same(None, 0.0)
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason=(
     "the record is made and reproduced on Linux: on Windows the geometry library (another compiler's build) "
     "lists a window's corners in another order, so window digests differ; the gate's own checks still run here "
@@ -495,8 +525,14 @@ def test_local_cases_json_no_drift(name, monkeypatch):
     digest (local.window.window_digest, the engine's cache key) must be the recorded one; its L is then the recorded
     L, which the stamp (version == local_version(), test_local_cases_json_version) holds to this solver: re-solving
     every field problem of every row takes hours, so it runs where EMSOLVER_LOCAL_DRIFT_FULL=1 (offline). The
-    window's two sides are also read through local.correct.solve_window, the plane run's call."""
+    window's two sides are also read through local.correct.solve_window, the plane run's call.
+
+    A window whose bounds rest on a linear solve (recorded_windows.CASES) has the recorded digest where its contents
+    are the recorded ones to recorded_windows.TOL: its last bits are the processor's."""
     want = next(r for r in _recorded()["rows"] if r["case"] == name)
+    if name in recorded_windows.CASES:
+        known = recorded_windows.load()[name]
+        monkeypatch.setattr(window, "window_digest", lambda wb, ws: recorded_windows.digest(wb, ws, known))
     if not FULL_DRIFT:
         solved = {(s["digest"], s["g_m"]): s for s in want["field_solves"]}
 
