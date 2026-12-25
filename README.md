@@ -196,7 +196,20 @@ fmax_hz = 100e6
 temp_c = 45.0
 source = { ref = "U3" }
 sinks = [ { ref = "U1", current_a = 9.0 }, { ref = "U5", current_a = 2.5 } ]
+
+[pdn]
+local_two_pad = true      # the default; false leaves two-pad parts out of the local field solve (below)
 ```
+
+`[pdn] local_two_pad` is a project setting: it applies to every rail, and a `[[rail]]` table that holds it is an
+invalid project. The plane model has a local correction for a part with a pad of the rail or its reference lying on
+that net's plate on its mounting layer (design `docs/superpowers/specs/2026-12-23-plate-field-solve-design.md`): a
+field solve of a small window round the part gives ΔL = L_field(W) − L_2D(W), added in series on the port. It has two
+kinds, each with its own FastHenry gate: multi-pin parts (the relief and plate-pad forms) and two-pad parts (decaps
+with a pad on their plate, which the 2D model reads high). `local_two_pad = false` leaves two-pad parts out: they read
+exactly as without the correction, a two-pad part in the relief form keeps its flag with that reason, and the
+multi-pin correction is not touched. Neither gate has passed (see "The local field solve" under Validation), so today
+no port is corrected with the setting on or off, and every reading is the same as without the correction.
 
 ## What the engine does (M1)
 
@@ -226,6 +239,49 @@ Every case compares the engine with an answer that does not come from the engine
 | Decap series resonance | \|Z(f₀)\| = ESR | exact |
 | Anti-resonance peak (Q ≈ 50, between grid points) | parallel tank, closed form | within 0.01 % in f and \|Z\| |
 | Plane capacitance, first cavity mode | ε₀εᵣA/d, c/(2a√εᵣ) | 1 %, 2 % |
+
+### The local field solve: built, not applied
+
+The local correction above exists in the engine (`engine/src/emsolver/pdn/plane/local/`) and runs on every plane run,
+but it changes no reading: each kind is applied only where its gate, recorded once against FastHenry
+(`engine/src/emsolver/pdn/local_cases.json`, `validation/README.md` section "The local field solve against
+FastHenry"), passes, and both were recorded as failing (2026-12-24). Each port of the set says so in its row and in an
+INFO note ("not corrected: the local correction has not passed its FastHenry validation for multi-pin parts", or
+two-pad parts), and the report's plane model section gives the gate's own reason. The relief and plate-pad flags
+stay, so those rails are still never signed off; two-pad decaps on their plate still read high (safe). On Kria and
+the demos no rail's verdict moves (`docs/kria-k26-plane-model.md`).
+
+Why each gate fails (tolerances: field solve 5 %, corrected 2D 15 % per case and 8 % mean, ΔL's convergence 3 % of
+L_2D(W)):
+
+- **Multi-pin parts.** Four of 17 cases cannot be scored. On path_mixed_rail_spokes_far, path_rail_spokes_far_in_fill
+  and the held-out local_th_connector, a GND via centred on the window's edge is kept with no pad, so its barrel finds
+  no copper and the window's field solve fails; the held-out local_three_pad_via_in2's window holds no GND pad (and on
+  Kria J_SOM240_1's window, the 2D side at half the window's mesh size leaves the port out). Where
+  the cases were scored, ΔL does not converge: halving the grid pitch moves it by more than 3 % of L_2D(W) on 7 cases
+  (up to 12.89 %, held-out local_p6_c), and widening the window margin by 1.5 on 3 cases (up to 5.90 %). study_bridge
+  reads −17.20 % after correction, because its bridge lies outside the window. The other scored cases read −5.90 to
+  +1.39 % after correction, and the field solve alone is within 5 % on every case it was compared on.
+- **Two-pad parts.** The required Kria case, decap C115's window, has no FastHenry reference: FastHenry needed
+  19.1 GB for its Krylov vectors (794,947 meshes) on a 15 GB machine. The scored cases read −7.36 to +3.07 % after
+  correction (mean |error| 4.49 %) and ΔL converges (at most 1.12 %), but the field solve misses 5 % on two held-out
+  decks, +5.36 % (local_p2_gap0p1_body_c) and +6.02 % (local_p2_gap0p4_body_c), against FastHenry values
+  extrapolated from two levels (+1.01 % and −0.32 % against their finest levels). Most corrected two-pad cases read
+  low (−7.4 to −3.2 %): within tolerance, but on the optimistic side.
+
+What it would take to open them:
+
+- multi-pin: a window rule that keeps a via on the window's edge with its pad (or moves the edge off it), a window for
+  a part whose GND pad lies outside it, ΔL converged to 3 % in the grid pitch and the margin, and a port whose bridge
+  lies outside its window kept out of the envelope or the bridge brought into the window;
+- two-pad: a FastHenry reference for C115's window (more memory, or a deck that fits) and the two held-out field
+  misses settled against converged FastHenry references;
+- both: on Kria, the field solve and the 2D side of a window see different copper where other ports' path islands
+  enter it (J_SOM240_1's window and SOM_5V0's decap windows), which has to be made the same first.
+
+Any change to the local package changes its version stamp, and the gate then fails closed until the record is
+scored again (`validation/make_local_cases.py`, about an hour). The held-out decks have now been scored once; a
+changed solver needs new held-out decks, written, run and recorded before it is scored.
 
 Performance gate (`pytest -m perf`, target under 10 s): a 4-layer 100 × 100 mm board with two
 planes, 200 vias and two BGA loads converges in about 4 s; a realistic one (power plane perforated

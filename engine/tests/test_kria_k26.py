@@ -38,6 +38,16 @@ RTOL = 1e-6  # iterative DC solve and logspace sweep: the last digits move betwe
 # lost its refinement (321 points on PS_1V2).
 N_POINTS_RTOL = 0.10
 ISLAND_BUILD_MAX_S = 5.0  # s, per path island or bridge build (Review Focus 4; rulings R3.6, R3b.6)
+# The local correction's set on each rail (design 2026-12-23-plate-field-solve §9: J_SOM240_1 and 15 two-pad decaps,
+# 5 on SOM_5V0, 4 on PS_3V3, 6 on PS_1V2), by port and kind (paths.local_ports with the two-pad switch on).
+LOCAL_SET = {"SOM_5V0": {"J_SOM240_1": "multi_pin", **dict.fromkeys(("C115", "C116", "C117", "C118", "C245"),
+                                                                    "two_pad")},
+             "PS_3V3": dict.fromkeys(("C235", "C236", "C237", "C238"), "two_pad"),
+             "PS_1V2": dict.fromkeys(("C41", "C45", "C48", "C57", "C60", "C61"), "two_pad")}
+# The rails whose verdict goes FAIL -> PASS only with [pdn] local_two_pad on (design §9, §10: listed in the PR). Task 7
+# recorded both local gates False (local_cases.json): no port is corrected, so no rail can move.
+DECAP_FAIL_TO_PASS: frozenset[str] = frozenset()
+LOCAL_RAIL_MAX_S = 60.0  # s, correct_ports on one rail (design §3: at most 60 s added to a Kria rail)
 
 _spec = importlib.util.spec_from_file_location("kria_unpack", KRIA / "unpack.py")
 unpack = importlib.util.module_from_spec(_spec)
@@ -198,7 +208,17 @@ def test_every_regulator_and_decap_is_in_the_plane_model(board, project):
     (report.verdict then holds SOM_5V0 at NOT SIGNED OFF, never PASS); C46's and C56's GND tracks are not reliefs. No
     port is in the plate-pad form (paths.find_plate_pads): the parts with no body strip, J_SOM240_1, U17 and J12, have
     no pad of the rail or GND lying on its plate on their mounting layer, and the links R161, R162 and R156 have no
-    GND pad (their return enters the planes under their pads)."""
+    GND pad (their return enters the planes under their pads). The local correction's set (design
+    2026-12-23-plate-field-solve §9, LOCAL_SET) is J_SOM240_1 and 15 two-pad decaps: 16 rows with `local`. A row is
+    "corrected" only where its kind's recorded gate passes and the port lies in the envelope; Task 7 recorded both
+    gates False, so each row carries its kind's closed-gate reason in plain words (ruling R8.1), local_h 0, and the
+    relief classification and its CAUTION stand."""
+    from emsolver.pdn.plane.local import correct
+    from emsolver.pdn.plane.run import local_gate_closed
+
+    for kind in correct.KINDS:  # a gate that opens must re-derive the rows below (envelope, solve, passivity)
+        assert not correct.local_validated(kind)[0], f"the {kind} gate passes now: re-derive the expected rows"
+    rows = 0
     links = {"SOM_5V0": "R161", "PS_3V3": "R162", "PS_1V2": "R156"}
     mixed = {"SOM_5V0": "J_SOM240_1", "PS_3V3": "C46", "PS_1V2": "C56"}
     reliefs = {"SOM_5V0": {"J_SOM240_1": ["C59", "C60", "D60"]}, "PS_3V3": {}, "PS_1V2": {}}
@@ -219,6 +239,11 @@ def test_every_regulator_and_decap_is_in_the_plane_model(board, project):
         assert flagged == [("caution", ref) for ref in reliefs[spec.net]], spec.net
         assert [ref for ref, p in kept.items() if p.get("plate_pads")] == [], spec.net
         assert [w for w in r.warnings if "has no body strip" in w] == []
+        local = {ref: (p["local"], p["local_h"]) for ref, p in kept.items() if "local" in p}
+        assert local == {ref: (f"not corrected: {local_gate_closed(kind)}", 0.0)
+                         for ref, kind in LOCAL_SET[spec.net].items()}, spec.net
+        rows += len(local)
+    assert rows == 16
 
 
 @pytest.mark.perf  # ruling R8.3
@@ -378,6 +403,111 @@ def test_a_bridge_in_a_window_is_out_of_the_envelope(board, project, monkeypatch
         got[name] = correct.bridged(ws, islands)
     why = "outside the validated envelope: the bridge BGND.0 enters its window (no validated case has one)"
     assert got == {"C41": None, "C45": None, "C48": why, "C57": None, "C60": None, "C61": why}
+
+
+@pytest.mark.perf  # ruling R8.3: a wall-time gate
+def test_local_correction_time_per_rail(board, project, monkeypatch):
+    """correct_ports' wall time on each rail is at most LOCAL_RAIL_MAX_S (design 2026-12-23-plate-field-solve §3, §8.7),
+    timed as run._build calls it (its own arguments, captured from the rail's run): with the gates as recorded (Task 7:
+    both closed, so no window is built) and with both forced open (local_validated (True, "") and an envelope that
+    holds every window, as Tasks 6 and 7 timed it: only the pitch and cell limits refuse a window), the most the
+    correction could cost once a gate opened. Printed: each port's seconds and result, and the slowest corrected
+    port's peak traced memory (test_perf._local_budget, solved again alone)."""
+    import functools
+
+    from emsolver.pdn.plane import run as pr
+    from emsolver.pdn.plane.local import correct
+    from test_perf import _local_budget
+
+    calls = {}
+    real = pr.correct_ports
+
+    def captured(board_, spec, cavities, ports, islands, branches, h):
+        calls[spec.net] = (board_, spec, cavities, ports, islands, branches, h)
+        return real(board_, spec, cavities, ports, islands, branches, h)
+
+    monkeypatch.setattr(pr, "correct_ports", captured)
+    wide = {"schema": 1, "version": "test", "rows": [],
+            "envelope": {k: {"layers": [1, 64], "d_m": [0.0, 1.0]} for k in correct.KINDS}}
+    slowest = None
+    for spec in project.rails:
+        pr.clear_cache()
+        run_pdn_rail(board, spec)
+        args = calls[spec.net]
+        for label, gate in (("as recorded", None), ("forced open", (True, ""))):
+            correct.clear_cache()
+            with monkeypatch.context() as m:
+                if gate is not None:
+                    m.setattr(correct, "local_validated", functools.cache(lambda kind, g=gate: g))
+                    m.setattr(correct, "load_local_cases", lambda: wide)
+                t = time.perf_counter()
+                _, local, _ = real(*args)
+                wall = time.perf_counter() - t
+            local, _ = pr._plain_gate(args[3], local, [])  # the words a run gives (ruling R8.1)
+            print(f"{spec.net}, gates {label}: correct_ports {wall:.1f} s")
+            for name, res in local.items():
+                print(f"  {name} ({res.kind}): {res.seconds:.2f} s, {res.local}"
+                      + (f" ({res.local_h * 1e12:+.1f} pH)" if res.local == "corrected" else ""))
+                if res.local == "corrected" and (slowest is None or res.seconds > slowest[0]):
+                    slowest = (res.seconds, args, name, res.kind)
+            assert set(local) == set(LOCAL_SET[spec.net]), spec.net
+            assert wall <= LOCAL_RAIL_MAX_S, (spec.net, label, wall)
+    pr.clear_cache()
+    correct.clear_cache()
+    if slowest is not None:
+        _, (board_, spec, cavities, ports, islands, _, h), name, kind = slowest
+        port = next(p for p in ports if p.name == name)
+        with monkeypatch.context() as m:
+            m.setattr(correct, "local_validated", functools.cache(lambda kind: (True, "")))
+            got = _local_budget(lambda: correct.solve_window(board_, spec, cavities, port, kind=kind, h=h,
+                                                             islands=islands))
+        print(f"slowest corrected port (gates forced open): {name} on {spec.net}: {got['seconds']} s alone, peak "
+              f"{got['peak_mb']} MB")
+
+
+def test_decap_correction_verdicts(board, project, rail_runs, monkeypatch):
+    """Design 2026-12-23-plate-field-solve §9, §10: every rail run with [pdn] local_two_pad on and off; the rails whose
+    verdict goes FAIL -> PASS only with it on are DECAP_FAIL_TO_PASS. Task 7 recorded both gates False, so no rail can
+    move, and every rail reads as before the plan: on, off and a run with no local correction at all (correct_ports
+    passing the branches through, as before it) give the same verdict and reason, the same curves bit for bit and the
+    same warnings but the INFO notes of the set's ports (on: all 16; off: J_SOM240_1's alone)."""
+    from dataclasses import replace
+
+    import numpy as np
+    from emsolver.pdn.plane import run as pr
+    from emsolver.report import assess
+
+    def bare(board_, spec, cavities, ports, islands, branches, h):
+        return list(branches), {}, []
+
+    def local_notes(r):
+        return [w for w in r.warnings if "local field solve" in w]
+
+    moved = set()
+    for spec, dc, on in rail_runs:
+        off = run_pdn_rail(board, replace(spec, local_two_pad=False))
+        pr.clear_cache()
+        with monkeypatch.context() as m:
+            m.setattr(pr, "correct_ports", bare)
+            before = run_pdn_rail(board, spec)
+        pr.clear_cache()  # the cache now holds the bare run under the rail's own key
+        verdicts = [assess(board, spec, dc, r, project.overrides)[2:] for r in (on, off, before)]
+        if verdicts[1][0] == "FAIL" and verdicts[0][0] == "PASS":
+            moved.add(spec.net)
+        assert verdicts[0] == verdicts[1] == verdicts[2], (spec.net, verdicts)
+        for r in (on, off):
+            for k in ("f", "z", "z_lo", "z_hi"):
+                assert np.array_equal(getattr(r, k), getattr(before, k)), (spec.net, k)
+            assert [w for w in r.warnings if w not in local_notes(r)] == list(before.warnings), spec.net
+            assert all(w.severity == "info" for w in local_notes(r)), spec.net
+        assert local_notes(before) == []
+        assert {w.split(" ")[0] for w in local_notes(on)} == set(LOCAL_SET[spec.net]), spec.net
+        assert {w.split(" ")[0] for w in local_notes(off)} == ({"J_SOM240_1"} if spec.net == "SOM_5V0" else set())
+        band = on.f <= on.f_max
+        k = int(np.argmax(np.where(band, on.z, -np.inf)))
+        print(f"{spec.net}: worst |Z| up to f_max {on.z[k] * 1e3:.2f} mOhm at {on.f[k] / 1e6:.2f} MHz (Z_target "
+              f"{on.z_target * 1e3:.1f} mOhm), the same on, off and before; verdict {verdicts[0][0]}")
+    assert moved == DECAP_FAIL_TO_PASS
 
 
 # The information solve's cap: C115's window at its pitch (0.0125 mm, 2.5 M cells, 14.9 M branches) took the solve

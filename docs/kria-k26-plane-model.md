@@ -205,6 +205,85 @@ Why the curves differ:
   model is still capacitive (3.86 − j10.37 mΩ). Above it the plane model rises along about 365 pH, against the legacy
   model's 120 pH or so.
 
+## The local field solve of pads on their plate: built, not applied
+
+The plane model has a local correction for a part with a pad of the rail or its reference lying on that net's plate
+on its mounting layer (design `docs/superpowers/specs/2026-12-23-plate-field-solve-design.md`): a quasi-static field
+solve of a small window W round the part gives ΔL = L_field(W) − L_2D(W), added in series on the port's tie. Each of
+its two kinds, multi-pin parts (the relief and plate-pad forms) and two-pad parts (decaps on their plate), is applied
+only where its own FastHenry gate passes (`engine/src/emsolver/pdn/local_cases.json`, recorded once on 2026-12-24;
+`validation/README.md`, "The local field solve against FastHenry"). The project setting `[pdn] local_two_pad`
+(default true) leaves two-pad parts out when false.
+
+**Both gates failed when they were recorded, so no Kria port is corrected and every number on this page is as
+before.** The reference (`engine/tests/data/kria_k26_reference.json`) regenerates byte for byte.
+
+- **Multi-pin parts.** Four of the gate's 17 cases cannot be scored: on path_mixed_rail_spokes_far,
+  path_rail_spokes_far_in_fill and the held-out local_th_connector a GND via centred on W's edge is kept with no pad,
+  so its barrel finds no copper and W's field solve fails, and the held-out local_three_pad_via_in2's W holds no GND
+  pad. Where cases were scored, ΔL moves by more than the 3 % of L_2D(W) the gate allows when the grid pitch is halved
+  (7 cases, up to 12.89 %) or the margin widened by 1.5 (3 cases, up to 5.90 %; J_SOM240_1's own window 4.12 %), and
+  study_bridge reads −17.20 % after correction (15 % allowed) because its bridge lies outside W. The gate reports the
+  first: "path_mixed_rail_spokes_far: corrected 2D vs FastHenry not computed, tolerance 15 %".
+- **Two-pad parts.** Its required Kria case, C115's window, has no FastHenry reference: FastHenry needed 19.1 GB for
+  its Krylov vectors (794,947 meshes) on a 15 GB machine. The gate reports "local_kria_c115: a required case of the
+  two_pad correction is not recorded". Its scored cases pass the corrected-2D tolerance (−7.36 to +3.07 %, mean
+  |error| 4.49 %) and converge (at most 1.12 %), but two held-out field solves miss 5 % against extrapolated FastHenry
+  values (+5.36 % and +6.02 %), and most corrected cases read low (−7.4 to −3.2 %).
+- **Kria's windows.** The field solve of a window meshes all copper of both nets in W, while the 2D side of W finds
+  only the part's own islands. Where other ports' path islands enter W (J_SOM240_1's window, and C115 to C118 and
+  C245 on SOM_5V0) the two sides see different copper, which may account for part of J_SOM240_1's ΔL of −152.9 pH
+  (L_field(W) 110.3 pH, within 0.3 % of FastHenry's 110.01 pH; L_2D(W) 263.2 pH).
+
+To open a gate: for multi-pin parts, a window rule that keeps a via on W's edge with its pad, a window for a part
+whose GND pad lies outside it, ΔL converged in the pitch and the margin, and bridges outside W handled; for two-pad
+parts, a FastHenry reference for C115's window and the held-out field misses settled against converged references;
+for both, the same copper on the two sides of a Kria window. Any change to the local package changes its version
+stamp, so the record must be scored again, on new held-out decks.
+
+**The correction set** (paths.local_ports with the two-pad switch on), each row as the run gives it, ΔL 0:
+
+| Rail | Port | Kind | `local` in its row (and its INFO note) |
+| --- | --- | --- | --- |
+| SOM_5V0 | J_SOM240_1 (the load; relief form) | multi-pin | not corrected: the local correction has not passed its FastHenry validation for multi-pin parts |
+| SOM_5V0 | C115, C116, C117, C118, C245 | two-pad | not corrected: the local correction has not passed its FastHenry validation for two-pad parts |
+| PS_3V3 | C235, C236, C237, C238 | two-pad | the same |
+| PS_1V2 | C41, C45, C48, C57, C60, C61 | two-pad | the same |
+
+With `local_two_pad = false` the 15 decaps leave the set (no `local` in their rows) and J_SOM240_1 stays, with the
+same reason. J_SOM240_1 keeps its relief CAUTION, so SOM_5V0 would be NOT SIGNED OFF on it if it did not fail.
+
+**Each rail, before the correction and now** (worst |Z| up to f_max at the sign-off load; the verdict is the
+report's). The same with the switch on, off, and with no correction at all (`test_decap_correction_verdicts`: the
+curves bit for bit, the warnings but the INFO notes, the verdict and its reason):
+
+| Rail (Z_target, f_max) | Ports corrected | Worst \|Z\|, before | Worst \|Z\|, now | Verdict, before | Verdict, now |
+| --- | --- | --- | --- | --- | --- |
+| SOM_5V0 (66.7 mΩ, 50 MHz) | none | 75.10 mΩ at 50.0 MHz | 75.10 mΩ at 50.0 MHz | FAIL | FAIL |
+| PS_3V3 (165 mΩ, 100 MHz) | none | 145.39 mΩ at 100 MHz | 145.39 mΩ at 100 MHz | NOT SIGNED OFF | NOT SIGNED OFF |
+| PS_1V2 (120 mΩ, 100 MHz) | none | 229.97 mΩ at 100 MHz | 229.97 mΩ at 100 MHz | FAIL | FAIL |
+
+**FAIL → PASS because of the decap correction: none**, on Kria (`DECAP_FAIL_TO_PASS` in `test_kria_k26.py` is empty)
+and on the demos (examples/demo and examples/demo-kicad10 have no port in the set; their goldens hold unchanged).
+
+For information only, not applied: with both gates forced open and an envelope that holds every window, C235 and
+C238 on PS_3V3 would be corrected (ΔL −155.7 and −213.9 pH); J_SOM240_1's correction would be refused (it would make
+its branch non-passive), C116, C236 and C57 are outside the envelope (copper features finer than twice the grid
+pitch), C61's window holds the bridge BGND.0, and the other windows are too large for the solve. PS_3V3's worst |Z|
+and every verdict would stay as above.
+
+**Cost** (`test_local_correction_time_per_rail`, `pytest -m perf`; 4 cores, BLAS at one thread):
+
+| Rail | Gates as recorded | Gates forced open (information) | Each port, forced open |
+| --- | --- | --- | --- |
+| SOM_5V0 | 0.0 s (each port 0.01 s at most: the gate is checked before any window is built) | 14.1 s | J_SOM240_1 13.2 s (solved, then refused); C115 to C118 and C245 0.3 to 1.2 s (refused before the solve) |
+| PS_3V3 | 0.0 s | 17.6 s | C235 17.6 s and C238 11.9 s, solved in parallel; C236, C237 0.5 s |
+| PS_1V2 | 0.0 s | 0.8 s | every window refused before the solve (0.2 to 0.7 s) |
+
+Within the 60 s a rail may spend on the correction (design §3) either way. The slowest corrected port, C235, solved
+again alone takes 16.1 s and peaks at 352 MB of traced memory (50,779 cells at a 0.05 mm pitch): the 400 MB target
+holds, the 5 s target does not (as on J_SOM240_1's window, 18.6 s; ruling R4.2).
+
 ## Plane modes
 
 The first plane mode (marker M3) moves down on every rail: SOM_5V0 from 845 to 398 MHz, PS_3V3 from 1087 to 192 MHz,
@@ -239,7 +318,9 @@ the real plates of every cavity of the rail. All three are above f_max.
    pads solidly. Where such a pad is at a pour's edge (C245, R156, C115), the plate covers at least as much of the ring
    round it as farther out, so the copper rule does not flag it either. The track form (C46, C56) is within the gate.
    Earlier versions kept these three ports on the flat 300 pH default instead (the error went both ways: SOM_5V0 read
-   high above 10 MHz, C46 and C56 read better than they are).
+   high above 10 MHz, C46 and C56 read better than they are). The local field solve that would correct the form has
+   not passed its FastHenry validation, so J_SOM240_1 keeps its flag (section "The local field solve of pads on their
+   plate").
 2. **Narrow-trace edge entries read up to about 15 to 17 % high on fine meshes.** Where a path is a trace narrower
    than the plate spacing, its entry into the plate spreads in 2D from a strip, which the sheet model does not resolve
    in 3D. The error is on the safe side (the path's L reads high).

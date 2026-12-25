@@ -110,6 +110,11 @@ export interface Rail {
   computed_mount_l?: boolean
   /** `"2d"` (plane-pair field solve, the default and what an absent key means) or `"cavity"` (the legacy rectangular cavity) */
   plane_model?: PlaneModel
+  /**
+   * the project's `[pdn] local_two_pad`, on every rail: `false` leaves two-pad parts out of the local correction (a
+   * part in the relief form aside); absent = on
+   */
+  local_two_pad?: boolean
 }
 export type PlaneModel = '2d' | 'cavity'
 
@@ -314,6 +319,13 @@ export interface PdnPort {
    * (more than two pads). The 2D model reads that form low: the rail is not signed off on it.
    */
   plate_pads?: string[]
+  /**
+   * only on a port of the local correction set (a pad of the rail or its reference lying on its plate on its mounting
+   * layer, or the relief form): the series correction ΔL (H) of a local field solve on its tie, `0` unless corrected
+   */
+  local_h?: number
+  /** with `local_h`: `"corrected"` or `"not corrected: <reason>"` (docs/rpc.md) */
+  local?: string
 }
 /** `l_eff_h` null: the part has no conductive path to the load in the plane model (it couples only capacitively). */
 export interface EffectivenessRow { ref: string; dist_mm: number; l_eff_h: number | null; share: number; dz_removed_ohm: number | null }

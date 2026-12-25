@@ -230,6 +230,36 @@ def test_pdn_run_2d_golden():
     assert_same_numbers(r, {k: v for k, v in golden.items() if k != "_source"}, tol=PDN_2D_TOL)
 
 
+@pytest.mark.parametrize("demo", ["demo", "demo-kicad10"])
+def test_demo_has_no_port_in_the_local_correction_set(demo):
+    """Design 2026-12-23-plate-field-solve §9, §10 (plan Task 8): neither demo board has a port in the local
+    correction's set (paths.local_ports with the two-pad switch on), so the correction can move nothing there: no row
+    has `local`, no warning names the local field solve, and [pdn] local_two_pad off reads the same, bit for bit. The
+    2D golden, captured before the correction existed, still holds (test_pdn_run_2d_golden). No demo rail goes from
+    FAIL to PASS."""
+    from emsolver.pdn.plane import paths
+    from emsolver.pdn.plane import run as pr
+    from emsolver.pdn.plane.cavities import find_cavities
+    from emsolver.pdn.plane.ports import find_ports
+    from emsolver.pipeline import pdn_models, run_pdn_rail
+
+    project = load_project(ROOT / "examples" / demo / "demo.project.toml")
+    board = load_kicad_pcb(project.board_path)
+    for spec in project.rails:
+        assert spec.plane_model == "2d" and spec.local_two_pad
+        decaps, _, _, _ = pdn_models(board, spec)
+        cavities, _ = find_cavities(board, spec.net, spec.ref_net)
+        ports, stitches, notes = find_ports(board, spec, cavities, [ref for d in decaps for ref in d.refs])
+        ports, *_ = pr._paths(board, spec, cavities, ports, stitches, notes)
+        assert paths.local_ports(board, spec, cavities, ports, two_pad=True) == {}, spec.net
+        on, off = (run_pdn_rail(board, dataclasses.replace(spec, local_two_pad=v)) for v in (True, False))
+        assert on.model == "2d" and not any("local" in p for p in on.ports)
+        assert not [w for w in on.warnings if "local field solve" in w]
+        for k in ("f", "z", "z_lo", "z_hi"):
+            assert np.array_equal(getattr(on, k), getattr(off, k)), k
+        assert on.ports == off.ports and list(on.warnings) == list(off.warnings) and on.markers == off.markers
+
+
 def _scaled(x, s):
     """x with every float in it times s."""
     if isinstance(x, dict):
