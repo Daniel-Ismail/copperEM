@@ -10,6 +10,8 @@ from pathlib import Path
 
 import pytest
 
+import emsolver
+
 ROOT = Path(__file__).resolve().parents[2]
 DEMO = ROOT / "examples" / "demo" / "demo.kicad_pcb"
 RAIL = {"net": "+0V85_CORE", "voltage": 0.85, "source": {"ref": "U3"},
@@ -106,7 +108,7 @@ class Rpc:
 def test_frozen_engine_solves_the_demo(sidecar):
     rpc = Rpc(sidecar)
     try:
-        assert rpc.call("engine.version")["version"] == "0.1.0"
+        assert rpc.call("engine.version")["version"] == emsolver.__version__
         board = rpc.call("board.open", path=str(DEMO))
         assert board["board_id"]
         job = rpc.call("dc.run", board_id=board["board_id"], rail=RAIL)["job_id"]

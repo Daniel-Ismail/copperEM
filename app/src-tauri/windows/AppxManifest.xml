@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The Microsoft Store package's manifest. tools/release/msix_windows.ps1 fills in the @...@ values. -->
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:uap5="http://schemas.microsoft.com/appx/manifest/uap/windows10/5"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  IgnorableNamespaces="uap uap5 rescap">
+  <Identity Name="@NAME@" Publisher="@PUBLISHER@" Version="@VERSION@" ProcessorArchitecture="x64" />
+  <Properties>
+    <DisplayName>CopperEM</DisplayName>
+    <PublisherDisplayName>@PUBLISHER_DISPLAY_NAME@</PublisherDisplayName>
+    <Logo>icons\StoreLogo.png</Logo>
+  </Properties>
+  <Dependencies>
+    <!-- 1903: the first Windows with the AppData behaviour that src/package.rs relies on -->
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.18362.0" MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
+  <Resources>
+    <Resource Language="en-US" />
+  </Resources>
+  <Applications>
+    <Application Id="CopperEM" Executable="CopperEM.exe" EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements DisplayName="CopperEM" Description="DC IR drop and PDN impedance checks for KiCad boards"
+        BackgroundColor="transparent" Square150x150Logo="icons\Square150x150Logo.png" Square44x44Logo="icons\Square44x44Logo.png" />
+      <Extensions>
+        <!-- What the KiCad plugin's launcher starts (src/package.rs): one path over all updates. -->
+        <uap5:Extension Category="windows.appExecutionAlias" Executable="CopperEM.exe" EntryPoint="Windows.FullTrustApplication">
+          <uap5:AppExecutionAlias>
+            <uap5:ExecutionAlias Alias="copperem.exe" />
+          </uap5:AppExecutionAlias>
+        </uap5:Extension>
+      </Extensions>
+    </Application>
+  </Applications>
+  <Capabilities>
+    <rescap:Capability Name="runFullTrust" />
+  </Capabilities>
+</Package>

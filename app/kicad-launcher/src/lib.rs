@@ -333,6 +333,11 @@ pub fn app_command_with(launch: &Launch, handoff: &Path, breakaway: bool) -> Com
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
+        // KiCad starts the launcher in the plugin's folder. Windows does not let anyone delete or rename a folder that is some
+        // process's working directory, so CopperEM must not inherit it: it could not remove or update its own plugin.
+        if let Some(dir) = launch.app.parent() {
+            c.current_dir(dir);
+        }
         const DETACHED_PROCESS: u32 = 0x0000_0008;
         const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
         const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
@@ -458,6 +463,14 @@ mod tests {
         assert_eq!(args, ["--kicad-handoff", "/h/kicad-1-2.json"]);
         let removed: Vec<_> = c.get_envs().filter(|(_, v)| v.is_none()).map(|(k, _)| k.to_string_lossy().into_owned()).collect();
         assert!(removed.contains(&"KICAD_API_TOKEN".to_string()) && removed.contains(&"KICAD_API_SOCKET".to_string()));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_app_does_not_start_in_the_plugin_folder() {
+        let l = Launch { app: PathBuf::from("C:\\Apps\\CopperEM\\CopperEM.exe"), handoff_dir: PathBuf::from("C:\\h"), app_id: None };
+        let c = app_command(&l, Path::new("C:\\h\\kicad-1-2.json"));
+        assert_eq!(c.get_current_dir(), Some(Path::new("C:\\Apps\\CopperEM")));
     }
 
     #[test]

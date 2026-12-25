@@ -32,6 +32,7 @@ use tauri::path::BaseDirectory;
 use tauri::{AppHandle, Emitter, Manager, Runtime, State};
 use tauri_plugin_shell::process::Command;
 
+use crate::package;
 use crate::proc::{channel_emit, sidecar_command, ChildProc, LINK};
 
 /// The add-on's folder name and KiCad identifier.
@@ -269,7 +270,8 @@ pub fn read_handoff(path: &Path, dir: &Path, now_ms: u128) -> Result<Handoff, St
 /// token for a moment, so it is on local, per-user storage that does not roam or sit on a network share:
 /// - Linux: `$XDG_RUNTIME_DIR/<app id>/kicad-handoff` when that variable is an absolute path (a per-user tmpfs),
 ///   otherwise `<local data dir>/kicad-handoff`;
-/// - Windows: `<local data dir>/kicad-handoff`, i.e. `%LOCALAPPDATA%\<app id>\kicad-handoff` (not Roaming).
+/// - Windows: `<local data dir>/kicad-handoff`, i.e. `%LOCALAPPDATA%\<app id>\kicad-handoff` (not Roaming), or the
+///   package's `LocalState\kicad-handoff` in the Store version (`private_dir`).
 ///
 /// The launcher decides it the same way (app/kicad-launcher `handoff_dir`) from `launch.json`'s `app_id` and
 /// `handoff_dir` (the local data fallback) and its own environment, which it shares with the CopperEM it starts.
@@ -282,15 +284,23 @@ pub fn handoff_dir_for(os: Os, env: &dyn Fn(&str) -> Option<String>, app_id: &st
     local_data_dir.join(HANDOFF_DIR)
 }
 
-/// `<app local data dir>/kicad-handoff`: `launch.json`'s `handoff_dir`, the folder used when there is no runtime dir.
+/// The app's local data folder; in the Store package its `LocalState` folder (`package.rs`), which the launcher sees too.
+fn private_dir<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf, String> {
+    match package::family_name() {
+        Some(family) => app.path().local_data_dir().map(|d| package::local_state(&d, &family)),
+        None => app.path().app_local_data_dir(),
+    }
+    .map_err(|e| format!("cannot find the local app data folder: {e}"))
+}
+
+/// `<private_dir>/kicad-handoff`: `launch.json`'s `handoff_dir`, the folder used when there is no runtime dir.
 fn local_handoff_dir<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf, String> {
-    app.path().app_local_data_dir().map(|d| d.join(HANDOFF_DIR)).map_err(|e| format!("cannot find the local app data folder: {e}"))
+    private_dir(app).map(|d| d.join(HANDOFF_DIR))
 }
 
 /// This app's hand-off folder (`handoff_dir_for` with the real environment).
 pub fn handoff_dir<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf, String> {
-    let local = app.path().app_local_data_dir().map_err(|e| format!("cannot find the local app data folder: {e}"))?;
-    Ok(handoff_dir_for(Os::current(), &env_var, &app.config().identifier, &local))
+    Ok(handoff_dir_for(Os::current(), &env_var, &app.config().identifier, &private_dir(app)?))
 }
 
 /// The folders a hand-off is read from: this app's hand-off folder and, when it differs (Linux with a runtime dir), the
@@ -893,6 +903,20 @@ pub async fn kicad_plugin_status(app: AppHandle) -> Result<PluginStatus, String>
     Ok(PluginStatus { installed: strings(&installed(&t)), targets: strings(&t) })
 }
 
+/// What the launcher starts: `app_path`, or the execution alias of the Store package.
+fn installed_app(app: &AppHandle, exe: &Path) -> Result<PathBuf, String> {
+    let Some(family) = package::family_name() else { return Ok(app_path(&env_var, exe, &std::env::temp_dir())) };
+    let local = app.path().local_data_dir().map_err(|e| format!("cannot find the local app data folder: {e}"))?;
+    let alias = package::alias_path(&local, &family);
+    // the alias is a reparse point that cannot be opened as a file, so ask for the entry itself
+    if fs::symlink_metadata(&alias).is_err() {
+        return Err("Windows has CopperEM's app execution alias turned off, and the KiCad plugin needs it. Turn on copperem.exe \
+                    in Settings > Apps > Advanced app settings > App execution aliases, then install the plugin again."
+            .into());
+    }
+    Ok(alias)
+}
+
 #[tauri::command]
 pub async fn kicad_plugin_install(app: AppHandle) -> Result<PluginInstalled, String> {
     let os = Os::current();
@@ -905,7 +929,7 @@ pub async fn kicad_plugin_install(app: AppHandle) -> Result<PluginInstalled, Str
     let src = PluginSource {
         icons_dir,
         launcher,
-        app: app_path(&env_var, &exe, &std::env::temp_dir()),
+        app: installed_app(&app, &exe)?,
         handoff_dir: local_handoff_dir(&app)?,
         app_id: app.config().identifier.clone(),
     };

@@ -1,6 +1,6 @@
 [package]
 name = "em-solver-app"
-version = "0.1.0"
+version = "0.1.1"
 description = "CopperEM desktop shell: hosts the UI and the engine sidecar"
 edition = "2021"
 publish = false
@@ -32,5 +32,5 @@ tauri = { version = "=2.13.1", features = ["test"] }
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
   "Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading",
-  "Win32_System_Diagnostics_ToolHelp",
+  "Win32_System_Diagnostics_ToolHelp", "Win32_Storage_Packaging_Appx",
 ] }

@@ -62,7 +62,7 @@ beforeAll(() => { (globalThis as any).WebSocket = WebSocket })
 
 test('real engine: open, run DC, decode a map', async () => {
   const c = new EngineClient(new WebSocketTransport(url))
-  expect((await c.call('engine.version', {})).version).toBe('0.1.0')
+  expect((await c.call('engine.version', {})).version).toBe(JSON.parse(readFileSync(path.join(appDir, 'package.json'), 'utf8')).version)
   const b = await c.call('board.open', { path: DEMO })
   expect(b.layers).toEqual(['F.Cu', 'In1.Cu', 'In2.Cu', 'B.Cu'])
   const steps: number[] = []; c.onNotify('dc.progress', p => steps.push(p.step))

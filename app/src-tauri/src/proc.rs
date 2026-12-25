@@ -356,7 +356,7 @@ pub fn sidecar_command(app: &AppHandle, who: ProcName, subcommand: &str) -> Resu
 /// error that names the missing file: a damaged installation then says so instead of failing with a bare OS error.
 fn sidecar_file(path: &Path) -> Result<PathBuf, String> {
     if !path.is_file() {
-        return Err(format!("{} is missing; reinstall CopperEM", path.display()));
+        return Err(format!("{} is missing; reinstall CopperEM (portable version: extract the whole zip)", path.display()));
     }
     Ok(dunce::simplified(path).to_path_buf())
 }
