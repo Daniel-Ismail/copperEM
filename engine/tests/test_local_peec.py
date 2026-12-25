@@ -689,7 +689,9 @@ def test_two_level_preconditioner_is_divergence_free():
     assert np.abs(m - w[:, ::max(1, w.shape[1] // 7)]).max() <= 1e-12 * np.abs(w).max()
     rng = np.random.default_rng(1)
     xp = pre.apply(rng.standard_normal(lp.n) + 1j * rng.standard_normal(lp.n))
-    assert np.abs(a @ xp).max() <= 1e-12 * np.abs(xp).max()
+    # the apply runs FFT convolutions and the coarse solve: its round-off is larger than W's own products above
+    # (Windows' maths library lands at about 1.3e4 machine epsilons here, Linux below 4.5e3)
+    assert np.abs(a @ xp).max() <= 1e5 * np.finfo(float).eps * np.abs(xp).max()
 
 
 def test_two_level_coarse_space_is_a_basis(monkeypatch):

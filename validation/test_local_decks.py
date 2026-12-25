@@ -23,6 +23,7 @@ import importlib.util
 import json
 import math
 import re
+import sys
 from collections import Counter
 from pathlib import Path
 
@@ -538,6 +539,10 @@ def _same(a, b, where: str = "$") -> None:
         assert type(a) is type(b) and a == b, (where, a, b)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason=(
+    "the record is made and reproduced on Linux: on Windows the geometry library (another compiler's build) "
+    "lists a window's corners in another order, so window digests differ; the gate's own checks still run here "
+    "(test_local_gate, test_local_cases_json_version)"))
 @pytest.mark.parametrize("name", WINDOW_NAMES)
 def test_window_jsons_are_the_engines(name):
     """Each window deck's committed JSON is the engine's window JSON of its board now (make_local_windows, every

@@ -284,6 +284,9 @@ What it would take to open them:
   path_plate_pad_p2_body_c and local_p6_body_c;
 - both: on Kria, the field solve and the 2D side of a window see different copper where other ports' path islands
   enter it (J_SOM240_1's window and SOM_5V0's decap windows), which has to be made the same first.
+- both: a window built on Windows lists its corners in another order than on Linux (the geometry library is
+  another compiler's build), so its digest differs and the record checks run on Linux only; the window has to
+  come out the same on every platform before the correction is ever switched on.
 
 Any change to the local package changes its version stamp, and the gate then fails closed until the record is
 scored again (`validation/make_local_cases.py`, about an hour). The held-out decks have now been scored once; a

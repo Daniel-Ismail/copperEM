@@ -39,6 +39,7 @@ from __future__ import annotations
 import importlib.util
 import math
 import os
+import sys
 from pathlib import Path
 
 import local_harness as harness
@@ -481,6 +482,10 @@ def _same(got, want, where: str = "$") -> None:
         assert got == want, (where, got, want)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason=(
+    "the record is made and reproduced on Linux: on Windows the geometry library (another compiler's build) "
+    "lists a window's corners in another order, so window digests differ; the gate's own checks still run here "
+    "(test_local_gate, test_local_cases_json_version)"))
 @pytest.mark.parametrize("name", list(harness.CASES))
 def test_local_cases_json_no_drift(name, monkeypatch):
     """The row of case `name` recomputed (local_harness.row) equals its record (DRIFT_ROW per number, strings and
