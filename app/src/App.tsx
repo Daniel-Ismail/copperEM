@@ -13,6 +13,7 @@ import { StatusBar } from './shell/StatusBar'
 import { StaleBanner } from './shell/StaleBanner'
 import { AboutDialog } from './shell/AboutDialog'
 import { UnsavedDialog } from './shell/UnsavedDialog'
+import { RailSetupDialog } from './panels/RailSetupDialog'
 import { NoticeDialog } from './shell/NoticeDialog'
 import { KicadPluginDialog } from './shell/KicadPluginDialog'
 import { buildMenus, makeCommands, menuState } from './shell/commands'
@@ -126,6 +127,7 @@ function Workbench({ createClient, platform }: { createClient: () => Promise<Eng
         dock={<Dock />}
         status={<StatusBar onRestart={cmds.restart} />} />
       <NoticeDialog />
+      <RailSetupDialog />
       {pluginDialog && platform.kicad && <KicadPluginDialog kicad={platform.kicad} onClose={() => setPluginDialog(false)} onChanged={() => { void store.getState().refreshPlugin() }} />}
       {about && <AboutDialog onClose={() => setAbout(false)} loadNotices={platform.thirdPartyNotices} />}
     </>

@@ -228,6 +228,13 @@ function AnalysisSetupBody() {
   return (
     <Section title="Analysis setup">
       <SwitchNote />
+      <div style={{ padding: '8px 12px 0' }}>
+        {/* the way in for a rail that is still empty: highlighted until the rail has a source and a load */}
+        <button type="button" className="btn" disabled={running} onClick={() => store.getState().setRailSetupOpen(true)}
+          title="Finds the board's power nets and suggests each one's source, loads and port"
+          style={{ width: '100%', ...(running || (rail.source.ref && rail.sinks.length) ? {} : { background: '#1F5E96', borderColor: '#2C77B8', color: '#EAF4FF' }) }}>
+          Set up rails for me…</button>
+      </div>
       <div style={{ display: 'grid', gridTemplateColumns: 'auto minmax(0, 1fr)', gap: '4px 10px', padding: '8px 12px', fontSize: 11.5 }}>
         {/* I8: the project's rails; switching shows that rail's setup and its own results. Fixed while a run is in progress. */}
         <div data-field="rail" style={{ display: 'contents' }}>
