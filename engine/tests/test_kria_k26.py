@@ -47,6 +47,10 @@ LOCAL_SET = {"SOM_5V0": {"J_SOM240_1": "multi_pin", **dict.fromkeys(("C115", "C1
 # The rails whose verdict goes FAIL -> PASS only with [pdn] local_two_pad on (design §9, §10: listed in the PR). Task 7
 # recorded both local gates False (local_cases.json): no port is corrected, so no rail can move.
 DECAP_FAIL_TO_PASS: frozenset[str] = frozenset()
+# Each rail's verdict before the local correction existed: run at commit 16a14d1 (the base this work branched from)
+# with that commit's own code, report.assess on run_rail's results. A literal, so that a verdict moved by any change
+# since shows, not only one the correction's switch makes.
+BASE_VERDICTS = {"SOM_5V0": "FAIL", "PS_3V3": "NOT SIGNED OFF", "PS_1V2": "FAIL"}
 LOCAL_RAIL_MAX_S = 60.0  # s, correct_ports on one rail (design §3: at most 60 s added to a Kria rail)
 
 _spec = importlib.util.spec_from_file_location("kria_unpack", KRIA / "unpack.py")
@@ -468,8 +472,9 @@ def test_local_correction_time_per_rail(board, project, monkeypatch):
 def test_decap_correction_verdicts(board, project, rail_runs, monkeypatch):
     """Design 2026-12-23-plate-field-solve §9, §10: every rail run with [pdn] local_two_pad on and off; the rails whose
     verdict goes FAIL -> PASS only with it on are DECAP_FAIL_TO_PASS. Task 7 recorded both gates False, so no rail can
-    move, and every rail reads as before the plan: on, off and a run with no local correction at all (correct_ports
-    passing the branches through, as before it) give the same verdict and reason, the same curves bit for bit and the
+    move, and no rail that BASE_VERDICTS holds at FAIL or NOT SIGNED OFF reads PASS: each reads its pinned verdict. On,
+    off and a run with no correction step at all (correct_ports passing the branches through) give the same verdict and
+    reason, the same curves bit for bit and the
     same warnings but the INFO notes of the set's ports (on: all 16; off: J_SOM240_1's alone)."""
     from dataclasses import replace
 
@@ -484,6 +489,7 @@ def test_decap_correction_verdicts(board, project, rail_runs, monkeypatch):
         return [w for w in r.warnings if "local field solve" in w]
 
     moved = set()
+    assert {spec.net for spec, _, _ in rail_runs} == set(BASE_VERDICTS)
     for spec, dc, on in rail_runs:
         off = run_pdn_rail(board, replace(spec, local_two_pad=False))
         pr.clear_cache()
@@ -495,6 +501,10 @@ def test_decap_correction_verdicts(board, project, rail_runs, monkeypatch):
         if verdicts[1][0] == "FAIL" and verdicts[0][0] == "PASS":
             moved.add(spec.net)
         assert verdicts[0] == verdicts[1] == verdicts[2], (spec.net, verdicts)
+        base = BASE_VERDICTS[spec.net]
+        for word, _ in verdicts:
+            assert not (base in ("FAIL", "NOT SIGNED OFF") and word == "PASS"), (spec.net, base, word)
+            assert word == base, (spec.net, base, word)
         for r in (on, off):
             for k in ("f", "z", "z_lo", "z_hi"):
                 assert np.array_equal(getattr(r, k), getattr(before, k)), (spec.net, k)

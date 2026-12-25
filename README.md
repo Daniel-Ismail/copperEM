@@ -256,7 +256,8 @@ L_2D(W)):
 
 - **Multi-pin parts.** Four of 17 cases cannot be scored. On path_mixed_rail_spokes_far, path_rail_spokes_far_in_fill
   and the held-out local_th_connector, a GND via centred on the window's edge is kept with no pad, so its barrel finds
-  no copper and the window's field solve fails; the held-out local_three_pad_via_in2's window holds no GND pad (and on
+  no copper and the window's field solve fails (local_th_connector's own deck 2D also leaves J1 out, "none of its vias
+  is in the plane mesh", so a window fix alone would not score it); the held-out local_three_pad_via_in2's window holds no GND pad (and on
   Kria J_SOM240_1's window, the 2D side at half the window's mesh size leaves the port out). Where
   the cases were scored, ΔL does not converge: halving the grid pitch moves it by more than 3 % of L_2D(W) on 7 cases
   (up to 12.89 %, held-out local_p6_c), and widening the window margin by 1.5 on 3 cases (up to 5.90 %). study_bridge
@@ -266,16 +267,20 @@ L_2D(W)):
   19.1 GB for its Krylov vectors (794,947 meshes) on a 15 GB machine. The scored cases read −7.36 to +3.07 % after
   correction (mean |error| 4.49 %) and ΔL converges (at most 1.12 %), but the field solve misses 5 % on two held-out
   decks, +5.36 % (local_p2_gap0p1_body_c) and +6.02 % (local_p2_gap0p4_body_c), against FastHenry values
-  extrapolated from two levels (+1.01 % and −0.32 % against their finest levels). Most corrected two-pad cases read
+  extrapolated from two levels (+1.01 % and −0.32 % against their finest levels). Three of the 10 scored cases have
+  FastHenry references that are not converged, and their finest level was used (path_plate_pad_p112_body_c,
+  path_plate_pad_p2_body_c, brackets 481.03 to 547.26 pH, and the held-out local_p6_body_c, 497.00 to 583.79 pH). Most corrected two-pad cases read
   low (−7.4 to −3.2 %): within tolerance, but on the optimistic side.
 
 What it would take to open them:
 
 - multi-pin: a window rule that keeps a via on the window's edge with its pad (or moves the edge off it), a window for
-  a part whose GND pad lies outside it, ΔL converged to 3 % in the grid pitch and the margin, and a port whose bridge
+  a part whose GND pad lies outside it, a 2D side that keeps J1 in local_th_connector's deck (its vias in the plane
+  mesh), ΔL converged to 3 % in the grid pitch and the margin, and a port whose bridge
   lies outside its window kept out of the envelope or the bridge brought into the window;
 - two-pad: a FastHenry reference for C115's window (more memory, or a deck that fits) and the two held-out field
-  misses settled against converged FastHenry references;
+  misses settled against converged FastHenry references, and converged references for path_plate_pad_p112_body_c,
+  path_plate_pad_p2_body_c and local_p6_body_c;
 - both: on Kria, the field solve and the 2D side of a window see different copper where other ports' path islands
   enter it (J_SOM240_1's window and SOM_5V0's decap windows), which has to be made the same first.
 

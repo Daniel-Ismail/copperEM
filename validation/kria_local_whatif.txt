@@ -1,0 +1,22 @@
+SOM_5V0 closed: worst 75.10 mOhm at 50.00 MHz, verdict FAIL, corrected {}
+SOM_5V0 forced open: worst 75.10 mOhm at 50.00 MHz, verdict FAIL, corrected {}
+  C118: not corrected: window too large for the local solve
+  C115: not corrected: window too large for the local solve
+  C116: not corrected: outside the validated envelope: its smallest copper feature is 0.0246 mm, below 2 x 0.0125 mm
+  C117: not corrected: window too large for the local solve
+  C245: not corrected: window too large for the local solve
+  J_SOM240_1: not corrected: the correction would make its branch non-passive
+PS_3V3 closed: worst 145.39 mOhm at 100.00 MHz, verdict NOT SIGNED OFF, corrected {}
+PS_3V3 forced open: worst 145.39 mOhm at 100.00 MHz, verdict NOT SIGNED OFF, corrected {'C235': -155.65351669091785, 'C238': -213.86546618792676}
+  C235: corrected
+  C236: not corrected: outside the validated envelope: its smallest copper feature is 0.0206 mm, below 2 x 0.0125 mm
+  C237: not corrected: window too large for the local solve
+  C238: corrected
+PS_1V2 closed: worst 229.97 mOhm at 100.00 MHz, verdict FAIL, corrected {}
+PS_1V2 forced open: worst 229.97 mOhm at 100.00 MHz, verdict FAIL, corrected {}
+  C41: not corrected: window too large for the local solve
+  C45: not corrected: window too large for the local solve
+  C48: not corrected: window too large for the local solve
+  C57: not corrected: outside the validated envelope: its smallest copper feature is 0.0115 mm, below 2 x 0.0125 mm
+  C60: not corrected: window too large for the local solve
+  C61: not corrected: outside the validated envelope: the bridge BGND.0 enters its window (no validated case has one)

@@ -230,21 +230,28 @@ def test_pdn_run_2d_golden():
     assert_same_numbers(r, {k: v for k, v in golden.items() if k != "_source"}, tol=PDN_2D_TOL)
 
 
+# Each demo rail's verdict before the local correction existed: run at commit 16a14d1 (the base this work branched
+# from) with that commit's own code, report.assess on run_rail's results.
+DEMO_BASE_VERDICTS = {"demo": {"+0V85_CORE": "FAIL"}, "demo-kicad10": {"+0V85_CORE": "FAIL"}}
+
+
 @pytest.mark.parametrize("demo", ["demo", "demo-kicad10"])
 def test_demo_has_no_port_in_the_local_correction_set(demo):
     """Design 2026-12-23-plate-field-solve §9, §10 (plan Task 8): neither demo board has a port in the local
     correction's set (paths.local_ports with the two-pad switch on), so the correction can move nothing there: no row
     has `local`, no warning names the local field solve, and [pdn] local_two_pad off reads the same, bit for bit. The
-    2D golden, captured before the correction existed, still holds (test_pdn_run_2d_golden). No demo rail goes from
-    FAIL to PASS."""
+    2D golden, captured before the correction existed, still holds (test_pdn_run_2d_golden). Each rail's verdict is
+    DEMO_BASE_VERDICTS', with the switch on and off: none goes from FAIL or NOT SIGNED OFF to PASS."""
     from emsolver.pdn.plane import paths
     from emsolver.pdn.plane import run as pr
     from emsolver.pdn.plane.cavities import find_cavities
     from emsolver.pdn.plane.ports import find_ports
-    from emsolver.pipeline import pdn_models, run_pdn_rail
+    from emsolver.pipeline import pdn_models, run_pdn_rail, run_rail
+    from emsolver.report import assess
 
     project = load_project(ROOT / "examples" / demo / "demo.project.toml")
     board = load_kicad_pcb(project.board_path)
+    assert {spec.net for spec in project.rails} == set(DEMO_BASE_VERDICTS[demo])
     for spec in project.rails:
         assert spec.plane_model == "2d" and spec.local_two_pad
         decaps, _, _, _ = pdn_models(board, spec)
@@ -252,7 +259,13 @@ def test_demo_has_no_port_in_the_local_correction_set(demo):
         ports, stitches, notes = find_ports(board, spec, cavities, [ref for d in decaps for ref in d.refs])
         ports, *_ = pr._paths(board, spec, cavities, ports, stitches, notes)
         assert paths.local_ports(board, spec, cavities, ports, two_pad=True) == {}, spec.net
-        on, off = (run_pdn_rail(board, dataclasses.replace(spec, local_two_pad=v)) for v in (True, False))
+        dc, on = run_rail(board, spec)
+        off = run_pdn_rail(board, dataclasses.replace(spec, local_two_pad=False))
+        base = DEMO_BASE_VERDICTS[demo][spec.net]
+        for r in (on, off):
+            word = assess(board, spec, dc, r, project.overrides)[2]
+            assert not (base in ("FAIL", "NOT SIGNED OFF") and word == "PASS"), (spec.net, base, word)
+            assert word == base, (spec.net, base, word)
         assert on.model == "2d" and not any("local" in p for p in on.ports)
         assert not [w for w in on.warnings if "local field solve" in w]
         for k in ("f", "z", "z_lo", "z_hi"):

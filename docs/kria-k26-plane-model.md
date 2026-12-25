@@ -220,7 +220,8 @@ before.** The reference (`engine/tests/data/kria_k26_reference.json`) regenerate
 
 - **Multi-pin parts.** Four of the gate's 17 cases cannot be scored: on path_mixed_rail_spokes_far,
   path_rail_spokes_far_in_fill and the held-out local_th_connector a GND via centred on W's edge is kept with no pad,
-  so its barrel finds no copper and W's field solve fails, and the held-out local_three_pad_via_in2's W holds no GND
+  so its barrel finds no copper and W's field solve fails (local_th_connector's own deck 2D also leaves J1 out, "none
+  of its vias is in the plane mesh", so a window fix alone would not score it), and the held-out local_three_pad_via_in2's W holds no GND
   pad. Where cases were scored, ΔL moves by more than the 3 % of L_2D(W) the gate allows when the grid pitch is halved
   (7 cases, up to 12.89 %) or the margin widened by 1.5 (3 cases, up to 5.90 %; J_SOM240_1's own window 4.12 %), and
   study_bridge reads −17.20 % after correction (15 % allowed) because its bridge lies outside W. The gate reports the
@@ -229,15 +230,19 @@ before.** The reference (`engine/tests/data/kria_k26_reference.json`) regenerate
   its Krylov vectors (794,947 meshes) on a 15 GB machine. The gate reports "local_kria_c115: a required case of the
   two_pad correction is not recorded". Its scored cases pass the corrected-2D tolerance (−7.36 to +3.07 %, mean
   |error| 4.49 %) and converge (at most 1.12 %), but two held-out field solves miss 5 % against extrapolated FastHenry
-  values (+5.36 % and +6.02 %), and most corrected cases read low (−7.4 to −3.2 %).
+  values (+5.36 % and +6.02 %), and most corrected cases read low (−7.4 to −3.2 %). Three of its 10 scored cases have
+  FastHenry references that are not converged, and their finest level was used (path_plate_pad_p112_body_c,
+  path_plate_pad_p2_body_c, brackets 481.03 to 547.26 pH, and the held-out local_p6_body_c, 497.00 to 583.79 pH).
 - **Kria's windows.** The field solve of a window meshes all copper of both nets in W, while the 2D side of W finds
   only the part's own islands. Where other ports' path islands enter W (J_SOM240_1's window, and C115 to C118 and
   C245 on SOM_5V0) the two sides see different copper, which may account for part of J_SOM240_1's ΔL of −152.9 pH
   (L_field(W) 110.3 pH, within 0.3 % of FastHenry's 110.01 pH; L_2D(W) 263.2 pH).
 
 To open a gate: for multi-pin parts, a window rule that keeps a via on W's edge with its pad, a window for a part
-whose GND pad lies outside it, ΔL converged in the pitch and the margin, and bridges outside W handled; for two-pad
-parts, a FastHenry reference for C115's window and the held-out field misses settled against converged references;
+whose GND pad lies outside it, a 2D side that keeps J1 in local_th_connector's deck (its vias in the plane mesh), ΔL
+converged in the pitch and the margin, and bridges outside W handled; for two-pad
+parts, a FastHenry reference for C115's window and the held-out field misses settled against converged references,
+with converged references for path_plate_pad_p112_body_c, path_plate_pad_p2_body_c and local_p6_body_c;
 for both, the same copper on the two sides of a Kria window. Any change to the local package changes its version
 stamp, so the record must be scored again, on new held-out decks.
 
@@ -270,7 +275,8 @@ For information only, not applied: with both gates forced open and an envelope t
 C238 on PS_3V3 would be corrected (ΔL −155.7 and −213.9 pH); J_SOM240_1's correction would be refused (it would make
 its branch non-passive), C116, C236 and C57 are outside the envelope (copper features finer than twice the grid
 pitch), C61's window holds the bridge BGND.0, and the other windows are too large for the solve. PS_3V3's worst |Z|
-and every verdict would stay as above.
+and every verdict would stay as above. These figures are the output of `validation/kria_local_whatif.py`, saved in
+`validation/kria_local_whatif.txt`.
 
 **Cost** (`test_local_correction_time_per_rail`, `pytest -m perf`; 4 cores, BLAS at one thread):
 
