@@ -47,6 +47,7 @@ export function makeCommands(store: AppStore, platform: Platform, createClient: 
     saveAs: () => quiet((async () => { const p = await platform.saveFileDialog('project'); if (p) await st().saveProject(p) })()),
     exportReport: (kind: 'html' | 'pdf') => quiet(st().exportReport(kind)),
     exportTouchstone: () => quiet(st().saveTouchstone()),
+    setUpRails: () => st().setRailSetupOpen(true),
     runDc: () => quiet(st().runDc()),
     runPdn: () => quiet(st().runPdn()),
     runAll: () => quiet(st().runAll()),
@@ -136,6 +137,8 @@ export function buildMenus(m: MenuState, c: Commands, about: () => void, install
       { label: 'Focus mode', checked: focus, onSelect: c.focusMode },
     ] },
     { label: 'Analysis', items: [
+      { label: 'Set up rails for me…', onSelect: c.setUpRails, disabled: m.running || !m.hasProject },
+      'separator',
       { label: 'Run DC', onSelect: c.runDc, disabled: busy },
       { label: 'Run PDN', onSelect: c.runPdn, disabled: busy },
       { label: 'Run all', onSelect: c.runAll, disabled: busy },
