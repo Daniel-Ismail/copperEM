@@ -64,24 +64,6 @@ export interface LayerGeometry {
 
 export interface ClassifiedNet { net: string; cls: NetClass; rule: number; reason: string; confirmed: boolean }
 
-/** A part that could feed a suggested rail; best first. Without a pad on the return net its GND return cannot be solved. */
-export interface RailSourceOption { ref: string; value: string; reason: string; on_ref_net: boolean }
-/** A part on a suggested rail that may draw current. Never carries a current: the board file does not say it. */
-export interface RailLoadOption {
-  ref: string; value: string; kind: 'chip' | 'regulator' | 'connector' | 'link' | 'other'; reason: string; pads: number; on_ref_net: boolean
-  /** false: probably draws no supply current here */
-  likely: boolean
-}
-export interface RailSuggestion {
-  net: string; ref_net: string | null
-  voltage: number | null; voltage_reason: string
-  /** null: several parts could feed the net, or none looks like a supply (`source_reason` says which) */
-  source: string | null; source_reason: string
-  sources: RailSourceOption[]
-  loads: RailLoadOption[]
-}
-export interface RailSuggestions { rails: RailSuggestion[]; skipped: { net: string; reason: string }[] }
-
 export interface Finding {
   id: string
   severity: 'fail' | 'warn' | 'info'
@@ -617,10 +599,6 @@ export interface Methods {
   'nets.classify': {
     params: { board_id: string; overrides?: Record<string, NetClass>; /** KiCad net class name by net (`link.netclasses`) */ netclasses?: Record<string, string> }
     result: ClassifiedNet[]
-  }
-  'rails.suggest': {
-    params: { board_id: string; overrides?: Record<string, NetClass>; netclasses?: Record<string, string> }
-    result: RailSuggestions
   }
   'board.compare_stackup': { params: { board_id: string; stackup: LinkStackupLayer[] }; result: StackupCompare }
   /** `transient`: the result is for one `dc.result` only and is kept nowhere (docs/rpc.md) */

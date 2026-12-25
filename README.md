@@ -125,11 +125,6 @@ Playwright (Linux), licence gate, frozen-engine test and `cargo test` (on Window
 (`installers.yml`) builds the installers, Linux in an Ubuntu 22.04 container, then installs and starts each on clean systems. On Windows the app puts itself in a kill-on-close Job object, so the
 engine and anything it starts die with the app even after a crash.
 
-**Rail setup.** *Set up rails for me…* (Analysis setup, or the Analysis menu) reads the board and suggests, for every supply
-net, its voltage (from the net name), source, loads and impedance port, each with the reason. Load currents are never
-suggested: the board file does not hold them, so a rail is added only when every ticked load has a current. Where several
-parts could feed a net, the source is left for the user to choose.
-
 **3D view.** The "3D view" tab shows one rail (the whole rail, or a box drawn with the Board tab's Region tool, R, then
 Open in 3D) as exploded copper sheets, via barrels (|I| / limit, over 100 % flashing) and decap mounting loops labelled with
 their computed inductance, coloured by the rail's DC result; GND return sheets of this rail or of all rails added together;

@@ -128,10 +128,3 @@ select:focus-visible, input:focus-visible { outline: 1px solid var(--accent); ou
 
 /* dense table row hover (classification tab) */
 .nrow:hover { background: #1F2328; }
-
-/* the `i` beside a field label (panels/Hint.tsx) */
-.hint {
-  display: inline-flex; align-items: center; justify-content: center; flex: 0 0 13px; width: 13px; height: 13px; padding: 0; margin-left: 5px;
-  border: 1px solid #4A5059; border-radius: 50%; background: transparent; color: var(--muted); font: 600 9px/1 var(--font-ui); cursor: help; vertical-align: middle;
-}
-.hint:hover, .hint:focus-visible { border-color: var(--accent); color: var(--accent); outline: none; }

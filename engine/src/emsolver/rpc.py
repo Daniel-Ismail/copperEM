@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import base64
 import itertools
-from dataclasses import asdict, replace
+from dataclasses import replace
 import math
 import os
 import re
@@ -42,7 +42,6 @@ from .io.kicad import KicadFormatError, load_kicad_pcb
 from .jsonrpc import INTERNAL, INVALID_PARAMS, Endpoint, RpcError, need as _need
 from .model import Board, Pad
 from .stackup_compare import compare_stackup
-from .suggest import suggest_rails
 from .notes import UNVALIDATED, Note, concerns, note_dict, severity_of
 from .pdn.decap_detect import mount_dicts
 from .pdn.fullwave import FullwaveError
@@ -434,13 +433,13 @@ class Server(Endpoint):
 
     def m_nets_classify(self, params: dict) -> list[dict]:
         b = self.board(params)
-        res = classify(b, params.get("overrides") or {}, _netclasses(params))
+        netclasses = params.get("netclasses") or {}
+        if not isinstance(netclasses, dict) or not all(isinstance(k, str) and isinstance(v, str)
+                                                       for k, v in netclasses.items()):
+            raise RpcError(INVALID_PARAMS, "netclasses must be an object of net name to class name")
+        res = classify(b, params.get("overrides") or {}, netclasses)
         return [{"net": c.net, "cls": c.cls, "rule": c.rule, "reason": c.reason, "confirmed": c.confirmed}
                 for c in res.values()]
-
-    def m_rails_suggest(self, params: dict) -> dict:
-        rails, skipped = suggest_rails(self.board(params), params.get("overrides") or {}, _netclasses(params))
-        return {"rails": [asdict(r) for r in rails], "skipped": [asdict(s) for s in skipped]}
 
     def m_dc_run(self, params: dict) -> dict:
         b = self.board(params)
@@ -1625,14 +1624,6 @@ def _limits(b: Board, vias, notes: list[Note], prefix: str = "") -> list[float |
         n = _findings_unavailable(e)
         notes.append(Note(prefix + str(n), severity_of(n)))
         return [None] * len(vias)
-
-
-def _netclasses(params: dict) -> dict[str, str]:
-    netclasses = params.get("netclasses") or {}
-    if not isinstance(netclasses, dict) or not all(isinstance(k, str) and isinstance(v, str)
-                                                   for k, v in netclasses.items()):
-        raise RpcError(INVALID_PARAMS, "netclasses must be an object of net name to class name")
-    return netclasses
 
 
 def _is_snapshot(path: str) -> bool:
