@@ -211,6 +211,7 @@ def test_refill_runs(link_cmts, kicad_rig_cmts):
 def test_link_reports_lost_and_relinks_after_kicad_restarts(link, kicad_rig, demo10):
     """KiCad crashes (container killed): `lost` within 2 s and calls fail with 2001; KiCad starts again (a new
     instance, a new token): the link relinks by itself. Last in this file: it restarts the session's rig."""
+    link.notes("link.state")  # the first connection's "linked": left unread, it would pass for the relink below
     subprocess.run(["docker", "kill", kicad_rig.name], check=True, capture_output=True, timeout=30)
     t = time.monotonic()
     lost = link.note("link.state", lambda p: p["state"] == "lost")
