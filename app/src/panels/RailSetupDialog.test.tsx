@@ -169,6 +169,24 @@ test('Esc closes without a change; an engine error is shown', async () => {
   await waitFor(() => expect(within(screen.getByRole('dialog')).getByRole('alert').textContent).toContain('boom'))
 })
 
+test('a board just opened shows the way in and no errors, and still cannot run; a typed error shows', async () => {
+  await open()
+  fireEvent.keyDown(document, { key: 'Escape' })
+  expect(screen.getByText(/Start here/)).toBeTruthy()
+  expect(screen.queryAllByRole('alert')).toEqual([])
+  expect((screen.getByRole('button', { name: 'Run all' }) as HTMLButtonElement).disabled).toBe(true)
+  type('Voltage', '-1')
+  expect(screen.getByRole('alert').textContent).toBe('must be a positive number')
+})
+
+test('the overview follows what is entered', async () => {
+  await open()
+  const glance = () => screen.getByRole('group', { name: 'Rail overview' }).textContent
+  expect(glance()).toContain('L1'); expect(glance()).toContain('no current entered yet')
+  type('U2 current A', '1.5'); type('U4 current A', '500m')
+  expect(glance()).toContain('2 parts'); expect(glance()).toContain('2.00 A in total')
+})
+
 test('power nets without a suggestion are listed with the reason', async () => {
   await open()
   expect(screen.getByText('1 power net not suggested')).toBeTruthy()

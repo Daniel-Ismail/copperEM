@@ -161,7 +161,9 @@ function AnalysisSetupBody() {
   // ---- values: the draft being typed, else the committed rail value ----
   const val = (id: string, committed: string) => drafts[id] ?? committed
   const sinkVal = (i: number, f: 'ref' | 'current') => val(`sink.${i}.${f}`, f === 'ref' ? rail.sinks[i].ref : str(rail.sinks[i].current_a))
-  const fieldVal = (s: Spec) => val(s.key, s.read(rail))
+  // a rail nobody has touched yet (a board just opened): empty fields, not errors
+  const blank = rail.net === '' && rail.source.ref === '' && rail.sinks.length === 0
+  const fieldVal = (s: Spec) => val(s.key, blank && s.read(rail) === '0' ? '' : s.read(rail))
 
   // ---- validation ----
   const errors: Record<string, string[]> = {}
@@ -189,7 +191,7 @@ function AnalysisSetupBody() {
     if (hit) (under[hit.key] ??= []).push(m)
     else loose.push(m)
   }
-  const errs = (k: FieldKey) => [...(errors[k] ?? []), ...(under[k] ?? [])]
+  const errs = (k: FieldKey) => [...(blank && !drafts[k] ? [] : errors[k] ?? []), ...(under[k] ?? [])]
 
   // ---- editing: text is validated on every change; a valid value is committed to the rail on blur (or Enter) ----
   const setDraft = (id: string, t: string) => setDrafts((d) => ({ ...d, [id]: t }))
@@ -234,6 +236,7 @@ function AnalysisSetupBody() {
           title="Finds the board's power nets and suggests each one's source, loads and port"
           style={{ width: '100%', ...(running || (rail.source.ref && rail.sinks.length) ? {} : { background: '#1F5E96', borderColor: '#2C77B8', color: '#EAF4FF' }) }}>
           Set up rails for me…</button>
+        {blank && <div style={{ ...helpStyle, paddingLeft: 0, marginTop: 4 }}>Start here: it finds your supplies and fills in the form with you.</div>}
       </div>
       <div style={{ display: 'grid', gridTemplateColumns: 'auto minmax(0, 1fr)', gap: '4px 10px', padding: '8px 12px', fontSize: 11.5 }}>
         {/* I8: the project's rails; switching shows that rail's setup and its own results. Fixed while a run is in progress. */}
