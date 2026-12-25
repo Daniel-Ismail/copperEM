@@ -27,6 +27,7 @@ with an answer that does not come from the engine. Run with `pytest validation -
 | Plane model: via pair in 3D | FastHenry via pair across a plane pair, s/r 2.5 and 5 | 5 % at every h of case 2's set | Ruling R11.1; table below. pair_5 +0.1 ... +0.4 %; **pair_2p5 −8.9 ... −9.6 %: misses** (strict xfail, tolerance kept). |
 | Plane model 8: legacy equivalence | the legacy model (`pdn/run.py`) with its plane capacitance as lossy as its modal sum | 1 % \|Z_in\| | Spec §8. Measured 0.054 % (nominal), 0.060 % (ESL × 1.2, derate × 0.8). |
 | Plane model 9: copper paths | FastHenry on the whole chain (`path_cases`): nine 20 mm traces into a plate's edge (w 0.2, 0.5, 2 mm at h 0.1, 0.2, 0.4 mm), an L-shaped trace to a via, a pour leaving through four vias, a trace over a reference two layers away, two decaps on one trace, the ruling cases (R3.8, R3.11, R3.13/R3.14, R2.5, R4.1), and Task 8b's mixed ports and pads on plates (R8.5-R8.7; three held out) | 15 % each, mean \|error\| 8 % | Copper-path plan Tasks 5 and 8b; section "Path islands and pads on plates". Measured −14.31 ... +12.26 %, mean 5.68 % over 26 rows (worst path_pad_over_own_pour −14.31 %): Task 5's 23 (path_bridge_two_nets among them, −6.00 %, ruling R10.1) and Task 8b's mixed port path_mixed_gnd_trace and held-out path_on_plate_gnd_vias, path_on_plate_via_in_pad. Known limits (R8.7, R10.2, not gated): the relief form, path_mixed_rail_spokes −31.41 %, held-out path_mixed_rail_spokes_far −30.11 % (spokes as tracks), path_rail_spokes_in_fill −30.72 %, path_rail_spokes_far_in_fill −31.22 % (the same copper with the spokes in the plate's fill, as KiCad stores them; the plane run flags it and the rail is not signed off); the plate-pad form, path_plate_pad_p112 −14.78 %, path_plate_pad_p2 −29.18 %, path_plate_pad_p3 −44.33 %, path_plate_pad_p4 −55.10 %, held-out path_plate_pad_p4_via_in2 −43.69 % (a rail pad on its plate, the last with a via in it into an In2 VDD plate; a two-pad part carries its body strip, which covers the form, and the plane run flags a part with no body strip, whatever the pad's vias, so its rail is not signed off). Before Task 5's three fixes in `paths.py`: three cases outside 15 %, mean 10.70 %. |
+| Local field solve (plate-field-solve) | FastHenry on the gate's decks (conforming redrawings, solver studies 1 and 2, the window decks, Kria J_SOM240_1's window): the field solve alone, and the 2D corrected by ΔL = L_field(W) − L_2D(W) | field 5 %; corrected 15 % each, mean 8 %; Kria 15 %; ΔL's convergence 3 % of L_2D(W) | Design 2026-12-23-plate-field-solve §8; section "The local field solve against FastHenry". Recorded once (Task 7): both corrections fail their gates (multi_pin on its windows and its convergence, two_pad on local_kria_c115's missing reference), so neither is applied and the relief and plate-pad flags stay. |
 | Plane model: via pairs with cut spreads | the same pair on a mesh fine enough that no spread is cut (h = 0.05 mm) | 15 % each (informational rows) | `test_plane_nearfield_cut.py`; section "Via pairs with cut spreads". Measured −13.47 ... +1.33 % (worst: the pair along a slot's side at h = 1 mm). |
 | Path R | ρl/(wt) (the strips; the L-shaped trace with its corner and barrel), FastHenry's DC R (the pour with four vias) | 2 % | Copper-path plan Task 5. Measured 0.00 %, +0.93 %, +1.73 %. |
 | Trace-fed regulator end to end | the DC solver's R (Check 1, 100 kHz); a lumped chain built by hand from references outside the solve: the analytic cavity Z matrix, the island's R and L, the mounting L (Check 2, 100 kHz - 1 MHz) | 5 %; 10 % | Copper-path plan Task 5 (rulings P2: the lower-level pipeline; R5.5: the chain). Measured +1.80 %; −0.03 ... +0.02 %. |
@@ -550,6 +551,110 @@ by 1.3 (−1.70 ... +1.56 %), where this one reads −1.64 ... +11.66 % and fail
 the plane's inductance left out, and by about 6 % with the island's L 15 % off or the mounting L 20 % off.
 
 Pads on plates (rule A): `test_pad_on_plate_case_1` stays in `test_plane_rect.py` (ruling P1).
+
+## The local field solve against FastHenry (test_local_cases.py)
+
+The plate-field-solve plan corrects a port whose pad lies on its plate (the relief form, a multi-pin part's plate pad,
+a two-pad decap on its plate) by ΔL = L_field(W) − L_2D(W): a quasi-static PEEC field solve of a window W round the
+part (`engine/src/emsolver/pdn/plane/local/`) less the 2D model's L on the same window. Each of its two corrections,
+multi_pin and two_pad, is applied only where its recorded gate passes: `local.correct.local_validated(kind)` reads
+`engine/src/emsolver/pdn/local_cases.json` (package data, shipped in the sidecar), stamped with a hash of the local
+package's source (`local_version()`), and fails closed (another stamp, a missing required case, a malformed row, any
+tolerance missed). The relief and plate-pad rows of test_path_cases.py stay known limits of the uncorrected 2D; their
+corrected rows are gated here.
+
+**The rows** (rulings R4.17, R7.1 to R7.5; `validation/local_harness.py` `CASES`):
+- multi_pin, not held out: the family decks the field gate passes (`GATED_FAMILY`) and the four solver-study cases in
+  place of the reference-limited ones; held out: the conforming redrawings of local_p2_gap0p1, local_p2_gap0p4 and
+  local_p6 (`<name>_c`) and the three synthetic window decks (`validation/local_boards.py`); Kria: J_SOM240_1's window;
+- two_pad, not held out: the conforming body decks (`<LOCAL_BODY name>_c`); held out: the conforming body held-outs.
+  Its Kria row, local_kria_c115, has no FastHenry value (its run could not reserve its Krylov space, ruling R2b.2), so
+  the kind fails closed on that required case (ruling R7.3).
+
+**References** (`local_harness.reference`): a family deck's value (`deck_references.reference`); a study case's
+Richardson extrapolation of its conforming levels; a gate case's extrapolation (three levels by Richardson, two with
+order 1 assumed, flagged), or, where its levels give only a bracket (path_plate_pad_p112_body_c,
+path_plate_pad_p2_body_c, local_p6_body_c), its finest level with the bracket and "reference not converged" recorded
+(ruling R7.1); a window deck's single level (the window writer's 0.05 mm lattice), flagged.
+
+**A row** (`local_harness.row`), each case built as a plane run builds it (the run's fringing, `cavities.FRINGING`,
+for every 2D number; its port as find_islands, find_reliefs and find_plate_pads classify it):
+- field: `field_l` of the deck solved whole at its grid pitch; field error against FastHenry (5 %);
+- 2D: the deck's own 2D chain (`validated.chain_z`, h 0.5 mm; the path decks' branch for multi_pin, the run's, with
+  the body strip, for two_pad); ΔL on the window (`local.correct.solve_window`'s pieces: `window_board`, `field_l` at
+  its grid pitch, `l2d` at h_W = min(h, 0.25 mm));
+- corrected = 2D + ΔL, its error against FastHenry (15 % each, 8 % mean over the kind); a Kria row's deck is W
+  itself: its corrected value is L_field(W) (15 %), its field error null;
+- convergence (design §8.5): |ΔL(variant) − ΔL| / L_2D(W) for g → g/2, m → 1.5 m, R_RET → 1.5 R_RET and
+  h_W → h_W/2, each within 3 %;
+- the envelope's measures of W (its copper layer count and cavity separations: `envelope` records each kind's range),
+  its smallest feature, pitch and cells; every field solve's window digest, pitch, cells and L; flags. A field solve
+  past MAX_CELLS (57,000 cells, the budget a run's port is held to) is solved offline for the scoring only, and its
+  row says so. A window, solve or 2D side that fails is recorded with its reason (`failures`), and the numbers it
+  leaves unmeasured read infinite (JSON's `Infinity`, which `json` reads back as inf), so the gate fails that row
+  closed with it.
+
+**Recorded** (Task 7, 2026-12-24; one scoring, 54 min on 4 cores; pH at 100 MHz; conv in % of L_2D(W)):
+
+| Case | Kind | Held out | FastHenry | Field | 2D | ΔL | Corrected | Error % | Field error % | Conv g / m / R_RET / h_W (% of L_2D(W)) |
+|---|---|---|---|---|---|---|---|---|---|---|
+| path_mixed_rail_spokes_far | multi_pin | no | 1093.58 | 1108.77 | 762.69 | - | - | inf | +1.39 | inf / inf / inf / inf |
+| path_rail_spokes_far_in_fill | multi_pin | no | 1093.58 | 1108.77 | 751.79 | - | - | inf | +1.39 | inf / inf / inf / inf |
+| path_plate_pad_p112 | multi_pin | no | 384.24 | 384.66 | 326.07 | 41.48 | 367.54 | -4.35 | +0.11 | 2.51 / 0.84 / 0.00 / 0.17 |
+| path_plate_pad_p2 | multi_pin | no | 462.39 | 483.69 | 326.07 | 142.77 | 468.84 | +1.39 | +4.61 | 3.02 / 4.75 / 0.00 / 0.11 |
+| path_on_plate_gnd_vias | multi_pin | no | 536.08 | 521.61 | 495.95 | 8.51 | 504.46 | -5.90 | -2.70 | 3.74 / 1.82 / 0.00 / 0.00 |
+| path_on_plate_via_in_pad | multi_pin | no | 433.79 | 440.55 | 374.33 | 51.49 | 425.82 | -1.84 | +1.56 | 2.51 / 1.45 / 0.00 / 0.06 |
+| study_p4 | multi_pin | no | 1079.70 | 1107.37 | 427.42 | 605.21 | 1032.63 | -4.36 | +2.56 | 9.09 / 1.96 / 0.00 / 0.00 |
+| study_p4_via_in2 | multi_pin | no | 944.09 | 963.19 | 358.65 | 587.82 | 946.47 | +0.25 | +2.02 | 8.50 / 1.90 / 0.00 / 0.00 |
+| study_spokes | multi_pin | no | 627.74 | 652.57 | 459.52 | 171.56 | 631.08 | +0.53 | +3.95 | 6.38 / 0.49 / 0.00 / 0.11 |
+| study_bridge | multi_pin | no | 5577.21 | 5642.53 | 4546.60 | 71.32 | 4617.93 | -17.20 | +1.17 | 2.59 / 5.90 / 0.00 / 0.02 |
+| local_p2_gap0p1_c | multi_pin | yes | 378.16 | 393.89 | 218.11 | 146.33 | 364.44 | -3.63 | +4.16 | 10.55 / 2.03 / 0.00 / 0.11 |
+| local_p2_gap0p4_c | multi_pin | yes | 978.72 | 1002.52 | 822.04 | 122.43 | 944.47 | -3.50 | +2.43 | 2.14 / 0.12 / 0.00 / 0.13 |
+| local_p6_c | multi_pin | yes | 1759.73 | 1793.76 | 427.53 | 1264.93 | 1692.45 | -3.82 | +1.93 | 12.89 / 2.05 / 0.00 / 0.01 |
+| local_qfn16_ep | multi_pin | yes | 347.42 | 356.20 | 437.03 | -91.09 | 345.94 | -0.43 | +2.53 | 1.28 / 0.34 / 0.00 / 0.02 |
+| local_th_connector | multi_pin | yes | 532.42 | 533.45 | - | - | - | inf | +0.19 | inf / inf / inf / inf |
+| local_three_pad_via_in2 | multi_pin | yes | 848.74 | 849.85 | 284.14 | - | - | inf | +0.13 | inf / inf / inf / inf |
+| local_kria_j_som240_1 (Kria) | multi_pin | no | 110.01 | 110.29 | 263.20 | -152.90 | 110.29 | +0.26 | - | 1.29 / 4.12 / 0.50 / inf |
+| path_plate_pad_p4_via_in2_body_c | two_pad | no | 479.25 | 486.81 | 1016.94 | -554.72 | 462.22 | -3.55 | +1.58 | 0.32 / 0.21 / 0.00 / 0.00 |
+| path_plate_pad_p112_body_c | two_pad | no | 520.86 | 522.95 | 625.24 | -139.34 | 485.90 | -6.71 | +0.40 | 1.12 / 0.49 / 0.00 / 0.08 |
+| path_plate_pad_p2_body_c | two_pad | no | 547.26 | 547.30 | 756.45 | -249.49 | 506.97 | -7.36 | +0.01 | 0.25 / 0.37 / 0.00 / 0.00 |
+| path_plate_pad_p3_body_c | two_pad | no | 552.37 | 561.65 | 921.08 | -400.01 | 521.07 | -5.67 | +1.68 | 0.34 / 0.27 / 0.00 / 0.00 |
+| path_plate_pad_p4_body_c | two_pad | no | 569.34 | 572.06 | 1085.71 | -554.18 | 531.53 | -6.64 | +0.48 | 0.32 / 0.21 / 0.00 / 0.00 |
+| path_mixed_rail_spokes_body_c | two_pad | no | 533.46 | 530.79 | 752.44 | -209.34 | 543.10 | +1.81 | -0.50 | 0.54 / 0.01 / 0.00 / 0.07 |
+| local_p2_gap0p1_body_c | two_pad | yes | 288.41 | 303.87 | 411.16 | -132.03 | 279.13 | -3.22 | +5.36 | 0.56 / 0.39 / 0.00 / 0.02 |
+| local_p2_gap0p4_body_c | two_pad | yes | 890.33 | 943.90 | 1344.74 | -444.19 | 900.55 | +1.15 | +6.02 | 0.20 / 0.03 / 0.00 / 0.03 |
+| local_p6_body_c | two_pad | yes | 583.79 | 590.89 | 1414.97 | -864.36 | 550.60 | -5.68 | +1.22 | 0.26 / 0.15 / 0.00 / 0.00 |
+| local_0402_relief_body_c | two_pad | yes | 513.18 | 516.11 | 678.90 | -149.98 | 528.92 | +3.07 | +0.57 | 0.50 / 0.13 / 0.00 / 0.02 |
+
+- multi_pin: **not validated**: `path_mixed_rail_spokes_far: corrected 2D +inf % vs FastHenry, tolerance 15 %`.
+  The far relief decks' window holds their two GND vias centred on W's edge, kept with no pad, so the barrels' F.Cu
+  ends find no copper and the field solve refuses the window; study_bridge reads −17.20 % (the bridge lies outside W);
+  the held-out local_th_connector (its deck's own 2D and its window's both leave J1 out: none of its vias in the plane
+  mesh; its window's GND J1:3 barrel finds no F.Cu copper) and local_three_pad_via_in2 (its window holds no GND pad of
+  U2) are not scored; and ΔL's convergence misses on nine scored rows (g → g/2 up to 12.89 %, m → 1.5 m up to 5.90 %;
+  J_SOM240_1's 2D side at h_W/2 leaves the port out). Where scored, the corrected errors are −5.90 to +1.39 % but for
+  study_bridge, the field errors −2.70 to +4.61 %.
+- two_pad: **not validated**: `local_kria_c115: a required case of the two_pad correction is not recorded`. Its rows
+  otherwise read −7.36 to +3.07 % corrected (mean |error| 4.49 %) with ΔL converged within 1.12 %; the held-out
+  local_p2_gap0p1_body_c and local_p2_gap0p4_body_c miss the field tolerance (+5.36 %, +6.02 % against
+  extrapolations at FastHenry's assumed and 0.40 orders; +1.01 % and −0.32 % against their finest levels).
+
+`test_local_gate` holds each kind's outcome to `GATE_OUTCOME` and checks local_validated's exact reason;
+`test_envelope_covers_the_rows`, `test_local_cases_json_version` and `test_local_decks_recorded` check the record and
+its provenance; `test_local_cases_json_no_drift` recomputes every row (every 2D number, window and envelope measure),
+each field solve's window rebuilt and its digest (the engine's cache key) checked against the record, its L then
+taken from the record, which the stamp holds to this solver. `EMSOLVER_LOCAL_DRIFT_FULL=1` re-solves every field
+problem too (about an hour).
+
+Regenerate (the held-out decks are scored once; a rerun of the record is a re-scoring):
+
+```
+python3 validation/make_local_cases.py > out/local_cases.log 2>&1   # every row, then local_cases.json (about 55 min)
+python3 validation/make_local_cases.py --dry-run study_p4            # rows not held out, no record
+```
+
+Each row is written to `out/local_cases/rows/<case>.json` as it is done, under a key (the stamp, the harness's
+sha256, the fringing): a rerun after a restart computes only the rows it lacks.
 
 ## Via pairs with cut spreads (test_plane_nearfield_cut.py)
 

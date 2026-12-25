@@ -25,21 +25,32 @@ grid), so a miss is first checked against the deck's own convergence (Step 8): t
 
 Ruling R4.14 retires R4.13's strict xfails: solver study 2 agrees under its fixed rule, so the three rows they held
 are reference-limited.
+
+The local gate (plate-field-solve plan Task 7; design §8.3 to §8.6; rulings R4.17, R7.1 to R7.5): the rows of
+engine/src/emsolver/pdn/local_cases.json, written once by validation/make_local_cases.py (validation/local_harness.py
+scores each case: the corrected 2D, L_2D of the deck plus ΔL on its window, against FastHenry), are read by the engine's
+gate (local.correct.local_validated). test_local_gate holds each kind's outcome to GATE_OUTCOME, as the scoring
+recorded it; the held-out decks' field errors are rows of it, so a held-out miss fails its kind's gate and does not
+turn the suite red. test_local_cases_json_no_drift recomputes the rows.
 """
 
 from __future__ import annotations
 
 import importlib.util
 import math
+import os
 from pathlib import Path
 
+import local_harness as harness
+import make_local_cases
 import numpy as np
 import pytest
 from deck_references import FINE_MOVE, reference
 from emsolver.constants import PLATING_DEFAULT_M
 from emsolver.pdn import mounting
 from emsolver.pdn.plane import paths
-from emsolver.pdn.plane.local import peec, window
+from emsolver.pdn.plane.local import correct, peec, window
+from emsolver.pdn.plane.local.krylov import NotConverged
 from emsolver.pdn.plane.validated import _path_ports, path_board
 from solver_study import board as study_board
 from solver_study import study
@@ -297,3 +308,210 @@ def test_unbuilt_cases_say_why(name):
             _deck(case)
     paths_with_l = {c["geometry"]["name"] for c in DOC["path_cases"] if c.get("reference_h") is not None}
     assert paths_with_l <= set(FAMILY) | {n for n, _ in PATHS} | set(REFERENCE_LIMITED) | set(UNBUILT)
+
+
+# ---- the local gate (plate-field-solve plan Task 7; design §8.3 to §8.6) --------------------------------------------
+
+# Each kind's gate outcome as the one scoring recorded it (Step 5, validation/make_local_cases.py, 2026-12-24):
+# - multi_pin False: local_validated's first reason is path_mixed_rail_spokes_far's (its window's field solve fails: a
+#   GND via centred on W's edge is kept with no pad, so its barrel's F.Cu end finds no copper; error read infinite).
+#   Rows past a tolerance besides: the far fill deck alike, study_bridge (corrected -17.2 %), the held-out
+#   local_th_connector (its deck's 2D and its window fail) and local_three_pad_via_in2 (its window holds no GND pad),
+#   and the convergence of nine scored rows, study_bridge among them (g / 2 up to 12.9 %, 1.5 m up to 5.9 %;
+#   J_SOM240_1's h_W / 2 side fails);
+# - two_pad False: ruling R7.3: no row of local_kria_c115, whose FastHenry run could not finish (ruling R2b.2), so it
+#   fails closed on its required case (and the held-out local_p2_gap0p1_body_c and local_p2_gap0p4_body_c miss the
+#   field tolerance: +5.36 %, +6.02 %).
+GATE_OUTCOME = {"multi_pin": False, "two_pad": False}
+# The gate's tolerances, the design's (§8; the plan's Global Constraints), as literals: the field solve alone, the
+# corrected 2D per case and its mean over a kind, a Kria window's corrected 2D, ΔL's convergence (of L_2D(W))
+GATE_TOL = {"field": 0.05, "case": 0.15, "mean": 0.08, "kria": 0.15, "convergence": 0.03}
+CONV_WHAT = {"g": "g to g / 2", "m": "m to 1.5 m", "r_ret": "R_RET to 1.5 R_RET", "h_w": "h_W to h_W / 2"}
+DRIFT_ROW = 1e-6  # a recomputed row against its record, relative per number
+FULL_DRIFT = os.environ.get("EMSOLVER_LOCAL_DRIFT_FULL") == "1"  # every field solve of every row again (about an hour)
+
+
+def _recorded() -> dict:
+    return correct.load_local_cases()
+
+
+def _rows(kind: str) -> list[dict]:
+    return [r for r in _recorded()["rows"] if r["kind"] == kind]
+
+
+def test_local_decks_recorded():
+    """Step 1's provenance, as the suite can check it: every local deck is recorded but local_kria_c115 (ruling R2b.2:
+    its GMRES could not reserve its Krylov space within 14 GB, so it stays in PENDING) and those superseded by
+    conforming decks (ruling R4.17, never run); each conforming gate case's FastHenry levels are all recorded
+    (tools/fasthenry/solver_study.json); every case the harness scores has a reference, and the harness scores every
+    required case of the engine's gate (local.correct.REQUIRED_CASES, ruling R7.2) but local_kria_c115."""
+    assert mc.PENDING == ("local_kria_c115",)
+    superseded = {n for n, _ in mc.SUPERSEDED}
+    for c in mc.LOCAL_CASES:
+        if c["name"] not in superseded and c["name"] not in mc.PENDING:
+            assert REFS[c["name"]]["reference_h"] > 0, c["name"]
+    for name, g in study.gate().items():
+        assert None not in g["levels"], name
+    for name in harness.CASES:
+        assert harness.reference(name)["fasthenry_h"] > 0, name
+    required = {c for cases in correct.REQUIRED_CASES.values() for c in cases}
+    assert required - set(harness.CASES) == {"local_kria_c115"}
+    for kind, cases in correct.REQUIRED_CASES.items():
+        assert all(harness.CASES[c] == kind for c in cases if c != "local_kria_c115"), kind
+
+
+def test_the_row_sets():
+    """Rulings R4.17 and R7.5: the multi_pin rows are the gated family decks (GATED_FAMILY) and the four solver-study
+    cases, the conforming held-out path decks and the three window decks, and Kria's J_SOM240_1 window; the two_pad rows
+    the conforming body decks (LOCAL_BODY's) and the conforming held-out body decks. No superseded deck is a row, and
+    neither is pair_5_c (the via pair's convergence, Task 4)."""
+    want = {
+        ("multi_pin", False, False): set(GATED_FAMILY) | set(study.STUDY_CASES),
+        ("multi_pin", True, False): {"local_p2_gap0p1_c", "local_p2_gap0p4_c", "local_p6_c", "local_qfn16_ep",
+                                     "local_th_connector", "local_three_pad_via_in2"},
+        ("multi_pin", False, True): {"local_kria_j_som240_1"},
+        ("two_pad", False, False): {f"{c['name']}_c" for c in mc.LOCAL_BODY},
+        ("two_pad", True, False): {"local_p2_gap0p1_body_c", "local_p2_gap0p4_body_c", "local_p6_body_c",
+                                   "local_0402_relief_body_c"},
+    }
+    got: dict = {}
+    for name, kind in harness.CASES.items():
+        got.setdefault((kind, harness.held_out(name), name in correct.KRIA_CASES), set()).add(name)
+    assert got == want
+    assert not set(harness.CASES) & ({n for n, _ in mc.SUPERSEDED} | {"pair_5_c"})
+
+
+def _cell(v, scale: float = 1e12, fmt: str = "{:.2f}") -> str:
+    return "-" if v is None else fmt.format(v * scale)
+
+
+def _reason(kind: str, rows: list[dict]) -> str | None:
+    """The reason local_validated gives for a kind recorded False (an exact copy of its order: a missing required case,
+    then each row's corrected error, field error and convergence, then the mean), None where none applies."""
+    recorded = {r["case"] for r in rows}
+    for case in correct.REQUIRED_CASES[kind]:
+        if case not in recorded:
+            return f"{case}: a required case of the {kind} correction is not recorded"
+    for r in rows:
+        tol = GATE_TOL["kria"] if r["kria"] else GATE_TOL["case"]
+        if not abs(r["error"]) <= tol:
+            return f"{r['case']}: corrected 2D {100 * r['error']:+.1f} % vs FastHenry, tolerance {100 * tol:g} %"
+        if not r["kria"] and not abs(r["field_error"]) <= GATE_TOL["field"]:
+            return (f"{r['case']}: field solve {100 * r['field_error']:+.1f} % vs FastHenry, tolerance "
+                    f"{100 * GATE_TOL['field']:g} %")
+        for key, what in CONV_WHAT.items():
+            if not abs(r["conv"][key]) <= GATE_TOL["convergence"]:
+                return (f"{r['case']}: ΔL moves {100 * abs(r['conv'][key]):.1f} % of L_2D(W) under {what}, "
+                        f"tolerance {100 * GATE_TOL['convergence']:g} %")
+    mean = sum(abs(r["error"]) for r in rows) / len(rows)
+    if not mean <= GATE_TOL["mean"]:
+        return (f"mean |error| {100 * mean:.2f} % over the {len(rows)} {kind} cases, tolerance "
+                f"{100 * GATE_TOL['mean']:g} %")
+    return None
+
+
+def test_local_gate():
+    """Each kind's gate (local.correct.local_validated on the recorded rows) as GATE_OUTCOME records it. A kind
+    recorded True: every row but a Kria window's has |field_error| within GATE_TOL["field"], every row |error| within
+    GATE_TOL["case"] (a Kria window's within GATE_TOL["kria"]), the mean |error| within GATE_TOL["mean"], every conv
+    within GATE_TOL["convergence"]. A kind recorded False: one of those breaks, or a required case has no row (ruling
+    R7.3), and local_validated gives that exact reason. Prints the table."""
+    data = _recorded()
+    print(f"\n{'case':34s} {'kind':9s} held kria {'FastHenry':>9s} {'field':>9s} {'2D':>9s} {'dL':>9s} "
+          f"{'corrected':>9s} {'error':>7s} {'field_e':>7s} {'conv g/m/r/h (%)':>22s} flags")
+    for r in data["rows"]:
+        conv = "/".join(f"{100 * r['conv'][k]:.2f}" for k in CONV_WHAT)
+        print(f"{r['case']:34s} {r['kind']:9s} {'yes' if r['held_out'] else 'no':4s} {'yes' if r['kria'] else 'no':4s} "
+              f"{_cell(r['fasthenry_h']):>9s} {_cell(r['field_h']):>9s} {_cell(r['l2d_h']):>9s} {_cell(r['dl_h']):>9s} "
+              f"{_cell(r['corrected_h']):>9s} {_cell(r['error'], 100, '{:+.2f}'):>7s} "
+              f"{_cell(r['field_error'], 100, '{:+.2f}'):>7s} {conv:>22s} {'; '.join(r['flags'])}")
+    assert data["tolerances"] == GATE_TOL == correct.TOLERANCES
+    for kind, outcome in GATE_OUTCOME.items():
+        rows = _rows(kind)
+        ok, why = correct.local_validated(kind)
+        print(f"{kind}: {ok} {why}")
+        assert ok is outcome, (kind, ok, why)
+        if outcome:
+            assert all(abs(r["field_error"]) <= GATE_TOL["field"] for r in rows if not r["kria"]), kind
+            assert all(abs(r["error"]) <= GATE_TOL["kria" if r["kria"] else "case"] for r in rows), kind
+            assert sum(abs(r["error"]) for r in rows) / len(rows) <= GATE_TOL["mean"], kind
+            assert all(abs(c) <= GATE_TOL["convergence"] for r in rows for c in r["conv"].values()), kind
+            assert _reason(kind, rows) is None
+        else:
+            assert why == _reason(kind, rows), (kind, why)
+
+
+def test_envelope_covers_the_rows():
+    """The recorded envelope (local.correct.envelope reads it): per kind, the copper layer count and the cavity
+    separations of its rows' windows, each the rows' smallest and largest (make_local_cases.envelope)."""
+    data = _recorded()
+    assert set(data["envelope"]) == set(correct.KINDS)
+    for kind in correct.KINDS:
+        rows = [r for r in _rows(kind) if r["layers"] is not None]  # a row whose window was refused has none
+        layers = [r["layers"] for r in rows]
+        seps = [d for r in rows for d in r["d_m"]]
+        assert data["envelope"][kind] == {"layers": [min(layers), max(layers)], "d_m": [min(seps), max(seps)]}
+    assert make_local_cases.envelope(data["rows"]) == data["envelope"]
+
+
+def test_local_cases_json_version():
+    """The record is this local solver's (version == local_version(): the gate reads nothing else), its rows the
+    harness's cases in their order, its tolerances the engine's."""
+    data = _recorded()
+    assert data["schema"] == correct.SCHEMA and data["version"] == correct.local_version()
+    assert [r["case"] for r in data["rows"]] == list(harness.CASES)
+    assert [r["kind"] for r in data["rows"]] == list(harness.CASES.values())
+    assert data["tolerances"] == correct.TOLERANCES
+
+
+def _same(got, want, where: str = "$") -> None:
+    """got and want (rows) alike: the same keys and strings, every number within DRIFT_ROW relative."""
+    if isinstance(want, dict):
+        assert isinstance(got, dict) and sorted(got) == sorted(want), where
+        for k in want:
+            _same(got[k], want[k], f"{where}.{k}")
+    elif isinstance(want, list):
+        assert isinstance(got, list) and len(got) == len(want), where
+        for k, (a, b) in enumerate(zip(got, want)):
+            _same(a, b, f"{where}[{k}]")
+    elif isinstance(want, float) or (isinstance(want, int) and not isinstance(want, bool)):
+        assert isinstance(got, (int, float)) and not isinstance(got, bool), (where, got, want)
+        assert got == want or abs(got - want) <= DRIFT_ROW * abs(want), (where, got, want)
+    else:
+        assert got == want, (where, got, want)
+
+
+@pytest.mark.parametrize("name", list(harness.CASES))
+def test_local_cases_json_no_drift(name, monkeypatch):
+    """The row of case `name` recomputed (local_harness.row) equals its record (DRIFT_ROW per number, strings and
+    digests exactly): the corrected 2D's inputs that lie outside the local package's stamp (the 2D chain, paths.py's
+    window family) move a row here, as plane_cases.json's drift test has it. Every 2D number, each window and its
+    variants, the references and the envelope's measures are recomputed. Each field solve's problem is rebuilt and its
+    digest (local.window.window_digest, the engine's cache key) must be the recorded one; its L is then the recorded
+    L, which the stamp (version == local_version(), test_local_cases_json_version) holds to this solver: re-solving
+    every field problem of every row takes hours, so it runs where EMSOLVER_LOCAL_DRIFT_FULL=1 (offline). The
+    window's two sides are also read through local.correct.solve_window, the plane run's call."""
+    want = next(r for r in _recorded()["rows"] if r["case"] == name)
+    if not FULL_DRIFT:
+        solved = {(s["digest"], s["g_m"]): s for s in want["field_solves"]}
+
+        def recorded_field(wboard, wspec, g=None, f=peec.F_FASTHENRY, precond=None):
+            g = peec.grid_pitch(wboard, wspec) if g is None else g
+            key = (window.window_digest(wboard, wspec), g)
+            assert key in solved, f"{name}: a field problem not in the record (g {g}): its window has changed"
+            if solved[key]["l_h"] is None:  # a solve that failed in the scoring fails again, as it did
+                raise {"NotConverged": NotConverged, "ValueError": ValueError, "MemoryError": MemoryError}.get(
+                    solved[key]["error_type"], RuntimeError)(solved[key]["error"])
+            return solved[key]["l_h"]
+
+        monkeypatch.setattr(peec, "field_l", recorded_field)
+    correct.clear_cache()
+    try:
+        got = harness.row(name)
+        _same(got, want)
+        if want["field_w_h"] is not None and want["l2d_w_h"] is not None:
+            lf, l2, _, _ = harness.solve_window(name)
+            assert lf == pytest.approx(want["field_w_h"], rel=DRIFT_ROW)
+            assert l2 == pytest.approx(want["l2d_w_h"], rel=DRIFT_ROW)
+    finally:
+        correct.clear_cache()

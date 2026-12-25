@@ -1,0 +1,2649 @@
+{
+ "schema": 1,
+ "version": "3c8c9b8eb8f613b4187bae4edadbf18721368479d44a205ec9106aad46d178ad",
+ "tolerances": {
+  "field": 0.05,
+  "case": 0.15,
+  "mean": 0.08,
+  "kria": 0.15,
+  "convergence": 0.03
+ },
+ "fringing": true,
+ "h_deck_m": 0.0005,
+ "f_hz": 100000000.0,
+ "rows": [
+  {
+   "case": "path_mixed_rail_spokes_far",
+   "kind": "multi_pin",
+   "held_out": false,
+   "kria": false,
+   "reference": "FastHenry on the family deck path_mixed_rail_spokes_far (deck_references.reference: a _fine deck's value where it moved FastHenry by more than 2 %)",
+   "fasthenry_h": 1.0935758956764458e-09,
+   "field_h": 1.1087713024004964e-09,
+   "field_error": 0.013895155136581794,
+   "l2d_h": 7.626940226935828e-10,
+   "dl_h": null,
+   "corrected_h": null,
+   "error": Infinity,
+   "conv": {
+    "g": Infinity,
+    "m": Infinity,
+    "r_ret": Infinity,
+    "h_w": Infinity
+   },
+   "conv_dl_h": {
+    "g": null,
+    "m": null,
+    "r_ret": null,
+    "h_w": null
+   },
+   "layers": 2,
+   "d_m": [
+    0.0002
+   ],
+   "min_feature_m": 0.00012000000178813934,
+   "g_m": 5e-05,
+   "cells": 29805,
+   "field_w_h": null,
+   "l2d_w_h": 3.147370201314303e-10,
+   "h_m": 0.0005,
+   "h_w_m": 0.00025,
+   "margin_m": 0.002,
+   "r_ret_m": 0.003,
+   "bbox_m": [
+    -0.005649999999999999,
+    -0.0026499999999999996,
+    0.0015,
+    0.0026499999999999996
+   ],
+   "run_kind": "two_pad",
+   "fasthenry_levels_h": null,
+   "fasthenry_levels_mm": null,
+   "fasthenry_order": null,
+   "fasthenry_order_assumed": null,
+   "fasthenry_bracket_h": null,
+   "fringing": true,
+   "field_solves": [
+    {
+     "what": "the deck solved whole",
+     "digest": "96d1460d09eb9d86a94133f2210461c35ddc02fc7db31bd3041e5984b36034bb",
+     "g_m": 5e-05,
+     "cells": 159413,
+     "l_h": 1.1087713024004964e-09
+    },
+    {
+     "what": "W",
+     "digest": "5934aa4b41dbedc10c3cef60e578d2f2a58f1fd2fc66fe33a43b8ff83cf2410f",
+     "g_m": 5e-05,
+     "cells": 29805,
+     "l_h": null,
+     "error_type": "ValueError",
+     "error": "field solve: GND via strip 0 has no copper cell within 2 pitches on F.Cu"
+    }
+   ],
+   "failures": {
+    "W: its field solve": "ValueError: field solve: GND via strip 0 has no copper cell within 2 pitches on F.Cu"
+   },
+   "flags": [
+    "the deck solved whole: 159413 cells, past MAX_CELLS 57000: solved offline with the limit lifted for the scoring only",
+    "W: its field solve failed (ValueError: field solve: GND via strip 0 has no copper cell within 2 pitches on F.Cu)",
+    "conv g not measured: \u0394L under g to g / 2 could not be computed (failures); read as infinite, which fails the row closed",
+    "conv m not measured: \u0394L under m to 1.5 m could not be computed (failures); read as infinite, which fails the row closed",
+    "conv r_ret not measured: \u0394L under R_RET to 1.5 R_RET could not be computed (failures); read as infinite, which fails the row closed",
+    "conv h_w not measured: \u0394L under h_W to h_W / 2 could not be computed (failures); read as infinite, which fails the row closed"
+   ]
+  },
+  {
+   "case": "path_rail_spokes_far_in_fill",
+   "kind": "multi_pin",
+   "held_out": false,
+   "kria": false,
+   "reference": "FastHenry on the family deck path_rail_spokes_far_in_fill (deck_references.reference: a _fine deck's value where it moved FastHenry by more than 2 %)",
+   "fasthenry_h": 1.0935758956764458e-09,
+   "field_h": 1.1087713024004964e-09,
+   "field_error": 0.013895155136581794,
+   "l2d_h": 7.517893518576388e-10,
+   "dl_h": null,
+   "corrected_h": null,
+   "error": Infinity,
+   "conv": {
+    "g": Infinity,
+    "m": Infinity,
+    "r_ret": Infinity,
+    "h_w": Infinity
+   },
+   "conv_dl_h": {
+    "g": null,
+    "m": null,
+    "r_ret": null,
+    "h_w": null
+   },
+   "layers": 2,
+   "d_m": [
+    0.0002
+   ],
+   "min_feature_m": 0.00012000000178813934,
+   "g_m": 5e-05,
+   "cells": 27489,
+   "field_w_h": null,
+   "l2d_w_h": 3.9573660464835657e-10,
+   "h_m": 0.0005,
+   "h_w_m": 0.00025,
+   "margin_m": 0.002,
+   "r_ret_m": 0.003,
+   "bbox_m": [
+    -0.0055,
+    -0.0025,
+    0.0015,
+    0.0025
+   ],
+   "run_kind": "two_pad",
+   "fasthenry_levels_h": null,
+   "fasthenry_levels_mm": null,
+   "fasthenry_order": null,
+   "fasthenry_order_assumed": null,
+   "fasthenry_bracket_h": null,
+   "fringing": true,
+   "field_solves": [
+    {
+     "what": "the deck solved whole",
+     "digest": "eae39696df80464a8cf296d677e0d878fc7af98da2cfa776b4fd805372d4e045",
+     "g_m": 5e-05,
+     "cells": 159413,
+     "l_h": 1.1087713024004964e-09
+    },
+    {
+     "what": "W",
+     "digest": "dcd82e041a3707d99f0662ecea0422279627ae73d9651f9b773b1b543b179903",
+     "g_m": 5e-05,
+     "cells": 27489,
+     "l_h": null,
+     "error_type": "ValueError",
+     "error": "field solve: GND via strip 0 has no copper cell within 2 pitches on F.Cu"
+    }
+   ],
+   "failures": {
+    "W: its field solve": "ValueError: field solve: GND via strip 0 has no copper cell within 2 pitches on F.Cu"
+   },
+   "flags": [
+    "the deck solved whole: 159413 cells, past MAX_CELLS 57000: solved offline with the limit lifted for the scoring only",
+    "W: its field solve failed (ValueError: field solve: GND via strip 0 has no copper cell within 2 pitches on F.Cu)",
+    "conv g not measured: \u0394L under g to g / 2 could not be computed (failures); read as infinite, which fails the row closed",
+    "conv m not measured: \u0394L under m to 1.5 m could not be computed (failures); read as infinite, which fails the row closed",
+    "conv r_ret not measured: \u0394L under R_RET to 1.5 R_RET could not be computed (failures); read as infinite, which fails the row closed",
+    "conv h_w not measured: \u0394L under h_W to h_W / 2 could not be computed (failures); read as infinite, which fails the row closed"
+   ]
+  },
+  {
+   "case": "path_plate_pad_p112",
+   "kind": "multi_pin",
+   "held_out": false,
+   "kria": false,
+   "reference": "FastHenry on the family deck path_plate_pad_p112 (deck_references.reference: a _fine deck's value where it moved FastHenry by more than 2 %)",
+   "fasthenry_h": 3.842414129090393e-10,
+   "field_h": 3.8465783710665657e-10,
+   "field_error": 0.0010837566790746767,
+   "l2d_h": 3.2606696821588866e-10,
+   "dl_h": 4.147572857438324e-11,
+   "corrected_h": 3.6754269679027193e-10,
+   "error": -0.04345891816382752,
+   "conv": {
+    "g": 0.025083717598214737,
+    "m": 0.008399481981604246,
+    "r_ret": 0.0,
+    "h_w": 0.0017128791703170303
+   },
+   "conv_dl_h": {
+    "g": 4.404025864400042e-11,
+    "m": 4.061697532033748e-11,
+    "r_ret": 4.147572857438324e-11,
+    "h_w": 4.13006058031792e-11
+   },
+   "layers": 2,
+   "d_m": [
+    0.0002
+   ],
+   "min_feature_m": 0.00012000000178813934,
+   "g_m": 5e-05,
+   "cells": 24224,
+   "field_w_h": 1.4371456376999652e-10,
+   "l2d_w_h": 1.0223883519561328e-10,
+   "h_m": 0.0005,
+   "h_w_m": 0.00025,
+   "margin_m": 0.002,
+   "r_ret_m": 0.003,
+   "bbox_m": [
+    -0.004620000000000001,
+    -0.0025,
+    0.0015,
+    0.0025
+   ],
+   "run_kind": "two_pad",
+   "fasthenry_levels_h": null,
+   "fasthenry_levels_mm": null,
+   "fasthenry_order": null,
+   "fasthenry_order_assumed": null,
+   "fasthenry_bracket_h": null,
+   "fringing": true,
+   "field_solves": [
+    {
+     "what": "the deck solved whole",
+     "digest": "94d9220de31090d6b39cb7300084cd6b566fbf7753be21025b7b55664b3cc281",
+     "g_m": 5e-05,
+     "cells": 159824,
+     "l_h": 3.8465783710665657e-10
+    },
+    {
+     "what": "W",
+     "digest": "d950b7c871508cda39484999fc7c3f993a4ce36ae1a45602edc74fede9a1ab6b",
+     "g_m": 5e-05,
+     "cells": 24224,
+     "l_h": 1.4371456376999652e-10
+    },
+    {
+     "what": "W at 1.5 m",
+     "digest": "570fba1925c9b4a7cb7c8c3b9d1a4c9eadf75b3cb7cbca4ed84bf472c2eb3271",
+     "g_m": 5e-05,
+     "cells": 45184,
+     "l_h": 1.5766982133408864e-10
+    },
+    {
+     "what": "W at 1.5 R_RET",
+     "digest": "b5db205adcf57418fbb168a4becc4fa3c105d6c0e2cda59bbee9d276fb3be91d",
+     "g_m": 5e-05,
+     "cells": 24224,
+     "l_h": 1.4371456376999652e-10
+    },
+    {
+     "what": "W at g / 2",
+     "digest": "d950b7c871508cda39484999fc7c3f993a4ce36ae1a45602edc74fede9a1ab6b",
+     "g_m": 2.5e-05,
+     "cells": 97100,
+     "l_h": 1.462790938396137e-10
+    }
+   ],
+   "failures": {},
+   "flags": [
+    "the deck solved whole: 159824 cells, past MAX_CELLS 57000: solved offline with the limit lifted for the scoring only",
+    "W at g / 2: 97100 cells, past MAX_CELLS 57000: solved offline with the limit lifted for the scoring only"
+   ]
+  },
+  {
+   "case": "path_plate_pad_p2",
+   "kind": "multi_pin",
+   "held_out": false,
+   "kria": false,
+   "reference": "FastHenry on the family deck path_plate_pad_p2 (deck_references.reference: a _fine deck's value where it moved FastHenry by more than 2 %)",
+   "fasthenry_h": 4.623928561648836e-10,
+   "field_h": 4.83690530658934e-10,
+   "field_error": 0.04605969623037587,
+   "l2d_h": 3.2606696821588866e-10,
+   "dl_h": 1.4277158106060397e-10,
+   "corrected_h": 4.688385492764926e-10,
+   "error": 0.013939863096220861,
+   "conv": {
+    "g": 0.030234432760020535,
+    "m": 0.047482680556328705,
+    "r_ret": 0.0,
+    "h_w": 0.0011045726380798822
+   },
+   "conv_dl_h": {
+    "g": 1.396649470169284e-10,
+    "m": 1.3789266326935244e-10,
+    "r_ret": 1.4277158106060397e-10,
+    "h_w": 1.4265808453866131e-10
+   },
+   "layers": 2,
+   "d_m": [
+    0.0002
+   ],
+   "min_feature_m": 0.00012000000178813934,
+   "g_m": 5e-05,
+   "cells": 27824,
+   "field_w_h": 2.4552310507078854e-10,
+   "l2d_w_h": 1.0275152401018458e-10,
+   "h_m": 0.0005,
+   "h_w_m": 0.00025,
+   "margin_m": 0.002,
+   "r_ret_m": 0.003,
+   "bbox_m": [
+    -0.0055,
+    -0.0025,
+    0.0015,
+    0.0025
+   ],
+   "run_kind": "two_pad",
+   "fasthenry_levels_h": null,
+   "fasthenry_levels_mm": null,
+   "fasthenry_order": null,
+   "fasthenry_order_assumed": null,
+   "fasthenry_bracket_h": null,
+   "fringing": true,
+   "field_solves": [
+    {
+     "what": "the deck solved whole",
+     "digest": "f3c7ab23898e37caa62a951b18090928419b8aeebab7385735c982e50fa7ab4f",
+     "g_m": 5e-05,
+     "cells": 159824,
+     "l_h": 4.83690530658934e-10
+    },
+    {
+     "what": "W",
+     "digest": "ef91ac42b53d60da9c0fc13f338c8298b21af6826f92afa72139dc49fdf28129",
+     "g_m": 5e-05,
+     "cells": 27824,
+     "l_h": 2.4552310507078854e-10
+    },
+    {
+     "what": "W at 1.5 m",
+     "digest": "bbe21ab4cae953c420a451cbcea70a174832ae88ed9fbcb4348a85abe6c370ec",
+     "g_m": 5e-05,
+     "cells": 50224,
+     "l_h": 2.555975084996722e-10
+    },
+    {
+     "what": "W at 1.5 R_RET",
+     "digest": "a77d051fb4386ff676c406acb08df697845cb15cd227c1cde6340c9167dfce77",
+     "g_m": 5e-05,
+     "cells": 27824,
+     "l_h": 2.4552310507078854e-10
+    },
+    {
+     "what": "W at g / 2",
+     "digest": "ef91ac42b53d60da9c0fc13f338c8298b21af6826f92afa72139dc49fdf28129",
+     "g_m": 2.5e-05,
+     "cells": 111100,
+     "l_h": 2.42416471027113e-10
+    }
+   ],
+   "failures": {},
+   "flags": [
+    "the deck solved whole: 159824 cells, past MAX_CELLS 57000: solved offline with the limit lifted for the scoring only",
+    "W at g / 2: 111100 cells, past MAX_CELLS 57000: solved offline with the limit lifted for the scoring only"
+   ]
+  },
+  {
+   "case": "path_on_plate_gnd_vias",
+   "kind": "multi_pin",
+   "held_out": false,
+   "kria": false,
+   "reference": "FastHenry on the family deck path_on_plate_gnd_vias (deck_references.reference: a _fine deck's value where it moved FastHenry by more than 2 %)",
+   "fasthenry_h": 5.360768201681384e-10,
+   "field_h": 5.216058269021571e-10,
+   "field_error": -0.026994252915920836,
+   "l2d_h": 4.959503923718571e-10,
+   "dl_h": 8.507335285689647e-12,
+   "corrected_h": 5.044577276575467e-10,
+   "error": -0.05898239080860557,
+   "conv": {
+    "g": 0.037385884284500015,
+    "m": 0.018225630044371204,
+    "r_ret": 0.0,
+    "h_w": 3.3998965121610176e-05
+   },
+   "conv_dl_h": {
+    "g": -1.1849371608365228e-12,
+    "m": 3.7823494981292935e-12,
+    "r_ret": 8.507335285689647e-12,
+    "h_w": 8.498521070400504e-12
+   },
+   "layers": 2,
+   "d_m": [
+    0.0002
+   ],
+   "min_feature_m": 0.00010506327450275423,
+   "g_m": 5e-05,
+   "cells": 23615,
+   "field_w_h": 2.677568523699902e-10,
+   "l2d_w_h": 2.5924951708430057e-10,
+   "h_m": 0.0005,
+   "h_w_m": 0.00025,
+   "margin_m": 0.002,
+   "r_ret_m": 0.003,
+   "bbox_m": [
+    -0.005295,
+    -0.00245,
+    0.0008000000000000001,
+    0.00245
+   ],
+   "run_kind": "two_pad",
+   "fasthenry_levels_h": null,
+   "fasthenry_levels_mm": null,
+   "fasthenry_order": null,
+   "fasthenry_order_assumed": null,
+   "fasthenry_bracket_h": null,
+   "fringing": true,
+   "field_solves": [
+    {
+     "what": "the deck solved whole",
+     "digest": "84bf7784531ef67a4c6f532142f03f06e112cfe114edbd39ccbd38a5db35f0db",
+     "g_m": 5e-05,
+     "cells": 159703,
+     "l_h": 5.216058269021571e-10
+    },
+    {
+     "what": "W",
+     "digest": "d52549406dd1c0e019b31cb44355bf8515c826feedeb23becfabaaefea873ca3",
+     "g_m": 5e-05,
+     "cells": 23615,
+     "l_h": 2.677568523699902e-10
+    },
+    {
+     "what": "W at 1.5 m",
+     "digest": "8e3387f5632d5c6e4f3fbe28c97ffc6a8c65d7468c67c33be59df2dbc5c32bf7",
+     "g_m": 5e-05,
+     "cells": 44415,
+     "l_h": 2.7870889988622867e-10
+    },
+    {
+     "what": "W at 1.5 R_RET",
+     "digest": "f5c31ccc10ceb81078c1a51fee24cb1668c33aeee4d32d40bc1ededd1d5952f9",
+     "g_m": 5e-05,
+     "cells": 23615,
+     "l_h": 2.677568523699902e-10
+    },
+    {
+     "what": "W at g / 2",
+     "digest": "d52549406dd1c0e019b31cb44355bf8515c826feedeb23becfabaaefea873ca3",
+     "g_m": 2.5e-05,
+     "cells": 94320,
+     "l_h": 2.5806457992346405e-10
+    }
+   ],
+   "failures": {},
+   "flags": [
+    "the deck solved whole: 159703 cells, past MAX_CELLS 57000: solved offline with the limit lifted for the scoring only",
+    "W at g / 2: 94320 cells, past MAX_CELLS 57000: solved offline with the limit lifted for the scoring only"
+   ]
+  },
+  {
+   "case": "path_on_plate_via_in_pad",
+   "kind": "multi_pin",
+   "held_out": false,
+   "kria": false,
+   "reference": "FastHenry on the family deck path_on_plate_via_in_pad (deck_references.reference: a _fine deck's value where it moved FastHenry by more than 2 %)",
+   "fasthenry_h": 4.337879382429772e-10,
+   "field_h": 4.405480700537187e-10,
+   "field_error": 0.015583955234262259,
+   "l2d_h": 3.7432712782742255e-10,
+   "dl_h": 5.149157358049203e-11,
+   "corrected_h": 4.258187014079146e-10,
+   "error": -0.018371273455277226,
+   "conv": {
+    "g": 0.025099778319694302,
+    "m": 0.014528674014191648,
+    "r_ret": 0.0,
+    "h_w": 0.0005828741232209938
+   },
+   "conv_dl_h": {
+    "g": 4.846595609188318e-11,
+    "m": 4.974023499798575e-11,
+    "r_ret": 5.149157358049203e-11,
+    "h_w": 5.142131183879803e-11
+   },
+   "layers": 2,
+   "d_m": [
+    0.0002
+   ],
+   "min_feature_m": 0.00012000000178813934,
+   "g_m": 5e-05,
+   "cells": 20632,
+   "field_w_h": 1.7203516763426223e-10,
+   "l2d_w_h": 1.205435940537702e-10,
+   "h_m": 0.0005,
+   "h_w_m": 0.00025,
+   "margin_m": 0.002,
+   "r_ret_m": 0.003,
+   "bbox_m": [
+    -0.005295,
+    -0.00233,
+    0.0002950000000000001,
+    0.00233
+   ],
+   "run_kind": "two_pad",
+   "fasthenry_levels_h": null,
+   "fasthenry_levels_mm": null,
+   "fasthenry_order": null,
+   "fasthenry_order_assumed": null,
+   "fasthenry_bracket_h": null,
+   "fringing": true,
+   "field_solves": [
+    {
+     "what": "the deck solved whole",
+     "digest": "8d7161d9b67cefbc1f8c37ae21f75d78808c010ffe4a49a90b51b62043b0c4b5",
+     "g_m": 5e-05,
+     "cells": 159576,
+     "l_h": 4.405480700537187e-10
+    },
+    {
+     "what": "W",
+     "digest": "625cd34e115d680369864676fb4647436d3e6e36291fa22f144925332e9fd6f0",
+     "g_m": 5e-05,
+     "cells": 20632,
+     "l_h": 1.7203516763426223e-10
+    },
+    {
+     "what": "W at 1.5 m",
+     "digest": "f73e36c0d715b58ca299150d5300bcc1cde0577ee0c41a586a3fda6e69e2f84b",
+     "g_m": 5e-05,
+     "cells": 40312,
+     "l_h": 1.8615527917341304e-10
+    },
+    {
+     "what": "W at 1.5 R_RET",
+     "digest": "c3201b1c996faf8778fd25981711f329f3779a3c8ba056a77754e366ef55e520",
+     "g_m": 5e-05,
+     "cells": 20632,
+     "l_h": 1.7203516763426223e-10
+    },
+    {
+     "what": "W at g / 2",
+     "digest": "625cd34e115d680369864676fb4647436d3e6e36291fa22f144925332e9fd6f0",
+     "g_m": 2.5e-05,
+     "cells": 81468,
+     "l_h": 1.6900955014565338e-10
+    }
+   ],
+   "failures": {},
+   "flags": [
+    "the deck solved whole: 159576 cells, past MAX_CELLS 57000: solved offline with the limit lifted for the scoring only",
+    "W at g / 2: 81468 cells, past MAX_CELLS 57000: solved offline with the limit lifted for the scoring only"
+   ]
+  },
+  {
+   "case": "study_p4",
+   "kind": "multi_pin",
+   "held_out": false,
+   "kria": false,
+   "reference": "FastHenry extrapolated (Richardson, observed order 0.98) from its conforming decks at 0.2, 0.1, 0.05 mm (solver study 1, tools/fasthenry/solver_study.json)",
+   "fasthenry_h": 1.079702429043617e-09,
+   "field_h": 1.107365365161469e-09,
+   "field_error": 0.025620889028058702,
+   "l2d_h": 4.2741672576759874e-10,
+   "dl_h": 6.052113322381524e-10,
+   "corrected_h": 1.0326280580057511e-09,
+   "error": -0.043599393473221726,
+   "conv": {
+    "g": 0.09090322427511643,
+    "m": 0.019589991911062858,
+    "r_ret": 0.0,
+    "h_w": 3.860124284905938e-05
+   },
+   "conv_dl_h": {
+    "g": 5.961756293476462e-10,
+    "m": 6.032641037658149e-10,
+    "r_ret": 6.052113322381524e-10,
+    "h_w": 6.052151691687384e-10
+   },
+   "layers": 2,
+   "d_m": [
+    0.0002
+   ],
+   "min_feature_m": 0.00019999999701976776,
+   "g_m": 5e-05,
+   "cells": 35616,
+   "field_w_h": 7.046104785562177e-10,
+   "l2d_w_h": 9.939914631806542e-11,
+   "h_m": 0.0005,
+   "h_w_m": 0.00025,
+   "margin_m": 0.002,
+   "r_ret_m": 0.003,
+   "bbox_m": [
+    0.0,
+    0.0,
+    0.009000000000000001,
+    0.005
+   ],
+   "run_kind": "two_pad",
+   "fasthenry_levels_h": [
+    1.1708376628004063e-09,
+    1.1259814336393867e-09,
+    1.1032031781840747e-09
+   ],
+   "fasthenry_levels_mm": [
+    0.2,
+    0.1,
+    0.05
+   ],
+   "fasthenry_order": 0.9776510874430494,
+   "fasthenry_order_assumed": false,
+   "fasthenry_bracket_h": null,
+   "fringing": true,
+   "field_solves": [
+    {
+     "what": "the deck solved whole",
+     "digest": "8126683f08cbb5ee4119f9aef108e721354e411f1ff44488a136a37d67324364",
+     "g_m": 5e-05,
+     "cells": 55616,
+     "l_h": 1.107365365161469e-09
+    },
+    {
+     "what": "W",
+     "digest": "99f28ad8ce81e8b0c73b7b811a461833a8edc0079d55fc64b9f5a9d45d04b899",
+     "g_m": 5e-05,
+     "cells": 35616,
+     "l_h": 7.046104785562177e-10
+    },
+    {
+     "what": "W at 1.5 m",
+     "digest": "68c9fa546244544e944bff753ccd0d7aa3f6945607e569e91a258894bd18c969",
+     "g_m": 5e-05,
+     "cells": 39616,
+     "l_h": 7.049307816906868e-10
+    },
+    {
+     "what": "W at 1.5 R_RET",
+     "digest": "58ccd18c6cd4e90e831e5d99cea8daf9601f617e98bac0beb09cad7ed0700550",
+     "g_m": 5e-05,
+     "cells": 35616,
+     "l_h": 7.046104785562177e-10
+    },
+    {
+     "what": "W at g / 2",
+     "digest": "99f28ad8ce81e8b0c73b7b811a461833a8edc0079d55fc64b9f5a9d45d04b899",
+     "g_m": 2.5e-05,
+     "cells": 142464,
+     "l_h": 6.955747756657115e-10
+    }
+   ],
+   "failures": {},
+   "flags": [
+    "W at g / 2: 142464 cells, past MAX_CELLS 57000: solved offline with the limit lifted for the scoring only"
+   ]
+  },
+  {
+   "case": "study_p4_via_in2",
+   "kind": "multi_pin",
+   "held_out": false,
+   "kria": false,
+   "reference": "FastHenry extrapolated (Richardson, observed order 1.10) from its conforming decks at 0.2, 0.1, 0.05 mm (solver study 1, tools/fasthenry/solver_study.json)",
+   "fasthenry_h": 9.44094350889215e-10,
+   "field_h": 9.631875279214742e-10,
+   "field_error": 0.020223801799339247,
+   "l2d_h": 3.5864541174829846e-10,
+   "dl_h": 5.878235691451284e-10,
+   "corrected_h": 9.46468980893427e-10,
+   "error": 0.0025152464920221718,
+   "conv": {
+    "g": 0.08497204865864723,
+    "m": 0.01903348169212,
+    "r_ret": 0.0,
+    "h_w": 3.025070122219954e-05
+   },
+   "conv_dl_h": {
+    "g": 5.793850145059124e-10,
+    "m": 5.859333584491535e-10,
+    "r_ret": 5.878235691451284e-10,
+    "h_w": 5.8782657333532e-10
+   },
+   "layers": 3,
+   "d_m": [
+    0.0002,
+    0.0002
+   ],
+   "min_feature_m": 0.00019999999701976776,
+   "g_m": 5e-05,
+   "cells": 53360,
+   "field_w_h": 6.871333395040335e-10,
+   "l2d_w_h": 9.930977035890516e-11,
+   "h_m": 0.0005,
+   "h_w_m": 0.00025,
+   "margin_m": 0.002,
+   "r_ret_m": 0.003,
+   "bbox_m": [
+    0.0,
+    0.0,
+    0.009000000000000001,
+    0.005
+   ],
+   "run_kind": "two_pad",
+   "fasthenry_levels_h": [
+    1.0186632555125215e-09,
+    9.789365901673536e-10,
+    9.60374349154546e-10
+   ],
+   "fasthenry_levels_mm": [
+    0.2,
+    0.1,
+    0.05
+   ],
+   "fasthenry_order": 1.0977368016958116,
+   "fasthenry_order_assumed": false,
+   "fasthenry_bracket_h": null,
+   "fringing": true,
+   "field_solves": [
+    {
+     "what": "the deck solved whole",
+     "digest": "f6a29d2c6e93ce8fa083d7f130cde7fae0e01118964c5898c843c295e0d8e004",
+     "g_m": 5e-05,
+     "cells": 83104,
+     "l_h": 9.631875279214742e-10
+    },
+    {
+     "what": "W",
+     "digest": "94c490d7ed0e5b6818ba1f78c6b5c40933a7c9160706169528b1ab7c7fd5aa0a",
+     "g_m": 5e-05,
+     "cells": 53360,
+     "l_h": 6.871333395040335e-10
+    },
+    {
+     "what": "W at 1.5 m",
+     "digest": "eae94c12e8e587eeff4cf9c24e0c3f3da0fb589b429f45a11e426f44a0ea9ece",
+     "g_m": 5e-05,
+     "cells": 59360,
+     "l_h": 6.875053633999024e-10
+    },
+    {
+     "what": "W at 1.5 R_RET",
+     "digest": "f577b825813497bd1e04761014f357b7297ae652b3505d2c9538042bd97a6158",
+     "g_m": 5e-05,
+     "cells": 53360,
+     "l_h": 6.871333395040335e-10
+    },
+    {
+     "what": "W at g / 2",
+     "digest": "94c490d7ed0e5b6818ba1f78c6b5c40933a7c9160706169528b1ab7c7fd5aa0a",
+     "g_m": 2.5e-05,
+     "cells": 213440,
+     "l_h": 6.786947848648176e-10
+    }
+   ],
+   "failures": {},
+   "flags": [
+    "the deck solved whole: 83104 cells, past MAX_CELLS 57000: solved offline with the limit lifted for the scoring only",
+    "W at 1.5 m: 59360 cells, past MAX_CELLS 57000: solved offline with the limit lifted for the scoring only",
+    "W at g / 2: 213440 cells, past MAX_CELLS 57000: solved offline with the limit lifted for the scoring only"
+   ]
+  },
+  {
+   "case": "study_spokes",
+   "kind": "multi_pin",
+   "held_out": false,
+   "kria": false,
+   "reference": "FastHenry extrapolated (Richardson, observed order 0.87) from its conforming decks at 0.2, 0.1, 0.05 mm (solver study 2, tools/fasthenry/solver_study.json)",
+   "fasthenry_h": 6.277413806477979e-10,
+   "field_h": 6.525650781998314e-10,
+   "field_error": 0.039544465790062544,
+   "l2d_h": 4.595204506602617e-10,
+   "dl_h": 1.7156201441711452e-10,
+   "corrected_h": 6.310824650773762e-10,
+   "error": 0.005322389972332919,
+   "conv": {
+    "g": 0.06376137202785807,
+    "m": 0.004907354225855972,
+    "r_ret": 0.0,
+    "h_w": 0.0010503904107059634
+   },
+   "conv_dl_h": {
+    "g": 1.6518009666779614e-10,
+    "m": 1.7107083409837076e-10,
+    "r_ret": 1.7156201441711452e-10,
+    "h_w": 1.716671486856003e-10
+   },
+   "layers": 2,
+   "d_m": [
+    0.0002
+   ],
+   "min_feature_m": 0.00019999999701976776,
+   "g_m": 5e-05,
+   "cells": 27296,
+   "field_w_h": 2.71652673484646e-10,
+   "l2d_w_h": 1.0009065906753152e-10,
+   "h_m": 0.0005,
+   "h_w_m": 0.00025,
+   "margin_m": 0.002,
+   "r_ret_m": 0.003,
+   "bbox_m": [
+    0.0,
+    0.0,
+    0.007000000000000001,
+    0.005
+   ],
+   "run_kind": "two_pad",
+   "fasthenry_levels_h": [
+    7.024924117638859e-10,
+    6.685637609955558e-10,
+    6.500349425207973e-10
+   ],
+   "fasthenry_levels_mm": [
+    0.2,
+    0.1,
+    0.05
+   ],
+   "fasthenry_order": 0.8727331718044493,
+   "fasthenry_order_assumed": false,
+   "fasthenry_bracket_h": null,
+   "fringing": true,
+   "field_solves": [
+    {
+     "what": "the deck solved whole",
+     "digest": "f5c7e751df5e453525a2424c0f8461abbb5ae76fe67484e2943d89bece73d3f5",
+     "g_m": 5e-05,
+     "cells": 47296,
+     "l_h": 6.525650781998314e-10
+    },
+    {
+     "what": "W",
+     "digest": "352885b36ac38fca97da72911095841418baad9dd5245053b46acbb5c4171fb6",
+     "g_m": 5e-05,
+     "cells": 27296,
+     "l_h": 2.71652673484646e-10
+    },
+    {
+     "what": "W at 1.5 m",
+     "digest": "0e953030216aabea10fe0941ab3467129d60deb1b771da69d81c54fe75e832c7",
+     "g_m": 5e-05,
+     "cells": 31296,
+     "l_h": 2.721573210563131e-10
+    },
+    {
+     "what": "W at 1.5 R_RET",
+     "digest": "ceff36d9d6b58341e81f0cc41161422b3eee48751bd4ab21cb6be8bcfc95753c",
+     "g_m": 5e-05,
+     "cells": 27296,
+     "l_h": 2.71652673484646e-10
+    },
+    {
+     "what": "W at g / 2",
+     "digest": "352885b36ac38fca97da72911095841418baad9dd5245053b46acbb5c4171fb6",
+     "g_m": 2.5e-05,
+     "cells": 109184,
+     "l_h": 2.6527075573532764e-10
+    }
+   ],
+   "failures": {},
+   "flags": [
+    "W at g / 2: 109184 cells, past MAX_CELLS 57000: solved offline with the limit lifted for the scoring only"
+   ]
+  },
+  {
+   "case": "study_bridge",
+   "kind": "multi_pin",
+   "held_out": false,
+   "kria": false,
+   "reference": "FastHenry extrapolated (Richardson, observed order 1.21) from its conforming decks at 0.2, 0.1, 0.05 mm (solver study 2, tools/fasthenry/solver_study.json)",
+   "fasthenry_h": 5.577208177895241e-09,
+   "field_h": 5.64252754113543e-09,
+   "field_error": 0.011711838819120413,
+   "l2d_h": 4.546603811480424e-09,
+   "dl_h": 7.132207111156198e-11,
+   "corrected_h": 4.6179258825919864e-09,
+   "error": -0.17200044622778887,
+   "conv": {
+    "g": 0.025860305150330744,
+    "m": 0.05901018458125766,
+    "r_ret": 0.0,
+    "h_w": 0.00020209254686941983
+   },
+   "conv_dl_h": {
+    "g": 6.780670539406267e-11,
+    "m": 6.330041867341947e-11,
+    "r_ret": 7.132207111156198e-11,
+    "h_w": 7.129459930846852e-11
+   },
+   "layers": 2,
+   "d_m": [
+    0.0002
+   ],
+   "min_feature_m": 0.00019999999701976776,
+   "g_m": 5e-05,
+   "cells": 12608,
+   "field_w_h": 2.0725881652364607e-10,
+   "l2d_w_h": 1.359367454120841e-10,
+   "h_m": 0.0005,
+   "h_w_m": 0.00025,
+   "margin_m": 0.002,
+   "r_ret_m": 0.003,
+   "bbox_m": [
+    0.0,
+    0.0014000000000000002,
+    0.0044,
+    0.0058000000000000005
+   ],
+   "run_kind": "two_pad",
+   "fasthenry_levels_h": [
+    5.789404294416476e-09,
+    5.669051326450385e-09,
+    5.616959913576408e-09
+   ],
+   "fasthenry_levels_mm": [
+    0.2,
+    0.1,
+    0.05
+   ],
+   "fasthenry_order": 1.2081542469424753,
+   "fasthenry_order_assumed": false,
+   "fasthenry_bracket_h": null,
+   "fringing": true,
+   "field_solves": [
+    {
+     "what": "the deck solved whole",
+     "digest": "1d669ad7d148e2e2fc9fab8875aa50e4d4d1b81e19f7678109717b15f0469ca5",
+     "g_m": 5e-05,
+     "cells": 91008,
+     "l_h": 5.64252754113543e-09
+    },
+    {
+     "what": "W",
+     "digest": "86f49c05c21a6c1b09af8e13f69a0ce3bcb113a7320a7b14ec7c8a33f922280f",
+     "g_m": 5e-05,
+     "cells": 12608,
+     "l_h": 2.0725881652364607e-10
+    },
+    {
+     "what": "W at 1.5 m",
+     "digest": "463c36f40ab3ceaa92a1c56dcca24b5dfe829da4b9e2b99dcace91180f1a59cd",
+     "g_m": 5e-05,
+     "cells": 19680,
+     "l_h": 2.15490474130017e-10
+    },
+    {
+     "what": "W at 1.5 R_RET",
+     "digest": "6676f8cc346a11cd0876407bdb272dea527b8971cb1b6e4d21761f6fe00d98c6",
+     "g_m": 5e-05,
+     "cells": 12608,
+     "l_h": 2.0725881652364607e-10
+    },
+    {
+     "what": "W at g / 2",
+     "digest": "86f49c05c21a6c1b09af8e13f69a0ce3bcb113a7320a7b14ec7c8a33f922280f",
+     "g_m": 2.5e-05,
+     "cells": 50432,
+     "l_h": 2.0374345080614675e-10
+    }
+   ],
+   "failures": {},
+   "flags": [
+    "the deck solved whole: 91008 cells, past MAX_CELLS 57000: solved offline with the limit lifted for the scoring only"
+   ]
+  },
+  {
+   "case": "local_p2_gap0p1_c",
+   "kind": "multi_pin",
+   "held_out": true,
+   "kria": false,
+   "reference": "FastHenry extrapolated (order 1 assumed: two levels) from its conforming decks at 0.1, 0.05 mm (ruling R4.17, tools/fasthenry/solver_study.json)",
+   "fasthenry_h": 3.7816010253349793e-10,
+   "field_h": 3.938949832639685e-10,
+   "field_error": 0.04160904501837748,
+   "l2d_h": 2.1810643394892623e-10,
+   "dl_h": 1.4633348219232837e-10,
+   "corrected_h": 3.644399161412546e-10,
+   "error": -0.03628142234023213,
+   "conv": {
+    "g": 0.10547752893080949,
+    "m": 0.02029031329688677,
+    "r_ret": 0.0,
+    "h_w": 0.0011034448133398131
+   },
+   "conv_dl_h": {
+    "g": 1.4085437834006007e-10,
+    "m": 1.4527948770766776e-10,
+    "r_ret": 1.4633348219232837e-10,
+    "h_w": 1.4627616298141377e-10
+   },
+   "layers": 2,
+   "d_m": [
+    0.0001
+   ],
+   "min_feature_m": 9.999999850988388e-05,
+   "g_m": 5e-05,
+   "cells": 27824,
+   "field_w_h": 1.982791800846486e-10,
+   "l2d_w_h": 5.194569789232025e-11,
+   "h_m": 0.0005,
+   "h_w_m": 0.00025,
+   "margin_m": 0.002,
+   "r_ret_m": 0.003,
+   "bbox_m": [
+    0.0,
+    0.0,
+    0.007000000000000001,
+    0.005
+   ],
+   "run_kind": "two_pad",
+   "fasthenry_levels_h": [
+    4.0648968240385534e-10,
+    3.923248924686766e-10
+   ],
+   "fasthenry_levels_mm": [
+    0.1,
+    0.05
+   ],
+   "fasthenry_order": 1.0,
+   "fasthenry_order_assumed": true,
+   "fasthenry_bracket_h": null,
+   "fringing": true,
+   "field_solves": [
+    {
+     "what": "the deck solved whole",
+     "digest": "b562b7718add7db2eea9a139fe0fb111013284ba0dce4878ffc62dd9f0fdd505",
+     "g_m": 5e-05,
+     "cells": 47824,
+     "l_h": 3.938949832639685e-10
+    },
+    {
+     "what": "W",
+     "digest": "3fd0043f54ef0bd4226b0aed4c05d2641da7b135bece4caaaf3bbd06980f06cc",
+     "g_m": 5e-05,
+     "cells": 27824,
+     "l_h": 1.982791800846486e-10
+    },
+    {
+     "what": "W at 1.5 m",
+     "digest": "cbb0819e5de9b68d45869461b7dcc8a5195e07cf5b5dcca0ba1a8f0ba7d2097b",
+     "g_m": 5e-05,
+     "cells": 31824,
+     "l_h": 1.9855725147207886e-10
+    },
+    {
+     "what": "W at 1.5 R_RET",
+     "digest": "b2b747bf477194708f16c8477e86d65bdff0a684dbb0d52f4dfd637f327ba33d",
+     "g_m": 5e-05,
+     "cells": 27824,
+     "l_h": 1.982791800846486e-10
+    },
+    {
+     "what": "W at g / 2",
+     "digest": "3fd0043f54ef0bd4226b0aed4c05d2641da7b135bece4caaaf3bbd06980f06cc",
+     "g_m": 2.5e-05,
+     "cells": 111296,
+     "l_h": 1.928000762323803e-10
+    }
+   ],
+   "failures": {},
+   "flags": [
+    "FastHenry's order 1 assumed (two levels; the solver studies measured 0.87 to 1.21)",
+    "W at g / 2: 111296 cells, past MAX_CELLS 57000: solved offline with the limit lifted for the scoring only"
+   ]
+  },
+  {
+   "case": "local_p2_gap0p4_c",
+   "kind": "multi_pin",
+   "held_out": true,
+   "kria": false,
+   "reference": "FastHenry extrapolated (Richardson, observed order 0.82) from its conforming decks at 0.2, 0.1, 0.05 mm (ruling R4.17, tools/fasthenry/solver_study.json)",
+   "fasthenry_h": 9.787169276767016e-10,
+   "field_h": 1.0025188222730916e-09,
+   "field_error": 0.024319488018758717,
+   "l2d_h": 8.220420967835955e-10,
+   "dl_h": 1.2242945729367445e-10,
+   "corrected_h": 9.444715540772698e-10,
+   "error": -0.03499006978526886,
+   "conv": {
+    "g": 0.021371077747904896,
+    "m": 0.0012347488775306488,
+    "r_ret": 0.0,
+    "h_w": 0.0012509384651530398
+   },
+   "conv_dl_h": {
+    "g": 1.1822481481171423e-10,
+    "m": 1.2218652721563816e-10,
+    "r_ret": 1.2242945729367445e-10,
+    "h_w": 1.221833420029556e-10
+   },
+   "layers": 2,
+   "d_m": [
+    0.0004
+   ],
+   "min_feature_m": 0.00019999999701976776,
+   "g_m": 5e-05,
+   "cells": 35616,
+   "field_w_h": 3.1917397956618465e-10,
+   "l2d_w_h": 1.967445222725102e-10,
+   "h_m": 0.0005,
+   "h_w_m": 0.00025,
+   "margin_m": 0.004,
+   "r_ret_m": 0.003,
+   "bbox_m": [
+    0.0,
+    0.0,
+    0.009000000000000001,
+    0.005
+   ],
+   "run_kind": "two_pad",
+   "fasthenry_levels_h": [
+    1.043949792870962e-09,
+    1.0155438186279204e-09,
+    9.995073665619812e-10
+   ],
+   "fasthenry_levels_mm": [
+    0.2,
+    0.1,
+    0.05
+   ],
+   "fasthenry_order": 0.8248393915099336,
+   "fasthenry_order_assumed": false,
+   "fasthenry_bracket_h": null,
+   "fringing": true,
+   "field_solves": [
+    {
+     "what": "the deck solved whole",
+     "digest": "e9e20e0577af8d39139839b62c1037665653c26c4b7affc5978f0e04c2fc01c8",
+     "g_m": 5e-05,
+     "cells": 47616,
+     "l_h": 1.0025188222730916e-09
+    },
+    {
+     "what": "W",
+     "digest": "1a4c854fe264e49ab65959a9409641edba784587cf83c50307578e8dd041dcb3",
+     "g_m": 5e-05,
+     "cells": 35616,
+     "l_h": 3.1917397956618465e-10
+    },
+    {
+     "what": "W at 1.5 m",
+     "digest": "fd46b15e48a287920ebb0c2432b731aa31ea57317f7bfd2e5c66167c8139aee0",
+     "g_m": 5e-05,
+     "cells": 43616,
+     "l_h": 3.193140771013975e-10
+    },
+    {
+     "what": "W at 1.5 R_RET",
+     "digest": "6cfda8de9c54cc0c9143921a6a65c29ae58bc898ec94cb317b9194565b5f876f",
+     "g_m": 5e-05,
+     "cells": 35616,
+     "l_h": 3.1917397956618465e-10
+    },
+    {
+     "what": "W at g / 2",
+     "digest": "1a4c854fe264e49ab65959a9409641edba784587cf83c50307578e8dd041dcb3",
+     "g_m": 2.5e-05,
+     "cells": 142464,
+     "l_h": 3.1496933708422443e-10
+    }
+   ],
+   "failures": {},
+   "flags": [
+    "W at g / 2: 142464 cells, past MAX_CELLS 57000: solved offline with the limit lifted for the scoring only"
+   ]
+  },
+  {
+   "case": "local_p6_c",
+   "kind": "multi_pin",
+   "held_out": true,
+   "kria": false,
+   "reference": "FastHenry extrapolated (Richardson, observed order 1.01) from its conforming decks at 0.2, 0.1, 0.05 mm (ruling R4.17, tools/fasthenry/solver_study.json)",
+   "fasthenry_h": 1.759734696550472e-09,
+   "field_h": 1.7937635695504846e-09,
+   "field_error": 0.019337501878389896,
+   "l2d_h": 4.275270887839797e-10,
+   "dl_h": 1.2649271613434758e-09,
+   "corrected_h": 1.6924542501274555e-09,
+   "error": -0.03823328968560047,
+   "conv": {
+    "g": 0.1288804059701019,
+    "m": 0.02047753406950678,
+    "r_ret": 0.0,
+    "h_w": 5.048569590853523e-05
+   },
+   "conv_dl_h": {
+    "g": 1.2521147817478774e-09,
+    "m": 1.2628914295523982e-09,
+    "r_ret": 1.2649271613434758e-09,
+    "h_w": 1.2649321802747498e-09
+   },
+   "layers": 2,
+   "d_m": [
+    0.0002
+   ],
+   "min_feature_m": 0.00019999999701976776,
+   "g_m": 5e-05,
+   "cells": 43616,
+   "field_w_h": 1.364340097694488e-09,
+   "l2d_w_h": 9.941293635101228e-11,
+   "h_m": 0.0005,
+   "h_w_m": 0.00025,
+   "margin_m": 0.002,
+   "r_ret_m": 0.003,
+   "bbox_m": [
+    0.0,
+    0.0,
+    0.011000000000000001,
+    0.005
+   ],
+   "run_kind": "two_pad",
+   "fasthenry_levels_h": [
+    1.878601286279496e-09,
+    1.8186317037224698e-09,
+    1.788917475847213e-09
+   ],
+   "fasthenry_levels_mm": [
+    0.2,
+    0.1,
+    0.05
+   ],
+   "fasthenry_order": 1.0130770373865818,
+   "fasthenry_order_assumed": false,
+   "fasthenry_bracket_h": null,
+   "fringing": true,
+   "field_solves": [
+    {
+     "what": "the deck solved whole",
+     "digest": "94ae52f7e065409afa40104931843b183b5dd17146c369ca2f3a4fba4082ea25",
+     "g_m": 5e-05,
+     "cells": 63616,
+     "l_h": 1.7937635695504846e-09
+    },
+    {
+     "what": "W",
+     "digest": "b144fbda2ed9d57a8c0a2e1cf207783231afc2a723cd1f29f11d4bc650fe95a3",
+     "g_m": 5e-05,
+     "cells": 43616,
+     "l_h": 1.364340097694488e-09
+    },
+    {
+     "what": "W at 1.5 m",
+     "digest": "5623c25651920139a34c61470902d2e725c6f9dc8fdf1e75add2ca91aeb46bf8",
+     "g_m": 5e-05,
+     "cells": 47616,
+     "l_h": 1.3645771864888437e-09
+    },
+    {
+     "what": "W at 1.5 R_RET",
+     "digest": "9408d4d85fcb50179f58d2b6a5db0b7843be6c4b178e42e76d0b11058ca5982f",
+     "g_m": 5e-05,
+     "cells": 43616,
+     "l_h": 1.364340097694488e-09
+    },
+    {
+     "what": "W at g / 2",
+     "digest": "b144fbda2ed9d57a8c0a2e1cf207783231afc2a723cd1f29f11d4bc650fe95a3",
+     "g_m": 2.5e-05,
+     "cells": 174464,
+     "l_h": 1.3515277180988897e-09
+    }
+   ],
+   "failures": {},
+   "flags": [
+    "the deck solved whole: 63616 cells, past MAX_CELLS 57000: solved offline with the limit lifted for the scoring only",
+    "W at g / 2: 174464 cells, past MAX_CELLS 57000: solved offline with the limit lifted for the scoring only"
+   ]
+  },
+  {
+   "case": "local_qfn16_ep",
+   "kind": "multi_pin",
+   "held_out": true,
+   "kria": false,
+   "reference": "FastHenry on the window deck local_qfn16_ep (mount_l_cases.json: one level, the window writer's 0.05 mm lattice)",
+   "fasthenry_h": 3.4741773372586746e-10,
+   "field_h": 3.5620134338999537e-10,
+   "field_error": 0.025282559902537027,
+   "l2d_h": 4.370256541706691e-10,
+   "dl_h": -9.108955080972636e-11,
+   "corrected_h": 3.459361033609427e-10,
+   "error": -0.004264694116316581,
+   "conv": {
+    "g": 0.012783645376880894,
+    "m": 0.0034184116474547965,
+    "r_ret": 0.0,
+    "h_w": 0.00019918101888968256
+   },
+   "conv_dl_h": {
+    "g": -9.404821590540528e-11,
+    "m": -9.188071287076708e-11,
+    "r_ret": -9.108955080972636e-11,
+    "h_w": -9.113564954846143e-11
+   },
+   "layers": 2,
+   "d_m": [
+    0.0002
+   ],
+   "min_feature_m": 0.00012000000178813934,
+   "g_m": 5e-05,
+   "cells": 38650,
+   "field_w_h": 1.4035187363948803e-10,
+   "l2d_w_h": 2.314414244492144e-10,
+   "h_m": 0.0005,
+   "h_w_m": 0.00025,
+   "margin_m": 0.002,
+   "r_ret_m": 0.003,
+   "bbox_m": [
+    -0.007,
+    -0.003,
+    0.0015,
+    0.003
+   ],
+   "run_kind": "multi_pin",
+   "fasthenry_levels_h": null,
+   "fasthenry_levels_mm": null,
+   "fasthenry_order": null,
+   "fasthenry_order_assumed": null,
+   "fasthenry_bracket_h": null,
+   "fringing": true,
+   "field_solves": [
+    {
+     "what": "the deck solved whole",
+     "digest": "3134c1dfe025e80bf03aae151db72ae93943b4991c93b5b6ba5282ad42e67cf4",
+     "g_m": 5e-05,
+     "cells": 45850,
+     "l_h": 3.5620134338999537e-10
+    },
+    {
+     "what": "W",
+     "digest": "fc505efb6ef57f73635ce64000c830fd4332c069ae5b46011f45c913f5440a28",
+     "g_m": 5e-05,
+     "cells": 38650,
+     "l_h": 1.4035187363948803e-10
+    },
+    {
+     "what": "W at 1.5 m",
+     "digest": "a1974d3df65474d08b42dda7ccef170a51da07e146af2cb4ee3e0b0694367884",
+     "g_m": 5e-05,
+     "cells": 43450,
+     "l_h": 1.4133591389226707e-10
+    },
+    {
+     "what": "W at 1.5 R_RET",
+     "digest": "840746846592f7db349212349e3d2adb5ee96f31e7398aefc1e59b7fdd1893ca",
+     "g_m": 5e-05,
+     "cells": 38650,
+     "l_h": 1.4035187363948803e-10
+    },
+    {
+     "what": "W at g / 2",
+     "digest": "fc505efb6ef57f73635ce64000c830fd4332c069ae5b46011f45c913f5440a28",
+     "g_m": 2.5e-05,
+     "cells": 154116,
+     "l_h": 1.373932085438091e-10
+    }
+   ],
+   "failures": {},
+   "flags": [
+    "single FastHenry level (the window writer's 0.05 mm lattice), not extrapolated",
+    "W at g / 2: 154116 cells, past MAX_CELLS 57000: solved offline with the limit lifted for the scoring only"
+   ]
+  },
+  {
+   "case": "local_th_connector",
+   "kind": "multi_pin",
+   "held_out": true,
+   "kria": false,
+   "reference": "FastHenry on the window deck local_th_connector (mount_l_cases.json: one level, the window writer's 0.05 mm lattice)",
+   "fasthenry_h": 5.324178480264557e-10,
+   "field_h": 5.334468558731383e-10,
+   "field_error": 0.001932707272111367,
+   "l2d_h": null,
+   "dl_h": null,
+   "corrected_h": null,
+   "error": Infinity,
+   "conv": {
+    "g": Infinity,
+    "m": Infinity,
+    "r_ret": Infinity,
+    "h_w": Infinity
+   },
+   "conv_dl_h": {
+    "g": null,
+    "m": null,
+    "r_ret": null,
+    "h_w": null
+   },
+   "layers": 2,
+   "d_m": [
+    0.0002
+   ],
+   "min_feature_m": 0.00023898817896842958,
+   "g_m": 5e-05,
+   "cells": 29270,
+   "field_w_h": null,
+   "l2d_w_h": null,
+   "h_m": 0.0005,
+   "h_w_m": 0.00025,
+   "margin_m": 0.002,
+   "r_ret_m": 0.003,
+   "bbox_m": [
+    -0.007,
+    -0.00285,
+    -0.00014999999999999996,
+    0.00285
+   ],
+   "run_kind": "multi_pin",
+   "fasthenry_levels_h": null,
+   "fasthenry_levels_mm": null,
+   "fasthenry_order": null,
+   "fasthenry_order_assumed": null,
+   "fasthenry_bracket_h": null,
+   "fringing": true,
+   "field_solves": [
+    {
+     "what": "the deck solved whole",
+     "digest": "87dee19450ed11b0ec23d7d12b388cce6cf8a1e34da53cdd4083e778affb7831",
+     "g_m": 5e-05,
+     "cells": 51188,
+     "l_h": 5.334468558731383e-10
+    },
+    {
+     "what": "W",
+     "digest": "0e53f1fe390a94750966ff265e8b66dcb99204118af243065ce54fbd06e5cf87",
+     "g_m": 5e-05,
+     "cells": 29270,
+     "l_h": null,
+     "error_type": "ValueError",
+     "error": "field solve: GND J1:3 strip 0 has no copper cell within 2 pitches on F.Cu"
+    }
+   ],
+   "failures": {
+    "the deck's own 2D": "ValueError: ports [] in Z_board, expected ['J1'] ([\"J1 (load) is left out of the plane model's port matrix: none of its vias is in the plane mesh\"])",
+    "W: its field solve": "ValueError: field solve: GND J1:3 strip 0 has no copper cell within 2 pitches on F.Cu",
+    "W: its 2D side": "ValueError: ports [] in Z_board, expected ['J1'] ([\"J1 (decap) is left out of the plane model's port matrix: none of its vias is in the plane mesh\"])"
+   },
+   "flags": [
+    "single FastHenry level (the window writer's 0.05 mm lattice), not extrapolated",
+    "the deck's own 2D failed (ValueError: ports [] in Z_board, expected ['J1'] ([\"J1 (load) is left out of the plane model's port matrix: none of its vias is in the plane mesh\"]))",
+    "W: its field solve failed (ValueError: field solve: GND J1:3 strip 0 has no copper cell within 2 pitches on F.Cu)",
+    "W: its 2D side failed (ValueError: ports [] in Z_board, expected ['J1'] ([\"J1 (decap) is left out of the plane model's port matrix: none of its vias is in the plane mesh\"]))",
+    "conv g not measured: \u0394L under g to g / 2 could not be computed (failures); read as infinite, which fails the row closed",
+    "conv m not measured: \u0394L under m to 1.5 m could not be computed (failures); read as infinite, which fails the row closed",
+    "conv r_ret not measured: \u0394L under R_RET to 1.5 R_RET could not be computed (failures); read as infinite, which fails the row closed",
+    "conv h_w not measured: \u0394L under h_W to h_W / 2 could not be computed (failures); read as infinite, which fails the row closed"
+   ]
+  },
+  {
+   "case": "local_three_pad_via_in2",
+   "kind": "multi_pin",
+   "held_out": true,
+   "kria": false,
+   "reference": "FastHenry on the window deck local_three_pad_via_in2 (mount_l_cases.json: one level, the window writer's 0.05 mm lattice)",
+   "fasthenry_h": 8.487382974215978e-10,
+   "field_h": 8.498511779335365e-10,
+   "field_error": 0.0013112175040521645,
+   "l2d_h": 2.841426624524799e-10,
+   "dl_h": null,
+   "corrected_h": null,
+   "error": Infinity,
+   "conv": {
+    "g": Infinity,
+    "m": Infinity,
+    "r_ret": Infinity,
+    "h_w": Infinity
+   },
+   "conv_dl_h": {
+    "g": null,
+    "m": null,
+    "r_ret": null,
+    "h_w": null
+   },
+   "layers": null,
+   "d_m": null,
+   "min_feature_m": null,
+   "g_m": null,
+   "cells": null,
+   "field_w_h": null,
+   "l2d_w_h": null,
+   "h_m": 0.0005,
+   "h_w_m": 0.00025,
+   "margin_m": null,
+   "r_ret_m": null,
+   "bbox_m": null,
+   "run_kind": "multi_pin",
+   "fasthenry_levels_h": null,
+   "fasthenry_levels_mm": null,
+   "fasthenry_order": null,
+   "fasthenry_order_assumed": null,
+   "fasthenry_bracket_h": null,
+   "fringing": true,
+   "field_solves": [
+    {
+     "what": "the deck solved whole",
+     "digest": "18697e4046ae5c4018d65c227a014f6f31ca2a678ab7de83ac6ebcc8b8c2bdb8",
+     "g_m": 5e-05,
+     "cells": 71024,
+     "l_h": 8.498511779335365e-10
+    }
+   ],
+   "failures": {
+    "W": "ValueError: U2: the window holds no GND pad"
+   },
+   "flags": [
+    "single FastHenry level (the window writer's 0.05 mm lattice), not extrapolated",
+    "the deck solved whole: 71024 cells, past MAX_CELLS 57000: solved offline with the limit lifted for the scoring only",
+    "W failed (ValueError: U2: the window holds no GND pad)",
+    "conv g not measured: \u0394L under g to g / 2 could not be computed (failures); read as infinite, which fails the row closed",
+    "conv m not measured: \u0394L under m to 1.5 m could not be computed (failures); read as infinite, which fails the row closed",
+    "conv r_ret not measured: \u0394L under R_RET to 1.5 R_RET could not be computed (failures); read as infinite, which fails the row closed",
+    "conv h_w not measured: \u0394L under h_W to h_W / 2 could not be computed (failures); read as infinite, which fails the row closed"
+   ]
+  },
+  {
+   "case": "local_kria_j_som240_1",
+   "kind": "multi_pin",
+   "held_out": false,
+   "kria": true,
+   "reference": "FastHenry on the window deck local_kria_j_som240_1 (mount_l_cases.json: one level, the window writer's 0.05 mm lattice)",
+   "fasthenry_h": 1.1000678258051642e-10,
+   "field_h": 1.102929119357661e-10,
+   "field_error": null,
+   "l2d_h": 2.631956879356081e-10,
+   "dl_h": -1.52902775999842e-10,
+   "corrected_h": 1.102929119357661e-10,
+   "error": 0.0026010155786555522,
+   "conv": {
+    "g": 0.01285952515599486,
+    "m": 0.04120293565190904,
+    "r_ret": 0.0049520411047729055,
+    "h_w": Infinity
+   },
+   "conv_dl_h": {
+    "g": -1.5628734756979932e-10,
+    "m": -1.6374721099371278e-10,
+    "r_ret": -1.542061318650981e-10,
+    "h_w": null
+   },
+   "layers": 2,
+   "d_m": [
+    0.00012
+   ],
+   "min_feature_m": 0.00012057261765003203,
+   "g_m": 5e-05,
+   "cells": 45774,
+   "field_w_h": 1.102929119357661e-10,
+   "l2d_w_h": 2.631956879356081e-10,
+   "h_m": 0.00075,
+   "h_w_m": 0.00025,
+   "margin_m": 0.002,
+   "r_ret_m": 0.003,
+   "bbox_m": [
+    0.08651299999999999,
+    0.0965605,
+    0.096043,
+    0.1048765
+   ],
+   "run_kind": "multi_pin",
+   "fasthenry_levels_h": null,
+   "fasthenry_levels_mm": null,
+   "fasthenry_order": null,
+   "fasthenry_order_assumed": null,
+   "fasthenry_bracket_h": null,
+   "fringing": true,
+   "field_solves": [
+    {
+     "what": "W",
+     "digest": "2f8d0ccb6af4d9dd8c920463a25bf94a28ad197e1679726ef6aa764f7ffd26ce",
+     "g_m": 5e-05,
+     "cells": 45774,
+     "l_h": 1.102929119357661e-10
+    },
+    {
+     "what": "W at 1.5 m",
+     "digest": "e0376c3ce05eeb6680d255c14d019f2cdd33f58b9e15cd76a1347d7eafd046aa",
+     "g_m": 5e-05,
+     "cells": 70984,
+     "l_h": 1.2521381004354368e-10
+    },
+    {
+     "what": "W at 1.5 R_RET",
+     "digest": "29653338ac5ff57df08a24597dd5c78d60756b7c1a8723f19d29a4f5fc2d7c46",
+     "g_m": 5e-05,
+     "cells": 71233,
+     "l_h": 1.0888122544768065e-10
+    },
+    {
+     "what": "W at g / 2",
+     "digest": "2f8d0ccb6af4d9dd8c920463a25bf94a28ad197e1679726ef6aa764f7ffd26ce",
+     "g_m": 2.5e-05,
+     "cells": 182288,
+     "l_h": 1.0690834036580877e-10
+    }
+   ],
+   "failures": {
+    "W at h_W / 2: its 2D side": "ValueError: ports [] in Z_board, expected ['J_SOM240_1'] ([\"J_SOM240_1 (decap) is left out of the plane model's port matrix: none of its vias is in the plane mesh\"])"
+   },
+   "flags": [
+    "single FastHenry level (the window writer's 0.05 mm lattice), not extrapolated",
+    "W at 1.5 m: 70984 cells, past MAX_CELLS 57000: solved offline with the limit lifted for the scoring only",
+    "W at 1.5 R_RET: 71233 cells, past MAX_CELLS 57000: solved offline with the limit lifted for the scoring only",
+    "W at g / 2: 182288 cells, past MAX_CELLS 57000: solved offline with the limit lifted for the scoring only",
+    "W at h_W / 2: its 2D side failed (ValueError: ports [] in Z_board, expected ['J_SOM240_1'] ([\"J_SOM240_1 (decap) is left out of the plane model's port matrix: none of its vias is in the plane mesh\"]))",
+    "Kria window: its deck is W itself, so the corrected value is L_field(W) (field_error null)",
+    "conv h_w not measured: \u0394L under h_W to h_W / 2 could not be computed (failures); read as infinite, which fails the row closed"
+   ]
+  },
+  {
+   "case": "path_plate_pad_p4_via_in2_body_c",
+   "kind": "two_pad",
+   "held_out": false,
+   "kria": false,
+   "reference": "FastHenry extrapolated (Richardson, observed order 2.07) from its conforming decks at 0.2, 0.1, 0.05 mm (ruling R4.17, tools/fasthenry/solver_study.json)",
+   "fasthenry_h": 4.792484437072833e-10,
+   "field_h": 4.868099888116878e-10,
+   "field_error": 0.015777923128787563,
+   "l2d_h": 1.016939297857547e-09,
+   "dl_h": -5.547237723974928e-10,
+   "corrected_h": 4.622155254600542e-10,
+   "error": -0.035540894229032616,
+   "conv": {
+    "g": 0.0031714109659375547,
+    "m": 0.00208941296402066,
+    "r_ret": 0.0,
+    "h_w": 3.965385021337174e-06
+   },
+   "conv_dl_h": {
+    "g": -5.571264449414503e-10,
+    "m": -5.563067192989068e-10,
+    "r_ret": -5.547237723974928e-10,
+    "h_w": -5.547207682073013e-10
+   },
+   "layers": 3,
+   "d_m": [
+    0.0002,
+    0.0002
+   ],
+   "min_feature_m": 0.00019999999701976776,
+   "g_m": 5e-05,
+   "cells": 54960,
+   "field_w_h": 2.028798840706608e-10,
+   "l2d_w_h": 7.576036564681536e-10,
+   "h_m": 0.0005,
+   "h_w_m": 0.00025,
+   "margin_m": 0.002,
+   "r_ret_m": 0.003,
+   "bbox_m": [
+    0.0,
+    0.0,
+    0.009000000000000001,
+    0.005
+   ],
+   "run_kind": "two_pad",
+   "fasthenry_levels_h": [
+    5.130582407487575e-10,
+    4.872751399678705e-10,
+    4.811540408565561e-10
+   ],
+   "fasthenry_levels_mm": [
+    0.2,
+    0.1,
+    0.05
+   ],
+   "fasthenry_order": 2.0745631453194147,
+   "fasthenry_order_assumed": false,
+   "fasthenry_bracket_h": null,
+   "fringing": true,
+   "field_solves": [
+    {
+     "what": "the deck solved whole",
+     "digest": "4a001462cb4d18db635626f5bfc133a30f7e284d2713e453e4bff5dd12190b49",
+     "g_m": 5e-05,
+     "cells": 84704,
+     "l_h": 4.868099888116878e-10
+    },
+    {
+     "what": "W",
+     "digest": "a4010dc1bd8eb2c2147620d009246f4ecd7951a055c20357625c96685edb112f",
+     "g_m": 5e-05,
+     "cells": 54960,
+     "l_h": 2.028798840706608e-10
+    },
+    {
+     "what": "W at 1.5 m",
+     "digest": "215c978cacef3a7ea92f05f4feed6594909abe9fea91068187869e6e262a6aa8",
+     "g_m": 5e-05,
+     "cells": 60960,
+     "l_h": 2.0355917176109037e-10
+    },
+    {
+     "what": "W at 1.5 R_RET",
+     "digest": "489847741bcc0d8e39a6078ca48c180d276dc63b4e8aef55f65b995e3dbd540e",
+     "g_m": 5e-05,
+     "cells": 54960,
+     "l_h": 2.028798840706608e-10
+    },
+    {
+     "what": "W at g / 2",
+     "digest": "a4010dc1bd8eb2c2147620d009246f4ecd7951a055c20357625c96685edb112f",
+     "g_m": 2.5e-05,
+     "cells": 219840,
+     "l_h": 2.0047721152670324e-10
+    }
+   ],
+   "failures": {},
+   "flags": [
+    "the deck solved whole: 84704 cells, past MAX_CELLS 57000: solved offline with the limit lifted for the scoring only",
+    "W at 1.5 m: 60960 cells, past MAX_CELLS 57000: solved offline with the limit lifted for the scoring only",
+    "W at g / 2: 219840 cells, past MAX_CELLS 57000: solved offline with the limit lifted for the scoring only"
+   ]
+  },
+  {
+   "case": "path_plate_pad_p112_body_c",
+   "kind": "two_pad",
+   "held_out": false,
+   "kria": false,
+   "reference": "FastHenry's finest conforming level (0.035 mm) of its decks at 0.14, 0.07, 0.035 mm (ruling R7.1: its levels give only a bracket)",
+   "fasthenry_h": 5.208584245096913e-10,
+   "field_h": 5.229520629444831e-10,
+   "field_error": 0.004019592150712903,
+   "l2d_h": 6.252396958316969e-10,
+   "dl_h": -1.3933629226063904e-10,
+   "corrected_h": 4.859034035710578e-10,
+   "error": -0.06711040715437844,
+   "conv": {
+    "g": 0.011155032417368177,
+    "m": 0.004938741884746004,
+    "r_ret": 0.0,
+    "h_w": 0.0008228879854568406
+   },
+   "conv_dl_h": {
+    "g": -1.426108829126013e-10,
+    "m": -1.4078607361520182e-10,
+    "r_ret": -1.3933629226063904e-10,
+    "h_w": -1.3957785330716666e-10
+   },
+   "layers": 2,
+   "d_m": [
+    0.0002
+   ],
+   "min_feature_m": 0.00014000000059604647,
+   "g_m": 5e-05,
+   "cells": 23886,
+   "field_w_h": 1.5421647652054183e-10,
+   "l2d_w_h": 2.9355276878118087e-10,
+   "h_m": 0.0005,
+   "h_w_m": 0.00025,
+   "margin_m": 0.002,
+   "r_ret_m": 0.003,
+   "bbox_m": [
+    0.0,
+    0.0,
+    0.006059999999999999,
+    0.004900000000000001
+   ],
+   "run_kind": "two_pad",
+   "fasthenry_levels_h": [
+    5.316077493661178e-10,
+    5.218372274097066e-10,
+    5.208584245096913e-10
+   ],
+   "fasthenry_levels_mm": [
+    0.14,
+    0.07,
+    0.035
+   ],
+   "fasthenry_order": 3.3193453542755984,
+   "fasthenry_order_assumed": false,
+   "fasthenry_bracket_h": [
+    5.166238298428729e-10,
+    5.208584245096913e-10
+   ],
+   "fringing": true,
+   "field_solves": [
+    {
+     "what": "the deck solved whole",
+     "digest": "f147d1f598fc3b611c874f19f48887bc6ebcc02091e28e2ab99d848aa6745815",
+     "g_m": 5e-05,
+     "cells": 43486,
+     "l_h": 5.229520629444831e-10
+    },
+    {
+     "what": "W",
+     "digest": "3b7b884deb86b17274e1724a19925d56a529753e0d0dece71d8456f5b2876c0e",
+     "g_m": 5e-05,
+     "cells": 23886,
+     "l_h": 1.5421647652054183e-10
+    },
+    {
+     "what": "W at 1.5 m",
+     "digest": "ad569387a00e3685123a989589d6fd733f2d3b14befcc42cbb1d5f089fd51373",
+     "g_m": 5e-05,
+     "cells": 27806,
+     "l_h": 1.550126548316233e-10
+    },
+    {
+     "what": "W at 1.5 R_RET",
+     "digest": "aaecf031fcd900374fa750ea343a92bcac5a6b9c6d49a423469f34ffd3425ceb",
+     "g_m": 5e-05,
+     "cells": 23886,
+     "l_h": 1.5421647652054183e-10
+    },
+    {
+     "what": "W at g / 2",
+     "digest": "3b7b884deb86b17274e1724a19925d56a529753e0d0dece71d8456f5b2876c0e",
+     "g_m": 2.5e-05,
+     "cells": 95724,
+     "l_h": 1.5094188586857957e-10
+    }
+   ],
+   "failures": {},
+   "flags": [
+    "reference not converged: FastHenry's levels give the bracket 516.62 to 520.86 pH (observed order 3.32, outside 0.3 to 3); its finest level, 520.86 pH, is the reference (ruling R7.1)",
+    "W at g / 2: 95724 cells, past MAX_CELLS 57000: solved offline with the limit lifted for the scoring only"
+   ]
+  },
+  {
+   "case": "path_plate_pad_p2_body_c",
+   "kind": "two_pad",
+   "held_out": false,
+   "kria": false,
+   "reference": "FastHenry's finest conforming level (0.05 mm) of its decks at 0.2, 0.1, 0.05 mm (ruling R7.1: its levels give only a bracket)",
+   "fasthenry_h": 5.472622295686368e-10,
+   "field_h": 5.472970938570864e-10,
+   "field_error": 6.370673246891556e-05,
+   "l2d_h": 7.564543405851471e-10,
+   "dl_h": -2.494890967711255e-10,
+   "corrected_h": 5.069652438140215e-10,
+   "error": -0.07363377842899599,
+   "conv": {
+    "g": 0.0024979930925989676,
+    "m": 0.0036894517614952786,
+    "r_ret": 0.0,
+    "h_w": 1.1332386638177374e-05
+   },
+   "conv_dl_h": {
+    "g": -2.50559041091672e-10,
+    "m": -2.510693685380242e-10,
+    "r_ret": -2.494890967711255e-10,
+    "h_w": -2.4949395067674986e-10
+   },
+   "layers": 2,
+   "d_m": [
+    0.0002
+   ],
+   "min_feature_m": 0.00019999999701976776,
+   "g_m": 5e-05,
+   "cells": 28416,
+   "field_w_h": 1.7883247213813836e-10,
+   "l2d_w_h": 4.2832156890926387e-10,
+   "h_m": 0.0005,
+   "h_w_m": 0.00025,
+   "margin_m": 0.002,
+   "r_ret_m": 0.003,
+   "bbox_m": [
+    0.0,
+    0.0,
+    0.007000000000000001,
+    0.005
+   ],
+   "run_kind": "two_pad",
+   "fasthenry_levels_h": [
+    5.810953873711119e-10,
+    5.625713435446462e-10,
+    5.472622295686368e-10
+   ],
+   "fasthenry_levels_mm": [
+    0.2,
+    0.1,
+    0.05
+   ],
+   "fasthenry_order": 0.2750082870356238,
+   "fasthenry_order_assumed": false,
+   "fasthenry_bracket_h": [
+    4.810304147716902e-10,
+    5.472622295686368e-10
+   ],
+   "fringing": true,
+   "field_solves": [
+    {
+     "what": "the deck solved whole",
+     "digest": "bf1933c0c4228c59ad05bede9a18b9e0c02b2bcfa40e6d91e56f8351398fb7ff",
+     "g_m": 5e-05,
+     "cells": 48416,
+     "l_h": 5.472970938570864e-10
+    },
+    {
+     "what": "W",
+     "digest": "054576a2eaa6e29e1ba1afcfce408dea014a7319ba8eb352f188fade5d5acdc4",
+     "g_m": 5e-05,
+     "cells": 28416,
+     "l_h": 1.7883247213813836e-10
+    },
+    {
+     "what": "W at 1.5 m",
+     "digest": "f7da8cd360c6f79e2dec9942716a8433a90869852000fcc47a2eea5cae388c65",
+     "g_m": 5e-05,
+     "cells": 32416,
+     "l_h": 1.794951619157446e-10
+    },
+    {
+     "what": "W at 1.5 R_RET",
+     "digest": "bf8d41bdaea42f0e85ea04792df72fdeb8ba8b5719b0c23130aade71ee2d914b",
+     "g_m": 5e-05,
+     "cells": 28416,
+     "l_h": 1.7883247213813836e-10
+    },
+    {
+     "what": "W at g / 2",
+     "digest": "054576a2eaa6e29e1ba1afcfce408dea014a7319ba8eb352f188fade5d5acdc4",
+     "g_m": 2.5e-05,
+     "cells": 113664,
+     "l_h": 1.7776252781759184e-10
+    }
+   ],
+   "failures": {},
+   "flags": [
+    "reference not converged: FastHenry's levels give the bracket 481.03 to 547.26 pH (observed order 0.28, outside 0.3 to 3); its finest level, 547.26 pH, is the reference (ruling R7.1)",
+    "W at g / 2: 113664 cells, past MAX_CELLS 57000: solved offline with the limit lifted for the scoring only"
+   ]
+  },
+  {
+   "case": "path_plate_pad_p3_body_c",
+   "kind": "two_pad",
+   "held_out": false,
+   "kria": false,
+   "reference": "FastHenry extrapolated (Richardson, observed order 1.12) from its conforming decks at 0.2, 0.1, 0.05 mm (ruling R4.17, tools/fasthenry/solver_study.json)",
+   "fasthenry_h": 5.523708323398557e-10,
+   "field_h": 5.616469986066562e-10,
+   "field_error": 0.016793367288251648,
+   "l2d_h": 9.210820811622803e-10,
+   "dl_h": -4.0001413598641243e-10,
+   "corrected_h": 5.210679451758679e-10,
+   "error": -0.05667005810460357,
+   "conv": {
+    "g": 0.0033625749295446094,
+    "m": 0.0027160141002276032,
+    "r_ret": 0.0,
+    "h_w": 1.7052426345692488e-06
+   },
+   "conv_dl_h": {
+    "g": -4.0200838993785925e-10,
+    "m": -4.0162493186904804e-10,
+    "r_ret": -4.0001413598641243e-10,
+    "h_w": -4.0001312465226124e-10
+   },
+   "layers": 2,
+   "d_m": [
+    0.0002
+   ],
+   "min_feature_m": 0.00019999999701976776,
+   "g_m": 5e-05,
+   "cells": 32816,
+   "field_w_h": 1.9305932504629158e-10,
+   "l2d_w_h": 5.93073461032704e-10,
+   "h_m": 0.0005,
+   "h_w_m": 0.00025,
+   "margin_m": 0.002,
+   "r_ret_m": 0.003,
+   "bbox_m": [
+    0.0,
+    0.0,
+    0.008,
+    0.005
+   ],
+   "run_kind": "two_pad",
+   "fasthenry_levels_h": [
+    5.895353740032752e-10,
+    5.694579779322324e-10,
+    5.602269912329024e-10
+   ],
+   "fasthenry_levels_mm": [
+    0.2,
+    0.1,
+    0.05
+   ],
+   "fasthenry_order": 1.1210154009613704,
+   "fasthenry_order_assumed": false,
+   "fasthenry_bracket_h": null,
+   "fringing": true,
+   "field_solves": [
+    {
+     "what": "the deck solved whole",
+     "digest": "390125d63f14ad934220dd0a494788e494127ede2060209140c371134e8d62f4",
+     "g_m": 5e-05,
+     "cells": 52816,
+     "l_h": 5.616469986066562e-10
+    },
+    {
+     "what": "W",
+     "digest": "83d95922f00261e3bce282f6d14cf661db91f6da1999979e8a9f4ddeb613c646",
+     "g_m": 5e-05,
+     "cells": 32816,
+     "l_h": 1.9305932504629158e-10
+    },
+    {
+     "what": "W at 1.5 m",
+     "digest": "282cdf3afa2e3bd6c631a6d7f2f1b9459b22ab471db924f58b8444dad776154e",
+     "g_m": 5e-05,
+     "cells": 36816,
+     "l_h": 1.9371115476031162e-10
+    },
+    {
+     "what": "W at 1.5 R_RET",
+     "digest": "6d81747b8177afd042691485330598bdcfdd4b6212387bbee561c93d3ba49c55",
+     "g_m": 5e-05,
+     "cells": 32816,
+     "l_h": 1.9305932504629158e-10
+    },
+    {
+     "what": "W at g / 2",
+     "digest": "83d95922f00261e3bce282f6d14cf661db91f6da1999979e8a9f4ddeb613c646",
+     "g_m": 2.5e-05,
+     "cells": 131264,
+     "l_h": 1.9106507109484473e-10
+    }
+   ],
+   "failures": {},
+   "flags": [
+    "W at g / 2: 131264 cells, past MAX_CELLS 57000: solved offline with the limit lifted for the scoring only"
+   ]
+  },
+  {
+   "case": "path_plate_pad_p4_body_c",
+   "kind": "two_pad",
+   "held_out": false,
+   "kria": false,
+   "reference": "FastHenry extrapolated (Richardson, observed order 2.94) from its conforming decks at 0.2, 0.1, 0.05 mm (ruling R4.17, tools/fasthenry/solver_study.json)",
+   "fasthenry_h": 5.693414789835155e-10,
+   "field_h": 5.720617064553366e-10,
+   "field_error": 0.0047778487467271535,
+   "l2d_h": 1.0857106118768474e-09,
+   "dl_h": -5.541762180713037e-10,
+   "corrected_h": 5.315343938055437e-10,
+   "error": -0.06640493723638641,
+   "conv": {
+    "g": 0.0032160869655078715,
+    "m": 0.0021019878811365787,
+    "r_ret": 0.0,
+    "h_w": 5.063964457502799e-06
+   },
+   "conv_dl_h": {
+    "g": -5.566130247567493e-10,
+    "m": -5.557688796430875e-10,
+    "r_ret": -5.541762180713037e-10,
+    "h_w": -5.541723811407178e-10
+   },
+   "layers": 2,
+   "d_m": [
+    0.0002
+   ],
+   "min_feature_m": 0.00019999999701976776,
+   "g_m": 5e-05,
+   "cells": 37216,
+   "field_w_h": 2.0351681435601005e-10,
+   "l2d_w_h": 7.576930324273137e-10,
+   "h_m": 0.0005,
+   "h_w_m": 0.00025,
+   "margin_m": 0.002,
+   "r_ret_m": 0.003,
+   "bbox_m": [
+    0.0,
+    0.0,
+    0.009000000000000001,
+    0.005
+   ],
+   "run_kind": "two_pad",
+   "fasthenry_levels_h": [
+    5.989255156456969e-10,
+    5.732060768420465e-10,
+    5.698463159933767e-10
+   ],
+   "fasthenry_levels_mm": [
+    0.2,
+    0.1,
+    0.05
+   ],
+   "fasthenry_order": 2.936428714292058,
+   "fasthenry_order_assumed": false,
+   "fasthenry_bracket_h": null,
+   "fringing": true,
+   "field_solves": [
+    {
+     "what": "the deck solved whole",
+     "digest": "f351be53ad45ff3e130bb05340f37a1d319e2ae8a8aef4da0282a58e44503d6c",
+     "g_m": 5e-05,
+     "cells": 57216,
+     "l_h": 5.720617064553366e-10
+    },
+    {
+     "what": "W",
+     "digest": "178bbe5766862ec5066a136a8ad110cd6eabc8fe49aef6c7e672def7cce7d882",
+     "g_m": 5e-05,
+     "cells": 37216,
+     "l_h": 2.0351681435601005e-10
+    },
+    {
+     "what": "W at 1.5 m",
+     "digest": "dc17f3753ed868a11ac437c6da7738890065bd5b96a8686912a355fb82e5d408",
+     "g_m": 5e-05,
+     "cells": 41216,
+     "l_h": 2.0419168439103274e-10
+    },
+    {
+     "what": "W at 1.5 R_RET",
+     "digest": "a7ea0d9d53af85941e30e6cf41eed0ab7ddb045d570b4bde73af4a87aa2d5148",
+     "g_m": 5e-05,
+     "cells": 37216,
+     "l_h": 2.0351681435601005e-10
+    },
+    {
+     "what": "W at g / 2",
+     "digest": "178bbe5766862ec5066a136a8ad110cd6eabc8fe49aef6c7e672def7cce7d882",
+     "g_m": 2.5e-05,
+     "cells": 148864,
+     "l_h": 2.0108000767056446e-10
+    }
+   ],
+   "failures": {},
+   "flags": [
+    "the deck solved whole: 57216 cells, past MAX_CELLS 57000: solved offline with the limit lifted for the scoring only",
+    "W at g / 2: 148864 cells, past MAX_CELLS 57000: solved offline with the limit lifted for the scoring only"
+   ]
+  },
+  {
+   "case": "path_mixed_rail_spokes_body_c",
+   "kind": "two_pad",
+   "held_out": false,
+   "kria": false,
+   "reference": "FastHenry extrapolated (order 1 assumed: two levels) from its conforming decks at 0.1, 0.05 mm (ruling R4.17, tools/fasthenry/solver_study.json)",
+   "fasthenry_h": 5.334555382554149e-10,
+   "field_h": 5.307919377902649e-10,
+   "field_error": -0.004993106780484258,
+   "l2d_h": 7.52437070169048e-10,
+   "dl_h": -2.093411094689833e-10,
+   "corrected_h": 5.430959607000648e-10,
+   "error": 0.018071651249844445,
+   "conv": {
+    "g": 0.005373875617041179,
+    "m": 7.746084308535219e-05,
+    "r_ret": 0.0,
+    "h_w": 0.0007155241589013171
+   },
+   "conv_dl_h": {
+    "g": -2.113734940029806e-10,
+    "m": -2.0931181399757755e-10,
+    "r_ret": -2.093411094689833e-10,
+    "h_w": -2.0961171867877612e-10
+   },
+   "layers": 2,
+   "d_m": [
+    0.0002
+   ],
+   "min_feature_m": 9.999999850988388e-05,
+   "g_m": 5e-05,
+   "cells": 27984,
+   "field_w_h": 1.688560574978839e-10,
+   "l2d_w_h": 3.781971669668672e-10,
+   "h_m": 0.0005,
+   "h_w_m": 0.00025,
+   "margin_m": 0.002,
+   "r_ret_m": 0.003,
+   "bbox_m": [
+    0.0,
+    0.0,
+    0.007,
+    0.004900000000000001
+   ],
+   "run_kind": "two_pad",
+   "fasthenry_levels_h": [
+    5.55151540097702e-10,
+    5.443035391765585e-10
+   ],
+   "fasthenry_levels_mm": [
+    0.1,
+    0.05
+   ],
+   "fasthenry_order": 1.0,
+   "fasthenry_order_assumed": true,
+   "fasthenry_bracket_h": null,
+   "fringing": true,
+   "field_solves": [
+    {
+     "what": "the deck solved whole",
+     "digest": "210a21b5a862ba87a7ca263b614c096a4eb7b3461c66300b168a19bd2fb0e6e1",
+     "g_m": 5e-05,
+     "cells": 47584,
+     "l_h": 5.307919377902649e-10
+    },
+    {
+     "what": "W",
+     "digest": "6ef154d27bff6e6789a3fda7a171a006513c63957565a0e8b08de06323063772",
+     "g_m": 5e-05,
+     "cells": 27984,
+     "l_h": 1.688560574978839e-10
+    },
+    {
+     "what": "W at 1.5 m",
+     "digest": "65aefe954fa6866caea71b0508c9cb65addf6333bc0fd0e981bac1c66882398f",
+     "g_m": 5e-05,
+     "cells": 31904,
+     "l_h": 1.6961356245042044e-10
+    },
+    {
+     "what": "W at 1.5 R_RET",
+     "digest": "c3979684710c7cd21d8991bc5d4875427d758a5fb0fe3bf8e17e9967d1935c51",
+     "g_m": 5e-05,
+     "cells": 27984,
+     "l_h": 1.688560574978839e-10
+    },
+    {
+     "what": "W at g / 2",
+     "digest": "6ef154d27bff6e6789a3fda7a171a006513c63957565a0e8b08de06323063772",
+     "g_m": 2.5e-05,
+     "cells": 111936,
+     "l_h": 1.668236729638866e-10
+    }
+   ],
+   "failures": {},
+   "flags": [
+    "FastHenry's order 1 assumed (two levels; the solver studies measured 0.87 to 1.21)",
+    "W at g / 2: 111936 cells, past MAX_CELLS 57000: solved offline with the limit lifted for the scoring only"
+   ]
+  },
+  {
+   "case": "local_p2_gap0p1_body_c",
+   "kind": "two_pad",
+   "held_out": true,
+   "kria": false,
+   "reference": "FastHenry extrapolated (order 1 assumed: two levels) from its conforming decks at 0.1, 0.05 mm (ruling R4.17, tools/fasthenry/solver_study.json)",
+   "fasthenry_h": 2.8841422167340915e-10,
+   "field_h": 3.0387448079364817e-10,
+   "field_error": 0.0536043577550962,
+   "l2d_h": 4.1115618844250394e-10,
+   "dl_h": -1.3202974109334002e-10,
+   "corrected_h": 2.791264473491639e-10,
+   "error": -0.03220289994840275,
+   "conv": {
+    "g": 0.005644376288228553,
+    "m": 0.003914265593678952,
+    "r_ret": 0.0,
+    "h_w": 0.00023396030561533427
+   },
+   "conv_dl_h": {
+    "g": -1.3341258761551081e-10,
+    "m": -1.3298871836322195e-10,
+    "r_ret": -1.3202974109334002e-10,
+    "h_w": -1.320870603042546e-10
+   },
+   "layers": 2,
+   "d_m": [
+    0.0001
+   ],
+   "min_feature_m": 9.999999850988388e-05,
+   "g_m": 5e-05,
+   "cells": 28624,
+   "field_w_h": 1.1296571129255806e-10,
+   "l2d_w_h": 2.449954523858981e-10,
+   "h_m": 0.0005,
+   "h_w_m": 0.00025,
+   "margin_m": 0.002,
+   "r_ret_m": 0.003,
+   "bbox_m": [
+    0.0,
+    0.0,
+    0.007000000000000001,
+    0.005
+   ],
+   "run_kind": "two_pad",
+   "fasthenry_levels_h": [
+    3.132455758946066e-10,
+    3.0082989878400785e-10
+   ],
+   "fasthenry_levels_mm": [
+    0.1,
+    0.05
+   ],
+   "fasthenry_order": 1.0,
+   "fasthenry_order_assumed": true,
+   "fasthenry_bracket_h": null,
+   "fringing": true,
+   "field_solves": [
+    {
+     "what": "the deck solved whole",
+     "digest": "d1ec855b9be71a8d356d06f89dcd5fe2fa6874ae4228de91583c0d8c8d499e39",
+     "g_m": 5e-05,
+     "cells": 48624,
+     "l_h": 3.0387448079364817e-10
+    },
+    {
+     "what": "W",
+     "digest": "990fc4dc56178d24afe24afeb9b5d0fd6099e5a959d2b8f84627b8098a2f93dc",
+     "g_m": 5e-05,
+     "cells": 28624,
+     "l_h": 1.1296571129255806e-10
+    },
+    {
+     "what": "W at 1.5 m",
+     "digest": "14d72c13a0bd1f070d5ec99c366ee2fb3572b6536b85852f2c272adca5a719c6",
+     "g_m": 5e-05,
+     "cells": 32624,
+     "l_h": 1.1333879989476692e-10
+    },
+    {
+     "what": "W at 1.5 R_RET",
+     "digest": "132cf4d3712eb3cf7a3d5cb50b290dae34c3771c96df61514037e2e1ac169e04",
+     "g_m": 5e-05,
+     "cells": 28624,
+     "l_h": 1.1296571129255806e-10
+    },
+    {
+     "what": "W at g / 2",
+     "digest": "990fc4dc56178d24afe24afeb9b5d0fd6099e5a959d2b8f84627b8098a2f93dc",
+     "g_m": 2.5e-05,
+     "cells": 114496,
+     "l_h": 1.1158286477038727e-10
+    }
+   ],
+   "failures": {},
+   "flags": [
+    "FastHenry's order 1 assumed (two levels; the solver studies measured 0.87 to 1.21)",
+    "W at g / 2: 114496 cells, past MAX_CELLS 57000: solved offline with the limit lifted for the scoring only"
+   ]
+  },
+  {
+   "case": "local_p2_gap0p4_body_c",
+   "kind": "two_pad",
+   "held_out": true,
+   "kria": false,
+   "reference": "FastHenry extrapolated (Richardson, observed order 0.40) from its conforming decks at 0.2, 0.1, 0.05 mm (ruling R4.17, tools/fasthenry/solver_study.json)",
+   "fasthenry_h": 8.903328810077604e-10,
+   "field_h": 9.438987073993953e-10,
+   "field_error": 0.0601638190998901,
+   "l2d_h": 1.3447420078113758e-09,
+   "dl_h": -4.4418891751211585e-10,
+   "corrected_h": 9.0055309029926e-10,
+   "error": 0.011479087776620434,
+   "conv": {
+    "g": 0.001978590501447182,
+    "m": 0.0003008592976201831,
+    "r_ret": 0.0,
+    "h_w": 0.0003420907568774593
+   },
+   "conv_dl_h": {
+    "g": -4.4561240343416285e-10,
+    "m": -4.444053690589953e-10,
+    "r_ret": -4.4418891751211585e-10,
+    "h_w": -4.444350328028348e-10
+   },
+   "layers": 2,
+   "d_m": [
+    0.0004
+   ],
+   "min_feature_m": 0.00019999999701976776,
+   "g_m": 5e-05,
+   "cells": 36416,
+   "field_w_h": 2.7525551578817477e-10,
+   "l2d_w_h": 7.194444333002906e-10,
+   "h_m": 0.0005,
+   "h_w_m": 0.00025,
+   "margin_m": 0.004,
+   "r_ret_m": 0.003,
+   "bbox_m": [
+    0.0,
+    0.0,
+    0.009000000000000001,
+    0.005
+   ],
+   "run_kind": "two_pad",
+   "fasthenry_levels_h": [
+    9.894694643011752e-10,
+    9.652588143580361e-10,
+    9.46960770550761e-10
+   ],
+   "fasthenry_levels_mm": [
+    0.2,
+    0.1,
+    0.05
+   ],
+   "fasthenry_order": 0.40395238723789495,
+   "fasthenry_order_assumed": false,
+   "fasthenry_bracket_h": null,
+   "fringing": true,
+   "field_solves": [
+    {
+     "what": "the deck solved whole",
+     "digest": "58ec0818f0babbf8f2060c1e8a6b59fa24fe229a98f53d490fbb86ade61ab9dc",
+     "g_m": 5e-05,
+     "cells": 48416,
+     "l_h": 9.438987073993953e-10
+    },
+    {
+     "what": "W",
+     "digest": "e09ea2e5d4eb6c003b7f6c1131e338a609134cf11fc44db11285a6930c3393ef",
+     "g_m": 5e-05,
+     "cells": 36416,
+     "l_h": 2.7525551578817477e-10
+    },
+    {
+     "what": "W at 1.5 m",
+     "digest": "ae51e3f567e9250aca1d014332ca9ab035906c85c8c006eac6bfa7769004b9d3",
+     "g_m": 5e-05,
+     "cells": 44416,
+     "l_h": 2.7542209185454454e-10
+    },
+    {
+     "what": "W at 1.5 R_RET",
+     "digest": "a067fb10f01e0cd5c47c6d98cef68b7eeb7880f3adae6e3aac1b907dba8e8465",
+     "g_m": 5e-05,
+     "cells": 36416,
+     "l_h": 2.7525551578817477e-10
+    },
+    {
+     "what": "W at g / 2",
+     "digest": "e09ea2e5d4eb6c003b7f6c1131e338a609134cf11fc44db11285a6930c3393ef",
+     "g_m": 2.5e-05,
+     "cells": 145664,
+     "l_h": 2.7383202986612777e-10
+    }
+   ],
+   "failures": {},
+   "flags": [
+    "W at g / 2: 145664 cells, past MAX_CELLS 57000: solved offline with the limit lifted for the scoring only"
+   ]
+  },
+  {
+   "case": "local_p6_body_c",
+   "kind": "two_pad",
+   "held_out": true,
+   "kria": false,
+   "reference": "FastHenry's finest conforming level (0.05 mm) of its decks at 0.2, 0.1, 0.05 mm (ruling R7.1: its levels give only a bracket)",
+   "fasthenry_h": 5.837882890082267e-10,
+   "field_h": 5.908930348274805e-10,
+   "field_error": 0.012170072529758658,
+   "l2d_h": 1.4149679179478528e-09,
+   "dl_h": -8.643642209990322e-10,
+   "corrected_h": 5.506036969488205e-10,
+   "error": -0.05684353846114676,
+   "conv": {
+    "g": 0.002626737301772845,
+    "m": 0.001478072349955516,
+    "r_ret": 0.0,
+    "h_w": 4.617853324190408e-06
+   },
+   "conv_dl_h": {
+    "g": -8.672191003264825e-10,
+    "m": -8.659706694982848e-10,
+    "r_ret": -8.643642209990322e-10,
+    "h_w": -8.643592020677582e-10
+   },
+   "layers": 2,
+   "d_m": [
+    0.0002
+   ],
+   "min_feature_m": 0.00019999999701976776,
+   "g_m": 5e-05,
+   "cells": 46016,
+   "field_w_h": 2.2248954451585265e-10,
+   "l2d_w_h": 1.086853765514885e-09,
+   "h_m": 0.0005,
+   "h_w_m": 0.00025,
+   "margin_m": 0.002,
+   "r_ret_m": 0.003,
+   "bbox_m": [
+    0.0,
+    0.0,
+    0.011000000000000001,
+    0.005
+   ],
+   "run_kind": "two_pad",
+   "fasthenry_levels_h": [
+    6.172888129796397e-10,
+    6.038497695849602e-10,
+    5.837882890082267e-10
+   ],
+   "fasthenry_levels_mm": [
+    0.2,
+    0.1,
+    0.05
+   ],
+   "fasthenry_order": -0.5779976343987675,
+   "fasthenry_order_assumed": false,
+   "fasthenry_bracket_h": [
+    4.96996312137916e-10,
+    5.837882890082267e-10
+   ],
+   "fringing": true,
+   "field_solves": [
+    {
+     "what": "the deck solved whole",
+     "digest": "5001c792364fa2d062ed7166a9fcc695a97ce98c891ebefc60379386a2b2b68b",
+     "g_m": 5e-05,
+     "cells": 66016,
+     "l_h": 5.908930348274805e-10
+    },
+    {
+     "what": "W",
+     "digest": "9ef46685473891b354977d759a7a5945905376a53193d51fc08d84af48674846",
+     "g_m": 5e-05,
+     "cells": 46016,
+     "l_h": 2.2248954451585265e-10
+    },
+    {
+     "what": "W at 1.5 m",
+     "digest": "6d870b60b12d918c190c1b892b10828e187838b74497534f42822977b63144d4",
+     "g_m": 5e-05,
+     "cells": 50016,
+     "l_h": 2.2315591660203304e-10
+    },
+    {
+     "what": "W at 1.5 R_RET",
+     "digest": "46c50b83e03150f7e9c6425b628b6244bb44caa2f52027a7cc9e94514c303109",
+     "g_m": 5e-05,
+     "cells": 46016,
+     "l_h": 2.2248954451585265e-10
+    },
+    {
+     "what": "W at g / 2",
+     "digest": "9ef46685473891b354977d759a7a5945905376a53193d51fc08d84af48674846",
+     "g_m": 2.5e-05,
+     "cells": 184064,
+     "l_h": 2.1963466518840245e-10
+    }
+   ],
+   "failures": {},
+   "flags": [
+    "reference not converged: FastHenry's levels give the bracket 497.00 to 583.79 pH (observed order -0.58, outside 0.3 to 3); its finest level, 583.79 pH, is the reference (ruling R7.1)",
+    "the deck solved whole: 66016 cells, past MAX_CELLS 57000: solved offline with the limit lifted for the scoring only",
+    "W at g / 2: 184064 cells, past MAX_CELLS 57000: solved offline with the limit lifted for the scoring only"
+   ]
+  },
+  {
+   "case": "local_0402_relief_body_c",
+   "kind": "two_pad",
+   "held_out": true,
+   "kria": false,
+   "reference": "FastHenry extrapolated (order 1 assumed: two levels) from its conforming decks at 0.1, 0.05 mm (ruling R4.17, tools/fasthenry/solver_study.json)",
+   "fasthenry_h": 5.131807900549382e-10,
+   "field_h": 5.161125999008905e-10,
+   "field_error": 0.005713015574176916,
+   "l2d_h": 6.788984339365852e-10,
+   "dl_h": -1.4998209169957216e-10,
+   "corrected_h": 5.289163422370131e-10,
+   "error": 0.030662784903523477,
+   "conv": {
+    "g": 0.004975435081771456,
+    "m": 0.00127608145678979,
+    "r_ret": 0.0,
+    "h_w": 0.0001998660882841059
+   },
+   "conv_dl_h": {
+    "g": -1.5162449114342974e-10,
+    "m": -1.4956085507593958e-10,
+    "r_ret": -1.4998209169957216e-10,
+    "h_w": -1.500480678296691e-10
+   },
+   "layers": 2,
+   "d_m": [
+    0.0002
+   ],
+   "min_feature_m": 9.999999850988388e-05,
+   "g_m": 5e-05,
+   "cells": 20824,
+   "field_w_h": 1.801195811922808e-10,
+   "l2d_w_h": 3.3010167289185296e-10,
+   "h_m": 0.0005,
+   "h_w_m": 0.00025,
+   "margin_m": 0.002,
+   "r_ret_m": 0.003,
+   "bbox_m": [
+    0.0,
+    5.000000000000143e-05,
+    0.0053,
+    0.004950000000000001
+   ],
+   "run_kind": "two_pad",
+   "fasthenry_levels_h": [
+    5.375346794468602e-10,
+    5.253577347508992e-10
+   ],
+   "fasthenry_levels_mm": [
+    0.1,
+    0.05
+   ],
+   "fasthenry_order": 1.0,
+   "fasthenry_order_assumed": true,
+   "fasthenry_bracket_h": null,
+   "fringing": true,
+   "field_solves": [
+    {
+     "what": "the deck solved whole",
+     "digest": "96d0a103ac6abefcde55871b9d405e0ea39f4bd65995402d97579b3cf2c8b358",
+     "g_m": 5e-05,
+     "cells": 41648,
+     "l_h": 5.161125999008905e-10
+    },
+    {
+     "what": "W",
+     "digest": "c5a7eabccab7d787fa8b3ffbfb45a54ffe8080275670c02622420b683ba94f0a",
+     "g_m": 5e-05,
+     "cells": 20824,
+     "l_h": 1.801195811922808e-10
+    },
+    {
+     "what": "W at 1.5 m",
+     "digest": "a8ac21c7384f0119ac4de9428e94e9e6f9352b390ff0c5339295b559c87fd996",
+     "g_m": 5e-05,
+     "cells": 25248,
+     "l_h": 1.826777161343695e-10
+    },
+    {
+     "what": "W at 1.5 R_RET",
+     "digest": "e29d27bbaf2a3490703e42cce6c5deccbafde1c00c02f24aece1bb1f266c67bc",
+     "g_m": 5e-05,
+     "cells": 20824,
+     "l_h": 1.801195811922808e-10
+    },
+    {
+     "what": "W at g / 2",
+     "digest": "c5a7eabccab7d787fa8b3ffbfb45a54ffe8080275670c02622420b683ba94f0a",
+     "g_m": 2.5e-05,
+     "cells": 83296,
+     "l_h": 1.7847718174842323e-10
+    }
+   ],
+   "failures": {},
+   "flags": [
+    "FastHenry's order 1 assumed (two levels; the solver studies measured 0.87 to 1.21)",
+    "W at g / 2: 83296 cells, past MAX_CELLS 57000: solved offline with the limit lifted for the scoring only"
+   ]
+  }
+ ],
+ "envelope": {
+  "multi_pin": {
+   "layers": [
+    2,
+    3
+   ],
+   "d_m": [
+    0.0001,
+    0.0004
+   ]
+  },
+  "two_pad": {
+   "layers": [
+    2,
+    3
+   ],
+   "d_m": [
+    0.0001,
+    0.0004
+   ]
+  }
+ }
+}

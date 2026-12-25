@@ -744,13 +744,17 @@ def test_local_validated_is_cached(monkeypatch):
     assert len(reads) == 1
 
 
-def test_the_package_has_no_record_yet():
-    """Task 7 records local_cases.json; until then the gate fails closed on both kinds."""
+def test_the_package_holds_the_record():
+    """Task 7 recorded local_cases.json (validation/make_local_cases.py; validation/test_local_cases.py gates each
+    kind's outcome): it is package data, readable as a gate record, and this local solver's (its version the stamp),
+    so an edit of the local package after the scoring, which fails both kinds closed, fails here too."""
     assert correct.LOCAL_CASES_FILE == "local_cases.json"
-    if importlib.resources.files("emsolver.pdn").joinpath(correct.LOCAL_CASES_FILE).is_file():
-        pytest.skip("local_cases.json is recorded (Task 7)")
-    for kind in correct.KINDS:
-        assert correct.local_validated(kind) == (False, "local_cases.json is missing")
+    assert importlib.resources.files("emsolver.pdn").joinpath(correct.LOCAL_CASES_FILE).is_file()
+    correct.clear_cache()
+    data, why = correct._recorded()
+    assert data is not None, why
+    assert data["version"] == correct.local_version()
+    assert {r["kind"] for r in data["rows"]} == set(correct.KINDS)
 
 
 def test_local_result_fields():

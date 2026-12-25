@@ -3,6 +3,8 @@ import importlib.util
 import json
 from pathlib import Path
 
+import tomllib
+
 ROOT = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location("build_sidecar", ROOT / "engine" / "packaging" / "build_sidecar.py")
 bs = importlib.util.module_from_spec(spec)
@@ -93,11 +95,17 @@ def test_pyinstaller_ships_the_package_data_files():
 def test_packaging_ships_the_local_sources():
     """The local solver's gate stamps its sources (correct.local_version reads each LOCAL_SOURCES file with
     importlib.resources): the frozen sidecar holds them as data, where a frozen module's source is not, or the gate
-    fails closed there."""
+    fails closed there. Its recorded rows (local_cases.json, correct.load_local_cases) are package data too, in the
+    sidecar and in the wheel (pyproject's package-data), or the gate fails closed on a missing record."""
     from emsolver.pdn.plane.local import LOCAL_SOURCES
+    from emsolver.pdn.plane.local.correct import LOCAL_CASES_FILE
 
     for name in LOCAL_SOURCES:
         assert (f"emsolver/pdn/plane/local/{name}", "emsolver/pdn/plane/local") in bs.DATA, name
+    assert (f"emsolver/pdn/{LOCAL_CASES_FILE}", "emsolver/pdn") in bs.DATA
+    with open(ROOT / "engine" / "pyproject.toml", "rb") as f:
+        package_data = tomllib.load(f)["tool"]["setuptools"]["package-data"]
+    assert LOCAL_CASES_FILE in package_data["emsolver.pdn"]
 
 
 def test_constraints_pin_kicad_python_closure():

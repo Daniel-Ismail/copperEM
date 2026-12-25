@@ -47,6 +47,7 @@ COPY_METADATA = ["kicad-python", "pynng", "zstandard", "protobuf"]
 DATA = [("emsolver/pdn/mount_l_cases.json", "emsolver/pdn"),  # mounting-L validation cases (pdn/mounting.py)
         ("emsolver/pdn/plane_cases.json", "emsolver/pdn"),  # plane-model gate references (pdn/plane/validated.py)
         ("emsolver/pdn/fullwave/fw_cases.json", "emsolver/pdn/fullwave"),  # full-wave cases 6, 7 (fullwave_validated)
+        ("emsolver/pdn/local_cases.json", "emsolver/pdn"),  # the local solver's recorded gate (plane/local/correct.py)
         # the local solver's sources, which its gate's stamp reads as data (pdn/plane/local/correct.py local_version):
         # each of LOCAL_SOURCES (engine/tests/test_packaging.py checks that this list holds them)
         *((f"emsolver/pdn/plane/local/{name}", "emsolver/pdn/plane/local")

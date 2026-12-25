@@ -958,6 +958,15 @@ Of the three-level cases, local_p2_gap0p4_c, local_p6_c and path_plate_pad_p3_bo
 order (0.87 to 1.21): 0.82, 1.01 and 1.12. The other body cases' orders spread from 0.40 to 2.94, and pair_5_c's finest
 level turns back up. Four cases have no value; Task 7 decides how they count.
 
+**How the local gate reads them** (plate-field-solve Task 7, rulings R7.1, R7.5; `validation/local_harness.py`
+`reference`): a case with a value is scored against it (three levels by Richardson, two with order 1 assumed, the row
+flagged so). A bracket-only case (path_plate_pad_p112_body_c, path_plate_pad_p2_body_c, local_p6_body_c) is scored
+against its finest level, and its row records the bracket and the flag "reference not converged". pair_5_c is not a
+row of the local gate (it settles the via pair's reference, Task 4). The window decks ("Recorded windows" above) are
+scored against their single level, flagged as not extrapolated; the study cases (solver studies 1 and 2) against
+their Richardson extrapolations. The rows are in `engine/src/emsolver/pdn/local_cases.json` (`validation/README.md`,
+"The local field solve against FastHenry").
+
 ## Where the JSON lives
 
 The engine has no other runtime data files. `mount_l_validated()` must work in a source checkout and in the

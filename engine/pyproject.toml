@@ -19,5 +19,5 @@ emsolver = "emsolver.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-"emsolver.pdn" = ["mount_l_cases.json", "plane_cases.json"]
+"emsolver.pdn" = ["mount_l_cases.json", "plane_cases.json", "local_cases.json"]
 "emsolver.pdn.fullwave" = ["fw_cases.json"]
