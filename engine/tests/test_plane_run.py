@@ -1001,7 +1001,8 @@ def test_unvalidated_correction_is_never_applied(local, demo_dc):
     """Spec §7: with the gate failing (local_validated (False, "x")) nothing is applied: every curve, Z_board and
     verdict equals the run's with correct_ports passing the branches through unchanged, bit for bit; each port of
     the set says why in its row (and an INFO note), and U1's plate-pad CAUTION and its NOT SIGNED OFF stand. No
-    window is solved."""
+    window is solved. Ruling R8.1: the why is in plain words, the kind's ("two-pad" for C1 and U5, "multi-pin" for
+    U1); the gate's own reason ("x") is in no row and no warning (the report's plane model section gives it)."""
     from emsolver.pdn.plane.local import correct
     from emsolver.report import verdict
 
@@ -1014,10 +1015,15 @@ def test_unvalidated_correction_is_never_applied(local, demo_dc):
     snap = _snap(shut)
     assert local.calls == [] and built == []  # a closed gate costs no window (the 30 s perf gate)
     rows = {p["ref"]: p for p in shut.ports}
+    closed = "the local correction has not passed its FastHenry validation for {} parts"
+    words = {"C1": "two-pad", "U1": "multi-pin", "U5": "two-pad"}
     assert {ref: (p["local"], p["local_h"]) for ref, p in rows.items()} == {
-        ref: ("not corrected: the local gate has not passed (x)", 0.0) for ref in ("C1", "U1", "U5")}
-    assert ("U1 (load): its pad on the plate is not corrected by a local field solve: the local gate has not passed "
-            "(x)") in shut.warnings
+        ref: (f"not corrected: {closed.format(w)}", 0.0) for ref, w in words.items()}
+    notes = [w for w in shut.warnings if "local field solve" in w]
+    assert sorted(notes) == [f"{ref} ({rows[ref]['kind']}): its pad on the plate is not corrected by a local field "
+                             f"solve: {closed.format(w)}" for ref, w in sorted(words.items())]
+    assert all(w.severity == INFO for w in notes)
+    assert not [w for w in shut.warnings if "(x)" in w or "local gate" in w]
     assert [w for w in shut.warnings if "has no body strip" in w and w.severity == CAUTION]
     pr.clear_cache()
     local.mp.setattr(pr, "correct_ports", lambda board, spec, cavities, ports, islands, branches, h: (

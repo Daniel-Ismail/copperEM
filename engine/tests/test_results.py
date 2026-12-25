@@ -209,7 +209,8 @@ def test_corrected_port_holds_nothing(tmp_path, demo_board, demo_dc, demo_pdn_2d
     done = dataclasses.replace(clean, ports=[{**rows[0], "relief": ["1"], **fixed},
                                              {**rows[1], "plate_pads": ["2"], **fixed}, *rows[2:]])
     assert validation_status({}, {"VDD": done}) == "validated"
-    left = {"local": "not corrected: the local gate has not passed (x)", "local_h": 0.0}
+    left = {"local": "not corrected: the local correction has not passed its FastHenry validation for multi-pin parts",
+            "local_h": 0.0}
     held = dataclasses.replace(clean, ports=[{**rows[0], "relief": ["1"], **left},
                                              {**rows[1], "plate_pads": ["2"], **left}, *rows[2:]])
     assert validation_status({}, {"VDD": held}) == (

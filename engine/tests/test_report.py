@@ -353,7 +353,8 @@ def test_corrected_port_is_not_held(demo_board, demo_dc, demo_pdn):
                                {**row, "name": "J1", "ref": "J1", "relief": ["C59"], **fixed}])
     assert verdict([], dc, done, "validated", class_confirmed=True)[0] == "PASS"
     assert pdn_hold_reasons(done, "validated") == []
-    left = {"local": "not corrected: the local gate has not passed (x)", "local_h": 0.0}
+    left = {"local": "not corrected: the local correction has not passed its FastHenry validation for multi-pin parts",
+            "local_h": 0.0}
     held = replace(pdn, ports=[{**row, "plate_pads": ["1"], **left},
                                {**row, "name": "J1", "ref": "J1", "relief": ["C59"], **left}])
     relief_words = ("J1 reaches its plate through a thermal relief, a form the 2D model reads low against FastHenry "
@@ -486,6 +487,59 @@ def test_report_plane_section_not_converged_and_unvalidated(demo_board, demo_spe
     sec = _section(render_report(demo_board, "demo", demo_spec_2d, demo_dc, bad, NOW), "Plane model")
     assert "NOT CONVERGED" in sec and "pending confirmation" in sec and "case 3: off by 9 %" in sec
     assert f"Share at {eng(r.f_max, 'Hz')}" in sec and '">-</td>' in sec  # no M1: the cursor is f_max
+
+
+def test_report_local_gate_reason(demo_board, demo_spec_2d, demo_dc, demo_pdn_2d, monkeypatch):
+    """Ruling R8.1: a rail with ports of the local correction set (rows with `local`) gets a "Local field solve
+    validation" line in the plane model section, each kind's recorded gate in plain words with its own reason where it
+    has not passed (the rows and warnings give only the plain words); a number the gate could not measure (inf in the
+    record) reads "not computed", never "+inf %". A rail with no such port has no such line."""
+    from emsolver.pdn.plane.local import correct
+    from emsolver.report import local_gate_reason
+
+    r = demo_pdn_2d
+    assert not any("local" in p for p in r.ports)  # the demo has no port in the set
+    assert "Local field solve validation" not in _section(
+        render_report(demo_board, "demo", demo_spec_2d, demo_dc, r, NOW), "Plane model")
+    gates = {"multi_pin": (False, "path_mixed_rail_spokes_far: corrected 2D +inf % vs FastHenry, tolerance 15 %"),
+             "two_pad": (True, "")}
+    monkeypatch.setattr(correct, "local_validated", gates.__getitem__)
+    rows = [dict(p) for p in r.ports]
+    rows[0] = {**rows[0], "local_h": 0.0,
+               "local": "not corrected: the local correction has not passed its FastHenry validation for multi-pin parts"}
+    sec = _section(render_report(demo_board, "demo", demo_spec_2d, demo_dc, replace(r, ports=rows), NOW),
+                   "Plane model")
+    line = sec[sec.index("<th>Local field solve validation</th>"):].split("</tr>", 1)[0]
+    assert line == ("<th>Local field solve validation</th><td>multi-pin parts: not passed, so not corrected "
+                    "(path_mixed_rail_spokes_far: corrected 2D vs FastHenry not computed, tolerance 15 %); two-pad "
+                    "parts: passed (every FastHenry case within its tolerance)</td>")
+    assert "inf" not in sec
+    # every form of an unmeasured number in local_validated's reasons
+    assert local_gate_reason("a: field solve -inf % vs FastHenry, tolerance 5 %") == (
+        "a: field solve vs FastHenry not computed, tolerance 5 %")
+    assert local_gate_reason("a: ΔL moves inf % of L_2D(W) under h_W to h_W / 2, tolerance 3 %") == (
+        "a: ΔL's change under h_W to h_W / 2 not computed, tolerance 3 %")
+    assert local_gate_reason("mean |error| nan % over the 9 two_pad cases, tolerance 8 %") == (
+        "mean |error| not computed over the 9 two_pad cases, tolerance 8 %")
+    kept = "local_kria_c115: a required case of the two_pad correction is not recorded"
+    assert local_gate_reason(kept) == kept
+    assert local_gate_reason("a: corrected 2D +12.5 % vs FastHenry, tolerance 15 %") == (
+        "a: corrected 2D +12.5 % vs FastHenry, tolerance 15 %")
+
+
+def test_report_local_gate_reason_of_the_shipped_record(demo_board, demo_spec_2d, demo_dc, demo_pdn_2d):
+    """The shipped local_cases.json (both kinds recorded False, Task 7): the report's line gives both kinds not passed,
+    with their own reasons, and no "inf"."""
+    from emsolver.pdn.plane.local import correct
+
+    rows = [dict(p) for p in demo_pdn_2d.ports]
+    rows[0] = {**rows[0], "local_h": 0.0, "local": "not corrected: x"}
+    sec = _section(render_report(demo_board, "demo", demo_spec_2d, demo_dc, replace(demo_pdn_2d, ports=rows), NOW),
+                   "Plane model")
+    line = sec[sec.index("<th>Local field solve validation</th>"):].split("</tr>", 1)[0]
+    assert "multi-pin parts: not passed, so not corrected (" in line and "two-pad parts: not passed" in line
+    assert escape(correct.local_validated("two_pad")[1]) in line
+    assert "not computed" in line and "inf" not in line
 
 
 def test_report_decap_table_with_no_conductive_path(demo_board, demo_spec_2d, demo_dc, demo_pdn_2d):

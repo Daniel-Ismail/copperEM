@@ -31,7 +31,9 @@ The run.
    kind's recorded gate passes and the window lies in the validated envelope, ΔL = L_field(W) - L_2D(W) goes on the
    port's tie (Branches.local_h, placed as body_h) and the port's relief and plate-pad CAUTIONs are dropped
    (_flag_notes); every port of the set has an INFO note and its row local_h and local (_Plane.local). A port not
-   corrected, for whatever reason (a closed gate builds no window), reads exactly as without it.
+   corrected, for whatever reason (a closed gate builds no window), reads exactly as without it; where its kind's gate
+   has not passed, its row and note say so in plain words (local_gate_closed, ruling R8.1) and the report gives the
+   gate's own reason.
 3. Meshes: a convergence pair, both meshes at or above the via floor mesh.h_floor (5 x the largest attached via
    radius: every via column's near-field self correction >= 0, spec §5.2; R12.3; pad nodes and plate-edge entries do
    not set it, rulings R2.2, R4.10; an island's via entry does): (h, h/2) when h/2 is at or above the floor, else
@@ -222,6 +224,7 @@ from . import cavities, paths
 from .branch import Branches, port_branches
 from .cavities import Cavity, find_cavities
 from .direct import constant_part, z_vias_direct
+from .local import correct as local_correct
 from .local.correct import LocalResult, correct_ports
 from .mesh import PlaneSystem, auto_h_of, build_system, h_floor
 from .modal import ModalModel, _positive_definite, build_modal
@@ -254,6 +257,7 @@ BASE_UNKNOWN_CAP = 500_000  # a rail whose mesh at auto_h would pass this many u
 # the legacy model with a "mesh too fine" note (N3): ~17 x the largest board measured (the 300-column BGA rail's 29696
 # unknowns at sign-off, minutes); the modal build grows faster than linearly, and the pair's h / 2 mesh would pass
 # UNKNOWN_CAP (4 x the unknowns)
+LOCAL_KINDS = {"multi_pin": "multi-pin", "two_pad": "two-pad"}  # the local correction's kinds in plain words (R8.1)
 MODAL_TOL = 1e-3  # build_modal's mode cut; a guard miss rebuilds once at MODAL_TOL / 10
 GUARD_TOL = 5e-3  # spec §5.4
 GUARD_EPS = (0.95, 1.0, 1.05)  # the εr scales the guard checks (spec §5.4: the εr corners)
@@ -556,6 +560,7 @@ def _build(board: Board, spec: RailSpec, decap_refs: list[str], f_top: float, ke
         return _Plane(key, [], [_too_fine(plan, cavities, net, ref_net), *notes])
     h = plan.h
     branches, local, local_notes = correct_ports(board, spec, cavities, ports, islands, branches, h)
+    local, local_notes = _plain_gate(ports, local, local_notes)
     flags = _flag_notes(ports, notes)
     lifted = {n for name, r in local.items() if r.local == "corrected" for n in flags.get(name, ())}
     notes = [*(n for n in notes if n not in lifted), *local_notes]
@@ -581,6 +586,32 @@ def _build(board: Board, spec: RailSpec, decap_refs: list[str], f_top: float, ke
     return _Plane(key, cavities, list(dict.fromkeys([*notes, *([skip] if skip else [])])), ports, stitches, branches,
                   fine, coarse, h, floor, f_top, legacy=(legacy, layers), net=net, vrm=_vrm_ref(spec, decap_refs),
                   islands=islands, path_gate=gate, local=local)
+
+
+def local_gate_closed(kind: str) -> str:
+    """Why a port of the local correction set of `kind` ("multi_pin" or "two_pad") is not corrected while its kind's
+    recorded FastHenry gate (local.correct.local_validated) has not passed, in plain words (ruling R8.1); the gate's own
+    reason is in the report's plane model section (report.local_gate_reason)."""
+    return f"the local correction has not passed its FastHenry validation for {LOCAL_KINDS[kind]} parts"
+
+
+def _plain_gate(ports: list[Port], local: dict[str, LocalResult], notes: list[Note]
+                ) -> tuple[dict[str, LocalResult], list[Note]]:
+    """correct_ports' results and INFO notes with each closed-gate reason ("the local gate has not passed (<the gate's
+    reason>)") in plain words (local_gate_closed, ruling R8.1); every other result and note as given. The frozen local
+    package keeps its own wording, so the words are rendered here."""
+    kinds = {p.name: p.kind for p in ports}
+    out, plain = dict(local), {}
+    for name, res in local.items():
+        ok, why = local_correct.local_validated(res.kind)
+        old = f"the local gate has not passed ({why})"
+        if ok or res.local != f"not corrected: {old}":
+            continue
+        new = local_gate_closed(res.kind)
+        out[name] = replace(res, local=f"not corrected: {new}")
+        head = f"{name} ({kinds[name]}): its pad on the plate is not corrected by a local field solve: "
+        plain[head + old] = head + new
+    return out, [Note(plain[n], n.severity, n.net, n.code, n.layer, n.at_mm) if n in plain else n for n in notes]
 
 
 def _flag_notes(ports: list[Port], notes: list[Note]) -> dict[str, list[Note]]:

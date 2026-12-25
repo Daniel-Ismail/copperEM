@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import base64
 import math
+import re
 import struct
 import zlib
 from html import escape
@@ -28,7 +29,8 @@ from .pdn.decap_detect import MOUNTING_L
 from .pdn.fullwave.compare import source_ranges
 from .pdn.mounting import FORMULA_SOURCES
 from .pdn.fullwave.presets import PRESET_NAMES
-from .pdn.plane.run import GUARD_TOL
+from .pdn.plane.local import correct as local_correct
+from .pdn.plane.run import GUARD_TOL, LOCAL_KINDS
 from .pdn.plane.paths import plate_pad_miss, relief_miss
 from .pdn.plane.validated import agreement_line, fullwave_agreement
 from .pdn.run import PdnResult
@@ -417,7 +419,7 @@ def _plane_model(spec: RailSpec, r: PdnResult) -> str:
                             f"{q.unknowns} unknowns; solve time {q.solve_s:.1f} s")),
                   ("Convergence", f'<span class="n">{conv}</span>'),
                   ("Modal sweep guard", f'<span class="n">{guard}</span>'),
-                  ("Plane model validation", f"{state}: {_e(why)}")]))
+                  ("Plane model validation", f"{state}: {_e(why)}"), *_local_gates(r)]))
     m1 = r.markers.get("M1")
     cursor = m1[0] if m1 else r.f_max
     no_path = '<span title="no conductive path to the load in the plane model">-</span>'
@@ -439,6 +441,37 @@ def _plane_model(spec: RailSpec, r: PdnResult) -> str:
             + _table(["Port", "Kind", "Connection", "Path", "Path R", "Path L"], [_port_row(p) for p in r.ports],
                      (3, 4, 5)))
     return out
+
+
+# local_validated's reasons with a number it could not measure (inf or nan in local_cases.json): (pattern, words)
+_UNMEASURED = ((re.compile(r"(corrected 2D|field solve) [+-]?(?:inf|nan) % vs FastHenry"),
+                r"\1 vs FastHenry not computed"),
+               (re.compile(r"ΔL moves [+-]?(?:inf|nan) % of L_2D\(W\) under (.+?), tolerance"),
+                r"ΔL's change under \1 not computed, tolerance"),
+               (re.compile(r"(?<![\w.])[+-]?(?:inf|nan) %"), "not computed"))
+
+
+def local_gate_reason(why: str) -> str:
+    """A reason of the local gate (local.correct.local_validated) as the report gives it (ruling R8.1): a number the
+    gate could not measure, recorded as inf (or nan), reads "not computed", never "+inf %"; the rest as given."""
+    for pattern, words in _UNMEASURED:
+        why = pattern.sub(words, why)
+    return why
+
+
+def _local_gates(r: PdnResult) -> list[tuple[str, str]]:
+    """The plane model section's "Local field solve validation" line, on a rail with a port of the local correction
+    set (a row with `local`): each kind's recorded FastHenry gate (local.correct.local_validated), with its own reason
+    where it has not passed (local_gate_reason; the rows and warnings say only that it has not, ruling R8.1). None on
+    a rail with no such port."""
+    if not any("local" in p for p in r.ports):
+        return []
+    parts = []
+    for kind, words in LOCAL_KINDS.items():
+        ok, why = local_correct.local_validated(kind)
+        parts.append(f"{words} parts: " + ("passed (every FastHenry case within its tolerance)" if ok else
+                                           f"not passed, so not corrected ({_e(local_gate_reason(why))})"))
+    return [("Local field solve validation", "; ".join(parts))]
 
 
 def _share(x: float) -> str:

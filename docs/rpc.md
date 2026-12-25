@@ -199,9 +199,11 @@ traces to a via into the planes has a port: its path is a series R and L (below)
   whose pad of either net lies on its plate on its mounting layer, or a port in the relief form; `local_h`, H, is the
   series correction ΔL = L_field(W) - L_2D(W) of a field solve of a window W round the part, placed on the port's
   tie as its body strip is, `0.0` unless corrected; `local` is `"corrected"` or `"not corrected: <reason>"`, the
-  reason one of `the decap correction is off ([pdn] local_two_pad = false)`, `the local gate has not passed
-  (<why>)` (the recorded FastHenry gate of the correction's kind, `local_cases.json`, has not passed: until it is
-  recorded no port is corrected), `outside the validated envelope: <what>` (or `window too large for the local
+  reason one of `the decap correction is off ([pdn] local_two_pad = false)`, `the local correction has not passed
+  its FastHenry validation for multi-pin parts` or `... for two-pad parts` (the recorded FastHenry gate of the
+  correction's kind, `local_cases.json`, has not passed; the report's plane model section gives the gate's own reason,
+  "Local field solve validation"; both kinds are recorded as not passed, so no port is corrected), `outside the
+  validated envelope: <what>` (or `window too large for the local
   solve`), `the local solve did not converge`, `the local solve failed: <why>`, `the port has no branch network`,
   `its branch fell back to the flat mounting L` and `the correction would make its branch non-passive`; a port not
   corrected reads exactly as without the correction. An `info` warning `<ref> (<kind>): its pad on the plate is
