@@ -1,0 +1,34 @@
+name: scratch openEMS speed
+# Throwaway: the built-in Windows openEMS against the official build, on real Windows.
+on:
+  push:
+    branches: [scratch-openems-speed]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  speed:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults: { run: { shell: bash } }
+    env: { GH_TOKEN: "${{ github.token }}" }
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Get both programs
+        run: |
+          gh release download v0.37.0 -R thliebig/openEMS-Project -p '*.zip' -D official
+          ls -la official; (cd official && unzip -q *.zip && ls -la openEMS | head -80)
+          sha=$(gh api repos/$GITHUB_REPOSITORY/commits/bundle-openems --jq .sha)
+          for i in $(seq 75); do
+            id=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$sha&per_page=50" --jq '.workflow_runs[]|select(.name=="ci" or .name=="CI")|.id' | head -1)
+            gh run download "$id" -R $GITHUB_REPOSITORY -n openems-windows -D ours && break
+            sleep 60
+          done
+          ls -la ours
+      - name: Time
+        run: |
+          mkdir w; cd w; nproc
+          for round in 1 2; do for exe in ../ours/openEMS.exe ../official/openEMS/openEMS.exe; do for t in 1 2 4; do
+            echo "== $exe threads $t"; $exe ../tools/openems/big.xml --numThreads=$t 2>&1 | grep -E "^Speed|^Time for" || true
+            sha256sum <(grep -v % ut | tr -d '\r')
+          done; done; done
