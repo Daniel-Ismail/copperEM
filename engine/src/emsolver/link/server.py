@@ -10,6 +10,8 @@ Method reference: docs/rpc.md, "Link process".
 
 from __future__ import annotations
 
+import base64
+import binascii
 import hashlib
 import json
 import math
@@ -22,9 +24,11 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import TextIO
 
+import numpy as np
 import zstandard
 
 from ..jsonrpc import INVALID_PARAMS, Endpoint, RpcError, need
+from ..pngmap import drop_map_png
 from .port import (
     COMMENTS_OFF,
     MARKER_PREFIX,
@@ -35,8 +39,10 @@ from .port import (
     VERSION_UNSUPPORTED,
     BoardDoc,
     KicadPort,
+    MapImage,
     Marker,
     PortError,
+    without_maps,
 )
 
 OFF, LINKED, LOST = "off", "linked", "lost"
@@ -49,8 +55,11 @@ HASH_DUTY = 10
 MAX_MARKERS, MAX_LABEL = 500, 200
 DEFAULT_R_MM, MAX_R_MM = 1.5, 50.0
 LABEL_PREFIX = MARKER_PREFIX
+MAX_MAP_CELLS = 16_000_000
 COMMENTS_OFF_MSG = ("User.Comments is off on this board: enable it in Board Setup > Board Editor Layers, "
                     "then place the markers again")
+COMMENTS_OFF_MAP_MSG = ("User.Comments is off on this board: enable it in Board Setup > Board Editor Layers, "
+                        "then show the map again")
 
 
 def _board(b: BoardDoc | None) -> dict | None:
@@ -90,6 +99,36 @@ def _markers(params: dict) -> list[Marker]:
         out.append(Marker(label if label.startswith(LABEL_PREFIX) else LABEL_PREFIX + label,
                           float(at[0]), float(at[1]), float(r)))
     return out
+
+
+def _map_image(params: dict) -> MapImage:
+    """The image of link.map.show (-32602 on anything off)."""
+    def number(key: str, low: float) -> float:
+        v = params.get(key)
+        if not _finite(v) or not v > low:
+            raise RpcError(INVALID_PARAMS, f"parameter '{key}' must be a finite number" + (" above 0" if low == 0 else ""))
+        return float(v)
+
+    x0, y0 = number("x0_mm", -math.inf), number("y0_mm", -math.inf)
+    h, vmax = number("h_mm", 0), number("vmax_mv", 0)
+    nx, ny = params.get("nx"), params.get("ny")
+    if any(not isinstance(n, int) or isinstance(n, bool) or n < 1 for n in (nx, ny)) or nx * ny > MAX_MAP_CELLS:
+        raise RpcError(INVALID_PARAMS, f"parameters 'nx' and 'ny' must be positive integers, at most {MAX_MAP_CELLS} cells")
+    try:
+        raw = base64.b64decode(params.get("drop_mv"), validate=True)
+    except (TypeError, ValueError, binascii.Error):
+        raise RpcError(INVALID_PARAMS, "parameter 'drop_mv' must be base64") from None
+    if len(raw) != 4 * nx * ny:
+        raise RpcError(INVALID_PARAMS, "parameter 'drop_mv' must hold nx x ny float32 values")
+    rings = params.get("rings_mm") or []
+    if (not isinstance(rings, list) or len(rings) > MAX_MARKERS
+            or not all(isinstance(p, list) and len(p) == 2 and all(_finite(c) for c in p) for p in rings)):
+        raise RpcError(INVALID_PARAMS, f"parameter 'rings_mm' must be a list of at most {MAX_MARKERS} [x, y]")
+    drop = np.frombuffer(raw, "<f4").reshape(ny, nx)
+    if not np.isfinite(drop).any():
+        raise RpcError(INVALID_PARAMS, "the map has no copper on this layer")
+    png, px, w, hgt = drop_map_png(drop, vmax, h, [(x - x0, y - y0) for x, y in rings])
+    return MapImage(png, x0 + w * px / 2, y0 + hgt * px / 2, px)
 
 
 class LinkServer(Endpoint):
@@ -379,10 +418,10 @@ class LinkServer(Endpoint):
 
     # ---- the board's text, refill, net classes, stackup, markers ---------------------------
     def _text_hash(self) -> tuple[str, str]:
-        """(board text, its sha256) read from KiCad: the lock is held by the caller. The hash is of the UTF-8 bytes, as
+        """(board text without CopperEM's maps, its sha256) read from KiCad: the lock is held by the caller. The hash is of the UTF-8 bytes, as
         the engine's Board.sha256. Records it as the cached hash."""
         t0 = self.clock()
-        text = self._kicad("board_text", self.port.board_text)
+        text = without_maps(self._kicad("board_text", self.port.board_text))
         sha = hashlib.sha256(text.encode("utf-8")).hexdigest()
         now = self.clock()
         self._hash = (sha, round((now - t0) * 1000), now)
@@ -458,6 +497,25 @@ class LinkServer(Endpoint):
             removed = self._kicad("markers", self.port.clear_markers)
             self._hash = None
             return {"removed": removed}
+
+    def m_link_map_show(self, params: dict) -> dict:
+        image = _map_image(params)
+        sha = params.get("sha256")
+        if not isinstance(sha, str) or not sha:
+            raise RpcError(INVALID_PARAMS, "parameter 'sha256' must be the hash of the board that was solved")
+        with self._lock:
+            self._require_linked()
+            if self._text_hash()[1] != sha:  # a map is only ever drawn on the copper it was solved for
+                return {"shown": False}
+            if not self._kicad("map", lambda: self.port.layer_enabled("Cmts.User")):
+                raise RpcError(COMMENTS_OFF, COMMENTS_OFF_MAP_MSG)  # never enabled by the link
+            self._kicad("map", lambda: self.port.show_map(image))
+            return {"shown": True}
+
+    def m_link_map_clear(self, params: dict) -> dict:
+        with self._lock:
+            self._require_linked()
+            return {"removed": self._kicad("map", self.port.clear_map)}
 
     def m_link_disconnect(self, params: dict) -> dict:
         with self._lock:

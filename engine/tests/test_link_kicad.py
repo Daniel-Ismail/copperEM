@@ -225,3 +225,27 @@ def test_link_reports_lost_and_relinks_after_kicad_restarts(link, kicad_rig, dem
         assert link.note("link.state", lambda p: p.get("board") == BOARD, timeout=5.0)
     via = demo10.vias[0].uuid
     assert link.call("link.select", uuids=[via]) == {"selected": 1}
+
+
+def test_a_map_is_drawn_and_cleared_without_a_trace(link_cmts, kicad_rig_cmts, tmp_path):
+    """On real KiCad: the board hash ignores the map, one image at a time, and clear restores the board and the view."""
+    import base64
+
+    import numpy as np
+
+    board = _kicad_board(kicad_rig_cmts)
+    text, enabled = board.get_as_string(), set(board.get_enabled_layers())
+    view, active = set(board.get_visible_layers()) & enabled, board.get_active_layer()
+    sha = link_cmts.call("link.snapshot", dir=str(tmp_path))["sha256"]
+    drop = np.tile(np.linspace(0, 35, 600, dtype="<f4"), (220, 1))
+    p = {"x0_mm": 3.0, "y0_mm": 3.0, "h_mm": 0.155, "nx": 600, "ny": 220, "vmax_mv": 35.0, "sha256": sha,
+         "drop_mv": base64.b64encode(drop.tobytes()).decode(), "rings_mm": [[73.0, 17.0]]}
+    for _ in range(2):
+        assert link_cmts.call("link.map.show", **p) == {"shown": True}
+        (im,) = board.get_reference_images()
+        box = board.get_item_bounding_box(im)
+        assert [round(v / 1e6, 2) for v in (box.pos.x, box.pos.y, box.size.x, box.size.y)] == [3.0, 3.0, 93.0, 34.1]
+        assert link_cmts.call("link.snapshot", dir=str(tmp_path))["sha256"] == sha
+    assert link_cmts.call("link.map.clear") == {"removed": 1}
+    assert board.get_as_string() == text
+    assert set(board.get_visible_layers()) & enabled == view and board.get_active_layer() == active

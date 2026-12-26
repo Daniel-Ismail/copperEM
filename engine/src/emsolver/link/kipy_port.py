@@ -1,8 +1,9 @@
 """KicadPort over kicad-python (kipy) 0.9.3: the only module that imports kipy, and only once a KipyPort is made.
 
-A thin adapter: kipy calls, and their errors mapped to the link codes. It reads and selects. Only two calls change
-the board, each only from a user's button press: `refill_zones` (refill) and creating/removing the marker items and
-their group on Cmts.User (place_markers, clear_markers). It never enables a layer, saves, reverts or updates items.
+A thin adapter: kipy calls, and their errors mapped to the link codes. It reads and selects. Only three things change
+the board, each only from a user's button press: `refill_zones` (refill), creating/removing the marker items and
+their group on Cmts.User (place_markers, clear_markers), and drawing/removing the voltage-drop map there (show_map,
+clear_map), a reference image, which KiCad never plots. It never enables a layer, saves, reverts or updates items.
 Behaviour of KiCad 10.0.9 it relies on (checked on the rig):
 - KiCad answers "no handler" (AS_UNHANDLED) both for a command it does not know and for a document that is no longer
   open, so an AS_UNHANDLED on a board call is checked against the open documents (2004 when the board is gone).
@@ -36,6 +37,7 @@ import traceback
 from collections.abc import Callable
 from types import SimpleNamespace
 
+from ..pngmap import MAP_SOFTWARE
 from .port import (
     BUSY,
     MARKER_GROUP,
@@ -45,6 +47,7 @@ from .port import (
     NOT_REACHABLE,
     NOT_SUPPORTED,
     BoardDoc,
+    MapImage,
     Marker,
     PortError,
     SelItem,
@@ -62,6 +65,10 @@ MARKER_LINE_MM, MARKER_TEXT_MM, MARKER_TEXT_LINE_MM = 0.15, 1.0, 0.15  # circle 
 MARKER_GAP_MM = 0.5  # the text starts this far right of the circle, on its centre line
 MATCH_NM = 1000  # 1 µm: how far an item may be from a marker's layout and still be recognised as that marker
 COMMIT_MESSAGE = "CopperEM: markers"
+MAP_MESSAGE = "CopperEM: voltage-drop map"
+MAP_MARK = MAP_SOFTWARE.encode("ascii")
+IMAGE_MM_PER_PX = 25.4 / 300  # KiCad draws a PNG that states no resolution at 300 dpi, times the image's scale
+MAP_VIEW = ("Cmts.User", "Edge.Cuts", "F.SilkS", "F.CrtYd")  # the copper would show through the map and change its colours
 _K: SimpleNamespace | None = None
 
 
@@ -79,6 +86,7 @@ def _kipy() -> SimpleNamespace:
             FootprintInstance,
             Group,
             Pad,
+            ReferenceImage,
             Track,
             Via,
             Zone,
@@ -110,7 +118,7 @@ def _kipy() -> SimpleNamespace:
             PCB=DocumentType.DOCTYPE_PCB, COPPER_ITEMS=[KiCadObjectType.KOT_PCB_TRACE, KiCadObjectType.KOT_PCB_ARC,
                                                         KiCadObjectType.KOT_PCB_VIA],
             canonical_name=canonical_name, layer_from_canonical_name=layer_from_canonical_name, from_mm=from_mm,
-            BoardCircle=BoardCircle, BoardText=BoardText, Group=Group, Vector2=Vector2, BoardLayer=BoardLayer,
+            ReferenceImage=ReferenceImage, BoardCircle=BoardCircle, BoardText=BoardText, Group=Group, Vector2=Vector2, BoardLayer=BoardLayer,
             BSLT=BoardStackupLayerType, GROUP=KiCadObjectType.KOT_PCB_GROUP, SLS_SOLID=StrokeLineStyle.SLS_SOLID,
             HA_LEFT=HorizontalAlignment.HA_LEFT, VA_CENTER=VerticalAlignment.VA_CENTER,
             GetSelection=GetSelection, SelectionResponse=SelectionResponse, unwrap=unwrap,
@@ -168,6 +176,8 @@ class KipyPort:
         self._log = log
         self._kicad = None  # kipy.KiCad once connected
         self._board = None  # kipy.Board of the document board_doc() last saw
+        # (visible layers before the map, those shown with it, active layer before it), while a map's view is on
+        self._view: tuple[set[int], set[int], int] | None = None
         self._secrets: list[str] = []  # every token given to connect, kept out of log lines and messages
         self._timeout_ms = 0
         self._version: tuple[int, int, int, str] | None = None
@@ -259,6 +269,7 @@ class KipyPort:
         d = docs[0]
         if self._board is None or self._board.document != d:
             self._board = k.Board(self._kicad._client, d)
+            self._view = None  # that view was another board's
         name, project = d.board_filename, d.project.path
         return BoardDoc(name=name, path=os.path.join(project, name) if name and project else None,
                         project_dir=project or None)
@@ -494,20 +505,20 @@ class KipyPort:
                 whole.append(g)
         return items, whole
 
-    def _create(self, board, items):
+    def _create(self, board, items, what: str = "markers"):
         """create_items; KiCad refusing an item (kipy cannot unpack the empty result: ValueError) is 2003, not 2001."""
         try:
             return board.create_items(items)
         except ValueError as e:
-            raise PortError(NOT_SUPPORTED, f"not supported by this KiCad: markers (KiCad did not create them: "
+            raise PortError(NOT_SUPPORTED, f"not supported by this KiCad: {what} (KiCad did not create them: "
                                            f"{self._scrub(str(e))})") from None
 
-    def _in_commit(self, board, work) -> None:
+    def _in_commit(self, board, work, message: str = COMMIT_MESSAGE) -> None:
         """Run `work` inside one commit; whatever fails before push_commit drops the commit (never left open)."""
         commit = board.begin_commit()
         try:
             work()
-            board.push_commit(commit, COMMIT_MESSAGE)
+            board.push_commit(commit, message)
         except BaseException:
             with contextlib.suppress(Exception):
                 board.drop_commit(commit)
@@ -593,6 +604,70 @@ class KipyPort:
         if not old and not whole:
             return 0
         self._doc_call("markers", lambda: self._in_commit(board, lambda: board.remove_items([*old, *whole])))
+        return len(old)
+
+    # ---- the voltage-drop map (User.Comments) ---------------------------------------------
+    def _maps(self, board) -> list:
+        """CopperEM's maps on the board: reference images whose PNG carries its mark. A user's images never do."""
+        return [im for im in board.get_reference_images() if MAP_MARK in im.image_data]
+
+    def show_map(self, image: MapImage) -> None:
+        k = _kipy()
+        board = self._doc_board()
+        old = self._doc_call("map", lambda: self._maps(board))
+        im = k.ReferenceImage()
+        im.layer = k.BoardLayer.BL_Cmts_User
+        im.position = k.Vector2.from_xy(k.from_mm(image.cx_mm), k.from_mm(image.cy_mm))
+        im.image_scale = image.mm_per_px / IMAGE_MM_PER_PX
+        im.image_data = image.png
+
+        def work() -> None:
+            if old:
+                board.remove_items(old)
+            self._create(board, [im], "map")
+
+        self._doc_call("map", lambda: self._in_commit(board, work, MAP_MESSAGE))
+        if len(self._doc_call("map", lambda: self._maps(board))) != 1:
+            with contextlib.suppress(PortError):
+                self.clear_map()
+            raise PortError(NOT_SUPPORTED, "not supported by this KiCad: map (KiCad did not keep the image)")
+        try:
+            self._doc_call("map view", lambda: self._show_only_map(board))
+        except PortError as e:  # the map is on the board: only harder to read
+            self._log(f"link: the layers could not be hidden behind the map: {e}")
+
+    def _shown(self, board) -> set[int]:
+        """The visible layers among the board's own (KiCad also lists layers the board does not have)."""
+        return set(board.get_visible_layers()) & set(board.get_enabled_layers())
+
+    def _show_only_map(self, board) -> None:
+        k = _kipy()
+        enabled = set(board.get_enabled_layers())
+        view = {k.layer_from_canonical_name(n) for n in MAP_VIEW} & enabled
+        shown = self._shown(board)
+        if self._view is None or shown != self._view[1]:
+            self._view = (shown, view, board.get_active_layer())
+        board.set_active_layer(k.BoardLayer.BL_Cmts_User)
+        board.set_visible_layers(sorted(view))
+
+    def clear_map(self) -> int:
+        board = self._doc_board()
+        old = self._doc_call("map", lambda: self._maps(board))
+        if old:
+            self._doc_call("map", lambda: self._in_commit(board, lambda: board.remove_items(old), MAP_MESSAGE))
+        saved, self._view = self._view, None
+        if saved is not None:
+            before, during, active = saved
+
+            def restore() -> None:
+                if self._shown(board) == during:  # else the user chose other layers meanwhile: theirs stay
+                    board.set_visible_layers(sorted(before))
+                    board.set_active_layer(active)
+
+            try:
+                self._doc_call("map view", restore)
+            except PortError as e:
+                self._log(f"link: the layers shown before the map could not be restored: {e}")
         return len(old)
 
     # ---- calls and their errors ---------------------------------------------------------

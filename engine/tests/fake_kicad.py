@@ -178,6 +178,10 @@ class FakeKipyBoard:
         self.fail_create_in_commit = False  # KiCad refuses an item inside the commit (kipy: ValueError)
         self.fail_remove = 0
         self._pending: list | None = None
+        layer = _kipy_mod().layer_of
+        self.enabled = {layer(n) for n in ("F.Cu", "In1.Cu", "B.Cu", "F.SilkS", "F.CrtYd", "Cmts.User", "Edge.Cuts")}
+        self.visible = set(self.enabled)
+        self.active = layer("F.Cu")
         for it in items:
             self.add(it)
 
@@ -311,6 +315,24 @@ class FakeKipyBoard:
                  KOT.KOT_PCB_TEXTBOX: bt.BoardTextBox}
         want = tuple(kinds[t] for t in ([types] if isinstance(types, int) else types))
         return [_copy(it) for it in self.items.values() if isinstance(it, want)]
+
+    def get_reference_images(self):
+        return [_copy(it) for it in self.items.values() if isinstance(it, _kipy_mod().bt.ReferenceImage)]
+
+    def get_enabled_layers(self):
+        return list(self.enabled)
+
+    def get_visible_layers(self):
+        return [*self.visible, 0]  # KiCad lists layers the board does not have, too
+
+    def set_visible_layers(self, layers):
+        self.visible = set(layers) & self.enabled
+
+    def get_active_layer(self):
+        return self.active
+
+    def set_active_layer(self, layer):
+        self.active = layer
 
     def get_shapes(self):
         return self.get_items(_kipy_mod().KOT.KOT_PCB_SHAPE)
@@ -508,6 +530,16 @@ class FakePort:
         with self.lock:
             self._enter("clear_markers")
             return self._markers.clear_markers()
+
+    def show_map(self, image) -> None:
+        with self.lock:
+            self._enter("show_map")
+            self._markers.show_map(image)
+
+    def clear_map(self) -> int:
+        with self.lock:
+            self._enter("clear_map")
+            return self._markers.clear_map()
 
     # ---- what the marker calls did to the board ----------------------------------------------------------------
     @property
