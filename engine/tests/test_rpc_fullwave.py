@@ -134,20 +134,24 @@ def test_locate_remember(fake, tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", str(tmp_path / "emptybin"))
     settings = tmp_path / "cfg" / "copperem" / "settings.json"
     with Engine() as srv:
-        assert srv.m_pdn_fullwave_locate({}) == {"found": False, "path": None, "version": None}
+        assert srv.m_pdn_fullwave_locate({}) == {"found": False, "path": None, "version": None, "builtin": False, "builtin_available": False}
         got = srv.m_pdn_fullwave_locate({"path": str(exe.path)})
-        assert got == {"found": True, "path": str(exe.path), "version": "v0.37.0"} and not settings.exists()
+        assert got == {"found": True, "path": str(exe.path), "version": "v0.37.0", "builtin": False, "builtin_available": False} and not settings.exists()
         assert srv.m_pdn_fullwave_locate({}) == got  # the path given is this engine's from now on
         assert srv.m_pdn_fullwave_locate({"path": str(exe.path), "remember": True}) == got
         assert json.loads(settings.read_text())["openems_path"] == str(exe.path)
         notopenems = make_exe(tmp_path / "notopenems", "print('hello')\n")
         bad = srv.m_pdn_fullwave_locate({"path": str(notopenems), "remember": True})
-        assert bad == {"found": False, "path": None, "version": None}
+        assert bad == {"found": False, "path": None, "version": None, "builtin": False, "builtin_available": False}
         assert json.loads(settings.read_text())["openems_path"] == str(exe.path)  # not overwritten
-        for params in ({"path": 3}, {"remember": "yes"}, {"path": ""}):
+        for params in ({"path": 3}, {"remember": "yes"}, {"path": ""}, {"reset": 1}, {"reset": True, "path": str(exe.path)},
+                       {"reset": True, "remember": True}):
             assert _err(srv.m_pdn_fullwave_locate, params).code == INVALID_PARAMS
     with Engine() as srv:  # a new engine: the remembered path
         assert srv.m_pdn_fullwave_locate({}) == got
+        # back to the built-in one, which an engine run from source does not have
+        assert not srv.m_pdn_fullwave_locate({"reset": True})["found"]
+        assert "openems_path" not in json.loads(settings.read_text())
 
 
 # ---- pdn.fullwave.estimate ---------------------------------------------------------------------------------------

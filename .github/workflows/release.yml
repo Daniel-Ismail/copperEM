@@ -48,7 +48,8 @@ jobs:
           cd dist
           for f in "CopperEM_${version}_x64-setup.exe" "CopperEM_${version}_x64_en-US.msi" "CopperEM_${version}_x64-portable.zip" \
                    "CopperEM_${version}_amd64.deb" "CopperEM_${version}_amd64.AppImage" \
-                   "CopperEM_${version}_lgpl-sources.tar.gz" "CopperEM_${version}_appimage-sources.tar"; do
+                   "CopperEM_${version}_lgpl-sources.tar.gz" "CopperEM_${version}_appimage-sources.tar" \
+                   "CopperEM_${version}_openems-sources.tar"; do
             test -s "$f" || { echo "missing: $f" >&2; ls -l >&2; exit 1; }
           done
           sha256sum CopperEM_* > SHA256SUMS.txt

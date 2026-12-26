@@ -14,7 +14,8 @@ published by the copyright holder.
    users (such as viewing and forking) are not affected.
 
 3. Third-party software. CopperEM includes software of others under their own licences, listed in THIRD_PARTY_NOTICES.txt.
-   Nothing here limits the rights those licences give you. In particular, you may modify CopperEM for your own use in order
+   Nothing here limits the rights those licences give you. The folder "openems" holds openEMS, a separate program that is
+   free software under the GNU General Public License: you may use, change and pass it on under that licence. Also, you may modify CopperEM for your own use in order
    to replace the LGPL libraries in it, and reverse engineer it to debug such modifications. The example boards in the
    repository are under the licences stated next to them.
 

@@ -21,7 +21,7 @@ try {
   # Without a Start menu entry, people start the file itself: give it the name they look for.
   Rename-Item (Join-Path $root 'em-solver-app.exe') 'CopperEM.exe'
   Copy-Item (Join-Path $PSScriptRoot 'portable-readme.txt') (Join-Path $root 'README.txt')
-  foreach ($f in 'engine\emsolver.exe', 'copperem-kicad.exe', 'kicad-plugin\plugin.json', 'LICENSE.txt', 'THIRD_PARTY_NOTICES.txt') {
+  foreach ($f in 'engine\emsolver.exe', 'openems\openEMS.exe', 'openems\COPYING.txt', 'copperem-kicad.exe', 'kicad-plugin\plugin.json', 'LICENSE.txt', 'THIRD_PARTY_NOTICES.txt') {
     if (-not (Test-Path (Join-Path $root $f))) { throw "$f is not in the .msi" }
   }
   New-Item -ItemType Directory -Force (Split-Path $zipPath) | Out-Null

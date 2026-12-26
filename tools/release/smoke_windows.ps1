@@ -25,7 +25,7 @@ elseif ($zip) {
 else { Run $file '/S'; $dir = Join-Path $env:LOCALAPPDATA 'CopperEM' }
 $app = Join-Path $dir $(if ($zip) { 'CopperEM.exe' } else { 'em-solver-app.exe' })
 $engine = Join-Path $dir 'engine\emsolver.exe'
-foreach ($f in $app, $engine, (Join-Path $dir 'copperem-kicad.exe'), (Join-Path $dir 'THIRD_PARTY_NOTICES.txt'), (Join-Path $dir 'LICENSE.txt')) {
+foreach ($f in $app, $engine, (Join-Path $dir 'copperem-kicad.exe'), (Join-Path $dir 'THIRD_PARTY_NOTICES.txt'), (Join-Path $dir 'LICENSE.txt'), (Join-Path $dir 'openems\COPYING.txt')) {
   if (-not (Test-Path $f)) { Get-ChildItem $dir -ErrorAction SilentlyContinue | Out-Host; throw "$f was not installed" }
 }
 
@@ -53,9 +53,13 @@ if (-not $zip) {
   "smoke: Settings > Apps shows CopperEM $($entry[0].DisplayVersion) by $($entry[0].Publisher), and the Start menu has it"
 }
 
-& $engine selftest
+$selftest = (& $engine selftest) -join "`n"
+$selftest
 if ($LASTEXITCODE -ne 0) { throw 'the engine self-test failed' }
 'smoke: engine self-test passed'
+# The self-test runs a small field simulation with the openEMS that was installed with CopperEM, and leaves it out if there is none.
+if (-not $selftest.Contains('"openems": {"ok": true}')) { throw 'the engine did not find the openEMS installed with it' }
+'smoke: the built-in openEMS ran a simulation'
 
 $p = Start-Process -FilePath $app -PassThru
 $deadline = (Get-Date).AddSeconds(90)

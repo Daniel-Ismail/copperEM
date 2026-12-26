@@ -10,6 +10,8 @@ START
   CopperEM needs the Microsoft Edge WebView2 Runtime. Windows 11 and most Windows 10 PCs have it. If CopperEM says it is
   missing, install it from https://developer.microsoft.com/microsoft-edge/webview2/
 
+  Nothing else has to be installed for the calculations: openEMS, which the full-wave check runs, is in the folder "openems".
+
 KICAD PLUGIN
   Tools > Install KiCad plugin... remembers where this folder is. If you move or rename the folder, install the plugin again.
 

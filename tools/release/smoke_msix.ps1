@@ -69,6 +69,8 @@ WaitFor 'the engine self-test' 120 { (Test-Path $log) -and ((Get-Content $log -R
 Get-Content $log | Out-Host
 if ((Get-Content $log -Raw) -notmatch 'exit code 0\b') { throw 'the engine self-test failed inside the package' }
 'smoke: engine self-test passed inside the package'
+if (-not (Get-Content $log -Raw).Contains('"openems": {"ok": true}')) { throw 'the engine did not find the openEMS in the package' }
+'smoke: the built-in openEMS ran a simulation inside the package'
 
 # Start it as the KiCad launcher will. The debugging port lets smoke_page.mjs read the window and press its buttons.
 # By policy: the environment variable for this did not reach the packaged app.

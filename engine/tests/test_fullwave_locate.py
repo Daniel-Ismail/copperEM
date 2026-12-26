@@ -1,4 +1,4 @@
-"""openEMS locator: explicit path > EMSOLVER_OPENEMS > remembered setting > PATH, each checked by running it."""
+"""openEMS locator: explicit path > EMSOLVER_OPENEMS > remembered setting > built-in > PATH, each checked by running it."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ import pytest
 from fake_exe import make_exe
 
 from emsolver.pdn.fullwave import FullwaveError
-from emsolver.pdn.fullwave.locate import OpenEms, locate_openems, remember_openems, settings_dir
+from emsolver.pdn.fullwave.locate import OpenEms, bundled_path, is_bundled, locate_openems, remember_openems, settings_dir
 
 _REAL = os.environ.get("EMSOLVER_OPENEMS")  # read before the fixture clears it
 
@@ -88,6 +88,43 @@ def test_path_lookup(tmp_path, monkeypatch):
     assert found is not None and found.path == p
 
 
+def _installed(tmp_path, monkeypatch):
+    """An installed application: the frozen engine in <app>/engine and, beside it, an openEMS in <app>/openems."""
+    app = tmp_path / "app"
+    for d in ("engine", "openems"):
+        (app / d).mkdir(parents=True)
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(app / "engine" / "emsolver"))
+    return app / "openems" / "openEMS"
+
+
+def test_an_installed_engine_uses_the_openems_beside_it(tmp_path, monkeypatch):
+    """Nothing to set up; a person's own choice comes first, what happens to be on PATH does not, and the built-in one
+    takes over when the choice is gone."""
+    mine = _fake(tmp_path / "mine", "0.36.0")
+    (tmp_path / "bin").mkdir()
+    _fake(tmp_path / "bin" / "openEMS", "0.35.0")
+    monkeypatch.setenv("PATH", str(tmp_path / "bin"))
+    ours = _fake(tmp_path / "made", "0.37.0")  # made before sys.executable is changed: the fake runs with this Python
+    place = _installed(tmp_path, monkeypatch)
+    ours = ours.rename(place.with_name(place.name + (".exe" if sys.platform == "win32" else "")))
+    found = locate_openems()
+    assert found is not None and found.path == bundled_path() == ours and is_bundled(found)
+    remember_openems(mine)
+    found = locate_openems()
+    assert found is not None and found.path == mine and not is_bundled(found)
+    mine.unlink()
+    assert locate_openems().path == ours
+    remember_openems(None)
+    assert "openems_path" not in json.loads((settings_dir() / "settings.json").read_text())
+
+
+def test_an_engine_run_from_source_has_no_built_in_openems(tmp_path):
+    assert bundled_path() is None and not is_bundled(OpenEms(tmp_path / "x", "v0.37.0"))
+    remember_openems(None)  # nothing stored: nothing written
+    assert not (settings_dir() / "settings.json").exists()
+
+
 def test_missing_returns_none(tmp_path, monkeypatch):
     assert locate_openems() is None
     assert locate_openems(str(tmp_path / "nope")) is None
@@ -158,6 +195,25 @@ def test_corrupt_settings_returns_none(tmp_path):
 
 def test_fullwave_error_is_runtime_error():
     assert issubclass(FullwaveError, RuntimeError)
+
+
+def test_the_selftest_covers_the_built_in_openems_only_where_there_is_one(tmp_path, monkeypatch):
+    from emsolver import selftest
+
+    assert "openems" not in selftest._checks()
+    place = _installed(tmp_path, monkeypatch)
+    assert "openems" not in selftest._checks()  # the engine alone, as build_sidecar.py tests it
+    (place.parent / "COPYING.txt").write_text("GPL")
+    assert "openems" in selftest._checks()  # the program itself gone (an antivirus): the check is there, and fails
+    with pytest.raises(selftest.SelfTestError, match="missing or does not start"):
+        selftest.check_openems()
+
+
+@pytest.mark.openems
+def test_selftest_simulates_a_metal_box():
+    from emsolver import selftest
+
+    selftest.check_openems(_REAL)
 
 
 @pytest.mark.openems

@@ -113,19 +113,26 @@ function OpenEmsStatus() {
             <>
               <span style={{ color: '#D4D8DE', flexShrink: 0 }}>openEMS</span>
               <span className="mono" style={{ color: 'var(--ok)', flexShrink: 0 }}>{exe.version ?? 'unknown version'}</span>
-              <span className="mono" title={exe.path ?? ''} style={{ ...LINE, color: 'var(--muted)' }}>{exe.path}</span>
+              {exe.builtin ? <span title={exe.path ?? ''} style={{ color: 'var(--muted)', flexShrink: 0 }}>built in</span>
+                : <span className="mono" title={exe.path ?? ''} style={{ ...LINE, color: 'var(--muted)' }}>{exe.path}</span>}
             </>
           ) : <span style={{ color: 'var(--warn)', flexShrink: 0 }}>openEMS not found</span>}
         {error && <span title={error} style={{ ...LINE, color: 'var(--fail-text)' }}>{error}</span>}
         <span style={{ flex: '1 1 auto' }} />
+        {exe?.builtin_available && found && !exe.builtin && (
+          <button type="button" className="btn" disabled={locating} style={{ height: 20, padding: '0 8px', flexShrink: 0 }}
+            title="Go back to the openEMS that comes with CopperEM" onClick={() => void store.getState().useBuiltinOpenEms()}>Use built-in</button>
+        )}
         <button type="button" className="btn" disabled={locating} style={{ height: 20, padding: '0 8px', flexShrink: 0 }}
-          title="Pick the openEMS executable; the engine checks it and remembers it" onClick={() => void store.getState().locateOpenEmsDialog()}>Locate…</button>
+          title={exe?.builtin ? 'Optional: run another openEMS instead of the built-in one; the engine checks it and remembers it'
+            : 'Pick the openEMS executable; the engine checks it and remembers it'}
+          onClick={() => void store.getState().locateOpenEmsDialog()}>{exe?.builtin ? 'Change…' : 'Locate…'}</button>
       </div>
       {exe && !exe.found && !locating && (
-        <div aria-label="Install openEMS" style={{ flex: '0 0 auto', padding: '3px 10px 4px', borderBottom: '1px solid var(--line-soft)', color: 'var(--text-2)', fontSize: 11, lineHeight: '17px' }}>
+        <div aria-label="openEMS help" style={{ flex: '0 0 auto', padding: '3px 10px 4px', borderBottom: '1px solid var(--line-soft)', color: 'var(--text-2)', fontSize: 11, lineHeight: '17px' }}>
           {[
-            'Windows: the openEMS release zip (docs.openems.de/install.html); unzip it and Locate… openEMS.exe',
-            'Linux: tools/openems/build.sh builds it (tools/openems/README.md says what to download), then Locate… tools/openems/dist/bin/openEMS',
+            'openEMS comes with CopperEM, but it is missing here or cannot start (an antivirus may have removed it): install CopperEM again',
+            'To use another openEMS, Locate… it. Running CopperEM from its source: tools/openems/README.md says how to build one',
           ].map((t) => <div key={t} data-nowrap title={t} style={LINE}>{t}</div>)}
         </div>
       )}

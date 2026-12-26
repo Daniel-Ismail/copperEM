@@ -1,6 +1,9 @@
-"""Find the `openEMS` executable: explicit path > EMSOLVER_OPENEMS > remembered setting > PATH.
+"""Find the `openEMS` executable: explicit path > EMSOLVER_OPENEMS > remembered setting > the built-in one > PATH.
 
-A candidate counts only if it exists, is executable and prints an openEMS banner when run. openEMS is GPLv3 and is
+The installers and the portable version carry an openEMS of their own (tools/openems/bundle), in the folder `openems`
+next to the engine's. It comes before PATH, so what is installed on the computer by chance does not change the results; a
+person's own choice (the remembered setting) comes before it, and if that one is gone or broken the built-in one takes
+over. A candidate counts only if it exists, is executable and prints an openEMS banner when run. openEMS is GPLv3 and is
 only ever started as a child process here (spec 6.1)."""
 
 from __future__ import annotations
@@ -26,6 +29,23 @@ _BANNER = re.compile(r"^\W*openEMS\s+(?:32|64)bit\s*--\s*version\s+(\S+)")
 class OpenEms:
     path: Path
     version: str  # the version tag from the banner, e.g. "v0.37.0"
+
+
+def bundled_path() -> Path | None:
+    """Where the installed application has its own openEMS: `<app>/openems/openEMS[.exe]`, beside the frozen engine
+    `<app>/engine/emsolver[.exe]`. None when the engine runs from its source."""
+    if not getattr(sys, "frozen", False):
+        return None
+    name = "openEMS.exe" if sys.platform == "win32" else "openEMS"
+    return Path(sys.executable).resolve().parent.parent / "openems" / name
+
+
+def is_bundled(exe: OpenEms) -> bool:
+    ours = bundled_path()
+    try:
+        return ours is not None and exe.path.samefile(ours)
+    except OSError:
+        return False
 
 
 def settings_dir() -> Path:
@@ -56,10 +76,15 @@ def _read_settings() -> dict:
     return data if isinstance(data, dict) else {}
 
 
-def remember_openems(path: Path) -> None:
-    """Store the path in settings.json (atomic write; other keys kept)."""
+def remember_openems(path: Path | None) -> None:
+    """Store the path in settings.json (atomic write; other keys kept); None forgets the one stored."""
     data = _read_settings()
-    data["openems_path"] = str(path)
+    if path is None:
+        if "openems_path" not in data:
+            return
+        del data["openems_path"]
+    else:
+        data["openems_path"] = str(path)
     d = settings_dir()
     d.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix="settings.", suffix=".tmp", dir=d)
@@ -99,7 +124,8 @@ def _probe(candidate: str | os.PathLike[str] | None) -> OpenEms | None:
 
 
 def locate_openems(path: str | None = None) -> OpenEms | None:
-    """The first candidate in the order explicit path, EMSOLVER_OPENEMS, settings, PATH that works. Never raises."""
+    """The first candidate in the order explicit path, EMSOLVER_OPENEMS, settings, built-in, PATH that works. Never
+    raises."""
     try:
         if path:
             return _probe(path)
@@ -111,6 +137,9 @@ def locate_openems(path: str | None = None) -> OpenEms | None:
             found = _probe(remembered)
             if found:
                 return found
+        found = _probe(bundled_path())
+        if found:
+            return found
         for name in ("openEMS.exe", "openEMS") if sys.platform == "win32" else ("openEMS",):
             found = _probe(shutil.which(name))
             if found:

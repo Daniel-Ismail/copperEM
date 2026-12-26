@@ -38,6 +38,7 @@
     "externalBin": ["binaries/copperem-kicad"],
     "resources": {
       "binaries/engine/": "engine/",
+      "binaries/openems/": "openems/",
       "../../LICENSE.txt": "LICENSE.txt",
       "resources/THIRD_PARTY_NOTICES.txt": "THIRD_PARTY_NOTICES.txt",
       "../kicad-plugin/plugin.json": "kicad-plugin/plugin.json",

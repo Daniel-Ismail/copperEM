@@ -105,6 +105,7 @@ solve and a shapely operation and prints one JSON line with the versions; it exi
 ```bash
 cd app
 npm run build:launcher                           # the KiCad launcher
+# openEMS in src-tauri/binaries/openems: see tools/openems/README.md (the installers are refused without it)
 npm run notices                                  # THIRD_PARTY_NOTICES.txt for this engine (after build:sidecar; else refused)
 npm run tauri build -- --bundles deb,appimage    # Linux: src-tauri/target/release/bundle/{deb,appimage}
 npm run tauri build -- --bundles nsis,msi        # Windows

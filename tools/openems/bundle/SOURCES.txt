@@ -1,0 +1,19 @@
+openEMS 0.37.0, as shipped with CopperEM
+
+openEMS (https://www.openems.de) is a program of its own, by Thorsten Liebig and contributors. It is not part of CopperEM:
+CopperEM starts it for the full-wave check and reads the files it writes. It is free software under the GNU General Public
+License, version 3 or later (COPYING.txt); its libraries CSXCAD and fparser are under the GNU Lesser General Public License,
+version 3 (COPYING.LESSER.txt). You may use, copy, change and pass on this program under those licences, whatever CopperEM's
+own licence says. It comes without any warranty. The licences of the libraries linked into it are in LICENSES.txt.
+
+SOURCE CODE
+  The complete source code, with the scripts that build this program from it, is attached to the CopperEM release that this
+  copy came with, as CopperEM_<version>_openems-sources.tar:
+  https://github.com/Daniel-Ismail/copperEM/releases
+
+  It holds openEMS 0.37.0, CSXCAD 0.7.0 and fparser 4.5.1, and what is linked into the program: VTK 9.3.1, HDF5 1.14.6,
+  CGAL 5.6.2, Boost 1.83.0 and TinyXML 2.6.2. The one change to them (December 2026) is static.patch: static libraries
+  instead of shared ones. To build it, run build.sh; its first lines say how.
+
+YOUR OWN openEMS
+  To run another version, choose it in CopperEM's full-wave section, or replace the program in this folder.

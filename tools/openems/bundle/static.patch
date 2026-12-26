@@ -1,0 +1,36 @@
+diff -ru a/CSXCAD/src/CMakeLists.txt b/CSXCAD/src/CMakeLists.txt
+--- a/CSXCAD/src/CMakeLists.txt
++++ b/CSXCAD/src/CMakeLists.txt
+@@ -89,7 +89,7 @@
+ )
+ 
+ # CSXCAD library
+-add_library( CSXCAD SHARED ${SOURCES} )
++add_library( CSXCAD STATIC ${SOURCES} )
+ 
+ TARGET_LINK_LIBRARIES( CSXCAD
+   ${fparser_LIBRARIES}
+diff -ru a/fparser/CMakeLists.txt b/fparser/CMakeLists.txt
+--- a/fparser/CMakeLists.txt
++++ b/fparser/CMakeLists.txt
+@@ -46,7 +46,7 @@
+ 
+ remove(CMAKE_CXX_FLAGS -Dfparser_EXPORTS)
+ 
+-ADD_LIBRARY(fparser SHARED ${SOURCES})
++ADD_LIBRARY(fparser STATIC ${SOURCES})
+ 
+ set_target_properties(fparser PROPERTIES VERSION ${LIB_VERSION_STRING} SOVERSION ${LIB_VERSION_MAJOR})
+ 
+diff -ru a/openEMS/CMakeLists.txt b/openEMS/CMakeLists.txt
+--- a/openEMS/CMakeLists.txt
++++ b/openEMS/CMakeLists.txt
+@@ -185,7 +185,7 @@
+ 
+ message(STATUS "Sources:"  ${SOURCES})
+ 
+-add_library( openEMS SHARED ${SOURCES})
++add_library( openEMS STATIC ${SOURCES})
+ #ADD_EXECUTABLE( openEMS main.cpp ${SOURCES})
+ set_target_properties(openEMS PROPERTIES VERSION ${LIB_VERSION_STRING} SOVERSION ${LIB_VERSION_MAJOR} )
+ TARGET_LINK_LIBRARIES( openEMS

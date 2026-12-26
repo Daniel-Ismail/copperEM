@@ -7,3 +7,5 @@ export function constraintsHash(root?: string): string
 export function releaseCheck(dir: string, triple: string, root?: string): string | null
 export function constraintPins(text: string, windows: boolean): Record<string, string>
 export function treeHash(folder: string): string
+export function openemsBuildId(root?: string): string
+export function openemsCheck(dir: string, triple: string, root?: string): string | null

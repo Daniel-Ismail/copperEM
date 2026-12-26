@@ -72,14 +72,13 @@ const progress = (p: Partial<FullwaveProgress>) => act(() => {
   })
 })
 
-test('missing openEMS shows install help', async () => {
+test('missing openEMS shows what to do', async () => {
   await setup({}, (f) => { f.openems = { found: false, path: null, version: null } })
   await mount()
   const status = screen.getByLabelText('openEMS status')
   expect(status.textContent).toContain('openEMS not found')
-  const help = screen.getByLabelText('Install openEMS').textContent!
-  expect(help).toContain('Windows: the openEMS release zip')
-  expect(help).toContain('Linux: tools/openems/build.sh')
+  const help = screen.getByLabelText('openEMS help').textContent!
+  expect(help).toContain('install CopperEM again')
   expect(help).toContain('tools/openems/README.md')
   expect(button('Estimate').disabled).toBe(true)
   expect(button('Run').disabled).toBe(true)
@@ -90,8 +89,29 @@ test('missing openEMS shows install help', async () => {
   expect(client.last('pdn.fullwave.locate').params).toEqual({ path: '/opt/openems/bin/openEMS', remember: true })
   expect(status.textContent).toContain('v0.37.0')
   expect(status.textContent).toContain('/opt/openems/bin/openEMS')
-  expect(screen.queryByLabelText('Install openEMS')).toBeNull()
+  expect(screen.queryByLabelText('openEMS help')).toBeNull()
   expect(button('Estimate').disabled).toBe(false)
+})
+
+test('the built-in openEMS needs no setup; another one can be picked, and left again', async () => {
+  const ours = { found: true, path: '/app/openems/openEMS', version: 'v0.37.0', builtin: true, builtin_available: true }
+  await setup({}, (f) => { f.openems = ours })
+  await mount()
+  const status = screen.getByLabelText('openEMS status')
+  expect(status.textContent).toContain('v0.37.0')
+  expect(status.textContent).toContain('built in')
+  expect(status.textContent).not.toContain('/app/openems')
+  expect(screen.queryByLabelText('openEMS help')).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Use built-in' })).toBeNull()
+  expect(button('Estimate').disabled).toBe(false)
+  fw.openems = { found: true, path: '/opt/openems/bin/openEMS', version: 'v0.38.0', builtin: false, builtin_available: true }
+  await click('Change…')
+  expect(client.last('pdn.fullwave.locate').params).toEqual({ path: '/opt/openems/bin/openEMS', remember: true })
+  expect(status.textContent).toContain('/opt/openems/bin/openEMS')
+  fw.openems = ours
+  await click('Use built-in')
+  expect(client.last('pdn.fullwave.locate').params).toEqual({ reset: true })
+  expect(status.textContent).toContain('built in')
 })
 
 test('preset rows show time and labels', async () => {
@@ -537,7 +557,7 @@ test('a Locate… path that is not openEMS keeps the openEMS found', async () =>
   const status = screen.getByLabelText('openEMS status')
   expect(status.textContent).toContain('v0.37.0') // the engine keeps its earlier path, and so does the panel
   expect(status.textContent).toContain('/home/me/notes.txt is not an openEMS executable')
-  expect(screen.queryByLabelText('Install openEMS')).toBeNull()
+  expect(screen.queryByLabelText('openEMS help')).toBeNull()
   expect(button('Estimate').disabled).toBe(false)
 })
 

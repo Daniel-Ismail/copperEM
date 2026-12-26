@@ -31,6 +31,7 @@ describe('licence gate (R53a)', () => {
       { eco: 'python', name: 'c', version: '3.0', license: 'BSD-3-Clause', texts: t('BSD text Y') },
     ])
     expect(out).toContain('THIRD-PARTY NOTICES')
+    expect(out).toContain('_openems-sources.tar') // openEMS is GPL-3.0: the notices say where its source is
     expect(out.match(/MIT text X/g)).toHaveLength(1)
     expect(out).toMatch(/a 1\.0\.0, b 2\.0\.0/)
     expect(out).toContain('BSD text Y')

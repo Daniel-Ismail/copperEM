@@ -60,6 +60,8 @@ KiCad launcher, `npm run build:launcher`): the bundler (and `cargo test` / `taur
   for `--target` cross builds) and the host triple when that is unset. It also refuses a real sidecar whose
   `binaries/engine.manifest.json` (written by the build, never bundled) is missing or whose engine source / constraints
   hashes differ from the working tree (R57), and third-party notices that were written for another engine.
+- openEMS is the resource folder `openems/` (from `binaries/openems/`, built by `tools/openems/bundle`). `build.rs` makes an empty
+  one for development; the release check refuses to bundle without the real one, or one that other scripts built.
 
 ## Windows process job
 

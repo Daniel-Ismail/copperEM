@@ -26,6 +26,7 @@ itself within ten minutes.
 | `CopperEM_<v>_amd64.deb` | Ubuntu 22.04+ and Debian 12+ |
 | `CopperEM_<v>_lgpl-sources.tar.gz` | Source of GEOS and libquadmath, which the engine loads |
 | `CopperEM_<v>_appimage-sources.tar` | Source of the Ubuntu libraries inside the AppImage |
+| `CopperEM_<v>_openems-sources.tar` | Source of openEMS and what is linked into it, with the scripts that build it |
 | `SHA256SUMS.txt` | Checksums of all of the above |
 
 The AppImage is packed twice: linuxdeploy (inside Tauri) strips and re-links the engine's libraries, so
@@ -37,8 +38,8 @@ It does not avoid the SmartScreen warning, because Windows marks files extracted
 
 The same run builds the Microsoft Store package, which is submitted by hand: see [`microsoft-store.md`](microsoft-store.md).
 
-The two source archives are a licence condition (LGPL-2.1 section 4), not a courtesy: keep them on the release as long as the
-installers are there.
+The three source archives are a licence condition (LGPL-2.1 section 4, GPL-3.0 section 6), not a courtesy: keep them on the
+release as long as the installers are there.
 
 ## Why it is built this way
 
@@ -46,6 +47,10 @@ installers are there.
   same source does not start on 22.04 (2.35) or Debian 12 (2.36).
 - **The engine is a folder.** GEOS and libquadmath are LGPL-2.1: a user must be able to run CopperEM with their own build of
   them. In a folder each is a file that can be replaced; inside a one-file executable it is not.
+- **openEMS is inside, as a program of its own** (`openems/` in the installation, built by `tools/openems/bundle/`). People
+  install one thing, and everyone checks with the version our validation cases were recorded with. It is GPL-3.0, so CopperEM
+  only starts it and exchanges files with it, and its licence and source go with it. It is one file without libraries of its
+  own, so it cannot load the engine's, and the engine cannot load its. Its build takes long and is cached by its scripts and pins.
 - **A closed list of native libraries** (`engine/packaging/native-libs.json`). PyInstaller packs whatever the build machine's
   Python links, and on GitHub's runners that included GNU Readline, which is GPL-3.0. An unlisted library fails the build.
 - **Not code-signed yet.** Windows shows a SmartScreen warning. Signing needs a certificate in the owner's name; the build would

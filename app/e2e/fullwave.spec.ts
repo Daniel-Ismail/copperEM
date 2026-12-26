@@ -144,11 +144,10 @@ test.describe('Task 23b: the full-wave check at 1600 x 1000 (device scale 2)', (
     fw.fake.openems = { found: false, path: null, version: null }
     await openCheck(page)
 
-    // not found: the install help; Locate… asks for the path and the engine remembers it
+    // not found: what to do; Locate… asks for the path and the engine remembers it
     const status = page.getByLabel('openEMS status')
     await expect(status).toContainText('openEMS not found')
-    await expect(page.getByLabel('Install openEMS')).toContainText('Windows: the openEMS release zip')
-    await expect(page.getByLabel('Install openEMS')).toContainText('Linux: tools/openems/build.sh')
+    await expect(page.getByLabel('openEMS help')).toContainText('install CopperEM again')
     await expect(fwButton(page, 'Estimate')).toBeDisabled()
     expect(await wrapped(page)).toEqual([])
     fw.fake.openems = { found: true, path: '/opt/openems/bin/openEMS', version: 'v0.37.0' }
@@ -158,7 +157,7 @@ test.describe('Task 23b: the full-wave check at 1600 x 1000 (device scale 2)', (
     await expect(status).toContainText('v0.37.0')
     await expect(status).toContainText('/opt/openems/bin/openEMS')
     expect(fw.sent.filter((s) => s.method === 'pdn.fullwave.locate').at(-1)!.params).toEqual({ path: '/opt/openems/bin/openEMS', remember: true })
-    await expect(page.getByLabel('Install openEMS')).toHaveCount(0)
+    await expect(page.getByLabel('openEMS help')).toHaveCount(0)
 
     // estimate: a row per preset, the default preselected, its labels
     await fwButton(page, 'Estimate').click()

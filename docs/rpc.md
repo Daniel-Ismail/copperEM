@@ -33,7 +33,7 @@ when the cell limit stopped refinement before any such step, and `converged` is 
 | `view3d.scene` | `{board_id, rail, region_mm?: [x0, y0, x1, y1], dc_job_id?}` (waits for a running job) | `{stackup, region_mm, layers, vias, decaps, findings, empty_reason, dc_status, stale_keys: {dc_job_id}, bytes}`: the focused 3D scene of one rail and its `ref_net` in a board region, coloured by the kept DC job `dc_job_id` when given (see "Focused 3D scene" below). Bad `region_mm`: -32602; evicted job: 1004; over 25 MB: 1006 |
 | `pdn.planemap` | `{board_id, rail, f_hz, n?}` | `{f_hz, x0_mm, y0_mm, h_mm, nx, ny, z_ohm: <b64 float32 (ny, nx)>, port_mm, z_port_ohm, maps: [{cavity, x0_mm, y0_mm, h_mm, nx, ny, z_ohm, port_mm, z_port_ohm, ports_mm: [{name, at_mm}]}]}`: \|V\| over the plane per 1 A into the port at `f_hz` (`n` cells across the longer side, default 96, 1 to 1024), on the rail's `plane_model`. `maps` has one map per cavity (the legacy model: one, `cavity` `""`, `ports_mm` `[]`); the top-level fields are those of `maps[0]`. No plane pair: 1001 `no plane pair for <net>/<ref_net>` |
 | `report.export` | `{board_id, rail, dc_job_id, pdn_job_id?, fw_job_id?, path, project_name?, overrides?}` | `{path, verdict, warn_findings}`: writes the sign-off report (one self-contained HTML page, A4 print layout) to `path`. Uses the kept DC result of `dc_job_id` (1004 if it was evicted, as `dc.result`) and the kept PDN job `pdn_job_id` (a `pdn.start` job: its result as `pdn.result` gives it, waited for when still running, nothing solved again; 1004 if it was evicted, -32602 if unknown, of another board or of a rail whose settings differ, as `dc_job_id`). Without `pdn_job_id` it runs the PDN of `rail` as `pdn.run` does (on its `plane_model`) and keeps no job. `verdict` is `PASS`, `FAIL` or `NOT SIGNED OFF`; `warn_findings` counts the findings of severity `warn`. `overrides` are the project's class overrides (`{net: cls}`, default none): the rail net's class is confirmed only by an override. `project_name` defaults to the board file's name without extension. With `fw_job_id` (a kept full-wave check) the PDN result is the one with that check applied, as `pdn.result` with `fw_job_id` gives it: the report's full-wave section names which engine set each part of the sign-off curve (spec §7.3) |
-| `pdn.fullwave.locate` | `{path?, remember?: bool}` | `{found, path, version}`: finds openEMS (see "Full-wave check" below) |
+| `pdn.fullwave.locate` | `{path?, remember?: bool, reset?: bool}` | `{found, path, version, builtin, builtin_available}`: finds openEMS (see "Full-wave check" below) |
 | `pdn.fullwave.estimate` | `{job_id, mode: "quick"\|"full", region_mm?, time_limit_s?}` (waits for the PDN job; may take a minute the first time) | `{job_id, mode, time_limit_s, default, why, presets: [<row>], cells, steps, runs, seconds, f_lo_hz, cached_runs}`: the check's estimate per mesh preset and the preselected one |
 | `pdn.fullwave.run` | `{job_id, mode, preset?, time_limit_s?, region_mm?}` | `{fw_job_id}`, then `pdn.fullwave.progress` notifications `{fw_job_id, preset, phase, run, runs, excite, step, steps, eta_s, cached}`. One check at a time per engine: a second is -32602 `a full-wave check is already running (<fw_job_id>): ...` |
 | `pdn.fullwave.cancel` | `{fw_job_id}` | `{cancelled}`: true when the check was still running (its result is then the error 1008 `cancelled`), false when it had finished. Answered at once, never queued behind other requests |
@@ -296,13 +296,15 @@ and `fullwave` (`null`). They appear only for model `"2d"`: an entry without `pl
 ### Full-wave check (`pdn.fullwave.*`, spec §6.4-§6.7, §7.3)
 
 An on-demand openEMS check of a kept PDN job's rail (a `pdn.start` job on the plane model, `model` `"2d"`; a
-legacy-model job or one whose board was closed is -32602) on the same ports, run as a background job. openEMS is an
-external program, started as a child process (never linked); a check runs it on every core the engine may use
+legacy-model job or one whose board was closed is -32602) on the same ports, run as a background job. openEMS is a
+program of its own, started as a child process (never linked); a check runs it on every core the engine may use
 (`os.sched_getaffinity`, else the CPU count), for its set-ups, its timing of openEMS and its runs.
 
-`pdn.fullwave.locate {path?, remember?}`: finds openEMS: `path` when given, else the path this engine was given before,
-else `EMSOLVER_OPENEMS`, the remembered setting, `PATH`. A candidate counts only if it runs and prints openEMS's banner.
-`{found: true, path (absolute), version (e.g. "v0.37.0")}`, or `{found: false, path: null, version: null}`. A `path`
+`pdn.fullwave.locate {path?, remember?, reset?}`: finds openEMS: `path` when given, else the path this engine was given
+before, else `EMSOLVER_OPENEMS`, the remembered setting, the one installed with CopperEM (`openems/` beside `engine/`),
+`PATH`. A candidate counts only if it runs and prints openEMS's banner. `{found: true, path (absolute), version (e.g.
+"v0.37.0"), builtin, builtin_available}`, or the same with `found: false` and `path` and `version` null; `builtin` is true
+when the one found is the one installed with CopperEM, `builtin_available` when there is such a one. `reset: true` (alone) forgets the path given and the one remembered. A `path`
 that is found is the one this engine checks with from then on; with `remember: true` the path found is stored in the
 settings file (`copperem/settings.json` under `XDG_CONFIG_HOME` or `~/.config`; `%APPDATA%` on Windows) for the next
 engine (a path not found is never stored). `path` not a non-empty string or `remember` not a boolean: -32602; the
