@@ -1,6 +1,7 @@
 // What CopperEM sends to KiCad from its results: the vias with the most current, and marker labels for findings.
+import { encodeF32, type DcResult } from '../engine/decode'
 import type { DcVia, Finding } from '../engine/types'
-import type { Marker } from './types'
+import type { KicadMap, Marker } from './types'
 
 export const TOP_VIAS = 10
 const LABEL_MAX = 200 // docs/rpc.md: `label` is at most 200 characters
@@ -23,6 +24,31 @@ export function markerLabel(f: Pick<Finding, 'id' | 'value'>): string {
 }
 
 /** One marker per finding that has a board position. */
+/**
+ * The drop map of `layer` for KiCad, on one scale for every layer (0 to the rail's largest drop), with a ring at each
+ * finding of that layer (or of none). Null where the rail has no copper on the layer.
+ */
+export function kicadMapOf(r: DcResult, layer: string, sha256: string): KicadMap | null {
+  const i = r.grid.layers.indexOf(layer), drop = r.drop[i]
+  if (!drop || !drop.some(Number.isFinite)) return null
+  const { x0_mm, y0_mm, h_mm, nx, ny } = r.grid
+  const rings = r.findings.flatMap((f) => (f.at_mm && f.severity !== 'info' && (f.layer === null || f.layer === layer) ? [f.at_mm] : []))
+  return { x0_mm, y0_mm, h_mm, nx, ny, drop_mv: encodeF32(drop), vmax_mv: mapScale(r), sha256, rings_mm: rings }
+}
+
+/** The top of the maps' scale (mV): the largest drop on any layer. */
+export function mapScale(r: DcResult): number {
+  let v = 0
+  for (const d of r.drop) for (const x of d) if (x > v) v = x
+  return v || 1
+}
+
+/** The layers the rail has copper on, the one with the most copper first (its map says the most). */
+export function mapLayers(r: DcResult): string[] {
+  const cells = r.drop.map((d) => d.reduce((n, x) => n + (Number.isFinite(x) ? 1 : 0), 0))
+  return r.grid.layers.map((l, i) => ({ l, n: cells[i] ?? 0 })).filter((x) => x.n > 0).sort((a, b) => b.n - a.n).map((x) => x.l)
+}
+
 export function markersOf(findings: readonly Finding[]): Marker[] {
   return findings.flatMap(f => (f.at_mm ? [{ label: markerLabel(f), at_mm: [f.at_mm[0], f.at_mm[1]] as [number, number] }] : []))
 }

@@ -17,7 +17,7 @@ import { mark3d } from '../view3d/perf'
 import { LinkClient, LinkError, REFILL_TIMEOUT_MS, SNAPSHOT_TIMEOUT_MS } from '../link/client'
 import { samePath } from '../link/paths'
 import type { LinkSlice, LinkSelectionNote } from '../link/types'
-import { markersOf, topVias } from '../link/kicadItems'
+import { kicadMapOf, mapLayers, markersOf, topVias } from '../link/kicadItems'
 import { emptyRequest, emptySelection, fromKicad, indexFor, sameSelection, toKicad } from '../link/crossprobe'
 
 export type { DcResult, Scene3D }
@@ -249,6 +249,16 @@ export interface AppState extends FullwaveActions {
   /** Draw a marker per positioned finding of the active rail on User.Comments (a user's menu item). */
   placeMarkers(): Promise<void>
   clearMarkers(): Promise<void>
+  /** The small window beside KiCad's layout (KiCad's button opens it) instead of the workbench. */
+  kicadPanel: boolean
+  setKicadPanel(on: boolean): void
+  /** The layer whose voltage-drop map is drawn in KiCad, and what to tell the user about the map. */
+  kicadMap: { layer: string | null; note: string | null }
+  /** Solves KiCad's board as it is now, keeps the rails beside the board, and draws the map on the layout. */
+  runInKicad(): Promise<void>
+  /** Draws the active rail's map of `layer` (default: the layer with the most of its copper) in KiCad. */
+  showKicadMap(layer?: string): Promise<void>
+  clearKicadMap(note?: string): Promise<void>
   dismissNotice(): void
   refreshPlugin(): Promise<void>
   removePlugin(): Promise<void>
@@ -521,6 +531,8 @@ function worstLoad(v: Record<string, number>): { load: string; v: number } | nul
   for (const [load, x] of Object.entries(v)) if (w === null || x > w.v) w = { load, v: x }
   return w
 }
+
+const MAP_STALE = 'The board or the rail changed since the last run, so the map was removed. Run again.'
 
 export function createAppStore(initialClient: EngineClient, platform: Platform): AppStore {
   let client = initialClient
@@ -1099,6 +1111,29 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         pluginErr = msg(e)
         set({ plugin: { desktop: true, installed: null } })
       }
+    }
+
+    // ---- the small window beside KiCad --------------------------------------------------------------------------------
+    let mapSeq = 0 // the newest draw or clear: an answer of an older draw says nothing about what is on the board
+    const projectBeside = (board: string) => board.replace(/\.kicad_pcb$/i, '') + '.project.toml'
+    /** KiCad's board with the rails kept beside it, when that file is there and is of this board; else the board alone. */
+    const openBesideBoard = async (board: string) => {
+      const path = projectBeside(board)
+      let info: Awaited<ReturnType<typeof readProject>> | null = null
+      try { info = await readProject(path) } catch (e) { log('info', `No rails kept for this board yet (${msg(e)})`) }
+      if (info && samePath(info.board_path, board)) await get().openProject(path)
+      else await get().openBoard(board)
+    }
+    const readProject = (path: string) => call(() => client.call('project.open', { path }))
+    /** After a run in the small window: the rails go beside the board. A file already there is never overwritten unseen. */
+    const keepRailsBesideBoard = async () => {
+      const p = get().project
+      if (!p?.dirty || !p.rails.some(r => r.net) || !p.liveSourcePath) return
+      if (p.path) { await get().saveProject().catch(() => { /* logged; still unsaved */ }); return }
+      try {
+        const r = await call(() => client.call('project.save', { path: projectBeside(p.liveSourcePath!), board: p.liveSourcePath!, rails: p.rails, overrides: p.overrides, create: true }))
+        set(s => (s.project && s.project.rails === p.rails && s.project.overrides === p.overrides ? { project: { ...s.project, path: r.path, dirty: false } } : {}))
+      } catch (e) { log('warn', `The rails were not kept beside the board: ${msg(e)}`) }
     }
 
     const wireBoard = (b: { name: string; path: string | null } | null | undefined) => (b ? { name: b.name, path: b.path } : undefined)
@@ -1769,6 +1804,49 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         try { const r = await c.clearMarkers(); log('info', `Removed ${r.removed} marker item${r.removed === 1 ? '' : 's'} from KiCad`) }
         catch (e) { log('error', `Clear markers in KiCad failed: ${msg(e)}`) }
       },
+      kicadPanel: false,
+      setKicadPanel: on => set({ kicadPanel: on }),
+      kicadMap: { layer: null, note: null },
+      async runInKicad() {
+        if (get().running || !linkClient) return
+        await get().clearKicadMap()
+        await get().solveLive()
+        await keepRailsBesideBoard()
+        await get().showKicadMap()
+      },
+      async showKicadMap(layer) {
+        const c = kicadReady(), { dc, geometry } = get()
+        const r = dc.result
+        if (!c || !r || !dc.live || dc.forGeometry !== geometry) return
+        if (dc.stale || dc.live.stale) { set({ kicadMap: { layer: null, note: MAP_STALE } }); return }
+        const l = layer ?? mapLayers(r)[0]
+        const map = l === undefined ? null : kicadMapOf(r, l, dc.live.sha256)
+        if (!map) return
+        const seq = ++mapSeq
+        try {
+          const { shown } = await c.showMap(map)
+          if (seq !== mapSeq) return
+          if (!shown) { markLiveStale(); await get().clearKicadMap(MAP_STALE); return }
+          set({ kicadMap: { layer: l, note: null } })
+          // an edit or another rail while it was drawn: this map is not the shown result's any more
+          if (get().dc.result !== r || get().dc.stale || get().dc.live?.stale) await get().clearKicadMap(MAP_STALE)
+        } catch (e) {
+          log('error', `The map was not drawn in KiCad: ${msg(e)}`)
+          if (seq === mapSeq) set(s => ({ kicadMap: { ...s.kicadMap, note: `The map was not drawn in KiCad: ${msg(e)}` } }))
+        }
+      },
+      async clearKicadMap(note) {
+        const c = linkClient
+        mapSeq++
+        if (!c || get().link.state !== 'linked') { set({ kicadMap: { layer: null, note: note ?? null } }); return }
+        try {
+          await c.clearMap()
+          set({ kicadMap: { layer: null, note: note ?? null } })
+        } catch (e) {
+          log('error', `The map was not removed from KiCad: ${msg(e)}`)
+          set(s => ({ kicadMap: { ...s.kicadMap, note: `The map is still in KiCad: ${msg(e)}` } }))
+        }
+      },
       dismissNotice: () => set({ notice: null }),
       refreshPlugin: () => (platform.kicad ? refreshPlugin() : Promise.resolve(void set({ plugin: { desktop: false, installed: [] } }))),
       async removePlugin() {
@@ -1863,9 +1941,11 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         const kb = raw.state === 'linked' ? raw.board : undefined
         if (!kb) return
         if (kb.path === null) { log('info', 'KiCad board is not saved yet: use Solve live board'); return }
+        if (get().kicadPanel) await get().clearKicadMap() // a map left by an earlier window
         if (!otherBoard() && get().project) return
         // Unsaved changes are asked about first; Cancel (or a failed Save) keeps this board, and so does having no way to ask.
         if (!(closeGuard ? await closeGuard() : !get().project?.dirty)) return
+        try { if (get().kicadPanel) { await openBesideBoard(kb.path); return } } catch { return }
         try { await get().openBoard(kb.path) } catch { /* openBoard logged it; the link says another board is open */ }
       },
       async restartEngine(newClient) {
@@ -1920,6 +2000,10 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
     if (s.project !== prev.project) republishLink()
     crossProbeHook(s, prev)
     liveHook(s, prev)
+    // a map never outlives the result it shows: an edit, a changed board or another rail takes it off the layout
+    if (s.kicadMap.layer !== null && s.dc !== prev.dc && (s.dc.result !== prev.dc.result || s.dc.stale || s.dc.live?.stale)) {
+      void s.clearKicadMap(s.dc.stale || s.dc.live?.stale ? MAP_STALE : undefined)
+    }
     syncHook(s, prev)
   })
   return store

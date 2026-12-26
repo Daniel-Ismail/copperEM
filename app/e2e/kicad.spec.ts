@@ -1,11 +1,11 @@
-import { test, expect, type Page } from '@playwright/test'
-import { execFile, spawn, type ChildProcess } from 'node:child_process'
+import { test, expect } from '@playwright/test'
+import type { ChildProcess } from 'node:child_process'
 import { copyFile, mkdtemp, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { promisify } from 'node:util'
 import { settle } from './helpers'
+import { helper, startRig, state, stopRig, type KicadItem, type Rig } from './kicadRig'
 import { shot } from './shots'
 
 // The app in Chrome, the dev bridge (`/link` runs `emsolver link`) and real KiCad 10.0.9 in the rig (tools/kicad-rig), driven
@@ -17,56 +17,9 @@ import { shot } from './shots'
 const RIG = process.env.EMSOLVER_KICAD_RIG === '1'
 test.skip(!RIG, 'needs the real KiCad rig (set EMSOLVER_KICAD_RIG=1)')
 
-const APP = fileURLToPath(new URL('..', import.meta.url))
-const PY = process.env.EMSOLVER_PY
-  || path.join(APP, '..', '.venv', process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python')
-const HELPER = fileURLToPath(new URL('./kicadHelper.py', import.meta.url))
 const DEMO10 = fileURLToPath(new URL('../../examples/demo-kicad10/', import.meta.url))
 const SHOTS = fileURLToPath(new URL('../test-results/shots/', import.meta.url))
 const VERSION = '10.0.9'
-
-interface Rig { socket: string; display: string; board: string }
-interface KicadItem { uuid: string; kind: string; ref?: string }
-
-/** One kicadHelper.py subcommand; its JSON answer. */
-async function helper<T>(...args: string[]): Promise<T> {
-  const { stdout } = await promisify(execFile)(PY, [HELPER, ...args], { timeout: 60_000 })
-  return JSON.parse(stdout) as T
-}
-
-/** Starts the rig on `board` (its folder mounted at its own path, so KiCad's board path is the app's) and waits for its API. */
-function startRig(board: string): Promise<{ proc: ChildProcess; rig: Rig }> {
-  return new Promise((resolve, reject) => {
-    const proc = spawn(PY, [HELPER, 'rig', board], { stdio: ['pipe', 'pipe', 'inherit'] })
-    let buf = ''
-    const fail = (why: string) => { proc.kill(); reject(new Error(why)) }
-    const timer = setTimeout(() => fail('the KiCad rig was not ready within 300 s'), 300_000)
-    proc.on('exit', (code) => { clearTimeout(timer); reject(new Error(`the KiCad rig exited (${code}) before it was ready`)) })
-    proc.stdout!.setEncoding('utf8')
-    proc.stdout!.on('data', (chunk: string) => {
-      buf += chunk
-      const nl = buf.indexOf('\n')
-      if (nl < 0) return
-      clearTimeout(timer)
-      try { resolve({ proc, rig: JSON.parse(buf.slice(0, nl)) as Rig }) } catch (e) { fail(`the KiCad rig said ${buf.slice(0, nl)}`) }
-    })
-  })
-}
-
-/** Closes the rig's stdin (it stops KiCad and exits), or kills it after 90 s. */
-function stopRig(proc: ChildProcess): Promise<void> {
-  return new Promise((resolve) => {
-    if (proc.exitCode !== null) return resolve()
-    const t = setTimeout(() => { proc.kill('SIGTERM'); resolve() }, 90_000)
-    proc.on('exit', () => { clearTimeout(t); resolve() })
-    proc.stdin!.end()
-  })
-}
-
-/** The app's store state, read in the page (DEV builds expose it as `window.__emsolver`). */
-function state<T>(page: Page, read: (s: any) => T): Promise<T> {
-  return page.evaluate(`(${read.toString()})(window.__emsolver.store.getState())`) as Promise<T>
-}
 
 let dir = ''
 let rigProc: ChildProcess | undefined
@@ -98,7 +51,9 @@ test('linked to real KiCad: status, Select in KiCad, KiCad selection, Solve live
   expect(rig.board).toBe(board) // KiCad sees the board at the path the app opens
 
   // 1. The link: `?kicad=<socket>` is the browser's hand-off. With no project open the hand-off opens KiCad's board.
+  // It opens the small window (kicad-panel.spec.ts); this spec is about the workbench.
   await page.goto(`/?kicad=${encodeURIComponent(rig.socket)}`)
+  await page.getByRole('button', { name: 'Full window' }).click({ timeout: 60_000 })
   const status = page.locator('[data-field="kicad"]')
   await expect(status).toHaveText(`KiCad link: KiCad ${VERSION} · demo.kicad_pcb`, { timeout: 90_000 })
   await page.waitForFunction((b) => {

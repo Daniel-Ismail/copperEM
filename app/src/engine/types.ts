@@ -610,7 +610,7 @@ export interface Methods {
   'board.close': { params: { board_id: string }; result: { closed: boolean } }
   'project.open': { params: { path: string }; result: ProjectInfo }
   'project.save': {
-    params: { path: string; board: string; rails: Rail[]; overrides: Record<string, NetClass>; view3d?: View3dWire | null }
+    params: { path: string; board: string; rails: Rail[]; overrides: Record<string, NetClass>; view3d?: View3dWire | null; /** fail when the file exists */ create?: boolean }
     result: { path: string; sha256: string }
   }
   'board.geometry': { params: { board_id: string; layer: string }; result: LayerGeometry }

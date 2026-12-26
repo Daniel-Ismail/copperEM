@@ -10,6 +10,8 @@ that sends none.
   select-footprint <socket> <ref> clear KiCad's selection and select footprint <ref>: {"uuid"}
   move-track <socket> [<dx_mm>]   move KiCad's first track by dx_mm (default 0.1) in x, an edit only this rig makes:
                                   {"uuid", "dx_mm"}
+  maps <socket>                   CopperEM's view of the board: {"images", "visible", "layers"} (the reference images on
+                                  the board; how many of its layers are visible, and how many it has)
   screenshot <display> <png>      the rig's X screen to <png>: {"path"}
 """
 
@@ -90,6 +92,13 @@ def cmd_move_track(socket: str, dx_mm: str = "0.1") -> None:
     _out({"uuid": track.id.value, "dx_mm": float(dx_mm)})
 
 
+def cmd_maps(socket: str) -> None:
+    board = _board(socket)
+    enabled = set(board.get_enabled_layers())
+    _out({"images": len(board.get_reference_images()), "visible": len(enabled & set(board.get_visible_layers())),
+          "layers": len(enabled)})
+
+
 def cmd_screenshot(display: str, png: str) -> None:
     Path(png).parent.mkdir(parents=True, exist_ok=True)
     subprocess.run(["import", "-display", display, "-window", "root", png], check=True, capture_output=True, timeout=60)
@@ -97,7 +106,7 @@ def cmd_screenshot(display: str, png: str) -> None:
 
 
 COMMANDS = {"rig": cmd_rig, "selection": cmd_selection, "select-footprint": cmd_select_footprint,
-            "move-track": cmd_move_track, "screenshot": cmd_screenshot}
+            "move-track": cmd_move_track, "maps": cmd_maps, "screenshot": cmd_screenshot}
 
 if __name__ == "__main__":
     if len(sys.argv) < 2 or sys.argv[1] not in COMMANDS:

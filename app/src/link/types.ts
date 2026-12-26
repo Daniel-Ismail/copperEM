@@ -19,6 +19,12 @@ export interface LinkStackupLayer {
 }
 export interface Marker { label: string; at_mm: [number, number]; r_mm?: number }
 
+/** One layer's voltage-drop map for KiCad: `drop_mv` is base64 float32 (ny, nx), `sha256` the board it was solved on. */
+export interface KicadMap {
+  x0_mm: number; y0_mm: number; h_mm: number; nx: number; ny: number; drop_mv: string; vmax_mv: number; sha256: string
+  rings_mm: [number, number][]
+}
+
 export interface LinkMethods {
   'link.connect': { params: { socket: string }; result: LinkConnect }
   'link.status': { params: Record<string, never>; result: LinkStatus }
@@ -32,6 +38,8 @@ export interface LinkMethods {
   'link.stackup': { params: Record<string, never>; result: { layers: LinkStackupLayer[] } }
   'link.markers.place': { params: { markers: Marker[] }; result: { placed: number } }
   'link.markers.clear': { params: Record<string, never>; result: { removed: number } }
+  'link.map.show': { params: KicadMap; result: { shown: boolean } }
+  'link.map.clear': { params: Record<string, never>; result: { removed: number } }
 }
 
 export type LinkState = 'off' | 'connecting' | 'linked' | 'other-board' | 'lost' | 'unsupported'

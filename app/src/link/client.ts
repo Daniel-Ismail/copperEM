@@ -4,7 +4,7 @@ import { RpcCore } from '../engine/jsonrpc'
 import type { Transport } from '../engine/transport'
 import type { LogLine } from '../engine/types'
 import type {
-  LinkConnect, LinkMethods, LinkSelectionNote, LinkSnapshot, LinkStateNote, LinkStatus, Marker, SelectRequest, LinkStackupLayer,
+  KicadMap, LinkConnect, LinkMethods, LinkSelectionNote, LinkSnapshot, LinkStateNote, LinkStatus, Marker, SelectRequest, LinkStackupLayer,
 } from './types'
 
 /** An error response of the link: 2001 to 2007 (docs/rpc.md), -32602 for bad parameters; -1 the link process stopped, -2 a timeout. */
@@ -55,6 +55,9 @@ export class LinkClient {
   refill() { return this.call('link.refill', NONE, { timeoutMs: REFILL_TIMEOUT_MS }) }
   netclasses() { return this.call('link.netclasses', NONE) }
   stackup(): Promise<{ layers: LinkStackupLayer[] }> { return this.call('link.stackup', NONE) }
+  /** `shown: false`: KiCad's board is no longer the one that was solved, and nothing was drawn. */
+  showMap(map: KicadMap) { return this.call('link.map.show', map, { timeoutMs: SNAPSHOT_TIMEOUT_MS }) }
+  clearMap() { return this.call('link.map.clear', NONE) }
   placeMarkers(markers: Marker[]) { return this.call('link.markers.place', { markers }) }
   clearMarkers() { return this.call('link.markers.clear', NONE) }
 

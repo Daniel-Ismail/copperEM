@@ -25,7 +25,7 @@ export function RailSetupDialog() {
 function Dialog() {
   const store = useAppStore()
   const titleId = useId()
-  const { rails, running } = useApp(useShallow((s) => ({ rails: s.project!.rails, running: s.running !== null })))
+  const { rails, running, panel } = useApp(useShallow((s) => ({ rails: s.project!.rails, running: s.running !== null, panel: s.kicadPanel })))
   const [found, setFound] = useState<RailSuggestions | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [drafts, setDrafts] = useState<Record<string, RailDraft>>({})
@@ -90,7 +90,7 @@ function Dialog() {
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '10px 14px', borderTop: '1px solid var(--line)' }}>
           <div role="status" aria-label="Setup progress" style={{ ...(started.length ? warn : help), flex: '1 1 0', minWidth: 0 }}>
             {started.length ? `Not finished, will not be added: ${started.map((s) => `${short(s.net)} (needs ${missing(s, drafts[s.net]).join(', ')})`).join('; ')}`
-              : ready.length ? 'Next: press Run all in Analysis setup.' : 'Enter a current for every ticked part of a rail to add it.'}
+              : ready.length ? (panel ? 'Next: press Run.' : 'Next: press Run all in Analysis setup.') : 'Enter a current for every ticked part of a rail to add it.'}
           </div>
           <button type="button" className="btn" onClick={close}>Cancel</button>
           <button type="button" className="btn" disabled={!ready.length || running} onClick={add}
