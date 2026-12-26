@@ -10,7 +10,7 @@
 // falls back to the host triple from `rustc -vV`; the engine's manifest must name the same triple.
 //
 //   node scripts/dev-sidecar.mjs                 write the shim (unix; skipped when a real binary is already there)
-//   node scripts/dev-sidecar.mjs --check-release fail when the engine is missing, stale or the shim
+//   node scripts/dev-sidecar.mjs --check-release fail when the engine or openEMS is missing or stale, or the engine the shim
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
@@ -106,6 +106,28 @@ export function constraintPins(text, windows) {
   return pins
 }
 
+/** What the openEMS in the installers is built from: sha256 over the pins and the build scripts, the same digest as
+ *  tools/openems/bundle/build.sh writes into BUILD.txt beside the program. */
+export function openemsBuildId(root = repoRoot) {
+  const files = ['sources.sh', 'build.sh', 'static.patch', 'utf8.manifest'].map((f) => readFileSync(join(root, 'tools', 'openems', 'bundle', f)))
+  return sha256(Buffer.concat(files))
+}
+
+/** A refusal message, or null when `<dir>/openems` holds the openEMS for `triple` that this tree's scripts build, with its
+ *  licences (GPL-3.0 asks for them beside the program). */
+export function openemsCheck(dir, triple, root = repoRoot) {
+  const windows = triple.includes('windows')
+  const p = join(dir, 'openems', windows ? 'openEMS.exe' : 'openEMS')
+  const build = `build it with tools/openems/bundle/build.sh ${windows ? 'windows' : 'linux'}`
+  if (!existsSync(p)) return `release bundle refused: ${p} is missing (${build})`
+  if (readFileSync(p).subarray(0, 4).toString('latin1').startsWith('MZ') !== windows) return `release bundle refused: ${p} is not a program for ${triple} (${build})`
+  for (const f of ['COPYING.txt', 'COPYING.LESSER.txt', 'LICENSES.txt', 'README.txt', 'BUILD.txt']) {
+    if (!existsSync(join(dir, 'openems', f))) return `release bundle refused: openEMS comes without its ${f} (${build})`
+  }
+  if (readFileSync(join(dir, 'openems', 'BUILD.txt'), 'utf8').trim() !== openemsBuildId(root)) return `release bundle refused: ${p} was built by other scripts than tools/openems/bundle has now (${build})`
+  return null
+}
+
 /** A refusal message, or null when the sidecar for `triple` is a real binary built from this tree (R57). */
 export function releaseCheck(dir, triple, root = repoRoot) {
   const p = sidecarPath(dir, triple)
@@ -136,7 +158,7 @@ export function releaseCheck(dir, triple, root = repoRoot) {
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   if (process.argv.includes('--check-release')) {
-    const refusal = releaseCheck(bin, targetTriple())
+    const refusal = releaseCheck(bin, targetTriple()) ?? openemsCheck(bin, targetTriple())
     if (refusal) { console.error(refusal); process.exit(1) }
   } else {
     if (process.platform === 'win32') { console.error('the dev shim is unix-only; build the real sidecar with engine/packaging/build_sidecar.py'); process.exit(1) }

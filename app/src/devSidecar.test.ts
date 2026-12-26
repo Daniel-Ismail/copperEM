@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { ENGINE_LINE } from '../scripts/notices.mjs'
-import { MARKER, constraintPins, constraintsHash, manifestPath, releaseCheck, sidecarPath, sourceHash, targetTriple, treeHash } from '../scripts/dev-sidecar.mjs'
+import { MARKER, constraintPins, constraintsHash, manifestPath, openemsBuildId, openemsCheck, releaseCheck, sidecarPath, sourceHash, targetTriple, treeHash } from '../scripts/dev-sidecar.mjs'
 
 describe('dev sidecar release check (R53b)', () => {
   it('uses TAURI_ENV_TARGET_TRIPLE when set and the host triple otherwise', () => {
@@ -62,6 +62,27 @@ describe('dev sidecar release check (R53b)', () => {
   it('hashes the frozen folder exactly like build_sidecar.py', () => {
     const { dir } = repo()
     expect(treeHash(join(dir, 'engine'))).toBe('b43d6c55fd47d27d04d9e0e633dc962aef438e6f8cd92da185be938567221eef')
+  })
+
+  it('refuses installers without openEMS, with one for another system or an outdated one, or without its licences', () => {
+    const { root, dir } = repo()
+    const scripts = join(root, 'tools', 'openems', 'bundle')
+    mkdirSync(scripts, { recursive: true })
+    for (const f of ['sources.sh', 'build.sh', 'static.patch', 'utf8.manifest']) writeFileSync(join(scripts, f), f)
+    expect(openemsCheck(dir, T, root)).toMatch(/openEMS is missing/)
+    const place = join(dir, 'openems')
+    mkdirSync(place)
+    writeFileSync(join(place, 'openEMS'), ELF)
+    for (const f of ['COPYING.txt', 'COPYING.LESSER.txt', 'LICENSES.txt', 'README.txt']) {
+      expect(openemsCheck(dir, T, root)).toContain(f)
+      writeFileSync(join(place, f), 'text')
+    }
+    writeFileSync(join(place, 'BUILD.txt'), `${openemsBuildId(root)}\n`)
+    expect(openemsCheck(dir, T, root)).toBeNull()
+    writeFileSync(join(place, 'openEMS.exe'), ELF)
+    expect(openemsCheck(dir, 'x86_64-pc-windows-msvc', root)).toMatch(/not a program for/)
+    writeFileSync(join(scripts, 'build.sh'), 'changed')
+    expect(openemsCheck(dir, T, root)).toMatch(/built by other scripts/)
   })
 
   it('refuses a missing sidecar and the dev shim', () => {

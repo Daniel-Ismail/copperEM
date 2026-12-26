@@ -71,6 +71,17 @@ function lgplSection(entries) {
     'release as CopperEM_<version>_appimage-sources.tar.', '']
 }
 
+/** openEMS is not part of CopperEM's program: it is started as one of its own, under its own licence (GPL-3.0), and its folder
+ *  carries the texts and says where the source is (tools/openems/bundle). */
+const OPENEMS = ['OPENEMS, A SEPARATE PROGRAM', '',
+  'The folder "openems" of the installation holds openEMS 0.37.0 (https://www.openems.de), a program of its own by Thorsten Liebig',
+  'and contributors. CopperEM starts it for the full-wave check and reads the files it writes; no part of it is linked into',
+  'CopperEM. It is free software under the GNU General Public License, version 3 or later, and you may use, copy, change and pass it',
+  "on under that licence, whatever CopperEM's own licence says. The licence, those of the libraries linked into it, and how to get",
+  'and build the source are in that folder (README.txt, COPYING.txt, COPYING.LESSER.txt, LICENSES.txt). The complete source code is',
+  'attached to every CopperEM release as CopperEM_<version>_openems-sources.tar:',
+  'https://github.com/Daniel-Ismail/copperEM/releases', '']
+
 /** `engineHash`: the frozen engine's tree_sha256 (engine.manifest.json), when there is one. */
 export function renderNotices(entries, engineHash) {
   const byHash = new Map()
@@ -84,7 +95,7 @@ export function renderNotices(entries, engineHash) {
     }
   }
   const out = ['THIRD-PARTY NOTICES', '', 'CopperEM includes the software below. Each component keeps its own licence.', '',
-    ...(engineHash ? [`${ENGINE_LINE}${engineHash}`, ''] : []), ...lgplSection(entries),
+    ...(engineHash ? [`${ENGINE_LINE}${engineHash}`, ''] : []), ...OPENEMS, ...lgplSection(entries),
     'COMPONENTS', '',
     'The source code of every Rust crate, the MPL-2.0 ones included, is at https://crates.io/crates/<name>/<version>; all are unmodified.', '']
   for (const eco of ['crate', 'npm', 'python', 'native', 'runtime']) {

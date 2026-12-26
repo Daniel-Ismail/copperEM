@@ -23,11 +23,15 @@ case "$file" in
   *) echo "not an installer: $file" >&2; exit 2 ;;
 esac
 
-for f in LICENSE.txt THIRD_PARTY_NOTICES.txt; do
+for f in LICENSE.txt THIRD_PARTY_NOTICES.txt openems/COPYING.txt openems/README.txt; do
   [ -s "$(dirname "$engine")/../$f" ] || { echo "smoke: $f was not installed" >&2; exit 1; }
 done
-"$engine" selftest
+selftest=$("$engine" selftest) || { echo "$selftest"; echo "smoke: the engine self-test failed" >&2; exit 1; }
+echo "$selftest"
 echo "smoke: engine self-test passed"
+# The self-test runs a small field simulation with the openEMS that was installed with CopperEM, and leaves it out if there is none.
+[[ $selftest == *'"openems": {"ok": true}'* ]] || { echo "smoke: the engine did not find the openEMS installed with it" >&2; exit 1; }
+echo "smoke: the built-in openEMS ran a simulation"
 
 log=$(mktemp)
 export WEBKIT_DISABLE_COMPOSITING_MODE=1 LIBGL_ALWAYS_SOFTWARE=1 NO_AT_BRIDGE=1

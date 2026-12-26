@@ -3,3 +3,5 @@
 app/kicad-plugin/plugin.json -text
 app/kicad-plugin/schema/api.v1.schema.json -text
 tools/fasthenry/windows/*.json -text
+# their hash says which openEMS an installer may hold (app/scripts/dev-sidecar.mjs openemsBuildId)
+tools/openems/bundle/* -text

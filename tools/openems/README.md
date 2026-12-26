@@ -6,9 +6,25 @@ ports as the 2D plane solver, and compares the two. The solver is [openEMS](http
 ## Licence boundary
 
 openEMS is GPLv3 and CSXCAD is LGPLv3. CopperEM never imports or links them and contains no openEMS source: it writes
-the simulation XML itself, starts the `openEMS` executable as a child process and reads its output files. The CopperEM
-application does not ship openEMS; users install it themselves and CopperEM finds it (below). `build.sh` here only
-builds the upstream project, unmodified, at a pinned commit.
+the simulation XML itself, starts the `openEMS` executable as a child process and reads its output files.
+
+The installers and the portable versions carry an openEMS, so nobody has to install one. It is a separate program in a folder
+of its own (`openems/`), with its licences and a note on where its source is; every release has that source attached.
+
+## The one in the installers: `bundle/`
+
+```
+tools/openems/bundle/sources.sh /tmp/openems-sources       # downloads the pinned sources (350 MB)
+/tmp/openems-sources/build.sh linux   /tmp/openems-sources app/src-tauri/binaries/openems
+/tmp/openems-sources/build.sh windows /tmp/openems-sources app/src-tauri/binaries/openems   # cross-compiled on Linux
+```
+
+It is openEMS v0.37.0, as below, linked into one program that needs nothing but the system. `.github/workflows/installers.yml`
+builds it in Ubuntu 22.04, so that it runs on every system the installers promise. `emsolver selftest` in an installed CopperEM
+simulates a metal box with it and compares the resonance with the formula; every installer is tested that way.
+
+`build.sh` in this folder is another build of the same version, against the system's libraries: for development and the CI job
+that reproduces the validation cases.
 
 ## Linux: `build.sh`
 
@@ -28,16 +44,10 @@ tools/openems/build.sh            # build only (packages already installed)
   prints `openEMS 64bit -- version v0.37.0` (the executable has no `--version` option; it prints its banner and exits
   non-zero without arguments, which is how CopperEM reads the version).
 
-## Windows and macOS
-
-Use the official openEMS binaries and instructions (https://docs.openems.de/install.html, release zip on Windows),
-then tell CopperEM where `openEMS.exe` / `openEMS` is: the `EMSOLVER_OPENEMS` environment variable or the path in the
-app's settings. Without either, `openEMS` is looked for on `PATH`.
-
 ## How CopperEM finds it
 
 `emsolver.pdn.fullwave.locate.locate_openems`: explicit path, then `EMSOLVER_OPENEMS`, then the remembered setting
-(`settings.json` in the CopperEM config directory), then `PATH`. A candidate is used only if it exists, is executable
+(`settings.json` in the CopperEM config directory), then the one installed with CopperEM, then `PATH`. A candidate is used only if it exists, is executable
 and prints an openEMS banner when run.
 
 ## CI and tests

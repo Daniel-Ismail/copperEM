@@ -17,10 +17,49 @@ defaults:
     shell: bash
 
 jobs:
+  # openEMS, the program behind the full-wave check, for both systems (tools/openems/bundle). Compiling it and its libraries
+  # takes long and its input rarely changes, so the result is kept: the key holds every pin and script, and the release check
+  # (app/scripts/dev-sidecar.mjs) compares them again. Ubuntu 22.04 for the same reason as below.
+  openems:
+    name: openEMS (${{ matrix.target }})
+    runs-on: ubuntu-24.04
+    container: ubuntu:22.04
+    timeout-minutes: 150
+    strategy:
+      matrix:
+        target: [linux, windows]
+    env:
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        id: built
+        with:
+          path: openems-out
+          key: openems-bundle-${{ matrix.target }}-${{ hashFiles('tools/openems/bundle/*') }}
+      - name: Compiler
+        if: steps.built.outputs.cache-hit != 'true'
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends ca-certificates git curl patch file build-essential cmake ninja-build \
+            ${{ matrix.target == 'windows' && 'g++-mingw-w64-x86-64' || '' }} > /dev/null
+      - name: Build
+        if: steps.built.outputs.cache-hit != 'true'
+        run: |
+          tools/openems/bundle/sources.sh sources
+          sources/build.sh ${{ matrix.target }} sources openems-out/openems
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: openems-${{ matrix.target }}
+          retention-days: 2
+          path: openems-out/openems
+          if-no-files-found: error
+
   # In an Ubuntu 22.04 container: a program linked on a newer system needs that system's glibc, and the installers promise
   # Ubuntu 22.04 and Debian 12. (22.04 is the oldest with WebKitGTK 4.1. The container does not depend on GitHub's 22.04
   # runner image, which retires in April 2027.)
   linux:
+    needs: openems
     runs-on: ubuntu-24.04
     container: ubuntu:22.04
     env:
@@ -56,6 +95,12 @@ jobs:
       - name: Version
         id: version
         run: echo "version=$(python tools/release/check_version.py)" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: openems-linux
+          path: app/src-tauri/binaries/openems
+      - name: openEMS is a program (artifacts lose the mark)
+        run: chmod +x app/src-tauri/binaries/openems/openEMS
       - name: Engine, launcher and third-party notices
         run: |
           python -m pip install -c engine/packaging/sidecar-constraints.txt -e engine pyinstaller
@@ -68,10 +113,12 @@ jobs:
         run: |
           npm run tauri build -- --bundles deb,appimage
           bundle=src-tauri/target/release/bundle/appimage
-          ../tools/release/repack_appimage.sh src-tauri/binaries/engine $bundle/CopperEM.AppDir $bundle/CopperEM_*.AppImage
-      - name: Source code of the LGPL libraries
+          ../tools/release/repack_appimage.sh src-tauri/binaries/engine src-tauri/binaries/openems $bundle/CopperEM.AppDir $bundle/CopperEM_*.AppImage
+      - name: Source code of openEMS and the LGPL libraries
         run: |
           mkdir -p dist
+          tools/openems/bundle/sources.sh openems-sources
+          tar cf "dist/CopperEM_${{ steps.version.outputs.version }}_openems-sources.tar" openems-sources
           python engine/packaging/lgpl_sources.py "dist/CopperEM_${{ steps.version.outputs.version }}_lgpl-sources.tar.gz"
           bundle=app/src-tauri/target/release/bundle/appimage
           tools/release/appimage_sources.sh $bundle/CopperEM.AppDir $bundle/CopperEM_*.AppImage \
@@ -86,6 +133,7 @@ jobs:
           compression-level: 0
 
   windows:
+    needs: openems
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -105,6 +153,10 @@ jobs:
           workspaces: |
             app/src-tauri
             app/kicad-launcher
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: openems-windows
+          path: app/src-tauri/binaries/openems
       - name: Engine, launcher and third-party notices
         run: |
           python -m pip install -c engine/packaging/sidecar-constraints.txt -e engine pyinstaller

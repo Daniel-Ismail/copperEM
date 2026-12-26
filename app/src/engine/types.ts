@@ -449,7 +449,11 @@ export type FullwavePreset = 'fast' | 'standard' | 'fine'
  * field shows that; this value is shown only before the first estimate (and used by the fake engine).
  */
 export const FULLWAVE_DEFAULT_LIMIT_S = 2700
-export interface FullwaveLocate { found: boolean; path: string | null; version: string | null }
+export interface FullwaveLocate {
+  found: boolean; path: string | null; version: string | null
+  /** the one found is the openEMS installed with CopperEM; `builtin_available`: there is such a one */
+  builtin?: boolean; builtin_available?: boolean
+}
 /** One preset's row of `pdn.fullwave.estimate`. */
 export interface FullwaveEstimateRow {
   preset: FullwavePreset
@@ -641,7 +645,7 @@ export interface Methods {
     result: { f_hz: number; effectiveness: EffectivenessRow[]; note: string | null }
   }
   'pdn.touchstone': { params: { job_id: string; path: string }; result: { path: string; ports: PdnPort[] } }
-  'pdn.fullwave.locate': { params: { path?: string; remember?: boolean }; result: FullwaveLocate }
+  'pdn.fullwave.locate': { params: { path?: string; remember?: boolean; reset?: boolean }; result: FullwaveLocate }
   'pdn.fullwave.estimate': {
     params: { job_id: string; mode: FullwaveMode; time_limit_s?: number; region_mm?: [number, number, number, number] }; result: FullwaveEstimate
   }

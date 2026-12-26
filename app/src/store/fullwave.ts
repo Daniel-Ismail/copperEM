@@ -5,7 +5,7 @@
 import { EngineError, type EngineClient } from '../engine/rpc'
 import { isRefused } from '../engine/types'
 import type {
-  FullwaveEstimate, FullwaveLocate, FullwaveMode, FullwavePhase, FullwavePreset, FullwaveProgress, FullwaveResultWire, LogLine, PdnResult,
+  FullwaveEstimate, FullwaveLocate, FullwaveMode, FullwavePhase, FullwavePreset, FullwaveProgress, FullwaveResultWire, LogLine, Methods, PdnResult,
 } from '../engine/types'
 import { isStale } from '../nets/status'
 import type { AppState, PdnState } from './store'
@@ -143,7 +143,9 @@ export interface FullwaveActions {
   /** Asks the engine for the openEMS executable (`path` to try one, remembered by the engine when found; a path that is
    * not openEMS keeps the one found before, as the engine does). */
   locateOpenEms(path?: string): Promise<void>
-  /** Locate…: the platform's file dialog for the executable, then `locateOpenEms(path)`. */
+  /** Back to the openEMS installed with CopperEM: the engine forgets the one picked. */
+  useBuiltinOpenEms(): Promise<void>
+  /** The platform's file dialog for the executable, then `locateOpenEms(path)`. */
   locateOpenEmsDialog(): Promise<void>
   /** Quick or full; an estimate on screen is made again for the new mode, which preselects its own default. */
   setFullwaveMode(mode: FullwaveMode): void
@@ -225,6 +227,27 @@ export function createFullwaveActions(h: FullwaveHost): FullwaveActions & Fullwa
   const needPdn = 'run the PDN analysis first: the full-wave check runs on a current PDN result'
   let estSeq = 0 // only the latest estimate request is shown
   let locateSeq = 0 // only the latest locate answer is shown
+  async function locate(params: Methods['pdn.fullwave.locate']['params']) {
+    const { path } = params
+    const c = h.client(), seq = ++locateSeq
+    patch(f => ({ ...f, locating: true }))
+    const mine = () => seq === locateSeq
+    try {
+      const r = await h.call(() => c.call('pdn.fullwave.locate', params))
+      if (path !== undefined && !r.found) {
+        // the engine keeps the executable it found before (docs/rpc.md): so does the panel, saying why this one was not taken
+        const why = `${path} is not an openEMS executable`
+        if (mine()) patch(f => ({ ...f, openems: f.openems ?? r, locating: false, locateError: why }))
+        h.log('warn', `openEMS not found at ${path}: ${why}`)
+        return
+      }
+      if (mine()) patch(f => ({ ...f, openems: r, locating: false, locateError: undefined }))
+      h.log('info', r.found ? `openEMS found at ${r.path} (${r.version ?? 'unknown version'})` : 'openEMS not found')
+    } catch (e) {
+      if (mine()) patch(f => ({ ...f, locating: false, locateError: msg(e) }))
+      h.log('error', `locate openEMS failed: ${msg(e)}`)
+    }
+  }
 
   const actions: FullwaveActions & FullwaveDrop = {
     /** Called by the store where it drops `fullwave.running`: the engine run is cancelled at once, its later events are
@@ -236,26 +259,8 @@ export function createFullwaveActions(h: FullwaveHost): FullwaveActions & Fullwa
       patch(f => ({ ...f, running: undefined, starting: undefined }))
     },
 
-    async locateOpenEms(path) {
-      const c = h.client(), seq = ++locateSeq
-      patch(f => ({ ...f, locating: true }))
-      const mine = () => seq === locateSeq
-      try {
-        const r = await h.call(() => c.call('pdn.fullwave.locate', path === undefined ? {} : { path, remember: true }))
-        if (path !== undefined && !r.found) {
-          // the engine keeps the executable it found before (docs/rpc.md): so does the panel, saying why this one was not taken
-          const why = `${path} is not an openEMS executable`
-          if (mine()) patch(f => ({ ...f, openems: f.openems ?? r, locating: false, locateError: why }))
-          h.log('warn', `openEMS not found at ${path}: ${why}`)
-          return
-        }
-        if (mine()) patch(f => ({ ...f, openems: r, locating: false, locateError: undefined }))
-        h.log('info', r.found ? `openEMS found at ${r.path} (${r.version ?? 'unknown version'})` : 'openEMS not found')
-      } catch (e) {
-        if (mine()) patch(f => ({ ...f, locating: false, locateError: msg(e) }))
-        h.log('error', `locate openEMS failed: ${msg(e)}`)
-      }
-    },
+    locateOpenEms: (path) => locate(path === undefined ? {} : { path, remember: true }),
+    useBuiltinOpenEms: () => locate({ reset: true }),
 
     async locateOpenEmsDialog() {
       const path = await h.askOpenEms()

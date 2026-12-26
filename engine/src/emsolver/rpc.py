@@ -51,7 +51,7 @@ from .pdn.fullwave.cache import FwCache
 from .pdn.fullwave.compare import FwResult, fw_result
 from .pdn.fullwave.csx import F_LO_RATIO
 from .pdn.fullwave.geometry import FwModel, build_fw_model
-from .pdn.fullwave.locate import OpenEms, locate_openems, remember_openems
+from .pdn.fullwave.locate import OpenEms, bundled_path, is_bundled, locate_openems, remember_openems
 from .pdn.fullwave.mesh import FwMesh, build_mesh
 from .pdn.fullwave.presets import PRESET_NAMES
 from .pdn.mounting import mount_l_validated
@@ -963,21 +963,33 @@ class Server(Endpoint):
         return exe
 
     def m_pdn_fullwave_locate(self, params: dict) -> dict:
-        """Find openEMS (locate_openems: the path given, else EMSOLVER_OPENEMS, the remembered setting, PATH); a path
-        given is the one this engine checks with from then on, and with remember the path found is stored in the
-        settings."""
+        """Find openEMS (locate_openems: the path given, else EMSOLVER_OPENEMS, the remembered setting, the built-in one,
+        PATH); a path given is the one this engine checks with from then on, and with remember the path found is stored
+        in the settings. reset drops both, which goes back to the built-in one."""
         path = params.get("path")
+        reset = params.get("reset", False)
+        if not isinstance(reset, bool) or (reset and (path is not None or params.get("remember"))):
+            raise RpcError(INVALID_PARAMS, "parameter 'reset' must be true or false, and comes without 'path' or 'remember'")
         if path is not None and (not isinstance(path, str) or not path):
             raise RpcError(INVALID_PARAMS, "parameter 'path' must be a non-empty string")
         remember = params.get("remember", False)
         if not isinstance(remember, bool):
             raise RpcError(INVALID_PARAMS, "parameter 'remember' must be true or false")
+        if reset:
+            try:
+                remember_openems(None)
+            except OSError as e:
+                raise RpcError(FILE_ERROR, f"cannot store the openEMS path in the settings: {e.strerror or e}") from e
+            with self.jobs_lock:
+                self.fw_path = self.fw_seen = None
         if path is not None:
             exe = locate_openems(path)
         else:
             exe = (locate_openems(self.fw_path) if self.fw_path else None) or locate_openems()
+        ours = bundled_path()
+        available = ours is not None and ours.is_file()
         if exe is None:
-            return {"found": False, "path": None, "version": None}
+            return {"found": False, "path": None, "version": None, "builtin": False, "builtin_available": available}
         if path is not None:
             with self.jobs_lock:
                 self.fw_path = str(exe.path)
@@ -987,7 +999,8 @@ class Server(Endpoint):
                 remember_openems(exe.path)
             except OSError as e:
                 raise RpcError(FILE_ERROR, f"cannot store the openEMS path in the settings: {e.strerror or e}") from e
-        return {"found": True, "path": str(exe.path), "version": exe.version}
+        return {"found": True, "path": str(exe.path), "version": exe.version, "builtin": is_bundled(exe),
+                "builtin_available": available}
 
     def _fw_board(self, job_id: str, job: _PdnJob) -> Board:
         """The open board of a kept PDN job the check is for: -32602 for a legacy-model result (the check compares
