@@ -31,7 +31,7 @@ test('Run solves on the layout; not while KiCad is away', () => {
   const store = show({ project: project([rail]), runInKicad })
   fireEvent.click(screen.getByRole('button', { name: 'Run on this layout' }))
   expect(runInKicad).toHaveBeenCalledTimes(1)
-  expect(screen.getByText('L1 feeds U1 (500 mA)')).toBeTruthy()
+  expect(screen.getByText('L1 feeds U1 (500 mA). Copper at 20 °C.')).toBeTruthy()
   act(() => { store.setState({ link: { state: 'lost', unsupported: [] } }) })
   expect((screen.getByRole('button', { name: 'Run on this layout' }) as HTMLButtonElement).disabled).toBe(true)
 })

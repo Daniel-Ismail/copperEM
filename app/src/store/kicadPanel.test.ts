@@ -1,5 +1,5 @@
 import { FakeClient } from './fakeClient'
-import { createAppStore } from './store'
+import { createAppStore, PLANE_Z } from './store'
 import { FakeLink } from '../link/fakeLink'
 import { decodeF32 } from '../engine/decode'
 import type { Platform } from '../platform/platform'
@@ -79,11 +79,11 @@ test('Run solves the live board and draws the layer with the most copper, with i
   await press()
   await s.getState().runInKicad()
   const [m] = maps()
-  expect(m).toMatchObject({ x0_mm: 3, y0_mm: 4, h_mm: 1, nx: 2, ny: 2, vmax_mv: 4, sha256: SHA, rings_mm: [[3.5, 4.5]] })
-  expect([...decodeF32(m.drop_mv, 4)]).toEqual([X, 2, 3, 4])
-  expect(s.getState().kicadMap).toEqual({ layer: 'In1.Cu', note: null })
+  expect(m).toMatchObject({ x0_mm: 3, y0_mm: 4, h_mm: 1, nx: 2, ny: 2, top: 4, sha256: SHA, rings_mm: [[3.5, 4.5], [1, 1]] })
+  expect([...decodeF32(m.values, 4)]).toEqual([X, 2, 3, 4])
+  expect(s.getState().kicadMap).toEqual({ layer: 'In1.Cu', note: null, top: 0.004 })
   await s.getState().showKicadMap('F.Cu')
-  expect(maps()[1]).toMatchObject({ vmax_mv: 4, rings_mm: [[1, 1]] }) // one scale for every layer
+  expect(maps()[1]).toMatchObject({ top: 4, rings_mm: [[3.5, 4.5], [1, 1]] }) // one scale for every layer
 })
 
 test('the first Run keeps the rails beside the board and never writes over a file it did not open', async () => {
@@ -121,5 +121,22 @@ test('a map that could not be removed is still said to be there', async () => {
   await s.getState().runInKicad()
   link.fail('link.map.clear', 2006, 'KiCad busy')
   await s.getState().clearKicadMap()
-  expect(s.getState().kicadMap).toEqual({ layer: 'In1.Cu', note: 'The map is still in KiCad: KiCad busy' })
+  expect(s.getState().kicadMap).toMatchObject({ layer: 'In1.Cu', note: 'The map is still in KiCad: KiCad busy' })
+})
+
+test('the impedance map is drawn at the worst frequency, then follows the cursor, and goes when the board changes', async () => {
+  client.onPdn({ ...pdn, f: [1, 10, 100], z: [1, 5, 9], z_lo: [], z_hi: [], f_max: 50 })
+  client.on('pdn.planemap', (p: any) => ({ f_hz: p.f_hz, x0_mm: 1, y0_mm: 2, h_mm: 1, nx: 2, ny: 1, z_ohm: b64([0.25, X]), port_mm: [1.5, 2.5], z_port_ohm: 0.2 }))
+  await press()
+  await s.getState().runInKicad()
+  await s.getState().showKicadMap(PLANE_Z)
+  expect(maps()[1]).toMatchObject({ x0_mm: 1, top: 0.25, sha256: SHA, rings_mm: [[1.5, 2.5]] })
+  expect(s.getState().kicadMap).toEqual({ layer: PLANE_Z, note: null, top: 0.25, f_hz: 10 }) // not 100: above f_max
+  s.getState().setCursorF(3); s.getState().setCursorF(4)
+  await new Promise((r) => setTimeout(r, 700))
+  expect(maps()).toHaveLength(3) // once, when the cursor rests
+  expect(s.getState().kicadMap.f_hz).toBe(4)
+  s.getState().updateRail(0, { voltage: 1 })
+  await flush()
+  expect(s.getState().kicadMap.layer).toBeNull()
 })

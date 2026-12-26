@@ -63,6 +63,13 @@ test('the power check runs on the layout open in KiCad', async ({ page }) => {
   await page.waitForTimeout(9_000)
   expect(await state(page, (s) => s.dc.live.stale as boolean)).toBe(false)
 
+  // The plane impedance at the worst frequency, in place of the voltage drop
+  await page.getByLabel('Layer of the map').selectOption('|Z|')
+  await expect.poll(() => state(page, (s) => s.kicadMap.layer as string | null), { timeout: 60_000 }).toBe('|Z|')
+  expect((await maps()).images).toBe(1)
+  await shot(page, 'kicad-panel-impedance')
+  await helper('screenshot', rig.display, path.join(SHOTS, 'kicad-pcbnew-impedance.png'))
+
   // 4. A finding selects its items in KiCad
   const items = await state(page, (s) => s.dc.result.findings.find((f: any) => f.severity === 'fail' && f.items.length).items as string[])
   await page.getByRole('region', { name: 'Findings' }).getByRole('button').first().click()

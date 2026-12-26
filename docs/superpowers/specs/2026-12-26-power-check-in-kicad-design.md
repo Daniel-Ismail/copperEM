@@ -29,8 +29,8 @@ fabrication files. An edit of anything CopperEM did not draw.
 
 ## Parts
 
-- **Link, `link.map.show`**: takes one layer's drop map (mV per cell), its place and top of scale, and the positions of the
-  findings. The link makes the PNG itself, with a ring at each finding, and marks it as CopperEM's inside the PNG. It replaces
+- **Link, `link.map.show`**: takes a map (one layer's voltage drop, or the plane impedance at one frequency), its place and top
+  of scale, and the positions of the findings or the port. The link makes the PNG itself, with a ring at each finding, and marks it as CopperEM's inside the PNG. It replaces
   an earlier CopperEM map in the same undo step. It needs User.Comments enabled and never enables it.
 - **View**: on show, the link remembers the visible layers and the active layer, then shows User.Comments, Edge.Cuts, the front
   silkscreen and courtyard. On clear it restores them, unless the user changed the layers meanwhile.

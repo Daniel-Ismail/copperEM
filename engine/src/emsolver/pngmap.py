@@ -1,8 +1,9 @@
-"""PNG writing, the Turbo colormap and the voltage-drop map drawn in KiCad: numpy only, so that the link process
+"""PNG writing, the Turbo colormap and the maps drawn in KiCad: numpy only, so that the link process
 (which must start fast) can use it as well as the report."""
 
 from __future__ import annotations
 
+import math
 import struct
 import zlib
 
@@ -46,6 +47,7 @@ def turbo(x: np.ndarray) -> np.ndarray:
 
 MAP_SOFTWARE = "CopperEM map"  # in every map drawn in KiCad: how the link knows its own images
 MAX_MAP_PX = 2000  # the longer side of a map drawn in KiCad
+RING_PX_MM = 0.15  # a coarser map with rings is drawn with several pixels per cell, so that a ring is round
 RING_MM, RING_LINE_MM = 1.5, 0.3  # a finding's ring: radius and white line, with a dark line on each side of it
 
 
@@ -58,22 +60,29 @@ def _shrink(a: np.ndarray, k: int) -> np.ndarray:
     return np.where(np.isfinite(out), out, np.nan)
 
 
-def drop_map_png(drop_mv: np.ndarray, vmax_mv: float, h_mm: float, rings: list[tuple[float, float]] = (),
+def value_map_png(values: np.ndarray, top: float, h_mm: float, rings: list[tuple[float, float]] = (),
                  max_px: int = MAX_MAP_PX) -> tuple[bytes, float, int, int]:
-    """The drop map (mV per cell, NaN where there is no copper) as a PNG marked `MAP_SOFTWARE`: Turbo from 0 to
-    `vmax_mv`, transparent without copper, with a ring at each (x, y) of `rings` (mm from the map's corner). A map longer
+    """A map (voltage drop or impedance per cell, NaN where there is no copper) as a PNG marked `MAP_SOFTWARE`: Turbo from 0 to
+    `top`, transparent without copper, with a ring at each (x, y) of `rings` (mm from the map's corner) that is not inside an earlier one. A map longer
     than `max_px` is drawn with several cells per pixel. Returns (png, mm per pixel, width, height); the image's corner is
     the map's, and on its far sides it may reach less than a pixel further."""
-    k = max(1, -(-max(drop_mv.shape) // max_px))
-    a = _shrink(drop_mv, k) if k > 1 else drop_mv
+    k = max(1, -(-max(values.shape) // max_px))
+    a = _shrink(values, k) if k > 1 else values
     px = h_mm * k
+    fine = min(math.ceil(px / RING_PX_MM), max_px // max(a.shape)) if len(rings) else 1
+    if fine > 1:
+        a, px = a.repeat(fine, axis=0).repeat(fine, axis=1), px / fine
     ok = np.isfinite(a)
     rgba = np.zeros(a.shape + (4,), np.uint8)
-    rgba[..., :3] = turbo(np.where(ok, a, 0.0) / vmax_mv)
+    rgba[..., :3] = turbo(np.where(ok, a, 0.0) / top)
     rgba[..., :3][~ok] = 0
     rgba[..., 3] = np.where(ok, 255, 0)
     line = max(RING_LINE_MM, px)
+    drawn: list[tuple[float, float]] = []
     for x, y in rings:
+        if any(math.hypot(x - u, y - v) < RING_MM for u, v in drawn):
+            continue  # inside a ring already there: one place to look at
+        drawn.append((x, y))
         r_out = RING_MM + 1.5 * line
         i0, i1 = (int(np.clip(v, 0, a.shape[1])) for v in ((x - r_out) // px, (x + r_out) // px + 2))
         j0, j1 = (int(np.clip(v, 0, a.shape[0])) for v in ((y - r_out) // px, (y + r_out) // px + 2))

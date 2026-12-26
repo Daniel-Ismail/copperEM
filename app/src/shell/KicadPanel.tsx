@@ -2,11 +2,12 @@ import type { ReactNode } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import type { LogLine } from '../engine/types'
 import { eng } from '../format'
-import { mapLayers, mapScale } from '../link/kicadItems'
+import { mapLayers } from '../link/kicadItems'
 import { dcTags, isStale, pdnTags, railStatus, type Status } from '../nets/status'
 import { ZPlot } from '../plots/ZPlot'
 import { signoffPdn } from '../store/fullwave'
 import { useApp, useAppStore } from '../store/context'
+import { PLANE_Z, worstF } from '../store/store'
 
 const body = { padding: '10px 12px', borderBottom: '1px solid var(--line)', whiteSpace: 'normal' } as const
 const help = { color: 'var(--muted)', fontSize: 11, lineHeight: '15px' } as const
@@ -21,7 +22,7 @@ const short = (net: string) => net.split('/').pop() || net
 export function KicadPanel({ onRestart }: { onRestart: () => void }) {
   const store = useAppStore()
   const s = useApp(useShallow((a) => ({
-    link: a.link, project: a.project, rails: a.project?.rails, active: a.activeRail, running: a.running, phase: a.phase, opening: a.opening,
+    link: a.link, project: a.project, rails: a.project?.rails, active: a.activeRail, cursorF: a.cursorF, running: a.running, phase: a.phase, opening: a.opening,
     dc: a.dc, geometry: a.geometry, classes: a.classes, map: a.kicadMap, engine: a.engine.status,
     problem: lastProblem(a.log),
   })))
@@ -67,7 +68,7 @@ export function KicadPanel({ onRestart }: { onRestart: () => void }) {
                 </div>
               )}
               {usable && rail
-                ? <div style={help}>{`${rail.source.ref} feeds ${rail.sinks.map((k) => `${k.ref} (${eng(k.current_a, 'A')})`).join(', ')}`}</div>
+                ? <div style={help}>{`${rail.source.ref} feeds ${rail.sinks.map((k) => `${k.ref} (${eng(k.current_a, 'A')})`).join(', ')}. Copper at ${rail.temp_c ?? 20} °C.`}</div>
                 : set.length === 0 && (
                   <>
                     <div style={{ ...help, marginBottom: 8 }}>CopperEM found the supplies on your board. Enter the load currents: the board file does not hold them.</div>
@@ -107,11 +108,12 @@ export function KicadPanel({ onRestart }: { onRestart: () => void }) {
                   <select className="sel" aria-label="Layer of the map" value={s.map.layer ?? ''} disabled={busy || !linked || stale} style={{ flex: '1 1 0', minWidth: 0 }} onChange={(e) => { void st().showKicadMap(e.target.value) }}>
                     {s.map.layer === null && <option value="" disabled>Show the map of…</option>}
                     {layers.map((l) => <option key={l} value={l}>{`Voltage drop on ${l}`}</option>)}
+                    {p && <option value={PLANE_Z}>{`Plane impedance at ${eng(s.cursorF ?? worstF(p), 'Hz')}`}</option>}
                   </select>
                   <button type="button" className="btn" disabled={busy || !linked} onClick={() => { void st().clearKicadMap() }}>Clear</button>
                 </div>
-                {s.map.layer !== null && <Scale top={mapScale(r)} />}
-                {s.map.layer !== null && <div style={help}>The copper layers are hidden while the map is shown. Clear brings them back. Rings mark the findings.</div>}
+                {s.map.layer !== null && s.map.top !== undefined && <Scale top={eng(s.map.top, s.map.layer === PLANE_Z ? 'Ω' : 'V')} />}
+                {s.map.layer !== null && <div style={help}>The copper layers are hidden while the map is shown. {`Clear brings them back. ${s.map.layer === PLANE_Z ? 'The ring marks the port. Move the cursor on the curve below to choose the frequency.' : 'Rings mark the findings.'}`}</div>}
               </section>
             )}
             {s.map.note && <div role="alert" style={{ ...body, color: 'var(--warn)' }}>{s.map.note}</div>}
@@ -166,11 +168,11 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
 }
 
 /** The map's colour scale: Turbo, as the link draws it. */
-function Scale({ top }: { top: number }) {
+function Scale({ top }: { top: string }) {
   return (
-    <div role="img" aria-label={`Colour scale from 0 to ${eng(top / 1000, 'V')}`} style={{ margin: '8px 0 4px' }}>
+    <div role="img" aria-label={`Colour scale from 0 to ${top}`} style={{ margin: '8px 0 4px' }}>
       <div style={{ height: 8, borderRadius: 2, background: 'linear-gradient(90deg, #23171b, #4076f5, #26d0cd, #5ffc73, #d1e834, #ff9b21, #d83706, #900c00)' }} />
-      <div className="mono" style={{ display: 'flex', justifyContent: 'space-between', fontSize: 10.5, color: 'var(--muted)' }}><span>0</span><span>{eng(top / 1000, 'V')}</span></div>
+      <div className="mono" style={{ display: 'flex', justifyContent: 'space-between', fontSize: 10.5, color: 'var(--muted)' }}><span>0</span><span>{top}</span></div>
     </div>
   )
 }

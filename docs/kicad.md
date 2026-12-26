@@ -29,9 +29,31 @@ update CopperEM, install the plugin again (not after an update from the Microsof
 start command at one path). A plugin installed by a CopperEM older than this version hands off through
 the roaming app data folder on Windows, which CopperEM no longer reads: install the plugin again after updating.
 
+## Check the power on the layout
+
+You do not need the CopperEM workbench for this. Press the **Open in CopperEM** button in KiCad's PCB Editor: a small window opens and stays above
+KiCad.
+
+1. **Set up rails** (the first time): CopperEM lists the supplies it found, with voltage, source and loads where the board tells. Enter
+   the load currents; the board file does not hold them and CopperEM never guesses them. The rails are kept in
+   `<board>.project.toml` beside the board on the first run. A file of that name that is not this board's is never overwritten.
+2. **Run on this layout** solves the board as it is in KiCad now, unsaved edits included, and draws the voltage-drop map on it, with
+   a ring at each finding. The window shows the verdict, the findings (click one to select its parts and vias in KiCad) and the
+   impedance over frequency.
+3. Choose another layer, or **Plane impedance**, in the list under the verdict. The impedance map is at the frequency of the cursor
+   on the curve, or at the worst frequency until you move it.
+4. **Clear** removes the map and shows your layers again.
+
+The map is a reference image on **User.Comments** (which must be enabled in Board Setup > Board Editor Layers). KiCad never plots
+reference images, so it cannot get into the Gerbers. The copper layers are hidden while it is shown, because they would change its
+colours. When the board or the rail changes, the result reads **Out of date** and the map is removed. KiCad shows the board as
+modified while a map is on it. Press Clear before you close the window; a map left behind goes the next time you press the button.
+
+**Full window** opens the whole workbench with the same board and results.
+
 ## Open in CopperEM
 
-Press **Open in CopperEM** in KiCad's PCB Editor:
+Press **Open in CopperEM** in KiCad's PCB Editor (the button of the small window above; **Full window** shows the workbench):
 
 - CopperEM starts, or the CopperEM window that is already open comes forward, and links to that KiCad. On Linux the
   open window is reused only when the desktop has a D-Bus session bus (any normal desktop session does); without one a
@@ -109,9 +131,10 @@ Solver log as `Stackup differs from KiCad: …` and the status bar shows `Stacku
 
 - **CopperEM never edits copper items or any other board item.** It never moves, adds or deletes a track, via, pad,
   zone outline or footprint, never turns a layer on or off, never saves or reverts the board.
-- **Only two things change the board, and only when you press the button:** Refill zones in KiCad (KiCad's own zone
-  refill, which rewrites the copper fill of the zones), and Place markers in KiCad / Clear markers in KiCad (circles and
-  texts on User.Comments). Nothing happens on its own. Each is one undo step in KiCad, except Place markers, which takes
+- **Only three things change the board:** Refill zones in KiCad (KiCad's own zone refill, which rewrites the copper fill of
+  the zones), Place markers in KiCad / Clear markers in KiCad (circles and texts on User.Comments), and the map of the power check
+  (an image on User.Comments). Each happens only when you press its button, except that a map is removed on its own when it is out
+  of date. Each is one undo step in KiCad, except Place markers, which takes
   two (Ctrl+Z ungroups the markers, then removes them).
 - **A `LIVE` result is never signed off.** Unless it fails, its verdict is Not signed off (`NOT SIGNED OFF` in the
   report) with the reason "solved live from KiCad (board not saved)", and the report's source reads "LIVE from KiCad

@@ -28,7 +28,7 @@ import numpy as np
 import zstandard
 
 from ..jsonrpc import INVALID_PARAMS, Endpoint, RpcError, need
-from ..pngmap import drop_map_png
+from ..pngmap import value_map_png
 from .port import (
     COMMENTS_OFF,
     MARKER_PREFIX,
@@ -110,16 +110,16 @@ def _map_image(params: dict) -> MapImage:
         return float(v)
 
     x0, y0 = number("x0_mm", -math.inf), number("y0_mm", -math.inf)
-    h, vmax = number("h_mm", 0), number("vmax_mv", 0)
+    h, vmax = number("h_mm", 0), number("top", 0)
     nx, ny = params.get("nx"), params.get("ny")
     if any(not isinstance(n, int) or isinstance(n, bool) or n < 1 for n in (nx, ny)) or nx * ny > MAX_MAP_CELLS:
         raise RpcError(INVALID_PARAMS, f"parameters 'nx' and 'ny' must be positive integers, at most {MAX_MAP_CELLS} cells")
     try:
-        raw = base64.b64decode(params.get("drop_mv"), validate=True)
+        raw = base64.b64decode(params.get("values"), validate=True)
     except (TypeError, ValueError, binascii.Error):
-        raise RpcError(INVALID_PARAMS, "parameter 'drop_mv' must be base64") from None
+        raise RpcError(INVALID_PARAMS, "parameter 'values' must be base64") from None
     if len(raw) != 4 * nx * ny:
-        raise RpcError(INVALID_PARAMS, "parameter 'drop_mv' must hold nx x ny float32 values")
+        raise RpcError(INVALID_PARAMS, "parameter 'values' must hold nx x ny float32 values")
     rings = params.get("rings_mm") or []
     if (not isinstance(rings, list) or len(rings) > MAX_MARKERS
             or not all(isinstance(p, list) and len(p) == 2 and all(_finite(c) for c in p) for p in rings)):
@@ -127,7 +127,7 @@ def _map_image(params: dict) -> MapImage:
     drop = np.frombuffer(raw, "<f4").reshape(ny, nx)
     if not np.isfinite(drop).any():
         raise RpcError(INVALID_PARAMS, "the map has no copper on this layer")
-    png, px, w, hgt = drop_map_png(drop, vmax, h, [(x - x0, y - y0) for x, y in rings])
+    png, px, w, hgt = value_map_png(drop, vmax, h, [(x - x0, y - y0) for x, y in rings])
     return MapImage(png, x0 + w * px / 2, y0 + hgt * px / 2, px)
 
 

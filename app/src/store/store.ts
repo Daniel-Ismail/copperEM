@@ -17,7 +17,7 @@ import { mark3d } from '../view3d/perf'
 import { LinkClient, LinkError, REFILL_TIMEOUT_MS, SNAPSHOT_TIMEOUT_MS } from '../link/client'
 import { samePath } from '../link/paths'
 import type { LinkSlice, LinkSelectionNote } from '../link/types'
-import { kicadMapOf, mapLayers, markersOf, topVias } from '../link/kicadItems'
+import { kicadMapOf, kicadPlaneMapOf, mapLayers, markersOf, topVias } from '../link/kicadItems'
 import { emptyRequest, emptySelection, fromKicad, indexFor, sameSelection, toKicad } from '../link/crossprobe'
 
 export type { DcResult, Scene3D }
@@ -252,11 +252,14 @@ export interface AppState extends FullwaveActions {
   /** The small window beside KiCad's layout (KiCad's button opens it) instead of the workbench. */
   kicadPanel: boolean
   setKicadPanel(on: boolean): void
-  /** The layer whose voltage-drop map is drawn in KiCad, and what to tell the user about the map. */
-  kicadMap: { layer: string | null; note: string | null }
+  /**
+   * The map drawn in KiCad: the layer of a voltage-drop map, or PLANE_Z for the plane impedance at `f_hz`; the top of its
+   * scale (V or ohm); and what to tell the user about it.
+   */
+  kicadMap: { layer: string | null; note: string | null; top?: number; f_hz?: number }
   /** Solves KiCad's board as it is now, keeps the rails beside the board, and draws the map on the layout. */
   runInKicad(): Promise<void>
-  /** Draws the active rail's map of `layer` (default: the layer with the most of its copper) in KiCad. */
+  /** Draws the active rail's map of `layer` (default: the layer with the most of its copper; PLANE_Z: |Z| at the cursor's frequency, else at the worst one) in KiCad. */
   showKicadMap(layer?: string): Promise<void>
   clearKicadMap(note?: string): Promise<void>
   dismissNotice(): void
@@ -532,6 +535,15 @@ function worstLoad(v: Record<string, number>): { load: string; v: number } | nul
   return w
 }
 
+/** `kicadMap.layer` for the plane impedance map (no copper layer has this name). */
+export const PLANE_Z = '|Z|'
+const MAP_REST_MS = 500
+/** Where |Z| is largest up to f_max (the target is one level, so also furthest above it): the frequency worth a first look. */
+export function worstF(r: Pick<PdnResult, 'f' | 'z' | 'f_max'>): number {
+  let k = 0
+  r.f.forEach((f, i) => { if (f <= r.f_max && r.z[i] > r.z[k]) k = i })
+  return r.f[k]
+}
 const MAP_STALE = 'The board or the rail changed since the last run, so the map was removed. Run again.'
 
 export function createAppStore(initialClient: EngineClient, platform: Platform): AppStore {
@@ -1815,21 +1827,26 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         await get().showKicadMap()
       },
       async showKicadMap(layer) {
-        const c = kicadReady(), { dc, geometry } = get()
-        const r = dc.result
-        if (!c || !r || !dc.live || dc.forGeometry !== geometry) return
-        if (dc.stale || dc.live.stale) { set({ kicadMap: { layer: null, note: MAP_STALE } }); return }
-        const l = layer ?? mapLayers(r)[0]
-        const map = l === undefined ? null : kicadMapOf(r, l, dc.live.sha256)
-        if (!map) return
+        const c = kicadReady(), { dc, pdn, geometry, project: p } = get()
+        const r = dc.result, z = layer === PLANE_Z, x = z ? pdn : dc
+        if (!c || !p || !x.result || !x.live || x.forGeometry !== geometry) return
+        if (x.stale || x.live.stale) { set({ kicadMap: { layer: null, note: MAP_STALE } }); return }
+        const l = layer ?? mapLayers(r!)[0]
+        if (l === undefined) return
         const seq = ++mapSeq
+        const f_hz = z ? get().cursorF ?? worstF(pdn.result!) : undefined
         try {
+          const map = z ? kicadPlaneMapOf(await call(() => client.call('pdn.planemap', { board_id: p.board.board_id, rail: rail()!, f_hz: f_hz! })), x.live.sha256)
+            : kicadMapOf(r!, l, x.live.sha256)
+          if (seq !== mapSeq) return
+          if (!map) { set(s => ({ kicadMap: { ...s.kicadMap, note: 'There is no copper to draw a map on.' } })); return }
           const { shown } = await c.showMap(map)
           if (seq !== mapSeq) return
           if (!shown) { markLiveStale(); await get().clearKicadMap(MAP_STALE); return }
-          set({ kicadMap: { layer: l, note: null } })
+          set({ kicadMap: { layer: l, note: null, top: z ? map.top : map.top / 1000, ...(z ? { f_hz } : {}) } })
           // an edit or another rail while it was drawn: this map is not the shown result's any more
-          if (get().dc.result !== r || get().dc.stale || get().dc.live?.stale) await get().clearKicadMap(MAP_STALE)
+          const now = z ? get().pdn : get().dc
+          if (now.result !== x.result || now.stale || now.live?.stale) await get().clearKicadMap(MAP_STALE)
         } catch (e) {
           log('error', `The map was not drawn in KiCad: ${msg(e)}`)
           if (seq === mapSeq) set(s => ({ kicadMap: { ...s.kicadMap, note: `The map was not drawn in KiCad: ${msg(e)}` } }))
@@ -1996,13 +2013,18 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       },
     }
   })
+  let mapTimer: ReturnType<typeof setTimeout> | undefined
   store.subscribe((s, prev) => {
     if (s.project !== prev.project) republishLink()
     crossProbeHook(s, prev)
     liveHook(s, prev)
     // a map never outlives the result it shows: an edit, a changed board or another rail takes it off the layout
-    if (s.kicadMap.layer !== null && s.dc !== prev.dc && (s.dc.result !== prev.dc.result || s.dc.stale || s.dc.live?.stale)) {
-      void s.clearKicadMap(s.dc.stale || s.dc.live?.stale ? MAP_STALE : undefined)
+    const z = s.kicadMap.layer === PLANE_Z, now = z ? s.pdn : s.dc, was = z ? prev.pdn : prev.dc
+    if (s.kicadMap.layer !== null && now !== was && (now.result !== was.result || now.stale || now.live?.stale)) {
+      void s.clearKicadMap(now.stale || now.live?.stale ? MAP_STALE : undefined)
+    } else if (z && s.kicadPanel && s.cursorF !== prev.cursorF) { // the impedance map follows the plot's cursor once it rests
+      clearTimeout(mapTimer)
+      mapTimer = setTimeout(() => { const g = store.getState(); if (g.kicadMap.layer === PLANE_Z && g.cursorF !== g.kicadMap.f_hz) void g.showKicadMap(PLANE_Z) }, MAP_REST_MS)
     }
     syncHook(s, prev)
   })

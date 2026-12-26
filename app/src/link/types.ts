@@ -19,9 +19,9 @@ export interface LinkStackupLayer {
 }
 export interface Marker { label: string; at_mm: [number, number]; r_mm?: number }
 
-/** One layer's voltage-drop map for KiCad: `drop_mv` is base64 float32 (ny, nx), `sha256` the board it was solved on. */
+/** A map for KiCad: `values` is base64 float32 (ny, nx), coloured from 0 to `top`, `sha256` the board it was solved on. */
 export interface KicadMap {
-  x0_mm: number; y0_mm: number; h_mm: number; nx: number; ny: number; drop_mv: string; vmax_mv: number; sha256: string
+  x0_mm: number; y0_mm: number; h_mm: number; nx: number; ny: number; values: string; top: number; sha256: string
   rings_mm: [number, number][]
 }
 

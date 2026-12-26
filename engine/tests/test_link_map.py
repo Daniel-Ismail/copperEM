@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 from emsolver.link.port import MapImage, without_maps
 from emsolver.link.server import LinkServer
-from emsolver.pngmap import MAP_SOFTWARE, drop_map_png, png_rgba, turbo
+from emsolver.pngmap import MAP_SOFTWARE, value_map_png, png_rgba, turbo
 from fake_kicad import DEMO_TEXT, FakePort, LinkDriver, kipy_port_on
 
 SHA = hashlib.sha256(DEMO_TEXT.encode()).hexdigest()
@@ -28,8 +28,8 @@ def pixels(png: bytes) -> np.ndarray:
 
 def params(drop=None, **over) -> dict:
     a = np.asarray([[0, 10, np.nan], [20, 30, 40]] if drop is None else drop, "<f4")
-    return {"x0_mm": 3.0, "y0_mm": 4.0, "h_mm": 0.5, "nx": a.shape[1], "ny": a.shape[0], "vmax_mv": 40.0,
-            "drop_mv": base64.b64encode(a.tobytes()).decode(), "sha256": SHA, **over}
+    return {"x0_mm": 3.0, "y0_mm": 4.0, "h_mm": 0.5, "nx": a.shape[1], "ny": a.shape[0], "top": 40.0,
+            "values": base64.b64encode(a.tobytes()).decode(), "sha256": SHA, **over}
 
 
 @pytest.fixture
@@ -44,7 +44,7 @@ def k():
 
 
 def test_png_shows_the_drop_and_leaves_bare_board_transparent():
-    png, px, w, h = drop_map_png(np.array([[0.0, 40.0, np.nan]]), 40.0, 0.5)
+    png, px, w, h = value_map_png(np.array([[0.0, 40.0, np.nan]]), 40.0, 0.5)
     a = pixels(png)
     assert (px, w, h) == (0.5, 3, 1) and MAP_SOFTWARE.encode() in png
     assert a[0, 0].tolist() == [*turbo(np.array(0.0)), 255] and a[0, 1].tolist() == [*turbo(np.array(1.0)), 255]
@@ -54,17 +54,24 @@ def test_png_shows_the_drop_and_leaves_bare_board_transparent():
 def test_a_shrunk_map_keeps_its_peak_and_its_place():
     drop = np.zeros((5, 9))
     drop[4, 8] = 40.0
-    png, px, w, h = drop_map_png(drop, 40.0, 0.1, max_px=3)
+    png, px, w, h = value_map_png(drop, 40.0, 0.1, max_px=3)
     assert px == pytest.approx(0.3) and (w, h) == (3, 2)
     assert pixels(png)[1, 2, :3].tolist() == turbo(np.array(1.0)).tolist()
 
 
 def test_a_ring_is_centred_on_its_finding_and_may_leave_the_map():
-    a = pixels(drop_map_png(np.zeros((100, 100)), 1.0, 0.1, [(5.0, 5.0), (0.0, 0.0), (500.0, 5.0)])[0])
+    a = pixels(value_map_png(np.zeros((100, 100)), 1.0, 0.1, [(5.0, 5.0), (0.0, 0.0), (500.0, 5.0)])[0])
     white = (a[..., :3] == 255).all(-1)
     ys, xs = np.nonzero(white[30:70, 30:70])
     assert abs(xs.mean() - 19.5) < 0.01 and abs(ys.mean() - 19.5) < 0.01
     assert white[:20, :20].any()
+
+
+def test_a_coarse_map_is_refined_for_its_ring_and_close_rings_are_one():
+    png, px, w, h = value_map_png(np.ones((10, 20)), 1.0, 1.0, [(5.0, 5.0)])
+    assert px == pytest.approx(1 / 7) and (w * px, h * px) == pytest.approx((20.0, 10.0))
+    assert value_map_png(np.ones((10, 20)), 1.0, 1.0, [(5.0, 5.0), (5.5, 5.0)])[0] == png
+    assert value_map_png(np.ones((10, 20)), 1.0, 1.0)[1:] == (1.0, 20, 10)  # no ring: nothing to refine
 
 
 def test_show_draws_one_image_in_the_right_place_and_replaces_it(k):
@@ -122,8 +129,8 @@ def test_show_needs_user_comments_and_never_enables_it(k):
 
 
 def test_show_refuses_bad_parameters(k):
-    bad = [{"h_mm": 0}, {"vmax_mv": 0}, {"vmax_mv": float("nan")}, {"nx": 0}, {"nx": True}, {"ny": 3}, {"x0_mm": None},
-           {"drop_mv": "*"}, {"drop_mv": None}, {"rings_mm": [[1]]}, {"rings_mm": "x"}, {"sha256": None},
+    bad = [{"h_mm": 0}, {"top": 0}, {"top": float("nan")}, {"nx": 0}, {"nx": True}, {"ny": 3}, {"x0_mm": None},
+           {"values": "*"}, {"values": None}, {"rings_mm": [[1]]}, {"rings_mm": "x"}, {"sha256": None},
            {"nx": 10**6, "ny": 10**6}]
     for b in bad:
         assert k.call_err("link.map.show", **params(**b))["code"] == -32602, b
@@ -148,7 +155,7 @@ def image_block(png: bytes) -> str:
 def test_the_board_text_leaves_out_only_copperem_maps():
     head, tail = '(kicad_pcb\n', '\t(segment\n\t\t(width 1)\n\t)\n)\n'
     noise = np.random.default_rng(1).random((60, 60)) * 40
-    ours = image_block(drop_map_png(noise, 40.0, 0.1)[0])
+    ours = image_block(value_map_png(noise, 40.0, 0.1)[0])
     users = image_block(png_rgba(np.random.default_rng(2).integers(0, 255, (60, 60, 4)).astype(np.uint8)))
     assert without_maps(head + users + ours + tail) == head + users + tail
     assert without_maps(head + tail) == head + tail

@@ -238,8 +238,8 @@ def test_a_map_is_drawn_and_cleared_without_a_trace(link_cmts, kicad_rig_cmts, t
     view, active = set(board.get_visible_layers()) & enabled, board.get_active_layer()
     sha = link_cmts.call("link.snapshot", dir=str(tmp_path))["sha256"]
     drop = np.tile(np.linspace(0, 35, 600, dtype="<f4"), (220, 1))
-    p = {"x0_mm": 3.0, "y0_mm": 3.0, "h_mm": 0.155, "nx": 600, "ny": 220, "vmax_mv": 35.0, "sha256": sha,
-         "drop_mv": base64.b64encode(drop.tobytes()).decode(), "rings_mm": [[73.0, 17.0]]}
+    p = {"x0_mm": 3.0, "y0_mm": 3.0, "h_mm": 0.155, "nx": 600, "ny": 220, "top": 35.0, "sha256": sha,
+         "values": base64.b64encode(drop.tobytes()).decode(), "rings_mm": [[73.0, 17.0]]}
     for _ in range(2):
         assert link_cmts.call("link.map.show", **p) == {"shown": True}
         (im,) = board.get_reference_images()
