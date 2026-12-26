@@ -17,7 +17,7 @@ jobs:
       - name: Get both programs
         run: |
           gh release download v0.37.0 -R thliebig/openEMS-Project -p '*.zip' -D official
-          ls -la official; (cd official && unzip -q *.zip && ls -la openEMS | head -80)
+          ls -la official; (cd official && 7z x -y *.zip > /dev/null && ls -la openEMS | head -80)
           for i in $(seq 75); do
             sha=$(gh api repos/$GITHUB_REPOSITORY/commits/bundle-openems --jq .sha)
             id=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$sha&per_page=50" --jq '.workflow_runs[]|select(.name=="ci" or .name=="CI")|.id' | head -1)
