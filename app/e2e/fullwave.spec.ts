@@ -136,6 +136,21 @@ async function cut(page: Page) {
 test.describe('Task 23b: the full-wave check at 1600 x 1000 (device scale 2)', () => {
   test.use({ viewport: { width: 1600, height: 1000 }, deviceScaleFactor: 2 })
 
+  test('the built-in openEMS is ready without setup', async ({ page }) => {
+    const fw = await fakeFullwave(page)
+    fw.fake.openems = { found: true, path: '/usr/lib/CopperEM/openems/openEMS', version: 'v0.37.0', builtin: true, builtin_available: true }
+    await openCheck(page)
+    await expect(page.getByLabel('openEMS status')).toContainText('built in')
+    await expect(fwButton(page, 'Estimate')).toBeEnabled()
+    expect(await cut(page)).toEqual([])
+    fw.fake.openems = { found: true, path: '/home/someone/a/long/way/down/to/openems/bin/openEMS', version: 'v0.38.0', builtin: false, builtin_available: true }
+    await page.getByRole('button', { name: 'Change…' }).click()
+    await page.getByRole('dialog').getByLabel('Path').fill('/home/someone/a/long/way/down/to/openems/bin/openEMS')
+    await page.getByRole('dialog').getByLabel('Path').press('Enter')
+    await expect(page.getByRole('button', { name: 'Use built-in' })).toBeVisible()
+    expect(await cut(page)).toEqual([])
+  })
+
   test('locate, estimate, pick a preset, run, progress, result verdict', async ({ page }) => {
     const errors: string[] = []
     page.on('pageerror', (e) => errors.push(String(e)))
