@@ -40,14 +40,16 @@ CMAKE
 esac
 
 unpack() { [ -d "$work/$1" ] || { mkdir "$work/$1.part"; tar xf "$src/$2" -C "$work/$1.part" --strip-components=1; mv "$work/$1.part" "$work/$1"; }; }
+# CMake goes on after an error, so the end of its output alone may not show the cause
+failed() { grep -A 8 -E 'CMake Error|error:' "$work/$1.log" | head -n 60 >&2; echo ... >&2; tail -n 30 "$work/$1.log" >&2; return 1; }
 # configure, build and install one CMake project: <source folder in $work> [options]; TARGETS picks what to build
 project() {
   local name=$1; shift
   cmake -S "$work/$name" -B "$work/$name-build" -G Ninja -Wno-dev "${cross[@]}" -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_INSTALL_PREFIX="$prefix" -DCMAKE_PREFIX_PATH="$prefix" -DCMAKE_INSTALL_LIBDIR=lib -DBUILD_SHARED_LIBS=OFF \
-    -DCMAKE_POSITION_INDEPENDENT_CODE=ON "$@" > "$work/$name.log" 2>&1 || { tail -n 60 "$work/$name.log" >&2; return 1; }
+    -DCMAKE_POSITION_INDEPENDENT_CODE=ON "$@" > "$work/$name.log" 2>&1 || failed "$name"
   # shellcheck disable=SC2086
-  cmake --build "$work/$name-build" -j "$jobs" ${TARGETS:+--target $TARGETS} >> "$work/$name.log" 2>&1 || { tail -n 60 "$work/$name.log" >&2; return 1; }
+  cmake --build "$work/$name-build" -j "$jobs" ${TARGETS:+--target $TARGETS} >> "$work/$name.log" 2>&1 || failed "$name"
   echo "build: $name"
 }
 installed() { cmake --install "$work/$1-build" >> "$work/$1.log" 2>&1 || { tail -n 30 "$work/$1.log" >&2; return 1; }; }
@@ -72,8 +74,8 @@ project hdf5 -DHDF5_BUILD_HL_LIB=ON -DHDF5_BUILD_CPP_LIB=OFF -DHDF5_BUILD_FORTRA
 installed hdf5
 
 unpack vtk VTK-9.3.1.tar.gz
-# (when cross-compiling it cannot run its test for 64-bit file sizes, which MinGW-w64 has)
-project vtk -DVTK_REQUIRE_LARGE_FILE_SUPPORT_EXITCODE=0 -DVTK_BUILD_ALL_MODULES=OFF -DVTK_BUILD_TESTING=OFF -DVTK_WRAP_PYTHON=OFF -DVTK_ENABLE_WRAPPING=OFF -DVTK_ENABLE_LOGGING=OFF \
+# (when cross-compiling it cannot run its test for 64-bit file sizes, which MinGW-w64 has; CMake before 3.25 asks for the output too)
+project vtk -DVTK_REQUIRE_LARGE_FILE_SUPPORT_EXITCODE=0 -DVTK_REQUIRE_LARGE_FILE_SUPPORT_EXITCODE__TRYRUN_OUTPUT= -DVTK_BUILD_ALL_MODULES=OFF -DVTK_BUILD_TESTING=OFF -DVTK_WRAP_PYTHON=OFF -DVTK_ENABLE_WRAPPING=OFF -DVTK_ENABLE_LOGGING=OFF \
   -DVTK_GROUP_ENABLE_{Imaging,MPI,Qt,Rendering,StandAlone,Views,Web}=DONT_WANT -DVTK_SMP_IMPLEMENTATION_TYPE=Sequential \
   -DVTK_MODULE_ENABLE_VTK_{IOXML,IOGeometry,IOLegacy,IOPLY}=YES -DVTK_VERSIONED_INSTALL=ON
 installed vtk
