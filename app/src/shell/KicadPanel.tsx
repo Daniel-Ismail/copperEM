@@ -43,7 +43,7 @@ export function KicadPanel({ onRestart }: { onRestart: () => void }) {
   return (
     <main aria-label="Power check for KiCad" style={{ height: '100%', display: 'flex', flexDirection: 'column', background: 'var(--panel)' }}>
       <header style={{ ...body, display: 'flex', alignItems: 'center', gap: 8, background: 'var(--panel-head)' }}>
-        <span role="status" aria-label="KiCad link" style={{ flex: '1 1 0', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: linked ? 'var(--text)' : 'var(--warn)' }}>
+        <span role="status" aria-label="KiCad link" data-field="kicad" title={s.link.error} style={{ flex: '1 1 0', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: linked ? 'var(--text)' : 'var(--warn)' }}>
           {linkText(s.link.state, s.link.board?.name)}
         </span>
         <button type="button" className="btn" onClick={() => st().setKicadPanel(false)}>Full window</button>
@@ -53,7 +53,7 @@ export function KicadPanel({ onRestart }: { onRestart: () => void }) {
         {!s.project ? (
           <div style={{ ...body, ...help }}>
             {s.opening ? 'Reading the board…' : linked && s.link.board?.path === null ? 'Save the board in KiCad once, then press the CopperEM button again.'
-              : linked && !s.link.board ? 'Open a board in KiCad, then press the CopperEM button again.' : s.problem ?? 'Waiting for KiCad…'}
+              : linked && !s.link.board ? 'Open a board in KiCad, then press the CopperEM button again.' : s.link.error ?? s.problem ?? 'Waiting for KiCad…'}
           </div>
         ) : (
           <>

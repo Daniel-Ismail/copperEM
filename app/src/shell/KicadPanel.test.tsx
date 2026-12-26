@@ -36,6 +36,14 @@ test('Run solves on the layout; not while KiCad is away', () => {
   expect((screen.getByRole('button', { name: 'Run on this layout' }) as HTMLButtonElement).disabled).toBe(true)
 })
 
+test('a link that failed says why', () => {
+  show({ link: { state: 'off', error: 'KiCad did not answer', unsupported: [] } })
+  const field = document.querySelector('[data-field="kicad"]') as HTMLElement // tools/release/smoke_page.mjs reads it
+  expect(field.textContent).toMatch(/^Not linked/)
+  expect(field.title).toBe('KiCad did not answer')
+  expect(screen.getByText('KiCad did not answer')).toBeTruthy()
+})
+
 test('the ripple is taken when it is a sensible number', () => {
   const store = show({ project: project([rail]) })
   const box = screen.getByLabelText('Allowed ripple') as HTMLInputElement
