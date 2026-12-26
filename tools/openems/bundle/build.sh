@@ -136,7 +136,7 @@ if [ "$target" = linux ]; then
   allowed='^(libc|libm|libdl|libpthread|librt)\.so\.[0-9]+$|^ld-linux-x86-64\.so\.2$'
 else
   needs=$(x86_64-w64-mingw32-objdump -p "$out/$exe" | awk '/DLL Name/ {print $3}')
-  allowed='^(KERNEL32|ADVAPI32|SHELL32|USER32|WS2_32|DBGHELP|PSAPI|SHLWAPI|ole32|bcrypt|msvcrt)\.dll$'
+  allowed='^(KERNEL32|ADVAPI32|SHELL32|USER32|GDI32|WS2_32|DBGHELP|PSAPI|SHLWAPI|ole32|bcrypt|msvcrt)\.dll$'
 fi
 # shellcheck disable=SC2086
 echo "build: $exe, $(du -h "$out/$exe" | cut -f1), needs:" $needs
