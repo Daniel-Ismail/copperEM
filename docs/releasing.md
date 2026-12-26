@@ -9,11 +9,11 @@ itself within ten minutes.
 2. Tag the merge commit and push the tag:
 
    ```bash
-   git fetch origin && git tag v0.1.1 origin/main && git push origin v0.1.1
+   git fetch origin && git tag v0.1.2 origin/main && git push origin v0.1.2
    ```
 
 3. Watch the `release` run (about half an hour). If any part fails, nothing is published: fix it on `main`, delete the tag
-   (`git push origin :v0.1.1`) and tag again. Once a version is public, never move its tag: people have the files and checksums.
+   (`git push origin :v0.1.2`) and tag again. Once a version is public, never move its tag: people have the files and checksums.
 
 ## What a release contains
 
