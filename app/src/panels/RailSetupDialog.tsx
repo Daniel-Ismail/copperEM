@@ -236,7 +236,7 @@ function RailForm({ s, d, inProject, edit }: { s: RailSuggestion; d: RailDraft; 
         {noReturn.length > 0 && (
           <div style={warn}>{`${noReturn.join(', ')} ${noReturn.length === 1 ? 'has' : 'have'} no pad on ${s.ref_net}, so the drop in the ground return cannot be solved. You still get the supply result, but the rail stays "Not signed off".`}</div>
         )}
-        {total > 0 && <div style={help}>{`The impedance target assumes a load step of half the total, ${eng(total / 2, 'A')}. You can change it in Analysis setup.`}</div>}
+        {total > 0 && <div style={help}>{`The impedance target assumes a load step of half the total, ${eng(total / 2, 'A')}. You can change it afterwards, as Load step.`}</div>}
       </Step>
 
       <Step n={4} title="Impedance port" ask="The chip at which the supply impedance is checked" hint="port" done={!!port}>

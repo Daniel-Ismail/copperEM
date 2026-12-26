@@ -47,6 +47,15 @@ test('the power check runs on the layout open in KiCad', async ({ page }) => {
   await dialog.getByLabel('U5 current A').fill('2500m')
   await dialog.getByRole('button', { name: 'Add +0V85_CORE' }).click()
   await page.setViewportSize({ width: 420, height: 720 })
+  // the rest of the setup, in the small window: parts to pick, and the advanced values
+  await expect(page.getByRole('combobox', { name: 'Source' })).toHaveValue('U3')
+  await page.getByRole('textbox', { name: 'Copper temperature' }).fill('60')
+  await page.getByRole('button', { name: 'Advanced' }).click()
+  await page.getByRole('textbox', { name: 'Regulator output resistance' }).fill('1.5')
+  await page.getByRole('textbox', { name: 'Regulator output inductance' }).fill('4.8')
+  await page.getByRole('textbox', { name: 'Regulator output inductance' }).press('Enter')
+  await shot(page, 'kicad-panel-advanced')
+  await page.getByRole('button', { name: 'Advanced' }).click()
   await shot(page, 'kicad-panel-ready')
 
   // 2. Run: solved, and the map is on the layout with the copper layers hidden
@@ -57,7 +66,8 @@ test('the power check runs on the layout open in KiCad', async ({ page }) => {
   await expect(page.getByRole('region', { name: 'Result' })).toContainText('Fail')
   await shot(page, 'kicad-panel-result')
   await helper('screenshot', rig.display, path.join(SHOTS, 'kicad-pcbnew-map.png'))
-  expect(await readFile(path.join(dir, 'demo.project.toml'), 'utf8')).toContain('+0V85_CORE') // kept beside the board
+  expect(await readFile(path.join(dir, 'demo.project.toml'), 'utf8'))
+    .toMatch(/\+0V85_CORE[^]*"temp_c" = 60[^]*"r_ohm" = 0.0015/) // kept beside the board
 
   // 3. Drawing the map is not an edit of the board: past two hash polls the result is still current
   await page.waitForTimeout(9_000)
@@ -69,6 +79,14 @@ test('the power check runs on the layout open in KiCad', async ({ page }) => {
   expect((await maps()).images).toBe(1)
   await shot(page, 'kicad-panel-impedance')
   await helper('screenshot', rig.display, path.join(SHOTS, 'kicad-pcbnew-impedance.png'))
+
+  // The capacitors found are listed with the values assumed; one typed is taken and asks for a new run
+  await page.getByRole('tab', { name: 'Setup' }).click()
+  await page.getByRole('button', { name: 'Capacitors' }).click()
+  await page.getByRole('region', { name: 'Capacitors' }).scrollIntoViewIfNeeded()
+  await expect(page.getByRole('button', { name: 'Confirm' }).first()).toBeVisible()
+  await shot(page, 'kicad-panel-capacitors')
+  await page.getByRole('tab', { name: 'Result' }).click()
 
   // 4. A finding selects its items in KiCad
   const items = await state(page, (s) => s.dc.result.findings.find((f: any) => f.severity === 'fail' && f.items.length).items as string[])

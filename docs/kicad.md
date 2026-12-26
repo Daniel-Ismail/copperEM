@@ -37,12 +37,16 @@ KiCad.
 1. **Set up rails** (the first time): CopperEM lists the supplies it found, with voltage, source and loads where the board tells. Enter
    the load currents; the board file does not hold them and CopperEM never guesses them. The rails are kept in
    `<board>.project.toml` beside the board on the first run. A file of that name that is not this board's is never overwritten.
-2. **Run on this layout** solves the board as it is in KiCad now, unsaved edits included, and draws the voltage-drop map on it, with
-   a ring at each finding. The window shows the verdict, the findings (click one to select its parts and vias in KiCad) and the
+2. **Setup** holds every value the check uses. Voltage, source, loads and limits are in view. **Advanced** has the load step, f_max,
+   the impedance port, the return net and the regulator's output R and L; **Capacitors** has C, ESR, ESL and the capacitance left at
+   the DC voltage for each group, once a run has found them. A value that cannot be used stays on screen, marked, and blocks Run.
+   Until the regulator and capacitor values are entered or confirmed, they are assumptions and the result is not signed off.
+3. **Run on this layout** solves the board as it is in KiCad now, unsaved edits included, and draws the voltage-drop map on it, with
+   a ring at each finding. The **Result** page shows the verdict, the findings (click one to select its parts and vias in KiCad) and the
    impedance over frequency.
-3. Choose another layer, or **Plane impedance**, in the list under the verdict. The impedance map is at the frequency of the cursor
+4. Choose another layer, or **Plane impedance**, in the list under the verdict. The impedance map is at the frequency of the cursor
    on the curve, or at the worst frequency until you move it.
-4. **Clear** removes the map and shows your layers again.
+5. **Clear** removes the map and shows your layers again.
 
 The map is a reference image on **User.Comments** (which must be enabled in Board Setup > Board Editor Layers). KiCad never plots
 reference images, so it cannot get into the Gerbers. The copper layers are hidden while it is shown, because they would change its

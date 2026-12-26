@@ -6,16 +6,8 @@ import type { Rail } from '../engine/types'
 import type { SwitchCompare } from '../store/store'
 import { Section, useRail } from './common'
 import { Hint } from './Hint'
+import { PLACEHOLDER, POSITIVE, SPEC, SPECS, positive, str, type Spec } from './railFields'
 import { setupErrorField, type FieldKey } from './setupErrors'
-
-const POSITIVE = 'must be a positive number'
-// Engine defaults for a rail that does not give them (engine/src/emsolver/project.py rail_spec_from_dict).
-const DEFAULT = { ripple_pct: 3, budget_pct: 3, fmax_hz: 100e6, temp_c: 20 }
-
-const num = (t: string): number | null => (t.trim() === '' ? null : Number(t.trim()))
-const positive = (t: string): number | null => { const v = num(t); return v !== null && Number.isFinite(v) && v > 0 ? v : null }
-const finite = (t: string): number | null => { const v = num(t); return v !== null && Number.isFinite(v) ? v : null }
-const str = (v: number) => String(Number(v.toPrecision(6)))
 
 const inputStyle = {
   width: '100%', minWidth: 0, boxSizing: 'border-box', height: 20, padding: '0 6px', borderWidth: 1, borderStyle: 'solid', borderColor: '#343941', borderRadius: 3,
@@ -95,39 +87,6 @@ function SwitchNote() {
     </div>
   )
 }
-
-interface Spec {
-  key: FieldKey
-  label: string
-  aria: string
-  unit?: string
-  read: (r: Rail) => string
-  check: (t: string) => string | null
-  write: (t: string) => Partial<Rail>
-}
-const total = (r: Rail) => r.sinks.reduce((s, k) => s + (Number.isFinite(k.current_a) ? k.current_a : 0), 0)
-const numField = (key: FieldKey, label: string, aria: string, unit: string, read: (r: Rail) => number, patch: (v: number) => Partial<Rail>, ok = positive): Spec => ({
-  key, label, aria, unit, read: (r) => str(read(r)), check: (t) => (ok(t) === null ? (ok === finite ? 'must be a number' : POSITIVE) : null), write: (t) => patch(ok(t)!),
-})
-const refField = (key: FieldKey, label: string, aria: string, read: (r: Rail) => string, patch: (t: string) => Partial<Rail>): Spec => ({
-  key, label, aria, read, check: (t) => (t.trim() === '' ? 'required' : null), write: (t) => patch(t.trim()),
-})
-
-const SPECS: Spec[] = [
-  numField('voltage', 'Voltage', 'Voltage', 'V', (r) => r.voltage, (voltage) => ({ voltage })),
-  refField('source', 'Source', 'Source ref', (r) => r.source.ref, (ref) => ({ source: { ref } })),
-  numField('budget', 'Budget', 'Budget %', '%', (r) => r.budget_pct ?? DEFAULT.budget_pct, (budget_pct) => ({ budget_pct })),
-  numField('ripple', 'Ripple', 'Ripple %', '%', (r) => r.ripple_pct ?? DEFAULT.ripple_pct, (ripple_pct) => ({ ripple_pct })),
-  numField('load', 'Load step', 'Load step A', 'A', (r) => r.load_step_a ?? 0.5 * total(r), (load_step_a) => ({ load_step_a })),
-  { ...numField('fmax', 'f_max', 'f_max MHz', 'MHz', (r) => (r.fmax_hz ?? DEFAULT.fmax_hz) / 1e6, (mhz) => ({ fmax_hz: mhz * 1e6 })),
-    write: (t) => ({ fmax_hz: positive(t)! * 1e6 }) },
-  numField('temp', 'Temp', 'Temperature °C', '°C', (r) => r.temp_c ?? DEFAULT.temp_c, (temp_c) => ({ temp_c }), finite),
-  refField('port', 'Port', 'Port ref', (r) => r.port?.ref ?? r.sinks[0]?.ref ?? '', (ref) => ({ port: { ref } })),
-  refField('refNet', 'Return net', 'Return net', (r) => r.ref_net ?? 'GND', (ref_net) => ({ ref_net })),
-]
-/** What an empty field expects, by example. */
-const PLACEHOLDER: Partial<Record<FieldKey, string>> = { voltage: 'e.g. 3.3', source: 'e.g. J1 or L1', load: 'e.g. 0.5', port: 'e.g. U1' }
-const SPEC = Object.fromEntries(SPECS.map((s) => [s.key, s])) as Record<string, Spec>
 
 function Row({ k, label, errors, children, unit }: { k: FieldKey; label: string; errors: string[]; children: ReactNode; unit?: ReactNode }) {
   return (

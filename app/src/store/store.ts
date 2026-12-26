@@ -411,6 +411,12 @@ export function liveCaption(p: Pick<ProjectState, 'board' | 'boardPath' | 'liveS
 
 const EMPTY_SELECTION: Selection = { nets: [], parts: [], zones: [], vias: [], isolate: false }
 /** A rail created in the app: both new switches on (a loaded project without them keeps them off). */
+/** Whether the rail's load step is the engine's default for its currents (a saved project always names one). */
+export function stepIsDefault(r: Rail): boolean {
+  const half = 0.5 * r.sinks.reduce((s, k) => s + k.current_a, 0)
+  return r.load_step_a === undefined || Math.abs(r.load_step_a - half) <= 1e-9 * half
+}
+
 const EMPTY_RAIL: Rail = { net: '', voltage: 0, source: { ref: '' }, sinks: [], gnd_in_budget: true, computed_mount_l: true }
 const PLANE_MAP_DEBOUNCE_MS = 120
 const DC_EVICTED = 1004
@@ -1280,6 +1286,9 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
 
       updateRail(i, patch) {
         const st = get(), old = st.project?.rails[i], v = st.view3d
+        // a load step that was only the default (half the total current) follows the new currents: a step left behind
+        // would relax the impedance target
+        if (old && patch.sinks && !('load_step_a' in patch) && stepIsDefault(old)) patch = { ...patch, load_step_a: undefined }
         // the 3D view's rail, by the rails before this edit: the active one, or the one it names
         const sceneRail = v.rail === null ? st.activeRail : st.project?.rails.findIndex(r => r.net === v.rail)
         mutate(p => ({ ...p, rails: p.rails.map((r, k) => (k === i ? { ...r, ...patch } : r)) }))
@@ -1339,10 +1348,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         for (const r of list) {
           const rails = get().project!.rails, i = rails.findIndex(x => x.net === r.net)
           if (i < 0) { mutate(q => ({ ...q, rails: [...q.rails, { ...EMPTY_RAIL, ...r }] })); continue }
-          // a load step that was only the default (half the total current) follows the new currents
-          const old = rails[i], total = old.sinks.reduce((s, k) => s + k.current_a, 0)
-          const stepIsDefault = old.load_step_a !== undefined && Math.abs(old.load_step_a - 0.5 * total) <= 1e-9 * total
-          get().updateRail(i, stepIsDefault ? { ...r, load_step_a: undefined } : r)
+          get().updateRail(i, r)
         }
         for (let i = get().project!.rails.length - 1; i >= 0; i--) if (get().project!.rails[i].net === '') get().removeRail(i)
         get().setActiveRail(get().project!.rails.findIndex(r => r.net === list[0].net))
