@@ -1,6 +1,6 @@
 [package]
 name = "copperem-kicad"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2021"
 description = "KiCad plugin launcher: hands KiCad's API socket and token to CopperEM through a private file"
 license = "MIT OR Apache-2.0"

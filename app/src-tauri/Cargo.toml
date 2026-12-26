@@ -1,6 +1,6 @@
 [package]
 name = "em-solver-app"
-version = "0.1.1"
+version = "0.1.2"
 description = "CopperEM desktop shell: hosts the UI and the engine sidecar"
 edition = "2021"
 publish = false
