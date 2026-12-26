@@ -25,7 +25,7 @@ export function RailSetupDialog() {
 function Dialog() {
   const store = useAppStore()
   const titleId = useId()
-  const { rails, running } = useApp(useShallow((s) => ({ rails: s.project!.rails, running: s.running !== null })))
+  const { rails, running, panel } = useApp(useShallow((s) => ({ rails: s.project!.rails, running: s.running !== null, panel: s.kicadPanel })))
   const [found, setFound] = useState<RailSuggestions | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [drafts, setDrafts] = useState<Record<string, RailDraft>>({})
@@ -90,7 +90,7 @@ function Dialog() {
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '10px 14px', borderTop: '1px solid var(--line)' }}>
           <div role="status" aria-label="Setup progress" style={{ ...(started.length ? warn : help), flex: '1 1 0', minWidth: 0 }}>
             {started.length ? `Not finished, will not be added: ${started.map((s) => `${short(s.net)} (needs ${missing(s, drafts[s.net]).join(', ')})`).join('; ')}`
-              : ready.length ? 'Next: press Run all in Analysis setup.' : 'Enter a current for every ticked part of a rail to add it.'}
+              : ready.length ? (panel ? 'Next: press Run.' : 'Next: press Run all in Analysis setup.') : 'Enter a current for every ticked part of a rail to add it.'}
           </div>
           <button type="button" className="btn" onClick={close}>Cancel</button>
           <button type="button" className="btn" disabled={!ready.length || running} onClick={add}
@@ -236,7 +236,7 @@ function RailForm({ s, d, inProject, edit }: { s: RailSuggestion; d: RailDraft; 
         {noReturn.length > 0 && (
           <div style={warn}>{`${noReturn.join(', ')} ${noReturn.length === 1 ? 'has' : 'have'} no pad on ${s.ref_net}, so the drop in the ground return cannot be solved. You still get the supply result, but the rail stays "Not signed off".`}</div>
         )}
-        {total > 0 && <div style={help}>{`The impedance target assumes a load step of half the total, ${eng(total / 2, 'A')}. You can change it in Analysis setup.`}</div>}
+        {total > 0 && <div style={help}>{`The impedance target assumes a load step of half the total, ${eng(total / 2, 'A')}. You can change it afterwards, as Load step.`}</div>}
       </Step>
 
       <Step n={4} title="Impedance port" ask="The chip at which the supply impedance is checked" hint="port" done={!!port}>

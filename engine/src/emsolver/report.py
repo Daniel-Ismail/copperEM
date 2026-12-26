@@ -11,8 +11,6 @@ from __future__ import annotations
 import base64
 import math
 import re
-import struct
-import zlib
 from html import escape
 from pathlib import Path
 
@@ -25,6 +23,7 @@ from .dc.return_net import ReturnResult
 from .findings import RAIL, RAIL_RETURN, Finding, band_note, budget_mode, budget_passed, dc_findings, eng, load_totals, pdn_findings
 from .model import Board
 from .notes import UNVALIDATED, severity_of
+from .pngmap import png_rgba, turbo
 from .pdn.decap_detect import MOUNTING_L
 from .pdn.fullwave.compare import source_ranges
 from .pdn.mounting import FORMULA_SOURCES
@@ -40,44 +39,12 @@ from .results import held, plate_pad_held, relief_held, validation_status
 
 MM = 1e3
 PENDING = "pending confirmation"
-# Google's published polynomial approximation of the Turbo colormap (Anton Mikhailov, Apache-2.0).
-_TURBO_R4 = (0.13572138, 4.61539260, -42.66032258, 132.13108234)
-_TURBO_G4 = (0.09140261, 2.19418839, 4.84296658, -14.18503333)
-_TURBO_B4 = (0.10667330, 12.64194608, -60.58204836, 110.36276771)
-_TURBO_R2 = (-152.94239396, 59.28637943)
-_TURBO_G2 = (4.27729857, 2.82956604)
-_TURBO_B2 = (-89.90310912, 27.34824973)
 
 
 # ---- PNG and colormap ------------------------------------------------------------------------
 # The report is opened in the desktop app's print window (file://): it may use inline styles and data: images and nothing
 # else, so a board string that slipped past escaping still cannot run a script or fetch anything.
 _CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'"
-
-
-def png_rgba(a: np.ndarray) -> bytes:
-    """(h, w, 4) uint8 to PNG bytes, with zlib and struct only (fixed compression level: deterministic)."""
-    a = np.ascontiguousarray(a, dtype=np.uint8)
-    if a.ndim != 3 or a.shape[2] != 4:
-        raise ValueError("png_rgba needs an (h, w, 4) uint8 array")
-    h, w, _ = a.shape
-
-    def chunk(tag: bytes, data: bytes) -> bytes:
-        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
-
-    raw = b"".join(b"\x00" + a[y].tobytes() for y in range(h))  # filter type 0 on every row
-    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0))
-            + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b""))
-
-
-def turbo(x: np.ndarray) -> np.ndarray:
-    """Turbo colormap at x in [0, 1] (clamped): (..., 3) uint8."""
-    x = np.clip(np.asarray(x, dtype=np.float64), 0.0, 1.0)
-    v4 = np.stack([np.ones_like(x), x, x * x, x * x * x], axis=-1)
-    v2 = v4[..., 2:] * v4[..., 2:3]
-    out = np.stack([v4 @ np.array(c4) + v2 @ np.array(c2)
-                    for c4, c2 in ((_TURBO_R4, _TURBO_R2), (_TURBO_G4, _TURBO_G2), (_TURBO_B4, _TURBO_B2))], axis=-1)
-    return np.rint(np.clip(out, 0.0, 1.0) * 255).astype(np.uint8)
 
 
 def _drop_png(drop_v: np.ndarray, vmax_mv: float) -> str:

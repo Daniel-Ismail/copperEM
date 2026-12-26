@@ -17,7 +17,7 @@ import { mark3d } from '../view3d/perf'
 import { LinkClient, LinkError, REFILL_TIMEOUT_MS, SNAPSHOT_TIMEOUT_MS } from '../link/client'
 import { samePath } from '../link/paths'
 import type { LinkSlice, LinkSelectionNote } from '../link/types'
-import { markersOf, topVias } from '../link/kicadItems'
+import { kicadMapOf, kicadPlaneMapOf, mapLayers, markersOf, topVias } from '../link/kicadItems'
 import { emptyRequest, emptySelection, fromKicad, indexFor, sameSelection, toKicad } from '../link/crossprobe'
 
 export type { DcResult, Scene3D }
@@ -249,6 +249,19 @@ export interface AppState extends FullwaveActions {
   /** Draw a marker per positioned finding of the active rail on User.Comments (a user's menu item). */
   placeMarkers(): Promise<void>
   clearMarkers(): Promise<void>
+  /** The small window beside KiCad's layout (KiCad's button opens it) instead of the workbench. */
+  kicadPanel: boolean
+  setKicadPanel(on: boolean): void
+  /**
+   * The map drawn in KiCad: the layer of a voltage-drop map, or PLANE_Z for the plane impedance at `f_hz`; the top of its
+   * scale (V or ohm); and what to tell the user about it.
+   */
+  kicadMap: { layer: string | null; note: string | null; top?: number; f_hz?: number }
+  /** Solves KiCad's board as it is now, keeps the rails beside the board, and draws the map on the layout. */
+  runInKicad(): Promise<void>
+  /** Draws the active rail's map of `layer` (default: the layer with the most of its copper; PLANE_Z: |Z| at the cursor's frequency, else at the worst one) in KiCad. */
+  showKicadMap(layer?: string): Promise<void>
+  clearKicadMap(note?: string): Promise<void>
   dismissNotice(): void
   refreshPlugin(): Promise<void>
   removePlugin(): Promise<void>
@@ -398,6 +411,12 @@ export function liveCaption(p: Pick<ProjectState, 'board' | 'boardPath' | 'liveS
 
 const EMPTY_SELECTION: Selection = { nets: [], parts: [], zones: [], vias: [], isolate: false }
 /** A rail created in the app: both new switches on (a loaded project without them keeps them off). */
+/** Whether the rail's load step is the engine's default for its currents (a saved project always names one). */
+export function stepIsDefault(r: Rail): boolean {
+  const half = 0.5 * r.sinks.reduce((s, k) => s + k.current_a, 0)
+  return r.load_step_a === undefined || Math.abs(r.load_step_a - half) <= 1e-9 * half
+}
+
 const EMPTY_RAIL: Rail = { net: '', voltage: 0, source: { ref: '' }, sinks: [], gnd_in_budget: true, computed_mount_l: true }
 const PLANE_MAP_DEBOUNCE_MS = 120
 const DC_EVICTED = 1004
@@ -521,6 +540,17 @@ function worstLoad(v: Record<string, number>): { load: string; v: number } | nul
   for (const [load, x] of Object.entries(v)) if (w === null || x > w.v) w = { load, v: x }
   return w
 }
+
+/** `kicadMap.layer` for the plane impedance map (no copper layer has this name). */
+export const PLANE_Z = '|Z|'
+const MAP_REST_MS = 500
+/** Where |Z| is largest up to f_max (the target is one level, so also furthest above it): the frequency worth a first look. */
+export function worstF(r: Pick<PdnResult, 'f' | 'z' | 'f_max'>): number {
+  let k = 0
+  r.f.forEach((f, i) => { if (f <= r.f_max && r.z[i] > r.z[k]) k = i })
+  return r.f[k]
+}
+const MAP_STALE = 'The board or the rail changed since the last run, so the map was removed. Run again.'
 
 export function createAppStore(initialClient: EngineClient, platform: Platform): AppStore {
   let client = initialClient
@@ -1101,6 +1131,29 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       }
     }
 
+    // ---- the small window beside KiCad --------------------------------------------------------------------------------
+    let mapSeq = 0 // the newest draw or clear: an answer of an older draw says nothing about what is on the board
+    const projectBeside = (board: string) => board.replace(/\.kicad_pcb$/i, '') + '.project.toml'
+    /** KiCad's board with the rails kept beside it, when that file is there and is of this board; else the board alone. */
+    const openBesideBoard = async (board: string) => {
+      const path = projectBeside(board)
+      let info: Awaited<ReturnType<typeof readProject>> | null = null
+      try { info = await readProject(path) } catch (e) { log('info', `No rails kept for this board yet (${msg(e)})`) }
+      if (info && samePath(info.board_path, board)) await get().openProject(path)
+      else await get().openBoard(board)
+    }
+    const readProject = (path: string) => call(() => client.call('project.open', { path }))
+    /** After a run in the small window: the rails go beside the board. A file already there is never overwritten unseen. */
+    const keepRailsBesideBoard = async () => {
+      const p = get().project
+      if (!p?.dirty || !p.rails.some(r => r.net) || !p.liveSourcePath) return
+      if (p.path) { await get().saveProject().catch(() => { /* logged; still unsaved */ }); return }
+      try {
+        const r = await call(() => client.call('project.save', { path: projectBeside(p.liveSourcePath!), board: p.liveSourcePath!, rails: p.rails, overrides: p.overrides, create: true }))
+        set(s => (s.project && s.project.rails === p.rails && s.project.overrides === p.overrides ? { project: { ...s.project, path: r.path, dirty: false } } : {}))
+      } catch (e) { log('warn', `The rails were not kept beside the board: ${msg(e)}`) }
+    }
+
     const wireBoard = (b: { name: string; path: string | null } | null | undefined) => (b ? { name: b.name, path: b.path } : undefined)
 
     /** An engine restart or a link replaced: a Solve live or refill still waiting on the link is dropped, and Run all, Export,
@@ -1233,6 +1286,9 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
 
       updateRail(i, patch) {
         const st = get(), old = st.project?.rails[i], v = st.view3d
+        // a load step that was only the default (half the total current) follows the new currents: a step left behind
+        // would relax the impedance target
+        if (old && patch.sinks && !('load_step_a' in patch) && stepIsDefault(old)) patch = { ...patch, load_step_a: undefined }
         // the 3D view's rail, by the rails before this edit: the active one, or the one it names
         const sceneRail = v.rail === null ? st.activeRail : st.project?.rails.findIndex(r => r.net === v.rail)
         mutate(p => ({ ...p, rails: p.rails.map((r, k) => (k === i ? { ...r, ...patch } : r)) }))
@@ -1292,10 +1348,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         for (const r of list) {
           const rails = get().project!.rails, i = rails.findIndex(x => x.net === r.net)
           if (i < 0) { mutate(q => ({ ...q, rails: [...q.rails, { ...EMPTY_RAIL, ...r }] })); continue }
-          // a load step that was only the default (half the total current) follows the new currents
-          const old = rails[i], total = old.sinks.reduce((s, k) => s + k.current_a, 0)
-          const stepIsDefault = old.load_step_a !== undefined && Math.abs(old.load_step_a - 0.5 * total) <= 1e-9 * total
-          get().updateRail(i, stepIsDefault ? { ...r, load_step_a: undefined } : r)
+          get().updateRail(i, r)
         }
         for (let i = get().project!.rails.length - 1; i >= 0; i--) if (get().project!.rails[i].net === '') get().removeRail(i)
         get().setActiveRail(get().project!.rails.findIndex(r => r.net === list[0].net))
@@ -1769,6 +1822,54 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         try { const r = await c.clearMarkers(); log('info', `Removed ${r.removed} marker item${r.removed === 1 ? '' : 's'} from KiCad`) }
         catch (e) { log('error', `Clear markers in KiCad failed: ${msg(e)}`) }
       },
+      kicadPanel: false,
+      setKicadPanel: on => set({ kicadPanel: on }),
+      kicadMap: { layer: null, note: null },
+      async runInKicad() {
+        if (get().running || !linkClient) return
+        await get().clearKicadMap()
+        await get().solveLive()
+        await keepRailsBesideBoard()
+        await get().showKicadMap()
+      },
+      async showKicadMap(layer) {
+        const c = kicadReady(), { dc, pdn, geometry, project: p } = get()
+        const r = dc.result, z = layer === PLANE_Z, x = z ? pdn : dc
+        if (!c || !p || !x.result || !x.live || x.forGeometry !== geometry) return
+        if (x.stale || x.live.stale) { set({ kicadMap: { layer: null, note: MAP_STALE } }); return }
+        const l = layer ?? mapLayers(r!)[0]
+        if (l === undefined) return
+        const seq = ++mapSeq
+        const f_hz = z ? get().cursorF ?? worstF(pdn.result!) : undefined
+        try {
+          const map = z ? kicadPlaneMapOf(await call(() => client.call('pdn.planemap', { board_id: p.board.board_id, rail: rail()!, f_hz: f_hz! })), x.live.sha256)
+            : kicadMapOf(r!, l, x.live.sha256)
+          if (seq !== mapSeq) return
+          if (!map) { set(s => ({ kicadMap: { ...s.kicadMap, note: 'There is no copper to draw a map on.' } })); return }
+          const { shown } = await c.showMap(map)
+          if (seq !== mapSeq) return
+          if (!shown) { markLiveStale(); await get().clearKicadMap(MAP_STALE); return }
+          set({ kicadMap: { layer: l, note: null, top: z ? map.top : map.top / 1000, ...(z ? { f_hz } : {}) } })
+          // an edit or another rail while it was drawn: this map is not the shown result's any more
+          const now = z ? get().pdn : get().dc
+          if (now.result !== x.result || now.stale || now.live?.stale) await get().clearKicadMap(MAP_STALE)
+        } catch (e) {
+          log('error', `The map was not drawn in KiCad: ${msg(e)}`)
+          if (seq === mapSeq) set(s => ({ kicadMap: { ...s.kicadMap, note: `The map was not drawn in KiCad: ${msg(e)}` } }))
+        }
+      },
+      async clearKicadMap(note) {
+        const c = linkClient
+        mapSeq++
+        if (!c || get().link.state !== 'linked') { set({ kicadMap: { layer: null, note: note ?? null } }); return }
+        try {
+          await c.clearMap()
+          set({ kicadMap: { layer: null, note: note ?? null } })
+        } catch (e) {
+          log('error', `The map was not removed from KiCad: ${msg(e)}`)
+          set(s => ({ kicadMap: { ...s.kicadMap, note: `The map is still in KiCad: ${msg(e)}` } }))
+        }
+      },
       dismissNotice: () => set({ notice: null }),
       refreshPlugin: () => (platform.kicad ? refreshPlugin() : Promise.resolve(void set({ plugin: { desktop: false, installed: [] } }))),
       async removePlugin() {
@@ -1863,9 +1964,11 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         const kb = raw.state === 'linked' ? raw.board : undefined
         if (!kb) return
         if (kb.path === null) { log('info', 'KiCad board is not saved yet: use Solve live board'); return }
+        if (get().kicadPanel) await get().clearKicadMap() // a map left by an earlier window
         if (!otherBoard() && get().project) return
         // Unsaved changes are asked about first; Cancel (or a failed Save) keeps this board, and so does having no way to ask.
         if (!(closeGuard ? await closeGuard() : !get().project?.dirty)) return
+        try { if (get().kicadPanel) { await openBesideBoard(kb.path); return } } catch { return }
         try { await get().openBoard(kb.path) } catch { /* openBoard logged it; the link says another board is open */ }
       },
       async restartEngine(newClient) {
@@ -1916,10 +2019,19 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       },
     }
   })
+  let mapTimer: ReturnType<typeof setTimeout> | undefined
   store.subscribe((s, prev) => {
     if (s.project !== prev.project) republishLink()
     crossProbeHook(s, prev)
     liveHook(s, prev)
+    // a map never outlives the result it shows: an edit, a changed board or another rail takes it off the layout
+    const z = s.kicadMap.layer === PLANE_Z, now = z ? s.pdn : s.dc, was = z ? prev.pdn : prev.dc
+    if (s.kicadMap.layer !== null && now !== was && (now.result !== was.result || now.stale || now.live?.stale)) {
+      void s.clearKicadMap(now.stale || now.live?.stale ? MAP_STALE : undefined)
+    } else if (z && s.kicadPanel && s.cursorF !== prev.cursorF) { // the impedance map follows the plot's cursor once it rests
+      clearTimeout(mapTimer)
+      mapTimer = setTimeout(() => { const g = store.getState(); if (g.kicadMap.layer === PLANE_Z && g.cursorF !== g.kicadMap.f_hz) void g.showKicadMap(PLANE_Z) }, MAP_REST_MS)
+    }
     syncHook(s, prev)
   })
   return store

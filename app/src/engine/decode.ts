@@ -1,6 +1,14 @@
 import type { DcResultWire, GndCombinedWire, ReturnBlockWire, SceneGrid, SceneNetWire, SceneWire } from './types'
 
 /** Decode base64 little-endian float32 (NaN kept). Throws RangeError unless the byte length is 4n. */
+export function encodeF32(a: Float32Array): string {
+  const bytes = new Uint8Array(4 * a.length), dv = new DataView(bytes.buffer)
+  for (let i = 0; i < a.length; i++) dv.setFloat32(4 * i, a[i], true)
+  const parts: string[] = []
+  for (let i = 0; i < bytes.length; i += 0x8000) parts.push(String.fromCharCode(...bytes.subarray(i, i + 0x8000)))
+  return btoa(parts.join(''))
+}
+
 export function decodeF32(b64: string, n: number): Float32Array {
   const bin = atob(b64)
   if (bin.length !== 4 * n) {

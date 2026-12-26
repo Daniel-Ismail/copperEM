@@ -378,6 +378,8 @@ class Server(Endpoint):
     def m_project_save(self, params: dict) -> dict:
         path = Path(_need(params, "path"))
         board = _need(params, "board")
+        if params.get("create") is True and path.exists():
+            raise RpcError(FILE_ERROR, f"{path} already exists")
         if isinstance(board, str) and board:
             # The format: the board path is relative to the project file, with forward slashes (movable, shareable
             # between Windows and Linux); absolute only when there is no relative path (another Windows drive).

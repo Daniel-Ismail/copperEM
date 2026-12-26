@@ -6,8 +6,13 @@ use an in-memory fake. Every method raises PortError with one of the link error 
 
 from __future__ import annotations
 
+import base64
+import binascii
+import re
 from dataclasses import dataclass
 from typing import Protocol
+
+from ..pngmap import MAP_SOFTWARE
 
 NOT_REACHABLE = 2001  # KiCad not reachable (gone, crashed, API off, another instance at the socket)
 VERSION_UNSUPPORTED = 2002  # KiCad older than 10.0
@@ -51,6 +56,38 @@ class Marker:
     x_mm: float
     y_mm: float
     r_mm: float = 1.5
+
+
+@dataclass(frozen=True)
+class MapImage:
+    """A voltage-drop map for User.Comments: a PNG marked as CopperEM's, its centre and the size of one pixel."""
+    png: bytes
+    cx_mm: float
+    cy_mm: float
+    mm_per_px: float
+
+
+_IMAGE = re.compile(r"^\t\(image\n(?:\t\t.*\n)*\t\)\n", re.M)  # one reference image of the board, as KiCad writes it
+_DATA = re.compile(r'"([A-Za-z0-9+/=]*)"')
+
+
+def without_maps(text: str) -> str:
+    """The board text without CopperEM's own maps, so that drawing one is not a change of the board. Every other item,
+    the user's own images included, stays."""
+    def keep(m: re.Match) -> str:
+        block = m.group(0)
+        at = block.find("(data")
+        if at < 0:
+            return block
+        try:
+            # the mark is in the file's first chunks: one line of the data at a time is not needed, a kilobyte is
+            head = "".join(_DATA.findall(block[at:at + 1600]))
+            raw = base64.b64decode(head[:len(head) // 4 * 4])
+        except (binascii.Error, ValueError):
+            return block
+        return "" if MAP_SOFTWARE.encode("ascii") in raw else block
+
+    return _IMAGE.sub(keep, text) if "\t(image\n" in text else text
 
 
 MARKER_GROUP = "CopperEM markers"
@@ -115,3 +152,13 @@ class KicadPort(Protocol):
         """Remove every marker (as place_markers recognises them, grouped or not) and every `CopperEM markers` group
         that holds markers and nothing else, in one commit; returns how many items were removed (a marker is two,
         groups not counted). Nothing to remove: 0 and no commit."""
+
+    def show_map(self, image: MapImage) -> None:
+        """Draw `image` on Cmts.User as a reference image (which KiCad never plots) in place of the CopperEM maps on the
+        board, in one undo step, and show the board so that its colours can be read: Cmts.User, Edge.Cuts, the front
+        silkscreen and courtyard only. The view before the first map is remembered. Never enables a layer: the caller has
+        checked that Cmts.User is on."""
+
+    def clear_map(self) -> int:
+        """Remove every CopperEM map (an image whose PNG carries CopperEM's mark), nothing else, in one undo step, and
+        restore the view show_map changed, unless the user has changed the visible layers since. Returns how many."""

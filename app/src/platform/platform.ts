@@ -30,9 +30,13 @@ export interface Platform {
    * may have changed, `confirm` runs Save / Discard / Cancel and resolves true to close. Returns the release function.
    */
   guardClose?(g: CloseGuard): () => void
+  /** Sizes the window: `panel` small and above the other windows (beside KiCad's layout), `setup` room for the rail setup, `full` the workbench. */
+  windowMode?(mode: WindowMode): Promise<void>
   /** The KiCad link: the link process, the hand-off from KiCad's button and the add-on install. Absent where there is none. */
   kicad?: KicadPlatform
 }
+
+export type WindowMode = 'panel' | 'setup' | 'full'
 
 export interface KicadPlatform {
   /** False where the add-on install is not available (the browser): the install items are disabled from the start. */
@@ -182,6 +186,7 @@ const tauriKicad: KicadPlatform = {
 
 export const tauriPlatform: Platform = {
   kicad: tauriKicad,
+  async windowMode(mode) { await invoke('window_mode', { mode }) },
   async openFileDialog(kind) {
     // the openEMS executable has no extension on Linux and macOS: no filter
     const r = await open({ multiple: false, directory: false, ...(kind === 'openems' ? {} : { filters: FILTERS[kind] }) })

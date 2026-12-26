@@ -10,6 +10,7 @@ mod notices;
 mod package;
 mod report;
 mod watch;
+mod window_mode;
 
 use std::sync::Arc;
 
@@ -76,6 +77,7 @@ pub fn run() {
             close::close_window,
             report::print_report,
             image::save_png,
+            window_mode::window_mode,
             notices::third_party_notices
         ])
         // The engine is not started here: the frontend starts it (`engine_start`) once its listeners are attached, so a

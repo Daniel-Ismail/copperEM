@@ -1,7 +1,7 @@
 // Talks to CopperEM's window over WebView2's debugging port 9333 (smoke_msix.ps1 opens it). Node 22, no packages.
 //
 //   node smoke_page.mjs wait <text>       until the window shows the text
-//   node smoke_page.mjs link              until the status bar shows that a KiCad link was tried (or its error)
+//   node smoke_page.mjs link              until the window (the small one for KiCad, or the status bar) shows that a KiCad link was tried (or its error)
 //   node smoke_page.mjs invoke <command>  runs one of the app's own commands and prints its answer
 const [what, argument] = process.argv.slice(2)
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -38,7 +38,7 @@ if (what === 'invoke') {
         // a link that cannot connect goes back to "off" with the reason as the field's tooltip
         const [text, reason] = await evaluate(`(e => [e.textContent, e.title])(document.querySelector('[data-field="kicad"]'))`)
         last = `${text} (${reason})`
-        if (text !== 'KiCad link: off' || reason) { console.log(last); break }
+        if (!/^(KiCad link: off|Not linked)/.test(text) || reason) { console.log(last); break }
       }
     } catch (e) { last = String(e) }
     if (Date.now() > end) { console.error(`${what} "${argument ?? ''}" timed out. Last seen:\n${last}`); process.exit(1) }
