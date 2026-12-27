@@ -537,8 +537,8 @@ def test_dc_result_has_return_block():
         r = s.call("dc.result", job_id=s.call("dc.run", board_id=b["board_id"], rail=RAIL_U1)["job_id"])
         ret = r["return"]
         assert ret is not None and r["return_error"] is None
-        assert set(ret) == {"net", "converged", "delta", "h_mm", "grid", "j_a_per_mm", "load_rise_v", "pad_rise_v",
-                            "vias", "warnings"}
+        assert set(ret) == {"net", "source_ref", "converged", "delta", "h_mm", "grid", "j_a_per_mm", "load_rise_v",
+                            "pad_rise_v", "vias", "warnings"}
         assert ret["net"] == "GND" and ret["converged"] and ret["load_rise_v"]["U1"] > 0
         assert set(ret["grid"]) == set(r["grid"]) and len(ret["j_a_per_mm"]) == len(ret["grid"]["layers"])
         g = ret["grid"]
