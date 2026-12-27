@@ -64,8 +64,12 @@ export interface LayerGeometry {
 
 export interface ClassifiedNet { net: string; cls: NetClass; rule: number; reason: string; confirmed: boolean }
 
-/** A part that could feed a suggested rail; best first. Without a pad on the return net its GND return cannot be solved. */
-export interface RailSourceOption { ref: string; value: string; reason: string; on_ref_net: boolean }
+/**
+ * A part that could feed a suggested rail; best first. One without a pad on the return net needs a return source:
+ * `return_ref` is the suggested one, `null` when the board does not decide (`return_reason` says why).
+ */
+export interface RailSourceOption { ref: string; value: string; reason: string; on_ref_net: boolean; return_ref: string | null; return_reason: string }
+export interface RailReturnOption { ref: string; value: string; reason: string }
 /** A part on a suggested rail that may draw current. Never carries a current: the board file does not say it. */
 export interface RailLoadOption {
   ref: string; value: string; kind: 'chip' | 'regulator' | 'connector' | 'link' | 'other'; reason: string; pads: number; on_ref_net: boolean
@@ -79,6 +83,8 @@ export interface RailSuggestion {
   source: string | null; source_reason: string
   sources: RailSourceOption[]
   loads: RailLoadOption[]
+  /** the parts to choose a return source from, suggested ones first */
+  returns: RailReturnOption[]
 }
 export interface RailSuggestions { rails: RailSuggestion[]; skipped: { net: string; reason: string }[] }
 
@@ -117,6 +123,8 @@ export interface Rail {
   fmax_hz?: number
   temp_c?: number
   source: { ref: string }
+  /** the part whose return-net pads take the return current; absent = the source itself */
+  return_source?: { ref: string }
   sinks: { ref: string; current_a: number }[]
   port?: { ref: string }
   vrm?: { r_ohm: number; l_h: number; source?: string }
@@ -166,6 +174,8 @@ export type BudgetMode = 'rail' | 'rail+return'
 /** `dc.result.return`: the rail's GND return solve. Rises are magnitudes (V); via currents in the physical return direction. */
 export interface ReturnBlockWire {
   net: string
+  /** the part whose pads are the 0 V of the return */
+  source_ref?: string
   converged: boolean
   delta: number | null
   h_mm: number

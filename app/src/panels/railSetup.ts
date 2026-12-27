@@ -5,6 +5,8 @@ import type { RailSetup } from '../store/store'
 export interface RailDraft {
   voltage: string
   source: string
+  /** the return source the user picked; null: the one suggested for the source */
+  ret: string | null
   /** by ref: drawn from this rail or left out */
   on: Record<string, boolean>
   /** by ref, as typed: `0.5`, `500m`, `500 mA` */
@@ -41,13 +43,22 @@ export function draftOf(s: RailSuggestion, rail?: Rail): RailDraft {
   }
   return {
     voltage: known && known.voltage > 0 ? String(known.voltage) : s.voltage === null ? '' : String(s.voltage),
-    source: known?.source.ref ?? s.source ?? '', on, current, port: known?.port?.ref ?? '', touched: false,
+    source: known?.source.ref ?? s.source ?? '', ret: known?.return_source?.ref ?? null, on, current, port: known?.port?.ref ?? '', touched: false,
   }
 }
 
 /** The loads that can be chosen: every part offered but the source, which cannot also be a load. */
 export const loadsOf = (s: RailSuggestion, d: RailDraft): RailLoadOption[] => s.loads.filter((l) => l.ref !== d.source)
 export const activeLoads = (s: RailSuggestion, d: RailDraft) => loadsOf(s, d).filter((l) => d.on[l.ref])
+
+/** The parts offered as return source: not one that is a load, whose own ground rise would then read zero. */
+export const returnsOf = (s: RailSuggestion, d: RailDraft) => s.returns.filter((r) => !activeLoads(s, d).some((l) => l.ref === r.ref))
+
+/** The return source: the user's pick, else the suggested one; '' when the source has a ground pad or nothing is known. */
+export function returnOf(s: RailSuggestion, d: RailDraft): string {
+  const ref = d.ret ?? s.sources.find((x) => x.ref === d.source)?.return_ref ?? ''
+  return activeLoads(s, d).some((l) => l.ref === ref) ? '' : ref
+}
 
 /** Where Z is computed: the user's pick while it is a load, else the first load (the engine lists the best port first). */
 export function portOf(s: RailSuggestion, d: RailDraft): string {
@@ -69,8 +80,10 @@ export function missing(s: RailSuggestion, d: RailDraft): string[] {
 }
 
 export function setupOf(s: RailSuggestion, d: RailDraft): RailSetup {
+  const ret = returnOf(s, d)
   return {
     net: s.net, ref_net: s.ref_net!, voltage: parseVoltage(d.voltage)!, source: { ref: d.source },
+    return_source: ret ? { ref: ret } : undefined,
     sinks: activeLoads(s, d).map((l) => ({ ref: l.ref, current_a: parseCurrent(d.current[l.ref])! })), port: { ref: portOf(s, d) },
   }
 }

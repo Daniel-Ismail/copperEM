@@ -41,7 +41,16 @@ class SourceOption:
     ref: str
     value: str
     reason: str
-    on_ref_net: bool  # has a pad on the return net: without one the GND return cannot be solved
+    on_ref_net: bool  # has a pad on the return net: without one the rail needs a return source
+    return_ref: str | None = None  # for a part without one: the part that makes the supply and has one
+    return_reason: str = ""  # why that part, or why none is suggested; "" with a pad of its own
+
+
+@dataclass(frozen=True)
+class ReturnOption:
+    ref: str
+    value: str
+    reason: str
 
 
 @dataclass(frozen=True)
@@ -65,6 +74,7 @@ class RailSuggestion:
     source_reason: str
     sources: list[SourceOption] = field(default_factory=list)  # best first
     loads: list[LoadOption] = field(default_factory=list)  # best impedance port first
+    returns: list[ReturnOption] = field(default_factory=list)  # parts that can be the return source, suggested ones first
 
 
 @dataclass(frozen=True)
@@ -261,7 +271,44 @@ class _Parts:
                 or self._passes_supply(r)]
         refs.sort(key=lambda r: (-ranked.get(r, (_NONE, ""))[0], self.prefix(r) == "TP", _natural(r)))
         return [SourceOption(r, self.value(r), ranked[r][1] if r in ranked else
-                             "test point" if self.prefix(r) == "TP" else "", ref_net in self.nets_of[r]) for r in refs]
+                             "test point" if self.prefix(r) == "TP" else "", ref_net in self.nets_of[r],
+                             *self.return_of(r, net, ref_net)) for r in refs]
+
+    def return_of(self, source: str, net: str, ref_net: str | None) -> tuple[str | None, str]:
+        """(part, reason) of the return source for a `source` without a pad on `ref_net`: followed from `net` through
+        the inductor and the series parts, back to the regulator or connector the supply comes from. Never a capacitor
+        (no direct current) and never one of several candidates."""
+        if ref_net is None or ref_net in self.nets_of[source]:
+            return None, ""
+        seen = {net}
+        while True:
+            others = self.nets_of[source] - {net}
+            if len(others) != 1:
+                return None, f"{source} has no pad on {_short(ref_net)}: choose the part that takes the return current"
+            fed, net = source in self.fed.get(net, {}), next(iter(others))
+            sw = self._switch_part(net)
+            if net in seen or not (fed or sw is not None):
+                return None, f"what feeds {source} is not known: choose the regulator that makes this supply"
+            seen.add(net)
+            part, why = (sw.ref, "") if sw is not None else self.source_of(net)
+            if part is None:
+                return None, f"on {_short(net)}, {why}"
+            if ref_net in self.nets_of[part]:
+                return part, ("the supply enters the board here" if self.is_connector(part) else
+                              "regulator that makes this supply")
+            if not self._passes_supply(part):
+                return None, f"{part} makes this supply but has no pad on {_short(ref_net)}: choose where the current returns"
+            source = part
+
+    def return_options(self, net: str, ref_net: str | None, suggested: list[str]) -> list[ReturnOption]:
+        """Every regulator and connector with a pad on `ref_net`, the `suggested` parts first."""
+        if ref_net is None:
+            return []
+        refs = [r for r in self.on_net[ref_net] if r not in suggested and not self.is_passive(r) and (
+            self.is_regulator(r) or self.is_connector(r) or r in self.fps and _REGULATOR.search(self.fps[r].value))]
+        refs.sort(key=lambda r: (self.is_connector(r), _natural(r)))
+        return [ReturnOption(r, self.value(r), "connector" if self.is_connector(r) else "regulator")
+                for r in [*suggested, *refs]]
 
     def load_options(self, net: str, ref_net: str | None) -> list[LoadOption]:
         out = []
@@ -320,6 +367,8 @@ def suggest_rails(board: Board, overrides: dict[str, NetClass] | None = None,
             continue
         volts, volts_why = voltage_from_name(net)
         rails.append(RailSuggestion(net, ref_net, volts, volts_why, source, why,
-                                    sources, loads))
+                                    sources, loads,
+                                    parts.return_options(net, ref_net, list(dict.fromkeys(
+                                        o.return_ref for o in sources if o.return_ref)))))
     rails.sort(key=lambda r: (r.source is None, -sum(o.pads for o in r.loads if o.likely and o.ref != r.source), r.net))
     return rails, skipped

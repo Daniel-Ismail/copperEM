@@ -11,15 +11,16 @@ import { parseCurrent, parseVoltage } from './railSetup'
 
 const load = (ref: string, o: Partial<RailLoadOption> = {}): RailLoadOption =>
   ({ ref, value: `${ref}-value`, kind: 'chip', reason: '1 supply pin here', pads: 1, on_ref_net: true, likely: true, ...o })
-const src = (ref: string, reason = '', on_ref_net = true) => ({ ref, value: `${ref}-value`, reason, on_ref_net })
+const src = (ref: string, reason = '', on_ref_net = true) => ({ ref, value: `${ref}-value`, reason, on_ref_net, return_ref: on_ref_net ? null : 'U1', return_reason: on_ref_net ? '' : 'regulator that makes this supply' })
+const returns = [{ ref: 'U1', value: 'AP62301', reason: 'regulator' }, { ref: 'J1', value: 'J1-value', reason: 'connector' }]
 // +VIN is the board of the question that started this: J1 feeds the net, the regulator U1 draws from it
 const FOUND: RailSuggestions = {
   rails: [
     { net: '/psu/+3V3', ref_net: 'GND', voltage: 3.3, voltage_reason: 'from the net name', source: 'L1', source_reason: 'output inductor of regulator U1',
       sources: [src('L1', 'output inductor of regulator U1', false), src('U2'), src('U4')],
-      loads: [load('U2'), load('U4'), load('U6', { likely: false, reason: 'only signal pins here (SENSE)' })] },
+      loads: [load('U2'), load('U4'), load('U6', { likely: false, reason: 'only signal pins here (SENSE)' })], returns },
     { net: '+VIN', ref_net: 'GND', voltage: null, voltage_reason: 'the net name does not give a voltage', source: 'J1', source_reason: 'connector',
-      sources: [src('J1', 'connector'), src('U1')], loads: [load('J1', { kind: 'connector' }), load('U1', { kind: 'regulator' })] },
+      sources: [src('J1', 'connector'), src('U1')], loads: [load('J1', { kind: 'connector' }), load('U1', { kind: 'regulator' })], returns },
   ],
   skipped: [{ net: 'VBUS', reason: 'no part on it looks like a load' }],
 }
@@ -58,7 +59,7 @@ test('no current is filled in, and nothing can be added until every ticked part 
   type('U4 current A', '0.1')
   fireEvent.click(button('Add +3V3'))
   expect(rails()).toEqual([{
-    net: '/psu/+3V3', ref_net: 'GND', voltage: 3.3, source: { ref: 'L1' }, sinks: [{ ref: 'U2', current_a: 0.3 }, { ref: 'U4', current_a: 0.1 }],
+    net: '/psu/+3V3', ref_net: 'GND', voltage: 3.3, source: { ref: 'L1' }, return_source: { ref: 'U1' }, sinks: [{ ref: 'U2', current_a: 0.3 }, { ref: 'U4', current_a: 0.1 }],
     port: { ref: 'U2' }, gnd_in_budget: true, computed_mount_l: true,
   }]) // the empty rail of a new board is gone
   expect(screen.queryByRole('dialog')).toBeNull()
@@ -96,11 +97,35 @@ test('unticking a load leaves it out, and the port follows to a part that is sti
   expect(rails()[0].sinks).toEqual([{ ref: 'U4', current_a: 2 }])
 })
 
-test('a source without a ground pad says what it costs', async () => {
+const returnBox = () => screen.queryByLabelText('Return source') as HTMLSelectElement | null
+
+test('a source without a ground pad gets the regulator as return source; one with a pad needs none', async () => {
   await open()
-  expect(screen.getByText(/L1 has no pad on GND, so/)).toBeTruthy()
+  expect(returnBox()!.value).toBe('U1')
+  expect(screen.getByText(/Suggested, because L1 has no pad on GND: regulator that makes this supply/)).toBeTruthy()
+  type('Return source', 'J1')
+  expect(returnBox()!.value).toBe('J1')
   type('Power source', 'U2')
-  expect(screen.queryByText(/has no pad on GND/)).toBeNull()
+  expect(returnBox()).toBeNull()
+  type('U4 current A', '1')
+  fireEvent.click(button('Add +3V3'))
+  expect(rails()[0].return_source).toBeUndefined() // the pick made for L1 does not stay behind
+})
+
+test('without a known return source it is asked for, and says what leaving it open costs', async () => {
+  const s = FOUND.rails[0]
+  await open(null, { rails: [{ ...s, sources: [{ ...s.sources[0], return_ref: null, return_reason: 'on +5V, 2 parts could feed this net (J1, J2): choose the one that does' }] }], skipped: [] })
+  expect(returnBox()!.value).toBe('')
+  expect(screen.getByText(/L1 has no pad on GND\. On \+5V, 2 parts could feed.*stays "Not signed off"/)).toBeTruthy()
+})
+
+test('a part that is a load is not offered as return source', async () => {
+  const s = FOUND.rails[0]
+  await open(null, { rails: [{ ...s, loads: [...s.loads, load('U1')] }], skipped: [] })
+  expect(returnBox()!.value).toBe('')
+  expect([...returnBox()!.options].map((o) => o.value)).toEqual(['', 'J1'])
+  fireEvent.click(screen.getByLabelText('U1 draws current'))
+  expect(returnBox()!.value).toBe('U1')
 })
 
 test('a load without a ground pad stops the return solve too, and is named', async () => {
@@ -202,7 +227,7 @@ test('every field has a hint: hover or focus shows what to enter, Esc hides only
   expect(screen.getByRole('dialog')).toBeTruthy()
   fireEvent.keyDown(document, { key: 'Escape' })
   const setup = screen.getByRole('region', { name: 'Analysis setup' })
-  expect(within(setup).getAllByRole('button', { name: /^About / })).toHaveLength(12) // Rail and its eleven fields
+  expect(within(setup).getAllByRole('button', { name: /^About / })).toHaveLength(13) // Rail and its twelve fields
 })
 
 test('power nets without a suggestion are listed with the reason', async () => {

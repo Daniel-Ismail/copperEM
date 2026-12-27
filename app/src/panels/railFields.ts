@@ -31,7 +31,10 @@ const refField = (key: FieldKey, label: string, aria: string, read: (r: Rail) =>
 
 export const SPECS: Spec[] = [
   numField('voltage', 'Voltage', 'Voltage', 'V', (r) => r.voltage, (voltage) => ({ voltage })),
-  refField('source', 'Source', 'Source ref', (r) => r.source.ref, (ref) => ({ source: { ref } })),
+  // another source has another return: one given for the old source must not stay behind
+  refField('source', 'Source', 'Source ref', (r) => r.source.ref, (ref) => ({ source: { ref }, return_source: undefined })),
+  { key: 'returnSource', label: 'Return source', aria: 'Return source ref', read: (r) => r.return_source?.ref ?? '', check: () => null,
+    write: (t) => ({ return_source: t.trim() ? { ref: t.trim() } : undefined }) },
   numField('budget', 'Budget', 'Budget %', '%', (r) => r.budget_pct ?? DEFAULT.budget_pct, (budget_pct) => ({ budget_pct })),
   numField('ripple', 'Ripple', 'Ripple %', '%', (r) => r.ripple_pct ?? DEFAULT.ripple_pct, (ripple_pct) => ({ ripple_pct })),
   numField('load', 'Load step', 'Load step A', 'A', (r) => r.load_step_a ?? 0.5 * total(r), (load_step_a) => ({ load_step_a })),
@@ -42,5 +45,5 @@ export const SPECS: Spec[] = [
   refField('refNet', 'Return net', 'Return net', (r) => r.ref_net ?? 'GND', (ref_net) => ({ ref_net })),
 ]
 /** What an empty field expects, by example. */
-export const PLACEHOLDER: Partial<Record<FieldKey, string>> = { voltage: 'e.g. 3.3', source: 'e.g. J1 or L1', load: 'e.g. 0.5', port: 'e.g. U1' }
+export const PLACEHOLDER: Partial<Record<FieldKey, string>> = { voltage: 'e.g. 3.3', source: 'e.g. J1 or L1', returnSource: 'the source', load: 'e.g. 0.5', port: 'e.g. U1' }
 export const SPEC = Object.fromEntries(SPECS.map((s) => [s.key, s])) as Record<string, Spec>

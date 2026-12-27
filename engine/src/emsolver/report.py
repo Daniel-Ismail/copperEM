@@ -286,6 +286,8 @@ def _assumptions(board: Board, spec: RailSpec, cls: Classification | None) -> st
         ("Rail net", f'<span class="n">{_e(spec.net)}</span> at {eng(spec.voltage, "V")}, reference net {_e(spec.ref_net)}'),
         ("Net class", _class_text(cls)),
         ("Source / sinks", f"{_e(spec.source_ref)} / {sinks}"),
+        ("GND return source", f"{_e(spec.return_ref)}: its {_e(spec.ref_net)} pads are the 0 V of the return"
+         if spec.return_ref else f"{_e(spec.source_ref)}, the rail's source"),
         ("PDN port", _e(spec.port_ref or spec.sinks[0][0])),
         ("DC budget", f"{spec.budget_pct:g} % of {eng(spec.voltage, 'V')} = {eng(spec.voltage * spec.budget_pct / 100, 'V')}"),
         ("Ripple allowed / load step", f"{spec.ripple_pct:g} % / {step}"),

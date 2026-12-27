@@ -1,6 +1,7 @@
 import { test, expect } from '@playwright/test'
 import { execFileSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { copyFileSync, mkdtempSync, readFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { openDemo, openTab, runAll, noPageScroll, settle } from './helpers'
@@ -57,5 +58,38 @@ test.describe('Kria K26 devboard', () => {
     await openTab(page, /PDN/)
     await page.screenshot({ path: 'test-results/kria/pdn.png' })
     expect(errors).toEqual([])  // e.g. duplicate React keys: one via listed once per barrel segment
+  })
+
+  test('a buck rail on the Kria board: its regulator is suggested as return source, and the ground drop is solved', async ({ page }) => {
+    await page.setViewportSize({ width: 1600, height: 900 })
+    const board = path.join(mkdtempSync(path.join(tmpdir(), 'kria-')), 'kria.kicad_pcb')
+    copyFileSync(path.join(KRIA_DIR, 'kria-k26-devboard.kicad_pcb'), board)
+    await openDemo(page) // brings the app and the engine up
+    await page.evaluate((p) => (window as any).__emsolver.store.getState().openBoard(p), board)
+    await page.waitForFunction(() => (window as any).__emsolver.store.getState().project?.rails[0].net === '')
+    await settle(page)
+    await page.getByRole('button', { name: 'Set up rails for me…' }).click()
+    const dialog = page.getByRole('dialog', { name: 'Set up rails for me' })
+    await dialog.getByRole('option', { name: 'PS_1V2', exact: true }).click()
+    await expect(dialog.getByLabel('Power source')).toHaveValue('R156')
+    await expect(dialog.getByLabel('Return source', { exact: true })).toHaveValue('U52')
+    await dialog.getByLabel('U17 current A').fill('0.5')
+    const rest = dialog.getByRole('button', { name: /^Leave out the/ })
+    if (await rest.count()) await rest.click()
+    await page.screenshot({ path: 'test-results/kria/return-source.png' })
+    await noPageScroll(page)
+    await dialog.getByRole('button', { name: 'Add PS_1V2' }).click()
+    await page.getByRole('region', { name: 'Analysis setup' }).getByRole('button', { name: 'Run DC' }).click()
+    await page.waitForFunction(() => {
+      const s = (window as any).__emsolver.store.getState()
+      return s.running === null && (!!s.dc.result || !!s.dc.error)
+    }, null, { timeout: 240_000 })
+    const got = await page.evaluate(() => {
+      const s = (window as any).__emsolver.store.getState(), r = s.dc.result
+      return { error: s.dc.error ?? null, returnError: r.return_error, to: r.return?.source_ref, drop: r.load_drops.U17, total: r.load_total_v?.U17, passed: r.passed }
+    })
+    expect(got).toMatchObject({ error: null, returnError: null, to: 'U52', passed: true })
+    expect(got.total).toBeGreaterThan(got.drop)
+    await page.screenshot({ path: 'test-results/kria/return-solved.png' })
   })
 })

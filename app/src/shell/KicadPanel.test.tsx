@@ -149,3 +149,28 @@ test('the drop is labelled by what it counts, and says when the ground return is
   act(() => { store.setState({ dc: { stale: false, forGeometry: geometry, result: { ...result, max_drop_v: 0.08, load_total_v: { U1: 0.11 }, return_error: null } } as any }) })
   expect(screen.getByRole('group', { name: 'Voltage drop with ground' }).textContent).toMatch(/110 mV.*over/) // the total, not the 80 mV of the supply alone
 })
+
+describe('return source', () => {
+  const source = (ref: string, on: boolean) => ({ ref, value: '', reason: '', on_ref_net: on, return_ref: on ? null : 'U9', return_reason: on ? '' : 'regulator that makes this supply' })
+  const found = { rails: [{ net: '+3V3', ref_net: 'GND', voltage: 3.3, voltage_reason: '', source: 'L1', source_reason: '', loads: [],
+    sources: [source('L1', false), source('J2', true)], returns: [{ ref: 'U9', value: 'AP62301', reason: 'regulator' }, { ref: 'J2', value: '', reason: 'connector' }] }], skipped: [] }
+
+  test('a saved rail fed by an inductor is offered its regulator, and takes it only on a click', async () => {
+    const store = show({ project: project([rail]), suggestRails: async () => found })
+    const use = await screen.findByRole('button', { name: 'Use U9' })
+    expect(screen.getByText(/L1 has no ground pad\. Suggested: U9, regulator that makes this supply/)).toBeTruthy()
+    expect(rail0(store).return_source).toBeUndefined()
+    fireEvent.click(use)
+    expect(rail0(store).return_source).toEqual({ ref: 'U9' })
+    expect((screen.getByLabelText('Return source') as HTMLSelectElement).value).toBe('U9')
+  })
+
+  test('another source drops the return source given for the old one', async () => {
+    const store = show({ project: project([{ ...rail, return_source: { ref: 'U9' } }]), suggestRails: async () => found })
+    await screen.findByRole('option', { name: 'U9 · AP62301' })
+    fireEvent.change(screen.getByLabelText('Source'), { target: { value: 'J2' } })
+    expect(rail0(store)).toMatchObject({ source: { ref: 'J2' } })
+    expect(rail0(store).return_source).toBeUndefined()
+    expect(screen.queryByLabelText('Return source')).toBeNull()
+  })
+})

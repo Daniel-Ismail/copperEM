@@ -61,6 +61,44 @@ def test_a_source_without_a_ground_pad_says_so():
     assert next(o for o in rails_of(make(*BUCK))["+VIN"].sources if o.ref == "J1").on_ref_net is True
 
 
+def returns_of(board, net):
+    r = rails_of(board)[net]
+    return {o.ref: (o.return_ref, o.return_reason) for o in r.sources}, [o.ref for o in r.returns]
+
+
+def test_the_return_source_of_a_buck_is_its_regulator():
+    sources, options = returns_of(make(*BUCK), "+3V3")
+    assert sources["L1"] == ("U1", "regulator that makes this supply")
+    assert options == ["U1", "J1"]  # the suggested one first; never a capacitor, a resistor or the load chip
+    assert returns_of(make(*BUCK), "+VIN")[0]["J1"] == (None, "")  # J1 has its own ground pad
+
+
+def test_the_return_source_is_found_behind_links_beads_and_fuses():
+    b = make(*BUCK, ("R9", "0R", {"1": "+3V3", "2": "VDD_A"}), ("FB1", "600R", {"1": "VDD_A", "2": "VDD_B"}),
+             ("U3", "ADC", {"1": ("VDD_B", "AVDD"), "2": ("GND", "GND")}),
+             ("F1", "2A", {"1": "+VIN", "2": "VCC_IN"}), ("U7", "IC", {"1": ("VCC_IN", "VCC"), "2": ("GND", "GND")}))
+    assert returns_of(b, "VDD_B")[0]["FB1"][0] == "U1"
+    assert returns_of(b, "VCC_IN")[0]["F1"] == ("J1", "the supply enters the board here")
+
+
+def test_the_return_source_of_a_boost_is_its_regulator():
+    b = make(("J1", "Conn", {"1": "+VIN", "2": "GND"}), ("L1", "10uH", {"1": "+VIN", "2": "SW"}),
+             ("U1", "TPS61040", {"1": ("SW", "SW"), "2": ("GND", "GND"), "3": ("+VIN", "VIN")}),
+             ("D1", "SS34", {"1": ("+12V", "K"), "2": ("SW", "A")}),
+             ("U2", "AMP", {"1": ("+12V", "VCC"), "2": ("GND", "GND")}))
+    assert returns_of(b, "+12V")[0]["D1"][0] == "U1"
+
+
+def test_no_return_source_is_guessed():
+    two = make(("J1", "Conn", {"1": "+5V", "2": "GND"}), ("J2", "Conn", {"1": "+5V", "2": "GND"}),
+               ("FB1", "600R", {"1": "+5V", "2": "VDD"}), ("U1", "MCU", {"1": ("VDD", "VDD"), "2": ("GND", "GND")}))
+    ref, why = returns_of(two, "VDD")[0]["FB1"]
+    assert ref is None and "J1, J2" in why
+    parts = [p if p[0] != "U1" else ("U1", p[1], {**p[2], "3": ("PGND", "GND")}) for p in BUCK]
+    ref, why = returns_of(make(*parts), "+3V3")[0]["L1"]
+    assert ref is None and "U1 makes this supply but has no pad on GND" in why
+
+
 def test_no_current_is_ever_suggested():
     load = rails_of(make(*BUCK))["+3V3"].loads[0]
     assert not any("current" in k or k.endswith("_a") for k in vars(load))

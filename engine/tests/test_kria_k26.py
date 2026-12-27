@@ -678,14 +678,39 @@ def test_regulator_links_are_nodes_of_the_f_cu_rail_plate(board, project):
         assert not any(vrm.ref in n for n in notes), spec.net
 
 
-def test_gnd_return_of_a_rail_fed_through_a_0r_link_is_refused_with_the_reason(board, project):
-    """Every rail here is fed through a 0R link (R161, R162, R156), which has no GND pad: the GND return solve needs a
-    source with one, so it says why instead of guessing. (A separate return source would lift this.)"""
-    from emsolver.dc.return_net import return_rail
+def test_gnd_return_of_a_rail_fed_through_a_0r_link_needs_a_return_source(board, project):
+    """Every rail here is fed through a 0R link (R161, R162, R156), which has no GND pad. Without a return source the
+    engine says so instead of guessing; the suggested one is the buck regulator behind the link and its inductor."""
+    from dataclasses import replace
 
-    for spec in project.rails:
+    from emsolver.dc.return_net import return_rail
+    from emsolver.suggest import suggest_rails
+
+    found = {r.net: r for r in suggest_rails(board)[0]}
+    for spec, regulator in zip(project.rails, ("U48", "U49", "U52"), strict=True):
+        rail, why = return_rail(board, replace(spec, return_ref=""))
+        assert rail is None and why == (f"{spec.source_ref} has no pad on net 'GND': set the return source to the "
+                                        "regulator that makes this supply")
+        source = next(s for s in found[spec.net].sources if s.ref == spec.source_ref)
+        assert (source.return_ref, source.return_reason) == (regulator, "regulator that makes this supply")
+        assert spec.return_ref == regulator and spec.gnd_in_budget
         rail, why = return_rail(board, spec)
-        assert rail is None and why == (f"{spec.source_ref} has no pad on net 'GND': the return path cannot be solved")
+        assert why is None and (rail.net, rail.source.ref, rail.source.voltage) == ("GND", regulator, 0.0)
+
+
+def test_gnd_rise_to_the_regulator_and_to_its_output_capacitor(board, project):
+    """PS_1V2 solved to U52's ground pad, and to that of its output capacitor C214, which lies nearer to the load: the
+    capacitor reads about a quarter low, which is why it is refused as a return source."""
+    from emsolver.dc.network import Rail, Terminal
+    from emsolver.dc.return_net import run_return
+    from emsolver.dc.run import run_dc
+
+    spec = next(s for s in project.rails if s.net == "PS_1V2")
+    ret, why = run_return(board, spec)
+    assert why is None and ret.dc.converged and ret.source_ref == "U52"
+    assert ret.load_rise_v["U17"] == pytest.approx(1.11e-3, rel=0.03)
+    cap = run_dc(board, Rail("GND", Terminal("C214", voltage=0.0), [Terminal("U17", current=0.5)], spec.temp_c))
+    assert 0.70 < cap.solution.load_drops["U17"] / ret.load_rise_v["U17"] < 0.85
 
 
 def test_computed_mounting_l_on_a_real_board(board, project):

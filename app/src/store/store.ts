@@ -49,7 +49,7 @@ export interface ProjectState {
   liveSourcePath?: string
 }
 /** What the guided rail setup fills in; everything else keeps its default (or, for a rail of the project, its value). */
-export type RailSetup = Required<Pick<Rail, 'net' | 'ref_net' | 'voltage' | 'source' | 'sinks' | 'port'>>
+export type RailSetup = Required<Pick<Rail, 'net' | 'ref_net' | 'voltage' | 'source' | 'sinks' | 'port'>> & Pick<Rail, 'return_source'>
 export type PlaneMap = Omit<PlaneMapWire, 'z_ohm'> & { z: Float32Array }
 export interface Probe { id: number; layer: string; x: number; y: number }
 /** `vias` holds board-geometry via indices as strings (R29): the position in `LayerGeometry.vias` of the first layer that lists them. */

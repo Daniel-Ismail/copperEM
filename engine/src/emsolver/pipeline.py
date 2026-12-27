@@ -6,6 +6,7 @@ from collections.abc import Callable
 from dataclasses import replace
 
 from .dc import Rail, Terminal, run_dc
+from .dc.return_net import check_return_source
 from .dc.run import DcResult, check_rail
 from .model import Board
 from .pdn import Decap, Vrm, detect_decaps, run_pdn
@@ -73,6 +74,7 @@ def pdn_models(board: Board, spec: RailSpec) -> tuple[list[Decap], Vrm, list[dic
 def check_spec(board: Board, spec: RailSpec) -> None:
     """Every name in the rail must match the board (raises DcSetupError naming close matches)."""
     check_rail(board, rail_of(spec))
+    check_return_source(board, spec)
     check_pdn(board, spec.net, spec.ref_net, spec.port_ref)
 
 
