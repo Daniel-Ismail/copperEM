@@ -266,3 +266,15 @@ def test_local_two_pad_round_trips_through_the_rpc(tmp_path, monkeypatch):
         pr.clear_cache()
         for pool in (srv.pool, srv.job_pool, srv.return_pool):
             pool.shutdown(wait=True)
+
+
+def test_return_source_round_trips_and_is_written_only_when_given(tmp_path):
+    rail = {"net": "+3V3", "voltage": 3.3, "source": {"ref": "L1"}, "sinks": [{"ref": "U2", "current_a": 1.0}]}
+    save_project(tmp_path / "a.toml", "x.kicad_pcb", [rail, dict(rail, return_source={"ref": "U1"})], {})
+    a, b = load_project(tmp_path / "a.toml").rails
+    assert (a.return_ref, b.return_ref) == ("", "U1")
+    assert "return_source" not in a.settings() and b.settings()["return_source"] == "U1"
+    assert (tmp_path / "a.toml").read_text().count("return_source") == 1
+    assert project_to_dict(load_project(tmp_path / "a.toml"))["rails"][1]["return_source"] == {"ref": "U1"}
+    with pytest.raises(ProjectError, match="return_source"):
+        save_project(tmp_path / "b.toml", "x.kicad_pcb", [dict(rail, return_source="U1")], {})

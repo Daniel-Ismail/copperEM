@@ -165,6 +165,7 @@ test('setup errors map to their fields; a message naming no field shows above th
     ["net 'VDX' not found on the board; did you mean VDD?", 'net'],
     ['U1 not found on the board; did you mean U3?', 'sinks'],
     ["U3 has no pad on net 'VDD' (its nets: GND)", 'source'],
+    ["return source U3 has no pad on net 'GND' (its nets: VDD)", 'returnSource'],
     ['sink U1 needs a current >= 0 A', 'sinks'],
     ['every sink current is 0 A: give each load its current (a zero drop would mean nothing)', 'sinks'],
     ['port U1 has no pad on net VDD', 'port'],
@@ -179,6 +180,20 @@ test('setup errors map to their fields; a message naming no field shows above th
   const el = screen.getByText(other)
   expect(el.closest('[data-field]')).toBeNull()
   expect(el.closest('[data-run-error]')).not.toBeNull()
+})
+
+test('the return source is optional, and does not outlive the source it was given for', async () => {
+  await setup()
+  mount()
+  const type = (name: string, value: string) => { const e = screen.getByLabelText(name); fireEvent.change(e, { target: { value } }); fireEvent.blur(e) }
+  const now = () => store.getState().project!.rails[0]
+  type('Return source ref', ' U9 ')
+  expect(now().return_source).toEqual({ ref: 'U9' })
+  type('Return source ref', '')
+  expect(now().return_source).toBeUndefined()
+  type('Return source ref', 'U9'); type('Source ref', 'L1')
+  expect(now()).toMatchObject({ source: { ref: 'L1' } })
+  expect(now().return_source).toBeUndefined()
 })
 
 test('UNVALIDATED label whenever a warning is unvalidated', async () => {

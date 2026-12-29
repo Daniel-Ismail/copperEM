@@ -847,7 +847,7 @@ class Server(Endpoint):
         if job.board_id != board_id:
             raise RpcError(INVALID_PARAMS, f"pdn_job_id {job_id!r} was solved on board {job.board_id!r}, "
                                            f"not {board_id!r}")
-        diff = sorted(k for k in settings if settings[k] != job.settings.get(k))
+        diff = sorted(k for k in {*settings, *job.settings} if settings.get(k) != job.settings.get(k))
         if diff:
             raise RpcError(INVALID_PARAMS, f"pdn_job_id {job_id!r} was solved for a different rail: "
                                            f"{', '.join(diff)} differ; pass the rail that produced the job")
@@ -869,7 +869,7 @@ class Server(Endpoint):
         mine = spec.settings()
         if job_board != params["board_id"]:
             raise RpcError(INVALID_PARAMS, f"dc_job_id {job_id!r} was solved on board {job_board!r}, not {params['board_id']!r}")
-        diff = sorted(k for k in mine if mine[k] != job_settings.get(k))
+        diff = sorted(k for k in {*mine, *job_settings} if mine.get(k) != job_settings.get(k))
         if diff:
             raise RpcError(INVALID_PARAMS, f"dc_job_id {job_id!r} was solved for a different rail: "
                                            f"{', '.join(diff)} differ; pass the rail that produced the job")
@@ -1594,7 +1594,7 @@ def _return(ret: ReturnResult, limits: list[float | None], notes: list[Note]) ->
     """dc.result's "return" block: the return net's solve, via currents in the physical return direction."""
     r = ret.dc
     s = r.solution
-    return {"net": ret.net, "converged": r.converged, "delta": _finite(r.delta), "h_mm": r.h_used * MM,
+    return {"net": ret.net, "source_ref": ret.source_ref, "converged": r.converged, "delta": _finite(r.delta), "h_mm": r.h_used * MM,
             "grid": _grid(s), "j_a_per_mm": [_b64(j * 1e-3) for j in s.j], "load_rise_v": ret.load_rise_v,
             "pad_rise_v": ret.pad_rise_v, "vias": _vias(s.vias, limits), "warnings": _return_warnings(ret, notes)}
 

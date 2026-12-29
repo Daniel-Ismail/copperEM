@@ -5,7 +5,7 @@ import { eng } from '../format'
 import { useApp, useAppStore } from '../store/context'
 import { Hint } from './Hint'
 import type { HintKey } from './hints'
-import { activeLoads, draftOf, loadsOf, missing, parseCurrent, parseVoltage, portOf, setupOf, type RailDraft } from './railSetup'
+import { activeLoads, draftOf, loadsOf, missing, parseCurrent, parseVoltage, portOf, returnOf, returnsOf, setupOf, type RailDraft } from './railSetup'
 
 const input = {
   minWidth: 0, boxSizing: 'border-box', height: 22, padding: '0 6px', border: '1px solid #343941', borderRadius: 3,
@@ -179,8 +179,10 @@ function RailForm({ s, d, inProject, edit }: { s: RailSuggestion; d: RailDraft; 
   const loads = loadsOf(s, d), on = activeLoads(s, d), port = portOf(s, d)
   const source = s.sources.find((x) => x.ref === d.source)
   const empty = on.filter((l) => !(d.current[l.ref] ?? '').trim())
-  // the GND return is solved between the source's and every load's ground pads: one part without one stops it
-  const noReturn = s.ref_net === null ? [] : [...(source && !source.on_ref_net ? [source.ref] : []), ...on.filter((l) => !l.on_ref_net).map((l) => l.ref)]
+  const ret = returnOf(s, d), returns = returnsOf(s, d)
+  const askReturn = s.ref_net !== null && !!source && (!source.on_ref_net || !!ret)
+  // the GND return is solved between the return source's and every load's ground pads: one part without one stops it
+  const noReturn = s.ref_net === null ? [] : on.filter((l) => !l.on_ref_net).map((l) => l.ref)
   const total = on.reduce((sum, l) => sum + (parseCurrent(d.current[l.ref] ?? '') ?? 0), 0)
   const label = (o: { ref: string; value: string }) => (o.value && o.value !== o.ref ? `${o.ref} · ${o.value}` : o.ref)
   const badVoltage = d.voltage.trim() !== '' && parseVoltage(d.voltage) === null
@@ -191,7 +193,7 @@ function RailForm({ s, d, inProject, edit }: { s: RailSuggestion; d: RailDraft; 
         <Overview from={d.source} net={short(s.net)} loads={on.length} total={total}
           volts={parseVoltage(d.voltage) === null ? 'voltage not set' : eng(parseVoltage(d.voltage)!, 'V')} />
         {s.ref_net === null && <div style={{ ...warn, marginTop: 6 }}>No ground net was found on its parts: set this rail up by hand with Rail, Add rail… in Analysis setup.</div>}
-        {inProject && <div style={{ ...warn, marginTop: 6 }}>This rail is already in the project. If you change it here, its source, loads and port are replaced.</div>}
+        {inProject && <div style={{ ...warn, marginTop: 6 }}>This rail is already in the project. If you change it here, its source, return source, loads and port are replaced.</div>}
       </div>
 
       <Step n={1} title="Voltage" ask="Nominal voltage of this supply" hint="voltage" done={parseVoltage(d.voltage) !== null}>
@@ -203,12 +205,26 @@ function RailForm({ s, d, inProject, edit }: { s: RailSuggestion; d: RailDraft; 
       </Step>
 
       <Step n={2} title="Source" ask="The part that feeds this net" hint="source" done={!!source}>
-        <select className="sel" aria-label="Power source" value={d.source} style={{ width: 340, maxWidth: '100%' }} onChange={(e) => edit({ source: e.target.value })}>
+        <select className="sel" aria-label="Power source" value={d.source} style={{ width: 340, maxWidth: '100%' }} onChange={(e) => edit({ source: e.target.value, ret: null })}>
           {!source && <option value="" disabled>Choose a part</option>}
           {s.sources.map((o) => <option key={o.ref} value={o.ref}>{label(o)}</option>)}
         </select>
         <div style={source ? help : warn}>{!source ? s.source_reason : d.source === s.source ? `Suggested: ${s.source_reason}.` : source.reason ? `${source.reason}.` : 'Your choice.'}
 </div>
+        {askReturn && (
+          <>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 3 }}>
+              <span style={{ color: 'var(--text-2)', fontSize: 11.5 }}>Return source</span><Hint k="returnSource" />
+              <select className="sel" aria-label="Return source" value={ret} style={{ flex: '0 1 236px', minWidth: 0 }} onChange={(e) => edit({ ret: e.target.value })}>
+                <option value="" disabled={!source!.on_ref_net}>{source!.on_ref_net ? `${source!.ref} (the source)` : 'Choose a part'}</option>
+                {ret && !returns.some((r) => r.ref === ret) && <option value={ret}>{ret}</option>}
+                {returns.map((r) => <option key={r.ref} value={r.ref}>{label(r)}</option>)}
+              </select>
+            </div>
+            <div style={ret ? help : warn}>{!ret ? `${source!.ref} has no pad on ${s.ref_net}${source!.return_reason ? `. ${source!.return_reason[0].toUpperCase()}${source!.return_reason.slice(1)}` : ''}. Without a return source the drop in the ground return is not solved, and the rail stays "Not signed off".`
+              : ret === source!.return_ref ? `Suggested, because ${source!.ref} has no pad on ${s.ref_net}: ${source!.return_reason}. Check it.` : 'Your choice.'}</div>
+          </>
+        )}
       </Step>
 
       <Step n={3} title="Sinks (loads)" ask="The parts that draw current, with their maximum supply current" hint="sinks" done={on.length > 0 && on.every((l) => parseCurrent(d.current[l.ref] ?? '') !== null)}>

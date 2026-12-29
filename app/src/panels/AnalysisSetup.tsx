@@ -225,7 +225,7 @@ function AnalysisSetupBody() {
             {netOptions.map((n) => <option key={n} value={n}>{n}</option>)}
           </select>
         </Row>
-        {(['voltage', 'source'] as const).map((k) => textField(SPEC[k]))}
+        {(['voltage', 'source', 'returnSource'] as const).map((k) => textField(SPEC[k]))}
         <Row k="sinks" label="Sinks" errors={errs('sinks')}>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 3, width: '100%' }}>
             {rail.sinks.map((_, i) => (

@@ -41,6 +41,9 @@ class RailSpec:
     # the project's [pdn] local_two_pad, given to every rail (load_project); a two-pad part in the relief form is in
     # the correction set either way, and is not corrected with it off
     local_two_pad: bool = True
+    # the part whose ref_net pads take this rail's return current: the regulator, for a source without a pad there (a
+    # buck's inductor, a 0R link); "": the source itself (dc.return_net)
+    return_ref: str = ""
 
     def settings(self) -> dict:
         return {"net": self.net, "ref_net": self.ref_net, "voltage": self.voltage, "ripple_pct": self.ripple_pct,
@@ -49,7 +52,8 @@ class RailSpec:
                 "port": self.port_ref, "vrm": list(self.vrm) if self.vrm else None,
                 "decap_overrides": self.decap_overrides, "gnd_in_budget": self.gnd_in_budget,
                 "computed_mount_l": bool(self.computed_mount_l), "plane_model": self.plane_model,
-                **({} if self.local_two_pad else {"local_two_pad": False})}  # only when off: settings as before
+                **({} if self.local_two_pad else {"local_two_pad": False}),  # only when off: settings as before
+                **({"return_source": self.return_ref} if self.return_ref else {})}  # only when given
 
 
 @dataclass(frozen=True)
@@ -205,7 +209,8 @@ def rail_spec_from_dict(r: dict, i: int = 1) -> RailSpec:
         ripple_pct=_num(r, "ripple_pct", where, 3.0), budget_pct=_num(r, "budget_pct", where, 3.0),
         load_step_a=load_step, fmax_hz=_num(r, "fmax_hz", where, 100e6),
         temp_c=_num(r, "temp_c", where, 20.0), port_ref=_ref(r, "port", where, required=False) or sinks[0][0],
-        vrm=vrm, decap_overrides=_decap_overrides(r.get("decap", []), where), plane_model=plane_model, **flags)
+        vrm=vrm, decap_overrides=_decap_overrides(r.get("decap", []), where), plane_model=plane_model,
+        return_ref=_ref(r, "return_source", where, required=False), **flags)
 
 
 def _decap_overrides(raw, where: str) -> list[dict]:
@@ -244,6 +249,8 @@ def _rail_to_dict(r: RailSpec) -> dict:
                "budget_pct": r.budget_pct, "load_step_a": r.load_step_a, "fmax_hz": r.fmax_hz, "temp_c": r.temp_c,
                "source": {"ref": r.source_ref}, "sinks": [{"ref": ref, "current_a": a} for ref, a in r.sinks],
                "port": {"ref": r.port_ref}}
+    if r.return_ref:
+        d["return_source"] = {"ref": r.return_ref}
     if r.gnd_in_budget:
         d["gnd_in_budget"] = True
     if r.computed_mount_l:

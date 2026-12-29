@@ -1,6 +1,6 @@
 import type { Rail } from '../engine/types'
 
-export type FieldKey = 'net' | 'voltage' | 'source' | 'sinks' | 'budget' | 'ripple' | 'load' | 'fmax' | 'temp' | 'port' | 'refNet'
+export type FieldKey = 'net' | 'voltage' | 'source' | 'returnSource' | 'sinks' | 'budget' | 'ripple' | 'load' | 'fmax' | 'temp' | 'port' | 'refNet'
 export interface FieldHit { key: FieldKey; /** sink row, when the message names one */ sink?: number }
 
 const BY_WORD: [RegExp, FieldKey][] = [
@@ -9,7 +9,7 @@ const BY_WORD: [RegExp, FieldKey][] = [
 ]
 const BY_KEY: Record<string, FieldKey> = {
   voltage: 'voltage', ripple_pct: 'ripple', budget_pct: 'budget', load_step_a: 'load', fmax_hz: 'fmax', temp_c: 'temp',
-  ref_net: 'refNet', source: 'source', sinks: 'sinks', port: 'port',
+  ref_net: 'refNet', source: 'source', return_source: 'returnSource', sinks: 'sinks', port: 'port',
 }
 
 /**
@@ -23,6 +23,7 @@ export function setupErrorField(message: string, rail: Rail | undefined): FieldH
   const net = m.match(/^net (['"])(.*?)\1/)
   if (net) return { key: net[2] === (rail?.ref_net ?? 'GND') && net[2] !== rail?.net ? 'refNet' : 'net' }
   if (/^ref_net\b/.test(m)) return { key: 'refNet' }
+  if (/^return source\b/.test(m)) return { key: 'returnSource' }
   if (/^source\b/.test(m)) return { key: 'source' }
   const sink = m.match(/^sink (\S+)/)
   if (sink) return { key: 'sinks', sink: rail?.sinks.findIndex((s) => s.ref === sink[1]) }
@@ -36,6 +37,6 @@ export function setupErrorField(message: string, rail: Rail | undefined): FieldH
     if (i >= 0) return { key: 'sinks', sink: i }
     if (ref[1] === rail.port?.ref) return { key: 'port' }
   }
-  const quoted = m.match(/'(voltage|ripple_pct|budget_pct|load_step_a|fmax_hz|temp_c|ref_net|source|sinks|port)'/)
+  const quoted = m.match(/'(voltage|ripple_pct|budget_pct|load_step_a|fmax_hz|temp_c|ref_net|return_source|source|sinks|port)'/)
   return quoted ? { key: BY_KEY[quoted[1]] } : null
 }

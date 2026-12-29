@@ -63,6 +63,9 @@ export function KicadSetup({ busy, onBlocked }: { busy: boolean; onBlocked: (why
     </Row>
   )
   const sinks = new Set(rail.sinks.map((k) => k.ref))
+  const source = s?.sources.find((o) => o.ref === rail.source.ref)
+  const ret = rail.return_source?.ref ?? ''
+  const setReturn = (ref: string) => set(SPEC.returnSource.write(ref))
   const valueOf = (ref: string) => s?.loads.find((l) => l.ref === ref)?.value ?? ''
   const budget = rail.voltage * (rail.budget_pct ?? DEFAULT.budget_pct) / 100
   const step = rail.load_step_a ?? 0.5 * total(rail)
@@ -78,6 +81,17 @@ export function KicadSetup({ busy, onBlocked }: { busy: boolean; onBlocked: (why
       <Group title="Supply">
         {field('voltage', 'Voltage')}
         {part('source', 'Source', s?.sources.filter((o) => !sinks.has(o.ref)))}
+        {/* only where it matters: a source with a ground pad takes its own return current back */}
+        {(ret || (source && !source.on_ref_net)) && (
+          <Row label="Return source" hint="returnSource">
+            {s?.returns.length
+              ? <Pick aria="Return source" value={ret} options={s.returns.filter((o) => !sinks.has(o.ref))} none={source?.on_ref_net ? `${source.ref} (the source)` : undefined} disabled={busy} onPick={setReturn} />
+              : <Value id="returnSource" aria="Return source" value={ret} check={SPEC.returnSource.check} disabled={busy} mark={mark} wide onCommit={setReturn} />}
+            {!ret && source && (source.return_ref && !sinks.has(source.return_ref)
+              ? <button type="button" className="btn" disabled={busy} title={`${source.return_ref}: ${source.return_reason}`} style={{ height: 22 }} onClick={() => setReturn(source.return_ref!)}>{`Use ${source.return_ref}`}</button> : null)}
+            {!ret && <div style={{ ...help, flex: '1 0 100%', color: 'var(--warn)' }}>{`${rail.source.ref} has no ground pad. ${source?.return_ref ? `Suggested: ${source.return_ref}, ${source.return_reason}.` : 'Choose the regulator that makes this supply.'}`}</div>}
+          </Row>
+        )}
       </Group>
       <Loads rail={rail} options={s?.loads.filter((l) => l.ref !== rail.source.ref)} valueOf={valueOf} busy={busy} mark={mark} set={set} />
       <Group title="Limits">
@@ -176,11 +190,11 @@ function Value({ id, aria, value, check, onCommit, onReset, disabled, mark, wide
   )
 }
 
-function Pick({ aria, value, options, disabled, onPick }: { aria: string; value: string; options: { ref: string; value: string }[]; disabled: boolean; onPick: (ref: string) => void }) {
+function Pick({ aria, value, options, none, disabled, onPick }: { aria: string; none?: string; value: string; options: { ref: string; value: string }[]; disabled: boolean; onPick: (ref: string) => void }) {
   const all = options.some((o) => o.ref === value) || !value ? options : [{ ref: value, value: '' }, ...options]
   return (
     <select className="sel" aria-label={aria} value={value} disabled={disabled} style={{ flex: '1 1 0', minWidth: 0, height: 24 }} onChange={(e) => onPick(e.target.value)}>
-      {!value && <option value="" disabled>Choose a part</option>}
+      {none ? <option value="">{none}</option> : !value && <option value="" disabled>Choose a part</option>}
       {all.map((o) => <option key={o.ref} value={o.ref}>{label(o)}</option>)}
     </select>
   )

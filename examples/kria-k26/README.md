@@ -24,29 +24,33 @@ snapshot, which is never signed off, so the project does not name the compressed
 
 ## Rails
 
-| Rail | V | Source | Loads (estimates) | DC budget | Z_target |
-|---|---|---|---|---|---|
-| SOM_5V0 | 5.0 | R161 (0R from the 5 V buck) | J_SOM240_1 (SOM connector) 3.0 A | 2 % | 66.7 mΩ to 50 MHz |
-| PS_3V3 | 3.3 | R162 | U17 (USB7016 hub) 0.3 A, J12 (M.2 key E) 1.0 A | 3 % | 165 mΩ to 100 MHz |
-| PS_1V2 | 1.2 | R156 | U17 core 0.5 A | 3 % | 120 mΩ to 100 MHz |
+| Rail | V | Source | Return source | Loads (estimates) | DC budget | Z_target |
+|---|---|---|---|---|---|---|
+| SOM_5V0 | 5.0 | R161 (0R from the 5 V buck) | U48 | J_SOM240_1 (SOM connector) 3.0 A | 2 % | 66.7 mΩ to 50 MHz |
+| PS_3V3 | 3.3 | R162 | U49 | U17 (USB7016 hub) 0.3 A, J12 (M.2 key E) 1.0 A | 3 % | 165 mΩ to 100 MHz |
+| PS_1V2 | 1.2 | R156 | U52 | U17 core 0.5 A | 3 % | 120 mΩ to 100 MHz |
 
 The load currents are engineering estimates for a test design, not measurements. Decap ESR, ESL and DC-bias derating
 and the VRM model are the engine's defaults (unconfirmed), so no rail is signed off. `computed_mount_l` is on: each
-decap's mounting loop inductance comes from its pads and vias. `gnd_in_budget` is off: every rail is fed through a 0R
-link, which has no GND pad, so the engine cannot place the GND return's source (it says so rather than guessing).
+decap's mounting loop inductance comes from its pads and vias. Every rail is fed through a 0R link, which has no GND
+pad, so `return_source` names the buck regulator behind it. `gnd_in_budget` is on: the GND rise above that regulator's
+pads counts in the drop budget.
 
 ## Reference run
 
-Engine 0.1.0, 2026-12-22, Linux x86-64, Python 3.13, 4 cores (54.9 s, board load included):
+Engine 0.1.2, 2026-12-27, Linux x86-64, Python 3.13, 4 cores:
 
 ```
-SOM_5V0  DC   worst drop 43.9 mV at J_SOM240_1 (band 39.9 mV to 48.7 mV), budget 100.0 mV: PASS  [converged, delta 0.6 %]
+SOM_5V0  DC   worst drop 43.9 mV at J_SOM240_1 (band 39.9 mV to 48.7 mV), budget 100.0 mV: PASS; with GND rise 46.1 mV at J_SOM240_1  [converged, delta 0.6 %]
          PDN  FAIL: |Z| = 75.10 mOhm at 50 MHz exceeds Z_target 66.67 mOhm; first plane mode 398 MHz
-PS_3V3  DC   worst drop 16.2 mV at J12 (band 14.7 mV to 18.0 mV), budget 99.0 mV: PASS  [converged, delta 0.8 %]
+PS_3V3  DC   worst drop 16.2 mV at J12 (band 14.7 mV to 18.0 mV), budget 99.0 mV: PASS; with GND rise 17.9 mV at J12  [converged, delta 0.8 %]
         PDN  NOT SIGNED OFF: |Z| <= 165.00 mOhm up to 100 MHz; first plane mode 192 MHz
-PS_1V2  DC   worst drop 11.3 mV at U17 (band 10.3 mV to 12.6 mV), budget 36.0 mV: PASS  [converged, delta 0.1 %]
+PS_1V2  DC   worst drop 11.3 mV at U17 (band 10.3 mV to 12.6 mV), budget 36.0 mV: PASS; with GND rise 12.4 mV at U17  [converged, delta 0.1 %]
         PDN  FAIL: |Z| = 229.97 mOhm at 100 MHz exceeds Z_target 120.00 mOhm; first plane mode 597 MHz
 ```
+
+SOM_5V0's GND return is not converged (its worst rise still changes by 4.4 % at the last refinement, limit 2 %), so that
+rail would not be signed off on it either.
 
 Exit code 1: SOM_5V0's and PS_1V2's PDN fail their targets with default decap and VRM models. PS_3V3's |Z| is within
 its target, and its PDN line reads NOT SIGNED OFF (as its report does): its decap and VRM models and its net class are
@@ -64,7 +68,7 @@ the limits that touch it. The full numbers are locked in `engine/tests/data/kria
 
 - `engine/tests/test_kria_k26.py` (default suite, about 2.5 min): parse counts and stackup, classification, decap
   detection, the reference solve of every rail, every regulator and decap in the plane model, computed mounting L,
-  the GND-return refusal, and what the app asks the engine on open (project.open, board.geometry of all 8 layers under
+  the GND return with and without its return source, and what the app asks the engine on open (project.open, board.geometry of all 8 layers under
   80 MB, 3D scene and plane map per rail). Its timing check, each path island and bridge built in under 5 s
   (`test_island_build_time`), is marked `perf`: the default suite deselects it and the CI perf job
   (`python -m pytest -m perf`) runs it.

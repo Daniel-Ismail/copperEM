@@ -3,8 +3,9 @@
 # Run `python examples/kria-k26/unpack.py` once first: the board is stored compressed.
 #
 # Load currents are engineering estimates for a test design, not measured values (see README.md).
-# Each rail's source is the 0R link between its DC/DC output net and the rail (R161, R162, R156). The GND return
-# budget (gnd_in_budget) stays off: a 0R link has no GND pad, so the engine cannot place the return's source.
+# Each rail's source is the 0R link between its DC/DC output net and the rail (R161, R162, R156). A 0R link has
+# no GND pad, so return_source names the buck regulator behind it (U48, U49, U52): its GND pads take the return current,
+# and the GND rise above them counts in the drop budget (gnd_in_budget).
 version = 1
 board = "kria-k26-devboard.kicad_pcb"
 
@@ -19,6 +20,8 @@ fmax_hz = 50e6
 temp_c = 45.0
 computed_mount_l = true  # each decap's mounting loop L from its pads and vias
 source = { ref = "R161" }
+return_source = { ref = "U48" }
+gnd_in_budget = true
 sinks = [ { ref = "J_SOM240_1", current_a = 3.0 } ]   # SOM connector: ~15 W SOM at 5 V
 
 [[rail]]
@@ -32,6 +35,8 @@ fmax_hz = 100e6
 temp_c = 45.0
 computed_mount_l = true  # each decap's mounting loop L from its pads and vias
 source = { ref = "R162" }
+return_source = { ref = "U49" }
+gnd_in_budget = true
 sinks = [ { ref = "U17", current_a = 0.3 }, { ref = "J12", current_a = 1.0 } ]   # USB7016 hub, M.2 key E radio
 
 [[rail]]
@@ -45,4 +50,6 @@ fmax_hz = 100e6
 temp_c = 45.0
 computed_mount_l = true  # each decap's mounting loop L from its pads and vias
 source = { ref = "R156" }
+return_source = { ref = "U52" }
+gnd_in_budget = true
 sinks = [ { ref = "U17", current_a = 0.5 } ]   # USB7016 hub core
