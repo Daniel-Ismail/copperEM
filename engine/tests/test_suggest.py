@@ -1,5 +1,6 @@
 """Suggested rail setups (emsolver.suggest): what is read from the board, and what is left for the user to say."""
 import importlib.util
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -9,7 +10,8 @@ from emsolver.io.kicad import load_kicad_pcb
 from emsolver.model import Footprint, Pad
 from emsolver.project import load_project
 from emsolver.rpc import Server
-from emsolver.suggest import is_ground_name, suggest_rails, voltage_from_name
+from emsolver.classify import classify
+from emsolver.suggest import _Parts, is_ground_name, suggest_rails, voltage_from_name
 
 EXAMPLES = Path(__file__).resolve().parents[2] / "examples"
 
@@ -23,6 +25,19 @@ def make(*parts):
             net, pin = n if isinstance(n, tuple) else (n, "")
             pads.append(Pad(ref, number, net, ("F.Cu",), "rect", (0, 0), (1e-3, 1e-3), 0.0, pin_function=pin))
     return board_with(pads=pads, footprints=fps)
+
+
+@pytest.fixture(scope="module")
+def kria_board():
+    spec = importlib.util.spec_from_file_location("kria_unpack_suggest", EXAMPLES / "kria-k26" / "unpack.py")
+    unpack = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(unpack)
+    return load_kicad_pcb(unpack.ensure_board())
+
+
+@pytest.fixture(scope="module")
+def kria_parts(kria_board):
+    return _Parts(kria_board, classify(kria_board))
 
 
 def rails_of(board, **kw):
@@ -48,7 +63,7 @@ def test_input_rail_is_fed_by_the_connector_and_loaded_by_the_regulator():
 def test_buck_output_comes_from_its_inductor_not_from_the_vout_sense_pin():
     r = rails_of(make(*BUCK))["+3V3"]
     assert (r.source, r.voltage) == ("L1", 3.3)
-    assert r.source_reason == "output inductor of regulator U1"
+    assert r.source_reason == "output inductor of regulator U1 (buck: its output pin is on this net, its input pin is on another net)"
     first = r.loads[0]
     assert (first.ref, first.pads, first.likely) == ("U2", 2, True)
     assert not {"C2", "R1", "L1"} & {o.ref for o in r.loads}  # decaps, pull-ups and the inductor are no loads
@@ -110,7 +125,7 @@ def test_the_input_inductor_of_a_boost_is_a_load_and_not_the_source(parts):
     option = next(o for o in r.sources if o.ref == "L1")
     assert "a load of this net" in option.reason and option.return_ref is None
     loads = {o.ref: o for o in r.loads}
-    assert loads["L1"].likely and "input inductor of regulator U1" in loads["L1"].reason
+    assert loads["L1"].likely and "input inductor of boost regulator U1" in loads["L1"].reason
     if "U1" in loads:
         assert loads["U1"].likely is False and "flows through L1" in loads["U1"].reason
 
@@ -126,6 +141,124 @@ def test_a_buck_keeps_its_output_inductor():
     # a power chip that feeds its own LDO from the rail its buck makes
     pmic = [p if p[0] != "U1" else ("U1", p[1], {**p[2], "5": ("+3V3", "VIN2")}) for p in BUCK]
     assert rails_of(make(*pmic))["+3V3"].source == "L1"
+
+
+# ---- buck or boost: read from the circuit, asked when the circuit does not say ----------------------------------
+def converter(pins, *more, about=""):
+    """L1 between +5V and the switch node of U1, whose other pins are given; J1 and U2 are on +5V as well."""
+    b = make(("J1", "Conn", {"1": "+5V", "2": "GND"}), ("L1", "10uH", {"1": "+5V", "2": "SW"}),
+             ("U1", "XYZ", {"1": ("SW", "SW"), "2": ("GND", "GND"), **pins}),
+             ("U2", "MCU", {"1": ("+5V", "VDD"), "2": ("GND", "GND")}),
+             ("U3", "AMP", {"1": ("+12V", "VCC"), "2": ("GND", "GND")}), *more)
+    return replace(b, footprints=[replace(f, description=about) if f.ref == "U1" else f for f in b.footprints])
+
+
+def divider(top):
+    return [("R1", "100k", {"1": top, "2": "FB"}), ("R2", "10k", {"1": "FB", "2": "GND"})]
+
+
+FB = {"3": ("FB", "FB")}
+
+
+@pytest.mark.parametrize("kind,board", [
+    ("buck", converter(FB, *divider("+5V"))),
+    ("boost", converter(FB, *divider("+12V"))),
+    ("buck", converter(FB, ("R1", "100k", {"1": "SENSE", "2": "FB"}), ("R2", "10k", {"1": "FB", "2": "GND"}),
+                       ("R3", "0R", {"1": "SENSE", "2": "+5V"}))),  # as the Kria board's U48: a link before the divider
+    ("buck", converter({"3": ("+5V", "FB")})),  # fixed output voltage: no divider
+    ("buck", converter({}, about="DC-DC Switching Buck Step Down Regulator")),
+    ("boost", converter({}, about="2A step-up converter, SOT-23-6")),
+    ("buck", converter({}, ("D1", "SS34", {"1": ("SW", "K"), "2": ("GND", "A")}))),
+    ("boost", converter({"4": ("VIN_F", "VIN")}, ("R5", "10", {"1": "+5V", "2": "VIN_F"}))),  # RC input filter
+    ("boost", converter({"4": ("+5V", "EN"), **FB}, *divider("+12V"))),
+])
+def test_buck_or_boost_is_read_from_the_circuit(kind, board):
+    r = rails_of(board)["+5V"]
+    assert r.source == ("L1" if kind == "buck" else "J1")
+    assert next(o for o in r.loads if o.ref == "L1").likely is True if kind == "boost" else f"({kind}: " in r.source_reason
+
+
+@pytest.mark.parametrize("why,board", [
+    ("the board does not show it", converter({})),
+    ("the board does not show it", converter({"4": ("+12V", "VIN")})),  # may be a boost's separate bias supply
+    ("the board does not show it", converter({}, about="Buck-Boost converter")),
+    ("the clues disagree", converter({"4": ("+5V", "VIN"), **FB}, *divider("+5V"))),
+    ("the clues disagree", converter(FB, *divider("+12V"), about="synchronous buck")),
+])
+def test_buck_or_boost_is_asked_when_the_circuit_does_not_say(why, board):
+    r = rails_of(board)["+5V"]
+    assert r.source is None and r.source_reason.startswith(f"is U1 a buck or a boost? ({why}")
+    assert r.sources[0].ref == "L1" and r.sources[0].return_ref == "U1"  # the answer "buck" is one pick away
+    load = next(o for o in r.loads if o.ref == "L1")
+    assert load.likely is False and "only if U1 is a boost" in load.reason
+
+
+GND2 = {"2": ("GND", "GND")}
+LOAD = ("U2", "MCU", {"1": ("+5V", "VDD"), **GND2})
+
+
+@pytest.mark.parametrize("source,why,parts", [
+    # LDO, and a module with its inductor inside: no inductor on the board
+    ("U1", "output pin", [("U1", "LDO", {"1": ("+12V", "VIN"), "3": ("+5V", "VOUT"), **GND2})]),
+    # 4-switch buck-boost: the inductor sits between two switch pins
+    ("U1", "output pin", [("U1", "BB", {"1": ("+12V", "VIN"), "3": ("+5V", "VOUT"), "4": ("A", "SW1"), "5": ("B", "SW2"),
+                                        **GND2}), ("L1", "2u2", {"1": "A", "2": "B"})]),
+    # the same with external transistors: the controller only senses its output
+    ("Q4", "output transistor of regulator U1", [
+        ("U1", "BB", {"1": ("+12V", "VIN"), "3": ("+5V", "VOUT"), "4": ("A", "SW1"), "5": ("B", "SW2"), **GND2}),
+        ("L1", "2u2", {"1": "A", "2": "B"}), ("Q1", "FET", {"1": "G1", "2": "A", "3": "+12V"}),
+        ("Q4", "FET", {"1": "G4", "2": "+5V", "3": "B"})]),
+    # SEPIC, flyback
+    ("D1", "SEPIC", [("U1", "SEP", {"1": ("+12V", "VIN"), "4": ("A", "SW"), **GND2}), ("L1", "10u", {"1": "+12V", "2": "A"}),
+                     ("C1", "1u", {"1": "A", "2": "B"}), ("L2", "10u", {"1": "B", "2": "GND"}),
+                     ("D1", "SS34", {"1": ("+5V", "K"), "2": ("B", "A")})]),
+    ("D1", "flyback", [("T1", "XFMR", {"1": "+12V", "2": "A", "3": "B", "4": "GND"}),
+                       ("D1", "SS34", {"1": ("+5V", "K"), "2": ("B", "A")})]),
+])
+def test_the_source_of_other_converter_types(source, why, parts):
+    r = rails_of(make(("J1", "Conn", {"1": "+12V", "2": "GND"}), ("J2", "Conn", {"1": "+5V", "2": "GND"}), LOAD, *parts))["+5V"]
+    assert r.source == source and why in r.source_reason
+
+
+def test_an_inverting_converter_feeds_its_negative_rail_through_the_diode():
+    r = rails_of(make(("J1", "Conn", {"1": "+12V", "2": "GND"}), ("L1", "10u", {"1": "SW", "2": "GND"}),
+                      ("U1", "INV", {"1": ("+12V", "VIN"), "3": ("SW", "SW"), **GND2}),
+                      ("D1", "SS34", {"1": ("SW", "K"), "2": ("VDD_NEG", "A")}),
+                      ("J2", "Conn", {"1": "VDD_NEG", "2": "GND"}),
+                      ("U2", "AMP", {"1": ("VDD_NEG", "VEE"), "3": ("VDD_NEG", "V-"), **GND2})))["VDD_NEG"]
+    assert r.source == "D1" and "inverting" in r.source_reason
+    assert r.sources[0].return_ref == "U1"
+
+
+def test_each_channel_of_a_dual_buck_is_read_by_its_own_pins():
+    b = make(("J1", "Conn", {"1": "+12V", "2": "GND"}), LOAD, ("U3", "IC", {"1": ("+3V3", "VDD"), **GND2}),
+             ("U1", "DUAL", {"1": ("+12V", "VIN"), **GND2, "3": ("SA", "SW1"), "4": ("SB", "SW2"), "5": ("+5V", "FB1"),
+                             "6": ("+3V3", "FB2")}),
+             ("L1", "2u2", {"1": "SA", "2": "+5V"}), ("L2", "2u2", {"1": "SB", "2": "+3V3"}))
+    assert (rails_of(b)["+5V"].source, rails_of(b)["+3V3"].source) == ("L1", "L2")
+
+
+def test_an_open_question_is_also_asked_behind_a_link():
+    """J2 may be a load of the converter: neither net may name it as the source."""
+    b = converter({}, ("R9", "0R", {"1": "+5V", "2": "+5V_USB"}), ("J2", "USB_A", {"1": "+5V_USB", "2": "GND"}),
+                  ("U4", "HUB", {"1": ("+5V_USB", "VDD"), "2": ("GND", "GND")}))
+    r = rails_of(b)
+    assert r["+5V"].source is None and r["+5V_USB"].source is None
+    assert "the part that leads to L1" in r["+5V_USB"].source_reason
+
+
+def test_an_enable_divider_is_not_taken_for_feedback():
+    b = converter({"4": ("EN", "EN"), **FB}, ("R3", "100k", {"1": "+5V", "2": "EN"}), ("R4", "20k", {"1": "EN", "2": "GND"}),
+                  *divider("+12V"))
+    assert rails_of(b)["+5V"].source == "J1"
+
+
+def test_the_converters_of_the_kria_board_are_all_bucks(kria_parts):
+    """Nine real bucks: the input pin, the feedback divider and the symbol's description say so independently."""
+    found = {ref: why for s in kria_parts.fed.values() for ref, (_, why) in s.items() if "output inductor" in why}
+    assert len(found) == 9 and not kria_parts.unclear and not kria_parts.drawn
+    for ref, why in found.items():
+        assert all(c in why for c in ("feedback is taken from this net", "described as a buck", "on another net")), (ref, why)
 
 
 def test_no_return_source_is_guessed():
@@ -209,13 +342,10 @@ def test_demo_board_matches_its_project():
     assert [o.ref for o in r.loads if o.ref != r.source] == ["U1", "U5"]
 
 
-def test_kria_board_matches_the_hand_made_project():
+def test_kria_board_matches_the_hand_made_project(kria_board):
     """The Kria project's rails were set up by hand: every source, voltage and sink of them is found."""
     kria = EXAMPLES / "kria-k26"
-    spec = importlib.util.spec_from_file_location("kria_unpack_suggest", kria / "unpack.py")
-    unpack = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(unpack)
-    found = rails_of(load_kicad_pcb(unpack.ensure_board()))
+    found = rails_of(kria_board)
     for want in load_project(kria / "kria-k26.project.toml").rails:
         got = found[want.net]
         assert (got.source, got.voltage, got.ref_net) == (want.source_ref, want.voltage, want.ref_net)

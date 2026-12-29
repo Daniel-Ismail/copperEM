@@ -20,6 +20,12 @@ _NEGATIVE = re.compile(r"(?i)^(-|N(EG)?_?)\d")
 
 _OUT_PIN = re.compile(r"^(P?VOUT|OUT|VO|VREGOUT|REGOUT|LDOOUT)\d*[A-D]?$")
 _IN_PIN = re.compile(r"^([AP]?VIN|IN|VINP|VSUPPLY)\d*[A-D]?$")
+_VOUT_PIN = re.compile(r"^(P?VOUT|OUT|VO|VOS|VOUTS)\d*$")
+_FB_PIN = re.compile(r"^(V?FB|VFB|ADJ|VSENSE)\d*$")
+_FEW_OHMS = re.compile(r"(?i)(?:^|[_ ])\d{1,2}(\.\d+)?([RΩ]\d*|OHMS?)?(?:$|[_ /])")
+_BUCK = re.compile(r"(?i)\bbuck\b|step[- ]?down")
+_BOOST = re.compile(r"(?i)\bboost\b|step[- ]?up|\bsepic\b")
+_EITHER = re.compile(r"(?i)buck[-/ ]*boost|boost[-/ ]*buck|invert")
 _NOT_SUPPLY = re.compile(r"(MON|SENSE|SNS|FB|DET|REF|VOS|MODE|SEL|DIR|RESET|PRTDIS)|^(EN|PG|PGOOD|SHDN)\d*$")
 _SUPPLY = re.compile(r"V|^IN\d*$|PWR|POWER|\+")
 _SHIELD = re.compile(r"^(SH\d*|SHIELD|SHELL|MP\d*|NC\d*)$")
@@ -132,6 +138,7 @@ class _Parts:
         self.nets_of = {ref: {p.net for p in ps if p.net} for ref, ps in self.pads.items()}
         self.senses: dict[str, set[str]] = {}  # net -> regulators that make it through an inductor and only sense it
         self.drawn: dict[str, dict[str, str]] = {}  # net -> input inductor -> the boost regulator that draws through it
+        self.unclear: dict[str, dict[str, tuple[str, str]]] = {}  # net -> inductor -> (regulator, why): buck or boost?
         self.fed: dict[str, dict[str, tuple[int, str]]] = {}  # net -> ref -> (how sure, reason)
         self.through: dict[str, set[str]] = {}  # net -> the link parts that feed it from another net
         for net in self.on_net:
@@ -171,19 +178,103 @@ class _Parts:
         return any(_SW_PIN.search(p.pin_function or "") for p in pads) or (
             any(_OUT_PIN.match(x) for x in pins) and any(_IN_PIN.match(x) for x in pins))
 
-    def _is_input_inductor(self, net: str, sw_net: str, regulator: str) -> bool:
-        """Whether an inductor between `net` and the switch node `sw_net` carries current out of `net` (boost, SEPIC)
-        and not into it (buck). Two signs: a diode leads on from the switch node to another supply, or every input pin
-        of the regulator is on `net`, directly or behind a link. A power chip that also has an input elsewhere may make
-        `net` with a buck and feed its own LDO from it, so one input pin here is not enough."""
+    def _family(self, net: str) -> set[str]:
+        """`net` and the nets joined to it by 0R links, beads, fuses and shunts, or by a resistor of a few ohms (an input
+        filter): one supply for the question which side of a converter a pin is on."""
+        seen, front = {net}, [net]
+        while front:
+            for ref in self.on_net.get(front.pop(), {}):
+                nets = self.nets_of[ref]
+                joins = self.prefix(ref) not in ("L", "D") and self._passes_supply(ref) or (
+                    self.prefix(ref) == "R" and len(nets) == 2 and _FEW_OHMS.search(self.value(ref)))
+                if joins and not any(is_ground_name(n) for n in nets):
+                    front += nets - seen
+                    seen |= nets
+        return seen
+
+    def _pin_nets(self, regulator: str, pattern: re.Pattern, sw_net: str) -> set[str]:
+        """The nets of the regulator's pins of one kind; of a multi-channel part those of the channel that switches
+        `sw_net`, when the pin numbering shows it (SW2, FB2)."""
+        def channel(p: Pad) -> str:
+            return re.sub(r"\D", "", _pin(p))
+        pins = [p for p in self.pads[regulator] if p.net and pattern.match(_pin(p))]
+        mine = {channel(p) for p in self.on_net[sw_net][regulator]} - {""}
+        return {p.net for p in [p for p in pins if channel(p) in mine] or pins}
+
+    def _feedback_nets(self, regulator: str, sw_net: str) -> set[str]:
+        """The supplies the regulator's feedback pin is taken from: directly, or through up to three resistors."""
+        out: set[str] = set()
+        front = self._pin_nets(regulator, _FB_PIN, sw_net)
+        seen = set(front)
+        for _ in range(4):
+            supplies = {n for n in front if self.classes[n].cls == "power" and not is_ground_name(n)}
+            out |= supplies
+            front = {n for net in front - supplies for r in self.on_net[net] if self.prefix(r) == "R" and r != regulator
+                     and len(self.nets_of[r]) == 2 for n in self.nets_of[r] if not is_ground_name(n)} - seen
+            seen |= front
+        return out
+
+    def _buck_or_boost(self, net: str, sw_net: str, regulator: str) -> tuple[str | None, str]:
+        """("buck", clues) when the inductor between `net` and the switch node feeds `net`, ("boost", clues) when it draws
+        from it (boost, SEPIC), read from the circuit round the regulator; (None, why) when the clues contradict each other
+        or are too few. The answer decides which end of the rail is its source, so it is never a guess."""
+        family = self._family(net)
+        clues: list[tuple[str, str]] = []
         for ref, ps in self.on_net[sw_net].items():
             others = self.nets_of[ref] - {sw_net}
-            if self.prefix(ref) == "D" and len(others) == 1 and not is_ground_name(next(iter(others))) and any(
-                    (_pin(p) or p.number.upper()) in ("A", "2") for p in ps):
-                return True
-        inputs = {p.net for p in self.pads[regulator] if p.net and _IN_PIN.match(_pin(p))}
-        near = {net}.union(*(self.nets_of[r] for r in self.on_net[net] if self.prefix(r) != "L" and self._passes_supply(r)))
-        return bool(inputs) and inputs <= near
+            if self.prefix(ref) == "D" and len(others) == 1:
+                anode = any((_pin(p) or p.number.upper()) in ("A", "2") for p in ps)
+                if is_ground_name(next(iter(others))) != anode:  # anode on the switch node and a supply behind it, or
+                    clues.append(("boost", f"{ref} leads on to {_short(next(iter(others)))}") if anode else
+                                 ("buck", f"{ref} is a catch diode to ground"))  # cathode on it and ground behind it
+        inputs = self._pin_nets(regulator, _IN_PIN, sw_net)
+        input_elsewhere = bool(inputs) and not inputs & family
+        if inputs and inputs <= family:  # an input here and one elsewhere: a power chip's LDO fed by its own buck
+            clues.append(("boost", "its input pin is on this net"))
+        outputs = self._pin_nets(regulator, _VOUT_PIN, sw_net)
+        feedback = self._feedback_nets(regulator, sw_net)
+        for nets, what in ((outputs, "output pin is"), (feedback, "feedback is taken")):
+            if nets and (nets <= family or not nets & family):
+                here = nets <= family
+                on = "from" if nets is feedback else "on"
+                clues.append(("buck" if here else "boost",
+                              f"its {what} {on} {'this net' if here else _short(min(nets))}"))
+        about = self.fps[regulator].description if regulator in self.fps else ""
+        buck, boost = bool(_BUCK.search(about)), bool(_BOOST.search(about))
+        if buck != boost and not _EITHER.search(about):
+            clues.append(("buck", "described as a buck") if buck else ("boost", "described as a boost"))
+        kinds = {k for k, _ in clues}
+        if input_elsewhere and kinds:  # on its own too little: a boost controller may run from another supply
+            clues.append(("buck", "its input pin is on another net"))
+            kinds.add("buck")
+        if len(kinds) == 1:
+            return kinds.pop(), ", ".join(c for _, c in clues)
+        if kinds:
+            return None, "the clues disagree: " + "; ".join(f"{c} ({k})" for k, c in clues)
+        return None, "the board does not show it"
+
+    def _output_switch(self, net: str) -> dict[str, str]:
+        """Diodes and transistors that feed `net` from a converter's switch node when no inductor is on `net`: ref ->
+        reason. The wiring of the inductor decides, not the part's name."""
+        out: dict[str, str] = {}
+        for ref in self.on_net[net]:
+            pre = self.prefix(ref)
+            for other in self.nets_of[ref] - {net}:
+                sw = self._switch_part(other)
+                far = {n for r in self.on_net[other] if self.prefix(r) == "L" for n in self.nets_of[r] - {other}}
+                if pre == "Q" and sw is not None and any(
+                        _VOUT_PIN.match(_pin(p)) for p in self.on_net[net].get(sw.ref, [])):
+                    out[ref] = f"output transistor of regulator {sw.ref}, whose output pin senses this net"
+                if pre != "D" or len(self.nets_of[ref]) != 2 or is_ground_name(other):
+                    continue
+                anode_here = not self._conducts(ref, other)
+                if sw is not None and anode_here and far and all(is_ground_name(n) for n in far):
+                    out[ref] = f"output diode of regulator {sw.ref} (inverting: its inductor goes to ground)"
+                elif sw is None and not anode_here and any(
+                        self.prefix(r) in ("T", "TR") or self.prefix(r) == "C" and any(
+                            self._switch_part(n) for n in self.nets_of[r] - {other}) for r in self.on_net[other]):
+                    out[ref] = "output diode behind a transformer or a coupling capacitor (flyback, SEPIC, charge pump)"
+        return out
 
     def _own_sources(self, net: str) -> dict[str, tuple[int, str]]:
         """Parts that feed `net` by themselves: an output inductor, an output pin, a regulator, a connector."""
@@ -194,11 +285,19 @@ class _Parts:
             others = self.nets_of[ref] - {net}
             if self.prefix(ref) == "L" and len(others) == 1:
                 sw = self._switch_part(next(iter(others)))
-                if sw is not None and self._is_input_inductor(net, next(iter(others)), sw.ref):
+                if sw is None or self._switch_part(net) is not None:  # both ends switched: a 4-switch buck-boost, whose
+                    continue  # output is at the regulator's output pin or its output transistor, not at the inductor
+                kind, clues = self._buck_or_boost(net, next(iter(others)), sw.ref)
+                if kind == "boost":
                     self.drawn.setdefault(net, {})[ref] = sw.ref
-                elif sw is not None:
-                    out[ref] = (_STRONG, f"output inductor of regulator {sw.ref}")
+                elif kind is None:
+                    self.unclear.setdefault(net, {})[ref] = (sw.ref, clues)
+                else:
+                    out[ref] = (_STRONG, f"output inductor of regulator {sw.ref} (buck: {clues})")
                     behind_inductor.add(sw.ref)
+        for ref, why in self._output_switch(net).items():
+            out[ref] = (_STRONG, why)
+            behind_inductor |= {r for r in parts if why.startswith(f"output transistor of regulator {r},")}
         self.senses[net] = behind_inductor
         for ref, ps in parts.items():
             if ref in out or ref in behind_inductor or self.is_passive(ref):
@@ -229,6 +328,7 @@ class _Parts:
         to a net that has one, step by step from the fed nets outwards, so the direction of a link is known."""
         links: dict[str, list[tuple[str, str]]] = {}
         output_inductors = {ref for s in self.fed.values() for ref in s if self.prefix(ref) == "L"}
+        output_inductors |= {ref for s in self.unclear.values() for ref in s}  # nor one whose direction is not known
         for ref, nets in self.nets_of.items():
             if ref not in output_inductors and self._passes_supply(ref) and not any(is_ground_name(n) for n in nets):
                 a, b = sorted(nets)
@@ -274,6 +374,13 @@ class _Parts:
 
     def source_of(self, net: str) -> tuple[str | None, str]:
         ranked = self.fed.get(net, {})
+        own = {r for r, v in ranked.items() if v[0] == _STRONG} - self.through.get(net, set())
+        asked = next((n for n in sorted(self._family(net), key=lambda n: (n != net, n)) if n in self.unclear), None)
+        if asked is not None and not own:  # also for a net behind a link: its connector may be a load of that converter
+            ref, (regulator, why) = next(iter(self.unclear[asked].items()))
+            pick = ref if asked == net else f"the part that leads to {ref}"
+            return None, (f"is {regulator} a buck or a boost? ({why}). If it makes this supply, choose {pick}; if it draws "
+                          "from it, choose the part the power comes from")
         for level in (_STRONG, _POWER_IN, _WEAK):
             refs = sorted((r for r, v in ranked.items() if v[0] == level), key=_natural)
             if len(refs) == 1:
@@ -286,10 +393,12 @@ class _Parts:
         ranked = self.fed.get(net, {})
         refs = [r for r in self.on_net[net] if r in ranked or not self.is_passive(r) or self.prefix(r) == "TP"
                 or self._passes_supply(r)]
-        refs.sort(key=lambda r: (-ranked.get(r, (_NONE, ""))[0], self.prefix(r) == "TP", _natural(r)))
-        drawn = self.drawn.get(net, {})
+        refs.sort(key=lambda r: (r not in self.unclear.get(net, {}), -ranked.get(r, (_NONE, ""))[0],
+                                 self.prefix(r) == "TP", _natural(r)))
+        drawn, unclear = self.drawn.get(net, {}), self.unclear.get(net, {})
         return [SourceOption(r, self.value(r), ranked[r][1] if r in ranked else
-                             f"input inductor of regulator {drawn[r]}: a load of this net" if r in drawn else
+                             f"input inductor of boost regulator {drawn[r]}: a load of this net" if r in drawn else
+                             f"the source if {unclear[r][0]} is a buck" if r in unclear else
                              "test point" if self.prefix(r) == "TP" else "", ref_net in self.nets_of[r],
                              *self.return_of(r, net, ref_net)) for r in refs]
 
@@ -340,7 +449,11 @@ class _Parts:
             likely = True
             drawn = self.drawn.get(net, {})
             if ref in drawn:
-                kind, reason = "link", f"input inductor of regulator {drawn[ref]}: enter that regulator's input current"
+                kind, reason = "link", f"input inductor of boost regulator {drawn[ref]}: enter that regulator's input current"
+            elif ref in self.unclear.get(net, {}):
+                regulator = self.unclear[net][ref][0]
+                kind, likely = "link", False
+                reason = f"a load only if {regulator} is a boost: then enter that regulator's input current"
             elif feeds:
                 kind, reason = "link", f"passes this supply on to {_short(feeds[0])}"
             elif self.is_passive(ref):

@@ -164,6 +164,7 @@ class Footprint:
     position: Pt
     angle_deg: float
     uuid: str = ""
+    description: str = ""  # the symbol's description and keywords, as KiCad copies them to the board
 
 
 @dataclass(frozen=True)
