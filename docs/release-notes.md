@@ -3,15 +3,19 @@ CopperEM checks the power integrity of KiCad boards: DC IR drop and PDN impedanc
 **This is an early version.** Check results that matter against a measurement or another tool before you rely on them. The report
 says `NOT SIGNED OFF`, with the reason, whenever a result is not validated.
 
-### New in 0.1.2
+### New in 0.1.3
 
-- **openEMS is built in**, for Windows and Linux, the portable versions included. The full-wave check needs no second
-  installation. If you had chosen your own openEMS, it stays in use until you press *Use built-in* in the PDN tab.
-- **Power check inside KiCad**: the button in KiCad's PCB Editor now opens a small window beside the layout. It takes every value of
-  the check, runs on the board as it is in KiCad, and draws the voltage drop or the plane impedance on the layout. *Full window*
-  opens the whole app. After updating, choose *Tools > Install KiCad plugin…* again and restart KiCad.
-- **Set up rails for me…** suggests each supply net's voltage, source, loads and impedance port, with the reason. You enter the load
-  currents: the board file does not hold them, and CopperEM never guesses them.
+- **Ground drop for buck converters**: a rail that starts at an inductor or a 0 Ω link now takes a *Return source*, the regulator
+  whose ground pads take the return current. CopperEM suggests it, and the ground drop can then count in the rail's budget.
+  Before, it was left out. Open older rails and choose *Use U1* (your regulator's name) to add it.
+- **Set up rails for me… reads the type of converter from the circuit**: buck, boost, 4-switch buck-boost, inverting, SEPIC,
+  flyback or LDO. If the board does not show whether a converter is a buck or a boost, it asks instead of guessing. The types
+  other than buck are tested on small example circuits, not yet on real boards: check the suggested source.
+- **Fixed**: on a boost converter, the input inductor could be suggested as the source of the input supply. If you set up such a
+  rail with 0.1.2, check its source.
+
+**Known limits.** The input rail of a boost converter stays `NOT SIGNED OFF`, because its inductor has no ground pad to solve the
+return from. For an LDO, the ground drop reads too high, never too low: the whole load current is returned at the LDO's ground pin.
 
 ### Install
 
