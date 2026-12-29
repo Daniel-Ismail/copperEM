@@ -16,6 +16,8 @@ the GND return solve. CopperEM suggests it from the board; the user confirms or 
   it back at the regulator reads the rise slightly high, never low: the real case is the solved one plus I_in fed in at the
   regulator's pads and taken out at the input, and a point where current is fed in is the highest of the net. The test
   `test_the_whole_current_into_the_regulator_is_never_below_the_real_split` checks this against direct solves of the split.
+  This holds for one rail alone. Each rail's return is solved on its own, and the return currents of other rails through the same
+  ground are not included: they can raise the real rise above the solved one.
 
 **Rules**
 

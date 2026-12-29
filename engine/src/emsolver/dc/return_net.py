@@ -11,7 +11,8 @@ Return source. A buck's rail starts at its output inductor (or at a 0R link behi
 net. The rail's return_ref then names the part whose reference pads are the 0 V: the regulator that makes the supply.
 Its ground is the point the regulator holds the output against, so the rise above it is what the load loses.
 
-Taking the whole load current back into the regulator's pads reads the rise slightly high, never low. In a switching
+For one rail alone, taking the whole load current back into the regulator's pads reads the rise slightly high, never low.
+Other rails' return currents in the same copper are not included, and they can raise the real value above it. In a switching
 regulator a part I_in of the current really goes on through the reference net to the input supply. That is the solved
 case plus a current I_in fed in at the regulator's pads and taken out at the input; a current fed in at one point makes
 that point the highest of the net, so the addition can only lower the load's potential relative to the regulator.
