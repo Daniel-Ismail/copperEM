@@ -89,6 +89,45 @@ def test_the_return_source_of_a_boost_is_its_regulator():
     assert returns_of(b, "+12V")[0]["D1"][0] == "U1"
 
 
+# A boost draws from its input net through the inductor; a buck feeds its output net through it.
+def boost(regulator, *more):
+    return [("J1", "Conn", {"1": "+VIN", "2": "GND"}), ("L1", "10uH", {"1": "+VIN", "2": "SW"}),
+            ("U1", "MT3608", {"1": ("SW", "SW"), "2": ("GND", "GND"), "3": ("FB", "FB"), **regulator}),
+            ("U2", "AMP", {"1": ("+12V", "VCC"), "2": ("GND", "GND")}), *more]
+
+
+D_OUT = ("D1", "SS34", {"1": ("+12V", "K"), "2": ("SW", "A")})
+
+
+@pytest.mark.parametrize("parts", [
+    boost({"5": ("+VIN", "IN")}, D_OUT),
+    boost({"5": "+VIN"}, D_OUT),  # no name on the input pin: the diode tells
+    boost({"5": ("+VIN", "VIN"), "6": ("+12V", "VOUT")}),  # synchronous: no diode, the input pin tells
+    boost({"5": ("VIN_F", "VIN"), "6": ("+12V", "VOUT")}, ("FB1", "600R", {"1": "+VIN", "2": "VIN_F"}))])
+def test_the_input_inductor_of_a_boost_is_a_load_and_not_the_source(parts):
+    r = rails_of(make(*parts))["+VIN"]
+    assert r.source == "J1"
+    option = next(o for o in r.sources if o.ref == "L1")
+    assert "a load of this net" in option.reason and option.return_ref is None
+    loads = {o.ref: o for o in r.loads}
+    assert loads["L1"].likely and "input inductor of regulator U1" in loads["L1"].reason
+    if "U1" in loads:
+        assert loads["U1"].likely is False and "flows through L1" in loads["U1"].reason
+
+
+def test_a_boost_output_is_fed_by_its_diode_or_its_output_pin():
+    assert rails_of(make(*boost({"5": ("+VIN", "IN")}, D_OUT)))["+12V"].source == "D1"
+    assert rails_of(make(*boost({"5": ("+VIN", "VIN"), "6": ("+12V", "VOUT")})))["+12V"].source == "U1"
+
+
+def test_a_buck_keeps_its_output_inductor():
+    catch = ("D1", "SS34", {"1": ("SW", "K"), "2": ("GND", "A")})
+    assert rails_of(make(*BUCK, catch))["+3V3"].source == "L1"
+    # a power chip that feeds its own LDO from the rail its buck makes
+    pmic = [p if p[0] != "U1" else ("U1", p[1], {**p[2], "5": ("+3V3", "VIN2")}) for p in BUCK]
+    assert rails_of(make(*pmic))["+3V3"].source == "L1"
+
+
 def test_no_return_source_is_guessed():
     two = make(("J1", "Conn", {"1": "+5V", "2": "GND"}), ("J2", "Conn", {"1": "+5V", "2": "GND"}),
                ("FB1", "600R", {"1": "+5V", "2": "VDD"}), ("U1", "MCU", {"1": ("VDD", "VDD"), "2": ("GND", "GND")}))
