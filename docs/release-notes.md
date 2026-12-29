@@ -7,7 +7,8 @@ says `NOT SIGNED OFF`, with the reason, whenever a result is not validated.
 
 - **Ground drop for buck converters**: a rail that starts at an inductor or a 0 Ω link now takes a *Return source*, the regulator
   whose ground pads take the return current. CopperEM suggests it, and the ground drop can then count in the rail's budget.
-  Before, it was left out. Open older rails and choose *Use U1* (your regulator's name) to add it.
+  Before, it was left out. For rails set up earlier, fill in *Return source* yourself, or press *Use U1* (your regulator's name)
+  in the KiCad window.
 - **Set up rails for me… reads the type of converter from the circuit**: buck, boost, 4-switch buck-boost, inverting, SEPIC,
   flyback or LDO. If the board does not show whether a converter is a buck or a boost, it asks instead of guessing. The types
   other than buck are tested on small example circuits, not yet on real boards: check the suggested source.
