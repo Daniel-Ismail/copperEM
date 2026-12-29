@@ -297,7 +297,10 @@ class _Loader:
                 pos = _xy(at)
                 ang = float(at[3]) if len(at) > 3 else 0.0
                 ref = value = ""
+                about = []
                 for prop in find_all(fp, "property"):
+                    if str(prop[1]) in ("Description", "ki_description", "ki_keywords") and len(prop) > 2 and str(prop[2]):
+                        about.append(str(prop[2]))
                     if str(prop[1]) == "Reference":
                         ref = str(prop[2])
                     elif str(prop[1]) == "Value":
@@ -307,7 +310,7 @@ class _Loader:
                         ref = str(txt[2])
                     elif txt[1] == "value" and not value:
                         value = str(txt[2])
-            fps.append(Footprint(ref, value, lib, layer, pos, ang, _uuid(fp)))
+            fps.append(Footprint(ref, value, lib, layer, pos, ang, _uuid(fp), " ".join(about)))
             fp_connect = _pad_mode(fp)
             for p in find_all(fp, "pad"):
                 what = f"pad {ref or lib}.{p[1] if len(p) > 1 else '?'}"
