@@ -16,7 +16,9 @@ says `NOT SIGNED OFF`, with the reason, whenever a result is not validated.
   rail with 0.1.2, check its source.
 
 **Known limits.** The input rail of a boost converter stays `NOT SIGNED OFF`, because its inductor has no ground pad to solve the
-return from. For an LDO, the ground drop reads too high, never too low: the whole load current is returned at the LDO's ground pin.
+return from. Each rail's ground return is solved on its own: current that other rails send through the same ground is not included,
+so the real ground drop can be higher. For an LDO, the whole load current is returned at the LDO's ground pin, although most of it
+really goes back to the LDO's input supply.
 
 ### Install
 
