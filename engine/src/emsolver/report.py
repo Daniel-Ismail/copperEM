@@ -83,7 +83,9 @@ def verdict(findings: list[Finding], dc: DcResult, pdn: PdnResult, status: str, 
     no_return = budget_mode == RAIL_RETURN and load_total_v is None
     if fails or passed is False or pdn.markers.get("M1") is not None:
         parts = []
-        if passed is False or any(f.rule in ("DC-DROP", "GND-RISE") for f in fails):
+        if dc.tree is not None and passed is False:
+            parts += _tree_fails(dc)
+        elif passed is False or any(f.rule in ("DC-DROP", "GND-RISE") for f in fails):
             if with_rise:
                 ref = max(load_total_v, key=load_total_v.get)
                 parts.append(f"DC drop + GND rise {eng(load_total_v[ref], 'V')} at {ref} exceeds the budget"
@@ -103,10 +105,25 @@ def verdict(findings: list[Finding], dc: DcResult, pdn: PdnResult, status: str, 
     reasons = _reasons(pdn, status, live=live, dc=dc_why, class_confirmed=class_confirmed)
     if reasons:
         return "NOT SIGNED OFF", "Checks pass, but " + "; ".join(reasons) + "."
-    dc_part = (f"DC drop + GND rise {eng(max(load_total_v.values()), 'V')}" if with_rise
+    dc_part = (f"worst-case total drop {eng(max(load_total_v.values()), 'V')}" if dc.tree is not None else
+               f"DC drop + GND rise {eng(max(load_total_v.values()), 'V')}" if with_rise
                else f"DC drop {eng(dc.solution.max_drop, 'V')}")
     return "PASS", (f"{dc_part} within the {eng(dc.budget_v, 'V')} budget, |Z| within "
                     f"{eng(pdn.z_target, 'Ω')} up to {eng(pdn.f_max, 'Hz')}, all models confirmed, result validated.")
+
+
+def _tree_fails(dc: DcResult) -> list[str]:
+    """Why a rail solved in the power tree fails its DC check."""
+    t = dc.tree
+    out, worst = list(t.problems), t.worst
+    if worst.total_v > t.budget_v:
+        out.append(f"worst-case total drop {eng(worst.total_v, 'V')} at {worst.ref} exceeds the budget of "
+                   f"{eng(t.budget_v, 'V')}")
+    high = max(t.loads.values(), key=lambda x: x.above_v)
+    if high.above_v > t.budget_v:
+        out.append(f"{high.ref} can be {eng(high.above_v, 'V')} above its nominal voltage, more than the budget of "
+                   f"{eng(t.budget_v, 'V')}")
+    return out
 
 
 def verdict_label(word: str, findings: list[Finding]) -> str:
@@ -557,6 +574,12 @@ def _model_sources(r: PdnResult) -> str:
 
 
 def _convergence(dc: DcResult, pdn: PdnResult) -> str:
+    if dc.tree is not None:  # one check for the whole loss of each load, over every net it passes
+        delta = f"{dc.delta * 100:.2f} %" if math.isfinite(dc.delta) else "not a number"
+        return _kv([("DC mesh of this net", f'<span class="n">h = {eng(dc.h_used, "m")}</span>'),
+                    ("Largest change of a load's total Δ", f'<span class="n">{delta}</span>, tolerance '
+                     f"{CONVERGENCE_TOL * 100:g} % (changes of the supply and of the ground added as sizes)"),
+                    ("DC state", "converged" if dc.converged else '<span class="bad">NOT CONVERGED</span>'), _sweep(pdn)])
     hist = " → ".join(f"{eng(h, 'm')}: {eng(v, 'V')}" for h, v in dc.history)
     state = "converged" if dc.converged else '<span class="bad">NOT CONVERGED</span>'
     delta = f"{dc.delta * 100:.2f} %" if math.isfinite(dc.delta) else "none (cell limit stopped refinement)"
@@ -566,10 +589,14 @@ def _convergence(dc: DcResult, pdn: PdnResult) -> str:
         ("DC state", state),
         ("Solve history (h: max drop)", f'<span class="n">{_e(hist)}</span>'),
         ("DC drop band (copper ±10 %)", f'<span class="n">{eng(dc.band[0], "V")} to {eng(dc.band[1], "V")}</span>'),
-        ("PDN sweep", f'<span class="n">{len(pdn.f)} points, {eng(float(pdn.f.min()), "Hz")} to {eng(float(pdn.f.max()), "Hz")}</span>, '
-                      "refined around every local maximum of |Z|"),
+        _sweep(pdn),
     ])
     return grid
+
+
+def _sweep(pdn: PdnResult) -> tuple[str, str]:
+    return ("PDN sweep", f'<span class="n">{len(pdn.f)} points, {eng(float(pdn.f.min()), "Hz")} to '
+                         f'{eng(float(pdn.f.max()), "Hz")}</span>, refined around every local maximum of |Z|')
 
 
 def _warning_list(ws) -> str:
@@ -681,6 +708,20 @@ def _drop_table(spec: RailSpec, dc: DcResult, ret: ReturnResult | None) -> str:
     return _table(["Load", "Current", "Rail drop", "GND rise", "Total"], rows, (1, 2, 3, 4))
 
 
+def _tree_section(spec: RailSpec, dc: DcResult) -> str:
+    """The rail's worst case in the power tree, load by load."""
+    t = dc.tree
+    rows = [[_e(x.ref) + (" (calculated input current)" if x.calculated else ""), eng(x.copper_v, "V"), eng(x.links_v, "V"),
+             eng(x.ground_v, "V") + (" (not counted)" if x.ground_v < 0 else ""), eng(x.offset_v, "V"),
+             f"<b>{eng(x.total_v, 'V')}</b>", eng(x.above_v, "V"), _e(", ".join(x.at_min)) or "none"]
+            for x in t.loads.values()]
+    return (f"<p>Solved in the power tree with every other rail on {_e(spec.ref_net)}. Fed by {_e(t.feeder)}, set to "
+            f"{eng(t.set_v, 'V')}; 0 V is {_e(t.reference)}'s {_e(spec.ref_net)} pads. Each load is checked at its own worst "
+            "combination of load currents and converter efficiencies, an upper bound. The maps show full load.</p>"
+            + _table(["Load", "Supply copper", "Series parts", f"{_e(spec.ref_net)} rise", "Set-point offset", "Total",
+                      "Highest above nominal", "Loads at lowest current"], rows, (1, 2, 3, 4, 5, 6)))
+
+
 def _return_convergence(spec: RailSpec, ret: ReturnResult | None, return_error: str | None) -> str:
     if budget_mode(spec) == RAIL:
         return ""
@@ -722,7 +763,13 @@ def render_report(board: Board, project_name: str, spec: RailSpec, dc: DcResult,
                f'{_e(max(dc.solution.load_drops, key=dc.solution.load_drops.get)) if dc.solution.load_drops else "-"}: '
                f'{"pass" if passed else "fail" if passed is False else "not evaluated"}'
                f'{"" if dc.converged else "; NOT CONVERGED"}.</p>') if dc.budget_v is not None else ""
-    dc_line = f"<p>{_budget_mode_line(spec, ret, return_error)}</p>{dc_line}{_drop_table(spec, dc, ret)}"
+    if dc.tree is not None:
+        w = dc.tree.worst
+        dc_line = (f'<p class="n">Worst-case total drop {eng(w.total_v, "V")} at {_e(w.ref)} against a budget of '
+                   f'{eng(dc.budget_v, "V")}: {"pass" if passed else "fail"}{"" if dc.converged else "; NOT CONVERGED"}.</p>'
+                   f'{_tree_section(spec, dc)}')
+    else:
+        dc_line = f"<p>{_budget_mode_line(spec, ret, return_error)}</p>{dc_line}{_drop_table(spec, dc, ret)}"
     m1, m2, m3 = (pdn.markers.get(k) for k in ("M1", "M2", "M3"))
     marks = [f"M1 worst over target: " + (f"{eng(m1[1], 'Ω')} at {eng(m1[0], 'Hz')}" if m1 else "none"),
              f"M2 at {eng(pdn.f_max, 'Hz')}: {eng(m2[1], 'Ω')}" if m2 else "M2: none",
@@ -739,7 +786,7 @@ def render_report(board: Board, project_name: str, spec: RailSpec, dc: DcResult,
 <div class="verdict {cls}"><div class="word">{label}</div><div>{_e(reason)}</div></div>
 <h2>Assumptions</h2>{_assumptions(board, spec, rail_class(board, spec, overrides))}
 <h2>Model sources</h2>{_model_sources(pdn)}
-<h2>Convergence</h2>{_convergence(dc, pdn)}{_return_convergence(spec, ret, return_error)}
+<h2>Convergence</h2>{_convergence(dc, pdn)}{"" if dc.tree else _return_convergence(spec, ret, return_error)}
 {plane}<h2>Validation status</h2>{status_html}{unval_html}
 <h2>Results</h2><h3>DC IR drop</h3>{dc_line}{_drop_maps(dc, board)}
 <h3>PDN impedance</h3><p class="n">Z target {eng(pdn.z_target, 'Ω')}, solid up to {eng(pdn.f_max, 'Hz')} and dashed beyond; band = tolerance corners (ESL, derating, εr). {_e(' · '.join(marks))}.</p>{z_plot_svg(pdn)}

@@ -108,11 +108,12 @@ class TreeResult:
     temp_c: float
     supply_a: float
     converters: list[ConverterPoint]
-    links: dict[str, float]  # "ref (net)" -> A at full load
+    links: list[dict]  # {"ref", "to_net", "i", "drop_v"} at full load
     rails: dict[str, tuple[DcResult, ReturnResult]]  # by net; DcResult.tree is the RailOutcome
     nets: dict[str, DcSolution]  # full-load solution of every power net
     ground: DcSolution  # potentials relative to the supply's ground pads
     h: dict[str, float]
+    currents: dict[str, dict[str, float]] = field(default_factory=dict)  # net -> part -> A at full load
     warnings: list[str] = field(default_factory=list)  # of the whole tree
 
 
@@ -676,9 +677,11 @@ def _result(m, case, thin, worst, change, ground_ref, capped, full, region_a, v_
         loss = v_in[k] * i_in - abs(c.voltage) * i_out
         points.append(ConverterPoint(c.ref, c.kind, c.out_net, float(v_in[k]), i_in, i_out, i_in - m.sign[k + 1] * i_out,
                                      float(loss), float(case.v_lo[k]), float(case.v_hi[k])))
-    links = {f"{k.ref} ({k.to_net})": float(_net_amps(m, k.from_net, full).get(k.ref, 0.0)) for k in tree.links}
+    currents = {n: {r: float(a) for r, a in _net_amps(m, n, full).items()} for n in m.nets}
+    links = [{"ref": k.ref, "to_net": k.to_net, "i": currents[k.from_net].get(k.ref, 0.0),
+              "drop_v": currents[k.from_net].get(k.ref, 0.0) * k.r_ohm + (k.vf_v or 0.0)} for k in tree.links]
     return TreeResult(whole, temp, float(region_a[0]), points, links, results, {n: final[n] for n in m.nets}, ground,
-                      {n: s.h for n, s in final.items()}, notes)
+                      {n: s.h for n, s in final.items()}, currents, notes)
 
 
 def _relative(change: float, total: float) -> float:

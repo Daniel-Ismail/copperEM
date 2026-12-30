@@ -8,11 +8,14 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field, replace
+from typing import TYPE_CHECKING
 
 from ..dc.network import DcSetupError
 from ..dc.run import _suggest
 from ..model import Board
-from ..project import RailSpec
+
+if TYPE_CHECKING:
+    from ..project import RailSpec
 
 KINDS = ("ldo", "buck", "boost", "buck-boost")  # "ldo": a linear regulator; the others convert power
 LINK_KINDS = ("link", "diode")

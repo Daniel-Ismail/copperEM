@@ -220,12 +220,12 @@ def detect_tree(board: Board, overrides: dict | None = None, netclasses: dict[st
         if p.classes[net].cls != "power":
             continue
         for ref, (sure, _) in sources.items():
-            connector = p.is_connector(ref) and sure >= _POWER_IN
+            connector = p.is_connector(ref) and (sure >= _POWER_IN or net not in fed)
             isolated = sure == _STRONG and p.is_regulator(ref) and net not in fed
             if (connector or isolated) and ground in p.nets_of[ref]:
                 roots.append(Supply(ref, net, voltage_from_name(net)[0]))
     grown = [(s, *_grow(s, ground, edges)) for s in roots]
-    grown.sort(key=lambda g: (-len(g[1].nets()), not p.is_connector(g[0].ref), _natural(g[0].ref)))
+    grown.sort(key=lambda g: (-len(g[1].nets()), p.fed[g[0].net][g[0].ref][0] < _POWER_IN, not p.is_connector(g[0].ref), _natural(g[0].ref)))
     options = [SupplyOption(s.ref, s.net, s.voltage, len(t.nets())) for s, t, _, _ in grown if len(t.nets()) > 1]
     if supply_ref:
         grown = [g for g in grown if g[0].ref == supply_ref]

@@ -41,7 +41,13 @@ def _dc_entry(r: DcResult) -> dict:
             "load_drops_v": s.load_drops, "pad_drops_v": s.pad_drops,
             "via_current_max_a": s.via_current_max,
             "grid": {"x0": g.x0, "y0": g.y0, "h": g.h, "nx": g.nx, "ny": g.ny, "layers": [x.layer for x in s.grids]},
-            "warnings": [note_dict(w) for w in r.warnings]}
+            "warnings": [note_dict(w) for w in r.warnings], **({} if r.tree is None else {"tree": _outcome(r.tree)})}
+
+
+def _outcome(t) -> dict:
+    from .power.findings import outcome_dict
+
+    return outcome_dict(t)
 
 
 def _pdn_entry(r: PdnResult) -> dict:

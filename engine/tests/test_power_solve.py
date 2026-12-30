@@ -156,7 +156,8 @@ def test_constant_power_matches_the_quadratic_formula():
     r += ohm(0, 40 * MM, between=1)
     p = 5.0 / 0.8
     assert res.converters[0].v_in == pytest.approx((v0 + math.sqrt(v0 * v0 - 4 * r * p)) / 2, rel=2e-3)
-    assert res.links == {"F1 (VSYS)": pytest.approx(res.converters[0].i_in)}
+    assert res.links == [{"ref": "F1", "to_net": "VSYS", "i": pytest.approx(res.converters[0].i_in),
+                          "drop_v": pytest.approx(0.4 * res.converters[0].i_in)}]
 
 
 def _with_link(tree, r, **kw):
