@@ -83,7 +83,12 @@ function gndRiseLoads(d: DcResult, n: number): string {
 export function railStatus(cls: ClassifiedNet | undefined, dc: DcState, pdn: PdnState): StatusResult {
   const d = dc.result, p = pdn.result
   const fails: string[] = []
-  if (d) {
+  if (d?.tree) {
+    const hit = (rule: string) => d.findings.some((f) => f.rule === rule && f.severity === 'fail')
+    if (hit('TREE-HEADROOM')) fails.push('a converter cannot hold its output')
+    if (hit('TREE-RISE')) fails.push('a load can sit too far above its nominal voltage')
+    if (hit('DC-DROP') || (d.passed === false && !fails.length)) fails.push('total DC drop is over budget at the worst load combination')
+  } else if (d) {
     // GND-RISE (budget "rail+return"): a load that passes on its rail drop alone fails with its own GND rise
     const gndRise = d.findings.filter((f) => f.rule === 'GND-RISE' && f.severity === 'fail')
     if ((d.passed === false && !gndRise.length) || d.findings.some((f) => f.rule === 'DC-DROP' && f.severity === 'fail')) fails.push('DC IR drop is over budget')

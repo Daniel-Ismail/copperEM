@@ -6,6 +6,7 @@ import type { Rail } from '../engine/types'
 import type { SwitchCompare } from '../store/store'
 import { Section, useRail } from './common'
 import { Hint } from './Hint'
+import { PowerTreeButton } from './PowerTreeDialog'
 import { PLACEHOLDER, POSITIVE, SPEC, SPECS, positive, str, type Spec } from './railFields'
 import { setupErrorField, type FieldKey } from './setupErrors'
 
@@ -171,7 +172,7 @@ function AnalysisSetupBody() {
     const ref = sinkVal(i, 'ref').trim(), cur = positive(sinkVal(i, 'current'))
     if (ref === '' || cur === null) return
     if (ref === rail.sinks[i].ref && cur === rail.sinks[i].current_a) { clearDraft(`sink.${i}.ref`); clearDraft(`sink.${i}.current`); return }
-    commitSinks(rail.sinks.map((s, k) => (k === i ? { ref, current_a: cur } : s)))
+    commitSinks(rail.sinks.map((s, k) => (k === i ? { ...s, ref, current_a: cur, ...(s.min_a === undefined ? {} : { min_a: Math.min(s.min_a, cur) }) } : s)))
   }
   const onKey = (blur: () => void) => (e: KeyboardEvent) => { if (e.key === 'Enter') blur() }
 
@@ -199,6 +200,7 @@ function AnalysisSetupBody() {
           style={{ width: '100%', ...(running || (rail.source.ref && rail.sinks.length) ? {} : { background: '#1F5E96', borderColor: '#2C77B8', color: '#EAF4FF' }) }}>
           Set up rails for me…</button>
         {blank && <div style={{ ...helpStyle, paddingLeft: 0, marginTop: 4 }}>Start here: it finds your supplies and fills in the form with you.</div>}
+        {!blank && <PowerTreeButton />}
       </div>
       <div style={{ display: 'grid', gridTemplateColumns: 'auto minmax(0, 1fr)', gap: '4px 10px', padding: '8px 12px', fontSize: 11.5 }}>
         {/* I8: the project's rails; switching shows that rail's setup and its own results. Fixed while a run is in progress. */}

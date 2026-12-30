@@ -34,7 +34,7 @@ function copperCells(r: DcResult): number {
  */
 export function StatusBar({ onRestart }: { onRestart: () => void | Promise<void> }) {
   const s = useApp(useShallow((st) => ({
-    engine: st.engine, phase: st.phase, running: st.running, opening: st.opening, progress: st.dc.progress, dc: st.dc, pdn: st.pdn, cursor: st.cursor, cursorF: st.cursorF,
+    engine: st.engine, phase: st.phase, running: st.running, opening: st.opening, progress: st.dc.progress, tree: st.treeRun.progress, dc: st.dc, pdn: st.pdn, cursor: st.cursor, cursorF: st.cursorF,
     tab: st.tab, hint: st.hint, zoom: st.camera?.zoom, fitZoom: st.fitZoom, layers: st.project?.board.layers,
     selNet: st.selection.nets[0], activeLayer: st.view.activeLayer, link: st.link, stackupDiffers: st.stackupDiffers,
   })))
@@ -52,7 +52,7 @@ export function StatusBar({ onRestart }: { onRestart: () => void | Promise<void>
   else if (s.phase === 'dc') {
     // R3c: the GND return solve counts its own steps beside the rail's, so the rail count never jumps back
     const rp = s.dc.returnProgress
-    state = (s.progress ? `Solving ${s.progress.step}/${s.progress.steps} · h ${fmtMm(s.progress.h * 1e3)} mm` : 'Solving DC…')
+    state = (s.tree ? `Solving power tree ${s.tree.step}/${s.tree.steps} · ${s.tree.text}` : s.progress ? `Solving ${s.progress.step}/${s.progress.steps} · h ${fmtMm(s.progress.h * 1e3)} mm` : 'Solving DC…')
       + (rp ? ` · GND return ${rp.step}/${rp.steps}` : '')
     dot = DOT.busy
   }
