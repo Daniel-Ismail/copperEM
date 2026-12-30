@@ -163,3 +163,14 @@ export function copyValues(d: TreeDraft, from: PartDraft): TreeDraft {
   const fits = (p: PartDraft) => p.id !== from.id && (isLink(from.type) ? isLink(p.type) : !isLink(p.type) && p.type !== 'ldo') && keys.every((k) => !p[k].trim())
   return { ...d, parts: d.parts.map((p) => (fits(p) ? { ...p, confirmed: false, ...Object.fromEntries(keys.map((k) => [k, from[k]])) } : p)) }
 }
+
+/** The parts (by id) no load is entered behind: not solved, so their values do not matter (as the engine's `in_use`). */
+export function idleParts(d: TreeDraft): Set<number> {
+  const needed = new Set(Object.entries(d.loads).filter(([, l]) => l.some((x) => (num(x.max) ?? 0) > 0)).map(([net]) => net))
+  for (const p of d.parts) if (!isLink(p.type) && (num(p.iq) ?? 0) > 0) needed.add(p.from).add(p.to)
+  for (const { part } of rowsOf(d).reverse()) if (needed.has(part.to)) needed.add(part.from)
+  return new Set(d.parts.filter((p) => !needed.has(p.to)).map((p) => p.id))
+}
+
+/** The engine's message with every net by its short name. */
+export const shortNets = (text: string) => text.replace(/\((\/[^)]*)\)/g, (_, net: string) => `(${short(net)})`)

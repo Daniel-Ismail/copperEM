@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import type { PowerTree, Rail } from '../engine/types'
-import { copyValues, draftErrors, draftOf, editPart, num, partGaps, rowsOf, sinksOf, treeOf } from './powerTree'
+import { copyValues, draftErrors, draftOf, editPart, idleParts, num, partGaps, rowsOf, sinksOf, treeOf } from './powerTree'
 
 const TREE: PowerTree = {
   supply: { ref: 'J1', net: 'VIN', voltage: 12 }, ground: 'GND', ignored: ['U9'],
@@ -63,4 +63,12 @@ test('loads: a lowest current above the highest and a part listed twice are erro
   const d = draftOf(TREE, RAILS)
   d.loads['+3V3'] = [{ ref: 'U3', max: '0.1', min: '0.2' }, { ref: 'U3', max: '1', min: '' }]
   expect(draftErrors(d)).toEqual(['U3 on +3V3: the lowest current is above the highest', 'U3 is listed twice on +3V3'])
+})
+
+test('a branch without a load is idle; an operating current or a load behind it puts it to use', () => {
+  const extra = { ...TREE, converters: [...TREE.converters, { ref: 'U5', kind: 'ldo' as const, in_net: '+5V', out_net: '+1V8' }] }
+  const idle = (d: ReturnType<typeof draftOf>) => d.parts.filter((p) => idleParts(d).has(p.id)).map((p) => p.ref)
+  expect(idle(draftOf(extra, RAILS))).toEqual(['U5'])
+  expect(idle(draftOf({ ...extra, converters: extra.converters.map((c) => ({ ...c, iq_a: 0 })) }, []))).toEqual(['U2', 'U1', 'U5', 'R1'])
+  expect(idle(draftOf(extra, []))).toEqual(['U5']) // U2's own current flows through U1 and R1
 })

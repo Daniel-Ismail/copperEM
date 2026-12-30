@@ -8,7 +8,7 @@ import { onTree } from '../store/tree'
 import { Hint } from './Hint'
 import type { HintKey } from './hints'
 import {
-  copyValues, draftErrors, draftOf, editPart, emptyPart, isLink, loadError, partGaps, rowsOf, short, sinksOf, treeOf, TYPES, valueError, valuesOf,
+  copyValues, draftErrors, draftOf, editPart, emptyPart, idleParts, isLink, loadError, partGaps, rowsOf, short, shortNets, sinksOf, treeOf, TYPES, valueError, valuesOf,
   type LoadDraft, type PartDraft, type PartType, type Place, type TreeDraft, type ValueKey,
 } from './powerTree'
 
@@ -20,7 +20,7 @@ const help = { color: 'var(--muted)', fontSize: 11, lineHeight: '15px', whiteSpa
 const warn = { ...help, color: 'var(--warn)' } as const
 const oneLine = { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } as const
 const primary = { background: '#1F5E96', borderColor: '#2C77B8', color: '#EAF4FF' } as const
-const COLS = '190px 104px minmax(90px, 1fr) 218px minmax(120px, 1.2fr) 74px'
+const COLS = '170px 104px minmax(70px, 1fr) 208px 248px 74px'
 const row = { display: 'grid', gridTemplateColumns: COLS, alignItems: 'center', gap: 8, minHeight: 28, padding: '0 10px', borderBottom: '1px solid var(--line-soft)' } as const
 const UNIT: Record<ValueKey, string> = { voltage: 'V', effMin: '', effMax: '%', iq: 'mA', r: 'mΩ', vf: 'V' }
 const ARIA: Record<ValueKey, string> = {
@@ -87,10 +87,10 @@ function Dialog() {
   const edit = (f: (d: TreeDraft) => TreeDraft) => { setTouched(true); setAsking(false); setDraft((d) => d && f(d)) }
   const save = () => { if (tree) store.getState().setTree(tree, sinks); setTouched(false) }
   const solve = () => { save(); void store.getState().runTree() }
-  const blocked = errors[0] ?? check?.error ?? (check?.missing.length ? `Still to be entered: ${check.missing.slice(0, 4).join('; ')}${check.missing.length > 4 ? ` and ${check.missing.length - 4} more` : ''}` : null)
-  const idle = new Set(check?.idle.map((x) => `${x.ref}|${x.net}`))
+  const blocked = errors[0] ?? check?.error ?? (check?.missing.length ? `Still to be entered: ${shortNets(check.missing.slice(0, 4).join('; '))}${check.missing.length > 4 ? ` and ${check.missing.length - 4} more` : ''}` : null)
+  const idle = draft ? idleParts(draft) : new Set<number>()
   const toConfirm = draft ? draft.parts.filter((p) => !p.confirmed && !partGaps(p).length) : []
-  const unconfirmed = draft ? draft.parts.filter((p) => !p.confirmed && !idle.has(`${p.ref}|${p.to}`)).length : 0
+  const unconfirmed = draft ? draft.parts.filter((p) => !p.confirmed && !idle.has(p.id)).length : 0
   const result = run.result
   const stale = run.stale || dirty
   const part = draft?.parts.find((p) => p.id === shown)
@@ -98,7 +98,7 @@ function Dialog() {
   return (
     <div style={{ position: 'fixed', inset: 0, zIndex: 2000, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'rgba(8,9,11,.55)' }}>
       <div role="dialog" aria-modal="true" aria-labelledby={titleId} style={{
-        width: 'min(1280px, calc(100vw - 40px))', height: 'min(800px, calc(100vh - 40px))', display: 'flex', flexDirection: 'column',
+        width: 'min(1300px, calc(100vw - 40px))', height: 'min(800px, calc(100vh - 40px))', display: 'flex', flexDirection: 'column',
         background: 'var(--panel)', border: '1px solid var(--line)', borderRadius: 4, boxShadow: '0 12px 32px rgba(0,0,0,.5)',
       }}>
         <div id={titleId} className="ph" style={{ height: 30, flex: '0 0 30px' }}>Power tree</div>
@@ -117,7 +117,7 @@ function Dialog() {
               <div style={{ flex: '1 1 0', minHeight: 0, display: 'flex' }}>
                 <div style={{ flex: '1 1 0', minWidth: 0, overflow: 'auto' }}>
                   <Notes found={found} />
-                  <div role="table" aria-label="Power tree parts" style={{ minWidth: 860 }}>
+                  <div role="table" aria-label="Power tree parts" style={{ minWidth: 934 }}>
                     <div role="row" style={{ ...row, minHeight: 24, position: 'sticky', top: 0, zIndex: 1, background: 'var(--panel)', color: 'var(--muted)', fontSize: 10.5 }}>
                       <Head>Part</Head><Head k="treeType">Type</Head><Head>Feeds</Head><Head k="treeValues">Values</Head>
                       <Head>At full load{result && stale ? <>{' '}<Tag text="STALE" /></> : null}</Head><Head k="treeConfirm">Confirmed</Head>
@@ -125,7 +125,7 @@ function Dialog() {
                     <SupplyRow draft={draft} found={found} edit={edit} pick={(ref) => { setTouched(true); void detect(true, ref) }}
                       amps={result ? eng(result.supply_a, 'A') : ''} />
                     {rowsOf(draft).map(({ part: p, depth, loose }) => (
-                      <PartRow key={p.id} p={p} depth={depth} loose={loose} idle={idle.has(`${p.ref}|${p.to}`)} selected={p.id === shown} result={result}
+                      <PartRow key={p.id} p={p} depth={depth} loose={loose} idle={idle.has(p.id)} selected={p.id === shown} result={result}
                         onSelect={() => setShown(p.id)} edit={(patch) => edit((d) => editPart(d, p.id, patch))} />
                     ))}
                   </div>
@@ -146,7 +146,7 @@ function Dialog() {
                   }} />}
                   <OpenParts check={check} draft={draft} edit={edit} />
                 </div>
-                <div style={{ flex: '0 0 320px', borderLeft: '1px solid var(--line)', overflowY: 'auto', padding: '10px 14px', display: 'flex', flexDirection: 'column', gap: 12 }}>
+                <div style={{ flex: '0 0 300px', borderLeft: '1px solid var(--line)', overflowY: 'auto', padding: '10px 14px', display: 'flex', flexDirection: 'column', gap: 12 }}>
                   {part ? (
                     <PartForm key={part.id} p={part} nets={project.board.nets} reason={found?.reasons[`${part.ref}|${part.to}`]}
                       edit={(patch) => edit((d) => editPart(d, part.id, patch))} copy={() => edit((d) => copyValues(d, part))}
@@ -203,11 +203,11 @@ function Notes({ found }: { found: TreeProposal | null }) {
   )
 }
 
-function Num({ label, value, unit, error, width = 52, onChange }: { label: string; value: string; unit?: string; error?: string | null; width?: number; onChange: (t: string) => void }) {
+function Num({ label, value, unit, error, width = 52, optional, onChange }: { label: string; value: string; unit?: string; error?: string | null; width?: number; optional?: boolean; onChange: (t: string) => void }) {
   return (
     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }} title={error ?? undefined}>
-      <input aria-label={label} aria-invalid={!!error || undefined} value={value} spellCheck={false} placeholder="enter"
-        style={{ ...input, width, ...(error ? { borderColor: 'var(--fail)' } : value.trim() ? {} : { borderColor: '#6B5A24' }) }}
+      <input aria-label={label} aria-invalid={!!error || undefined} value={value} spellCheck={false} placeholder={optional ? '' : 'enter'}
+        style={{ ...input, width, ...(error ? { borderColor: 'var(--fail)' } : value.trim() || optional ? {} : { borderColor: '#6B5A24' }) }}
         onClick={(e) => e.stopPropagation()} onChange={(e) => onChange(e.target.value)} />
       {unit && <span style={{ color: 'var(--muted)' }}>{unit}</span>}
     </span>
@@ -269,7 +269,7 @@ function PartRow({ p, depth, loose, idle, selected, result, onSelect, edit }: {
       <span role="cell" className="mono" title={p.to} style={oneLine}>{p.to ? short(p.to) : '—'}</span>
       <span role="cell" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
         {valuesOf(p.type).map((k) => (
-          <Num key={k} label={`${name} ${ARIA[k]}`} value={p[k]} unit={k === 'effMin' ? 'to' : UNIT[k]} error={valueError(p, k)} width={k === 'effMin' || k === 'effMax' ? 46 : 52} onChange={(t) => edit({ [k]: t })} />
+          <Num key={k} label={`${name} ${ARIA[k]}`} value={p[k]} unit={k === 'effMin' ? 'to' : UNIT[k]} error={valueError(p, k)} optional={idle} width={k === 'effMin' || k === 'effMax' ? 46 : 52} onChange={(t) => edit({ [k]: t })} />
         ))}
       </span>
       <span role="cell" className="mono" title={point?.title} style={{ ...oneLine, color: 'var(--text-2)', fontSize: 11 }}>{point?.text ?? ''}</span>
@@ -372,7 +372,7 @@ function OpenParts({ check, draft, edit }: { check: TreeCheck | null; draft: Tre
   return (
     <section aria-label="Parts without a current" style={{ borderTop: '1px solid var(--line)', padding: '8px 10px', display: 'flex', flexDirection: 'column', gap: 4 }}>
       <div style={{ display: 'flex', alignItems: 'center', color: open.length ? 'var(--warn)' : 'var(--text)', fontWeight: 600 }}>
-        {open.length ? `${plural(open.length, 'part')} without a current` : 'Every part on this ground is accounted for'}<Hint k="treeOpen" />
+        {open.length ? `${plural(open.length, 'part')} without a current` : 'Every part on this ground has a current or is ignored'}<Hint k="treeOpen" />
         {open.length > 1 && <button type="button" className="btn" style={{ marginLeft: 10 }} title="Their current is then left out of the ground result" onClick={() => ignore(open.map((o) => o.label))}>{`Ignore all ${open.length}`}</button>}
       </div>
       {open.map((o) => {
@@ -434,7 +434,7 @@ export function PowerTreeButton() {
   const { tree, net } = useApp(useShallow((s) => ({ tree: s.project?.tree, net: s.project?.rails[s.activeRail]?.net })))
   return (
     <>
-      <button type="button" className="btn" style={{ width: '100%', marginTop: 4 }} title="Every converter and series part, solved together on one ground"
+      <button type="button" className="btn" style={{ display: 'flex', justifyContent: 'center', width: '100%', marginTop: 4 }} title="Every converter and series part, solved together on one ground"
         onClick={() => store.getState().setTreeOpen(true)}>Power tree…</button>
       {onTree(tree, net) && <div style={{ ...help, marginTop: 4 }}>This rail is in the power tree: Run DC solves it with the rails that share its ground.</div>}
     </>
