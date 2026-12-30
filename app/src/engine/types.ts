@@ -125,7 +125,8 @@ export interface Rail {
   source: { ref: string }
   /** the part whose return-net pads take the return current; absent = the source itself */
   return_source?: { ref: string }
-  sinks: { ref: string; current_a: number }[]
+  /** `min_a`: the lowest current, used by the power tree's worst case (absent: 0 A) */
+  sinks: { ref: string; current_a: number; min_a?: number }[]
   port?: { ref: string }
   vrm?: { r_ohm: number; l_h: number; source?: string }
   /** project overrides per decap group (`esl_body_h` among them: the body ESL used with `computed_mount_l`) */
@@ -216,7 +217,89 @@ export interface DcResultWire {
   budget_mode: BudgetMode
   /** per load: rail drop + GND rise from this rail's own return (V); only with `"rail+return"` and a solved return */
   load_total_v: Record<string, number> | null
+  /** a rail solved in the power tree (`tree.run`): each load's worst load combination on the shared ground */
+  tree?: TreeRail | null
 }
+
+// ---- the power tree (docs/rpc.md "Power tree") ----
+export type ConverterKind = 'ldo' | 'buck' | 'boost' | 'buck-boost'
+export type LinkKind = 'link' | 'diode'
+export interface TreeSupply { ref: string; net: string; voltage?: number }
+export interface TreeConverter {
+  ref: string; kind: ConverterKind; in_net: string; out_net: string
+  /** set output voltage; a value not given yet is absent */
+  voltage?: number
+  /** efficiency range, 0..1; not of an LDO */
+  eff_min?: number; eff_max?: number
+  /** its own operating current, A */
+  iq_a?: number
+  /** the parts at whose pads current enters, leaves and returns, when that is not the regulator itself */
+  in_ref?: string; out_ref?: string; ground_ref?: string; reference_ref?: string; sense_ref?: string
+  confirmed?: boolean
+}
+export interface TreeLink {
+  ref: string; from_net: string; to_net: string; r_ohm?: number; kind?: LinkKind
+  /** a diode's forward voltage at its highest current, V */
+  vf_v?: number
+  confirmed?: boolean
+}
+/** The project's `[tree]`: one supply, the converters and the series parts behind it. Loads are the rails' sinks. */
+export interface PowerTree { supply: TreeSupply; ground: string; converters: TreeConverter[]; links: TreeLink[]; ignored: string[] }
+export interface TreeProposal {
+  /** `null`: no part looks like a supply */
+  tree: PowerTree | null
+  supplies: { ref: string; net: string; voltage: number | null; reaches: number }[]
+  /** why a part is in the tree, by `ref|net it feeds` */
+  reasons: Record<string, string>
+  questions: string[]
+  alternatives: string[]
+}
+export interface TreeCheck {
+  error: string | null
+  /** values still to be given, each named with its part */
+  missing: string[]
+  /** converters without a load behind them: not solved */
+  idle: { ref: string; net: string }[]
+  /** parts on the ground that are neither entered nor ignored; `label` is what `ignored` takes */
+  open: { ref: string; net: string; label: string; reason: string }[]
+}
+export interface TreeLoad {
+  ref: string
+  /** loss at the load's worst load combination, V: copper + series parts + ground rise (a fall is not credited) + set-point offset */
+  total_v: number
+  copper_v: number; links_v: number; ground_v: number; offset_v: number
+  /** how far it can sit above the nominal voltage, V */
+  above_v: number
+  /** the total with copper 10 % thinner; `null`: the supply collapses */
+  thin_copper_v: number | null
+  delta: number | null
+  /** a converter: its current is calculated from its own loads */
+  calculated: boolean
+  /** the loads that are at their lowest current in this worst case */
+  at_min: string[]
+}
+export interface TreeRail {
+  feeder: string; set_v: number
+  /** the part whose ground pads are the rail's 0 V */
+  reference: string
+  budget_v: number; passed: boolean; loads: TreeLoad[]; problems: string[]
+}
+export interface TreeConverterPoint {
+  ref: string; kind: ConverterKind; out_net: string; v_in: number; i_in: number; i_out: number
+  /** current into the shared ground at its return pads, A (negative: out of it) */
+  ground_a: number; loss_w: number; v_in_min: number; v_in_max: number
+}
+export interface TreeResult {
+  tree: PowerTree; temp_c: number; supply_a: number
+  /** the operating point with every load at its highest current */
+  converters: TreeConverterPoint[]
+  links: { ref: string; to_net: string; i: number; drop_v: number }[]
+  rails: Record<string, TreeRail>
+  warnings: Warning[]
+  /** a `dc.result` job for each rail solved */
+  dc_job_ids: Record<string, string>
+}
+export interface TreeProgress { job_id: string; step: number; steps: number; text: string }
 
 /** `dc.gnd_combined`: the GND returns of several DC jobs added together, for information only. */
 export interface GndCombinedWire {
@@ -614,6 +697,8 @@ export interface ProjectInfo {
   view3d?: View3dWire | null
   /** the rails (by net) whose file had no `plane_model`: they now run on the plane model (one-time note) */
   plane_model_defaulted?: string[]
+  /** the project's `[tree]`, absent without one */
+  tree?: PowerTree
 }
 
 export type Verdict = 'PASS' | 'FAIL' | 'NOT SIGNED OFF'
@@ -624,7 +709,7 @@ export interface Methods {
   'board.close': { params: { board_id: string }; result: { closed: boolean } }
   'project.open': { params: { path: string }; result: ProjectInfo }
   'project.save': {
-    params: { path: string; board: string; rails: Rail[]; overrides: Record<string, NetClass>; view3d?: View3dWire | null; /** fail when the file exists */ create?: boolean }
+    params: { path: string; board: string; rails: Rail[]; overrides: Record<string, NetClass>; view3d?: View3dWire | null; tree?: PowerTree; /** fail when the file exists */ create?: boolean }
     result: { path: string; sha256: string }
   }
   'board.geometry': { params: { board_id: string; layer: string }; result: LayerGeometry }
@@ -636,6 +721,19 @@ export interface Methods {
     params: { board_id: string; overrides?: Record<string, NetClass>; netclasses?: Record<string, string> }
     result: RailSuggestions
   }
+  'tree.detect': {
+    params: { board_id: string; overrides?: Record<string, NetClass>; netclasses?: Record<string, string>; supply_ref?: string }
+    result: TreeProposal
+  }
+  'tree.check': {
+    params: { board_id: string; tree: PowerTree; rails: Rail[]; overrides?: Record<string, NetClass>; netclasses?: Record<string, string> }
+    result: TreeCheck
+  }
+  'tree.run': {
+    params: { board_id: string; tree: PowerTree; rails: Rail[]; overrides?: Record<string, NetClass>; netclasses?: Record<string, string> }
+    result: { job_id: string }
+  }
+  'tree.result': { params: { job_id: string }; result: TreeResult }
   'board.compare_stackup': { params: { board_id: string; stackup: LinkStackupLayer[] }; result: StackupCompare }
   /** `transient`: the result is for one `dc.result` only and is kept nowhere (docs/rpc.md) */
   'dc.run': { params: { board_id: string; rail: Rail; transient?: boolean }; result: { job_id: string } }

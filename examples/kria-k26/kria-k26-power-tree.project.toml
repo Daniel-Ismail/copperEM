@@ -1,0 +1,358 @@
+# The Kria K26 devboard with all nine buck converters in one power tree and one shared ground.
+#
+# From the board file: which part feeds which net, the feedback points and the set voltages.
+# NOT from the board file, assumed for this example (replace them with your own before you rely on a result):
+#   efficiency 85 to 95 % for every converter; load currents; 12 V at J11;
+#   40 mOhm for the ideal diode U58 (LTC4358, largest on-resistance at 5 A);
+#   0.5 mOhm for the 0R parts (0.25 W at the 22.4 A in their name).
+# The parts under "ignored" have no current entered, so their share of the ground current is missing.
+
+version = 2
+board = "kria-k26-devboard.kicad_pcb"
+
+[classify.overrides]
+
+[[rail]]
+"net" = "SOM_5V0"
+"ref_net" = "GND"
+"voltage" = 5.0
+"ripple_pct" = 2.0
+"budget_pct" = 2.0
+"load_step_a" = 1.5
+"fmax_hz" = 50000000.0
+"temp_c" = 45.0
+"source" = { "ref" = "R161" }
+"sinks" = [{ "ref" = "J_SOM240_1", "current_a" = 3.0 }]
+"port" = { "ref" = "J_SOM240_1" }
+"return_source" = { "ref" = "U48" }
+"gnd_in_budget" = true
+"computed_mount_l" = true
+
+[[rail]]
+"net" = "PS_3V3"
+"ref_net" = "GND"
+"voltage" = 3.3
+"ripple_pct" = 3.0
+"budget_pct" = 3.0
+"load_step_a" = 0.6
+"fmax_hz" = 100000000.0
+"temp_c" = 45.0
+"source" = { "ref" = "R162" }
+"sinks" = [{ "ref" = "U17", "current_a" = 0.3 }, { "ref" = "J12", "current_a" = 1.0 }]
+"port" = { "ref" = "U17" }
+"return_source" = { "ref" = "U49" }
+"gnd_in_budget" = true
+"computed_mount_l" = true
+
+[[rail]]
+"net" = "PS_1V2"
+"ref_net" = "GND"
+"voltage" = 1.2
+"ripple_pct" = 3.0
+"budget_pct" = 3.0
+"load_step_a" = 0.3
+"fmax_hz" = 100000000.0
+"temp_c" = 45.0
+"source" = { "ref" = "R156" }
+"sinks" = [{ "ref" = "U17", "current_a" = 0.5 }]
+"port" = { "ref" = "U17" }
+"return_source" = { "ref" = "U52" }
+"gnd_in_budget" = true
+"computed_mount_l" = true
+
+[[rail]]
+"net" = "PS_1V8"
+"ref_net" = "GND"
+"voltage" = 1.8
+"ripple_pct" = 3.0
+"budget_pct" = 3.0
+"load_step_a" = 0.35
+"fmax_hz" = 100000000.0
+"temp_c" = 45.0
+"source" = { "ref" = "R164" }
+"sinks" = [{ "ref" = "U23", "current_a" = 0.2 }, { "ref" = "U30", "current_a" = 0.2 }, { "ref" = "J9", "current_a" = 0.3 }]
+"port" = { "ref" = "U23" }
+"return_source" = { "ref" = "U51" }
+"gnd_in_budget" = true
+"computed_mount_l" = true
+
+[[rail]]
+"net" = "PL_3V3"
+"ref_net" = "GND"
+"voltage" = 3.3
+"ripple_pct" = 3.0
+"budget_pct" = 3.0
+"load_step_a" = 0.5
+"fmax_hz" = 100000000.0
+"temp_c" = 45.0
+"source" = { "ref" = "R158" }
+"sinks" = [{ "ref" = "J_SOM240_1", "current_a" = 0.5 }, { "ref" = "J3", "current_a" = 0.5 }]
+"port" = { "ref" = "J_SOM240_1" }
+"return_source" = { "ref" = "U54" }
+"gnd_in_budget" = true
+"computed_mount_l" = true
+
+[[rail]]
+"net" = "PL_1V2"
+"ref_net" = "GND"
+"voltage" = 1.2
+"ripple_pct" = 3.0
+"budget_pct" = 3.0
+"load_step_a" = 0.25
+"fmax_hz" = 100000000.0
+"temp_c" = 45.0
+"source" = { "ref" = "R159" }
+"sinks" = [{ "ref" = "J_SOM240_1", "current_a" = 0.5 }]
+"port" = { "ref" = "J_SOM240_1" }
+"return_source" = { "ref" = "U55" }
+"gnd_in_budget" = true
+"computed_mount_l" = true
+
+[[rail]]
+"net" = "PS_2V5"
+"ref_net" = "GND"
+"voltage" = 2.5
+"ripple_pct" = 3.0
+"budget_pct" = 3.0
+"load_step_a" = 0.05
+"fmax_hz" = 100000000.0
+"temp_c" = 45.0
+"source" = { "ref" = "R163" }
+"sinks" = [{ "ref" = "U30", "current_a" = 0.1 }]
+"port" = { "ref" = "U30" }
+"return_source" = { "ref" = "U50" }
+"gnd_in_budget" = true
+"computed_mount_l" = true
+
+[[rail]]
+"net" = "PS_1V0"
+"ref_net" = "GND"
+"voltage" = 1.0
+"ripple_pct" = 3.0
+"budget_pct" = 3.0
+"load_step_a" = 0.15
+"fmax_hz" = 100000000.0
+"temp_c" = 45.0
+"source" = { "ref" = "R157" }
+"sinks" = [{ "ref" = "U30", "current_a" = 0.3 }]
+"port" = { "ref" = "U30" }
+"return_source" = { "ref" = "U53" }
+"gnd_in_budget" = true
+"computed_mount_l" = true
+
+[[rail]]
+"net" = "USB_5V"
+"ref_net" = "GND"
+"voltage" = 5.0
+"ripple_pct" = 3.0
+"budget_pct" = 3.0
+"load_step_a" = 1.8
+"fmax_hz" = 100000000.0
+"temp_c" = 45.0
+"source" = { "ref" = "R160" }
+"sinks" = [{ "ref" = "U16", "current_a" = 1.8 }, { "ref" = "U18", "current_a" = 1.8 }]
+"port" = { "ref" = "U16" }
+"return_source" = { "ref" = "U47" }
+"gnd_in_budget" = true
+"computed_mount_l" = true
+
+[tree]
+"supply" = { "ref" = "J11", "net" = "/Power Supply/DC Input/DC_IN", "voltage" = 12.0 }
+"ground" = "GND"
+"ignored" = ["PS1 (GND)", "U6 (PS_3V3)", "U38 (GND)", "U56 (DC_MAIN_BUS)", "U57 (DC_MAIN_BUS)", "U61 (GND)", "U10 (PL_3V3)", "U32 (PL_3V3)", "U35 (PL_3V3)", "J4 (PL_3V3)", "U7 (PS_3V3)", "U13 (PS_3V3)", "U1 (PS_3V3)", "U2 (PS_3V3)", "U8 (PS_3V3)", "U9 (PS_3V3)", "U31 (PS_3V3)", "U33 (PS_3V3)", "U34 (PS_3V3)", "U36 (PS_3V3)", "Y1 (PS_3V3)", "Y2 (PS_3V3)", "Y3 (PS_3V3)", "Y4 (PS_3V3)", "U1 (PS_1V8)", "U43 (PS_1V8)", "U5 (PS_1V8)", "U33 (PS_1V8)", "U34 (PS_1V8)", "U42 (PS_1V8)", "U45 (PS_1V8)", "Y5 (PS_1V8)", "Y6 (PS_1V8)", "U23 (SOM_5V0)", "J3 (SOM_5V0)", "U11"]
+
+[[tree.converters]]
+"ref" = "U54"
+"kind" = "buck"
+"in_net" = "/Power Supply/DC/DC conventers/DC_MAIN_BUS"
+"out_net" = "/Power Supply/DC/DC conventers/PL_3V3_OUT"
+"voltage" = 3.3
+"eff_min" = 0.85
+"eff_max" = 0.95
+"out_ref" = "L8"
+"sense_ref" = "R144"
+"confirmed" = true
+
+[[tree.converters]]
+"ref" = "U55"
+"kind" = "buck"
+"in_net" = "/Power Supply/DC/DC conventers/DC_MAIN_BUS"
+"out_net" = "/Power Supply/DC/DC conventers/PL_1V2_OUT"
+"voltage" = 1.2
+"eff_min" = 0.85
+"eff_max" = 0.95
+"out_ref" = "L9"
+"sense_ref" = "R146"
+"confirmed" = true
+
+[[tree.converters]]
+"ref" = "U49"
+"kind" = "buck"
+"in_net" = "/Power Supply/DC/DC conventers/DC_MAIN_BUS"
+"out_net" = "/Power Supply/DC/DC conventers/PS_3V3_OUT"
+"voltage" = 3.3
+"eff_min" = 0.85
+"eff_max" = 0.95
+"out_ref" = "L3"
+"sense_ref" = "R131"
+"confirmed" = true
+
+[[tree.converters]]
+"ref" = "U51"
+"kind" = "buck"
+"in_net" = "/Power Supply/DC/DC conventers/DC_MAIN_BUS"
+"out_net" = "/Power Supply/DC/DC conventers/PS_1V8_OUT"
+"voltage" = 1.8
+"eff_min" = 0.85
+"eff_max" = 0.95
+"out_ref" = "L5"
+"sense_ref" = "R135"
+"confirmed" = true
+
+[[tree.converters]]
+"ref" = "U52"
+"kind" = "buck"
+"in_net" = "/Power Supply/DC/DC conventers/DC_MAIN_BUS"
+"out_net" = "/Power Supply/DC/DC conventers/PS_1V2_OUT"
+"voltage" = 1.2
+"eff_min" = 0.85
+"eff_max" = 0.95
+"out_ref" = "L6"
+"sense_ref" = "R137"
+"confirmed" = true
+
+[[tree.converters]]
+"ref" = "U47"
+"kind" = "buck"
+"in_net" = "/Power Supply/DC/DC conventers/DC_MAIN_BUS"
+"out_net" = "/Power Supply/DC/DC conventers/USB_5V_OUT"
+"voltage" = 5.0
+"eff_min" = 0.85
+"eff_max" = 0.95
+"out_ref" = "L1"
+"sense_ref" = "R122"
+"confirmed" = true
+
+[[tree.converters]]
+"ref" = "U50"
+"kind" = "buck"
+"in_net" = "/Power Supply/DC/DC conventers/DC_MAIN_BUS"
+"out_net" = "/Power Supply/DC/DC conventers/PS_2V5_OUT"
+"voltage" = 2.5
+"eff_min" = 0.85
+"eff_max" = 0.95
+"out_ref" = "L4"
+"sense_ref" = "R133"
+"confirmed" = true
+
+[[tree.converters]]
+"ref" = "U53"
+"kind" = "buck"
+"in_net" = "/Power Supply/DC/DC conventers/DC_MAIN_BUS"
+"out_net" = "/Power Supply/DC/DC conventers/PS_1V0_OUT"
+"voltage" = 1.0
+"eff_min" = 0.85
+"eff_max" = 0.95
+"out_ref" = "L7"
+"sense_ref" = "R139"
+"confirmed" = true
+
+[[tree.converters]]
+"ref" = "U48"
+"kind" = "buck"
+"in_net" = "/Power Supply/DC/DC conventers/DC_MAIN_BUS"
+"out_net" = "/Power Supply/DC/DC conventers/SOM_5V_OUT"
+"voltage" = 5.0
+"eff_min" = 0.85
+"eff_max" = 0.95
+"out_ref" = "L2"
+"sense_ref" = "R165"
+"confirmed" = true
+
+[[tree.converters]]
+"ref" = "U11"
+"kind" = "ldo"
+"in_net" = "PL_3V3"
+"out_net" = "PL_1V8"
+"voltage" = 1.8
+"confirmed" = true
+
+[[tree.links]]
+"ref" = "U58"
+"from_net" = "/Power Supply/DC Input/DC_IN"
+"to_net" = "/Power Supply/DC/DC conventers/DC_MAIN_BUS"
+"r_ohm" = 0.04
+"kind" = "link"
+"confirmed" = true
+
+[[tree.links]]
+"ref" = "R158"
+"from_net" = "/Power Supply/DC/DC conventers/PL_3V3_OUT"
+"to_net" = "PL_3V3"
+"r_ohm" = 0.0005
+"kind" = "link"
+"confirmed" = true
+
+[[tree.links]]
+"ref" = "R159"
+"from_net" = "/Power Supply/DC/DC conventers/PL_1V2_OUT"
+"to_net" = "PL_1V2"
+"r_ohm" = 0.0005
+"kind" = "link"
+"confirmed" = true
+
+[[tree.links]]
+"ref" = "R162"
+"from_net" = "/Power Supply/DC/DC conventers/PS_3V3_OUT"
+"to_net" = "PS_3V3"
+"r_ohm" = 0.0005
+"kind" = "link"
+"confirmed" = true
+
+[[tree.links]]
+"ref" = "R164"
+"from_net" = "/Power Supply/DC/DC conventers/PS_1V8_OUT"
+"to_net" = "PS_1V8"
+"r_ohm" = 0.0005
+"kind" = "link"
+"confirmed" = true
+
+[[tree.links]]
+"ref" = "R156"
+"from_net" = "/Power Supply/DC/DC conventers/PS_1V2_OUT"
+"to_net" = "PS_1V2"
+"r_ohm" = 0.0005
+"kind" = "link"
+"confirmed" = true
+
+[[tree.links]]
+"ref" = "R160"
+"from_net" = "/Power Supply/DC/DC conventers/USB_5V_OUT"
+"to_net" = "USB_5V"
+"r_ohm" = 0.0005
+"kind" = "link"
+"confirmed" = true
+
+[[tree.links]]
+"ref" = "R163"
+"from_net" = "/Power Supply/DC/DC conventers/PS_2V5_OUT"
+"to_net" = "PS_2V5"
+"r_ohm" = 0.0005
+"kind" = "link"
+"confirmed" = true
+
+[[tree.links]]
+"ref" = "R157"
+"from_net" = "/Power Supply/DC/DC conventers/PS_1V0_OUT"
+"to_net" = "PS_1V0"
+"r_ohm" = 0.0005
+"kind" = "link"
+"confirmed" = true
+
+[[tree.links]]
+"ref" = "R161"
+"from_net" = "/Power Supply/DC/DC conventers/SOM_5V_OUT"
+"to_net" = "SOM_5V0"
+"r_ohm" = 0.0005
+"kind" = "link"
+"confirmed" = true
