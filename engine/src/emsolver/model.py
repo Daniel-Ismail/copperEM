@@ -20,12 +20,23 @@ class Dielectric:
     eps_r: float
     loss_tangent: float
     material: str = ""  # the stackup's material name(s), "" when the file gives none
+    kind: str = ""  # "core" | "prepreg" as the stackup says, "" when it does not (or has both between these layers)
+
+
+@dataclass(frozen=True)
+class SolderMask:
+    thickness: float
+    eps_r: float
+    assumed: bool = False  # eps_r is not in the file: KiCad's default
 
 
 @dataclass(frozen=True)
 class Stackup:
     copper: list[CopperLayer]
     dielectrics: list[Dielectric]  # dielectrics[i] sits between copper[i] and copper[i + 1]
+    mask_top: SolderMask | None = None  # None: the stackup has none on that side
+    mask_bottom: SolderMask | None = None
+    assumed: bool = False  # the file has no stackup: thicknesses and dielectrics are defaults
 
     def index(self, name: str) -> int:
         for c in self.copper:
@@ -82,6 +93,8 @@ class Pad:
     # how the pad joins zones of its net, overriding theirs (KiCad's zone_connect, the pad's own else its
     # footprint's): "thermal", "solid", "none" or "thermal_tht" (ZoneConnect); "" takes the zone's
     zone_connect: str = ""
+    die_length: float = 0.0  # from the pad to the die inside the package (m), 0 when the file gives none
+    die_delay: float = 0.0  # the same as a time (s)
 
 
 @dataclass(frozen=True)

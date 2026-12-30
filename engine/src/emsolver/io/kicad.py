@@ -20,6 +20,7 @@ import io
 import math
 import re
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 
 from shapely.geometry import LineString, Point, Polygon, box
@@ -28,7 +29,7 @@ from shapely.ops import polygonize, unary_union
 from ..arcs import arc_points
 from ..fills import fill_notes
 from ..geometry import QUAD_SEGS
-from ..model import Arc, Board, CopperLayer, Dielectric, Footprint, Keepout, Pad, Stackup, Track, Via, Zone, ZoneConnect
+from ..model import Arc, Board, CopperLayer, Dielectric, Footprint, Keepout, Pad, SolderMask, Stackup, Track, Via, Zone, ZoneConnect
 from ..notes import CAUTION, INFO, UNVALIDATED, Note
 from .sexpr import QStr, find, find_all, parse_sexpr
 
@@ -38,6 +39,8 @@ DEFAULT_OUTER_CU = 35e-6
 DEFAULT_INNER_CU = 17.5e-6
 DEFAULT_EPS_R = 4.5
 DEFAULT_TAN_D = 0.02
+MASK_EPS_R = 3.3  # KiCad's DEFAULT_EPSILON_R_SOLDERMASK: it writes the mask's value only where it differs
+DIE_DELAY_AS_LENGTH = 20250926  # the last board format with a pad's die_delay written in a length unit, not in ps
 _INNER = re.compile(r"^In(\d+)\.Cu$")
 # KiCad's pad connection words: a zone's `(connect_pads <word> ...)` (no word: thermal reliefs, the default) and a pad's
 # or footprint's `(zone_connect <n>)` (ZONE_CONNECTION; -1, inherit, is never written)
@@ -164,6 +167,9 @@ class _Loader:
             copper: list[CopperLayer] = []
             gaps: list[list[tuple[float, float, float, str]]] = []
             pending: list[tuple[float, float, float, str]] = []
+            kinds: list[str] = []  # of each gap: "core" | "prepreg", "" when unknown or mixed
+            seen: set[str] = set()
+            masks: dict[str, SolderMask] = {}
             for item in find_all(su, "layer"):
                 typ = find(item, "type")
                 typ = str(typ[1]).lower() if typ else ""
@@ -171,15 +177,20 @@ class _Loader:
                 if typ == "copper":
                     if copper:
                         gaps.append(pending)
-                    pending = []
+                        kinds.append(seen.pop() if len(seen) == 1 and seen <= {"core", "prepreg"} else "")
+                    pending, seen = [], set()
                     copper.append(CopperLayer(name, len(copper), _f(find(item, "thickness"), default=0.035) * MM))
+                elif "solder mask" in typ or typ == "soldermask":
+                    if (mask := self._mask(item)) is not None:
+                        masks["bottom" if copper else "top"] = mask
                 elif copper and typ in ("core", "prepreg", "dielectric") or (copper and find(item, "epsilon_r")):
+                    seen.add(typ)
                     pending.extend(self._dielectric_parts(item))
             if len(copper) >= 1:
-                dielectrics = [self._combine(g) for g in gaps]
+                dielectrics = [replace(self._combine(g), kind=k) for g, k in zip(gaps, kinds)]
                 if [c.name for c in copper] != file_cu and file_cu:
                     self.warnings.append(Note("stackup copper layers differ from the layer table: using the stackup", CAUTION))
-                return Stackup(copper, dielectrics)
+                return Stackup(copper, dielectrics, masks.get("top"), masks.get("bottom"))
         # No usable stackup: defaults.
         names = file_cu or ["F.Cu", "B.Cu"]
         general = find(self.t, "general")
@@ -192,7 +203,13 @@ class _Loader:
             f"no stackup in file: assuming {total * 1e3:.3g} mm FR-4, 35 um outer / 17.5 um inner copper, "
             f"eps_r {DEFAULT_EPS_R}; enter the fab stackup in KiCad (Board Setup > Physical Stackup) for real results",
             UNVALIDATED))
-        return Stackup(copper, [Dielectric(d_t, DEFAULT_EPS_R, DEFAULT_TAN_D) for _ in range(n_d)])
+        return Stackup(copper, [Dielectric(d_t, DEFAULT_EPS_R, DEFAULT_TAN_D) for _ in range(n_d)], assumed=True)
+
+    @staticmethod
+    def _mask(item: list) -> SolderMask | None:
+        t = _f(find(item, "thickness"), default=0.0) * MM
+        eps = _f(find(item, "epsilon_r"), default=0.0)
+        return SolderMask(t, eps or MASK_EPS_R, not eps) if t > 0 else None
 
     @staticmethod
     def _dielectric_parts(item: list) -> list[tuple[float, float, float, str]]:
@@ -346,7 +363,15 @@ class _Loader:
                                       "layer", UNVALIDATED))
         return Pad(ref, str(p[1]), net, self.expand_layers(lay[1:] if lay else [], cu), str(p[3]),
                    (pos[0] + dx, pos[1] + dy), (w, h), pang, float(rr[1]) if rr else 0.0, drill,
-                   str(pf[1]) if pf else "", custom, _uuid(p), _pad_mode(p) or fp_connect)
+                   str(pf[1]) if pf else "", custom, _uuid(p), _pad_mode(p) or fp_connect,
+                   _f(find(p, "die_length"), default=0.0) * MM, self._die_delay(p))
+
+    def _die_delay(self, p: list) -> float:
+        """The pad's delay to the die in seconds. Files before TIME_VERSION wrote it in a length unit: not read."""
+        version = find(self.t, "version")
+        if version is None or _f(version, default=0.0) <= DIE_DELAY_AS_LENGTH:
+            return 0.0
+        return _f(find(p, "die_delay"), default=0.0) * 1e-12
 
     def custom_pad(self, p: list, ref: str, net: str, size: tuple[float, float]) -> tuple:
         """Copper of a custom pad in its own frame: the anchor (rect or circle of the pad size)
