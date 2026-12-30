@@ -44,6 +44,8 @@ class RailSpec:
     # the part whose ref_net pads take this rail's return current: the regulator, for a source without a pad there (a
     # buck's inductor, a 0R link); "": the source itself (dc.return_net)
     return_ref: str = ""
+    # the lowest current of a sink, A, by ref (0 where not given): what the power tree's worst case may take a load down to
+    sink_min: dict[str, float] = field(default_factory=dict)
 
     def settings(self) -> dict:
         return {"net": self.net, "ref_net": self.ref_net, "voltage": self.voltage, "ripple_pct": self.ripple_pct,
@@ -53,7 +55,8 @@ class RailSpec:
                 "decap_overrides": self.decap_overrides, "gnd_in_budget": self.gnd_in_budget,
                 "computed_mount_l": bool(self.computed_mount_l), "plane_model": self.plane_model,
                 **({} if self.local_two_pad else {"local_two_pad": False}),  # only when off: settings as before
-                **({"return_source": self.return_ref} if self.return_ref else {})}  # only when given
+                **({"return_source": self.return_ref} if self.return_ref else {}),  # only when given
+                **({"sink_min": dict(self.sink_min)} if self.sink_min else {})}
 
 
 @dataclass(frozen=True)
