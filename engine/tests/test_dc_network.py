@@ -194,3 +194,47 @@ def test_declared_scipy_floor_has_cg_rtol():  # _solve_spd calls cg(rtol=...), n
     deps = tomllib.loads((Path(__file__).resolve().parents[1] / "pyproject.toml").read_text())["project"]["dependencies"]
     floor = next(d for d in deps if d.replace(" ", "").startswith("scipy>="))
     assert tuple(int(x) for x in floor.split(">=")[1].split(".")[:2]) >= (1, 12)
+
+
+def test_columns_equal_the_single_solve():
+    from emsolver.dc import Rail, Terminal
+    from tree_board import tree_board
+
+    b = tree_board({"N": [("J1", 0), ("U1", 5e-3), ("U2", 9e-3)]}, [("J1", 0)])
+    at = lambda a, c: Rail("N", Terminal("J1", voltage=0.0), [Terminal("U1", a), Terminal("U2", c)])
+    s = solve_dc_once(b, at(0.7, -0.2), 0.1e-3, columns=[{"U1": 1.0}, {"U2": 1.0}])
+    assert [r for r, _ in s.pad_rows] == ["U1", "U2"]
+    got = s.column_drops @ [0.7, -0.2]
+    assert got.tolist() == pytest.approx([s.load_drops["U1"], s.load_drops["U2"]], rel=1e-9)
+    assert solve_dc_once(b, at(0.7, -0.2), 0.1e-3).load_drops == s.load_drops
+
+
+def test_iterative_columns_equal_the_single_solve(monkeypatch):
+    monkeypatch.setattr(network, "DIRECT_SOLVE_MAX", 10)
+    b, rail = strip_board(20e-3, 1e-3, 35e-6)
+    s = solve_dc_once(b, rail, 0.1e-3, columns=[{"J2": 1.0}, {}])
+    assert s.column_drops[0].tolist() == pytest.approx([s.max_drop, 0.0], rel=1e-7)
+
+
+def test_tied_terminal_has_one_potential_and_unequal_pad_currents():
+    from emsolver.dc import Rail, Terminal
+    from tree_board import tree_board
+
+    b = tree_board({"N": [("J1", 0), ("U1", 5e-3), ("U1", 15e-3)]}, [("J1", 0)])
+    def solve(tied):
+        return solve_dc_once(b, Rail("N", Terminal("J1", voltage=0.0), [Terminal("U1", 1.0, tied=tied)]), 0.1e-3)
+    free, tied = solve(False), solve(True)
+    assert len(set(tied.pad_drops.values())) == 1
+    assert tied.max_drop < free.max_drop  # the near pad takes all of the current: only the first 5 mm drop
+
+
+def test_overlapping_parts_join_only_when_asked():
+    from emsolver.dc import Rail, Terminal
+    from tree_board import tree_board
+
+    b = tree_board({"N": [("J1", 0), ("U1", 5e-3), ("U2", 5.1e-3)]}, [("J1", 0)])
+    rail = Rail("N", Terminal("J1", voltage=0.0), [Terminal("U1", 1.0), Terminal("U2", 1.0)])
+    with pytest.raises(DcSetupError, match="cannot be told apart"):
+        solve_dc_once(b, rail, 0.5e-3)
+    s = solve_dc_once(b, rail, 0.5e-3, merge=True)
+    assert s.load_drops["U1"] == s.load_drops["U2"] and any("solved as one point" in w for w in s.warnings)

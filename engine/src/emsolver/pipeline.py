@@ -94,6 +94,19 @@ def run_pdn_rail(board: Board, spec: RailSpec, progress: Callable[[dict], None] 
                          mount_warnings=mount_warnings, fullwave=fullwave)
 
 
+def run_power_tree(board: Board, tree, rails: list[RailSpec], overrides: dict | None = None,
+                   netclasses: dict | None = None, progress: Callable[[dict], None] | None = None):
+    """The project's power tree solved with what detection still finds missing counted against it: (TreeResult, {net: the
+    rail as the tree solved it}) (power.solve.run_tree, power.findings.tree_spec)."""
+    from .power.detect import open_parts
+    from .power.findings import tree_spec
+    from .power.solve import run_tree
+
+    left = [x.label for x in open_parts(board, tree, rails, overrides, netclasses)]
+    res = run_tree(board, tree, rails, progress, left)
+    return res, {r.net: tree_spec(r, res) for r in rails if r.net in res.rails}
+
+
 def run_rail(board: Board, spec: RailSpec) -> tuple[DcResult, PdnResult]:
     check_spec(board, spec)  # fail before the DC solve, not after it
     dc = run_dc(board, rail_of(spec), budget_v=spec.voltage * spec.budget_pct / 100)

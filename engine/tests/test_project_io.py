@@ -278,3 +278,58 @@ def test_return_source_round_trips_and_is_written_only_when_given(tmp_path):
     assert project_to_dict(load_project(tmp_path / "a.toml"))["rails"][1]["return_source"] == {"ref": "U1"}
     with pytest.raises(ProjectError, match="return_source"):
         save_project(tmp_path / "b.toml", "x.kicad_pcb", [dict(rail, return_source="U1")], {})
+
+
+TREE = {"supply": {"ref": "J1", "net": "VIN", "voltage": 12.0}, "ground": "GND",
+        "converters": [{"ref": "U1", "kind": "buck", "in_net": "VIN", "out_net": "VOUT", "voltage": 3.3, "eff_min": 0.85,
+                        "eff_max": 0.95, "out_ref": "L1", "sense_ref": "R1", "confirmed": True}],
+        "links": [{"ref": "R2", "from_net": "VOUT", "to_net": "+3V3", "r_ohm": 0.05, "kind": "link", "confirmed": False},
+                  {"ref": "R3", "from_net": "VOUT", "to_net": "+3V3A", "kind": "link", "confirmed": False}],
+        "ignored": ["U9"]}
+RAIL = {"net": "+3V3", "voltage": 3.3, "source": {"ref": "R2"},
+        "sinks": [{"ref": "U2", "current_a": 1.0, "min_a": 0.2}, {"ref": "U3", "current_a": 0.5}]}
+
+
+def test_power_tree_round_trips_in_version_2(tmp_path):
+    f = tmp_path / "x.toml"
+    save_project(f, "b.kicad_pcb", [RAIL], {}, None, TREE)
+    assert f.read_text().startswith("version = 2\n")
+    p = load_project(f)
+    assert project_to_dict(p)["tree"] == TREE  # a value not given yet (R3's resistance) stays not given
+    assert p.rails[0].sink_min == {"U2": 0.2}
+    assert project_to_dict(p)["rails"][0]["sinks"] == RAIL["sinks"]
+
+
+def test_a_project_without_a_tree_stays_version_1(tmp_path):
+    f = tmp_path / "x.toml"
+    save_project(f, "b.kicad_pcb", [{**RAIL, "sinks": [{"ref": "U2", "current_a": 1.0}]}], {})
+    assert f.read_text().startswith("version = 1\n") and "tree" not in f.read_text() and "min_a" not in f.read_text()
+    p = load_project(f)
+    assert p.tree is None and "tree" not in project_to_dict(p) and "sink_min" not in p.rails[0].settings()
+
+
+@pytest.mark.parametrize("change, says", [
+    ({"converters": [{**TREE["converters"][0], "kind": "flyback"}]}, r"converter 1 \(U1\): 'kind' must be one of"),
+    ({"converters": [{**TREE["converters"][0], "eff_min": 95}]}, "'eff_min' must be a number between 0.01 and 1"),
+    ({"converters": [{**TREE["converters"][0], "eff_max": 0.5}]}, "'eff_min' is above 'eff_max'"),
+    ({"links": [{**TREE["links"][0], "r_ohm": -1}]}, r"link 1 \(R2\): 'r_ohm'"),
+    ({"feed": 1}, "unknown setting 'feed'")])
+def test_bad_tree_is_refused_by_name_and_keeps_the_file(tmp_path, change, says):
+    f = tmp_path / "x.toml"
+    f.write_text("keep")
+    with pytest.raises(ProjectError, match=says):
+        save_project(f, "b.kicad_pcb", [RAIL], {}, None, {**TREE, **change})
+    assert f.read_text() == "keep"
+
+
+def test_min_current_above_the_current_is_refused(tmp_path):
+    with pytest.raises(ProjectError, match="sink U2: 'min_a' must be between 0 and 'current_a'"):
+        save_project(tmp_path / "x.toml", "b", [{**RAIL, "sinks": [{"ref": "U2", "current_a": 1.0, "min_a": 2.0}]}], {})
+
+
+def test_a_tree_in_a_version_1_file_is_refused(tmp_path):
+    f = tmp_path / "x.toml"
+    save_project(f, "b.kicad_pcb", [RAIL], {}, None, TREE)
+    f.write_text(f.read_text().replace("version = 2", "version = 1"))
+    with pytest.raises(ProjectError, match="must have version = 2"):
+        load_project(f)

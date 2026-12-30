@@ -23,7 +23,7 @@ from .dc import DcSetupError  # noqa: E402
 from .io.kicad import KicadFormatError, load_kicad_pcb  # noqa: E402
 from .dc.return_net import run_return  # noqa: E402
 from .findings import budget_mode, budget_passed, load_totals  # noqa: E402
-from .pipeline import run_rail  # noqa: E402
+from .pipeline import run_pdn_rail, run_power_tree, run_rail  # noqa: E402
 from .project import ProjectError, load_project  # noqa: E402
 from .report import pdn_held, render_report  # noqa: E402
 from .notes import severity_of  # noqa: E402
@@ -33,7 +33,7 @@ SETUP_ERRORS = (DcSetupError, KicadFormatError, ProjectError, FileNotFoundError)
 
 
 def _fmt_mv(v: float) -> str:
-    return f"{v * 1e3:.1f} mV"
+    return f"{v * 1e3:.1f} mV" if v < float("inf") else "a supply that collapses"
 
 
 def cmd_run(args) -> int:
@@ -46,7 +46,19 @@ def cmd_run(args) -> int:
         board = load_kicad_pcb(project.board_path)
         cls = classify(board, project.overrides)
         dc, pdn, ret = {}, {}, {}
+        specs = {spec.net: spec for spec in project.rails}
+        solved = {}
+        if project.tree is not None:
+            res, solved = run_power_tree(board, project.tree, project.rails, project.overrides)
+            specs.update(solved)
+            for c in res.converters:
+                print(f"{c.ref} ({c.out_net}): {c.v_in:.3g} V in, {c.i_in:.3g} A in, {c.i_out:.3g} A out, at full load")
         for spec in project.rails:
+            if spec.net in solved:
+                dc[spec.net], r = res.rails[spec.net]
+                ret[spec.net] = (r, None)
+                pdn[spec.net] = run_pdn_rail(board, spec)
+                continue
             dc[spec.net], pdn[spec.net] = run_rail(board, spec)
             if spec.gnd_in_budget:  # the rail's own GND return is in its budget
                 ret[spec.net] = _run_return(board, spec)
@@ -59,11 +71,10 @@ def cmd_run(args) -> int:
     for spec in project.rails:
         name = re.sub(r"[^A-Za-z0-9_.-]", "_", spec.net)
         r, err = ret.get(spec.net, (None, None))
-        html = render_report(board, project.path.name, spec, dc[spec.net], pdn[spec.net], now, project.overrides,
+        html = render_report(board, project.path.name, specs[spec.net], dc[spec.net], pdn[spec.net], now, project.overrides,
                              ret=r, return_error=err)
         (out / f"report-{name}.html").write_text(html, encoding="utf-8")
     failed, not_evaluated = False, []
-    specs = {spec.net: spec for spec in project.rails}
     for net in dc:
         d, p = dc[net], pdn[net]
         worst = max(d.solution.load_drops, key=d.solution.load_drops.get) if d.solution.load_drops else "-"
@@ -74,12 +85,18 @@ def cmd_run(args) -> int:
         if passed is None and specs[net].gnd_in_budget:
             not_evaluated.append(f"{net}: GND return not solved: {err}")
         failed |= passed is False
-        if totals:
+        if d.tree is not None:
+            w = d.tree.worst
+            conv = f"converged, delta {d.delta * 100:.1f} %" if d.converged else "NOT CONVERGED"
+            print(f"{net}  DC   power tree: worst case {_fmt_mv(w.total_v)} at {w.ref}, budget {_fmt_mv(d.budget_v)}: "
+                  f"{verdict}  [{conv}]")
+        elif totals:
             ref = max(totals, key=totals.get)
             verdict += f"; with GND rise {_fmt_mv(totals[ref])} at {ref}"
         conv = f"converged, delta {d.delta * 100:.1f} %" if d.converged else "NOT CONVERGED"
-        print(f"{net}  DC   worst drop {_fmt_mv(d.solution.max_drop)} at {worst} "
-              f"(band {_fmt_mv(d.band[0])} to {_fmt_mv(d.band[1])}), budget {_fmt_mv(d.budget_v)}: {verdict}  [{conv}]")
+        if d.tree is None:
+            print(f"{net}  DC   worst drop {_fmt_mv(d.solution.max_drop)} at {worst} "
+                  f"(band {_fmt_mv(d.band[0])} to {_fmt_mv(d.band[1])}), budget {_fmt_mv(d.budget_v)}: {verdict}  [{conv}]")
         m1, m3 = p.markers["M1"], p.markers["M3"]
         if m1 is None:  # within the target; PASS only for a PDN result that can be signed off, whatever the DC check
             word = "NOT SIGNED OFF" if pdn_held(board, specs[net], p, project.overrides) else "PASS"

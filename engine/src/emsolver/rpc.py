@@ -64,10 +64,13 @@ from .pdn.plane.run import curve_for
 from .pdn.plane.threads import capped
 from .pdn.plane.touchstone import write_touchstone
 from .pdn.planemap import PlaneMap, current_shares, element_impedances, plane_element_impedances, plane_maps
-from .pipeline import check_spec, pdn_models, rail_of, run_pdn_rail
+from .pipeline import check_spec, pdn_models, rail_of, run_pdn_rail, run_power_tree
 from .report import assess, pdn_hold_reasons, render_report
 from .results import validation_status
-from .project import (ProjectError, RailSpec, board_ref, load_project, project_to_dict, rail_spec_from_dict,
+from .power import Converter, TreeError, changed_parts, check_tree, fingerprint, in_use, missing, tree_to_dict
+from .power.detect import detect_tree, open_parts
+from .power.findings import outcome_dict, tree_dict
+from .project import (ProjectError, RailSpec, board_ref, load_project, parse_tree, project_to_dict, rail_spec_from_dict,
                       save_project)
 from .dc.combined import combine_returns, compact
 from .dc.return_net import ReturnResult, run_return
@@ -251,6 +254,14 @@ class _DcJob:
     load_total_v: dict[str, float] | None  # rail drop + own GND rise per load (switch on, return solved)
     passed: bool | None  # the budget check of budget_mode
     rail_notes: list[dict]  # the board's unvalidated input notes that count against this rail (_rail_notes)
+    spec: RailSpec | None = None  # of a rail solved in the power tree: the rail as the tree solved it (tree_spec)
+
+
+@dataclass
+class _TreeJob:
+    """A finished power tree run: its wire form, and the DC job id of each of its rails."""
+    wire: dict
+    rails: dict[str, str]
 
 
 @dataclass
@@ -283,6 +294,12 @@ class Server(Endpoint):
         # transient DC jobs (dc.run transient: true): served once by dc.result, never kept (no KEEP_RESULTS slot, no
         # kept return), so a read-only comparison cannot evict the results the app holds
         self.transient: OrderedDict[str, Future] = OrderedDict()  # oldest first; KEEP_TRANSIENT finished ones
+        # power tree runs (tree.run). Each rail of a run is a finished DC job of its own; those of a board's latest run
+        # are kept as long as the run is, outside KEEP_RESULTS: they share one ground solution, and the user reads them
+        # as one result
+        self.tree_jobs: dict[str, Future] = {}
+        self.tree_board: dict[str, str] = {}  # tree job -> its board
+        self.tree_of: dict[str, str] = {}  # DC job -> the tree job it belongs to
         # PDN jobs (pdn.start), kept as the DC jobs are (KEEP_RESULTS) but apart from them; evicted ids in pdn_gone
         self.pdn_jobs: OrderedDict[str, Future] = OrderedDict()  # least recently finished or fetched first
         self.pdn_gone: set[str] = set()
@@ -372,7 +389,7 @@ class Server(Endpoint):
         p = load_project(path)
         d = project_to_dict(p)
         return {"path": str(p.path), "board": self._open_board(str(p.board_path)), "board_path": str(p.board_path),
-                "rails": d["rails"], "overrides": d["overrides"], "view3d": d["view3d"],
+                "rails": d["rails"], "overrides": d["overrides"], "view3d": d["view3d"], **({"tree": d["tree"]} if "tree" in d else {}),
                 "plane_model_defaulted": p.plane_model_defaulted}
 
     def m_project_save(self, params: dict) -> dict:
@@ -385,7 +402,7 @@ class Server(Endpoint):
             # between Windows and Linux); absolute only when there is no relative path (another Windows drive).
             board = board_ref(Path(board), path.resolve().parent) if Path(board).is_absolute() else Path(board).as_posix()
         sha = save_project(path, board, _need(params, "rails", list), params.get("overrides") or {},
-                           params.get("view3d"))
+                           params.get("view3d"), params.get("tree"))
         return {"path": str(path), "sha256": sha}
 
     def _open_board(self, path: str, live: bool = False) -> dict:
@@ -516,12 +533,117 @@ class Server(Endpoint):
         with self.jobs_lock:
             if job_id in self.jobs:
                 self.jobs.move_to_end(job_id)
-            done = [j for j, f in self.jobs.items() if f.done()]
+            done = [j for j, f in self.jobs.items() if f.done() and j not in self.tree_of]
             for j in done[:max(0, len(done) - KEEP_RESULTS)]:
-                del self.jobs[j]
-                meta = self.job_meta.pop(j, None)
-                self.job_seq.pop(j, None)
-                self.gone[j] = meta[1].get("net", "") if meta else ""
+                self._drop_job(j)
+
+    def _drop_job(self, job_id: str) -> None:
+        """Forget a DC job but for its rail (jobs_lock held)."""
+        del self.jobs[job_id]
+        meta = self.job_meta.pop(job_id, None)
+        self.job_seq.pop(job_id, None)
+        self.gone[job_id] = meta[1].get("net", "") if meta else ""
+
+    # ---- power tree -----------------------------------------------------------------------------------------------
+    def m_tree_detect(self, params: dict) -> dict:
+        """The power tree read from the board, unconfirmed (power.detect.detect_tree)."""
+        p = detect_tree(self.board(params), params.get("overrides") or {}, _netclasses(params),
+                        params.get("supply_ref") or "")
+        return {"tree": tree_to_dict(p.tree) if p.tree else None, "supplies": [asdict(s) for s in p.supplies],
+                "reasons": p.reasons, "questions": p.questions, "alternatives": p.alternatives}
+
+    def m_tree_check(self, params: dict) -> dict:
+        """What still keeps a tree from being solved or signed off; no solve."""
+        b = self.board(params)
+        rails = [rail_spec_from_dict(r, i) for i, r in enumerate(_need(params, "rails", list), start=1)]
+        tree = parse_tree(_need(params, "tree", dict))
+        error = None
+        try:
+            check_tree(b, tree)
+        except TreeError as e:
+            error = str(e)
+        left = [] if error else open_parts(b, tree, rails, params.get("overrides") or {}, _netclasses(params))
+        used, idle = in_use(tree, rails)
+        parts = [] if error else [*tree.converters, *tree.links]
+        return {"error": error, "missing": missing(used),
+                "fingerprints": {f"{x.ref}|{_fed(x)}": fingerprint(b, x) for x in parts},
+                "changed": [] if error else [{"ref": x.ref, "net": _fed(x)} for x in changed_parts(b, tree)], "idle": [{"ref": c.ref, "net": c.out_net} for c in idle],
+                "open": [{"ref": x.ref, "net": x.net, "label": x.label, "reason": x.reason} for x in left]}
+
+    def m_tree_run(self, params: dict) -> dict:
+        """Solve the power tree with the project's rails; what is wrong with the set-up comes back on this call."""
+        b = self.board(params)
+        rails = [rail_spec_from_dict(r, i) for i, r in enumerate(_need(params, "rails", list), start=1)]
+        tree = parse_tree(_need(params, "tree", dict))
+        check_tree(b, tree)
+        if gaps := missing(in_use(tree, rails)[0]):
+            raise TreeError("values are missing: " + "; ".join(gaps))
+        on_tree = set(tree.nets())
+        for r in rails:
+            if r.net in on_tree:
+                check_spec(b, r)
+        overrides, netclasses = params.get("overrides") or {}, _netclasses(params)
+        job_id, board_id = uuid.uuid4().hex[:12], params["board_id"]
+
+        def work() -> _TreeJob:
+            res, solved = run_power_tree(b, tree, rails, overrides, netclasses,
+                                         lambda p: self.notify("tree.progress", {"job_id": job_id, **p}))
+            by_net = {r.net: r for r in rails}
+            ids = {}
+            for net, spec in solved.items():
+                fut: Future = Future()
+                fut.set_result(self._tree_rail(b, spec, *res.rails[net]))
+                ids[net] = uuid.uuid4().hex[:12]
+                with self.jobs_lock:
+                    self.jobs[ids[net]] = fut
+                    self.job_meta[ids[net]] = (board_id, by_net[net].settings())  # as the project has the rail
+                    self.job_seq[ids[net]] = next(self.seq)
+                    self.tree_of[ids[net]] = job_id
+            return _TreeJob({**tree_dict(res), "warnings": [note_dict(w) for w in res.warnings]}, ids)
+
+        with self.jobs_lock:
+            fut = self.tree_jobs[job_id] = self.job_pool.submit(work)
+            self.tree_board[job_id] = board_id
+        fut.add_done_callback(lambda _: self._keep_latest_tree(board_id, job_id))
+        return {"job_id": job_id}
+
+    def _tree_rail(self, b: Board, spec: RailSpec, dc: DcResult, ret: ReturnResult) -> _DcJob:
+        notes, ret_notes = [], []
+        limits = _limits(b, dc.solution.vias, notes)
+        ret_limits = _limits(b, ret.dc.solution.vias, ret_notes, f"{ret.net} return: ")
+        try:
+            findings = [_with_items(b, f) for f in dc_findings(b, spec, dc, ret)]
+        except Exception as e:
+            findings = []
+            notes.append(_findings_unavailable(e))
+        mode, totals = budget_mode(spec), load_totals(spec, dc, ret)
+        return _DcJob(dc, findings, limits, notes, ret, None, ret_limits, ret_notes, mode, totals,
+                      budget_passed(dc, mode, totals), _rail_notes(b, spec, dc.tree.nets), spec)
+
+    def _keep_latest_tree(self, board_id: str, job_id: str) -> None:
+        """Drop the finished tree runs of this board, and of closed boards, before `job_id`, with their rails."""
+        with self.jobs_lock:
+            earlier = list(self.tree_jobs)[:list(self.tree_jobs).index(job_id)] if job_id in self.tree_jobs else []
+            old = [j for j in earlier if self.tree_jobs[j].done()
+                   and (self.tree_board[j] == board_id or self.tree_board[j] not in self.boards)]
+            for j in old:
+                del self.tree_jobs[j], self.tree_board[j]
+                self.gone[j] = ""
+                for d in [d for d, t in self.tree_of.items() if t == j]:
+                    del self.tree_of[d]
+                    self._drop_job(d)
+
+    def m_tree_result(self, params: dict) -> dict:
+        job_id = _need(params, "job_id")
+        with self.jobs_lock:
+            fut = self.tree_jobs.get(job_id)
+            gone = job_id in self.gone
+        if fut is None:
+            if gone:
+                raise RpcError(RESULT_GONE, f"job {job_id!r}: result no longer available; run again")
+            raise RpcError(INVALID_PARAMS, f"unknown job_id {job_id!r}")
+        job: _TreeJob = fut.result()
+        return {**job.wire, "dc_job_ids": job.rails}
 
     def _bound_transient(self) -> None:
         """Drop the oldest finished transient jobs beyond KEEP_TRANSIENT (the app fetches each right after dc.run,
@@ -557,7 +679,7 @@ class Server(Endpoint):
         s = r.solution
         g = s.grids[0]
         return {"converged": r.converged, "delta": _finite(r.delta), "h_mm": r.h_used * MM, "max_drop_v": s.max_drop,
-                "band_v": list(r.band), "budget_v": r.budget_v, "passed": job.passed, "load_drops": s.load_drops,
+                "band_v": [_finite(x) for x in r.band], "budget_v": r.budget_v, "passed": job.passed, "load_drops": s.load_drops,
                 "pad_drops": s.pad_drops,
                 "grid": _grid(s),
                 "drop_mv": [_b64(s.drop_map(i) * 1e3) for i in range(len(s.grids))],
@@ -569,7 +691,8 @@ class Server(Endpoint):
                 "return": _return(job.ret, job.ret_limits, job.ret_notes) if job.ret else None,
                 "return_error": job.return_error,
                 "budget_mode": job.budget_mode,
-                "load_total_v": job.load_total_v}
+                "load_total_v": job.load_total_v,
+                **({"tree": outcome_dict(r.tree)} if r.tree is not None else {})}
 
     def _kept_job(self, job_id: str) -> tuple[Future, tuple[str, dict]]:
         """The future and (board_id, rail settings) of a kept DC job: 1004 if it was evicted, -32602 if unknown."""
@@ -621,6 +744,10 @@ class Server(Endpoint):
                     job: _DcJob = fut.result()
                 except Exception as e:  # noqa: BLE001 - a failed job is named, the others still combine
                     skipped.append({"rail": meta[1].get("net", job_id), "reason": f"DC job failed: {e}"})
+                    continue
+                if job.dc.tree is not None:
+                    skipped.append({"rail": meta[1].get("net", job_id), "reason": "solved in the power tree: its ground "
+                                    "already carries the current of every rail"})
                     continue
                 cands.append((job_id, _ReturnSnap(job_id, seq, meta[1], job.ret, job.return_error), meta[0]))
                 continue
@@ -875,6 +1002,7 @@ class Server(Endpoint):
                                            f"{', '.join(diff)} differ; pass the rail that produced the job")
         job: _DcJob = fut.result()
         dc, ret = job.dc, {"ret": job.ret, "return_error": job.return_error}
+        solved = job.spec or spec  # the PDN run below is the project's rail either way
         self._used(job_id)
         if pdn_job_id is None:
             pj = self._pdn_job(params["board_id"], b, spec)  # as pdn.run solves it, not kept as a job
@@ -886,9 +1014,9 @@ class Server(Endpoint):
         overrides = params.get("overrides") or {}
         if not isinstance(overrides, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in overrides.items()):
             raise RpcError(INVALID_PARAMS, "parameter 'overrides' must map net names to class names")
-        html = render_report(b, name, spec, dc, pdn, datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), overrides,
+        html = render_report(b, name, solved, dc, pdn, datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), overrides,
                              **ret)
-        findings, _, word, _ = assess(b, spec, dc, pdn, overrides, **ret)
+        findings, _, word, _ = assess(b, solved, dc, pdn, overrides, **ret)
         out = Path(path)
         tmp = out.with_name(out.name + ".tmp")
         try:
@@ -931,7 +1059,7 @@ class Server(Endpoint):
         decaps, _, mounts, _ = pdn_models(b, spec)
         if mounts is None:  # switch off: the loops are still computed for display, none used by the PDN (ruling P3)
             mounts = mount_dicts(b, spec.net, spec.ref_net, decaps)
-        scene = view3d.build_scene(b, spec, dc, ret, mounts, region)
+        scene = view3d.build_scene(b, job.spec if job_id is not None and job.spec else spec, dc, ret, mounts, region)
         scene["findings"] = [_add_items(b, f) for f in scene["findings"]]  # KiCad uuids, as dc.result's findings
         scene["dc_status"] = status
         scene["stale_keys"] = {"dc_job_id": job_id}
@@ -1655,11 +1783,16 @@ def _is_snapshot(path: str) -> bool:
     return Path(path).name.lower().endswith(".zst")
 
 
-def _rail_notes(b: Board, spec: RailSpec) -> list[dict]:
+def _fed(x) -> str:
+    """The net a converter or series part of the tree feeds."""
+    return x.out_net if isinstance(x, Converter) else x.to_net
+
+
+def _rail_notes(b: Board, spec: RailSpec, nets: tuple[str, ...] = ()) -> list[dict]:
     """The board's unvalidated input notes that count against this rail (a stale or missing fill of its net or its
-    ref_net, or a note with no net), in wire form with layer and at_mm: the report's rule (results.validation_status),
+    ref_net, of the power tree's `nets` it was solved with, or a note with no net), in wire form with layer and at_mm: the report's rule (results.validation_status),
     so the app's status and tags read the same verdict as the report."""
-    return [note_dict(w, where=True) for w in b.warnings if concerns(w, {spec.net, spec.ref_net} - {""})]
+    return [note_dict(w, where=True) for w in b.warnings if concerns(w, {spec.net, spec.ref_net, *nets} - {""})]
 
 
 def _with_items(b: Board, f: Finding) -> dict:

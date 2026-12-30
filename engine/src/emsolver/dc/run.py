@@ -30,6 +30,9 @@ class DcResult:
     budget_v: float | None = None
     passed: bool | None = None
     warnings: list[str] = field(default_factory=list)
+    # set when the rail was solved in a power tree (power.solve.RailOutcome): its budget check is the tree's worst case;
+    # `solution` is then the map at full load, and `band` the worst load's total at nominal and at thin copper
+    tree: object | None = None
 
 
 def _suggest(name: str, candidates: list[str]) -> str:

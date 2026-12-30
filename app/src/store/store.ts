@@ -3,7 +3,7 @@ import { EngineError, type EngineClient } from '../engine/rpc'
 import { decodeDcResult, decodeF32, type DcResult, type GndCombined, type Scene3D } from '../engine/decode'
 import type {
   BoardInfo, ClassifiedNet, DcProgress, EffectivenessRow, LayerGeometry, LiveProvenance, LogLine, NetClass,
-  PdnProgress, PdnResult, PdnPort, PlaneMapWire, Rail, RailSuggestions, View3dWire, Warning,
+  PdnProgress, PdnResult, PdnPort, PlaneMapWire, PowerTree, Rail, RailSuggestions, TreeCheck, TreeProgress, TreeProposal, TreeResult, View3dWire, Warning,
 } from '../engine/types'
 import { pdnModel } from '../engine/types'
 import { eng } from '../format'
@@ -11,6 +11,7 @@ import {
   appliedCheck, createFullwaveActions, freshFullwave, FULLWAVE_INITIAL, signoffPdn, staleFullwave, type FullwaveActions, type FullwaveState,
 } from './fullwave'
 import type { Platform } from '../platform/platform'
+import { loadedRails, onTree, touchesDc } from './tree'
 import type { Box, Camera } from '../board/camera'
 import { groupBuses, type Bus } from '../nets/buses'
 import { mark3d } from '../view3d/perf'
@@ -47,7 +48,11 @@ export interface ProjectState {
   dirty: boolean
   /** A live board (`board_id` starts with `live-`): the path of the KiCad board it was read from (set by Solve live board). */
   liveSourcePath?: string
+  /** The power tree (`[tree]`): with one, the DC result of every rail on it comes from one solve with a shared ground. */
+  tree?: PowerTree
 }
+/** The latest run of the power tree; each of its rails has its own DC result beside it. */
+export interface TreeRunState { jobId?: string; progress?: TreeProgress; result?: TreeResult; error?: string; stale: boolean; durationMs?: number }
 /** What the guided rail setup fills in; everything else keeps its default (or, for a rail of the project, its value). */
 export type RailSetup = Required<Pick<Rail, 'net' | 'ref_net' | 'voltage' | 'source' | 'sinks' | 'port'>> & Pick<Rail, 'return_source'>
 export type PlaneMap = Omit<PlaneMapWire, 'z_ohm'> & { z: Float32Array }
@@ -302,6 +307,18 @@ export interface AppState extends FullwaveActions {
    * other settings; an empty rail (no net) is dropped. Not while a run is in progress.
    */
   applyRails(rails: RailSetup[]): void
+  /** The Power tree window. */
+  treeOpen: boolean
+  setTreeOpen(open: boolean): void
+  treeRun: TreeRunState
+  /** The tree read from the board, for the user to check (`tree.detect`), from `supplyRef` when given. Rejects when the engine does. */
+  detectTree(supplyRef?: string): Promise<TreeProposal>
+  /** What keeps `tree` from being solved or signed off with these rails (`tree.check`). Rejects when the engine does. */
+  checkTree(tree: PowerTree, rails: Rail[]): Promise<TreeCheck>
+  /** Puts the tree into the project (`null`: takes it out) with the loads of its rails, by net. Not while a run is in progress. */
+  setTree(tree: PowerTree | null, sinks?: Record<string, Rail['sinks']>): void
+  /** Solves the project's power tree: the DC result of every rail on it. */
+  runTree(): Promise<void>
   /** Removes rail `i` and its results; the last rail stays. Not while a run is in progress. */
   removeRail(i: number): void
   classify(): Promise<void>
@@ -660,8 +677,29 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
     /** Every rail's results stale (a board change: none was solved on this copper). */
     const allStale = (s: AppState) => (compareGen++, {
       dc: { ...s.dc, stale: true }, pdn: { ...s.pdn, stale: true }, fullwave: staleFullwave(s.fullwave), railResults: s.railResults.map(staleOf), staleBanner: true,
-      view3d: { ...s.view3d, stale: true }, switchCompare: {},
+      view3d: { ...s.view3d, stale: true }, switchCompare: {}, treeRun: { ...s.treeRun, stale: true },
     })
+    /** `f` applied to the DC state of every rail with a net in `nets`. */
+    const mapDc = (s: AppState, nets: (net: string) => boolean, f: (dc: DcState, r: Rail) => DcState) => {
+      const rails = s.project?.rails ?? [], active = rails[s.activeRail]
+      return {
+        dc: active && nets(active.net) ? f(s.dc, active) : s.dc,
+        railResults: rails.map((r, i): RailResults | undefined => {
+          const e = s.railResults[i]
+          return i === s.activeRail || !nets(r.net) ? e : { dc: f(e?.dc ?? { stale: false }, r), pdn: e?.pdn ?? { stale: false } }
+        }),
+      }
+    }
+    /** An edit on the tree reaches every rail of it through the shared ground: all their DC results are stale. */
+    const staleTree = (tree: PowerTree | undefined) => {
+      if (!tree) return
+      set(s => {
+        const m = mapDc(s, n => onTree(tree, n), dc => ({ ...dc, stale: true }))
+        const shown = onTree(tree, s.project?.rails[s.activeRail]?.net) && !!s.dc.result
+        const scene = s.view3d.forJob && onTree(tree, s.view3d.forRail?.net) ? { view3d: { ...s.view3d, stale: true } } : {}
+        return { ...m, ...scene, treeRun: { ...s.treeRun, stale: true }, ...(shown ? { staleBanner: true, staleReason: 'edit' as const } : {}) }
+      })
+    }
     const liveStale = <T extends { live?: LiveProvenance }>(x: T): T => (x.live && !x.live.stale ? { ...x, live: { ...x.live, stale: true } } : x)
     /** `a` (every result stale) with the live provenance of every result stale too: none of them was solved on the board now open. */
     const liveAllStale = (s: AppState, a: ReturnType<typeof allStale>) => ({
@@ -710,13 +748,13 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       set({
         geometry: {}, classes: [], classifying: false, buses: [], selection: EMPTY_SELECTION, probes: [], camera: null, activeRail: 0, railResults: [],
         running: null, phase: null, dc: { stale: false }, pdn: { stale: false }, fullwave: freshFullwave(get().fullwave), planemap: undefined, planemapError: undefined, cursorF: undefined, pdnPort: null, staleBanner: false, staleReason: 'edit',
-        cursor: null, switchCompare: {}, stackupDiffers: false,
+        cursor: null, switchCompare: {}, stackupDiffers: false, treeRun: { stale: false }, treeOpen: false,
       })
     }
 
     interface Opened {
       board: BoardInfo; boardPath: string; path: string | undefined; rails: Rail[]; overrides: Record<string, NetClass>
-      view3d: View3dWire | null; liveSourcePath?: string; planeModelDefaulted?: string[]
+      view3d: View3dWire | null; liveSourcePath?: string; planeModelDefaulted?: string[]; tree?: PowerTree
     }
     /**
      * I1: an open fetches everything first (`fetch` and then every layer and the classes) and swaps the state only on
@@ -732,7 +770,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         const replaced = get().project?.board.board_id
         resetForOpen()
         set(s => ({
-          project: { path: o.path, boardPath: o.boardPath, board: o.board, rails: o.rails, overrides: o.overrides, dirty: false, ...(o.liveSourcePath !== undefined ? { liveSourcePath: o.liveSourcePath } : {}) },
+          project: { path: o.path, boardPath: o.boardPath, board: o.board, rails: o.rails, overrides: o.overrides, dirty: false, ...(o.liveSourcePath !== undefined ? { liveSourcePath: o.liveSourcePath } : {}), ...(o.tree ? { tree: o.tree } : {}) },
           geometry, classes, buses: groupBuses(o.board.nets), view3d: view3dFromWire(o.view3d),
           switchNote: o.path === undefined ? [] : switchNoteRails(o.rails, o.view3d),
           planeModelDefaulted: o.path === undefined || o.view3d?.plane_note_shown === true ? [] : [...(o.planeModelDefaulted ?? [])],
@@ -825,6 +863,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
     const runDcInner = async (): Promise<boolean> => {
       const st = get(), p = st.project, r = rail(), my = epoch, c = client
       if (!p || !r) return false
+      if (onTree(p.tree, r.net)) return runTreeInner() // solved with the rails it shares the ground with
       set(s => ({
         phase: 'dc',
         dc: { stale: s.dc.stale, jobId: undefined, progress: undefined, returnProgress: undefined, result: s.dc.result, forGeometry: s.dc.forGeometry, error: undefined, durationMs: s.dc.durationMs, live: s.dc.live },
@@ -862,6 +901,69 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         if (my === epoch) {
           const error = runFailed(c, 'DC run', e)
           set(s => ({ dc: { stale: s.dc.stale, jobId: s.dc.jobId, result: undefined, error } }))
+        }
+        return false
+      } finally {
+        off?.()
+        if (my === epoch) set({ phase: null })
+      }
+    }
+
+    /** Solves the project's tree and shares its results out: one DC result per rail. True when the active rail has a new one, or is not on the tree. */
+    const runTreeInner = async (): Promise<boolean> => {
+      const p = get().project, tree = p?.tree, my = epoch, c = client
+      if (!p || !tree) return false
+      const nets = (n: string) => onTree(tree, n)
+      set(s => ({
+        phase: 'dc', treeRun: { stale: s.treeRun.stale, result: s.treeRun.result, durationMs: s.treeRun.durationMs },
+        ...mapDc(s, nets, dc => ({ ...dc, progress: undefined, returnProgress: undefined, error: undefined })),
+      }))
+      log('info', `Power tree solve started · one ground for every rail`)
+      const t0 = performance.now()
+      let off: (() => void) | undefined
+      try {
+        off = c.onNotify('tree.progress', pr => {
+          const id = get().treeRun.jobId
+          if (my !== epoch || (id !== undefined && pr.job_id !== id)) return
+          set(s => ({ treeRun: { ...s.treeRun, progress: pr } }))
+          log('info', `Power tree step ${pr.step}/${pr.steps} · ${pr.text}`)
+        })
+        const { job_id } = await call(() => c.call('tree.run', {
+          board_id: p.board.board_id, tree, rails: loadedRails(p.rails), overrides: p.overrides, ...ncArg(p.board.board_id),
+        }))
+        if (my !== epoch) return false
+        set(s => ({ treeRun: { ...s.treeRun, jobId: job_id } }))
+        const w = await call(() => c.call('tree.result', { job_id }))
+        const solved: Record<string, DcResult> = {}
+        for (const [net, id] of Object.entries(w.dc_job_ids)) {
+          if (my !== epoch) return false
+          solved[net] = decodeDcResult(await call(() => c.call('dc.result', { job_id: id })))
+        }
+        if (my !== epoch) return false
+        const durationMs = Math.round(performance.now() - t0)
+        set(s => {
+          // an edit made while it ran: these are the results of the settings before it
+          const now = s.project!, edited = now.tree !== tree || now.rails !== p.rails
+          return {
+            treeRun: { jobId: job_id, result: w, stale: edited, durationMs },
+            ...mapDc(s, nets, (dc, r) => (solved[r.net]
+              ? { result: solved[r.net], jobId: w.dc_job_ids[r.net], forGeometry: s.geometry, forRail: p.rails.find(x => x.net === r.net), stale: edited, durationMs, live: liveOf(p) }
+              : { stale: dc.stale, error: `${r.net} has no load current, so the power tree has nothing to solve on it` })),
+          }
+        })
+        set(s => ({ staleBanner: s.staleBanner && (s.dc.stale || s.pdn.stale) }))
+        const over = Object.entries(w.rails).filter(([, x]) => !x.passed).map(([net]) => net)
+        log('info', `Power tree solved in ${durationMs} ms · ${Object.keys(solved).length} rails, ${over.length ? `over budget: ${over.join(', ')}` : 'all within budget'}`)
+        logWarnings('Power tree', w.warnings)
+        const v = get().view3d
+        if (v.status !== 'idle' && nets(v.rail ?? rail()?.net ?? '')) void get().loadScene()
+        else if (v.returnMode === 'all' && v.scene) void get().loadGndCombined()
+        const r = rail()
+        return !r || !nets(r.net) || !!solved[r.net]
+      } catch (e) {
+        if (my === epoch) {
+          const error = runFailed(c, 'Power tree run', e)
+          set(s => ({ treeRun: { stale: s.treeRun.stale, error }, ...mapDc(s, nets, dc => ({ stale: dc.stale, error })) }))
         }
         return false
       } finally {
@@ -1149,7 +1251,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       if (!p?.dirty || !p.rails.some(r => r.net) || !p.liveSourcePath) return
       if (p.path) { await get().saveProject().catch(() => { /* logged; still unsaved */ }); return }
       try {
-        const r = await call(() => client.call('project.save', { path: projectBeside(p.liveSourcePath!), board: p.liveSourcePath!, rails: p.rails, overrides: p.overrides, create: true }))
+        const r = await call(() => client.call('project.save', { path: projectBeside(p.liveSourcePath!), board: p.liveSourcePath!, rails: p.rails, overrides: p.overrides, ...(p.tree ? { tree: p.tree } : {}), create: true }))
         set(s => (s.project && s.project.rails === p.rails && s.project.overrides === p.overrides ? { project: { ...s.project, path: r.path, dirty: false } } : {}))
       } catch (e) { log('warn', `The rails were not kept beside the board: ${msg(e)}`) }
     }
@@ -1255,7 +1357,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
 
       openProject: path => opened('open project', openWith(async () => {
         const info = await call(() => client.call('project.open', { path }))
-        return { board: info.board, boardPath: info.board_path, path: info.path ?? path, rails: info.rails, overrides: info.overrides, view3d: info.view3d ?? null, planeModelDefaulted: info.plane_model_defaulted }
+        return { board: info.board, boardPath: info.board_path, path: info.path ?? path, rails: info.rails, overrides: info.overrides, view3d: info.view3d ?? null, planeModelDefaulted: info.plane_model_defaulted, tree: info.tree }
       })),
 
       openBoard: path => opened('open board', openWith(async () => {
@@ -1278,7 +1380,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         try {
           const view3d = view3dToWire(get().view3d)
           const r = await call(() => client.call('project.save', {
-            path: target, board: p.liveSourcePath ?? p.boardPath, rails: p.rails, overrides: p.overrides, ...(view3d ? { view3d } : {}),
+            path: target, board: p.liveSourcePath ?? p.boardPath, rails: p.rails, overrides: p.overrides, ...(view3d ? { view3d } : {}), ...(p.tree ? { tree: p.tree } : {}),
           }))
           set(s => (s.project ? { project: { ...s.project, path: r.path, dirty: false } } : {}))
         } catch (e) { log('error', `save failed: ${msg(e)}`); throw e }
@@ -1312,6 +1414,8 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         // R16, per rail (I8): the results computed for this rail's earlier inputs must not read as current
         if (i === get().activeRail) set(s => ({ dc: { ...s.dc, stale: true }, pdn: { ...s.pdn, stale: true }, fullwave: staleFullwave(s.fullwave), staleBanner: true, staleReason: 'edit' }))
         else set(s => ({ railResults: s.railResults.map((e, k) => (k === i ? staleOf(e) : e)) }))
+        const tree = get().project?.tree, net = get().project?.rails[i]?.net
+        if (old && net && touchesDc(patch)) staleTree(tree) // off the tree too: its current is what the sign-off waits for
         // Return "all rails": the sum leaves stale rails out, so a rail's edit changes it
         if (get().view3d.returnMode === 'all' && get().view3d.scene) void get().loadGndCombined()
       },
@@ -1347,12 +1451,54 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         if (get().running || !get().project || !list.length) return
         for (const r of list) {
           const rails = get().project!.rails, i = rails.findIndex(x => x.net === r.net)
-          if (i < 0) { mutate(q => ({ ...q, rails: [...q.rails, { ...EMPTY_RAIL, ...r }] })); continue }
-          get().updateRail(i, r)
+          if (i < 0) {
+            mutate(q => ({ ...q, rails: [...q.rails, { ...EMPTY_RAIL, ...r }] }))
+            staleTree(get().project!.tree)
+            continue
+          }
+          // the window has one current per load: a lowest current given in the Power tree window stays, up to the new one
+          const low = new Map(rails[i].sinks.map(k => [k.ref, k.min_a]))
+          get().updateRail(i, { ...r, sinks: r.sinks.map(k => {
+            const m = low.get(k.ref)
+            return m === undefined ? k : { ...k, min_a: Math.min(m, k.current_a) }
+          }) })
         }
         for (let i = get().project!.rails.length - 1; i >= 0; i--) if (get().project!.rails[i].net === '') get().removeRail(i)
         get().setActiveRail(get().project!.rails.findIndex(r => r.net === list[0].net))
       },
+
+      treeOpen: false,
+      setTreeOpen: open => set({ treeOpen: open }),
+      treeRun: { stale: false },
+
+      async detectTree(supplyRef) {
+        const p = get().project
+        if (!p) return { tree: null, supplies: [], reasons: {}, questions: [], alternatives: [] }
+        return call(() => client.call('tree.detect', {
+          board_id: p.board.board_id, overrides: p.overrides, ...ncArg(p.board.board_id), ...(supplyRef ? { supply_ref: supplyRef } : {}),
+        }))
+      },
+
+      async checkTree(tree, rails) {
+        const p = get().project
+        if (!p) return { error: null, missing: [], idle: [], open: [], fingerprints: {}, changed: [] }
+        return call(() => client.call('tree.check', {
+          board_id: p.board.board_id, tree, rails: loadedRails(rails), overrides: p.overrides, ...ncArg(p.board.board_id),
+        }))
+      },
+
+      setTree(tree, sinks = {}) {
+        const p = get().project
+        if (get().running || !p) return
+        p.rails.forEach((r, i) => { if (sinks[r.net] && !same(sinks[r.net], r.sinks)) get().updateRail(i, { sinks: sinks[r.net] }) })
+        if (same(tree ?? null, p.tree ?? null)) return
+        staleTree(p.tree)
+        mutate(({ tree: _, ...q }) => (tree ? { ...q, tree } : q))
+        staleTree(tree ?? undefined)
+        if (!tree) set({ treeRun: { stale: false } })
+      },
+
+      runTree: () => exclusive('dc', async () => { await runTreeInner() }),
 
       removeRail(i) {
         const st = get(), p = st.project
@@ -1369,6 +1515,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
           stash[active] = undefined
           set({ activeRail: active, railResults: stash })
         }
+        staleTree(p.tree) // its loads no longer draw through the shared ground
       },
 
       async classify() {

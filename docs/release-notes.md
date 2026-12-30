@@ -5,6 +5,10 @@ says `NOT SIGNED OFF`, with the reason, whenever a result is not validated.
 
 ### New in 0.1.3
 
+- **Power tree**: all converters of a board (LDO, buck, boost, buck-boost), the fuses, 0 Ω links and diodes between them, and one
+  shared ground, solved together. Open it with *Power tree…* under *Analysis setup*. CopperEM reads the tree from your board;
+  you enter what the board does not hold (efficiencies, resistances), check each part and confirm it. Each load is then
+  checked at its own worst combination of load currents, because full load everywhere is not always the worst case.
 - **Ground drop for buck converters**: a rail that starts at an inductor or a 0 Ω link now takes a *Return source*, the regulator
   whose ground pads take the return current. CopperEM suggests it, and the ground drop can then count in the rail's budget.
   Before, it was left out. For rails set up earlier, fill in *Return source* yourself, or press *Use U1* (your regulator's name)
@@ -15,10 +19,12 @@ says `NOT SIGNED OFF`, with the reason, whenever a result is not validated.
 - **Fixed**: on a boost converter, the input inductor could be suggested as the source of the input supply. If you set up such a
   rail with 0.1.2, check its source.
 
-**Known limits.** The input rail of a boost converter stays `NOT SIGNED OFF`, because its inductor has no ground pad to solve the
-return from. Each rail's ground return is solved on its own: current that other rails send through the same ground is not included,
-so the real ground drop can be higher. For an LDO, the whole load current is returned at the LDO's ground pin, although most of it
-really goes back to the LDO's input supply.
+**Known limits.** Without a power tree, each rail's ground return is solved on its own: current that other rails send through the
+same ground is not included, so the real ground drop can be higher; an LDO's whole load current is returned at its ground pin; and
+the input rail of a boost converter stays `NOT SIGNED OFF`. The power tree removes these three limits. It covers one supply and
+one ground at a time, no negative supplies and no converters in parallel. It does not know an LDO's dropout voltage: compare
+the lowest input voltage it shows with the datasheet. It agrees with hand calculations, but it has not been
+compared with a measured board yet. A project saved with a power tree cannot be opened by CopperEM 0.1.2 or older.
 
 ### Install
 

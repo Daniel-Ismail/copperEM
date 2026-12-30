@@ -64,6 +64,21 @@ SOM_5V0 would not be signed off on it even if its checks passed.
 [docs/kria-k26-plane-model.md](../../docs/kria-k26-plane-model.md) compares each rail with the legacy model and lists
 the limits that touch it. The full numbers are locked in `engine/tests/data/kria_k26_reference.json`.
 
+## The whole power tree
+
+`kria-k26-power-tree.project.toml` has all nine buck converters in one power tree with one shared ground:
+
+```bash
+emsolver run examples/kria-k26/kria-k26-power-tree.project.toml -o out/kria-tree
+```
+
+The converters, their feedback points and the 0R links were read from the board (`tree.detect`). These values are
+**assumed**, because no board file holds them: 85 to 95 % efficiency, 12 V at J11, 40 mΩ for the ideal diode U58 (LTC4358,
+its largest on-resistance at 5 A), 0.5 mΩ for the 0R parts, and every load current. The parts listed under `ignored` have no current entered.
+
+What it shows: PS_1V2's ground rise at U17 is about 1.7 mV with only the three rails above on the shared ground, and 1.1 mV
+when that rail is solved alone. The return currents of the other rails lift the same copper.
+
 ## Tests on this board
 
 - `engine/tests/test_kria_k26.py` (default suite, about 2.5 min): parse counts and stackup, classification, decap
@@ -77,6 +92,8 @@ the limits that touch it. The full numbers are locked in `engine/tests/data/kria
   net classes and stackup read from KiCad, decaps selected in KiCad by uuid.
 - `app/e2e/kria.spec.ts` (Playwright, real app and engine): open, draw all 8 layers, run all, the same DC drop and decap
   groups as the reference, no console errors, screenshots in `app/test-results/kria/`.
+- `engine/tests/test_kria_tree.py` (about 1.5 min) and `app/e2e/power-tree.spec.ts`: the power tree read from the board, then
+  the three rails solved on one ground, by the engine and in the app.
 
 After a deliberate change of the physics: `EMSOLVER_REGEN_KRIA=1 python -m pytest engine/tests/test_kria_k26.py -k
 reference`, then review the diff of the reference.

@@ -65,7 +65,8 @@ FAR_WINDOW = 2 ** 0.5  # ... within this factor in f (half an octave) of the par
 _SEV = ["fail", "warn", "info"]
 _PREFIX = {"DC-DROP": "IR", "DC-BAND": "IR", "GND-RISE": "IR", "VIA-CURRENT": "VIA", "PDN-TARGET": "PDN", "PDN-FMAX": "PDN",
            "PDN-CAVITY": "PDN", "MODEL-UNCONFIRMED": "MODEL", "GND-RISE-COMBINED": "GND", "DECAP-LOOP-HIGH": "PDN",
-           "PLANE-NOT-ADJACENT": "PDN", "ZONE-FILL": "FILL", "DECAP-FAR": "PDN", "PDN-FULLWAVE": "PDN"}
+           "PLANE-NOT-ADJACENT": "PDN", "ZONE-FILL": "FILL", "DECAP-FAR": "PDN", "PDN-FULLWAVE": "PDN",
+           "TREE-HEADROOM": "TREE", "TREE-RISE": "TREE"}
 _PREFIXES = [(1e9, "G"), (1e6, "M"), (1e3, "k"), (1.0, ""), (1e-3, "m"), (1e-6, "µ"), (1e-9, "n"), (1e-12, "p")]
 
 
@@ -73,7 +74,7 @@ _PREFIXES = [(1e9, "G"), (1e6, "M"), (1e3, "k"), (1.0, ""), (1e-3, "m"), (1e-6, 
 class Finding:
     id: str  # "IR-001", "PDN-001", ...: rule prefix + running number per result
     severity: str  # "fail" | "warn" | "info"
-    rule: str  # "DC-DROP" | "DC-BAND" | "GND-RISE" | "GND-RISE-COMBINED" | "VIA-CURRENT" | "PDN-TARGET" | "PDN-FMAX" | "PDN-CAVITY" | "MODEL-UNCONFIRMED" | "DECAP-LOOP-HIGH" | "DECAP-FAR" | "PLANE-NOT-ADJACENT" | "ZONE-FILL" | "PDN-FULLWAVE"
+    rule: str  # "DC-DROP" | "DC-BAND" | "GND-RISE" | "GND-RISE-COMBINED" | "VIA-CURRENT" | "PDN-TARGET" | "PDN-FMAX" | "PDN-CAVITY" | "MODEL-UNCONFIRMED" | "DECAP-LOOP-HIGH" | "DECAP-FAR" | "PLANE-NOT-ADJACENT" | "ZONE-FILL" | "PDN-FULLWAVE" | "TREE-HEADROOM" | "TREE-RISE"
     title: str
     why: str
     fix: str
@@ -196,7 +197,10 @@ def budget_mode(spec: RailSpec) -> str:
 
 
 def load_totals(spec: RailSpec, dc: DcResult, ret: ReturnResult | None) -> dict[str, float] | None:
-    """Per load: rail drop + GND rise from this rail's own return; None with the switch off or no return result."""
+    """Per load: rail drop + GND rise from this rail's own return; None with the switch off or no return result. Of a rail
+    solved in the power tree: the worst case of each load, whatever the switch."""
+    if dc.tree is not None:
+        return {ref: x.total_v for ref, x in dc.tree.loads.items()}
     if not spec.gnd_in_budget or ret is None:
         return None
     return {ref: v + ret.load_rise_v[ref] for ref, v in dc.solution.load_drops.items()}
@@ -205,7 +209,9 @@ def load_totals(spec: RailSpec, dc: DcResult, ret: ReturnResult | None) -> dict[
 def budget_passed(dc: DcResult, mode: str, totals: dict[str, float] | None) -> bool | None:
     """The DC budget check of the mode: the rail's own with "rail"; with "rail+return" every load's total within
     the budget, False when the rail drop alone already exceeds it (the rise only adds), else None (not evaluated)
-    while there is no return result."""
+    while there is no return result. Of a rail solved in the power tree: the tree's own check (RailOutcome.passed)."""
+    if dc.tree is not None:
+        return dc.passed
     if mode == RAIL:
         return dc.passed
     if dc.passed is False:
@@ -217,7 +223,11 @@ def budget_passed(dc: DcResult, mode: str, totals: dict[str, float] | None) -> b
 
 def dc_findings(board: Board, spec: RailSpec, r: DcResult, ret: ReturnResult | None = None) -> list[Finding]:
     """Findings of the rail's DC result. With the switch gnd_in_budget on and a return result `ret`, also GND-RISE
-    per load and VIA-CURRENT on the return's vias; with the switch off `ret` is not used (today's findings)."""
+    per load and VIA-CURRENT on the return's vias; with the switch off `ret` is not used (today's findings). A rail solved
+    in the power tree has its own (power.findings.tree_findings)."""
+    if r.tree is not None:
+        from .power.findings import tree_findings
+        return tree_findings(board, spec, r, ret)
     s = r.solution
     items: list[tuple[str, Finding]] = []
     budget = r.budget_v
@@ -300,7 +310,7 @@ def _band_total(spec: RailSpec, r: DcResult, ret: ReturnResult, totals: dict[str
 def band_note(spec: RailSpec, r: DcResult, totals: dict[str, float] | None) -> Note | None:
     """With the return in the budget (`totals` not None): the CAUTION note that the budget lies inside the copper
     tolerance band of the worst load's rail drop + GND rise (run_dc's own note covers the rail drop alone)."""
-    if totals is None or r.budget_v is None or not totals:
+    if totals is None or r.budget_v is None or not totals or r.tree is not None:  # the tree's result carries its own
         return None
     t = max(totals.values())
     if t / (1 + CU_THICKNESS_TOL) <= r.budget_v < t / (1 - CU_THICKNESS_TOL):

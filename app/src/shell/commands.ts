@@ -48,6 +48,7 @@ export function makeCommands(store: AppStore, platform: Platform, createClient: 
     exportReport: (kind: 'html' | 'pdf') => quiet(st().exportReport(kind)),
     exportTouchstone: () => quiet(st().saveTouchstone()),
     setUpRails: () => st().setRailSetupOpen(true),
+    powerTree: () => st().setTreeOpen(true),
     runDc: () => quiet(st().runDc()),
     runPdn: () => quiet(st().runPdn()),
     runAll: () => quiet(st().runAll()),
@@ -138,6 +139,7 @@ export function buildMenus(m: MenuState, c: Commands, about: () => void, install
     ] },
     { label: 'Analysis', items: [
       { label: 'Set up rails for me…', onSelect: c.setUpRails, disabled: m.running || !m.hasProject },
+      { label: 'Power tree…', onSelect: c.powerTree, disabled: !m.hasProject },
       'separator',
       { label: 'Run DC', onSelect: c.runDc, disabled: busy },
       { label: 'Run PDN', onSelect: c.runPdn, disabled: busy },

@@ -37,11 +37,17 @@ def _dc_entry(r: DcResult) -> dict:
     s = r.solution
     g = s.grids[0]
     return {"converged": r.converged, "delta": r.delta, "h_used": r.h_used, "history": r.history,
-            "max_drop_v": s.max_drop, "band_v": list(r.band), "budget_v": r.budget_v, "passed": r.passed,
+            "max_drop_v": s.max_drop, "band_v": [x if math.isfinite(x) else None for x in r.band], "budget_v": r.budget_v, "passed": r.passed,
             "load_drops_v": s.load_drops, "pad_drops_v": s.pad_drops,
             "via_current_max_a": s.via_current_max,
             "grid": {"x0": g.x0, "y0": g.y0, "h": g.h, "nx": g.nx, "ny": g.ny, "layers": [x.layer for x in s.grids]},
-            "warnings": [note_dict(w) for w in r.warnings]}
+            "warnings": [note_dict(w) for w in r.warnings], **({} if r.tree is None else {"tree": _outcome(r.tree)})}
+
+
+def _outcome(t) -> dict:
+    from .power.findings import outcome_dict
+
+    return outcome_dict(t)
 
 
 def _pdn_entry(r: PdnResult) -> dict:
@@ -128,6 +134,7 @@ def validation_status(dc: dict[str, DcResult], pdn: dict[str, PdnResult], board_
     local field solve corrected the port (held)."""
     reasons = []
     solved = set(dc) | set(pdn) | {r.ref_net for r in pdn.values() if r.ref_net}
+    solved |= {n for r in dc.values() if r.tree is not None for n in r.tree.nets}  # a rail in the tree hangs on all of it
     for w in board_warnings:
         if concerns(w, solved):
             reasons.append(f"input: {w}")
