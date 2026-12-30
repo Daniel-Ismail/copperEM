@@ -11,7 +11,7 @@ import {
   appliedCheck, createFullwaveActions, freshFullwave, FULLWAVE_INITIAL, signoffPdn, staleFullwave, type FullwaveActions, type FullwaveState,
 } from './fullwave'
 import type { Platform } from '../platform/platform'
-import { onTree, touchesDc, treeRails } from './tree'
+import { loadedRails, onTree, touchesDc } from './tree'
 import type { Box, Camera } from '../board/camera'
 import { groupBuses, type Bus } from '../nets/buses'
 import { mark3d } from '../view3d/perf'
@@ -696,7 +696,8 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       set(s => {
         const m = mapDc(s, n => onTree(tree, n), dc => ({ ...dc, stale: true }))
         const shown = onTree(tree, s.project?.rails[s.activeRail]?.net) && !!s.dc.result
-        return { ...m, treeRun: { ...s.treeRun, stale: true }, ...(shown ? { staleBanner: true, staleReason: 'edit' as const } : {}) }
+        const scene = s.view3d.forJob && onTree(tree, s.view3d.forRail?.net) ? { view3d: { ...s.view3d, stale: true } } : {}
+        return { ...m, ...scene, treeRun: { ...s.treeRun, stale: true }, ...(shown ? { staleBanner: true, staleReason: 'edit' as const } : {}) }
       })
     }
     const liveStale = <T extends { live?: LiveProvenance }>(x: T): T => (x.live && !x.live.stale ? { ...x, live: { ...x.live, stale: true } } : x)
@@ -917,7 +918,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         phase: 'dc', treeRun: { stale: s.treeRun.stale, result: s.treeRun.result, durationMs: s.treeRun.durationMs },
         ...mapDc(s, nets, dc => ({ ...dc, progress: undefined, returnProgress: undefined, error: undefined })),
       }))
-      log('info', `Power tree solve started · ${treeRails(tree, p.rails).length} rails, one ground`)
+      log('info', `Power tree solve started · one ground for every rail`)
       const t0 = performance.now()
       let off: (() => void) | undefined
       try {
@@ -928,7 +929,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
           log('info', `Power tree step ${pr.step}/${pr.steps} · ${pr.text}`)
         })
         const { job_id } = await call(() => c.call('tree.run', {
-          board_id: p.board.board_id, tree, rails: treeRails(tree, p.rails), overrides: p.overrides, ...ncArg(p.board.board_id),
+          board_id: p.board.board_id, tree, rails: loadedRails(p.rails), overrides: p.overrides, ...ncArg(p.board.board_id),
         }))
         if (my !== epoch) return false
         set(s => ({ treeRun: { ...s.treeRun, jobId: job_id } }))
@@ -1414,7 +1415,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         if (i === get().activeRail) set(s => ({ dc: { ...s.dc, stale: true }, pdn: { ...s.pdn, stale: true }, fullwave: staleFullwave(s.fullwave), staleBanner: true, staleReason: 'edit' }))
         else set(s => ({ railResults: s.railResults.map((e, k) => (k === i ? staleOf(e) : e)) }))
         const tree = get().project?.tree, net = get().project?.rails[i]?.net
-        if (old && touchesDc(patch) && (onTree(tree, old.net) || onTree(tree, net))) staleTree(tree)
+        if (old && net && touchesDc(patch)) staleTree(tree) // off the tree too: its current is what the sign-off waits for
         // Return "all rails": the sum leaves stale rails out, so a rail's edit changes it
         if (get().view3d.returnMode === 'all' && get().view3d.scene) void get().loadGndCombined()
       },
@@ -1452,7 +1453,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
           const rails = get().project!.rails, i = rails.findIndex(x => x.net === r.net)
           if (i < 0) {
             mutate(q => ({ ...q, rails: [...q.rails, { ...EMPTY_RAIL, ...r }] }))
-            if (onTree(get().project!.tree, r.net)) staleTree(get().project!.tree)
+            staleTree(get().project!.tree)
             continue
           }
           // the window has one current per load: a lowest current given in the Power tree window stays, up to the new one
@@ -1480,9 +1481,9 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
 
       async checkTree(tree, rails) {
         const p = get().project
-        if (!p) return { error: null, missing: [], idle: [], open: [] }
+        if (!p) return { error: null, missing: [], idle: [], open: [], fingerprints: {}, changed: [] }
         return call(() => client.call('tree.check', {
-          board_id: p.board.board_id, tree, rails: treeRails(tree, rails), overrides: p.overrides, ...ncArg(p.board.board_id),
+          board_id: p.board.board_id, tree, rails: loadedRails(rails), overrides: p.overrides, ...ncArg(p.board.board_id),
         }))
       },
 
@@ -1505,7 +1506,6 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         const stash = [...st.railResults]
         stash[st.activeRail] = { dc: st.dc, pdn: st.pdn }
         stash.splice(i, 1)
-        const gone = p.rails[i].net
         mutate(q => ({ ...q, rails: q.rails.filter((_, k) => k !== i) }))
         if (i === st.activeRail) {
           const next = Math.min(i, p.rails.length - 2)
@@ -1515,7 +1515,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
           stash[active] = undefined
           set({ activeRail: active, railResults: stash })
         }
-        if (onTree(p.tree, gone)) staleTree(p.tree) // its loads no longer draw through the shared ground
+        staleTree(p.tree) // its loads no longer draw through the shared ground
       },
 
       async classify() {

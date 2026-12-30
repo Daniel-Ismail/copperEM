@@ -26,7 +26,7 @@ when the cell limit stopped refinement before any such step, and `converged` is 
 | `dc.result` | `{job_id}` (waits for the job) | `{converged, delta, h_mm, max_drop_v, band_v, budget_v, passed, load_drops, pad_drops, grid: {x0_mm, y0_mm, h_mm, nx, ny, layers}, drop_mv: [b64 per layer], j_a_per_mm: [b64 per layer], warnings, via_current_max_a, vias: [{name, at_mm, net, from_layer, to_layer, current_a, connected, limit_a, uuid}], findings: [<finding>], return, return_error, budget_mode, load_total_v}` (see "GND return" below) |
 | `dc.gnd_combined` | `{board_id, job_ids: [str]}` (waits for running jobs) | `{included: [rail net], skipped: [{rail, reason}], load_rise_v: {ref: V}, grid: {x0_mm, y0_mm, h_mm, nx, ny, layers} \| null, j_a_per_mm: [b64 per layer], rise_mv: [b64 per layer], ref_part: str \| null, vias: [{name, from_layer, to_layer, current_a, connected}], findings: [<finding>]}`: the GND returns of the given DC jobs added together, for information only (see "Combined GND rise" below). Evicted, failed and unknown job ids are listed in `skipped`, never an error |
 | `tree.detect` | `{board_id, overrides?, netclasses?, supply_ref?}` | `{tree: <tree> \| null, supplies: [{ref, net, voltage, reaches}], reasons: {"<ref>\|<net it feeds>": str}, questions: [str], alternatives: [str]}`: the power tree read from the board, for the user to check (see "Power tree" below). Nothing in it is confirmed, and an efficiency or a resistance is never filled in. `supplies`: the parts that could be the supply, the one most of the board hangs on first (`reaches`: nets behind it); `supply_ref` picks another. `tree` is `null` when none looks like one |
-| `tree.check` | `{board_id, tree, rails, overrides?, netclasses?}` | `{error: str \| null, missing: [str], idle: [{ref, net}], open: [{ref, net, label, reason}]}`: what keeps the tree from being solved (`error`, `missing`) or signed off (`open`, and any part with `confirmed: false`); nothing is solved |
+| `tree.check` | `{board_id, tree, rails, overrides?, netclasses?}` | `{error: str \| null, missing: [str], idle: [{ref, net}], open: [{ref, net, label, reason}], fingerprints: {"<ref>\|<net it feeds>": str}, changed: [{ref, net}]}`: what keeps the tree from being solved (`error`, `missing`) or signed off (`open`, `changed`, and any part with `confirmed: false`). `open`: converter outputs and likely loads on this ground, on nets of the tree or not; nothing is solved |
 | `tree.run` | `{board_id, tree, rails, overrides?, netclasses?}` | `{job_id}`, then `tree.progress` notifications `{job_id, step, steps, text}`. The set-up is checked on the call itself (1001) |
 | `tree.result` | `{job_id}` (waits for the job) | `{tree, temp_c, supply_a, converters, links, rails, warnings, dc_job_ids: {net: job_id}}`; each of `dc_job_ids` is a DC job for `dc.result`, `view3d.scene` and `report.export` |
 | `pdn.start` | `{board_id, rail}` | `{job_id}`, then `pdn.progress` notifications `{job_id, phase, step, steps}` while the plane model runs (`phase`: `"mesh"`, `"modes"`, `"sweep"`, `"converge"`, each counting its own `step` of `steps`; a phase may come again, e.g. `modes` and `converge` for a refined mesh; a run on the legacy model or a cache hit sends fewer or none). The rail is checked on the call itself (1001 as `pdn.run`). The job is kept as DC jobs are, apart from them (see "PDN jobs and the plane model" below) |
@@ -178,16 +178,20 @@ One supply, the converters and the series parts behind it, solved together with 
 - `supply: {ref, net, voltage?}`. The supply's ground pads are the 0 V of the result.
 - `ground`: the net all of it returns through (default `GND`).
 - `converters: [{ref, kind, in_net, out_net, voltage?, eff_min?, eff_max?, iq_a?, in_ref?, out_ref?, ground_ref?,
-  reference_ref?, sense_ref?, confirmed?}]`. `kind` is `ldo`, `buck`, `boost` or `buck-boost`; efficiencies are 0.01 to 1.
+  reference_ref?, sense_ref?, confirmed?, fingerprint?}]`. `kind` is `ldo`, `buck`, `boost` or `buck-boost`; efficiencies are 0.01 to 1.
   The `_ref` keys name the part at whose pads the input current enters, the output current leaves (a buck's inductor), the
   difference returns to the ground, the 0 V reference is taken, and the output is sensed; absent: the converter itself
   (`reference_ref`: `ground_ref`; `sense_ref`: the output part).
-- `links: [{ref, from_net, to_net, r_ohm?, kind?, vf_v?, confirmed?}]`. `kind` is `link` (0R part, fuse, ferrite, load
+- `links: [{ref, from_net, to_net, r_ohm?, kind?, vf_v?, confirmed?, fingerprint?}]`. `kind` is `link` (0R part, fuse, ferrite, load
   switch, ideal diode) or `diode`, which also takes its forward voltage at its highest current.
 - `ignored: [str]`: parts that draw too little to matter, `"U9"` everywhere or `"U17 (PS_3V3)"` on one net (the `label` of
-  `tree.check`).
+  `tree.check`, with the full net name where two nets share the short one). The report lists them.
+- `fingerprint`: what the board said about the part (value, footprint, pad nets) when it was confirmed, as `fingerprints` of
+  `tree.check` gave it. When the board says something else, the part is in `changed` and no rail is signed off until it is
+  confirmed again. Absent (a project written by hand): taken as confirmed for the board as it is.
 
-The loads are the `sinks` of the `rails` given; send the project's rails whose net is on the tree. A value not given yet is
+The loads are the `sinks` of the `rails` given; send every rail of the project that has a load. A rail that is not on the tree is
+not solved, but its loads on the same ground are listed in `open`. A value not given yet is
 absent, and `missing` names it. A branch without a load needs no values (`idle` lists its converters).
 
 **Model.** An LDO takes in its output current plus `iq_a`; the others take in `V_out x I_out / (efficiency x V_in) + iq_a`,
@@ -200,20 +204,21 @@ ground (negative: into the converter). The rails are solved with 1 A per part an
 - `converters: [{ref, kind, out_net, v_in, i_in, i_out, ground_a, loss_w, v_in_min, v_in_max}]` and `links: [{ref, to_net, i,
   drop_v}]`: the operating point with every load at its highest current (`v_in_min`/`v_in_max`: over all loads). `supply_a`:
   the supply's current there.
-- `rails: {net: {feeder, set_v, reference, budget_v, passed, loads, problems}}`; `loads: [{ref, total_v, copper_v, links_v,
+- `rails: {net: {feeder, set_v, reference, budget_v, passed, loads, problems, ignored}}`; `loads: [{ref, total_v, copper_v, links_v,
   ground_v, offset_v, above_v, thin_copper_v, delta, calculated, at_min}]`. `total_v` = supply copper + series parts +
   ground rise above `reference` + `offset_v` (the set voltage below the rail's nominal). A negative `ground_v` (the ground at
   the load below the reference) is shown and not credited. `above_v`: how far the load can sit above the nominal voltage.
   `thin_copper_v`: the total with copper 10 % thinner, `null` when the supply collapses then. `calculated`: a converter, whose
   current comes from its own loads. `at_min`: the loads at their lowest current in this worst case. `problems`: a converter of
-  the rail that cannot hold its output over its input range.
+  the rail that cannot hold its output over its input range (the drop inside its sense loop counted; an LDO's dropout voltage
+  is not known and not counted).
 - `delta`: the change of the load's supply drop plus the change of its ground rise at the last refinement, over its total;
   converged at 2 % or less. The two changes are added as sizes, so they never cancel.
 
 `dc.result` of a rail's job has the shape of a `dc.run` job plus `tree` (the rail's entry of `rails`): `load_total_v`, `passed`
 and `findings` are those of the worst case, and the maps show every load at its highest current. Findings: `DC-DROP`, `DC-BAND`,
 `VIA-CURRENT`, and `TREE-HEADROOM` (a converter cannot hold its output) and `TREE-RISE` (a load can sit further above the
-nominal than the budget). An unconfirmed part and every `open` part put an `unvalidated` warning on each rail, so none is
+nominal than the budget). An unconfirmed or changed part, every `open` part, and a missing or stale zone fill on any net of the tree put an `unvalidated` warning on each rail, so none is
 signed off.
 
 The rails of the latest tree run of a board are kept apart from the 2 DC jobs above; the next tree run drops them (1004).

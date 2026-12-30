@@ -159,7 +159,7 @@ board = "kria-k26-devboard.kicad_pcb"
 [tree]
 "supply" = { "ref" = "J11", "net" = "/Power Supply/DC Input/DC_IN", "voltage" = 12.0 }
 "ground" = "GND"
-"ignored" = ["PS1 (GND)", "U6 (PS_3V3)", "U38 (GND)", "U56 (DC_MAIN_BUS)", "U57 (DC_MAIN_BUS)", "U61 (GND)", "U10 (PL_3V3)", "U32 (PL_3V3)", "U35 (PL_3V3)", "J4 (PL_3V3)", "U7 (PS_3V3)", "U13 (PS_3V3)", "U1 (PS_3V3)", "U2 (PS_3V3)", "U8 (PS_3V3)", "U9 (PS_3V3)", "U31 (PS_3V3)", "U33 (PS_3V3)", "U34 (PS_3V3)", "U36 (PS_3V3)", "Y1 (PS_3V3)", "Y2 (PS_3V3)", "Y3 (PS_3V3)", "Y4 (PS_3V3)", "U1 (PS_1V8)", "U43 (PS_1V8)", "U5 (PS_1V8)", "U33 (PS_1V8)", "U34 (PS_1V8)", "U42 (PS_1V8)", "U45 (PS_1V8)", "Y5 (PS_1V8)", "Y6 (PS_1V8)", "U23 (SOM_5V0)", "J3 (SOM_5V0)", "U11"]
+"ignored" = ["PS1 (GND)", "U6 (VCCB)", "U38 (USB_3V3)", "U56 (DC_MAIN_BUS)", "U57 (DC_MAIN_BUS)", "U61 (PD_3V3)", "U10 (PL_3V3)", "U32 (PL_3V3)", "U35 (PL_3V3)", "J4 (PL_3V3)", "U7 (PS_3V3)", "U13 (PS_3V3)", "U1 (PS_3V3)", "U2 (PS_3V3)", "U8 (PS_3V3)", "U9 (PS_3V3)", "U31 (PS_3V3)", "U33 (PS_3V3)", "U34 (PS_3V3)", "U36 (PS_3V3)", "Y1 (PS_3V3)", "Y2 (PS_3V3)", "Y3 (PS_3V3)", "Y4 (PS_3V3)", "U1 (PS_1V8)", "U43 (PS_1V8)", "U5 (PS_1V8)", "U33 (PS_1V8)", "U34 (PS_1V8)", "U42 (PS_1V8)", "U45 (PS_1V8)", "Y5 (PS_1V8)", "Y6 (PS_1V8)", "U23 (SOM_5V0)", "J3 (SOM_5V0)", "J8 (USBB_VBUS)", "J10 (USBC_VBUS)", "U40 (USB_3V3)", "U44 (USB_3V3)", "U42 (USB_3V3)", "U45 (USB_3V3)", "U39 (USB_3V3)", "U43 (USB_3V3)", "U46 (USB_3V3)", "U40 (VCC_PD)", "U40 (VCC_USB)", "J2 (SD_VDD)", "U20 (USB1_VBUS)", "U24 (USB1_VBUS)", "U21 (USB2_VBUS)", "U24 (USB2_VBUS)", "U27 (USB3_VBUS)", "U29 (USB3_VBUS)", "U26 (USB4_VBUS)", "U29 (USB4_VBUS)", "J_SOM240_1 (VCC_BATT)", "U23 (Net-(U23-VBUS))", "U23 (Net-(U23-VDD_3V3))", "U11"]
 
 [[tree.converters]]
 "ref" = "U54"
@@ -172,6 +172,7 @@ board = "kria-k26-devboard.kicad_pcb"
 "out_ref" = "L8"
 "sense_ref" = "R144"
 "confirmed" = true
+"fingerprint" = "b6d05bb02bee"
 
 [[tree.converters]]
 "ref" = "U55"
@@ -184,6 +185,7 @@ board = "kria-k26-devboard.kicad_pcb"
 "out_ref" = "L9"
 "sense_ref" = "R146"
 "confirmed" = true
+"fingerprint" = "720c3fe4ea7a"
 
 [[tree.converters]]
 "ref" = "U49"
@@ -196,6 +198,7 @@ board = "kria-k26-devboard.kicad_pcb"
 "out_ref" = "L3"
 "sense_ref" = "R131"
 "confirmed" = true
+"fingerprint" = "1412da18e472"
 
 [[tree.converters]]
 "ref" = "U51"
@@ -208,6 +211,7 @@ board = "kria-k26-devboard.kicad_pcb"
 "out_ref" = "L5"
 "sense_ref" = "R135"
 "confirmed" = true
+"fingerprint" = "cdd18e530f28"
 
 [[tree.converters]]
 "ref" = "U52"
@@ -220,6 +224,7 @@ board = "kria-k26-devboard.kicad_pcb"
 "out_ref" = "L6"
 "sense_ref" = "R137"
 "confirmed" = true
+"fingerprint" = "a446f20db3d6"
 
 [[tree.converters]]
 "ref" = "U47"
@@ -232,6 +237,7 @@ board = "kria-k26-devboard.kicad_pcb"
 "out_ref" = "L1"
 "sense_ref" = "R122"
 "confirmed" = true
+"fingerprint" = "da341b470003"
 
 [[tree.converters]]
 "ref" = "U50"
@@ -244,6 +250,7 @@ board = "kria-k26-devboard.kicad_pcb"
 "out_ref" = "L4"
 "sense_ref" = "R133"
 "confirmed" = true
+"fingerprint" = "5a5ae84a294d"
 
 [[tree.converters]]
 "ref" = "U53"
@@ -256,6 +263,7 @@ board = "kria-k26-devboard.kicad_pcb"
 "out_ref" = "L7"
 "sense_ref" = "R139"
 "confirmed" = true
+"fingerprint" = "9540dd0f4e36"
 
 [[tree.converters]]
 "ref" = "U48"
@@ -268,6 +276,7 @@ board = "kria-k26-devboard.kicad_pcb"
 "out_ref" = "L2"
 "sense_ref" = "R165"
 "confirmed" = true
+"fingerprint" = "09704b2ea461"
 
 [[tree.converters]]
 "ref" = "U11"
@@ -276,6 +285,7 @@ board = "kria-k26-devboard.kicad_pcb"
 "out_net" = "PL_1V8"
 "voltage" = 1.8
 "confirmed" = true
+"fingerprint" = "6a2cea6a4dcb"
 
 [[tree.links]]
 "ref" = "U58"
@@ -284,6 +294,7 @@ board = "kria-k26-devboard.kicad_pcb"
 "r_ohm" = 0.04
 "kind" = "link"
 "confirmed" = true
+"fingerprint" = "1153109a315f"
 
 [[tree.links]]
 "ref" = "R158"
@@ -292,6 +303,7 @@ board = "kria-k26-devboard.kicad_pcb"
 "r_ohm" = 0.0005
 "kind" = "link"
 "confirmed" = true
+"fingerprint" = "7e311fea0b61"
 
 [[tree.links]]
 "ref" = "R159"
@@ -300,6 +312,7 @@ board = "kria-k26-devboard.kicad_pcb"
 "r_ohm" = 0.0005
 "kind" = "link"
 "confirmed" = true
+"fingerprint" = "dda53d6a93a3"
 
 [[tree.links]]
 "ref" = "R162"
@@ -308,6 +321,7 @@ board = "kria-k26-devboard.kicad_pcb"
 "r_ohm" = 0.0005
 "kind" = "link"
 "confirmed" = true
+"fingerprint" = "cc3de2b99753"
 
 [[tree.links]]
 "ref" = "R164"
@@ -316,6 +330,7 @@ board = "kria-k26-devboard.kicad_pcb"
 "r_ohm" = 0.0005
 "kind" = "link"
 "confirmed" = true
+"fingerprint" = "9e48d04df14d"
 
 [[tree.links]]
 "ref" = "R156"
@@ -324,6 +339,7 @@ board = "kria-k26-devboard.kicad_pcb"
 "r_ohm" = 0.0005
 "kind" = "link"
 "confirmed" = true
+"fingerprint" = "b7640c27059a"
 
 [[tree.links]]
 "ref" = "R160"
@@ -332,6 +348,7 @@ board = "kria-k26-devboard.kicad_pcb"
 "r_ohm" = 0.0005
 "kind" = "link"
 "confirmed" = true
+"fingerprint" = "577b701a0a37"
 
 [[tree.links]]
 "ref" = "R163"
@@ -340,6 +357,7 @@ board = "kria-k26-devboard.kicad_pcb"
 "r_ohm" = 0.0005
 "kind" = "link"
 "confirmed" = true
+"fingerprint" = "e6eb66c9c785"
 
 [[tree.links]]
 "ref" = "R157"
@@ -348,6 +366,7 @@ board = "kria-k26-devboard.kicad_pcb"
 "r_ohm" = 0.0005
 "kind" = "link"
 "confirmed" = true
+"fingerprint" = "4eb1cfa33f9b"
 
 [[tree.links]]
 "ref" = "R161"
@@ -356,3 +375,4 @@ board = "kria-k26-devboard.kicad_pcb"
 "r_ohm" = 0.0005
 "kind" = "link"
 "confirmed" = true
+"fingerprint" = "d6be1f0b6aa7"

@@ -6,6 +6,7 @@ efficiency never: those stay empty for the user. Every entry is unconfirmed unti
 from __future__ import annotations
 
 import re
+from collections import Counter
 from dataclasses import dataclass, field, replace
 
 from ..classify import classify
@@ -35,10 +36,7 @@ class OpenPart:
     ref: str
     net: str
     reason: str
-
-    @property
-    def label(self) -> str:
-        return f"{self.ref} ({_short(self.net)})"
+    label: str  # what `ignored` takes: "U17 (PS_3V3)", with the full net name where two nets share the short one
 
 
 @dataclass(frozen=True)
@@ -237,24 +235,54 @@ def detect_tree(board: Board, overrides: dict | None = None, netclasses: dict[st
 
 def open_parts(board: Board, tree: PowerTree, rails: list[RailSpec], overrides: dict | None = None,
                netclasses: dict[str, str] | None = None) -> list[OpenPart]:
-    """Converters on the tree's ground and likely loads of its nets that are neither entered nor ignored: their current is
-    missing from the shared ground, so no rail of the tree can be signed off."""
+    """What draws or returns current on the tree's ground and is neither in the tree nor ignored, so no rail of the tree can
+    be signed off: every output of a converter, the likely loads of every power net (on the tree or not), and the loads of
+    the project's rails that are not on the tree."""
     p = _Parts(board, classify(board, overrides, netclasses))
-    entered = {x.ref for x in (*tree.converters, *tree.links)} | {tree.supply.ref} | {
-        x for c in tree.converters for x in (c.input_part, c.output_part)}
-    sinks = {(r.net, ref) for r in rails for ref, _ in r.sinks}
-    out: dict[tuple[str, str], OpenPart] = {}
-    nets = [n for n in tree.nets() if n in p.on_net]
-    for ref in sorted(p.on_net.get(tree.ground, {}), key=_natural):
-        if ref not in entered and p.is_regulator(ref):
-            net = next((n for n in nets if ref in p.on_net[n]), None)
-            if any((n, ref) in sinks for n in nets):
-                continue
-            out[(ref, "")] = OpenPart(ref, net or tree.ground, "a converter or power switch on this ground")
-    for net in nets:
-        for o in p.load_options(net, tree.ground):
-            if o.likely and o.on_ref_net and o.kind in ("chip", "connector", "regulator") and o.ref not in entered \
-                    and (net, o.ref) not in sinks and (o.ref, "") not in out:
-                out[(o.ref, net)] = OpenPart(o.ref, net, f"looks like a load: {o.reason}")
-    skip = set(tree.ignored)
-    return [x for x in out.values() if x.ref not in skip and x.label not in skip]
+    ground, on_tree = tree.ground, set(tree.nets())
+    entered = {(tree.supply.net, tree.supply.ref)}
+    for c in tree.converters:
+        entered |= {(c.in_net, c.ref), (c.in_net, c.input_part), (c.out_net, c.ref), (c.out_net, c.output_part)}
+    for k in tree.links:
+        entered |= {(k.from_net, k.ref), (k.to_net, k.ref)}
+    in_tree = {ref for _, ref in entered}
+    sinks = {(r.net, ref) for r in rails if r.net in on_tree for ref, _ in r.sinks}
+    names = Counter(_short(n) for n in p.on_net)
+    skip, out = set(tree.ignored), {}
+
+    def add(ref: str, net: str, reason: str) -> None:
+        label = f"{ref} ({_short(net) if names[_short(net)] == 1 else net})"
+        if ref not in skip and label not in skip:
+            out.setdefault((ref, net), OpenPart(ref, net, reason, label))
+
+    outputs: dict[str, set[str]] = {}
+    for x, _ in _edges(p, ground, []):
+        outputs.setdefault(x.ref, set()).add(x.out_net if isinstance(x, Converter) else x.to_net)
+    converters = set()  # listed as a converter (ignored or not): not listed as a load of its input as well
+    for ref in sorted(p.on_net.get(ground, {}), key=_natural):
+        if not p.is_regulator(ref) or any((n, ref) in sinks for n in p.nets_of[ref]):
+            continue
+        open_out = sorted(n for n in outputs.get(ref, ()) if (n, ref) not in entered)
+        if open_out:
+            for net in open_out:
+                add(ref, net, "an output of this converter that is not in the tree" if ref in in_tree
+                    else "a converter or power switch on this ground")
+        elif ref not in in_tree:
+            add(ref, next((n for n in tree.nets() if ref in p.on_net.get(n, ())), ground),
+                "a converter or power switch on this ground")
+        else:
+            continue
+        converters.add(ref)
+    power = [n for n in p.on_net if n not in on_tree and p.classes[n].cls == "power" and not is_ground_name(n)]
+    for net in [n for n in tree.nets() if n in p.on_net] + sorted(power, key=_natural):
+        for o in p.load_options(net, ground):
+            if o.likely and o.on_ref_net and o.kind in ("chip", "connector", "regulator") and o.ref not in converters \
+                    and (net, o.ref) not in entered and (net, o.ref) not in sinks:
+                add(o.ref, net, f"looks like a load: {o.reason}" if net in on_tree
+                    else f"looks like a load, on a net that is not in the tree: {o.reason}")
+    for r in rails:
+        if r.net not in on_tree and r.ref_net == ground:
+            for ref, amps in r.sinks:
+                if amps > 0:
+                    add(ref, r.net, "a load of a rail that is not in the tree")
+    return list(out.values())

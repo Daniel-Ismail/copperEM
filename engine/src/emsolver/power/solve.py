@@ -36,7 +36,7 @@ from ..geometry import net_copper
 from ..model import Board
 from ..notes import CAUTION, INFO, UNVALIDATED, Note, severity_of
 from ..project import RailSpec
-from .tree import Converter, Link, PowerTree, TreeError, check_tree, in_use, missing, sense_net
+from .tree import Converter, Link, PowerTree, TreeError, changed_parts, check_tree, in_use, missing, sense_net
 
 MAX_ROUNDS = 500  # of the range of I_in/I_out; not settled by then: the supply cannot carry the power
 SETTLED = 1e-9
@@ -76,6 +76,8 @@ class RailOutcome:
     reference: str  # the part whose ground pads are this rail's 0 V
     budget_v: float
     loads: dict[str, LoadOutcome]
+    nets: tuple[str, ...] = ()  # every net the result depends on, the ground included
+    ignored: tuple[str, ...] = ()  # the parts the user said draw nothing that matters
     problems: tuple[str, ...] = ()  # e.g. a regulator without enough input voltage: the rail fails
 
     @property
@@ -334,7 +336,7 @@ class _Case:
             for k in range(n):
                 copper, links, ground, vf = self.inputs[k]
                 w = _pairs(copper + links, ground)
-                new_lo[k] = min(v_lo[k], v0[k] - vf - _bound(m, w, lo, hi)[0].max())
+                new_lo[k] = min(v_lo[k], v0[k] - max(vf, 0.0) - _bound(m, w, lo, hi)[0].max())
                 new_hi[k] = max(v_hi[k], v0[k] - min(vf, 0.0) + _bound(m, -w, lo, hi)[0].max())
                 if self.sense[k] is not None:
                     sc, sl, sv = self.sense[k]
@@ -347,6 +349,7 @@ class _Case:
             v_lo, v_hi, out_hi = new_lo, new_hi, new_out
             lo, hi = self._ratios(v_lo, v_hi, out_hi)
             if settled:
+                self.out_hi = out_hi  # the highest voltage each converter must make at its output pads
                 return v_lo, v_hi, lo, hi
         self._collapse(int(np.argmax(step / v0)))
 
@@ -391,6 +394,19 @@ class _Case:
         return [(d.net, d.ref, d.ref if d.converter is None else m.convs[d.converter].return_part, d.converter is not None)
                 for d in m.drains if d.net in m.rails]
 
+    def worst_all(self) -> tuple[dict, dict]:
+        """({(net, part): its worst case}, {(net, part): the part it returns through}). Two converters can take their input
+        at one part and return through two: the worse one counts."""
+        worst, through = {}, {}
+        for net, ref, gr, _ in self.loads():
+            x = self.worst(net, ref, gr)
+            was = worst.get((net, ref), x)
+            above = max(x["above"], was["above"])
+            if (net, ref) not in worst or x["total"] > was["total"]:
+                worst[net, ref], through[net, ref] = x, gr
+            worst[net, ref]["above"] = above
+        return worst, through
+
     def worst(self, net: str, ref: str, ground_ref: str) -> dict:
         """The worst case of one load: its loss, the parts of it, the currents and the pads it is at."""
         m, r = self.m, self.m.rails[net]
@@ -406,6 +422,8 @@ class _Case:
         p = k // len(ground) if with_g[k] >= alone[a] else a
         q = int(np.argmax(ground @ i))
         below = float(_bound(m, -both, self.lo, self.hi)[0].max()) - offset - min(vf, 0.0)
+        # a diode inside the sense loop lifts a load in front of it, but by nothing certain at light load: not credited
+        vf = max(vf, 0.0)
         return {"i": i, "p": p, "q": q, "copper": float(copper[p] @ i), "links": float(links @ i) + vf,
                 "ground": float(ground[q] @ i), "offset": offset, "above": max(0.0, below),
                 "total": max(float(with_g[k]), float(alone[a])) + vf + offset}
@@ -483,8 +501,7 @@ def run_tree(board: Board, tree: PowerTree, rails: list[RailSpec], progress: Cal
     capped = {n for n in cu if coarse[n].h / fine[n].h < MIN_REFINEMENT}
 
     case = _Case(_copper(m, fine, g))
-    worst = {(net, ref): case.worst(net, ref, gr) for net, ref, gr, _ in case.loads()}
-    ground_ref = {(net, ref): gr for net, ref, gr, _ in case.loads()}
+    worst, ground_ref = case.worst_all()
     before = _copper(m, coarse, g)
     change = {key: _change(before, case.copper, key, ground_ref[key], x) for key, x in worst.items()}
     full, region_a, v_in = case.full_load()
@@ -503,7 +520,7 @@ def run_tree(board: Board, tree: PowerTree, rails: list[RailSpec], progress: Cal
                 capped.add(n)
             coarse[n], fine[n] = fine[n], u
         case, before = _Case(_copper(m, fine, g)), _copper(m, coarse, g)
-        worst = {key: case.worst(*key, ground_ref[key]) for key in worst}
+        worst, ground_ref = case.worst_all()
         change = {key: _change(before, case.copper, key, ground_ref[key], x) for key, x in worst.items()}
         full, region_a, v_in = case.full_load()
     amps = {n: _net_amps(m, n, full) for n in m.nets} | {g: m.injected(full)}
@@ -532,6 +549,7 @@ def run_tree(board: Board, tree: PowerTree, rails: list[RailSpec], progress: Cal
             more = max(0.0, max(0.0, float(rise.max())) - max(0.0, float(was.max())))
             x["total"] += more
             x["ground"] += more
+            x["above"] += max(0.0, max(0.0, -float(rise.min())) - max(0.0, -float(was.min())))
     tell("Solving the maps at full load")
     rest = [n for n in cu if n not in final]
     for n, (_, s) in solve(rest, {n: fine[n].h for n in rest}, [], amps).items():
@@ -542,7 +560,7 @@ def run_tree(board: Board, tree: PowerTree, rails: list[RailSpec], progress: Cal
     except TreeCollapse:
         thin = None  # passes only with nominal copper: said in the rails' notes
     return _result(m, case, thin, worst, change, ground_ref, capped, full, region_a, v_in, final, temp, open_parts or [], whole,
-                   [c for c in idle if c.ref not in whole.ignored])
+                   [c for c in idle if c.ref not in whole.ignored], [x.ref for x in changed_parts(board, tree)])
 
 
 def _copper(m: _Model, units: dict[str, _Unit], g: str, scale: float = 1.0) -> _Copper:
@@ -587,8 +605,10 @@ def _problems(m: _Model, case: _Case) -> dict[int, list[str]]:
     out: dict[int, list[str]] = {}
     for k, c in enumerate(m.convs):
         lo, hi, v = case.v_lo[k], case.v_hi[k], abs(c.voltage)
-        if c.kind in ("ldo", "buck") and lo <= v:
-            out[k + 1] = [f"{c.ref} makes {v:g} V from an input that can fall to {lo:.3g} V: it cannot hold its output"]
+        pads = float(case.out_hi[k])  # above v when the sense point is behind copper or a series part
+        if c.kind in ("ldo", "buck") and lo <= pads:
+            what = f"{v:g} V" if pads < v * 1.001 else f"up to {pads:.3g} V at its pads ({v:g} V at the sense point)"
+            out[k + 1] = [f"{c.ref} makes {what} from an input that can fall to {lo:.3g} V: it cannot hold its output"]
         elif c.kind == "boost" and hi >= v:
             out[k + 1] = [f"{c.ref} is a boost to {v:g} V, but its input can be {hi:.3g} V: it cannot hold its output"]
     for k in m.order:  # a converter behind one that fails is not held either
@@ -599,13 +619,15 @@ def _problems(m: _Model, case: _Case) -> dict[int, list[str]]:
 
 
 def _result(m, case, thin, worst, change, ground_ref, capped, full, region_a, v_in, final, temp, open_parts, whole,
-            idle) -> TreeResult:
+            idle, changed) -> TreeResult:
     tree, g = m.tree, m.tree.ground
     notes: list[Note] = []
     if open_parts:
         some = ", ".join(open_parts[:6]) + (f" and {len(open_parts) - 6} more" if len(open_parts) > 6 else "")
         notes.append(Note(f"power tree not complete: {some} not entered or marked as ignored; their current is missing from "
                           "the shared ground", UNVALIDATED))
+    if changed:
+        notes.append(Note(f"changed on the board since confirmed in the power tree: {', '.join(changed)}", UNVALIDATED))
     todo = [x.ref for x in (*tree.converters, *tree.links) if not x.confirmed]
     if todo:
         notes.append(Note(f"power tree not confirmed: {', '.join(todo)}", UNVALIDATED))
@@ -616,6 +638,7 @@ def _result(m, case, thin, worst, change, ground_ref, capped, full, region_a, v_
         notes.append(Note(f"calculated by the power tree, so the typed current is not used: {', '.join(m.replaced)}",
                           INFO))
     problems = _problems(m, case)
+    thin_worst = thin.worst_all()[0] if thin else {}
 
     ground = final[g]
     pad_rise = ground.pad_drops
@@ -631,7 +654,7 @@ def _result(m, case, thin, worst, change, ground_ref, capped, full, region_a, v_
         loads = {}
         for key in keys:
             x, ref = worst[key], key[1]
-            t = thin.worst(*key, ground_ref[key])["total"] if thin else math.inf
+            t = thin_worst[key]["total"] if thin else math.inf
             j = next(j for j, d in enumerate(m.drains) if (d.net, d.ref) == key)
             at_min = tuple(m.label(n) for n, d in enumerate(m.drains)
                            if d.converter is None and d.hi > d.lo and x["i"][n] == d.lo)
@@ -640,7 +663,8 @@ def _result(m, case, thin, worst, change, ground_ref, capped, full, region_a, v_
                                      m.drains[j].converter is not None, at_min)
         rail_problems = tuple(problems.get(region, []))
         reference = tree.supply.ref if region == 0 else m.convs[region - 1].reference_part
-        outcome = RailOutcome(net, tree.feeder_ref(net), abs(m.set_v[region]), reference, budget, loads, rail_problems)
+        outcome = RailOutcome(net, tree.feeder_ref(net), abs(m.set_v[region]), reference, budget, loads,
+                              (*m.nets, g), tuple(whole.ignored), rail_problems)
         used = _region_nets(m, net) | {g}
         warnings = list(notes)
         delta = max(x.delta for x in loads.values())

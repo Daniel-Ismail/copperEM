@@ -67,7 +67,7 @@ from .pdn.planemap import PlaneMap, current_shares, element_impedances, plane_el
 from .pipeline import check_spec, pdn_models, rail_of, run_pdn_rail, run_power_tree
 from .report import assess, pdn_hold_reasons, render_report
 from .results import validation_status
-from .power import TreeError, check_tree, in_use, missing, tree_to_dict
+from .power import Converter, TreeError, changed_parts, check_tree, fingerprint, in_use, missing, tree_to_dict
 from .power.detect import detect_tree, open_parts
 from .power.findings import outcome_dict, tree_dict
 from .project import (ProjectError, RailSpec, board_ref, load_project, parse_tree, project_to_dict, rail_spec_from_dict,
@@ -564,7 +564,10 @@ class Server(Endpoint):
             error = str(e)
         left = [] if error else open_parts(b, tree, rails, params.get("overrides") or {}, _netclasses(params))
         used, idle = in_use(tree, rails)
-        return {"error": error, "missing": missing(used), "idle": [{"ref": c.ref, "net": c.out_net} for c in idle],
+        parts = [] if error else [*tree.converters, *tree.links]
+        return {"error": error, "missing": missing(used),
+                "fingerprints": {f"{x.ref}|{_fed(x)}": fingerprint(b, x) for x in parts},
+                "changed": [] if error else [{"ref": x.ref, "net": _fed(x)} for x in changed_parts(b, tree)], "idle": [{"ref": c.ref, "net": c.out_net} for c in idle],
                 "open": [{"ref": x.ref, "net": x.net, "label": x.label, "reason": x.reason} for x in left]}
 
     def m_tree_run(self, params: dict) -> dict:
@@ -615,7 +618,7 @@ class Server(Endpoint):
             notes.append(_findings_unavailable(e))
         mode, totals = budget_mode(spec), load_totals(spec, dc, ret)
         return _DcJob(dc, findings, limits, notes, ret, None, ret_limits, ret_notes, mode, totals,
-                      budget_passed(dc, mode, totals), _rail_notes(b, spec), spec)
+                      budget_passed(dc, mode, totals), _rail_notes(b, spec, dc.tree.nets), spec)
 
     def _keep_latest_tree(self, board_id: str, job_id: str) -> None:
         """Drop the finished tree runs of this board, and of closed boards, before `job_id`, with their rails."""
@@ -676,7 +679,7 @@ class Server(Endpoint):
         s = r.solution
         g = s.grids[0]
         return {"converged": r.converged, "delta": _finite(r.delta), "h_mm": r.h_used * MM, "max_drop_v": s.max_drop,
-                "band_v": list(r.band), "budget_v": r.budget_v, "passed": job.passed, "load_drops": s.load_drops,
+                "band_v": [_finite(x) for x in r.band], "budget_v": r.budget_v, "passed": job.passed, "load_drops": s.load_drops,
                 "pad_drops": s.pad_drops,
                 "grid": _grid(s),
                 "drop_mv": [_b64(s.drop_map(i) * 1e3) for i in range(len(s.grids))],
@@ -1780,11 +1783,16 @@ def _is_snapshot(path: str) -> bool:
     return Path(path).name.lower().endswith(".zst")
 
 
-def _rail_notes(b: Board, spec: RailSpec) -> list[dict]:
+def _fed(x) -> str:
+    """The net a converter or series part of the tree feeds."""
+    return x.out_net if isinstance(x, Converter) else x.to_net
+
+
+def _rail_notes(b: Board, spec: RailSpec, nets: tuple[str, ...] = ()) -> list[dict]:
     """The board's unvalidated input notes that count against this rail (a stale or missing fill of its net or its
-    ref_net, or a note with no net), in wire form with layer and at_mm: the report's rule (results.validation_status),
+    ref_net, of the power tree's `nets` it was solved with, or a note with no net), in wire form with layer and at_mm: the report's rule (results.validation_status),
     so the app's status and tags read the same verdict as the report."""
-    return [note_dict(w, where=True) for w in b.warnings if concerns(w, {spec.net, spec.ref_net} - {""})]
+    return [note_dict(w, where=True) for w in b.warnings if concerns(w, {spec.net, spec.ref_net, *nets} - {""})]
 
 
 def _with_items(b: Board, f: Finding) -> dict:

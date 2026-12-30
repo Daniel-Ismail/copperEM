@@ -22,7 +22,8 @@ says `NOT SIGNED OFF`, with the reason, whenever a result is not validated.
 **Known limits.** Without a power tree, each rail's ground return is solved on its own: current that other rails send through the
 same ground is not included, so the real ground drop can be higher; an LDO's whole load current is returned at its ground pin; and
 the input rail of a boost converter stays `NOT SIGNED OFF`. The power tree removes these three limits. It covers one supply and
-one ground at a time, no negative supplies and no converters in parallel. It agrees with hand calculations, but it has not been
+one ground at a time, no negative supplies and no converters in parallel. It does not know an LDO's dropout voltage: compare
+the lowest input voltage it shows with the datasheet. It agrees with hand calculations, but it has not been
 compared with a measured board yet. A project saved with a power tree cannot be opened by CopperEM 0.1.2 or older.
 
 ### Install

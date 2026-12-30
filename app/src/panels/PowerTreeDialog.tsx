@@ -8,7 +8,7 @@ import { onTree } from '../store/tree'
 import { Hint } from './Hint'
 import type { HintKey } from './hints'
 import {
-  copyValues, draftErrors, draftOf, editPart, emptyPart, idleParts, isLink, loadError, partGaps, rowsOf, short, shortNets, sinksOf, treeOf, TYPES, valueError, valuesOf,
+  copyValues, draftErrors, draftOf, editPart, emptyPart, idleParts, isLink, loadError, partGaps, rowsOf, short, shortNets, sinksOf, stamp, treeOf, TYPES, unconfirm, valueError, valuesOf,
   type LoadDraft, type PartDraft, type PartType, type Place, type TreeDraft, type ValueKey,
 } from './powerTree'
 
@@ -45,6 +45,8 @@ function Dialog() {
   const [check, setCheck] = useState<TreeCheck | null>(null)
   const [shown, setShown] = useState<number | null>(null)
   const [asking, setAsking] = useState(false)
+  /** confirmed parts that have changed on the board since, by `ref|net` */
+  const [changed, setChanged] = useState<string[]>([])
 
   /** Reads the tree from the board; `replace` puts it in place of the one shown. */
   const detect = (replace: boolean, supplyRef?: string) => store.getState().detectTree(supplyRef).then((r) => {
@@ -68,8 +70,11 @@ function Dialog() {
     if (!tree) return
     let gone = false
     const timer = setTimeout(() => {
-      store.getState().checkTree(tree, rails).then((c) => { if (!gone) setCheck(c) },
-        (e: unknown) => { if (!gone) setCheck({ error: msg(e), missing: [], idle: [], open: [] }) })
+      store.getState().checkTree(tree, rails).then((c) => {
+        if (gone) return
+        setCheck(c)
+        if (c.changed.length) { setChanged((x) => [...x, ...c.changed.map((y) => `${y.ref}|${y.net}`)]); setDraft((d) => d && unconfirm(d, c.changed)) }
+      }, (e: unknown) => { if (!gone) setCheck({ error: msg(e), missing: [], idle: [], open: [], fingerprints: {}, changed: [] }) })
     }, 200)
     return () => { gone = true; clearTimeout(timer) }
   }, [store, tree, rails])
@@ -85,8 +90,23 @@ function Dialog() {
   })
 
   const edit = (f: (d: TreeDraft) => TreeDraft) => { setTouched(true); setAsking(false); setDraft((d) => d && f(d)) }
-  const save = () => { if (tree) store.getState().setTree(tree, sinks); setTouched(false) }
-  const solve = () => { save(); void store.getState().runTree() }
+  /** Saves the tree with what the board says now about every newly confirmed part; false when the engine could not be asked. */
+  const save = async (): Promise<boolean> => {
+    if (!draft || !tree) return false
+    try {
+      const done = stamp(draft, (await store.getState().checkTree(tree, rails)).fingerprints)
+      if (store.getState().project?.board.board_id !== project.board.board_id) return false
+      store.getState().setTree(treeOf(done), sinks)
+      setDraft(done); setTouched(false)
+      return true
+    } catch (e) { setCheck({ error: msg(e), missing: [], idle: [], open: [], fingerprints: {}, changed: [] }); return false }
+  }
+  const solve = async () => { if (!dirty || await save()) void store.getState().runTree() }
+  const setUpRails = async () => {
+    if (errors.length) { setAsking(true); return } // unfinished entries cannot be saved: ask before they are lost
+    if (dirty && touched && !await save()) return
+    close(); store.getState().setRailSetupOpen(true)
+  }
   const blocked = errors[0] ?? check?.error ?? (check?.missing.length ? `Still to be entered: ${shortNets(check.missing.slice(0, 4).join('; '))}${check.missing.length > 4 ? ` and ${check.missing.length - 4} more` : ''}` : null)
   const idle = draft ? idleParts(draft) : new Set<number>()
   const toConfirm = draft ? draft.parts.filter((p) => !p.confirmed && !partGaps(p).length) : []
@@ -125,7 +145,7 @@ function Dialog() {
                     <SupplyRow draft={draft} found={found} edit={edit} pick={(ref) => { setTouched(true); void detect(true, ref) }}
                       amps={result ? eng(result.supply_a, 'A') : ''} />
                     {rowsOf(draft).map(({ part: p, depth, loose }) => (
-                      <PartRow key={p.id} p={p} depth={depth} loose={loose} idle={idle.has(p.id)} selected={p.id === shown} result={result}
+                      <PartRow key={p.id} p={p} depth={depth} loose={loose} idle={idle.has(p.id)} changed={!p.confirmed && changed.includes(`${p.ref}|${p.to}`)} selected={p.id === shown} result={result}
                         onSelect={() => setShown(p.id)} edit={(patch) => edit((d) => editPart(d, p.id, patch))} />
                     ))}
                   </div>
@@ -153,13 +173,13 @@ function Dialog() {
                       canCopy={JSON.stringify(copyValues(draft, part)) !== JSON.stringify(draft)}
                       remove={() => { edit((d) => ({ ...d, parts: d.parts.filter((x) => x.id !== part.id) })); setShown(null) }} />
                   ) : <div style={help}>Select a part to see why it is in the tree, its connections and the loads behind it.</div>}
-                  <Loads net={part ? part.to : draft.supply.net} draft={draft} edit={edit} setUp={() => { if (!errors.length) save(); close(); store.getState().setRailSetupOpen(true) }} />
+                  <Loads net={part ? part.to : draft.supply.net} draft={draft} edit={edit} setUp={() => void setUpRails()} />
                 </div>
               </div>
             )}
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '10px 14px', borderTop: '1px solid var(--line)' }}>
           <div role="status" aria-label="Power tree progress" style={{ ...(run.error && !running ? { ...help, color: 'var(--fail-text)' } : blocked || asking ? warn : help), flex: '1 1 0', minWidth: 0 }}>
-            {asking ? 'The changes in this window are not saved.'
+            {asking ? `The changes in this window are not saved.${errors.length ? ` To keep them, first correct: ${errors[0]}` : ''}`
               : running && phase === 'dc' ? (run.progress ? `Solving, step ${run.progress.step} of ${run.progress.steps}: ${run.progress.text}` : 'Solving…')
                 : blocked ? blocked
                   : run.error ? run.error
@@ -177,8 +197,8 @@ function Dialog() {
                 onClick={() => { store.getState().setTree(null); close() }}>Remove tree</button>}
               {draft && <button type="button" className="btn" disabled={running} title="Replaces this tree and the values entered in it" onClick={() => { setTouched(true); void detect(true) }}>Read from board again</button>}
               <button type="button" className="btn" onClick={leave}>{dirty ? 'Cancel' : 'Close'}</button>
-              <button type="button" className="btn" disabled={!draft || !dirty || errors.length > 0 || running} onClick={save}>Save</button>
-              <button type="button" className="btn" disabled={!draft || !!blocked || !check || running} onClick={solve}
+              <button type="button" className="btn" disabled={!draft || !dirty || errors.length > 0 || running} onClick={() => void save()}>Save</button>
+              <button type="button" className="btn" disabled={!draft || !!blocked || !check || running} onClick={() => void solve()}
                 style={!draft || blocked || !check || running ? undefined : primary}>{dirty ? 'Save and solve' : 'Solve'}</button>
             </>
           )}
@@ -248,8 +268,8 @@ function pointOf(p: PartDraft, result: TreeResult | undefined): { text: string; 
   } : null
 }
 
-function PartRow({ p, depth, loose, idle, selected, result, onSelect, edit }: {
-  p: PartDraft; depth: number; loose: boolean; idle: boolean; selected: boolean; result: TreeResult | undefined
+function PartRow({ p, depth, loose, idle, changed, selected, result, onSelect, edit }: {
+  p: PartDraft; depth: number; loose: boolean; idle: boolean; changed: boolean; selected: boolean; result: TreeResult | undefined
   onSelect: () => void; edit: (patch: Partial<PartDraft>) => void
 }) {
   const name = p.ref || 'New part', gaps = partGaps(p), point = pointOf(p, result)
@@ -259,7 +279,8 @@ function PartRow({ p, depth, loose, idle, selected, result, onSelect, edit }: {
         <span aria-hidden="true" style={{ color: 'var(--muted)' }}>└ </span>
         <button type="button" onClick={onSelect} style={{ padding: 0, border: 0, background: 'none', color: 'var(--text)', font: 'inherit', cursor: 'pointer' }}>{name}</button>
         {loose && <span style={{ color: 'var(--warn)', fontSize: 10.5 }}> not connected</span>}
-        {!loose && idle && <span title="No load is entered behind it: it is not solved" style={{ color: 'var(--muted)', fontSize: 10.5 }}> no load</span>}
+        {changed && <span title="It is not on the board as it was when you confirmed it: check it again" style={{ color: 'var(--warn)', fontSize: 10.5 }}> changed on the board</span>}
+        {!loose && !changed && idle && <span title="No load is entered behind it: it is not solved" style={{ color: 'var(--muted)', fontSize: 10.5 }}> no load</span>}
       </span>
       <span role="cell">
         <select className="sel" aria-label={`${name} type`} value={p.type} style={{ width: 100 }} onClick={(e) => e.stopPropagation()} onChange={(e) => edit({ type: e.target.value as PartType })}>
@@ -424,6 +445,7 @@ function RailResults({ result, stale, onShow }: { result: TreeResult; stale: boo
           })}
         </tbody>
       </table>
+      {result.tree.ignored.length > 0 && <div style={{ ...help, padding: '4px 10px 0' }}>{`Without the current of ${plural(result.tree.ignored.length, 'ignored part')}.`}</div>}
     </section>
   )
 }

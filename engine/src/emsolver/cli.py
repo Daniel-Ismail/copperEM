@@ -33,7 +33,7 @@ SETUP_ERRORS = (DcSetupError, KicadFormatError, ProjectError, FileNotFoundError)
 
 
 def _fmt_mv(v: float) -> str:
-    return f"{v * 1e3:.1f} mV"
+    return f"{v * 1e3:.1f} mV" if v < float("inf") else "a supply that collapses"
 
 
 def cmd_run(args) -> int:

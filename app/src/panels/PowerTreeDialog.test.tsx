@@ -28,7 +28,7 @@ const FULL: PowerTree = {
   converters: [{ ...FOUND.converters[0], eff_min: 0.85, eff_max: 0.93, confirmed: true }, { ...FOUND.converters[1], confirmed: true }],
 }
 const tl = (ref: string, over = {}) => ({ ref, total_v: 0.03, copper_v: 0.02, links_v: 0, ground_v: 0.01, offset_v: 0, above_v: 0, thin_copper_v: 0.033, delta: 0.001, calculated: false, at_min: [], ...over })
-const treeRail = (loads: ReturnType<typeof tl>[], passed = true): TreeRail => ({ feeder: 'U1', set_v: 5, reference: 'U1', budget_v: 0.1, passed, loads, problems: [] })
+const treeRail = (loads: ReturnType<typeof tl>[], passed = true): TreeRail => ({ feeder: 'U1', set_v: 5, reference: 'U1', budget_v: 0.1, passed, loads, problems: [], ignored: [] })
 const RESULT: TreeResult = {
   tree: FULL, temp_c: 45, supply_a: 0.72, links: [], warnings: [],
   converters: [
@@ -49,7 +49,7 @@ async function open(tree?: PowerTree, check: Partial<TreeCheck> | ((p: any) => P
   client.on('nets.classify', [])
   client.on('tree.detect', { tree: FOUND, supplies: [{ ref: 'J1', net: 'VIN', voltage: null, reaches: 3 }, { ref: 'J2', net: 'VUSB', voltage: 5, reaches: 1 }],
     reasons: { 'U1|+5V': 'buck converter: its inductor L1 feeds the net' }, questions: [], alternatives: ['D1 could also feed +5V'] })
-  client.on('tree.check', (p: any) => ({ error: null, missing: [], idle: [], open: [], ...(typeof check === 'function' ? check(p) : check) }))
+  client.on('tree.check', (p: any) => ({ error: null, missing: [], idle: [], open: [], fingerprints: {}, changed: [], ...(typeof check === 'function' ? check(p) : check) }))
   client.on('tree.run', { job_id: 't1' })
   client.on('tree.result', RESULT)
   client.on('dc.result', (p: any) => dcOf(p.job_id === 'd5' ? '+5V' : '+3V3'))
@@ -82,7 +82,7 @@ test('the tree read from the board: nothing the board does not hold is filled in
   fireEvent.click(button('Save and solve'))
   await waitFor(() => expect(store.getState().treeRun.result).toBeTruthy())
   expect(store.getState().project!.tree).toEqual(FULL)
-  expect(client.last('tree.run').params.rails.map((r: Rail) => r.net)).toEqual(['+5V', '+3V3']) // ALONE is not on the tree
+  expect(client.last('tree.run').params.rails.map((r: Rail) => r.net)).toEqual(['+5V', '+3V3', 'ALONE']) // ALONE is not on the tree, but on the ground
   expect(screen.getByRole('table', { name: 'Rail results' }).textContent).toContain('over budget')
   expect(screen.getByRole('row', { name: 'U1' }).textContent).toContain('GND -780 mA')
 })
@@ -124,6 +124,9 @@ test('a load changed on one rail makes every rail of the tree stale, and no othe
   store.getState().updateRail(1, { sinks: [{ ref: 'U4', current_a: 0.7 }] })
   const s = store.getState()
   expect([s.railResults[0]!.dc.stale, s.railResults[1]!.dc.stale, s.dc.stale, s.treeRun.stale]).toEqual([true, true, false, true])
+  await store.getState().runTree()
+  store.getState().updateRail(2, { sinks: [{ ref: 'U8', current_a: 3 }] }) // off the tree, on the same ground
+  expect(store.getState().railResults[0]!.dc.stale).toBe(true)
 })
 
 test('an edit made while the tree is solving leaves its results stale', async () => {
@@ -153,6 +156,7 @@ test('the tree and the lowest currents are saved with the project; the guided wi
   fireEvent.click(screen.getByRole('button', { name: 'U2' }))
   type('U4 lowest current A', '0.2')
   fireEvent.click(button('Save'))
+  await waitFor(() => expect(store.getState().project!.rails[1].sinks[0].min_a).toBe(0.2))
   await store.getState().saveProject()
   const p = client.last('project.save').params
   expect([p.tree, p.rails[1].sinks]).toEqual([FULL, [{ ref: 'U4', current_a: 0.5, min_a: 0.2 }]])
@@ -173,4 +177,44 @@ test('Cancel with typed values asks first; removing the tree goes back to one ra
   client.on('dc.run', { job_id: 'x' })
   await store.getState().runDc()
   expect(client.count('tree.run')).toBe(0)
+})
+
+test('a confirmation is stored with what the board said, and a part changed since asks again', async () => {
+  await open(undefined, (p) => ({ ...missingEff(p), fingerprints: { 'U1|+5V': 'aaa', 'U2|+3V3': 'bbb' } }))
+  await show()
+  type('Supply voltage', '12'); type('U1 lowest efficiency %', '85'); type('U1 highest efficiency %', '93')
+  fireEvent.click(screen.getByLabelText('U1 confirmed'))
+  await waitFor(() => expect(button('Save').disabled).toBe(false))
+  fireEvent.click(button('Save'))
+  await waitFor(() => expect(store.getState().project!.tree).toBeTruthy())
+  expect(store.getState().project!.tree!.converters.map((c) => [c.confirmed, c.fingerprint])).toEqual([[true, 'aaa'], [false, undefined]])
+  cleanup()
+  await open({ ...FULL, converters: FULL.converters.map((c) => ({ ...c, fingerprint: 'old' })) }, (p) => ({
+    changed: p.tree.converters.filter((c: any) => c.ref === 'U1' && c.confirmed).map((c: any) => ({ ref: c.ref, net: c.out_net })) }))
+  await show()
+  await waitFor(() => expect(screen.getByRole('row', { name: 'U1' }).textContent).toContain('changed on the board'))
+  expect([(screen.getByLabelText('U1 confirmed') as HTMLInputElement).checked, (screen.getByLabelText('U2 confirmed') as HTMLInputElement).checked]).toEqual([false, true])
+})
+
+test('Set up rails for me… does not throw away what was typed', async () => {
+  await open(FULL)
+  await show()
+  type('Supply voltage', 'abc')
+  fireEvent.click(button('Set up rails for me…'))
+  expect([store.getState().treeOpen, store.getState().railSetupOpen]).toEqual([true, false])
+  expect(status()).toContain('not saved')
+  fireEvent.click(button('Keep editing'))
+  type('Supply voltage', '9')
+  fireEvent.click(button('Set up rails for me…'))
+  await waitFor(() => expect(store.getState().railSetupOpen).toBe(true))
+  expect(store.getState().project!.tree!.supply.voltage).toBe(9)
+})
+
+test('an edit on another rail of the tree greys the currents of the 3D view', async () => {
+  await open(FULL)
+  await store.getState().runDc()
+  await store.getState().loadScene()
+  expect([store.getState().view3d.forJob, store.getState().view3d.stale]).toEqual(['d5', false])
+  store.getState().updateRail(1, { sinks: [{ ref: 'U4', current_a: 0.7 }] })
+  expect(store.getState().view3d.stale).toBe(true)
 })

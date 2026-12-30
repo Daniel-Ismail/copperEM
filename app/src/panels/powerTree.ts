@@ -16,6 +16,8 @@ export interface PartDraft extends Record<Place, string> {
   id: number; type: PartType; ref: string; from: string; to: string
   voltage: string; effMin: string; effMax: string; iq: string; r: string; vf: string
   confirmed: boolean
+  /** of the parts on the board when it was confirmed; '' until it is saved */
+  fingerprint: string
 }
 export interface LoadDraft { ref: string; max: string; min: string }
 export interface TreeDraft {
@@ -38,7 +40,7 @@ export function num(t: string): number | null {
 let ids = 0
 export const emptyPart = (type: PartType): PartDraft => ({
   id: ++ids, type, ref: '', from: '', to: '', voltage: '', effMin: '', effMax: '', iq: '', r: '', vf: '',
-  in_ref: '', out_ref: '', sense_ref: '', ground_ref: '', reference_ref: '', confirmed: false,
+  in_ref: '', out_ref: '', sense_ref: '', ground_ref: '', reference_ref: '', confirmed: false, fingerprint: '',
 })
 
 export function draftOf(t: PowerTree, rails: Rail[]): TreeDraft {
@@ -47,10 +49,10 @@ export function draftOf(t: PowerTree, rails: Rail[]): TreeDraft {
     parts: [
       ...t.converters.map((c): PartDraft => ({
         ...emptyPart(c.kind), ref: c.ref, from: c.in_net, to: c.out_net, voltage: text(c.voltage), effMin: text(c.eff_min, 100), effMax: text(c.eff_max, 100),
-        iq: text(c.iq_a, 1000), ...Object.fromEntries(PLACES.map((k) => [k, c[k] ?? ''])), confirmed: !!c.confirmed,
+        iq: text(c.iq_a, 1000), ...Object.fromEntries(PLACES.map((k) => [k, c[k] ?? ''])), confirmed: !!c.confirmed, fingerprint: c.fingerprint ?? '',
       })),
       ...t.links.map((k): PartDraft => ({
-        ...emptyPart(k.kind ?? 'link'), ref: k.ref, from: k.from_net, to: k.to_net, r: text(k.r_ohm, 1000), vf: text(k.vf_v), confirmed: !!k.confirmed,
+        ...emptyPart(k.kind ?? 'link'), ref: k.ref, from: k.from_net, to: k.to_net, r: text(k.r_ohm, 1000), vf: text(k.vf_v), confirmed: !!k.confirmed, fingerprint: k.fingerprint ?? '',
       })),
     ],
     loads: Object.fromEntries(rails.filter((r) => treeNets(t).includes(r.net)).map((r) => [r.net, r.sinks.map((s) => ({ ref: s.ref, max: text(s.current_a), min: text(s.min_a) }))])),
@@ -121,11 +123,11 @@ export function treeOf(d: TreeDraft): PowerTree {
     converters: named.filter((p) => !isLink(p.type)).map((p) => some<TreeConverter>({
       ref: p.ref.trim(), kind: p.type as ConverterKind, in_net: p.from, out_net: p.to, voltage: val(p.voltage) || undefined,
       ...(p.type === 'ldo' ? {} : { eff_min: val(p.effMin, 100), eff_max: val(p.effMax, 100) }), iq_a: val(p.iq, 1000) || undefined,
-      ...Object.fromEntries(PLACES.map((k) => [k, p[k].trim()])), confirmed: p.confirmed,
+      ...Object.fromEntries(PLACES.map((k) => [k, p[k].trim()])), confirmed: p.confirmed, fingerprint: p.confirmed ? p.fingerprint : '',
     })),
     links: named.filter((p) => isLink(p.type)).map((p) => some<TreeLink>({
       ref: p.ref.trim(), from_net: p.from, to_net: p.to, r_ohm: val(p.r, 1000), kind: p.type as LinkKind,
-      ...(p.type === 'diode' ? { vf_v: val(p.vf) } : {}), confirmed: p.confirmed,
+      ...(p.type === 'diode' ? { vf_v: val(p.vf) } : {}), confirmed: p.confirmed, fingerprint: p.confirmed ? p.fingerprint : '',
     })),
     ignored: d.ignored,
   }
@@ -155,13 +157,13 @@ export function rowsOf(d: TreeDraft): { part: PartDraft; depth: number; loose: b
 
 /** An edit of a part: what was confirmed is no longer what is there. */
 export const editPart = (d: TreeDraft, id: number, patch: Partial<PartDraft>): TreeDraft =>
-  ({ ...d, parts: d.parts.map((p) => (p.id === id ? { ...p, confirmed: false, ...patch } : p)) })
+  ({ ...d, parts: d.parts.map((p) => (p.id === id ? { ...p, confirmed: false, fingerprint: '', ...patch } : p)) })
 
 /** Copies the values of one part to every part of the same family that has none of them. */
 export function copyValues(d: TreeDraft, from: PartDraft): TreeDraft {
   const keys: ValueKey[] = isLink(from.type) ? ['r'] : ['effMin', 'effMax']
   const fits = (p: PartDraft) => p.id !== from.id && (isLink(from.type) ? isLink(p.type) : !isLink(p.type) && p.type !== 'ldo') && keys.every((k) => !p[k].trim())
-  return { ...d, parts: d.parts.map((p) => (fits(p) ? { ...p, confirmed: false, ...Object.fromEntries(keys.map((k) => [k, from[k]])) } : p)) }
+  return { ...d, parts: d.parts.map((p) => (fits(p) ? { ...p, confirmed: false, fingerprint: '', ...Object.fromEntries(keys.map((k) => [k, from[k]])) } : p)) }
 }
 
 /** The parts (by id) no load is entered behind: not solved, so their values do not matter (as the engine's `in_use`). */
@@ -174,3 +176,11 @@ export function idleParts(d: TreeDraft): Set<number> {
 
 /** The engine's message with every net by its short name. */
 export const shortNets = (text: string) => text.replace(/\((\/[^)]*)\)/g, (_, net: string) => `(${short(net)})`)
+
+/** The draft with what the board says about each newly confirmed part, so that a later change of the part asks again. */
+export const stamp = (d: TreeDraft, prints: Record<string, string>): TreeDraft =>
+  ({ ...d, parts: d.parts.map((p) => (p.confirmed && !p.fingerprint ? { ...p, fingerprint: prints[`${p.ref.trim()}|${p.to}`] ?? '' } : p)) })
+
+/** The draft with the confirmation of the changed parts taken back. */
+export const unconfirm = (d: TreeDraft, changed: { ref: string; net: string }[]): TreeDraft =>
+  ({ ...d, parts: d.parts.map((p) => (changed.some((c) => c.ref === p.ref.trim() && c.net === p.to) ? { ...p, confirmed: false, fingerprint: '' } : p)) })

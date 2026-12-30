@@ -6,6 +6,8 @@ solved before."""
 
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
@@ -48,6 +50,7 @@ class Converter:
     reference_ref: str = ""  # the part whose ground pads are the 0 V the output is regulated to ("": ground_ref)
     sense_ref: str = ""  # the part whose output-side pads the output is sensed at ("": the out_ref pads)
     confirmed: bool = False
+    fingerprint: str = ""  # of its parts on the board when it was confirmed (see `fingerprint`)
 
     @property
     def input_part(self) -> str:
@@ -75,6 +78,7 @@ class Link:
     kind: str = "link"  # LINK_KINDS
     vf_v: float | None = None  # a diode's forward voltage at its highest current, V
     confirmed: bool = False
+    fingerprint: str = ""
 
 
 @dataclass(frozen=True)
@@ -136,6 +140,22 @@ def missing(tree: PowerTree) -> list[str]:
         if k.kind == "diode" and k.vf_v is None:
             out.append(f"{k.ref} ({k.to_net}): forward voltage")
     return out
+
+
+def fingerprint(board: Board, x: Converter | Link) -> str:
+    """What the board says about the parts of `x`: value, footprint and the net of every pad. A confirmation holds for this."""
+    refs = {x.ref} if isinstance(x, Link) else {x.ref, x.input_part, x.output_part, x.return_part, x.reference_part,
+                                                x.sense_ref or x.ref}
+    seen = [[r, sorted([f.value, f.lib_id] for f in board.footprints if f.ref == r),
+             sorted({(p.number, p.net) for p in board.pads if p.ref == r})] for r in sorted(refs)]
+    return hashlib.sha256(json.dumps(seen).encode()).hexdigest()[:12]
+
+
+def changed_parts(board: Board, tree: PowerTree) -> list[Converter | Link]:
+    """The confirmed parts that are not on the board as they were confirmed. One without a fingerprint (a project written
+    by hand) is taken as confirmed for the board as it is."""
+    return [x for x in (*tree.converters, *tree.links)
+            if x.confirmed and x.fingerprint and x.fingerprint != fingerprint(board, x)]
 
 
 def check_tree(board: Board, tree: PowerTree) -> None:
@@ -254,7 +274,7 @@ def tree_from_dict(d: dict) -> PowerTree:
     converters = []
     for i, c in enumerate(_tables(d, "converters"), start=1):
         where = f"tree converter {i}" + (f" ({c['ref']})" if isinstance(c, dict) and isinstance(c.get("ref"), str) else "")
-        c = _table(c, where, ("ref", "kind", "in_net", "out_net", "voltage", "eff_min", "eff_max", "iq_a", "confirmed",
+        c = _table(c, where, ("ref", "kind", "in_net", "out_net", "voltage", "eff_min", "eff_max", "iq_a", "confirmed", "fingerprint",
                               *_CONVERTER_PARTS))
         if c.get("kind") not in KINDS:
             raise TreeError(f"{where}: 'kind' must be one of {', '.join(KINDS)}, got {c.get('kind')!r}")
@@ -263,16 +283,18 @@ def tree_from_dict(d: dict) -> PowerTree:
             raise TreeError(f"{where}: 'eff_min' is above 'eff_max'")
         converters.append(Converter(_text(c, "ref", where), c["kind"], _text(c, "in_net", where), _text(c, "out_net", where),
                                     _number(c, "voltage", where, 0), lo, hi, _number(c, "iq_a", where, 0) or 0.0,
-                                    **{k: _text(c, k, where, "") for k in _CONVERTER_PARTS}, confirmed=_flag(c, where)))
+                                    **{k: _text(c, k, where, "") for k in _CONVERTER_PARTS}, confirmed=_flag(c, where),
+                                    fingerprint=_text(c, "fingerprint", where, "")))
     links = []
     for i, k in enumerate(_tables(d, "links"), start=1):
         where = f"tree link {i}" + (f" ({k['ref']})" if isinstance(k, dict) and isinstance(k.get("ref"), str) else "")
-        k = _table(k, where, ("ref", "from_net", "to_net", "r_ohm", "kind", "vf_v", "confirmed"))
+        k = _table(k, where, ("ref", "from_net", "to_net", "r_ohm", "kind", "vf_v", "confirmed", "fingerprint"))
         kind = k.get("kind", "link")
         if kind not in LINK_KINDS:
             raise TreeError(f"{where}: 'kind' must be one of {', '.join(LINK_KINDS)}, got {kind!r}")
         links.append(Link(_text(k, "ref", where), _text(k, "from_net", where), _text(k, "to_net", where),
-                          _number(k, "r_ohm", where, 0), kind, _number(k, "vf_v", where, 0), _flag(k, where)))
+                          _number(k, "r_ohm", where, 0), kind, _number(k, "vf_v", where, 0), _flag(k, where),
+                          _text(k, "fingerprint", where, "")))
     ignored = _tables(d, "ignored")
     if any(not isinstance(x, str) for x in ignored):
         raise TreeError("tree: 'ignored' must be a list of part names")
@@ -287,8 +309,9 @@ def tree_to_dict(t: PowerTree) -> dict:
     return {"supply": some({"ref": t.supply.ref, "net": t.supply.net, "voltage": t.supply.voltage}), "ground": t.ground,
             "converters": [some({"ref": c.ref, "kind": c.kind, "in_net": c.in_net, "out_net": c.out_net,
                                  "voltage": c.voltage, "eff_min": c.eff_min, "eff_max": c.eff_max, "iq_a": c.iq_a or None,
-                                 **{k: getattr(c, k) for k in _CONVERTER_PARTS}, "confirmed": c.confirmed})
+                                 **{k: getattr(c, k) for k in _CONVERTER_PARTS}, "confirmed": c.confirmed,
+                                 "fingerprint": c.fingerprint})
                            for c in t.converters],
             "links": [some({"ref": k.ref, "from_net": k.from_net, "to_net": k.to_net, "r_ohm": k.r_ohm, "kind": k.kind,
-                            "vf_v": k.vf_v, "confirmed": k.confirmed}) for k in t.links],
+                            "vf_v": k.vf_v, "confirmed": k.confirmed, "fingerprint": k.fingerprint}) for k in t.links],
             "ignored": list(t.ignored)}

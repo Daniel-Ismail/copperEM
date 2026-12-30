@@ -104,7 +104,8 @@ def load_dict(x: LoadOutcome) -> dict:
 
 def outcome_dict(t: RailOutcome) -> dict:
     return {"feeder": t.feeder, "set_v": t.set_v, "reference": t.reference, "budget_v": t.budget_v, "passed": t.passed,
-            "loads": [load_dict(x) for x in t.loads.values()], "problems": list(t.problems)}
+            "loads": [load_dict(x) for x in t.loads.values()], "problems": list(t.problems),
+            "ignored": list(t.ignored)}
 
 
 def tree_dict(res: TreeResult) -> dict:

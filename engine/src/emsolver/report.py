@@ -588,7 +588,8 @@ def _convergence(dc: DcResult, pdn: PdnResult) -> str:
         ("Change at the last refinement Δ", f'<span class="n">{delta}</span>, tolerance {CONVERGENCE_TOL * 100:g} %'),
         ("DC state", state),
         ("Solve history (h: max drop)", f'<span class="n">{_e(hist)}</span>'),
-        ("DC drop band (copper ±10 %)", f'<span class="n">{eng(dc.band[0], "V")} to {eng(dc.band[1], "V")}</span>'),
+        ("DC drop band (copper ±10 %)", f'<span class="n">{eng(dc.band[0], "V")} to '
+         + (f'{eng(dc.band[1], "V")}</span>' if math.isfinite(dc.band[1]) else "a supply that collapses</span>")),
         _sweep(pdn),
     ])
     return grid
@@ -718,6 +719,7 @@ def _tree_section(spec: RailSpec, dc: DcResult) -> str:
     return (f"<p>Solved in the power tree with every other rail on {_e(spec.ref_net)}. Fed by {_e(t.feeder)}, set to "
             f"{eng(t.set_v, 'V')}; 0 V is {_e(t.reference)}'s {_e(spec.ref_net)} pads. Each load is checked at its own worst "
             "combination of load currents and converter efficiencies, an upper bound. The maps show full load.</p>"
+            + (f"<p>Ignored by the user, their current is not in this result: {_e(', '.join(t.ignored))}.</p>" if t.ignored else "")
             + _table(["Load", "Supply copper", "Series parts", f"{_e(spec.ref_net)} rise", "Set-point offset", "Total",
                       "Highest above nominal", "Loads at lowest current"], rows, (1, 2, 3, 4, 5, 6)))
 

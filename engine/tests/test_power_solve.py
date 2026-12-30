@@ -9,11 +9,13 @@ from tree_board import ohm, tree_board
 from emsolver.dc import solve_dc_once
 from emsolver.dc.network import Rail, Terminal
 from emsolver.dc.return_net import run_return
-from emsolver.notes import UNVALIDATED, severity_of
-from emsolver.power import Converter, Link, PowerTree, Supply, TreeError
+from emsolver.model import Footprint
+from emsolver.notes import UNVALIDATED, Note, severity_of
+from emsolver.power import Converter, Link, PowerTree, Supply, TreeError, changed_parts, fingerprint
 from emsolver.power import solve as power_solve
 from emsolver.power.solve import TreeCollapse, run_tree
 from emsolver.project import RailSpec
+from emsolver.results import validation_status
 
 MM = 1e-3
 
@@ -265,3 +267,56 @@ def test_mesh_check_adds_the_sizes_of_both_changes():
     x = {"i": np.array([1.0, 0.3]), "p": 0, "q": 0}
     assert power_solve._change(copper(0.010, 0.002), copper(0.011, 0.001), ("VOUT", "U2"), "U2", x) == pytest.approx(
         (0.001, 0.001))
+
+
+def test_headroom_counts_the_drop_inside_the_sense_loop():
+    """Sensed at the load behind 0.5 Ohm, the LDO must make 3.8 V at its pads: 3.5 V in is not enough."""
+    b = tree_board({"VIN": [("J1", 0), ("U1", 20 * MM)], "VO": [("U1", 20 * MM), ("F1", 30 * MM)],
+                    "VL": [("F1", 30 * MM), ("U2", 40 * MM)]}, [("J1", 0), ("U1", 20 * MM), ("U2", 40 * MM)], w_gnd=50 * MM)
+    def solve(v_in):
+        c = Converter("U1", "ldo", "VIN", "VO", 3.3, sense_ref="U2", confirmed=True)
+        tree = PowerTree(Supply("J1", "VIN", v_in), "GND", [c], [Link("F1", "VO", "VL", 0.5, confirmed=True)])
+        return run_tree(b, tree, [_rail("VL", 3.3, [("U2", 1.0)])]).rails["VL"][0]
+    low = solve(3.5)
+    assert low.passed is False and "up to 3.8" in low.tree.problems[0] and "3.3 V at the sense point" in low.tree.problems[0]
+    assert solve(4.5).passed is True
+
+
+def test_a_diode_in_the_sense_loop_is_no_credit_to_a_load_in_front_of_it():
+    """5.0 V regulated behind D1: U3 in front of it is at 5.5 V with D1 loaded, and near 5.0 V when it is not."""
+    b = tree_board({"VIN": [("J1", 0), ("U1", 20 * MM)], "VO": [("U1", 20 * MM), ("U3", 25 * MM), ("D1", 30 * MM)],
+                    "VL": [("D1", 30 * MM), ("U2", 40 * MM)]},
+                   [("J1", 0), ("U1", 20 * MM), ("U3", 25 * MM), ("U2", 40 * MM)], w=20 * MM, w_gnd=50 * MM)
+    c = Converter("U1", "buck", "VIN", "VO", 5.0, 0.9, 0.9, sense_ref="U2", confirmed=True)
+    tree = PowerTree(Supply("J1", "VIN", 12.0), "GND", [c], [Link("D1", "VO", "VL", 0.0, "diode", 0.5, confirmed=True)])
+    dc = run_tree(b, tree, [_rail("VO", 5.5, [("U3", 0.1)]), _rail("VL", 5.0, [("U2", 1.0)])]).rails["VO"][0]
+    assert dc.tree.loads["U3"].total_v >= 0.5 and dc.passed is False
+
+
+def test_two_converters_at_one_input_part_do_not_depend_on_their_order():
+    b = tree_board({"VIN": [("J1", 0), ("U1", 20 * MM)], "VA": [("U1", 20 * MM), ("LA", 60 * MM)],
+                    "VB": [("LB", 15 * MM), ("U1", 20 * MM)]},
+                   [("J1", 0), ("DB", 5 * MM), ("LB", 15 * MM), ("U1", 20 * MM), ("LA", 60 * MM), ("DA", 80 * MM)])
+    a = Converter("U1", "boost", "VIN", "VA", 9.0, 0.9, 0.9, ground_ref="DA", confirmed=True)
+    c = Converter("U1", "boost", "VIN", "VB", 9.0, 0.9, 0.9, ground_ref="DB", confirmed=True)
+    rails = [_rail("VA", 9.0, [("LA", 0.3)]), _rail("VB", 9.0, [("LB", 0.3)]), _rail("VIN", 5.0, [("U1", 1.0)])]
+    got = [_load(run_tree(b, PowerTree(Supply("J1", "VIN", 5.0), "GND", o), rails), "VIN", "U1").total_v
+           for o in ([a, c], [c, a])]
+    assert got[0] == pytest.approx(got[1])
+
+
+def test_a_confirmed_part_that_changed_on_the_board_asks_again():
+    b, tree, rails = _one("ldo", 5.0, 3.3, 1.0)
+    tree = replace(tree, converters=[replace(c, fingerprint=fingerprint(b, c)) for c in tree.converters])
+    held = lambda x: [str(w) for w in run_tree(x, tree, rails).rails["VOUT"][0].warnings if severity_of(w) == UNVALIDATED]  # noqa: E731
+    assert held(b) == [] and changed_parts(b, tree) == []
+    other = replace(b, footprints=[*b.footprints, Footprint("U1", "another LDO", "SOT23", "F.Cu", (0, 0), 0.0)])
+    assert held(other) == ["changed on the board since confirmed in the power tree: U1"]
+
+
+def test_a_bad_fill_anywhere_on_the_tree_holds_every_rail_of_it():
+    b, tree, rails = _fused("ldo", 5.0, 3.3, 1.0, r=0.01)
+    dc, ret = run_tree(b, tree, rails).rails["VOUT"]
+    note = Note("zone of VSYS on F.Cu has no fill", UNVALIDATED, "VSYS")
+    assert "no fill" in validation_status({"VOUT": dc}, {}, [note])
+    assert validation_status({"VOUT": dc}, {}, [Note("zone of X has no fill", UNVALIDATED, "X")]) == "validated"

@@ -13,11 +13,11 @@ export function treeNets(t: PowerTree): string[] {
 
 export const onTree = (t: PowerTree | undefined, net: string | undefined): boolean => !!t && !!net && treeNets(t).includes(net)
 
-/** The rails a tree run is given: those on the tree that have a load. The engine names what is wrong with one of them. */
-export function treeRails(t: PowerTree, rails: Rail[]): Rail[] {
-  const nets = new Set(treeNets(t))
-  return rails.filter((r) => nets.has(r.net) && r.sinks.length > 0)
-}
+/**
+ * The rails a tree run is given: every rail with a load. One that is not on the tree is not solved, but its current runs
+ * through the same ground, so the engine holds the sign-off until it is in the tree or ignored.
+ */
+export const loadedRails = (rails: Rail[]): Rail[] => rails.filter((r) => r.net !== '' && r.sinks.length > 0)
 
 /** Rail settings the DC solve does not read: an edit of these alone leaves the other rails of the tree current. */
 const PDN_ONLY = new Set<string>(['ripple_pct', 'load_step_a', 'fmax_hz', 'port', 'vrm', 'decap', 'computed_mount_l', 'plane_model'])

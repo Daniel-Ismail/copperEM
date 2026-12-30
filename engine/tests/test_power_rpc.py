@@ -1,4 +1,6 @@
 """tree.detect, tree.check, tree.run and tree.result, and a tree rail's DC job in dc.result, report.export and the CLI."""
+import json
+
 import pytest
 from cases import board_with  # noqa: F401
 from test_rpc import InProc
@@ -104,3 +106,30 @@ def test_cli_and_report_of_a_tree_project(tmp_path, capsys):
     html = (tmp_path / "out" / "report-_0V85_CORE.html").read_text(encoding="utf-8")
     assert "Solved in the power tree" in html and "worst-case total drop" in html and "Budget mode" not in html
     assert '"tree"' in (tmp_path / "out" / "manifest.json").read_text(encoding="utf-8")
+
+
+def test_a_supply_that_collapses_with_thin_copper_still_answers():
+    """Nominal copper carries it, 10 % thinner copper does not: a warning, not an answer that is no JSON."""
+    b = tree_board({"VIN": [("J1", 0), ("U1", 40 * MM)], "VOUT": [("U1", 40 * MM), ("U2", 42 * MM)]},
+                   [("J1", 0), ("U1", 40 * MM), ("U2", 42 * MM)], w_gnd=20 * MM)
+    tree = {"supply": {"ref": "J1", "net": "VIN", "voltage": 5.0}, "ground": "GND", "ignored": ["U99"], "links": [], "converters": [
+        {"ref": "U1", "kind": "buck", "in_net": "VIN", "out_net": "VOUT", "voltage": 1.0, "eff_min": 0.8, "eff_max": 0.8, "confirmed": True}]}
+    rails = [{"net": "VOUT", "voltage": 1.0, "source": {"ref": "U1"}, "budget_pct": 90.0, "sinks": [{"ref": "U2", "current_a": 440.0}]}]
+    with InProc() as srv:
+        srv.boards["x"] = b
+        r = srv.m_tree_result({"job_id": srv.m_tree_run({"board_id": "x", "tree": tree, "rails": rails})["job_id"]})
+        d = srv.m_dc_result({"job_id": r["dc_job_ids"]["VOUT"]})
+    json.dumps([r, d], allow_nan=False)
+    assert d["band_v"][1] is None and d["tree"]["loads"][0]["thin_copper_v"] is None
+    assert any(f["rule"] == "DC-BAND" for f in d["findings"]) and d["tree"]["ignored"] == ["U99"]
+
+
+def test_check_gives_fingerprints_and_names_what_changed():
+    with InProc() as srv:
+        srv.boards["x"] = board()
+        ask = lambda t: srv.m_tree_check({"board_id": "x", "tree": t, "rails": RAILS[:2]})  # noqa: E731
+        prints = ask(TREE)["fingerprints"]
+        assert set(prints) == {"U1|VA", "U2|VB"}
+        kept = [{**c, "fingerprint": prints[f"{c['ref']}|{c['out_net']}"]} for c in TREE["converters"]]
+        assert ask({**TREE, "converters": kept})["changed"] == []
+        assert ask({**TREE, "converters": [{**kept[0], "fingerprint": "0"}, kept[1]]})["changed"] == [{"ref": "U1", "net": "VA"}]

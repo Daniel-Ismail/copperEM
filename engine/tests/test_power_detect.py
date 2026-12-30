@@ -94,3 +94,44 @@ def test_only_the_branches_with_a_load_need_values(kria_board):  # noqa: F811
     used, idle = in_use(tree, [RailSpec("PS_1V2", 1.2, "R156", [("U17", 0.5)])])
     assert [c.ref for c in used.converters] == ["U52"] and {k.ref for k in used.links} == {"U58", "R156"}
     assert len(idle) == 9
+
+
+def _dual():
+    """U1 makes +3V3 and +1V8; a ferrite takes +3V3 on to an ADC."""
+    return make(("J1", "Conn_01x02", {"1": "+12V", "2": "GND"}),
+                ("U1", "PMIC dual buck", {"1": ("+12V", "VIN"), "2": ("SW1", "SW1"), "3": ("SW2", "SW2"), "4": ("GND", "GND"),
+                                          "5": ("+3V3", "FB1"), "6": ("+1V8", "FB2")}),
+                ("L1", "2u2", {"1": "SW1", "2": "+3V3"}), ("L2", "2u2", {"1": "SW2", "2": "+1V8"}),
+                ("U2", "STM32", {"1": ("+3V3", "VDD"), "2": ("GND", "VSS")}),
+                ("U3", "FPGA", {"1": ("+1V8", "VDD"), "2": ("GND", "VSS")}),
+                ("FB1", "600R", {"1": "+3V3", "2": "+3V3A"}), ("U4", "ADC", {"1": ("+3V3A", "VDD"), "2": ("GND", "VSS")}))
+
+
+def test_what_is_taken_out_of_the_tree_stays_open():
+    b = _dual()
+    tree = detect_tree(b).tree
+    rail = RailSpec("+3V3", 3.3, "L1", [("U2", 1.0)])
+    labels = lambda t, r=(rail,): {x.label for x in open_parts(b, t, list(r))}  # noqa: E731
+    assert labels(tree) == {"U3 (+1V8)", "U4 (+3V3A)"}
+    one = replace(tree, converters=[c for c in tree.converters if c.out_net == "+3V3"], links=[])
+    assert labels(one) == {"U1 (+1V8)", "U3 (+1V8)", "U4 (+3V3A)"}  # the second output, and the loads of nets not in the tree
+    off = RailSpec("+1V8", 1.8, "L2", [("U3", 5.0)])
+    assert "U3 (+1V8)" in labels(one, (rail, off))  # entered on a rail, but that rail is not solved
+    assert labels(replace(one, ignored=["U1 (+1V8)", "U3 (+1V8)", "U4"]), (rail, off)) == set()
+
+
+def test_a_supply_connector_that_is_also_a_load_is_open():
+    b = make(("J1", "Conn_01x03", {"1": "+12V", "2": "GND", "3": "+3V3"}),
+             ("U1", "buck", {"1": ("+12V", "VIN"), "2": ("SW", "SW"), "3": ("GND", "GND"), "4": ("+3V3", "VOUT")}),
+             ("L1", "2u2", {"1": "SW", "2": "+3V3"}), ("U2", "STM32", {"1": ("+3V3", "VDD"), "2": ("GND", "VSS")}))
+    assert {x.label for x in open_parts(b, detect_tree(b).tree, [])} == {"J1 (+3V3)", "U2 (+3V3)"}
+
+
+def test_nets_with_the_same_short_name_are_ignored_one_by_one():
+    b = make(("J1", "Conn_01x02", {"1": "+12V", "2": "GND"}),
+             ("U1", "buck", {"1": ("+12V", "VIN"), "2": ("SW", "SW"), "3": ("GND", "GND"), "4": ("/a/VDD", "VOUT")}),
+             ("L1", "2u2", {"1": "SW", "2": "/a/VDD"}), ("FB1", "0R", {"1": "/a/VDD", "2": "/b/VDD"}),
+             ("U2", "STM32", {"1": ("/a/VDD", "VDD"), "2": ("GND", "VSS"), "3": ("/b/VDD", "VDD")}))
+    tree = detect_tree(b).tree
+    assert {x.label for x in open_parts(b, tree, [])} == {"U2 (/a/VDD)", "U2 (/b/VDD)"}
+    assert [x.label for x in open_parts(b, replace(tree, ignored=["U2 (/a/VDD)"]), [])] == ["U2 (/b/VDD)"]

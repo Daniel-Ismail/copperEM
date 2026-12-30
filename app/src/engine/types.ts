@@ -195,8 +195,8 @@ export interface DcResultWire {
   delta: number | null
   h_mm: number
   max_drop_v: number
-  /** max drop at copper thickness +10 % and -10 % (V): [low, high] */
-  band_v: [number, number]
+  /** max drop at copper thickness +10 % and -10 % (V): [low, high]; high is `null` when the supply of a power tree collapses then */
+  band_v: [number, number | null]
   budget_v: number
   /** `null` with `"rail+return"` and no solved return (not evaluated) */
   passed: boolean | null
@@ -236,12 +236,15 @@ export interface TreeConverter {
   /** the parts at whose pads current enters, leaves and returns, when that is not the regulator itself */
   in_ref?: string; out_ref?: string; ground_ref?: string; reference_ref?: string; sense_ref?: string
   confirmed?: boolean
+  /** of its parts on the board when it was confirmed (`TreeCheck.fingerprints`): a changed part asks again */
+  fingerprint?: string
 }
 export interface TreeLink {
   ref: string; from_net: string; to_net: string; r_ohm?: number; kind?: LinkKind
   /** a diode's forward voltage at its highest current, V */
   vf_v?: number
   confirmed?: boolean
+  fingerprint?: string
 }
 /** The project's `[tree]`: one supply, the converters and the series parts behind it. Loads are the rails' sinks. */
 export interface PowerTree { supply: TreeSupply; ground: string; converters: TreeConverter[]; links: TreeLink[]; ignored: string[] }
@@ -262,6 +265,10 @@ export interface TreeCheck {
   idle: { ref: string; net: string }[]
   /** parts on the ground that are neither entered nor ignored; `label` is what `ignored` takes */
   open: { ref: string; net: string; label: string; reason: string }[]
+  /** what the board says about each part of the tree now, by `ref|net it feeds` */
+  fingerprints: Record<string, string>
+  /** confirmed parts that have changed on the board since */
+  changed: { ref: string; net: string }[]
 }
 export interface TreeLoad {
   ref: string
@@ -283,6 +290,8 @@ export interface TreeRail {
   /** the part whose ground pads are the rail's 0 V */
   reference: string
   budget_v: number; passed: boolean; loads: TreeLoad[]; problems: string[]
+  /** parts the user ignored: their current is not in the result */
+  ignored: string[]
 }
 export interface TreeConverterPoint {
   ref: string; kind: ConverterKind; out_net: string; v_in: number; i_in: number; i_out: number

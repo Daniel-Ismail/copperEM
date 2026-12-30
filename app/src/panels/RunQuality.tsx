@@ -79,7 +79,7 @@ export function RunQuality() {
         )}
         <KV label="Solver">FD sheet · direct / AMG-CG</KV>
         <KV label="Tolerance">{TOLERANCE}</KV>
-        <KV label="Cu ±10 %">{band ? `${(band[0] * 1000).toFixed(1)}–${(band[1] * 1000).toFixed(1)} mV` : <span style={muted}>—</span>}</KV>
+        <KV label="Cu ±10 %">{band ? band[1] === null ? 'supply collapses at −10 %' : `${(band[0] * 1000).toFixed(1)}–${(band[1] * 1000).toFixed(1)} mV` : <span style={muted}>—</span>}</KV>
         <KV label="Validation">
           {!result && !pdn.result ? <span style={muted}>—</span>
             : unvalidated.length > 0 ? <Tag text="UNVALIDATED" /> : <span style={{ color: 'var(--ok)' }}>Validated</span>}
