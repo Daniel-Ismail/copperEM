@@ -13,6 +13,7 @@ import { Caps } from './KicadCaps'
 import { Changes, Fixes } from './KicadFixes'
 import { FindingRows, MapPicker } from './KicadMap'
 import { KicadSetup } from './KicadSetup'
+import { TracePage } from './KicadTrace'
 import { TreeResultPage, TreeSetupPage } from './KicadTree'
 
 const body = { padding: '10px 14px', borderBottom: '1px solid var(--line)', whiteSpace: 'normal' } as const
@@ -49,7 +50,10 @@ export function KicadPanel({ onRestart }: { onRestart: () => void }) {
   const drop = r?.load_total_v ? { v: Math.max(...Object.values(r.load_total_v)), total: true } : { v: r?.max_drop_v ?? 0, total: false }
   const peakF = p ? worstF(p) : 0
 
-  const [tab, setTab] = useState<'setup' | 'result'>('setup')
+  const [tab, setTab] = useState<'setup' | 'result' | 'signal'>('setup')
+  const signal = tab === 'signal'
+  // a click in KiCad calculates a trace only while its page is open
+  useEffect(() => { st().setTraceOn(signal); return () => st().setTraceOn(false) }, [signal])
   const [blocked, setBlocked] = useState<string | null>(null)
   const missing = !rail ? null : !(rail.voltage > 0) ? 'Enter the voltage.' : !rail.sinks.length ? 'Add a load and its current.' : null
   const whole = s.whole
@@ -61,8 +65,8 @@ export function KicadPanel({ onRestart }: { onRestart: () => void }) {
   const others = r && !r.tree ? set.filter(({ r: x, i }) => i !== s.active && x.sinks.length > 0 && (x.ref_net ?? 'GND') === (rail?.ref_net ?? 'GND')) : []
   const run = () => { setTab('result'); void st().runInKicad() }
   // a run started from the power tree's window ends here too
-  useEffect(() => { if (s.running) setTab('result') }, [s.running])
-  const tabButton = (id: 'setup' | 'result', text: string, badge?: ReactNode) => (
+  useEffect(() => { if (s.running && !st().traceRun.busy) setTab('result') }, [s.running])
+  const tabButton = (id: 'setup' | 'result' | 'signal', text: string, badge?: ReactNode) => (
     <button type="button" role="tab" id={`kicad-tab-${id}`} aria-controls="kicad-page" aria-selected={tab === id} onClick={() => setTab(id)} style={{
       flex: '1 1 0', height: 32, border: 0, borderBottom: `2px solid ${tab === id ? 'var(--accent)' : 'transparent'}`, background: 'transparent', cursor: 'pointer',
       color: tab === id ? 'var(--text)' : 'var(--muted)', fontWeight: 600,
@@ -85,15 +89,23 @@ export function KicadPanel({ onRestart }: { onRestart: () => void }) {
             : linked && !s.link.board ? 'Open a board in KiCad, then press the CopperEM button again.' : s.link.error ?? s.problem ?? 'Waiting for KiCad…'}
         </div>
       ) : !set.length ? (
-        <section aria-label="Rail" style={{ ...body, padding: 14 }}>
+        <>
+        <div role="tablist" aria-label="Checks" style={{ display: 'flex', padding: '0 14px', background: 'var(--panel-head)', borderBottom: '1px solid var(--line)' }}>
+          {tabButton('setup', 'Setup')}
+          {tabButton('signal', 'Signal')}
+        </div>
+        <div role="tabpanel" id="kicad-page" aria-labelledby={`kicad-tab-${signal ? 'signal' : 'setup'}`} style={{ flex: '1 1 0', minHeight: 0, overflowY: 'auto' }}>
+        {signal ? <TracePage busy={busy} linked={linked} /> : <section aria-label="Rail" style={{ ...body, padding: 14 }}>
           <div style={{ fontWeight: 600, marginBottom: 4 }}>Set up the first supply</div>
           <div style={{ ...help, marginBottom: 10 }}>CopperEM found the supplies on your board. Enter the load currents: the board file does not hold them.</div>
           <button type="button" className="btn" disabled={busy} style={{ ...primary, height: 30 }} onClick={() => st().setRailSetupOpen(true)}>Set up rails</button>
-        </section>
+        </section>}
+        </div>
+        </>
       ) : (
         <>
           <div style={{ padding: '10px 14px 0', background: 'var(--panel-head)', borderBottom: '1px solid var(--line)' }}>
-            <div style={{ display: 'flex', gap: 8 }}>
+            <div hidden={signal} style={{ display: signal ? 'none' : 'flex', gap: 8 }}>
               <select className="sel" aria-label="Rail to check" value={whole ? 'all' : usable ? s.active : ''} disabled={busy} style={{ flex: '1 1 0', minWidth: 0, height: 26 }}
                 onChange={(e) => { const all = e.target.value === 'all'; st().setKicadWhole(all); if (!all) st().setActiveRail(Number(e.target.value)) }}>
                 <option value="all">All rails on one ground</option>
@@ -102,12 +114,14 @@ export function KicadPanel({ onRestart }: { onRestart: () => void }) {
               </select>
               <button type="button" className="btn" disabled={busy} title="Add another supply of this board" onClick={() => st().setRailSetupOpen(true)}>Add rail…</button>
             </div>
-            <div role="tablist" aria-label="Power check" style={{ display: 'flex', marginTop: 6 }}>
+            <div role="tablist" aria-label="Checks" style={{ display: 'flex', marginTop: signal ? 0 : 6 }}>
               {tabButton('setup', 'Setup')}
               {tabButton('result', 'Result', !whole && verdict && <span aria-hidden="true" style={{ display: 'inline-block', width: 7, height: 7, marginLeft: 7, borderRadius: 4, background: stale ? 'var(--warn)' : colour(verdict.status) }} />)}
+              {tabButton('signal', 'Signal')}
             </div>
           </div>
           <div role="tabpanel" id="kicad-page" aria-labelledby={`kicad-tab-${tab}`} style={{ flex: '1 1 0', minHeight: 0, overflowY: 'auto' }}>
+            {signal && <TracePage busy={busy} linked={linked} />}
             {/* kept mounted: a value typed wrongly stays, and keeps blocking Run, behind the Result page */}
             {whole && <div hidden={tab !== 'setup'}><TreeSetupPage busy={busy} onBlocked={setTreeBlocked} /></div>}
             {whole && tab === 'result' && <TreeResultPage busy={busy} linked={linked} />}
@@ -155,13 +169,13 @@ export function KicadPanel({ onRestart }: { onRestart: () => void }) {
               </>
             )}
           </div>
-          <footer style={{ padding: '10px 14px 12px', borderTop: '1px solid var(--line)', background: 'var(--panel-head)' }}>
+          {!signal && <footer style={{ padding: '10px 14px 12px', borderTop: '1px solid var(--line)', background: 'var(--panel-head)' }}>
             {s.problem && !busy && <div role="alert" style={{ ...help, color: 'var(--fail-text)', marginBottom: 8 }}>{s.problem}</div>}
             {why && ready && <div role="status" aria-label="Before you can run" style={{ ...help, color: 'var(--warn)', marginBottom: 8 }}>{why}</div>}
             <button type="button" className="btn" disabled={!go || !ready} style={{ ...(go && ready ? primary : {}), width: '100%', height: 32, fontWeight: 600 }} onClick={run}>
               {busy ? (s.phase === 'pdn' ? 'Solving impedance…' : s.phase === 'dc' ? 'Solving voltage drop…' : 'Reading the board…') : 'Run on this layout'}
             </button>
-          </footer>
+          </footer>}
         </>
       )}
     </main>

@@ -8,6 +8,7 @@ that sends none.
                                   stdin closes, then stop it
   selection <socket>              KiCad's selection: {"items": [{"uuid", "kind", "ref"?}]}
   select-footprint <socket> <ref> clear KiCad's selection and select footprint <ref>: {"uuid"}
+  select-track <socket> <net>     clear KiCad's selection and select the longest track of <net>, as a click does: {"uuid"}
   move-track <socket> [<dx_mm>]   move KiCad's first track by dx_mm (default 0.1) in x, an edit only this rig makes:
                                   {"uuid", "dx_mm"}
   maps <socket>                   CopperEM's view of the board: {"images", "visible", "layers"} (the reference images on
@@ -79,6 +80,19 @@ def cmd_select_footprint(socket: str, ref: str) -> None:
     _out({"uuid": fp.id.value})
 
 
+def cmd_select_track(socket: str, net: str) -> None:
+    from kipy.board_types import Track
+
+    board = _board(socket)
+    tracks = [t for t in board.get_tracks() if isinstance(t, Track) and t.net.name == net]
+    if not tracks:
+        sys.exit(f"no track of {net} on KiCad's board")
+    track = max(tracks, key=lambda t: t.length())
+    board.clear_selection()
+    board.add_to_selection([track])
+    _out({"uuid": track.id.value})
+
+
 def cmd_move_track(socket: str, dx_mm: str = "0.1") -> None:
     from kipy.board_types import Track
     from kipy.geometry import Vector2
@@ -106,6 +120,7 @@ def cmd_screenshot(display: str, png: str) -> None:
 
 
 COMMANDS = {"rig": cmd_rig, "selection": cmd_selection, "select-footprint": cmd_select_footprint,
+            "select-track": cmd_select_track,
             "move-track": cmd_move_track, "maps": cmd_maps, "screenshot": cmd_screenshot}
 
 if __name__ == "__main__":

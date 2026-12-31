@@ -4,7 +4,7 @@ import { eng } from '../format'
 import { isShare, mapId, mapLayers, mapOf, ofTree, type MapKind } from '../link/kicadItems'
 import { signoffPdn } from '../store/fullwave'
 import { useApp, useAppStore } from '../store/context'
-import { PLANE_Z, worstF } from '../store/store'
+import { PLANE_Z, TRACE_MAP, worstF } from '../store/store'
 
 const body = { padding: '10px 14px', borderBottom: '1px solid var(--line)', whiteSpace: 'normal' } as const
 const help = { color: 'var(--muted)', fontSize: 11, lineHeight: '15px', whiteSpace: 'normal' } as const
@@ -17,7 +17,7 @@ export function MapPicker({ busy, linked, stale, whole }: { busy: boolean; linke
   const s = useApp(useShallow((a) => ({ map: a.kicadMap, cursorF: a.cursorF, dc: a.dc.result, tree: a.treeRun.result, geometry: a.geometry })))
   const pdn = useApp(signoffPdn)
   const p = !whole && pdn.forGeometry === s.geometry ? pdn.result : undefined
-  const id = s.map.layer !== null && (whole ? ofTree(s.map.layer) : !ofTree(s.map.layer)) ? s.map.layer : null
+  const id = s.map.layer !== null && s.map.layer !== TRACE_MAP && (whole ? ofTree(s.map.layer) : !ofTree(s.map.layer)) ? s.map.layer : null
   const share = (title: string, kind: MapKind, list: LayerPeak[] | undefined) => (list?.length
     ? { title, options: list.map((l) => ({ id: mapId(kind, l.layer), text: `${title} · ${l.layer} · ${percent(l.max_share)}` })) } : null)
   const ground = s.dc?.return?.net ?? s.tree?.tree.ground ?? 'GND'

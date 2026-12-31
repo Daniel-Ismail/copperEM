@@ -4,7 +4,7 @@ import { decodeDcResult, decodeF32, type DcResult, type GndCombined, type Scene3
 import type {
   CapResult, Finding, FixResult,
   BoardInfo, ClassifiedNet, DcProgress, EffectivenessRow, LayerGeometry, LiveProvenance, LogLine, NetClass,
-  PdnProgress, PdnResult, PdnPort, PlaneMapWire, PowerTree, Rail, RailSuggestions, SiSpec, SiSuggestion, TreeCheck, TreeProgress, TreeProposal, TreeResult, View3dWire, Warning,
+  PdnProgress, PdnResult, PdnPort, PlaneMapWire, PowerTree, Rail, RailSuggestions, SiSpec, SiSuggestion, TreeCheck, TreeProgress, TreeProposal, TreeResult, View3dWire, Warning, SiProgress, TraceResult,
 } from '../engine/types'
 import { pdnModel } from '../engine/types'
 import { eng } from '../format'
@@ -21,7 +21,7 @@ import { mark3d } from '../view3d/perf'
 import { LinkClient, LinkError, REFILL_TIMEOUT_MS, SNAPSHOT_TIMEOUT_MS } from '../link/client'
 import { samePath } from '../link/paths'
 import type { LinkSlice, LinkSelectionNote } from '../link/types'
-import { closeUp, currentFindings, fixOutlines, isShare, kicadLayerMapOf, kicadMapOf, kicadPlaneMapOf, mapId, mapLayers, mapOf, markersOf, ofTree, topVias } from '../link/kicadItems'
+import { closeUp, currentFindings, fixOutlines, isShare, kicadLayerMapOf, kicadMapOf, kicadPlaneMapOf, kicadTraceMapOf, mapId, mapLayers, mapOf, markersOf, ofTree, topVias } from '../link/kicadItems'
 import { emptyRequest, emptySelection, fromKicad, indexFor, sameSelection, toKicad } from '../link/crossprobe'
 
 export type { DcResult, Scene3D }
@@ -292,6 +292,15 @@ export interface AppState extends FullwaveActions {
   showCap(id: string): Promise<void>
   /** The current map of the suggestion's layer in KiCad, with its new vias and copper outlined. */
   showFix(id: string): Promise<void>
+  /** The trace last clicked in KiCad, and whether the small window's Signal page is open: only then a click calculates it. */
+  tracePick: TracePick | null
+  traceOn: boolean
+  setTraceOn(on: boolean): void
+  traceRun: TraceRunState
+  /** Calculates the trace last clicked, on KiCad's board as it is now. A newer click replaces it. */
+  checkTrace(): Promise<void>
+  /** The calculated trace in KiCad, dark red where its reference plane is missing; `at`: a close-up of that break. */
+  showTrace(at?: number): Promise<void>
   /** The runs of the small window, for the comparison before and after a change. */
   runHistory: RunHistory
   keepRun(of: string, on: boolean): void
@@ -393,9 +402,9 @@ export interface AppState extends FullwaveActions {
   runAll(): Promise<void>
   /**
    * Solve live board: snapshot KiCad's open board through the link, open the snapshot as a live board and run all for the
-   * active rail. Any failure logs one error line and leaves the open board and its results as they were.
+   * active rail (or the power tree; `board`: solve nothing). Any failure logs one error line and leaves the open board and its results as they were.
    */
-  solveLive(what?: 'rail' | 'tree'): Promise<void>
+  solveLive(what?: 'rail' | 'tree' | 'board'): Promise<void>
   /** The run, export or reload in progress, if any; a run, export or reload asked for meanwhile does nothing. */
   running: null | 'dc' | 'pdn' | 'si' | 'all' | 'report' | 'reload' | 'compare' | 'live'
   /** The step executing inside `running`: the DC solve, the PDN sweep, writing the report or the switches' comparison. */
@@ -465,6 +474,23 @@ export interface AppState extends FullwaveActions {
   /** Append a line to the solver log (for callers outside the store, such as a failed engine start). */
   logLine(level: LogLine['level'], text: string): void
 }
+
+/** A net clicked in KiCad; `item`: the uuid of the one track or arc clicked, '' for a via or several items. */
+export interface TracePick { net: string; item: string }
+export interface TraceRunState {
+  busy: boolean; pick?: TracePick; progress?: SiProgress; result?: TraceResult; error?: string
+  /** what the result belongs to */
+  forGeometry?: AppState['geometry']; forSi?: SiSpec; forOverrides?: Record<string, NetClass>
+  live?: LiveProvenance; stale?: boolean
+}
+/** The board, the signal settings or the net classes changed since the trace was calculated. */
+export const traceStale = (s: Pick<AppState, 'traceRun' | 'geometry' | 'project'>): boolean => {
+  const t = s.traceRun
+  return !!t.result && (!!t.live?.stale || t.forGeometry !== s.geometry || t.forSi !== s.project?.si || t.forOverrides !== s.project?.overrides)
+}
+/** `kicadMap.layer` for the clicked trace (no copper layer has this name). */
+export const TRACE_MAP = '|trace|'
+const BREAK_MM = 2 // half the side of a break's close-up
 
 export type AppStore = StoreApi<AppState>
 
@@ -628,6 +654,7 @@ export function worstF(r: Pick<PdnResult, 'f' | 'z' | 'f_max'>): number {
   r.f.forEach((f, i) => { if (f <= r.f_max && r.z[i] > r.z[k]) k = i })
   return r.f[k]
 }
+const TRACE_STALE = 'The board or the settings changed, so the drawing was removed. Calculate the trace again.'
 const MAP_STALE = 'The board or the rail changed since the last run, so the map was removed. Run again.'
 
 export function createAppStore(initialClient: EngineClient, platform: Platform): AppStore {
@@ -765,7 +792,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
     const liveStale = <T extends { live?: LiveProvenance }>(x: T): T => (x.live && !x.live.stale ? { ...x, live: { ...x.live, stale: true } } : x)
     /** `a` (every result stale) with the live provenance of every result stale too: none of them was solved on the board now open. */
     const liveAllStale = (s: AppState, a: ReturnType<typeof allStale>) => ({
-      ...a, dc: liveStale(a.dc), pdn: liveStale(a.pdn), siRun: liveStale(a.siRun), railResults: a.railResults.map(e => e && { dc: liveStale(e.dc), pdn: liveStale(e.pdn) }),
+      ...a, dc: liveStale(a.dc), pdn: liveStale(a.pdn), siRun: liveStale(a.siRun), traceRun: liveStale(s.traceRun), railResults: a.railResults.map(e => e && { dc: liveStale(e.dc), pdn: liveStale(e.pdn) }),
     })
     const fw = createFullwaveActions({
       get, set: f => set(f), client: () => client, epoch: () => epoch, call, log, retired: c => retired.has(c), askOpenEms: () => platform.openFileDialog('openems'),
@@ -810,7 +837,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       set({
         geometry: {}, classes: [], classifying: false, buses: [], selection: EMPTY_SELECTION, probes: [], camera: null, activeRail: 0, railResults: [],
         running: null, phase: null, dc: { stale: false }, pdn: { stale: false }, fullwave: freshFullwave(get().fullwave), planemap: undefined, planemapError: undefined, cursorF: undefined, pdnPort: null, staleBanner: false, staleReason: 'edit',
-        cursor: null, switchCompare: {}, stackupDiffers: false, treeRun: { stale: false }, treeOpen: false, siRun: { stale: false }, siOpen: false, siPick: null,
+        cursor: null, switchCompare: {}, stackupDiffers: false, treeRun: { stale: false }, treeOpen: false, siRun: { stale: false }, siOpen: false, siPick: null, traceRun: { busy: false }, tracePick: null,
       })
     }
 
@@ -1191,7 +1218,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
     republishLink = publishLink
     const setRaw = (r: RawLink) => { raw = r; publishLink() }
     // ---- live boards: staleness by hash polling and by link state ---------------------------------------------------------
-    const allResults = (s: AppState) => [s.dc, s.pdn, ...s.railResults.flatMap(e => (e ? [e.dc, e.pdn] : []))]
+    const allResults = (s: AppState): { live?: LiveProvenance; stale?: boolean }[] => [s.dc, s.pdn, s.traceRun, ...s.railResults.flatMap(e => (e ? [e.dc, e.pdn] : []))]
     const unstaleLive = (s: AppState) => allResults(s).flatMap(x => (x.live && !x.live.stale ? [x.live] : []))
     /** The live results worth polling for: not stale for any reason (an edit or the board file makes them STALE, which is final too). */
     const currentLive = (s: AppState) => allResults(s).flatMap(x => (x.live && !x.live.stale && !x.stale ? [x.live] : []))
@@ -1199,7 +1226,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
     const markLiveStale = () => {
       liveStaleFlag = true
       if (unstaleLive(get()).length === 0) return
-      set(s => ({ dc: liveStale(s.dc), pdn: liveStale(s.pdn), railResults: s.railResults.map(e => e && { dc: liveStale(e.dc), pdn: liveStale(e.pdn) }) }))
+      set(s => ({ dc: liveStale(s.dc), pdn: liveStale(s.pdn), traceRun: liveStale(s.traceRun), railResults: s.railResults.map(e => e && { dc: liveStale(e.dc), pdn: liveStale(e.pdn) }) }))
     }
     const hashTick = () => {
       const c = linkClient
@@ -1218,7 +1245,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
     }
     liveHook = (s, prev) => {
       if (s.link.state !== prev.link.state && s.link.state !== 'linked') markLiveStale()
-      if (s.link !== prev.link || s.dc !== prev.dc || s.pdn !== prev.pdn || s.railResults !== prev.railResults) syncHash()
+      if (s.link !== prev.link || s.dc !== prev.dc || s.pdn !== prev.pdn || s.railResults !== prev.railResults || s.traceRun !== prev.traceRun) syncHash()
     }
 
     // ---- cross-probe: app selection -> KiCad (debounced), KiCad selection -> app --------------------------------------
@@ -1258,7 +1285,17 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       cpTimer = setTimeout(cpSend, CROSSPROBE_DEBOUNCE_MS)
     }
     const onKicadSelection = (c: LinkClient, n: LinkSelectionNote) => {
-      if (linkClient !== c || !cpActive() || !n.items.length) return
+      if (linkClient !== c || !n.items.length) return
+      const traces = n.items.filter(i => i.net && (i.kind === 'track' || i.kind === 'arc' || i.kind === 'via'))
+      const own = cpLastReq?.size === n.items.length && n.items.every(i => cpLastReq!.has(i.uuid)) // selected by the app
+      if (traces.length && !own) {
+        const pick = { net: traces[0].net!, item: traces.length === 1 && traces[0].kind !== 'via' ? traces[0].uuid : '' }
+        if (!same(get().tracePick, pick) || traceStale(get()) || get().traceRun.error) {
+          set({ tracePick: pick })
+          if (get().traceOn) void get().checkTrace()
+        }
+      }
+      if (!cpActive()) return
       const sel = fromKicad(n.items, cpIndex())
       if (emptySelection(sel)) return // nothing the app knows
       if (cpLastSent && sameSelection(sel, cpLastSent)) return // KiCad showing what the app sent
@@ -1318,6 +1355,17 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
     // ---- actions on KiCad: each only from a user's button or menu item ------------------------------------------------
     const kicadReady = (): LinkClient | null => (get().link.state === 'linked' ? linkClient : null)
     /** Works out suggestions for the job `forJob` (`fix.*` or `cap.*`) into `slot`. They are dropped when another job is asked for. */
+    let traceSeq = 0 // the newest trace asked for: an older one's answer is dropped
+    let reading: Promise<boolean> | null = null
+    /** KiCad's board as it is now is the open one, read again only when it changed. False when it could not be read. */
+    const freshBoard = (): Promise<boolean> => (reading ??= (async () => {
+      const c = linkClient, current = () => { const p = get().project; return p?.board.live ? p.board.sha256 : undefined }
+      if (!c || get().link.state !== 'linked') return false
+      if (current() && !liveStaleFlag && (await c.boardHash()).sha256 === current()) return true
+      const before = get().project?.board
+      await get().solveLive('board')
+      return !!current() && !liveStaleFlag && get().project!.board !== before
+    })().finally(() => { reading = null }))
     const advise = async (slot: 'fixRun' | 'capRun', kind: 'fix' | 'cap', forJob: string | undefined, failed: string) => {
       const my = epoch, c = client, put = (v: AdviceState<unknown>) => set({ [slot]: v } as Partial<AppState>)
       if (!forJob || get().fixRun.busy || get().capRun.busy || get().running) return
@@ -2226,6 +2274,60 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         if (!f || s.fixRun.forJob !== s.fixTarget()) return
         await s.showKicadMap(mapId(s.kicadWhole ? 'tree' : f.net === rail()?.net ? 'current' : 'return', f.layers[0]), id)
       },
+      tracePick: null,
+      traceOn: false,
+      setTraceOn(on) {
+        if (get().traceOn === on) return
+        set({ traceOn: on })
+        const { tracePick, traceRun } = get()
+        if (on && tracePick && !same(traceRun.pick, tracePick)) void get().checkTrace()
+      },
+      traceRun: { busy: false },
+      async checkTrace() {
+        const pick = get().tracePick ?? get().traceRun.pick, seq = ++traceSeq, last = () => seq === traceSeq
+        if (!pick) return
+        if (get().kicadMap.layer === TRACE_MAP) await get().clearKicadMap() // it belongs to the trace before
+        if (!last()) return
+        if (get().running && !reading) { set({ traceRun: { busy: false, pick, error: 'A run is in progress. Calculate this trace when it is done.' } }); return }
+        set({ traceRun: { busy: true, pick } })
+        let off: (() => void) | undefined
+        try {
+          if (!await freshBoard()) throw new Error('KiCad\u2019s board could not be read')
+          const p = get().project, my = epoch, c = client, mine = () => last() && my === epoch
+          if (!last() || !p) return
+          let id: string | undefined
+          off = c.onNotify('si.progress', pr => { if (mine() && pr.job_id === id) set(s => ({ traceRun: { ...s.traceRun, progress: pr } })) })
+          const live = liveOf(p), geometry = get().geometry
+          id = (await call(() => c.call('si.trace', { board_id: p.board.board_id, ...pick, ...(p.si ? { si: p.si } : {}), overrides: p.overrides, ...ncArg(p.board.board_id) }))).job_id
+          const result = await call(() => c.call('si.trace_result', { job_id: id! }))
+          if (!mine()) return
+          // the board can have changed in KiCad while it was calculated
+          const now = live && (liveStaleFlag || get().link.state !== 'linked') ? { ...live, stale: true } : live
+          set({ traceRun: { busy: false, pick, result, live: now, forGeometry: geometry, forSi: p.si, forOverrides: p.overrides } })
+        } catch (e) {
+          if (last()) set({ traceRun: { busy: false, pick, error: msg(e) } })
+        } finally {
+          off?.()
+          if (last() && get().traceRun.busy) set({ traceRun: { busy: false, pick, error: 'The board was opened again meanwhile. Calculate the trace again.' } })
+        }
+      },
+      async showTrace(at) {
+        const c = kicadReady(), st = get(), run = st.traceRun, r = run.result
+        if (!c || !r || !run.live || traceStale(st)) return
+        const seq = ++mapSeq, fix = at === undefined ? undefined : `break ${at}`
+        try {
+          const whole = kicadTraceMapOf(r, run.live.sha256), near = whole && at !== undefined ? closeUp(whole, r.breaks[at].at_mm, BREAK_MM) : whole
+          if (!near) return
+          const { shown } = await c.showMap({ ...near, ...(at === undefined ? {} : { rings_mm: [] }), zoom: true }) // close up a ring would cover the trace
+          if (seq !== mapSeq) return
+          if (!shown) { markLiveStale(); await get().clearKicadMap(TRACE_STALE); return }
+          set({ kicadMap: { layer: TRACE_MAP, note: null, top: 1, ...(fix ? { fix } : {}) } })
+          if (get().traceRun.result !== r || traceStale(get())) await get().clearKicadMap(TRACE_STALE)
+        } catch (e) {
+          log('error', `The trace was not drawn in KiCad: ${msg(e)}`)
+          if (seq === mapSeq) set(s => ({ kicadMap: { ...s.kicadMap, note: `The trace was not drawn in KiCad: ${msg(e)}` } }))
+        }
+      },
       async showKicadMap(layer, fix) {
         const c = kicadReady(), st = get(), { dc, pdn, geometry, project: p, treeRun } = st
         const closest = [...(treeRun.result?.layers ?? [])].sort((a, b) => b.max_share - a.max_share)[0]
@@ -2326,6 +2428,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
           }
           const p = get().project
           if (!p || p.boardPath !== snap.path) return // overtaken by another open
+          if (what === 'board') { log('info', `Read live board ${snap.sha256.slice(0, 12)}`); return }
           log('info', `Solving live board ${snap.sha256.slice(0, 12)} (snapshot ${snap.path})`)
           if (what === 'tree') { set({ running: null, phase: null }); await get().runTree(); return }
           if (!rail()?.net) { log('info', 'Live board open: choose the rail net, then Run all'); return }
@@ -2427,7 +2530,13 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
     crossProbeHook(s, prev)
     liveHook(s, prev)
     // a map never outlives the result it shows: an edit, a changed board or another rail takes it off the layout
-    const id = s.kicadMap.layer, z = id === PLANE_Z, of = (x: AppState) => (z ? x.pdn : id !== null && ofTree(id) ? treeDc(x) : x.dc)
+    const id = s.kicadMap.layer, z = id === PLANE_Z
+    if (id === TRACE_MAP) {
+      if (s.traceRun !== prev.traceRun || s.geometry !== prev.geometry || s.project !== prev.project) { if (!s.traceRun.result || traceStale(s)) void s.clearKicadMap(TRACE_STALE) }
+      syncHook(s, prev)
+      return
+    }
+    const of = (x: AppState) => (z ? x.pdn : id !== null && ofTree(id) ? treeDc(x) : x.dc)
     const now = of(s), was = of(prev)
     if (id !== null && now !== was && (now?.result !== was?.result || now?.stale || now?.live?.stale)) {
       void s.clearKicadMap(now?.stale || now?.live?.stale ? MAP_STALE : undefined)

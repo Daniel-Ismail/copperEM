@@ -73,9 +73,10 @@ from .power.findings import outcome_dict, tree_dict
 from .io.kicad_pro import net_classes
 from .si.judge import judge
 from .si.report import now, overall, render_si_report, save_signals, si_dict
-from .si.run import check_si, run_si
+from .si.run import check_si, read_copper, run_si
 from .si.spec import SiError
 from .si.suggest import suggest_si
+from .si.trace import answer, question
 from .project import (ProjectError, RailSpec, board_ref, load_project, parse_si, parse_tree, project_to_dict, rail_spec_from_dict,
                       save_project)
 from .dc.combined import combine_returns, compact
@@ -329,6 +330,8 @@ class Server(Endpoint):
         self.tree_jobs: dict[str, Future] = {}
         self.tree_board: dict[str, str] = {}  # tree job -> its board
         self.tree_of: dict[str, str] = {}  # DC job -> the tree job it belongs to
+        self.trace_job: tuple[str, _SiJob] | None = None  # the trace clicked last
+        self.si_copper: tuple | None = None  # (what it is of, read_copper) of the board a trace was clicked on last
         self.si_jobs: OrderedDict[str, _SiJob] = OrderedDict()  # the latest finished one of each open board, and any running
         # PDN jobs (pdn.start), kept as the DC jobs are (KEEP_RESULTS) but apart from them; evicted ids in pdn_gone
         self.pdn_jobs: OrderedDict[str, Future] = OrderedDict()  # least recently finished or fetched first
@@ -410,6 +413,8 @@ class Server(Endpoint):
             closed = self.boards.pop(bid, None) is not None
             if closed:
                 self.closed.add(bid)
+                if self.si_copper and self.si_copper[0][0] == bid:
+                    self.si_copper = None
             for key in [k for k in self.returns if k[0] == bid]:
                 del self.returns[key]
         return {"closed": closed}
@@ -859,6 +864,51 @@ class Server(Endpoint):
             job.future = self.job_pool.submit(work)
         job.future.add_done_callback(lambda _: self._keep_latest_si(job_id))
         return {"job_id": job_id}
+
+    def m_si_trace(self, params: dict) -> dict:
+        """Calculate the signal of one net, as clicked in KiCad. It replaces the one before, which is stopped if it still runs."""
+        b, net, item = self.board(params), _need(params, "net"), params.get("item") or ""
+        overrides, classes = params.get("overrides") or {}, self._classes(b, params)
+        q = question(b, net, parse_si(params["si"]) if params.get("si") else None, overrides, classes)
+        job_id, board_id = uuid.uuid4().hex[:12], params["board_id"]
+        job = _SiJob(board_id, threading.Event(), (q, overrides, classes))
+
+        def progress(p: dict) -> None:
+            if job.cancel.is_set():
+                raise RpcError(SI_CANCELLED, "cancelled")
+            self.notify("si.progress", {"job_id": job_id, **p})
+
+        def copper(refs: list[str]) -> tuple:
+            key = (board_id, tuple(refs), q.spec.etch_um, q.spec.mask_eps_r)
+            kept = self.si_copper
+            if kept is None or kept[0] != key:
+                kept = key, read_copper(b, refs, q.spec)
+                with self.boards_lock:
+                    if board_id in self.boards:
+                        self.si_copper = kept
+            return kept[1]
+
+        def work() -> dict:
+            progress({"step": "copper", "done": 0, "total": 1})
+            d, findings = answer(b, q, run_si(b, q.spec, overrides, classes, progress, copper), item)
+            return {**d, "findings": [_add_items(b, f.to_dict()) for f in findings]}
+
+        with self.jobs_lock:
+            if self.trace_job:
+                self.trace_job[1].cancel.set()
+                self.gone[self.trace_job[0]] = ""
+            self.trace_job = job_id, job
+            job.future = self.job_pool.submit(work)
+        return {"job_id": job_id}
+
+    def m_si_trace_result(self, params: dict) -> dict:
+        job_id = _need(params, "job_id")
+        with self.jobs_lock:
+            kept, gone = self.trace_job, job_id in self.gone
+        if kept is None or kept[0] != job_id:
+            raise RpcError(SI_CANCELLED, "another trace was asked for") if gone \
+                else RpcError(INVALID_PARAMS, f"unknown job_id {job_id!r}")
+        return kept[1].future.result()
 
     def _keep_latest_si(self, job_id: str) -> None:
         """After a run that worked: drop the finished runs of this board, and of closed boards, before it."""

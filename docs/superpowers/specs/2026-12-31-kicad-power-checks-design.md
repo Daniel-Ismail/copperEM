@@ -10,7 +10,7 @@ edits copper. It stays a small window on top of KiCad: KiCad 10 has no docked pa
 | 3 | Fix suggestions with the new drop calculated | second |
 | 4 | Before and after | second |
 | 5 | Capacitor placement help | third |
-| 6 | Basic SI on the layout | after the basic SI solver is on main |
+| 6 | Basic SI on the layout | with the basic SI solver (pull request 23) |
 
 ## 1. Power tree and shared ground
 
@@ -72,6 +72,11 @@ how much the distance, and for the worst ones the peak impedance with the capaci
 ## 6. Basic SI on the layout
 
 Click a trace in KiCad: impedance, delay and a broken reference plane, from the basic SI solver.
+
+A third page of the small window, **Signal**, which needs no rail. A click counts only while that page is open, so selecting copper
+for other work starts nothing. The board is read again only when KiCad's board changed. The copper read for one trace is kept for
+the next. Of several clicks the last one wins. A net without a target is shown and never judged; a pair is taken from the two names
+and said to be. The drawing marks the breaks and not the impedance: a colour scale of ohms invites a verdict that no target backs.
 
 ## Rules for all six
 

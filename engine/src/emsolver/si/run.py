@@ -185,8 +185,15 @@ def _chains(board: Board, spec: SiSpec) -> list[tuple[str, ...]]:
     return out
 
 
+def read_copper(board: Board, refs: list[str], spec: SiSpec) -> tuple[Cutter, _TrackIndex]:
+    """The board's copper as run_si cuts it: the slow part of a run of one signal, and the same for every signal."""
+    return Cutter(board, refs, spec.etch_um * 1e-6, spec.mask_eps_r), _TrackIndex(board, set(refs))
+
+
 def run_si(board: Board, spec: SiSpec, overrides: dict | None = None, netclasses: dict | None = None,
-           progress: Callable[[dict], None] | None = None) -> SiResult:
+           progress: Callable[[dict], None] | None = None,
+           copper: Callable[[list[str]], tuple[Cutter, _TrackIndex]] | None = None) -> SiResult:
+    """copper: gives read_copper(board, refs, spec) for the reference nets, when it is kept from a run before."""
     check_si(board, spec)
     report = progress or (lambda p: None)
     refs = reference_nets(board, overrides, netclasses)
@@ -194,8 +201,7 @@ def run_si(board: Board, spec: SiSpec, overrides: dict | None = None, netclasses
     if bad:
         raise SiError(f"{bad[0]} is a ground or supply net: it cannot be a signal here")
     report({"step": "copper", "done": 0, "total": 1})
-    cutter = Cutter(board, refs, spec.etch_um * 1e-6, spec.mask_eps_r)
-    tracks = _TrackIndex(board, set(refs))
+    cutter, tracks = copper(refs) if copper else read_copper(board, refs, spec)
     chains = _chains(board, spec)
     chain = {n: c for c in chains for n in c}
     mate: dict[str, set[str]] = {}  # a net -> the nets of its pair's other half, those behind series parts too

@@ -287,6 +287,23 @@ export interface SiResult {
   unused_accepted: { net: string; layer: string; x_mm: number; y_mm: number }[]
   warnings: Warning[]
 }
+/** `si.trace_result`: the signal of one net as clicked in KiCad. Without a target of the project (`by` not 'target') nothing is judged. */
+export interface TraceResult {
+  net: string; nets: string[]; kind: 'single' | 'diff'; by: 'target' | 'name' | ''
+  target: { label: string; ohm: number; tol_pct: number; confirmed: boolean; status: SiStatus; inside: boolean | null } | null
+  z_min: number | null; z_max: number | null; z_mean: number | null
+  /** the clicked track or arc itself; null for a via or a whole net */
+  here: { layer: string; width_mm: number; length_mm: number; z_min: number | null; z_max: number | null; delay_ps: number; broken_mm: number } | null
+  layers: { layer: string; length_mm: number; z_min: number | null; z_max: number | null; planes: string[] }[]
+  /** from the start pad to the farthest one */
+  path: { from: string; to: string; delay_ps: number; length_mm: number } | null
+  skew_ps: number | null; skew_limit_ps: number | null
+  breaks: { net: string; layer: string; at_mm: [number, number]; length_mm: number; accepted: string | null }[]
+  held: string[]; findings: Finding[]
+  /** `[x0, y0, x1, y1, width, layer, broken]` in mm; layer: an index into `board_layers` */
+  drawing: [number, number, number, number, number, number, number][]
+  board_layers: string[]
+}
 export interface SiProgress { job_id: string; step: 'copper' | 'cuts' | 'fields' | 'spread'; done: number; total: number }
 
 // ---- the power tree (docs/rpc.md "Power tree") ----
@@ -864,6 +881,11 @@ export interface Methods {
   }
   'si.cancel': { params: { job_id: string }; result: { cancelled: boolean } }
   'si.result': { params: { job_id: string }; result: SiResult }
+  'si.trace': {
+    params: { board_id: string; net: string; item?: string; si?: SiSpec; overrides?: Record<string, NetClass>; netclasses?: Record<string, string> }
+    result: { job_id: string }
+  }
+  'si.trace_result': { params: { job_id: string }; result: TraceResult }
   'si.report': { params: { job_id: string; path: string; project_name?: string; data?: boolean }; result: { path: string; verdict: Verdict; data: string | null } }
   'board.compare_stackup': { params: { board_id: string; stackup: LinkStackupLayer[] }; result: StackupCompare }
   /** `transient`: the result is for one `dc.result` only and is kept nowhere (docs/rpc.md) */

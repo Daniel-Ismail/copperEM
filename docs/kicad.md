@@ -89,6 +89,26 @@ modified while a map is on it. Press Clear before you close the window; a map le
 
 **Full window** opens the whole workbench with the same board and results.
 
+## Check a trace on the layout
+
+Open the **Signal** page of the small window and click a trace in KiCad. No setup is needed. CopperEM reads the board as it is now,
+saved or not, and shows:
+
+- **Impedance** of the clicked track, and the range over the whole net. A net whose name has a partner (`_P`/`_N`, `+`/`-`, `DP`/`DM`)
+  is calculated as a differential pair, and the window says so.
+- **Delay** of the clicked track, and from pin to pin when tracks join two parts. For a pair, also the difference between its halves.
+- **Reference plane**: every stretch where the copper the return current runs in is missing. Click one for a close-up, or press **Show
+  the whole trace**: blue where the plane is there, dark red where it is missing. **Clear** removes the drawing and brings the copper
+  layers back. The return current of a fast signal runs straight under the trace. Where the plane is missing it has to go around, which
+  adds inductance, crosstalk and radiation.
+
+Without a target the values are shown and not judged: CopperEM does not guess the impedance you want. Set targets in the full window
+under **Set up signal integrity**, and the Signal page holds the trace against them. A live board is never signed off: save it and run
+the signal integrity check on the file for that.
+
+The first trace on a large board takes about 20 s, most of it to read the board and its copper. The next ones take a few seconds until
+the board changes. Losses, crosstalk, connectors and the shape of bends and vias are not in the calculation.
+
 ## Open in CopperEM
 
 Press **Open in CopperEM** in KiCad's PCB Editor (the button of the small window above; **Full window** shows the workbench):
