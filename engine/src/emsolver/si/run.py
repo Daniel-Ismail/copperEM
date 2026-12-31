@@ -86,6 +86,7 @@ class Travel:
     path: Path
     delay: float  # s, package included
     package: float  # s of it inside packages
+    die_length: float  # m of package length KiCad has on its two pads; not in path.length
     by_layer: dict[str, float]  # m on each layer
     via_length: float
 
@@ -174,14 +175,15 @@ def run_si(board: Board, spec: SiSpec, overrides: dict | None = None, netclasses
         raise SiError(f"{bad[0]} is a ground or supply net: it cannot be a signal here")
     report({"step": "copper", "done": 0, "total": 1})
     cutter = Cutter(board, refs, spec.etch_um * 1e-6, spec.mask_eps_r)
-    mate = {}
-    for x in (*spec.targets, *spec.groups):
-        for m in x.members():
-            if len(m) == 2:
-                mate.setdefault(m[0], m[1])
-                mate.setdefault(m[1], m[0])
     tracks = _TrackIndex(board, set(refs))
     chains = _chains(board, spec)
+    chain = {n: c for c in chains for n in c}
+    mate: dict[str, set[str]] = {}  # a net -> the nets of its pair's other half, those behind series parts too
+    for x in (*spec.targets, *spec.groups):
+        for m in x.members():
+            for a, b in (m, m[::-1]) if len(m) == 2 else ():
+                for n in chain[a]:
+                    mate.setdefault(n, set()).update(chain[b])
     signals, wanted = [], {}  # section -> index
     samples: dict[tuple[str, str], tuple] = {}  # (net, layer) -> its most common cut, for the fab variation
     for k, nets in enumerate(chains):
@@ -314,7 +316,7 @@ def _pieces(board, cutter: Cutter, tracks: _TrackIndex, g: Graph, nets, mate, wa
                           bool(inside[q]), refs=refs[q], broken=bool(broken[q]))
             cut = [lay[q] for lay in across]
             if not piece.in_pad:
-                partner, beside, folded = _company(side[q], net, w, mate.get(net), float(usual[q]))
+                partner, beside, folded = _company(side[q], net, w, mate.get(net, set()), float(usual[q]))
                 piece = replace(piece, coupled=partner is not None, beside=beside, folded=folded)
                 if any(cut):
                     s, own_k = cutter.section(i, cut, w, partner)
@@ -326,7 +328,7 @@ def _pieces(board, cutter: Cutter, tracks: _TrackIndex, g: Graph, nets, mate, wa
     return out, cuts
 
 
-def _company(side, net: str, w: float, mate: str | None, h: float):
+def _company(side, net: str, w: float, mate: set[str], h: float):
     """(the pair's other half (offset, width) or None, the nearest other signal within a trace width (net, gap) or None,
     whether the net runs beside itself)."""
     partner, beside, folded = None, None, False
@@ -335,7 +337,7 @@ def _company(side, net: str, w: float, mate: str | None, h: float):
         if other == net:
             if 1e-6 < gap < FOLD_H * h:
                 folded = True
-        elif other == mate:
+        elif other in mate:
             if 1e-6 < gap <= PAIR_H * h and (partner is None or abs(off) < abs(partner[0])):
                 partner = (round(off, 7), width)
         elif gap < w and (beside is None or gap < beside[1]):
@@ -484,35 +486,42 @@ def _copper_beside(cutter: Cutter, i: int, p: np.ndarray, d: np.ndarray, width: 
                for j in cutter.facing(i) if cutter.gap(i, j) <= limit * (1 + 1e-9))
 
 
-def _breaks(pieces: list[Piece]) -> list[Break]:
-    """Each stretch without its reference plane, once."""
-    runs, last = [], None
+def stretches(pieces: list[Piece]) -> list[list[Piece]]:
+    """These pieces (some of a signal's, in its order) in runs that touch each other, across the joints of tracks too."""
+    runs: list[list[Piece]] = []
+    ends: list[list[Pt]] = []
     for p in pieces:
-        if p.broken:
-            if last is not None and last.edge == p.edge and math.dist(last.b, p.a) < 1e-7:
-                runs[-1].append(p)
-            else:
-                runs.append([p])
-        last = p if p.broken else None
-    return _joined([(r[0].net, r[0].layer, r[0].a, r[-1].b, sum(p.length for p in r)) for r in runs])
-
-
-def _joined(runs) -> list[Break]:
-    """Breaks that touch across the joint of two tracks are one."""
-    runs = [list(r) for r in runs]
+        if runs and runs[-1][-1].edge == p.edge and math.dist(runs[-1][-1].b, p.a) < 1e-7:
+            runs[-1].append(p)
+            ends[-1][1] = p.b
+        else:
+            runs.append([p])
+            ends.append([p.a, p.b])
     k = 0
     while k < len(runs):
-        net, layer, a, b, n = runs[k]
-        m = next((j for j in range(k + 1, len(runs)) if runs[j][:2] == [net, layer]
-                  and min(math.dist(p, q) for p in (a, b) for q in runs[j][2:4]) < 1e-6), None)
+        m = next((j for j in range(k + 1, len(runs)) if (runs[j][0].net, runs[j][0].layer) == (runs[k][0].net, runs[k][0].layer)
+                  and any(math.dist(p, q) < 1e-6 for p in ends[k] for q in ends[j])), None)
         if m is None:
             k += 1
             continue
-        c, d, more = runs[m][2:]
-        ends = max(((p, q) for p in (a, b) for q in (c, d)), key=lambda e: math.dist(*e))
-        runs[k] = [net, layer, *ends, n + more]
-        del runs[m]
-    return [Break(net, layer, ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2), n) for net, layer, a, b, n in runs]
+        runs[k] += runs.pop(m)
+        ends[k] += ends.pop(m)
+    return runs
+
+
+def middle(run: list[Piece]) -> Pt:
+    """A place on the stretch, near its middle."""
+    if len({p.edge for p in run}) == 1:
+        a, b = run[0].a, run[-1].b
+        return (a[0] + b[0]) / 2, (a[1] + b[1]) / 2
+    at = [((p.a[0] + p.b[0]) / 2, (p.a[1] + p.b[1]) / 2) for p in run]
+    c = (sum(x for x, _ in at) / len(at), sum(y for _, y in at) / len(at))
+    return min(at, key=lambda q: math.dist(q, c))
+
+
+def _breaks(pieces: list[Piece]) -> list[Break]:
+    """Each stretch without its reference plane, once."""
+    return [Break(r[0].net, r[0].layer, middle(r), sum(p.length for p in r)) for r in stretches([p for p in pieces if p.broken])]
 
 
 def _travels(board: Board, sig: Signal, spec: SiSpec, per_m, edge_delay) -> None:
@@ -538,7 +547,7 @@ def _travels(board: Board, sig: Signal, spec: SiSpec, per_m, edge_delay) -> None
             if s.kind in ("track", "pad"):
                 by_layer[s.layer] = by_layer.get(s.layer, 0.0) + s.length
         inside = sum(p.die_delay or p.die_length * per_m[p.layers[0]] for p in (path.start, path.end))
-        return Travel(path, delay + inside, inside, by_layer, via)
+        return Travel(path, delay + inside, inside, path.start.die_length + path.end.die_length, by_layer, via)
 
     def shortest(sa: list[int], sb: list[int]) -> Travel | None:
         got = [t for a in sa for b in sb if a != b and (t := travel(a, b)) is not None]

@@ -66,7 +66,9 @@ _SEV = ["fail", "warn", "info"]
 _PREFIX = {"DC-DROP": "IR", "DC-BAND": "IR", "GND-RISE": "IR", "VIA-CURRENT": "VIA", "PDN-TARGET": "PDN", "PDN-FMAX": "PDN",
            "PDN-CAVITY": "PDN", "MODEL-UNCONFIRMED": "MODEL", "GND-RISE-COMBINED": "GND", "DECAP-LOOP-HIGH": "PDN",
            "PLANE-NOT-ADJACENT": "PDN", "ZONE-FILL": "FILL", "DECAP-FAR": "PDN", "PDN-FULLWAVE": "PDN",
-           "TREE-HEADROOM": "TREE", "TREE-RISE": "TREE"}
+           "TREE-HEADROOM": "TREE", "TREE-RISE": "TREE",
+           **{r: "SI" for r in ("SI-IMPEDANCE", "SI-SKEW", "SI-MATCH", "SI-PLANE", "SI-PLANE-CHANGE", "SI-OPEN", "SI-FAB",
+                                "SI-NEIGHBOUR", "SI-FOLD", "SI-POWER-REF", "SI-STUB")}}
 _PREFIXES = [(1e9, "G"), (1e6, "M"), (1e3, "k"), (1.0, ""), (1e-3, "m"), (1e-6, "µ"), (1e-9, "n"), (1e-12, "p")]
 
 
@@ -74,7 +76,7 @@ _PREFIXES = [(1e9, "G"), (1e6, "M"), (1e3, "k"), (1.0, ""), (1e-3, "m"), (1e-6, 
 class Finding:
     id: str  # "IR-001", "PDN-001", ...: rule prefix + running number per result
     severity: str  # "fail" | "warn" | "info"
-    rule: str  # "DC-DROP" | "DC-BAND" | "GND-RISE" | "GND-RISE-COMBINED" | "VIA-CURRENT" | "PDN-TARGET" | "PDN-FMAX" | "PDN-CAVITY" | "MODEL-UNCONFIRMED" | "DECAP-LOOP-HIGH" | "DECAP-FAR" | "PLANE-NOT-ADJACENT" | "ZONE-FILL" | "PDN-FULLWAVE" | "TREE-HEADROOM" | "TREE-RISE"
+    rule: str  # "DC-DROP" | "DC-BAND" | "GND-RISE" | "GND-RISE-COMBINED" | "VIA-CURRENT" | "PDN-TARGET" | "PDN-FMAX" | "PDN-CAVITY" | "MODEL-UNCONFIRMED" | "DECAP-LOOP-HIGH" | "DECAP-FAR" | "PLANE-NOT-ADJACENT" | "ZONE-FILL" | "PDN-FULLWAVE" | "TREE-HEADROOM" | "TREE-RISE" | "SI-..." (si/judge.py)
     title: str
     why: str
     fix: str
