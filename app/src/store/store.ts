@@ -2,7 +2,7 @@ import { createStore, type StoreApi } from 'zustand/vanilla'
 import { EngineError, type EngineClient } from '../engine/rpc'
 import { decodeDcResult, decodeF32, type DcResult, type GndCombined, type Scene3D } from '../engine/decode'
 import type {
-  Finding,
+  Finding, FixResult,
   BoardInfo, ClassifiedNet, DcProgress, EffectivenessRow, LayerGeometry, LiveProvenance, LogLine, NetClass,
   PdnProgress, PdnResult, PdnPort, PlaneMapWire, PowerTree, Rail, RailSuggestions, TreeCheck, TreeProgress, TreeProposal, TreeResult, View3dWire, Warning,
 } from '../engine/types'
@@ -13,13 +13,14 @@ import {
 } from './fullwave'
 import type { Platform } from '../platform/platform'
 import { loadedRails, onTree, touchesDc } from './tree'
+import { ALL, keep, record, settingsOf, type RunHistory } from './compare'
 import type { Box, Camera } from '../board/camera'
 import { groupBuses, type Bus } from '../nets/buses'
 import { mark3d } from '../view3d/perf'
 import { LinkClient, LinkError, REFILL_TIMEOUT_MS, SNAPSHOT_TIMEOUT_MS } from '../link/client'
 import { samePath } from '../link/paths'
 import type { LinkSlice, LinkSelectionNote } from '../link/types'
-import { currentFindings, isShare, kicadLayerMapOf, kicadMapOf, kicadPlaneMapOf, mapId, mapLayers, mapOf, markersOf, ofTree, topVias } from '../link/kicadItems'
+import { closeUp, currentFindings, fixOutlines, isShare, kicadLayerMapOf, kicadMapOf, kicadPlaneMapOf, mapId, mapLayers, mapOf, markersOf, ofTree, topVias } from '../link/kicadItems'
 import { emptyRequest, emptySelection, fromKicad, indexFor, sameSelection, toKicad } from '../link/crossprobe'
 
 export type { DcResult, Scene3D }
@@ -53,6 +54,7 @@ export interface ProjectState {
   tree?: PowerTree
 }
 /** The latest run of the power tree; each of its rails has its own DC result beside it. */
+export interface FixRunState { forJob?: string; jobId?: string; busy: boolean; progress?: TreeProgress; result?: FixResult; error?: string }
 export interface TreeRunState { jobId?: string; progress?: TreeProgress; result?: TreeResult; error?: string; stale: boolean; durationMs?: number }
 /** What the guided rail setup fills in; everything else keeps its default (or, for a rail of the project, its value). */
 export type RailSetup = Required<Pick<Rail, 'net' | 'ref_net' | 'voltage' | 'source' | 'sinks' | 'port'>> & Pick<Rail, 'return_source'>
@@ -262,15 +264,25 @@ export interface AppState extends FullwaveActions {
    * The map drawn in KiCad (`mapId`: a voltage drop, a current limit or a ground rise on a layer), or PLANE_Z for the plane
    * impedance at `f_hz`; the top of its scale (V, ohm, or a share of the limit); and what to tell the user about it.
    */
-  kicadMap: { layer: string | null; note: string | null; top?: number; f_hz?: number }
+  kicadMap: { layer: string | null; note: string | null; top?: number; f_hz?: number; fix?: string }
   /** The small window shows every rail of the power tree at once, not the active one. */
   kicadWhole: boolean
   setKicadWhole(on: boolean): void
   /** Solves KiCad's board as it is now (the active rail, or the whole power tree), keeps the rails beside the board, and draws the map on the layout. */
   runInKicad(): Promise<void>
   /** Draws the map `layer` (`mapId`; default: the drop on the layer with the most of the rail's copper, or of the whole tree the layer closest to a current limit; PLANE_Z: |Z| at the cursor's frequency, else at the worst one) in KiCad. */
-  showKicadMap(layer?: string): Promise<void>
+  showKicadMap(layer?: string, fix?: string): Promise<void>
   clearKicadMap(note?: string): Promise<void>
+  /** The suggestions of the latest `fix.start`, and the job they are for: they count only while that is the shown result. */
+  fixRun: FixRunState
+  /** The job `suggestFixes` works on: the tree's with every rail shown, else the active rail's. Undefined without a current result. */
+  fixTarget(): string | undefined
+  suggestFixes(): Promise<void>
+  /** The current map of the suggestion's layer in KiCad, with its new vias and copper outlined. */
+  showFix(id: string): Promise<void>
+  /** The runs of the small window, for the comparison before and after a change. */
+  runHistory: RunHistory
+  keepRun(of: string, on: boolean): void
   dismissNotice(): void
   refreshPlugin(): Promise<void>
   removePlugin(): Promise<void>
@@ -1259,9 +1271,23 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       try { info = await readProject(path) } catch (e) { log('info', `No rails kept for this board yet (${msg(e)})`) }
       if (info && samePath(info.board_path, board)) await get().openProject(path)
       else await get().openBoard(board)
-      set(s => ({ kicadWhole: !!s.project?.tree })) // rails that share a ground are shown together
+      set(s => ({ kicadWhole: !!s.project?.tree, runHistory: {}, fixRun: { busy: false } })) // rails that share a ground are shown together
     }
     const readProject = (path: string) => call(() => client.call('project.open', { path }))
+    /** After a run in the small window: its result, for the comparison with the next one. */
+    const remember = (of: string | undefined) => {
+      const s = get(), d = of === ALL ? treeDc(s) : s.dc, p = s.project
+      if (!of || !p || !d?.result || !d.live || d.stale || d.live.stale || d.forGeometry !== s.geometry) return
+      const r = d.result, z = s.pdn.stale || s.pdn.forGeometry !== s.geometry ? undefined : s.pdn.result
+      const loads = of === ALL
+        ? Object.entries(s.treeRun.result!.rails).flatMap(([net, x]) => x.loads.map(l => ({ net, ref: l.ref, total_v: l.total_v, budget_v: x.budget_v })))
+        : Object.entries(r.load_total_v ?? r.load_drops).map(([ref, total_v]) => ({ net: of, ref, total_v, budget_v: r.budget_v }))
+      const peak = z && of !== ALL ? z.z[z.f.indexOf(worstF(z))] : undefined
+      set({ runHistory: record(s.runHistory, {
+        of, at: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }), sha256: d.live.sha256, settings: settingsOf(p.tree, p.rails, of), loads,
+        over: currentFindings(of === ALL ? treeFindings(s) : r.findings).length, ...(peak !== undefined ? { peak_ohm: peak } : {}),
+      }) })
+    }
     /** After a run in the small window: the rails go beside the board. A file already there is never overwritten unseen. */
     const keepRailsBesideBoard = async () => {
       const p = get().project
@@ -2001,10 +2027,47 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         if (whole && !get().project?.tree) return
         await get().clearKicadMap()
         await get().solveLive(whole ? 'tree' : 'rail')
+        remember(whole ? ALL : rail()?.net)
         await keepRailsBesideBoard()
         await get().showKicadMap()
       },
-      async showKicadMap(layer) {
+      runHistory: {},
+      keepRun: (of, on) => set(s => ({ runHistory: keep(s.runHistory, of, on) })),
+      fixRun: { busy: false },
+      fixTarget() {
+        const s = get(), whole = s.kicadWhole, d = whole ? treeDc(s) : s.dc
+        if (!d?.result || d.stale || d.live?.stale || d.forGeometry !== s.geometry || (whole && s.treeRun.stale) || (!whole && d.result.tree)) return undefined
+        return whole ? s.treeRun.jobId : d.jobId
+      },
+      async suggestFixes() {
+        const forJob = get().fixTarget(), my = epoch, c = client
+        if (!forJob || get().fixRun.busy || get().running) return
+        set({ fixRun: { forJob, busy: true } })
+        const mine = () => my === epoch && get().fixRun.forJob === forJob
+        let off: (() => void) | undefined
+        try {
+          off = c.onNotify('fix.progress', pr => {
+            const id = get().fixRun.jobId
+            if (mine() && (id === undefined || id === pr.job_id)) set(s => ({ fixRun: { ...s.fixRun, progress: pr } }))
+          })
+          const { job_id } = await call(() => c.call('fix.start', { job_id: forJob }))
+          if (mine()) set(s => ({ fixRun: { ...s.fixRun, jobId: job_id } }))
+          const result = await call(() => c.call('fix.result', { job_id }))
+          if (mine()) set({ fixRun: { forJob, jobId: job_id, busy: false, result } })
+        } catch (e) {
+          log('error', `The fixes were not worked out: ${msg(e)}`)
+          if (mine()) set({ fixRun: { forJob, busy: false, error: msg(e) } })
+        } finally {
+          off?.()
+          if (get().fixRun.busy && !mine()) set({ fixRun: { busy: false } })
+        }
+      },
+      async showFix(id) {
+        const s = get(), f = s.fixRun.result?.fixes.find(x => x.id === id)
+        if (!f || s.fixRun.forJob !== s.fixTarget()) return
+        await s.showKicadMap(mapId(s.kicadWhole ? 'tree' : f.net === rail()?.net ? 'current' : 'return', f.layers[0]), id)
+      },
+      async showKicadMap(layer, fix) {
         const c = kicadReady(), st = get(), { dc, pdn, geometry, project: p, treeRun } = st
         const closest = [...(treeRun.result?.layers ?? [])].sort((a, b) => b.max_share - a.max_share)[0]
         const l = layer ?? (st.kicadWhole ? closest && mapId('tree', closest.layer) : dc.result && mapLayers(dc.result)[0])
@@ -2016,16 +2079,19 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         const seq = ++mapSeq
         const f_hz = z ? get().cursorF ?? worstF(pdn.result!) : undefined
         try {
-          const map = z ? kicadPlaneMapOf(await call(() => client.call('pdn.planemap', { board_id: p.board.board_id, rail: rail()!, f_hz: f_hz! })), x.live.sha256)
+          const whole = z ? kicadPlaneMapOf(await call(() => client.call('pdn.planemap', { board_id: p.board.board_id, rail: rail()!, f_hz: f_hz! })), x.live.sha256)
             : m.kind === 'drop' ? kicadMapOf(dc.result!, l, x.live.sha256)
               : kicadLayerMapOf(await call(() => client.call('dc.layer_map', { job_id: job!, layer: m.layer, kind: isShare(l) ? 'current' : 'rise', of: m.kind === 'return' ? 'return' : 'rail' })),
                 currentFindings(tree ? treeFindings(st) : dc.result!.findings), x.live.sha256)
           if (seq !== mapSeq) return
+          const sketch = fix === undefined ? undefined : get().fixRun.result?.fixes.find(x => x.id === fix)
+          const near = whole && sketch ? closeUp(whole, sketch.at_mm) : null
+          const map = near && sketch ? { ...near, rings_mm: [], outlines_mm: fixOutlines(sketch, m.layer), zoom: true } : whole
           if (!map) { set(s => ({ kicadMap: { ...s.kicadMap, note: 'There is no copper to draw a map on.' } })); return }
           const { shown } = await c.showMap(map)
           if (seq !== mapSeq) return
           if (!shown) { markLiveStale(); await get().clearKicadMap(MAP_STALE); return }
-          set({ kicadMap: { layer: l, note: null, top: m.kind === 'drop' && !z ? map.top / 1000 : map.top, ...(z ? { f_hz } : {}) } })
+          set({ kicadMap: { layer: l, note: null, top: m.kind === 'drop' && !z ? map.top / 1000 : map.top, ...(z ? { f_hz } : {}), ...(sketch ? { fix } : {}) } })
           // an edit or another rail while it was drawn: this map is not the shown result's any more
           const now = source(get())
           if (now?.result !== x.result || now?.stale || now?.live?.stale) await get().clearKicadMap(MAP_STALE)

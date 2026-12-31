@@ -23,6 +23,8 @@ export interface Marker { label: string; at_mm: [number, number]; r_mm?: number 
 export interface KicadMap {
   x0_mm: number; y0_mm: number; h_mm: number; nx: number; ny: number; values: string; top: number; sha256: string
   rings_mm: [number, number][]
+  outlines_mm?: [number, number][][]
+  zoom?: boolean
 }
 
 export interface LinkMethods {

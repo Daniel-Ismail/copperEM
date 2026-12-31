@@ -8,6 +8,8 @@ import { dcTags, isStale } from '../nets/status'
 import { draftOf, idleParts, partGaps, rowsOf, short, shortNets, TYPES } from '../panels/powerTree'
 import { useApp, useAppStore } from '../store/context'
 import { treeDc, treeFindings } from '../store/store'
+import { ALL } from '../store/compare'
+import { Changes, Fixes } from './KicadFixes'
 import { FindingRows, MapPicker } from './KicadMap'
 
 const body = { padding: '10px 14px', borderBottom: '1px solid var(--line)', whiteSpace: 'normal' } as const
@@ -129,7 +131,9 @@ export function TreeResultPage({ busy, linked }: { busy: boolean; linked: boolea
       </section>
       <MapPicker busy={busy} linked={linked} stale={stale} whole />
       {s.note && <div role="alert" style={{ ...body, color: 'var(--warn)' }}>{s.note}</div>}
+      <Changes of={ALL} stale={stale} />
       <FindingRows findings={[...others, ...over]} linked={linked} />
+      {over.length > 0 && <Fixes busy={busy} linked={linked} />}
     </>
   )
 }

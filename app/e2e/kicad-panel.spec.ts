@@ -101,6 +101,8 @@ test('the power check runs on the layout open in KiCad', async ({ page }) => {
   // 6. Run again, then Clear: no image, and every layer visible again
   await run.click()
   await expect.poll(async () => (await maps()).images, { timeout: 120_000 }).toBe(1)
+  await expect(page.getByRole('region', { name: 'Before and after' })).toContainText('Since the last run')
+  await shot(page, 'kicad-panel-compare')
   await page.getByRole('button', { name: 'Clear' }).click()
   await expect.poll(maps).toEqual(before)
   expect(await state(page, (s) => s.log.filter((l: any) => l.level === 'error').map((l: any) => l.text) as string[])).toEqual([])

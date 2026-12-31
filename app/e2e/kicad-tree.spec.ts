@@ -36,7 +36,7 @@ test.afterAll(async ({}, info) => {
 })
 
 test('every rail of the Kria K26 is checked on one ground, on the layout open in KiCad', async ({ page }) => {
-  test.setTimeout(900_000)
+  test.setTimeout(1_200_000)
   const maps = () => helper<Maps>('maps', rig.socket)
   const before = await maps()
   await page.goto(`/?kicad=${encodeURIComponent(rig.socket)}`)
@@ -58,6 +58,18 @@ test('every rail of the Kria K26 is checked on one ground, on the layout open in
   await expect.poll(() => state(page, (s) => s.kicadMap.layer as string | null), { timeout: 60_000 }).toBe('tree-rise|In1.Cu')
   await shot(page, 'kicad-tree-ground')
   await helper('screenshot', rig.display, path.join(SHOTS, 'kicad-pcbnew-ground.png'))
+
+  // the suggested fixes, each solved, and one drawn on the layout; the board itself gets nothing but the map
+  await page.getByRole('button', { name: 'Suggest fixes' }).click()
+  const fixes = page.getByRole('region', { name: 'Suggested fixes' })
+  await expect(fixes.getByRole('group', { name: 'All fixes together' })).toBeVisible({ timeout: 400_000 })
+  await fixes.getByRole('button', { name: /Add \d+ .*via/ }).first().click()
+  await expect.poll(() => state(page, (s) => s.kicadMap.fix as string | undefined), { timeout: 60_000 }).toMatch(/^FIX-/)
+  await page.waitForTimeout(3_000) // KiCad redraws at the new zoom
+  await fixes.scrollIntoViewIfNeeded()
+  await shot(page, 'kicad-tree-fixes')
+  await helper('screenshot', rig.display, path.join(SHOTS, 'kicad-pcbnew-fix.png'))
+  expect((await maps()).images).toBe(1)
 
   // one rail of the result opens as that rail, still with the shared ground in it, and the tree's map leaves the layout
   await page.getByRole('region', { name: 'Rails' }).getByRole('button').first().click()

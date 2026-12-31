@@ -320,6 +320,19 @@ export interface LayerPeak { layer: string; max_share: number }
 export interface LayerMapWire extends GridInfo { kind: 'current' | 'rise'; layer: string; values: string; max: number }
 export interface TreeProgress { job_id: string; step: number; steps: number; text: string }
 
+/** One change `fix.result` suggests; `share_after` and `drop_after_v` are null when there is no room for it (`fits` false). */
+export interface FixWire {
+  id: string; kind: 'vias' | 'copper'; text: string; net: string; layers: string[]; at_mm: [number, number]
+  fits: boolean; partial: boolean; share_before: number; share_after: number | null
+  load: string; drop_before_v: number; drop_after_v: number | null; takes_from: string[]
+  vias: { at_mm: [number, number]; diameter_mm: number; drill_mm: number }[]
+  copper: { layer: string; ring_mm: [number, number][] }[]; items: string[]
+}
+export interface FixResult {
+  fixes: FixWire[]; left_out: number
+  together: { over_before: number; over_after: number; loads: { net: string; ref: string; before_v: number; after_v: number; budget_v: number | null }[] } | null
+}
+
 /** `dc.gnd_combined`: the GND returns of several DC jobs added together, for information only. */
 export interface GndCombinedWire {
   included: string[]
@@ -758,6 +771,8 @@ export interface Methods {
   'dc.run': { params: { board_id: string; rail: Rail; transient?: boolean }; result: { job_id: string } }
   'dc.result': { params: { job_id: string }; result: DcResultWire }
   /** one layer of a DC job, or of a tree run (every net and the ground), as one map */
+  'fix.start': { params: { job_id: string }; result: { job_id: string } }
+  'fix.result': { params: { job_id: string }; result: FixResult }
   'dc.layer_map': { params: { job_id: string; layer: string; kind?: 'current' | 'rise'; of?: 'rail' | 'return' }; result: LayerMapWire }
   'dc.gnd_combined': { params: { board_id: string; job_ids: string[] }; result: GndCombinedWire }
   'view3d.scene': {

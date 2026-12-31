@@ -1,6 +1,6 @@
 // What CopperEM sends to KiCad from its results: the vias with the most current, and marker labels for findings.
 import { decodeF32, encodeF32, type DcResult } from '../engine/decode'
-import type { DcVia, Finding, LayerMapWire, PlaneMapWire } from '../engine/types'
+import type { DcVia, Finding, FixWire, LayerMapWire, PlaneMapWire } from '../engine/types'
 import type { KicadMap, Marker } from './types'
 
 export const TOP_VIAS = 10
@@ -54,6 +54,28 @@ export function kicadLayerMapOf(w: LayerMapWire, findings: readonly Finding[], s
   const { x0_mm, y0_mm, h_mm, nx, ny, values } = w
   const rings = w.kind === 'rise' ? [] : findings.flatMap((f) => (f.at_mm && isCurrent(f) && (f.rule === 'VIA-CURRENT' || f.layer === w.layer) ? [f.at_mm] : []))
   return { x0_mm, y0_mm, h_mm, nx, ny, values, top: w.kind === 'current' ? 1 : w.max > 0 ? w.max : 1, sha256, rings_mm: rings }
+}
+
+/** The part of a map within `half_mm` of a place, for a close-up: null when there is no copper in it. */
+export function closeUp(m: KicadMap, at: [number, number], half_mm = CLOSE_UP_MM): KicadMap | null {
+  const cell = (v: number, n: number) => Math.min(n, Math.max(0, Math.round(v)))
+  const i0 = cell((at[0] - half_mm - m.x0_mm) / m.h_mm, m.nx), i1 = cell((at[0] + half_mm - m.x0_mm) / m.h_mm, m.nx)
+  const j0 = cell((at[1] - half_mm - m.y0_mm) / m.h_mm, m.ny), j1 = cell((at[1] + half_mm - m.y0_mm) / m.h_mm, m.ny)
+  const nx = i1 - i0, ny = j1 - j0
+  if (nx < 1 || ny < 1) return null
+  const all = decodeF32(m.values, m.nx * m.ny), part = new Float32Array(nx * ny)
+  for (let j = 0; j < ny; j++) part.set(all.subarray((j0 + j) * m.nx + i0, (j0 + j) * m.nx + i1), j * nx)
+  return part.some(Number.isFinite) ? { ...m, x0_mm: m.x0_mm + i0 * m.h_mm, y0_mm: m.y0_mm + j0 * m.h_mm, nx, ny, values: encodeF32(part) } : null
+}
+const CLOSE_UP_MM = 8
+
+/** The new vias and the new copper on `layer` of a suggestion, as closed lines. */
+export function fixOutlines(f: FixWire, layer: string): [number, number][][] {
+  const circle = (v: FixWire['vias'][number]) => Array.from({ length: 24 }, (_, k): [number, number] => {
+    const a = (k * Math.PI) / 12
+    return [v.at_mm[0] + (v.diameter_mm / 2) * Math.cos(a), v.at_mm[1] + (v.diameter_mm / 2) * Math.sin(a)]
+  })
+  return [...f.vias.map(circle), ...f.copper.filter((c) => c.layer === layer).map((c) => c.ring_mm)]
 }
 
 /**

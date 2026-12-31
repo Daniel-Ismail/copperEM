@@ -180,6 +180,43 @@ describe('every rail on one ground', () => {
     expect(maps()).toHaveLength(n)
   })
 
+  const FIX = { id: 'FIX-1', kind: 'vias', text: 'Add 1 via', net: 'VIN', layers: ['F.Cu', 'B.Cu'], at_mm: [7, 8], fits: true, partial: false, share_before: 1.4, share_after: 0.8,
+    load: 'U9', drop_before_v: 0.01, drop_after_v: 0.009, takes_from: [], vias: [{ at_mm: [8, 8], diameter_mm: 0.6, drill_mm: 0.3 }],
+    copper: [{ layer: 'F.Cu', ring_mm: [[7, 7], [8, 7], [8, 9]] }, { layer: 'B.Cu', ring_mm: [[1, 1], [2, 1], [2, 2]] }], items: ['v-1'] }
+
+  test('fixes are worked out for the shown run, and one is drawn as an outline on its own layer', async () => {
+    client.on('fix.start', { job_id: 'f1' })
+    client.on('fix.result', { fixes: [FIX], left_out: 0, together: null })
+    await press()
+    await s.getState().runInKicad()
+    await s.getState().suggestFixes()
+    expect(calls('fix.start')).toEqual([{ job_id: 't1' }])
+    await s.getState().showFix('FIX-1')
+    const m = maps().at(-1) as any
+    expect(m.rings_mm).toEqual([]) // the outlines are what to look at
+    expect(m.outlines_mm).toHaveLength(2) // the via, and the copper of F.Cu only
+    expect(m.outlines_mm[0][0]).toEqual([8.3, 8])
+    expect(m).toMatchObject({ zoom: true, nx: 1, ny: 1 })
+    expect(s.getState().kicadMap).toMatchObject({ layer: 'tree|F.Cu', fix: 'FIX-1' })
+    s.getState().updateRail(0, { voltage: 0.9 }); await flush() // the fixes were for the result before
+    expect(s.getState().fixTarget()).toBeUndefined()
+    const n = maps().length
+    await s.getState().showFix('FIX-1')
+    expect(maps()).toHaveLength(n)
+  })
+
+  test('two runs are kept to compare; a run whose board changed meanwhile is not one of them', async () => {
+    await press()
+    await s.getState().runInKicad()
+    await s.getState().runInKicad()
+    const h = s.getState().runHistory['*']
+    expect([h.last.over, h.previous?.over, h.last.sha256]).toEqual([1, 1, SHA])
+    link.on('link.map.show', { shown: false })
+    link.on('link.board_hash', { sha256: 'b'.repeat(64), ms: 1, fresh: true })
+    await press()
+    expect(s.getState().runHistory['*']?.last ?? h.last).toBe(h.last)
+  })
+
   test('without a tree there is nothing to run', async () => {
     client.on('project.open', { path: '/p/demo.project.toml', board_path: '/p/demo.kicad_pcb', board, rails: [rail], overrides: {} })
     await press()
