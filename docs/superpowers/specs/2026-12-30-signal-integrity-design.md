@@ -166,3 +166,12 @@ Projects with signal integrity settings are saved as a new file version, so an o
 3. Short stretches are excused only when you enter a rise time.
 4. Targets, tolerances and matching limits always come from you.
 5. Neighbouring signals give a warning only, because crosstalk belongs to the paid part.
+
+## Changed while building (2026-12-31)
+
+- Solder mask without a dielectric constant in the board file: 3.3, not 3.5. KiCad's own default is 3.3, and KiCad leaves the value out of the file only when it is that.
+- The plane check looks at each hole as a whole, with the plane that carries the trace on each side of it. A hole is harmless only when one connected piece of the same plane carries the trace past it. Sampling point by point missed splits crossed at an angle.
+- An accepted broken plane keeps its length: a longer one asks again.
+- More cases hold the sign-off: a missing or stale zone fill of any net, a dielectric without a constant in the file, another signal between a trace and its plane, a pair with one half over the other, a group whose receiver is not reached.
+- Trace width: the net's own pours, teardrops and parallel tracks count.
+- Via tails and branches shorter than 1.5 mm are listed with the path but are no finding.

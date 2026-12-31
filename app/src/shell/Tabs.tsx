@@ -10,14 +10,14 @@ const TABS: { id: ViewId; label: string; withNet?: boolean; disabled?: boolean }
 
 export function Tabs({ active, onChange, railNet }: { active: ViewId; onChange: (v: ViewId) => void; railNet?: string }) {
   return (
-    <div role="tablist" aria-label="Views" data-nowrap className="nosb" style={{ display: 'flex', height: '100%', background: 'var(--panel)', borderBottom: '1px solid var(--line)', overflow: 'hidden', whiteSpace: 'nowrap' }}>
+    <div role="tablist" aria-label="Views" data-nowrap className="nosb views" style={{ display: 'flex', height: '100%', background: 'var(--panel)', borderBottom: '1px solid var(--line)', overflow: 'hidden', whiteSpace: 'nowrap' }}>
       {TABS.map((t) => (
         <button key={t.id} role="tab" className="tab" aria-selected={t.id === active}
           aria-disabled={t.disabled ? 'true' : undefined}
           style={t.id === active ? { background: '#131518' } : undefined}
           onClick={() => { if (!t.disabled) onChange(t.id) }}>
           {t.label}
-          {t.withNet && railNet && <span className="mono" style={{ fontSize: 11, color: 'var(--muted)' }}>{railNet}</span>}
+          {t.withNet && railNet && <span className="mono tab-net" style={{ fontSize: 11, color: 'var(--muted)' }}>{railNet}</span>}
         </button>
       ))}
     </div>

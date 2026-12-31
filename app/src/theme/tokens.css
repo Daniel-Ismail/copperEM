@@ -135,3 +135,6 @@ select:focus-visible, input:focus-visible { outline: 1px solid var(--accent); ou
   border: 1px solid #4A5059; border-radius: 50%; background: transparent; color: var(--muted); font: 600 9px/1 var(--font-ui); cursor: help; vertical-align: middle;
 }
 .hint:hover, .hint:focus-visible { border-color: var(--accent); color: var(--accent); outline: none; }
+/* A narrow view strip: every tab keeps its whole label, and only the one in use names its rail. */
+.views { container-type: inline-size; }
+@container (max-width: 860px) { .tab:not([aria-selected='true']) > .tab-net { display: none; } }
