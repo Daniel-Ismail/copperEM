@@ -17,6 +17,7 @@ from .cuts import is_ground
 from .run import FOLD_MIN_M, Break, Piece, Signal, SiResult, middle, stretches
 from .spec import Accepted, Group, Target
 
+STUB_MIN_M = 1.5e-3  # a shorter branch resonates above about 25 GHz; every one is listed with its path
 ACCEPT_M = 0.5e-3  # an accepted break covers one whose middle is this near
 EPS = 1e-9
 PS = 1e12
@@ -390,7 +391,7 @@ def _signal_findings(res: SiResult, s: Signal, open_: list[Break], items) -> Non
             f"Its nearest plane is {', '.join(power)}. That works as long as decoupling capacitors join it to ground near both "
             "ends of the signal: the return current passes through them.",
             f"Check that {power[0]} has capacitors to ground near the driver and the receiver.", "", "", net=name))
-    stubs = [x for t in s.travels[:1] for x in t.path.stubs]
+    stubs = [x for t in s.travels[:1] for x in t.path.stubs if x.length >= STUB_MIN_M]
     if stubs:
         x = max(stubs, key=lambda q: q.length)
         items.append(_make(

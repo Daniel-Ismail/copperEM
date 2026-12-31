@@ -8,7 +8,7 @@ import { useApp, useAppStore } from '../store/context'
 
 const ORDER: SiCheck['status'][] = ['fail', 'held', 'warn', 'pass']
 const COLS: [string, number | undefined, boolean?][] = [
-  ['Status', 104], ['Signal', undefined], ['Target or group', 176], ['Impedance Ω', 124, true], ['Outside mm', 92, true], ['Delay ps', 76, true], ['Length mm', 86, true],
+  ['Status', 104], ['Signal', undefined], ['Target or group', 176], ['Impedance Ω', 150, true], ['Outside mm', 92, true], ['Delay ps', 76, true], ['Length mm', 86, true],
   ['Skew', 96, true], ['Why', undefined],
 ]
 const TH: React.CSSProperties = {
@@ -79,7 +79,8 @@ export function SiResults() {
                       ) : names(c.nets)}
                     </td>
                     <td style={TD} title={`${c.label} · ${limits.get(`${c.kind}|${c.label}`) ?? ''}`}>{c.label}<span style={{ color: 'var(--muted)' }}>{` · ${limits.get(`${c.kind}|${c.label}`) ?? ''}`}</span></td>
-                    <td style={NUM}>{c.z_min === null ? '—' : `${n(c.z_min, 1)} to ${n(c.z_max, 1)}`}</td>
+                    <td style={NUM} title="Mean over the length, and the lowest and highest value">
+                      {c.z_min === null ? '—' : <>{n(c.z_mean, 1)}<span style={{ color: 'var(--muted)' }}>{` ${n(c.z_min, 0)} to ${n(c.z_max, 0)}`}</span></>}</td>
                     <td style={NUM}>{match ? '' : n(c.out.reduce((a, s) => a + s.length_mm, 0), 2)}</td>
                     <td style={NUM}>{match ? '' : n(c.delay_ps, 1)}</td>
                     <td style={NUM}>{match ? '' : n(c.length_mm, 2)}</td>

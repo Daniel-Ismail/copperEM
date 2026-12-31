@@ -16,6 +16,11 @@ python examples/kria-k26/unpack.py                                   # once: wri
 emsolver run examples/kria-k26/kria-k26.project.toml -o out/kria     # three rails, reports in out/kria
 ```
 
+Signals (`kria-k26-signals.project.toml`): impedance of its 100 Ω and USB 2.0 pairs, and matching of its Ethernet and USB buses, about
+two minutes. The tolerances, the 90 Ω and the matching limits are assumptions of the example, so nothing in it is confirmed or signed
+off. The buses match within 21 ps. The `Clocks_100Ohm` pairs calculate to about 100 Ω on F.Cu and about 120 Ω on the inner layers, with the
+stackup in the board file.
+
 In the app: `npm run dev`, then open `http://localhost:5173/?project=/abs/path/to/examples/kria-k26/kria-k26.project.toml`.
 
 The board is stored zstd-compressed (7 MB). `unpack.py` writes the plain `.kicad_pcb` the project names and checks its
