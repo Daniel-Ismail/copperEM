@@ -164,7 +164,8 @@ export function CutDrawing({ s, own, colour }: { s: SiSection; own: number; colo
           return <rect key={`r${i}`} {...b} y={r[1] >= me[3] ? b.y : b.y + b.height - h} height={h} fill="#9C8456" />
         })}
         {s.signals.map((r, i) => <rect key={`s${i}`} {...box(r)} fill={colour} opacity={i === own ? 1 : 0.65} stroke={i === own ? '#FFFFFF' : 'none'} strokeWidth={1} />)}
-        <text x={mid} y={Math.max(10, Z(me[1]) - 5)} textAnchor="middle" {...label}>{um(me[2] - me[0])}</text>
+        {/* with a plane above, its distance stands to the right of the middle: the width goes to the left */}
+        <text x={above ? mid - 5 : mid} y={Math.max(10, Z(me[1]) - 5)} textAnchor={above ? 'end' : 'middle'} {...label}>{um(me[2] - me[0])}</text>
         {gap !== undefined && <text x={gapX} y={Math.min(H - 3, Z(me[3]) + 12)} textAnchor="middle" {...label}>{um(gap)}</text>}
         {([below && [me[3], below[1]], above && [above[3], me[1]]] as const).map((v, i) => v && Z(v[1]) - Z(v[0]) > 14 && (
           <g key={`h${i}`}>
