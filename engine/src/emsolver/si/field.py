@@ -89,6 +89,10 @@ class Solved:
     def lines(self) -> list[Line]:
         return [self.single(0)] if len(self.c) == 1 else [self.single(0), self.single(1), self.differential()]
 
+    def inductance(self) -> np.ndarray:
+        """H/m, of the current on the copper's surface: the inverse of the capacitance in air."""
+        return np.linalg.inv(self.c_air) / C0 ** 2
+
 
 def _line(c: float, c_air: float) -> Line:
     return Line(1 / (C0 * math.sqrt(c * c_air)), c / c_air)

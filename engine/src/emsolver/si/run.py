@@ -8,6 +8,7 @@ import os
 from collections import Counter
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from copy import copy
 from dataclasses import dataclass, field, replace
 
 import numpy as np
@@ -191,27 +192,34 @@ def run_si(board: Board, spec: SiSpec, overrides: dict | None = None, netclasses
         pieces, cuts = _pieces(board, cutter, tracks, graph, nets, mate, wanted)
         signals.append(Signal(nets, graph, pieces, [], [], [], []))
         for p, c in zip(pieces, cuts):
-            if p.section >= 0:
+            if p.section >= 0 and not p.broken:
                 samples.setdefault((p.net, p.layer), Counter())[p.section, p.coupled] += p.length
                 samples.setdefault(("cut", p.section, p.coupled), (p, c))
         report({"step": "cuts", "done": k + 1, "total": len(chains)})
     sections = list(wanted)
-    solved = []
-    with ThreadPoolExecutor(min(8, os.cpu_count() or 1)) as pool:  # the factorizations run without the interpreter lock
-        try:
-            for k, s in enumerate(pool.map(solve_section, sections)):
-                solved.append(s)
-                if k % 10 == 9 or k + 1 == len(sections):
-                    report({"step": "fields", "done": k + 1, "total": len(sections)})
-        except BaseException:  # cancelled from the progress call
-            pool.shutdown(cancel_futures=True)
-            raise
-    spread = _spreads(board, cutter, samples, solved)
+    solved = _parallel(solve_section, sections, "fields", report)
+    spread = _spreads(cutter, samples, report)
     speeds = _speeds(signals, solved)
     for sig in signals:
         _finish(board, sig, solved, speeds, spec, refs)
     warnings = _warnings(board, spec, cutter, solved)
     return SiResult(spec, signals, sections, solved, spread, refs, speeds, warnings, board.live)
+
+
+def _parallel(work, items: list, step: str, report) -> list:
+    """work(item) of each, on threads: the factorizations run without the interpreter lock. A call to `report` that raises
+    stops it (cancel)."""
+    out = []
+    with ThreadPoolExecutor(min(8, os.cpu_count() or 1)) as pool:
+        try:
+            for k, got in enumerate(pool.map(work, items), start=1):
+                out.append(got)
+                if k % 10 == 0 or k == len(items):
+                    report({"step": step, "done": k, "total": len(items)})
+        except BaseException:
+            pool.shutdown(wait=False, cancel_futures=True)
+            raise
+    return out
 
 
 # ---- pieces ----------------------------------------------------------------------------------------------------------
@@ -377,29 +385,27 @@ def _own_copper(board: Board, nets) -> dict[str, object]:
 
 # ---- fab variation ---------------------------------------------------------------------------------------------------
 
-def _spreads(board, cutter: Cutter, samples, solved) -> dict[tuple[str, str], float]:
+def _spreads(cutter: Cutter, samples, report) -> dict[tuple[str, str], float]:
     """Relative change of the impedance under ordinary fab variation, on the commonest section of each net and layer: the
     dielectrics' thickness, the trace's width and the dielectric constant, one after the other, as a root sum of squares."""
-    thin = Cutter.__new__(Cutter)
-    thin.__dict__.update(cutter.__dict__)
-    st = board.stackup
+    thin = copy(cutter)
+    st = cutter.stack
     thin.set_stack(replace(st, dielectrics=[replace(d, thickness=d.thickness * (1 - THICKNESS_VAR)) for d in st.dielectrics]))
-    done: dict[int, float] = {}
-    out = {}
-    for key, count in samples.items():
-        if key[0] == "cut" and len(key) == 3:
-            continue
-        (sec, coupled), _ = count.most_common(1)[0]
-        if sec not in done:
-            _, (i, cut, w, partner) = samples["cut", sec, coupled]
-            base, _ = cutter.section(i, cut, w, partner)
-            dw = WIDTH_VAR * w / 2
-            wide = replace(base, signals=tuple(replace(r, x0=r.x0 - dw, x1=r.x1 + dw) for r in base.signals))
-            more = replace(base, slabs=tuple((a, b, e * (1 + EPS_VAR)) for a, b, e in base.slabs))
-            z = [_z(solve_section(s, 1), coupled) for s in (base, thin.section(i, cut, w, partner)[0], wide, more)]
-            done[sec] = math.sqrt(sum((v / z[0] - 1) ** 2 for v in z[1:]))
-        out[key] = done[sec]
-    return out
+    top = {key: count.most_common(1)[0][0] for key, count in samples.items() if isinstance(count, Counter)}
+
+    def spread(which: tuple[int, bool]) -> float:
+        _, (i, cut, w, partner) = samples["cut", *which]
+        base, _ = cutter.section(i, cut, w, partner)
+        dw = WIDTH_VAR * w / 2
+        wide = replace(base, signals=tuple(replace(r, x0=r.x0 - dw, x1=r.x1 + dw) for r in base.signals))
+        more = replace(base, slabs=tuple((a, b, e * (1 + EPS_VAR)) for a, b, e in base.slabs))
+        flat, _ = thin.section(i, cut, w, partner)
+        # copper at the edge of the window can drop out of the thinner section's; with none left it says nothing
+        z = [_z(solve_section(s, 1), which[1]) for s in (base, wide, more, *((flat,) if flat.refs else ()))]
+        return math.sqrt(sum((v / z[0] - 1) ** 2 for v in z[1:]))
+    cases = list(dict.fromkeys(top.values()))
+    got = dict(zip(cases, _parallel(spread, cases, "spread", report)))
+    return {key: got[which] for key, which in top.items()}
 
 
 def _z(s: Solved, coupled: bool) -> float:

@@ -188,3 +188,10 @@ def test_an_assumed_mask_constant_is_said():
     assert any("mask" in w and "3.3 assumed" in w for w in run_si(straight(stackup=st), t).warnings)
     t = spec(targets=[single("A")], mask_eps_r=3.8)
     assert not any("assumed" in w for w in run_si(straight(stackup=st), t).warnings)
+
+
+def test_a_reference_at_the_edge_of_the_window_does_not_stop_the_run():
+    """Only a pour on the trace's own layer, just inside the window: thinner dielectrics shrink the window past it."""
+    for gap in (0.45, 0.5, 0.55, 0.6, 0.65):
+        b = straight(zones=[zone("GND", "F.Cu", (-10, 0.075 + gap, 40, 5)), zone("GND", "In1.Cu", (-10, -20, 9, 20))])
+        run_si(b, spec(targets=[single("A")]))

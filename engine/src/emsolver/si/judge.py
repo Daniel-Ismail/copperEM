@@ -53,6 +53,7 @@ class Check:
     delay: float | None = None  # s, pin to pin; of a pair the mean
     length: float | None = None  # m
     # match
+    unit: str = ""  # "ps" | "mm"
     rows: list[Row] = field(default_factory=list)
     spread: float | None = None  # s or m, the largest difference the limit applies to
 
@@ -284,7 +285,8 @@ def _length_for(res: SiResult, travel, delay: float) -> float:
 
 def _match(res: SiResult, g: Group, held, open_, items) -> Check:
     nets = tuple(n for m in g.members() for n in m)
-    c = Check("match", g.name, nets, None, [*held, *_held(res, _signals(res, nets), open_, g.confirmed, f"the group {g.name}")])
+    c = Check("match", g.name, nets, None, [*held, *_held(res, _signals(res, nets), open_, g.confirmed, f"the group {g.name}")],
+              unit=g.unit)
     ps = g.unit == "ps"
     rows, values = [], []
     for m in g.members():
