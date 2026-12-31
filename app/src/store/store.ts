@@ -2,6 +2,7 @@ import { createStore, type StoreApi } from 'zustand/vanilla'
 import { EngineError, type EngineClient } from '../engine/rpc'
 import { decodeDcResult, decodeF32, type DcResult, type GndCombined, type Scene3D } from '../engine/decode'
 import type {
+  Finding,
   BoardInfo, ClassifiedNet, DcProgress, EffectivenessRow, LayerGeometry, LiveProvenance, LogLine, NetClass,
   PdnProgress, PdnResult, PdnPort, PlaneMapWire, PowerTree, Rail, RailSuggestions, TreeCheck, TreeProgress, TreeProposal, TreeResult, View3dWire, Warning,
 } from '../engine/types'
@@ -18,7 +19,7 @@ import { mark3d } from '../view3d/perf'
 import { LinkClient, LinkError, REFILL_TIMEOUT_MS, SNAPSHOT_TIMEOUT_MS } from '../link/client'
 import { samePath } from '../link/paths'
 import type { LinkSlice, LinkSelectionNote } from '../link/types'
-import { kicadMapOf, kicadPlaneMapOf, mapLayers, markersOf, topVias } from '../link/kicadItems'
+import { currentFindings, isShare, kicadLayerMapOf, kicadMapOf, kicadPlaneMapOf, mapId, mapLayers, mapOf, markersOf, ofTree, topVias } from '../link/kicadItems'
 import { emptyRequest, emptySelection, fromKicad, indexFor, sameSelection, toKicad } from '../link/crossprobe'
 
 export type { DcResult, Scene3D }
@@ -258,13 +259,16 @@ export interface AppState extends FullwaveActions {
   kicadPanel: boolean
   setKicadPanel(on: boolean): void
   /**
-   * The map drawn in KiCad: the layer of a voltage-drop map, or PLANE_Z for the plane impedance at `f_hz`; the top of its
-   * scale (V or ohm); and what to tell the user about it.
+   * The map drawn in KiCad (`mapId`: a voltage drop, a current limit or a ground rise on a layer), or PLANE_Z for the plane
+   * impedance at `f_hz`; the top of its scale (V, ohm, or a share of the limit); and what to tell the user about it.
    */
   kicadMap: { layer: string | null; note: string | null; top?: number; f_hz?: number }
-  /** Solves KiCad's board as it is now, keeps the rails beside the board, and draws the map on the layout. */
+  /** The small window shows every rail of the power tree at once, not the active one. */
+  kicadWhole: boolean
+  setKicadWhole(on: boolean): void
+  /** Solves KiCad's board as it is now (the active rail, or the whole power tree), keeps the rails beside the board, and draws the map on the layout. */
   runInKicad(): Promise<void>
-  /** Draws the active rail's map of `layer` (default: the layer with the most of its copper; PLANE_Z: |Z| at the cursor's frequency, else at the worst one) in KiCad. */
+  /** Draws the map `layer` (`mapId`; default: the drop on the layer with the most of the rail's copper, or of the whole tree the layer closest to a current limit; PLANE_Z: |Z| at the cursor's frequency, else at the worst one) in KiCad. */
   showKicadMap(layer?: string): Promise<void>
   clearKicadMap(note?: string): Promise<void>
   dismissNotice(): void
@@ -347,7 +351,7 @@ export interface AppState extends FullwaveActions {
    * Solve live board: snapshot KiCad's open board through the link, open the snapshot as a live board and run all for the
    * active rail. Any failure logs one error line and leaves the open board and its results as they were.
    */
-  solveLive(): Promise<void>
+  solveLive(what?: 'rail' | 'tree'): Promise<void>
   /** The run, export or reload in progress, if any; a run, export or reload asked for meanwhile does nothing. */
   running: null | 'dc' | 'pdn' | 'all' | 'report' | 'reload' | 'compare' | 'live'
   /** The step executing inside `running`: the DC solve, the PDN sweep, writing the report or the switches' comparison. */
@@ -556,6 +560,18 @@ function worstLoad(v: Record<string, number>): { load: string; v: number } | nul
   let w: { load: string; v: number } | null = null
   for (const [load, x] of Object.entries(v)) if (w === null || x > w.v) w = { load, v: x }
   return w
+}
+
+/** The DC result of one rail of the latest tree run: what it was solved on, and whether that is still so, holds for the whole run. */
+export function treeDc(s: Pick<AppState, 'treeRun' | 'dc' | 'railResults' | 'activeRail'>): DcState | undefined {
+  const jobs = new Set(Object.values(s.treeRun.result?.dc_job_ids ?? {}))
+  return [s.dc, ...s.railResults.map((e, i) => (i === s.activeRail ? undefined : e?.dc))].find((d) => d?.jobId !== undefined && d.result && jobs.has(d.jobId))
+}
+/** Every rail's findings of the latest tree run, with those of the nets that are no rail. */
+export function treeFindings(s: Pick<AppState, 'treeRun' | 'dc' | 'railResults' | 'activeRail'>): Finding[] {
+  const jobs = new Set(Object.values(s.treeRun.result?.dc_job_ids ?? {}))
+  const rails = [s.dc, ...s.railResults.map((e, i) => (i === s.activeRail ? undefined : e?.dc))]
+  return [...rails.flatMap((d) => (d?.jobId !== undefined && jobs.has(d.jobId) ? d.result?.findings ?? [] : [])), ...(s.treeRun.result?.findings ?? [])]
 }
 
 /** `kicadMap.layer` for the plane impedance map (no copper layer has this name). */
@@ -1243,6 +1259,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       try { info = await readProject(path) } catch (e) { log('info', `No rails kept for this board yet (${msg(e)})`) }
       if (info && samePath(info.board_path, board)) await get().openProject(path)
       else await get().openBoard(board)
+      set(s => ({ kicadWhole: !!s.project?.tree })) // rails that share a ground are shown together
     }
     const readProject = (path: string) => call(() => client.call('project.open', { path }))
     /** After a run in the small window: the rails go beside the board. A file already there is never overwritten unseen. */
@@ -1971,35 +1988,47 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       },
       kicadPanel: false,
       setKicadPanel: on => set({ kicadPanel: on }),
+      kicadWhole: false,
+      setKicadWhole(on) {
+        if (get().kicadWhole === on) return
+        set({ kicadWhole: on })
+        if (get().kicadMap.layer !== null) void get().clearKicadMap() // it belongs to what was shown before
+      },
       kicadMap: { layer: null, note: null },
       async runInKicad() {
         if (get().running || !linkClient) return
+        const whole = get().kicadWhole
+        if (whole && !get().project?.tree) return
         await get().clearKicadMap()
-        await get().solveLive()
+        await get().solveLive(whole ? 'tree' : 'rail')
         await keepRailsBesideBoard()
         await get().showKicadMap()
       },
       async showKicadMap(layer) {
-        const c = kicadReady(), { dc, pdn, geometry, project: p } = get()
-        const r = dc.result, z = layer === PLANE_Z, x = z ? pdn : dc
-        if (!c || !p || !x.result || !x.live || x.forGeometry !== geometry) return
-        if (x.stale || x.live.stale) { set({ kicadMap: { layer: null, note: MAP_STALE } }); return }
-        const l = layer ?? mapLayers(r!)[0]
+        const c = kicadReady(), st = get(), { dc, pdn, geometry, project: p, treeRun } = st
+        const closest = [...(treeRun.result?.layers ?? [])].sort((a, b) => b.max_share - a.max_share)[0]
+        const l = layer ?? (st.kicadWhole ? closest && mapId('tree', closest.layer) : dc.result && mapLayers(dc.result)[0])
         if (l === undefined) return
+        const z = l === PLANE_Z, tree = !z && ofTree(l), source = (s: AppState) => (z ? s.pdn : tree ? treeDc(s) : s.dc), x = source(st)
+        if (!c || !p || !x?.result || !x.live || x.forGeometry !== geometry) return
+        if (x.stale || x.live.stale || (tree && treeRun.stale)) { set({ kicadMap: { layer: null, note: MAP_STALE } }); return }
+        const m = mapOf(l), job = tree ? treeRun.jobId : dc.jobId
         const seq = ++mapSeq
         const f_hz = z ? get().cursorF ?? worstF(pdn.result!) : undefined
         try {
           const map = z ? kicadPlaneMapOf(await call(() => client.call('pdn.planemap', { board_id: p.board.board_id, rail: rail()!, f_hz: f_hz! })), x.live.sha256)
-            : kicadMapOf(r!, l, x.live.sha256)
+            : m.kind === 'drop' ? kicadMapOf(dc.result!, l, x.live.sha256)
+              : kicadLayerMapOf(await call(() => client.call('dc.layer_map', { job_id: job!, layer: m.layer, kind: isShare(l) ? 'current' : 'rise', of: m.kind === 'return' ? 'return' : 'rail' })),
+                currentFindings(tree ? treeFindings(st) : dc.result!.findings), x.live.sha256)
           if (seq !== mapSeq) return
           if (!map) { set(s => ({ kicadMap: { ...s.kicadMap, note: 'There is no copper to draw a map on.' } })); return }
           const { shown } = await c.showMap(map)
           if (seq !== mapSeq) return
           if (!shown) { markLiveStale(); await get().clearKicadMap(MAP_STALE); return }
-          set({ kicadMap: { layer: l, note: null, top: z ? map.top : map.top / 1000, ...(z ? { f_hz } : {}) } })
+          set({ kicadMap: { layer: l, note: null, top: m.kind === 'drop' && !z ? map.top / 1000 : map.top, ...(z ? { f_hz } : {}) } })
           // an edit or another rail while it was drawn: this map is not the shown result's any more
-          const now = z ? get().pdn : get().dc
-          if (now.result !== x.result || now.stale || now.live?.stale) await get().clearKicadMap(MAP_STALE)
+          const now = source(get())
+          if (now?.result !== x.result || now?.stale || now?.live?.stale) await get().clearKicadMap(MAP_STALE)
         } catch (e) {
           log('error', `The map was not drawn in KiCad: ${msg(e)}`)
           if (seq === mapSeq) set(s => ({ kicadMap: { ...s.kicadMap, note: `The map was not drawn in KiCad: ${msg(e)}` } }))
@@ -2028,7 +2057,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         } catch (e) { log('error', `Remove KiCad plugin failed: ${msg(e)}`) }
         await refreshPlugin()
       },
-      async solveLive() {
+      async solveLive(what = 'rail') {
         const kicad = platform.kicad, c = linkClient, st = get()
         if (!kicad || !c || solvingLive || refillBusy || st.running || st.opening || opens > 0) return
         if (st.link.state !== 'linked' && st.link.state !== 'other-board') return
@@ -2073,6 +2102,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
           const p = get().project
           if (!p || p.boardPath !== snap.path) return // overtaken by another open
           log('info', `Solving live board ${snap.sha256.slice(0, 12)} (snapshot ${snap.path})`)
+          if (what === 'tree') { set({ running: null, phase: null }); await get().runTree(); return }
           if (!rail()?.net) { log('info', 'Live board open: choose the rail net, then Run all'); return }
           set({ running: null, phase: null })
           await get().runAll()
@@ -2172,9 +2202,10 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
     crossProbeHook(s, prev)
     liveHook(s, prev)
     // a map never outlives the result it shows: an edit, a changed board or another rail takes it off the layout
-    const z = s.kicadMap.layer === PLANE_Z, now = z ? s.pdn : s.dc, was = z ? prev.pdn : prev.dc
-    if (s.kicadMap.layer !== null && now !== was && (now.result !== was.result || now.stale || now.live?.stale)) {
-      void s.clearKicadMap(now.stale || now.live?.stale ? MAP_STALE : undefined)
+    const id = s.kicadMap.layer, z = id === PLANE_Z, of = (x: AppState) => (z ? x.pdn : id !== null && ofTree(id) ? treeDc(x) : x.dc)
+    const now = of(s), was = of(prev)
+    if (id !== null && now !== was && (now?.result !== was?.result || now?.stale || now?.live?.stale)) {
+      void s.clearKicadMap(now?.stale || now?.live?.stale ? MAP_STALE : undefined)
     } else if (z && s.kicadPanel && s.cursorF !== prev.cursorF) { // the impedance map follows the plot's cursor once it rests
       clearTimeout(mapTimer)
       mapTimer = setTimeout(() => { const g = store.getState(); if (g.kicadMap.layer === PLANE_Z && g.cursorF !== g.kicadMap.f_hz) void g.showKicadMap(PLANE_Z) }, MAP_REST_MS)

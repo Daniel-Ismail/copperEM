@@ -99,6 +99,8 @@ class DcSolution:
     # with `columns` given to solve_dc_once: the sink pads (ref, number) and their drop in each column, V (rows, columns)
     pad_rows: list[tuple[str, str]] = field(default_factory=list)
     column_drops: np.ndarray | None = None
+    # per layer: (share of the copper's current limit, copper width in m), dc.loading.copper_share; None: not computed
+    loading: list[tuple[np.ndarray, np.ndarray]] | None = None
 
     @property
     def via_current_max(self) -> float:

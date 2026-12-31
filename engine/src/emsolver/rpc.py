@@ -34,7 +34,7 @@ from shapely.ops import unary_union
 from . import __version__
 from .classify import classify
 from .dc import DcSetupError
-from .findings import (RAIL_RETURN, Finding, band_note, budget_mode, budget_passed, dc_findings, gnd_combined_findings,
+from .findings import (RAIL_RETURN, Finding, band_note, budget_mode, budget_passed, current_findings, dc_findings, gnd_combined_findings,
                        load_totals, pdn_findings, segment_limits_a)
 from .arcs import arc_points
 from .geometry import layer_copper, pad_polygon
@@ -73,6 +73,7 @@ from .power.findings import outcome_dict, tree_dict
 from .project import (ProjectError, RailSpec, board_ref, load_project, parse_tree, project_to_dict, rail_spec_from_dict,
                       save_project)
 from .dc.combined import combine_returns, compact
+from .dc.loading import LayerMap, current_maps, drop_maps, layer_peaks, merge_maps, via_discs
 from .dc.return_net import ReturnResult, run_return
 from .dc.run import DcResult, run_dc
 from .pdn.run import PdnResult
@@ -255,6 +256,7 @@ class _DcJob:
     passed: bool | None  # the budget check of budget_mode
     rail_notes: list[dict]  # the board's unvalidated input notes that count against this rail (_rail_notes)
     spec: RailSpec | None = None  # of a rail solved in the power tree: the rail as the tree solved it (tree_spec)
+    peaks: dict = field(default_factory=dict)  # {"rail" | "return": loading.layer_peaks}
 
 
 @dataclass
@@ -262,6 +264,10 @@ class _TreeJob:
     """A finished power tree run: its wire form, and the DC job id of each of its rails."""
     wire: dict
     rails: dict[str, str]
+    current: list[LayerMap]  # share of the current limit, every net of the tree and the ground
+    rise: list[LayerMap]  # the ground above the supply's ground pads, V
+    vias: list  # ViaSegment of every net, with their limits
+    limits: list[float | None]
 
 
 @dataclass
@@ -512,7 +518,8 @@ class Server(Endpoint):
                 self._keep_return(board_id, _ReturnSnap(job_id, seq, spec.settings(), compact(ret) if ret else None,
                                                         return_error))
             return _DcJob(r, findings, limits, list(dict.fromkeys(notes)), ret, return_error, ret_limits, ret_notes,
-                          mode, totals, budget_passed(r, mode, totals), rail_notes)
+                          mode, totals, budget_passed(r, mode, totals), rail_notes,
+                          peaks=_peaks(b, r, limits, ret, ret_limits))
 
         fut = self.job_pool.submit(work)
         if transient:
@@ -599,13 +606,67 @@ class Server(Endpoint):
                     self.job_meta[ids[net]] = (board_id, by_net[net].settings())  # as the project has the rail
                     self.job_seq[ids[net]] = next(self.seq)
                     self.tree_of[ids[net]] = job_id
-            return _TreeJob({**tree_dict(res), "warnings": [note_dict(w) for w in res.warnings]}, ids)
+            return self._tree_job(b, tree, res, ids)
 
         with self.jobs_lock:
             fut = self.tree_jobs[job_id] = self.job_pool.submit(work)
             self.tree_board[job_id] = board_id
         fut.add_done_callback(lambda _: self._keep_latest_tree(board_id, job_id))
         return {"job_id": job_id}
+
+    @staticmethod
+    def _tree_job(b: Board, tree, res, ids: dict[str, str]) -> _TreeJob:
+        """The run's wire form and maps. findings: the current limits on the tree's nets that are no rail of the project. A
+        rail's own are in its result, the ground's in every rail's."""
+        solved = [*res.nets.values(), res.ground]
+        vias = [v for s in solved for v in s.vias]
+        limits = _limits(b, vias, [])
+        try:
+            found = [_with_items(b, f) for net, s in res.nets.items() if net not in res.rails
+                     for f in current_findings(b, s, net)]
+        except Exception as e:
+            found, res.warnings = [], [*res.warnings, _findings_unavailable(e)]
+        for k, f in enumerate(found, start=1):
+            f["id"] = f"TREE-{f['id'].split('-')[0]}-{k:03d}"
+        current = [m for s in solved for m in current_maps(s)]
+        wire = {**tree_dict(res), "warnings": [note_dict(w) for w in res.warnings], "findings": found,
+                "layers": layer_peaks(b, current, vias, limits)}
+        return _TreeJob(wire, ids, current, drop_maps(res.ground), vias, limits)
+
+    def m_dc_layer_map(self, params: dict) -> dict:
+        """One layer of a finished DC job or tree run as one map: `kind` "current" (share of the current limit of copper and
+        vias; 1 is the limit), or "rise" (the return net above its 0 V, V). `of`, for "current" of a DC job: "rail" (default)
+        or "return"; a tree run's holds every net of the tree and the ground."""
+        job_id, layer = _need(params, "job_id"), _need(params, "layer")
+        kind, of = params.get("kind", "current"), params.get("of", "rail")
+        if kind not in ("current", "rise") or of not in ("rail", "return"):
+            raise RpcError(INVALID_PARAMS, "parameter 'kind' must be 'current' or 'rise', 'of' 'rail' or 'return'")
+        with self.jobs_lock:
+            tree_fut, board_id = self.tree_jobs.get(job_id), self.tree_board.get(job_id)
+        if tree_fut is not None:
+            job = tree_fut.result()
+            maps, vias, limits = job.current if kind == "current" else job.rise, job.vias, job.limits
+        else:
+            fut, (board_id, _) = self._kept_job(job_id)
+            job = fut.result()
+            self._used(job_id)
+            ret = job.ret
+            if ret is None and (kind == "rise" or of == "return"):
+                raise RpcError(SETUP_ERROR, f"the return was not solved: {job.return_error or 'no return result'}")
+            s = ret.dc.solution if kind == "rise" or of == "return" else job.dc.solution
+            maps = drop_maps(s) if kind == "rise" else current_maps(s)
+            vias, limits = s.vias, job.ret_limits if of == "return" else job.limits
+        with self.boards_lock:
+            b = self.boards.get(board_id)
+        if b is None:
+            raise RpcError(RESULT_GONE, f"job {job_id!r}: its board is closed")
+        discs = via_discs(b, vias, limits, layer) if kind == "current" else []
+        m = merge_maps([x for x in maps if x.layer == layer], discs)
+        if m is None:
+            raise RpcError(SETUP_ERROR, f"no copper of this result on {layer}")
+        ny, nx = m.values.shape
+        return {"kind": kind, "layer": layer, "x0_mm": m.x0 * MM, "y0_mm": m.y0 * MM, "h_mm": m.h * MM, "nx": nx, "ny": ny,
+                "values": _b64(m.values), "max": float(np.nanmax(m.values))}
 
     def _tree_rail(self, b: Board, spec: RailSpec, dc: DcResult, ret: ReturnResult) -> _DcJob:
         notes, ret_notes = [], []
@@ -618,7 +679,8 @@ class Server(Endpoint):
             notes.append(_findings_unavailable(e))
         mode, totals = budget_mode(spec), load_totals(spec, dc, ret)
         return _DcJob(dc, findings, limits, notes, ret, None, ret_limits, ret_notes, mode, totals,
-                      budget_passed(dc, mode, totals), _rail_notes(b, spec, dc.tree.nets), spec)
+                      budget_passed(dc, mode, totals), _rail_notes(b, spec, dc.tree.nets), spec,
+                      _peaks(b, dc, limits, ret, ret_limits))
 
     def _keep_latest_tree(self, board_id: str, job_id: str) -> None:
         """Drop the finished tree runs of this board, and of closed boards, before `job_id`, with their rails."""
@@ -692,6 +754,7 @@ class Server(Endpoint):
                 "return_error": job.return_error,
                 "budget_mode": job.budget_mode,
                 "load_total_v": job.load_total_v,
+                "current_layers": job.peaks,
                 **({"tree": outcome_dict(r.tree)} if r.tree is not None else {})}
 
     def _kept_job(self, job_id: str) -> tuple[Future, tuple[str, dict]]:
@@ -1710,6 +1773,16 @@ def _grid(s) -> dict:
     g = s.grids[0]
     return {"x0_mm": g.x0 * MM, "y0_mm": g.y0 * MM, "h_mm": g.h * MM, "nx": g.nx, "ny": g.ny,
             "layers": [x.layer for x in s.grids]}
+
+
+def _peaks(b: Board, dc: DcResult, limits, ret: ReturnResult | None, ret_limits) -> dict:
+    """dc.result's current_layers: how close each layer of the rail, and of its return, comes to a current limit."""
+    s = dc.solution
+    out = {"rail": layer_peaks(b, current_maps(s), s.vias, limits)}
+    if ret is not None:
+        g = ret.dc.solution
+        out["return"] = layer_peaks(b, current_maps(g), g.vias, ret_limits)
+    return out
 
 
 def _vias(vias, limits) -> list[dict]:

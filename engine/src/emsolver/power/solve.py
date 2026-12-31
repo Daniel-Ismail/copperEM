@@ -29,6 +29,7 @@ from dataclasses import dataclass, field, replace
 
 import numpy as np
 
+from ..dc.loading import copper_share
 from ..dc.network import DcSetupError, DcSolution, Rail, Terminal, solve_dc_once
 from ..dc.return_net import ReturnResult
 from ..dc.run import CONVERGENCE_TOL, CU_THICKNESS_TOL, MIN_REFINEMENT, DcResult, auto_h
@@ -554,6 +555,7 @@ def run_tree(board: Board, tree: PowerTree, rails: list[RailSpec], progress: Cal
     rest = [n for n in cu if n not in final]
     for n, (_, s) in solve(rest, {n: fine[n].h for n in rest}, [], amps).items():
         final[n] = s
+    final = {n: replace(s, loading=copper_share(board, s, cu[n])) for n, s in final.items()}
 
     try:
         thin = _Case(_copper(m, fine, g, 1 / (1 - CU_THICKNESS_TOL)))

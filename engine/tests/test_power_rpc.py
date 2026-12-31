@@ -1,4 +1,5 @@
 """tree.detect, tree.check, tree.run and tree.result, and a tree rail's DC job in dc.result, report.export and the CLI."""
+import base64
 import json
 
 import pytest
@@ -6,6 +7,7 @@ from cases import board_with  # noqa: F401
 from test_rpc import InProc
 from tree_board import tree_board
 
+from emsolver.dc.loading import copper_limit_a
 from emsolver.jsonrpc import RpcError
 from emsolver.power import TreeError
 
@@ -31,7 +33,7 @@ def ran():
     with InProc() as srv:
         srv.boards["x"] = board()
         job = srv.m_tree_run({"board_id": "x", "tree": TREE, "rails": RAILS})["job_id"]
-        yield srv, srv.m_tree_result({"job_id": job})
+        yield srv, {**srv.m_tree_result({"job_id": job}), "job": job}
 
 
 def test_every_rail_of_the_tree_has_its_result(ran):
@@ -45,6 +47,32 @@ def test_every_rail_of_the_tree_has_its_result(ran):
         assert d["load_total_v"] == {x["ref"]: x["total_v"] for x in d["tree"]["loads"]}
     vin = {x["ref"]: x for x in r["rails"]["VIN"]["loads"]}
     assert vin["U1"]["calculated"] and vin["U2"]["calculated"]  # U2 was not typed as a load of VIN at all
+
+
+def test_current_map_of_the_tree_holds_every_net_and_one_ground(ran):
+    srv, r = ran
+    assert [x["layer"] for x in r["layers"]] == ["F.Cu", "B.Cu"]
+    top = srv.m_dc_layer_map({"job_id": r["job"], "layer": "F.Cu"})
+    assert top["max"] == pytest.approx(r["layers"][0]["max_share"], rel=1e-5)
+    # VA carries 2 A in 2 mm of 35 um outer copper, VIN less: the map's highest is VA's own
+    va = srv.m_dc_layer_map({"job_id": r["dc_job_ids"]["VA"], "layer": "F.Cu"})
+    assert top["max"] == pytest.approx(va["max"], rel=1e-5) 
+    assert va["max"] == pytest.approx(2.0 / float(copper_limit_a(2 * MM, 35e-6, True)), rel=0.05)
+    rise = srv.m_dc_layer_map({"job_id": r["job"], "layer": "B.Cu", "kind": "rise"})
+    assert rise["nx"] * rise["ny"] * 4 == len(base64.b64decode(rise["values"])) and rise["max"] > 0
+    with pytest.raises(RpcError, match="no copper"):
+        srv.m_dc_layer_map({"job_id": r["job"], "layer": "F.Cu", "kind": "rise"})
+
+
+def test_a_net_with_no_rail_is_judged_too():
+    hot = [{**RAILS[0], "sinks": [{"ref": "U5", "current_a": 12.0}]}]
+    with InProc() as srv:
+        srv.boards["x"] = board()
+        r = srv.m_tree_result({"job_id": srv.m_tree_run({"board_id": "x", "tree": TREE, "rails": hot})["job_id"]})
+        va = srv.m_dc_result({"job_id": r["dc_job_ids"]["VA"]})
+    assert "VIN" not in r["rails"]
+    assert {(f["rule"], f["net"]) for f in r["findings"]} == {("COPPER-CURRENT", "VIN")}  # 12 A * 1.8 V / 0.85 / 5 V = 5.1 A in 2 mm, rated 3.95 A
+    assert ("COPPER-CURRENT", "VA") in {(f["rule"], f["net"]) for f in va["findings"]}
 
 
 def test_failures_name_the_worst_case():
@@ -98,7 +126,7 @@ def test_cli_and_report_of_a_tree_project(tmp_path, capsys):
     demo = Path(__file__).resolve().parents[2] / "examples" / "demo"
     shutil.copy(demo / "demo.kicad_pcb", tmp_path / "demo.kicad_pcb")
     rail = {**project_to_dict(load_project(demo / "demo.project.toml"))["rails"][0],
-            "sinks": [{"ref": "U1", "current_a": 9.0}]}
+            "sinks": [{"ref": "U1", "current_a": 12.0}]}
     tree = {"supply": {"ref": "U3", "net": "+0V85_CORE", "voltage": 0.85}, "ground": "GND"}
     save_project(tmp_path / "p.toml", "demo.kicad_pcb", [rail], {}, None, tree)
     assert main(["run", str(tmp_path / "p.toml"), "-o", str(tmp_path / "out")]) == 1  # the core rail is over its budget

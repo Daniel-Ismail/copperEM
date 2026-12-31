@@ -16,8 +16,9 @@ edits copper. It stays a small window on top of KiCad: KiCad 10 has no docked pa
 
 The rail list gets a first entry, **All rails on one ground**. With it chosen:
 
-- **Setup** shows the tree as one card per converter or series part, in tree order. It is the same draft, the same checks and
-  the same confirmations as the Power tree window (one shared hook), only narrower. Nothing is guessed.
+- **Setup** shows what is on the tree and what is still missing or unconfirmed. **Edit power tree** opens the Power tree window
+  of the app, and KiCad's small window grows for it, as it already does for "Set up rails". One editor, one set of rules.
+  A second, narrower editor was the other option; two forms for the same sign-off inputs would drift apart.
 - **Run** reads KiCad's board, solves the tree and draws the map. Impedance is per rail, so it is not run here.
 - **Result** lists every rail with its worst load, its total and its budget, then what is over a current limit anywhere on
   the tree. A click on a rail opens that rail.

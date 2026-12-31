@@ -103,13 +103,13 @@ function Workbench({ createClient, platform }: { createClient: () => Promise<Eng
   useEffect(() => { store.getState().setCloseGuard(cmds.confirmClose); return () => store.getState().setCloseGuard(null) }, [store, cmds])
   // KiCad's "Open in CopperEM" button: the platform attaches its listener first, then takes a hand-off that came earlier.
   useEffect(() => platform.kicad?.onHandoff((socket) => { store.getState().setKicadPanel(true); void store.getState().handoff(socket) }), [store, platform])
-  const { panel, setup } = useApp(useShallow((s) => ({ panel: s.kicadPanel, setup: s.railSetupOpen })))
+  const { panel, setup, tree } = useApp(useShallow((s) => ({ panel: s.kicadPanel, setup: s.railSetupOpen, tree: s.treeOpen })))
   const sized = useRef(false) // the window opens as the workbench: nothing to size until the small window was asked for
   useEffect(() => {
     if (!panel && !sized.current) return
     sized.current = true
-    platform.windowMode?.(panel ? (setup ? 'setup' : 'panel') : 'full').catch((e: unknown) => store.getState().logLine('warn', `window size not set: ${String(e)}`))
-  }, [store, platform, panel, setup])
+    platform.windowMode?.(panel ? (tree ? 'tree' : setup ? 'setup' : 'panel') : 'full').catch((e: unknown) => store.getState().logLine('warn', `window size not set: ${String(e)}`))
+  }, [store, platform, panel, setup, tree])
   const { railNet, board, project, hasPdn, linkState, crossProbe } = useApp(useShallow((s) => ({
     railNet: s.project?.rails[s.activeRail]?.net || undefined,
     board: s.project ? `${liveCaption(s.project)} · ${s.project.board.layers.length} layers` : 'No board loaded',
@@ -118,7 +118,7 @@ function Workbench({ createClient, platform }: { createClient: () => Promise<Eng
     linkState: s.link.state,
     crossProbe: s.crossProbe,
   })))
-  if (panel) return <><KicadPanel onRestart={cmds.restart} /><NoticeDialog /><RailSetupDialog /></>
+  if (panel) return <><KicadPanel onRestart={cmds.restart} /><NoticeDialog /><RailSetupDialog /><PowerTreeDialog /></>
   return (
     <>
       <Shell layout={m.layout} onLayout={(l) => store.getState().setLayout(l)}

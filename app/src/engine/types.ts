@@ -219,6 +219,8 @@ export interface DcResultWire {
   load_total_v: Record<string, number> | null
   /** a rail solved in the power tree (`tree.run`): each load's worst load combination on the shared ground */
   tree?: TreeRail | null
+  /** how close each layer of the rail, and of its return, comes to a current limit */
+  current_layers?: { rail: LayerPeak[]; return?: LayerPeak[] }
 }
 
 // ---- the power tree (docs/rpc.md "Power tree") ----
@@ -305,9 +307,17 @@ export interface TreeResult {
   links: { ref: string; to_net: string; i: number; drop_v: number }[]
   rails: Record<string, TreeRail>
   warnings: Warning[]
+  /** the current limits exceeded on the tree's nets that are no rail of the project; a rail's own and the ground's are in its result */
+  findings?: Finding[]
+  /** the highest share of a current limit on each layer, every net of the tree and the ground */
+  layers?: LayerPeak[]
   /** a `dc.result` job for each rail solved */
   dc_job_ids: Record<string, string>
 }
+/** The highest share of a current limit on a layer, copper or via: 1 is the limit. */
+export interface LayerPeak { layer: string; max_share: number }
+/** `dc.layer_map`: `values` is base64 float32 (ny, nx), the share of the current limit or volts of ground rise, NaN without copper. */
+export interface LayerMapWire extends GridInfo { kind: 'current' | 'rise'; layer: string; values: string; max: number }
 export interface TreeProgress { job_id: string; step: number; steps: number; text: string }
 
 /** `dc.gnd_combined`: the GND returns of several DC jobs added together, for information only. */
@@ -747,6 +757,8 @@ export interface Methods {
   /** `transient`: the result is for one `dc.result` only and is kept nowhere (docs/rpc.md) */
   'dc.run': { params: { board_id: string; rail: Rail; transient?: boolean }; result: { job_id: string } }
   'dc.result': { params: { job_id: string }; result: DcResultWire }
+  /** one layer of a DC job, or of a tree run (every net and the ground), as one map */
+  'dc.layer_map': { params: { job_id: string; layer: string; kind?: 'current' | 'rise'; of?: 'rail' | 'return' }; result: LayerMapWire }
   'dc.gnd_combined': { params: { board_id: string; job_ids: string[] }; result: GndCombinedWire }
   'view3d.scene': {
     params: { board_id: string; rail: Rail; region_mm?: [number, number, number, number]; dc_job_id?: string }

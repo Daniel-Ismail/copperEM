@@ -46,7 +46,20 @@ KiCad.
    impedance over frequency.
 4. Choose another layer, or **Plane impedance**, in the list under the verdict. The impedance map is at the frequency of the cursor
    on the curve, or at the worst frequency until you move it.
+   **Current limit** shows how close the copper and vias are to the current IPC-2221 allows for a 10 K rise: dark red is at the limit
+   or over it, with a ring. **GND rise** shows the voltage of the ground above the rail's source.
 5. **Clear** removes the map and shows your layers again.
+
+**All rails on one ground.** Rails that share a ground lift each other's ground voltage, and a rail solved alone does not see that: on
+the Kria K26 board one load has 1.1 mV of ground rise with its own rail alone and 1.7 mV with three rails. When the result says that
+more rails return through the same ground, choose **All rails on one ground** in the rail list. **Set up power tree** opens the
+power tree read from your board, in a larger window: enter the efficiencies and resistances the board does not
+hold, check each part and confirm it. **Run on this layout** then solves every rail together, at the worst load combination of each.
+The result lists the rails, the tightest first; click one for its own page and its impedance. The current maps then cover every net of
+the tree, with the whole current of the ground.
+
+The current limits are warnings, not failures. IPC-2221 is a rule for long tracks: a neck of a few millimetres between wide copper is
+cooled by that copper and runs cooler than the rule says. A long narrow stretch over its limit is the one to widen.
 
 The map is a reference image on **User.Comments** (which must be enabled in Board Setup > Board Editor Layers). KiCad never plots
 reference images, so it cannot get into the Gerbers. The copper layers are hidden while it is shown, because they would change its

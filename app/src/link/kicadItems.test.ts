@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import type { DcVia } from '../engine/types'
-import { topVias } from './kicadItems'
+import type { DcVia, Finding } from '../engine/types'
+import { currentFindings, isShare, kicadLayerMapOf, mapId, mapOf, ofTree, topVias } from './kicadItems'
 
 const seg = (uuid: string, current_a: number, from_layer = 'F.Cu', to_layer = 'In1.Cu', connected = true): DcVia => ({
   name: `via ${uuid} ${from_layer}-${to_layer}`, at_mm: [0, 0], net: 'GND', from_layer, to_layer, current_a, connected,
@@ -24,5 +24,30 @@ describe('topVias', () => {
     expect(top).toHaveLength(10)
     expect(new Set(top.map((v) => v.uuid)).size).toBe(10)
     expect(top[0].uuid).toBe('v0')
+  })
+})
+
+describe('current maps', () => {
+  const wire = { kind: 'current' as const, layer: 'In2.Cu', x0_mm: 0, y0_mm: 0, h_mm: 1, nx: 1, ny: 1, values: 'AADAPw==', max: 1.5 }
+  const f = (rule: string, layer: string | null, at_mm: [number, number]) => ({ id: rule, rule, severity: 'warn', title: '', why: '', fix: '', net: 'GND', layer, at_mm, parts: [], vias: [], items: [] }) as unknown as Finding
+
+  it('names a map by kind and layer, a bare layer being the voltage drop', () => {
+    expect(mapOf('In2.Cu')).toEqual({ kind: 'drop', layer: 'In2.Cu' })
+    for (const kind of ['drop', 'current', 'return', 'rise', 'tree', 'tree-rise'] as const) expect(mapOf(mapId(kind, 'B.Cu'))).toEqual({ kind, layer: 'B.Cu' })
+    expect([ofTree(mapId('tree-rise', 'B.Cu')), isShare(mapId('tree-rise', 'B.Cu')), isShare(mapId('tree', 'B.Cu')), isShare('B.Cu')]).toEqual([true, false, true, false])
+  })
+
+  it('draws a share against the limit itself, never against its own peak, and rings the vias and this layer’s copper', () => {
+    const list = [f('COPPER-CURRENT', 'In2.Cu', [1, 1]), f('COPPER-CURRENT', 'B.Cu', [2, 2]), f('VIA-CURRENT', null, [3, 3]), f('DC-DROP', 'In2.Cu', [4, 4])]
+    const m = kicadLayerMapOf(wire, list, 'sha')
+    expect(m.top).toBe(1)
+    expect(m.rings_mm).toEqual([[1, 1], [3, 3]])
+    expect(kicadLayerMapOf({ ...wire, max: 0.1 }, [], 'sha').top).toBe(1) // cool copper stays blue
+    expect(kicadLayerMapOf({ ...wire, kind: 'rise', max: 0.002 }, list, 'sha')).toMatchObject({ top: 0.002, rings_mm: [] })
+  })
+
+  it('lists a place on the shared ground once, though every rail reports it', () => {
+    const g = f('VIA-CURRENT', null, [3, 3])
+    expect(currentFindings([g, f('DC-DROP', null, [3, 3]), { ...g }])).toEqual([g])
   })
 })

@@ -420,7 +420,7 @@ def test_report_export_writes_the_report(tmp_path):
         job = s.call("dc.run", board_id=b["board_id"], rail=RAIL)["job_id"]
         s.call("dc.result", job_id=job)
         r = s.call("report.export", board_id=b["board_id"], rail=RAIL, dc_job_id=job, path=str(out))
-    assert r == {"path": str(out), "verdict": "FAIL", "warn_findings": 11}
+    assert r == {"path": str(out), "verdict": "FAIL", "warn_findings": 14}  # 3 of them COPPER-CURRENT
     assert "FAIL" in out.read_text(encoding="utf-8")
 
 
@@ -579,11 +579,14 @@ def test_switch_off_keeps_todays_numbers(tmp_path):
         r = s.call("dc.result", job_id=job)
         e = s.call("report.export", board_id=bid, rail=rail, dc_job_id=job, path=str(tmp_path / "r.html"),
                    overrides=p["overrides"])
+    current = [f for f in r["findings"] if f["rule"] == "COPPER-CURRENT"]  # newer than the golden
+    assert len(current) == 3
+    r["findings"] = [f for f in r["findings"] if f not in current]
     for k in golden:
         if k.startswith("report_") or k.startswith("_"):
             continue
         assert_same_numbers(r[k], golden[k], k)
-    assert e["verdict"] == golden["report_verdict"] and e["warn_findings"] == golden["report_warn_findings"]
+    assert e["verdict"] == golden["report_verdict"] and e["warn_findings"] == golden["report_warn_findings"] + len(current)
     assert r["budget_mode"] == "rail" and r["load_total_v"] is None
 
 

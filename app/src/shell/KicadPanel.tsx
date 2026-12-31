@@ -1,15 +1,16 @@
-import { useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import type { LogLine } from '../engine/types'
 import { Tag } from '../board/overlays/Tag'
 import { eng } from '../format'
-import { mapLayers } from '../link/kicadItems'
 import { dcTags, isStale, pdnTags, railStatus, type Status } from '../nets/status'
 import { ZPlot } from '../plots/ZPlot'
 import { signoffPdn } from '../store/fullwave'
 import { useApp, useAppStore } from '../store/context'
-import { PLANE_Z, worstF } from '../store/store'
+import { worstF } from '../store/store'
+import { FindingRows, MapPicker } from './KicadMap'
 import { KicadSetup } from './KicadSetup'
+import { TreeResultPage, TreeSetupPage } from './KicadTree'
 
 const body = { padding: '10px 14px', borderBottom: '1px solid var(--line)', whiteSpace: 'normal' } as const
 const help = { color: 'var(--muted)', fontSize: 11, lineHeight: '15px' } as const
@@ -25,7 +26,7 @@ export function KicadPanel({ onRestart }: { onRestart: () => void }) {
   const store = useAppStore()
   const s = useApp(useShallow((a) => ({
     link: a.link, project: a.project, rails: a.project?.rails, active: a.activeRail, cursorF: a.cursorF, running: a.running, phase: a.phase, opening: a.opening,
-    dc: a.dc, geometry: a.geometry, classes: a.classes, map: a.kicadMap, engine: a.engine.status,
+    dc: a.dc, geometry: a.geometry, classes: a.classes, note: a.kicadMap.note, whole: a.kicadWhole, tree: a.project?.tree, engine: a.engine.status,
     problem: lastProblem(a.log),
   })))
   const pdn = useApp(signoffPdn)
@@ -39,7 +40,6 @@ export function KicadPanel({ onRestart }: { onRestart: () => void }) {
   const r = dc.result, p = pdn.forGeometry === s.geometry ? pdn.result : undefined
   const verdict = r || p ? railStatus(s.classes.find((c) => c.net === rail?.net), dc, p ? pdn : { stale: false }) : null
   const findings = [...(r?.findings ?? []), ...(p?.findings ?? [])].filter((f) => f.severity !== 'info')
-  const layers = r ? mapLayers(r) : []
   const stale = (!!r && isStale(dc)) || (!!p && isStale(pdn))
   const tags = [...new Set([...(r ? dcTags(dc) : []), ...(p ? pdnTags(pdn) : [])])]
   // what the budget is held against: with the ground return counted, each load's total
@@ -49,9 +49,16 @@ export function KicadPanel({ onRestart }: { onRestart: () => void }) {
   const [tab, setTab] = useState<'setup' | 'result'>('setup')
   const [blocked, setBlocked] = useState<string | null>(null)
   const missing = !rail ? null : !(rail.voltage > 0) ? 'Enter the voltage.' : !rail.sinks.length ? 'Add a load and its current.' : null
-  const why = blocked ?? missing
+  const whole = s.whole
+  const [treeBlocked, setTreeBlocked] = useState<string | null>(null)
+  const why = whole ? treeBlocked : blocked ?? missing
+  const ready = whole ? !!s.tree : usable
   const go = !busy && linked && !why
+  // rails that return through the same copper lift each other's ground: one solved alone does not see it
+  const others = r && !r.tree ? set.filter(({ r: x, i }) => i !== s.active && x.sinks.length > 0 && (x.ref_net ?? 'GND') === (rail?.ref_net ?? 'GND')) : []
   const run = () => { setTab('result'); void st().runInKicad() }
+  // a run started from the power tree's window ends here too
+  useEffect(() => { if (s.running) setTab('result') }, [s.running])
   const tabButton = (id: 'setup' | 'result', text: string, badge?: ReactNode) => (
     <button type="button" role="tab" id={`kicad-tab-${id}`} aria-controls="kicad-page" aria-selected={tab === id} onClick={() => setTab(id)} style={{
       flex: '1 1 0', height: 32, border: 0, borderBottom: `2px solid ${tab === id ? 'var(--accent)' : 'transparent'}`, background: 'transparent', cursor: 'pointer',
@@ -84,21 +91,25 @@ export function KicadPanel({ onRestart }: { onRestart: () => void }) {
         <>
           <div style={{ padding: '10px 14px 0', background: 'var(--panel-head)', borderBottom: '1px solid var(--line)' }}>
             <div style={{ display: 'flex', gap: 8 }}>
-              <select className="sel" aria-label="Rail to check" value={usable ? s.active : ''} disabled={busy} style={{ flex: '1 1 0', minWidth: 0, height: 26 }} onChange={(e) => st().setActiveRail(Number(e.target.value))}>
-                {!usable && <option value="" disabled>Choose a rail</option>}
+              <select className="sel" aria-label="Rail to check" value={whole ? 'all' : usable ? s.active : ''} disabled={busy} style={{ flex: '1 1 0', minWidth: 0, height: 26 }}
+                onChange={(e) => { const all = e.target.value === 'all'; st().setKicadWhole(all); if (!all) st().setActiveRail(Number(e.target.value)) }}>
+                <option value="all">All rails on one ground</option>
+                {!usable && !whole && <option value="" disabled>Choose a rail</option>}
                 {set.map(({ r: x, i }) => <option key={x.net} value={i}>{`${short(x.net)} · ${eng(x.voltage, 'V')}`}</option>)}
               </select>
               <button type="button" className="btn" disabled={busy} title="Add another supply of this board" onClick={() => st().setRailSetupOpen(true)}>Add rail…</button>
             </div>
             <div role="tablist" aria-label="Power check" style={{ display: 'flex', marginTop: 6 }}>
               {tabButton('setup', 'Setup')}
-              {tabButton('result', 'Result', verdict && <span aria-hidden="true" style={{ display: 'inline-block', width: 7, height: 7, marginLeft: 7, borderRadius: 4, background: stale ? 'var(--warn)' : colour(verdict.status) }} />)}
+              {tabButton('result', 'Result', !whole && verdict && <span aria-hidden="true" style={{ display: 'inline-block', width: 7, height: 7, marginLeft: 7, borderRadius: 4, background: stale ? 'var(--warn)' : colour(verdict.status) }} />)}
             </div>
           </div>
           <div role="tabpanel" id="kicad-page" aria-labelledby={`kicad-tab-${tab}`} style={{ flex: '1 1 0', minHeight: 0, overflowY: 'auto' }}>
             {/* kept mounted: a value typed wrongly stays, and keeps blocking Run, behind the Result page */}
-            {usable && <div hidden={tab !== 'setup'}><KicadSetup key={`${s.active}|${rail!.net}`} busy={busy} onBlocked={setBlocked} /></div>}
-            {tab === 'result' && (
+            {whole && <div hidden={tab !== 'setup'}><TreeSetupPage busy={busy} onBlocked={setTreeBlocked} /></div>}
+            {whole && tab === 'result' && <TreeResultPage busy={busy} linked={linked} />}
+            {usable && !whole && <div hidden={tab !== 'setup'}><KicadSetup key={`${s.active}|${rail!.net}`} busy={busy} onBlocked={setBlocked} /></div>}
+            {!whole && tab === 'result' && (
               <>
                 {!verdict && <div style={{ ...body, ...help, border: 0 }}>{busy ? 'The result appears here.' : 'Not run yet. Press Run: the result appears here and its map on the layout.'}</div>}
                 {verdict && (
@@ -118,35 +129,16 @@ export function KicadPanel({ onRestart }: { onRestart: () => void }) {
                   </section>
                 )}
 
-                {r && (
-                  <section aria-label="Map on the layout" style={body}>
-                    <div style={{ display: 'flex', gap: 8 }}>
-                      <select className="sel" aria-label="Layer of the map" value={s.map.layer ?? ''} disabled={busy || !linked || stale} style={{ flex: '1 1 0', minWidth: 0 }} onChange={(e) => { void st().showKicadMap(e.target.value) }}>
-                        {s.map.layer === null && <option value="" disabled>Show the map of…</option>}
-                        {layers.map((l) => <option key={l} value={l}>{`Voltage drop on ${l}`}</option>)}
-                        {p && <option value={PLANE_Z}>{`Plane impedance at ${eng(s.cursorF ?? worstF(p), 'Hz')}`}</option>}
-                      </select>
-                      <button type="button" className="btn" disabled={busy || !linked} onClick={() => { void st().clearKicadMap() }}>Clear</button>
-                    </div>
-                    {s.map.layer !== null && s.map.top !== undefined && <Scale top={eng(s.map.top, s.map.layer === PLANE_Z ? 'Ω' : 'V')} />}
-                    {s.map.layer !== null && <div style={help}>The copper layers are hidden while the map is shown. {`Clear brings them back. ${s.map.layer === PLANE_Z ? 'The ring marks the port. Move the cursor on the curve below to choose the frequency.' : 'Rings mark the findings.'}`}</div>}
+                {others.length > 0 && (
+                  <section aria-label="Shared ground" style={{ ...body, ...help, color: 'var(--warn)' }}>
+                    {`${others.length} more rail${others.length === 1 ? ' returns' : 's return'} through ${rail?.ref_net ?? 'GND'}. ${others.length === 1 ? 'Its' : 'Their'} current is not in this result, so the real ground drop can be higher.`}
+                    <div style={{ marginTop: 6 }}><button type="button" className="btn" onClick={() => { st().setKicadWhole(true); setTab('setup') }}>Check all rails together</button></div>
                   </section>
                 )}
-                {s.map.note && <div role="alert" style={{ ...body, color: 'var(--warn)' }}>{s.map.note}</div>}
+                {r && <MapPicker busy={busy} linked={linked} stale={stale} />}
+                {s.note && <div role="alert" style={{ ...body, color: 'var(--warn)' }}>{s.note}</div>}
 
-                {findings.length > 0 && (
-                  <section aria-label="Findings">
-                    <div className="ph">Findings</div>
-                    {findings.map((f) => (
-                      <button key={f.id} type="button" disabled={!linked || !f.items.length} title={f.fix} onClick={() => { void st().selectInKicad(f.items) }} style={{
-                        display: 'block', width: '100%', padding: '7px 14px', border: 0, borderBottom: '1px solid var(--line-soft)', background: 'transparent', textAlign: 'left', whiteSpace: 'normal', cursor: f.items.length ? 'pointer' : 'default',
-                      }}>
-                        <div style={{ color: f.severity === 'fail' ? 'var(--fail-text)' : 'var(--warn)' }}>{f.title}</div>
-                        <div style={help}>{f.fix}</div>
-                      </button>
-                    ))}
-                  </section>
-                )}
+                <FindingRows findings={findings} linked={linked} />
 
                 {p && (
                   <section aria-label="Impedance">
@@ -159,8 +151,8 @@ export function KicadPanel({ onRestart }: { onRestart: () => void }) {
           </div>
           <footer style={{ padding: '10px 14px 12px', borderTop: '1px solid var(--line)', background: 'var(--panel-head)' }}>
             {s.problem && !busy && <div role="alert" style={{ ...help, color: 'var(--fail-text)', marginBottom: 8 }}>{s.problem}</div>}
-            {why && usable && <div role="status" aria-label="Before you can run" style={{ ...help, color: 'var(--warn)', marginBottom: 8 }}>{why}</div>}
-            <button type="button" className="btn" disabled={!go || !usable} style={{ ...(go && usable ? primary : {}), width: '100%', height: 32, fontWeight: 600 }} onClick={run}>
+            {why && ready && <div role="status" aria-label="Before you can run" style={{ ...help, color: 'var(--warn)', marginBottom: 8 }}>{why}</div>}
+            <button type="button" className="btn" disabled={!go || !ready} style={{ ...(go && ready ? primary : {}), width: '100%', height: 32, fontWeight: 600 }} onClick={run}>
               {busy ? (s.phase === 'pdn' ? 'Solving impedance…' : s.phase === 'dc' ? 'Solving voltage drop…' : 'Reading the board…') : 'Run on this layout'}
             </button>
           </footer>
@@ -196,16 +188,6 @@ function Meter({ title, value, limit, unit, stale }: { title: string; value: num
       <div className="mono" style={{ fontSize: 15, lineHeight: '22px', color: stale ? 'var(--muted)' : 'var(--text)' }}>{eng(value, unit)}</div>
       <div style={{ height: 3, margin: '3px 0 5px', borderRadius: 2, background: 'var(--line)' }}><div style={{ height: 3, borderRadius: 2, width: `${Math.min(100, (100 * value) / limit)}%`, background: c }} /></div>
       <div className="mono" style={{ color: c, fontSize: 10.5, whiteSpace: 'nowrap' }}>{`${over ? 'over' : 'within'} ${eng(limit, unit)}`}</div>
-    </div>
-  )
-}
-
-/** The map's colour scale: Turbo, as the link draws it. */
-function Scale({ top }: { top: string }) {
-  return (
-    <div role="img" aria-label={`Colour scale from 0 to ${top}`} style={{ margin: '8px 0 4px' }}>
-      <div style={{ height: 8, borderRadius: 2, background: 'linear-gradient(90deg, #23171b, #4076f5, #26d0cd, #5ffc73, #d1e834, #ff9b21, #d83706, #900c00)' }} />
-      <div className="mono" style={{ display: 'flex', justifyContent: 'space-between', fontSize: 10.5, color: 'var(--muted)' }}><span>0</span><span>{top}</span></div>
     </div>
   )
 }

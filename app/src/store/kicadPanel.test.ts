@@ -140,3 +140,53 @@ test('the impedance map is drawn at the worst frequency, then follows the cursor
   await flush()
   expect(s.getState().kicadMap.layer).toBeNull()
 })
+
+describe('every rail on one ground', () => {
+  const tree = { supply: { ref: 'J1', net: 'VIN', voltage: 12 }, ground: 'GND', converters: [{ ref: 'U9', kind: 'buck', in_net: 'VIN', out_net: 'VDD', voltage: 0.85, out_ref: 'U3', eff_min: 0.8, eff_max: 0.9, confirmed: true }], links: [], ignored: [] }
+  const layerMap = (p: any) => ({ kind: p.kind, layer: p.layer, x0_mm: 0, y0_mm: 0, h_mm: 1, nx: 1, ny: 1, values: b64([1.4]), max: 1.4 })
+  beforeEach(() => {
+    client.on('project.open', { path: '/p/demo.project.toml', board_path: '/p/demo.kicad_pcb', board, rails: [rail], overrides: {}, tree })
+    client.on('tree.run', { job_id: 't1' })
+    client.on('tree.result', { tree, temp_c: 20, supply_a: 1, links: [], warnings: [], converters: [], rails: {}, dc_job_ids: { VDD: 'd1' },
+      findings: [{ id: 'TREE-VIA-001', rule: 'VIA-CURRENT', severity: 'warn', net: 'VIN', layer: null, at_mm: [7, 8], items: [] }],
+      layers: [{ layer: 'F.Cu', max_share: 0.4 }, { layer: 'B.Cu', max_share: 1.4 }] })
+    client.on('dc.layer_map', layerMap)
+  })
+
+  test('a board with a power tree opens on it; Run solves the live board’s tree and draws the layer nearest its limit', async () => {
+    await press()
+    expect(s.getState().kicadWhole).toBe(true)
+    await s.getState().runInKicad()
+    expect(calls('tree.run')).toHaveLength(1)
+    expect(calls('tree.run')[0]).toMatchObject({ board_id: 'live-a', tree })
+    expect(calls('dc.run')).toHaveLength(0)
+    expect(calls('dc.layer_map')[0]).toEqual({ job_id: 't1', layer: 'B.Cu', kind: 'current', of: 'rail' })
+    expect(maps()[0]).toMatchObject({ top: 1, sha256: SHA, rings_mm: [[7, 8]] })
+    expect(s.getState().kicadMap).toMatchObject({ layer: 'tree|B.Cu', top: 1 })
+  })
+
+  test('its map goes when a rail is edited, and with a change to one rail alone', async () => {
+    await press()
+    await s.getState().runInKicad()
+    s.getState().setKicadWhole(false); await flush()
+    expect(s.getState().kicadMap.layer).toBeNull()
+    s.getState().setKicadWhole(true)
+    await s.getState().showKicadMap()
+    expect(s.getState().kicadMap.layer).toBe('tree|B.Cu')
+    s.getState().updateRail(0, { voltage: 0.9 }); await flush()
+    expect(s.getState().kicadMap.layer).toBeNull()
+    const n = maps().length
+    await s.getState().showKicadMap('tree|F.Cu')
+    expect(maps()).toHaveLength(n)
+  })
+
+  test('without a tree there is nothing to run', async () => {
+    client.on('project.open', { path: '/p/demo.project.toml', board_path: '/p/demo.kicad_pcb', board, rails: [rail], overrides: {} })
+    await press()
+    expect(s.getState().kicadWhole).toBe(false)
+    s.getState().setKicadWhole(true)
+    await s.getState().runInKicad()
+    expect(calls('tree.run')).toHaveLength(0)
+    expect(link.count('link.snapshot')).toBe(0)
+  })
+})

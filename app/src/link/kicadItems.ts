@@ -1,6 +1,6 @@
 // What CopperEM sends to KiCad from its results: the vias with the most current, and marker labels for findings.
 import { decodeF32, encodeF32, type DcResult } from '../engine/decode'
-import type { DcVia, Finding, PlaneMapWire } from '../engine/types'
+import type { DcVia, Finding, LayerMapWire, PlaneMapWire } from '../engine/types'
 import type { KicadMap, Marker } from './types'
 
 export const TOP_VIAS = 10
@@ -23,7 +23,39 @@ export function markerLabel(f: Pick<Finding, 'id' | 'value'>): string {
   return `CopperEM ${f.id} ${f.value ?? ''}`.replace(/\s+/g, ' ').trim().slice(0, LABEL_MAX)
 }
 
-/** One marker per finding that has a board position. */
+/**
+ * What a map in KiCad shows, as one string: a layer name is the rail's voltage drop there, and `kind|layer` the others.
+ * `current`: how close copper and vias are to their current limit, on the rail; `return`: the same on its ground; `rise`: the
+ * rail's ground above its 0 V. `tree` and `tree-rise`: the same over every net of the power tree and its one ground.
+ */
+export type MapKind = 'drop' | 'current' | 'return' | 'rise' | 'tree' | 'tree-rise'
+export const mapId = (kind: MapKind, layer: string) => (kind === 'drop' ? layer : `${kind}|${layer}`)
+export function mapOf(id: string): { kind: MapKind; layer: string } {
+  const i = id.indexOf('|')
+  return i > 0 ? { kind: id.slice(0, i) as MapKind, layer: id.slice(i + 1) } : { kind: 'drop', layer: id }
+}
+export const ofTree = (id: string) => id.startsWith('tree')
+/** Volts, or a share of a current limit. */
+export const isShare = (id: string) => ['current', 'return', 'tree'].includes(mapOf(id).kind)
+
+const CURRENT_RULES = new Set(['VIA-CURRENT', 'COPPER-CURRENT'])
+export const isCurrent = (f: Pick<Finding, 'rule'>) => CURRENT_RULES.has(f.rule)
+/** The current findings among `list`, each place once: the shared ground's come with every rail. */
+export function currentFindings(list: readonly Finding[]): Finding[] {
+  const seen = new Set<string>()
+  return list.filter((f) => {
+    const key = `${f.rule}|${f.net}|${f.layer}|${f.at_mm}`
+    return isCurrent(f) && !seen.has(key) && seen.add(key) !== undefined
+  })
+}
+
+/** A `dc.layer_map` for KiCad. A share is drawn from 0 to the limit, the ground rise from 0 to its highest. */
+export function kicadLayerMapOf(w: LayerMapWire, findings: readonly Finding[], sha256: string): KicadMap {
+  const { x0_mm, y0_mm, h_mm, nx, ny, values } = w
+  const rings = w.kind === 'rise' ? [] : findings.flatMap((f) => (f.at_mm && isCurrent(f) && (f.rule === 'VIA-CURRENT' || f.layer === w.layer) ? [f.at_mm] : []))
+  return { x0_mm, y0_mm, h_mm, nx, ny, values, top: w.kind === 'current' ? 1 : w.max > 0 ? w.max : 1, sha256, rings_mm: rings }
+}
+
 /**
  * The drop map of `layer` for KiCad, on one scale for every layer (0 to the rail's largest drop), with a ring at each
  * finding, whatever its layer: the place to look at. Null where the rail has no copper on the layer.
@@ -57,6 +89,7 @@ export function mapLayers(r: DcResult): string[] {
   return r.grid.layers.map((l, i) => ({ l, n: cells[i] ?? 0 })).filter((x) => x.n > 0).sort((a, b) => b.n - a.n).map((x) => x.l)
 }
 
+/** One marker per finding that has a board position. */
 export function markersOf(findings: readonly Finding[]): Marker[] {
   return findings.flatMap(f => (f.at_mm ? [{ label: markerLabel(f), at_mm: [f.at_mm[0], f.at_mm[1]] as [number, number] }] : []))
 }
