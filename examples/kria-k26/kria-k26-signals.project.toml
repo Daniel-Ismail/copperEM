@@ -1,0 +1,119 @@
+# The Kria K26 devboard's signals: impedance of its 100 ohm and USB 2.0 pairs, matching of its Ethernet and USB buses.
+#
+# From the board file: the pairs, the buses and the 100 ohm (its net class is called Clocks_100Ohm).
+# NOT from the board file, assumed for this example (replace them with your own before you rely on a result):
+#   every tolerance, the 90 ohm of the USB pairs and the limits of the matching groups.
+# So no entry is confirmed, and no check is signed off.
+
+version = 3
+board = "kria-k26-devboard.kicad_pcb"
+
+[[rail]]
+net = "SOM_5V0"
+ref_net = "GND"
+voltage = 5.0           # V, the K26 SOM's 5 V input
+ripple_pct = 2.0
+budget_pct = 2.0
+load_step_a = 1.5
+fmax_hz = 50e6
+temp_c = 45.0
+computed_mount_l = true  # each decap's mounting loop L from its pads and vias
+source = { ref = "R161" }
+return_source = { ref = "U48" }
+gnd_in_budget = true
+sinks = [ { ref = "J_SOM240_1", current_a = 3.0 } ]   # SOM connector: ~15 W SOM at 5 V
+
+[[rail]]
+net = "PS_3V3"
+ref_net = "GND"
+voltage = 3.3
+ripple_pct = 3.0
+budget_pct = 3.0
+load_step_a = 0.6
+fmax_hz = 100e6
+temp_c = 45.0
+computed_mount_l = true  # each decap's mounting loop L from its pads and vias
+source = { ref = "R162" }
+return_source = { ref = "U49" }
+gnd_in_budget = true
+sinks = [ { ref = "U17", current_a = 0.3 }, { ref = "J12", current_a = 1.0 } ]   # USB7016 hub, M.2 key E radio
+
+[[rail]]
+net = "PS_1V2"
+ref_net = "GND"
+voltage = 1.2
+ripple_pct = 3.0
+budget_pct = 3.0
+load_step_a = 0.3
+fmax_hz = 100e6
+temp_c = 45.0
+computed_mount_l = true  # each decap's mounting loop L from its pads and vias
+source = { ref = "R156" }
+return_source = { ref = "U52" }
+gnd_in_budget = true
+sinks = [ { ref = "U17", current_a = 0.5 } ]   # USB7016 hub core
+
+[[si.targets]]
+label = "Clocks_100Ohm"
+kind = "diff"
+ohm = 100.0
+tol_pct = 10.0
+confirmed = false
+pairs = [
+  ["/Display Port/DP_AUX_P", "/Display Port/DP_AUX_N"],
+  ["/Display Port/DP_AUX_C_P", "/Display Port/DP_AUX_C_N"],
+  ["/Clock distribution/GTR_REFCLK3_C2M_P", "/Clock distribution/GTR_REFCLK3_C2M_N"],
+  ["/Clock distribution/GTR_REFCLK3_P", "/Clock distribution/GTR_REFCLK3_N"],
+  ["/Clock distribution/GTR_REFCLK1_C2M_P", "/Clock distribution/GTR_REFCLK1_C2M_N"],
+  ["/Clock distribution/GTR_REFCLK0_C2M_P", "/Clock distribution/GTR_REFCLK0_C2M_N"],
+  ["/Clock distribution/GTR_REFCLK2_C2M_P", "/Clock distribution/GTR_REFCLK2_C2M_N"],
+  ["/Ethernet/TD_A_P", "/Ethernet/TD_A_N"],
+  ["/Ethernet/TD_B_P", "/Ethernet/TD_B_N"],
+  ["/Ethernet/TD_C_P", "/Ethernet/TD_C_N"],
+  ["/Ethernet/TD_D_P", "/Ethernet/TD_D_N"],
+  ["/Clock distribution/CLK_100M_P", "/Clock distribution/CLK_100M_N"],
+]
+
+[[si.targets]]
+label = "USB 2.0"
+kind = "diff"
+ohm = 90.0
+tol_pct = 15.0
+confirmed = false
+pairs = [
+  ["/USB/USB2_PHY_P", "/USB/USB2_PHY_N"],
+  ["/USB/USB1_P", "/USB/USB1_N"],
+  ["/USB/USB2_P", "/USB/USB2_N"],
+  ["/USB/USB3_P", "/USB/USB3_N"],
+  ["/USB/USB4_P", "/USB/USB4_N"],
+  ["/Debug and JTAG/USBC_P", "/Debug and JTAG/USBC_N"],
+]
+
+[[si.groups]]
+name = "Ethernet transmit"
+limit = 50.0
+unit = "ps"
+start = "J_SOM240_1"
+end = "U30"
+reference = "/Ethernet/MIO64"
+confirmed = false
+nets = ["/Ethernet/MIO64", "/Ethernet/MIO65", "/Ethernet/MIO66", "/Ethernet/MIO67", "/Ethernet/MIO68", "/Ethernet/MIO69"]
+
+[[si.groups]]
+name = "Ethernet receive"
+limit = 50.0
+unit = "ps"
+start = "J_SOM240_1"
+end = "U30"
+reference = "/Ethernet/MIO70"
+confirmed = false
+nets = ["/Ethernet/MIO70", "/Ethernet/MIO71", "/Ethernet/MIO72", "/Ethernet/MIO73", "/Ethernet/MIO74", "/Ethernet/MIO75"]
+
+[[si.groups]]
+name = "USB ULPI"
+limit = 100.0
+unit = "ps"
+start = "J_SOM240_1"
+end = "U23"
+confirmed = false
+nets = ["/USB/MIO52", "/USB/MIO53", "/USB/MIO54", "/USB/MIO55", "/USB/MIO56", "/USB/MIO57", "/USB/MIO58", "/USB/MIO59", "/USB/MIO60", "/USB/MIO61", "/USB/MIO62", "/USB/MIO63"]
