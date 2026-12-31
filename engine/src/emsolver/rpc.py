@@ -702,8 +702,11 @@ class Server(Endpoint):
         return {"job_id": job_id}
 
     def _keep_latest_si(self, job_id: str) -> None:
-        """Drop the finished runs of this board, and of closed boards, before `job_id`."""
+        """After a run that worked: drop the finished runs of this board, and of closed boards, before it."""
         with self.jobs_lock:
+            new = self.si_jobs.get(job_id)
+            if new is not None and (new.future.cancelled() or new.future.exception() is not None):
+                return  # a cancelled or failed run leaves the result before it in place
             ids = list(self.si_jobs)
             mine = self.si_jobs[job_id].board_id if job_id in self.si_jobs else None
             for j in ids[:ids.index(job_id)] if mine is not None else []:
@@ -729,7 +732,11 @@ class Server(Endpoint):
         return {"cancelled": running}
 
     def m_si_result(self, params: dict) -> dict:
-        return si_dict(*self._si_job(params).future.result())
+        b, res, v = self._si_job(params).future.result()
+        d = si_dict(b, res, v)
+        for f in d["findings"]:
+            _add_items(b, f)
+        return d
 
     def m_si_report(self, params: dict) -> dict:
         """Write the sign-off page of a kept run and, next to it, its cross-sections and paths (signals.json) when asked."""

@@ -57,7 +57,7 @@ def test_only_the_latest_run_is_kept_and_a_run_can_be_cancelled():
     with InProc() as srv:
         srv.boards["x"] = straight()
         old, _ = run(srv)
-        run(srv)
+        good, _ = run(srv)
         with pytest.raises(RpcError, match="run again"):
             srv.m_si_result({"job_id": old})
         srv.job_pool.submit(lambda: __import__("time").sleep(0.3))
@@ -66,6 +66,7 @@ def test_only_the_latest_run_is_kept_and_a_run_can_be_cancelled():
         assert srv.m_si_cancel({"job_id": job}) == {"cancelled": True}
         with pytest.raises(RpcError, match="cancelled"):
             srv.m_si_result({"job_id": job})
+        assert srv.m_si_result({"job_id": good})["checks"]  # the result before it stays
 
 
 def test_the_demo_board_suggests_its_pair_and_bus():
@@ -111,3 +112,10 @@ def test_other_limits_reuse_the_calculation(monkeypatch):
         assert len(calls) == 1 and r["checks"][0]["status"] == "fail"
         run(srv, {**SI, "etch_um": 10.0})
         assert len(calls) == 2
+
+
+def test_a_finding_carries_the_items_kicad_selects():
+    with InProc() as srv:
+        srv.boards["x"] = straight()
+        _, r = run(srv, {"targets": [{**SI["targets"][0], "ohm": 20.0, "tol_pct": 5.0}]})
+    assert r["findings"] and all(isinstance(f["items"], list) for f in r["findings"])

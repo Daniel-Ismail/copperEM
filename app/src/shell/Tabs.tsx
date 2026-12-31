@@ -1,9 +1,10 @@
-export type ViewId = 'classification' | 'board' | 'pdn' | 'view3d'
+export type ViewId = 'classification' | 'board' | 'pdn' | 'si' | 'view3d'
 
 const TABS: { id: ViewId; label: string; withNet?: boolean; disabled?: boolean }[] = [
   { id: 'classification', label: 'Net classification' },
   { id: 'board', label: 'Board · DC IR drop', withNet: true },
   { id: 'pdn', label: 'PDN impedance', withNet: true },
+  { id: 'si', label: 'Signal integrity' },
   { id: 'view3d', label: '3D view', withNet: true },
 ]
 

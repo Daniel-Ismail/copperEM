@@ -3,7 +3,7 @@ import { EngineError, type EngineClient } from '../engine/rpc'
 import { decodeDcResult, decodeF32, type DcResult, type GndCombined, type Scene3D } from '../engine/decode'
 import type {
   BoardInfo, ClassifiedNet, DcProgress, EffectivenessRow, LayerGeometry, LiveProvenance, LogLine, NetClass,
-  PdnProgress, PdnResult, PdnPort, PlaneMapWire, PowerTree, Rail, RailSuggestions, TreeCheck, TreeProgress, TreeProposal, TreeResult, View3dWire, Warning,
+  PdnProgress, PdnResult, PdnPort, PlaneMapWire, PowerTree, Rail, RailSuggestions, SiSpec, SiSuggestion, TreeCheck, TreeProgress, TreeProposal, TreeResult, View3dWire, Warning,
 } from '../engine/types'
 import { pdnModel } from '../engine/types'
 import { eng } from '../format'
@@ -12,6 +12,7 @@ import {
 } from './fullwave'
 import type { Platform } from '../platform/platform'
 import { loadedRails, onTree, touchesDc } from './tree'
+import { EMPTY_SI, pickPiece, progressText, targetsByNet, type SiColour, type SiPick, type SiRunState } from './si'
 import type { Box, Camera } from '../board/camera'
 import { groupBuses, type Bus } from '../nets/buses'
 import { mark3d } from '../view3d/perf'
@@ -22,7 +23,7 @@ import { kicadMapOf, kicadPlaneMapOf, mapLayers, markersOf, topVias } from '../l
 import { emptyRequest, emptySelection, fromKicad, indexFor, sameSelection, toKicad } from '../link/crossprobe'
 
 export type { DcResult, Scene3D }
-export type Tab = 'classification' | 'board' | 'pdn' | 'view3d'
+export type Tab = 'classification' | 'board' | 'pdn' | 'si' | 'view3d'
 export type Tool = 'select' | 'probe' | 'measure' | 'region'
 export interface Layout { leftOpen: boolean; rightOpen: boolean; dockOpen: boolean; dockPx: number }
 export interface ViewState {
@@ -50,6 +51,8 @@ export interface ProjectState {
   liveSourcePath?: string
   /** The power tree (`[tree]`): with one, the DC result of every rail on it comes from one solve with a shared ground. */
   tree?: PowerTree
+  /** The signal integrity settings (`[si]`). */
+  si?: SiSpec
 }
 /** The latest run of the power tree; each of its rails has its own DC result beside it. */
 export interface TreeRunState { jobId?: string; progress?: TreeProgress; result?: TreeResult; error?: string; stale: boolean; durationMs?: number }
@@ -319,6 +322,26 @@ export interface AppState extends FullwaveActions {
   setTree(tree: PowerTree | null, sinks?: Record<string, Rail['sinks']>): void
   /** Solves the project's power tree: the DC result of every rail on it. */
   runTree(): Promise<void>
+  /** The Signal integrity setup window. */
+  siOpen: boolean
+  setSiOpen(open: boolean): void
+  siRun: SiRunState
+  siColour: SiColour
+  setSiColour(by: SiColour): void
+  siPick: SiPick | null
+  /** Shows the cross-section of `net` nearest to `at` (its longest one without a point); a net without one clears it. */
+  pickSi(net: string | null, at?: { x: number; y: number; layer?: string }): void
+  /** What the names on the board say about its signals (`si.suggest`). Rejects when the engine does. */
+  suggestSi(): Promise<SiSuggestion>
+  /** Puts the settings into the project (`null`: takes them out). Not while a run is in progress. */
+  setSi(si: SiSpec | null): void
+  runSi(): Promise<void>
+  /** Stops the signal integrity run in progress; the result before it stays. */
+  cancelSi(): Promise<void>
+  /** Accepts the broken plane at one place with a reason and judges the result again. */
+  acceptBreak(net: string, layer: string, at: [number, number], reason: string): Promise<void>
+  /** Writes the signal integrity report, with its data beside it; solves first when there is no current result. */
+  exportSiReport(): Promise<void>
   /** Removes rail `i` and its results; the last rail stays. Not while a run is in progress. */
   removeRail(i: number): void
   classify(): Promise<void>
@@ -349,9 +372,9 @@ export interface AppState extends FullwaveActions {
    */
   solveLive(): Promise<void>
   /** The run, export or reload in progress, if any; a run, export or reload asked for meanwhile does nothing. */
-  running: null | 'dc' | 'pdn' | 'all' | 'report' | 'reload' | 'compare' | 'live'
+  running: null | 'dc' | 'pdn' | 'si' | 'all' | 'report' | 'reload' | 'compare' | 'live'
   /** The step executing inside `running`: the DC solve, the PDN sweep, writing the report or the switches' comparison. */
-  phase: null | 'dc' | 'pdn' | 'report' | 'compare'
+  phase: null | 'dc' | 'pdn' | 'si' | 'report' | 'compare'
   /**
    * Ask the engine for its version: ready with the version. Without an answer in 60 s (a one-file engine unpacks itself
    * on a cold start) the engine is marked stopped and the wait ends; a late answer still makes it ready (I12).
@@ -437,6 +460,7 @@ export function stepIsDefault(r: Rail): boolean {
 const EMPTY_RAIL: Rail = { net: '', voltage: 0, source: { ref: '' }, sinks: [], gnd_in_budget: true, computed_mount_l: true }
 const PLANE_MAP_DEBOUNCE_MS = 120
 const DC_EVICTED = 1004
+const SI_CANCELLED = 1009
 const VERSION_TIMEOUT_MS = 60_000
 const LOG_MAX = 2000
 const HASH_POLL_MS = 2000
@@ -677,7 +701,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
     /** Every rail's results stale (a board change: none was solved on this copper). */
     const allStale = (s: AppState) => (compareGen++, {
       dc: { ...s.dc, stale: true }, pdn: { ...s.pdn, stale: true }, fullwave: staleFullwave(s.fullwave), railResults: s.railResults.map(staleOf), staleBanner: true,
-      view3d: { ...s.view3d, stale: true }, switchCompare: {}, treeRun: { ...s.treeRun, stale: true },
+      view3d: { ...s.view3d, stale: true }, switchCompare: {}, treeRun: { ...s.treeRun, stale: true }, siRun: { ...s.siRun, stale: true },
     })
     /** `f` applied to the DC state of every rail with a net in `nets`. */
     const mapDc = (s: AppState, nets: (net: string) => boolean, f: (dc: DcState, r: Rail) => DcState) => {
@@ -700,10 +724,11 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         return { ...m, ...scene, treeRun: { ...s.treeRun, stale: true }, ...(shown ? { staleBanner: true, staleReason: 'edit' as const } : {}) }
       })
     }
+    const staleSi = () => set(s => (s.siRun.result ? { siRun: { ...s.siRun, stale: true } } : {}))
     const liveStale = <T extends { live?: LiveProvenance }>(x: T): T => (x.live && !x.live.stale ? { ...x, live: { ...x.live, stale: true } } : x)
     /** `a` (every result stale) with the live provenance of every result stale too: none of them was solved on the board now open. */
     const liveAllStale = (s: AppState, a: ReturnType<typeof allStale>) => ({
-      ...a, dc: liveStale(a.dc), pdn: liveStale(a.pdn), railResults: a.railResults.map(e => e && { dc: liveStale(e.dc), pdn: liveStale(e.pdn) }),
+      ...a, dc: liveStale(a.dc), pdn: liveStale(a.pdn), siRun: liveStale(a.siRun), railResults: a.railResults.map(e => e && { dc: liveStale(e.dc), pdn: liveStale(e.pdn) }),
     })
     const fw = createFullwaveActions({
       get, set: f => set(f), client: () => client, epoch: () => epoch, call, log, retired: c => retired.has(c), askOpenEms: () => platform.openFileDialog('openems'),
@@ -748,13 +773,13 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       set({
         geometry: {}, classes: [], classifying: false, buses: [], selection: EMPTY_SELECTION, probes: [], camera: null, activeRail: 0, railResults: [],
         running: null, phase: null, dc: { stale: false }, pdn: { stale: false }, fullwave: freshFullwave(get().fullwave), planemap: undefined, planemapError: undefined, cursorF: undefined, pdnPort: null, staleBanner: false, staleReason: 'edit',
-        cursor: null, switchCompare: {}, stackupDiffers: false, treeRun: { stale: false }, treeOpen: false,
+        cursor: null, switchCompare: {}, stackupDiffers: false, treeRun: { stale: false }, treeOpen: false, siRun: { stale: false }, siOpen: false, siPick: null,
       })
     }
 
     interface Opened {
       board: BoardInfo; boardPath: string; path: string | undefined; rails: Rail[]; overrides: Record<string, NetClass>
-      view3d: View3dWire | null; liveSourcePath?: string; planeModelDefaulted?: string[]; tree?: PowerTree
+      view3d: View3dWire | null; liveSourcePath?: string; planeModelDefaulted?: string[]; tree?: PowerTree; si?: SiSpec
     }
     /**
      * I1: an open fetches everything first (`fetch` and then every layer and the classes) and swaps the state only on
@@ -770,7 +795,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         const replaced = get().project?.board.board_id
         resetForOpen()
         set(s => ({
-          project: { path: o.path, boardPath: o.boardPath, board: o.board, rails: o.rails, overrides: o.overrides, dirty: false, ...(o.liveSourcePath !== undefined ? { liveSourcePath: o.liveSourcePath } : {}), ...(o.tree ? { tree: o.tree } : {}) },
+          project: { path: o.path, boardPath: o.boardPath, board: o.board, rails: o.rails, overrides: o.overrides, dirty: false, ...(o.liveSourcePath !== undefined ? { liveSourcePath: o.liveSourcePath } : {}), ...(o.tree ? { tree: o.tree } : {}), ...(o.si ? { si: o.si } : {}) },
           geometry, classes, buses: groupBuses(o.board.nets), view3d: view3dFromWire(o.view3d),
           switchNote: o.path === undefined ? [] : switchNoteRails(o.rails, o.view3d),
           planeModelDefaulted: o.path === undefined || o.view3d?.plane_note_shown === true ? [] : [...(o.planeModelDefaulted ?? [])],
@@ -964,6 +989,49 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         if (my === epoch) {
           const error = runFailed(c, 'Power tree run', e)
           set(s => ({ treeRun: { stale: s.treeRun.stale, error }, ...mapDc(s, nets, dc => ({ stale: dc.stale, error })) }))
+        }
+        return false
+      } finally {
+        off?.()
+        if (my === epoch) set({ phase: null })
+      }
+    }
+
+    /** Solves and judges the project's signals. True with a new result. */
+    const runSiInner = async (): Promise<boolean> => {
+      const p = get().project, si = p?.si, my = epoch, c = client, before = get().siRun.jobId
+      if (!p || !si) return false
+      set(s => ({ phase: 'si', siRun: { ...s.siRun, jobId: undefined, progress: undefined, error: undefined } }))
+      log('info', 'Signal integrity run started')
+      const t0 = performance.now()
+      let off: (() => void) | undefined, step = ''
+      try {
+        off = c.onNotify('si.progress', pr => {
+          const id = get().siRun.jobId
+          if (my !== epoch || (id !== undefined && pr.job_id !== id)) return
+          set(s => ({ siRun: { ...s.siRun, progress: pr } }))
+          if (pr.step !== step) { step = pr.step; log('info', `Signal integrity: ${progressText(pr)}`) }
+        })
+        const { job_id } = await call(() => c.call('si.run', { board_id: p.board.board_id, si, overrides: p.overrides, ...ncArg(p.board.board_id) }))
+        if (my !== epoch) return false
+        set(s => ({ siRun: { ...s.siRun, jobId: job_id } }))
+        const result = await call(() => c.call('si.result', { job_id }))
+        if (my !== epoch) return false
+        const durationMs = Math.round(performance.now() - t0), now = get().project!
+        set(s => ({
+          siRun: { jobId: job_id, result, durationMs, forGeometry: s.geometry, forSpec: si, stale: now.si !== si || now.overrides !== p.overrides, live: liveOf(p) },
+          siPick: s.siPick ? pickPiece(result, s.siPick.net) : null,
+        }))
+        const n = (st: string) => result.checks.filter(x => x.status === st).length
+        log('info', `Signal integrity solved in ${durationMs} ms · ${result.checks.length} checks: ${n('pass') + n('warn')} pass, ${n('fail')} fail, ${n('held')} not signed off`)
+        logWarnings('Signal integrity', result.warnings)
+        return true
+      } catch (e) {
+        if (my === epoch) {
+          const cancelled = e instanceof EngineError && e.code === SI_CANCELLED
+          if (cancelled) log('info', 'Signal integrity run cancelled')
+          const error = cancelled ? undefined : runFailed(c, 'Signal integrity run', e)
+          set(s => ({ siRun: { ...s.siRun, jobId: before, progress: undefined, error } }))
         }
         return false
       } finally {
@@ -1177,6 +1245,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       try {
         const { classes } = await c.netclasses()
         if (current() && Object.keys(classes).length > 0) {
+          if (!same(kicadClasses.get(boardId) ?? {}, classes)) staleSi()
           kicadClasses.set(boardId, classes)
           const seq = ++classifySeq
           set({ classifying: true })
@@ -1251,8 +1320,8 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       if (!p?.dirty || !p.rails.some(r => r.net) || !p.liveSourcePath) return
       if (p.path) { await get().saveProject().catch(() => { /* logged; still unsaved */ }); return }
       try {
-        const r = await call(() => client.call('project.save', { path: projectBeside(p.liveSourcePath!), board: p.liveSourcePath!, rails: p.rails, overrides: p.overrides, ...(p.tree ? { tree: p.tree } : {}), create: true }))
-        set(s => (s.project && s.project.rails === p.rails && s.project.overrides === p.overrides ? { project: { ...s.project, path: r.path, dirty: false } } : {}))
+        const r = await call(() => client.call('project.save', { path: projectBeside(p.liveSourcePath!), board: p.liveSourcePath!, rails: p.rails, overrides: p.overrides, ...(p.tree ? { tree: p.tree } : {}), ...(p.si ? { si: p.si } : {}), create: true }))
+        set(s => (s.project && s.project.rails === p.rails && s.project.overrides === p.overrides && s.project.si === p.si ? { project: { ...s.project, path: r.path, dirty: false } } : {}))
       } catch (e) { log('warn', `The rails were not kept beside the board: ${msg(e)}`) }
     }
 
@@ -1357,7 +1426,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
 
       openProject: path => opened('open project', openWith(async () => {
         const info = await call(() => client.call('project.open', { path }))
-        return { board: info.board, boardPath: info.board_path, path: info.path ?? path, rails: info.rails, overrides: info.overrides, view3d: info.view3d ?? null, planeModelDefaulted: info.plane_model_defaulted, tree: info.tree }
+        return { board: info.board, boardPath: info.board_path, path: info.path ?? path, rails: info.rails, overrides: info.overrides, view3d: info.view3d ?? null, planeModelDefaulted: info.plane_model_defaulted, tree: info.tree, si: info.si }
       })),
 
       openBoard: path => opened('open board', openWith(async () => {
@@ -1380,7 +1449,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         try {
           const view3d = view3dToWire(get().view3d)
           const r = await call(() => client.call('project.save', {
-            path: target, board: p.liveSourcePath ?? p.boardPath, rails: p.rails, overrides: p.overrides, ...(view3d ? { view3d } : {}), ...(p.tree ? { tree: p.tree } : {}),
+            path: target, board: p.liveSourcePath ?? p.boardPath, rails: p.rails, overrides: p.overrides, ...(view3d ? { view3d } : {}), ...(p.tree ? { tree: p.tree } : {}), ...(p.si ? { si: p.si } : {}),
           }))
           set(s => (s.project ? { project: { ...s.project, path: r.path, dirty: false } } : {}))
         } catch (e) { log('error', `save failed: ${msg(e)}`); throw e }
@@ -1500,6 +1569,68 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
 
       runTree: () => exclusive('dc', async () => { await runTreeInner() }),
 
+      siOpen: false,
+      setSiOpen: open => set({ siOpen: open }),
+      siRun: { stale: false },
+      siColour: 'target',
+      setSiColour: by => set({ siColour: by }),
+      siPick: null,
+      pickSi(net, at) {
+        const r = get().siRun.result
+        set({ siPick: net !== null && r ? pickPiece(r, net, at) : null })
+      },
+
+      async suggestSi() {
+        const p = get().project
+        if (!p) return { targets: [], groups: [], series: [], pairs: [], signals: [], references: [], netclasses: {} }
+        return call(() => client.call('si.suggest', { board_id: p.board.board_id, overrides: p.overrides, ...ncArg(p.board.board_id) }))
+      },
+
+      setSi(si) {
+        const p = get().project
+        if (get().running || !p || same(si ?? null, p.si ?? null)) return
+        mutate(({ si: _, ...q }) => (si ? { ...q, si } : q))
+        if (si) staleSi()
+        else set({ siRun: { stale: false }, siPick: null })
+      },
+
+      runSi: () => exclusive('si', async () => { await runSiInner() }),
+
+      async cancelSi() {
+        const id = get().siRun.jobId, c = client
+        if (get().phase !== 'si' || !id) return
+        try { await call(() => c.call('si.cancel', { job_id: id })) } catch (e) { log('warn', `cancel failed: ${msg(e)}`) }
+      },
+
+      async acceptBreak(net, layer, at, reason) {
+        const st = get(), si = st.project?.si ?? EMPTY_SI, current = !st.siRun.stale
+        if (st.running || !reason.trim()) return
+        st.setSi({ ...si, accepted: [...si.accepted, { net, layer, x_mm: at[0], y_mm: at[1], reason: reason.trim() }] })
+        // the engine keeps the calculation: only the verdict is made again. A stale result needs a whole run, which is the user's to start
+        if (current) await get().runSi()
+      },
+
+      exportSiReport: () => exclusive('report', async () => {
+        const c = client
+        if (!get().project?.si) return
+        const path = await platform.saveFileDialog('report-html')
+        if (!path) return
+        const solved = () => { const r = get().siRun; return !!r.result && !!r.jobId && !r.stale }
+        for (let attempt = 0; ; attempt++) {
+          if (!solved() && !await runSiInner()) return
+          set({ phase: 'report' })
+          try {
+            const out = await call(() => c.call('si.report', { job_id: get().siRun.jobId!, path, data: true }))
+            log('info', `Signal integrity report written: ${out.path} · ${out.verdict}${out.data ? ` · data: ${out.data}` : ''}`)
+            return
+          } catch (e) {
+            if (e instanceof EngineError && e.code === DC_EVICTED && attempt === 0) { set(s => ({ siRun: { ...s.siRun, jobId: undefined } })); continue }
+            log('error', `report failed: ${msg(e)}`)
+            return
+          } finally { set({ phase: null }) }
+        }
+      }),
+
       removeRail(i) {
         const st = get(), p = st.project
         if (st.running || !p || p.rails.length <= 1 || i < 0 || i >= p.rails.length) return
@@ -1532,6 +1663,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       async overrideClasses(map) {
         if (Object.keys(map).length === 0) return
         mutate(p => ({ ...p, overrides: { ...p.overrides, ...map } }))
+        staleSi() // a class decides which nets are planes
         const p = get().project, my = epoch
         if (!p) return
         const seq = ++classifySeq
@@ -1610,7 +1742,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       setFitZoom: fitZoom => set({ fitZoom }),
       requestZoom: target => set(s => ({
         zoomRequest: { seq: (s.zoomRequest?.seq ?? 0) + 1, target },
-        ...(target.kind === 'box' || target.kind === 'selection' || target.kind === 'center' ? { tab: 'board' as const } : {}),
+        ...(target.kind === 'box' || target.kind === 'selection' || target.kind === 'center' ? { tab: get().tab === 'si' ? 'si' as const : 'board' as const } : {}),
       })),
       consumeZoom: seq => set(s => (s.zoomRequest?.seq === seq ? { zoomRequest: null } : {})),
       setTool: tool => set({ tool }),
