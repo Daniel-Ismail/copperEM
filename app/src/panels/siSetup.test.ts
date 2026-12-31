@@ -12,7 +12,7 @@ const FOUND: SiSuggestion = {
   pairs: [], signals: [], references: ['GND'], netclasses: {},
 }
 const SPEC: SiSpec = {
-  targets: [{ label: 'USB', kind: 'diff', ohm: 90, tol_pct: 10, pairs: [['USB_P', 'USB_N']], skew_ps: 5, confirmed: true }], groups: [], accepted: [{ net: 'X', layer: 'F.Cu', x_mm: 1, y_mm: 2, reason: 'r' }],
+  targets: [{ label: 'USB', kind: 'diff', ohm: 90, tol_pct: 10, pairs: [['USB_P', 'USB_N']], skew_ps: 5, confirmed: true }], groups: [], accepted: [{ net: 'X', layer: 'F.Cu', x_mm: 1, y_mm: 2, length_mm: 1, reason: 'r' }],
 }
 
 test('a suggestion never brings a tolerance or a limit, and stays out of the project without one', () => {

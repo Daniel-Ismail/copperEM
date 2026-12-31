@@ -198,6 +198,10 @@ def _on(c: Coat, r: Rect) -> bool:
     return abs((r.z1 if c.up else r.z0) - c.z) < 1e-9
 
 
+class EtchError(ValueError):
+    """A trace cannot be that much narrower at its top."""
+
+
 def _taper(s: Section, x: np.ndarray, z: np.ndarray, X: np.ndarray) -> np.ndarray:
     """Grid nodes moved so that the flanks of the signal traces lean in by etch / 2 at their narrow side; the shift dies out
     before the nearest other conductor."""
@@ -252,7 +256,7 @@ def _capacitance(s: Section, x: np.ndarray, z: np.ndarray) -> tuple[np.ndarray, 
         j11, j12, j21, j22 = px @ d[0], pz @ d[0], px @ d[1], pz @ d[1]
         det = j11 * j22 - j12 * j21
         if not (det > 0).all():
-            raise ValueError("the etch of the trace is too large for its width or thickness")
+            raise EtchError("the etch of the trace is too large for its width or thickness")
         gx = (j22[:, None] * d[0] - j12[:, None] * d[1]) / det[:, None]
         gz = (-j21[:, None] * d[0] + j11[:, None] * d[1]) / det[:, None]
         k0 += (gx[:, :, None] * gx[:, None, :] + gz[:, :, None] * gz[:, None, :]) * det[:, None, None]

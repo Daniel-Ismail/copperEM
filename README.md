@@ -250,12 +250,13 @@ nets = ["DQ0", "DQ1", "DQS0"]
 
 Under `[si]`: `series` (parts a signal passes through), `etch_um` (how much narrower the top of a trace is than its foot),
 `mask_eps_r` (else the board file's value, else 3.3, KiCad's default) and `accepted` (broken planes you accept, each with its
-place and reason). `emsolver run` writes `report-signals.html` and `signals.json` ([format](docs/signals-json.md)).
+place, length and reason: one that grows asks again). `emsolver run` writes `report-signals.html` and `signals.json` ([format](docs/signals-json.md)).
 
 **Limits.** The method is checked against exact cases and a 3D field solver, not yet against a measured board. It is lossless and
 leaves out the field inside the copper, so the real impedance is higher at low frequency: about 1 % at 1 GHz and 3 % at 100 MHz.
 A via counts with its length, not with its own impedance; bends, connectors and crosstalk are not calculated, and neighbours
-that run close are only named. The board house's own spread is a warning, not part of the verdict. A large board takes minutes:
+that run close are only named. A signal between a trace and its plane, or a pair with one half over the other, keeps the check
+NOT SIGNED OFF. The board house's own spread is a warning, not part of the verdict. A large board takes minutes:
 254 nets of the Kria K26 devboard take about 5 minutes on 4 cores. A changed limit alone is judged at once.
 
 ## What the engine does (M1)

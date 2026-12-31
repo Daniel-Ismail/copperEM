@@ -68,7 +68,7 @@ _PREFIX = {"DC-DROP": "IR", "DC-BAND": "IR", "GND-RISE": "IR", "VIA-CURRENT": "V
            "PLANE-NOT-ADJACENT": "PDN", "ZONE-FILL": "FILL", "DECAP-FAR": "PDN", "PDN-FULLWAVE": "PDN",
            "TREE-HEADROOM": "TREE", "TREE-RISE": "TREE",
            **{r: "SI" for r in ("SI-IMPEDANCE", "SI-SKEW", "SI-MATCH", "SI-PLANE", "SI-PLANE-CHANGE", "SI-OPEN", "SI-FAB",
-                                "SI-NEIGHBOUR", "SI-FOLD", "SI-POWER-REF", "SI-STUB")}}
+                                "SI-NEIGHBOUR", "SI-OVERLAP", "SI-FOLD", "SI-POWER-REF", "SI-STUB")}}
 _PREFIXES = [(1e9, "G"), (1e6, "M"), (1e3, "k"), (1.0, ""), (1e-3, "m"), (1e-6, "µ"), (1e-9, "n"), (1e-12, "p")]
 
 

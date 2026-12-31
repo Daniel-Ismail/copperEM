@@ -104,7 +104,9 @@ def overall(v: Verdict) -> tuple[str, str]:
     if n["held"] or not v.checks:
         return "NOT SIGNED OFF", f"{n['held']} of {len(v.checks)} checks cannot be signed off yet; the table says why."
     tail = f", {n['warn']} of them with a warning" if n["warn"] else ""
-    return "PASS", f"All {len(v.checks)} checks pass{tail}."
+    look = sum(f.severity == "warn" for f in v.findings)
+    return "PASS", f"All {len(v.checks)} checks pass{tail}." + (
+        f" {look} finding{'s' * (look > 1)} to look at below." if look else "")
 
 
 def _num(x: float | None, k: float = 1.0, digits: int = 1) -> str:

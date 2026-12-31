@@ -240,7 +240,8 @@ export interface SiGroup {
   confirmed?: boolean
 }
 /** A broken reference plane the user accepts, at one place of one net. */
-export interface SiAccepted { net: string; layer: string; x_mm: number; y_mm: number; reason: string }
+/** length_mm: of the break when it was accepted; a longer one asks again */
+export interface SiAccepted { net: string; layer: string; x_mm: number; y_mm: number; length_mm: number; reason: string }
 /** The project's `[si]`. */
 export interface SiSpec { targets: SiTarget[]; groups: SiGroup[]; accepted: SiAccepted[]; series?: string[]; etch_um?: number; mask_eps_r?: number }
 export interface SiSuggestion {

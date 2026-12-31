@@ -13,15 +13,16 @@ from dataclasses import dataclass, field, replace
 
 import numpy as np
 import shapely
-from shapely.geometry import Point
+from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import unary_union
 
 from ..constants import C0
-from ..geometry import _shapes, pad_polygon
+from ..arcs import arc_points
+from ..geometry import HAIRLINE, _as_multi, _shapes, pad_polygon
 from ..model import Board, Pt, Stackup
-from ..notes import CAUTION, INFO, Note, concerns
-from .cuts import CUT_M, Cutter, Ref, reference_nets
-from .field import Section, Solved, solve_section
+from ..notes import CAUTION, INFO, UNVALIDATED, Note, concerns
+from .cuts import CUT_M, Cutter, Ref, _Layer, reference_nets
+from .field import EtchError, Section, Solved, solve_section
 from .paths import Graph, Path, net_graph, polyline_length
 from .spec import SiError, SiSpec
 
@@ -29,7 +30,7 @@ SAMPLE_M = 0.25e-3  # longest piece of a trace with one cross-section
 MIN_PIECE_M = 20e-6
 FAR_REF = 2.0  # a reference this many times farther than usual is not the trace's reference any more
 HOME_SHARE = 0.1  # the usual distance is the smallest that at least this share of the net's length on the layer has
-HOLE_M = 0.5e-3  # copper this near beside the trace: a hole the trace only grazes, not a break
+HOLE_M = 0.5e-3  # the return current passes a hole on copper this near beside the trace: grazed, not a break
 OWN_HOLE_M = 0.5e-3  # past the net's own pad or via: its antipad
 RETURN_VIA_M = 2e-3
 FOLD_H = 3.0  # a net's own parallel track within this many plane distances slows nothing: it couples
@@ -61,6 +62,16 @@ class Piece:
     broken: bool = False
     beside: tuple[str, float] | None = None  # the nearest other signal within a trace width: (net, gap)
     folded: bool = False
+    # copper of other signals on the layers up to the reference: straight over or under the trace, not in the calculation
+    over: Over | None = None
+
+
+@dataclass(frozen=True)
+class Over:
+    net: str
+    layer: str
+    nearer: bool  # than the reference plane: the field ends on it, and the calculated impedance is wrong
+    mate: bool  # the pair's other half
 
 
 @dataclass(frozen=True)
@@ -197,12 +208,15 @@ def run_si(board: Board, spec: SiSpec, overrides: dict | None = None, netclasses
                 samples.setdefault(("cut", p.section, p.coupled), (p, c))
         report({"step": "cuts", "done": k + 1, "total": len(chains)})
     sections = list(wanted)
-    solved = _parallel(solve_section, sections, "fields", report)
-    spread = _spreads(cutter, samples, report)
+    try:
+        solved = _parallel(solve_section, sections, "fields", report)
+        spread = _spreads(cutter, samples, report)
+    except EtchError as e:
+        raise SiError(f"an etch difference of {spec.etch_um:g} um does not fit the board: {e}") from None
     speeds = _speeds(signals, solved)
     for sig in signals:
         _finish(board, sig, solved, speeds, spec, refs)
-    warnings = _warnings(board, spec, cutter, solved)
+    warnings = _warnings(board, spec, cutter, {n for c in chains for n in c} | set(refs))
     return SiResult(spec, signals, sections, solved, spread, refs, speeds, warnings, board.live)
 
 
@@ -225,20 +239,35 @@ def _parallel(work, items: list, step: str, report) -> list:
 # ---- pieces ----------------------------------------------------------------------------------------------------------
 
 class _TrackIndex:
-    """Every signal track of the board by layer, to find what runs beside a trace."""
+    """Every signal track and arc of the board by layer, and the pours of signals, to find what runs beside a trace."""
 
     def __init__(self, board: Board, refs: set[str]):
-        self.layers = {}
+        self.layers, self.pours = {}, {}
+        found: dict[str, list] = {}  # layer -> (net, width, curved, start, end)
+        for t in board.tracks:
+            if t.net and t.net not in refs and math.dist(t.start, t.end) > 1e-6:
+                found.setdefault(t.layer, []).append((t.net, t.width, False, t.start, t.end))
+        for r in board.arcs:
+            if r.net and r.net not in refs:
+                for p, q in itertools.pairwise(_chords(arc_points(r.start, r.mid, r.end, max_err=1e-7), SAMPLE_M / 4)):
+                    if math.dist(p, q) > 1e-6:
+                        found.setdefault(r.layer, []).append((r.net, r.width, True, p, q))
+        pours: dict[str, dict] = {}
+        for z in board.zones:
+            if z.filled and z.net and z.net not in refs:
+                pours.setdefault(z.layer, {}).setdefault(z.net, []).extend(shapely.make_valid(Polygon(r)) for r in z.filled)
         for c in board.stackup.copper:
-            ts = [t for t in board.tracks if t.layer == c.name and t.net and t.net not in refs
-                  and math.dist(t.start, t.end) > 1e-6]
-            a, b = np.array([t.start for t in ts]).reshape(-1, 2), np.array([t.end for t in ts]).reshape(-1, 2)
+            self.pours[c.name] = _Layer({n: _as_multi(unary_union(g).buffer(HAIRLINE, join_style="mitre").buffer(
+                -HAIRLINE, join_style="mitre")) for n, g in pours.get(c.name, {}).items()})
+            ts = [t[:3] for t in found.get(c.name, ())]
+            a = np.array([t[3] for t in found.get(c.name, ())]).reshape(-1, 2)
+            b = np.array([t[4] for t in found.get(c.name, ())]).reshape(-1, 2)
             tree = shapely.STRtree(shapely.linestrings(np.stack([a, b], axis=1))) if ts else None
             self.layers[c.name] = (ts, a, b, tree)
 
     def beside(self, layer: str, p: np.ndarray, d: np.ndarray, reach: np.ndarray) -> list[list[tuple[str, float, float]]]:
         """For each point p with direction d: the tracks that cross its normal within `reach` and run along with it:
-        (net, offset along the normal, width)."""
+        (net, offset along the normal, width). The chords of an arc scatter by a micron: their offsets are rounded to 2."""
         ts, a, b, tree = self.layers[layer]
         out: list[list[tuple[str, float, float]]] = [[] for _ in range(len(p))]
         if tree is None or not len(p):
@@ -255,7 +284,8 @@ class _TrackIndex:
             off = (rel[:, 0] * e[:, 1] - rel[:, 1] * e[:, 0]) / cross
         for j, q, c, o in zip(i.tolist(), k.tolist(), cos.tolist(), off.tolist()):
             if c >= PARALLEL and math.isfinite(o):
-                out[j].append((ts[q].net, o, ts[q].width))
+                net, width, curved = ts[q]
+                out[j].append((net, round(o / 2e-6) * 2e-6 if curved else o, width))
         return out
 
 
@@ -274,8 +304,8 @@ def _pieces(board, cutter: Cutter, tracks: _TrackIndex, g: Graph, nets, mate, wa
         by_layer.setdefault(r[2], []).append(r)
     out, cuts = [], []
     own = _own_copper(board, nets)
-    discs = [(p.center, max(p.size) / 2) for p in g.pads]
-    discs += [(v.center, v.diameter / 2) for n in nets for v in _shapes(board).vias.get(n, ())]
+    lands = [pad_polygon(p) for p in g.pads]
+    lands += [Point(v.center).buffer(v.diameter / 2) for n in nets for v in _shapes(board).vias.get(n, ())]
     for i, rows in sorted(by_layer.items()):
         layer = st.copper[i].name
         a = np.array([r[3] for r in rows])
@@ -310,37 +340,100 @@ def _pieces(board, cutter: Cutter, tracks: _TrackIndex, g: Graph, nets, mate, wa
         widths = np.array([rows[k][5] for k in k_of])
         limit = _limits(near, lens, [rows[k][1] for k in k_of])
         broken = ~(near <= limit * (1 + 1e-9))
-        inside |= broken & _close_to(p, discs)
+        inside |= broken & _close_to(p, lands)
         broken &= ~inside
-        for q in np.flatnonzero(broken):  # a hole the trace only grazes
-            broken[q] = not (limit[q] > 0 and _copper_beside(cutter, i, p[q], dd[q], widths[q], limit[q]))
         usual = np.where(np.isfinite(near), near, 0.5e-3)
         reach = np.minimum(np.maximum.reduce([PAIR_H * usual, FOLD_H * usual, widths]) + 2 * widths, CUT_M / 2)
         side = tracks.beside(layer, p, dd, reach)
+        far = np.full(len(p), CUT_M)
+        pours = tracks.pours[layer].along(p, normal, -far, far)
+        over = _over(cutter, tracks, i, p, dd, normal, widths, [r[1] for r in rows], k_of, near, mate)
+        real = [_real_trace(side[q], pours[q], rows[k_of[q]][1], widths[q]) for q in range(len(p))]
+        moved = [q for q in range(len(p)) if real[q][0]]  # wider copper than the track, to one side: cut at its middle
+        at = {q: k for k, q in enumerate(moved)}
+        if moved:
+            again = cutter.cuts(i, p[moved] + np.array([real[q][0] for q in moved])[:, None] * normal[moved], normal[moved])
+        here = []
         for q in range(len(p)):
             e, net, _, _, _, w = rows[k_of[q]]
             half = lens[q] / 2 * dd[q]
             piece = Piece(net, layer, tuple((p[q] - half).tolist()), tuple((p[q] + half).tolist()), w, float(lens[q]), e,
                           bool(inside[q]), refs=refs[q], broken=bool(broken[q]))
-            cut = [lay[q] for lay in across]
+            shift, w = real[q]
+            cut = [lay[at[q]] for lay in again] if q in at else [lay[q] for lay in across]
             if not piece.in_pad:
-                partner, beside, folded = _company(side[q], net, w, mate.get(net, set()), float(usual[q]))
-                piece = replace(piece, coupled=partner is not None, beside=beside, folded=folded)
+                partner, beside, folded = _company(side[q], pours[q], shift, net, w, mate.get(net, set()), float(usual[q]))
+                piece = replace(piece, width=w, coupled=partner is not None, beside=beside, folded=folded, over=over[q])
                 if any(cut):
                     s, own_k = cutter.section(i, cut, w, partner)
                     if s.refs:
                         piece = replace(piece, section=wanted.setdefault(s, len(wanted)), own=own_k)
                 cut = (i, cut, w, partner)
-            out.append(piece)
+            here.append(piece)
             cuts.append(cut)
+        out += _grazed(cutter, i, here, limit)
     return out, cuts
 
 
-def _company(side, net: str, w: float, mate: set[str], h: float):
+def _over(cutter: Cutter, tracks: _TrackIndex, i: int, p, d, normal, widths, nets, k_of, near, mate) -> list[Over | None]:
+    """The copper of another signal straight over or under each point, on the layers before the reference copper there: a
+    track that runs along with it, or a pour."""
+    out: list[Over | None] = [None] * len(p)
+    zero = np.zeros(len(p))
+    for order in (range(i - 1, -1, -1), range(i + 1, len(cutter.names))):
+        open_ = np.ones(len(p), bool)  # no reference copper yet on the way out
+        for j in order:
+            open_ &= cutter.layers[j].net_at(p) < 0
+            if not open_.any():
+                break
+            name, gap = cutter.names[j], cutter.gap(i, j)
+            wide = max((w for _, w, _ in tracks.layers[name][0]), default=0.0)
+            side = tracks.beside(name, p, d, zero + (widths + wide) / 2)
+            pour = tracks.pours[name].along(p, normal, -widths / 2, widths / 2)
+            for q in np.flatnonzero(open_):
+                net = nets[k_of[q]]
+                there = {n for n, off, w in side[q] if abs(off) < (widths[q] + w) / 2} | {n for _, _, n in pour[q]}
+                mates = there & mate.get(net, set())
+                there.discard(net)
+                if there and (out[q] is None or mates or not (out[q].mate or out[q].nearer)):
+                    out[q] = Over(min(mates or there), name, bool(gap < near[q]), bool(mates))
+    return out
+
+
+def _joined(lo: float, hi: float, net: str, side, pour) -> tuple[float, float]:
+    """The copper of this net that is one piece with lo..hi of the cut: parallel tracks that overlap it, and its pours."""
+    parts = [(off - w / 2, off + w / 2) for n, off, w in side if n == net] + [(a, b) for a, b, n in pour if n == net]
+    grown = True
+    while grown:
+        grown = False
+        for a, b in parts:
+            if a <= hi + 1e-6 and b >= lo - 1e-6 and (a < lo - 1e-9 or b > hi + 1e-9):
+                lo, hi, grown = min(a, lo), max(b, hi), True
+    return lo, hi
+
+
+def _real_trace(side, pour, net: str, w: float) -> tuple[float, float]:
+    """(the middle, the width) of the net's own copper at a point of a track: the track's, or wider where a pour, a teardrop
+    or a second track of the net joins it. Rounded to 5 um, so that a teardrop is a few sections."""
+    lo, hi = _joined(-w / 2, w / 2, net, side, pour)
+    if hi - lo < w + 2e-6:
+        return 0.0, float(w)
+    step = 5e-6
+    lo, hi = round(lo / step) * step, round(hi / step) * step
+    return (lo + hi) / 2, hi - lo
+
+
+def _company(side, pour, shift: float, net: str, w: float, mate: set[str], h: float):
     """(the pair's other half (offset, width) or None, the nearest other signal within a trace width (net, gap) or None,
-    whether the net runs beside itself)."""
+    whether the net runs beside itself). Offsets count from the middle of the trace, `shift` from the point cut."""
     partner, beside, folded = None, None, False
-    for other, off, width in side:
+    near = []
+    for other, off, width in [*side, *((n, (a + b) / 2, b - a) for a, b, n in pour if n != net)]:
+        if other in mate:
+            a, b = _joined(off - width / 2, off + width / 2, other, side, pour)
+            off, width = (a + b) / 2, b - a
+        near.append((other, off - shift, width))
+    for other, off, width in near:
         gap = abs(off) - (w + width) / 2
         if other == net:
             if 1e-6 < gap < FOLD_H * h:
@@ -355,11 +448,11 @@ def _company(side, net: str, w: float, mate: set[str], h: float):
     return partner, beside, folded
 
 
-def _chords(pts) -> list[Pt]:
-    """An arc's many short chords joined into ones of about SAMPLE_M; a straight track as it is."""
+def _chords(pts, size: float = SAMPLE_M) -> list[Pt]:
+    """An arc's many short chords joined into ones of about this size; a straight track as it is."""
     if len(pts) == 2:
         return list(pts)
-    n = max(1, math.ceil(polyline_length(pts) / SAMPLE_M))
+    n = max(1, math.ceil(polyline_length(pts) / size))
     pick = [round(k * (len(pts) - 1) / n) for k in range(n + 1)]
     return [pts[k] for k in dict.fromkeys(pick)]
 
@@ -479,17 +572,45 @@ def _limits(near: np.ndarray, lens: np.ndarray, nets: list[str]) -> np.ndarray:
     return out
 
 
-def _close_to(p: np.ndarray, discs) -> np.ndarray:
+def _close_to(p: np.ndarray, lands) -> np.ndarray:
+    """Whether each point lies within the clearance hole a plane may have around one of these pads and vias."""
     out = np.zeros(len(p), bool)
-    for c, r in discs:
-        out |= np.hypot(p[:, 0] - c[0], p[:, 1] - c[1]) <= r + OWN_HOLE_M
+    for c in lands:
+        out |= shapely.dwithin(c, shapely.points(p), OWN_HOLE_M)
     return out
 
 
-def _copper_beside(cutter: Cutter, i: int, p: np.ndarray, d: np.ndarray, width: float, limit: float) -> bool:
-    n, reach = np.array([[-d[1], d[0]]]), np.array([width / 2 + HOLE_M])
-    return any(cutter.layers[j].along(p[None, :], n, -reach, reach)[0]
-               for j in cutter.facing(i) if cutter.gap(i, j) <= limit * (1 + 1e-9))
+def _grazed(cutter: Cutter, i: int, pieces: list[Piece], limit: np.ndarray) -> list[Piece]:
+    """The pieces of layer i, those over a hole the trace only grazes no longer broken: one connected piece of the reference
+    copper goes past the whole hole, HOLE_M beside the trace at most, and carries the trace before and after it. Where the
+    trace leaves one plane and comes to another, at any angle, there is none."""
+    k_of = {id(p): k for k, p in enumerate(pieces)}
+    whole = {}  # an end of an unbroken piece over a reference
+    for p in pieces:
+        if not p.broken and p.refs:
+            for q in (p.a, p.b):
+                whole[round(q[0], 7), round(q[1], 7)] = True
+    fine: set[int] = set()
+    for run in stretches([p for p in pieces if p.broken]):
+        ks = [k_of[id(p)] for p in run]
+        far = min(limit[k] for k in ks)
+        reach = max(p.width for p in run) / 2 + HOLE_M
+        ends = [q for p in run for q in (p.a, p.b) if (round(q[0], 7), round(q[1], 7)) in whole]
+        lines = [LineString([p.a, p.b]) for p in run]
+        area = unary_union(lines).buffer(reach)
+        cross = [_normal(p, reach) for p in run]
+        for j in cutter.facing(i):
+            if far > 0 and cutter.gap(i, j) <= far * (1 + 1e-9) and any(
+                    all(c.distance(Point(q)) <= 1.5 * MIN_PIECE_M for q in ends) and all(c.intersects(x) for x in cross)
+                    for c in cutter.layers[j].within(area)):
+                fine.update(ks)
+                break
+    return [replace(p, broken=False) if k in fine else p for k, p in enumerate(pieces)]
+
+
+def _normal(p: Piece, reach: float) -> LineString:
+    x, y, dx, dy = (p.a[0] + p.b[0]) / 2, (p.a[1] + p.b[1]) / 2, *((b - a) / p.length for a, b in zip(p.a, p.b))
+    return LineString([(x + dy * reach, y - dx * reach), (x - dy * reach, y + dx * reach)])
 
 
 def stretches(pieces: list[Piece]) -> list[list[Piece]]:
@@ -640,10 +761,15 @@ def _change(sig, at, before: list[Ref], after: list[Ref], barrels, st) -> PlaneC
                                       "through capacitors")
 
 
-def _warnings(board: Board, spec: SiSpec, cutter: Cutter, solved) -> list[Note]:
-    nets = set(spec.nets())
+def _warnings(board: Board, spec: SiSpec, cutter: Cutter, nets: set[str]) -> list[Note]:
+    """nets: the signals and every reference net, as the copper of both is what is calculated."""
     out = [w for w in board.warnings if concerns(w, nets)]
     st = board.stackup
+    guess = [k for k, d in enumerate(st.dielectrics) if d.assumed]
+    if guess and not st.assumed:
+        where = ", ".join(f"{st.copper[k].name} and {st.copper[k + 1].name}" for k in guess)
+        out.append(Note(f"the board file gives no dielectric constant between {where}: {st.dielectrics[guess[0]].eps_r:.3g} "
+                        "assumed. Enter it in KiCad (Board Setup, Physical Stackup)", UNVALIDATED))
     masks = [m for m in (st.mask_top, st.mask_bottom) if m]
     if not st.assumed and not masks:
         out.append(Note("the stackup has no solder mask: outer traces are calculated bare, which reads about 1 to 3 ohm high "

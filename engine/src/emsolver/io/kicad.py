@@ -115,12 +115,12 @@ def combine_dielectric(parts: list[tuple[float, float, float]] | list[tuple[floa
     add, eps_r from series capacitors, tan_d thickness-weighted, material names joined (each distinct name once, in
     order). No sub-layers: 0.1 mm FR-4."""
     if not parts:
-        return Dielectric(0.1 * MM, DEFAULT_EPS_R, DEFAULT_TAN_D)
+        return Dielectric(0.1 * MM, DEFAULT_EPS_R, DEFAULT_TAN_D, assumed=True)
     t = sum(p[0] for p in parts)
     eps = t / sum(p[0] / p[1] for p in parts)  # series capacitors
     tan_d = sum(p[0] * p[2] for p in parts) / t
     material = " / ".join(dict.fromkeys(p[3] for p in parts if len(p) > 3 and p[3]))
-    return Dielectric(t, eps, tan_d, material)
+    return Dielectric(t, eps, tan_d, material, assumed=any(len(p) > 4 and p[4] for p in parts))
 
 
 class _Loader:
@@ -212,8 +212,8 @@ class _Loader:
         return SolderMask(t, eps or MASK_EPS_R, not eps) if t > 0 else None
 
     @staticmethod
-    def _dielectric_parts(item: list) -> list[tuple[float, float, float, str]]:
-        """(thickness, eps_r, tan_d, material) per sub-layer; KiCad separates sub-layers with `addsublayer`."""
+    def _dielectric_parts(item: list) -> list[tuple[float, float, float, str, bool]]:
+        """(thickness, eps_r, tan_d, material, eps_r assumed) per sub-layer; KiCad separates sub-layers with `addsublayer`."""
         parts, cur = [], {}
         for child in item[2:]:
             if child == "addsublayer":
@@ -225,7 +225,7 @@ class _Loader:
                 cur["material"] = str(child[1])
         parts.append(cur)
         return [(p.get("thickness", 0.0) * MM, p.get("epsilon_r", DEFAULT_EPS_R), p.get("loss_tangent", DEFAULT_TAN_D),
-                 p.get("material", "")) for p in parts if p.get("thickness", 0.0) > 0]
+                 p.get("material", ""), "epsilon_r" not in p) for p in parts if p.get("thickness", 0.0) > 0]
 
     def _combine(self, parts: list[tuple[float, float, float, str]]) -> Dielectric:
         if not parts:

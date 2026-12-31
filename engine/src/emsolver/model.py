@@ -21,6 +21,7 @@ class Dielectric:
     loss_tangent: float
     material: str = ""  # the stackup's material name(s), "" when the file gives none
     kind: str = ""  # "core" | "prepreg" as the stackup says, "" when it does not (or has both between these layers)
+    assumed: bool = False  # eps_r is not in the file (of one sub-layer at least)
 
 
 @dataclass(frozen=True)

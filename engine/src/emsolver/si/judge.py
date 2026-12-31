@@ -18,7 +18,9 @@ from .run import FOLD_MIN_M, Break, Piece, Signal, SiResult, middle, stretches
 from .spec import Accepted, Group, Target
 
 STUB_MIN_M = 1.5e-3  # a shorter branch resonates above about 25 GHz; every one is listed with its path
-ACCEPT_M = 0.5e-3  # an accepted break covers one whose middle is this near
+ACCEPT_M = 0.5e-3  # an accepted break covers one whose middle is this near and that is not longer than it was,
+ACCEPT_GROWTH, ACCEPT_GROWTH_M = 1.1, 0.1e-3  # but for this
+OVER_MIN_M = 1e-3  # a shorter run over another signal is a crossing at a flat angle
 EPS = 1e-9
 PS = 1e12
 
@@ -104,7 +106,8 @@ def judge(board: Board, res: SiResult) -> Verdict:
     for s in res.signals:
         for b in s.breaks:
             a = next((a for a in spec.accepted if a.net == b.net and a.layer == b.layer
-                      and math.dist((a.x_mm / MM, a.y_mm / MM), b.at) <= ACCEPT_M), None)
+                      and math.dist((a.x_mm / MM, a.y_mm / MM), b.at) <= ACCEPT_M
+                      and b.length <= a.length_mm / MM * ACCEPT_GROWTH + ACCEPT_GROWTH_M), None)
             if a:
                 accepted.append((b, a.reason))
                 used.add(a)
@@ -135,6 +138,11 @@ def _held(res: SiResult, signals: list[Signal], open_: dict, confirmed: bool, wh
     rough = {p.section for s in signals for p in s.pieces if p.section >= 0 and not res.solved[p.section].converged}
     if rough:
         out.append(f"the mesh has not settled on {len(rough)} cross-section{'s' * (len(rough) > 1)}")
+    for what_, some in (("the two halves of the pair run over each other", lambda o: o.mate),
+                        ("other signals run between the trace and its plane", lambda o: o.nearer and not o.mate)):
+        length = sum(p.length for s in signals for p in s.pieces if p.over and not p.in_pad and some(p.over))
+        if length > OVER_MIN_M:
+            out.append(f"{what_} for {length * MM:.1f} mm, which is not calculated")
     return out
 
 
@@ -299,6 +307,11 @@ def _match(res: SiResult, g: Group, held, open_, items) -> Check:
             rows.append(Row(m, g.start, g.end, None, None))
             values.append(None)
             continue
+        lost = [f"{p} {why}" for n in m for p, why in res.signal(n).unreached]
+        if lost and not (g.start and g.end):
+            c.held.append(f"pin {lost[0]}, so {_names(m)} may not be compared as far as its receiver: enter the start and the end")
+        if len({(t.path.start.ref, t.path.end.ref) for t in ts}) > 1:
+            c.held.append(f"the halves of {_names(m)} do not join the same two parts")
         delay = sum(t.delay for t in ts) / len(ts)
         length = sum(t.path.length + t.die_length for t in ts) / len(ts)
         rows.append(Row(m, ts[0].path.start.ref, ts[0].path.end.ref, delay, length))
@@ -374,6 +387,17 @@ def _signal_findings(res: SiResult, s: Signal, open_: list[Break], items) -> Non
             "to 4 %, and the two couple.",
             "Keep at least two trace widths between them where there is room.", f"{p.beside[1] * MM:.3f} mm",
             f"{p.width * MM:.3f} mm", net=p.net, layer=p.layer, at_mm=_mm(p.a)))
+    over = [p for p in s.pieces if p.over and not p.in_pad]
+    if sum(p.length for p in over) > OVER_MIN_M:
+        p = next((q for q in over if q.over.nearer), over[0])
+        items.append(_make(
+            "SI-OVERLAP", "warn", f"{name} runs over or under another signal",
+            f"For {sum(q.length for q in over) * MM:.1f} mm copper of {', '.join(sorted({q.over.net for q in over}))} lies straight over "
+            f"or under it with no plane between them, on {p.over.layer} at the place shown. It is not in the calculation. "
+            + ("It is nearer than the reference plane, so the field ends on it and the calculated impedance does not hold."
+               if any(q.over.nearer for q in over) else "The two couple, and the real impedance is lower."),
+            "Move one of them aside, cross at a right angle, or put a plane between the two layers.",
+            f"{sum(q.length for q in over) * MM:.1f} mm", "", net=p.net, layer=p.layer, at_mm=_mm(p.a)))
     folded = [r for r in stretches([p for p in s.pieces if p.folded and not p.in_pad]) if sum(p.length for p in r) > FOLD_MIN_M]
     if folded:
         length = sum(p.length for r in folded for p in r)

@@ -72,7 +72,7 @@ def test_a_broken_plane_holds_until_it_is_accepted_there():
     t = [single("A", ohm=z_of(straight()), tol=15)]
     v = check(slotted(), targets=t)[1]
     assert v.checks[0].status == "held" and "SI-PLANE" in rules(v)
-    place = {"net": "A", "layer": "F.Cu", "x_mm": 10.0, "y_mm": 0.0, "reason": "slow"}
+    place = {"net": "A", "layer": "F.Cu", "x_mm": 10.0, "y_mm": 0.0, "length_mm": 2.0, "reason": "slow"}
     v = check(slotted(), targets=t, accepted=[place])[1]
     assert v.signed and [r for _, r in v.accepted] == ["slow"] and "SI-PLANE" not in rules(v)
     v = check(slotted(), targets=t, accepted=[{**place, "x_mm": 12.0}])[1]

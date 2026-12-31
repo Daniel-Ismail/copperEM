@@ -63,7 +63,7 @@ class _Layer:
             for p in g.geoms:
                 polys.append(p)
                 self.nets.append(net)
-        self.empty = not polys
+        self.empty, self.polys = not polys, polys
         if self.empty:
             return
         shapely.prepare(polys)
@@ -84,6 +84,13 @@ class _Layer:
             i, k = self.tree.query(shapely.points(pts), predicate="intersects")
             out[i] = k
         return out
+
+    def within(self, area) -> list:
+        """The connected pieces of the copper inside this area."""
+        if self.empty:
+            return []
+        got = [self.polys[k].intersection(area) for k in self.tree.query(area, predicate="intersects")]
+        return [q for g in got for q in shapely.get_parts(g) if q.area > 0]
 
     def along(self, p: np.ndarray, d: np.ndarray, lo: np.ndarray, hi: np.ndarray) -> list[list[tuple[float, float, str]]]:
         """For each line p + s d, lo <= s <= hi: the stretches (s0, s1, net) of it on copper, in order."""

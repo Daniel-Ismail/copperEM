@@ -11,7 +11,7 @@ SI = {"series": ["C1"], "etch_um": 18.0, "mask_eps_r": 3.5,
                   {"label": "Bus", "kind": "single", "ohm": 50.0, "tol_pct": 10.0, "confirmed": False, "nets": ["D0", "D1"]}],
       "groups": [{"name": "DQ", "limit": 10.0, "unit": "ps", "start": "U1", "end": "U2", "reference": "D0", "confirmed": True,
                   "nets": ["D0", "D1"]}],
-      "accepted": [{"net": "D0", "layer": "F.Cu", "x_mm": 1.5, "y_mm": -2.0, "reason": "slow signal"}]}
+      "accepted": [{"net": "D0", "layer": "F.Cu", "x_mm": 1.5, "y_mm": -2.0, "length_mm": 1.0, "reason": "slow signal"}]}
 RAIL = {"net": "V", "voltage": 1.0, "source": {"ref": "U1"}, "sinks": [{"ref": "U2", "current_a": 1.0}]}
 
 

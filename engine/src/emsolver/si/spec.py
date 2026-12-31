@@ -51,6 +51,7 @@ class Accepted:
     layer: str
     x_mm: float
     y_mm: float
+    length_mm: float  # of the break when it was accepted: a longer one asks again
     reason: str
 
 
@@ -190,14 +191,14 @@ def si_from_dict(d) -> SiSpec:
     acc = []
     for i, a in enumerate(_tables(d, "accepted"), start=1):
         where = f"accepted break {i}"
-        _known(a, {"net", "layer", "x_mm", "y_mm", "reason"}, where)
+        _known(a, {"net", "layer", "x_mm", "y_mm", "length_mm", "reason"}, where)
         for k in ("x_mm", "y_mm"):
             if isinstance(a.get(k), bool) or not isinstance(a.get(k), (int, float)) or not math.isfinite(a[k]):
                 raise SiError(f"{where}: '{k}' must be a number")
         if not isinstance(a.get("reason"), str) or not a["reason"].strip():
             raise SiError(f"{where}: write the reason for accepting the broken plane under {a.get('net', '?')}")
         acc.append(Accepted(_text(a, "net", where), _text(a, "layer", where), float(a["x_mm"]), float(a["y_mm"]),
-                            a["reason"].strip()))
+                            _num(a, "length_mm", where), a["reason"].strip()))
     eps = _num(d, "mask_eps_r", "[si]", required=False)
     if eps is not None and eps < 1:
         raise SiError("[si]: 'mask_eps_r' must be 1 or more")
@@ -222,6 +223,6 @@ def si_to_dict(s: SiSpec) -> dict:
     out["groups"] = [clean({"name": g.name, "limit": g.limit, "unit": g.unit, "start": g.start, "end": g.end,
                             "reference": g.reference, "confirmed": g.confirmed, "nets": list(g.nets),
                             "pairs": [list(p) for p in g.pairs]}) for g in s.groups]
-    out["accepted"] = [{"net": a.net, "layer": a.layer, "x_mm": a.x_mm, "y_mm": a.y_mm, "reason": a.reason}
+    out["accepted"] = [{"net": a.net, "layer": a.layer, "x_mm": a.x_mm, "y_mm": a.y_mm, "length_mm": a.length_mm, "reason": a.reason}
                        for a in s.accepted]
     return out

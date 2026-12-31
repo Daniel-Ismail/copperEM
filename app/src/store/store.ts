@@ -1605,7 +1605,12 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       async acceptBreak(net, layer, at, reason) {
         const st = get(), si = st.project?.si ?? EMPTY_SI, current = !st.siRun.stale
         if (st.running || !reason.trim()) return
-        st.setSi({ ...si, accepted: [...si.accepted, { net, layer, x_mm: at[0], y_mm: at[1], reason: reason.trim() }] })
+        const near = (x: number, y: number) => Math.hypot(x - at[0], y - at[1]) < 0.01
+        const found = st.siRun.result?.paths.flatMap((p) => p.breaks).find((b) => b.net === net && b.layer === layer && near(...b.at_mm))
+        if (!found) return
+        // one accepted before at this place, for a shorter break, is replaced
+        const others = si.accepted.filter((a) => !(a.net === net && a.layer === layer && Math.hypot(a.x_mm - at[0], a.y_mm - at[1]) <= 0.5))
+        st.setSi({ ...si, accepted: [...others, { net, layer, x_mm: at[0], y_mm: at[1], length_mm: found.length_mm, reason: reason.trim() }] })
         // the engine keeps the calculation: only the verdict is made again. A stale result needs a whole run, which is the user's to start
         if (current) await get().runSi()
       },

@@ -235,7 +235,7 @@ The rails of the latest tree run of a board are kept apart from the 2 DC jobs ab
 | `si.report` | `{job_id, path, project_name?, data?}` | `{path, verdict: "PASS"\|"FAIL"\|"NOT SIGNED OFF", data}`: writes the page; with `data: true` also `<path without .html>.signals.json` ([format](signals-json.md)), whose path is `data`, else null |
 
 `si` is the project's `[si]` table: `{targets: [{label, kind: "single"|"diff", ohm, tol_pct, nets | pairs, rise_ps?, skew_ps?, confirmed?}],
-groups: [{name, limit, unit: "ps"|"mm", nets?, pairs?, start?, end?, reference?, confirmed?}], accepted: [{net, layer, x_mm, y_mm, reason}],
+groups: [{name, limit, unit: "ps"|"mm", nets?, pairs?, start?, end?, reference?, confirmed?}], accepted: [{net, layer, x_mm, y_mm, length_mm, reason}],
 series?, etch_um?, mask_eps_r?}`. `netclasses` is KiCad's class of each net (`link.netclasses`); without it the engine reads the
 `.kicad_pro` beside the board.
 
@@ -245,7 +245,7 @@ differs only in values, limits, names, confirmations or accepted breaks, is judg
 `si.result`: `{signed, checks, findings, layers, nets, fields, paths, sections, layer_delay_ps_mm, references, accepted,
 unused_accepted, warnings}`, described in [signals-json.md](signals-json.md); each finding also has `items`, as in `dc.result`.
 Rules: `SI-IMPEDANCE`, `SI-SKEW`, `SI-MATCH` (fail), `SI-PLANE` (a broken plane, which holds the sign-off until it is accepted),
-`SI-PLANE-CHANGE`, `SI-OPEN`, `SI-FAB`, `SI-NEIGHBOUR`, `SI-FOLD` (warn), `SI-POWER-REF`, `SI-STUB` (info).
+`SI-PLANE-CHANGE`, `SI-OPEN`, `SI-FAB`, `SI-NEIGHBOUR`, `SI-OVERLAP`, `SI-FOLD` (warn), `SI-POWER-REF`, `SI-STUB` (info).
 
 ### PDN jobs and the plane model (`pdn.*`, rail switch `plane_model`)
 

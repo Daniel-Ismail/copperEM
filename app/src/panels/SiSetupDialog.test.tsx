@@ -18,7 +18,7 @@ const RESULT = {
     rho: null, rho_limit: null, skew_ps: 0.4, skew_passed: null, delay_ps: 60, length_mm: 10, spread: null, unit: '', rows: [] }],
   findings: [{ id: 'SI-001', severity: 'warn', rule: 'SI-PLANE', title: 'No reference plane under USB_P', why: 'w', fix: 'f', net: 'USB_P', layer: 'F.Cu', at_mm: [5, 1], f_hz: null, value: '1 mm', limit: '0 mm', parts: [], vias: [], items: [] }],
   nets: [{ net: 'USB_P', signal: ['USB_P', 'USB_N'], pieces: [[0, 0, 10, 0, 0.15, 0, 52, 90.4, 60, 0, 0, 2]] }],
-  paths: [{ nets: ['USB_P', 'USB_N'], ends: [], unreached: [], breaks: [] }],
+  paths: [{ nets: ['USB_P', 'USB_N'], ends: [], unreached: [], breaks: [{ net: 'USB_P', layer: 'F.Cu', at_mm: [5, 1], length_mm: 1 }] }],
   sections: [{ signals: [[0, 0, 150, 35], [300, 0, 450, 35]], refs: [[-900, 135, 1350, 135]], slabs: [[35, 135, 4.2]], coats: [[35, 25, 3.3, true]], z0: [52, 52], eps_eff: [3, 3], c_pf_m: [[110, -4], [-4, 110]], l_nh_m: [[300, 20], [20, 300]], delta: 0.001, converged: true }],
 } as unknown as SiResult
 let client: FakeClient, store: AppStore
@@ -71,7 +71,7 @@ test('a broken plane is accepted with a reason, and the result is judged again',
   fireEvent.click(screen.getByRole('button', { name: 'Accept with a reason…' }))
   fireEvent.change(screen.getByLabelText('Reason to accept the broken plane under USB_P'), { target: { value: 'short' } })
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Accept' })) })
-  expect(store.getState().project!.si!.accepted).toEqual([{ net: 'USB_P', layer: 'F.Cu', x_mm: 5, y_mm: 1, reason: 'short' }])
+  expect(store.getState().project!.si!.accepted).toEqual([{ net: 'USB_P', layer: 'F.Cu', x_mm: 5, y_mm: 1, length_mm: 1, reason: 'short' }])
   await waitFor(() => expect(calls('si.run').length).toBe(2))
 })
 
