@@ -2,9 +2,17 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import InitVar, dataclass, field
 
 Pt = tuple[float, float]
+
+
+def _keep(obj, **values) -> None:
+    """Stores what only the signal integrity checks read, declared as InitVar and so no field: dataclasses.fields, equality
+    and repr leave it out. The power checks' window digests and recorded cases hash every field, and none of this changes
+    their results. dataclasses.replace carries it over."""
+    for k, v in values.items():
+        object.__setattr__(obj, k, v)
 
 
 @dataclass(frozen=True)
@@ -20,8 +28,11 @@ class Dielectric:
     eps_r: float
     loss_tangent: float
     material: str = ""  # the stackup's material name(s), "" when the file gives none
-    kind: str = ""  # "core" | "prepreg" as the stackup says, "" when it does not (or has both between these layers)
-    assumed: bool = False  # eps_r is not in the file (of one sub-layer at least)
+    kind: InitVar[str] = ""  # "core" | "prepreg" as the stackup says, "" when it does not (or has both between these layers)
+    assumed: InitVar[bool] = False  # eps_r is not in the file (of one sub-layer at least)
+
+    def __post_init__(self, kind, assumed):
+        _keep(self, kind=kind, assumed=assumed)
 
 
 @dataclass(frozen=True)
@@ -35,9 +46,12 @@ class SolderMask:
 class Stackup:
     copper: list[CopperLayer]
     dielectrics: list[Dielectric]  # dielectrics[i] sits between copper[i] and copper[i + 1]
-    mask_top: SolderMask | None = None  # None: the stackup has none on that side
-    mask_bottom: SolderMask | None = None
-    assumed: bool = False  # the file has no stackup: thicknesses and dielectrics are defaults
+    mask_top: InitVar[SolderMask | None] = None  # None: the stackup has none on that side
+    mask_bottom: InitVar[SolderMask | None] = None
+    assumed: InitVar[bool] = False  # the file has no stackup: thicknesses and dielectrics are defaults
+
+    def __post_init__(self, mask_top, mask_bottom, assumed):
+        _keep(self, mask_top=mask_top, mask_bottom=mask_bottom, assumed=assumed)
 
     def index(self, name: str) -> int:
         for c in self.copper:
@@ -94,8 +108,11 @@ class Pad:
     # how the pad joins zones of its net, overriding theirs (KiCad's zone_connect, the pad's own else its
     # footprint's): "thermal", "solid", "none" or "thermal_tht" (ZoneConnect); "" takes the zone's
     zone_connect: str = ""
-    die_length: float = 0.0  # from the pad to the die inside the package (m), 0 when the file gives none
-    die_delay: float = 0.0  # the same as a time (s)
+    die_length: InitVar[float] = 0.0  # from the pad to the die inside the package (m), 0 when the file gives none
+    die_delay: InitVar[float] = 0.0  # the same as a time (s)
+
+    def __post_init__(self, die_length, die_delay):
+        _keep(self, die_length=die_length, die_delay=die_delay)
 
 
 @dataclass(frozen=True)

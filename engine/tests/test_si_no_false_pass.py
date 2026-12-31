@@ -3,13 +3,14 @@ import math
 from dataclasses import replace
 
 import pytest
+from shapely.geometry import Point, Polygon
 
 from emsolver.model import Arc, Pad, Zone
 from emsolver.notes import UNVALIDATED, Note
 from emsolver.si.judge import judge
 from emsolver.si.run import run_si
 from emsolver.si.spec import SiError, si_from_dict
-from si_boards import FULL, MM, board, four, pad, planes, track, zone
+from si_boards import FULL, MM, board, four, pad, planes, track, via, zone
 
 ENDS = [pad("U1", 0, 0), pad("U2", 20, 0)]
 LINE = [track(0, 0, 20, 0)]
@@ -37,16 +38,16 @@ def held(v, text, k=0):
     assert text in "; ".join(v.checks[k].held), v.checks[k].held
 
 
-def split(gap, deg, nets=("GND", "+3V3")):
-    """A plane in two halves, `gap` mm apart, along a line at this angle through (10, 0)."""
+def split(gap, deg, nets=("GND", "+3V3"), x=10.0, layer="In1.Cu"):
+    """A plane in two halves, `gap` mm apart, along a line at this angle through (x, 0)."""
     a = math.radians(deg)
     d, n = (math.cos(a), math.sin(a)), (math.sin(a), -math.cos(a))
     out = []
     for sign, net in zip((1, -1), nets):
-        c = (10 + sign * n[0] * gap / 2, sign * n[1] * gap / 2)
+        c = (x + sign * n[0] * gap / 2, sign * n[1] * gap / 2)
         far = (c[0] + sign * n[0] * 30, c[1] + sign * n[1] * 30)
         ring = [(q[0] + s * d[0], q[1] + s * d[1]) for q, s in ((c, -40), (c, 40), (far, 40), (far, -40))]
-        out.append(Zone(net, "In1.Cu", [[(x * MM, y * MM) for x, y in ring]]))
+        out.append(Zone(net, layer, [[(u * MM, v * MM) for u, v in ring]]))
     return out
 
 
@@ -73,7 +74,7 @@ def test_a_missing_plane_beside_a_long_pad_is_a_break(size, void):
     z = [zone("GND", "In1.Cu", *([(-30, -20, void[0], 20)] if void[0] > -20 else []), (void[1], -20, 40, 20))]
     r, v = check(board(p, LINE, zones=z), targets=[single("A")])
     b, = r.signals[0].breaks
-    assert b.length == pytest.approx((void[1] - size[0] / 2 - 0.5) * MM, abs=0.26 * MM)
+    assert b.length == pytest.approx((void[1] - max(void[0], size[0] / 2)) * MM, abs=0.26 * MM)
     held(v, "broken in 1 place")
 
 
@@ -171,3 +172,91 @@ def test_a_pair_one_over_the_other_is_held():
 def test_an_etch_wider_than_the_trace_is_a_message():
     with pytest.raises(SiError, match="etch difference of 200 um"):
         check(board(ENDS, LINE, zones=[zone("GND", "In1.Cu", FULL)]), targets=[single("A")], etch_um=200)
+
+
+@pytest.mark.parametrize("deg, x", [(60, 0.8), (45, 0.8), (30, 0.8), (90, 19.5), (45, 19.3), (45, 9.60755), (45, 9.96315)])
+def test_a_split_is_a_break_beside_a_pad_and_on_any_coordinate(deg, x):
+    held(check(board(ENDS, LINE, zones=split(0.5, deg, x=x)), targets=[single("A", rise_ps=1000)])[1], "broken in 1 place")
+
+
+@pytest.mark.parametrize("off", [0.0005, 0.005, 0.02])
+def test_a_split_is_a_break_at_a_joint_whose_ends_do_not_meet(off):
+    two = [track(0, 0, 10, 0), track(10, off, 20, off)]
+    for nets in (("GND", "GND"), ("GND", "+3V3")):
+        held(check(board(ENDS, two, zones=split(0.25, 45, nets)), targets=[single("A", rise_ps=500)])[1], "broken in 1 place")
+
+
+@pytest.mark.parametrize("x", [9.0, 9.07, 9.13, 9.21, 9.34, 9.46])
+def test_copper_elsewhere_on_a_nearer_layer_hides_no_split(x):
+    z = [zone("GND", "In1.Cu", (30, 15, 31, 16)), *split(0.15, 90, x=x, layer="In2.Cu")]
+    r, v = check(board(ENDS, LINE, zones=z), targets=[single("A", ohm=150, tol=50)])
+    held(v, "broken in 1 place")
+
+
+def test_the_antipad_of_the_nets_own_via_is_no_break():
+    ring = [[(x * MM, y * MM) for x, y in ((-20, -20), (40, -20), (40, 20), (-20, 20))]]
+    g = Polygon(ring[0]).difference(Point(10 * MM, 0).buffer(0.6 * MM))
+    # as KiCad writes a hole: one outline with a slit
+    hole = list(g.interiors[0].coords)
+    outline = [*ring[0], ring[0][0]]
+    fill = [*outline, *hole, outline[0]]
+    z = [Zone("GND", lay, [fill]) for lay in ("In1.Cu", "In2.Cu")]
+    b = board([pad("U1", 0, 0), pad("U2", 20, 0, layers=("B.Cu",))], [track(0, 0, 10, 0), track(10, 0, 20, 0, layer="B.Cu")],
+              [via(10, 0)], z)
+    r, v = check(b, targets=[single("A")])
+    assert r.signals[0].breaks == [] and v.checks[0].passed
+
+
+def test_the_nearest_plane_that_ends_is_named_and_another_net_behind_it_holds():
+    st = four(gaps=(0.2, 0.1, 1.2))
+    near = zone("GND", "In1.Cu", (-10, -20, 10, 20))
+    _, v = check(board(ENDS, LINE, stackup=st, zones=[near, zone("+3V3", "In2.Cu", FULL)]), targets=[single("A", ohm=80, tol=25)])
+    held(v, "broken in 1 place")
+    _, v = check(board(ENDS, LINE, stackup=st, zones=[near, zone("GND", "In2.Cu", FULL)]), targets=[single("A", ohm=80, tol=25)])
+    assert v.signed and "SI-PLANE-CHANGE" in {f.rule for f in v.findings}
+
+
+def test_a_split_on_one_side_of_a_stripline_is_named():
+    ends = [pad("U1", 0, 0, layers=("In1.Cu",)), pad("U2", 20, 0, layers=("In1.Cu",))]
+    z = [*split(0.3, 90, layer="F.Cu"), zone("GND", "In2.Cu", FULL)]
+    _, v = check(board(ends, [track(0, 0, 20, 0, layer="In1.Cu")], stackup=four(gaps=(0.15, 0.2, 1.2)), zones=z),
+                 targets=[single("A", ohm=52, tol=60)])
+    assert "SI-PLANE-CHANGE" in {f.rule for f in v.findings}
+
+
+@pytest.mark.parametrize("y", [0.1, 0.16, 0.2, 0.3])
+def test_a_signal_beside_the_trace_on_the_next_layer_is_held(y):
+    ends = [*ENDS, pad("U3", 0, 3, "X"), pad("U4", 20, 3, "X")]
+    b = board(ends, [*LINE, track(0, y, 20, y, "X", "In1.Cu")], zones=planes(("In2.Cu",)))
+    held(check(b, targets=[single("A", ohm=140, tol=30)])[1], "other signals run between the trace and its plane")
+    p = [pad(u, x, q, n, number=n, layers=(lay,)) for u, x in (("U1", 0), ("U2", 20)) for n, q, lay in (
+        ("A", 0, "F.Cu"), ("B", y, "In1.Cu"))]
+    b = board(p, [*LINE, track(0, y, 20, y, "B", "In1.Cu")], zones=planes(("In2.Cu",)))
+    held(check(b, targets=[pair("A", "B", ohm=200, tol=60)])[1], "the two halves of the pair run over each other")
+
+
+def test_a_wide_track_across_the_trace_is_held():
+    ends = [*ENDS, pad("U3", 10, 9, "X"), pad("U4", 10, -9, "X")]
+    b = board(ends, [*LINE, track(10, -9, 10, 9, "X", "In1.Cu", w=3)], zones=planes(("In2.Cu",)))
+    held(check(b, targets=[single("A", ohm=140, tol=30)])[1], "other signals run between the trace and its plane")
+
+
+def test_a_pour_without_a_fill_holds_whatever_its_net():
+    note = Note("zone +3V3/In2.Cu has no fill", UNVALIDATED, "+3V3", "ZONE-UNFILLED", "In2.Cu")
+    b = replace(board(ENDS, LINE, zones=[zone("GND", "In1.Cu", FULL)]), warnings=[note])
+    held(check(b, targets=[single("A")])[1], "has no fill")
+
+
+@pytest.mark.parametrize("r", [0.15, 0.3, 0.5, 2])
+def test_an_arc_is_as_wide_as_its_track(r):
+    straight = z_mean(board(ENDS, LINE)).z_mean
+    p = [pad("U1", -r - 3, 0, size=0.1), pad("U2", r + 3, 0, size=0.1)]
+    b = replace(board(p, [track(-r - 3, 0, -r, 0), track(r, 0, r + 3, 0)]), arcs=[curved("A", r)])
+    c = z_mean(b)
+    assert c.z_min == pytest.approx(straight, rel=0.005) == c.z_max
+
+
+def test_one_accepted_place_covers_one_break():
+    z = [zone("GND", "In1.Cu", (-10, -20, 9.8, 20), (10.05, -20, 10.2, 20), (10.45, -20, 40, 20))]
+    ok = [{"net": "A", "layer": "F.Cu", "x_mm": 10, "y_mm": 0, "length_mm": 0.5, "reason": "slow"}]
+    held(check(board(ENDS, LINE, zones=z), targets=[single("A", tol=90)], accepted=ok)[1], "broken in 1 place")

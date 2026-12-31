@@ -86,11 +86,11 @@ class _Layer:
         return out
 
     def within(self, area) -> list:
-        """The connected pieces of the copper inside this area."""
+        """The connected pieces of the copper inside this area: (index of the polygon, the piece)."""
         if self.empty:
             return []
-        got = [self.polys[k].intersection(area) for k in self.tree.query(area, predicate="intersects")]
-        return [q for g in got for q in shapely.get_parts(g) if q.area > 0]
+        got = [(int(k), self.polys[k].intersection(area)) for k in self.tree.query(area, predicate="intersects")]
+        return [(k, q) for k, g in got for q in shapely.get_parts(g) if q.area > 0]
 
     def along(self, p: np.ndarray, d: np.ndarray, lo: np.ndarray, hi: np.ndarray) -> list[list[tuple[float, float, str]]]:
         """For each line p + s d, lo <= s <= hi: the stretches (s0, s1, net) of it on copper, in order."""
@@ -164,10 +164,9 @@ class Cutter:
             return False
         return not (self.stack.dielectrics[i - 1].kind == "core" and self.stack.dielectrics[i].kind != "core")
 
-    def facing(self, i: int) -> list[int]:
-        """The nearest layers above and below layer i that have any reference copper."""
-        return [j for r in (range(i - 1, -1, -1), range(i + 1, len(self.names)))
-                for j in [next((k for k in r if not self.layers[k].empty), None)] if j is not None]
+    def outward(self, i: int) -> tuple[range, range]:
+        """The layers above and below layer i, each from the nearest on."""
+        return range(i - 1, -1, -1), range(i + 1, len(self.names))
 
     def gap(self, i: int, j: int) -> float:
         return self.stack.z_between(self.names[i], self.names[j])

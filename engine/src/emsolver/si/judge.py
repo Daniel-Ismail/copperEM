@@ -34,6 +34,7 @@ class Stretch:
     length: float
     z: float  # ohm, the value farthest from the target
     rho: float  # the largest reflection it can cause; 0 without a rise time
+    wider: bool = False  # the net's own pour, teardrop or second track widens the trace there
 
 
 @dataclass
@@ -104,8 +105,8 @@ def judge(board: Board, res: SiResult) -> Verdict:
     named = {n for t in spec.targets for m in t.members() for n in m}
     accepted, open_, used = [], {}, set()
     for s in res.signals:
-        for b in s.breaks:
-            a = next((a for a in spec.accepted if a.net == b.net and a.layer == b.layer
+        for b in s.breaks:  # each accepted place covers one
+            a = next((a for a in spec.accepted if a not in used and a.net == b.net and a.layer == b.layer
                       and math.dist((a.x_mm / MM, a.y_mm / MM), b.at) <= ACCEPT_M
                       and b.length <= a.length_mm / MM * ACCEPT_GROWTH + ACCEPT_GROWTH_M), None)
             if a:
@@ -140,10 +141,16 @@ def _held(res: SiResult, signals: list[Signal], open_: dict, confirmed: bool, wh
         out.append(f"the mesh has not settled on {len(rough)} cross-section{'s' * (len(rough) > 1)}")
     for what_, some in (("the two halves of the pair run over each other", lambda o: o.mate),
                         ("other signals run between the trace and its plane", lambda o: o.nearer and not o.mate)):
-        length = sum(p.length for s in signals for p in s.pieces if p.over and not p.in_pad and some(p.over))
-        if length > OVER_MIN_M:
+        length = sum(sum(p.length for p in r) for s in signals for r in _overlaps(s, some))
+        if length:
             out.append(f"{what_} for {length * MM:.1f} mm, which is not calculated")
     return out
+
+
+def _overlaps(s: Signal, some=lambda o: True) -> list[list[Piece]]:
+    """The runs over or under other signals, but for crossings."""
+    runs = stretches([p for p in s.pieces if p.over and not p.in_pad and some(p.over)])
+    return [r for r in runs if sum(p.length for p in r) > OVER_MIN_M]
 
 
 def _signals(res: SiResult, nets) -> list[Signal]:
@@ -188,7 +195,7 @@ def _impedance(res: SiResult, t: Target, m: tuple[str, ...], held, open_, named,
             far = max(run, key=lambda p: abs(math.log(z(p) / t.ohm)))
             r = reflection(z(far), t.ohm, sum(p.delay for p in run), t.rise_ps / PS) if t.rise_ps else 0.0
             rho += r
-            c.out.append(Stretch(run[0].net, run[0].layer, middle(run), sum(p.length for p in run), z(far), r))
+            c.out.append(Stretch(run[0].net, run[0].layer, middle(run), sum(p.length for p in run), z(far), r, far.wider))
         worst_rho = max(worst_rho, rho)
     if pieces:
         zs = [z(p) for p in pieces]
@@ -223,7 +230,9 @@ def _outside(t: Target, m, c: Check, unit, limits, items, excused: bool) -> None
         return
     high = far.z > t.ohm
     low_c = "less capacitance to the plane: the trace is too narrow or too far from it" if high else \
-        "more capacitance to the plane: the trace is too wide or too near it, or a pour beside it adds to it"
+        "more capacitance to the plane: " + (
+        "a teardrop, a pour or a second track of the net itself widens the trace here" if far.wider else
+        "the trace is too wide or too near it, or a pour beside it adds to it")
     fix = "Widen the trace" if high else "Narrow the trace"
     if t.kind == "diff":
         fix += " or " + ("bring the two halves closer together" if high else "move the two halves apart")
@@ -364,7 +373,20 @@ def _signal_findings(res: SiResult, s: Signal, open_: list[Break], items) -> Non
             "crosstalk and radiation. Nothing on this signal is signed off while the plane is open.",
             "Close the gap in the plane, or move the trace over whole copper. If the detour is harmless, accept it with a reason.",
             f"{b.length * MM:.2f} mm", "0 mm", net=b.net, layer=b.layer, at_mm=_mm(b.at)))
+    along = [c for c in s.changes if c.length]
+    if along:
+        c = max(along, key=lambda q: q.length)
+        items.append(_make(
+            "SI-PLANE-CHANGE", "warn", f"{c.net} loses its nearest plane on the way",
+            f"In {len(along)} place{'s' * (len(along) > 1)}, {sum(q.length for q in along) * MM:.2f} mm together. The longest is at "
+            f"{_at(c.at)}: {c.why}, and only the {c.after.net} plane on {c.after.layer} carries the return current on. The part of "
+            "the current that ran on the missing plane has to change planes there.",
+            "Close the gap in the nearest plane, or place vias that join the two planes at both ends of the gap."
+            if c.before.net == c.after.net else "Close the gap in the nearest plane, or route the trace beside it.",
+            f"{sum(q.length for q in along) * MM:.2f} mm", "", net=c.net, layer=c.before.layer, at_mm=_mm(c.at)))
     for c in s.changes:
+        if c.length:
+            continue
         items.append(_make(
             "SI-PLANE-CHANGE", "warn", f"{c.net} changes its reference plane at a via",
             f"At {_at(c.at)} the signal goes from the {c.before.net} plane on {c.before.layer} to the {c.after.net} plane on "
@@ -387,13 +409,13 @@ def _signal_findings(res: SiResult, s: Signal, open_: list[Break], items) -> Non
             "to 4 %, and the two couple.",
             "Keep at least two trace widths between them where there is room.", f"{p.beside[1] * MM:.3f} mm",
             f"{p.width * MM:.3f} mm", net=p.net, layer=p.layer, at_mm=_mm(p.a)))
-    over = [p for p in s.pieces if p.over and not p.in_pad]
-    if sum(p.length for p in over) > OVER_MIN_M:
+    over = [p for r in _overlaps(s) for p in r]
+    if over:
         p = next((q for q in over if q.over.nearer), over[0])
         items.append(_make(
             "SI-OVERLAP", "warn", f"{name} runs over or under another signal",
-            f"For {sum(q.length for q in over) * MM:.1f} mm copper of {', '.join(sorted({q.over.net for q in over}))} lies straight over "
-            f"or under it with no plane between them, on {p.over.layer} at the place shown. It is not in the calculation. "
+            f"For {sum(q.length for q in over) * MM:.1f} mm copper of {', '.join(sorted({q.over.net for q in over}))} lies over or "
+            f"under it, or close beside that, with no plane between them, on {p.over.layer} at the place shown. It is not in the calculation. "
             + ("It is nearer than the reference plane, so the field ends on it and the calculated impedance does not hold."
                if any(q.over.nearer for q in over) else "The two couple, and the real impedance is lower."),
             "Move one of them aside, cross at a right angle, or put a plane between the two layers.",

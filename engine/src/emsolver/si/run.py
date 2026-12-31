@@ -13,12 +13,15 @@ from dataclasses import dataclass, field, replace
 
 import numpy as np
 import shapely
+from scipy.sparse import coo_matrix
+from scipy.sparse.csgraph import connected_components
+from scipy.spatial import cKDTree
 from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import unary_union
 
 from ..constants import C0
 from ..arcs import arc_points
-from ..geometry import HAIRLINE, _as_multi, _shapes, pad_polygon
+from ..geometry import _shapes, layer_copper, pad_polygon
 from ..model import Board, Pt, Stackup
 from ..notes import CAUTION, INFO, UNVALIDATED, Note, concerns
 from .cuts import CUT_M, Cutter, Ref, _Layer, reference_nets
@@ -28,10 +31,13 @@ from .spec import SiError, SiSpec
 
 SAMPLE_M = 0.25e-3  # longest piece of a trace with one cross-section
 MIN_PIECE_M = 20e-6
+CHORD_OFF_M = 1e-6
 FAR_REF = 2.0  # a reference this many times farther than usual is not the trace's reference any more
+TOUCH_M = 30e-6  # ends of tracks this near join, or within half the wider track
+OVER_REACH = 2.0  # copper of another signal on a layer nearby counts up to this many layer distances beside the trace
 HOME_SHARE = 0.1  # the usual distance is the smallest that at least this share of the net's length on the layer has
 HOLE_M = 0.5e-3  # the return current passes a hole on copper this near beside the trace: grazed, not a break
-OWN_HOLE_M = 0.5e-3  # past the net's own pad or via: its antipad
+OWN_HOLE_M = 0.5e-3  # past the net's own via or drilled pad: its antipad
 RETURN_VIA_M = 2e-3
 FOLD_H = 3.0  # a net's own parallel track within this many plane distances slows nothing: it couples
 FOLD_MIN_M = 1e-3
@@ -62,7 +68,8 @@ class Piece:
     broken: bool = False
     beside: tuple[str, float] | None = None  # the nearest other signal within a trace width: (net, gap)
     folded: bool = False
-    # copper of other signals on the layers up to the reference: straight over or under the trace, not in the calculation
+    wider: bool = False  # the net's own pour, teardrop or second track widens the trace here
+    # copper of other signals on the layers up to the reference: over or under the trace, not in the calculation
     over: Over | None = None
 
 
@@ -90,6 +97,7 @@ class PlaneChange:
     before: Ref
     after: Ref
     why: str
+    length: float = 0.0  # m along the trace; 0: at a via
 
 
 @dataclass(frozen=True)
@@ -200,8 +208,8 @@ def run_si(board: Board, spec: SiSpec, overrides: dict | None = None, netclasses
     samples: dict[tuple[str, str], tuple] = {}  # (net, layer) -> its most common cut, for the fab variation
     for k, nets in enumerate(chains):
         graph = net_graph(board, list(nets), spec.series)
-        pieces, cuts = _pieces(board, cutter, tracks, graph, nets, mate, wanted)
-        signals.append(Signal(nets, graph, pieces, [], [], [], []))
+        pieces, cuts, moves = _pieces(board, cutter, tracks, graph, nets, mate, wanted)
+        signals.append(Signal(nets, graph, pieces, [], [], moves, []))
         for p, c in zip(pieces, cuts):
             if p.section >= 0 and not p.broken:
                 samples.setdefault((p.net, p.layer), Counter())[p.section, p.coupled] += p.length
@@ -242,7 +250,7 @@ class _TrackIndex:
     """Every signal track and arc of the board by layer, and the pours of signals, to find what runs beside a trace."""
 
     def __init__(self, board: Board, refs: set[str]):
-        self.layers, self.pours = {}, {}
+        self.layers, self.pours, self.copper = {}, {}, {}  # pours: the copper of the nets with a pour on that layer
         found: dict[str, list] = {}  # layer -> (net, width, curved, start, end)
         for t in board.tracks:
             if t.net and t.net not in refs and math.dist(t.start, t.end) > 1e-6:
@@ -252,13 +260,11 @@ class _TrackIndex:
                 for p, q in itertools.pairwise(_chords(arc_points(r.start, r.mid, r.end, max_err=1e-7), SAMPLE_M / 4)):
                     if math.dist(p, q) > 1e-6:
                         found.setdefault(r.layer, []).append((r.net, r.width, True, p, q))
-        pours: dict[str, dict] = {}
-        for z in board.zones:
-            if z.filled and z.net and z.net not in refs:
-                pours.setdefault(z.layer, {}).setdefault(z.net, []).extend(shapely.make_valid(Polygon(r)) for r in z.filled)
+        pours = {(z.layer, z.net) for z in board.zones if z.filled}
         for c in board.stackup.copper:
-            self.pours[c.name] = _Layer({n: _as_multi(unary_union(g).buffer(HAIRLINE, join_style="mitre").buffer(
-                -HAIRLINE, join_style="mitre")) for n, g in pours.get(c.name, {}).items()})
+            every = {n: g for n, g in layer_copper(board, c.name).items() if n and n not in refs}
+            self.copper[c.name] = _Layer(every)
+            self.pours[c.name] = _Layer({n: g for n, g in every.items() if (c.name, n) in pours})
             ts = [t[:3] for t in found.get(c.name, ())]
             a = np.array([t[3] for t in found.get(c.name, ())]).reshape(-1, 2)
             b = np.array([t[4] for t in found.get(c.name, ())]).reshape(-1, 2)
@@ -289,8 +295,9 @@ class _TrackIndex:
         return out
 
 
-def _pieces(board, cutter: Cutter, tracks: _TrackIndex, g: Graph, nets, mate, wanted) -> tuple[list[Piece], list]:
-    """The signal's tracks in pieces with their sections (added to `wanted`), and each piece's cut."""
+def _pieces(board, cutter: Cutter, tracks: _TrackIndex, g: Graph, nets, mate, wanted) -> tuple[list[Piece], list, list[PlaneChange]]:
+    """The signal's tracks in pieces with their sections (added to `wanted`), each piece's cut, and where the trace's
+    reference moves from one plane to another along it."""
     raw = []  # (edge, net, layer index, a, b, width)
     st = board.stackup
     for e, (_, _, s) in enumerate(g.edges):
@@ -302,10 +309,12 @@ def _pieces(board, cutter: Cutter, tracks: _TrackIndex, g: Graph, nets, mate, wa
     by_layer: dict[int, list] = {}
     for r in raw:
         by_layer.setdefault(r[2], []).append(r)
-    out, cuts = [], []
+    out, cuts, moves = [], [], []
     own = _own_copper(board, nets)
-    lands = [pad_polygon(p) for p in g.pads]
-    lands += [Point(v.center).buffer(v.diameter / 2) for n in nets for v in _shapes(board).vias.get(n, ())]
+    # what makes a hole in the planes it passes: (its copper, first and last layer)
+    lands = [(pad_polygon(p), st.index(p.layers[0]), st.index(p.layers[-1])) for p in g.pads if p.drill > 0]
+    lands += [(Point(v.center).buffer(v.diameter / 2), *sorted((st.index(v.layers[0]), st.index(v.layers[1]))))
+              for n in nets for v in _shapes(board).vias.get(n, ())]
     for i, rows in sorted(by_layer.items()):
         layer = st.copper[i].name
         a = np.array([r[3] for r in rows])
@@ -314,9 +323,13 @@ def _pieces(board, cutter: Cutter, tracks: _TrackIndex, g: Graph, nets, mate, wa
         d = (b - a) / ln[:, None]
         # cut each chord where the copper above or below it begins or ends, so that no gap falls between two samples
         marks = [set() for _ in rows]
-        for j in cutter.facing(i):
-            for m, got in zip(marks, cutter.layers[j].along(a, d, np.zeros(len(a)), ln)):
-                m.update(v for s0, s1, _ in got for v in (s0, s1))
+        for order in cutter.outward(i):
+            seen = np.ones(len(rows), bool)  # the chords that no layer so far covers whole
+            for j in order:
+                k = np.flatnonzero(seen)
+                for m, got in zip(k, cutter.layers[j].along(a[k], d[k], np.zeros(len(k)), ln[k])):
+                    marks[m].update(v for s0, s1, _ in got for v in (s0, s1))
+                    seen[m] = sum(s1 - s0 for s0, s1, _ in got) < ln[m] - 1e-6
         where, lens, k_of = [], [], []
         for k, m in enumerate(marks):
             stops = [0.0]
@@ -338,65 +351,65 @@ def _pieces(board, cutter: Cutter, tracks: _TrackIndex, g: Graph, nets, mate, wa
         refs = [tuple(cutter.refs_at(i, [lay[q] for lay in across])) for q in range(len(p))]
         near = np.array([min((r.distance for r in rr), default=math.inf) for rr in refs])
         widths = np.array([rows[k][5] for k in k_of])
-        limit = _limits(near, lens, [rows[k][1] for k in k_of])
-        broken = ~(near <= limit * (1 + 1e-9))
-        inside |= broken & _close_to(p, lands)
-        broken &= ~inside
+        names = [rows[k][1] for k in k_of]
+        view = _Planes(cutter, i, p, _home(near, lens, names))
+        half = lens[:, None] / 2 * dd
+        broken, hole, moved_to = _plane_check(view, p - half, p + half, names, widths, near, inside, lands)
+        moves += moved_to
+        inside |= hole
         usual = np.where(np.isfinite(near), near, 0.5e-3)
         reach = np.minimum(np.maximum.reduce([PAIR_H * usual, FOLD_H * usual, widths]) + 2 * widths, CUT_M / 2)
         side = tracks.beside(layer, p, dd, reach)
         far = np.full(len(p), CUT_M)
         pours = tracks.pours[layer].along(p, normal, -far, far)
-        over = _over(cutter, tracks, i, p, dd, normal, widths, [r[1] for r in rows], k_of, near, mate)
+        over = _over(cutter, tracks, i, p, normal, widths, names, near, mate)
         real = [_real_trace(side[q], pours[q], rows[k_of[q]][1], widths[q]) for q in range(len(p))]
         moved = [q for q in range(len(p)) if real[q][0]]  # wider copper than the track, to one side: cut at its middle
         at = {q: k for k, q in enumerate(moved)}
         if moved:
             again = cutter.cuts(i, p[moved] + np.array([real[q][0] for q in moved])[:, None] * normal[moved], normal[moved])
-        here = []
         for q in range(len(p)):
             e, net, _, _, _, w = rows[k_of[q]]
-            half = lens[q] / 2 * dd[q]
-            piece = Piece(net, layer, tuple((p[q] - half).tolist()), tuple((p[q] + half).tolist()), w, float(lens[q]), e,
+            piece = Piece(net, layer, tuple((p[q] - half[q]).tolist()), tuple((p[q] + half[q]).tolist()), w, float(lens[q]), e,
                           bool(inside[q]), refs=refs[q], broken=bool(broken[q]))
             shift, w = real[q]
             cut = [lay[at[q]] for lay in again] if q in at else [lay[q] for lay in across]
             if not piece.in_pad:
                 partner, beside, folded = _company(side[q], pours[q], shift, net, w, mate.get(net, set()), float(usual[q]))
-                piece = replace(piece, width=w, coupled=partner is not None, beside=beside, folded=folded, over=over[q])
+                piece = replace(piece, width=w, coupled=partner is not None, beside=beside, folded=folded, over=over[q],
+                                wider=w > widths[q])
                 if any(cut):
                     s, own_k = cutter.section(i, cut, w, partner)
                     if s.refs:
                         piece = replace(piece, section=wanted.setdefault(s, len(wanted)), own=own_k)
                 cut = (i, cut, w, partner)
-            here.append(piece)
+            out.append(piece)
             cuts.append(cut)
-        out += _grazed(cutter, i, here, limit)
-    return out, cuts
+    return out, cuts, moves
 
 
-def _over(cutter: Cutter, tracks: _TrackIndex, i: int, p, d, normal, widths, nets, k_of, near, mate) -> list[Over | None]:
-    """The copper of another signal straight over or under each point, on the layers before the reference copper there: a
-    track that runs along with it, or a pour."""
+def _over(cutter: Cutter, tracks: _TrackIndex, i: int, p, normal, widths, nets, near, mate) -> list[Over | None]:
+    """The copper of another signal over or under each point, on the layers before the reference copper there: up to
+    OVER_REACH layer distances beside the trace, as its field ends there too, and the pair's other half as far as two halves
+    side by side couple."""
     out: list[Over | None] = [None] * len(p)
-    zero = np.zeros(len(p))
-    for order in (range(i - 1, -1, -1), range(i + 1, len(cutter.names))):
+    paired = np.array([bool(mate.get(n)) for n in nets])
+    for order in cutter.outward(i):
         open_ = np.ones(len(p), bool)  # no reference copper yet on the way out
-        for j in order:
+        for j in order if len(p) else ():
             open_ &= cutter.layers[j].net_at(p) < 0
-            if not open_.any():
+            k = np.flatnonzero(open_)
+            if not len(k):
                 break
             name, gap = cutter.names[j], cutter.gap(i, j)
-            wide = max((w for _, w, _ in tracks.layers[name][0]), default=0.0)
-            side = tracks.beside(name, p, d, zero + (widths + wide) / 2)
-            pour = tracks.pours[name].along(p, normal, -widths / 2, widths / 2)
-            for q in np.flatnonzero(open_):
-                net = nets[k_of[q]]
-                there = {n for n, off, w in side[q] if abs(off) < (widths[q] + w) / 2} | {n for _, _, n in pour[q]}
-                mates = there & mate.get(net, set())
-                there.discard(net)
+            h = np.where(np.isfinite(near[k]), near[k], gap)
+            close = widths[k] / 2 + OVER_REACH * np.minimum(gap, h)
+            wide = np.where(paired[k], np.maximum(close, widths[k] / 2 + PAIR_H * h), close)
+            for q, r, got in zip(k.tolist(), close.tolist(), tracks.copper[name].along(p[k], normal[k], -wide, wide)):
+                mates = {n for _, _, n in got if n in mate.get(nets[q], ())}
+                there = mates or {n for a, b, n in got if n != nets[q] and a < r and b > -r}
                 if there and (out[q] is None or mates or not (out[q].mate or out[q].nearer)):
-                    out[q] = Over(min(mates or there), name, bool(gap < near[q]), bool(mates))
+                    out[q] = Over(min(there), name, bool(gap < near[q]), bool(mates))
     return out
 
 
@@ -416,9 +429,9 @@ def _real_trace(side, pour, net: str, w: float) -> tuple[float, float]:
     """(the middle, the width) of the net's own copper at a point of a track: the track's, or wider where a pour, a teardrop
     or a second track of the net joins it. Rounded to 5 um, so that a teardrop is a few sections."""
     lo, hi = _joined(-w / 2, w / 2, net, side, pour)
-    if hi - lo < w + 2e-6:
-        return 0.0, float(w)
     step = 5e-6
+    if hi - lo < w + step:  # or the net's own arc, a micron beside its chord
+        return 0.0, float(w)
     lo, hi = round(lo / step) * step, round(hi / step) * step
     return (lo + hi) / 2, hi - lo
 
@@ -452,7 +465,12 @@ def _chords(pts, size: float = SAMPLE_M) -> list[Pt]:
     """An arc's many short chords joined into ones of about this size; a straight track as it is."""
     if len(pts) == 2:
         return list(pts)
-    n = max(1, math.ceil(polyline_length(pts) / size))
+    total = polyline_length(pts)
+    turn = abs(sum(math.remainder(math.atan2(c[1] - b[1], c[0] - b[0]) - math.atan2(b[1] - a[1], b[0] - a[0]), math.tau)
+                   for a, b, c in zip(pts, pts[1:], pts[2:])))
+    if turn > 0:  # and at most CHORD_OFF_M beside the arc
+        size = min(size, math.sqrt(8 * CHORD_OFF_M * total / turn))
+    n = max(1, math.ceil(total / size))
     pick = [round(k * (len(pts) - 1) / n) for k in range(n + 1)]
     return [pts[k] for k in dict.fromkeys(pick)]
 
@@ -556,11 +574,12 @@ def _finish(board: Board, sig: Signal, solved, speeds, spec: SiSpec, refs) -> No
     for p in sig.pieces:
         edge_delay[p.edge] = edge_delay.get(p.edge, 0.0) + p.delay
     _travels(board, sig, spec, per_m, edge_delay)
-    sig.changes[:] = _changes(board, sig, refs)
+    sig.changes += _changes(board, sig, refs)
 
 
-def _limits(near: np.ndarray, lens: np.ndarray, nets: list[str]) -> np.ndarray:
-    """How far a trace's reference may be, per piece of one layer: FAR_REF times the net's usual distance there."""
+def _home(near: np.ndarray, lens: np.ndarray, nets: list[str]) -> np.ndarray:
+    """The distance from the net to its reference on one layer, per piece: the smallest that HOME_SHARE of its length has.
+    0 for a net without any."""
     out = np.zeros(len(near))
     names = np.array(nets)
     for n in dict.fromkeys(nets):
@@ -568,49 +587,123 @@ def _limits(near: np.ndarray, lens: np.ndarray, nets: list[str]) -> np.ndarray:
         has = k & np.isfinite(near)
         if has.any():
             at = np.round(near[has], 7)
-            out[k] = FAR_REF * min(d for d in np.unique(at) if lens[has][at == d].sum() >= HOME_SHARE * lens[has].sum())
+            out[k] = min(d for d in np.unique(at) if lens[has][at == d].sum() >= HOME_SHARE * lens[has].sum())
     return out
 
 
+# ---- the plane check -------------------------------------------------------------------------------------------------
+#
+# A trace's planes are the first reference copper straight above and below it, up to FAR_REF times its usual distance. Where
+# the nearest is missing the trace is over a hole, and the hole is looked at as a whole, with the planes that carry the trace
+# at each place it comes to: a hole is harmless when the return current stays on one plane past it (the antipad of the net's
+# own via, or a hole the trace only grazes). Everything else is a break, or, when another plane of the same net carries on,
+# a move of the reference.
+
+class _Planes:
+    """The planes of each point p of a trace on layer i: carried[q] = {(layer, polygon): (net, distance)}."""
+
+    def __init__(self, cutter: Cutter, i: int, p: np.ndarray, home: np.ndarray):
+        self.cutter, self.i, self.home = cutter, i, home
+        self.carried: list[dict[tuple[int, int], tuple[str, float]]] = [{} for _ in range(len(p))]
+        for order in cutter.outward(i):
+            open_ = np.ones(len(p), bool)
+            for j in order:
+                at, gap = cutter.layers[j].net_at(p), cutter.gap(i, j)
+                for q in np.flatnonzero(open_ & (at >= 0) & (gap <= FAR_REF * home * (1 + 1e-9))).tolist():
+                    self.carried[q][j, int(at[q])] = (cutter.layers[j].nets[at[q]], gap)
+                open_ &= at < 0
+
+    def nearest(self, q: int) -> Ref | None:
+        got = min(((gap, j, net) for (j, _), (net, gap) in self.carried[q].items()), default=None)
+        return got and Ref(got[2], self.cutter.names[got[1]], got[0])
+
+
+def _plane_check(view: _Planes, a, b, nets, widths, near, inside, lands) -> tuple[np.ndarray, np.ndarray, list[PlaneChange]]:
+    """For the pieces a-b of one layer: (broken, in the antipad of the net's own via and without a plane there, the moves of
+    the reference). inside: the pieces in the net's own pads and vias, which are never broken."""
+    n = len(a)
+    broken, hole, moves = np.zeros(n, bool), np.zeros(n, bool), []
+    if not n:
+        return broken, hole, moves
+    open_ = ~(near <= view.home * (1 + 1e-6))
+    far = ~(near <= FAR_REF * view.home * (1 + 1e-9))
+    nets_ = np.array(nets)
+    ends = np.concatenate([a, b])
+    x, y = cKDTree(ends).query_pairs(max(TOUCH_M, widths.max() / 2), output_type="ndarray").T
+    apart = np.hypot(*(ends[x] - ends[y]).T)
+    x, y = x % n, y % n
+    ok = (nets_[x] == nets_[y]) & (x != y) & (apart <= np.maximum(TOUCH_M, np.maximum(widths[x], widths[y]) / 2))
+    x, y = x[ok], y[ok]
+    for land, _, _ in lands:  # tracks that meet in one via or drilled pad
+        k = np.flatnonzero(shapely.dwithin(land, shapely.points(a), 1e-6) | shapely.dwithin(land, shapely.points(b), 1e-6))
+        if len(k) > 1:
+            x, y = np.concatenate([x, np.full(len(k) - 1, k[0]), k[1:]]), np.concatenate([y, k[1:], np.full(len(k) - 1, k[0])])
+    # planes that meet without a gap between them, one above and one below the trace: no hole marks the change
+    for q, r in zip(x.tolist(), y.tolist()):
+        if not (open_[q] or open_[r]) and not inside[r] and not set(view.carried[q]) & set(view.carried[r]) \
+                and not {v[0] for v in view.carried[q].values()} & {v[0] for v in view.carried[r].values()}:
+            broken[max(q, r)] = True
+    both = open_[x] & open_[y]
+    count, label = connected_components(coo_matrix((np.ones(both.sum()), (x[both], y[both])), shape=(n, n)), directed=False)
+    if not open_.any():
+        return broken, hole, moves
+    touch: dict[int, set[int]] = {}
+    for q, r in zip(np.concatenate([x, y]).tolist(), np.concatenate([y, x]).tolist()):
+        if open_[q] and not open_[r]:
+            touch.setdefault(int(label[q]), set()).add(r)
+    runs: dict[int, list[int]] = {}
+    for q in np.flatnonzero(open_).tolist():
+        runs.setdefault(int(label[q]), []).append(q)
+    drilled = [land for land, lo, hi in lands if any(lo <= j <= hi for order in view.cutter.outward(view.i) for j in order
+                                                     if view.cutter.gap(view.i, j) <= FAR_REF * view.home.max() * (1 + 1e-9))]
+    for key, run in runs.items():
+        run, sides = np.array(run), sorted(touch.get(key, ()))
+        same = set.intersection(*(set(view.carried[q]) for q in sides)) if sides else set()
+        if same or len(sides) == 0:  # with another plane on each side no part of the hole is just an antipad
+            mine = _close_to((a[run] + b[run]) / 2, drilled)
+            hole[run[mine & far[run]]] = True
+            run = run[~mine]
+        run = run[~inside[run]]
+        if not len(run) or _grazed(view, run, sides, same, a, b, widths):
+            continue
+        past = same.intersection(*(view.carried[q] for q in run.tolist()))  # a plane on the other side of the trace
+        on = [{v[0] for v in view.carried[q].values()} for q in (*run.tolist(), *sides)]
+        if not past and (far[run].any() or not sides or not set.intersection(*on)):
+            broken[run] = True
+            continue
+        length = float(np.hypot(*(b[run] - a[run]).T).sum())
+        mid = run[len(run) // 2]
+        before, after = view.nearest(sides[0]), view.nearest(int(mid))
+        moves.append(PlaneChange(nets[mid], tuple(((a[mid] + b[mid]) / 2).tolist()), before, after,
+                                 f"the nearest plane, {before.net} on {before.layer}, is missing there", length))
+    return broken, hole, moves
+
+
 def _close_to(p: np.ndarray, lands) -> np.ndarray:
-    """Whether each point lies within the clearance hole a plane may have around one of these pads and vias."""
+    """Whether each point lies within the clearance hole a plane may have around one of these vias and drilled pads."""
     out = np.zeros(len(p), bool)
     for c in lands:
         out |= shapely.dwithin(c, shapely.points(p), OWN_HOLE_M)
     return out
 
 
-def _grazed(cutter: Cutter, i: int, pieces: list[Piece], limit: np.ndarray) -> list[Piece]:
-    """The pieces of layer i, those over a hole the trace only grazes no longer broken: one connected piece of the reference
-    copper goes past the whole hole, HOLE_M beside the trace at most, and carries the trace before and after it. Where the
-    trace leaves one plane and comes to another, at any angle, there is none."""
-    k_of = {id(p): k for k, p in enumerate(pieces)}
-    whole = {}  # an end of an unbroken piece over a reference
-    for p in pieces:
-        if not p.broken and p.refs:
-            for q in (p.a, p.b):
-                whole[round(q[0], 7), round(q[1], 7)] = True
-    fine: set[int] = set()
-    for run in stretches([p for p in pieces if p.broken]):
-        ks = [k_of[id(p)] for p in run]
-        far = min(limit[k] for k in ks)
-        reach = max(p.width for p in run) / 2 + HOLE_M
-        ends = [q for p in run for q in (p.a, p.b) if (round(q[0], 7), round(q[1], 7)) in whole]
-        lines = [LineString([p.a, p.b]) for p in run]
-        area = unary_union(lines).buffer(reach)
-        cross = [_normal(p, reach) for p in run]
-        for j in cutter.facing(i):
-            if far > 0 and cutter.gap(i, j) <= far * (1 + 1e-9) and any(
-                    all(c.distance(Point(q)) <= 1.5 * MIN_PIECE_M for q in ends) and all(c.intersects(x) for x in cross)
-                    for c in cutter.layers[j].within(area)):
-                fine.update(ks)
-                break
-    return [replace(p, broken=False) if k in fine else p for k, p in enumerate(pieces)]
-
-
-def _normal(p: Piece, reach: float) -> LineString:
-    x, y, dx, dy = (p.a[0] + p.b[0]) / 2, (p.a[1] + p.b[1]) / 2, *((b - a) / p.length for a, b in zip(p.a, p.b))
-    return LineString([(x + dy * reach, y - dx * reach), (x - dy * reach, y + dx * reach)])
+def _grazed(view: _Planes, run: np.ndarray, sides: list[int], same: set, a, b, widths) -> bool:
+    """Whether the trace only grazes this hole: one connected piece of a plane goes past the whole of it, HOLE_M beside the
+    trace at most, and carries the trace at every place the hole ends."""
+    here = view.nearest(sides[0]).distance if sides and same else 0.0  # the plane with the hole, not one beyond the trace
+    same = {(j, k) for j, k in same if view.cutter.gap(view.i, j) <= here * (1 + 1e-6)}
+    if not same:
+        return False
+    reach = float(widths[run].max()) / 2 + HOLE_M
+    lines = shapely.linestrings(np.stack([a[run], b[run]], axis=1))
+    area = shapely.union_all(lines).buffer(reach)
+    d = (b[run] - a[run]) / np.hypot(*(b[run] - a[run]).T)[:, None]
+    mid, normal = (a[run] + b[run]) / 2, np.stack([-d[:, 1], d[:, 0]], axis=1) * reach
+    cross = shapely.linestrings(np.stack([mid - normal, mid + normal], axis=1))
+    met = [LineString([a[q], b[q]]) for q in sides]
+    met = [m for m in met if m.distance(area) == 0]
+    return any((j, k) in same and all(c.distance(m) <= 1e-6 for m in met) and bool(shapely.intersects(c, cross).all())
+               for j in {j for j, _ in same} for k, c in view.cutter.layers[j].within(area))
 
 
 def stretches(pieces: list[Piece]) -> list[list[Piece]]:
@@ -627,7 +720,7 @@ def stretches(pieces: list[Piece]) -> list[list[Piece]]:
     k = 0
     while k < len(runs):
         m = next((j for j in range(k + 1, len(runs)) if (runs[j][0].net, runs[j][0].layer) == (runs[k][0].net, runs[k][0].layer)
-                  and any(math.dist(p, q) < 1e-6 for p in ends[k] for q in ends[j])), None)
+                  and any(math.dist(p, q) < TOUCH_M for p in ends[k] for q in ends[j])), None)
         if m is None:
             k += 1
             continue
@@ -763,7 +856,8 @@ def _change(sig, at, before: list[Ref], after: list[Ref], barrels, st) -> PlaneC
 
 def _warnings(board: Board, spec: SiSpec, cutter: Cutter, nets: set[str]) -> list[Note]:
     """nets: the signals and every reference net, as the copper of both is what is calculated."""
-    out = [w for w in board.warnings if concerns(w, nets)]
+    # and every pour that is missing or out of date, whatever its net: a plane without its fill is not even known as one
+    out = [w for w in board.warnings if concerns(w, nets) or getattr(w, "code", "").startswith("ZONE-")]
     st = board.stackup
     guess = [k for k, d in enumerate(st.dielectrics) if d.assumed]
     if guess and not st.assumed:
