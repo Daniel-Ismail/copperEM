@@ -26,6 +26,8 @@ when the cell limit stopped refinement before any such step, and `converged` is 
 | `dc.result` | `{job_id}` (waits for the job) | `{converged, delta, h_mm, max_drop_v, band_v, budget_v, passed, load_drops, pad_drops, grid: {x0_mm, y0_mm, h_mm, nx, ny, layers}, drop_mv: [b64 per layer], j_a_per_mm: [b64 per layer], warnings, via_current_max_a, vias: [{name, at_mm, net, from_layer, to_layer, current_a, connected, limit_a, uuid}], findings: [<finding>], return, return_error, budget_mode, load_total_v, current_layers}` (see "GND return" and "Current maps" below) |
 | `fix.start` | `{job_id}` (a finished DC job, or the tree's job for a power tree) | `{job_id}`, then `fix.progress` notifications `{job_id, step, steps, text}` |
 | `fix.result` | `{job_id}` (waits for the job) | `{fixes, left_out, together}` (see "Suggested fixes" below) |
+| `cap.start` | `{job_id}` (a kept PDN job of the plane model, else 1001) | `{job_id}`, then `fix.progress` notifications `{job_id, step, steps, text}` (`step` 0 while it looks for room) |
+| `cap.result` | `{job_id}` (waits for the job) | `{load, worst_ohm, target_ohm, caps, fixes, together}` (see "Capacitor help" below) |
 | `dc.layer_map` | `{job_id, layer, kind: "current" \| "rise", of?: "rail" \| "return"}` (a finished DC or tree job) | `{kind, layer, x0_mm, y0_mm, h_mm, nx, ny, values: b64, max}` (see "Current maps" below) |
 | `dc.gnd_combined` | `{board_id, job_ids: [str]}` (waits for running jobs) | `{included: [rail net], skipped: [{rail, reason}], load_rise_v: {ref: V}, grid: {x0_mm, y0_mm, h_mm, nx, ny, layers} \| null, j_a_per_mm: [b64 per layer], rise_mv: [b64 per layer], ref_part: str \| null, vias: [{name, from_layer, to_layer, current_a, connected}], findings: [<finding>]}`: the GND returns of the given DC jobs added together, for information only (see "Combined GND rise" below). Evicted, failed and unknown job ids are listed in `skipped`, never an error |
 | `tree.detect` | `{board_id, overrides?, netclasses?, supply_ref?}` | `{tree: <tree> \| null, supplies: [{ref, net, voltage, reaches}], reasons: {"<ref>\|<net it feeds>": str}, questions: [str], alternatives: [str]}`: the power tree read from the board, for the user to check (see "Power tree" below). Nothing in it is confirmed, and an efficiency or a resistance is never filled in. `supplies`: the parts that could be the supply, the one most of the board hangs on first (`reaches`: nets behind it); `supply_ref` picks another. `tree` is `null` when none looks like one |
@@ -129,6 +131,22 @@ values null; `partial`: less than was wanted fits. `takes_from`: nets whose pour
 `together: {over_before, over_after, loads: [{net, ref, before_v, after_v, budget_v}]}` is one run with every fix that fits (`null`: none
 does); its loads are the totals that count against the budget. Clearance: 0.2 mm to other nets and between holes, 0.5 mm to the board
 edge. Other nets are solved as they are, without the pushed-back pour or the holes new vias make in them. The 2 latest results are kept.
+
+### Capacitor help (`cap.start`)
+
+`caps`: every capacitor of the result, the longest loop first: `{ref, dist_mm, loop_h, mount_h, planes_h, dominant, error, why_not}`. `loop_h`
+is `l_eff_h` of `pdn.result` (`null`: no copper joins it to the load); `mount_h` the computed mounting (pads to planes, at most the loop) and
+`planes_h` the rest: a reading aid, as the mounting is a closed form for one plane pair. `why_not`: why nothing is suggested, `"stays"` (within
+10 mm of the source or 5 mm of another part of more than two pads on the rail, so it is not moved, and more vias do not fit or do not help),
+`"no room"`, `"no gain"` (under 1 %), `"not solved"` (others promise more), or `null`.
+
+`fixes`, the best first: `{id, kind: "mount" | "move", ref, text, layers, at_mm, dist_mm: [before, after], mount_h: [before | null, after],
+before_ohm, after_ohm, others: [{ref, before_ohm, after_ohm}], vias: [{net, at_mm, diameter_mm, drill_mm}], copper: [{layer, ring_mm}]}`. A
+capacitor gets one or two vias beside a pad (`mount`), or a place at least 30 % closer to the load, on its own side, with such vias (`move`).
+At most 4 are tried, picked by an estimate on the solved port matrix; each is then solved whole on a copy of the board. `*_ohm`: the highest
+|Z| at the load up to `f_max`. `others`: other loads that get worse by over 1 %. Every fix has a place of its own; `together: {before_ohm,
+after_ohm}` is one solve with all of them (`null` with fewer than two). Clearance as for the suggested fixes, 0.3 mm between the pad areas of
+two parts: courtyards are not in the board model. The results share the 2 kept places of `fix.start`.
 
 ### Combined GND rise (`dc.gnd_combined`)
 

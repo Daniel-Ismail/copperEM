@@ -80,6 +80,17 @@ test('the power check runs on the layout open in KiCad', async ({ page }) => {
   await shot(page, 'kicad-panel-impedance')
   await helper('screenshot', rig.display, path.join(SHOTS, 'kicad-pcbnew-impedance.png'))
 
+  // Capacitor help: solved changes, one shown as a close-up on the layout
+  const caps = page.getByRole('region', { name: 'Capacitor help' })
+  await caps.getByRole('button', { name: 'Check capacitors' }).click()
+  await caps.getByRole('button', { name: /^Move C\d+/ }).first().click({ timeout: 120_000 })
+  await expect.poll(() => state(page, (s) => s.kicadMap.fix as string | undefined), { timeout: 60_000 }).toMatch(/^CAP-/)
+  expect((await maps()).images).toBe(1)
+  await page.waitForTimeout(3_000) // KiCad redraws at the new zoom
+  await caps.scrollIntoViewIfNeeded()
+  await shot(page, 'kicad-panel-caps')
+  await helper('screenshot', rig.display, path.join(SHOTS, 'kicad-pcbnew-caps.png'))
+
   // The capacitors found are listed with the values assumed; one typed is taken and asks for a new run
   await page.getByRole('tab', { name: 'Setup' }).click()
   await page.getByRole('button', { name: 'Capacitors' }).click()

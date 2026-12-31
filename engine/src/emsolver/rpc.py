@@ -31,7 +31,7 @@ import shapely
 from shapely import LineString, get_coordinates
 from shapely.ops import unary_union
 
-from . import __version__
+from . import __version__, capfix
 from .classify import classify
 from .dc import DcSetupError
 from .findings import (RAIL_RETURN, Finding, band_note, budget_mode, budget_passed, current_findings, dc_findings, gnd_combined_findings,
@@ -759,12 +759,41 @@ class Server(Endpoint):
                               for (n, ref), v in before.items() if (n, ref) in after]}
             return out
 
+        return self._keep_fix(fix_id, work)
+
+    def m_cap_start(self, params: dict) -> dict:
+        """The loops of the capacitors of a kept PDN job, and what moving or mounting them better does, each solved."""
+        job_id, job = self._pdn_kept(params)
+        if job.result.model != "2d":
+            raise RpcError(SETUP_ERROR, "capacitor help needs the plane model: this result is the legacy model's")
+        with self.boards_lock:
+            b = self.boards.get(job.board_id)
+        if b is None:
+            raise RpcError(RESULT_GONE, f"job {job_id!r}: its board is closed")
+        self._plane_curve(job_id, job)
+        cap_id = uuid.uuid4().hex[:12]
+
+        def tell(step, steps, text):
+            self.notify("fix.progress", {"job_id": cap_id, "step": step, "steps": steps, "text": text})
+
+        def work() -> dict:
+            fixes, all_, why = capfix.suggest(b, job.spec, job.result, lambda x: run_pdn_rail(x, job.spec), tell)
+            return {"load": job.spec.port_ref, "worst_ohm": capfix.worst_z(job.result), "target_ohm": job.result.z_target,
+                    "caps": [_loop_dict(x, why.get(x.ref)) for x in capfix.loops(b, job.spec, job.result)],
+                    "fixes": [_cap_dict(f, k) for k, f in enumerate(fixes, start=1)],
+                    "together": all_ and {"before_ohm": all_[0], "after_ohm": all_[1]}}
+        return self._keep_fix(cap_id, work)
+
+    def m_cap_result(self, params: dict) -> dict:
+        return self.m_fix_result(params)
+
+    def _keep_fix(self, job_id: str, work: Callable[[], dict]) -> dict:
         with self.jobs_lock:
-            self.fix_jobs[fix_id] = self.job_pool.submit(work)
+            self.fix_jobs[job_id] = self.job_pool.submit(work)
             for old in [j for j, f in self.fix_jobs.items() if f.done()][:max(0, len(self.fix_jobs) - KEEP_FIXES)]:
                 del self.fix_jobs[old]
                 self.gone[old] = ""
-        return {"job_id": fix_id}
+        return {"job_id": job_id}
 
     def m_fix_result(self, params: dict) -> dict:
         job_id = _need(params, "job_id")
@@ -1964,6 +1993,27 @@ def _fix_dict(b: Board, f: Fix, k: int) -> dict:
             "copper": [{"layer": layer, "ring_mm": [[round(x * MM, 4), round(y * MM, 4)] for x, y in p.exterior.coords]}
                        for layer, g in f.copper.items() for p in g.geoms],
             "items": [u for u in ([b.vias[int(n[4:])].uuid for n in parts] or _items_near(b, f)) if u]}
+
+
+def _loop_dict(x: capfix.Loop, why: str | None) -> dict:
+    return {"ref": x.ref, "dist_mm": x.dist * MM, "loop_h": x.total, "mount_h": x.mount, "planes_h": x.planes,
+            "dominant": x.dominant, "error": x.error, "why_not": why}
+
+
+def _cap_dict(f: capfix.CapFix, k: int) -> dict:
+    at = [f.at[0] * MM, f.at[1] * MM]
+    where = f"({at[0]:.1f}, {at[1]:.1f}) mm"
+    n = f"{len(f.vias)} new via{'' if len(f.vias) == 1 else 's'} beside its pads"
+    text = f"Move {f.ref} to {where} on {f.layer}, with {n}" if f.kind == "move" else f"{f.ref} at {where}: {n}"
+    shapes = [pad_polygon(p) for p in f.pads] if f.kind == "move" else []
+    shapes += [LineString([t.start, t.end]).buffer(t.width / 2) for t in f.tracks]
+    return {"id": f"CAP-{k}", "kind": f.kind, "ref": f.ref, "text": text, "layers": [f.layer], "at_mm": at,
+            "dist_mm": [d * MM for d in f.dist], "mount_h": list(f.mount), "before_ohm": f.worst[0], "after_ohm": f.worst[1],
+            "others": [{"ref": ref, "before_ohm": a, "after_ohm": z} for ref, a, z in f.others],
+            "vias": [{"net": v.net, "at_mm": [v.center[0] * MM, v.center[1] * MM], "diameter_mm": v.diameter * MM,
+                      "drill_mm": v.drill * MM} for v in f.vias],
+            "copper": [{"layer": f.layer, "ring_mm": [[round(x * MM, 4), round(y * MM, 4)] for x, y in g.exterior.coords]}
+                       for g in shapes]}
 
 
 def _items_near(b: Board, f: Fix) -> list[str]:

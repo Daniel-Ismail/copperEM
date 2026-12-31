@@ -1559,3 +1559,22 @@ def test_direct_sweep_without_1mhz_or_m1_refuses_effectiveness_and_touchstone(mo
         e = _rpc_error(srv.m_pdn_touchstone, {"job_id": job, "path": str(tmp_path / "t")})
         assert e.code == -32602 and f"only {n} of its {m} frequencies are held" in e.message
     assert not list(tmp_path.iterdir())
+
+
+def test_capacitor_help_of_a_kept_impedance_run():
+    with Server() as s:
+        b = s.call("board.open", path=str(DEMO))["board_id"]
+        job = s.call("pdn.start", board_id=b, rail=RAIL)["job_id"]
+        x = s.call("cap.result", job_id=s.call("cap.start", job_id=job)["job_id"])
+        assert any(n["method"] == "fix.progress" for n in s.notes)
+        s.call("pdn.planemap", board_id=b, rail=RAIL, f_hz=1e7)  # the shown result is still at hand
+        assert s.call("pdn.effectiveness", job_id=job, f_hz=1e7)["effectiveness"]
+        old = s.call("pdn.start", board_id=b, rail={**RAIL, "plane_model": "cavity"})["job_id"]
+        assert "plane model" in s.call_err("cap.start", job_id=old)["message"]
+    loops = [c["loop_h"] for c in x["caps"]]
+    assert loops == sorted(loops, reverse=True)
+    assert [f["id"] for f in x["fixes"]] == [f"CAP-{k}" for k in range(1, len(x["fixes"]) + 1)]
+    f = x["fixes"][0]
+    assert f["after_ohm"] < f["before_ohm"] == x["worst_ohm"]
+    assert f["ref"] in f["text"] and len(f["copper"]) == len(f["vias"]) + (2 if f["kind"] == "move" else 0)
+    assert x["together"]["after_ohm"] < f["after_ohm"]

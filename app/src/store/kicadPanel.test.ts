@@ -227,3 +227,24 @@ describe('every rail on one ground', () => {
     expect(link.count('link.snapshot')).toBe(0)
   })
 })
+
+test('capacitor help is for the shown impedance run, and one is drawn as an outline on the plane map', async () => {
+  client.onPdn({ ...pdn, model: '2d' })
+  client.on('pdn.planemap', { f_hz: 1, x0_mm: 3, y0_mm: 4, h_mm: 1, nx: 2, ny: 2, z_ohm: b64([1, 2, 3, 4]), port_mm: [3, 4], z_port_ohm: 1 })
+  client.on('cap.start', { job_id: 'c1' })
+  client.on('cap.result', { load: 'U1', worst_ohm: 1, target_ohm: 1, caps: [], together: null, fixes: [{ id: 'CAP-1', kind: 'move', ref: 'C1', text: '', layers: ['B.Cu'], at_mm: [4, 5],
+    vias: [{ net: 'GND', at_mm: [4, 5], diameter_mm: 0.6, drill_mm: 0.3 }], copper: [{ layer: 'B.Cu', ring_mm: [[4, 5], [5, 5], [5, 6]] }] }] })
+  await press()
+  await s.getState().runInKicad()
+  const job = s.getState().capTarget()
+  expect(job).toBeDefined()
+  await s.getState().checkCaps()
+  expect(calls('cap.start')).toEqual([{ job_id: job }])
+  await s.getState().showCap('CAP-1')
+  const m = maps().at(-1) as any
+  expect(m.outlines_mm).toHaveLength(2)
+  expect(m.zoom).toBe(true)
+  expect(s.getState().kicadMap).toMatchObject({ layer: PLANE_Z, fix: 'CAP-1' })
+  s.getState().updateRail(0, { voltage: 0.9 }); await flush()
+  expect(s.getState().capTarget()).toBeUndefined()
+})

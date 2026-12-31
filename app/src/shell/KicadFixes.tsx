@@ -5,8 +5,8 @@ import { short } from '../panels/powerTree'
 import { ALL, changes, moved } from '../store/compare'
 import { useApp, useAppStore } from '../store/context'
 
-const body = { padding: '10px 14px', borderBottom: '1px solid var(--line)', whiteSpace: 'normal' } as const
-const help = { color: 'var(--muted)', fontSize: 11, lineHeight: '15px', whiteSpace: 'normal' } as const
+export const body = { padding: '10px 14px', borderBottom: '1px solid var(--line)', whiteSpace: 'normal' } as const
+export const help = { color: 'var(--muted)', fontSize: 11, lineHeight: '15px', whiteSpace: 'normal' } as const
 const pct = (x: number) => `${Math.round(x * 100)} %`
 
 /** Vias to add and copper to widen where a current limit is passed, each with what it would do. The board is not changed. */
@@ -39,13 +39,16 @@ export function Fixes({ busy, linked }: { busy: boolean; linked: boolean }) {
   )
 }
 
+/** A suggestion that shows itself on the layout when clicked. */
+export const rowStyle = (on: boolean) => ({
+  display: 'block', width: '100%', padding: '7px 14px', border: 0, borderBottom: '1px solid var(--line-soft)', textAlign: 'left', whiteSpace: 'normal', cursor: 'pointer',
+  background: on ? 'var(--bg)' : 'transparent', borderLeft: `3px solid ${on ? '#2C77B8' : 'transparent'}`, color: 'var(--text)',
+}) as const
+
 function FixRow({ f, on, disabled, show }: { f: FixWire; on: boolean; disabled: boolean; show: () => void }) {
   const ok = f.share_after !== null && f.share_after <= 1
   return (
-    <button type="button" disabled={disabled} aria-pressed={on} onClick={show} title="Show it on the layout" style={{
-      display: 'block', width: '100%', padding: '7px 14px', border: 0, borderBottom: '1px solid var(--line-soft)', textAlign: 'left', whiteSpace: 'normal', cursor: 'pointer',
-      background: on ? 'var(--bg)' : 'transparent', borderLeft: `3px solid ${on ? '#2C77B8' : 'transparent'}`, color: 'var(--text)',
-    }}>
+    <button type="button" disabled={disabled} aria-pressed={on} onClick={show} title="Show it on the layout" style={rowStyle(on)}>
       <div>{`${short(f.net)}: ${f.text}`}</div>
       {f.fits ? (
         <div className="mono" style={{ ...help, color: 'var(--text-2)' }}>

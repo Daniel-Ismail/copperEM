@@ -9,6 +9,7 @@ import { signoffPdn } from '../store/fullwave'
 import { useApp, useAppStore } from '../store/context'
 import { worstF } from '../store/store'
 import { isCurrent } from '../link/kicadItems'
+import { Caps } from './KicadCaps'
 import { Changes, Fixes } from './KicadFixes'
 import { FindingRows, MapPicker } from './KicadMap'
 import { KicadSetup } from './KicadSetup'
@@ -150,6 +151,7 @@ export function KicadPanel({ onRestart }: { onRestart: () => void }) {
                     <div style={{ height: 260, display: 'flex', flexDirection: 'column', position: 'relative' }}><ZPlot result={p} tags={pdnTags(pdn)} /></div>
                   </section>
                 )}
+                {p && <Caps busy={busy} linked={linked} />}
               </>
             )}
           </div>

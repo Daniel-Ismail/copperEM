@@ -70,8 +70,8 @@ export function closeUp(m: KicadMap, at: [number, number], half_mm = CLOSE_UP_MM
 const CLOSE_UP_MM = 8
 
 /** The new vias and the new copper on `layer` of a suggestion, as closed lines. */
-export function fixOutlines(f: FixWire, layer: string): [number, number][][] {
-  const circle = (v: FixWire['vias'][number]) => Array.from({ length: 24 }, (_, k): [number, number] => {
+export function fixOutlines(f: Pick<FixWire, 'vias' | 'copper'>, layer: string): [number, number][][] {
+  const circle = (v: { at_mm: [number, number]; diameter_mm: number }) => Array.from({ length: 24 }, (_, k): [number, number] => {
     const a = (k * Math.PI) / 12
     return [v.at_mm[0] + (v.diameter_mm / 2) * Math.cos(a), v.at_mm[1] + (v.diameter_mm / 2) * Math.sin(a)]
   })

@@ -333,6 +333,26 @@ export interface FixResult {
   together: { over_before: number; over_after: number; loads: { net: string; ref: string; before_v: number; after_v: number; budget_v: number | null }[] } | null
 }
 
+/** One capacitor's loop to the load at 1 MHz (`cap.result`): its mounting (pads to planes) and the planes. `loop_h` null: no copper joins it to the load. */
+export interface CapLoop {
+  ref: string; dist_mm: number; loop_h: number | null; mount_h: number | null; planes_h: number | null
+  dominant: 'escape length' | 'via count' | 'depth' | null; error: string | null
+  /** why nothing is suggested for it; null: something is */
+  why_not: 'stays' | 'no room' | 'no gain' | 'not solved' | null
+}
+/** A capacitor moved closer or given more vias, with the highest impedance at the load up to the top frequency, solved. */
+export interface CapFix {
+  id: string; kind: 'mount' | 'move'; ref: string; text: string; layers: string[]; at_mm: [number, number]
+  dist_mm: [number, number]; mount_h: [number | null, number]; before_ohm: number; after_ohm: number
+  others: { ref: string; before_ohm: number; after_ohm: number }[]
+  vias: { net: string; at_mm: [number, number]; diameter_mm: number; drill_mm: number }[]
+  copper: { layer: string; ring_mm: [number, number][] }[]
+}
+export interface CapResult {
+  load: string; worst_ohm: number; target_ohm: number; caps: CapLoop[]; fixes: CapFix[]
+  together: { before_ohm: number; after_ohm: number } | null
+}
+
 /** `dc.gnd_combined`: the GND returns of several DC jobs added together, for information only. */
 export interface GndCombinedWire {
   included: string[]
@@ -773,6 +793,8 @@ export interface Methods {
   /** one layer of a DC job, or of a tree run (every net and the ground), as one map */
   'fix.start': { params: { job_id: string }; result: { job_id: string } }
   'fix.result': { params: { job_id: string }; result: FixResult }
+  'cap.start': { params: { job_id: string }; result: { job_id: string } }
+  'cap.result': { params: { job_id: string }; result: CapResult }
   'dc.layer_map': { params: { job_id: string; layer: string; kind?: 'current' | 'rise'; of?: 'rail' | 'return' }; result: LayerMapWire }
   'dc.gnd_combined': { params: { board_id: string; job_ids: string[] }; result: GndCombinedWire }
   'view3d.scene': {

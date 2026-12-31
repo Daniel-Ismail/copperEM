@@ -78,13 +78,14 @@ class _Shapes:
 
     def __init__(self, board: Board, yields: set[str] = frozenset()):
         self.board, self.yields = board, yields
-        geoms, self.layers, self.nets = [], [], []
+        geoms, self.layers, self.nets, self.refs = [], [], [], []
         order = [c.name for c in board.stackup.copper]
 
-        def add(g, layers, net):
+        def add(g, layers, net, ref=""):
             geoms.append(g)
             self.layers.append(frozenset(layers))
             self.nets.append(net)
+            self.refs.append(ref)  # a pad's part
         lines = [LineString([t.start, t.end]) if t.start != t.end else Point(t.start) for t in board.tracks]
         for t, g in zip(board.tracks, shapely.buffer(lines, [t.width / 2 for t in board.tracks]) if lines else []):
             add(g, (t.layer,), t.net)
@@ -92,7 +93,8 @@ class _Shapes:
             add(LineString(arc_points(a.start, a.mid, a.end)).buffer(a.width / 2), (a.layer,), a.net)
         self.first_hole = len(geoms)
         for p in board.pads:
-            add(pad_polygon(p), order if p.drill else p.layers, p.net)
+            add(pad_polygon(p), order if p.drill else p.layers, p.net, p.ref)
+        self.first_via = len(geoms)
         for v in board.vias:
             i, j = sorted((order.index(v.layers[0]), order.index(v.layers[1])))
             add(Point(v.center).buffer(v.diameter / 2), order[i:j + 1], v.net)

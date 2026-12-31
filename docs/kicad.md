@@ -66,6 +66,15 @@ CopperEM never changes your copper. New copper keeps 0.2 mm from other nets and 
 ground pour, never another supply or a switching node. Your own design rules can be stricter: refill the zones and run DRC after the
 change, then run again. "No room" means that something beside it is in the way.
 
+**Check capacitors** (under the impedance curve) lists the capacitors with the longest loop to the load. The loop is the inductance that
+limits what a capacitor can do at high frequency. It has two parts: the mounting (the tracks and vias from its pads to the planes) and the
+planes between it and the load. More vias, close to the pads and with the supply's next to the ground's, shorten the first; moving the
+capacitor closer shortens the second. CopperEM looks for room for both, solves the impedance again for the most promising ones, and shows
+the highest impedance before and after. Click one for a close-up of the place on the layout. A capacitor near the supply or near another
+part is not moved: it is there for them, and moving a converter's output capacitor can make the converter unstable. On a dense board there
+is often no room, and it says so. It does not know the height or the courtyard of the parts: check that the place is really free, run DRC,
+then run again.
+
 **Before and after**: from the second run on, the result shows what changed since the run before: each load's drop, the places over a
 current limit and the highest impedance. **Compare later runs with this** keeps one run as the reference. When a setting changed too, it
 says so. The runs are kept until you close the window or open another board.

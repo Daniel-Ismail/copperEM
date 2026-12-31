@@ -2,7 +2,7 @@ import { createStore, type StoreApi } from 'zustand/vanilla'
 import { EngineError, type EngineClient } from '../engine/rpc'
 import { decodeDcResult, decodeF32, type DcResult, type GndCombined, type Scene3D } from '../engine/decode'
 import type {
-  Finding, FixResult,
+  CapResult, Finding, FixResult,
   BoardInfo, ClassifiedNet, DcProgress, EffectivenessRow, LayerGeometry, LiveProvenance, LogLine, NetClass,
   PdnProgress, PdnResult, PdnPort, PlaneMapWire, PowerTree, Rail, RailSuggestions, TreeCheck, TreeProgress, TreeProposal, TreeResult, View3dWire, Warning,
 } from '../engine/types'
@@ -54,7 +54,9 @@ export interface ProjectState {
   tree?: PowerTree
 }
 /** The latest run of the power tree; each of its rails has its own DC result beside it. */
-export interface FixRunState { forJob?: string; jobId?: string; busy: boolean; progress?: TreeProgress; result?: FixResult; error?: string }
+export interface AdviceState<R> { forJob?: string; jobId?: string; busy: boolean; progress?: TreeProgress; result?: R; error?: string }
+export type FixRunState = AdviceState<FixResult>
+export type CapRunState = AdviceState<CapResult>
 export interface TreeRunState { jobId?: string; progress?: TreeProgress; result?: TreeResult; error?: string; stale: boolean; durationMs?: number }
 /** What the guided rail setup fills in; everything else keeps its default (or, for a rail of the project, its value). */
 export type RailSetup = Required<Pick<Rail, 'net' | 'ref_net' | 'voltage' | 'source' | 'sinks' | 'port'>> & Pick<Rail, 'return_source'>
@@ -278,6 +280,13 @@ export interface AppState extends FullwaveActions {
   /** The job `suggestFixes` works on: the tree's with every rail shown, else the active rail's. Undefined without a current result. */
   fixTarget(): string | undefined
   suggestFixes(): Promise<void>
+  /** Capacitor help for the shown impedance result (`cap.start`), as `fixRun` is for the current limits. */
+  capRun: CapRunState
+  /** The impedance job `checkCaps` works on. Undefined without a current result of the plane model. */
+  capTarget(): string | undefined
+  checkCaps(): Promise<void>
+  /** The plane impedance around a suggested capacitor in KiCad, with its pads and vias outlined. */
+  showCap(id: string): Promise<void>
   /** The current map of the suggestion's layer in KiCad, with its new vias and copper outlined. */
   showFix(id: string): Promise<void>
   /** The runs of the small window, for the comparison before and after a change. */
@@ -1239,6 +1248,30 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
 
     // ---- actions on KiCad: each only from a user's button or menu item ------------------------------------------------
     const kicadReady = (): LinkClient | null => (get().link.state === 'linked' ? linkClient : null)
+    /** Works out suggestions for the job `forJob` (`fix.*` or `cap.*`) into `slot`. They are dropped when another job is asked for. */
+    const advise = async (slot: 'fixRun' | 'capRun', kind: 'fix' | 'cap', forJob: string | undefined, failed: string) => {
+      const my = epoch, c = client, put = (v: AdviceState<unknown>) => set({ [slot]: v } as Partial<AppState>)
+      if (!forJob || get().fixRun.busy || get().capRun.busy || get().running) return
+      put({ forJob, busy: true })
+      const mine = () => my === epoch && get()[slot].forJob === forJob
+      let off: (() => void) | undefined
+      try {
+        off = c.onNotify('fix.progress', pr => {
+          const id = get()[slot].jobId
+          if (mine() && (id === undefined || id === pr.job_id)) put({ ...get()[slot], progress: pr })
+        })
+        const { job_id } = await call(() => c.call(`${kind}.start`, { job_id: forJob }))
+        if (mine()) put({ ...get()[slot], jobId: job_id })
+        const result = await call(() => c.call(`${kind}.result`, { job_id }))
+        if (mine()) put({ forJob, jobId: job_id, busy: false, result })
+      } catch (e) {
+        log('error', `${failed}: ${msg(e)}`)
+        if (mine()) put({ forJob, busy: false, error: msg(e) })
+      } finally {
+        off?.()
+        if (get()[slot].busy && !mine()) put({ busy: false })
+      }
+    }
     const selectIn = async (uuids: string[]) => {
       const c = kicadReady()
       if (!c || uuids.length === 0) return
@@ -1271,7 +1304,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       try { info = await readProject(path) } catch (e) { log('info', `No rails kept for this board yet (${msg(e)})`) }
       if (info && samePath(info.board_path, board)) await get().openProject(path)
       else await get().openBoard(board)
-      set(s => ({ kicadWhole: !!s.project?.tree, runHistory: {}, fixRun: { busy: false } })) // rails that share a ground are shown together
+      set(s => ({ kicadWhole: !!s.project?.tree, runHistory: {}, fixRun: { busy: false }, capRun: { busy: false } })) // rails that share a ground are shown together
     }
     const readProject = (path: string) => call(() => client.call('project.open', { path }))
     /** After a run in the small window: its result, for the comparison with the next one. */
@@ -2039,28 +2072,17 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         if (!d?.result || d.stale || d.live?.stale || d.forGeometry !== s.geometry || (whole && s.treeRun.stale) || (!whole && d.result.tree)) return undefined
         return whole ? s.treeRun.jobId : d.jobId
       },
-      async suggestFixes() {
-        const forJob = get().fixTarget(), my = epoch, c = client
-        if (!forJob || get().fixRun.busy || get().running) return
-        set({ fixRun: { forJob, busy: true } })
-        const mine = () => my === epoch && get().fixRun.forJob === forJob
-        let off: (() => void) | undefined
-        try {
-          off = c.onNotify('fix.progress', pr => {
-            const id = get().fixRun.jobId
-            if (mine() && (id === undefined || id === pr.job_id)) set(s => ({ fixRun: { ...s.fixRun, progress: pr } }))
-          })
-          const { job_id } = await call(() => c.call('fix.start', { job_id: forJob }))
-          if (mine()) set(s => ({ fixRun: { ...s.fixRun, jobId: job_id } }))
-          const result = await call(() => c.call('fix.result', { job_id }))
-          if (mine()) set({ fixRun: { forJob, jobId: job_id, busy: false, result } })
-        } catch (e) {
-          log('error', `The fixes were not worked out: ${msg(e)}`)
-          if (mine()) set({ fixRun: { forJob, busy: false, error: msg(e) } })
-        } finally {
-          off?.()
-          if (get().fixRun.busy && !mine()) set({ fixRun: { busy: false } })
-        }
+      suggestFixes: () => advise('fixRun', 'fix', get().fixTarget(), 'The fixes were not worked out'),
+      capRun: { busy: false },
+      capTarget() {
+        const { kicadWhole, pdn: z, geometry } = get()
+        if (kicadWhole || !z.result || pdnModel(z.result) !== '2d' || z.stale || z.live?.stale || z.forGeometry !== geometry) return undefined
+        return z.jobId
+      },
+      checkCaps: () => advise('capRun', 'cap', get().capTarget(), 'The capacitors were not checked'),
+      async showCap(id) {
+        const s = get()
+        if (s.capRun.forJob === s.capTarget() && s.capRun.result?.fixes.some(x => x.id === id)) await s.showKicadMap(PLANE_Z, id)
       },
       async showFix(id) {
         const s = get(), f = s.fixRun.result?.fixes.find(x => x.id === id)
@@ -2084,9 +2106,9 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
               : kicadLayerMapOf(await call(() => client.call('dc.layer_map', { job_id: job!, layer: m.layer, kind: isShare(l) ? 'current' : 'rise', of: m.kind === 'return' ? 'return' : 'rail' })),
                 currentFindings(tree ? treeFindings(st) : dc.result!.findings), x.live.sha256)
           if (seq !== mapSeq) return
-          const sketch = fix === undefined ? undefined : get().fixRun.result?.fixes.find(x => x.id === fix)
+          const sketch = fix === undefined ? undefined : [...(get().fixRun.result?.fixes ?? []), ...(get().capRun.result?.fixes ?? [])].find(x => x.id === fix)
           const near = whole && sketch ? closeUp(whole, sketch.at_mm) : null
-          const map = near && sketch ? { ...near, rings_mm: [], outlines_mm: fixOutlines(sketch, m.layer), zoom: true } : whole
+          const map = near && sketch ? { ...near, rings_mm: [], outlines_mm: fixOutlines(sketch, z ? sketch.layers[0] : m.layer), zoom: true } : whole
           if (!map) { set(s => ({ kicadMap: { ...s.kicadMap, note: 'There is no copper to draw a map on.' } })); return }
           const { shown } = await c.showMap(map)
           if (seq !== mapSeq) return
