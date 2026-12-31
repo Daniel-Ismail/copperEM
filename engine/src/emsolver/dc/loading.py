@@ -15,7 +15,6 @@ cooler than this says. It says nothing about the voltage drop, which the solve g
 from __future__ import annotations
 
 import math
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
 import numpy as np
@@ -32,10 +31,11 @@ DT_C = 10.0
 K_OUTER, K_INNER = 0.048, 0.024
 WIDTH_MAX = 10e-3
 CELL_MIN = 0.05e-3  # a finer mesh is measured in blocks of cells of about this size: no neck is that small
-REFINE_CELLS = 12.0  # a disc of fewer cells than this in radius is measured on the exact outline
-REFINE_SHARE = 0.3  # ... where it matters: from this share of the limit on
+REFINE_CELLS = 12.0  # a disc of fewer cells than this in radius is measured on the exact outline where it could be over
 SUB = 5  # points per cell side in that measurement
 QUIET = 0.02  # a layer nowhere above this share even at its peak density is not measured: its shares are upper bounds
+RIDGE_TOL = 0.1  # cells: a disc that a neighbour's covers but for this much is left out; the cells' own rounding is larger
+PAINT_CELLS = 200  # discs of more cells than this are painted one by one, smaller ones together
 MERGE_MM = 1.0  # places over the limit closer than this are one neck
 
 
@@ -117,7 +117,7 @@ def _measure(on: np.ndarray, flow: np.ndarray, weight: np.ndarray, x0: float, y0
     ridge = on & ~wide
     for dj, di in ((0, 1), (0, -1), (1, 0), (-1, 0), (1, 1), (1, -1), (-1, 1), (-1, -1)):
         other = np.pad(r, 1)[1 + dj:1 + dj + on.shape[0], 1 + di:1 + di + on.shape[1]]
-        ridge &= other < r + math.hypot(dj, di) - 1e-6
+        ridge &= other < r + math.hypot(dj, di) - RIDGE_TOL
     jj, ii = np.nonzero(ridge)
     rad = r[jj, ii]
     order = np.argsort(rad, kind="stable")
@@ -125,19 +125,27 @@ def _measure(on: np.ndarray, flow: np.ndarray, weight: np.ndarray, x0: float, y0
     ny, nx = on.shape
     discs = [(_disc(max(x, 0.75))) for x in np.arange(0, math.ceil(cap) + 1, 0.5)]
     bucket = np.ceil(rad * 2).astype(int)
+    # sums over a disc row by row, from running sums along x: a plane full of holes has many thousand wide discs
+    run_f, run_w = (np.pad(np.cumsum(x, axis=1), ((0, 0), (1, 0))) for x in (flow, weight))
     mean_j = np.zeros(len(rad))
     for b in np.unique(bucket):
         dj, di = discs[min(b, len(discs) - 1)]
         sel = np.flatnonzero(bucket == b)
-        for part in np.array_split(sel, max(1, len(sel) * len(dj) // 4_000_000 + 1)):
-            a, c = jj[part, None] + dj, ii[part, None] + di
-            ok = (a >= 0) & (a < ny) & (c >= 0) & (c < nx)
-            a, c = np.where(ok, a, 0), np.where(ok, c, 0)
-            ww = weight[a, c] * ok
-            mean_j[part] = (flow[a, c] * ok).sum(1) / np.maximum(ww.sum(1), 1e-9)
+        total, area = np.zeros(len(sel)), np.zeros(len(sel))
+        for row in range(int(dj.min()), int(dj.max()) + 1):
+            half = int(di[dj == row].max())
+            a = jj[sel] + row
+            ok = (a >= 0) & (a < ny)
+            a = np.where(ok, a, 0)
+            lo, hi = np.maximum(ii[sel] - half, 0), np.minimum(ii[sel] + half + 1, nx)
+            total += (run_f[a, hi] - run_f[a, lo]) * ok
+            area += (run_w[a, hi] - run_w[a, lo]) * ok
+        mean_j[sel] = total / np.maximum(area, 1e-9)
     metres = 2 * np.maximum(rad, 0.5) * h
     s = mean_j * metres / copper_limit_a(metres, thickness, outer)
-    fine = np.flatnonzero((rad < REFINE_CELLS) & (s > REFINE_SHARE))
+    # The cells give the width to about one cell. At one current density the share goes with width^0.275, so that is a few
+    # percent of the share: only where it decides whether the copper is over its limit is the exact outline worth its time.
+    fine = np.flatnonzero((rad < REFINE_CELLS) & (s * (1 + 1 / np.maximum(rad, 0.5)) ** 0.275 > 1))
     if len(fine):
         exact = 2 * _exact_radius(geom, x0, y0, h, jj[fine], ii[fine])
         metres[fine] = np.where(exact > 0, exact, metres[fine])
@@ -147,6 +155,17 @@ def _measure(on: np.ndarray, flow: np.ndarray, weight: np.ndarray, x0: float, y0
         dj, di = discs[min(b, len(discs) - 1)]
         sel = np.flatnonzero(bucket == b)
         sel = sel[np.argsort(s[sel], kind="stable")]  # equal discs: the higher share stays
+        if len(dj) > PAINT_CELLS:
+            n = int(dj.max())
+            full = np.zeros((2 * n + 1, 2 * n + 1), bool)
+            full[dj + n, di + n] = True
+            for q in sel:
+                y, x = jj[q] - n, ii[q] - n
+                box = slice(max(y, 0), y + 2 * n + 1), slice(max(x, 0), x + 2 * n + 1)
+                m = full[max(-y, 0):ny - y, max(-x, 0):nx - x]
+                np.copyto(share[box], s[q], where=m)
+                np.copyto(width[box], w[q], where=m)
+            continue
         for part in np.array_split(sel, max(1, len(sel) * len(dj) // 4_000_000 + 1)):
             a, c = jj[part, None] + dj, ii[part, None] + di
             ok = (a >= 0) & (a < ny) & (c >= 0) & (c < nx)
@@ -174,8 +193,7 @@ def copper_share(board: Board, s: DcSolution, copper: dict) -> list[tuple[np.nda
         a, b = layer_share(g, s.j[k], copper[g.layer], board.stackup.layer(g.layer).thickness, g.layer in ends)
         return a.astype(np.float32), b.astype(np.float32)
 
-    with ThreadPoolExecutor(4) as pool:
-        return list(pool.map(one, range(len(s.grids))))
+    return [one(k) for k in range(len(s.grids))]  # threads make it slower: many small steps that wait for each other
 
 
 @dataclass(frozen=True)

@@ -35,16 +35,18 @@ def test_limit_is_ipc_2221_and_its_inverse():
 
 
 @pytest.mark.parametrize("end", [(20.0, 0.0), (14.0, 14.0), (18.0, 7.0)])
-def test_a_track_carries_its_current_in_its_own_width_at_any_angle(end):
+@pytest.mark.parametrize("amps", [1.0, 1.6])  # 0.5 mm: 1.45 A
+def test_a_track_carries_its_current_in_its_own_width_at_any_angle(end, amps):
     w = 0.5 * MM
     end = (end[0] * MM, end[1] * MM)
     p = [Pad(r, "1", "V", ("F.Cu",), "circle", at, (w, w), 0.0) for r, at in (("J1", (0.0, 0.0)), ("U1", end))]
-    s = solve(board_with(pads=p, tracks=[Track("F.Cu", "V", (0.0, 0.0), end, w)], stackup=two_layer_stackup(T, T)), 1.0)
+    s = solve(board_with(pads=p, tracks=[Track("F.Cu", "V", (0.0, 0.0), end, w)], stackup=two_layer_stackup(T, T)), amps)
     share, width = s.loading[0]
     g = s.grids[0]
     j, i = int((end[1] / 2 - g.y0) / g.h), int((end[0] / 2 - g.x0) / g.h)
-    assert width[j, i] == pytest.approx(w, rel=0.06)
-    assert share[j, i] == pytest.approx(1.0 / copper_limit_a(w, T, True), rel=0.06)
+    assert share[j, i] == pytest.approx(amps / copper_limit_a(w, T, True), rel=0.06)
+    # the exact width where it decides; elsewhere what the cells give, which changes the share by a few percent only
+    assert width[j, i] == pytest.approx(w, rel=0.06 if amps > 1.45 else 0.2)
 
 
 @pytest.mark.parametrize("h", [None, 0.2 * MM, 0.05 * MM])
