@@ -96,3 +96,18 @@ def test_the_command_line_runs_a_project_with_signals_only(tmp_path, capsys):
     assert main(["run", str(f), "-o", str(tmp_path / "out")]) == 1
     save_project(f, str(DEMO), [], {}, si={"targets": [{**t, "pairs": [["NO_P", "NO_N"]]}]})
     assert main(["run", str(f), "-o", str(tmp_path / "out")]) == 2
+
+
+def test_other_limits_reuse_the_calculation(monkeypatch):
+    from emsolver import rpc
+
+    calls = []
+    solve = rpc.run_si
+    monkeypatch.setattr(rpc, "run_si", lambda *a: calls.append(1) or solve(*a))
+    with InProc() as srv:
+        srv.boards["x"] = straight()
+        run(srv)
+        _, r = run(srv, {"targets": [{**SI["targets"][0], "ohm": 30.0, "tol_pct": 5.0}]})
+        assert len(calls) == 1 and r["checks"][0]["status"] == "fail"
+        run(srv, {**SI, "etch_um": 10.0})
+        assert len(calls) == 2

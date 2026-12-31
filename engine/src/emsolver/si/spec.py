@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 
 class SiError(ValueError):
@@ -67,8 +67,12 @@ class SiSpec:
         """Every net named in a target or a group, once."""
         return list(dict.fromkeys(n for x in (*self.targets, *self.groups) for m in x.members() for n in m))
 
-    def settings(self) -> dict:
-        return si_to_dict(self)
+    def calculation(self) -> SiSpec:
+        """What the calculation depends on: the same signals judged by other limits need no new one."""
+        return SiSpec(tuple(replace(t, label="", ohm=1.0, tol_pct=1.0, rise_ps=None, skew_ps=None, confirmed=False)
+                            for t in self.targets),
+                      tuple(replace(g, name="", limit=1.0, unit="ps", reference="", confirmed=False) for g in self.groups),
+                      self.series, (), self.etch_um, self.mask_eps_r)
 
 
 def _num(d: dict, key: str, where: str, *, required=True, zero=False) -> float | None:

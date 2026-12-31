@@ -276,6 +276,7 @@ class _SiJob:
     """A signal integrity run, kept while it is its board's latest."""
     board_id: str
     cancel: threading.Event
+    inputs: tuple = ()  # what the calculation depends on: a run with the same reuses it and only judges again
     future: Future | None = None
 
 
@@ -679,7 +680,10 @@ class Server(Endpoint):
         check_si(b, spec)
         overrides, classes = params.get("overrides") or {}, self._classes(b, params)
         job_id, board_id = uuid.uuid4().hex[:12], params["board_id"]
-        job = _SiJob(board_id, threading.Event())
+        job = _SiJob(board_id, threading.Event(), (spec.calculation(), overrides, classes))
+        with self.jobs_lock:
+            same = next((j for j in reversed(self.si_jobs.values()) if j.board_id == board_id and j.inputs == job.inputs
+                         and j.future.done() and not j.future.cancelled() and j.future.exception() is None), None)
 
         def progress(p: dict) -> None:
             if job.cancel.is_set():
@@ -688,7 +692,7 @@ class Server(Endpoint):
 
         def work() -> tuple:
             progress({"step": "copper", "done": 0, "total": 1})
-            res = run_si(b, spec, overrides, classes, progress)
+            res = replace(same.future.result()[1], spec=spec) if same else run_si(b, spec, overrides, classes, progress)
             return b, res, judge(b, res)
 
         with self.jobs_lock:
