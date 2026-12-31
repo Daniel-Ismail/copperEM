@@ -49,6 +49,9 @@ export function makeCommands(store: AppStore, platform: Platform, createClient: 
     exportTouchstone: () => quiet(st().saveTouchstone()),
     setUpRails: () => st().setRailSetupOpen(true),
     powerTree: () => st().setTreeOpen(true),
+    setUpSi: () => { st().setTab('si'); st().setSiOpen(true) },
+    runSi: () => { st().setTab('si'); return quiet(st().runSi()) },
+    exportSi: () => quiet(st().exportSiReport()),
     runDc: () => quiet(st().runDc()),
     runPdn: () => quiet(st().runPdn()),
     runAll: () => quiet(st().runAll()),
@@ -80,6 +83,7 @@ export type Commands = ReturnType<typeof makeCommands>
 export function menuState(s: AppState) {
   return {
     hasProject: s.project !== null,
+    hasSi: !!s.project?.si,
     canRun: !!s.project?.rails[s.activeRail]?.net,
     running: s.running !== null,
     /** a kept PDN job is on screen: its port matrix can be exported as Touchstone */
@@ -116,6 +120,7 @@ export function buildMenus(m: MenuState, c: Commands, about: () => void, install
       { label: 'Export report (HTML)…', onSelect: () => c.exportReport('html'), disabled: busy },
       { label: 'Export report (PDF)…', onSelect: () => c.exportReport('pdf'), disabled: busy },
       { label: 'Export Touchstone…', onSelect: c.exportTouchstone, disabled: m.running || !m.hasPdnJob },
+      { label: 'Export signal integrity report…', onSelect: c.exportSi, disabled: m.running || !m.hasSi },
     ] },
     { label: 'Edit', items: [
       { label: 'Clear selection', shortcut: 'Esc', onSelect: c.clearSelection, disabled: !m.hasSelection },
@@ -125,6 +130,7 @@ export function buildMenus(m: MenuState, c: Commands, about: () => void, install
       { label: 'Net classification', radio: true, checked: m.tab === 'classification', onSelect: () => c.tab('classification') },
       { label: 'Board · DC IR drop', radio: true, checked: m.tab === 'board', onSelect: () => c.tab('board') },
       { label: 'PDN impedance', radio: true, checked: m.tab === 'pdn', onSelect: () => c.tab('pdn') },
+      { label: 'Signal integrity', radio: true, checked: m.tab === 'si', onSelect: () => c.tab('si') },
       { label: '3D view', radio: true, checked: m.tab === 'view3d', onSelect: () => c.tab('view3d') },
       'separator',
       { label: 'Zoom to fit', shortcut: 'Home', onSelect: () => c.zoom('fit'), disabled: !m.hasProject },
@@ -146,7 +152,10 @@ export function buildMenus(m: MenuState, c: Commands, about: () => void, install
       { label: 'Run all', onSelect: c.runAll, disabled: busy },
       ...(m.linkState === 'off' ? [] : [{ label: 'Solve live board', onSelect: c.solveLive, disabled: m.running || m.refilling || !(m.linkState === 'linked' || m.linkState === 'other-board') }]),
       'separator',
-      { label: 'SI and crosstalk', hint: 'M2' },
+      { label: 'Set up signal integrity…', onSelect: c.setUpSi, disabled: m.running || !m.hasProject },
+      { label: 'Run signal integrity', onSelect: c.runSi, disabled: m.running || !m.hasSi },
+      'separator',
+      { label: 'Crosstalk and eye diagrams', hint: 'M2' },
       { label: 'S-parameters', hint: 'M2' },
       { label: 'Full-wave fields', hint: 'M2' },
       { label: 'EMI emission estimate', hint: 'M3' },

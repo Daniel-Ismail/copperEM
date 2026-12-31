@@ -3,9 +3,10 @@ import { Icon } from '../shell/Icon'
 import { useApp, useAppStore } from '../store/context'
 import { Findings, findingCount } from './Findings'
 import { Probes } from './Probes'
+import { SiResults } from './SiResults'
 import { SolverLog } from './SolverLog'
 
-type DockTab = 'findings' | 'probes' | 'log'
+type DockTab = 'signals' | 'findings' | 'probes' | 'log'
 
 /**
  * The bottom dock: Findings, Probes and Solver log tabs and a collapse chevron. Collapsed, it shows only its tab strip;
@@ -14,9 +15,14 @@ type DockTab = 'findings' | 'probes' | 'log'
 export function Dock() {
   const store = useAppStore()
   const open = useApp((s) => s.layout.dockOpen)
+  const si = useApp((s) => s.tab === 'si')
   const nFindings = useApp(findingCount)
+  const nChecks = useApp((s) => s.siRun.result?.checks.length ?? 0)
   const nProbes = useApp((s) => s.probes.length)
-  const [tab, setTab] = useState<DockTab>('findings')
+  const [picked, setTab] = useState<DockTab>('findings')
+  const tab = !si && picked === 'signals' ? 'findings' : picked
+  // the Signal integrity tab opens on its table
+  useEffect(() => { if (si) setTab('signals') }, [si])
 
   // A newly placed probe brings the Probes tab forward (mockup).
   const seen = useRef(nProbes)
@@ -27,7 +33,7 @@ export function Dock() {
 
   const setOpen = (dockOpen: boolean) => store.getState().setLayout({ ...store.getState().layout, dockOpen })
   const pick = (t: DockTab) => { setTab(t); if (!open) setOpen(true) }
-  const tabs: [DockTab, string][] = [['findings', `Findings (${nFindings})`], ['probes', `Probes (${nProbes})`], ['log', 'Solver log']]
+  const tabs: [DockTab, string][] = [...(si ? [['signals', `Signals (${nChecks})`] as [DockTab, string]] : []), ['findings', `Findings (${nFindings})`], ['probes', `Probes (${nProbes})`], ['log', 'Solver log']]
 
   return (
     <>
@@ -50,7 +56,7 @@ export function Dock() {
       </div>
       {open && (
         <div data-dock-body style={{ flex: '1 1 auto', minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-          {tab === 'findings' ? <Findings /> : tab === 'probes' ? <Probes /> : <SolverLog />}
+          {tab === 'signals' ? <SiResults /> : tab === 'findings' ? <Findings /> : tab === 'probes' ? <Probes /> : <SolverLog />}
         </div>
       )}
     </>

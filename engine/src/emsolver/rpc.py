@@ -70,7 +70,13 @@ from .results import validation_status
 from .power import Converter, TreeError, changed_parts, check_tree, fingerprint, in_use, missing, tree_to_dict
 from .power.detect import detect_tree, open_parts
 from .power.findings import outcome_dict, tree_dict
-from .project import (ProjectError, RailSpec, board_ref, load_project, parse_tree, project_to_dict, rail_spec_from_dict,
+from .io.kicad_pro import net_classes
+from .si.judge import judge
+from .si.report import now, overall, render_si_report, save_signals, si_dict
+from .si.run import check_si, run_si
+from .si.spec import SiError
+from .si.suggest import suggest_si
+from .project import (ProjectError, RailSpec, board_ref, load_project, parse_si, parse_tree, project_to_dict, rail_spec_from_dict,
                       save_project)
 from .dc.combined import combine_returns, compact
 from .dc.loading import LayerMap, copper_share, current_maps, drop_maps, layer_peaks, merge_maps, via_discs
@@ -94,6 +100,7 @@ KEEP_TRANSIENT = 2  # finished, never-fetched transient DC jobs kept (oldest dro
 # the full-wave check (pdn.fullwave.*, spec §6.7; docs/rpc.md)
 FULLWAVE_ERROR = 1007  # openEMS missing or failing, a model refused, a time limit used up, an estimate past its bound
 FULLWAVE_CANCELLED = 1008  # a check stopped by pdn.fullwave.cancel: its error is "cancelled"
+SI_CANCELLED = 1009  # a signal integrity run stopped by si.cancel
 FW_F_TOP = 1e9  # Hz: the check's pulse top (the 2D sweep's default top); its runs bounded for f_lo f_top / F_LO_RATIO
 FINISH_S = 30.0  # s of a check's time limit kept for its comparison and sign-off after the runs (estimate and run):
 # a reserve, not enforced; the finishing work fits it (it evaluates the PDN job's cached plane model: test_perf.py)
@@ -277,6 +284,15 @@ class _TreeJob:
 
 
 @dataclass
+class _SiJob:
+    """A signal integrity run, kept while it is its board's latest."""
+    board_id: str
+    cancel: threading.Event
+    inputs: tuple = ()  # what the calculation depends on: a run with the same reuses it and only judges again
+    future: Future | None = None
+
+
+@dataclass
 class _ReturnSnap:
     """The latest DC job's return of one rail on one open board, kept outside the KEEP_RESULTS cache for
     dc.gnd_combined (compact: see dc.combined.compact). At most RETURN_SNAPS per board, least recently used (kept
@@ -313,6 +329,7 @@ class Server(Endpoint):
         self.tree_jobs: dict[str, Future] = {}
         self.tree_board: dict[str, str] = {}  # tree job -> its board
         self.tree_of: dict[str, str] = {}  # DC job -> the tree job it belongs to
+        self.si_jobs: OrderedDict[str, _SiJob] = OrderedDict()  # the latest finished one of each open board, and any running
         # PDN jobs (pdn.start), kept as the DC jobs are (KEEP_RESULTS) but apart from them; evicted ids in pdn_gone
         self.pdn_jobs: OrderedDict[str, Future] = OrderedDict()  # least recently finished or fetched first
         self.pdn_gone: set[str] = set()
@@ -347,7 +364,7 @@ class Server(Endpoint):
         shutting down"), so the wait for the requests is never one for a check."""
         with self.jobs_lock:
             self.fw_closing = True
-            for ev in list(self.fw_cancels):
+            for ev in [*self.fw_cancels, *(j.cancel for j in self.si_jobs.values())]:
                 ev.set()
         self.pool.shutdown(wait=True)
         self.fw_pool.shutdown(wait=True)
@@ -403,6 +420,7 @@ class Server(Endpoint):
         d = project_to_dict(p)
         return {"path": str(p.path), "board": self._open_board(str(p.board_path)), "board_path": str(p.board_path),
                 "rails": d["rails"], "overrides": d["overrides"], "view3d": d["view3d"], **({"tree": d["tree"]} if "tree" in d else {}),
+                **({"si": d["si"]} if "si" in d else {}),
                 "plane_model_defaulted": p.plane_model_defaulted}
 
     def m_project_save(self, params: dict) -> dict:
@@ -415,7 +433,7 @@ class Server(Endpoint):
             # between Windows and Linux); absolute only when there is no relative path (another Windows drive).
             board = board_ref(Path(board), path.resolve().parent) if Path(board).is_absolute() else Path(board).as_posix()
         sha = save_project(path, board, _need(params, "rails", list), params.get("overrides") or {},
-                           params.get("view3d"), params.get("tree"))
+                           params.get("view3d"), params.get("tree"), params.get("si"))
         return {"path": str(path), "sha256": sha}
 
     def _open_board(self, path: str, live: bool = False) -> dict:
@@ -803,6 +821,99 @@ class Server(Endpoint):
             raise RpcError(RESULT_GONE, f"job {job_id!r}: result no longer available; run again") if gone \
                 else RpcError(INVALID_PARAMS, f"unknown job_id {job_id!r}")
         return fut.result()
+
+    # ---- signal integrity --------------------------------------------------------------------------------------------
+    def _classes(self, b: Board, params: dict) -> dict[str, str]:
+        """The net classes given (a running KiCad's), else those of the KiCad project next to the board."""
+        return _netclasses(params) or net_classes(b.source_path, b.nets)
+
+    def m_si_suggest(self, params: dict) -> dict:
+        """What the board's names say about its signals (si.suggest.suggest_si); nothing is confirmed."""
+        b = self.board(params)
+        return suggest_si(b, params.get("overrides") or {}, self._classes(b, params))
+
+    def m_si_run(self, params: dict) -> dict:
+        """Calculate and judge the project's signals; what is wrong with the set-up comes back on this call."""
+        b = self.board(params)
+        spec = parse_si(_need(params, "si", dict))
+        check_si(b, spec)
+        overrides, classes = params.get("overrides") or {}, self._classes(b, params)
+        job_id, board_id = uuid.uuid4().hex[:12], params["board_id"]
+        job = _SiJob(board_id, threading.Event(), (spec.calculation(), overrides, classes))
+        with self.jobs_lock:
+            same = next((j for j in reversed(self.si_jobs.values()) if j.board_id == board_id and j.inputs == job.inputs
+                         and j.future.done() and not j.future.cancelled() and j.future.exception() is None), None)
+
+        def progress(p: dict) -> None:
+            if job.cancel.is_set():
+                raise RpcError(SI_CANCELLED, "cancelled")
+            self.notify("si.progress", {"job_id": job_id, **p})
+
+        def work() -> tuple:
+            progress({"step": "copper", "done": 0, "total": 1})
+            res = replace(same.future.result()[1], spec=spec) if same else run_si(b, spec, overrides, classes, progress)
+            return b, res, judge(b, res)
+
+        with self.jobs_lock:
+            self.si_jobs[job_id] = job
+            job.future = self.job_pool.submit(work)
+        job.future.add_done_callback(lambda _: self._keep_latest_si(job_id))
+        return {"job_id": job_id}
+
+    def _keep_latest_si(self, job_id: str) -> None:
+        """After a run that worked: drop the finished runs of this board, and of closed boards, before it."""
+        with self.jobs_lock:
+            new = self.si_jobs.get(job_id)
+            if new is not None and (new.future.cancelled() or new.future.exception() is not None):
+                return  # a cancelled or failed run leaves the result before it in place
+            ids = list(self.si_jobs)
+            mine = self.si_jobs[job_id].board_id if job_id in self.si_jobs else None
+            for j in ids[:ids.index(job_id)] if mine is not None else []:
+                x = self.si_jobs[j]
+                if x.future.done() and (x.board_id == mine or x.board_id not in self.boards):
+                    del self.si_jobs[j]
+                    self.gone[j] = ""
+
+    def _si_job(self, params: dict) -> _SiJob:
+        job_id = _need(params, "job_id")
+        with self.jobs_lock:
+            job, gone = self.si_jobs.get(job_id), job_id in self.gone
+        if job is None:
+            if gone:
+                raise RpcError(RESULT_GONE, f"job {job_id!r}: result no longer available; run again")
+            raise RpcError(INVALID_PARAMS, f"unknown job_id {job_id!r}")
+        return job
+
+    def m_si_cancel(self, params: dict) -> dict:
+        job = self._si_job(params)
+        running = not job.future.done()
+        job.cancel.set()
+        return {"cancelled": running}
+
+    def m_si_result(self, params: dict) -> dict:
+        b, res, v = self._si_job(params).future.result()
+        d = si_dict(b, res, v)
+        for f in d["findings"]:
+            _add_items(b, f)
+        return d
+
+    def m_si_report(self, params: dict) -> dict:
+        """Write the sign-off page of a kept run and, next to it, its cross-sections and paths (signals.json) when asked."""
+        path = Path(_need(params, "path"))
+        b, res, v = self._si_job(params).future.result()
+        name = params.get("project_name")
+        name = name if isinstance(name, str) and name else Path(b.source_path).stem
+        tmp = path.with_name(path.name + ".tmp")
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp.write_text(render_si_report(b, name, res, v, now()), encoding="utf-8")
+            os.replace(tmp, path)
+            data = str(save_signals(path.with_suffix(".signals.json"), b, res, v)) if params.get("data") is True else None
+        except OSError as e:
+            raise RpcError(FILE_ERROR, f"cannot write '{path}': {e.strerror or e}") from e
+        finally:
+            tmp.unlink(missing_ok=True)
+        return {"path": str(path), "verdict": overall(v)[0], "data": data}
 
     def _bound_transient(self) -> None:
         """Drop the oldest finished transient jobs beyond KEEP_TRANSIENT (the app fetches each right after dc.run,
@@ -2079,7 +2190,7 @@ def _findings_unavailable(e: Exception) -> Note:
 def _classify_error(e: Exception) -> tuple[int, str]:
     if isinstance(e, RpcError):
         return e.code, e.message
-    if isinstance(e, DcSetupError):
+    if isinstance(e, (DcSetupError, SiError)):
         return SETUP_ERROR, str(e)
     if isinstance(e, ProjectError):
         return INVALID_PARAMS, str(e)
