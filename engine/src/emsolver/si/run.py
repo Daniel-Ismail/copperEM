@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import itertools
 import math
+import os
 from collections import Counter
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 
 import numpy as np
@@ -46,7 +48,8 @@ class Piece:
     width: float
     length: float
     edge: int  # of the signal's graph
-    in_pad: bool = False  # inside one of the net's own pads or vias: no impedance of its own
+    in_pad: bool = False  # inside one of the net's own pads or vias, or the hole a plane has around them: no trace
+    # impedance of its own
     section: int = -1  # index into SiResult.sections, -1 for none
     own: int = 0  # which of the section's signals this trace is
     z_single: float | None = None  # ohm
@@ -192,14 +195,19 @@ def run_si(board: Board, spec: SiSpec, overrides: dict | None = None, netclasses
         report({"step": "cuts", "done": k + 1, "total": len(chains)})
     sections = list(wanted)
     solved = []
-    for k, s in enumerate(sections):
-        solved.append(solve_section(s))
-        if k % 10 == 9 or k + 1 == len(sections):
-            report({"step": "fields", "done": k + 1, "total": len(sections)})
+    with ThreadPoolExecutor(min(8, os.cpu_count() or 1)) as pool:  # the factorizations run without the interpreter lock
+        try:
+            for k, s in enumerate(pool.map(solve_section, sections)):
+                solved.append(s)
+                if k % 10 == 9 or k + 1 == len(sections):
+                    report({"step": "fields", "done": k + 1, "total": len(sections)})
+        except BaseException:  # cancelled from the progress call
+            pool.shutdown(cancel_futures=True)
+            raise
     spread = _spreads(board, cutter, samples, solved)
     speeds = _speeds(signals, solved)
     for sig in signals:
-        _finish(board, cutter, sig, solved, speeds, spec, refs)
+        _finish(board, sig, solved, speeds, spec, refs)
     warnings = _warnings(board, spec, cutter, solved)
     return SiResult(spec, signals, sections, solved, spread, refs, speeds, warnings, board.live)
 
@@ -256,6 +264,8 @@ def _pieces(board, cutter: Cutter, tracks: _TrackIndex, g: Graph, nets, mate, wa
         by_layer.setdefault(r[2], []).append(r)
     out, cuts = [], []
     own = _own_copper(board, nets)
+    discs = [(p.center, max(p.size) / 2) for p in g.pads]
+    discs += [(v.center, v.diameter / 2) for n in nets for v in _shapes(board).vias.get(n, ())]
     for i, rows in sorted(by_layer.items()):
         layer = st.copper[i].name
         a = np.array([r[3] for r in rows])
@@ -288,6 +298,12 @@ def _pieces(board, cutter: Cutter, tracks: _TrackIndex, g: Graph, nets, mate, wa
         refs = [tuple(cutter.refs_at(i, [lay[q] for lay in across])) for q in range(len(p))]
         near = np.array([min((r.distance for r in rr), default=math.inf) for rr in refs])
         widths = np.array([rows[k][5] for k in k_of])
+        limit = _limits(near, lens, [rows[k][1] for k in k_of])
+        broken = ~(near <= limit * (1 + 1e-9))
+        inside |= broken & _close_to(p, discs)
+        broken &= ~inside
+        for q in np.flatnonzero(broken):  # a hole the trace only grazes
+            broken[q] = not (limit[q] > 0 and _copper_beside(cutter, i, p[q], dd[q], widths[q], limit[q]))
         usual = np.where(np.isfinite(near), near, 0.5e-3)
         reach = np.minimum(np.maximum.reduce([PAIR_H * usual, FOLD_H * usual, widths]) + 2 * widths, CUT_M / 2)
         side = tracks.beside(layer, p, dd, reach)
@@ -295,7 +311,7 @@ def _pieces(board, cutter: Cutter, tracks: _TrackIndex, g: Graph, nets, mate, wa
             e, net, _, _, _, w = rows[k_of[q]]
             half = lens[q] / 2 * dd[q]
             piece = Piece(net, layer, tuple((p[q] - half).tolist()), tuple((p[q] + half).tolist()), w, float(lens[q]), e,
-                          bool(inside[q]), refs=refs[q])
+                          bool(inside[q]), refs=refs[q], broken=bool(broken[q]))
             cut = [lay[q] for lay in across]
             if not piece.in_pad:
                 partner, beside, folded = _company(side[q], net, w, mate.get(net), float(usual[q]))
@@ -422,7 +438,7 @@ def _via_eps(st: Stackup, a: str, b: str) -> float:
     return sum(x.thickness * x.eps_r for x in d) / sum(x.thickness for x in d)
 
 
-def _finish(board: Board, cutter: Cutter, sig: Signal, solved, speeds, spec: SiSpec, refs) -> None:
+def _finish(board: Board, sig: Signal, solved, speeds, spec: SiSpec, refs) -> None:
     st, _g = board.stackup, sig.graph
     per_m = {c.name: speeds.get(c.name, math.sqrt(_layer_eps(st, c.index)) / C0) for c in st.copper}
     done = []
@@ -433,7 +449,8 @@ def _finish(board: Board, cutter: Cutter, sig: Signal, solved, speeds, spec: SiS
         own, s = _own(solved[p.section], p), solved[p.section]
         z = s.single(p.own).z0
         done.append(replace(p, delay=p.length * own.delay, z_single=z, z_diff=own.z0 * 2 if p.coupled else 2 * z))
-    sig.pieces[:] = _breaks(board, cutter, sig, done)
+    sig.pieces[:] = done
+    sig.breaks[:] = _breaks(done)
     edge_delay: dict[int, float] = {}
     for p in sig.pieces:
         edge_delay[p.edge] = edge_delay.get(p.edge, 0.0) + p.delay
@@ -441,39 +458,43 @@ def _finish(board: Board, cutter: Cutter, sig: Signal, solved, speeds, spec: SiS
     sig.changes[:] = _changes(board, sig, refs)
 
 
-def _breaks(board: Board, cutter: Cutter, sig: Signal, pieces: list[Piece]) -> list[Piece]:
-    """Marks the pieces without their reference plane, and lists each such stretch once."""
-    home: dict[tuple[str, str], float] = {}
-    lengths: dict[tuple[str, str], dict[float, float]] = {}
-    for p in pieces:
-        if p.refs:
-            d = lengths.setdefault((p.net, p.layer), {})
-            r = round(min(x.distance for x in p.refs), 7)
-            d[r] = d.get(r, 0.0) + p.length
-    for k, d in lengths.items():
-        total = sum(d.values())
-        home[k] = min(r for r, n in d.items() if n >= HOME_SHARE * total)
-    own = [(p.center, max(p.size) / 2) for p in sig.graph.pads]
-    own += [(v.center, v.diameter / 2) for n in sig.nets for v in _shapes(board).vias.get(n, ())]
-    out, runs = [], []
-    last = None
-    for p in pieces:
-        limit = home.get((p.net, p.layer), 0.0) * FAR_REF
-        broken = not p.in_pad and not any(r.distance <= limit * (1 + 1e-9) for r in p.refs)
-        mid = ((p.a[0] + p.b[0]) / 2, (p.a[1] + p.b[1]) / 2)
-        if broken and any(math.dist(mid, c) <= r + OWN_HOLE_M for c, r in own):
-            broken = False
-        if broken and limit > 0 and _copper_beside(cutter, p, mid, limit):
-            broken = False
-        out.append(replace(p, broken=broken))
-        if broken:
-            if last is not None and last.edge == p.edge and math.dist(last.b, p.a) < 1e-7:
-                runs[-1].append(out[-1])
-            else:
-                runs.append([out[-1]])
-        last = p if broken else None
-    sig.breaks[:] = _joined([(r[0].net, r[0].layer, r[0].a, r[-1].b, sum(p.length for p in r)) for r in runs])
+def _limits(near: np.ndarray, lens: np.ndarray, nets: list[str]) -> np.ndarray:
+    """How far a trace's reference may be, per piece of one layer: FAR_REF times the net's usual distance there."""
+    out = np.zeros(len(near))
+    names = np.array(nets)
+    for n in dict.fromkeys(nets):
+        k = names == n
+        has = k & np.isfinite(near)
+        if has.any():
+            at = np.round(near[has], 7)
+            out[k] = FAR_REF * min(d for d in np.unique(at) if lens[has][at == d].sum() >= HOME_SHARE * lens[has].sum())
     return out
+
+
+def _close_to(p: np.ndarray, discs) -> np.ndarray:
+    out = np.zeros(len(p), bool)
+    for c, r in discs:
+        out |= np.hypot(p[:, 0] - c[0], p[:, 1] - c[1]) <= r + OWN_HOLE_M
+    return out
+
+
+def _copper_beside(cutter: Cutter, i: int, p: np.ndarray, d: np.ndarray, width: float, limit: float) -> bool:
+    n, reach = np.array([[-d[1], d[0]]]), np.array([width / 2 + HOLE_M])
+    return any(cutter.layers[j].along(p[None, :], n, -reach, reach)[0]
+               for j in cutter.facing(i) if cutter.gap(i, j) <= limit * (1 + 1e-9))
+
+
+def _breaks(pieces: list[Piece]) -> list[Break]:
+    """Each stretch without its reference plane, once."""
+    runs, last = [], None
+    for p in pieces:
+        if p.broken:
+            if last is not None and last.edge == p.edge and math.dist(last.b, p.a) < 1e-7:
+                runs[-1].append(p)
+            else:
+                runs.append([p])
+        last = p if p.broken else None
+    return _joined([(r[0].net, r[0].layer, r[0].a, r[-1].b, sum(p.length for p in r)) for r in runs])
 
 
 def _joined(runs) -> list[Break]:
@@ -492,15 +513,6 @@ def _joined(runs) -> list[Break]:
         runs[k] = [net, layer, *ends, n + more]
         del runs[m]
     return [Break(net, layer, ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2), n) for net, layer, a, b, n in runs]
-
-
-def _copper_beside(cutter: Cutter, p: Piece, mid: Pt, limit: float) -> bool:
-    i = cutter.stack.index(p.layer)
-    d = np.array([[p.b[0] - p.a[0], p.b[1] - p.a[1]]]) / math.dist(p.a, p.b)
-    n = np.stack([-d[:, 1], d[:, 0]], axis=1)
-    reach = np.array([p.width / 2 + HOLE_M])
-    return any(cutter.layers[j].along(np.array([mid]), n, -reach, reach)[0]
-               for j in cutter.facing(i) if cutter.gap(i, j) <= limit * (1 + 1e-9))
 
 
 def _travels(board: Board, sig: Signal, spec: SiSpec, per_m, edge_delay) -> None:

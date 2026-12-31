@@ -21,10 +21,15 @@ from .field import Coat, Rect, Section
 
 GROUND = re.compile(r"(?i)(^|[^A-Z])([A-Z]{0,2}GND(A|D|P|S|E|Q|X|IO|RF|REF|ISO|PWR|SIG)?|GROUND|V?VSS[A-Z]?|EARTH|CHASSIS)([^A-Z]|$)|^0V$")
 CUT_M = 5e-3  # half length of a cut
-WINDOW_H = 6.0  # the window goes this many plane distances past the trace; the field there is below 0.1 % of the whole
-WINDOW_MIN_M = 0.5e-3
-STEP_SHARE = 0.06  # copper edges are rounded to about this share of their distance from the trace, so that alike sections
-# are solved once; the largest effect on an impedance is about 0.3 %
+# The window goes this many plane distances past the trace: copper that reaches its edge counts as endless, copper outside it
+# is left out. A plane that really ends right there, on both sides and with nothing near behind it, reads 0.5 % low.
+WINDOW_H = 6.0
+WINDOW_SHIELDED_H = 3.0  # the same between two planes and for a pair, whose field dies out faster: 0.1 %
+WINDOW_MIN_M = 0.3e-3
+# Copper edges are rounded, so that alike sections are solved once: to about this share of their distance from the trace
+# near it, and more coarsely far away, where the charge on the copper has died out with the square of the distance.
+STEP_SHARE = 0.06
+STEP_SHARE_SHIELDED = 0.12
 
 
 def is_ground(net: str) -> bool:
@@ -187,7 +192,9 @@ class Cutter:
         if partner:
             traces.append((partner[0] - partner[1] / 2, partner[0] + partner[1] / 2))
         lo, hi = min(a for a, _ in traces), max(b for _, b in traces)
-        reach = min(max(WINDOW_H * h, WINDOW_MIN_M), CUT_M - max(-lo, hi))
+        shielded = bool(partner) or len(hits) == 2
+        share = STEP_SHARE_SHIELDED if shielded else STEP_SHARE
+        reach = min(max((WINDOW_SHIELDED_H if shielded else WINDOW_H) * h, WINDOW_MIN_M), CUT_M - max(-lo, hi))
         w0, w1 = lo - reach, hi + reach
         side = max(5e-3, 10 * h)
         x0, x1 = w0 - side, w1 + side
@@ -198,7 +205,8 @@ class Cutter:
             if v >= w1:
                 return x1
             edge = min((e for t in traces for e in t), key=lambda e: abs(v - e))
-            step = max(1e-6, 2.0 ** math.floor(math.log2(max(STEP_SHARE * (dz + abs(v - edge)), 1e-7))))
+            r = math.hypot(dz, v - edge)
+            step = max(1e-6, 2.0 ** math.floor(math.log2(max(share * max(r, r * r / max(dz, h)), 1e-7))))
             return edge + round((v - edge) / step) * step
 
         def rects(j: int) -> list[tuple[float, float]]:

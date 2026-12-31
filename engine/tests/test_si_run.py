@@ -4,12 +4,11 @@ import math
 from dataclasses import replace
 
 import pytest
-from si_boards import FULL, MM, board, four, pad, planes, track, via, zone
-
 from emsolver.constants import C0
 from emsolver.model import SolderMask
 from emsolver.si.run import run_si
 from emsolver.si.spec import SiError, SiSpec, si_from_dict
+from si_boards import FULL, MM, board, four, pad, planes, track, via, zone
 
 
 def spec(**kw) -> SiSpec:

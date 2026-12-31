@@ -3,11 +3,10 @@
 import numpy as np
 import pytest
 from cases import board_with, two_layer_stackup
-from si_boards import FULL, MM, board, four, planes, track, zone
-
 from emsolver.model import Dielectric
 from emsolver.si.cuts import Cutter, is_ground, reference_nets
 from emsolver.si.field import solve_section
+from si_boards import FULL, MM, board, four, planes, track, zone
 
 W = 0.15 * MM
 

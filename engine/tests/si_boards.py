@@ -1,8 +1,16 @@
 """Small boards for the signal integrity tests, in mm."""
 
 from cases import board_with
-
-from emsolver.model import CopperLayer, Dielectric, Pad, SolderMask, Stackup, Track, Via, Zone
+from emsolver.model import (
+    CopperLayer,
+    Dielectric,
+    Pad,
+    SolderMask,
+    Stackup,
+    Track,
+    Via,
+    Zone,
+)
 
 MM = 1e-3
 NAMES = ("F.Cu", "In1.Cu", "In2.Cu", "B.Cu")
