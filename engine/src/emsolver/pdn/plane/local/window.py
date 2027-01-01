@@ -386,10 +386,8 @@ def _contents(board: Board, nets: tuple[str, str], layers: tuple[str, ...], bbox
             fill = unary_union([p if p.is_valid else p.buffer(0) for p in polys]) if polys else Polygon()
             outlines, connects = _cut_outlines(z, bx)
             rings = _rings(fill.intersection(bx))
-            pour = unary_union([Polygon(r).buffer(0) for r in z.pours if len(r) >= 3]) if z.teardrops else None
-            alone = [k for k, r in enumerate(rings) if pour is not None and not Polygon(r).intersects(pour)]
             if rings or outlines:
-                zones.append(Zone(z.net, z.layer, rings, outlines, connects, frozenset(alone)))
+                zones.append(Zone(z.net, z.layer, rings, outlines, connects))
     tracks, arcs = [], []
     for t in board.tracks:
         if t.net not in nets or t.layer not in wl:
