@@ -1,4 +1,4 @@
-"""run_dc: input checks, mesh convergence (h, h/2, h/4), copper-thickness band, budget."""
+"""run_dc: input checks, mesh convergence (h, h/2, h/4, then the fine-grid check), copper-thickness band, budget."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from dataclasses import dataclass, field, replace
 from ..geometry import net_copper
 from ..model import Board
 from ..notes import CAUTION, UNVALIDATED, Note
+from .local import GAP_CURRENT, LocalCheck, local_check
 from .loading import copper_share
 from .network import DcSetupError, DcSolution, Rail, solve_dc_once
 
@@ -24,7 +25,7 @@ CU_THICKNESS_TOL = 0.10
 class DcResult:
     solution: DcSolution  # finest solve
     converged: bool
-    delta: float  # relative change of max drop at the last genuine refinement (NaN if none)
+    delta: float  # relative change of max drop at the last genuine refinement (NaN if none); local.delta if that decided
     h_used: float
     history: list[tuple[float, float]]  # (h, max_drop) per solve
     band: tuple[float, float]  # max drop at copper thickness +10 % / -10 %
@@ -34,6 +35,7 @@ class DcResult:
     # set when the rail was solved in a power tree (power.solve.RailOutcome): its budget check is the tree's worst case;
     # `solution` is then the map at full load, and `band` the worst load's total at nominal and at thin copper
     tree: object | None = None
+    local: LocalCheck | None = None  # the fine-grid check, when the board's own refinements did not settle the drop
 
 
 def _suggest(name: str, candidates: list[str]) -> str:
@@ -76,6 +78,7 @@ def auto_h(board: Board, net: str, net_cu: dict | None = None) -> float:
 def run_dc(board: Board, rail: Rail, h0: float | None = None, budget_v: float | None = None,
            progress: Callable[[dict], None] | None = None) -> DcResult:
     """Solve at h0 and h0/2 (and h0/4 if needed). Converged when the max drop changes < 2 %.
+    If it still changes more after h0/4, the fine-grid check (dc/local.py) decides against the same limit.
     progress, if given, is called before each solve with {"step", "steps", "h"}."""
     check_rail(board, rail)
     net_cu = net_copper(board, rail.net)  # built once for every solve of this run
@@ -90,7 +93,7 @@ def run_dc(board: Board, rail: Rail, h0: float | None = None, budget_v: float | 
     for k in range(2):
         if progress:
             progress({"step": k + 2, "steps": 3, "h": sol.h / 2})
-        finer = solve_dc_once(board, rail, sol.h / 2, guess=sol, net_cu=net_cu)
+        finer = solve_dc_once(board, rail, sol.h / 2, guess=sol, net_cu=net_cu, keep=True)
         history.append((finer.h, finer.max_drop))
         if sol.h / finer.h < MIN_REFINEMENT:
             # The cell cap kept the grid (nearly) as coarse as before: comparing the two solves
@@ -98,17 +101,34 @@ def run_dc(board: Board, rail: Rail, h0: float | None = None, budget_v: float | 
             capped = True
             sol = finer
             break
+        before = sol
         delta = abs(finer.max_drop - sol.max_drop) / abs(finer.max_drop) if finer.max_drop else 0.0
         sol = finer
         if delta < CONVERGENCE_TOL:
             converged = True
             break
+    local = None
+    if not converged and not capped:
+        if progress:
+            progress({"step": 4, "steps": 4, "h": sol.h / 4})
+        local = local_check(board, rail, before, sol, net_cu, delta)
+        if local is not None and local.settled(CONVERGENCE_TOL):
+            converged, delta = True, local.delta
+            warnings.append(Note(
+                f"mesh convergence rests on the fine-grid check: max drop changed {local.grid_delta * 100:.1f} % at the "
+                f"last refinement of the whole net, but {local.delta * 100:.1f} % (limit {CONVERGENCE_TOL * 100:.0f} %) with "
+                f"cells of {local.h * 1e3:.2g} mm around the pads of {', '.join(local.refs)}", CAUTION))
+    sol = replace(sol, network=None)  # large, and needed by the check alone
     if capped:
         warnings.append(Note(f"refinement stopped by the cell limit at h = {sol.h * 1e3:.4g} mm before "
                              "convergence was shown; result is not sign-off grade", UNVALIDATED))
     elif not converged:
+        tried = "" if local is None else (f"; the fine-grid check leaves {local.delta * 100:.1f} %, {local.outside * 100:.1f} % "
+                                          f"of it away from the pads of {', '.join(local.refs)}")
+        if local is not None and local.gap >= GAP_CURRENT:
+            tried += f", where a gap narrower than a cell may be bridged by {local.gap * 100:.0f} % of a load's current"
         warnings.append(Note(f"mesh not converged: max drop changed {delta * 100:.1f} % at the last refinement "
-                             f"(limit {CONVERGENCE_TOL * 100:.0f} %); result is not sign-off grade", UNVALIDATED))
+                             f"(limit {CONVERGENCE_TOL * 100:.0f} %){tried}; result is not sign-off grade", UNVALIDATED))
     for w in sol.warnings:
         if w not in warnings:
             warnings.append(w)
@@ -121,4 +141,5 @@ def run_dc(board: Board, rail: Rail, h0: float | None = None, budget_v: float | 
     if budget_v is not None and band[0] <= budget_v < band[1]:
         warnings.append(Note("the budget lies inside the copper-thickness tolerance band: pass depends on fab "
                              "copper", CAUTION))
-    return DcResult(sol, converged, delta, sol.h, history, band, budget_v, passed, warnings)
+    return DcResult(sol, converged, delta, sol.h, history, band, budget_v, passed, warnings,
+                    local=local)

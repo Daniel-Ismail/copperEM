@@ -575,6 +575,12 @@ def _model_sources(r: PdnResult) -> str:
     return out
 
 
+def _fine_grid(dc: DcResult) -> str:
+    c = dc.local
+    return (f"{c.delta * 100:.2f} % with h = {eng(c.h, 'm')} around the pads of {_e(', '.join(c.refs))} "
+            f"({c.outside * 100:.2f} % from the copper elsewhere), tolerance {CONVERGENCE_TOL * 100:g} %")
+
+
 def _convergence(dc: DcResult, pdn: PdnResult) -> str:
     if dc.tree is not None:  # one check for the whole loss of each load, over every net it passes
         delta = f"{dc.delta * 100:.2f} %" if math.isfinite(dc.delta) else "not a number"
@@ -585,9 +591,14 @@ def _convergence(dc: DcResult, pdn: PdnResult) -> str:
     hist = " → ".join(f"{eng(h, 'm')}: {eng(v, 'V')}" for h, v in dc.history)
     state = "converged" if dc.converged else '<span class="bad">NOT CONVERGED</span>'
     delta = f"{dc.delta * 100:.2f} %" if math.isfinite(dc.delta) else "none (cell limit stopped refinement)"
+    fine = []
+    if dc.local is not None:
+        delta = f"{dc.local.grid_delta * 100:.2f} %"
+        fine = [("Fine-grid check Δ", f'<span class="n">{_fine_grid(dc)}</span>')]
     grid = _kv([
         ("DC mesh", f'<span class="n">h = {eng(dc.h_used, "m")}</span> (starting from the net extent / {CELLS_ACROSS}, refined by 2)'),
         ("Change at the last refinement Δ", f'<span class="n">{delta}</span>, tolerance {CONVERGENCE_TOL * 100:g} %'),
+        *fine,
         ("DC state", state),
         ("Solve history (h: max drop)", f'<span class="n">{_e(hist)}</span>'),
         ("DC drop band (copper ±10 %)", f'<span class="n">{eng(dc.band[0], "V")} to '
@@ -733,8 +744,8 @@ def _return_convergence(spec: RailSpec, ret: ReturnResult | None, return_error: 
         text = f'<span class="bad">not solved</span>: {_e(return_error or "the return solve was not run")}'
     else:
         r = ret.dc
-        delta = f"Δ {r.delta * 100:.2f} %" if math.isfinite(r.delta) else "Δ none (cell limit stopped refinement)"
-        text = (f'<span class="n">h = {eng(r.h_used, "m")}, {delta}</span>, '
+        delta = f"Δ {(r.delta if r.local is None else r.local.grid_delta) * 100:.2f} %" if math.isfinite(r.delta) else "Δ none (cell limit stopped refinement)"
+        text = (f'<span class="n">h = {eng(r.h_used, "m")}, {delta}{"" if r.local is None else "; fine-grid check " + _fine_grid(r)}</span>, '
                 + ("converged" if r.converged else '<span class="bad">NOT CONVERGED</span>'))
     return _kv([(f"GND return ({_e(spec.ref_net)}) mesh", text)])
 

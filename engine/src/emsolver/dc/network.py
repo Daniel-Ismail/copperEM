@@ -99,6 +99,7 @@ class DcSolution:
     # with `columns` given to solve_dc_once: the sink pads (ref, number) and their drop in each column, V (rows, columns)
     pad_rows: list[tuple[str, str]] = field(default_factory=list)
     column_drops: np.ndarray | None = None
+    network: Network | None = None  # with `keep` given to solve_dc_once
     # per layer: (share of the copper's current limit, copper width in m), dc.loading.copper_share; None: not computed
     loading: list[tuple[np.ndarray, np.ndarray]] | None = None
 
@@ -207,16 +208,40 @@ def _pad_cells(pad: Pad, layers: list[str], grids: list[LayerGrid], node_index: 
     return np.unique(np.concatenate(out)) if out else np.zeros(0, dtype=np.int64)
 
 
-def solve_dc_once(board: Board, rail: Rail, h: float, sigma_scale: float = 1.0,
-                  guess: DcSolution | None = None, net_cu: dict | None = None,
-                  columns: list[dict[str, float]] | None = None, merge: bool = False) -> DcSolution:
-    """One DC solve of `rail` at cell size h (m). sigma_scale multiplies copper conductivity.
-    guess: a solution of the same rail on another grid, used only as the iterative solver's start.
-    net_cu: geometry.net_copper(board, rail.net), if the caller already built it.
-    columns: more load cases on the same network, each the currents (A, by sink ref; one left out draws nothing), solved
-    with one matrix set-up; their drops at every sink pad are DcSolution.column_drops.
-    merge: two terminals that share a cell or a via are joined, with a caution, instead of refused: for a net every part of
-    the board is on (the ground), where the parts really share that copper."""
+@dataclass
+class Network:
+    """The reduced resistive network of one rail at one cell size (assemble), before any load case is solved."""
+    layers: list[str]
+    grids: list[LayerGrid]
+    h: float
+    node_index: np.ndarray  # (n_layers, ny, nx) raw node id or -1
+    sigma: float  # S/m
+    a: np.ndarray  # raw node ids of each link's ends, and its conductance
+    b: np.ndarray
+    gl: np.ndarray
+    link_masks: list[np.ndarray]
+    n_inplane: int  # the first links are in-plane, then the via attachments' extra links, then the barrels
+    n_extra: int
+    barrel_info: list[tuple[str, float, float, str, str, str]]
+    uniq: np.ndarray  # reduced node -> group id
+    inv: np.ndarray  # raw node -> reduced node
+    L: sp.csr_matrix  # Laplacian over the reduced nodes
+    s_red: int  # the source's reduced node
+    live: np.ndarray  # per reduced node: connected to the source
+    sink_groups: list[tuple[str, str, int, float]]  # (ref, pad number, group id, current)
+    warnings: list[str]
+    amg: object | None = None  # the multigrid hierarchy over `unknowns`, once an iterative solve has built it
+
+    @property
+    def unknowns(self) -> np.ndarray:
+        """The reduced nodes to solve for: live, and not the source."""
+        return np.flatnonzero(self.live & (np.arange(len(self.uniq)) != self.s_red))
+
+
+def assemble(board: Board, rail: Rail, h: float, sigma_scale: float = 1.0, net_cu: dict | None = None,
+             merge: bool = False, bounds: tuple[float, float, float, float] | None = None) -> Network:
+    """The network of `rail` at cell size h (m); arguments as solve_dc_once. bounds: the grid's extent, when it is not
+    the copper's own (a window of the board, dc/local.py)."""
     warnings: list[str] = []
     net = rail.net
     net_cu = net_copper(board, net) if net_cu is None else net_cu
@@ -225,7 +250,8 @@ def solve_dc_once(board: Board, rail: Rail, h: float, sigma_scale: float = 1.0,
         raise DcSetupError(f"net {net!r} has no copper on any layer")
     polys = [net_cu[layer] for layer in layers]
     xs = [p.bounds for p in polys if not p.is_empty]
-    bounds = (min(b[0] for b in xs), min(b[1] for b in xs), max(b[2] for b in xs), max(b[3] for b in xs))
+    if bounds is None:
+        bounds = (min(b[0] for b in xs), min(b[1] for b in xs), max(b[2] for b in xs), max(b[3] for b in xs))
 
     nx, ny = grid_shape(bounds, h)
     if nx * ny > MAX_CELLS_PER_LAYER:
@@ -309,9 +335,16 @@ def solve_dc_once(board: Board, rail: Rail, h: float, sigma_scale: float = 1.0,
     parent: dict[int, int] = {}
 
     def find(x: int) -> int:
-        while parent.get(x, x) != x:
-            x = parent[x]
-        return x
+        root = x
+        while (up := parent.get(root, root)) != root:
+            root = up
+        while x != root:  # point the whole chain at the root: a pad over a via field joins hundreds of discs
+            parent[x], x = root, parent[x]
+        return root
+
+    def roots(cells: np.ndarray) -> set[int]:
+        """The groups the raw nodes `cells` belong to already."""
+        return {find(int(g)) for g in np.unique(group[cells]) if g >= n}
 
     sink_groups: list[tuple[str, str, int, float]] = []  # (ref, pad number, group id, current)
     next_id = n + 1
@@ -332,7 +365,7 @@ def solve_dc_once(board: Board, rail: Rail, h: float, sigma_scale: float = 1.0,
             if t.tied and first is not None:
                 parent[find(first)] = gid
             first = gid
-            for other in sorted({find(int(g)) for g in group[cells] if g >= n} - {gid}):
+            for other in sorted(roots(cells) - {gid}):
                 if owner[other] != owner[gid] and merge:
                     joined.add((owner[other], owner[gid]))
                 elif owner[other] != owner[gid]:
@@ -348,7 +381,8 @@ def solve_dc_once(board: Board, rail: Rail, h: float, sigma_scale: float = 1.0,
     for cells, circle in att.discs:
         gid = next_id
         next_id += 1
-        terms = sorted({r for r in (find(int(g)) for g in group[cells] if g >= n) if r in owner})
+        joins = roots(cells)
+        terms = sorted(r for r in joins if r in owner)
         names = sorted({owner[r] for r in terms})
         if len(names) > 1 and merge:
             joined.add(tuple(names))
@@ -356,7 +390,7 @@ def solve_dc_once(board: Board, rail: Rail, h: float, sigma_scale: float = 1.0,
             x, y = circle.centroid.x, circle.centroid.y
             raise DcSetupError(f"via at ({x * 1e3:.3f}, {y * 1e3:.3f}) mm joins {names[0]} and {names[1]}: "
                                "the barrel would short two terminals")
-        for other in {find(int(g)) for g in group[cells] if g >= n}:
+        for other in joins:
             parent[other] = gid
         if terms:  # the disc becomes part of the terminal (keeps the terminal's name)
             owner[gid] = names[0]
@@ -409,9 +443,31 @@ def solve_dc_once(board: Board, rail: Rail, h: float, sigma_scale: float = 1.0,
         warnings.append(Note(f"parts whose pads share copper on {net} were solved as one point: {some}"
                              + (f" and {len(joined) - 3} more" if len(joined) > 3 else ""), CAUTION))
 
+    return Network(layers, grids, h, node_index, sigma, a, b, gl, link_masks, n_inplane, n_extra, att.barrel_info, uniq,
+                   inv, L, s_red, live, sink_groups, warnings)
+
+
+def solve_dc_once(board: Board, rail: Rail, h: float, sigma_scale: float = 1.0,
+                  guess: DcSolution | None = None, net_cu: dict | None = None,
+                  columns: list[dict[str, float]] | None = None, merge: bool = False, keep: bool = False) -> DcSolution:
+    """One DC solve of `rail` at cell size h (m). sigma_scale multiplies copper conductivity.
+    guess: a solution of the same rail on another grid, used only as the iterative solver's start.
+    net_cu: geometry.net_copper(board, rail.net), if the caller already built it.
+    columns: more load cases on the same network, each the currents (A, by sink ref; one left out draws nothing), solved
+    with one matrix set-up; their drops at every sink pad are DcSolution.column_drops.
+    merge: two terminals that share a cell or a via are joined, with a caution, instead of refused: for a net every part of
+    the board is on (the ground), where the parts really share that copper.
+    keep: leave the network on the solution (DcSolution.network), for more load cases on it."""
+    net = assemble(board, rail, h, sigma_scale, net_cu, merge)
+    layers, grids, h, node_index, warnings = net.layers, net.grids, net.h, net.node_index, net.warnings
+    a, b, gl, link_masks, n_inplane, n_extra = net.a, net.b, net.gl, net.link_masks, net.n_inplane, net.n_extra
+    uniq, inv, L, s_red, sink_groups = net.uniq, net.inv, net.L, net.s_red, net.sink_groups
+    ny, nx = node_index.shape[1:]
+    m_red = len(uniq)
+
     # solve for the live, non-source groups
     v_s = rail.source.voltage if rail.source.voltage is not None else 0.0
-    unk = np.flatnonzero(live & (np.arange(m_red) != s_red))
+    unk = net.unknowns
     rhs = np.zeros(m_red)
     for _, _, gid, cur in sink_groups:
         rhs[_reduced(uniq, gid)] -= cur
@@ -437,7 +493,7 @@ def solve_dc_once(board: Board, rail: Rail, h: float, sigma_scale: float = 1.0,
                 column_drops[:, k] = -x[rows]
     if len(unk):
         x0 = _guess_vector(guess, layers, grids, node_index, inv, m_red)[unk] if guess is not None else None
-        u_red[unk], iterations = _solve_spd(L[unk][:, unk].tocsr(), rhs[unk], x0)
+        u_red[unk], iterations, net.amg = _solve_spd(L[unk][:, unk].tocsr(), rhs[unk], x0)
     v_red = v_s + u_red
     v = v_red[inv]
     # current delivered by the source, from the solved potentials (a conservation check)
@@ -483,11 +539,11 @@ def solve_dc_once(board: Board, rail: Rail, h: float, sigma_scale: float = 1.0,
     i_via = i_link[n_inplane + n_extra:]
     via_live = np.isfinite(i_via)  # NaN: both ends on a dropped island
     via_currents = np.where(via_live, i_via, 0.0)
-    vias = [ViaSegment(name, x, y, net, fl, tl, float(c), bool(ok), uid)
-            for (name, x, y, fl, tl, uid), c, ok in zip(att.barrel_info, via_currents, via_live)]
+    vias = [ViaSegment(name, x, y, rail.net, fl, tl, float(c), bool(ok), uid)
+            for (name, x, y, fl, tl, uid), c, ok in zip(net.barrel_info, via_currents, via_live)]
 
     return DcSolution(grids, v, node_index, j_maps, via_currents, max_drop, load_drops, warnings, h, v_s, pad_drops,
-                      iterations, i_source, vias, jx_maps, jy_maps, pad_rows, column_drops)
+                      iterations, i_source, vias, jx_maps, jy_maps, pad_rows, column_drops, network=net if keep else None)
 
 
 def _reduced(uniq: np.ndarray, gid: int) -> int:
@@ -587,28 +643,30 @@ def _amg(A: sp.csr_matrix):
     return ml
 
 
-def spd_solver(A: sp.csr_matrix):
-    """A function b -> x with A x = b, its set-up (LU, or the multigrid hierarchy) made once for many b. Residual
-    tolerance as _solve_spd."""
+def spd_solver(A: sp.csr_matrix, rtol: float = ITERATIVE_RTOL, amg=None):
+    """A function b -> x with A x = b, its set-up (LU, or the multigrid hierarchy, unless `amg` is it) made once for many
+    b. It takes a start for the iterative solver too. Residual tolerance as _solve_spd unless given."""
     if A.shape[0] <= DIRECT_SOLVE_MAX:
-        return splu(A.tocsc()).solve
+        lu = splu(A.tocsc())
+        return lambda b, x0=None: lu.solve(b)
     from scipy.sparse.linalg import cg
 
-    M = _amg(A).aspreconditioner()
+    M = (_amg(A) if amg is None else amg).aspreconditioner()
 
-    def solve(b: np.ndarray) -> np.ndarray:
+    def solve(b: np.ndarray, x0: np.ndarray | None = None) -> np.ndarray:
         if not b.any():
             return np.zeros_like(b)
-        x, info = cg(A, b, rtol=ITERATIVE_RTOL, maxiter=2000, M=M)
+        x, info = cg(A, b, x0=x0, rtol=rtol, maxiter=2000, M=M)
         if info != 0:
             raise RuntimeError(f"DC solve did not converge (cg info={info})")
         return x
     return solve
 
 
-def _solve_spd(A: sp.csr_matrix, b: np.ndarray, x0: np.ndarray | None = None) -> tuple[np.ndarray, int]:
+def _solve_spd(A: sp.csr_matrix, b: np.ndarray, x0: np.ndarray | None = None) -> tuple[np.ndarray, int, object]:
+    """(x, CG iterations, the multigrid hierarchy); 0 and None for a direct solve."""
     if A.shape[0] <= DIRECT_SOLVE_MAX:
-        return spsolve(A.tocsc(), b), 0
+        return spsolve(A.tocsc(), b), 0, None
     from scipy.sparse.linalg import cg
 
     ml = _amg(A)
@@ -620,4 +678,4 @@ def _solve_spd(A: sp.csr_matrix, b: np.ndarray, x0: np.ndarray | None = None) ->
     x, info = cg(A, b, x0=x0, rtol=ITERATIVE_RTOL, maxiter=2000, M=ml.aspreconditioner(), callback=_count)
     if info != 0:
         raise RuntimeError(f"DC solve did not converge (cg info={info})")
-    return x, count[0]
+    return x, count[0], ml

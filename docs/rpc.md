@@ -7,7 +7,9 @@ running KiCad is a separate process, `emsolver link` (see [Link process](#link-p
 Units: geometry in **mm**, drop maps in **mV**, current density in **A/mm**, everything else SI.
 Arrays of map data are base64-encoded little-endian float32, row-major `(ny, nx)`; NaN = no copper.
 `dc.result.delta` is the change of the worst drop at the last genuine refinement (h → h/2); it is `null`
-when the cell limit stopped refinement before any such step, and `converged` is then `false`.
+when the cell limit stopped refinement before any such step, and `converged` is then `false`. When that change stays at
+2 % or more after h/4 and the fine-grid check (engine `dc/local.py`) settles the drop, `converged` is `true`, `delta` is
+the check's, and a `caution` warning gives both figures. `dc.progress` then has a step 4 of 4.
 
 ## Methods
 
