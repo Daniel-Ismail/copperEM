@@ -10,7 +10,7 @@ from dataclasses import dataclass, field, replace
 from ..geometry import net_copper
 from ..model import Board
 from ..notes import CAUTION, UNVALIDATED, Note
-from .local import LocalCheck, local_check
+from .local import GAP_CURRENT, LocalCheck, local_check
 from .network import DcSetupError, DcSolution, Rail, solve_dc_once
 
 CONVERGENCE_TOL = 0.02
@@ -92,7 +92,7 @@ def run_dc(board: Board, rail: Rail, h0: float | None = None, budget_v: float | 
     for k in range(2):
         if progress:
             progress({"step": k + 2, "steps": 3, "h": sol.h / 2})
-        finer = solve_dc_once(board, rail, sol.h / 2, guess=sol, net_cu=net_cu, keep=k == 1)
+        finer = solve_dc_once(board, rail, sol.h / 2, guess=sol, net_cu=net_cu, keep=True)
         history.append((finer.h, finer.max_drop))
         if sol.h / finer.h < MIN_REFINEMENT:
             # The cell cap kept the grid (nearly) as coarse as before: comparing the two solves
@@ -117,14 +117,15 @@ def run_dc(board: Board, rail: Rail, h0: float | None = None, budget_v: float | 
                 f"mesh convergence rests on the fine-grid check: max drop changed {local.grid_delta * 100:.1f} % at the "
                 f"last refinement of the whole net, but {local.delta * 100:.1f} % (limit {CONVERGENCE_TOL * 100:.0f} %) with "
                 f"cells of {local.h * 1e3:.2g} mm around the pads of {', '.join(local.refs)}", CAUTION))
-    if sol.network is not None:
-        sol = replace(sol, network=None)  # large, and needed by the check alone
+    sol = replace(sol, network=None)  # large, and needed by the check alone
     if capped:
         warnings.append(Note(f"refinement stopped by the cell limit at h = {sol.h * 1e3:.4g} mm before "
                              "convergence was shown; result is not sign-off grade", UNVALIDATED))
     elif not converged:
         tried = "" if local is None else (f"; the fine-grid check leaves {local.delta * 100:.1f} %, {local.outside * 100:.1f} % "
                                           f"of it away from the pads of {', '.join(local.refs)}")
+        if local is not None and local.gap >= GAP_CURRENT:
+            tried += f", where a gap narrower than a cell may be bridged by {local.gap * 100:.0f} % of a load's current"
         warnings.append(Note(f"mesh not converged: max drop changed {delta * 100:.1f} % at the last refinement "
                              f"(limit {CONVERGENCE_TOL * 100:.0f} %){tried}; result is not sign-off grade", UNVALIDATED))
     for w in sol.warnings:

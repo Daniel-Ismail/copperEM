@@ -228,6 +228,7 @@ class Network:
     live: np.ndarray  # per reduced node: connected to the source
     sink_groups: list[tuple[str, str, int, float]]  # (ref, pad number, group id, current)
     warnings: list[str]
+    amg: object | None = None  # the multigrid hierarchy over `unknowns`, once an iterative solve has built it
 
     @property
     def unknowns(self) -> np.ndarray:
@@ -332,9 +333,16 @@ def assemble(board: Board, rail: Rail, h: float, sigma_scale: float = 1.0, net_c
     parent: dict[int, int] = {}
 
     def find(x: int) -> int:
-        while parent.get(x, x) != x:
-            x = parent[x]
-        return x
+        root = x
+        while (up := parent.get(root, root)) != root:
+            root = up
+        while x != root:  # point the whole chain at the root: a pad over a via field joins hundreds of discs
+            parent[x], x = root, parent[x]
+        return root
+
+    def roots(cells: np.ndarray) -> set[int]:
+        """The groups the raw nodes `cells` belong to already."""
+        return {find(int(g)) for g in np.unique(group[cells]) if g >= n}
 
     sink_groups: list[tuple[str, str, int, float]] = []  # (ref, pad number, group id, current)
     next_id = n + 1
@@ -355,7 +363,7 @@ def assemble(board: Board, rail: Rail, h: float, sigma_scale: float = 1.0, net_c
             if t.tied and first is not None:
                 parent[find(first)] = gid
             first = gid
-            for other in sorted({find(int(g)) for g in group[cells] if g >= n} - {gid}):
+            for other in sorted(roots(cells) - {gid}):
                 if owner[other] != owner[gid] and merge:
                     joined.add((owner[other], owner[gid]))
                 elif owner[other] != owner[gid]:
@@ -371,7 +379,8 @@ def assemble(board: Board, rail: Rail, h: float, sigma_scale: float = 1.0, net_c
     for cells, circle in att.discs:
         gid = next_id
         next_id += 1
-        terms = sorted({r for r in (find(int(g)) for g in group[cells] if g >= n) if r in owner})
+        joins = roots(cells)
+        terms = sorted(r for r in joins if r in owner)
         names = sorted({owner[r] for r in terms})
         if len(names) > 1 and merge:
             joined.add(tuple(names))
@@ -379,7 +388,7 @@ def assemble(board: Board, rail: Rail, h: float, sigma_scale: float = 1.0, net_c
             x, y = circle.centroid.x, circle.centroid.y
             raise DcSetupError(f"via at ({x * 1e3:.3f}, {y * 1e3:.3f}) mm joins {names[0]} and {names[1]}: "
                                "the barrel would short two terminals")
-        for other in {find(int(g)) for g in group[cells] if g >= n}:
+        for other in joins:
             parent[other] = gid
         if terms:  # the disc becomes part of the terminal (keeps the terminal's name)
             owner[gid] = names[0]
@@ -482,7 +491,7 @@ def solve_dc_once(board: Board, rail: Rail, h: float, sigma_scale: float = 1.0,
                 column_drops[:, k] = -x[rows]
     if len(unk):
         x0 = _guess_vector(guess, layers, grids, node_index, inv, m_red)[unk] if guess is not None else None
-        u_red[unk], iterations = _solve_spd(L[unk][:, unk].tocsr(), rhs[unk], x0)
+        u_red[unk], iterations, net.amg = _solve_spd(L[unk][:, unk].tocsr(), rhs[unk], x0)
     v_red = v_s + u_red
     v = v_red[inv]
     # current delivered by the source, from the solved potentials (a conservation check)
@@ -632,28 +641,30 @@ def _amg(A: sp.csr_matrix):
     return ml
 
 
-def spd_solver(A: sp.csr_matrix):
-    """A function b -> x with A x = b, its set-up (LU, or the multigrid hierarchy) made once for many b. Residual
-    tolerance as _solve_spd."""
+def spd_solver(A: sp.csr_matrix, rtol: float = ITERATIVE_RTOL, amg=None):
+    """A function b -> x with A x = b, its set-up (LU, or the multigrid hierarchy, unless `amg` is it) made once for many
+    b. It takes a start for the iterative solver too. Residual tolerance as _solve_spd unless given."""
     if A.shape[0] <= DIRECT_SOLVE_MAX:
-        return splu(A.tocsc()).solve
+        lu = splu(A.tocsc())
+        return lambda b, x0=None: lu.solve(b)
     from scipy.sparse.linalg import cg
 
-    M = _amg(A).aspreconditioner()
+    M = (_amg(A) if amg is None else amg).aspreconditioner()
 
-    def solve(b: np.ndarray) -> np.ndarray:
+    def solve(b: np.ndarray, x0: np.ndarray | None = None) -> np.ndarray:
         if not b.any():
             return np.zeros_like(b)
-        x, info = cg(A, b, rtol=ITERATIVE_RTOL, maxiter=2000, M=M)
+        x, info = cg(A, b, x0=x0, rtol=rtol, maxiter=2000, M=M)
         if info != 0:
             raise RuntimeError(f"DC solve did not converge (cg info={info})")
         return x
     return solve
 
 
-def _solve_spd(A: sp.csr_matrix, b: np.ndarray, x0: np.ndarray | None = None) -> tuple[np.ndarray, int]:
+def _solve_spd(A: sp.csr_matrix, b: np.ndarray, x0: np.ndarray | None = None) -> tuple[np.ndarray, int, object]:
+    """(x, CG iterations, the multigrid hierarchy); 0 and None for a direct solve."""
     if A.shape[0] <= DIRECT_SOLVE_MAX:
-        return spsolve(A.tocsc(), b), 0
+        return spsolve(A.tocsc(), b), 0, None
     from scipy.sparse.linalg import cg
 
     ml = _amg(A)
@@ -665,4 +676,4 @@ def _solve_spd(A: sp.csr_matrix, b: np.ndarray, x0: np.ndarray | None = None) ->
     x, info = cg(A, b, x0=x0, rtol=ITERATIVE_RTOL, maxiter=2000, M=ml.aspreconditioner(), callback=_count)
     if info != 0:
         raise RuntimeError(f"DC solve did not converge (cg info={info})")
-    return x, count[0]
+    return x, count[0], ml

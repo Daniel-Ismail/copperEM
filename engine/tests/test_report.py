@@ -251,7 +251,7 @@ def test_report_shows_the_fine_grid_check(demo_board, demo_pdn, u1_on):
     from emsolver.dc.local import LocalCheck
     spec, dc, ret = u1_on
     assert "ine-grid check" not in render_report(demo_board, "demo", spec, dc, demo_pdn, NOW, {}, ret=ret)
-    dc = replace(dc, delta=0.0031, local=LocalCheck(0.0031, 0.002, 0.0011, 0.0, 0.0444, 25e-6, ("U3", "U1")))
+    dc = replace(dc, delta=0.0031, local=LocalCheck(0.0031, 0.002, 0.0011, 0.0, 0.0, 0.0444, 25e-6, ("U3", "U1")))
     html = render_report(demo_board, "demo", spec, dc, demo_pdn, NOW, {}, ret=replace(ret, dc=dc))
     assert html.count("4.44 %") == 2 and html.count("0.31 %") == 2 and html.count("around the pads of U3, U1") == 2
 
