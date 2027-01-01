@@ -3,7 +3,7 @@ import { EngineError, type EngineClient } from '../engine/rpc'
 import { decodeDcResult, decodeF32, type DcResult, type GndCombined, type Scene3D } from '../engine/decode'
 import type {
   CapResult, Finding, FixResult,
-  BoardInfo, ClassifiedNet, DcProgress, EffectivenessRow, LayerGeometry, LiveProvenance, LogLine, NetClass,
+  BoardInfo, ClassifiedNet, DcProgress, EffectivenessRow, JumperState, LayerGeometry, LiveProvenance, LogLine, NetClass,
   PdnProgress, PdnResult, PdnPort, PlaneMapWire, PowerTree, Rail, RailSuggestions, SiSpec, SiSuggestion, TreeCheck, TreeProgress, TreeProposal, TreeResult, View3dWire, Warning, SiProgress, TraceResult, Crosstalk, Emission, NoiseInputs,
 } from '../engine/types'
 import { pdnModel } from '../engine/types'
@@ -55,6 +55,8 @@ export interface ProjectState {
   tree?: PowerTree
   /** The signal integrity settings (`[si]`). */
   si?: SiSpec
+  /** Jumpers as they are on the real board, where the user said so. */
+  jumpers?: Record<string, JumperState>
 }
 /** The latest run of the power tree; each of its rails has its own DC result beside it. */
 export interface AdviceState<R> { forJob?: string; jobId?: string; busy: boolean; progress?: TreeProgress; result?: R; error?: string }
@@ -344,12 +346,12 @@ export interface AppState extends FullwaveActions {
   railSetupOpen: boolean
   setRailSetupOpen(open: boolean): void
   /** Rail setups read from the board, for the user to check (`rails.suggest`). Rejects when the engine does. */
-  suggestRails(): Promise<RailSuggestions>
+  suggestRails(jumpers?: Record<string, JumperState>): Promise<RailSuggestions>
   /**
    * Puts rails set up in the guided window into the project and shows the first. A net that has a rail keeps that rail's
    * other settings; an empty rail (no net) is dropped. Not while a run is in progress.
    */
-  applyRails(rails: RailSetup[]): void
+  applyRails(rails: RailSetup[], jumpers?: Record<string, JumperState>): void
   /** The Power tree window. */
   treeOpen: boolean
   setTreeOpen(open: boolean): void
@@ -435,7 +437,7 @@ export interface AppState extends FullwaveActions {
   setTool(t: Tool): void
   setCursor(c: Cursor | null): void
   setHint(h: string): void
-  select(kind: 'net' | 'part' | 'zone' | 'via', id: string, opts?: { add?: boolean }): void
+  select(kind: 'net' | 'part' | 'zone' | 'via', id: string, opts?: { add?: boolean; /** with a net or a pour: the part that was clicked with it */ part?: string }): void
   selectBus(name: string, opts?: { add?: boolean }): void
   setIsolate(on: boolean): void
   clearSelection(): void
@@ -517,6 +519,8 @@ export function stepIsDefault(r: Rail): boolean {
   const half = 0.5 * r.sinks.reduce((s, k) => s + k.current_a, 0)
   return r.load_step_a === undefined || Math.abs(r.load_step_a - half) <= 1e-9 * half
 }
+
+const jumpersOf = (p: { jumpers?: Record<string, JumperState> }) => (p.jumpers && Object.keys(p.jumpers).length ? { jumpers: p.jumpers } : {})
 
 const EMPTY_RAIL: Rail = { net: '', voltage: 0, source: { ref: '' }, sinks: [], gnd_in_budget: true, computed_mount_l: true }
 const PLANE_MAP_DEBOUNCE_MS = 120
@@ -853,7 +857,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
 
     interface Opened {
       board: BoardInfo; boardPath: string; path: string | undefined; rails: Rail[]; overrides: Record<string, NetClass>
-      view3d: View3dWire | null; liveSourcePath?: string; planeModelDefaulted?: string[]; tree?: PowerTree; si?: SiSpec
+      view3d: View3dWire | null; liveSourcePath?: string; planeModelDefaulted?: string[]; tree?: PowerTree; si?: SiSpec; jumpers?: Record<string, JumperState>
     }
     /**
      * I1: an open fetches everything first (`fetch` and then every layer and the classes) and swaps the state only on
@@ -869,7 +873,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         const replaced = get().project?.board.board_id
         resetForOpen()
         set(s => ({
-          project: { path: o.path, boardPath: o.boardPath, board: o.board, rails: o.rails, overrides: o.overrides, dirty: false, ...(o.liveSourcePath !== undefined ? { liveSourcePath: o.liveSourcePath } : {}), ...(o.tree ? { tree: o.tree } : {}), ...(o.si ? { si: o.si } : {}) },
+          project: { path: o.path, boardPath: o.boardPath, board: o.board, rails: o.rails, overrides: o.overrides, dirty: false, ...(o.liveSourcePath !== undefined ? { liveSourcePath: o.liveSourcePath } : {}), ...(o.tree ? { tree: o.tree } : {}), ...(o.si ? { si: o.si } : {}), ...(o.jumpers ? { jumpers: o.jumpers } : {}) },
           geometry, classes, buses: groupBuses(o.board.nets), view3d: view3dFromWire(o.view3d),
           switchNote: o.path === undefined ? [] : switchNoteRails(o.rails, o.view3d),
           planeModelDefaulted: o.path === undefined || o.view3d?.plane_note_shown === true ? [] : [...(o.planeModelDefaulted ?? [])],
@@ -1028,7 +1032,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
           log('info', `Power tree step ${pr.step}/${pr.steps} · ${pr.text}`)
         })
         const { job_id } = await call(() => c.call('tree.run', {
-          board_id: p.board.board_id, tree, rails: loadedRails(p.rails), overrides: p.overrides, ...ncArg(p.board.board_id),
+          board_id: p.board.board_id, tree, rails: loadedRails(p.rails), overrides: p.overrides, ...ncArg(p.board.board_id), ...jumpersOf(p),
         }))
         if (my !== epoch) return false
         set(s => ({ treeRun: { ...s.treeRun, jobId: job_id } }))
@@ -1493,7 +1497,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       if (!p?.dirty || !p.rails.some(r => r.net) || !p.liveSourcePath) return
       if (p.path) { await get().saveProject().catch(() => { /* logged; still unsaved */ }); return }
       try {
-        const r = await call(() => client.call('project.save', { path: projectBeside(p.liveSourcePath!), board: p.liveSourcePath!, rails: p.rails, overrides: p.overrides, ...(p.tree ? { tree: p.tree } : {}), ...(p.si ? { si: p.si } : {}), create: true }))
+        const r = await call(() => client.call('project.save', { path: projectBeside(p.liveSourcePath!), board: p.liveSourcePath!, rails: p.rails, overrides: p.overrides, ...(p.tree ? { tree: p.tree } : {}), ...(p.si ? { si: p.si } : {}), ...jumpersOf(p), create: true }))
         set(s => (s.project && s.project.rails === p.rails && s.project.overrides === p.overrides && s.project.si === p.si ? { project: { ...s.project, path: r.path, dirty: false } } : {}))
       } catch (e) { log('warn', `The rails were not kept beside the board: ${msg(e)}`) }
     }
@@ -1599,7 +1603,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
 
       openProject: path => opened('open project', openWith(async () => {
         const info = await call(() => client.call('project.open', { path }))
-        return { board: info.board, boardPath: info.board_path, path: info.path ?? path, rails: info.rails, overrides: info.overrides, view3d: info.view3d ?? null, planeModelDefaulted: info.plane_model_defaulted, tree: info.tree, si: info.si }
+        return { board: info.board, boardPath: info.board_path, path: info.path ?? path, rails: info.rails, overrides: info.overrides, view3d: info.view3d ?? null, planeModelDefaulted: info.plane_model_defaulted, tree: info.tree, si: info.si, jumpers: info.jumpers }
       })),
 
       openBoard: path => opened('open board', openWith(async () => {
@@ -1622,7 +1626,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         try {
           const view3d = view3dToWire(get().view3d)
           const r = await call(() => client.call('project.save', {
-            path: target, board: p.liveSourcePath ?? p.boardPath, rails: p.rails, overrides: p.overrides, ...(view3d ? { view3d } : {}), ...(p.tree ? { tree: p.tree } : {}), ...(p.si ? { si: p.si } : {}),
+            path: target, board: p.liveSourcePath ?? p.boardPath, rails: p.rails, overrides: p.overrides, ...(view3d ? { view3d } : {}), ...(p.tree ? { tree: p.tree } : {}), ...(p.si ? { si: p.si } : {}), ...jumpersOf(p),
           }))
           set(s => (s.project ? { project: { ...s.project, path: r.path, dirty: false } } : {}))
         } catch (e) { log('error', `save failed: ${msg(e)}`); throw e }
@@ -1683,14 +1687,18 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
       railSetupOpen: false,
       setRailSetupOpen: open => set({ railSetupOpen: open }),
 
-      async suggestRails() {
+      async suggestRails(jumpers) {
         const p = get().project
         if (!p) return { rails: [], skipped: [] }
-        return call(() => client.call('rails.suggest', { board_id: p.board.board_id, overrides: p.overrides, ...ncArg(p.board.board_id) }))
+        return call(() => client.call('rails.suggest', { board_id: p.board.board_id, overrides: p.overrides, ...ncArg(p.board.board_id), ...jumpersOf(jumpers ? { jumpers } : p) }))
       },
 
-      applyRails(list) {
+      applyRails(list, jumpers) {
         if (get().running || !get().project || !list.length) return
+        if (jumpers && !same(jumpers, get().project!.jumpers ?? {})) {
+          mutate(q => ({ ...q, jumpers }))
+          staleTree(get().project!.tree) // what hangs on the tree follows the jumpers
+        }
         for (const r of list) {
           const rails = get().project!.rails, i = rails.findIndex(x => x.net === r.net)
           if (i < 0) {
@@ -1717,7 +1725,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         const p = get().project
         if (!p) return { tree: null, supplies: [], reasons: {}, questions: [], alternatives: [] }
         return call(() => client.call('tree.detect', {
-          board_id: p.board.board_id, overrides: p.overrides, ...ncArg(p.board.board_id), ...(supplyRef ? { supply_ref: supplyRef } : {}),
+          board_id: p.board.board_id, overrides: p.overrides, ...ncArg(p.board.board_id), ...jumpersOf(p), ...(supplyRef ? { supply_ref: supplyRef } : {}),
         }))
       },
 
@@ -1725,7 +1733,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         const p = get().project
         if (!p) return { error: null, missing: [], idle: [], open: [], fingerprints: {}, changed: [] }
         return call(() => client.call('tree.check', {
-          board_id: p.board.board_id, tree, rails: loadedRails(rails), overrides: p.overrides, ...ncArg(p.board.board_id),
+          board_id: p.board.board_id, tree, rails: loadedRails(rails), overrides: p.overrides, ...ncArg(p.board.board_id), ...jumpersOf(p),
         }))
       },
 
@@ -1931,7 +1939,7 @@ export function createAppStore(initialClient: EngineClient, platform: Platform):
         const key = kind === 'net' ? 'nets' : kind === 'part' ? 'parts' : kind === 'zone' ? 'zones' : 'vias'
         set(s => opts?.add
           ? { selection: { ...s.selection, [key]: toggle(s.selection[key], id), pick3d: null } }
-          : { selection: { ...EMPTY_SELECTION, isolate: s.selection.isolate, [key]: [id] } })
+          : { selection: { ...EMPTY_SELECTION, isolate: s.selection.isolate, [key]: [id], ...(opts?.part ? { parts: [opts.part] } : {}) } })
       },
       selectBus(name, opts) {
         const bus = get().buses.find(b => b.name === name)

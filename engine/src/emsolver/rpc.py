@@ -64,7 +64,7 @@ from .pdn.plane.run import curve_for
 from .pdn.plane.threads import capped
 from .pdn.plane.touchstone import write_touchstone
 from .pdn.planemap import PlaneMap, current_shares, element_impedances, plane_element_impedances, plane_maps
-from .pipeline import check_spec, pdn_models, rail_of, run_pdn_rail, run_power_tree
+from .pipeline import assumed_note, check_spec, pdn_models, rail_of, run_pdn_rail, run_power_tree
 from .report import assess, pdn_hold_reasons, render_report
 from .results import validation_status
 from .power import Converter, TreeError, changed_parts, check_tree, fingerprint, in_use, missing, tree_to_dict
@@ -79,7 +79,7 @@ from .si.run import check_si, read_copper, run_si
 from .si.spec import SiError
 from .si.suggest import suggest_si
 from .si.trace import answer, crosstalk_dict, emission_dict, question
-from .project import (ProjectError, RailSpec, board_ref, load_project, parse_si, parse_tree, project_to_dict, rail_spec_from_dict,
+from .project import (ProjectError, RailSpec, board_ref, load_project, parse_si, parse_jumpers, parse_tree, project_to_dict, rail_spec_from_dict,
                       save_project)
 from .dc.combined import combine_returns, compact
 from .dc.loading import LayerMap, copper_share, current_maps, drop_maps, layer_peaks, merge_maps, via_discs
@@ -432,7 +432,7 @@ class Server(Endpoint):
         d = project_to_dict(p)
         return {"path": str(p.path), "board": self._open_board(str(p.board_path)), "board_path": str(p.board_path),
                 "rails": d["rails"], "overrides": d["overrides"], "view3d": d["view3d"], **({"tree": d["tree"]} if "tree" in d else {}),
-                **({"si": d["si"]} if "si" in d else {}),
+                **({"si": d["si"]} if "si" in d else {}), **({"jumpers": d["jumpers"]} if "jumpers" in d else {}),
                 "plane_model_defaulted": p.plane_model_defaulted}
 
     def m_project_save(self, params: dict) -> dict:
@@ -445,7 +445,7 @@ class Server(Endpoint):
             # between Windows and Linux); absolute only when there is no relative path (another Windows drive).
             board = board_ref(Path(board), path.resolve().parent) if Path(board).is_absolute() else Path(board).as_posix()
         sha = save_project(path, board, _need(params, "rails", list), params.get("overrides") or {},
-                           params.get("view3d"), params.get("tree"), params.get("si"))
+                           params.get("view3d"), params.get("tree"), params.get("si"), params.get("jumpers"))
         return {"path": str(path), "sha256": sha}
 
     def _open_board(self, path: str, live: bool = False) -> dict:
@@ -501,7 +501,7 @@ class Server(Endpoint):
                 for c in res.values()]
 
     def m_rails_suggest(self, params: dict) -> dict:
-        rails, skipped = suggest_rails(self.board(params), params.get("overrides") or {}, _netclasses(params))
+        rails, skipped = suggest_rails(self.board(params), params.get("overrides") or {}, _netclasses(params), _jumpers(params))
         return {"rails": [asdict(r) for r in rails], "skipped": [asdict(s) for s in skipped]}
 
     def m_dc_run(self, params: dict) -> dict:
@@ -530,6 +530,7 @@ class Server(Endpoint):
             ret_fut = self.return_pool.submit(run_return, b, spec, None, return_progress)
             try:
                 r = run_dc(b, rail_of(spec), budget_v=spec.voltage * spec.budget_pct / 100, progress=progress("rail"))
+                r = replace(r, warnings=[*r.warnings, *assumed_note(spec)])
             except BaseException:
                 abort.set()
                 ret_fut.cancel()
@@ -592,7 +593,7 @@ class Server(Endpoint):
     def m_tree_detect(self, params: dict) -> dict:
         """The power tree read from the board, unconfirmed (power.detect.detect_tree)."""
         p = detect_tree(self.board(params), params.get("overrides") or {}, _netclasses(params),
-                        params.get("supply_ref") or "")
+                        params.get("supply_ref") or "", _jumpers(params))
         return {"tree": tree_to_dict(p.tree) if p.tree else None, "supplies": [asdict(s) for s in p.supplies],
                 "reasons": p.reasons, "questions": p.questions, "alternatives": p.alternatives}
 
@@ -606,7 +607,7 @@ class Server(Endpoint):
             check_tree(b, tree)
         except TreeError as e:
             error = str(e)
-        left = [] if error else open_parts(b, tree, rails, params.get("overrides") or {}, _netclasses(params))
+        left = [] if error else open_parts(b, tree, rails, params.get("overrides") or {}, _netclasses(params), _jumpers(params))
         used, idle = in_use(tree, rails)
         parts = [] if error else [*tree.converters, *tree.links]
         return {"error": error, "missing": missing(used),
@@ -626,12 +627,12 @@ class Server(Endpoint):
         for r in rails:
             if r.net in on_tree:
                 check_spec(b, r)
-        overrides, netclasses = params.get("overrides") or {}, _netclasses(params)
+        overrides, netclasses, jumpers = params.get("overrides") or {}, _netclasses(params), _jumpers(params)
         job_id, board_id = uuid.uuid4().hex[:12], params["board_id"]
 
         def work() -> _TreeJob:
             res, solved = run_power_tree(b, tree, rails, overrides, netclasses,
-                                         lambda p: self.notify("tree.progress", {"job_id": job_id, **p}))
+                                         lambda p: self.notify("tree.progress", {"job_id": job_id, **p}), jumpers)
             by_net = {r.net: r for r in rails}
             ids = {}
             for net, spec in solved.items():
@@ -644,7 +645,7 @@ class Server(Endpoint):
                     self.job_seq[ids[net]] = next(self.seq)
                     self.tree_of[ids[net]] = job_id
             return self._tree_job(b, tree, res, ids,
-                                  lambda other: run_power_tree(other, tree, rails, overrides, netclasses)[0])
+                                  lambda other: run_power_tree(other, tree, rails, overrides, netclasses, jumpers=jumpers)[0])
 
         with self.jobs_lock:
             fut = self.tree_jobs[job_id] = self.job_pool.submit(work)
@@ -2252,6 +2253,10 @@ def _netclasses(params: dict) -> dict[str, str]:
                                                    for k, v in netclasses.items()):
         raise RpcError(INVALID_PARAMS, "netclasses must be an object of net name to class name")
     return netclasses
+
+
+def _jumpers(params: dict) -> dict[str, str]:
+    return parse_jumpers(params.get("jumpers") or {})
 
 
 def _is_snapshot(path: str) -> bool:

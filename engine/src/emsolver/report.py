@@ -297,7 +297,9 @@ def _class_text(c: Classification | None) -> str:
 
 
 def _assumptions(board: Board, spec: RailSpec, cls: Classification | None) -> str:
-    sinks = ", ".join(f"{_e(ref)} {eng(a, 'A')}" for ref, a in spec.sinks)
+    sinks = ", ".join(f"{_e(ref)} {eng(a, 'A')}"
+                      + (f' <span class="pending">{PENDING}</span>: {_e(spec.assumed[ref])}' if ref in spec.assumed else "")
+                      for ref, a in spec.sinks)
     step = eng(spec.load_step_a, "A") if spec.load_step_a else "not set (half the sink current is used)"
     rail = _kv([
         ("Rail net", f'<span class="n">{_e(spec.net)}</span> at {eng(spec.voltage, "V")}, reference net {_e(spec.ref_net)}'),

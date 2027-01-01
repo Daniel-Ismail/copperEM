@@ -41,6 +41,8 @@ button, input, select { font: inherit; }
 :where(input[type='number']) { -moz-appearance: textfield; appearance: textfield; }
 input[type='number']::-webkit-inner-spin-button, input[type='number']::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
 input::placeholder { color: #6A717B; opacity: 1; }
+/* a suggested current: in use, but not confirmed */
+input.suggested::placeholder { color: var(--warn); }
 input:disabled, select:disabled { color: #6A717B; }
 select {
   padding-right: 18px; cursor: pointer;

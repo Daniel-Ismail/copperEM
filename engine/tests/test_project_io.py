@@ -333,3 +333,44 @@ def test_a_tree_in_a_version_1_file_is_refused(tmp_path):
     f.write_text(f.read_text().replace("version = 2", "version = 1"))
     with pytest.raises(ProjectError, match="must have version = 2"):
         load_project(f)
+
+
+# ---- load currents nobody has confirmed, and jumpers ---------------------------------------------------------------------
+def _assumed_rail():
+    r = project_to_dict(load_project(DEMO_PROJECT))["rails"][0]
+    return {**r, "sinks": [{**k, "assumed": "100 mA a pin"} if i == 0 else k for i, k in enumerate(r["sinks"])]}
+
+
+def test_an_assumed_current_is_kept_and_needs_an_engine_that_knows_it(tmp_path):
+    rail, f = _assumed_rail(), tmp_path / "a.toml"
+    save_project(f, "demo.kicad_pcb", [rail], {}, jumpers={"JP2": "bridged"})
+    assert f.read_text().startswith("version = 4")
+    d = project_to_dict(load_project(f))
+    assert d["rails"][0]["sinks"] == rail["sinks"] and d["jumpers"] == {"JP2": "bridged"}
+    f.write_text(f.read_text().replace("version = 4", "version = 1", 1))
+    with pytest.raises(ProjectError, match="must have version = 4"):
+        load_project(f)
+
+
+def test_jumpers_alone_leave_the_version_and_are_checked(tmp_path):
+    rail, f = project_to_dict(load_project(DEMO_PROJECT))["rails"][0], tmp_path / "a.toml"
+    save_project(f, "demo.kicad_pcb", [rail], {}, jumpers={"JP2": "open"})
+    assert f.read_text().startswith("version = 1") and load_project(f).jumpers == {"JP2": "open"}
+    with pytest.raises(ProjectError, match="JP2"):
+        save_project(f, "demo.kicad_pcb", [rail], {}, jumpers={"JP2": "shut"})
+
+
+def test_an_assumed_current_holds_the_rail_from_sign_off():
+    from emsolver.io.kicad import load_kicad_pcb
+    from emsolver.pipeline import run_rail
+    from emsolver.project import rail_spec_from_dict
+    from emsolver.report import assess
+
+    board = load_kicad_pcb(load_project(DEMO_PROJECT).board_path)
+    spec = rail_spec_from_dict({k: v for k, v in _assumed_rail().items() if k != "load_step_a"})
+    dc, pdn = run_rail(board, spec)
+    ref = spec.sinks[0][0]
+    for r in (dc, pdn):  # the default load step is half of the loads, so Z_target rests on them too
+        assert any(f"not confirmed: {ref}" in w for w in r.warnings)
+    _, status, word, _ = assess(board, spec, dc, pdn, {spec.net: "power"})
+    assert word != "PASS" and "load currents of" in status
