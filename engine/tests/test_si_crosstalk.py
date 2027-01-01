@@ -1,4 +1,4 @@
-"""Which neighbours are found, and what a trace radiates (si/crosstalk.py, si/emission.py). Values: validation/test_si_crosstalk.py."""
+"""Which neighbours are found, and what a trace radiates (si/crosstalk.py, si/emission.py). Values: validation/test_si_coupling.py."""
 
 import math
 from dataclasses import replace
